@@ -77,7 +77,7 @@ def acknowledge(vault: Vault, harness: str, conversation_id: str, through: str,
         refs = set(conversation_state.review_refs(s, through))
         verify_raw(vault, [r for r in s["rounds"] if r["ref"] in refs])
         words = {}
-        if outcome != "deferred" and (not repair or any(raw.is_native(ref) for ref in refs)):
+        if outcome != "deferred" and (not repair or repair.get("resumed")):
             # A reopened stored-round review rereads its corrected record; a native async-resume
             # repair still verifies the current transcript words, and a deferral closes nothing.
             words = _verify_native(vault, s, [r for r in s["rounds"] if r["ref"] in refs])

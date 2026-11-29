@@ -833,3 +833,26 @@ class TurnCases:
         self.assertEqual(back["pending_refs"], [ref])
         closed = conversation_review.acknowledge(VAULT, "antigravity", self.sid, token, "no_value", "reviewed after return")
         self.assertFalse(closed["pending"])
+
+    def test_stored_citation_reopen_acknowledges_without_deleted_native_transcript(self):
+        # Review feedback on #426 (round 3): a stored-round correction `reopen()` carries
+        # prior native refs in `repair["refs"]`, and must still acknowledge after the
+        # original transcript is deleted (only `resumed` native repairs verify the transcript).
+        from integration_cases.support import evidenced
+        from osk import distillation as D
+        self.transcript(claude_round(self.sid, 1))
+        st = self.capture()
+        cited = conversation_cite.cite(VAULT, f"claude/{self.sid}", turn="-1")
+        saved = D.create_node(VAULT, {"key": self.sid, "sources": [cited["round_ref"]], "hub": "W1"},
+                              title=self.sid, summary="stored cite reopen",
+                              body=evidenced("Kept from cited round.", cited["round_ref"]),
+                              drafter="test-model", space="00_Scope/W1")
+        self.assertEqual(saved["distillation"]["status"], "complete")
+        conversation_review.acknowledge(VAULT, "claude", self.sid, st["through"], "preserved", "kept", [{"key": self.sid}])
+        self.path.unlink()  # original native transcript is gone
+        rec = VAULT.root / cited["path"]
+        rec.write_bytes(rec.read_bytes().replace(b"question 1", b"corrected question 1"))
+        reopened = conversation_review.reopen(VAULT, "claude", self.sid, [cited["round_ref"]], "corrected citation")
+        self.assertIn(st["through"], reopened["repair_pending"])
+        done = conversation_review.acknowledge(VAULT, "claude", self.sid, st["through"], "no_value", "rechecked record")
+        self.assertFalse(done["pending"])
