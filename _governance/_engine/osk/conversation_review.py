@@ -45,12 +45,13 @@ def _verify_native(vault: Vault, s: dict, rounds: list) -> dict:
     if not (source and Path(source).is_file()):
         raise ValueError("the original transcript is not on this device; review is not acknowledged")
     parsed = transcripts.read(source, s["harness"], s["conversation_id"], rules=conversation_capture.turn_rules(s))
+    key = lambda rid: conversation_state.round_identity(s["harness"], rid)
     shown = parsed.get("dialogue_v1") or {}
-    current = {r["id"]: conversation_capture.turn_hashes(r, shown) for r in parsed["rounds"]}
-    if any(r["hash"] not in current.get(r["id"], []) for r in native):
+    current = {key(r["id"]): conversation_capture.turn_hashes(r, shown) for r in parsed["rounds"]}
+    if any(r["hash"] not in current.get(key(r["id"]), []) for r in native):
         raise ValueError("an original turn changed after this snapshot; capture again and review the current one")
-    words = {r["id"]: core.sha256_bytes(shown.get(r["id"], r)["user"].encode("utf-8")) for r in parsed["rounds"]}
-    return {r["ref"]: words.get(r["id"]) for r in native}
+    words = {key(r["id"]): core.sha256_bytes(shown.get(r["id"], r)["user"].encode("utf-8")) for r in parsed["rounds"]}
+    return {r["ref"]: words.get(key(r["id"])) for r in native}
 
 
 def acknowledge(vault: Vault, harness: str, conversation_id: str, through: str,
@@ -76,8 +77,9 @@ def acknowledge(vault: Vault, harness: str, conversation_id: str, through: str,
         refs = set(conversation_state.review_refs(s, through))
         verify_raw(vault, [r for r in s["rounds"] if r["ref"] in refs])
         words = {}
-        if not repair and outcome != "deferred":
-            # A reopened review rereads only its corrected stored rounds; a deferral closes nothing.
+        if outcome != "deferred" and (not repair or repair.get("resumed")):
+            # A reopened stored-round review rereads its corrected record; a native async-resume
+            # repair still verifies the current transcript words, and a deferral closes nothing.
             words = _verify_native(vault, s, [r for r in s["rounds"] if r["ref"] in refs])
         receipts = []
         if outcome == "preserved":

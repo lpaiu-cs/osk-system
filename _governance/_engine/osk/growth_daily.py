@@ -58,6 +58,21 @@ def _epoch(value) -> float | None:
         return None
 
 
+def _scan_antigravity_times(path: str, sid: str, wanted: set, times: dict) -> None:
+    for line in transcripts.native_lines(path, "antigravity", sid):
+        if b'"USER_INPUT"' not in line:
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        at = _epoch(row.get("created_at"))
+        if row.get("type") == "USER_INPUT" and row.get("step_index") is not None and at is not None:
+            step = str(row["step_index"])
+            if step in wanted:
+                times[step] = at
+
+
 def _scan(path: str, harness: str, sid: str, since: float, wanted: set, times: dict) -> int:
     """한 대화의 `since` 뒤 작업 토큰(캐시 읽기 제외). 검토 대기 중인 Claude 턴의 시각도 함께 모은다."""
     tokens, messages = 0, {}
@@ -92,6 +107,19 @@ def _round_at(harness: str, ident: str, times: dict) -> float | None:
     return times.get(ident.split(":", 1)[0])
 
 
+def _collect_state_work(path: str | None, harness: str, sid: str, since: float, pending: list,
+                        work: dict, times: dict, inflow: dict) -> None:
+    try:
+        if harness in work:
+            work[harness] += _scan(path, harness, sid, since,
+                                   {r["id"].split(":", 1)[0] for r in pending} if harness == "claude" else set(),
+                                   times)
+        elif harness == "antigravity":
+            _scan_antigravity_times(path, sid, {r["id"].split(":", 1)[0] for r in pending}, times)
+    except (OSError, ValueError):
+        inflow["unread"] += 1
+
+
 def _measure(vault: Vault, since: float) -> dict:
     """이 vault가 추적하는 대화의 원본 전사에서 `since` 뒤의 공급자별 작업 토큰, 그리고 검토할 수
     있는 대기 라운드를 `since` 앞뒤로 갈라 센다. 작업은 대화마다 9라운드씩이다. 원본이 없는 대화의
@@ -100,8 +128,6 @@ def _measure(vault: Vault, since: float) -> dict:
     inflow = dict.fromkeys(("new_rounds", "new_jobs", "old_rounds", "old_jobs", "unread"), 0)
     for s in growth_status.conversation_states(vault):
         harness, sid = s["harness"], s["conversation_id"]
-        if harness not in work:
-            continue
         try:
             path = conversation_capture.locate_transcript(vault, harness, sid, s.get("capture_path") or s["transcript_path"])
             recent = bool(path) and Path(path).stat().st_mtime >= since
@@ -112,12 +138,7 @@ def _measure(vault: Vault, since: float) -> dict:
                    if ref in by_ref and (path or not raw.is_native(ref))]
         times = {}
         if recent:
-            try:
-                work[harness] += _scan(path, harness, sid, since,
-                                       {r["id"].split(":", 1)[0] for r in pending} if harness == "claude" else set(),
-                                       times)
-            except (OSError, ValueError):
-                inflow["unread"] += 1
+            _collect_state_work(path, harness, sid, since, pending, work, times, inflow)
         # 이번 주에 고치지 않은 전사의 턴은 모두 그 전의 것이다.
         new = sum(1 for r in pending if recent and (_round_at(harness, r["id"], times) or 0) >= since)
         old = len(pending) - new

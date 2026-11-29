@@ -14,9 +14,9 @@
   "broad_except": 0,
   "boundary_excepts": 43,
   "isolated_excepts": 44,
-  "oversize_functions": 107,
-  "excess_lines": 950,
-  "excess_branches": 961,
+  "oversize_functions": 105,
+  "excess_lines": 903,
+  "excess_branches": 936,
   "late_loads": 1
  },
  "upward_imports": {},
@@ -112,8 +112,8 @@
    30
   ],
   "osk.conversation_capture:_capture_apply": [
-   92,
-   35
+   64,
+   18
   ],
   "osk.conversation_capture:_capture_recovery": [
    51,
@@ -127,21 +127,17 @@
    31,
    22
   ],
-  "osk.conversation_capture:turn_at": [
-   33,
-   22
-  ],
   "osk.conversation_cite:_cite": [
    91,
-   49
+   48
   ],
   "osk.conversation_cite:read_turns": [
    47,
    24
   ],
   "osk.conversation_review:acknowledge": [
-   84,
-   46
+   85,
+   47
   ],
   "osk.core:effective_parents": [
    22,
@@ -392,7 +388,7 @@
    37
   ],
   "osk.transcripts:_antigravity": [
-   54,
+   55,
    22
   ],
   "osk.transcripts:_codex_history": [
@@ -462,10 +458,6 @@
   "scripts.hooks.claude_session_start:capture_blocks": [
    82,
    34
-  ],
-  "scripts.hooks.claude_session_start:main": [
-   80,
-   16
   ],
   "scripts.osk_turn_ledger:attribute_costs": [
    31,

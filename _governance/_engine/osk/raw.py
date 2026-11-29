@@ -472,7 +472,7 @@ def round_block(index: int, user: str, agent: str, *, dialogue_id: str | None = 
 scope_names, _space_list, scope_of_space = (
     placement.scope_names, placement.space_list, placement.scope_of_space)
 
-def append_rounds(vault: Vault, session: str, record: str, pairs: list,
+def append_rounds(vault: Vault, session: str | None, record: str, pairs: list,
                   space: str | None = None, *, cited: dict | None = None, bind: bool = True) -> dict:
     """라운드 여럿을 **한 번의 쓰기로** 잇는다. `cited`는 인용 라운드 하나의 원본 턴
     좌표다(Mechanism §9 9항) — 그 라운드는 응답 원문 없이 요지만 둘 수 있고, 같은
