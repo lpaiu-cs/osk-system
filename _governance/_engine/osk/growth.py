@@ -364,6 +364,10 @@ def _fork_scope(vault: Vault, scope_job: dict, planned: dict, limit: int,
 def _launch(vault: Vault, command: list[str], text: str, env: dict, cwd: Path | None, timeout: int,
             directory: Path) -> tuple:
     """작업자를 띄워 지시문을 건네고 끝나기를 기다린다 — `(오류, 종료 코드, 정리하다 난 오류)`."""
+    if "-p=" in command:
+        inline = text if len(text) <= 24_000 else f"Read and execute the full instructions in {directory / 'prompt.txt'}"
+        command = [f"-p={inline}" if arg == "-p=" else arg for arg in command]
+        text = ""
     error, returncode, cleanup_error = None, None, None
     with (directory / "stdout.txt").open("wb") as stdout, (directory / "stderr.txt").open("wb") as stderr:
         try:

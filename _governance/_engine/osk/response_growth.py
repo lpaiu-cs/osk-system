@@ -229,6 +229,21 @@ def _shown(url) -> str | None:
     return re.sub(r'//[^/?#]*@', '//', str(url)).split('?')[0].split('#')[0] if url else None
 
 
+def _doctor_auth(harness: str, cli: str, folder: str | None, env: dict):
+    """A summary only: status output can name an account, organization or API key."""
+    if harness == 'antigravity':
+        r = worker_preflight.cli_query(cli, ['--version'], folder, env)
+        return f'Antigravity CLI ({r.stdout.strip()})' if r.returncode == 0 else f'agy error (exit {r.returncode})'
+    if harness == 'codex':
+        r = worker_preflight.cli_query(cli, ['login', 'status'], folder, env)
+        return ('ChatGPT' if 'Logged in using ChatGPT' in r.stdout + r.stderr
+                else f'not a ChatGPT login (exit {r.returncode})')
+    r = worker_preflight.cli_query(cli, ['auth', 'status'], folder, env)
+    status = json.loads(r.stdout or '{}')  # Shown even on a nonzero exit; preflight still refuses it.
+    return {'exit': r.returncode, **{k: status.get(k) for k in (
+        'loggedIn', 'authMethod', 'apiProvider', 'subscriptionType')}}
+
+
 def doctor(vault: Vault, harness: str, sid: str | None = None, transcript: str | None = None) -> dict:
     """Read-only `fork doctor`: check()'s verdict plus the local facts behind it; no state writes."""
     if transcript and not sid:
@@ -268,17 +283,7 @@ def doctor(vault: Vault, harness: str, sid: str | None = None, transcript: str |
     cli = executable and fact('cli', lambda: native_cli.resolve(executable, version=expected, env=env))
     if cli and Path(cli).is_absolute() and Path(cli).is_file():
         fact('cli_version', lambda: worker_preflight.cli_query(cli, ['--version'], folder, env).stdout.strip())
-
-        def auth():  # A summary only: status output can name an account, organization or API key.
-            if harness == 'codex':
-                r = worker_preflight.cli_query(cli, ['login', 'status'], folder, env)
-                return ('ChatGPT' if 'Logged in using ChatGPT' in r.stdout + r.stderr
-                        else f'not a ChatGPT login (exit {r.returncode})')
-            r = worker_preflight.cli_query(cli, ['auth', 'status'], folder, env)
-            status = json.loads(r.stdout or '{}')  # Shown even on a nonzero exit; preflight still refuses it.
-            return {'exit': r.returncode, **{k: status.get(k) for k in (
-                'loggedIn', 'authMethod', 'apiProvider', 'subscriptionType')}}
-        fact('auth', auth)
+        fact('auth', lambda: _doctor_auth(harness, cli, folder, env))
     config, layers = {}, {}
     if harness == 'codex':
         try:
@@ -363,6 +368,7 @@ def process_stop(vault: Vault, env: dict, *, flush_timeout: float = 5) -> dict:
                     if not path:
                         raise ValueError('native transcript is not available yet')
                     source = profile(vault, path, harness, sid)
+                    source.setdefault('cwd', env.get('cwd') or str(vault.root))
                     if not source['active']:
                         break
                     error = 'native final answer is not flushed; review remains pending'
@@ -407,6 +413,29 @@ def process_stop(vault: Vault, env: dict, *, flush_timeout: float = 5) -> dict:
     return result
 
 
+def _ag_profile(native: Path, sid: str, result: dict) -> dict:
+    parsed = transcripts.read(str(native), 'antigravity', sid)
+    model = None
+    with closing(transcripts.native_lines(str(native), 'antigravity', sid)) as stream:
+        for line in stream:
+            if not line.endswith(b'\n'):
+                result['active'] = True
+                break
+            if line.strip():
+                row = json.loads(line)
+                if row.get('type') == 'PLANNER_RESPONSE' and isinstance(row.get('model'), str):
+                    model = row['model']
+    result['finals'] = [r['id'] for r in parsed['rounds'] if r.get('completion') == 'completed']
+    result['active'] = result['active'] or bool(parsed.get('pending_tail'))
+    result['last_successful'] = bool(
+        parsed['rounds'] and parsed['rounds'][-1].get('completion') == 'completed' and not result['active'])
+    if model:
+        result['model'] = model
+    if not _source_unchanged(result):
+        raise ValueError('native file changed during metadata read; retry after completion')
+    return result
+
+
 def profile(vault: Vault, path: str, harness: str, sid: str) -> dict:
     """Read native metadata locally, without copying history into a prompt or raw."""
     conversation_state.conversation_key(vault, harness, sid)
@@ -417,6 +446,8 @@ def profile(vault: Vault, path: str, harness: str, sid: str) -> dict:
               'transcript_path': str(native), 'fingerprint': before,
               'reverted': transcripts.reverted(str(native), harness, sid)}
     finals, identified, context, turn, permission = set(), False, {}, None, None
+    if harness == 'antigravity':
+        return _ag_profile(native, sid, result)
     with closing(transcripts.native_lines(str(native), harness, sid)) as stream:
         for line in stream:
             if not line.endswith(b'\n'):
@@ -590,6 +621,11 @@ def command(vault: Vault, source: dict, executable: str, env: dict) -> list[str]
     # Preflight first: it names the ChatGPT Web route the model check would only reject generically.
     executable = worker_preflight.preflight(vault, source, executable, env)
     model = source.get('model')
+    if harness == 'antigravity':
+        model_args = (['--model', model] if isinstance(model, str)
+                      and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', model) else [])
+        return [executable, '-p=', '--output-format', 'stream-json', '--mode', 'auto',
+                '--dangerously-skip-permissions', *model_args]
     if not isinstance(model, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', model):
         raise ValueError('actual source model is unavailable')
     if harness == 'codex':
@@ -602,9 +638,23 @@ def command(vault: Vault, source: dict, executable: str, env: dict) -> list[str]
             '--output-format', 'stream-json', '--verbose', '--settings', worker_preflight.CLAUDE_FORK_SETTINGS]
 
 
+def _ag_cache_usage(events: list) -> dict:
+    last = next((e.get('result') for e in reversed(events) if e.get('event') == 'result'), None)
+    u = (last or {}).get('usage') or {}
+    if not isinstance(last, dict) or last.get('status') != 'SUCCESS' or not u:
+        return {'measured': False, 'reason': 'no successful Antigravity usage'}
+    inp, cached = u.get('input_tokens', 0), u.get('cache_read_tokens', 0)
+    return {'measured': True, 'input_tokens': inp, 'cached_input_tokens': cached,
+            'output_tokens': u.get('output_tokens', 0),
+            'cached_fraction': cached / inp if inp else None,
+            'scope': 'cold background review (no parent KV-cache inheritance)'}
+
+
 def cache_usage(output: Path, source: dict) -> dict:
     """Child usage only. Codex fork JSONL includes the parent's cumulative counters."""
     events = [json.loads(line) for line in output.read_text(encoding='utf-8').split('\n') if line.strip()]
+    if source['harness'] == 'antigravity':
+        return _ag_cache_usage(events)
     if source['harness'] == 'codex':
         last = next((e.get('usage') for e in reversed(events) if e.get('type') == 'turn.completed'), None)
         baseline = source.get('usage')
@@ -666,6 +716,7 @@ def run(vault: Vault, source: dict, job: dict, executable: str) -> dict:
             argv = command(vault, source, executable, env)
             # Native trailers (stop summary, title) land seconds after Stop and change only the file.
             fresh = profile(vault, source['transcript_path'], source['harness'], source['conversation_id'])
+            fresh.setdefault('cwd', source.get('cwd') or str(vault.root))
         except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
             return {'ok': False, 'state': 'unavailable', 'error': str(exc)}
         if fresh['active'] or any(fresh.get(k) != source.get(k)

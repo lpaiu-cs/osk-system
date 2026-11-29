@@ -742,7 +742,8 @@ class ForkCases:
             with patch.object(rg.subprocess, 'run', side_effect=inspect), \\
                     patch.object(rg.subprocess, 'Popen', side_effect=AssertionError('fork launched')):
                 text = doctor() + doctor('--json')
-                claude, codex = json.loads(text[text.index('[\\n'):])
+                claude, codex, antigravity = json.loads(text[text.index('[\\n'):])
+                assert antigravity['verdict'] == {'mode': 'foreground', 'reason': 'subscription fork CLI is not configured'}
                 assert 'claude: foreground' in text and 'unverified provider' in claude['verdict']['reason'], text
                 assert claude['endpoint'] == {'ANTHROPIC_BASE_URL': 'https://proxy.example/v1',
                                               'fork': 'kept; forks refuse it'}, claude

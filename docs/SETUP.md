@@ -726,11 +726,11 @@ Kiro는 B 등급이다 — 시작·입력·종료 훅과 대화 전사는 있고
 
 ### Antigravity에 잇는다
 
-Antigravity(2.0 앱)는 **C 등급**이다 — 시작·입력·종료 훅과 대화 전사는 있으나 구독 fork
-(KV 캐시 승계)가 없고 Windows `cmd /c` 경로 인용 제약이 있다. `agy` CLI는 앱의 대화를
-불러오지 못하고 비대화 모드에 fork가 없어, 별도 분기 시 첫 턴 ~64k~470k tokens가 cold write
-(uncached)로 재계산된다. 따라서 대화 검토는 원세션(~340k~470k 문맥)의 9·15턴에서 수행한다.
-`setup`이 아래 두 파일을 쓰고, 손으로 할 때도 같다.
+Antigravity(2.0 앱)는 **B 등급**이다 — 시작·입력·종료 훅과 대화 전사를 지원하고, v6.2부터
+`.osk/response-growth.json`에 `agy` CLI를 두면 Stop 9회마다 백그라운드 새 세션으로 대화
+검토를 수행해 원세션 컨텍스트 오염을 막는다(`agy` 미설정 시 9·15턴 인-세션 fallback).
+다만 `agy`는 앱 대화의 KV 캐시를 승계하지 않고(`fork` 없음), Windows `cmd /c` 경로 인용
+제약이 있다. `setup`이 아래 두 파일을 쓰고, 손으로 할 때도 같다.
 `<PYTHON>`·`<ENGINE>`은 Codex 절과 같다.
 
 `~/.gemini/config/mcp_config.json`:

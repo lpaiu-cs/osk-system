@@ -14,9 +14,9 @@
   "broad_except": 0,
   "boundary_excepts": 43,
   "isolated_excepts": 44,
-  "oversize_functions": 105,
-  "excess_lines": 892,
-  "excess_branches": 933,
+  "oversize_functions": 104,
+  "excess_lines": 884,
+  "excess_branches": 923,
   "late_loads": 1
  },
  "upward_imports": {},
@@ -219,10 +219,6 @@
    86,
    26
   ],
-  "osk.growth_reviews:_final_packet": [
-   36,
-   23
-  ],
   "osk.growth_status:_runs": [
    54,
    18
@@ -320,16 +316,16 @@
    37
   ],
   "osk.response_growth:doctor": [
-   73,
+   63,
    26
   ],
   "osk.response_growth:process_stop": [
-   62,
-   15
+   63,
+   16
   ],
   "osk.response_growth:profile": [
-   77,
-   46
+   79,
+   47
   ],
   "osk.response_growth:route": [
    22,
@@ -440,8 +436,8 @@
    16
   ],
   "osk.worker_preflight:preflight": [
-   71,
-   44
+   70,
+   40
   ],
   "osk.write:create_node_locked": [
    117,

@@ -238,7 +238,7 @@ def _native_cli(adapter) -> str | None:
     것이다(판이 바뀌면 `native_cli`가 같은 설치의 새 판을 따라간다). 없으면 PATH의 CLI."""
     found = sorted((p for p in adapter.cli_candidates() if p.is_file()),
                    key=lambda p: p.stat().st_mtime, reverse=True)
-    path = found[0] if found else shutil.which(adapter.cli)
+    path = found[0] if found else shutil.which(adapter.fork_cli or adapter.cli)
     return Path(path).as_posix() if path else None
 
 

@@ -244,6 +244,18 @@ def codex_trusted(cwd: str, config: dict) -> bool:
         for k, v in projects.items() if os.path.normcase(os.path.normpath(k)) == key} == {'trusted'}
 
 
+def _check_version(harness: str, executable: str, expected: str | None, cwd: str, env: dict,
+                   require_version: bool, timeout: float) -> None:
+    version = cli_query(executable, ['--version'], cwd, env, timeout)
+    if harness == 'antigravity':
+        if version.returncode or not re.search(r'\d+\.\d+\.\d+', version.stdout):
+            raise ValueError('configured agy CLI is unavailable or returned an invalid version')
+        return
+    if (version.returncode or require_version and not expected or
+            expected and not re.search(r'(?<![\w.])' + re.escape(expected) + r'(?![\w.])', version.stdout)):
+        raise ValueError('configured CLI version differs from the source harness; fork was not started')
+
+
 def preflight(vault: Vault, source: dict, executable: str, env: dict, *, require_version: bool = True,
               timeout: float = 5) -> str:
     """Local authentication/version queries only; used by routing and rechecked before inference."""
@@ -271,10 +283,9 @@ def preflight(vault: Vault, source: dict, executable: str, env: dict, *, require
     if not cwd or not Path(cwd).is_dir():
         raise ValueError('source working directory is unavailable')
 
-    version = cli_query(executable, ['--version'], cwd, env, timeout)
-    if (version.returncode or require_version and not expected or
-            expected and not re.search(r'(?<![\w.])' + re.escape(expected) + r'(?![\w.])', version.stdout)):
-        raise ValueError('configured CLI version differs from the source harness; fork was not started')
+    _check_version(harness, executable, expected, cwd, env, require_version, timeout)
+    if harness == 'antigravity':
+        return executable
     if harness == 'codex':
         if require_version or source.get('finals'):
             codex_overrides(source)  # turn_context is copied only after a final answer.
