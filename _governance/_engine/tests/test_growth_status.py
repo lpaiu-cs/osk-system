@@ -390,6 +390,39 @@ class GrowthStatusTests(unittest.TestCase):
             assert run.call_args.kwargs['scope_job']==job,run.call_args
         ''')
 
+    def test_growth_ledger_strips_bulk_payloads_and_reports_size_in_doctor(self):
+        self.check_case('''
+            import importlib.util
+            from osk import cli, doctor, rechecks
+            job = {
+                'key': 'scope:claude:c1:t1', 'harness': 'claude', 'conversation_id': 'c1',
+                'session': 'demo', 'through': 't1', 'reviewed_rounds': 0, 'repair_pending': {},
+                'prompt': 'X' * 4000, 'text': 'Y' * 4000,
+                'last_review': {'outcome': 'deferred', 'reason': 'Z' * 2000, 'through': 't0'},
+            }
+            catchup = {'ok': True, 'jobs': [job], 'remaining': 0, 'errors': [], 'captures': []}
+            lean_plan = growth._ledger_plan({'scope_jobs': [job], 'candidates': []})
+            saved_job = lean_plan['scope_jobs'][0]
+            assert not ({'prompt', 'text', 'last_review'} & set(saved_job)), saved_job
+            assert saved_job['harness'] == 'claude' and saved_job['through'] == 't1', saved_job
+            assert job['prompt'] == 'X' * 4000  # in-memory job for prompt() stays intact
+            lean_cap = growth._ledger_capture(catchup)
+            assert 'jobs' not in lean_cap and lean_cap['job_keys'] == ['scope:claude:c1:t1'], lean_cap
+            # _recheck_note reads growth.jsonl once instead of three times (#319).
+            hook_path = Path(growth.__file__).resolve().parents[1] / 'scripts' / 'hooks' / 'claude_session_start.py'
+            spec = importlib.util.spec_from_file_location('hook_start_319', hook_path)
+            hook = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(hook)
+            with patch.object(growth_ledger, 'ledger_records', wraps=growth_ledger.ledger_records) as reads:
+                hook._recheck_note(VAULT, rechecks)
+            assert reads.call_count == 1, reads.call_count
+            # doctor --vault reports ledger sizes and read timings.
+            core.ledger_append(growth_ledger.ledger_path(VAULT), {'kind': 'plan', **lean_plan})
+            items = doctor._vault_items(VAULT, cli.published_tools)
+            stats = next((i for i in items if i['check'] == '대장 크기'), None)
+            assert stats and stats['level'] == 'info' and 'growth.jsonl' in stats['detail'], stats
+        ''')
+
 
 if __name__ == '__main__':
     unittest.main()

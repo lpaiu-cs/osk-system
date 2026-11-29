@@ -338,21 +338,28 @@ def _failed(result: dict, label: str, exc: Exception) -> None:
         result["faults"].append(f"{label}: {exc}")
 
 
-def _apply_reviews(vault: Vault, reviews: dict, planned: dict) -> dict:
-    result = {"state": "applied", "domain": {}, "scope": {}, "organization": {}, "eviction": {},
-              "errors": list(reviews.get("errors", [])), "faults": [], "notes": list(reviews.get("notes", []))}
-    for entry in reviews["domain"]:
+def _apply_domain(vault: Vault, entries: list[dict], manifest: str, result: dict) -> None:
+    """Domain 검토 항목을 적용한다 — 성장 기록부와 노드 색인은 한 번만 읽는다(#319)."""
+    state = None
+    for entry in entries:
         key = entry["key"]
         try:
-            with core.mutation_lock(vault):
-                done = growth_plan.completed(vault, key, growth_ledger.ledger_records(vault), growth_plan.node_index(vault))
-            if done:
+            if state is None:
+                with core.mutation_lock(vault):
+                    state = (growth_ledger.ledger_records(vault), growth_plan.node_index(vault))
+            if growth_plan.completed(vault, key, state[0], state[1]):
                 result["domain"][key] = "already_complete"
             else:
-                review(vault, **entry, manifest=planned["manifest"])
+                review(vault, **entry, manifest=manifest)
                 result["domain"][key] = "recorded"
         except (ValueError, OSError) as exc:
             _failed(result, f"Domain {key}", exc)
+
+
+def _apply_reviews(vault: Vault, reviews: dict, planned: dict) -> dict:
+    result = {"state": "applied", "domain": {}, "scope": {}, "organization": {}, "eviction": {},
+              "errors": list(reviews.get("errors", [])), "faults": [], "notes": list(reviews.get("notes", []))}
+    _apply_domain(vault, reviews["domain"], planned["manifest"], result)
     for entry in reviews["scope"]:
         key = ":".join(entry[k] for k in ("harness", "conversation_id", "through"))
         try:
