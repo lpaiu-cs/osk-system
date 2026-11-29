@@ -741,3 +741,45 @@ class TurnCases:
         self.antigravity(self.sid, after_review)
         nxt = conversation_capture.capture(VAULT, "antigravity", self.sid, str(ag), self.sid, "00_Scope/W1")
         self.assertEqual((nxt["ok"], nxt["captured_rounds"], nxt["appended"]), (True, 4, 1))
+        self.assertIn(f"native:antigravity:{self.sid}:508", nxt["pending_refs"])
+        self.assertTrue(nxt["repair_pending"])
+
+    def test_antigravity_reviewed_turn_resumed_by_async_wakeup_reopens_for_review(self):
+        # Review feedback on #426: when an already-reviewed Antigravity turn resumes via
+        # SYSTEM_MESSAGE and finishes with no new USER_INPUT, the appended steps must become
+        # reviewable without losing the prior review record or stable citation identity.
+        step = lambda i, typ, text="", **kw: {"step_index": i, "source": "x", "type": typ, "status": "DONE",
+                                              "content": text, **kw}
+        interim = [
+            step(168, "USER_INPUT", "<USER_REQUEST>\nstart async task\n</USER_REQUEST>"),
+            step(169, "PLANNER_RESPONSE", "", tool_calls=[{"name": "run_command", "args": {"cmd": "job"}}]),
+            step(172, "PLANNER_RESPONSE", "running in background"),
+        ]
+        ag = self.antigravity(self.sid, interim)
+        first = conversation_capture.capture(VAULT, "antigravity", self.sid, str(ag), self.sid, "00_Scope/W1")
+        closed = conversation_review.acknowledge(VAULT, "antigravity", self.sid, first["through"], "no_value", "interim")
+        self.assertEqual((closed["reviewed_rounds"], closed["pending"]), (1, False))
+        # Async wakeup appends final results with NO subsequent USER_INPUT.
+        resumed = interim + [
+            step(173, "SYSTEM_MESSAGE", "background done"),
+            step(507, "PLANNER_RESPONSE", "final decision from async result"),
+        ]
+        self.antigravity(self.sid, resumed)
+        reopened = conversation_capture.capture(VAULT, "antigravity", self.sid, str(ag), self.sid, "00_Scope/W1")
+        ref = f"native:antigravity:{self.sid}:168"
+        self.assertTrue(reopened["ok"] and not reopened["capture_pending"] and reopened["pending"], reopened)
+        self.assertEqual(reopened["reviewed_rounds"], 1)
+        self.assertIn(ref, reopened["pending_refs"])
+        self.assertEqual(len(reopened["repair_pending"]), 1)
+        token = next(iter(reopened["repair_pending"]))
+        # Prompt selection and batch review read see the newly appended content.
+        job = it.prompt(VAULT, "antigravity", self.sid, include_organization=False)
+        self.assertEqual((job["through"], job["pending_refs"]), (token, [ref]))
+        shown = conversation_cite.read_review(VAULT, f"antigravity/{self.sid}", token)["turns"][0]
+        self.assertIn("final decision from async result", shown["text"])
+        # Acknowledging the repair closes pending review while keeping the earlier review history.
+        done = conversation_review.acknowledge(VAULT, "antigravity", self.sid, token, "no_value", "checked async result")
+        self.assertFalse(done["pending"])
+        self.assertEqual((done["pending_refs"], done["repair_pending"]), ([], {}))
+        saved = json.loads(conversation_state.state_path(VAULT, "antigravity", self.sid).read_text(encoding="utf-8"))
+        self.assertEqual(len(saved["reviews"]), 2)

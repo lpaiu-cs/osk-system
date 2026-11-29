@@ -434,6 +434,48 @@ def _check_round_prefix(harness: str, kept: list, rounds: list, parsed: dict) ->
     return reopened, {key(r["id"]): r for r in kept}
 
 
+def _reopen_resumed(s: dict, resumed: list[dict]) -> None:
+    """Register a review repair when an already-reviewed Antigravity turn appends steps
+    after an async wakeup (`SYSTEM_MESSAGE`), keeping prior review history intact (#425)."""
+    if not resumed:
+        return
+    pending = s.setdefault("repair_pending", {})
+    refs = {e["ref"] for e in resumed}
+    for old_token in [t for t, item in pending.items() if item.get("resumed") and refs & set(item["refs"])]:
+        refs |= set(pending.pop(old_token)["refs"])
+        s["snapshots"].pop(old_token, None)
+    ordered = sorted(refs)
+    version = core.sha256_bytes(json.dumps([[e["ref"], e["hash"]] for e in resumed]).encode("utf-8"))
+    token = core.sha256_bytes(json.dumps(
+        [s["root"], s["harness"], s["conversation_id"], "resumed", version]).encode("utf-8"))
+    s["snapshots"][token] = {"count": s["reviewed_count"], "prompt_count": s["prompt_count"],
+                             "repair_refs": ordered}
+    pending[token] = {"reason": "Antigravity turn resumed after review; review the appended steps",
+                      "refs": ordered, "since": core.now_iso(), "review_count": len(s["reviews"]),
+                      "version": version, "corrected": ordered, "targets": [], "resumed": True}
+
+
+def _track_rounds(harness: str, conversation_id: str, s: dict, rounds: list, prior: dict,
+                  parsed: dict) -> tuple[list, list, list]:
+    """Build updated tracked entries, recording unreviewed hash updates and reviewed
+    Antigravity turns extended by an async wakeup (#425)."""
+    tracked, changed, resumed = [], [], []
+    for i, r in enumerate(rounds):
+        hashes = turn_hashes(r, parsed.get("dialogue_v1"))
+        entry = prior.get(conversation_state.round_identity(harness, r["id"]))
+        if entry and raw.is_native(entry["ref"]) and entry["hash"] not in hashes:
+            if i >= s["reviewed_count"]:
+                entry = {**entry, "id": r["id"], "completion": r["completion"], "hash": hashes[0]}
+                changed.append(i)
+            elif harness == "antigravity":
+                entry = {**entry, "id": r["id"], "completion": r["completion"], "hash": hashes[0]}
+                resumed.append(entry)
+        tracked.append(entry or {
+            "id": r["id"], "ref": raw.native_ref(harness, conversation_id, conversation_state.turn_key(harness, r["id"])),
+            "completion": r["completion"], "hash": hashes[0], **({"cut": r["cut"]} if r.get("cut") else {})})
+    return tracked, changed, resumed
+
+
 def _capture_apply(vault: Vault, p: Path, s: dict, parsed: dict, native_path: str, rules: dict | None) -> dict:
     """The read transcript into the cursor, under the state lock (`capture`)."""
     harness, conversation_id = s["harness"], s["conversation_id"]
@@ -488,19 +530,10 @@ def _capture_apply(vault: Vault, p: Path, s: dict, parsed: dict, native_path: st
         # as it reads now, and snapshots taken before the change are dropped: no
         # review closes words the reviewer did not see. A reviewed turn keeps the
         # version its review judged. A reverted turn drops its snapshots the same way.
-        tracked, changed = [], []
-        for i, r in enumerate(rounds):
-            hashes = turn_hashes(r, parsed.get("dialogue_v1"))
-            entry = prior.get(conversation_state.round_identity(harness, r["id"]))
-            if (entry and raw.is_native(entry["ref"]) and entry["hash"] not in hashes
-                    and i >= s["reviewed_count"]):
-                entry = {**entry, "id": r["id"], "completion": r["completion"], "hash": hashes[0]}
-                changed.append(i)
-            tracked.append(entry or {
-                "id": r["id"], "ref": raw.native_ref(harness, conversation_id, conversation_state.turn_key(harness, r["id"])),
-                "completion": r["completion"], "hash": hashes[0], **({"cut": r["cut"]} if r.get("cut") else {})})
+        tracked, changed, resumed = _track_rounds(harness, conversation_id, s, rounds, prior, parsed)
         tracked.extend(reopened)
         s["rounds"] = tracked
+        _reopen_resumed(s, resumed)
         if rules:
             s.setdefault("turns_since", rules["since"])
             s.setdefault("prompts_since", rules["prompts_since"])
