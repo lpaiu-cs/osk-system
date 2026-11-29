@@ -122,6 +122,26 @@ def semantic_checks():
         assert readers[0].vectors.prepare()["embedded"] == 0
         with closing(sqlite3.connect(s.vectors.path)) as db:
             assert db.execute("SELECT COUNT(*) FROM vectors").fetchone() == (4,)
+        # Incremental refresh updates the post-write signature so the very next search hits
+        # the in-memory snapshot without rescanning SQLite or opening mode=rw, and checks
+        # `_model_digest` only once.
+        (folder / "Fresh.md").write_text("---\nid: '261120-1234-test0099'\n---\n새 문서", encoding="utf8")
+        refreshed = search.Searcher(vault)
+        assert refreshed.work_search("업데이트", 1)[0]["title"] == "Gamma"
+        model.reset_mock()
+        with patch.object(vectors, "_cached", side_effect=AssertionError("snapshot cache missed")):
+            assert refreshed.work_search("업데이트", 1)[0]["title"] == "Gamma"
+        assert model.call_count == 1
+        # If inline batch embedding times out, cached vectors still serve the query.
+        (folder / "Slow.md").write_text("---\nid: '261120-1234-test0100'\n---\n지연 문서", encoding="utf8")
+        slow_reader = search.Searcher(vault)
+        def slow_batch(texts, timeout):
+            if texts != ["업데이트"]:
+                raise vectors.EmbeddingError("timed out")
+            return embed(texts, timeout)
+        server.side_effect = slow_batch
+        assert slow_reader.work_search("업데이트", 1)[0]["title"] == "Gamma"
+        (folder / "Slow.md").unlink()
         server.side_effect = vectors.EmbeddingError("unavailable")
         assert not readers[0].work_search("업데이트")
         server.side_effect = embed

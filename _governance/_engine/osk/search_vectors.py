@@ -101,19 +101,27 @@ class VectorIndex:
         added = []
         # Bulk imports can be indexed explicitly without holding up an interactive query.
         if full or len(missing) <= BATCH:
-            for i in range(0, len(missing), BATCH):
-                batch = missing[i:i + BATCH]
-                vectors = _embed([text for _, text in batch], 120 if full else 2)
-                for (key, _), vector in zip(batch, vectors):
-                    cached[key] = vector
-                    added.append((digest, key, vector.tobytes()))
+            try:
+                for i in range(0, len(missing), BATCH):
+                    batch = missing[i:i + BATCH]
+                    vectors = _embed([text for _, text in batch], 120 if full else 2)
+                    for (key, _), vector in zip(batch, vectors):
+                        cached[key] = vector
+                        added.append((digest, key, vector.tobytes()))
+            except EmbeddingError as exc:
+                if full:
+                    raise
+                LOG.warning("Inline vector refresh skipped; searching cached vectors (%s)", exc)
         current = [(title, key) for title, key, _ in docs if key in cached]
         titles = [title for title, _ in current]
         matrix = np.stack([cached[key] for _, key in current]) if current else np.empty((0, WIDTH), dtype="<f4")
         return titles, matrix, added, [key for _, key in current]
 
-    def _refresh(self, db, digest, full):
-        titles, matrix, added, keys = self._rows(db, digest, full)
+    def _signature(self, digest):
+        stat = self.path.stat()
+        return (digest, stat.st_ino, stat.st_mtime_ns, stat.st_size)
+
+    def _persist(self, db, digest, added, keys, full):
         if (full or added) and _model_digest(2) != digest:
             raise EmbeddingError("local embedding model changed during indexing")
         with db:
@@ -124,6 +132,10 @@ class VectorIndex:
                 db.executemany("INSERT INTO live VALUES(?)", ((key,) for key in keys))
                 db.execute("DELETE FROM vectors WHERE model != ? OR key NOT IN (SELECT key FROM live)", (digest,))
                 db.execute("INSERT OR REPLACE INTO active VALUES(1,?)", (digest,))
+
+    def _refresh(self, db, digest, full):
+        titles, matrix, added, keys = self._rows(db, digest, full)
+        self._persist(db, digest, added, keys, full)
         return titles, matrix, len(added)
 
     def prepare(self):
@@ -139,32 +151,38 @@ class VectorIndex:
         self.snapshot = None
         return {"model": MODEL, "digest": digest, "documents": len(titles), "embedded": embedded}
 
+    def _load_snapshot(self):
+        # mode=ro avoids write-lock contention and never creates an absent index file.
+        with closing(sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True, timeout=0.25)) as db:
+            active = db.execute("SELECT model FROM active WHERE id=1").fetchone()
+            if not active:
+                return None, []
+            digest = _model_digest(2)
+            if digest != active[0]:
+                raise EmbeddingError("local embedding model changed; run search-index")
+            signature = self._signature(digest)
+            snapshot = self.snapshot
+            if snapshot is not None and snapshot[0] == signature:
+                return snapshot[1], snapshot[2]
+            titles, matrix, added, keys = self._rows(db, digest, False)
+        if added:
+            with closing(sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True, timeout=0.25)) as db:
+                self._persist(db, digest, added, keys, False)
+            # Re-stat after committing added rows so the next search hits this snapshot.
+            signature = self._signature(digest)
+        self.snapshot = (signature, titles, matrix)
+        return titles, matrix
+
     def nearest(self, query):
         try:
             if not self.path.is_file():
                 return []
-            # mode=rw prevents a reader from recreating an index removed between stat and open.
-            with closing(sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True, timeout=0.25)) as db:
-                active = db.execute("SELECT model FROM active WHERE id=1").fetchone()
-                if not active:
-                    return []
-                digest = _model_digest(2)
-                if digest != active[0]:
-                    raise EmbeddingError("local embedding model changed; run search-index")
-                stat = self.path.stat()
-                signature = (digest, stat.st_ino, stat.st_mtime_ns, stat.st_size)
-                snapshot = self.snapshot
-                if snapshot is None or snapshot[0] != signature:
-                    titles, matrix, _ = self._refresh(db, digest, False)
-                    snapshot = self.snapshot = (signature, titles, matrix)
-                _, titles, matrix = snapshot
-                if not titles:
-                    return []
-                vector = _embed([query], 2)[0]
-                if _model_digest(2) != digest:
-                    raise EmbeddingError("local embedding model changed during search")
-                order = np.argsort(-np.einsum("ij,j->i", matrix, vector), kind="stable")[:DEPTH]
-                return [titles[i] for i in order]
+            titles, matrix = self._load_snapshot()
+            if not titles:
+                return []
+            vector = _embed([query], 2)[0]
+            order = np.argsort(-np.einsum("ij,j->i", matrix, vector), kind="stable")[:DEPTH]
+            return [titles[i] for i in order]
         except (OSError, sqlite3.Error, EmbeddingError) as exc:
             LOG.warning("Semantic search unavailable; using lexical results (%s)", exc)
             return []
