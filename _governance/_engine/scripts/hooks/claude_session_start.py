@@ -99,6 +99,26 @@ def open_vault():
     return Vault.open()
 
 
+def is_subagent(env: dict) -> bool:
+    """하위 에이전트 훅 호출이면 실행 기록과 상태 저장 없이 조기 종료한다."""
+    try:
+        from osk import harness
+        host = harness.host_of(env) if isinstance(env, dict) else None
+        _OUT["host"] = host
+        if host is None:
+            return False
+        sid = harness.session_id(env)
+        return bool(sid and host.subagent(env.get("transcript_path"), sid))
+    except (OSError, ValueError, TypeError, AttributeError):
+        return False
+
+
+def open_subagent_free_vault(env: dict):
+    if is_subagent(env):
+        return None
+    return open_vault()
+
+
 def note_run(vault, event: str, env: dict | None, key: str | None):
     """이 기기에서 이 훅이 불렸다는 기록(`osk.harness.runs`) — `doctor`가 등록과 대조한다.
     훅을 부른 호스트를 돌려준다(출력 형식). 판별·기록 실패는 훅을 막지 않는다. 입력을 읽지 못한 호출은
@@ -719,6 +739,44 @@ def _sync_notice(vault, host=None) -> tuple[str, str]:
             f"전한다: {user} {how}"), ""
 
 
+def _start_blocks(vault, env: dict, key: str, host, ident, captured: list, bindings: dict) -> list:
+    from osk import scope_memory, evictions, rechecks
+    from osk.hook_text import Block
+    recheck = Block("recheck", _recheck_note(vault, rechecks), 50, label="근거 재검토 안내(overview의 rechecks)")
+    idle = Block("idle", _daily_note(vault), 45, label="정기 실행 공백 안내(`osk growth status`)")
+    notice, shown = _release_notice(vault, host)
+    notice = Block("notice", notice, 40, label="새 릴리스 알림(overview의 update)")
+    sync_text, sync_shown = _sync_notice(vault, host)
+    sync = Block("sync", sync_text)
+    scope = bindings["primary"]
+    try:
+        from osk import conversation_capture
+        seen = conversation_capture.status(vault, *ident) if ident else {}
+    except Exception:
+        seen = {}
+    bootstrap = Block("bootstrap", _bootstrap(vault, key, bound=bool(scope), ident=ident, workspace=seen.get("workspace"),
+                                              landing=seen.get("space"), bindings=bindings))
+    try:
+        recovery = _recovery(vault, scope_memory, key)
+    except Exception:
+        recovery = Block("recovery", "[osk scope 복구 표식을 읽지 못했다 — CLI status로 확인하라]")
+    others = _bound_memories(vault, scope_memory, key, ident, bindings, keep=75)
+    if not scope:
+        return [bootstrap, sync, notice, idle, recheck, recovery, *others, *captured, _bindings_block(vault, key)], "\n".join(s for s in (shown, sync_shown) if s)
+    try:
+        mem = _memory(vault, scope_memory, key, ident, gate=False, keep=95)
+    except Exception as exc:
+        mem = Block("memory", f"[osk 공유 기억 판독 진단 — {type(exc).__name__}: {exc}]")
+    banner, tidy = Block("banner", ""), Block("tidy", "")
+    try:
+        parts = evictions.hook_parts(vault, scope, sys.executable, str(ENGINE))
+        banner = Block("banner", parts["banner"])
+        tidy = Block("tidy", parts["block"], 80, label=parts["label"], pull="overview:tidy")
+    except Exception as exc:
+        tidy = Block("tidy", f"[osk 정돈 판독 진단 — {type(exc).__name__}: {exc}]")
+    return [banner, bootstrap, sync, notice, idle, recheck, recovery, mem, *others, *captured, tidy, _bindings_block(vault, key)], "\n".join(s for s in (shown, sync_shown) if s)
+
+
 def main() -> None:
     if os.environ.get("OSK_GROWTH_WORKER") == "1":
         return  # maintenance evidence belongs to its run, not a new integration queue
@@ -733,66 +791,29 @@ def main() -> None:
     env = normalize(env)
     host = None
     try:
-        vault = open_vault()
-        from osk import core, scope_memory, write, evictions, rechecks
+        vault = open_subagent_free_vault(env)
+        if vault is None:
+            return
+        from osk import core, write, rechecks
         key = session_key(vault, project_cwd(env))
         host = note_run(vault, "start", env, key)
         if not first_call(vault, "start", env, host):
             return
         try:
-            # 대장 행도 작업 트리의 변경이다 — 판독부터 쓰기까지 변경 잠금 안에서 한다(정기 실행과 같다).
-            # 그 사이 다른 세션의 노드 쓰기가 끼면 낡은 판독으로 이어 적어 방금 닫은 쌍을 다시 연다.
             with core.mutation_lock(vault):
                 rechecks.ensure_baseline(vault, carry=True)
         except Exception:
-            pass    # 다음 쓰기가 다시 적는다 — 못 적으면 근거가 후보로 남을 뿐이다
-        from osk.hook_text import Block, assemble
-        recheck = Block("recheck", _recheck_note(vault, rechecks), 50, label="근거 재검토 안내(overview의 rechecks)")
-        idle = Block("idle", _daily_note(vault), 45, label="정기 실행 공백 안내(`osk growth status`)")
+            pass
+        from osk.hook_text import assemble
         found = capture_blocks(vault, env, key, startup=True)
         if found is None:
             return
         captured, ident = found
-        notice, shown = _release_notice(vault, host)
-        notice = Block("notice", notice, 40, label="새 릴리스 알림(overview의 update)")
-        sync_text, sync_shown = _sync_notice(vault, host)
-        sync = Block("sync", sync_text)      # 짧고 사람이 풀어야 하는 경고 — 접지 않는다
-        shown = "\n".join(s for s in (shown, sync_shown) if s)
         try:
             bindings = write.bindings(vault, key)
         except Exception:
             bindings = {"scopes": [], "primary": None, "undetermined": False}
-        scope = bindings["primary"]
-        try:
-            from osk import conversation_capture
-            seen = conversation_capture.status(vault, *ident) if ident else {}
-        except Exception:
-            seen = {}           # 판별을 못 읽어도 시작 안내는 싣는다
-        bootstrap = Block("bootstrap", _bootstrap(vault, key, bound=bool(scope), ident=ident, workspace=seen.get("workspace"),
-                                                  landing=seen.get("space"), bindings=bindings))
-        try:
-            recovery = _recovery(vault, scope_memory, key)
-        except Exception:
-            recovery = Block("recovery", "[osk scope 복구 표식을 읽지 못했다 — CLI status로 확인하라]")
-        # 주된 scope가 아닌 결속 scope의 기억도 싣는다 — 주된 scope 다음, 한도 안에서(§9-3 1항)
-        others = _bound_memories(vault, scope_memory, key, ident, bindings, keep=75)
-        if not scope:
-            blocks = [bootstrap, sync, notice, idle, recheck, recovery, *others, *captured, _bindings_block(vault, key)]
-        else:
-            try:
-                mem = _memory(vault, scope_memory, key, ident, gate=False, keep=95)
-            except Exception as exc:
-                mem = Block("memory", f"[osk 공유 기억 판독 진단 — {type(exc).__name__}: {exc}]")
-            banner, tidy = Block("banner", ""), Block("tidy", "")
-            try:
-                parts = evictions.hook_parts(vault, scope, sys.executable, str(ENGINE))
-                banner = Block("banner", parts["banner"])
-                tidy = Block("tidy", parts["block"], 80, label=parts["label"], pull="overview:tidy")
-            except Exception as exc:
-                tidy = Block("tidy", f"[osk 정돈 판독 진단 — {type(exc).__name__}: {exc}]")
-            # 순서가 조문이다(§9-3 3항) — 밀림 경고가 맨 앞, 기억, 정돈 블록. 넘치면 블록째 접는다(1항).
-            blocks = [banner, bootstrap, sync, notice, idle, recheck, recovery, mem, *others, *captured, tidy,
-                      _bindings_block(vault, key)]
+        blocks, shown = _start_blocks(vault, env, key, host, ident, captured, bindings)
         out, _ = assemble(blocks, _budget(env, host), session=key)
         if not out:
             return

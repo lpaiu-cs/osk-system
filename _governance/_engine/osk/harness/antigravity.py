@@ -20,6 +20,9 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 from .base import HOOK_TIMEOUT, MCP_NAME, Adapter, command_tokens, hook_line, mentions
@@ -35,7 +38,7 @@ class Antigravity(Adapter):
     name = "antigravity"
     title = "Antigravity"
     cli = ""                # 앱에는 판본을 주는 CLI가 없다 — `agy`는 별도 제품이다
-    verified = "2.17.0"
+    verified = "2.36.0"
     guide = "Ab"            # 안내서 '선택: Antigravity 연결'
     reload = "Antigravity는 훅을 턴마다 다시 읽는다 — 새 대화에서 확인한다"
     events = {"start": "SessionStart", "input": "PreInvocation", "stop": "Stop"}
@@ -48,20 +51,38 @@ class Antigravity(Adapter):
     def home(self) -> Path:
         return Path.home() / ".gemini" / "config"
 
+    def ambient_session(self):
+        return os.environ.get("ANTIGRAVITY_CONVERSATION_ID")
+
     def normalize(self, env):
-        if "conversationId" not in env or "session_id" in env:
+        if "conversationId" not in env:
             return env
-        out = {**env, "session_id": env["conversationId"]}
+        out = dict(env)
+        out.setdefault("session_id", env["conversationId"])
         paths = env.get("workspacePaths")
-        if isinstance(paths, list) and paths and "cwd" not in env:
+        if isinstance(paths, list) and paths and "cwd" not in out:
             out["cwd"] = paths[0]
-        if env.get("transcriptPath") and "transcript_path" not in env:
+        if env.get("transcriptPath") and "transcript_path" not in out:
             out["transcript_path"] = env["transcriptPath"]
+        if isinstance(env.get("lastUserInput"), str) and "prompt" not in out:
+            out["prompt"] = env["lastUserInput"]
         return out
 
     def fires(self, event, env):
-        # 입력 훅은 모델 호출마다 불린다 — 사용자 입력 뒤 첫 호출만 osk의 입력이다.
-        return event != "input" or env.get("invocationNum") in (None, 0)
+        # 입력 훅은 모델 호출과 비동기 재개(SYSTEM_MESSAGE)마다 0으로 불린다 — 사용자 입력 뒤 첫 호출만 입력이다.
+        if event != "input":
+            return True
+        if env.get("invocationNum") not in (None, 0):
+            return False
+        path = env.get("transcript_path") or env.get("transcriptPath")
+        return not _async_wakeup_tail(path)
+
+    def subagent(self, path, sid):
+        if not sid:
+            return None
+        if _db_is_subagent(self, path, sid) or _ls_is_subagent(sid):
+            return "Antigravity subagent conversation; no state changed"
+        return None
 
     def claims(self, sid, path):
         return bool(sid) and os.environ.get("ANTIGRAVITY_CONVERSATION_ID") == sid
@@ -77,7 +98,7 @@ class Antigravity(Adapter):
     def hook_output(self, event, text, system_message=""):
         if event == "stop" or not text:
             return self.silence
-        return json.dumps({"injectSteps": [{"ephemeralMessage": text}]}, ensure_ascii=False)
+        return json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": text}}]}, ensure_ascii=False)
 
     def hook_notice(self, event, message):
         return self.silence       # 사용자 화면만의 자리가 없다 — 종료를 막는 결정도 싣지 않는다
@@ -152,6 +173,91 @@ class Antigravity(Adapter):
 
     def hook_group(self, event, command):
         return {"hooks": [{"type": "command", "command": command, "timeout": HOOK_TIMEOUT}], "_name": HOOK_NAME}
+
+
+_IGNORED_TAIL = {"CHECKPOINT", "CONVERSATION_HISTORY", "EPHEMERAL_MESSAGE"}
+
+
+def _async_wakeup_tail(path) -> bool:
+    """직전 모델 응답 또는 시스템 알림 뒤 새 USER_INPUT 없이 열린 비동기 재개인지 본다."""
+    if not isinstance(path, str) or not path or not Path(path).is_file():
+        return False
+    try:
+        with Path(path).open("rb") as f:
+            size = f.seek(0, os.SEEK_END)
+            f.seek(max(0, size - 8192))
+            lines = f.read().splitlines()
+    except OSError:
+        return False
+    for raw_line in reversed(lines[1:] if size > 8192 else lines):
+        if not raw_line.strip():
+            continue
+        try:
+            row = json.loads(raw_line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict):
+            continue
+        typ, src = row.get("type"), row.get("source")
+        if typ in _IGNORED_TAIL or (typ == "SYSTEM_MESSAGE" and src == "SYSTEM_SDK"):
+            continue
+        return typ == "PLANNER_RESPONSE" or (typ == "SYSTEM_MESSAGE" and src == "SYSTEM")
+    return False
+
+
+def _summary_dbs(adapter: Antigravity, path: str | None) -> list[Path]:
+    dbs = []
+    if path:
+        for parent in Path(path).resolve().parents:
+            cand = parent / "conversation_summaries.db"
+            if cand.is_file():
+                dbs.append(cand)
+                break
+    root = adapter.home().parent
+    for app in _APPS:
+        cand = root / app / "conversation_summaries.db"
+        if cand.is_file() and cand not in dbs:
+            dbs.append(cand)
+    return dbs
+
+
+def _db_is_subagent(adapter: Antigravity, path: str | None, sid: str) -> bool:
+    for db in _summary_dbs(adapter, path):
+        try:
+            con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=0.1)
+            try:
+                row = con.execute(
+                    "SELECT parent_conversation_id, nesting_depth FROM conversation_summaries WHERE conversation_id = ?",
+                    (sid,),
+                ).fetchone()
+            finally:
+                con.close()
+        except (sqlite3.Error, OSError):
+            continue
+        if row and (bool(row[0]) or (row[1] or 0) > 0):
+            return True
+    return False
+
+
+def _ls_is_subagent(sid: str) -> bool:
+    addr = os.environ.get("ANTIGRAVITY_LS_ADDRESS")
+    token = os.environ.get("ANTIGRAVITY_CSRF_TOKEN")
+    if not (addr and token):
+        return False
+    req = urllib.request.Request(
+        f"http://{addr}/product.v1.ConversationService/GetConversation",
+        data=json.dumps({"conversationId": sid}).encode("utf-8"),
+        headers={"Content-Type": "application/json", "Connect-Protocol-Version": "1",
+                 "x-antigravity-csrf-token": token},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=0.3) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except (OSError, ValueError, urllib.error.URLError):
+        return False
+    meta = ((data.get("conversation") or {}).get("metadata") or {}) if isinstance(data, dict) else {}
+    return bool(meta.get("parentConversationId"))
 
 
 ADAPTER = Antigravity()

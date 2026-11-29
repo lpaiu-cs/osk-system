@@ -122,9 +122,21 @@ def first_call(vault: Vault, host: str | None, event: str, env: dict) -> bool:
     return first[0]
 
 
+def _runtime_version(host: str | None) -> str | None:
+    if host != "antigravity":
+        return None
+    raw = (os.environ.get("ANTIGRAVITY_LS_VERSION") or "").strip()
+    if not raw:
+        return None
+    return raw.removeprefix("hub-")
+
+
 def record_run(vault: Vault, host: str | None, event: str, session: str | None) -> bool:
     """훅 하나가 불렸다. 호스트를 알아보지 못했으면 `unknown`으로 적는다."""
     entry = {"at": time.time(), "session": session, "python": sys.executable}
+    version = _runtime_version(host)
+    if version:
+        entry["version"] = version
 
     def change(data):
         data["runs"][f"{host or 'unknown'}/{event}"] = entry

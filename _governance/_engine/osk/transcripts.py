@@ -1135,6 +1135,25 @@ def _ag_final(step) -> bool:
             and bool(step["content"].strip()))
 
 
+def _ag_rewind(rounds: list, seen: set, reverted: list, start: int | None, idx: int) -> int | None:
+    """Rewind/retry appends a USER_INPUT at or before an earlier step_index; drop superseded rounds."""
+    rewound = (start is not None and idx <= start) or str(idx) in seen or (
+        bool(rounds) and rounds[-1]["id"].isdigit() and idx <= int(rounds[-1]["id"]))
+    if not rewound:
+        return start
+    if start is not None and idx <= start:
+        rid = str(start)
+        if rid not in reverted:
+            reverted.append(rid)
+        start = None
+    while rounds and rounds[-1]["id"].isdigit() and int(rounds[-1]["id"]) >= idx:
+        old = rounds.pop()
+        seen.discard(old["id"])
+        if old["id"] not in reverted:
+            reverted.append(old["id"])
+    return start
+
+
 def _antigravity(rows: list, sid: str) -> dict:
     """Antigravity `transcript_full.jsonl` rows are steps `{step_index, source, type,
     status, content, tool_calls, thinking}`. A USER_INPUT opens a round; replies are
@@ -1142,7 +1161,7 @@ def _antigravity(rows: list, sid: str) -> dict:
     them become one evidence reference. There is no turn-end row: a round ends at the
     next USER_INPUT, or at the end of the file once its last step is a finished reply
     (Stop runs after that step is written)."""
-    rounds, seen = [], set()
+    rounds, seen, reverted_ids = [], set(), []
     start, users, trace, evidence, errors = None, [], [], [], []
     last = last_line = None
 
@@ -1162,6 +1181,7 @@ def _antigravity(rows: list, sid: str) -> dict:
             raise ValueError(f"unsupported Antigravity step at line {line}")
         locator = f"antigravity:{sid}:{idx}"
         if typ == "USER_INPUT":
+            start = _ag_rewind(rounds, seen, reverted_ids, start, idx)
             if start is not None:
                 if _ag_final(last):
                     finish("completed")
@@ -1194,5 +1214,5 @@ def _antigravity(rows: list, sid: str) -> dict:
         finish("completed")
         start = None
     # The open round is named by its user input step, the part of its id that stays when it ends.
-    return {"rounds": rounds, "pending_tail": start is not None, "diagnostics": [],
+    return {"rounds": rounds, "pending_tail": start is not None, "diagnostics": [], "reverted": reverted_ids,
             "tail": {"id": str(start), "user": "\n\n".join(users)} if start is not None and users else None}

@@ -827,6 +827,25 @@ class DailyTests(unittest.TestCase):
                 assert integration.catchup(VAULT, limit=1, max_rounds=9, capture_new=False)['jobs']
         """)
 
+    def test_measure_counts_antigravity_inflow_rounds(self):
+        self.check_case("""
+            now = datetime.now(timezone.utc)
+            recent_ts = (now - timedelta(hours=2)).isoformat().replace('+00:00', 'Z')
+            old_ts = (now - timedelta(days=10)).isoformat().replace('+00:00', 'Z')
+            ag = VAULT.root / 'brain' / 'ag-inflow-1' / '.system_generated' / 'logs' / 'transcript_full.jsonl'
+            ag.parent.mkdir(parents=True)
+            rows = [
+                {'step_index': 0, 'source': 'USER_EXPLICIT', 'type': 'USER_INPUT', 'status': 'DONE', 'created_at': old_ts, 'content': '<USER_REQUEST>\\nold\\n</USER_REQUEST>'},
+                {'step_index': 1, 'source': 'MODEL', 'type': 'PLANNER_RESPONSE', 'status': 'DONE', 'created_at': old_ts, 'content': 'old-a'},
+                {'step_index': 2, 'source': 'USER_EXPLICIT', 'type': 'USER_INPUT', 'status': 'DONE', 'created_at': recent_ts, 'content': '<USER_REQUEST>\\nnew\\n</USER_REQUEST>'},
+                {'step_index': 3, 'source': 'MODEL', 'type': 'PLANNER_RESPONSE', 'status': 'DONE', 'created_at': recent_ts, 'content': 'new-a'},
+            ]
+            ag.write_text(''.join(json.dumps(r) + '\\n' for r in rows), encoding='utf-8')
+            conversation_capture.capture(VAULT, 'antigravity', 'ag-inflow-1', str(ag), 'proj', space='00_Scope/W1')
+            got = growth_daily._measure(VAULT, (now - timedelta(days=7)).timestamp())
+            assert got['inflow']['new_rounds'] == 1 and got['inflow']['old_rounds'] == 1, got
+        """)
+
 
 if __name__ == "__main__":
     unittest.main()

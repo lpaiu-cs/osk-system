@@ -39,7 +39,7 @@ RULES = (
      "root": "%LOCALAPPDATA%/Claude-Data/claude_pzs8sxrjxfjjc/scratch-workspaces",
      "shape": r"[0-9a-f-]{36}/[0-9a-f-]{36}/scratch-\d{4}-\d{2}-\d{2}-[0-9a-f]{6}",
      "note": "Claude 데스크톱 3.16부터의 scratch 작업 공간 — Store 설치의 데이터가 Claude-Data로 옮겨졌다"},
-    {"kind": "rule", "harness": "antigravity", "os": "nt", "version": "2.17.0",
+    {"kind": "rule", "harness": "antigravity", "os": "nt", "version": "2.36.0",
      "root": "~/.gemini/antigravity/playground", "shape": r"[a-z]+(?:-[a-z]+)+",
      "note": "Antigravity의 playground"},
 )
