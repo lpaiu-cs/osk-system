@@ -419,6 +419,21 @@ def _capture_source(vault: Vault, harness: str, conversation_id: str, transcript
             return _capture_failed(vault, p, s, exc, phase)
 
 
+def _check_round_prefix(harness: str, kept: list, rounds: list, parsed: dict) -> tuple[list, dict]:
+    """Verify the tracked prefix still matches `rounds`, allowing an Antigravity turn that
+    resumed on a SYSTEM_MESSAGE wakeup to stay open in `tail` until it finishes again (#425).
+    Returns `(reopened_entries, prior_by_identity)`."""
+    key = lambda rid: conversation_state.round_identity(harness, rid)
+    tail = parsed.get("tail")
+    reopened = ([kept[-1]] if harness == "antigravity" and tail and len(rounds) == len(kept) - 1
+                and key(kept[-1]["id"]) == key(tail["id"]) else [])
+    prefix = kept[:-1] if reopened else kept
+    ids = [key(r["id"]) for r in rounds]
+    if len(ids) != len(set(ids)) or ids[:len(prefix)] != [key(r["id"]) for r in prefix]:
+        raise ValueError("native round identity prefix changed; the review cursor was not moved")
+    return reopened, {key(r["id"]): r for r in kept}
+
+
 def _capture_apply(vault: Vault, p: Path, s: dict, parsed: dict, native_path: str, rules: dict | None) -> dict:
     """The read transcript into the cursor, under the state lock (`capture`)."""
     harness, conversation_id = s["harness"], s["conversation_id"]
@@ -467,26 +482,24 @@ def _capture_apply(vault: Vault, p: Path, s: dict, parsed: dict, native_path: st
                 rounds = rounds[:len(kept)]
             else:
                 del s["rewound"]
-        ids = [r["id"] for r in rounds]
-        if len(ids) != len(set(ids)) or ids[:len(kept)] != [r["id"] for r in kept]:
-            raise ValueError("native round identity prefix changed; the review cursor was not moved")
+        reopened, prior = _check_round_prefix(harness, kept, rounds, parsed)
         # Existing snapshots bind the saved entries: keep them, add the new turns.
         # An unreviewed original turn whose words changed under its ID is tracked
         # as it reads now, and snapshots taken before the change are dropped: no
         # review closes words the reviewer did not see. A reviewed turn keeps the
         # version its review judged. A reverted turn drops its snapshots the same way.
-        prior = {r["id"]: r for r in kept}
         tracked, changed = [], []
         for i, r in enumerate(rounds):
             hashes = turn_hashes(r, parsed.get("dialogue_v1"))
-            entry = prior.get(r["id"])
+            entry = prior.get(conversation_state.round_identity(harness, r["id"]))
             if (entry and raw.is_native(entry["ref"]) and entry["hash"] not in hashes
                     and i >= s["reviewed_count"]):
-                entry = {**entry, "hash": hashes[0]}
+                entry = {**entry, "id": r["id"], "completion": r["completion"], "hash": hashes[0]}
                 changed.append(i)
             tracked.append(entry or {
                 "id": r["id"], "ref": raw.native_ref(harness, conversation_id, conversation_state.turn_key(harness, r["id"])),
                 "completion": r["completion"], "hash": hashes[0], **({"cut": r["cut"]} if r.get("cut") else {})})
+        tracked.extend(reopened)
         s["rounds"] = tracked
         if rules:
             s.setdefault("turns_since", rules["since"])

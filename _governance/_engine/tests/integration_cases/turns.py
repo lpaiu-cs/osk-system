@@ -642,3 +642,102 @@ class TurnCases:
             row(4, {"type": "turn_end", "executionId": "exec-1", "stopReason": "end_turn"})]), encoding="utf-8")
         done = conversation_capture.capture(VAULT, "kiro", cid, str(kiro), self.sid, "00_Scope/W1")
         self.assertIn(f"native:kiro:{cid}:exec-1", done["pending_refs"])
+
+    def test_antigravity_async_resume_updates_unreviewed_turn_without_wedging_cursor(self):
+        # Issue #425: an Antigravity turn stops with an interim reply while a background
+        # task runs, then resumes after SYSTEM_MESSAGE under the same USER_INPUT step.
+        step = lambda i, typ, text="", **kw: {"step_index": i, "source": "x", "type": typ, "status": "DONE",
+                                              "content": text, **kw}
+        interim = [
+            step(168, "USER_INPUT", "<USER_REQUEST>\nrun background job\n</USER_REQUEST>"),
+            step(169, "PLANNER_RESPONSE", "", tool_calls=[{"name": "run_command", "args": {"cmd": "build"}}]),
+            step(170, "GENERIC", "started", status="RUNNING"),
+            step(172, "PLANNER_RESPONSE", "waiting for background job"),
+        ]
+        ag = self.antigravity(self.sid, interim)
+        first = conversation_capture.capture(VAULT, "antigravity", self.sid, str(ag), self.sid, "00_Scope/W1")
+        self.assertEqual((first["ok"], first["captured_rounds"], first["captured_through"]), (True, 1, "168"))
+        # While resumed steps are in flight, the round is back in tail: capture stays pending without error.
+        inflight = interim + [
+            step(173, "SYSTEM_MESSAGE", "background job done"),
+            step(174, "PLANNER_RESPONSE", "", tool_calls=[{"name": "view_file", "args": {"path": "out.log"}}]),
+        ]
+        self.antigravity(self.sid, inflight)
+        mid = conversation_capture.capture(VAULT, "antigravity", self.sid, str(ag), self.sid, "00_Scope/W1")
+        self.assertTrue(mid["ok"] and mid["capture_pending"] and mid["capture_error"] is None, mid)
+        with self.assertRaisesRegex(ValueError, "original turn changed"):
+            conversation_review.acknowledge(VAULT, "antigravity", self.sid, first["through"], "no_value", "stale")
+        # Once the resumed turn finishes and a new USER_INPUT arrives, capture refreshes the hash and drops
+        # the stale snapshot so review can close the updated turn.
+        resumed = inflight + [
+            step(175, "VIEW_FILE", "all green"),
+            step(507, "PLANNER_RESPONSE", "background job finished cleanly"),
+            step(508, "USER_INPUT", "<USER_REQUEST>\nnext question\n</USER_REQUEST>"),
+            step(509, "PLANNER_RESPONSE", "next answer"),
+        ]
+        self.antigravity(self.sid, resumed)
+        second = conversation_capture.capture(VAULT, "antigravity", self.sid, str(ag), self.sid, "00_Scope/W1")
+        self.assertEqual((second["ok"], second["captured_rounds"], second["changed"], second["appended"]),
+                         (True, 2, 1, 1))
+        self.assertFalse(second["capture_pending"])
+        self.assertIsNone(second["capture_error"])
+        with self.assertRaisesRegex(ValueError, "not an unreviewed snapshot"):
+            conversation_review.acknowledge(VAULT, "antigravity", self.sid, first["through"], "no_value", "stale")
+        closed = conversation_review.acknowledge(VAULT, "antigravity", self.sid, second["through"], "no_value", "ok")
+        self.assertEqual(closed["reviewed_rounds"], 2)
+        # A genuine prefix change (different USER_INPUT step) is still refused.
+        rewritten = [step(170, "USER_INPUT", "<USER_REQUEST>\nother\n</USER_REQUEST>"),
+                     step(171, "PLANNER_RESPONSE", "other")]
+        self.antigravity(self.sid, rewritten)
+        bad = conversation_capture.capture(VAULT, "antigravity", self.sid, str(ag), self.sid, "00_Scope/W1")
+        self.assertFalse(bad["ok"])
+        self.assertIn("native round identity prefix changed", bad["capture_error"])
+
+    def test_antigravity_legacy_start_end_cursor_recovers_and_verifies(self):
+        # Existing vaults stored `<start>:<end>` round IDs before #425; both unchanged
+        # snapshots and stuck resumed cursors must keep working seamlessly.
+        step = lambda i, typ, text="", **kw: {"step_index": i, "source": "x", "type": typ, "status": "DONE",
+                                              "content": text, **kw}
+        base = [
+            step(0, "USER_INPUT", "<USER_REQUEST>\nfirst\n</USER_REQUEST>"),
+            step(1, "PLANNER_RESPONSE", "first answer"),
+            step(168, "USER_INPUT", "<USER_REQUEST>\nrun job\n</USER_REQUEST>"),
+            step(172, "PLANNER_RESPONSE", "interim wait"),
+        ]
+        ag = self.antigravity(self.sid, base)
+        first = conversation_capture.capture(VAULT, "antigravity", self.sid, str(ag), self.sid, "00_Scope/W1")
+        # Rewrite the saved state to mimic a pre-#425 cursor with `start:end` IDs.
+        sp = conversation_state.state_path(VAULT, "antigravity", self.sid)
+        state = json.loads(sp.read_text(encoding="utf-8"))
+        state["rounds"][0]["id"] = "0:1"
+        state["rounds"][1]["id"] = "168:172"
+        state["reviewed_count"] = 1
+        legacy_snap = conversation_state.snapshot(state)
+        state["snapshots"] = {legacy_snap: {"count": 2, "prompt_count": 0}}
+        sp.write_text(json.dumps(state, ensure_ascii=False, sort_keys=True), encoding="utf-8")
+        # While unchanged, the legacy snapshot itself verifies cleanly even before recapture.
+        self.assertTrue(conversation_review._verify_native(VAULT, state, [state["rounds"][1]]))
+        # When the unreviewed legacy round `168:172` resumes through step 507, capture heals it.
+        extended = base + [
+            step(173, "SYSTEM_MESSAGE", "done"),
+            step(507, "PLANNER_RESPONSE", "final answer"),
+            step(508, "USER_INPUT", "<USER_REQUEST>\nfollow-up\n</USER_REQUEST>"),
+            step(509, "PLANNER_RESPONSE", "follow-up answer"),
+        ]
+        self.antigravity(self.sid, extended)
+        healed = conversation_capture.capture(VAULT, "antigravity", self.sid, str(ag), self.sid, "00_Scope/W1")
+        self.assertEqual((healed["ok"], healed["captured_rounds"], healed["changed"], healed["appended"]),
+                         (True, 3, 1, 1))
+        self.assertIsNone(healed["capture_error"])
+        closed = conversation_review.acknowledge(VAULT, "antigravity", self.sid, healed["through"], "no_value", "healed")
+        self.assertEqual(closed["reviewed_rounds"], 3)
+        # Even if an already-reviewed turn later gets extra steps, later turns still append cleanly.
+        after_review = extended + [
+            step(510, "SYSTEM_MESSAGE", "late notice"),
+            step(511, "PLANNER_RESPONSE", "late note"),
+            step(520, "USER_INPUT", "<USER_REQUEST>\nafter\n</USER_REQUEST>"),
+            step(521, "PLANNER_RESPONSE", "after answer"),
+        ]
+        self.antigravity(self.sid, after_review)
+        nxt = conversation_capture.capture(VAULT, "antigravity", self.sid, str(ag), self.sid, "00_Scope/W1")
+        self.assertEqual((nxt["ok"], nxt["captured_rounds"], nxt["appended"]), (True, 4, 1))
