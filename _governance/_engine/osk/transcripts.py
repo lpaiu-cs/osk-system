@@ -1147,7 +1147,7 @@ def _antigravity(rows: list, sid: str) -> dict:
     last = last_line = None
 
     def finish(completion, terminal=None):
-        rid = f"{start}:{last.get('step_index') if last else start}"
+        rid = str(start)  # USER_INPUT step; tail can grow on async wakeup (#425)
         agent = trace + _tool_evidence(evidence, f"antigravity:{sid}:{start}")
         if terminal is not None:
             agent.append(_dump(terminal))
