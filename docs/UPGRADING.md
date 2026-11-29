@@ -82,6 +82,20 @@ conversation review because of one batch (#420).
 - A single `growth run` that only dropped items now exits with 0. A store error while applying the packet is
   kept in `final_reviews.faults` and still fails the run (exit code 1).
 
+### v6.1.4
+
+Apply the update as usual. Your notes need no migration. This patch fixes hub/citation consistency and
+Antigravity harness bugs, and adjusts the Antigravity harness grade to match measured capabilities.
+
+- Fixed hub link generation and untracked conversation citation recording (#424).
+- Prevented the Antigravity conversation capture cursor from getting stuck when round IDs change on async
+  wakeup (#425).
+- Fixed Antigravity harness parity issues (#430, #431, #432): subagent session isolation, async
+  `PreInvocation` filtering, rewind `step_index` handling, `turn_at`/`growth_daily` inflow, `systemMessage`
+  injection, and the `hub-2.36.0` version check.
+- Adjusted Antigravity from B Grade to C Grade to reflect the lack of background `fork` KV-cache
+  inheritance and Windows `cmd /c` path-quoting constraints (#434).
+
 ## From v5.6 to v6.0
 
 v5.7.0 was not released. v6.0.0 adds no feature: it restructures the engine
