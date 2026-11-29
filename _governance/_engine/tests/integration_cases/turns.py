@@ -783,3 +783,53 @@ class TurnCases:
         self.assertEqual((done["pending_refs"], done["repair_pending"]), ([], {}))
         saved = json.loads(conversation_state.state_path(VAULT, "antigravity", self.sid).read_text(encoding="utf-8"))
         self.assertEqual(len(saved["reviews"]), 2)
+
+    def test_antigravity_resumed_repair_follows_offline_and_source_lost_policies(self):
+        # Review feedback on #426 (round 2): a resumed native repair follows native-turn
+        # offline gating, instructs offline reviewers to read the transcript via read_cited,
+        # and closes cleanly under source_lost after SOURCE_LOST_AFTER if the transcript disappears.
+        step = lambda i, typ, text="", **kw: {"step_index": i, "source": "x", "type": typ, "status": "DONE",
+                                              "content": text, **kw}
+        interim = [
+            step(168, "USER_INPUT", "<USER_REQUEST>\nstart async task\n</USER_REQUEST>"),
+            step(172, "PLANNER_RESPONSE", "running in background"),
+        ]
+        ag = self.antigravity(self.sid, interim)
+        first = conversation_capture.capture(VAULT, "antigravity", self.sid, str(ag), self.sid, "00_Scope/W1")
+        conversation_review.acknowledge(VAULT, "antigravity", self.sid, first["through"], "no_value", "interim")
+        resumed = interim + [
+            step(173, "SYSTEM_MESSAGE", "background done"),
+            step(507, "PLANNER_RESPONSE", "final decision after resume"),
+        ]
+        self.antigravity(self.sid, resumed)
+        reopened = conversation_capture.capture(VAULT, "antigravity", self.sid, str(ag), self.sid, "00_Scope/W1")
+        token = next(iter(reopened["repair_pending"]))
+        ref = f"native:antigravity:{self.sid}:168"
+        mine = lambda: [s for s in it._known_pending(VAULT, None)[0] if s["conversation_id"] == self.sid]
+        # While the transcript is still active (fresh mtime), offline workers skip the native repair.
+        self.assertEqual(mine(), [])
+        self.assertEqual(it.prompt(VAULT, "antigravity", self.sid, offline=True, include_organization=False)["pending_refs"], [])
+        # Once the transcript goes quiet (ended_source), offline workers select it and get read_cited instructions.
+        old_time = time.time() - conversation_capture.ENDED_AFTER - 10
+        os.utime(ag, (old_time, old_time))
+        self.assertEqual(len(mine()), 1)
+        job = it.prompt(VAULT, "antigravity", self.sid, offline=True, include_organization=False)
+        self.assertEqual((job["through"], job["pending_refs"]), (token, [ref]))
+        self.assertIn("read_cited", job["text"])
+        self.assertNotIn("원문을 다시 읽지 않는다", job["text"])
+        # If the transcript disappears for SOURCE_LOST_AFTER, source_lost closes the resumed repair too.
+        away = ag.with_name(ag.name + ".away")
+        ag.rename(away)
+        self.assertTrue(mine())  # first observation starts source_missing_since
+        with mock.patch.object(time, "time", return_value=time.time() + conversation_capture.SOURCE_LOST_AFTER + 1):
+            self.assertEqual(mine(), [])
+        lost_st = conversation_capture.status(VAULT, "antigravity", self.sid)
+        self.assertEqual(lost_st["source_lost"]["refs"], [ref])
+        self.assertEqual((lost_st["pending"], lost_st["pending_refs"], lost_st["repair_pending"]), (False, [], {}))
+        # Restoring the transcript reopens the resumed repair so it can be acknowledged.
+        away.rename(ag)
+        back = conversation_capture.capture(VAULT, "antigravity", self.sid, str(ag), self.sid, "00_Scope/W1")
+        self.assertIsNone(back["source_lost"])
+        self.assertEqual(back["pending_refs"], [ref])
+        closed = conversation_review.acknowledge(VAULT, "antigravity", self.sid, token, "no_value", "reviewed after return")
+        self.assertFalse(closed["pending"])

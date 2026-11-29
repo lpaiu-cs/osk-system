@@ -82,9 +82,10 @@ def _capture_recovery(vault: Vault, s: dict) -> dict:
 
 def state_view(vault: Vault, s: dict) -> dict:
     rs, n = s["rounds"], s["reviewed_count"]
-    repairs = s.get("repair_pending", {})
-    repair_refs = {ref for item in repairs.values() for ref in item["refs"]}
     lost = set((s.get("source_lost") or {}).get("refs", []))   # 원본 없이 검토할 수 없는 턴(#244)
+    repairs = {t: item for t, item in s.get("repair_pending", {}).items()
+               if not (item.get("resumed") and all(ref in lost for ref in item.get("refs", [])))}
+    repair_refs = {ref for item in repairs.values() for ref in item["refs"]}
     return {"ok": not bool(s["capture_error"]), "harness": s["harness"],
             "conversation_id": s["conversation_id"], "session": s["session"],
             "record": s["record"], "transcript_path": s["transcript_path"],
@@ -660,8 +661,11 @@ def source_clock(s: dict, missing: bool) -> bool:
         return True
     if now - s["source_missing_since"] < SOURCE_LOST_AFTER:
         return False
-    s["source_lost"] = {"since": s["source_missing_since"], "closed": now,
-                        "refs": [r["ref"] for r in s["rounds"][s["reviewed_count"]:] if raw.is_native(r["ref"])]}
+    resumed = [ref for item in s.get("repair_pending", {}).values() if item.get("resumed")
+               for ref in item.get("refs", []) if raw.is_native(ref)]
+    lost_refs = list(dict.fromkeys(
+        [r["ref"] for r in s["rounds"][s["reviewed_count"]:] if raw.is_native(r["ref"])] + resumed))
+    s["source_lost"] = {"since": s["source_missing_since"], "closed": now, "refs": lost_refs}
     s.update(capture_pending=False, capture_error=None)
     s.pop("capture_failure_phase", None)
     s.pop("capture_path", None)
