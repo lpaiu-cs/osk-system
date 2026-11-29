@@ -1,4 +1,4 @@
-"""Antigravity 어댑터 — C 등급: 시작·입력·종료 훅과 전사는 있으나 구독 fork(KV 캐시 승계)가 없고 Windows cmd 인용 제약이 있다.
+"""Antigravity 어댑터 — B 등급: 시작·입력·종료 훅과 전사를 지원하고, v6.2부터 `agy` CLI로 백그라운드 대화 검토를 돈다(구독 KV 캐시 승계는 없으며 Windows cmd 인용 제약이 있다).
 
 2026-11-30 이 기기의 Antigravity 2.0 앱(hub-2.36.0)과 agy CLI(1.5.13)에서 실측 확인했다.
   · 훅은 customization 루트의 `hooks.json`에서 읽는다 — 작업 폴더는 `.agents/hooks.json`,
@@ -38,6 +38,8 @@ class Antigravity(Adapter):
     name = "antigravity"
     title = "Antigravity"
     cli = ""                # 앱에는 판본을 주는 CLI가 없다 — `agy`는 별도 제품이다
+    fork = True             # v6.2: `agy` CLI로 백그라운드 대화 검토 지원 (KV 캐시 승계 없음)
+    fork_cli = "agy"
     verified = "2.36.0"
     guide = "Ab"            # 안내서 '선택: Antigravity 연결'
     reload = "Antigravity는 훅을 턴마다 다시 읽는다 — 새 대화에서 확인한다"

@@ -77,6 +77,22 @@ class UnreadablePacket(ValueError):
     이것뿐이다(#420) — 작업자 턴의 실패나 읽힌 묶음의 오류(manifest 불일치 등)는 다시 묻지 않는다."""
 
 
+def _final_text(events: list, final: dict) -> str:
+    if final.get("type") == "turn.completed":
+        starts = [i for i, event in enumerate(events) if event.get("type") == "turn.started"]
+        turn = events[starts[-1]:] if starts else []
+        items = [event.get("item", {}) for event in turn if event.get("type") == "item.completed"]
+        if (not items or not isinstance(items[-1], dict) or items[-1].get("type") != "agent_message"
+                or any(event.get("type") in {"error", "turn.failed"} for event in turn)):
+            raise ValueError("Codex has no successful final agent message")
+        return items[-1].get("text")
+    if final.get("type") == "result" and final.get("subtype") == "success" and final.get("is_error") is False:
+        return final.get("result")
+    if final.get("event") == "result" and isinstance(final.get("result"), dict) and final["result"].get("status") == "SUCCESS":
+        return final["result"].get("response")
+    raise ValueError("provider output has no successful final result")
+
+
 def _final_packet(output: Path) -> dict:
     """Read provider final messages, never JSON found inside tool output or prose."""
     if output.stat().st_size > 8 * 1024 * 1024:
@@ -97,18 +113,7 @@ def _final_packet(output: Path) -> dict:
     # summaries (`system`) and rate-limit notices. The answer is the last event that is not
     # such metadata; another assistant turn after a result still means no final result.
     final = next((event for event in reversed(events) if event.get("type") not in _TRAILING), {})
-    if final.get("type") == "turn.completed":
-        starts = [i for i, event in enumerate(events) if event.get("type") == "turn.started"]
-        turn = events[starts[-1]:] if starts else []
-        items = [event.get("item", {}) for event in turn if event.get("type") == "item.completed"]
-        if (not items or not isinstance(items[-1], dict) or items[-1].get("type") != "agent_message"
-                or any(event.get("type") in {"error", "turn.failed"} for event in turn)):
-            raise ValueError("Codex has no successful final agent message")
-        final_text = items[-1].get("text")
-    elif final.get("type") == "result" and final.get("subtype") == "success" and final.get("is_error") is False:
-        final_text = final.get("result")
-    else:
-        raise ValueError("provider output has no successful final result")
+    final_text = _final_text(events, final)
     if not isinstance(final_text, str):
         raise ValueError("provider final message is not text")
     packet = _message_packet(final_text)

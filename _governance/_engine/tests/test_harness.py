@@ -158,7 +158,7 @@ try:
 except conversation_capture.SubagentEvent as exc:
     assert 'Codex subagent' in str(exc), exc
 
-assert harness.NAMES == ('claude', 'codex', 'kiro', 'antigravity') and harness.fork_names() == ('claude', 'codex')
+assert harness.NAMES == ('claude', 'codex', 'kiro', 'antigravity') and harness.fork_names() == ('claude', 'codex', 'antigravity')
 try:
     conversation_state.conversation_key(VAULT, 'gemini', 'x')
     raise AssertionError('unknown harness accepted')
@@ -802,7 +802,7 @@ given = {'conversationId': sid, 'workspacePaths': [str(proj)], 'transcriptPath':
 out = json.loads(hook('claude_session_start.py', given))
 text = out['injectSteps'][0]['systemMessage']['systemMessage']
 assert text.startswith(f'[osk 세션 시작 — session="proj" · conversation="antigravity/{sid}"]'), text
-assert 'Antigravity has no subscription fork' in text, text
+assert 'subscription fork CLI is not configured' in text, text
 # PreInvocation runs before every model call: only the first after an input is osk's input.
 before = conversation_capture.status(VAULT, 'antigravity', sid)['prompt_count']
 assert hook('claude_prompt_submit.py', {**given, 'invocationNum': 3, 'initialNumSteps': 11}) == '{}'
@@ -856,7 +856,7 @@ got = {i['check']: i for i in rep['hosts'][0]['items']}
 assert got['MCP']['level'] == 'ok', got
 assert all(got[f'훅 {n}']['level'] == 'ok' for n in ('SessionStart', 'PreInvocation', 'Stop')), got
 assert got['판본']['level'] == 'info', got
-assert 'fork' not in got, got
+assert got['fork']['level'] == 'info', got
 # #432: normalize maps lastUserInput -> prompt, ambient_session reads ANTIGRAVITY_CONVERSATION_ID,
 # and ANTIGRAVITY_LS_VERSION is recorded in runs for doctor version checks.
 norm = harness.normalize({'conversationId': sid, 'workspacePaths': [str(proj)], 'lastUserInput': 'hello'})
@@ -888,6 +888,21 @@ con.close()
 assert hook('claude_session_start.py', {**given, 'conversationId': sub_sid, 'transcriptPath': str(sub_tx)},
             ANTIGRAVITY_CONVERSATION_ID=sub_sid) == '{}'
 assert not conversation_state.state_path(VAULT, 'antigravity', sub_sid).exists()
+# v6.2: Antigravity background conversation review via agy CLI (no KV-cache inheritance).
+from osk import growth_reviews, response_growth, worker_preflight
+ag_prof = response_growth.profile(VAULT, str(transcript), 'antigravity', sid)
+assert ag_prof['finals'] == ['0'] and not ag_prof['active'] and ag_prof['last_successful'], ag_prof
+ag_prof['cwd'] = str(root)
+fake_agy = root / 'agy.py'
+fake_agy.write_text('import sys; print("1.5.13")', encoding='utf-8')
+with mock.patch.object(worker_preflight, 'cli_query', return_value=subprocess.CompletedProcess(['agy'], 0, '1.5.13\n', '')):
+    cmd = response_growth.command(VAULT, {**ag_prof, 'model': 'gemini-4-hydrogen-medium'}, str(fake_agy), {})
+assert '-p=' in cmd and '--output-format' in cmd and 'stream-json' in cmd and '--model' in cmd, cmd
+ag_out = root / 'agy_out.jsonl'
+ag_out.write_text('{"event":"result","result":{"status":"SUCCESS","response":"{\\"osk_reviews\\":{\\"manifest\\":\\"m1\\"}}","usage":{"input_tokens":1000,"cache_read_tokens":0,"output_tokens":50}}}\n', encoding='utf-8')
+ag_usage = response_growth.cache_usage(ag_out, {'harness': 'antigravity'})
+assert ag_usage['measured'] and ag_usage['input_tokens'] == 1000 and ag_usage['cached_input_tokens'] == 0, ag_usage
+assert growth_reviews._final_packet(ag_out) == {'osk_reviews': {'manifest': 'm1'}}
 ''')
 
 

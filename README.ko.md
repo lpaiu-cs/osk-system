@@ -225,11 +225,11 @@ PYTHONPATH=_governance/_engine .venv/bin/python -m osk.cli search "프로젝트 
 ## Harness coverage
 
 자동 포착·주기 통합의 하네스 어댑터는 현재 **Codex·Claude Code (A 등급)**,
-**Kiro (B 등급)**, **Antigravity (C 등급)** 를 지원한다. KV 캐시를 승계하는
-백그라운드 구독 fork는 Codex와 Claude Code뿐이고, Kiro와 Antigravity는 현재 세션의
-9·15턴에 통합한다. Antigravity는 백그라운드 fork 캐시 승계가 불가능해(세션 내 검토 시
-~340k~470k 문맥 안에서 지연·컨텍스트가 소모되고, 별도 분기 시 첫 턴 ~64k~470k uncached
-입력 손실 발생) Windows `cmd /c` 경로 인용 제약까지 겹쳐 C 등급으로 분류한다.
+**Kiro·Antigravity (B 등급)** 를 지원한다. KV 캐시를 승계하는 백그라운드 구독 fork는
+Codex와 Claude Code뿐이다. Antigravity는 v6.2부터 `agy` CLI로 새 세션 백그라운드
+대화 검토를 지원해 원세션 컨텍스트 오염을 막고(KV 캐시 승계는 없음), `agy`가 없을 때만
+현재 세션 9·15턴 통합으로 fallback하며 Windows `cmd /c` 경로 인용 제약이 있다.
+Kiro는 현재 세션의 9·15턴에 통합한다.
 다른 MCP 클라이언트에서 도구를 호출할 수 있다는 사실만으로 세션 훅과 자율적인 지식
 성장이 연결되었다고 보지 않는다.
 
