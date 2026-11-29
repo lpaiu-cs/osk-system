@@ -16,7 +16,7 @@
   "isolated_excepts": 44,
   "oversize_functions": 107,
   "excess_lines": 950,
-  "excess_branches": 961,
+  "excess_branches": 960,
   "late_loads": 1
  },
  "upward_imports": {},
@@ -133,7 +133,7 @@
   ],
   "osk.conversation_cite:_cite": [
    91,
-   49
+   48
   ],
   "osk.conversation_cite:read_turns": [
    47,

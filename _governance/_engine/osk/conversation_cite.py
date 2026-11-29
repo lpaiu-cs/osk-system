@@ -32,10 +32,9 @@ def cite(vault: Vault, conversation: str, quote: str | None = None, turn: str | 
 
 def _cite(vault: Vault, p: Path, s: dict, harness: str, sid: str, quote, turn, note, session, space, user) -> dict:
     session = session or s["session"]
-    if not session:
-        raise ValueError("this conversation is not tracked yet; its hooks or `integration capture` set its session")
-    # 인용 기록은 루트 `_cited/` 한 자리다(헌법 4조 3항) — 인용에 착지도 결속도 필요 없다. 대화의
-    # 착지(`s["space"]`)는 검토의 문맥일 뿐이고, `space`는 호환 인자다.
+    # 인용 기록은 루트 `_cited/` 한 자리다(헌법 4조 3항) — 인용에 착지도 결속도 필요 없다. 훅이나
+    # `integration capture`가 아직 세션을 적지 못한 대화도 원본 전사가 있거나 호출자가 `user=`로
+    # 원문을 넘기면 인용할 수 있다(#424). 대화의 착지(`s["space"]`)는 검토의 문맥일 뿐이고, `space`는 호환 인자다.
     source = conversation_capture.locate_transcript(vault, harness, sid, s.get("capture_path") or s["transcript_path"])
     if not (source and Path(source).is_file()):
         source = None
@@ -43,7 +42,8 @@ def _cite(vault: Vault, p: Path, s: dict, harness: str, sid: str, quote, turn, n
         raise ValueError("the original transcript is readable; name the turn by quote or turn")
     if user is None:
         if not source:
-            raise ValueError("original transcript unavailable; pass user= to keep caller-supplied words")
+            raise ValueError("original transcript unavailable; check the <harness>/<conversation_id> "
+                             "from SessionStart or pass user= to keep caller-supplied words")
         parsed = transcripts.read(source, harness, sid, rules=conversation_capture.turn_rules(s))
         shown = parsed.get("dialogue_v1") or {}
         turns = [{"id": conversation_state.turn_key(harness, r["id"]), "user": shown.get(r["id"], r)["user"],
