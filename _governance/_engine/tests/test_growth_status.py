@@ -421,6 +421,41 @@ class GrowthStatusTests(unittest.TestCase):
             items = doctor._vault_items(VAULT, cli.published_tools)
             stats = next((i for i in items if i['check'] == '대장 크기'), None)
             assert stats and stats['level'] == 'info' and 'growth.jsonl' in stats['detail'], stats
+            # Concurrent completion of Domain B while applying Domain A must not be overwritten
+            # by a deferred review in the same batch (PR #429 review).
+            for title in ('DomA', 'DomB'):
+                assert write.create_node(VAULT, title, title, f'Body for {title}', 'test', space='00_Scope/W1')['ok']
+            idx = growth_plan.node_index(VAULT)
+            cands = []
+            for t in ('DomA', 'DomB'):
+                snap = growth_plan._snapshot(VAULT, idx, t)
+                cands.append({'key': growth_plan._key([snap]), 'sources': [snap], 'domains': []})
+            key_a, key_b = cands[0]['key'], cands[1]['key']
+            plan = core.ledger_append(growth_ledger.ledger_path(VAULT),
+                                      {'kind': 'plan', 'candidates': cands, 'scope_jobs': [], 'organization_jobs': []})
+            orig_lock = core.mutation_lock
+            releases = []
+            from contextlib import contextmanager
+            @contextmanager
+            def interleave_lock(v):
+                with orig_lock(v):
+                    yield
+                releases.append(1)
+                if len(releases) == 1:
+                    # Simulate another process completing key_b after key_a releases mutation_lock.
+                    core.ledger_append(growth_ledger.ledger_path(v), {
+                        'kind': 'review', 'key': key_b, 'manifest': plan['rid'],
+                        'candidate': cands[1], 'outcome': 'no_value', 'target': None,
+                        'reason': 'completed concurrently', 'distillation': None})
+            reviews = {'domain': [
+                {'key': key_a, 'outcome': 'no_value', 'reason': 'first'},
+                {'key': key_b, 'outcome': 'deferred', 'reason': 'stale deferral'},
+            ], 'scope': [], 'organization': [], 'eviction': [], 'recheck': []}
+            with patch.object(core, 'mutation_lock', side_effect=interleave_lock):
+                applied = growth_reviews._apply_reviews(VAULT, reviews, {'manifest': plan['rid']})
+            assert applied['domain'] == {key_a: 'recorded', key_b: 'already_complete'}, applied
+            latest_b = growth_ledger.latest_report(growth_ledger.ledger_records(VAULT), key_b, 'key')
+            assert latest_b and latest_b['outcome'] == 'no_value', latest_b
         ''')
 
 

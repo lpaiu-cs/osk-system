@@ -12,9 +12,9 @@ from .errors import LedgerDamage
 from .vault import Vault
 
 
-def review(vault: Vault, key: str, outcome: str, target: str | None = None, reason: str = "",
-           *, manifest: str) -> dict:
-    """Append a decision for a recorded, still-current comparison manifest."""
+def _review_locked(vault: Vault, rows: list[dict], idx, key: str, outcome: str,
+                   target: str | None, reason: str, manifest: str) -> dict:
+    """Append a Domain review while the caller holds `core.mutation_lock(vault)`."""
     if outcome not in {"preserved", "no_value", "deferred"}:
         raise ValueError("outcome must be preserved, no_value or deferred")
     if not isinstance(reason, str) or not reason.strip():
@@ -23,27 +23,35 @@ def review(vault: Vault, key: str, outcome: str, target: str | None = None, reas
         raise ValueError("the exact growth manifest is required")
     if outcome != "preserved" and target is not None:
         raise ValueError("only preserved decisions have a target")
+    matches = [(r, c) for r in rows if r.get("kind") == "plan"
+               and r.get("rid") == manifest
+               for c in r.get("candidates", []) if c.get("key") == key]
+    if not matches:
+        raise ValueError("candidate was not recorded by a growth run")
+    selected, candidate = matches[-1]
+    proof = None
+    if outcome == "preserved":
+        proof = growth_plan.preservation(vault, candidate, idx, target)
+        target = proof["target"]["name"]
+    # no_value·deferred는 비교 당시의 판단으로 받는다. 출처나 비교 맥락이 그 뒤 바뀌었으면
+    # _completed가 완료로 세지 않아 새 비교로 다시 고른다 — 보고를 버릴 까닭이 없다.
+    record = {"kind": "review", "key": key, "manifest": selected["rid"],
+              "candidate": candidate, "outcome": outcome, "target": target,
+              "reason": reason.strip(), "distillation": proof}
+    if proof:
+        cited = {s["ref"] for s in proof["sources"]}
+        record["omitted_sources"] = [s["id"] for s in candidate["sources"] if s["id"] not in cited]
+    return core.ledger_append(growth_ledger.ledger_path(vault), record)
+
+
+def review(vault: Vault, key: str, outcome: str, target: str | None = None, reason: str = "",
+           *, manifest: str, _locked: tuple | None = None) -> dict:
+    """Append a decision for a recorded, still-current comparison manifest."""
+    if _locked is not None:
+        return _review_locked(vault, _locked[0], _locked[1], key, outcome, target, reason, manifest)
     with core.mutation_lock(vault):
         rows, idx = growth_ledger.ledger_records(vault), growth_plan.node_index(vault)
-        matches = [(r, c) for r in rows if r.get("kind") == "plan"
-                   and r.get("rid") == manifest
-                   for c in r.get("candidates", []) if c.get("key") == key]
-        if not matches:
-            raise ValueError("candidate was not recorded by a growth run")
-        selected, candidate = matches[-1]
-        proof = None
-        if outcome == "preserved":
-            proof = growth_plan.preservation(vault, candidate, idx, target)
-            target = proof["target"]["name"]
-        # no_value·deferred는 비교 당시의 판단으로 받는다. 출처나 비교 맥락이 그 뒤 바뀌었으면
-        # _completed가 완료로 세지 않아 새 비교로 다시 고른다 — 보고를 버릴 까닭이 없다.
-        record = {"kind": "review", "key": key, "manifest": selected["rid"],
-                  "candidate": candidate, "outcome": outcome, "target": target,
-                  "reason": reason.strip(), "distillation": proof}
-        if proof:
-            cited = {s["ref"] for s in proof["sources"]}
-            record["omitted_sources"] = [s["id"] for s in candidate["sources"] if s["id"] not in cited]
-        return core.ledger_append(growth_ledger.ledger_path(vault), record)
+        return _review_locked(vault, rows, idx, key, outcome, target, reason, manifest)
 
 
 def strict_json(text: str):
@@ -338,20 +346,35 @@ def _failed(result: dict, label: str, exc: Exception) -> None:
         result["faults"].append(f"{label}: {exc}")
 
 
+def _ledger_sig(vault: Vault):
+    p = growth_ledger.ledger_path(vault)
+    try:
+        st = p.stat()
+        return (st.st_ino, st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
 def _apply_domain(vault: Vault, entries: list[dict], manifest: str, result: dict) -> None:
-    """Domain 검토 항목을 적용한다 — 성장 기록부와 노드 색인은 한 번만 읽는다(#319)."""
-    state = None
+    """Domain 검토 항목을 적용한다 — 완료 판정과 기록을 같은 변경 잠금 안에서 수행하고,
+    대장 파일이 바뀌지 않았을 때만 파싱 결과를 재사용한다(#319)."""
+    cached_sig, cached_rows = object(), None
     for entry in entries:
         key = entry["key"]
         try:
-            if state is None:
-                with core.mutation_lock(vault):
-                    state = (growth_ledger.ledger_records(vault), growth_plan.node_index(vault))
-            if growth_plan.completed(vault, key, state[0], state[1]):
-                result["domain"][key] = "already_complete"
-            else:
-                review(vault, **entry, manifest=manifest)
-                result["domain"][key] = "recorded"
+            with core.mutation_lock(vault):
+                sig = _ledger_sig(vault)
+                if sig != cached_sig or cached_rows is None:
+                    cached_rows = growth_ledger.ledger_records(vault)
+                    cached_sig = sig
+                idx = growth_plan.node_index(vault)
+                if growth_plan.completed(vault, key, cached_rows, idx):
+                    result["domain"][key] = "already_complete"
+                else:
+                    written = review(vault, **entry, manifest=manifest, _locked=(cached_rows, idx))
+                    cached_rows.append(written)
+                    cached_sig = _ledger_sig(vault)
+                    result["domain"][key] = "recorded"
         except (ValueError, OSError) as exc:
             _failed(result, f"Domain {key}", exc)
 
