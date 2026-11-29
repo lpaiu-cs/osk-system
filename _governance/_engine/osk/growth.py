@@ -23,6 +23,25 @@ from .vault import Vault
 SCOPE_ROUNDS_PER_JOB = 9
 
 
+# 대장(`growth.jsonl`)에 되싣지 않는 큰 작업 명세 필드 — 본문은 로컬 실행 폴더(`prompt.txt`)에 남는다(#319).
+_LEDGER_OMIT_SCOPE = frozenset({"prompt", "text", "last_review"})
+
+
+def _ledger_plan(planned: dict) -> dict:
+    """대장에 적을 계획 행 — 작업자 프롬프트와 반복 안내 본문을 빼고 판정·정체 추적에 필요한 필드만 남긴다."""
+    jobs = [{k: v for k, v in job.items() if k not in _LEDGER_OMIT_SCOPE}
+            for job in planned.get("scope_jobs", [])]
+    return {**planned, "scope_jobs": jobs}
+
+
+def _ledger_capture(catchup: dict) -> dict:
+    """대장 실행 행에 적을 포착 요약 — `plan.scope_jobs`와 겹치는 `jobs` 본문을 키 목록으로 접는다(#319)."""
+    out = {k: v for k, v in catchup.items() if k != "jobs"}
+    if "jobs" in catchup:
+        out["job_keys"] = [j["key"] for j in catchup["jobs"] if isinstance(j, dict) and "key" in j]
+    return out
+
+
 def _reading_plan(planned: dict) -> dict:
     # Keep the full manifest on disk for verification. Repeated hook instructions,
     # all-history refs and prior ACK bodies are not new work for the model.
@@ -299,7 +318,7 @@ def _progress(planned: dict, outcomes: dict, scope: dict, organization: dict, ev
 
 
 def _caught_up(vault: Vault, scope_job: dict | None, wanted: set, limit: int, scope_rounds: int, capture: bool,
-               exclude: set, scope_bundle: int) -> dict:
+               exclude: set, scope_bundle: int, rows: list[dict] | None = None) -> dict:
     """이번 실행이 볼 대화 검토 작업 — 대화에서 갈라진 실행은 제 대화 하나, 정기 실행은 밀린 대화들."""
     # A response-triggered fork owns one frozen conversation snapshot.
     # Daily runs retain their existing cross-conversation/Domain queue.
@@ -307,14 +326,15 @@ def _caught_up(vault: Vault, scope_job: dict | None, wanted: set, limit: int, sc
         catchup = {"ok": not bool(scope_job.get("capture_error")), "jobs": [scope_job], "remaining": 0}
     elif "scope_jobs" in wanted:
         catchup = integration.catchup(vault, limit=min(100, limit), max_rounds=scope_rounds,
-                                      tried=growth_plan.scope_tried(growth_ledger.ledger_records(vault)), capture_new=capture,
+                                      tried=growth_plan.scope_tried(growth_ledger.or_read(vault, rows)), capture_new=capture,
                                       exclude=exclude, bundle=scope_bundle)
     else:
         catchup = {"ok": True, "jobs": [], "remaining": 0}
     return catchup
 
 
-def _fork_scope(vault: Vault, scope_job: dict, planned: dict, limit: int) -> None:
+def _fork_scope(vault: Vault, scope_job: dict, planned: dict, limit: int,
+                rows: list[dict] | None = None) -> None:
     """대화에서 갈라진 실행이 제 scope에서 함께 맡는 것을 계획에 적는다 — 정기 실행이 없을 때만, 조직 검토
     하나와 재검토. 정기 실행이 있으면 둘 다 그쪽이 맡는다."""
     from . import write
@@ -326,12 +346,12 @@ def _fork_scope(vault: Vault, scope_job: dict, planned: dict, limit: int) -> Non
     planned["work_context"] = "stop:" + (scope or scope_job["session"])
     # 거듭 진척 없던 작업은 빼고 그 뒤의 후보로 채운다(#259). 자른 뒤에 빼면 뺀 작업이
     # 시도 기록을 남기지 않아 계속 앞에 서고, 뒤의 작업이 영영 뽑히지 않는다.
-    rows = growth_ledger.ledger_records(vault)
+    rows = growth_ledger.or_read(vault, rows)
     stalled = growth_plan.stalled(rows)
     # 정기 실행이 없으면 이 scope의 조직 검토와 재검토를 fork가 맡는다 — 그런 설치에서는 fork가 유일한 길이다.
     # 정기 실행이 있으면 붙이지 않는다: fork가 같은 scope에 노드를 쓰면 조직 검토는 미뤄야 하고(`_QUEUE_RULES`),
     # 쓰지 않아도 대화 검토에 밀려 판정 없이 남았다(fork에 붙은 224건 가운데 143건).
-    alone = not growth_ledger.daily_active(vault)
+    alone = not growth_ledger.daily_active(vault, rows=rows)
     planned["organization_jobs"] = growth_plan.skip_stalled(
         organization.pending(vault, scopes, limit=min(len(scopes), 20)) if scopes and alone else [],
         stalled, 1, planned)
@@ -430,9 +450,9 @@ def _observe(vault: Vault, planned: dict, manifest: dict) -> tuple:
         for job in planned["scope_jobs"]}
     organization_outcomes = {job["key"]: organization.status(vault, job, idx)
                              for job in planned["organization_jobs"]}
-    eviction_outcomes = {job["key"]: growth_plan.eviction_status(vault, job, idx)
+    eviction_outcomes = {job["key"]: growth_plan.eviction_status(vault, job, idx, growth_rows=rows, growth_par=par)
                          for job in planned["eviction_jobs"]}
-    recheck_outcomes = {job["key"]: growth_plan.recheck_status(vault, job, idx)
+    recheck_outcomes = {job["key"]: growth_plan.recheck_status(vault, job, idx, growth_rows=rows)
                         for job in planned["recheck_jobs"]}
     return receipts, outcomes, scope_outcomes, organization_outcomes, eviction_outcomes, recheck_outcomes
 
@@ -498,7 +518,8 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
                     rechecks.ensure_baseline(vault, carry=True)
                 except Exception:      # 격리: 못 적으면 그 근거들이 후보로 남을 뿐이다
                     pass
-                planned = (growth_plan.plan_locked(vault, min(growth_plan.MAX_LIMIT, limit + len(exclude)))
+                rows = growth_ledger.ledger_records(vault)
+                planned = (growth_plan.plan_locked(vault, min(growth_plan.MAX_LIMIT, limit + len(exclude)), rows)
                            if scope_job is None and wanted - {"scope_jobs"} else
                            {"candidates": [], "scope_jobs": [], "organization_jobs": []})
                 if scope_job is None:
@@ -509,19 +530,18 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
                                             if key in wanted and j["key"] not in exclude]
                 if daily:
                     planned["daily"] = daily
-                planned["work_context"] = "daily" if scope_job is None else "stop:unbound"
                 # Queue ownership is not the trigger. Keep older `daily` semantics for
                 # selection/fallback, and record only the caller's explicit attribution.
-                planned["invocation"] = invocation
-                planned["engine_rev"] = core.epoch.loaded()
+                planned.update(work_context="daily" if scope_job is None else "stop:unbound",
+                               invocation=invocation, engine_rev=core.epoch.loaded())
                 if scope_job is not None and scope_job.get("session"):
-                    _fork_scope(vault, scope_job, planned, limit)
+                    _fork_scope(vault, scope_job, planned, limit, rows)
                 planned["scope_jobs"] = catchup["jobs"] if scope_bundle else catchup["jobs"][:limit]
                 planned["scope_remaining"] = catchup.get("remaining", 0)
                 # A Stop fork may organize only its own Scope. It reuses this one
                 # worker/deadline; no other conversation or Domain is selected.
                 growth_plan.select_work(planned, max(limit, len(planned["scope_jobs"]))
-                             + bool(scope_job and planned["organization_jobs"]), growth_ledger.ledger_records(vault))
+                             + bool(scope_job and planned["organization_jobs"]), rows)
                 planned["scope_remaining"] += planned["queued_not_selected"]["scope_jobs"]
                 planned["timeout_seconds"] = timeout
                 if drafter := _drafter(command):
@@ -529,7 +549,7 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
                 if not any(planned[key] for key in growth_ledger.QUEUES):
                     if not catchup.get("ok"):
                         return {"ok": False, "state": "capture_pending", "selected": 0,
-                                "capture": catchup}
+                                "capture": _ledger_capture(catchup)}
                     return {"ok": True, "state": "skipped", "selected": 0}
                 if not checked["ok"]:
                     return checked
@@ -538,7 +558,7 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
                 attempt = uuid.uuid4().hex
                 for candidate in planned["candidates"]:
                     candidate["distill_key"] = f"growth:{attempt}:{candidate['key']}"
-                manifest = core.ledger_append(growth_ledger.ledger_path(vault), {"kind": "plan", **planned})
+                manifest = core.ledger_append(growth_ledger.ledger_path(vault), {"kind": "plan", **_ledger_plan(planned)})
                 organization.record_attempts(vault, planned["organization_jobs"])
             planned["manifest"] = manifest["rid"]
             directory = core.resolve_in_root(vault, Path(".osk/growth/runs") / manifest["rid"])
@@ -584,7 +604,7 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
                           "eviction_outcomes": eviction_outcomes,
                           "recheck_outcomes": recheck_outcomes,
                           "final_reviews": final_reviews, **({"retry": retry} if retry else {}),
-                          "capture": catchup,
+                          "capture": _ledger_capture(catchup),
                           "output": core.posix_rel(directory, vault.root)}
                 core.ledger_append(growth_ledger.ledger_path(vault), result)
             return result
