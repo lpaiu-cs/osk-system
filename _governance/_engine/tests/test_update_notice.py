@@ -409,12 +409,12 @@ def start(sid):
     return json.loads(r.stdout.decode('utf-8'))
 first = start('a1')
 assert 'systemMessage' not in first, first
-text = first['injectSteps'][0]['ephemeralMessage']
+text = first['injectSteps'][0]['systemMessage']['systemMessage']
 line = text[text.index('[osk 새 릴리스 — v4.10.0 · 이 vault v4.0.0]'):]
 assert '사용자에게 한 줄로 전한다' in line and 'osk 업데이트해 줘' in line, line
 assert '전했으면 ' + core.cli_command(VAULT, 'update', '--ack', 'v4.10.0') in line.replace('`', ''), line
 second = start('a2')      # shown, but not acked: the next conversation hears it again
-assert '[osk 새 릴리스' in second['injectSteps'][0]['ephemeralMessage'], second
+assert '[osk 새 릴리스' in second['injectSteps'][0]['systemMessage']['systemMessage'], second
 ''')
 
     def test_the_ack_is_kept_on_this_device_and_reaches_the_others_by_sync(self):

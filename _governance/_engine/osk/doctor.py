@@ -244,7 +244,7 @@ def _delivery(start: dict | None, overview: dict) -> dict | None:
                  "저장소 이름으로 답해야 한다")
 
 
-def _version(vault: Vault, adapter, cli: str | None) -> dict:
+def _version(vault: Vault, adapter, cli: str | None, ran: dict | None = None) -> dict:
     version, source = None, ""
     try:
         path = conversation_capture.recent_transcript(vault, adapter.name)
@@ -260,6 +260,12 @@ def _version(vault: Vault, adapter, cli: str | None) -> dict:
             version, source = adapter.parse_version(r.stdout.strip()), "PATH CLI"
         except (OSError, subprocess.TimeoutExpired):
             pass
+    if not version and isinstance(ran, dict):
+        for ev in ("start", "input", "stop"):
+            v = (ran.get(ev) or {}).get("version")
+            if isinstance(v, str) and v:
+                version, source = v, "최근 훅 실행"
+                break
     if not version:
         asked = f"포착한 대화도 PATH의 `{adapter.cli}`도" if adapter.cli else "판본을 물을 CLI가 없고 포착한 대화도"
         return _item("info", "판본", f"알 수 없다 — {asked} 판본을 주지 않았다 (검증 {adapter.verified})")
@@ -312,7 +318,7 @@ def _host(vault: Vault, adapter, records: dict) -> dict:
     delivery = _delivery(ran.get("start"), records["overview"])
     if delivery:
         items.append(delivery)
-    items.append(_version(vault, adapter, cli))
+    items.append(_version(vault, adapter, cli, ran))
     if adapter.fork:
         items.append(_fork(vault, adapter))
     return {**head, "in_use": True, "items": items}
