@@ -477,6 +477,26 @@ def _track_rounds(harness: str, conversation_id: str, s: dict, rounds: list, pri
     return tracked, changed, resumed
 
 
+_REVERT_ERROR = {
+    "codex": "Codex reverted a reviewed turn (thread/revert); the review cursor was not moved",
+    "antigravity": "Antigravity rewound past a reviewed turn; the review cursor was not moved",
+}
+
+
+def _apply_reverted(harness: str, s: dict, kept: list, rounds: list, reverted_set: set) -> tuple[list, list, list]:
+    by_id = {r["id"]: r for r in rounds}
+    if len(by_id) != len(rounds):
+        raise ValueError("native round identity prefix changed; the review cursor was not moved")
+    gone = [i for i, r in enumerate(kept) if r["id"] not in by_id]
+    if any(kept[i]["id"] not in reverted_set for i in gone):
+        raise ValueError("native round identity prefix changed; the review cursor was not moved")
+    if (gone and gone[0] < s["reviewed_count"]) or any(r["id"] in reverted_set for r in kept[:s["reviewed_count"]]):
+        raise ValueError(_REVERT_ERROR.get(harness, "Claude rewound past a reviewed turn; the review cursor was not moved"))
+    kept = [r for r in kept if r["id"] in by_id]
+    known = {r["id"] for r in kept}
+    return kept, gone, [by_id[r["id"]] for r in kept] + [r for r in rounds if r["id"] not in known]
+
+
 def _capture_apply(vault: Vault, p: Path, s: dict, parsed: dict, native_path: str, rules: dict | None) -> dict:
     """The read transcript into the cursor, under the state lock (`capture`)."""
     harness, conversation_id = s["harness"], s["conversation_id"]
@@ -499,24 +519,7 @@ def _capture_apply(vault: Vault, p: Path, s: dict, parsed: dict, native_path: st
         rounds = _inherited_rounds(vault, s, parsed["rounds"], parsed.get("dialogue_v1"))
         kept, gone = s["rounds"], []
         if harness == "codex" or parsed.get("reverted"):
-            by_id = {r["id"]: r for r in rounds}
-            if len(by_id) != len(rounds):
-                raise ValueError("native round identity prefix changed; the review cursor was not moved")
-            # Codex `thread/revert` keeps an earlier page only up to a turn (#208), and a Claude
-            # rewind leaves its dropped branch behind (#235): an unreviewed turn either took out
-            # leaves the cursor as if it had never been tracked. Any other missing turn is a
-            # changed prefix.
-            gone = [i for i, r in enumerate(kept) if r["id"] not in by_id]
-            if any(kept[i]["id"] not in parsed.get("reverted", ()) for i in gone):
-                raise ValueError("native round identity prefix changed; the review cursor was not moved")
-            if gone and gone[0] < s["reviewed_count"]:
-                raise ValueError("Codex reverted a reviewed turn (thread/revert); the review cursor was not moved"
-                                 if harness == "codex" else
-                                 "Claude rewound past a reviewed turn; the review cursor was not moved")
-            kept = [r for r in kept if r["id"] in by_id]
-            # A recovered past turn follows the turns already tracked: keep the saved order.
-            known = {r["id"] for r in kept}
-            rounds = [by_id[r["id"]] for r in kept] + [r for r in rounds if r["id"] not in known]
+            kept, gone, rounds = _apply_reverted(harness, s, kept, rounds, set(parsed.get("reverted", ())))
         if s.get("rewound"):
             # Turns a rewind into a copy left behind (`_fork_rewound`) stay out until the
             # conversation goes on past them; then they come back to review with the new turns.
@@ -686,6 +689,42 @@ def ended_source(vault: Vault, s: dict) -> str | None:
     return None
 
 
+def _antigravity_turn_at(native_path: str, sid: str, want: set[str], bounded: bool) -> float | None:
+    found = {}
+    try:
+        for line in transcripts.native_lines(native_path, "antigravity", sid):
+            if b'"USER_INPUT"' not in line:
+                continue
+            row = json.loads(line)
+            if row.get("type") == "USER_INPUT" and row.get("step_index") is not None and isinstance(row.get("created_at"), str):
+                key = str(row["step_index"])
+                if key in want:
+                    found[key] = datetime.fromisoformat(row["created_at"].replace("Z", "+00:00")).timestamp()
+    except (OSError, ValueError):
+        return None
+    if bounded and not want <= found.keys():
+        return None
+    return min(found.values()) if found else None
+
+
+def _claude_turn_at(native_path: str, sid: str, want: set[str], bounded: bool) -> float | None:
+    found = []
+    try:
+        for line in transcripts.native_lines(native_path, "claude", sid):
+            for uuid in [u for u in want if u.encode() in line]:
+                row = json.loads(line)
+                if row.get("uuid") == uuid and isinstance(row.get("timestamp"), str):
+                    found.append(datetime.fromisoformat(row["timestamp"].replace("Z", "+00:00")).timestamp())
+                    want.discard(uuid)
+            if not want:
+                break
+    except (OSError, ValueError):
+        return None
+    if bounded and want:
+        return None
+    return min(found) if found else None
+
+
 def turn_at(s: dict, native_path: str | None, refs: list[str] | None = None) -> float | None:
     """다음에 검토할 턴의 원래 시각(epoch 초). 복구 대기면 그 대상 가운데 가장 이른 턴이다.
     `refs`를 주면 그 턴들 가운데 가장 이른 시각이고, 한 턴이라도 모르면 None이다 — 증거 조회가
@@ -708,23 +747,11 @@ def turn_at(s: dict, native_path: str | None, refs: list[str] | None = None) -> 
         if not all(re.match(core.RID_RE, t) for t in turns):
             return None
         return min(int(t.replace("-", "")[:12], 16) / 1000 for t in turns)
-    if s["harness"] != "claude" or not native_path:
-        return None
-    want, found = {i.split(":", 1)[0] for i in ids}, []
-    try:
-        for line in transcripts.native_lines(native_path, s["harness"], s["conversation_id"]):
-            for uuid in [u for u in want if u.encode() in line]:
-                row = json.loads(line)
-                if row.get("uuid") == uuid and isinstance(row.get("timestamp"), str):
-                    found.append(datetime.fromisoformat(row["timestamp"].replace("Z", "+00:00")).timestamp())
-                    want.discard(uuid)
-            if not want:
-                break
-    except (OSError, ValueError):
-        return None
-    if refs is not None and want:
-        return None
-    return min(found) if found else None
+    if s["harness"] == "antigravity" and native_path:
+        return _antigravity_turn_at(native_path, s["conversation_id"], {i.split(":", 1)[0] for i in ids}, refs is not None)
+    if s["harness"] == "claude" and native_path:
+        return _claude_turn_at(native_path, s["conversation_id"], {i.split(":", 1)[0] for i in ids}, refs is not None)
+    return None
 
 
 class SubagentEvent(Exception):

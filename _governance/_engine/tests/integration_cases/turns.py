@@ -856,3 +856,46 @@ class TurnCases:
         self.assertIn(st["through"], reopened["repair_pending"])
         done = conversation_review.acknowledge(VAULT, "claude", self.sid, st["through"], "no_value", "rechecked record")
         self.assertFalse(done["pending"])
+
+    def test_antigravity_rewind_drops_unreviewed_branch_and_rejects_reviewed(self):
+        ag = self.antigravity(self.sid, [
+            {"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE",
+             "created_at": "2026-11-29T10:00:00Z", "content": "<USER_REQUEST>\nq1\n</USER_REQUEST>"},
+            {"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+             "created_at": "2026-11-29T10:00:05Z", "content": "a1"},
+        ])
+        first = conversation_capture.capture(VAULT, "antigravity", self.sid, str(ag), self.sid, "00_Scope/W1")
+        self.assertEqual(first["captured_rounds"], 1)
+        from datetime import datetime
+        s = conversation_state.load_state(VAULT, conversation_state.state_path(VAULT, "antigravity", self.sid), "antigravity", self.sid)
+        self.assertAlmostEqual(conversation_capture.turn_at(s, str(ag), [first["pending_refs"][0]]),
+                               datetime.fromisoformat("2026-11-29T10:00:00+00:00").timestamp())
+        # Review round 0, capture unreviewed round 2, then rewind at step 2: capture recovers cleanly.
+        snap = it.prompt(VAULT, "antigravity", self.sid, offline=True, include_organization=False)
+        conversation_review.acknowledge(VAULT, "antigravity", self.sid, snap["through"], "no_value", "ok")
+        ag.write_text(ag.read_text(encoding="utf-8") + "\n".join([
+            json.dumps({"step_index": 2, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE",
+                        "created_at": "2026-11-29T10:01:00Z", "content": "<USER_REQUEST>\nq2-old\n</USER_REQUEST>"}),
+            json.dumps({"step_index": 3, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+                        "created_at": "2026-11-29T10:01:05Z", "content": "a2-old"}),
+        ]) + "\n", encoding="utf-8")
+        mid = conversation_capture.capture(VAULT, "antigravity", self.sid, str(ag), self.sid, "00_Scope/W1")
+        self.assertEqual(mid["captured_rounds"], 2)
+        ag.write_text(ag.read_text(encoding="utf-8") + "\n".join([
+            json.dumps({"step_index": 2, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE",
+                        "created_at": "2026-11-29T10:02:00Z", "content": "<USER_REQUEST>\nq2-new\n</USER_REQUEST>"}),
+            json.dumps({"step_index": 3, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+                        "created_at": "2026-11-29T10:02:05Z", "content": "a2-new"}),
+        ]) + "\n", encoding="utf-8")
+        second = conversation_capture.capture(VAULT, "antigravity", self.sid, str(ag), self.sid, "00_Scope/W1")
+        self.assertTrue(second["ok"], second)
+        self.assertEqual(second["captured_rounds"], 2)
+        # Rewinding past reviewed round 0 is rejected cleanly.
+        ag.write_text(ag.read_text(encoding="utf-8") + "\n".join([
+            json.dumps({"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE",
+                        "created_at": "2026-11-29T10:03:00Z", "content": "<USER_REQUEST>\nq1-new\n</USER_REQUEST>"}),
+            json.dumps({"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+                        "created_at": "2026-11-29T10:03:05Z", "content": "a1-new"}),
+        ]) + "\n", encoding="utf-8")
+        bad = conversation_capture.capture(VAULT, "antigravity", self.sid, str(ag), self.sid, "00_Scope/W1")
+        self.assertIn("Antigravity rewound past a reviewed turn", bad["capture_error"] or "")

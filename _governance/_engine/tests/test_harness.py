@@ -202,7 +202,7 @@ kiro = harness.get('kiro')
 assert kiro.hook_output('input', 't', 'm') == 't' and kiro.hook_notice('stop', 'm') == ''
 # Antigravity takes JSON only: context is an injected step, and a silent call is `{}`.
 ag = harness.get('antigravity')
-assert json.loads(ag.hook_output('start', 't', 'm')) == {'injectSteps': [{'ephemeralMessage': 't'}]}
+assert json.loads(ag.hook_output('start', 't', 'm')) == {'injectSteps': [{'systemMessage': {'systemMessage': 't'}}]}
 assert ag.hook_output('input', '') == ag.hook_output('stop', 't') == ag.hook_notice('stop', 'm') == ag.silence == '{}'
 assert ag.fires('input', {'invocationNum': 0}) and not ag.fires('input', {'invocationNum': 2})
 assert ag.fires('start', {}) and ag.fires('stop', {'invocationNum': 3})
@@ -791,16 +791,16 @@ hooks_home = home / '.gemini' / 'config'
 hooks_home.mkdir(parents=True, exist_ok=True)
 def hook(name, payload, **extra):
     # Antigravity runs a hook in the folder of its hooks.json, not in the workspace.
+    env = {**os.environ, 'ANTIGRAVITY_LS_VERSION': '', 'ANTIGRAVITY_CONVERSATION_ID': sid, **extra}
     r = subprocess.run([py, str(tested_hooks / name)], input=json.dumps(payload).encode('utf-8'),
-                       capture_output=True, timeout=120, cwd=str(hooks_home),
-                       env={**os.environ, 'ANTIGRAVITY_CONVERSATION_ID': sid, **extra})
+                       capture_output=True, timeout=120, cwd=str(hooks_home), env=env)
     assert r.returncode == 0, r.stderr
     return r.stdout.decode('utf-8')
 given = {'conversationId': sid, 'workspacePaths': [str(proj)], 'transcriptPath': str(transcript),
          'artifactDirectoryPath': str(transcript.parents[2]), 'modelName': 'gemini-3.8-flash-high'}
 # The start hook injects the context as a step; the session key comes from the workspace.
 out = json.loads(hook('claude_session_start.py', given))
-text = out['injectSteps'][0]['ephemeralMessage']
+text = out['injectSteps'][0]['systemMessage']['systemMessage']
 assert text.startswith(f'[osk 세션 시작 — session="proj" · conversation="antigravity/{sid}"]'), text
 assert 'Antigravity has no subscription fork' in text, text
 # PreInvocation runs before every model call: only the first after an input is osk's input.
@@ -857,6 +857,37 @@ assert got['MCP']['level'] == 'ok', got
 assert all(got[f'훅 {n}']['level'] == 'ok' for n in ('SessionStart', 'PreInvocation', 'Stop')), got
 assert got['판본']['level'] == 'info', got
 assert 'fork' not in got, got
+# #432: normalize maps lastUserInput -> prompt, ambient_session reads ANTIGRAVITY_CONVERSATION_ID,
+# and ANTIGRAVITY_LS_VERSION is recorded in runs for doctor version checks.
+norm = harness.normalize({'conversationId': sid, 'workspacePaths': [str(proj)], 'lastUserInput': 'hello'})
+assert norm['prompt'] == 'hello'
+with mock.patch.dict(os.environ, {'ANTIGRAVITY_CONVERSATION_ID': sid}):
+    assert ag.ambient_session() == sid
+assert hook('claude_session_start.py', {**given, 'conversationId': 'ag-ver-1'},
+            ANTIGRAVITY_CONVERSATION_ID='ag-ver-1', ANTIGRAVITY_LS_VERSION='hub-2.99.0')
+ver_rep = {i['check']: i for i in doctor.report(VAULT, 'antigravity')['hosts'][0]['items']}
+assert ver_rep['판본']['level'] == 'warn' and '2.99.0' in ver_rep['판본']['detail'], ver_rep['판본']
+# #431: PreInvocation(invocationNum=0) after PLANNER_RESPONSE / SYSTEM_MESSAGE(SYSTEM) is an async wakeup.
+before_wake = conversation_capture.status(VAULT, 'antigravity', sid)['prompt_count']
+wake_tx = rows(transcript.with_name('wake.jsonl').parent / 'transcript_full.jsonl',
+               {'step_index': 0, 'source': 'USER_EXPLICIT', 'type': 'USER_INPUT', 'status': 'DONE', 'content': '<USER_REQUEST>\nhi\n</USER_REQUEST>'},
+               {'step_index': 1, 'source': 'MODEL', 'type': 'PLANNER_RESPONSE', 'status': 'DONE', 'content': 'working'})
+assert hook('claude_prompt_submit.py', {**given, 'transcriptPath': str(wake_tx), 'invocationNum': 0}) == '{}'
+assert conversation_capture.status(VAULT, 'antigravity', sid)['prompt_count'] == before_wake
+# #430: subagent listed in conversation_summaries.db exits silently without recording runs or state.
+import sqlite3
+sub_sid = 'sub-agent-0001'
+sub_tx = home / '.gemini' / 'antigravity' / 'brain' / sub_sid / '.system_generated' / 'logs' / 'transcript_full.jsonl'
+rows(sub_tx, {'step_index': 0, 'source': 'USER_EXPLICIT', 'type': 'USER_INPUT', 'status': 'DONE', 'content': 'research'})
+db_path = home / '.gemini' / 'antigravity' / 'conversation_summaries.db'
+con = sqlite3.connect(db_path)
+con.execute('CREATE TABLE IF NOT EXISTS conversation_summaries (conversation_id TEXT PRIMARY KEY, parent_conversation_id TEXT, nesting_depth INTEGER)')
+con.execute('INSERT INTO conversation_summaries VALUES (?, ?, ?)', (sub_sid, sid, 1))
+con.commit()
+con.close()
+assert hook('claude_session_start.py', {**given, 'conversationId': sub_sid, 'transcriptPath': str(sub_tx)},
+            ANTIGRAVITY_CONVERSATION_ID=sub_sid) == '{}'
+assert not conversation_state.state_path(VAULT, 'antigravity', sub_sid).exists()
 ''')
 
 
