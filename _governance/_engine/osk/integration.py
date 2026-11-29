@@ -91,7 +91,7 @@ def _known_pending(vault: Vault, limit: int | None, tried=None) -> tuple[list, i
             # as before: compressing a rollout keeps its fingerprint (#203). Other errors wait
             # for a change — retrying an unchanged source only repeats them.
             retry = current["capture_recovery"]["state"] == "retryable"
-            if (changed or retry or current["repair_pending"]
+            if (changed or retry or any(not r.get("resumed") for r in current["repair_pending"].values())
                     or any(not raw.is_native(ref) for ref in pending)
                     or (pending or idle_tail) and conversation_capture.ended_source(vault, s)):
                 at = conversation_capture.turn_at(s, native_path)
@@ -277,9 +277,10 @@ def catchup(vault: Vault, limit: int = 20, *, max_rounds: int = conversation_sta
             "awaiting_native": awaiting_native}
 
 
-def _select_repair(s: dict, p, st: dict, max_rounds: int) -> None:
+def _select_repair(s: dict, p, st: dict, max_rounds: int, tokens: list | None = None) -> None:
     """정정으로 다시 열린 검토 가운데 가장 이른 것을 이번 범위로 삼는다."""
-    token = min(s["repair_pending"], key=lambda t: (s["snapshots"][t]["count"], t))
+    pool = s["repair_pending"] if tokens is None else tokens
+    token = min(pool, key=lambda t: (s["snapshots"][t]["count"], t))
     repair = s["repair_pending"][token]
     if len(repair["refs"]) > max_rounds:
         # Split the obligation itself, not just its displayed refs. Each
@@ -306,19 +307,29 @@ def _select_repair(s: dict, p, st: dict, max_rounds: int) -> None:
     st["repair"] = s["repair_pending"][token]
 
 
+def _eligible_repairs(s: dict, offline: bool, ended) -> list:
+    """이번 검토 경로가 처리할 수 있는 복구 대기 토큰 — 비동기 재개 원본 턴은 일반 원본 턴과 같이
+    오프라인에서는 대화가 조용해졌을 때만 고르고, 원본 소실로 닫힌 턴은 뺀다(#425)."""
+    lost = set((s.get("source_lost") or {}).get("refs", []))
+    return [t for t, item in s.get("repair_pending", {}).items()
+            if not item.get("resumed")
+            or (not offline or ended) and not all(ref in lost for ref in item.get("refs", []))]
+
+
 def _select_range(vault: Vault, s: dict, p, st: dict, max_rounds: int, offline: bool) -> None:
     """이번 검토가 볼 범위를 고르고 그 snapshot을 상태에 적는다 — `through`·`pending_refs`·`remaining_rounds`."""
     count = min(len(s["rounds"]), s["reviewed_count"] + max_rounds)
+    ended = conversation_capture.ended_source(vault, s) if offline else None
     if offline:
         # A worker without this conversation takes stored rounds, and original turns
         # only once the conversation has ended on this device (Mechanism §9-4 3항).
-        ended = conversation_capture.ended_source(vault, s)
         stored = s["reviewed_count"]
         while stored < count and (ended or not raw.is_native(s["rounds"][stored]["ref"])):
             stored += 1
         count = stored
-    if s.get("repair_pending"):
-        _select_repair(s, p, st, max_rounds)
+    repairs = _eligible_repairs(s, offline, ended)
+    if repairs:
+        _select_repair(s, p, st, max_rounds, repairs)
     elif count > s["reviewed_count"]:
         selected = {**s, "rounds": s["rounds"][:count]}
         token = conversation_state.snapshot(selected)
@@ -539,7 +550,7 @@ def _turn_notes(st: dict, stored: list, offline: bool, harness: str, conversatio
     """범위 안의 원본 턴을 어떻게 읽고 인용하는가 — 그 턴이 검토자의 문맥에 있는지에 따라 다르다."""
     text = ""
     turns = len(st["pending_refs"]) - len(stored)
-    if turns and offline and st.get("repair"):
+    if turns and offline and st.get("repair") and not st["repair"].get("resumed"):
         # Only stored and cited rounds are corrected; the original turns in the range were not.
         text += (f"원본 턴 {turns}개는 정정되지 않았으니 원문을 다시 읽지 않는다 — 정정된 라운드만 "
                  "새로 판단한다.\n")

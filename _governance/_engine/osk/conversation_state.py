@@ -153,10 +153,18 @@ def note_shown(vault: Vault, harness: str, conversation_id: str, slot: str, mark
 
 def turn_key(harness: str, round_id: str) -> str:
     """The original turn's identity for citations and review refs. A Claude round is
-    `<first user row>:<final message>` and an Antigravity round `<user input step>:<last
-    step>`; the first part already names the turn while it is still open, so a citation of
-    the open turn and of the finished round agree."""
+    `<first user row>:<final message>` and an Antigravity round is its `<user input step>`
+    (legacy cursors stored `<user input step>:<last step>`); the first part already names
+    the turn while it is still open, so a citation of the open turn and of the finished
+    round agree."""
     return round_id.split(":", 1)[0] if harness in ("claude", "antigravity") else round_id
+
+
+def round_identity(harness: str, round_id: str) -> str:
+    """Stable identity of a round across recaptures. Antigravity has no turn-end marker,
+    so a background wakeup can append steps after an earlier Stop under the same USER_INPUT
+    step; older cursors stored `<start>:<end>`, which matches the start-step id (#425)."""
+    return turn_key(harness, round_id) if harness == "antigravity" else round_id
 
 
 SHORT_ID = 8  # the least prefix a citation may name a turn by (#219)

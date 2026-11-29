@@ -15,8 +15,8 @@
   "boundary_excepts": 43,
   "isolated_excepts": 44,
   "oversize_functions": 107,
-  "excess_lines": 950,
-  "excess_branches": 961,
+  "excess_lines": 940,
+  "excess_branches": 953,
   "late_loads": 1
  },
  "upward_imports": {},
@@ -112,8 +112,8 @@
    30
   ],
   "osk.conversation_capture:_capture_apply": [
-   92,
-   35
+   81,
+   26
   ],
   "osk.conversation_capture:_capture_recovery": [
    51,
@@ -140,8 +140,8 @@
    24
   ],
   "osk.conversation_review:acknowledge": [
-   84,
-   46
+   85,
+   47
   ],
   "osk.core:effective_parents": [
    22,
