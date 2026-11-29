@@ -1,6 +1,6 @@
-"""Antigravity 어댑터 — B 등급: 시작·입력·종료 훅과 전사는 있고, 구독 fork는 없다.
+"""Antigravity 어댑터 — C 등급: 시작·입력·종료 훅과 전사는 있으나 구독 fork(KV 캐시 승계)가 없고 Windows cmd 인용 제약이 있다.
 
-2026-09-27 이 기기의 Antigravity 2.0 앱(2.17.0)에서 훅을 실제로 돌려 확인했다.
+2026-11-30 이 기기의 Antigravity 2.0 앱(hub-2.36.0)과 agy CLI(1.5.13)에서 실측 확인했다.
   · 훅은 customization 루트의 `hooks.json`에서 읽는다 — 작업 폴더는 `.agents/hooks.json`,
     전역은 `~/.gemini/config/hooks.json`(같은 루트의 `mcp_config.json`이 전역 MCP다). 최상위
     키는 훅 이름이고, 그 아래 사건별 목록이다. 턴마다 다시 읽는다.

@@ -253,12 +253,15 @@ PYTHONPATH=_governance/_engine .venv/bin/python -m osk.cli search "project decis
 
 ## Harness coverage
 
-Automatic capture and periodic integration currently have adapters for **Codex,
-Claude Code, Kiro and Antigravity**. Subscription-backed forks are for Codex and
-Claude Code only; Kiro and Antigravity always integrate in-session at turns 9 and
-15. Being able to call MCP tools from
-another client does not mean session hooks or autonomous knowledge growth are
-connected.
+Automatic capture and periodic integration currently have adapters for **Codex and
+Claude Code (Grade A)**, **Kiro (Grade B)**, and **Antigravity (Grade C)**.
+Subscription-backed background forks with KV-cache reuse are for Codex and Claude
+Code only; Kiro and Antigravity integrate in-session at turns 9 and 15. Antigravity
+is rated Grade C because it lacks cache-preserving background forks (in-session review
+adds latency to the active ~340k–470k context, while a cold side branch incurs ~64k–470k
+uncached input) and rejects spaced/special-character paths on Windows `cmd /c`.
+Being able to call MCP tools from another client does not mean session hooks or
+autonomous knowledge growth are connected.
 
 | Runtime conditions | Conversation review path |
 |---|---|
