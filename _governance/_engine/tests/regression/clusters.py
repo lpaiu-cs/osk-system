@@ -5,7 +5,7 @@ from __future__ import annotations
 import json, shutil
 
 from regression.support import _age_all, check, node_text, ROOT, _unhang, VAULT, _w
-from osk import cli, core, graph, validate, contract, write, cluster_gate, node_moves, placement  # noqa: E402
+from osk import cli, core, evidence, graph, validate, contract, write, cluster_gate, node_moves, placement  # noqa: E402
 
 
 # ── 22. 군집 허브 노드 (시행령 §3 6항 · Mechanism §6-1) ────────────────────
@@ -323,6 +323,25 @@ def test_plain_write_placement():
               "[[regr-pl-a]]" in contract.parse(sub / "regr-pl.md").body)
         check("최상위만 못 이은 층으로 알린다",
               r.get("hub_links") == [{"hub": "W1", "add": ["regr-pl"]}], r)
+
+        # 끝부분에 `# 관측` 절이 있는 허브에는 관측 절 앞에 Link 줄을 넣어 형식 위반을 피한다(#424)
+        obs_line = "- 2026-11-26 · `https://example.com/spec` · 지지 — 허브 관측"
+        obs_body = f"{top_body.rstrip()}\n\n# 관측\n\n{obs_line}\n"
+        check("전제: 허브에 관측 절 추가",
+              _w(write.update_node, VAULT, "W1", body=obs_body, expect_hash=C.sha256_file(top)).get("ok"))
+        r = _w(write.create_node, VAULT, "regr-pl-obs", "관측 허브 자리", "본문", "fable-5",
+               space="00_Scope/W1")
+        made.append(ROOT / "00_Scope/W1/regr-pl-obs.md")
+        check("관측 절이 있는 허브에도 오류 없이 걸린다",
+              r.get("ok") and r.get("placed") == ["W1"] and "placement_error" not in r, r)
+        after_obs = contract.parse(top).body
+        check("새 허브 링크가 `# 관측` 절 앞에 놓인다",
+              "- [[regr-pl-obs]]" in after_obs and after_obs.index("- [[regr-pl-obs]]") < after_obs.index("# 관측"),
+              after_obs)
+        check("관측 절의 기존 줄은 형식 위반 없이 유지된다",
+              obs_line in after_obs and not evidence.malformed(after_obs), after_obs)
+        check("전제: 허브 본문 복원",
+              _w(write.update_node, VAULT, "W1", body=top_body, expect_hash=C.sha256_file(top)).get("ok"))
 
         # Workbench는 자체 계약이라 걸지 않는다
         r = _w(write.create_node, VAULT, "regr-pl-wb", "자리", "본문", "fable-5",

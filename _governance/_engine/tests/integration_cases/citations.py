@@ -399,6 +399,32 @@ print(json.dumps({'record': st['record'], 'refs': st['pending_refs'], 'appended'
         self.assertEqual(raw.cited_header(raw.read_round(VAULT, cited["round_ref"])["text"])["user_by"], "caller")
         self.assertTrue(conversation_cite.cite(VAULT, conversation, user="anything", turn="user-1")["reused"])
 
+    def test_untracked_conversation_cites_from_disk_transcript_or_caller_words(self):
+        # Issue #424: a session whose hooks have not written a local cursor yet (e.g. Claude
+        # Desktop Code tab) still cites from its on-disk transcript or caller-supplied `user=`.
+        base = Path(TMP.name) / f"{self.sid}-desktop"
+        native = base / "projects" / "reels-map" / f"{self.sid}.jsonl"
+        native.parent.mkdir(parents=True, exist_ok=True)
+        native.write_text("".join(json.dumps(r) + "\n" for r in claude_round(self.sid, 1)), encoding="utf-8")
+        self.forget(self.sid)
+        with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(base)}, clear=False):
+            cited = conversation_cite.cite(VAULT, f"claude/{self.sid}", quote="question 1")
+            self.assertEqual((cited["user_by"], cited["turn"], cited["reused"]), ("engine", "user-1", False))
+            self.assertRegex(cited["coordinate"], r"^[0-9a-f]{8}#1$")
+            self.assertFalse(conversation_state.state_path(VAULT, "claude", self.sid).exists())
+            # Without an on-disk transcript, omitting `user=` gives an actionable refusal, and
+            # passing `user=` records caller-supplied evidence into root `_cited/`.
+            missing_id = self.sid + "-absent"
+            self.forget(missing_id)
+            with self.assertRaisesRegex(ValueError, "pass user="):
+                conversation_cite.cite(VAULT, f"claude/{missing_id}", quote="anything")
+            caller = conversation_cite.cite(VAULT, f"claude/{missing_id}", user="keep Jev and relay keys",
+                                            note="decision from desktop session")
+            self.assertEqual((caller["user_by"], caller["reused"]), ("caller", False))
+            self.assertRegex(caller["coordinate"], r"^[0-9a-f]{8}#1$")
+            self.assertTrue(conversation_cite.cite(VAULT, f"claude/{missing_id}",
+                                                   user="keep Jev and relay keys")["reused"])
+
     def test_native_secret_strings_never_reach_cursor_or_cited_record(self):
         tokens = ["ghp_" + letter * 36 for letter in "uakv"]
         fence = chr(96) * 3
