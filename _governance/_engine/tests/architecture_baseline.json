@@ -15,8 +15,8 @@
   "boundary_excepts": 43,
   "isolated_excepts": 44,
   "oversize_functions": 107,
-  "excess_lines": 940,
-  "excess_branches": 953,
+  "excess_lines": 929,
+  "excess_branches": 950,
   "late_loads": 1
  },
  "upward_imports": {},
@@ -220,8 +220,8 @@
    16
   ],
   "osk.growth_reviews:_apply_reviews": [
-   97,
-   29
+   86,
+   26
   ],
   "osk.growth_reviews:_final_packet": [
    36,

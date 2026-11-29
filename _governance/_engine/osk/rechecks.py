@@ -272,7 +272,7 @@ def read_ledger(vault: Vault) -> tuple[list[dict], bool]:
     return recs, not ledger_damage(recs, ledger_path(vault))
 
 
-def candidates(vault: Vault, idx=None) -> tuple[list[dict], bool]:
+def candidates(vault: Vault, idx=None, *, growth_rows: list[dict] | None = None) -> tuple[list[dict], bool]:
     """(재검토 후보, 기준선 대기). 읽기만 한다.
 
     후보마다 `next`(이 노드를 인용한 노드들 — 이 노드를 고치면 다음에 재검토될
@@ -315,17 +315,18 @@ def candidates(vault: Vault, idx=None) -> tuple[list[dict], bool]:
                             "scope": kind[1] if kind[0] == "scope" else None,
                             "node_state": ns, "target_state": ts, "cascade": cascade(key),
                             "next": sorted(set(cited.get(nid, [])))})
-    _mark_reports(vault, out, idx, lc)
+    _mark_reports(vault, out, idx, lc, growth_rows)
     return out, ok and not recs
 
 
-def _mark_reports(vault: Vault, items: list[dict], idx, cache: dict) -> None:
+def _mark_reports(vault: Vault, items: list[dict], idx, cache: dict,
+                  growth_rows: list[dict] | None = None) -> None:
     """후보에 지금 보고를 붙인다. 사람에게 올린 것은 `escalated` — 그때의 두 상태가 지금과
     같은 동안만. 판단하지 못한 것은 `deferred` — 쌍을 닫지 않고 그 이유를 다음 작업에
     넘긴다(시행령 §7 2항). 그 사이 두 상태가 바뀌었으면 `state_changed`가 알린다."""
     global misses
     try:
-        rows = growth_ledger.ledger_records(vault)
+        rows = growth_ledger.or_read(vault, growth_rows)
     except OSError:
         misses += 1
         return

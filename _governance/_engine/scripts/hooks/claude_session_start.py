@@ -651,11 +651,16 @@ def _recheck_note(vault, rechecks) -> str:
     둘 다 없으면 아무것도 싣지 않는다."""
     try:
         from osk import growth_ledger
-        status = growth_ledger.daily_status(vault)
+        rows = growth_ledger.ledger_records(vault)
+        status = growth_ledger.daily_status(vault, rows=rows)
         daily = status["active"]
-        if daily and not any(r.get("kind") == "recheck_review" for r in growth_ledger.ledger_records(vault)):
+        if daily and not any(r.get("kind") == "recheck_review" for r in rows):
             return ""
-        items, pending = rechecks.candidates(vault)
+        fn = rechecks.candidates
+        code = getattr(fn, "__code__", None)
+        kw = ({"growth_rows": rows}
+              if code and "growth_rows" in code.co_varnames[:code.co_argcount + code.co_kwonlyargcount] else {})
+        items, pending = fn(vault, **kw)
     except Exception as exc:
         return f"[osk 근거 재검토 판독 진단 — {type(exc).__name__}: {exc}]"
     if pending:

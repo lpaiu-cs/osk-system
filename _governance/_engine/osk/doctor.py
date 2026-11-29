@@ -439,6 +439,31 @@ def _first(errs: list, n: int = 3) -> str:
     return " / ".join(map(str, errs[:n])) + (f" 외 {len(errs) - n}건" if len(errs) > n else "")
 
 
+def _fmt_size(n: int) -> str:
+    if n >= 1 << 20:
+        return f"{n / (1 << 20):.1f} MB"
+    if n >= 1 << 10:
+        return f"{n / (1 << 10):.1f} KB"
+    return f"{n} B"
+
+
+def _ledger_stats(vault: Vault) -> list[dict]:
+    """대장 파일별 크기와 판독 시간을 잰다(#319)."""
+    if not vault.ledger.is_dir():
+        return []
+    parts = []
+    for p in sorted(vault.ledger.glob("*.jsonl")):
+        try:
+            size = p.stat().st_size
+            t0 = time.perf_counter()
+            rows = core.ledger_read(p)
+            ms = int((time.perf_counter() - t0) * 1000)
+            parts.append(f"{p.name} {_fmt_size(size)}({len(rows)}행, {ms}ms)")
+        except (OSError, ValueError) as exc:
+            parts.append(f"{p.name} 판독 실패({type(exc).__name__})")
+    return [_item("info", "대장 크기", " · ".join(parts))] if parts else []
+
+
 def _vault_items(vault: Vault, read_tools) -> list[dict]:
     """vault 내용 점검의 항목 — 남은 이행(`_vault`), 기록 충돌, 검증기, 잔재, 적체. 읽기만 한다."""
     rep = validate.run(vault, read_tools)
@@ -495,7 +520,7 @@ def _vault_items(vault: Vault, read_tools) -> list[dict]:
         if state != "clean":
             items.append(_item("info", "보호영역", f"{region} — {state}",
                                "사용자가 대화형 단말에서 `approve`나 `revert`로 처리한다"))
-    return items
+    return items + _ledger_stats(vault)
 
 
 def vault(vault: Vault, read_tools) -> tuple[dict, int]:
