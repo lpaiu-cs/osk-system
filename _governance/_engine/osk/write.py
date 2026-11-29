@@ -64,6 +64,18 @@ def create_node(vault: Vault, title: str, summary: str, body: str, drafter: str,
                                           space, edges, settle, _idx=idx), idx)
 
 
+def _append_hub_link(body: str, title: str) -> str:
+    """허브 본문에 하위 링크를 더한다. 끝부분에 `# 관측`(또는 `## 근거`) 절이 있으면 그 앞에
+    넣어 관측 줄 형식 검사에 걸리지 않게 한다(#424)."""
+    span = rechecks.evidence_span(body)
+    link = f"- [[{title}]]"
+    if span is None:
+        head = body.rstrip()
+        return f"{head}\n\n{link}\n" if head else f"{link}\n"
+    head, tail = body[:span[0]].rstrip(), body[span[0]:].rstrip()
+    return f"{head}\n\n{link}\n\n{tail}\n" if head else f"{link}\n\n{tail}\n"
+
+
 def node_placement(vault: Vault, p: Path, idx, *, repair: bool = False, selected: dict | None = None) -> dict:
     """Current navigation is separate from the immutable selected source/target."""
     top = vault.root.joinpath(*p.relative_to(vault.root).parts[:2])
@@ -85,7 +97,7 @@ def node_placement(vault: Vault, p: Path, idx, *, repair: bool = False, selected
                 raise WriteError("selected hub does not link to target; pending")
             # 이름으로 부른다 — id 핸들은 색인 전수 판독을 부른다(`live_locate`). 같은 잠금 안의 색인을 잇는다.
             update_node_locked(vault, hp.stem,
-                body=hn.body.rstrip() + "\n\n- [[" + child.stem + "]]\n",
+                body=_append_hub_link(hn.body, child.stem),
                 expect_hash=sha256_file(hp), _idx=idx)
         current_hubs.append({"id": hn.id, "path": posix_rel(hp, vault.root), "hash": sha256_file(hp)})
         if directory == top:
