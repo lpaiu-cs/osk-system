@@ -726,9 +726,11 @@ Kiro는 B 등급이다 — 시작·입력·종료 훅과 대화 전사는 있고
 
 ### Antigravity에 잇는다
 
-Antigravity(2.0 앱)도 B 등급이다 — 시작·입력·종료 훅과 대화 전사는 있고, 구독 fork는
-없다. `agy` CLI는 앱의 대화를 불러오지 못하고, 비대화 모드에 fork가 없다. 대화 검토는
-이 세션에서 9·15턴으로 한다. `setup`이 아래 두 파일을 쓰고, 손으로 할 때도 같다.
+Antigravity(2.0 앱)는 **C 등급**이다 — 시작·입력·종료 훅과 대화 전사는 있으나 구독 fork
+(KV 캐시 승계)가 없고 Windows `cmd /c` 경로 인용 제약이 있다. `agy` CLI는 앱의 대화를
+불러오지 못하고 비대화 모드에 fork가 없어, 별도 분기 시 첫 턴 ~64k~470k tokens가 cold write
+(uncached)로 재계산된다. 따라서 대화 검토는 원세션(~340k~470k 문맥)의 9·15턴에서 수행한다.
+`setup`이 아래 두 파일을 쓰고, 손으로 할 때도 같다.
 `<PYTHON>`·`<ENGINE>`은 Codex 절과 같다.
 
 `~/.gemini/config/mcp_config.json`:
@@ -762,24 +764,25 @@ Antigravity(2.0 앱)도 B 등급이다 — 시작·입력·종료 훅과 대화 
   특수문자(`&` `|` `<` `>` `^` `%` `!` `(` `)` `,` `;` `=`)가 없어야 한다 — 인용 없는 `&`는
   명령을 가른다. 그런 경로면 setup은 쓰기 전에 멈춘다. 다른 호스트만 이으려면 `--harness`로
   고른다.
-- SessionStart는 첫 입력이 전사에 기록된 뒤 한 번 불린다. 앱 안내문에는 없는 사건이며,
-  2.17.0에서 불리는 것을 실측했다. PreInvocation은 모델을 부를 때마다 불린다 — osk는
-  `invocationNum`이 0인 호출(사용자 입력 뒤 첫 호출)만 입력으로 처리한다. Stop은 최종
-  답변이 전사에 기록된 뒤 불린다.
-- stdin JSON은 camelCase다(`conversationId`·`workspacePaths`·`transcriptPath`). 환경의
+- SessionStart는 첫 입력이 전사에 기록된 뒤 한 번 불린다(서브에이전트 호출은 `SubagentEvent`로
+  조기 차단한다). PreInvocation은 모델 호출과 비동기 `SYSTEM_MESSAGE` 재개마다
+  `invocationNum=0`으로 불리므로, osk는 `USER_INPUT` 직후의 첫 호출만 입력으로 처리한다.
+  Stop은 최종 답변이 전사에 기록된 뒤 불린다.
+- stdin JSON은 camelCase다(`conversationId`·`workspacePaths`·`transcriptPath`·`lastUserInput`). 환경의
   `ANTIGRAVITY_CONVERSATION_ID`가 `conversationId`와 같을 때 osk는 Antigravity의 훅으로
   안다. 훅의 작업 폴더가 작업 폴더가 아니므로 프로젝트 키는 `workspacePaths`의 첫 폴더로 정한다.
-- 문맥은 `{"injectSteps": [{"ephemeralMessage": …}]}`로 싣는다. 실린 단계는 전사에 남아
-  다음 턴에도 문맥에 있다. 16,040자까지 그대로 닿았으므로 예산은 기본 9,500자다. 실을
-  것이 없으면 `{}`를 낸다. 사용자 화면만의 자리는 없고, 종료 훅은 종료를 막지 않는다.
+- 문맥은 `{"injectSteps": [{"systemMessage": {"systemMessage": …}}]}`로 싣는다(구 `ephemeralMessage`는
+  deprecated). 실린 단계는 전사에 남아 다음 턴에도 문맥에 있다. 16,040자까지 그대로 닿았으므로 예산은
+  기본 9,500자다. 실을 것이 없으면 `{}`를 낸다. 사용자 화면만의 자리는 없고, 종료 훅은 종료를 막지 않는다.
 - 전사는 `transcriptPath`(`~/.gemini/antigravity/brain/<대화 ID>/.system_generated/logs/transcript_full.jsonl`)다.
   사용자 요청(`<USER_REQUEST>` 안쪽)과 답변은 그대로 남기고, 도구 호출·결과는 해시 참조
   한 줄로 대신한다(dialogue-v1). 요청은 바이트 그대로다 — 래퍼의 끝은 호스트 블록만 뒤따르는
   마지막 닫는 태그라서 사용자가 친 닫는 태그도 요청에 남고, 모르는 형식의 입력은 통째로
-  남긴다. 추론, 주입된 문맥, 체크포인트, 요청에 붙는 메타데이터는 싣지 않는다. 최종 답변 없이 다음 입력을 만난 턴은 그 종료 기록을 남긴다 — 오류가 있으면
+  남긴다. 추론, 주입된 문맥, 체크포인트, 요청에 붙는 메타데이터는 싣지 않는다. rewind로 `step_index`가
+  역행하면 덮어써진 미검토 라운드는 정리하고 기검토 라운드 역행은 거절한다. 최종 답변 없이 다음 입력을 만난 턴은 그 종료 기록을 남긴다 — 오류가 있으면
   failed, 그 밖은 interrupted다.
-- 확인한 판은 Antigravity 2.17.0이다 — 이 기기에서 훅을 실제로 돌리고 로컬 전사로
-  확인했다. 전사에 판본이 없고 판본을 물을 CLI도 없어 `doctor`는 판본을 비교하지 못한다.
+- 확인한 판은 Antigravity `2.36.0`(`hub-2.36.0`)이다 — 훅 실행 시 `ANTIGRAVITY_LS_VERSION`을
+  `runs`에 기록해 `doctor`가 판본과 비교할 수 있다.
 
 ### 연결 점검 (`doctor`)
 
