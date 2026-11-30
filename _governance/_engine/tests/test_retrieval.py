@@ -69,7 +69,12 @@ def semantic_checks():
         calls.extend(texts)
         batch = np.zeros((len(texts), vectors.WIDTH), dtype="<f4")
         for i, text in enumerate(texts):
-            batch[i, int("갱신" in text or text == "업데이트")] = 1
+            if text == "unrelated":
+                batch[i, 2] = 1
+            elif "갱신" in text or text == "업데이트":
+                batch[i, 1] = 1
+            else:
+                batch[i, 0] = 1
         return batch
 
     with tempfile.TemporaryDirectory() as d, patch.object(vectors, "_model_digest", return_value="one") as model, \
@@ -94,8 +99,11 @@ def semantic_checks():
         assert s.view_search("lexical", 3) == lexical[:3] and not server.called
         full = s.work_search("lexical", 8)
         assert full[:3] == lexical[:3] and len({r["title"] for r in full}) == len(full)
-        assert s.view_search("업데이트", 1)[0] == next(row for row in full if row["title"] == "Zulu")
-        assert s.work_search("업데이트", 1)[0]["score"] == 0
+        assert all(r["title"] != "Zulu" for r in full)
+        zulu = s.view_search("업데이트", 8)
+        assert [r["title"] for r in zulu] == ["Zulu"] and zulu[0]["score"] == 0
+        # Off-topic query below MIN_SIM with zero lexical hits returns empty instead of noise.
+        assert s.work_search("unrelated", 8) == []
         assert not s.work_search("  ") and not s.work_search("lexical", 0)
         model.return_value = "two"
         assert s.work_search("lexical", 8) == lexical and not s.work_search("업데이트")
@@ -161,6 +169,34 @@ def semantic_checks():
         calls.clear()
         assert imported.work_search("업데이트", 1)[0]["title"] == "Gamma" and calls == ["업데이트"]
         assert imported.vectors.prepare()["embedded"] == vectors.BATCH + 1
+        # Doctor / status checks cover ready, stale, corrupted BLOBs, model_changed, offline, and unprepared states.
+        assert vectors.status(vault)["state"] == "ready"
+        with closing(sqlite3.connect(s.vectors.path)) as db:
+            bad_keys = [row[0] for row in db.execute("SELECT key FROM vectors LIMIT 2")]
+            assert len(bad_keys) == 2
+            db.execute("UPDATE vectors SET vector=? WHERE key=?", (b"corrupt", bad_keys[0]))
+            db.execute("UPDATE vectors SET vector=? WHERE key=?",
+                       (np.full(vectors.WIDTH, 2.0, dtype="<f4").tobytes(), bad_keys[1]))
+            db.commit()
+        corrupt_st = vectors.status(vault)
+        assert corrupt_st["state"] == "stale" and corrupt_st["missing"] == 2, corrupt_st
+        assert imported.vectors.prepare()["embedded"] == 2
+        assert vectors.status(vault)["state"] == "ready"
+        (folder / "Unindexed.md").write_text("---\nid: unindexed-1\n---\n미색인", encoding="utf8")
+        stale = vectors.status(vault)
+        assert stale["state"] == "stale" and stale["missing"] == 1
+        model.return_value = "two"
+        assert vectors.status(vault)["state"] == "model_changed"
+        model.side_effect = vectors.EmbeddingError("offline")
+        assert vectors.status(vault)["state"] == "offline"
+        model.side_effect = None
+        model.return_value = "one"
+        (folder / "Unindexed.md").unlink()
+        s.vectors.path.unlink()
+        assert vectors.status(vault)["state"] == "unprepared"
+        from osk import cli, doctor
+        rep, _code = doctor.vault(vault, cli.published_tools)
+        assert any(i["check"] == "의미 색인" and i["level"] == "info" for i in rep["items"]), rep["items"]
     lexical = list("abcdefghijklmn")
     result = vectors.combine(lexical, list("xyzmdcba"), 50)
     assert result[:3] == lexical[:3] and result[:8] == vectors.combine(lexical, list("xyzmdcba"), 8)

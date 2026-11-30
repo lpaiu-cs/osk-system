@@ -28,7 +28,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import (core, evictions, evidence_migration as em, growth_daily, raw, rechecks, response_growth, scope_memory,
-               validate, conversation_capture, conversation_state)
+               search_vectors, validate, conversation_capture, conversation_state)
 from . import harness as adapters
 from .harness import base, runs
 from .vault import Vault
@@ -470,6 +470,26 @@ def _ledger_stats(vault: Vault) -> list[dict]:
     return [_item("info", "대장 크기", " · ".join(parts))] if parts else []
 
 
+def _vector_status(vault: Vault) -> list[dict]:
+    """로컬 의미 검색 색인 상태(#413). opt-in이므로 미준비는 정보로만 알린다."""
+    st = search_vectors.status(vault)
+    state, model, docs, idx_n, miss = st["state"], st["model"], st["documents"], st["indexed"], st["missing"]
+    if state == "unprepared":
+        return [_item("info", "의미 색인", f"미준비 (opt-in · {docs}개 문서, 로컬 Ollama {model})",
+                      "osk.cli search-index")]
+    if state == "error":
+        return [_item("warn", "의미 색인", f"판독 실패 — {st['error']}", "osk.cli search-index")]
+    size = _fmt_size(st["size"])
+    if state == "ready":
+        return [_item("info", "의미 색인", f"준비됨 ({idx_n}/{docs}개 · {size} · {model})")]
+    if state == "stale":
+        return [_item("info", "의미 색인", f"미갱신 {miss}건 ({idx_n}/{docs}개 · {size})", "osk.cli search-index")]
+    if state == "model_changed":
+        return [_item("warn", "의미 색인", f"로컬 {model} 판본 변경 — 재구축 전까지 어휘 검색만 동작",
+                      "osk.cli search-index")]
+    return [_item("info", "의미 색인", f"캐시 {idx_n}/{docs}개({size}) · 로컬 Ollama 미응답(어휘 검색으로 폴백)")]
+
+
 def _vault_items(vault: Vault, read_tools) -> list[dict]:
     """vault 내용 점검의 항목 — 남은 이행(`_vault`), 기록 충돌, 검증기, 잔재, 적체. 읽기만 한다."""
     rep = validate.run(vault, read_tools)
@@ -526,7 +546,7 @@ def _vault_items(vault: Vault, read_tools) -> list[dict]:
         if state != "clean":
             items.append(_item("info", "보호영역", f"{region} — {state}",
                                "사용자가 대화형 단말에서 `approve`나 `revert`로 처리한다"))
-    return items + _ledger_stats(vault)
+    return items + _ledger_stats(vault) + _vector_status(vault)
 
 
 def vault(vault: Vault, read_tools) -> tuple[dict, int]:

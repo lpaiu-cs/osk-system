@@ -10,12 +10,16 @@ import sqlite3
 
 import numpy as np
 
+from . import graph
 from .vault import Vault
 
 MODEL = "bge-m3:latest"
 BATCH = 24
 DEPTH = 40
 WIDTH = 1024
+# Conservative floor proven across 26-node harbor (positives >= 0.627) and 2,553-node live vault
+# (cross-lingual positives >= 0.473) so off-topic zero-lexical queries return empty instead of 8 noise hits.
+MIN_SIM = 0.42
 LOG = logging.getLogger(__name__)
 
 
@@ -84,6 +88,58 @@ def _cached(db, digest):
     return vectors
 
 
+def _doc_records(paths):
+    docs = []
+    for title, _, node in sorted(paths, key=lambda item: item[0]):
+        preview = str(node.meta.get("summary") or "").strip() or node.body.strip()
+        text = title + "\n" + preview[:500]
+        docs.append((title, hashlib.sha256(text.encode()).digest(), text))
+    return docs
+
+
+def _searchable_paths(vault: Vault, idx: graph.Index | None = None):
+    idx = idx or graph.Index(vault)
+    paths = []
+    for stem, (path, kind) in idx.nodes.items():
+        if kind[0] in ("workbench-transit", "governance"):
+            continue
+        try:
+            node = idx.node(path)
+        except (OSError, ValueError):
+            continue
+        paths.append((stem, path, node))
+    return paths
+
+
+def status(vault: Vault, idx: graph.Index | None = None) -> dict:
+    """Read-only status of the opt-in local vector index for `doctor --vault`."""
+    path = vault.root / ".osk" / "search-vectors.sqlite3"
+    docs = _doc_records(_searchable_paths(vault, idx))
+    total = len(docs)
+    if not path.is_file():
+        return {"state": "unprepared", "model": MODEL, "documents": total, "indexed": 0, "missing": total, "size": 0}
+    try:
+        size = path.stat().st_size
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.25)) as db:
+            active = db.execute("SELECT model FROM active WHERE id=1").fetchone()
+            if not active:
+                return {"state": "unprepared", "model": MODEL, "documents": total, "indexed": 0, "missing": total, "size": size}
+            digest = active[0]
+            cached = _cached(db, digest)
+    except (OSError, sqlite3.Error) as exc:
+        return {"state": "error", "model": MODEL, "documents": total, "indexed": 0, "missing": total, "size": 0,
+                "error": f"{type(exc).__name__}: {exc}"}
+    indexed = sum(1 for _, key, _ in docs if key in cached)
+    missing = total - indexed
+    try:
+        live = _model_digest(0.5)
+    except EmbeddingError:
+        state = "offline"
+    else:
+        state = "model_changed" if live != digest else ("ready" if missing == 0 else "stale")
+    return {"state": state, "model": MODEL, "documents": total, "indexed": indexed, "missing": missing, "size": size}
+
+
 class VectorIndex:
     def __init__(self, vault: Vault, paths):
         self.path = vault.root / ".osk" / "search-vectors.sqlite3"
@@ -91,11 +147,7 @@ class VectorIndex:
         self.snapshot = None
 
     def _rows(self, db, digest, full):
-        docs = []
-        for title, _, node in sorted(self.paths, key=lambda item: item[0]):
-            preview = str(node.meta.get("summary") or "").strip() or node.body.strip()
-            text = title + "\n" + preview[:500]
-            docs.append((title, hashlib.sha256(text.encode()).digest(), text))
+        docs = _doc_records(self.paths)
         cached = _cached(db, digest)
         missing = [(key, text) for _, key, text in docs if key not in cached]
         added, complete = [], True
@@ -185,8 +237,9 @@ class VectorIndex:
             vector = _embed([query], 2)[0]
             if _model_digest(2) != digest:
                 raise EmbeddingError("local embedding model changed during search")
-            order = np.argsort(-np.einsum("ij,j->i", matrix, vector), kind="stable")[:DEPTH]
-            return [titles[i] for i in order]
+            scores = np.einsum("ij,j->i", matrix, vector)
+            order = np.argsort(-scores, kind="stable")[:DEPTH]
+            return [titles[i] for i in order if scores[i] >= MIN_SIM]
         except (OSError, sqlite3.Error, EmbeddingError) as exc:
             LOG.warning("Semantic search unavailable; using lexical results (%s)", exc)
             return []
