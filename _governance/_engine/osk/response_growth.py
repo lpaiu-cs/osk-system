@@ -21,40 +21,9 @@ def config_path(vault: Vault) -> Path:
     return vault.root / '.osk/response-growth.json'
 
 
-def containment_path(vault: Vault) -> Path:
-    return vault.root / '.osk/fork-containment.json'
-
-
-def containment_breach(vault: Vault, harness: str) -> dict | None:
-    """Return a recorded harness-level containment breach (#323), failing closed on unreadable state."""
-    path = containment_path(vault)
-    if not path.exists():
-        return None
-    try:
-        data = json.loads(path.read_text(encoding='utf-8'))
-    except (OSError, ValueError):
-        return {'reason': f'{harness} fork containment state is unreadable; use in-session review'}
-    if not isinstance(data, dict):
-        return {'reason': f'{harness} fork containment state is invalid; use in-session review'}
-    entry = data.get(harness)
-    return entry if isinstance(entry, dict) and entry.get('reason') else None
-
-
-def record_containment_breach(vault: Vault, harness: str, version: str | None,
-                              tools: list[str], reason: str) -> dict:
-    """Persist a harness-level containment breach so future sessions route to in-session review."""
-    entry = {'version': version, 'tools': list(tools), 'at': time.time(), 'reason': reason}
-    path = containment_path(vault)
-    with core.mutation_lock(vault):
-        try:
-            data = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
-        except (OSError, ValueError):
-            data = {}
-        if not isinstance(data, dict):
-            data = {}
-        data[harness] = entry
-        core.atomic_write(path, json.dumps(data, ensure_ascii=False, indent=2).encode('utf-8'))
-    return entry
+containment_path = worker_preflight.containment_path
+containment_breach = worker_preflight.containment_breach
+record_containment_breach = worker_preflight.record_containment_breach
 
 
 def _record_if_breached(vault: Vault, source: dict, result: dict) -> None:
@@ -363,6 +332,8 @@ def doctor(vault: Vault, harness: str, sid: str | None = None, transcript: str |
 def launch(vault: Vault, env: dict, session: str) -> bool:
     """Detach only a small supervisor; Stop returns before native final markers flush."""
     harness, sid, path = conversation_capture.hook_source(vault, env)
+    if containment_breach(vault, harness) is not None:
+        return False
     with conversation_state.state_lock(vault, harness, sid) as p:
         state = conversation_state.load_state(vault, p, harness, sid)
         if state.get('response_growth_route', {}).get('mode') in ('foreground', 'off'):
@@ -395,12 +366,23 @@ def runtime_env(harness: str, sid: str, *, ask: bool = True) -> dict:
     return {'CODEX_THREAD_ID': sid, 'CODEX_VERSION': version} if version else {}
 
 
+def _stop_gate(vault: Vault, harness: str, sid: str) -> tuple[str | None, dict | None]:
+    executable = configured(vault, harness)
+    if not executable:
+        return None, {'ok': True, 'state': 'disabled'}
+    breach = containment_breach(vault, harness)
+    if breach is not None:
+        _remember(vault, harness, sid, {'mode': 'foreground', 'reason': breach['reason']})
+        return None, {'ok': False, 'state': 'blocked', 'error': breach['reason']}
+    return executable, None
+
+
 def process_stop(vault: Vault, env: dict, *, flush_timeout: float = 5) -> dict:
     """One native final completion, bounded flush wait, then the existing supervisor."""
     harness, sid, _ = conversation_capture.hook_source(vault, env)
-    executable = configured(vault, harness)
-    if not executable:
-        return {'ok': True, 'state': 'disabled'}
+    executable, gated = _stop_gate(vault, harness, sid)
+    if gated is not None:
+        return gated
     # ponytail: one worker per conversation; missed Stops catch up by native IDs.
     lock_path = conversation_state.state_path(vault, harness, sid).with_suffix('.growth.lock')
     lock_path.parent.mkdir(parents=True, exist_ok=True)
@@ -667,6 +649,9 @@ def command(vault: Vault, source: dict, executable: str, env: dict) -> list[str]
     """Fail closed before inference. Never fall back to API credentials or a cheaper model."""
     harness, sid = source['harness'], source['conversation_id']
     conversation_state.conversation_key(vault, harness, sid)
+    breach = containment_breach(vault, harness)
+    if breach is not None:
+        raise ValueError(breach['reason'])
     # Preflight first: it names the ChatGPT Web route the model check would only reject generically.
     executable = worker_preflight.preflight(vault, source, executable, env)
     model = source.get('model')
@@ -754,6 +739,10 @@ def run(vault: Vault, source: dict, job: dict, executable: str) -> dict:
     """Use the existing supervisor, manifest, deadline and receipt validation."""
     if any(job.get(k) != source.get(k) for k in ('harness', 'conversation_id')):
         raise ValueError('a fork may review only its own source conversation')
+    breach = containment_breach(vault, source['harness'])
+    if breach is not None:
+        _remember(vault, source['harness'], source['conversation_id'], {'mode': 'foreground', 'reason': breach['reason']})
+        return {'ok': False, 'state': 'blocked', 'error': breach['reason']}
     if _desktop(source):
         # Before the hooks' worker has read the transcript the route still says fork.
         _remember(vault, source['harness'], source['conversation_id'], {'mode': 'off', 'reason': DESKTOP_OFF})

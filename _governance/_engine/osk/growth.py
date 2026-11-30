@@ -447,7 +447,9 @@ def _finish_reviews(vault: Vault, planned: dict, directory: Path, launch: tuple,
                    if scope_job is not None and worker_preflight.claude_fork_command(command) else None)
     if containment is not None and not containment["ok"]:
         tools = ", ".join(containment["violations"])
-        msg = f"Claude fork executed disallowed tool(s) without PreToolUse denial: {tools}"
+        msg = f"Claude fork invoked disallowed tool(s) without verifiable containment: {tools}"
+        # Persist the harness-level kill switch while holding the shared growth lock (#323).
+        worker_preflight.record_containment_breach(vault, "claude", None, containment["violations"], msg)
         return {"state": "rejected", "errors": [msg]}, None, output, usage, containment, error or msg, False
     with core.mutation_lock(vault):
         needs = growth_reviews.needs_review(vault, planned, growth_ledger.ledger_records(vault),
@@ -502,6 +504,24 @@ def _complete(returncode, error, planned: dict, final_reviews: dict, receipts: d
             and all(s["status"] == "complete" for outcomes in (scope, eviction, recheck) for s in outcomes.values()))
 
 
+def _validate_run_args(invocation: str, scope_job: dict | None, timeout: int, limit: int) -> None:
+    if invocation not in {"unknown", "manual", "user_request", "scheduled", "stop_hook"}:
+        raise ValueError("unknown growth invocation")
+    if invocation == "stop_hook" and scope_job is None:
+        raise ValueError("stop_hook requires its own conversation job")
+    if isinstance(timeout, bool) or not isinstance(timeout, int) or not 1 <= timeout <= 86400:
+        raise ValueError("timeout must be between 1 and 86400 seconds")
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= growth_plan.MAX_LIMIT:
+        raise ValueError(f"limit must be between 1 and {growth_plan.MAX_LIMIT}")
+
+
+def _fork_containment_blocked(vault: Vault, scope_job: dict | None, command: list[str]) -> dict | None:
+    if scope_job is None or not worker_preflight.claude_fork_command(command):
+        return None
+    breach = worker_preflight.containment_breach(vault, "claude")
+    return {"ok": False, "state": "blocked", "error": breach["reason"]} if breach is not None else None
+
+
 def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
          scope_job: dict | None = None, cwd: Path | None = None,
          worker_env: dict | None = None, invocation: str = "unknown",
@@ -513,15 +533,8 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
     (`scope_bundle`, `integration.catchup`)를 준다."""
     # Fork preflight already selected the exact source version. Resolving it as
     # a daily worker here would silently substitute a newer sibling.
-    if invocation not in {"unknown", "manual", "user_request", "scheduled", "stop_hook"}:
-        raise ValueError("unknown growth invocation")
-    if invocation == "stop_hook" and scope_job is None:
-        raise ValueError("stop_hook requires its own conversation job")
+    _validate_run_args(invocation, scope_job, timeout, limit)
     checked = worker_process.check_command(vault, command, follow_desktop_update=scope_job is None)
-    if isinstance(timeout, bool) or not isinstance(timeout, int) or not 1 <= timeout <= 86400:
-        raise ValueError("timeout must be between 1 and 86400 seconds")
-    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= growth_plan.MAX_LIMIT:
-        raise ValueError(f"limit must be between 1 and {growth_plan.MAX_LIMIT}")
     if scope_job is None and worker_env is None and checked["ok"]:
         # 구독 로그인만 쓰겠다고 밝힌 명령은 fork와 같은 자격으로만 띄운다 — API 자격 변수를
         # 걷고, 구독 로그인·설정·공급자를 모델을 부르기 전에 확인한다. 확인하지 못하면 돌지 않는다.
@@ -542,6 +555,8 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
         except OSError:
             return {"ok": False, "state": "busy"}
         try:
+            if blocked := _fork_containment_blocked(vault, scope_job, command):
+                return blocked
             wanted, exclude = set(growth_ledger.QUEUES if queues is None else queues), set(exclude)
             catchup = _caught_up(vault, scope_job, wanted, limit, scope_rounds, capture, exclude, scope_bundle)
             with core.mutation_lock(vault):

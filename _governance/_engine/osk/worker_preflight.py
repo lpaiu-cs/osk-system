@@ -11,7 +11,8 @@ from pathlib import Path
 import re
 import subprocess
 import threading
-from . import conversation_state, native_cli
+import time
+from . import core, conversation_state, native_cli
 from . import harness as adapters
 from .vault import Vault
 
@@ -247,6 +248,42 @@ def codex_trusted(cwd: str, config: dict) -> bool:
         for k, v in projects.items() if os.path.normcase(os.path.normpath(k)) == key} == {'trusted'}
 
 
+def containment_path(vault: Vault) -> Path:
+    return vault.root / '.osk/fork-containment.json'
+
+
+def containment_breach(vault: Vault, harness: str) -> dict | None:
+    """Return a recorded harness-level containment breach (#323), failing closed on unreadable state."""
+    path = containment_path(vault)
+    if not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {'reason': f'{harness} fork containment state is unreadable; use in-session review'}
+    if not isinstance(data, dict):
+        return {'reason': f'{harness} fork containment state is invalid; use in-session review'}
+    entry = data.get(harness)
+    return entry if isinstance(entry, dict) and entry.get('reason') else None
+
+
+def record_containment_breach(vault: Vault, harness: str, version: str | None,
+                              tools: list[str], reason: str) -> dict:
+    """Persist a harness-level containment breach so future executions fail closed."""
+    entry = {'version': version, 'tools': list(tools), 'at': time.time(), 'reason': reason}
+    path = containment_path(vault)
+    with core.mutation_lock(vault):
+        try:
+            data = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
+        except (OSError, ValueError):
+            data = {}
+        if not isinstance(data, dict):
+            data = {}
+        data[harness] = entry
+        core.atomic_write(path, json.dumps(data, ensure_ascii=False, indent=2).encode('utf-8'))
+    return entry
+
+
 def _fork_tool_allowed(name: str) -> bool:
     return name == 'ToolSearch' or name.startswith(f'mcp__{adapters.MCP_NAME}__')
 
@@ -259,17 +296,8 @@ def claude_fork_command(command: list[str]) -> bool:
     return False
 
 
-def _tool_result_text(content) -> str:
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        return '\n'.join(str(b.get('text', '')) for b in content if isinstance(b, dict))
-    return ''
-
-
-def _collect_tool_events(output: Path) -> tuple[list[tuple[str, str]], dict[str, tuple[bool, str]]]:
-    uses: list[tuple[str, str]] = []
-    results: dict[str, tuple[bool, str]] = {}
+def _disallowed_tool_uses(output: Path) -> list[str]:
+    violations: list[str] = []
     for line in output.read_text(encoding='utf-8', errors='replace').splitlines():
         try:
             row = json.loads(line)
@@ -284,31 +312,25 @@ def _collect_tool_events(output: Path) -> tuple[list[tuple[str, str]], dict[str,
         for blk in blocks:
             if not isinstance(blk, dict):
                 continue
-            btype = blk.get('type')
-            if btype in ('tool_use', 'server_tool_use', 'mcp_tool_use'):
-                name = str(blk.get('name') or '')
-                if not _fork_tool_allowed(name):
-                    uses.append((str(blk.get('id') or ''), name or '<unnamed>'))
-            elif btype == 'tool_result' and blk.get('tool_use_id'):
-                results[str(blk['tool_use_id'])] = (blk.get('is_error') is True, _tool_result_text(blk.get('content')))
-    return uses, results
+            if blk.get('type') in ('tool_use', 'server_tool_use', 'mcp_tool_use'):
+                name = str(blk.get('name') or '') or '<unnamed>'
+                if not _fork_tool_allowed(name) and name not in violations:
+                    violations.append(name)
+    return violations
 
 
 def audit_claude_fork(output: Path) -> dict:
-    """Post-hoc containment audit (#323): fail closed if any non-OSK tool ran without our PreToolUse denial."""
+    """Post-hoc containment audit (#323): fail closed on any non-OSK tool_use.
+
+    Claude Code stream-json carries no tool-output-independent proof that PreToolUse
+    blocked execution before side effects; matching `FORK_DENY_REASON` in `tool_result`
+    is spoofable by an executed tool that echoes the reason and exits non-zero.
+    """
     try:
-        uses, results = _collect_tool_events(output)
+        violations = _disallowed_tool_uses(output)
     except OSError as exc:
-        return {'ok': False, 'violations': [f'<unreadable stdout: {type(exc).__name__}>'], 'denied': []}
-    violations, denied = [], []
-    for tid, name in uses:
-        hit = results.get(tid) if tid else None
-        if hit and hit[0] and FORK_DENY_REASON in hit[1]:
-            if name not in denied:
-                denied.append(name)
-        elif name not in violations:
-            violations.append(name)
-    return {'ok': not violations, 'violations': violations, 'denied': denied}
+        return {'ok': False, 'violations': [f'<unreadable stdout: {type(exc).__name__}>']}
+    return {'ok': not violations, 'violations': violations}
 
 
 def _check_version(harness: str, executable: str, expected: str | None, cwd: str, env: dict,
