@@ -335,12 +335,13 @@ class GrowthStatusTests(unittest.TestCase):
 
     def test_runtime_observer_and_mcp_version_are_not_conflated(self):
         self.check_case('''
-            from osk import epoch, response_growth
+            from osk import epoch, harness, response_growth
             with patch.object(response_growth,'doctor',return_value={'verdict':{'mode':'foreground','reason':'login required'}}) as doctor:
                 out=S.report(VAULT, since=START,until=END,preflight=True)
             assert out['ok'],out
-            assert doctor.call_count==2,doctor.call_count
-            assert len(out['runtime']['cli_preflight'])==2,out
+            expected_forks=len(harness.fork_names())
+            assert doctor.call_count==expected_forks,doctor.call_count
+            assert len(out['runtime']['cli_preflight'])==expected_forks,out
             assert out['runtime']['mcp'].startswith('not_observed'),out
             import mcp_server as M
             with patch.object(epoch,'loaded',return_value='old'),patch.object(epoch,'on_disk',return_value='new'):

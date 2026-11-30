@@ -126,6 +126,7 @@
         "action": "_StoreAction",
         "required": false,
         "choices": [
+         "antigravity",
          "claude",
          "codex"
         ],
