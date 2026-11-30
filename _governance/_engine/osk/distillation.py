@@ -563,6 +563,18 @@ class _Distilling:
         return result, receipt
 
 
+def _distill_review_summary(result: dict, job: dict | None) -> None:
+    if not isinstance(result.get("review_summary"), dict):
+        return
+    has_paragraphs = bool(job and job["target"].get("paragraphs"))
+    note = (
+        "검색에 표시되는 요약이다. 바뀐 결정과 다르면 distill 없이 new_hash를 expect_hash로 주어 summary를 갱신하라."
+        if has_paragraphs else
+        "검색에 표시되는 요약이다. 이 증류는 본문 전체 해시에 묶여 있으므로 ACK 뒤 distill 없이 summary를 갱신하라."
+    )
+    result["review_summary"] = {**result["review_summary"], "note": note}
+
+
 def _execute(vault: Vault, operation: str, distill: dict, request: dict, *,
              _seen: dict | None = None) -> dict:
     if not isinstance(distill, dict) or set(distill) != {"key", "sources", "hub"}:
@@ -602,6 +614,7 @@ def _execute(vault: Vault, operation: str, distill: dict, request: dict, *,
                 raise
             result, receipt = run.failed(e)
         result["distillation"] = _brief(receipt)
+        _distill_review_summary(result, run.job)
         if filtered:
             result["filtered"] = sorted(filtered)
         return result

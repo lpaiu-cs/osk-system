@@ -683,6 +683,32 @@ def _child():
                 self.assertIsNone(D._load(VAULT, self.key))
                 self.assertEqual(core.sha256_file(VAULT.root / existing["path"]), existing["new_hash"])
 
+            def test_review_summary_followup_without_distill_preserves_receipt(self):
+                existing = write.create_node(
+                    VAULT, self.args["title"], "수동 승인 뒤 적용",
+                    "스테이징은 수동 승인 뒤에 적용한다.", "fable-5", space="00_Scope/W1")
+                out = D.update_node(
+                    VAULT, self.spec, name=existing["id"],
+                    old_text="스테이징은 수동 승인 뒤에 적용한다.",
+                    new_text="결정 STG-42. 스테이징은 CI dry-run 통과 시 자동 적용한다.")
+                self.assertEqual(out["distillation"]["status"], "complete")
+                self.assertIn("review_summary", out)
+                self.assertEqual(out["review_summary"]["summary"], "수동 승인 뒤 적용")
+                self.assertIn("distill 없이", out["review_summary"]["note"])
+                # Reusing the same distill key for the summary follow-up is refused.
+                with self.assertRaises(write.WriteError) as caught:
+                    D.update_node(
+                        VAULT, self.spec, name=existing["id"],
+                        expect_hash=out["new_hash"], summary="CI dry-run 통과 시 자동 적용")
+                self.assertIn("already bound", str(caught.exception))
+                # Calling plain update_node without distill updates summary and keeps receipt complete.
+                fixed = write.update_node(
+                    VAULT, name=existing["id"],
+                    expect_hash=out["new_hash"], summary="CI dry-run 통과 시 자동 적용")
+                self.assertTrue(fixed["ok"])
+                self.assertNotIn("review_summary", fixed)
+                self.assertEqual(D.status(VAULT, self.key)["status"], "complete")
+
 
         suite = unittest.defaultTestLoader.loadTestsFromTestCase(Recovery)
         result = unittest.TextTestRunner(verbosity=2).run(suite)
