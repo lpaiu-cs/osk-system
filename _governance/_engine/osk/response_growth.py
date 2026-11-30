@@ -21,6 +21,52 @@ def config_path(vault: Vault) -> Path:
     return vault.root / '.osk/response-growth.json'
 
 
+def containment_path(vault: Vault) -> Path:
+    return vault.root / '.osk/fork-containment.json'
+
+
+def containment_breach(vault: Vault, harness: str) -> dict | None:
+    """Return a recorded harness-level containment breach (#323), failing closed on unreadable state."""
+    path = containment_path(vault)
+    if not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {'reason': f'{harness} fork containment state is unreadable; use in-session review'}
+    if not isinstance(data, dict):
+        return {'reason': f'{harness} fork containment state is invalid; use in-session review'}
+    entry = data.get(harness)
+    return entry if isinstance(entry, dict) and entry.get('reason') else None
+
+
+def record_containment_breach(vault: Vault, harness: str, version: str | None,
+                              tools: list[str], reason: str) -> dict:
+    """Persist a harness-level containment breach so future sessions route to in-session review."""
+    entry = {'version': version, 'tools': list(tools), 'at': time.time(), 'reason': reason}
+    path = containment_path(vault)
+    with core.mutation_lock(vault):
+        try:
+            data = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
+        except (OSError, ValueError):
+            data = {}
+        if not isinstance(data, dict):
+            data = {}
+        data[harness] = entry
+        core.atomic_write(path, json.dumps(data, ensure_ascii=False, indent=2).encode('utf-8'))
+    return entry
+
+
+def _record_if_breached(vault: Vault, source: dict, result: dict) -> None:
+    containment = result.get('containment')
+    if not isinstance(containment, dict) or containment.get('ok', True):
+        return
+    reason = result.get('error') or 'Claude fork tool containment violated'
+    record_containment_breach(vault, source['harness'], source.get('version'),
+                              containment.get('violations') or [], reason)
+    _remember(vault, source['harness'], source['conversation_id'], {'mode': 'foreground', 'reason': reason})
+
+
 EVERY = 9
 # A fork that starts but keeps failing must not leave the review nowhere: after this many
 # consecutive unfinished fork reviews the conversation reviews in-session at turns 9 and 15,
@@ -205,6 +251,9 @@ def check(vault: Vault, harness: str, sid: str | None, path: str | None, cwd: st
         executable = configured(vault, harness)
         if executable is False:
             return {'mode': 'off', 'reason': OFF}
+        breach = containment_breach(vault, harness)
+        if breach is not None:
+            return {'mode': 'foreground', 'reason': breach['reason']}
         if not executable and (not ask or harness != 'codex'):
             # Only a Codex transcript, which only the hooks' worker reads, names a Desktop source
             # (`probe`): until then a Codex host without its CLI reviews in-session.
@@ -600,7 +649,7 @@ def attempt(vault: Vault, source: dict, job: dict, executable: str) -> dict:
         # `reviewed` keeps the fork's own verdict for the hook: an unfinished side job is not a
         # wait for this conversation (#228).
         done = _review_done(result)
-        saved['last_result'] = {**{k: result[k] for k in ('ok', 'state', 'error', 'output', 'cache') if k in result},
+        saved['last_result'] = {**{k: result[k] for k in ('ok', 'state', 'error', 'output', 'cache', 'containment') if k in result},
                                 'reviewed': done}
         if done:
             saved.pop('failed', None)
@@ -729,6 +778,7 @@ def run(vault: Vault, source: dict, job: dict, executable: str) -> dict:
         if retry or not _auth_race(vault, result):
             break
         time.sleep(AUTH_RACE_WAIT)  # once: a second race stays a failed attempt, as before
+    _record_if_breached(vault, source, result)
     if result.get('output'):
         try:
             result['cache'] = (cache_usage(vault.root / result['output'] / 'stdout.txt', source)

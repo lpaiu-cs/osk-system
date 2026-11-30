@@ -437,6 +437,32 @@ def _retry_prompt(planned: dict, reason: str) -> str:
             "judgments you already made in this run and leave out any job you did not judge.\n")
 
 
+def _finish_reviews(vault: Vault, planned: dict, directory: Path, launch: tuple,
+                    returncode: int | None, error: str | None, usage: dict,
+                    scope_job: dict | None) -> tuple:
+    """Audit Claude fork containment (#323) before applying any final review packet."""
+    command = launch[0]
+    output = directory / "stdout.txt"
+    containment = (worker_preflight.audit_claude_fork(output)
+                   if scope_job is not None and worker_preflight.claude_fork_command(command) else None)
+    if containment is not None and not containment["ok"]:
+        tools = ", ".join(containment["violations"])
+        msg = f"Claude fork executed disallowed tool(s) without PreToolUse denial: {tools}"
+        return {"state": "rejected", "errors": [msg]}, None, output, usage, containment, error or msg, False
+    with core.mutation_lock(vault):
+        needs = growth_reviews.needs_review(vault, planned, growth_ledger.ledger_records(vault),
+                                            growth_plan.node_index(vault))
+    final_reviews, retry, last = {"state": "not_needed", "errors": []}, None, output
+    if needs:
+        final_reviews, retry, last, usage = _final_reviews(
+            vault, planned, directory, launch, returncode == 0 and error is None, usage)
+    # 작업자가 끝내지 못했고 그 까닭이 한도 거절이면 실패가 아니라 대기다(#173). Codex는 다시
+    # 조회하므로 변경 잠금 밖에서 잰다.
+    limited = (returncode != 0 or error is not None or final_reviews["state"] in {
+        "rejected", "not_applied"}) and worker_usage.limited(vault, last, command)
+    return final_reviews, retry, last, usage, containment, error, limited
+
+
 def _observe(vault: Vault, planned: dict, manifest: dict) -> tuple:
     """작업마다 저장소에 남은 결과를 본다 — Domain 후보의 영수증과 그 결과, 그리고 큐 넷의 상태."""
     rows, idx = growth_ledger.ledger_records(vault), growth_plan.node_index(vault)
@@ -504,7 +530,8 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
             worker_env = worker_preflight.subscription_env()
             try:
                 worker_preflight.preflight(vault, {"harness": declared, "cwd": str(vault.root)},
-                                          checked["executable"], worker_env, require_version=False)
+                                          checked["executable"], worker_env, require_version=False,
+                                          check_verified=False)
             except (OSError, ValueError, subprocess.SubprocessError) as exc:
                 return {"ok": False, "state": "unavailable", "error": str(exc)}
     lock_path = core.local_lock_path("osk-growth-run.lock", vault.root)
@@ -578,17 +605,9 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
                        OSK_GROWTH_WORKER="1")
             deadline = time.monotonic() + timeout    # 결과 묶음을 다시 묻는 턴도 이 묶음 시한 안이다(#420)
             error, returncode, cleanup_error = _launch(vault, command, text, env, cwd, timeout, directory)
-            with core.mutation_lock(vault):
-                needs_review = growth_reviews.needs_review(vault, planned, growth_ledger.ledger_records(vault), growth_plan.node_index(vault))
             usage = worker_usage.usage(directory / "stdout.txt", command, cold_first=scope_job is None)
-            final_reviews, retry, last = {"state": "not_needed", "errors": []}, None, directory / "stdout.txt"
-            if needs_review:
-                final_reviews, retry, last, usage = _final_reviews(vault, planned, directory, (command, env, cwd, deadline),
-                                                                   returncode == 0 and error is None, usage)
-            # 작업자가 끝내지 못했고 그 까닭이 한도 거절이면 실패가 아니라 대기다(#173). Codex는 다시
-            # 조회하므로 변경 잠금 밖에서 잰다.
-            limited = (returncode != 0 or error is not None or final_reviews["state"] in {
-                "rejected", "not_applied"}) and worker_usage.limited(vault, last, command)
+            final_reviews, retry, last, usage, containment, error, limited = _finish_reviews(
+                vault, planned, directory, (command, env, cwd, deadline), returncode, error, usage, scope_job)
             with core.mutation_lock(vault):
                 (receipts, outcomes, scope_outcomes, organization_outcomes, eviction_outcomes,
                  recheck_outcomes) = _observe(vault, planned, manifest)
@@ -608,6 +627,7 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
                           "eviction_outcomes": eviction_outcomes,
                           "recheck_outcomes": recheck_outcomes,
                           "final_reviews": final_reviews, **({"retry": retry} if retry else {}),
+                          **({"containment": containment} if containment is not None else {}),
                           "capture": _ledger_capture(catchup),
                           "output": core.posix_rel(directory, vault.root)}
                 core.ledger_append(growth_ledger.ledger_path(vault), result)

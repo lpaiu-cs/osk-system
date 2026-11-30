@@ -39,10 +39,13 @@ CLAUDE_PERMISSION_MODES = ('acceptEdits', 'auto', 'bypassPermissions', 'default'
 FORK_TOOLS = rf'^(?!(mcp__{adapters.MCP_NAME}__.*|ToolSearch)$).*$'
 
 
+FORK_DENY_REASON = (f'osk fork review: only mcp__{adapters.MCP_NAME}__* tools are available here. '
+                    'Continue the review with them.')
+
+
 FORK_DENY = json.dumps({'hookSpecificOutput': {
     'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',
-    'permissionDecisionReason': f'osk fork review: only mcp__{adapters.MCP_NAME}__* tools are available here. '
-                                'Continue the review with them.'}})
+    'permissionDecisionReason': FORK_DENY_REASON}})
 
 
 FORK_HOOK = {'type': 'command', 'command': f"echo '{FORK_DENY}'"}
@@ -244,8 +247,72 @@ def codex_trusted(cwd: str, config: dict) -> bool:
         for k, v in projects.items() if os.path.normcase(os.path.normpath(k)) == key} == {'trusted'}
 
 
+def _fork_tool_allowed(name: str) -> bool:
+    return name == 'ToolSearch' or name.startswith(f'mcp__{adapters.MCP_NAME}__')
+
+
+def claude_fork_command(command: list[str]) -> bool:
+    """True when `command` launches a Claude fork relying on `CLAUDE_FORK_SETTINGS` PreToolUse denial."""
+    for flag, value in zip(command, command[1:]):
+        if flag == '--settings' and value == CLAUDE_FORK_SETTINGS:
+            return True
+    return False
+
+
+def _tool_result_text(content) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return '\n'.join(str(b.get('text', '')) for b in content if isinstance(b, dict))
+    return ''
+
+
+def _collect_tool_events(output: Path) -> tuple[list[tuple[str, str]], dict[str, tuple[bool, str]]]:
+    uses: list[tuple[str, str]] = []
+    results: dict[str, tuple[bool, str]] = {}
+    for line in output.read_text(encoding='utf-8', errors='replace').splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict):
+            continue
+        msg = row.get('message')
+        blocks = msg.get('content') if isinstance(msg, dict) else row.get('content')
+        if not isinstance(blocks, list):
+            continue
+        for blk in blocks:
+            if not isinstance(blk, dict):
+                continue
+            btype = blk.get('type')
+            if btype in ('tool_use', 'server_tool_use', 'mcp_tool_use'):
+                name = str(blk.get('name') or '')
+                if not _fork_tool_allowed(name):
+                    uses.append((str(blk.get('id') or ''), name or '<unnamed>'))
+            elif btype == 'tool_result' and blk.get('tool_use_id'):
+                results[str(blk['tool_use_id'])] = (blk.get('is_error') is True, _tool_result_text(blk.get('content')))
+    return uses, results
+
+
+def audit_claude_fork(output: Path) -> dict:
+    """Post-hoc containment audit (#323): fail closed if any non-OSK tool ran without our PreToolUse denial."""
+    try:
+        uses, results = _collect_tool_events(output)
+    except OSError as exc:
+        return {'ok': False, 'violations': [f'<unreadable stdout: {type(exc).__name__}>'], 'denied': []}
+    violations, denied = [], []
+    for tid, name in uses:
+        hit = results.get(tid) if tid else None
+        if hit and hit[0] and FORK_DENY_REASON in hit[1]:
+            if name not in denied:
+                denied.append(name)
+        elif name not in violations:
+            violations.append(name)
+    return {'ok': not violations, 'violations': violations, 'denied': denied}
+
+
 def _check_version(harness: str, executable: str, expected: str | None, cwd: str, env: dict,
-                   require_version: bool, timeout: float) -> None:
+                   require_version: bool, timeout: float, *, check_verified: bool = True) -> None:
     version = cli_query(executable, ['--version'], cwd, env, timeout)
     if harness == 'antigravity':
         if version.returncode or not re.search(r'\d+\.\d+\.\d+', version.stdout):
@@ -254,10 +321,17 @@ def _check_version(harness: str, executable: str, expected: str | None, cwd: str
     if (version.returncode or require_version and not expected or
             expected and not re.search(r'(?<![\w.])' + re.escape(expected) + r'(?![\w.])', version.stdout)):
         raise ValueError('configured CLI version differs from the source harness; fork was not started')
+    if harness == 'claude' and check_verified:
+        claude = adapters.get('claude')
+        m = re.search(r'\d+\.\d+\.\d+(?:-[\w.]+)?', version.stdout or '')
+        actual = claude.parse_version(version.stdout) or (m.group(0) if m else expected)
+        if actual and adapters.newer(actual, claude.verified):
+            raise ValueError(
+                f'Claude Code {actual} is newer than fork-verified {claude.verified}; use in-session review')
 
 
 def preflight(vault: Vault, source: dict, executable: str, env: dict, *, require_version: bool = True,
-              timeout: float = 5) -> str:
+              timeout: float = 5, check_verified: bool = True) -> str:
     """Local authentication/version queries only; used by routing and rechecked before inference."""
     harness = source['harness']
     conversation_state.conversation_key(vault, harness, 'preflight')
@@ -283,7 +357,7 @@ def preflight(vault: Vault, source: dict, executable: str, env: dict, *, require
     if not cwd or not Path(cwd).is_dir():
         raise ValueError('source working directory is unavailable')
 
-    _check_version(harness, executable, expected, cwd, env, require_version, timeout)
+    _check_version(harness, executable, expected, cwd, env, require_version, timeout, check_verified=check_verified)
     if harness == 'antigravity':
         return executable
     if harness == 'codex':

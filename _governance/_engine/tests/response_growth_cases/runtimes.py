@@ -158,7 +158,9 @@ class RuntimeCases:
                 text = ('2.1.286 (Claude Code)' if argv[1:] == ['--version'] else
                         json.dumps({'loggedIn':True, 'authMethod':'claude.ai', 'subscriptionType':'max'}))
                 return subprocess.CompletedProcess(argv, 0, text, '')
-            with patch.object(rg.subprocess, 'run', side_effect=inspect):
+            from osk import harness as adapters
+            with patch.object(rg.subprocess, 'run', side_effect=inspect), \
+                    patch.object(adapters.get('claude'), 'verified', '2.1.286'):
                 self.assertEqual(rg.command(VAULT, source, str(old), {'CLAUDE_CONFIG_DIR':folder})[0], str(same))
             # Two unpinned builds of one version are ambiguous; an existing explicit pin is not.
             other = same.parent.parent / 'abcdef012345/claude.exe'
