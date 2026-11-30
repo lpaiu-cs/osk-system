@@ -203,7 +203,7 @@ def create_node_locked(vault: Vault, title: str, summary: str, body: str, drafte
             "새 군집의 첫 노드는 허브 노드다 — 쓰지 않았다",
             [f"`{dest_dir.name}` 군집이 비어 있다. 먼저 군집과 동명의 "
              f"허브 노드 `{dest_dir.name}`을(를) 만들어 이 군집이 무엇인지 "
-             f"서술하고, 그 다음 이 노드를 만들어 허브에서 닿게 하라 "
+             f"서술하고(summary에는 '하위 군집' 같은 상투어 대신 하위 주제어를 적는다), 그 다음 이 노드를 만들어 허브에서 닿게 하라 "
              f"(헌법 3조 8항 · 시행령 §3 6항)"])
 
     # 이름 색인 하나로 끝난다 — 구판의 `nodes ∪ broken`과 **같은 집합**임이

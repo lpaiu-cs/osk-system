@@ -905,6 +905,48 @@ assert ag_usage['measured'] and ag_usage['input_tokens'] == 1000 and ag_usage['c
 assert growth_reviews._final_packet(ag_out) == {'osk_reviews': {'manifest': 'm1'}}
 ''')
 
+    def test_session_start_injects_adaptive_moc_and_folds_below_scope_memory(self):
+        self.check_case(r'''
+from osk import scope_memory, write
+from osk.hook_text import assemble
+proj = root.parent / 'moc-proj'
+proj.mkdir()
+write.set_primary(VAULT, 'moc-proj', 'W1', 'fixture')
+write.update_node(VAULT, 'W1', summary='W1의 훅·검색·기억 경계 허브')
+write.create_node(VAULT, 'Alpha rule', 'Alpha summary', 'Alpha body', 'gpt-6-astra', space='00_Scope/W1')
+write.create_node(VAULT, 'Beta constraint', 'Beta summary', 'Beta body', 'gpt-6-astra', space='00_Scope/W1')
+write.create_node(VAULT, 'Gamma decision', 'Gamma summary', 'Gamma body', 'gpt-6-astra', space='00_Scope/W1')
+(VAULT.root / VAULT.domain / 'Tech').mkdir(parents=True, exist_ok=True)
+write.create_node(VAULT, 'Tech', '공통 엔지니어링 계약과 검증 패턴', 'Domain body',
+                  'gpt-6-astra', space=f'{VAULT.domain}/Tech')
+scope_memory.replace(VAULT, 'moc-proj', text='현재 판본 v6.2-devel · 핵심 운용 규칙 ' + ('규칙 ' * 120))
+def hook(name, payload):
+    r = subprocess.run([py, str(tested_hooks / name)], input=json.dumps(payload).encode('utf-8'),
+                       capture_output=True, timeout=120, env=dict(os.environ), cwd=str(proj))
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout.decode('utf-8'))
+claude_t = claude_home / 'projects' / 'p' / 'moc1.jsonl'
+out = hook('claude_session_start.py', {'session_id': 'moc1', 'transcript_path': str(claude_t),
+                                       'cwd': str(proj), 'hook_event_name': 'SessionStart', 'source': 'startup'})
+ctx = out['hookSpecificOutput']['additionalContext']
+assert f'[osk 지도 — {VAULT.scope}/W1]' in ctx, ctx
+assert '[hub · 3 nodes] "W1" — W1의 훅·검색·기억 경계 허브' in ctx, ctx
+assert '  - Alpha rule' in ctx, ctx
+assert f'[{VAULT.domain}]' in ctx and '[hub · 0 nodes] "Tech"' in ctx, ctx
+# Tight budget (Kiro-like): primary scope_memory (keep=95) stays while MOC (keep=78) folds whole.
+sys.path.insert(0, str(tested_hooks))
+import claude_session_start as start
+blocks, _ = start._start_blocks(VAULT, {}, 'moc-proj', None, None, [], write.bindings(VAULT, 'moc-proj'))
+moc_b = next(b for b in blocks if b.name == 'moc')
+mem_b = next(b for b in blocks if b.name == 'memory')
+boot_b = next(b for b in blocks if b.name == 'bootstrap')
+assert mem_b.keep > moc_b.keep and 75 <= moc_b.keep <= 85, (mem_b.keep, moc_b.keep)
+tight_budget = len(boot_b.text) + len(mem_b.text) + len(moc_b.text) - 20
+assembled, folded = assemble(blocks, tight_budget, session='moc-proj')
+assert 'moc' in folded and 'memory' not in folded, folded
+assert '지식 지도(MOC)' in assembled and 'overview(session="moc-proj")' in assembled, assembled
+''')
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -253,6 +253,49 @@ def edge_report(node) -> dict:
     return {p: [r for rel, r in refs if rel == p] for p in contract.PREDICATES}
 
 
+_HUB_BOILERPLATE_PHRASES = (
+    "주제별 기록으로 이어지는 하위 군집", "이어지는 하위 군집", "주제별 기록 모음",
+    "주제별 기록", "하위 군집", "상위 군집", "최상위 군집", "군집 개요", "군집 허브",
+    "허브 개요", "허브 노드", "관련 기록", "관련 문서", "관련 노트", "지식 모음",
+    "기록 모음", "탐색 지도",
+)
+_HUB_GENERIC_TOKENS = frozenset({
+    "허브", "군집", "개요", "목차", "지도", "모음", "정리", "기록", "노드", "문서", "노트",
+    "관련", "하위", "상위", "최상위", "주제", "주제별", "지식", "영역", "폴더", "입구", "의",
+    "hub", "cluster", "subcluster", "overview", "summary", "index", "notes", "records",
+    "entry", "branch", "section", "scope", "domain", "folder", "root", "for", "of",
+    "the", "and", "in", "to", "a", "an",
+})
+_KO_PARTICLE_RE = re.compile(r"(으로|에서|까지|부터|처럼|보다|의|을|를|은|는|이|가|에|로|과|와|및|들)$")
+_WORD_RE = re.compile(r"[0-9A-Za-z가-힣]+")
+
+
+def _norm_token(token: str) -> str:
+    low = token.lower()
+    m = _KO_PARTICLE_RE.search(low)
+    return low[:m.start()] if m and m.start() >= 1 else low
+
+
+def hub_summary_feedback(path: Path, summary: str) -> dict:
+    """허브 쓰기 시점의 비차단 요약 안내(#437) — 동어반복·상투어만 알리고 쓰기를 막지 않는다."""
+    if not placement.is_hub(path):
+        return {}
+    text = (summary or "").strip()
+    if text and "주제별 기록으로 이어지는 하위 군집" not in text:
+        cleaned = text
+        for phrase in _HUB_BOILERPLATE_PHRASES:
+            cleaned = cleaned.replace(phrase, " ")
+        title_tokens = {_norm_token(t) for t in _WORD_RE.findall(path.stem)}
+        residual = [tok for raw_t in _WORD_RE.findall(cleaned)
+                    if (tok := _norm_token(raw_t)) not in title_tokens and tok not in _HUB_GENERIC_TOKENS]
+        if residual:
+            return {}
+    return {"hub_summary_note": (
+        "허브 summary가 비어 있거나 동어반복·상투어다 — 세션 시작 지도(MOC)에 그대로 표시되므로 "
+        "하위 노드들이 다루는 구체적 주제어(80자 이내)를 적어라."
+    )}
+
+
 def reference_feedback(vault: Vault, path, meta, body, idx, previous=None) -> dict:
     node = contract.Node(path=path, meta=meta, body=body)
     refs = topology.reference_review(vault, node, idx, previous)
@@ -268,7 +311,7 @@ def reference_feedback(vault: Vault, path, meta, body, idx, previous=None) -> di
                            "vault 원료는 루트 기준 경로, 외부 루트는 별칭 좌표, 그 밖은 확인한 URL이다. "
                            "원료는 지식 노드나 허브가 아니다. 빈 가짜 노드를 만들지 말라. "
                            "organization plan --scope <scope>가 다음 검토로 이어받는다."}
-    return {**out, **size_feedback(path, body)}
+    return {**out, **size_feedback(path, body), **hub_summary_feedback(path, str(meta.get("summary", "")))}
 
 
 def cas(path: Path, expect_hash: str | None, body_given: bool) -> None:
