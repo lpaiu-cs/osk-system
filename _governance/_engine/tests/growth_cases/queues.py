@@ -360,6 +360,14 @@ class QueueCases:
             assert state['prompt_count'] == state['reviewed_prompt_count'] == 5, state
         """)
 
+    def test_review_rules_ask_for_a_round_ref_without_a_hash(self):
+        self.check_case("""
+            # #442: "round_ref and hash" sent workers to hashes cite_round never returns. Over five
+            # days 206 of Claude's 327 source entries carried the turn's hash or agent_sha256.
+            assert 'as a plain string with no hash' in growth._REVIEW_RULES
+            assert 'round_ref and hash' not in growth._REVIEW_RULES
+        """)
+
     def test_prompt_units_carry_the_view_hash_read_node_returns(self):
         self.check_case("""
             # The worker sees only this prompt. On 2026-10-04 it compared view_hash with the sha256
