@@ -125,7 +125,7 @@ def status(vault: Vault, idx: graph.Index | None = None) -> dict:
             if not active:
                 return {"state": "unprepared", "model": MODEL, "documents": total, "indexed": 0, "missing": total, "size": size}
             digest = active[0]
-            cached = {row[0] for row in db.execute("SELECT key FROM vectors WHERE model=?", (digest,))}
+            cached = _cached(db, digest)
     except (OSError, sqlite3.Error) as exc:
         return {"state": "error", "model": MODEL, "documents": total, "indexed": 0, "missing": total, "size": 0,
                 "error": f"{type(exc).__name__}: {exc}"}

@@ -169,7 +169,18 @@ def semantic_checks():
         calls.clear()
         assert imported.work_search("업데이트", 1)[0]["title"] == "Gamma" and calls == ["업데이트"]
         assert imported.vectors.prepare()["embedded"] == vectors.BATCH + 1
-        # Doctor / status checks cover ready, stale, model_changed, offline, and unprepared states.
+        # Doctor / status checks cover ready, stale, corrupted BLOBs, model_changed, offline, and unprepared states.
+        assert vectors.status(vault)["state"] == "ready"
+        with closing(sqlite3.connect(s.vectors.path)) as db:
+            bad_keys = [row[0] for row in db.execute("SELECT key FROM vectors LIMIT 2")]
+            assert len(bad_keys) == 2
+            db.execute("UPDATE vectors SET vector=? WHERE key=?", (b"corrupt", bad_keys[0]))
+            db.execute("UPDATE vectors SET vector=? WHERE key=?",
+                       (np.full(vectors.WIDTH, 2.0, dtype="<f4").tobytes(), bad_keys[1]))
+            db.commit()
+        corrupt_st = vectors.status(vault)
+        assert corrupt_st["state"] == "stale" and corrupt_st["missing"] == 2, corrupt_st
+        assert imported.vectors.prepare()["embedded"] == 2
         assert vectors.status(vault)["state"] == "ready"
         (folder / "Unindexed.md").write_text("---\nid: unindexed-1\n---\n미색인", encoding="utf8")
         stale = vectors.status(vault)
