@@ -441,6 +441,24 @@ def _child():
                 self.assertEqual(out["distillation"]["status"], "complete")
                 self.assertEqual(D.status(VAULT, self.key)["sources"][0]["ref"], self.source["id"])
 
+            def test_a_round_source_needs_no_hash_and_a_wrong_one_is_not_called_a_change(self):
+                # #442: cite_round returns no round hash, so workers passed the turn's hash or
+                # agent_sha256 and were told the source had changed. It had not.
+                from osk import graph
+                ref = raw.append_rounds(VAULT, self.name, self.name,
+                    [{"user": "an observation", "agent": "its result"}], space="00_Scope/W1")["round_refs"][0]
+                idx = graph.Index(VAULT)
+                alone = D._sources(VAULT, [ref], idx)
+                self.assertEqual(D._sources(VAULT, [{"ref": ref, "hash": alone[0]["hash"]}], idx), alone)
+                with self.assertRaises(write.WriteError) as refused:
+                    D._sources(VAULT, [{"ref": ref, "hash": "sha256:" + "0" * 64}], idx)
+                self.assertIn("does not match the cited round; pass the round_ref alone", str(refused.exception))
+                self.assertNotIn("changed", str(refused.exception))
+                # A node can change after it was selected, and that refusal still says so.
+                with self.assertRaises(write.WriteError) as stale:
+                    D._sources(VAULT, [{"ref": self.source["id"], "hash": "sha256:" + "0" * 64}], idx)
+                self.assertEqual(str(stale.exception), "source changed since selection; pending")
+
             def test_exact_raw_anchor_and_append_stability(self):
                 record = raw.append_rounds(VAULT, self.name, self.name,
                     [{"user": "first observation", "agent": "first result"},

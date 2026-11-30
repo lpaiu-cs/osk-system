@@ -163,8 +163,11 @@ _REVIEW_RULES = (
     "does not state; never re-check a tool payload or defer a claim because its payload is not "
     "shown. State selection/omission "
     "limits in each review's packet reason; a node body holds the claim, its conditions "
-    "and evidence, not notes about this review. Preserve original raw and its hash; distill.sources uses "
-    "read_cited's round_ref and hash, never a hash of the selection. Search existing "
+    # 2026-12-01 #442: 인용 라운드의 해시를 요구하던 말을 뺐다 — cite_round는 그 해시를 주지 않아 작업자가
+    # 원본 턴의 해시나 agent_sha256을 넣고 거부당했다. 엔진은 round_ref만 받으면 해시를 스스로 읽는다.
+    "and evidence, not notes about this review. Preserve original raw and its hash; distill.sources takes "
+    "each round_ref that cite_round returned, as a plain string with no hash: the engine reads "
+    "the cited round's hash itself. Search existing "
     "Scope nodes before creating one, then complete its source and hub via distill. "
     "An existing node is reusable for the same independently testable claim and conditions, "
     "not merely the same project or the next phase of a procedure. Preserve a coherent "

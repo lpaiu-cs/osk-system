@@ -112,6 +112,25 @@ def main():
         short = raw_view.project("### user\n\nbrief\n\n### agent\n\n### assistant\n\n" + long_answer,
                                  sides=(1500, 1500))
         assert len(short["text"]) <= 1500 + len("[event 1 · user]\nbrief") + 2, "an unused user side lends nothing"
+        # A single read shares one budget instead (#442): a short request leaves its half to the
+        # answer, so a long answer is shown whole — its middle is where the results are. The cap
+        # of 1200 per item used to cut it while four fifths of the budget went unused.
+        report = "SAY " + "a" * 1500 + " MIDDLE_RESULT " + "a" * 1500 + " FIN"
+        asked = "### user\n\nbrief\n\n### agent\n\n### assistant\n\n" + report
+        whole = raw_view.project(asked)
+        assert report in whole["text"] and not whole["truncated"], whole["clipped_events"]
+        # When both are long, each keeps half and both of its boundaries.
+        both = raw_view.project(pair)
+        user_part, agent_part = both["text"].split("\n\n")
+        assert both["clipped_events"] == 2 and len(both["text"]) <= 6000 and "budget_sides" not in both
+        assert 2900 < len(user_part) <= 3000 and "ASK" in user_part and "END" in user_part, len(user_part)
+        assert 2900 < len(agent_part) <= 3000 and "SAY" in agent_part and "FIN" in agent_part, len(agent_part)
+        # A long request does not push a short answer out: an item that fits is never dropped for room.
+        pushed = raw_view.project("### user\n\n" + "q" * 9000 + "\n\n### agent\n\n### assistant\n\nOK")
+        assert pushed["text"].endswith("]\nOK") and "budget" not in pushed["omitted_events"], pushed["omitted_events"]
+        # A query still shows each hit within its own window.
+        hit = raw_view.project(asked, query="MIDDLE_RESULT")
+        assert "MIDDLE_RESULT" in hit["text"] and len(hit["text"]) <= 1300, len(hit["text"])
         for bad in ((100, 1500), (1500,), (1500, 7000)):
             try:
                 raw_view.project(pair, sides=bad)
