@@ -101,7 +101,12 @@ def _sources(vault: Vault, items, idx) -> list[dict]:
             ref, expected = item, None
         source = _source(vault, ref, idx)
         if expected is not None and source["hash"] != expected:
-            raise write.WriteError("source changed since selection; pending")
+            # 노드는 고른 뒤 바뀔 수 있다. 인용 라운드는 덧붙이기만 하는 기록이라, 맞지 않는 해시는 거의 언제나
+            # 다른 것의 해시다(원본 턴, cite_round의 agent_sha256). "바뀌었다"고 답하지 않는다(#442).
+            raise write.WriteError("source changed since selection; pending" if source.get("id") else
+                                   "hash does not match the cited round; pass the round_ref alone (the engine "
+                                   "reads its hash) — a turn's hash or cite_round's agent_sha256 is another "
+                                   "value; pending")
         found[source["ref"]] = source
     return list(found.values())
 

@@ -6,7 +6,7 @@ import re
 from collections import Counter
 
 MAX_CHARS = 6000
-_ITEM_CHARS = 1200
+_ITEM_CHARS = 1200  # 질의에 맞은 사건 하나의 창 — 질의 없는 읽기는 사건을 이 길이로 자르지 않는다(`_shares`)
 _SECTIONS = re.compile(r"^### (user|agent|assistant)[ \t\r]*$", re.M)
 _JSON_END = re.compile(r"(?:[ \t\r]*\n[ \t\r]*\n|\s*\Z)")
 _NATIVE_TYPES = {"text", "input_text", "output_text", "message", "agent_message",
@@ -197,21 +197,40 @@ def _entries(chunk: str, terms: list[str]) -> tuple[list[dict], Counter]:
     return entries, omitted
 
 
+def _label(entry: dict, terms: list[str]) -> str:
+    context = " · call " + ", ".join(entry["calls"]) if terms and entry["calls"] else ""
+    return f"[event {entry['event']} · {entry['kind']}{context}]\n"
+
+
+def _side(entry: dict) -> str:
+    return "user" if entry["kind"] in {"user", "native_trigger_context"} else "agent"
+
+
+def _shares(entries: list[dict], budget: int) -> dict:
+    """한 예산을 발화와 응답이 나눠 쓰는 몫. 각자 절반을 보장받고, 한쪽이 덜 쓰면 남는 만큼 다른 쪽이
+    쓴다 — 짧은 요청 뒤의 긴 답이 예산이 남는데도 잘리지 않는다(#442)."""
+    need = {"user": 0, "agent": 0}
+    for entry in entries:
+        need[_side(entry)] += len(_label(entry, [])) + len(entry["text"]) + 2
+    user = min(need["user"], max(budget // 2, budget - need["agent"]))
+    return {"user": user, "agent": budget - user}
+
+
 def _fitted(entries: list[dict], terms: list[str], budgets: dict, split: bool, omitted: Counter) -> tuple[list, int]:
     """예산에 드는 만큼 고른다 — `(고른 글들, 잘라 낸 수)`. 예산에 밀린 것은 `omitted["budget"]`에 센다."""
     # Prefer later observations/corrections over the start of a long execution.
     ordered = sorted(entries, key=lambda x: (0 if terms else x["priority"], -x["event"]))
     selected, used, clipped = [], {"user": 0, "agent": 0}, 0
     for entry in ordered:
-        context = " · call " + ", ".join(entry["calls"]) if terms and entry["calls"] else ""
-        label = f"[event {entry['event']} · {entry['kind']}{context}]\n"
-        # One shared pool unless split: then the user's words and the response each have their own.
-        side = ("user" if entry["kind"] in {"user", "native_trigger_context"} else "agent") if split else "user"
+        label = _label(entry, terms)
+        # Split: the user's words and the response each have their own budget, and one item may
+        # fill its side. Otherwise (a query) the hits share one pool, each within its window.
+        side = _side(entry) if split else "user"
         room = min(budgets[side] if split else _ITEM_CHARS, budgets[side] - used[side] - len(label) - 2)
-        if room < 80:
+        text = entry["text"]
+        if room < 80 and len(text) > room:
             omitted["budget"] += 1
             continue
-        text = entry["text"]
         if len(text) > room:
             # Keep both boundaries of long user/final messages. Query hits instead
             # retain the matched context at the start of the selected window.
@@ -231,13 +250,17 @@ def project(chunk: str, max_chars: int = MAX_CHARS, query: str | None = None,
     the whole round locally; it does not page through the archive in model tokens.
     `sides=(user, agent)` gives the user's words and the response their own budgets
     (one item may fill its side) in place of `max_chars`; neither lends to the other.
+    Without `sides` the two share `max_chars`: each is sure of half, and one may use what
+    the other leaves. A query shows each hit within its own window instead.
     """
     budgets, budget = _budgets(max_chars, sides)
     if query is not None and (not isinstance(query, str) or not query.strip() or len(query) > 200):
         raise ValueError("query must contain 1..200 characters")
     terms = query.split() if query else []
     entries, omitted = _entries(chunk, terms)
-    selected, clipped = _fitted(entries, terms, budgets, bool(sides), omitted)
+    if not sides and not terms:
+        budgets = _shares(entries, budget)
+    selected, clipped = _fitted(entries, terms, budgets, bool(sides) or not terms, omitted)
     rendered = "\n\n".join(selected)
     assert len(rendered) <= budget
     return {"view": "review", "text": rendered, "chars": len(chunk),
