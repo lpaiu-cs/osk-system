@@ -96,6 +96,22 @@ Antigravity harness bugs, and adjusts the Antigravity harness grade to match mea
 - Adjusted Antigravity from B Grade to C Grade to reflect the lack of background `fork` KV-cache
   inheritance and Windows `cmd /c` path-quoting constraints (#434).
 
+### v6.1.5
+
+Apply the update as usual. Your notes need no migration. This patch fixes two places where a conversation
+review worker in the scheduled growth run was refused a write or could not see the middle of an answer (#442).
+
+- A cited round in `distill.sources` no longer needs a hash. The worker instruction asks for the `round_ref`
+  that `cite_round` returned, and nothing else. It used to ask for a hash as well, which `cite_round` does not
+  return, so workers passed some other hash and were refused with `source changed since selection`. In the
+  operating instance, 24 of the Claude worker's 41 deferrals came from this refusal.
+- A hash that does not match a cited round is now reported as not being that round's hash. A node source
+  that no longer matches is still refused with `source changed since selection; pending`.
+- The default selection of `read_cited` (a single turn, no query) no longer cuts each event at 1,200
+  characters. The user's words and the response share the budget (6,000 characters by default): each is sure
+  of half and may use what the other leaves. A long answer after a short request is shown whole within the
+  budget. Range reads and `query` reads are unchanged.
+
 ## From v5.6 to v6.0
 
 v5.7.0 was not released. v6.0.0 adds no feature: it restructures the engine
