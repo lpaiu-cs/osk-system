@@ -1008,3 +1008,98 @@ class RecheckCases:
             assert f'- 2026-10-06 · `{c2}` · 지지 — post-rewind' in after, after
             assert f'- 2026-11-01 · `{c3}` · 지지 — ambiguous' in after, after
         """)
+
+    def test_fork_duplicate_observation_migration_and_distillation_survival(self):
+        # #442 stage 3-2: doctor --migrate collapses cross-record duplicate observation lines
+        # pointing to the same Claude (UUID, user_sha256) with the SAME stance, while keeping
+        # distinct stances and same-record multi-point lines intact. Re-check state, updated,
+        # historical receipt structure, and pending local distillation journals all survive.
+        self.check_case("""
+            import json
+            from osk import contract, core, distillation as D, doctor, evidence_migration as em, raw, rechecks, write
+            uid1 = '11111111-2222-3333-4444-555555555555'
+            uid2 = '66666666-7777-8888-9999-aaaaaaaaaaaa'
+            usha1 = core.sha256_bytes(b'fork question one')
+            usha2 = core.sha256_bytes(b'fork question two')
+            rec_a = 'claude-a1111111' + '0' * 24
+            rec_b = 'claude-b2222222' + '0' * 24
+            # Write two separate historical fork records directly via raw.write_raw (bypassing new UUID reuse
+            # to simulate pre-v6.2 historical fork records).
+            p_a = raw.record_path(VAULT, None, rec_a)
+            p_b = raw.record_path(VAULT, None, rec_b)
+            h_a1 = {'harness': 'claude', 'conversation': 'conv-a', 'turn': uid1, 'user_by': 'engine',
+                    'user_sha256': usha1, 'turn_date': '2026-11-09'}
+            h_b1 = {'harness': 'claude', 'conversation': 'conv-b', 'turn': uid1, 'user_by': 'engine',
+                    'user_sha256': usha1, 'turn_date': '2026-11-09'}
+            h_a2 = {'harness': 'claude', 'conversation': 'conv-a', 'turn': uid2, 'user_by': 'engine',
+                    'user_sha256': usha2, 'turn_date': '2026-11-10'}
+            h_b2 = {'harness': 'claude', 'conversation': 'conv-b', 'turn': uid2, 'user_by': 'engine',
+                    'user_sha256': usha2, 'turn_date': '2026-11-10'}
+            raw.write_raw(VAULT, p_a,
+                          raw.round_block(1, 'fork question one', 'gist a1', cited=h_a1) + chr(10)
+                          + raw.round_block(2, 'fork question two', 'gist a2', cited=h_a2))
+            raw.write_raw(VAULT, p_b,
+                          raw.round_block(1, 'fork question one', 'gist b1', cited=h_b1) + chr(10)
+                          + raw.round_block(2, 'fork question two', 'gist b2', cited=h_b2))
+            records = raw.Records(VAULT)
+            ca1 = raw.coordinate(VAULT, p_a, 1, records)
+            cb1 = raw.coordinate(VAULT, p_b, 1, records)
+            ca2 = raw.coordinate(VAULT, p_a, 2, records)
+            cb2 = raw.coordinate(VAULT, p_b, 2, records)
+            rel_b = core.posix_rel(p_b.resolve(), VAULT.root)
+            ref_b1 = f'{rel_b}#1'
+
+            # Node has:
+            # 1) Cross-record duplicate with SAME stance (ca1 지지 + cb1 지지) -> cb1 dropped!
+            # 2) Same-record second point (ca1 지지 point 2) -> KEPT!
+            # 3) Cross-record DIFFERENT stance (ca2 지지 + cb2 조건) -> BOTH KEPT!
+            body = (f'Fork dedup test.\\n\\n# 관측\\n\\n'
+                    f'- 2026-11-09 · `{ca1}` · 지지 — point one from A\\n'
+                    f'- 2026-11-09 · `{ca1}` · 지지 — point two from A\\n'
+                    f'- 2026-11-09 · `{cb1}` · 지지 — duplicate from fork B\\n'
+                    f'- 2026-11-10 · `{ca2}` · 지지 — support from A\\n'
+                    f'- 2026-11-10 · `{cb2}` · 조건 — condition from fork B')
+            saved = D.create_node(VAULT, {'key': 'fork-dedup-target', 'sources': [ref_b1], 'hub': 'W1'},
+                                  title='ForkDupNode', summary='fork dup test', body=body,
+                                  drafter='gpt-6-astra', space='00_Scope/W1')
+            assert saved['distillation']['status'] == 'complete', saved
+            hist_receipt = D.status(VAULT, 'fork-dedup-target')
+            # Also create a downstream distillation citing ForkDupNode as a source node.
+            down = D.create_node(VAULT, {'key': 'fork-dedup-down', 'sources': ['ForkDupNode'], 'hub': 'W1'},
+                                 title='ForkDownNode', summary='depends on fork dup',
+                                 body='Builds on ForkDupNode.', drafter='gpt-6-astra', space='00_Scope/W1')
+            assert down['distillation']['status'] == 'complete', down
+
+            npath = VAULT.root / '00_Scope/W1/ForkDupNode.md'
+            before_bytes = npath.read_bytes()
+            before_updated = contract.parse(npath).meta['updated']
+            before_state = rechecks.state(before_bytes)
+
+            # doctor report warns; 2-step migrate applies cleanly.
+            rep = doctor.report(VAULT)
+            warn = [i for i in rep['vault'] if '포크 사본 중복 관측 줄 묶기' in i['check']]
+            assert warn and warn[0]['level'] == 'warn', rep['vault']
+            assert doctor.migrate(VAULT)[1] == 2
+            done, code = doctor.migrate(VAULT)
+            assert code == 0, done
+            applied = [a for a in done['applied'] if '포크 사본 중복 관측 줄 묶기' in a['migration']]
+            assert len(applied) == 1 and applied[0]['nodes'] == 1 and applied[0]['lines'] == 1, applied
+            assert (VAULT.root / applied[0]['manifest']).is_file()
+
+            after_bytes = npath.read_bytes()
+            after_node = contract.parse(npath)
+            assert after_node.meta['updated'] == before_updated
+            assert rechecks.state(after_bytes) == before_state
+            assert f'`{ca1}` · 지지 — point one from A' in after_node.body
+            assert f'`{ca1}` · 지지 — point two from A' in after_node.body
+            assert f'`{cb1}` · 지지 — duplicate from fork B' not in after_node.body
+            assert f'`{ca2}` · 지지 — support from A' in after_node.body
+            assert f'`{cb2}` · 조건 — condition from fork B' in after_node.body
+
+            # Historical synchronized receipt referencing dropped cb1 stays structurally intact,
+            # AND both local distillation journals remain complete!
+            assert D.structure(VAULT, hist_receipt) is None, D.structure(VAULT, hist_receipt)
+            assert D.status(VAULT, 'fork-dedup-target')['status'] == 'complete', D.status(VAULT, 'fork-dedup-target')
+            assert D.status(VAULT, 'fork-dedup-down')['status'] == 'complete', D.status(VAULT, 'fork-dedup-down')
+            assert em.dedup_plan(VAULT) == []
+        """)

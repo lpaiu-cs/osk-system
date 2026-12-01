@@ -193,13 +193,39 @@ def range_text(s: dict, refs) -> str:
     return f"{'·'.join(map(str, pos))}번째 턴 {len(refs)}개({total})"
 
 
+def deduped_refs(s: dict) -> set[str]:
+    """다른 대화에서 같은 (UUID, 해시)로 이미 검토돼 작업자 없이 닫은 턴 좌표 집합(#442)."""
+    return set((s.get("deduped") or {}).keys())
+
+
+def advance_deduped(s: dict) -> int:
+    """`reviewed_count` 바로 뒤에 이어진 `deduped` 턴을 커서로 건너뛴다(#442).
+    끝까지 닫혔으면 프롬프트·응답 성장 계수도 함께 맞춘다."""
+    deduped = deduped_refs(s)
+    if not deduped:
+        return 0
+    start = s["reviewed_count"]
+    rs = s["rounds"]
+    while s["reviewed_count"] < len(rs) and rs[s["reviewed_count"]]["ref"] in deduped:
+        s["reviewed_count"] += 1
+    advanced = s["reviewed_count"] - start
+    if advanced and s["reviewed_count"] == len(rs) and not s.get("repair_pending"):
+        s["reviewed_prompt_count"] = s["prompt_count"]
+        if s.get("response_growth"):
+            s["response_growth"]["attempted_count"] = s["response_growth"]["count"]
+    return advanced
+
+
 def review_refs(s: dict, through: str) -> list:
     """The turns a review of `through` covers — what its ACK closes and its batch read shows."""
     snap = s["snapshots"].get(through)
     repair = s.get("repair_pending", {}).get(through)
     if not snap or snap["count"] <= s["reviewed_count"] and not repair:
         raise ValueError("through is not an unreviewed snapshot of this conversation")
-    return list(repair["refs"]) if repair else [r["ref"] for r in s["rounds"][s["reviewed_count"]:snap["count"]]]
+    if repair:
+        return list(repair["refs"])
+    deduped = deduped_refs(s)
+    return [r["ref"] for r in s["rounds"][s["reviewed_count"]:snap["count"]] if r["ref"] not in deduped]
 
 
 def notice_once(vault: Vault, harness: str, conversation_id: str, text: str, *, settled: bool = False) -> bool:
