@@ -12,7 +12,7 @@ import os
 import re
 from pathlib import Path
 
-from . import (cluster_gate, contract, distillation, distillation_store, nodefile, placement, rechecks)
+from . import (approvals, cluster_gate, contract, distillation, distillation_store, nodefile, placement, rechecks)
 from .core import posix_rel, resolve_in_root, sha256_bytes, sha256_file
 from .vault import Vault
 
@@ -78,7 +78,12 @@ def plan_hub_links(srcs: set[Path], dest: Path, moved: set[str], idx) -> list[di
     return out
 
 
-def _has_indented_children(chunks: list[tuple[int, str, bool]], idx_i: int, base_indent: int) -> bool:
+def _has_continuation_or_children(chunks: list[tuple[int, str, bool, bool]], idx_i: int,
+                                  base_indent: int) -> bool:
+    """다음 줄이 같은 목록 항목의 문단 연속행(`cont=True`, lazy continuation 포함)이거나
+    더 깊게 들여쓴 하위 목록/본문이면 단독 목록 줄이 아니다."""
+    if idx_i + 1 < len(chunks) and chunks[idx_i + 1][3] and chunks[idx_i + 1][1].strip():
+        return True
     for j in range(idx_i + 1, len(chunks)):
         raw_line = chunks[j][1].rstrip("\r\n")
         if not raw_line.strip():
@@ -88,7 +93,7 @@ def _has_indented_children(chunks: list[tuple[int, str, bool]], idx_i: int, base
     return False
 
 
-def _collapse_removed_blanks(chunks: list[tuple[int, str, bool]], removed: set[int]) -> list[str]:
+def _collapse_removed_blanks(chunks: list[tuple[int, str, bool, bool]], removed: set[int]) -> list[str]:
     kept_idx = [i for i in range(len(chunks)) if i not in removed]
     out_idx: list[int] = []
     for i in kept_idx:
@@ -114,12 +119,12 @@ def strip_bare_hub_lines(body_raw: str, vault: Vault, moved_stems: set[str],
     """단독 목록 줄(`- [[노드]]`)만 골라 제거하고 `(새 본문, 제거된 대상 목록)`을 반환한다."""
     raw_chunks = re.findall(r"[^\n]*\n|[^\n]+", body_raw)
     md_info = list(contract.md_lines(body_raw))
-    chunks = [(md_info[i][0], chunk, md_info[i][3]) for i, chunk in enumerate(raw_chunks)]
+    chunks = [(md_info[i][0], chunk, md_info[i][3], md_info[i][4]) for i, chunk in enumerate(raw_chunks)]
     ev = rechecks.evidence_span(body_raw)
     ev_start = ev[0] if ev else None
     removed_idx: set[int] = set()
     removed_stems: set[str] = set()
-    for i, (offset, raw_chunk, code) in enumerate(chunks):
+    for i, (offset, raw_chunk, code, _cont) in enumerate(chunks):
         if code or (ev_start is not None and offset >= ev_start):
             continue
         m = _BARE_BULLET_RE.match(raw_chunk.rstrip("\r\n"))
@@ -128,7 +133,7 @@ def strip_bare_hub_lines(body_raw: str, vault: Vault, moved_stems: set[str],
         stem = _matches_moved(vault, m.group(2), moved_stems, moved_paths)
         if stem is None:
             continue
-        if _has_indented_children(chunks, i, _indent_width(m.group(1))):
+        if _has_continuation_or_children(chunks, i, _indent_width(m.group(1))):
             continue
         removed_idx.add(i)
         removed_stems.add(stem)
@@ -185,9 +190,17 @@ def _extract_excerpts(body: str, vault: Vault, remaining: set[str],
     return excerpts
 
 
-def _auto_edit_skip_reason(vault: Vault, hub: Path, node: contract.Node, idx) -> str | None:
+def _auto_edit_skip_reason(vault: Vault, hub: Path, dest: Path,
+                           moved_paths: dict[str, tuple[Path, str]],
+                           node: contract.Node, idx) -> str | None:
     if placement.space_of(vault, hub)[0] == "governance":
         return "governance"
+    hub_regs = set(approvals.containing_regions(vault, hub))
+    touched_regs = set(approvals.containing_regions(vault, dest / "x.md"))
+    for _old_real, old_rel in moved_paths.values():
+        touched_regs.update(approvals.containing_regions(vault, old_rel))
+    if touched_regs - hub_regs:
+        return "protected_boundary"
     if cluster_gate.pinned(vault, posix_rel(hub.parent, vault.root) + "/", node.id):
         return "pinned"
     if distillation.pending_for_nodes(vault, {node.id}, idx):
@@ -215,7 +228,7 @@ def _apply_auto_strip(vault: Vault, hub: Path, raw_before: bytes, node: contract
     return new_bytes, parsed
 
 
-def _settle_departure_hub(vault: Vault, hub: Path, moved_stems: set[str],
+def _settle_departure_hub(vault: Vault, hub: Path, dest: Path, moved_stems: set[str],
                           moved_paths: dict[str, tuple[Path, str]], idx,
                           seen: dict | None) -> dict | None:
     try:
@@ -233,7 +246,7 @@ def _settle_departure_hub(vault: Vault, hub: Path, moved_stems: set[str],
     auto_removed: list[str] = []
     skip_reason: str | None = None
     if bare_hits:
-        skip_reason = _auto_edit_skip_reason(vault, hub, node, idx)
+        skip_reason = _auto_edit_skip_reason(vault, hub, dest, moved_paths, node, idx)
         if skip_reason is None:
             applied = _apply_auto_strip(vault, hub, raw_before, node, cand_body, idx, seen)
             if applied is not None:
@@ -290,7 +303,7 @@ def settle_hub_links(vault: Vault, srcs: set[Path], dest: Path, moved_stems: set
         hub = placement.hub_file(h)
         if hub is None:
             continue
-        entry = _settle_departure_hub(vault, hub, moved_stems, moved_paths, idx, seen)
+        entry = _settle_departure_hub(vault, hub, dest, moved_stems, moved_paths, idx, seen)
         if entry is not None:
             out.append(entry)
     dhub = placement.hub_file(dest)

@@ -4,7 +4,7 @@
 비대화형으로 기록한다. 이 모듈의 함수는 MCP 표면에 노출하지 않는다(§6-2 2항) — 표면 검사가 네 이름
 (`protect`·`approve`·`revert`·`unprotect`)의 호출을 막는다."""
 from __future__ import annotations
-import contextlib, hashlib, json, os, unicodedata, uuid
+import contextlib, hashlib, json, os, re, unicodedata, uuid
 from pathlib import Path
 from .core import (posix_rel, atomic_write, fsync_dir, mkdirs_durable, resolve_in_root, ledger_append,
                    causal_maxima, mutation_lock, rid_key, canon_rel, local_lock_path, sha256_bytes)
@@ -215,9 +215,21 @@ def _resolve_unmove_pair(vault: Vault, at: str, origin: str, targets: set) -> tu
     return src, dst
 
 
-def _swap_case_only_dirs(unmoves: list[tuple[Path, Path]],
-                         region_real: Path) -> list[tuple[Path, Path]]:
-    """대소문자 비구분 FS에서 상위 폴더 대소문자 개명(`sub/` → `Sub/`)을 2단계 임시 교체로 원복한다."""
+def _strip_md_ext(rel: str) -> str:
+    return re.sub(r"\.md$", "", rel, flags=re.IGNORECASE)
+
+
+def _rewrite_rel_prefix(rel: str, old_prefix: str, new_prefix: str) -> str:
+    if rel == old_prefix:
+        return new_prefix
+    if rel.startswith(old_prefix + "/"):
+        return new_prefix + rel[len(old_prefix):]
+    return rel
+
+
+def _plan_case_only_dir_swaps(unmoves: list[tuple[Path, Path]],
+                              region_real: Path, root_real: Path) -> list[dict]:
+    """대소문자 비구분 FS에서 상위 폴더 대소문자 개명(`sub/` → `Sub/`)의 영속 교체 계획을 세운다."""
     swaps: dict[tuple[str, str], tuple[Path, Path]] = {}
     for now_at, home in unmoves:
         for a, h in zip(now_at.parents, home.parents):
@@ -227,22 +239,94 @@ def _swap_case_only_dirs(unmoves: list[tuple[Path, Path]],
                     and a.is_dir() and h.is_dir() and graph.same_file(a, h)
                     and Path(os.path.realpath(a)).is_relative_to(region_real)):
                 swaps[(str(a), str(h))] = (a, h)
+    ordered = sorted(swaps.values(), key=lambda pair: len(pair[0].parts))
+    planned: list[dict] = []
+    for cur_dir, want_dir in ordered:
+        cur_rel, want_rel = posix_rel(cur_dir, root_real), posix_rel(want_dir, root_real)
+        for prev in planned:
+            cur_rel = _rewrite_rel_prefix(cur_rel, prev["from"], prev["to"])
+        tmp_rel = posix_rel(want_dir.parent / f".osk-revert-dir-{uuid.uuid4().hex[:12]}.tmp", root_real)
+        planned.append({"from": cur_rel, "to": want_rel, "tmp": tmp_rel})
+    return planned
+
+
+def _run_one_dir_swap(vault: Vault, swap: dict, region_real: Path) -> None:
+    from_rel, to_rel, tmp_rel = swap["from"], swap["to"], swap["tmp"]
+    tmp_exact = nodefile.exact_rel_dir_exists(vault, tmp_rel)
+    cur_exact = nodefile.exact_rel_dir_exists(vault, from_rel)
+    want_exact = nodefile.exact_rel_dir_exists(vault, to_rel)
+    want_path = nodefile.exact_rel_path(vault, to_rel)
+    tmp_path = nodefile.exact_rel_path(vault, tmp_rel)
+    if tmp_exact is not None:
+        if (want_path is None or os.path.lexists(want_path) or cur_exact is not None
+                or not Path(os.path.realpath(tmp_exact)).is_relative_to(region_real)):
+            raise ValueError(
+                "반려 복구 충돌 — 목적지 폴더 자리에 예상 밖 항목이 있어 덮어쓰지 않았다(저널·임시 폴더 보존)")
+        os.replace(tmp_exact, want_path)
+        fsync_dir(want_path.parent)
+        return
+    if cur_exact is None or not Path(os.path.realpath(cur_exact)).is_relative_to(region_real):
+        return
+    if want_exact is not None and not graph.same_file(cur_exact, want_exact):
+        raise ValueError(
+            "반려 복구 충돌 — 목적지 폴더 자리에 예상 밖 항목이 있어 덮어쓰지 않았다(저널·폴더 보존)")
+    if tmp_path is None or want_path is None or os.path.lexists(tmp_path):
+        raise ValueError(
+            "반려 복구 충돌 — 임시 폴더 자리에 예상 밖 항목이 있어 덮어쓰지 않았다(저널·폴더 보존)")
+    os.replace(cur_exact, tmp_path)
+    fsync_dir(tmp_path.parent)
+    os.replace(tmp_path, want_path)
+    fsync_dir(want_path.parent)
+
+
+def _rewrite_unmoves_for_swaps(unmoves: list[tuple[Path, Path]], swaps: list[dict],
+                               root_real: Path) -> list[tuple[Path, Path]]:
     if not swaps:
         return unmoves
-    ordered = sorted(swaps.values(), key=lambda pair: len(pair[0].parts))
-    for cur_dir, want_dir in ordered:
-        tmp = want_dir.parent / f".osk-revert-dir-{uuid.uuid4().hex}.tmp"
-        os.replace(cur_dir, tmp)
-        os.replace(tmp, want_dir)
-        fsync_dir(want_dir.parent)
     rewritten: list[tuple[Path, Path]] = []
     for now_at, home in unmoves:
-        cur = now_at
-        for cur_dir, want_dir in ordered:
-            if cur.is_relative_to(cur_dir):
-                cur = want_dir / cur.relative_to(cur_dir)
-        rewritten.append((cur, home))
+        rel = posix_rel(now_at, root_real)
+        for sw in swaps:
+            rel = _rewrite_rel_prefix(rel, sw["from"], sw["to"])
+        rewritten.append((root_real / rel, home))
     return rewritten
+
+
+def _collect_journal_unmoves(vault: Vault, saved: dict | None,
+                             unmoves: list[tuple[Path, Path]]) -> list[tuple[Path, Path]]:
+    """중단된 반려 저널에 남은 대소문자 폴더 교체 후속 이동(`sub.md`→`Sub.md`·영역 밖 원복)을 합친다."""
+    if not saved or not saved.get("unmoves"):
+        return unmoves
+    root_real = Path(os.path.realpath(vault.root))
+    swaps = saved.get("dir_swaps") or []
+    seen_targets = {str(h) for _a, h in unmoves}
+    out = list(unmoves)
+    for raw_a, raw_h in saved["unmoves"]:
+        cur_rel = raw_a
+        for sw in swaps:
+            cur_rel = _rewrite_rel_prefix(cur_rel, sw["from"], sw["to"])
+        if cur_rel == raw_h or str(root_real / raw_h) in seen_targets:
+            continue
+        if nodefile.exact_rel_exists(vault, cur_rel) is None:
+            continue
+        src, dst = _resolve_unmove_pair(vault, cur_rel, raw_h, seen_targets)
+        out.append((src, dst))
+        seen_targets.add(str(dst))
+    return out
+
+
+def _apply_case_only_dir_swaps(vault: Vault, ctx: dict | None,
+                               unmoves: list[tuple[Path, Path]],
+                               region_real: Path) -> list[tuple[Path, Path]]:
+    """저널에 영속화된 `dir_swaps`를 실행·복구하고, 후속 이동 경로를 갱신한다."""
+    swaps = list((ctx or {}).get("dir_swaps") or ())
+    if not swaps:
+        return unmoves
+    root_real = Path(os.path.realpath(vault.root))
+    for sw in swaps:
+        _run_one_dir_swap(vault, sw, region_real)
+    rewritten = _rewrite_unmoves_for_swaps(unmoves, swaps, root_real)
+    return _collect_journal_unmoves(vault, ctx, rewritten)
 
 
 def _prune_empty_dirs(dirs: set[Path], region_real: Path) -> None:
@@ -328,6 +412,12 @@ def _plan_unmoves(vault: Vault, region_dir: Path, table: dict[str, str],
     return plan
 
 
+def _plan_revert_unmoves(vault: Vault, region_dir: Path, reg: str, base: str,
+                         table: dict[str, str], recs: list[dict]) -> list[tuple[Path, Path]]:
+    unmoves = _plan_unmoves(vault, region_dir, table, approvals.moves_since(vault, reg, recs))
+    return _collect_journal_unmoves(vault, _load_revert_journal(vault, reg, base), unmoves)
+
+
 def revert(vault: Vault, region: str, base: str, expect_work: str, reason: str = "") -> dict:
     """반려 — 작업본을 승인본으로 **원상 복원**한다(시행령 §6 6항 · Mechanism
     §3 6항: 파일 복원을 마친 뒤에만 기록한다 — 기록에 실패해도 작업본이
@@ -408,7 +498,7 @@ def revert(vault: Vault, region: str, base: str, expect_work: str, reason: str =
                 "버릴 변경집합이 검토한 것과 다르다 — 다시 검토하라 (작업본 측): "
                 f"검토={expect_work} 현재={discarded}")
 
-        unmoves = _plan_unmoves(vault, d, table, approvals.moves_since(vault, reg, recs))  # 이동 복원 계획(무변)
+        unmoves = _plan_revert_unmoves(vault, d, reg, base, table, recs)  # 이동 복원 계획(무변)
         staged = _stage_tree(vault, d, table, unmoves)     # 준비 — 아직 아무것도 건드리지 않았다
         # 준비를 마치고 **첫 쓰기 직전에** 두 전제를 다시 본다. 복원은 파괴적이므로
         # 전제는 기록의 정직성만이 아니라 파일을 건드리기 전에 유효해야 한다 —
@@ -576,10 +666,12 @@ def _snapshot_pre_revert(reverted_renames: list[tuple[Path, Path]],
 
 
 def _collect_outside_for_one(vault: Vault, idx, region_real: Path, root_real: Path,
-                             now_at: Path, home: Path, staged: dict[Path, list]) -> None:
-    old_stem, new_stem = now_at.stem, home.stem
+                             now_at: Path, home: Path, staged: dict[Path, list], *,
+                             force_path_only: bool = False) -> None:
+    old_stem = now_at.stem
+    new_target = _strip_md_ext(posix_rel(home, root_real)) if force_path_only else home.stem
     old_rel = posix_rel(now_at, root_real)
-    path_only = any(not graph.same_file(c, now_at) for c in idx.candidates(old_stem))
+    path_only = force_path_only or any(not graph.same_file(c, now_at) for c in idx.candidates(old_stem))
     tokens = list(dict.fromkeys((old_stem, unicodedata.normalize("NFC", old_stem),
                                  unicodedata.normalize("NFD", old_stem))))
     for p in idx.mentioning(tokens):
@@ -599,7 +691,7 @@ def _collect_outside_for_one(vault: Vault, idx, region_real: Path, root_real: Pa
         except ValueError:
             continue
         status, new_bytes = nodefile.render_backlink_bytes(
-            p, raw_before, node, vault, old_stem, now_at, old_rel, new_stem, path_only=path_only)
+            p, raw_before, node, vault, old_stem, now_at, old_rel, new_target, path_only=path_only)
         if status != "ok" or new_bytes is None:
             continue
         if p in staged:
@@ -609,8 +701,9 @@ def _collect_outside_for_one(vault: Vault, idx, region_real: Path, root_real: Pa
 
 
 def _plan_outside_reverts(vault: Vault, region_dir: Path,
-                          reverted_renames: list[tuple[Path, Path]]) -> list[tuple[Path, bytes, bytes, str]]:
-    if not reverted_renames:
+                          reverted_renames: list[tuple[Path, Path]],
+                          path_moves: list[tuple[Path, Path]] = ()) -> list[tuple[Path, bytes, bytes, str]]:
+    if not reverted_renames and not path_moves:
         return []
     idx = graph.Index(vault)
     root_real = Path(os.path.realpath(vault.root))
@@ -618,6 +711,8 @@ def _plan_outside_reverts(vault: Vault, region_dir: Path,
     staged: dict[Path, list] = {}
     for now_at, home in reverted_renames:
         _collect_outside_for_one(vault, idx, region_real, root_real, now_at, home, staged)
+    for now_at, home in path_moves:
+        _collect_outside_for_one(vault, idx, region_real, root_real, now_at, home, staged, force_path_only=True)
     return [(p, orig_b, cur_b, nid) for p, (orig_b, cur_b, nid) in staged.items() if cur_b != orig_b]
 
 
@@ -657,6 +752,9 @@ def _clear_revert_journal(vault: Vault, reg: str) -> None:
 
 def _build_revert_journal(vault: Vault, reg: str, base: str,
                           reverted_renames: list[tuple[Path, Path]],
+                          path_moves: list[tuple[Path, Path]],
+                          dir_swaps: list[dict],
+                          unmoves: list[tuple[Path, Path]],
                           pre_revert: dict[str, tuple[Path, bytes]],
                           outside_plan: list[tuple[Path, bytes, bytes, str]]) -> dict:
     root_real = Path(os.path.realpath(vault.root))
@@ -664,6 +762,11 @@ def _build_revert_journal(vault: Vault, reg: str, base: str,
         "version": 1, "region": reg, "base": base,
         "renames": [[posix_rel(now_at, root_real), posix_rel(home, root_real)]
                     for now_at, home in reverted_renames],
+        "path_moves": [[posix_rel(now_at, root_real), posix_rel(home, root_real)]
+                       for now_at, home in path_moves],
+        "dir_swaps": dir_swaps,
+        "unmoves": [[posix_rel(now_at, root_real), posix_rel(home, root_real)]
+                    for now_at, home in unmoves],
         "pre_revert": {nid: [posix_rel(p, root_real), raw.decode("utf-8")]
                        for nid, (p, raw) in pre_revert.items()},
         "outside": [{"path": posix_rel(p, vault.root), "id": nid,
@@ -673,34 +776,64 @@ def _build_revert_journal(vault: Vault, reg: str, base: str,
     }
 
 
+def _new_rel_pairs(pairs: list[tuple[Path, Path]], existing: list | None,
+                   root_real: Path) -> list[tuple[Path, Path]]:
+    seen = {tuple(x) for x in existing or ()}
+    return [(a, h) for a, h in pairs if (posix_rel(a, root_real), posix_rel(h, root_real)) not in seen]
+
+
+def _extend_revert_journal(vault: Vault, d: Path, reg: str, base: str, saved: dict,
+                           reverted_renames: list[tuple[Path, Path]],
+                           path_moves: list[tuple[Path, Path]],
+                           dir_swaps: list[dict],
+                           unmoves: list[tuple[Path, Path]],
+                           staged: list[tuple[Path, bytes]]) -> None:
+    root_real = Path(os.path.realpath(vault.root))
+    extra_r = _new_rel_pairs(reverted_renames, saved.get("renames"), root_real)
+    extra_p = _new_rel_pairs(path_moves, saved.get("path_moves"), root_real)
+    extra_u = _new_rel_pairs(unmoves, saved.get("unmoves"), root_real)
+    seen_s = {(s["from"], s["to"]) for s in saved.get("dir_swaps") or ()}
+    extra_s = [s for s in dir_swaps if (s["from"], s["to"]) not in seen_s]
+    if not (extra_r or extra_p or extra_s or extra_u):
+        return
+    if extra_r or extra_p:
+        more = _build_revert_journal(
+            vault, reg, base, extra_r, extra_p, [], [],
+            _snapshot_pre_revert([*extra_r, *extra_p], staged),
+            _plan_outside_reverts(vault, d, extra_r, extra_p))
+        saved.setdefault("renames", []).extend(more["renames"])
+        saved.setdefault("path_moves", []).extend(more["path_moves"])
+        for nid, val in more["pre_revert"].items():
+            saved.setdefault("pre_revert", {}).setdefault(nid, val)
+        have_paths = {e["path"] for e in saved.get("outside") or ()}
+        saved.setdefault("outside", []).extend(e for e in more["outside"] if e["path"] not in have_paths)
+    if extra_s:
+        saved.setdefault("dir_swaps", []).extend(extra_s)
+    if extra_u:
+        saved.setdefault("unmoves", []).extend(
+            [posix_rel(a, root_real), posix_rel(h, root_real)] for a, h in extra_u)
+    _save_revert_journal(vault, reg, saved)
+
+
 def _merge_revert_journal(vault: Vault, d: Path, reg: str, base: str,
                           unmoves: list[tuple[Path, Path]],
                           staged: list[tuple[Path, bytes]]) -> tuple[dict | None, bool]:
     saved = _load_revert_journal(vault, reg, base)
-    reverted_renames = [(now_at, home) for now_at, home in unmoves if now_at.stem != home.stem]
+    root_real, region_real = Path(os.path.realpath(vault.root)), Path(os.path.realpath(d))
+    reverted_renames = [(a, h) for a, h in unmoves if a.stem != h.stem]
+    path_moves = ([(a, h) for a, h in unmoves if a.stem == h.stem and str(a) != str(h)]
+                  if reverted_renames else [])
+    dir_swaps = _plan_case_only_dir_swaps(unmoves, region_real, root_real)
     if saved is None:
-        if not reverted_renames:
+        if not reverted_renames and not dir_swaps:
             return None, False
-        outside_plan = _plan_outside_reverts(vault, d, reverted_renames)
-        pre_revert = _snapshot_pre_revert(reverted_renames, staged)
-        data = _build_revert_journal(vault, reg, base, reverted_renames, pre_revert, outside_plan)
+        outside_plan = _plan_outside_reverts(vault, d, reverted_renames, path_moves)
+        pre_revert = _snapshot_pre_revert([*reverted_renames, *path_moves], staged)
+        data = _build_revert_journal(
+            vault, reg, base, reverted_renames, path_moves, dir_swaps, unmoves, pre_revert, outside_plan)
         _save_revert_journal(vault, reg, data)
         return data, True
-    if reverted_renames:
-        root_real = Path(os.path.realpath(vault.root))
-        seen_pairs = {tuple(x) for x in saved.get("renames") or ()}
-        extra = [(a, h) for a, h in reverted_renames
-                 if (posix_rel(a, root_real), posix_rel(h, root_real)) not in seen_pairs]
-        if extra:
-            more = _build_revert_journal(
-                vault, reg, base, extra, _snapshot_pre_revert(extra, staged),
-                _plan_outside_reverts(vault, d, extra))
-            saved["renames"].extend(more["renames"])
-            for nid, val in more["pre_revert"].items():
-                saved["pre_revert"].setdefault(nid, val)
-            have_paths = {e["path"] for e in saved["outside"]}
-            saved["outside"].extend(e for e in more["outside"] if e["path"] not in have_paths)
-            _save_revert_journal(vault, reg, saved)
+    _extend_revert_journal(vault, d, reg, base, saved, reverted_renames, path_moves, dir_swaps, unmoves, staged)
     return saved, False
 
 
@@ -713,16 +846,22 @@ def _rollback_outside_reverts(written: list[tuple[Path, bytes]]) -> None:
 
 
 def _live_reverse_outside(vault: Vault, p: Path, cur_bytes: bytes,
-                          renames: list[tuple[Path, Path]]) -> tuple[bytes, str] | None:
+                          renames: list[tuple[Path, Path]],
+                          path_moves: list[tuple[Path, Path]] = ()) -> tuple[bytes, str] | None:
     try:
         node = contract.parse_bytes(p, cur_bytes)
     except ValueError:
         return None
     root_real = Path(os.path.realpath(vault.root))
     raw = cur_bytes
-    for now_at, home in renames:
+    rules = [*(
+        (a.stem, a, posix_rel(a, root_real), h.stem, False) for a, h in renames
+    ), *(
+        (a.stem, a, posix_rel(a, root_real), _strip_md_ext(posix_rel(h, root_real)), True) for a, h in path_moves
+    )]
+    for old_stem, now_at, old_rel, new_target, path_only in rules:
         status, new_b = nodefile.render_backlink_bytes(
-            p, raw, node, vault, now_at.stem, now_at, posix_rel(now_at, root_real), home.stem)
+            p, raw, node, vault, old_stem, now_at, old_rel, new_target, path_only=path_only)
         if status == "ok" and new_b is not None:
             raw = new_b
             node = contract.parse_bytes(p, raw)
@@ -730,7 +869,8 @@ def _live_reverse_outside(vault: Vault, p: Path, cur_bytes: bytes,
 
 
 def _reconcile_outside_entry(vault: Vault, entry: dict,
-                             renames: list[tuple[Path, Path]]) -> tuple[Path | None, bytes, bytes, str, bool]:
+                             renames: list[tuple[Path, Path]],
+                             path_moves: list[tuple[Path, Path]] = ()) -> tuple[Path | None, bytes, bytes, str, bool]:
     p = resolve_in_root(vault, entry["path"])
     if p is None or not p.is_file():
         return None, b"", b"", "", False
@@ -745,7 +885,7 @@ def _reconcile_outside_entry(vault: Vault, entry: dict,
         return p, old_b, new_b, entry.get("id", ""), False
     if cur_h == entry["old_hash"]:
         return p, old_b, new_b, entry.get("id", ""), True
-    live = _live_reverse_outside(vault, p, cur_bytes, renames)
+    live = _live_reverse_outside(vault, p, cur_bytes, renames, path_moves)
     return (p, cur_bytes, live[0], live[1], True) if live is not None else (None, b"", b"", "", False)
 
 
@@ -753,10 +893,11 @@ def _apply_outside_journal(vault: Vault, ctx: dict, reg: str, *,
                            rollback_on_fail: bool) -> dict[str, tuple[bytes, bytes]]:
     root_real = Path(os.path.realpath(vault.root))
     renames = [(root_real / a, root_real / h) for a, h in ctx.get("renames") or ()]
+    path_moves = [(root_real / a, root_real / h) for a, h in ctx.get("path_moves") or ()]
     written: list[tuple[Path, bytes]] = []
     mech: dict[str, tuple[bytes, bytes]] = {}
     for entry in ctx.get("outside") or ():
-        p, orig_b, new_b, nid, need_write = _reconcile_outside_entry(vault, entry, renames)
+        p, orig_b, new_b, nid, need_write = _reconcile_outside_entry(vault, entry, renames, path_moves)
         if p is None:
             continue
         if need_write:
@@ -784,7 +925,7 @@ def _apply_revert_files(vault: Vault, d: Path, table: dict[str, str],
         ctx["outside_mech"] = _apply_outside_journal(vault, ctx, reg, rollback_on_fail=is_fresh)
     region_real = Path(os.path.realpath(d))
     leftover_dirs = {now_at.parent for now_at, home in unmoves if str(now_at.parent) != str(home.parent)}
-    unmoves = _swap_case_only_dirs(unmoves, region_real)
+    unmoves = _apply_case_only_dir_swaps(vault, ctx, unmoves, region_real)
     for now_at, home in unmoves:
         if str(now_at) == str(home):
             continue
@@ -799,7 +940,8 @@ def _apply_revert_files(vault: Vault, d: Path, table: dict[str, str],
 
 def _is_mechanical_revert_body(vault: Vault, root_real: Path,
                                reverted_renames: list[tuple[Path, Path]],
-                               pre_b: bytes, post_b: bytes) -> bool:
+                               pre_b: bytes, post_b: bytes,
+                               path_moves: list[tuple[Path, Path]] = ()) -> bool:
     pre_body = pre_b[contract.body_offset(pre_b):].decode("utf-8", errors="replace")
     post_body = post_b[contract.body_offset(post_b):].decode("utf-8", errors="replace")
     if pre_body == post_body:
@@ -808,6 +950,10 @@ def _is_mechanical_revert_body(vault: Vault, root_real: Path,
     for now_at, home in reverted_renames:
         rewritten, _ = nodefile.rewrite_wikilinks(
             rewritten, vault, now_at.stem, now_at, posix_rel(now_at, root_real), home.stem)
+    for now_at, home in path_moves:
+        rewritten, _ = nodefile.rewrite_wikilinks(
+            rewritten, vault, now_at.stem, now_at, posix_rel(now_at, root_real),
+            _strip_md_ext(posix_rel(home, root_real)), path_only=True)
     return rewritten == post_body
 
 
@@ -817,6 +963,7 @@ def _post_revert_renames(vault: Vault, region_dir: Path, reg: str, revert_ctx: d
         idx = graph.Index(vault)
         root_real = Path(os.path.realpath(vault.root))
         reverted_renames = [(root_real / a, root_real / h) for a, h in revert_ctx.get("renames") or ()]
+        path_moves = [(root_real / a, root_real / h) for a, h in revert_ctx.get("path_moves") or ()]
         mechanical: dict[str, tuple[bytes, bytes]] = dict(revert_ctx.get("outside_mech") or {})
         for nid, (rel_p, pre_text) in (revert_ctx.get("pre_revert") or {}).items():
             restored_p = root_real / rel_p
@@ -827,7 +974,7 @@ def _post_revert_renames(vault: Vault, region_dir: Path, reg: str, revert_ctx: d
             except OSError:
                 continue
             pre_b = pre_text.encode("utf-8")
-            if _is_mechanical_revert_body(vault, root_real, reverted_renames, pre_b, post_b):
+            if _is_mechanical_revert_body(vault, root_real, reverted_renames, pre_b, post_b, path_moves):
                 mechanical[nid] = (pre_b, post_b)
         if mechanical:
             rechecks.carry_mechanical_edits(vault, idx, mechanical)

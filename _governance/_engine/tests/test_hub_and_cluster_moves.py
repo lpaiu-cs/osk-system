@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import atexit
+import json
 import os
 import shutil
 import sys
@@ -408,14 +409,16 @@ def test_decision3a_case_only_and_protected_revert() -> None:
     approval_acts.unprotect(VAULT, "00_Scope/W1/ProtSub", "정리")
 
 
+def _expect_err(fn) -> WriteError | None:
+    try:
+        fn()
+        return None
+    except WriteError as e:
+        return e
+
+
 def test_decision3a_refusals_and_dup_stem_and_crash_recovery() -> None:
     # 1) 거부 조건 일괄 확인
-    def _expect_err(fn) -> WriteError | None:
-        try:
-            fn()
-            return None
-        except WriteError as e:
-            return e
 
     e_none = _expect_err(lambda: node_moves.move_cluster(VAULT, "SubDst"))
     check("dest_parent·new_name 둘 다 생략 시 거부", e_none is not None, e_none)
@@ -531,6 +534,325 @@ def test_mcp_surface_move_cluster_aliases() -> None:
           and "[[DomSubMcp]]" in contract.parse(_TMP / "00_Domain/D1/D1.md").body, r_mcp)
 
 
+def test_r1_cluster_crash_recovery_conflict_guards() -> None:
+    """1차 리뷰 #1: 군집 개명 복구 시 구 허브 해시·목적지 점유·임시 폴더 식별자 충돌 방어."""
+    # 1a) 중단 후 구 허브 편집 → 덮어쓰기 거부 + 저널·편집본 보존
+    d1 = _TMP / "00_Scope/W1/CrEdit"
+    d1.mkdir(exist_ok=True)
+    orig_hub_txt = _node("261001-ce00-0001", "크래시 편집 허브", "# CrEdit\n\n원본.")
+    (d1 / "CrEdit.md").write_text(orig_hub_txt, encoding="utf-8")
+    with mock.patch.object(node_moves, "_swap_target_file", side_effect=OSError("crash")):
+        try:
+            node_moves.move_cluster(VAULT, "CrEdit", new_name="CrEditNew")
+        except OSError:
+            pass
+    old_in_new = _TMP / "00_Scope/W1/CrEditNew/CrEdit.md"
+    edited_txt = orig_hub_txt.replace("원본.", "사용자 수동 편집.")
+    old_in_new.write_text(edited_txt, encoding="utf-8")
+    e_edit = _expect_err(lambda: node_moves.move_cluster(VAULT, "CrEdit", new_name="CrEditNew"))
+    check("R1a 구 허브 내용 변조 시 복구 거부 및 저널·편집본 보존",
+          e_edit is not None and "바뀌어 덮어쓰지 않았다" in str(e_edit)
+          and node_moves._rename_journal_path(VAULT).is_file()
+          and old_in_new.read_text(encoding="utf-8") == edited_txt
+          and not (_TMP / "00_Scope/W1/CrEditNew/CrEditNew.md").exists(), e_edit)
+    old_in_new.write_text(orig_hub_txt, encoding="utf-8")
+    r_ok1 = node_moves.move_cluster(VAULT, "CrEdit", new_name="CrEditNew")
+    check("R1a 원복 후 재시도 정상 수렴", r_ok1.get("ok") is True and r_ok1.get("resumed") is True, r_ok1)
+
+    # 1b) 중단 후 목적지 자리에 동기화 파일 생성 → 덮어쓰기 거부 + 양쪽 파일·저널 보존
+    d2 = _TMP / "00_Scope/W1/CrOcc"
+    d2.mkdir(exist_ok=True)
+    (d2 / "CrOcc.md").write_text(_node("261001-co00-0001", "크래시 점유 허브", "# CrOcc"), encoding="utf-8")
+    with mock.patch.object(node_moves, "_swap_target_file", side_effect=OSError("crash")):
+        try:
+            node_moves.move_cluster(VAULT, "CrOcc", new_name="CrOccNew")
+        except OSError:
+            pass
+    rogue_dst = _TMP / "00_Scope/W1/CrOccNew/CrOccNew.md"
+    rogue_txt = _node("261001-co00-9999", "동기화 충돌 파일", "외부 동기화 생성.")
+    rogue_dst.write_text(rogue_txt, encoding="utf-8")
+    e_occ = _expect_err(lambda: node_moves.move_cluster(VAULT, "CrOcc", new_name="CrOccNew"))
+    check("R1b 목적지 점유 시 복구 거부 및 양쪽 파일·저널 보존",
+          e_occ is not None and "예상 밖 파일" in str(e_occ)
+          and node_moves._rename_journal_path(VAULT).is_file()
+          and (_TMP / "00_Scope/W1/CrOccNew/CrOcc.md").is_file()
+          and rogue_dst.read_text(encoding="utf-8") == rogue_txt, e_occ)
+    rogue_dst.unlink()
+    r_ok2 = node_moves.move_cluster(VAULT, "CrOcc", new_name="CrOccNew")
+    check("R1b 충돌 파일 제거 후 재시도 정상 수렴", r_ok2.get("ok") is True and r_ok2.get("resumed") is True, r_ok2)
+
+    # 1c) 대소문자 폴더 교체 중간 중단 시 tmp_dir 허브 식별자 불일치 거부
+    d3 = _TMP / "00_Scope/W1/CrCase"
+    d3.mkdir(exist_ok=True)
+    c3_txt = _node("261001-r1cc-0001", "대소문자 크래시", "# CrCase")
+    (d3 / "CrCase.md").write_text(c3_txt, encoding="utf-8")
+    orig_replace = os.replace
+    step = {"n": 0}
+
+    def crash_mid_dir_swap(a, b):
+        if Path(a).name == "CrCase" and ".osk-cluster-rename-" in Path(b).name:
+            orig_replace(a, b)
+            step["n"] = 1
+            return
+        if step["n"] == 1 and ".osk-cluster-rename-" in Path(a).name:
+            step["n"] = 2
+            raise OSError("mid dir swap crash")
+        return orig_replace(a, b)
+
+    with mock.patch("osk.node_moves.os.replace", side_effect=crash_mid_dir_swap):
+        try:
+            node_moves.move_cluster(VAULT, "CrCase", new_name="crcase")
+        except OSError:
+            pass
+    tmp_dir = _TMP / "00_Scope/W1/.osk-cluster-rename-261001-r1cc-0001.tmp"
+    check("R1c 대소문자 폴더 교체 중단 직후 임시 폴더 존재", tmp_dir.is_dir())
+    (tmp_dir / "CrCase.md").write_text(_node("261001-r1cc-9999", "위조 허브", "변조"), encoding="utf-8")
+    e_tmp = _expect_err(lambda: node_moves.move_cluster(VAULT, "CrCase", new_name="crcase"))
+    check("R1c 임시 폴더 허브 식별자 불일치 시 복구 거부 및 임시 폴더·저널 보존",
+          e_tmp is not None and tmp_dir.is_dir() and node_moves._rename_journal_path(VAULT).is_file(), e_tmp)
+    (tmp_dir / "CrCase.md").write_text(c3_txt, encoding="utf-8")
+    r_ok3 = node_moves.move_cluster(VAULT, "CrCase", new_name="crcase")
+    check("R1c 임시 폴더 정상 복구 후 수렴",
+          r_ok3.get("ok") is True and r_ok3.get("resumed") is True
+          and not tmp_dir.exists() and "crcase" in os.listdir(_TMP / "00_Scope/W1"), r_ok3)
+
+
+def test_r2_protected_boundary_skips_auto_hub_strip_and_revert_keeps_link() -> None:
+    """1차 리뷰 #2: 비보호 출발 → 보호 도착 이동 시 출발 허브 자동 삭제 보류 및 반려 후 고아 방지."""
+    src_d = _TMP / "00_Scope/W1/UnprotSrc"
+    dst_d = _TMP / "00_Scope/W1/ProtDst"
+    src_d.mkdir(exist_ok=True)
+    dst_d.mkdir(exist_ok=True)
+    (src_d / "UnprotSrc.md").write_text(
+        _node("261001-us00-0001", "비보호 출발 허브", "# UnprotSrc\n\n- [[BoundNode]]\n- [[BoundSub]]"),
+        encoding="utf-8")
+    (src_d / "BoundNode.md").write_text(_node("261001-us00-0002", "경계 노드", "본문."), encoding="utf-8")
+    sub_d = src_d / "BoundSub"
+    sub_d.mkdir(exist_ok=True)
+    (sub_d / "BoundSub.md").write_text(_node("261001-us00-0003", "경계 하위군집", "# BoundSub"), encoding="utf-8")
+    (dst_d / "ProtDst.md").write_text(_node("261001-pd00-0001", "보호 도착 허브", "# ProtDst"), encoding="utf-8")
+    write.update_node(VAULT, "W1", old_text="- [[CrashSubOk]]",
+                      new_text="- [[CrashSubOk]]\n- [[UnprotSrc]]\n- [[ProtDst]]")
+    approval_acts.protect(VAULT, "00_Scope/W1/ProtDst", reason="R2 테스트 보호")
+
+    r_mv = node_moves.move_nodes(VAULT, ["BoundNode"], "00_Scope/W1/ProtDst")
+    src_hl = next(h for h in r_mv["hub_links"] if h["hub"] == "UnprotSrc")
+    check("R2a 비보호→보호 move_nodes 시 출발 허브 자동 삭제 보류(protected_boundary)",
+          src_hl.get("auto_remove_skipped") == "protected_boundary"
+          and not src_hl.get("auto_removed")
+          and src_hl.get("remove") == ["BoundNode"]
+          and "- [[BoundNode]]" in contract.parse(src_d / "UnprotSrc.md").body, src_hl)
+
+    base = approvals.approved_hash(VAULT, "00_Scope/W1/ProtDst")
+    work = region_tree.working_tree_hash(VAULT, "00_Scope/W1/ProtDst")
+    approval_acts.revert(VAULT, "00_Scope/W1/ProtDst", base, work, reason="R2a 반려")
+    check("R2a 보호영역 반려 후 BoundNode 원위치 복귀 및 출발 허브 링크 보존(고아 없음)",
+          (src_d / "BoundNode.md").is_file()
+          and "- [[BoundNode]]" in contract.parse(src_d / "UnprotSrc.md").body
+          and approvals.state(VAULT, "00_Scope/W1/ProtDst") == "clean")
+
+    r_mc = node_moves.move_cluster(VAULT, "BoundSub", dest_parent="00_Scope/W1/ProtDst", new_name="BoundSubNew")
+    src_hl2 = next(h for h in r_mc["hub_links"] if h["hub"] == "UnprotSrc")
+    check("R2b 비보호→보호 move_cluster(이동+개명) 시에도 출발 허브 자동 삭제 보류",
+          src_hl2.get("auto_remove_skipped") == "protected_boundary"
+          and not src_hl2.get("auto_removed")
+          and "- [[BoundSubNew]]" in contract.parse(src_d / "UnprotSrc.md").body, src_hl2)
+    base2 = approvals.approved_hash(VAULT, "00_Scope/W1/ProtDst")
+    work2 = region_tree.working_tree_hash(VAULT, "00_Scope/W1/ProtDst")
+    approval_acts.revert(VAULT, "00_Scope/W1/ProtDst", base2, work2, reason="R2b 반려")
+    check("R2b 반려 후 하위군집 복귀 및 출발 허브 링크 [[BoundSub]] 원상 복원",
+          (src_d / "BoundSub/BoundSub.md").is_file()
+          and "- [[BoundSub]]" in contract.parse(src_d / "UnprotSrc.md").body
+          and approvals.state(VAULT, "00_Scope/W1/ProtDst") == "clean")
+
+
+def test_r3_case_only_revert_dir_swap_journal_crash_recovery() -> None:
+    """1차 리뷰 #3: 대소문자 군집 반려 중 임시 폴더 이동 직후 중단 시 저널 기반 재시도 복구."""
+    reg = "00_Scope/W1/ProtRevCase"
+    reg_d = _TMP / reg
+    sub_d = reg_d / "SubCase"
+    sub_d.mkdir(parents=True, exist_ok=True)
+    (reg_d / "ProtRevCase.md").write_text(
+        _node("261001-r3rc-0001", "대소문자 반려 보호", "# ProtRevCase\n\n- [[SubCase]]"), encoding="utf-8")
+    (sub_d / "SubCase.md").write_text(_node("261001-r3rc-0002", "하위 대소문자", "# SubCase\n\n- [[SubCaseChild]]"),
+                                      encoding="utf-8")
+    (sub_d / "SubCaseChild.md").write_text(_node("261001-r3rc-0003", "하위 자식", "본문 [[SubCase]]."), encoding="utf-8")
+    other_ext = _TMP / "00_Scope/W1/RevCaseExt.md"
+    other_ext.write_text(
+        _node("261001-r3rc-0004", "외부 참조", f"허브 [[SubCase]] 및 경로 [[{reg}/SubCase/SubCaseChild]]."),
+        encoding="utf-8")
+    other_mv = _TMP / "00_Scope/W1/RevCaseImported.md"
+    other_mv.write_text(_node("261001-r3rc-0005", "외부 유입 노드", "유입 후 원복 확인."), encoding="utf-8")
+    write.update_node(VAULT, "W1", old_text="- [[ProtDst]]",
+                      new_text="- [[ProtDst]]\n- [[ProtRevCase]]\n- [[RevCaseExt]]\n- [[RevCaseImported]]")
+    approval_acts.protect(VAULT, reg, reason="R3 보호")
+
+    r_ren = node_moves.move_cluster(VAULT, "SubCase", new_name="subcase")
+    check("R3 대소문자 군집 개명 성공", r_ren.get("ok") is True, r_ren)
+    node_moves.move_nodes(VAULT, ["RevCaseImported"], f"{reg}/subcase")
+    base = approvals.approved_hash(VAULT, reg)
+    work = region_tree.working_tree_hash(VAULT, reg)
+
+    orig_replace = os.replace
+    state = {"moved_tmp": None}
+
+    def crash_after_tmp(a, b):
+        if Path(a).name == "subcase" and ".osk-revert-dir-" in Path(b).name:
+            orig_replace(a, b)
+            state["moved_tmp"] = Path(b)
+            return
+        if state["moved_tmp"] is not None and Path(a) == state["moved_tmp"]:
+            raise OSError("injected revert dir swap crash")
+        return orig_replace(a, b)
+
+    with mock.patch("osk.approval_acts.os.replace", side_effect=crash_after_tmp):
+        try:
+            approval_acts.revert(VAULT, reg, base, work, reason="R3 중단 테스트")
+        except OSError:
+            pass
+
+    jpath = approval_acts._revert_journal_path(VAULT, reg)
+    jdata = json.loads(jpath.read_text(encoding="utf-8")) if jpath.is_file() else {}
+    check("R3 중단 직후 반려 저널에 dir_swaps 영속화 및 임시 폴더 존재",
+          jpath.is_file() and bool(jdata.get("dir_swaps"))
+          and state["moved_tmp"] is not None and state["moved_tmp"].is_dir(), jdata)
+
+    # 목적지 자리에 예상 밖 디렉터리가 끼어든 경우 fail-closed 보존 확인
+    rogue_dir = reg_d / "SubCase"
+    rogue_dir.mkdir()
+    (rogue_dir / "rogue.txt").write_text("do not overwrite", encoding="utf-8")
+    work_rogue = region_tree.working_tree_hash(VAULT, reg)
+    try:
+        approval_acts.revert(VAULT, reg, base, work_rogue, reason="R3 충돌 테스트")
+        conflict_err = None
+    except ValueError as e:
+        conflict_err = e
+    check("R3 복구 목적지 폴더 점유 시 fail-closed 거부 및 임시 폴더·저널·충돌 폴더 보존",
+          conflict_err is not None and "반려 복구 충돌" in str(conflict_err)
+          and state["moved_tmp"].is_dir() and (rogue_dir / "rogue.txt").is_file() and jpath.is_file(),
+          conflict_err)
+    (rogue_dir / "rogue.txt").unlink()
+    rogue_dir.rmdir()
+
+    work_retry = region_tree.working_tree_hash(VAULT, reg)
+    approval_acts.revert(VAULT, reg, base, work_retry, reason="R3 재시도 수렴")
+    check("R3 재시도 반려 완료(clean, 대소문자 원복, 임시 폴더·저널 제거, 유입 노드 원위치, 외부 경로형 역참조 원복)",
+          approvals.state(VAULT, reg) == "clean"
+          and "SubCase" in os.listdir(reg_d)
+          and "SubCase.md" in os.listdir(reg_d / "SubCase")
+          and not state["moved_tmp"].exists()
+          and not jpath.exists()
+          and other_mv.is_file()
+          and f"[[{reg}/SubCase/SubCaseChild]]" in contract.parse(other_ext).body
+          and "[[SubCase]]" in contract.parse(other_ext).body)
+
+
+def test_r4_cluster_rename_rewrites_child_path_refs_and_reverts() -> None:
+    """1차 리뷰 #4: 군집 개명 시 하위 노드 경로형 참조 치환·보호경계 검사·재검토 승계·반려 원복."""
+    reg = "00_Scope/W1/PathCluster"
+    reg_d = _TMP / reg
+    sub_d = reg_d / "SubP"
+    sub_d.mkdir(parents=True, exist_ok=True)
+    (reg_d / "PathCluster.md").write_text(
+        _node("261001-r4pc-0001", "경로 보호 루트", "# PathCluster\n\n- [[SubP]]\n- [[ProtGuard]]"), encoding="utf-8")
+    (sub_d / "SubP.md").write_text(
+        _node("261001-r4pc-0002", "경로 하위 허브", f"# SubP\n\n- [[{reg}/SubP/LeafP]]\n- [[SibP]]"),
+        encoding="utf-8")
+    (sub_d / "LeafP.md").write_text(_node("261001-r4pc-0003", "경로 잎", "잎 본문."), encoding="utf-8")
+    (sub_d / "SibP.md").write_text(
+        _node("261001-r4pc-0004", "경로 형제", f"형제 참조 [[{reg}/SubP/LeafP]]."), encoding="utf-8")
+    unp_d = _TMP / "00_Scope/W1/UnprotSubP"
+    unp_d.mkdir(exist_ok=True)
+    (unp_d / "UnprotSubP.md").write_text(
+        _node("261001-r4pc-0005", "비보호 경로 군집", "# UnprotSubP\n\n- [[UnprotLeaf]]"), encoding="utf-8")
+    (unp_d / "UnprotLeaf.md").write_text(_node("261001-r4pc-0006", "비보호 잎", "본문."), encoding="utf-8")
+    (reg_d / "ProtGuard.md").write_text(
+        _node("261001-r4pc-0007", "보호 경계 감시", "비보호 자식 경로 [[00_Scope/W1/UnprotSubP/UnprotLeaf]]."),
+        encoding="utf-8")
+    ext_p = _TMP / "00_Scope/W1/PathExt.md"
+    ext_p.write_text(
+        _node("261001-r4pc-0008", "외부 경로 참조", f"본문 경로 [[{reg}/SubP/LeafP]] 및 일반 [[LeafP]].",
+              extra=f'derived-from: "[[{reg}/SubP/LeafP]]"\n'),
+        encoding="utf-8")
+    write.update_node(VAULT, "W1", old_text="- [[RevCaseImported]]",
+                      new_text="- [[RevCaseImported]]\n- [[PathCluster]]\n- [[UnprotSubP]]\n- [[PathExt]]")
+    approval_acts.protect(VAULT, reg, reason="R4 보호")
+
+    # 비보호 군집 개명이 보호영역 안의 자식 경로형 참조를 건드리려 하면 거부
+    e_pb = _expect_err(lambda: node_moves.move_cluster(VAULT, "UnprotSubP", new_name="UnprotSubP2"))
+    check("R4a 비보호 군집 개명 시 보호영역 내 하위 노드 경로형 역참조 경계 차단",
+          e_pb is not None and "보호영역" in str(e_pb), e_pb)
+
+    ext_updated_before = contract.parse(ext_p).meta["updated"]
+    rechecks.after_write(VAULT, graph.Index(VAULT), ext_p, contract.parse(ext_p).meta)
+    seen_r4 = {"261001-r4pc-0008": rechecks.state(ext_p.read_bytes())}
+    r_p = node_moves.move_cluster(VAULT, "SubP", new_name="SubPRen", _seen=seen_r4)
+    ext_after = contract.parse(ext_p)
+    sib_after = contract.parse(reg_d / "SubPRen/SibP.md")
+    hub_after = contract.parse(reg_d / "SubPRen/SubPRen.md")
+    cands_ren, _ = rechecks.candidates(VAULT)
+    hit_ren = [c for c in cands_ren if c["node"] in ("PathExt", "SibP", "SubPRen")]
+    check("R4b 부모 이동 없는 군집 개명 시 외부·형제·허브의 하위 노드 경로형 위키링크·derived-from 일괄 치환 및 재검토 승계",
+          r_p.get("ok") is True
+          and f"[[{reg}/SubPRen/LeafP]]" in ext_after.body
+          and "[[LeafP]]" in ext_after.body
+          and ext_after.meta.get("derived-from") == f"[[{reg}/SubPRen/LeafP]]"
+          and ext_after.meta["updated"] == ext_updated_before
+          and f"[[{reg}/SubPRen/LeafP]]" in sib_after.body
+          and f"[[{reg}/SubPRen/LeafP]]" in hub_after.body
+          and not hit_ren
+          and seen_r4["261001-r4pc-0008"] == rechecks.state(ext_p.read_bytes()), (r_p, hit_ren))
+
+    # 보호영역 반려 시 외부 노드의 경로형 자식 참조(본문+derived-from) 원복 및 재검토 승계
+    base = approvals.approved_hash(VAULT, reg)
+    work = region_tree.working_tree_hash(VAULT, reg)
+    approval_acts.revert(VAULT, reg, base, work, reason="R4 반려")
+    ext_rev = contract.parse(ext_p)
+    cands_rev, _ = rechecks.candidates(VAULT)
+    hit_rev = [c for c in cands_rev if c["node"] in ("PathExt", "SibP", "SubP")]
+    check("R4c 보호영역 반려 시 외부 노드의 하위 노드 경로형 본문·derived-from 원복 및 재검토 승계",
+          approvals.state(VAULT, reg) == "clean"
+          and f"[[{reg}/SubP/LeafP]]" in ext_rev.body
+          and ext_rev.meta.get("derived-from") == f"[[{reg}/SubP/LeafP]]"
+          and not hit_rev, (ext_rev.meta, hit_rev))
+    # 최종 검증기 PASS를 위해 레거시 경로형 derived-from 테스트 픽스처를 정본 id 표기로 정리
+    ext_p.write_text(ext_p.read_text(encoding="utf-8").replace(
+        f'derived-from: "[[{reg}/SubP/LeafP]]"', "derived-from: 261001-r4pc-0003"), encoding="utf-8")
+
+
+def test_r5_lazy_continuation_bullet_not_auto_stripped() -> None:
+    """1차 리뷰 #5: Markdown lazy continuation이 붙은 목록 항목은 단독 목록으로 오인해 삭제하지 않는다."""
+    src_d = _TMP / "00_Scope/W1/LazySrc"
+    dst_d = _TMP / "00_Scope/W1/LazyDst"
+    src_d.mkdir(exist_ok=True)
+    dst_d.mkdir(exist_ok=True)
+    lazy_body = (
+        "# LazySrc\n\n"
+        "- [[LazyMoved]]\n"
+        "정산 실패 시 반드시 적용하는 예외 규칙이다.\n\n"
+        "- [[PlainMoved2]]"
+    )
+    (src_d / "LazySrc.md").write_text(_node("261001-lz00-0001", "연속행 허브", lazy_body), encoding="utf-8")
+    (src_d / "LazyMoved.md").write_text(_node("261001-lz00-0002", "연속행 대상", "본문."), encoding="utf-8")
+    (src_d / "PlainMoved2.md").write_text(_node("261001-lz00-0003", "단독 대상", "본문."), encoding="utf-8")
+    (dst_d / "LazyDst.md").write_text(_node("261001-lz00-0004", "도착 허브", "# LazyDst"), encoding="utf-8")
+    write.update_node(VAULT, "W1", old_text="- [[PathExt]]",
+                      new_text="- [[PathExt]]\n- [[LazySrc]]\n- [[LazyDst]]")
+
+    res = node_moves.move_nodes(VAULT, ["LazyMoved", "PlainMoved2"], "00_Scope/W1/LazyDst")
+    dep = next(h for h in res["hub_links"] if h["hub"] == "LazySrc")
+    after = contract.parse(src_d / "LazySrc.md").body
+    check("R5 lazy continuation 붙은 목록은 보존되고 단독 목록만 자동 제거",
+          dep.get("auto_removed") == ["PlainMoved2"]
+          and dep.get("remove") == ["LazyMoved"]
+          and "- [[LazyMoved]]\n정산 실패 시 반드시 적용하는 예외 규칙이다." in after
+          and "[[PlainMoved2]]" not in after, dep)
+    check("R5 lazy continuation 전체 2행 문단이 excerpts 원문으로 제공됨",
+          any(e["targets"] == ["LazyMoved"]
+              and e["paragraph"] == "- [[LazyMoved]]\n정산 실패 시 반드시 적용하는 예외 규칙이다."
+              for e in dep.get("excerpts") or ()), dep)
+
+
 def main() -> int:
     _setup_vault()
     for fn in (test_decision2a_semi_auto_hub_cleanup,
@@ -538,7 +860,12 @@ def main() -> int:
                test_decision3a_move_and_rename_simultaneously,
                test_decision3a_case_only_and_protected_revert,
                test_decision3a_refusals_and_dup_stem_and_crash_recovery,
-               test_mcp_surface_move_cluster_aliases):
+               test_mcp_surface_move_cluster_aliases,
+               test_r1_cluster_crash_recovery_conflict_guards,
+               test_r2_protected_boundary_skips_auto_hub_strip_and_revert_keeps_link,
+               test_r3_case_only_revert_dir_swap_journal_crash_recovery,
+               test_r4_cluster_rename_rewrites_child_path_refs_and_reverts,
+               test_r5_lazy_continuation_bullet_not_auto_stripped):
         fn()
     rep = validate.run(VAULT, mcp_server.published_tools)
     check("전체 시나리오 뒤 검증기 PASS", rep["verdict"] == "PASS", rep.get("fail"))

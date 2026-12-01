@@ -294,8 +294,10 @@ def _replace_wikilinks_plain(chunk: str, vault: Vault, old_stem: str, old_real: 
         bang, target_raw, alias = m.group(1), m.group(2), m.group(3) or ""
         base, hash_sep, heading = target_raw.partition("#")
         if _matches_old_target(vault, base, old_stem, old_real, old_rel, path_only=path_only):
-            changed = True
-            return f"{bang}[[{new_stem}{hash_sep}{heading}{alias}]]"
+            repl = f"{bang}[[{new_stem}{hash_sep}{heading}{alias}]]"
+            if repl != m.group(0):
+                changed = True
+            return repl
         return m.group(0)
 
     return _WIKILINK_RE.sub(_sub, chunk), changed
@@ -323,7 +325,8 @@ def _rewrite_edge_entry(raw_entry: str, vault: Vault, old_stem: str, old_real: P
     base, hash_sep, heading = s.partition("#")
     if not re.match(ID_RE, base.strip()) and _matches_old_target(
             vault, base, old_stem, old_real, old_rel, path_only=path_only):
-        return f"[[{new_stem}{hash_sep}{heading}]]", True
+        repl = f"[[{new_stem}{hash_sep}{heading}]]"
+        return (repl, True) if repl != raw_entry else (raw_entry, False)
     return raw_entry, False
 
 
