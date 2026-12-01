@@ -21,6 +21,21 @@ def config_path(vault: Vault) -> Path:
     return vault.root / '.osk/response-growth.json'
 
 
+containment_path = worker_preflight.containment_path
+containment_breach = worker_preflight.containment_breach
+record_containment_breach = worker_preflight.record_containment_breach
+
+
+def _record_if_breached(vault: Vault, source: dict, result: dict) -> None:
+    containment = result.get('containment')
+    if not isinstance(containment, dict) or containment.get('ok', True):
+        return
+    reason = result.get('error') or 'Claude fork tool containment violated'
+    record_containment_breach(vault, source['harness'], source.get('version'),
+                              containment.get('violations') or [], reason)
+    _remember(vault, source['harness'], source['conversation_id'], {'mode': 'foreground', 'reason': reason})
+
+
 EVERY = 9
 # A fork that starts but keeps failing must not leave the review nowhere: after this many
 # consecutive unfinished fork reviews the conversation reviews in-session at turns 9 and 15,
@@ -205,6 +220,9 @@ def check(vault: Vault, harness: str, sid: str | None, path: str | None, cwd: st
         executable = configured(vault, harness)
         if executable is False:
             return {'mode': 'off', 'reason': OFF}
+        breach = containment_breach(vault, harness)
+        if breach is not None:
+            return {'mode': 'foreground', 'reason': breach['reason']}
         if not executable and (not ask or harness != 'codex'):
             # Only a Codex transcript, which only the hooks' worker reads, names a Desktop source
             # (`probe`): until then a Codex host without its CLI reviews in-session.
@@ -314,6 +332,8 @@ def doctor(vault: Vault, harness: str, sid: str | None = None, transcript: str |
 def launch(vault: Vault, env: dict, session: str) -> bool:
     """Detach only a small supervisor; Stop returns before native final markers flush."""
     harness, sid, path = conversation_capture.hook_source(vault, env)
+    if containment_breach(vault, harness) is not None:
+        return False
     with conversation_state.state_lock(vault, harness, sid) as p:
         state = conversation_state.load_state(vault, p, harness, sid)
         if state.get('response_growth_route', {}).get('mode') in ('foreground', 'off'):
@@ -346,12 +366,23 @@ def runtime_env(harness: str, sid: str, *, ask: bool = True) -> dict:
     return {'CODEX_THREAD_ID': sid, 'CODEX_VERSION': version} if version else {}
 
 
+def _stop_gate(vault: Vault, harness: str, sid: str) -> tuple[str | None, dict | None]:
+    executable = configured(vault, harness)
+    if not executable:
+        return None, {'ok': True, 'state': 'disabled'}
+    breach = containment_breach(vault, harness)
+    if breach is not None:
+        _remember(vault, harness, sid, {'mode': 'foreground', 'reason': breach['reason']})
+        return None, {'ok': False, 'state': 'blocked', 'error': breach['reason']}
+    return executable, None
+
+
 def process_stop(vault: Vault, env: dict, *, flush_timeout: float = 5) -> dict:
     """One native final completion, bounded flush wait, then the existing supervisor."""
     harness, sid, _ = conversation_capture.hook_source(vault, env)
-    executable = configured(vault, harness)
-    if not executable:
-        return {'ok': True, 'state': 'disabled'}
+    executable, gated = _stop_gate(vault, harness, sid)
+    if gated is not None:
+        return gated
     # ponytail: one worker per conversation; missed Stops catch up by native IDs.
     lock_path = conversation_state.state_path(vault, harness, sid).with_suffix('.growth.lock')
     lock_path.parent.mkdir(parents=True, exist_ok=True)
@@ -600,7 +631,7 @@ def attempt(vault: Vault, source: dict, job: dict, executable: str) -> dict:
         # `reviewed` keeps the fork's own verdict for the hook: an unfinished side job is not a
         # wait for this conversation (#228).
         done = _review_done(result)
-        saved['last_result'] = {**{k: result[k] for k in ('ok', 'state', 'error', 'output', 'cache') if k in result},
+        saved['last_result'] = {**{k: result[k] for k in ('ok', 'state', 'error', 'output', 'cache', 'containment') if k in result},
                                 'reviewed': done}
         if done:
             saved.pop('failed', None)
@@ -618,6 +649,9 @@ def command(vault: Vault, source: dict, executable: str, env: dict) -> list[str]
     """Fail closed before inference. Never fall back to API credentials or a cheaper model."""
     harness, sid = source['harness'], source['conversation_id']
     conversation_state.conversation_key(vault, harness, sid)
+    breach = containment_breach(vault, harness)
+    if breach is not None:
+        raise ValueError(breach['reason'])
     # Preflight first: it names the ChatGPT Web route the model check would only reject generically.
     executable = worker_preflight.preflight(vault, source, executable, env)
     model = source.get('model')
@@ -705,6 +739,10 @@ def run(vault: Vault, source: dict, job: dict, executable: str) -> dict:
     """Use the existing supervisor, manifest, deadline and receipt validation."""
     if any(job.get(k) != source.get(k) for k in ('harness', 'conversation_id')):
         raise ValueError('a fork may review only its own source conversation')
+    breach = containment_breach(vault, source['harness'])
+    if breach is not None:
+        _remember(vault, source['harness'], source['conversation_id'], {'mode': 'foreground', 'reason': breach['reason']})
+        return {'ok': False, 'state': 'blocked', 'error': breach['reason']}
     if _desktop(source):
         # Before the hooks' worker has read the transcript the route still says fork.
         _remember(vault, source['harness'], source['conversation_id'], {'mode': 'off', 'reason': DESKTOP_OFF})
@@ -729,6 +767,7 @@ def run(vault: Vault, source: dict, job: dict, executable: str) -> dict:
         if retry or not _auth_race(vault, result):
             break
         time.sleep(AUTH_RACE_WAIT)  # once: a second race stays a failed attempt, as before
+    _record_if_breached(vault, source, result)
     if result.get('output'):
         try:
             result['cache'] = (cache_usage(vault.root / result['output'] / 'stdout.txt', source)
