@@ -29,17 +29,19 @@ device.
 
 ## From v6.1 to v6.2
 
-v6.2.0 adds an adaptive session-start knowledge map (MOC), derived hub link previews in `read_node`, and write-time hub summary hygiene (#437), along with semantic search floor/status (#413) and distillation summary review (#406). No files need to be moved and no schemas change.
+v6.2.0 adds an adaptive session-start knowledge map (MOC), derived hub link previews in `read_node`, and write-time hub summary hygiene (#437), engine-aligned observation dates and citations for user-less turns (#442), semantic search floor/status (#413), and distillation summary review (#406). No MCP schemas change.
 
 - **SessionStart now shows an adaptive MOC (`[osk 지도 — …]`).** For a primary Scope whose full node titles fit within 1,200 characters, every ordinary node is listed under its hub; larger Scopes display the pure hub tree alongside top-level Domain hubs. On tight-budget hosts, the block folds below `scope_memory` and can be retrieved verbatim via `overview(session=...)`.
 - **Hub `read_node` adds a derived `preview` field.** Reading a hub expands `[[target]]` links to `[[target]](: summary)` in `preview` while leaving `body` and CAS `hash` untouched for `expect_hash` and `old_text` edits.
-- **Post-update step — refine boilerplate hub summaries (one-time).** Older hubs generated with placeholder summaries (such as `…의 주제별 기록으로 이어지는 하위 군집` or `군집 개요`) now appear verbatim in the session-start MOC. After applying the update and restarting host sessions, run:
+- **Engine-owned observation dates and user-less turn citations (#442).** `cite_round` records each turn's KST date (`turn_date`) in the citation header; node writes automatically align round observation dates to `turn_date` and validators check mismatches. Turns without user words (such as background-task wakeups) carry the nearest preceding user turn's words and record `user_turn` in the header while keeping receipts bound to the actual turn.
+- **Post-update steps — boilerplate hub summaries and historical observation dates.** Older hubs with placeholder summaries now appear verbatim in the session-start MOC, and historical observation lines dated by review day can be aligned to their original turn dates wherever the native transcript is on this device. After applying the update and restarting host sessions, run:
 
   ```bash
   python _governance/_engine/scripts/setup.py doctor --vault
   ```
 
-  If the report includes a `허브 요약` item, inspect each listed hub's child nodes and update its `summary` (≤80 characters) to concrete child topic keywords with `update_node(name=..., summary=...)`, then run `run_validators`. New or edited hubs with boilerplate summaries also receive a non-blocking `hub_summary_note` hint on write.
+  - If the report warns on `관측 줄 날짜를 원본 턴의 날로 맞춤 (v6.2)`, run `python _governance/_engine/scripts/setup.py doctor --migrate` (inspect the plan, then rerun after approval) to fix mismatched dates in place without altering `updated` or triggering rechecks; lines without a local transcript are left untouched.
+  - If the report includes a `허브 요약` item, inspect each listed hub's child nodes and update its `summary` (≤80 characters) to concrete child topic keywords with `update_node(name=..., summary=...)`, then run `run_validators`. New or edited hubs with boilerplate summaries also receive a non-blocking `hub_summary_note` hint on write.
 
 ## From v6.0 to v6.1
 

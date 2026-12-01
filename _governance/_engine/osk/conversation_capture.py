@@ -689,6 +689,165 @@ def ended_source(vault: Vault, s: dict) -> str | None:
     return None
 
 
+def _iso_epoch(value) -> float | None:
+    if isinstance(value, str) and value:
+        try:
+            return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            return None
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value) / 1000 if value > 1e11 else float(value)
+    return None
+
+
+def epoch_to_kst_date(at: float) -> str:
+    """epoch 초 → KST `YYYY-MM-DD`(Mechanism §2 2항)."""
+    return datetime.fromtimestamp(at, core.KST).strftime("%Y-%m-%d")
+
+
+def _iter_chunks(path: Path, size: int = 4 << 20):
+    """줄 경계에 맞춘 바이트 청크 — 대용량 전사를 적은 메모리로 C-레벨 검색한다."""
+    with transcripts.open_native(path) as stream:
+        while chunk := stream.read(size):
+            if not chunk.endswith(b"\n"):
+                chunk += stream.readline()
+            yield chunk
+
+
+def _chunk_rows(chunk: bytes, needle: bytes):
+    """`chunk` 안에서 `needle`이 든 줄마다 JSON 객체로 푼다. 깨진 줄은 건너뛴다."""
+    pos = 0
+    while (at := chunk.find(needle, pos)) >= 0:
+        ls = chunk.rfind(b"\n", 0, at) + 1
+        le = chunk.find(b"\n", at)
+        if le < 0:
+            le = len(chunk)
+        pos = le + 1
+        try:
+            row = json.loads(chunk[ls:le])
+        except ValueError:
+            continue
+        if isinstance(row, dict):
+            yield row
+
+
+def _claude_epochs(native_path: str, want: set[str]) -> dict[str, float]:
+    disk = transcripts.on_disk(native_path)
+    if not disk:
+        return {}
+    found, rem = {}, set(want)
+    try:
+        for chunk in _iter_chunks(disk):
+            for uid in list(rem):
+                for row in _chunk_rows(chunk, uid.encode()):
+                    if row.get("uuid") == uid and (ep := _iso_epoch(row.get("timestamp"))) is not None:
+                        found[uid] = ep
+                        rem.discard(uid)
+                        break
+            if not rem:
+                break
+    except (OSError, ValueError):
+        pass
+    return found
+
+
+def _codex_epochs(native_path: str | None, sid: str, want: set[str]) -> dict[str, float]:
+    found, rem = {}, set()
+    for tid in want:
+        if re.match(core.RID_RE, tid):
+            found[tid] = int(tid.replace("-", "")[:12], 16) / 1000
+        else:
+            rem.add(tid)
+    if not rem or not (native_path and transcripts.on_disk(native_path)):
+        return found
+    try:
+        for line in transcripts.native_lines(native_path, "codex", sid):
+            if not any(t.encode() in line for t in rem):
+                continue
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            p = row.get("payload") if isinstance(row, dict) else None
+            tid = p.get("turn_id") if isinstance(p, dict) else None
+            if tid in rem and (ep := _iso_epoch(row.get("timestamp"))) is not None:
+                found[tid] = ep
+                rem.discard(tid)
+                if not rem:
+                    break
+    except (OSError, ValueError):
+        pass
+    return found
+
+
+def _antigravity_epochs(native_path: str, want: set[str]) -> dict[str, float]:
+    disk = transcripts.on_disk(native_path)
+    if not disk:
+        return {}
+    found = {}
+    try:
+        for chunk in _iter_chunks(disk):
+            for row in _chunk_rows(chunk, b'"USER_INPUT"'):
+                if row.get("type") == "USER_INPUT" and row.get("step_index") is not None:
+                    key = str(row["step_index"])
+                    if key in want and (ep := _iso_epoch(row.get("created_at"))) is not None:
+                        found[key] = ep
+    except (OSError, ValueError):
+        pass
+    return found
+
+
+def _kiro_epochs(native_path: str, want: set[str]) -> dict[str, float]:
+    disk = transcripts.on_disk(native_path)
+    if not disk:
+        return {}
+    found, rem = {}, set(want)
+    try:
+        for chunk in _iter_chunks(disk):
+            for row in _chunk_rows(chunk, b'"turn_start"'):
+                p = row.get("payload")
+                if isinstance(p, dict) and p.get("type") == "turn_start":
+                    eid = p.get("executionId")
+                    if eid in rem and (ep := _iso_epoch(row.get("timestamp"))) is not None:
+                        found[eid] = ep
+                        rem.discard(eid)
+            if not rem:
+                break
+    except (OSError, ValueError):
+        pass
+    return found
+
+
+def turn_epochs(harness: str, sid: str, native_path: str | None, turn_ids: set[str]) -> dict[str, float]:
+    """대화 한 벌에서 턴 ID 집합의 원래 시각(epoch 초)을 읽는다(#442).
+    `turn_ids`는 `conversation_state.turn_key` 정규화 ID다. 모른 턴은 빠진다."""
+    keys = {conversation_state.turn_key(harness, t) for t in turn_ids if t}
+    if not keys:
+        return {}
+    if harness == "codex":
+        return _codex_epochs(native_path, sid, keys)
+    if not native_path:
+        return {}
+    if harness == "claude":
+        return _claude_epochs(native_path, keys)
+    if harness == "antigravity":
+        return _antigravity_epochs(native_path, keys)
+    if harness == "kiro":
+        return _kiro_epochs(native_path, keys)
+    return {}
+
+
+def turn_dates(harness: str, sid: str, native_path: str | None, turn_ids: set[str]) -> dict[str, str]:
+    """`turn_epochs` → `{turn_id: 'YYYY-MM-DD'}`(KST)."""
+    return {k: epoch_to_kst_date(v) for k, v in turn_epochs(harness, sid, native_path, turn_ids).items()}
+
+
+def turn_date(harness: str, sid: str, native_path: str | None, turn_id: str) -> str | None:
+    """단일 턴의 원래 날(`YYYY-MM-DD`, KST) — 알 수 없으면 None."""
+    key = conversation_state.turn_key(harness, turn_id)
+    return turn_dates(harness, sid, native_path, {key}).get(key)
+
+
 def _antigravity_turn_at(native_path: str, sid: str, want: set[str], bounded: bool) -> float | None:
     found = {}
     try:

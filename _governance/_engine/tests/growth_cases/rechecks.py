@@ -667,3 +667,142 @@ class RecheckCases:
             assert '현행 주장을 옛 내용으로 바꾸거나 약화·재배열하지 않는다' in own
             assert '`# 관측` 절' in own and '`42cf0fc0#1`' in own
         """)
+
+    def test_engine_aligns_observation_dates_checks_validator_and_doctor_migrates(self):
+        # #442 stage 2: write auto-aligns round observation dates to cited `turn_date`, warns when
+        # a new node's title carries today's execution date while all cited rounds predate it,
+        # validator catches hand-edited date drift, and `doctor --migrate` fixes legacy undated
+        # citations from local transcripts without changing related state or triggering rechecks.
+        self.check_case("""
+            import json
+            from osk import (contract, core, doctor, evidence, evidence_migration as em, graph, raw,
+                             rechecks, validate, write, conversation_capture, conversation_cite)
+            # 1. Two Claude turns across consecutive KST days.
+            tpath = VAULT.root.parent / 'dates-claude.jsonl'
+            rows = [
+                {'type': 'user', 'sessionId': 'd-sid', 'uuid': 'u1', 'isSidechain': False,
+                 'timestamp': '2026-10-15T01:00:00Z', 'message': {'role': 'user', 'content': 'q1'}},
+                {'type': 'assistant', 'sessionId': 'd-sid', 'uuid': 'a1', 'isSidechain': False,
+                 'timestamp': '2026-10-15T01:00:05Z',
+                 'message': {'role': 'assistant', 'id': 'm1', 'stop_reason': 'end_turn',
+                             'content': [{'type': 'text', 'text': 'ans1'}]}},
+                {'type': 'user', 'sessionId': 'd-sid', 'uuid': 'u2', 'isSidechain': False,
+                 'timestamp': '2026-10-15T16:00:00Z', 'message': {'role': 'user', 'content': 'q2'}},
+                {'type': 'assistant', 'sessionId': 'd-sid', 'uuid': 'a2', 'isSidechain': False,
+                 'timestamp': '2026-10-15T16:00:05Z',
+                 'message': {'role': 'assistant', 'id': 'm2', 'stop_reason': 'end_turn',
+                             'content': [{'type': 'text', 'text': 'ans2'}]}},
+            ]
+            tpath.write_text(''.join(json.dumps(r) + chr(10) for r in rows), encoding='utf-8')
+            assert conversation_capture.capture(VAULT, 'claude', 'd-sid', str(tpath), 'proj', space='00_Scope/W1')['ok']
+            c1 = conversation_cite.cite(VAULT, 'claude/d-sid', turn='u1', note='first')
+            c2 = conversation_cite.cite(VAULT, 'claude/d-sid', turn='u2', note='second')
+            assert (c1['turn_date'], c2['turn_date']) == ('2026-10-15', '2026-10-16'), (c1, c2)
+            coord1, coord2 = c1['coordinate'], c2['coordinate']
+            rng = coord1.split('#')[0] + '#1–2'
+
+            # 2. create_node auto-aligns wrong date and warns on execution-date title.
+            today = core.now_kst()[:10]
+            r = write.create_node(VAULT, f'{today} 측정 정리', '측정 정리',
+                                  f'주장.\\n\\n# 관측\\n\\n- {today} · `{coord1}` · 지지 — 첫 관측',
+                                  'gpt-6-astra', space='00_Scope/W1')
+            assert r['ok'], r
+            assert r['observation_dates_adjusted'] == [{'coordinate': coord1, 'was': today, 'fixed': '2026-10-15'}], r
+            assert 'title_date_note' in r and '2026-10-15' in r['title_date_note'], r
+            p1 = VAULT.root / r['path']
+            assert f'- 2026-10-15 · `{coord1}` · 지지 — 첫 관측' in contract.parse(p1).body
+
+            # Short MM-DD title also warns, while an older year (2025-MM-DD) does not.
+            mmdd = today[5:]
+            r_short = write.create_node(VAULT, f'{mmdd} 결정', '결정',
+                                        f'주장.\\n\\n# 관측\\n\\n- 2026-10-15 · `{coord1}` · 지지 — 확인',
+                                        'gpt-6-astra', space='00_Scope/W1')
+            assert 'title_date_note' in r_short, r_short
+            r_old = write.create_node(VAULT, f'2025-{mmdd} 옛 기록', '옛 기록',
+                                      f'주장.\\n\\n# 관측\\n\\n- 2026-10-15 · `{coord1}` · 지지 — 확인',
+                                      'gpt-6-astra', space='00_Scope/W1')
+            assert 'title_date_note' not in r_old, r_old
+
+            # 3. update_node anchor edit auto-aligns single round and range dates.
+            u = write.update_node(VAULT, f'{today} 측정 정리',
+                                  old_text=f'- 2026-10-15 · `{coord1}` · 지지 — 첫 관측',
+                                  new_text=(f'- 2026-10-15 · `{coord1}` · 지지 — 첫 관측\\n'
+                                            f'- {today} · `{coord2}` · 지지 — 둘째 관측\\n'
+                                            f'- {today} · `{rng}` · 지지 — 범위 관측'))
+            assert u['ok'], u
+            assert u['observation_dates_adjusted'] == [
+                {'coordinate': coord2, 'was': today, 'fixed': '2026-10-16'},
+                {'coordinate': rng, 'was': today, 'fixed': '2026-10-16'}], u
+            body_u = contract.parse(p1).body
+            assert f'- 2026-10-16 · `{coord2}` · 지지 — 둘째 관측' in body_u
+            assert f'- 2026-10-16 · `{rng}` · 지지 — 범위 관측' in body_u
+            assert validate.evidence_errors(VAULT, body_u, []) == []
+
+            # 4. Validator catches hand-edited date drift (single and range).
+            bad_single = body_u.replace(f'- 2026-10-15 · `{coord1}`', f'- 2026-11-30 · `{coord1}`')
+            errs_s = validate.evidence_errors(VAULT, bad_single, [])
+            assert any('관측 날짜 불일치' in e and '2026-10-15' in e and '2026-11-30' in e for e in errs_s), errs_s
+            ok_range = body_u.replace(f'- 2026-10-16 · `{rng}`', f'- 2026-10-15 · `{rng}`')
+            assert validate.evidence_errors(VAULT, ok_range, []) == []
+            bad_range = body_u.replace(f'- 2026-10-16 · `{rng}`', f'- 2026-11-30 · `{rng}`')
+            errs_r = validate.evidence_errors(VAULT, bad_range, [])
+            assert any('관측 날짜 불일치' in e and '2026-10-15..2026-10-16' in e for e in errs_r), errs_r
+
+            # 5. Historical pre-Stage-2 cited rounds (no turn_date in header): doctor fixes when
+            # local transcript exists, leaves lines without a transcript untouched, and creates no rechecks.
+            leg_path = VAULT.root.parent / 'legacy-claude.jsonl'
+            leg_rows = [
+                {'type': 'user', 'sessionId': 'leg-sid', 'uuid': 'lu1', 'isSidechain': False,
+                 'timestamp': '2026-09-20T03:00:00Z', 'message': {'role': 'user', 'content': 'old q'}},
+                {'type': 'assistant', 'sessionId': 'leg-sid', 'uuid': 'la1', 'isSidechain': False,
+                 'timestamp': '2026-09-20T03:00:05Z',
+                 'message': {'role': 'assistant', 'id': 'lm1', 'stop_reason': 'end_turn',
+                             'content': [{'type': 'text', 'text': 'old a'}]}},
+            ]
+            leg_path.write_text(''.join(json.dumps(r) + chr(10) for r in leg_rows), encoding='utf-8')
+            leg_rec = 'claude-a1111111' + '0' * 24
+            gone_rec = 'claude-b2222222' + '0' * 24
+            r_leg = raw.append_rounds(VAULT, 'proj', leg_rec, [{'user': 'old q', 'agent': 'gist'}],
+                                      cited={'harness': 'claude', 'conversation': 'leg-sid', 'turn': 'lu1',
+                                             'source': str(leg_path), 'user_by': 'engine'})
+            r_gone = raw.append_rounds(VAULT, 'proj', gone_rec, [{'user': 'away q', 'agent': 'gist'}],
+                                       cited={'harness': 'claude', 'conversation': 'gone-sid', 'turn': 'gu1',
+                                              'source': str(VAULT.root.parent / 'missing.jsonl'), 'user_by': 'engine'})
+            lc = raw.coordinate(VAULT, r_leg['path'], 1)
+            gc = raw.coordinate(VAULT, r_gone['path'], 1)
+            # Legacy rounds without turn_date do not fail validator.
+            leg_body = (f'구판 주장.\\n\\n# 관측\\n\\n'
+                        f'- 2026-11-01 · `{lc}` · 지지 — 구판 인용\\n'
+                        f'- 2026-11-01 · `{gc}` · 지지 — 전사 없음')
+            assert write.create_node(VAULT, 'LegacyNode', '구판', leg_body, 'gpt-6-astra', space='00_Scope/W1')['ok']
+            assert write.create_node(VAULT, 'Downstream', '하위', 'LegacyNode에 기댄다.', 'gpt-6-astra',
+                                     space='00_Scope/W1', edges={'derived-from': 'LegacyNode'})['ok']
+            lp = VAULT.root / '00_Scope/W1/LegacyNode.md'
+            before_bytes = lp.read_bytes()
+            before_state = rechecks.state(before_bytes)
+            before_updated = contract.parse(lp).meta['updated']
+            assert validate.evidence_errors(VAULT, contract.parse(lp).body, []) == []
+
+            vault_items = {i['check']: i for i in doctor._vault(VAULT)}
+            date_item = next(i for k, i in vault_items.items() if '관측 줄 날짜' in k)
+            assert date_item['level'] == 'warn' and '1개' in date_item['detail'], vault_items
+            assert lp.read_bytes() == before_bytes, 'doctor._vault mutated a node'
+
+            plan, code = doctor.migrate(VAULT)
+            assert code == 2 and plan['approval_required'] and [m[0] for m in plan['plan']['migrations']] == [
+                date_item['check']], plan
+            done, code = doctor.migrate(VAULT)
+            assert code == 0 and done['applied'][0]['nodes'] == 1 and done['applied'][0]['lines'] == 1, done
+            after_bytes = lp.read_bytes()
+            assert rechecks.state(after_bytes) == before_state, 'related state changed'
+            assert contract.parse(lp).meta['updated'] == before_updated, 'updated timestamp changed'
+            assert not rechecks.candidates(VAULT, graph.Index(VAULT))[0], 'date migration created recheck candidates'
+            after_body = contract.parse(lp).body
+            assert f'- 2026-09-20 · `{lc}` · 지지 — 구판 인용' in after_body, after_body
+            assert f'- 2026-11-01 · `{gc}` · 지지 — 전사 없음' in after_body, after_body
+            manifest = (VAULT.root / done['applied'][0]['manifest']).read_text(encoding='utf-8')
+            assert f'`{lc}` 2026-11-01→2026-09-20' in manifest, manifest
+            assert any(e.get('rule') == em.DATE_RULE and e.get('source') == '00_Scope/W1/LegacyNode.md'
+                       for e in core.ledger_read(em.events_path(VAULT)))
+            assert doctor.migrate(VAULT) == ({'ok': True, 'applied': []}, 0)
+        """)

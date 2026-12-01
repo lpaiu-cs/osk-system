@@ -143,3 +143,61 @@ def leftovers(derived, idx: "graph.Index | None" = None) -> list[str]:
         elif idx is not None and ("/" in name or name in idx.nonnode) and idx.resolve(name)[0] == "nonnode":
             out.append(str(ref))
     return out
+
+
+def round_dates(vault: Vault, coord: str, records: raw.Records | None = None) -> list[str]:
+    """라운드 좌표가 가리키는 모든 라운드의 `turn_date` 목록(#442). 하나라도 `turn_date`가
+    없으면 빈 목록을 돌려준다 — 구판 인용·옛 `_raw/` 라운드는 강제하지 않는다."""
+    if kind(coord) != "round":
+        return []
+    m = raw.ROUND.match(coord)
+    if m is None:
+        return []
+    records = records or raw.Records(vault)
+    try:
+        path = records.file(m["record"])
+        rd = records.round_dates(path)
+    except (OSError, ValueError):
+        return []
+    first, last = int(m["first"]), int(m["last"] or m["first"])
+    if last < first:
+        return []
+    found = [rd[n] for n in range(first, last + 1) if n in rd]
+    return found if len(found) == last - first + 1 else []
+
+
+def check_date(vault: Vault, day: str, coord: str, records: raw.Records | None = None) -> str | None:
+    """관측 줄의 날짜가 인용 라운드 머리말의 `turn_date`와 맞는가(#442)."""
+    dates = round_dates(vault, coord, records)
+    if not dates:
+        return None
+    lo, hi = min(dates), max(dates)
+    if lo <= day <= hi:
+        return None
+    want = lo if lo == hi else f"{lo}..{hi}"
+    return f"관측 날짜 불일치: `{coord}`는 {want} 턴인데 {day}로 적혀 있다"
+
+
+def sync_round_dates(vault: Vault, body: str, records: raw.Records | None = None) -> tuple[str, list[dict]]:
+    """관측 절의 라운드 줄 날짜를 인용 머리말의 `turn_date`로 맞춘다(#442).
+    날짜 토큰만 제자리에서 바꾸며 관측 절 앞의 바이트와 줄의 나머지 글자는 그대로 둔다."""
+    span = rechecks.evidence_span(body)
+    if span is None:
+        return body, []
+    records = records or raw.Records(vault)
+    head, section = body[:span[0]], body[span[0]:]
+    raw_lines = section.split("\n")
+    out, changed = [raw_lines[0]], []
+    for raw_line in raw_lines[1:]:
+        cr = "\r" if raw_line.endswith("\r") else ""
+        line = raw_line[:-1] if cr else raw_line
+        m = LINE.match(line)
+        if m:
+            day, coord = m.group(1), m.group(2)
+            dates = round_dates(vault, coord, records)
+            if dates and not (min(dates) <= day <= max(dates)):
+                fixed = max(dates)
+                line = f"- {fixed}" + line[len(f"- {day}"):]
+                changed.append({"coordinate": coord, "was": day, "fixed": fixed})
+        out.append(line + cr)
+    return (head + "\n".join(out), changed) if changed else (body, [])

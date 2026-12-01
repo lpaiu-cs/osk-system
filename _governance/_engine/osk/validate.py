@@ -408,6 +408,8 @@ def evidence_errors(vault: Vault, text: str, derived, idx: "graph.Index | None" 
                 errs.append(f"형식이 다른 관측 줄: {line[:60]}")
                 continue
             problem = evidence.check(vault, m.group(2), idx, records, external)
+            if not problem:
+                problem = evidence.check_date(vault, m.group(1), m.group(2), records)
             if problem:
                 errs.append(problem)
     left = evidence.leftovers(derived, idx)

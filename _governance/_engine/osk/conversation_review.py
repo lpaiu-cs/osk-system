@@ -50,7 +50,14 @@ def _verify_native(vault: Vault, s: dict, rounds: list) -> dict:
     current = {key(r["id"]): conversation_capture.turn_hashes(r, shown) for r in parsed["rounds"]}
     if any(r["hash"] not in current.get(key(r["id"]), []) for r in native):
         raise ValueError("an original turn changed after this snapshot; capture again and review the current one")
-    words = {key(r["id"]): core.sha256_bytes(shown.get(r["id"], r)["user"].encode("utf-8")) for r in parsed["rounds"]}
+    # 사용자 발화가 없는 턴(#442)은 인용 시 가장 가까운 앞선 사용자 발화를 싣는다 — 영수증 대조도 같은 발화를 본다.
+    last_user, words = "", {}
+    for r in parsed["rounds"]:
+        u = shown.get(r["id"], r)["user"]
+        if u.strip():
+            last_user = u
+        effective = u if u.strip() else last_user
+        words[key(r["id"])] = core.sha256_bytes(effective.encode("utf-8"))
     return {r["ref"]: words.get(key(r["id"])) for r in native}
 
 
