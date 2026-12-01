@@ -4,10 +4,10 @@
 비대화형으로 기록한다. 이 모듈의 함수는 MCP 표면에 노출하지 않는다(§6-2 2항) — 표면 검사가 네 이름
 (`protect`·`approve`·`revert`·`unprotect`)의 호출을 막는다."""
 from __future__ import annotations
-import contextlib, os, unicodedata, uuid
+import contextlib, hashlib, json, os, unicodedata, uuid
 from pathlib import Path
 from .core import (posix_rel, atomic_write, fsync_dir, mkdirs_durable, resolve_in_root, ledger_append,
-                   causal_maxima, mutation_lock, rid_key, canon_rel)
+                   causal_maxima, mutation_lock, rid_key, canon_rel, local_lock_path, sha256_bytes)
 from . import (approvals, contract, distillation_store, graph, nodefile, rechecks, region_tree, signatures)
 from .vault import Vault
 
@@ -368,7 +368,7 @@ def revert(vault: Vault, region: str, base: str, expect_work: str, reason: str =
         # 삭제 순회가 보기 전에 원위치로 나가고, 밖으로 간 노드는 승인본 내용
         # 쓰기가 덮기 전에 제자리로 돌아온다(순서가 뒤면 밖의 내용이 승인본을
         # 덮거나 이동 노드가 삭제된다).
-        pre_revert, outside_mech = _apply_revert_files(vault, d, table, unmoves, staged)
+        revert_ctx = _apply_revert_files(vault, d, table, unmoves, staged, reg, base)
         # 복원 완료 최종 확인 — 작업본 tree가 실제로 승인본과 일치할 때만 기록한다.
         # 삭제·쓰기가 부분 실패해 작업본이 여전히 pending인데도 '복원을 마친 뒤에만
         # 기록한다'(Mechanism §3 6항)는 계약이 지켜진 것처럼 감사 대장에 남지 않게
@@ -394,7 +394,7 @@ def revert(vault: Vault, region: str, base: str, expect_work: str, reason: str =
             expect=lambda recs2: (            # 복원 중 유입된 승인을 덮지 않는다
                 None if approvals.approved_hash(vault, reg, recs2) == base else
                 f"승인본이 그 사이 바뀌었다(다른 기기 기록 유입) — 다시 보라: {reg}"))
-        _post_revert_renames(vault, d, unmoves, pre_revert, outside_mech)
+        _post_revert_renames(vault, d, reg, revert_ctx)
         return row
 
 
@@ -565,6 +565,89 @@ def _plan_outside_reverts(vault: Vault, region_dir: Path,
     return [(p, orig_b, cur_b, nid) for p, (orig_b, cur_b, nid) in staged.items() if cur_b != orig_b]
 
 
+def _revert_journal_path(vault: Vault, reg: str) -> Path:
+    root = os.path.normcase(os.path.realpath(vault.root))
+    key = hashlib.sha256(f"{root}\0{reg}".encode()).hexdigest()[:16]
+    return local_lock_path(f"osk-revert-{key}.json", vault.root)
+
+
+def _load_revert_journal(vault: Vault, reg: str, base: str) -> dict | None:
+    p = _revert_journal_path(vault, reg)
+    if not p.exists():
+        return None
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or data.get("version") != 1:
+        return None
+    if data.get("region") != reg or data.get("base") != base:
+        _clear_revert_journal(vault, reg)
+        return None
+    return data
+
+
+def _save_revert_journal(vault: Vault, reg: str, data: dict) -> None:
+    nodefile.write_file(_revert_journal_path(vault, reg),
+                        json.dumps(data, ensure_ascii=False, sort_keys=True).encode())
+
+
+def _clear_revert_journal(vault: Vault, reg: str) -> None:
+    try:
+        _revert_journal_path(vault, reg).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _build_revert_journal(vault: Vault, reg: str, base: str,
+                          reverted_renames: list[tuple[Path, Path]],
+                          pre_revert: dict[str, tuple[Path, bytes]],
+                          outside_plan: list[tuple[Path, bytes, bytes, str]]) -> dict:
+    root_real = Path(os.path.realpath(vault.root))
+    return {
+        "version": 1, "region": reg, "base": base,
+        "renames": [[posix_rel(now_at, root_real), posix_rel(home, root_real)]
+                    for now_at, home in reverted_renames],
+        "pre_revert": {nid: [posix_rel(p, root_real), raw.decode("utf-8")]
+                       for nid, (p, raw) in pre_revert.items()},
+        "outside": [{"path": posix_rel(p, vault.root), "id": nid,
+                     "old_hash": sha256_bytes(orig_b), "new_hash": sha256_bytes(new_b),
+                     "old_text": orig_b.decode("utf-8"), "new_text": new_b.decode("utf-8")}
+                    for p, orig_b, new_b, nid in outside_plan],
+    }
+
+
+def _merge_revert_journal(vault: Vault, d: Path, reg: str, base: str,
+                          unmoves: list[tuple[Path, Path]],
+                          staged: list[tuple[Path, bytes]]) -> tuple[dict | None, bool]:
+    saved = _load_revert_journal(vault, reg, base)
+    reverted_renames = [(now_at, home) for now_at, home in unmoves if now_at.stem != home.stem]
+    if saved is None:
+        if not reverted_renames:
+            return None, False
+        outside_plan = _plan_outside_reverts(vault, d, reverted_renames)
+        pre_revert = _snapshot_pre_revert(reverted_renames, staged)
+        data = _build_revert_journal(vault, reg, base, reverted_renames, pre_revert, outside_plan)
+        _save_revert_journal(vault, reg, data)
+        return data, True
+    if reverted_renames:
+        root_real = Path(os.path.realpath(vault.root))
+        seen_pairs = {tuple(x) for x in saved.get("renames") or ()}
+        extra = [(a, h) for a, h in reverted_renames
+                 if (posix_rel(a, root_real), posix_rel(h, root_real)) not in seen_pairs]
+        if extra:
+            more = _build_revert_journal(
+                vault, reg, base, extra, _snapshot_pre_revert(extra, staged),
+                _plan_outside_reverts(vault, d, extra))
+            saved["renames"].extend(more["renames"])
+            for nid, val in more["pre_revert"].items():
+                saved["pre_revert"].setdefault(nid, val)
+            have_paths = {e["path"] for e in saved["outside"]}
+            saved["outside"].extend(e for e in more["outside"] if e["path"] not in have_paths)
+            _save_revert_journal(vault, reg, saved)
+    return saved, False
+
+
 def _rollback_outside_reverts(written: list[tuple[Path, bytes]]) -> None:
     for wp, orig_b in reversed(written):
         try:
@@ -573,19 +656,64 @@ def _rollback_outside_reverts(written: list[tuple[Path, bytes]]) -> None:
             pass
 
 
-def _write_outside_reverts(vault: Vault,
-                           outside_plan: list[tuple[Path, bytes, bytes, str]]) -> dict[str, tuple[bytes, bytes]]:
+def _live_reverse_outside(vault: Vault, p: Path, cur_bytes: bytes,
+                          renames: list[tuple[Path, Path]]) -> tuple[bytes, str] | None:
+    try:
+        node = contract.parse_bytes(p, cur_bytes)
+    except ValueError:
+        return None
+    root_real = Path(os.path.realpath(vault.root))
+    raw = cur_bytes
+    for now_at, home in renames:
+        status, new_b = nodefile.render_backlink_bytes(
+            p, raw, node, vault, now_at.stem, now_at, posix_rel(now_at, root_real), home.stem)
+        if status == "ok" and new_b is not None:
+            raw = new_b
+            node = contract.parse_bytes(p, raw)
+    return (raw, node.id) if raw != cur_bytes else None
+
+
+def _reconcile_outside_entry(vault: Vault, entry: dict,
+                             renames: list[tuple[Path, Path]]) -> tuple[Path | None, bytes, bytes, str, bool]:
+    p = resolve_in_root(vault, entry["path"])
+    if p is None or not p.is_file():
+        return None, b"", b"", "", False
+    try:
+        cur_bytes = p.read_bytes()
+    except OSError as e:
+        raise ValueError(
+            f"반려 전 영역 밖 역참조 판독 실패 — 반려하지 않았다: {entry['path']} ({e})") from e
+    old_b, new_b = entry["old_text"].encode("utf-8"), entry["new_text"].encode("utf-8")
+    cur_h = sha256_bytes(cur_bytes)
+    if cur_h == entry["new_hash"]:
+        return p, old_b, new_b, entry.get("id", ""), False
+    if cur_h == entry["old_hash"]:
+        return p, old_b, new_b, entry.get("id", ""), True
+    live = _live_reverse_outside(vault, p, cur_bytes, renames)
+    return (p, cur_bytes, live[0], live[1], True) if live is not None else (None, b"", b"", "", False)
+
+
+def _apply_outside_journal(vault: Vault, ctx: dict, reg: str, *,
+                           rollback_on_fail: bool) -> dict[str, tuple[bytes, bytes]]:
+    root_real = Path(os.path.realpath(vault.root))
+    renames = [(root_real / a, root_real / h) for a, h in ctx.get("renames") or ()]
     written: list[tuple[Path, bytes]] = []
     mech: dict[str, tuple[bytes, bytes]] = {}
-    for p, orig_b, new_b, nid in outside_plan:
-        try:
-            nodefile.write_file(p, new_b)
-        except OSError as e:
-            _rollback_outside_reverts(written)
-            raise ValueError(
-                f"반려 전 영역 밖 역참조 원복 실패 — 반려하지 않았다: "
-                f"{posix_rel(p, vault.root)} ({e})") from e
-        written.append((p, orig_b))
+    for entry in ctx.get("outside") or ():
+        p, orig_b, new_b, nid, need_write = _reconcile_outside_entry(vault, entry, renames)
+        if p is None:
+            continue
+        if need_write:
+            try:
+                nodefile.write_file(p, new_b)
+            except OSError as e:
+                if rollback_on_fail:
+                    _rollback_outside_reverts(written)
+                    _clear_revert_journal(vault, reg)
+                raise ValueError(
+                    f"반려 전 영역 밖 역참조 원복 실패 — 반려하지 않았다: "
+                    f"{posix_rel(p, vault.root)} ({e})") from e
+            written.append((p, orig_b))
         if nid:
             mech[nid] = (orig_b, new_b)
     return mech
@@ -593,22 +721,18 @@ def _write_outside_reverts(vault: Vault,
 
 def _apply_revert_files(vault: Vault, d: Path, table: dict[str, str],
                         unmoves: list[tuple[Path, Path]],
-                        staged: list[tuple[Path, bytes]]) -> tuple[dict[str, tuple[Path, bytes]], dict[str, tuple[bytes, bytes]]]:
-    reverted_renames = [(now_at, home) for now_at, home in unmoves if now_at.stem != home.stem]
-    outside_plan = _plan_outside_reverts(vault, d, reverted_renames)
-    pre_revert = _snapshot_pre_revert(reverted_renames, staged) if reverted_renames else {}
-    outside_mech = _write_outside_reverts(vault, outside_plan)
-    try:
-        for now_at, home in unmoves:
-            mkdirs_durable(home.parent)
-            _unmove_replace(now_at, home)
-            fsync_dir(home.parent)        # revert 기록보다 엔트리가 먼저 내구화
-            fsync_dir(now_at.parent)
-        _apply_tree(vault, d, table, staged)
-    except (OSError, ValueError):
-        _rollback_outside_reverts([(p, orig_b) for p, orig_b, _nb, _nid in outside_plan])
-        raise
-    return pre_revert, outside_mech
+                        staged: list[tuple[Path, bytes]],
+                        reg: str, base: str) -> dict | None:
+    ctx, is_fresh = _merge_revert_journal(vault, d, reg, base, unmoves, staged)
+    if ctx is not None:
+        ctx["outside_mech"] = _apply_outside_journal(vault, ctx, reg, rollback_on_fail=is_fresh)
+    for now_at, home in unmoves:
+        mkdirs_durable(home.parent)
+        _unmove_replace(now_at, home)
+        fsync_dir(home.parent)        # revert 기록보다 엔트리가 먼저 내구화
+        fsync_dir(now_at.parent)
+    _apply_tree(vault, d, table, staged)
+    return ctx
 
 
 def _is_mechanical_revert_body(vault: Vault, root_real: Path,
@@ -625,24 +749,25 @@ def _is_mechanical_revert_body(vault: Vault, root_real: Path,
     return rewritten == post_body
 
 
-def _post_revert_renames(vault: Vault, region_dir: Path, unmoves: list[tuple[Path, Path]],
-                         pre_revert: dict[str, tuple[Path, bytes]],
-                         outside_mech: dict[str, tuple[bytes, bytes]]) -> None:
+def _post_revert_renames(vault: Vault, region_dir: Path, reg: str, revert_ctx: dict | None) -> None:
     """보호영역 반려로 되돌려진 개명에 맞춰 재검토 승계와 로컬 증류 영수증을 정합화한다(#442)."""
-    reverted_renames = [(now_at, home) for now_at, home in unmoves if now_at.stem != home.stem]
-    if reverted_renames:
+    if revert_ctx is not None:
         idx = graph.Index(vault)
         root_real = Path(os.path.realpath(vault.root))
-        mechanical: dict[str, tuple[bytes, bytes]] = dict(outside_mech)
-        for nid, (restored_p, pre_b) in pre_revert.items():
+        reverted_renames = [(root_real / a, root_real / h) for a, h in revert_ctx.get("renames") or ()]
+        mechanical: dict[str, tuple[bytes, bytes]] = dict(revert_ctx.get("outside_mech") or {})
+        for nid, (rel_p, pre_text) in (revert_ctx.get("pre_revert") or {}).items():
+            restored_p = root_real / rel_p
             if not restored_p.is_file():
                 continue
             try:
                 post_b = restored_p.read_bytes()
             except OSError:
                 continue
+            pre_b = pre_text.encode("utf-8")
             if _is_mechanical_revert_body(vault, root_real, reverted_renames, pre_b, post_b):
                 mechanical[nid] = (pre_b, post_b)
         if mechanical:
             rechecks.carry_mechanical_edits(vault, idx, mechanical)
+        _clear_revert_journal(vault, reg)
     distillation_store.restore_on_revert(vault)

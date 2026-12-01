@@ -443,7 +443,7 @@ rewrite_wikilinks = nodefile.rewrite_wikilinks
 
 
 def _rename_journal_path(vault: Vault) -> Path:
-    root = os.path.normcase(str(vault.root.resolve()))
+    root = os.path.normcase(os.path.realpath(vault.root))
     key = hashlib.sha256(root.encode()).hexdigest()[:16]
     return local_lock_path(f"osk-rename-{key}.json", vault.root)
 

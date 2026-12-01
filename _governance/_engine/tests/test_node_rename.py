@@ -792,6 +792,46 @@ def test_protected_region_revert_cross_region_and_distillation() -> None:
           and (ROOT / dom_dir / "RevDomOld.md").is_file()
           and "[[RevDomOld]]" in contract.parse(rc_p).body
           and "[[RevDomLock]]" not in contract.parse(rc_p).body)
+
+    # _unmove_replace 성공 뒤 _apply_tree에서 OSError 발생 → 외부 역참조 오롤백 방지 및 반려 재시도 수렴
+    base3 = approvals.approved_hash(VAULT, dom_dir)
+    rn3 = node_moves.rename_node(VAULT, "RevDomOld", "RevDomApplyFail")
+    work3 = region_tree.working_tree_hash(VAULT, dom_dir)
+    orig_atomic = approval_acts.atomic_write
+
+    def fail_apply_tree(p, data):
+        if Path(p).name == "RevDomOld.md":
+            raise OSError("injected apply_tree write fail")
+        return orig_atomic(p, data)
+
+    apply_failed = False
+    with mock.patch("osk.approval_acts.atomic_write", side_effect=fail_apply_tree):
+        try:
+            approval_acts.revert(VAULT, dom_dir, base3, work3, reason="apply_tree crash")
+        except OSError:
+            apply_failed = True
+    check("_unmove_replace 뒤 _apply_tree OSError 시 외부 역참조를 되돌리지 않고 pending·저널 유지",
+          rn3["ok"] and apply_failed and approvals.state(VAULT, dom_dir) == "pending"
+          and (ROOT / dom_dir / "RevDomOld.md").is_file()
+          and not (ROOT / dom_dir / "RevDomApplyFail.md").exists()
+          and "[[RevDomOld]]" in contract.parse(rc_p).body
+          and "[[RevDomApplyFail]]" not in contract.parse(rc_p).body
+          and approval_acts._load_revert_journal(VAULT, dom_dir, base3) is not None)
+    work3_retry = region_tree.working_tree_hash(VAULT, dom_dir)
+    approval_acts.revert(VAULT, dom_dir, base3, work3_retry, reason="retry after apply_tree fail")
+    rc_after3 = contract.parse(rc_p)
+    cands_rev3, _ = rechecks.candidates(VAULT)
+    rev3_hits = [c for c in cands_rev3 if c["node"] in ("RevDomOld", "RevScopeCiter")]
+    cross_after3 = distillation.resume(VAULT, "k-rev-cross", name="RevScopeCiter")
+    check("_apply_tree 실패 뒤 반려 재시도 수렴 · clean · 외부 역참조·재검토(0건)·증류(complete)·저널 정리",
+          approvals.state(VAULT, dom_dir) == "clean"
+          and (ROOT / dom_dir / "RevDomOld.md").is_file()
+          and "[[RevDomOld]]" in contract.parse(ROOT / dom_dir / "RevDomOld.md").body
+          and "[[RevDomOld]]" in rc_after3.body and "[[RevDomApplyFail]]" not in rc_after3.body
+          and rc_after3.meta.get("derived-from") == "[[RevDomOld]]"
+          and not rev3_hits and cross_after3["distillation"]["status"] == "complete"
+          and approval_acts._load_revert_journal(VAULT, dom_dir, base3) is None,
+          (rc_after3.meta, rc_after3.body, rev3_hits, cross_after3))
     approval_acts.unprotect(VAULT, dom_dir, reason="cleanup lock revert")
 
 
