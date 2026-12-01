@@ -651,6 +651,28 @@
     "options": [],
     "commands": {}
    },
+   "rename": {
+    "help": "노드 개명 — 같은 군집 안에서 제목·파일명을 바꾸고 들어오는 링크를 자동 갱신",
+    "options": [
+     {
+      "flags": [
+       "old_title"
+      ],
+      "action": "_StoreAction",
+      "required": true,
+      "help": "기존 노드 제목 또는 동명 충돌 시 id"
+     },
+     {
+      "flags": [
+       "new_title"
+      ],
+      "action": "_StoreAction",
+      "required": true,
+      "help": "새 노드 제목"
+     }
+    ],
+    "commands": {}
+   },
    "revert": {
     "help": "[사용자 전속] 변경집합 반려(원상 복원)",
     "options": [
@@ -1207,13 +1229,9 @@
       "type": "integer"
      },
      "session": {
-      "anyOf": [
-       {
-        "type": "string"
-       },
-       {
-        "type": "null"
-       }
+      "type": [
+       "string",
+       "null"
       ]
      }
     },
@@ -1232,13 +1250,9 @@
       "type": "string"
      },
      "view": {
-      "anyOf": [
-       {
-        "type": "string"
-       },
-       {
-        "type": "null"
-       }
+      "type": [
+       "string",
+       "null"
       ]
      }
     },
@@ -1254,23 +1268,15 @@
     "additionalProperties": false,
     "properties": {
      "ref": {
-      "anyOf": [
-       {
-        "type": "string"
-       },
-       {
-        "type": "null"
-       }
+      "type": [
+       "string",
+       "null"
       ]
      },
      "space": {
-      "anyOf": [
-       {
-        "type": "string"
-       },
-       {
-        "type": "null"
-       }
+      "type": [
+       "string",
+       "null"
       ]
      },
      "max_chars": {
@@ -1288,33 +1294,21 @@
       "type": "string"
      },
      "query": {
-      "anyOf": [
-       {
-        "type": "string"
-       },
-       {
-        "type": "null"
-       }
+      "type": [
+       "string",
+       "null"
       ]
      },
      "conversation": {
-      "anyOf": [
-       {
-        "type": "string"
-       },
-       {
-        "type": "null"
-       }
+      "type": [
+       "string",
+       "null"
       ]
      },
      "through": {
-      "anyOf": [
-       {
-        "type": "string"
-       },
-       {
-        "type": "null"
-       }
+      "type": [
+       "string",
+       "null"
       ]
      }
     },
@@ -1327,13 +1321,9 @@
     "additionalProperties": false,
     "properties": {
      "session": {
-      "anyOf": [
-       {
-        "type": "string"
-       },
-       {
-        "type": "null"
-       }
+      "type": [
+       "string",
+       "null"
       ]
      },
      "include": {
@@ -1389,23 +1379,15 @@
       "type": "string"
      },
      "session": {
-      "anyOf": [
-       {
-        "type": "string"
-       },
-       {
-        "type": "null"
-       }
+      "type": [
+       "string",
+       "null"
       ]
      },
      "space": {
-      "anyOf": [
-       {
-        "type": "string"
-       },
-       {
-        "type": "null"
-       }
+      "type": [
+       "string",
+       "null"
       ]
      },
      "edges": {
@@ -1438,13 +1420,9 @@
       ]
      },
      "settle": {
-      "anyOf": [
-       {
-        "type": "string"
-       },
-       {
-        "type": "null"
-       }
+      "type": [
+       "string",
+       "null"
       ]
      },
      "distill": {
@@ -1477,23 +1455,15 @@
       "type": "string"
      },
      "body": {
-      "anyOf": [
-       {
-        "type": "string"
-       },
-       {
-        "type": "null"
-       }
+      "type": [
+       "string",
+       "null"
       ]
      },
      "expect_hash": {
-      "anyOf": [
-       {
-        "type": "string"
-       },
-       {
-        "type": "null"
-       }
+      "type": [
+       "string",
+       "null"
       ]
      },
      "summary": {
@@ -1567,33 +1537,21 @@
       ]
      },
      "old_text": {
-      "anyOf": [
-       {
-        "type": "string"
-       },
-       {
-        "type": "null"
-       }
+      "type": [
+       "string",
+       "null"
       ]
      },
      "new_text": {
-      "anyOf": [
-       {
-        "type": "string"
-       },
-       {
-        "type": "null"
-       }
+      "type": [
+       "string",
+       "null"
       ]
      },
      "settle": {
-      "anyOf": [
-       {
-        "type": "string"
-       },
-       {
-        "type": "null"
-       }
+      "type": [
+       "string",
+       "null"
       ]
      },
      "rechecked": {
@@ -1623,6 +1581,27 @@
     },
     "required": [
      "name"
+    ],
+    "type": "object"
+   }
+  },
+  "rename_node": {
+   "description": "`old_title` 노드의 제목·파일명을 `new_title`로 바꾼다(해시 불필요, 같은 군집 유지).\n내용·요약 정정은 `update_node`만 쓰며 이 도구는 개명이 필요할 때만 쓴다.\n허브 거부(군집 이동은 `move_cluster`, 개명은 사용자 제안). 비통치 역참조·허브 링크는 자동 갱신.\n동명 충돌 시 거부 응답의 id를 `old_title`에 넣어 특정한다.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "old_title": {
+      "type": "string"
+     },
+     "new_title": {
+      "maxLength": 120,
+      "minLength": 1,
+      "type": "string"
+     }
+    },
+    "required": [
+     "old_title",
+     "new_title"
     ],
     "type": "object"
    }
@@ -1710,43 +1689,27 @@
       "type": "string"
      },
      "quote": {
-      "anyOf": [
-       {
-        "type": "string"
-       },
-       {
-        "type": "null"
-       }
+      "type": [
+       "string",
+       "null"
       ]
      },
      "turn": {
-      "anyOf": [
-       {
-        "type": "string"
-       },
-       {
-        "type": "null"
-       }
+      "type": [
+       "string",
+       "null"
       ]
      },
      "note": {
-      "anyOf": [
-       {
-        "type": "string"
-       },
-       {
-        "type": "null"
-       }
+      "type": [
+       "string",
+       "null"
       ]
      },
      "user": {
-      "anyOf": [
-       {
-        "type": "string"
-       },
-       {
-        "type": "null"
-       }
+      "type": [
+       "string",
+       "null"
       ]
      }
     },
@@ -1765,33 +1728,21 @@
       "type": "string"
      },
      "text": {
-      "anyOf": [
-       {
-        "type": "string"
-       },
-       {
-        "type": "null"
-       }
+      "type": [
+       "string",
+       "null"
       ]
      },
      "expect_hash": {
-      "anyOf": [
-       {
-        "type": "string"
-       },
-       {
-        "type": "null"
-       }
+      "type": [
+       "string",
+       "null"
       ]
      },
      "space": {
-      "anyOf": [
-       {
-        "type": "string"
-       },
-       {
-        "type": "null"
-       }
+      "type": [
+       "string",
+       "null"
       ]
      },
      "edits": {

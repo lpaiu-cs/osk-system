@@ -216,10 +216,11 @@ def record_move(vault: Vault, node_id: str, src: Path, dst: Path) -> None:
         if not any(r.get("node") == node_id for r in ledger_read(moves_path(vault))):
             return                        # 변경집합 무관 — 기록부를 소음으로 안 채운다
     root_real = Path(os.path.realpath(vault.root))
+    dst_real = Path(os.path.realpath(dst.parent)) / dst.name
     ledger_append(moves_path(vault), {
         "kind": "move", "node": node_id,
         "from": posix_rel(Path(os.path.realpath(src)), root_real),
-        "to": posix_rel(Path(os.path.realpath(dst)), root_real)})
+        "to": posix_rel(dst_real, root_real)})
 
 
 def moves_boundary(vault: Vault) -> list[str]:
@@ -424,7 +425,11 @@ def chain_position(vault: Vault, node: str, chain: list[dict]) -> str | None:
         rel = r.get("to")
         q = resolve_in_root(vault, rel or "")
         if q is not None and q.is_file() and signatures.id_of(q) == node:
-            return rel
+            try:
+                if q.name in os.listdir(q.parent):
+                    return rel
+            except OSError:
+                continue
     return None
 
 

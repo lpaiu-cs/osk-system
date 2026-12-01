@@ -15,8 +15,8 @@
   "boundary_excepts": 43,
   "isolated_excepts": 44,
   "oversize_functions": 104,
-  "excess_lines": 783,
-  "excess_branches": 850,
+  "excess_lines": 780,
+  "excess_branches": 847,
   "late_loads": 1
  },
  "upward_imports": {},
@@ -84,16 +84,16 @@
    14
   ],
   "osk.approval_acts:_plan_unmoves": [
-   43,
-   19
+   39,
+   17
   ],
   "osk.approval_acts:approve_locked": [
    52,
    18
   ],
   "osk.approval_acts:revert": [
-   109,
-   21
+   106,
+   20
   ],
   "osk.approvals:changeset": [
    80,

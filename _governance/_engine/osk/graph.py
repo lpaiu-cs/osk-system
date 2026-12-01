@@ -398,24 +398,44 @@ class Index:
         if all(p != path for p, _k in lst):
             lst.append((path, kind))
 
-    def retarget(self, src: Path, dst: Path, kind: tuple) -> None:
-        """이동을 손에 든 색인에 반영한다. 안 하면 `node_checks.dangling_of`가 이동 **후**
-        옛 경로를 열려다 실패해 그 노드의 자기링크를 dangling으로 오보한다 —
-        `create_node`에서 `register_new`가 막는 것과 같은 실패다."""
-        stem = src.stem
-        lst = self._by_name.get(stem)
-        if lst is not None:
-            self._by_name[stem] = [(dst, kind) if p == src else (p, k)
-                                   for p, k in lst]
-        cur = self.names.get(stem)
+    def _retarget_stems(self, src: Path, dst: Path, kind: tuple) -> None:
+        old_stem, new_stem = src.stem, dst.stem
+        lst = self._by_name.get(old_stem, [])
+        kept = [(p, k) for p, k in lst if p != src]
+        if kept:
+            self._by_name[old_stem] = kept
+        else:
+            self._by_name.pop(old_stem, None)
+        dst_lst = self._by_name.setdefault(new_stem, [])
+        if all(p != dst for p, _k in dst_lst):
+            dst_lst.append((dst, kind))
+        cur = self.names.get(old_stem)
         if cur is not None and cur[0] == src:
-            self.names[stem] = (dst, kind)
-        # 옛 경로를 쥔 후보표는 동 id를 오보한다. 후보표는 `_entries`에서 다시
-        # 지어지고, Windows의 디렉토리 판독 stat은 옛 경로에도 캐시된 값을 내므로
-        # (파일을 열지 않고 접어 둔 토큰이 맞는다) 항목과 stat도 함께 옮긴다.
+            if kept:
+                self.names[old_stem] = kept[-1]
+            else:
+                self.names.pop(old_stem, None)
+        self.names[new_stem] = (dst, kind)
+
+    def retarget(self, src: Path, dst: Path, kind: tuple) -> None:
+        """이동·개명을 손에 든 색인에 반영한다. 안 하면 `node_checks.dangling_of`가 이동·개명
+        **후** 옛 경로·옛 제목을 찾다 실패해 자기링크를 dangling으로 오보한다 —
+        `create_node`에서 `register_new`가 막는 것과 같은 실패다."""
+        self._retarget_stems(src, dst, kind)
+        # 옛 경로를 쥔 후보표·판독 캐시는 동 id·옛 본문을 오보한다. 후보표는 `_entries`에서
+        # 다시 지어지고, Windows의 디렉토리 판독 stat은 옛 경로에도 캐시된 값을 내므로
+        # 항목·판독 캐시·stat을 함께 정리한다.
         self._entries = [(dst, kind) if p == src else (p, k) for p, k in self._entries]
-        self._dirents.pop(src, None)
+        self.invalidate(src)
+        self.invalidate(dst)
+
+    def invalidate(self, path: Path) -> None:
+        """같은 경로의 파일이 디스크에서 갱신됐을 때 손에 든 색인의 판독 캐시를 비운다."""
+        self.parsed.pop(path, None)
+        self._failed.pop(path, None)
+        self._dirents.pop(path, None)
         self._id_tokens = None
+        self._all_parsed = False
 
     def _node_bytes(self):
         """노드 파일 전부의 바이트 — 판독(YAML) 없이. 못 여는 파일은 판독도

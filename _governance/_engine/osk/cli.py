@@ -108,6 +108,14 @@ def _raw_cmd(vault: Vault, a) -> None:
         _refuse(getattr(e, "violations", [str(e)]))
 
 
+def _rename_cmd(vault: Vault, a) -> None:
+    """`osk rename <old_title> <new_title>` — 노드 개명과 들어오는 링크 자동 갱신(#442)."""
+    try:
+        _emit(node_moves.rename_node(vault, a.old_title, a.new_title))
+    except (write.WriteError, StaleEngineError, OSError) as e:
+        _refuse(getattr(e, "violations", [str(e)]), getattr(e, "extra", None))
+
+
 def _integration_cmd(vault: Vault, a) -> None:
     """Own-conversation capture/review; shared scope writes do not acknowledge it."""
     from . import integration, conversation_capture, conversation_review
@@ -625,6 +633,7 @@ def _store_reconcile_cmd(vault: Vault, a) -> None:
 _COMMANDS = {
     "validate": _validate_cmd, "rechecks": _rechecks_cmd, "validators": _validators_cmd, "status": _status_cmd,
     "search": _search_cmd, "view": _search_cmd, "search-index": _search_cmd, "check": _check_cmd,
+    "rename": _rename_cmd,
     "raw": _raw_cmd, "integration": _integration_cmd, "growth": _growth_cmd, "organization": _organization_cmd,
     "fork": _fork_cmd, "doctor": _doctor_cmd, "sm": _sm_cmd, "routing": _routing_cmd, "roots": _roots_cmd,
     "evidence": _evidence_cmd, "tidy": _tidy_cmd,

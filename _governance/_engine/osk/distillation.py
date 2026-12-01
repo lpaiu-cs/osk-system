@@ -14,39 +14,16 @@ import hashlib
 import json
 from pathlib import Path
 
-from . import (contract, conversation_capture, conversation_state, evidence, graph, nodefile, prose, raw, secrets,
-               transcripts, write, placement)
+from . import (contract, conversation_capture, conversation_state, distillation_store, evidence, graph, nodefile,
+               prose, raw, secrets, transcripts, write, placement)
 from .core import local_lock_path, mutation_lock, posix_rel, resolve_in_root, sha256_bytes, sha256_file
 from .vault import Vault
 
 # 증류가 쓰는 자리 — Person은 소속 scope 없는 세션이 Person에 둘 것만 남길 때다(시행령 §3 9항 3호).
 _TARGETS = ("scope", "domain", "person")
-
-
-def _job_path(vault: Vault, key: str) -> Path:
-    if not isinstance(key, str) or not key.strip() or len(key) > 256:
-        raise write.WriteError("distill.key must be a nonempty stable key (<=256 characters)")
-    digest = hashlib.sha256((str(vault.root) + "\0" + key).encode()).hexdigest()
-    return local_lock_path("osk-distillation-" + digest + ".json", vault.root).with_suffix(".json")
-
-
-def _load(vault: Vault, key: str) -> dict | None:
-    path = _job_path(vault, key)
-    if not path.exists():
-        return None
-    try:
-        job = json.loads(path.read_text(encoding="utf-8"))
-        if job["key"] != key or job["version"] not in (1, 2):
-            raise ValueError("job identity mismatch")
-        return job
-    except (OSError, ValueError, KeyError, TypeError) as e:
-        raise write.WriteError("distillation journal is unreadable; pending", [str(e)]) from e
-
-
-def _save(vault: Vault, job: dict) -> None:
-    # This is operational state outside the tracked graph, not a node write.
-    nodefile.write_file(_job_path(vault, job["key"]),
-                        json.dumps(job, ensure_ascii=False, sort_keys=True).encode())
+_job_path = distillation_store.job_path
+_load = distillation_store.load
+_save = distillation_store.save
 
 
 def _unwrap(ref: str) -> str:
@@ -726,59 +703,55 @@ def _execute(vault: Vault, operation: str, distill: dict, request: dict, *,
         return result
 
 
-def _carry_job_date(target: dict, old_hash: str, new_hash: str, repl: dict[str, str]) -> bool:
-    if target.get("paragraphs"):
-        new_paras = sorted({repl.get(h, h) for h in target["paragraphs"]})
-        if new_paras == target["paragraphs"]:
-            return False
-        target["paragraphs"] = new_paras
-        if target.get("hash") == old_hash:
-            target["hash"] = new_hash
-        return True
-    if target.get("hash") == old_hash:
-        target["hash"] = new_hash
-        return True
-    return False
+carry_date_fix = distillation_store.carry_date_fix
 
 
-def _carry_job_sources(sources, node_id: str, old_hash: str, new_hash: str) -> bool:
-    changed = False
-    for src in sources if isinstance(sources, list) else ():
-        if isinstance(src, dict) and src.get("id") == node_id and src.get("hash") == old_hash:
-            src["hash"] = new_hash
-            changed = True
-    return changed
+def _job_in_flight(vault: Vault, job: dict, idx) -> str | None:
+    """이 증류 저널이 아직 진행 중(미완료·재개 대기)이면 사유를 돌려준다. 완료되었거나 이후
+    일반 편집으로 내용이 진전된 과거 영수증이면 None이다."""
+    target = job.get("target")
+    if not isinstance(target, dict) or not target.get("path"):
+        return None
+    receipt = _verify(vault, job, idx)
+    if receipt["status"] == "complete":
+        return None
+    if receipt.get("preservation", {}).get("status") == "complete":
+        return receipt.get("reason") or "hub wiring pending"
+    p = resolve_in_root(vault, target["path"])
+    current = sha256_file(p) if p and p.is_file() else None
+    before = target.get("before_hash")
+    if before is None and current is None:
+        return receipt.get("reason") or "target write pending"
+    if before is not None and current == before and before != target.get("hash"):
+        return receipt.get("reason") or "target write pending"
+    return None
 
 
-def carry_date_fix(vault: Vault, node_id: str, old_hash: str, new_hash: str,
-                   line_pairs: list[tuple[str, str]]) -> int:
-    """관측 줄 날짜 이행(#442)이 바꾼 줄을 이 저장소의 로컬 증류 저널에 이어 적는다.
-    보존된 주장과 출처는 그대로인데 관측 줄 날짜만 교정돼 미ACK 영수증이 깨지는 일을 막는다.
-    대상(`target`)뿐 아니라 이행 전 해시와 일치하는 출처(`sources[]`) 해시도 함께 잇는다."""
-    repl = {sha256_bytes(old.strip().encode()): sha256_bytes(new.strip().encode())
-            for old, new in line_pairs if old.strip() != new.strip()}
-    if not repl:
-        return 0
-    probe = _job_path(vault, "inventory")
-    digest = hashlib.sha256((str(vault.root) + "\0inventory").encode()).hexdigest()
-    pattern = probe.name.replace(digest, "*")
-    updated = 0
-    for path in sorted(probe.parent.glob(pattern)):
-        try:
-            job = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if (not isinstance(job, dict) or not isinstance(job.get("key"), str)
-                or job.get("version") not in (1, 2) or _job_path(vault, job["key"]) != path):
-            continue
+def pending_for_nodes(vault: Vault, node_ids: set[str], idx) -> list[dict]:
+    """`node_ids` 중 어느 하나라도 대상 또는 출처로 걸린 미완료(진행 중) 증류 작업 목록(#442)."""
+    wanted = {nid for nid in node_ids if nid}
+    if not wanted:
+        return []
+    found = []
+    for _path, job in distillation_store.iter_jobs(vault):
         target = job.get("target")
-        t_ok = (isinstance(target, dict) and target.get("id") == node_id
-                and _carry_job_date(target, old_hash, new_hash, repl))
-        s_ok = _carry_job_sources(job.get("sources"), node_id, old_hash, new_hash)
-        if t_ok or s_ok:
-            _save(vault, job)
-            updated += 1
-    return updated
+        t_id = target.get("id") if isinstance(target, dict) else None
+        as_target = t_id in wanted
+        src_hit = next((s for s in (job.get("sources") or ())
+                        if isinstance(s, dict) and s.get("id") in wanted), None)
+        if not (as_target or src_hit is not None):
+            continue
+        reason = _job_in_flight(vault, job, idx)
+        if reason is not None:
+            found.append({"key": job["key"], "role": "target" if as_target else "source",
+                          "node": (target.get("name") or t_id) if as_target else (src_hit.get("name") or src_hit.get("id")),
+                          "reason": reason})
+    return found
+
+
+def pending_for_node(vault: Vault, node_id: str, idx) -> list[dict]:
+    """`node_id`가 대상 또는 출처로 걸려 있는 미완료(진행 중) 증류 작업 목록(#442)."""
+    return pending_for_nodes(vault, {node_id} if node_id else set(), idx)
 
 
 def create_node(vault: Vault, distill: dict, **kwargs) -> dict:

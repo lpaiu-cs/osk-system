@@ -152,6 +152,18 @@ def _engine_state() -> dict:
         return {**state, "engine_disk_rev": None, "engine_stale": None}
 
 
+def _compress_nullable(out: dict) -> dict:
+    """단순 스칼라 nullable(`{"anyOf":[{"type":"<T>"},{"type":"null"}]}`)을 JSON Schema 표준
+    단축형 `{"type":["<T>","null"]}`으로 접는다 — `null` 전달과 클라이언트 검증을 보존한다(#442)."""
+    ao = out.get("anyOf")
+    if not (isinstance(ao, list) and len(ao) == 2 and {"type": "null"} in ao and set(out) == {"anyOf"}):
+        return out
+    other = next((x for x in ao if x != {"type": "null"}), None)
+    if isinstance(other, dict) and set(other) == {"type"} and isinstance(other["type"], str):
+        return {"type": [other["type"], "null"]}
+    return out
+
+
 def _prune_titles(s):
     """pydantic이 인자 이름을 되풀이해 넣는 **주석** `title`을 걷어낸다 —
     상주 예산의 28%인데 행동을 하나도 바꾸지 않는다.
@@ -175,7 +187,7 @@ def _prune_titles(s):
             out[k] = [_prune_titles(x) for x in out[k]]
     if "$defs" in out and isinstance(out["$defs"], dict):
         out["$defs"] = {k: _prune_titles(v) for k, v in out["$defs"].items()}
-    return out
+    return _compress_nullable(out)
 
 
 def _guard(fn, *a, **kw) -> dict:
@@ -539,6 +551,19 @@ def update_node(name: str, body: str | None = None,
     return _guard(write.update_node, _vault(), name, body, expect_hash, summary,
                   add_edges, remove_edges, old_text, new_text, settle, rechecked,
                   _seen=_SEEN)
+
+
+@mcp.tool()
+def rename_node(
+    old_title: Annotated[str, Field(validation_alias=AliasChoices("old_title", "name", "old_name"))],
+    new_title: Annotated[Title, Field(validation_alias=AliasChoices("new_title", "title", "new_name"))],
+    session: SkipJsonSchema[str | None] = None,
+) -> dict:
+    """`old_title` 노드의 제목·파일명을 `new_title`로 바꾼다(해시 불필요, 같은 군집 유지).
+    내용·요약 정정은 `update_node`만 쓰며 이 도구는 개명이 필요할 때만 쓴다.
+    허브 거부(군집 이동은 `move_cluster`, 개명은 사용자 제안). 비통치 역참조·허브 링크는 자동 갱신.
+    동명 충돌 시 거부 응답의 id를 `old_title`에 넣어 특정한다."""
+    return _guard(node_moves.rename_node, _vault(), old_title, new_title, _seen=_SEEN)
 
 
 @mcp.tool()

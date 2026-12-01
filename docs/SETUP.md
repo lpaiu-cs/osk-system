@@ -230,11 +230,11 @@ $env:PYTHONPATH="_governance\_engine"; .venv\Scripts\python.exe -m osk.cli valid
 
 ## MCP 서버
 
-에이전트가 이 체계를 다루는 **유일한 외부 표면**이다. 도구는 열둘이며 그
+에이전트가 이 체계를 다루는 **유일한 외부 표면**이다. 도구는 열셋이며 그
 목록의 정본은 Mechanism §6-2 7항이다 —
 `overview` `search` `read_node` `run_validators` `create_node` `update_node`
-`move_nodes` `move_cluster` `record_candidate` `cite_round` `read_cited`
-`scope_memory`.
+`rename_node` `move_nodes` `move_cluster` `record_candidate` `cite_round`
+`read_cited` `scope_memory`.
 
 대화 원문은 하네스 전사에 남고 vault로 옮기지 않는다(시행령 §2 2항). 노드의 근거가
 필요한 턴만 `cite_round`가 `_cited/`에 남긴다 — 엔진이 전사에서 사용자 발화를 옮기고,
@@ -296,6 +296,7 @@ sh osk-cli.sh --help       # vault 루트의 런처 — 같은 것(Windows: .\os
 | `search` / `view` | 작업 검색 / 열람 검색 |
 | `search-index` | 로컬 Ollama의 bge-m3로 검색용 제목·요약 색인을 준비하거나 갱신 |
 | `check` | 권한 사전 검사 |
+| `rename` | 노드 개명 — 같은 군집 안에서 제목·파일명을 바꾸고 들어오는 링크를 자동 갱신 |
 | `validators` | 검증기 활성화 현황. 기록이 없는 규칙은 위반이 0이면 엔진이 켜고(하루 한 번 잰다), 해제·재활성화는 **사용자 전속**이다 (시행령 §11 3항 · Mechanism §6-1) |
 | `raw migrate` | `_raw/` 구 Markdown 기록의 숨김 `.txt` 이관 계획; `--apply`로 적용 |
 | `integration capture` / `integration status` / `integration prompt` / `integration review` | 실제 대화별 포착·통합 대기·검토 결과 |
