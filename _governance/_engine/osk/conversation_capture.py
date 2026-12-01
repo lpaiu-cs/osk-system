@@ -89,7 +89,9 @@ def state_view(vault: Vault, s: dict) -> dict:
                if not (item.get("resumed") and all(ref in lost for ref in item.get("refs", [])))}
     repair_refs = {ref for item in repairs.values() for ref in item["refs"]}
     return {"ok": not bool(s["capture_error"]), "harness": s["harness"],
-            "conversation_id": s["conversation_id"], "session": s["session"],
+            "conversation_id": s["conversation_id"],
+            "conversation": f"{s['harness']}/{s['conversation_id']}",
+            "session": s["session"],
             "record": s["record"], "transcript_path": s["transcript_path"],
             "captured_through": rs[-1]["id"] if rs else None,
             "reviewed_through": rs[n-1]["id"] if n else None,

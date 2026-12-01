@@ -14,9 +14,9 @@
   "broad_except": 0,
   "boundary_excepts": 43,
   "isolated_excepts": 44,
-  "oversize_functions": 104,
-  "excess_lines": 780,
-  "excess_branches": 847,
+  "oversize_functions": 103,
+  "excess_lines": 775,
+  "excess_branches": 844,
   "late_loads": 1
  },
  "upward_imports": {},
@@ -75,10 +75,6 @@
   "vault_sync": 5
  },
  "oversize_functions": {
-  "mcp_server:_node_view": [
-   35,
-   16
-  ],
   "mcp_server:read_node": [
    61,
    14
@@ -444,8 +440,8 @@
    26
   ],
   "osk.write:update_node_locked": [
-   76,
-   31
+   71,
+   29
   ],
   "scripts.hooks.claude_session_start:_checkout_cached": [
    29,

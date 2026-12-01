@@ -34,6 +34,13 @@ def state_lock(vault: Vault, harness: str, conversation_id: str):
     return locked_path(state_path(vault, harness, conversation_id))
 
 
+def find_by_id(vault: Vault, conversation_id: str) -> list[str]:
+    """로컬 상태 파일 중 `conversation_id`와 일치하는 하네스 목록을 돌려준다."""
+    if not isinstance(conversation_id, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,160}", conversation_id):
+        return []
+    return [h for h in adapters.NAMES if state_path(vault, h, conversation_id).is_file()]
+
+
 @contextmanager
 def locked_path(p: Path):
     p.parent.mkdir(parents=True, exist_ok=True)

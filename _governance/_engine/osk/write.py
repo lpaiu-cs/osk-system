@@ -175,10 +175,23 @@ def _sync_update_body(vault: Vault, n, name: str, body: str | None, old_text: st
     return evidence.sync_round_dates(vault, body, previous_body=n.body)
 
 
+def _clean_summary(summary, raw_summary: bool = False):
+    return summary.strip() if isinstance(summary, str) and not raw_summary else summary
+
+
+def _apply_summary(meta: dict, summary, raw_summary: bool = False) -> tuple[bool, str | None]:
+    cleaned = _clean_summary(summary, raw_summary)
+    if cleaned is not None and str(meta.get("summary")) != cleaned:
+        prev = str(meta.get("summary"))
+        meta["summary"] = cleaned
+        return True, prev
+    return False, None
+
+
 def create_node_locked(vault: Vault, title: str, summary: str, body: str, drafter: str,
                 session: str | None = None, space: str | None = None,
                 edges: dict | None = None, settle: str | None = None, *, _before_write=None,
-                _identity=None, _legacy_raw=False, _idx=None) -> dict:
+                _identity=None, _legacy_raw=False, _raw_summary=False, _idx=None) -> dict:
     """노드 생성. id·시각은 **서버 전속**이고 author는 `agent` 고정이다(D5).
     space가 없으면 세션 라우팅으로 착지를 정하고, 라우팅이 없으면 space를
     요구한 뒤 성공 시 그 scope로 세션을 확정한다."""
@@ -244,7 +257,7 @@ def create_node_locked(vault: Vault, title: str, summary: str, body: str, drafte
     now = _identity["created"] if _identity else now_kst()
     meta = {"id": _identity["id"] if _identity else new_node_id(),
             "created": now, "updated": now,
-            "author": "agent", "drafter": drafter, "summary": summary}
+            "author": "agent", "drafter": drafter, "summary": _clean_summary(summary, _raw_summary)}
     for pred, tg in (edges or {}).items():
         meta[pred] = _as_links(vault, pred, _merge_edges(vault, [], tg, idx), legacy_raw=_legacy_raw)
     data, errs = node_checks.validate_render(vault, path, meta, body, idx)
@@ -577,7 +590,7 @@ def update_node_locked(vault: Vault, name: str, body: str | None = None,
                 old_text: str | None = None,
                 new_text: str | None = None, settle: str | None = None,
                 rechecked: list | None = None, *, _before_write=None,
-                _stamp=None, _legacy_raw=False, _seen=None, _idx=None) -> dict:
+                _stamp=None, _legacy_raw=False, _raw_summary=False, _seen=None, _idx=None) -> dict:
     """본문·summary·엣지 수정. 엣지는 **델타**이므로 서버가 잠금 안에서 현재
     상태에 적용한다 — 낡은 읽기가 앞선 갱신을 덮는 일이 구조적으로 없다.
 
@@ -596,12 +609,7 @@ def update_node_locked(vault: Vault, name: str, body: str | None = None,
     body, date_adjusted = _sync_update_body(vault, n, name, body, old_text, new_text)
     date_note = {"observation_dates_adjusted": date_adjusted} if date_adjusted else {}
     meta = dict(n.meta)
-    replaced_summary = None
-    changed = False
-    if summary is not None and str(meta.get("summary")) != summary:
-        replaced_summary = str(meta.get("summary"))
-        meta["summary"] = summary
-        changed = True
+    changed, replaced_summary = _apply_summary(meta, summary, _raw_summary)
     if _edit_edges(vault, meta, add_edges, remove_edges, idx, _legacy_raw):
         changed = True
     new_body = n.body if body is None else body

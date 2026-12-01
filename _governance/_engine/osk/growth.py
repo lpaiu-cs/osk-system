@@ -45,7 +45,7 @@ def _ledger_capture(catchup: dict) -> dict:
 def _reading_plan(planned: dict) -> dict:
     # Keep the full manifest on disk for verification. Repeated hook instructions,
     # all-history refs and prior ACK bodies are not new work for the model.
-    fields = {"harness", "conversation_id", "session", "space", "through", "key",
+    fields = {"harness", "conversation_id", "conversation", "session", "space", "through", "key",
               "pending_refs", "remaining_rounds", "capture_error", "failed_rounds",
               "interrupted_rounds", "inherited_rounds", "coverage", "repair",
               "previous_distillations", "proof_discovery", "scope_recovery",
@@ -53,6 +53,8 @@ def _reading_plan(planned: dict) -> dict:
     jobs = []
     for job in planned.get("scope_jobs", []):
         item = {k: v for k, v in job.items() if k in fields}
+        if "conversation" not in item and job.get("harness") and job.get("conversation_id"):
+            item["conversation"] = f"{job['harness']}/{job['conversation_id']}"
         if (job.get("last_review") or {}).get("outcome") == "deferred":
             item["previous_deferral"] = growth_plan.deferral(job["last_review"])
         jobs.append(item)
@@ -116,9 +118,10 @@ _QUEUE_RULES = (
     "create_node.space and its last segment is distill.hub. Hub differentiation belongs to the "
     "organization review: do not open sub-clusters; propose one in the review reason if needed. "
     "A Scope job without hub_tree has no scope yet: follow its prompt's membership order "
-    "(Bylaws §3 9). Close it as no_value when nothing is worth keeping; otherwise its first "
-    "cite_round with space fixes its landing, and Person-only knowledge goes to Person Space "
-    "with its rounds cited under space `"
+    "(Bylaws §3 9). Close it as no_value when nothing is worth keeping; otherwise cite rounds "
+    "with cite_round (citations live under root _cited/ and need no landing), write Scope nodes "
+    "with create_node(space=...) to add that scope to the project's bindings, and place "
+    "Person-only knowledge under `"
 )
 _PERSON_RULE = (
     "` — only under the facet's active statute: "

@@ -73,6 +73,35 @@ _PARAGRAPH = re.compile(r"[ \t]*(?:#{1,6}[ \t]|[-*+][ \t]|\d+[.)][ \t]|\|)")
 WINDOW_CHARS = 4000     # `read_node` 범위 열람 한 번과 같은 상한
 
 
+def _paragraph_spans(body: str) -> list[tuple[int, int]]:
+    starts, pos, blank = [], 0, True
+    for line in body.splitlines(keepends=True):
+        if line.strip():
+            if blank or _PARAGRAPH.match(line):
+                starts.append(pos)
+            blank = False
+        else:
+            blank = True
+        pos += len(line)
+    ends = starts[1:] + [len(body)]
+    return [(s, s + len(body[s:e].rstrip())) for s, e in zip(starts, ends)]
+
+
+def _expand_spans(spans: list[tuple[int, int]], ranges: list[tuple[int, int]],
+                  limit: int) -> list[tuple[int, int]]:
+    windows = []
+    for a, b in ranges[:limit]:
+        i = next((k for k, (_s, e) in enumerate(spans) if e > a), len(spans))
+        j = next((k for k in range(len(spans) - 1, -1, -1) if spans[k][0] < b), -1)
+        lo, hi = (min(a, spans[i][0]), max(b, spans[j][1])) if i <= j else (a, b)
+        if i > 0 and hi - spans[i - 1][0] <= WINDOW_CHARS:
+            lo = spans[i - 1][0]
+        if j + 1 < len(spans) and spans[j + 1][1] - lo <= WINDOW_CHARS:
+            hi = spans[j + 1][1]
+        windows.append((lo, hi))
+    return windows
+
+
 def anchor_windows(body: str, quote: str, limit: int = 5) -> tuple[int, list[tuple[int, int]]]:
     """`quote`가 본문에 나오는 횟수와, 앞 `limit`곳의 창 — 그 문단과 앞뒤 한 문단씩(#273).
 
@@ -85,33 +114,29 @@ def anchor_windows(body: str, quote: str, limit: int = 5) -> tuple[int, list[tup
     quote = norm_newlines(quote)
     if not quote:
         return 0, []
-    starts, pos, blank = [], 0, True
-    for line in body.splitlines(keepends=True):
-        if line.strip():
-            if blank or _PARAGRAPH.match(line):
-                starts.append(pos)
-            blank = False
-        else:
-            blank = True
-        pos += len(line)
-    ends = starts[1:] + [len(body)]
-    spans = [(s, s + len(body[s:e].rstrip())) for s, e in zip(starts, ends)]
+    spans = _paragraph_spans(body)
     hits = [m.start() for m in re.finditer(re.escape(quote), body)]
     # 창은 인용 앞뒤의 공백·줄바꿈에서 끝나지 않는다 — 고친 판(new_text)이 그것을 흔히 빠뜨려 두 문단이
     # 붙는다(#273 큰 노드 시험, 2만 자 문단).
     lead, core = len(quote) - len(quote.lstrip()), len(quote.strip())
-    windows = []
-    for a in hits[:limit]:
-        a, b = (a + lead, a + lead + core) if core else (a, a + len(quote))
-        i = next((k for k, (_s, e) in enumerate(spans) if e > a), len(spans))
-        j = next((k for k in range(len(spans) - 1, -1, -1) if spans[k][0] < b), -1)
-        lo, hi = (min(a, spans[i][0]), max(b, spans[j][1])) if i <= j else (a, b)
-        if i > 0 and hi - spans[i - 1][0] <= WINDOW_CHARS:
-            lo = spans[i - 1][0]
-        if j + 1 < len(spans) and spans[j + 1][1] - lo <= WINDOW_CHARS:
-            hi = spans[j + 1][1]
-        windows.append((lo, hi))
-    return len(hits), windows
+    ranges = [(a + lead, a + lead + core) if core else (a, a + len(quote)) for a in hits]
+    return len(hits), _expand_spans(spans, ranges, limit)
+
+
+def anchor_windows_tolerant(body: str, quote: str, limit: int = 5) -> tuple[int, list[tuple[int, int]], bool]:
+    """`read_node(view=인용)`용 관용 탐색: 완전 일치가 없으면 연속 공백·줄바꿈을 정규화해
+    원문 오프셋을 찾는다. 반환 창은 항상 원문 `body`의 실제 오프셋이다."""
+    hits, windows = anchor_windows(body, quote, limit)
+    if hits:
+        return hits, windows, False
+    tokens = norm_newlines(quote).split()
+    if not tokens:
+        return 0, [], False
+    pattern = r"\s+".join(re.escape(tok) for tok in tokens)
+    matches = [(m.start(), m.end()) for m in re.finditer(pattern, body)]
+    if not matches:
+        return 0, [], False
+    return len(matches), _expand_spans(_paragraph_spans(body), matches, limit), True
 
 
 def frontmatter(meta: dict) -> str:
