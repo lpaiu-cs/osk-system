@@ -145,14 +145,26 @@ class Searcher:
 
     def expand_preview(self, text: str) -> str:
         """`[[대상]]` → `[[대상]](: summary)` 파생 표시."""
-        def rep(m):
-            name = m.group(1).strip()
-            hit = self.idx.nodes.get(name)
-            if not hit:
-                return m.group(0)
-            try:
-                s = str(self.idx.node(hit[0]).meta.get("summary", "")).strip()
-            except (OSError, ValueError):
-                return m.group(0)   # 파싱 실패 대상은 확장하지 않는다(표시는 파생)
-            return f"{m.group(0)}(: {s})" if s else m.group(0)
-        return re.sub(r"\[\[([^\]#|]+)\]\]", rep, text)
+        return expand_preview(self.idx, text)
+
+
+def expand_preview(idx, text: str) -> str:
+    """`[[대상]]` → `[[대상]](: summary)` 파생 표시(헌법 11조 4항 · 시행령 §7 4항).
+
+    `idx.lookup_name`을 써서 링크된 대상만 낱개로 읽는다 — 전수 파싱이나 BM25 구축을
+    부르지 않고 원본 본문·CAS 해시와 분리된 읽기 전용 미리보기를 만든다."""
+    def rep(m):
+        name = m.group(1).strip()
+        if hasattr(idx, "lookup_name"):
+            live, _ = idx.lookup_name(name)
+            hit = live[0] if len(live) == 1 else None
+        else:
+            hit = idx.nodes.get(name)
+        if not hit:
+            return m.group(0)
+        try:
+            s = str(idx.node(hit[0]).meta.get("summary", "")).strip()
+        except (OSError, ValueError):
+            return m.group(0)   # 파싱 실패 대상은 확장하지 않는다(표시는 파생)
+        return f"{m.group(0)}(: {s})" if s else m.group(0)
+    return re.sub(r"\[\[([^\]#|]+)\]\](?!\(: )", rep, text)

@@ -739,6 +739,19 @@ def _sync_notice(vault, host=None) -> tuple[str, str]:
             f"전한다: {user} {how}"), ""
 
 
+def _moc_block(vault, scope: str | None, key: str):
+    """세션 시작 지식 지도(MOC) 블록(#437) — 주된 scope와 Domain 최상위 허브의 순수 상태 지형도.
+    `keep=78`로 주된 `scope_memory`(95)·복구(90)·정돈(80) 아래, 보조 결속 기억(75) 위에 둔다."""
+    from osk import organization
+    from osk.hook_text import Block
+    try:
+        text = organization.scope_moc(vault, scope)
+    except (OSError, ValueError) as exc:
+        return Block("moc", f"[osk 지도 판독 진단 — {type(exc).__name__}: {exc}]")
+    return Block("moc", text, 78, label="지식 지도(MOC)",
+                 pull=f"`overview(session={json.dumps(key, ensure_ascii=False)})`")
+
+
 def _start_blocks(vault, env: dict, key: str, host, ident, captured: list, bindings: dict) -> list:
     from osk import scope_memory, evictions, rechecks
     from osk.hook_text import Block
@@ -760,9 +773,10 @@ def _start_blocks(vault, env: dict, key: str, host, ident, captured: list, bindi
         recovery = _recovery(vault, scope_memory, key)
     except Exception:
         recovery = Block("recovery", "[osk scope 복구 표식을 읽지 못했다 — CLI status로 확인하라]")
+    moc = _moc_block(vault, scope, key)
     others = _bound_memories(vault, scope_memory, key, ident, bindings, keep=75)
     if not scope:
-        return [bootstrap, sync, notice, idle, recheck, recovery, *others, *captured, _bindings_block(vault, key)], "\n".join(s for s in (shown, sync_shown) if s)
+        return [bootstrap, sync, notice, idle, recheck, recovery, moc, *others, *captured, _bindings_block(vault, key)], "\n".join(s for s in (shown, sync_shown) if s)
     try:
         mem = _memory(vault, scope_memory, key, ident, gate=False, keep=95)
     except Exception as exc:
@@ -774,7 +788,7 @@ def _start_blocks(vault, env: dict, key: str, host, ident, captured: list, bindi
         tidy = Block("tidy", parts["block"], 80, label=parts["label"], pull="overview:tidy")
     except Exception as exc:
         tidy = Block("tidy", f"[osk 정돈 판독 진단 — {type(exc).__name__}: {exc}]")
-    return [banner, bootstrap, sync, notice, idle, recheck, recovery, mem, *others, *captured, tidy, _bindings_block(vault, key)], "\n".join(s for s in (shown, sync_shown) if s)
+    return [banner, bootstrap, sync, notice, idle, recheck, recovery, mem, moc, *others, *captured, tidy, _bindings_block(vault, key)], "\n".join(s for s in (shown, sync_shown) if s)
 
 
 def main() -> None:

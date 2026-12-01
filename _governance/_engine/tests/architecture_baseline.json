@@ -15,7 +15,7 @@
   "boundary_excepts": 43,
   "isolated_excepts": 44,
   "oversize_functions": 104,
-  "excess_lines": 873,
+  "excess_lines": 864,
   "excess_branches": 911,
   "late_loads": 1
  },
@@ -80,8 +80,8 @@
    16
   ],
   "mcp_server:read_node": [
-   70,
-   15
+   61,
+   14
   ],
   "osk.approval_acts:_plan_unmoves": [
    43,

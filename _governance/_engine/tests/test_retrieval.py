@@ -396,6 +396,29 @@ def read_checks():
         assert after['start'] == sample.index('## After')
         assert m._node_view(sample, after['view'])['body'] == '## After\n중요한 결론😀\n'
     assert m._node_view('```in`valid\n# Visible\n', 'outline')['headings'][0]['title'] == 'Visible'
+    # #437: hub read_node exposes derived `preview` (`[[target]](: summary)`) without mutating CAS `body`/`hash`.
+    assert write.update_node(VAULT, 'W1',
+                             old_text='- [[Selective read]]',
+                             new_text='- [[Selective read]]\n- [[Missing target]]')['ok']
+    hub_full = m.read_node('W1')
+    assert '(: ' not in hub_full['body'], hub_full['body']
+    assert '[[Selective read]](: Read fixture)' in hub_full.get('preview', ''), hub_full
+    assert '[[Window read]](: Anchor window)' in hub_full.get('preview', ''), hub_full
+    assert '[[Missing target]]' in hub_full['preview'] and '[[Missing target]](:' not in hub_full['preview']
+    assert m.update_node('W1', body=hub_full['body'], expect_hash=hub_full['hash'])['ok']
+    assert m.update_node('W1', old_text='- [[Missing target]]', new_text='')['ok']
+    hub_part = m.read_node('W1', view=f"0:{min(400, len(hub_full['body']))}")
+    assert '(: ' not in hub_part['body'] and '[[Selective read]](: Read fixture)' in hub_part.get('preview', ''), hub_part
+    assert 'preview' not in m.read_node('W1', view='outline')
+    assert write.create_node(VAULT, 'Link carrier', 'Carries link', 'See [[Window read]].',
+                             'gpt-6-astra', space='00_Scope/W1')['ok']
+    assert 'preview' not in m.read_node('Link carrier')
+    # Idempotence: already-annotated preview does not double-expand, and lookup stays lazy (no parse_all).
+    from osk import graph, search as search_mod
+    lazy_idx = graph.Index(VAULT)
+    once = search_mod.expand_preview(lazy_idx, '- [[Selective read]]')
+    assert once == '- [[Selective read]](: Read fixture)' and not lazy_idx._all_parsed
+    assert search_mod.expand_preview(lazy_idx, once) == once
     assert not validate.surface_lint(VAULT, cli.published_tools), validate.surface_lint(VAULT, cli.published_tools)
 
 

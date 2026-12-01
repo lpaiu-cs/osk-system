@@ -27,8 +27,9 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import (core, evictions, evidence_migration as em, growth_daily, raw, rechecks, response_growth, scope_memory,
-               search_vectors, validate, conversation_capture, conversation_state)
+from . import (contract, core, evictions, evidence_migration as em, growth_daily, node_checks, placement, raw,
+               rechecks, response_growth, scope_memory, search_vectors, validate, conversation_capture,
+               conversation_state)
 from . import harness as adapters
 from .harness import base, runs
 from .vault import Vault
@@ -490,6 +491,25 @@ def _vector_status(vault: Vault) -> list[dict]:
     return [_item("info", "의미 색인", f"캐시 {idx_n}/{docs}개({size}) · 로컬 Ollama 미응답(어휘 검색으로 폴백)")]
 
 
+def _hub_summaries(vault: Vault) -> list[dict]:
+    """상투어·동어반복 요약이 남은 Scope·Domain 허브 점검(#437). 읽기만 하며 비차단 정돈 안내다."""
+    bad = []
+    for p, kind in placement.iter_nodes(vault):
+        if kind[0] not in ("scope", "domain") or not placement.is_hub(p):
+            continue
+        try:
+            sm = str(contract.parse(p).meta.get("summary", ""))
+        except (OSError, ValueError):
+            continue
+        if node_checks.hub_summary_feedback(p, sm):
+            bad.append(p.stem)
+    if not bad:
+        return []
+    return [_item("info", "허브 요약", f"상투어·동어반복 허브 {len(bad)}건 — {_first(bad, 5)}",
+                  "세션 시작 지도(MOC)에 그대로 표시된다 — 각 허브의 하위 노드를 보고 "
+                  "update_node(name=..., summary=...)로 구체 주제어(80자 이내)로 고친다")]
+
+
 def _vault_items(vault: Vault, read_tools) -> list[dict]:
     """vault 내용 점검의 항목 — 남은 이행(`_vault`), 기록 충돌, 검증기, 잔재, 적체. 읽기만 한다."""
     rep = validate.run(vault, read_tools)
@@ -546,7 +566,7 @@ def _vault_items(vault: Vault, read_tools) -> list[dict]:
         if state != "clean":
             items.append(_item("info", "보호영역", f"{region} — {state}",
                                "사용자가 대화형 단말에서 `approve`나 `revert`로 처리한다"))
-    return items + _ledger_stats(vault) + _vector_status(vault)
+    return items + _ledger_stats(vault) + _vector_status(vault) + _hub_summaries(vault)
 
 
 def vault(vault: Vault, read_tools) -> tuple[dict, int]:

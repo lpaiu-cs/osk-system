@@ -280,16 +280,29 @@ def read_node(name: Annotated[str, Field(validation_alias=AliasChoices("name", "
     # 이름이고, id는 대장·서명·사건부의 동일성으로 남는다.
     h = sha256_bytes(raw)
     _SEEN[n.id] = rechecks.state(raw)
+    return _read_payload(hit[0], _vault().root, n, h, view, idx)
+
+
+def _hub_preview(idx, path: Path, body: str) -> dict:
+    """허브 읽기 파생 표시(헌법 11조 4항) — 원본 `body`·`hash`를 바꾸지 않고 링크 옆에 요약을 펼친다."""
+    if not placement.is_hub(path):
+        return {}
+    expanded = search_mod.expand_preview(idx, body)
+    return {"preview": expanded} if expanded != body else {}
+
+
+def _read_payload(path: Path, root: Path, n: contract.Node, h: str, view: str | None, idx) -> dict:
     if view is not None:
-        return {"name": hit[0].stem, "path": posix_rel(hit[0], _vault().root), "id": n.id,
+        part = _node_view(n.body, view)
+        extra = _hub_preview(idx, path, part["body"]) if "body" in part else {}
+        return {"name": path.stem, "path": posix_rel(path, root), "id": n.id,
                 "summary": str(n.meta.get("summary", "")),
                 # Distinct from a CAS token: excerpts cannot authorize full replacement.
                 "view_hash": "view:" + h, "partial": True,
-                "body_chars": len(n.body), **_node_view(n.body, view)}
-    return {"name": hit[0].stem, "path": posix_rel(hit[0], _vault().root), "id": n.id,
+                "body_chars": len(n.body), **part, **extra}
+    return {"name": path.stem, "path": posix_rel(path, root), "id": n.id,
             "meta": {k: str(v) for k, v in n.meta.items()},
-            "hash": h,
-            "body": n.body}
+            "hash": h, "body": n.body, **_hub_preview(idx, path, n.body)}
 
 
 # 이 세션(서버 프로세스)이 `read_node`로 읽은 판 — 노드 id → 그때 본문의 상태
@@ -446,9 +459,19 @@ def overview(session: str | None = None, include: list[HookSection] | None = Non
                     organization.scope_path(_vault(), out["session_scope"]), idx)
             except (OSError, ValueError):
                 pass
+        out.update(_overview_moc(out["session_scope"], idx))
         if include:
             out["included"] = _hook_sections(session, include)
     return out
+
+
+def _overview_moc(scope: str | None, idx) -> dict:
+    """세션 시작 훅이 한도 때문에 접은 지식 지도(MOC)를 `overview(session=...)`로 복원한다(#437)."""
+    try:
+        moc = organization.scope_moc(_vault(), scope, idx)
+    except (OSError, ValueError):
+        return {}
+    return {"moc": moc} if moc else {}
 
 
 def published_tools() -> list[dict]:
