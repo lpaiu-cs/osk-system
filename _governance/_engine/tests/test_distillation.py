@@ -457,7 +457,8 @@ def _child():
                 # A node can change after it was selected, and that refusal still says so.
                 with self.assertRaises(write.WriteError) as stale:
                     D._sources(VAULT, [{"ref": self.source["id"], "hash": "sha256:" + "0" * 64}], idx)
-                self.assertEqual(str(stale.exception), "source changed since selection; pending")
+                self.assertIn("sources[0]", str(stale.exception))
+                self.assertIn("source changed since selection; pending", str(stale.exception))
 
             def test_exact_raw_anchor_and_append_stability(self):
                 record = raw.append_rounds(VAULT, self.name, self.name,

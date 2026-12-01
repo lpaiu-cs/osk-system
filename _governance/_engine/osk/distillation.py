@@ -35,16 +35,21 @@ def _unwrap(ref: str) -> str:
 
 def _source(vault: Vault, ref: str, idx) -> dict:
     value = _unwrap(ref)
+    if raw.is_native(value):
+        raise write.WriteError(
+            "native:... 원시 턴은 먼저 cite_round로 인용한 뒤 반환된 round_ref를 넣어라")
     if "#" in value:
         path, number = raw.parse_ref(value)
         if number is None:
-            raise write.WriteError("raw source requires an exact numeric round anchor")
+            raise write.WriteError(
+                "raw source requires an exact numeric round anchor (예: _cited/<기록>.md#1)")
         p = raw.raw_file(vault, path)
         text = raw.read_exact(p)
         raw.next_index(text)  # duplicate/damaged rounds are not resolvable evidence
         span = raw.round_spans(text).get(number)
         if span is None:
-            raise write.WriteError("source round does not exist")
+            raise write.WriteError(
+                "source round does not exist — cite_round의 round_ref 또는 read_cited 목차로 번호를 확인하라")
         # Trailing round separators are not evidence; later append must not
         # invalidate the unchanged round. Hash the full stored round, untruncated.
         source = {"ref": raw.canonical_ref(vault, f"{posix_rel(p, vault.root)}#{number}"),
@@ -58,7 +63,9 @@ def _source(vault: Vault, ref: str, idx) -> dict:
         return source
     p = nodefile.live_locate(vault, value, idx)
     if p is None or not p.is_file() or placement.space_of(vault, p)[0] not in ("scope", "domain"):
-        raise write.WriteError("source must resolve to a Scope/Domain node or exact raw round")
+        raise write.WriteError(
+            "source must resolve to a Scope/Domain node or exact raw round — "
+            "기존 노드 제목·id를 확인하거나 대화 턴이면 cite_round로 먼저 인용하라")
     node = contract.parse(p)
     if not prose.norm_body(node.body):
         raise write.WriteError("source node has no retained body")
@@ -70,34 +77,81 @@ def _sources(vault: Vault, items, idx) -> list[dict]:
     if not isinstance(items, list) or not items or len(items) > 64:
         raise write.WriteError("distill.sources requires 1..64 references")
     found = {}
-    for item in items:
+    for i, item in enumerate(items):
         if isinstance(item, dict):
             if set(item) != {"ref", "hash"} or not isinstance(item["hash"], str):
-                raise write.WriteError("source snapshot requires exactly ref and hash")
+                raise write.WriteError(
+                    f"sources[{i}]: source snapshot requires exactly ref and hash "
+                    "(인용 라운드는 해시 없이 round_ref 문자열만 넣어도 된다)")
             ref, expected = item["ref"], item["hash"]
         else:
             ref, expected = item, None
-        source = _source(vault, ref, idx)
+        try:
+            source = _source(vault, ref, idx)
+        except (write.WriteError, ValueError) as e:
+            prefix = f"sources[{i}] ({ref!r}): "
+            items_v = e.violations if isinstance(e, write.WriteError) else [str(e)]
+            raise write.WriteError(prefix + str(e), [prefix + v for v in items_v]) from e
         if expected is not None and source["hash"] != expected:
             # 노드는 고른 뒤 바뀔 수 있다. 인용 라운드는 덧붙이기만 하는 기록이라, 맞지 않는 해시는 거의 언제나
             # 다른 것의 해시다(원본 턴, cite_round의 agent_sha256). "바뀌었다"고 답하지 않는다(#442).
-            raise write.WriteError("source changed since selection; pending" if source.get("id") else
-                                   "hash does not match the cited round; pass the round_ref alone (the engine "
-                                   "reads its hash) — a turn's hash or cite_round's agent_sha256 is another "
-                                   "value; pending")
+            msg = ("source changed since selection; pending" if source.get("id") else
+                   "hash does not match the cited round; pass the round_ref alone (the engine "
+                   "reads its hash) — a turn's hash or cite_round's agent_sha256 is another "
+                   "value; pending")
+            raise write.WriteError(f"sources[{i}] ({ref!r}): {msg}")
         found[source["ref"]] = source
     return list(found.values())
 
 
-def _hub(vault: Vault, name: str, idx) -> dict:
-    p = nodefile.live_locate(vault, name, idx)
-    if p is None or not p.is_file() or not placement.is_hub(p):
-        raise write.WriteError("distill.hub must name an existing hub")
+def _hub_record(vault: Vault, p: Path) -> dict:
     if placement.space_of(vault, p)[0] not in _TARGETS:
         raise write.WriteError("distillation cannot write protected or other spaces")
     node = contract.parse(p)
     return {"name": p.stem, "id": node.id, "path": posix_rel(p, vault.root),
             "before_hash": sha256_file(p), "hash": sha256_file(p)}
+
+
+def _hub(vault: Vault, name: str, idx) -> dict:
+    if not isinstance(name, str) or not name.strip():
+        raise write.WriteError("distill.hub must name an existing hub")
+    raw_name = name.strip().replace("\\", "/").rstrip("/")
+    if "/" in raw_name:
+        cand = resolve_in_root(vault, raw_name)
+        if cand is not None and cand.is_dir():
+            hp = placement.hub_file(cand)
+            if hp is not None and hp.is_file():
+                return _hub_record(vault, hp)
+        if cand is not None and cand.is_file() and placement.is_hub(cand):
+            return _hub_record(vault, cand)
+        raw_name = Path(raw_name).stem if raw_name.endswith(".md") else Path(raw_name).name
+    p = nodefile.live_locate(vault, raw_name, idx)
+    if p is None or not p.is_file() or not placement.is_hub(p):
+        raise write.WriteError("distill.hub must name an existing hub")
+    return _hub_record(vault, p)
+
+
+def _default_hub(vault: Vault, operation: str, request: dict, idx) -> dict:
+    if operation == "create":
+        dest = request.get("space")
+        if not dest and request.get("session"):
+            bound = write.resolve_session(vault, request["session"])
+            dest = f"{vault.scope}/{bound}" if bound else None
+        d = resolve_in_root(vault, dest) if isinstance(dest, str) and dest.strip() else None
+        hp = placement.hub_file(d) if d is not None and d.is_dir() else None
+        if hp is None:
+            raise write.WriteError(
+                "distill.hub를 생략하려면 대상 군집(space)에 기존 허브가 있어야 한다 — "
+                "space를 지정하거나 distill.hub에 기존 허브 이름을 넣어라")
+        return _hub_record(vault, hp)
+    target_path = nodefile.live_locate(vault, request["name"], idx)
+    if target_path is None or not target_path.is_file():
+        raise write.WriteError("distillation target does not exist")
+    hp = placement.hub_file(target_path.parent)
+    if hp is None:
+        raise write.WriteError(
+            f"대상 노드 `{target_path.stem}`의 군집에 기존 허브가 없다 — distill.hub에 기존 허브 이름을 넣어라")
+    return _hub_record(vault, hp)
 
 
 def _check_sources(vault: Vault, job: dict, idx) -> None:
@@ -504,7 +558,10 @@ def _update_target(vault: Vault, request: dict, idx) -> tuple:
 def _new_selection(vault: Vault, operation: str, distill: dict, request: dict, idx) -> tuple:
     """새 작업의 `(출처, 허브, 쓰기 전 대상의 해시)`. 요청이 증류의 조건을 채우지 못하면 거부한다."""
     sources = _sources(vault, distill["sources"], idx)
-    hub = _hub(vault, distill["hub"], idx)
+    raw_hub = distill.get("hub")
+    hub = (_default_hub(vault, operation, request, idx)
+           if raw_hub is None or (isinstance(raw_hub, str) and not raw_hub.strip())
+           else _hub(vault, raw_hub, idx))
     # 호출자가 필수 출처를 빼라고 하면 거부한다 — 증류가 그 출처를 다시 대어
     # 요청을 조용히 뒤집지 않는다(같은 근거를 빼고 대면 남는 것이 쓰기의 규칙이다).
     # 비교는 실제 제거와 같은 동일성(`write.edge_key`)으로 한다 — 별칭·경로·id
@@ -660,8 +717,9 @@ def _distill_review_summary(result: dict, job: dict | None) -> None:
 
 def _execute(vault: Vault, operation: str, distill: dict, request: dict, *,
              _seen: dict | None = None) -> dict:
-    if not isinstance(distill, dict) or set(distill) != {"key", "sources", "hub"}:
-        raise write.WriteError("distill requires exactly key, sources, hub")
+    if (not isinstance(distill, dict)
+            or not ({"key", "sources"} <= set(distill) <= {"key", "sources", "hub"})):
+        raise write.WriteError("distill requires key and sources (hub is optional)")
     key = distill["key"]
     _job_path(vault, key)
     if request.get("settle") is not None:

@@ -175,6 +175,19 @@ def _sync_update_body(vault: Vault, n, name: str, body: str | None, old_text: st
     return evidence.sync_round_dates(vault, body, previous_body=n.body)
 
 
+def _clean_summary(summary):
+    return summary.strip() if isinstance(summary, str) else summary
+
+
+def _apply_summary(meta: dict, summary) -> tuple[bool, str | None]:
+    cleaned = _clean_summary(summary)
+    if cleaned is not None and str(meta.get("summary")) != cleaned:
+        prev = str(meta.get("summary"))
+        meta["summary"] = cleaned
+        return True, prev
+    return False, None
+
+
 def create_node_locked(vault: Vault, title: str, summary: str, body: str, drafter: str,
                 session: str | None = None, space: str | None = None,
                 edges: dict | None = None, settle: str | None = None, *, _before_write=None,
@@ -244,7 +257,7 @@ def create_node_locked(vault: Vault, title: str, summary: str, body: str, drafte
     now = _identity["created"] if _identity else now_kst()
     meta = {"id": _identity["id"] if _identity else new_node_id(),
             "created": now, "updated": now,
-            "author": "agent", "drafter": drafter, "summary": summary}
+            "author": "agent", "drafter": drafter, "summary": _clean_summary(summary)}
     for pred, tg in (edges or {}).items():
         meta[pred] = _as_links(vault, pred, _merge_edges(vault, [], tg, idx), legacy_raw=_legacy_raw)
     data, errs = node_checks.validate_render(vault, path, meta, body, idx)
@@ -596,12 +609,7 @@ def update_node_locked(vault: Vault, name: str, body: str | None = None,
     body, date_adjusted = _sync_update_body(vault, n, name, body, old_text, new_text)
     date_note = {"observation_dates_adjusted": date_adjusted} if date_adjusted else {}
     meta = dict(n.meta)
-    replaced_summary = None
-    changed = False
-    if summary is not None and str(meta.get("summary")) != summary:
-        replaced_summary = str(meta.get("summary"))
-        meta["summary"] = summary
-        changed = True
+    changed, replaced_summary = _apply_summary(meta, summary)
     if _edit_edges(vault, meta, add_edges, remove_edges, idx, _legacy_raw):
         changed = True
     new_body = n.body if body is None else body
