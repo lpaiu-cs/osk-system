@@ -15,8 +15,8 @@
   "boundary_excepts": 43,
   "isolated_excepts": 44,
   "oversize_functions": 104,
-  "excess_lines": 864,
-  "excess_branches": 911,
+  "excess_lines": 813,
+  "excess_branches": 873,
   "late_loads": 1
  },
  "upward_imports": {},
@@ -128,12 +128,12 @@
    22
   ],
   "osk.conversation_cite:_cite": [
-   91,
-   48
+   44,
+   17
   ],
   "osk.conversation_cite:read_turns": [
-   47,
-   24
+   43,
+   20
   ],
   "osk.conversation_review:acknowledge": [
    85,
@@ -296,7 +296,7 @@
    23
   ],
   "osk.raw:read_round": [
-   62,
+   51,
    20
   ],
   "osk.rechecks:_carry": [
@@ -440,8 +440,8 @@
    40
   ],
   "osk.write:create_node_locked": [
-   117,
-   29
+   99,
+   26
   ],
   "osk.write:update_node_locked": [
    76,

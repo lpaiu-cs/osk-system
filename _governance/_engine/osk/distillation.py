@@ -625,6 +625,61 @@ def _execute(vault: Vault, operation: str, distill: dict, request: dict, *,
         return result
 
 
+def _carry_job_date(target: dict, old_hash: str, new_hash: str, repl: dict[str, str]) -> bool:
+    if target.get("paragraphs"):
+        new_paras = sorted({repl.get(h, h) for h in target["paragraphs"]})
+        if new_paras == target["paragraphs"]:
+            return False
+        target["paragraphs"] = new_paras
+        if target.get("hash") == old_hash:
+            target["hash"] = new_hash
+        return True
+    if target.get("hash") == old_hash:
+        target["hash"] = new_hash
+        return True
+    return False
+
+
+def _carry_job_sources(sources, node_id: str, old_hash: str, new_hash: str) -> bool:
+    changed = False
+    for src in sources if isinstance(sources, list) else ():
+        if isinstance(src, dict) and src.get("id") == node_id and src.get("hash") == old_hash:
+            src["hash"] = new_hash
+            changed = True
+    return changed
+
+
+def carry_date_fix(vault: Vault, node_id: str, old_hash: str, new_hash: str,
+                   line_pairs: list[tuple[str, str]]) -> int:
+    """관측 줄 날짜 이행(#442)이 바꾼 줄을 이 저장소의 로컬 증류 저널에 이어 적는다.
+    보존된 주장과 출처는 그대로인데 관측 줄 날짜만 교정돼 미ACK 영수증이 깨지는 일을 막는다.
+    대상(`target`)뿐 아니라 이행 전 해시와 일치하는 출처(`sources[]`) 해시도 함께 잇는다."""
+    repl = {sha256_bytes(old.strip().encode()): sha256_bytes(new.strip().encode())
+            for old, new in line_pairs if old.strip() != new.strip()}
+    if not repl:
+        return 0
+    probe = _job_path(vault, "inventory")
+    digest = hashlib.sha256((str(vault.root) + "\0inventory").encode()).hexdigest()
+    pattern = probe.name.replace(digest, "*")
+    updated = 0
+    for path in sorted(probe.parent.glob(pattern)):
+        try:
+            job = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if (not isinstance(job, dict) or not isinstance(job.get("key"), str)
+                or job.get("version") not in (1, 2) or _job_path(vault, job["key"]) != path):
+            continue
+        target = job.get("target")
+        t_ok = (isinstance(target, dict) and target.get("id") == node_id
+                and _carry_job_date(target, old_hash, new_hash, repl))
+        s_ok = _carry_job_sources(job.get("sources"), node_id, old_hash, new_hash)
+        if t_ok or s_ok:
+            _save(vault, job)
+            updated += 1
+    return updated
+
+
 def create_node(vault: Vault, distill: dict, **kwargs) -> dict:
     return _execute(vault, "create", distill, kwargs)
 
