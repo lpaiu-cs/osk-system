@@ -22,8 +22,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import (approvals, contract, conversation_capture, core, evidence, graph, nodefile, prose, raw, raw_view,
-               rechecks, validate, placement)
+from . import (approvals, contract, conversation_capture, core, distillation, evidence, graph, nodefile, prose,
+               raw, raw_view, rechecks, validate, placement)
 from .core import posix_rel, sha256_bytes
 from .vault import Vault
 
@@ -444,7 +444,8 @@ def _collect_round_refs(idx, records: raw.Records) -> tuple[list[tuple], dict[Pa
             data = path.read_bytes()
             off = contract.body_offset(data)
             body = data[off:].decode("utf-8")
-        except (OSError, UnicodeDecodeError):
+            node_id = idx.node(path).id
+        except (OSError, UnicodeDecodeError, ValueError):
             continue
         span = rechecks.evidence_span(body)
         if span is None:
@@ -458,24 +459,25 @@ def _collect_round_refs(idx, records: raw.Records) -> tuple[list[tuple], dict[Pa
             has_round = True
             try:
                 rp = records.file(rm["record"])
+                rspan = evidence.valid_round_span(rm, records.rounds(rp))
             except (OSError, ValueError):
                 continue
-            first, last = int(rm["first"]), int(rm["last"] or rm["first"])
-            if last >= first:
-                by_file[rp].update(range(first, last + 1))
+            if rspan is not None:
+                by_file[rp].update(rspan)
         if has_round:
-            candidates.append((path, data, off, body, span))
+            candidates.append((path, node_id, data, off, body, span))
     return candidates, by_file
 
 
 def _resolve_round_dates(vault: Vault, by_file: dict[Path, set[int]]) -> dict[tuple[Path, int], str]:
     """참조된 인용 라운드마다 원본 턴 날짜(`YYYY-MM-DD`, KST)를 구한다.
     머리말의 `turn_date`를 먼저 쓰고, 없으면 이 기기의 원본 전사에서 대화당 한 번씩 읽는다.
-    전사가 없거나 날짜를 모르는 라운드는 비워 둔다."""
+    Antigravity는 rewind 시 `step_index`가 재사용되므로 `user_sha256`으로 당시 세대를 가른다."""
     resolved: dict[tuple[Path, int], str] = {}
     need: dict[tuple[str, str], set[str]] = defaultdict(set)
+    ag_need: dict[tuple[str, str], list[tuple[str, str | None]]] = defaultdict(list)
     sources: dict[tuple[str, str], str] = {}
-    round_keys: dict[tuple[Path, int], tuple[str, str, str]] = {}
+    round_keys: dict[tuple[Path, int], tuple] = {}
     for rp, indices in by_file.items():
         text = raw.read_exact(rp)
         spans = raw.round_spans(text)
@@ -493,25 +495,43 @@ def _resolve_round_dates(vault: Vault, by_file: dict[Path, set[int]]) -> dict[tu
             if not hdr:
                 continue
             conv = (hdr["harness"], hdr["conversation"])
-            need[conv].add(hdr["turn"])
             if (src := hdr.get("source")) and (conv not in sources or not Path(sources[conv]).is_file()):
                 sources[conv] = src
-            round_keys[(rp, i)] = (hdr["harness"], hdr["conversation"], hdr["turn"])
-    conv_days: dict[tuple[str, str], dict[str, str]] = {}
-    for (harness, sid), turns in need.items():
-        try:
-            src = conversation_capture.locate_transcript(vault, harness, sid, sources.get((harness, sid)))
-        except (OSError, ValueError):
-            src = None
-        conv_days[(harness, sid)] = conversation_capture.turn_dates(harness, sid, src, turns)
-    for pair, (harness, sid, turn) in round_keys.items():
-        if day := conv_days.get((harness, sid), {}).get(turn):
-            resolved[pair] = day
+            if hdr["harness"] == "antigravity":
+                ag_key = (hdr["turn"], hdr.get("user_sha256"))
+                ag_need[conv].append(ag_key)
+                round_keys[(rp, i)] = ("antigravity", conv, ag_key)
+            else:
+                need[conv].add(hdr["turn"])
+                round_keys[(rp, i)] = ("turn", conv, hdr["turn"])
+    _fill_transcript_dates(vault, need, ag_need, sources, round_keys, resolved)
     return resolved
 
 
-def _rewrite_node_dates(vault: Vault, path: Path, data: bytes, off: int, body: str, span: tuple[int, int],
-                        records: raw.Records, resolved: dict[tuple[Path, int], str]) -> dict | None:
+def _fill_transcript_dates(vault: Vault, need: dict, ag_need: dict, sources: dict,
+                           round_keys: dict, resolved: dict) -> None:
+    conv_days: dict[tuple, dict] = {}
+    for (harness, sid), turns in need.items():
+        src = _locate_safe(vault, harness, sid, sources.get((harness, sid)))
+        conv_days[("turn", (harness, sid))] = conversation_capture.turn_dates(harness, sid, src, turns)
+    for (harness, sid), items in ag_need.items():
+        src = _locate_safe(vault, harness, sid, sources.get((harness, sid)))
+        conv_days[("antigravity", (harness, sid))] = conversation_capture.antigravity_cited_dates(src, items)
+    for pair, (mode, conv, key) in round_keys.items():
+        if day := conv_days.get((mode, conv), {}).get(key):
+            resolved[pair] = day
+
+
+def _locate_safe(vault: Vault, harness: str, sid: str, saved: str | None) -> str | None:
+    try:
+        return conversation_capture.locate_transcript(vault, harness, sid, saved)
+    except (OSError, ValueError):
+        return None
+
+
+def _rewrite_node_dates(vault: Vault, path: Path, node_id: str, data: bytes, off: int, body: str,
+                        span: tuple[int, int], records: raw.Records,
+                        resolved: dict[tuple[Path, int], str]) -> dict | None:
     head, section = body[:span[0]], body[span[0]:]
     raw_lines = section.split("\n")
     out_lines, changes = [raw_lines[0]], []
@@ -525,14 +545,17 @@ def _rewrite_node_dates(vault: Vault, path: Path, data: bytes, off: int, body: s
             dates = _line_resolved_dates(rm, records, resolved)
             if dates and not (min(dates) <= day <= max(dates)):
                 fixed = max(dates)
-                line = f"- {fixed}" + line[len(f"- {day}"):]
-                changes.append({"coordinate": coord, "was": day, "fixed": fixed})
+                new_line = f"- {fixed}" + line[len(f"- {day}"):]
+                changes.append({"coordinate": coord, "was": day, "fixed": fixed,
+                                "old_line": line, "new_line": new_line})
+                line = new_line
         out_lines.append(line + cr)
     if not changes:
         return None
     new_body = head + "\n".join(out_lines)
     new = data[:off] + new_body.encode("utf-8")
-    item = {"path": posix_rel(path, vault.root), "before": sha256_bytes(data), "new": new, "changes": changes}
+    item = {"path": posix_rel(path, vault.root), "id": node_id,
+            "before": sha256_bytes(data), "new": new, "changes": changes}
     if ((rechecks.evidence_span(new_body) or (None,))[0] != span[0]
             or rechecks.state(new) != rechecks.state(data)):
         item.update(new=None, reason="날짜를 바꾼 뒤 관측 절 경계나 관련 상태가 달라진다")
@@ -544,13 +567,13 @@ def _line_resolved_dates(rm, records: raw.Records, resolved: dict[tuple[Path, in
         return []
     try:
         rp = records.file(rm["record"])
+        rspan = evidence.valid_round_span(rm, records.rounds(rp))
     except (OSError, ValueError):
         return []
-    first, last = int(rm["first"]), int(rm["last"] or rm["first"])
-    if last < first:
+    if rspan is None:
         return []
-    found = [resolved[(rp, n)] for n in range(first, last + 1) if (rp, n) in resolved]
-    return found if len(found) == last - first + 1 else []
+    found = [resolved[(rp, n)] for n in rspan if (rp, n) in resolved]
+    return found if len(found) == len(rspan) else []
 
 
 def date_plan(vault: Vault) -> list[dict]:
@@ -565,8 +588,8 @@ def date_plan(vault: Vault) -> list[dict]:
     if not resolved:
         return []
     items = []
-    for path, data, off, body, span in candidates:
-        if item := _rewrite_node_dates(vault, path, data, off, body, span, records, resolved):
+    for path, node_id, data, off, body, span in candidates:
+        if item := _rewrite_node_dates(vault, path, node_id, data, off, body, span, records, resolved):
             items.append(item)
     return items
 
@@ -586,7 +609,8 @@ def _date_manifest_lines(day: str, todo: list[dict], holds: list[str]) -> list[s
 
 
 def date_apply(vault: Vault, expect=None) -> dict:
-    """관측 줄 날짜를 원본 턴의 날로 맞춘다. 전수 목록과 이행 기록을 먼저 남긴 뒤 쓴다."""
+    """관측 줄 날짜를 원본 턴의 날로 맞춘다. 전수 목록과 이행 기록을 먼저 남긴 뒤 쓰고,
+    로컬 증류 저널의 보존 문단 해시도 함께 이어 적어 미ACK 영수증을 보존한다."""
     with core.mutation_lock(vault):
         items = date_plan(vault)
         _confirmed([(it["path"], it["before"]) for it in items if it["new"] is not None], expect)
@@ -607,10 +631,13 @@ def date_apply(vault: Vault, expect=None) -> dict:
             if sha256_bytes(path.read_bytes()) != it["before"]:
                 raise RuntimeError(f"계획 뒤에 바뀐 노드 — 멈췄다: {it['path']}")
             n_lines = len(it["changes"])
+            after_hash = sha256_bytes(it["new"])
             core.ledger_append(events_path(vault), {"kind": "transform", "source": it["path"], "dest": it["path"],
-                                        "before": it["before"], "after": sha256_bytes(it["new"]),
+                                        "before": it["before"], "after": after_hash,
                                         "rule": DATE_RULE, "note": f"줄 {n_lines}"})
             core.atomic_write(path, it["new"])
+            distillation.carry_date_fix(vault, it["id"], it["before"], after_hash,
+                                        [(c["old_line"], c["new_line"]) for c in it["changes"]])
             total_lines += n_lines
         close = ["## 결과", "", f"- 쓴 노드 {len(todo)}개 · 줄 {total_lines}개 · 보류 {len(holds)}",
                  "- 보호영역: " + (", ".join(regions) + " — 사용자 승인(`osk approve`)이 필요하다"

@@ -780,21 +780,47 @@ def _codex_epochs(native_path: str | None, sid: str, want: set[str]) -> dict[str
     return found
 
 
-def _antigravity_epochs(native_path: str, want: set[str]) -> dict[str, float]:
+def _antigravity_entries(native_path: str, want: set[str]) -> dict[str, list[tuple[float, str]]]:
+    """Antigravity `USER_INPUT` 행을 파일 순서대로 `(epoch, user_sha256)` 목록으로 모은다."""
     disk = transcripts.on_disk(native_path)
     if not disk:
         return {}
-    found = {}
+    entries: dict[str, list[tuple[float, str]]] = {}
     try:
         for chunk in _iter_chunks(disk):
             for row in _chunk_rows(chunk, b'"USER_INPUT"'):
                 if row.get("type") == "USER_INPUT" and row.get("step_index") is not None:
                     key = str(row["step_index"])
                     if key in want and (ep := _iso_epoch(row.get("created_at"))) is not None:
-                        found[key] = ep
+                        words = transcripts.antigravity_user(row.get("content"))
+                        sha = core.sha256_bytes(words.encode("utf-8"))
+                        entries.setdefault(key, []).append((ep, sha))
     except (OSError, ValueError):
         pass
-    return found
+    return entries
+
+
+def _antigravity_epochs(native_path: str, want: set[str]) -> dict[str, float]:
+    return {k: rows[-1][0] for k, rows in _antigravity_entries(native_path, want).items() if rows}
+
+
+def antigravity_cited_dates(native_path: str | None,
+                            items: list[tuple[str, str | None]]) -> dict[tuple[str, str | None], str]:
+    """과거 Antigravity 인용의 원본 날짜 복원(#442) — rewind로 같은 `step_index`가 재사용될 수
+    있으므로 `user_sha256`으로 당시 세대를 가르고, 날짜가 하나로 확정될 때만 돌려준다."""
+    if not native_path or not items:
+        return {}
+    entries = _antigravity_entries(native_path, {t for t, _ in items})
+    out: dict[tuple[str, str | None], str] = {}
+    for turn, user_sha in set(items):
+        rows = entries.get(turn) or []
+        if not rows:
+            continue
+        matched = ([epoch_to_kst_date(ep) for ep, sha in rows if sha == user_sha]
+                   if user_sha is not None else [epoch_to_kst_date(ep) for ep, _ in rows])
+        if len(set(matched)) == 1:
+            out[(turn, user_sha)] = matched[0]
+    return out
 
 
 def _kiro_epochs(native_path: str, want: set[str]) -> dict[str, float]:

@@ -172,7 +172,7 @@ def _sync_update_body(vault: Vault, n, name: str, body: str | None, old_text: st
         body = _anchored_body(n, name, old_text, new_text)
     if body is None:
         return None, []
-    return evidence.sync_round_dates(vault, body)
+    return evidence.sync_round_dates(vault, body, previous_body=n.body)
 
 
 def create_node_locked(vault: Vault, title: str, summary: str, body: str, drafter: str,

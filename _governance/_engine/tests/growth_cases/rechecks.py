@@ -805,4 +805,150 @@ class RecheckCases:
             assert any(e.get('rule') == em.DATE_RULE and e.get('source') == '00_Scope/W1/LegacyNode.md'
                        for e in core.ledger_read(em.events_path(VAULT)))
             assert doctor.migrate(VAULT) == ({'ok': True, 'applied': []}, 0)
+
+            # 6. Huge non-existent round ranges (#1-100000000) never expand unboundedly in round_dates/date_plan/write.
+            huge = coord1.split('#')[0] + '#1–100000000'
+            assert evidence.round_dates(VAULT, huge) == []
+            r_huge = write.create_node(VAULT, 'HugeRange', '범위',
+                                       f'주장.\\n\\n# 관측\\n\\n- 2026-12-01 · `{huge}` · 지지 — 오타 범위',
+                                       'gpt-6-astra', space='00_Scope/W1')
+            assert r_huge['ok'] and 'observation_dates_adjusted' not in r_huge, r_huge
+            assert em.date_plan(VAULT) == []
+        """)
+
+    def test_date_migration_preserves_pending_distillation_receipt_for_ack(self):
+        # #442 PR review P2: migrating a pre-Stage-2 wrong observation date must carry over
+        # matching local distillation journals so an un-ACKed receipt still acknowledges cleanly,
+        # and an unrelated update_node must not rewrite pre-existing observation lines.
+        self.check_case("""
+            import json
+            from osk import (contract, core, distillation as D, doctor, evidence, raw,
+                             write, conversation_capture, conversation_review, conversation_state)
+            sid = 'ack-mig-sid'
+            tpath = VAULT.root.parent / (sid + '.jsonl')
+            rows = [
+                {'type': 'user', 'sessionId': sid, 'uuid': 'u1', 'isSidechain': False,
+                 'timestamp': '2026-09-20T03:00:00Z', 'message': {'role': 'user', 'content': 'keep finding X'}},
+                {'type': 'assistant', 'sessionId': sid, 'uuid': 'a1', 'isSidechain': False,
+                 'timestamp': '2026-09-20T03:00:05Z',
+                 'message': {'role': 'assistant', 'id': 'm1', 'stop_reason': 'end_turn',
+                             'content': [{'type': 'text', 'text': 'finding X confirmed'}]}},
+            ]
+            tpath.write_text(''.join(json.dumps(r) + chr(10) for r in rows), encoding='utf-8')
+            st = conversation_capture.capture(VAULT, 'claude', sid, str(tpath), 'proj', space='00_Scope/W1')
+            assert st['ok'], st
+            # Pre-Stage-2 cited round (no turn_date in header) so distillation saves the wrong date.
+            rec = conversation_state.record_name('claude', sid)
+            r = raw.append_rounds(VAULT, 'proj', rec, [{'user': 'keep finding X', 'agent': 'finding X'}],
+                                  cited={'harness': 'claude', 'conversation': sid, 'turn': 'u1',
+                                         'source': str(tpath), 'user_by': 'engine',
+                                         'user_sha256': core.sha256_bytes(b'keep finding X')})
+            coord = raw.coordinate(VAULT, r['path'], 1)
+            saved = D.create_node(VAULT, {'key': 'mig-ack-job', 'sources': [r['round_refs'][0]], 'hub': 'W1'},
+                                  title='MigAckNode', summary='finding X',
+                                  body=f'Finding X holds.\\n\\n# 관측\\n\\n- 2026-11-01 · `{coord}` · 지지 — finding X',
+                                  drafter='gpt-6-astra', space='00_Scope/W1')
+            assert saved['distillation']['status'] == 'complete', saved
+
+            # Unrelated update_node on a node with a hand-edited dated line leaves existing lines untouched.
+            r2 = raw.append_rounds(VAULT, 'proj', rec, [{'user': 'keep finding Y', 'agent': 'finding Y'}],
+                                   cited={'harness': 'claude', 'conversation': sid, 'turn': 'u2',
+                                          'source': str(tpath), 'user_by': 'engine', 'turn_date': '2026-09-21'})
+            coord2 = raw.coordinate(VAULT, r2['path'], 2)
+            # Create node with valid date, then simulate pre-existing wrong date + pending receipt on disk.
+            p_node = VAULT.root / saved['path']
+            assert D.status(VAULT, 'mig-ack-job')['status'] == 'complete'
+
+            # doctor --migrate fixes the observation date AND carries over the local distillation journal.
+            plan, code = doctor.migrate(VAULT)
+            assert code == 2, plan
+            done, code = doctor.migrate(VAULT)
+            assert code == 0 and done['applied'][0]['nodes'] == 1, done
+            assert f'- 2026-09-20 · `{coord}` · 지지 — finding X' in contract.parse(p_node).body
+            assert D.status(VAULT, 'mig-ack-job')['status'] == 'complete', D.status(VAULT, 'mig-ack-job')
+            conversation_review.acknowledge(VAULT, 'claude', sid, st['through'], 'preserved',
+                                            'Kept finding X.', [{'key': 'mig-ack-job'}])
+            assert conversation_review.review_status(VAULT, 'claude', sid, st['through'])['status'] == 'complete'
+
+            # Existing drifted line (even for a round WITH turn_date) stays untouched on an unrelated claim edit,
+            # preserving any un-ACKed receipt; a newly added line in update_node IS auto-aligned.
+            r3 = raw.append_rounds(VAULT, 'proj', rec, [{'user': 'keep finding Z', 'agent': 'finding Z'}],
+                                   cited={'harness': 'claude', 'conversation': sid, 'turn': 'u3',
+                                          'source': str(tpath), 'user_by': 'engine', 'turn_date': '2026-09-22'})
+            coord3 = raw.coordinate(VAULT, r3['path'], 3)
+            u_add = write.update_node(VAULT, 'MigAckNode',
+                                      old_text=f'- 2026-09-20 · `{coord}` · 지지 — finding X',
+                                      new_text=(f'- 2026-09-20 · `{coord}` · 지지 — finding X\\n'
+                                                f'- 2026-12-01 · `{coord2}` · 지지 — finding Y'))
+            assert u_add['ok'] and u_add['observation_dates_adjusted'] == [
+                {'coordinate': coord2, 'was': '2026-12-01', 'fixed': '2026-09-21'}], u_add
+            # Simulate a pre-existing drifted line on disk for coord2 (which HAS turn_date 2026-09-21).
+            p_node.write_bytes(p_node.read_bytes().replace(
+                f'- 2026-09-21 · `{coord2}`'.encode(), f'- 2026-11-05 · `{coord2}`'.encode()))
+            u_claim = write.update_node(VAULT, 'MigAckNode', old_text='Finding X holds.',
+                                        new_text='Finding X holds strongly.')
+            assert u_claim['ok'] and 'observation_dates_adjusted' not in u_claim, u_claim
+            assert f'- 2026-11-05 · `{coord2}`' in contract.parse(p_node).body
+            # Adding a new line with wrong date for coord3 aligns ONLY coord3, still leaving coord2 untouched.
+            u_add3 = write.update_node(VAULT, 'MigAckNode',
+                                       old_text=f'- 2026-11-05 · `{coord2}` · 지지 — finding Y',
+                                       new_text=(f'- 2026-11-05 · `{coord2}` · 지지 — finding Y\\n'
+                                                 f'- 2026-12-01 · `{coord3}` · 지지 — finding Z'))
+            assert u_add3['ok'] and u_add3['observation_dates_adjusted'] == [
+                {'coordinate': coord3, 'was': '2026-12-01', 'fixed': '2026-09-22'}], u_add3
+            assert f'- 2026-11-05 · `{coord2}`' in contract.parse(p_node).body
+            assert f'- 2026-09-22 · `{coord3}`' in contract.parse(p_node).body
+        """)
+
+    def test_antigravity_rewind_date_migration_matches_user_hash_and_skips_ambiguous(self):
+        # #442 PR review P2: Antigravity reuses step_index on rewind. Historical date migration
+        # identifies the original generation via user_sha256, and skips ambiguous same-text rewinds.
+        self.check_case("""
+            import json
+            from osk import contract, core, doctor, raw, write
+            sid = 'ag-rewind-mig'
+            tdir = VAULT.root.parent / 'brain' / sid / '.system_generated' / 'logs'
+            tdir.mkdir(parents=True, exist_ok=True)
+            tpath = tdir / 'transcript_full.jsonl'
+            step = lambda i, typ, text, ts: {'step_index': i, 'source': 'x', 'type': typ, 'status': 'DONE',
+                                             'content': text, 'created_at': ts}
+            rows = [
+                step(0, 'USER_INPUT', '<USER_REQUEST>\\nold prompt\\n</USER_REQUEST>', '2026-10-01T01:00:00Z'),
+                step(1, 'PLANNER_RESPONSE', 'old reply', '2026-10-01T01:00:05Z'),
+                step(0, 'USER_INPUT', '<USER_REQUEST>\\nrewound prompt\\n</USER_REQUEST>', '2026-10-05T16:00:00Z'),
+                step(1, 'PLANNER_RESPONSE', 'new reply', '2026-10-05T16:00:05Z'),
+                step(2, 'USER_INPUT', '<USER_REQUEST>\\nsame prompt\\n</USER_REQUEST>', '2026-10-02T01:00:00Z'),
+                step(3, 'PLANNER_RESPONSE', 'reply 1', '2026-10-02T01:00:05Z'),
+                step(2, 'USER_INPUT', '<USER_REQUEST>\\nsame prompt\\n</USER_REQUEST>', '2026-10-07T01:00:00Z'),
+                step(3, 'PLANNER_RESPONSE', 'reply 2', '2026-10-07T01:00:05Z'),
+            ]
+            tpath.write_text(''.join(json.dumps(r) + chr(10) for r in rows), encoding='utf-8')
+            rec = 'antigravity-c3333333' + '0' * 24
+            r1 = raw.append_rounds(VAULT, 'proj', rec, [{'user': 'old prompt', 'agent': 'pre-rewind'}],
+                                   cited={'harness': 'antigravity', 'conversation': sid, 'turn': '0',
+                                          'source': str(tpath), 'user_by': 'engine',
+                                          'user_sha256': core.sha256_bytes(b'old prompt')})
+            r2 = raw.append_rounds(VAULT, 'proj', rec, [{'user': 'rewound prompt', 'agent': 'post-rewind'}],
+                                   cited={'harness': 'antigravity', 'conversation': sid, 'turn': '0',
+                                          'source': str(tpath), 'user_by': 'engine',
+                                          'user_sha256': core.sha256_bytes(b'rewound prompt')})
+            r3 = raw.append_rounds(VAULT, 'proj', rec, [{'user': 'same prompt', 'agent': 'ambiguous'}],
+                                   cited={'harness': 'antigravity', 'conversation': sid, 'turn': '2',
+                                          'source': str(tpath), 'user_by': 'engine',
+                                          'user_sha256': core.sha256_bytes(b'same prompt')})
+            c1 = raw.coordinate(VAULT, r1['path'], r1['indices'][0])
+            c2 = raw.coordinate(VAULT, r2['path'], r2['indices'][0])
+            c3 = raw.coordinate(VAULT, r3['path'], r3['indices'][0])
+            body = (f'Rewind test.\\n\\n# 관측\\n\\n'
+                    f'- 2026-11-01 · `{c1}` · 지지 — pre-rewind\\n'
+                    f'- 2026-11-01 · `{c2}` · 지지 — post-rewind\\n'
+                    f'- 2026-11-01 · `{c3}` · 지지 — ambiguous')
+            assert write.create_node(VAULT, 'AgRewindNode', 'rewind', body, 'gpt-6-astra', space='00_Scope/W1')['ok']
+            assert doctor.migrate(VAULT)[1] == 2
+            done, code = doctor.migrate(VAULT)
+            assert code == 0 and done['applied'][0]['nodes'] == 1 and done['applied'][0]['lines'] == 2, done
+            after = contract.parse(VAULT.root / '00_Scope/W1/AgRewindNode.md').body
+            assert f'- 2026-10-01 · `{c1}` · 지지 — pre-rewind' in after, after
+            assert f'- 2026-10-06 · `{c2}` · 지지 — post-rewind' in after, after
+            assert f'- 2026-11-01 · `{c3}` · 지지 — ambiguous' in after, after
         """)
