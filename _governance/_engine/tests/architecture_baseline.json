@@ -14,9 +14,9 @@
   "broad_except": 0,
   "boundary_excepts": 43,
   "isolated_excepts": 44,
-  "oversize_functions": 103,
-  "excess_lines": 775,
-  "excess_branches": 844,
+  "oversize_functions": 102,
+  "excess_lines": 761,
+  "excess_branches": 843,
   "late_loads": 1
  },
  "upward_imports": {},
@@ -243,12 +243,8 @@
    60,
    21
   ],
-  "osk.node_moves:move_cluster": [
-   62,
-   16
-  ],
   "osk.node_moves:move_nodes": [
-   83,
+   71,
    12
   ],
   "osk.organization:apply_binding_decisions": [

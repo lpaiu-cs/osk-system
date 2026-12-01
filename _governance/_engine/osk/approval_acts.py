@@ -182,19 +182,31 @@ def _exact(vault: Vault, rel: str, names: dict | None = None) -> Path:
     return Path(os.path.realpath(vault.root)) / c
 
 
+def _case_only_same_target(vault: Vault, src: Path, origin: str) -> Path | None:
+    """대소문자 비구분 FS에서 파일 또는 상위 폴더의 대소문자만 바뀐 원위치 경로를 복원한다."""
+    orig_p = Path(origin)
+    if orig_p.is_absolute() or any(part in ("", ".", "..") for part in orig_p.parts):
+        return None
+    resolved = resolve_in_root(vault, origin)
+    if resolved is None or not resolved.exists() or not graph.same_file(src, resolved):
+        return None
+    root_real = Path(os.path.realpath(vault.root))
+    cur = root_real
+    for part in orig_p.parts:
+        cur = cur / part
+        if os.path.islink(cur):
+            return None
+    return cur if graph.same_file(src, cur) else None
+
+
 def _resolve_unmove_pair(vault: Vault, at: str, origin: str, targets: set) -> tuple[Path, Path]:
     src = _exact(vault, at)
-    at_p, orig_p = Path(at), Path(origin)
-    if at_p.parent == orig_p.parent and at_p.name != orig_p.name:
-        parent_rel = orig_p.parent.as_posix()
-        parent_dir = (Path(os.path.realpath(vault.root)) if parent_rel in ("", ".")
-                      else _exact(vault, parent_rel))
-        cand = parent_dir / orig_p.name
-        if cand.exists() and graph.same_file(src, cand):
-            if str(cand) in targets:
-                raise ValueError(
-                    f"이동 원위치가 이미 차 있다 — 그 자리를 치우면 반려가 이동을 되돌린다: {origin}")
-            return src, cand
+    case_cand = _case_only_same_target(vault, src, origin)
+    if case_cand is not None and at != origin:
+        if str(case_cand) in targets:
+            raise ValueError(
+                f"이동 원위치가 이미 차 있다 — 그 자리를 치우면 반려가 이동을 되돌린다: {origin}")
+        return src, case_cand
     dst = _exact(vault, origin)
     if dst.exists() or str(dst) in targets:
         raise ValueError(
@@ -203,7 +215,51 @@ def _resolve_unmove_pair(vault: Vault, at: str, origin: str, targets: set) -> tu
     return src, dst
 
 
+def _swap_case_only_dirs(unmoves: list[tuple[Path, Path]],
+                         region_real: Path) -> list[tuple[Path, Path]]:
+    """대소문자 비구분 FS에서 상위 폴더 대소문자 개명(`sub/` → `Sub/`)을 2단계 임시 교체로 원복한다."""
+    swaps: dict[tuple[str, str], tuple[Path, Path]] = {}
+    for now_at, home in unmoves:
+        for a, h in zip(now_at.parents, home.parents):
+            if str(a) == str(h):
+                break
+            if (a.parent == h.parent and a.name != h.name
+                    and a.is_dir() and h.is_dir() and graph.same_file(a, h)
+                    and Path(os.path.realpath(a)).is_relative_to(region_real)):
+                swaps[(str(a), str(h))] = (a, h)
+    if not swaps:
+        return unmoves
+    ordered = sorted(swaps.values(), key=lambda pair: len(pair[0].parts))
+    for cur_dir, want_dir in ordered:
+        tmp = want_dir.parent / f".osk-revert-dir-{uuid.uuid4().hex}.tmp"
+        os.replace(cur_dir, tmp)
+        os.replace(tmp, want_dir)
+        fsync_dir(want_dir.parent)
+    rewritten: list[tuple[Path, Path]] = []
+    for now_at, home in unmoves:
+        cur = now_at
+        for cur_dir, want_dir in ordered:
+            if cur.is_relative_to(cur_dir):
+                cur = want_dir / cur.relative_to(cur_dir)
+        rewritten.append((cur, home))
+    return rewritten
+
+
+def _prune_empty_dirs(dirs: set[Path], region_real: Path) -> None:
+    for d in sorted(dirs, key=lambda p: len(p.parts), reverse=True):
+        cur = d
+        while cur != region_real and Path(os.path.realpath(cur)).is_relative_to(region_real):
+            try:
+                cur.rmdir()
+                fsync_dir(cur.parent)
+            except OSError:
+                break
+            cur = cur.parent
+
+
 def _unmove_replace(now_at: Path, home: Path) -> None:
+    if str(now_at) == str(home):
+        return
     if now_at.parent == home.parent and now_at.name != home.name and home.exists() and graph.same_file(now_at, home):
         tmp = home.parent / f".osk-revert-{uuid.uuid4().hex}.tmp"
         os.replace(now_at, tmp)
@@ -441,7 +497,7 @@ def _stage_tree(vault: Vault, region_dir: Path, table: dict[str, str],
     root_real = Path(os.path.realpath(vault.root))
     region_real = Path(os.path.realpath(region_dir))
     case_homes = {posix_rel(home, root_real): home for now_at, home in unmoves
-                  if now_at.parent == home.parent and now_at.name != home.name}
+                  if str(now_at) != str(home) and now_at.exists() and home.exists() and graph.same_file(now_at, home)}
     staged: list[tuple[Path, bytes]] = []
     names: dict = {}
     for rel, h in sorted(table.items()):
@@ -726,12 +782,18 @@ def _apply_revert_files(vault: Vault, d: Path, table: dict[str, str],
     ctx, is_fresh = _merge_revert_journal(vault, d, reg, base, unmoves, staged)
     if ctx is not None:
         ctx["outside_mech"] = _apply_outside_journal(vault, ctx, reg, rollback_on_fail=is_fresh)
+    region_real = Path(os.path.realpath(d))
+    leftover_dirs = {now_at.parent for now_at, home in unmoves if str(now_at.parent) != str(home.parent)}
+    unmoves = _swap_case_only_dirs(unmoves, region_real)
     for now_at, home in unmoves:
+        if str(now_at) == str(home):
+            continue
         mkdirs_durable(home.parent)
         _unmove_replace(now_at, home)
         fsync_dir(home.parent)        # revert 기록보다 엔트리가 먼저 내구화
         fsync_dir(now_at.parent)
     _apply_tree(vault, d, table, staged)
+    _prune_empty_dirs(leftover_dirs, region_real)
     return ctx
 
 

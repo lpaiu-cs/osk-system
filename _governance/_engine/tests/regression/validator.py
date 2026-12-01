@@ -243,9 +243,9 @@ def test_surface_smoke():
             check(f"표면 도구 살아 있음: {name}", not dead, out)
         except Exception as e:
             check(f"표면 도구 살아 있음: {name}", False, f"{type(e).__name__}: {e}")
-    # 생성이 W1 허브에 건 줄은 scope를 건넌 이동 뒤 scope 간 직접 참조로 남는다(헌법 8조 3항).
-    # 이동 응답의 hub_links 안내대로 뺀다.
-    check("이동 뒤 출발지 허브의 줄을 뺀다", _unhang("W1", "regr-smoke2-rn").get("ok"))
+    # 생성이 W1 허브에 건 단순 목록 줄은 scope를 건넌 move_nodes가 결정 2-A로 자동 제거한다.
+    check("이동 뒤 출발지 허브의 단독 줄이 자동 제거됐다",
+          "[[regr-smoke2-rn]]" not in contract.parse(ROOT / "00_Scope/W1/W1.md").body)
     r = M.read_node("regr-smoke")
     check("read_node가 hash를 준다(CAS 입력)", r.get("hash", "").startswith("sha256:"))
     check("read_node 경로는 POSIX 표기", "\\" not in r.get("path", ""), r.get("path"))

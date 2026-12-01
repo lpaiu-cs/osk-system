@@ -73,7 +73,7 @@ _PARAGRAPH = re.compile(r"[ \t]*(?:#{1,6}[ \t]|[-*+][ \t]|\d+[.)][ \t]|\|)")
 WINDOW_CHARS = 4000     # `read_node` 범위 열람 한 번과 같은 상한
 
 
-def _paragraph_spans(body: str) -> list[tuple[int, int]]:
+def paragraph_spans(body: str) -> list[tuple[int, int]]:
     starts, pos, blank = [], 0, True
     for line in body.splitlines(keepends=True):
         if line.strip():
@@ -85,6 +85,26 @@ def _paragraph_spans(body: str) -> list[tuple[int, int]]:
         pos += len(line)
     ends = starts[1:] + [len(body)]
     return [(s, s + len(body[s:e].rstrip())) for s, e in zip(starts, ends)]
+
+
+_paragraph_spans = paragraph_spans
+
+
+def outline_view(body: str) -> dict:
+    """ATX 제목 목차(최대 40개, 제목당 80자). 코드 블록 안의 제목은 제외한다."""
+    headings = []
+    for offset, _line, content, code, _cont in contract.md_lines(body):
+        heading = not code and re.match(r" {0,3}(#{1,6})(?:[ \t]+|$)(.*)", content)
+        if heading:
+            headings.append({"title": re.sub(r"[ \t]+#+[ \t]*$", "", heading[2])[:80],
+                             "level": len(heading[1]), "start": offset})
+            if len(headings) > 40:
+                break
+    for i, heading in enumerate(headings[:40]):
+        end = headings[i + 1]["start"] if i + 1 < len(headings) else len(body)
+        heading["view"] = f"{heading['start']}:{end}"
+    return {"headings": headings[:40], "outline_truncated": len(headings) > 40,
+            "range_help": "0:body_chars 범위를 최대 4000자씩 반환. next_view로 계속 읽고 view_hash가 바뀌면 목차부터 재확인."}
 
 
 def _expand_spans(spans: list[tuple[int, int]], ranges: list[tuple[int, int]],
@@ -223,6 +243,19 @@ def exact_rel_exists(vault: Vault, rel: str) -> Path | None:
         return None
     try:
         if cand.name not in os.listdir(cand.parent) or not cand.is_file():
+            return None
+    except OSError:
+        return None
+    return cand if resolve_in_root(vault, rel) is not None else None
+
+
+def exact_rel_dir_exists(vault: Vault, rel: str) -> Path | None:
+    """`rel`이 vault 안의 디렉터리로, 부모 목록에 **요청된 이름 그대로** 존재할 때만 경로를 돌려준다."""
+    cand = exact_rel_path(vault, rel)
+    if cand is None or os.path.islink(cand):
+        return None
+    try:
+        if cand.name not in os.listdir(cand.parent) or not cand.is_dir():
             return None
     except OSError:
         return None

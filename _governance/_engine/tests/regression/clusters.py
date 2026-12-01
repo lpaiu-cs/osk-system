@@ -398,14 +398,19 @@ def test_move_nodes_and_cluster():
         r = _w(node_moves.move_nodes, VAULT, ["regr-mv-a", "regr-mv-b"],
                "00_Scope/W1/regr-mv2")
         check("묶음 이동", r.get("ok") and r["count"] == 2, r)
-        # 안내는 **양쪽**이어야 한다. 출발지만 알리면 그 안내를 따른 호출자가
-        # 링크를 지우고 도착지에서 고아를 만든다(표면 감사 실측).
+        # 결정 2-A: 출발지 허브의 단순 단독 목록 줄은 자동 제거하고, 도착지 허브는 본문과 함께 add를 알린다.
         hl = r["hub_links"]
-        check("출발지 허브에서 뺄 것을 알린다",
-              any(set(h.get("remove") or []) == {"regr-mv-a", "regr-mv-b"}
-                  for h in hl), hl)
-        check("도착지 허브에 더할 것을 알린다",
-              any(set(h.get("add") or []) == {"regr-mv-a", "regr-mv-b"}
+        check("출발지 허브의 단독 목록 줄은 자동 제거되고 보고된다",
+              any(h.get("hub") == "regr-mv"
+                  and set(h.get("auto_removed") or []) == {"regr-mv-a", "regr-mv-b"}
+                  and not h.get("remove")
+                  for h in hl)
+              and "[[regr-mv-a]]" not in contract.parse(hub).body
+              and "[[regr-mv-b]]" not in contract.parse(hub).body, hl)
+        check("도착지 허브에 더할 것과 현재 본문을 동봉해 알린다",
+              any(h.get("hub") == "regr-mv2"
+                  and set(h.get("add") or []) == {"regr-mv-a", "regr-mv-b"}
+                  and isinstance(h.get("body"), str) and h.get("hash", "").startswith("sha256:")
                   for h in hl), hl)
         check("허브 손잡이는 제목이다 — 경로가 아니라",
               all("/" not in h["hub"] for h in hl), hl)

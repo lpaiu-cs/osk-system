@@ -1544,7 +1544,7 @@
    }
   },
   "rename_node": {
-   "description": "`old_title` 노드의 제목·파일명을 `new_title`로 바꾼다(해시 불필요, 같은 군집 유지).\n내용·요약 정정은 `update_node`만 쓰며 이 도구는 개명이 필요할 때만 쓴다.\n허브 거부(군집 이동은 `move_cluster`, 개명은 사용자 제안). 비통치 역참조·허브 링크는 자동 갱신.\n동명 충돌 시 거부 응답의 id를 `old_title`에 넣어 특정한다.",
+   "description": "`old_title` 노드의 제목·파일명을 `new_title`로 바꾼다(해시 불필요, 같은 군집 유지).\n내용·요약 정정은 `update_node`만 쓰며 이 도구는 개명이 필요할 때만 쓴다.\n허브 거부(하위 군집·허브 개명은 `move_cluster`, 최상위는 사용자 제안). 비통치 역참조·허브 링크는 자동 갱신.\n동명 충돌 시 거부 응답의 id를 `old_title`에 넣어 특정한다.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -1565,7 +1565,7 @@
    }
   },
   "move_nodes": {
-   "description": "군집 재배정 — 중단 시 남은 것 복구. `names`는 노드 제목 목록이고\n(하나여도 목록으로) `dest_space`는 `create_node`의 `space`와 같다. 없는\n군집이면 만들어지되 허브는 없다. 허브는 거부하니 군집째는 `move_cluster`다.\n응답의 `hub_links`가 **양쪽** 허브에서 뺄 것(`remove`)과 더할 것(`add`)을\n준다 — 둘 다 해야 도달이 산다. `crossed_scope`가 오면 먼저 읽어라.",
+   "description": "군집 재배정 — 중단 시 남은 것 복구. `names`=노드 제목 목록(단일 허용), `dest_space`=`create_node.space`.\n허브 거부(`move_cluster`). 출발 단독 목록(`- [[노드]]`)은 자동 제거, 설명 줄과 도착 허브(목차·본문)는 `hub_links`로 반환. `crossed_scope` 우선 확인.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -1587,7 +1587,7 @@
    }
   },
   "move_cluster": {
-   "description": "하위 군집을 폴더째 옮긴다 — `name`은 그 군집(=허브)의 이름, `dest_parent`\n는 새 부모(`clusters`). 아래 군집도 함께 가며 최상위는 못 건넌다.\n`hub_links`는 `move_nodes`와 같다.",
+   "description": "하위 군집 폴더·허브 이동/개명 — `name`=군집(=허브) 이름/id, `dest_parent`=새 부모, `new_name`=새 이름(택1 이상).\n최상위 거부. 개명 시 폴더·허브·역참조 동시 갱신. 이동 시 `hub_links`는 `move_nodes`와 같다.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -1595,12 +1595,22 @@
       "type": "string"
      },
      "dest_parent": {
-      "type": "string"
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "new_name": {
+      "maxLength": 120,
+      "minLength": 1,
+      "type": [
+       "string",
+       "null"
+      ]
      }
     },
     "required": [
-     "name",
-     "dest_parent"
+     "name"
     ],
     "type": "object"
    }
