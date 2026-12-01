@@ -15,8 +15,8 @@
   "boundary_excepts": 43,
   "isolated_excepts": 44,
   "oversize_functions": 104,
-  "excess_lines": 813,
-  "excess_branches": 873,
+  "excess_lines": 783,
+  "excess_branches": 850,
   "late_loads": 1
  },
  "upward_imports": {},
@@ -112,8 +112,8 @@
    30
   ],
   "osk.conversation_capture:_capture_apply": [
-   64,
-   18
+   62,
+   16
   ],
   "osk.conversation_capture:_capture_recovery": [
    51,
@@ -136,16 +136,16 @@
    20
   ],
   "osk.conversation_review:acknowledge": [
-   85,
-   47
+   81,
+   45
   ],
   "osk.core:effective_parents": [
    22,
    16
   ],
   "osk.distillation:discover": [
-   66,
-   30
+   51,
+   23
   ],
   "osk.doctor:_engine": [
    43,
@@ -184,8 +184,8 @@
    18
   ],
   "osk.growth:run": [
-   116,
-   34
+   99,
+   30
   ],
   "osk.growth_daily:_scan": [
    23,
@@ -220,7 +220,7 @@
    26
   ],
   "osk.growth_status:_runs": [
-   54,
+   56,
    18
   ],
   "osk.growth_status:report": [
@@ -232,8 +232,8 @@
    34
   ],
   "osk.integration:catchup": [
-   35,
-   22
+   30,
+   17
   ],
   "osk.native_cli:resolve": [
    52,
@@ -288,8 +288,8 @@
    23
   ],
   "osk.raw:append_rounds": [
-   61,
-   26
+   52,
+   23
   ],
   "osk.raw:consolidate": [
    63,

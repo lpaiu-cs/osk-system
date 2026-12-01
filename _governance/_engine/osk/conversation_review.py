@@ -61,6 +61,32 @@ def _verify_native(vault: Vault, s: dict, rounds: list) -> dict:
     return {r["ref"]: words.get(key(r["id"])) for r in native}
 
 
+def _claude_uuid(ref: str) -> str | None:
+    parts = ref.split(":", 3) if raw.is_native(ref) else []
+    if len(parts) == 4 and parts[1] == "claude" and raw.UUID_RE.fullmatch(parts[3]):
+        return parts[3]
+    return None
+
+
+def _source_matches_review(vault: Vault, sources: list[dict], refs: set[str], words: dict) -> bool:
+    """증류 영수증의 출처가 이번 검토 범위의 턴을 덮는가 — 같은 대화의 원 턴뿐 아니라
+    `cite_round`가 Claude 포크 사본에서 재사용한 같은 `(UUID, user_sha256)` 출처도 인정한다(#442)."""
+    covered = {raw.canonical_ref(vault, ref) for ref in refs}
+    bound = ({raw.canonical_ref(vault, r["ref"]) for r in sources}
+             | {r["native"] for r in sources if r.get("native") and r.get("native_user")
+                in (None, words.get(r["native"], r.get("native_user")))})
+    if covered & bound:
+        return True
+    claude_words = {uid: words.get(ref) for ref in refs if (uid := _claude_uuid(ref))}
+    if not claude_words:
+        return False
+    for r in sources:
+        uid = _claude_uuid(r.get("native", ""))
+        if uid in claude_words and r.get("native_user") and r["native_user"] == claude_words[uid]:
+            return True
+    return False
+
+
 def acknowledge(vault: Vault, harness: str, conversation_id: str, through: str,
                 outcome: str, reason: str, targets: list | None = None,
                 primary_scope: str | None = None) -> dict:
@@ -97,17 +123,12 @@ def acknowledge(vault: Vault, harness: str, conversation_id: str, through: str,
                     raise ValueError("preserved target must name a distillation key")
                 receipt = distillation.status_locked(vault, target["key"])
                 sources = receipt.get("sources", [])
-                # A cited round binds through the original turn it cites (Mechanism §9 9항), and
-                # only while the turn holds the words it cited.
-                bound = ({raw.canonical_ref(vault, r["ref"]) for r in sources}
-                         | {r["native"] for r in sources if r.get("native") and r.get("native_user")
-                            in (None, words.get(r["native"], r.get("native_user")))})
                 # Each refusal says which condition failed and what the target cites (#219).
                 if receipt.get("status") != "complete":
                     raise ValueError(f"target {target['key']} has no complete body/source/hub receipt: "
                                      f"{receipt.get('reason') or receipt.get('status')}")
-                covered = {raw.canonical_ref(vault, ref) for ref in refs}
-                if not covered & bound:
+                if not _source_matches_review(vault, sources, refs, words):
+                    covered = {raw.canonical_ref(vault, ref) for ref in refs}
                     short = conversation_state.short_ids(s)
                     changed = [short(r["native"]) for r in sources if r.get("native") in covered]
                     if changed:
@@ -133,13 +154,14 @@ def acknowledge(vault: Vault, harness: str, conversation_id: str, through: str,
                 raise ValueError("summary requires exact excerpts present in current shared memory")
             receipts = [{"scope": memory["scope"], "hash": memory["hash"], "targets": targets}]
         review = {"through": through, "outcome": outcome, "reason": reason.strip(),
-                  "at": core.now_iso(), "refs": sorted(refs), "receipts": receipts,
+                  "at": core.now_iso(), "refs": sorted(refs), "receipts": receipts, "review_scope": review_scope(vault, s),
                   "mechanical_preservation": outcome == "preserved", "semantic_verified": False}
         s["reviews"].append(review)
         if outcome != "deferred":
             s["reviewed_count"] = max(s["reviewed_count"], snap["count"])
             s["reviewed_prompt_count"] = max(s["reviewed_prompt_count"], snap["prompt_count"])
             s.get("repair_pending", {}).pop(through, None)
+            conversation_state.advance_deduped(s)
             if s["reviewed_count"] == len(s["rounds"]) and not s.get("repair_pending"):
                 # Every tracked turn is reviewed, whoever reviewed it: the conversation's
                 # user-turn and Stop counts start over (Mechanism §9-3 1항).

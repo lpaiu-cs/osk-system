@@ -459,6 +459,119 @@ class GrowthStatusTests(unittest.TestCase):
             assert latest_b and latest_b['outcome'] == 'no_value', latest_b
         ''')
 
+    def test_worker_metrics_parses_codex_and_claude_and_aggregates_in_status(self):
+        self.check_case('''
+            import subprocess
+            from osk import raw, worker_metrics
+            # Set up a node with one cross-record fork duplicate observation line to test duplicate_turn_observations.
+            uid = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
+            usha = core.sha256_bytes(b'dup metric question')
+            p_a = raw.record_path(VAULT, None, 'claude-11111111' + '0' * 24)
+            p_b = raw.record_path(VAULT, None, 'claude-22222222' + '0' * 24)
+            raw.write_raw(VAULT, p_a, raw.round_block(1, 'dup metric question', 'a', cited={
+                'harness': 'claude', 'conversation': 'ca', 'turn': uid, 'user_by': 'engine',
+                'user_sha256': usha, 'turn_date': '2026-11-10'}))
+            raw.write_raw(VAULT, p_b, raw.round_block(1, 'dup metric question', 'b', cited={
+                'harness': 'claude', 'conversation': 'cb', 'turn': uid, 'user_by': 'engine',
+                'user_sha256': usha, 'turn_date': '2026-11-10'}))
+            recs = raw.Records(VAULT)
+            ca, cb = raw.coordinate(VAULT, p_a, 1, recs), raw.coordinate(VAULT, p_b, 1, recs)
+            res_n = write.create_node(VAULT, 'MetricDup', 'dup',
+                                      f'Claim.\\n\\n# 관측\\n\\n- 2026-11-10 · `{ca}` · 지지 — one\\n- 2026-11-10 · `{cb}` · 지지 — two',
+                                      'gpt-6-astra', space='00_Scope/W1')
+            assert res_n['ok'], res_n
+
+            # 1) Codex stdout.txt fixture
+            codex_out = VAULT.root / 'codex_stdout.txt'
+            def cx_call(tool, args, res_obj):
+                return {'type': 'item.completed', 'item': {
+                    'type': 'mcp_tool_call', 'tool': tool, 'arguments': args, 'status': 'completed',
+                    'result': {'content': [{'type': 'text', 'text': json.dumps(res_obj, ensure_ascii=False)}]}}}
+            codex_events = [
+                {'type': 'thread.started', 'thread_id': '019a0000-0000-7000-8000-000000000001'},
+                # t1 read truncated and cited without re-read -> counted in cited_truncated_turns
+                cx_call('read_cited', {'ref': 'native:claude:c1:t1'}, {'ok': True, 'ref': 'native:claude:c1:t1', 'turn': 't1', 'truncated': True}),
+                cx_call('cite_round', {'conversation': 'claude/c1', 'turn': 't1'}, {'ok': True, 'round_ref': '_cited/.records/r1.txt#1', 'turn': 't1', 'reused': True}),
+                # Same round_ref cited again in same run -> reused_citations=2, reused_preexisting=1
+                cx_call('cite_round', {'conversation': 'claude/c1', 'turn': 't1'}, {'ok': True, 'round_ref': '_cited/.records/r1.txt#1', 'turn': 't1', 'reused': True}),
+                # t2 read truncated, THEN re-read untruncated, THEN cited -> NOT counted as truncated!
+                cx_call('read_cited', {'ref': 'native:claude:c1:t2'}, {'ok': True, 'ref': 'native:claude:c1:t2', 'turn': 't2', 'truncated': True}),
+                cx_call('read_cited', {'ref': 'native:claude:c1:t2', 'view': 'full'}, {'ok': True, 'ref': 'native:claude:c1:t2', 'turn': 't2', 'truncated': False}),
+                cx_call('cite_round', {'conversation': 'claude/c1', 'turn': 't2'}, {'ok': True, 'round_ref': '_cited/.records/r1.txt#2', 'turn': 't2', 'reused': False}),
+                # Cite refusals
+                cx_call('cite_round', {'conversation': 'claude/c1', 'turn': 't3'}, {'ok': False, 'violations': ['this turn has no user words and no earlier user turn']}),
+                cx_call('cite_round', {'conversation': 'claude/c1', 'turn': 't4'}, {'ok': False, 'violations': ['2 turns match; narrow by quote or turn']}),
+                # Wrong hash kind (Stage 1 refusal) vs real node change refusal (NOT counted)
+                cx_call('update_node', {'name': 'MetricDup', 'distill': {'sources': [{'ref': '_cited/.records/r1.txt#1', 'hash': 'bad'}]}},
+                        {'ok': False, 'violations': ['hash does not match the cited round; pass the round_ref alone']}),
+                cx_call('update_node', {'name': 'MetricDup', 'distill': {'sources': [{'ref': 'OSK-2026-0001', 'hash': 'old'}]}},
+                        {'ok': False, 'violations': ['source changed since selection; pending']}),
+                # Successful write with date adjustments, title_date_note, and written path containing fork dup
+                cx_call('create_node', {'title': 'MetricDup'}, {
+                    'ok': True, 'path': res_n['path'],
+                    'observation_dates_adjusted': [{'coordinate': ca, 'was': '2026-12-01', 'fixed': '2026-11-10'}],
+                    'title_date_note': '제목에 실행일이 들어 있습니다.'}),
+            ]
+            codex_out.write_text(chr(10).join(json.dumps(e, ensure_ascii=False) for e in codex_events) + chr(10), encoding='utf-8')
+            cm = worker_metrics.measure(VAULT, [codex_out])
+            assert cm == {
+                'wrong_hash_kind': 1, 'observation_dates_adjusted': 1, 'title_date_notes': 1,
+                'cite_refusals': {'ambiguous_turn': 1, 'no_user_words': 1},
+                'cited_truncated_turns': 1, 'reused_citations': 2, 'reused_preexisting': 1,
+                'duplicate_turn_observations': 1,
+            }, cm
+
+            # 2) Claude stdout.txt fixture
+            claude_out = VAULT.root / 'claude_stdout.txt'
+            claude_events = [
+                {'type': 'system', 'subtype': 'init'},
+                {'type': 'assistant', 'message': {'content': [
+                    {'type': 'tool_use', 'id': 'tu1', 'name': 'mcp__osk-system__read_cited', 'input': {'conversation': 'claude/c2', 'through': 's'}},
+                    {'type': 'tool_use', 'id': 'tu2', 'name': 'mcp__osk-system__cite_round', 'input': {'conversation': 'claude/c2', 'turn': 't9'}},
+                    {'type': 'tool_use', 'id': 'tu3', 'name': 'mcp__osk-system__update_node', 'input': {'distill': {'sources': ['native:claude:c2:t9']}}},
+                ]}},
+                {'type': 'user', 'message': {'content': [
+                    {'type': 'tool_result', 'tool_use_id': 'tu1', 'content': [{'type': 'text', 'text': json.dumps(
+                        {'ok': True, 'turns': [{'ref': 'native:claude:c2:t9', 'turn': 't9', 'truncated': True}]})}]},
+                    {'type': 'tool_result', 'tool_use_id': 'tu2', 'content': [{'type': 'text', 'text': json.dumps(
+                        {'ok': True, 'round_ref': '_cited/.records/r2.txt#1', 'turn': 't9', 'reused': False})}]},
+                    {'type': 'tool_result', 'tool_use_id': 'tu3', 'content': [{'type': 'text', 'text': json.dumps(
+                        {'ok': False, 'violations': ['source must resolve to a Scope/Domain node or exact raw round']})}]},
+                ]}},
+            ]
+            claude_out.write_text(chr(10).join(json.dumps(e, ensure_ascii=False) for e in claude_events) + chr(10), encoding='utf-8')
+            clm = worker_metrics.measure(VAULT, [claude_out])
+            assert clm == {
+                'wrong_hash_kind': 1, 'observation_dates_adjusted': 0, 'title_date_notes': 0,
+                'cite_refusals': {}, 'cited_truncated_turns': 1, 'reused_citations': 0,
+                'reused_preexisting': 0, 'duplicate_turn_observations': 0,
+            }, clm
+
+            # 3) growth_status._runs aggregates metrics_by_provider across providers
+            rows = [
+                {'kind': 'plan', 'rid': 'p1', 'at': '2026-11-10T01:00:00+09:00', 'invocation': 'scheduled', 'work_context': 'daily'},
+                {'kind': 'run', 'rid': 'r1', 'manifest': 'p1', 'at': '2026-11-10T01:01:00+09:00', 'ok': True, 'selected': 1, 'returncode': 0, 'provider': 'codex', 'metrics': cm},
+                {'kind': 'plan', 'rid': 'p2', 'at': '2026-11-10T02:00:00+09:00', 'invocation': 'scheduled', 'work_context': 'daily'},
+                {'kind': 'run', 'rid': 'r2', 'manifest': 'p2', 'at': '2026-11-10T02:01:00+09:00', 'ok': True, 'selected': 1, 'returncode': 0, 'provider': 'claude', 'metrics': clm},
+            ]
+            runs_rep = S._runs(rows, S._time('2026-11-10T00:00:00+09:00'), S._time('2026-11-11T00:00:00+09:00'))
+            assert runs_rep['metrics_by_provider']['codex']['runs'] == 1
+            assert runs_rep['metrics_by_provider']['codex']['cited_truncated_turns'] == 1
+            assert runs_rep['metrics_by_provider']['codex']['cite_refusals'] == {'ambiguous_turn': 1, 'no_user_words': 1}
+            assert runs_rep['metrics_by_provider']['claude']['wrong_hash_kind'] == 1
+            assert runs_rep['items'][0]['metrics'] == cm
+
+            # 4) Actual growth.run records `metrics` on the `kind: "run"` ledger entry
+            command_file = VAULT.root / 'metrics_cmd.json'
+            command_file.write_text(json.dumps([sys.executable, '-B', '-c', 'import sys;sys.stdin.read()']), encoding='utf-8')
+            proc = subprocess.run([sys.executable, '-B', '-m', 'osk.cli', 'growth', 'run',
+                                   '--command-file', str(command_file), '--invocation', 'manual', '--limit', '1'],
+                                  capture_output=True, text=True, encoding='utf-8', timeout=30)
+            assert proc.returncode == 1, (proc.stdout, proc.stderr)
+            last_run = [r for r in growth_ledger.ledger_records(VAULT) if r.get('kind') == 'run'][-1]
+            assert isinstance(last_run.get('metrics'), dict) and 'wrong_hash_kind' in last_run['metrics'], last_run
+        ''')
+
 
 if __name__ == '__main__':
     unittest.main()

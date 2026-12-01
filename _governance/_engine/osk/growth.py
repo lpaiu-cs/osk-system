@@ -14,7 +14,7 @@ import subprocess
 import time
 
 from . import (core, growth_ledger, growth_plan, growth_reviews, harness as adapters, integration, organization,
-               rechecks, conversation_review, worker_preflight, worker_process, worker_usage)
+               rechecks, conversation_review, worker_metrics, worker_preflight, worker_process, worker_usage)
 from ._portalock import lock_exclusive, unlock
 from .vault import Vault
 
@@ -525,6 +525,34 @@ def _fork_containment_blocked(vault: Vault, scope_job: dict | None, command: lis
     return {"ok": False, "state": "blocked", "error": breach["reason"]} if breach is not None else None
 
 
+def _run_record(vault: Vault, manifest: dict, planned: dict, command: list[str], usage: dict,
+                directory: Path, retry: dict | None, containment: dict | None, catchup: dict,
+                returncode: int | None, error: str | None, cleanup_error: str | None,
+                final_reviews: dict, limited: bool, observed: tuple) -> dict:
+    """실행 기록부(`growth.jsonl`)에 남길 `kind: "run"` 행 — 상시 계측 지표(`metrics`)를 함께 싣는다(#442)."""
+    (receipts, outcomes, scope_outcomes, organization_outcomes, eviction_outcomes, recheck_outcomes) = observed
+    complete = _complete(returncode, error, planned, final_reviews, receipts, (
+        scope_outcomes, organization_outcomes, eviction_outcomes, recheck_outcomes))
+    return {"kind": "run", "manifest": manifest["rid"],
+            "ok": complete, "state": "complete" if complete else "limited" if limited else "incomplete",
+            "provider": worker_usage.provider(command), "usage": usage,
+            "metrics": worker_metrics.run_metrics(vault, directory, retry),
+            "progress": _progress(planned, outcomes, scope_outcomes, organization_outcomes,
+                                  eviction_outcomes, recheck_outcomes),
+            "selected": len(receipts) + len(scope_outcomes) + len(organization_outcomes)
+            + len(eviction_outcomes) + len(recheck_outcomes), "returncode": returncode,
+            "domain_selected": len(receipts), "scope_selected": len(scope_outcomes),
+            "error": error, "cleanup_error": cleanup_error, "outcomes": outcomes,
+            "domain_outcomes": outcomes, "scope_outcomes": scope_outcomes,
+            "organization_outcomes": organization_outcomes,
+            "eviction_outcomes": eviction_outcomes,
+            "recheck_outcomes": recheck_outcomes,
+            "final_reviews": final_reviews, **({"retry": retry} if retry else {}),
+            **({"containment": containment} if containment is not None else {}),
+            "capture": _ledger_capture(catchup),
+            "output": core.posix_rel(directory, vault.root)}
+
+
 def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
          scope_job: dict | None = None, cwd: Path | None = None,
          worker_env: dict | None = None, invocation: str = "unknown",
@@ -627,27 +655,10 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
             final_reviews, retry, last, usage, containment, error, limited = _finish_reviews(
                 vault, planned, directory, (command, env, cwd, deadline), returncode, error, usage, scope_job)
             with core.mutation_lock(vault):
-                (receipts, outcomes, scope_outcomes, organization_outcomes, eviction_outcomes,
-                 recheck_outcomes) = _observe(vault, planned, manifest)
-                complete = _complete(returncode, error, planned, final_reviews, receipts, (
-                    scope_outcomes, organization_outcomes, eviction_outcomes, recheck_outcomes))
-                result = {"kind": "run", "manifest": manifest["rid"],
-                          "ok": complete, "state": "complete" if complete else "limited" if limited else "incomplete",
-                          "provider": worker_usage.provider(command), "usage": usage,
-                          "progress": _progress(planned, outcomes, scope_outcomes, organization_outcomes,
-                                                eviction_outcomes, recheck_outcomes),
-                          "selected": len(receipts) + len(scope_outcomes) + len(organization_outcomes)
-                          + len(eviction_outcomes) + len(recheck_outcomes), "returncode": returncode,
-                          "domain_selected": len(receipts), "scope_selected": len(scope_outcomes),
-                          "error": error, "cleanup_error": cleanup_error, "outcomes": outcomes,
-                          "domain_outcomes": outcomes, "scope_outcomes": scope_outcomes,
-                          "organization_outcomes": organization_outcomes,
-                          "eviction_outcomes": eviction_outcomes,
-                          "recheck_outcomes": recheck_outcomes,
-                          "final_reviews": final_reviews, **({"retry": retry} if retry else {}),
-                          **({"containment": containment} if containment is not None else {}),
-                          "capture": _ledger_capture(catchup),
-                          "output": core.posix_rel(directory, vault.root)}
+                observed = _observe(vault, planned, manifest)
+                result = _run_record(vault, manifest, planned, command, usage, directory, retry,
+                                     containment, catchup, returncode, error, cleanup_error,
+                                     final_reviews, limited, observed)
                 core.ledger_append(growth_ledger.ledger_path(vault), result)
             return result
         finally:

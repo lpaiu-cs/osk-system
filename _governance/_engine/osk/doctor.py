@@ -342,7 +342,10 @@ def _migrations(vault: Vault) -> list[tuple[str, object, object]]:
              lambda targets: em.heading_apply(vault, expect=targets)),
             ("관측 줄 날짜를 원본 턴의 날로 맞춤 (v6.2)",
              lambda: [[it["path"], it["before"]] for it in em.date_plan(vault) if it["new"] is not None],
-             lambda targets: em.date_apply(vault, expect=targets))]
+             lambda targets: em.date_apply(vault, expect=targets)),
+            ("포크 사본 중복 관측 줄 묶기 (v6.2)",
+             lambda: [[it["path"], it["before"]] for it in em.dedup_plan(vault) if it["new"] is not None],
+             lambda targets: em.dedup_apply(vault, expect=targets))]
 
 
 MIGRATE_FIX = "`osk doctor --migrate`로 옮긴다 — 첫 실행은 계획만 보이고, 확인 뒤 1시간 안의 같은 실행이 적용한다"

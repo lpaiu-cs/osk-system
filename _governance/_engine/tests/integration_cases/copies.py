@@ -511,3 +511,152 @@ class CopyCases:
         refused = self.capture()
         self.assertFalse(refused["ok"])
         self.assertIn("inherited native prefix changed", refused["capture_error"])
+
+    def test_claude_catchup_dedups_already_reviewed_fork_turns_leading_and_midrange(self):
+        # #442 stage 3-2: when a fork/copy shares Claude (UUID, hash) turns already reviewed in
+        # another conversation, catchup closes them without spawning a worker — whether they sit
+        # at the leading prefix or in the middle after unique unreviewed turns.
+        parent, child_lead, child_mid = self.sid + "-orig", self.sid + "-lead", self.sid + "-mid"
+        self.forget(parent, child_lead, child_mid)
+        stamp_uuids = lambda owner, rows: [
+            dict(r, uuid=str(uuid.uuid5(uuid.NAMESPACE_URL, owner + r["uuid"]))) if "uuid" in r else dict(r)
+            for r in rows]
+        old = time.time() - 14 * 3600
+        # Three shared turns with stable UUIDs plus distinct leading turn p0 in parent
+        # (reproducing real fork histories where rounds[0] differs so _inherited_rounds does not fire).
+        p0 = stamp_uuids(self.sid + "-p0", stamped(claude_round(parent, 99), old - 10))
+        t1 = stamp_uuids(self.sid + "-s1", stamped(claude_round(parent, 1), old))
+        t2 = stamp_uuids(self.sid + "-s2", stamped(claude_round(parent, 2), old + 10))
+        t3 = stamp_uuids(self.sid + "-s3", stamped(claude_round(parent, 3), old + 20))
+        u0 = stamp_uuids(self.sid + "-u0", stamped(claude_round(child_mid, 10), old + 30))
+        u4 = stamp_uuids(self.sid + "-u4", stamped(claude_round(child_mid, 11), old + 40))
+        t3_diff = json.loads(json.dumps(t3))
+        t3_diff[0]["message"]["content"] = "edited question 3"   # same UUID, different hash!
+
+        p_orig = Path(TMP.name) / f"{parent}.jsonl"
+        p_lead = Path(TMP.name) / f"{child_lead}.jsonl"
+        p_mid = Path(TMP.name) / f"{child_mid}.jsonl"
+        write_jsonl = lambda p, rows: (p.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8"),
+                                       os.utime(p, (old, old)))
+        # Capture child_lead FIRST (before parent) so _inherited_rounds does NOT catch it,
+        # reproducing the real-world fork capture order.
+        write_jsonl(p_lead, [dict(r, sessionId=child_lead) for r in (t1 + t2)])
+        self.assertTrue(conversation_capture.capture(VAULT, "claude", child_lead, str(p_lead), "capture-tests")["ok"])
+        # Capture child_mid with unique turn u0 first, then shared t1+t2, then same-UUID-diff-hash t3_diff, then unique u4.
+        write_jsonl(p_mid, u0 + [dict(r, sessionId=child_mid) for r in (t1 + t2 + t3_diff)] + u4)
+        self.assertTrue(conversation_capture.capture(VAULT, "claude", child_mid, str(p_mid), "capture-tests")["ok"])
+        # Now capture parent starting with p0 (so _inherited_rounds stops at p0) and review ALL 4 turns in parent.
+        write_jsonl(p_orig, p0 + t1 + t2 + t3)
+        st_orig = conversation_capture.capture(VAULT, "claude", parent, str(p_orig), "capture-tests")
+        self.assertEqual(st_orig["captured_rounds"], 4, st_orig)
+        conversation_review.acknowledge(VAULT, "claude", parent, st_orig["through"], "no_value", "reviewed in parent")
+
+        # Run catchup (capture_new=False): child_lead closes completely with 0 jobs; child_mid drops t1 & t2!
+        res = it.catchup(VAULT, limit=20, capture_new=False)
+        self.assertGreaterEqual(res.get("deduped_turns", 0), 4, res)
+        st_lead = conversation_capture.status(VAULT, "claude", child_lead)
+        self.assertEqual((st_lead["reviewed_rounds"], st_lead["deduped_rounds"], st_lead["pending_refs"]), (2, 2, []))
+        self.assertFalse(any(j["conversation_id"] == child_lead for j in res["jobs"]), res["jobs"])
+
+        # child_mid still has [u0, t3_diff, u4] (3 turns); t1 & t2 are excluded as deduped!
+        st_mid = conversation_capture.status(VAULT, "claude", child_mid)
+        self.assertEqual((st_mid["captured_rounds"], st_mid["deduped_rounds"]), (5, 2))
+        self.assertEqual(len(st_mid["pending_refs"]), 3, st_mid["pending_refs"])
+        mid_job = next((j for j in res["jobs"] if j["conversation_id"] == child_mid), None)
+        self.assertIsNotNone(mid_job)
+        self.assertEqual(len(mid_job["pending_refs"]), 3)
+
+        # Bounded max_rounds=1 on child_mid selects [u0]; ACKing it immediately advances reviewed_count
+        # past mid-range deduped [t1, t2] straight to index 3 (leaving only [t3_diff, u4]).
+        pr1 = it.prompt(VAULT, "claude", child_mid, max_rounds=1, include_organization=False, offline=True)
+        self.assertEqual(len(pr1["pending_refs"]), 1)
+        self.assertEqual(pr1["remaining_rounds"], 2)
+        after_ack1 = conversation_review.acknowledge(VAULT, "claude", child_mid, pr1["through"], "no_value", "batch 1")
+        self.assertEqual(after_ack1["reviewed_rounds"], 3, after_ack1)
+        self.assertEqual(len(after_ack1["pending_refs"]), 2, after_ack1)
+
+        # Next batch closes [t3_diff, u4].
+        pr2 = it.prompt(VAULT, "claude", child_mid, max_rounds=5, include_organization=False, offline=True)
+        self.assertEqual(len(pr2["pending_refs"]), 2)
+        after_ack2 = conversation_review.acknowledge(VAULT, "claude", child_mid, pr2["through"], "no_value", "batch 2")
+        self.assertEqual((after_ack2["reviewed_rounds"], after_ack2["pending_refs"]), (5, []))
+
+        # A turn currently open in repair_pending is NOT treated as already reviewed for another conversation.
+        p_rep, c_rep = self.sid + "-repp", self.sid + "-repc"
+        self.forget(p_rep, c_rep)
+        tr_head = stamp_uuids(self.sid + "-srh", stamped(claude_round(p_rep, 98), old - 5))
+        tr = stamp_uuids(self.sid + "-sr", stamped(claude_round(p_rep, 1), old))
+        pp, pc = Path(TMP.name) / f"{p_rep}.jsonl", Path(TMP.name) / f"{c_rep}.jsonl"
+        write_jsonl(pc, [dict(r, sessionId=c_rep) for r in tr])
+        self.assertTrue(conversation_capture.capture(VAULT, "claude", c_rep, str(pc), "capture-tests")["ok"])
+        write_jsonl(pp, tr_head + tr)
+        sp = conversation_capture.capture(VAULT, "claude", p_rep, str(pp), "capture-tests")
+        self.assertEqual(sp["captured_rounds"], 2, sp)
+        conversation_review.acknowledge(VAULT, "claude", p_rep, sp["through"], "no_value", "initial")
+        with conversation_state.state_lock(VAULT, "claude", p_rep) as lp:
+            sd = conversation_state.load_state(VAULT, lp, "claude", p_rep)
+            sd["repair_pending"] = {sp["through"]: {"refs": [sd["rounds"][1]["ref"]], "reason": "correction"}}
+            conversation_state.save_state(lp, sd)
+        reviewed_map = it._reviewed_claude_turns(VAULT)
+        uid_r = tr[0]["uuid"]
+        self.assertFalse(any(u == uid_r for u, _h in reviewed_map))
+
+        # #442 PR review P2 #3: Scope boundary — a turn closed in W1 (or unlanded) must NOT auto-close
+        # a fork explicitly landed in another scope (Capture), whereas an unlanded target DOES close.
+        s_w1, s_cap, s_unlanded = self.sid + "-sw1", self.sid + "-scap", self.sid + "-sunl"
+        self.forget(s_w1, s_cap, s_unlanded)
+        ts_head = stamp_uuids(self.sid + "-sh", stamped(claude_round(s_w1, 95), old - 5))
+        ts_shared = stamp_uuids(self.sid + "-ss", stamped(claude_round(s_w1, 96), old))
+        ts_uhead = stamp_uuids(self.sid + "-suh", stamped(claude_round(s_unlanded, 97), old - 5))
+        pw1, pcap, punl = (Path(TMP.name) / f"{x}.jsonl" for x in (s_w1, s_cap, s_unlanded))
+        write_jsonl(pcap, [dict(r, sessionId=s_cap) for r in ts_shared])
+        write_jsonl(punl, ts_uhead + [dict(r, sessionId=s_unlanded) for r in ts_shared])
+        write_jsonl(pw1, ts_head + ts_shared)
+        self.assertTrue(conversation_capture.capture(VAULT, "claude", s_cap, str(pcap), "cap-other", "00_Scope/Capture")["ok"])
+        st_unl = conversation_capture.capture(VAULT, "claude", s_unlanded, str(punl), "unlanded-key")
+        self.assertEqual((st_unl["space"], st_unl["captured_rounds"]), (None, 2), st_unl)
+        st_w1 = conversation_capture.capture(VAULT, "claude", s_w1, str(pw1), "w1-only", "00_Scope/W1")
+        self.assertEqual(st_w1["captured_rounds"], 2, st_w1)
+        conversation_review.acknowledge(VAULT, "claude", s_w1, st_w1["through"], "no_value", "closed in W1")
+        rev_scopes = it._reviewed_claude_turns(VAULT)
+        self.assertEqual(it._close_deduped_claude(VAULT, s_cap, rev_scopes)[0], 0,
+                         "explicitly different scope must not be auto-closed")
+        self.assertEqual(len(conversation_capture.status(VAULT, "claude", s_cap)["pending_refs"]), 1)
+        self.assertEqual(it._close_deduped_claude(VAULT, s_unlanded, rev_scopes)[0], 1,
+                         "unlanded target closes against reviewed owner")
+        self.assertEqual(len(conversation_capture.status(VAULT, "claude", s_unlanded)["pending_refs"]), 1)
+
+        # #442 PR review 2nd round P2: changing s_w1's landing from W1 to Capture after reviewing
+        # must NOT retroactively attribute its past W1 review (whether newly stamped or legacy unstamped)
+        # to Capture, so s_cap stays unreviewed.
+        with conversation_state.state_lock(VAULT, "claude", s_w1) as lp:
+            sw1_state = conversation_state.load_state(VAULT, lp, "claude", s_w1)
+            self.assertEqual(sw1_state["reviews"][-1]["review_scope"], "W1")
+            sw1_state["reviews"][-1].pop("review_scope", None)   # also verify legacy freeze on space change
+            conversation_state.save_state(lp, sw1_state)
+        self.assertTrue(conversation_capture.capture(VAULT, "claude", s_w1, str(pw1), "w1-only", "00_Scope/Capture")["ok"])
+        sw1_relocated = conversation_state.load_state(VAULT, conversation_state.state_path(VAULT, "claude", s_w1), "claude", s_w1)
+        self.assertEqual(sw1_relocated["space"], "00_Scope/Capture")
+        self.assertEqual(sw1_relocated["reviews"][-1]["review_scope"], "W1")
+        rev_after_move = it._reviewed_claude_turns(VAULT)
+        self.assertEqual(it._close_deduped_claude(VAULT, s_cap, rev_after_move)[0], 0,
+                         "relocated conversation must not retroactively close Capture fork")
+        self.assertEqual(len(conversation_capture.status(VAULT, "claude", s_cap)["pending_refs"]), 1)
+
+        # #442 PR review P2 #2: _drop_fork_rewound clears deduped marks for dropped turns, and
+        # deduped_refs binds each entry to the deduplicated turn hash so changed words are never skipped.
+        at = time.time() - 2 * 86400
+        rw_parent, rw_path, rw_orig = self.fork(at, at + 100)
+        self.forget(rw_parent, self.sid + "-r")
+        with conversation_state.state_lock(VAULT, "claude", rw_parent) as lp:
+            srw = conversation_state.load_state(VAULT, lp, "claude", rw_parent)
+            dropped_ref = srw["rounds"][1]["ref"]
+            srw["deduped"] = {dropped_ref: {"by": "other", "hash": srw["rounds"][1]["hash"], "at": "2026-11-01T00:00:00+09:00"}}
+            conversation_state.save_state(lp, srw)
+        copies = it._copies_by_parent(VAULT)[("claude", rw_parent)]
+        self.assertEqual(it._drop_fork_rewound(VAULT, "claude", rw_parent, copies), 2)
+        srw_after = conversation_state.load_state(VAULT, conversation_state.state_path(VAULT, "claude", rw_parent), "claude", rw_parent)
+        self.assertNotIn("deduped", srw_after)
+        # Even if a stale deduped entry had an old hash, deduped_refs ignores it when the round's hash differs.
+        srw_after["deduped"] = {srw_after["rounds"][0]["ref"]: {"by": "other", "hash": "sha256:" + "0" * 64}}
+        self.assertEqual(conversation_state.deduped_refs(srw_after), set())

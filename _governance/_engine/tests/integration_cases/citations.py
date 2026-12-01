@@ -631,3 +631,89 @@ print(json.dumps({'record': st['record'], 'refs': st['pending_refs'], 'appended'
         self.assertTrue(st_k["ok"], st_k)
         ck = conversation_cite.cite(VAULT, f"kiro/{sid_k}", turn="ex-1")
         self.assertEqual(ck["turn_date"], "2026-09-28")
+
+    def test_claude_fork_cite_reuses_other_record_and_binds_review_and_discover(self):
+        # #442 stage 3-2: secondary fallback in cite_round reuses an existing cited round from
+        # another record when (claude, 36-char UUID, user_sha256) matches, without duplicating
+        # the record. Both distillation.discover and conversation_review.acknowledge accept it.
+        import uuid as _uuid
+        from osk import distillation as D
+        parent, child, diff = self.sid + "-fp", self.sid + "-fc", self.sid + "-fd"
+        self.forget(parent, child, diff)
+        rows = claude_round(parent, 1)
+        for r in rows:
+            r["uuid"] = str(_uuid.uuid5(_uuid.NAMESPACE_URL, self.sid + "-fork-" + r["uuid"]))
+            r["timestamp"] = "2026-10-12T05:00:00Z"
+        uid = rows[0]["uuid"]
+        p_parent = Path(TMP.name) / f"{parent}.jsonl"
+        p_child = Path(TMP.name) / f"{child}.jsonl"
+        p_diff = Path(TMP.name) / f"{diff}.jsonl"
+        # Capture child BEFORE parent, and give parent a distinct first turn so _inherited_rounds does not link them.
+        p_child.write_text("".join(json.dumps(dict(r, sessionId=child)) + "\n" for r in rows), encoding="utf-8")
+        st_child = conversation_capture.capture(VAULT, "claude", child, str(p_child), child, "00_Scope/W1")
+        self.assertEqual((st_child["inherited_rounds"], st_child["captured_rounds"]), (0, 1))
+        p_head = claude_round(parent, 90)
+        for r in p_head:
+            r["uuid"] = str(_uuid.uuid5(_uuid.NAMESPACE_URL, self.sid + "-phead-" + r["uuid"]))
+            r["timestamp"] = "2026-10-12T04:59:00Z"
+        p_parent.write_text("".join(json.dumps(r) + "\n" for r in (p_head + rows)), encoding="utf-8")
+        st_parent = conversation_capture.capture(VAULT, "claude", parent, str(p_parent), parent, "00_Scope/W1")
+        self.assertTrue(st_parent["ok"], st_parent)
+
+        # Parent cites the turn first.
+        c_parent = conversation_cite.cite(VAULT, f"claude/{parent}", turn=uid, note="parent gist")
+        self.assertFalse(c_parent["reused"])
+        # Child cites the same UUID with identical user words -> reuses parent's record round!
+        c_child = conversation_cite.cite(VAULT, f"claude/{child}", turn=uid, note="child gist")
+        self.assertTrue(c_child["reused"], c_child)
+        self.assertEqual(c_child["round_ref"], c_parent["round_ref"])
+        self.assertEqual(c_child["coordinate"], c_parent["coordinate"])
+        self.assertIsNone(raw.locate_record(VAULT, conversation_state.record_name("claude", child)))
+
+        # Different user words under the same UUID must NOT reuse parent's round,
+        # AND distillation.discover must NOT advertise parent/child's un-ACKable proof before diff cites.
+        d_head = claude_round(diff, 91)
+        for r in d_head:
+            r["uuid"] = str(_uuid.uuid5(_uuid.NAMESPACE_URL, self.sid + "-dhead-" + r["uuid"]))
+            r["timestamp"] = "2026-10-12T04:59:00Z"
+        rows_diff = json.loads(json.dumps([dict(r, sessionId=diff) for r in rows]))
+        rows_diff[0]["message"]["content"] = "completely different words"
+        p_diff.write_text("".join(json.dumps(r) + "\n" for r in (d_head + rows_diff)), encoding="utf-8")
+        st_diff = conversation_capture.capture(VAULT, "claude", diff, str(p_diff), diff, "00_Scope/W1")
+        self.assertTrue(st_diff["ok"], st_diff)
+
+        # Child distills using the reused round: discover finds it for child (same user_sha256),
+        # does NOT return it for diff (different user_sha256), and child ACK accepts it!
+        dkey = self.sid + "-fork-distill"
+        self.addCleanup(D._job_path(VAULT, dkey).unlink, missing_ok=True)
+        saved = D.create_node(VAULT, {"key": dkey, "sources": [c_child["round_ref"]], "hub": "W1"},
+                              title=self.sid + "-fork-node", summary="reused fork evidence",
+                              body=evidenced("Preserved via reused fork citation.", c_child["round_ref"]),
+                              drafter="test-model", space="00_Scope/W1")
+        self.assertEqual(saved["distillation"]["status"], "complete", saved)
+        disc_child = D.discover(VAULT, st_child["pending_refs"])
+        self.assertTrue(any(p["key"] == dkey for p in disc_child["proofs"]), disc_child)
+        disc_diff = D.discover(VAULT, st_diff["pending_refs"])
+        self.assertFalse(any(p["key"] == dkey for p in disc_diff["proofs"]), disc_diff)
+        conversation_review.acknowledge(VAULT, "claude", child, st_child["through"], "preserved",
+                                        "Preserved via reused fork round.", [{"key": dkey}])
+        self.assertEqual(conversation_review.review_status(VAULT, "claude", child, st_child["through"])["status"],
+                         "complete")
+
+        # Now diff cites its own changed turn -> creates its own round instead of reusing parent's.
+        c_diff = conversation_cite.cite(VAULT, f"claude/{diff}", turn=uid)
+        self.assertFalse(c_diff["reused"], c_diff)
+        self.assertNotEqual(c_diff["round_ref"], c_parent["round_ref"])
+
+        # Antigravity numeric step IDs ("0") must NEVER cross-reuse across conversations.
+        ag1, ag2 = self.sid + "-ag1", self.sid + "-ag2"
+        step = lambda i, typ, text: {"step_index": i, "source": "x", "type": typ, "status": "DONE",
+                                     "content": text, "created_at": "2026-10-12T05:00:00Z"}
+        for ag in (ag1, ag2):
+            pa = self.antigravity(ag, [step(0, "USER_INPUT", "<USER_REQUEST>\nsame text\n</USER_REQUEST>"),
+                                       step(1, "PLANNER_RESPONSE", "ok")])
+            self.assertTrue(conversation_capture.capture(VAULT, "antigravity", ag, str(pa), ag, "00_Scope/W1")["ok"])
+        ca1 = conversation_cite.cite(VAULT, f"antigravity/{ag1}", turn="0")
+        ca2 = conversation_cite.cite(VAULT, f"antigravity/{ag2}", turn="0")
+        self.assertFalse(ca2["reused"])
+        self.assertNotEqual(ca1["round_ref"], ca2["round_ref"])

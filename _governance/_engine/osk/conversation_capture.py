@@ -83,6 +83,8 @@ def _capture_recovery(vault: Vault, s: dict) -> dict:
 def state_view(vault: Vault, s: dict) -> dict:
     rs, n = s["rounds"], s["reviewed_count"]
     lost = set((s.get("source_lost") or {}).get("refs", []))   # 원본 없이 검토할 수 없는 턴(#244)
+    deduped = conversation_state.deduped_refs(s)              # 다른 대화에서 이미 검토된 포크 턴(#442)
+    skip = lost | deduped
     repairs = {t: item for t, item in s.get("repair_pending", {}).items()
                if not (item.get("resumed") and all(ref in lost for ref in item.get("refs", [])))}
     repair_refs = {ref for item in repairs.values() for ref in item["refs"]}
@@ -92,10 +94,11 @@ def state_view(vault: Vault, s: dict) -> dict:
             "captured_through": rs[-1]["id"] if rs else None,
             "reviewed_through": rs[n-1]["id"] if n else None,
             "captured_rounds": len(rs), "reviewed_rounds": n,
+            "deduped_rounds": len(deduped),
             "aborted_rounds": sum(r.get("completion") == "aborted" for r in rs),
             "failed_rounds": sum(r.get("completion") == "failed" for r in rs),
             "interrupted_rounds": sum(r.get("completion") == "interrupted" for r in rs),
-            "pending": bool(s["capture_pending"] or any(r["ref"] not in lost for r in rs[n:]) or repairs),
+            "pending": bool(s["capture_pending"] or any(r["ref"] not in skip for r in rs[n:]) or repairs),
             "repair_pending": repairs,
             "capture_pending": s["capture_pending"], "capture_error": s["capture_error"],
             "capture_recovery": _capture_recovery(vault, s),
@@ -104,7 +107,7 @@ def state_view(vault: Vault, s: dict) -> dict:
             "space": s["space"], "workspace": s.get("workspace"),
             "inherited_rounds": len((s.get("inherited") or {}).get("rounds", [])),
             "pending_refs": [r["ref"] for i, r in enumerate(rs)
-                             if i >= n and r["ref"] not in lost or r["ref"] in repair_refs],
+                             if i >= n and r["ref"] not in skip or r["ref"] in repair_refs],
             "through": conversation_state.snapshot(s),
             "prompt_count": s["prompt_count"], "reviewed_prompt_count": s["reviewed_prompt_count"],
             "response_growth": {k: v for k, v in s.get("response_growth", {}).items() if k != "seen"},
@@ -344,6 +347,23 @@ def _capture_failed(vault: Vault, p: Path, s: dict, exc: Exception, phase: str) 
     return current_view(vault, s, p)
 
 
+def _freeze_review_scopes(vault: Vault, s: dict, pinned: str | None, new_space: str | None) -> str | None:
+    """대화의 착지(`space`)가 바뀔 때 `review_scope`가 없는 기존 검토 기록을 변경 직전 scope로 고정한다(#442)."""
+    if new_space == pinned or not s.get("reviews"):
+        return new_space
+    prior = raw.scope_of_space(vault, pinned) if pinned else None
+    if prior is None and s.get("session") and not one_off(s):
+        try:
+            scopes = write.bound_scopes(vault, s["session"])
+            prior = scopes[0] if scopes else None
+        except (OSError, ValueError, write.WriteError):
+            prior = None
+    for rv in s["reviews"]:
+        if isinstance(rv, dict) and "review_scope" not in rv:
+            rv["review_scope"] = prior
+    return new_space
+
+
 def _land(vault: Vault, s: dict, transcript_path: str | None, session: str, space: str | None,
           cwd: str | None) -> str | None:
     """The landing step of `capture`: pin the conversation's work folder judgment, project
@@ -375,7 +395,7 @@ def _land(vault: Vault, s: dict, transcript_path: str | None, session: str, spac
         # 무관한 대화를 제 결속으로 끌어가지 않게 한다
         raise ValueError("conversation scope changed; existing capture was not moved")
     s["session"] = session
-    s["space"] = requested if space else (pinned or requested)
+    s["space"] = _freeze_review_scopes(vault, s, pinned, requested if space else (pinned or requested))
     requested_path = (str(Path(transcript_path).resolve()) if transcript_path else
                       s.get("capture_path") or s["transcript_path"])
     if not s["transcript_path"]:
@@ -497,6 +517,20 @@ def _apply_reverted(harness: str, s: dict, kept: list, rounds: list, reverted_se
     return kept, gone, [by_id[r["id"]] for r in kept] + [r for r in rounds if r["id"] not in known]
 
 
+def _prune_changed_state(s: dict, tracked: list, changed: list, gone: list) -> None:
+    """변경·되돌림된 미검토 턴의 스냅숏과 `deduped` 표시를 걷어 낸다(#442)."""
+    if s.get("deduped"):
+        live = {r["ref"] for r in tracked}
+        drop = {tracked[i]["ref"] for i in changed} | (set(s["deduped"]) - live)
+        for ref in drop:
+            s["deduped"].pop(ref, None)
+        if not s["deduped"]:
+            s.pop("deduped", None)
+    first = min(changed[:1] + gone[:1])
+    s["snapshots"] = {t: v for t, v in s["snapshots"].items()
+                      if v.get("repair_refs") or v["count"] <= first}
+
+
 def _capture_apply(vault: Vault, p: Path, s: dict, parsed: dict, native_path: str, rules: dict | None) -> dict:
     """The read transcript into the cursor, under the state lock (`capture`)."""
     harness, conversation_id = s["harness"], s["conversation_id"]
@@ -544,9 +578,7 @@ def _capture_apply(vault: Vault, p: Path, s: dict, parsed: dict, native_path: st
             if "harness_since" in rules:
                 s.setdefault("harness_since", rules["harness_since"])
         if changed or gone:
-            first = min(changed[:1] + gone[:1])
-            s["snapshots"] = {t: v for t, v in s["snapshots"].items()
-                              if v.get("repair_refs") or v["count"] <= first}
+            _prune_changed_state(s, tracked, changed, gone)
         appended = len(s["rounds"]) - len(prior)
         if (appended or changed or gone) and s["rounds"]:
             token = conversation_state.snapshot(s)

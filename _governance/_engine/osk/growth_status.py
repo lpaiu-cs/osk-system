@@ -11,7 +11,8 @@ from datetime import datetime
 import json
 
 from . import (core, epoch, organization, rechecks, evictions, distillation, harness, response_growth,
-               conversation_capture, conversation_state, growth_ledger, growth_plan, raw, update_state)
+               conversation_capture, conversation_state, growth_ledger, growth_plan, raw, update_state,
+               worker_metrics)
 from .vault import Vault
 
 
@@ -139,12 +140,14 @@ def _runs(rows: list[dict], since: datetime | None, until: datetime) -> dict:
                       'final_state': row.get('final_reviews', {}).get('state'), 'queues': queues,
                       # 묶음별 토큰(캐시 읽기 제외)과 0.9 미만 적중 요청 — 사용자가 적중을 검토한다(#175)
                       'provider': row.get('provider'), 'usage': row.get('usage'),
+                      'metrics': row.get('metrics'),
                       'batch': {k: (plan.get('daily') or {}).get(k) for k in ('day', 'batch', 'kind')}
                       if plan.get('daily') else None})
     results = {r.get('manifest') for r in rows if r.get('kind') == 'run'}
     unfinished = _window([p for key, p in plans.items() if key not in results], since, until)
     return {**window, 'runs': len(items),
             'by_invocation': dict(Counter(i['invocation'] for i in items)),
+            'metrics_by_provider': worker_metrics.aggregate_by_provider(items),
             'native_exit_zero': sum(i['returncode'] == 0 for i in items),
             'recorded_nonempty_complete': sum(i['recorded_ok'] is True and isinstance(i['selected'], int)
                                               and i['selected'] > 0 for i in items),
