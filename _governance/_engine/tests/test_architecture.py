@@ -36,6 +36,7 @@ LAYERS = {
     MODEL: ["osk.contract", "osk.naming", "osk.prose", "osk.secrets", "osk.raw_view"],
     STORE: ["osk.placement", "osk.graph", "osk.topology", "osk.search_vectors", "osk.nodefile", "osk.cluster_gate", "osk.raw", "osk.evidence", "osk.roots", "osk.workspaces", "osk.signatures", "osk.routing",
             "osk.region_tree", "osk.approvals", "osk.approval_acts", "osk.scope_memory", "osk.evictions", "osk.rechecks", "osk.transcripts",
+            "osk.distillation_store",
             "osk.conversation_state", "osk.growth_ledger", "osk.worker_process", "osk.worker_preflight",
             "osk.worker_usage", "osk.worker_metrics",
             "osk.update_state", "osk.update_source", "osk.update_txn",

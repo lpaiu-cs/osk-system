@@ -15,8 +15,8 @@
   "boundary_excepts": 43,
   "isolated_excepts": 44,
   "oversize_functions": 104,
-  "excess_lines": 783,
-  "excess_branches": 850,
+  "excess_lines": 767,
+  "excess_branches": 842,
   "late_loads": 1
  },
  "upward_imports": {},
@@ -444,8 +444,8 @@
    26
   ],
   "osk.write:update_node_locked": [
-   76,
-   31
+   52,
+   23
   ],
   "scripts.hooks.claude_session_start:_checkout_cached": [
    29,

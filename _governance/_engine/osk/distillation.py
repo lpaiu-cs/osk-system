@@ -14,39 +14,16 @@ import hashlib
 import json
 from pathlib import Path
 
-from . import (contract, conversation_capture, conversation_state, evidence, graph, nodefile, prose, raw, secrets,
-               transcripts, write, placement)
+from . import (contract, conversation_capture, conversation_state, distillation_store, evidence, graph, nodefile,
+               prose, raw, secrets, transcripts, write, placement)
 from .core import local_lock_path, mutation_lock, posix_rel, resolve_in_root, sha256_bytes, sha256_file
 from .vault import Vault
 
 # 증류가 쓰는 자리 — Person은 소속 scope 없는 세션이 Person에 둘 것만 남길 때다(시행령 §3 9항 3호).
 _TARGETS = ("scope", "domain", "person")
-
-
-def _job_path(vault: Vault, key: str) -> Path:
-    if not isinstance(key, str) or not key.strip() or len(key) > 256:
-        raise write.WriteError("distill.key must be a nonempty stable key (<=256 characters)")
-    digest = hashlib.sha256((str(vault.root) + "\0" + key).encode()).hexdigest()
-    return local_lock_path("osk-distillation-" + digest + ".json", vault.root).with_suffix(".json")
-
-
-def _load(vault: Vault, key: str) -> dict | None:
-    path = _job_path(vault, key)
-    if not path.exists():
-        return None
-    try:
-        job = json.loads(path.read_text(encoding="utf-8"))
-        if job["key"] != key or job["version"] not in (1, 2):
-            raise ValueError("job identity mismatch")
-        return job
-    except (OSError, ValueError, KeyError, TypeError) as e:
-        raise write.WriteError("distillation journal is unreadable; pending", [str(e)]) from e
-
-
-def _save(vault: Vault, job: dict) -> None:
-    # This is operational state outside the tracked graph, not a node write.
-    nodefile.write_file(_job_path(vault, job["key"]),
-                        json.dumps(job, ensure_ascii=False, sort_keys=True).encode())
+_job_path = distillation_store.job_path
+_load = distillation_store.load
+_save = distillation_store.save
 
 
 def _unwrap(ref: str) -> str:
@@ -556,19 +533,20 @@ class _Distilling:
         self.job, self.idx = job, idx
         self.sources, self.hub, self.selected_hash = selection      # `(출처, 허브, 쓰기 전 대상의 해시)`
 
-    def admit(self, path, n) -> None:
+    def admit(self, path, n, src=None) -> None:
         """쓰려는 것이 증류의 조건을 채우는가 — 아니면 `WriteError`."""
-        vault, hub, sources = self.vault, self.hub, self.sources
-        current_hash = sha256_file(path) if path.exists() else None
+        vault, hub, sources, src = self.vault, self.hub, self.sources, src or path
+        current_hash = sha256_file(src) if src.exists() else None
         if current_hash != self.selected_hash:
             raise write.WriteError("target changed before write; pending")
-        if self.operation == "update" and prose.norm_body(n.body) == prose.norm_body(contract.parse(path).body):
+        if self.operation == "update" and prose.norm_body(n.body) == prose.norm_body(contract.parse(src).body):
             raise write.WriteError("distillation requires a changed retained body")
         if placement.space_of(vault, path)[0] not in _TARGETS:
             raise write.WriteError("distillation target must be a Scope/Domain/Person node")
         if path.parent != resolve_in_root(vault, hub["path"]).parent or path.stem == hub["name"]:
             raise write.WriteError("target must be a knowledge node under the selected hub")
-        if any(s["path"] in (posix_rel(path, vault.root), hub["path"]) for s in sources):
+        blocked = {posix_rel(src, vault.root), posix_rel(path, vault.root), hub["path"]}
+        if any(s["path"] in blocked for s in sources):
             raise write.WriteError("distillation cannot cite its target or wiring hub as input")
         if not prose.norm_body(n.body):
             raise write.WriteError("distillation has no retained body after validation")
@@ -583,15 +561,17 @@ class _Distilling:
                 [f"노드 끝 `# 관측` 절에 `- 날짜 · `{c}` · 지지|조건|반례 — 그 턴이 보인 것` "
                  f"한 줄을 단다(헌법 제8조 6항)" for c in coords])
 
-    def prepare(self, path, data) -> None:
+    def prepare(self, path, data, *, source_path=None) -> None:
         """쓰기 직전에 불린다. 쓸 것을 확인하고, 그 정체와 바이트를 저널에 먼저 적는다."""
-        vault, job = self.vault, self.job
+        vault, job, src = self.vault, self.job, source_path or path
         n = contract.parse_bytes(path, data)
-        self.admit(path, n)
+        self.admit(path, n, src)
         planned = {"name": path.stem, "id": n.id, "path": posix_rel(path, vault.root),
-                   "before_hash": sha256_file(path) if path.exists() else None,
+                   "before_hash": sha256_file(src) if src.exists() else None,
                    "hash": sha256_bytes(data)}
-        old_body = contract.parse(path).body if path.exists() else ""
+        if src != path:
+            planned["before_path"] = posix_rel(src, vault.root)
+        old_body = contract.parse(src).body if src.exists() else ""
         added = _added_segments(old_body, n.body)
         if job and job["target"].get("paragraphs") == _added_segments(old_body, n.body, headings=False):
             # 제목이 단위가 되기 전에 저장한 미완료 저널은 그때 예약한 결속으로 재생한다(#141 리뷰).
@@ -618,10 +598,15 @@ class _Distilling:
             _check_sources(vault, job, self.idx)
             target = job["target"]
             path = resolve_in_root(vault, target["path"])
-            current = sha256_file(path) if path and path.is_file() else None
-            if current not in (target["before_hash"], target["hash"]):
+            before_path = resolve_in_root(vault, target.get("before_path") or target["path"])
+            current_dst = sha256_file(path) if path and path.is_file() else None
+            current_src = sha256_file(before_path) if before_path and before_path.is_file() else None
+            if current_dst == target["hash"]:
+                already_written = True
+            elif current_src == target["before_hash"] and (path == before_path or current_dst is None):
+                already_written = False
+            else:
                 raise write.WriteError("target changed concurrently; pending")
-            already_written = current == target["hash"]
         else:
             already_written = False
         if not already_written:
@@ -726,59 +711,7 @@ def _execute(vault: Vault, operation: str, distill: dict, request: dict, *,
         return result
 
 
-def _carry_job_date(target: dict, old_hash: str, new_hash: str, repl: dict[str, str]) -> bool:
-    if target.get("paragraphs"):
-        new_paras = sorted({repl.get(h, h) for h in target["paragraphs"]})
-        if new_paras == target["paragraphs"]:
-            return False
-        target["paragraphs"] = new_paras
-        if target.get("hash") == old_hash:
-            target["hash"] = new_hash
-        return True
-    if target.get("hash") == old_hash:
-        target["hash"] = new_hash
-        return True
-    return False
-
-
-def _carry_job_sources(sources, node_id: str, old_hash: str, new_hash: str) -> bool:
-    changed = False
-    for src in sources if isinstance(sources, list) else ():
-        if isinstance(src, dict) and src.get("id") == node_id and src.get("hash") == old_hash:
-            src["hash"] = new_hash
-            changed = True
-    return changed
-
-
-def carry_date_fix(vault: Vault, node_id: str, old_hash: str, new_hash: str,
-                   line_pairs: list[tuple[str, str]]) -> int:
-    """관측 줄 날짜 이행(#442)이 바꾼 줄을 이 저장소의 로컬 증류 저널에 이어 적는다.
-    보존된 주장과 출처는 그대로인데 관측 줄 날짜만 교정돼 미ACK 영수증이 깨지는 일을 막는다.
-    대상(`target`)뿐 아니라 이행 전 해시와 일치하는 출처(`sources[]`) 해시도 함께 잇는다."""
-    repl = {sha256_bytes(old.strip().encode()): sha256_bytes(new.strip().encode())
-            for old, new in line_pairs if old.strip() != new.strip()}
-    if not repl:
-        return 0
-    probe = _job_path(vault, "inventory")
-    digest = hashlib.sha256((str(vault.root) + "\0inventory").encode()).hexdigest()
-    pattern = probe.name.replace(digest, "*")
-    updated = 0
-    for path in sorted(probe.parent.glob(pattern)):
-        try:
-            job = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if (not isinstance(job, dict) or not isinstance(job.get("key"), str)
-                or job.get("version") not in (1, 2) or _job_path(vault, job["key"]) != path):
-            continue
-        target = job.get("target")
-        t_ok = (isinstance(target, dict) and target.get("id") == node_id
-                and _carry_job_date(target, old_hash, new_hash, repl))
-        s_ok = _carry_job_sources(job.get("sources"), node_id, old_hash, new_hash)
-        if t_ok or s_ok:
-            _save(vault, job)
-            updated += 1
-    return updated
+carry_date_fix = distillation_store.carry_date_fix
 
 
 def create_node(vault: Vault, distill: dict, **kwargs) -> dict:

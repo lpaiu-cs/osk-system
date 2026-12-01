@@ -633,7 +633,10 @@ def _outgoing_refs(idx: "graph.Index", stem: str, members: set) -> set:
 #     올리기 전에 군더더기를 심의했다 — 도구 설명이 docstring의 들여쓰기 공백(38줄 × 4칸)까지
 #     싣고 있었다. 그것을 걷어(-152, `mcp_server._apply_prune`) 맞췄고, 설명의 내용은 그대로다.
 #     쓰는 법은 세션 시작 문구가 가르친다.
-SCHEMA_BUDGET = 8000
+#   8000 → 8200: `update_node`의 `new_title`(#442, 2026-12-02). 12도구 목록(Mechanism §6-2 7항)은
+#     유지한 채 같은 군집 안의 개명과 백링크 자동 갱신을 얹는다(스키마 +98, 설명 +33, 합 8119).
+#     `title` 별칭은 `validation_alias=AliasChoices`로 받아 스키마 예산을 쓰지 않는다.
+SCHEMA_BUDGET = 8200
 
 # 마지막 표면 린트의 상주 비용 분해 — surface_lint가 채우고 run이 보고에 싣는다.
 _last_surface_cost: dict | None = None
@@ -964,7 +967,8 @@ _NUM_KO = dict(enumerate(
 SURFACE_MODULES = ("mcp_server.py", "osk/write.py", "osk/nodefile.py", "osk/cluster_gate.py",
                    "osk/node_checks.py", "osk/node_moves.py", "osk/raw.py", "osk/integration.py",
                    "osk/conversation_state.py", "osk/conversation_capture.py", "osk/conversation_review.py",
-                   "osk/conversation_cite.py", "osk/scope_memory.py", "osk/distillation.py", "osk/routing.py")
+                   "osk/conversation_cite.py", "osk/scope_memory.py", "osk/distillation.py",
+                   "osk/distillation_store.py", "osk/routing.py")
 
 
 def surface_violations(vault: Vault, engine_dir=None) -> list[str]:

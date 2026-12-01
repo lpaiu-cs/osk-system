@@ -524,21 +524,26 @@ def update_node(name: str, body: str | None = None,
                 old_text: str | None = None,
                 new_text: str | None = None, settle: str | None = None,
                 rechecked: list[str] | None = None,
-                distill: dict | None = None) -> dict:
+                distill: dict | None = None,
+                new_title: Annotated[Title | None, Field(validation_alias=AliasChoices("new_title", "title"))] = None) -> dict:
     """name의 주장·조건을 정정한다. 결정 변경은 summary에, 이유는 본문에 반영한다. 독립 주장은 분화한다.
     old_text→new_text는 유일 앵커 치환(해시 불필요). 전문 body는 expect_hash 필수. 엣지는 선-읽기 없는 델타.
-    dangling=대상 없는 링크. settle=이 갱신으로 보존한 evict rid, 처분 결과는 settlement.
+    new_title=개명(해시 불필요, 백링크 자동 갱신). dangling=대상 없는 링크. settle=이 갱신으로 보존한 evict rid, 처분 결과는 settlement.
     distill은 create_node와 같다. 저장 후 연결만 재개: distill={resume:키}."""
     if distill is not None:
-        # 주지 않은 `rechecked`는 싣지 않는다 — 요청 결속이 이 인자 이전의 작업과 같게 남는다
-        extra = {} if rechecked is None else {"rechecked": rechecked}
+        # 주지 않은 `rechecked`·`new_title`은 싣지 않는다 — 요청 결속이 이 인자 이전의 작업과 같게 남는다
+        extra = {}
+        if rechecked is not None:
+            extra["rechecked"] = rechecked
+        if new_title is not None:
+            extra["new_title"] = new_title
         return _guard(distillation.update_node, _vault(), distill, name=name, body=body,
                       expect_hash=expect_hash, summary=summary, add_edges=add_edges,
                       remove_edges=remove_edges, old_text=old_text,
                       new_text=new_text, settle=settle, **extra, _seen=_SEEN)
     return _guard(write.update_node, _vault(), name, body, expect_hash, summary,
                   add_edges, remove_edges, old_text, new_text, settle, rechecked,
-                  _seen=_SEEN)
+                  new_title=new_title, _seen=_SEEN)
 
 
 @mcp.tool()

@@ -4,11 +4,14 @@
 기록과 허브의 Link를 함께 맞춘다. `write`와 같은 전역 변경 잠금 안에서 돈다."""
 from __future__ import annotations
 import os
+import re
+import unicodedata
 from pathlib import Path
-from .core import local_lock_path, mutation_lock, posix_rel, resolve_in_root, sha256_file
-from . import approvals, cluster_gate, contract, evidence, graph, node_checks, nodefile, rechecks, scope_memory, placement
+from .core import ID_RE, local_lock_path, mutation_lock, posix_rel, resolve_in_root, sha256_bytes, sha256_file
+from . import (approvals, cluster_gate, contract, distillation_store, evidence, graph, node_checks,
+               nodefile, rechecks, roots, scope_memory, placement)
 from .errors import WriteError
-from .naming import name_collision, portable_name_key
+from .naming import name_collision, portable_name_key, title_errors
 from .vault import Vault
 
 
@@ -429,3 +432,250 @@ def discard_transit(vault: Vault, title: str, confirm: str | None = None) -> dic
         nodefile.write_file(copy, path.read_bytes())
         path.unlink()
         return {"ok": True, "discarded": plan, "copy": str(copy)}
+
+
+# ── 노드 개명과 백링크 자동 갱신 (#442) ─────────────────────────────────
+
+_WIKILINK_RE = re.compile(r"(!?)\[\[([^\]|\r\n]+)(\|[^\]\r\n]*)?\]\]")
+
+
+def _matches_old_target(vault: Vault, target_base: str, old_stem: str, old_real: Path, old_rel: str) -> bool:
+    t = target_base.strip()
+    if not t or re.match(r"^https?://", t) or placement.is_record_ref(t) or roots.split(t):
+        return False
+    if t == old_stem:
+        return True
+    if "/" not in t:
+        return False
+    p = resolve_in_root(vault, t)
+    if p is None:
+        return False
+    for cand in (p, p.with_name(p.name + ".md")):
+        if Path(os.path.realpath(cand)) == old_real or posix_rel(cand, vault.root) == old_rel:
+            return True
+    return False
+
+
+def _replace_wikilinks_plain(chunk: str, vault: Vault, old_stem: str, old_real: Path,
+                             old_rel: str, new_stem: str) -> tuple[str, bool]:
+    changed = False
+
+    def _sub(m: re.Match) -> str:
+        nonlocal changed
+        bang, target_raw, alias = m.group(1), m.group(2), m.group(3) or ""
+        base, hash_sep, heading = target_raw.partition("#")
+        if _matches_old_target(vault, base, old_stem, old_real, old_rel):
+            changed = True
+            return f"{bang}[[{new_stem}{hash_sep}{heading}{alias}]]"
+        return m.group(0)
+
+    return _WIKILINK_RE.sub(_sub, chunk), changed
+
+
+def rewrite_wikilinks(text: str, vault: Vault, old_stem: str, old_real: Path,
+                      old_rel: str, new_stem: str) -> tuple[str, bool]:
+    """코드 블록·인라인 코드 밖의 위키링크만 `old` → `new_stem`으로 바꾼다.
+    `contract.split_code` 한 벌을 써서 `Node.wikirefs()`와 코드 판정이 일치한다."""
+    parts = contract.split_code(text)
+    changed = False
+    for i in range(0, len(parts), 2):
+        parts[i], hit = _replace_wikilinks_plain(parts[i], vault, old_stem, old_real, old_rel, new_stem)
+        changed = changed or hit
+    return "".join(parts), changed
+
+
+def _rewrite_edge_entry(raw_entry: str, vault: Vault, old_stem: str, old_real: Path,
+                        old_rel: str, new_stem: str) -> tuple[str, bool]:
+    if "[[" in raw_entry:
+        return _replace_wikilinks_plain(raw_entry, vault, old_stem, old_real, old_rel, new_stem)
+    s = raw_entry.strip()
+    base, hash_sep, heading = s.partition("#")
+    if not re.match(ID_RE, base.strip()) and _matches_old_target(vault, base, old_stem, old_real, old_rel):
+        return f"[[{new_stem}{hash_sep}{heading}]]", True
+    return raw_entry, False
+
+
+def rewrite_meta_edges(meta: dict, vault: Vault, old_stem: str, old_real: Path,
+                       old_rel: str, new_stem: str) -> tuple[dict, bool]:
+    new_meta, changed = dict(meta), False
+    for pred in contract.PREDICATES:
+        cur = contract.stored_edges(new_meta.get(pred))
+        if not cur:
+            continue
+        rewritten, pred_changed = [], False
+        for entry in cur:
+            val, hit = _rewrite_edge_entry(entry, vault, old_stem, old_real, old_rel, new_stem)
+            rewritten.append(val)
+            pred_changed = pred_changed or hit
+        if pred_changed:
+            deduped = list(dict.fromkeys(rewritten))
+            new_meta[pred] = deduped[0] if len(deduped) == 1 else deduped
+            changed = True
+    return new_meta, changed
+
+
+def _check_rename_source(vault: Vault, path: Path, n: contract.Node) -> None:
+    cluster_gate.reject_governance(placement.space_of(vault, path))
+    if placement.is_hub(path):
+        raise WriteError(
+            "허브 노드는 개명할 수 없다 — 아무것도 바꾸지 않았다",
+            [f"`{path.stem}`은 `…/{path.parent.name}` 군집의 동명 허브 노드다"
+             f"(시행령 §3 6항). 허브 이름은 군집 폴더에 결박돼 있다"])
+    if cluster_gate.pinned(vault, posix_rel(path.parent, vault.root) + "/", n.id):
+        raise WriteError(
+            "pin으로 고정됐거나 pin 판정이 미확정이다 — 개명할 수 없다 "
+            "(시행령 §3 4항). 사용자 발의로만 바꾼다")
+
+
+def _check_rename_target(vault: Vault, path: Path, new_title: str, idx) -> Path:
+    if not isinstance(new_title, str):
+        raise WriteError("제목은 문자열이어야 한다 — 개명하지 않았다")
+    errs = title_errors(new_title)
+    if errs:
+        raise WriteError("계약 위반 — 개명하지 않았다", errs)
+    dst = path.parent / f"{new_title}.md"
+    if placement.is_hub(dst) or portable_name_key(new_title) == portable_name_key(path.parent.name):
+        raise WriteError(
+            f"군집 폴더와 같은 이름으로는 개명할 수 없다: {new_title} — 허브 자리와 겹친다")
+    if portable_name_key(new_title) == portable_name_key(path.stem):
+        raise WriteError(
+            f"대소문자나 유니코드 정규화만 다른 이름으로는 개명할 수 없다: "
+            f"{path.stem} → {new_title} — NTFS·APFS·git에서 같은 경로로 충돌한다")
+    if new_title in idx.names:
+        raise WriteError(f"같은 이름의 노드가 이미 있다: {new_title} — 개명하지 않았다")
+    pkey = portable_name_key(new_title)
+    gclash = next((s for s in idx.names if portable_name_key(s) == pkey), None)
+    if gclash is not None:
+        raise WriteError(
+            f"이식성 기준으로 같은 이름의 노드가 이미 있다: {gclash} — "
+            f"대소문자나 유니코드 정규화만 다른 이름은 NTFS·APFS에서 같은 경로가 된다")
+    clash = name_collision(path.parent, new_title)
+    if clash is not None or dst.exists():
+        raise WriteError(f"같은 군집에 이미 있는 이름이다: {clash or dst.name} — 개명하지 않았다")
+    return dst
+
+
+def plan_rename(vault: Vault, path: Path, n: contract.Node, new_title: str, idx) -> Path:
+    """개명의 **검사만** 수행하고 목적 경로를 돌려준다 — 아무것도 쓰지 않는다."""
+    _check_rename_source(vault, path, n)
+    return _check_rename_target(vault, path, new_title, idx)
+
+
+def _render_backlink_bytes(p: Path, raw_before: bytes, node: contract.Node, vault: Vault,
+                           old_stem: str, old_real: Path, old_rel: str,
+                           new_stem: str) -> tuple[str, bytes | None]:
+    off = contract.body_offset(raw_before)
+    body_raw = raw_before[off:].decode("utf-8")
+    new_body_raw, body_changed = rewrite_wikilinks(body_raw, vault, old_stem, old_real, old_rel, new_stem)
+    new_meta, fm_changed = rewrite_meta_edges(node.meta, vault, old_stem, old_real, old_rel, new_stem)
+    if not body_changed and not fm_changed:
+        return "skip", None
+    if placement.space_of(vault, p)[0] == "governance":
+        return "governance", None
+    if fm_changed:
+        extra = [k for k in node.meta if k not in contract.ORDER and k not in contract.PREDICATES]
+        if extra or not all(k in new_meta for k in contract.REQUIRED):
+            return "extra_fields", None
+        new_bytes = nodefile.frontmatter(new_meta).encode("utf-8") + new_body_raw.encode("utf-8")
+    else:
+        new_bytes = raw_before[:off] + new_body_raw.encode("utf-8")
+    try:
+        contract.parse_bytes(p, new_bytes)
+    except ValueError:
+        return "render_error", None
+    return "ok", new_bytes
+
+
+def _rewrite_one_backlink(vault: Vault, p: Path, old_stem: str, old_real: Path,
+                          old_rel: str, new_stem: str) -> tuple[str, dict | None]:
+    try:
+        raw_before = p.read_bytes()
+    except OSError:
+        return "skip", None
+    try:
+        node = contract.parse_bytes(p, raw_before)
+    except ValueError:
+        text = raw_before.decode("utf-8", errors="replace")
+        _, hit = rewrite_wikilinks(text, vault, old_stem, old_real, old_rel, new_stem)
+        if hit:
+            return "unrewritten", {"name": p.stem, "path": posix_rel(p, vault.root), "reason": "parse_error"}
+        return "skip", None
+    status, new_bytes = _render_backlink_bytes(p, raw_before, node, vault, old_stem, old_real, old_rel, new_stem)
+    if status == "skip":
+        return "skip", None
+    if status != "ok" or new_bytes is None:
+        return "unrewritten", {"name": p.stem, "path": posix_rel(p, vault.root), "reason": status}
+    try:
+        nodefile.write_file(p, new_bytes)
+    except OSError as e:
+        return "unrewritten", {"name": p.stem, "path": posix_rel(p, vault.root), "reason": f"write_error: {e}"}
+    new_node = contract.parse_bytes(p, new_bytes)
+    return "rewritten", {
+        "path": p, "name": p.stem, "id": node.id,
+        "old_bytes": raw_before, "new_bytes": new_bytes,
+        "old_hash": sha256_bytes(raw_before), "new_hash": sha256_bytes(new_bytes),
+        "old_body": node.body, "new_body": new_node.body,
+        "regions": approvals.containing_regions(vault, p),
+    }
+
+
+def _update_seen(seen: dict | None, items: list[dict]) -> None:
+    if seen is None:
+        return
+    for item in items:
+        nid = item.get("id")
+        if nid and seen.get(nid) == rechecks.state(item["old_bytes"]):
+            seen[nid] = rechecks.state(item["new_bytes"])
+
+
+def rewrite_backlinks_locked(vault: Vault, idx, old_path: Path, old_real: Path, dst: Path, node_id: str, *,
+                             self_mechanical: dict | None = None,
+                             extra_unrewritten: list[dict] | None = None,
+                             seen: dict | None = None) -> dict:
+    """개명된 노드를 가리키는 비통치 백링크를 갱신하고 재검토·증류 저널을 이어 적는다."""
+    old_stem, old_rel = old_path.stem, posix_rel(old_path, vault.root)
+    tokens = list(dict.fromkeys((old_stem, unicodedata.normalize("NFC", old_stem),
+                                 unicodedata.normalize("NFD", old_stem))))
+    rewritten_refs, unrewritten_refs = [], list(extra_unrewritten or [])
+    affected_regions, mechanical = set(), ([] if self_mechanical is None else [self_mechanical])
+    for p in idx.mentioning(tokens):
+        if p == dst:
+            continue
+        status, info = _rewrite_one_backlink(vault, p, old_stem, old_real, old_rel, dst.stem)
+        if status == "rewritten" and info is not None:
+            idx.invalidate(p)
+            rewritten_refs.append(info["name"])
+            affected_regions.update(info["regions"])
+            mechanical.append(info)
+        elif status == "unrewritten" and info is not None:
+            unrewritten_refs.append(info)
+    _update_seen(seen, mechanical)
+    mech_bytes = {c["id"]: (c["old_bytes"], c["new_bytes"]) for c in mechanical if c.get("id")}
+    rechecks.carry_mechanical_edits(vault, idx, mech_bytes)
+    distillation_store.carry_rename(
+        vault, node_id, dst.stem, posix_rel(dst, vault.root), mechanical,
+        lambda s: rewrite_wikilinks(s, vault, old_stem, old_real, old_rel, dst.stem))
+    out: dict = {"renamed_from": old_stem, "rewritten_refs": sorted(rewritten_refs)}
+    if unrewritten_refs:
+        out["unrewritten_refs"] = sorted(unrewritten_refs, key=lambda r: r["path"])
+    if affected_regions:
+        out["affected_protected_regions"] = sorted(affected_regions)
+    return out
+
+
+def apply_pure_rename_locked(vault: Vault, idx, path: Path, dst: Path, n: contract.Node, *,
+                             seen: dict | None = None) -> tuple[bytes, dict]:
+    """내용 변경 없는 순수 개명 — 이동 기록, 파일 개명, 자기링크·백링크 자동 갱신."""
+    old_real, old_rel = Path(os.path.realpath(path)), posix_rel(path, vault.root)
+    approvals.record_move(vault, n.id, path, dst)
+    os.replace(path, dst)
+    idx.retarget(path, dst, placement.space_of(vault, dst))
+    status, info = _rewrite_one_backlink(vault, dst, path.stem, old_real, old_rel, dst.stem)
+    self_mech = info if status == "rewritten" else None
+    if self_mech is not None:
+        idx.invalidate(dst)
+    extra_unrewritten = [info] if status == "unrewritten" and info is not None else None
+    report = rewrite_backlinks_locked(vault, idx, path, old_real, dst, n.id,
+                                      self_mechanical=self_mech, extra_unrewritten=extra_unrewritten,
+                                      seen=seen)
+    return dst.read_bytes(), report

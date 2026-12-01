@@ -31,13 +31,13 @@ CAS (Mechanism §6-2 4항): `expect_hash`는 **본문 전체 치환**에 결속�
 않는다. 거부 응답에 현재 해시를 담지 않는다 — 담으면 관측 증명이 연극이 된다.
 """
 from __future__ import annotations
-import re, unicodedata
+import os, re, unicodedata
 from pathlib import Path
 
 from .core import (ID_RE, ledger_append, ledger_read, mutation_lock, new_node_id, now_kst, posix_rel,
                    resolve_in_root, sha256_bytes, sha256_file)
-from . import (approvals, cluster_gate, contract, evictions, evidence, graph, node_checks, nodefile, prose, raw, rechecks,
-               workspaces, placement)
+from . import (approvals, cluster_gate, contract, evictions, evidence, graph, node_checks, node_moves, nodefile,
+               prose, raw, rechecks, workspaces, placement)
 from .contract import as_list, stored_edges
 from .errors import WriteError
 from .naming import name_collision, portable_name_key, title_errors
@@ -556,7 +556,8 @@ def update_node(vault: Vault, name: str, body: str | None = None,
                 expect_hash: str | None = None, summary: str | None = None,
                 add_edges: dict | None = None, remove_edges: dict | None = None,
                 old_text: str | None = None, new_text: str | None = None,
-                settle: str | None = None, rechecked: list | None = None, *,
+                settle: str | None = None, rechecked: list | None = None,
+                new_title: str | None = None, *,
                 _seen: dict | None = None) -> dict:
     """Apply an ordinary node update under the shared mutation lock.
 
@@ -567,37 +568,14 @@ def update_node(vault: Vault, name: str, body: str | None = None,
     with mutation_lock(vault):
         return update_node_locked(vault, name, body, expect_hash, summary, add_edges,
                                    remove_edges, old_text, new_text, settle, rechecked,
-                                   _seen=_seen)
+                                   new_title=new_title, _seen=_seen)
 
 
-def update_node_locked(vault: Vault, name: str, body: str | None = None,
-                expect_hash: str | None = None, summary: str | None = None,
-                add_edges: dict | None = None,
-                remove_edges: dict | None = None,
-                old_text: str | None = None,
-                new_text: str | None = None, settle: str | None = None,
-                rechecked: list | None = None, *, _before_write=None,
-                _stamp=None, _legacy_raw=False, _seen=None, _idx=None) -> dict:
-    """본문·summary·엣지 수정. 엣지는 **델타**이므로 서버가 잠금 안에서 현재
-    상태에 적용한다 — 낡은 읽기가 앞선 갱신을 덮는 일이 구조적으로 없다.
-
-    `old_text`/`new_text`는 본문의 **앵커 편집**이며 같은 규율을 본문으로
-    넓힌 것이다. 앵커는 "고칠 자리를 봤다"는 증거이므로 "전체를 봤다"는
-    증거(`expect_hash`)를 요구하지 않는다 — §6-2 4항이 부분 변경을 그렇게
-    갈라 둔다. 전문 치환(`body`)은 그대로 해시를 요구한다.
-
-    실측이 이 경로를 부른 이유: 본문을 실은 `update_node` 78건이 그 도구
-    발화 비용의 85%를 썼는데 연속 재작성 간 유사도 중앙값이 0.84였다 —
-    국소 편집에 전문을 다시 뱉고 있었다. 하네스 `Edit`의 실측 대조에서
-    부분 편집은 전문 치환의 0.119배이고 실패율은 오히려 낮다(2.2%)."""
-    old_text, new_text = _anchor_args(body, old_text, new_text)
-    idx, path, n = _node_for_update(vault, name, body, expect_hash, add_edges, remove_edges, settle, _idx)
-    rc_before, rc_pre, rc_prior, rc_again, rc_note = _recheck_claims(vault, idx, path, n, rechecked)
-    body, date_adjusted = _sync_update_body(vault, n, name, body, old_text, new_text)
-    date_note = {"observation_dates_adjusted": date_adjusted} if date_adjusted else {}
+def _prepare_update_fields(vault: Vault, n: contract.Node, summary: str | None,
+                           add_edges: dict | None, remove_edges: dict | None,
+                           body: str | None, idx, _legacy_raw: bool) -> tuple:
     meta = dict(n.meta)
-    replaced_summary = None
-    changed = False
+    replaced_summary, changed = None, False
     if summary is not None and str(meta.get("summary")) != summary:
         replaced_summary = str(meta.get("summary"))
         meta["summary"] = summary
@@ -607,6 +585,14 @@ def update_node_locked(vault: Vault, name: str, body: str | None = None,
     new_body = n.body if body is None else body
     if body is not None and norm_body(body) != norm_body(n.body):
         changed = True
+    only_conflicts = (body is None and summary is None
+                      and not (add_edges or {}).keys() - {"conflicts"}
+                      and not (remove_edges or {}).keys() - {"conflicts"}
+                      and bool(add_edges or remove_edges))
+    return meta, new_body, changed, replaced_summary, only_conflicts
+
+
+def _check_extra_keys(meta: dict) -> None:
     extra_keys = [k for k in meta
                   if k not in contract.ORDER and k not in contract.PREDICATES]
     if extra_keys:
@@ -615,57 +601,123 @@ def update_node_locked(vault: Vault, name: str, body: str | None = None,
         raise WriteError(
             f"계약 밖 필드가 있는 노드다 — 표면으로 고칠 수 없다: {extra_keys}",
             [f"계약 외 필드: {k}" for k in extra_keys])
-    # conflicts 표지의 부착·원상 제거는 updated을 갱신하지 않는다
-    # (시행령 §1 4항 — 헌법 3조 4항의 예외)
-    only_conflicts = (body is None and summary is None
-                      and not (add_edges or {}).keys() - {"conflicts"}
-                      and not (remove_edges or {}).keys() - {"conflicts"}
-                      and bool(add_edges or remove_edges))
+
+
+def _commit_update_bytes(vault: Vault, idx, path: Path, dst: Path | None, n: contract.Node,
+                         data: bytes, old_real: Path | None, _seen: dict | None) -> dict:
+    if dst is None:
+        nodefile.write_file(path, data)
+        return {}
+    approvals.record_move(vault, n.id, path, dst)
+    nodefile.write_file(dst, data)
+    try:
+        path.unlink()
+    except OSError:
+        dst.unlink(missing_ok=True)
+        raise
+    idx.retarget(path, dst, placement.space_of(vault, dst))
+    return node_moves.rewrite_backlinks_locked(
+        vault, idx, path, old_real or Path(os.path.realpath(path)), dst, n.id, seen=_seen)
+
+
+def _pure_rename_result(vault: Vault, idx, path: Path, dst: Path, n: contract.Node,
+                        add_edges, remove_edges, date_note: dict, rc_state: tuple,
+                        _seen: dict | None) -> dict:
+    rc_before, _rc_pre, rc_prior, rc_again, rc_note = rc_state
+    final_bytes, rename_info = node_moves.apply_pure_rename_locked(vault, idx, path, dst, n, seen=_seen)
+    saved = contract.parse_bytes(dst, final_bytes)
+    out = {"ok": True, "name": dst.stem, "path": posix_rel(dst, vault.root),
+           "id": n.id, "new_hash": sha256_bytes(final_bytes), "updated_kept": True,
+           **rename_info, **date_note,
+           **_edge_echo(saved, add_edges, remove_edges),
+           **node_checks.reference_feedback(vault, dst, saved.meta, saved.body, idx, n), **rc_note}
+    if rc_again:
+        out.update(rechecks.after_write(vault, idx, dst, saved.meta, before=rc_before.keys(),
+                                        prior=rc_prior, rechecked=rc_again,
+                                        changed=False, pre=rechecks.state(final_bytes), seen=_seen))
+    return out
+
+
+def _no_change_result(vault: Vault, idx, path: Path, n: contract.Node, name: str,
+                      add_edges, remove_edges, date_note: dict, rc_state: tuple,
+                      _seen: dict | None) -> dict:
+    rc_before, rc_pre, rc_prior, rc_again, rc_note = rc_state
+    res = {"ok": True, "no_change": True, "name": name,
+           "path": posix_rel(path, vault.root), "id": n.id,
+           "new_hash": sha256_file(path), **date_note,
+           **_edge_echo(n, add_edges, remove_edges),
+           **node_checks.reference_feedback(vault, path, n.meta, n.body, idx, n), **rc_note}
+    if rc_again:     # 바꿀 것 없이 점검을 적었다 — 점검 완료(unchanged)
+        res.update(rechecks.after_write(vault, idx, path, n.meta, before=rc_before.keys(),
+                                        prior=rc_prior, rechecked=rc_again,
+                                        changed=False, pre=rc_pre, seen=_seen))
+    return res
+
+
+def update_node_locked(vault: Vault, name: str, body: str | None = None,
+                expect_hash: str | None = None, summary: str | None = None,
+                add_edges: dict | None = None,
+                remove_edges: dict | None = None,
+                old_text: str | None = None,
+                new_text: str | None = None, settle: str | None = None,
+                rechecked: list | None = None, new_title: str | None = None, *,
+                _before_write=None, _stamp=None, _legacy_raw=False,
+                _seen=None, _idx=None) -> dict:
+    """본문·summary·엣지 수정 및 개명(`new_title`). 엣지는 **델타**, `old_text`/`new_text`는
+    앵커 편집, `new_title`은 같은 군집 안의 개명과 백링크 자동 갱신이며 셋 다 `expect_hash`를
+    요구하지 않는다. 전문 치환(`body`)은 그대로 해시를 요구한다."""
+    old_text, new_text = _anchor_args(body, old_text, new_text)
+    idx, path, n = _node_for_update(vault, name, body, expect_hash, add_edges, remove_edges, settle, _idx)
+    dst = (node_moves.plan_rename(vault, path, n, new_title, idx)
+           if new_title is not None and new_title != path.stem else None)
+    rc_state = _recheck_claims(vault, idx, path, n, rechecked)
+    body, date_adjusted = _sync_update_body(vault, n, name, body, old_text, new_text)
+    date_note = {"observation_dates_adjusted": date_adjusted} if date_adjusted else {}
+    meta, new_body, changed, replaced_summary, only_conflicts = _prepare_update_fields(
+        vault, n, summary, add_edges, remove_edges, body, idx, _legacy_raw)
+    if changed or dst is None:
+        _check_extra_keys(meta)
     if not changed and settle is None:
-        # 변경이 없으면 쓰지 않는다 — 내용이 그대로인데 updated만
-        # 갱신하면 "상태가 변경될 때 갱신한다"(시행령 §1 4항)에 어긋난다
-        res = {"ok": True, "no_change": True, "name": name,
-               "path": posix_rel(path, vault.root), "id": n.id,
-               "new_hash": sha256_file(path), **date_note,
-               **_edge_echo(n, add_edges, remove_edges),
-               **node_checks.reference_feedback(vault, path, n.meta, n.body, idx, n), **rc_note}
-        if rc_again:     # 바꿀 것 없이 점검을 적었다 — 점검 완료(unchanged)
-            res.update(rechecks.after_write(vault, idx, path, n.meta, before=rc_before.keys(),
-                                            prior=rc_prior, rechecked=rc_again,
-                                            changed=False, pre=rc_pre, seen=_seen))
-        return res
+        if dst is not None:
+            return _pure_rename_result(vault, idx, path, dst, n, add_edges, remove_edges,
+                                       date_note, rc_state, _seen)
+        return _no_change_result(vault, idx, path, n, name, add_edges, remove_edges,
+                                 date_note, rc_state, _seen)
     if not only_conflicts:
         meta["updated"] = _stamp or now_kst()
-
-    data, errs = node_checks.validate_render(vault, path, meta, new_body, idx, n.body)
+    target_path, old_real = dst or path, None
+    if dst is not None:
+        old_real, old_rel = Path(os.path.realpath(path)), posix_rel(path, vault.root)
+        new_body, _ = node_moves.rewrite_wikilinks(new_body, vault, path.stem, old_real, old_rel, dst.stem)
+        meta, _ = node_moves.rewrite_meta_edges(meta, vault, path.stem, old_real, old_rel, dst.stem)
+    data, errs = node_checks.validate_render(vault, target_path, meta, new_body, idx, n.body)
     if errs:
         raise WriteError("계약·위상 위반 — 쓰지 않았다", errs)
     if settle is not None:
-        saved_body = norm_body(contract.parse_bytes(path, data).body)
+        saved_body = norm_body(contract.parse_bytes(target_path, data).body)
         if not saved_body or saved_body == norm_body(n.body):
             raise WriteError("보존할 본문이 없거나 변경되지 않았다 — 쓰지도 처분하지도 않았다", [
                 "settle은 이 호출이 보존한 evict의 rid다. 이미 노드에 보존된 내용이면 "
                 "본문을 확인한 뒤 CLI tidy settle로 기록하라."])
     if _before_write is not None:
-        _before_write(path, data)
-    nodefile.write_file(path, data)
-    out = {"ok": True, "name": name, "path": posix_rel(path, vault.root),
-           "id": n.id, "new_hash": sha256_bytes(data),
-           "updated_kept": only_conflicts, **date_note,
-           **_edge_echo(contract.Node(path=path, meta=meta, body=new_body), add_edges, remove_edges),
-           **node_checks.reference_feedback(vault, path, meta, new_body, idx, n), **rc_note}
-    out.update(rechecks.after_write(vault, idx, path, meta, before=rc_before.keys(),
-                                    prior=rc_prior, rechecked=rc_again,
-                                    pre=rc_pre, seen=_seen))
-    # 쓰기 직전 본문을 읽었던 호출자는 방금 쓴 본문도 안다 — 쓰기 응답의 해시를 다음
-    # `expect_hash`로 잇는 것과 같은 규율이다. 읽지 않았으면 잇지 않는다.
+        _before_write(dst, data, source_path=path) if dst is not None else _before_write(path, data)
+    rename_info = _commit_update_bytes(vault, idx, path, dst, n, data, old_real, _seen)
+    rc_before, rc_pre, rc_prior, rc_again, rc_note = rc_state
+    out = {"ok": True, "name": dst.stem if dst is not None else name,
+           "path": posix_rel(target_path, vault.root), "id": n.id,
+           "new_hash": sha256_bytes(data), "updated_kept": only_conflicts,
+           **rename_info, **date_note,
+           **_edge_echo(contract.Node(path=target_path, meta=meta, body=new_body), add_edges, remove_edges),
+           **node_checks.reference_feedback(vault, target_path, meta, new_body, idx, n), **rc_note}
+    out.update(rechecks.after_write(vault, idx, target_path, meta, before=rc_before.keys(),
+                                    prior=rc_prior, rechecked=rc_again, pre=rc_pre, seen=_seen))
     if _seen is not None and _seen.get(n.id) == rc_pre:
         _seen[n.id] = rechecks.state(data)
     if body is not None:
         out.update(_body_feedback(n, norm_body(new_body), old_text, summary))
     if replaced_summary is not None:
         out["replaced_summary"] = replaced_summary
-    return evictions.after_node_write(vault, out, settle, "merged", path.stem)
+    return evictions.after_node_write(vault, out, settle, "merged", target_path.stem)
 
 
 def _edge_echo(node, add_edges, remove_edges) -> dict:
