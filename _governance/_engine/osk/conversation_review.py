@@ -154,7 +154,7 @@ def acknowledge(vault: Vault, harness: str, conversation_id: str, through: str,
                 raise ValueError("summary requires exact excerpts present in current shared memory")
             receipts = [{"scope": memory["scope"], "hash": memory["hash"], "targets": targets}]
         review = {"through": through, "outcome": outcome, "reason": reason.strip(),
-                  "at": core.now_iso(), "refs": sorted(refs), "receipts": receipts,
+                  "at": core.now_iso(), "refs": sorted(refs), "receipts": receipts, "review_scope": review_scope(vault, s),
                   "mechanical_preservation": outcome == "preserved", "semantic_verified": False}
         s["reviews"].append(review)
         if outcome != "deferred":

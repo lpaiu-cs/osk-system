@@ -626,6 +626,23 @@ class CopyCases:
                          "unlanded target closes against reviewed owner")
         self.assertEqual(len(conversation_capture.status(VAULT, "claude", s_unlanded)["pending_refs"]), 1)
 
+        # #442 PR review 2nd round P2: changing s_w1's landing from W1 to Capture after reviewing
+        # must NOT retroactively attribute its past W1 review (whether newly stamped or legacy unstamped)
+        # to Capture, so s_cap stays unreviewed.
+        with conversation_state.state_lock(VAULT, "claude", s_w1) as lp:
+            sw1_state = conversation_state.load_state(VAULT, lp, "claude", s_w1)
+            self.assertEqual(sw1_state["reviews"][-1]["review_scope"], "W1")
+            sw1_state["reviews"][-1].pop("review_scope", None)   # also verify legacy freeze on space change
+            conversation_state.save_state(lp, sw1_state)
+        self.assertTrue(conversation_capture.capture(VAULT, "claude", s_w1, str(pw1), "w1-only", "00_Scope/Capture")["ok"])
+        sw1_relocated = conversation_state.load_state(VAULT, conversation_state.state_path(VAULT, "claude", s_w1), "claude", s_w1)
+        self.assertEqual(sw1_relocated["space"], "00_Scope/Capture")
+        self.assertEqual(sw1_relocated["reviews"][-1]["review_scope"], "W1")
+        rev_after_move = it._reviewed_claude_turns(VAULT)
+        self.assertEqual(it._close_deduped_claude(VAULT, s_cap, rev_after_move)[0], 0,
+                         "relocated conversation must not retroactively close Capture fork")
+        self.assertEqual(len(conversation_capture.status(VAULT, "claude", s_cap)["pending_refs"]), 1)
+
         # #442 PR review P2 #2: _drop_fork_rewound clears deduped marks for dropped turns, and
         # deduped_refs binds each entry to the deduplicated turn hash so changed words are never skipped.
         at = time.time() - 2 * 86400

@@ -347,6 +347,23 @@ def _capture_failed(vault: Vault, p: Path, s: dict, exc: Exception, phase: str) 
     return current_view(vault, s, p)
 
 
+def _freeze_review_scopes(vault: Vault, s: dict, pinned: str | None, new_space: str | None) -> str | None:
+    """대화의 착지(`space`)가 바뀔 때 `review_scope`가 없는 기존 검토 기록을 변경 직전 scope로 고정한다(#442)."""
+    if new_space == pinned or not s.get("reviews"):
+        return new_space
+    prior = raw.scope_of_space(vault, pinned) if pinned else None
+    if prior is None and s.get("session") and not one_off(s):
+        try:
+            scopes = write.bound_scopes(vault, s["session"])
+            prior = scopes[0] if scopes else None
+        except (OSError, ValueError, write.WriteError):
+            prior = None
+    for rv in s["reviews"]:
+        if isinstance(rv, dict) and "review_scope" not in rv:
+            rv["review_scope"] = prior
+    return new_space
+
+
 def _land(vault: Vault, s: dict, transcript_path: str | None, session: str, space: str | None,
           cwd: str | None) -> str | None:
     """The landing step of `capture`: pin the conversation's work folder judgment, project
@@ -378,7 +395,7 @@ def _land(vault: Vault, s: dict, transcript_path: str | None, session: str, spac
         # 무관한 대화를 제 결속으로 끌어가지 않게 한다
         raise ValueError("conversation scope changed; existing capture was not moved")
     s["session"] = session
-    s["space"] = requested if space else (pinned or requested)
+    s["space"] = _freeze_review_scopes(vault, s, pinned, requested if space else (pinned or requested))
     requested_path = (str(Path(transcript_path).resolve()) if transcript_path else
                       s.get("capture_path") or s["transcript_path"])
     if not s["transcript_path"]:

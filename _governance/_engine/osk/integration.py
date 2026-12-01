@@ -236,6 +236,21 @@ def _drop_fork_rewound(vault: Vault, harness: str, conversation_id: str, copies:
         return len(dropped)
 
 
+def _ref_review_scopes(vault: Vault, c: dict) -> tuple[dict[str, str | None], str | None]:
+    """완료된 검토 기록마다 각 턴의 검토 당시 유효 scope를 모은다(#442).
+    `review_scope`가 적힌 기록(및 착지 변경 시 고정된 기록)은 그 값을 쓰고,
+    미변경 구 기록은 커서의 현재 `review_scope`를 폴백으로 쓴다."""
+    fallback = conversation_review.review_scope(vault, c)
+    by_ref: dict[str, str | None] = {}
+    for rv in c.get("reviews") or ():
+        if not isinstance(rv, dict) or rv.get("outcome") == "deferred":
+            continue
+        rv_scope = rv["review_scope"] if "review_scope" in rv else fallback
+        for ref in rv.get("refs") or ():
+            by_ref[ref] = rv_scope
+    return by_ref, fallback
+
+
 def _cursor_reviewed_claude(vault: Vault, c: dict, root: str,
                             reviewed: dict[tuple[str, str], dict[str | None, str]]) -> None:
     if c.get("harness") != "claude" or c.get("root") != root:
@@ -243,13 +258,14 @@ def _cursor_reviewed_claude(vault: Vault, c: dict, root: str,
     rc = c.get("reviewed_count") or 0
     if not isinstance(rc, int) or rc <= 0:
         return
-    scope = conversation_review.review_scope(vault, c)
+    by_ref, fallback = _ref_review_scopes(vault, c)
     repairs = {ref for item in (c.get("repair_pending") or {}).values() for ref in item.get("refs", [])}
     skip = repairs | conversation_state.deduped_refs(c)
     for r in (c.get("rounds") or [])[:rc]:
         ref, h = r.get("ref"), r.get("hash")
         uid = conversation_state.turn_key("claude", r.get("id", ""))
         if isinstance(ref, str) and raw.is_native(ref) and ref not in skip and h and raw.UUID_RE.fullmatch(uid):
+            scope = by_ref[ref] if ref in by_ref else fallback
             reviewed.setdefault((uid, h), {}).setdefault(scope, c["conversation_id"])
 
 
