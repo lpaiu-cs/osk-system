@@ -203,7 +203,7 @@ def _count_fork_duplicates(vault: Vault, paths: set[str]) -> int:
             except (OSError, ValueError):
                 continue
             if tkey is not None:
-                groups[(*tkey, m.group(3))].add(raw.record_name(rp))
+                groups[tkey].add(raw.record_name(rp))
         extra += sum(len(recs) - 1 for recs in groups.values() if len(recs) > 1)
     return extra
 

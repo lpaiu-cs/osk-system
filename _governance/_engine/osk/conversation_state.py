@@ -194,8 +194,14 @@ def range_text(s: dict, refs) -> str:
 
 
 def deduped_refs(s: dict) -> set[str]:
-    """다른 대화에서 같은 (UUID, 해시)로 이미 검토돼 작업자 없이 닫은 턴 좌표 집합(#442)."""
-    return set((s.get("deduped") or {}).keys())
+    """다른 대화에서 같은 (UUID, 해시)로 이미 검토돼 작업자 없이 닫은 턴 좌표 집합(#442).
+    저장된 `hash`가 있으면 현재 추적 중인 턴의 해시와 일치할 때만 유효하다."""
+    raw_map = s.get("deduped") or {}
+    if not raw_map:
+        return set()
+    hashes = {r["ref"]: r.get("hash") for r in s.get("rounds", []) if isinstance(r, dict) and "ref" in r}
+    return {ref for ref, info in raw_map.items()
+            if ref in hashes and (not isinstance(info, dict) or not info.get("hash") or info["hash"] == hashes[ref])}
 
 
 def advance_deduped(s: dict) -> int:

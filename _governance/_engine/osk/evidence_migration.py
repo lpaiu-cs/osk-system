@@ -652,9 +652,11 @@ def date_apply(vault: Vault, expect=None) -> dict:
 DEDUP_RULE = "포크 사본 중복 관측 줄 묶기 (v6.2 — #442)"
 
 
-def _fork_dup_groups(raw_lines: list[str], records: raw.Records) -> list[dict]:
-    """한 노드의 관측 절에서 서로 다른 기록의 같은 Claude `(UUID, user_sha256)` + 같은 입장 줄을 찾는다."""
-    groups: dict[tuple, list[tuple[int, str, str, str]]] = defaultdict(list)
+def _fork_dup_actions(raw_lines: list[str], records: raw.Records) -> list[dict]:
+    """한 노드의 관측 절에서 서로 다른 포크 기록이 같은 Claude `(UUID, user_sha256)`를 가리키는
+    줄을 정리한다(#442). 입장·내용이 모두 같은 줄만 제거하고, 내용이 다르거나 입장이 다른 줄은
+    관측 문구를 보존한 채 첫(정본) 기록의 좌표로만 통일한다."""
+    groups: dict[tuple, list[tuple[int, str, str, str, str, str, str]]] = defaultdict(list)
     for i in range(1, len(raw_lines)):
         line = raw_lines[i].rstrip("\r")
         m = evidence.LINE.match(line)
@@ -669,18 +671,28 @@ def _fork_dup_groups(raw_lines: list[str], records: raw.Records) -> list[dict]:
         except (OSError, ValueError):
             continue
         if tkey is not None:
-            groups[(*tkey, m.group(3))].append((i, raw.record_name(rp), m.group(2), line))
-    drops = []
-    for (harness, turn, _usha, stance), rows in groups.items():
-        if len({rec for _, rec, _, _ in rows}) < 2:
+            groups[tkey].append((i, raw.record_name(rp), m.group(1), m.group(2), m.group(3), m.group(4), line))
+    actions = []
+    for (_harness, turn, _usha), rows in groups.items():
+        if len({rec for _, rec, *_ in rows}) < 2:
             continue
-        _ki, kept_rec, kept_coord, kept_line = rows[0]
-        for li, rec, coord, line in rows[1:]:
-            if rec != kept_rec:
-                drops.append({"index": li, "turn": turn, "stance": stance,
-                              "kept_coordinate": kept_coord, "kept_line": kept_line,
-                              "dropped_coordinate": coord, "dropped_line": line})
-    return drops
+        kept_rec, kept_coord = rows[0][1], rows[0][3]
+        seen = {(st, " ".join(txt.split())): ln for _, rec, _, _, st, txt, ln in rows if rec == kept_rec}
+        for li, rec, day, coord, stance, txt, line in rows[1:]:
+            if rec == kept_rec:
+                continue
+            ckey = (stance, " ".join(txt.split()))
+            if ckey in seen:
+                actions.append({"action": "drop", "index": li, "turn": turn, "stance": stance,
+                                "kept_coordinate": kept_coord, "old_coordinate": coord,
+                                "old_line": line, "new_line": seen[ckey]})
+            else:
+                new_line = f"- {day} · `{kept_coord}` · {stance} — {txt}"
+                seen[ckey] = new_line
+                actions.append({"action": "unify", "index": li, "turn": turn, "stance": stance,
+                                "kept_coordinate": kept_coord, "old_coordinate": coord,
+                                "old_line": line, "new_line": new_line})
+    return actions
 
 
 def _dedup_node(vault: Vault, path: Path, node_id: str, records: raw.Records) -> dict | None:
@@ -695,23 +707,31 @@ def _dedup_node(vault: Vault, path: Path, node_id: str, records: raw.Records) ->
         return None
     head, section = body[:span[0]], body[span[0]:]
     raw_lines = section.split("\n")
-    drops = _fork_dup_groups(raw_lines, records)
-    if not drops:
+    actions = _fork_dup_actions(raw_lines, records)
+    if not actions:
         return None
-    drop_ix = {d["index"] for d in drops}
-    new_body = head + "\n".join(ln for i, ln in enumerate(raw_lines) if i not in drop_ix)
+    by_ix = {a["index"]: a for a in actions}
+    out_lines = []
+    for i, raw_line in enumerate(raw_lines):
+        act = by_ix.get(i)
+        if act is None:
+            out_lines.append(raw_line)
+        elif act["action"] == "unify":
+            cr = "\r" if raw_line.endswith("\r") else ""
+            out_lines.append(act["new_line"] + cr)
+    new_body = head + "\n".join(out_lines)
     new = data[:off] + new_body.encode("utf-8")
     item = {"path": posix_rel(path, vault.root), "id": node_id,
-            "before": sha256_bytes(data), "new": new, "drops": drops}
+            "before": sha256_bytes(data), "new": new, "actions": actions}
     if ((rechecks.evidence_span(new_body) or (None,))[0] != span[0]
             or rechecks.state(new) != rechecks.state(data)):
-        item.update(new=None, reason="중복 줄을 묶은 뒤 관측 절 경계나 관련 상태가 달라진다")
+        item.update(new=None, reason="중복 줄을 정리한 뒤 관측 절 경계나 관련 상태가 달라진다")
     return item
 
 
 def dedup_plan(vault: Vault) -> list[dict]:
-    """서로 다른 포크 기록의 같은 Claude `(UUID, user_sha256)` + 같은 입장 관측 줄이 겹친 노드 목록(#442).
-    같은 기록의 복수 관측이나 입장이 다른 줄(`지지` vs `조건`·`반례`)은 건드리지 않는다."""
+    """서로 다른 포크 기록이 같은 Claude `(UUID, user_sha256)`를 가리키는 관측 줄이 겹친 노드 목록(#442).
+    같은 기록의 복수 관측은 건드리지 않으며, 내용이 다른 줄은 삭제하지 않고 좌표만 정본 기록으로 통일한다."""
     idx, records = graph.Index(vault), raw.Records(vault)
     items = []
     for _name_, (path, kind) in sorted(idx.nodes.items()):
@@ -727,22 +747,25 @@ def dedup_plan(vault: Vault) -> list[dict]:
 
 
 def _dedup_manifest_lines(day: str, todo: list[dict], holds: list[str]) -> list[str]:
-    total = sum(len(it["drops"]) for it in todo)
+    dropped = sum(a["action"] == "drop" for it in todo for a in it["actions"])
+    unified = sum(a["action"] == "unify" for it in todo for a in it["actions"])
     head = [f"# 포크 사본 중복 관측 줄 이행 — {day}", "",
-            f"서로 다른 포크 기록이 같은 Claude 원본 턴(UUID·user_sha256)과 같은 입장을 가리키는 중복 줄을 묶는다. "
-            f"규칙 `{DEDUP_RULE}`. frontmatter·수정시간·관련 상태는 그대로다.", "",
-            f"## 대상 — 노드 {len(todo)}개 · 제거 줄 {total}개 · 보류 {len(holds)}", ""]
+            f"서로 다른 포크 기록이 같은 Claude 원본 턴(UUID·user_sha256)을 가리키는 관측 줄을 정리한다. "
+            f"규칙 `{DEDUP_RULE}`. 입장·내용이 모두 같은 줄만 제거하고, 내용이 다른 줄은 좌표만 정본 기록으로 "
+            "통일한다. frontmatter·수정시간·관련 상태는 그대로다.", "",
+            f"## 대상 — 노드 {len(todo)}개 · 제거 줄 {dropped}개 · 좌표 통일 {unified}개 · 보류 {len(holds)}", ""]
     for it in todo:
         head.append(f"### `{it['path']}`")
-        for d in it["drops"]:
-            head.append(f"- 유지 `{d['kept_coordinate']}` · 제거 `{d['dropped_coordinate']}` ({d['stance']}): {d['dropped_line']}")
+        for a in it["actions"]:
+            tag = "동일 줄 제거" if a["action"] == "drop" else "좌표 통일"
+            head.append(f"- {tag} `{a['old_coordinate']}`→`{a['kept_coordinate']}` ({a['stance']}): {a['old_line']}")
     head.extend(h.replace("` — ", "` → 보류 — ", 1) for h in holds)
     head.append("")
     return head
 
 
 def dedup_apply(vault: Vault, expect=None) -> dict:
-    """포크 사본 중복 관측 줄을 묶는다. 전수 목록과 이행 기록을 먼저 남긴 뒤 쓰고,
+    """포크 사본 중복 관측 줄을 정리한다. 전수 목록과 이행 기록을 먼저 남긴 뒤 쓰고,
     로컬 증류 저널의 보존 문단·출처 해시도 함께 이어 적는다."""
     with core.mutation_lock(vault):
         items = dedup_plan(vault)
@@ -758,24 +781,29 @@ def dedup_apply(vault: Vault, expect=None) -> dict:
         head = _dedup_manifest_lines(day, todo, holds)
         core.atomic_write(manifest, "\n".join(head).encode("utf-8"))
         regions = sorted({r for it in todo for r in approvals.containing_regions(vault, it["path"])})
-        total_drops = 0
+        total_lines = total_dropped = total_unified = 0
         for it in todo:
             path = vault.root / it["path"]
             if sha256_bytes(path.read_bytes()) != it["before"]:
                 raise RuntimeError(f"계획 뒤에 바뀐 노드 — 멈췄다: {it['path']}")
-            n_drops = len(it["drops"])
+            n_drop = sum(a["action"] == "drop" for a in it["actions"])
+            n_uni = sum(a["action"] == "unify" for a in it["actions"])
             after_hash = sha256_bytes(it["new"])
             core.ledger_append(events_path(vault), {"kind": "transform", "source": it["path"], "dest": it["path"],
                                         "before": it["before"], "after": after_hash,
-                                        "rule": DEDUP_RULE, "note": f"제거 줄 {n_drops}"})
+                                        "rule": DEDUP_RULE, "note": f"제거 {n_drop} · 좌표 통일 {n_uni}"})
             core.atomic_write(path, it["new"])
             distillation.carry_date_fix(vault, it["id"], it["before"], after_hash,
-                                        [(d["dropped_line"], d["kept_line"]) for d in it["drops"]])
-            total_drops += n_drops
-        close = ["## 결과", "", f"- 쓴 노드 {len(todo)}개 · 제거 줄 {total_drops}개 · 보류 {len(holds)}",
+                                        [(a["old_line"], a["new_line"]) for a in it["actions"]])
+            total_lines += len(it["actions"])
+            total_dropped += n_drop
+            total_unified += n_uni
+        close = ["## 결과", "",
+                 f"- 쓴 노드 {len(todo)}개 · 제거 줄 {total_dropped}개 · 좌표 통일 {total_unified}개 · 보류 {len(holds)}",
                  "- 보호영역: " + (", ".join(regions) + " — 사용자 승인(`osk approve`)이 필요하다"
                                   if regions else "없음"), "", "### 보류", "", *(holds or ["없음"]), ""]
         core.atomic_write(manifest, ("\n".join(head) + "\n" + "\n".join(close)).encode("utf-8"))
-    return {"ok": True, "nodes": len(todo), "lines": total_drops, "holds": len(holds),
-            "protected_regions": regions, "manifest": posix_rel(manifest, vault.root),
+    return {"ok": True, "nodes": len(todo), "lines": total_lines, "dropped": total_dropped,
+            "unified": total_unified, "holds": len(holds), "protected_regions": regions,
+            "manifest": posix_rel(manifest, vault.root),
             "after": {it["path"]: sha256_bytes(it["new"]) for it in todo}}

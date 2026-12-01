@@ -670,7 +670,8 @@ print(json.dumps({'record': st['record'], 'refs': st['pending_refs'], 'appended'
         self.assertEqual(c_child["coordinate"], c_parent["coordinate"])
         self.assertIsNone(raw.locate_record(VAULT, conversation_state.record_name("claude", child)))
 
-        # Different user words under the same UUID must NOT reuse parent's round.
+        # Different user words under the same UUID must NOT reuse parent's round,
+        # AND distillation.discover must NOT advertise parent/child's un-ACKable proof before diff cites.
         d_head = claude_round(diff, 91)
         for r in d_head:
             r["uuid"] = str(_uuid.uuid5(_uuid.NAMESPACE_URL, self.sid + "-dhead-" + r["uuid"]))
@@ -678,7 +679,28 @@ print(json.dumps({'record': st['record'], 'refs': st['pending_refs'], 'appended'
         rows_diff = json.loads(json.dumps([dict(r, sessionId=diff) for r in rows]))
         rows_diff[0]["message"]["content"] = "completely different words"
         p_diff.write_text("".join(json.dumps(r) + "\n" for r in (d_head + rows_diff)), encoding="utf-8")
-        self.assertTrue(conversation_capture.capture(VAULT, "claude", diff, str(p_diff), diff, "00_Scope/W1")["ok"])
+        st_diff = conversation_capture.capture(VAULT, "claude", diff, str(p_diff), diff, "00_Scope/W1")
+        self.assertTrue(st_diff["ok"], st_diff)
+
+        # Child distills using the reused round: discover finds it for child (same user_sha256),
+        # does NOT return it for diff (different user_sha256), and child ACK accepts it!
+        dkey = self.sid + "-fork-distill"
+        self.addCleanup(D._job_path(VAULT, dkey).unlink, missing_ok=True)
+        saved = D.create_node(VAULT, {"key": dkey, "sources": [c_child["round_ref"]], "hub": "W1"},
+                              title=self.sid + "-fork-node", summary="reused fork evidence",
+                              body=evidenced("Preserved via reused fork citation.", c_child["round_ref"]),
+                              drafter="test-model", space="00_Scope/W1")
+        self.assertEqual(saved["distillation"]["status"], "complete", saved)
+        disc_child = D.discover(VAULT, st_child["pending_refs"])
+        self.assertTrue(any(p["key"] == dkey for p in disc_child["proofs"]), disc_child)
+        disc_diff = D.discover(VAULT, st_diff["pending_refs"])
+        self.assertFalse(any(p["key"] == dkey for p in disc_diff["proofs"]), disc_diff)
+        conversation_review.acknowledge(VAULT, "claude", child, st_child["through"], "preserved",
+                                        "Preserved via reused fork round.", [{"key": dkey}])
+        self.assertEqual(conversation_review.review_status(VAULT, "claude", child, st_child["through"])["status"],
+                         "complete")
+
+        # Now diff cites its own changed turn -> creates its own round instead of reusing parent's.
         c_diff = conversation_cite.cite(VAULT, f"claude/{diff}", turn=uid)
         self.assertFalse(c_diff["reused"], c_diff)
         self.assertNotEqual(c_diff["round_ref"], c_parent["round_ref"])
@@ -695,18 +717,3 @@ print(json.dumps({'record': st['record'], 'refs': st['pending_refs'], 'appended'
         ca2 = conversation_cite.cite(VAULT, f"antigravity/{ag2}", turn="0")
         self.assertFalse(ca2["reused"])
         self.assertNotEqual(ca1["round_ref"], ca2["round_ref"])
-
-        # Child distills using the reused round: discover finds it, and ACK accepts it!
-        dkey = self.sid + "-fork-distill"
-        self.addCleanup(D._job_path(VAULT, dkey).unlink, missing_ok=True)
-        saved = D.create_node(VAULT, {"key": dkey, "sources": [c_child["round_ref"]], "hub": "W1"},
-                              title=self.sid + "-fork-node", summary="reused fork evidence",
-                              body=evidenced("Preserved via reused fork citation.", c_child["round_ref"]),
-                              drafter="test-model", space="00_Scope/W1")
-        self.assertEqual(saved["distillation"]["status"], "complete", saved)
-        disc = D.discover(VAULT, st_child["pending_refs"])
-        self.assertTrue(any(p["key"] == dkey for p in disc["proofs"]), disc)
-        conversation_review.acknowledge(VAULT, "claude", child, st_child["through"], "preserved",
-                                        "Preserved via reused fork round.", [{"key": dkey}])
-        self.assertEqual(conversation_review.review_status(VAULT, "claude", child, st_child["through"])["status"],
-                         "complete")

@@ -14,7 +14,8 @@ import hashlib
 import json
 from pathlib import Path
 
-from . import contract, conversation_state, evidence, graph, nodefile, prose, raw, secrets, write, placement
+from . import (contract, conversation_capture, conversation_state, evidence, graph, nodefile, prose, raw, secrets,
+               transcripts, write, placement)
 from .core import local_lock_path, mutation_lock, posix_rel, resolve_in_root, sha256_bytes, sha256_file
 from .vault import Vault
 
@@ -324,8 +325,53 @@ def status(vault: Vault, key: str) -> dict:
 
 
 
-def _discover_wanted(vault: Vault, raw_refs: list[str], idx) -> set[str]:
-    """`discover`가 대조할 인용 완료 출처 집합 — Claude 포크 재사용 기록의 `native`도 함께 찾는다(#442)."""
+def _claude_user_hashes(vault: Vault, sid: str, want_uuids: set[str]) -> dict[str, str]:
+    """읽기 전용으로 Claude 대화의 원본 전사에서 각 턴 UUID의 유효 `user_sha256`을 계산한다(#442).
+    `mutation_lock` 안에서 불리므로 `state_lock`은 잡지 않으며, 전사가 없으면 빈 딕셔너리를 돌려준다."""
+    try:
+        p = conversation_state.state_path(vault, "claude", sid)
+        s = conversation_state.load_state(vault, p, "claude", sid)
+        source = conversation_capture.locate_transcript(vault, "claude", sid, s.get("capture_path") or s["transcript_path"])
+        if not (source and Path(source).is_file()):
+            return {}
+        parsed = transcripts.read(source, "claude", sid, rules=conversation_capture.turn_rules(s))
+    except (OSError, ValueError, KeyError):
+        return {}
+    shown = parsed.get("dialogue_v1") or {}
+    last_user, out = "", {}
+    for r in parsed["rounds"]:
+        u = shown.get(r["id"], r)["user"]
+        if u.strip():
+            last_user = u
+        uid = conversation_state.turn_key("claude", r["id"])
+        if uid in want_uuids:
+            effective = u if u.strip() else last_user
+            if effective.strip():
+                out[uid] = sha256_bytes(effective.encode("utf-8"))
+    return out
+
+
+def _fork_wanted_natives(vault: Vault, missing: list[tuple[str, str]]) -> dict[str, set[str]]:
+    """미인용 Claude UUID 턴 중 다른 기록에 같은 `(UUID, user_sha256)`으로 인용된 `native → {user_sha256}`(#442)."""
+    cand = raw.find_cited_claude_turns(vault, {uid for _, uid in missing})
+    if not cand:
+        return {}
+    by_conv: dict[str, set[str]] = {}
+    for sid, uid in missing:
+        if uid in cand:
+            by_conv.setdefault(sid, set()).add(uid)
+    fork_wanted: dict[str, set[str]] = {}
+    for sid, uids in by_conv.items():
+        actual = _claude_user_hashes(vault, sid, uids)
+        for uid, expected_sha in actual.items():
+            for other_native, usha in cand.get(uid, ()):
+                if usha == expected_sha:
+                    fork_wanted.setdefault(other_native, set()).add(expected_sha)
+    return fork_wanted
+
+
+def _discover_wanted(vault: Vault, raw_refs: list[str], idx) -> tuple[set[str], dict[str, set[str]]]:
+    """`discover`가 대조할 인용 완료 출처 집합 — Claude 포크 재사용은 `user_sha256`까지 일치할 때만 묶는다(#442)."""
     native = [ref for ref in raw_refs if raw.is_native(ref)]
     cited = set()
     for record in {conversation_state.record_name(*ref.split(":", 3)[1:3]) for ref in native}:
@@ -333,14 +379,24 @@ def _discover_wanted(vault: Vault, raw_refs: list[str], idx) -> set[str]:
         text = raw.read_exact(path) if path else ""
         cited |= {raw.cited_native(text[a:b]) for a, b in raw.round_spans(text).values()}
     wanted = {ref for ref in native if ref in cited}
-    missing_uuids = {ref.split(":", 3)[3] for ref in native if ref not in cited
-                     and ref.startswith("native:claude:") and raw.UUID_RE.fullmatch(ref.split(":", 3)[3])}
-    if missing_uuids:
-        wanted |= raw.find_cited_natives(vault, "claude", missing_uuids)
+    missing = [(parts[2], parts[3]) for ref in native if ref not in cited
+               and ref.startswith("native:claude:") and len(parts := ref.split(":", 3)) == 4
+               and raw.UUID_RE.fullmatch(parts[3])]
+    fork_wanted = _fork_wanted_natives(vault, missing) if missing else {}
     wanted |= {_source(vault, ref, idx)["ref"] for ref in raw_refs if not raw.is_native(ref)}
     if any("#" not in ref for ref in wanted if not raw.is_native(ref)):
         raise write.WriteError("proof discovery accepts exact raw round references only")
-    return wanted
+    return wanted, fork_wanted
+
+
+def _job_matches_wanted(vault: Vault, job: dict, wanted: set[str], fork_wanted: dict[str, set[str]]) -> bool:
+    for source in job["sources"]:
+        if raw.canonical_ref(vault, source["ref"]) in wanted:
+            return True
+        nat = source.get("native")
+        if nat and (nat in wanted or source.get("native_user") in fork_wanted.get(nat, ())):
+            return True
+    return False
 
 
 def discover(vault: Vault, raw_refs: list[str], limit: int = 8, scan_limit: int = 256, since=None) -> dict:
@@ -352,8 +408,8 @@ def discover(vault: Vault, raw_refs: list[str], limit: int = 8, scan_limit: int 
     with mutation_lock(vault):
         idx = graph.Index(vault)
         nodefile.require_complete(idx)
-        wanted = _discover_wanted(vault, raw_refs, idx)
-        if not wanted:
+        wanted, fork_wanted = _discover_wanted(vault, raw_refs, idx)
+        if not wanted and not fork_wanted:
             return {"proofs": [], "errors": [], "scanned": 0, "truncated": False}
         # Preserve local_lock_path's vault-specific fallback suffix; in a shared
         # git directory, canonical _job_path(key) below still excludes other ROOTs.
@@ -382,9 +438,7 @@ def discover(vault: Vault, raw_refs: list[str], limit: int = 8, scan_limit: int 
                     continue
                 if job.get("version") not in (1, 2):
                     raise ValueError("unsupported journal version")
-                if not wanted.intersection(
-                        {raw.canonical_ref(vault, source["ref"]) for source in job["sources"]}
-                        | {source["native"] for source in job["sources"] if source.get("native")}):
+                if not _job_matches_wanted(vault, job, wanted, fork_wanted):
                     continue
                 target = resolve_in_root(vault, job["target"]["path"])
                 if target is None or placement.space_of(vault, target)[0] not in ("scope", "person"):

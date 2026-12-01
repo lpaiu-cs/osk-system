@@ -41,7 +41,7 @@ v6.2.0 adds an adaptive session-start knowledge map (MOC), derived hub link prev
   python _governance/_engine/scripts/setup.py doctor --vault
   ```
 
-  - If the report warns on `관측 줄 날짜를 원본 턴의 날로 맞춤 (v6.2)` or `포크 사본 중복 관측 줄 묶기 (v6.2)`, run `python _governance/_engine/scripts/setup.py doctor --migrate` (inspect the plan, then rerun after approval) to clean them in place without altering `updated`, triggering rechecks, or breaking distillation receipts; lines without a local transcript and lines with distinct stances (`지지` vs `조건`/`반례`) are left untouched.
+  - If the report warns on `관측 줄 날짜를 원본 턴의 날로 맞춤 (v6.2)` or `포크 사본 중복 관측 줄 묶기 (v6.2)`, run `python _governance/_engine/scripts/setup.py doctor --migrate` (inspect the plan, then rerun after approval) to clean them in place without altering `updated`, triggering rechecks, or breaking distillation receipts; lines without a local transcript are left untouched, and fork cleanup drops only lines with identical stance and text while unifying the coordinate on lines with distinct text or stances (`지지` vs `조건`/`반례`) without losing observations.
   - If the report includes a `허브 요약` item, inspect each listed hub's child nodes and update its `summary` (≤80 characters) to concrete child topic keywords with `update_node(name=..., summary=...)`, then run `run_validators`. New or edited hubs with boilerplate summaries also receive a non-blocking `hub_summary_note` hint on write.
 
 ## From v6.0 to v6.1

@@ -428,12 +428,13 @@ def find_cited_by_turn(vault: Vault, harness: str, turn: str,
     return None
 
 
-def find_cited_natives(vault: Vault, harness: str, turns: set[str]) -> set[str]:
-    """`turns` 가운데 어느 인용 기록에라도 인용된 원본 턴들의 `native_ref` 집합(#442)."""
+def find_cited_claude_turns(vault: Vault, turns: set[str]) -> dict[str, list[tuple[str, str]]]:
+    """`turns` 가운데 인용 기록에 실린 Claude 턴마다 `[(native_ref, user_sha256), ...]`를 찾는다(#442).
+    `user_sha256`이 없는(호출자 직접 입력) 인용은 교차 대화 매칭 대상에서 제외한다."""
     if not turns:
-        return set()
+        return {}
     needles = [t.encode("utf-8") for t in turns]
-    out = set()
+    out: dict[str, list[tuple[str, str]]] = {}
     for path in all_record_files(vault):
         try:
             data = path.read_bytes()
@@ -447,8 +448,10 @@ def find_cited_natives(vault: Vault, harness: str, turns: set[str]) -> set[str]:
                 header = cited_header(text[start:end])
             except ValueError:
                 continue
-            if header and header["harness"] == harness and header["turn"] in turns:
-                out.add(native_ref(header["harness"], header["conversation"], header["turn"]))
+            usha = header.get("user_sha256") if header else None
+            if header and header["harness"] == "claude" and header["turn"] in turns and isinstance(usha, str) and usha:
+                nref = native_ref(header["harness"], header["conversation"], header["turn"])
+                out.setdefault(header["turn"], []).append((nref, usha))
     return out
 
 

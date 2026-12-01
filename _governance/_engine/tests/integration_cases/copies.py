@@ -600,3 +600,46 @@ class CopyCases:
         reviewed_map = it._reviewed_claude_turns(VAULT)
         uid_r = tr[0]["uuid"]
         self.assertFalse(any(u == uid_r for u, _h in reviewed_map))
+
+        # #442 PR review P2 #3: Scope boundary — a turn closed in W1 (or unlanded) must NOT auto-close
+        # a fork explicitly landed in another scope (Capture), whereas an unlanded target DOES close.
+        s_w1, s_cap, s_unlanded = self.sid + "-sw1", self.sid + "-scap", self.sid + "-sunl"
+        self.forget(s_w1, s_cap, s_unlanded)
+        ts_head = stamp_uuids(self.sid + "-sh", stamped(claude_round(s_w1, 95), old - 5))
+        ts_shared = stamp_uuids(self.sid + "-ss", stamped(claude_round(s_w1, 96), old))
+        ts_uhead = stamp_uuids(self.sid + "-suh", stamped(claude_round(s_unlanded, 97), old - 5))
+        pw1, pcap, punl = (Path(TMP.name) / f"{x}.jsonl" for x in (s_w1, s_cap, s_unlanded))
+        write_jsonl(pcap, [dict(r, sessionId=s_cap) for r in ts_shared])
+        write_jsonl(punl, ts_uhead + [dict(r, sessionId=s_unlanded) for r in ts_shared])
+        write_jsonl(pw1, ts_head + ts_shared)
+        self.assertTrue(conversation_capture.capture(VAULT, "claude", s_cap, str(pcap), "cap-other", "00_Scope/Capture")["ok"])
+        st_unl = conversation_capture.capture(VAULT, "claude", s_unlanded, str(punl), "unlanded-key")
+        self.assertEqual((st_unl["space"], st_unl["captured_rounds"]), (None, 2), st_unl)
+        st_w1 = conversation_capture.capture(VAULT, "claude", s_w1, str(pw1), "w1-only", "00_Scope/W1")
+        self.assertEqual(st_w1["captured_rounds"], 2, st_w1)
+        conversation_review.acknowledge(VAULT, "claude", s_w1, st_w1["through"], "no_value", "closed in W1")
+        rev_scopes = it._reviewed_claude_turns(VAULT)
+        self.assertEqual(it._close_deduped_claude(VAULT, s_cap, rev_scopes)[0], 0,
+                         "explicitly different scope must not be auto-closed")
+        self.assertEqual(len(conversation_capture.status(VAULT, "claude", s_cap)["pending_refs"]), 1)
+        self.assertEqual(it._close_deduped_claude(VAULT, s_unlanded, rev_scopes)[0], 1,
+                         "unlanded target closes against reviewed owner")
+        self.assertEqual(len(conversation_capture.status(VAULT, "claude", s_unlanded)["pending_refs"]), 1)
+
+        # #442 PR review P2 #2: _drop_fork_rewound clears deduped marks for dropped turns, and
+        # deduped_refs binds each entry to the deduplicated turn hash so changed words are never skipped.
+        at = time.time() - 2 * 86400
+        rw_parent, rw_path, rw_orig = self.fork(at, at + 100)
+        self.forget(rw_parent, self.sid + "-r")
+        with conversation_state.state_lock(VAULT, "claude", rw_parent) as lp:
+            srw = conversation_state.load_state(VAULT, lp, "claude", rw_parent)
+            dropped_ref = srw["rounds"][1]["ref"]
+            srw["deduped"] = {dropped_ref: {"by": "other", "hash": srw["rounds"][1]["hash"], "at": "2026-11-01T00:00:00+09:00"}}
+            conversation_state.save_state(lp, srw)
+        copies = it._copies_by_parent(VAULT)[("claude", rw_parent)]
+        self.assertEqual(it._drop_fork_rewound(VAULT, "claude", rw_parent, copies), 2)
+        srw_after = conversation_state.load_state(VAULT, conversation_state.state_path(VAULT, "claude", rw_parent), "claude", rw_parent)
+        self.assertNotIn("deduped", srw_after)
+        # Even if a stale deduped entry had an old hash, deduped_refs ignores it when the round's hash differs.
+        srw_after["deduped"] = {srw_after["rounds"][0]["ref"]: {"by": "other", "hash": "sha256:" + "0" * 64}}
+        self.assertEqual(conversation_state.deduped_refs(srw_after), set())

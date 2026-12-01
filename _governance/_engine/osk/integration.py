@@ -221,6 +221,13 @@ def _drop_fork_rewound(vault: Vault, harness: str, conversation_id: str, copies:
         start = found["start"]
         dropped = [r["id"] for r in s["rounds"][start:]]
         s["rounds"] = s["rounds"][:start]
+        if s.get("deduped"):
+            live = {r["ref"] for r in s["rounds"]}
+            for ref in list(s["deduped"]):
+                if ref not in live:
+                    s["deduped"].pop(ref, None)
+            if not s["deduped"]:
+                s.pop("deduped", None)
         s["snapshots"] = {t: v for t, v in s["snapshots"].items() if v.get("repair_refs") or v["count"] <= start}
         if s["rounds"]:
             s["snapshots"].setdefault(conversation_state.snapshot(s), {"count": len(s["rounds"]), "prompt_count": s["prompt_count"]})
@@ -229,41 +236,55 @@ def _drop_fork_rewound(vault: Vault, harness: str, conversation_id: str, copies:
         return len(dropped)
 
 
-def _cursor_reviewed_claude(c: dict, root: str, reviewed: dict[tuple[str, str], str]) -> None:
+def _cursor_reviewed_claude(vault: Vault, c: dict, root: str,
+                            reviewed: dict[tuple[str, str], dict[str | None, str]]) -> None:
     if c.get("harness") != "claude" or c.get("root") != root:
         return
     rc = c.get("reviewed_count") or 0
     if not isinstance(rc, int) or rc <= 0:
         return
+    scope = conversation_review.review_scope(vault, c)
     repairs = {ref for item in (c.get("repair_pending") or {}).values() for ref in item.get("refs", [])}
     skip = repairs | conversation_state.deduped_refs(c)
     for r in (c.get("rounds") or [])[:rc]:
         ref, h = r.get("ref"), r.get("hash")
         uid = conversation_state.turn_key("claude", r.get("id", ""))
         if isinstance(ref, str) and raw.is_native(ref) and ref not in skip and h and raw.UUID_RE.fullmatch(uid):
-            reviewed.setdefault((uid, h), c["conversation_id"])
+            reviewed.setdefault((uid, h), {}).setdefault(scope, c["conversation_id"])
 
 
-def _reviewed_claude_turns(vault: Vault) -> dict[tuple[str, str], str]:
-    """이 vault의 Claude 커서들에서 이미 검토가 끝난 `(턴 UUID, 해시) → 검토한 대화 ID`(#442).
+def _reviewed_claude_turns(vault: Vault) -> dict[tuple[str, str], dict[str | None, str]]:
+    """이 vault의 Claude 커서들에서 이미 검토가 끝난 `(턴 UUID, 해시) → {유효 scope: 검토한 대화 ID}`(#442).
     복구 대기 중인 턴과 다른 대화에서 중복 닫힘(`deduped`)으로 넘어간 턴은 원 검토자가 아니므로 뺀다."""
     probe = conversation_state.state_path(vault, "claude", "inventory")
     prefix = "-".join(probe.name.split("-")[:3]) + "-"
     root = str(vault.root.resolve())
-    reviewed: dict[tuple[str, str], str] = {}
+    reviewed: dict[tuple[str, str], dict[str | None, str]] = {}
     for p in sorted(probe.parent.glob(prefix + "*.json"), key=lambda q: (q.stat().st_mtime_ns, q.name)):
         try:
-            _cursor_reviewed_claude(json.loads(p.read_text(encoding="utf-8")), root, reviewed)
+            _cursor_reviewed_claude(vault, json.loads(p.read_text(encoding="utf-8")), root, reviewed)
         except (OSError, ValueError):
             continue
     return reviewed
 
 
+def _match_reviewed_owner(by_scope: dict[str | None, str] | None, target_scope: str | None, sid: str) -> str | None:
+    """유효 착지(scope) 경계 안에서 이 턴을 이미 검토한 다른 대화 ID를 고른다(#442).
+    명시적으로 착지한 대화는 같은 scope에서 검토된 경우만 닫고, 미착지 대화는 어느 검토와도 맞춘다."""
+    if not by_scope:
+        return None
+    if target_scope is not None:
+        owner = by_scope.get(target_scope)
+        return owner if owner and owner != sid else None
+    return next((cid for cid in by_scope.values() if cid and cid != sid), None)
+
+
 def _close_deduped_claude(vault: Vault, sid: str,
-                          reviewed: dict[tuple[str, str], str]) -> tuple[int, dict | None]:
-    """다른 대화에서 같은 `(UUID, 해시)`로 이미 검토된 미검토 Claude 턴을 작업자 없이 닫는다(#442)."""
+                          reviewed: dict[tuple[str, str], dict[str | None, str]]) -> tuple[int, dict | None]:
+    """같은 유효 scope의 다른 대화에서 같은 `(UUID, 해시)`로 이미 검토된 미검토 Claude 턴을 닫는다(#442)."""
     with conversation_state.state_lock(vault, "claude", sid) as p:
         s = conversation_state.load_state(vault, p, "claude", sid)
+        target_scope = conversation_review.review_scope(vault, s)
         lost = set((s.get("source_lost") or {}).get("refs", []))
         existing = conversation_state.deduped_refs(s)
         added = {}
@@ -271,9 +292,9 @@ def _close_deduped_claude(vault: Vault, sid: str,
             ref, h = r["ref"], r.get("hash")
             if not (raw.is_native(ref) and ref not in lost and ref not in existing and h):
                 continue
-            owner = reviewed.get((conversation_state.turn_key("claude", r["id"]), h))
-            if owner and owner != sid:
-                added[ref] = {"by": owner}
+            owner = _match_reviewed_owner(reviewed.get((conversation_state.turn_key("claude", r["id"]), h)), target_scope, sid)
+            if owner:
+                added[ref] = {"by": owner, "hash": h}
         if not added:
             return 0, None
         now = core.now_iso()

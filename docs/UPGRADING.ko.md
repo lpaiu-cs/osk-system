@@ -34,7 +34,7 @@ v6.2.0은 세션 시작 적응형 지식 지도(MOC), 허브 `read_node` 파생 
   python _governance/_engine/scripts/setup.py doctor --vault
   ```
 
-  - 보고에 `관측 줄 날짜를 원본 턴의 날로 맞춤 (v6.2)` 또는 `포크 사본 중복 관측 줄 묶기 (v6.2)` 경고가 있으면 `python _governance/_engine/scripts/setup.py doctor --migrate`(계획 확인 → 승인 뒤 재실행)로 관련 상태·`updated`·증류 영수증을 건드리지 않고 일괄 정리한다. 전사가 없는 기기의 날짜 줄이나 입장이 다른(`지지` vs `조건`·`반례`) 관측 줄은 그대로 둔다.
+  - 보고에 `관측 줄 날짜를 원본 턴의 날로 맞춤 (v6.2)` 또는 `포크 사본 중복 관측 줄 묶기 (v6.2)` 경고가 있으면 `python _governance/_engine/scripts/setup.py doctor --migrate`(계획 확인 → 승인 뒤 재실행)로 관련 상태·`updated`·증류 영수증을 건드리지 않고 일괄 정리한다. 전사가 없는 기기의 날짜 줄은 그대로 두며, 포크 중복 정리에서는 입장·내용이 모두 같은 줄만 제거하고 내용이 다르거나 입장이 다른(`지지` vs `조건`·`반례`) 줄은 문구를 보존한 채 좌표만 정본 기록으로 통일한다.
   - 보고에 `허브 요약` 항목이 있으면 나열된 허브의 하위 노드를 확인해 `update_node(name=..., summary=...)`로 구체적 주제어(80자 이내)로 고치고 `run_validators`로 확인한다. 앞으로 허브를 만들거나 고칠 때도 상투어 요약에는 비차단 `hub_summary_note` 안내가 함께 붙는다.
 
 ## v6.0에서 v6.1로

@@ -1050,13 +1050,15 @@ class RecheckCases:
             ref_b1 = f'{rel_b}#1'
 
             # Node has:
-            # 1) Cross-record duplicate with SAME stance (ca1 지지 + cb1 지지) -> cb1 dropped!
-            # 2) Same-record second point (ca1 지지 point 2) -> KEPT!
-            # 3) Cross-record DIFFERENT stance (ca2 지지 + cb2 조건) -> BOTH KEPT!
+            # 1) Cross-record IDENTICAL stance + IDENTICAL text (ca1 지지 + cb1 지지 same text) -> cb1 dropped!
+            # 2) Cross-record IDENTICAL stance + DIFFERENT text (cb1 지지 distinct fact) -> KEPT with coordinate unified to ca1!
+            # 3) Same-record second point (ca1 지지 point 2) -> KEPT!
+            # 4) Cross-record DIFFERENT stance (ca2 지지 + cb2 조건) -> BOTH KEPT with cb2 coordinate unified to ca2!
             body = (f'Fork dedup test.\\n\\n# 관측\\n\\n'
                     f'- 2026-11-09 · `{ca1}` · 지지 — point one from A\\n'
                     f'- 2026-11-09 · `{ca1}` · 지지 — point two from A\\n'
-                    f'- 2026-11-09 · `{cb1}` · 지지 — duplicate from fork B\\n'
+                    f'- 2026-11-09 · `{cb1}` · 지지 — point one from A\\n'
+                    f'- 2026-11-09 · `{cb1}` · 지지 — distinct fact from fork B\\n'
                     f'- 2026-11-10 · `{ca2}` · 지지 — support from A\\n'
                     f'- 2026-11-10 · `{cb2}` · 조건 — condition from fork B')
             saved = D.create_node(VAULT, {'key': 'fork-dedup-target', 'sources': [ref_b1], 'hub': 'W1'},
@@ -1083,21 +1085,24 @@ class RecheckCases:
             done, code = doctor.migrate(VAULT)
             assert code == 0, done
             applied = [a for a in done['applied'] if '포크 사본 중복 관측 줄 묶기' in a['migration']]
-            assert len(applied) == 1 and applied[0]['nodes'] == 1 and applied[0]['lines'] == 1, applied
+            assert (len(applied) == 1 and applied[0]['nodes'] == 1
+                    and applied[0]['dropped'] == 1 and applied[0]['unified'] == 2), applied
             assert (VAULT.root / applied[0]['manifest']).is_file()
 
             after_bytes = npath.read_bytes()
             after_node = contract.parse(npath)
             assert after_node.meta['updated'] == before_updated
             assert rechecks.state(after_bytes) == before_state
-            assert f'`{ca1}` · 지지 — point one from A' in after_node.body
-            assert f'`{ca1}` · 지지 — point two from A' in after_node.body
-            assert f'`{cb1}` · 지지 — duplicate from fork B' not in after_node.body
-            assert f'`{ca2}` · 지지 — support from A' in after_node.body
-            assert f'`{cb2}` · 조건 — condition from fork B' in after_node.body
+            assert after_node.body.count(f'- 2026-11-09 · `{ca1}` · 지지 — point one from A') == 1
+            assert f'- 2026-11-09 · `{ca1}` · 지지 — point two from A' in after_node.body
+            assert f'- 2026-11-09 · `{ca1}` · 지지 — distinct fact from fork B' in after_node.body
+            assert f'`{cb1}`' not in after_node.body
+            assert f'- 2026-11-10 · `{ca2}` · 지지 — support from A' in after_node.body
+            assert f'- 2026-11-10 · `{ca2}` · 조건 — condition from fork B' in after_node.body
+            assert f'`{cb2}`' not in after_node.body
 
-            # Historical synchronized receipt referencing dropped cb1 stays structurally intact,
-            # AND both local distillation journals remain complete!
+            # Historical synchronized receipt referencing dropped/unified cb1 stays structurally intact,
+            # AND both local distillation journals remain complete with distinct fact preserved!
             assert D.structure(VAULT, hist_receipt) is None, D.structure(VAULT, hist_receipt)
             assert D.status(VAULT, 'fork-dedup-target')['status'] == 'complete', D.status(VAULT, 'fork-dedup-target')
             assert D.status(VAULT, 'fork-dedup-down')['status'] == 'complete', D.status(VAULT, 'fork-dedup-down')
