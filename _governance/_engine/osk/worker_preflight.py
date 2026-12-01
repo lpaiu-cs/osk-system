@@ -11,7 +11,8 @@ from pathlib import Path
 import re
 import subprocess
 import threading
-from . import conversation_state, native_cli
+import time
+from . import core, conversation_state, native_cli
 from . import harness as adapters
 from .vault import Vault
 
@@ -39,10 +40,13 @@ CLAUDE_PERMISSION_MODES = ('acceptEdits', 'auto', 'bypassPermissions', 'default'
 FORK_TOOLS = rf'^(?!(mcp__{adapters.MCP_NAME}__.*|ToolSearch)$).*$'
 
 
+FORK_DENY_REASON = (f'osk fork review: only mcp__{adapters.MCP_NAME}__* tools are available here. '
+                    'Continue the review with them.')
+
+
 FORK_DENY = json.dumps({'hookSpecificOutput': {
     'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',
-    'permissionDecisionReason': f'osk fork review: only mcp__{adapters.MCP_NAME}__* tools are available here. '
-                                'Continue the review with them.'}})
+    'permissionDecisionReason': FORK_DENY_REASON}})
 
 
 FORK_HOOK = {'type': 'command', 'command': f"echo '{FORK_DENY}'"}
@@ -244,8 +248,93 @@ def codex_trusted(cwd: str, config: dict) -> bool:
         for k, v in projects.items() if os.path.normcase(os.path.normpath(k)) == key} == {'trusted'}
 
 
+def containment_path(vault: Vault) -> Path:
+    return vault.root / '.osk/fork-containment.json'
+
+
+def containment_breach(vault: Vault, harness: str) -> dict | None:
+    """Return a recorded harness-level containment breach (#323), failing closed on unreadable state."""
+    path = containment_path(vault)
+    if not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {'reason': f'{harness} fork containment state is unreadable; use in-session review'}
+    if not isinstance(data, dict):
+        return {'reason': f'{harness} fork containment state is invalid; use in-session review'}
+    entry = data.get(harness)
+    return entry if isinstance(entry, dict) and entry.get('reason') else None
+
+
+def record_containment_breach(vault: Vault, harness: str, version: str | None,
+                              tools: list[str], reason: str) -> dict:
+    """Persist a harness-level containment breach so future executions fail closed."""
+    entry = {'version': version, 'tools': list(tools), 'at': time.time(), 'reason': reason}
+    path = containment_path(vault)
+    with core.mutation_lock(vault):
+        try:
+            data = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
+        except (OSError, ValueError):
+            data = {}
+        if not isinstance(data, dict):
+            data = {}
+        data[harness] = entry
+        core.atomic_write(path, json.dumps(data, ensure_ascii=False, indent=2).encode('utf-8'))
+    return entry
+
+
+def _fork_tool_allowed(name: str) -> bool:
+    return name == 'ToolSearch' or name.startswith(f'mcp__{adapters.MCP_NAME}__')
+
+
+def claude_fork_command(command: list[str]) -> bool:
+    """True when `command` launches a Claude fork relying on `CLAUDE_FORK_SETTINGS` PreToolUse denial."""
+    for flag, value in zip(command, command[1:]):
+        if flag == '--settings' and value == CLAUDE_FORK_SETTINGS:
+            return True
+    return False
+
+
+def _disallowed_tool_uses(output: Path) -> list[str]:
+    violations: list[str] = []
+    for line in output.read_text(encoding='utf-8', errors='replace').splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict):
+            continue
+        msg = row.get('message')
+        blocks = msg.get('content') if isinstance(msg, dict) else row.get('content')
+        if not isinstance(blocks, list):
+            continue
+        for blk in blocks:
+            if not isinstance(blk, dict):
+                continue
+            if blk.get('type') in ('tool_use', 'server_tool_use', 'mcp_tool_use'):
+                name = str(blk.get('name') or '') or '<unnamed>'
+                if not _fork_tool_allowed(name) and name not in violations:
+                    violations.append(name)
+    return violations
+
+
+def audit_claude_fork(output: Path) -> dict:
+    """Post-hoc containment audit (#323): fail closed on any non-OSK tool_use.
+
+    Claude Code stream-json carries no tool-output-independent proof that PreToolUse
+    blocked execution before side effects; matching `FORK_DENY_REASON` in `tool_result`
+    is spoofable by an executed tool that echoes the reason and exits non-zero.
+    """
+    try:
+        violations = _disallowed_tool_uses(output)
+    except OSError as exc:
+        return {'ok': False, 'violations': [f'<unreadable stdout: {type(exc).__name__}>']}
+    return {'ok': not violations, 'violations': violations}
+
+
 def _check_version(harness: str, executable: str, expected: str | None, cwd: str, env: dict,
-                   require_version: bool, timeout: float) -> None:
+                   require_version: bool, timeout: float, *, check_verified: bool = True) -> None:
     version = cli_query(executable, ['--version'], cwd, env, timeout)
     if harness == 'antigravity':
         if version.returncode or not re.search(r'\d+\.\d+\.\d+', version.stdout):
@@ -254,10 +343,17 @@ def _check_version(harness: str, executable: str, expected: str | None, cwd: str
     if (version.returncode or require_version and not expected or
             expected and not re.search(r'(?<![\w.])' + re.escape(expected) + r'(?![\w.])', version.stdout)):
         raise ValueError('configured CLI version differs from the source harness; fork was not started')
+    if harness == 'claude' and check_verified:
+        claude = adapters.get('claude')
+        m = re.search(r'\d+\.\d+\.\d+(?:-[\w.]+)?', version.stdout or '')
+        actual = claude.parse_version(version.stdout) or (m.group(0) if m else expected)
+        if actual and adapters.newer(actual, claude.verified):
+            raise ValueError(
+                f'Claude Code {actual} is newer than fork-verified {claude.verified}; use in-session review')
 
 
 def preflight(vault: Vault, source: dict, executable: str, env: dict, *, require_version: bool = True,
-              timeout: float = 5) -> str:
+              timeout: float = 5, check_verified: bool = True) -> str:
     """Local authentication/version queries only; used by routing and rechecked before inference."""
     harness = source['harness']
     conversation_state.conversation_key(vault, harness, 'preflight')
@@ -283,7 +379,7 @@ def preflight(vault: Vault, source: dict, executable: str, env: dict, *, require
     if not cwd or not Path(cwd).is_dir():
         raise ValueError('source working directory is unavailable')
 
-    _check_version(harness, executable, expected, cwd, env, require_version, timeout)
+    _check_version(harness, executable, expected, cwd, env, require_version, timeout, check_verified=check_verified)
     if harness == 'antigravity':
         return executable
     if harness == 'codex':

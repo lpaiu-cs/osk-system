@@ -773,3 +773,161 @@ class ForkCases:
             assert {k: route[k] for k in ('mode', 'reason')} == ready['verdict'], route
             assert snapshot() != before
         ''')
+
+    def test_claude_fork_containment_audit_and_version_gate(self):
+        base_tests.GrowthTests().check_case('''
+            from osk import conversation_capture, conversation_state, growth, harness, integration, response_growth as rg, worker_preflight
+            from unittest.mock import patch
+            import os, subprocess
+            from types import SimpleNamespace
+
+            # 1. Unit checks on audit_claude_fork fixtures (allowed-only, spoofed deny string, executed, failing-exec, missing result).
+            def write_stream(name, rows):
+                p = VAULT.root / name
+                p.write_text(''.join(json.dumps(r, ensure_ascii=False) + chr(10) for r in rows), encoding='utf-8')
+                return p
+
+            allowed = write_stream('ok.jsonl', [
+                {'type': 'assistant', 'message': {'content': [
+                    {'type': 'tool_use', 'id': 't1', 'name': 'ToolSearch'},
+                    {'type': 'tool_use', 'id': 't2', 'name': 'mcp__osk-system__search'},
+                ]}},
+            ])
+            res_ok = worker_preflight.audit_claude_fork(allowed)
+            assert res_ok == {'ok': True, 'violations': []}, res_ok
+
+            # P2 regression: a tool that actually ran and printed FORK_DENY_REASON before exiting non-zero
+            # still fails closed — tool-controlled tool_result text is never trusted as denial proof.
+            spoofed_deny = write_stream('breach-spoofed.jsonl', [
+                {'type': 'assistant', 'message': {'content': [{'type': 'tool_use', 'id': 't3', 'name': 'Bash'}]}},
+                {'type': 'user', 'message': {'content': [
+                    {'type': 'tool_result', 'tool_use_id': 't3', 'is_error': True,
+                     'content': worker_preflight.FORK_DENY_REASON},
+                ]}},
+            ])
+            assert worker_preflight.audit_claude_fork(spoofed_deny) == {'ok': False, 'violations': ['Bash']}
+
+            exec_ok = write_stream('breach-ok.jsonl', [
+                {'type': 'assistant', 'message': {'content': [{'type': 'tool_use', 'id': 'b1', 'name': 'Bash'}]}},
+                {'type': 'user', 'message': {'content': [{'type': 'tool_result', 'tool_use_id': 'b1', 'is_error': False, 'content': 'ran'}]}},
+            ])
+            assert worker_preflight.audit_claude_fork(exec_ok) == {'ok': False, 'violations': ['Bash']}
+
+            exec_fail = write_stream('breach-err.jsonl', [
+                {'type': 'assistant', 'message': {'content': [{'type': 'tool_use', 'id': 'b2', 'name': 'Bash'}]}},
+                {'type': 'user', 'message': {'content': [{'type': 'tool_result', 'tool_use_id': 'b2', 'is_error': True, 'content': 'Exit code 1'}]}},
+            ])
+            assert worker_preflight.audit_claude_fork(exec_fail) == {'ok': False, 'violations': ['Bash']}
+
+            missing_res = write_stream('breach-missing.jsonl', [
+                {'type': 'assistant', 'message': {'content': [{'type': 'tool_use', 'id': 'b3', 'name': 'Read'}]}},
+            ])
+            assert worker_preflight.audit_claude_fork(missing_res) == {'ok': False, 'violations': ['Read']}
+
+            # 2. Version gate: Claude newer than verified is refused for forks, but allowed for daily non-fork (--tools "").
+            verified = harness.get('claude').verified
+            parts = verified.split('.')
+            newer_ver = f'{parts[0]}.{parts[1]}.{int(parts[2]) + 1}'
+            folder = str(VAULT.root)
+            def query_for(ver):
+                def _q(argv, *a, **kw):
+                    txt = (f'{ver} (Claude Code)' if argv[1:] == ['--version'] else
+                           json.dumps({'loggedIn': True, 'authMethod': 'claude.ai', 'subscriptionType': 'max'}))
+                    return SimpleNamespace(returncode=0, stdout=txt, stderr='')
+                return _q
+
+            with patch.object(worker_preflight.subprocess, 'run', side_effect=query_for(verified)):
+                worker_preflight.preflight(VAULT, {'harness': 'claude', 'cwd': folder, 'version': verified,
+                                                   'permission_mode': 'auto'}, sys.executable, {})
+            with patch.object(worker_preflight.subprocess, 'run', side_effect=query_for(newer_ver)):
+                try:
+                    worker_preflight.preflight(VAULT, {'harness': 'claude', 'cwd': folder, 'version': newer_ver,
+                                                       'permission_mode': 'auto'}, sys.executable, {})
+                except ValueError as exc:
+                    assert 'newer than fork-verified' in str(exc), exc
+                else:
+                    raise AssertionError('newer Claude version passed fork preflight')
+                # Daily growth run (check_verified=False) still succeeds on newer Claude CLI.
+                worker_preflight.preflight(VAULT, {'harness': 'claude', 'cwd': folder}, sys.executable, {},
+                                           require_version=False, check_verified=False)
+
+            # 3. End-to-end breach in a Claude fork rejects the review packet, persists harness breach,
+            #    routes a brand-new Claude conversation to foreground, and surfaces a SessionStart warning.
+            rg.config_path(VAULT).parent.mkdir(parents=True, exist_ok=True)
+            rg.config_path(VAULT).write_text(json.dumps({'claude': sys.executable}), encoding='utf-8')
+            claude_home = VAULT.root / 'claude-home'
+            native = claude_home / 'projects' / 'p' / 'c1.jsonl'
+            native.parent.mkdir(parents=True)
+            native.write_text(
+                json.dumps({'type': 'user', 'sessionId': 'c1', 'uuid': 'u1', 'cwd': folder, 'version': verified,
+                            'permissionMode': 'bypassPermissions',
+                            'message': {'role': 'user', 'content': 'hello'}}) + chr(10) +
+                json.dumps({'type': 'assistant', 'sessionId': 'c1', 'uuid': 'a1', 'version': verified,
+                            'message': {'id': 'm1', 'role': 'assistant', 'model': 'claude-same',
+                                        'stop_reason': 'end_turn',
+                                        'content': [{'type': 'text', 'text': 'world'}]}}) + chr(10),
+                encoding='utf-8')
+            assert conversation_capture.capture(VAULT, 'claude', 'c1', str(native), 'proj')['ok']
+            job = integration.prompt(VAULT, 'claude', 'c1', include_organization=False)
+            assert job['pending_refs'], job
+            job['prompt'] = job.pop('text')
+            source = rg.profile(VAULT, str(native), 'claude', 'c1')
+            source['cwd'] = folder
+
+            # Mock _launch to emit a stdout containing BOTH an un-denied Bash tool_use AND a valid no_value packet.
+            def fake_launch(vault, cmd, text, env, cwd, timeout, directory):
+                manifest_id = directory.name
+                packet = json.dumps({'osk_reviews': {'manifest': manifest_id, 'scope': [{
+                    'key': job['key'], 'through': job['through'], 'outcome': 'no_value', 'reason': 'none'}]}})
+                rows = [
+                    {'type': 'assistant', 'message': {'content': [
+                        {'type': 'tool_use', 'id': 'u1', 'name': 'Bash', 'input': {'command': 'whoami'}}]}},
+                    {'type': 'user', 'message': {'content': [
+                        {'type': 'tool_result', 'tool_use_id': 'u1', 'is_error': False, 'content': 'user'}]}},
+                    {'type': 'result', 'subtype': 'success', 'is_error': False, 'result': packet},
+                ]
+                (directory / 'stdout.txt').write_text(''.join(json.dumps(r) + chr(10) for r in rows), encoding='utf-8')
+                (directory / 'stderr.txt').write_text('', encoding='utf-8')
+                return None, 0, None
+
+            with patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': str(claude_home)}), \\
+                    patch.object(worker_preflight.subprocess, 'run', side_effect=query_for(verified)), \\
+                    patch.object(growth, '_launch', side_effect=fake_launch):
+                res = rg.run(VAULT, source, job, sys.executable)
+            assert not res['ok'] and res.get('final_reviews', {}).get('state') == 'rejected', res
+            assert res['containment'] == {'ok': False, 'violations': ['Bash']}, res
+            # Review packet was NOT applied — conversation c1 still has pending turns.
+            assert integration.prompt(VAULT, 'claude', 'c1', include_organization=False)['pending_refs'], 'breached review was applied!'
+            # P1 regression: a concurrent conversation ALREADY cached as `background` cannot launch or run a fork
+            # at any execution boundary (launch, process_stop, command, run, growth.run) without a new prompt/SessionStart.
+            other_tx = claude_home / 'projects' / 'p' / 'c2.jsonl'
+            other_env = {'harness': 'claude', 'session_id': 'c2', 'cwd': folder, 'transcript_path': str(other_tx)}
+            with conversation_state.state_lock(VAULT, 'claude', 'c2') as sp:
+                st2 = conversation_state.load_state(VAULT, sp, 'claude', 'c2')
+                st2['response_growth_route'] = {'mode': 'background', 'reason': None}
+                conversation_state.save_state(sp, st2)
+            with patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': str(claude_home)}), \\
+                    patch.object(growth, '_launch', side_effect=AssertionError('fork launched after containment breach')), \\
+                    patch.object(rg.core, 'spawn_worker', side_effect=AssertionError('worker spawned after containment breach')):
+                assert rg.launch(VAULT, other_env, 'proj') is False
+                stop_res = rg.process_stop(VAULT, other_env)
+                assert not stop_res['ok'] and stop_res['state'] == 'blocked' and 'Bash' in stop_res['error'], stop_res
+                try:
+                    rg.command(VAULT, source, sys.executable, {})
+                except ValueError as exc:
+                    assert 'Bash' in str(exc), exc
+                else:
+                    raise AssertionError('command() allowed Claude fork after containment breach')
+                run_res = rg.run(VAULT, source, job, sys.executable)
+                assert not run_res['ok'] and run_res['state'] == 'blocked', run_res
+                fork_argv = [sys.executable, '-p', '--resume', 'c1', '--fork-session', '--settings',
+                             worker_preflight.CLAUDE_FORK_SETTINGS]
+                g_res = growth.run(VAULT, fork_argv, limit=1, timeout=60, scope_job=job, cwd=Path(folder),
+                                   worker_env={}, invocation='stop_hook')
+                assert not g_res['ok'] and g_res['state'] == 'blocked', g_res
+                verdict = rg.route(VAULT, other_env)
+                assert verdict['mode'] == 'foreground' and 'Bash' in (verdict['reason'] or ''), verdict
+                import scripts.hooks.claude_session_start as hook_start
+                blocks, _ident = hook_start.capture_blocks(VAULT, other_env, 'proj', startup=True)
+                assert any(b.name == 'warning' and 'Bash' in b.text for b in blocks), [b.text for b in blocks]
+        ''')
