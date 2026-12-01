@@ -236,14 +236,22 @@ def read_review(vault: Vault, conversation: str, through: str, query: str | None
         # A capture snapshot spans every unreviewed turn; a review reads the bounded one it was given.
         raise WriteError(f"this snapshot covers {len(refs)} turns; read the through the review prompt gave "
                          f"(at most {conversation_state.MAX_REVIEW_ROUNDS})")
-    sides = REVIEW_SIDES
+    sides: tuple[int, int] | None = REVIEW_SIDES
+    turn_budget = sum(REVIEW_SIDES)
     if isinstance(max_chars, int) and not isinstance(max_chars, bool) and max_chars < sum(REVIEW_SIDES):
-        half = max(200, min(REVIEW_SIDES[0], max_chars // 2))
-        sides = (half, half)
+        if max_chars < 200:
+            raise WriteError("review max_chars must be at least 200")
+        if max_chars < 400:
+            sides, turn_budget = None, max_chars
+        else:
+            half = max_chars // 2
+            sides, turn_budget = (half, half), 2 * half
     native = [ref for ref in refs if raw.is_native(ref)]
-    seen = {t["ref"]: t for t in read_turns(vault, native, view="review", query=query, sides=sides)["turns"]} if native else {}
+    seen = ({t["ref"]: t for t in read_turns(vault, native, max_chars=turn_budget, view="review",
+                                             query=query, sides=sides)["turns"]} if native else {})
     short = conversation_state.short_ids(s)
-    turns = [{"short": short(ref), **(seen.get(ref) or raw.read_round(vault, ref, view="review", query=query,
+    turns = [{"short": short(ref), **(seen.get(ref) or raw.read_round(vault, ref, max_chars=turn_budget,
+                                                                      view="review", query=query,
                                                                       sides=sides))} for ref in refs]
     return {"ok": True, "through": through, "range": conversation_state.range_text(s, refs), "turns": turns}
 

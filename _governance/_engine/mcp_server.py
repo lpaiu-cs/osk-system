@@ -41,10 +41,6 @@ from osk import search as search_mod  # noqa: E402
 from osk.core import DRAFTER_RE, StaleEngineError, posix_rel, sha256_bytes  # noqa: E402
 from osk.vault import Vault  # noqa: E402
 
-def _strip_summary(v):
-    return v.strip() if isinstance(v, str) else v
-
-
 def _coerce_names(v):
     return [v] if isinstance(v, str) else v
 
@@ -59,7 +55,6 @@ CandidateType: TypeAlias = Literal["contradiction", "duplication",
 Title: TypeAlias = Annotated[str, Field(min_length=1, max_length=120)]
 Summary: TypeAlias = Annotated[
     str,
-    BeforeValidator(_strip_summary),
     WithJsonSchema({"type": "string", "minLength": 1, "maxLength": 80}),
 ]
 # 훅이 호스트 한도 때문에 접은 블록(osk.hook_text) — overview가 돌려준다.
@@ -422,7 +417,12 @@ def _is_single_cited_ref(ref: str | None) -> bool:
         return len(parts) == 4 and all(part.strip() for part in parts)
     if s.startswith("[[") and s.endswith("]]"):
         s = s[2:-2].strip()
-    return "#" in s and (raw.ROUND.match(s) is not None or raw.parse_ref(s)[1] is not None)
+    if "#" not in s:
+        return False
+    m = raw.ROUND.match(s)
+    if m is not None:
+        return not m["last"]
+    return raw.parse_ref(s)[1] is not None
 
 
 def _read_cited_range(conversation: str | None, through: str | None, ref: str | None,

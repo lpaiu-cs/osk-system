@@ -104,12 +104,16 @@ def _sources(vault: Vault, items, idx) -> list[dict]:
     return list(found.values())
 
 
-def _hub_record(vault: Vault, p: Path) -> dict:
-    if placement.space_of(vault, p)[0] not in _TARGETS:
+def _hub_record(vault: Vault, p: Path, idx) -> dict:
+    located = nodefile.live_locate(vault, p.stem, idx)
+    if (located is None or not located.is_file() or not placement.is_hub(located)
+            or not graph.same_file(located, p)):
+        raise write.WriteError("distill.hub must name a unique existing hub")
+    if placement.space_of(vault, located)[0] not in _TARGETS:
         raise write.WriteError("distillation cannot write protected or other spaces")
-    node = contract.parse(p)
-    return {"name": p.stem, "id": node.id, "path": posix_rel(p, vault.root),
-            "before_hash": sha256_file(p), "hash": sha256_file(p)}
+    node = contract.parse(located)
+    return {"name": located.stem, "id": node.id, "path": posix_rel(located, vault.root),
+            "before_hash": sha256_file(located), "hash": sha256_file(located)}
 
 
 def _hub(vault: Vault, name: str, idx) -> dict:
@@ -121,14 +125,14 @@ def _hub(vault: Vault, name: str, idx) -> dict:
         if cand is not None and cand.is_dir():
             hp = placement.hub_file(cand)
             if hp is not None and hp.is_file():
-                return _hub_record(vault, hp)
+                return _hub_record(vault, hp, idx)
         if cand is not None and cand.is_file() and placement.is_hub(cand):
-            return _hub_record(vault, cand)
+            return _hub_record(vault, cand, idx)
         raw_name = Path(raw_name).stem if raw_name.endswith(".md") else Path(raw_name).name
     p = nodefile.live_locate(vault, raw_name, idx)
     if p is None or not p.is_file() or not placement.is_hub(p):
         raise write.WriteError("distill.hub must name an existing hub")
-    return _hub_record(vault, p)
+    return _hub_record(vault, p, idx)
 
 
 def _default_hub(vault: Vault, operation: str, request: dict, idx) -> dict:
@@ -143,7 +147,7 @@ def _default_hub(vault: Vault, operation: str, request: dict, idx) -> dict:
             raise write.WriteError(
                 "distill.hub를 생략하려면 대상 군집(space)에 기존 허브가 있어야 한다 — "
                 "space를 지정하거나 distill.hub에 기존 허브 이름을 넣어라")
-        return _hub_record(vault, hp)
+        return _hub_record(vault, hp, idx)
     target_path = nodefile.live_locate(vault, request["name"], idx)
     if target_path is None or not target_path.is_file():
         raise write.WriteError("distillation target does not exist")
@@ -151,7 +155,7 @@ def _default_hub(vault: Vault, operation: str, request: dict, idx) -> dict:
     if hp is None:
         raise write.WriteError(
             f"대상 노드 `{target_path.stem}`의 군집에 기존 허브가 없다 — distill.hub에 기존 허브 이름을 넣어라")
-    return _hub_record(vault, hp)
+    return _hub_record(vault, hp, idx)
 
 
 def _check_sources(vault: Vault, job: dict, idx) -> None:
@@ -641,7 +645,7 @@ class _Distilling:
             self.job = {"version": 2, "key": self.key, "binding": self.binding,
                         "sources": self.sources, "hub": self.hub, "target": planned,
                         "identity": {"id": n.id, "created": n.meta["created"]},
-                        "stamp": n.meta["updated"]}
+                        "stamp": n.meta["updated"], "summary_stripped": True}
             _check_sources(vault, self.job, graph.Index(vault))
             _save(vault, self.job)  # identity and exact expected bytes BEFORE graph write
 
@@ -677,13 +681,16 @@ class _Distilling:
         # v1 reserved wiki-form raw edges. Replay those exact bytes;
         # never replace the journal's expected hash to permit a retry.
         legacy_raw = bool(job and job["version"] == 1)
+        raw_summary = bool(job and not job.get("summary_stripped"))
         if self.operation == "create":
             result = write.create_node_locked(self.vault,
                 **request, _before_write=self.prepare, _legacy_raw=legacy_raw,
+                _raw_summary=raw_summary,
                 _identity=job["identity"] if job else None)
         else:
             result = write.update_node_locked(self.vault,
                 **request, _before_write=self.prepare, _legacy_raw=legacy_raw,
+                _raw_summary=raw_summary,
                 _stamp=job["stamp"] if job else None, _seen=_seen)
         if self.job is None:
             raise write.WriteError("no retained body was written")
