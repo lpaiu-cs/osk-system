@@ -332,7 +332,7 @@ assert runs.read(VAULT)['overview'] == {}, 'overview without a session was recor
 out = M.overview(session='proj')
 assert 'session_scope' in out and not set(out) - {'clusters', 'open_cases', 'broken', 'nodes', 'engine_rev',
                                                   'engine_stale', 'engine_disk_rev', 'engine_observed_at',
-                                                  'rechecks', 'update', 'session_scope', 'bindings'}, out
+                                                  'rechecks', 'update', 'session_scope', 'bindings', 'moc'}, out
 assert out['bindings'] == {'scopes': [], 'primary': None, 'undetermined': False}, out   # 결속 집합(Mechanism §6-2 6항)
 assert runs.read(VAULT)['overview']['proj'] >= runs.read(VAULT)['runs']['claude/start']['at']
 # Blocks a hook folded for its host's limit come back by name (osk.hook_text).
@@ -945,6 +945,15 @@ tight_budget = len(boot_b.text) + len(mem_b.text) + len(moc_b.text) - 20
 assembled, folded = assemble(blocks, tight_budget, session='moc-proj')
 assert 'moc' in folded and 'memory' not in folded, folded
 assert '지식 지도(MOC)' in assembled and 'overview(session="moc-proj")' in assembled, assembled
+# P2 regression: calling the pull target `overview(session=...)` actually restores the exact folded MOC
+# for both bound and unbound sessions (expanded nodes + Domain top-level hubs).
+sys.path.insert(0, str(tested_hooks.parents[1]))
+import mcp_server as M
+from osk import organization
+restored = M.overview(session='moc-proj')
+assert restored.get('moc') == moc_b.text, (restored.get('moc'), moc_b.text)
+unbound_ov = M.overview(session='unbound-proj')
+assert unbound_ov.get('moc') == organization.scope_moc(VAULT, None), unbound_ov
 ''')
 
 

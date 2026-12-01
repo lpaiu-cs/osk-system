@@ -242,15 +242,19 @@ def hub_tree(vault: Vault, base: Path, idx=None) -> str:
 MOC_BUDGET = 1200
 
 
-def _scan_members(vault: Vault, root: Path, idx=None) -> dict[Path, list[Path]]:
-    """`root` 아래 노드 파일을 디렉터리별로 모은다. `idx`가 없으면 이 구획만 훑는다."""
+def _scan_members(vault: Vault, root: Path, idx=None) -> dict[Path, list[tuple[Path, contract.Node]]]:
+    """`root` 아래 판독에 성공한 노드만 디렉터리별로 모은다. `idx`가 없으면 이 구획만 훑되
+    `contract.parse`로 파손·비노드 Markdown을 걸러 `idx.nodes`와 같은 집합을 낸다(#437)."""
     if not root.is_dir():
         return {}
-    members: dict[Path, list[Path]] = {}
+    members: dict[Path, list[tuple[Path, contract.Node]]] = {}
     if idx is not None:
         for _name, (path, _kind) in idx.nodes.items():
             if path.is_relative_to(root):
-                members.setdefault(path.parent, []).append(path)
+                try:
+                    members.setdefault(path.parent, []).append((path, idx.node(path)))
+                except (OSError, ValueError):
+                    continue
         return members
     rel = root.relative_to(vault.root).parts
     for e, parts in placement.scan(root, rel):
@@ -259,24 +263,19 @@ def _scan_members(vault: Vault, root: Path, idx=None) -> dict[Path, list[Path]]:
         p = Path(e.path)
         kind = placement.space_of(vault, p) if placement.is_reparse(e) else placement.space_of_parts(vault, parts)
         if placement.is_node_home(kind):
-            members.setdefault(p.parent, []).append(p)
+            try:
+                members.setdefault(p.parent, []).append((p, contract.parse(p)))
+            except (OSError, ValueError):
+                continue
     return members
 
 
-def _hub_summary(hub: Path, idx=None) -> str:
-    try:
-        node = idx.node(hub) if idx is not None else contract.parse(hub)
-        return " ".join(str(node.meta.get("summary", "")).split())
-    except (OSError, ValueError):
-        return ""
-
-
 def _hub_entries(vault: Vault, base: Path, idx=None, *, top_only: bool = False) -> list[dict]:
-    """`base` 아래 허브 디렉터리마다 직속 일반 노드 목록·하위 허브 수·요약을 모은다."""
+    """`base` 아래 정상 허브 디렉터리마다 직속 일반 노드 목록·하위 허브 수·요약을 모은다."""
     members = _scan_members(vault, base, idx)
     hub_of = {}
     for d, files in members.items():
-        hub = next((p for p in files if placement.is_hub(p)), None)
+        hub = next(((p, n) for p, n in files if placement.is_hub(p)), None)
         if hub is not None:
             hub_of[d] = hub
     entries = []
@@ -284,11 +283,12 @@ def _hub_entries(vault: Vault, base: Path, idx=None, *, top_only: bool = False) 
         depth = len(d.relative_to(base).parts)
         if top_only and depth != 1:
             continue
-        hub = hub_of[d]
-        ordinary = sorted(p.stem for p in members[d] if p != hub)
+        hub, hnode = hub_of[d]
+        ordinary = sorted(p.stem for p, _n in members[d] if p != hub)
         subhubs = sum(1 for sub in hub_of if sub != d and sub.parent == d)
+        summary = " ".join(str(hnode.meta.get("summary", "")).split())
         entries.append({"depth": depth, "name": hub.stem, "nodes": ordinary,
-                        "subhubs": subhubs, "summary": _hub_summary(hub, idx)})
+                        "subhubs": subhubs, "summary": summary})
     return entries
 
 

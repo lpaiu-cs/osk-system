@@ -725,19 +725,37 @@ class OrganizationTests(unittest.TestCase):
             unbound = organization.scope_moc(VAULT, None, budget=1200)
             assert unbound.startswith(f"[osk 지도 — {VAULT.domain}]"), unbound
             assert '[hub · 1 node, 1 subhub] "Core"' in unbound, unbound
+
+            # P3 regression: broken/frontmatter-less Markdown files (both ordinary and hub)
+            # are excluded identically whether idx is None (SessionStart) or graph.Index.
+            (VAULT.root / "00_Scope/W1/Scratch.md").write_text("# No frontmatter note" + chr(10), encoding="utf-8")
+            broken_hub = VAULT.root / "00_Scope/W1/BrokenSub"
+            broken_hub.mkdir(parents=True, exist_ok=True)
+            (broken_hub / "BrokenSub.md").write_text("corrupted hub without frontmatter" + chr(10), encoding="utf-8")
+            moc_live = organization.scope_moc(VAULT, "W1", budget=1200)
+            moc_idx = organization.scope_moc(VAULT, "W1", graph.Index(VAULT), budget=1200)
+            assert moc_live == moc_idx, (moc_live, moc_idx)
+            assert "Scratch" not in moc_live and "BrokenSub" not in moc_live, moc_live
+            assert '[hub · 1 node, 1 subhub] "W1"' in moc_live, moc_live
         """)
 
     def test_hub_summary_feedback_is_non_blocking_and_does_not_hold_organization_complete(self):
         self.case("""
             # #437 Decision 3: boilerplate hub summaries trigger non-blocking write feedback only;
             # organization._complete() is never blocked by boilerplate summaries or node counts.
+            from osk import cli, doctor
             r1 = write.create_node(VAULT, "Branch", "Branch의 주제별 기록으로 이어지는 하위 군집",
                                    "Hub body", "gpt-6-astra", space="00_Scope/W1/Branch")
             assert r1["ok"] and "hub_summary_note" in r1, r1
+            rep1, _ = doctor.vault(VAULT, cli.published_tools)
+            assert any(i["check"] == "허브 요약" and "Branch" in i["detail"] for i in rep1["items"]), rep1["items"]
             r2 = write.update_node(VAULT, "Branch", summary="Branch 군집 개요")
             assert r2["ok"] and "hub_summary_note" in r2, r2
             r3 = write.update_node(VAULT, "Branch", summary="Branch의 훅·검색·인증 설정 기록")
             assert r3["ok"] and "hub_summary_note" not in r3, r3
+            write.update_node(VAULT, "W1", summary="W1의 검색·훅·검증 핵심 허브")
+            rep2, _ = doctor.vault(VAULT, cli.published_tools)
+            assert not any(i["check"] == "허브 요약" for i in rep2["items"]), rep2["items"]
             # Restore boilerplate + create >20 ordinary nodes to verify organization can still complete.
             r4 = write.update_node(VAULT, "Branch", summary="Branch의 주제별 기록으로 이어지는 하위 군집")
             assert r4["ok"] and "hub_summary_note" in r4, r4

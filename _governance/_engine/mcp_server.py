@@ -459,9 +459,19 @@ def overview(session: str | None = None, include: list[HookSection] | None = Non
                     organization.scope_path(_vault(), out["session_scope"]), idx)
             except (OSError, ValueError):
                 pass
+        out.update(_overview_moc(out["session_scope"], idx))
         if include:
             out["included"] = _hook_sections(session, include)
     return out
+
+
+def _overview_moc(scope: str | None, idx) -> dict:
+    """세션 시작 훅이 한도 때문에 접은 지식 지도(MOC)를 `overview(session=...)`로 복원한다(#437)."""
+    try:
+        moc = organization.scope_moc(_vault(), scope, idx)
+    except (OSError, ValueError):
+        return {}
+    return {"moc": moc} if moc else {}
 
 
 def published_tools() -> list[dict]:
