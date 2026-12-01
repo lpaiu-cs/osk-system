@@ -471,17 +471,8 @@ def _clear_rename_journal(vault: Vault) -> None:
         pass
 
 
-def _exact_file(p: Path | None) -> bool:
-    if p is None or not p.is_file():
-        return False
-    try:
-        return p.name in os.listdir(p.parent)
-    except OSError:
-        return False
-
-
 def _file_node_id(p: Path | None) -> str | None:
-    if not _exact_file(p):
+    if p is None:
         return None
     try:
         return contract.parse(p).id
@@ -491,6 +482,25 @@ def _file_node_id(p: Path | None) -> str | None:
 
 def _rename_tmp_path(path: Path, node_id: str) -> Path:
     return path.parent / f".osk-rename-{node_id}.tmp"
+
+
+def _check_protected_boundary(vault: Vault, path: Path, planned_backlinks: list[dict]) -> None:
+    target_regions = set(approvals.containing_regions(vault, path))
+    mismatched = []
+    for entry in planned_backlinks:
+        p = resolve_in_root(vault, entry["path"])
+        if p is None:
+            continue
+        b_regions = set(approvals.containing_regions(vault, p))
+        if b_regions and b_regions != target_regions:
+            mismatched.append((entry["name"], entry["path"], sorted(b_regions)))
+    if mismatched:
+        t_label = ", ".join(sorted(target_regions)) if target_regions else "비보호"
+        raise WriteError(
+            "보호영역 경계를 넘는 역참조가 있어 개명하지 않았다 — 영역별 반려 시 참조 정합성이 깨진다",
+            [f"`{name}` ({rel}): 역참조 보호영역={b_regs}, 개명 대상 보호영역={t_label}"
+             for name, rel, b_regs in mismatched]
+            + ["개명 대상과 역참조의 보호 경계를 맞추거나, 해당 보호영역의 참조를 먼저 정리한 뒤 다시 개명하라."])
 
 
 def _locate_for_rename(vault: Vault, old_title: str, idx) -> tuple[Path, contract.Node, bool]:
@@ -825,7 +835,7 @@ def _apply_planned_backlinks(vault: Vault, idx, plan: dict, dst: Path, *,
 def _finish_rename_plan(vault: Vault, idx, plan: dict, *, seen: dict | None = None,
                         resuming: bool = False) -> dict:
     old_stem, old_rel, old_real = plan["old_stem"], plan["old_path"], Path(plan["old_real"])
-    dst = resolve_in_root(vault, plan["new_path"])
+    dst = nodefile.exact_rel_exists(vault, plan["new_path"]) or resolve_in_root(vault, plan["new_path"])
     assert dst is not None
     rewritten_refs, unrewritten_refs, affected_regions, mechanical = _apply_planned_backlinks(
         vault, idx, plan, dst, resuming=resuming)
@@ -851,39 +861,54 @@ def _finish_rename_plan(vault: Vault, idx, plan: dict, *, seen: dict | None = No
     return out
 
 
-def _reconcile_case_tmp(tmp_p: Path, dst: Path, has_dst: bool, target_info: dict) -> str:
-    if not has_dst:
-        new_text = target_info.get("new_text")
-        if new_text and sha256_file(tmp_p) != target_info.get("new_hash"):
-            nodefile.write_file(tmp_p, new_text.encode("utf-8"))
-        os.replace(tmp_p, dst)
-    else:
-        tmp_p.unlink(missing_ok=True)
+def _reconcile_case_tmp(tmp_p: Path, dst_path: Path, dst_exact: Path | None,
+                        nid: str, target_info: dict) -> str:
+    old_h, new_h = target_info.get("old_hash"), target_info.get("new_hash")
+    tmp_h = sha256_file(tmp_p)
+    if tmp_h not in (old_h, new_h):
+        raise WriteError(
+            "개명 복구 충돌 — 임시 파일 내용이 저널과 달라 덮어쓰지 않았다(저널·파일 보존)",
+            [f"임시 파일: {tmp_p.name} (현재={tmp_h})"])
+    if os.path.lexists(dst_path):
+        if dst_exact is not None and _file_node_id(dst_exact) == nid and sha256_file(dst_exact) == new_h:
+            tmp_p.unlink(missing_ok=True)
+            return "rebuilt"
+        raise WriteError(
+            "개명 복구 충돌 — 목적지 자리에 예상 밖 파일이 있어 덮어쓰지 않았다(저널·파일 보존)",
+            [f"목적지: {dst_path.name}", f"임시 파일: {tmp_p.name}"])
+    new_text = target_info.get("new_text")
+    if new_text and tmp_h != new_h:
+        nodefile.write_file(tmp_p, new_text.encode("utf-8"))
+    os.replace(tmp_p, dst_path)
     return "rebuilt"
 
 
-def _reconcile_dup_old(old_p: Path, dst: Path, target_info: dict) -> str:
-    new_text = target_info.get("new_text")
-    if new_text and sha256_file(dst) == target_info.get("old_hash"):
-        nodefile.write_file(dst, new_text.encode("utf-8"))
+def _reconcile_dup_old(old_p: Path, dst_p: Path, target_info: dict) -> str:
+    old_h, new_h = target_info.get("old_hash"), target_info.get("new_hash")
+    if sha256_file(old_p) != old_h or sha256_file(dst_p) != new_h:
+        raise WriteError(
+            "개명 복구 충돌 — 중단 사이 구·신 파일 내용이 저널과 달라 삭제하지 않았다(저널·파일 보존)",
+            [f"구 파일: {old_p.name}", f"신 파일: {dst_p.name}"])
     old_p.unlink()
     return "rebuilt"
 
 
 def _reconcile_rename_target(vault: Vault, plan: dict) -> str:
     nid = plan.get("node_id", "")
-    old_p = resolve_in_root(vault, plan.get("old_path", ""))
-    dst = resolve_in_root(vault, plan.get("new_path", ""))
-    tmp_rel = plan.get("tmp_path")
-    tmp_p = resolve_in_root(vault, tmp_rel) if tmp_rel else None
+    old_rel, new_rel, tmp_rel = plan.get("old_path", ""), plan.get("new_path", ""), plan.get("tmp_path") or ""
+    old_exact = nodefile.exact_rel_exists(vault, old_rel)
+    dst_exact = nodefile.exact_rel_exists(vault, new_rel)
+    dst_path = nodefile.exact_rel_path(vault, new_rel)
+    tmp_exact = nodefile.exact_rel_exists(vault, tmp_rel) if tmp_rel else None
     target_info = plan.get("target") or {}
-    has_tmp, has_dst, has_old = (_file_node_id(tmp_p) == nid, _file_node_id(dst) == nid,
-                                 _file_node_id(old_p) == nid)
-    if plan.get("case_only") and has_tmp and tmp_p is not None and dst is not None:
-        return _reconcile_case_tmp(tmp_p, dst, has_dst, target_info)
-    if not plan.get("case_only") and has_old and has_dst and old_p is not None and dst is not None:
-        if not graph.same_file(old_p, dst):
-            return _reconcile_dup_old(old_p, dst, target_info)
+    if plan.get("case_only") and tmp_exact is not None:
+        if _file_node_id(tmp_exact) != nid or dst_path is None:
+            raise WriteError("개명 복구 충돌 — 임시 파일 식별자가 저널과 다르다(저널·파일 보존)")
+        return _reconcile_case_tmp(tmp_exact, dst_path, dst_exact, nid, target_info)
+    has_old, has_dst = _file_node_id(old_exact) == nid, _file_node_id(dst_exact) == nid
+    if not plan.get("case_only") and has_old and has_dst and old_exact is not None and dst_exact is not None:
+        if not graph.same_file(old_exact, dst_exact):
+            return _reconcile_dup_old(old_exact, dst_exact, target_info)
     return "ready" if has_dst else "not_started"
 
 
@@ -898,7 +923,8 @@ def _recover_rename_journal(vault: Vault, idx, old_title: str, new_title: str,
         return None, idx
     if state == "rebuilt":
         idx = graph.Index(vault)
-    new_p = resolve_in_root(vault, active.get("new_path", ""))
+    new_p = nodefile.exact_rel_exists(vault, active.get("new_path", "")) or resolve_in_root(
+        vault, active.get("new_path", ""))
     assert new_p is not None
     nid = active.get("node_id", "")
     report = _finish_rename_plan(vault, idx, active, seen=seen, resuming=True)
@@ -918,7 +944,7 @@ def rename_node(vault: Vault, old_title: str, new_title: str, *, _seen: dict | N
 
     - 개명된 당사자 노드의 `updated`는 갱신하되 재검토 후보로 만들지 않는다.
     - 역참조만 치환된 다른 노드의 `updated`는 건드리지 않고, 직전 완료 재검토 기록을 `이어받음` 승계한다.
-    - 허브·통치·pin·미완료 증류(당사자·역참조 전체)·이름 충돌은 쓰기 전에 거부한다.
+    - 허브·통치·pin·미완료 증류(당사자·역참조 전체)·보호경계 불일치·이름 충돌은 쓰기 전에 거부한다.
     - 파일 교체·역참조·승계 전체 계획을 저널에 선기록해 어느 단계에서 중단돼도 재시도로 수렴한다."""
     with mutation_lock(vault):
         idx = graph.Index(vault)
@@ -938,6 +964,7 @@ def rename_node(vault: Vault, old_title: str, new_title: str, *, _seen: dict | N
         new_bytes = _prepare_target_bytes(vault, path, dst, n, old_bytes, old_real, old_rel)
         planned_backlinks, unrewritten_refs = _plan_backlinks(
             vault, idx, path, old_real, dst, dup_stem_remaining)
+        _check_protected_boundary(vault, path, planned_backlinks)
         affected_ids = {n.id} | {b["id"] for b in planned_backlinks if b.get("id")}
         _check_pending_distillations(vault, affected_ids, idx)
         tmp_p = _rename_tmp_path(path, n.id) if case_only else None

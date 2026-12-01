@@ -176,6 +176,34 @@ def require_complete(idx) -> None:
             "확인하고 다시 보내라."])
 
 
+def exact_rel_path(vault: Vault, rel: str) -> Path | None:
+    """`rel`의 부모는 `resolve_in_root`로 vault 봉쇄를 검증하되, 마지막 파일명은
+    요청된 대소문자 표기를 그대로 유지한다(Windows 대소문자 비구분 realpath 정규화 우회 방지)."""
+    if not isinstance(rel, str) or not rel.strip():
+        return None
+    p_rel = Path(rel)
+    if p_rel.is_absolute() or any(part in ("", ".", "..") for part in p_rel.parts):
+        return None
+    parent_rel = p_rel.parent.as_posix()
+    parent = Path(os.path.realpath(vault.root)) if parent_rel in ("", ".") else resolve_in_root(vault, parent_rel)
+    if parent is None or not parent.is_dir():
+        return None
+    return parent / p_rel.name
+
+
+def exact_rel_exists(vault: Vault, rel: str) -> Path | None:
+    """`rel`이 vault 안의 정규 파일로, 디렉터리 목록에 **요청된 파일명 그대로** 존재할 때만 경로를 돌려준다."""
+    cand = exact_rel_path(vault, rel)
+    if cand is None or os.path.islink(cand):
+        return None
+    try:
+        if cand.name not in os.listdir(cand.parent) or not cand.is_file():
+            return None
+    except OSError:
+        return None
+    return cand if resolve_in_root(vault, rel) is not None else None
+
+
 # ── 위키링크·frontmatter 역참조 치환 (개명·반려 공용) ─────────────────────
 
 _WIKILINK_RE = re.compile(r"(!?)\[\[([^\]|\r\n]+)(\|[^\]\r\n]*)?\]\]")

@@ -9,11 +9,10 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
-import os
 from pathlib import Path
 
 from . import contract, nodefile, prose
-from .core import local_lock_path, resolve_in_root, sha256_bytes, sha256_file
+from .core import local_lock_path, sha256_bytes, sha256_file
 from .errors import WriteError
 from .vault import Vault
 
@@ -168,20 +167,11 @@ def carry_rename(vault: Vault, renamed_id: str, new_name: str, new_path: str,
     return updated
 
 
-def _exact_on_disk(p: Path | None) -> bool:
-    if p is None or not p.is_file():
-        return False
-    try:
-        return p.name in os.listdir(p.parent)
-    except OSError:
-        return False
-
-
 def _target_matches_disk(vault: Vault, target) -> bool:
     if not isinstance(target, dict) or not target.get("path") or not target.get("id"):
         return False
-    p = resolve_in_root(vault, target["path"])
-    if not _exact_on_disk(p):
+    p = nodefile.exact_rel_exists(vault, target["path"])
+    if p is None:
         return False
     try:
         data = p.read_bytes()
@@ -199,8 +189,8 @@ def _target_matches_disk(vault: Vault, target) -> bool:
 def _source_matches_disk(vault: Vault, src) -> bool:
     if not isinstance(src, dict) or not src.get("id"):
         return True
-    p = resolve_in_root(vault, src.get("path", ""))
-    return _exact_on_disk(p) and sha256_file(p) == src.get("hash")
+    p = nodefile.exact_rel_exists(vault, src.get("path", ""))
+    return p is not None and sha256_file(p) == src.get("hash")
 
 
 def _restore_job_sources(vault: Vault, job: dict, snaps: list) -> bool:

@@ -458,6 +458,30 @@ def test_distillation_pending_refusal_carryover_and_crash_resume() -> None:
 def test_crash_recovery_all_phases() -> None:
     orig_write = nodefile.write_file
 
+    # 1-pre) case-only rename: 저널 저장 직후 첫 파일 교체 전 중단(Windows realpath 대소문자 함정)
+    pc = write.create_node(VAULT, "pre-case", "교체전 중단", "자기 [[pre-case]]", "fable-5", space="00_Scope/W1")
+    pc_r = write.create_node(VAULT, "PreCaseRef", "교체전 참조", "참조 [[pre-case]]",
+                             "fable-5", space="00_Scope/W1")
+    check("case-only 교체전 중단 시험 노드 생성", pc["ok"] and pc_r["ok"])
+    crashed_pre = False
+    with mock.patch("osk.approvals.record_move", side_effect=RuntimeError("injected pre-swap crash")):
+        try:
+            node_moves.rename_node(VAULT, "pre-case", "Pre-Case")
+        except RuntimeError:
+            crashed_pre = True
+    pre_entries = set(os.listdir(ROOT / "00_Scope/W1"))
+    check("case-only 교체전 중단 시 원본 pre-case.md 유지 · 저널 잔존",
+          crashed_pre and "pre-case.md" in pre_entries and "Pre-Case.md" not in pre_entries
+          and node_moves._load_rename_journal(VAULT) is not None, pre_entries)
+    res_pc = node_moves.rename_node(VAULT, "pre-case", "Pre-Case")
+    pc_after = set(os.listdir(ROOT / "00_Scope/W1"))
+    check("case-only 교체전 중단 뒤 재시도에서 ready 오판 없이 실제 파일명 Pre-Case.md 교체 완료",
+          res_pc["ok"] and res_pc.get("resumed") is not True
+          and "Pre-Case.md" in pc_after and "pre-case.md" not in pc_after
+          and "[[Pre-Case]]" in contract.parse(ROOT / "00_Scope/W1/Pre-Case.md").body
+          and "[[Pre-Case]]" in contract.parse(ROOT / pc_r["path"]).body
+          and node_moves._load_rename_journal(VAULT) is None, (res_pc, pc_after))
+
     # 1a) case-only rename: os.replace(path, tmp) 직후 tmp 쓰기에서 중단 → 재시도로 복구
     cc = write.create_node(VAULT, "case-crash", "대소문자 중단", "자기 [[case-crash]]", "fable-5", space="00_Scope/W1")
     cc_r = write.create_node(VAULT, "CaseCrashRef", "대소문자 중단 참조", "참조 [[case-crash]]",
@@ -561,6 +585,65 @@ def test_crash_recovery_all_phases() -> None:
           and not mid_hits and dist_after["distillation"]["status"] == "complete"
           and node_moves._load_rename_journal(VAULT) is None,
           (res_mid, mid_hits, dist_after))
+
+
+def test_crash_recovery_conflict_preservation() -> None:
+    orig_write = nodefile.write_file
+    # 2a) case-only .tmp 중단 사이 목적지에 타 노드 생성 → 덮어쓰기 거부 · 저널/임시/신규 파일 모두 보존
+    tc = write.create_node(VAULT, "tmp-col", "충돌 시험", "원본 내용", "fable-5", space="00_Scope/W1")
+    check("tmp 충돌 시험 노드 생성", tc["ok"])
+
+    def fail_tmp_col(p, data):
+        if Path(p).name.startswith(".osk-rename-"):
+            raise RuntimeError("injected tmp-col crash")
+        return orig_write(p, data)
+
+    with mock.patch("osk.nodefile.write_file", side_effect=fail_tmp_col):
+        try:
+            node_moves.rename_node(VAULT, "tmp-col", "Tmp-Col")
+        except RuntimeError:
+            pass
+    tmp_p = ROOT / "00_Scope/W1" / f".osk-rename-{tc['id']}.tmp"
+    interloper = ROOT / "00_Scope/W1/Tmp-Col.md"
+    interloper.write_text(_node("260801-intr-7001", "끼어든 노드", "새로 만든 노드"), encoding="utf-8")
+    err_col = _expect_write_error(node_moves.rename_node, VAULT, "tmp-col", "Tmp-Col")
+    check("case-only 복구 시 목적지에 생긴 타 노드를 덮어쓰지 않고 저널·임시파일 보존",
+          err_col is not None and tmp_p.is_file()
+          and "새로 만든 노드" in contract.parse(interloper).body
+          and node_moves._load_rename_journal(VAULT) is not None, err_col)
+    interloper.unlink()
+    rec_tc = node_moves.rename_node(VAULT, "tmp-col", "Tmp-Col")
+    check("목적지 충돌 해소 뒤 재시도로 tmp-col → Tmp-Col 복구 완료",
+          rec_tc["ok"] and rec_tc.get("resumed") is True
+          and not tmp_p.exists() and (ROOT / "00_Scope/W1/Tmp-Col.md").is_file()
+          and node_moves._load_rename_journal(VAULT) is None, rec_tc)
+
+    # 2b) 일반 개명 pre-unlink 중단 사이 원본 편집 → 변경된 원본 삭제 거부 · 저널/양쪽 파일 보존
+    ec = write.create_node(VAULT, "EditColOld", "편집충돌", "원래 본문", "fable-5", space="00_Scope/W1")
+    check("pre-unlink 편집충돌 시험 노드 생성", ec["ok"])
+    orig_unlink = Path.unlink
+
+    def fail_ec_unlink(self, *args, **kwargs):
+        if self.name == "EditColOld.md":
+            raise RuntimeError("injected ec unlink crash")
+        return orig_unlink(self, *args, **kwargs)
+
+    with mock.patch.object(Path, "unlink", fail_ec_unlink):
+        try:
+            node_moves.rename_node(VAULT, "EditColOld", "EditColNew")
+        except RuntimeError:
+            pass
+    old_ec = ROOT / "00_Scope/W1/EditColOld.md"
+    new_ec = ROOT / "00_Scope/W1/EditColNew.md"
+    old_ec.write_text(old_ec.read_text(encoding="utf-8") + "\n사용자가 추가한 문장\n", encoding="utf-8")
+    err_ec = _expect_write_error(node_moves.rename_node, VAULT, "EditColOld", "EditColNew")
+    check("pre-unlink 복구 시 중단 사이 편집된 원본 삭제 거부 · 저널/양쪽 파일 보존",
+          err_ec is not None and old_ec.is_file() and new_ec.is_file()
+          and "사용자가 추가한 문장" in old_ec.read_text(encoding="utf-8")
+          and node_moves._load_rename_journal(VAULT) is not None, err_ec)
+    # 후속 테스트용 정리(중복 id 및 저널 제거)
+    new_ec.unlink()
+    node_moves._clear_rename_journal(VAULT)
 
 
 def test_backlink_pending_distillation_refusal() -> None:
@@ -667,6 +750,50 @@ def test_protected_region_revert_cross_region_and_distillation() -> None:
           (rc_after.meta, rc_after.body, rev_hits, cross_after))
     approval_acts.unprotect(VAULT, dom_dir, reason="cleanup cross-region rename revert")
 
+    # 시나리오 B: 비보호 Domain 개명이 보호 Scope 역참조를 건드리면 계획 단계에서 거부
+    # 서로 다른 보호영역(보호 D1 + 보호 W1) 사이 교차 개명도 계획 단계에서 거부
+    approval_acts.protect(VAULT, "00_Scope/W1", reason="scenario B boundary")
+    err_b1 = _expect_write_error(node_moves.rename_node, VAULT, "RevDomOld", "RevDomBlocked")
+    check("비보호 대상 → 보호 역참조(시나리오 B) 개명 사전 거부 · 디스크 무변",
+          err_b1 is not None and "00_Scope/W1" in "\n".join(err_b1.violations)
+          and (ROOT / dom_dir / "RevDomOld.md").is_file()
+          and not (ROOT / dom_dir / "RevDomBlocked.md").exists(), err_b1)
+    approval_acts.protect(VAULT, dom_dir, reason="separate protected regions")
+    err_b2 = _expect_write_error(node_moves.rename_node, VAULT, "RevDomOld", "RevDomBlocked")
+    check("별개 보호영역(D1 vs W1) 교차 역참조 개명 사전 거부",
+          err_b2 is not None and "00_Scope/W1" in "\n".join(err_b2.violations), err_b2)
+    approval_acts.unprotect(VAULT, "00_Scope/W1", reason="cleanup scenario B")
+
+    # 영역 밖 역참조 역치환 중 파일 잠금(OSError) 발생 시 fail-closed(반려 미기록 · 재시도 성공)
+    base2 = approvals.approved_hash(VAULT, dom_dir)
+    rn2 = node_moves.rename_node(VAULT, "RevDomOld", "RevDomLock")
+    work2 = region_tree.working_tree_hash(VAULT, dom_dir)
+    orig_write = nodefile.write_file
+
+    def fail_outside_lock(p, data):
+        if Path(p).name == "RevScopeCiter.md":
+            raise OSError("simulated file lock")
+        return orig_write(p, data)
+
+    lock_raised = False
+    with mock.patch("osk.nodefile.write_file", side_effect=fail_outside_lock):
+        try:
+            approval_acts.revert(VAULT, dom_dir, base2, work2, reason="locked revert")
+        except ValueError:
+            lock_raised = True
+    check("영역 밖 역치환 쓰기 실패 시 fail-closed: 반려 미기록 · 영역 pending 유지 · 작업본 무변",
+          rn2["ok"] and lock_raised and approvals.state(VAULT, dom_dir) == "pending"
+          and region_tree.working_tree_hash(VAULT, dom_dir) == work2
+          and (ROOT / dom_dir / "RevDomLock.md").is_file()
+          and "[[RevDomLock]]" in contract.parse(rc_p).body)
+    approval_acts.revert(VAULT, dom_dir, base2, work2, reason="retry after lock cleared")
+    check("잠금 해소 뒤 동일 반려 재시도 성공 · 영역 clean · 영역 밖 역참조 원복",
+          approvals.state(VAULT, dom_dir) == "clean"
+          and (ROOT / dom_dir / "RevDomOld.md").is_file()
+          and "[[RevDomOld]]" in contract.parse(rc_p).body
+          and "[[RevDomLock]]" not in contract.parse(rc_p).body)
+    approval_acts.unprotect(VAULT, dom_dir, reason="cleanup lock revert")
+
 
 def test_protected_region_multi_hop_revert() -> None:
     mh = write.create_node(VAULT, "HopA", "다단 개명", "초기 본문", "fable-5", space="00_Scope/W1")
@@ -703,6 +830,7 @@ def main() -> int:
                test_rechecks_non_cascade_and_cross_space,
                test_distillation_pending_refusal_carryover_and_crash_resume,
                test_crash_recovery_all_phases,
+               test_crash_recovery_conflict_preservation,
                test_backlink_pending_distillation_refusal,
                test_protected_region_revert_cross_region_and_distillation,
                test_protected_region_multi_hop_revert):
