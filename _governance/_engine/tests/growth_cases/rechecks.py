@@ -898,6 +898,62 @@ class RecheckCases:
                 {'coordinate': coord3, 'was': '2026-12-01', 'fixed': '2026-09-22'}], u_add3
             assert f'- 2026-11-05 · `{coord2}`' in contract.parse(p_node).body
             assert f'- 2026-09-22 · `{coord3}`' in contract.parse(p_node).body
+
+            # Source-node date migration: a downstream un-ACKed distillation B citing source node A
+            # keeps its source hash valid after doctor --migrate fixes A's date, while an already-stale
+            # source hash is NOT refreshed.
+            sid_b = 'src-mig-sid'
+            tpath_b = VAULT.root.parent / (sid_b + '.jsonl')
+            rows_b = [
+                {'type': 'user', 'sessionId': sid_b, 'uuid': 'ub1', 'isSidechain': False,
+                 'timestamp': '2026-09-25T03:00:00Z', 'message': {'role': 'user', 'content': 'build on A'}},
+                {'type': 'assistant', 'sessionId': sid_b, 'uuid': 'ab1', 'isSidechain': False,
+                 'timestamp': '2026-09-25T03:00:05Z',
+                 'message': {'role': 'assistant', 'id': 'mb1', 'stop_reason': 'end_turn',
+                             'content': [{'type': 'text', 'text': 'built B on A'}]}},
+            ]
+            tpath_b.write_text(''.join(json.dumps(r) + chr(10) for r in rows_b), encoding='utf-8')
+            st_b = conversation_capture.capture(VAULT, 'claude', sid_b, str(tpath_b), 'proj', space='00_Scope/W1')
+            assert st_b['ok'], st_b
+            rec_b = conversation_state.record_name('claude', sid_b)
+            rb = raw.append_rounds(VAULT, 'proj', rec_b, [{'user': 'build on A', 'agent': 'built B'}],
+                                   cited={'harness': 'claude', 'conversation': sid_b, 'turn': 'ub1',
+                                          'source': str(tpath_b), 'user_by': 'engine', 'turn_date': '2026-09-25',
+                                          'user_sha256': core.sha256_bytes(b'build on A')})
+            cb = raw.coordinate(VAULT, rb['path'], 1)
+            # Create source node A with pre-Stage-2 wrong date (same legacy round r from 2026-09-20).
+            assert write.create_node(VAULT, 'SourceA', 'source A',
+                                     f'Source A claim.\\n\\n# 관측\\n\\n- 2026-11-01 · `{coord}` · 지지 — from A',
+                                     'gpt-6-astra', space='00_Scope/W1')['ok']
+            saved_b = D.create_node(VAULT, {'key': 'downstream-b', 'sources': ['SourceA', rb['round_refs'][0]], 'hub': 'W1'},
+                                    title='DownstreamB', summary='derived from A',
+                                    body=f'B builds on SourceA.\\n\\n# 관측\\n\\n- 2026-09-25 · `{cb}` · 지지 — built B',
+                                    drafter='gpt-6-astra', space='00_Scope/W1')
+            assert saved_b['distillation']['status'] == 'complete', saved_b
+            # Also create a second journal whose SourceA hash was already invalidated by a prior change.
+            saved_stale = D.create_node(VAULT, {'key': 'stale-c', 'sources': ['SourceA', rb['round_refs'][0]], 'hub': 'W1'},
+                                        title='StaleC', summary='stale ref to A',
+                                        body=f'C builds on SourceA.\\n\\n# 관측\\n\\n- 2026-09-25 · `{cb}` · 지지 — built C',
+                                        drafter='gpt-6-astra', space='00_Scope/W1')
+            assert saved_stale['distillation']['status'] == 'complete', saved_stale
+            jpath = D._job_path(VAULT, 'stale-c')
+            jdata = json.loads(jpath.read_text(encoding='utf-8'))
+            for src in jdata['sources']:
+                if src.get('id'):
+                    src['hash'] = 'sha256:' + '0' * 64
+            jpath.write_text(json.dumps(jdata, ensure_ascii=False), encoding='utf-8')
+            assert D.status(VAULT, 'stale-c')['status'] == 'pending'
+
+            # Migrate fixes SourceA (and MigAckNode's hand-edited coord2) and carries over downstream-b's source hash.
+            assert doctor.migrate(VAULT)[1] == 2
+            done_b, code_b = doctor.migrate(VAULT)
+            assert code_b == 0, done_b
+            assert f'- 2026-09-20 · `{coord}` · 지지 — from A' in contract.parse(VAULT.root / '00_Scope/W1/SourceA.md').body
+            assert D.status(VAULT, 'downstream-b')['status'] == 'complete', D.status(VAULT, 'downstream-b')
+            assert D.status(VAULT, 'stale-c')['status'] == 'pending', 'already-stale source hash was refreshed'
+            conversation_review.acknowledge(VAULT, 'claude', sid_b, st_b['through'], 'preserved',
+                                            'B built on A.', [{'key': 'downstream-b'}])
+            assert conversation_review.review_status(VAULT, 'claude', sid_b, st_b['through'])['status'] == 'complete'
         """)
 
     def test_antigravity_rewind_date_migration_matches_user_hash_and_skips_ambiguous(self):
