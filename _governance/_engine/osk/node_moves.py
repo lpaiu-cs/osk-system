@@ -3,12 +3,19 @@
 이동은 파일의 자리만 바꾼다 — id와 본문은 그대로다. 계획을 세워 한꺼번에 옮기고, 보호영역의 이동
 기록과 허브의 Link를 함께 맞춘다. `write`와 같은 전역 변경 잠금 안에서 돈다."""
 from __future__ import annotations
+import hashlib
+import json
 import os
+import re
+import unicodedata
+import uuid
 from pathlib import Path
-from .core import local_lock_path, mutation_lock, posix_rel, resolve_in_root, sha256_file
-from . import approvals, cluster_gate, contract, evidence, graph, node_checks, nodefile, rechecks, scope_memory, placement
+from .core import (ID_RE, local_lock_path, mutation_lock, now_kst, posix_rel, resolve_in_root,
+                   sha256_bytes, sha256_file)
+from . import (approvals, cluster_gate, contract, distillation, distillation_store, evidence, graph,
+               node_checks, nodefile, rechecks, roots, scope_memory, placement)
 from .errors import WriteError
-from .naming import name_collision, portable_name_key
+from .naming import Listing, name_collision, portable_name_key, title_errors
 from .vault import Vault
 
 
@@ -429,3 +436,484 @@ def discard_transit(vault: Vault, title: str, confirm: str | None = None) -> dic
         nodefile.write_file(copy, path.read_bytes())
         path.unlink()
         return {"ok": True, "discarded": plan, "copy": str(copy)}
+
+
+# ── 노드 개명과 역참조 자동 치환 (#442, 안 B) ─────────────────────────────
+
+_WIKILINK_RE = re.compile(r"(!?)\[\[([^\]|\r\n]+)(\|[^\]\r\n]*)?\]\]")
+
+
+def _rename_journal_path(vault: Vault) -> Path:
+    root = os.path.normcase(str(vault.root.resolve()))
+    key = hashlib.sha256(root.encode()).hexdigest()[:16]
+    return local_lock_path(f"osk-rename-{key}.json", vault.root)
+
+
+def _load_rename_journal(vault: Vault) -> dict | None:
+    p = _rename_journal_path(vault)
+    if not p.exists():
+        return None
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        return data.get("active") if isinstance(data, dict) and data.get("version") == 1 else None
+    except (OSError, ValueError):
+        return None
+
+
+def _save_rename_journal(vault: Vault, active: dict) -> None:
+    nodefile.write_file(_rename_journal_path(vault),
+                        json.dumps({"version": 1, "active": active}, ensure_ascii=False, sort_keys=True).encode())
+
+
+def _clear_rename_journal(vault: Vault) -> None:
+    try:
+        _rename_journal_path(vault).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _matches_old_target(vault: Vault, target_base: str, old_stem: str, old_real: Path, old_rel: str, *,
+                        path_only: bool = False) -> bool:
+    t = target_base.strip()
+    if not t or re.match(r"^https?://", t) or placement.is_record_ref(t) or roots.split(t):
+        return False
+    if not path_only and t == old_stem:
+        return True
+    if "/" not in t:
+        return False
+    p = resolve_in_root(vault, t)
+    if p is None:
+        return False
+    for cand in (p, p.with_name(p.name + ".md")):
+        if Path(os.path.realpath(cand)) == old_real or posix_rel(cand, vault.root) == old_rel:
+            return True
+    return False
+
+
+def _replace_wikilinks_plain(chunk: str, vault: Vault, old_stem: str, old_real: Path, old_rel: str,
+                             new_stem: str, *, path_only: bool = False) -> tuple[str, bool]:
+    changed = False
+
+    def _sub(m: re.Match) -> str:
+        nonlocal changed
+        bang, target_raw, alias = m.group(1), m.group(2), m.group(3) or ""
+        base, hash_sep, heading = target_raw.partition("#")
+        if _matches_old_target(vault, base, old_stem, old_real, old_rel, path_only=path_only):
+            changed = True
+            return f"{bang}[[{new_stem}{hash_sep}{heading}{alias}]]"
+        return m.group(0)
+
+    return _WIKILINK_RE.sub(_sub, chunk), changed
+
+
+def rewrite_wikilinks(text: str, vault: Vault, old_stem: str, old_real: Path, old_rel: str,
+                      new_stem: str, *, path_only: bool = False) -> tuple[str, bool]:
+    """코드 블록·인라인 코드 밖의 위키링크만 `old` → `new_stem`으로 치환한다.
+    `contract.split_code` 한 벌을 써서 `Node.wikirefs()`와 코드 판정이 일치한다."""
+    parts = contract.split_code(text)
+    changed = False
+    for i in range(0, len(parts), 2):
+        parts[i], hit = _replace_wikilinks_plain(
+            parts[i], vault, old_stem, old_real, old_rel, new_stem, path_only=path_only)
+        changed = changed or hit
+    return "".join(parts), changed
+
+
+def _rewrite_edge_entry(raw_entry: str, vault: Vault, old_stem: str, old_real: Path, old_rel: str,
+                        new_stem: str, *, path_only: bool = False) -> tuple[str, bool]:
+    if "[[" in raw_entry:
+        return _replace_wikilinks_plain(raw_entry, vault, old_stem, old_real, old_rel, new_stem,
+                                        path_only=path_only)
+    s = raw_entry.strip()
+    base, hash_sep, heading = s.partition("#")
+    if not re.match(ID_RE, base.strip()) and _matches_old_target(
+            vault, base, old_stem, old_real, old_rel, path_only=path_only):
+        return f"[[{new_stem}{hash_sep}{heading}]]", True
+    return raw_entry, False
+
+
+def _rewrite_meta_edges(meta: dict, vault: Vault, old_stem: str, old_real: Path, old_rel: str,
+                        new_stem: str, *, path_only: bool = False) -> tuple[dict, bool]:
+    new_meta, changed = dict(meta), False
+    for pred in contract.PREDICATES:
+        cur = contract.stored_edges(new_meta.get(pred))
+        if not cur:
+            continue
+        rewritten, pred_changed = [], False
+        for entry in cur:
+            val, hit = _rewrite_edge_entry(entry, vault, old_stem, old_real, old_rel, new_stem,
+                                           path_only=path_only)
+            rewritten.append(val)
+            pred_changed = pred_changed or hit
+        if pred_changed:
+            deduped = list(dict.fromkeys(rewritten))
+            new_meta[pred] = deduped[0] if len(deduped) == 1 else deduped
+            changed = True
+    return new_meta, changed
+
+
+def _has_plain_stem_ref(node: contract.Node, body_raw: str, old_stem: str) -> bool:
+    parts = contract.split_code(body_raw)
+    for i in range(0, len(parts), 2):
+        for m in _WIKILINK_RE.finditer(parts[i]):
+            base = m.group(2).partition("#")[0].strip()
+            if base == old_stem:
+                return True
+    for pred in contract.PREDICATES:
+        for entry in contract.stored_edges(node.meta.get(pred)):
+            if "[[" in entry:
+                for m in _WIKILINK_RE.finditer(entry):
+                    if m.group(2).partition("#")[0].strip() == old_stem:
+                        return True
+            elif entry.strip().partition("#")[0].strip() == old_stem:
+                return True
+    return False
+
+
+def _locate_for_rename(vault: Vault, old_title: str, idx) -> tuple[Path, contract.Node, bool]:
+    hits = idx.candidates(old_title)
+    if len(hits) > 1:
+        details = []
+        for p in sorted(hits):
+            try:
+                nid = idx.node(p).id or "(id 없음)"
+            except (OSError, ValueError):
+                nid = "(판독 실패)"
+            details.append(f"{posix_rel(p, vault.root)} (id: {nid})")
+        raise WriteError(
+            f"같은 이름의 노드가 {len(hits)}개다 — 어느 것인지 정해지지 않아 개명하지 않았다",
+            details + ["개명할 노드의 제목 대신 `old_title` 자리에 해당 노드의 `id`를 넣어 "
+                       "`rename_node`를 다시 호출하라."])
+    if not hits and re.match(ID_RE, str(old_title).strip()):
+        nid = str(old_title).strip()
+        if nid in idx.dup_ids:
+            paths = sorted(idx.dup_ids[nid])
+            raise WriteError(f"같은 id의 노드가 {len(paths)}개다 — 개명하지 않았다: {paths}",
+                             [graph.DUP_ID_ADVICE])
+        hit = idx.by_id.get(nid)
+        hits = [hit[0]] if hit else []
+    if not hits or not hits[0].is_file():
+        raise WriteError(f"노드 없음: {old_title} — 개명하지 않았다")
+    path = hits[0]
+    twins = idx.id_twins(path)
+    if twins:
+        raise WriteError(f"같은 id의 노드가 {len(twins)}개다 — 개명하지 않았다: {twins}",
+                         [graph.DUP_ID_ADVICE])
+    try:
+        n = contract.parse(path)
+    except (OSError, ValueError) as e:
+        raise WriteError(f"파손된 노드다 — 수동 확인이 먼저다: {old_title} ({e})")
+    dup_stem_remaining = any(not graph.same_file(p, path) for p in idx.candidates(path.stem))
+    return path, n, dup_stem_remaining
+
+
+def _check_rename_source(vault: Vault, path: Path, n: contract.Node, idx) -> None:
+    cluster_gate.reject_governance(placement.space_of(vault, path))
+    if placement.is_hub(path):
+        rel_dir = posix_rel(path.parent, vault.root)
+        depth = len(path.parent.relative_to(vault.root).parts)
+        if depth <= 2:
+            raise WriteError(
+                "허브 노드는 `rename_node`로 단독 개명할 수 없다 — 개명하지 않았다",
+                [f"`{path.stem}`은 최상위 군집 `{rel_dir}`의 동명 허브 노드다(시행령 §3 6항).",
+                 "최상위 군집(scope·domain·facet)의 개명은 프로젝트 결속·scope 기억에 영향이 있어 "
+                 "`rename_node`·`move_cluster`로 수행하지 않는다 — 사용자에게 제안하라(시행령 §3 1항)."])
+        raise WriteError(
+            "허브 노드는 `rename_node`로 단독 개명할 수 없다 — 개명하지 않았다",
+            [f"`{path.stem}`은 `{rel_dir}` 하위 군집의 동명 허브 노드다(시행령 §3 6항). "
+             f"허브만 개명하면 군집 폴더명과 어긋난다.",
+             "하위 군집의 부모를 바꾸는 이동은 `move_cluster`를 쓴다. 하위 군집의 폴더·허브 "
+             "동시 개명과 빈 구 허브 삭제는 표면 도구가 지원하지 않으므로, 사용자에게 군집 개명을 "
+             "제안하는 것이 정석이다."])
+    if cluster_gate.pinned(vault, posix_rel(path.parent, vault.root) + "/", n.id):
+        raise WriteError(
+            "pin으로 고정됐거나 pin 판정이 미확정이다 — 개명할 수 없다 "
+            "(시행령 §3 4항). 사용자 발의로만 바꾼다")
+    extra = [k for k in n.meta if k not in contract.ORDER and k not in contract.PREDICATES]
+    if extra:
+        raise WriteError(
+            f"계약 밖 필드가 있는 노드다 — 표면으로 개명할 수 없다: {extra}",
+            [f"계약 외 필드: {k}" for k in extra])
+    pending = distillation.pending_for_node(vault, n.id, idx)
+    if pending:
+        raise WriteError(
+            "미완료 증류 작업이 걸린 노드다 — 증류를 마친 뒤 개명하라",
+            [f"작업 `{p['key']}` ({p['role']}): {p['reason']} — "
+             f"`update_node`에 `distill={{resume: '{p['key']}'}}` 또는 원래 요청 재시도로 완료하라"
+             for p in pending])
+
+
+def _other_dir_collision(dest_dir: Path, new_title: str, self_name: str) -> str | None:
+    pkey = portable_name_key(new_title)
+    try:
+        entries = list(os.scandir(dest_dir))
+    except OSError:
+        return None
+    for e in entries:
+        if e.name == self_name:
+            continue
+        p = Path(e.name)
+        if p.suffix.lower() == ".md" and portable_name_key(p.stem) == pkey:
+            return e.name
+    return None
+
+
+def _check_rename_target(vault: Vault, path: Path, new_title: str, idx) -> tuple[Path, bool]:
+    if not isinstance(new_title, str):
+        raise WriteError("제목은 문자열이어야 한다 — 개명하지 않았다")
+    errs = title_errors(new_title)
+    if len(new_title) > 120:
+        errs.append(f"제목이 120자를 넘는다: {len(new_title)}자")
+    if errs:
+        raise WriteError("계약 위반 — 개명하지 않았다", errs)
+    dst = path.parent / f"{new_title}.md"
+    if placement.is_hub(dst) or portable_name_key(new_title) == portable_name_key(path.parent.name):
+        raise WriteError(
+            f"군집 폴더와 같은 이름으로는 개명할 수 없다: {new_title} — 허브 자리와 겹친다")
+    pkey = portable_name_key(new_title)
+    for stem in idx.names:
+        if stem == new_title or portable_name_key(stem) == pkey:
+            if any(not graph.same_file(p, path) for p in idx.candidates(stem)):
+                raise WriteError(
+                    f"이미 있는 이름(또는 이식성 키 충돌)이다: {stem} — "
+                    f"대소문자나 유니코드 정규화만 다른 이름도 NTFS·APFS에서 충돌하므로 개명하지 않았다")
+    clash = _other_dir_collision(path.parent, new_title, path.name)
+    if clash is not None or (dst.exists() and not graph.same_file(path, dst)):
+        raise WriteError(f"같은 군집에 이미 있는 이름이다: {clash or dst.name} — 개명하지 않았다")
+    case_only = pkey == portable_name_key(path.stem)
+    return dst, case_only
+
+
+def _prepare_target_bytes(vault: Vault, path: Path, dst: Path, n: contract.Node,
+                          old_bytes: bytes, old_real: Path, old_rel: str) -> bytes:
+    off = contract.body_offset(old_bytes)
+    raw_body = old_bytes[off:].decode("utf-8")
+    new_raw_body, _ = rewrite_wikilinks(raw_body, vault, path.stem, old_real, old_rel, dst.stem)
+    new_meta, _ = _rewrite_meta_edges(n.meta, vault, path.stem, old_real, old_rel, dst.stem)
+    new_meta["updated"] = now_kst()
+    data = nodefile.frontmatter(new_meta).encode("utf-8") + new_raw_body.encode("utf-8")
+    try:
+        parsed = contract.parse_bytes(dst, data)
+    except ValueError as e:
+        raise WriteError(f"개명 직렬화 실패 — 개명하지 않았다: {e}")
+    errs = contract.validate(parsed)
+    if errs:
+        raise WriteError("계약 위반 — 개명하지 않았다", errs)
+    return data
+
+
+def _swap_target_file(path: Path, dst: Path, data: bytes, case_only: bool) -> None:
+    if case_only:
+        tmp = path.parent / f".osk-rename-{uuid.uuid4().hex}.tmp"
+        os.replace(path, tmp)
+        try:
+            nodefile.write_file(tmp, data)
+            os.replace(tmp, dst)
+        except OSError:
+            if tmp.exists() and not path.exists():
+                os.replace(tmp, path)
+            raise
+        return
+    nodefile.write_file(dst, data)
+    try:
+        path.unlink()
+    except OSError:
+        dst.unlink(missing_ok=True)
+        raise
+
+
+def _render_backlink_bytes(p: Path, raw_before: bytes, node: contract.Node, vault: Vault,
+                           old_stem: str, old_real: Path, old_rel: str, new_stem: str, *,
+                           path_only: bool = False) -> tuple[str, bytes | None]:
+    off = contract.body_offset(raw_before)
+    body_raw = raw_before[off:].decode("utf-8")
+    new_body_raw, body_changed = rewrite_wikilinks(
+        body_raw, vault, old_stem, old_real, old_rel, new_stem, path_only=path_only)
+    new_meta, fm_changed = _rewrite_meta_edges(
+        node.meta, vault, old_stem, old_real, old_rel, new_stem, path_only=path_only)
+    if not body_changed and not fm_changed:
+        return "skip", None
+    if placement.space_of(vault, p)[0] == "governance":
+        return "governance", None
+    if fm_changed:
+        extra = [k for k in node.meta if k not in contract.ORDER and k not in contract.PREDICATES]
+        if extra or not all(k in new_meta for k in contract.REQUIRED):
+            return "extra_fields", None
+        new_bytes = nodefile.frontmatter(new_meta).encode("utf-8") + new_body_raw.encode("utf-8")
+    else:
+        new_bytes = raw_before[:off] + new_body_raw.encode("utf-8")
+    try:
+        contract.parse_bytes(p, new_bytes)
+    except ValueError:
+        return "render_error", None
+    return "ok", new_bytes
+
+
+def _rewrite_one_backlink(vault: Vault, p: Path, old_stem: str, old_real: Path, old_rel: str,
+                          new_stem: str, *, path_only: bool = False) -> tuple[str, dict | None, bool]:
+    try:
+        raw_before = p.read_bytes()
+    except OSError:
+        return "skip", None, False
+    try:
+        node = contract.parse_bytes(p, raw_before)
+    except ValueError:
+        text = raw_before.decode("utf-8", errors="replace")
+        _, hit = rewrite_wikilinks(text, vault, old_stem, old_real, old_rel, new_stem, path_only=path_only)
+        if hit:
+            return "unrewritten", {"name": p.stem, "path": posix_rel(p, vault.root), "reason": "parse_error"}, False
+        return "skip", None, False
+    ambiguous_plain = path_only and _has_plain_stem_ref(node, raw_before[contract.body_offset(raw_before):].decode("utf-8"), old_stem)
+    status, new_bytes = _render_backlink_bytes(
+        p, raw_before, node, vault, old_stem, old_real, old_rel, new_stem, path_only=path_only)
+    if status == "skip":
+        return "skip", None, ambiguous_plain
+    if status != "ok" or new_bytes is None:
+        return "unrewritten", {"name": p.stem, "path": posix_rel(p, vault.root), "reason": status}, ambiguous_plain
+    try:
+        nodefile.write_file(p, new_bytes)
+    except OSError as e:
+        return "unrewritten", {"name": p.stem, "path": posix_rel(p, vault.root), "reason": f"write_error: {e}"}, ambiguous_plain
+    new_node = contract.parse_bytes(p, new_bytes)
+    return "rewritten", {
+        "path": p, "name": p.stem, "id": node.id,
+        "old_bytes": raw_before, "new_bytes": new_bytes,
+        "old_hash": sha256_bytes(raw_before), "new_hash": sha256_bytes(new_bytes),
+        "old_body": node.body, "new_body": new_node.body,
+        "regions": approvals.containing_regions(vault, p),
+    }, ambiguous_plain
+
+
+def _update_seen(seen: dict | None, items: list[dict]) -> None:
+    if seen is None:
+        return
+    for item in items:
+        nid = item.get("id")
+        if nid and seen.get(nid) == rechecks.state(item["old_bytes"]):
+            seen[nid] = rechecks.state(item["new_bytes"])
+
+
+def _scan_backlink_updates(vault: Vault, idx, old_path: Path, old_real: Path, dst: Path,
+                           dup_stem_remaining: bool) -> tuple[list[str], list[dict], set[str], list[dict]]:
+    old_stem, old_rel = old_path.stem, posix_rel(old_path, vault.root)
+    tokens = list(dict.fromkeys((old_stem, unicodedata.normalize("NFC", old_stem),
+                                 unicodedata.normalize("NFD", old_stem))))
+    direct_hub = (placement.hub_file(old_path.parent)
+                  if dup_stem_remaining and not (old_path.parent / old_stem).is_dir() else None)
+    rewritten_refs, unrewritten_refs, affected_regions, mechanical = [], [], set(), []
+    for p in idx.mentioning(tokens):
+        if graph.same_file(p, dst):
+            continue
+        path_only = dup_stem_remaining and not (direct_hub is not None and graph.same_file(p, direct_hub))
+        status, info, ambig = _rewrite_one_backlink(
+            vault, p, old_stem, old_real, old_rel, dst.stem, path_only=path_only)
+        if status == "rewritten" and info is not None:
+            idx.invalidate(p)
+            rewritten_refs.append(info["name"])
+            affected_regions.update(info["regions"])
+            mechanical.append(info)
+        elif status == "unrewritten" and info is not None:
+            unrewritten_refs.append(info)
+        if ambig:
+            unrewritten_refs.append({"name": p.stem, "path": posix_rel(p, vault.root),
+                                     "reason": "ambiguous_duplicate_stem"})
+    return rewritten_refs, unrewritten_refs, affected_regions, mechanical
+
+
+def _finish_backlinks(vault: Vault, idx, old_path: Path, old_real: Path, dst: Path, node_id: str, *,
+                      dup_stem_remaining: bool = False, target_record: dict | None = None,
+                      seen: dict | None = None) -> dict:
+    old_stem, old_rel = old_path.stem, posix_rel(old_path, vault.root)
+    rewritten_refs, unrewritten_refs, affected_regions, mechanical = _scan_backlink_updates(
+        vault, idx, old_path, old_real, dst, dup_stem_remaining)
+    if target_record is not None:
+        affected_regions.update(approvals.containing_regions(vault, dst))
+        mechanical.insert(0, target_record)
+    _update_seen(seen, mechanical)
+    mech_bytes = {c["id"]: (c["old_bytes"], c["new_bytes"]) for c in mechanical if c.get("id")}
+    rechecks.carry_mechanical_edits(vault, idx, mech_bytes)
+    distillation_store.carry_rename(
+        vault, node_id, dst.stem, posix_rel(dst, vault.root), mechanical,
+        lambda s: rewrite_wikilinks(s, vault, old_stem, old_real, old_rel, dst.stem))
+    out: dict = {"renamed_from": old_stem, "rewritten_refs": sorted(rewritten_refs)}
+    if unrewritten_refs:
+        out["unrewritten_refs"] = sorted(unrewritten_refs, key=lambda r: (r["path"], r["reason"]))
+    if affected_regions:
+        out["affected_protected_regions"] = sorted(affected_regions)
+    return out
+
+
+def _recover_rename_journal(vault: Vault, idx, old_title: str, new_title: str,
+                            seen: dict | None) -> dict | None:
+    active = _load_rename_journal(vault)
+    if not isinstance(active, dict):
+        return None
+    old_p = resolve_in_root(vault, active.get("old_path", ""))
+    new_p = resolve_in_root(vault, active.get("new_path", ""))
+    nid = active.get("node_id", "")
+    arrived = bool(new_p and new_p.is_file() and idx.node(new_p).id == nid) if new_p and new_p.is_file() else False
+    if not arrived:
+        _clear_rename_journal(vault)
+        return None
+    old_real = Path(active.get("old_real") or os.path.realpath(old_p)) if old_p else Path(active.get("old_real", ""))
+    report = _finish_backlinks(
+        vault, idx, old_p or new_p.with_name(f"{active['old_stem']}.md"), old_real, new_p, nid,
+        dup_stem_remaining=bool(active.get("dup_stem_remaining")), seen=seen)
+    _clear_rename_journal(vault)
+    same_req = (old_title in (active.get("old_stem"), nid, active.get("new_stem"))
+                and new_title == active.get("new_stem"))
+    if not same_req:
+        return None
+    node = contract.parse(new_p)
+    return {"ok": True, "resumed": True, "name": new_p.stem, "id": nid,
+            "path": posix_rel(new_p, vault.root), "new_hash": sha256_file(new_p),
+            **report, "dangling": node_checks.dangling_of(vault, new_p, node.meta, node.body, idx)}
+
+
+def rename_node(vault: Vault, old_title: str, new_title: str, *, _seen: dict | None = None) -> dict:
+    """같은 군집 안에서 일반 노드의 제목·파일명을 바꾸고 비통치 역참조를 자동 치환한다(#442).
+
+    - 개명된 당사자 노드의 `updated`는 갱신하되 재검토 후보로 만들지 않는다.
+    - 역참조만 치환된 다른 노드의 `updated`는 건드리지 않고, 직전 완료 재검토 기록을 `이어받음` 승계한다.
+    - 허브·통치·pin·미완료 증류·이름 충돌은 쓰기 전에 거부한다(단, 자기 대소문자 변경은 2단계 임시 파일 교체).
+    - 중단 복구 저널을 선기록해 역참조 치환 도중 중단돼도 재시도로 수렴한다."""
+    with mutation_lock(vault):
+        idx = graph.Index(vault)
+        nodefile.require_complete(idx)
+        resumed = _recover_rename_journal(vault, idx, old_title, new_title, _seen)
+        if resumed is not None:
+            return resumed
+        path, n, dup_stem_remaining = _locate_for_rename(vault, old_title, idx)
+        if new_title == path.stem:
+            return {"ok": True, "no_change": True, "name": path.stem, "id": n.id,
+                    "path": posix_rel(path, vault.root), "new_hash": sha256_file(path),
+                    "dangling": node_checks.dangling_of(vault, path, n.meta, n.body, idx)}
+        _check_rename_source(vault, path, n, idx)
+        dst, case_only = _check_rename_target(vault, path, new_title, idx)
+        old_bytes = path.read_bytes()
+        old_real, old_rel = Path(os.path.realpath(path)), posix_rel(path, vault.root)
+        new_bytes = _prepare_target_bytes(vault, path, dst, n, old_bytes, old_real, old_rel)
+        _save_rename_journal(vault, {
+            "node_id": n.id, "old_stem": path.stem, "new_stem": dst.stem,
+            "old_path": old_rel, "new_path": posix_rel(dst, vault.root),
+            "old_real": str(old_real), "dup_stem_remaining": dup_stem_remaining,
+            "started_at": now_kst(),
+        })
+        approvals.record_move(vault, n.id, path, dst)
+        _swap_target_file(path, dst, new_bytes, case_only)
+        idx.retarget(path, dst, placement.space_of(vault, dst))
+        new_node = contract.parse_bytes(dst, new_bytes)
+        target_rec = {
+            "path": dst, "name": dst.stem, "id": n.id,
+            "old_bytes": old_bytes, "new_bytes": new_bytes,
+            "old_hash": sha256_bytes(old_bytes), "new_hash": sha256_bytes(new_bytes),
+            "old_body": n.body, "new_body": new_node.body,
+            "regions": approvals.containing_regions(vault, dst),
+        }
+        report = _finish_backlinks(
+            vault, idx, path, old_real, dst, n.id,
+            dup_stem_remaining=dup_stem_remaining, target_record=target_rec, seen=_seen)
+        _clear_rename_journal(vault)
+        return {"ok": True, "name": dst.stem, "id": n.id,
+                "path": posix_rel(dst, vault.root), "new_hash": sha256_bytes(new_bytes),
+                **report, "dangling": node_checks.dangling_of(vault, dst, new_node.meta, new_node.body, idx)}

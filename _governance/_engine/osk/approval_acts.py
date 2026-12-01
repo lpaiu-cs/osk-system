@@ -4,11 +4,11 @@
 비대화형으로 기록한다. 이 모듈의 함수는 MCP 표면에 노출하지 않는다(§6-2 2항) — 표면 검사가 네 이름
 (`protect`·`approve`·`revert`·`unprotect`)의 호출을 막는다."""
 from __future__ import annotations
-import contextlib, os
+import contextlib, os, uuid
 from pathlib import Path
 from .core import (posix_rel, atomic_write, fsync_dir, mkdirs_durable, resolve_in_root, ledger_append,
                    causal_maxima, mutation_lock, rid_key, canon_rel)
-from . import approvals, region_tree, signatures
+from . import approvals, graph, region_tree, signatures
 from .vault import Vault
 
 
@@ -182,6 +182,36 @@ def _exact(vault: Vault, rel: str, names: dict | None = None) -> Path:
     return Path(os.path.realpath(vault.root)) / c
 
 
+def _resolve_unmove_pair(vault: Vault, at: str, origin: str, targets: set) -> tuple[Path, Path]:
+    src = _exact(vault, at)
+    at_p, orig_p = Path(at), Path(origin)
+    if at_p.parent == orig_p.parent and at_p.name != orig_p.name:
+        parent_rel = orig_p.parent.as_posix()
+        parent_dir = (Path(os.path.realpath(vault.root)) if parent_rel in ("", ".")
+                      else _exact(vault, parent_rel))
+        cand = parent_dir / orig_p.name
+        if cand.exists() and graph.same_file(src, cand):
+            if str(cand) in targets:
+                raise ValueError(
+                    f"이동 원위치가 이미 차 있다 — 그 자리를 치우면 반려가 이동을 되돌린다: {origin}")
+            return src, cand
+    dst = _exact(vault, origin)
+    if dst.exists() or str(dst) in targets:
+        raise ValueError(
+            f"이동 원위치가 이미 차 있다 — 그 자리를 치우면 반려가 이동을 "
+            f"되돌린다: {origin}")
+    return src, dst
+
+
+def _unmove_replace(now_at: Path, home: Path) -> None:
+    if now_at.parent == home.parent and now_at.name != home.name and home.exists() and graph.same_file(now_at, home):
+        tmp = home.parent / f".osk-revert-{uuid.uuid4().hex}.tmp"
+        os.replace(now_at, tmp)
+        os.replace(tmp, home)
+    else:
+        os.replace(now_at, home)
+
+
 def _plan_unmoves(vault: Vault, region_dir: Path, table: dict[str, str],
                   rows: list[dict]) -> list[tuple[Path, Path]]:
     """반려가 되돌릴 **이동**의 목록 — (지금 자리, 원위치) 쌍. 계획만 하고
@@ -236,11 +266,7 @@ def _plan_unmoves(vault: Vault, region_dir: Path, table: dict[str, str],
             continue                      # 제자리 순환 — 되돌릴 위치 변화 없음
         if _inside_rel(origin) and origin not in table:
             continue                      # 영역 안 생성분 — 생성의 반려(삭제)
-        src, dst = _exact(vault, at), _exact(vault, origin or "")
-        if dst.exists() or str(dst) in targets:
-            raise ValueError(
-                f"이동 원위치가 이미 차 있다 — 그 자리를 치우면 반려가 이동을 "
-                f"되돌린다: {origin}")
+        src, dst = _resolve_unmove_pair(vault, at, origin or "", targets)
         plan.append((src, dst))
         targets.add(str(dst))
     return plan
@@ -326,8 +352,8 @@ def revert(vault: Vault, region: str, base: str, expect_work: str, reason: str =
                 "버릴 변경집합이 검토한 것과 다르다 — 다시 검토하라 (작업본 측): "
                 f"검토={expect_work} 현재={discarded}")
 
-        staged = _stage_tree(vault, d, table)     # 준비 — 아직 아무것도 건드리지 않았다
         unmoves = _plan_unmoves(vault, d, table, approvals.moves_since(vault, reg, recs))  # 이동 복원 계획(무변)
+        staged = _stage_tree(vault, d, table, unmoves)     # 준비 — 아직 아무것도 건드리지 않았다
         # 준비를 마치고 **첫 쓰기 직전에** 두 전제를 다시 본다. 복원은 파괴적이므로
         # 전제는 기록의 정직성만이 아니라 파일을 건드리기 전에 유효해야 한다 —
         # 사후 검사는 기록만 막을 뿐 파괴는 이미 끝난 뒤다.
@@ -344,7 +370,7 @@ def revert(vault: Vault, region: str, base: str, expect_work: str, reason: str =
         # 덮거나 이동 노드가 삭제된다).
         for now_at, home in unmoves:
             mkdirs_durable(home.parent)
-            os.replace(now_at, home)
+            _unmove_replace(now_at, home)
             fsync_dir(home.parent)        # revert 기록보다 엔트리가 먼저 내구화
             fsync_dir(now_at.parent)
         _apply_tree(vault, d, table, staged)
@@ -403,7 +429,8 @@ def unprotect(vault: Vault, region: str, reason: str = "") -> dict:
                 f"다시 보라: {reg}"))
 
 
-def _stage_tree(vault: Vault, region_dir: Path, table: dict[str, str]) -> list[tuple[Path, bytes]]:
+def _stage_tree(vault: Vault, region_dir: Path, table: dict[str, str],
+                unmoves: list[tuple[Path, Path]] = ()) -> list[tuple[Path, bytes]]:
     """복원할 내용을 **전부 메모리에 올린다** — 아직 아무것도 건드리지 않는다.
 
     blob이 없거나 **작업본의 경로 구조가 승인본과 충돌하면**(파일↔디렉터리가
@@ -414,11 +441,14 @@ def _stage_tree(vault: Vault, region_dir: Path, table: dict[str, str]) -> list[t
 
     table의 rel이 영역 안이라는 것은 `tree_table_for_region`이 이미 보장한다
     (그 함수를 거치지 않은 table은 복원의 근거가 아니다)."""
+    root_real = Path(os.path.realpath(vault.root))
     region_real = Path(os.path.realpath(region_dir))
+    case_homes = {posix_rel(home, root_real): home for now_at, home in unmoves
+                  if now_at.parent == home.parent and now_at.name != home.name}
     staged: list[tuple[Path, bytes]] = []
     names: dict = {}
     for rel, h in sorted(table.items()):
-        p = _exact(vault, rel, names)            # 정체성 훼손·vault 밖은 여기서 거부
+        p = case_homes[rel] if rel in case_homes else _exact(vault, rel, names)  # 정체성 훼손·vault 밖은 여기서 거부
         # 구조 충돌은 **쓰기 전에** 잡는다. 작업본에서 파일↔디렉터리가 뒤바뀐
         # 평범한 재구성(예: `sub/` 디렉터리를 지우고 파일 `sub`를 만듦)이면,
         # 반영 도중 mkdir·replace가 실패해 앞선 파일만 덮인 **부분 복원**이 된다.

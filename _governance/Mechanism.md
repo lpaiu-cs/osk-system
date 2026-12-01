@@ -1,7 +1,7 @@
 ---
 id: 260802-114u-iter
 created: 2026-08-02 13:22 (KST)
-updated: 2026-11-10 00:10 (KST)
+updated: 2026-12-02 05:00 (KST)
 author: user
 drafter: fable-5.1
 summary: "물리 최소 사양 — 배치 선언표, id·rid 형식, 대장 규약, 위임 절, 링크 문법, 비밀값 필터"
@@ -617,7 +617,7 @@ derived-from: "[[2026-07-28-space-structure-deliberation-record]]"
 7. 표면에 노출된 도구의 목록은 다음과 같다. 이 목록의 개정으로 표면을
    변경하며, 목록과 구현이 어긋나면 검증기가 이를 적발한다.
    ```
-   overview search read_node run_validators create_node update_node move_nodes move_cluster record_candidate cite_round read_cited scope_memory
+   overview search read_node run_validators create_node update_node rename_node move_nodes move_cluster record_candidate cite_round read_cited scope_memory
    ```
    이 목록을 고치는 개정에는 **코드를 보지 않은 감사 1회**를 관문으로 붙인다 —
    도구 설명과 스키마만으로 현실 과업을 수행해 보고, 막힌 지점과 추측해야 했던

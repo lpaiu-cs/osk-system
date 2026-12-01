@@ -16,7 +16,7 @@
   "isolated_excepts": 44,
   "oversize_functions": 104,
   "excess_lines": 783,
-  "excess_branches": 850,
+  "excess_branches": 848,
   "late_loads": 1
  },
  "upward_imports": {},
@@ -84,8 +84,8 @@
    14
   ],
   "osk.approval_acts:_plan_unmoves": [
-   43,
-   19
+   39,
+   17
   ],
   "osk.approval_acts:approve_locked": [
    52,
