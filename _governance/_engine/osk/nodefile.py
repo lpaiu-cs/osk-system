@@ -5,10 +5,10 @@
 
 `write_file`은 노드와 기억 파일이 디스크에 닿는 한 자리다 — 시험이 쓰기 실패를 여기서 흉내 낸다."""
 from __future__ import annotations
-import json, re
+import json, os, re
 from pathlib import Path
-from .core import ID_RE, posix_rel, atomic_write
-from . import contract, graph
+from .core import ID_RE, posix_rel, resolve_in_root, atomic_write
+from . import contract, graph, placement, roots
 from .errors import WriteError
 from .prose import norm_body, norm_newlines
 from .vault import Vault
@@ -174,3 +174,132 @@ def require_complete(idx) -> None:
             "이름과 id의 유일성은 전체를 봐야 말할 수 있다. 못 읽은 자리가 "
             "있으면 그 안의 이름을 못 본 채 '없다'고 판정하게 된다. 권한·잠금을 "
             "확인하고 다시 보내라."])
+
+
+# ── 위키링크·frontmatter 역참조 치환 (개명·반려 공용) ─────────────────────
+
+_WIKILINK_RE = re.compile(r"(!?)\[\[([^\]|\r\n]+)(\|[^\]\r\n]*)?\]\]")
+
+
+def _matches_old_target(vault: Vault, target_base: str, old_stem: str, old_real: Path, old_rel: str, *,
+                        path_only: bool = False) -> bool:
+    t = target_base.strip()
+    if not t or re.match(r"^https?://", t) or placement.is_record_ref(t) or roots.split(t):
+        return False
+    if not path_only and t == old_stem:
+        return True
+    if "/" not in t:
+        return False
+    p = resolve_in_root(vault, t)
+    if p is None:
+        return False
+    for cand in (p, p.with_name(p.name + ".md")):
+        if Path(os.path.realpath(cand)) == old_real or posix_rel(cand, vault.root) == old_rel:
+            return True
+    return False
+
+
+def _replace_wikilinks_plain(chunk: str, vault: Vault, old_stem: str, old_real: Path, old_rel: str,
+                             new_stem: str, *, path_only: bool = False) -> tuple[str, bool]:
+    changed = False
+
+    def _sub(m: re.Match) -> str:
+        nonlocal changed
+        bang, target_raw, alias = m.group(1), m.group(2), m.group(3) or ""
+        base, hash_sep, heading = target_raw.partition("#")
+        if _matches_old_target(vault, base, old_stem, old_real, old_rel, path_only=path_only):
+            changed = True
+            return f"{bang}[[{new_stem}{hash_sep}{heading}{alias}]]"
+        return m.group(0)
+
+    return _WIKILINK_RE.sub(_sub, chunk), changed
+
+
+def rewrite_wikilinks(text: str, vault: Vault, old_stem: str, old_real: Path, old_rel: str,
+                      new_stem: str, *, path_only: bool = False) -> tuple[str, bool]:
+    """코드 블록·인라인 코드 밖의 위키링크만 `old` → `new_stem`으로 치환한다.
+    `contract.split_code` 한 벌을 써서 `Node.wikirefs()`와 코드 판정이 일치한다."""
+    parts = contract.split_code(text)
+    changed = False
+    for i in range(0, len(parts), 2):
+        parts[i], hit = _replace_wikilinks_plain(
+            parts[i], vault, old_stem, old_real, old_rel, new_stem, path_only=path_only)
+        changed = changed or hit
+    return "".join(parts), changed
+
+
+def _rewrite_edge_entry(raw_entry: str, vault: Vault, old_stem: str, old_real: Path, old_rel: str,
+                        new_stem: str, *, path_only: bool = False) -> tuple[str, bool]:
+    if "[[" in raw_entry:
+        return _replace_wikilinks_plain(raw_entry, vault, old_stem, old_real, old_rel, new_stem,
+                                        path_only=path_only)
+    s = raw_entry.strip()
+    base, hash_sep, heading = s.partition("#")
+    if not re.match(ID_RE, base.strip()) and _matches_old_target(
+            vault, base, old_stem, old_real, old_rel, path_only=path_only):
+        return f"[[{new_stem}{hash_sep}{heading}]]", True
+    return raw_entry, False
+
+
+def rewrite_meta_edges(meta: dict, vault: Vault, old_stem: str, old_real: Path, old_rel: str,
+                       new_stem: str, *, path_only: bool = False) -> tuple[dict, bool]:
+    new_meta, changed = dict(meta), False
+    for pred in contract.PREDICATES:
+        cur = contract.stored_edges(new_meta.get(pred))
+        if not cur:
+            continue
+        rewritten, pred_changed = [], False
+        for entry in cur:
+            val, hit = _rewrite_edge_entry(entry, vault, old_stem, old_real, old_rel, new_stem,
+                                           path_only=path_only)
+            rewritten.append(val)
+            pred_changed = pred_changed or hit
+        if pred_changed:
+            deduped = list(dict.fromkeys(rewritten))
+            new_meta[pred] = deduped[0] if len(deduped) == 1 else deduped
+            changed = True
+    return new_meta, changed
+
+
+def has_plain_stem_ref(node: contract.Node, body_raw: str, old_stem: str) -> bool:
+    parts = contract.split_code(body_raw)
+    for i in range(0, len(parts), 2):
+        for m in _WIKILINK_RE.finditer(parts[i]):
+            if m.group(2).partition("#")[0].strip() == old_stem:
+                return True
+    for pred in contract.PREDICATES:
+        for entry in contract.stored_edges(node.meta.get(pred)):
+            if "[[" in entry:
+                if any(m.group(2).partition("#")[0].strip() == old_stem
+                       for m in _WIKILINK_RE.finditer(entry)):
+                    return True
+            elif entry.strip().partition("#")[0].strip() == old_stem:
+                return True
+    return False
+
+
+def render_backlink_bytes(p: Path, raw_before: bytes, node: contract.Node, vault: Vault,
+                          old_stem: str, old_real: Path, old_rel: str, new_stem: str, *,
+                          path_only: bool = False) -> tuple[str, bytes | None]:
+    off = contract.body_offset(raw_before)
+    body_raw = raw_before[off:].decode("utf-8")
+    new_body_raw, body_changed = rewrite_wikilinks(
+        body_raw, vault, old_stem, old_real, old_rel, new_stem, path_only=path_only)
+    new_meta, fm_changed = rewrite_meta_edges(
+        node.meta, vault, old_stem, old_real, old_rel, new_stem, path_only=path_only)
+    if not body_changed and not fm_changed:
+        return "skip", None
+    if placement.space_of(vault, p)[0] == "governance":
+        return "governance", None
+    if fm_changed:
+        extra = [k for k in node.meta if k not in contract.ORDER and k not in contract.PREDICATES]
+        if extra or not all(k in new_meta for k in contract.REQUIRED):
+            return "extra_fields", None
+        new_bytes = frontmatter(new_meta).encode("utf-8") + new_body_raw.encode("utf-8")
+    else:
+        new_bytes = raw_before[:off] + new_body_raw.encode("utf-8")
+    try:
+        contract.parse_bytes(p, new_bytes)
+    except ValueError:
+        return "render_error", None
+    return "ok", new_bytes

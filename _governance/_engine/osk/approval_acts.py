@@ -4,11 +4,11 @@
 비대화형으로 기록한다. 이 모듈의 함수는 MCP 표면에 노출하지 않는다(§6-2 2항) — 표면 검사가 네 이름
 (`protect`·`approve`·`revert`·`unprotect`)의 호출을 막는다."""
 from __future__ import annotations
-import contextlib, os, uuid
+import contextlib, os, unicodedata, uuid
 from pathlib import Path
 from .core import (posix_rel, atomic_write, fsync_dir, mkdirs_durable, resolve_in_root, ledger_append,
                    causal_maxima, mutation_lock, rid_key, canon_rel)
-from . import approvals, graph, region_tree, signatures
+from . import (approvals, contract, distillation_store, graph, nodefile, rechecks, region_tree, signatures)
 from .vault import Vault
 
 
@@ -368,12 +368,7 @@ def revert(vault: Vault, region: str, base: str, expect_work: str, reason: str =
         # 삭제 순회가 보기 전에 원위치로 나가고, 밖으로 간 노드는 승인본 내용
         # 쓰기가 덮기 전에 제자리로 돌아온다(순서가 뒤면 밖의 내용이 승인본을
         # 덮거나 이동 노드가 삭제된다).
-        for now_at, home in unmoves:
-            mkdirs_durable(home.parent)
-            _unmove_replace(now_at, home)
-            fsync_dir(home.parent)        # revert 기록보다 엔트리가 먼저 내구화
-            fsync_dir(now_at.parent)
-        _apply_tree(vault, d, table, staged)
+        pre_revert = _apply_revert_files(vault, d, table, unmoves, staged)
         # 복원 완료 최종 확인 — 작업본 tree가 실제로 승인본과 일치할 때만 기록한다.
         # 삭제·쓰기가 부분 실패해 작업본이 여전히 pending인데도 '복원을 마친 뒤에만
         # 기록한다'(Mechanism §3 6항)는 계약이 지켜진 것처럼 감사 대장에 남지 않게
@@ -392,13 +387,15 @@ def revert(vault: Vault, region: str, base: str, expect_work: str, reason: str =
         if now != record_base:
             raise ValueError(
                 "복원이 승인본과 일치하지 않는다 — revert를 기록하지 않았다(fail-closed)")
-        return ledger_append(approvals.ledger_path(vault), {
+        row = ledger_append(approvals.ledger_path(vault), {
             "kind": "revert", "region": reg, "base": record_base,
             "discarded": discarded, "moves_seen": approvals.moves_boundary(vault),
             "reason": reason},
             expect=lambda recs2: (            # 복원 중 유입된 승인을 덮지 않는다
                 None if approvals.approved_hash(vault, reg, recs2) == base else
                 f"승인본이 그 사이 바뀌었다(다른 기기 기록 유입) — 다시 보라: {reg}"))
+        _post_revert_renames(vault, d, unmoves, pre_revert)
+        return row
 
 
 def unprotect(vault: Vault, region: str, reason: str = "") -> dict:
@@ -494,3 +491,112 @@ def _apply_tree(vault: Vault, region_dir: Path, table: dict[str, str],
                 raise ValueError(
                     f"승인본 밖 파일 삭제 실패 — 복원 미완료: {rel} ({e})") from e
             fsync_dir(p.parent)           # 삭제 엔트리 내구화
+
+
+def _snapshot_pre_revert(reverted_renames: list[tuple[Path, Path]],
+                         staged: list[tuple[Path, bytes]]) -> dict[str, tuple[Path, bytes]]:
+    pre: dict[str, tuple[Path, bytes]] = {}
+    for now_at, home in reverted_renames:
+        try:
+            raw = now_at.read_bytes()
+            nid = contract.parse_bytes(now_at, raw).id
+        except (OSError, ValueError):
+            continue
+        if nid:
+            pre[nid] = (home, raw)
+    for p, data in staged:
+        try:
+            if not p.is_file() or p.name not in os.listdir(p.parent):
+                continue
+            raw = p.read_bytes()
+            if raw == data:
+                continue
+            nid = contract.parse_bytes(p, raw).id
+        except (OSError, ValueError):
+            continue
+        if nid and nid not in pre:
+            pre[nid] = (p, raw)
+    return pre
+
+
+def _apply_revert_files(vault: Vault, d: Path, table: dict[str, str],
+                        unmoves: list[tuple[Path, Path]],
+                        staged: list[tuple[Path, bytes]]) -> dict[str, tuple[Path, bytes]]:
+    reverted_renames = [(now_at, home) for now_at, home in unmoves if now_at.stem != home.stem]
+    pre_revert = _snapshot_pre_revert(reverted_renames, staged) if reverted_renames else {}
+    for now_at, home in unmoves:
+        mkdirs_durable(home.parent)
+        _unmove_replace(now_at, home)
+        fsync_dir(home.parent)        # revert 기록보다 엔트리가 먼저 내구화
+        fsync_dir(now_at.parent)
+    _apply_tree(vault, d, table, staged)
+    return pre_revert
+
+
+def _is_mechanical_revert_body(vault: Vault, root_real: Path,
+                               reverted_renames: list[tuple[Path, Path]],
+                               pre_b: bytes, post_b: bytes) -> bool:
+    pre_body = pre_b[contract.body_offset(pre_b):].decode("utf-8", errors="replace")
+    post_body = post_b[contract.body_offset(post_b):].decode("utf-8", errors="replace")
+    if pre_body == post_body:
+        return False
+    rewritten = pre_body
+    for now_at, home in reverted_renames:
+        rewritten, _ = nodefile.rewrite_wikilinks(
+            rewritten, vault, now_at.stem, now_at, posix_rel(now_at, root_real), home.stem)
+    return rewritten == post_body
+
+
+def _reverse_outside_backlinks(vault: Vault, idx, region_real: Path, root_real: Path,
+                               now_at: Path, home: Path,
+                               mechanical: dict[str, tuple[bytes, bytes]]) -> None:
+    old_stem, new_stem = now_at.stem, home.stem
+    old_rel = posix_rel(now_at, root_real)
+    path_only = bool(idx.candidates(old_stem))
+    tokens = list(dict.fromkeys((old_stem, unicodedata.normalize("NFC", old_stem),
+                                 unicodedata.normalize("NFD", old_stem))))
+    for p in idx.mentioning(tokens):
+        if Path(os.path.realpath(p)).is_relative_to(region_real):
+            continue
+        try:
+            raw_before = p.read_bytes()
+            node = contract.parse_bytes(p, raw_before)
+        except (OSError, ValueError):
+            continue
+        status, new_bytes = nodefile.render_backlink_bytes(
+            p, raw_before, node, vault, old_stem, now_at, old_rel, new_stem, path_only=path_only)
+        if status != "ok" or new_bytes is None:
+            continue
+        try:
+            nodefile.write_file(p, new_bytes)
+        except OSError:
+            continue
+        idx.invalidate(p)
+        if node.id:
+            prev = mechanical[node.id][0] if node.id in mechanical else raw_before
+            mechanical[node.id] = (prev, new_bytes)
+
+
+def _post_revert_renames(vault: Vault, region_dir: Path, unmoves: list[tuple[Path, Path]],
+                         pre_revert: dict[str, tuple[Path, bytes]]) -> None:
+    """보호영역 반려로 되돌려진 개명에 맞춰 영역 밖 비통치 역참조·재검토·로컬 증류 영수증을 정합화한다(#442)."""
+    reverted_renames = [(now_at, home) for now_at, home in unmoves if now_at.stem != home.stem]
+    if reverted_renames:
+        idx = graph.Index(vault)
+        root_real = Path(os.path.realpath(vault.root))
+        region_real = Path(os.path.realpath(region_dir))
+        mechanical: dict[str, tuple[bytes, bytes]] = {}
+        for nid, (restored_p, pre_b) in pre_revert.items():
+            if not restored_p.is_file():
+                continue
+            try:
+                post_b = restored_p.read_bytes()
+            except OSError:
+                continue
+            if _is_mechanical_revert_body(vault, root_real, reverted_renames, pre_b, post_b):
+                mechanical[nid] = (pre_b, post_b)
+        for now_at, home in reverted_renames:
+            _reverse_outside_backlinks(vault, idx, region_real, root_real, now_at, home, mechanical)
+        if mechanical:
+            rechecks.carry_mechanical_edits(vault, idx, mechanical)
+    distillation_store.restore_on_revert(vault)

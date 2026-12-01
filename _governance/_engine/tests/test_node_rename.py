@@ -432,13 +432,13 @@ def test_distillation_pending_refusal_carryover_and_crash_resume() -> None:
     check("이후 일반 편집으로 진전된 과거 증류 저널이 개명을 영구 봉쇄하지 않음",
           ed["ok"] and rn_after_edit["ok"], (ed, rn_after_edit))
 
-    # 중단 복구 저널: 파일 교체 직후 역참조 치환 도중 예외 발생 → 재시도로 수렴
+    # 중단 복구 저널 1: 파일 교체 직후 역참조 치환 도중 예외 발생 → 재시도로 수렴
     cr = write.create_node(VAULT, "CrashOld", "복구 대상", "본문", "fable-5", space="00_Scope/W1")
     cr_r1 = write.create_node(VAULT, "CrashRef1", "복구 참조1", "링크 [[CrashOld]]", "fable-5", space="00_Scope/W1")
     cr_r2 = write.create_node(VAULT, "CrashRef2", "복구 참조2", "링크 [[CrashOld]]", "fable-5", space="00_Scope/W1")
     check("복구 시험 노드 생성", cr["ok"] and cr_r1["ok"] and cr_r2["ok"])
     crashed = False
-    with mock.patch("osk.node_moves._finish_backlinks", side_effect=RuntimeError("injected mid-rename crash")):
+    with mock.patch("osk.node_moves._finish_rename_plan", side_effect=RuntimeError("injected mid-rename crash")):
         try:
             node_moves.rename_node(VAULT, "CrashOld", "CrashNew")
         except RuntimeError:
@@ -455,20 +455,241 @@ def test_distillation_pending_refusal_carryover_and_crash_resume() -> None:
           and node_moves._load_rename_journal(VAULT) is None, resumed)
 
 
+def test_crash_recovery_all_phases() -> None:
+    orig_write = nodefile.write_file
+
+    # 1a) case-only rename: os.replace(path, tmp) 직후 tmp 쓰기에서 중단 → 재시도로 복구
+    cc = write.create_node(VAULT, "case-crash", "대소문자 중단", "자기 [[case-crash]]", "fable-5", space="00_Scope/W1")
+    cc_r = write.create_node(VAULT, "CaseCrashRef", "대소문자 중단 참조", "참조 [[case-crash]]",
+                             "fable-5", space="00_Scope/W1")
+    check("case-only 중단 시험 노드 생성", cc["ok"] and cc_r["ok"])
+    crashed_case = False
+
+    def fail_on_tmp(p, data):
+        if Path(p).name.startswith(".osk-rename-"):
+            raise RuntimeError("injected case-only tmp crash")
+        return orig_write(p, data)
+
+    with mock.patch("osk.nodefile.write_file", side_effect=fail_on_tmp):
+        try:
+            node_moves.rename_node(VAULT, "case-crash", "Case-Crash")
+        except RuntimeError:
+            crashed_case = True
+    tmp_name = f".osk-rename-{cc['id']}.tmp"
+    w1_entries = set(os.listdir(ROOT / "00_Scope/W1"))
+    check("case-only 중단 시 .tmp에 고립 · 저널 잔존",
+          crashed_case and tmp_name in w1_entries
+          and "case-crash.md" not in w1_entries and "Case-Crash.md" not in w1_entries
+          and node_moves._load_rename_journal(VAULT) is not None, w1_entries)
+    res_cc = node_moves.rename_node(VAULT, "case-crash", "Case-Crash")
+    w1_after = set(os.listdir(ROOT / "00_Scope/W1"))
+    check("case-only 중단 뒤 재시도로 Case-Crash.md 복구 · .tmp 제거 · 백링크 치환",
+          res_cc["ok"] and res_cc.get("resumed") is True
+          and "Case-Crash.md" in w1_after and tmp_name not in w1_after
+          and "[[Case-Crash]]" in contract.parse(ROOT / "00_Scope/W1/Case-Crash.md").body
+          and "[[Case-Crash]]" in contract.parse(ROOT / cc_r["path"]).body
+          and node_moves._load_rename_journal(VAULT) is None, (res_cc, w1_after))
+
+    # 1b) 일반 rename: write_file(dst) 직후 path.unlink() 전 중단(중복 id) → 재시도로 old 삭제·수렴
+    dc = write.create_node(VAULT, "DupCrashOld", "중복중단", "본문", "fable-5", space="00_Scope/W1")
+    dc_r = write.create_node(VAULT, "DupCrashRef", "중복중단 참조", "참조 [[DupCrashOld]]",
+                             "fable-5", space="00_Scope/W1")
+    check("pre-unlink 중단 시험 노드 생성", dc["ok"] and dc_r["ok"])
+    orig_unlink = Path.unlink
+    crashed_unlink = False
+
+    def fail_old_unlink(self, *args, **kwargs):
+        if self.name == "DupCrashOld.md":
+            raise RuntimeError("injected pre-unlink crash")
+        return orig_unlink(self, *args, **kwargs)
+
+    with mock.patch.object(Path, "unlink", fail_old_unlink):
+        try:
+            node_moves.rename_node(VAULT, "DupCrashOld", "DupCrashNew")
+        except RuntimeError:
+            crashed_unlink = True
+    check("pre-unlink 중단 시 구·신 파일 공존(중복 id) · 저널 잔존",
+          crashed_unlink and (ROOT / "00_Scope/W1/DupCrashOld.md").is_file()
+          and (ROOT / "00_Scope/W1/DupCrashNew.md").is_file()
+          and dc["id"] in graph.Index(VAULT).dup_ids
+          and node_moves._load_rename_journal(VAULT) is not None)
+    res_dc = node_moves.rename_node(VAULT, "DupCrashOld", "DupCrashNew")
+    check("pre-unlink 중단 뒤 재시도로 구 파일 제거 · 중복 id 해소 · 백링크 치환",
+          res_dc["ok"] and res_dc.get("resumed") is True
+          and not (ROOT / "00_Scope/W1/DupCrashOld.md").exists()
+          and (ROOT / "00_Scope/W1/DupCrashNew.md").is_file()
+          and not graph.Index(VAULT).dup_ids
+          and "[[DupCrashNew]]" in contract.parse(ROOT / dc_r["path"]).body
+          and node_moves._load_rename_journal(VAULT) is None, res_dc)
+
+    # 1c) 백링크 일부(MidRef1) 치환 뒤 MidRef2 직전 중단 → 재시도로 target+MidRef1+MidRef2 전부 rechecks·distillation 승계
+    mo = write.create_node(VAULT, "MidOld", "부분중단 대상", "자기 [[MidOld]] 본문", "fable-5", space="00_Scope/W1")
+    m1 = write.create_node(VAULT, "MidRef1", "부분중단 참조1", "기반 [[MidOld]]", "fable-5",
+                           space="00_Scope/W1", edges={"derived-from": "MidOld"})
+    m2 = write.create_node(VAULT, "MidRef2", "부분중단 참조2", "기반 [[MidOld]]", "fable-5",
+                           space="00_Scope/W1", edges={"derived-from": "MidOld"})
+    check("부분 백링크 중단 시험 노드 생성", mo["ok"] and m1["ok"] and m2["ok"])
+    md_dist = distillation.update_node(
+        VAULT, {"key": "k-mid-crash", "sources": ["MidOld"], "hub": "W1"},
+        name="MidRef1", old_text="기반 [[MidOld]]", new_text="기반 [[MidOld]]\n\n증류 근거 [[MidOld]]")
+    check("부분 중단용 증류 완료", md_dist["ok"] and md_dist["distillation"]["status"] == "complete", md_dist)
+    rechecks.ensure_baseline(VAULT)
+    crashed_mid = False
+
+    def fail_on_ref2(p, data):
+        if Path(p).name == "MidRef2.md":
+            raise RuntimeError("injected mid-backlink crash")
+        return orig_write(p, data)
+
+    with mock.patch("osk.nodefile.write_file", side_effect=fail_on_ref2):
+        try:
+            node_moves.rename_node(VAULT, "MidOld", "MidNew")
+        except RuntimeError:
+            crashed_mid = True
+    check("부분 백링크 중단: MidRef1은 이미 치환 · MidRef2는 미치환 · 저널 잔존",
+          crashed_mid and "[[MidNew]]" in contract.parse(ROOT / m1["path"]).body
+          and "[[MidOld]]" in contract.parse(ROOT / m2["path"]).body
+          and node_moves._load_rename_journal(VAULT) is not None)
+    res_mid = node_moves.rename_node(VAULT, "MidOld", "MidNew")
+    cands_mid, _ = rechecks.candidates(VAULT)
+    mid_hits = [c for c in cands_mid if c["node"] in ("MidNew", "MidRef1", "MidRef2")]
+    dist_after = distillation.resume(VAULT, "k-mid-crash", name="MidRef1")
+    check("부분 백링크 재개 후 모든 역참조·재검토(0건)·증류 영수증(complete) 승계",
+          res_mid["ok"] and res_mid.get("resumed") is True
+          and {"MidRef1", "MidRef2", "W1"} <= set(res_mid["rewritten_refs"])
+          and "[[MidNew]]" in contract.parse(ROOT / m2["path"]).body
+          and not mid_hits and dist_after["distillation"]["status"] == "complete"
+          and node_moves._load_rename_journal(VAULT) is None,
+          (res_mid, mid_hits, dist_after))
+
+
+def test_backlink_pending_distillation_refusal() -> None:
+    orig_write = nodefile.write_file
+    bl_t = write.create_node(VAULT, "BlTarget", "역참조 증류 대상", "대상 본문", "fable-5", space="00_Scope/W1")
+    bl_s = write.create_node(VAULT, "BlSrc", "역참조 증류 출처", "출처 본문", "fable-5", space="00_Scope/W1")
+    bl_b1 = write.create_node(VAULT, "BlBacklink1", "역참조 노드1", "초기 [[BlTarget]]",
+                              "fable-5", space="00_Scope/W1")
+    check("역참조 미완료 증류 시험 노드 생성", bl_t["ok"] and bl_s["ok"] and bl_b1["ok"])
+
+    # 2a) 백링크 노드(BlBacklink1)에 대상 쓰기 실패로 미완료 증류가 걸려 있을 때 BlTarget 개명 거부
+    fail_b1 = {"hit": True}
+
+    def fail_bl_target_write(p, data):
+        if Path(p).name == "BlBacklink1.md" and fail_b1["hit"]:
+            fail_b1["hit"] = False
+            raise OSError("injected backlink target write fail")
+        return orig_write(p, data)
+
+    with mock.patch("osk.nodefile.write_file", side_effect=fail_bl_target_write):
+        pend_w = distillation.update_node(
+            VAULT, {"key": "k-bl-write", "sources": ["BlSrc"], "hub": "W1"},
+            name="BlBacklink1", old_text="초기 [[BlTarget]]", new_text="초기 [[BlTarget]]\n\n증류1")
+    check("백링크 대상 쓰기 실패 증류(pending) 조성",
+          pend_w.get("ok") is False and pend_w["distillation"]["status"] == "pending", pend_w)
+    refuse_w = _expect_write_error(node_moves.rename_node, VAULT, "BlTarget", "BlTarget2")
+    check("백링크 미완료 증류(target write pending) 시 BlTarget 개명 거부 · 디스크 무변",
+          refuse_w is not None and "k-bl-write" in "\n".join(refuse_w.violations)
+          and (ROOT / "00_Scope/W1/BlTarget.md").is_file()
+          and not (ROOT / "00_Scope/W1/BlTarget2.md").exists(), refuse_w)
+
+    done_w = distillation.update_node(
+        VAULT, {"key": "k-bl-write", "sources": ["BlSrc"], "hub": "W1"},
+        name="BlBacklink1", old_text="초기 [[BlTarget]]", new_text="초기 [[BlTarget]]\n\n증류1")
+    check("백링크 증류 재시도 완료", done_w["ok"] and done_w["distillation"]["status"] == "complete", done_w)
+
+    # 2b) 다른 백링크 노드(BlBacklink2)에 허브 배선 미완료 증류가 걸려 있을 때도 BlTarget 개명 거부
+    bl_b2 = ROOT / "00_Scope/W1/BlBacklink2.md"
+    bl_b2.write_text(_node("260801-blb2-5002", "역참조 고아", "고아 [[BlTarget]]"), encoding="utf-8")
+    fail_hub = {"hit": True}
+
+    def fail_bl_hub_write(p, data):
+        if Path(p).name == "W1.md" and fail_hub["hit"]:
+            fail_hub["hit"] = False
+            raise OSError("injected hub fail for bl2")
+        return orig_write(p, data)
+
+    with mock.patch("osk.nodefile.write_file", side_effect=fail_bl_hub_write):
+        pend_h = distillation.update_node(
+            VAULT, {"key": "k-bl-hub", "sources": ["BlSrc"], "hub": "W1"},
+            name="BlBacklink2", old_text="고아 [[BlTarget]]", new_text="고아 [[BlTarget]]\n\n증류2")
+    check("백링크 허브 미완료 증류 조성", pend_h["ok"] and pend_h["distillation"]["status"] == "pending", pend_h)
+    refuse_h = _expect_write_error(node_moves.rename_node, VAULT, "BlTarget", "BlTarget2")
+    check("백링크 미완료 증류(hub wiring pending) 시 BlTarget 개명 거부",
+          refuse_h is not None and "k-bl-hub" in "\n".join(refuse_h.violations)
+          and (ROOT / "00_Scope/W1/BlTarget.md").is_file(), refuse_h)
+
+    done_h = distillation.resume(VAULT, "k-bl-hub", name="BlBacklink2")
+    rn_ok = node_moves.rename_node(VAULT, "BlTarget", "BlTarget2")
+    check("백링크 증류 완료 뒤 BlTarget 개명 성공 · 두 영수증 모두 complete 유지",
+          done_h["distillation"]["status"] == "complete" and rn_ok["ok"]
+          and {"BlBacklink1", "BlBacklink2"} <= set(rn_ok["rewritten_refs"])
+          and distillation.resume(VAULT, "k-bl-write", name="BlBacklink1")["distillation"]["status"] == "complete"
+          and distillation.resume(VAULT, "k-bl-hub", name="BlBacklink2")["distillation"]["status"] == "complete",
+          rn_ok)
+
+
+def test_protected_region_revert_cross_region_and_distillation() -> None:
+    dom_dir = f"{VAULT.domain}/D1"
+    rd = write.create_node(VAULT, "RevDomOld", "반려 도메인", "자기 [[RevDomOld]] 본문",
+                           "fable-5", space=dom_dir)
+    rc = write.create_node(VAULT, "RevScopeCiter", "교차 반려 인용", "도메인 [[RevDomOld]]",
+                           "fable-5", space="00_Scope/W1", edges={"derived-from": "RevDomOld"})
+    rc_p = ROOT / rc["path"]
+    check("교차 반려 시험 노드 생성", rd["ok"] and rc["ok"])
+    cross_dist = distillation.update_node(
+        VAULT, {"key": "k-rev-cross", "sources": ["RevDomOld"], "hub": "W1"},
+        name="RevScopeCiter", old_text="도메인 [[RevDomOld]]",
+        new_text="도메인 [[RevDomOld]]\n\n교차 증류 [[RevDomOld]]")
+    check("교차 반려용 증류 완료", cross_dist["ok"] and cross_dist["distillation"]["status"] == "complete", cross_dist)
+    updated_before = str(contract.parse(rc_p).meta["updated"])
+
+    approval_acts.protect(VAULT, dom_dir, reason="cross-region rename revert")
+    base = approvals.approved_hash(VAULT, dom_dir)
+    rn = node_moves.rename_node(VAULT, "RevDomOld", "RevDomNew")
+    check("보호 도메인 개명 시 비보호 Scope 역참조 치환 · 증류 승계",
+          rn["ok"] and "RevScopeCiter" in rn["rewritten_refs"]
+          and "[[RevDomNew]]" in contract.parse(rc_p).body
+          and distillation.resume(VAULT, "k-rev-cross", name="RevScopeCiter")["distillation"]["status"] == "complete",
+          rn)
+    work = region_tree.working_tree_hash(VAULT, dom_dir)
+    approval_acts.revert(VAULT, dom_dir, base, work, reason="revert cross-region rename")
+    rc_after = contract.parse(rc_p)
+    cands_rev, _ = rechecks.candidates(VAULT)
+    rev_hits = [c for c in cands_rev if c["node"] in ("RevDomOld", "RevScopeCiter")]
+    cross_after = distillation.resume(VAULT, "k-rev-cross", name="RevScopeCiter")
+    check("보호 도메인 반려 후 영역 밖 역참조 원복 · updated 불변 · dangling 0 · 재검토 0 · 증류 영수증 complete 복원",
+          (ROOT / dom_dir / "RevDomOld.md").is_file()
+          and not (ROOT / dom_dir / "RevDomNew.md").exists()
+          and "[[RevDomOld]]" in rc_after.body and "[[RevDomNew]]" not in rc_after.body
+          and rc_after.meta.get("derived-from") == "[[RevDomOld]]"
+          and str(rc_after.meta["updated"]) == updated_before
+          and not rev_hits and cross_after["distillation"]["status"] == "complete",
+          (rc_after.meta, rc_after.body, rev_hits, cross_after))
+    approval_acts.unprotect(VAULT, dom_dir, reason="cleanup cross-region rename revert")
+
+
 def test_protected_region_multi_hop_revert() -> None:
-    mh = write.create_node(VAULT, "HopA", "다단 개명", "본문", "fable-5", space="00_Scope/W1")
+    mh = write.create_node(VAULT, "HopA", "다단 개명", "초기 본문", "fable-5", space="00_Scope/W1")
     check("HopA 생성", mh["ok"])
+    hop_dist = distillation.update_node(
+        VAULT, {"key": "k-hop-dist", "sources": ["RcBase"], "hub": "W1"},
+        name="HopA", old_text="초기 본문", new_text="초기 본문\n\n다단 증류 문단")
+    check("다단 개명용 증류 완료", hop_dist["ok"] and hop_dist["distillation"]["status"] == "complete", hop_dist)
     approval_acts.protect(VAULT, "00_Scope/W1", reason="multi-hop")
     base = approvals.approved_hash(VAULT, "00_Scope/W1")
     check("HopA -> HopB", node_moves.rename_node(VAULT, "HopA", "HopB")["ok"])
     check("HopB -> HopC", node_moves.rename_node(VAULT, "HopB", "HopC")["ok"])
+    check("다단 개명 뒤 증류 영수증 complete 유지",
+          distillation.resume(VAULT, "k-hop-dist", name="HopC")["distillation"]["status"] == "complete")
     work = region_tree.working_tree_hash(VAULT, "00_Scope/W1")
     approval_acts.revert(VAULT, "00_Scope/W1", base, work, reason="revert multi-hop")
-    check("다단 개명 반려 후 HopA 복원 · HopB/HopC 부재 · 중복 id 없음",
+    hop_after = distillation.resume(VAULT, "k-hop-dist", name="HopA")
+    check("다단 개명 반려 후 HopA 복원 · HopB/HopC 부재 · 중복 id 없음 · 증류 영수증 complete 복원",
           (ROOT / "00_Scope/W1/HopA.md").is_file()
           and not (ROOT / "00_Scope/W1/HopB.md").exists()
           and not (ROOT / "00_Scope/W1/HopC.md").exists()
-          and not graph.Index(VAULT).dup_ids)
+          and not graph.Index(VAULT).dup_ids
+          and hop_after["distillation"]["status"] == "complete", hop_after)
     approval_acts.unprotect(VAULT, "00_Scope/W1", reason="cleanup multi-hop")
 
 
@@ -481,6 +702,9 @@ def main() -> int:
                test_mcp_surface_compression_aliases_and_cli,
                test_rechecks_non_cascade_and_cross_space,
                test_distillation_pending_refusal_carryover_and_crash_resume,
+               test_crash_recovery_all_phases,
+               test_backlink_pending_distillation_refusal,
+               test_protected_region_revert_cross_region_and_distillation,
                test_protected_region_multi_hop_revert):
         fn()
     rep = validate.run(VAULT, mcp_server.published_tools)

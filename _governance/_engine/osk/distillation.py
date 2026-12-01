@@ -727,23 +727,31 @@ def _job_in_flight(vault: Vault, job: dict, idx) -> str | None:
     return None
 
 
-def pending_for_node(vault: Vault, node_id: str, idx) -> list[dict]:
-    """`node_id`가 대상 또는 출처로 걸려 있는 미완료(진행 중) 증류 작업 목록(#442)."""
-    if not node_id:
+def pending_for_nodes(vault: Vault, node_ids: set[str], idx) -> list[dict]:
+    """`node_ids` 중 어느 하나라도 대상 또는 출처로 걸린 미완료(진행 중) 증류 작업 목록(#442)."""
+    wanted = {nid for nid in node_ids if nid}
+    if not wanted:
         return []
     found = []
     for _path, job in distillation_store.iter_jobs(vault):
         target = job.get("target")
-        as_target = isinstance(target, dict) and target.get("id") == node_id
-        as_source = any(isinstance(s, dict) and s.get("id") == node_id
-                        for s in (job.get("sources") or ()))
-        if not (as_target or as_source):
+        t_id = target.get("id") if isinstance(target, dict) else None
+        as_target = t_id in wanted
+        src_hit = next((s for s in (job.get("sources") or ())
+                        if isinstance(s, dict) and s.get("id") in wanted), None)
+        if not (as_target or src_hit is not None):
             continue
         reason = _job_in_flight(vault, job, idx)
         if reason is not None:
             found.append({"key": job["key"], "role": "target" if as_target else "source",
+                          "node": (target.get("name") or t_id) if as_target else (src_hit.get("name") or src_hit.get("id")),
                           "reason": reason})
     return found
+
+
+def pending_for_node(vault: Vault, node_id: str, idx) -> list[dict]:
+    """`node_id`가 대상 또는 출처로 걸려 있는 미완료(진행 중) 증류 작업 목록(#442)."""
+    return pending_for_nodes(vault, {node_id} if node_id else set(), idx)
 
 
 def create_node(vault: Vault, distill: dict, **kwargs) -> dict:

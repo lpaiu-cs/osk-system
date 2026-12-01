@@ -6,12 +6,14 @@
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
+import os
 from pathlib import Path
 
-from . import nodefile, prose
-from .core import local_lock_path, sha256_bytes
+from . import contract, nodefile, prose
+from .core import local_lock_path, resolve_in_root, sha256_bytes, sha256_file
 from .errors import WriteError
 from .vault import Vault
 
@@ -133,11 +135,16 @@ def _rename_job_refs(job: dict, renamed_id: str, new_name: str, new_path: str) -
 
 def carry_rename(vault: Vault, renamed_id: str, new_name: str, new_path: str,
                  mechanical_changes: list[dict], rewrite_fn) -> int:
-    """노드 개명과 기계적 역참조 갱신을 완료된 로컬 증류 저널에 이어 적는다(#442)."""
+    """노드 개명과 기계적 역참조 갱신을 완료된 로컬 증류 저널에 이어 적는다(#442).
+
+    반려(revert) 시 이전 영수증 상태를 정확히 되돌릴 수 있도록 개명 직전의
+    `(target, sources)` 스냅숏을 로컬 저널에 보관한다."""
     by_id = {c["id"]: (c["old_hash"], c["new_hash"], _segment_repl(c["old_body"], rewrite_fn))
              for c in mechanical_changes if c.get("id")}
     updated = 0
     for _path, job in iter_jobs(vault):
+        prev_target = copy.deepcopy(job.get("target"))
+        prev_sources = copy.deepcopy(job.get("sources"))
         changed = _rename_job_refs(job, renamed_id, new_name, new_path)
         target = job.get("target")
         if isinstance(target, dict) and target.get("id") in by_id:
@@ -148,6 +155,91 @@ def carry_rename(vault: Vault, renamed_id: str, new_name: str, new_path: str,
             if _carry_sources(job.get("sources"), nid, oh, nh):
                 changed = True
         if changed:
+            snaps = job.setdefault("rename_snapshots", [])
+            snap = {"target": prev_target, "sources": prev_sources}
+            if not isinstance(snaps, list):
+                snaps = job["rename_snapshots"] = []
+            if not snaps or snaps[-1] != snap:
+                snaps.append(snap)
+                if len(snaps) > 16:
+                    del snaps[:-16]
             save(vault, job)
             updated += 1
     return updated
+
+
+def _exact_on_disk(p: Path | None) -> bool:
+    if p is None or not p.is_file():
+        return False
+    try:
+        return p.name in os.listdir(p.parent)
+    except OSError:
+        return False
+
+
+def _target_matches_disk(vault: Vault, target) -> bool:
+    if not isinstance(target, dict) or not target.get("path") or not target.get("id"):
+        return False
+    p = resolve_in_root(vault, target["path"])
+    if not _exact_on_disk(p):
+        return False
+    try:
+        data = p.read_bytes()
+        node = contract.parse_bytes(p, data)
+    except (OSError, ValueError):
+        return False
+    if node.id != target["id"]:
+        return False
+    if target.get("paragraphs"):
+        segs = {sha256_bytes(t.encode()) for t in prose.segment_texts(node.body)}
+        return set(target["paragraphs"]) <= segs
+    return sha256_bytes(data) == target.get("hash")
+
+
+def _source_matches_disk(vault: Vault, src) -> bool:
+    if not isinstance(src, dict) or not src.get("id"):
+        return True
+    p = resolve_in_root(vault, src.get("path", ""))
+    return _exact_on_disk(p) and sha256_file(p) == src.get("hash")
+
+
+def _restore_job_sources(vault: Vault, job: dict, snaps: list) -> bool:
+    sources = job.get("sources")
+    if not isinstance(sources, list):
+        return False
+    changed = False
+    for idx, src in enumerate(sources):
+        if not isinstance(src, dict) or not src.get("id") or _source_matches_disk(vault, src):
+            continue
+        sid = src["id"]
+        hit = next((cand for s in reversed(snaps) if isinstance(s, dict)
+                    for cand in (s.get("sources") or ())
+                    if isinstance(cand, dict) and cand.get("id") == sid and _source_matches_disk(vault, cand)),
+                   None)
+        if hit is not None:
+            sources[idx] = copy.deepcopy(hit)
+            changed = True
+    return changed
+
+
+def restore_on_revert(vault: Vault) -> int:
+    """보호영역 반려로 개명·역참조 변경이 되돌려졌을 때, 개명 승계로 갱신됐던 로컬 증류
+    저널을 디스크의 복원 상태와 일치하는 직전 스냅숏으로 되돌린다(#442)."""
+    restored = 0
+    for _path, job in iter_jobs(vault):
+        snaps = job.get("rename_snapshots")
+        if not isinstance(snaps, list) or not snaps:
+            continue
+        changed = False
+        if not _target_matches_disk(vault, job.get("target")):
+            hit = next((s["target"] for s in reversed(snaps)
+                        if isinstance(s, dict) and _target_matches_disk(vault, s.get("target"))), None)
+            if hit is not None:
+                job["target"] = copy.deepcopy(hit)
+                changed = True
+        if _restore_job_sources(vault, job, snaps):
+            changed = True
+        if changed:
+            save(vault, job)
+            restored += 1
+    return restored
