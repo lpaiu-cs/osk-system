@@ -86,6 +86,50 @@ Apply the update as usual. Your notes need no migration.
   claim to the reader. The [refund example](GETTING-STARTED.md#try-a-decision-change) shows how a policy
   change flags an earlier customer reply for review.
 
+### v6.1.3
+
+Apply the update as usual. Your notes need no migration. The scheduled growth run no longer stops the day's
+conversation review because of one batch (#420).
+
+- A worker that ends its message with its review packet inside one code fence is read. If the packet still
+  cannot be read, the runner resumes the worker's session and asks once more for the packet alone. That turn
+  is kept under `retry/` in the run's folder.
+- An item the packet got wrong is dropped for the day and the queue goes on. Two batches in a row with item
+  errors and no progress stop that queue (`item_fault`). The day's result counts the dropped items in
+  `item_errors`.
+- A single `growth run` that only dropped items now exits with 0. A store error while applying the packet is
+  kept in `final_reviews.faults` and still fails the run (exit code 1).
+
+### v6.1.4
+
+Apply the update as usual. Your notes need no migration. This patch fixes hub/citation consistency and
+Antigravity harness bugs, and adjusts the Antigravity harness grade to match measured capabilities.
+
+- Fixed hub link generation and untracked conversation citation recording (#424).
+- Prevented the Antigravity conversation capture cursor from getting stuck when round IDs change on async
+  wakeup (#425).
+- Fixed Antigravity harness parity issues (#430, #431, #432): subagent session isolation, async
+  `PreInvocation` filtering, rewind `step_index` handling, `turn_at`/`growth_daily` inflow, `systemMessage`
+  injection, and the `hub-2.36.0` version check.
+- Adjusted Antigravity from B Grade to C Grade to reflect the lack of background `fork` KV-cache
+  inheritance and Windows `cmd /c` path-quoting constraints (#434).
+
+### v6.1.5
+
+Apply the update as usual. Your notes need no migration. This patch fixes two places where a conversation
+review worker in the scheduled growth run was refused a write or could not see the middle of an answer (#442).
+
+- A cited round in `distill.sources` no longer needs a hash. The worker instruction asks for the `round_ref`
+  that `cite_round` returned, and nothing else. It used to ask for a hash as well, which `cite_round` does not
+  return, so workers passed some other hash and were refused with `source changed since selection`. In the
+  operating instance, 24 of the Claude worker's 41 deferrals came from this refusal.
+- A hash that does not match a cited round is now reported as not being that round's hash. A node source
+  that no longer matches is still refused with `source changed since selection; pending`.
+- The default selection of `read_cited` (a single turn, no query) no longer cuts each event at 1,200
+  characters. The user's words and the response share the budget (6,000 characters by default): each is sure
+  of half and may use what the other leaves. A long answer after a short request is shown whole within the
+  budget. Range reads and `query` reads are unchanged.
+
 ## From v5.6 to v6.0
 
 v5.7.0 was not released. v6.0.0 adds no feature: it restructures the engine
