@@ -520,13 +520,41 @@ def test_r2_rebuild_db_id_stale_lock_promotion_avg_idf_and_logical_invalidation(
         orig_sync_write = search_lexical._sync_write
         def write_marker_during_sync(*a, **kw):
             res = orig_sync_write(*a, **kw)
-            search_lexical._mark_rebuild_needed(db_path)
+            search_lexical._mark_rebuild_needed(vault, db_path)
             return res
         with mock.patch.object(search_lexical, "_sync_write", side_effect=write_marker_during_sync):
             s_mid = search.Searcher(vault)
             assert s_mid._lexical is not None
         assert marker.is_file(), "normal sync deleted a mid-sync .rebuild marker it never consumed!"
-        # Next open consumes the preserved marker cleanly.
+
+        # 5g) R5 Item 2: Existing token A vs concurrent token B serialized under _marker_lock ->
+        #     comparing A and unlinking never drops B!
+        import threading
+        tok_a = marker.read_text(encoding="utf-8")
+        entered_lock = threading.Event()
+        release_consumer = threading.Event()
+        b_done = threading.Event()
+        orig_read_m = search_lexical._read_rebuild_marker
+        def pause_inside_marker_lock(p_arg):
+            val = orig_read_m(p_arg)
+            if not entered_lock.is_set():
+                entered_lock.set()
+                release_consumer.wait(timeout=2.0)
+            return val
+        def writer_b():
+            entered_lock.wait(timeout=2.0)
+            search_lexical._mark_rebuild_needed(vault, db_path)
+            b_done.set()
+        t_b = threading.Thread(target=writer_b)
+        t_b.start()
+        with mock.patch.object(search_lexical, "_read_rebuild_marker", side_effect=pause_inside_marker_lock):
+            # Consumer holds _marker_lock; writer_b blocks on _marker_lock until consumer finishes unlinking A,
+            # then writer_b writes B cleanly (so B is NEVER lost!).
+            threading.Timer(0.05, release_consumer.set).start()
+            search_lexical._consume_marker_if_unchanged(vault, db_path, tok_a)
+        t_b.join(timeout=2.0)
+        assert b_done.is_set() and marker.is_file() and marker.read_text(encoding="utf-8") != tok_a
+        # Next open consumes token B cleanly.
         s_clean = search.Searcher(vault)
         assert s_clean._lexical is not None and not marker.exists()
 

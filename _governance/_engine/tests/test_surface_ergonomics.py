@@ -775,6 +775,26 @@ def test_p0_refused_side_effects_and_create_overwrite_guard() -> None:
         check("군집 검사 뒤 _baseline 중 디렉터리가 사라져도 atomic_create가 재생성하지 않고 거부",
               r_vlate.get("ok") is False and not vanish_late.exists(), (r_vlate, vanish_late.exists()))
 
+        # 4f) R5 Item 1: Existing sub-cluster is replaced with an EMPTY directory during _baseline ->
+        #     _create_node_bytes MUST re-check first-node hub rule and reject non-hub child!
+        swap_dir = w1 / "SwapEmpty"
+        swap_dir.mkdir(parents=True, exist_ok=True)
+        (swap_dir / "SwapEmpty.md").write_text(
+            _node("260801-swp9-0001", "교체될 허브", "# SwapEmpty"), encoding="utf-8")
+        def swap_for_empty_during_baseline(vault_arg, idx_arg):
+            import shutil
+            shutil.rmtree(swap_dir)
+            swap_dir.mkdir(parents=True, exist_ok=True)
+            return orig_base_v(vault_arg, idx_arg)
+        with mock.patch.object(write, "_baseline", side_effect=swap_for_empty_during_baseline):
+            r_swap = mcp_server._guard(
+                write.create_node, v, "ChildInSwappedEmpty", "빈 디렉터리 교체 방어", "본문", "fable-5",
+                space="00_Scope/W1/SwapEmpty")
+        check("검사 뒤 _baseline 중 군집이 빈 디렉터리로 교체돼도 일반 노드가 첫 노드로 설치되지 않음",
+              r_swap.get("ok") is False
+              and any("허브 노드" in m for m in r_swap.get("violations", []))
+              and not (swap_dir / "ChildInSwappedEmpty.md").exists(), r_swap)
+
         # 5) P0-3 & R3 Item ③: External file appears concurrently; atomic_create without hard links fails cleanly before touching path!
         race_path = w1 / "RaceCreate.md"
         ext_bytes = b"EXTERNAL USER FILE MUST SURVIVE\n"

@@ -327,9 +327,11 @@ def _collect_create_validation(
 
 
 def _create_node_bytes(vault: Vault, path: Path, data: bytes) -> None:
-    """생성 전용 쓰기 — 기존 파일을 덮지 않고, 사라진 부모 군집 디렉터리도 몰래 재생성하지 않는다."""
+    """생성 전용 쓰기 — 기존 파일을 덮지 않고, 사라지거나 빈 디렉터리로 바뀐 군집도 쓰기 직전에 다시 확인한다."""
     if not path.parent.is_dir():
         raise WriteError(f"군집 디렉터리가 사라졌다 — 쓰지 않았다: {posix_rel(path.parent, vault.root)}")
+    if path.stem != path.parent.name and "Workbench" not in path.parent.parts and not _has_md_file(path.parent):
+        raise WriteError(_empty_cluster_err(path.parent))
     if path.exists():
         raise WriteError(f"같은 경로에 이미 파일이 생겼다 — 쓰지 않았다: {posix_rel(path, vault.root)}")
     if nodefile.write_file is nodefile.atomic_write:
