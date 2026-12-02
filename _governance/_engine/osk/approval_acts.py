@@ -572,6 +572,19 @@ def unprotect(vault: Vault, region: str, reason: str = "") -> dict:
                 f"다시 보라: {reg}"))
 
 
+def _stage_path(vault: Vault, rel: str, names: dict, case_homes: dict[str, Path],
+                dir_swaps: list[dict], root_real: Path) -> Path:
+    if rel in case_homes:
+        return case_homes[rel]
+    pre_rel = rel
+    for sw in reversed(dir_swaps):
+        pre_rel = _rewrite_rel_prefix(pre_rel, sw["to"], sw["from"])
+    if pre_rel != rel:
+        _exact(vault, pre_rel, names)
+        return root_real / rel
+    return _exact(vault, rel, names)
+
+
 def _stage_tree(vault: Vault, region_dir: Path, table: dict[str, str],
                 unmoves: list[tuple[Path, Path]] = ()) -> list[tuple[Path, bytes]]:
     """복원할 내용을 **전부 메모리에 올린다** — 아직 아무것도 건드리지 않는다.
@@ -586,12 +599,13 @@ def _stage_tree(vault: Vault, region_dir: Path, table: dict[str, str],
     (그 함수를 거치지 않은 table은 복원의 근거가 아니다)."""
     root_real = Path(os.path.realpath(vault.root))
     region_real = Path(os.path.realpath(region_dir))
+    dir_swaps = _plan_case_only_dir_swaps(unmoves, region_real, root_real)
     case_homes = {posix_rel(home, root_real): home for now_at, home in unmoves
                   if str(now_at) != str(home) and now_at.exists() and home.exists() and graph.same_file(now_at, home)}
     staged: list[tuple[Path, bytes]] = []
     names: dict = {}
     for rel, h in sorted(table.items()):
-        p = case_homes[rel] if rel in case_homes else _exact(vault, rel, names)  # 정체성 훼손·vault 밖은 여기서 거부
+        p = _stage_path(vault, rel, names, case_homes, dir_swaps, root_real)  # 정체성 훼손·vault 밖은 여기서 거부
         # 구조 충돌은 **쓰기 전에** 잡는다. 작업본에서 파일↔디렉터리가 뒤바뀐
         # 평범한 재구성(예: `sub/` 디렉터리를 지우고 파일 `sub`를 만듦)이면,
         # 반영 도중 mkdir·replace가 실패해 앞선 파일만 덮인 **부분 복원**이 된다.
@@ -665,9 +679,38 @@ def _snapshot_pre_revert(reverted_renames: list[tuple[Path, Path]],
     return pre
 
 
+def _rel_in_region(vault: Vault, rel: str | None, region_real: Path) -> bool:
+    p = resolve_in_root(vault, rel or "")
+    return p is not None and (p == region_real or str(p).startswith(str(region_real) + os.sep))
+
+
+def _path_rewritten_moves(vault: Vault, region_real: Path, root_real: Path, reg: str,
+                          unmoves: list[tuple[Path, Path]]) -> list[tuple[Path, Path]]:
+    """실제 군집 개명으로 경로형 역참조가 치환된 하위 노드 이동(`path_rewritten=True`)만 역순으로 추출한다."""
+    rows = approvals.moves_since(vault, reg)
+    if not rows:
+        return []
+    out: list[tuple[Path, Path]] = []
+    for now_at, home in unmoves:
+        if now_at.stem != home.stem or str(now_at) == str(home):
+            continue
+        nid = signatures.id_of(now_at)
+        if not nid:
+            continue
+        chain = sorted((r for r in rows if r.get("node") == nid), key=lambda r: rid_key(r["rid"]))
+        rw_hops = [r for r in chain if r.get("path_rewritten")
+                   and (_rel_in_region(vault, r.get("from"), region_real)
+                        or _rel_in_region(vault, r.get("to"), region_real))]
+        for hop in reversed(rw_hops):
+            src_rel, dst_rel = hop.get("to"), hop.get("from")
+            if src_rel and dst_rel and src_rel != dst_rel:
+                out.append((root_real / src_rel, root_real / dst_rel))
+    return out
+
+
 def _collect_outside_for_one(vault: Vault, idx, region_real: Path, root_real: Path,
-                             now_at: Path, home: Path, staged: dict[Path, list], *,
-                             force_path_only: bool = False) -> None:
+                             region_regs: set[str], now_at: Path, home: Path,
+                             staged: dict[Path, list], *, force_path_only: bool = False) -> None:
     old_stem = now_at.stem
     new_target = _strip_md_ext(posix_rel(home, root_real)) if force_path_only else home.stem
     old_rel = posix_rel(now_at, root_real)
@@ -676,6 +719,8 @@ def _collect_outside_for_one(vault: Vault, idx, region_real: Path, root_real: Pa
                                  unicodedata.normalize("NFD", old_stem))))
     for p in idx.mentioning(tokens):
         if Path(os.path.realpath(p)).is_relative_to(region_real):
+            continue
+        if set(approvals.containing_regions(vault, p)) - region_regs:
             continue
         if p in staged:
             raw_before = staged[p][1]
@@ -708,11 +753,13 @@ def _plan_outside_reverts(vault: Vault, region_dir: Path,
     idx = graph.Index(vault)
     root_real = Path(os.path.realpath(vault.root))
     region_real = Path(os.path.realpath(region_dir))
+    region_regs = set(approvals.containing_regions(vault, region_dir / "x.md"))
     staged: dict[Path, list] = {}
     for now_at, home in reverted_renames:
-        _collect_outside_for_one(vault, idx, region_real, root_real, now_at, home, staged)
+        _collect_outside_for_one(vault, idx, region_real, root_real, region_regs, now_at, home, staged)
     for now_at, home in path_moves:
-        _collect_outside_for_one(vault, idx, region_real, root_real, now_at, home, staged, force_path_only=True)
+        _collect_outside_for_one(vault, idx, region_real, root_real, region_regs, now_at, home, staged,
+                                 force_path_only=True)
     return [(p, orig_b, cur_b, nid) for p, (orig_b, cur_b, nid) in staged.items() if cur_b != orig_b]
 
 
@@ -821,11 +868,10 @@ def _merge_revert_journal(vault: Vault, d: Path, reg: str, base: str,
     saved = _load_revert_journal(vault, reg, base)
     root_real, region_real = Path(os.path.realpath(vault.root)), Path(os.path.realpath(d))
     reverted_renames = [(a, h) for a, h in unmoves if a.stem != h.stem]
-    path_moves = ([(a, h) for a, h in unmoves if a.stem == h.stem and str(a) != str(h)]
-                  if reverted_renames else [])
+    path_moves = _path_rewritten_moves(vault, region_real, root_real, reg, unmoves)
     dir_swaps = _plan_case_only_dir_swaps(unmoves, region_real, root_real)
     if saved is None:
-        if not reverted_renames and not dir_swaps:
+        if not reverted_renames and not dir_swaps and not path_moves:
             return None, False
         outside_plan = _plan_outside_reverts(vault, d, reverted_renames, path_moves)
         pre_revert = _snapshot_pre_revert([*reverted_renames, *path_moves], staged)

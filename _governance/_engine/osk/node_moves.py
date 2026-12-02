@@ -500,7 +500,8 @@ def _execute_cluster_rename(vault: Vault, idx, src: Path, hub_node: contract.Nod
     }
     _save_rename_journal(vault, plan)
     for p, _k, dst_p in move_pairs:
-        approvals.record_move(vault, idx.node(p).id, p, dst_p)
+        approvals.record_move(vault, idx.node(p).id, p, dst_p,
+                              path_rewritten=not graph.same_file(p, src))
     _swap_cluster_dir(sdir, target_dir, case_only_dir, tmp_dir)
     _swap_target_file(target_dir / src.name, new_hub, new_bytes, case_only_hub, tmp=tmp_hub)
     for p, k, dst_p in move_pairs:

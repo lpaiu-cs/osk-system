@@ -207,7 +207,8 @@ def _preserve_dst_rel(vault: Vault, dst: Path, root_real: Path) -> str:
     return posix_rel(Path(os.path.realpath(dst.parent)) / dst.name, root_real)
 
 
-def record_move(vault: Vault, node_id: str, src: Path, dst: Path) -> None:
+def record_move(vault: Vault, node_id: str, src: Path, dst: Path, *,
+                path_rewritten: bool = False) -> None:
     """이동을 **이동으로** 기록한다 — 시행령 §6 4항: "이동은 출발지와 도착지 중
     하나라도 보호영역이면 (변경집합에) 포함한다."
 
@@ -230,10 +231,14 @@ def record_move(vault: Vault, node_id: str, src: Path, dst: Path) -> None:
         if not any(r.get("node") == node_id for r in ledger_read(moves_path(vault))):
             return                        # 변경집합 무관 — 기록부를 소음으로 안 채운다
     root_real = Path(os.path.realpath(vault.root))
-    ledger_append(moves_path(vault), {
+    entry: dict = {
         "kind": "move", "node": node_id,
         "from": posix_rel(Path(os.path.realpath(src)), root_real),
-        "to": _preserve_dst_rel(vault, dst, root_real)})
+        "to": _preserve_dst_rel(vault, dst, root_real),
+    }
+    if path_rewritten:
+        entry["path_rewritten"] = True
+    ledger_append(moves_path(vault), entry)
 
 
 def moves_boundary(vault: Vault) -> list[str]:

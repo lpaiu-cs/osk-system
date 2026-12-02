@@ -666,8 +666,17 @@ def test_r2_protected_boundary_skips_auto_hub_strip_and_revert_keeps_link() -> N
           and approvals.state(VAULT, "00_Scope/W1/ProtDst") == "clean")
 
 
+def _is_case_insensitive_fs(root: Path) -> bool:
+    probe = root / ".osk-case-probe-Aa"
+    probe.write_text("", encoding="utf-8")
+    try:
+        return (root / ".osk-case-probe-aa").exists()
+    finally:
+        probe.unlink(missing_ok=True)
+
+
 def test_r3_case_only_revert_dir_swap_journal_crash_recovery() -> None:
-    """1차 리뷰 #3: 대소문자 군집 반려 중 임시 폴더 이동 직후 중단 시 저널 기반 재시도 복구."""
+    """1차 리뷰 #3 · 2차 리뷰 #8: 대소문자 군집 반려 임시 폴더 교체 저널 복구(대소문자 구분/비구분 FS 모두 검증)."""
     reg = "00_Scope/W1/ProtRevCase"
     reg_d = _TMP / reg
     sub_d = reg_d / "SubCase"
@@ -692,30 +701,53 @@ def test_r3_case_only_revert_dir_swap_journal_crash_recovery() -> None:
     node_moves.move_nodes(VAULT, ["RevCaseImported"], f"{reg}/subcase")
     base = approvals.approved_hash(VAULT, reg)
     work = region_tree.working_tree_hash(VAULT, reg)
-
-    orig_replace = os.replace
-    state = {"moved_tmp": None}
-
-    def crash_after_tmp(a, b):
-        if Path(a).name == "subcase" and ".osk-revert-dir-" in Path(b).name:
-            orig_replace(a, b)
-            state["moved_tmp"] = Path(b)
-            return
-        if state["moved_tmp"] is not None and Path(a) == state["moved_tmp"]:
-            raise OSError("injected revert dir swap crash")
-        return orig_replace(a, b)
-
-    with mock.patch("osk.approval_acts.os.replace", side_effect=crash_after_tmp):
-        try:
-            approval_acts.revert(VAULT, reg, base, work, reason="R3 중단 테스트")
-        except OSError:
-            pass
-
     jpath = approval_acts._revert_journal_path(VAULT, reg)
+
+    if _is_case_insensitive_fs(_TMP):
+        orig_replace = os.replace
+        state = {"moved_tmp": None}
+
+        def crash_after_tmp(a, b):
+            if Path(a).name == "subcase" and ".osk-revert-dir-" in Path(b).name:
+                orig_replace(a, b)
+                state["moved_tmp"] = Path(b)
+                return
+            if state["moved_tmp"] is not None and Path(a) == state["moved_tmp"]:
+                raise OSError("injected revert dir swap crash")
+            return orig_replace(a, b)
+
+        with mock.patch("osk.approval_acts.os.replace", side_effect=crash_after_tmp):
+            try:
+                approval_acts.revert(VAULT, reg, base, work, reason="R3 중단 테스트")
+            except OSError:
+                pass
+        moved_tmp = state["moved_tmp"]
+    else:
+        # 대소문자 구분 FS(Linux ext4 등): 일반 반려 성공 확인 뒤, 영속 저널 기반 임시 폴더 복구 경로를 직접 재현한다.
+        approval_acts.revert(VAULT, reg, base, work, reason="R3 대소문자 구분 FS 일반 반려")
+        check("R3 대소문자 구분 FS 일반 반려 clean 수렴",
+              approvals.state(VAULT, reg) == "clean" and (reg_d / "SubCase/SubCase.md").is_file())
+        node_moves.move_cluster(VAULT, "SubCase", new_name="subcase")
+        node_moves.move_nodes(VAULT, ["RevCaseImported"], f"{reg}/subcase")
+        base = approvals.approved_hash(VAULT, reg)
+        table = region_tree.tree_table_for_region(VAULT, reg, base) or {}
+        unmoves = approval_acts._plan_unmoves(VAULT, reg_d, table, approvals.moves_since(VAULT, reg))
+        root_real, region_real = Path(os.path.realpath(VAULT.root)), Path(os.path.realpath(reg_d))
+        reverted_renames = [(a, h) for a, h in unmoves if a.stem != h.stem]
+        path_moves = approval_acts._path_rewritten_moves(VAULT, region_real, root_real, reg, unmoves)
+        moved_tmp = reg_d / ".osk-revert-dir-sim001.tmp"
+        dir_swaps = [{"from": f"{reg}/subcase", "to": f"{reg}/SubCase",
+                      "tmp": f"{reg}/{moved_tmp.name}"}]
+        data = approval_acts._build_revert_journal(
+            VAULT, reg, base, reverted_renames, path_moves, dir_swaps, unmoves, {},
+            approval_acts._plan_outside_reverts(VAULT, reg_d, reverted_renames, path_moves))
+        approval_acts._save_revert_journal(VAULT, reg, data)
+        os.replace(reg_d / "subcase", moved_tmp)
+
     jdata = json.loads(jpath.read_text(encoding="utf-8")) if jpath.is_file() else {}
     check("R3 중단 직후 반려 저널에 dir_swaps 영속화 및 임시 폴더 존재",
           jpath.is_file() and bool(jdata.get("dir_swaps"))
-          and state["moved_tmp"] is not None and state["moved_tmp"].is_dir(), jdata)
+          and moved_tmp is not None and moved_tmp.is_dir(), jdata)
 
     # 목적지 자리에 예상 밖 디렉터리가 끼어든 경우 fail-closed 보존 확인
     rogue_dir = reg_d / "SubCase"
@@ -729,7 +761,7 @@ def test_r3_case_only_revert_dir_swap_journal_crash_recovery() -> None:
         conflict_err = e
     check("R3 복구 목적지 폴더 점유 시 fail-closed 거부 및 임시 폴더·저널·충돌 폴더 보존",
           conflict_err is not None and "반려 복구 충돌" in str(conflict_err)
-          and state["moved_tmp"].is_dir() and (rogue_dir / "rogue.txt").is_file() and jpath.is_file(),
+          and moved_tmp.is_dir() and (rogue_dir / "rogue.txt").is_file() and jpath.is_file(),
           conflict_err)
     (rogue_dir / "rogue.txt").unlink()
     rogue_dir.rmdir()
@@ -740,7 +772,7 @@ def test_r3_case_only_revert_dir_swap_journal_crash_recovery() -> None:
           approvals.state(VAULT, reg) == "clean"
           and "SubCase" in os.listdir(reg_d)
           and "SubCase.md" in os.listdir(reg_d / "SubCase")
-          and not state["moved_tmp"].exists()
+          and not moved_tmp.exists()
           and not jpath.exists()
           and other_mv.is_file()
           and f"[[{reg}/SubCase/SubCaseChild]]" in contract.parse(other_ext).body
@@ -853,6 +885,96 @@ def test_r5_lazy_continuation_bullet_not_auto_stripped() -> None:
               for e in dep.get("excerpts") or ()), dep)
 
 
+def test_r6_unrelated_move_not_included_in_cluster_rename_path_revert() -> None:
+    """2차 리뷰 #6: 군집 개명과 무관한 일반 노드 이동과 타 보호영역 B는 A의 반려가 자동 수정하지 않는다."""
+    reg_a = "00_Scope/W1/ProtScopeA"
+    reg_b = "00_Scope/W1/ProtScopeB"
+    a_d, b_d = _TMP / reg_a, _TMP / reg_b
+    (a_d / "BucketA").mkdir(parents=True, exist_ok=True)
+    (a_d / "SubRenA").mkdir(parents=True, exist_ok=True)
+    b_d.mkdir(parents=True, exist_ok=True)
+    (a_d / "ProtScopeA.md").write_text(
+        _node("261001-r6pa-0001", "보호A", "# ProtScopeA\n\n- [[UnrelX]]\n- [[BucketA]]\n- [[SubRenA]]"),
+        encoding="utf-8")
+    (a_d / "UnrelX.md").write_text(_node("261001-r6pa-0002", "무관 이동 노드", "본문."), encoding="utf-8")
+    (a_d / "BucketA/BucketA.md").write_text(_node("261001-r6pa-0003", "버킷A", "# BucketA"), encoding="utf-8")
+    (a_d / "SubRenA/SubRenA.md").write_text(
+        _node("261001-r6pa-0004", "개명 군집A", "# SubRenA\n\n- [[ChildA]]"), encoding="utf-8")
+    (a_d / "SubRenA/ChildA.md").write_text(_node("261001-r6pa-0005", "개명 자식A", "본문."), encoding="utf-8")
+    (b_d / "ProtScopeB.md").write_text(
+        _node("261001-r6pb-0001", "보호B", "# ProtScopeB\n\n- [[ProtBRef]]"), encoding="utf-8")
+    prot_b_ref = b_d / "ProtBRef.md"
+    prot_b_ref.write_text(_node("261001-r6pb-0002", "보호B 참조", "초기."), encoding="utf-8")
+    unp_ref = _TMP / "00_Scope/W1/UnprotR6Ref.md"
+    unp_ref.write_text(
+        _node("261001-r6un-0001", "비보호 외부 참조", f"군집 자식 [[{reg_a}/SubRenA/ChildA]]."), encoding="utf-8")
+    write.update_node(VAULT, "W1", old_text="- [[LazyDst]]",
+                      new_text="- [[LazyDst]]\n- [[ProtScopeA]]\n- [[ProtScopeB]]\n- [[UnprotR6Ref]]")
+    approval_acts.protect(VAULT, reg_a, reason="R6 보호A")
+    approval_acts.protect(VAULT, reg_b, reason="R6 보호B")
+
+    # A 안에서 (1) 일반 노드 UnrelX를 BucketA로 이동, (2) 별개 하위 군집 SubRenA를 SubRenA2로 개명
+    node_moves.move_nodes(VAULT, ["UnrelX"], f"{reg_a}/BucketA")
+    node_moves.move_cluster(VAULT, "SubRenA", new_name="SubRenA2")
+    # 이동·개명 이후 보호영역 B의 노드와 비보호 노드가 UnrelX의 새 경로를 참조하도록 편집
+    write.update_node(VAULT, "ProtBRef", old_text="초기.",
+                      new_text=f"B 참조 [[{reg_a}/BucketA/UnrelX]] 및 [[{reg_a}/SubRenA2/ChildA]].")
+    write.update_node(VAULT, "UnprotR6Ref", old_text=f"군집 자식 [[{reg_a}/SubRenA2/ChildA]].",
+                      new_text=f"군집 자식 [[{reg_a}/SubRenA2/ChildA]] 및 일반 이동 [[{reg_a}/BucketA/UnrelX]].")
+    b_before_revert = prot_b_ref.read_bytes()
+
+    base_a = approvals.approved_hash(VAULT, reg_a)
+    work_a = region_tree.working_tree_hash(VAULT, reg_a)
+    approval_acts.revert(VAULT, reg_a, base_a, work_a, reason="R6 A 반려")
+
+    unp_after = contract.parse(unp_ref).body
+    check("R6a 실제 군집 개명 자식(path_rewritten=True)만 비보호 외부 역참조 원복되고 무관한 일반 이동은 미수정",
+          approvals.state(VAULT, reg_a) == "clean"
+          and f"[[{reg_a}/SubRenA/ChildA]]" in unp_after
+          and f"[[{reg_a}/BucketA/UnrelX]]" in unp_after, unp_after)
+    check("R6b 보호영역 A의 반려가 별도 보호영역 B의 작업본(ProtBRef)을 전혀 건드리지 않음",
+          prot_b_ref.read_bytes() == b_before_revert)
+    # 최종 검증기 PASS를 위해 테스트 후 B를 반려하고 UnprotR6Ref의 옛 이동 경로를 정리
+    approval_acts.revert(VAULT, reg_b, approvals.approved_hash(VAULT, reg_b),
+                         region_tree.working_tree_hash(VAULT, reg_b), reason="R6 B 정리")
+    write.update_node(VAULT, "UnprotR6Ref", old_text=f" 및 일반 이동 [[{reg_a}/BucketA/UnrelX]]", new_text="")
+
+
+def test_r7_case_only_revert_with_non_node_asset() -> None:
+    """2차 리뷰 #7: 비노드 파일(diagram.png·중첩 자산)을 포함한 군집의 대소문자 개명 반려."""
+    reg = "00_Scope/W1/ProtAssetCase"
+    reg_d = _TMP / reg
+    sub_d = reg_d / "SubAsset"
+    (sub_d / "assets").mkdir(parents=True, exist_ok=True)
+    (reg_d / "ProtAssetCase.md").write_text(
+        _node("261001-r7pa-0001", "비노드 자산 보호", "# ProtAssetCase\n\n- [[SubAsset]]"), encoding="utf-8")
+    (sub_d / "SubAsset.md").write_text(
+        _node("261001-r7pa-0002", "자산 하위 허브", "# SubAsset\n\n- [[SubAssetChild]]"), encoding="utf-8")
+    (sub_d / "SubAssetChild.md").write_text(
+        _node("261001-r7pa-0003", "자산 자식", "본문."), encoding="utf-8")
+    orig_png = b"\x89PNG\r\n\x1a\nORIGINAL-DIAGRAM"
+    orig_svg = b"<svg>orig</svg>"
+    (sub_d / "diagram.png").write_bytes(orig_png)
+    (sub_d / "assets/chart.svg").write_bytes(orig_svg)
+    write.update_node(VAULT, "W1", old_text="- [[UnprotR6Ref]]",
+                      new_text="- [[UnprotR6Ref]]\n- [[ProtAssetCase]]")
+    approval_acts.protect(VAULT, reg, reason="R7 보호")
+
+    r_ren = node_moves.move_cluster(VAULT, "SubAsset", new_name="subasset")
+    check("R7 비노드 자산 포함 군집 대소문자 개명 성공", r_ren.get("ok") is True, r_ren)
+    (reg_d / "subasset/diagram.png").write_bytes(b"MODIFIED-PNG")
+
+    base = approvals.approved_hash(VAULT, reg)
+    work = region_tree.working_tree_hash(VAULT, reg)
+    approval_acts.revert(VAULT, reg, base, work, reason="R7 반려")
+    check("R7 비노드 파일(diagram.png·assets/chart.svg) 포함 대소문자 개명 반려 clean 수렴 및 원본 바이트 복원",
+          approvals.state(VAULT, reg) == "clean"
+          and "SubAsset" in os.listdir(reg_d)
+          and "SubAsset.md" in os.listdir(reg_d / "SubAsset")
+          and (reg_d / "SubAsset/diagram.png").read_bytes() == orig_png
+          and (reg_d / "SubAsset/assets/chart.svg").read_bytes() == orig_svg)
+
+
 def main() -> int:
     _setup_vault()
     for fn in (test_decision2a_semi_auto_hub_cleanup,
@@ -865,7 +987,9 @@ def main() -> int:
                test_r2_protected_boundary_skips_auto_hub_strip_and_revert_keeps_link,
                test_r3_case_only_revert_dir_swap_journal_crash_recovery,
                test_r4_cluster_rename_rewrites_child_path_refs_and_reverts,
-               test_r5_lazy_continuation_bullet_not_auto_stripped):
+               test_r5_lazy_continuation_bullet_not_auto_stripped,
+               test_r6_unrelated_move_not_included_in_cluster_rename_path_revert,
+               test_r7_case_only_revert_with_non_node_asset):
         fn()
     rep = validate.run(VAULT, mcp_server.published_tools)
     check("전체 시나리오 뒤 검증기 PASS", rep["verdict"] == "PASS", rep.get("fail"))
