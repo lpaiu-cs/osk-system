@@ -51,7 +51,7 @@ LAYERS = {
     SURFACE: ["osk.cli", "mcp_server", "sync_daemon", "scripts.growth_run", "scripts.setup",
               "scripts.recover", "scripts.osk_turn_ledger", "scripts.configure_obsidian_graph",
               "scripts.hooks.claude_session_start", "scripts.hooks.claude_prompt_submit",
-              "scripts.hooks.capture_stop"],
+              "scripts.hooks.capture_stop", "scripts.hooks.agy_fork_gate"],
 }
 LAYER_OF = {name: layer for layer, names in LAYERS.items() for name in names}
 BROAD = {"Exception", "BaseException"}

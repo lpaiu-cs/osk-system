@@ -731,8 +731,8 @@ def test_r3_case_only_revert_dir_swap_journal_crash_recovery() -> None:
         node_moves.move_nodes(VAULT, ["RevCaseImported"], f"{reg}/subcase")
         base = approvals.approved_hash(VAULT, reg)
         table = region_tree.tree_table_for_region(VAULT, reg, base) or {}
-        unmoves = approval_acts._plan_unmoves(VAULT, reg_d, table, approvals.moves_since(VAULT, reg))
         root_real, region_real = Path(os.path.realpath(VAULT.root)), Path(os.path.realpath(reg_d))
+        unmoves = approval_acts._plan_unmoves(VAULT, region_real, table, approvals.moves_since(VAULT, reg))
         reverted_renames = [(a, h) for a, h in unmoves if a.stem != h.stem]
         path_moves = approval_acts._path_rewritten_moves(VAULT, region_real, root_real, reg, unmoves)
         moved_tmp = reg_d / ".osk-revert-dir-sim001.tmp"
@@ -740,7 +740,7 @@ def test_r3_case_only_revert_dir_swap_journal_crash_recovery() -> None:
                       "tmp": f"{reg}/{moved_tmp.name}"}]
         data = approval_acts._build_revert_journal(
             VAULT, reg, base, reverted_renames, path_moves, dir_swaps, unmoves, {},
-            approval_acts._plan_outside_reverts(VAULT, reg_d, reverted_renames, path_moves))
+            approval_acts._plan_outside_reverts(VAULT, region_real, reverted_renames, path_moves))
         approval_acts._save_revert_journal(VAULT, reg, data)
         os.replace(reg_d / "subcase", moved_tmp)
 

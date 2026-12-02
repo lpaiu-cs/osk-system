@@ -888,16 +888,32 @@ con.close()
 assert hook('claude_session_start.py', {**given, 'conversationId': sub_sid, 'transcriptPath': str(sub_tx)},
             ANTIGRAVITY_CONVERSATION_ID=sub_sid) == '{}'
 assert not conversation_state.state_path(VAULT, 'antigravity', sub_sid).exists()
-# v6.2: Antigravity background conversation review via agy CLI (no KV-cache inheritance).
+# v6.2: Antigravity background conversation review via agy CLI (contained, exact source model, no KV-cache inheritance).
 from osk import growth_reviews, response_growth, worker_preflight
 ag_prof = response_growth.profile(VAULT, str(transcript), 'antigravity', sid)
 assert ag_prof['finals'] == ['0'] and not ag_prof['active'] and ag_prof['last_successful'], ag_prof
 ag_prof['cwd'] = str(root)
 fake_agy = root / 'agy.py'
-fake_agy.write_text('import sys; print("1.5.13")', encoding='utf-8')
-with mock.patch.object(worker_preflight, 'cli_query', return_value=subprocess.CompletedProcess(['agy'], 0, '1.5.13\n', '')):
+fake_agy.write_text('import sys; print("1.5.21")', encoding='utf-8')
+def _fake_agy_query(exe, args, *a, **kw):
+    if args == ['--version']:
+        return subprocess.CompletedProcess([exe, *args], 0, '1.5.21\n', '')
+    return subprocess.CompletedProcess([exe, *args], 0, '--settings --input-format --disable-slash-commands\n', '')
+with mock.patch.object(worker_preflight, 'cli_query', side_effect=_fake_agy_query):
     cmd = response_growth.command(VAULT, {**ag_prof, 'model': 'gemini-4-hydrogen-medium'}, str(fake_agy), {})
-assert '-p=' in cmd and '--output-format' in cmd and 'stream-json' in cmd and '--model' in cmd, cmd
+    try:
+        response_growth.command(VAULT, {**ag_prof}, str(fake_agy), {})
+        raise AssertionError('missing Antigravity model was accepted')
+    except ValueError as exc:
+        assert 'actual source model is unavailable' in str(exc), exc
+    try:
+        response_growth.command(VAULT, {**ag_prof, 'model': 'bad model!'}, str(fake_agy), {})
+        raise AssertionError('invalid Antigravity model was accepted')
+    except ValueError as exc:
+        assert 'actual source model is unavailable' in str(exc), exc
+assert '--input-format' in cmd and '--output-format' in cmd and 'stream-json' in cmd and '--model' in cmd, cmd
+assert '--settings' in cmd and worker_preflight.AGY_FORK_SETTINGS in cmd and '--disable-slash-commands' in cmd, cmd
+assert '--dangerously-skip-permissions' not in cmd and '--mode' not in cmd, cmd
 ag_out = root / 'agy_out.jsonl'
 ag_out.write_text('{"event":"result","result":{"status":"SUCCESS","response":"{\\"osk_reviews\\":{\\"manifest\\":\\"m1\\"}}","usage":{"input_tokens":1000,"cache_read_tokens":0,"output_tokens":50}}}\n', encoding='utf-8')
 ag_usage = response_growth.cache_usage(ag_out, {'harness': 'antigravity'})

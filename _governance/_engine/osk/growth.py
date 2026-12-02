@@ -6,11 +6,13 @@
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
+import tempfile
 import time
 
 from . import (core, growth_ledger, growth_plan, growth_reviews, harness as adapters, integration, organization,
@@ -367,19 +369,35 @@ def _fork_scope(vault: Vault, scope_job: dict, planned: dict, limit: int,
         stalled, limit, planned)
 
 
+@contextmanager
+def _launch_cwd(vault: Vault, command: list[str], cwd: Path | None):
+    if not worker_preflight.antigravity_fork_command(command):
+        yield vault.root if cwd is None else cwd
+        return
+    with tempfile.TemporaryDirectory(prefix="osk-agy-sandbox-") as tmp:
+        sandbox = Path(tmp)
+        hooks_dir = sandbox / ".agents"
+        hooks_dir.mkdir()
+        gate = worker_preflight.agy_gate_command()
+        (hooks_dir / "hooks.json").write_text(json.dumps({
+            "osk-fork-gate": {"PreToolUse": [{"matcher": "*", "hooks": [
+                {"type": "command", "command": gate, "timeout": 10}]}]}
+        }, ensure_ascii=False, indent=2), encoding="utf-8")
+        yield sandbox
+
+
 def _launch(vault: Vault, command: list[str], text: str, env: dict, cwd: Path | None, timeout: int,
             directory: Path) -> tuple:
     """작업자를 띄워 지시문을 건네고 끝나기를 기다린다 — `(오류, 종료 코드, 정리하다 난 오류)`."""
-    if "-p=" in command:
-        inline = text if len(text) <= 24_000 else f"Read and execute the full instructions in {directory / 'prompt.txt'}"
-        command = [f"-p={inline}" if arg == "-p=" else arg for arg in command]
-        text = ""
+    if any(f == "--input-format" and v == "stream-json" for f, v in zip(command, command[1:])):
+        text = json.dumps({"event": "user", "message": {"content": text}}, ensure_ascii=False) + "\n"
     error, returncode, cleanup_error = None, None, None
-    with (directory / "stdout.txt").open("wb") as stdout, (directory / "stderr.txt").open("wb") as stderr:
+    with _launch_cwd(vault, command, cwd) as run_cwd, \
+            (directory / "stdout.txt").open("wb") as stdout, (directory / "stderr.txt").open("wb") as stderr:
         try:
             proc = subprocess.Popen(command, stdin=subprocess.PIPE,
                                     stdout=stdout, stderr=stderr,
-                                    cwd=vault.root if cwd is None else cwd, env=env, shell=False,
+                                    cwd=run_cwd, env=env, shell=False,
                                     start_new_session=os.name != "nt",
                                     creationflags=0x08000200 if os.name == "nt" else 0)
             try:
@@ -446,16 +464,17 @@ def _retry_prompt(planned: dict, reason: str) -> str:
 def _finish_reviews(vault: Vault, planned: dict, directory: Path, launch: tuple,
                     returncode: int | None, error: str | None, usage: dict,
                     scope_job: dict | None) -> tuple:
-    """Audit Claude fork containment (#323) before applying any final review packet."""
+    """Audit fork containment (#323, Antigravity agy) before applying any final review packet."""
     command = launch[0]
     output = directory / "stdout.txt"
-    containment = (worker_preflight.audit_claude_fork(output)
-                   if scope_job is not None and worker_preflight.claude_fork_command(command) else None)
+    harness = worker_preflight.fork_containment_harness(command) if scope_job is not None else None
+    containment = worker_preflight.audit_fork(harness, output) if harness else None
     if containment is not None and not containment["ok"]:
         tools = ", ".join(containment["violations"])
-        msg = f"Claude fork invoked disallowed tool(s) without verifiable containment: {tools}"
+        label = "Claude" if harness == "claude" else "Antigravity"
+        msg = f"{label} fork invoked disallowed tool(s) without verifiable containment: {tools}"
         # Persist the harness-level kill switch while holding the shared growth lock (#323).
-        worker_preflight.record_containment_breach(vault, "claude", None, containment["violations"], msg)
+        worker_preflight.record_containment_breach(vault, harness, None, containment["violations"], msg)
         return {"state": "rejected", "errors": [msg]}, None, output, usage, containment, error or msg, False
     with core.mutation_lock(vault):
         needs = growth_reviews.needs_review(vault, planned, growth_ledger.ledger_records(vault),
@@ -522,9 +541,10 @@ def _validate_run_args(invocation: str, scope_job: dict | None, timeout: int, li
 
 
 def _fork_containment_blocked(vault: Vault, scope_job: dict | None, command: list[str]) -> dict | None:
-    if scope_job is None or not worker_preflight.claude_fork_command(command):
+    harness = worker_preflight.fork_containment_harness(command) if scope_job is not None else None
+    if not harness:
         return None
-    breach = worker_preflight.containment_breach(vault, "claude")
+    breach = worker_preflight.containment_breach(vault, harness)
     return {"ok": False, "state": "blocked", "error": breach["reason"]} if breach is not None else None
 
 

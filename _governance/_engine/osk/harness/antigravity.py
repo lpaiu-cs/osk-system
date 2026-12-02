@@ -40,6 +40,8 @@ class Antigravity(Adapter):
     cli = ""                # 앱에는 판본을 주는 CLI가 없다 — `agy`는 별도 제품이다
     fork = True             # v6.2: `agy` CLI로 백그라운드 대화 검토 지원 (KV 캐시 승계 없음)
     fork_cli = "agy"
+    fork_min_version = "1.5.13"
+    fork_verified = "1.5.21"
     verified = "2.36.0"
     guide = "Ab"            # 안내서 '선택: Antigravity 연결'
     reload = "Antigravity는 훅을 턴마다 다시 읽는다 — 새 대화에서 확인한다"

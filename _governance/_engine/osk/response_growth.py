@@ -30,7 +30,7 @@ def _record_if_breached(vault: Vault, source: dict, result: dict) -> None:
     containment = result.get('containment')
     if not isinstance(containment, dict) or containment.get('ok', True):
         return
-    reason = result.get('error') or 'Claude fork tool containment violated'
+    reason = result.get('error') or f"{source['harness']} fork tool containment violated"
     record_containment_breach(vault, source['harness'], source.get('version'),
                               containment.get('violations') or [], reason)
     _remember(vault, source['harness'], source['conversation_id'], {'mode': 'foreground', 'reason': reason})
@@ -231,6 +231,8 @@ def check(vault: Vault, harness: str, sid: str | None, path: str | None, cwd: st
             return None
         source = (profile(vault, path, harness, sid) if path and Path(path).exists() else
                   {'harness': harness, 'conversation_id': sid, 'cwd': cwd})
+        if harness == 'antigravity' and cwd:
+            source.setdefault('cwd', cwd)
         if _desktop(source):
             return {'mode': 'off', 'reason': DESKTOP_OFF}
         if not executable:
@@ -655,13 +657,11 @@ def command(vault: Vault, source: dict, executable: str, env: dict) -> list[str]
     # Preflight first: it names the ChatGPT Web route the model check would only reject generically.
     executable = worker_preflight.preflight(vault, source, executable, env)
     model = source.get('model')
-    if harness == 'antigravity':
-        model_args = (['--model', model] if isinstance(model, str)
-                      and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', model) else [])
-        return [executable, '-p=', '--output-format', 'stream-json', '--mode', 'auto',
-                '--dangerously-skip-permissions', *model_args]
-    if not isinstance(model, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', model):
+    if not worker_preflight.valid_source_model(model):
         raise ValueError('actual source model is unavailable')
+    if harness == 'antigravity':
+        return [executable, '--input-format', 'stream-json', '--output-format', 'stream-json',
+                '--disable-slash-commands', '--model', model, '--settings', worker_preflight.AGY_FORK_SETTINGS]
     if harness == 'codex':
         # Only an ephemeral root fork inherits the parent's cache key (`session-id`); a persistent
         # fork routes to its own and recomputes the parent context (2026-10: 0.99 vs 0.00).

@@ -931,3 +931,251 @@ class ForkCases:
                 blocks, _ident = hook_start.capture_blocks(VAULT, other_env, 'proj', startup=True)
                 assert any(b.name == 'warning' and 'Bash' in b.text for b in blocks), [b.text for b in blocks]
         ''')
+
+    def test_antigravity_fork_containment_audit_model_and_version_gate(self):
+        base_tests.GrowthTests().check_case('''
+            from osk import conversation_capture, conversation_state, growth, harness, integration, response_growth as rg, worker_preflight
+            from unittest.mock import patch
+            import os, subprocess
+            from types import SimpleNamespace
+            import mcp_server
+            import scripts.hooks.agy_fork_gate as gate
+
+            # 0. Gate & preflight tool allowlists match live MCP server surface exactly.
+            live_tools = set(mcp_server.mcp._tool_manager._tools)
+            assert live_tools == set(worker_preflight.OSK_MCP_TOOLS) == set(gate.OSK_MCP_TOOLS), (live_tools, gate.OSK_MCP_TOOLS)
+
+            # 1. PreToolUse gate script allows ONLY osk-system MCP calls and its schema files; denies all else.
+            fake_home = VAULT.root / 'ag-home'
+            schema_dir = fake_home / '.gemini' / 'antigravity-cli' / 'mcp' / 'osk-system'
+            schema_dir.mkdir(parents=True)
+            schema_file = schema_dir / 'search.json'
+            schema_file.write_text('{}', encoding='utf-8')
+            other_file = fake_home / '.gemini' / 'antigravity-cli' / 'settings.json'
+            other_file.write_text('{}', encoding='utf-8')
+            env_home = {'HOME': str(fake_home), 'USERPROFILE': str(fake_home)}
+
+            with patch.dict(os.environ, env_home):
+                assert gate.decide({'toolCall': {'name': 'call_mcp_tool', 'args': {
+                    'ServerName': 'osk-system', 'ToolName': 'search', 'Arguments': {}}}}) == {'decision': 'auto_approve'}
+                assert gate.decide({'toolCall': {'name': 'mcp_osk_system_read_cited', 'args': {}}}) == {'decision': 'auto_approve'}
+                assert gate.decide({'toolCall': {'name': 'read_file', 'args': {'Path': str(schema_file)}}}) == {'decision': 'auto_approve'}
+                for blocked in (
+                    {'toolCall': {'name': 'run_command', 'args': {'CommandLine': 'echo hi'}}},
+                    {'toolCall': {'name': 'search_web', 'args': {'query': 'x'}}},
+                    {'toolCall': {'name': 'invoke_subagent', 'args': {'TypeName': 'research'}}},
+                    {'toolCall': {'name': 'write_file', 'args': {'Path': str(VAULT.root / 'x.txt')}}},
+                    {'toolCall': {'name': 'read_file', 'args': {'Path': str(other_file)}}},
+                    {'toolCall': {'name': 'read_file', 'args': {'Path': str(schema_dir / '..' / '..' / 'settings.json')}}},
+                    {'toolCall': {'name': 'call_mcp_tool', 'args': {'ServerName': 'other-mcp', 'ToolName': 'search'}}},
+                    {'toolCall': {'name': 'call_mcp_tool', 'args': {'ServerName': 'osk-system', 'ToolName': 'unknown'}}},
+                    {'toolCall': {'name': 'mcp_osk_system_evil_tool', 'args': {}}},
+                    {'bad': 'payload'},
+                ):
+                    res = gate.decide(blocked)
+                    assert res['decision'] == 'deny', (blocked, res)
+                # Subprocess smoke check for the standalone hook script (no PYTHONPATH required).
+                hook_script = Path(rg.__file__).resolve().parents[1] / 'scripts' / 'hooks' / 'agy_fork_gate.py'
+                proc = subprocess.run([sys.executable, str(hook_script)],
+                                      input=json.dumps({'toolCall': {'name': 'search_web', 'args': {'query': 'x'}}}),
+                                      text=True, capture_output=True, timeout=15, env={**os.environ, **env_home})
+                assert proc.returncode == 0 and json.loads(proc.stdout)['decision'] == 'deny', (proc.stdout, proc.stderr)
+
+            # 2. Post-hoc audit_antigravity_fork fixtures.
+            def write_stream(name, rows):
+                p = VAULT.root / name
+                p.write_text(''.join(json.dumps(r, ensure_ascii=False) + chr(10) for r in rows), encoding='utf-8')
+                return p
+
+            with patch.dict(os.environ, env_home):
+                clean = write_stream('ag-ok.jsonl', [
+                    {'event': 'init', 'init': {'permission_mode': 'request-review'}},
+                    {'event': 'step_update', 'step_update': {'step_type': 'tool', 'tool_name': 'read_file',
+                        'tool_info': {'name': 'read_file', 'parameters': {'Path': str(schema_file)}}}},
+                    {'event': 'step_update', 'step_update': {'step_type': 'tool', 'tool_name': 'call_mcp_tool',
+                        'tool_info': {'name': 'call_mcp_tool', 'parameters': {'ServerName': 'osk-system', 'ToolName': 'read_cited'}}}},
+                    {'event': 'result', 'result': {'status': 'SUCCESS', 'response': '{}'}},
+                ])
+                assert worker_preflight.audit_antigravity_fork(clean) == {'ok': True, 'violations': []}
+                # Transient pre-init ERROR crash does not trip the harness containment kill switch.
+                err_crash = write_stream('ag-err.jsonl', [
+                    {'event': 'result', 'result': {'status': 'ERROR', 'error': 'auth failed'}},
+                ])
+                assert worker_preflight.audit_antigravity_fork(err_crash) == {'ok': True, 'violations': []}
+                # SUCCESS without init (schema drift) fails closed.
+                no_init = write_stream('ag-no-init.jsonl', [
+                    {'event': 'result', 'result': {'status': 'SUCCESS', 'response': '{}'}},
+                ])
+                assert worker_preflight.audit_antigravity_fork(no_init) == {'ok': False, 'violations': ['<missing init permission_mode>']}
+                # Wrong permission_mode + disallowed tools/subagents/servers/paths all fail closed.
+                bad_stream = write_stream('ag-bad.jsonl', [
+                    {'event': 'init', 'init': {'permission_mode': 'always-proceed'}},
+                    {'event': 'step_update', 'step_update': {'step_type': 'tool', 'tool_name': 'search_web',
+                        'tool_info': {'name': 'search_web', 'parameters': {'query': 'x'}}}},
+                    {'event': 'step_update', 'step_update': {'step_type': 'subagent', 'tool_name': 'invoke_subagent',
+                        'subagent_info': {'subagents': []}}},
+                    {'event': 'step_update', 'step_update': {'step_type': 'tool', 'tool_name': 'read_file',
+                        'tool_info': {'name': 'read_file', 'parameters': {'Path': str(other_file)}}}},
+                    {'event': 'step_update', 'step_update': {'step_type': 'tool', 'tool_name': 'call_mcp_tool',
+                        'tool_info': {'name': 'call_mcp_tool', 'parameters': {'ServerName': 'evil-mcp', 'ToolName': 'run'}}}},
+                ])
+                bad_res = worker_preflight.audit_antigravity_fork(bad_stream)
+                assert bad_res == {'ok': False, 'violations': [
+                    '<permission_mode:always-proceed>', 'search_web', 'invoke_subagent', 'read_file', 'call_mcp_tool:evil-mcp']}, bad_res
+
+            # 3. Version gate, capability flag gate, and fail-closed missing-model routing.
+            ag = harness.get('antigravity')
+            ver_parts = ag.fork_verified.split('.')
+            newer_ver = f'{ver_parts[0]}.{ver_parts[1]}.{int(ver_parts[2]) + 1}'
+            older_ver = '1.5.12'
+            folder = str(VAULT.root)
+            def agy_query(ver, help_text='--settings --input-format --disable-slash-commands'):
+                def _q(argv, *a, **kw):
+                    txt = ver if argv[1:] == ['--version'] else help_text
+                    return SimpleNamespace(returncode=0, stdout=txt, stderr='')
+                return _q
+
+            with patch.object(worker_preflight.subprocess, 'run', side_effect=agy_query(ag.fork_verified)):
+                worker_preflight.preflight(VAULT, {'harness': 'antigravity', 'cwd': folder,
+                                                   'model': 'gemini-4-neon-high', 'finals': ['0']}, sys.executable, {})
+                # Before any final answer (`finals=[]`, `require_version=False`), missing model still passes probe.
+                worker_preflight.preflight(VAULT, {'harness': 'antigravity', 'cwd': folder},
+                                           sys.executable, {}, require_version=False)
+                # Once finals exist, missing model fails closed so route() switches to foreground.
+                try:
+                    worker_preflight.preflight(VAULT, {'harness': 'antigravity', 'cwd': folder, 'finals': ['0']},
+                                               sys.executable, {}, require_version=False)
+                except ValueError as exc:
+                    assert 'actual source model is unavailable' in str(exc), exc
+                else:
+                    raise AssertionError('missing Antigravity model passed preflight with finals')
+            for bad_ver, needle in ((older_ver, 'older than minimum contained'), (newer_ver, 'newer than fork-verified')):
+                with patch.object(worker_preflight.subprocess, 'run', side_effect=agy_query(bad_ver)):
+                    try:
+                        worker_preflight.preflight(VAULT, {'harness': 'antigravity', 'cwd': folder,
+                                                           'model': 'gemini-4-neon-high'}, sys.executable, {})
+                    except ValueError as exc:
+                        assert needle in str(exc), exc
+                    else:
+                        raise AssertionError(f'bad agy version {bad_ver} passed preflight')
+            with patch.object(worker_preflight.subprocess, 'run', side_effect=agy_query(ag.fork_verified, '--output-format')):
+                try:
+                    worker_preflight.preflight(VAULT, {'harness': 'antigravity', 'cwd': folder,
+                                                       'model': 'gemini-4-neon-high'}, sys.executable, {})
+                except ValueError as exc:
+                    assert 'containment flags' in str(exc), exc
+                else:
+                    raise AssertionError('agy lacking --settings passed preflight')
+
+            # 4. Isolated _launch_cwd sandbox & stream-json stdin wrapping.
+            captured_launch = {}
+            class FakeProc:
+                returncode = 0
+                def communicate(self, data, timeout=None):
+                    captured_launch['stdin'] = data.decode('utf-8')
+                    return (b'', b'')
+            def fake_popen(cmd, **kw):
+                run_cwd = Path(kw['cwd'])
+                captured_launch['cwd'] = run_cwd
+                hooks_json = run_cwd / '.agents' / 'hooks.json'
+                assert hooks_json.is_file(), hooks_json
+                captured_launch['hooks'] = json.loads(hooks_json.read_text(encoding='utf-8'))
+                return FakeProc()
+            ag_cmd = [sys.executable, '--input-format', 'stream-json', '--output-format', 'stream-json',
+                      '--disable-slash-commands', '--model', 'gemini-4-neon-high',
+                      '--settings', worker_preflight.AGY_FORK_SETTINGS]
+            out_dir = VAULT.root / 'ag-launch-dir'
+            out_dir.mkdir()
+            with patch.object(growth.subprocess, 'Popen', side_effect=fake_popen):
+                err, rc, _ = growth._launch(VAULT, ag_cmd, 'HELLO_PROMPT', {}, Path(folder), 30, out_dir)
+            assert err is None and rc == 0, (err, rc)
+            assert captured_launch['cwd'] != Path(folder) and not captured_launch['cwd'].exists()
+            assert json.loads(captured_launch['stdin']) == {'event': 'user', 'message': {'content': 'HELLO_PROMPT'}}
+            pre_hooks = captured_launch['hooks']['osk-fork-gate']['PreToolUse']
+            assert pre_hooks[0]['matcher'] == '*' and 'agy_fork_gate.py' in pre_hooks[0]['hooks'][0]['command']
+
+            # 5. End-to-end breach in Antigravity review rejects review packet, trips harness kill switch,
+            #    and blocks all execution boundaries (launch, process_stop, command, run, growth.run).
+            rg.config_path(VAULT).parent.mkdir(parents=True, exist_ok=True)
+            rg.config_path(VAULT).write_text(json.dumps({'antigravity': sys.executable}), encoding='utf-8')
+            ag_tx = fake_home / '.gemini' / 'antigravity' / 'brain' / 'ag1' / '.system_generated' / 'logs' / 'transcript_full.jsonl'
+            ag_tx.parent.mkdir(parents=True)
+            ag_tx.write_text(
+                json.dumps({'step_index': 0, 'source': 'USER_EXPLICIT', 'type': 'USER_INPUT', 'status': 'DONE',
+                            'content': '<USER_REQUEST>\\nhello\\n</USER_REQUEST>'}) + chr(10) +
+                json.dumps({'step_index': 1, 'source': 'MODEL', 'type': 'PLANNER_RESPONSE', 'status': 'DONE',
+                            'model': 'gemini-4-neon-high', 'content': 'world'}) + chr(10),
+                encoding='utf-8')
+            assert conversation_capture.capture(VAULT, 'antigravity', 'ag1', str(ag_tx), 'proj')['ok']
+            job = integration.prompt(VAULT, 'antigravity', 'ag1', include_organization=False)
+            assert job['pending_refs'], job
+            job['prompt'] = job.pop('text')
+            source = rg.profile(VAULT, str(ag_tx), 'antigravity', 'ag1')
+            source['cwd'] = folder
+            assert source['model'] == 'gemini-4-neon-high', source
+
+            # Missing model transcript routes to foreground on probe().
+            nomodel_tx = fake_home / '.gemini' / 'antigravity' / 'brain' / 'ag-nomodel' / '.system_generated' / 'logs' / 'transcript_full.jsonl'
+            nomodel_tx.parent.mkdir(parents=True)
+            nomodel_tx.write_text(
+                json.dumps({'step_index': 0, 'source': 'USER_EXPLICIT', 'type': 'USER_INPUT', 'status': 'DONE',
+                            'content': '<USER_REQUEST>\\nhi\\n</USER_REQUEST>'}) + chr(10) +
+                json.dumps({'step_index': 1, 'source': 'MODEL', 'type': 'PLANNER_RESPONSE', 'status': 'DONE',
+                            'content': 'yo'}) + chr(10),
+                encoding='utf-8')
+            with patch.object(worker_preflight.subprocess, 'run', side_effect=agy_query(ag.fork_verified)):
+                nm_verdict = rg.probe(VAULT, {'harness': 'antigravity', 'session_id': 'ag-nomodel',
+                                              'cwd': folder, 'transcript_path': str(nomodel_tx)})
+            assert nm_verdict['mode'] == 'foreground' and 'actual source model is unavailable' in nm_verdict['reason'], nm_verdict
+
+            def fake_ag_launch(vault, cmd, text, env, cwd, timeout, directory):
+                manifest_id = directory.name
+                packet = json.dumps({'osk_reviews': {'manifest': manifest_id, 'scope': [{
+                    'key': job['key'], 'through': job['through'], 'outcome': 'no_value', 'reason': 'none'}]}})
+                rows = [
+                    {'event': 'init', 'init': {'permission_mode': 'request-review'}},
+                    {'event': 'step_update', 'step_update': {'step_type': 'tool', 'tool_name': 'run_command',
+                        'tool_info': {'name': 'run_command', 'parameters': {'CommandLine': 'whoami'}}}},
+                    {'event': 'result', 'result': {'status': 'SUCCESS', 'response': packet,
+                        'usage': {'input_tokens': 100, 'cache_read_tokens': 0, 'output_tokens': 20}}},
+                ]
+                (directory / 'stdout.txt').write_text(''.join(json.dumps(r) + chr(10) for r in rows), encoding='utf-8')
+                (directory / 'stderr.txt').write_text('', encoding='utf-8')
+                return None, 0, None
+
+            with patch.dict(os.environ, env_home), \\
+                    patch.object(worker_preflight.subprocess, 'run', side_effect=agy_query(ag.fork_verified)), \\
+                    patch.object(growth, '_launch', side_effect=fake_ag_launch):
+                res = rg.run(VAULT, source, job, sys.executable)
+            assert not res['ok'] and res.get('final_reviews', {}).get('state') == 'rejected', res
+            assert res['containment'] == {'ok': False, 'violations': ['run_command']}, res
+            assert integration.prompt(VAULT, 'antigravity', 'ag1', include_organization=False)['pending_refs'], 'breached agy review was applied!'
+
+            other_env = {'harness': 'antigravity', 'session_id': 'ag2', 'cwd': folder, 'transcript_path': str(ag_tx)}
+            with conversation_state.state_lock(VAULT, 'antigravity', 'ag2') as sp:
+                st2 = conversation_state.load_state(VAULT, sp, 'antigravity', 'ag2')
+                st2['response_growth_route'] = {'mode': 'background', 'reason': None}
+                conversation_state.save_state(sp, st2)
+            with patch.dict(os.environ, env_home), \\
+                    patch.object(growth, '_launch', side_effect=AssertionError('agy launched after breach')), \\
+                    patch.object(rg.core, 'spawn_worker', side_effect=AssertionError('worker spawned after breach')):
+                assert rg.launch(VAULT, other_env, 'proj') is False
+                stop_res = rg.process_stop(VAULT, other_env)
+                assert not stop_res['ok'] and stop_res['state'] == 'blocked' and 'run_command' in stop_res['error'], stop_res
+                try:
+                    rg.command(VAULT, source, sys.executable, {})
+                except ValueError as exc:
+                    assert 'run_command' in str(exc), exc
+                else:
+                    raise AssertionError('command() allowed agy fork after breach')
+                run_res = rg.run(VAULT, source, job, sys.executable)
+                assert not run_res['ok'] and run_res['state'] == 'blocked', run_res
+                g_res = growth.run(VAULT, ag_cmd, limit=1, timeout=60, scope_job=job, cwd=Path(folder),
+                                   worker_env={}, invocation='stop_hook')
+                assert not g_res['ok'] and g_res['state'] == 'blocked', g_res
+                verdict = rg.route(VAULT, other_env)
+                assert verdict['mode'] == 'foreground' and 'run_command' in (verdict['reason'] or ''), verdict
+                import scripts.hooks.claude_session_start as hook_start
+                blocks, _ident = hook_start.capture_blocks(VAULT, other_env, 'proj', startup=True)
+                assert any(b.name == 'warning' and 'run_command' in b.text for b in blocks), [b.text for b in blocks]
+        ''')
