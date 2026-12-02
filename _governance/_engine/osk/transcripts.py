@@ -355,6 +355,11 @@ def _rejoin(line: bytes, rest) -> tuple[dict | None, int]:
     return None, 0
 
 
+def _codex_origin(pages: list) -> tuple[str | None, object]:
+    meta = pages[-1][0][1].get("payload", {})
+    return meta.get("originator"), meta.get("source")
+
+
 def read(path: str, harness: str, conversation_id: str, *, rules: dict | None = None) -> dict:
     """`rules` (Claude only) applies the newer turn rules after `rules["since"]`, the last
     round an earlier engine tracked: queued words join their turn, and an unfinished turn
@@ -399,8 +404,8 @@ def read(path: str, harness: str, conversation_id: str, *, rules: dict | None = 
     elif harness == "codex":
         result = _codex_history(pages, conversation_id)
         readable = _codex_history(pages, conversation_id, dialogue=True)
-        # The conversation's own page names how it was started (`codex_exec` for a script).
-        result["originator"] = pages[-1][0][1].get("payload", {}).get("originator")
+        # The conversation's own page names how it was started (`codex_exec` / `source="exec"` for a script).
+        result["originator"], result["source"] = _codex_origin(pages)
         result["reverted"] = reverted(path, harness, conversation_id)
     elif harness == "kiro":
         # Kiro rows carry no conversation ID; the folder is the conversation's own.

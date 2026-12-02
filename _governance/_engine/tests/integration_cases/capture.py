@@ -363,14 +363,23 @@ class CaptureCases:
         ended = time.time() - conversation_capture.ENDED_AFTER - 60
         os.utime(self.path, (ended, ended))
         self.assertNotIn(self.sid, [j["conversation_id"] for j in it.list_pending(VAULT, 100)["jobs"]])
-        # An interactive Codex conversation is still tracked.
-        meta["payload"].update(originator="codex_cli_rs", source="cli")
-        other = f"{self.sid}-interactive"
-        meta["payload"]["id"] = other
-        talk = Path(TMP.name) / f"{other}.jsonl"
-        talk.write_text("".join(json.dumps(r) + "\n" for r in [meta] + codex_round(1)), encoding="utf-8")
-        tracked = conversation_capture.capture(VAULT, "codex", other, str(talk), "capture-tests")
-        self.assertEqual((tracked["ok"], tracked["captured_rounds"], tracked["excluded"]), (True, 1, None))
+        # Inherited Desktop/Work originator on a child `codex exec` (`source="exec"`) is also excluded.
+        for originator in ("codex_work_desktop", "Codex Desktop"):
+            child = f"{self.sid}-{originator.replace(' ', '_')}-exec"
+            child_path = Path(TMP.name) / f"{child}.jsonl"
+            child_meta = {"type": "session_meta", "payload": {"id": child, "originator": originator, "source": "exec"}}
+            child_path.write_text("".join(json.dumps(r) + "\n" for r in [child_meta] + codex_round(1)), encoding="utf-8")
+            got = conversation_capture.capture(VAULT, "codex", child, str(child_path), "capture-tests")
+            self.assertEqual((got["ok"], got["captured_rounds"], got["pending"], got["excluded"]),
+                             (True, 0, False, "codex_exec"), originator)
+        # Interactive CLI and Local Work (`source="vscode"`) conversations are still tracked.
+        for tag, originator, source in (("cli", "codex_cli_rs", "cli"), ("work", "codex_work_desktop", "vscode")):
+            other = f"{self.sid}-{tag}"
+            talk = Path(TMP.name) / f"{other}.jsonl"
+            talk_meta = {"type": "session_meta", "payload": {"id": other, "originator": originator, "source": source}}
+            talk.write_text("".join(json.dumps(r) + "\n" for r in [talk_meta] + codex_round(1)), encoding="utf-8")
+            tracked = conversation_capture.capture(VAULT, "codex", other, str(talk), "capture-tests")
+            self.assertEqual((tracked["ok"], tracked["captured_rounds"], tracked["excluded"]), (True, 1, None), tag)
 
 
     def test_claude_hook_detects_identity_after_leading_metadata(self):

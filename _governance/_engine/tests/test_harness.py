@@ -257,6 +257,43 @@ assert sorted(found) == (sorted(expected) if os.name == 'nt' else []), found
 ''')
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
 
+    def test_codex_finds_desktop_cli_in_legacy_and_msix_layouts(self):
+        result = _run(r'''
+import os
+from pathlib import Path
+from osk import harness
+home = Path.home()
+os.environ.update(LOCALAPPDATA=str(home / 'Local'), PROGRAMFILES=str(home / 'ProgramFiles'))
+assert harness.get('codex').cli_candidates() == []
+legacy = home / 'Local/OpenAI/Codex/bin/5449c1f0f26f1f98/codex.exe'
+(home / 'Local/Packages/OpenAI.Codex_2p2nqsd0c76g0').mkdir(parents=True, exist_ok=True)
+msix = home / 'ProgramFiles/WindowsApps/OpenAI.Codex_26.1120.6357.0_x64__2p2nqsd0c76g0/app/resources/codex.exe'
+foreign = home / 'ProgramFiles/WindowsApps/OpenAI.Codex_99.0.0.0_x64__otherpub12345/app/resources/codex.exe'
+for p in (legacy, msix, foreign):
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.touch()
+found = harness.get('codex').cli_candidates()
+assert sorted(found) == (sorted([legacy, msix]) if os.name == 'nt' else []), found
+''')
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+
+    def test_detect_reads_compressed_codex_rollouts(self):
+        result = _run(r'''
+import json
+from pathlib import Path
+import zstandard
+from osk import harness
+plain = Path.home() / 'rollout-2026-10-01T00-00-00-z1.jsonl'
+zst = plain.with_name(plain.name + '.zst')
+raw = (json.dumps({'type': 'session_meta', 'payload': {'id': 'z1'}}) + '\n').encode('utf-8')
+zst.write_bytes(zstandard.ZstdCompressor().compress(raw))
+assert harness.detect({}, 'z1', str(zst)) == 'codex'
+assert harness.detect({}, 'z1', str(plain)) == 'codex'
+assert harness.host_of({'session_id': 'z1', 'transcript_path': str(zst)}).name == 'codex'
+assert harness.host_of({'session_id': 'z1', 'transcript_path': str(plain)}).name == 'codex'
+''')
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+
     def test_hooks_record_runs_and_keep_their_output(self):
         self.check_case(r'''
 proj = root.parent / 'proj'           # not a Git work tree: the folder name is the session key
