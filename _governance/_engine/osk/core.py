@@ -376,10 +376,14 @@ def atomic_write(path: Path, data: bytes, *, expect_hash: str | None = None) -> 
     fsync_dir(path.parent)
 
 
-def atomic_create(path: Path, data: bytes) -> None:
+def atomic_create(path: Path, data: bytes, *, create_parents: bool = True) -> None:
     """기존 파일을 절대 덮어쓰지 않고 불완전 파일도 노출하지 않는 단일 연산 생성(임시 파일 fsync → `os.link` → 부모 fsync).
-    대상이 이미 있으면 `FileExistsError`, 하드링크 미지원 FS는 최종 경로를 건드리기 전에 `OSError(ENOTSUP)`."""
-    mkdirs_durable(path.parent)
+    대상이 이미 있으면 `FileExistsError`, 하드링크 미지원 FS는 최종 경로를 건드리기 전에 `OSError(ENOTSUP)`.
+    `create_parents=False`이면 검사를 마친 부모 디렉터리가 사라졌을 때 재생성하지 않고 `FileNotFoundError`를 낸다."""
+    if create_parents:
+        mkdirs_durable(path.parent)
+    elif not path.parent.is_dir():
+        raise FileNotFoundError(errno.ENOENT, "parent directory vanished", str(path.parent))
     fd, tmp = tempfile.mkstemp(dir=str(path.parent))
     try:
         with os.fdopen(fd, "wb") as f:

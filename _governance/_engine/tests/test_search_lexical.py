@@ -494,10 +494,41 @@ def test_r2_rebuild_db_id_stale_lock_promotion_avg_idf_and_logical_invalidation(
             s_busy_r = search.Searcher(vault)
             assert s_busy_r._lexical is None and s_busy_r.work_search("onlynote", 5)[0]["title"] == "Note"
             assert db_path.read_bytes() == corrupt_bytes and marker.is_file()
-        # Reader closed -> next open acquires exclusive _io_lock, replaces atomically, clears marker.
+        # 5e) R4 Item 3: Sidecar (-journal/-wal) unlink fails -> MUST abort replace so new DB is never paired with stale sidecar!
+        hot_journal = db_path.with_name(db_path.name + "-journal")
+        orig_rebuild = search_lexical._rebuild_corrupt_replace
+        orig_unlink = Path.unlink
+        def inject_locked_journal(*a, **kw):
+            hot_journal.write_bytes(b"stale hot journal")
+            return orig_rebuild(*a, **kw)
+        def deny_sidecar_unlink(self_p, *a, **kw):
+            if self_p == hot_journal:
+                raise PermissionError("locked hot journal")
+            return orig_unlink(self_p, *a, **kw)
+        with mock.patch.object(search_lexical, "_rebuild_corrupt_replace", side_effect=inject_locked_journal), \
+             mock.patch.object(Path, "unlink", deny_sidecar_unlink):
+            s_jfail = search.Searcher(vault)
+            assert s_jfail._lexical is None and db_path.read_bytes() == corrupt_bytes and marker.is_file()
+        # Reader closed & sidecar removable -> next open cleans sidecar strictly BEFORE replacing DB!
         s_after_r = search.Searcher(vault)
-        assert s_after_r._lexical is not None and not marker.exists()
+        assert s_after_r._lexical is not None and not marker.exists() and not hot_journal.exists()
         assert s_after_r.work_search("onlynote", 5)[0]["title"] == "Note"
+
+        # 5f) R4 Item 4: Normal incremental sync must NOT delete a .rebuild marker written mid-sync by another reader!
+        _write_node(f2, "261120-0001-lc02", "seconddoc midmarker")
+        os.utime(f2, ns=(past - 2_000_000_000, past - 2_000_000_000))
+        orig_sync_write = search_lexical._sync_write
+        def write_marker_during_sync(*a, **kw):
+            res = orig_sync_write(*a, **kw)
+            search_lexical._mark_rebuild_needed(db_path)
+            return res
+        with mock.patch.object(search_lexical, "_sync_write", side_effect=write_marker_during_sync):
+            s_mid = search.Searcher(vault)
+            assert s_mid._lexical is not None
+        assert marker.is_file(), "normal sync deleted a mid-sync .rebuild marker it never consumed!"
+        # Next open consumes the preserved marker cleanly.
+        s_clean = search.Searcher(vault)
+        assert s_clean._lexical is not None and not marker.exists()
 
     # 6) R2 Medium #4: 16-byte aligned out-of-range tid (1 << 63) in tfs BLOB triggers clean rebuild (no OverflowError).
     with tempfile.TemporaryDirectory(prefix="osk-lex-tidrange-") as d:

@@ -136,14 +136,23 @@ def _rebuild_marker(path: Path) -> Path:
     return path.with_name(path.name + ".rebuild")
 
 
-def _cleanup_sidecars(path: Path) -> None:
+def _cleanup_sidecars(path: Path, *, strict: bool = False) -> None:
     for suffix in ("-wal", "-shm", "-journal"):
         p = path.with_name(path.name + suffix)
         if p.exists():
             try:
                 p.unlink()
             except OSError:
-                pass
+                if strict:
+                    raise
+
+
+def _read_rebuild_marker(path: Path) -> str | None:
+    marker = _rebuild_marker(path)
+    try:
+        return marker.read_text(encoding="utf-8") if marker.is_file() else None
+    except OSError:
+        return None
 
 
 @contextmanager
@@ -893,7 +902,7 @@ def _rebuild_corrupt_replace(
     vault: Vault, idx: graph.Index, path: Path, rows: list[tuple],
     parsed_cache: dict[str, dict], now_ns: int, margin_ns: int,
 ) -> dict | None:
-    """물리 손상 DB를 임시 파일에 완전히 구축한 뒤 배타 I/O 잠금으로 활성 reader를 배제하고 원자 교체한다."""
+    """물리 손상 DB를 임시 파일에 완전히 구축한 뒤 배타 I/O 잠금 안에서 기존 sidecar를 먼저 정리하고 원자 교체한다."""
     tmp_db = path.with_name(f"{path.name}.rebuild-{os.getpid()}-{uuid.uuid4().hex[:8]}")
     try:
         state = _sync_write(
@@ -901,8 +910,9 @@ def _rebuild_corrupt_replace(
         )
         try:
             with _io_lock(vault, exclusive=True, blocking=False):
+                # 기존 hot journal/WAL을 먼저 엄격히 정리한 뒤 새 DB를 공개한다(SQLite §1.4).
+                _cleanup_sidecars(path, strict=True)
                 os.replace(tmp_db, path)
-                _cleanup_sidecars(path)
         except OSError:
             _mark_rebuild_needed(path)
             return None
@@ -919,7 +929,7 @@ def _rebuild_corrupt_replace(
 def _mark_rebuild_needed(path: Path) -> None:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        _rebuild_marker(path).write_text("1", encoding="utf-8")
+        _rebuild_marker(path).write_text(uuid.uuid4().hex, encoding="utf-8")
     except OSError:
         pass
 
@@ -931,15 +941,25 @@ def _try_clean_load_safe(vault: Vault, path: Path, rows: list[tuple], now_ns: in
         return None
 
 
+def _consume_marker_if_unchanged(path: Path, seen_token: str | None) -> None:
+    """이 동기화가 시작할 때 인수한 표식과 같은 토큰일 때만 지운다(동기화 중 새로 생긴 복구 요청 보존)."""
+    if seen_token is not None and _read_rebuild_marker(path) == seen_token:
+        try:
+            _rebuild_marker(path).unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def _sync_write_locked(
     vault: Vault, idx: graph.Index, path: Path, rows: list[tuple], now_ns: int, margin_ns: int,
 ) -> dict | None:
-    marker = _rebuild_marker(path)
+    seen_marker = _read_rebuild_marker(path)
     force_reset = False
-    if marker.exists():
+    if seen_marker is not None:
         force_reset = _db_needs_rebuild(vault, path) if path.is_file() else False
         if not force_reset:
-            marker.unlink(missing_ok=True)
+            _consume_marker_if_unchanged(path, seen_marker)
+            seen_marker = None
     if not force_reset:
         clean = _try_clean_load_safe(vault, path, rows, now_ns, margin_ns)
         if clean is not None:
@@ -954,8 +974,8 @@ def _sync_write_locked(
             LOG.warning("Persistent lexical index busy/unavailable; using in-memory fallback (%s)", exc)
             return None
         state = _rebuild_corrupt_replace(vault, idx, path, rows, parsed_cache, now_ns, margin_ns)
-    if state is not None and marker.exists():
-        marker.unlink(missing_ok=True)
+    if state is not None:
+        _consume_marker_if_unchanged(path, seen_marker)
     return state
 
 

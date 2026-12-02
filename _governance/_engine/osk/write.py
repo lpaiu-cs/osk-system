@@ -327,14 +327,18 @@ def _collect_create_validation(
 
 
 def _create_node_bytes(vault: Vault, path: Path, data: bytes) -> None:
-    """생성 전용 쓰기 — 기존 파일을 덮지 않는다(테스트의 `nodefile.write_file` 패치와 호환)."""
+    """생성 전용 쓰기 — 기존 파일을 덮지 않고, 사라진 부모 군집 디렉터리도 몰래 재생성하지 않는다."""
+    if not path.parent.is_dir():
+        raise WriteError(f"군집 디렉터리가 사라졌다 — 쓰지 않았다: {posix_rel(path.parent, vault.root)}")
     if path.exists():
         raise WriteError(f"같은 경로에 이미 파일이 생겼다 — 쓰지 않았다: {posix_rel(path, vault.root)}")
     if nodefile.write_file is nodefile.atomic_write:
         try:
-            nodefile.atomic_create(path, data)
+            nodefile.atomic_create(path, data, create_parents=False)
         except FileExistsError as exc:
             raise WriteError(f"같은 경로에 이미 파일이 생겼다 — 쓰지 않았다: {posix_rel(path, vault.root)}") from exc
+        except FileNotFoundError as exc:
+            raise WriteError(f"군집 디렉터리가 사라졌다 — 쓰지 않았다: {posix_rel(path.parent, vault.root)}") from exc
     else:
         nodefile.write_file(path, data)
 
@@ -792,7 +796,9 @@ def _commit_update_bytes(
     vault: Vault, idx, path: Path, n: contract.Node, orig_bytes: bytes, orig_hash: str,
     rechecked, data: bytes, _before_write,
 ) -> tuple:
-    """최초 원본 스냅숏 `(orig_bytes, orig_hash)`를 끝까지 일관되게 대조하며 최종 교체한다."""
+    """최초 원본 스냅숏 `(orig_bytes, orig_hash)`를 저널 준비·재검토·최종 교체까지 일관되게 대조한다."""
+    if not path.is_file() or sha256_file(path) != orig_hash:
+        raise WriteError("target changed before write; pending")
     if _before_write is not None:
         _before_write(path, data)
     rc = _recheck_claims(vault, idx, path, n, rechecked, pre_bytes=orig_bytes)
