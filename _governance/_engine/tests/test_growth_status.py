@@ -335,12 +335,13 @@ class GrowthStatusTests(unittest.TestCase):
 
     def test_runtime_observer_and_mcp_version_are_not_conflated(self):
         self.check_case('''
-            from osk import epoch, response_growth
+            from osk import epoch, harness, response_growth
             with patch.object(response_growth,'doctor',return_value={'verdict':{'mode':'foreground','reason':'login required'}}) as doctor:
                 out=S.report(VAULT, since=START,until=END,preflight=True)
             assert out['ok'],out
-            assert doctor.call_count==2,doctor.call_count
-            assert len(out['runtime']['cli_preflight'])==2,out
+            expected_forks=len(harness.fork_names())
+            assert doctor.call_count==expected_forks,doctor.call_count
+            assert len(out['runtime']['cli_preflight'])==expected_forks,out
             assert out['runtime']['mcp'].startswith('not_observed'),out
             import mcp_server as M
             with patch.object(epoch,'loaded',return_value='old'),patch.object(epoch,'on_disk',return_value='new'):
@@ -388,6 +389,248 @@ class GrowthStatusTests(unittest.TestCase):
                 response_growth.run(VAULT, source,job,'worker')
             assert run.call_args.kwargs['invocation']=='stop_hook',run.call_args
             assert run.call_args.kwargs['scope_job']==job,run.call_args
+        ''')
+
+    def test_growth_ledger_strips_bulk_payloads_and_reports_size_in_doctor(self):
+        self.check_case('''
+            import importlib.util
+            from osk import cli, doctor, rechecks
+            job = {
+                'key': 'scope:claude:c1:t1', 'harness': 'claude', 'conversation_id': 'c1',
+                'session': 'demo', 'through': 't1', 'reviewed_rounds': 0, 'repair_pending': {},
+                'prompt': 'X' * 4000, 'text': 'Y' * 4000,
+                'last_review': {'outcome': 'deferred', 'reason': 'Z' * 2000, 'through': 't0'},
+            }
+            catchup = {'ok': True, 'jobs': [job], 'remaining': 0, 'errors': [], 'captures': []}
+            lean_plan = growth._ledger_plan({'scope_jobs': [job], 'candidates': []})
+            saved_job = lean_plan['scope_jobs'][0]
+            assert not ({'prompt', 'text', 'last_review'} & set(saved_job)), saved_job
+            assert saved_job['harness'] == 'claude' and saved_job['through'] == 't1', saved_job
+            assert job['prompt'] == 'X' * 4000  # in-memory job for prompt() stays intact
+            lean_cap = growth._ledger_capture(catchup)
+            assert 'jobs' not in lean_cap and lean_cap['job_keys'] == ['scope:claude:c1:t1'], lean_cap
+            # _recheck_note reads growth.jsonl once instead of three times (#319).
+            hook_path = Path(growth.__file__).resolve().parents[1] / 'scripts' / 'hooks' / 'claude_session_start.py'
+            spec = importlib.util.spec_from_file_location('hook_start_319', hook_path)
+            hook = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(hook)
+            with patch.object(growth_ledger, 'ledger_records', wraps=growth_ledger.ledger_records) as reads:
+                hook._recheck_note(VAULT, rechecks)
+            assert reads.call_count == 1, reads.call_count
+            # doctor --vault reports ledger sizes and read timings.
+            core.ledger_append(growth_ledger.ledger_path(VAULT), {'kind': 'plan', **lean_plan})
+            items = doctor._vault_items(VAULT, cli.published_tools)
+            stats = next((i for i in items if i['check'] == '대장 크기'), None)
+            assert stats and stats['level'] == 'info' and 'growth.jsonl' in stats['detail'], stats
+            # Concurrent completion of Domain B while applying Domain A must not be overwritten
+            # by a deferred review in the same batch (PR #429 review).
+            for title in ('DomA', 'DomB'):
+                assert write.create_node(VAULT, title, title, f'Body for {title}', 'test', space='00_Scope/W1')['ok']
+            idx = growth_plan.node_index(VAULT)
+            cands = []
+            for t in ('DomA', 'DomB'):
+                snap = growth_plan._snapshot(VAULT, idx, t)
+                cands.append({'key': growth_plan._key([snap]), 'sources': [snap], 'domains': []})
+            key_a, key_b = cands[0]['key'], cands[1]['key']
+            plan = core.ledger_append(growth_ledger.ledger_path(VAULT),
+                                      {'kind': 'plan', 'candidates': cands, 'scope_jobs': [], 'organization_jobs': []})
+            orig_lock = core.mutation_lock
+            releases = []
+            from contextlib import contextmanager
+            @contextmanager
+            def interleave_lock(v):
+                with orig_lock(v):
+                    yield
+                releases.append(1)
+                if len(releases) == 1:
+                    # Simulate another process completing key_b after key_a releases mutation_lock.
+                    core.ledger_append(growth_ledger.ledger_path(v), {
+                        'kind': 'review', 'key': key_b, 'manifest': plan['rid'],
+                        'candidate': cands[1], 'outcome': 'no_value', 'target': None,
+                        'reason': 'completed concurrently', 'distillation': None})
+            reviews = {'domain': [
+                {'key': key_a, 'outcome': 'no_value', 'reason': 'first'},
+                {'key': key_b, 'outcome': 'deferred', 'reason': 'stale deferral'},
+            ], 'scope': [], 'organization': [], 'eviction': [], 'recheck': []}
+            with patch.object(core, 'mutation_lock', side_effect=interleave_lock):
+                applied = growth_reviews._apply_reviews(VAULT, reviews, {'manifest': plan['rid']})
+            assert applied['domain'] == {key_a: 'recorded', key_b: 'already_complete'}, applied
+            latest_b = growth_ledger.latest_report(growth_ledger.ledger_records(VAULT), key_b, 'key')
+            assert latest_b and latest_b['outcome'] == 'no_value', latest_b
+        ''')
+
+    def test_worker_metrics_parses_codex_and_claude_and_aggregates_in_status(self):
+        self.check_case('''
+            import subprocess
+            from osk import raw, worker_metrics
+            # Set up a node with one cross-record fork duplicate observation line to test duplicate_turn_observations.
+            uid = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
+            usha = core.sha256_bytes(b'dup metric question')
+            p_a = raw.record_path(VAULT, None, 'claude-11111111' + '0' * 24)
+            p_b = raw.record_path(VAULT, None, 'claude-22222222' + '0' * 24)
+            raw.write_raw(VAULT, p_a, raw.round_block(1, 'dup metric question', 'a', cited={
+                'harness': 'claude', 'conversation': 'ca', 'turn': uid, 'user_by': 'engine',
+                'user_sha256': usha, 'turn_date': '2026-11-10'}))
+            raw.write_raw(VAULT, p_b, raw.round_block(1, 'dup metric question', 'b', cited={
+                'harness': 'claude', 'conversation': 'cb', 'turn': uid, 'user_by': 'engine',
+                'user_sha256': usha, 'turn_date': '2026-11-10'}))
+            recs = raw.Records(VAULT)
+            ca, cb = raw.coordinate(VAULT, p_a, 1, recs), raw.coordinate(VAULT, p_b, 1, recs)
+            res_n = write.create_node(VAULT, 'MetricDup', 'dup',
+                                      f'Claim.\\n\\n# 관측\\n\\n- 2026-11-10 · `{ca}` · 지지 — one\\n- 2026-11-10 · `{cb}` · 지지 — two',
+                                      'gpt-6-astra', space='00_Scope/W1')
+            assert res_n['ok'], res_n
+
+            # 1) Codex stdout.txt fixture
+            codex_out = VAULT.root / 'codex_stdout.txt'
+            def cx_call(tool, args, res_obj):
+                return {'type': 'item.completed', 'item': {
+                    'type': 'mcp_tool_call', 'tool': tool, 'arguments': args, 'status': 'completed',
+                    'result': {'content': [{'type': 'text', 'text': json.dumps(res_obj, ensure_ascii=False)}]}}}
+            codex_events = [
+                {'type': 'thread.started', 'thread_id': '019a0000-0000-7000-8000-000000000001'},
+                # t1 read truncated and cited without re-read -> counted in cited_truncated_turns
+                cx_call('read_cited', {'ref': 'native:claude:c1:t1'}, {'ok': True, 'ref': 'native:claude:c1:t1', 'turn': 't1', 'truncated': True}),
+                cx_call('cite_round', {'conversation': 'claude/c1', 'turn': 't1'}, {'ok': True, 'round_ref': '_cited/.records/r1.txt#1', 'turn': 't1', 'reused': True}),
+                # Same round_ref cited again in same run -> reused_citations=2, reused_preexisting=1
+                cx_call('cite_round', {'conversation': 'claude/c1', 'turn': 't1'}, {'ok': True, 'round_ref': '_cited/.records/r1.txt#1', 'turn': 't1', 'reused': True}),
+                # t2 read truncated, THEN re-read untruncated, THEN cited -> NOT counted as truncated!
+                cx_call('read_cited', {'ref': 'native:claude:c1:t2'}, {'ok': True, 'ref': 'native:claude:c1:t2', 'turn': 't2', 'truncated': True}),
+                cx_call('read_cited', {'ref': 'native:claude:c1:t2', 'view': 'full'}, {'ok': True, 'ref': 'native:claude:c1:t2', 'turn': 't2', 'truncated': False}),
+                cx_call('cite_round', {'conversation': 'claude/c1', 'turn': 't2'}, {'ok': True, 'round_ref': '_cited/.records/r1.txt#2', 'turn': 't2', 'reused': False}),
+                # Cite refusals
+                cx_call('cite_round', {'conversation': 'claude/c1', 'turn': 't3'}, {'ok': False, 'violations': ['this turn has no user words and no earlier user turn']}),
+                cx_call('cite_round', {'conversation': 'claude/c1', 'turn': 't4'}, {'ok': False, 'violations': ['2 turns match; narrow by quote or turn']}),
+                # Wrong hash kind (Stage 1 refusal) vs real node change refusal (NOT counted)
+                cx_call('update_node', {'name': 'MetricDup', 'distill': {'sources': [{'ref': '_cited/.records/r1.txt#1', 'hash': 'bad'}]}},
+                        {'ok': False, 'violations': ['hash does not match the cited round; pass the round_ref alone']}),
+                cx_call('update_node', {'name': 'MetricDup', 'distill': {'sources': [{'ref': 'OSK-2026-0001', 'hash': 'old'}]}},
+                        {'ok': False, 'violations': ['source changed since selection; pending']}),
+                # Successful write with date adjustments, title_date_note, and written path containing fork dup
+                cx_call('create_node', {'title': 'MetricDup'}, {
+                    'ok': True, 'path': res_n['path'],
+                    'observation_dates_adjusted': [{'coordinate': ca, 'was': '2026-12-01', 'fixed': '2026-11-10'}],
+                    'title_date_note': '제목에 실행일이 들어 있습니다.'}),
+            ]
+            codex_out.write_text(chr(10).join(json.dumps(e, ensure_ascii=False) for e in codex_events) + chr(10), encoding='utf-8')
+            cm = worker_metrics.measure(VAULT, [codex_out])
+            assert cm == {
+                'wrong_hash_kind': 1, 'observation_dates_adjusted': 1, 'title_date_notes': 1,
+                'cite_refusals': {'ambiguous_turn': 1, 'no_user_words': 1},
+                'cited_truncated_turns': 1, 'reused_citations': 2, 'reused_preexisting': 1,
+                'duplicate_turn_observations': 1,
+            }, cm
+
+            # 2) Claude stdout.txt fixture
+            claude_out = VAULT.root / 'claude_stdout.txt'
+            claude_events = [
+                {'type': 'system', 'subtype': 'init'},
+                {'type': 'assistant', 'message': {'content': [
+                    {'type': 'tool_use', 'id': 'tu1', 'name': 'mcp__osk-system__read_cited', 'input': {'conversation': 'claude/c2', 'through': 's'}},
+                    {'type': 'tool_use', 'id': 'tu2', 'name': 'mcp__osk-system__cite_round', 'input': {'conversation': 'claude/c2', 'turn': 't9'}},
+                    {'type': 'tool_use', 'id': 'tu3', 'name': 'mcp__osk-system__update_node', 'input': {'distill': {'sources': ['native:claude:c2:t9']}}},
+                ]}},
+                {'type': 'user', 'message': {'content': [
+                    {'type': 'tool_result', 'tool_use_id': 'tu1', 'content': [{'type': 'text', 'text': json.dumps(
+                        {'ok': True, 'turns': [{'ref': 'native:claude:c2:t9', 'turn': 't9', 'truncated': True}]})}]},
+                    {'type': 'tool_result', 'tool_use_id': 'tu2', 'content': [{'type': 'text', 'text': json.dumps(
+                        {'ok': True, 'round_ref': '_cited/.records/r2.txt#1', 'turn': 't9', 'reused': False})}]},
+                    {'type': 'tool_result', 'tool_use_id': 'tu3', 'content': [{'type': 'text', 'text': json.dumps(
+                        {'ok': False, 'violations': ['source must resolve to a Scope/Domain node or exact raw round']})}]},
+                ]}},
+            ]
+            claude_out.write_text(chr(10).join(json.dumps(e, ensure_ascii=False) for e in claude_events) + chr(10), encoding='utf-8')
+            clm = worker_metrics.measure(VAULT, [claude_out])
+            assert clm == {
+                'wrong_hash_kind': 1, 'observation_dates_adjusted': 0, 'title_date_notes': 0,
+                'cite_refusals': {}, 'cited_truncated_turns': 1, 'reused_citations': 0,
+                'reused_preexisting': 0, 'duplicate_turn_observations': 0,
+            }, clm
+
+            # 2b) Antigravity agy stream-json fixture (PR #453 R2 Thread 3 + #451 bare conversation & new native error)
+            agy_out = VAULT.root / 'agy_stdout.txt'
+            def ag_step(idx, tool, args, res_obj, *, state='DONE'):
+                return {'event': 'step_update', 'step_update': {
+                    'step_index': idx, 'state': state, 'step_type': 'tool', 'tool_name': 'call_mcp_tool',
+                    'tool_info': {'name': 'call_mcp_tool', 'parameters': {
+                        'ServerName': 'osk-system', 'ToolName': tool, 'Arguments': args},
+                        'output': json.dumps(res_obj, ensure_ascii=False)}}}
+            agy_events = [
+                {'event': 'init', 'init': {'permission_mode': 'request-review'}},
+                # ACTIVE step must not be double-counted alongside DONE.
+                ag_step(1, 'read_cited', {'ref': 'native:antigravity:a1:0'}, {'ok': True, 'ref': 'native:antigravity:a1:0', 'turn': '0', 'truncated': True}, state='ACTIVE'),
+                ag_step(1, 'read_cited', {'ref': 'native:antigravity:a1:0'}, {'ok': True, 'ref': 'native:antigravity:a1:0', 'turn': '0', 'truncated': True}),
+                # Bare conversation_id (PR #451) must still correlate with read_cited truncation!
+                ag_step(2, 'cite_round', {'conversation': 'a1', 'turn': '0'}, {'ok': True, 'round_ref': '_cited/.records/r3.txt#1', 'turn': '0', 'reused': False}),
+                # PR #451 new native:... error message must count as wrong_hash_kind!
+                ag_step(3, 'update_node', {'distill': {'sources': ['native:antigravity:a1:0']}},
+                        {'ok': False, 'violations': ['sources[0]: native:... 원시 턴은 먼저 cite_round로 인용한 뒤 반환된 round_ref를 넣어라']}),
+                ag_step(4, 'create_node', {'title': 'AgNode'}, {'ok': True, 'path': res_n['path'],
+                        'observation_dates_adjusted': [{'coordinate': ca, 'was': '2026-12-01', 'fixed': '2026-11-10'}],
+                        'title_date_note': '제목에 실행일'}),
+                {'event': 'result', 'result': {'status': 'SUCCESS', 'response': '{}'}},
+            ]
+            agy_out.write_text(chr(10).join(json.dumps(e, ensure_ascii=False) for e in agy_events) + chr(10), encoding='utf-8')
+            agm = worker_metrics.measure(VAULT, [agy_out])
+            assert agm == {
+                'wrong_hash_kind': 1, 'observation_dates_adjusted': 1, 'title_date_notes': 1,
+                'cite_refusals': {}, 'cited_truncated_turns': 1, 'reused_citations': 0,
+                'reused_preexisting': 0, 'duplicate_turn_observations': 1,
+            }, agm
+
+            # 2c) Genuine 0-issue recognized stream vs unobservable/unsupported output format.
+            zero_out = VAULT.root / 'agy_zero.txt'
+            zero_out.write_text(
+                json.dumps({'event': 'init', 'init': {'permission_mode': 'request-review'}}) + chr(10) +
+                json.dumps({'event': 'result', 'result': {'status': 'SUCCESS', 'response': '{}'}}) + chr(10),
+                encoding='utf-8')
+            zm = worker_metrics.measure(VAULT, [zero_out])
+            assert zm == {
+                'wrong_hash_kind': 0, 'observation_dates_adjusted': 0, 'title_date_notes': 0,
+                'cite_refusals': {}, 'cited_truncated_turns': 0, 'reused_citations': 0,
+                'reused_preexisting': 0, 'duplicate_turn_observations': 0,
+            }, zm
+            plain_out = VAULT.root / 'unknown_stdout.txt'
+            plain_out.write_text('not a supported provider stream' + chr(10), encoding='utf-8')
+            um = worker_metrics.measure(VAULT, [plain_out])
+            assert um.get('measured') is False, um
+            empty_out = VAULT.root / 'empty_stdout.txt'
+            empty_out.write_text('', encoding='utf-8')
+            assert worker_metrics.measure(VAULT, [empty_out]).get('measured') is False
+
+            # 3) growth_status._runs aggregates metrics_by_provider across providers and excludes unmeasured runs
+            rows = [
+                {'kind': 'plan', 'rid': 'p1', 'at': '2026-11-10T01:00:00+09:00', 'invocation': 'scheduled', 'work_context': 'daily'},
+                {'kind': 'run', 'rid': 'r1', 'manifest': 'p1', 'at': '2026-11-10T01:01:00+09:00', 'ok': True, 'selected': 1, 'returncode': 0, 'provider': 'codex', 'metrics': cm},
+                {'kind': 'plan', 'rid': 'p2', 'at': '2026-11-10T02:00:00+09:00', 'invocation': 'scheduled', 'work_context': 'daily'},
+                {'kind': 'run', 'rid': 'r2', 'manifest': 'p2', 'at': '2026-11-10T02:01:00+09:00', 'ok': True, 'selected': 1, 'returncode': 0, 'provider': 'claude', 'metrics': clm},
+                {'kind': 'plan', 'rid': 'p3', 'at': '2026-11-10T03:00:00+09:00', 'invocation': 'stop_hook', 'work_context': 'stop:W1'},
+                {'kind': 'run', 'rid': 'r3', 'manifest': 'p3', 'at': '2026-11-10T03:01:00+09:00', 'ok': True, 'selected': 1, 'returncode': 0, 'provider': 'antigravity', 'metrics': agm},
+                {'kind': 'plan', 'rid': 'p4', 'at': '2026-11-10T04:00:00+09:00', 'invocation': 'stop_hook', 'work_context': 'stop:W1'},
+                {'kind': 'run', 'rid': 'r4', 'manifest': 'p4', 'at': '2026-11-10T04:01:00+09:00', 'ok': True, 'selected': 1, 'returncode': 0, 'provider': 'antigravity', 'metrics': zm},
+                {'kind': 'plan', 'rid': 'p5', 'at': '2026-11-10T05:00:00+09:00', 'invocation': 'manual', 'work_context': 'daily'},
+                {'kind': 'run', 'rid': 'r5', 'manifest': 'p5', 'at': '2026-11-10T05:01:00+09:00', 'ok': True, 'selected': 1, 'returncode': 0, 'provider': None, 'metrics': um},
+            ]
+            runs_rep = S._runs(rows, S._time('2026-11-10T00:00:00+09:00'), S._time('2026-11-11T00:00:00+09:00'))
+            assert runs_rep['metrics_by_provider']['codex']['runs'] == 1
+            assert runs_rep['metrics_by_provider']['codex']['cited_truncated_turns'] == 1
+            assert runs_rep['metrics_by_provider']['codex']['cite_refusals'] == {'ambiguous_turn': 1, 'no_user_words': 1}
+            assert runs_rep['metrics_by_provider']['claude']['wrong_hash_kind'] == 1
+            assert runs_rep['metrics_by_provider']['antigravity']['runs'] == 2
+            assert runs_rep['metrics_by_provider']['antigravity']['wrong_hash_kind'] == 1
+            assert runs_rep['metrics_by_provider']['antigravity']['cited_truncated_turns'] == 1
+            assert 'unknown' not in runs_rep['metrics_by_provider'], runs_rep['metrics_by_provider']
+            assert runs_rep['items'][0]['metrics'] == cm
+
+            # 4) Actual growth.run records explicit unmeasured `metrics` for unsupported empty stdout
+            command_file = VAULT.root / 'metrics_cmd.json'
+            command_file.write_text(json.dumps([sys.executable, '-B', '-c', 'import sys;sys.stdin.read()']), encoding='utf-8')
+            proc = subprocess.run([sys.executable, '-B', '-m', 'osk.cli', 'growth', 'run',
+                                   '--command-file', str(command_file), '--invocation', 'manual', '--limit', '1'],
+                                  capture_output=True, text=True, encoding='utf-8', timeout=30)
+            assert proc.returncode == 1, (proc.stdout, proc.stderr)
+            last_run = [r for r in growth_ledger.ledger_records(VAULT) if r.get('kind') == 'run'][-1]
+            assert isinstance(last_run.get('metrics'), dict) and last_run['metrics'].get('measured') is False, last_run
         ''')
 
 

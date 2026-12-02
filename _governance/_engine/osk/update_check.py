@@ -236,8 +236,8 @@ def notes_url(vault: Vault, version: str) -> str | None:
 
 def _how(vault: Vault, latest: str) -> str:
     notes = notes_url(vault, latest)
-    read = (f"먼저 릴리스 노트({notes})를 읽는다 — 메이저 판이면 노트 머리가 가리키는 이행 "
-            f"안내가 먼저다. " if notes else "")
+    read = (f"먼저 릴리스 노트({notes})와 해당 판의 이행 안내(`docs/UPGRADING.md`)를 읽는다 — "
+            f"마이너 판에도 갱신 뒤 할 일이 실릴 수 있다. " if notes else "")
     return (f"갱신은 사용자가 요청할 때만 한다. {read}이 vault를 여러 기기에서 쓰면 갱신은 한 "
             f"기기에서만 한다 — 다른 기기가 이미 갱신했으면 동기화 뒤 이 알림이 사라지고, "
             f"이 기기에서는 서버·데몬 재시작과 requirements.txt가 바뀌었을 때의 pip 재실행만 "

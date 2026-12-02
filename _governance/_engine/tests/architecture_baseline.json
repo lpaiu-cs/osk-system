@@ -14,9 +14,9 @@
   "broad_except": 0,
   "boundary_excepts": 43,
   "isolated_excepts": 44,
-  "oversize_functions": 105,
-  "excess_lines": 903,
-  "excess_branches": 936,
+  "oversize_functions": 102,
+  "excess_lines": 758,
+  "excess_branches": 840,
   "late_loads": 1
  },
  "upward_imports": {},
@@ -75,25 +75,21 @@
   "vault_sync": 5
  },
  "oversize_functions": {
-  "mcp_server:_node_view": [
-   35,
-   16
-  ],
   "mcp_server:read_node": [
-   70,
-   15
+   61,
+   14
   ],
   "osk.approval_acts:_plan_unmoves": [
-   43,
-   19
+   39,
+   17
   ],
   "osk.approval_acts:approve_locked": [
    52,
    18
   ],
   "osk.approval_acts:revert": [
-   109,
-   21
+   106,
+   20
   ],
   "osk.approvals:changeset": [
    80,
@@ -112,8 +108,8 @@
    30
   ],
   "osk.conversation_capture:_capture_apply": [
-   64,
-   18
+   62,
+   16
   ],
   "osk.conversation_capture:_capture_recovery": [
    51,
@@ -128,24 +124,24 @@
    22
   ],
   "osk.conversation_cite:_cite": [
-   91,
-   48
+   44,
+   17
   ],
   "osk.conversation_cite:read_turns": [
-   47,
-   24
+   43,
+   20
   ],
   "osk.conversation_review:acknowledge": [
-   85,
-   47
+   81,
+   45
   ],
   "osk.core:effective_parents": [
    22,
    16
   ],
   "osk.distillation:discover": [
-   66,
-   30
+   51,
+   23
   ],
   "osk.doctor:_engine": [
    43,
@@ -184,8 +180,8 @@
    18
   ],
   "osk.growth:run": [
-   127,
-   46
+   99,
+   30
   ],
   "osk.growth_daily:_scan": [
    23,
@@ -216,15 +212,11 @@
    16
   ],
   "osk.growth_reviews:_apply_reviews": [
-   97,
-   29
-  ],
-  "osk.growth_reviews:_final_packet": [
-   36,
-   23
+   86,
+   26
   ],
   "osk.growth_status:_runs": [
-   54,
+   56,
    18
   ],
   "osk.growth_status:report": [
@@ -236,8 +228,8 @@
    34
   ],
   "osk.integration:catchup": [
-   35,
-   22
+   30,
+   17
   ],
   "osk.native_cli:resolve": [
    52,
@@ -251,12 +243,8 @@
    60,
    21
   ],
-  "osk.node_moves:move_cluster": [
-   62,
-   16
-  ],
   "osk.node_moves:move_nodes": [
-   83,
+   71,
    12
   ],
   "osk.organization:apply_binding_decisions": [
@@ -292,15 +280,15 @@
    23
   ],
   "osk.raw:append_rounds": [
-   61,
-   26
+   52,
+   23
   ],
   "osk.raw:consolidate": [
    63,
    23
   ],
   "osk.raw:read_round": [
-   62,
+   51,
    20
   ],
   "osk.rechecks:_carry": [
@@ -320,16 +308,16 @@
    37
   ],
   "osk.response_growth:doctor": [
-   73,
-   26
+   59,
+   23
   ],
   "osk.response_growth:process_stop": [
-   62,
-   15
+   63,
+   16
   ],
   "osk.response_growth:profile": [
-   77,
-   46
+   79,
+   47
   ],
   "osk.response_growth:route": [
    22,
@@ -440,16 +428,16 @@
    16
   ],
   "osk.worker_preflight:preflight": [
-   71,
-   44
+   70,
+   40
   ],
   "osk.write:create_node_locked": [
-   117,
-   29
+   99,
+   26
   ],
   "osk.write:update_node_locked": [
-   76,
-   31
+   71,
+   29
   ],
   "scripts.hooks.claude_session_start:_checkout_cached": [
    29,

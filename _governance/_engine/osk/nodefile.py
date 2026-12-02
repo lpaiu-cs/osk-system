@@ -5,10 +5,10 @@
 
 `write_file`은 노드와 기억 파일이 디스크에 닿는 한 자리다 — 시험이 쓰기 실패를 여기서 흉내 낸다."""
 from __future__ import annotations
-import json, re
+import json, os, re
 from pathlib import Path
-from .core import ID_RE, posix_rel, atomic_write
-from . import contract, graph
+from .core import ID_RE, posix_rel, resolve_in_root, atomic_write
+from . import contract, graph, placement, roots
 from .errors import WriteError
 from .prose import norm_body, norm_newlines
 from .vault import Vault
@@ -73,6 +73,55 @@ _PARAGRAPH = re.compile(r"[ \t]*(?:#{1,6}[ \t]|[-*+][ \t]|\d+[.)][ \t]|\|)")
 WINDOW_CHARS = 4000     # `read_node` 범위 열람 한 번과 같은 상한
 
 
+def paragraph_spans(body: str) -> list[tuple[int, int]]:
+    starts, pos, blank = [], 0, True
+    for line in body.splitlines(keepends=True):
+        if line.strip():
+            if blank or _PARAGRAPH.match(line):
+                starts.append(pos)
+            blank = False
+        else:
+            blank = True
+        pos += len(line)
+    ends = starts[1:] + [len(body)]
+    return [(s, s + len(body[s:e].rstrip())) for s, e in zip(starts, ends)]
+
+
+_paragraph_spans = paragraph_spans
+
+
+def outline_view(body: str) -> dict:
+    """ATX 제목 목차(최대 40개, 제목당 80자). 코드 블록 안의 제목은 제외한다."""
+    headings = []
+    for offset, _line, content, code, _cont in contract.md_lines(body):
+        heading = not code and re.match(r" {0,3}(#{1,6})(?:[ \t]+|$)(.*)", content)
+        if heading:
+            headings.append({"title": re.sub(r"[ \t]+#+[ \t]*$", "", heading[2])[:80],
+                             "level": len(heading[1]), "start": offset})
+            if len(headings) > 40:
+                break
+    for i, heading in enumerate(headings[:40]):
+        end = headings[i + 1]["start"] if i + 1 < len(headings) else len(body)
+        heading["view"] = f"{heading['start']}:{end}"
+    return {"headings": headings[:40], "outline_truncated": len(headings) > 40,
+            "range_help": "0:body_chars 범위를 최대 4000자씩 반환. next_view로 계속 읽고 view_hash가 바뀌면 목차부터 재확인."}
+
+
+def _expand_spans(spans: list[tuple[int, int]], ranges: list[tuple[int, int]],
+                  limit: int) -> list[tuple[int, int]]:
+    windows = []
+    for a, b in ranges[:limit]:
+        i = next((k for k, (_s, e) in enumerate(spans) if e > a), len(spans))
+        j = next((k for k in range(len(spans) - 1, -1, -1) if spans[k][0] < b), -1)
+        lo, hi = (min(a, spans[i][0]), max(b, spans[j][1])) if i <= j else (a, b)
+        if i > 0 and hi - spans[i - 1][0] <= WINDOW_CHARS:
+            lo = spans[i - 1][0]
+        if j + 1 < len(spans) and spans[j + 1][1] - lo <= WINDOW_CHARS:
+            hi = spans[j + 1][1]
+        windows.append((lo, hi))
+    return windows
+
+
 def anchor_windows(body: str, quote: str, limit: int = 5) -> tuple[int, list[tuple[int, int]]]:
     """`quote`가 본문에 나오는 횟수와, 앞 `limit`곳의 창 — 그 문단과 앞뒤 한 문단씩(#273).
 
@@ -85,33 +134,29 @@ def anchor_windows(body: str, quote: str, limit: int = 5) -> tuple[int, list[tup
     quote = norm_newlines(quote)
     if not quote:
         return 0, []
-    starts, pos, blank = [], 0, True
-    for line in body.splitlines(keepends=True):
-        if line.strip():
-            if blank or _PARAGRAPH.match(line):
-                starts.append(pos)
-            blank = False
-        else:
-            blank = True
-        pos += len(line)
-    ends = starts[1:] + [len(body)]
-    spans = [(s, s + len(body[s:e].rstrip())) for s, e in zip(starts, ends)]
+    spans = _paragraph_spans(body)
     hits = [m.start() for m in re.finditer(re.escape(quote), body)]
     # 창은 인용 앞뒤의 공백·줄바꿈에서 끝나지 않는다 — 고친 판(new_text)이 그것을 흔히 빠뜨려 두 문단이
     # 붙는다(#273 큰 노드 시험, 2만 자 문단).
     lead, core = len(quote) - len(quote.lstrip()), len(quote.strip())
-    windows = []
-    for a in hits[:limit]:
-        a, b = (a + lead, a + lead + core) if core else (a, a + len(quote))
-        i = next((k for k, (_s, e) in enumerate(spans) if e > a), len(spans))
-        j = next((k for k in range(len(spans) - 1, -1, -1) if spans[k][0] < b), -1)
-        lo, hi = (min(a, spans[i][0]), max(b, spans[j][1])) if i <= j else (a, b)
-        if i > 0 and hi - spans[i - 1][0] <= WINDOW_CHARS:
-            lo = spans[i - 1][0]
-        if j + 1 < len(spans) and spans[j + 1][1] - lo <= WINDOW_CHARS:
-            hi = spans[j + 1][1]
-        windows.append((lo, hi))
-    return len(hits), windows
+    ranges = [(a + lead, a + lead + core) if core else (a, a + len(quote)) for a in hits]
+    return len(hits), _expand_spans(spans, ranges, limit)
+
+
+def anchor_windows_tolerant(body: str, quote: str, limit: int = 5) -> tuple[int, list[tuple[int, int]], bool]:
+    """`read_node(view=인용)`용 관용 탐색: 완전 일치가 없으면 연속 공백·줄바꿈을 정규화해
+    원문 오프셋을 찾는다. 반환 창은 항상 원문 `body`의 실제 오프셋이다."""
+    hits, windows = anchor_windows(body, quote, limit)
+    if hits:
+        return hits, windows, False
+    tokens = norm_newlines(quote).split()
+    if not tokens:
+        return 0, [], False
+    pattern = r"\s+".join(re.escape(tok) for tok in tokens)
+    matches = [(m.start(), m.end()) for m in re.finditer(pattern, body)]
+    if not matches:
+        return 0, [], False
+    return len(matches), _expand_spans(_paragraph_spans(body), matches, limit), True
 
 
 def frontmatter(meta: dict) -> str:
@@ -174,3 +219,178 @@ def require_complete(idx) -> None:
             "이름과 id의 유일성은 전체를 봐야 말할 수 있다. 못 읽은 자리가 "
             "있으면 그 안의 이름을 못 본 채 '없다'고 판정하게 된다. 권한·잠금을 "
             "확인하고 다시 보내라."])
+
+
+def exact_rel_path(vault: Vault, rel: str) -> Path | None:
+    """`rel`의 부모는 `resolve_in_root`로 vault 봉쇄를 검증하되, 마지막 파일명은
+    요청된 대소문자 표기를 그대로 유지한다(Windows 대소문자 비구분 realpath 정규화 우회 방지)."""
+    if not isinstance(rel, str) or not rel.strip():
+        return None
+    p_rel = Path(rel)
+    if p_rel.is_absolute() or any(part in ("", ".", "..") for part in p_rel.parts):
+        return None
+    parent_rel = p_rel.parent.as_posix()
+    parent = Path(os.path.realpath(vault.root)) if parent_rel in ("", ".") else resolve_in_root(vault, parent_rel)
+    if parent is None or not parent.is_dir():
+        return None
+    return parent / p_rel.name
+
+
+def exact_rel_exists(vault: Vault, rel: str) -> Path | None:
+    """`rel`이 vault 안의 정규 파일로, 디렉터리 목록에 **요청된 파일명 그대로** 존재할 때만 경로를 돌려준다."""
+    cand = exact_rel_path(vault, rel)
+    if cand is None or os.path.islink(cand):
+        return None
+    try:
+        if cand.name not in os.listdir(cand.parent) or not cand.is_file():
+            return None
+    except OSError:
+        return None
+    return cand if resolve_in_root(vault, rel) is not None else None
+
+
+def exact_rel_dir_exists(vault: Vault, rel: str) -> Path | None:
+    """`rel`이 vault 안의 디렉터리로, 부모 목록에 **요청된 이름 그대로** 존재할 때만 경로를 돌려준다."""
+    cand = exact_rel_path(vault, rel)
+    if cand is None or os.path.islink(cand):
+        return None
+    try:
+        if cand.name not in os.listdir(cand.parent) or not cand.is_dir():
+            return None
+    except OSError:
+        return None
+    return cand if resolve_in_root(vault, rel) is not None else None
+
+
+# ── 위키링크·frontmatter 역참조 치환 (개명·반려 공용) ─────────────────────
+
+_WIKILINK_RE = re.compile(r"(!?)\[\[([^\]|\r\n]+)(\|[^\]\r\n]*)?\]\]")
+
+
+def _matches_old_target(vault: Vault, target_base: str, old_stem: str, old_real: Path, old_rel: str, *,
+                        path_only: bool = False) -> bool:
+    t = target_base.strip()
+    if not t or re.match(r"^https?://", t) or placement.is_record_ref(t) or roots.split(t):
+        return False
+    if not path_only and t == old_stem:
+        return True
+    if "/" not in t:
+        return False
+    p = resolve_in_root(vault, t)
+    root_real = Path(os.path.realpath(vault.root))
+    if p is None or Path(os.path.realpath(p)) == root_real:
+        return False
+    for cand in (p, p.with_name(p.name + ".md")):
+        cand_real = Path(os.path.realpath(cand))
+        if cand_real == old_real or (cand_real.is_relative_to(root_real) and posix_rel(cand_real, root_real) == old_rel):
+            return True
+    return False
+
+
+def _replace_wikilinks_plain(chunk: str, vault: Vault, old_stem: str, old_real: Path, old_rel: str,
+                             new_stem: str, *, path_only: bool = False) -> tuple[str, bool]:
+    changed = False
+
+    def _sub(m: re.Match) -> str:
+        nonlocal changed
+        bang, target_raw, alias = m.group(1), m.group(2), m.group(3) or ""
+        base, hash_sep, heading = target_raw.partition("#")
+        if _matches_old_target(vault, base, old_stem, old_real, old_rel, path_only=path_only):
+            repl = f"{bang}[[{new_stem}{hash_sep}{heading}{alias}]]"
+            if repl != m.group(0):
+                changed = True
+            return repl
+        return m.group(0)
+
+    return _WIKILINK_RE.sub(_sub, chunk), changed
+
+
+def rewrite_wikilinks(text: str, vault: Vault, old_stem: str, old_real: Path, old_rel: str,
+                      new_stem: str, *, path_only: bool = False) -> tuple[str, bool]:
+    """코드 블록·인라인 코드 밖의 위키링크만 `old` → `new_stem`으로 치환한다.
+    `contract.split_code` 한 벌을 써서 `Node.wikirefs()`와 코드 판정이 일치한다."""
+    parts = contract.split_code(text)
+    changed = False
+    for i in range(0, len(parts), 2):
+        parts[i], hit = _replace_wikilinks_plain(
+            parts[i], vault, old_stem, old_real, old_rel, new_stem, path_only=path_only)
+        changed = changed or hit
+    return "".join(parts), changed
+
+
+def _rewrite_edge_entry(raw_entry: str, vault: Vault, old_stem: str, old_real: Path, old_rel: str,
+                        new_stem: str, *, path_only: bool = False) -> tuple[str, bool]:
+    if "[[" in raw_entry:
+        return _replace_wikilinks_plain(raw_entry, vault, old_stem, old_real, old_rel, new_stem,
+                                        path_only=path_only)
+    s = raw_entry.strip()
+    base, hash_sep, heading = s.partition("#")
+    if not re.match(ID_RE, base.strip()) and _matches_old_target(
+            vault, base, old_stem, old_real, old_rel, path_only=path_only):
+        repl = f"[[{new_stem}{hash_sep}{heading}]]"
+        return (repl, True) if repl != raw_entry else (raw_entry, False)
+    return raw_entry, False
+
+
+def rewrite_meta_edges(meta: dict, vault: Vault, old_stem: str, old_real: Path, old_rel: str,
+                       new_stem: str, *, path_only: bool = False) -> tuple[dict, bool]:
+    new_meta, changed = dict(meta), False
+    for pred in contract.PREDICATES:
+        cur = contract.stored_edges(new_meta.get(pred))
+        if not cur:
+            continue
+        rewritten, pred_changed = [], False
+        for entry in cur:
+            val, hit = _rewrite_edge_entry(entry, vault, old_stem, old_real, old_rel, new_stem,
+                                           path_only=path_only)
+            rewritten.append(val)
+            pred_changed = pred_changed or hit
+        if pred_changed:
+            deduped = list(dict.fromkeys(rewritten))
+            new_meta[pred] = deduped[0] if len(deduped) == 1 else deduped
+            changed = True
+    return new_meta, changed
+
+
+def has_plain_stem_ref(node: contract.Node, body_raw: str, old_stem: str) -> bool:
+    parts = contract.split_code(body_raw)
+    for i in range(0, len(parts), 2):
+        for m in _WIKILINK_RE.finditer(parts[i]):
+            if m.group(2).partition("#")[0].strip() == old_stem:
+                return True
+    for pred in contract.PREDICATES:
+        for entry in contract.stored_edges(node.meta.get(pred)):
+            if "[[" in entry:
+                if any(m.group(2).partition("#")[0].strip() == old_stem
+                       for m in _WIKILINK_RE.finditer(entry)):
+                    return True
+            elif entry.strip().partition("#")[0].strip() == old_stem:
+                return True
+    return False
+
+
+def render_backlink_bytes(p: Path, raw_before: bytes, node: contract.Node, vault: Vault,
+                          old_stem: str, old_real: Path, old_rel: str, new_stem: str, *,
+                          path_only: bool = False) -> tuple[str, bytes | None]:
+    off = contract.body_offset(raw_before)
+    body_raw = raw_before[off:].decode("utf-8")
+    new_body_raw, body_changed = rewrite_wikilinks(
+        body_raw, vault, old_stem, old_real, old_rel, new_stem, path_only=path_only)
+    new_meta, fm_changed = rewrite_meta_edges(
+        node.meta, vault, old_stem, old_real, old_rel, new_stem, path_only=path_only)
+    if not body_changed and not fm_changed:
+        return "skip", None
+    if placement.space_of(vault, p)[0] == "governance":
+        return "governance", None
+    if fm_changed:
+        extra = [k for k in node.meta if k not in contract.ORDER and k not in contract.PREDICATES]
+        if extra or not all(k in new_meta for k in contract.REQUIRED):
+            return "extra_fields", None
+        new_bytes = frontmatter(new_meta).encode("utf-8") + new_body_raw.encode("utf-8")
+    else:
+        new_bytes = raw_before[:off] + new_body_raw.encode("utf-8")
+    try:
+        contract.parse_bytes(p, new_bytes)
+    except ValueError:
+        return "render_error", None
+    return "ok", new_bytes

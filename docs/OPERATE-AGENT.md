@@ -162,18 +162,24 @@ line:
 
 - **Migrations still due** for formats and places the engine still reads but
   no longer writes: non-node `derived-from` entries, cited records in the old
-  places (`_cited/` or `_raw/` under a scope or `00_Person/`), and the old
-  `## 근거` heading. `doctor --migrate` moves them; nothing else needs it.
-- **Format problems** the validators find (`검증 …`), such as an evidence line
-  in the wrong shape. Read the node and fix it with `update_node`.
+  places (`_cited/` or `_raw/` under a scope or `00_Person/`), the old
+  `## 근거` heading, observation-line dates still recorded as review dates
+  instead of original turn dates (v6.2), and fork-copy duplicate observation
+  lines pointing to different records of the same turn (v6.2). `doctor --migrate`
+  handles all five; nothing else needs it.
+- **Format and hygiene problems** the validators and vault checks find
+  (`검증 …`, `허브 요약`, `의미 색인`, `대장 크기`), such as an evidence line
+  in the wrong shape, a boilerplate hub summary, or a stale/broken local
+  semantic index (`osk search-index`). Read the node and fix it with
+  `update_node` (or run `osk search-index` for the vector index).
 - **Leftovers** the scheduled review did not finish: recheck candidates,
   stuck captures, a scope memory waiting for recovery, tidy work, and protected
   folders with pending changes. Each line says who does what; pending changes
   are the user's to approve or revert.
 
 `doctor --migrate` is two steps, like the update. The first run prints, for
-each migration, every record or note it would move, and exits with code 2. Explain
-both, wait for the yes, then run the same command again within an hour. The
+each migration, every record or note it would move or edit, and exits with code 2. Explain
+the plan, wait for the yes, then run the same command again within an hour. The
 changes differ:
 
 - Records move byte for byte into the root `_cited/`. This edits no note:
@@ -189,6 +195,13 @@ changes differ:
   `updated` and the related state stay, so no recheck candidates appear. A
   note whose body opens with `## 근거`, or whose heading range another note
   cites or links, is held and keeps the old heading, which still reads.
+- Observation dates from past reviews are aligned to the original turn date
+  (KST) where the cited turn's timestamp is on this device; `updated`, related
+  state, and completed distillation receipts are preserved.
+- Fork-copy duplicate observation lines (same Claude turn UUID and user hash
+  across different fork records) drop exact duplicates and unify differing
+  stance/text lines onto the canonical record coordinate (and its turn date)
+  while preserving every distinct observation text and `updated`.
 
 ## Messages the user asks about
 

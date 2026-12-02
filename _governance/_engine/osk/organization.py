@@ -239,6 +239,145 @@ def hub_tree(vault: Vault, base: Path, idx=None) -> str:
     return "\n".join(shown)
 
 
+MOC_BUDGET = 1200
+
+
+def _scan_members(vault: Vault, root: Path, idx=None) -> dict[Path, list[tuple[Path, contract.Node]]]:
+    """`root` 아래 판독에 성공한 노드만 디렉터리별로 모은다. `idx`가 없으면 이 구획만 훑되
+    `contract.parse`로 파손·비노드 Markdown을 걸러 `idx.nodes`와 같은 집합을 낸다(#437)."""
+    if not root.is_dir():
+        return {}
+    members: dict[Path, list[tuple[Path, contract.Node]]] = {}
+    if idx is not None:
+        for _name, (path, _kind) in idx.nodes.items():
+            if path.is_relative_to(root):
+                try:
+                    members.setdefault(path.parent, []).append((path, idx.node(path)))
+                except (OSError, ValueError):
+                    continue
+        return members
+    rel = root.relative_to(vault.root).parts
+    for e, parts in placement.scan(root, rel):
+        if not placement.is_md(e.name):
+            continue
+        p = Path(e.path)
+        kind = placement.space_of(vault, p) if placement.is_reparse(e) else placement.space_of_parts(vault, parts)
+        if placement.is_node_home(kind):
+            try:
+                members.setdefault(p.parent, []).append((p, contract.parse(p)))
+            except (OSError, ValueError):
+                continue
+    return members
+
+
+def _hub_entries(vault: Vault, base: Path, idx=None, *, top_only: bool = False) -> list[dict]:
+    """`base` 아래 정상 허브 디렉터리마다 직속 일반 노드 목록·하위 허브 수·요약을 모은다."""
+    members = _scan_members(vault, base, idx)
+    hub_of = {}
+    for d, files in members.items():
+        hub = next(((p, n) for p, n in files if placement.is_hub(p)), None)
+        if hub is not None:
+            hub_of[d] = hub
+    entries = []
+    for d in sorted(hub_of, key=lambda p: p.relative_to(base).parts):
+        depth = len(d.relative_to(base).parts)
+        if top_only and depth != 1:
+            continue
+        hub, hnode = hub_of[d]
+        ordinary = sorted(p.stem for p, _n in members[d] if p != hub)
+        subhubs = sum(1 for sub in hub_of if sub != d and sub.parent == d)
+        summary = " ".join(str(hnode.meta.get("summary", "")).split())
+        entries.append({"depth": depth, "name": hub.stem, "nodes": ordinary,
+                        "subhubs": subhubs, "summary": summary})
+    return entries
+
+
+def _format_hub_line(entry: dict, *, indent: int = 0) -> str:
+    n, m = len(entry["nodes"]), entry["subhubs"]
+    counts = f"{n} {'node' if n == 1 else 'nodes'}"
+    if m:
+        counts += f", {m} {'subhub' if m == 1 else 'subhubs'}"
+    head = f"{'  ' * indent}[hub · {counts}] \"{entry['name']}\""
+    return f"{head} — {entry['summary']}" if entry["summary"] else head
+
+
+def _render_moc_section(entries: list[dict], *, expand: bool, base_depth: int = 0) -> list[str]:
+    lines = []
+    for e in entries:
+        indent = max(0, e["depth"] - base_depth)
+        lines.append(_format_hub_line(e, indent=indent))
+        if expand:
+            pad = "  " * (indent + 1)
+            lines.extend(f"{pad}- {title}" for title in e["nodes"])
+    return lines
+
+
+def _join_moc(sections: list[tuple[str, list[str]]]) -> str:
+    return "\n".join(line for header, lines in sections if lines for line in (header, *lines))
+
+
+def _moc_reserve(sections: list[tuple[str, list[str]]], after: int) -> str:
+    notes = [f"{hdr} … +{len(ls)} hubs" for hdr, ls in sections[after + 1:] if ls]
+    return ("\n" + "\n".join(notes)) if notes else ""
+
+
+def _cap_moc(sections: list[tuple[str, list[str]]], budget: int) -> str:
+    full = _join_moc(sections)
+    if len(full) <= budget:
+        return full
+    out, shown = [], [0] * len(sections)
+    for si, (header, lines) in enumerate(sections):
+        if not lines:
+            continue
+        reserve = _moc_reserve(sections, si)
+        tail_first = (f"\n… +{len(lines) - 1} hubs" if len(lines) > 1 else "") + reserve
+        if len("\n".join([*out, header, lines[0]])) + len(tail_first) > budget:
+            break
+        out.append(header)
+        for line in lines:
+            rem = len(lines) - shown[si] - 1
+            tail = (f"\n… +{rem} hubs" if rem else "") + reserve
+            if len("\n".join([*out, line])) + len(tail) > budget:
+                break
+            out.append(line)
+            shown[si] += 1
+        if shown[si] < len(lines):
+            out.append(f"… +{len(lines) - shown[si]} hubs")
+            break
+    for si, (header, lines) in enumerate(sections):
+        if lines and shown[si] == 0:
+            note = f"{header} … +{len(lines)} hubs"
+            if out and len("\n".join([*out, note])) <= budget:
+                out.append(note)
+    return "\n".join(out) if out else full[:budget]
+
+
+def scope_moc(vault: Vault, scope: str | None, idx=None, *, budget: int = MOC_BUDGET) -> str:
+    """세션 시작용 적응형 지식 지도(MOC) — 주된 Scope 지도 + Domain 최상위 허브(#437).
+
+    행동 유도 문구 없이 순수 상태 지형도만 표시한다. Scope 전체 노드 제목이 `budget` 안에
+    들어가면 허브 아래에 전 노드를 펼치고, 넘치면 폴더 편애 없이 순수 허브 트리만 싣는다."""
+    scope_entries = []
+    if scope:
+        try:
+            scope_entries = _hub_entries(vault, scope_path(vault, scope), idx)
+        except ValueError:
+            scope_entries = []
+    domain_root = vault.root / vault.domain
+    domain_entries = _hub_entries(vault, domain_root, idx, top_only=True) if domain_root.is_dir() else []
+    if not scope_entries and not domain_entries:
+        return ""
+    domain_lines = _render_moc_section(domain_entries, expand=False, base_depth=1)
+    if not scope_entries:
+        return _cap_moc([(f"[osk 지도 — {vault.domain}]", domain_lines)], budget)
+    scope_header = f"[osk 지도 — {vault.scope}/{scope}]"
+    domain_sec = (f"[{vault.domain}]", domain_lines)
+    expanded = _join_moc([(scope_header, _render_moc_section(scope_entries, expand=True)), domain_sec])
+    if len(expanded) <= budget:
+        return expanded
+    return _cap_moc([(scope_header, _render_moc_section(scope_entries, expand=False)), domain_sec], budget)
+
+
 def _ref_key(item: dict) -> tuple:
     return item["id"], item["relation"], item["ref"]
 
@@ -499,6 +638,8 @@ def guidance() -> str:
             "외부 레포 문서는 확인한 URL로, vault 원료는 루트 기준 경로와 정확한 라운드로 인용한다. "
             "미해석 PE는 실제 근거로 수리하고, 탐색 질문 Link는 개별 사유로 유지할 수 있다. "
             "분화 시 실제 하위 군집·허브·구성원을 만들고 hub_links 양쪽을 반영한다. "
+            "허브를 만들거나 고칠 때 summary(80자 이내)에는 '하위 군집'·'군집 개요' 같은 상투어 대신 "
+            "하위 노드들이 다루는 구체적 주제어를 적는다. "
             "중단 시 같은 ID의 현재 위치부터 확인해 남은 작업을 이어라. "
             "missing_ids가 실린 작업은 완료를 받지 않는다 — 판정한 구간은 deferred로 낸다. "
             "완료 전에 organization plan --scope <scope> --preview로 최신 snapshot을 읽고, "
@@ -532,7 +673,7 @@ HOOK_GUIDANCE = (
     "검토로 넘긴다. 판단하지 못한 내용은 지우거나 완료라 하지 않는다. pin·보호영역·최상위 경계를 유지하고 "
     "원료를 노드·허브로 승격하지 않는다. 허브의 분화(시행령 §3 7항)는 이 검토가 맡는다 — hub_tree가 그 "
     "scope의 허브와 허브마다 직속 노드 수를 보인다. 분화 시에는 현재 구조 유지·기존 입구 통합·분화 중 본문에 "
-    "맞는 선택을 하며 수량만으로 분화하지 않는다. 제출 전에 접두부 + `plan --scope <scope> --preview`로 최신 "
+    "맞는 선택을 하며 수량만으로 분화하지 않는다. 허브를 만들거나 고칠 때 summary에는 상투어 대신 하위 주제어를 적는다. 제출 전에 접두부 + `plan --scope <scope> --preview`로 최신 "
     "snapshot을 읽어 after에 넣는다. coverage.remaining이 checked 수보다 크면 outcome=deferred로 내고 "
     "reason에 다음 대상(노드 ID·절·질문)을 남긴다. 접두부 + `review`에 JSON stdin으로 "
     "{key, after, scope, outcome: complete|deferred, reason, checked: [{unit, reason}], "

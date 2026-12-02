@@ -129,10 +129,11 @@ def completed(vault: Vault, key: str, rows: list[dict], idx: graph.Index, par=No
     return row
 
 
-def _recheck_jobs(vault: Vault, idx: graph.Index, scope: str | None = None) -> list[dict]:
+def _recheck_jobs(vault: Vault, idx: graph.Index, scope: str | None = None,
+                  growth_rows: list[dict] | None = None) -> list[dict]:
     """근거 재검토 후보를 작업으로 낸다(시행령 §7 2항). `scope`를 주면 그 scope의
     노드만 — Stop fork는 원 대화의 scope만 다룬다(Mechanism §9-4 3항)."""
-    items, pending = rechecks.candidates(vault, idx)
+    items, pending = rechecks.candidates(vault, idx, growth_rows=growth_rows)
     return [] if pending else [
         {"key": f"recheck:{i['id']}:{i['key']}", "node": i["node"], "target": i["target"],
          "why": i["why"], "cascade": i["cascade"], "next": i["next"], "id": i["id"],
@@ -153,14 +154,15 @@ def pick_rechecks(vault: Vault, idx: graph.Index, limit: int, scope: str | None 
     """고를 재검토 작업 — 시도한 적 없는 것부터, 그다음 가장 오래전에 시도한 것부터
     `limit`개. 정기 실행과 Stop fork가 같이 쓴다: 자르고 나서 돌리면 앞쪽이 계속
     열려 있을 때 뒤쪽이 영영 뽑히지 않는다."""
-    rows = growth_ledger.ledger_records(vault) if rows is None else rows
+    rows = growth_ledger.or_read(vault, rows)
     tried = {j["key"]: r["rid"] for r in rows if r.get("kind") == "plan"
              for j in r.get("recheck_jobs", [])}
-    jobs = sorted(_recheck_jobs(vault, idx, scope), key=lambda j: (tried.get(j["key"], ""), j["key"]))
+    jobs = sorted(_recheck_jobs(vault, idx, scope, rows), key=lambda j: (tried.get(j["key"], ""), j["key"]))
     return _with_change(vault, jobs[:limit], idx)
 
 
-def recheck_status(vault: Vault, job: dict, idx: graph.Index) -> dict:
+def recheck_status(vault: Vault, job: dict, idx: graph.Index,
+                   growth_rows: list[dict] | None = None) -> dict:
     """그 쌍이 더는 후보가 아니면 완료다 — `rechecked`로 닫았거나 근거를 뺐다."""
     hit = idx.by_id.get(job["id"])
     if hit is None:
@@ -173,17 +175,17 @@ def recheck_status(vault: Vault, job: dict, idx: graph.Index) -> dict:
         return {"status": "complete", "reason": "basis dangling" if kept else "basis removed"}
     if job["target_key"] in rechecks.complete_keys(vault, idx, hit[0], meta):
         return {"status": "complete"}
-    open_ = [i for i in rechecks.candidates(vault, idx)[0]
+    open_ = [i for i in rechecks.candidates(vault, idx, growth_rows=growth_rows)[0]
              if i["id"] == job["id"] and i["key"] == job["target_key"]]
     if open_ and "escalated" in open_[0]:
         return {"status": "complete", "reason": "escalated to the user"}
     return {"status": "pending"}
 
 
-def plan_locked(vault: Vault, limit: int) -> dict:
+def plan_locked(vault: Vault, limit: int, rows: list[dict] | None = None) -> dict:
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MAX_LIMIT:
         raise ValueError(f"limit must be between 1 and {MAX_LIMIT}")
-    idx, rows = node_index(vault), growth_ledger.ledger_records(vault)
+    idx, rows = node_index(vault), growth_ledger.or_read(vault, rows)
     sources, domains, clusters, refs = {}, {}, {}, {}
     for name, (path, kind) in sorted(idx.nodes.items()):
         if kind[0] not in {"scope", "domain"} or placement.is_hub(path):

@@ -340,11 +340,13 @@ def test_write_move_and_pin():
     check("move는 바이트 불변(해시 동일)", r["ok"] and r["new_hash"] == before, r)
     check("이동 후 구 경로에 파일이 없다",
           not (ROOT / "00_Scope/W1/regr-w1.md").exists())
-    # 생성이 W1 허브에 건 줄은 scope를 건너면 scope 간 직접 참조다(헌법 8조 3항).
-    # 응답이 그 줄을 빼라고 알리고, 안내대로 빼야 vault가 검증을 통과한다.
-    check("scope를 건너면 출발지 허브의 줄을 빼라고 알린다",
-          {"hub": "W1", "remove": ["regr-w1"]} in r.get("hub_links", []), r)
-    check("안내대로 출발지 허브의 줄을 뺀다", _unhang("W1", "regr-w1").get("ok"))
+    # 생성이 W1 허브에 건 단순 단독 목록 줄(`- [[regr-w1]]`)은 결정 2-A에 따라
+    # 이동 시 엔진이 자동 제거하므로 scope 간 직접 참조가 남지 않는다(헌법 8조 3항).
+    check("scope를 건너면 출발지 허브의 단독 목록 줄을 자동 제거하고 보고한다",
+          any(h.get("hub") == "W1" and h.get("auto_removed") == ["regr-w1"] and not h.get("remove")
+              for h in r.get("hub_links", [])), r)
+    check("출발지 허브 파일에서 해당 줄이 이미 제거됐다",
+          "[[regr-w1]]" not in contract.parse(ROOT / "00_Scope/W1/W1.md").body)
     core.ledger_append(VAULT.pins, {"kind": "pin", "target": "00_Scope/W2/",
                                    "reason": "시험"})
     r = _w(node_moves.move_node, VAULT, "regr-w1", "00_Scope/W1")

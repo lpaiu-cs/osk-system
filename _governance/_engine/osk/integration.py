@@ -221,12 +221,133 @@ def _drop_fork_rewound(vault: Vault, harness: str, conversation_id: str, copies:
         start = found["start"]
         dropped = [r["id"] for r in s["rounds"][start:]]
         s["rounds"] = s["rounds"][:start]
+        if s.get("deduped"):
+            live = {r["ref"] for r in s["rounds"]}
+            for ref in list(s["deduped"]):
+                if ref not in live:
+                    s["deduped"].pop(ref, None)
+            if not s["deduped"]:
+                s.pop("deduped", None)
         s["snapshots"] = {t: v for t, v in s["snapshots"].items() if v.get("repair_refs") or v["count"] <= start}
         if s["rounds"]:
             s["snapshots"].setdefault(conversation_state.snapshot(s), {"count": len(s["rounds"]), "prompt_count": s["prompt_count"]})
         s["rewound"] = {"rounds": dropped, "copy": found["copy"], "at": core.now_iso()}
         conversation_state.save_state(p, s)
         return len(dropped)
+
+
+def _ref_review_scopes(vault: Vault, c: dict) -> tuple[dict[str, str | None], str | None]:
+    """완료된 검토 기록마다 각 턴의 검토 당시 유효 scope를 모은다(#442).
+    `review_scope`가 적힌 기록(및 착지 변경 시 고정된 기록)은 그 값을 쓰고,
+    미변경 구 기록은 커서의 현재 `review_scope`를 폴백으로 쓴다."""
+    fallback = conversation_review.review_scope(vault, c)
+    by_ref: dict[str, str | None] = {}
+    for rv in c.get("reviews") or ():
+        if not isinstance(rv, dict) or rv.get("outcome") == "deferred":
+            continue
+        rv_scope = rv["review_scope"] if "review_scope" in rv else fallback
+        for ref in rv.get("refs") or ():
+            by_ref[ref] = rv_scope
+    return by_ref, fallback
+
+
+def _cursor_reviewed_claude(vault: Vault, c: dict, root: str,
+                            reviewed: dict[tuple[str, str], dict[str | None, str]]) -> None:
+    if c.get("harness") != "claude" or c.get("root") != root:
+        return
+    rc = c.get("reviewed_count") or 0
+    if not isinstance(rc, int) or rc <= 0:
+        return
+    by_ref, fallback = _ref_review_scopes(vault, c)
+    repairs = {ref for item in (c.get("repair_pending") or {}).values() for ref in item.get("refs", [])}
+    skip = repairs | conversation_state.deduped_refs(c)
+    for r in (c.get("rounds") or [])[:rc]:
+        ref, h = r.get("ref"), r.get("hash")
+        uid = conversation_state.turn_key("claude", r.get("id", ""))
+        if isinstance(ref, str) and raw.is_native(ref) and ref not in skip and h and raw.UUID_RE.fullmatch(uid):
+            scope = by_ref[ref] if ref in by_ref else fallback
+            reviewed.setdefault((uid, h), {}).setdefault(scope, c["conversation_id"])
+
+
+def _reviewed_claude_turns(vault: Vault) -> dict[tuple[str, str], dict[str | None, str]]:
+    """이 vault의 Claude 커서들에서 이미 검토가 끝난 `(턴 UUID, 해시) → {유효 scope: 검토한 대화 ID}`(#442).
+    복구 대기 중인 턴과 다른 대화에서 중복 닫힘(`deduped`)으로 넘어간 턴은 원 검토자가 아니므로 뺀다."""
+    probe = conversation_state.state_path(vault, "claude", "inventory")
+    prefix = "-".join(probe.name.split("-")[:3]) + "-"
+    root = str(vault.root.resolve())
+    reviewed: dict[tuple[str, str], dict[str | None, str]] = {}
+    for p in sorted(probe.parent.glob(prefix + "*.json"), key=lambda q: (q.stat().st_mtime_ns, q.name)):
+        try:
+            _cursor_reviewed_claude(vault, json.loads(p.read_text(encoding="utf-8")), root, reviewed)
+        except (OSError, ValueError):
+            continue
+    return reviewed
+
+
+def _match_reviewed_owner(by_scope: dict[str | None, str] | None, target_scope: str | None, sid: str) -> str | None:
+    """유효 착지(scope) 경계 안에서 이 턴을 이미 검토한 다른 대화 ID를 고른다(#442).
+    명시적으로 착지한 대화는 같은 scope에서 검토된 경우만 닫고, 미착지 대화는 어느 검토와도 맞춘다."""
+    if not by_scope:
+        return None
+    if target_scope is not None:
+        owner = by_scope.get(target_scope)
+        return owner if owner and owner != sid else None
+    return next((cid for cid in by_scope.values() if cid and cid != sid), None)
+
+
+def _close_deduped_claude(vault: Vault, sid: str,
+                          reviewed: dict[tuple[str, str], dict[str | None, str]]) -> tuple[int, dict | None]:
+    """같은 유효 scope의 다른 대화에서 같은 `(UUID, 해시)`로 이미 검토된 미검토 Claude 턴을 닫는다(#442)."""
+    with conversation_state.state_lock(vault, "claude", sid) as p:
+        s = conversation_state.load_state(vault, p, "claude", sid)
+        target_scope = conversation_review.review_scope(vault, s)
+        lost = set((s.get("source_lost") or {}).get("refs", []))
+        existing = conversation_state.deduped_refs(s)
+        added = {}
+        for r in s["rounds"][s["reviewed_count"]:]:
+            ref, h = r["ref"], r.get("hash")
+            if not (raw.is_native(ref) and ref not in lost and ref not in existing and h):
+                continue
+            owner = _match_reviewed_owner(reviewed.get((conversation_state.turn_key("claude", r["id"]), h)), target_scope, sid)
+            if owner:
+                added[ref] = {"by": owner, "hash": h}
+        if not added:
+            return 0, None
+        now = core.now_iso()
+        deduped = s.setdefault("deduped", {})
+        for ref, info in added.items():
+            deduped[ref] = {**info, "at": now}
+        old_rc = s["reviewed_count"]
+        acked = {rv["through"] for rv in s.get("reviews", []) if rv.get("outcome") != "deferred"}
+        s["snapshots"] = {t: v for t, v in s["snapshots"].items()
+                          if v.get("repair_refs") or v["count"] <= old_rc or t in acked}
+        conversation_state.advance_deduped(s)
+        conversation_state.save_state(p, s)
+        return len(added), s
+
+
+def _prepare_catchup_state(vault: Vault, s: dict, copies: dict,
+                           reviewed: dict[tuple[str, str], str]) -> tuple[dict, int]:
+    """검토 작업을 고르기 전에 포크 중복 턴 닫기(#442)와 되감기 갈래 걷어내기(#235)를 반영한다."""
+    closed = 0
+    if s["harness"] == "claude" and reviewed:
+        closed, fresh = _close_deduped_claude(vault, s["conversation_id"], reviewed)
+        if fresh is not None:
+            s = fresh
+    if (s["harness"], s["conversation_id"]) in copies and conversation_capture.state_view(vault, s)["pending_refs"]:
+        if _drop_fork_rewound(vault, s["harness"], s["conversation_id"], copies[s["harness"], s["conversation_id"]]):
+            with conversation_state.state_lock(vault, s["harness"], s["conversation_id"]) as p:
+                s = conversation_state.load_state(vault, p, s["harness"], s["conversation_id"])
+    return s, closed
+
+
+def _bundle_room(jobs: list, job: dict, limit: int, bundle: int, scope: str | None, room: int) -> tuple[str | None, int]:
+    if bundle and len(jobs) == limit:
+        scope = job.get("review_scope")
+        return scope, (bundle - len(job["pending_refs"]) if scope else 0)
+    if len(jobs) > limit:
+        return scope, room - len(job["pending_refs"])
+    return scope, room
 
 
 def catchup(vault: Vault, limit: int = 20, *, max_rounds: int = conversation_state.MAX_REVIEW_ROUNDS, tried=None, capture_new: bool = True,
@@ -247,34 +368,29 @@ def catchup(vault: Vault, limit: int = 20, *, max_rounds: int = conversation_sta
                                                captured["awaiting_native"], [])
     states, _, again, _ = _known_pending(vault, None, tried)
     errors += [e for e in again if e not in errors]
-    copies = _copies_by_parent(vault)
-    scope, room = None, 0          # 묶음의 scope와 남은 턴
+    copies, reviewed = _copies_by_parent(vault), _reviewed_claude_turns(vault)
+    scope, room, deduped_turns, closed_convs = None, 0, 0, 0   # 묶음의 scope·남은 턴·중복 닫힘
     for s in states:
         if len(jobs) >= limit and room <= 0:
             break
         try:
-            if (s["harness"], s["conversation_id"]) in copies and conversation_capture.state_view(vault, s)["pending_refs"]:
-                # 사본으로 되감아 버린 턴은 검토에 넣지 않는다(#235)
-                _drop_fork_rewound(vault, s["harness"], s["conversation_id"], copies[s["harness"], s["conversation_id"]])
+            s, closed = _prepare_catchup_state(vault, s, copies, reviewed)
+            deduped_turns += closed
             pending = conversation_capture.state_view(vault, s)["pending_refs"]
-            if pending and len(jobs) >= limit and (len(pending) > room or conversation_review.review_scope(vault, s) != scope):
+            closed_convs += int(bool(closed) and not pending)
+            if not pending or len(jobs) >= limit and (len(pending) > room or conversation_review.review_scope(vault, s) != scope):
                 continue
-            if pending:
-                job = prompt(vault, s["harness"], s["conversation_id"], include_organization=False,
-                             max_rounds=max_rounds, offline=True)
-                if job["pending_refs"] and job["key"] not in exclude:
-                    job["prompt"] = job.pop("text")
-                    jobs.append(job)
-                    if bundle and len(jobs) == limit:
-                        scope = job.get("review_scope")
-                        room = bundle - len(job["pending_refs"]) if scope else 0
-                    elif len(jobs) > limit:
-                        room -= len(job["pending_refs"])
+            job = prompt(vault, s["harness"], s["conversation_id"], include_organization=False,
+                         max_rounds=max_rounds, offline=True)
+            if job["pending_refs"] and job["key"] not in exclude:
+                job["prompt"] = job.pop("text")
+                jobs.append(job)
+                scope, room = _bundle_room(jobs, job, limit, bundle, scope, room)
         except Exception as exc:      # 격리: 대화 하나의 실패를 적고 나머지 대화를 잇는다
             errors.append({"harness": s["harness"], "conversation_id": s["conversation_id"], "error": str(exc)})
     return {"ok": not errors and all(r["ok"] for r in captures), "jobs": jobs,
-            "captures": captures, "remaining": len(states) - len(jobs), "errors": errors,
-            "awaiting_native": awaiting_native}
+            "captures": captures, "remaining": max(0, len(states) - len(jobs) - closed_convs), "errors": errors,
+            "awaiting_native": awaiting_native, **({"deduped_turns": deduped_turns} if deduped_turns else {})}
 
 
 def _select_repair(s: dict, p, st: dict, max_rounds: int, tokens: list | None = None) -> None:
@@ -316,31 +432,43 @@ def _eligible_repairs(s: dict, offline: bool, ended) -> list:
             or (not offline or ended) and not all(ref in lost for ref in item.get("refs", []))]
 
 
+def _range_end(s: dict, max_rounds: int, offline: bool, ended, deduped: set[str]) -> tuple[int, int]:
+    """`reviewed_count`에서 시작해 `deduped` 턴을 건너뛰며 최대 `max_rounds`개의 검토 대상 턴을 담는 끝 위치."""
+    i, picked, total = s["reviewed_count"], 0, len(s["rounds"])
+    while i < total:
+        ref = s["rounds"][i]["ref"]
+        if ref in deduped:
+            i += 1
+            continue
+        if offline and not ended and raw.is_native(ref):
+            break
+        if picked >= max_rounds:
+            break
+        picked += 1
+        i += 1
+    return i, picked
+
+
 def _select_range(vault: Vault, s: dict, p, st: dict, max_rounds: int, offline: bool) -> None:
     """이번 검토가 볼 범위를 고르고 그 snapshot을 상태에 적는다 — `through`·`pending_refs`·`remaining_rounds`."""
-    count = min(len(s["rounds"]), s["reviewed_count"] + max_rounds)
     ended = conversation_capture.ended_source(vault, s) if offline else None
-    if offline:
-        # A worker without this conversation takes stored rounds, and original turns
-        # only once the conversation has ended on this device (Mechanism §9-4 3항).
-        stored = s["reviewed_count"]
-        while stored < count and (ended or not raw.is_native(s["rounds"][stored]["ref"])):
-            stored += 1
-        count = stored
+    deduped = conversation_state.deduped_refs(s)
     repairs = _eligible_repairs(s, offline, ended)
     if repairs:
         _select_repair(s, p, st, max_rounds, repairs)
-    elif count > s["reviewed_count"]:
+        return
+    count, picked = _range_end(s, max_rounds, offline, ended, deduped)
+    if picked > 0:
         selected = {**s, "rounds": s["rounds"][:count]}
         token = conversation_state.snapshot(selected)
         # A bounded review may end inside the initial catch-up batch. Its
         # prompt counter does not claim newer unreviewed prompts as done.
         s["snapshots"].setdefault(token, {"count": count, "prompt_count": min(
-            s["prompt_count"], s["reviewed_prompt_count"] + count - s["reviewed_count"])})
+            s["prompt_count"], s["reviewed_prompt_count"] + picked)})
         conversation_state.save_state(p, s)
         st["through"] = token
-        st["pending_refs"] = [r["ref"] for r in s["rounds"][s["reviewed_count"]:count]]
-        st["remaining_rounds"] = len(s["rounds"]) - count
+        st["pending_refs"] = [r["ref"] for r in s["rounds"][s["reviewed_count"]:count] if r["ref"] not in deduped]
+        st["remaining_rounds"] = sum(1 for r in s["rounds"][count:] if r["ref"] not in deduped)
     else:
         st["pending_refs"] = []  # an offline range that begins at an original turn is empty
 

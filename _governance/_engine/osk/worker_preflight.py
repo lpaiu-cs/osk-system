@@ -10,8 +10,10 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import threading
-from . import conversation_state, native_cli
+import time
+from . import core, conversation_state, native_cli
 from . import harness as adapters
 from .vault import Vault
 
@@ -39,10 +41,13 @@ CLAUDE_PERMISSION_MODES = ('acceptEdits', 'auto', 'bypassPermissions', 'default'
 FORK_TOOLS = rf'^(?!(mcp__{adapters.MCP_NAME}__.*|ToolSearch)$).*$'
 
 
+FORK_DENY_REASON = (f'osk fork review: only mcp__{adapters.MCP_NAME}__* tools are available here. '
+                    'Continue the review with them.')
+
+
 FORK_DENY = json.dumps({'hookSpecificOutput': {
     'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',
-    'permissionDecisionReason': f'osk fork review: only mcp__{adapters.MCP_NAME}__* tools are available here. '
-                                'Continue the review with them.'}})
+    'permissionDecisionReason': FORK_DENY_REASON}})
 
 
 FORK_HOOK = {'type': 'command', 'command': f"echo '{FORK_DENY}'"}
@@ -50,6 +55,58 @@ FORK_HOOK = {'type': 'command', 'command': f"echo '{FORK_DENY}'"}
 
 CLAUDE_FORK_SETTINGS = json.dumps({'forceLoginMethod': 'claudeai', 'hooks': {'PreToolUse': [
     {'matcher': FORK_TOOLS, 'hooks': [FORK_HOOK]}]}})
+
+
+# Antigravity `agy` CLI has no `--tools` allowlist and its `--settings` permissions schema does not
+# gate every built-in tool (`search_web`, `invoke_subagent`, etc.). Background reviews therefore
+# combine three layers: (1) session-only `--settings` in `request-review` mode denying shell/write/
+# URL tools and pinning subscription auth, (2) a per-run isolated sandbox `cwd` whose `.agents/
+# hooks.json` runs `agy_fork_gate.py` on `PreToolUse` (`*`) to deny everything outside `osk-system`
+# MCP and its schema files, and (3) post-hoc `stream-json` containment auditing (`audit_antigravity_fork`).
+OSK_MCP_TOOLS = frozenset({
+    'search', 'read_node', 'read_cited', 'overview', 'run_validators',
+    'create_node', 'update_node', 'rename_node', 'move_nodes', 'move_cluster',
+    'record_candidate', 'cite_round', 'scope_memory',
+})
+
+
+_AGY_EAGER_TOOLS = frozenset(
+    {f"mcp_{adapters.MCP_NAME.replace('-', '_')}_{t}" for t in OSK_MCP_TOOLS}
+    | {f'mcp__{adapters.MCP_NAME}__{t}' for t in OSK_MCP_TOOLS}
+)
+
+
+_AGY_SCHEMA_FILES = frozenset({f'{t}.json' for t in OSK_MCP_TOOLS} | {'instructions.md'})
+
+
+AGY_FORK_SETTINGS = json.dumps({
+    'agentMode': '',
+    'toolPermission': 'request-review',
+    'allowNonWorkspaceAccess': False,
+    'disableSlashCommands': True,
+    'modelProvider': '',
+    'useG1Credits': False,
+    'permissions': {
+        'allow': [f'mcp({adapters.MCP_NAME}/*)'],
+        'ask': [],
+        'deny': ['command(*)', 'unsandboxed(*)', 'write_file(*)', 'read_url(*)', 'execute_url(*)'],
+    },
+}, sort_keys=True, separators=(',', ':'))
+
+
+_MODEL_ID_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*')
+
+
+def valid_source_model(model: object) -> bool:
+    return isinstance(model, str) and bool(_MODEL_ID_RE.fullmatch(model))
+
+
+def agy_gate_command() -> str:
+    """Build and validate the Windows/POSIX PreToolUse hook command for isolated `agy` reviews."""
+    script = Path(__file__).resolve().parents[1] / 'scripts' / 'hooks' / 'agy_fork_gate.py'
+    if not script.is_file():
+        raise ValueError('Antigravity fork PreToolUse gate script is missing; use in-session review')
+    return adapters.get('antigravity').hook_command([sys.executable, str(script)])
 
 
 # Codex takes the same deny as a -c (session-flag) hook. Its PreToolUse also sees every MCP server
@@ -79,10 +136,12 @@ CODEX_FORK_HOOKS = {'PreToolUse': [{'matcher': CODEX_FORK_TOOLS, 'hooks': [FORK_
 def subscription_env() -> dict:
     env = dict(os.environ, OSK_GROWTH_WORKER='1')
     for key in ('OPENAI_API_KEY', 'CODEX_API_KEY', 'OPENAI_BASE_URL', 'ANTHROPIC_API_KEY',
-                'ANTHROPIC_AUTH_TOKEN', 'CLAUDECODE', 'CLAUDE_CODE_SIMPLE',
-                # Desktop host auth channel; the fork uses only its own claude.ai login.
+                'ANTHROPIC_AUTH_TOKEN', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'CLAUDECODE', 'CLAUDE_CODE_SIMPLE',
+                # Desktop host auth channels; workers use only their own subscription login.
                 'CLAUDE_CODE_SDK_HAS_HOST_AUTH_REFRESH', 'CLAUDE_CODE_MESSAGING_SOCKET',
-                'CLAUDE_CODE_MESSAGING_TOKEN', 'CLAUDE_CODE_HOST_SESSION_ID'):
+                'CLAUDE_CODE_MESSAGING_TOKEN', 'CLAUDE_CODE_HOST_SESSION_ID',
+                'ANTIGRAVITY_LS_ADDRESS', 'ANTIGRAVITY_CSRF_TOKEN',
+                'ANTIGRAVITY_CONVERSATION_ID', 'ANTIGRAVITY_LS_VERSION'):
         env.pop(key, None)
     # Desktop sets the first-party default; any other endpoint is kept and refused.
     if env.get('ANTHROPIC_BASE_URL', '').rstrip('/') == 'https://api.anthropic.com':
@@ -244,8 +303,250 @@ def codex_trusted(cwd: str, config: dict) -> bool:
         for k, v in projects.items() if os.path.normcase(os.path.normpath(k)) == key} == {'trusted'}
 
 
+def containment_path(vault: Vault) -> Path:
+    return vault.root / '.osk/fork-containment.json'
+
+
+def containment_breach(vault: Vault, harness: str) -> dict | None:
+    """Return a recorded harness-level containment breach (#323), failing closed on unreadable state."""
+    path = containment_path(vault)
+    if not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {'reason': f'{harness} fork containment state is unreadable; use in-session review'}
+    if not isinstance(data, dict):
+        return {'reason': f'{harness} fork containment state is invalid; use in-session review'}
+    entry = data.get(harness)
+    return entry if isinstance(entry, dict) and entry.get('reason') else None
+
+
+def record_containment_breach(vault: Vault, harness: str, version: str | None,
+                              tools: list[str], reason: str) -> dict:
+    """Persist a harness-level containment breach so future executions fail closed."""
+    entry = {'version': version, 'tools': list(tools), 'at': time.time(), 'reason': reason}
+    path = containment_path(vault)
+    # Use device_lock (no engine-epoch _fence) so an update mid-run cannot drop the kill switch.
+    with core.device_lock(vault):
+        corrupted = False
+        if path.exists():
+            try:
+                data = json.loads(path.read_text(encoding='utf-8'))
+            except (OSError, ValueError):
+                data, corrupted = None, True
+            if not isinstance(data, dict):
+                data, corrupted = None, True
+        else:
+            data = {}
+        if corrupted:
+            data = {h: {'version': None, 'tools': [], 'at': entry['at'],
+                        'reason': f'{h} fork containment state was corrupted; use in-session review'}
+                    for h in adapters.fork_names()}
+        data[harness] = entry
+        core.atomic_write(path, json.dumps(data, ensure_ascii=False, indent=2).encode('utf-8'))
+    return entry
+
+
+def _fork_tool_allowed(name: str) -> bool:
+    return name == 'ToolSearch' or name.startswith(f'mcp__{adapters.MCP_NAME}__')
+
+
+def claude_fork_command(command: list[str]) -> bool:
+    """True when `command` launches a Claude fork relying on `CLAUDE_FORK_SETTINGS` PreToolUse denial."""
+    for flag, value in zip(command, command[1:]):
+        if flag == '--settings' and value == CLAUDE_FORK_SETTINGS:
+            return True
+    return False
+
+
+def antigravity_fork_command(command: list[str]) -> bool:
+    """True when `command` launches an Antigravity (`agy`) background conversation review."""
+    if command and Path(command[0]).stem.lower() == 'agy':
+        return True
+    return any(flag == '--settings' and value == AGY_FORK_SETTINGS for flag, value in zip(command, command[1:]))
+
+
+def fork_containment_harness(command: list[str]) -> str | None:
+    if claude_fork_command(command):
+        return 'claude'
+    if antigravity_fork_command(command):
+        return 'antigravity'
+    return None
+
+
+def _is_agy_osk_schema_path(raw: object) -> bool:
+    if not isinstance(raw, str) or not raw.strip():
+        return False
+    try:
+        candidate = Path(raw)
+        if not candidate.is_absolute() or candidate.is_symlink():
+            return False
+        schema_root = (Path.home() / '.gemini' / 'antigravity-cli' / 'mcp' / adapters.MCP_NAME).resolve()
+        target = candidate.resolve()
+    except (OSError, ValueError):
+        return False
+    return target.parent == schema_root and target.name in _AGY_SCHEMA_FILES
+
+
+def _agy_call_allowed(name: str, params: dict) -> bool:
+    if name == 'call_mcp_tool':
+        return params.get('ServerName') == adapters.MCP_NAME and params.get('ToolName') in OSK_MCP_TOOLS
+    if name in _AGY_EAGER_TOOLS:
+        return True
+    return name == 'read_file' and _is_agy_osk_schema_path(params.get('Path'))
+
+
+def _agy_step_violation(step: dict) -> str | None:
+    if step.get('step_type') not in ('tool', 'subagent') and not any(
+            step.get(k) for k in ('tool_name', 'tool_info', 'subagent_info')):
+        return None
+    info = step.get('tool_info') if isinstance(step.get('tool_info'), dict) else {}
+    name = str(step.get('tool_name') or info.get('name') or '') or '<unnamed>'
+    if step.get('subagent_info') or step.get('step_type') == 'subagent':
+        return name
+    params = info.get('parameters') if isinstance(info.get('parameters'), dict) else {}
+    if _agy_call_allowed(name, params):
+        return None
+    srv = params.get('ServerName') if name == 'call_mcp_tool' else None
+    return f'call_mcp_tool:{srv}' if isinstance(srv, str) and srv else name
+
+
+def _agy_init_violation(row: dict) -> str | None:
+    init = row.get('init') if isinstance(row.get('init'), dict) else {}
+    mode = init.get('permission_mode')
+    return None if mode == 'request-review' else f'<permission_mode:{mode}>'
+
+
+def _disallowed_agy_events(output: Path) -> list[str]:
+    violations: list[str] = []
+    saw_init, saw_success = False, False
+    for line in output.read_text(encoding='utf-8', errors='replace').splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict):
+            continue
+        ev = row.get('event')
+        if ev == 'init':
+            saw_init = True
+            bad = _agy_init_violation(row)
+        elif ev == 'step_update' and isinstance(row.get('step_update'), dict):
+            bad = _agy_step_violation(row['step_update'])
+        else:
+            bad = None
+            res = row.get('result')
+            if ev == 'result' and isinstance(res, dict) and res.get('status') == 'SUCCESS':
+                saw_success = True
+        if bad and bad not in violations:
+            violations.append(bad)
+    if saw_success and not saw_init:
+        violations.append('<missing init permission_mode>')
+    return violations
+
+
+def audit_antigravity_fork(output: Path) -> dict:
+    """Post-hoc containment audit for Antigravity `agy` stream-json: fail closed on any non-OSK tool
+    invocation, subagent step, or unexpected permission mode."""
+    try:
+        violations = _disallowed_agy_events(output)
+    except OSError as exc:
+        return {'ok': False, 'violations': [f'<unreadable stdout: {type(exc).__name__}>']}
+    return {'ok': not violations, 'violations': violations}
+
+
+def audit_fork(harness: str, output: Path) -> dict:
+    return audit_antigravity_fork(output) if harness == 'antigravity' else audit_claude_fork(output)
+
+
+def _disallowed_tool_uses(output: Path) -> list[str]:
+    violations: list[str] = []
+    for line in output.read_text(encoding='utf-8', errors='replace').splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict):
+            continue
+        msg = row.get('message')
+        blocks = msg.get('content') if isinstance(msg, dict) else row.get('content')
+        if not isinstance(blocks, list):
+            continue
+        for blk in blocks:
+            if not isinstance(blk, dict):
+                continue
+            if blk.get('type') in ('tool_use', 'server_tool_use', 'mcp_tool_use'):
+                name = str(blk.get('name') or '') or '<unnamed>'
+                if not _fork_tool_allowed(name) and name not in violations:
+                    violations.append(name)
+    return violations
+
+
+def audit_claude_fork(output: Path) -> dict:
+    """Post-hoc containment audit (#323): fail closed on any non-OSK tool_use.
+
+    Claude Code stream-json carries no tool-output-independent proof that PreToolUse
+    blocked execution before side effects; matching `FORK_DENY_REASON` in `tool_result`
+    is spoofable by an executed tool that echoes the reason and exits non-zero.
+    """
+    try:
+        violations = _disallowed_tool_uses(output)
+    except OSError as exc:
+        return {'ok': False, 'violations': [f'<unreadable stdout: {type(exc).__name__}>']}
+    return {'ok': not violations, 'violations': violations}
+
+
+def _check_antigravity_version(version, check_verified: bool) -> None:
+    m = re.search(r'\d+\.\d+\.\d+(?:-[\w.]+)?', version.stdout or '')
+    if version.returncode or not m:
+        raise ValueError('configured agy CLI is unavailable or returned an invalid version')
+    if not check_verified:
+        return
+    ag = adapters.get('antigravity')
+    actual = m.group(0)
+    if adapters.newer(ag.fork_min_version, actual):
+        raise ValueError(
+            f'Antigravity CLI {actual} is older than minimum contained {ag.fork_min_version}; use in-session review')
+    if adapters.newer(actual, ag.fork_verified):
+        raise ValueError(
+            f'Antigravity CLI {actual} is newer than fork-verified {ag.fork_verified}; use in-session review')
+
+
+def _preflight_antigravity(source: dict, executable: str, cwd: str, env: dict,
+                           require_version: bool, timeout: float) -> str:
+    agy_gate_command()
+    if (require_version or source.get('finals')) and not valid_source_model(source.get('model')):
+        raise ValueError('actual source model is unavailable')
+    help_res = cli_query(executable, ['--help'], cwd, env, timeout)
+    help_text = (help_res.stdout or '') + (help_res.stderr or '')
+    required = ('--settings', '--input-format', '--disable-slash-commands')
+    if help_res.returncode or not all(flag in help_text for flag in required):
+        raise ValueError('configured agy CLI lacks required containment flags (--settings/--input-format); '
+                         'use in-session review')
+    return executable
+
+
+def _check_version(harness: str, executable: str, expected: str | None, cwd: str, env: dict,
+                   require_version: bool, timeout: float, *, check_verified: bool = True) -> None:
+    version = cli_query(executable, ['--version'], cwd, env, timeout)
+    if harness == 'antigravity':
+        _check_antigravity_version(version, check_verified)
+        return
+    if (version.returncode or require_version and not expected or
+            expected and not re.search(r'(?<![\w.])' + re.escape(expected) + r'(?![\w.])', version.stdout)):
+        raise ValueError('configured CLI version differs from the source harness; fork was not started')
+    if harness == 'claude' and check_verified:
+        claude = adapters.get('claude')
+        m = re.search(r'\d+\.\d+\.\d+(?:-[\w.]+)?', version.stdout or '')
+        actual = claude.parse_version(version.stdout) or (m.group(0) if m else expected)
+        if actual and adapters.newer(actual, claude.verified):
+            raise ValueError(
+                f'Claude Code {actual} is newer than fork-verified {claude.verified}; use in-session review')
+
+
 def preflight(vault: Vault, source: dict, executable: str, env: dict, *, require_version: bool = True,
-              timeout: float = 5) -> str:
+              timeout: float = 5, check_verified: bool = True) -> str:
     """Local authentication/version queries only; used by routing and rechecked before inference."""
     harness = source['harness']
     conversation_state.conversation_key(vault, harness, 'preflight')
@@ -271,10 +572,9 @@ def preflight(vault: Vault, source: dict, executable: str, env: dict, *, require
     if not cwd or not Path(cwd).is_dir():
         raise ValueError('source working directory is unavailable')
 
-    version = cli_query(executable, ['--version'], cwd, env, timeout)
-    if (version.returncode or require_version and not expected or
-            expected and not re.search(r'(?<![\w.])' + re.escape(expected) + r'(?![\w.])', version.stdout)):
-        raise ValueError('configured CLI version differs from the source harness; fork was not started')
+    _check_version(harness, executable, expected, cwd, env, require_version, timeout, check_verified=check_verified)
+    if harness == 'antigravity':
+        return _preflight_antigravity(source, executable, cwd, env, require_version, timeout)
     if harness == 'codex':
         if require_version or source.get('finals'):
             codex_overrides(source)  # turn_context is copied only after a final answer.

@@ -1128,6 +1128,9 @@ def _ag_user(content) -> str:
     return m.group(1) if m else content
 
 
+antigravity_user = _ag_user
+
+
 def _ag_final(step) -> bool:
     """A finished reply: done, with text, and no further tool call."""
     return (step is not None and step.get("type") == "PLANNER_RESPONSE" and step.get("status") == "DONE"

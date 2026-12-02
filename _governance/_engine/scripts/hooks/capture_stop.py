@@ -33,6 +33,8 @@ def _notice(host, message: str) -> None:
 
 def main() -> None:
     if os.environ.get("OSK_GROWTH_WORKER") == "1":
+        from claude_session_start import worker_silence
+        worker_silence()
         return
     host = None
     try:

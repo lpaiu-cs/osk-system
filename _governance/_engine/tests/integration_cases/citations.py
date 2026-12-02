@@ -525,3 +525,195 @@ print(json.dumps({'record': st['record'], 'refs': st['pending_refs'], 'appended'
         self.assertEqual({outcomes["first"]["index"], outcomes["second"]["index"]}, {1, 2}, outcomes)
         self.assertFalse(any((ROOT / "00_Scope/W1/_cited").glob(f".records/{conversation_capture.status(VAULT, 'claude', self.sid)['record']}*")))
         self.assertIsNone(conversation_capture.status(VAULT, "claude", self.sid)["space"])
+
+    def test_cite_userless_turn_carries_previous_user_words_and_binds_receipt(self):
+        # #442 stage 2: a turn started by a harness notice has no user words of its own.
+        # Citing it carries the nearest preceding user turn's words into `### user`, records both
+        # `turn` and `user_turn` plus the actual turn's KST `turn_date` in the header, aligns the
+        # observation line date on write, and binds the distillation receipt to the actual turn.
+        from integration_cases.support import claude_row
+        from osk import contract, distillation as D
+        prompted = lambda rows, pid, ts: [{**r, "promptId": pid, "timestamp": ts} for r in rows]
+        rows = (prompted(claude_round(self.sid, 1), "p1", "2026-10-10T10:00:00Z")
+                + [{**self.notice("n-2", "pn2"), "timestamp": "2026-10-10T16:00:00Z"},
+                   {**claude_row(self.sid, "assistant", [{"type": "text", "text": "benchmark merged score 99"}],
+                                 "after-2", "end_turn", "final-n2"), "timestamp": "2026-10-10T16:00:05Z"}])
+        self.transcript(rows)
+        st = conversation_capture.capture(VAULT, "claude", self.sid, str(self.path), self.sid, "00_Scope/W1")
+        self.assertTrue(st["ok"], st)
+        self.assertEqual(st["captured_rounds"], 2)
+        read = conversation_cite.read_turns(VAULT, st["pending_refs"], view="review")["turns"]
+        self.assertEqual([t["turn_date"] for t in read], ["2026-10-10", "2026-10-11"])
+
+        cited = conversation_cite.cite(VAULT, f"claude/{self.sid}", turn="n-2", note="benchmark merged")
+        self.assertEqual((cited["turn"], cited["user_turn"], cited["turn_date"], cited["reused"]),
+                         ("n-2", "user-1", "2026-10-11", False))
+        recalled = raw.read_round(VAULT, cited["round_ref"])
+        self.assertEqual(recalled["turn_date"], "2026-10-11")
+        self.assertIn("question 1", recalled["text"])
+        self.assertIn("benchmark merged", recalled["text"])
+        hdr = raw.cited_header(recalled["text"])
+        self.assertEqual((hdr["turn"], hdr["user_turn"], hdr["turn_date"]), ("n-2", "user-1", "2026-10-11"))
+        self.assertEqual(raw.cited_native(recalled["text"]), raw.native_ref("claude", self.sid, "n-2"))
+
+        # Re-citing reuses the round and reports the stored user_turn and turn_date.
+        again = conversation_cite.cite(VAULT, f"claude/{self.sid}", turn="n-2")
+        self.assertEqual((again["reused"], again["round_ref"], again["user_turn"], again["turn_date"]),
+                         (True, cited["round_ref"], "user-1", "2026-10-11"))
+
+        # Distillation with a wrong execution-day date gets auto-aligned and binds the review ACK to n-2.
+        body = f"Merged with score 99.\n\n# 관측\n\n- 2026-12-01 · `{cited['coordinate']}` · 지지 — benchmark merged"
+        saved = D.create_node(VAULT, {"key": self.sid + "-n2", "sources": [cited["round_ref"]], "hub": "W1"},
+                              title=self.sid + "-n2", summary="merged score 99", body=body,
+                              drafter="test-model", space="00_Scope/W1")
+        self.assertEqual(saved["distillation"]["status"], "complete")
+        self.assertEqual(saved["observation_dates_adjusted"],
+                         [{"coordinate": cited["coordinate"], "was": "2026-12-01", "fixed": "2026-10-11"}])
+        saved_body = contract.parse(ROOT / saved["path"]).body
+        self.assertIn(f"- 2026-10-11 · `{cited['coordinate']}` · 지지 — benchmark merged", saved_body)
+        conversation_review.acknowledge(VAULT, "claude", self.sid, st["through"], "preserved",
+                                        "Merged result recorded.", [{"key": self.sid + "-n2"}])
+        self.assertEqual(conversation_review.review_status(VAULT, "claude", self.sid, st["through"])["status"], "complete")
+
+        # A conversation whose very first turn has no user words refuses cleanly.
+        sid0 = self.sid + "-first-notice"
+        p0 = Path(TMP.name) / (sid0 + ".jsonl")
+        notice0 = {**claude_row(sid0, "user", "<task-notification><status>done</status></task-notification>", "n-0"),
+                   "promptId": "pn0", "timestamp": "2026-10-10T10:00:00Z"}
+        reply0 = {**claude_row(sid0, "assistant", [{"type": "text", "text": "only notice"}],
+                               "a-0", "end_turn", "f-0"), "timestamp": "2026-10-10T10:00:01Z"}
+        p0.write_text("".join(json.dumps(r) + "\n" for r in (notice0, reply0)), encoding="utf-8")
+        conversation_capture.capture(VAULT, "claude", sid0, str(p0), sid0, "00_Scope/W1")
+        with self.assertRaisesRegex(ValueError, "no earlier user turn"):
+            conversation_cite.cite(VAULT, f"claude/{sid0}", turn="n-0")
+
+    def test_turn_dates_across_codex_antigravity_and_kiro(self):
+        # Codex UUIDv7 (UTC 2025-10-14T16:00:00Z -> KST 2025-10-15) and non-UUIDv7 with row timestamp.
+        sid_c = self.sid + "-cxdate"
+        uuidv7 = "0199e3c4-5c00-7000-8000-000000000001"
+        expected_v7 = conversation_capture.epoch_to_kst_date(int(uuidv7.replace("-", "")[:12], 16) / 1000)
+        t1 = [{**r, "payload": {**r["payload"], "turn_id": uuidv7} if "turn_id" in r["payload"] else r["payload"]}
+              for r in codex_round(1)]
+        t2 = [{**r, "timestamp": "2026-10-20T15:30:00Z"} for r in codex_round(2)]
+        p_c = Path(TMP.name) / (sid_c + ".jsonl")
+        p_c.write_text("".join(json.dumps(r) + "\n" for r in ([{"type": "session_meta", "payload": {"id": sid_c}}] + t1 + t2)),
+                       encoding="utf-8")
+        st_c = conversation_capture.capture(VAULT, "codex", sid_c, str(p_c), sid_c, "00_Scope/W1")
+        self.assertTrue(st_c["ok"], st_c)
+        c1 = conversation_cite.cite(VAULT, f"codex/{sid_c}", turn=uuidv7)
+        c2 = conversation_cite.cite(VAULT, f"codex/{sid_c}", turn="turn-2")
+        self.assertEqual((c1["turn_date"], c2["turn_date"]), (expected_v7, "2026-10-21"))
+
+        # Antigravity USER_INPUT created_at (including rewind keeping the later created_at).
+        sid_a = self.sid + "-agdate"
+        step = lambda i, typ, text, ts: {"step_index": i, "source": "x", "type": typ, "status": "DONE",
+                                         "content": text, "created_at": ts}
+        p_a = self.antigravity(sid_a, [step(0, "USER_INPUT", "<USER_REQUEST>\nold\n</USER_REQUEST>", "2026-10-01T01:00:00Z"),
+                                       step(1, "PLANNER_RESPONSE", "r1", "2026-10-01T01:00:01Z"),
+                                       step(0, "USER_INPUT", "<USER_REQUEST>\nrewound\n</USER_REQUEST>", "2026-10-05T16:00:00Z"),
+                                       step(1, "PLANNER_RESPONSE", "r2", "2026-10-05T16:00:01Z")])
+        st_a = conversation_capture.capture(VAULT, "antigravity", sid_a, str(p_a), sid_a, "00_Scope/W1")
+        self.assertTrue(st_a["ok"], st_a)
+        ca = conversation_cite.cite(VAULT, f"antigravity/{sid_a}", turn="0")
+        self.assertEqual(ca["turn_date"], "2026-10-06")
+
+        # Kiro turn_start timestamp.
+        sid_k = self.sid + "-kirodate"
+        kdir = Path(TMP.name) / "kiro" / "ws" / sid_k
+        kdir.mkdir(parents=True, exist_ok=True)
+        p_k = kdir / "messages.jsonl"
+        krows = [{"id": "r1", "timestamp": "2026-09-27T15:00:00Z", "payload": {"type": "user", "content": "hi"}},
+                 {"id": "r2", "timestamp": "2026-09-27T15:00:01Z", "payload": {"type": "turn_start", "executionId": "ex-1"}},
+                 {"id": "r3", "timestamp": "2026-09-27T15:00:02Z", "payload": {"type": "assistant", "operationType": "Say", "content": "ok", "executionId": "ex-1"}},
+                 {"id": "r4", "timestamp": "2026-09-27T15:00:03Z", "payload": {"type": "turn_end", "stopReason": "end_turn", "executionId": "ex-1"}}]
+        p_k.write_text("".join(json.dumps(r) + "\n" for r in krows), encoding="utf-8")
+        st_k = conversation_capture.capture(VAULT, "kiro", sid_k, str(p_k), sid_k, "00_Scope/W1")
+        self.assertTrue(st_k["ok"], st_k)
+        ck = conversation_cite.cite(VAULT, f"kiro/{sid_k}", turn="ex-1")
+        self.assertEqual(ck["turn_date"], "2026-09-28")
+
+    def test_claude_fork_cite_reuses_other_record_and_binds_review_and_discover(self):
+        # #442 stage 3-2: secondary fallback in cite_round reuses an existing cited round from
+        # another record when (claude, 36-char UUID, user_sha256) matches, without duplicating
+        # the record. Both distillation.discover and conversation_review.acknowledge accept it.
+        import uuid as _uuid
+        from osk import distillation as D
+        parent, child, diff = self.sid + "-fp", self.sid + "-fc", self.sid + "-fd"
+        self.forget(parent, child, diff)
+        rows = claude_round(parent, 1)
+        for r in rows:
+            r["uuid"] = str(_uuid.uuid5(_uuid.NAMESPACE_URL, self.sid + "-fork-" + r["uuid"]))
+            r["timestamp"] = "2026-10-12T05:00:00Z"
+        uid = rows[0]["uuid"]
+        p_parent = Path(TMP.name) / f"{parent}.jsonl"
+        p_child = Path(TMP.name) / f"{child}.jsonl"
+        p_diff = Path(TMP.name) / f"{diff}.jsonl"
+        # Capture child BEFORE parent, and give parent a distinct first turn so _inherited_rounds does not link them.
+        p_child.write_text("".join(json.dumps(dict(r, sessionId=child)) + "\n" for r in rows), encoding="utf-8")
+        st_child = conversation_capture.capture(VAULT, "claude", child, str(p_child), child, "00_Scope/W1")
+        self.assertEqual((st_child["inherited_rounds"], st_child["captured_rounds"]), (0, 1))
+        p_head = claude_round(parent, 90)
+        for r in p_head:
+            r["uuid"] = str(_uuid.uuid5(_uuid.NAMESPACE_URL, self.sid + "-phead-" + r["uuid"]))
+            r["timestamp"] = "2026-10-12T04:59:00Z"
+        p_parent.write_text("".join(json.dumps(r) + "\n" for r in (p_head + rows)), encoding="utf-8")
+        st_parent = conversation_capture.capture(VAULT, "claude", parent, str(p_parent), parent, "00_Scope/W1")
+        self.assertTrue(st_parent["ok"], st_parent)
+
+        # Parent cites the turn first.
+        c_parent = conversation_cite.cite(VAULT, f"claude/{parent}", turn=uid, note="parent gist")
+        self.assertFalse(c_parent["reused"])
+        # Child cites the same UUID with identical user words -> reuses parent's record round!
+        c_child = conversation_cite.cite(VAULT, f"claude/{child}", turn=uid, note="child gist")
+        self.assertTrue(c_child["reused"], c_child)
+        self.assertEqual(c_child["round_ref"], c_parent["round_ref"])
+        self.assertEqual(c_child["coordinate"], c_parent["coordinate"])
+        self.assertIsNone(raw.locate_record(VAULT, conversation_state.record_name("claude", child)))
+
+        # Different user words under the same UUID must NOT reuse parent's round,
+        # AND distillation.discover must NOT advertise parent/child's un-ACKable proof before diff cites.
+        d_head = claude_round(diff, 91)
+        for r in d_head:
+            r["uuid"] = str(_uuid.uuid5(_uuid.NAMESPACE_URL, self.sid + "-dhead-" + r["uuid"]))
+            r["timestamp"] = "2026-10-12T04:59:00Z"
+        rows_diff = json.loads(json.dumps([dict(r, sessionId=diff) for r in rows]))
+        rows_diff[0]["message"]["content"] = "completely different words"
+        p_diff.write_text("".join(json.dumps(r) + "\n" for r in (d_head + rows_diff)), encoding="utf-8")
+        st_diff = conversation_capture.capture(VAULT, "claude", diff, str(p_diff), diff, "00_Scope/W1")
+        self.assertTrue(st_diff["ok"], st_diff)
+
+        # Child distills using the reused round: discover finds it for child (same user_sha256),
+        # does NOT return it for diff (different user_sha256), and child ACK accepts it!
+        dkey = self.sid + "-fork-distill"
+        self.addCleanup(D._job_path(VAULT, dkey).unlink, missing_ok=True)
+        saved = D.create_node(VAULT, {"key": dkey, "sources": [c_child["round_ref"]], "hub": "W1"},
+                              title=self.sid + "-fork-node", summary="reused fork evidence",
+                              body=evidenced("Preserved via reused fork citation.", c_child["round_ref"]),
+                              drafter="test-model", space="00_Scope/W1")
+        self.assertEqual(saved["distillation"]["status"], "complete", saved)
+        disc_child = D.discover(VAULT, st_child["pending_refs"])
+        self.assertTrue(any(p["key"] == dkey for p in disc_child["proofs"]), disc_child)
+        disc_diff = D.discover(VAULT, st_diff["pending_refs"])
+        self.assertFalse(any(p["key"] == dkey for p in disc_diff["proofs"]), disc_diff)
+        conversation_review.acknowledge(VAULT, "claude", child, st_child["through"], "preserved",
+                                        "Preserved via reused fork round.", [{"key": dkey}])
+        self.assertEqual(conversation_review.review_status(VAULT, "claude", child, st_child["through"])["status"],
+                         "complete")
+
+        # Now diff cites its own changed turn -> creates its own round instead of reusing parent's.
+        c_diff = conversation_cite.cite(VAULT, f"claude/{diff}", turn=uid)
+        self.assertFalse(c_diff["reused"], c_diff)
+        self.assertNotEqual(c_diff["round_ref"], c_parent["round_ref"])
+
+        # Antigravity numeric step IDs ("0") must NEVER cross-reuse across conversations.
+        ag1, ag2 = self.sid + "-ag1", self.sid + "-ag2"
+        step = lambda i, typ, text: {"step_index": i, "source": "x", "type": typ, "status": "DONE",
+                                     "content": text, "created_at": "2026-10-12T05:00:00Z"}
+        for ag in (ag1, ag2):
+            pa = self.antigravity(ag, [step(0, "USER_INPUT", "<USER_REQUEST>\nsame text\n</USER_REQUEST>"),
+                                       step(1, "PLANNER_RESPONSE", "ok")])
+            self.assertTrue(conversation_capture.capture(VAULT, "antigravity", ag, str(pa), ag, "00_Scope/W1")["ok"])
+        ca1 = conversation_cite.cite(VAULT, f"antigravity/{ag1}", turn="0")
+        ca2 = conversation_cite.cite(VAULT, f"antigravity/{ag2}", turn="0")
+        self.assertFalse(ca2["reused"])
+        self.assertNotEqual(ca1["round_ref"], ca2["round_ref"])

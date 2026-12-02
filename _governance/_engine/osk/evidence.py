@@ -11,6 +11,7 @@ Mechanism §8 9항(줄과 좌표의 형식)·§6-1 4항(검증기)·§9 8항(회
 from __future__ import annotations
 
 import re
+from collections import Counter
 
 from .core import posix_rel
 from . import graph, placement, raw, rechecks, roots
@@ -143,3 +144,75 @@ def leftovers(derived, idx: "graph.Index | None" = None) -> list[str]:
         elif idx is not None and ("/" in name or name in idx.nonnode) and idx.resolve(name)[0] == "nonnode":
             out.append(str(ref))
     return out
+
+
+def valid_round_span(m, have) -> range | None:
+    """실제 기록에 존재하는 라운드 집합(`have`) 안에 닫힌 유효 범위만 `range`로 돌려준다.
+    `#1–100000000` 같은 비정상 범위가 검증 전에 무제한 전개되는 것을 막는다(#442)."""
+    if m is None or not have:
+        return None
+    first, last = int(m["first"]), int(m["last"] or m["first"])
+    if last < first or first not in have or last not in have or last - first + 1 > len(have):
+        return None
+    span = range(first, last + 1)
+    return span if all(n in have for n in span) else None
+
+
+def round_dates(vault: Vault, coord: str, records: raw.Records | None = None) -> list[str]:
+    """라운드 좌표가 가리키는 모든 라운드의 `turn_date` 목록(#442). 하나라도 `turn_date`가
+    없으면 빈 목록을 돌려준다 — 구판 인용·옛 `_raw/` 라운드는 강제하지 않는다."""
+    if kind(coord) != "round":
+        return []
+    m = raw.ROUND.match(coord)
+    if m is None:
+        return []
+    records = records or raw.Records(vault)
+    try:
+        path = records.file(m["record"])
+        rd = records.round_dates(path)
+    except (OSError, ValueError):
+        return []
+    span = valid_round_span(m, rd)
+    return [rd[n] for n in span] if span is not None else []
+
+
+def check_date(vault: Vault, day: str, coord: str, records: raw.Records | None = None) -> str | None:
+    """관측 줄의 날짜가 인용 라운드 머리말의 `turn_date`와 맞는가(#442)."""
+    dates = round_dates(vault, coord, records)
+    if not dates:
+        return None
+    lo, hi = min(dates), max(dates)
+    if lo <= day <= hi:
+        return None
+    want = lo if lo == hi else f"{lo}..{hi}"
+    return f"관측 날짜 불일치: `{coord}`는 {want} 턴인데 {day}로 적혀 있다"
+
+
+def sync_round_dates(vault: Vault, body: str, records: raw.Records | None = None, *,
+                     previous_body: str | None = None) -> tuple[str, list[dict]]:
+    """관측 절의 라운드 줄 날짜를 인용 머리말의 `turn_date`로 맞춘다(#442).
+    `previous_body`가 있으면 이미 있던 줄은 건드리지 않고 이번에 새로 더하거나 고친 줄만
+    맞춰 기존 증류 영수증을 깨뜨리지 않는다."""
+    span = rechecks.evidence_span(body)
+    if span is None:
+        return body, []
+    records = records or raw.Records(vault)
+    prior = Counter(line for line, m in scan(previous_body) if m) if previous_body is not None else None
+    head, section = body[:span[0]], body[span[0]:]
+    raw_lines = section.split("\n")
+    out, changed = [raw_lines[0]], []
+    for raw_line in raw_lines[1:]:
+        cr = "\r" if raw_line.endswith("\r") else ""
+        line = raw_line[:-1] if cr else raw_line
+        m = LINE.match(line)
+        if m and prior is not None and prior.get(line, 0) > 0:
+            prior[line] -= 1
+        elif m:
+            day, coord = m.group(1), m.group(2)
+            dates = round_dates(vault, coord, records)
+            if dates and not (min(dates) <= day <= max(dates)):
+                fixed = max(dates)
+                line = f"- {fixed}" + line[len(f"- {day}"):]
+                changed.append({"coordinate": coord, "was": day, "fixed": fixed})
+        out.append(line + cr)
+    return (head + "\n".join(out), changed) if changed else (body, [])

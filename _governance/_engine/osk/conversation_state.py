@@ -34,6 +34,13 @@ def state_lock(vault: Vault, harness: str, conversation_id: str):
     return locked_path(state_path(vault, harness, conversation_id))
 
 
+def find_by_id(vault: Vault, conversation_id: str) -> list[str]:
+    """로컬 상태 파일 중 `conversation_id`와 일치하는 하네스 목록을 돌려준다."""
+    if not isinstance(conversation_id, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,160}", conversation_id):
+        return []
+    return [h for h in adapters.NAMES if state_path(vault, h, conversation_id).is_file()]
+
+
 @contextmanager
 def locked_path(p: Path):
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -193,13 +200,45 @@ def range_text(s: dict, refs) -> str:
     return f"{'·'.join(map(str, pos))}번째 턴 {len(refs)}개({total})"
 
 
+def deduped_refs(s: dict) -> set[str]:
+    """다른 대화에서 같은 (UUID, 해시)로 이미 검토돼 작업자 없이 닫은 턴 좌표 집합(#442).
+    저장된 `hash`가 있으면 현재 추적 중인 턴의 해시와 일치할 때만 유효하다."""
+    raw_map = s.get("deduped") or {}
+    if not raw_map:
+        return set()
+    hashes = {r["ref"]: r.get("hash") for r in s.get("rounds", []) if isinstance(r, dict) and "ref" in r}
+    return {ref for ref, info in raw_map.items()
+            if ref in hashes and (not isinstance(info, dict) or not info.get("hash") or info["hash"] == hashes[ref])}
+
+
+def advance_deduped(s: dict) -> int:
+    """`reviewed_count` 바로 뒤에 이어진 `deduped` 턴을 커서로 건너뛴다(#442).
+    끝까지 닫혔으면 프롬프트·응답 성장 계수도 함께 맞춘다."""
+    deduped = deduped_refs(s)
+    if not deduped:
+        return 0
+    start = s["reviewed_count"]
+    rs = s["rounds"]
+    while s["reviewed_count"] < len(rs) and rs[s["reviewed_count"]]["ref"] in deduped:
+        s["reviewed_count"] += 1
+    advanced = s["reviewed_count"] - start
+    if advanced and s["reviewed_count"] == len(rs) and not s.get("repair_pending"):
+        s["reviewed_prompt_count"] = s["prompt_count"]
+        if s.get("response_growth"):
+            s["response_growth"]["attempted_count"] = s["response_growth"]["count"]
+    return advanced
+
+
 def review_refs(s: dict, through: str) -> list:
     """The turns a review of `through` covers — what its ACK closes and its batch read shows."""
     snap = s["snapshots"].get(through)
     repair = s.get("repair_pending", {}).get(through)
     if not snap or snap["count"] <= s["reviewed_count"] and not repair:
         raise ValueError("through is not an unreviewed snapshot of this conversation")
-    return list(repair["refs"]) if repair else [r["ref"] for r in s["rounds"][s["reviewed_count"]:snap["count"]]]
+    if repair:
+        return list(repair["refs"])
+    deduped = deduped_refs(s)
+    return [r["ref"] for r in s["rounds"][s["reviewed_count"]:snap["count"]] if r["ref"] not in deduped]
 
 
 def notice_once(vault: Vault, harness: str, conversation_id: str, text: str, *, settled: bool = False) -> bool:

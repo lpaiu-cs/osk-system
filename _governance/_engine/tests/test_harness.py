@@ -158,7 +158,7 @@ try:
 except conversation_capture.SubagentEvent as exc:
     assert 'Codex subagent' in str(exc), exc
 
-assert harness.NAMES == ('claude', 'codex', 'kiro', 'antigravity') and harness.fork_names() == ('claude', 'codex')
+assert harness.NAMES == ('claude', 'codex', 'kiro', 'antigravity') and harness.fork_names() == ('claude', 'codex', 'antigravity')
 try:
     conversation_state.conversation_key(VAULT, 'gemini', 'x')
     raise AssertionError('unknown harness accepted')
@@ -332,7 +332,7 @@ assert runs.read(VAULT)['overview'] == {}, 'overview without a session was recor
 out = M.overview(session='proj')
 assert 'session_scope' in out and not set(out) - {'clusters', 'open_cases', 'broken', 'nodes', 'engine_rev',
                                                   'engine_stale', 'engine_disk_rev', 'engine_observed_at',
-                                                  'rechecks', 'update', 'session_scope', 'bindings'}, out
+                                                  'rechecks', 'update', 'session_scope', 'bindings', 'moc'}, out
 assert out['bindings'] == {'scopes': [], 'primary': None, 'undetermined': False}, out   # 결속 집합(Mechanism §6-2 6항)
 assert runs.read(VAULT)['overview']['proj'] >= runs.read(VAULT)['runs']['claude/start']['at']
 # Blocks a hook folded for its host's limit come back by name (osk.hook_text).
@@ -802,7 +802,7 @@ given = {'conversationId': sid, 'workspacePaths': [str(proj)], 'transcriptPath':
 out = json.loads(hook('claude_session_start.py', given))
 text = out['injectSteps'][0]['systemMessage']['systemMessage']
 assert text.startswith(f'[osk 세션 시작 — session="proj" · conversation="antigravity/{sid}"]'), text
-assert 'Antigravity has no subscription fork' in text, text
+assert 'subscription fork CLI is not configured' in text, text
 # PreInvocation runs before every model call: only the first after an input is osk's input.
 before = conversation_capture.status(VAULT, 'antigravity', sid)['prompt_count']
 assert hook('claude_prompt_submit.py', {**given, 'invocationNum': 3, 'initialNumSteps': 11}) == '{}'
@@ -856,7 +856,7 @@ got = {i['check']: i for i in rep['hosts'][0]['items']}
 assert got['MCP']['level'] == 'ok', got
 assert all(got[f'훅 {n}']['level'] == 'ok' for n in ('SessionStart', 'PreInvocation', 'Stop')), got
 assert got['판본']['level'] == 'info', got
-assert 'fork' not in got, got
+assert got['fork']['level'] == 'info', got
 # #432: normalize maps lastUserInput -> prompt, ambient_session reads ANTIGRAVITY_CONVERSATION_ID,
 # and ANTIGRAVITY_LS_VERSION is recorded in runs for doctor version checks.
 norm = harness.normalize({'conversationId': sid, 'workspacePaths': [str(proj)], 'lastUserInput': 'hello'})
@@ -888,6 +888,99 @@ con.close()
 assert hook('claude_session_start.py', {**given, 'conversationId': sub_sid, 'transcriptPath': str(sub_tx)},
             ANTIGRAVITY_CONVERSATION_ID=sub_sid) == '{}'
 assert not conversation_state.state_path(VAULT, 'antigravity', sub_sid).exists()
+# v6.2: Antigravity background conversation review via agy CLI (contained, exact source model, no KV-cache inheritance).
+from osk import growth_reviews, response_growth, worker_preflight
+ag_prof = response_growth.profile(VAULT, str(transcript), 'antigravity', sid)
+assert ag_prof['finals'] == ['0'] and not ag_prof['active'] and ag_prof['last_successful'], ag_prof
+ag_prof['cwd'] = str(root)
+fake_agy = root / 'agy.py'
+fake_agy.write_text('import sys; print("1.5.21")', encoding='utf-8')
+def _fake_agy_query(exe, args, *a, **kw):
+    if args == ['--version']:
+        return subprocess.CompletedProcess([exe, *args], 0, '1.5.21\n', '')
+    return subprocess.CompletedProcess([exe, *args], 0, '--settings --input-format --disable-slash-commands\n', '')
+with mock.patch.object(worker_preflight, 'cli_query', side_effect=_fake_agy_query):
+    cmd = response_growth.command(VAULT, {**ag_prof, 'model': 'gemini-4-hydrogen-medium'}, str(fake_agy), {})
+    try:
+        response_growth.command(VAULT, {**ag_prof}, str(fake_agy), {})
+        raise AssertionError('missing Antigravity model was accepted')
+    except ValueError as exc:
+        assert 'actual source model is unavailable' in str(exc), exc
+    try:
+        response_growth.command(VAULT, {**ag_prof, 'model': 'bad model!'}, str(fake_agy), {})
+        raise AssertionError('invalid Antigravity model was accepted')
+    except ValueError as exc:
+        assert 'actual source model is unavailable' in str(exc), exc
+assert '--input-format' in cmd and '--output-format' in cmd and 'stream-json' in cmd and '--model' in cmd, cmd
+assert '--settings' in cmd and worker_preflight.AGY_FORK_SETTINGS in cmd and '--disable-slash-commands' in cmd, cmd
+assert '--dangerously-skip-permissions' not in cmd and '--mode' not in cmd, cmd
+ag_out = root / 'agy_out.jsonl'
+ag_out.write_text('{"event":"result","result":{"status":"SUCCESS","response":"{\\"osk_reviews\\":{\\"manifest\\":\\"m1\\"}}","usage":{"input_tokens":1000,"cache_read_tokens":0,"output_tokens":50}}}\n', encoding='utf-8')
+ag_usage = response_growth.cache_usage(ag_out, {'harness': 'antigravity'})
+assert ag_usage['measured'] and ag_usage['input_tokens'] == 1000 and ag_usage['cached_input_tokens'] == 0, ag_usage
+assert growth_reviews._final_packet(ag_out) == {'osk_reviews': {'manifest': 'm1'}}
+''')
+
+    def test_session_start_injects_adaptive_moc_and_folds_below_scope_memory(self):
+        self.check_case(r'''
+from osk import scope_memory, write
+from osk.hook_text import assemble
+proj = root.parent / 'moc-proj'
+proj.mkdir()
+write.set_primary(VAULT, 'moc-proj', 'W1', 'fixture')
+write.update_node(VAULT, 'W1', summary='W1의 훅·검색·기억 경계 허브')
+write.create_node(VAULT, 'Alpha rule', 'Alpha summary', 'Alpha body', 'gpt-6-astra', space='00_Scope/W1')
+write.create_node(VAULT, 'Beta constraint', 'Beta summary', 'Beta body', 'gpt-6-astra', space='00_Scope/W1')
+write.create_node(VAULT, 'Gamma decision', 'Gamma summary', 'Gamma body', 'gpt-6-astra', space='00_Scope/W1')
+(VAULT.root / VAULT.domain / 'Tech').mkdir(parents=True, exist_ok=True)
+write.create_node(VAULT, 'Tech', '공통 엔지니어링 계약과 검증 패턴', 'Domain body',
+                  'gpt-6-astra', space=f'{VAULT.domain}/Tech')
+scope_memory.replace(VAULT, 'moc-proj', text='현재 판본 v6.2-devel · 핵심 운용 규칙 ' + ('규칙 ' * 120))
+def hook(name, payload):
+    r = subprocess.run([py, str(tested_hooks / name)], input=json.dumps(payload).encode('utf-8'),
+                       capture_output=True, timeout=120, env=dict(os.environ), cwd=str(proj))
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout.decode('utf-8'))
+claude_t = claude_home / 'projects' / 'p' / 'moc1.jsonl'
+out = hook('claude_session_start.py', {'session_id': 'moc1', 'transcript_path': str(claude_t),
+                                       'cwd': str(proj), 'hook_event_name': 'SessionStart', 'source': 'startup'})
+ctx = out['hookSpecificOutput']['additionalContext']
+assert f'[osk 지도 — {VAULT.scope}/W1]' in ctx, ctx
+assert '[hub · 3 nodes] "W1" — W1의 훅·검색·기억 경계 허브' in ctx, ctx
+assert '  - Alpha rule' in ctx, ctx
+assert f'[{VAULT.domain}]' in ctx and '[hub · 0 nodes] "Tech"' in ctx, ctx
+# Tight budget (Kiro-like): primary scope_memory (keep=95) stays while MOC (keep=78) folds whole.
+sys.path.insert(0, str(tested_hooks))
+import claude_session_start as start
+blocks, _ = start._start_blocks(VAULT, {}, 'moc-proj', None, None, [], write.bindings(VAULT, 'moc-proj'))
+moc_b = next(b for b in blocks if b.name == 'moc')
+mem_b = next(b for b in blocks if b.name == 'memory')
+boot_b = next(b for b in blocks if b.name == 'bootstrap')
+assert mem_b.keep > moc_b.keep and 75 <= moc_b.keep <= 85, (mem_b.keep, moc_b.keep)
+tight_budget = len(boot_b.text) + len(mem_b.text) + len(moc_b.text) - 20
+assembled, folded = assemble(blocks, tight_budget, session='moc-proj')
+assert 'moc' in folded and 'memory' not in folded, folded
+assert '지식 지도(MOC)' in assembled and 'overview(session="moc-proj")' in assembled, assembled
+# Deduplication: folding MOC alongside multiple overview:organization blocks emits one overview(...) call.
+from osk.hook_text import Block
+dedup_text, dedup_folded = assemble([
+    boot_b,
+    Block('moc', 'X' * 500, 78, label='지식 지도(MOC)', pull='overview:'),
+    Block('bindings', 'Y' * 500, 65, label='결속', pull='overview:organization'),
+    Block('org', 'Z' * 500, 60, label='조직', pull='overview:organization'),
+], len(boot_b.text) + 250, session='moc-proj')
+assert dedup_folded == {'moc', 'bindings', 'org'}, dedup_folded
+dedup_footer = dedup_text.split('[osk 접음', 1)[1]
+assert dedup_footer.count('overview(') == 1 and 'include=["organization"]' in dedup_footer, dedup_text
+# P2 regression: calling the pull target `overview(session=...)` actually restores the exact folded MOC
+# for both bound and unbound sessions (expanded nodes + Domain top-level hubs).
+sys.path.insert(0, str(tested_hooks.parents[1]))
+import mcp_server as M
+from osk import organization
+restored = M.overview(session='moc-proj')
+assert restored.get('moc') == moc_b.text, (restored.get('moc'), moc_b.text)
+unbound_ov = M.overview(session='unbound-proj')
+assert unbound_ov.get('moc') == organization.scope_moc(VAULT, None), unbound_ov
 ''')
 
 

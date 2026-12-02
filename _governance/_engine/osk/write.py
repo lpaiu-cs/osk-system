@@ -36,7 +36,7 @@ from pathlib import Path
 
 from .core import (ID_RE, ledger_append, ledger_read, mutation_lock, new_node_id, now_kst, posix_rel,
                    resolve_in_root, sha256_bytes, sha256_file)
-from . import (approvals, cluster_gate, contract, evictions, graph, node_checks, nodefile, prose, raw, rechecks,
+from . import (approvals, cluster_gate, contract, evictions, evidence, graph, node_checks, nodefile, prose, raw, rechecks,
                workspaces, placement)
 from .contract import as_list, stored_edges
 from .errors import WriteError
@@ -146,10 +146,52 @@ def _unwired(vault: Vault, path: Path, idx) -> list[dict]:
     return out
 
 
+def _check_title_unique(dest_dir: Path, title: str, idx) -> None:
+    """전역 유일성과 이식성 키 충돌 검사 — 같은 이름·대소문자만 다른 이름이 군집에 섞이지 않게 한다."""
+    if title in idx.names:
+        raise WriteError(
+            f"같은 이름의 노드가 이미 있다: {title} — 생성하면 중복 후보가 된다")
+    pkey = portable_name_key(title)
+    gclash = next((s for s in idx.names if portable_name_key(s) == pkey), None)
+    if gclash is not None:
+        raise WriteError(
+            f"이식성 기준으로 같은 이름의 노드가 이미 있다: {gclash} — "
+            f"대소문자나 유니코드 정규화만 다른 이름은 NTFS·APFS에서 같은 "
+            f"경로가 된다. 한 군집으로 모이면 한쪽이 덮인다")
+    clash = name_collision(dest_dir, title)
+    if clash is not None:
+        raise WriteError(
+            f"같은 군집에 이미 있는 이름이다: {clash} — 대소문자나 유니코드 "
+            f"정규화만 다른 이름은 NTFS·APFS에서 **같은 경로**가 되어 그 기기의 "
+            f"체크아웃에서 충돌한다(한쪽만 남는다)")
+
+
+def _sync_update_body(vault: Vault, n, name: str, body: str | None, old_text: str | None,
+                      new_text: str | None) -> tuple[str | None, list[dict]]:
+    if old_text is not None:
+        body = _anchored_body(n, name, old_text, new_text)
+    if body is None:
+        return None, []
+    return evidence.sync_round_dates(vault, body, previous_body=n.body)
+
+
+def _clean_summary(summary, raw_summary: bool = False):
+    return summary.strip() if isinstance(summary, str) and not raw_summary else summary
+
+
+def _apply_summary(meta: dict, summary, raw_summary: bool = False) -> tuple[bool, str | None]:
+    cleaned = _clean_summary(summary, raw_summary)
+    if cleaned is not None and str(meta.get("summary")) != cleaned:
+        prev = str(meta.get("summary"))
+        meta["summary"] = cleaned
+        return True, prev
+    return False, None
+
+
 def create_node_locked(vault: Vault, title: str, summary: str, body: str, drafter: str,
                 session: str | None = None, space: str | None = None,
                 edges: dict | None = None, settle: str | None = None, *, _before_write=None,
-                _identity=None, _legacy_raw=False, _idx=None) -> dict:
+                _identity=None, _legacy_raw=False, _raw_summary=False, _idx=None) -> dict:
     """노드 생성. id·시각은 **서버 전속**이고 author는 `agent` 고정이다(D5).
     space가 없으면 세션 라우팅으로 착지를 정하고, 라우팅이 없으면 space를
     요구한 뒤 성공 시 그 scope로 세션을 확정한다."""
@@ -203,38 +245,19 @@ def create_node_locked(vault: Vault, title: str, summary: str, body: str, drafte
             "새 군집의 첫 노드는 허브 노드다 — 쓰지 않았다",
             [f"`{dest_dir.name}` 군집이 비어 있다. 먼저 군집과 동명의 "
              f"허브 노드 `{dest_dir.name}`을(를) 만들어 이 군집이 무엇인지 "
-             f"서술하고, 그 다음 이 노드를 만들어 허브에서 닿게 하라 "
+             f"서술하고(summary에는 '하위 군집' 같은 상투어 대신 하위 주제어를 적는다), 그 다음 이 노드를 만들어 허브에서 닿게 하라 "
              f"(헌법 3조 8항 · 시행령 §3 6항)"])
 
     # 이름 색인 하나로 끝난다 — 구판의 `nodes ∪ broken`과 **같은 집합**임이
     # 1,809·10,000 노드 양쪽에서 차집합 공집합으로 검증됐다(심의 실측).
     # 이 검사 때문에 전 노드를 열 이유가 없다.
-    if title in idx.names:
-        raise WriteError(
-            f"같은 이름의 노드가 이미 있다: {title} — 생성하면 중복 후보가 된다")
-    # 전역 유일성도 **이식성 키**로 본다. 정확 일치만 보면 `Foo`와 `foo`가
-    # 다른 군집에 함께 서고, 그 둘을 한 군집으로 옮기는 순간 대소문자를
-    # 접는 파일시스템에서 한쪽이 조용히 덮인다(`move_nodes`). 제목이
-    # 전역에서 유일하다는 계약(Mechanism §8 2항)은 "모든 기기에서"여야 한다.
-    pkey = portable_name_key(title)
-    gclash = next((s for s in idx.names if portable_name_key(s) == pkey),
-                  None)
-    if gclash is not None:
-        raise WriteError(
-            f"이식성 기준으로 같은 이름의 노드가 이미 있다: {gclash} — "
-            f"대소문자나 유니코드 정규화만 다른 이름은 NTFS·APFS에서 같은 "
-            f"경로가 된다. 한 군집으로 모이면 한쪽이 덮인다")
-    clash = name_collision(dest_dir, title)
-    if clash is not None:
-        raise WriteError(
-            f"같은 군집에 이미 있는 이름이다: {clash} — 대소문자나 유니코드 "
-            f"정규화만 다른 이름은 NTFS·APFS에서 **같은 경로**가 되어 그 기기의 "
-            f"체크아웃에서 충돌한다(한쪽만 남는다)")
+    _check_title_unique(dest_dir, title, idx)
 
+    body, date_adjusted = evidence.sync_round_dates(vault, body)
     now = _identity["created"] if _identity else now_kst()
     meta = {"id": _identity["id"] if _identity else new_node_id(),
             "created": now, "updated": now,
-            "author": "agent", "drafter": drafter, "summary": summary}
+            "author": "agent", "drafter": drafter, "summary": _clean_summary(summary, _raw_summary)}
     for pred, tg in (edges or {}).items():
         meta[pred] = _as_links(vault, pred, _merge_edges(vault, [], tg, idx), legacy_raw=_legacy_raw)
     data, errs = node_checks.validate_render(vault, path, meta, body, idx)
@@ -271,6 +294,7 @@ def create_node_locked(vault: Vault, title: str, summary: str, body: str, drafte
             "path": posix_rel(path, vault.root), "id": meta["id"],
             "new_hash": sha256_bytes(data),
             "bound_scope": bound_now, **receipt,
+            **({"observation_dates_adjusted": date_adjusted} if date_adjusted else {}),
             **node_checks.reference_feedback(vault, path, meta, body, idx)}
     result.update(rechecks.after_write(vault, idx, path, meta))
     return evictions.after_node_write(vault, result, settle, "node", title)
@@ -566,7 +590,7 @@ def update_node_locked(vault: Vault, name: str, body: str | None = None,
                 old_text: str | None = None,
                 new_text: str | None = None, settle: str | None = None,
                 rechecked: list | None = None, *, _before_write=None,
-                _stamp=None, _legacy_raw=False, _seen=None, _idx=None) -> dict:
+                _stamp=None, _legacy_raw=False, _raw_summary=False, _seen=None, _idx=None) -> dict:
     """본문·summary·엣지 수정. 엣지는 **델타**이므로 서버가 잠금 안에서 현재
     상태에 적용한다 — 낡은 읽기가 앞선 갱신을 덮는 일이 구조적으로 없다.
 
@@ -582,15 +606,10 @@ def update_node_locked(vault: Vault, name: str, body: str | None = None,
     old_text, new_text = _anchor_args(body, old_text, new_text)
     idx, path, n = _node_for_update(vault, name, body, expect_hash, add_edges, remove_edges, settle, _idx)
     rc_before, rc_pre, rc_prior, rc_again, rc_note = _recheck_claims(vault, idx, path, n, rechecked)
-    if old_text is not None:
-        body = _anchored_body(n, name, old_text, new_text)
+    body, date_adjusted = _sync_update_body(vault, n, name, body, old_text, new_text)
+    date_note = {"observation_dates_adjusted": date_adjusted} if date_adjusted else {}
     meta = dict(n.meta)
-    replaced_summary = None
-    changed = False
-    if summary is not None and str(meta.get("summary")) != summary:
-        replaced_summary = str(meta.get("summary"))
-        meta["summary"] = summary
-        changed = True
+    changed, replaced_summary = _apply_summary(meta, summary, _raw_summary)
     if _edit_edges(vault, meta, add_edges, remove_edges, idx, _legacy_raw):
         changed = True
     new_body = n.body if body is None else body
@@ -615,7 +634,7 @@ def update_node_locked(vault: Vault, name: str, body: str | None = None,
         # 갱신하면 "상태가 변경될 때 갱신한다"(시행령 §1 4항)에 어긋난다
         res = {"ok": True, "no_change": True, "name": name,
                "path": posix_rel(path, vault.root), "id": n.id,
-               "new_hash": sha256_file(path),
+               "new_hash": sha256_file(path), **date_note,
                **_edge_echo(n, add_edges, remove_edges),
                **node_checks.reference_feedback(vault, path, n.meta, n.body, idx, n), **rc_note}
         if rc_again:     # 바꿀 것 없이 점검을 적었다 — 점검 완료(unchanged)
@@ -640,7 +659,7 @@ def update_node_locked(vault: Vault, name: str, body: str | None = None,
     nodefile.write_file(path, data)
     out = {"ok": True, "name": name, "path": posix_rel(path, vault.root),
            "id": n.id, "new_hash": sha256_bytes(data),
-           "updated_kept": only_conflicts,
+           "updated_kept": only_conflicts, **date_note,
            **_edge_echo(contract.Node(path=path, meta=meta, body=new_body), add_edges, remove_edges),
            **node_checks.reference_feedback(vault, path, meta, new_body, idx, n), **rc_note}
     out.update(rechecks.after_write(vault, idx, path, meta, before=rc_before.keys(),

@@ -88,7 +88,7 @@ Antigravity)에서는 세션의 흐름 안에서 돈다 — 포착은 기계가 
 2. **검토·증류** — 9·15턴마다(구독 fork를 쓰면 최종 답변 9회마다 백그라운드에서)
    에이전트가 문맥에 든 새 턴과 공유 기억을 함께 검토해, 오래 쓸 것을 노드로 증류한다.
    근거로는 노드에 필요한 턴만 인용한다 — 엔진이 전사에서 사용자 발화를 `_cited/`로
-   옮기고, 노드의 `derived-from`이 그 라운드를 가리킨다. 검토 전에 끝난 대화는 나중에
+   옮기고, 노드의 `# 관측` 절이 그 라운드를 가리킨다. 검토 전에 끝난 대화는 나중에
    일괄 성장 실행이 맡아, 그 대화의 미검토 턴만 이 기기의 원본 전사에서 읽는다.
 3. **연결·정돈** — 같은 주장이면 새 노드를 만들지 않고 기존 노드를 갱신한다. 새 노드가 먼저
    서고, 주제를 덮는 허브가 나중에 그 노드를 잇는다. 주제가 커지면 허브가 갈래를 나눈다.
@@ -172,7 +172,7 @@ v4가 더는 읽지 않는 배치와 옮기는 법이 있다.
 시작한다(새 태그는 [릴리스 페이지](https://github.com/lpaiu-cs/osk-system/releases)에 있다):
 
 ```bash
-git clone --branch v6.1.5 https://github.com/lpaiu-cs/osk-system.git my-osk-vault
+git clone --branch v6.2.0 https://github.com/lpaiu-cs/osk-system.git my-osk-vault
 cd my-osk-vault
 git switch -c main
 python _governance/_engine/scripts/setup.py --interactive
@@ -225,17 +225,18 @@ PYTHONPATH=_governance/_engine .venv/bin/python -m osk.cli search "프로젝트 
 ## Harness coverage
 
 자동 포착·주기 통합의 하네스 어댑터는 현재 **Codex·Claude Code (A 등급)**,
-**Kiro (B 등급)**, **Antigravity (C 등급)** 를 지원한다. KV 캐시를 승계하는
-백그라운드 구독 fork는 Codex와 Claude Code뿐이고, Kiro와 Antigravity는 현재 세션의
-9·15턴에 통합한다. Antigravity는 백그라운드 fork 캐시 승계가 불가능해(세션 내 검토 시
-~340k~470k 문맥 안에서 지연·컨텍스트가 소모되고, 별도 분기 시 첫 턴 ~64k~470k uncached
-입력 손실 발생) Windows `cmd /c` 경로 인용 제약까지 겹쳐 C 등급으로 분류한다.
+**Kiro·Antigravity (B 등급)** 를 지원한다. KV 캐시를 승계하는 백그라운드 구독 fork는
+Codex와 Claude Code뿐이다. Antigravity는 v6.2부터 `agy` CLI로 격리된 새 세션 백그라운드
+대화 검토를 지원해 원세션 컨텍스트 오염을 막고(KV 캐시 승계는 없음), `agy`가 미설정·미설치이거나
+검증 판본·원본 모델·도구 봉쇄 조건을 만족하지 못하면 현재 세션 9·15턴 통합으로 fallback하며
+Windows `cmd /c` 경로 인용 제약이 있다.
+Kiro는 현재 세션의 9·15턴에 통합한다.
 다른 MCP 클라이언트에서 도구를 호출할 수 있다는 사실만으로 세션 훅과 자율적인 지식
 성장이 연결되었다고 보지 않는다.
 
 | 실행 조건 | 대화 검토 경로 |
 |---|---|
-| 지원 하네스의 훅과 구독 CLI가 연결되고 로그인·판본 검사를 통과 | 성공한 최종 답변 **Stop 9회마다** 같은 하네스·모델의 백그라운드 fork |
+| 지원 하네스의 훅과 구독 CLI가 연결되고 로그인·판본·봉쇄 검사를 통과 | 성공한 최종 답변 **Stop 9회마다** 같은 하네스·모델의 백그라운드 검토(Codex·Claude는 fork, Antigravity는 격리 새 세션) |
 | CLI 미설정·미설치·미로그인·구독 인증 불확실·판본 불일치·보존 불가능한 권한·Codex 비Git·미신뢰 작업 폴더·연속 2회 끝나지 못한 fork 검토(하루 뒤 다시 시도) 등 | **검토 경고**와 함께 현재 세션의 **입력 9·15턴 통합**(UserPromptSubmit, Antigravity는 PreInvocation)으로 전환 |
 | 아직 어댑터가 없는 하네스 | 자동 포착·계수·fallback을 보장하지 않음. 하네스별 연결과 검증이 필요 |
 
@@ -265,10 +266,12 @@ PYTHONPATH=_governance/_engine .venv/bin/python -m osk.cli search "프로젝트 
   `<이름>-<뿌리 앞 8자>` 키를 받아 남의 Scope 기억을 받지도 쓰지도 않는다.
   Git 밖의 폴더, 커밋 없는 저장소, 얕은 사본은 동일성이 없어 여전히 폴더
   이름으로 공유한다.
-- **백그라운드 검토는 원세션의 권한을 물려받는다.** 구독 fork 검토는 검토
+- **Codex·Claude fork 검토는 원세션의 권한을 물려받는다.** 구독 fork 검토는 검토
   대상 세션의 Claude Code 권한 모드, 또는 Codex 승인·샌드박스 정책 그대로
-  무인 실행된다. 의도된 설계다. fork는 그 대화를 문맥으로 이어받으며, 대화에
-  섞인 신뢰할 수 없는 텍스트도 함께 이어받는다.
+  무인 실행된다(OSK MCP 도구 외 호출은 `PreToolUse` 훅과 사후 감사로 차단).
+  의도된 설계다. fork는 그 대화를 문맥으로 이어받으며, 대화에 섞인 신뢰할 수 없는
+  텍스트도 함께 이어받는다. Antigravity `agy` 백그라운드 검토는 원대화 문맥·권한을
+  상속하지 않고 `request-review` + 격리 `PreToolUse` 관문으로 OSK MCP 도구만 허용한다.
 - **노드 본문에는 비밀값 필터가 없다.** 의도된 설계다. 필터는 인용 기록,
   Scope 기억, 인용 기록에서 증류한 쓰기에만 걸린다. 노트는 커밋되고 동기화되니
   비밀값을 적지 않는다.
@@ -341,7 +344,10 @@ v5.7.0은 내지 않았다 — [그 계획](docs/v5.7-milestones.md)의 항목�
 않고 엔진의 구조만 다시 짠 판이다([구조 개편](docs/v6.0-refactoring.md)). 도구와 명령은 그대로이고, 엔진의 함수를
 직접 부르는 스크립트만 고치면 된다([판 올리기](docs/UPGRADING.ko.md)). v6.1.0은 엔진이 쓰는 양을 줄였다 — 쓰기
 응답은 그 호출이 바꾼 것만 싣고, 조직 검토는 정기 실행에서 신호가 있는 scope만 본다
-([계획과 잰 수](docs/v6.1-milestones.md)). 그 뒤의 순서 — 계측의 기준선, 회상, 비용,
+([계획과 잰 수](docs/v6.1-milestones.md)). v6.2.0은 선택적 로컬 의미 검색(`osk search-index`),
+세션 시작 적응형 지식 지도(MOC)와 허브 미리보기, 노드·하위 군집 개명(`rename_node`·`move_cluster`)과
+반자동 허브 링크 정리, 관측 날짜 자동 정렬·포크 사본 거르기·상시 계측, MCP 표면 인체공학 개선,
+Antigravity `agy` 백그라운드 대화 검토를 더했다([판 올리기](docs/UPGRADING.ko.md)). 그 뒤의 순서 — 계측의 기준선, 회상, 비용,
 줄이기 — 는 [v6 계열 로드맵](docs/v6-roadmap.md)에 있다.
 
 ## License

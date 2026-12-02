@@ -381,8 +381,84 @@ _CODEX_V3 = "<!-- osk-capture: codex-terminal-v3 "
 DIALOGUE_V1 = "<!-- osk-capture: dialogue-v1 "
 _CLAUDE_PREFIX = "<!-- osk-capture: claude-inherited-v1 "
 # 인용 라운드의 원본 턴 좌표(Mechanism §9 9항): harness·conversation·turn·source·
-# agent_sha256·user_by. 이 머리말이 그 라운드의 원본 신원이다 — 커서가 없어도 남는다.
+# agent_sha256·user_by·turn_date·user_turn. 이 머리말이 그 라운드의 원본 신원이다 — 커서가 없어도 남는다.
 _CITED = "<!-- osk-cited: "
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+UUID_RE = re.compile(r"^[0-9a-fA-F-]{36}$")
+
+
+def all_record_files(vault: Vault) -> list[Path]:
+    """루트 `_cited/`와 옛 자리의 모든 인용 기록 파일(정렬, 중복 제거)."""
+    found, seen = [], set()
+    for d in (vault.root / CITED, *legacy_dirs(vault)):
+        if not d.is_dir():
+            continue
+        for f in sorted({*d.glob("*.md"), *(d / ".records").glob("*.txt"),
+                         *(d / ".records").glob("*/record.txt")}):
+            key = f.resolve()
+            if key not in seen:
+                seen.add(key)
+                found.append(f)
+    return found
+
+
+def find_cited_by_turn(vault: Vault, harness: str, turn: str,
+                       user_sha256: str) -> tuple[Path, int, dict] | None:
+    """다른 대화의 인용 기록에서 같은 `(harness, turn, user_sha256)` 라운드를 찾는다(#442).
+    바이트 선필터로 해당 턴·해시가 없는 기록은 파싱하지 않는다."""
+    if not (turn and user_sha256):
+        return None
+    t_bytes, u_bytes = turn.encode("utf-8"), user_sha256.encode("utf-8")
+    for path in all_record_files(vault):
+        try:
+            data = path.read_bytes()
+        except OSError:
+            continue
+        if t_bytes not in data or u_bytes not in data:
+            continue
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        for index, (start, end) in sorted(round_spans(text).items()):
+            try:
+                header = cited_header(text[start:end])
+            except ValueError:
+                continue
+            if (header and header["harness"] == harness and header["turn"] == turn
+                    and header.get("user_sha256") == user_sha256):
+                return path, index, header
+    return None
+
+
+def find_cited_claude_turns(vault: Vault, turns: set[str]) -> dict[str, list[tuple[str, str]]]:
+    """`turns` 가운데 인용 기록에 실린 Claude 턴마다 `[(native_ref, user_sha256), ...]`를 찾는다(#442).
+    `user_sha256`이 없는(호출자 직접 입력) 인용은 교차 대화 매칭 대상에서 제외한다."""
+    if not turns:
+        return {}
+    needles = [t.encode("utf-8") for t in turns]
+    out: dict[str, list[tuple[str, str]]] = {}
+    for path in all_record_files(vault):
+        try:
+            data = path.read_bytes()
+        except OSError:
+            continue
+        if not any(n in data for n in needles):
+            continue
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        for start, end in round_spans(text).values():
+            try:
+                header = cited_header(text[start:end])
+            except ValueError:
+                continue
+            usha = header.get("user_sha256") if header else None
+            if header and header["harness"] == "claude" and header["turn"] in turns and isinstance(usha, str) and usha:
+                nref = native_ref(header["harness"], header["conversation"], header["turn"])
+                out.setdefault(header["turn"], []).append((nref, usha))
+    return out
 
 
 def native_ref(harness: str, conversation: str, turn: str) -> str:
@@ -406,6 +482,16 @@ def cited_header(chunk: str) -> dict | None:
             isinstance(value.get(k), str) and value[k] for k in ("harness", "conversation", "turn")):
         raise WriteError("damaged citation header")
     return value
+
+
+def cited_date(chunk: str) -> str | None:
+    """인용 라운드 머리말의 원본 턴 날짜(`YYYY-MM-DD`, KST) — 없거나 손상이면 None."""
+    try:
+        value = cited_header(chunk)
+    except ValueError:
+        return None
+    day = (value or {}).get("turn_date")
+    return day if isinstance(day, str) and DATE_RE.fullmatch(day) else None
 
 
 def cited_native(chunk: str) -> str | None:
@@ -472,6 +558,27 @@ def round_block(index: int, user: str, agent: str, *, dialogue_id: str | None = 
 scope_names, _space_list, scope_of_space = (
     placement.scope_names, placement.space_list, placement.scope_of_space)
 
+def _reuse_cited(vault: Vault, p: Path, cited: dict) -> tuple[dict | None, str | None]:
+    """같은 턴(또는 Claude 포크 사본의 같은 UUID+user_sha256)의 기존 인용 라운드를 찾는다(#442)."""
+    existing = find_cited(p, native_ref(cited["harness"], cited["conversation"], cited["turn"]))
+    if existing is not None:
+        rel = posix_rel(p.resolve(), vault.root)
+        index, header = existing
+        old, new = header.get("user_sha256"), cited.get("user_sha256")
+        if not (old and new) or old == new:
+            return {"ok": True, "path": rel, "indices": [index], "round_refs": [f"{rel}#{index}"],
+                    "filtered": [], "reused": True, "cited": header}, None
+        return None, f"{rel}#{index}"
+    if cited["harness"] == "claude" and UUID_RE.fullmatch(cited["turn"]) and cited.get("user_sha256"):
+        other = find_cited_by_turn(vault, "claude", cited["turn"], cited["user_sha256"])
+        if other is not None:
+            op, index, header = other
+            rel = posix_rel(op.resolve(), vault.root)
+            return {"ok": True, "path": rel, "indices": [index], "round_refs": [f"{rel}#{index}"],
+                    "filtered": [], "reused": True, "cited": header}, None
+    return None, None
+
+
 def append_rounds(vault: Vault, session: str | None, record: str, pairs: list,
                   space: str | None = None, *, cited: dict | None = None, bind: bool = True) -> dict:
     """라운드 여럿을 **한 번의 쓰기로** 잇는다. `cited`는 인용 라운드 하나의 원본 턴
@@ -513,18 +620,9 @@ def append_rounds(vault: Vault, session: str | None, record: str, pairs: list,
         p = record_path(vault, None, record)
         supersedes = None
         if cited is not None:
-            existing = find_cited(p, native_ref(cited["harness"], cited["conversation"], cited["turn"]))
-            if existing is not None:
-                rel = posix_rel(p.resolve(), vault.root)
-                index, header = existing
-                # Reuse unless both copies came from the transcript and the words differ. Words
-                # changed under the same turn ID are new evidence: append them and keep the
-                # earlier round (append-only).
-                old, new = header.get("user_sha256"), cited.get("user_sha256")
-                if not (old and new) or old == new:
-                    return {"ok": True, "path": rel, "indices": [index], "round_refs": [f"{rel}#{index}"],
-                            "filtered": [], "reused": True, "cited": header}
-                supersedes = f"{rel}#{index}"
+            reused, supersedes = _reuse_cited(vault, p, cited)
+            if reused is not None:
+                return reused
         prior = read_exact(p) if p.exists() else ""
         first = next_index(prior)
         indices = [first + n for n in range(len(norm))]
@@ -683,6 +781,8 @@ class Records:
                 self.hexes.setdefault(m["hex"], []).append(name)
         self._files: dict[str, Path] = {}
         self._rounds: dict[Path, set[int]] = {}
+        self._round_headers: dict[Path, dict[int, dict]] = {}
+        self._round_dates: dict[Path, dict[int, str]] = {}
 
     def listing(self, d: Path) -> naming.Listing:
         """디렉터리 하나의 항목 — 처음 물을 때 한 번 읽는다."""
@@ -753,6 +853,41 @@ class Records:
             self._rounds[path] = set(rounds(read_exact(path)))
         return self._rounds[path]
 
+    def round_headers(self, path: Path) -> dict[int, dict]:
+        """기록의 라운드 번호 → 인용 머리말 — 파일마다 한 번만 읽는다."""
+        if path not in self._round_headers:
+            text = read_exact(path)
+            headers = {}
+            for i, (start, end) in round_spans(text).items():
+                try:
+                    if hdr := cited_header(text[start:end]):
+                        headers[i] = hdr
+                except ValueError:
+                    continue
+            self._round_headers[path] = headers
+        return self._round_headers[path]
+
+    def round_dates(self, path: Path) -> dict[int, str]:
+        """기록의 라운드 번호 → 인용 머리말의 `turn_date` — 파일마다 한 번만 읽는다."""
+        if path not in self._round_dates:
+            dates = {}
+            for i, hdr in self.round_headers(path).items():
+                day = hdr.get("turn_date")
+                if isinstance(day, str) and DATE_RE.fullmatch(day):
+                    dates[i] = day
+            self._round_dates[path] = dates
+        return self._round_dates[path]
+
+    def claude_turn_key(self, path: Path, index: int) -> tuple[str, str, str] | None:
+        """인용 라운드가 Claude UUID 원본 턴이면 `(harness, turn_uuid, user_sha256)`, 아니면 None."""
+        hdr = self.round_headers(path).get(index)
+        if not hdr or hdr.get("harness") != "claude":
+            return None
+        turn, usha = hdr.get("turn"), hdr.get("user_sha256")
+        if isinstance(turn, str) and UUID_RE.fullmatch(turn) and isinstance(usha, str) and usha:
+            return ("claude", turn, usha)
+        return None
+
 
 def record_name(path: Path | str) -> str:
     """기록 파일 → 기록 이름(긴 이름은 디렉터리가 이름이다)."""
@@ -763,6 +898,22 @@ def record_name(path: Path | str) -> str:
 def coordinate(vault: Vault, path: Path | str, index: int, records: Records | None = None) -> str:
     """기록 파일과 라운드 → 근거 줄 좌표(Mechanism §8 9항)."""
     return f"{(records or Records(vault)).short(record_name(path))}#{index}"
+
+
+def _read_one_round(vault: Vault, p: Path, rel: str, stored: str, index: int, budget: int,
+                    view: str, query: str | None, sides: tuple[int, int] | None, records: Records) -> dict:
+    chunk = recalled_text(stored)
+    day = cited_date(stored)
+    identity = {"ok": True, "path": rel, "index": index,
+                "round_ref": canonical_ref(vault, f"{rel}#{index}"),
+                "coordinate": coordinate(vault, p, index, records), "hash": round_hash(stored),
+                **({"turn_date": day} if day else {})}
+    if view == "review":
+        return {**identity, **raw_view.project(chunk, budget, query, sides=sides)}
+    cut = len(chunk) > budget
+    return {**identity, "view": "full",
+            "chars": len(chunk), "truncated": cut,
+            "text": chunk[:budget] if cut else chunk}
 
 
 def read_round(vault: Vault, ref: str, max_chars: int = 20000, view: str = "full",
@@ -793,19 +944,6 @@ def read_round(vault: Vault, ref: str, max_chars: int = 20000, view: str = "full
     rel = posix_rel(p, vault.root)
     spans = round_spans(text)
 
-    def one(index: int, budget: int) -> dict:
-        stored = text[spans[index][0]:spans[index][1]]
-        chunk = recalled_text(stored)
-        identity = {"ok": True, "path": rel, "index": index,
-                    "round_ref": canonical_ref(vault, f"{rel}#{index}"),
-                    "coordinate": coordinate(vault, p, index, records), "hash": round_hash(stored)}
-        if view == "review":
-            return {**identity, **raw_view.project(chunk, budget, query, sides=sides)}
-        cut = len(chunk) > budget
-        return {**identity, "view": "full",
-                "chars": len(chunk), "truncated": cut,
-                "text": chunk[:budget] if cut else chunk}
-
     if span:
         # 범위는 기록을 한 번 읽어 있는 라운드만 펴고, 예산을 라운드마다 나눈다 — 라운드마다
         # 200자를 못 주는 범위는 받지 않는다. 그래서 응답이 max_chars를 넘지 않는다.
@@ -818,7 +956,8 @@ def read_round(vault: Vault, ref: str, max_chars: int = 20000, view: str = "full
                                    [f"`{ref}` — 라운드 {len(got)}개에 max_chars {max_chars}: 라운드마다 "
                                     "200자가 든다. 범위를 나누거나 max_chars를 키운다"])
         return {"ok": True, "path": rel, "range": list(span),
-                "rounds": [one(n, max_chars // len(got)) for n in got]}
+                "rounds": [_read_one_round(vault, p, rel, text[spans[n][0]:spans[n][1]], n,
+                                           max_chars // len(got), view, query, sides, records) for n in got]}
     if index is None:
         # 목차의 `chars`는 **회상했을 때 오는 길이**다. 파일 위 원시 span 길이를
         # 내면 escape와 꼬리 개행만큼 어긋나, 예산을 재려고 목차를 본 호출자가
@@ -833,7 +972,8 @@ def read_round(vault: Vault, ref: str, max_chars: int = 20000, view: str = "full
             "없는 라운드",
             [f"`{rel}`에 라운드 {index}이(가) 없다. 있는 라운드: "
              f"{sorted(spans) if spans else '없음'}"])
-    return one(index, max_chars)
+    return _read_one_round(vault, p, rel, text[spans[index][0]:spans[index][1]], index,
+                           max_chars, view, query, sides, records)
 
 
 def list_records(vault: Vault, space: str | None = None) -> dict:

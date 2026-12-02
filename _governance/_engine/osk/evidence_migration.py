@@ -22,7 +22,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import approvals, contract, core, evidence, graph, nodefile, prose, raw, raw_view, rechecks, validate, placement
+from . import (approvals, contract, conversation_capture, core, distillation, evidence, graph, nodefile, prose,
+               raw, raw_view, rechecks, validate, placement)
 from .core import posix_rel, sha256_bytes
 from .vault import Vault
 
@@ -427,3 +428,394 @@ def heading_apply(vault: Vault, expect=None) -> dict:
         core.atomic_write(manifest, ("\n".join(head) + "\n" + "\n".join(close)).encode("utf-8"))
     return {"ok": True, "nodes": len(todo), "holds": len(holds), "protected_regions": regions,
             "manifest": posix_rel(manifest, vault.root), "after": {it["path"]: sha256_bytes(it["new"]) for it in todo}}
+
+
+# ── v6.2: 관측 줄 날짜를 원본 턴의 날로 맞춤 (#442) ─────────────────────────────────
+DATE_RULE = "관측 줄 날짜를 원본 턴의 날로 맞춤 (v6.2 — #442)"
+
+
+def _collect_round_refs(idx, records: raw.Records) -> tuple[list[tuple], dict[Path, set[int]]]:
+    """관측 절에 라운드 줄이 있는 노드와, 그 줄들이 가리키는 `(기록 파일 → 라운드 번호 집합)`."""
+    candidates, by_file = [], defaultdict(set)
+    for _name_, (path, kind) in sorted(idx.nodes.items()):
+        if kind[0] == "governance":
+            continue
+        try:
+            data = path.read_bytes()
+            off = contract.body_offset(data)
+            body = data[off:].decode("utf-8")
+            node_id = idx.node(path).id
+        except (OSError, UnicodeDecodeError, ValueError):
+            continue
+        span = rechecks.evidence_span(body)
+        if span is None:
+            continue
+        has_round = False
+        for m in evidence.lines(body):
+            coord = m.group(2)
+            rm = raw.ROUND.match(coord) if evidence.kind(coord) == "round" else None
+            if rm is None:
+                continue
+            has_round = True
+            try:
+                rp = records.file(rm["record"])
+                rspan = evidence.valid_round_span(rm, records.rounds(rp))
+            except (OSError, ValueError):
+                continue
+            if rspan is not None:
+                by_file[rp].update(rspan)
+        if has_round:
+            candidates.append((path, node_id, data, off, body, span))
+    return candidates, by_file
+
+
+def _resolve_round_dates(vault: Vault, by_file: dict[Path, set[int]]) -> dict[tuple[Path, int], str]:
+    """참조된 인용 라운드마다 원본 턴 날짜(`YYYY-MM-DD`, KST)를 구한다.
+    머리말의 `turn_date`를 먼저 쓰고, 없으면 이 기기의 원본 전사에서 대화당 한 번씩 읽는다.
+    Antigravity는 rewind 시 `step_index`가 재사용되므로 `user_sha256`으로 당시 세대를 가른다."""
+    resolved: dict[tuple[Path, int], str] = {}
+    need: dict[tuple[str, str], set[str]] = defaultdict(set)
+    ag_need: dict[tuple[str, str], list[tuple[str, str | None]]] = defaultdict(list)
+    sources: dict[tuple[str, str], str] = {}
+    round_keys: dict[tuple[Path, int], tuple] = {}
+    for rp, indices in by_file.items():
+        text = raw.read_exact(rp)
+        spans = raw.round_spans(text)
+        for i in indices:
+            if i not in spans:
+                continue
+            chunk = text[spans[i][0]:spans[i][1]]
+            if day := raw.cited_date(chunk):
+                resolved[(rp, i)] = day
+                continue
+            try:
+                hdr = raw.cited_header(chunk)
+            except ValueError:
+                continue
+            if not hdr:
+                continue
+            conv = (hdr["harness"], hdr["conversation"])
+            if (src := hdr.get("source")) and (conv not in sources or not Path(sources[conv]).is_file()):
+                sources[conv] = src
+            if hdr["harness"] == "antigravity":
+                ag_key = (hdr["turn"], hdr.get("user_sha256"))
+                ag_need[conv].append(ag_key)
+                round_keys[(rp, i)] = ("antigravity", conv, ag_key)
+            else:
+                need[conv].add(hdr["turn"])
+                round_keys[(rp, i)] = ("turn", conv, hdr["turn"])
+    _fill_transcript_dates(vault, need, ag_need, sources, round_keys, resolved)
+    return resolved
+
+
+def _fill_transcript_dates(vault: Vault, need: dict, ag_need: dict, sources: dict,
+                           round_keys: dict, resolved: dict) -> None:
+    conv_days: dict[tuple, dict] = {}
+    for (harness, sid), turns in need.items():
+        src = _locate_safe(vault, harness, sid, sources.get((harness, sid)))
+        conv_days[("turn", (harness, sid))] = conversation_capture.turn_dates(harness, sid, src, turns)
+    for (harness, sid), items in ag_need.items():
+        src = _locate_safe(vault, harness, sid, sources.get((harness, sid)))
+        conv_days[("antigravity", (harness, sid))] = conversation_capture.antigravity_cited_dates(src, items)
+    for pair, (mode, conv, key) in round_keys.items():
+        if day := conv_days.get((mode, conv), {}).get(key):
+            resolved[pair] = day
+
+
+def _locate_safe(vault: Vault, harness: str, sid: str, saved: str | None) -> str | None:
+    try:
+        return conversation_capture.locate_transcript(vault, harness, sid, saved)
+    except (OSError, ValueError):
+        return None
+
+
+def _rewrite_node_dates(vault: Vault, path: Path, node_id: str, data: bytes, off: int, body: str,
+                        span: tuple[int, int], records: raw.Records,
+                        resolved: dict[tuple[Path, int], str]) -> dict | None:
+    head, section = body[:span[0]], body[span[0]:]
+    raw_lines = section.split("\n")
+    out_lines, changes = [raw_lines[0]], []
+    for raw_line in raw_lines[1:]:
+        cr = "\r" if raw_line.endswith("\r") else ""
+        line = raw_line[:-1] if cr else raw_line
+        m = evidence.LINE.match(line)
+        if m and evidence.kind(m.group(2)) == "round":
+            day, coord = m.group(1), m.group(2)
+            rm = raw.ROUND.match(coord)
+            dates = _line_resolved_dates(rm, records, resolved)
+            if dates and not (min(dates) <= day <= max(dates)):
+                fixed = max(dates)
+                new_line = f"- {fixed}" + line[len(f"- {day}"):]
+                changes.append({"coordinate": coord, "was": day, "fixed": fixed,
+                                "old_line": line, "new_line": new_line})
+                line = new_line
+        out_lines.append(line + cr)
+    if not changes:
+        return None
+    new_body = head + "\n".join(out_lines)
+    new = data[:off] + new_body.encode("utf-8")
+    item = {"path": posix_rel(path, vault.root), "id": node_id,
+            "before": sha256_bytes(data), "new": new, "changes": changes}
+    if ((rechecks.evidence_span(new_body) or (None,))[0] != span[0]
+            or rechecks.state(new) != rechecks.state(data)):
+        item.update(new=None, reason="날짜를 바꾼 뒤 관측 절 경계나 관련 상태가 달라진다")
+    return item
+
+
+def _line_resolved_dates(rm, records: raw.Records, resolved: dict[tuple[Path, int], str]) -> list[str]:
+    if rm is None:
+        return []
+    try:
+        rp = records.file(rm["record"])
+        rspan = evidence.valid_round_span(rm, records.rounds(rp))
+    except (OSError, ValueError):
+        return []
+    if rspan is None:
+        return []
+    found = [resolved[(rp, n)] for n in rspan if (rp, n) in resolved]
+    return found if len(found) == len(rspan) else []
+
+
+def date_plan(vault: Vault) -> list[dict]:
+    """원본 턴의 날과 어긋난 관측 줄이 있는 노드와 바꾼 바이트 — 쓰지 않는다(#442).
+    관측 줄의 날짜 토큰만 제자리에서 바꾸고 frontmatter·수정시간·관련 상태는 그대로 두므로
+    재검토 후보가 생기지 않는다. 전사가 이 기기에 없어 턴 날짜를 모르는 줄은 건드리지 않는다."""
+    idx, records = graph.Index(vault), raw.Records(vault)
+    candidates, by_file = _collect_round_refs(idx, records)
+    if not by_file:
+        return []
+    resolved = _resolve_round_dates(vault, by_file)
+    if not resolved:
+        return []
+    items = []
+    for path, node_id, data, off, body, span in candidates:
+        if item := _rewrite_node_dates(vault, path, node_id, data, off, body, span, records, resolved):
+            items.append(item)
+    return items
+
+
+def _date_manifest_lines(day: str, todo: list[dict], holds: list[str]) -> list[str]:
+    total_lines = sum(len(it["changes"]) for it in todo)
+    head = [f"# 관측 줄 날짜 이행 — {day}", "",
+            f"인용 라운드 관측 줄의 날짜를 원본 턴의 날(KST)로 맞춘다. 규칙 `{DATE_RULE}`. 관측 줄의",
+            "날짜 토큰만 바꾸며 frontmatter·수정시간·관련 상태는 그대로다.", "",
+            f"## 대상 — 노드 {len(todo)}개 · 줄 {total_lines}개 · 보류 {len(holds)}", ""]
+    for it in todo:
+        summary = ", ".join(f"`{c['coordinate']}` {c['was']}→{c['fixed']}" for c in it["changes"])
+        head.append(f"- `{it['path']}` — {summary}")
+    head.extend(h.replace("` — ", "` → 보류 — ", 1) for h in holds)
+    head.append("")
+    return head
+
+
+def date_apply(vault: Vault, expect=None) -> dict:
+    """관측 줄 날짜를 원본 턴의 날로 맞춘다. 전수 목록과 이행 기록을 먼저 남긴 뒤 쓰고,
+    로컬 증류 저널의 보존 문단 해시도 함께 이어 적어 미ACK 영수증을 보존한다."""
+    with core.mutation_lock(vault):
+        items = date_plan(vault)
+        _confirmed([(it["path"], it["before"]) for it in items if it["new"] is not None], expect)
+        day = core.now_kst()[:10]
+        manifest = events_path(vault).parent / f"observation-dates-{day}.md"
+        k = 1
+        while manifest.exists():
+            k += 1
+            manifest = events_path(vault).parent / f"observation-dates-{day}-{k}.md"
+        holds = [f"- `{it['path']}` — {it['reason']}" for it in items if it["new"] is None]
+        todo = [it for it in items if it["new"] is not None]
+        head = _date_manifest_lines(day, todo, holds)
+        core.atomic_write(manifest, "\n".join(head).encode("utf-8"))
+        regions = sorted({r for it in todo for r in approvals.containing_regions(vault, it["path"])})
+        total_lines = 0
+        for it in todo:
+            path = vault.root / it["path"]
+            if sha256_bytes(path.read_bytes()) != it["before"]:
+                raise RuntimeError(f"계획 뒤에 바뀐 노드 — 멈췄다: {it['path']}")
+            n_lines = len(it["changes"])
+            after_hash = sha256_bytes(it["new"])
+            core.ledger_append(events_path(vault), {"kind": "transform", "source": it["path"], "dest": it["path"],
+                                        "before": it["before"], "after": after_hash,
+                                        "rule": DATE_RULE, "note": f"줄 {n_lines}"})
+            core.atomic_write(path, it["new"])
+            distillation.carry_date_fix(vault, it["id"], it["before"], after_hash,
+                                        [(c["old_line"], c["new_line"]) for c in it["changes"]])
+            total_lines += n_lines
+        close = ["## 결과", "", f"- 쓴 노드 {len(todo)}개 · 줄 {total_lines}개 · 보류 {len(holds)}",
+                 "- 보호영역: " + (", ".join(regions) + " — 사용자 승인(`osk approve`)이 필요하다"
+                                  if regions else "없음"), "", "### 보류", "", *(holds or ["없음"]), ""]
+        core.atomic_write(manifest, ("\n".join(head) + "\n" + "\n".join(close)).encode("utf-8"))
+    return {"ok": True, "nodes": len(todo), "lines": total_lines, "holds": len(holds),
+            "protected_regions": regions, "manifest": posix_rel(manifest, vault.root),
+            "after": {it["path"]: sha256_bytes(it["new"]) for it in todo}}
+
+
+# ── v6.2: 포크 사본 중복 관측 줄 묶기 (#442) ──────────────────────────────────────
+DEDUP_RULE = "포크 사본 중복 관측 줄 묶기 (v6.2 — #442)"
+
+
+def _coord_date(records: raw.Records, coord: str) -> str | None:
+    rm = raw.ROUND.match(coord)
+    if rm is None:
+        return None
+    try:
+        rp = records.file(rm["record"])
+        return records.round_dates(rp).get(int(rm["first"]))
+    except (OSError, ValueError):
+        return None
+
+
+def _fork_dup_actions(raw_lines: list[str], records: raw.Records) -> list[dict]:
+    """한 노드의 관측 절에서 서로 다른 포크 기록이 같은 Claude `(UUID, user_sha256)`를 가리키는
+    줄을 정리한다(#442). 입장·내용이 모두 같은 줄만 제거하고, 내용이 다르거나 입장이 다른 줄은
+    관측 문구를 보존한 채 첫(정본) 기록의 좌표로만 통일한다."""
+    groups: dict[tuple, list[tuple[int, str, str, str, str, str, str]]] = defaultdict(list)
+    for i in range(1, len(raw_lines)):
+        line = raw_lines[i].rstrip("\r")
+        m = evidence.LINE.match(line)
+        if not (m and evidence.kind(m.group(2)) == "round"):
+            continue
+        rm = raw.ROUND.match(m.group(2))
+        if rm is None or rm["last"] is not None:
+            continue
+        try:
+            rp = records.file(rm["record"])
+            tkey = records.claude_turn_key(rp, int(rm["first"]))
+        except (OSError, ValueError):
+            continue
+        if tkey is not None:
+            groups[tkey].append((i, raw.record_name(rp), m.group(1), m.group(2), m.group(3), m.group(4), line))
+    actions = []
+    for (_harness, turn, _usha), rows in groups.items():
+        if len({rec for _, rec, *_ in rows}) < 2:
+            continue
+        kept_rec, kept_coord = rows[0][1], rows[0][3]
+        kept_date = _coord_date(records, kept_coord)
+        seen = {(st, " ".join(txt.split())): ln for _, rec, _, _, st, txt, ln in rows if rec == kept_rec}
+        for li, rec, day, coord, stance, txt, line in rows[1:]:
+            if rec == kept_rec:
+                continue
+            ckey = (stance, " ".join(txt.split()))
+            if ckey in seen:
+                actions.append({"action": "drop", "index": li, "turn": turn, "stance": stance,
+                                "kept_coordinate": kept_coord, "old_coordinate": coord,
+                                "old_line": line, "new_line": seen[ckey]})
+            else:
+                new_line = f"- {kept_date or day} · `{kept_coord}` · {stance} — {txt}"
+                seen[ckey] = new_line
+                actions.append({"action": "unify", "index": li, "turn": turn, "stance": stance,
+                                "kept_coordinate": kept_coord, "old_coordinate": coord,
+                                "old_line": line, "new_line": new_line})
+    return actions
+
+
+def _dedup_node(vault: Vault, path: Path, node_id: str, records: raw.Records) -> dict | None:
+    try:
+        data = path.read_bytes()
+        off = contract.body_offset(data)
+        body = data[off:].decode("utf-8")
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+    span = rechecks.evidence_span(body)
+    if span is None:
+        return None
+    head, section = body[:span[0]], body[span[0]:]
+    raw_lines = section.split("\n")
+    actions = _fork_dup_actions(raw_lines, records)
+    if not actions:
+        return None
+    by_ix = {a["index"]: a for a in actions}
+    out_lines = []
+    for i, raw_line in enumerate(raw_lines):
+        act = by_ix.get(i)
+        if act is None:
+            out_lines.append(raw_line)
+        elif act["action"] == "unify":
+            cr = "\r" if raw_line.endswith("\r") else ""
+            out_lines.append(act["new_line"] + cr)
+    new_body = head + "\n".join(out_lines)
+    new = data[:off] + new_body.encode("utf-8")
+    item = {"path": posix_rel(path, vault.root), "id": node_id,
+            "before": sha256_bytes(data), "new": new, "actions": actions}
+    if ((rechecks.evidence_span(new_body) or (None,))[0] != span[0]
+            or rechecks.state(new) != rechecks.state(data)):
+        item.update(new=None, reason="중복 줄을 정리한 뒤 관측 절 경계나 관련 상태가 달라진다")
+    return item
+
+
+def dedup_plan(vault: Vault) -> list[dict]:
+    """서로 다른 포크 기록이 같은 Claude `(UUID, user_sha256)`를 가리키는 관측 줄이 겹친 노드 목록(#442).
+    같은 기록의 복수 관측은 건드리지 않으며, 내용이 다른 줄은 삭제하지 않고 좌표만 정본 기록으로 통일한다."""
+    idx, records = graph.Index(vault), raw.Records(vault)
+    items = []
+    for _name_, (path, kind) in sorted(idx.nodes.items()):
+        if kind[0] == "governance":
+            continue
+        try:
+            node_id = idx.node(path).id
+        except (OSError, ValueError):
+            continue
+        if item := _dedup_node(vault, path, node_id, records):
+            items.append(item)
+    return items
+
+
+def _dedup_manifest_lines(day: str, todo: list[dict], holds: list[str]) -> list[str]:
+    dropped = sum(a["action"] == "drop" for it in todo for a in it["actions"])
+    unified = sum(a["action"] == "unify" for it in todo for a in it["actions"])
+    head = [f"# 포크 사본 중복 관측 줄 이행 — {day}", "",
+            f"서로 다른 포크 기록이 같은 Claude 원본 턴(UUID·user_sha256)을 가리키는 관측 줄을 정리한다. "
+            f"규칙 `{DEDUP_RULE}`. 입장·내용이 모두 같은 줄만 제거하고, 내용이 다른 줄은 좌표만 정본 기록으로 "
+            "통일한다. frontmatter·수정시간·관련 상태는 그대로다.", "",
+            f"## 대상 — 노드 {len(todo)}개 · 제거 줄 {dropped}개 · 좌표 통일 {unified}개 · 보류 {len(holds)}", ""]
+    for it in todo:
+        head.append(f"### `{it['path']}`")
+        for a in it["actions"]:
+            tag = "동일 줄 제거" if a["action"] == "drop" else "좌표 통일"
+            head.append(f"- {tag} `{a['old_coordinate']}`→`{a['kept_coordinate']}` ({a['stance']}): {a['old_line']}")
+    head.extend(h.replace("` — ", "` → 보류 — ", 1) for h in holds)
+    head.append("")
+    return head
+
+
+def dedup_apply(vault: Vault, expect=None) -> dict:
+    """포크 사본 중복 관측 줄을 정리한다. 전수 목록과 이행 기록을 먼저 남긴 뒤 쓰고,
+    로컬 증류 저널의 보존 문단·출처 해시도 함께 이어 적는다."""
+    with core.mutation_lock(vault):
+        items = dedup_plan(vault)
+        _confirmed([(it["path"], it["before"]) for it in items if it["new"] is not None], expect)
+        day = core.now_kst()[:10]
+        manifest = events_path(vault).parent / f"fork-duplicates-{day}.md"
+        k = 1
+        while manifest.exists():
+            k += 1
+            manifest = events_path(vault).parent / f"fork-duplicates-{day}-{k}.md"
+        holds = [f"- `{it['path']}` — {it['reason']}" for it in items if it["new"] is None]
+        todo = [it for it in items if it["new"] is not None]
+        head = _dedup_manifest_lines(day, todo, holds)
+        core.atomic_write(manifest, "\n".join(head).encode("utf-8"))
+        regions = sorted({r for it in todo for r in approvals.containing_regions(vault, it["path"])})
+        total_lines = total_dropped = total_unified = 0
+        for it in todo:
+            path = vault.root / it["path"]
+            if sha256_bytes(path.read_bytes()) != it["before"]:
+                raise RuntimeError(f"계획 뒤에 바뀐 노드 — 멈췄다: {it['path']}")
+            n_drop = sum(a["action"] == "drop" for a in it["actions"])
+            n_uni = sum(a["action"] == "unify" for a in it["actions"])
+            after_hash = sha256_bytes(it["new"])
+            core.ledger_append(events_path(vault), {"kind": "transform", "source": it["path"], "dest": it["path"],
+                                        "before": it["before"], "after": after_hash,
+                                        "rule": DEDUP_RULE, "note": f"제거 {n_drop} · 좌표 통일 {n_uni}"})
+            core.atomic_write(path, it["new"])
+            distillation.carry_date_fix(vault, it["id"], it["before"], after_hash,
+                                        [(a["old_line"], a["new_line"]) for a in it["actions"]])
+            total_lines += len(it["actions"])
+            total_dropped += n_drop
+            total_unified += n_uni
+        close = ["## 결과", "",
+                 f"- 쓴 노드 {len(todo)}개 · 제거 줄 {total_dropped}개 · 좌표 통일 {total_unified}개 · 보류 {len(holds)}",
+                 "- 보호영역: " + (", ".join(regions) + " — 사용자 승인(`osk approve`)이 필요하다"
+                                  if regions else "없음"), "", "### 보류", "", *(holds or ["없음"]), ""]
+        core.atomic_write(manifest, ("\n".join(head) + "\n" + "\n".join(close)).encode("utf-8"))
+    return {"ok": True, "nodes": len(todo), "lines": total_lines, "dropped": total_dropped,
+            "unified": total_unified, "holds": len(holds), "protected_regions": regions,
+            "manifest": posix_rel(manifest, vault.root),
+            "after": {it["path"]: sha256_bytes(it["new"]) for it in todo}}

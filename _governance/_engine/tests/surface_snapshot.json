@@ -126,6 +126,7 @@
         "action": "_StoreAction",
         "required": false,
         "choices": [
+         "antigravity",
          "claude",
          "codex"
         ],
@@ -650,6 +651,28 @@
     "options": [],
     "commands": {}
    },
+   "rename": {
+    "help": "노드 개명 — 같은 군집 안에서 제목·파일명을 바꾸고 들어오는 링크를 자동 갱신",
+    "options": [
+     {
+      "flags": [
+       "old_title"
+      ],
+      "action": "_StoreAction",
+      "required": true,
+      "help": "기존 노드 제목 또는 동명 충돌 시 id"
+     },
+     {
+      "flags": [
+       "new_title"
+      ],
+      "action": "_StoreAction",
+      "required": true,
+      "help": "새 노드 제목"
+     }
+    ],
+    "commands": {}
+   },
    "revert": {
     "help": "[사용자 전속] 변경집합 반려(원상 복원)",
     "options": [
@@ -917,6 +940,11 @@
       "type": "int"
      }
     ],
+    "commands": {}
+   },
+   "search-index": {
+    "help": "로컬 bge-m3 검색 색인을 준비하거나 갱신",
+    "options": [],
     "commands": {}
    },
    "sm": {
@@ -1187,7 +1215,7 @@
  },
  "mcp_tools": {
   "search": {
-   "description": "query로 전 Space 어휘 검색(인용 기록·Workbench 제외). summary=요약, title=조회명(name, 옛 주장일 수 있음). 판단·인용 전 read_node.",
+   "description": "query로 전 Space 검색(인용 기록·Workbench 제외). summary=요약, title=조회명(name, 옛 주장일 수 있음). 판단·인용 전 read_node.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -1201,13 +1229,9 @@
       "type": "integer"
      },
      "session": {
-      "anyOf": [
-       {
-        "type": "string"
-       },
-       {
-        "type": "null"
-       }
+      "type": [
+       "string",
+       "null"
       ]
      }
     },
@@ -1226,13 +1250,9 @@
       "type": "string"
      },
      "view": {
-      "anyOf": [
-       {
-        "type": "string"
-       },
-       {
-        "type": "null"
-       }
+      "type": [
+       "string",
+       "null"
       ]
      }
     },
@@ -1243,28 +1263,20 @@
    }
   },
   "read_cited": {
-   "description": "인용 기록 회상: ref=경로#N·관측 줄 좌표(번호 없으면 목차)·원본 턴 native:…(이 기기 전사의\n그 턴만, previous=앞 턴). 인자 없으면 기록 목록(space=옛 scope 자리). 기본 review:\n발화·답변 선별 ≤6000자, query=원본 AND 검색, full=포렌식. 생략≠무가치. 전량 이어읽기\n금지. hash=원본 출처.",
+   "description": "인용 기록 회상(ref=단건, conversation+through=검토 범위): ref=경로#N·관측 줄 좌표(번호 없으면 목차)·원본 턴 native:…(previous=앞 턴).\n인자 없으면 기록 목록(space=옛 scope 자리). 기본 review: 발화·답변 선별 ≤6000자, query=원본 AND 검색, full=포렌식. 생략≠무가치. 전량 이어읽기 금지. hash=원본 출처.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
      "ref": {
-      "anyOf": [
-       {
-        "type": "string"
-       },
-       {
-        "type": "null"
-       }
+      "type": [
+       "string",
+       "null"
       ]
      },
      "space": {
-      "anyOf": [
-       {
-        "type": "string"
-       },
-       {
-        "type": "null"
-       }
+      "type": [
+       "string",
+       "null"
       ]
      },
      "max_chars": {
@@ -1274,41 +1286,36 @@
       "type": "integer"
      },
      "view": {
-      "default": "review",
-      "enum": [
-       "review",
-       "full"
-      ],
-      "type": "string"
-     },
-     "query": {
       "anyOf": [
        {
+        "enum": [
+         "review",
+         "full"
+        ],
         "type": "string"
        },
        {
         "type": "null"
        }
+      ],
+      "default": "review"
+     },
+     "query": {
+      "type": [
+       "string",
+       "null"
       ]
      },
      "conversation": {
-      "anyOf": [
-       {
-        "type": "string"
-       },
-       {
-        "type": "null"
-       }
+      "type": [
+       "string",
+       "null"
       ]
      },
      "through": {
-      "anyOf": [
-       {
-        "type": "string"
-       },
-       {
-        "type": "null"
-       }
+      "type": [
+       "string",
+       "null"
       ]
      }
     },
@@ -1321,31 +1328,23 @@
     "additionalProperties": false,
     "properties": {
      "session": {
-      "anyOf": [
-       {
-        "type": "string"
-       },
-       {
-        "type": "null"
-       }
+      "type": [
+       "string",
+       "null"
       ]
      },
      "include": {
-      "anyOf": [
-       {
-        "items": {
-         "enum": [
-          "tidy",
-          "organization",
-          "recovery"
-         ],
-         "type": "string"
-        },
-        "type": "array"
-       },
-       {
-        "type": "null"
-       }
+      "items": {
+       "enum": [
+        "tidy",
+        "organization",
+        "recovery"
+       ],
+       "type": "string"
+      },
+      "type": [
+       "array",
+       "null"
       ]
      }
     },
@@ -1361,7 +1360,7 @@
    }
   },
   "create_node": {
-   "description": "생성. 전역 유일 `title`=파일명=`name`, `body`=본문 전문. `drafter`=모델명(하네스명 금지).\n`space`는 전체 군집 경로(`00_Scope/W1`); 모르면 `overview`.\n`session`=훅이 준 프로젝트 키(대화 id 금지). `space` 생략 시 주된 scope;\n다른 scope도 되며 결속에 더한다. `bound_scope`는 새 결속만 보고한다.\n`edges`: `derived-from`은 근거 노드 제목만(비노드는 본문 끝 `# 관측` 줄),\n`conflicts`는 열린 사건 번호(`CASE-2026-1`).\n`settle`=보존한 evict rid. 처분 결과: `settlement`.\n증류는 `distill={key,sources,hub}`: 고정 작업 키·근거 ref 목록(라운드는 관측 줄 필수)·기존 허브.\n`distillation.status=complete`까지 같은 요청으로 재시도한다.",
+   "description": "생성(선 search 필수). 전역 유일 `title`=파일명=`name`, `body`=본문 전문. `drafter`=모델명(하네스명 금지).\n`space`는 전체 군집 경로(`00_Scope/W1`); 모르면 `overview`.\n`session`=훅이 준 프로젝트 키(대화 id 금지). `space` 생략 시 주된 scope;\n다른 scope도 되며 결속에 더한다. `bound_scope`는 새 결속만 보고한다.\n`edges`: `derived-from`은 근거 노드 제목만(비노드는 본문 끝 `# 관측` 줄),\n`conflicts`는 열린 사건 번호(`CASE-2026-1`).\n`settle`=보존한 evict rid. 처분 결과: `settlement`.\n증류는 `distill={key,sources,hub?}`: 고정 작업 키·근거 ref 목록(라운드는 관측 줄 필수)·허브(생략 시 대상 군집).\n`distillation.status=complete`까지 같은 요청으로 재시도한다.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -1383,73 +1382,53 @@
       "type": "string"
      },
      "session": {
-      "anyOf": [
-       {
-        "type": "string"
-       },
-       {
-        "type": "null"
-       }
+      "type": [
+       "string",
+       "null"
       ]
      },
      "space": {
-      "anyOf": [
-       {
-        "type": "string"
-       },
-       {
-        "type": "null"
-       }
+      "type": [
+       "string",
+       "null"
       ]
      },
      "edges": {
-      "anyOf": [
-       {
-        "additionalProperties": {
-         "anyOf": [
-          {
-           "type": "string"
-          },
-          {
-           "items": {
-            "type": "string"
-           },
-           "type": "array"
-          }
-         ]
+      "additionalProperties": {
+       "anyOf": [
+        {
+         "type": "string"
         },
-        "propertyNames": {
-         "enum": [
-          "derived-from",
-          "conflicts"
-         ]
-        },
-        "type": "object"
-       },
-       {
-        "type": "null"
-       }
+        {
+         "items": {
+          "type": "string"
+         },
+         "type": "array"
+        }
+       ]
+      },
+      "propertyNames": {
+       "enum": [
+        "derived-from",
+        "conflicts"
+       ]
+      },
+      "type": [
+       "object",
+       "null"
       ]
      },
      "settle": {
-      "anyOf": [
-       {
-        "type": "string"
-       },
-       {
-        "type": "null"
-       }
+      "type": [
+       "string",
+       "null"
       ]
      },
      "distill": {
-      "anyOf": [
-       {
-        "additionalProperties": true,
-        "type": "object"
-       },
-       {
-        "type": "null"
-       }
+      "additionalProperties": true,
+      "type": [
+       "object",
+       "null"
       ]
      }
     },
@@ -1471,158 +1450,122 @@
       "type": "string"
      },
      "body": {
-      "anyOf": [
-       {
-        "type": "string"
-       },
-       {
-        "type": "null"
-       }
+      "type": [
+       "string",
+       "null"
       ]
      },
      "expect_hash": {
-      "anyOf": [
-       {
-        "type": "string"
-       },
-       {
-        "type": "null"
-       }
+      "type": [
+       "string",
+       "null"
       ]
      },
      "summary": {
-      "anyOf": [
-       {
-        "maxLength": 80,
-        "minLength": 1,
-        "type": "string"
-       },
-       {
-        "type": "null"
-       }
+      "maxLength": 80,
+      "minLength": 1,
+      "type": [
+       "string",
+       "null"
       ]
      },
      "add_edges": {
-      "anyOf": [
-       {
-        "additionalProperties": {
-         "anyOf": [
-          {
-           "type": "string"
-          },
-          {
-           "items": {
-            "type": "string"
-           },
-           "type": "array"
-          }
-         ]
-        },
-        "propertyNames": {
-         "enum": [
-          "derived-from",
-          "conflicts"
-         ]
-        },
-        "type": "object"
-       },
-       {
-        "type": "null"
-       }
-      ]
+      "$ref": "#/$defs/Edges"
      },
      "remove_edges": {
-      "anyOf": [
-       {
-        "additionalProperties": {
-         "anyOf": [
-          {
-           "type": "string"
-          },
-          {
-           "items": {
-            "type": "string"
-           },
-           "type": "array"
-          }
-         ]
-        },
-        "propertyNames": {
-         "enum": [
-          "derived-from",
-          "conflicts"
-         ]
-        },
-        "type": "object"
-       },
-       {
-        "type": "null"
-       }
-      ]
+      "$ref": "#/$defs/Edges"
      },
      "old_text": {
-      "anyOf": [
-       {
-        "type": "string"
-       },
-       {
-        "type": "null"
-       }
+      "type": [
+       "string",
+       "null"
       ]
      },
      "new_text": {
-      "anyOf": [
-       {
-        "type": "string"
-       },
-       {
-        "type": "null"
-       }
+      "type": [
+       "string",
+       "null"
       ]
      },
      "settle": {
-      "anyOf": [
-       {
-        "type": "string"
-       },
-       {
-        "type": "null"
-       }
+      "type": [
+       "string",
+       "null"
       ]
      },
      "rechecked": {
-      "anyOf": [
-       {
-        "items": {
-         "type": "string"
-        },
-        "type": "array"
-       },
-       {
-        "type": "null"
-       }
+      "items": {
+       "type": "string"
+      },
+      "type": [
+       "array",
+       "null"
       ]
      },
      "distill": {
-      "anyOf": [
-       {
-        "additionalProperties": true,
-        "type": "object"
-       },
-       {
-        "type": "null"
-       }
+      "additionalProperties": true,
+      "type": [
+       "object",
+       "null"
       ]
      }
     },
     "required": [
      "name"
     ],
+    "type": "object",
+    "$defs": {
+     "Edges": {
+      "additionalProperties": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "items": {
+          "type": "string"
+         },
+         "type": "array"
+        }
+       ]
+      },
+      "propertyNames": {
+       "enum": [
+        "derived-from",
+        "conflicts"
+       ]
+      },
+      "type": [
+       "object",
+       "null"
+      ]
+     }
+    }
+   }
+  },
+  "rename_node": {
+   "description": "`old_title` 노드의 제목·파일명을 `new_title`로 바꾼다(해시 불필요, 같은 군집 유지).\n내용·요약 정정은 `update_node`만 쓰며 이 도구는 개명이 필요할 때만 쓴다.\n허브 거부(하위 군집·허브 개명은 `move_cluster`, 최상위는 사용자 제안). 비통치 역참조·허브 링크는 자동 갱신.\n동명 충돌 시 거부 응답의 id를 `old_title`에 넣어 특정한다.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "old_title": {
+      "type": "string"
+     },
+     "new_title": {
+      "maxLength": 120,
+      "minLength": 1,
+      "type": "string"
+     }
+    },
+    "required": [
+     "old_title",
+     "new_title"
+    ],
     "type": "object"
    }
   },
   "move_nodes": {
-   "description": "군집 재배정 — 중단 시 남은 것 복구. `names`는 노드 제목 목록이고\n(하나여도 목록으로) `dest_space`는 `create_node`의 `space`와 같다. 없는\n군집이면 만들어지되 허브는 없다. 허브는 거부하니 군집째는 `move_cluster`다.\n응답의 `hub_links`가 **양쪽** 허브에서 뺄 것(`remove`)과 더할 것(`add`)을\n준다 — 둘 다 해야 도달이 산다. `crossed_scope`가 오면 먼저 읽어라.",
+   "description": "군집 재배정 — 중단 시 남은 것 복구. `names`=노드 제목 목록(단일 허용), `dest_space`=`create_node.space`.\n허브 거부(`move_cluster`). 출발 단독 목록(`- [[노드]]`)은 자동 제거, 설명 줄과 도착 허브(목차·본문)는 `hub_links`로 반환. `crossed_scope` 우선 확인.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -1644,7 +1587,7 @@
    }
   },
   "move_cluster": {
-   "description": "하위 군집을 폴더째 옮긴다 — `name`은 그 군집(=허브)의 이름, `dest_parent`\n는 새 부모(`clusters`). 아래 군집도 함께 가며 최상위는 못 건넌다.\n`hub_links`는 `move_nodes`와 같다.",
+   "description": "하위 군집 폴더·허브 이동/개명 — `name`=군집(=허브) 이름/id, `dest_parent`=새 부모, `new_name`=새 이름(택1 이상).\n최상위 거부. 개명 시 폴더·허브·역참조 동시 갱신. 이동 시 `hub_links`는 `move_nodes`와 같다.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -1652,12 +1595,22 @@
       "type": "string"
      },
      "dest_parent": {
-      "type": "string"
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "new_name": {
+      "maxLength": 120,
+      "minLength": 1,
+      "type": [
+       "string",
+       "null"
+      ]
      }
     },
     "required": [
-     "name",
-     "dest_parent"
+     "name"
     ],
     "type": "object"
    }
@@ -1704,43 +1657,28 @@
       "type": "string"
      },
      "quote": {
-      "anyOf": [
-       {
-        "type": "string"
-       },
-       {
-        "type": "null"
-       }
+      "type": [
+       "string",
+       "null"
       ]
      },
      "turn": {
-      "anyOf": [
-       {
-        "type": "string"
-       },
-       {
-        "type": "null"
-       }
+      "type": [
+       "string",
+       "integer",
+       "null"
       ]
      },
      "note": {
-      "anyOf": [
-       {
-        "type": "string"
-       },
-       {
-        "type": "null"
-       }
+      "type": [
+       "string",
+       "null"
       ]
      },
      "user": {
-      "anyOf": [
-       {
-        "type": "string"
-       },
-       {
-        "type": "null"
-       }
+      "type": [
+       "string",
+       "null"
       ]
      }
     },
@@ -1759,47 +1697,31 @@
       "type": "string"
      },
      "text": {
-      "anyOf": [
-       {
-        "type": "string"
-       },
-       {
-        "type": "null"
-       }
+      "type": [
+       "string",
+       "null"
       ]
      },
      "expect_hash": {
-      "anyOf": [
-       {
-        "type": "string"
-       },
-       {
-        "type": "null"
-       }
+      "type": [
+       "string",
+       "null"
       ]
      },
      "space": {
-      "anyOf": [
-       {
-        "type": "string"
-       },
-       {
-        "type": "null"
-       }
+      "type": [
+       "string",
+       "null"
       ]
      },
      "edits": {
-      "anyOf": [
-       {
-        "items": {
-         "additionalProperties": true,
-         "type": "object"
-        },
-        "type": "array"
-       },
-       {
-        "type": "null"
-       }
+      "items": {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      "type": [
+       "array",
+       "null"
       ]
      }
     },

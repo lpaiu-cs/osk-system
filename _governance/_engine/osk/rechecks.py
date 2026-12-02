@@ -272,7 +272,7 @@ def read_ledger(vault: Vault) -> tuple[list[dict], bool]:
     return recs, not ledger_damage(recs, ledger_path(vault))
 
 
-def candidates(vault: Vault, idx=None) -> tuple[list[dict], bool]:
+def candidates(vault: Vault, idx=None, *, growth_rows: list[dict] | None = None) -> tuple[list[dict], bool]:
     """(재검토 후보, 기준선 대기). 읽기만 한다.
 
     후보마다 `next`(이 노드를 인용한 노드들 — 이 노드를 고치면 다음에 재검토될
@@ -315,17 +315,18 @@ def candidates(vault: Vault, idx=None) -> tuple[list[dict], bool]:
                             "scope": kind[1] if kind[0] == "scope" else None,
                             "node_state": ns, "target_state": ts, "cascade": cascade(key),
                             "next": sorted(set(cited.get(nid, [])))})
-    _mark_reports(vault, out, idx, lc)
+    _mark_reports(vault, out, idx, lc, growth_rows)
     return out, ok and not recs
 
 
-def _mark_reports(vault: Vault, items: list[dict], idx, cache: dict) -> None:
+def _mark_reports(vault: Vault, items: list[dict], idx, cache: dict,
+                  growth_rows: list[dict] | None = None) -> None:
     """후보에 지금 보고를 붙인다. 사람에게 올린 것은 `escalated` — 그때의 두 상태가 지금과
     같은 동안만. 판단하지 못한 것은 `deferred` — 쌍을 닫지 않고 그 이유를 다음 작업에
     넘긴다(시행령 §7 2항). 그 사이 두 상태가 바뀌었으면 `state_changed`가 알린다."""
     global misses
     try:
-        rows = growth_ledger.ledger_records(vault)
+        rows = growth_ledger.or_read(vault, growth_rows)
     except OSError:
         misses += 1
         return
@@ -602,3 +603,143 @@ def after_write(vault: Vault, idx, path: Path, meta: dict, *, before=frozenset()
     except Exception as e:      # 격리: 쓰기는 끝났다 — 완료를 못 적으면 후보로 남는다
         return {**out, "recheck_error": f"재검토 완료를 기록하지 못했다 — 후보로 남는다: {e}"}
     return {**out, "rechecked": closed} if closed else out
+
+
+def _read_cached_node(idx, nid: str, cache: dict) -> bytes | None:
+    if nid not in cache:
+        hit = idx.by_id.get(nid) if re.match(ID_RE, nid) else None
+        try:
+            cache[nid] = _read_bytes(hit[0]) if hit else None
+        except OSError:
+            cache[nid] = None
+    return cache[nid]
+
+
+def _node_states(idx, nid: str, rewritten: dict[str, tuple[bytes, bytes]],
+                 cache: dict) -> tuple[str | None, str | None, str | None]:
+    if nid in rewritten:
+        old_b, new_b = rewritten[nid]
+        return state(old_b), sha256_bytes(old_b[contract.body_offset(old_b):]), state(new_b)
+    cur_b = _read_cached_node(idx, nid, cache)
+    if cur_b is None:
+        return None, None, None
+    s = state(cur_b)
+    return s, sha256_bytes(cur_b[contract.body_offset(cur_b):]), s
+
+
+def _target_states(idx, key: str, rewritten: dict[str, tuple[bytes, bytes]],
+                   cache: dict) -> tuple[str | None, str | None, str | None]:
+    tid, _, heading = key.partition("#")
+    if not heading:
+        return _node_states(idx, tid, rewritten, cache)
+    if tid in rewritten:
+        old_b, new_b = rewritten[tid]
+        old_r, new_r = heading_range(old_b, heading), heading_range(new_b, heading)
+        return (None if old_r is None else sha256_bytes(old_r),
+                None if old_r is None else sha256_bytes(old_r),
+                None if new_r is None else sha256_bytes(new_r))
+    cur_b = _read_cached_node(idx, tid, cache)
+    if cur_b is None:
+        return None, None, None
+    rng = heading_range(cur_b, heading)
+    t = None if rng is None else sha256_bytes(rng)
+    return t, t, t
+
+
+def _matched_prior(maxima: list[dict], old_ns: str | None, old_lns: str | None,
+                   old_ts: str | None, old_lts: str | None) -> bool:
+    if not maxima or old_ns is None or old_ts is None:
+        return False
+    states = {(m.get("node_state"), m.get("target_state")) for m in maxima}
+    if len(states) != 1:
+        return False
+    rns, rts = next(iter(states))
+    return rns in (old_ns, old_lns) and rts in (old_ts, old_lts)
+
+
+def _carry_mechanical_reports(vault: Vault, held: dict) -> int:
+    if not held:
+        return 0
+    try:
+        rows = growth_ledger.ledger_records(vault)
+    except (OSError, LedgerDamage):
+        return 0
+    keys = {r.get("key") for r in rows if r.get("kind") == "recheck_review"} & held.keys()
+    if not keys:
+        return 0
+    par, out = effective_parents(rows), []
+    for k in sorted(keys):
+        old_ns, old_lns, new_ns, old_ts, old_lts, new_ts = held[k]
+        r = growth_ledger.latest_report(rows, k, "key", par) or {}
+        if (r.get("kind") == "recheck_review" and r.get("outcome") == "escalated"
+                and (r.get("node_state"), r.get("target_state")) != (new_ns, new_ts)
+                and r.get("node_state") in (old_ns, old_lns)
+                and r.get("target_state") in (old_ts, old_lts)):
+            out.append({**{f: v for f, v in r.items() if f not in ("rid", "parents", "at")},
+                        "node_state": new_ns, "target_state": new_ts})
+    if out:
+        ledger_extend(growth_ledger.ledger_path(vault), out)
+    return len(out)
+
+
+def _carry_mechanical_cascade(body_changed: dict[str, tuple[bytes, bytes]],
+                              updated_rows: list[dict], revised: set,
+                              carried_revised: set) -> list[dict]:
+    extra = []
+    for nid, (old_b, new_b) in body_changed.items():
+        if nid in carried_revised:
+            continue
+        old_ns, old_lns, new_ns = state(old_b), sha256_bytes(old_b[contract.body_offset(old_b):]), state(new_b)
+        if old_ns == new_ns or (nid, new_ns) in revised:
+            continue
+        if (nid, old_ns) not in revised and (nid, old_lns) not in revised:
+            continue
+        old = next((r for r in reversed(updated_rows)
+                    if r.get("node") == nid and r.get("node_state") in (old_ns, old_lns)), None)
+        if old is not None:
+            extra.append(_row(nid, new_ns, old.get("target"), old.get("target_state"), "updated", CARRIED))
+    return extra
+
+
+def _carry_mechanical_pair(idx, nid: str, key: str, maxima: list[dict],
+                           body_changed: dict[str, tuple[bytes, bytes]],
+                           revised: set, cache: dict) -> tuple[dict | None, tuple | None, bool]:
+    old_ns, old_lns, new_ns = _node_states(idx, nid, body_changed, cache)
+    old_ts, old_lts, new_ts = _target_states(idx, key, body_changed, cache)
+    if new_ns is None or new_ts is None or (old_ns == new_ns and old_ts == new_ts):
+        return None, None, False
+    if _matched_prior(maxima, old_ns, old_lns, old_ts, old_lts):
+        made = (nid, old_ns) in revised or (nid, old_lns) in revised
+        return _row(nid, new_ns, key, new_ts, "updated" if made else "unchanged", CARRIED), None, made
+    return None, (old_ns, old_lns, new_ns, old_ts, old_lts, new_ts), False
+
+
+def carry_mechanical_edits(vault: Vault, idx, rewritten: dict[str, tuple[bytes, bytes]]) -> int:
+    """기계적 위키링크 개명(`[[옛제목]] → [[새제목]]`)만 일어난 노드의 재검토 완료·cascade·올림
+    기록을 새 상태로 이어 적는다(#442) — 주장 변화 없는 링크 철자 갱신이 연쇄 재검토를
+    부르지 않게 한다."""
+    body_changed = {nid: (ob, nb) for nid, (ob, nb) in rewritten.items()
+                    if ob[contract.body_offset(ob):] != nb[contract.body_offset(nb):]}
+    if not body_changed or not ledger_path(vault).exists():
+        return 0
+    recs, ok = read_ledger(vault)
+    if not ok or not recs:
+        return 0
+    latest = _latest(recs)
+    updated_rows = [r for r in recs if r.get("kind") == "complete" and r.get("result") == "updated"]
+    revised = {(r.get("node"), r.get("node_state")) for r in updated_rows}
+    rows, held, cache, carried_revised = [], {}, {}, set()
+    for (nid, key), maxima in latest.items():
+        if nid not in body_changed and key.split("#", 1)[0] not in body_changed:
+            continue
+        row, pending, made = _carry_mechanical_pair(idx, nid, key, maxima, body_changed, revised, cache)
+        if row is not None:
+            rows.append(row)
+            if made:
+                carried_revised.add(nid)
+        elif pending is not None:
+            held[f"recheck:{nid}:{key}"] = pending
+    rows.extend(_carry_mechanical_cascade(body_changed, updated_rows, revised, carried_revised))
+    if rows:
+        ledger_extend(ledger_path(vault), rows)
+    return len(rows) + _carry_mechanical_reports(vault, held)

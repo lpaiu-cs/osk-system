@@ -140,6 +140,7 @@ def test_surface_contract():
         *(('def sneak_split(vault):\n    return ledger_append(vault.pins, {})\n\n\n', rel, anchor, "권위 대장에 기록")
           for rel, anchor in (("osk/nodefile.py", "def render"), ("osk/cluster_gate.py", "def cluster_names"),
                               ("osk/node_checks.py", "def check_edges"), ("osk/node_moves.py", "def move_nodes"),
+                              ("osk/distillation_store.py", "def save"),
                               ("osk/conversation_state.py", "def save_state"),
                               ("osk/conversation_capture.py", "def capture"),
                               ("osk/conversation_review.py", "def acknowledge"),
@@ -222,10 +223,11 @@ def test_surface_smoke():
         "create_node": lambda: M.create_node("regr-smoke2", "스모크2", "본문",
                                              "fable-5", space="00_Scope/W1"),
         "update_node": lambda: M.update_node("regr-smoke2", summary="고침"),
-        "move_nodes": lambda: M.move_nodes(["regr-smoke2"], "00_Scope/WSmoke"),
+        "rename_node": lambda: M.rename_node("regr-smoke2", "regr-smoke2-rn"),
+        "move_nodes": lambda: M.move_nodes(["regr-smoke2-rn"], "00_Scope/WSmoke"),
         "move_cluster": lambda: M.move_cluster("WSmoke2", "00_Scope/W1/WSmoke3"),
         "record_candidate": lambda: M.record_candidate(
-            "duplication", ["regr-smoke", "regr-smoke2"], "스모크"),
+            "duplication", ["regr-smoke", "regr-smoke2-rn"], "스모크"),
         "cite_round": lambda: M.cite_round("claude/regr-smoke-talk", quote="질문"),
         "read_cited": lambda: M.read_cited(space="00_Scope/W1"),
         "scope_memory": lambda: M.scope_memory("repo/smoke-wm",
@@ -241,9 +243,9 @@ def test_surface_smoke():
             check(f"표면 도구 살아 있음: {name}", not dead, out)
         except Exception as e:
             check(f"표면 도구 살아 있음: {name}", False, f"{type(e).__name__}: {e}")
-    # 생성이 W1 허브에 건 줄은 scope를 건넌 이동 뒤 scope 간 직접 참조로 남는다(헌법 8조 3항).
-    # 이동 응답의 hub_links 안내대로 뺀다.
-    check("이동 뒤 출발지 허브의 줄을 뺀다", _unhang("W1", "regr-smoke2").get("ok"))
+    # 생성이 W1 허브에 건 단순 목록 줄은 scope를 건넌 move_nodes가 결정 2-A로 자동 제거한다.
+    check("이동 뒤 출발지 허브의 단독 줄이 자동 제거됐다",
+          "[[regr-smoke2-rn]]" not in contract.parse(ROOT / "00_Scope/W1/W1.md").body)
     r = M.read_node("regr-smoke")
     check("read_node가 hash를 준다(CAS 입력)", r.get("hash", "").startswith("sha256:"))
     check("read_node 경로는 POSIX 표기", "\\" not in r.get("path", ""), r.get("path"))

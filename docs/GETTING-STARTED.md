@@ -5,7 +5,7 @@
 This tutorial is for people who use Claude Code or Codex but have never set up
 osk-system. It starts from an empty folder and ends with a verified setup. At the
 end, your agent writes its first memory, then finds it and reads it back. Written
-for release v6.1.5.
+for release v6.2.0.
 
 To try OSK in a disposable vault first, [follow a refund decision through to the customer reply it affects](#try-a-decision-change).
 
@@ -36,7 +36,7 @@ operator reference (in Korean).
 
 - **A vault you own.** It is a Git repository of plain Markdown files. You can
   read it in any editor or explore it as a graph in Obsidian.
-- **An MCP server with 12 tools.** Your agents use them to search, read and write
+- **An MCP server with 13 tools.** Your agents use them to search, read and write
   knowledge *nodes*. The engine validates every write.
 - **Hooks for Claude Code and Codex** (Kiro and Antigravity too). They do three things:
   - give each new session its project's memory;
@@ -152,7 +152,7 @@ Your shop shortens its refund window. Which customer-facing note still promises 
 **Prepare a disposable vault.** You need Git, Python 3.11+ and a signed-in Claude Code CLI. In a folder outside your projects, run:
 
 ```sh
-git clone --depth 1 --branch v6.1.5 https://github.com/lpaiu-cs/osk-system.git osk-demo
+git clone --depth 1 --branch v6.2.0 https://github.com/lpaiu-cs/osk-system.git osk-demo
 cd osk-demo
 ```
 
@@ -217,7 +217,7 @@ claude --setting-sources project --strict-mcp-config --mcp-config demo-mcp.json
 
 Clone a release tag, not the `main` branch, which moves between releases. The
 updater compares your files with a release. Starting exactly on one lets Step 2
-record a clean baseline. `v6.1.5` works as written. You can use the newest tag
+record a clean baseline. `v6.2.0` works as written. You can use the newest tag
 from the [releases page](https://github.com/lpaiu-cs/osk-system/releases) instead,
 as long as you use the same tag again in Step 2.
 
@@ -225,7 +225,7 @@ Run these in the folder that will contain the vault, such as `C:/osk` on
 Windows (create it first). The commands are the same on every OS:
 
 ```bash
-git clone --branch v6.1.5 https://github.com/lpaiu-cs/osk-system.git my-osk-vault
+git clone --branch v6.2.0 https://github.com/lpaiu-cs/osk-system.git my-osk-vault
 cd my-osk-vault
 git switch -c main
 ```
@@ -295,13 +295,13 @@ from local edits. The updater downloads the release from GitHub to compare.
 macOS/Linux:
 
 ```bash
-.venv/bin/python -m osk.update --to v6.1.5 --apply
+.venv/bin/python -m osk.update --to v6.2.0 --apply
 ```
 
 Windows (PowerShell):
 
 ```powershell
-.venv\Scripts\python.exe -m osk.update --to v6.1.5 --apply
+.venv\Scripts\python.exe -m osk.update --to v6.2.0 --apply
 ```
 
 The first run changes none of your files. It prints the plan, then exits with
@@ -345,7 +345,7 @@ git push
 ```
 
 **Check:** `.venv/bin/python -m osk.update` reports the selected version as
-`current` (`v6.1.5` in this example). On Windows, use
+`current` (`v6.2.0` in this example). On Windows, use
 `.venv\Scripts\python.exe -m osk.update`. `git status` is clean.
 `osk.cli status` shows `"protected_regions": {"_governance": "clean"}`.
 
@@ -638,8 +638,8 @@ fork reviews.
    .venv\Scripts\python.exe -m osk.cli sm show --session my-app
    ```
 
-   **Check:** the folder lists the hub and the new node, plus `_cited/` once the
-   agent has cited a turn. `search` returns the new node. `sm show` prints
+   **Check:** the folder lists the hub and the new node, and `_cited/` appears
+   at the vault root once the agent has cited a turn. `search` returns the new node. `sm show` prints
    your scope-memory line. For a key that is not bound yet, or a scope memory
    that is still empty, `sm show` prints nothing and exits 0; that is not an
    error.
@@ -653,17 +653,20 @@ out of 1,500, and M characters still free (`여유`).
 ### What "bound scope" means
 
 - The binding is a row in `00_Scope/Workbench/_ledger/routing.jsonl` that maps
-  the session key `my-app` to the scope `my-app`.
-- Later writes with that key land in that scope without a `space` argument.
-  That includes nodes, scope memory and cited conversation turns, from any
-  conversation, device or worktree of the repository.
-- A session belongs to exactly one scope. A write from `my-app` into another
-  scope is refused, and the refusal says the session `…에 결속돼 있다` ("is
-  bound to …"). Knowledge useful beyond one project belongs in `00_Domain/`,
-  and knowledge about you in `00_Person/`. Every session can write to both.
-- A binding is permanent, and no command undoes it, so choose the scope name
-  with care. Several repositories can share one scope: give the first write
-  from each one the same `space`.
+  the session key `my-app` to the scope `my-app`. A project key may bind to
+  multiple scopes, with one designated as its primary scope — the default
+  landing place for writes without `space` (set by review assignment or
+  `routing primary`; pre-v5.2 bindings count as primary).
+- Later writes with that key land in the primary scope without a `space`
+  argument (nodes and scope memory; cited conversation turns live in the root
+  `_cited/`), from any conversation, device or worktree of the repository.
+- To write to another scope, pass `space` explicitly; that scope is added to
+  the key's bound set. Knowledge useful beyond one project belongs in
+  `00_Domain/`, and knowledge about you in `00_Person/`. Every session can
+  write to both.
+- Manage bindings with `routing bind`, `routing unbind`, and `routing primary`.
+  Several repositories can share one scope: give the first write from each one
+  the same `space`.
 - Never use a conversation ID as the key. A UUID-shaped key is refused with
   `1회용 대화 id` ("one-time conversation ID"), because the next conversation
   could never find that memory again.
@@ -726,11 +729,14 @@ checks it too.
 
 ## Optional: connect Antigravity
 
-Antigravity (the 2.0 app) also uses the three hooks and its conversation transcript. Like
-Kiro, it has no subscription fork, so conversation reviews run inside the session at turns
-9 and 15. The `setup` of step 2 also connects Antigravity when this device has it (a
-`~/.gemini/config` folder). You don't need to install the `agy` CLI. By hand, it takes the
-two steps below. The file contents are in 'Antigravity에 잇는다' in [SETUP](SETUP.md).
+Antigravity (the 2.0 app) also uses the three hooks and its conversation transcript.
+Without `agy` CLI configured, conversation reviews run inside the session at turns 9 and 15
+like Kiro; starting in v6.2, configuring the optional `agy` CLI in `.osk/response-growth.json`
+runs isolated fresh-session background reviews every 9 Stop events using the exact source
+model (without parent KV-cache inheritance; falls back to turns 9 and 15 when unconfigured or
+ineligible). The `setup` of step 2 also connects Antigravity when this device has it (a
+`~/.gemini/config` folder). By hand, it takes the two steps below. The file contents are in
+'Antigravity에 잇는다' in [SETUP](SETUP.md).
 
 **Aa. Register the MCP server.** Add an `osk-system` entry to `mcpServers` in
 `~/.gemini/config/mcp_config.json`. Antigravity has no registration CLI.
@@ -910,13 +916,16 @@ and 3, signing in and checking, are yours.
 
 1. **Tell osk which CLI to use.** Create `<vault>/.osk/response-growth.json`.
    Everything under `.osk/` stays on this device: Git ignores it. The file may
-   contain only the keys `claude` and `codex`, and each value is the absolute
-   path of a native CLI. For the Windows desktop apps, the paths look like this:
+   contain the keys `claude`, `codex`, and `antigravity`, and each value is the
+   absolute path of a native CLI (`antigravity` points to `agy`, which runs an
+   isolated fresh session without KV-cache inheritance). For the Windows desktop
+   apps, the paths look like this:
 
    ```json
    {
      "claude": "C:/Users/you/AppData/Roaming/Claude/claude-code/2.1.280/claude.exe",
-     "codex": "C:/Users/you/AppData/Local/OpenAI/Codex/bin/0123456789abcdef/codex.exe"
+     "codex": "C:/Users/you/AppData/Local/OpenAI/Codex/bin/0123456789abcdef/codex.exe",
+     "antigravity": "C:/path/to/agy.exe"
    }
    ```
 

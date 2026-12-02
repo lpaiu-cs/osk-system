@@ -56,6 +56,192 @@ def search_checks():
             (round(score, 3), title) for score, title in expected]
 
 
+def semantic_checks():
+    from concurrent.futures import ThreadPoolExecutor
+    from contextlib import closing
+    import sqlite3
+    from unittest.mock import patch
+    import numpy as np
+    from osk import search, search_vectors as vectors
+    from osk.vault import Vault
+
+    def embed(texts, timeout):
+        calls.extend(texts)
+        batch = np.zeros((len(texts), vectors.WIDTH), dtype="<f4")
+        for i, text in enumerate(texts):
+            if text == "unrelated":
+                batch[i, 2] = 1
+            elif "갱신" in text or text == "업데이트":
+                batch[i, 1] = 1
+            else:
+                batch[i, 0] = 1
+        return batch
+
+    with tempfile.TemporaryDirectory() as d, patch.object(vectors, "_model_digest", return_value="one") as model, \
+            patch.object(vectors, "_embed", side_effect=embed) as server:
+        vault = Vault.open(d)
+        folder = vault.root / vault.scope / "desk"
+        folder.mkdir(parents=True)
+        calls = []
+        for i, title in enumerate(("Alpha", "Beta", "Delta", "Gamma", "Zulu")):
+            content = "갱신 절차" if title == "Zulu" else "lexical match"
+            (folder / (title + ".md")).write_text(f"---\nid: '261120-1234-test000{i}'\n---\n{content}", encoding="utf8")
+        for hidden in (vault.root / "_governance", vault.root / vault.scope / "Workbench/transit"):
+            hidden.mkdir(parents=True, exist_ok=True)
+            (hidden / "Excluded.md").write_text("---\nid: excluded\n---\nexcluded secret", encoding="utf8")
+        s = search.Searcher(vault)
+        lexical = s.work_search("lexical", 50)
+        assert not s.work_search("업데이트") and not calls and not model.called
+        assert s.vectors.prepare()["embedded"] == 5
+        assert not any("excluded secret" in text for text in calls)
+        assert s.vectors.prepare()["embedded"] == 0
+        server.reset_mock()
+        assert s.view_search("lexical", 3) == lexical[:3] and not server.called
+        full = s.work_search("lexical", 8)
+        assert full[:3] == lexical[:3] and len({r["title"] for r in full}) == len(full)
+        assert all(r["title"] != "Zulu" for r in full)
+        zulu = s.view_search("업데이트", 8)
+        assert [r["title"] for r in zulu] == ["Zulu"] and zulu[0]["score"] == 0
+        # Off-topic query below MIN_SIM with zero lexical hits returns empty instead of noise.
+        assert s.work_search("unrelated", 8) == []
+        assert not s.work_search("  ") and not s.work_search("lexical", 0)
+        model.return_value = "two"
+        assert s.work_search("lexical", 8) == lexical and not s.work_search("업데이트")
+        server.side_effect = vectors.EmbeddingError("unavailable")
+        try:
+            s.vectors.prepare()
+        except vectors.EmbeddingError:
+            pass
+        else:
+            raise AssertionError("failed model change published")
+        model.return_value = "one"
+        assert s.work_search("lexical", 8) == lexical
+        server.side_effect = embed
+        calls.clear()
+        (folder / "Zulu.md").rename(folder / "Moved.md")
+        (folder / "Moved.md").write_text("---\nid: '261120-1234-test0004'\n---\n새 내용", encoding="utf8")
+        (folder / "Gamma.md").write_text("---\nid: '261120-1234-test0003'\nsummary: 갱신 담당\n---\n새 본문", encoding="utf8")
+        (folder / "Delta.md").unlink()
+        readers = [search.Searcher(vault) for _ in range(2)]
+        with ThreadPoolExecutor(2) as pool:
+            for hits in pool.map(lambda reader: reader.work_search("업데이트"), readers):
+                assert hits[0]["title"] == "Gamma" and not {"Zulu", "Delta"}.intersection(r["title"] for r in hits)
+        assert "Moved\n새 내용" in calls and "Gamma\n갱신 담당" in calls
+        assert readers[0].vectors.prepare()["embedded"] == 0
+        with closing(sqlite3.connect(s.vectors.path)) as db:
+            assert db.execute("SELECT COUNT(*) FROM vectors").fetchone() == (4,)
+        # Incremental refresh updates the post-write signature so the very next search hits
+        # the in-memory snapshot without rescanning SQLite or opening mode=rw, while still
+        # checking `_model_digest` before and after query embedding.
+        (folder / "Fresh.md").write_text("---\nid: '261120-1234-test0099'\n---\n새 문서", encoding="utf8")
+        refreshed = search.Searcher(vault)
+        assert refreshed.work_search("업데이트", 1)[0]["title"] == "Gamma"
+        model.reset_mock()
+        with patch.object(vectors, "_cached", side_effect=AssertionError("snapshot cache missed")):
+            assert refreshed.work_search("업데이트", 1)[0]["title"] == "Gamma"
+        assert model.call_count == 2
+        # A model change between snapshot load and query embedding is refused.
+        model.side_effect = ["one", "two"]
+        assert not refreshed.work_search("업데이트", 1)
+        model.side_effect = None
+        model.return_value = "one"
+        # If inline batch embedding times out, cached vectors still serve the query, and the
+        # incomplete snapshot is not cached so the same Searcher retries once Ollama recovers.
+        (folder / "Slow.md").write_text("---\nid: '261120-1234-test0100'\n---\n갱신 지연 문서", encoding="utf8")
+        slow_reader = search.Searcher(vault)
+        def slow_batch(texts, timeout):
+            if texts != ["업데이트"]:
+                raise vectors.EmbeddingError("timed out")
+            return embed(texts, timeout)
+        server.side_effect = slow_batch
+        assert slow_reader.work_search("업데이트", 1)[0]["title"] == "Gamma"
+        calls.clear()
+        server.side_effect = embed
+        assert "Slow" in [r["title"] for r in slow_reader.work_search("업데이트", 8)]
+        assert any("Slow\n갱신 지연 문서" in text for text in calls)
+        (folder / "Slow.md").unlink()
+        server.side_effect = vectors.EmbeddingError("unavailable")
+        assert not readers[0].work_search("업데이트")
+        server.side_effect = embed
+        for i in range(vectors.BATCH + 1):
+            (folder / f"Bulk-{i}.md").write_text(f"---\nid: bulk-{i}\n---\nimport", encoding="utf8")
+        imported = search.Searcher(vault)
+        calls.clear()
+        assert imported.work_search("업데이트", 1)[0]["title"] == "Gamma" and calls == ["업데이트"]
+        assert imported.vectors.prepare()["embedded"] == vectors.BATCH + 1
+        # Doctor / status checks cover ready, stale, corrupted BLOBs, model_changed, offline, and unprepared states.
+        assert vectors.status(vault)["state"] == "ready"
+        with closing(sqlite3.connect(s.vectors.path)) as db:
+            bad_keys = [row[0] for row in db.execute("SELECT key FROM vectors LIMIT 2")]
+            assert len(bad_keys) == 2
+            db.execute("UPDATE vectors SET vector=? WHERE key=?", (b"corrupt", bad_keys[0]))
+            db.execute("UPDATE vectors SET vector=? WHERE key=?",
+                       (np.full(vectors.WIDTH, 2.0, dtype="<f4").tobytes(), bad_keys[1]))
+            db.commit()
+        corrupt_st = vectors.status(vault)
+        assert corrupt_st["state"] == "stale" and corrupt_st["missing"] == 2, corrupt_st
+        assert imported.vectors.prepare()["embedded"] == 2
+        assert vectors.status(vault)["state"] == "ready"
+        # PR #453 R3: corrupted SQLite file itself (SQLITE_NOTADB + sidecars, and SQLITE_CORRUPT page)
+        # rebuilds cleanly via prepare(), while transient lock (SQLITE_BUSY) preserves the healthy DB.
+        wal_p = s.vectors.path.with_name(s.vectors.path.name + "-wal")
+        shm_p = s.vectors.path.with_name(s.vectors.path.name + "-shm")
+        s.vectors.path.write_bytes(b"not a valid sqlite database file at all" * 4)
+        wal_p.write_bytes(b"corrupt wal")
+        shm_p.write_bytes(b"corrupt shm")
+        assert vectors.status(vault)["state"] == "error"
+        rebuilt = imported.vectors.prepare()
+        assert rebuilt["documents"] == rebuilt["embedded"] == vectors.BATCH + 6, rebuilt
+        assert not wal_p.exists() and not shm_p.exists()
+        assert vectors.status(vault)["state"] == "ready"
+        assert imported.work_search("업데이트", 1)[0]["title"] == "Gamma"
+        # Corrupting an interior SQLite page triggers SQLITE_CORRUPT and also recovers cleanly.
+        raw_db = bytearray(s.vectors.path.read_bytes())
+        assert len(raw_db) > 4096
+        raw_db[4096:4200] = b"\xff" * 104
+        s.vectors.path.write_bytes(bytes(raw_db))
+        rebuilt2 = imported.vectors.prepare()
+        assert rebuilt2["documents"] == rebuilt2["embedded"] == vectors.BATCH + 6, rebuilt2
+        assert vectors.status(vault)["state"] == "ready"
+        # Transient SQLITE_BUSY lock must NOT discard a healthy index.
+        orig_connect = sqlite3.connect
+        with closing(orig_connect(s.vectors.path)) as locker:
+            locker.isolation_level = None
+            locker.execute("BEGIN EXCLUSIVE")
+            try:
+                with patch.object(vectors.sqlite3, "connect",
+                                  side_effect=lambda *a, **kw: orig_connect(*a, **{**kw, "timeout": 0.05})):
+                    try:
+                        imported.vectors.prepare()
+                    except vectors.EmbeddingError as exc:
+                        assert "locked" in str(exc).lower(), exc
+                    else:
+                        raise AssertionError("prepare() succeeded despite exclusive SQLite lock")
+            finally:
+                locker.execute("ROLLBACK")
+        assert imported.vectors.prepare()["embedded"] == 0, "healthy index was discarded on SQLITE_BUSY!"
+        assert vectors.status(vault)["state"] == "ready"
+        (folder / "Unindexed.md").write_text("---\nid: unindexed-1\n---\n미색인", encoding="utf8")
+        stale = vectors.status(vault)
+        assert stale["state"] == "stale" and stale["missing"] == 1
+        model.return_value = "two"
+        assert vectors.status(vault)["state"] == "model_changed"
+        model.side_effect = vectors.EmbeddingError("offline")
+        assert vectors.status(vault)["state"] == "offline"
+        model.side_effect = None
+        model.return_value = "one"
+        (folder / "Unindexed.md").unlink()
+        s.vectors.path.unlink()
+        assert vectors.status(vault)["state"] == "unprepared"
+        from osk import cli, doctor
+        rep, _code = doctor.vault(vault, cli.published_tools)
+        assert any(i["check"] == "의미 색인" and i["level"] == "info" for i in rep["items"]), rep["items"]
+    lexical = list("abcdefghijklmn")
+    result = vectors.combine(lexical, list("xyzmdcba"), 50)
+    assert result[:3] == lexical[:3] and result[:8] == vectors.combine(lexical, list("xyzmdcba"), 8)
+    assert result[8:] == [name for name in lexical if name not in result[:8]]
+
+
 def ranking_checks():
     """Exposure ranking (Bylaws §8 3, Mechanism §8 8): recency, centrality and locality multiply
     relevance; a hub gets neither recency nor centrality; locality pulls, never filters."""
@@ -249,6 +435,33 @@ def read_checks():
         assert after['start'] == sample.index('## After')
         assert m._node_view(sample, after['view'])['body'] == '## After\n중요한 결론😀\n'
     assert m._node_view('```in`valid\n# Visible\n', 'outline')['headings'][0]['title'] == 'Visible'
+    # #437: hub read_node exposes derived `preview` (`[[target]](: summary)`) without mutating CAS `body`/`hash`.
+    assert write.update_node(VAULT, 'W1',
+                             old_text='- [[Selective read]]',
+                             new_text='- [[Selective read]]\n- [[Missing target]]')['ok']
+    hub_full = m.read_node('W1')
+    assert '(: ' not in hub_full['body'], hub_full['body']
+    assert '[[Selective read]](: Read fixture)' in hub_full.get('preview', ''), hub_full
+    assert '[[Window read]](: Anchor window)' in hub_full.get('preview', ''), hub_full
+    assert '[[Missing target]]' in hub_full['preview'] and '[[Missing target]](:' not in hub_full['preview']
+    assert m.update_node('W1', body=hub_full['body'], expect_hash=hub_full['hash'])['ok']
+    assert m.update_node('W1', old_text='- [[Missing target]]', new_text='')['ok']
+    hub_part = m.read_node('W1', view=f"0:{min(400, len(hub_full['body']))}")
+    assert '(: ' not in hub_part['body'] and '[[Selective read]](: Read fixture)' in hub_part.get('preview', ''), hub_part
+    assert 'preview' not in m.read_node('W1', view='outline')
+    assert write.create_node(VAULT, 'Link carrier', 'Carries link', 'See [[Window read]].',
+                             'gpt-6-astra', space='00_Scope/W1')['ok']
+    assert 'preview' not in m.read_node('Link carrier')
+    # Idempotence: already-annotated preview does not double-expand, and lookup stays lazy (no parse_all).
+    from osk import graph, search as search_mod
+    lazy_idx = graph.Index(VAULT)
+    once = search_mod.expand_preview(lazy_idx, '- [[Selective read]]')
+    assert once == '- [[Selective read]](: Read fixture)' and not lazy_idx._all_parsed
+    assert search_mod.expand_preview(lazy_idx, once) == once
+    # Code spans and fenced code blocks are never expanded in derived preview.
+    code_sample = '본문 [[Selective read]] 와 `[[Selective read]]`\\n```\\n[[Selective read]]\\n```'
+    code_prev = search_mod.expand_preview(lazy_idx, code_sample)
+    assert code_prev == '본문 [[Selective read]](: Read fixture) 와 `[[Selective read]]`\\n```\\n[[Selective read]]\\n```', code_prev
     assert not validate.surface_lint(VAULT, cli.published_tools), validate.surface_lint(VAULT, cli.published_tools)
 
 
@@ -310,8 +523,9 @@ if __name__ == '__main__':
         os.environ.update(OSK_VAULT_ROOT=directory, PYTHONPATH=str(ENGINE),
                           PYTHONDONTWRITEBYTECODE='1')
         search_checks()
+        semantic_checks()
         ranking_checks()
         centrality_checks()
         read_checks()
         asyncio.run(asyncio.wait_for(transport_checks(), 60))
-        print('PASS: exact title / unchanged BM25 / bounded reads / MCP CAS boundary')
+        print('PASS: exact title / lexical and local vector search / bounded reads / MCP CAS boundary')

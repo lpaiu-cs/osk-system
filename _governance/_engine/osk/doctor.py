@@ -27,8 +27,9 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import (core, evictions, evidence_migration as em, growth_daily, raw, rechecks, response_growth, scope_memory,
-               validate, conversation_capture, conversation_state)
+from . import (contract, core, evictions, evidence_migration as em, growth_daily, node_checks, placement, raw,
+               rechecks, response_growth, scope_memory, search_vectors, validate, conversation_capture,
+               conversation_state)
 from . import harness as adapters
 from .harness import base, runs
 from .vault import Vault
@@ -338,7 +339,13 @@ def _migrations(vault: Vault) -> list[tuple[str, object, object]]:
              lambda targets: raw.consolidate(vault, apply=True, expect=targets)),
             ("관측 절 제목 `## 근거` → `# 관측` (v5.6)",
              lambda: [[it["path"], it["before"]] for it in em.heading_plan(vault) if it["new"] is not None],
-             lambda targets: em.heading_apply(vault, expect=targets))]
+             lambda targets: em.heading_apply(vault, expect=targets)),
+            ("관측 줄 날짜를 원본 턴의 날로 맞춤 (v6.2)",
+             lambda: [[it["path"], it["before"]] for it in em.date_plan(vault) if it["new"] is not None],
+             lambda targets: em.date_apply(vault, expect=targets)),
+            ("포크 사본 중복 관측 줄 묶기 (v6.2)",
+             lambda: [[it["path"], it["before"]] for it in em.dedup_plan(vault) if it["new"] is not None],
+             lambda targets: em.dedup_apply(vault, expect=targets))]
 
 
 MIGRATE_FIX = "`osk doctor --migrate`로 옮긴다 — 첫 실행은 계획만 보이고, 확인 뒤 1시간 안의 같은 실행이 적용한다"
@@ -445,6 +452,70 @@ def _first(errs: list, n: int = 3) -> str:
     return " / ".join(map(str, errs[:n])) + (f" 외 {len(errs) - n}건" if len(errs) > n else "")
 
 
+def _fmt_size(n: int) -> str:
+    if n >= 1 << 20:
+        return f"{n / (1 << 20):.1f} MB"
+    if n >= 1 << 10:
+        return f"{n / (1 << 10):.1f} KB"
+    return f"{n} B"
+
+
+def _ledger_stats(vault: Vault) -> list[dict]:
+    """대장 파일별 크기와 판독 시간을 잰다(#319)."""
+    if not vault.ledger.is_dir():
+        return []
+    parts = []
+    for p in sorted(vault.ledger.glob("*.jsonl")):
+        try:
+            size = p.stat().st_size
+            t0 = time.perf_counter()
+            rows = core.ledger_read(p)
+            ms = int((time.perf_counter() - t0) * 1000)
+            parts.append(f"{p.name} {_fmt_size(size)}({len(rows)}행, {ms}ms)")
+        except (OSError, ValueError) as exc:
+            parts.append(f"{p.name} 판독 실패({type(exc).__name__})")
+    return [_item("info", "대장 크기", " · ".join(parts))] if parts else []
+
+
+def _vector_status(vault: Vault) -> list[dict]:
+    """로컬 의미 검색 색인 상태(#413). opt-in이므로 미준비는 정보로만 알린다."""
+    st = search_vectors.status(vault)
+    state, model, docs, idx_n, miss = st["state"], st["model"], st["documents"], st["indexed"], st["missing"]
+    if state == "unprepared":
+        return [_item("info", "의미 색인", f"미준비 (opt-in · {docs}개 문서, 로컬 Ollama {model})",
+                      "osk.cli search-index")]
+    if state == "error":
+        return [_item("warn", "의미 색인", f"판독 실패 — {st['error']}", "osk.cli search-index")]
+    size = _fmt_size(st["size"])
+    if state == "ready":
+        return [_item("info", "의미 색인", f"준비됨 ({idx_n}/{docs}개 · {size} · {model})")]
+    if state == "stale":
+        return [_item("info", "의미 색인", f"미갱신 {miss}건 ({idx_n}/{docs}개 · {size})", "osk.cli search-index")]
+    if state == "model_changed":
+        return [_item("warn", "의미 색인", f"로컬 {model} 판본 변경 — 재구축 전까지 어휘 검색만 동작",
+                      "osk.cli search-index")]
+    return [_item("info", "의미 색인", f"캐시 {idx_n}/{docs}개({size}) · 로컬 Ollama 미응답(어휘 검색으로 폴백)")]
+
+
+def _hub_summaries(vault: Vault) -> list[dict]:
+    """상투어·동어반복 요약이 남은 Scope·Domain 허브 점검(#437). 읽기만 하며 비차단 정돈 안내다."""
+    bad = []
+    for p, kind in placement.iter_nodes(vault):
+        if kind[0] not in ("scope", "domain") or not placement.is_hub(p):
+            continue
+        try:
+            sm = str(contract.parse(p).meta.get("summary", ""))
+        except (OSError, ValueError):
+            continue
+        if node_checks.hub_summary_feedback(p, sm):
+            bad.append(p.stem)
+    if not bad:
+        return []
+    return [_item("info", "허브 요약", f"상투어·동어반복 허브 {len(bad)}건 — {_first(bad, 5)}",
+                  "세션 시작 지도(MOC)에 그대로 표시된다 — 각 허브의 하위 노드를 보고 "
+                  "update_node(name=..., summary=...)로 구체 주제어(80자 이내)로 고친다")]
+
+
 def _vault_items(vault: Vault, read_tools) -> list[dict]:
     """vault 내용 점검의 항목 — 남은 이행(`_vault`), 기록 충돌, 검증기, 잔재, 적체. 읽기만 한다."""
     rep = validate.run(vault, read_tools)
@@ -501,7 +572,7 @@ def _vault_items(vault: Vault, read_tools) -> list[dict]:
         if state != "clean":
             items.append(_item("info", "보호영역", f"{region} — {state}",
                                "사용자가 대화형 단말에서 `approve`나 `revert`로 처리한다"))
-    return items
+    return items + _ledger_stats(vault) + _vector_status(vault) + _hub_summaries(vault)
 
 
 def vault(vault: Vault, read_tools) -> tuple[dict, int]:

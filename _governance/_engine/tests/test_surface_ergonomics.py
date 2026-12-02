@@ -1,0 +1,530 @@
+"""MCP 표면·엔진 인체공학 통합 개선(PR A: 공통 1~4 · 결정 1 · 결정 4-A) 격리 시험 수트.
+
+- 공통 1: scope_job 완성 conversation 필드, 맨 conversation_id 자동 보완·WriteError 통일,
+  cite_round 정수 turn(-1), growth.py 레거시(#424 이전) 문구 제거
+- 공통 2: distill.hub 생략(대상 군집 허브 기본 적용)·전체 경로 말단 추출, distill.sources[i] 핀포인트 교정 안내
+- 공통 3: 전 13도구 SkipJsonSchema session 수용, update_node/move_cluster id 별칭,
+  move_nodes.names 단일 문자열 배열 변환, summary 앞뒤 공백·개행 strip 및 80자 초과 현재 글자 수 보고,
+  create_node 독스트링 첫머리 `생성(선 search 필수).`
+- 공통 4: read_node(view=본문 인용) 공백·줄바꿈 정규화 탐색 + 원문 바이트 반환, 다중 일치 미리보기, 불일치 outline 동봉
+- 결정 1: read_cited 유효 단건 좌표(native:..., #N) + through 관용 무시(ignored=["through"]),
+  view=None→review, 모호 조합 양방향 거부, 독스트링 첫 줄 명시, 범위 분기 query/max_chars 처리
+- 결정 4-A: update_node 단일 old_text/new_text 유지, Edges $defs 공용화·복합 nullable 압축·SCHEMA_BUDGET 여유
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tempfile
+from pathlib import Path
+from unittest import mock
+
+ENGINE = Path(__file__).resolve().parent.parent
+_TMP = tempfile.TemporaryDirectory(prefix="osk-surface-ergo-test-")
+ROOT = Path(_TMP.name) / "vault"
+os.environ["OSK_VAULT_ROOT"] = str(ROOT)
+os.environ["OSK_UPDATE_CHECK"] = "0"
+sys.path.insert(0, str(ENGINE))
+
+from osk import (contract, conversation_capture, conversation_cite, conversation_state,  # noqa: E402
+                 distillation, growth, raw, validate, write)
+from osk.vault import Vault  # noqa: E402
+import mcp_server  # noqa: E402
+
+VAULT = Vault.open(ROOT)
+PASS, FAIL = [], []
+
+
+def check(label: str, cond, detail=None) -> None:
+    if cond:
+        PASS.append(label)
+    else:
+        FAIL.append(f"{label}: {detail!r}" if detail is not None else label)
+
+
+def _node(nid: str, summary: str, body: str) -> str:
+    return (
+        f'---\nid: "{nid}"\ncreated: "2026-08-01 09:00 (KST)"\n'
+        f'updated: "2026-08-01 09:00 (KST)"\nauthor: "agent"\ndrafter: "fable-5"\n'
+        f'summary: "{summary}"\n---\n\n{body}\n'
+    )
+
+
+def _setup_vault() -> None:
+    dom = VAULT.domain
+    for rel in ("00_Scope/W1", "00_Scope/W1/Sub", "00_Scope/W2", "00_Scope/NoHub",
+                f"{dom}/D1", "_governance", "_cited/.records"):
+        (ROOT / rel).mkdir(parents=True, exist_ok=True)
+    (ROOT / "00_Scope/W1/W1.md").write_text(
+        _node("260801-hub1-0001", "W1 허브", "# W1\n\n- [[Sub]]"), encoding="utf-8")
+    (ROOT / "00_Scope/W1/Sub/Sub.md").write_text(
+        _node("260801-sub1-0002", "Sub 하위 허브", "# Sub\n\n하위 허브"), encoding="utf-8")
+    (ROOT / "00_Scope/W2/W2.md").write_text(
+        _node("260801-hub2-0003", "W2 허브", "# W2\n\nW2 허브"), encoding="utf-8")
+    (ROOT / f"{dom}/D1/D1.md").write_text(
+        _node("260801-dom1-0004", "D1 허브", "# D1\n\nD1 허브"), encoding="utf-8")
+    (ROOT / "_governance/Mechanism.md").write_text(
+        _node("260801-mech-0005", "외부 표면 규범",
+              "## §6-2 외부 표면\n\n```\noverview search read_node run_validators "
+              "create_node update_node rename_node move_nodes move_cluster record_candidate "
+              "cite_round read_cited scope_memory\n```"),
+        encoding="utf-8")
+
+
+def _claude_jsonl(sid: str, pairs: list[tuple[str, str]]) -> str:
+    rows = []
+    for idx, (user_msg, agent_msg) in enumerate(pairs, 1):
+        rows.append({
+            "type": "user", "sessionId": sid, "uuid": f"u-{idx}",
+            "timestamp": f"2026-08-0{min(idx, 9)}T01:00:00Z",
+            "message": {"role": "user", "content": user_msg},
+        })
+        rows.append({
+            "type": "assistant", "sessionId": sid, "uuid": f"a-{idx}",
+            "timestamp": f"2026-08-0{min(idx, 9)}T01:01:00Z",
+            "message": {"role": "assistant", "id": f"m-{idx}", "stop_reason": "end_turn",
+                        "content": [{"type": "text", "text": agent_msg}]},
+        })
+    return "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows)
+
+
+def _setup_tracked_talk(sid: str, pairs: list[tuple[str, str]], harness: str = "claude") -> tuple[Path, dict]:
+    talk = Path(_TMP.name) / f"{harness}-{sid}.jsonl"
+    talk.write_text(_claude_jsonl(sid, pairs), encoding="utf-8")
+    st = conversation_capture.capture(VAULT, harness, sid, str(talk), f"repo/{sid}", "00_Scope/W1")
+    return talk, st
+
+
+def test_common1_cite_round_scope_job_and_growth_text() -> None:
+    _, st = _setup_tracked_talk("talk-bare-01", [
+        ("첫 질문 알파", "첫 답변 알파 상세 내용 " + ("A" * 900)),
+        ("둘째 질문 베타", "둘째 답변 베타 상세 내용 " + ("B" * 900)),
+    ])
+    check("state_view에 완성 conversation 필드 포함",
+          st.get("conversation") == "claude/talk-bare-01", st)
+
+    plan = growth._reading_plan({
+        "scope_jobs": [
+            {"harness": "claude", "conversation_id": "talk-bare-01", "through": st["through"],
+             "key": "k-1", "pending_refs": st["pending_refs"]},
+        ],
+        "organization_jobs": [],
+    })
+    check("growth._reading_plan scope_job에 완성 conversation 기본 포함",
+          plan["scope_jobs"][0].get("conversation") == "claude/talk-bare-01", plan["scope_jobs"])
+    check("growth.py에 #424 이전 레거시 문구 제거 및 루트 _cited/ 규약 반영",
+          "first cite_round with space" not in growth._QUEUE_RULES
+          and "root _cited/" in growth._QUEUE_RULES)
+
+    # 슬래시 없는 맨 conversation_id 자동 보완
+    cited_bare = mcp_server.cite_round(conversation="talk-bare-01", quote="첫 질문 알파")
+    check("맨 conversation_id 유일 매칭 자동 보완 성공",
+          cited_bare.get("ok") is True and cited_bare.get("turn") == "u-1", cited_bare)
+
+    # 정수 turn=-1 (Pydantic arg_model 검증 + 실제 호출)
+    cite_model = mcp_server.mcp._tool_manager._tools["cite_round"].fn_metadata.arg_model
+    v_int = cite_model.model_validate({"conversation": "claude/talk-bare-01", "turn": -1, "session": "s1"})
+    check("cite_round arg_model이 정수 turn=-1과 숨김 session 수용",
+          v_int.turn == -1 and v_int.session == "s1", v_int)
+    cited_int = mcp_server.cite_round(conversation="claude/talk-bare-01", turn=-1)
+    check("cite_round 정수 turn=-1로 최신 턴 인용 성공",
+          cited_int.get("ok") is True and cited_int.get("turn") == "u-2", cited_int)
+
+    # 실패 시 날것 ValueError 대신 정식 WriteError(violations에 'ValueError:' 없음)
+    bad_missing = mcp_server.cite_round(conversation="no-such-conv-xyz", quote="x")
+    check("없는 맨 conversation_id 실패가 WriteError로 보고(ValueError 접두 없음)",
+          bad_missing.get("ok") is False and bad_missing.get("violations")
+          and not any(v.startswith("ValueError:") for v in bad_missing["violations"]), bad_missing)
+    bad_turn = mcp_server.cite_round(conversation="claude/talk-bare-01", turn=2)
+    check("양수 상대 turn 실패도 WriteError로 보고(ValueError 접두 없음)",
+          bad_turn.get("ok") is False and not any(v.startswith("ValueError:") for v in bad_turn["violations"]),
+          bad_turn)
+
+    # 동일 ID가 두 하네스 상태 파일에 있으면 모호 거부
+    dup_sid = "talk-dup-02"
+    for h in ("claude", "codex"):
+        sp = conversation_state.state_path(VAULT, h, dup_sid)
+        sp.parent.mkdir(parents=True, exist_ok=True)
+        conversation_state.save_state(sp, conversation_state.load_state(VAULT, sp, h, dup_sid))
+    bad_ambig = mcp_server.cite_round(conversation=dup_sid, quote="x")
+    check("복수 하네스에 같은 ID 존재 시 양쪽 후보와 함께 WriteError 거부",
+          bad_ambig.get("ok") is False
+          and any("claude/talk-dup-02" in v and "codex/talk-dup-02" in v for v in bad_ambig["violations"])
+          and not any(v.startswith("ValueError:") for v in bad_ambig["violations"]), bad_ambig)
+
+
+def test_common2_distill_hub_defaults_and_sources_pinpoint() -> None:
+    mcp_server.search("W1")  # search-first 게이트 통과
+    src = write.create_node(VAULT, "ErgoSrc", "증류 출처", "출처 주장 본문", "fable-5", space="00_Scope/W1")
+    check("증류 출처 노드 생성", src["ok"])
+
+    # 1) create_node: distill.hub 생략 시 space 군집의 허브(Sub) 자동 적용
+    c_omit = mcp_server.create_node(
+        title="HubOmitCreate", summary="허브 생략 생성", body="하위 군집 증류 내용",
+        drafter="fable-5", space="00_Scope/W1/Sub",
+        distill={"key": "k-hub-omit-c", "sources": [src["id"]]})
+    check("create_node distill.hub 생략 시 space 군집 허브(Sub) 자동 적용",
+          c_omit.get("ok") is True and c_omit["distillation"]["status"] == "complete"
+          and "[[HubOmitCreate]]" in contract.parse(ROOT / "00_Scope/W1/Sub/Sub.md").body, c_omit)
+
+    # 2) create_node: distill.hub 전체 경로("00_Scope/W1/Sub") 전달 시 말단 허브명 추출
+    c_path = mcp_server.create_node(
+        title="HubFullPathCreate", summary="허브 전체경로 생성", body="전체 경로 허브 증류",
+        drafter="fable-5", space="00_Scope/W1/Sub",
+        distill={"key": "k-hub-path-c", "sources": [src["id"]], "hub": "00_Scope/W1/Sub"})
+    check("distill.hub 전체 경로 전달 시 Sub 허브 자동 해석",
+          c_path.get("ok") is True and c_path["distillation"]["status"] == "complete"
+          and "[[HubFullPathCreate]]" in contract.parse(ROOT / "00_Scope/W1/Sub/Sub.md").body, c_path)
+
+    # 3) update_node: distill.hub 생략 시 대상 노드 현재 군집 허브(Sub) 자동 적용
+    u_omit = mcp_server.update_node(
+        name="HubOmitCreate", old_text="하위 군집 증류 내용",
+        new_text="하위 군집 증류 내용\n\n추가 갱신 문단",
+        distill={"key": "k-hub-omit-u", "sources": [src["id"]]})
+    check("update_node distill.hub 생략 시 대상 군집 허브 자동 적용",
+          u_omit.get("ok") is True and u_omit["distillation"]["status"] == "complete", u_omit)
+
+    # 4) 허브 없는 군집에서 distill.hub 생략 시 거부
+    c_nohub = mcp_server.create_node(
+        title="NoHubTarget", summary="허브 없음", body="본문",
+        drafter="fable-5", space="00_Scope/NoHub",
+        distill={"key": "k-hub-none", "sources": [src["id"]]})
+    check("허브 없는 군집에서 distill.hub 생략 시 명확히 거부",
+          c_nohub.get("ok") is False and any("distill.hub" in v for v in c_nohub["violations"]), c_nohub)
+
+    # 5) distill.sources 핀포인트 오류(sources[i] 인덱스 + 교정 행동)
+    err_native = mcp_server.create_node(
+        title="BadSrcNative", summary="원시턴 오류", body="본문", drafter="fable-5", space="00_Scope/W1",
+        distill={"key": "k-bad-nat", "sources": [src["id"], "native:claude:talk-bare-01:u-1"]})
+    v_nat = "\n".join(err_native.get("violations", []))
+    check("distill.sources에 native:... 전달 시 sources[1] 위치와 cite_round 교정 안내 명시",
+          err_native.get("ok") is False and "sources[1]" in v_nat and "cite_round" in v_nat and "round_ref" in v_nat,
+          err_native)
+
+    err_miss = mcp_server.create_node(
+        title="BadSrcMiss", summary="없는 출처", body="본문", drafter="fable-5", space="00_Scope/W1",
+        distill={"key": "k-bad-miss", "sources": ["NoSuchSourceNode"]})
+    v_miss = "\n".join(err_miss.get("violations", []))
+    check("없는 출처 노드 실패 시 sources[0] 위치와 교정 행동 명시",
+          err_miss.get("ok") is False and "sources[0]" in v_miss and "cite_round" in v_miss, err_miss)
+
+    err_snap = mcp_server.create_node(
+        title="BadSrcSnap", summary="잘못된 스냅숏", body="본문", drafter="fable-5", space="00_Scope/W1",
+        distill={"key": "k-bad-snap", "sources": [{"ref": src["id"], "wrong": "x"}]})
+    check("잘못된 출처 객체 형식 실패 시 sources[0] 위치 명시",
+          err_snap.get("ok") is False and any("sources[0]" in v for v in err_snap["violations"]), err_snap)
+
+    # 6) 허브 중복 ID·중복 이름 시 hub 생략·전체 경로 모두 대상/저널 쓰기 전에 거부
+    sub_twin = ROOT / "00_Scope/W2/SubIdTwin.md"
+    sub_dup_name = ROOT / "00_Scope/W2/Sub.md"
+    try:
+        sub_twin.write_text(_node("260801-sub1-0002", "중복 ID 사본", "본문"), encoding="utf-8")
+        r_tid_omit = mcp_server.create_node(
+            title="DupHubIdOmit", summary="중복 ID 생략", body="본문", drafter="fable-5",
+            space="00_Scope/W1/Sub", distill={"key": "k-dupid-omit", "sources": [src["id"]]})
+        r_tid_path = mcp_server.create_node(
+            title="DupHubIdPath", summary="중복 ID 경로", body="본문", drafter="fable-5",
+            space="00_Scope/W1/Sub", distill={"key": "k-dupid-path", "sources": [src["id"]], "hub": "00_Scope/W1/Sub"})
+        check("허브 중복 ID 시 hub 생략·전체 경로 모두 쓰기·저널 생성 전 거부",
+              r_tid_omit.get("ok") is False and r_tid_path.get("ok") is False
+              and not (ROOT / "00_Scope/W1/Sub/DupHubIdOmit.md").exists()
+              and not (ROOT / "00_Scope/W1/Sub/DupHubIdPath.md").exists()
+              and distillation._load(VAULT, "k-dupid-omit") is None
+              and distillation._load(VAULT, "k-dupid-path") is None, (r_tid_omit, r_tid_path))
+        sub_twin.unlink()
+
+        sub_dup_name.write_text(_node("260801-sub2-9999", "중복 이름 허브", "본문"), encoding="utf-8")
+        r_tnm_omit = mcp_server.create_node(
+            title="DupHubNmOmit", summary="중복 이름 생략", body="본문", drafter="fable-5",
+            space="00_Scope/W1/Sub", distill={"key": "k-dupnm-omit", "sources": [src["id"]]})
+        r_tnm_path = mcp_server.create_node(
+            title="DupHubNmPath", summary="중복 이름 경로", body="본문", drafter="fable-5",
+            space="00_Scope/W1/Sub", distill={"key": "k-dupnm-path", "sources": [src["id"]], "hub": "00_Scope/W1/Sub"})
+        check("허브 중복 이름 시 hub 생략·전체 경로 모두 쓰기·저널 생성 전 거부",
+              r_tnm_omit.get("ok") is False and r_tnm_path.get("ok") is False
+              and not (ROOT / "00_Scope/W1/Sub/DupHubNmOmit.md").exists()
+              and not (ROOT / "00_Scope/W1/Sub/DupHubNmPath.md").exists()
+              and distillation._load(VAULT, "k-dupnm-omit") is None
+              and distillation._load(VAULT, "k-dupnm-path") is None, (r_tnm_omit, r_tnm_path))
+    finally:
+        sub_twin.unlink(missing_ok=True)
+        sub_dup_name.unlink(missing_ok=True)
+
+    # 7) 구버전(summary_stripped 없음) 미완료 증류 저널의 공백 포함 summary 재시도 호환
+    from osk import nodefile as nf
+    orig_write = nf.write_file
+    fail_once = {"hit": True}
+
+    def fail_legacy_target(p, data):
+        if Path(p).name == "LegacyPadSummary.md" and fail_once["hit"]:
+            fail_once["hit"] = False
+            raise OSError("injected pre-upgrade target fail")
+        return orig_write(p, data)
+
+    c_model = mcp_server.mcp._tool_manager._tools["create_node"].fn_metadata.arg_model
+    padded = " 유효한 요약 "
+    legacy_dist = {"key": "k-legacy-pad-sum", "sources": [src["id"]], "hub": "W1"}
+    # 구버전처럼 공백 유지 바이트로 미완료 저널을 기록한 상태를 재현한다
+    with mock.patch("osk.nodefile.write_file", side_effect=fail_legacy_target):
+        with mock.patch("osk.write._clean_summary", side_effect=lambda s, raw_summary=False: s):
+            pend_leg = mcp_server.create_node(
+                title="LegacyPadSummary", summary=padded, body="구버전 증류 본문",
+                drafter="fable-5", space="00_Scope/W1", distill=legacy_dist)
+    j_leg = distillation._load(VAULT, "k-legacy-pad-sum")
+    assert j_leg is not None
+    j_leg.pop("summary_stripped", None)
+    distillation._save(VAULT, j_leg)
+    # 현행 arg_model 검증 + 동일 요청 재시도 시 결속과 예약 바이트가 모두 일치하며 완료되어야 한다
+    val_leg = c_model.model_validate({
+        "title": "LegacyPadSummary", "summary": padded, "body": "구버전 증류 본문",
+        "drafter": "fable-5", "space": "00_Scope/W1", "distill": legacy_dist,
+    })
+    retry_leg = mcp_server.create_node(
+        title=val_leg.title, summary=val_leg.summary, body=val_leg.body,
+        drafter=val_leg.drafter, space=val_leg.space, distill=val_leg.distill)
+    check("구버전 공백 포함 summary 증류 저널의 동일 요청 재시도가 결속·바이트 호환으로 완료됨",
+          pend_leg.get("ok") is False and val_leg.summary == padded
+          and retry_leg.get("ok") is True and retry_leg["distillation"]["status"] == "complete",
+          (pend_leg, retry_leg))
+
+
+def test_common3_zero_byte_defenses_and_summary() -> None:
+    tools = mcp_server.mcp._tool_manager._tools
+    pub = {t["name"]: t for t in mcp_server.published_tools()}
+
+    # 1) 전 13도구 session 수용 + SkipJsonSchema 도구는 스키마 비노출 + 미지 인자 거부
+    minimal_args = {
+        "search": {"query": "q"},
+        "read_node": {"name": "W1"},
+        "read_cited": {},
+        "overview": {},
+        "run_validators": {},
+        "create_node": {"title": "T", "summary": "S", "body": "B", "drafter": "fable-5"},
+        "update_node": {"name": "W1"},
+        "rename_node": {"old_title": "A", "new_title": "B"},
+        "move_nodes": {"names": ["A"], "dest_space": "00_Scope/W2"},
+        "move_cluster": {"name": "Sub", "dest_parent": "00_Scope/W2"},
+        "record_candidate": {"type": "duplication", "nodes": ["A", "B"]},
+        "cite_round": {"conversation": "claude/x"},
+        "scope_memory": {"session": "s"},
+    }
+    public_session_tools = {"search", "overview", "create_node", "scope_memory"}
+    all_accept_session = True
+    all_hide_skip_session = True
+    all_forbid_extra = True
+    for name, base_args in minimal_args.items():
+        model = tools[name].fn_metadata.arg_model
+        try:
+            model.model_validate({**base_args, "session": "proj-sess"})
+        except Exception:
+            all_accept_session = False
+        if name not in public_session_tools and "session" in pub[name]["inputSchema"]["properties"]:
+            all_hide_skip_session = False
+        try:
+            model.model_validate({**base_args, "bogus_unknown_arg": 1})
+            all_forbid_extra = False
+        except Exception:
+            pass
+    check("전 13도구 session 수용 · 비공식 도구는 스키마 비노출(0바이트) · 미지 인자 거부 유지",
+          len(tools) == 13 and all_accept_session and all_hide_skip_session and all_forbid_extra)
+
+    # 2) update_node.name / move_cluster.name id 별칭, move_nodes.names 단일 문자열 배열 변환
+    u_model = tools["update_node"].fn_metadata.arg_model
+    mc_model = tools["move_cluster"].fn_metadata.arg_model
+    mn_model = tools["move_nodes"].fn_metadata.arg_model
+    u_v = u_model.model_validate({"id": "260801-hub1-0001", "summary": "  정리된 요약 \n ", "session": "s"})
+    mc_v = mc_model.model_validate({"id": "260801-sub1-0002", "dest_parent": "00_Scope/W2"})
+    mn_v = mn_model.model_validate({"names": "SingleNode", "dest_space": "00_Scope/W2"})
+    check("update_node·move_cluster id 별칭 · move_nodes 단일 문자열 배열 변환",
+          u_v.name == "260801-hub1-0001" and u_v.summary == "  정리된 요약 \n "
+          and mc_v.name == "260801-sub1-0002" and mn_v.names == ["SingleNode"])
+
+    # 3) summary 앞뒤 공백·개행 strip으로 정확히 80자는 통과, 80자 초과는 현재 글자 수 보고
+    s80 = "가" * 80
+    c_model = tools["create_node"].fn_metadata.arg_model
+    c_v80 = c_model.model_validate({"title": "Sum80", "summary": f"  \n{s80}\n  ", "body": "본문", "drafter": "fable-5"})
+    c_res80 = mcp_server.create_node(title="Sum80", summary=c_v80.summary, body="본문", drafter="fable-5", space="00_Scope/W1")
+    check("앞뒤 공백 포함 84자(실제 80자) summary는 strip 후 정상 생성",
+          c_res80.get("ok") is True and contract.parse(ROOT / c_res80["path"]).meta["summary"] == s80, c_res80)
+
+    s85 = "나" * 85
+    c_v85 = c_model.model_validate({"title": "Sum85", "summary": f"  {s85}\n", "body": "본문", "drafter": "fable-5"})
+    c_res85 = mcp_server.create_node(title="Sum85", summary=c_v85.summary, body="본문", drafter="fable-5", space="00_Scope/W1")
+    check("80자 초과 summary 거부 메시지에 현재 글자 수(85자) 포함",
+          c_res85.get("ok") is False and any("85자" in v and "80" in v for v in c_res85["violations"]), c_res85)
+
+    u_v83 = u_model.model_validate({"name": "Sum80", "summary": "  " + "다" * 83 + "\n"})
+    u_res83 = mcp_server.update_node(name="Sum80", summary=u_v83.summary)
+    check("update_node 80자 초과 summary 거부 메시지에도 현재 글자 수(83자) 포함",
+          u_res83.get("ok") is False and any("83자" in v and "80" in v for v in u_res83["violations"]), u_res83)
+
+    # 4) create_node 독스트링 첫머리 확인
+    check("create_node 독스트링 첫머리에 `생성(선 search 필수).` 명시",
+          pub["create_node"]["description"].startswith("생성(선 search 필수)."),
+          pub["create_node"]["description"][:40])
+
+
+def test_common4_read_node_tolerant_quote_view() -> None:
+    body = (
+        "# 개요\n\n"
+        "핵심   결정:\n  항목 A   세부  설명이다.\n\n"
+        "## 첫째 반복\n\n"
+        "반복   문구 여기 1번.\n\n"
+        "## 둘째 반복\n\n"
+        "반복\n문구 여기 2번.\n"
+    )
+    cr = write.create_node(VAULT, "ViewTolNode", "열람 관용 시험", body, "fable-5", space="00_Scope/W1")
+    check("부분 열람 시험 노드 생성", cr["ok"])
+
+    # 1) 연속 공백·줄바꿈 차이가 있어도 위치를 찾고, 반환 body는 원문 바이트 그대로(old_text 직결)
+    r_norm = mcp_server.read_node(name="ViewTolNode", view="핵심 결정: 항목 A 세부 설명이다.")
+    check("공백·줄바꿈 차이 인용을 정규화 탐색해 원문 바이트 그대로 반환",
+          "error" not in r_norm and r_norm.get("normalized_match") is True
+          and "핵심   결정:\n  항목 A   세부  설명이다." in r_norm.get("body", ""), r_norm)
+    up = mcp_server.update_node(
+        name="ViewTolNode", old_text=r_norm["body"],
+        new_text=r_norm["body"].replace("항목 A", "항목 A-수정"))
+    check("정규화 탐색으로 돌려받은 원문 body를 update_node.old_text에 바로 사용 성공",
+          up.get("ok") is True and "항목 A-수정" in contract.parse(ROOT / cr["path"]).body, up)
+
+    # 2) 다중 일치(2~5곳): views + matches(구간과 짧은 미리보기) 반환
+    r_multi = mcp_server.read_node(name="ViewTolNode", view="반복 문구 여기")
+    matches = r_multi.get("matches", [])
+    check("다중 일치 시 각 구간의 시작:끝 범위와 짧은 미리보기 반환",
+          "error" in r_multi and len(matches) == 2
+          and all(":" in m["view"] and m["preview"] for m in matches)
+          and "1번" in matches[0]["preview"] and "2번" in matches[1]["preview"], r_multi)
+
+    # 3) 불일치 시 목차(outline) 동봉
+    r_miss = mcp_server.read_node(name="ViewTolNode", view="전혀 존재하지 않는 문장")
+    outline = r_miss.get("outline", {})
+    titles = [h["title"] for h in outline.get("headings", [])]
+    check("불일치 시 outline(목차·구간) 함께 동봉",
+          "error" in r_miss and r_miss.get("views") == []
+          and {"개요", "첫째 반복", "둘째 반복"} <= set(titles), r_miss)
+
+
+def test_decision1_read_cited_ref_through_and_range() -> None:
+    _, st = _setup_tracked_talk("talk-rc-01", [
+        ("결정 알파 질문", "결정 알파 답변 " + ("X" * 1200)),
+        ("결정 베타 질문", "결정 베타 답변 " + ("Y" * 1200)),
+    ])
+    native_ref = st["pending_refs"][0]
+    through = st["through"]
+    cited = mcp_server.cite_round(conversation="claude/talk-rc-01", quote="결정 알파 질문")
+    cited2 = mcp_server.cite_round(conversation="claude/talk-rc-01", quote="결정 베타 질문")
+    check("read_cited 시험용 인용 생성", cited.get("ok") is True and cited2.get("ok") is True, (cited, cited2))
+
+    # 1) 독스트링 첫 줄 명시 확인
+    pub = {t["name"]: t for t in mcp_server.published_tools()}
+    first_line = pub["read_cited"]["description"].splitlines()[0]
+    check("read_cited 독스트링 첫 줄에 `ref=단건, conversation+through=검토 범위` 명시",
+          "ref=단건, conversation+through=검토 범위" in first_line, first_line)
+
+    # 2) 유효 단건 좌표(native:..., round_ref #N, 짧은 coordinate #N) + through 동시 전달 관용 처리
+    r_nat = mcp_server.read_cited(ref=native_ref, through=through)
+    check("read_cited(ref=native:..., through=...) 관용 무시 및 ignored=['through'] 표시",
+          r_nat.get("ok") is True and r_nat.get("ignored") == ["through"]
+          and r_nat.get("ref") == native_ref, r_nat)
+
+    r_round = mcp_server.read_cited(ref=cited["round_ref"], through=through)
+    check("read_cited(ref=<경로>#N, through=...) 관용 무시 및 ignored=['through'] 표시",
+          r_round.get("ok") is True and r_round.get("ignored") == ["through"], r_round)
+
+    r_coord = mcp_server.read_cited(ref=cited["coordinate"], through=through)
+    check("read_cited(ref=<짧은좌표>#N, through=...) 관용 무시 및 ignored=['through'] 표시",
+          r_coord.get("ok") is True and r_coord.get("ignored") == ["through"], r_coord)
+
+    # 3) view=None 전달 시 기본 review로 처리 (arg_model + 단건 + 범위)
+    rc_model = mcp_server.mcp._tool_manager._tools["read_cited"].fn_metadata.arg_model
+    rc_v = rc_model.model_validate({"ref": native_ref, "view": None, "through": through, "session": "s"})
+    check("read_cited arg_model이 view=None과 숨김 session 수용", rc_v.view is None and rc_v.session == "s")
+    r_vnone = mcp_server.read_cited(ref=native_ref, view=None)
+    r_range_vnone = mcp_server.read_cited(conversation="talk-rc-01", through=through, view=None)
+    check("view=None 전달 시 단건·범위 모두 review로 정상 처리",
+          r_vnone.get("ok") is True and r_vnone.get("view") == "review"
+          and r_range_vnone.get("ok") is True and len(r_range_vnone.get("turns", [])) == 2,
+          (r_vnone, r_range_vnone))
+
+    # 4) 모호한 조합은 양방향 안내로 거부
+    ambig_cases = [
+        ("ref에 대화 ID + through", dict(ref="claude/talk-rc-01", through=through)),
+        ("ref에 맨 대화 ID + through", dict(ref="talk-rc-01", through=through)),
+        ("ref에 #N 없는 기록 경로 + through", dict(ref=cited["path"], through=through)),
+        ("ref에 복수 라운드 #1–2 + through", dict(ref=f"{cited['path']}#1–2", through=through)),
+        ("ref에 복수 라운드 #1-2 + through", dict(ref=f"{cited['path']}#1-2", through=through)),
+        ("ref에 짧은 복수 좌표 #1–2 + through", dict(ref=f"{cited['coordinate'].split('#')[0]}#1–2", through=through)),
+        ("ref + conversation + through 동시", dict(ref=native_ref, conversation="claude/talk-rc-01", through=through)),
+        ("conversation 단독(through 없음)", dict(conversation="claude/talk-rc-01")),
+        ("through 단독(ref/conversation 없음)", dict(through=through)),
+    ]
+    for label, kw in ambig_cases:
+        res = mcp_server.read_cited(**kw)
+        msg = "\n".join(res.get("violations", []))
+        check(f"모호 조합 양방향 거부 ({label})",
+              res.get("ok") is False and "단건 회상은 ref만" in msg and "검토 범위 회상은 conversation과 through만" in msg,
+              res)
+
+    # 5) 범위 분기 view=full 거부 및 query·max_chars 경계값(200·399·400·500) 처리
+    r_full = mcp_server.read_cited(conversation="claude/talk-rc-01", through=through, view="full")
+    check("범위 분기 view=full 거부 문구에 view=review·query·max_chars 안내 일치",
+          r_full.get("ok") is False and any("view=review" in v and "query" in v for v in r_full["violations"]),
+          r_full)
+    for lim in (200, 399, 400):
+        r_lim = mcp_server.read_cited(conversation="claude/talk-rc-01", through=through, max_chars=lim)
+        max_seen = max((len(t.get("text", "")) for t in r_lim.get("turns", [])), default=0)
+        check(f"범위 분기 max_chars={lim} 요청 예산 비초과",
+              r_lim.get("ok") is True and len(r_lim.get("turns", [])) == 2 and max_seen <= lim,
+              (lim, max_seen, r_lim))
+    r_too_small = mcp_server._guard(conversation_cite.read_review, VAULT, "claude/talk-rc-01", through, None, 199)
+    check("범위 분기 max_chars=199 미만 거부", r_too_small.get("ok") is False, r_too_small)
+    r_query = mcp_server.read_cited(conversation="claude/talk-rc-01", through=through, query="알파")
+    check("범위 분기 query 필터 동작",
+          r_query.get("ok") is True and any("알파" in t.get("text", "") for t in r_query["turns"]), r_query)
+
+
+def test_decision4a_single_edit_and_schema_budget() -> None:
+    pub = {t["name"]: t for t in mcp_server.published_tools()}
+    up_schema = pub["update_node"]["inputSchema"]
+    props = up_schema["properties"]
+    check("update_node 단일 old_text/new_text 유지 및 edits 비도입",
+          "old_text" in props and "new_text" in props and "edits" not in props)
+    check("update_node Edges $defs 공용화 및 $ref 적용",
+          "Edges" in up_schema.get("$defs", {})
+          and props["add_edges"] == {"$ref": "#/$defs/Edges"}
+          and props["remove_edges"] == {"$ref": "#/$defs/Edges"}, up_schema)
+
+    errs = validate.surface_lint(VAULT, mcp_server.published_tools)
+    cost = validate._last_surface_cost
+    check("SCHEMA_BUDGET=8000 유지 및 압축으로 안전 여유분(>=200자) 확보",
+          not errs and validate.SCHEMA_BUDGET == 8000 and cost["total"] <= 7800,
+          (errs, cost))
+
+    u_model = mcp_server.mcp._tool_manager._tools["update_node"].fn_metadata.arg_model
+    v_edges = u_model.model_validate({
+        "name": "W1", "add_edges": {"derived-from": "ErgoSrc"}, "remove_edges": None,
+    })
+    check("update_node $defs.Edges 압축 후 실제 dict/None 인자 검증 정상",
+          v_edges.add_edges == {"derived-from": "ErgoSrc"} and v_edges.remove_edges is None)
+
+
+def main() -> int:
+    _setup_vault()
+    for fn in (test_common1_cite_round_scope_job_and_growth_text,
+               test_common2_distill_hub_defaults_and_sources_pinpoint,
+               test_common3_zero_byte_defenses_and_summary,
+               test_common4_read_node_tolerant_quote_view,
+               test_decision1_read_cited_ref_through_and_range,
+               test_decision4a_single_edit_and_schema_budget):
+        fn()
+    rep = validate.run(VAULT, mcp_server.published_tools)
+    check("전체 시나리오 뒤 검증기 PASS", rep["verdict"] == "PASS", rep.get("fail"))
+    print(f"PASS {len(PASS)} / FAIL {len(FAIL)}")
+    for item in FAIL:
+        print("FAIL:", item)
+    return 1 if FAIL else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

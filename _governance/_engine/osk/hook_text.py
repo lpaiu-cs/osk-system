@@ -26,9 +26,14 @@ class Block:
 
 
 def _pulls(folded: list[Block], session: str | None) -> list[str]:
-    sections = [b.pull.split(":", 1)[1] for b in folded if b.pull.startswith("overview:")]
-    out = [f"`overview(session={json.dumps(session, ensure_ascii=False)}, "
-           f"include={json.dumps(sections, ensure_ascii=False)})`"] if sections else []
+    has_overview = any(b.pull.startswith("overview:") for b in folded)
+    sections = list(dict.fromkeys(
+        sec for b in folded if b.pull.startswith("overview:") and (sec := b.pull.split(":", 1)[1])))
+    out = []
+    if has_overview:
+        sess = json.dumps(session, ensure_ascii=False)
+        out.append(f"`overview(session={sess}, include={json.dumps(sections, ensure_ascii=False)})`"
+                   if sections else f"`overview(session={sess})`")
     return out + [b.pull for b in folded if b.pull and not b.pull.startswith("overview:")]
 
 

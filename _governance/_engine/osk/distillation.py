@@ -14,38 +14,16 @@ import hashlib
 import json
 from pathlib import Path
 
-from . import contract, conversation_state, evidence, graph, nodefile, prose, raw, secrets, write, placement
+from . import (contract, conversation_capture, conversation_state, distillation_store, evidence, graph, nodefile,
+               prose, raw, secrets, transcripts, write, placement)
 from .core import local_lock_path, mutation_lock, posix_rel, resolve_in_root, sha256_bytes, sha256_file
 from .vault import Vault
 
 # 증류가 쓰는 자리 — Person은 소속 scope 없는 세션이 Person에 둘 것만 남길 때다(시행령 §3 9항 3호).
 _TARGETS = ("scope", "domain", "person")
-
-
-def _job_path(vault: Vault, key: str) -> Path:
-    if not isinstance(key, str) or not key.strip() or len(key) > 256:
-        raise write.WriteError("distill.key must be a nonempty stable key (<=256 characters)")
-    digest = hashlib.sha256((str(vault.root) + "\0" + key).encode()).hexdigest()
-    return local_lock_path("osk-distillation-" + digest + ".json", vault.root).with_suffix(".json")
-
-
-def _load(vault: Vault, key: str) -> dict | None:
-    path = _job_path(vault, key)
-    if not path.exists():
-        return None
-    try:
-        job = json.loads(path.read_text(encoding="utf-8"))
-        if job["key"] != key or job["version"] not in (1, 2):
-            raise ValueError("job identity mismatch")
-        return job
-    except (OSError, ValueError, KeyError, TypeError) as e:
-        raise write.WriteError("distillation journal is unreadable; pending", [str(e)]) from e
-
-
-def _save(vault: Vault, job: dict) -> None:
-    # This is operational state outside the tracked graph, not a node write.
-    nodefile.write_file(_job_path(vault, job["key"]),
-                        json.dumps(job, ensure_ascii=False, sort_keys=True).encode())
+_job_path = distillation_store.job_path
+_load = distillation_store.load
+_save = distillation_store.save
 
 
 def _unwrap(ref: str) -> str:
@@ -57,16 +35,21 @@ def _unwrap(ref: str) -> str:
 
 def _source(vault: Vault, ref: str, idx) -> dict:
     value = _unwrap(ref)
+    if raw.is_native(value):
+        raise write.WriteError(
+            "native:... 원시 턴은 먼저 cite_round로 인용한 뒤 반환된 round_ref를 넣어라")
     if "#" in value:
         path, number = raw.parse_ref(value)
         if number is None:
-            raise write.WriteError("raw source requires an exact numeric round anchor")
+            raise write.WriteError(
+                "raw source requires an exact numeric round anchor (예: _cited/<기록>.md#1)")
         p = raw.raw_file(vault, path)
         text = raw.read_exact(p)
         raw.next_index(text)  # duplicate/damaged rounds are not resolvable evidence
         span = raw.round_spans(text).get(number)
         if span is None:
-            raise write.WriteError("source round does not exist")
+            raise write.WriteError(
+                "source round does not exist — cite_round의 round_ref 또는 read_cited 목차로 번호를 확인하라")
         # Trailing round separators are not evidence; later append must not
         # invalidate the unchanged round. Hash the full stored round, untruncated.
         source = {"ref": raw.canonical_ref(vault, f"{posix_rel(p, vault.root)}#{number}"),
@@ -80,7 +63,9 @@ def _source(vault: Vault, ref: str, idx) -> dict:
         return source
     p = nodefile.live_locate(vault, value, idx)
     if p is None or not p.is_file() or placement.space_of(vault, p)[0] not in ("scope", "domain"):
-        raise write.WriteError("source must resolve to a Scope/Domain node or exact raw round")
+        raise write.WriteError(
+            "source must resolve to a Scope/Domain node or exact raw round — "
+            "기존 노드 제목·id를 확인하거나 대화 턴이면 cite_round로 먼저 인용하라")
     node = contract.parse(p)
     if not prose.norm_body(node.body):
         raise write.WriteError("source node has no retained body")
@@ -92,34 +77,85 @@ def _sources(vault: Vault, items, idx) -> list[dict]:
     if not isinstance(items, list) or not items or len(items) > 64:
         raise write.WriteError("distill.sources requires 1..64 references")
     found = {}
-    for item in items:
+    for i, item in enumerate(items):
         if isinstance(item, dict):
             if set(item) != {"ref", "hash"} or not isinstance(item["hash"], str):
-                raise write.WriteError("source snapshot requires exactly ref and hash")
+                raise write.WriteError(
+                    f"sources[{i}]: source snapshot requires exactly ref and hash "
+                    "(인용 라운드는 해시 없이 round_ref 문자열만 넣어도 된다)")
             ref, expected = item["ref"], item["hash"]
         else:
             ref, expected = item, None
-        source = _source(vault, ref, idx)
+        try:
+            source = _source(vault, ref, idx)
+        except (write.WriteError, ValueError) as e:
+            prefix = f"sources[{i}] ({ref!r}): "
+            items_v = e.violations if isinstance(e, write.WriteError) else [str(e)]
+            raise write.WriteError(prefix + str(e), [prefix + v for v in items_v]) from e
         if expected is not None and source["hash"] != expected:
             # 노드는 고른 뒤 바뀔 수 있다. 인용 라운드는 덧붙이기만 하는 기록이라, 맞지 않는 해시는 거의 언제나
             # 다른 것의 해시다(원본 턴, cite_round의 agent_sha256). "바뀌었다"고 답하지 않는다(#442).
-            raise write.WriteError("source changed since selection; pending" if source.get("id") else
-                                   "hash does not match the cited round; pass the round_ref alone (the engine "
-                                   "reads its hash) — a turn's hash or cite_round's agent_sha256 is another "
-                                   "value; pending")
+            msg = ("source changed since selection; pending" if source.get("id") else
+                   "hash does not match the cited round; pass the round_ref alone (the engine "
+                   "reads its hash) — a turn's hash or cite_round's agent_sha256 is another "
+                   "value; pending")
+            raise write.WriteError(f"sources[{i}] ({ref!r}): {msg}")
         found[source["ref"]] = source
     return list(found.values())
 
 
+def _hub_record(vault: Vault, p: Path, idx) -> dict:
+    located = nodefile.live_locate(vault, p.stem, idx)
+    if (located is None or not located.is_file() or not placement.is_hub(located)
+            or not graph.same_file(located, p)):
+        raise write.WriteError("distill.hub must name a unique existing hub")
+    if placement.space_of(vault, located)[0] not in _TARGETS:
+        raise write.WriteError("distillation cannot write protected or other spaces")
+    node = contract.parse(located)
+    return {"name": located.stem, "id": node.id, "path": posix_rel(located, vault.root),
+            "before_hash": sha256_file(located), "hash": sha256_file(located)}
+
+
 def _hub(vault: Vault, name: str, idx) -> dict:
-    p = nodefile.live_locate(vault, name, idx)
+    if not isinstance(name, str) or not name.strip():
+        raise write.WriteError("distill.hub must name an existing hub")
+    raw_name = name.strip().replace("\\", "/").rstrip("/")
+    if "/" in raw_name:
+        cand = resolve_in_root(vault, raw_name)
+        if cand is not None and cand.is_dir():
+            hp = placement.hub_file(cand)
+            if hp is not None and hp.is_file():
+                return _hub_record(vault, hp, idx)
+        if cand is not None and cand.is_file() and placement.is_hub(cand):
+            return _hub_record(vault, cand, idx)
+        raw_name = Path(raw_name).stem if raw_name.endswith(".md") else Path(raw_name).name
+    p = nodefile.live_locate(vault, raw_name, idx)
     if p is None or not p.is_file() or not placement.is_hub(p):
         raise write.WriteError("distill.hub must name an existing hub")
-    if placement.space_of(vault, p)[0] not in _TARGETS:
-        raise write.WriteError("distillation cannot write protected or other spaces")
-    node = contract.parse(p)
-    return {"name": p.stem, "id": node.id, "path": posix_rel(p, vault.root),
-            "before_hash": sha256_file(p), "hash": sha256_file(p)}
+    return _hub_record(vault, p, idx)
+
+
+def _default_hub(vault: Vault, operation: str, request: dict, idx) -> dict:
+    if operation == "create":
+        dest = request.get("space")
+        if not dest and request.get("session"):
+            bound = write.resolve_session(vault, request["session"])
+            dest = f"{vault.scope}/{bound}" if bound else None
+        d = resolve_in_root(vault, dest) if isinstance(dest, str) and dest.strip() else None
+        hp = placement.hub_file(d) if d is not None and d.is_dir() else None
+        if hp is None:
+            raise write.WriteError(
+                "distill.hub를 생략하려면 대상 군집(space)에 기존 허브가 있어야 한다 — "
+                "space를 지정하거나 distill.hub에 기존 허브 이름을 넣어라")
+        return _hub_record(vault, hp, idx)
+    target_path = nodefile.live_locate(vault, request["name"], idx)
+    if target_path is None or not target_path.is_file():
+        raise write.WriteError("distillation target does not exist")
+    hp = placement.hub_file(target_path.parent)
+    if hp is None:
+        raise write.WriteError(
+            f"대상 노드 `{target_path.stem}`의 군집에 기존 허브가 없다 — distill.hub에 기존 허브 이름을 넣어라")
+    return _hub_record(vault, hp, idx)
 
 
 def _check_sources(vault: Vault, job: dict, idx) -> None:
@@ -191,6 +227,50 @@ def _receipt(job: dict, reason: str | None = None) -> dict:
     return out
 
 
+def _source_claude_key(source: dict) -> tuple[str, str, str] | None:
+    native = source.get("native") or ""
+    usha = source.get("native_user")
+    if not (native.startswith("native:claude:") and isinstance(usha, str) and usha):
+        return None
+    parts = native.split(":", 3)
+    return ("claude", parts[3], usha) if len(parts) == 4 and raw.UUID_RE.fullmatch(parts[3]) else None
+
+
+def _node_claude_keys(vault: Vault, node, records: raw.Records) -> set[tuple[str, str, str]]:
+    """노드 관측 절이 인용한 Claude UUID 턴 `(harness, turn_uuid, user_sha256)` 집합(#442)."""
+    keys = set()
+    for ref in evidence.cited_rounds(vault, node.body, records):
+        path_s, idx_num = raw.parse_ref(ref)
+        if idx_num is None:
+            continue
+        try:
+            key = records.claude_turn_key(records.raw_file(path_s), idx_num)
+        except (write.WriteError, OSError, ValueError):
+            continue
+        if key:
+            keys.add(key)
+    return keys
+
+
+def _sources_cited(vault: Vault, sources: list[dict], node, idx,
+                   records: raw.Records | None = None, *, use_edge_key: bool = False) -> bool:
+    """`sources` 전부가 `node`에 인용돼 있는가 — 정확한 기록 좌표가 기본이며, 포크 중복 이행으로
+    다른 기록의 같은 Claude `(UUID, user_sha256)` 줄로 합쳐진 경우에도 동일 턴으로 인정한다(#442)."""
+    records = raw.Records(vault) if records is None else records
+    if use_edge_key:
+        kept = {write.edge_key(vault, ref, idx, records)
+                for ref in (*contract.stored_edges(node.meta.get("derived-from")),
+                            *evidence.cited_rounds(vault, node.body, records))}
+        missing = [s for s in sources if write.edge_key(vault, s["ref"], idx, records) not in kept]
+    else:
+        kept = _cites(vault, node, idx)
+        missing = [s for s in sources if raw.canonical_ref(vault, s["ref"]) not in kept]
+    if not missing:
+        return True
+    keys = _node_claude_keys(vault, node, records)
+    return all((k := _source_claude_key(s)) is not None and k in keys for s in missing)
+
+
 def _verify(vault: Vault, job: dict, idx=None) -> dict:
     retained = False
     try:
@@ -200,7 +280,7 @@ def _verify(vault: Vault, job: dict, idx=None) -> dict:
         target, hub = job["target"], job["hub"]
         p = _retained_target(vault, target, idx)
         node = contract.parse(p)
-        if not {raw.canonical_ref(vault, s["ref"]) for s in job["sources"]}.issubset(_cites(vault, node, idx)):
+        if not _sources_cited(vault, job["sources"], node, idx):
             raise write.WriteError("target provenance is incomplete; pending")
         retained = True
         placed = write.node_placement(vault, p, idx, selected=job)
@@ -244,10 +324,7 @@ def structure(vault: Vault, receipt: dict, idx=None, records=None) -> str | None
             return "target left its top-level cluster"
         node = contract.parse(p)
         records = raw.Records(vault) if records is None else records
-        kept = {write.edge_key(vault, ref, idx, records)
-                for ref in (*contract.stored_edges(node.meta.get("derived-from")),
-                            *evidence.cited_rounds(vault, node.body, records))}
-        if any(write.edge_key(vault, s["ref"], idx, records) not in kept for s in receipt["sources"]):
+        if not _sources_cited(vault, receipt["sources"], node, idx, records, use_edge_key=True):
             return "target no longer cites its source"
     except (write.WriteError, OSError, ValueError, KeyError, TypeError) as e:
         return str(e)
@@ -283,6 +360,80 @@ def status(vault: Vault, key: str) -> dict:
 
 
 
+def _claude_user_hashes(vault: Vault, sid: str, want_uuids: set[str]) -> dict[str, str]:
+    """읽기 전용으로 Claude 대화의 원본 전사에서 각 턴 UUID의 유효 `user_sha256`을 계산한다(#442).
+    `mutation_lock` 안에서 불리므로 `state_lock`은 잡지 않으며, 전사가 없으면 빈 딕셔너리를 돌려준다."""
+    try:
+        p = conversation_state.state_path(vault, "claude", sid)
+        s = conversation_state.load_state(vault, p, "claude", sid)
+        source = conversation_capture.locate_transcript(vault, "claude", sid, s.get("capture_path") or s["transcript_path"])
+        if not (source and Path(source).is_file()):
+            return {}
+        parsed = transcripts.read(source, "claude", sid, rules=conversation_capture.turn_rules(s))
+    except (OSError, ValueError, KeyError):
+        return {}
+    shown = parsed.get("dialogue_v1") or {}
+    last_user, out = "", {}
+    for r in parsed["rounds"]:
+        u = shown.get(r["id"], r)["user"]
+        if u.strip():
+            last_user = u
+        uid = conversation_state.turn_key("claude", r["id"])
+        if uid in want_uuids:
+            effective = u if u.strip() else last_user
+            if effective.strip():
+                out[uid] = sha256_bytes(effective.encode("utf-8"))
+    return out
+
+
+def _fork_wanted_natives(vault: Vault, missing: list[tuple[str, str]]) -> dict[str, set[str]]:
+    """미인용 Claude UUID 턴 중 다른 기록에 같은 `(UUID, user_sha256)`으로 인용된 `native → {user_sha256}`(#442)."""
+    cand = raw.find_cited_claude_turns(vault, {uid for _, uid in missing})
+    if not cand:
+        return {}
+    by_conv: dict[str, set[str]] = {}
+    for sid, uid in missing:
+        if uid in cand:
+            by_conv.setdefault(sid, set()).add(uid)
+    fork_wanted: dict[str, set[str]] = {}
+    for sid, uids in by_conv.items():
+        actual = _claude_user_hashes(vault, sid, uids)
+        for uid, expected_sha in actual.items():
+            for other_native, usha in cand.get(uid, ()):
+                if usha == expected_sha:
+                    fork_wanted.setdefault(other_native, set()).add(expected_sha)
+    return fork_wanted
+
+
+def _discover_wanted(vault: Vault, raw_refs: list[str], idx) -> tuple[set[str], dict[str, set[str]]]:
+    """`discover`가 대조할 인용 완료 출처 집합 — Claude 포크 재사용은 `user_sha256`까지 일치할 때만 묶는다(#442)."""
+    native = [ref for ref in raw_refs if raw.is_native(ref)]
+    cited = set()
+    for record in {conversation_state.record_name(*ref.split(":", 3)[1:3]) for ref in native}:
+        path = raw.locate_record(vault, record)
+        text = raw.read_exact(path) if path else ""
+        cited |= {raw.cited_native(text[a:b]) for a, b in raw.round_spans(text).values()}
+    wanted = {ref for ref in native if ref in cited}
+    missing = [(parts[2], parts[3]) for ref in native if ref not in cited
+               and ref.startswith("native:claude:") and len(parts := ref.split(":", 3)) == 4
+               and raw.UUID_RE.fullmatch(parts[3])]
+    fork_wanted = _fork_wanted_natives(vault, missing) if missing else {}
+    wanted |= {_source(vault, ref, idx)["ref"] for ref in raw_refs if not raw.is_native(ref)}
+    if any("#" not in ref for ref in wanted if not raw.is_native(ref)):
+        raise write.WriteError("proof discovery accepts exact raw round references only")
+    return wanted, fork_wanted
+
+
+def _job_matches_wanted(vault: Vault, job: dict, wanted: set[str], fork_wanted: dict[str, set[str]]) -> bool:
+    for source in job["sources"]:
+        if raw.canonical_ref(vault, source["ref"]) in wanted:
+            return True
+        nat = source.get("native")
+        if nat and (nat in wanted or source.get("native_user") in fork_wanted.get(nat, ())):
+            return True
+    return False
+
+
 def discover(vault: Vault, raw_refs: list[str], limit: int = 8, scan_limit: int = 256, since=None) -> dict:
     """Find reusable local proofs for this bounded raw snapshot, never another root.
     `since()`, when given, returns the earliest of these turns' times (epoch seconds) or None."""
@@ -292,21 +443,8 @@ def discover(vault: Vault, raw_refs: list[str], limit: int = 8, scan_limit: int 
     with mutation_lock(vault):
         idx = graph.Index(vault)
         nodefile.require_complete(idx)
-        # Original-turn refs are not vault paths; a proof binds one only through a cited round
-        # (`_source` keeps its `native`). A turn never cited has no proof to find, so it needs no
-        # receipt scan — scanning the newest receipts made every review read "incomplete" once
-        # there were more than scan_limit (#227).
-        native = [ref for ref in raw_refs if raw.is_native(ref)]
-        cited = set()
-        for record in {conversation_state.record_name(*ref.split(":", 3)[1:3]) for ref in native}:
-            path = raw.locate_record(vault, record)
-            text = raw.read_exact(path) if path else ""
-            cited |= {raw.cited_native(text[a:b]) for a, b in raw.round_spans(text).values()}
-        wanted = {ref for ref in native if ref in cited}
-        wanted |= {_source(vault, ref, idx)["ref"] for ref in raw_refs if not raw.is_native(ref)}
-        if any("#" not in ref for ref in wanted if not raw.is_native(ref)):
-            raise write.WriteError("proof discovery accepts exact raw round references only")
-        if not wanted:
+        wanted, fork_wanted = _discover_wanted(vault, raw_refs, idx)
+        if not wanted and not fork_wanted:
             return {"proofs": [], "errors": [], "scanned": 0, "truncated": False}
         # Preserve local_lock_path's vault-specific fallback suffix; in a shared
         # git directory, canonical _job_path(key) below still excludes other ROOTs.
@@ -335,9 +473,7 @@ def discover(vault: Vault, raw_refs: list[str], limit: int = 8, scan_limit: int 
                     continue
                 if job.get("version") not in (1, 2):
                     raise ValueError("unsupported journal version")
-                if not wanted.intersection(
-                        {raw.canonical_ref(vault, source["ref"]) for source in job["sources"]}
-                        | {source["native"] for source in job["sources"] if source.get("native")}):
+                if not _job_matches_wanted(vault, job, wanted, fork_wanted):
                     continue
                 target = resolve_in_root(vault, job["target"]["path"])
                 if target is None or placement.space_of(vault, target)[0] not in ("scope", "person"):
@@ -426,7 +562,10 @@ def _update_target(vault: Vault, request: dict, idx) -> tuple:
 def _new_selection(vault: Vault, operation: str, distill: dict, request: dict, idx) -> tuple:
     """새 작업의 `(출처, 허브, 쓰기 전 대상의 해시)`. 요청이 증류의 조건을 채우지 못하면 거부한다."""
     sources = _sources(vault, distill["sources"], idx)
-    hub = _hub(vault, distill["hub"], idx)
+    raw_hub = distill.get("hub")
+    hub = (_default_hub(vault, operation, request, idx)
+           if raw_hub is None or (isinstance(raw_hub, str) and not raw_hub.strip())
+           else _hub(vault, raw_hub, idx))
     # 호출자가 필수 출처를 빼라고 하면 거부한다 — 증류가 그 출처를 다시 대어
     # 요청을 조용히 뒤집지 않는다(같은 근거를 빼고 대면 남는 것이 쓰기의 규칙이다).
     # 비교는 실제 제거와 같은 동일성(`write.edge_key`)으로 한다 — 별칭·경로·id
@@ -506,7 +645,7 @@ class _Distilling:
             self.job = {"version": 2, "key": self.key, "binding": self.binding,
                         "sources": self.sources, "hub": self.hub, "target": planned,
                         "identity": {"id": n.id, "created": n.meta["created"]},
-                        "stamp": n.meta["updated"]}
+                        "stamp": n.meta["updated"], "summary_stripped": True}
             _check_sources(vault, self.job, graph.Index(vault))
             _save(vault, self.job)  # identity and exact expected bytes BEFORE graph write
 
@@ -542,13 +681,16 @@ class _Distilling:
         # v1 reserved wiki-form raw edges. Replay those exact bytes;
         # never replace the journal's expected hash to permit a retry.
         legacy_raw = bool(job and job["version"] == 1)
+        raw_summary = bool(job and not job.get("summary_stripped"))
         if self.operation == "create":
             result = write.create_node_locked(self.vault,
                 **request, _before_write=self.prepare, _legacy_raw=legacy_raw,
+                _raw_summary=raw_summary,
                 _identity=job["identity"] if job else None)
         else:
             result = write.update_node_locked(self.vault,
                 **request, _before_write=self.prepare, _legacy_raw=legacy_raw,
+                _raw_summary=raw_summary,
                 _stamp=job["stamp"] if job else None, _seen=_seen)
         if self.job is None:
             raise write.WriteError("no retained body was written")
@@ -568,10 +710,23 @@ class _Distilling:
         return result, receipt
 
 
+def _distill_review_summary(result: dict, job: dict | None) -> None:
+    if not isinstance(result.get("review_summary"), dict):
+        return
+    has_paragraphs = bool(job and job["target"].get("paragraphs"))
+    note = (
+        "검색에 표시되는 요약이다. 바뀐 결정과 다르면 distill 없이 new_hash를 expect_hash로 주어 summary를 갱신하라."
+        if has_paragraphs else
+        "검색에 표시되는 요약이다. 이 증류는 본문 전체 해시에 묶여 있으므로 ACK 뒤 distill 없이 summary를 갱신하라."
+    )
+    result["review_summary"] = {**result["review_summary"], "note": note}
+
+
 def _execute(vault: Vault, operation: str, distill: dict, request: dict, *,
              _seen: dict | None = None) -> dict:
-    if not isinstance(distill, dict) or set(distill) != {"key", "sources", "hub"}:
-        raise write.WriteError("distill requires exactly key, sources, hub")
+    if (not isinstance(distill, dict)
+            or not ({"key", "sources"} <= set(distill) <= {"key", "sources", "hub"})):
+        raise write.WriteError("distill requires key and sources (hub is optional)")
     key = distill["key"]
     _job_path(vault, key)
     if request.get("settle") is not None:
@@ -607,9 +762,66 @@ def _execute(vault: Vault, operation: str, distill: dict, request: dict, *,
                 raise
             result, receipt = run.failed(e)
         result["distillation"] = _brief(receipt)
+        _distill_review_summary(result, run.job)
         if filtered:
             result["filtered"] = sorted(filtered)
         return result
+
+
+carry_date_fix = distillation_store.carry_date_fix
+
+
+def _job_in_flight(vault: Vault, job: dict, idx) -> str | None:
+    """이 증류 저널이 아직 진행 중(미완료·재개 대기)이면 사유를 돌려준다. 완료되었거나 이후
+    일반 편집으로 내용이 진전된 과거 영수증이면 None이다."""
+    target = job.get("target")
+    if not isinstance(target, dict) or not target.get("path"):
+        return None
+    receipt = _verify(vault, job, idx)
+    if receipt["status"] == "complete":
+        return None
+    if receipt.get("preservation", {}).get("status") == "complete":
+        return receipt.get("reason") or "hub wiring pending"
+    p = resolve_in_root(vault, target["path"])
+    current = sha256_file(p) if p and p.is_file() else None
+    before = target.get("before_hash")
+    if before is None and current is None:
+        return receipt.get("reason") or "target write pending"
+    if before is not None and current == before and before != target.get("hash"):
+        return receipt.get("reason") or "target write pending"
+    return None
+
+
+def _job_role_for_nodes(job: dict, wanted: set[str]) -> tuple[str, str] | None:
+    for role in ("target", "hub"):
+        rec = job.get(role)
+        if isinstance(rec, dict) and rec.get("id") in wanted:
+            return role, str(rec.get("name") or rec.get("id"))
+    for src in job.get("sources") or ():
+        if isinstance(src, dict) and src.get("id") in wanted:
+            return "source", str(src.get("name") or src.get("id"))
+    return None
+
+
+def pending_for_nodes(vault: Vault, node_ids: set[str], idx) -> list[dict]:
+    """`node_ids` 중 어느 하나라도 대상·출처·허브로 걸린 미완료(진행 중) 증류 작업 목록(#442)."""
+    wanted = {nid for nid in node_ids if nid}
+    if not wanted:
+        return []
+    found = []
+    for _path, job in distillation_store.iter_jobs(vault):
+        hit = _job_role_for_nodes(job, wanted)
+        if hit is None:
+            continue
+        reason = _job_in_flight(vault, job, idx)
+        if reason is not None:
+            found.append({"key": job["key"], "role": hit[0], "node": hit[1], "reason": reason})
+    return found
+
+
+def pending_for_node(vault: Vault, node_id: str, idx) -> list[dict]:
+    """`node_id`가 대상 또는 출처로 걸려 있는 미완료(진행 중) 증류 작업 목록(#442)."""
+    return pending_for_nodes(vault, {node_id} if node_id else set(), idx)
 
 
 def create_node(vault: Vault, distill: dict, **kwargs) -> dict:

@@ -21,6 +21,21 @@ def config_path(vault: Vault) -> Path:
     return vault.root / '.osk/response-growth.json'
 
 
+containment_path = worker_preflight.containment_path
+containment_breach = worker_preflight.containment_breach
+record_containment_breach = worker_preflight.record_containment_breach
+
+
+def _record_if_breached(vault: Vault, source: dict, result: dict) -> None:
+    containment = result.get('containment')
+    if not isinstance(containment, dict) or containment.get('ok', True):
+        return
+    reason = result.get('error') or f"{source['harness']} fork tool containment violated"
+    record_containment_breach(vault, source['harness'], source.get('version'),
+                              containment.get('violations') or [], reason)
+    _remember(vault, source['harness'], source['conversation_id'], {'mode': 'foreground', 'reason': reason})
+
+
 EVERY = 9
 # A fork that starts but keeps failing must not leave the review nowhere: after this many
 # consecutive unfinished fork reviews the conversation reviews in-session at turns 9 and 15,
@@ -205,6 +220,9 @@ def check(vault: Vault, harness: str, sid: str | None, path: str | None, cwd: st
         executable = configured(vault, harness)
         if executable is False:
             return {'mode': 'off', 'reason': OFF}
+        breach = containment_breach(vault, harness)
+        if breach is not None:
+            return {'mode': 'foreground', 'reason': breach['reason']}
         if not executable and (not ask or harness != 'codex'):
             # Only a Codex transcript, which only the hooks' worker reads, names a Desktop source
             # (`probe`): until then a Codex host without its CLI reviews in-session.
@@ -213,6 +231,8 @@ def check(vault: Vault, harness: str, sid: str | None, path: str | None, cwd: st
             return None
         source = (profile(vault, path, harness, sid) if path and Path(path).exists() else
                   {'harness': harness, 'conversation_id': sid, 'cwd': cwd})
+        if harness == 'antigravity' and cwd:
+            source.setdefault('cwd', cwd)
         if _desktop(source):
             return {'mode': 'off', 'reason': DESKTOP_OFF}
         if not executable:
@@ -227,6 +247,39 @@ def check(vault: Vault, harness: str, sid: str | None, path: str | None, cwd: st
 def _shown(url) -> str | None:
     """Display only: userinfo, query and fragment can carry credentials."""
     return re.sub(r'//[^/?#]*@', '//', str(url)).split('?')[0].split('#')[0] if url else None
+
+
+def _doctor_auth(harness: str, cli: str, folder: str | None, env: dict):
+    """A summary only: status output can name an account, organization or API key."""
+    if harness == 'antigravity':
+        r = worker_preflight.cli_query(cli, ['--version'], folder, env)
+        return f'Antigravity CLI ({r.stdout.strip()})' if r.returncode == 0 else f'agy error (exit {r.returncode})'
+    if harness == 'codex':
+        r = worker_preflight.cli_query(cli, ['login', 'status'], folder, env)
+        return ('ChatGPT' if 'Logged in using ChatGPT' in r.stdout + r.stderr
+                else f'not a ChatGPT login (exit {r.returncode})')
+    r = worker_preflight.cli_query(cli, ['auth', 'status'], folder, env)
+    status = json.loads(r.stdout or '{}')  # Shown even on a nonzero exit; preflight still refuses it.
+    return {'exit': r.returncode, **{k: status.get(k) for k in (
+        'loggedIn', 'authMethod', 'apiProvider', 'subscriptionType')}}
+
+
+def _doctor_endpoint(harness: str, env: dict) -> dict:
+    if harness == 'antigravity':
+        return {'GEMINI_API_KEY': 'dropped for forks' if os.environ.get('GEMINI_API_KEY') else 'unset',
+                'GOOGLE_API_KEY': 'dropped for forks' if os.environ.get('GOOGLE_API_KEY') else 'unset',
+                'modelProvider': 'pinned to subscription ("")',
+                'containment': 'isolated sandbox PreToolUse gate + request-review --settings'}
+    base = os.environ.get('ANTHROPIC_BASE_URL')
+    return {'ANTHROPIC_BASE_URL': _shown(base), 'fork': (
+        'unset' if not base else 'kept; forks refuse it' if env.get('ANTHROPIC_BASE_URL')
+        else 'first-party default; dropped for forks')}
+
+
+def _doctor_source_keys(harness: str) -> tuple[str, ...]:
+    if harness == 'codex':
+        return ('cli_version', 'model', 'model_provider', 'effort', 'approval_policy', 'approvals_reviewer', 'sandbox_policy')
+    return ('model',) if harness == 'antigravity' else ('version', 'model', 'permission_mode')
 
 
 def doctor(vault: Vault, harness: str, sid: str | None = None, transcript: str | None = None) -> dict:
@@ -253,8 +306,7 @@ def doctor(vault: Vault, harness: str, sid: str | None = None, transcript: str |
     if transcript and Path(transcript).exists():
         source = fact('source', lambda: profile(vault, transcript, harness, sid))
     if source:
-        keys = (('cli_version', 'model', 'model_provider', 'effort', 'approval_policy', 'approvals_reviewer',
-                 'sandbox_policy') if harness == 'codex' else ('version', 'model', 'permission_mode'))
+        keys = _doctor_source_keys(harness)
         report['source'] = {**{k: source.get(k) for k in keys}, 'finals': len(source['finals']),
                             'active': source['active']}
         cwd = source.get('cwd') or cwd
@@ -268,17 +320,7 @@ def doctor(vault: Vault, harness: str, sid: str | None = None, transcript: str |
     cli = executable and fact('cli', lambda: native_cli.resolve(executable, version=expected, env=env))
     if cli and Path(cli).is_absolute() and Path(cli).is_file():
         fact('cli_version', lambda: worker_preflight.cli_query(cli, ['--version'], folder, env).stdout.strip())
-
-        def auth():  # A summary only: status output can name an account, organization or API key.
-            if harness == 'codex':
-                r = worker_preflight.cli_query(cli, ['login', 'status'], folder, env)
-                return ('ChatGPT' if 'Logged in using ChatGPT' in r.stdout + r.stderr
-                        else f'not a ChatGPT login (exit {r.returncode})')
-            r = worker_preflight.cli_query(cli, ['auth', 'status'], folder, env)
-            status = json.loads(r.stdout or '{}')  # Shown even on a nonzero exit; preflight still refuses it.
-            return {'exit': r.returncode, **{k: status.get(k) for k in (
-                'loggedIn', 'authMethod', 'apiProvider', 'subscriptionType')}}
-        fact('auth', auth)
+        fact('auth', lambda: _doctor_auth(harness, cli, folder, env))
     config, layers = {}, {}
     if harness == 'codex':
         try:
@@ -294,10 +336,7 @@ def doctor(vault: Vault, harness: str, sid: str | None = None, transcript: str |
         report['provider'] = {'profile': config.get('profile'), 'config': config.get('model_provider'),
                               'fork': 'openai'}
     else:
-        base = os.environ.get('ANTHROPIC_BASE_URL')
-        report['endpoint'] = {'ANTHROPIC_BASE_URL': _shown(base), 'fork': (
-            'unset' if not base else 'kept; forks refuse it' if env.get('ANTHROPIC_BASE_URL')
-            else 'first-party default; dropped for forks')}
+        report['endpoint'] = _doctor_endpoint(harness, env)
     report['cwd'] = {'path': cwd, 'exists': bool(folder)}
     if folder:
         fact('git', lambda: worker_preflight.git_worktree(cwd, env), report['cwd'])
@@ -309,6 +348,8 @@ def doctor(vault: Vault, harness: str, sid: str | None = None, transcript: str |
 def launch(vault: Vault, env: dict, session: str) -> bool:
     """Detach only a small supervisor; Stop returns before native final markers flush."""
     harness, sid, path = conversation_capture.hook_source(vault, env)
+    if containment_breach(vault, harness) is not None:
+        return False
     with conversation_state.state_lock(vault, harness, sid) as p:
         state = conversation_state.load_state(vault, p, harness, sid)
         if state.get('response_growth_route', {}).get('mode') in ('foreground', 'off'):
@@ -341,12 +382,23 @@ def runtime_env(harness: str, sid: str, *, ask: bool = True) -> dict:
     return {'CODEX_THREAD_ID': sid, 'CODEX_VERSION': version} if version else {}
 
 
+def _stop_gate(vault: Vault, harness: str, sid: str) -> tuple[str | None, dict | None]:
+    executable = configured(vault, harness)
+    if not executable:
+        return None, {'ok': True, 'state': 'disabled'}
+    breach = containment_breach(vault, harness)
+    if breach is not None:
+        _remember(vault, harness, sid, {'mode': 'foreground', 'reason': breach['reason']})
+        return None, {'ok': False, 'state': 'blocked', 'error': breach['reason']}
+    return executable, None
+
+
 def process_stop(vault: Vault, env: dict, *, flush_timeout: float = 5) -> dict:
     """One native final completion, bounded flush wait, then the existing supervisor."""
     harness, sid, _ = conversation_capture.hook_source(vault, env)
-    executable = configured(vault, harness)
-    if not executable:
-        return {'ok': True, 'state': 'disabled'}
+    executable, gated = _stop_gate(vault, harness, sid)
+    if gated is not None:
+        return gated
     # ponytail: one worker per conversation; missed Stops catch up by native IDs.
     lock_path = conversation_state.state_path(vault, harness, sid).with_suffix('.growth.lock')
     lock_path.parent.mkdir(parents=True, exist_ok=True)
@@ -363,6 +415,7 @@ def process_stop(vault: Vault, env: dict, *, flush_timeout: float = 5) -> dict:
                     if not path:
                         raise ValueError('native transcript is not available yet')
                     source = profile(vault, path, harness, sid)
+                    source.setdefault('cwd', env.get('cwd') or str(vault.root))
                     if not source['active']:
                         break
                     error = 'native final answer is not flushed; review remains pending'
@@ -407,6 +460,29 @@ def process_stop(vault: Vault, env: dict, *, flush_timeout: float = 5) -> dict:
     return result
 
 
+def _ag_profile(native: Path, sid: str, result: dict) -> dict:
+    parsed = transcripts.read(str(native), 'antigravity', sid)
+    model = None
+    with closing(transcripts.native_lines(str(native), 'antigravity', sid)) as stream:
+        for line in stream:
+            if not line.endswith(b'\n'):
+                result['active'] = True
+                break
+            if line.strip():
+                row = json.loads(line)
+                if row.get('type') == 'PLANNER_RESPONSE' and isinstance(row.get('model'), str):
+                    model = row['model']
+    result['finals'] = [r['id'] for r in parsed['rounds'] if r.get('completion') == 'completed']
+    result['active'] = result['active'] or bool(parsed.get('pending_tail'))
+    result['last_successful'] = bool(
+        parsed['rounds'] and parsed['rounds'][-1].get('completion') == 'completed' and not result['active'])
+    if model:
+        result['model'] = model
+    if not _source_unchanged(result):
+        raise ValueError('native file changed during metadata read; retry after completion')
+    return result
+
+
 def profile(vault: Vault, path: str, harness: str, sid: str) -> dict:
     """Read native metadata locally, without copying history into a prompt or raw."""
     conversation_state.conversation_key(vault, harness, sid)
@@ -417,6 +493,8 @@ def profile(vault: Vault, path: str, harness: str, sid: str) -> dict:
               'transcript_path': str(native), 'fingerprint': before,
               'reverted': transcripts.reverted(str(native), harness, sid)}
     finals, identified, context, turn, permission = set(), False, {}, None, None
+    if harness == 'antigravity':
+        return _ag_profile(native, sid, result)
     with closing(transcripts.native_lines(str(native), harness, sid)) as stream:
         for line in stream:
             if not line.endswith(b'\n'):
@@ -569,7 +647,7 @@ def attempt(vault: Vault, source: dict, job: dict, executable: str) -> dict:
         # `reviewed` keeps the fork's own verdict for the hook: an unfinished side job is not a
         # wait for this conversation (#228).
         done = _review_done(result)
-        saved['last_result'] = {**{k: result[k] for k in ('ok', 'state', 'error', 'output', 'cache') if k in result},
+        saved['last_result'] = {**{k: result[k] for k in ('ok', 'state', 'error', 'output', 'cache', 'containment') if k in result},
                                 'reviewed': done}
         if done:
             saved.pop('failed', None)
@@ -587,11 +665,17 @@ def command(vault: Vault, source: dict, executable: str, env: dict) -> list[str]
     """Fail closed before inference. Never fall back to API credentials or a cheaper model."""
     harness, sid = source['harness'], source['conversation_id']
     conversation_state.conversation_key(vault, harness, sid)
+    breach = containment_breach(vault, harness)
+    if breach is not None:
+        raise ValueError(breach['reason'])
     # Preflight first: it names the ChatGPT Web route the model check would only reject generically.
     executable = worker_preflight.preflight(vault, source, executable, env)
     model = source.get('model')
-    if not isinstance(model, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', model):
+    if not worker_preflight.valid_source_model(model):
         raise ValueError('actual source model is unavailable')
+    if harness == 'antigravity':
+        return [executable, '--input-format', 'stream-json', '--output-format', 'stream-json',
+                '--disable-slash-commands', '--model', model, '--settings', worker_preflight.AGY_FORK_SETTINGS]
     if harness == 'codex':
         # Only an ephemeral root fork inherits the parent's cache key (`session-id`); a persistent
         # fork routes to its own and recomputes the parent context (2026-10: 0.99 vs 0.00).
@@ -602,9 +686,23 @@ def command(vault: Vault, source: dict, executable: str, env: dict) -> list[str]
             '--output-format', 'stream-json', '--verbose', '--settings', worker_preflight.CLAUDE_FORK_SETTINGS]
 
 
+def _ag_cache_usage(events: list) -> dict:
+    last = next((e.get('result') for e in reversed(events) if e.get('event') == 'result'), None)
+    u = (last or {}).get('usage') or {}
+    if not isinstance(last, dict) or last.get('status') != 'SUCCESS' or not u:
+        return {'measured': False, 'reason': 'no successful Antigravity usage'}
+    inp, cached = u.get('input_tokens', 0), u.get('cache_read_tokens', 0)
+    return {'measured': True, 'input_tokens': inp, 'cached_input_tokens': cached,
+            'output_tokens': u.get('output_tokens', 0),
+            'cached_fraction': cached / inp if inp else None,
+            'scope': 'cold background review (no parent KV-cache inheritance)'}
+
+
 def cache_usage(output: Path, source: dict) -> dict:
     """Child usage only. Codex fork JSONL includes the parent's cumulative counters."""
     events = [json.loads(line) for line in output.read_text(encoding='utf-8').split('\n') if line.strip()]
+    if source['harness'] == 'antigravity':
+        return _ag_cache_usage(events)
     if source['harness'] == 'codex':
         last = next((e.get('usage') for e in reversed(events) if e.get('type') == 'turn.completed'), None)
         baseline = source.get('usage')
@@ -655,6 +753,10 @@ def run(vault: Vault, source: dict, job: dict, executable: str) -> dict:
     """Use the existing supervisor, manifest, deadline and receipt validation."""
     if any(job.get(k) != source.get(k) for k in ('harness', 'conversation_id')):
         raise ValueError('a fork may review only its own source conversation')
+    breach = containment_breach(vault, source['harness'])
+    if breach is not None:
+        _remember(vault, source['harness'], source['conversation_id'], {'mode': 'foreground', 'reason': breach['reason']})
+        return {'ok': False, 'state': 'blocked', 'error': breach['reason']}
     if _desktop(source):
         # Before the hooks' worker has read the transcript the route still says fork.
         _remember(vault, source['harness'], source['conversation_id'], {'mode': 'off', 'reason': DESKTOP_OFF})
@@ -666,6 +768,7 @@ def run(vault: Vault, source: dict, job: dict, executable: str) -> dict:
             argv = command(vault, source, executable, env)
             # Native trailers (stop summary, title) land seconds after Stop and change only the file.
             fresh = profile(vault, source['transcript_path'], source['harness'], source['conversation_id'])
+            fresh.setdefault('cwd', source.get('cwd') or str(vault.root))
         except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
             return {'ok': False, 'state': 'unavailable', 'error': str(exc)}
         if fresh['active'] or any(fresh.get(k) != source.get(k)
@@ -678,6 +781,7 @@ def run(vault: Vault, source: dict, job: dict, executable: str) -> dict:
         if retry or not _auth_race(vault, result):
             break
         time.sleep(AUTH_RACE_WAIT)  # once: a second race stays a failed attempt, as before
+    _record_if_breached(vault, source, result)
     if result.get('output'):
         try:
             result['cache'] = (cache_usage(vault.root / result['output'] / 'stdout.txt', source)

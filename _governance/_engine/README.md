@@ -14,18 +14,20 @@
 | `osk/signatures.py` | 헌법 14조 6항 — 구체제 서명 기록부(사료 판독) + id·사건 헤더 헬퍼 |
 | `osk/authority.py` | 헌법 7조·시행령 §5·Mechanism §7 — 위임 전수·승인본 반영·3값·fail-closed |
 | `osk/secrets.py` | 시행령 §2 3항·Mechanism §9 — 비밀값 필터 + fixture |
-| `osk/search.py` | 헌법 11조 3~4항·시행령 §7 4항 — 작업/열람 검색·summary 확장 |
-| `osk/validate.py` | 시행령 §11 — 검증기 수트(보고 전용)·보호영역 생애 fixture |
+| `osk/search.py`·`search_vectors.py` | 헌법 11조 3~4항·시행령 §7 4항·Mechanism §8 8항 — 작업/열람 검색(최신성·중심성·locality 노출 순위)·로컬 의미 벡터 RRF 결합(`search_vectors`)·summary 확장 |
+| `osk/validate.py` | 시행령 §11 — 검증기 수트(보고 전용 + 자동 활성화 규칙) |
 | `osk/cli.py` | 사용자 명령 — protect·unprotect·approve·revert는 대화형 확인 강제(사용자 전속) |
 | `osk/cli_parser.py` | 명령의 문법 — 무엇을 칠 수 있는지. 검증기가 운용 안내문의 CLI 표를 이것과 대조한다 |
 | `osk/write.py` | Mechanism §6-2 3항 — 노드 쓰기의 단일 통로: 생성·갱신·충돌 후보 기록 |
 | `osk/nodefile.py` | 시행령 §1·Mechanism §6-2 3항 — 노드 파일의 해석(이름 → 파일)과 직렬화, 디스크 쓰기의 한 자리 |
 | `osk/cluster_gate.py` | Mechanism §6-2 3항·시행령 §3 4항 — 군집의 자리 규칙(통치 구획·pin)과 신설 관문 |
 | `osk/node_checks.py` | 시행령 §1·헌법 8조·Mechanism §6-2 4항 — 쓰기 전 검사(엣지·참조 위상·CAS)와 되먹임 |
-| `osk/node_moves.py` | Mechanism §6-2 3항·시행령 §3 — 노드와 군집의 이동(계획·실행·허브 배선) |
+| `osk/node_moves.py`·`hub_wiring.py` | Mechanism §6-2 3항·시행령 §3 — 노드·하위 군집의 이동과 개명(`rename_node`·`move_cluster`), 반자동 허브 링크 정리(`hub_wiring`) |
+| `osk/distillation.py`·`distillation_store.py` | Mechanism §9-4 — 증류 출처 검증·영수증 저널·개명/이행 반려 스냅샷 |
+| `osk/evidence.py`·`evidence_migration.py` | 시행령 §1 5항·Mechanism §5 — `# 관측` 줄 파싱·날짜 대조·일괄 이행(날짜 맞춤·포크 중복 정리) |
 | `osk/raw.py` | 헌법 4조 3~4항·Mechanism §9 4~9항 — 인용 기록(`_cited/`, 호환 `_raw/`) append와 좌표 회상 |
 | `osk/integration.py`·`osk/conversation_*.py` | Mechanism §9-4·§9 9항 — 대화 통합: 대화 하나의 커서 파일(`conversation_state`), 전사의 포착(`conversation_capture`), 검토 닫기(`conversation_review`), 원본 턴 인용(`conversation_cite`), 밀린 대화의 목록·따라잡기와 검토 안내(`integration`) |
-| `osk/growth.py`·`growth_ledger.py`·`growth_plan.py`·`growth_reviews.py`·`worker_process.py` | Mechanism §9-4 — 성장의 한 묶음: 기록부와 그 행이 말하는 것(`growth_ledger`), 무엇을 고를지(`growth_plan`), 작업자의 판정을 받아 적기(`growth_reviews`), 작업자의 프로세스·사전 점검·사용량(`worker_process`·`worker_preflight`·`worker_usage`), 지시문과 실행(`growth`) |
+| `osk/growth.py`·`growth_ledger.py`·`growth_plan.py`·`growth_reviews.py`·`worker_*.py` | Mechanism §9-4 — 성장의 한 묶음: 기록부(`growth_ledger`), 후보 선택(`growth_plan`), 판정 적용(`growth_reviews`), 작업자 프로세스·사전 점검/봉쇄·사용량·상시 계측(`worker_process`·`worker_preflight`·`worker_usage`·`worker_metrics`), 지시문과 실행(`growth`) |
 | `osk/scope_memory.py` | Mechanism §9-2 — scope 기억(상한·앵커 일괄·거부 계약) |
 | `osk/evictions.py` | Mechanism §9-2 12항·§9-3 — 퇴출 기록부(evict·settle)와 정돈 실행(훅 주입·`status`·`tidy`) |
 | `osk/epoch.py` | 판본 관문 — 이 프로세스가 적재한 엔진과 디스크의 대조 |
@@ -54,8 +56,10 @@ PYTHONPATH=_governance/_engine .venv/bin/python -m osk.cli approve "00_Person/De
 ## 검색·선택 열람·성장 후보
 
 검색은 정확한 제목 일치를 먼저, 앞뒤 공백·대소문자 차이만 있는 일치를 그다음으로
-둔다. 그 밖의 질의는 기존 BM25 순서를 유지한다. 응답의 `title`과 실제 BM25
-`score`는 바꾸지 않으므로 제목 일치가 있으면 점수 내림차순과 다를 수 있다.
+둔다. 그 밖의 질의는 BM25 관련성에 최신성·중심성·locality 노출 순위(Mechanism §8 8항)를
+곱하며, 로컬 의미 색인(`osk search-index`)이 준비된 인스턴스는 어휘 상위 3건 뒤에 8번째
+자리까지 어휘 상위 40건과 코사인 유사도 0.42 이상인 의미 상위 40건의 RRF(`Σ 1/(60+순위)`)로
+결합한다. 응답의 `score`는 기존 BM25 점수이며 의미 전용 후보는 `0.0`이다.
 
 `read_node(name)`은 기존처럼 전문·메타데이터·쓰기용 `hash`를 준다. 긴 노드는
 `read_node(name, view="outline")`으로 먼저 목차를 볼 수 있다. ATX 제목(`#`~`######`)
@@ -102,12 +106,12 @@ PYTHONPATH=_governance/_engine .venv/bin/python -m osk.cli approve "00_Person/De
 ## 미구현 (후속 개정 대상)
 
 - 정합성 주기 스캔·충돌 후보 감지(사건부 자동 채널) — 근거 키 계산기만 예약
-- 브리핑 4채널 생성기 / 중심성 기반 랭킹 통합 / 임베딩 검색
+- 브리핑 4채널 생성기
 - 정돈의 **출구 자동화** — §9-3의 정돈 실행(세션 시작 훅 주입·`osk tidy`)은
   구현됐으나, 경유 노드의 출구(Domain·scope 이동·통합·폐기) 판정과 수행은 에이전트가
   한다. 폐기는 사용자 확인 뒤 `osk tidy discard`가 지운다
-- 활성화된 자동 집행 현재 0건 — 제도(`osk validators`)와 첫 규칙
-  (`cluster-overview`)은 구현돼 있고 검사도 돌지만 보고 전용이다
+- 추가 검증 규칙의 자동 집행 확대 — `cluster-overview`·`evidence-section` 2규칙은
+  무위반 확인 시 자동 활성화(`osk validators`)되며, 나머지 규칙은 보고 전용이다
 
 ## 알려진 한계
 

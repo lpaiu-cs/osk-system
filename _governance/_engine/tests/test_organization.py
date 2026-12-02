@@ -421,8 +421,8 @@ class OrganizationTests(unittest.TestCase):
             now=organization.snapshot(VAULT, "W1")
             rejected(lambda: organization.review(VAULT, job["key"],"W1","complete","Moved",after=now["snapshot"]))
             wire("Branch","A"); wire("Branch","B")
-            write.update_node(VAULT, "W1",old_text="- [[A]]",new_text="")
-            write.update_node(VAULT, "W1",old_text="- [[B]]",new_text="")
+            w1_body = contract.parse(VAULT.root/"00_Scope/W1/W1.md").body
+            assert "[[A]]" not in w1_body and "[[B]]" not in w1_body, w1_body
             now=organization.snapshot(VAULT, "W1")
             assert not now["issues"],now["issues"]
             # 고친 뒤에는 신호가 없어 새 계획이 없다 — 이 작업의 status는 그 key의 검토 행을 요구한다.
@@ -564,7 +564,7 @@ class OrganizationTests(unittest.TestCase):
             assert node_moves.move_nodes(VAULT, ["A"],"00_Scope/W1/Other")["ok"]
             wire("W1","Branch"); wire("W1","Other"); wire("Branch","B"); wire("Other","A")
             write.update_node(VAULT, "W1",old_text="- [[A]]",new_text="")
-            write.update_node(VAULT, "W1",old_text="- [[B]]",new_text="")
+            assert "[[B]]" not in contract.parse(VAULT.root/"00_Scope/W1/W1.md").body
             now=organization.snapshot(VAULT, "W1")
             assert not now["issues"],now["issues"]
             assert not now["pending_moves"],now["pending_moves"]
@@ -667,6 +667,107 @@ class OrganizationTests(unittest.TestCase):
             result=integration.prompt(VAULT, "claude","trial")
             assert 'cite_round(conversation="claude/trial"' in result["text"],result
             assert "organization needs" in result["text"],result
+        """)
+
+    def test_scope_moc_expands_small_scope_and_switches_to_hubs_only_on_overflow(self):
+        self.case("""
+            # #437: adaptive MOC expands all ordinary nodes when the Scope fits within budget,
+            # switches all-or-nothing to pure hub tree on overflow, includes top-level Domain hubs,
+            # and emits zero behavioral directives.
+            write.update_node(VAULT, "W1", summary="W1의 검색·훅·검증 설계 허브")
+            node("Alpha")
+            write.create_node(VAULT, "Branch", "Branch의 환경·설정·장애 대응 기록", "Branch body",
+                              "gpt-6-astra", space="00_Scope/W1/Branch")
+            wire("W1", "Branch")
+            write.create_node(VAULT, "Beta", "Beta fact", "Beta body", "gpt-6-astra", space="00_Scope/W1/Branch")
+            wire("Branch", "Beta")
+            # Top-level Domain cluster + nested subhub (only top-level Domain hub appears in start MOC).
+            (VAULT.root / VAULT.domain / "Core" / "Sub").mkdir(parents=True, exist_ok=True)
+            write.create_node(VAULT, "Core", "공통 설계 원칙과 테스트 계약", "Domain root",
+                              "gpt-6-astra", space=f"{VAULT.domain}/Core")
+            write.create_node(VAULT, "CoreNote", "Domain note", "Domain detail",
+                              "gpt-6-astra", space=f"{VAULT.domain}/Core")
+            write.create_node(VAULT, "Sub", "하위 도메인 계약", "Domain sub",
+                              "gpt-6-astra", space=f"{VAULT.domain}/Core/Sub")
+            # Upper-case .MD hub extension must remain recognized.
+            bdir = VAULT.root / "00_Scope/W1/Branch"
+            (bdir / "Branch.md").rename(bdir / "Branch.MD")
+
+            small = organization.scope_moc(VAULT, "W1", budget=1200)
+            lines = small.splitlines()
+            assert lines[0] == f"[osk 지도 — {VAULT.scope}/W1]", lines
+            assert '[hub · 1 node, 1 subhub] "W1" — W1의 검색·훅·검증 설계 허브' in lines, lines
+            assert "  - Alpha" in lines, lines
+            assert '  [hub · 1 node] "Branch" — Branch의 환경·설정·장애 대응 기록' in lines, lines
+            assert "    - Beta" in lines, lines
+            assert f"[{VAULT.domain}]" in lines, lines
+            assert '[hub · 1 node, 1 subhub] "Core" — 공통 설계 원칙과 테스트 계약' in lines, lines
+            assert not any("CoreNote" in ln or '"Sub"' in ln for ln in lines), lines
+            for forbidden in ("read_node", "search", "확인하라", "목차:", "호출"):
+                assert forbidden not in small, (forbidden, small)
+
+            # Overflow forces pure hub tree across the entire Scope (no partial folder expansion).
+            for i in range(40):
+                write.create_node(VAULT, f"Long-Title-Node-{i:02d}-Topic", "Summary", "Body",
+                                  "gpt-6-astra", space="00_Scope/W1/Branch")
+            large = organization.scope_moc(VAULT, "W1", budget=1200)
+            assert len(large) <= 1200, len(large)
+            assert '[hub · 1 node, 1 subhub] "W1" — W1의 검색·훅·검증 설계 허브' in large, large
+            assert '  [hub · 41 nodes] "Branch" — Branch의 환경·설정·장애 대응 기록' in large, large
+            assert "  - Alpha" not in large and "Long-Title-Node-" not in large, large
+            assert '[hub · 1 node, 1 subhub] "Core" — 공통 설계 원칙과 테스트 계약' in large, large
+
+            # Extreme tight budget truncates hubs cleanly with overflow count and keeps Domain separate.
+            tight = organization.scope_moc(VAULT, "W1", budget=130)
+            assert len(tight) <= 130 and "… +" in tight and "hubs" in tight, tight
+            sep = organization.scope_moc(VAULT, "W1", budget=190)
+            assert len(sep) <= 190 and f"[{VAULT.domain}]" in sep, sep
+
+            # Unbound session still renders Domain top-level hubs.
+            unbound = organization.scope_moc(VAULT, None, budget=1200)
+            assert unbound.startswith(f"[osk 지도 — {VAULT.domain}]"), unbound
+            assert '[hub · 1 node, 1 subhub] "Core"' in unbound, unbound
+
+            # P3 regression: broken/frontmatter-less Markdown files (both ordinary and hub)
+            # are excluded identically whether idx is None (SessionStart) or graph.Index.
+            (VAULT.root / "00_Scope/W1/Scratch.md").write_text("# No frontmatter note" + chr(10), encoding="utf-8")
+            broken_hub = VAULT.root / "00_Scope/W1/BrokenSub"
+            broken_hub.mkdir(parents=True, exist_ok=True)
+            (broken_hub / "BrokenSub.md").write_text("corrupted hub without frontmatter" + chr(10), encoding="utf-8")
+            moc_live = organization.scope_moc(VAULT, "W1", budget=1200)
+            moc_idx = organization.scope_moc(VAULT, "W1", graph.Index(VAULT), budget=1200)
+            assert moc_live == moc_idx, (moc_live, moc_idx)
+            assert "Scratch" not in moc_live and "BrokenSub" not in moc_live, moc_live
+            assert '[hub · 1 node, 1 subhub] "W1"' in moc_live, moc_live
+        """)
+
+    def test_hub_summary_feedback_is_non_blocking_and_does_not_hold_organization_complete(self):
+        self.case("""
+            # #437 Decision 3: boilerplate hub summaries trigger non-blocking write feedback only;
+            # organization._complete() is never blocked by boilerplate summaries or node counts.
+            from osk import cli, doctor
+            r1 = write.create_node(VAULT, "Branch", "Branch의 주제별 기록으로 이어지는 하위 군집",
+                                   "Hub body", "gpt-6-astra", space="00_Scope/W1/Branch")
+            assert r1["ok"] and "hub_summary_note" in r1, r1
+            rep1, _ = doctor.vault(VAULT, cli.published_tools)
+            assert any(i["check"] == "허브 요약" and "Branch" in i["detail"] for i in rep1["items"]), rep1["items"]
+            r2 = write.update_node(VAULT, "Branch", summary="Branch 군집 개요")
+            assert r2["ok"] and "hub_summary_note" in r2, r2
+            r3 = write.update_node(VAULT, "Branch", summary="Branch의 훅·검색·인증 설정 기록")
+            assert r3["ok"] and "hub_summary_note" not in r3, r3
+            write.update_node(VAULT, "W1", summary="W1의 검색·훅·검증 핵심 허브")
+            rep2, _ = doctor.vault(VAULT, cli.published_tools)
+            assert not any(i["check"] == "허브 요약" for i in rep2["items"]), rep2["items"]
+            # Restore boilerplate + create >20 ordinary nodes to verify organization can still complete.
+            r4 = write.update_node(VAULT, "Branch", summary="Branch의 주제별 기록으로 이어지는 하위 군집")
+            assert r4["ok"] and "hub_summary_note" in r4, r4
+            wire("W1", "Branch")
+            for i in range(22):
+                ord_res = write.create_node(VAULT, f"Note-{i:02d}", f"Note-{i:02d}", "Short body",
+                                            "gpt-6-astra", space="00_Scope/W1/Branch")
+                assert ord_res["ok"] and "hub_summary_note" not in ord_res, ord_res
+            assert organization.plan(VAULT, "W1")["status"] == "complete"
+            assert "상투어 대신" in organization.guidance() and "상투어 대신" in organization.HOOK_GUIDANCE
         """)
 
 

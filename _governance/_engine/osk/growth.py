@@ -6,15 +6,17 @@
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
+import tempfile
 import time
 
 from . import (core, growth_ledger, growth_plan, growth_reviews, harness as adapters, integration, organization,
-               rechecks, conversation_review, worker_preflight, worker_process, worker_usage)
+               rechecks, conversation_review, worker_metrics, worker_preflight, worker_process, worker_usage)
 from ._portalock import lock_exclusive, unlock
 from .vault import Vault
 
@@ -23,10 +25,29 @@ from .vault import Vault
 SCOPE_ROUNDS_PER_JOB = 9
 
 
+# 대장(`growth.jsonl`)에 되싣지 않는 큰 작업 명세 필드 — 본문은 로컬 실행 폴더(`prompt.txt`)에 남는다(#319).
+_LEDGER_OMIT_SCOPE = frozenset({"prompt", "text", "last_review"})
+
+
+def _ledger_plan(planned: dict) -> dict:
+    """대장에 적을 계획 행 — 작업자 프롬프트와 반복 안내 본문을 빼고 판정·정체 추적에 필요한 필드만 남긴다."""
+    jobs = [{k: v for k, v in job.items() if k not in _LEDGER_OMIT_SCOPE}
+            for job in planned.get("scope_jobs", [])]
+    return {**planned, "scope_jobs": jobs}
+
+
+def _ledger_capture(catchup: dict) -> dict:
+    """대장 실행 행에 적을 포착 요약 — `plan.scope_jobs`와 겹치는 `jobs` 본문을 키 목록으로 접는다(#319)."""
+    out = {k: v for k, v in catchup.items() if k != "jobs"}
+    if "jobs" in catchup:
+        out["job_keys"] = [j["key"] for j in catchup["jobs"] if isinstance(j, dict) and "key" in j]
+    return out
+
+
 def _reading_plan(planned: dict) -> dict:
     # Keep the full manifest on disk for verification. Repeated hook instructions,
     # all-history refs and prior ACK bodies are not new work for the model.
-    fields = {"harness", "conversation_id", "session", "space", "through", "key",
+    fields = {"harness", "conversation_id", "conversation", "session", "space", "through", "key",
               "pending_refs", "remaining_rounds", "capture_error", "failed_rounds",
               "interrupted_rounds", "inherited_rounds", "coverage", "repair",
               "previous_distillations", "proof_discovery", "scope_recovery",
@@ -34,6 +55,8 @@ def _reading_plan(planned: dict) -> dict:
     jobs = []
     for job in planned.get("scope_jobs", []):
         item = {k: v for k, v in job.items() if k in fields}
+        if "conversation" not in item and job.get("harness") and job.get("conversation_id"):
+            item["conversation"] = f"{job['harness']}/{job['conversation_id']}"
         if (job.get("last_review") or {}).get("outcome") == "deferred":
             item["previous_deferral"] = growth_plan.deferral(job["last_review"])
         jobs.append(item)
@@ -97,9 +120,10 @@ _QUEUE_RULES = (
     "create_node.space and its last segment is distill.hub. Hub differentiation belongs to the "
     "organization review: do not open sub-clusters; propose one in the review reason if needed. "
     "A Scope job without hub_tree has no scope yet: follow its prompt's membership order "
-    "(Bylaws §3 9). Close it as no_value when nothing is worth keeping; otherwise its first "
-    "cite_round with space fixes its landing, and Person-only knowledge goes to Person Space "
-    "with its rounds cited under space `"
+    "(Bylaws §3 9). Close it as no_value when nothing is worth keeping; otherwise cite rounds "
+    "with cite_round (citations live under root _cited/ and need no landing), write Scope nodes "
+    "with create_node(space=...) to add that scope to the project's bindings, and place "
+    "Person-only knowledge under `"
 )
 _PERSON_RULE = (
     "` — only under the facet's active statute: "
@@ -250,6 +274,16 @@ _REVIEW_RULES = (
 )
 
 
+def _uses_inherited_context(planned: dict) -> bool:
+    if not str(planned.get("work_context", "")).startswith("stop:"):
+        return False
+    jobs = planned.get("scope_jobs") or []
+    if not jobs:
+        return True
+    return any(adapters.get(j["harness"]).fork_inherits_context
+               for j in jobs if j.get("harness") in adapters.NAMES)
+
+
 def prompt(vault: Vault, planned: dict | None = None, limit: int = 3) -> str:
     """Preview; receipts require a manifest registered by run()."""
     planned = growth_plan.plan(vault, limit) if planned is None else planned
@@ -259,7 +293,7 @@ def prompt(vault: Vault, planned: dict | None = None, limit: int = 3) -> str:
         planned = {**planned, "work_order": [{"queue": key, "index": i}
                    for key in growth_ledger.QUEUES for i in range(len(planned.get(key, [])))]}
     drafter = planned.get("drafter")
-    forked = str(planned.get("work_context", "")).startswith("stop:")
+    forked = _uses_inherited_context(planned)
     return (organization.prompt(vault, planned.get("organization_jobs", []), inventory=False)
             + _OPENING + (_DRAFTER.format(drafter) if drafter else "")
             + _QUEUE_RULES + vault.person + _PERSON_RULE
@@ -302,7 +336,7 @@ def _progress(planned: dict, outcomes: dict, scope: dict, organization: dict, ev
 
 
 def _caught_up(vault: Vault, scope_job: dict | None, wanted: set, limit: int, scope_rounds: int, capture: bool,
-               exclude: set, scope_bundle: int) -> dict:
+               exclude: set, scope_bundle: int, rows: list[dict] | None = None) -> dict:
     """이번 실행이 볼 대화 검토 작업 — 대화에서 갈라진 실행은 제 대화 하나, 정기 실행은 밀린 대화들."""
     # A response-triggered fork owns one frozen conversation snapshot.
     # Daily runs retain their existing cross-conversation/Domain queue.
@@ -310,14 +344,15 @@ def _caught_up(vault: Vault, scope_job: dict | None, wanted: set, limit: int, sc
         catchup = {"ok": not bool(scope_job.get("capture_error")), "jobs": [scope_job], "remaining": 0}
     elif "scope_jobs" in wanted:
         catchup = integration.catchup(vault, limit=min(100, limit), max_rounds=scope_rounds,
-                                      tried=growth_plan.scope_tried(growth_ledger.ledger_records(vault)), capture_new=capture,
+                                      tried=growth_plan.scope_tried(growth_ledger.or_read(vault, rows)), capture_new=capture,
                                       exclude=exclude, bundle=scope_bundle)
     else:
         catchup = {"ok": True, "jobs": [], "remaining": 0}
     return catchup
 
 
-def _fork_scope(vault: Vault, scope_job: dict, planned: dict, limit: int) -> None:
+def _fork_scope(vault: Vault, scope_job: dict, planned: dict, limit: int,
+                rows: list[dict] | None = None) -> None:
     """대화에서 갈라진 실행이 제 scope에서 함께 맡는 것을 계획에 적는다 — 정기 실행이 없을 때만, 조직 검토
     하나와 재검토. 정기 실행이 있으면 둘 다 그쪽이 맡는다."""
     from . import write
@@ -329,12 +364,12 @@ def _fork_scope(vault: Vault, scope_job: dict, planned: dict, limit: int) -> Non
     planned["work_context"] = "stop:" + (scope or scope_job["session"])
     # 거듭 진척 없던 작업은 빼고 그 뒤의 후보로 채운다(#259). 자른 뒤에 빼면 뺀 작업이
     # 시도 기록을 남기지 않아 계속 앞에 서고, 뒤의 작업이 영영 뽑히지 않는다.
-    rows = growth_ledger.ledger_records(vault)
+    rows = growth_ledger.or_read(vault, rows)
     stalled = growth_plan.stalled(rows)
     # 정기 실행이 없으면 이 scope의 조직 검토와 재검토를 fork가 맡는다 — 그런 설치에서는 fork가 유일한 길이다.
     # 정기 실행이 있으면 붙이지 않는다: fork가 같은 scope에 노드를 쓰면 조직 검토는 미뤄야 하고(`_QUEUE_RULES`),
     # 쓰지 않아도 대화 검토에 밀려 판정 없이 남았다(fork에 붙은 224건 가운데 143건).
-    alone = not growth_ledger.daily_active(vault)
+    alone = not growth_ledger.daily_active(vault, rows=rows)
     planned["organization_jobs"] = growth_plan.skip_stalled(
         organization.pending(vault, scopes, limit=min(len(scopes), 20)) if scopes and alone else [],
         stalled, 1, planned)
@@ -344,15 +379,35 @@ def _fork_scope(vault: Vault, scope_job: dict, planned: dict, limit: int) -> Non
         stalled, limit, planned)
 
 
+@contextmanager
+def _launch_cwd(vault: Vault, command: list[str], cwd: Path | None):
+    if not worker_preflight.antigravity_fork_command(command):
+        yield vault.root if cwd is None else cwd
+        return
+    with tempfile.TemporaryDirectory(prefix="osk-agy-sandbox-", ignore_cleanup_errors=True) as tmp:
+        sandbox = Path(tmp)
+        hooks_dir = sandbox / ".agents"
+        hooks_dir.mkdir()
+        gate = worker_preflight.agy_gate_command()
+        (hooks_dir / "hooks.json").write_text(json.dumps({
+            "osk-fork-gate": {"PreToolUse": [{"matcher": "*", "hooks": [
+                {"type": "command", "command": gate, "timeout": 10}]}]}
+        }, ensure_ascii=False, indent=2), encoding="utf-8")
+        yield sandbox
+
+
 def _launch(vault: Vault, command: list[str], text: str, env: dict, cwd: Path | None, timeout: int,
             directory: Path) -> tuple:
     """작업자를 띄워 지시문을 건네고 끝나기를 기다린다 — `(오류, 종료 코드, 정리하다 난 오류)`."""
+    if any(f == "--input-format" and v == "stream-json" for f, v in zip(command, command[1:])):
+        text = json.dumps({"event": "user", "message": {"content": text}}, ensure_ascii=False) + "\n"
     error, returncode, cleanup_error = None, None, None
-    with (directory / "stdout.txt").open("wb") as stdout, (directory / "stderr.txt").open("wb") as stderr:
+    with _launch_cwd(vault, command, cwd) as run_cwd, \
+            (directory / "stdout.txt").open("wb") as stdout, (directory / "stderr.txt").open("wb") as stderr:
         try:
             proc = subprocess.Popen(command, stdin=subprocess.PIPE,
                                     stdout=stdout, stderr=stderr,
-                                    cwd=vault.root if cwd is None else cwd, env=env, shell=False,
+                                    cwd=run_cwd, env=env, shell=False,
                                     start_new_session=os.name != "nt",
                                     creationflags=0x08000200 if os.name == "nt" else 0)
             try:
@@ -416,6 +471,35 @@ def _retry_prompt(planned: dict, reason: str) -> str:
             "judgments you already made in this run and leave out any job you did not judge.\n")
 
 
+def _finish_reviews(vault: Vault, planned: dict, directory: Path, launch: tuple,
+                    returncode: int | None, error: str | None, usage: dict,
+                    scope_job: dict | None) -> tuple:
+    """Audit fork containment (#323, Antigravity agy) before applying any final review packet."""
+    command = launch[0]
+    output = directory / "stdout.txt"
+    harness = worker_preflight.fork_containment_harness(command)
+    containment = worker_preflight.audit_fork(harness, output) if harness else None
+    if containment is not None and not containment["ok"]:
+        tools = ", ".join(containment["violations"])
+        label = "Claude" if harness == "claude" else "Antigravity"
+        msg = f"{label} fork invoked disallowed tool(s) without verifiable containment: {tools}"
+        # Persist the harness-level kill switch while holding the shared growth lock (#323).
+        worker_preflight.record_containment_breach(vault, harness, None, containment["violations"], msg)
+        return {"state": "rejected", "errors": [msg]}, None, output, usage, containment, error or msg, False
+    with core.mutation_lock(vault):
+        needs = growth_reviews.needs_review(vault, planned, growth_ledger.ledger_records(vault),
+                                            growth_plan.node_index(vault))
+    final_reviews, retry, last = {"state": "not_needed", "errors": []}, None, output
+    if needs:
+        final_reviews, retry, last, usage = _final_reviews(
+            vault, planned, directory, launch, returncode == 0 and error is None, usage)
+    # 작업자가 끝내지 못했고 그 까닭이 한도 거절이면 실패가 아니라 대기다(#173). Codex는 다시
+    # 조회하므로 변경 잠금 밖에서 잰다.
+    limited = (returncode != 0 or error is not None or final_reviews["state"] in {
+        "rejected", "not_applied"}) and worker_usage.limited(vault, last, command)
+    return final_reviews, retry, last, usage, containment, error, limited
+
+
 def _observe(vault: Vault, planned: dict, manifest: dict) -> tuple:
     """작업마다 저장소에 남은 결과를 본다 — Domain 후보의 영수증과 그 결과, 그리고 큐 넷의 상태."""
     rows, idx = growth_ledger.ledger_records(vault), growth_plan.node_index(vault)
@@ -433,9 +517,9 @@ def _observe(vault: Vault, planned: dict, manifest: dict) -> tuple:
         for job in planned["scope_jobs"]}
     organization_outcomes = {job["key"]: organization.status(vault, job, idx)
                              for job in planned["organization_jobs"]}
-    eviction_outcomes = {job["key"]: growth_plan.eviction_status(vault, job, idx)
+    eviction_outcomes = {job["key"]: growth_plan.eviction_status(vault, job, idx, growth_rows=rows, growth_par=par)
                          for job in planned["eviction_jobs"]}
-    recheck_outcomes = {job["key"]: growth_plan.recheck_status(vault, job, idx)
+    recheck_outcomes = {job["key"]: growth_plan.recheck_status(vault, job, idx, growth_rows=rows)
                         for job in planned["recheck_jobs"]}
     return receipts, outcomes, scope_outcomes, organization_outcomes, eviction_outcomes, recheck_outcomes
 
@@ -455,6 +539,55 @@ def _complete(returncode, error, planned: dict, final_reviews: dict, receipts: d
             and all(s["status"] == "complete" for outcomes in (scope, eviction, recheck) for s in outcomes.values()))
 
 
+def _validate_run_args(invocation: str, scope_job: dict | None, timeout: int, limit: int) -> None:
+    if invocation not in {"unknown", "manual", "user_request", "scheduled", "stop_hook"}:
+        raise ValueError("unknown growth invocation")
+    if invocation == "stop_hook" and scope_job is None:
+        raise ValueError("stop_hook requires its own conversation job")
+    if isinstance(timeout, bool) or not isinstance(timeout, int) or not 1 <= timeout <= 86400:
+        raise ValueError("timeout must be between 1 and 86400 seconds")
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= growth_plan.MAX_LIMIT:
+        raise ValueError(f"limit must be between 1 and {growth_plan.MAX_LIMIT}")
+
+
+def _fork_containment_blocked(vault: Vault, scope_job: dict | None, command: list[str]) -> dict | None:
+    harness = worker_preflight.fork_containment_harness(command)
+    if not harness:
+        return None
+    breach = worker_preflight.containment_breach(vault, harness)
+    return {"ok": False, "state": "blocked", "error": breach["reason"]} if breach is not None else None
+
+
+def _run_record(vault: Vault, manifest: dict, planned: dict, command: list[str], usage: dict,
+                directory: Path, retry: dict | None, containment: dict | None, catchup: dict,
+                returncode: int | None, error: str | None, cleanup_error: str | None,
+                final_reviews: dict, limited: bool, observed: tuple) -> dict:
+    """실행 기록부(`growth.jsonl`)에 남길 `kind: "run"` 행 — 상시 계측 지표(`metrics`)를 함께 싣는다(#442)."""
+    (receipts, outcomes, scope_outcomes, organization_outcomes, eviction_outcomes, recheck_outcomes) = observed
+    complete = _complete(returncode, error, planned, final_reviews, receipts, (
+        scope_outcomes, organization_outcomes, eviction_outcomes, recheck_outcomes))
+    provider = worker_usage.provider(command) or (
+        "antigravity" if worker_preflight.antigravity_fork_command(command) else None)
+    return {"kind": "run", "manifest": manifest["rid"],
+            "ok": complete, "state": "complete" if complete else "limited" if limited else "incomplete",
+            "provider": provider, "usage": usage,
+            "metrics": worker_metrics.run_metrics(vault, directory, retry),
+            "progress": _progress(planned, outcomes, scope_outcomes, organization_outcomes,
+                                  eviction_outcomes, recheck_outcomes),
+            "selected": len(receipts) + len(scope_outcomes) + len(organization_outcomes)
+            + len(eviction_outcomes) + len(recheck_outcomes), "returncode": returncode,
+            "domain_selected": len(receipts), "scope_selected": len(scope_outcomes),
+            "error": error, "cleanup_error": cleanup_error, "outcomes": outcomes,
+            "domain_outcomes": outcomes, "scope_outcomes": scope_outcomes,
+            "organization_outcomes": organization_outcomes,
+            "eviction_outcomes": eviction_outcomes,
+            "recheck_outcomes": recheck_outcomes,
+            "final_reviews": final_reviews, **({"retry": retry} if retry else {}),
+            **({"containment": containment} if containment is not None else {}),
+            "capture": _ledger_capture(catchup),
+            "output": core.posix_rel(directory, vault.root)}
+
+
 def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
          scope_job: dict | None = None, cwd: Path | None = None,
          worker_env: dict | None = None, invocation: str = "unknown",
@@ -466,15 +599,8 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
     (`scope_bundle`, `integration.catchup`)를 준다."""
     # Fork preflight already selected the exact source version. Resolving it as
     # a daily worker here would silently substitute a newer sibling.
-    if invocation not in {"unknown", "manual", "user_request", "scheduled", "stop_hook"}:
-        raise ValueError("unknown growth invocation")
-    if invocation == "stop_hook" and scope_job is None:
-        raise ValueError("stop_hook requires its own conversation job")
+    _validate_run_args(invocation, scope_job, timeout, limit)
     checked = worker_process.check_command(vault, command, follow_desktop_update=scope_job is None)
-    if isinstance(timeout, bool) or not isinstance(timeout, int) or not 1 <= timeout <= 86400:
-        raise ValueError("timeout must be between 1 and 86400 seconds")
-    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= growth_plan.MAX_LIMIT:
-        raise ValueError(f"limit must be between 1 and {growth_plan.MAX_LIMIT}")
     if scope_job is None and worker_env is None and checked["ok"]:
         # 구독 로그인만 쓰겠다고 밝힌 명령은 fork와 같은 자격으로만 띄운다 — API 자격 변수를
         # 걷고, 구독 로그인·설정·공급자를 모델을 부르기 전에 확인한다. 확인하지 못하면 돌지 않는다.
@@ -483,7 +609,8 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
             worker_env = worker_preflight.subscription_env()
             try:
                 worker_preflight.preflight(vault, {"harness": declared, "cwd": str(vault.root)},
-                                          checked["executable"], worker_env, require_version=False)
+                                          checked["executable"], worker_env, require_version=False,
+                                          check_verified=False)
             except (OSError, ValueError, subprocess.SubprocessError) as exc:
                 return {"ok": False, "state": "unavailable", "error": str(exc)}
     lock_path = core.local_lock_path("osk-growth-run.lock", vault.root)
@@ -494,6 +621,8 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
         except OSError:
             return {"ok": False, "state": "busy"}
         try:
+            if blocked := _fork_containment_blocked(vault, scope_job, command):
+                return blocked
             wanted, exclude = set(growth_ledger.QUEUES if queues is None else queues), set(exclude)
             catchup = _caught_up(vault, scope_job, wanted, limit, scope_rounds, capture, exclude, scope_bundle)
             with core.mutation_lock(vault):
@@ -501,7 +630,8 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
                     rechecks.ensure_baseline(vault, carry=True)
                 except Exception:      # 격리: 못 적으면 그 근거들이 후보로 남을 뿐이다
                     pass
-                planned = (growth_plan.plan_locked(vault, min(growth_plan.MAX_LIMIT, limit + len(exclude)))
+                rows = growth_ledger.ledger_records(vault)
+                planned = (growth_plan.plan_locked(vault, min(growth_plan.MAX_LIMIT, limit + len(exclude)), rows)
                            if scope_job is None and wanted - {"scope_jobs"} else
                            {"candidates": [], "scope_jobs": [], "organization_jobs": []})
                 if scope_job is None:
@@ -512,19 +642,18 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
                                             if key in wanted and j["key"] not in exclude]
                 if daily:
                     planned["daily"] = daily
-                planned["work_context"] = "daily" if scope_job is None else "stop:unbound"
                 # Queue ownership is not the trigger. Keep older `daily` semantics for
                 # selection/fallback, and record only the caller's explicit attribution.
-                planned["invocation"] = invocation
-                planned["engine_rev"] = core.epoch.loaded()
+                planned.update(work_context="daily" if scope_job is None else "stop:unbound",
+                               invocation=invocation, engine_rev=core.epoch.loaded())
                 if scope_job is not None and scope_job.get("session"):
-                    _fork_scope(vault, scope_job, planned, limit)
+                    _fork_scope(vault, scope_job, planned, limit, rows)
                 planned["scope_jobs"] = catchup["jobs"] if scope_bundle else catchup["jobs"][:limit]
                 planned["scope_remaining"] = catchup.get("remaining", 0)
                 # A Stop fork may organize only its own Scope. It reuses this one
                 # worker/deadline; no other conversation or Domain is selected.
                 growth_plan.select_work(planned, max(limit, len(planned["scope_jobs"]))
-                             + bool(scope_job and planned["organization_jobs"]), growth_ledger.ledger_records(vault))
+                             + bool(scope_job and planned["organization_jobs"]), rows)
                 planned["scope_remaining"] += planned["queued_not_selected"]["scope_jobs"]
                 planned["timeout_seconds"] = timeout
                 if drafter := _drafter(command):
@@ -532,7 +661,7 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
                 if not any(planned[key] for key in growth_ledger.QUEUES):
                     if not catchup.get("ok"):
                         return {"ok": False, "state": "capture_pending", "selected": 0,
-                                "capture": catchup}
+                                "capture": _ledger_capture(catchup)}
                     return {"ok": True, "state": "skipped", "selected": 0}
                 if not checked["ok"]:
                     return checked
@@ -541,7 +670,7 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
                 attempt = uuid.uuid4().hex
                 for candidate in planned["candidates"]:
                     candidate["distill_key"] = f"growth:{attempt}:{candidate['key']}"
-                manifest = core.ledger_append(growth_ledger.ledger_path(vault), {"kind": "plan", **planned})
+                manifest = core.ledger_append(growth_ledger.ledger_path(vault), {"kind": "plan", **_ledger_plan(planned)})
                 organization.record_attempts(vault, planned["organization_jobs"])
             planned["manifest"] = manifest["rid"]
             directory = core.resolve_in_root(vault, Path(".osk/growth/runs") / manifest["rid"])
@@ -557,38 +686,14 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
                        OSK_GROWTH_WORKER="1")
             deadline = time.monotonic() + timeout    # 결과 묶음을 다시 묻는 턴도 이 묶음 시한 안이다(#420)
             error, returncode, cleanup_error = _launch(vault, command, text, env, cwd, timeout, directory)
-            with core.mutation_lock(vault):
-                needs_review = growth_reviews.needs_review(vault, planned, growth_ledger.ledger_records(vault), growth_plan.node_index(vault))
             usage = worker_usage.usage(directory / "stdout.txt", command, cold_first=scope_job is None)
-            final_reviews, retry, last = {"state": "not_needed", "errors": []}, None, directory / "stdout.txt"
-            if needs_review:
-                final_reviews, retry, last, usage = _final_reviews(vault, planned, directory, (command, env, cwd, deadline),
-                                                                   returncode == 0 and error is None, usage)
-            # 작업자가 끝내지 못했고 그 까닭이 한도 거절이면 실패가 아니라 대기다(#173). Codex는 다시
-            # 조회하므로 변경 잠금 밖에서 잰다.
-            limited = (returncode != 0 or error is not None or final_reviews["state"] in {
-                "rejected", "not_applied"}) and worker_usage.limited(vault, last, command)
+            final_reviews, retry, last, usage, containment, error, limited = _finish_reviews(
+                vault, planned, directory, (command, env, cwd, deadline), returncode, error, usage, scope_job)
             with core.mutation_lock(vault):
-                (receipts, outcomes, scope_outcomes, organization_outcomes, eviction_outcomes,
-                 recheck_outcomes) = _observe(vault, planned, manifest)
-                complete = _complete(returncode, error, planned, final_reviews, receipts, (
-                    scope_outcomes, organization_outcomes, eviction_outcomes, recheck_outcomes))
-                result = {"kind": "run", "manifest": manifest["rid"],
-                          "ok": complete, "state": "complete" if complete else "limited" if limited else "incomplete",
-                          "provider": worker_usage.provider(command), "usage": usage,
-                          "progress": _progress(planned, outcomes, scope_outcomes, organization_outcomes,
-                                                eviction_outcomes, recheck_outcomes),
-                          "selected": len(receipts) + len(scope_outcomes) + len(organization_outcomes)
-                          + len(eviction_outcomes) + len(recheck_outcomes), "returncode": returncode,
-                          "domain_selected": len(receipts), "scope_selected": len(scope_outcomes),
-                          "error": error, "cleanup_error": cleanup_error, "outcomes": outcomes,
-                          "domain_outcomes": outcomes, "scope_outcomes": scope_outcomes,
-                          "organization_outcomes": organization_outcomes,
-                          "eviction_outcomes": eviction_outcomes,
-                          "recheck_outcomes": recheck_outcomes,
-                          "final_reviews": final_reviews, **({"retry": retry} if retry else {}),
-                          "capture": catchup,
-                          "output": core.posix_rel(directory, vault.root)}
+                observed = _observe(vault, planned, manifest)
+                result = _run_record(vault, manifest, planned, command, usage, directory, retry,
+                                     containment, catchup, returncode, error, cleanup_error,
+                                     final_reviews, limited, observed)
                 core.ledger_append(growth_ledger.ledger_path(vault), result)
             return result
         finally:

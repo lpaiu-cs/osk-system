@@ -12,9 +12,9 @@ from .errors import LedgerDamage
 from .vault import Vault
 
 
-def review(vault: Vault, key: str, outcome: str, target: str | None = None, reason: str = "",
-           *, manifest: str) -> dict:
-    """Append a decision for a recorded, still-current comparison manifest."""
+def _review_locked(vault: Vault, rows: list[dict], idx, key: str, outcome: str,
+                   target: str | None, reason: str, manifest: str) -> dict:
+    """Append a Domain review while the caller holds `core.mutation_lock(vault)`."""
     if outcome not in {"preserved", "no_value", "deferred"}:
         raise ValueError("outcome must be preserved, no_value or deferred")
     if not isinstance(reason, str) or not reason.strip():
@@ -23,27 +23,35 @@ def review(vault: Vault, key: str, outcome: str, target: str | None = None, reas
         raise ValueError("the exact growth manifest is required")
     if outcome != "preserved" and target is not None:
         raise ValueError("only preserved decisions have a target")
+    matches = [(r, c) for r in rows if r.get("kind") == "plan"
+               and r.get("rid") == manifest
+               for c in r.get("candidates", []) if c.get("key") == key]
+    if not matches:
+        raise ValueError("candidate was not recorded by a growth run")
+    selected, candidate = matches[-1]
+    proof = None
+    if outcome == "preserved":
+        proof = growth_plan.preservation(vault, candidate, idx, target)
+        target = proof["target"]["name"]
+    # no_value·deferred는 비교 당시의 판단으로 받는다. 출처나 비교 맥락이 그 뒤 바뀌었으면
+    # _completed가 완료로 세지 않아 새 비교로 다시 고른다 — 보고를 버릴 까닭이 없다.
+    record = {"kind": "review", "key": key, "manifest": selected["rid"],
+              "candidate": candidate, "outcome": outcome, "target": target,
+              "reason": reason.strip(), "distillation": proof}
+    if proof:
+        cited = {s["ref"] for s in proof["sources"]}
+        record["omitted_sources"] = [s["id"] for s in candidate["sources"] if s["id"] not in cited]
+    return core.ledger_append(growth_ledger.ledger_path(vault), record)
+
+
+def review(vault: Vault, key: str, outcome: str, target: str | None = None, reason: str = "",
+           *, manifest: str, _locked: tuple | None = None) -> dict:
+    """Append a decision for a recorded, still-current comparison manifest."""
+    if _locked is not None:
+        return _review_locked(vault, _locked[0], _locked[1], key, outcome, target, reason, manifest)
     with core.mutation_lock(vault):
         rows, idx = growth_ledger.ledger_records(vault), growth_plan.node_index(vault)
-        matches = [(r, c) for r in rows if r.get("kind") == "plan"
-                   and r.get("rid") == manifest
-                   for c in r.get("candidates", []) if c.get("key") == key]
-        if not matches:
-            raise ValueError("candidate was not recorded by a growth run")
-        selected, candidate = matches[-1]
-        proof = None
-        if outcome == "preserved":
-            proof = growth_plan.preservation(vault, candidate, idx, target)
-            target = proof["target"]["name"]
-        # no_value·deferred는 비교 당시의 판단으로 받는다. 출처나 비교 맥락이 그 뒤 바뀌었으면
-        # _completed가 완료로 세지 않아 새 비교로 다시 고른다 — 보고를 버릴 까닭이 없다.
-        record = {"kind": "review", "key": key, "manifest": selected["rid"],
-                  "candidate": candidate, "outcome": outcome, "target": target,
-                  "reason": reason.strip(), "distillation": proof}
-        if proof:
-            cited = {s["ref"] for s in proof["sources"]}
-            record["omitted_sources"] = [s["id"] for s in candidate["sources"] if s["id"] not in cited]
-        return core.ledger_append(growth_ledger.ledger_path(vault), record)
+        return _review_locked(vault, rows, idx, key, outcome, target, reason, manifest)
 
 
 def strict_json(text: str):
@@ -69,6 +77,22 @@ class UnreadablePacket(ValueError):
     이것뿐이다(#420) — 작업자 턴의 실패나 읽힌 묶음의 오류(manifest 불일치 등)는 다시 묻지 않는다."""
 
 
+def _final_text(events: list, final: dict) -> str:
+    if final.get("type") == "turn.completed":
+        starts = [i for i, event in enumerate(events) if event.get("type") == "turn.started"]
+        turn = events[starts[-1]:] if starts else []
+        items = [event.get("item", {}) for event in turn if event.get("type") == "item.completed"]
+        if (not items or not isinstance(items[-1], dict) or items[-1].get("type") != "agent_message"
+                or any(event.get("type") in {"error", "turn.failed"} for event in turn)):
+            raise ValueError("Codex has no successful final agent message")
+        return items[-1].get("text")
+    if final.get("type") == "result" and final.get("subtype") == "success" and final.get("is_error") is False:
+        return final.get("result")
+    if final.get("event") == "result" and isinstance(final.get("result"), dict) and final["result"].get("status") == "SUCCESS":
+        return final["result"].get("response")
+    raise ValueError("provider output has no successful final result")
+
+
 def _final_packet(output: Path) -> dict:
     """Read provider final messages, never JSON found inside tool output or prose."""
     if output.stat().st_size > 8 * 1024 * 1024:
@@ -89,18 +113,7 @@ def _final_packet(output: Path) -> dict:
     # summaries (`system`) and rate-limit notices. The answer is the last event that is not
     # such metadata; another assistant turn after a result still means no final result.
     final = next((event for event in reversed(events) if event.get("type") not in _TRAILING), {})
-    if final.get("type") == "turn.completed":
-        starts = [i for i, event in enumerate(events) if event.get("type") == "turn.started"]
-        turn = events[starts[-1]:] if starts else []
-        items = [event.get("item", {}) for event in turn if event.get("type") == "item.completed"]
-        if (not items or not isinstance(items[-1], dict) or items[-1].get("type") != "agent_message"
-                or any(event.get("type") in {"error", "turn.failed"} for event in turn)):
-            raise ValueError("Codex has no successful final agent message")
-        final_text = items[-1].get("text")
-    elif final.get("type") == "result" and final.get("subtype") == "success" and final.get("is_error") is False:
-        final_text = final.get("result")
-    else:
-        raise ValueError("provider output has no successful final result")
+    final_text = _final_text(events, final)
     if not isinstance(final_text, str):
         raise ValueError("provider final message is not text")
     packet = _message_packet(final_text)
@@ -338,21 +351,43 @@ def _failed(result: dict, label: str, exc: Exception) -> None:
         result["faults"].append(f"{label}: {exc}")
 
 
-def _apply_reviews(vault: Vault, reviews: dict, planned: dict) -> dict:
-    result = {"state": "applied", "domain": {}, "scope": {}, "organization": {}, "eviction": {},
-              "errors": list(reviews.get("errors", [])), "faults": [], "notes": list(reviews.get("notes", []))}
-    for entry in reviews["domain"]:
+def _ledger_sig(vault: Vault):
+    p = growth_ledger.ledger_path(vault)
+    try:
+        st = p.stat()
+        return (st.st_ino, st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+def _apply_domain(vault: Vault, entries: list[dict], manifest: str, result: dict) -> None:
+    """Domain 검토 항목을 적용한다 — 완료 판정과 기록을 같은 변경 잠금 안에서 수행하고,
+    대장 파일이 바뀌지 않았을 때만 파싱 결과를 재사용한다(#319)."""
+    cached_sig, cached_rows = object(), None
+    for entry in entries:
         key = entry["key"]
         try:
             with core.mutation_lock(vault):
-                done = growth_plan.completed(vault, key, growth_ledger.ledger_records(vault), growth_plan.node_index(vault))
-            if done:
-                result["domain"][key] = "already_complete"
-            else:
-                review(vault, **entry, manifest=planned["manifest"])
-                result["domain"][key] = "recorded"
+                sig = _ledger_sig(vault)
+                if sig != cached_sig or cached_rows is None:
+                    cached_rows = growth_ledger.ledger_records(vault)
+                    cached_sig = sig
+                idx = growth_plan.node_index(vault)
+                if growth_plan.completed(vault, key, cached_rows, idx):
+                    result["domain"][key] = "already_complete"
+                else:
+                    written = review(vault, **entry, manifest=manifest, _locked=(cached_rows, idx))
+                    cached_rows.append(written)
+                    cached_sig = _ledger_sig(vault)
+                    result["domain"][key] = "recorded"
         except (ValueError, OSError) as exc:
             _failed(result, f"Domain {key}", exc)
+
+
+def _apply_reviews(vault: Vault, reviews: dict, planned: dict) -> dict:
+    result = {"state": "applied", "domain": {}, "scope": {}, "organization": {}, "eviction": {},
+              "errors": list(reviews.get("errors", [])), "faults": [], "notes": list(reviews.get("notes", []))}
+    _apply_domain(vault, reviews["domain"], planned["manifest"], result)
     for entry in reviews["scope"]:
         key = ":".join(entry[k] for k in ("harness", "conversation_id", "through"))
         try:

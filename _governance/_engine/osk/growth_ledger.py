@@ -45,6 +45,11 @@ def ledger_records(vault: Vault) -> list[dict]:
     return rows
 
 
+def or_read(vault: Vault, rows: list[dict] | None) -> list[dict]:
+    """이미 읽은 성장 기록부 행이 있으면 그대로 쓰고, 없을 때만 디스크에서 읽는다(#319)."""
+    return ledger_records(vault) if rows is None else rows
+
+
 def latest_report(rows: list[dict], value: str, field: str, par=None) -> dict | None:
     """한 항목의 지금 보고. 앞 선택(manifest)을 인과로 이은 선택이 있으면 앞 선택의 보고는
     기록으로만 남는다 — 옛 선택의 보고가 늦게 붙어 인과 극대가 되어도 새 선택의 보고를
@@ -63,7 +68,7 @@ def latest_report(rows: list[dict], value: str, field: str, par=None) -> dict | 
     return top[0] if top and all(said(r) == said(top[0]) for r in top) else None
 
 
-def daily_status(vault: Vault, days: int = 3) -> dict:
+def daily_status(vault: Vault, days: int = 3, rows: list[dict] | None = None) -> dict:
     """최신 정기 실행 — `ran`은 최근 `days`일 안에 돌았는가, `active`는 그날 재검토를 맡았는가(Mechanism
     §4-1 4항), `last`는 최신 계획의 시각과 상태(결과가 없으면 None)다. 맡았다는 것은 그날 재검토 큐를 채운
     묶음(Scope 통합 묶음이 아닌 것)이 실패 없이 결과를 냈고, 재검토 후보가 있었다면 그중 재검토 작업을 고른 묶음이
@@ -73,7 +78,7 @@ def daily_status(vault: Vault, days: int = 3) -> dict:
     넘길 까닭이 아니다. 적체 일괄 실행(`daily.backlog`)은 정기 실행이 아니다. 실패하거나 결과가 없는 새
     계획은 과거 성공으로 덮지 않는다."""
     now = datetime.now(timezone.utc)
-    rows = ledger_records(vault)
+    rows = or_read(vault, rows)
     plans = [r for r in rows if r.get("kind") == "plan" and r.get("work_context", "daily") == "daily"
              and not (r.get("daily") or {}).get("backlog")]
     runs = {r.get("manifest"): r for r in rows if r.get("kind") == "run"}
@@ -113,9 +118,9 @@ def _rechecks_done(plan: dict, result: dict | None, rows: list[dict]) -> bool:
                for j in plan.get("recheck_jobs", []))
 
 
-def daily_active(vault: Vault, days: int = 3) -> bool:
+def daily_active(vault: Vault, days: int = 3, rows: list[dict] | None = None) -> bool:
     """최신 정기 실행일이 최근 `days`일 안에 재검토를 맡았는가(`daily_status`)."""
-    return daily_status(vault, days)["active"]
+    return daily_status(vault, days, rows)["active"]
 
 
 def run_failed(result: dict) -> bool:
