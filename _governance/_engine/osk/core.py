@@ -370,9 +370,19 @@ def atomic_write(path: Path, data: bytes) -> None:
     fsync_dir(path.parent)
 
 
+def _exclusive_create_file(path: Path, data: bytes) -> None:
+    """하드링크 미지원 파일시스템용 커널 원자 비덮어쓰기 생성(`O_CREAT | O_EXCL`)."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    fd = os.open(str(path), flags, 0o666)
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+
+
 def atomic_create(path: Path, data: bytes) -> None:
-    """기존 파일을 절대 덮어쓰지 않는 원자 생성 + 내구화(임시 파일 fsync → `os.link` → 부모 fsync).
-    대상이 이미 생기면 `FileExistsError`를 낸다."""
+    """기존 파일을 절대 덮어쓰지 않는 원자 생성 + 내구화(임시 파일 fsync → `os.link`,
+    하드링크 미지원 FS는 `O_CREAT | O_EXCL` → 부모 fsync). 대상이 이미 있으면 `FileExistsError`."""
     mkdirs_durable(path.parent)
     fd, tmp = tempfile.mkstemp(dir=str(path.parent))
     try:
@@ -388,9 +398,7 @@ def atomic_create(path: Path, data: bytes) -> None:
             no_link = {errno.EPERM, errno.EXDEV, getattr(errno, "ENOTSUP", errno.EOPNOTSUPP), errno.EOPNOTSUPP}
             if not isinstance(exc, NotImplementedError) and exc.errno not in no_link:
                 raise
-            if path.exists():
-                raise FileExistsError(errno.EEXIST, "target already exists", str(path)) from exc
-            os.replace(tmp, path)
+            _exclusive_create_file(path, data)
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)

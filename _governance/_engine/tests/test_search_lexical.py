@@ -319,21 +319,191 @@ def test_p0_multiprocess_init_barrier_and_cross_generation():
         search.Searcher(vault)
         assert held_a.work_search("sharedtoken", 10) == [] and held_a._lexical is not None
 
-        # RRF cross-generation retry: B commits between search_ranked and fetch_hits_by_stems.
-        _write_node(w1 / "DocR1.md", "261120-0001-rrf1", "rrftoken first")
-        _write_node(w1 / "DocR2.md", "261120-0001-rrf2", "rrftoken second")
+        # RRF cross-generation retry: verify fetch_hits_by_stems retries once on token mismatch
+        # and returns exact ordered titles + scores from the new consistent generation.
+        _write_node(w1 / "DocR1.md", "261120-0001-rrf1", "rrftoken first", updated="2026-11-20 09:00 (KST)")
+        _write_node(w1 / "DocR2.md", "261120-0001-rrf2", "rrftoken second", updated="2026-11-20 09:00 (KST)")
         held_rrf = search.Searcher(vault)
         assert held_rrf._lexical is not None
-        triggered = {"done": False}
+        triggered = {"done": False, "fetch_calls": 0}
+        orig_fetch = held_rrf._lexical.fetch_hits_by_stems
+        def spy_fetch(stems, expect_token=None):
+            triggered["fetch_calls"] += 1
+            return orig_fetch(stems, expect_token=expect_token)
         def fake_nearest(_query):
             if not triggered["done"]:
                 triggered["done"] = True
-                _write_node(w1 / "DocR3.md", "261120-0001-rrf3", "rrftoken third")
+                _write_node(w1 / "DocR3.md", "261120-0001-rrf3", "rrftoken rrftoken third", updated="2026-11-20 09:00 (KST)")
                 search.Searcher(vault)  # bumps generation
             return ["DocR3", "DocR2", "DocR1"]
-        with mock.patch.object(held_rrf.vectors, "nearest", side_effect=fake_nearest):
+        fixed_now = time.time()
+        with mock.patch.object(held_rrf._lexical, "fetch_hits_by_stems", side_effect=spy_fetch), \
+             mock.patch.object(held_rrf.vectors, "nearest", side_effect=fake_nearest), \
+             mock.patch.object(search.time, "time", return_value=fixed_now):
             hits = held_rrf.work_search("rrftoken", 8)
-        assert triggered["done"] and {h["title"] for h in hits} == {"DocR1", "DocR2", "DocR3"}, hits
+        oracle_rrf = _oracle_searcher(vault)
+        with mock.patch.object(oracle_rrf.vectors, "nearest", return_value=["DocR3", "DocR2", "DocR1"]), \
+             mock.patch.object(search.time, "time", return_value=fixed_now):
+            exp_rrf = oracle_rrf.work_search("rrftoken", 8)
+        assert triggered["done"] and triggered["fetch_calls"] == 2, triggered
+        assert hits == exp_rrf, (hits, exp_rrf)
+
+
+def test_r2_rebuild_db_id_stale_lock_promotion_avg_idf_and_logical_invalidation():
+    import numpy as np
+    import struct
+    from osk import contract, graph, search, search_lexical, search_vectors
+    from osk.vault import Vault
+
+    # 1) R2 High #3: DB rebuild resets generation=1 with new db_id -> held Searcher invalidates caches!
+    with tempfile.TemporaryDirectory(prefix="osk-lex-dbid-") as d:
+        vault = Vault.open(d)
+        w1 = vault.root / vault.scope / "W1"
+        _write_node(w1 / "Alpha.md", "261120-0001-id01", "sharedterm alpha")
+        _write_node(w1 / "Beta.md", "261120-0001-id02", "sharedterm beta")
+        held = search.Searcher(vault)
+        assert held._lexical is not None
+        # Force-populate both _scoring_meta and _vector_cache at generation=1.
+        with search_lexical._read_tx(held._lexical.path) as db:
+            tok1 = search_lexical._read_verified_meta(db)["token"]
+            held._lexical._load_scoring_meta(db, tok1)
+        assert tok1[1] == 1 and len(held._lexical.load_vector_docs()) == 2
+
+        # Replace docs & drop postings so Writer B rebuilds DB back to generation=1 with new doc_ids + new db_id.
+        (w1 / "Alpha.md").unlink()
+        _write_node(w1 / "Gamma.md", "261120-0001-id03", "sharedterm gamma fresh")
+        with closing(sqlite3.connect(held._lexical.path)) as db:
+            db.execute("DROP TABLE postings")
+            db.commit()
+        search.Searcher(vault)
+        with search_lexical._read_tx(held._lexical.path) as db:
+            tok2 = search_lexical._read_verified_meta(db)["token"]
+        assert tok2[1] == 1 and tok2[0] != tok1[0], (tok1, tok2)
+        got = held.work_search("sharedterm", 10)
+        assert {h["title"] for h in got} == {"Beta", "Gamma"}, got
+        assert {stem for stem, _, _ in held._lexical.load_vector_docs()} == {"Beta", "Gamma"}
+
+    # 2) R2 High #4: Stale pre-lock scan refreshes inside _lexical_lock and NEVER deletes newly indexed Y.
+    with tempfile.TemporaryDirectory(prefix="osk-lex-stalelock-") as d:
+        vault = Vault.open(d)
+        w1 = vault.root / vault.scope / "W1"
+        _write_node(w1 / "DocX.md", "261120-0001-sl01", "onlyx token")
+        stale_idx = graph.Index(vault)
+        orig_lock = search_lexical._lexical_lock
+        injected = {"done": False}
+        def commit_y_before_lock(v_arg, blocking=True):
+            if not injected["done"]:
+                injected["done"] = True
+                _write_node(w1 / "DocY.md", "261120-0001-sl02", "newlyadded token")
+                # Writer B runs normally and commits [DocX, DocY] before A enters lock.
+                with mock.patch.object(search_lexical, "_lexical_lock", orig_lock):
+                    search.Searcher(v_arg)
+            return orig_lock(v_arg, blocking=blocking)
+        with mock.patch.object(search_lexical, "_lexical_lock", side_effect=commit_y_before_lock):
+            s_a = search.Searcher(vault, stale_idx)
+            assert s_a._lexical is not None
+        # DocY must STILL be indexed in SQLite (not deleted by A's stale pre-lock scan!).
+        assert search.Searcher(vault).work_search("newlyadded", 5)[0]["title"] == "DocY"
+
+    # 3) R2 Medium #1: Duplicate-stem promotion transient read OSError must NOT promote empty postings.
+    with tempfile.TemporaryDirectory(prefix="osk-lex-prom-") as d:
+        vault = Vault.open(d)
+        past = time.time_ns() - 60_000_000_000
+        ax = vault.root / vault.scope / "A" / "Dup.md"
+        bx = vault.root / vault.scope / "B" / "Dup.md"
+        _write_node(ax, "261120-0001-pr01", "alphapromote payload")
+        _write_node(bx, "261120-0001-pr02", "betawinner payload")
+        os.utime(ax, ns=(past, past))
+        os.utime(bx, ns=(past, past))
+        assert search.Searcher(vault).work_search("betawinner", 5)[0]["title"] == "Dup"
+        bx.unlink()
+        orig_parse = contract.parse
+        def lock_ax(p):
+            if Path(p) == ax:
+                raise PermissionError("transient lock on promoted A/Dup")
+            return orig_parse(p)
+        with mock.patch.object(contract, "parse", side_effect=lock_ax):
+            s_locked = search.Searcher(vault)
+            assert "Dup" in s_locked.broken and not s_locked.work_search("alphapromote", 5)
+        # Lock cleared without changing A/Dup mtime/size -> next open re-reads and promotes with full postings!
+        s_recovered = search.Searcher(vault)
+        assert "Dup" not in s_recovered.broken
+        assert s_recovered.work_search("alphapromote", 5)[0]["title"] == "Dup"
+
+    # 4) R2 Medium #2: Exact 4-doc average_idf counterexample (A, B, C, D; query "p" -> k=1 must be "B"!).
+    with tempfile.TemporaryDirectory(prefix="osk-lex-avgidf-") as d:
+        vault = Vault.open(d)
+        w1 = vault.root / vault.scope / "W1"
+        t_same = "2026-11-20 09:00 (KST)"
+        _write_node(w1 / "A.md", "261120-0001-ai01", "p p p q r s", summary="", updated=t_same)
+        _write_node(w1 / "B.md", "261120-0001-ai02", "p q r s", summary="", updated=t_same)
+        _write_node(w1 / "C.md", "261120-0001-ai03", "p q r s", summary="", updated=t_same)
+        _write_node(w1 / "D.md", "261120-0001-ai04", "", summary="", updated=t_same)
+        _assert_parity(vault, ["p"], locals_list=(None,))
+        assert search.Searcher(vault).work_search("p", 1)[0]["title"] == "B"
+
+    # 5) R2 Medium #3 & #5: Query-time logical corruption (df > corpus_size) sets .rebuild marker
+    #    without unlinking open DB, and next open atomically rebuilds clean.
+    with tempfile.TemporaryDirectory(prefix="osk-lex-logcorrupt-") as d:
+        vault = Vault.open(d)
+        w1 = vault.root / vault.scope / "W1"
+        past = time.time_ns() - 60_000_000_000
+        f = w1 / "Note.md"
+        _write_node(f, "261120-0001-lc01", "logicprobe payload")
+        os.utime(f, ns=(past, past))
+        held_lc = search.Searcher(vault)
+        db_path = vault.root / ".osk" / "search-lexical.sqlite3"
+        marker = db_path.with_name(db_path.name + ".rebuild")
+        with closing(sqlite3.connect(db_path)) as db:
+            db.execute("UPDATE terms SET df = 99 WHERE term = 'logicprobe'")
+            db.commit()
+        assert held_lc.work_search("logicprobe", 5)[0]["title"] == "Note" and held_lc._lexical is None
+        assert db_path.is_file() and marker.is_file(), "expected non-destructive .rebuild marker"
+        rebuilt = search.Searcher(vault)
+        assert rebuilt._lexical is not None and not marker.exists()
+        assert rebuilt.work_search("logicprobe", 5)[0]["title"] == "Note"
+
+    # 6) R2 Medium #4: 16-byte aligned out-of-range tid (1 << 63) in tfs BLOB triggers clean rebuild (no OverflowError).
+    with tempfile.TemporaryDirectory(prefix="osk-lex-tidrange-") as d:
+        vault = Vault.open(d)
+        w1 = vault.root / vault.scope / "W1"
+        f = w1 / "RangeNote.md"
+        _write_node(f, "261120-0001-tr01", "initialrange payload")
+        search.Searcher(vault)
+        db_path = vault.root / ".osk" / "search-lexical.sqlite3"
+        with closing(sqlite3.connect(db_path)) as db:
+            db.execute("UPDATE files SET tfs = ?", (struct.pack("<QQ", 1 << 63, 1),))
+            db.commit()
+        _write_node(f, "261120-0001-tr01", "repairedrange payload")
+        s_tr = search.Searcher(vault)
+        assert s_tr._lexical is not None and s_tr.work_search("repairedrange", 5)[0]["title"] == "RangeNote"
+
+    # 7) R2 Low #3: Real populated VectorIndex.snapshot invalidates when lexical token changes between queries.
+    with tempfile.TemporaryDirectory(prefix="osk-lex-vecsnap-") as d:
+        vault = Vault.open(d)
+        w1 = vault.root / vault.scope / "W1"
+        _write_node(w1 / "Doc1.md", "261120-0001-vs01", "first baseline doc")
+        def fake_embed(texts, _timeout):
+            vecs = []
+            for t in texts:
+                v = np.zeros(search_vectors.WIDTH, dtype="<f4")
+                v[0] = 1.0 if ("secondfresh" in t or "findsecond" in t) else 0.0
+                v[1] = 0.0 if v[0] == 1.0 else 1.0
+                vecs.append(v)
+            return np.stack(vecs)
+        with mock.patch.object(search_vectors, "_model_digest", return_value="sha256:snap"), \
+             mock.patch.object(search_vectors, "_embed", side_effect=fake_embed):
+            search_vectors.VectorIndex(vault, search_vectors._searchable_paths(vault)).prepare()
+            s_vec = search.Searcher(vault)
+            # Query 1 populates s_vec.vectors.snapshot
+            q1 = s_vec.work_search("findsecond", 5)
+            assert not any(h["title"] == "Doc2" for h in q1) and s_vec.vectors.snapshot is not None
+            # Writer B adds Doc2 and syncs lexical DB (search-vectors.sqlite3 unchanged on disk!)
+            _write_node(w1 / "Doc2.md", "261120-0001-vs02", "secondfresh semantic target")
+            search.Searcher(vault)
+            # Query 2 on SAME Searcher s_vec invalidates snapshot and finds Doc2 inline!
+            q2 = s_vec.work_search("findsecond", 5)
+            assert any(h["title"] == "Doc2" for h in q2), q2
 
 
 def test_p1_exact_bm25_tiebreaks_and_centrality_values():
@@ -613,4 +783,5 @@ if __name__ == "__main__":
     test_p1_exact_bm25_tiebreaks_and_centrality_values()
     test_p1_vectors_hash_parity_and_python_api_compat()
     test_p1_timestamps_symlink_transient_io_and_partial_corruption()
-    print("PASS: persistent lexical BM25 parity / incremental / racy / recovery / concurrency / P0 / P1")
+    test_r2_rebuild_db_id_stale_lock_promotion_avg_idf_and_logical_invalidation()
+    print("PASS: persistent lexical BM25 parity / incremental / racy / recovery / concurrency / P0 / P1 / R2")

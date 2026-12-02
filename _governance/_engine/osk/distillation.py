@@ -638,24 +638,31 @@ class _Distilling:
 
     def _admit_target_errors(
         self, path, n, *, strict: bool = True, dir_valid: bool = True, stem_valid: bool = True,
+        body_valid: bool = True, raw_before: bytes | None = None,
     ) -> list[str]:
         errs: list[str] = []
-        current_hash = sha256_file(path) if (dir_valid and stem_valid and path.exists()) else None
+        if raw_before is None and dir_valid and stem_valid and path.exists():
+            raw_before = path.read_bytes()
+        current_hash = sha256_bytes(raw_before) if raw_before is not None else None
         check_cas = strict or (self.operation == "update" and self.target_valid)
         if check_cas and current_hash != self.selected_hash:
             errs.append("target changed before write; pending")
-        if (self.operation == "update" and dir_valid and stem_valid and path.exists()
-                and prose.norm_body(n.body) == prose.norm_body(contract.parse(path).body)):
+        if (self.operation == "update" and body_valid and raw_before is not None
+                and prose.norm_body(n.body) == prose.norm_body(contract.parse_bytes(path, raw_before).body)):
             errs.append("distillation requires a changed retained body")
         errs.extend(self._admit_placement_errors(path, dir_valid, stem_valid))
         return errs
 
     def admit_errors(
         self, path, n, *, strict: bool = True, dir_valid: bool = True, stem_valid: bool = True,
+        body_valid: bool = True, raw_before: bytes | None = None,
     ) -> list[str]:
         """쓰려는 것이 증류의 조건을 채우지 못하는 항목 전부를 돌려준다(#455)."""
         vault, sources = self.vault, self.sources
-        errs = self._admit_target_errors(path, n, strict=strict, dir_valid=dir_valid, stem_valid=stem_valid)
+        errs = self._admit_target_errors(
+            path, n, strict=strict, dir_valid=dir_valid, stem_valid=stem_valid,
+            body_valid=body_valid, raw_before=raw_before,
+        )
         if not prose.norm_body(n.body):
             errs.append("distillation has no retained body after validation")
         cites = _cites(vault, n, self.idx, legacy=False)
@@ -667,29 +674,47 @@ class _Distilling:
             errs.append(f"노드 끝 `# 관측` 절에 `- 날짜 · `{coord}` · 지지|조건|반례 — 그 턴이 보인 것` 한 줄을 단다(헌법 제8조 6항)")
         return errs
 
-    def pre_check(self, path, data, *, dir_valid: bool = True, stem_valid: bool = True) -> list[str]:
+    def pre_check(
+        self, path, data, *, dir_valid: bool = True, stem_valid: bool = True, body_valid: bool = True,
+    ) -> list[str]:
         try:
             n = contract.parse_bytes(path, data)
         except ValueError:
             return []
-        return self.admit_errors(path, n, strict=False, dir_valid=dir_valid, stem_valid=stem_valid)
+        return self.admit_errors(path, n, strict=False, dir_valid=dir_valid, stem_valid=stem_valid, body_valid=body_valid)
 
-    def admit(self, path, n) -> None:
+    def admit(self, path, n, *, raw_before: bytes | None = None) -> None:
         """쓰려는 것이 증류의 조건을 채우는가 — 아니면 `WriteError`."""
-        errs = self.admit_errors(path, n, strict=True, dir_valid=True, stem_valid=True)
+        errs = self.admit_errors(path, n, strict=True, dir_valid=True, stem_valid=True, raw_before=raw_before)
         if errs:
             msg = "출처 라운드를 관측 절의 줄로 달지 않았다 — 쓰지 않았다" if any("`# 관측`" in e for e in errs) else errs[0]
             raise write.WriteError(msg, errs)
 
+    def _save_new_job(self, planned: dict, n: contract.Node) -> None:
+        candidate = {"version": 2, "key": self.key, "binding": self.binding,
+                     "sources": self.sources, "hub": self.hub, "target": planned,
+                     "identity": {"id": n.id, "created": n.meta["created"]},
+                     "stamp": n.meta["updated"], "summary_stripped": True,
+                     "drafter_normalized": True}
+        _check_sources(self.vault, candidate, graph.Index(self.vault))
+        try:
+            _save(self.vault, candidate)  # identity and exact expected bytes BEFORE graph write
+        except OSError:
+            if _job_path(self.vault, self.key).is_file():
+                self.job = _load(self.vault, self.key)
+            raise
+        self.job = candidate
+
     def prepare(self, path, data) -> None:
-        """쓰기 직전에 불린다. 쓸 것을 확인하고, 그 정체와 바이트를 저널에 먼저 적는다."""
+        """쓰기 직전에 불린다. 한 번 읽은 바이트로 검증·저널 해시를 고정하고, 저장 성공 뒤 `self.job`을 세운다."""
         vault, job = self.vault, self.job
         n = contract.parse_bytes(path, data)
-        self.admit(path, n)
+        raw_before = path.read_bytes() if path.exists() else None
+        self.admit(path, n, raw_before=raw_before)
         planned = {"name": path.stem, "id": n.id, "path": posix_rel(path, vault.root),
-                   "before_hash": sha256_file(path) if path.exists() else None,
+                   "before_hash": sha256_bytes(raw_before) if raw_before is not None else None,
                    "hash": sha256_bytes(data)}
-        old_body = contract.parse(path).body if path.exists() else ""
+        old_body = contract.parse_bytes(path, raw_before).body if raw_before is not None else ""
         added = _added_segments(old_body, n.body)
         if job and job["target"].get("paragraphs") == _added_segments(old_body, n.body, headings=False):
             # 제목이 단위가 되기 전에 저장한 미완료 저널은 그때 예약한 결속으로 재생한다(#141 리뷰).
@@ -702,13 +727,7 @@ class _Distilling:
             if job["target"] != planned:
                 raise write.WriteError("prepared target changed; pending")
         else:
-            self.job = {"version": 2, "key": self.key, "binding": self.binding,
-                        "sources": self.sources, "hub": self.hub, "target": planned,
-                        "identity": {"id": n.id, "created": n.meta["created"]},
-                        "stamp": n.meta["updated"], "summary_stripped": True,
-                        "drafter_normalized": True}
-            _check_sources(vault, self.job, graph.Index(vault))
-            _save(vault, self.job)  # identity and exact expected bytes BEFORE graph write
+            self._save_new_job(planned, n)
 
     def write(self, request: dict, _seen: dict | None) -> tuple:
         """노드를 쓰고(이미 쓰였으면 건너뛰고) 허브에 잇는다 — `(쓰기의 결과, 영수증)`."""

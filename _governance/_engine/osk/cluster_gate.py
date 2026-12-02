@@ -138,6 +138,9 @@ def validate_new_cluster(vault: Vault, dest: str, dest_dir: Path | None) -> tupl
     if dest_dir is None:
         msg = f"군집 경로가 vault를 벗어난다: {dest}"
         return False, [msg], msg
+    if dest_dir.exists() and not dest_dir.is_dir():
+        msg = f"군집 경로에 이미 일반 파일이 있다: {dest}"
+        return False, [msg], msg
     parent = dest_dir.parent.resolve()
     space_roots = {(vault.root / vault.scope).resolve(), (vault.root / vault.domain).resolve(),
                    (vault.root / vault.person).resolve()}

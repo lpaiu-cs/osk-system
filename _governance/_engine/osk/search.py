@@ -62,6 +62,7 @@ class Searcher:
         self.static: list = []
         self.stamps: list = []
         self._bm25 = None
+        self._last_vec_token: tuple[str, int] | None = None
         self._lexical = search_lexical.LexicalIndex.open(vault, self.idx)
         if self._lexical is not None:
             self.broken: dict[str, str] = dict(self._lexical.broken)
@@ -148,18 +149,22 @@ class Searcher:
         weights = (W_RECENT, HALF_LIFE, W_CENTRAL, W_SCOPE, W_PRIMARY)
         try:
             for _attempt in range(2):
-                ranked, hits_by_id, gen = self._lexical.search_ranked(query, q, k, local, weights, time.time())
+                ranked, hits_by_id, token = self._lexical.search_ranked(query, q, k, local, weights, time.time())
                 rows = [(score, hits_by_id[did]) for score, _, did, _ in ranked[:k] if did in hits_by_id]
                 if q and k > min(3, len(ranked)):
+                    if self._last_vec_token != token:
+                        self.vectors.snapshot = None
+                        self._last_vec_token = token
                     dense = self.vectors.nearest(query)
                     if self._lexical is None:
                         return self._work_search_memory(query, k, local)
                     if dense:
                         lexical_scores = {stem: score for score, _, _, stem in ranked}
                         titles = search_vectors.combine(list(lexical_scores), dense, k)
-                        by_stem = self._lexical.fetch_hits_by_stems(titles, expect_generation=gen)
+                        by_stem = self._lexical.fetch_hits_by_stems(titles, expect_token=token)
                         if by_stem is None:
                             self.vectors.snapshot = None
+                            self._last_vec_token = None
                             continue
                         rows = [(lexical_scores.get(t, 0.0), by_stem[t]) for t in titles if t in by_stem]
                 return [{**hit, "score": round(float(score), 3)} for score, hit in rows]

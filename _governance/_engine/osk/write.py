@@ -357,6 +357,7 @@ def create_node_locked(vault: Vault, title: str, summary: str, body: str, drafte
         raise WriteError(primary or "계약·위상 위반 — 쓰지 않았다", errs)
     if dest_dir is None or not dest_dir.is_dir():
         dest_dir = cluster_gate.new_cluster_gate(vault, dest, dest_dir, "이 쓰기가")
+    if kind is None:
         path, kind, post_errs = _check_cluster_entry(vault, dest, dest_dir, title, idx)
         if post_errs:
             raise WriteError(post_errs[0] if len(post_errs) == 1 else "계약·위상 위반 — 쓰지 않았다", post_errs)
@@ -594,27 +595,27 @@ def _sync_update_candidate(
     vault: Vault, n: contract.Node, name: str, body: str | None,
     old_text: str | None, new_text: str | None, has_arg_errs: bool,
     errs: list[str], primary: str | None, extra: dict,
-) -> tuple[str | None, list[dict], str | None]:
+) -> tuple[str | None, list[dict], str | None, bool]:
     if has_arg_errs:
         cand = body if body is not None else None
-        return cand, [], primary
+        return cand, [], primary, False
     try:
         synced, adjusted = _sync_update_body(vault, n, name, body, old_text, new_text)
-        return synced, adjusted, primary
+        return synced, adjusted, primary, True
     except WriteError as e:
         errs.extend(e.violations)
         extra.update(e.extra)
-        return None, [], primary or str(e)
+        return None, [], primary or str(e), False
 
 
-def _recheck_claims(vault: Vault, idx, path: Path, n, rechecked) -> tuple:
+def _recheck_claims(vault: Vault, idx, path: Path, n, rechecked, *, pre_bytes: bytes | None = None) -> tuple:
     """근거 재검토(Mechanism §4-1)의 쓰기 전 상태 — `(쌍, 읽었어야 할 본문의 상태, 이미 끝난 쌍, 이 호출이
     닫는 쌍, 닫을 쌍이 없는 항목의 알림)`."""
     # 근거 재검토(Mechanism §4-1) — 쓰기 전의 쌍과 완료 상태, 이 호출이 `rechecked`에 적은 근거.
     # 잴 수 있는 쌍이 아닌 항목은 쓰기를 막지 않고 응답에 비춘다(헌법 1조 3항).
     _baseline(vault, idx)
     rc_before = rechecks.pairs(idx, n.meta)
-    rc_pre = rechecks.state(path.read_bytes())  # 검토자가 읽었어야 할 노드의 본문
+    rc_pre = rechecks.state(pre_bytes if pre_bytes is not None else path.read_bytes())  # 검토자가 읽었어야 할 노드의 본문
     rc_prior = rechecks.complete_keys(vault, idx, path, n.meta) if rc_before else set()
     rc_again, rc_stray = set(), []
     for ref in as_list(rechecked or []):       # 주지 않은 인자(None)는 적은 것이 없다는 뜻이다
@@ -768,17 +769,33 @@ def _finalize_update_meta(
 def _validate_update_bytes(
     vault: Vault, path: Path, n: contract.Node, idx, val_meta: dict, new_body: str,
     settle: str | None, _pre_check, errs: list[str], primary: str | None,
+    *, body_valid: bool = True,
 ) -> tuple[bytes, str | None]:
     data, render_errs = node_checks.validate_render(vault, path, val_meta, new_body, idx, n.body)
     errs.extend(render_errs)
     if _pre_check is not None:
-        errs.extend(_pre_check(path, data))
+        errs.extend(_pre_check(path, data, body_valid=body_valid))
     if settle is not None:
         saved_body = norm_body(contract.parse_bytes(path, data).body)
         if not saved_body or saved_body == norm_body(n.body):
             primary = primary or "보존할 본문이 없거나 변경되지 않았다 — 쓰지도 처분하지도 않았다"
             errs.append("settle은 이 호출이 보존한 evict의 rid다. 이미 노드에 보존된 내용이면 본문을 확인한 뒤 CLI tidy settle로 기록하라.")
     return data, primary
+
+
+def _commit_update_bytes(
+    vault: Vault, idx, path: Path, n: contract.Node, rechecked, data: bytes, _before_write,
+) -> tuple:
+    """최종 사전 검증·저널·기준선·재대조 뒤 바이트를 쓴다(기준선 작업 중 외부 편집 덮어쓰기 방어)."""
+    pre_bytes = path.read_bytes()
+    pre_hash = sha256_bytes(pre_bytes)
+    if _before_write is not None:
+        _before_write(path, data)
+    rc = _recheck_claims(vault, idx, path, n, rechecked, pre_bytes=pre_bytes)
+    if not path.is_file() or sha256_file(path) != pre_hash:
+        raise WriteError("target changed before write; pending")
+    nodefile.write_file(path, data)
+    return rc
 
 
 def update_node_locked(vault: Vault, name: str, body: str | None = None,
@@ -793,7 +810,7 @@ def update_node_locked(vault: Vault, name: str, body: str | None = None,
     """본문·summary·엣지 수정. 엣지는 **델타**이며 위반은 첫 오류에서 멈추지 않고 일괄 반환한다(#455)."""
     idx, path, n, old_text, new_text, has_arg_errs, errs, primary, extra = _prepare_update_checks(
         vault, name, body, expect_hash, add_edges, remove_edges, old_text, new_text, settle, _idx, _extra_errs)
-    synced_body, date_adjusted, primary = _sync_update_candidate(
+    synced_body, date_adjusted, primary, body_valid = _sync_update_candidate(
         vault, n, name, body, old_text, new_text, has_arg_errs, errs, primary, extra)
     date_note = {"observation_dates_adjusted": date_adjusted} if date_adjusted else {}
     meta, val_meta, new_body, changed, replaced_summary, only_conflicts, primary = _finalize_update_meta(
@@ -807,13 +824,11 @@ def update_node_locked(vault: Vault, name: str, body: str | None = None,
     if not only_conflicts:
         meta["updated"] = val_meta["updated"] = _stamp or now_kst()
     data, primary = _validate_update_bytes(
-        vault, path, n, idx, val_meta, new_body, settle, _pre_check, errs, primary)
+        vault, path, n, idx, val_meta, new_body, settle, _pre_check, errs, primary, body_valid=body_valid)
     if errs:
         raise WriteError(primary or "계약·위상 위반 — 쓰지 않았다", list(dict.fromkeys(errs)), **extra)
-    if _before_write is not None:
-        _before_write(path, data)
-    rc_before, rc_pre, rc_prior, rc_again, rc_note = _recheck_claims(vault, idx, path, n, rechecked)
-    nodefile.write_file(path, data)
+    rc_before, rc_pre, rc_prior, rc_again, rc_note = _commit_update_bytes(
+        vault, idx, path, n, rechecked, data, _before_write)
     out = {"ok": True, "name": name, "path": posix_rel(path, vault.root),
            "id": n.id, "new_hash": sha256_bytes(data),
            "updated_kept": only_conflicts, **date_note,

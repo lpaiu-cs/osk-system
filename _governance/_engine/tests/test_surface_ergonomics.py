@@ -688,6 +688,11 @@ def test_p0_refused_side_effects_and_create_overwrite_guard() -> None:
         # while ordinary update_node(rechecked=["Src"]) DOES close it!
         r_src = write.update_node(v, "Src", old_text="초기 내용 v1", new_text="변경된 내용 v2")
         check("전제: Src 갱신 성공", r_src.get("ok") is True, r_src)
+        # Verify pending recheck actually exists before ordinary no-change completion,
+        # stays pending after failed distill no_change, and ACTUALLY closes after ordinary update_node!
+        from osk import graph as _graph
+        pend_before = [p["node"] for p in rechecks.candidates(v, _graph.Index(v))[0]]
+        check("전제: Child가 pending recheck 목록에 존재", "Child" in pend_before, pend_before)
         before_rc = _snapshot_vault_side_effects(v, tracked, seen)
         r_noop_d2 = mcp_server._guard(
             distillation.update_node, v, {"key": "k-p0-noop2", "sources": [cited["coordinate"]]},
@@ -697,8 +702,10 @@ def test_p0_refused_side_effects_and_create_overwrite_guard() -> None:
         check("대기 중 recheck가 있어도 무변경 distill 실패가 recheck를 완료하지 않음",
               r_noop_d2.get("ok") is False and after_rc == before_rc, (r_noop_d2, before_rc, after_rc))
         r_ord_rc = write.update_node(v, "Child", rechecked=["Src"], _seen=seen)
-        check("일반 무변경 update_node(rechecked=...)의 정상 완료 경로 유지",
-              r_ord_rc.get("ok") is True and r_ord_rc.get("no_change") is True, r_ord_rc)
+        pend_after = [p["node"] for p in rechecks.candidates(v, _graph.Index(v))[0]]
+        check("일반 무변경 update_node(rechecked=...)가 실제로 대기 쌍을 완료 닫음",
+              r_ord_rc.get("ok") is True and r_ord_rc.get("no_change") is True
+              and "Child" not in pend_after, (r_ord_rc, pend_after))
 
         # 4) Rejected sub-cluster creation (non-hub first node) leaves ZERO empty directory!
         before_sub = _snapshot_vault_side_effects(v, tracked, seen)
@@ -709,7 +716,31 @@ def test_p0_refused_side_effects_and_create_overwrite_guard() -> None:
               r_sub.get("ok") is False and not (w1 / "SubBad").exists() and after_sub == before_sub,
               (r_sub, after_sub["dirs"]))
 
-        # 5) P0-3: External file appears concurrently between name check and distill create prepare()!
+        # 4b) R2 Medium #6a: destination path occupied by regular file is rejected BEFORE ACK.
+        file_dest = v.root / v.scope / "FileNotDir"
+        file_dest.write_text("regular file", encoding="utf-8")
+        before_f = _snapshot_vault_side_effects(v, tracked, seen)
+        r_fdest = mcp_server._guard(
+            write.create_node, v, "FileNotDir", "파일 경로 거부", "본문", "fable-5", space="00_Scope/FileNotDir")
+        after_f = _snapshot_vault_side_effects(v, tracked, seen)
+        check("착지 경로가 일반 파일이면 ACK를 기록하지 않고 거부",
+              r_fdest.get("ok") is False and after_f["ack"] == before_f["ack"], (r_fdest, after_f["ack"]))
+        file_dest.unlink()
+
+        # 4c) R2 Medium #6b: directory appears concurrently after _collect_create_validation -> _check_cluster_entry still runs!
+        mid_dir = v.root / v.scope / "MidAppear"
+        orig_collect = write._collect_create_validation
+        def appear_dir_after_collect(*a, **kw):
+            res = orig_collect(*a, **kw)
+            mid_dir.mkdir(parents=True, exist_ok=True)
+            return res
+        with mock.patch.object(write, "_collect_create_validation", side_effect=appear_dir_after_collect):
+            r_mid = mcp_server._guard(
+                write.create_node, v, "NotMidHub", "중간 출현", "본문", "fable-5", space="00_Scope/MidAppear")
+        check("검사 도중 디렉터리 출현 시에도 _check_cluster_entry가 kind·허브 규칙을 확정",
+              r_mid.get("ok") is False and any("허브 노드" in m for m in r_mid.get("violations", [])), r_mid)
+
+        # 5) P0-3 & R2 High #1: External file appears concurrently; also test atomic_create without hard links!
         race_path = w1 / "RaceCreate.md"
         ext_bytes = b"EXTERNAL USER FILE MUST SURVIVE\n"
         orig_prepare = distillation._Distilling.prepare
@@ -740,6 +771,56 @@ def test_p0_refused_side_effects_and_create_overwrite_guard() -> None:
                 write.create_node, v, "RacePlain", "경합 방어2", "본문", "fable-5", space="00_Scope/W1")
         check("일반 create_node도 쓰기 직전 출현 파일을 덮어쓰지 않음",
               r_race2.get("ok") is False and race2.read_bytes() == ext_bytes, r_race2)
+
+        # R2 High #1: Hardlink-unsupported fallback uses O_CREAT|O_EXCL and NEVER overwrites existing bytes.
+        nolink_existing = w1 / "NoLinkExist.md"
+        nolink_existing.write_bytes(ext_bytes)
+        nolink_fresh = w1 / "NoLinkFresh.md"
+        with mock.patch.object(core.os, "link", side_effect=NotImplementedError("no hardlinks")):
+            existed_err = False
+            try:
+                core.atomic_create(nolink_existing, b"MUST NOT OVERWRITE")
+            except FileExistsError:
+                existed_err = True
+            core.atomic_create(nolink_fresh, b"FRESH OK")
+        check("하드링크 미지원 분기(O_CREAT|O_EXCL)가 기존 파일을 덮어쓰지 않고 신규 파일만 생성",
+              existed_err and nolink_existing.read_bytes() == ext_bytes
+              and nolink_fresh.read_bytes() == b"FRESH OK", (existed_err, nolink_existing.read_bytes()))
+
+        # R2 High #2: External edit during _recheck_claims (between prepare() and write_file) is NOT overwritten!
+        ext_h2 = child.read_text(encoding="utf-8") + "\n외부 편집 H2 보존 필수\n"
+        orig_rc = write._recheck_claims
+        def external_edit_during_recheck(*a, **kw):
+            res = orig_rc(*a, **kw)
+            child.write_text(ext_h2, encoding="utf-8")
+            return res
+        with mock.patch.object(write, "_recheck_claims", side_effect=external_edit_during_recheck):
+            r_h2 = distillation.update_node(
+                v, {"key": "k-r2-h2race", "sources": [cited["coordinate"]]},
+                name="Child", old_text="초기 하위 본문", new_text="증류 새 본문")
+        check("증류 update의 _recheck_claims 중 외부 편집 H2가 발생하면 덮어쓰지 않음",
+              r_h2.get("ok") is False and child.read_text(encoding="utf-8") == ext_h2, r_h2)
+
+        # R2 Medium #7: Failure in _save() leaves self.job=None and raises directly instead of returning failed().
+        with mock.patch.object(distillation, "_save", side_effect=OSError("disk full before journal")):
+            raised_os = False
+            try:
+                distillation.create_node(
+                    v, {"key": "k-r2-savefail", "sources": [cited["coordinate"]]},
+                    title="SaveFailNode", summary="저장 실패",
+                    body=f"핵심 내용.\n\n# 관측\n\n{obs_orig}", drafter="fable-5", space="00_Scope/W1")
+            except OSError:
+                raised_os = True
+        check("저널 _save 실패 시 self.job이 None으로 남아 가짜 영수증 없이 예외 전파",
+              raised_os and distillation._load(v, "k-r2-savefail") is None, raised_os)
+
+        # R2 Low #1: Failed anchor on distill update does NOT emit bogus "changed retained body" violation.
+        r_bad_anc = mcp_server._guard(
+            distillation.update_node, v, {"key": "k-r2-badanc", "sources": [cited["coordinate"]]},
+            name="Child", old_text="존재하지 않는 앵커 문자열", new_text="전혀 다른 새 문장")
+        bav = "\n".join(r_bad_anc.get("violations", []))
+        check("실패한 anchor 증류 update가 허위 changed retained body 위반을 덧붙이지 않음",
+              r_bad_anc.get("ok") is False and "changed retained body" not in bav, r_bad_anc)
 
 
 def test_p1_mcp_dispatch_edge_validations_and_stability() -> None:
@@ -882,22 +963,47 @@ def test_p1_mcp_dispatch_edge_validations_and_stability() -> None:
           r_r1.get("ok") is True and r_r2.get("ok") is True and r_r2.get("resumed") is True
           and r_r1["id"] == r_r2["id"], (r_r1, r_r2))
 
-    # Pre-normalized v2 journal (drafter_normalized absent) replays exact reserved hash
+    # R2 Low #2: Legacy pre-upgrade caller record lacking both turn_date and cited_date emits <YYYY-MM-DD>.
+    leg_out = {"coordinate": "abcd1234#1"}
+    check("날짜 없는 구버전 인용 기록은 당일 날짜를 꾸며내지 않고 <YYYY-MM-DD> 자리 표시",
+          "<YYYY-MM-DD>" in conversation_cite._observation_line(leg_out, None))
+
+    # Pre-normalized v2 journal (drafter_normalized absent) with genuinely DIFFERENT raw vs normalized bytes!
+    # Use a legacy-reserved uppercase/padded drafter ("  fable-5 ") whose raw bytes differ from normalized ("fable-5")
+    # so this test fails if `_raw_drafter=True` stops preserving the reserved journal bytes.
     obs_leg = cited["observation_line"].replace("<보인 것>", "구저널 재생")
     leg_args = dict(title="LegacyJournalNode", summary="구저널 재생",
-                    body=f"재생 본문.\n\n# 관측\n\n{obs_leg}", drafter="fable-5", space="00_Scope/W1")
+                    body=f"재생 본문.\n\n# 관측\n\n{obs_leg}", drafter="  fable-5 ", space="00_Scope/W1")
+    leg_norm_args = {**leg_args, "drafter": "fable-5"}
     with mock.patch.object(distillation, "_wire_hub", side_effect=OSError("pause after save")):
         r_leg1 = mcp_server._guard(
             distillation.create_node, VAULT, {"key": "k-p1-leg", "sources": [cited["coordinate"]]}, **leg_args)
     job_leg = distillation._load(VAULT, "k-p1-leg")
     check("전제: 구저널 테스트용 저널 생성됨", job_leg is not None, (r_leg1, job_leg))
     if job_leg is not None:
+        # Simulate a pre-normalization v2 journal whose reserved hash had raw "  fable-5 " (different from normalized).
+        leg_file = ROOT / job_leg["target"]["path"]
+        raw_bytes = leg_file.read_bytes().replace(b'drafter: "fable-5"', b'drafter: "  fable-5 "')
+        assert raw_bytes != leg_file.read_bytes()
+        raw_hash = core.sha256_bytes(raw_bytes)
+        job_leg["target"]["hash"] = raw_hash
         job_leg.pop("drafter_normalized", None)
         distillation._save(VAULT, job_leg)
-        (ROOT / job_leg["target"]["path"]).unlink()
-        r_leg2 = distillation.create_node(VAULT, {"key": "k-p1-leg", "sources": [cited["coordinate"]]}, **leg_args)
-        check("drafter_normalized 없는 구버전 v2 저널의 예약 hash 재생 성공",
-              r_leg2.get("ok") is True and r_leg2["new_hash"] == job_leg["target"]["hash"], r_leg2)
+        leg_file.unlink()
+        # Replay end-to-end through distillation.create_node with drafter_normalized absent:
+        # must reproduce exact raw_hash (fails if _raw_drafter wiring is removed!).
+        with mock.patch.object(contract, "validate", return_value=[]):
+            r_leg_replay = distillation.create_node(
+                VAULT, {"key": "k-p1-leg", "sources": [cited["coordinate"]]}, **leg_args)
+        check("drafter_normalized 없는 구버전 v2 저널이 _raw_drafter 경로로 예약 hash를 끝까지 재생",
+              r_leg_replay.get("ok") is True and r_leg_replay["new_hash"] == raw_hash
+              and raw_hash != r_leg1["new_hash"], (r_leg_replay, raw_hash))
+        # Clean up legacy synthetic node/journal & re-create normalized cleanly so final validator passes.
+        leg_file.unlink(missing_ok=True)
+        distillation._job_path(VAULT, "k-p1-leg").unlink(missing_ok=True)
+        r_leg_clean = distillation.create_node(VAULT, {"key": "k-p1-leg-clean", "sources": [cited["coordinate"]]}, **leg_norm_args)
+        check("정규화 신규 저널 완료 및 최종 검증 통과",
+              r_leg_clean.get("ok") is True and r_leg_clean["distillation"]["status"] == "complete", r_leg_clean)
 
 
 def main() -> int:

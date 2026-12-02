@@ -175,8 +175,9 @@ def _apply_reused(out: dict, kept: dict, by: str, meta: dict, tdate: str | None,
 
 
 def _observation_line(out: dict, fallback_date: str | None = None) -> str:
-    """`# 관측` 절에 바로 복사해 넣을 수 있는 1줄 양식(#455)."""
-    day = out.get("turn_date") or fallback_date or core.now_kst()[:10]
+    """`# 관측` 절에 바로 복사해 넣을 수 있는 1줄 양식(#455).
+    원본 `turn_date`와 최초 인용 `cited_date`가 모두 없는 구버전 기록은 날짜 미상 자리를 표시한다."""
+    day = out.get("turn_date") or fallback_date or "<YYYY-MM-DD>"
     return f"- {day} · `{out['coordinate']}` · 지지 — <보인 것>"
 
 
