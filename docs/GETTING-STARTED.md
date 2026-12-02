@@ -46,8 +46,9 @@ operator reference (in Korean).
 - **Changes you can review and undo.** For any folder you protect, the engine
   keeps the last snapshot you approved. Agent edits still take effect at once;
   the difference stays as a changeset that only you can approve or revert.
-- **Optional extras.** Git sync to your private remote, background reviews on
-  your Claude or ChatGPT subscription, and a knowledge-only Obsidian graph.
+- **Optional extras.** Local hybrid semantic search via Ollama (`bge-m3`, `osk search-index`),
+  Git sync to your private remote, background reviews on your Claude or ChatGPT
+  subscription, and a knowledge-only Obsidian graph.
 
 ## Concepts in five minutes
 

@@ -29,6 +29,7 @@
   <a href="#시작하기">시작하기</a> ·
   <a href="docs/GETTING-STARTED.ko.md">시작 안내서</a> ·
   <a href="#어떻게-자라나">어떻게 자라나</a> ·
+  <a href="#벤치마크와-실측-근거">벤치마크</a> ·
   <a href="docs/SETUP.md">설치·운용 가이드</a> ·
   <a href="#governance">설계와 통치</a>
 </p>
@@ -72,9 +73,9 @@ LLM wiki를 만들어 달라는 한 줄 요청에서 출발했다. 돌아온 것
 
 | 필요한 것 | osk-system의 방식 |
 |---|---|
-| 다음 대화에서도 이어지는 맥락 | 세션을 시작할 때 그 프로젝트의 공유 기억을 싣고, 필요한 노드는 검색해 읽는다 |
+| 다음 대화에서도 이어지는 맥락 | 세션을 시작할 때 프로젝트의 공유 기억과 적응형 지식 지도(MOC)를 싣고, 필요한 노드는 검색해 읽는다 |
 | 흩어지지 않고 자라는 지식 | 같은 주장은 기존 노드에 갱신하고, 새 지식은 기존 기억과 연결되며 자란다 |
-| 출처를 따라갈 수 있는 회상 | 노드에서 근거 노드와 대화의 특정 라운드까지 따라간다 |
+| 출처를 따라갈 수 있는 회상 | 어휘 BM25 또는 선택적 로컬 의미 하이브리드 검색으로 노드에서 근거 노드와 대화의 특정 라운드까지 따라간다 |
 | 사람이 읽고 고칠 수 있는 기억 | 로컬 Markdown 파일, Obsidian 그래프, 선택적인 Git 동기화 |
 
 ## 어떻게 자라나
@@ -93,8 +94,9 @@ Antigravity)에서는 세션의 흐름 안에서 돈다 — 포착은 기계가 
 3. **연결·정돈** — 같은 주장이면 새 노드를 만들지 않고 기존 노드를 갱신한다. 새 노드가 먼저
    서고, 주제를 덮는 허브가 나중에 그 노드를 잇는다. 주제가 커지면 허브가 갈래를 나눈다.
    한 프로젝트를 넘어 쓰이는 지식은 Domain으로 다시 증류한다(정기 실행이나 요청으로).
-4. **회상** — 다음 세션이 시작되면 그 프로젝트의 공유 기억(scope 기억)이 문맥에 실리고,
-   에이전트는 검색으로 노드와 근거를 읽는다.
+4. **회상** — 다음 세션이 시작되면 그 프로젝트의 공유 기억(scope 기억)과 적응형
+   지식 지도(MOC)가 문맥에 실리고, 에이전트는 검색(기본 어휘 BM25, 선택적 로컬
+   `bge-m3` 하이브리드)으로 노드와 근거를 읽는다.
 5. **재검토** — 근거가 바뀌면 그것을 인용한 노드가 재검토 후보가 되고, 그 영향은 인용을
    따라 번진다.
 
@@ -136,7 +138,10 @@ Antigravity)에서는 세션의 흐름 안에서 돈다 — 포착은 기계가 
 
 ## 기술 스택
 
-Python 엔진과 MCP 도구를 중심으로, Markdown에 지식을 저장하고 BM25로 검색한다.
+Python 엔진과 MCP 도구 13종(stdio)을 중심으로 평문 Markdown에 지식을 저장한다.
+기본 검색은 **문자 bigram BM25**(최신성·의존적 중심성·프로젝트 locality 가중)이며,
+**선택적 로컬 의미 하이브리드 검색**(`osk search-index` — 로컬 Ollama `bge-m3:latest`
+1024차원 벡터를 `.osk/search-vectors.sqlite3`에 캐시, 코사인 유사도 `0.42` 하한·RRF 결합·오프라인 시 자동 어휘 fallback, 외부 API 비용 0)을 함께 지원한다.
 Obsidian은 지식을 탐색하는 선택적 화면이고, Git 동기화도 선택 사항이다.
 자동 포착·주기 검토 어댑터는 현재 **Codex·Claude Code·Kiro·Antigravity**를 지원한다.
 런타임 의존성은 [requirements.txt](_governance/_engine/requirements.txt)를 본다.
@@ -258,6 +263,17 @@ Kiro는 현재 세션의 9·15턴에 통합한다.
 하네스 커버리지 확대는 후속 과제다. 새로운 하네스마다 대화/완료 식별자, 전사
 저장 경계, 훅 이벤트, 구독 인증, 일회성 실행과 실패 시 대체 경로를 검증해야 한다.
 
+## 벤치마크와 실측 근거
+
+재현 스크립트와 실측 결과는 [benchmarks/README.md](benchmarks/README.md)(영문)에 모아 두었다.
+아래 수치는 모두 명시된 표본과 한계 안에서 자체 측정한 결과다:
+
+- **교차언어·의미 변주 하이브리드 검색** ([`benchmarks/search_paraphrase.py`](benchmarks/search_paraphrase.py), [`results/search-paraphrase-20261202.json`](benchmarks/results/search-paraphrase-20261202.json)): 공개 26노드 한국어 예제 vault에서 선택적 로컬 `bge-m3` 하이브리드 검색이 영어→한국어 질의를 `0/2`(BM25)에서 `2/2`(모두 1위)로 끌어올렸고, 무관 대조군 `3/3`은 모두 `0건`으로 차단했다(warm MCP `35–92 ms`).
+- **고정 과업 표면 기준선** ([`benchmarks/task_baseline.py`](benchmarks/task_baseline.py), [v6.1 계획과 잰 수](docs/v6.1-milestones.md)): 7개 고정 과업 21회 중 `20/21` 완료(쓰기 과업 `15/15`가 `cite_round`로 인용 기록, 말해 주지 않은 규약 회상 `24/26` 도달; 앞선 무관 30턴 뒤에는 에이전트가 검색을 건너뛰어 `0/3`으로 하락).
+- **실운영 섀도 회상 측정** ([`benchmarks/recall_shadow.py`](benchmarks/recall_shadow.py), Claude Code 전사 376개·노드 2,431개): 에이전트 검색은 상위 8건 **69.4%**(1위 **60%**, 상위 3건 **85%**, 상위 300건 **97%**), 사용자의 말을 그대로 쓴 첫 사용 노드 검색은 **25.0%**(직전 에이전트 응답 결합 시 **30.9%**).
+- **색인 지연 측정** ([`docs/performance-index.md`](docs/performance-index.md), [`results/index-20260922.csv`](benchmarks/results/index-20260922.csv)): 합성 5,000 / 25,000노드에서 warm `read_node` `16.8 / 74.1 ms`, warm `search` `32.9 / 179.5 ms`; 프로세스별 첫 검색 BM25 구축은 `1.97 / 14.70초`로 남아 있다.
+- **아직 재지 않은 것**: 외부 표준 벤치마크(LoCoMo·LongMemEval·MemDev-Bench), 타 장기 기억 시스템과의 동일 장기 코딩 코퍼스 교차 비교, 자율 성장의 장기 판단 개선 효과([이슈 #19](https://github.com/lpaiu-cs/osk-system/issues/19), 닫힌 [#20](https://github.com/lpaiu-cs/osk-system/issues/20)의 후속).
+
 ## 알려진 한계
 
 - **Git 밖의 폴더는 이름으로 공유한다.** 프로젝트 키는 저장소 폴더의 이름이다
@@ -282,8 +298,9 @@ Kiro는 현재 세션의 9·15턴에 통합한다.
   (`& | < > ^ % ! ( ) , ; =`)가 없어야 한다. 설치 도구는 그런 경로면 쓰기 전에 멈춘다 —
   다른 호스트만 이으려면 `--harness`로 고른다.
 - **자율 성장은 실험 단계다.** 효과는 아직 측정 중이다
-  ([이슈 #20](https://github.com/lpaiu-cs/osk-system/issues/20)).
-- **통치 문서는 한국어로만 제공된다.**
+  ([이슈 #19](https://github.com/lpaiu-cs/osk-system/issues/19)·[#178](https://github.com/lpaiu-cs/osk-system/issues/178),
+  초기 레버 실측은 닫힌 [#20](https://github.com/lpaiu-cs/osk-system/issues/20)).
+- **통치 문서는 한국어로만 제공된다.** ([docs/FORMAT.md](docs/FORMAT.md)가 디스크 배치·노드 계약·대장·승인 저장소·MCP 표면에 대한 영문 해설을 제공한다.)
 
 ## Governance
 
@@ -347,8 +364,9 @@ v5.7.0은 내지 않았다 — [그 계획](docs/v5.7-milestones.md)의 항목�
 ([계획과 잰 수](docs/v6.1-milestones.md)). v6.2.0은 선택적 로컬 의미 검색(`osk search-index`),
 세션 시작 적응형 지식 지도(MOC)와 허브 미리보기, 노드·하위 군집 개명(`rename_node`·`move_cluster`)과
 반자동 허브 링크 정리, 관측 날짜 자동 정렬·포크 사본 거르기·상시 계측, MCP 표면 인체공학 개선,
-Antigravity `agy` 백그라운드 대화 검토를 더했다([판 올리기](docs/UPGRADING.ko.md)). 그 뒤의 순서 — 계측의 기준선, 회상, 비용,
-줄이기 — 는 [v6 계열 로드맵](docs/v6-roadmap.md)에 있다.
+Antigravity `agy` 백그라운드 대화 검토를 더했다([판 올리기](docs/UPGRADING.ko.md)). 남은 후속 과제 —
+쓰이지 않는 제도 줄이기, 프로젝트 사이의 재사용, 지속 색인과 외부 회상 검증 — 는
+[v6 계열 로드맵](docs/v6-roadmap.md)에 있다.
 
 ## License
 
