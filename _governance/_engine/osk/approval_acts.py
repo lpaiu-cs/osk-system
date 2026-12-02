@@ -684,9 +684,23 @@ def _rel_in_region(vault: Vault, rel: str | None, region_real: Path) -> bool:
     return p is not None and (p == region_real or str(p).startswith(str(region_real) + os.sep))
 
 
+def _node_path_rewritten_hops(vault: Vault, chain: list[dict], region_real: Path,
+                              root_real: Path) -> list[tuple[Path, Path]]:
+    first = next((i for i, r in enumerate(chain)
+                  if _rel_in_region(vault, r.get("from"), region_real)
+                  or _rel_in_region(vault, r.get("to"), region_real)), None)
+    if first is None:
+        return []
+    hops: list[tuple[Path, Path]] = []
+    for hop in reversed(chain[first:]):
+        if hop.get("path_rewritten") and hop.get("to") and hop.get("from") and hop["to"] != hop["from"]:
+            hops.append((root_real / hop["to"], root_real / hop["from"]))
+    return hops
+
+
 def _path_rewritten_moves(vault: Vault, region_real: Path, root_real: Path, reg: str,
                           unmoves: list[tuple[Path, Path]]) -> list[tuple[Path, Path]]:
-    """실제 군집 개명으로 경로형 역참조가 치환된 하위 노드 이동(`path_rewritten=True`)만 역순으로 추출한다."""
+    """`_plan_unmoves`가 되돌리는 사슬(영역 최초 접촉 hop 이후) 중 실제 `path_rewritten=True` hop을 역순 추출한다."""
     rows = approvals.moves_since(vault, reg)
     if not rows:
         return []
@@ -698,13 +712,7 @@ def _path_rewritten_moves(vault: Vault, region_real: Path, root_real: Path, reg:
         if not nid:
             continue
         chain = sorted((r for r in rows if r.get("node") == nid), key=lambda r: rid_key(r["rid"]))
-        rw_hops = [r for r in chain if r.get("path_rewritten")
-                   and (_rel_in_region(vault, r.get("from"), region_real)
-                        or _rel_in_region(vault, r.get("to"), region_real))]
-        for hop in reversed(rw_hops):
-            src_rel, dst_rel = hop.get("to"), hop.get("from")
-            if src_rel and dst_rel and src_rel != dst_rel:
-                out.append((root_real / src_rel, root_real / dst_rel))
+        out.extend(_node_path_rewritten_hops(vault, chain, region_real, root_real))
     return out
 
 

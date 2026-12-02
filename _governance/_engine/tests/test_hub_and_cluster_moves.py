@@ -975,6 +975,53 @@ def test_r7_case_only_revert_with_non_node_asset() -> None:
           and (reg_d / "SubAsset/assets/chart.svg").read_bytes() == orig_svg)
 
 
+def test_r9_cluster_move_out_then_rename_again_reverts_child_path_refs() -> None:
+    """3차 리뷰 #9: 보호영역 밖으로 군집 이동+개명 후 추가 개명해도 반려 시 전체 사슬의 경로형 역참조가 원복된다."""
+    reg = "00_Scope/W1/ProtChainA"
+    unp = "00_Scope/W1/UnprotChainB"
+    a_d, b_d = _TMP / reg, _TMP / unp
+    (a_d / "SubChain").mkdir(parents=True, exist_ok=True)
+    b_d.mkdir(parents=True, exist_ok=True)
+    (a_d / "ProtChainA.md").write_text(
+        _node("261001-r9ca-0001", "연쇄 보호A", "# ProtChainA\n\n보호 영역 본문."), encoding="utf-8")
+    (a_d / "SubChain/SubChain.md").write_text(
+        _node("261001-r9ca-0002", "연쇄 하위 허브", "# SubChain\n\n- [[ChainChild]]"), encoding="utf-8")
+    (a_d / "SubChain/ChainChild.md").write_text(
+        _node("261001-r9ca-0003", "연쇄 자식", "본문."), encoding="utf-8")
+    (b_d / "UnprotChainB.md").write_text(
+        _node("261001-r9cb-0001", "비보호 목적지B", "# UnprotChainB"), encoding="utf-8")
+    ext_p = _TMP / "00_Scope/W1/ChainExtRef.md"
+    ext_p.write_text(
+        _node("261001-r9ce-0001", "연쇄 외부 참조",
+              f"허브 [[SubChain]] 및 자식 경로 [[{reg}/SubChain/ChainChild]]."), encoding="utf-8")
+    write.update_node(VAULT, "W1", old_text="- [[ProtAssetCase]]",
+                      new_text="- [[ProtAssetCase]]\n- [[ProtChainA]]\n- [[UnprotChainB]]\n- [[ChainExtRef]]")
+    approval_acts.protect(VAULT, reg, reason="R9 보호")
+
+    # 1단계: 보호영역 A → 비보호 B로 이동+개명 (SubChain -> MidSub)
+    r1 = node_moves.move_cluster(VAULT, "SubChain", dest_parent=unp, new_name="MidSub")
+    check("R9 1단계 보호영역 밖 이동+개명 성공 및 외부 경로형 참조 치환",
+          r1.get("ok") is True and f"[[{unp}/MidSub/ChainChild]]" in contract.parse(ext_p).body, r1)
+    # 2단계: 비보호 B 안에서 추가 개명 (MidSub -> FinalSub) — 양 끝 모두 보호영역 밖 hop
+    r2 = node_moves.move_cluster(VAULT, "MidSub", new_name="FinalSub")
+    check("R9 2단계 비보호 영역 내 추가 개명 성공 및 외부 경로형 참조 치환",
+          r2.get("ok") is True
+          and f"[[{unp}/FinalSub/ChainChild]]" in contract.parse(ext_p).body
+          and "[[FinalSub]]" in contract.parse(ext_p).body, r2)
+
+    base = approvals.approved_hash(VAULT, reg)
+    work = region_tree.working_tree_hash(VAULT, reg)
+    approval_acts.revert(VAULT, reg, base, work, reason="R9 연쇄 개명 반려")
+    ext_after = contract.parse(ext_p).body
+    check("R9 반려 후 자식 원위치 복귀 및 2단계 사슬 역치환으로 외부 경로형·허브 참조 완전 원복",
+          approvals.state(VAULT, reg) == "clean"
+          and (a_d / "SubChain/SubChain.md").is_file()
+          and (a_d / "SubChain/ChainChild.md").is_file()
+          and not (b_d / "FinalSub/ChainChild.md").exists()
+          and f"[[{reg}/SubChain/ChainChild]]" in ext_after
+          and "[[SubChain]]" in ext_after, ext_after)
+
+
 def main() -> int:
     _setup_vault()
     for fn in (test_decision2a_semi_auto_hub_cleanup,
@@ -989,7 +1036,8 @@ def main() -> int:
                test_r4_cluster_rename_rewrites_child_path_refs_and_reverts,
                test_r5_lazy_continuation_bullet_not_auto_stripped,
                test_r6_unrelated_move_not_included_in_cluster_rename_path_revert,
-               test_r7_case_only_revert_with_non_node_asset):
+               test_r7_case_only_revert_with_non_node_asset,
+               test_r9_cluster_move_out_then_rename_again_reverts_child_path_refs):
         fn()
     rep = validate.run(VAULT, mcp_server.published_tools)
     check("전체 시나리오 뒤 검증기 PASS", rep["verdict"] == "PASS", rep.get("fail"))
