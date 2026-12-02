@@ -361,22 +361,7 @@ def _preview_excerpt(text: str, limit: int = 120) -> str:
 
 
 def _outline_view(body: str) -> dict:
-    # ponytail: ATX headings only, first 40 labels (80 chars each). Range paging
-    # covers heading-free/long bodies; add a Markdown parser only if richer outlines matter.
-    headings = []
-    # Code regions come from the same scanner as link extraction and tag defense.
-    for offset, _line, content, code, _cont in contract.md_lines(body):
-        heading = not code and re.match(r" {0,3}(#{1,6})(?:[ \t]+|$)(.*)", content)
-        if heading:
-            headings.append({"title": re.sub(r"[ \t]+#+[ \t]*$", "", heading[2])[:80],
-                             "level": len(heading[1]), "start": offset})
-            if len(headings) > 40:
-                break
-    for i, heading in enumerate(headings[:40]):
-        end = headings[i + 1]["start"] if i + 1 < len(headings) else len(body)
-        heading["view"] = f"{heading['start']}:{end}"
-    return {"headings": headings[:40], "outline_truncated": len(headings) > 40,
-            "range_help": "0:body_chars 범위를 최대 4000자씩 반환. next_view로 계속 읽고 view_hash가 바뀌면 목차부터 재확인."}
+    return nodefile.outline_view(body)
 
 
 def _node_view(body: str, view: str) -> dict:
@@ -637,7 +622,7 @@ def rename_node(
 ) -> dict:
     """`old_title` 노드의 제목·파일명을 `new_title`로 바꾼다(해시 불필요, 같은 군집 유지).
     내용·요약 정정은 `update_node`만 쓰며 이 도구는 개명이 필요할 때만 쓴다.
-    허브 거부(군집 이동은 `move_cluster`, 개명은 사용자 제안). 비통치 역참조·허브 링크는 자동 갱신.
+    허브 거부(하위 군집·허브 개명은 `move_cluster`, 최상위는 사용자 제안). 비통치 역참조·허브 링크는 자동 갱신.
     동명 충돌 시 거부 응답의 id를 `old_title`에 넣어 특정한다."""
     return _guard(node_moves.rename_node, _vault(), old_title, new_title, _seen=_SEEN)
 
@@ -646,22 +631,21 @@ def rename_node(
 def move_nodes(names: Annotated[list[str], BeforeValidator(_coerce_names)],
                dest_space: str,
                session: SkipJsonSchema[str | None] = None) -> dict:
-    """군집 재배정 — 중단 시 남은 것 복구. `names`는 노드 제목 목록이고
-    (하나여도 목록으로) `dest_space`는 `create_node`의 `space`와 같다. 없는
-    군집이면 만들어지되 허브는 없다. 허브는 거부하니 군집째는 `move_cluster`다.
-    응답의 `hub_links`가 **양쪽** 허브에서 뺄 것(`remove`)과 더할 것(`add`)을
-    준다 — 둘 다 해야 도달이 산다. `crossed_scope`가 오면 먼저 읽어라."""
-    return _guard(node_moves.move_nodes, _vault(), _coerce_names(names), dest_space)
+    """군집 재배정 — 중단 시 남은 것 복구. `names`=노드 제목 목록(단일 허용), `dest_space`=`create_node.space`.
+    허브 거부(`move_cluster`). 출발 단독 목록(`- [[노드]]`)은 자동 제거, 설명 줄과 도착 허브(목차·본문)는 `hub_links`로 반환. `crossed_scope` 우선 확인."""
+    return _guard(node_moves.move_nodes, _vault(), _coerce_names(names), dest_space, _seen=_SEEN)
 
 
 @mcp.tool()
-def move_cluster(name: Annotated[str, Field(validation_alias=AliasChoices("name", "id"))],
-                 dest_parent: str,
-                 session: SkipJsonSchema[str | None] = None) -> dict:
-    """하위 군집을 폴더째 옮긴다 — `name`은 그 군집(=허브)의 이름, `dest_parent`
-    는 새 부모(`clusters`). 아래 군집도 함께 가며 최상위는 못 건넌다.
-    `hub_links`는 `move_nodes`와 같다."""
-    return _guard(node_moves.move_cluster, _vault(), name, dest_parent)
+def move_cluster(
+    name: Annotated[str, Field(validation_alias=AliasChoices("name", "id"))],
+    dest_parent: str | None = None,
+    new_name: Annotated[Title | None, Field(validation_alias=AliasChoices("new_name", "title"))] = None,
+    session: SkipJsonSchema[str | None] = None,
+) -> dict:
+    """하위 군집 폴더·허브 이동/개명 — `name`=군집(=허브) 이름/id, `dest_parent`=새 부모, `new_name`=새 이름(택1 이상).
+    최상위 거부. 개명 시 폴더·허브·역참조 동시 갱신. 이동 시 `hub_links`는 `move_nodes`와 같다."""
+    return _guard(node_moves.move_cluster, _vault(), name, dest_parent, new_name, _seen=_SEEN)
 
 
 @mcp.tool()

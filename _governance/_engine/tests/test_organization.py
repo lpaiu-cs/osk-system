@@ -421,8 +421,8 @@ class OrganizationTests(unittest.TestCase):
             now=organization.snapshot(VAULT, "W1")
             rejected(lambda: organization.review(VAULT, job["key"],"W1","complete","Moved",after=now["snapshot"]))
             wire("Branch","A"); wire("Branch","B")
-            write.update_node(VAULT, "W1",old_text="- [[A]]",new_text="")
-            write.update_node(VAULT, "W1",old_text="- [[B]]",new_text="")
+            w1_body = contract.parse(VAULT.root/"00_Scope/W1/W1.md").body
+            assert "[[A]]" not in w1_body and "[[B]]" not in w1_body, w1_body
             now=organization.snapshot(VAULT, "W1")
             assert not now["issues"],now["issues"]
             # 고친 뒤에는 신호가 없어 새 계획이 없다 — 이 작업의 status는 그 key의 검토 행을 요구한다.
@@ -564,7 +564,7 @@ class OrganizationTests(unittest.TestCase):
             assert node_moves.move_nodes(VAULT, ["A"],"00_Scope/W1/Other")["ok"]
             wire("W1","Branch"); wire("W1","Other"); wire("Branch","B"); wire("Other","A")
             write.update_node(VAULT, "W1",old_text="- [[A]]",new_text="")
-            write.update_node(VAULT, "W1",old_text="- [[B]]",new_text="")
+            assert "[[B]]" not in contract.parse(VAULT.root/"00_Scope/W1/W1.md").body
             now=organization.snapshot(VAULT, "W1")
             assert not now["issues"],now["issues"]
             assert not now["pending_moves"],now["pending_moves"]
