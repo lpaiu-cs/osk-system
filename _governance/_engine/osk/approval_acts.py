@@ -1073,5 +1073,7 @@ def _post_revert_renames(vault: Vault, region_dir: Path, reg: str, revert_ctx: d
                 mechanical[nid] = (pre_b, post_b)
         if mechanical:
             rechecks.carry_mechanical_edits(vault, idx, mechanical)
+        distillation_store.restore_on_revert(vault, mechanical=mechanical)
         _clear_revert_journal(vault, reg)
+        return
     distillation_store.restore_on_revert(vault)

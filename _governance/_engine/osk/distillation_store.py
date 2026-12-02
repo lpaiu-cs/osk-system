@@ -245,7 +245,35 @@ def _source_matches_disk(vault: Vault, src) -> bool:
     return p is not None and sha256_file(p) == src.get("hash")
 
 
-def _restore_job_sources(vault: Vault, job: dict, snaps: list) -> bool:
+def _mechanical_segment_repl(pre_b: bytes, post_b: bytes) -> dict[str, str]:
+    try:
+        pre_body = contract.parse_bytes(Path("x.md"), pre_b).body
+        post_body = contract.parse_bytes(Path("x.md"), post_b).body
+    except ValueError:
+        return {}
+    pre_segs, post_segs = prose.segment_texts(pre_body), prose.segment_texts(post_body)
+    if len(pre_segs) != len(post_segs):
+        return {}
+    return {sha256_bytes(a.encode()): sha256_bytes(b.encode())
+            for a, b in zip(pre_segs, post_segs) if a != b}
+
+
+def _carry_target_on_revert(vault: Vault, target, mechanical: dict[str, tuple[bytes, bytes]]) -> dict | None:
+    if not isinstance(target, dict):
+        return None
+    pair = mechanical.get(target.get("id") or "")
+    if pair is None:
+        return None
+    pre_b, post_b = pair
+    cand = copy.deepcopy(target)
+    if not _carry_target(cand, sha256_bytes(pre_b), sha256_bytes(post_b),
+                         _mechanical_segment_repl(pre_b, post_b)):
+        return None
+    return cand if _target_matches_disk(vault, cand) else None
+
+
+def _restore_job_sources(vault: Vault, job: dict, snaps: list,
+                         mechanical: dict[str, tuple[bytes, bytes]]) -> bool:
     sources = job.get("sources")
     if not isinstance(sources, list):
         return False
@@ -261,6 +289,13 @@ def _restore_job_sources(vault: Vault, job: dict, snaps: list) -> bool:
         if hit is not None:
             sources[idx] = copy.deepcopy(hit)
             changed = True
+            continue
+        pair = mechanical.get(sid)
+        if pair is not None and src.get("hash") == sha256_bytes(pair[0]):
+            cand = {**src, "hash": sha256_bytes(pair[1])}
+            if _source_matches_disk(vault, cand):
+                sources[idx] = cand
+                changed = True
     return changed
 
 
@@ -271,30 +306,57 @@ def _hub_matches_disk(vault: Vault, hub) -> bool:
     return p is not None and sha256_file(p) == hub.get("hash")
 
 
-def restore_on_revert(vault: Vault) -> int:
-    """보호영역 반려로 개명·역참조 변경이 되돌려졌을 때, 개명 승계로 갱신됐던 로컬 증류
-    저널을 디스크의 복원 상태와 일치하는 직전 스냅숏으로 되돌린다(#442)."""
+def _restore_job_hub(vault: Vault, job: dict, snaps: list,
+                     mechanical: dict[str, tuple[bytes, bytes]]) -> bool:
+    hub = job.get("hub")
+    if _hub_matches_disk(vault, hub):
+        return False
+    hit = next((s["hub"] for s in reversed(snaps)
+                if isinstance(s, dict) and "hub" in s and _hub_matches_disk(vault, s.get("hub"))), None)
+    if hit is not None:
+        job["hub"] = copy.deepcopy(hit)
+        return True
+    if isinstance(hub, dict) and (pair := mechanical.get(hub.get("id") or "")) is not None:
+        if hub.get("hash") == sha256_bytes(pair[0]):
+            cand = {**hub, "hash": sha256_bytes(pair[1])}
+            if _hub_matches_disk(vault, cand):
+                job["hub"] = cand
+                return True
+    return False
+
+
+def restore_on_revert(vault: Vault, mechanical: dict[str, tuple[bytes, bytes]] | None = None) -> int:
+    """보호영역 반려로 개명·역참조 변경이 되돌려졌을 때 로컬 증류 저널을 복원·승계한다(#442).
+
+    전체 상태가 과거 스냅숏과 일치하면 스냅숏을 복원하고, 독립 보호영역의 부분 반려처럼
+    과거 어느 스냅숏에도 없던 조합이면 실제 기계적 역치환 바이트(`mechanical`)로 현재
+    영수증의 문단·파일 해시를 승계한다."""
+    mech = mechanical or {}
     restored = 0
     for _path, job in iter_jobs(vault):
         snaps = job.get("rename_snapshots")
-        if not isinstance(snaps, list) or not snaps:
+        snaps_list = snaps if isinstance(snaps, list) else []
+        if not snaps_list and not mech:
             continue
+        prev_target = copy.deepcopy(job.get("target"))
+        prev_sources = copy.deepcopy(job.get("sources"))
+        prev_hub = copy.deepcopy(job.get("hub"))
         changed = False
         if not _target_matches_disk(vault, job.get("target")):
-            hit = next((s["target"] for s in reversed(snaps)
+            hit = next((s["target"] for s in reversed(snaps_list)
                         if isinstance(s, dict) and _target_matches_disk(vault, s.get("target"))), None)
+            if hit is None and mech:
+                hit = _carry_target_on_revert(vault, job.get("target"), mech)
             if hit is not None:
                 job["target"] = copy.deepcopy(hit)
                 changed = True
-        if _restore_job_sources(vault, job, snaps):
+        if _restore_job_sources(vault, job, snaps_list, mech):
             changed = True
-        if not _hub_matches_disk(vault, job.get("hub")):
-            hit_h = next((s["hub"] for s in reversed(snaps)
-                          if isinstance(s, dict) and "hub" in s and _hub_matches_disk(vault, s.get("hub"))), None)
-            if hit_h is not None:
-                job["hub"] = copy.deepcopy(hit_h)
-                changed = True
+        if _restore_job_hub(vault, job, snaps_list, mech):
+            changed = True
         if changed:
+            if mech:
+                _record_revert_snapshot(job, prev_target, prev_sources, prev_hub)
             save(vault, job)
             restored += 1
     return restored

@@ -860,6 +860,74 @@ def test_protected_region_multi_hop_revert() -> None:
     approval_acts.unprotect(VAULT, "00_Scope/W1", reason="cleanup multi-hop")
 
 
+def test_partial_out_of_order_cross_region_revert_preserves_distillation() -> None:
+    """PR #453 5차 리뷰: 서로 다른 보호영역의 두 노드(A·B)를 같은 증류 문단에서 참조한 뒤
+    A→A2, B→B2 순차 개명 후 먼저 수행한 A 보호영역만 부분 반려해도 증류 영수증이 complete를 유지한다."""
+    dom_a = f"{VAULT.domain}/D1/PartDomA"
+    dom_b = f"{VAULT.domain}/D1/PartDomB"
+    (ROOT / dom_a).mkdir(parents=True, exist_ok=True)
+    (ROOT / dom_b).mkdir(parents=True, exist_ok=True)
+    (ROOT / dom_a / "PartDomA.md").write_text(
+        _node("260801-pda0-0001", "부분반려 도메인A", "# PartDomA\n\n- [[PartA]]"), encoding="utf-8")
+    (ROOT / dom_b / "PartDomB.md").write_text(
+        _node("260801-pdb0-0001", "부분반려 도메인B", "# PartDomB\n\n- [[PartB]]"), encoding="utf-8")
+    pa = write.create_node(VAULT, "PartA", "부분반려 원천A", "원천 A 근거.", "fable-5", space=dom_a)
+    pb = write.create_node(VAULT, "PartB", "부분반려 원천B", "원천 B 근거.", "fable-5", space=dom_b)
+    write.update_node(VAULT, "D1", old_text="도메인 허브",
+                      new_text="도메인 허브\n\n- [[PartDomA]]\n- [[PartDomB]]")
+    pt = write.create_node(VAULT, "PartTarget", "부분반려 증류 대상", "초기 문단.", "fable-5", space="00_Scope/W1")
+    pc = write.create_node(VAULT, "PartConsumer", "부분반려 하류 대상", "하류 초기.", "fable-5", space="00_Scope/W1")
+    check("PartA·PartB·PartTarget·PartConsumer 생성", pa["ok"] and pb["ok"] and pt["ok"] and pc["ok"])
+    d_ab = distillation.update_node(
+        VAULT, {"key": "k-part-ab", "sources": ["PartA", "PartB"], "hub": "W1"},
+        name="PartTarget", old_text="초기 문단.",
+        new_text="초기 문단.\n\n통합 결론: [[PartA]]와 [[PartB]]를 함께 적용한다.")
+    d_down = distillation.update_node(
+        VAULT, {"key": "k-part-downstream", "sources": ["PartTarget"], "hub": "W1"},
+        name="PartConsumer", old_text="하류 초기.",
+        new_text="하류 초기.\n\n하류 요약은 [[PartTarget]]에 근거한다.")
+    check("두 원천 증류 및 하류 증류 완료",
+          d_ab["ok"] and d_ab["distillation"]["status"] == "complete"
+          and d_down["ok"] and d_down["distillation"]["status"] == "complete", (d_ab, d_down))
+    approval_acts.protect(VAULT, dom_a, reason="PartDomA 보호")
+    approval_acts.protect(VAULT, dom_b, reason="PartDomB 보호")
+    base_a = approvals.approved_hash(VAULT, dom_a)
+    base_b = approvals.approved_hash(VAULT, dom_b)
+
+    check("PartA -> PartA2", node_moves.rename_node(VAULT, "PartA", "PartA2")["ok"])
+    check("PartB -> PartB2", node_moves.rename_node(VAULT, "PartB", "PartB2")["ok"])
+    check("순차 개명 뒤 PartTarget 본문 [[PartA2]]·[[PartB2]] 및 양쪽 영수증 complete",
+          "[[PartA2]]와 [[PartB2]]" in contract.parse(ROOT / "00_Scope/W1/PartTarget.md").body
+          and distillation.resume(VAULT, "k-part-ab", name="PartTarget")["distillation"]["status"] == "complete"
+          and distillation.resume(VAULT, "k-part-downstream", name="PartConsumer")["distillation"]["status"] == "complete")
+
+    # 먼저 수행한 A 보호영역만 부분 반려 → 디스크 문단은 과거 어느 스냅숏에도 없는 `[[PartA]]와 [[PartB2]]`
+    work_a = region_tree.working_tree_hash(VAULT, dom_a)
+    approval_acts.revert(VAULT, dom_a, base_a, work_a, reason="PartDomA만 부분 반려")
+    body_mid = contract.parse(ROOT / "00_Scope/W1/PartTarget.md").body
+    res_mid_ab = distillation.resume(VAULT, "k-part-ab", name="PartTarget")
+    res_mid_down = distillation.resume(VAULT, "k-part-downstream", name="PartConsumer")
+    check("A만 부분 반려 후 과거 스냅숏에 없던 [[PartA]]·[[PartB2]] 조합에서도 증류·하류 영수증 모두 complete 유지",
+          "[[PartA]]와 [[PartB2]]" in body_mid
+          and res_mid_ab["distillation"]["status"] == "complete"
+          and res_mid_down["distillation"]["status"] == "complete",
+          (body_mid, res_mid_ab, res_mid_down))
+
+    # 이어서 B 보호영역까지 반려해도 양쪽 영수증 모두 complete 유지
+    work_b = region_tree.working_tree_hash(VAULT, dom_b)
+    approval_acts.revert(VAULT, dom_b, base_b, work_b, reason="PartDomB 마저 반려")
+    body_end = contract.parse(ROOT / "00_Scope/W1/PartTarget.md").body
+    res_end_ab = distillation.resume(VAULT, "k-part-ab", name="PartTarget")
+    res_end_down = distillation.resume(VAULT, "k-part-downstream", name="PartConsumer")
+    check("B까지 반려 후 원상 [[PartA]]·[[PartB]]에서도 증류·하류 영수증 모두 complete 유지",
+          "[[PartA]]와 [[PartB]]" in body_end
+          and res_end_ab["distillation"]["status"] == "complete"
+          and res_end_down["distillation"]["status"] == "complete",
+          (body_end, res_end_ab, res_end_down))
+    approval_acts.unprotect(VAULT, dom_a, reason="cleanup PartDomA")
+    approval_acts.unprotect(VAULT, dom_b, reason="cleanup PartDomB")
+
+
 def main() -> int:
     _setup_vault()
     for fn in (test_basic_rename_backlinks_and_updated_rules,
@@ -873,7 +941,8 @@ def main() -> int:
                test_crash_recovery_conflict_preservation,
                test_backlink_pending_distillation_refusal,
                test_protected_region_revert_cross_region_and_distillation,
-               test_protected_region_multi_hop_revert):
+               test_protected_region_multi_hop_revert,
+               test_partial_out_of_order_cross_region_revert_preserves_distillation):
         fn()
     rep = validate.run(VAULT, mcp_server.published_tools)
     check("전체 시나리오 뒤 검증기 PASS", rep["verdict"] == "PASS", rep.get("fail"))
