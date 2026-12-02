@@ -182,6 +182,45 @@ def semantic_checks():
         assert corrupt_st["state"] == "stale" and corrupt_st["missing"] == 2, corrupt_st
         assert imported.vectors.prepare()["embedded"] == 2
         assert vectors.status(vault)["state"] == "ready"
+        # PR #453 R3: corrupted SQLite file itself (SQLITE_NOTADB + sidecars, and SQLITE_CORRUPT page)
+        # rebuilds cleanly via prepare(), while transient lock (SQLITE_BUSY) preserves the healthy DB.
+        wal_p = s.vectors.path.with_name(s.vectors.path.name + "-wal")
+        shm_p = s.vectors.path.with_name(s.vectors.path.name + "-shm")
+        s.vectors.path.write_bytes(b"not a valid sqlite database file at all" * 4)
+        wal_p.write_bytes(b"corrupt wal")
+        shm_p.write_bytes(b"corrupt shm")
+        assert vectors.status(vault)["state"] == "error"
+        rebuilt = imported.vectors.prepare()
+        assert rebuilt["documents"] == rebuilt["embedded"] == vectors.BATCH + 6, rebuilt
+        assert not wal_p.exists() and not shm_p.exists()
+        assert vectors.status(vault)["state"] == "ready"
+        assert imported.work_search("업데이트", 1)[0]["title"] == "Gamma"
+        # Corrupting an interior SQLite page triggers SQLITE_CORRUPT and also recovers cleanly.
+        raw_db = bytearray(s.vectors.path.read_bytes())
+        assert len(raw_db) > 4096
+        raw_db[4096:4200] = b"\xff" * 104
+        s.vectors.path.write_bytes(bytes(raw_db))
+        rebuilt2 = imported.vectors.prepare()
+        assert rebuilt2["documents"] == rebuilt2["embedded"] == vectors.BATCH + 6, rebuilt2
+        assert vectors.status(vault)["state"] == "ready"
+        # Transient SQLITE_BUSY lock must NOT discard a healthy index.
+        orig_connect = sqlite3.connect
+        with closing(orig_connect(s.vectors.path)) as locker:
+            locker.isolation_level = None
+            locker.execute("BEGIN EXCLUSIVE")
+            try:
+                with patch.object(vectors.sqlite3, "connect",
+                                  side_effect=lambda *a, **kw: orig_connect(*a, **{**kw, "timeout": 0.05})):
+                    try:
+                        imported.vectors.prepare()
+                    except vectors.EmbeddingError as exc:
+                        assert "locked" in str(exc).lower(), exc
+                    else:
+                        raise AssertionError("prepare() succeeded despite exclusive SQLite lock")
+            finally:
+                locker.execute("ROLLBACK")
+        assert imported.vectors.prepare()["embedded"] == 0, "healthy index was discarded on SQLITE_BUSY!"
+        assert vectors.status(vault)["state"] == "ready"
         (folder / "Unindexed.md").write_text("---\nid: unindexed-1\n---\n미색인", encoding="utf8")
         stale = vectors.status(vault)
         assert stale["state"] == "stale" and stale["missing"] == 1

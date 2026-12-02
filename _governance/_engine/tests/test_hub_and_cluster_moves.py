@@ -1093,6 +1093,96 @@ def test_r10_security_audit_regressions() -> None:
     write.update_node(VAULT, "W2", old_text="- [[W2OutRef]]", new_text="- [[W2OutRef]]\n- [[RootLinkRenamed]]")
 
 
+def test_r11_revert_journal_replay_revalidates_protection_and_identity() -> None:
+    """PR #453 3차 리뷰: 영속 반려 저널 재개 시 영역 밖 역참조의 현재 보호 경계와 노드 동일성을 쓰기 전 전수 검증."""
+    reg_a = "00_Scope/W1/ProtR11A"
+    reg_b = "00_Scope/W1/R11SubB"
+    a_d, b_d = _TMP / reg_a, _TMP / reg_b
+    a_d.mkdir(parents=True, exist_ok=True)
+    b_d.mkdir(parents=True, exist_ok=True)
+    (a_d / "ProtR11A.md").write_text(
+        _node("261001-r11a-0001", "R11 보호A", "# ProtR11A\n\n- [[R11Target]]"), encoding="utf-8")
+    (a_d / "R11Target.md").write_text(
+        _node("261001-r11a-0002", "R11 대상", "본문."), encoding="utf-8")
+    ext1_p = _TMP / "00_Scope/W1/R11Ext1.md"
+    ext1_p.write_text(_node("261001-r11e-0001", "R11 외부1", "참조 [[R11Target]]."), encoding="utf-8")
+    (b_d / "R11SubB.md").write_text(
+        _node("261001-r11b-0001", "R11 하위B", "# R11SubB\n\n- [[R11ExtB]]"), encoding="utf-8")
+    extb_p = b_d / "R11ExtB.md"
+    extb_p.write_text(_node("261001-r11b-0002", "R11 외부B", "참조 [[R11Target]]."), encoding="utf-8")
+    write.update_node(VAULT, "W1", old_text="- [[DupSub]]",
+                      new_text="- [[DupSub]]\n- [[ProtR11A]]\n- [[R11Ext1]]\n- [[R11SubB]]")
+    approval_acts.protect(VAULT, reg_a, reason="R11A 보호")
+
+    # 1) 개명 후 반려 저널만 남기고 중단된 상태를 만든 뒤, 영역 밖 역참조가 속한 하위 군집 B가 새로 보호영역으로 지정됨.
+    rn1 = node_moves.rename_node(VAULT, "R11Target", "R11TargetNew")
+    check("R11-1 보호A 내부 노드 개명 및 외부 2곳 역참조 치환",
+          rn1.get("ok") is True and "[[R11TargetNew]]" in contract.parse(ext1_p).body
+          and "[[R11TargetNew]]" in contract.parse(extb_p).body, rn1)
+    base_a = approvals.approved_hash(VAULT, reg_a)
+    work_a = region_tree.working_tree_hash(VAULT, reg_a)
+    # _apply_outside_journal 진입 직전 중단 상황을 재현해 영속 저널을 저장한다.
+    with mock.patch("osk.approval_acts._apply_outside_journal", side_effect=OSError("crash right after journal save")):
+        try:
+            approval_acts.revert(VAULT, reg_a, base_a, work_a, reason="R11 중단")
+        except OSError:
+            pass
+    check("R11-2 중단 직후 영속 저널 생성 확인", approval_acts._load_revert_journal(VAULT, reg_a, base_a) is not None)
+    approval_acts.protect(VAULT, reg_b, reason="R11B 동기화 보호 지정")
+    try:
+        approval_acts.revert(VAULT, reg_a, base_a, work_a, reason="R11 재시도(보호 경계 충돌)")
+        b_err = None
+    except ValueError as exc:
+        b_err = exc
+    check("R11-3 저널 재개 시 새 보호영역 B 경계 감지 → 쓰기 전 전면 중단·외부1/B 무변·저널 보존",
+          b_err is not None and "다른 보호영역" in str(b_err)
+          and "[[R11TargetNew]]" in contract.parse(ext1_p).body
+          and "[[R11TargetNew]]" in contract.parse(extb_p).body
+          and approvals.state(VAULT, reg_b) == "clean"
+          and approvals.state(VAULT, reg_a) == "pending"
+          and approval_acts._load_revert_journal(VAULT, reg_a, base_a) is not None, b_err)
+    approval_acts.unprotect(VAULT, reg_b, reason="R11B 보호 해제")
+    approval_acts.revert(VAULT, reg_a, base_a, work_a, reason="R11 보호 해제 후 재개")
+    check("R11-4 B 보호 해제 뒤 보존된 저널로 반려 재개 수렴",
+          approvals.state(VAULT, reg_a) == "clean"
+          and (a_d / "R11Target.md").is_file()
+          and "[[R11Target]]" in contract.parse(ext1_p).body
+          and "[[R11Target]]" in contract.parse(extb_p).body
+          and approval_acts._load_revert_journal(VAULT, reg_a, base_a) is None)
+
+    # 2) 저널 재개 시 영역 밖 역참조 경로가 다른 노드(id 불일치)로 교체된 경우 쓰기 전 중단·저널 보존
+    rn2 = node_moves.rename_node(VAULT, "R11Target", "R11TargetId")
+    base_a2 = approvals.approved_hash(VAULT, reg_a)
+    work_a2 = region_tree.working_tree_hash(VAULT, reg_a)
+    with mock.patch("osk.approval_acts._apply_outside_journal", side_effect=OSError("crash after journal save 2")):
+        try:
+            approval_acts.revert(VAULT, reg_a, base_a2, work_a2, reason="R11 id 중단")
+        except OSError:
+            pass
+    ext1_orig = ext1_p.read_bytes()
+    ext1_p.write_text(_node("261001-r11x-9999", "R11 다른 노드", "다른 노드 [[R11TargetId]]."), encoding="utf-8")
+    try:
+        approval_acts.revert(VAULT, reg_a, base_a2, work_a2, reason="R11 재시도(id 불일치)")
+        id_err = None
+    except ValueError as exc:
+        id_err = exc
+    check("R11-5 저널 재개 시 외부 역참조 id 불일치 감지 → 쓰기 전 전면 중단·외부B 무변·저널 보존",
+          rn2.get("ok") is True and id_err is not None and "노드 동일성 불일치" in str(id_err)
+          and contract.parse(ext1_p).id == "261001-r11x-9999"
+          and "[[R11TargetId]]" in contract.parse(extb_p).body
+          and approvals.state(VAULT, reg_a) == "pending"
+          and approval_acts._load_revert_journal(VAULT, reg_a, base_a2) is not None, id_err)
+    ext1_p.write_bytes(ext1_orig)
+    approval_acts.revert(VAULT, reg_a, base_a2, work_a2, reason="R11 원복 뒤 정상 재개")
+    check("R11-6 원노드 복구 뒤 보존된 저널로 반려 수렴 및 저널 정리",
+          approvals.state(VAULT, reg_a) == "clean"
+          and (a_d / "R11Target.md").is_file()
+          and "[[R11Target]]" in contract.parse(ext1_p).body
+          and "[[R11Target]]" in contract.parse(extb_p).body
+          and approval_acts._load_revert_journal(VAULT, reg_a, base_a2) is None)
+    approval_acts.unprotect(VAULT, reg_a, reason="R11A 정리")
+
+
 def main() -> int:
     _setup_vault()
     for fn in (test_decision2a_semi_auto_hub_cleanup,
@@ -1109,7 +1199,8 @@ def main() -> int:
                test_r6_unrelated_move_not_included_in_cluster_rename_path_revert,
                test_r7_case_only_revert_with_non_node_asset,
                test_r9_cluster_move_out_then_rename_again_reverts_child_path_refs,
-               test_r10_security_audit_regressions):
+               test_r10_security_audit_regressions,
+               test_r11_revert_journal_replay_revalidates_protection_and_identity):
         fn()
     rep = validate.run(VAULT, mcp_server.published_tools)
     check("전체 시나리오 뒤 검증기 PASS", rep["verdict"] == "PASS", rep.get("fail"))

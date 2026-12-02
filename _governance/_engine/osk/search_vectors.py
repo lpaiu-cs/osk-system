@@ -140,6 +140,17 @@ def status(vault: Vault, idx: graph.Index | None = None) -> dict:
     return {"state": state, "model": MODEL, "documents": total, "indexed": indexed, "missing": missing, "size": size}
 
 
+_CORRUPT_SQLITE_CODES = {11, 26}  # SQLITE_CORRUPT, SQLITE_NOTADB
+
+
+def _is_corrupt_db_error(exc: sqlite3.DatabaseError) -> bool:
+    code = getattr(exc, "sqlite_errorcode", None)
+    if isinstance(code, int) and (code & 0xFF) in _CORRUPT_SQLITE_CODES:
+        return True
+    msg = str(exc).lower()
+    return "not a database" in msg or "malformed" in msg
+
+
 class VectorIndex:
     def __init__(self, vault: Vault, paths):
         self.path = vault.root / ".osk" / "search-vectors.sqlite3"
@@ -198,8 +209,8 @@ class VectorIndex:
             return self._refresh(db, digest, True)
 
     def _discard_corrupt_db(self):
-        for suffix in ("", "-wal", "-shm"):
-            p = Path(str(self.path) + suffix)
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            p = self.path.with_name(self.path.name + suffix)
             if p.exists():
                 p.unlink()
 
@@ -209,7 +220,9 @@ class VectorIndex:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             try:
                 titles, _, embedded = self._prepare_db(digest)
-            except sqlite3.DatabaseError:
+            except sqlite3.DatabaseError as exc:
+                if not _is_corrupt_db_error(exc):
+                    raise
                 self._discard_corrupt_db()
                 titles, _, embedded = self._prepare_db(digest)
         except (OSError, sqlite3.Error) as exc:

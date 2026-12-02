@@ -928,6 +928,18 @@ def _live_reverse_outside(vault: Vault, p: Path, cur_bytes: bytes,
     return (raw, node.id) if raw != cur_bytes else None
 
 
+def _verify_outside_boundary(vault: Vault, p: Path, alt_path: str | None,
+                             region_regs: set[str]) -> None:
+    for cand in (p, resolve_in_root(vault, alt_path) if alt_path else None):
+        if cand is None:
+            continue
+        other = set(approvals.containing_regions(vault, cand)) - region_regs
+        if other:
+            raise ValueError(
+                f"반려 저널 재개 중단 — 영역 밖 역참조가 다른 보호영역에 속함(저널 보존): "
+                f"{posix_rel(cand, vault.root)} ({', '.join(sorted(other))})")
+
+
 def _reconcile_outside_entry(vault: Vault, entry: dict,
                              renames: list[tuple[Path, Path]],
                              path_moves: list[tuple[Path, Path]] = (),
@@ -943,28 +955,46 @@ def _reconcile_outside_entry(vault: Vault, entry: dict,
         raise ValueError(
             f"반려 전 영역 밖 역참조 판독 실패 — 반려하지 않았다: {entry['path']} ({e})") from e
     old_b, new_b = entry["old_text"].encode("utf-8"), entry["new_text"].encode("utf-8")
-    cur_h = sha256_bytes(cur_bytes)
+    cur_h, expected_id = sha256_bytes(cur_bytes), entry.get("id") or ""
     if cur_h == entry["new_hash"]:
-        return p, old_b, new_b, entry.get("id", ""), False
+        return p, old_b, new_b, expected_id, False
+    try:
+        cur_node = contract.parse_bytes(p, cur_bytes)
+    except ValueError as e:
+        if expected_id:
+            raise ValueError(
+                f"반려 저널 재개 중단 — 영역 밖 역참조 노드 판독 불가(저널 보존): "
+                f"{posix_rel(p, vault.root)} ({e})") from e
+        return None, b"", b"", "", False
+    if expected_id and cur_node.id != expected_id:
+        raise ValueError(
+            f"반려 저널 재개 중단 — 영역 밖 역참조 노드 동일성 불일치(저널 보존): "
+            f"{posix_rel(p, vault.root)} (기대={expected_id}, 현재={cur_node.id})")
     if cur_h == entry["old_hash"]:
-        return p, old_b, new_b, entry.get("id", ""), True
+        return p, old_b, new_b, expected_id or cur_node.id, True
     live = _live_reverse_outside(vault, p, cur_bytes, renames, path_moves)
     return (p, cur_bytes, live[0], live[1], True) if live is not None else (None, b"", b"", "", False)
 
 
-def _apply_outside_journal(vault: Vault, ctx: dict, reg: str, *,
+def _apply_outside_journal(vault: Vault, d: Path, ctx: dict, reg: str, *,
                            rollback_on_fail: bool) -> dict[str, tuple[bytes, bytes]]:
     root_real = Path(os.path.realpath(vault.root))
+    region_regs = set(approvals.containing_regions(vault, d / "x.md"))
     renames = [(root_real / a, root_real / h) for a, h in ctx.get("renames") or ()]
     path_moves = [(root_real / a, root_real / h) for a, h in ctx.get("path_moves") or ()]
     unmove_map = {a: h for a, h in ctx.get("unmoves") or ()}
+    ops: list[tuple[Path, bytes, bytes, str, bool]] = []
+    for entry in ctx.get("outside") or ():
+        alt_path = unmove_map.get(entry["path"])
+        op = _reconcile_outside_entry(vault, entry, renames, path_moves, alt_path=alt_path)
+        if op[0] is None:
+            continue
+        if op[4]:
+            _verify_outside_boundary(vault, op[0], alt_path, region_regs)
+        ops.append(op)
     written: list[tuple[Path, bytes]] = []
     mech: dict[str, tuple[bytes, bytes]] = {}
-    for entry in ctx.get("outside") or ():
-        p, orig_b, new_b, nid, need_write = _reconcile_outside_entry(
-            vault, entry, renames, path_moves, alt_path=unmove_map.get(entry["path"]))
-        if p is None:
-            continue
+    for p, orig_b, new_b, nid, need_write in ops:
         if need_write:
             try:
                 nodefile.write_file(p, new_b)
@@ -987,7 +1017,7 @@ def _apply_revert_files(vault: Vault, d: Path, table: dict[str, str],
                         reg: str, base: str) -> dict | None:
     ctx, is_fresh = _merge_revert_journal(vault, d, reg, base, unmoves, staged)
     if ctx is not None:
-        ctx["outside_mech"] = _apply_outside_journal(vault, ctx, reg, rollback_on_fail=is_fresh)
+        ctx["outside_mech"] = _apply_outside_journal(vault, d, ctx, reg, rollback_on_fail=is_fresh)
     region_real = Path(os.path.realpath(d))
     leftover_dirs = {now_at.parent for now_at, home in unmoves if str(now_at.parent) != str(home.parent)}
     unmoves = _apply_case_only_dir_swaps(vault, ctx, unmoves, region_real)
