@@ -13,7 +13,7 @@ has **not** been measured yet is listed separately at the end.
 | [`search_paraphrase.py`](search_paraphrase.py) | BM25 vs. opt-in local hybrid search (`Ollama bge-m3:latest`) on exact, cross-lingual, paraphrase, and negative-control queries (`task_fixture.json`, 26 nodes) | [`results/search-paraphrase-20261202.json`](results/search-paraphrase-20261202.json) |
 | [`task_baseline.py`](task_baseline.py) | End-to-end agent execution on 7 fixed tasks over the public 26-node vault ([`task_fixture.json`](task_fixture.json)) using only OSK MCP tools and hooks | [v6.1 milestones](../docs/v6.1-milestones.md#과업의-기준선--에이전트를-돌려-잰다) (Korean) |
 | [`recall_shadow.py`](recall_shadow.py) | Replay of historical transcripts to measure search hit rates for nodes actually read or updated in each turn | [v6.1 milestones](../docs/v6.1-milestones.md#선제-회상의-기준선--기록으로-잰다) (Korean) |
-| [`bench_index.py`](bench_index.py) · [`paired_index.py`](paired_index.py) | Cold/warm `read_node`, `overview`, and `search` wall time at 5,000 and 25,000 synthetic nodes | [`results/index-20260922.csv`](results/index-20260922.csv), [`results/index-20261017-workers.csv`](results/index-20261017-workers.csv), [index report](../docs/performance-index.md) |
+| [`bench_index.py`](bench_index.py) · [`paired_index.py`](paired_index.py) | Cold/warm `read_node`, `overview`, and `search` wall time at 5,000 and 25,000 synthetic nodes (including `#454` persistent lexical BM25 cache) | [`results/lexical-index-20261203.json`](results/lexical-index-20261203.json), [`results/index-20260922.csv`](results/index-20260922.csv), [`results/index-20261017-workers.csv`](results/index-20261017-workers.csv), [index report](../docs/performance-index.md) |
 | [`bench_sync.py`](bench_sync.py) | Git synchronization daemon latency and throughput | [`results/sync-20260922.csv`](results/sync-20260922.csv), [sync report](../docs/performance-sync.md) |
 
 ---
@@ -80,12 +80,12 @@ Measured on one operator's live vault (`v6.0.0`, 2026-11-15/16, 376 Claude Code 
 Measured on Windows 11 / Ryzen 7 9800X3D / NTFS / Python 3.11.9
 ([`results/index-20260922.csv`](results/index-20260922.csv), [docs/performance-index.md](../docs/performance-index.md)):
 
-| Vault size | Cold `read_node` | Warm `read_node` | Warm `overview` | Cold `search` (BM25 build) | Warm `search` | `search` after non-node change |
-|---|---:|---:|---:|---:|---:|---:|
-| **5,000 nodes** | 68.6 ms | 16.8 ms | 27.7 ms | 1,974.4 ms | 32.9 ms | 63.8–75.2 ms |
-| **25,000 nodes** | 627.9 ms | 74.1 ms | 108.7 ms | 14,696.8 ms | 179.5 ms | 266.8–590.5 ms |
+| Vault size | Cold `read_node` | Warm `read_node` | Warm `overview` | Cold `search` (`#454` steady-state) | `search` after 1-node edit (`#454`) | Warm `search` | Process RSS (`#454`) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **5,000 nodes** | 68.6 ms | 16.8 ms | 27.7 ms | **147.5 ms** *(was 2,091.8 ms · 14.2×)* | **198.0 ms** *(was 2,230.7 ms · 1 parse)* | 35.5 ms | **88.4 MiB** *(was 205.1 MiB)* |
+| **25,000 nodes** | 627.9 ms | 74.1 ms | 108.7 ms | **787.5 ms** *(was 11,020.5 ms · 14.0×)* | **977.6 ms** *(was 11,741.5 ms · 1 parse)* | 156.6 ms | **170.5 MiB** *(was 746.4 MiB)* |
 
-- **Known remaining cost**: Lexical BM25 index is still built per process on first search (and rebuilt on node-body changes); persistent lexical indexing is deferred on the [v6 roadmap](../docs/v6-roadmap.md).
+- **One-time initial cache build** (`.osk/search-lexical.sqlite3`, [`results/lexical-index-20261203.json`](results/lexical-index-20261203.json)): `2.33 s` (`8.90 MiB`) at 5,000 nodes and `12.92 s` (`43.82 MiB`) at 25,000 nodes; subsequent process starts parse `0` unchanged files and auto-rebuild if corrupted.
 
 ---
 

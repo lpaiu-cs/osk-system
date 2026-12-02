@@ -389,6 +389,20 @@ class Index:
         말할 수 없다 — 쓰기는 거부하고 읽기 캐시는 접어 두지 않는다."""
         return not self.scan_errors
 
+    def stat_entries(self) -> list[tuple[Path, tuple, int, int, str]]:
+        """노드 파일 목록과 `(mtime_ns, size, reparse_target)` — 디렉토리 판독을 재사용한다."""
+        out = []
+        for p, kind in self._entries:
+            e = self._dirents.get(p)
+            try:
+                reparse = placement.is_reparse(e) if e is not None else p.is_symlink()
+                st = e.stat() if e is not None else p.stat()
+                target = str(p.resolve()) if reparse else ""
+            except OSError:
+                continue
+            out.append((p, kind, st.st_mtime_ns, st.st_size, target))
+        return out
+
     def candidates(self, name: str) -> list[Path]:
         """그 이름을 가진 노드 파일 **전부**(판독 여부 무관).
 

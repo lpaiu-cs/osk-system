@@ -14,9 +14,9 @@
   "broad_except": 0,
   "boundary_excepts": 43,
   "isolated_excepts": 44,
-  "oversize_functions": 102,
-  "excess_lines": 758,
-  "excess_branches": 840,
+  "oversize_functions": 101,
+  "excess_lines": 708,
+  "excess_branches": 818,
   "late_loads": 1
  },
  "upward_imports": {},
@@ -124,7 +124,7 @@
    22
   ],
   "osk.conversation_cite:_cite": [
-   44,
+   45,
    17
   ],
   "osk.conversation_cite:read_turns": [
@@ -431,13 +431,9 @@
    70,
    40
   ],
-  "osk.write:create_node_locked": [
-   99,
-   26
-  ],
   "osk.write:update_node_locked": [
-   71,
-   29
+   42,
+   18
   ],
   "scripts.hooks.claude_session_start:_checkout_cached": [
    29,

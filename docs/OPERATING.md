@@ -1,0 +1,93 @@
+# Operating & Troubleshooting Guide
+
+This is the concise English operational reference for running, checking, and troubleshooting an `osk-system` vault. For step-by-step first-time setup see [GETTING-STARTED.md](GETTING-STARTED.md); for the full Korean operator manual see [SETUP.md](SETUP.md); for the 1-page governance summary see [GOVERNANCE-SUMMARY.md](GOVERNANCE-SUMMARY.md).
+
+## 1. Vault layout at a glance
+
+```text
+<vault>/
+  00_Scope/                 Project-scoped knowledge (one cluster folder per scope)
+    Workbench/
+      _ledger/              Append-only operational ledgers (never edit by hand)
+      _scope_memory/        Shared per-scope memory notes (<= 1,500 chars each)
+  00_Domain/                Cross-project, domain-level knowledge
+  00_Person/                User-specific preferences, records, and personal context
+  _cited/                   Append-only cited conversation rounds (never returned by search)
+  _governance/              Governing documents + engine (_governance/_engine/)
+  .osk/                     Local, rebuildable device caches & config (not committed to Git)
+    search-lexical.sqlite3  Persistent lexical BM25 + centrality index (auto-maintained)
+    search-vectors.sqlite3  Opt-in local semantic vector index (Ollama bge-m3)
+```
+
+> **Rule of thumb:** Markdown files in `00_Scope/`, `00_Domain/`, `00_Person/`, `_cited/`, and `_governance/` are the source of truth. Anything inside `.osk/` is device-local and safely rebuildable.
+
+## 2. Everyday CLI commands
+
+Run commands from the vault root using the vault's `.venv` Python (`PYTHONPATH=_governance/_engine .venv/bin/python -m osk.cli <cmd>`, or on Windows PowerShell `$env:PYTHONPATH="_governance/_engine"; .venv\Scripts\python.exe -m osk.cli <cmd>`):
+
+### Daily core
+| Command | Purpose |
+|---|---|
+| `doctor` | Read-only check of harness MCP/hook registration, hook delivery, engine version, and fork readiness |
+| `doctor --vault` | Read-only check of vault health: pending migrations, validator status, search indexes, review backlog |
+| `doctor --migrate` | Plan and apply pending vault migrations (two-step confirm: exit code 2 to preview, re-run to apply) |
+| `status` | Summary of node count, protected region changesets, effective delegations, and update availability |
+| `search "<query>" [-k N]` | Lexical BM25 search (automatically combined with local `bge-m3` vectors if prepared) |
+| `search-index` | Prepare or refresh the opt-in local semantic vector index (requires local Ollama + `bge-m3`) |
+| `validate` | Run the full global validator suite (duplicate IDs, topology, ledgers, broken files, surface lint) |
+| `rechecks` | List nodes whose upstream evidence changed and need rechecking |
+| `rename <old> <new>` | Rename a node within its cluster and automatically rewrite incoming links and hub entries |
+| `update` | Check or apply an official `osk-system` release (delegates to `osk.update`) |
+
+### Governance & protection (`[user-only]`, interactive terminal)
+| Command | Purpose |
+|---|---|
+| `protect <region>` / `unprotect <region>` | Protect or unprotect a folder region |
+| `approve <region>` / `revert <region>` | Approve pending changesets into the accepted snapshot, or revert to the last accepted snapshot |
+| `validators [--activate\|--deactivate RULE]` | Inspect or toggle optional validator rules |
+| `roots show\|declare\|retire\|mount\|unmount` | Manage external file roots (declarations sync; local mount paths stay device-local) |
+| `routing show\|bind\|unbind\|primary\|keep` | Inspect or edit project-to-scope bindings and primary scope |
+
+### Workflow, automation & one-time migrations
+- **Workflow / automation:** `tidy` (settle evicted scope memory lines), `growth` (periodic Scope -> Domain review), `organization` (hub/reference cleanup), `integration` (conversation review queue), `fork doctor` (background fork readiness), `sm` (scope memory CLI).
+- **One-time migrations:** `raw migrate`, `evidence migrate`, `store-reconcile`.
+
+Run `python -m osk.cli --help` to see all layers and subcommands.
+
+## 3. Search & local indexes
+
+- **Persistent lexical index (`.osk/search-lexical.sqlite3`):** Built and incrementally updated automatically on `search`. Unchanged files are verified via `(path, mtime_ns, size, symlink target)` without reparsing Markdown, while racy-window writes are always re-checked. If the SQLite file is ever corrupted or deleted, the next search rebuilds it automatically (or falls back to in-memory BM25 if the filesystem is read-only).
+- **Opt-in local hybrid semantic search (`.osk/search-vectors.sqlite3`):** Requires local [Ollama](https://ollama.com/) with `ollama pull bge-m3`. Run `python -m osk.cli search-index` once; afterwards small edits refresh inline during search, and lexical top-3 order is always preserved while semantic matches fill up to top-8. Check status anytime with `doctor --vault`.
+
+## 4. MCP surface overview (13 tools)
+
+- **Read:** `search`, `read_node`, `read_cited`, `overview`, `run_validators`
+  - Start read-only memory questions with `search(session=...)`. Call `read_node` before applying rules/formats or quoting body details rather than relying on the 1-line `summary`.
+  - Call `overview(session=...)` once before the first write in a session (or when you need `clusters`, `hub_tree`, `open_cases`, or folded hook sections via `include`).
+- **Write:** `create_node` (requires prior `search` in the session), `update_node` (`old_text`/`new_text` anchor edit preferred; full `body` requires `expect_hash`), `rename_node`, `move_nodes`, `move_cluster`
+  - `drafter` is automatically trimmed and lowercased (e.g., `"GPT-5"` -> `"gpt-5"`); harness names like `"claude"` or `"codex"` are still rejected.
+  - `distill.sources` accepts either full `round_ref` paths or unambiguous short `cite_round` coordinates (e.g., `"3cb03a1b#1"`).
+  - Write validation collects all contract, topology, observation-line, and distillation violations in a single response (`violations`) so callers can fix everything in one retry.
+- **Cite & session state:** `cite_round` (returns `round_ref`, `coordinate`, and a copy-ready `observation_line` for `# 관측`), `scope_memory`, `record_candidate`.
+
+## 5. Troubleshooting
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `doctor` reports `전달 미확인` (delivery unconfirmed) | No session has called `overview(session=...)` yet since the last `SessionStart` hook ran | Normal for pure read-only sessions; trigger one write session or call `overview(session="<project>")` to verify hook delivery |
+| `StaleEngineError` on MCP write | The vault's engine was updated on disk while a long-lived MCP server process was still running | Restart the host / MCP server so it reloads the updated engine |
+| `create_node` rejected with `violations` | One or more contract/distillation rules failed (all violations are returned together) | Fix every listed violation in one retry; copy `observation_line` from `cite_round` for `# 관측` entries |
+| `search-index` or semantic search falls back to lexical | Ollama is offline, `bge-m3` is missing, or the model digest changed | Start Ollama, ensure `bge-m3` is pulled, and re-run `python -m osk.cli search-index` |
+| Corrupt local cache in `.osk/` | Power loss or interrupted write in `.osk/*.sqlite3` | Lexical cache auto-rebuilds on next `search`; for vectors re-run `osk.cli search-index` (or delete `.osk/search-*.sqlite3`) |
+| `validate` reports broken files or duplicate IDs | Manual edit created invalid YAML frontmatter or copied a node file | Fix the file's frontmatter or remove the duplicate copy after comparing contents; never edit ledgers under `_ledger/` |
+| Windows hook fails on paths with spaces or `& % $` | Shell quoting differences across Git Bash, PowerShell, and `cmd.exe` (especially Antigravity) | Move the vault to a plain path such as `C:/osk/my-vault` and re-run `setup.py --apply` |
+
+## 6. Updates & backups
+
+Your vault is a standard Git repository. Push to your own **private** remote before updating, then run:
+
+```bash
+PYTHONPATH=_governance/_engine .venv/bin/python -m osk.update --to <version> --apply
+```
+
+The first `--apply` previews the changeset and exits with code 2; re-running within one hour applies the update and updates the protected `_governance/` snapshot. Restart your AI host afterwards so MCP servers load the new engine. See [UPGRADING.md](UPGRADING.md) for version-specific migration notes.

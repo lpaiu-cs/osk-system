@@ -509,6 +509,95 @@ def test_decision4a_single_edit_and_schema_budget() -> None:
           v_edges.add_edges == {"derived-from": "ErgoSrc"} and v_edges.remove_edges is None)
 
 
+def test_issue455_normalization_batch_errors_and_cli_help() -> None:
+    from osk import cli_parser, evidence
+    from osk.harness import runs as hook_runs
+
+    tools = mcp_server.mcp._tool_manager._tools
+    pub = {t["name"]: t for t in mcp_server.published_tools()}
+
+    # 1) Drafter auto-normalization (trim + lowercase) while keeping schema pattern & harness rejection
+    c_model = tools["create_node"].fn_metadata.arg_model
+    check("create_node.drafter JSON 스키마 pattern 유지",
+          "pattern" in pub["create_node"]["inputSchema"]["properties"]["drafter"])
+    v_dr = c_model.model_validate({
+        "title": "DrafterNorm", "summary": "정규화 시험", "body": "본문", "drafter": "  GPT-5.6-Sol \n",
+    })
+    r_dr = mcp_server.create_node(
+        title=v_dr.title, summary=v_dr.summary, body=v_dr.body, drafter=v_dr.drafter, space="00_Scope/W1")
+    check("대문자·공백 drafter 자동 소문자 정규화 후 생성 성공",
+          r_dr.get("ok") is True and contract.parse(ROOT / r_dr["path"]).meta["drafter"] == "gpt-5.6-sol", r_dr)
+
+    v_har = c_model.model_validate({
+        "title": "DrafterHarness", "summary": "하네스 거부", "body": "본문", "drafter": "Claude",
+    })
+    r_har = mcp_server.create_node(
+        title=v_har.title, summary=v_har.summary, body=v_har.body, drafter=v_har.drafter, space="00_Scope/W1")
+    check("대문자 하네스명(Claude)은 정규화 후에도 하네스명 거부 유지",
+          r_har.get("ok") is False and any("하네스명" in v for v in r_har.get("violations", [])), r_har)
+
+    # 2) cite_round observation_line template + distill.sources short coordinate auto-resolution
+    cited = mcp_server.cite_round(conversation="claude/talk-bare-01", quote="첫 질문 알파")
+    obs_line = cited.get("observation_line", "")
+    check("cite_round가 evidence.LINE 형식의 복사 가능한 observation_line 반환",
+          cited.get("ok") is True and bool(evidence.LINE.match(obs_line)) and cited["coordinate"] in obs_line, cited)
+
+    r_coord = mcp_server.create_node(
+        title="ShortCoordDistill", summary="짧은 좌표 증류",
+        body=f"핵심 결론.\n\n# 관측\n\n{obs_line.replace('<보인 것>', '첫 질문 확인')}",
+        drafter="Claude-Sonnet-5-5", space="00_Scope/W1",
+        distill={"key": "k-short-coord-455", "sources": [cited["coordinate"]]})
+    check("distill.sources에 cite_round의 짧은 coordinate 전달 시 자동 해소 및 증류 완료",
+          r_coord.get("ok") is True and r_coord["distillation"]["status"] == "complete"
+          and contract.parse(ROOT / r_coord["path"]).meta["drafter"] == "claude-sonnet-5-5", r_coord)
+
+    # 3) Batch validation (fail-all, not fail-one) on create_node + distill
+    r_batch = mcp_server.create_node(
+        title="BatchCreateFail", summary="가" * 90,
+        body="주장\n\n# 관측\n- 2026-12-03 | bad | 지지 - wrong sep",
+        drafter="Claude", space="00_Scope/W1",
+        edges={"derived-from": "https://example.com"},
+        distill={"key": "k-batch-455", "sources": ["NoSuchSrcA", "native:claude:talk-bare-01:u-1", cited["coordinate"]]})
+    bv = "\n".join(r_batch.get("violations", []))
+    check("create_node+distill 다중 위반을 1회 호출에 일괄 반환(파일·저널 미생성)",
+          r_batch.get("ok") is False
+          and "sources[0]" in bv and "sources[1]" in bv
+          and "하네스명" in bv and "90자" in bv
+          and "형식이 다른 관측 줄" in bv and "derived-from은 노드만" in bv
+          and cited["coordinate"] in bv
+          and not (ROOT / "00_Scope/W1/BatchCreateFail.md").exists()
+          and distillation._load(VAULT, "k-batch-455") is None, r_batch)
+
+    # 4) Batch validation on update_node (missing expect_hash + long summary + malformed obs + bad edge)
+    r_ubatch = mcp_server.update_node(
+        name="DrafterNorm",
+        body="새 본문\n\n# 관측\n- bad obs line",
+        summary="나" * 88,
+        add_edges={"derived-from": "https://example.com"})
+    ubv = "\n".join(r_ubatch.get("violations", []))
+    check("update_node 다중 위반을 1회 호출에 일괄 반환",
+          r_ubatch.get("ok") is False
+          and "hash" in ubv and "88자" in ubv
+          and "형식이 다른 관측 줄" in ubv and "derived-from은 노드만" in ubv, r_ubatch)
+
+    # 5) Guidance clarity, CLI --help layering, and strict doctor overview semantics
+    check("MCP 도구 설명 명확화(read_node / search / observation_line)",
+          "read_node" in pub["search"]["description"]
+          and "search" in pub["overview"]["description"]
+          and "observation_line" in pub["cite_round"]["description"])
+    help_txt = cli_parser.build_parser().format_help()
+    check("osk --help 4계층 안내 포함 및 51개 하위 명령 유지",
+          all(lbl in help_txt for lbl in ("일상 핵심", "보호·통치", "작업·자동화", "이행·유지보수"))
+          and len(validate.cli_commands()[1]) == 51)
+    # search(session=...) must NOT record overview delivery for doctor
+    sess_key = "read-only-no-ov-455"
+    hook_runs.record_run(VAULT, "claude", "start", sess_key)
+    mcp_server.search("DrafterNorm", session=sess_key)
+    ov_after_search = hook_runs.read(VAULT).get("overview", {})
+    check("search(session=...) 호출이 doctor overview 전달 기록을 오염시키지 않음",
+          sess_key not in ov_after_search, ov_after_search)
+
+
 def main() -> int:
     _setup_vault()
     for fn in (test_common1_cite_round_scope_job_and_growth_text,
@@ -516,7 +605,8 @@ def main() -> int:
                test_common3_zero_byte_defenses_and_summary,
                test_common4_read_node_tolerant_quote_view,
                test_decision1_read_cited_ref_through_and_range,
-               test_decision4a_single_edit_and_schema_budget):
+               test_decision4a_single_edit_and_schema_budget,
+               test_issue455_normalization_batch_errors_and_cli_help):
         fn()
     rep = validate.run(VAULT, mcp_server.published_tools)
     check("전체 시나리오 뒤 검증기 PASS", rep["verdict"] == "PASS", rep.get("fail"))

@@ -170,6 +170,12 @@ def _apply_reused(out: dict, kept: dict, by: str, meta: dict, tdate: str | None,
         out["note_saved"] = False
 
 
+def _observation_line(out: dict) -> str:
+    """`# 관측` 절에 바로 복사해 넣을 수 있는 1줄 양식(#455)."""
+    day = out.get("turn_date") or core.now_kst()[:10]
+    return f"- {day} · `{out['coordinate']}` · 지지 — <보인 것>"
+
+
 def _cite(vault: Vault, p: Path, s: dict, harness: str, sid: str, quote, turn, note, session, space, user) -> dict:
     session = session or s["session"]
     # 인용 기록은 루트 `_cited/` 한 자리다(헌법 4조 3항) — 인용에 착지도 결속도 필요 없다. 훅이나
@@ -214,6 +220,7 @@ def _cite(vault: Vault, p: Path, s: dict, harness: str, sid: str, quote, turn, n
         out["supersedes"] = result["supersedes"]   # the turn's words changed since that citation
     if out["reused"]:
         _apply_reused(out, result["cited"], by, meta, tdate, note)
+    out["observation_line"] = _observation_line(out)
     return out
 
 
