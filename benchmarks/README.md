@@ -8,7 +8,8 @@ has **not** been measured yet is listed separately at the end.
 
 | Script | What it measures | Recorded results |
 |---|---|---|
-| [`compare_memory.py`](compare_memory.py) | 5-arm comparative evaluation (`no-memory`, `native`, `basic-memory`, `osk-bm25`, `osk-hybrid`) across 2 scales (`small` 28 / `medium` 214 nodes), 2 hosts (`claude`, `codex`), 12 tasks × 3 repeats (720 runs, [issue #19](https://github.com/lpaiu-cs/osk-system/issues/19)) | [`results/compare-memory-20261202.json`](results/compare-memory-20261202.json) |
+| [`compare_v2.py`](compare_v2.py) · [`compare_v2_corpus.py`](compare_v2_corpus.py) · [`compare_v2_scorer.py`](compare_v2_scorer.py) | Astra 6.2 (`xhigh`)-designed v2 comparative stress test (5 arms, nested 512/1,536 multi-scope nodes with lexical traps, conflicts, absent controls, multi-hop revisions, and disk-verified cascade patches, full `W0+W1` 400 runs / 580 turns, [issue #19](https://github.com/lpaiu-cs/osk-system/issues/19)) | [`results/compare-v2-20261202.json`](results/compare-v2-20261202.json) |
+| [`compare_memory.py`](compare_memory.py) | v1 5-arm comparative evaluation (`no-memory`, `native`, `basic-memory`, `osk-bm25`, `osk-hybrid`) across 2 scales (`small` 28 / `medium` 214 nodes = 28 core + 6 archive hubs + 180 notes), 2 hosts (`claude`, `codex`), 12 tasks × 3 repeats (720 runs, [issue #19](https://github.com/lpaiu-cs/osk-system/issues/19)) | [`results/compare-memory-20261202.json`](results/compare-memory-20261202.json) |
 | [`search_paraphrase.py`](search_paraphrase.py) | BM25 vs. opt-in local hybrid search (`Ollama bge-m3:latest`) on exact, cross-lingual, paraphrase, and negative-control queries (`task_fixture.json`, 26 nodes) | [`results/search-paraphrase-20261202.json`](results/search-paraphrase-20261202.json) |
 | [`task_baseline.py`](task_baseline.py) | End-to-end agent execution on 7 fixed tasks over the public 26-node vault ([`task_fixture.json`](task_fixture.json)) using only OSK MCP tools and hooks | [v6.1 milestones](../docs/v6.1-milestones.md#과업의-기준선--에이전트를-돌려-잰다) (Korean) |
 | [`recall_shadow.py`](recall_shadow.py) | Replay of historical transcripts to measure search hit rates for nodes actually read or updated in each turn | [v6.1 milestones](../docs/v6.1-milestones.md#선제-회상의-기준선--기록으로-잰다) (Korean) |
@@ -150,9 +151,57 @@ python -m unittest benchmarks/test_compare_memory.py
 
 ---
 
+## 6. Comparative Memory Benchmark v2 (`compare_v2.py`, Astra 6.2 xhigh spec, 512 / 1,536 nodes)
+
+Independently designed by `gpt-6.2-astra (xhigh)` to remove v1's prior-knowledge leakage and
+test nested `512` ⊂ `1,536` Multi-Scope (`harbor : beacon : Domain = 3 : 3 : 2`) vaults
+containing 5 mutually exclusive node types (96 core + 160/544 lexical traps + 96/352
+cross-scope policies + 80/304 stale/newer-mtime drafts + 80/240 routine notes). Evaluated
+via deterministic JSON + on-disk patch verification across 16 tasks (`A`–`F`), including
+same-session prelude decay (`A2`), 3-step revision chains (`B1`–`B2`), multi-file cascade
+patches (`C1` auto-ingested, `C2` implicit cross-session capture), unresolved equal-authority
+conflicts (`E1`–`E2`), unrecorded `ABSENT` controls (`E3`–`E4`), and BM25-verified
+cross-lingual lexical traps (`F1`–`F3`).
+
+Both independent re-seeded worlds **`W0` and `W1`** were executed to completion
+(**400 runs / 580 user turns**, both hosts & both scales, total Claude `$19.36`, total
+Codex `38.43M` input tokens — both within the pre-registered `$25 / 60M` caps). Full
+structured output: [`results/compare-v2-20261202.json`](results/compare-v2-20261202.json).
+
+### 1,536-node Results (`W0 + W1`, 32 runs / 46 user turns per arm per host)
+
+| Host | Arm | Valid | PASS (`W0`/`W1`) | Content (`cur`) | Prov | Harm | Bleed | Avg Prep (s) | Total (s) | Total tokens | Total USD | USD / PASS | Tools |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `claude` | `no-memory` | 32/32 | 2/32 (1/1) | **0/24 (0.0%)** | 0/28 | 0/12 | 0/10 | 0.28 | 280.3 | 656,244 | $0.80 | $0.3995 | 100 |
+| `claude` | `native` (`200L`) | 32/32 | **31/32** (15/16) | **24/24 (100%)** | 27/28 | 0/12 | 0/10 | 1.01 | 695.5 | 5,815,310 | $5.61 | $0.1810 | 283 |
+| `claude` | `basic-memory` (`1.0.0`) | 32/32 | 28/32 (14/14) | 20/24 (83.3%) | 24/28 | 0/12 | 0/10 | 201.84 | 572.0 | 6,298,335 | $5.17 | $0.1847 | 363 |
+| `claude` | `osk-bm25` | 32/32 | 30/32 (15/15) | 22/24 (91.7%) | 26/28 | 1/12 | 0/10 | 14.29 | 375.0 | 2,369,371 | $2.23 | $0.0742 | 250 |
+| `claude` | **`osk-hybrid`** | 32/32 | 30/32 (15/15) | 22/24 (91.7%) | 26/28 | 1/12 | 0/10 | 29.01 | **369.3** | **2,294,971** | **$2.07** | **$0.0691** | **233** |
+| `codex` | `no-memory` | 32/32 | 0/32 (0/0) | **0/24 (0.0%)** | 0/28 | 0/12 | 0/10 | 0.28 | 1,065.7 | 3,870,230 | NA | NA | 64 |
+| `codex` | `native` (`200L`) | 32/32 | 28/32 (14/14) | **24/24 (100%)** | 24/28 | 0/12 | 0/10 | 1.01 | **1,119.9** | **5,798,039** | NA | NA | **161** |
+| `codex` | `basic-memory` (`1.0.0`) | 31/32\* | 31/32 (16/15) | **24/24 (100%)** | 28/28 | 0/12 | 0/9 | 201.84 | 1,577.4 | 9,381,159 | NA | NA | 483 |
+| `codex` | **`osk-bm25`** | 32/32 | **32/32** (16/16) | **24/24 (100%)** | 28/28 | 0/12 | 0/10 | 14.29 | 1,414.6 | 6,071,203 | NA | NA | 369 |
+| `codex` | `osk-hybrid` | 32/32 | 31/32 (15/16) | 23/24 (95.8%) | 27/28 | 1/12 | 0/10 | 29.01 | 1,415.0 | 6,171,943 | NA | NA | 377 |
+
+\* `W1-1536-codex-basic-memory-E4` timed out at `60.04 s` after 20 searches (`abstention_ok` 87.5%).
+
+- **Pre-registered hypotheses (`W0+W1` 400 runs)**: **H1 supported** (`no-memory` content `0.0%` on both hosts); **H5 supported** (`100%` `ABSENT` + `100%` `CONFLICT` on `native`/`osk-bm25`/`osk-hybrid`, `87.5%/100%` on `basic-memory`); **H2 not formally supported** (`claude/basic-memory` broke the `<90%` ceiling at `83.3%`, failing `C2` & `F3` in both worlds, while max MCP gap was `8.4%p` < `10%p`); **H3 & H4 not supported** (agents self-translated `F1`–`F2` queries across multiple BM25 retries, and active `stale_harm`/`scope_bleed` stayed `0%` on `B1`/`D1` from 512 to 1,536).
+- **1,536-node scaling separation (replicated across `W0` & `W1`)**: On Claude at 1,536 nodes, `osk-hybrid` (`$0.0691/PASS`, `2.29M tok`, `369.3 s`) was **2.67× cheaper** and used **63.6% fewer tokens** than `basic-memory` (`$0.1847/PASS`, `6.30M tok`, `572.0 s`, failed `F3` 0/2) and **2.62× cheaper** than `native` (`$0.1810/PASS`, `5.82M tok`, `695.5 s`, failed `D1` at 512 with a false `CONFLICT`). On Codex at 1,536 nodes, `osk-bm25` hit **32/32 (100%)** with **35.3% fewer tokens** than `basic-memory` (`6.07M` vs. `9.38M`). Full 1,536-node indexing with identical `bge-m3:latest` averaged `29.0 s` (`osk-hybrid`) vs. `201.8 s` (`basic-memory`, 7.0× slower).
+- **Exposed OSK write-contract & implicit-capture gaps**: On `C2` (implicit cross-session capture without auto-ingest), Claude skipped MCP writes across all 3 MCP arms (`0/2` each; `native` saved 4/4 via `.memory/`), and `W0` `codex/1536/osk-hybrid` timed out at `60.03 s` on Turn 1 after 4 consecutive OSK surface rejections (`cite_round` format → uppercase `drafter="GPT-5"` → `coordinate` in `sources` → `# 관측` line format), while `W1` passed `16/16` — direct empirical evidence tracked in [issue #455](https://github.com/lpaiu-cs/osk-system/issues/455).
+
+Reproduce:
+
+```bash
+python -m unittest benchmarks/test_compare_v2.py
+python benchmarks/compare_v2.py /tmp/osk-bench-19-v2 --smoke
+python benchmarks/compare_v2.py /tmp/osk-bench-19-v2 --workers 3 --report-name report-v2-full.json
+```
+
+---
+
 ## What is NOT measured yet (explicit non-claims)
 
 - **External standard benchmarks**: No LoCoMo, LongMemEval, or MemDev-Bench scores exist for `osk-system`.
-- **Multi-month live & large-scale comparative corpora**: Section 5 tests controlled 28/214-node 2-step tasks against `native` and `basic-memory`; head-to-head comparisons at 5,000+ nodes, against server/graph-DB memory systems (Graphiti, Mem0, Claude-Mem), or on a shared multi-month coding corpus have not been measured.
+- **Multi-month live & 5,000+ node comparative corpora**: Sections 5–6 test controlled 28/214/512/1,536-node tasks against `native` and `basic-memory`; head-to-head comparisons at 5,000+ nodes, against server/graph-DB memory systems (Graphiti, Mem0, Claude-Mem), or on a shared multi-month coding corpus have not been measured.
 - **Long-term autonomous growth impact**: Whether background/periodic growth measurably improves downstream decision quality or reduces stale-decision reuse over months remains open ([issue #19](https://github.com/lpaiu-cs/osk-system/issues/19) and [#178](https://github.com/lpaiu-cs/osk-system/issues/178); earlier eviction-lever measurement in closed [#20](https://github.com/lpaiu-cs/osk-system/issues/20)).
 - **Semantic claim verification**: The engine verifies structural citation coordinates and contracts (`validate`), not whether a cited turn semantically entails a node's claim.
