@@ -137,9 +137,11 @@ def subscription_env() -> dict:
     env = dict(os.environ, OSK_GROWTH_WORKER='1')
     for key in ('OPENAI_API_KEY', 'CODEX_API_KEY', 'OPENAI_BASE_URL', 'ANTHROPIC_API_KEY',
                 'ANTHROPIC_AUTH_TOKEN', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'CLAUDECODE', 'CLAUDE_CODE_SIMPLE',
-                # Desktop host auth channel; the fork uses only its own claude.ai login.
+                # Desktop host auth channels; workers use only their own subscription login.
                 'CLAUDE_CODE_SDK_HAS_HOST_AUTH_REFRESH', 'CLAUDE_CODE_MESSAGING_SOCKET',
-                'CLAUDE_CODE_MESSAGING_TOKEN', 'CLAUDE_CODE_HOST_SESSION_ID'):
+                'CLAUDE_CODE_MESSAGING_TOKEN', 'CLAUDE_CODE_HOST_SESSION_ID',
+                'ANTIGRAVITY_LS_ADDRESS', 'ANTIGRAVITY_CSRF_TOKEN',
+                'ANTIGRAVITY_CONVERSATION_ID', 'ANTIGRAVITY_LS_VERSION'):
         env.pop(key, None)
     # Desktop sets the first-party default; any other endpoint is kept and refused.
     if env.get('ANTHROPIC_BASE_URL', '').rstrip('/') == 'https://api.anthropic.com':
@@ -325,13 +327,22 @@ def record_containment_breach(vault: Vault, harness: str, version: str | None,
     """Persist a harness-level containment breach so future executions fail closed."""
     entry = {'version': version, 'tools': list(tools), 'at': time.time(), 'reason': reason}
     path = containment_path(vault)
-    with core.mutation_lock(vault):
-        try:
-            data = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
-        except (OSError, ValueError):
+    # Use device_lock (no engine-epoch _fence) so an update mid-run cannot drop the kill switch.
+    with core.device_lock(vault):
+        corrupted = False
+        if path.exists():
+            try:
+                data = json.loads(path.read_text(encoding='utf-8'))
+            except (OSError, ValueError):
+                data, corrupted = None, True
+            if not isinstance(data, dict):
+                data, corrupted = None, True
+        else:
             data = {}
-        if not isinstance(data, dict):
-            data = {}
+        if corrupted:
+            data = {h: {'version': None, 'tools': [], 'at': entry['at'],
+                        'reason': f'{h} fork containment state was corrupted; use in-session review'}
+                    for h in adapters.fork_names()}
         data[harness] = entry
         core.atomic_write(path, json.dumps(data, ensure_ascii=False, indent=2).encode('utf-8'))
     return entry

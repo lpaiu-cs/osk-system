@@ -520,6 +520,18 @@ def _execute_cluster_rename(vault: Vault, idx, src: Path, hub_node: contract.Nod
             **report, "dangling": node_checks.dangling_of(vault, new_hub, new_node.meta, new_node.body, idx)}
 
 
+def _cluster_inside(idx, sdir: Path) -> list[tuple[Path, tuple]]:
+    try:
+        inside = idx.entries_under(sdir)
+    except ValueError as exc:
+        raise WriteError(str(exc)) from None
+    dup_in = [nid for p, _k in inside if (nid := idx.node(p).id) and nid in idx.dup_ids]
+    if dup_in:
+        raise WriteError("군집 안에 중복 id 노드가 있어 이동·개명하지 않았다",
+                         [f"{nid}: {idx.dup_ids[nid]}" for nid in sorted(set(dup_in))])
+    return inside
+
+
 def move_cluster(vault: Vault, name: str, dest_parent: str | None = None,
                  new_name: str | None = None, *, _seen: dict | None = None) -> dict:
     """하위 군집을 폴더째 이동하거나 개명한다(둘 중 하나 이상 필수, 동시 수행 허용).
@@ -545,13 +557,13 @@ def move_cluster(vault: Vault, name: str, dest_parent: str | None = None,
         if not moving_parent and not renaming:
             if dest_parent is not None and new_name is None:
                 raise WriteError(f"이미 그 자리다: {posix_rel(sdir, vault.root)}")
-            inside = [(p, k) for p, k in idx.nodes.values() if sdir in p.parents]
+            inside = _cluster_inside(idx, sdir)
             return {"ok": True, "no_change": True, "cluster": sdir.name, "name": src.stem,
                     "id": hub_node.id, "path": posix_rel(sdir, vault.root),
                     "new_hash": sha256_file(src), "nodes": len(inside), "hub_links": []}
         target_dir, case_only_dir, case_only_hub = _check_cluster_target(
             vault, src, hub_node, sdir, ddir, target_name, moving_parent, renaming, idx)
-        inside = [(p, k) for p, k in idx.nodes.values() if sdir in p.parents]
+        inside = _cluster_inside(idx, sdir)
         if cluster_gate.pinned(vault, posix_rel(sdir, vault.root), posix_rel(ddir, vault.root),
                                *(idx.node(p).id for p, _k in inside),
                                subtree=posix_rel(sdir, vault.root)):
@@ -1025,9 +1037,13 @@ def _scan_uncovered_backlinks(vault: Vault, idx, plan: dict, dst: Path, already:
     extra_rules = _rules_from_dicts(plan.get("child_path_rules"))
     tokens = list(dict.fromkeys((old_stem, unicodedata.normalize("NFC", old_stem),
                                  unicodedata.normalize("NFD", old_stem))))
+    dst_regions = set(approvals.containing_regions(vault, dst))
     for p in idx.mentioning(tokens):
         rel = posix_rel(p, vault.root)
         if rel in already or graph.same_file(p, dst):
+            continue
+        if set(approvals.containing_regions(vault, p)) != dst_regions:
+            unrewritten.append({"name": p.stem, "path": rel, "reason": "protected_boundary"})
             continue
         path_only = dup_rem and not (direct_hub is not None and graph.same_file(p, direct_hub))
         status, info, ambig = _apply_live_backlink(

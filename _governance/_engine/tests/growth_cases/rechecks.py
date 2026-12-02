@@ -1107,4 +1107,31 @@ class RecheckCases:
             assert D.status(VAULT, 'fork-dedup-target')['status'] == 'complete', D.status(VAULT, 'fork-dedup-target')
             assert D.status(VAULT, 'fork-dedup-down')['status'] == 'complete', D.status(VAULT, 'fork-dedup-down')
             assert em.dedup_plan(VAULT) == []
+            # Independent audit regressions:
+            # 1) carry_date_fix records rename_snapshots for protected-region revert recovery.
+            from osk import distillation_store as ds
+            j_target = ds.load(VAULT, 'fork-dedup-target')
+            assert j_target and j_target.get('rename_snapshots'), j_target
+            # 2) Unifying a v6.1 no-turn-date fork line (with stale review day) onto a v6.2 kept_coord
+            #    aligns its date to kept_coord's turn_date so validate passes immediately.
+            uid3 = '77777777-8888-9999-aaaa-bbbbbbbbbbbb'
+            usha3 = core.sha256_bytes(b'fork stale day question')
+            p_c = raw.record_path(VAULT, None, 'claude-c3333333' + '0' * 24)
+            p_d = raw.record_path(VAULT, None, 'claude-d4444444' + '0' * 24)
+            raw.write_raw(VAULT, p_c, raw.round_block(1, 'fork stale day question', 'a', cited={
+                'harness': 'claude', 'conversation': 'conv-c', 'turn': uid3, 'user_by': 'engine',
+                'user_sha256': usha3, 'turn_date': '2026-11-01'}))
+            raw.write_raw(VAULT, p_d, raw.round_block(1, 'fork stale day question', 'b', cited={
+                'harness': 'claude', 'conversation': 'conv-d', 'turn': uid3, 'user_by': 'engine',
+                'user_sha256': usha3}))  # no turn_date (simulates v6.1 record whose transcript is gone)
+            recs2 = raw.Records(VAULT)
+            cc = raw.coordinate(VAULT, p_c, 1, recs2)
+            cd = raw.coordinate(VAULT, p_d, 1, recs2)
+            write.create_node(VAULT, 'ForkDateSyncNode', 'date sync',
+                              f'Claim.\\n\\n# 관측\\n\\n- 2026-11-01 · `{cc}` · 지지 — from C\\n- 2026-11-05 · `{cd}` · 조건 — stale day from D',
+                              'gpt-6-astra', space='00_Scope/W1')
+            em.dedup_apply(VAULT)
+            synced = contract.parse(VAULT.root / '00_Scope/W1/ForkDateSyncNode.md').body
+            assert f'- 2026-11-01 · `{cc}` · 조건 — stale day from D' in synced, synced
+            assert '2026-11-05' not in synced, synced
         """)

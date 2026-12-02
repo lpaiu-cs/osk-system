@@ -264,6 +264,24 @@ def _doctor_auth(harness: str, cli: str, folder: str | None, env: dict):
         'loggedIn', 'authMethod', 'apiProvider', 'subscriptionType')}}
 
 
+def _doctor_endpoint(harness: str, env: dict) -> dict:
+    if harness == 'antigravity':
+        return {'GEMINI_API_KEY': 'dropped for forks' if os.environ.get('GEMINI_API_KEY') else 'unset',
+                'GOOGLE_API_KEY': 'dropped for forks' if os.environ.get('GOOGLE_API_KEY') else 'unset',
+                'modelProvider': 'pinned to subscription ("")',
+                'containment': 'isolated sandbox PreToolUse gate + request-review --settings'}
+    base = os.environ.get('ANTHROPIC_BASE_URL')
+    return {'ANTHROPIC_BASE_URL': _shown(base), 'fork': (
+        'unset' if not base else 'kept; forks refuse it' if env.get('ANTHROPIC_BASE_URL')
+        else 'first-party default; dropped for forks')}
+
+
+def _doctor_source_keys(harness: str) -> tuple[str, ...]:
+    if harness == 'codex':
+        return ('cli_version', 'model', 'model_provider', 'effort', 'approval_policy', 'approvals_reviewer', 'sandbox_policy')
+    return ('model',) if harness == 'antigravity' else ('version', 'model', 'permission_mode')
+
+
 def doctor(vault: Vault, harness: str, sid: str | None = None, transcript: str | None = None) -> dict:
     """Read-only `fork doctor`: check()'s verdict plus the local facts behind it; no state writes."""
     if transcript and not sid:
@@ -288,8 +306,7 @@ def doctor(vault: Vault, harness: str, sid: str | None = None, transcript: str |
     if transcript and Path(transcript).exists():
         source = fact('source', lambda: profile(vault, transcript, harness, sid))
     if source:
-        keys = (('cli_version', 'model', 'model_provider', 'effort', 'approval_policy', 'approvals_reviewer',
-                 'sandbox_policy') if harness == 'codex' else ('version', 'model', 'permission_mode'))
+        keys = _doctor_source_keys(harness)
         report['source'] = {**{k: source.get(k) for k in keys}, 'finals': len(source['finals']),
                             'active': source['active']}
         cwd = source.get('cwd') or cwd
@@ -319,10 +336,7 @@ def doctor(vault: Vault, harness: str, sid: str | None = None, transcript: str |
         report['provider'] = {'profile': config.get('profile'), 'config': config.get('model_provider'),
                               'fork': 'openai'}
     else:
-        base = os.environ.get('ANTHROPIC_BASE_URL')
-        report['endpoint'] = {'ANTHROPIC_BASE_URL': _shown(base), 'fork': (
-            'unset' if not base else 'kept; forks refuse it' if env.get('ANTHROPIC_BASE_URL')
-            else 'first-party default; dropped for forks')}
+        report['endpoint'] = _doctor_endpoint(harness, env)
     report['cwd'] = {'path': cwd, 'exists': bool(folder)}
     if folder:
         fact('git', lambda: worker_preflight.git_worktree(cwd, env), report['cwd'])

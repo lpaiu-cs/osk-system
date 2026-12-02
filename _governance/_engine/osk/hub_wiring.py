@@ -33,11 +33,13 @@ def _matches_moved(vault: Vault, raw_target: str, moved_stems: set[str],
     if "/" not in base:
         return base if base in moved_stems else None
     p = resolve_in_root(vault, base)
-    if p is None:
+    root_real = Path(os.path.realpath(vault.root))
+    if p is None or Path(os.path.realpath(p)) == root_real:
         return None
-    cands = (p, p.with_name(p.name + ".md"))
+    cands = [(Path(os.path.realpath(c)), c) for c in (p, p.with_name(p.name + ".md"))]
     for stem, (old_real, old_rel) in moved_paths.items():
-        if any(Path(os.path.realpath(c)) == old_real or posix_rel(c, vault.root) == old_rel for c in cands):
+        if any(cr == old_real or (cr.is_relative_to(root_real) and posix_rel(cr, root_real) == old_rel)
+               for cr, _ in cands):
             return stem
     return None
 

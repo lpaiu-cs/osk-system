@@ -96,7 +96,7 @@ hooks prompt it.
    which it holds in context, together with the shared memory and distills what
    will last into nodes. It cites only the turns a node needs as evidence: the
    engine copies your words from the transcript into `_cited/`, and the node's
-   `derived-from` points to that round. A conversation that ends before its
+   `# 관측` (observation) section points to that round. A conversation that ends before its
    review is picked up later by the batch growth run, which reads only its
    unreviewed turns from the transcript on this device.
 3. **Connect and organize.** A node about the same claim is updated, not
@@ -256,16 +256,16 @@ PYTHONPATH=_governance/_engine .venv/bin/python -m osk.cli search "project decis
 Automatic capture and periodic integration currently have adapters for **Codex and
 Claude Code (Grade A)**, and **Kiro and Antigravity (Grade B)**.
 KV-cache-preserving background subscription forks are for Codex and Claude Code only.
-Antigravity runs background conversation review via `agy` CLI in v6.2 (without parent
-KV-cache inheritance, avoiding active-session context pollution) and falls back to
-in-session integration at turns 9 and 15 when `agy` is unavailable; it also has a
-Windows `cmd /c` path-quoting constraint. Kiro integrates in-session at turns 9 and 15.
+Antigravity runs isolated fresh-session background conversation review via `agy` CLI in v6.2
+(without parent KV-cache inheritance, avoiding active-session context pollution) and falls back
+to in-session integration at turns 9 and 15 when `agy` is unavailable or fails version, source-model,
+or containment checks; it also has a Windows `cmd /c` path-quoting constraint. Kiro integrates in-session at turns 9 and 15.
 Being able to call MCP tools from another client does not mean session hooks or
 autonomous knowledge growth are connected.
 
 | Runtime conditions | Conversation review path |
 |---|---|
-| Supported hooks and subscription CLI; authentication and version checks pass | A background fork using the same harness and model after every **9 successful final-answer Stop events** |
+| Supported hooks and subscription CLI; authentication, version, and containment checks pass | A background review using the same harness and model after every **9 successful final-answer Stop events** (fork on Codex/Claude; isolated fresh session on Antigravity) |
 | CLI unavailable or unconfigured; login, subscription, version, or permission checks fail; Codex task directory is neither a Git worktree nor a trusted Codex project; the last two fork reviews did not finish (the fork is tried again a day later) | A **review warning** and in-session integration at **input turns 9 and 15** (UserPromptSubmit; PreInvocation on Antigravity) |
 | Harness without an adapter | No guarantee of automatic capture, counting, or fallback; integration and verification are still required |
 
@@ -307,11 +307,14 @@ execution, and failure fallbacks.
   instead, so it neither receives nor writes the other's Scope memory. Folders
   outside Git, repositories without commits and shallow clones have no identity
   and still share by folder name.
-- **Background reviews inherit the source session's permissions.** A
+- **Codex and Claude fork reviews inherit the source session's permissions.** A
   subscription fork review runs unattended with the reviewed session's own
-  Claude Code permission mode, or Codex approval and sandbox policy. This is by
+  Claude Code permission mode, or Codex approval and sandbox policy (non-OSK
+  tool calls are blocked by `PreToolUse` hooks and post-hoc auditing). This is by
   design. The fork carries that conversation as its context, including any
-  untrusted text it contains.
+  untrusted text it contains. Antigravity `agy` background reviews run in an
+  isolated fresh session under `request-review` + a `PreToolUse` gate restricted
+  to OSK MCP tools.
 - **Node bodies are not secret-filtered.** This is by design. The secret filter
   covers cited records, Scope memory, and writes distilled from cited records.
   Keep secrets out of notes: they are committed and synchronized.

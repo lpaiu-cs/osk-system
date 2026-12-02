@@ -330,6 +330,18 @@ class Index:
         self.parse_all()
         return self._nodes
 
+    def entries_under(self, directory: Path) -> list[tuple[Path, tuple]]:
+        """`directory` 아래의 모든 노드 `(경로, 소속)` — 동명(duplicate-stem) 노드를 덮어쓰지 않는다."""
+        self.parse_all()
+        out = []
+        for p, k in self._entries:
+            if directory in p.parents:
+                if p in self._failed:
+                    rel = p.relative_to(self.vault.root).as_posix()
+                    raise ValueError(f"군집 안 노드 판독 실패: {rel} ({self._failed[p]})")
+                out.append((p, k))
+        return out
+
     @property
     def by_id(self) -> dict[str, tuple[Path, tuple]]:
         """id → 노드 (derived-from 해석). 동일성의 정본은 id다.

@@ -173,6 +173,7 @@ class Adapter:
     fork_cli = ""    # 백그라운드 검토 워커 CLI 이름 (비어 있으면 cli와 같다)
     verified = ""    # 훅 입출력·전사 형식을 확인한 가장 새 판
     fork = False     # 구독 fork(`osk.response_growth`)를 지원하는가
+    fork_inherits_context = True  # 백그라운드 검토 워커가 원대화 문맥(KV 캐시)을 이어받는가
     guide = ""       # 안내서(GETTING-STARTED)에서 훅을 등록하는 단계
     reload = ""      # 등록했는데 이 기기에서 돌지 않았을 때 사용자가 할 일
     events = {"start": "SessionStart", "input": "UserPromptSubmit", "stop": "Stop"}

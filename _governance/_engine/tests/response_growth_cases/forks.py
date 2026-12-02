@@ -1178,4 +1178,52 @@ class ForkCases:
                 import scripts.hooks.claude_session_start as hook_start
                 blocks, _ident = hook_start.capture_blocks(VAULT, other_env, 'proj', startup=True)
                 assert any(b.name == 'warning' and 'run_command' in b.text for b in blocks), [b.text for b in blocks]
+                # P2 regression: scope_job=None still blocks breached agy/CLAUDE_FORK_SETTINGS commands.
+                g_none = growth._fork_containment_blocked(VAULT, None, ag_cmd)
+                assert g_none is not None and g_none['state'] == 'blocked', g_none
+
+            # 6. Independent audit regressions:
+            # 6a) Antigravity cold-start stop review gets _TURNS_ENDED (not _TURNS_IN_CONTEXT).
+            ag_prompt = growth.prompt(VAULT, {'work_context': 'stop:W1', 'scope_jobs': [job],
+                                              'candidates': [], 'organization_jobs': [],
+                                              'eviction_jobs': [], 'recheck_jobs': []})
+            assert 'you were forked from' not in ag_prompt and 'read_cited(ref=' in ag_prompt, ag_prompt[:400]
+            cl_prompt = growth.prompt(VAULT, {'work_context': 'stop:W1',
+                                              'scope_jobs': [{**job, 'harness': 'claude'}],
+                                              'candidates': [], 'organization_jobs': [],
+                                              'eviction_jobs': [], 'recheck_jobs': []})
+            assert 'you were forked from' in cl_prompt, cl_prompt[:400]
+            # 6b) subscription_env strips Antigravity LS RPC tokens & Gemini API keys.
+            with patch.dict(os.environ, {'ANTIGRAVITY_LS_ADDRESS': '127.0.0.1:9999',
+                                         'ANTIGRAVITY_CSRF_TOKEN': 'tok',
+                                         'ANTIGRAVITY_CONVERSATION_ID': 'cid',
+                                         'ANTIGRAVITY_LS_VERSION': '2.36.0',
+                                         'GEMINI_API_KEY': 'gk', 'GOOGLE_API_KEY': 'gak'}):
+                senv = worker_preflight.subscription_env()
+                for secret_k in ('ANTIGRAVITY_LS_ADDRESS', 'ANTIGRAVITY_CSRF_TOKEN',
+                                 'ANTIGRAVITY_CONVERSATION_ID', 'ANTIGRAVITY_LS_VERSION',
+                                 'GEMINI_API_KEY', 'GOOGLE_API_KEY'):
+                    assert secret_k not in senv, secret_k
+            # 6c) Corrupted fork-containment.json preserves fail-closed for ALL fork harnesses on write.
+            worker_preflight.containment_path(VAULT).write_text('{broken json', encoding='utf-8')
+            worker_preflight.record_containment_breach(VAULT, 'antigravity', '1.5.21', ['run_command'], 'ag breach')
+            assert worker_preflight.containment_breach(VAULT, 'antigravity') is not None
+            assert worker_preflight.containment_breach(VAULT, 'claude') is not None
+            assert worker_preflight.containment_breach(VAULT, 'codex') is not None
+            # 6d) fork doctor --harness antigravity reports Gemini/containment endpoint, not ANTHROPIC_BASE_URL.
+            with patch.object(worker_preflight.subprocess, 'run', side_effect=agy_query(ag.fork_verified)):
+                doc = rg.doctor(VAULT, 'antigravity')
+            assert 'ANTHROPIC_BASE_URL' not in doc['endpoint'] and 'GEMINI_API_KEY' in doc['endpoint'], doc
+            # 6e) OSK_GROWTH_WORKER=1 emits `{}` for Antigravity hook payloads only (not ambient env alone).
+            start_script = Path(rg.__file__).resolve().parents[1] / 'scripts' / 'hooks' / 'claude_session_start.py'
+            ag_sil = subprocess.run([sys.executable, str(start_script)],
+                                    input=json.dumps({'conversationId': 'ag-worker-1'}),
+                                    text=True, capture_output=True, timeout=15,
+                                    env={**os.environ, 'OSK_GROWTH_WORKER': '1'})
+            assert ag_sil.returncode == 0 and ag_sil.stdout == '{}', (ag_sil.stdout, ag_sil.stderr)
+            other_sil = subprocess.run([sys.executable, str(start_script)],
+                                       input='{}', text=True, capture_output=True, timeout=15,
+                                       env={**os.environ, 'OSK_GROWTH_WORKER': '1',
+                                            'ANTIGRAVITY_CONVERSATION_ID': 'ambient-shell'})
+            assert other_sil.returncode == 0 and other_sil.stdout == '', (other_sil.stdout, other_sil.stderr)
         ''')

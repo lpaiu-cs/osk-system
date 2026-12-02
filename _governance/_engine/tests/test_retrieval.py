@@ -419,6 +419,10 @@ def read_checks():
     once = search_mod.expand_preview(lazy_idx, '- [[Selective read]]')
     assert once == '- [[Selective read]](: Read fixture)' and not lazy_idx._all_parsed
     assert search_mod.expand_preview(lazy_idx, once) == once
+    # Code spans and fenced code blocks are never expanded in derived preview.
+    code_sample = '본문 [[Selective read]] 와 `[[Selective read]]`\\n```\\n[[Selective read]]\\n```'
+    code_prev = search_mod.expand_preview(lazy_idx, code_sample)
+    assert code_prev == '본문 [[Selective read]](: Read fixture) 와 `[[Selective read]]`\\n```\\n[[Selective read]]\\n```', code_prev
     assert not validate.surface_lint(VAULT, cli.published_tools), validate.surface_lint(VAULT, cli.published_tools)
 
 

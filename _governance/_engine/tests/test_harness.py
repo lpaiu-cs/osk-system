@@ -961,6 +961,17 @@ tight_budget = len(boot_b.text) + len(mem_b.text) + len(moc_b.text) - 20
 assembled, folded = assemble(blocks, tight_budget, session='moc-proj')
 assert 'moc' in folded and 'memory' not in folded, folded
 assert '지식 지도(MOC)' in assembled and 'overview(session="moc-proj")' in assembled, assembled
+# Deduplication: folding MOC alongside multiple overview:organization blocks emits one overview(...) call.
+from osk.hook_text import Block
+dedup_text, dedup_folded = assemble([
+    boot_b,
+    Block('moc', 'X' * 500, 78, label='지식 지도(MOC)', pull='overview:'),
+    Block('bindings', 'Y' * 500, 65, label='결속', pull='overview:organization'),
+    Block('org', 'Z' * 500, 60, label='조직', pull='overview:organization'),
+], len(boot_b.text) + 250, session='moc-proj')
+assert dedup_folded == {'moc', 'bindings', 'org'}, dedup_folded
+dedup_footer = dedup_text.split('[osk 접음', 1)[1]
+assert dedup_footer.count('overview(') == 1 and 'include=["organization"]' in dedup_footer, dedup_text
 # P2 regression: calling the pull target `overview(session=...)` actually restores the exact folded MOC
 # for both bound and unbound sessions (expanded nodes + Domain top-level hubs).
 sys.path.insert(0, str(tested_hooks.parents[1]))

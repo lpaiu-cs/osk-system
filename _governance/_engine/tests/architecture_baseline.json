@@ -15,8 +15,8 @@
   "boundary_excepts": 43,
   "isolated_excepts": 44,
   "oversize_functions": 102,
-  "excess_lines": 761,
-  "excess_branches": 843,
+  "excess_lines": 758,
+  "excess_branches": 840,
   "late_loads": 1
  },
  "upward_imports": {},
@@ -308,8 +308,8 @@
    37
   ],
   "osk.response_growth:doctor": [
-   63,
-   26
+   59,
+   23
   ],
   "osk.response_growth:process_stop": [
    63,

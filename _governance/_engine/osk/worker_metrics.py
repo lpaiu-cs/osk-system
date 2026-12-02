@@ -10,12 +10,12 @@ from collections import Counter, defaultdict
 import json
 from pathlib import Path
 
-from . import contract, core, evidence, raw, rechecks, worker_usage
+from . import contract, core, evidence, harness as adapters, raw, rechecks, worker_usage
 from .vault import Vault
 
 _MCP_TOOLS = frozenset({
     "overview", "search", "read_node", "run_validators", "create_node", "update_node",
-    "move_nodes", "move_cluster", "record_candidate", "cite_round", "read_cited", "scope_memory",
+    "rename_node", "move_nodes", "move_cluster", "record_candidate", "cite_round", "read_cited", "scope_memory",
 })
 
 _INT_KEYS = (
@@ -104,21 +104,87 @@ def _claude_calls(events: list[dict]) -> list[tuple[str, dict, dict]]:
     return out
 
 
-def iter_mcp_calls(outputs: list[Path]) -> list[tuple[str, dict, dict]]:
-    """작업자 `stdout.txt` 파일들에서 `(도구명, 인자, 응답 dict)` 시퀀스를 추출한다."""
+_AGY_EAGER_PREFIX = f"mcp_{adapters.MCP_NAME.replace('-', '_')}_"
+
+
+def _agy_tool_args(step: dict, info: dict) -> tuple[str, dict] | None:
+    name = step.get("tool_name") or info.get("name")
+    params = info.get("parameters") if isinstance(info.get("parameters"), dict) else {}
+    if name == "call_mcp_tool":
+        if params.get("ServerName") != adapters.MCP_NAME:
+            return None
+        tool = _normalize_tool(params.get("ToolName"))
+        args = params.get("Arguments") if isinstance(params.get("Arguments"), dict) else {}
+    elif isinstance(name, str) and name.startswith((_AGY_EAGER_PREFIX, f"mcp__{adapters.MCP_NAME}__")):
+        bare = name[len(_AGY_EAGER_PREFIX):] if name.startswith(_AGY_EAGER_PREFIX) else name
+        tool, args = _normalize_tool(bare), params
+    else:
+        return None
+    return (tool, args) if tool is not None else None
+
+
+def _agy_call_from_step(step: dict) -> tuple[str, dict, dict] | None:
+    if step.get("step_type") != "tool" or step.get("state") not in ("DONE", "ERROR"):
+        return None
+    info = step.get("tool_info")
+    if not isinstance(info, dict):
+        return None
+    hit = _agy_tool_args(step, info)
+    if hit is None:
+        return None
+    is_err = step.get("state") == "ERROR"
+    res = _parse_content(info.get("output"), is_error=is_err) if "output" in info else {}
+    if not res and isinstance(info.get("error"), dict):
+        res = {"ok": False, "violations": [str(info["error"].get("message") or info["error"])]}
+    return hit[0], hit[1], res
+
+
+def _antigravity_calls(events: list[dict]) -> list[tuple[str, dict, dict]]:
+    out = []
+    for ev in events:
+        if ev.get("event") == "step_update" and isinstance(ev.get("step_update"), dict):
+            hit = _agy_call_from_step(ev["step_update"])
+            if hit is not None:
+                out.append(hit)
+    return out
+
+
+def _classify_stream(events: list[dict]) -> str | None:
+    if any(e.get("type") in ("thread.started", "turn.started", "turn.completed", "item.completed")
+           or (e.get("item") or {}).get("type") == "mcp_tool_call" for e in events):
+        return "codex"
+    if any(e.get("event") in ("init", "step_update", "result") for e in events):
+        return "antigravity"
+    if any(e.get("type") in ("system", "assistant", "user", "result") for e in events):
+        return "claude"
+    return None
+
+
+def _extract_calls(outputs: list[Path]) -> tuple[list[tuple[str, dict, dict]], bool]:
     calls: list[tuple[str, dict, dict]] = []
+    saw_recognized = False
+    parsers = {"codex": _codex_calls, "antigravity": _antigravity_calls, "claude": _claude_calls}
     for path in outputs:
         if not path.is_file():
             continue
         try:
-            events = worker_usage.output_events(path)
+            raw_text = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
+            return calls, False
+        if not raw_text.strip():
             continue
-        if any(e.get("type") == "thread.started" or (e.get("item") or {}).get("type") == "mcp_tool_call"
-               for e in events):
-            calls.extend(_codex_calls(events))
-        else:
-            calls.extend(_claude_calls(events))
+        events = worker_usage.output_events(path)
+        kind = _classify_stream(events)
+        if kind is None:
+            return calls, False
+        saw_recognized = True
+        calls.extend(parsers[kind](events))
+    return calls, saw_recognized
+
+
+def iter_mcp_calls(outputs: list[Path]) -> list[tuple[str, dict, dict]]:
+    """작업자 `stdout.txt` 파일들에서 `(도구명, 인자, 응답 dict)` 시퀀스를 추출한다."""
+    calls, _ = _extract_calls(outputs)
     return calls
 
 
@@ -138,6 +204,8 @@ def _source_refs(args: dict) -> list[str]:
 
 def _is_wrong_hash_kind(args: dict, text: str) -> bool:
     if "hash does not match the cited round" in text:
+        return True
+    if "원시 턴은 먼저 cite_round" in text:
         return True
     refs = _source_refs(args)
     if "source changed since selection" in text and any("#" in r or "_cited" in r or "_raw" in r for r in refs):
@@ -222,7 +290,8 @@ def _track_cite(args: dict, res: dict, state: dict) -> None:
             state["reused_preexisting"] += 1
     if isinstance(rr, str):
         state["seen_refs"].add(rr)
-    conv = str(args.get("conversation") or "").partition("/")[2]
+    raw_conv = str(args.get("conversation") or "").strip()
+    conv = raw_conv.partition("/")[2] if "/" in raw_conv else raw_conv
     turn = res.get("turn")
     if conv and isinstance(turn, str) and state["trunc"].get((conv, turn)) is True:
         state["cited_truncated"].add((conv, turn))
@@ -247,13 +316,16 @@ def _track_write(args: dict, res: dict, state: dict) -> None:
 
 def measure(vault: Vault, outputs: list[Path]) -> dict:
     """실행의 작업자 출력과 결과 노드에서 상시 계측 지표를 계산한다."""
+    calls, measured = _extract_calls(outputs)
+    if not measured:
+        return {"measured": False, "reason": "unrecognized or empty worker output"}
     state: dict = {
         "wrong_hash_kind": 0, "observation_dates_adjusted": 0, "title_date_notes": 0,
         "reused_citations": 0, "reused_preexisting": 0,
         "cite_refusals": Counter(), "trunc": {}, "seen_refs": set(),
         "cited_truncated": set(), "written": set(),
     }
-    for tool, args, res in iter_mcp_calls(outputs):
+    for tool, args, res in calls:
         if tool == "read_cited" and res.get("ok") is True:
             _record_read_truncation(res, state["trunc"])
         elif tool == "cite_round":
@@ -285,7 +357,7 @@ def aggregate_by_provider(items: list[dict]) -> dict[str, dict]:
     grouped: dict[str, dict] = {}
     for item in items:
         m = item.get("metrics")
-        if not isinstance(m, dict):
+        if not isinstance(m, dict) or m.get("measured") is False or not any(k in m for k in _INT_KEYS):
             continue
         who = item.get("provider") or "unknown"
         bucket = grouped.setdefault(who, {"runs": 0, **{k: 0 for k in _INT_KEYS}, "cite_refusals": Counter()})

@@ -21,7 +21,7 @@ from datetime import datetime
 
 from rank_bm25 import BM25Okapi
 
-from . import core
+from . import contract, core
 from .core import TS_FMT, posix_rel
 from . import graph, placement, search_vectors, topology
 from .vault import Vault
@@ -167,4 +167,7 @@ def expand_preview(idx, text: str) -> str:
         except (OSError, ValueError):
             return m.group(0)   # 파싱 실패 대상은 확장하지 않는다(표시는 파생)
         return f"{m.group(0)}(: {s})" if s else m.group(0)
-    return re.sub(r"\[\[([^\]#|]+)\]\](?!\(: )", rep, text)
+    parts = contract.split_code(text)
+    return "".join(
+        re.sub(r"\[\[([^\]#|]+)\]\](?!\(: )", rep, chunk) if i % 2 == 0 else chunk
+        for i, chunk in enumerate(parts))

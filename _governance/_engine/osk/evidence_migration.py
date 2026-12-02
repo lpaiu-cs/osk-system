@@ -652,6 +652,17 @@ def date_apply(vault: Vault, expect=None) -> dict:
 DEDUP_RULE = "포크 사본 중복 관측 줄 묶기 (v6.2 — #442)"
 
 
+def _coord_date(records: raw.Records, coord: str) -> str | None:
+    rm = raw.ROUND.match(coord)
+    if rm is None:
+        return None
+    try:
+        rp = records.file(rm["record"])
+        return records.round_dates(rp).get(int(rm["first"]))
+    except (OSError, ValueError):
+        return None
+
+
 def _fork_dup_actions(raw_lines: list[str], records: raw.Records) -> list[dict]:
     """한 노드의 관측 절에서 서로 다른 포크 기록이 같은 Claude `(UUID, user_sha256)`를 가리키는
     줄을 정리한다(#442). 입장·내용이 모두 같은 줄만 제거하고, 내용이 다르거나 입장이 다른 줄은
@@ -677,6 +688,7 @@ def _fork_dup_actions(raw_lines: list[str], records: raw.Records) -> list[dict]:
         if len({rec for _, rec, *_ in rows}) < 2:
             continue
         kept_rec, kept_coord = rows[0][1], rows[0][3]
+        kept_date = _coord_date(records, kept_coord)
         seen = {(st, " ".join(txt.split())): ln for _, rec, _, _, st, txt, ln in rows if rec == kept_rec}
         for li, rec, day, coord, stance, txt, line in rows[1:]:
             if rec == kept_rec:
@@ -687,7 +699,7 @@ def _fork_dup_actions(raw_lines: list[str], records: raw.Records) -> list[dict]:
                                 "kept_coordinate": kept_coord, "old_coordinate": coord,
                                 "old_line": line, "new_line": seen[ckey]})
             else:
-                new_line = f"- {day} · `{kept_coord}` · {stance} — {txt}"
+                new_line = f"- {kept_date or day} · `{kept_coord}` · {stance} — {txt}"
                 seen[ckey] = new_line
                 actions.append({"action": "unify", "index": li, "turn": turn, "stance": stance,
                                 "kept_coordinate": kept_coord, "old_coordinate": coord,

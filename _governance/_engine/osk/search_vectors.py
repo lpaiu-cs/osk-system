@@ -191,14 +191,27 @@ class VectorIndex:
         self._persist(db, digest, added, keys, full)
         return titles, matrix, len(added)
 
+    def _prepare_db(self, digest):
+        with closing(sqlite3.connect(self.path, timeout=5)) as db:
+            db.execute("CREATE TABLE IF NOT EXISTS vectors(model TEXT, key BLOB, vector BLOB, PRIMARY KEY(model,key))")
+            db.execute("CREATE TABLE IF NOT EXISTS active(id INTEGER PRIMARY KEY, model TEXT)")
+            return self._refresh(db, digest, True)
+
+    def _discard_corrupt_db(self):
+        for suffix in ("", "-wal", "-shm"):
+            p = Path(str(self.path) + suffix)
+            if p.exists():
+                p.unlink()
+
     def prepare(self):
         digest = _model_digest(5)
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            with closing(sqlite3.connect(self.path, timeout=5)) as db:
-                db.execute("CREATE TABLE IF NOT EXISTS vectors(model TEXT, key BLOB, vector BLOB, PRIMARY KEY(model,key))")
-                db.execute("CREATE TABLE IF NOT EXISTS active(id INTEGER PRIMARY KEY, model TEXT)")
-                titles, _, embedded = self._refresh(db, digest, True)
+            try:
+                titles, _, embedded = self._prepare_db(digest)
+            except sqlite3.DatabaseError:
+                self._discard_corrupt_db()
+                titles, _, embedded = self._prepare_db(digest)
         except (OSError, sqlite3.Error) as exc:
             raise EmbeddingError(f"cannot prepare {self.path}: {exc}") from exc
         self.snapshot = None

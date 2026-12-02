@@ -416,7 +416,10 @@ def find_cited_by_turn(vault: Vault, harness: str, turn: str,
             continue
         if t_bytes not in data or u_bytes not in data:
             continue
-        text = data.decode("utf-8")
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            continue
         for index, (start, end) in sorted(round_spans(text).items()):
             try:
                 header = cited_header(text[start:end])
@@ -442,7 +445,10 @@ def find_cited_claude_turns(vault: Vault, turns: set[str]) -> dict[str, list[tup
             continue
         if not any(n in data for n in needles):
             continue
-        text = data.decode("utf-8")
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            continue
         for start, end in round_spans(text).values():
             try:
                 header = cited_header(text[start:end])

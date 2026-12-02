@@ -235,7 +235,7 @@ def _plan_case_only_dir_swaps(unmoves: list[tuple[Path, Path]],
         for a, h in zip(now_at.parents, home.parents):
             if str(a) == str(h):
                 break
-            if (a.parent == h.parent and a.name != h.name
+            if (graph.same_file(a.parent, h.parent) and a.name != h.name
                     and a.is_dir() and h.is_dir() and graph.same_file(a, h)
                     and Path(os.path.realpath(a)).is_relative_to(region_real)):
                 swaps[(str(a), str(h))] = (a, h)
@@ -718,7 +718,8 @@ def _path_rewritten_moves(vault: Vault, region_real: Path, root_real: Path, reg:
 
 def _collect_outside_for_one(vault: Vault, idx, region_real: Path, root_real: Path,
                              region_regs: set[str], now_at: Path, home: Path,
-                             staged: dict[Path, list], *, force_path_only: bool = False) -> None:
+                             staged: dict[Path, list], *, force_path_only: bool = False,
+                             exiting_reals: set[Path] = frozenset()) -> None:
     old_stem = now_at.stem
     new_target = _strip_md_ext(posix_rel(home, root_real)) if force_path_only else home.stem
     old_rel = posix_rel(now_at, root_real)
@@ -726,7 +727,8 @@ def _collect_outside_for_one(vault: Vault, idx, region_real: Path, root_real: Pa
     tokens = list(dict.fromkeys((old_stem, unicodedata.normalize("NFC", old_stem),
                                  unicodedata.normalize("NFD", old_stem))))
     for p in idx.mentioning(tokens):
-        if Path(os.path.realpath(p)).is_relative_to(region_real):
+        p_real = Path(os.path.realpath(p))
+        if p_real.is_relative_to(region_real) and p_real not in exiting_reals:
             continue
         if set(approvals.containing_regions(vault, p)) - region_regs:
             continue
@@ -755,19 +757,23 @@ def _collect_outside_for_one(vault: Vault, idx, region_real: Path, root_real: Pa
 
 def _plan_outside_reverts(vault: Vault, region_dir: Path,
                           reverted_renames: list[tuple[Path, Path]],
-                          path_moves: list[tuple[Path, Path]] = ()) -> list[tuple[Path, bytes, bytes, str]]:
+                          path_moves: list[tuple[Path, Path]] = (),
+                          unmoves: list[tuple[Path, Path]] = ()) -> list[tuple[Path, bytes, bytes, str]]:
     if not reverted_renames and not path_moves:
         return []
     idx = graph.Index(vault)
     root_real = Path(os.path.realpath(vault.root))
     region_real = Path(os.path.realpath(region_dir))
     region_regs = set(approvals.containing_regions(vault, region_dir / "x.md"))
+    exiting = {Path(os.path.realpath(a)) for a, h in unmoves
+               if not Path(os.path.realpath(h)).is_relative_to(region_real)}
     staged: dict[Path, list] = {}
     for now_at, home in reverted_renames:
-        _collect_outside_for_one(vault, idx, region_real, root_real, region_regs, now_at, home, staged)
+        _collect_outside_for_one(vault, idx, region_real, root_real, region_regs, now_at, home, staged,
+                                 exiting_reals=exiting)
     for now_at, home in path_moves:
         _collect_outside_for_one(vault, idx, region_real, root_real, region_regs, now_at, home, staged,
-                                 force_path_only=True)
+                                 force_path_only=True, exiting_reals=exiting)
     return [(p, orig_b, cur_b, nid) for p, (orig_b, cur_b, nid) in staged.items() if cur_b != orig_b]
 
 
@@ -855,7 +861,7 @@ def _extend_revert_journal(vault: Vault, d: Path, reg: str, base: str, saved: di
         more = _build_revert_journal(
             vault, reg, base, extra_r, extra_p, [], [],
             _snapshot_pre_revert([*extra_r, *extra_p], staged),
-            _plan_outside_reverts(vault, d, extra_r, extra_p))
+            _plan_outside_reverts(vault, d, extra_r, extra_p, unmoves))
         saved.setdefault("renames", []).extend(more["renames"])
         saved.setdefault("path_moves", []).extend(more["path_moves"])
         for nid, val in more["pre_revert"].items():
@@ -881,7 +887,7 @@ def _merge_revert_journal(vault: Vault, d: Path, reg: str, base: str,
     if saved is None:
         if not reverted_renames and not dir_swaps and not path_moves:
             return None, False
-        outside_plan = _plan_outside_reverts(vault, d, reverted_renames, path_moves)
+        outside_plan = _plan_outside_reverts(vault, d, reverted_renames, path_moves, unmoves)
         pre_revert = _snapshot_pre_revert([*reverted_renames, *path_moves], staged)
         data = _build_revert_journal(
             vault, reg, base, reverted_renames, path_moves, dir_swaps, unmoves, pre_revert, outside_plan)
@@ -924,8 +930,11 @@ def _live_reverse_outside(vault: Vault, p: Path, cur_bytes: bytes,
 
 def _reconcile_outside_entry(vault: Vault, entry: dict,
                              renames: list[tuple[Path, Path]],
-                             path_moves: list[tuple[Path, Path]] = ()) -> tuple[Path | None, bytes, bytes, str, bool]:
+                             path_moves: list[tuple[Path, Path]] = (),
+                             alt_path: str | None = None) -> tuple[Path | None, bytes, bytes, str, bool]:
     p = resolve_in_root(vault, entry["path"])
+    if (p is None or not p.is_file()) and alt_path:
+        p = resolve_in_root(vault, alt_path)
     if p is None or not p.is_file():
         return None, b"", b"", "", False
     try:
@@ -948,10 +957,12 @@ def _apply_outside_journal(vault: Vault, ctx: dict, reg: str, *,
     root_real = Path(os.path.realpath(vault.root))
     renames = [(root_real / a, root_real / h) for a, h in ctx.get("renames") or ()]
     path_moves = [(root_real / a, root_real / h) for a, h in ctx.get("path_moves") or ()]
+    unmove_map = {a: h for a, h in ctx.get("unmoves") or ()}
     written: list[tuple[Path, bytes]] = []
     mech: dict[str, tuple[bytes, bytes]] = {}
     for entry in ctx.get("outside") or ():
-        p, orig_b, new_b, nid, need_write = _reconcile_outside_entry(vault, entry, renames, path_moves)
+        p, orig_b, new_b, nid, need_write = _reconcile_outside_entry(
+            vault, entry, renames, path_moves, alt_path=unmove_map.get(entry["path"]))
         if p is None:
             continue
         if need_write:

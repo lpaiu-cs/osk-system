@@ -638,8 +638,8 @@ fork reviews.
    .venv\Scripts\python.exe -m osk.cli sm show --session my-app
    ```
 
-   **Check:** the folder lists the hub and the new node, plus `_cited/` once the
-   agent has cited a turn. `search` returns the new node. `sm show` prints
+   **Check:** the folder lists the hub and the new node, and `_cited/` appears
+   at the vault root once the agent has cited a turn. `search` returns the new node. `sm show` prints
    your scope-memory line. For a key that is not bound yet, or a scope memory
    that is still empty, `sm show` prints nothing and exits 0; that is not an
    error.
@@ -653,17 +653,20 @@ out of 1,500, and M characters still free (`여유`).
 ### What "bound scope" means
 
 - The binding is a row in `00_Scope/Workbench/_ledger/routing.jsonl` that maps
-  the session key `my-app` to the scope `my-app`.
-- Later writes with that key land in that scope without a `space` argument.
-  That includes nodes, scope memory and cited conversation turns, from any
-  conversation, device or worktree of the repository.
-- A session belongs to exactly one scope. A write from `my-app` into another
-  scope is refused, and the refusal says the session `…에 결속돼 있다` ("is
-  bound to …"). Knowledge useful beyond one project belongs in `00_Domain/`,
-  and knowledge about you in `00_Person/`. Every session can write to both.
-- A binding is permanent, and no command undoes it, so choose the scope name
-  with care. Several repositories can share one scope: give the first write
-  from each one the same `space`.
+  the session key `my-app` to the scope `my-app`. A project key may bind to
+  multiple scopes, with one designated as its primary scope — the default
+  landing place for writes without `space` (set by review assignment or
+  `routing primary`; pre-v5.2 bindings count as primary).
+- Later writes with that key land in the primary scope without a `space`
+  argument (nodes and scope memory; cited conversation turns live in the root
+  `_cited/`), from any conversation, device or worktree of the repository.
+- To write to another scope, pass `space` explicitly; that scope is added to
+  the key's bound set. Knowledge useful beyond one project belongs in
+  `00_Domain/`, and knowledge about you in `00_Person/`. Every session can
+  write to both.
+- Manage bindings with `routing bind`, `routing unbind`, and `routing primary`.
+  Several repositories can share one scope: give the first write from each one
+  the same `space`.
 - Never use a conversation ID as the key. A UUID-shaped key is refused with
   `1회용 대화 id` ("one-time conversation ID"), because the next conversation
   could never find that memory again.
@@ -726,11 +729,14 @@ checks it too.
 
 ## Optional: connect Antigravity
 
-Antigravity (the 2.0 app) also uses the three hooks and its conversation transcript. Like
-Kiro, it has no subscription fork, so conversation reviews run inside the session at turns
-9 and 15. The `setup` of step 2 also connects Antigravity when this device has it (a
-`~/.gemini/config` folder). You don't need to install the `agy` CLI. By hand, it takes the
-two steps below. The file contents are in 'Antigravity에 잇는다' in [SETUP](SETUP.md).
+Antigravity (the 2.0 app) also uses the three hooks and its conversation transcript.
+Without `agy` CLI configured, conversation reviews run inside the session at turns 9 and 15
+like Kiro; starting in v6.2, configuring the optional `agy` CLI in `.osk/response-growth.json`
+runs isolated fresh-session background reviews every 9 Stop events using the exact source
+model (without parent KV-cache inheritance; falls back to turns 9 and 15 when unconfigured or
+ineligible). The `setup` of step 2 also connects Antigravity when this device has it (a
+`~/.gemini/config` folder). By hand, it takes the two steps below. The file contents are in
+'Antigravity에 잇는다' in [SETUP](SETUP.md).
 
 **Aa. Register the MCP server.** Add an `osk-system` entry to `mcpServers` in
 `~/.gemini/config/mcp_config.json`. Antigravity has no registration CLI.
@@ -910,13 +916,16 @@ and 3, signing in and checking, are yours.
 
 1. **Tell osk which CLI to use.** Create `<vault>/.osk/response-growth.json`.
    Everything under `.osk/` stays on this device: Git ignores it. The file may
-   contain only the keys `claude` and `codex`, and each value is the absolute
-   path of a native CLI. For the Windows desktop apps, the paths look like this:
+   contain the keys `claude`, `codex`, and `antigravity`, and each value is the
+   absolute path of a native CLI (`antigravity` points to `agy`, which runs an
+   isolated fresh session without KV-cache inheritance). For the Windows desktop
+   apps, the paths look like this:
 
    ```json
    {
      "claude": "C:/Users/you/AppData/Roaming/Claude/claude-code/2.1.280/claude.exe",
-     "codex": "C:/Users/you/AppData/Local/OpenAI/Codex/bin/0123456789abcdef/codex.exe"
+     "codex": "C:/Users/you/AppData/Local/OpenAI/Codex/bin/0123456789abcdef/codex.exe",
+     "antigravity": "C:/path/to/agy.exe"
    }
    ```
 

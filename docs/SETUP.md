@@ -73,8 +73,8 @@ python _governance/_engine/scripts/setup.py doctor          # 연결을 점검�
   잠금 안에서 계획을 다시 세워 그 계획일 때만 적용한다. 그 사이 계획이 달라졌으면
   적용하지 않고 확인표도 지운다. `_governance` 보호도 그 갱신이 성립시킨다.
 - **하네스.** 이 기기에서 흔적(설정 폴더나 PATH의 CLI)이 있는 호스트를 잇는다 — Claude
-  Code·Codex, 그리고 구독 fork가 없는 Kiro·Antigravity(아래 'Kiro에 잇는다'·'Antigravity에
-  잇는다').
+  Code·Codex, 백그라운드 `agy` 검토를 지원하는 Antigravity(KV 캐시 승계 없음), 그리고 구독
+  fork가 없는 Kiro(아래 'Kiro에 잇는다'·'Antigravity에 잇는다').
   `--harness claude`처럼 고를 수 있다. 등록은 이 vault의 엔진 사본과 `.venv`의 Python을
   부른다. 훅 명령 한 줄은 그 호스트가 훅을 돌리는 셸의 인용으로 쓴다 — Windows에서 Claude
   Code는 Git Bash, Codex는 PowerShell, Kiro는 `cmd.exe`다. 공백이나 `&` 같은 셸 특수문자가
@@ -305,7 +305,7 @@ sh osk-cli.sh --help       # vault 루트의 런처 — 같은 것(Windows: .\os
 | `growth plan` / `growth prompt` / `growth run` / `growth review` / `growth checkpoint` | Scope 비교 후보·미리보기·한정 실행·Domain 검토 결과·개별 작업 즉시 기록 |
 | `growth status` | 현재 대기량과 기간별 성장 근거를 구분하는 읽기 전용 보고서 — [분모·판독 한계](growth-status.md) |
 | `fork doctor` | 구독 fork 준비 점검 — 시작/입력 훅과 같은 판정과 근거, 상태·설정을 쓰지 않는다 (아래) |
-| `doctor` | 이 기기의 하네스 연결과 vault 이행 점검 — MCP·훅 등록, 훅 실행 기록, 문맥 전달, 판본, fork 판정, 남은 일괄 이행. 읽기만 한다 (아래). `--vault`는 vault 내용 점검 — 남은 이행, 기록 충돌, 검증기 위반, 정기 검토의 잔재(재검토 후보·포착 막힘·scope 복구·정돈·보호영역 대기), 대화 검토 적체(예상 토큰과 `growth run --daily --backlog`). `--migrate`는 남은 이행을 옮긴다 — 첫 실행은 계획과 종료코드 2, 1시간 안의 확인된 같은 실행이 적용하고 이행 기록을 `_ledger/migration/`에 남긴다 |
+| `doctor` | 이 기기의 하네스 연결과 vault 이행 점검 — MCP·훅 등록, 훅 실행 기록, 문맥 전달, 판본, fork 판정, 남은 일괄 이행. 읽기만 한다 (아래). `--vault`는 vault 내용 점검 — 남은 이행, 기록 충돌, 검증기 위반, 허브 요약 점검, 로컬 의미 색인 상태(`의미 색인`), 대장 크기(`대장 크기`), 정기 검토의 잔재(재검토 후보·포착 막힘·scope 복구·정돈·보호영역 대기), 대화 검토 적체(예상 토큰과 `growth run --daily --backlog`). `--migrate`는 남은 이행을 옮긴다 — 첫 실행은 계획과 종료코드 2, 1시간 안의 확인된 같은 실행이 적용하고 이행 기록을 `_ledger/migration/`에 남긴다 |
 | `organization plan` / `organization review` | 선택한 Scope·기존 Domain의 긴 노드 구간 검토와 참조·허브·분화 완료 확인 |
 | `sm show` / `sm write` | scope 기억 — SessionStart 훅 경로(아래) |
 | `routing show` / `routing bind` / `routing unbind` / `routing primary` / `routing keep` | 프로젝트 결속 — 결속 집합·주된 scope 조회(생략하면 검토 대상), 집합 증감, 주된 scope 지정(**사용자 전속** — 단말 확인을 거치며, 검토의 결정 묶음은 실행기가 적용), 결속 검토의 유지 판정(조직 검토 작업이 없는 프로젝트) (Mechanism §6-2 6항) |
@@ -322,11 +322,12 @@ sh osk-cli.sh --help       # vault 루트의 런처 — 같은 것(Windows: .\os
 `ollama pull bge-m3` 후 vault 루트에서 `sh osk-cli.sh search-index`를 한 번 실행한다
 (Windows PowerShell은 `.\osk-cli.cmd search-index`).
 이후 일반 `search`와 `view`, MCP `search`가 어휘 순위의 첫 세 결과를 앞에 두고 여덟 번째까지
-의미 순위와 결합한다. 반환 순서가 결합 순위이며 `score`는 기존 어휘 점수다. 어휘 일치가 없는
-후보의 `score`는 0이다. 색인은 무시되는 로컬 파일 `.osk/search-vectors.sqlite3`에 둔다.
-제목·요약이 바뀌면 현재 내용의 벡터만 쓴다. 미색인 변경이 24개 이하면 검색 때 갱신하며,
-그보다 많은 일괄 변경이나 모델 교체 후에는 `search-index`를 다시 실행한다. 색인이 없거나
-로컬 모델을 쓸 수 없을 때는 어휘 검색으로 답한다.
+어휘 상위 40건과 코사인 유사도 `0.42` 이상인 의미 상위 40건의 역순위 합(`Σ 1/(60+순위)`)으로
+결합한다. 반환 순서가 결합 순위이며 `score`는 기존 어휘 점수다. 어휘 일치가 없는 후보의 `score`는
+0이다. 색인은 무시되는 로컬 파일 `.osk/search-vectors.sqlite3`에 두며 `osk doctor --vault`로
+색인 상태를 점검할 수 있다. 제목·요약이 바뀌면 현재 내용의 벡터만 쓴다. 미색인 변경이 24개 이하면
+검색 때 갱신하며, 그보다 많은 일괄 변경이나 모델 교체·파일 손상 후에는 `search-index`를 다시
+실행한다. 색인이 없거나 로컬 모델을 쓸 수 없을 때는 어휘 검색으로 답한다.
 
 보호영역 권위(`protect`·`unprotect`·`approve`·`revert`)는 MCP로 노출되지 않는다.
 헌법 10조 1~2항이 지정·해제·승인·반려를 사용자에게 전속시키고, 표면은 그 경계를
@@ -440,7 +441,8 @@ Windows Codex 앱은 `OpenAI/Codex/bin/<16자리 해시>/codex.exe`가 실제 �
 ```json
 {
   "codex": "C:/path/to/codex.exe",
-  "claude": "C:/Users/<사용자>/AppData/Roaming/Claude/claude-code/<버전>/claude.exe"
+  "claude": "C:/Users/<사용자>/AppData/Roaming/Claude/claude-code/<버전>/claude.exe",
+  "antigravity": "C:/path/to/agy.exe"
 }
 ```
 
@@ -460,8 +462,11 @@ Windows Codex 앱은 `OpenAI/Codex/bin/<16자리 해시>/codex.exe`가 실제 �
 3. `fork doctor --harness claude`(아래)에서 `auth`가 `authMethod=claude.ai`, 구독 종류
    `pro`·`max`·`team`·`enterprise`이고 `cli_version`이 원 전사 판본과 같은지 확인한다.
    `loggedIn=False`이면 2단계를 다시 한다.
+4. v6.2부터 Claude fork는 검증 판본 상한을 넘는 새 CLI를 사전 게이트하고, 실행 뒤 `stdout.txt`의
+   비-OSK `tool_use`를 사후 감사(`audit_claude_fork`)한다. 위반이 감지되면 검토 묶음을 거부하고
+   `.osk/fork-containment.json`에 기록해 해당 하네스를 즉시 인세션 검토로 전환한다.
 
-**사용 전 점검 — `fork doctor`.** 등록 뒤 모델 호출 없이 판정을 미리 본다. 시작/입력 훅의
+**사용 전 점검 — `fork doctor`.** 등록 뒤 모델 호출 없이 판정을 미리 본다(`--harness claude|codex|antigravity`). 시작/입력 훅의
 분리 작업자가 묻는 것과 같은 검사로 백그라운드 fork 여부와 거부 사유를 내고, 등록 CLI·실제 선택
 파일과 판본, 원 전사의 판본·모델·권한(Claude 권한 모드, Codex 샌드박스·승인), 로그인
 요약(계정·토큰 제외), 엔드포인트(Codex 최상위 주소는 fork에서 고정값으로 대체,
@@ -784,6 +789,25 @@ Antigravity(2.0 앱)는 **B 등급**이다 — 시작·입력·종료 훅과 대
   failed, 그 밖은 interrupted다.
 - 확인한 판은 Antigravity `2.36.0`(`hub-2.36.0`)이다 — 훅 실행 시 `ANTIGRAVITY_LS_VERSION`을
   `runs`에 기록해 `doctor`가 판본과 비교할 수 있다.
+- **백그라운드 검토(`agy` CLI) 격리·모델 검증(v6.2).** `.osk/response-growth.json`의
+  `"antigravity"`에 `agy` 경로를 두고 `fork doctor --harness antigravity`로 준비 상태를 점검한다.
+  실행은 다음 3중 봉쇄와 사전 검증을 모두 통과해야 시작되며, 하나라도 만족하지 않으면 현재 세션
+  9·15턴 통합으로 자동 전환된다:
+  1. **세션 전용 `--settings`**: `--dangerously-skip-permissions`·`--mode auto` 없이
+     `agentMode: ""`, `toolPermission: "request-review"`, `allowNonWorkspaceAccess: false`,
+     `modelProvider: ""`, `useG1Credits: false`, `permissions.deny`(`command(*)`, `unsandboxed(*)`,
+     `write_file(*)`, `read_url(*)`, `execute_url(*)`)와 `permissions.allow`(`mcp(osk-system/*)`)를
+     고정하고 `GEMINI_API_KEY`·`GOOGLE_API_KEY` 및 호스트 LS 토큰을 환경에서 제거한다.
+  2. **실행별 격리 작업 폴더 `PreToolUse` 관문**: 원본 작업 폴더 대신 임시 격리 폴더에
+     `.agents/hooks.json`(`PreToolUse`, `matcher: "*"` → `scripts/hooks/agy_fork_gate.py`)을 두고
+     실행해, `osk-system` MCP 13개 도구와 `~/.gemini/antigravity-cli/mcp/osk-system/` 직속 스키마
+     파일 외 모든 도구(`run_command`, `write_file`, `search_web`, `invoke_subagent`, 타 MCP 등)를
+     실행 전에 차단한다.
+  3. **사후 `stream-json` 감사·판본/모델 게이트**: `agy` 판본(`1.5.13`~`1.5.21`), 필수 플래그
+     (`--settings`·`--input-format`·`--disable-slash-commands`), Windows `cmd /c` 경로 안전성,
+     원본 전사의 실제 모델 식별자(`valid_source_model`)를 검증한다. 실행 후 `audit_antigravity_fork`가
+     비-OSK 도구/서브에이전트 호출이나 예상 밖 `permission_mode`를 감지하면 검토 묶음을 거부하고
+     `.osk/fork-containment.json`에 기록해 인세션 검토로 전환한다.
 
 ### 연결 점검 (`doctor`)
 
@@ -832,19 +856,19 @@ CLI가 모두 없다)는 건너뛴다.
   `overview`가 세션 시작 뒤에 불렸으면 훅 문맥이 모델에 닿았다고 본다. 짐작이지
   증명이 아니다 — 기록이 없으면 새 세션에서 프로젝트 키를 물어 확인하라고 안내한다.
 - **판본.** 이 vault가 가장 최근에 포착한 대화의 판본(없으면 PATH의 CLI가 내는
-  `--version`)을 어댑터가 확인한 판과 비교한다. Codex 전사는 대화를 만든 판을 적으므로
-  이어 쓴 옛 대화는 옛 판으로 보인다. 더 새 판이면 경고한다 — 훅 입출력이나 전사 형식이
-  바뀌었을 수 있다는 뜻이고, 동작을 막지 않는다. Antigravity는 전사에 판본이 없고 판본을
-  물을 CLI도 없어 알 수 없다고만 적는다.
-- **fork.** 구독 fork를 설정했으면 `fork doctor`와 같은 판정(`response_growth.check`)을
-  한 줄로 싣는다. 인증 상태는 조회하되 추론은 띄우지 않는다. fork가 없는 Kiro·Antigravity에는 이
-  항목이 없다.
+  `--version`, Antigravity는 최근 훅 실행이 `runs`에 기록한 `ANTIGRAVITY_LS_VERSION`)을
+  어댑터가 확인한 판과 비교한다. Codex 전사는 대화를 만든 판을 적으므로 이어 쓴 옛 대화는 옛
+  판으로 보인다. 더 새 판이면 경고한다 — 훅 입출력이나 전사 형식이 바뀌었을 수 있다는 뜻이고,
+  동작을 막지 않는다. 아직 훅 실행 기록이 없는 Antigravity는 알 수 없다고 적는다.
+- **fork.** 백그라운드 검토 CLI를 설정했으면 `fork doctor`와 같은 판정(`response_growth.check`)을
+  한 줄로 싣는다(Claude Code·Codex·Antigravity). 인증·판본·봉쇄 조건을 조회하되 추론은 띄우지
+  않는다. 백그라운드 검토 CLI가 없는 Kiro에는 이 항목이 없다.
 - **vault 이행.** 판이 바뀌어 옛 표기·자리의 자료를 옮겨야 하는 일괄 이행마다 옮길 대상의 수를 싣는다.
   남았으면 경고다. `osk doctor --migrate`가 남은 이행을 옮긴다 — 첫 실행은 이행마다 옮길 대상을 보이고
   종료코드 2로 끝난다. 사용자에게 설명하고 확인을 받은 뒤 1시간 안에 같은 명령을 다시 실행하면 정한
   순서로 적용한다. 계획이 그 사이 달라지면 새 확인을 요구한다. 이행마다 착수 때 전수 목록과 대상별
   전후를 `_ledger/migration/`에 남기고(Mechanism §5), 보호영역 안의 노드는 변경집합으로 남아 사용자
-  승인을 기다린다. 지금 이행은 셋이고, 이 순서로 한다.
+  승인을 기다린다. 지금 이행은 다섯이고, 이 순서로 한다.
   - 비노드 `derived-from` → 관측 절의 `지지` 줄(v5.4, `evidence migrate`와 같다). 라운드 날짜를 기록의
     지금 경로에 대한 `git blame`으로 정하므로 기록 이관보다 먼저다.
   - 옛 자리(scope·Person 아래 `_cited/`·`_raw/`)의 인용 기록 → 루트 `_cited/`. 바이트 그대로 옮기고
@@ -857,6 +881,13 @@ CLI가 모두 없다)는 건너뛴다.
     - 다른 노드가 `derived-from`이나 본문 링크로 제목(`[[노드#제목]]`)을 가리키고, 그 범위가 바뀌는
       노드: `#근거`는 사라지고, H1 `# 관측`이 앞 H1의 범위를 닫는다.
     파일 바이트는 바뀌므로, 파일 전체를 재는 성장 비교는 한 번 다시 후보가 될 수 있다.
+  - 관측 줄 날짜를 원본 턴의 날로 맞춤(v6.2). 과거 검토에서 실행일로 적힌 인용 라운드 관측 줄의
+    날짜를 원본 턴의 날(KST)로 교정한다. 원본 전사가 없는 기기의 줄은 건드리지 않으며, `updated`·
+    재검토 상태·완료된 증류 영수증(반려 스냅샷 포함)을 보존한다.
+  - 포크 사본 중복 관측 줄 묶기(v6.2). 서로 다른 포크 기록에서 같은 Claude `(UUID, user_sha256)`를
+    가리키는 중복 관측 줄 가운데 입장·내용이 모두 같은 줄은 제거하고, 입장이나 문구가 다른 줄은
+    문구를 보존한 채 정본 기록 좌표(및 그 턴의 날짜)로 통일한다. `updated`·재검토·증류 영수증을
+    보존한다.
 
 호스트마다 다른 것 — 판별, 전사 위치, 훅 출력 형식, MCP·훅 등록 자리, 신뢰 기록,
 확인한 판본 — 은 엔진의 `osk/harness/` 어댑터 한 곳에 있다. 포착과 훅 스크립트와

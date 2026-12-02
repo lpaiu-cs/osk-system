@@ -547,21 +547,82 @@ class GrowthStatusTests(unittest.TestCase):
                 'reused_preexisting': 0, 'duplicate_turn_observations': 0,
             }, clm
 
-            # 3) growth_status._runs aggregates metrics_by_provider across providers
+            # 2b) Antigravity agy stream-json fixture (PR #453 R2 Thread 3 + #451 bare conversation & new native error)
+            agy_out = VAULT.root / 'agy_stdout.txt'
+            def ag_step(idx, tool, args, res_obj, *, state='DONE'):
+                return {'event': 'step_update', 'step_update': {
+                    'step_index': idx, 'state': state, 'step_type': 'tool', 'tool_name': 'call_mcp_tool',
+                    'tool_info': {'name': 'call_mcp_tool', 'parameters': {
+                        'ServerName': 'osk-system', 'ToolName': tool, 'Arguments': args},
+                        'output': json.dumps(res_obj, ensure_ascii=False)}}}
+            agy_events = [
+                {'event': 'init', 'init': {'permission_mode': 'request-review'}},
+                # ACTIVE step must not be double-counted alongside DONE.
+                ag_step(1, 'read_cited', {'ref': 'native:antigravity:a1:0'}, {'ok': True, 'ref': 'native:antigravity:a1:0', 'turn': '0', 'truncated': True}, state='ACTIVE'),
+                ag_step(1, 'read_cited', {'ref': 'native:antigravity:a1:0'}, {'ok': True, 'ref': 'native:antigravity:a1:0', 'turn': '0', 'truncated': True}),
+                # Bare conversation_id (PR #451) must still correlate with read_cited truncation!
+                ag_step(2, 'cite_round', {'conversation': 'a1', 'turn': '0'}, {'ok': True, 'round_ref': '_cited/.records/r3.txt#1', 'turn': '0', 'reused': False}),
+                # PR #451 new native:... error message must count as wrong_hash_kind!
+                ag_step(3, 'update_node', {'distill': {'sources': ['native:antigravity:a1:0']}},
+                        {'ok': False, 'violations': ['sources[0]: native:... 원시 턴은 먼저 cite_round로 인용한 뒤 반환된 round_ref를 넣어라']}),
+                ag_step(4, 'create_node', {'title': 'AgNode'}, {'ok': True, 'path': res_n['path'],
+                        'observation_dates_adjusted': [{'coordinate': ca, 'was': '2026-12-01', 'fixed': '2026-11-10'}],
+                        'title_date_note': '제목에 실행일'}),
+                {'event': 'result', 'result': {'status': 'SUCCESS', 'response': '{}'}},
+            ]
+            agy_out.write_text(chr(10).join(json.dumps(e, ensure_ascii=False) for e in agy_events) + chr(10), encoding='utf-8')
+            agm = worker_metrics.measure(VAULT, [agy_out])
+            assert agm == {
+                'wrong_hash_kind': 1, 'observation_dates_adjusted': 1, 'title_date_notes': 1,
+                'cite_refusals': {}, 'cited_truncated_turns': 1, 'reused_citations': 0,
+                'reused_preexisting': 0, 'duplicate_turn_observations': 1,
+            }, agm
+
+            # 2c) Genuine 0-issue recognized stream vs unobservable/unsupported output format.
+            zero_out = VAULT.root / 'agy_zero.txt'
+            zero_out.write_text(
+                json.dumps({'event': 'init', 'init': {'permission_mode': 'request-review'}}) + chr(10) +
+                json.dumps({'event': 'result', 'result': {'status': 'SUCCESS', 'response': '{}'}}) + chr(10),
+                encoding='utf-8')
+            zm = worker_metrics.measure(VAULT, [zero_out])
+            assert zm == {
+                'wrong_hash_kind': 0, 'observation_dates_adjusted': 0, 'title_date_notes': 0,
+                'cite_refusals': {}, 'cited_truncated_turns': 0, 'reused_citations': 0,
+                'reused_preexisting': 0, 'duplicate_turn_observations': 0,
+            }, zm
+            plain_out = VAULT.root / 'unknown_stdout.txt'
+            plain_out.write_text('not a supported provider stream' + chr(10), encoding='utf-8')
+            um = worker_metrics.measure(VAULT, [plain_out])
+            assert um.get('measured') is False, um
+            empty_out = VAULT.root / 'empty_stdout.txt'
+            empty_out.write_text('', encoding='utf-8')
+            assert worker_metrics.measure(VAULT, [empty_out]).get('measured') is False
+
+            # 3) growth_status._runs aggregates metrics_by_provider across providers and excludes unmeasured runs
             rows = [
                 {'kind': 'plan', 'rid': 'p1', 'at': '2026-11-10T01:00:00+09:00', 'invocation': 'scheduled', 'work_context': 'daily'},
                 {'kind': 'run', 'rid': 'r1', 'manifest': 'p1', 'at': '2026-11-10T01:01:00+09:00', 'ok': True, 'selected': 1, 'returncode': 0, 'provider': 'codex', 'metrics': cm},
                 {'kind': 'plan', 'rid': 'p2', 'at': '2026-11-10T02:00:00+09:00', 'invocation': 'scheduled', 'work_context': 'daily'},
                 {'kind': 'run', 'rid': 'r2', 'manifest': 'p2', 'at': '2026-11-10T02:01:00+09:00', 'ok': True, 'selected': 1, 'returncode': 0, 'provider': 'claude', 'metrics': clm},
+                {'kind': 'plan', 'rid': 'p3', 'at': '2026-11-10T03:00:00+09:00', 'invocation': 'stop_hook', 'work_context': 'stop:W1'},
+                {'kind': 'run', 'rid': 'r3', 'manifest': 'p3', 'at': '2026-11-10T03:01:00+09:00', 'ok': True, 'selected': 1, 'returncode': 0, 'provider': 'antigravity', 'metrics': agm},
+                {'kind': 'plan', 'rid': 'p4', 'at': '2026-11-10T04:00:00+09:00', 'invocation': 'stop_hook', 'work_context': 'stop:W1'},
+                {'kind': 'run', 'rid': 'r4', 'manifest': 'p4', 'at': '2026-11-10T04:01:00+09:00', 'ok': True, 'selected': 1, 'returncode': 0, 'provider': 'antigravity', 'metrics': zm},
+                {'kind': 'plan', 'rid': 'p5', 'at': '2026-11-10T05:00:00+09:00', 'invocation': 'manual', 'work_context': 'daily'},
+                {'kind': 'run', 'rid': 'r5', 'manifest': 'p5', 'at': '2026-11-10T05:01:00+09:00', 'ok': True, 'selected': 1, 'returncode': 0, 'provider': None, 'metrics': um},
             ]
             runs_rep = S._runs(rows, S._time('2026-11-10T00:00:00+09:00'), S._time('2026-11-11T00:00:00+09:00'))
             assert runs_rep['metrics_by_provider']['codex']['runs'] == 1
             assert runs_rep['metrics_by_provider']['codex']['cited_truncated_turns'] == 1
             assert runs_rep['metrics_by_provider']['codex']['cite_refusals'] == {'ambiguous_turn': 1, 'no_user_words': 1}
             assert runs_rep['metrics_by_provider']['claude']['wrong_hash_kind'] == 1
+            assert runs_rep['metrics_by_provider']['antigravity']['runs'] == 2
+            assert runs_rep['metrics_by_provider']['antigravity']['wrong_hash_kind'] == 1
+            assert runs_rep['metrics_by_provider']['antigravity']['cited_truncated_turns'] == 1
+            assert 'unknown' not in runs_rep['metrics_by_provider'], runs_rep['metrics_by_provider']
             assert runs_rep['items'][0]['metrics'] == cm
 
-            # 4) Actual growth.run records `metrics` on the `kind: "run"` ledger entry
+            # 4) Actual growth.run records explicit unmeasured `metrics` for unsupported empty stdout
             command_file = VAULT.root / 'metrics_cmd.json'
             command_file.write_text(json.dumps([sys.executable, '-B', '-c', 'import sys;sys.stdin.read()']), encoding='utf-8')
             proc = subprocess.run([sys.executable, '-B', '-m', 'osk.cli', 'growth', 'run',
@@ -569,7 +630,7 @@ class GrowthStatusTests(unittest.TestCase):
                                   capture_output=True, text=True, encoding='utf-8', timeout=30)
             assert proc.returncode == 1, (proc.stdout, proc.stderr)
             last_run = [r for r in growth_ledger.ledger_records(VAULT) if r.get('kind') == 'run'][-1]
-            assert isinstance(last_run.get('metrics'), dict) and 'wrong_hash_kind' in last_run['metrics'], last_run
+            assert isinstance(last_run.get('metrics'), dict) and last_run['metrics'].get('measured') is False, last_run
         ''')
 
 

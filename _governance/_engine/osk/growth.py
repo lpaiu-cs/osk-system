@@ -274,6 +274,16 @@ _REVIEW_RULES = (
 )
 
 
+def _uses_inherited_context(planned: dict) -> bool:
+    if not str(planned.get("work_context", "")).startswith("stop:"):
+        return False
+    jobs = planned.get("scope_jobs") or []
+    if not jobs:
+        return True
+    return any(adapters.get(j["harness"]).fork_inherits_context
+               for j in jobs if j.get("harness") in adapters.NAMES)
+
+
 def prompt(vault: Vault, planned: dict | None = None, limit: int = 3) -> str:
     """Preview; receipts require a manifest registered by run()."""
     planned = growth_plan.plan(vault, limit) if planned is None else planned
@@ -283,7 +293,7 @@ def prompt(vault: Vault, planned: dict | None = None, limit: int = 3) -> str:
         planned = {**planned, "work_order": [{"queue": key, "index": i}
                    for key in growth_ledger.QUEUES for i in range(len(planned.get(key, [])))]}
     drafter = planned.get("drafter")
-    forked = str(planned.get("work_context", "")).startswith("stop:")
+    forked = _uses_inherited_context(planned)
     return (organization.prompt(vault, planned.get("organization_jobs", []), inventory=False)
             + _OPENING + (_DRAFTER.format(drafter) if drafter else "")
             + _QUEUE_RULES + vault.person + _PERSON_RULE
@@ -374,7 +384,7 @@ def _launch_cwd(vault: Vault, command: list[str], cwd: Path | None):
     if not worker_preflight.antigravity_fork_command(command):
         yield vault.root if cwd is None else cwd
         return
-    with tempfile.TemporaryDirectory(prefix="osk-agy-sandbox-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="osk-agy-sandbox-", ignore_cleanup_errors=True) as tmp:
         sandbox = Path(tmp)
         hooks_dir = sandbox / ".agents"
         hooks_dir.mkdir()
@@ -467,7 +477,7 @@ def _finish_reviews(vault: Vault, planned: dict, directory: Path, launch: tuple,
     """Audit fork containment (#323, Antigravity agy) before applying any final review packet."""
     command = launch[0]
     output = directory / "stdout.txt"
-    harness = worker_preflight.fork_containment_harness(command) if scope_job is not None else None
+    harness = worker_preflight.fork_containment_harness(command)
     containment = worker_preflight.audit_fork(harness, output) if harness else None
     if containment is not None and not containment["ok"]:
         tools = ", ".join(containment["violations"])
@@ -541,7 +551,7 @@ def _validate_run_args(invocation: str, scope_job: dict | None, timeout: int, li
 
 
 def _fork_containment_blocked(vault: Vault, scope_job: dict | None, command: list[str]) -> dict | None:
-    harness = worker_preflight.fork_containment_harness(command) if scope_job is not None else None
+    harness = worker_preflight.fork_containment_harness(command)
     if not harness:
         return None
     breach = worker_preflight.containment_breach(vault, harness)
@@ -556,9 +566,11 @@ def _run_record(vault: Vault, manifest: dict, planned: dict, command: list[str],
     (receipts, outcomes, scope_outcomes, organization_outcomes, eviction_outcomes, recheck_outcomes) = observed
     complete = _complete(returncode, error, planned, final_reviews, receipts, (
         scope_outcomes, organization_outcomes, eviction_outcomes, recheck_outcomes))
+    provider = worker_usage.provider(command) or (
+        "antigravity" if worker_preflight.antigravity_fork_command(command) else None)
     return {"kind": "run", "manifest": manifest["rid"],
             "ok": complete, "state": "complete" if complete else "limited" if limited else "incomplete",
-            "provider": worker_usage.provider(command), "usage": usage,
+            "provider": provider, "usage": usage,
             "metrics": worker_metrics.run_metrics(vault, directory, retry),
             "progress": _progress(planned, outcomes, scope_outcomes, organization_outcomes,
                                   eviction_outcomes, recheck_outcomes),

@@ -11,6 +11,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 def main() -> None:
     if os.environ.get("OSK_GROWTH_WORKER") == "1":
+        from claude_session_start import worker_silence
+        worker_silence()
         return
     from claude_session_start import (_budget, capture_block, emit_context, first_call, is_subagent,
                                       normalize, note_run, open_vault, project_cwd, session_key)

@@ -316,30 +316,39 @@ def _join_moc(sections: list[tuple[str, list[str]]]) -> str:
     return "\n".join(line for header, lines in sections if lines for line in (header, *lines))
 
 
+def _moc_reserve(sections: list[tuple[str, list[str]]], after: int) -> str:
+    notes = [f"{hdr} … +{len(ls)} hubs" for hdr, ls in sections[after + 1:] if ls]
+    return ("\n" + "\n".join(notes)) if notes else ""
+
+
 def _cap_moc(sections: list[tuple[str, list[str]]], budget: int) -> str:
     full = _join_moc(sections)
     if len(full) <= budget:
         return full
-    out, total_hubs, shown_hubs, cut = [], sum(len(ls) for _, ls in sections), 0, False
-    for header, lines in sections:
-        if not lines or cut:
+    out, shown = [], [0] * len(sections)
+    for si, (header, lines) in enumerate(sections):
+        if not lines:
             continue
-        rem_first = total_hubs - shown_hubs - 1
-        tail_first = f"\n… +{rem_first} hubs" if rem_first else ""
+        reserve = _moc_reserve(sections, si)
+        tail_first = (f"\n… +{len(lines) - 1} hubs" if len(lines) > 1 else "") + reserve
         if len("\n".join([*out, header, lines[0]])) + len(tail_first) > budget:
             break
         out.append(header)
         for line in lines:
-            rem = total_hubs - shown_hubs - 1
-            tail = f"\n… +{rem} hubs" if rem else ""
+            rem = len(lines) - shown[si] - 1
+            tail = (f"\n… +{rem} hubs" if rem else "") + reserve
             if len("\n".join([*out, line])) + len(tail) > budget:
-                cut = True
                 break
             out.append(line)
-            shown_hubs += 1
-    rem_end = total_hubs - shown_hubs
-    if rem_end and out:
-        out.append(f"… +{rem_end} hubs")
+            shown[si] += 1
+        if shown[si] < len(lines):
+            out.append(f"… +{len(lines) - shown[si]} hubs")
+            break
+    for si, (header, lines) in enumerate(sections):
+        if lines and shown[si] == 0:
+            note = f"{header} … +{len(lines)} hubs"
+            if out and len("\n".join([*out, note])) <= budget:
+                out.append(note)
     return "\n".join(out) if out else full[:budget]
 
 

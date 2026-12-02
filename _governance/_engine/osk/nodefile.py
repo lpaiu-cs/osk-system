@@ -277,10 +277,12 @@ def _matches_old_target(vault: Vault, target_base: str, old_stem: str, old_real:
     if "/" not in t:
         return False
     p = resolve_in_root(vault, t)
-    if p is None:
+    root_real = Path(os.path.realpath(vault.root))
+    if p is None or Path(os.path.realpath(p)) == root_real:
         return False
     for cand in (p, p.with_name(p.name + ".md")):
-        if Path(os.path.realpath(cand)) == old_real or posix_rel(cand, vault.root) == old_rel:
+        cand_real = Path(os.path.realpath(cand))
+        if cand_real == old_real or (cand_real.is_relative_to(root_real) and posix_rel(cand_real, root_real) == old_rel):
             return True
     return False
 

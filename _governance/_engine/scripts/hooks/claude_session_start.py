@@ -65,6 +65,17 @@ def finish() -> None:
         emit_raw(host.silence)
 
 
+def worker_silence() -> None:
+    """OSK_GROWTH_WORKER=1 조기 종료 시 Antigravity(JSON 계약) 호출에만 `{}`를 낸다."""
+    try:
+        raw = sys.stdin.read()
+        data = json.loads(raw) if raw.strip() else None
+    except (OSError, ValueError):
+        return
+    if isinstance(data, dict) and "conversationId" in data:
+        emit_raw("{}")
+
+
 def normalize(env: dict) -> dict:
     """호스트마다 다른 훅 입력을 공통 키로(`osk.harness.normalize`) — 실패하면 그대로 둔다."""
     try:
@@ -748,8 +759,7 @@ def _moc_block(vault, scope: str | None, key: str):
         text = organization.scope_moc(vault, scope)
     except (OSError, ValueError) as exc:
         return Block("moc", f"[osk 지도 판독 진단 — {type(exc).__name__}: {exc}]")
-    return Block("moc", text, 78, label="지식 지도(MOC)",
-                 pull=f"`overview(session={json.dumps(key, ensure_ascii=False)})`")
+    return Block("moc", text, 78, label="지식 지도(MOC)", pull="overview:")
 
 
 def _start_blocks(vault, env: dict, key: str, host, ident, captured: list, bindings: dict) -> list:
@@ -793,6 +803,7 @@ def _start_blocks(vault, env: dict, key: str, host, ident, captured: list, bindi
 
 def main() -> None:
     if os.environ.get("OSK_GROWTH_WORKER") == "1":
+        worker_silence()
         return  # maintenance evidence belongs to its run, not a new integration queue
     try:
         env = json.load(sys.stdin)

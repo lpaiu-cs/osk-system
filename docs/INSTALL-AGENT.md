@@ -20,8 +20,9 @@ order. Where a step says to ask, ask and wait; do not guess the user's answer.
 
 - Python 3.11 or newer: `python3 --version`, or `py -3.11 --version` on Windows.
 - Git, with `user.name` and `user.email` set (`git config --global --get user.name`).
-- At least one host: Claude Code, Codex, Kiro or Antigravity. Kiro and Antigravity have
-  no subscription fork, so `--fork` and `--schedule` are for Claude Code and Codex only.
+- At least one host: Claude Code, Codex, Kiro or Antigravity. `--fork` supports
+  Claude Code, Codex, and Antigravity (`agy` CLI); `--schedule` is for Claude Code
+  and Codex only (Kiro has no background review CLI).
 
 If Python or Git is missing, offer to install it, and install it only after the
 user says yes:
@@ -151,7 +152,7 @@ approval again, the plan changed in between: show the new plan and ask again.
 Then check the one-off workspaces. Some harnesses open each conversation or
 task in a new folder that they create, such as Codex desktop's dated chat
 folders. osk does not bind the session key of such a folder. The engine has
-rules for the harnesses in [SETUP](SETUP.md#일회성-작업-공간) (Korean), checked
+rules for the harnesses in [SETUP](SETUP.md#일회성-작업-폴더) (Korean), checked
 on Windows. For a harness the user works in that has no rule on this OS, find
 the folder it creates under its root, and add a rule from the vault root:
 

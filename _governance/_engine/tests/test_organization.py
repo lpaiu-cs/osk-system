@@ -717,9 +717,11 @@ class OrganizationTests(unittest.TestCase):
             assert "  - Alpha" not in large and "Long-Title-Node-" not in large, large
             assert '[hub · 1 node, 1 subhub] "Core" — 공통 설계 원칙과 테스트 계약' in large, large
 
-            # Extreme tight budget truncates hubs cleanly with overflow count.
+            # Extreme tight budget truncates hubs cleanly with overflow count and keeps Domain separate.
             tight = organization.scope_moc(VAULT, "W1", budget=130)
             assert len(tight) <= 130 and "… +" in tight and "hubs" in tight, tight
+            sep = organization.scope_moc(VAULT, "W1", budget=190)
+            assert len(sep) <= 190 and f"[{VAULT.domain}]" in sep, sep
 
             # Unbound session still renders Domain top-level hubs.
             unbound = organization.scope_moc(VAULT, None, budget=1200)

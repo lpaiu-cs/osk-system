@@ -1022,6 +1022,77 @@ def test_r9_cluster_move_out_then_rename_again_reverts_child_path_refs() -> None
           and "[[SubChain]]" in ext_after, ext_after)
 
 
+def test_r10_security_audit_regressions() -> None:
+    """독립 보안 감사 회귀: (1) move_cluster 동명 하위 노드 누락 방지(pin·record_move),
+    (2) 비보호→보호 동시 이동+개명 뒤 반려 시 내부 자식 링크 원복, (3) 볼트 루트 해석 경로 링크([[00_Scope/..]]) 무크래시."""
+    # 1) 동명 하위 노드(00_Scope/W1/DupSub/TwinNode.md vs 00_Scope/W2/TwinNode.md)가 있어도 pin·이동 모두 감지
+    sub_d = _TMP / "00_Scope/W1/DupSub"
+    sub_d.mkdir(parents=True, exist_ok=True)
+    (sub_d / "DupSub.md").write_text(
+        _node("261001-r10h-0001", "동명자식 허브", "# DupSub\n\n- [[00_Scope/W1/DupSub/TwinNode]]"), encoding="utf-8")
+    (sub_d / "TwinNode.md").write_text(
+        _node("261001-r10a-0001", "동명자식 A", "자식 A 본문."), encoding="utf-8")
+    twin_w2 = _TMP / "00_Scope/W2/TwinNode.md"
+    twin_w2.write_text(_node("261001-r10b-0001", "동명자식 B", "자식 B 본문."), encoding="utf-8")
+    write.update_node(VAULT, "W1", old_text="- [[ChainExtRef]]",
+                      new_text="- [[ChainExtRef]]\n- [[DupSub]]")
+    write.update_node(VAULT, "W2", old_text="- [[W2OutRef]]",
+                      new_text="- [[W2OutRef]]\n- [[00_Scope/W2/TwinNode]]")
+    # TwinNode A의 id를 pin하면 idx.nodes에서 W2/TwinNode에 덮여도 move_cluster가 pin을 잡아 거부해야 한다.
+    pin_path = VAULT.pins
+    pin_path.parent.mkdir(parents=True, exist_ok=True)
+    old_pin = pin_path.read_text(encoding="utf-8") if pin_path.exists() else None
+    core.ledger_append(pin_path, {"kind": "pin", "target": "261001-r10a-0001", "reason": "r10 pin"})
+    try:
+        try:
+            node_moves.move_cluster(VAULT, "DupSub", new_name="DupSubRen")
+            pin_err = None
+        except WriteError as e:
+            pin_err = e
+        check("R10a 동명 하위 노드가 pin된 군집 이동·개명 거부(idx.entries_under)",
+              pin_err is not None and "pin" in str(pin_err), pin_err)
+    finally:
+        if old_pin is None:
+            pin_path.unlink(missing_ok=True)
+        else:
+            pin_path.write_text(old_pin, encoding="utf-8")
+    # 정리(동명 노드 테스트 후 validate 통과를 위해 W2 사본 제거 + W2 링크 원복)
+    twin_w2.unlink()
+    write.update_node(VAULT, "W2", old_text="- [[W2OutRef]]\n- [[00_Scope/W2/TwinNode]]",
+                      new_text="- [[W2OutRef]]")
+
+    # 2) 비보호 군집(내부 자식이 [[허브]]를 참조) → 보호영역 동시 이동+개명 뒤 반려 시 내부 자식 링크도 완전 원복
+    write.update_node(VAULT, "TwinNode", old_text="자식 A 본문.", new_text="허브 [[DupSub]] 참조.")
+    r_in = node_moves.move_cluster(VAULT, "DupSub", dest_parent="00_Scope/W1/ProtChainA", new_name="DupSubInProt")
+    check("R10b-1 비보호→보호영역 동시 이동+개명 성공 및 내부 자식 역참조 치환",
+          r_in.get("ok") is True and "[[DupSubInProt]]" in contract.parse(
+              _TMP / "00_Scope/W1/ProtChainA/DupSubInProt/TwinNode.md").body, r_in)
+    base_r10 = approvals.approved_hash(VAULT, "00_Scope/W1/ProtChainA")
+    work_r10 = region_tree.working_tree_hash(VAULT, "00_Scope/W1/ProtChainA")
+    approval_acts.revert(VAULT, "00_Scope/W1/ProtChainA", base_r10, work_r10, reason="R10b 반려")
+    twin_back = _TMP / "00_Scope/W1/DupSub/TwinNode.md"
+    check("R10b-2 보호영역 반려 후 원위치 복귀한 비보호 군집 내부 자식의 링크도 [[DupSub]]으로 원복",
+          twin_back.is_file() and "[[DupSub]]" in contract.parse(twin_back).body
+          and "[[DupSubInProt]]" not in contract.parse(twin_back).body,
+          contract.parse(twin_back).body if twin_back.is_file() else "missing")
+
+    # 3) 볼트 루트로 해석되는 경로형 위키링크([[00_Scope/..]])가 있어도 이동·개명 시 ValueError 없이 통과
+    write.create_node(VAULT, "RootLinkTarget", "루트링크 대상", "본문.", "fable-5", space="00_Scope/W1/DupSub")
+    dup_hub = sub_d / "DupSub.md"
+    dup_hub_orig = dup_hub.read_text(encoding="utf-8")
+    dup_hub.write_text(
+        dup_hub_orig.replace("- [[00_Scope/W1/DupSub/TwinNode]]",
+                             "- [[TwinNode]]\n- [[RootLinkTarget]]\n\n참고 예시 [[00_Scope/..]] 문장."),
+        encoding="utf-8")
+    r_mv = node_moves.move_nodes(VAULT, ["RootLinkTarget"], "00_Scope/W2")
+    r_rn = node_moves.rename_node(VAULT, "RootLinkTarget", "RootLinkRenamed")
+    check("R10c 볼트 루트 해석 경로 링크([[00_Scope/..]]) 존재 시 이동·개명 무크래시",
+          r_mv.get("ok") is True and r_rn.get("ok") is True, (r_mv, r_rn))
+    dup_hub.write_text(dup_hub.read_text(encoding="utf-8").replace("\n\n참고 예시 [[00_Scope/..]] 문장.", ""),
+                       encoding="utf-8")
+    write.update_node(VAULT, "W2", old_text="- [[W2OutRef]]", new_text="- [[W2OutRef]]\n- [[RootLinkRenamed]]")
+
+
 def main() -> int:
     _setup_vault()
     for fn in (test_decision2a_semi_auto_hub_cleanup,
@@ -1037,7 +1108,8 @@ def main() -> int:
                test_r5_lazy_continuation_bullet_not_auto_stripped,
                test_r6_unrelated_move_not_included_in_cluster_rename_path_revert,
                test_r7_case_only_revert_with_non_node_asset,
-               test_r9_cluster_move_out_then_rename_again_reverts_child_path_refs):
+               test_r9_cluster_move_out_then_rename_again_reverts_child_path_refs,
+               test_r10_security_audit_regressions):
         fn()
     rep = validate.run(VAULT, mcp_server.published_tools)
     check("전체 시나리오 뒤 검증기 PASS", rep["verdict"] == "PASS", rep.get("fail"))

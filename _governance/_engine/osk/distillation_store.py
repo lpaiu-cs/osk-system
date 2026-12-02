@@ -96,11 +96,14 @@ def carry_date_fix(vault: Vault, node_id: str, old_hash: str, new_hash: str,
         return 0
     updated = 0
     for _path, job in iter_jobs(vault):
+        prev_target = copy.deepcopy(job.get("target"))
+        prev_sources = copy.deepcopy(job.get("sources"))
         target = job.get("target")
         t_ok = (isinstance(target, dict) and target.get("id") == node_id
                 and _carry_target(target, old_hash, new_hash, repl))
         s_ok = _carry_sources(job.get("sources"), node_id, old_hash, new_hash)
         if t_ok or s_ok:
+            _record_revert_snapshot(job, prev_target, prev_sources)
             save(vault, job)
             updated += 1
     return updated
@@ -159,12 +162,14 @@ def carry_hash_change(vault: Vault, node_id: str, old_hash: str, new_hash: str) 
     for _path, job in iter_jobs(vault):
         prev_target = copy.deepcopy(job.get("target"))
         prev_sources = copy.deepcopy(job.get("sources"))
+        prev_hub = copy.deepcopy(job.get("hub"))
         target = job.get("target")
         t_ok = (isinstance(target, dict) and target.get("id") == node_id
                 and _carry_target(target, old_hash, new_hash, {}))
         s_ok = _carry_sources(job.get("sources"), node_id, old_hash, new_hash)
-        if t_ok or s_ok:
-            _record_revert_snapshot(job, prev_target, prev_sources)
+        h_ok = _carry_hub_hash(job.get("hub"), node_id, old_hash, new_hash)
+        if t_ok or s_ok or h_ok:
+            _record_revert_snapshot(job, prev_target, prev_sources, prev_hub)
             save(vault, job)
             updated += 1
     return updated

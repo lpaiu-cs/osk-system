@@ -611,7 +611,7 @@ scope가 결속되기 전에도 이 대화의 턴은 추적된다 — 추적은 
    ```
 
    **확인:** 폴더에 허브와 새 노드가 보이고, 에이전트가 턴을 한 번이라도
-   인용했다면 `_cited/`도 보인다. `search`가 새 노드를 돌려준다. `sm show`는
+   인용했다면 vault 루트에 `_cited/`가 생긴다. `search`가 새 노드를 돌려준다. `sm show`는
    scope 기억에 넣은 줄을 출력한다. 아직 결속되지 않은 키이거나 scope 기억이 아직 비어 있다면
    `sm show`는 아무것도 출력하지 않고 0으로 끝나는데, 오류가 아니다.
 
@@ -626,14 +626,13 @@ scope가 결속되기 전에도 이 대화의 턴은 추적된다 — 추적은 
   scope `my-app`에 잇는다. 한 프로젝트는 여러 scope에 결속될 수 있고 그중 하나가 주된
   scope다 — `space`를 뺀 쓰기가 가는 곳. 주된 scope는 대화 검토의 소속 판정이나
   `routing primary`가 지정한다(v5.2 전의 결속은 주된 scope로 읽는다).
-- 그 키로 하는 이후의 쓰기는 `space` 인자 없이도 그 scope에 착지한다. 노드, scope
-  기억, 인용한 대화 턴이 모두 그렇다. 그 저장소의 어느 대화·기기·워크트리에서 왔든
-  같다.
-- 세션은 정확히 한 scope에 속한다. `my-app`에서 다른 scope로 쓰면 거부되며, 거부
-  메시지에 `…에 결속돼 있다`가 나온다. 한 프로젝트를 넘어 쓸모 있는 지식은
-  `00_Domain/`에, 자신에 관한 지식은 `00_Person/`에 둔다. 이 두 곳에는 어느
-  세션이든 쓸 수 있다.
-- 결속은 영구적이고 되돌리는 명령도 없으니 scope 이름은 신중히 고른다. 여러
+- 그 키로 하는 이후의 쓰기는 `space` 인자 없이도 주된 scope에 착지한다. 노드, scope
+  기억이 그렇고, 인용한 대화 턴은 루트 `_cited/`에 남는다. 그 저장소의 어느 대화·기기·
+  워크트리에서 왔든 같다.
+- 다른 scope에 쓰려면 `space`를 명시하면 되며, 그 scope도 프로젝트 키의 결속 집합에
+  더해진다. 한 프로젝트를 넘어 쓸모 있는 지식은 `00_Domain/`에, 자신에 관한 지식은
+  `00_Person/`에 둔다. 이 두 곳에는 어느 세션이든 쓸 수 있다.
+- 결속을 조정할 때는 `routing bind`·`routing unbind`·`routing primary`를 쓴다. 여러
   저장소가 scope 하나를 함께 쓸 수도 있다 — 저장소마다 첫 쓰기에 같은 `space`를
   주면 된다.
 - 대화 ID를 키로 쓰지 않는다. UUID 모양의 키는 `1회용 대화 id`라는 문구와 함께
@@ -694,10 +693,13 @@ UserPromptSubmit·Stop 훅 세 개를 둔다. 명령은 3b와 같은 스크립�
 
 ## 선택: Antigravity 연결
 
-Antigravity(2.0 앱)도 세 훅과 대화 전사를 쓴다. 구독 fork는 없어서, 대화 검토는 Kiro처럼
-세션 안에서 9·15턴으로 한다. 2단계의 `setup`은 이 기기에 Antigravity(`~/.gemini/config`
-폴더)가 있으면 Antigravity도 잇는다. `agy` CLI는 따로 설치하지 않아도 된다. 손으로 할
-때는 아래 두 단계다. 파일 내용은 [SETUP](SETUP.md)의 'Antigravity에 잇는다'에 있다.
+Antigravity(2.0 앱)도 세 훅과 대화 전사를 쓴다. `agy` CLI를 연결하지 않으면 Kiro처럼
+세션 안에서 9·15턴으로 검토하며, v6.2부터 `.osk/response-growth.json`에 `agy` CLI를
+등록하면 Stop 9회마다 원본 모델과 동일한 모델로 격리된 새 세션 백그라운드 대화 검토를
+수행한다(KV 캐시 승계 없음; `agy`는 선택 사항이며 미설정·조건 미충족 시 9·15턴 인-세션으로
+fallback). 2단계의 `setup`은 이 기기에 Antigravity(`~/.gemini/config` 폴더)가 있으면
+Antigravity도 잇는다. 손으로 할 때는 아래 두 단계다. 파일 내용은 [SETUP](SETUP.md)의
+'Antigravity에 잇는다'에 있다.
 
 **Aa. MCP 서버를 등록한다.** `~/.gemini/config/mcp_config.json`의 `mcpServers`에
 `osk-system` 항목을 더한다. Antigravity에는 등록 CLI가 없다.
@@ -868,13 +870,15 @@ v4.1.0 이상에서는 `python _governance/_engine/scripts/setup.py --apply --fo
 
 1. **osk에 쓸 CLI를 알려 준다.** `<vault>/.osk/response-growth.json`을 만든다.
    `.osk/` 아래의 모든 것은 이 기기에만 남는다(Git이 무시한다). 이 파일에는
-   `claude`와 `codex` 키만 둘 수 있고, 각 값은 네이티브 CLI의 절대 경로다. Windows
+   `claude`·`codex`·`antigravity` 키를 둘 수 있고, 각 값은 네이티브 CLI의 절대 경로다
+   (Antigravity는 `agy` CLI 경로이며 KV 캐시 승계 없이 격리된 새 세션으로 실행된다). Windows
    데스크톱 앱이라면 경로는 이런 모양이다.
 
    ```json
    {
      "claude": "C:/Users/you/AppData/Roaming/Claude/claude-code/2.1.280/claude.exe",
-     "codex": "C:/Users/you/AppData/Local/OpenAI/Codex/bin/0123456789abcdef/codex.exe"
+     "codex": "C:/Users/you/AppData/Local/OpenAI/Codex/bin/0123456789abcdef/codex.exe",
+     "antigravity": "C:/path/to/agy.exe"
    }
    ```
 

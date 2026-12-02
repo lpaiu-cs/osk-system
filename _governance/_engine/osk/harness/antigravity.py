@@ -11,10 +11,11 @@
   · stdin JSON은 camelCase다: `conversationId`·`workspacePaths`·`transcriptPath`
     (`brain/<ID>/.system_generated/logs/transcript_full.jsonl`). 환경에
     `ANTIGRAVITY_CONVERSATION_ID`를 둔다. cwd는 `hooks.json`이 있는 폴더라 작업 폴더가 아니다.
-  · 출력은 JSON이다. 문맥은 `{"injectSteps": [{"ephemeralMessage": …}]}`로 넣고, 그 단계는
-    전사에 남아 다음 턴에도 문맥에 있다(16,040자까지 그대로 닿았다). 할 말이 없으면 `{}`.
-  · fork가 없다 — `agy` CLI는 앱의 대화를 불러오지 못하고(trajectory not found), print
-    모드에 fork가 없다(`/fork`는 원 대화에 이어 붙는 프롬프트가 됐다). 판본을 줄 CLI도 없다.
+  · 출력은 JSON이다. 문맥은 `{"injectSteps": [{"systemMessage": {"systemMessage": …}}]}`로
+    넣고, 그 단계는 전사에 남아 다음 턴에도 문맥에 있다(16,040자까지 그대로 닿았다). 할 말이 없으면 `{}`.
+  · KV 캐시 승계 fork는 없다 — `agy` CLI는 앱의 대화를 불러오지 못하고(trajectory not found),
+    print 모드에 fork가 없다. 대신 격리된 새 세션(`PreToolUse` 관문 + `--settings`)으로
+    백그라운드 대화 검토를 돈다. 판본은 훅 실행 시 `ANTIGRAVITY_LS_VERSION`에서 수집한다.
 """
 from __future__ import annotations
 
@@ -39,6 +40,7 @@ class Antigravity(Adapter):
     title = "Antigravity"
     cli = ""                # 앱에는 판본을 주는 CLI가 없다 — `agy`는 별도 제품이다
     fork = True             # v6.2: `agy` CLI로 백그라운드 대화 검토 지원 (KV 캐시 승계 없음)
+    fork_inherits_context = False
     fork_cli = "agy"
     fork_min_version = "1.5.13"
     fork_verified = "1.5.21"
