@@ -7,9 +7,8 @@
 """
 from __future__ import annotations
 
-from array import array
 from collections import Counter
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import datetime
 import json
 import logging
@@ -17,32 +16,53 @@ import math
 from pathlib import Path
 import re
 import sqlite3
+import struct
 import threading
 import time
 from types import SimpleNamespace
+from typing import NamedTuple
 
-from . import contract, core, graph, placement, rechecks, roots, topology
+from . import contract, core, graph, placement, rechecks, roots, search_vectors, topology
+from ._portalock import lock_exclusive, unlock
 from .core import ID_RE, TS_FMT, posix_rel, resolve_in_root
 from .vault import Vault
 
 LOG = logging.getLogger(__name__)
-SCHEMA_VERSION = "1"
+SCHEMA_VERSION = "2"
 BM25_K1, BM25_B, BM25_EPSILON = 1.5, 0.75, 0.25
 EXCL = ("workbench-transit", "governance")
 _CHUNK = 500
 _CORRUPT_CODES = {11, 26}  # SQLITE_CORRUPT, SQLITE_NOTADB
+_TF_PAIR = struct.Struct("<QQ")
 _URL_RE = re.compile(r"^https?://")
 _ID_RE = re.compile(ID_RE)
 _WORD_RE = re.compile(r"[^\w가-힣]+")
 _ASCII_RE = re.compile(r"^[a-z0-9_]+$")
 
+_REQ_META_KEYS = (
+    "schema_version", "generation", "corpus_size", "total_len",
+    "avg_idf", "top_log_d", "centrality_ready", "last_sync_ns",
+)
+_REQ_COLUMNS = {
+    "meta": {"key", "value"},
+    "files": {
+        "doc_id", "rel", "first_rel", "stem", "stem_cf", "kind0", "scope", "is_hub",
+        "mtime_ns", "size", "target", "sealed", "ok", "broken_err", "node_id",
+        "summary", "updated", "stamp", "vec_preview", "doc_len", "refs_json",
+        "in_corpus", "centrality_d", "tfs",
+    },
+    "terms": {"tid", "term", "df"},
+    "postings": {"tid", "doc_id", "tf"},
+}
+
 _DDL_STMTS = (
     "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS files ("
     "doc_id INTEGER PRIMARY KEY AUTOINCREMENT, rel TEXT UNIQUE NOT NULL, "
-    "stem TEXT NOT NULL, stem_cf TEXT NOT NULL, kind0 TEXT NOT NULL, scope TEXT, "
-    "is_hub INTEGER NOT NULL, mtime_ns INTEGER NOT NULL, size INTEGER NOT NULL, "
-    "target TEXT NOT NULL, ok INTEGER NOT NULL, broken_err TEXT, node_id TEXT, "
+    "first_rel TEXT NOT NULL, stem TEXT NOT NULL, stem_cf TEXT NOT NULL, "
+    "kind0 TEXT NOT NULL, scope TEXT, is_hub INTEGER NOT NULL, "
+    "mtime_ns INTEGER NOT NULL, size INTEGER NOT NULL, target TEXT NOT NULL, "
+    "sealed INTEGER NOT NULL, ok INTEGER NOT NULL, broken_err TEXT, node_id TEXT, "
     "summary TEXT NOT NULL, updated TEXT NOT NULL, stamp REAL, vec_preview TEXT NOT NULL, "
     "doc_len INTEGER NOT NULL, refs_json TEXT NOT NULL, in_corpus INTEGER NOT NULL, "
     "centrality_d REAL NOT NULL DEFAULT 0.0, tfs BLOB NOT NULL)",
@@ -51,6 +71,28 @@ _DDL_STMTS = (
     "CREATE TABLE IF NOT EXISTS terms (tid INTEGER PRIMARY KEY AUTOINCREMENT, term TEXT UNIQUE NOT NULL, df INTEGER NOT NULL)",
     "CREATE TABLE IF NOT EXISTS postings (tid INTEGER NOT NULL, doc_id INTEGER NOT NULL, tf INTEGER NOT NULL, PRIMARY KEY (tid, doc_id)) WITHOUT ROWID",
 )
+
+
+class _CorruptIndexError(ValueError):
+    """Schema mismatch, missing table/meta key, invalid invariant, or truncated BLOB."""
+
+
+class _ExistingRow(NamedTuple):
+    doc_id: int
+    first_rel: str
+    mtime_ns: int
+    size: int
+    target: str
+    kind0: str
+    scope: str | None
+    is_hub: int
+    sealed: int
+    ok: int
+    stem: str
+    node_id: str | None
+    refs_json: str
+    in_corpus: int
+    tfs: bytes
 
 
 def stamp(updated) -> float | None:
@@ -73,12 +115,17 @@ def tokenize(text: str) -> list[str]:
     return toks
 
 
-def _is_corrupt_error(exc: sqlite3.Error) -> bool:
+def is_corrupt_error(exc: BaseException) -> bool:
+    """물리 SQLite 손상 또는 색인 무결성 위반인지 판정한다(미초기화 `no such table`은 제외)."""
+    if isinstance(exc, _CorruptIndexError):
+        return True
+    if not isinstance(exc, sqlite3.Error):
+        return False
     code = getattr(exc, "sqlite_errorcode", None)
     if isinstance(code, int) and (code & 0xFF) in _CORRUPT_CODES:
         return True
     msg = str(exc).lower()
-    return any(s in msg for s in ("not a database", "malformed", "no such table", "no such column"))
+    return "not a database" in msg or "malformed" in msg
 
 
 def _discard_db(path: Path) -> None:
@@ -88,22 +135,58 @@ def _discard_db(path: Path) -> None:
             p.unlink()
 
 
+@contextmanager
+def _lexical_lock(vault: Vault, blocking: bool = True):
+    """색인 쓰기와 손상 복구(파일 삭제·재구축)를 직렬화하는 프로세스 간 잠금."""
+    lock_path = core.local_lock_path("osk-search-lexical.lock", vault.root)
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a+b") as f:
+        lock_exclusive(f, blocking=blocking)
+        try:
+            yield
+        finally:
+            unlock(f)
+
+
+@contextmanager
+def _read_tx(path: Path):
+    """단일 명시적 읽기 트랜잭션 — 한 질의가 서로 다른 DB 세대를 섞지 못하게 한다."""
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.5, isolation_level=None)) as db:
+        db.execute("BEGIN")
+        try:
+            yield db
+        finally:
+            if db.in_transaction:
+                db.execute("ROLLBACK")
+
+
+def _entry_sort_key(vault: Vault, rel: str) -> tuple[int, Path]:
+    """`placement.iter_nodes`의 `(base_order, Path)` 정렬 순서를 OS별 `Path` 비교와 일치시킨다."""
+    head = rel.partition("/")[0]
+    order = (vault.domain, vault.person, vault.scope, "_governance")
+    rank = order.index(head) if head in order else len(order)
+    return rank, Path(rel)
+
+
 def _pack_tfs(pairs: list[tuple[int, int]]) -> bytes:
     if not pairs:
         return b""
-    buf = array("I")
+    out = bytearray(len(pairs) * _TF_PAIR.size)
+    offset = 0
     for tid, tf in pairs:
-        buf.append(tid)
-        buf.append(tf)
-    return buf.tobytes()
+        if tid < 0 or tf < 0:
+            raise _CorruptIndexError("negative tid or tf in postings pack")
+        _TF_PAIR.pack_into(out, offset, tid, tf)
+        offset += _TF_PAIR.size
+    return bytes(out)
 
 
 def _unpack_tfs(blob: bytes) -> list[tuple[int, int]]:
     if not blob:
         return []
-    buf = array("I")
-    buf.frombytes(blob)
-    return [(buf[i], buf[i + 1]) for i in range(0, len(buf), 2)]
+    if not isinstance(blob, (bytes, bytearray, memoryview)) or len(blob) % _TF_PAIR.size != 0:
+        raise _CorruptIndexError("truncated or invalid tfs blob")
+    return list(_TF_PAIR.iter_unpack(blob))
 
 
 def _extract_refs(node: contract.Node, is_hub: bool, kind0: str) -> list[list[str]]:
@@ -115,39 +198,51 @@ def _extract_refs(node: contract.Node, is_hub: bool, kind0: str) -> list[list[st
     return [[rel_t, target] for rel_t, target in sorted(refs)]
 
 
+def _broken_entry(vault: Vault, p: Path, exc: Exception, transient: bool) -> dict:
+    return {
+        "ok": 0, "transient": transient, "broken_err": f"{p.relative_to(vault.root)}: {exc}",
+        "node_id": None, "summary": "", "updated": "", "stamp": None,
+        "vec_preview": "", "doc_len": 0, "refs_json": "[]", "tf_map": {},
+    }
+
+
 def _parse_entry(vault: Vault, idx: graph.Index, p: Path, kind: tuple, is_hub: bool) -> dict:
     stem = p.stem
     try:
         n = idx.node(p)
-    except (OSError, ValueError) as exc:
-        err = f"{p.relative_to(vault.root)}: {exc}"
-        return {"ok": 0, "broken_err": err, "node_id": None, "summary": "", "updated": "",
-                "stamp": None, "vec_preview": "", "doc_len": 0, "refs_json": "[]", "tf_map": {}}
+    except OSError as exc:
+        return _broken_entry(vault, p, exc, transient=True)
+    except ValueError as exc:
+        return _broken_entry(vault, p, exc, transient=False)
     raw_sum = n.meta.get("summary", "")
     summary = str(raw_sum)
     updated = str(n.meta.get("updated", ""))
     doc_stamp = None if is_hub else stamp(n.meta.get("updated"))
-    vec_preview = "" if str(n.meta.get("summary") or "").strip() else n.body.strip()[:500]
+    vec_preview = search_vectors.doc_preview(n.meta.get("summary"), n.body)
     refs = _extract_refs(n, is_hub, kind[0])
     if kind[0] in EXCL:
         tf_map, doc_len = {}, 0
     else:
         toks = tokenize(f"{stem} {raw_sum} {n.body}")
         tf_map, doc_len = dict(Counter(toks)), len(toks)
-    return {"ok": 1, "broken_err": None, "node_id": n.id, "summary": summary, "updated": updated,
-            "stamp": doc_stamp, "vec_preview": vec_preview, "doc_len": doc_len,
-            "refs_json": json.dumps(refs, ensure_ascii=False, separators=(",", ":")), "tf_map": tf_map}
+    return {
+        "ok": 1, "transient": False, "broken_err": None, "node_id": n.id,
+        "summary": summary, "updated": updated, "stamp": doc_stamp,
+        "vec_preview": vec_preview, "doc_len": doc_len,
+        "refs_json": json.dumps(refs, ensure_ascii=False, separators=(",", ":")),
+        "tf_map": tf_map,
+    }
 
 
-def _stat_rows(vault: Vault, idx: graph.Index) -> list[tuple]:
-    """`(rel, path, stem, kind, kind0, scope, is_hub, mtime_ns, size, target)` 목록.
-    문자열 슬라이스로 상대경로·허브 여부를 계산해 25k 노드에서도 `Path.relative_to` 할당을 피한다."""
+def _stat_rows(vault: Vault, idx: graph.Index) -> tuple[list[tuple], list[tuple]]:
+    """`(rows, stat_failed)` 반환. 문자열 슬라이스로 25k 노드에서 `Path.relative_to` 할당을 피한다."""
     prefix = str(vault.root)
     if not prefix.endswith(("/", "\\")):
         prefix += "\\" if "\\" in prefix else "/"
     plen = len(prefix)
+    failed: list[tuple[Path, tuple, str]] = []
     out = []
-    for p, kind, mtime_ns, size, target in idx.stat_entries():
+    for p, kind, mtime_ns, size, target in idx.stat_entries(failed):
         raw_p = str(p)
         rel = raw_p[plen:].replace("\\", "/") if raw_p.startswith(prefix) else posix_rel(p, vault.root)
         sep = rel.rfind("/")
@@ -157,40 +252,54 @@ def _stat_rows(vault: Vault, idx: graph.Index) -> list[tuple]:
         parent = rel[prev_sep + 1:sep] if sep > 0 else ""
         scope = kind[1] if kind[0] == "scope" and len(kind) > 1 else None
         out.append((rel, p, stem, kind, kind[0], scope, 1 if parent == stem else 0, mtime_ns, size, target))
-    return out
+    return out, failed
 
 
 def _read_meta(db: sqlite3.Connection) -> dict[str, str]:
     return dict(db.execute("SELECT key, value FROM meta"))
 
 
-def _try_clean_load(path: Path, rows: list[tuple], now_ns: int, margin_ns: int) -> dict | None:
-    """변경·racy 항목이 하나도 없으면 쓰기 잠금 없이 읽기 전용으로 즉시 확인한다."""
-    if not path.is_file():
-        return None
-    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.5)) as db:
-        meta = _read_meta(db)
-        if meta.get("schema_version") != SCHEMA_VERSION or meta.get("centrality_ready") != "1":
-            return None
-        cached = {}
-        for rel, mt, sz, tgt, k0, sc, hub in db.execute(
-            "SELECT rel, mtime_ns, size, target, kind0, scope, is_hub FROM files"
-        ):
-            cached[rel] = (mt, sz, tgt, k0, sc, hub)
-        if len(cached) != len(rows):
-            return None
-        lo, hi = now_ns - margin_ns, now_ns + margin_ns
-        for rel, _p, _stem, _kind, k0, sc, hub, mt, sz, tgt in rows:
-            if lo <= mt <= hi or cached.get(rel) != (mt, sz, tgt, k0, sc, hub):
-                return None
-        broken = _load_broken(db)
-        return {
-            "corpus_size": int(meta["corpus_size"]),
-            "total_len": int(meta["total_len"]),
-            "avg_idf": float(meta["avg_idf"]),
-            "top_log_d": float(meta["top_log_d"]),
-            "broken": broken,
-        }
+def _schema_ok(db: sqlite3.Connection) -> bool:
+    tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if not set(_REQ_COLUMNS).issubset(tables):
+        return False
+    for tbl, req_cols in _REQ_COLUMNS.items():
+        cols = {r[1] for r in db.execute(f"PRAGMA table_info({tbl})")}
+        if not req_cols.issubset(cols):
+            return False
+    return True
+
+
+def _parse_meta_state(meta: dict[str, str]) -> dict:
+    if meta.get("schema_version") != SCHEMA_VERSION or meta.get("centrality_ready") != "1":
+        raise _CorruptIndexError("schema version or centrality_ready mismatch")
+    if any(k not in meta for k in _REQ_META_KEYS):
+        raise _CorruptIndexError("missing required meta key")
+    try:
+        gen = int(meta["generation"])
+        n = int(meta["corpus_size"])
+        total_len = int(meta["total_len"])
+        avg_idf = float(meta["avg_idf"])
+        top_log_d = float(meta["top_log_d"])
+        last_sync_ns = int(meta["last_sync_ns"])
+    except (ValueError, TypeError) as exc:
+        raise _CorruptIndexError(f"invalid meta value: {exc}") from exc
+    if (gen < 1 or n < 0 or total_len < 0 or last_sync_ns < 0
+            or not math.isfinite(avg_idf) or not math.isfinite(top_log_d) or top_log_d < 0.0):
+        raise _CorruptIndexError("out-of-range meta invariant")
+    return {
+        "generation": gen, "corpus_size": n, "total_len": total_len,
+        "avg_idf": avg_idf, "top_log_d": top_log_d, "last_sync_ns": last_sync_ns,
+    }
+
+
+def _read_verified_meta(db: sqlite3.Connection) -> dict:
+    try:
+        return _parse_meta_state(_read_meta(db))
+    except sqlite3.OperationalError as exc:
+        if "no such table" in str(exc).lower() or "no such column" in str(exc).lower():
+            raise _CorruptIndexError(str(exc)) from exc
+        raise
 
 
 def _load_broken(db: sqlite3.Connection) -> dict[str, str]:
@@ -199,6 +308,32 @@ def _load_broken(db: sqlite3.Connection) -> dict[str, str]:
         if err:
             broken[stem] = f"{broken[stem]}; {err}" if stem in broken else err
     return broken
+
+
+def _try_clean_load(path: Path, rows: list[tuple], now_ns: int, margin_ns: int) -> dict | None:
+    """변경·미봉인·시계 역행이 없을 때 쓰기 잠금 없이 순수 읽기 전용으로 확인한다(절대 unlink하지 않음)."""
+    if not path.is_file():
+        return None
+    with _read_tx(path) as db:
+        if not _schema_ok(db):
+            return None
+        state = _parse_meta_state(_read_meta(db))
+        if now_ns < state["last_sync_ns"]:
+            return None
+        cached = {
+            rel: (mt, sz, tgt, k0, sc, hub, sealed)
+            for rel, mt, sz, tgt, k0, sc, hub, sealed in db.execute(
+                "SELECT rel, mtime_ns, size, target, kind0, scope, is_hub, sealed FROM files"
+            )
+        }
+        if len(cached) != len(rows):
+            return None
+        cutoff = now_ns - margin_ns
+        for rel, _p, _stem, _kind, k0, sc, hub, mt, sz, tgt in rows:
+            if mt >= cutoff or cached.get(rel) != (mt, sz, tgt, k0, sc, hub, 1):
+                return None
+        state["broken"] = _load_broken(db)
+        return state
 
 
 def _ensure_terms(db: sqlite3.Connection, needed: set[str]) -> dict[str, int]:
@@ -244,6 +379,8 @@ def _compute_avg_idf(db: sqlite3.Connection, n: int) -> float:
         return 0.0
     idf_sum, vocab = 0.0, 0
     for df, cnt in db.execute("SELECT df, COUNT(*) FROM terms WHERE df > 0 GROUP BY df"):
+        if df > n:
+            raise _CorruptIndexError(f"term df {df} exceeds corpus_size {n}")
         idf_sum += cnt * (math.log(n - df + 0.5) - math.log(df + 0.5))
         vocab += cnt
     return idf_sum / vocab if vocab else 0.0
@@ -280,7 +417,7 @@ def _resolve_ref_target(
     if "/" in target:
         return _resolve_path_ref(vault, target, all_by_rel)
     kinds = live_by_stem.get(target)
-    return target if (kinds and len(kinds) == 1 and kinds[0] not in EXCL) else None
+    return contract.target_stem(target) if (kinds and len(kinds) == 1 and kinds[0] not in EXCL) else None
 
 
 def _build_centrality_maps(rows: list[tuple]) -> tuple[dict, dict, set, dict]:
@@ -336,16 +473,16 @@ def _recompute_centrality(vault: Vault, db: sqlite3.Connection) -> float:
 def _remove_files(
     db: sqlite3.Connection,
     removed_rels: list[str],
-    existing: dict[str, tuple],
+    existing: dict[str, _ExistingRow],
     deletes: list[tuple[int, int]],
     df_delta: dict[int, int],
 ) -> None:
     if not removed_rels:
         return
     for rel in removed_rels:
-        did, tfs = existing[rel][0], existing[rel][12]
-        for tid, _tf in _unpack_tfs(tfs):
-            deletes.append((tid, did))
+        old = existing[rel]
+        for tid, _tf in _unpack_tfs(old.tfs):
+            deletes.append((tid, old.doc_id))
             df_delta[tid] = df_delta.get(tid, 0) - 1
     for i in range(0, len(removed_rels), _CHUNK):
         chunk = removed_rels[i:i + _CHUNK]
@@ -355,18 +492,21 @@ def _remove_files(
 
 def _sync_plan(
     rows: list[tuple],
-    existing: dict[str, tuple],
+    existing: dict[str, _ExistingRow],
     now_ns: int,
     margin_ns: int,
+    clock_rollback: bool,
 ) -> tuple[list[str], dict[str, tuple]]:
     current_rels = {r[0] for r in rows}
     removed = [rel for rel in existing if rel not in current_rels]
     dirty: dict[str, tuple] = {}
-    lo, hi = now_ns - margin_ns, now_ns + margin_ns
+    cutoff = now_ns - margin_ns
     for r in rows:
         rel, _p, _stem, _kind, k0, sc, hub, mt, sz, tgt = r
         old = existing.get(rel)
-        if lo <= mt <= hi or old is None or old[1:7] != (mt, sz, tgt, k0, sc, hub):
+        if (clock_rollback or mt >= cutoff or old is None or old.sealed != 1
+                or (old.mtime_ns, old.size, old.target, old.kind0, old.scope, old.is_hub)
+                != (mt, sz, tgt, k0, sc, hub)):
             dirty[rel] = r
     return removed, dirty
 
@@ -376,44 +516,44 @@ def _upsert_dirty_rows(
     idx: graph.Index,
     db: sqlite3.Connection,
     dirty: dict[str, tuple],
-    existing: dict[str, tuple],
+    existing: dict[str, _ExistingRow],
     parsed_cache: dict[str, dict],
     now_ns: int,
     margin_ns: int,
 ) -> tuple[dict[str, tuple[int, dict]], bool]:
     changed_meta: dict[str, tuple[int, dict]] = {}
     c_dirty = False
-    lo, hi = now_ns - margin_ns, now_ns + margin_ns
+    cutoff = now_ns - margin_ns
     for rel, r in dirty.items():
         _rel, path, stem, kind, k0, sc, hub, mt, sz, tgt = r
         if rel not in parsed_cache:
             parsed_cache[rel] = _parse_entry(vault, idx, path, kind, bool(hub))
         p = parsed_cache[rel]
-        stored_mt = -1 if lo <= mt <= hi else mt
+        sealed = 0 if (p["transient"] or mt >= cutoff) else 1
         old = existing.get(rel)
         if old is None:
             cur = db.execute(
-                "INSERT INTO files(rel,stem,stem_cf,kind0,scope,is_hub,mtime_ns,size,target,"
-                "ok,broken_err,node_id,summary,updated,stamp,vec_preview,doc_len,refs_json,"
-                "in_corpus,centrality_d,tfs) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,0.0,?)",
-                (rel, stem, stem.casefold(), k0, sc, hub, stored_mt,
-                 sz, tgt, p["ok"], p["broken_err"], p["node_id"], p["summary"],
-                 p["updated"], p["stamp"], p["vec_preview"], p["doc_len"], p["refs_json"], b""),
+                "INSERT INTO files(rel,first_rel,stem,stem_cf,kind0,scope,is_hub,mtime_ns,size,"
+                "target,sealed,ok,broken_err,node_id,summary,updated,stamp,vec_preview,doc_len,"
+                "refs_json,in_corpus,centrality_d,tfs) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,0.0,?)",
+                (rel, rel, stem, stem.casefold(), k0, sc, hub, mt, sz, tgt, sealed,
+                 p["ok"], p["broken_err"], p["node_id"], p["summary"], p["updated"],
+                 p["stamp"], p["vec_preview"], p["doc_len"], p["refs_json"], b""),
             )
             did, c_dirty = int(cur.lastrowid), True
         else:
-            did = old[0]
-            if (old[7], old[8], old[4], old[6], old[9], old[10]) != (
+            did = old.doc_id
+            if (old.ok, old.stem, old.kind0, old.is_hub, old.node_id, old.refs_json) != (
                 p["ok"], stem, k0, hub, p["node_id"], p["refs_json"]
             ):
                 c_dirty = True
             db.execute(
                 "UPDATE files SET stem=?,stem_cf=?,kind0=?,scope=?,is_hub=?,mtime_ns=?,size=?,"
-                "target=?,ok=?,broken_err=?,node_id=?,summary=?,updated=?,stamp=?,vec_preview=?,"
-                "doc_len=?,refs_json=? WHERE doc_id=?",
-                (stem, stem.casefold(), k0, sc, hub, stored_mt,
-                 sz, tgt, p["ok"], p["broken_err"], p["node_id"], p["summary"],
-                 p["updated"], p["stamp"], p["vec_preview"], p["doc_len"], p["refs_json"], did),
+                "target=?,sealed=?,ok=?,broken_err=?,node_id=?,summary=?,updated=?,stamp=?,"
+                "vec_preview=?,doc_len=?,refs_json=? WHERE doc_id=?",
+                (stem, stem.casefold(), k0, sc, hub, mt, sz, tgt, sealed,
+                 p["ok"], p["broken_err"], p["node_id"], p["summary"], p["updated"],
+                 p["stamp"], p["vec_preview"], p["doc_len"], p["refs_json"], did),
             )
         changed_meta[rel] = (did, p)
     return changed_meta, c_dirty
@@ -421,24 +561,28 @@ def _upsert_dirty_rows(
 
 def _corpus_winners(
     rows: list[tuple],
-    existing: dict[str, tuple],
+    existing: dict[str, _ExistingRow],
     changed_meta: dict[str, tuple[int, dict]],
-) -> tuple[dict[str, str], dict[str, int]]:
+) -> tuple[dict[str, str], dict[str, str], dict[str, int]]:
+    """`winner`(마지막 정상 파일)와 `first_rel`(첫 정상 파일 — Python dict 삽입 순번)을 별도 계산한다."""
     winner: dict[str, str] = {}
+    first_rel: dict[str, str] = {}
     ok_of: dict[str, int] = {}
     for r in rows:
         rel, stem = r[0], r[2]
-        ok = changed_meta[rel][1]["ok"] if rel in changed_meta else existing[rel][7]
+        ok = changed_meta[rel][1]["ok"] if rel in changed_meta else existing[rel].ok
         ok_of[rel] = ok
         if ok:
+            first_rel.setdefault(stem, rel)
             winner[stem] = rel
-    return winner, ok_of
+    return winner, first_rel, ok_of
 
 
 def _write_reindexed_postings(
     db: sqlite3.Connection,
     to_reindex: list[tuple[int, dict[str, int]]],
     inc_updates: list[tuple[int, bytes, int]],
+    first_updates: list[tuple[str, int]],
     deletes: list[tuple[int, int]],
     df_delta: dict[int, int],
 ) -> None:
@@ -454,6 +598,19 @@ def _write_reindexed_postings(
     _apply_postings_delta(db, deletes, inserts, df_delta)
     if inc_updates:
         db.executemany("UPDATE files SET in_corpus=?, tfs=? WHERE doc_id=?", inc_updates)
+    if first_updates:
+        db.executemany("UPDATE files SET first_rel=? WHERE doc_id=?", first_updates)
+
+
+def _drop_old_postings(
+    old_tfs: bytes,
+    did: int,
+    deletes: list[tuple[int, int]],
+    df_delta: dict[int, int],
+) -> None:
+    for tid, _tf in _unpack_tfs(old_tfs):
+        deletes.append((tid, did))
+        df_delta[tid] = df_delta.get(tid, 0) - 1
 
 
 def _sync_corpus_postings(
@@ -461,46 +618,46 @@ def _sync_corpus_postings(
     idx: graph.Index,
     db: sqlite3.Connection,
     rows: list[tuple],
-    existing: dict[str, tuple],
+    existing: dict[str, _ExistingRow],
     changed_meta: dict[str, tuple[int, dict]],
     parsed_cache: dict[str, dict],
     deletes: list[tuple[int, int]],
     df_delta: dict[int, int],
 ) -> bool:
-    winner, ok_of = _corpus_winners(rows, existing, changed_meta)
+    winner, first_rel_of, ok_of = _corpus_winners(rows, existing, changed_meta)
     to_reindex: list[tuple[int, dict[str, int]]] = []
     inc_updates: list[tuple[int, bytes, int]] = []
+    first_updates: list[tuple[str, int]] = []
     c_dirty = False
     for r in rows:
         rel, path, stem, kind, k0, _sc, hub = r[0], r[1], r[2], r[3], r[4], r[5], r[6]
-        new_inc = 1 if (ok_of[rel] and k0 not in EXCL and winner.get(stem) == rel) else 0
+        new_inc = int(bool(ok_of[rel] and k0 not in EXCL and winner.get(stem) == rel))
         old = existing.get(rel)
-        old_inc = old[11] if old is not None else 0
-        old_tfs = old[12] if old is not None else b""
-        did = changed_meta[rel][0] if rel in changed_meta else old[0]
-        if new_inc != old_inc:
-            c_dirty = True
+        old_inc, old_tfs = (old.in_corpus, old.tfs) if old is not None else (0, b"")
+        did = changed_meta[rel][0] if rel in changed_meta else old.doc_id
+        new_first = first_rel_of.get(stem, rel) if new_inc else rel
+        if (old.first_rel if old is not None else rel) != new_first:
+            first_updates.append((new_first, did))
+        c_dirty = c_dirty or (new_inc != old_inc)
         if rel not in changed_meta and new_inc == old_inc:
             continue
-        for tid, _tf in _unpack_tfs(old_tfs):
-            deletes.append((tid, did))
-            df_delta[tid] = df_delta.get(tid, 0) - 1
+        _drop_old_postings(old_tfs, did, deletes, df_delta)
         if new_inc:
-            if rel not in parsed_cache:
-                parsed_cache[rel] = _parse_entry(vault, idx, path, kind, bool(hub))
-            to_reindex.append((did, parsed_cache[rel]["tf_map"]))
+            parsed = parsed_cache.get(rel) or _parse_entry(vault, idx, path, kind, bool(hub))
+            parsed_cache[rel] = parsed
+            to_reindex.append((did, parsed["tf_map"]))
         else:
             inc_updates.append((0, b"", did))
-    _write_reindexed_postings(db, to_reindex, inc_updates, deletes, df_delta)
+    _write_reindexed_postings(db, to_reindex, inc_updates, first_updates, deletes, df_delta)
     return c_dirty
 
 
-def _load_existing_tx(db: sqlite3.Connection) -> dict[str, tuple]:
+def _load_existing_tx(db: sqlite3.Connection) -> dict[str, _ExistingRow]:
     return {
-        row[1]: (row[0], *row[2:])
+        row[1]: _ExistingRow(row[0], *row[2:])
         for row in db.execute(
-            "SELECT doc_id, rel, mtime_ns, size, target, kind0, scope, is_hub, "
-            "ok, stem, node_id, refs_json, in_corpus, tfs FROM files"
+            "SELECT doc_id, rel, first_rel, mtime_ns, size, target, kind0, scope, is_hub, "
+            "sealed, ok, stem, node_id, refs_json, in_corpus, tfs FROM files"
         )
     }
 
@@ -510,14 +667,40 @@ def _init_schema(db: sqlite3.Connection) -> None:
         db.execute(stmt)
 
 
+def _reset_schema(db: sqlite3.Connection) -> None:
+    for tbl in ("postings", "terms", "files", "meta"):
+        db.execute(f"DROP TABLE IF EXISTS {tbl}")
+    _init_schema(db)
+
+
+def _prepare_write_state(
+    db: sqlite3.Connection, force_reset: bool,
+) -> tuple[dict[str, _ExistingRow], dict | None, bool]:
+    tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if force_reset or not tables:
+        _reset_schema(db) if tables else _init_schema(db)
+        return {}, None, True
+    if not _schema_ok(db):
+        _reset_schema(db)
+        return {}, None, True
+    try:
+        prev_state = _parse_meta_state(_read_meta(db))
+    except _CorruptIndexError:
+        _reset_schema(db)
+        return {}, None, True
+    return _load_existing_tx(db), prev_state, False
+
+
 def _sync_write(
     vault: Vault,
     idx: graph.Index,
     path: Path,
-    rows: list[dict],
+    rows: list[tuple],
     parsed_cache: dict[str, dict],
     now_ns: int,
     margin_ns: int,
+    *,
+    force_reset: bool = False,
 ) -> dict:
     path.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(path, timeout=5.0, isolation_level=None)) as db:
@@ -526,12 +709,9 @@ def _sync_write(
         db.execute("BEGIN IMMEDIATE")
         committed = False
         try:
-            _init_schema(db)
-            meta = _read_meta(db)
-            if meta and meta.get("schema_version") != SCHEMA_VERSION:
-                raise sqlite3.DatabaseError("schema version mismatch — malformed")
-            existing = _load_existing_tx(db)
-            removed, dirty = _sync_plan(rows, existing, now_ns, margin_ns)
+            existing, prev_state, fresh = _prepare_write_state(db, force_reset)
+            clock_rollback = prev_state is not None and now_ns < prev_state["last_sync_ns"]
+            removed, dirty = _sync_plan(rows, existing, now_ns, margin_ns, clock_rollback)
             deletes: list[tuple[int, int]] = []
             df_delta: dict[int, int] = {}
             _remove_files(db, removed, existing, deletes, df_delta)
@@ -540,167 +720,228 @@ def _sync_write(
             )
             c_dirty = _sync_corpus_postings(
                 vault, idx, db, rows, existing, changed_meta, parsed_cache, deletes, df_delta
-            ) or c_dirty or bool(removed) or meta.get("centrality_ready") != "1"
+            ) or c_dirty or bool(removed) or fresh
             n, total_len = db.execute(
                 "SELECT COUNT(*), COALESCE(SUM(doc_len), 0) FROM files WHERE in_corpus = 1"
             ).fetchone()
             avg_idf = _compute_avg_idf(db, n)
-            top_log_d = _recompute_centrality(vault, db) if c_dirty else float(meta.get("top_log_d", "0.0"))
+            top_log_d = _recompute_centrality(vault, db) if c_dirty else prev_state["top_log_d"]
+            gen = (prev_state["generation"] if prev_state is not None else 0) + 1
             db.executemany(
                 "INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)",
-                [("schema_version", SCHEMA_VERSION), ("corpus_size", str(n)),
-                 ("total_len", str(total_len)), ("avg_idf", repr(avg_idf)),
-                 ("top_log_d", repr(top_log_d)), ("centrality_ready", "1")],
+                [("schema_version", SCHEMA_VERSION), ("generation", str(gen)),
+                 ("corpus_size", str(n)), ("total_len", str(total_len)),
+                 ("avg_idf", repr(avg_idf)), ("top_log_d", repr(top_log_d)),
+                 ("centrality_ready", "1"), ("last_sync_ns", str(now_ns))],
             )
             broken = _load_broken(db)
             db.execute("COMMIT")
             committed = True
-            return {"corpus_size": int(n), "total_len": int(total_len),
-                    "avg_idf": float(avg_idf), "top_log_d": float(top_log_d), "broken": broken}
+            return {
+                "generation": gen, "corpus_size": int(n), "total_len": int(total_len),
+                "avg_idf": float(avg_idf), "top_log_d": float(top_log_d),
+                "last_sync_ns": now_ns, "broken": broken,
+            }
         finally:
             if not committed and db.in_transaction:
                 db.execute("ROLLBACK")
 
 
-def _sync_with_recovery(vault: Vault, idx: graph.Index, path: Path, rows: list[dict]) -> dict | None:
-    now_ns = time.time_ns()
-    margin_ns = graph.racy_margin_ns(vault)
+def _try_clean_load_safe(path: Path, rows: list[tuple], now_ns: int, margin_ns: int) -> dict | None:
     try:
-        clean = _try_clean_load(path, rows, now_ns, margin_ns)
-        if clean is not None:
-            return clean
-    except (OSError, sqlite3.Error, ValueError) as exc:
-        if isinstance(exc, sqlite3.Error) and _is_corrupt_error(exc):
-            try:
-                _discard_db(path)
-            except OSError:
-                return None
+        return _try_clean_load(path, rows, now_ns, margin_ns)
+    except (OSError, sqlite3.Error, ValueError, KeyError):
+        return None
+
+
+def _sync_write_locked(
+    vault: Vault, idx: graph.Index, path: Path, rows: list[tuple], now_ns: int, margin_ns: int,
+) -> dict | None:
+    clean = _try_clean_load_safe(path, rows, now_ns, margin_ns)
+    if clean is not None:
+        return clean
     parsed_cache: dict[str, dict] = {}
     try:
         return _sync_write(vault, idx, path, rows, parsed_cache, now_ns, margin_ns)
+    except _CorruptIndexError:
+        return _sync_write(vault, idx, path, rows, parsed_cache, now_ns, margin_ns, force_reset=True)
     except sqlite3.DatabaseError as exc:
-        if not _is_corrupt_error(exc):
+        if not is_corrupt_error(exc):
             LOG.warning("Persistent lexical index busy/unavailable; using in-memory fallback (%s)", exc)
             return None
-        try:
-            _discard_db(path)
-            return _sync_write(vault, idx, path, rows, parsed_cache, now_ns, margin_ns)
-        except (OSError, sqlite3.Error) as exc2:
-            LOG.warning("Persistent lexical index rebuild failed; using in-memory fallback (%s)", exc2)
-            return None
-    except (OSError, sqlite3.Error) as exc:
+        _discard_db(path)
+        return _sync_write(vault, idx, path, rows, parsed_cache, now_ns, margin_ns)
+
+
+def _sync_with_recovery(vault: Vault, idx: graph.Index, path: Path, rows: list[tuple]) -> dict | None:
+    now_ns = time.time_ns()
+    margin_ns = graph.racy_margin_ns(vault)
+    clean = _try_clean_load_safe(path, rows, now_ns, margin_ns)
+    if clean is not None:
+        return clean
+    try:
+        with _lexical_lock(vault):
+            return _sync_write_locked(vault, idx, path, rows, now_ns, margin_ns)
+    except (OSError, sqlite3.Error, ValueError) as exc:
         LOG.warning("Persistent lexical index unavailable; using in-memory fallback (%s)", exc)
         return None
 
 
-def _open_ro(path: Path) -> sqlite3.Connection:
-    return sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.5)
-
-
-def _fetch_query_weights(
+def _fetch_query_terms(
     db: sqlite3.Connection,
-    q_counts: dict[str, int],
+    unique_terms: list[str],
     n: int,
     avg_idf: float,
-) -> dict[int, float]:
-    if not q_counts or n <= 0:
+) -> dict[str, tuple[int, float]]:
+    if not unique_terms or n <= 0:
         return {}
-    weights: dict[int, float] = {}
-    words = list(q_counts)
-    for i in range(0, len(words), _CHUNK):
-        chunk = words[i:i + _CHUNK]
+    out: dict[str, tuple[int, float]] = {}
+    for i in range(0, len(unique_terms), _CHUNK):
+        chunk = unique_terms[i:i + _CHUNK]
         marks = ",".join("?" * len(chunk))
         for tid, term, df in db.execute(f"SELECT tid, term, df FROM terms WHERE term IN ({marks})", chunk):
+            if df <= 0 or df > n:
+                raise _CorruptIndexError(f"invalid df={df} for corpus_size={n}")
             raw_idf = math.log(n - df + 0.5) - math.log(df + 0.5)
             idf = raw_idf if raw_idf >= 0 else BM25_EPSILON * avg_idf
-            weights[tid] = idf * q_counts[term]
-    return weights
+            out[term] = (tid, idf)
+    return out
 
 
-def _fetch_postings(db: sqlite3.Connection, tids: list[int]) -> list[tuple[int, int, int]]:
-    out: list[tuple[int, int, int]] = []
+def _fetch_postings_by_tid(db: sqlite3.Connection, tids: list[int]) -> dict[int, list[tuple[int, int]]]:
+    by_tid: dict[int, list[tuple[int, int]]] = {}
     for i in range(0, len(tids), _CHUNK):
         chunk = tids[i:i + _CHUNK]
         marks = ",".join("?" * len(chunk))
-        out.extend(db.execute(f"SELECT tid, doc_id, tf FROM postings WHERE tid IN ({marks})", chunk))
-    return out
+        for tid, did, tf in db.execute(f"SELECT tid, doc_id, tf FROM postings WHERE tid IN ({marks})", chunk):
+            by_tid.setdefault(tid, []).append((did, tf))
+    return by_tid
+
+
+def _accumulate_bm25(
+    q: list[str],
+    term_info: dict[str, tuple[int, float]],
+    postings_by_tid: dict[int, list[tuple[int, int]]],
+    cand_ids: set[int],
+    meta: dict[int, tuple],
+    avgdl: float,
+) -> dict[int, float]:
+    """`rank_bm25.BM25Okapi.get_scores`와 동일한 질의 토큰 순서·binary64 산술 순서로 누적한다."""
+    raw_scores = {did: 0.0 for did in cand_ids}
+    if avgdl <= 0.0:
+        return raw_scores
+    k1, b, k1_1, one_minus_b = BM25_K1, BM25_B, BM25_K1 + 1.0, 1.0 - BM25_B
+    for term in q:
+        entry = term_info.get(term)
+        if entry is None:
+            continue
+        tid, idf = entry
+        for did, tf in postings_by_tid.get(tid, ()):
+            info = meta.get(did)
+            if info is not None:
+                dlen = info[6]
+                raw_scores[did] += idf * (tf * k1_1 / (tf + k1 * (one_minus_b + b * dlen / avgdl)))
+    return raw_scores
 
 
 class LexicalIndex:
     """SQLite 기반 지속 BM25 + 중심성 색인. `Searcher`가 변경 없는 콜드 스타트에서 쓴다."""
 
-    def __init__(self, vault: Vault, idx: graph.Index, state: dict, rel_order: dict[str, int]):
+    def __init__(self, vault: Vault, idx: graph.Index, state: dict):
         self.vault = vault
         self.idx = idx
         self.path = vault.root / ".osk" / "search-lexical.sqlite3"
-        self.corpus_size: int = state["corpus_size"]
-        self.total_len: int = state["total_len"]
-        self.avgdl: float = self.total_len / self.corpus_size if self.corpus_size else 0.0
-        self.avg_idf: float = state["avg_idf"]
-        self.top_log_d: float = state["top_log_d"]
         self.broken: dict[str, str] = state["broken"]
-        self._rel_order = rel_order
         self._lock = threading.Lock()
-        self._scoring_meta: dict[int, tuple] | None = None
-        self._paths_cache: list[tuple[str, Path, SimpleNamespace]] | None = None
+        self._scoring_meta: tuple[int, dict[int, tuple]] | None = None
+        self._vector_cache: tuple[int, list[tuple[str, Path, SimpleNamespace]]] | None = None
 
     @classmethod
     def open(cls, vault: Vault, idx: graph.Index) -> LexicalIndex | None:
         if not isinstance(idx, graph.Index) or not idx.complete:
             return None
         path = vault.root / ".osk" / "search-lexical.sqlite3"
-        rows = _stat_rows(vault, idx)
+        rows, stat_failed = _stat_rows(vault, idx)
+        if stat_failed:
+            return None
         state = _sync_with_recovery(vault, idx, path, rows)
         if state is None:
             return None
-        rel_order = {r[0]: i for i, r in enumerate(rows)}
-        return cls(vault, idx, state, rel_order)
+        return cls(vault, idx, state)
 
-    def _load_scoring_meta(self, db: sqlite3.Connection) -> dict[int, tuple]:
+    def invalidate_if_corrupt(self) -> None:
+        """질의 중 확인된 손상이 다음 open에서 자동 재구축되도록 잠금 안에서 재검증 후 제거한다."""
+        try:
+            with _lexical_lock(self.vault, blocking=False):
+                if not self.path.is_file():
+                    return
+                corrupt = False
+                try:
+                    with _read_tx(self.path) as db:
+                        if not _schema_ok(db):
+                            corrupt = True
+                        else:
+                            _parse_meta_state(_read_meta(db))
+                            if db.execute("PRAGMA quick_check(1)").fetchall() != [("ok",)]:
+                                corrupt = True
+                except (sqlite3.Error, ValueError) as exc:
+                    corrupt = is_corrupt_error(exc) or isinstance(exc, _CorruptIndexError)
+                if corrupt:
+                    _discard_db(self.path)
+        except OSError:
+            pass
+
+    def _load_scoring_meta(self, db: sqlite3.Connection, gen: int) -> dict[int, tuple]:
         with self._lock:
-            if self._scoring_meta is None:
-                self._scoring_meta = {
-                    row[0]: row[1:]
-                    for row in db.execute(
-                        "SELECT doc_id, rel, stem, scope, is_hub, stamp, doc_len, centrality_d "
-                        "FROM files WHERE in_corpus = 1"
-                    )
-                }
-            return self._scoring_meta
+            if self._scoring_meta is not None and self._scoring_meta[0] == gen:
+                return self._scoring_meta[1]
+        data = {
+            row[0]: (row[1], _entry_sort_key(self.vault, row[2]), *row[3:])
+            for row in db.execute(
+                "SELECT doc_id, rel, first_rel, stem, scope, is_hub, stamp, doc_len, centrality_d "
+                "FROM files WHERE in_corpus = 1"
+            )
+        }
+        with self._lock:
+            self._scoring_meta = (gen, data)
+        return data
 
-    def _candidate_meta(self, db: sqlite3.Connection, doc_ids: set[int]) -> dict[int, tuple]:
-        if self._scoring_meta is not None or len(doc_ids) > 400:
-            return self._load_scoring_meta(db)
+    def _candidate_meta(self, db: sqlite3.Connection, doc_ids: set[int], gen: int) -> dict[int, tuple]:
+        with self._lock:
+            cached = self._scoring_meta
+        if (cached is not None and cached[0] == gen) or len(doc_ids) > 400:
+            return self._load_scoring_meta(db, gen)
         out: dict[int, tuple] = {}
         ids = list(doc_ids)
         for i in range(0, len(ids), _CHUNK):
             chunk = ids[i:i + _CHUNK]
             marks = ",".join("?" * len(chunk))
             for row in db.execute(
-                f"SELECT doc_id, rel, stem, scope, is_hub, stamp, doc_len, centrality_d "
+                f"SELECT doc_id, rel, first_rel, stem, scope, is_hub, stamp, doc_len, centrality_d "
                 f"FROM files WHERE doc_id IN ({marks})",
                 chunk,
             ):
-                out[row[0]] = row[1:]
+                out[row[0]] = (row[1], _entry_sort_key(self.vault, row[2]), *row[3:])
         return out
 
-    def load_paths(self) -> list[tuple[str, Path, SimpleNamespace]]:
-        """`VectorIndex` 및 외부 호출자용 `(stem, path, node_proxy)` 목록을 필요할 때만 적재한다."""
+    def load_vector_docs(self) -> list[tuple[str, Path, SimpleNamespace]]:
+        """`VectorIndex` 전용 경량 문서 투영 — SQLite에 저장한 정확한 preview를 재-strip 없이 넘긴다."""
+        with _read_tx(self.path) as db:
+            gen = _read_verified_meta(db)["generation"]
+            with self._lock:
+                if self._vector_cache is not None and self._vector_cache[0] == gen:
+                    return self._vector_cache[1]
+            rows = list(db.execute(
+                "SELECT rel, first_rel, stem, vec_preview FROM files WHERE in_corpus = 1"
+            ))
+        rows.sort(key=lambda r: _entry_sort_key(self.vault, r[1]))
+        docs = [
+            (stem, self.vault.root / rel, SimpleNamespace(vec_text=stem + "\n" + vec_preview))
+            for rel, _first_rel, stem, vec_preview in rows
+        ]
         with self._lock:
-            if self._paths_cache is None:
-                with closing(_open_ro(self.path)) as db:
-                    rows = list(db.execute(
-                        "SELECT rel, stem, node_id, summary, updated, vec_preview "
-                        "FROM files WHERE in_corpus = 1"
-                    ))
-                rows.sort(key=lambda r: self._rel_order.get(r[0], 10**9))
-                self._paths_cache = [
-                    (stem, self.vault.root / rel, SimpleNamespace(
-                        id=nid, meta={"summary": summary, "updated": updated}, body=vec_preview
-                    ))
-                    for rel, stem, nid, summary, updated, vec_preview in rows
-                ]
-            return self._paths_cache
+            self._vector_cache = (gen, docs)
+        return docs
 
     def _fetch_hits_by_ids(self, db: sqlite3.Connection, doc_ids: list[int]) -> dict[int, dict]:
         out: dict[int, dict] = {}
@@ -714,11 +955,14 @@ class LexicalIndex:
                 out[did] = {"summary": summary, "title": stem, "path": rel, "id": nid, "updated": updated}
         return out
 
-    def fetch_hits_by_stems(self, stems: list[str]) -> dict[str, dict]:
+    def fetch_hits_by_stems(self, stems: list[str], expect_generation: int | None = None) -> dict[str, dict] | None:
         if not stems:
             return {}
         out: dict[str, dict] = {}
-        with closing(_open_ro(self.path)) as db:
+        with _read_tx(self.path) as db:
+            gen = _read_verified_meta(db)["generation"]
+            if expect_generation is not None and gen != expect_generation:
+                return None
             for i in range(0, len(stems), _CHUNK):
                 chunk = stems[i:i + _CHUNK]
                 marks = ",".join("?" * len(chunk))
@@ -739,23 +983,23 @@ class LexicalIndex:
         local: dict | None,
         weights: tuple[float, float, float, float, float],
         now: float,
+        top: float,
     ) -> list[tuple[float, float, int, str]]:
         w_recent, half_life, w_central, w_scope, w_primary = weights
         scopes = set((local or {}).get("scopes") or ())
         primary = (local or {}).get("primary")
-        top = self.top_log_d
         adjusted = []
         for did, score in raw_scores.items():
             info = meta.get(did)
             if info is None:
                 continue
-            rel, stem, sc, hub, doc_stamp, _dlen, cent_d = info
+            _rel, sort_key, stem, sc, hub, doc_stamp, _dlen, cent_d = info
             c_boost = w_central * math.log1p(cent_d) / top if top and not hub else 0.0
             r_boost = w_recent * 0.5 ** (max(0.0, now - doc_stamp) / half_life) if doc_stamp is not None else 0.0
             l_boost = w_primary if sc and sc == primary else w_scope if sc in scopes else 0.0
             factor = 1.0 + c_boost + r_boost + l_boost
             adj = score * factor if score >= 0 else score / factor
-            adjusted.append((adj, factor, did, stem, self._rel_order.get(rel, 10**9)))
+            adjusted.append((adj, factor, did, stem, sort_key))
         adjusted.sort(key=lambda x: (
             x[3] != query_strip, x[3].casefold() != title_cf, -x[0], -x[1], x[4]
         ))
@@ -769,36 +1013,35 @@ class LexicalIndex:
         local: dict | None,
         weights: tuple[float, float, float, float, float],
         now: float,
-    ) -> tuple[list[tuple[float, float, int, str]], dict[int, dict]]:
-        if self.corpus_size == 0:
-            return [], {}
+    ) -> tuple[list[tuple[float, float, int, str]], dict[int, dict], int]:
         query_strip = query.strip()
         title_cf = query_strip.casefold()
-        q_counts = Counter(q)
-        with closing(_open_ro(self.path)) as db:
-            term_weights = _fetch_query_weights(db, q_counts, self.corpus_size, self.avg_idf)
-            postings = _fetch_postings(db, list(term_weights)) if term_weights else []
-            cand_ids = {did for _, did, _ in postings}
-            if title_cf:
-                for (did,) in db.execute(
-                    "SELECT doc_id FROM files WHERE in_corpus = 1 AND stem_cf = ?", (title_cf,)
-                ):
-                    cand_ids.add(did)
-            if not cand_ids:
-                return [], {}
-            meta = self._candidate_meta(db, cand_ids)
-            raw_scores = {did: 0.0 for did in cand_ids}
-            if self.avgdl > 0.0:
-                k1, b, inv_avgdl = BM25_K1, BM25_B, 1.0 / self.avgdl
-                k1_1 = k1 + 1.0
-                base_c = k1 * (1.0 - b)
-                slope_c = k1 * b * inv_avgdl
-                for tid, did, tf in postings:
-                    info = meta.get(did)
-                    if info is not None:
-                        w = term_weights[tid]
-                        raw_scores[did] += w * (tf * k1_1 / (tf + base_c + slope_c * info[5]))
-            ranked = self._rank_candidates(raw_scores, meta, query_strip, title_cf, local, weights, now)
-            top_ids = [did for _, _, did, _ in ranked[:k]] if k > 0 else []
-            hits = self._fetch_hits_by_ids(db, top_ids) if top_ids else {}
-            return ranked, hits
+        unique_terms = list(dict.fromkeys(q))
+        with _read_tx(self.path) as db:
+            state = _read_verified_meta(db)
+            gen, n, total_len = state["generation"], state["corpus_size"], state["total_len"]
+            if n == 0:
+                return [], {}, gen
+            try:
+                term_info = _fetch_query_terms(db, unique_terms, n, state["avg_idf"])
+                postings_by_tid = _fetch_postings_by_tid(db, [tid for tid, _ in term_info.values()]) if term_info else {}
+                cand_ids = {did for plist in postings_by_tid.values() for did, _ in plist}
+                if title_cf:
+                    for (did,) in db.execute(
+                        "SELECT doc_id FROM files WHERE in_corpus = 1 AND stem_cf = ?", (title_cf,)
+                    ):
+                        cand_ids.add(did)
+                if not cand_ids:
+                    return [], {}, gen
+                meta = self._candidate_meta(db, cand_ids, gen)
+                raw_scores = _accumulate_bm25(q, term_info, postings_by_tid, cand_ids, meta, total_len / n)
+                ranked = self._rank_candidates(
+                    raw_scores, meta, query_strip, title_cf, local, weights, now, state["top_log_d"]
+                )
+                hits = self._fetch_hits_by_ids(db, [did for _, _, did, _ in ranked[:k]])
+                return ranked, hits, gen
+            except sqlite3.OperationalError as exc:
+                msg = str(exc).lower()
+                if "no such table" in msg or "no such column" in msg:
+                    raise _CorruptIndexError(str(exc)) from exc
+                raise

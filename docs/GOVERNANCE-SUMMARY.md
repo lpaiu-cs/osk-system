@@ -35,7 +35,8 @@
    - Editing an upstream source marks downstream `derived-from` dependents as **recheck candidates** (`rechecks`), surfaced in `overview` and closed via `update_node(rechecked=...)`.
 5. **Protected regions & human-only authority.**
    - Agents can only call the 13 MCP tools declared in `Mechanism.md §6-2`. They can **never** call `protect`, `unprotect`, `approve`, `revert`, or edit approval/pin/root ledgers.
-   - Agent edits inside a protected region (such as `_governance/`) immediately apply to the working copy as a pending **changeset**, which remains pending until the user runs `approve` or `revert` in an interactive terminal.
+   - Agent edits inside a user-protected knowledge cluster (such as `00_Domain/Principles/`) immediately apply to the working copy as a pending **changeset**, which remains pending until the user runs `approve` or `revert` in an interactive terminal.
+   - `_governance/` is explicitly rejected on the MCP write surface (`cluster_gate.reject_governance`); governing documents and engine files update only through canonical release updates (`python -m osk.update`).
 6. **Fail-closed, hold-and-report.**
    - Broken Markdown files, ambiguous duplicate names/IDs, stale running engines, and unreadable scans are never silently guessed around — writes refuse with explicit violations, and reads/validators isolate and report them.
 7. **Conflict adjudication (`record_candidate` & cases).**

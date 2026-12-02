@@ -370,6 +370,33 @@ def atomic_write(path: Path, data: bytes) -> None:
     fsync_dir(path.parent)
 
 
+def atomic_create(path: Path, data: bytes) -> None:
+    """기존 파일을 절대 덮어쓰지 않는 원자 생성 + 내구화(임시 파일 fsync → `os.link` → 부모 fsync).
+    대상이 이미 생기면 `FileExistsError`를 낸다."""
+    mkdirs_durable(path.parent)
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        try:
+            os.link(tmp, path)
+        except (NotImplementedError, OSError) as exc:
+            if isinstance(exc, FileExistsError):
+                raise
+            no_link = {errno.EPERM, errno.EXDEV, getattr(errno, "ENOTSUP", errno.EOPNOTSUPP), errno.EOPNOTSUPP}
+            if not isinstance(exc, NotImplementedError) and exc.errno not in no_link:
+                raise
+            if path.exists():
+                raise FileExistsError(errno.EEXIST, "target already exists", str(path)) from exc
+            os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+    fsync_dir(path.parent)
+
+
 # Windows CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP — 콘솔 창 없이, 부모와 떨어져
 _DETACHED = 0x08000200
 

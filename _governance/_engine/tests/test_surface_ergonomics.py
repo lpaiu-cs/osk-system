@@ -598,6 +598,308 @@ def test_issue455_normalization_batch_errors_and_cli_help() -> None:
           sess_key not in ov_after_search, ov_after_search)
 
 
+def _snapshot_vault_side_effects(v: Vault, extra_files: list[Path], seen: dict) -> dict:
+    from osk import cluster_gate, distillation_store
+    ack_p = cluster_gate._ack_file(v)
+    ledger_dir = v.ledger
+    ledgers = {}
+    if ledger_dir.is_dir():
+        for p in sorted(ledger_dir.rglob("*")):
+            if p.is_file():
+                ledgers[p.relative_to(ledger_dir).as_posix()] = p.read_bytes()
+    jobs = {p.name: p.read_bytes() for p, _job in distillation_store.iter_jobs(v)}
+    dirs = sorted(p.relative_to(v.root).as_posix() for p in (v.root / v.scope).rglob("*") if p.is_dir())
+    files = {p.relative_to(v.root).as_posix(): (p.read_bytes() if p.is_file() else None) for p in extra_files}
+    return {
+        "files": files, "dirs": dirs,
+        "ack": ack_p.read_bytes() if ack_p.is_file() else None,
+        "ledgers": ledgers, "jobs": jobs, "seen": dict(seen),
+    }
+
+
+def test_p0_refused_side_effects_and_create_overwrite_guard() -> None:
+    from osk import core, distillation_store, nodefile, rechecks
+
+    with tempfile.TemporaryDirectory(prefix="osk-p0-sidefx-") as d:
+        (Path(d) / ".git").mkdir()
+        v = Vault.open(d)
+        w1 = v.root / v.scope / "W1"
+        w1.mkdir(parents=True, exist_ok=True)
+        (v.root / "_cited/.records").mkdir(parents=True, exist_ok=True)
+        hub = w1 / "W1.md"
+        src = w1 / "Src.md"
+        child = w1 / "Child.md"
+        hub.write_text(_node("260801-hub9-0001", "W1 허브", "# W1\n\n- [[Src]]\n- [[Child]]"), encoding="utf-8")
+        src.write_text(_node("260801-src9-0002", "원본", "초기 내용 v1"), encoding="utf-8")
+
+        # Create a real cited round with known turn_date so sync_round_dates reverts an observation-date-only anchor edit.
+        talk = Path(d) / "claude-p0-talk.jsonl"
+        talk.write_text(_claude_jsonl("p0-talk", [("기준 결정이다", "확인했습니다")]), encoding="utf-8")
+        conversation_capture.capture(v, "claude", "p0-talk", str(talk), "repo/p0", "00_Scope/W1")
+        cited = conversation_cite.cite(v, "claude/p0-talk", quote="기준 결정이다")
+        tdate = cited["turn_date"]
+        obs_orig = f"- {tdate} · `{cited['coordinate']}` · 지지 — 기준 확인"
+        child.write_text(
+            f'---\nid: "260801-chd9-0003"\ncreated: "2026-08-01 09:00 (KST)"\n'
+            f'updated: "2026-08-01 09:00 (KST)"\nauthor: "agent"\ndrafter: "fable-5"\n'
+            f'summary: "하위 노드"\nderived-from: "[[Src]]"\n---\n\n초기 하위 본문\n\n# 관측\n\n{obs_orig}\n',
+            encoding="utf-8",
+        )
+        # Note: NO recheck baseline exists yet in `v`!
+        seen = {"260801-chd9-0003": rechecks.state(child.read_bytes())}
+        tracked = [hub, src, child]
+
+        # 1) Refused update_node (CAS mismatch) with rechecked -> zero side effects (including NO _baseline!).
+        before = _snapshot_vault_side_effects(v, tracked, seen)
+        r_cas = mcp_server._guard(
+            write.update_node, v, "Child", body="새 본문", expect_hash="sha256:wrong",
+            rechecked=["Src"], _seen=seen)
+        after = _snapshot_vault_side_effects(v, tracked, seen)
+        check("CAS 실패 update_node+rechecked가 기준선·대장·파일·_SEEN에 부작용 없음",
+              r_cas.get("ok") is False and after == before, (r_cas, before, after))
+
+        # 2) Refused distill update_node (bad source) with rechecked -> zero side effects.
+        before = _snapshot_vault_side_effects(v, tracked, seen)
+        r_dsrc = mcp_server._guard(
+            distillation.update_node, v, {"key": "k-p0-badsrc", "sources": ["NoSuchSrc"]},
+            name="Child", old_text="초기 하위 본문", new_text="수정 하위 본문",
+            rechecked=["Src"], _seen=seen)
+        after = _snapshot_vault_side_effects(v, tracked, seen)
+        check("출처 오류 distill update_node+rechecked가 기준선·대장·저널·파일에 부작용 없음",
+              r_dsrc.get("ok") is False and after == before, (r_dsrc, before, after))
+
+        # 3) Distill update_node whose anchor edit only alters observation date (reverted by sync_round_dates)
+        #    combined with rechecked -> must FAIL cleanly with ZERO recheck completion or baseline write!
+        # First create baseline AFTER updating Src in a separate check? No, keep baseline absent first,
+        # AND also verify when a recheck IS pending!
+        before = _snapshot_vault_side_effects(v, tracked, seen)
+        obs_wrong_day = f"- 2026-09-09 · `{cited['coordinate']}` · 지지 — 기준 확인"
+        r_noop_d = mcp_server._guard(
+            distillation.update_node, v, {"key": "k-p0-noop", "sources": [cited["coordinate"]]},
+            name="Child", old_text=obs_orig, new_text=obs_wrong_day,
+            rechecked=["Src"], _seen=seen)
+        after = _snapshot_vault_side_effects(v, tracked, seen)
+        check("날짜 보정으로 무변경이 된 distill update_node+rechecked가 부작용 없이 실패",
+              r_noop_d.get("ok") is False
+              and any("changed retained body" in m for m in r_noop_d.get("violations", []))
+              and after == before, (r_noop_d, before, after))
+
+        # Now actually establish a pending recheck (edit Src), confirm failed distill no_change does NOT close it,
+        # while ordinary update_node(rechecked=["Src"]) DOES close it!
+        r_src = write.update_node(v, "Src", old_text="초기 내용 v1", new_text="변경된 내용 v2")
+        check("전제: Src 갱신 성공", r_src.get("ok") is True, r_src)
+        before_rc = _snapshot_vault_side_effects(v, tracked, seen)
+        r_noop_d2 = mcp_server._guard(
+            distillation.update_node, v, {"key": "k-p0-noop2", "sources": [cited["coordinate"]]},
+            name="Child", old_text=obs_orig, new_text=obs_wrong_day,
+            rechecked=["Src"], _seen=seen)
+        after_rc = _snapshot_vault_side_effects(v, tracked, seen)
+        check("대기 중 recheck가 있어도 무변경 distill 실패가 recheck를 완료하지 않음",
+              r_noop_d2.get("ok") is False and after_rc == before_rc, (r_noop_d2, before_rc, after_rc))
+        r_ord_rc = write.update_node(v, "Child", rechecked=["Src"], _seen=seen)
+        check("일반 무변경 update_node(rechecked=...)의 정상 완료 경로 유지",
+              r_ord_rc.get("ok") is True and r_ord_rc.get("no_change") is True, r_ord_rc)
+
+        # 4) Rejected sub-cluster creation (non-hub first node) leaves ZERO empty directory!
+        before_sub = _snapshot_vault_side_effects(v, tracked, seen)
+        r_sub = mcp_server._guard(
+            write.create_node, v, "NotSubHub", "하위 거부", "본문", "fable-5", space="00_Scope/W1/SubBad")
+        after_sub = _snapshot_vault_side_effects(v, tracked, seen)
+        check("실패할 하위 군집 생성이 빈 디렉터리를 남기지 않음",
+              r_sub.get("ok") is False and not (w1 / "SubBad").exists() and after_sub == before_sub,
+              (r_sub, after_sub["dirs"]))
+
+        # 5) P0-3: External file appears concurrently between name check and distill create prepare()!
+        race_path = w1 / "RaceCreate.md"
+        ext_bytes = b"EXTERNAL USER FILE MUST SURVIVE\n"
+        orig_prepare = distillation._Distilling.prepare
+        def appear_before_prepare(self, path, data):
+            if path == race_path and not race_path.exists():
+                race_path.write_bytes(ext_bytes)
+            return orig_prepare(self, path, data)
+        with mock.patch.object(distillation._Distilling, "prepare", appear_before_prepare):
+            r_race = mcp_server._guard(
+                distillation.create_node, v, {"key": "k-p0-race", "sources": [cited["coordinate"]]},
+                title="RaceCreate", summary="경합 방어",
+                body=f"핵심 내용.\n\n# 관측\n\n{obs_orig}", drafter="fable-5", space="00_Scope/W1")
+        check("증류 create prepare 직전 외부 파일 출현 시 덮어쓰지 않고 저널 미생성",
+              r_race.get("ok") is False
+              and any("target changed before write" in m for m in r_race.get("violations", []))
+              and race_path.read_bytes() == ext_bytes
+              and distillation._load(v, "k-p0-race") is None, r_race)
+
+        # Plain create_node atomic_create also refuses overwriting a concurrently appeared file.
+        race2 = w1 / "RacePlain.md"
+        orig_base = write._baseline
+        def appear_before_create(vault_arg, idx_arg):
+            if not race2.exists():
+                race2.write_bytes(ext_bytes)
+            return orig_base(vault_arg, idx_arg)
+        with mock.patch.object(write, "_baseline", side_effect=appear_before_create):
+            r_race2 = mcp_server._guard(
+                write.create_node, v, "RacePlain", "경합 방어2", "본문", "fable-5", space="00_Scope/W1")
+        check("일반 create_node도 쓰기 직전 출현 파일을 덮어쓰지 않음",
+              r_race2.get("ok") is False and race2.read_bytes() == ext_bytes, r_race2)
+
+
+def test_p1_mcp_dispatch_edge_validations_and_stability() -> None:
+    import asyncio
+    import re
+    from osk import core, distillation_store
+
+    pub = {t["name"]: t for t in mcp_server.published_tools()}
+    pat = pub["create_node"]["inputSchema"]["properties"]["drafter"]["pattern"]
+    check("create_node.drafter 공개 JSON Schema pattern이 대문자·공백 입력도 클라이언트 단에서 허용",
+          bool(re.fullmatch(pat, "GPT-5.6-Sol")) and bool(re.fullmatch(pat, "  Claude-Sonnet-5-5  ")), pat)
+
+    # Real FastMCP dispatch (mcp.call_tool) for drafter edge cases
+    async def _call(tool_name: str, args: dict):
+        res = await mcp_server.mcp.call_tool(tool_name, args)
+        if isinstance(res, tuple):
+            res = res[1]
+        if isinstance(res, dict):
+            return res
+        if isinstance(res, list) and res and hasattr(res[0], "text"):
+            return json.loads(res[0].text)
+        return res
+
+    mcp_server._searched = True
+    r_disp_ok = asyncio.run(_call("create_node", {
+        "title": "McpDispatchDrafter", "summary": "디스패치 정규화", "body": "본문",
+        "drafter": "  GPT-5.6-Sol  ", "space": "00_Scope/W1",
+    }))
+    check("실제 MCP dispatch에서 대문자·공백 drafter 통과 및 소문자 저장",
+          r_disp_ok.get("ok") is True
+          and contract.parse(ROOT / r_disp_ok["path"]).meta["drafter"] == "gpt-5.6-sol", r_disp_ok)
+
+    r_disp_blank = asyncio.run(_call("create_node", {
+        "title": "McpDispatchBlank", "summary": "빈 drafter", "body": "본문",
+        "drafter": "   ", "space": "00_Scope/W1",
+    }))
+    check("실제 MCP dispatch에서 정규화 후 빈 drafter 거부",
+          r_disp_blank.get("ok") is False, r_disp_blank)
+
+    r_disp_har = asyncio.run(_call("create_node", {
+        "title": "McpDispatchHar", "summary": "하네스", "body": "본문",
+        "drafter": "Codex", "space": "00_Scope/W1",
+    }))
+    check("실제 MCP dispatch에서 대문자 하네스명(Codex) 거부",
+          r_disp_har.get("ok") is False and any("하네스명" in v for v in r_disp_har.get("violations", [])), r_disp_har)
+
+    non_str_rejected = False
+    try:
+        r_ns = asyncio.run(_call("create_node", {
+            "title": "McpDispatchNonStr", "summary": "비문자열", "body": "본문",
+            "drafter": 123, "space": "00_Scope/W1",
+        }))
+        non_str_rejected = r_ns.get("ok") is False
+    except Exception:
+        non_str_rejected = True
+    check("실제 MCP dispatch에서 비문자열 drafter 거부", non_str_rejected)
+
+    # Medium #14: existing extra frontmatter field does NOT mask remaining fail-all violations
+    extra_p = ROOT / "00_Scope/W1/ExtraFieldNode.md"
+    extra_p.write_text(
+        '---\nid: "260801-ext9-0001"\ncreated: "2026-08-01 09:00 (KST)"\n'
+        'updated: "2026-08-01 09:00 (KST)"\nauthor: "agent"\ndrafter: "fable-5"\n'
+        'summary: "원래 요약"\ncustom_tag: "manual"\n---\n\n원래 본문\n',
+        encoding="utf-8",
+    )
+    r_ext = mcp_server.update_node(
+        name="ExtraFieldNode",
+        body="새 본문\n\n# 관측\n- bad obs line",
+        expect_hash=core.sha256_file(extra_p),
+        summary="가" * 90,
+    )
+    ev = "\n".join(r_ext.get("violations", []))
+    check("extra_keys가 있어도 긴 summary·관측 줄 위반이 fail-all에서 누락되지 않음",
+          r_ext.get("ok") is False and "계약 외 필드" in ev and "90자" in ev and "형식이 다른 관측 줄" in ev, r_ext)
+    extra_p.unlink()  # keep main vault validator clean
+
+    # Medium #13a: hub literally named "placeholder" + invalid title="" produces no bogus hub-self violation
+    ph_dir = ROOT / "00_Scope/placeholder"
+    ph_dir.mkdir(parents=True, exist_ok=True)
+    (ph_dir / "placeholder.md").write_text(
+        _node("260801-ph09-0001", "placeholder 허브", "# placeholder"), encoding="utf-8")
+    cited = mcp_server.cite_round(conversation="claude/talk-bare-01", quote="첫 질문 알파")
+    r_ph = mcp_server.create_node(
+        title="", summary="제목 오류", body="본문", drafter="fable-5",
+        space="00_Scope/placeholder",
+        distill={"key": "k-p1-ph", "sources": [cited["coordinate"]]})
+    ph_v = "\n".join(r_ph.get("violations", []))
+    check("허브 이름이 placeholder여도 제목 오류 시 허위 target 위반 미발생",
+          r_ph.get("ok") is False and "knowledge node under the selected hub" not in ph_v, r_ph)
+
+    # Medium #13b: unchanged full-body distill update emits no bogus "target changed before write"
+    target_p = ROOT / "00_Scope/W1/McpDispatchDrafter.md"
+    target_node = contract.parse(target_p)
+    r_same = mcp_server.update_node(
+        name="McpDispatchDrafter", body=target_node.body, expect_hash=core.sha256_file(target_p),
+        distill={"key": "k-p1-same", "sources": [cited["coordinate"]]})
+    sv = "\n".join(r_same.get("violations", []))
+    check("무변경 전문 증류 update가 허위 target changed before write를 덧붙이지 않음",
+          r_same.get("ok") is False
+          and "changed retained body" in sv and "target changed before write" not in sv, r_same)
+
+    # Low #1: caller-supplied cite_round reused next day keeps stable observation_line date
+    with mock.patch.object(core, "now_kst", return_value="2026-12-03 10:00 (KST)"):
+        c_day1 = conversation_cite.cite(VAULT, "claude/caller-only-conv", user="내일 다시 인용할 발화")
+    with mock.patch.object(core, "now_kst", return_value="2026-12-04 10:00 (KST)"):
+        c_day2 = conversation_cite.cite(VAULT, "claude/caller-only-conv", user="내일 다시 인용할 발화")
+    check("turn_date 없는 caller 인용의 다음 날 재사용 시 observation_line 날짜 불변",
+          c_day2.get("reused") is True and c_day1["observation_line"] == c_day2["observation_line"]
+          and "2026-12-03" in c_day2["observation_line"], (c_day1, c_day2))
+
+    # Low #2: uppercase .MD hub recognized by _has_md_file
+    with tempfile.TemporaryDirectory(prefix="osk-upper-md-") as ud:
+        up_dir = Path(ud) / "CaseHub"
+        up_dir.mkdir()
+        (up_dir / "CaseHub.MD").write_text(_node("260801-up09-0001", "대문자 허브", "# CaseHub"), encoding="utf-8")
+        check("대문자 .MD 허브 파일이 비어 있지 않은 군집으로 인식됨", write._has_md_file(up_dir))
+
+    # Short coordinate ambiguity, identical request retry, and pre-normalized v2 journal replay
+    rec_dir = ROOT / "_cited/.records"
+    amb_a = rec_dir / "claude-abcdef12000000000000000000000001.txt"
+    amb_b = rec_dir / "claude-abcdef12000000000000000000000002.txt"
+    amb_a.write_text("## 1\n\n### user\n\na\n\n### agent\n\nb\n", encoding="utf-8")
+    amb_b.write_text("## 1\n\n### user\n\nc\n\n### agent\n\nd\n", encoding="utf-8")
+    r_amb = mcp_server.create_node(
+        title="AmbCoordNode", summary="모호 좌표", body="본문", drafter="fable-5",
+        space="00_Scope/W1", distill={"key": "k-p1-amb", "sources": ["abcdef12#1"]})
+    check("모호한 짧은 좌표(abcdef12#1)는 sources[0] 오류로 거부",
+          r_amb.get("ok") is False and any("sources[0]" in v and "맞는 기록 2개" in v for v in r_amb.get("violations", [])), r_amb)
+    amb_a.unlink()
+    amb_b.unlink()
+
+    # Identical retry of completed distill create_node resumes cleanly
+    obs_ok = cited["observation_line"].replace("<보인 것>", "재시도 확인")
+    req_args = dict(title="RetrySameCoord", summary="동일 재시도",
+                    body=f"결정.\n\n# 관측\n\n{obs_ok}", drafter="GPT-5", space="00_Scope/W1",
+                    distill={"key": "k-p1-retry", "sources": [cited["coordinate"]]})
+    r_r1 = mcp_server.create_node(**req_args)
+    r_r2 = mcp_server.create_node(**req_args)
+    check("짧은 좌표·대문자 drafter 동일 요청 재시도 시 resumed=True로 수렴",
+          r_r1.get("ok") is True and r_r2.get("ok") is True and r_r2.get("resumed") is True
+          and r_r1["id"] == r_r2["id"], (r_r1, r_r2))
+
+    # Pre-normalized v2 journal (drafter_normalized absent) replays exact reserved hash
+    obs_leg = cited["observation_line"].replace("<보인 것>", "구저널 재생")
+    leg_args = dict(title="LegacyJournalNode", summary="구저널 재생",
+                    body=f"재생 본문.\n\n# 관측\n\n{obs_leg}", drafter="fable-5", space="00_Scope/W1")
+    with mock.patch.object(distillation, "_wire_hub", side_effect=OSError("pause after save")):
+        r_leg1 = mcp_server._guard(
+            distillation.create_node, VAULT, {"key": "k-p1-leg", "sources": [cited["coordinate"]]}, **leg_args)
+    job_leg = distillation._load(VAULT, "k-p1-leg")
+    check("전제: 구저널 테스트용 저널 생성됨", job_leg is not None, (r_leg1, job_leg))
+    if job_leg is not None:
+        job_leg.pop("drafter_normalized", None)
+        distillation._save(VAULT, job_leg)
+        (ROOT / job_leg["target"]["path"]).unlink()
+        r_leg2 = distillation.create_node(VAULT, {"key": "k-p1-leg", "sources": [cited["coordinate"]]}, **leg_args)
+        check("drafter_normalized 없는 구버전 v2 저널의 예약 hash 재생 성공",
+              r_leg2.get("ok") is True and r_leg2["new_hash"] == job_leg["target"]["hash"], r_leg2)
+
+
 def main() -> int:
     _setup_vault()
     for fn in (test_common1_cite_round_scope_job_and_growth_text,
@@ -606,7 +908,9 @@ def main() -> int:
                test_common4_read_node_tolerant_quote_view,
                test_decision1_read_cited_ref_through_and_range,
                test_decision4a_single_edit_and_schema_budget,
-               test_issue455_normalization_batch_errors_and_cli_help):
+               test_issue455_normalization_batch_errors_and_cli_help,
+               test_p0_refused_side_effects_and_create_overwrite_guard,
+               test_p1_mcp_dispatch_edge_validations_and_stability):
         fn()
     rep = validate.run(VAULT, mcp_server.published_tools)
     check("전체 시나리오 뒤 검증기 PASS", rep["verdict"] == "PASS", rep.get("fail"))

@@ -77,10 +77,11 @@ Measured on one operator's live vault (`v6.0.0`, 2026-11-15/16, 376 Claude Code 
 
 ## 4. Index & Sync Latency (`bench_index.py`, `bench_sync.py`)
 
-Measured on Windows 11 / Ryzen 7 9800X3D / NTFS / Python 3.11.9
-([`results/index-20260922.csv`](results/index-20260922.csv), [docs/performance-index.md](../docs/performance-index.md)):
+Measured on Windows 11 / Ryzen 7 9800X3D / NTFS across two runs:
+- **`read_node` / `overview` columns** (2026-09-22, Python 3.11.9): [`results/index-20260922.csv`](results/index-20260922.csv)
+- **`search` / RSS (`#454`) columns** (2026-12-03, Python 3.12): [`results/lexical-index-20261203.json`](results/lexical-index-20261203.json), [docs/performance-index.md](../docs/performance-index.md)
 
-| Vault size | Cold `read_node` | Warm `read_node` | Warm `overview` | Cold `search` (`#454` steady-state) | `search` after 1-node edit (`#454`) | Warm `search` | Process RSS (`#454`) |
+| Vault size | Cold `read_node` *(2026-09-22 · Py 3.11.9)* | Warm `read_node` *(2026-09-22 · Py 3.11.9)* | Warm `overview` *(2026-09-22 · Py 3.11.9)* | Cold `search` (`#454` · Py 3.12) | `search` after 1-node edit (`#454` · Py 3.12) | Warm `search` *(Py 3.12)* | Process RSS (`#454` · Py 3.12) |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | **5,000 nodes** | 68.6 ms | 16.8 ms | 27.7 ms | **147.5 ms** *(was 2,091.8 ms · 14.2×)* | **198.0 ms** *(was 2,230.7 ms · 1 parse)* | 35.5 ms | **88.4 MiB** *(was 205.1 MiB)* |
 | **25,000 nodes** | 627.9 ms | 74.1 ms | 108.7 ms | **787.5 ms** *(was 11,020.5 ms · 14.0×)* | **977.6 ms** *(was 11,741.5 ms · 1 parse)* | 156.6 ms | **170.5 MiB** *(was 746.4 MiB)* |

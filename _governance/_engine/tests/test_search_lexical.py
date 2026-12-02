@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 import os
 from pathlib import Path
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import time
@@ -241,8 +242,375 @@ def test_corrupt_recovery_busy_and_concurrency():
             assert [f.result() for f in futs] == [f"Doc-{i}" for i in range(4)]
 
 
+def test_p0_multiprocess_init_barrier_and_cross_generation():
+    from osk import search, search_lexical
+    from osk.vault import Vault
+
+    # P0-1a: Two processes with barrier — reader enters while writer holds uncommitted schema DDL.
+    with tempfile.TemporaryDirectory(prefix="osk-lex-mp-") as d:
+        vault = Vault.open(d)
+        w1 = vault.root / vault.scope / "W1"
+        _write_node(w1 / "Alpha.md", "261120-0001-mp01", "multiprocess alpha token")
+        db_path = vault.root / ".osk" / "search-lexical.sqlite3"
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        child_code = (
+            "import sqlite3, sys\n"
+            "db = sqlite3.connect(sys.argv[1], isolation_level=None, timeout=5.0)\n"
+            "db.execute('BEGIN IMMEDIATE')\n"
+            "db.execute('CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)')\n"
+            "print('READY', flush=True)\n"
+            "sys.stdin.readline()\n"
+            "db.execute('COMMIT')\n"
+            "db.close()\n"
+        )
+        proc = subprocess.Popen(
+            [sys.executable, "-c", child_code, str(db_path)],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        try:
+            assert proc.stdout.readline().strip() == "READY"
+            orig_connect = sqlite3.connect
+            with mock.patch.object(
+                search_lexical.sqlite3, "connect",
+                side_effect=lambda *a, **kw: orig_connect(*a, **{**kw, "timeout": 0.05}),
+            ):
+                reader = search.Searcher(vault)
+                assert reader.work_search("multiprocess", 5)[0]["title"] == "Alpha"
+            # Reader must NEVER unlink the writer's live DB during initialization.
+            assert db_path.is_file(), "reader unlinked live DB during writer schema init!"
+            proc.stdin.write("GO\n")
+            proc.stdin.flush()
+            out, err = proc.communicate(timeout=5)
+            assert proc.returncode == 0, (out, err)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+        # Next open rebuilds the partial uncommitted schema cleanly in-place.
+        reopened = search.Searcher(vault)
+        assert reopened._lexical is not None
+        assert reopened.work_search("multiprocess", 5)[0]["title"] == "Alpha"
+
+    # P0-1b: Cross-generation consistency while holding Searcher A as B grows/shrinks corpus.
+    with tempfile.TemporaryDirectory(prefix="osk-lex-gen-") as d:
+        vault = Vault.open(d)
+        w1 = vault.root / vault.scope / "W1"
+        _write_node(w1 / "Doc0.md", "261120-0001-gen0", "sharedtoken zero")
+        held_a = search.Searcher(vault)
+        assert held_a._lexical is not None
+        assert len(held_a.work_search("sharedtoken", 10)) == 1
+
+        # Writer B adds 3 docs containing the same term (df=4 > old corpus_size=1).
+        for i in range(1, 4):
+            _write_node(w1 / f"Doc{i}.md", f"261120-0001-gen{i}", f"sharedtoken item {i}")
+        search.Searcher(vault)
+        # Held Searcher A must NOT crash with math.log ValueError and must match fresh oracle.
+        got_grown = held_a.work_search("sharedtoken", 10)
+        assert len(got_grown) == 4 and held_a._lexical is not None, got_grown
+
+        # Writer B shrinks back to 1 doc, then to 0 docs.
+        for i in range(1, 4):
+            (w1 / f"Doc{i}.md").unlink()
+        search.Searcher(vault)
+        got_shrunk = held_a.work_search("sharedtoken", 10)
+        assert [h["title"] for h in got_shrunk] == ["Doc0"] and held_a._lexical is not None
+
+        (w1 / "Doc0.md").unlink()
+        search.Searcher(vault)
+        assert held_a.work_search("sharedtoken", 10) == [] and held_a._lexical is not None
+
+        # RRF cross-generation retry: B commits between search_ranked and fetch_hits_by_stems.
+        _write_node(w1 / "DocR1.md", "261120-0001-rrf1", "rrftoken first")
+        _write_node(w1 / "DocR2.md", "261120-0001-rrf2", "rrftoken second")
+        held_rrf = search.Searcher(vault)
+        assert held_rrf._lexical is not None
+        triggered = {"done": False}
+        def fake_nearest(_query):
+            if not triggered["done"]:
+                triggered["done"] = True
+                _write_node(w1 / "DocR3.md", "261120-0001-rrf3", "rrftoken third")
+                search.Searcher(vault)  # bumps generation
+            return ["DocR3", "DocR2", "DocR1"]
+        with mock.patch.object(held_rrf.vectors, "nearest", side_effect=fake_nearest):
+            hits = held_rrf.work_search("rrftoken", 8)
+        assert triggered["done"] and {h["title"] for h in hits} == {"DocR1", "DocR2", "DocR3"}, hits
+
+
+def test_p1_exact_bm25_tiebreaks_and_centrality_values():
+    from osk import graph, search, topology
+    from osk.vault import Vault
+
+    # 1) Exact binary64 duplicate query token ordering ("a a b b" counterexample from review #8).
+    with tempfile.TemporaryDirectory(prefix="osk-lex-fp-") as d:
+        vault = Vault.open(d)
+        w1 = vault.root / vault.scope / "W1"
+        t_same = "2026-11-20 09:00 (KST)"
+        # 6 equal-length docs; df(ta)=df(tb)=2; X=(3,1), Y=(1,3).
+        _write_node(w1 / "DocX.md", "261120-0001-fp01", "ta ta ta tb pad1 pad2", updated=t_same)
+        _write_node(w1 / "DocY.md", "261120-0001-fp02", "ta tb tb tb pad3 pad4", updated=t_same)
+        for i in range(4):
+            _write_node(w1 / f"DocZ{i}.md", f"261120-0001-fp1{i}",
+                        f"fill{i}a fill{i}b fill{i}c fill{i}d fill{i}e fill{i}f", updated=t_same)
+        _assert_parity(vault, ["ta ta tb tb", "tb tb ta ta"], locals_list=(None,))
+
+    # 2) Duplicate-stem tie-break order (A/X, A/Y, B/X): X's first-readable slot precedes Y!
+    with tempfile.TemporaryDirectory(prefix="osk-lex-dupord-") as d:
+        vault = Vault.open(d)
+        t_same = "2026-11-20 09:00 (KST)"
+        _write_node(vault.root / vault.scope / "A" / "X.md", "261120-0001-do01", "tieprobe alpha", updated=t_same)
+        _write_node(vault.root / vault.scope / "A" / "Y.md", "261120-0001-do02", "tieprobe beta", updated=t_same)
+        _write_node(vault.root / vault.scope / "B" / "X.md", "261120-0001-do03", "tieprobe gamma", updated=t_same)
+        _assert_parity(vault, ["tieprobe"], locals_list=(None,))
+        got1 = search.Searcher(vault).work_search("tieprobe", 1)
+        assert got1[0]["title"] == "X" and got1[0]["path"] == "00_Scope/B/X.md", got1
+
+    # 3) Direct D(v) centrality value parity across 5 isolated edge-case fixtures.
+    def _assert_centrality_values(vault_obj):
+        idx = graph.Index(vault_obj)
+        s = search.Searcher(vault_obj, idx)
+        assert s._lexical is not None
+        oracle_d = topology.centrality(vault_obj, idx)[1]
+        db_path = vault_obj.root / ".osk" / "search-lexical.sqlite3"
+        with closing(sqlite3.connect(db_path)) as db:
+            got_d = {stem: val for stem, val in db.execute(
+                "SELECT stem, centrality_d FROM files WHERE in_corpus = 1"
+            )}
+        for stem, val in got_d.items():
+            exp = oracle_d.get(stem, 0.0)
+            assert abs(val - exp) < 1e-12, f"D({stem}) mismatch: got={val} exp={exp}"
+
+    # 3a) Path-only Link (NO bare [[Target]])
+    with tempfile.TemporaryDirectory(prefix="osk-lex-c-path-") as d:
+        v = Vault.open(d)
+        w1 = v.root / v.scope / "W1"
+        _write_node(w1 / "Target.md", "261120-0001-cp01", "target body")
+        _write_node(w1 / "Linker.md", "261120-0001-cp02", "see [[00_Scope/W1/Target]] only")
+        _assert_centrality_values(v)
+
+    # 3b) Bare title ending in .md (README.md.md)
+    with tempfile.TemporaryDirectory(prefix="osk-lex-c-dotmd-") as d:
+        v = Vault.open(d)
+        w1 = v.root / v.scope / "W1"
+        _write_node(w1 / "README.md.md", "261120-0001-cm01", "dot md node")
+        _write_node(w1 / "README.md", "261120-0001-cm02", "plain readme node")
+        _write_node(w1 / "Caller.md", "261120-0001-cm03", "ref [[README.md]]")
+        _assert_centrality_values(v)
+
+    # 3c) Duplicate ID
+    with tempfile.TemporaryDirectory(prefix="osk-lex-c-dupid-") as d:
+        v = Vault.open(d)
+        w1 = v.root / v.scope / "W1"
+        _write_node(w1 / "DupA.md", "261120-0001-cd01", "dup a")
+        _write_node(w1 / "DupB.md", "261120-0001-cd01", "dup b")
+        _write_node(w1 / "Ref.md", "261120-0001-cd02", "ref", derived=["261120-0001-cd01"])
+        _assert_centrality_values(v)
+
+    # 3d) Readable + broken same-stem pair
+    with tempfile.TemporaryDirectory(prefix="osk-lex-c-pair-") as d:
+        v = Vault.open(d)
+        _write_node(v.root / v.scope / "W1" / "Pair.md", "261120-0001-cb01", "good pair")
+        (v.root / v.scope / "W2").mkdir(parents=True, exist_ok=True)
+        (v.root / v.scope / "W2" / "Pair.md").write_text("---\nbroken: [\n", encoding="utf-8")
+        _write_node(v.root / v.scope / "W1" / "Caller.md", "261120-0001-cb02", "link [[Pair]]")
+        _assert_centrality_values(v)
+
+    # 3e) Excluded spaces (_governance & Workbench/transit) as source and target
+    with tempfile.TemporaryDirectory(prefix="osk-lex-c-excl-") as d:
+        v = Vault.open(d)
+        w1 = v.root / v.scope / "W1"
+        _write_node(w1 / "Live.md", "261120-0001-ce01", "links [[GovDoc]] [[TrDoc]]")
+        _write_node(v.root / "_governance" / "GovDoc.md", "261120-0001-ce02", "links [[Live]]")
+        _write_node(v.root / v.scope / "Workbench" / "transit" / "TrDoc.md", "261120-0001-ce03", "links [[Live]]")
+        _assert_centrality_values(v)
+
+
+def test_p1_vectors_hash_parity_and_python_api_compat():
+    import numpy as np
+    from rank_bm25 import BM25Okapi
+    from osk import contract, search, search_vectors
+    from osk.vault import Vault
+
+    with tempfile.TemporaryDirectory(prefix="osk-lex-vec-") as d:
+        vault = Vault.open(d)
+        w1 = vault.root / vault.scope / "W1"
+        # 500th-char trailing space + empty summary
+        _write_node(w1 / "TrailSpace.md", "261120-0001-vc01", "x" * 499 + " " + "tailtoken", summary="")
+        # Explicit YAML summary: null
+        (w1 / "NullSum.md").write_text(
+            "---\nid: 261120-0001-vc02\ncreated: 2026-11-20 09:00 (KST)\n"
+            "updated: 2026-11-20 09:00 (KST)\nauthor: agent\ndrafter: gpt-5\nsummary: null\n---\n\n"
+            "null summary fallback body text\n",
+            encoding="utf-8",
+        )
+        # BATCH + 1 docs total
+        for i in range(search_vectors.BATCH + 1):
+            _write_node(w1 / f"Bulk{i:02d}.md", f"261120-0001-vb{i:02d}",
+                        f"bulk body content {i}", summary=f"bulk summary {i}")
+        persistent = search.Searcher(vault)
+        assert persistent._lexical is not None
+        expected_docs = search_vectors._doc_records(search_vectors._searchable_paths(vault))
+        got_docs = search_vectors._doc_records(persistent._vector_docs())
+        assert got_docs == expected_docs, "VectorIndex (title, hash, text) mismatch vs search-index!"
+
+        # Dense-only hit via mocked Ollama embedder
+        def fake_embed(texts, _timeout):
+            vecs = []
+            for t in texts:
+                v = np.zeros(search_vectors.WIDTH, dtype="<f4")
+                v[0] = 1.0 if ("null summary" in t or "semanticquery" in t) else 0.0
+                v[1] = 0.0 if v[0] == 1.0 else 1.0
+                vecs.append(v)
+            return np.stack(vecs)
+
+        with mock.patch.object(search_vectors, "_model_digest", return_value="sha256:test"), \
+             mock.patch.object(search_vectors, "_embed", side_effect=fake_embed):
+            search_vectors.VectorIndex(vault, search_vectors._searchable_paths(vault)).prepare()
+            hits = persistent.work_search("semanticquery", 5)
+        assert any(h["title"] == "NullSum" for h in hits), hits
+
+        # Python API backward compat (#15): .bm25 and .paths hydrate real objects even after DB deletion.
+        db_path = vault.root / ".osk" / "search-lexical.sqlite3"
+        db_path.unlink()
+        assert isinstance(persistent.bm25, BM25Okapi)
+        real_paths = persistent.paths
+        assert len(real_paths) == search_vectors.BATCH + 3
+        sample = next(n for stem, _p, n in real_paths if stem == "Bulk00")
+        assert isinstance(sample, contract.Node) and "bulk body content 0" in sample.body
+        assert sample.edges("derived-from") == []
+
+
+def test_p1_timestamps_symlink_transient_io_and_partial_corruption():
+    from osk import contract, graph, search, search_lexical
+    from osk.vault import Vault
+
+    with tempfile.TemporaryDirectory(prefix="osk-lex-edge-") as d:
+        vault = Vault.open(d)
+        w1 = vault.root / vault.scope / "W1"
+        f = w1 / "Note.md"
+        _write_node(f, "261120-0001-ed01", "aaaa1111 payload")
+        db_path = vault.root / ".osk" / "search-lexical.sqlite3"
+
+        # 1) Fixed identical mtime_ns inside racy window must still detect same-size overwrite.
+        old_margin = graph._racy_margin_cache.get(vault.root)
+        graph._racy_margin_cache[vault.root] = 2_000_000_000
+        try:
+            fixed_ns = time.time_ns()
+            os.utime(f, ns=(fixed_ns, fixed_ns))
+            assert search.Searcher(vault).work_search("aaaa1111", 5)[0]["title"] == "Note"
+            _write_node(f, "261120-0001-ed01", "bbbb2222 payload")
+            os.utime(f, ns=(fixed_ns, fixed_ns))
+            s2 = search.Searcher(vault)
+            assert not s2.work_search("aaaa1111", 5) and s2.work_search("bbbb2222", 5)[0]["title"] == "Note"
+
+            # 2) Future mtime (> now + margin) stays unsealed and sees same-size fixed-mtime overwrite.
+            future_ns = time.time_ns() + 60_000_000_000
+            _write_node(f, "261120-0001-ed01", "cccc3333 payload")
+            os.utime(f, ns=(future_ns, future_ns))
+            assert search.Searcher(vault).work_search("cccc3333", 5)[0]["title"] == "Note"
+            _write_node(f, "261120-0001-ed01", "dddd4444 payload")
+            os.utime(f, ns=(future_ns, future_ns))
+            s3 = search.Searcher(vault)
+            assert not s3.work_search("cccc3333", 5) and s3.work_search("dddd4444", 5)[0]["title"] == "Note"
+
+            # 3) Clock rollback (now_ns < last_sync_ns) forces re-check of sealed files.
+            past_ns = time.time_ns() - 60_000_000_000
+            os.utime(f, ns=(past_ns, past_ns))
+            search.Searcher(vault)  # seals Note
+            _write_node(f, "261120-0001-ed01", "eeee5555 payload")
+            os.utime(f, ns=(past_ns, past_ns))
+            with closing(sqlite3.connect(db_path)) as db:
+                db.execute("UPDATE meta SET value=? WHERE key='last_sync_ns'",
+                           (str(time.time_ns() + 3600_000_000_000),))
+                db.commit()
+            s4 = search.Searcher(vault)
+            assert s4.work_search("eeee5555", 5)[0]["title"] == "Note"
+        finally:
+            if old_margin is None:
+                graph._racy_margin_cache.pop(vault.root, None)
+            else:
+                graph._racy_margin_cache[vault.root] = old_margin
+
+        # 4) Same-size, same-mtime reparse/symlink target swap triggers reparse; real mtime_ns=-1 seals cleanly.
+        past_ns = time.time_ns() - 60_000_000_000
+        _write_node(f, "261120-0001-ed01", "sym11111 payload")
+        os.utime(f, ns=(past_ns, past_ns))
+        idx_a = graph.Index(vault)
+        orig_stat = graph.Index.stat_entries
+        with mock.patch.object(
+            graph.Index, "stat_entries", autospec=True,
+            side_effect=lambda self, failed=None: [(p, k, -1, sz, "/target/one") for p, k, _mt, sz, _ in orig_stat(self, failed)],
+        ):
+            assert search.Searcher(vault, idx_a).work_search("sym11111", 5)[0]["title"] == "Note"
+            with mock.patch.object(contract, "parse", wraps=contract.parse) as spy:
+                assert search.Searcher(vault).work_search("sym11111", 5)[0]["title"] == "Note"
+                assert spy.call_count == 0, f"mtime_ns=-1 failed to seal cleanly: {spy.call_count}"
+        _write_node(f, "261120-0001-ed01", "sym22222 payload")
+        os.utime(f, ns=(past_ns, past_ns))
+        with mock.patch.object(
+            graph.Index, "stat_entries", autospec=True,
+            side_effect=lambda self, failed=None: [(p, k, -1, sz, "/target/two") for p, k, _mt, sz, _ in orig_stat(self, failed)],
+        ):
+            assert search.Searcher(vault).work_search("sym22222", 5)[0]["title"] == "Note"
+
+        # 5) Transient read OSError is NOT sealed permanently; recovers on next open with same mtime/size.
+        _write_node(f, "261120-0001-ed01", "transientrec payload")
+        os.utime(f, ns=(past_ns, past_ns))
+        with mock.patch.object(contract, "parse", side_effect=PermissionError("locked")):
+            s_err = search.Searcher(vault)
+            assert "Note" in s_err.broken and not s_err.work_search("transientrec", 5)
+        s_ok = search.Searcher(vault)
+        assert "Note" not in s_ok.broken and s_ok.work_search("transientrec", 5)[0]["title"] == "Note"
+
+        # 6) stat_entries() OSError falls back without deleting healthy rows from SQLite.
+        def fail_stat(self, failed=None):
+            if failed is not None:
+                failed.append((f, ("scope", "W1"), "Note.md: EACCES"))
+            return []
+        with mock.patch.object(graph.Index, "stat_entries", fail_stat):
+            s_stat = search.Searcher(vault)
+            assert s_stat._lexical is None
+        with closing(sqlite3.connect(db_path)) as db:
+            assert db.execute("SELECT COUNT(*) FROM files").fetchone()[0] == 1
+
+        # 7) Partial schema loss (dropped postings before open & mid-lifetime), missing meta key, truncated BLOB.
+        # 7a) Dropped postings before open -> auto-rebuild.
+        with closing(sqlite3.connect(db_path)) as db:
+            db.execute("DROP TABLE postings")
+            db.commit()
+        s_p1 = search.Searcher(vault)
+        assert s_p1._lexical is not None and s_p1.work_search("transientrec", 5)[0]["title"] == "Note"
+
+        # 7b) Dropped postings mid-lifetime -> query falls back AND invalidates DB so next open rebuilds!
+        held_p = search.Searcher(vault)
+        with closing(sqlite3.connect(db_path)) as db:
+            db.execute("DROP TABLE postings")
+            db.commit()
+        assert held_p.work_search("transientrec", 5)[0]["title"] == "Note" and held_p._lexical is None
+        s_p2 = search.Searcher(vault)
+        assert s_p2._lexical is not None and s_p2.work_search("transientrec", 5)[0]["title"] == "Note"
+
+        # 7c) Missing required meta key -> auto-rebuild.
+        with closing(sqlite3.connect(db_path)) as db:
+            db.execute("DELETE FROM meta WHERE key = 'avg_idf'")
+            db.commit()
+        s_m = search.Searcher(vault)
+        assert s_m._lexical is not None and s_m.work_search("transientrec", 5)[0]["title"] == "Note"
+
+        # 7d) Truncated odd-length tfs BLOB -> auto-rebuild on incremental edit.
+        with closing(sqlite3.connect(db_path)) as db:
+            db.execute("UPDATE files SET tfs = ?", (b"\x01\x02\x03\x04",))
+            db.commit()
+        _write_node(f, "261120-0001-ed01", "rebuiltblob payload")
+        s_b = search.Searcher(vault)
+        assert s_b._lexical is not None and s_b.work_search("rebuiltblob", 5)[0]["title"] == "Note"
+
+
 if __name__ == "__main__":
     test_parity_and_incremental()
     test_racy_same_size_overwrite()
     test_corrupt_recovery_busy_and_concurrency()
-    print("PASS: persistent lexical BM25 parity / incremental / racy / recovery / concurrency")
+    test_p0_multiprocess_init_barrier_and_cross_generation()
+    test_p1_exact_bm25_tiebreaks_and_centrality_values()
+    test_p1_vectors_hash_parity_and_python_api_compat()
+    test_p1_timestamps_symlink_transient_io_and_partial_corruption()
+    print("PASS: persistent lexical BM25 parity / incremental / racy / recovery / concurrency / P0 / P1")

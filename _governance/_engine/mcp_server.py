@@ -38,7 +38,7 @@ from osk.harness import runs as hook_runs  # noqa: E402
 # 도구명이 모듈명을 가린다 — search와 같은 이유로 별칭 import.
 from osk import scope_memory as scope_memory_mod  # noqa: E402
 from osk import search as search_mod  # noqa: E402
-from osk.core import DRAFTER_RE, StaleEngineError, posix_rel, sha256_bytes  # noqa: E402
+from osk.core import StaleEngineError, posix_rel, sha256_bytes  # noqa: E402
 from osk.vault import Vault  # noqa: E402
 
 def _coerce_names(v):
@@ -59,9 +59,12 @@ Summary: TypeAlias = Annotated[
 ]
 # 훅이 호스트 한도 때문에 접은 블록(osk.hook_text) — overview가 돌려준다.
 HookSection: TypeAlias = Literal["tidy", "organization", "recovery"]
+# 스키마는 서버 정규화(앞뒤 공백 제거 + 소문자화) 이전의 대문자·공백 입력도 통과시켜
+# 엄격한 JSON Schema 검증 클라이언트가 정규화 전에 거부하지 않게 한다(#455).
+DRAFTER_INPUT_RE = r"^\s*[A-Za-z][A-Za-z0-9.\-]{0,39}\s*$"
 Drafter: TypeAlias = Annotated[
     str,
-    WithJsonSchema({"type": "string", "pattern": DRAFTER_RE}),
+    WithJsonSchema({"type": "string", "pattern": DRAFTER_INPUT_RE}),
 ]
 
 mcp = FastMCP("osk-system")

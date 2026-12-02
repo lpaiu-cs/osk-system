@@ -31,7 +31,7 @@ CAS (Mechanism §6-2 4항): `expect_hash`는 **본문 전체 치환**에 결속�
 않는다. 거부 응답에 현재 해시를 담지 않는다 — 담으면 관측 증명이 연극이 된다.
 """
 from __future__ import annotations
-import re, unicodedata
+import os, re, unicodedata
 from pathlib import Path
 
 from .core import (ID_RE, ledger_append, ledger_read, mutation_lock, new_node_id, now_kst, posix_rel,
@@ -211,6 +211,24 @@ def _missing_dest_msg(vault: Vault, session: str | None) -> str:
             f"지금 쓸 수 있는 군집: {', '.join(cluster_gate.cluster_names(vault)) or '없음'}. {tail}")
 
 
+def _has_md_file(dest_dir: Path) -> bool:
+    """대소문자 구분 파일시스템의 `.MD` 허브·노드도 함께 인식한다(Mechanism §1 4항)."""
+    if placement.hub_file(dest_dir) is not None:
+        return True
+    try:
+        with os.scandir(dest_dir) as it:
+            return any(placement.is_md(e.name) and e.is_file() for e in it)
+    except OSError:
+        return False
+
+
+def _empty_cluster_err(dest_dir: Path) -> str:
+    return (f"`{dest_dir.name}` 군집이 비어 있다. 먼저 군집과 동명의 "
+            f"허브 노드 `{dest_dir.name}`을(를) 만들어 이 군집이 무엇인지 "
+            f"서술하고(summary에는 '하위 군집' 같은 상투어 대신 하위 주제어를 적는다), 그 다음 이 노드를 만들어 허브에서 닿게 하라 "
+            f"(헌법 3조 8항 · 시행령 §3 6항)")
+
+
 def _check_cluster_entry(vault: Vault, dest: str, dest_dir: Path, title: str, idx) -> tuple[Path, tuple, list[str]]:
     path = dest_dir / f"{title}.md"
     kind = placement.space_of(vault, path)
@@ -220,11 +238,8 @@ def _check_cluster_entry(vault: Vault, dest: str, dest_dir: Path, title: str, id
     except WriteError as e:
         errs.extend(e.violations)
     if (title != dest_dir.name and "Workbench" not in dest_dir.parts
-            and not any(dest_dir.glob("*.md"))):
-        errs.append(f"`{dest_dir.name}` 군집이 비어 있다. 먼저 군집과 동명의 "
-                    f"허브 노드 `{dest_dir.name}`을(를) 만들어 이 군집이 무엇인지 "
-                    f"서술하고(summary에는 '하위 군집' 같은 상투어 대신 하위 주제어를 적는다), 그 다음 이 노드를 만들어 허브에서 닿게 하라 "
-                    f"(헌법 3조 8항 · 시행령 §3 6항)")
+            and not _has_md_file(dest_dir)):
+        errs.append(_empty_cluster_err(dest_dir))
     errs.extend(_title_unique_errors(dest_dir, title, idx))
     return path, kind, errs
 
@@ -248,25 +263,32 @@ def _build_create_meta(vault: Vault, summary: str, drafter: str, edges: dict | N
 
 def _check_create_dest(
     vault: Vault, title: str, title_errs: list[str], session: str | None, space: str | None, idx,
-) -> tuple[str | None, Path | None, Path, tuple | None, list[str], str | None]:
+) -> tuple[str | None, Path | None, Path, tuple | None, bool, list[str], str | None]:
     bound = resolve_session(vault, session)
     dest = space or (f"{vault.scope}/{bound}" if bound else None)
     errs: list[str] = []
-    dest_dir, path, kind, primary = None, None, None, None
+    dest_dir, path, kind, primary, dir_valid = None, None, None, None, False
     if not dest:
         primary = _missing_dest_msg(vault, session)
         errs.append(primary)
     else:
         dest_dir = resolve_in_root(vault, dest)
         if dest_dir is not None and dest_dir.is_dir():
+            dir_valid = True
             path, kind, dest_errs = _check_cluster_entry(vault, dest, dest_dir, title, idx)
             errs.extend(dest_errs)
         else:
+            top_level, new_errs, new_primary = cluster_gate.validate_new_cluster(vault, dest, dest_dir)
+            dir_valid = dest_dir is not None and not new_errs
+            errs.extend(new_errs)
+            primary = primary or new_primary
+            if not new_errs and not top_level and title != dest_dir.name and "Workbench" not in dest_dir.parts:
+                errs.append(_empty_cluster_err(dest_dir))
             errs.extend(_title_unique_errors(None, title, idx))
     safe_stem = title if not title_errs else "placeholder"
     base_dir = dest_dir if dest_dir is not None else vault.root / vault.scope / "_check"
     check_path = path if (path is not None and not title_errs) else base_dir / f"{safe_stem}.md"
-    return dest, dest_dir, check_path, kind, errs, primary
+    return dest, dest_dir, check_path, kind, dir_valid, errs, primary
 
 
 def _collect_create_validation(
@@ -286,7 +308,7 @@ def _collect_create_validation(
     title_errs = title_errors(title)
     errs.extend(node_checks.check_edges(vault, edges, idx) + title_errs
                 + ephemeral_session_errors(session) + routing_errors(vault, session))
-    dest, dest_dir, check_path, kind, dest_errs, dest_primary = _check_create_dest(
+    dest, dest_dir, check_path, kind, dir_valid, dest_errs, dest_primary = _check_create_dest(
         vault, title, title_errs, session, space, idx)
     errs.extend(dest_errs)
     primary = primary or dest_primary
@@ -296,12 +318,25 @@ def _collect_create_validation(
     data, render_errs = node_checks.validate_render(vault, check_path, meta, synced_body, idx)
     errs.extend(render_errs)
     if _pre_check is not None:
-        errs.extend(_pre_check(check_path, data))
+        errs.extend(_pre_check(check_path, data, dir_valid=dir_valid, stem_valid=not title_errs))
     if settle is not None and not norm_body(contract.parse_bytes(check_path, data).body):
         msg = "보존할 본문이 없다 — 쓰지도 처분하지도 않았다"
         primary = primary or msg
         errs.append(msg)
     return dest, dest_dir, check_path, kind, meta, synced_body, date_adjusted, data, list(dict.fromkeys(errs)), primary
+
+
+def _create_node_bytes(vault: Vault, path: Path, data: bytes) -> None:
+    """생성 전용 쓰기 — 기존 파일을 덮지 않는다(테스트의 `nodefile.write_file` 패치와 호환)."""
+    if path.exists():
+        raise WriteError(f"같은 경로에 이미 파일이 생겼다 — 쓰지 않았다: {posix_rel(path, vault.root)}")
+    if nodefile.write_file is nodefile.atomic_write:
+        try:
+            nodefile.atomic_create(path, data)
+        except FileExistsError as exc:
+            raise WriteError(f"같은 경로에 이미 파일이 생겼다 — 쓰지 않았다: {posix_rel(path, vault.root)}") from exc
+    else:
+        nodefile.write_file(path, data)
 
 
 def create_node_locked(vault: Vault, title: str, summary: str, body: str, drafter: str,
@@ -329,10 +364,10 @@ def create_node_locked(vault: Vault, title: str, summary: str, body: str, drafte
         if render_errs:
             raise WriteError("계약·위상 위반 — 쓰지 않았다", render_errs)
 
-    _baseline(vault, idx)
     if _before_write is not None:
         _before_write(path, data)
-    nodefile.write_file(path, data)
+    _baseline(vault, idx)
+    _create_node_bytes(vault, path, data)
     idx.register_new(path, kind)
     bound_now, receipt = None, {}
     if session and kind[0] == "scope":
@@ -701,11 +736,20 @@ def _no_change_response(vault: Vault, name: str, path: Path, n: contract.Node, i
     return res
 
 
+def _strip_extra_meta(meta: dict, errs: list[str], primary: str | None) -> tuple[dict, str | None]:
+    extra_keys = [k for k in meta if k not in contract.ORDER and k not in contract.PREDICATES]
+    if not extra_keys:
+        return meta, primary
+    primary = primary or f"계약 밖 필드가 있는 노드다 — 표면으로 고칠 수 없다: {extra_keys}"
+    errs.extend(f"계약 외 필드: {k}" for k in extra_keys)
+    return {k: v for k, v in meta.items() if k in contract.ORDER or k in contract.PREDICATES}, primary
+
+
 def _finalize_update_meta(
     vault: Vault, path: Path, n: contract.Node, idx,
     synced_body: str | None, summary, add_edges, remove_edges,
     _legacy_raw: bool, _raw_summary: bool, errs: list[str], primary: str | None,
-) -> tuple[dict, str, bool, str | None, bool, str | None]:
+) -> tuple[dict, dict, str, bool, str | None, bool, str | None]:
     meta = dict(n.meta)
     changed, replaced_summary = _apply_summary(meta, summary, _raw_summary)
     if _edit_edges(vault, meta, _clean_edge_map(add_edges), _clean_edge_map(remove_edges), idx, _legacy_raw):
@@ -713,15 +757,28 @@ def _finalize_update_meta(
     new_body = n.body if synced_body is None else synced_body
     if synced_body is not None and norm_body(synced_body) != norm_body(n.body):
         changed = True
-    extra_keys = [k for k in meta if k not in contract.ORDER and k not in contract.PREDICATES]
-    if extra_keys:
-        primary = primary or f"계약 밖 필드가 있는 노드다 — 표면으로 고칠 수 없다: {extra_keys}"
-        errs.extend(f"계약 외 필드: {k}" for k in extra_keys)
+    val_meta, primary = _strip_extra_meta(meta, errs, primary)
     only_conflicts = (synced_body is None and summary is None
                       and not (add_edges or {}).keys() - {"conflicts"}
                       and not (remove_edges or {}).keys() - {"conflicts"}
                       and bool(add_edges or remove_edges))
-    return meta, new_body, changed, replaced_summary, only_conflicts, primary
+    return meta, val_meta, new_body, changed, replaced_summary, only_conflicts, primary
+
+
+def _validate_update_bytes(
+    vault: Vault, path: Path, n: contract.Node, idx, val_meta: dict, new_body: str,
+    settle: str | None, _pre_check, errs: list[str], primary: str | None,
+) -> tuple[bytes, str | None]:
+    data, render_errs = node_checks.validate_render(vault, path, val_meta, new_body, idx, n.body)
+    errs.extend(render_errs)
+    if _pre_check is not None:
+        errs.extend(_pre_check(path, data))
+    if settle is not None:
+        saved_body = norm_body(contract.parse_bytes(path, data).body)
+        if not saved_body or saved_body == norm_body(n.body):
+            primary = primary or "보존할 본문이 없거나 변경되지 않았다 — 쓰지도 처분하지도 않았다"
+            errs.append("settle은 이 호출이 보존한 evict의 rid다. 이미 노드에 보존된 내용이면 본문을 확인한 뒤 CLI tidy settle로 기록하라.")
+    return data, primary
 
 
 def update_node_locked(vault: Vault, name: str, body: str | None = None,
@@ -736,31 +793,26 @@ def update_node_locked(vault: Vault, name: str, body: str | None = None,
     """본문·summary·엣지 수정. 엣지는 **델타**이며 위반은 첫 오류에서 멈추지 않고 일괄 반환한다(#455)."""
     idx, path, n, old_text, new_text, has_arg_errs, errs, primary, extra = _prepare_update_checks(
         vault, name, body, expect_hash, add_edges, remove_edges, old_text, new_text, settle, _idx, _extra_errs)
-    rc_before, rc_pre, rc_prior, rc_again, rc_note = _recheck_claims(vault, idx, path, n, rechecked)
     synced_body, date_adjusted, primary = _sync_update_candidate(
         vault, n, name, body, old_text, new_text, has_arg_errs, errs, primary, extra)
     date_note = {"observation_dates_adjusted": date_adjusted} if date_adjusted else {}
-    meta, new_body, changed, replaced_summary, only_conflicts, primary = _finalize_update_meta(
+    meta, val_meta, new_body, changed, replaced_summary, only_conflicts, primary = _finalize_update_meta(
         vault, path, n, idx, synced_body, summary, add_edges, remove_edges,
         _legacy_raw, _raw_summary, errs, primary)
-    if not errs and not changed and settle is None:
+    allow_noop = not errs and not changed and settle is None and _before_write is None and _pre_check is None
+    if allow_noop:
+        rc_before, rc_pre, rc_prior, rc_again, rc_note = _recheck_claims(vault, idx, path, n, rechecked)
         return _no_change_response(vault, name, path, n, idx, add_edges, remove_edges,
                                    date_note, rc_note, rc_before, rc_pre, rc_prior, rc_again, _seen)
     if not only_conflicts:
-        meta["updated"] = _stamp or now_kst()
-    data, render_errs = node_checks.validate_render(vault, path, meta, new_body, idx, n.body)
-    errs.extend(render_errs)
-    if _pre_check is not None:
-        errs.extend(_pre_check(path, data))
-    if settle is not None:
-        saved_body = norm_body(contract.parse_bytes(path, data).body)
-        if not saved_body or saved_body == norm_body(n.body):
-            primary = primary or "보존할 본문이 없거나 변경되지 않았다 — 쓰지도 처분하지도 않았다"
-            errs.append("settle은 이 호출이 보존한 evict의 rid다. 이미 노드에 보존된 내용이면 본문을 확인한 뒤 CLI tidy settle로 기록하라.")
+        meta["updated"] = val_meta["updated"] = _stamp or now_kst()
+    data, primary = _validate_update_bytes(
+        vault, path, n, idx, val_meta, new_body, settle, _pre_check, errs, primary)
     if errs:
         raise WriteError(primary or "계약·위상 위반 — 쓰지 않았다", list(dict.fromkeys(errs)), **extra)
     if _before_write is not None:
         _before_write(path, data)
+    rc_before, rc_pre, rc_prior, rc_again, rc_note = _recheck_claims(vault, idx, path, n, rechecked)
     nodefile.write_file(path, data)
     out = {"ok": True, "name": name, "path": posix_rel(path, vault.root),
            "id": n.id, "new_hash": sha256_bytes(data),

@@ -1378,7 +1378,7 @@
       "type": "string"
      },
      "drafter": {
-      "pattern": "^[a-z][a-z0-9.\\-]{0,39}$",
+      "pattern": "^\\s*[A-Za-z][A-Za-z0-9.\\-]{0,39}\\s*$",
       "type": "string"
      },
      "session": {

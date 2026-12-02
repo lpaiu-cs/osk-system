@@ -7,7 +7,7 @@
 from __future__ import annotations
 import json, os, re
 from pathlib import Path
-from .core import ID_RE, posix_rel, resolve_in_root, atomic_write
+from .core import ID_RE, posix_rel, resolve_in_root, atomic_write, atomic_create
 from . import contract, graph, placement, roots
 from .errors import WriteError
 from .prose import norm_body, norm_newlines

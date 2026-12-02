@@ -56,27 +56,57 @@ class Searcher:
         self.vault = vault
         self.idx = idx or graph.Index(vault)
         self._mem_paths: list | None = None
+        self._mem_ready = False
         self.tokens: list = []
         self.scope_of: list = []
         self.static: list = []
         self.stamps: list = []
-        self.bm25 = None
+        self._bm25 = None
         self._lexical = search_lexical.LexicalIndex.open(vault, self.idx)
         if self._lexical is not None:
             self.broken: dict[str, str] = dict(self._lexical.broken)
-            self.vectors = search_vectors.VectorIndex(vault, _LazyPaths(self._lexical.load_paths))
+            self.vectors = search_vectors.VectorIndex(vault, _LazyPaths(self._vector_docs))
         else:
             self._init_memory()
 
+    def _vector_docs(self) -> list:
+        if self._lexical is not None:
+            try:
+                return self._lexical.load_vector_docs()
+            except (OSError, sqlite3.Error, ValueError, KeyError) as exc:
+                self._fallback_memory(exc)
+        if self._mem_paths is None:
+            self._init_memory()
+        return self._mem_paths
+
+    def _fallback_memory(self, exc: BaseException) -> None:
+        LOG.warning("Persistent lexical query failed; falling back to in-memory (%s)", exc)
+        lex = self._lexical
+        self._lexical = None
+        if lex is not None and search_lexical.is_corrupt_error(exc):
+            lex.invalidate_if_corrupt()
+        self._init_memory()
+
     @property
     def paths(self) -> list:
-        if self._mem_paths is not None:
-            return self._mem_paths
-        return self._lexical.load_paths() if self._lexical is not None else []
+        if self._mem_paths is None:
+            self._init_memory()
+        return self._mem_paths
 
     @paths.setter
     def paths(self, value: list) -> None:
         self._mem_paths = value
+
+    @property
+    def bm25(self):
+        if not self._mem_ready:
+            self._init_memory()
+        return self._bm25
+
+    @bm25.setter
+    def bm25(self, value) -> None:
+        self._bm25 = value
+        self._mem_ready = True
 
     def _init_memory(self) -> None:
         self._mem_paths, self.tokens, corpus = [], [], []
@@ -98,8 +128,10 @@ class Searcher:
             self.scope_of.append(kind[1] if kind[0] == "scope" and len(kind) > 1 else None)
             self.tokens.append(set(toks))
             corpus.append(toks)
-        self.bm25 = BM25Okapi(corpus) if corpus else None
-        self.vectors = search_vectors.VectorIndex(self.vault, self._mem_paths)
+        self._bm25 = BM25Okapi(corpus) if corpus else None
+        self._mem_ready = True
+        if self._lexical is None or getattr(self, "vectors", None) is None:
+            self.vectors = search_vectors.VectorIndex(self.vault, self._mem_paths)
         central = topology.centrality(self.vault, self.idx)[1]
         knowledge = [(stem, n) for stem, p, n in self._mem_paths if not placement.is_hub(p)]
         top = math.log1p(max((central.get(stem, 0.0) for stem, _ in knowledge), default=0.0))
@@ -115,21 +147,31 @@ class Searcher:
         q = _tokens(query)
         weights = (W_RECENT, HALF_LIFE, W_CENTRAL, W_SCOPE, W_PRIMARY)
         try:
-            ranked, hits_by_id = self._lexical.search_ranked(query, q, k, local, weights, time.time())
-            rows = [(score, hits_by_id[did]) for score, _, did, _ in ranked[:k] if did in hits_by_id]
-            if q and k > min(3, len(ranked)):
-                dense = self.vectors.nearest(query)
-                if dense:
-                    lexical_scores = {stem: score for score, _, _, stem in ranked}
-                    titles = search_vectors.combine(list(lexical_scores), dense, k)
-                    by_stem = self._lexical.fetch_hits_by_stems(titles)
-                    rows = [(lexical_scores.get(t, 0.0), by_stem[t]) for t in titles if t in by_stem]
-            return [{**hit, "score": round(float(score), 3)} for score, hit in rows]
-        except (OSError, sqlite3.Error) as exc:
-            LOG.warning("Persistent lexical query failed; falling back to in-memory (%s)", exc)
-            self._lexical = None
-            self._init_memory()
+            for _attempt in range(2):
+                ranked, hits_by_id, gen = self._lexical.search_ranked(query, q, k, local, weights, time.time())
+                rows = [(score, hits_by_id[did]) for score, _, did, _ in ranked[:k] if did in hits_by_id]
+                if q and k > min(3, len(ranked)):
+                    dense = self.vectors.nearest(query)
+                    if self._lexical is None:
+                        return self._work_search_memory(query, k, local)
+                    if dense:
+                        lexical_scores = {stem: score for score, _, _, stem in ranked}
+                        titles = search_vectors.combine(list(lexical_scores), dense, k)
+                        by_stem = self._lexical.fetch_hits_by_stems(titles, expect_generation=gen)
+                        if by_stem is None:
+                            self.vectors.snapshot = None
+                            continue
+                        rows = [(lexical_scores.get(t, 0.0), by_stem[t]) for t in titles if t in by_stem]
+                return [{**hit, "score": round(float(score), 3)} for score, hit in rows]
+            return self._work_search_memory_fallback(query, k, local)
+        except (OSError, sqlite3.Error, ValueError, KeyError) as exc:
+            self._fallback_memory(exc)
             return self._work_search_memory(query, k, local)
+
+    def _work_search_memory_fallback(self, query: str, k: int, local: dict | None) -> list[dict]:
+        self._lexical = None
+        self._init_memory()
+        return self._work_search_memory(query, k, local)
 
     def _work_search_memory(self, query: str, k: int, local: dict | None) -> list[dict]:
         if not self.bm25 or k <= 0:

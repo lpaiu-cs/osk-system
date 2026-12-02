@@ -552,26 +552,25 @@ def _completed_before(vault: Vault, job: dict, idx) -> dict:
             "distillation": receipt}
 
 
-def _update_target(vault: Vault, request: dict, idx) -> tuple:
-    """고칠 대상의 지금 해시와, 요청이 남기려는 본문."""
+def _update_target_collect(vault: Vault, request: dict, idx) -> tuple[str | None, str | None, bool, list[str]]:
+    """고칠 대상의 `(지금 해시, 요청이 남기려는 본문, 대상 확정 여부, 위반 목록)`."""
+    supplied_body = request.get("new_text") if request.get("old_text") is not None else request.get("body")
     target_path = nodefile.live_locate(vault, request["name"], idx)
     if target_path is None or not target_path.is_file():
-        raise write.WriteError("distillation target does not exist")
+        return None, supplied_body, False, ["distillation target does not exist"]
     if placement.space_of(vault, target_path)[0] not in _TARGETS:
-        raise write.WriteError("distillation target must be a Scope/Domain/Person node")
+        return None, supplied_body, False, ["distillation target must be a Scope/Domain/Person node"]
     old = contract.parse(target_path)
     selected_hash = sha256_file(target_path)
-    supplied_body = request.get("body")
-    if request.get("old_text") is not None:
-        supplied_body = request.get("new_text")
+    errs: list[str] = []
     if supplied_body is not None and request.get("body") is not None:
         if prose.norm_body(supplied_body) == prose.norm_body(old.body):
-            raise write.WriteError("distillation requires a changed retained body")
-    return selected_hash, supplied_body
+            errs.append("distillation requires a changed retained body")
+    return selected_hash, supplied_body, True, errs
 
 
 def _new_selection_collect(vault: Vault, operation: str, distill: dict, request: dict, idx) -> tuple:
-    """새 작업의 `(출처, 허브, 쓰기 전 대상 해시, 위반 목록)` — 첫 오류에서 멈추지 않는다(#455)."""
+    """새 작업의 `(출처, 허브, 쓰기 전 대상 해시, 대상 확정 여부, 위반 목록)` — 첫 오류에서 멈추지 않는다(#455)."""
     sources, errs = _sources_collect(vault, distill["sources"], idx)
     raw_hub = distill.get("hub")
     hub = None
@@ -585,21 +584,23 @@ def _new_selection_collect(vault: Vault, operation: str, distill: dict, request:
                contract.as_list((request.get("remove_edges") or {}).get("derived-from", []))}
     if removed & {write.edge_key(vault, s["ref"], idx) for s in sources if s.get("id")}:
         errs.append("required provenance was removed; no node written")
-    selected_hash, supplied_body = None, request.get("body")
+    selected_hash, supplied_body, target_valid = None, request.get("body"), True
     if operation != "create":
         try:
-            selected_hash, supplied_body = _update_target(vault, request, idx)
+            selected_hash, supplied_body, target_valid, target_errs = _update_target_collect(vault, request, idx)
+            errs.extend(target_errs)
         except write.WriteError as e:
+            target_valid = False
             errs.extend(e.violations)
             supplied_body = request.get("new_text") if request.get("old_text") is not None else request.get("body")
     if not isinstance(supplied_body, str) or not prose.norm_body(supplied_body):
         errs.append("distillation requires retained body content")
-    return sources, hub, selected_hash, list(dict.fromkeys(errs))
+    return sources, hub, selected_hash, target_valid, list(dict.fromkeys(errs))
 
 
 def _new_selection(vault: Vault, operation: str, distill: dict, request: dict, idx) -> tuple:
     """새 작업의 `(출처, 허브, 쓰기 전 대상의 해시)`. 요청이 증류의 조건을 채우지 못하면 거부한다."""
-    sources, hub, selected_hash, errs = _new_selection_collect(vault, operation, distill, request, idx)
+    sources, hub, selected_hash, _target_valid, errs = _new_selection_collect(vault, operation, distill, request, idx)
     if errs:
         raise write.WriteError(errs[0], errs)
     return sources, hub, selected_hash
@@ -610,35 +611,51 @@ class _Distilling:
     저널이 선 뒤의 실패는 영수증에 적는다(`failed`)."""
 
     def __init__(self, vault: Vault, operation: str, key: str, binding: str, job: dict | None, idx,
-                 selection: tuple, sel_errs: list[str] | None = None):
+                 selection: tuple, sel_errs: list[str] | None = None, *, target_valid: bool = True):
         self.vault, self.operation, self.key, self.binding = vault, operation, key, binding
         self.job, self.idx = job, idx
         self.sources, self.hub, self.selected_hash = selection      # `(출처, 허브, 쓰기 전 대상의 해시)`
         self.sel_errs: list[str] = list(sel_errs or ())
+        self.target_valid: bool = target_valid
 
-    def _admit_target_errors(self, path, n) -> list[str]:
+    def _admit_placement_errors(self, path, dir_valid: bool, stem_valid: bool) -> list[str]:
         vault, hub, sources = self.vault, self.hub, self.sources
         errs: list[str] = []
-        current_hash = sha256_file(path) if path.exists() else None
-        if (self.operation == "update" or self.selected_hash is not None) and current_hash != self.selected_hash:
-            errs.append("target changed before write; pending")
-        if self.operation == "update" and path.exists() and prose.norm_body(n.body) == prose.norm_body(contract.parse(path).body):
-            errs.append("distillation requires a changed retained body")
-        if placement.space_of(vault, path)[0] not in _TARGETS:
-            errs.append("distillation target must be a Scope/Domain/Person node")
-        if hub is not None:
-            if path.parent != resolve_in_root(vault, hub["path"]).parent or path.stem == hub["name"]:
-                errs.append("target must be a knowledge node under the selected hub")
-            if any(s["path"] in (posix_rel(path, vault.root), hub["path"]) for s in sources):
-                errs.append("distillation cannot cite its target or wiring hub as input")
-        elif any(s["path"] == posix_rel(path, vault.root) for s in sources):
+        if dir_valid:
+            check_target = path if stem_valid else path.parent / "x.md"
+            if placement.space_of(vault, check_target)[0] not in _TARGETS:
+                errs.append("distillation target must be a Scope/Domain/Person node")
+            if hub is not None:
+                wrong_parent = path.parent != resolve_in_root(vault, hub["path"]).parent
+                same_hub = stem_valid and path.stem == hub["name"]
+                if wrong_parent or same_hub:
+                    errs.append("target must be a knowledge node under the selected hub")
+        cited_self = dir_valid and stem_valid and any(s["path"] == posix_rel(path, vault.root) for s in sources)
+        cited_hub = hub is not None and any(s["path"] == hub["path"] for s in sources)
+        if cited_self or cited_hub:
             errs.append("distillation cannot cite its target or wiring hub as input")
         return errs
 
-    def admit_errors(self, path, n) -> list[str]:
+    def _admit_target_errors(
+        self, path, n, *, strict: bool = True, dir_valid: bool = True, stem_valid: bool = True,
+    ) -> list[str]:
+        errs: list[str] = []
+        current_hash = sha256_file(path) if (dir_valid and stem_valid and path.exists()) else None
+        check_cas = strict or (self.operation == "update" and self.target_valid)
+        if check_cas and current_hash != self.selected_hash:
+            errs.append("target changed before write; pending")
+        if (self.operation == "update" and dir_valid and stem_valid and path.exists()
+                and prose.norm_body(n.body) == prose.norm_body(contract.parse(path).body)):
+            errs.append("distillation requires a changed retained body")
+        errs.extend(self._admit_placement_errors(path, dir_valid, stem_valid))
+        return errs
+
+    def admit_errors(
+        self, path, n, *, strict: bool = True, dir_valid: bool = True, stem_valid: bool = True,
+    ) -> list[str]:
         """쓰려는 것이 증류의 조건을 채우지 못하는 항목 전부를 돌려준다(#455)."""
         vault, sources = self.vault, self.sources
-        errs = self._admit_target_errors(path, n)
+        errs = self._admit_target_errors(path, n, strict=strict, dir_valid=dir_valid, stem_valid=stem_valid)
         if not prose.norm_body(n.body):
             errs.append("distillation has no retained body after validation")
         cites = _cites(vault, n, self.idx, legacy=False)
@@ -650,16 +667,16 @@ class _Distilling:
             errs.append(f"노드 끝 `# 관측` 절에 `- 날짜 · `{coord}` · 지지|조건|반례 — 그 턴이 보인 것` 한 줄을 단다(헌법 제8조 6항)")
         return errs
 
-    def pre_check(self, path, data) -> list[str]:
+    def pre_check(self, path, data, *, dir_valid: bool = True, stem_valid: bool = True) -> list[str]:
         try:
             n = contract.parse_bytes(path, data)
         except ValueError:
             return []
-        return self.admit_errors(path, n)
+        return self.admit_errors(path, n, strict=False, dir_valid=dir_valid, stem_valid=stem_valid)
 
     def admit(self, path, n) -> None:
         """쓰려는 것이 증류의 조건을 채우는가 — 아니면 `WriteError`."""
-        errs = self.admit_errors(path, n)
+        errs = self.admit_errors(path, n, strict=True, dir_valid=True, stem_valid=True)
         if errs:
             msg = "출처 라운드를 관측 절의 줄로 달지 않았다 — 쓰지 않았다" if any("`# 관측`" in e for e in errs) else errs[0]
             raise write.WriteError(msg, errs)
@@ -798,11 +815,12 @@ def _execute(vault: Vault, operation: str, distill: dict, request: dict, *,
             result["distillation"] = _brief(result["distillation"])
             return result
         if job:
-            selection, sel_errs = (job["sources"], job["hub"], job["target"]["before_hash"]), []
+            selection, target_valid, sel_errs = (job["sources"], job["hub"], job["target"]["before_hash"]), True, []
         else:
-            sources, hub, sel_hash, sel_errs = _new_selection_collect(vault, operation, distill, request, idx)
+            sources, hub, sel_hash, target_valid, sel_errs = _new_selection_collect(vault, operation, distill, request, idx)
             selection = (sources, hub, sel_hash)
-        run = _Distilling(vault, operation, key, binding, job, idx, selection, sel_errs=sel_errs)
+        run = _Distilling(vault, operation, key, binding, job, idx, selection,
+                          sel_errs=sel_errs, target_valid=target_valid)
         try:
             result, receipt = run.write(request, _seen)
         except Exception as e:      # 격리: 작업이 서 있으면 실패를 영수증에 적는다 — 저장됐는지는 아래에서 파일로 다시 본다
