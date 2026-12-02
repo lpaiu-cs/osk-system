@@ -8,6 +8,7 @@ has **not** been measured yet is listed separately at the end.
 
 | Script | What it measures | Recorded results |
 |---|---|---|
+| [`compare_memory.py`](compare_memory.py) | 5-arm comparative evaluation (`no-memory`, `native`, `basic-memory`, `osk-bm25`, `osk-hybrid`) across 2 scales (`small` 28 / `medium` 214 nodes), 2 hosts (`claude`, `codex`), 12 tasks × 3 repeats (720 runs, [issue #19](https://github.com/lpaiu-cs/osk-system/issues/19)) | [`results/compare-memory-20261202.json`](results/compare-memory-20261202.json) |
 | [`search_paraphrase.py`](search_paraphrase.py) | BM25 vs. opt-in local hybrid search (`Ollama bge-m3:latest`) on exact, cross-lingual, paraphrase, and negative-control queries (`task_fixture.json`, 26 nodes) | [`results/search-paraphrase-20261202.json`](results/search-paraphrase-20261202.json) |
 | [`task_baseline.py`](task_baseline.py) | End-to-end agent execution on 7 fixed tasks over the public 26-node vault ([`task_fixture.json`](task_fixture.json)) using only OSK MCP tools and hooks | [v6.1 milestones](../docs/v6.1-milestones.md#과업의-기준선--에이전트를-돌려-잰다) (Korean) |
 | [`recall_shadow.py`](recall_shadow.py) | Replay of historical transcripts to measure search hit rates for nodes actually read or updated in each turn | [v6.1 milestones](../docs/v6.1-milestones.md#선제-회상의-기준선--기록으로-잰다) (Korean) |
@@ -87,9 +88,71 @@ Measured on Windows 11 / Ryzen 7 9800X3D / NTFS / Python 3.11.9
 
 ---
 
+## 5. Comparative Memory Benchmark (`compare_memory.py`, issue #19)
+
+Measured on `v6.2.0` (`4876a295`, 2026-12-02) over the 12-task harbor benchmark
+([`compare_fixture.json`](compare_fixture.json)): 5 arms × 2 scales (`small`: 28 nodes;
+`medium`: 214 nodes = 28 core + 180 archive distractors) × 2 hosts (`claude`: Claude Code
+`2.1.332`, `claude-sonnet-5-5`, effort `medium`; `codex`: Codex CLI `0.171.0-alpha.13.2`,
+`gpt-5.6-sol`, effort `low`) × 3 repeats = **720 total runs**.
+Both `basic-memory` (`1.0.0`, SQLite FTS5 + `sqlite-vec` hybrid) and `osk-hybrid` used the
+**identical local Ollama `bge-m3:latest`** embedding model (`1024-dim`, `min_sim=0.42`).
+Per [issue #19](https://github.com/lpaiu-cs/osk-system/issues/19), `tokens/pass` and `USD/pass`
+include all failed runs and 2-step `manage` overhead in the numerator, and report `"N/A"` when
+passes = 0 or usage/cost is unreported. Full structured output:
+[`results/compare-memory-20261202.json`](results/compare-memory-20261202.json).
+
+### Claude Code (`claude-sonnet-5-5`, effort `medium`, 360 runs, 0 missing usage)
+
+| Scale | Arm | Pass | Strict | Stale harm | Prep (s) | Total (s) | Total tokens | Tokens / pass | Total USD | USD / pass |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `small` (28) | `no-memory` | 0/36 (0.0%) | 0/36 | 4 | 0.16 | 581.7 | 765,195 | N/A *(0 pass)* | $1.05 | N/A *(0 pass)* |
+| `small` (28) | `native` (`MEMORY.md` 200L) | 33/36 (91.7%) | 33/36 | 0 | 0.16 | 354.7 | 924,537 | **28,016** | $1.45 | **$0.0439** |
+| `small` (28) | `basic-memory` (`1.0.0`) | **36/36 (100%)** | **36/36** | 0 | 11.89 | 472.4 | 2,342,968 | 65,082 | $1.59 | $0.0443 |
+| `small` (28) | `osk-bm25` | **36/36 (100%)** | **36/36** | 0 | 6.58 | 472.5 | 1,955,312 | 54,314 | $1.69 | $0.0468 |
+| `small` (28) | `osk-hybrid` | **36/36 (100%)** | **36/36** | 0 | 7.35 | 469.2 | 1,919,985 | 53,333 | $1.67 | $0.0464 |
+| `medium` (214) | `no-memory` | 0/36 (0.0%) | 0/36 | 2 | 0.14 | 569.2 | 771,570 | N/A *(0 pass)* | $1.02 | N/A *(0 pass)* |
+| `medium` (214) | `native` (`MEMORY.md` 200L) | 33/36 (91.7%) | 33/36 | 0 | 0.15 | 589.4 | 3,061,070 | 92,760 | $4.05 | $0.1226 |
+| `medium` (214) | `basic-memory` (`1.0.0`) | **36/36 (100%)** | **36/36** | 0 | 40.45 | **486.4** | 2,610,824 | 72,523 | $1.97 | $0.0548 |
+| `medium` (214) | `osk-bm25` | **36/36 (100%)** | **36/36** | 0 | 30.49 | 496.6 | 2,154,104 | 59,836 | **$1.89** | **$0.0525** |
+| `medium` (214) | `osk-hybrid` | **36/36 (100%)** | **36/36** | 0 | 33.81 | 495.9 | **2,036,533** | **56,570** | $1.92 | $0.0534 |
+
+### Codex CLI (`gpt-5.6-sol`, effort `low`, 360 runs; USD unreported by CLI)
+
+| Scale | Arm | Pass | Strict | Stale harm | Missing usage | Prep (s) | Total (s) | Total tokens | Tokens / pass |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `small` (28) | `no-memory` | 10/36 (27.8%) | 9/36 | 9 | 1\* | 0.16 | 1,571.8 | 3,881,469 | N/A *(usage missing)* |
+| `small` (28) | `native` (`AGENTS.md` 200L) | 33/36 (91.7%) | 33/36 | 0 | 0 | 0.16 | **802.1** | **1,760,349** | **53,344** |
+| `small` (28) | `basic-memory` (`1.0.0`) | **36/36 (100%)** | **36/36** | 0 | 0 | 11.89 | 1,409.3 | 7,017,295 | 194,925 |
+| `small` (28) | `osk-bm25` | 33/36 (91.7%) | 33/36 | 0 | 0 | 6.58 | 1,400.2 | 6,124,466 | 185,590 |
+| `small` (28) | `osk-hybrid` | 35/36 (97.2%) | 35/36 | 0 | 0 | 7.35 | 1,592.2 | 6,609,638 | 188,847 |
+| `medium` (214) | `no-memory` | 15/36 (41.7%) | 10/36 | 6 | 0 | 0.14 | 1,360.6 | 3,892,142 | 259,476 |
+| `medium` (214) | `native` (`AGENTS.md` 200L) | 33/36 (91.7%) | 33/36 | 0 | 0 | 0.15 | **961.6** | **2,967,786** | **89,933** |
+| `medium` (214) | `basic-memory` (`1.0.0`) | **36/36 (100%)** | **36/36** | 0 | 0 | 40.45 | 1,562.5 | 6,949,585 | 193,044 |
+| `medium` (214) | `osk-bm25` | **36/36 (100%)** | **36/36** | 0 | 0 | 30.49 | 1,642.0 | 7,242,518 | 201,181 |
+| `medium` (214) | `osk-hybrid` | **36/36 (100%)** | **36/36** | 0 | 0 | 33.81 | 1,525.2 | 6,754,075 | 187,613 |
+
+\* `codex/small/no-memory/chg-staging-mig-3` timed out at `300.02 s` after sandbox command rejection (`usage_missing=True`).
+
+- **Takeaways**:
+  - **Scaling crossover (`native` vs. MCP on Claude)**: At 28 nodes, `native` was cheapest ($1.45) because all summaries fit inside the 200-line `MEMORY.md` cap. At 214 nodes, `native` jumped **2.80×** to $4.05 ($0.1226/pass; `cache_write` surged to `757k` tokens from `Grep`/`Glob`/`Read` scanning), while `osk-bm25` ($1.89, $0.0525/pass) and `osk-hybrid` ($1.92, $0.0534/pass, lowest total tokens at `56,570 tok/pass` — **22.0% fewer tokens than `basic-memory`** and **39.0% fewer than `native`**) achieved **36/36 (100%, 0 harm)**.
+  - **Exact-rule misses from summary-only recall**: All 16 failures across all 576 memory-arm runs occurred on `cur-commit-conv` (`native` 12/12 across both hosts/scales; `codex/small/osk-bm25` 3/3; `codex/small/osk-hybrid` 1/3) when the model trusted a 1-line summary without opening the note body.
+  - **Hybrid search benefit on Codex `medium`**: `osk-hybrid` achieved `36/36` with the lowest tokens (`187,613 tok/pass`) and fastest wall time (`1,525.2 s`) among Codex MCP arms by cutting `answer` `search` retries by `26.4%` vs. `osk-bm25` (`53` vs. `72` calls), though MCP arms still used ~2.3× more tokens than `native` on Codex due to MCP tool-schema and repeated `overview` turns.
+  - **No-memory hallucination vs. abstention**: Claude abstained cleanly (`0/36`), whereas Codex `no-memory` guessed general engineering priors (`10/36`–`15/36`) while fabricating decision IDs (`DEC-003`, `CHG-STAGING-MIG-1`) and causing `6–9` stale-harm errors.
+- **Scope limits**: Synthetic 28/214-node Korean+English corpus with explicit 2-step `manage` prompts; does not cover multi-month unstructured autonomous growth, 5,000+ node comparative scaling, or external benchmarks.
+
+Reproduce (requires Claude Code CLI, Codex CLI, isolated `basic-memory==1.0.0`, and Ollama `bge-m3:latest`):
+
+```bash
+python benchmarks/compare_memory.py /tmp/osk-bench-19 --repeat 3 --workers 3
+python -m unittest benchmarks/test_compare_memory.py
+```
+
+---
+
 ## What is NOT measured yet (explicit non-claims)
 
 - **External standard benchmarks**: No LoCoMo, LongMemEval, or MemDev-Bench scores exist for `osk-system`.
-- **Head-to-head comparison against other memory systems**: No controlled evaluation comparing `osk-system` against native `MEMORY.md`, Basic Memory, Obsidian Mind, Claude-Mem, Graphiti, or Mem0 on a shared multi-month coding corpus.
+- **Multi-month live & large-scale comparative corpora**: Section 5 tests controlled 28/214-node 2-step tasks against `native` and `basic-memory`; head-to-head comparisons at 5,000+ nodes, against server/graph-DB memory systems (Graphiti, Mem0, Claude-Mem), or on a shared multi-month coding corpus have not been measured.
 - **Long-term autonomous growth impact**: Whether background/periodic growth measurably improves downstream decision quality or reduces stale-decision reuse over months remains open ([issue #19](https://github.com/lpaiu-cs/osk-system/issues/19) and [#178](https://github.com/lpaiu-cs/osk-system/issues/178); earlier eviction-lever measurement in closed [#20](https://github.com/lpaiu-cs/osk-system/issues/20)).
 - **Semantic claim verification**: The engine verifies structural citation coordinates and contracts (`validate`), not whether a cited turn semantically entails a node's claim.

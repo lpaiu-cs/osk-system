@@ -268,11 +268,12 @@ Kiro는 현재 세션의 9·15턴에 통합한다.
 재현 스크립트와 실측 결과는 [benchmarks/README.md](benchmarks/README.md)(영문)에 모아 두었다.
 아래 수치는 모두 명시된 표본과 한계 안에서 자체 측정한 결과다:
 
+- **5군 대조 기억 벤치마크** ([`benchmarks/compare_memory.py`](benchmarks/compare_memory.py), [`results/compare-memory-20261202.json`](benchmarks/results/compare-memory-20261202.json), Claude Code `sonnet-5-5`·Codex `gpt-5.6-sol` 총 720회, 28 vs 214노드, 동일 로컬 `bge-m3:latest`): 214노드에서 `basic-memory`(`1.0.0`)·`osk-bm25`·`osk-hybrid` 모두 양 호스트 **36/36(100%, 구버전 해악 0)**을 달성한 반면 200줄 상한의 `native`는 `33/36`에 머물렀다. Claude 214노드에서 `native` 비용은 `$4.05`(`$0.1226`/성공)로 2.8배 폭증했고 `osk-bm25`(`$1.89`, `$0.0525`/성공)·`osk-hybrid`(`$1.92`, `$0.0534`/성공, `56,570` 토큰/성공으로 최저 — `basic-memory` 대비 `-22%`)가 가장 효율적이었다(28노드에서는 `native`가 Claude 최저 비용이며, Codex 28노드에서는 `osk-bm25`·`osk-hybrid`가 `read_node` 생략으로 커밋 어미 3건·1건 실패; Codex USD는 CLI 미보고).
 - **교차언어·의미 변주 하이브리드 검색** ([`benchmarks/search_paraphrase.py`](benchmarks/search_paraphrase.py), [`results/search-paraphrase-20261202.json`](benchmarks/results/search-paraphrase-20261202.json)): 공개 26노드 한국어 예제 vault에서 선택적 로컬 `bge-m3` 하이브리드 검색이 영어→한국어 질의를 `0/2`(BM25)에서 `2/2`(모두 1위)로 끌어올렸고, 무관 대조군 `3/3`은 모두 `0건`으로 차단했다(warm MCP `35–92 ms`).
 - **고정 과업 표면 기준선** ([`benchmarks/task_baseline.py`](benchmarks/task_baseline.py), [v6.1 계획과 잰 수](docs/v6.1-milestones.md)): 7개 고정 과업 21회 중 `20/21` 완료(쓰기 과업 `15/15`가 `cite_round`로 인용 기록, 말해 주지 않은 규약 회상 `24/26` 도달; 앞선 무관 30턴 뒤에는 에이전트가 검색을 건너뛰어 `0/3`으로 하락).
 - **실운영 섀도 회상 측정** ([`benchmarks/recall_shadow.py`](benchmarks/recall_shadow.py), Claude Code 전사 376개·노드 2,431개): 에이전트 검색은 상위 8건 **69.4%**(1위 **60%**, 상위 3건 **85%**, 상위 300건 **97%**), 사용자의 말을 그대로 쓴 첫 사용 노드 검색은 **25.0%**(직전 에이전트 응답 결합 시 **30.9%**).
 - **색인 지연 측정** ([`docs/performance-index.md`](docs/performance-index.md), [`results/index-20260922.csv`](benchmarks/results/index-20260922.csv)): 합성 5,000 / 25,000노드에서 warm `read_node` `16.8 / 74.1 ms`, warm `search` `32.9 / 179.5 ms`; 프로세스별 첫 검색 BM25 구축은 `1.97 / 14.70초`로 남아 있다.
-- **아직 재지 않은 것**: 외부 표준 벤치마크(LoCoMo·LongMemEval·MemDev-Bench), 타 장기 기억 시스템과의 동일 장기 코딩 코퍼스 교차 비교, 자율 성장의 장기 판단 개선 효과([이슈 #19](https://github.com/lpaiu-cs/osk-system/issues/19), 닫힌 [#20](https://github.com/lpaiu-cs/osk-system/issues/20)의 후속).
+- **아직 재지 않은 것**: 외부 표준 벤치마크(LoCoMo·LongMemEval·MemDev-Bench), 5,000노드 이상 대규모 또는 서버 DB 계열(Graphiti·Mem0)과의 다개월 코딩 코퍼스 교차 비교, 자율 성장의 장기 판단 개선 효과([이슈 #19](https://github.com/lpaiu-cs/osk-system/issues/19), 닫힌 [#20](https://github.com/lpaiu-cs/osk-system/issues/20)의 후속).
 
 ## 알려진 한계
 
