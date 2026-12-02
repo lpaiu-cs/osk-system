@@ -194,7 +194,7 @@ release tag rather than `main` (newer tags are on the
 [releases page](https://github.com/lpaiu-cs/osk-system/releases)):
 
 ```bash
-git clone --branch v6.1.2 https://github.com/lpaiu-cs/osk-system.git my-osk-vault
+git clone --branch v6.2.0 https://github.com/lpaiu-cs/osk-system.git my-osk-vault
 cd my-osk-vault
 git switch -c main
 python _governance/_engine/scripts/setup.py --interactive
@@ -396,7 +396,12 @@ v6.0.0 adds no feature — it restructures the engine ([plan and record](docs/v6
 The tools and commands are unchanged; only scripts that call engine functions directly need a fix
 ([upgrading](docs/UPGRADING.md)). v6.1.0 cuts what the engine spends: write responses carry only what the
 call changed, and the organization review runs in the daily run and looks only at scopes with a signal
-([plan and counts](docs/v6.1-milestones.md)). What comes after — a measurement baseline, recall, cost, then
+([plan and counts](docs/v6.1-milestones.md)). v6.2.0 adds opt-in local semantic search
+(`osk search-index`), an adaptive session-start knowledge map (MOC) and hub link previews,
+node and sub-cluster rename (`rename_node`, `move_cluster`) with semi-automatic hub link cleanup,
+engine-aligned observation dates, fork-copy deduplication, routine worker metrics, MCP surface
+ergonomics improvements, and Antigravity background conversation review via `agy` CLI
+([upgrading](docs/UPGRADING.md)). What comes after — a measurement baseline, recall, cost, then
 simplification — is in the [v6 roadmap](docs/v6-roadmap.md) (in Korean).
 
 ## License

@@ -172,7 +172,7 @@ v4가 더는 읽지 않는 배치와 옮기는 법이 있다.
 시작한다(새 태그는 [릴리스 페이지](https://github.com/lpaiu-cs/osk-system/releases)에 있다):
 
 ```bash
-git clone --branch v6.1.2 https://github.com/lpaiu-cs/osk-system.git my-osk-vault
+git clone --branch v6.2.0 https://github.com/lpaiu-cs/osk-system.git my-osk-vault
 cd my-osk-vault
 git switch -c main
 python _governance/_engine/scripts/setup.py --interactive
@@ -341,7 +341,10 @@ v5.7.0은 내지 않았다 — [그 계획](docs/v5.7-milestones.md)의 항목�
 않고 엔진의 구조만 다시 짠 판이다([구조 개편](docs/v6.0-refactoring.md)). 도구와 명령은 그대로이고, 엔진의 함수를
 직접 부르는 스크립트만 고치면 된다([판 올리기](docs/UPGRADING.ko.md)). v6.1.0은 엔진이 쓰는 양을 줄였다 — 쓰기
 응답은 그 호출이 바꾼 것만 싣고, 조직 검토는 정기 실행에서 신호가 있는 scope만 본다
-([계획과 잰 수](docs/v6.1-milestones.md)). 그 뒤의 순서 — 계측의 기준선, 회상, 비용,
+([계획과 잰 수](docs/v6.1-milestones.md)). v6.2.0은 선택적 로컬 의미 검색(`osk search-index`),
+세션 시작 적응형 지식 지도(MOC)와 허브 미리보기, 노드·하위 군집 개명(`rename_node`·`move_cluster`)과
+반자동 허브 링크 정리, 관측 날짜 자동 정렬·포크 사본 거르기·상시 계측, MCP 표면 인체공학 개선,
+Antigravity `agy` 백그라운드 대화 검토를 더했다([판 올리기](docs/UPGRADING.ko.md)). 그 뒤의 순서 — 계측의 기준선, 회상, 비용,
 줄이기 — 는 [v6 계열 로드맵](docs/v6-roadmap.md)에 있다.
 
 ## License

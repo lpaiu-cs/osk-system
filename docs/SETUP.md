@@ -15,7 +15,7 @@ _governance/
   Constitution.md 등   통치 문서 4종 + records/ (사료) — Space 밖 통치 구획의 특수 노드
   _engine/
     osk/               엔진 — 계약·승인·인과 DAG·검색·검증기·릴리스·갱신
-    mcp_server.py      외부 표면(MCP, stdio) — 도구 12종
+    mcp_server.py      외부 표면(MCP, stdio) — 도구 13종
     sync_daemon.py     동기화 데몬(git만; 검색·색인은 서빙하지 않는다)
     vault_sync.py      순수 git 헬퍼
     tests/             회귀 수트
@@ -27,8 +27,8 @@ _governance/
 ## 준비
 
 Python 3.11 이상(명령 예시는 3.12 기준이니 설치한 판본으로 바꿔 쓴다).
-실의존성은 다섯 가지뿐이다 — `mcp`, `pydantic`, `PyYAML`, `rank-bm25`, `zstandard`(Codex가 압축해 둔
-대화 기록을 푼다).
+실의존성은 여섯 가지뿐이다 — `mcp`, `pydantic`, `PyYAML`, `rank-bm25`, `numpy`(선택적 로컬 의미 색인의
+벡터 연산에 쓰며 기존 `rank-bm25` 의존성이기도 하다), `zstandard`(Codex가 압축해 둔 대화 기록을 푼다).
 
 ```bash
 python3.12 -m venv .venv && .venv/bin/pip install -r _governance/_engine/requirements.txt
