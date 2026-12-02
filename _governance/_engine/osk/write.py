@@ -34,8 +34,8 @@ from __future__ import annotations
 import os, re, unicodedata
 from pathlib import Path
 
-from .core import (ID_RE, ledger_append, ledger_read, mutation_lock, new_node_id, now_kst, posix_rel,
-                   resolve_in_root, sha256_bytes, sha256_file)
+from .core import (ID_RE, TargetChangedError, ledger_append, ledger_read, mutation_lock, new_node_id, now_kst,
+                   posix_rel, resolve_in_root, sha256_bytes, sha256_file)
 from . import (approvals, cluster_gate, contract, evictions, evidence, graph, node_checks, nodefile, prose, raw, rechecks,
                workspaces, placement)
 from .contract import as_list, stored_edges
@@ -355,9 +355,11 @@ def create_node_locked(vault: Vault, title: str, summary: str, body: str, drafte
         _raw_drafter=_raw_drafter, _extra_errs=_extra_errs, _pre_check=_pre_check)
     if errs:
         raise WriteError(primary or "계약·위상 위반 — 쓰지 않았다", errs)
+    recreated = False
     if dest_dir is None or not dest_dir.is_dir():
         dest_dir = cluster_gate.new_cluster_gate(vault, dest, dest_dir, "이 쓰기가")
-    if kind is None:
+        recreated = True
+    if kind is None or recreated:
         path, kind, post_errs = _check_cluster_entry(vault, dest, dest_dir, title, idx)
         if post_errs:
             raise WriteError(post_errs[0] if len(post_errs) == 1 else "계약·위상 위반 — 쓰지 않았다", post_errs)
@@ -537,7 +539,9 @@ def _clean_edge_map(edges: dict | None) -> dict | None:
     return out or None
 
 
-def _locate_update_node(vault: Vault, name: str, idx, errs: list[str], primary: str | None) -> tuple[Path, contract.Node]:
+def _locate_update_node(
+    vault: Vault, name: str, idx, errs: list[str], primary: str | None,
+) -> tuple[Path, contract.Node, bytes, str]:
     try:
         path = nodefile.live_locate(vault, name, idx)
     except WriteError as e:
@@ -550,11 +554,12 @@ def _locate_update_node(vault: Vault, name: str, idx, errs: list[str], primary: 
     except WriteError as e:
         raise WriteError(primary or str(e), list(dict.fromkeys(errs + e.violations)), **e.extra) from e
     try:
-        n = contract.parse(path)
+        orig_bytes = path.read_bytes()
+        n = contract.parse_bytes(path, orig_bytes)
     except (OSError, ValueError) as e:
         msg = f"파손된 노드다 — 수동 확인이 먼저다: {name} ({e})"
         raise WriteError(primary or msg, list(dict.fromkeys(errs + [msg]))) from e
-    return path, n
+    return path, n, orig_bytes, sha256_bytes(orig_bytes)
 
 
 def _prepare_update_checks(
@@ -576,7 +581,7 @@ def _prepare_update_checks(
             errs.extend(e.violations)
     errs.extend(node_checks.check_edges(vault, add_edges, idx))
     errs.extend(node_checks.check_edges(vault, remove_edges, idx, adding=False))
-    path, n = _locate_update_node(vault, name, idx, errs, primary)
+    path, n, orig_bytes, orig_hash = _locate_update_node(vault, name, idx, errs, primary)
     if settle is not None:
         try:
             evictions.require_target(path.stem, idx)
@@ -584,11 +589,11 @@ def _prepare_update_checks(
             primary = primary or str(e)
             errs.extend(e.violations)
     try:
-        node_checks.cas(path, expect_hash, body is not None)
+        node_checks.cas(path, expect_hash, body is not None, current_hash=orig_hash)
     except WriteError as e:
         primary = primary or str(e)
         errs.extend(e.violations)
-    return idx, path, n, old_text, new_text, bool(arg_errs), errs, primary, extra
+    return idx, path, n, orig_bytes, orig_hash, old_text, new_text, bool(arg_errs), errs, primary, extra
 
 
 def _sync_update_candidate(
@@ -784,17 +789,22 @@ def _validate_update_bytes(
 
 
 def _commit_update_bytes(
-    vault: Vault, idx, path: Path, n: contract.Node, rechecked, data: bytes, _before_write,
+    vault: Vault, idx, path: Path, n: contract.Node, orig_bytes: bytes, orig_hash: str,
+    rechecked, data: bytes, _before_write,
 ) -> tuple:
-    """최종 사전 검증·저널·기준선·재대조 뒤 바이트를 쓴다(기준선 작업 중 외부 편집 덮어쓰기 방어)."""
-    pre_bytes = path.read_bytes()
-    pre_hash = sha256_bytes(pre_bytes)
+    """최초 원본 스냅숏 `(orig_bytes, orig_hash)`를 끝까지 일관되게 대조하며 최종 교체한다."""
     if _before_write is not None:
         _before_write(path, data)
-    rc = _recheck_claims(vault, idx, path, n, rechecked, pre_bytes=pre_bytes)
-    if not path.is_file() or sha256_file(path) != pre_hash:
-        raise WriteError("target changed before write; pending")
-    nodefile.write_file(path, data)
+    rc = _recheck_claims(vault, idx, path, n, rechecked, pre_bytes=orig_bytes)
+    if nodefile.write_file is nodefile.atomic_write:
+        try:
+            nodefile.atomic_write(path, data, expect_hash=orig_hash)
+        except TargetChangedError as exc:
+            raise WriteError("target changed before write; pending") from exc
+    else:
+        if not path.is_file() or sha256_file(path) != orig_hash:
+            raise WriteError("target changed before write; pending")
+        nodefile.write_file(path, data)
     return rc
 
 
@@ -808,7 +818,7 @@ def update_node_locked(vault: Vault, name: str, body: str | None = None,
                 _stamp=None, _legacy_raw=False, _raw_summary=False, _seen=None, _idx=None,
                 _extra_errs: list[str] | None = None, _pre_check=None) -> dict:
     """본문·summary·엣지 수정. 엣지는 **델타**이며 위반은 첫 오류에서 멈추지 않고 일괄 반환한다(#455)."""
-    idx, path, n, old_text, new_text, has_arg_errs, errs, primary, extra = _prepare_update_checks(
+    idx, path, n, orig_bytes, orig_hash, old_text, new_text, has_arg_errs, errs, primary, extra = _prepare_update_checks(
         vault, name, body, expect_hash, add_edges, remove_edges, old_text, new_text, settle, _idx, _extra_errs)
     synced_body, date_adjusted, primary, body_valid = _sync_update_candidate(
         vault, n, name, body, old_text, new_text, has_arg_errs, errs, primary, extra)
@@ -818,7 +828,8 @@ def update_node_locked(vault: Vault, name: str, body: str | None = None,
         _legacy_raw, _raw_summary, errs, primary)
     allow_noop = not errs and not changed and settle is None and _before_write is None and _pre_check is None
     if allow_noop:
-        rc_before, rc_pre, rc_prior, rc_again, rc_note = _recheck_claims(vault, idx, path, n, rechecked)
+        rc_before, rc_pre, rc_prior, rc_again, rc_note = _recheck_claims(
+            vault, idx, path, n, rechecked, pre_bytes=orig_bytes)
         return _no_change_response(vault, name, path, n, idx, add_edges, remove_edges,
                                    date_note, rc_note, rc_before, rc_pre, rc_prior, rc_again, _seen)
     if not only_conflicts:
@@ -828,7 +839,7 @@ def update_node_locked(vault: Vault, name: str, body: str | None = None,
     if errs:
         raise WriteError(primary or "계약·위상 위반 — 쓰지 않았다", list(dict.fromkeys(errs)), **extra)
     rc_before, rc_pre, rc_prior, rc_again, rc_note = _commit_update_bytes(
-        vault, idx, path, n, rechecked, data, _before_write)
+        vault, idx, path, n, orig_bytes, orig_hash, rechecked, data, _before_write)
     out = {"ok": True, "name": name, "path": posix_rel(path, vault.root),
            "id": n.id, "new_hash": sha256_bytes(data),
            "updated_kept": only_conflicts, **date_note,

@@ -364,7 +364,7 @@ def test_r2_rebuild_db_id_stale_lock_promotion_avg_idf_and_logical_invalidation(
         held = search.Searcher(vault)
         assert held._lexical is not None
         # Force-populate both _scoring_meta and _vector_cache at generation=1.
-        with search_lexical._read_tx(held._lexical.path) as db:
+        with search_lexical._read_tx(vault, held._lexical.path) as db:
             tok1 = search_lexical._read_verified_meta(db)["token"]
             held._lexical._load_scoring_meta(db, tok1)
         assert tok1[1] == 1 and len(held._lexical.load_vector_docs()) == 2
@@ -376,34 +376,32 @@ def test_r2_rebuild_db_id_stale_lock_promotion_avg_idf_and_logical_invalidation(
             db.execute("DROP TABLE postings")
             db.commit()
         search.Searcher(vault)
-        with search_lexical._read_tx(held._lexical.path) as db:
+        with search_lexical._read_tx(vault, held._lexical.path) as db:
             tok2 = search_lexical._read_verified_meta(db)["token"]
         assert tok2[1] == 1 and tok2[0] != tok1[0], (tok1, tok2)
         got = held.work_search("sharedterm", 10)
         assert {h["title"] for h in got} == {"Beta", "Gamma"}, got
         assert {stem for stem, _, _ in held._lexical.load_vector_docs()} == {"Beta", "Gamma"}
 
-    # 2) R2 High #4: Stale pre-lock scan refreshes inside _lexical_lock and NEVER deletes newly indexed Y.
+    # 2) R3 Item ②: Writer B commits [DocX, DocY] BEFORE A even calls Searcher(vault, stale_idx);
+    #    inspect SQLite read-only directly afterwards (without re-opening Searcher) to prove DocY + postings survived!
     with tempfile.TemporaryDirectory(prefix="osk-lex-stalelock-") as d:
         vault = Vault.open(d)
         w1 = vault.root / vault.scope / "W1"
         _write_node(w1 / "DocX.md", "261120-0001-sl01", "onlyx token")
         stale_idx = graph.Index(vault)
-        orig_lock = search_lexical._lexical_lock
-        injected = {"done": False}
-        def commit_y_before_lock(v_arg, blocking=True):
-            if not injected["done"]:
-                injected["done"] = True
-                _write_node(w1 / "DocY.md", "261120-0001-sl02", "newlyadded token")
-                # Writer B runs normally and commits [DocX, DocY] before A enters lock.
-                with mock.patch.object(search_lexical, "_lexical_lock", orig_lock):
-                    search.Searcher(v_arg)
-            return orig_lock(v_arg, blocking=blocking)
-        with mock.patch.object(search_lexical, "_lexical_lock", side_effect=commit_y_before_lock):
-            s_a = search.Searcher(vault, stale_idx)
-            assert s_a._lexical is not None
-        # DocY must STILL be indexed in SQLite (not deleted by A's stale pre-lock scan!).
-        assert search.Searcher(vault).work_search("newlyadded", 5)[0]["title"] == "DocY"
+        # B creates DocY and commits [DocX, DocY] completely BEFORE A starts opening LexicalIndex.
+        _write_node(w1 / "DocY.md", "261120-0001-sl02", "newlyadded token")
+        search.Searcher(vault)
+        s_a = search.Searcher(vault, stale_idx)
+        assert s_a._lexical is not None
+        db_path = vault.root / ".osk" / "search-lexical.sqlite3"
+        with closing(sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True)) as db:
+            stems = {r[0] for r in db.execute("SELECT stem FROM files WHERE in_corpus = 1")}
+            post_cnt = db.execute(
+                "SELECT COUNT(*) FROM postings p JOIN terms t ON t.tid = p.tid WHERE t.term = 'newlyadded'"
+            ).fetchone()[0]
+        assert {"DocX", "DocY"} <= stems and post_cnt == 1, (stems, post_cnt)
 
     # 3) R2 Medium #1: Duplicate-stem promotion transient read OSError must NOT promote empty postings.
     with tempfile.TemporaryDirectory(prefix="osk-lex-prom-") as d:
@@ -442,26 +440,64 @@ def test_r2_rebuild_db_id_stale_lock_promotion_avg_idf_and_logical_invalidation(
         _assert_parity(vault, ["p"], locals_list=(None,))
         assert search.Searcher(vault).work_search("p", 1)[0]["title"] == "B"
 
-    # 5) R2 Medium #3 & #5: Query-time logical corruption (df > corpus_size) sets .rebuild marker
-    #    without unlinking open DB, and next open atomically rebuilds clean.
+    # 5) R3 Items ④, ⑥, ⑦: Query-time logical corruption (even under lock contention!), non-int df TypeError,
+    #    corrupt BLOB on sealed doc during avg_idf rebuild, and active-reader exclusion during physical rebuild!
     with tempfile.TemporaryDirectory(prefix="osk-lex-logcorrupt-") as d:
         vault = Vault.open(d)
         w1 = vault.root / vault.scope / "W1"
         past = time.time_ns() - 60_000_000_000
         f = w1 / "Note.md"
-        _write_node(f, "261120-0001-lc01", "logicprobe payload")
+        f2 = w1 / "Other.md"
+        _write_node(f, "261120-0001-lc01", "logicprobe onlynote")
+        _write_node(f2, "261120-0001-lc02", "seconddoc payload")
         os.utime(f, ns=(past, past))
+        os.utime(f2, ns=(past, past))
         held_lc = search.Searcher(vault)
         db_path = vault.root / ".osk" / "search-lexical.sqlite3"
         marker = db_path.with_name(db_path.name + ".rebuild")
+
+        # 5a) df > corpus_size detected WHILE another thread/process holds _lexical_lock -> marker STILL written!
         with closing(sqlite3.connect(db_path)) as db:
             db.execute("UPDATE terms SET df = 99 WHERE term = 'logicprobe'")
             db.commit()
-        assert held_lc.work_search("logicprobe", 5)[0]["title"] == "Note" and held_lc._lexical is None
-        assert db_path.is_file() and marker.is_file(), "expected non-destructive .rebuild marker"
+        with search_lexical._lexical_lock(vault):
+            assert held_lc.work_search("logicprobe", 5)[0]["title"] == "Note" and held_lc._lexical is None
+        assert db_path.is_file() and marker.is_file(), "marker dropped under lock contention!"
         rebuilt = search.Searcher(vault)
         assert rebuilt._lexical is not None and not marker.exists()
         assert rebuilt.work_search("logicprobe", 5)[0]["title"] == "Note"
+
+        # 5b) Non-integer df ('bad_str') in SQLite -> no TypeError crash, falls back & auto-rebuilds!
+        held_ty = search.Searcher(vault)
+        with closing(sqlite3.connect(db_path)) as db:
+            db.execute("UPDATE terms SET df = 'bad_str' WHERE term = 'logicprobe'")
+            db.commit()
+        assert held_ty.work_search("logicprobe", 5)[0]["title"] == "Note" and held_ty._lexical is None
+        rebuilt_ty = search.Searcher(vault)
+        assert rebuilt_ty._lexical is not None and rebuilt_ty.work_search("logicprobe", 5)[0]["title"] == "Note"
+
+        # 5c) R3 Item ⑦: Corrupt BLOB (tid=1<<63) on SEALED Note while editing DIFFERENT doc Other -> avg_idf detects & rebuilds!
+        with closing(sqlite3.connect(db_path)) as db:
+            db.execute("UPDATE files SET tfs = ? WHERE stem = 'Note'", (struct.pack("<QQ", 1 << 63, 1),))
+            db.commit()
+        _write_node(f2, "261120-0001-lc02", "seconddoc editedtoken")
+        os.utime(f2, ns=(past - 1_000_000_000, past - 1_000_000_000))
+        s_idf = search.Searcher(vault)
+        assert s_idf._lexical is not None
+        assert s_idf.work_search("onlynote", 5)[0]["title"] == "Note"
+        assert s_idf.work_search("editedtoken", 5)[0]["title"] == "Other"
+
+        # 5d) R3 Item ④: Physical corruption while active reader holds shared _io_lock -> defers replace without touching DB!
+        corrupt_bytes = b"physically corrupt not a sqlite db" * 8
+        db_path.write_bytes(corrupt_bytes)
+        with search_lexical._io_lock(vault, exclusive=False):
+            s_busy_r = search.Searcher(vault)
+            assert s_busy_r._lexical is None and s_busy_r.work_search("onlynote", 5)[0]["title"] == "Note"
+            assert db_path.read_bytes() == corrupt_bytes and marker.is_file()
+        # Reader closed -> next open acquires exclusive _io_lock, replaces atomically, clears marker.
+        s_after_r = search.Searcher(vault)
+        assert s_after_r._lexical is not None and not marker.exists()
+        assert s_after_r.work_search("onlynote", 5)[0]["title"] == "Note"
 
     # 6) R2 Medium #4: 16-byte aligned out-of-range tid (1 << 63) in tfs BLOB triggers clean rebuild (no OverflowError).
     with tempfile.TemporaryDirectory(prefix="osk-lex-tidrange-") as d:

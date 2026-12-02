@@ -74,7 +74,7 @@ class Searcher:
         if self._lexical is not None:
             try:
                 return self._lexical.load_vector_docs()
-            except (OSError, sqlite3.Error, ValueError, KeyError) as exc:
+            except (OSError, sqlite3.Error, ValueError, KeyError, TypeError) as exc:
                 self._fallback_memory(exc)
         if self._mem_paths is None:
             self._init_memory()
@@ -84,7 +84,7 @@ class Searcher:
         LOG.warning("Persistent lexical query failed; falling back to in-memory (%s)", exc)
         lex = self._lexical
         self._lexical = None
-        if lex is not None and search_lexical.is_corrupt_error(exc):
+        if lex is not None and (search_lexical.is_corrupt_error(exc) or isinstance(exc, TypeError)):
             lex.invalidate_if_corrupt()
         self._init_memory()
 
@@ -169,7 +169,7 @@ class Searcher:
                         rows = [(lexical_scores.get(t, 0.0), by_stem[t]) for t in titles if t in by_stem]
                 return [{**hit, "score": round(float(score), 3)} for score, hit in rows]
             return self._work_search_memory_fallback(query, k, local)
-        except (OSError, sqlite3.Error, ValueError, KeyError) as exc:
+        except (OSError, sqlite3.Error, ValueError, KeyError, TypeError) as exc:
             self._fallback_memory(exc)
             return self._work_search_memory(query, k, local)
 
