@@ -459,6 +459,79 @@ def _prune_auto_removed_hub_from_rewritten(report: dict, hub_links: list[dict]) 
         report["rewritten_refs"] = [nm for nm in report["rewritten_refs"] if nm not in cleared]
 
 
+def _record_departure_strip_plan(vault: Vault, plan: dict, old_parent: Path, new_stem: str,
+                                 moved_paths: dict[str, tuple[Path, str]]) -> None:
+    """출발 허브 단독 목록 자동 제거 직전 상태를 저널에 남겨 배선 중·직후 중단 시에도 승계·응답을 재생한다."""
+    if plan.get("departure_strip"):
+        return
+    dep_hub = placement.hub_file(old_parent)
+    if dep_hub is None:
+        return
+    try:
+        raw_before = dep_hub.read_bytes()
+        dep_node = contract.parse_bytes(dep_hub, raw_before)
+    except (OSError, ValueError):
+        return
+    off = contract.body_offset(raw_before)
+    cand_body, bare_hits = hub_wiring.strip_bare_hub_lines(
+        raw_before[off:].decode("utf-8"), vault, {new_stem}, moved_paths)
+    if not bare_hits:
+        return
+    new_bytes = raw_before[:off] + cand_body.encode("utf-8")
+    plan["departure_strip"] = {
+        "hub": dep_hub.stem, "path": posix_rel(dep_hub, vault.root), "id": dep_node.id,
+        "old_hash": sha256_bytes(raw_before), "new_hash": sha256_bytes(new_bytes),
+        "old_text": raw_before.decode("utf-8"), "new_text": new_bytes.decode("utf-8"),
+        "auto_removed": bare_hits,
+    }
+    _save_rename_journal(vault, plan)
+
+
+def _reconcile_departure_strip(vault: Vault, idx, plan: dict, hlinks: list[dict],
+                               seen: dict | None) -> list[dict]:
+    """배선 정리 중·직후 중단 뒤 재개 시 이미 자동 제거된 출발 허브의 승계와 `hub_links` 항목을 재생한다."""
+    dep = plan.get("departure_strip")
+    if not isinstance(dep, dict):
+        return hlinks
+    hub_name = dep.get("hub", "")
+    existing = next((h for h in hlinks if h.get("hub") == hub_name), None)
+    if existing is not None and existing.get("auto_removed"):
+        return hlinks
+    dep_p = resolve_in_root(vault, dep.get("path") or "")
+    if dep_p is None or not dep_p.is_file() or sha256_file(dep_p) != dep.get("new_hash"):
+        return hlinks
+    old_b, new_b = dep["old_text"].encode("utf-8"), dep["new_text"].encode("utf-8")
+    nid = dep.get("id") or ""
+    if seen is not None and nid and seen.get(nid) == rechecks.state(old_b):
+        seen[nid] = rechecks.state(new_b)
+    if nid:
+        rechecks.carry_mechanical_edits(vault, idx, {nid: (old_b, new_b)})
+        distillation_store.carry_hash_change(vault, nid, dep["old_hash"], dep["new_hash"])
+    if existing is not None:
+        existing["auto_removed"] = list(dep["auto_removed"])
+        return hlinks
+    return [{"hub": hub_name, "hash": dep["new_hash"], "auto_removed": list(dep["auto_removed"])}, *hlinks]
+
+
+def _complete_cluster_rename(vault: Vault, idx, plan: dict, new_hub: Path, *,
+                             seen: dict | None, resuming: bool) -> tuple[dict, list[dict]]:
+    """정상 실행과 복구 실행이 공유하는 군집 이동·개명 완료 절차 — 허브 배선 정리 뒤에 저널을 지운다."""
+    report = _finish_rename_plan(vault, idx, plan, seen=seen, resuming=resuming)
+    hlinks: list[dict] = []
+    if plan.get("moving_parent"):
+        old_parent = resolve_in_root(vault, plan.get("old_parent_path") or "")
+        dest_p = resolve_in_root(vault, plan.get("dest_parent_path") or "")
+        if old_parent is not None and dest_p is not None:
+            moved_paths = {new_hub.stem: (Path(plan["old_real"]), plan["old_path"])}
+            _record_departure_strip_plan(vault, plan, old_parent, new_hub.stem, moved_paths)
+            hlinks = hub_wiring.settle_hub_links(
+                vault, {old_parent}, dest_p, {new_hub.stem}, moved_paths, idx, seen=seen)
+            hlinks = _reconcile_departure_strip(vault, idx, plan, hlinks, seen)
+    _prune_auto_removed_hub_from_rewritten(report, hlinks)
+    _clear_rename_journal(vault)
+    return report, hlinks
+
+
 def _execute_cluster_rename(vault: Vault, idx, src: Path, hub_node: contract.Node, sdir: Path,
                             ddir: Path, target_dir: Path, inside: list, moving_parent: bool,
                             case_only_dir: bool, case_only_hub: bool, dup_rem: bool,
@@ -506,13 +579,7 @@ def _execute_cluster_rename(vault: Vault, idx, src: Path, hub_node: contract.Nod
     _swap_target_file(target_dir / src.name, new_hub, new_bytes, case_only_hub, tmp=tmp_hub)
     for p, k, dst_p in move_pairs:
         idx.retarget(p, dst_p, k)
-    report = _finish_rename_plan(vault, idx, plan, seen=seen, resuming=False)
-    _clear_rename_journal(vault)
-    hlinks = (hub_wiring.settle_hub_links(
-        vault, {sdir.parent}, ddir, {new_hub.stem},
-        {new_hub.stem: (old_real, old_rel)},
-        idx, seen=seen) if moving_parent else [])
-    _prune_auto_removed_hub_from_rewritten(report, hlinks)
+    report, hlinks = _complete_cluster_rename(vault, idx, plan, new_hub, seen=seen, resuming=False)
     new_node = contract.parse_bytes(new_hub, new_bytes)
     return {"ok": True, "cluster": target_dir.name, "name": new_hub.stem, "id": hub_node.id,
             "path": posix_rel(target_dir, vault.root), "moved_from": posix_rel(sdir, vault.root),
@@ -1273,17 +1340,11 @@ def _reconcile_cluster_rename(vault: Vault, plan: dict) -> str:
 
 
 def _cluster_recovery_response(vault: Vault, idx, active: dict, new_p: Path, report: dict,
-                               seen: dict | None, *, for_cluster: bool, name: str,
+                               hlinks: list[dict], *, for_cluster: bool, name: str,
                                new_name: str | None, dest_parent: str | None) -> dict | None:
     nid = active.get("node_id", "")
     moving_parent = bool(active.get("moving_parent"))
-    old_parent = resolve_in_root(vault, active.get("old_parent_path") or "")
     dest_p = resolve_in_root(vault, active.get("dest_parent_path") or "")
-    hlinks = (hub_wiring.settle_hub_links(
-        vault, {old_parent}, dest_p, {new_p.stem},
-        {new_p.stem: (Path(active["old_real"]), active["old_path"])},
-        idx, seen=seen) if moving_parent and old_parent and dest_p else [])
-    _prune_auto_removed_hub_from_rewritten(report, hlinks)
     want_dest = posix_rel(dest_p, vault.root) if dest_p else None
     same_parent = (dest_parent is None and not moving_parent) or (
         dest_parent is not None and want_dest is not None
@@ -1316,13 +1377,14 @@ def _recover_rename_journal(vault: Vault, idx, old_title: str, new_title: str | 
     new_p = nodefile.exact_rel_exists(vault, active.get("new_path", "")) or resolve_in_root(
         vault, active.get("new_path", ""))
     assert new_p is not None
-    report = _finish_rename_plan(vault, idx, active, seen=seen, resuming=True)
-    _clear_rename_journal(vault)
     if is_cluster:
+        report, hlinks = _complete_cluster_rename(vault, idx, active, new_p, seen=seen, resuming=True)
         res = _cluster_recovery_response(
-            vault, idx, active, new_p, report, seen,
+            vault, idx, active, new_p, report, hlinks,
             for_cluster=for_cluster, name=old_title, new_name=new_title, dest_parent=dest_parent)
         return (res, idx) if res is not None else (None, graph.Index(vault))
+    report = _finish_rename_plan(vault, idx, active, seen=seen, resuming=True)
+    _clear_rename_journal(vault)
     nid = active.get("node_id", "")
     same_req = (not for_cluster
                 and old_title in (active.get("old_stem"), nid, active.get("new_stem"))

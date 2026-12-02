@@ -1183,6 +1183,88 @@ def test_r11_revert_journal_replay_revalidates_protection_and_identity() -> None
     approval_acts.unprotect(VAULT, reg_a, reason="R11A 정리")
 
 
+def test_r12_cluster_rename_journal_survives_until_hub_wiring_complete() -> None:
+    """PR #453 4차 리뷰: 군집 이동·개명 저널은 허브 배선 정리가 끝난 뒤에 삭제하며,
+    배선 진입 전·도중·저널 삭제 직전 중단 모두 원래 요청 재시도로 배선과 `hub_links`를 완전 재생한다."""
+    src_p = _TMP / "00_Scope/W1/R12Src"
+    dst_p = _TMP / "00_Scope/W1/R12Dest"
+    src_p.mkdir(parents=True, exist_ok=True)
+    dst_p.mkdir(parents=True, exist_ok=True)
+    for sub, nid in (("R12SubA", "261001-r12a-0001"), ("R12SubB", "261001-r12b-0001"), ("R12SubC", "261001-r12c-0001")):
+        sd = src_p / sub
+        sd.mkdir(parents=True, exist_ok=True)
+        (sd / f"{sub}.md").write_text(_node(nid, f"{sub} 허브", f"# {sub}"), encoding="utf-8")
+    (src_p / "R12Src.md").write_text(
+        _node("261001-r12s-0001", "R12 출발 허브",
+              "# R12Src\n\n- [[R12SubA]]\n- [[R12SubB]]\n- [[R12SubC]]\n\n문장 참조 [[R12SubC]]."),
+        encoding="utf-8")
+    (dst_p / "R12Dest.md").write_text(
+        _node("261001-r12d-0001", "R12 도착 허브", "# R12Dest\n\n도착 허브 본문."), encoding="utf-8")
+    write.update_node(VAULT, "W1", old_text="- [[R11SubB]]",
+                      new_text="- [[R11SubB]]\n- [[R12Src]]\n- [[R12Dest]]")
+    dest_rel = "00_Scope/W1/R12Dest"
+
+    # 1) _finish_rename_plan 직후 · settle_hub_links 진입 시점 중단
+    with mock.patch("osk.hub_wiring.settle_hub_links", side_effect=OSError("crash before settle_hub_links")):
+        try:
+            node_moves.move_cluster(VAULT, "R12SubA", dest_parent=dest_rel, new_name="R12NewA")
+        except OSError:
+            pass
+    check("R12-1a 배선 정리 진입 전 중단 시 저널 유지 · 출발 허브 아직 미제거",
+          node_moves._load_rename_journal(VAULT) is not None
+          and "- [[R12NewA]]" in contract.parse(src_p / "R12Src.md").body)
+    res_a = node_moves.move_cluster(VAULT, "R12SubA", dest_parent=dest_rel, new_name="R12NewA")
+    src_hl_a = next((h for h in res_a["hub_links"] if h["hub"] == "R12Src"), None)
+    dst_hl_a = next((h for h in res_a["hub_links"] if h["hub"] == "R12Dest"), None)
+    check("R12-1b 원래 요청 재시도로 출발 허브 자동 제거·도착 허브 안내 재생·저널 정리",
+          res_a.get("ok") is True and res_a.get("resumed") is True
+          and "- [[R12NewA]]" not in contract.parse(src_p / "R12Src.md").body
+          and src_hl_a is not None and src_hl_a.get("auto_removed") == ["R12NewA"]
+          and dst_hl_a is not None and dst_hl_a.get("add") == ["R12NewA"] and "body" in dst_hl_a
+          and "R12Src" not in res_a.get("rewritten_refs", [])
+          and node_moves._load_rename_journal(VAULT) is None, res_a)
+
+    # 2) settle_hub_links 도중(출발 허브 자동 제거 완료 후 도착 허브 진입 시) 중단
+    with mock.patch("osk.hub_wiring._dest_hub_entry", side_effect=OSError("crash mid settle_hub_links")):
+        try:
+            node_moves.move_cluster(VAULT, "R12SubB", dest_parent=dest_rel, new_name="R12NewB")
+        except OSError:
+            pass
+    check("R12-2a 배선 정리 도중(출발 허브 제거 뒤) 중단 시 저널 유지 · 출발 허브 이미 제거됨",
+          node_moves._load_rename_journal(VAULT) is not None
+          and "- [[R12NewB]]" not in contract.parse(src_p / "R12Src.md").body)
+    res_b = node_moves.move_cluster(VAULT, "R12SubB", dest_parent=dest_rel, new_name="R12NewB")
+    src_hl_b = next((h for h in res_b["hub_links"] if h["hub"] == "R12Src"), None)
+    dst_hl_b = next((h for h in res_b["hub_links"] if h["hub"] == "R12Dest"), None)
+    check("R12-2b 배선 도중 중단 뒤 재시도 시 출발 auto_removed 및 도착 add·body 모두 재생·저널 정리",
+          res_b.get("ok") is True and res_b.get("resumed") is True
+          and src_hl_b is not None and src_hl_b.get("auto_removed") == ["R12NewB"]
+          and dst_hl_b is not None and dst_hl_b.get("add") == ["R12NewB"] and "body" in dst_hl_b
+          and node_moves._load_rename_journal(VAULT) is None, res_b)
+
+    # 3) settle_hub_links 완료 직후 · _clear_rename_journal 호출 직전 중단(단독 목록+문장 참조 공존)
+    with mock.patch("osk.node_moves._clear_rename_journal", side_effect=OSError("crash right before clear")):
+        try:
+            node_moves.move_cluster(VAULT, "R12SubC", dest_parent=dest_rel, new_name="R12NewC")
+        except OSError:
+            pass
+    check("R12-3a 저널 삭제 직전 중단 시 저널 유지 · 단독 목록 제거·문장 참조 보존",
+          node_moves._load_rename_journal(VAULT) is not None
+          and "- [[R12NewC]]" not in contract.parse(src_p / "R12Src.md").body
+          and "문장 참조 [[R12NewC]]." in contract.parse(src_p / "R12Src.md").body)
+    res_c = node_moves.move_cluster(VAULT, "R12SubC", dest_parent=dest_rel, new_name="R12NewC")
+    src_hl_c = next((h for h in res_c["hub_links"] if h["hub"] == "R12Src"), None)
+    dst_hl_c = next((h for h in res_c["hub_links"] if h["hub"] == "R12Dest"), None)
+    check("R12-3b 저널 삭제 직전 중단 뒤 재시도 시 auto_removed+remove+excerpts+도착 add 완전 재생·저널 정리",
+          res_c.get("ok") is True and res_c.get("resumed") is True
+          and src_hl_c is not None and src_hl_c.get("auto_removed") == ["R12NewC"]
+          and src_hl_c.get("remove") == ["R12NewC"] and src_hl_c.get("excerpts")
+          and dst_hl_c is not None and dst_hl_c.get("add") == ["R12NewC"] and "body" in dst_hl_c
+          and node_moves._load_rename_journal(VAULT) is None, res_c)
+    write.update_node(VAULT, "R12Dest", old_text="도착 허브 본문.",
+                      new_text="도착 허브 본문.\n\n- [[R12NewA]]\n- [[R12NewB]]\n- [[R12NewC]]")
+
+
 def main() -> int:
     _setup_vault()
     for fn in (test_decision2a_semi_auto_hub_cleanup,
@@ -1200,7 +1282,8 @@ def main() -> int:
                test_r7_case_only_revert_with_non_node_asset,
                test_r9_cluster_move_out_then_rename_again_reverts_child_path_refs,
                test_r10_security_audit_regressions,
-               test_r11_revert_journal_replay_revalidates_protection_and_identity):
+               test_r11_revert_journal_replay_revalidates_protection_and_identity,
+               test_r12_cluster_rename_journal_survives_until_hub_wiring_complete):
         fn()
     rep = validate.run(VAULT, mcp_server.published_tools)
     check("전체 시나리오 뒤 검증기 PASS", rep["verdict"] == "PASS", rep.get("fail"))
