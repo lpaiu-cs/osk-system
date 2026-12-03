@@ -3,11 +3,11 @@
 러너(`tests/test_regression.py`)가 정해진 순서로 돌린다. 따로 돌리는 파일이 아니다.
 
 샤드: `OSK_REGRESSION_SHARD=k/n`이면 러너는 전체를 서로 겹치지 않는 n몫으로 나눠 k번째만 돈다 —
-CI가 한 기기의 수트를 러너 여럿에 나눠 돌린다. 나누는 단위는 프로세스 안 시험 전체(`IN_PROCESS`, 같은
-mini-vault를 차례로 쓰므로 쪼개지 않는다)와 격리 수트 하나하나다. 전 셀(`OSK_MATRIX=full`) 업그레이드
-행렬만은 모든 샤드가 돌되 칸을 `OSK_MATRIX_SHARD=k/n`으로 나눈다. 값이 없으면 지금처럼 전부 돈다."""
+CI가 한 기기의 수트를 러너 여럿에 나눠 돌린다. 나누는 단위는 프로세스 안 시험(`IN_PROCESS`)과 거기서 뗀
+갈래(`LANES`), 그리고 격리 수트 하나하나다. 전 셀(`OSK_MATRIX=full`) 업그레이드 행렬만은 모든 샤드가
+돌되 칸을 `OSK_MATRIX_SHARD=k/n`으로 나눈다. 값이 없으면 지금처럼 전부 돈다."""
 from __future__ import annotations
-import hashlib, os, subprocess, sys
+import hashlib, os, subprocess, sys, time
 from pathlib import Path
 from unittest import mock
 
@@ -18,11 +18,29 @@ SUITE_SKIP = 77     # 격리 수트가 "환경 때문에 돌지 못했다"를 �
 IN_PROCESS = "프로세스 안 시험"
 MATRIX = "test_upgrade_matrix.py"
 
+# 프로세스 안 시험에서 떼어 따로 배분하는 갈래(시험 모듈 → 단위 이름). 프로세스 안 시험은 mini-vault 하나를
+# 차례로 쓰므로 아무 갈래나 뗄 수는 없다. 여기 셋은 무겁고(합쳐 프로세스 안 시험의 70%), 새 mini-vault에서
+# 혼자 돌아도 같은 검사를 같은 결과로 낸다: `sync`는 mini-vault를 쓰지 않고, 나머지 둘과 남은 시험은 일곱
+# 조합을 모두 돌려 검사 이름과 결과가 전체 실행과 같음을 봤다(2026-12-03). 한 샤드에 함께 놓인 갈래는
+# 러너의 원래 순서로 돌고, 샤드가 없으면 전부 제자리에서 돈다.
+LANES = {
+    "regression.sync": IN_PROCESS + ": 동기화",
+    "regression.release_update": IN_PROCESS + ": 릴리스와 갱신",
+    "regression.publish": IN_PROCESS + ": 발행",
+}
+
+
+def lane(fn):
+    """프로세스 안 시험 함수가 속한 배분 단위."""
+    return LANES.get(fn.__module__, IN_PROCESS)
+
+
 # 샤드 배분의 무게(초) — 개발 기기(Windows, Python 3.12)에서 잰 값이다(2026-12-03). 어림이어도 된다:
 # 표에 없는 수트는 이름의 해시로 샤드를 정하므로 모든 수트는 어느 무게에서든 정확히 한 샤드에서 돈다.
 # 틀린 무게는 샤드의 균형만 흐트러뜨린다.
 SECONDS = {
-    IN_PROCESS: 262, "test_growth.py": 154, "test_integration.py": 92, MATRIX: 79, "test_sync_network.py": 70,
+    IN_PROCESS: 78, LANES["regression.sync"]: 67, LANES["regression.release_update"]: 64,
+    LANES["regression.publish"]: 52, "test_growth.py": 154, "test_integration.py": 92, MATRIX: 79, "test_sync_network.py": 70,
     "test_response_growth.py": 40, "test_setup.py": 37, "test_harness.py": 32, "test_organization.py": 26,
     "test_update_notice.py": 22, "test_growth_daily.py": 21, "test_distillation.py": 15, "test_growth_status.py": 13,
     "test_integration_recovery.py": 12, "test_node_rename.py": 12, "test_hub_and_cluster_moves.py": 11,
@@ -68,7 +86,11 @@ def runs_here(unit, shard=None):
     return shard is None or shard_of(unit, shard[1]) == shard[0]
 
 
-RAN = []    # 이 실행에서 실제로 돈 격리 수트 — 러너의 끝 점검이 읽는다
+TOOK = {}   # 이 실행에서 실제로 돈 단위와 걸린 초 — 러너의 끝 점검과 요약이 읽는다
+
+
+def took(unit, seconds):
+    TOOK[unit] = TOOK.get(unit, 0.0) + seconds
 
 
 def _suite(label, name, timeout=180, *, required=False, split=None):
@@ -82,7 +104,7 @@ def _suite(label, name, timeout=180, *, required=False, split=None):
         env = {**os.environ, split: f"{SHARD[0]}/{SHARD[1]}"}
     elif not runs_here(name):
         return
-    RAN.append(name)
+    began = time.monotonic()
     try:
         proc = subprocess.run([sys.executable, "-B", str(ENGINE / "tests" / name)],
                               capture_output=True, timeout=timeout,
@@ -91,6 +113,8 @@ def _suite(label, name, timeout=180, *, required=False, split=None):
         out = (getattr(e, "stdout", None) or b"") + (getattr(e, "stderr", None) or b"")
         check(label, False, f"{e!r}\n" + out.decode("utf-8", errors="replace")[-6000:])
         return
+    finally:
+        took(name, time.monotonic() - began)
     out = (proc.stdout + proc.stderr).decode("utf-8", errors="replace")
     if proc.returncode == SUITE_SKIP and not required:
         skip(label, (out.strip().splitlines() or [""])[-1])
@@ -153,8 +177,8 @@ def test_growth_loop_subprocesses():
 
 
 def _unsharded():
-    """아래 메타 시험은 샤드와 무관하게 전 수트를 흉내 낸다 — 그 호출은 이 실행의 몫(`RAN`)에 세지 않는다."""
-    return mock.patch.multiple(sys.modules[__name__], SHARD=None, RAN=[])
+    """아래 메타 시험은 샤드와 무관하게 전 수트를 흉내 낸다 — 그 호출은 이 실행의 몫(`TOOK`)에 세지 않는다."""
+    return mock.patch.multiple(sys.modules[__name__], SHARD=None, TOOK={})
 
 
 def test_suite_timeout_is_isolated():
@@ -206,7 +230,7 @@ def test_suite_skip_is_not_pass():
 def test_shards_cover_every_suite_once():
     """샤드는 전체를 겹치지 않게 나눈다 — 어떤 n에서든 모든 단위(무게표에 없는 것까지)가 정확히 한 샤드에서
     돈다. 전 셀 행렬은 모든 샤드가 돌며 칸을 나누므로 칸 쪽(`test_upgrade_matrix.shard_cells`)이 같은 성질을 지킨다."""
-    units = [IN_PROCESS, "test_sync_network.py", MATRIX, "test_release_workflow.py",
+    units = [IN_PROCESS, *LANES.values(), "test_sync_network.py", MATRIX, "test_release_workflow.py",
              "test_architecture.py", "test_surface_snapshot.py", "test_vault.py", *GROWTH_SUITES,
              "test_not_in_the_table.py"]
     bad = {}
@@ -220,6 +244,8 @@ def test_shards_cover_every_suite_once():
     check("샤드: 모든 단위가 어느 n에서든 정확히 한 샤드에서 돈다", not bad, bad)
     check("샤드: 무게표의 단위는 실제 격리 수트이거나 프로세스 안 시험이다",
           set(SECONDS) <= set(units), sorted(set(SECONDS) - set(units)))
+    check("샤드: 프로세스 안 시험에서 뗀 갈래는 러너가 읽은 시험 모듈이다",
+          all(m in sys.modules for m in LANES), sorted(set(LANES) - set(sys.modules)))
     seen = []
 
     def run(cmd, **kw):
@@ -227,7 +253,7 @@ def test_shards_cover_every_suite_once():
         return subprocess.CompletedProcess(cmd, 0, b"", b"")
     n_pass = len(PASS)
     full = mock.patch.dict(os.environ, {"OSK_MATRIX": "full"})
-    second = mock.patch.multiple(sys.modules[__name__], SHARD=(2, 3), RAN=[])
+    second = mock.patch.multiple(sys.modules[__name__], SHARD=(2, 3), TOOK={})
     with mock.patch("subprocess.run", side_effect=run), full, second:
         test_upgrade_matrix_subprocess()
         test_growth_loop_subprocesses()
