@@ -72,6 +72,18 @@ class _ZstdStream(io.RawIOBase):
         except self._error as exc:
             raise ValueError(f"unreadable Codex compressed rollout: {exc}") from exc
 
+    def tell(self) -> int:
+        try:
+            return self._reader.tell()
+        except self._error as exc:
+            raise ValueError(f"unreadable Codex compressed rollout: {exc}") from exc
+
+    def seek(self, offset: int, whence: int = io.SEEK_SET) -> int:
+        try:
+            return self._reader.seek(offset, whence)
+        except self._error as exc:
+            raise ValueError(f"unreadable Codex compressed rollout: {exc}") from exc
+
     def close(self) -> None:
         if not self.closed:
             try:
