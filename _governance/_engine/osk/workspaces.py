@@ -28,8 +28,8 @@ def ledger_path(vault: Vault) -> Path:
 # 운영 기기(Windows)에서 확인한 규칙이다(2026-10-11, #179; Claude-Data는 2026-10-29). 다른 OS의 경로와
 # 규칙이 없는 하네스는 설치하는 에이전트가 같은 형식으로 대장에 더한다(SETUP의 일회성 작업 폴더).
 RULES = (
-    {"kind": "rule", "harness": "codex", "os": "nt", "version": "0.159.2",
-     "root": "~/Documents/Codex", "shape": r"\d{4}-\d{2}-\d{2}/(?:task(?:-\d+)?/)?[^/]+",
+    {"kind": "rule", "harness": "codex", "os": "nt", "version": "0.171.0-alpha.13.2",
+     "root": "~/Documents/Codex", "shape": r"\d{4}-\d{2}-\d{2}(?:/(?:task(?:-\d+)?/)?[^/]+|-[^/]+)",
      "note": "Codex 데스크톱의 대화 폴더 — 이 폴더에서 돈 Claude Code 세션도 같다"},
     {"kind": "rule", "harness": "claude", "os": "nt", "version": "2.1.281",
      "root": "%APPDATA%/Claude/scratch-workspaces",
@@ -55,8 +55,17 @@ def rules(vault: Vault) -> list[dict]:
     return [r for r in (*reversed(extra), *RULES) if r.get("os") in (None, os.name)]
 
 
+def _clean_path(text: str) -> str:
+    r"""Windows 확장 길이 접두어(`\\?\`, `\\?\UNC\`)를 벗긴다 — `Path.resolve()`의 앵커를 맞추기 위해서다."""
+    if text.startswith("\\\\?\\UNC\\"):
+        return "\\\\" + text[8:]
+    if text.startswith("\\\\?\\"):
+        return text[4:]
+    return text
+
+
 def _root(rule: dict) -> Path | None:
-    text = os.path.expandvars(os.path.expanduser(str(rule.get("root") or "")))
+    text = _clean_path(os.path.expandvars(os.path.expanduser(str(rule.get("root") or ""))))
     if not text or "%" in text or "$" in text:     # 정의되지 않은 환경 변수
         return None
     try:
@@ -79,7 +88,7 @@ def judge(vault: Vault, harness: str, cwd: str | None, version: str | None = Non
     if not cwd:
         return None
     try:
-        path = Path(cwd).resolve()
+        path = Path(_clean_path(cwd)).resolve()
     except OSError:
         return None
     for rule in rules(vault):
@@ -125,7 +134,7 @@ def enter(vault: Vault, cwd: str | None) -> dict | None:
     """이 프로세스가 선 작업 폴더를 판별해 둔다 — 훅은 그 대화의 작업 폴더로 부른다. 부르지 않은
     프로세스(MCP 서버 등)는 처음 물을 때 자기 작업 폴더로 정한다."""
     found = judge(vault, "", cwd) if cwd else None
-    _here[vault] = (Path(cwd).name if cwd else "", found)
+    _here[vault] = (Path(_clean_path(cwd)).name if cwd else "", found)
     return found
 
 

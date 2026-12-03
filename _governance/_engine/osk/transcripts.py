@@ -51,13 +51,43 @@ def rollouts(folder: Path, pattern: str) -> list[Path]:
         p for p in folder.glob(pattern + ".zst") if not p.with_suffix("").exists()]
 
 
+class _ZstdStream(io.RawIOBase):
+    """Translate zstd decompression errors into ValueError and always close the underlying file."""
+
+    def __init__(self, raw, zstandard):
+        self._raw = raw
+        self._error = zstandard.ZstdError
+        try:
+            self._reader = zstandard.ZstdDecompressor().stream_reader(raw, read_across_frames=True, closefd=True)
+        except self._error as exc:
+            raw.close()
+            raise ValueError(f"unreadable Codex compressed rollout: {exc}") from exc
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, b):
+        try:
+            return self._reader.readinto(b)
+        except self._error as exc:
+            raise ValueError(f"unreadable Codex compressed rollout: {exc}") from exc
+
+    def close(self) -> None:
+        if not self.closed:
+            try:
+                self._reader.close()
+            finally:
+                self._raw.close()
+                super().close()
+
+
 def open_native(path):
     """A native transcript's plain bytes as a binary stream."""
     p = on_disk(path) or Path(path)
     if p.suffix != ".zst":
         return p.open("rb")
     zstandard = _zstd()
-    return io.BufferedReader(zstandard.ZstdDecompressor().stream_reader(p.open("rb"), read_across_frames=True))
+    return io.BufferedReader(_ZstdStream(p.open("rb"), zstandard))
 
 
 def _stat(p: Path) -> dict:
@@ -355,6 +385,11 @@ def _rejoin(line: bytes, rest) -> tuple[dict | None, int]:
     return None, 0
 
 
+def _codex_origin(pages: list) -> tuple[str | None, object]:
+    meta = pages[-1][0][1].get("payload", {})
+    return meta.get("originator"), meta.get("source")
+
+
 def read(path: str, harness: str, conversation_id: str, *, rules: dict | None = None) -> dict:
     """`rules` (Claude only) applies the newer turn rules after `rules["since"]`, the last
     round an earlier engine tracked: queued words join their turn, and an unfinished turn
@@ -399,8 +434,8 @@ def read(path: str, harness: str, conversation_id: str, *, rules: dict | None = 
     elif harness == "codex":
         result = _codex_history(pages, conversation_id)
         readable = _codex_history(pages, conversation_id, dialogue=True)
-        # The conversation's own page names how it was started (`codex_exec` for a script).
-        result["originator"] = pages[-1][0][1].get("payload", {}).get("originator")
+        # The conversation's own page names how it was started (`codex_exec` / `source="exec"` for a script).
+        result["originator"], result["source"] = _codex_origin(pages)
         result["reverted"] = reverted(path, harness, conversation_id)
     elif harness == "kiro":
         # Kiro rows carry no conversation ID; the folder is the conversation's own.
