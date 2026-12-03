@@ -1,0 +1,17 @@
+# 측정용 — release.yml이 부르는 전 셀 호출을 이 PR에서 한 번 돌려 본다. 합치기 전에 지운다.
+name: full-probe
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+    with:
+      upgrade-matrix: full
+    permissions:
+      contents: read

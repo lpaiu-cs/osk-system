@@ -75,7 +75,7 @@ jobs:
           elif os.environ["FULL"] == "full":
               shards = {"windows-latest": 10, "ubuntu-latest": 4, "macos-latest": 5}
           else:
-              shards = {"windows-latest": 6, "ubuntu-latest": 3, "macos-latest": 3}
+              shards = {"windows-latest": 8, "ubuntu-latest": 3, "macos-latest": 4}
           include = [{"os": name, "python": "3.11", "shard": f"{k}/{n}"}
                      for name, n in shards.items() for k in range(1, n + 1)]
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
@@ -115,14 +115,18 @@ jobs:
       # constraints.txt로 판을 고정한다 — 상류의 새 판이 수트를 흔들면 그것은
       # 고정을 올리는 PR에서 드러나야지, 무관한 PR의 CI에서 드러나면 안 된다.
       - name: 의존성
+        if: runner.os != 'Windows'
         run: python -m pip install -r _governance/_engine/requirements.txt -c _governance/_engine/constraints.txt
-      - name: Defender 상태 (측정용)
+      # Windows의 pip은 wheel이 캐시에 있어도 풀고 번역하는 데 20초 안팎을 쓴다(2026-12-03 실측). 같은 요구와
+      # 같은 고정을 uv로 설치한다. 문서의 pip 명령은 위 단계가 Linux와 macOS에서 그대로 돈다.
+      # `--compile-bytecode`는 pip이 늘 하는 일이다 — 수트의 자식 프로세스는 `-B`로 돌아, 미리 번역해 두지
+      # 않으면 띄울 때마다 의존성을 다시 번역한다.
+      - name: 의존성 (Windows)
         if: runner.os == 'Windows'
-        continue-on-error: true
-        shell: pwsh
-        run: |
-          Get-MpComputerStatus | Format-List AMServiceEnabled, AntivirusEnabled, RealTimeProtectionEnabled, OnAccessProtectionEnabled, BehaviorMonitorEnabled, IoavProtectionEnabled
-          Get-MpPreference | Format-List DisableRealtimeMonitoring, ExclusionPath, ExclusionProcess
+        run: >-
+          python -m pip install --disable-pip-version-check uv==0.13.12
+          && python -m uv pip install --system --compile-bytecode
+          -r _governance/_engine/requirements.txt -c _governance/_engine/constraints.txt
       - name: 임시 경로 별칭 (Linux)
         if: runner.os == 'Linux'
         run: |

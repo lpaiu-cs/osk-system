@@ -49,7 +49,7 @@ release baseline.
 Environment:
     OSK_MATRIX=full                 every cell (default: PR_CELLS)
     OSK_MATRIX_CELLS=v3.20.0/=,...  explicit cells (layouts `=`, `bare`, `00_`)
-    OSK_MATRIX_SHARD=<k>/<n>        only the k-th of n disjoint shards of those cells
+    OSK_MATRIX_SHARD=<k>[,<k>…]/<n> only those of n disjoint shards of those cells
                                     (CI runs the shards on separate runners)
     OSK_MATRIX_SOURCE=<repo|bundle> history holding the releases (default: this checkout)
     OSK_MATRIX_CANDIDATE=<tag>[=<sha>]
@@ -1047,15 +1047,17 @@ def _cells() -> list[tuple[str, str]]:
 
 
 def shard_cells(cells: list[tuple[str, str]], spec: str | None) -> list[tuple[str, str]]:
-    """`k/n`: the k-th of n disjoint shards that together hold every cell once.
+    """`k[,k…]/n`: the named ones of n disjoint shards that together hold every cell once.
     A cell reached through an older release's updater makes its vault twice, so
     those are dealt first: every shard gets about as many of them as of the rest."""
     if not spec:
         return cells
-    k, _, n = spec.partition("/")
-    if not (k.isdigit() and n.isdigit() and 1 <= int(k) <= int(n)):
-        raise SystemExit(f"OSK_MATRIX_SHARD must be k/n with 1 <= k <= n, not {spec!r}")
-    dealt = sorted(cells, key=lambda c: (CELLS[c] is None, c))[int(k) - 1::int(n)]
+    ks, _, n = spec.partition("/")
+    ks = ks.split(",")
+    if not (n.isdigit() and all(k.isdigit() and 1 <= int(k) <= int(n) for k in ks)):
+        raise SystemExit(f"OSK_MATRIX_SHARD must be k[,k...]/n with 1 <= k <= n, not {spec!r}")
+    order = sorted(cells, key=lambda c: (CELLS[c] is None, c))
+    dealt = {c for k in ks for c in order[int(k) - 1::int(n)]}
     if not dealt:
         raise SystemExit(f"shard {spec} of {len(cells)} cells holds none")
     return [c for c in cells if c in dealt]
