@@ -39,27 +39,27 @@ def lane(fn):
     return LANES.get(fn.__module__, IN_PROCESS)
 
 
-# 샤드 배분의 무게 — 단위마다 (Windows, macOS, Linux)에서 걸린 초다. GitHub 러너(Python 3.11)에서 세 번 잰
+# 샤드 배분의 무게 — 단위마다 (Windows, macOS, Linux)에서 걸린 초다. GitHub 러너(Python 3.11)에서 다섯 번 잰
 # 평균이고(2026-12-03, PR #460), 러너가 끝에 적는 "단위별 소요(초)" 줄로 다시 잰다. 기기마다 따로 두는 까닭:
-# 같은 단위가 기기에 따라 몇 배씩 다르다(동기화는 Linux 4초·Windows 80초, 갱신 알림은 macOS만 46초).
+# 같은 단위가 기기에 따라 몇 배씩 다르다(동기화는 Linux 4초·Windows 76초, 갱신 알림은 macOS만 45초).
 # 어림이어도 된다 — 표에 없는 수트는 이름의 해시로 샤드를 정하므로 모든 수트는 어느 무게에서든 정확히 한
 # 샤드에서 돈다. 틀린 무게는 샤드의 균형만 흐트러뜨린다. 같은 러너도 실행마다 ±30%쯤 흔들린다.
 SECONDS = {
-    "test_growth.py": (97, 60, 50), LANES["regression.sync"]: (80, 23, 4), "test_sync_network.py": (79, 22, 7),
-    "test_integration.py": (75, 23, 20), IN_PROCESS: (73, 38, 25), MATRIX: (62, 37, 24),
-    "test_response_growth.py": (41, 20, 21), LANES["regression.release_update"]: (41, 20, 12),
-    LANES["regression.publish"]: (41, 15, 11), "test_setup.py": (21, 8, 5), "test_harness.py": (18, 20, 10),
-    "test_organization.py": (17, 10, 7), "test_update_notice.py": (14, 46, 6), "test_distillation.py": (13, 6, 3),
-    "test_growth_daily.py": (12, 6, 6), "test_node_rename.py": (10, 4, 4), "test_services.py": (9, 1, 1),
-    "test_hub_and_cluster_moves.py": (8, 5, 4), "test_growth_status.py": (7, 4, 5),
-    "test_integration_recovery.py": (6, 5, 3), "test_space_layout.py": (5, 4, 3), "test_update_review.py": (5, 3, 3),
+    "test_growth.py": (103, 56, 51), "test_sync_network.py": (77, 25, 6), IN_PROCESS: (76, 40, 26),
+    LANES["regression.sync"]: (76, 23, 4), "test_integration.py": (73, 25, 22), MATRIX: (69, 39, 27),
+    LANES["regression.release_update"]: (45, 21, 13), "test_response_growth.py": (43, 19, 23),
+    LANES["regression.publish"]: (40, 17, 12), "test_setup.py": (24, 8, 5), "test_organization.py": (19, 8, 8),
+    "test_harness.py": (19, 18, 11), "test_update_notice.py": (16, 45, 6), "test_distillation.py": (16, 6, 4),
+    "test_growth_daily.py": (12, 6, 6), "test_node_rename.py": (11, 4, 4), "test_services.py": (10, 1, 1),
+    "test_integration_recovery.py": (10, 5, 3), "test_hub_and_cluster_moves.py": (9, 5, 4),
+    "test_growth_status.py": (8, 5, 5), "test_space_layout.py": (5, 3, 3), "test_update_review.py": (5, 3, 3),
     "test_codex_forks.py": (4, 1, 1), "test_retrieval.py": (4, 2, 2), "test_architecture.py": (3, 4, 3),
     "test_hidden_raw.py": (3, 1, 1), "test_release_workflow.py": (2, 1, 1), "test_raw_view.py": (2, 2, 1),
     "test_surface_ergonomics.py": (2, 1, 1), "test_surface_snapshot.py": (1, 1, 1),
     "test_transcript_fixtures.py": (1, 1, 1), "test_vault.py": (1, 1, 1), "test_task_baseline.py": (1, 1, 1),
     "test_recall_shadow.py": (1, 1, 1),
 }
-FULL_MATRIX_SECONDS = (2065, 889, 602)      # 전 셀 행렬 전체 — 샤드들이 나눠 돈 시간의 합
+FULL_MATRIX_SECONDS = (2047, 826, 654)      # 전 셀 행렬 전체 — 샤드들이 나눠 돈 시간의 합
 COLUMN = {"win32": 0, "darwin": 1}.get(sys.platform, 2)
 
 
