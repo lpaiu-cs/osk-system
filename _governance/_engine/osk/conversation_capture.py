@@ -533,10 +533,14 @@ def _prune_changed_state(s: dict, tracked: list, changed: list, gone: list) -> N
                       if v.get("repair_refs") or v["count"] <= first}
 
 
+def _is_scripted_codex(harness: str, parsed: dict) -> bool:
+    return parsed.get("originator") == "codex_exec" or (harness == "codex" and parsed.get("source") == "exec")
+
+
 def _capture_apply(vault: Vault, p: Path, s: dict, parsed: dict, native_path: str, rules: dict | None) -> dict:
     """The read transcript into the cursor, under the state lock (`capture`)."""
     harness, conversation_id = s["harness"], s["conversation_id"]
-    if parsed.get("originator") == "codex_exec":
+    if _is_scripted_codex(harness, parsed):
         # A scripted `codex exec` run — osk's own scheduled runs included — is not a
         # conversation to learn from: its turns are neither tracked nor reviewed
         # (Mechanism §9-4 3항). Rounds an earlier engine stored keep their review.

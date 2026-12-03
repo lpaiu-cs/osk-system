@@ -88,6 +88,38 @@ class RuntimeCases:
             with patch.object(native_cli.subprocess, 'run', side_effect=AssertionError('foreign scan')):
                 self.assertEqual(native_cli.resolve(str(foreign), version='0.155.0-alpha.16'), str(foreign))
 
+    def test_codex_msix_update_resolves_only_matching_publisher_and_legacy_migration(self):
+        from osk import native_cli
+        with tempfile.TemporaryDirectory() as folder:
+            pf = Path(folder) / 'ProgramFiles'
+            apps = pf / 'WindowsApps'
+            old = apps / 'OpenAI.Codex_26.1100.0.0_x64__2p2nqsd0c76g0/app/resources/codex.exe'
+            same = apps / 'OpenAI.Codex_26.1115.0.0_x64__2p2nqsd0c76g0/app/resources/codex.exe'
+            newer = apps / 'OpenAI.Codex_26.1120.6357.0_x64__2p2nqsd0c76g0/app/resources/codex.exe'
+            foreign = apps / 'OpenAI.Codex_99.0.0.0_x64__otherpub12345/app/resources/codex.exe'
+            for p in (same, newer, foreign):
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.touch()
+            versions = {same: '0.167.0-alpha.3.2', newer: '0.171.0-alpha.13.2', foreign: '0.999.0'}
+            def inspect(argv, **kwargs):
+                ver = versions.get(Path(argv[0]))
+                return subprocess.CompletedProcess(argv, 0 if ver else 1, f'codex-cli {ver}' if ver else '', '')
+            with patch.object(native_cli.subprocess, 'run', side_effect=inspect):
+                self.assertEqual(native_cli.resolve(str(old)), str(newer))
+                self.assertEqual(native_cli.resolve(str(old), version='0.167.0-alpha.3.2'), str(same))
+                with self.assertRaisesRegex(ValueError, 'matching Codex'):
+                    native_cli.resolve(str(old), version='0.999.0')
+                if os.name == 'nt':
+                    local = Path(folder) / 'Local'
+                    (local / 'Packages/OpenAI.Codex_2p2nqsd0c76g0').mkdir(parents=True)
+                    dead_legacy = local / 'OpenAI/Codex/bin' / ('d' * 16) / 'codex.exe'
+                    with patch.dict(os.environ, {'LOCALAPPDATA': str(local), 'PROGRAMFILES': str(pf)}):
+                        self.assertEqual(native_cli.resolve(str(dead_legacy)), str(newer))
+                        self.assertEqual(native_cli.resolve(str(dead_legacy), version='0.171.0-alpha.13.2'), str(newer))
+                    with patch.dict(os.environ, {'LOCALAPPDATA': str(Path(folder) / 'empty'), 'PROGRAMFILES': str(pf)}):
+                        with self.assertRaisesRegex(ValueError, 'matching Codex'):
+                            native_cli.resolve(str(dead_legacy))
+
     def test_claude_desktop_update_follows_only_exact_source_version(self):
         from osk import native_cli
         with tempfile.TemporaryDirectory() as folder:
@@ -680,22 +712,24 @@ class RuntimeCases:
         # (codex_app over its pipe) — a CLI fork would recompute the whole parent context.
         source = {'harness': 'codex', 'conversation_id': 'own', 'model': 'parent-model',
                   'effort': 'high', 'approval_policy': 'never', 'sandbox_policy': {'type': 'read-only'}}
-        desktop = {**source, 'source': 'vscode', 'originator': 'Codex Desktop'}
-        with tempfile.TemporaryDirectory() as folder:
-            native = Path(folder) / 'native.jsonl'
-            native.write_text(json.dumps({'type': 'session_meta', 'payload': {
-                'id': 'own', 'cwd': folder, 'source': 'vscode', 'originator': 'Codex Desktop'}}) + '\n',
-                encoding='utf-8')
-            with patch.object(rg, 'configured', return_value='cli'), \
-                    patch.object(worker_preflight, 'preflight', side_effect=AssertionError('CLI asked')):
-                self.assertEqual(rg.check(VAULT, 'codex', 'own', str(native), folder),
-                                 {'mode': 'off', 'reason': rg.DESKTOP_OFF})
-        with patch.object(rg, '_remember') as remember, \
-                patch.object(worker_preflight, 'preflight', side_effect=AssertionError('CLI asked')), \
-                patch.object(rg.growth, 'run', side_effect=AssertionError('fork started')):
-            result = rg.run(VAULT, desktop, {'harness': 'codex', 'conversation_id': 'own'}, 'unused')
-        self.assertEqual(result['state'], 'unavailable')   # not a fork failure: never falls back in-session
-        remember.assert_called_once_with(VAULT, 'codex', 'own', {'mode': 'off', 'reason': rg.DESKTOP_OFF})
+        for originator in ('Codex Desktop', 'codex_work_desktop'):
+            with self.subTest(originator=originator):
+                desktop = {**source, 'source': 'vscode', 'originator': originator}
+                with tempfile.TemporaryDirectory() as folder:
+                    native = Path(folder) / 'native.jsonl'
+                    native.write_text(json.dumps({'type': 'session_meta', 'payload': {
+                        'id': 'own', 'cwd': folder, 'source': 'vscode', 'originator': originator}}) + '\n',
+                        encoding='utf-8')
+                    with patch.object(rg, 'configured', return_value='cli'), \
+                            patch.object(worker_preflight, 'preflight', side_effect=AssertionError('CLI asked')):
+                        self.assertEqual(rg.check(VAULT, 'codex', 'own', str(native), folder),
+                                         {'mode': 'off', 'reason': rg.DESKTOP_OFF})
+                with patch.object(rg, '_remember') as remember, \
+                        patch.object(worker_preflight, 'preflight', side_effect=AssertionError('CLI asked')), \
+                        patch.object(rg.growth, 'run', side_effect=AssertionError('fork started')):
+                    result = rg.run(VAULT, desktop, {'harness': 'codex', 'conversation_id': 'own'}, 'unused')
+                self.assertEqual(result['state'], 'unavailable')   # not a fork failure: never falls back in-session
+                remember.assert_called_once_with(VAULT, 'codex', 'own', {'mode': 'off', 'reason': rg.DESKTOP_OFF})
         for kind, originator in (('exec', 'Codex Desktop'), ('cli', 'codex_cli_rs')):
             with self.subTest(source=kind), patch.object(worker_preflight, 'preflight'):
                 argv = rg.command(VAULT, {**source, 'source': kind, 'originator': originator}, 'unused', {})

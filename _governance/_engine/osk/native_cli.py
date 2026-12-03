@@ -8,12 +8,100 @@ import subprocess
 
 
 SEMVER = r'\d+\.\d+\.\d+(?:-[\w.]+)?'
+_MSIX_CODEX_RE = re.compile(r'openai\.codex_[^\\/:*?"<>|]+__([a-z0-9]+)', re.IGNORECASE)
+_MSIX_FAMILY_RE = re.compile(r'openai\.codex_([a-z0-9]+)', re.IGNORECASE)
+_MSIX_REG_KEY = r'Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages'
 
 
-def _managed_codex(path: Path) -> bool:
+def _legacy_codex(path: Path) -> bool:
     return bool(path.is_absolute() and path.name.lower() == 'codex.exe'
                 and re.fullmatch(r'[0-9a-f]{16}', path.parent.name)
                 and [p.name.lower() for p in list(path.parents)[1:4]] == ['bin', 'codex', 'openai'])
+
+
+def _msix_codex_publisher(path: Path) -> str | None:
+    parents = list(path.parents)
+    if not (path.is_absolute() and path.name.lower() == 'codex.exe' and len(parents) >= 4
+            and [p.name.lower() for p in parents[:2]] == ['resources', 'app']
+            and parents[3].name.lower() == 'windowsapps'):
+        return None
+    match = _MSIX_CODEX_RE.fullmatch(parents[2].name)
+    return match[1].lower() if match else None
+
+
+def _managed_codex(path: Path) -> bool:
+    return _legacy_codex(path) or bool(_msix_codex_publisher(path))
+
+
+def _msix_publishers(local: Path | None) -> set[str]:
+    packages = local / 'Packages' if local else None
+    if not packages or not packages.is_dir():
+        return set()
+    out = set()
+    for folder in packages.glob('OpenAI.Codex_*'):
+        match = _MSIX_FAMILY_RE.fullmatch(folder.name) if folder.is_dir() else None
+        if match:
+            out.add(match[1].lower())
+    return out
+
+
+def _msix_dir_codex(publishers: set[str], apps_dir: Path, exe_name: str) -> list[Path]:
+    try:
+        entries = sorted(apps_dir.iterdir())
+    except OSError:
+        return []
+    apps_resolved = apps_dir.resolve()
+    found = []
+    for pkg in entries:
+        match = _MSIX_CODEX_RE.fullmatch(pkg.name)
+        if not match or match[1].lower() not in publishers:
+            continue
+        candidate = pkg / 'app' / 'resources' / exe_name
+        if candidate.is_file() and candidate.resolve().parents[3] == apps_resolved:
+            found.append(candidate)
+    return found
+
+
+def _reg_package_root(repo, name: str) -> str | None:
+    import winreg
+    try:
+        with winreg.OpenKey(repo, name) as pkg:
+            root_str, _ = winreg.QueryValueEx(pkg, 'PackageRootFolder')
+        return root_str if isinstance(root_str, str) else None
+    except OSError:
+        return None
+
+
+def _msix_registry_codex(publishers: set[str], apps_dir: Path, exe_name: str) -> list[Path]:
+    """Non-admin Windows blocks listing WindowsApps; read installed package roots from HKCU."""
+    if os.name != 'nt' or not publishers:
+        return []
+    import winreg
+    apps_resolved, found = apps_dir.resolve(), []
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _MSIX_REG_KEY) as repo:
+            for i in range(winreg.QueryInfoKey(repo)[0]):
+                name = winreg.EnumKey(repo, i)
+                match = _MSIX_CODEX_RE.fullmatch(name)
+                root_str = _reg_package_root(repo, name) if match and match[1].lower() in publishers else None
+                candidate = Path(root_str) / 'app' / 'resources' / exe_name if root_str else None
+                if candidate and candidate.is_file() and candidate.resolve().parents[3] == apps_resolved:
+                    found.append(candidate)
+    except OSError:
+        return found
+    return found
+
+
+def msix_codex_candidates(local: Path | None = None, *, apps_dir: Path | None = None,
+                          publishers: set[str] | None = None, exe_name: str = 'codex.exe') -> list[Path]:
+    """Store(MSIX) Codex Desktop binaries (`WindowsApps/OpenAI.Codex_*/app/resources/codex.exe`)."""
+    if publishers is None:
+        base = local or (Path(os.environ['LOCALAPPDATA']) if os.environ.get('LOCALAPPDATA') else None)
+        publishers = _msix_publishers(base)
+    if not publishers:
+        return []
+    root = apps_dir or Path(os.environ.get('PROGRAMFILES', r'C:\Program Files')) / 'WindowsApps'
+    return _msix_dir_codex(publishers, root, exe_name) or _msix_registry_codex(publishers, root, exe_name)
 
 
 def version_order(version: str) -> tuple:
@@ -162,6 +250,39 @@ def _moved(base: Path) -> Path:
     return base  # ponytail: only these two moves are known; follow others once one is seen.
 
 
+def _codex_siblings(path: Path) -> list[Path]:
+    pub = _msix_codex_publisher(path)
+    if pub:
+        return msix_codex_candidates(apps_dir=path.parents[3], publishers={pub}, exe_name=path.name)
+    found = []
+    if path.parent.parent.is_dir():
+        root = path.parent.parent.resolve()
+        for directory in sorted(path.parent.parent.iterdir()):
+            candidate = directory / path.name
+            if (re.fullmatch(r'[0-9a-f]{16}', directory.name) and candidate.is_file()
+                    and candidate.resolve().parent.parent == root):
+                found.append(candidate)
+    if os.name == 'nt' and os.environ.get('LOCALAPPDATA'):
+        local = Path(os.environ['LOCALAPPDATA'])
+        # A `%LOCALAPPDATA%/OpenAI/Codex/bin/<hash>` pin also sees the one installed MSIX package.
+        if len(path.parents) > 4 and path.parents[4].resolve() == local.resolve() and len(_msix_publishers(local)) == 1:
+            found.extend(msix_codex_candidates(local, exe_name=path.name))
+    return found
+
+
+def _resolve_codex(executable: str, path: Path, version: str | None, env) -> str:
+    if version is not None and path.is_file() and _codex_version(path, env) == version:
+        return executable
+    matches = []
+    for candidate in _codex_siblings(path):
+        found = _codex_version(candidate, env)
+        if found and (version is None or found == version):
+            matches.append((version_order(found), str(candidate)))
+    if not matches:
+        raise ValueError('matching Codex Desktop CLI is unavailable; review remains pending')
+    return max(matches)[1]
+
+
 def resolve(executable: str, *, version: str | None = None, env=None) -> str:
     path = Path(executable)
     # Desktop uses <version>/claude.exe or <version>/<build hash>/claude.exe.
@@ -200,18 +321,4 @@ def resolve(executable: str, *, version: str | None = None, env=None) -> str:
     # installations remain explicitly pinned; bin/codex.exe may be much older.
     if not _managed_codex(path):
         return executable
-
-    if version is not None and path.is_file() and _codex_version(path, env) == version:
-        return executable
-    matches = []
-    for directory in sorted(path.parent.parent.iterdir()):
-        candidate = directory / path.name
-        if (not re.fullmatch(r'[0-9a-f]{16}', directory.name) or not candidate.is_file()
-                or candidate.resolve().parent.parent != path.parent.parent.resolve()):
-            continue
-        found = _codex_version(candidate, env)
-        if found and (version is None or found == version):
-            matches.append((version_order(found), str(candidate)))
-    if not matches:
-        raise ValueError('matching Codex Desktop CLI is unavailable; review remains pending')
-    return max(matches)[1]
+    return _resolve_codex(executable, path, version, env)

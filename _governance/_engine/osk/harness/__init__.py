@@ -14,8 +14,9 @@ from __future__ import annotations
 import json
 import os
 import re
-from pathlib import Path
 
+from .. import transcripts
+from ..native_cli import SEMVER, version_order
 from . import antigravity, claude, codex, kiro
 from .base import MCP_NAME, SCRIPTS, Adapter  # noqa: F401
 
@@ -64,7 +65,7 @@ def detect(env: dict, sid: str, path: str | None) -> str | None:
         if adapter.claims(sid, path):
             return adapter.name
     if path:
-        with Path(path).open("r", encoding="utf-8") as f:
+        with transcripts.open_native(path) as f:
             for line in f:
                 if not line.strip():
                     continue
@@ -87,7 +88,6 @@ def host_of(env: dict) -> Adapter | None:
 
 def newer(version: str | None, verified: str) -> bool:
     """`version`이 확인한 판보다 새 판인가 — 판본 꼴이 아니면 거짓이다."""
-    from ..native_cli import SEMVER, version_order
     if not (version and re.fullmatch(SEMVER, version) and re.fullmatch(SEMVER, verified)):
         return False
     return version_order(version) > version_order(verified)

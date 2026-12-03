@@ -237,6 +237,21 @@ class LandingCases:
             st = conversation_capture.capture(VAULT, "claude", self.sid, str(self.path), new.name)
             self.assertEqual((st["workspace"]["one_off"], st["space"]), (True, None), st)
 
+    def test_codex_workspace_rule_normalizes_extended_prefix_and_dash_shape(self):
+        if os.name != "nt":
+            self.skipTest("the engine's Codex rule is a Windows path")
+        from osk import workspaces
+        with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, {"USERPROFILE": home, "HOME": home}):
+            base = Path(home) / "Documents" / "Codex"
+            for rel in ("2026-10-10/new-chat", "2026-10-04/task-3/gameplay-audio-integration", "2026-12-03-demo"):
+                cwd = base / rel
+                cwd.mkdir(parents=True, exist_ok=True)
+                got = workspaces.judge(VAULT, "codex", "\\\\?\\" + str(cwd.resolve()), "0.171.0-alpha.13.2") or {}
+                self.assertEqual((got.get("one_off"), got.get("warning")), (True, None), rel)
+            repo = base / "2026-12-03-repo"
+            (repo / ".git").mkdir(parents=True, exist_ok=True)
+            self.assertIsNone(workspaces.judge(VAULT, "codex", "\\\\?\\" + str(repo.resolve()), "0.171.0-alpha.13.2"))
+
     def test_a_subfolder_of_the_starting_folder_keeps_the_conversation_key(self):
         # #271: a conversation started outside Git moves into a subfolder; the hooks' key stays
         # the starting folder's, so the next capture is not refused as a changed scope.

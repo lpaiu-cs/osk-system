@@ -79,8 +79,11 @@ def configured(vault: Vault, harness: str) -> str | bool | None:
     return executable
 
 
+_DESKTOP_ORIGINATORS = ('Codex Desktop', 'codex_work_desktop')
+
+
 def _desktop(source: dict) -> bool:
-    return source.get('source') == 'vscode' and source.get('originator') == 'Codex Desktop'
+    return source.get('source') == 'vscode' and source.get('originator') in _DESKTOP_ORIGINATORS
 
 
 def initialize(vault: Vault, env: dict) -> dict | None:

@@ -6,6 +6,7 @@ import os
 import re
 from pathlib import Path
 
+from .. import native_cli
 from ..transcripts import open_native, rollouts
 from .base import MCP_NAME, Adapter, fold, read_config
 
@@ -123,10 +124,12 @@ class Codex(Adapter):
         return [*out, *sandbox, session, "-"]
 
     def cli_candidates(self):
-        # Windows 데스크톱 앱이 둔 CLI — 갱신마다 `bin/<해시>/`가 새로 생긴다.
+        # Windows 데스크톱 앱이 둔 CLI — 옛 `bin/<해시>/`와 Store(MSIX) `WindowsApps/OpenAI.Codex_*/app/resources/`.
         if os.name != "nt" or not os.environ.get("LOCALAPPDATA"):
             return []
-        return list((Path(os.environ["LOCALAPPDATA"]) / "OpenAI" / "Codex" / "bin").glob("*/codex.exe"))
+        local = Path(os.environ["LOCALAPPDATA"])
+        legacy = list((local / "OpenAI" / "Codex" / "bin").glob("*/codex.exe"))
+        return legacy + native_cli.msix_codex_candidates(local)
 
     def trusted(self, file, event, group, index):
         """신뢰 기록은 `config.toml`의 `[hooks.state."<파일>:<사건>:<묶음>:<순번>"]`에

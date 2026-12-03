@@ -11,7 +11,8 @@ CLI version and confirmed subscription authentication before inference. Codex us
 `--resume --fork-session --no-session-persistence`. Maintenance processes retain the
 existing `OSK_GROWTH_WORKER=1` exclusion from conversation tracking.
 
-Codex Desktop sources (native `source=vscode` plus `originator=Codex Desktop`) do not fork:
+Codex Desktop sources (native `source=vscode` plus `originator=Codex Desktop` or
+`originator=codex_work_desktop`) do not fork:
 see [Codex Desktop sources no longer fork](#codex-desktop-sources-no-longer-fork-2026-10).
 The source model is never replaced.
 
