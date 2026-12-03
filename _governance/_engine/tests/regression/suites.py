@@ -5,7 +5,7 @@
 샤드: `OSK_REGRESSION_SHARD=k/n`이면 러너는 전체를 서로 겹치지 않는 n몫으로 나눠 k번째만 돈다 —
 CI가 한 기기의 수트를 러너 여럿에 나눠 돌린다. 나누는 단위는 프로세스 안 시험(`IN_PROCESS`)과 거기서 뗀
 갈래(`LANES`), 그리고 격리 수트 하나하나다. 전 셀(`OSK_MATRIX=full`) 업그레이드 행렬만은 한 단위가
-아니라 `MATRIX_PARTS`몫이 저마다 단위이고, 샤드는 받은 몫의 칸을 `OSK_MATRIX_SHARD`로 한 번에 돈다.
+아니라 몫(`matrix_split`)이 저마다 단위이고, 샤드는 받은 몫의 칸을 `OSK_MATRIX_SHARD`로 한 번에 돈다.
 값이 없으면 지금처럼 전부 돈다."""
 from __future__ import annotations
 import hashlib, os, subprocess, sys, time
@@ -18,8 +18,8 @@ from regression.support import check, ENGINE, FAIL, PASS, SKIP, skip
 SUITE_SKIP = 77     # 격리 수트가 "환경 때문에 돌지 못했다"를 알리는 종료 코드
 IN_PROCESS = "프로세스 안 시험"
 MATRIX = "test_upgrade_matrix.py"
-# 전 셀 행렬을 나누는 몫의 수. 샤드 수보다 잘게 나눠야 다른 단위와 무게를 맞출 수 있다 — 무거운 격리 수트를
-# 받은 샤드는 행렬을 덜 받는다. 칸 수보다 많으면 빈 몫이 생긴다.
+# 전 셀 행렬을 나누는 몫의 수(상한). 샤드 수보다 잘게 나눠야 다른 단위와 무게를 맞출 수 있다 — 무거운 격리
+# 수트를 받은 샤드는 행렬을 덜 받는다. 돌 칸이 이보다 적으면 칸 수만큼만 나눈다(`matrix_split`).
 MATRIX_PARTS = 20
 
 # 프로세스 안 시험에서 떼어 따로 배분하는 갈래(시험 모듈 → 단위 이름). 프로세스 안 시험은 mini-vault 하나를
@@ -59,7 +59,7 @@ SECONDS = {
     "test_transcript_fixtures.py": (1, 1, 1), "test_vault.py": (1, 1, 1), "test_task_baseline.py": (1, 1, 1),
     "test_recall_shadow.py": (1, 1, 1),
 }
-FULL_MATRIX_SECONDS = (2047, 826, 654)      # 전 셀 행렬 전체 — 샤드들이 나눠 돈 시간의 합
+MATRIX_CELL_SECONDS = (24.7, 10.0, 7.9)     # 전 셀 행렬의 칸 하나 — 샤드들이 나눠 돈 시간의 합 ÷ 칸 수(83)
 COLUMN = {"win32": 0, "darwin": 1}.get(sys.platform, 2)
 
 
@@ -76,9 +76,21 @@ def parse_shard(spec):
 SHARD = parse_shard(os.environ.get("OSK_REGRESSION_SHARD"))
 
 
-def matrix_part(j):
-    """전 셀 행렬의 j번째 몫을 가리키는 단위 이름."""
-    return f"{MATRIX} {j}/{MATRIX_PARTS}"
+def matrix_split():
+    """전 셀 행렬을 나누는 몫의 수와 몫 하나의 무게. 몫은 실제로 돌 칸보다 많지 않다 — `OSK_MATRIX_CELLS`로
+    칸 몇 개만 고르면 그만큼만 나눈다. 그래서 빈 몫이 없고, 몫을 받은 샤드는 반드시 칸을 돈다."""
+    import test_upgrade_matrix      # 칸의 표와 칸을 고르는 규칙 — 엔진을 읽지 않는 모듈이다
+    try:
+        cells = len(test_upgrade_matrix.selected_cells())
+    except SystemExit:
+        cells = 0       # 잘못 고른 칸은 수트가 스스로 거부한다 — 한 샤드가 통째로 받아 그 실패를 남긴다
+    parts = max(1, min(MATRIX_PARTS, cells))
+    return parts, MATRIX_CELL_SECONDS[COLUMN] * cells / parts
+
+
+def matrix_part(j, parts):
+    """전 셀 행렬을 `parts`몫으로 나눈 것의 j번째 몫을 가리키는 단위 이름."""
+    return f"{MATRIX} {j}/{parts}"
 
 
 def weights():
@@ -86,8 +98,8 @@ def weights():
     table = {unit: seconds[COLUMN] for unit, seconds in SECONDS.items()}
     if os.environ.get("OSK_MATRIX") == "full":
         del table[MATRIX]
-        part = FULL_MATRIX_SECONDS[COLUMN] / MATRIX_PARTS
-        table.update({matrix_part(j): part for j in range(1, MATRIX_PARTS + 1)})
+        parts, seconds = matrix_split()
+        table.update({matrix_part(j, parts): seconds for j in range(1, parts + 1)})
     return table
 
 
@@ -112,9 +124,11 @@ def runs_here(unit, shard=None):
 
 
 def matrix_parts(shard=None):
-    """이 샤드가 도는 전 셀 행렬의 몫 — `OSK_MATRIX_SHARD`에 넘길 `j,…/m`. 받은 몫이 없으면 None이다."""
-    mine = [str(j) for j in range(1, MATRIX_PARTS + 1) if runs_here(matrix_part(j), shard)]
-    return ",".join(mine) + f"/{MATRIX_PARTS}" if mine else None
+    """이 샤드가 도는 전 셀 행렬의 몫 — `OSK_MATRIX_SHARD`에 넘길 `j,…/m`. 받은 몫이 없으면 None이고,
+    그 샤드는 행렬을 돌지 않는다."""
+    parts, _ = matrix_split()
+    mine = [str(j) for j in range(1, parts + 1) if runs_here(matrix_part(j, parts), shard)]
+    return ",".join(mine) + f"/{parts}" if mine else None
 
 
 TOOK = {}   # 이 실행에서 실제로 돈 단위와 걸린 초 — 러너의 끝 점검과 요약이 읽는다
@@ -264,27 +278,38 @@ def test_suite_skip_is_not_pass():
 
 def test_shards_cover_every_suite_once():
     """샤드는 전체를 겹치지 않게 나눈다 — 어떤 n에서든 모든 단위(무게표에 없는 것까지)가 정확히 한 샤드에서
-    돈다. 전 셀 행렬은 몫이 단위이고, 샤드들이 받은 몫의 칸을 모으면 모든 칸이 한 번씩이다."""
+    돈다. 전 셀 행렬은 몫이 단위이고, 샤드들이 받은 몫의 칸을 모으면 돌 칸이 한 번씩이다 — 전 셀이든
+    `OSK_MATRIX_CELLS`로 고른 몇 칸이든, 빈 몫을 받는 샤드는 없다."""
     import test_upgrade_matrix
     rest = [IN_PROCESS, *LANES.values(), "test_sync_network.py", "test_release_workflow.py",
             "test_architecture.py", "test_surface_snapshot.py", "test_vault.py", *GROWTH_SUITES,
             "test_not_in_the_table.py"]
     cells = sorted(test_upgrade_matrix.CELLS)
     bad = {}
-    for matrix in ("", "full"):
-        with mock.patch.dict(os.environ, {"OSK_MATRIX": matrix}):
-            units = rest + ([matrix_part(j) for j in range(1, MATRIX_PARTS + 1)] if matrix else [MATRIX])
+    # 이 실행에 `OSK_MATRIX_CELLS`가 있어도 아래는 제 값으로 본다 — 그 값은 몫의 수를 바꾼다.
+    for matrix, picked in (("", []), ("full", []), ("full", cells[:1]), ("full", cells[:3]), ("full", cells[:25])):
+        chosen = ",".join("/".join(c) for c in picked)
+        with mock.patch.dict(os.environ, {"OSK_MATRIX": matrix, "OSK_MATRIX_CELLS": chosen}):
+            parts = matrix_split()[0] if matrix else 0
+            units = rest + ([matrix_part(j, parts) for j in range(1, parts + 1)] if matrix else [MATRIX])
             for n in range(1, 13):
                 for u in units:
                     homes = [k for k in range(1, n + 1) if runs_here(u, (k, n))]
                     if len(homes) != 1:
-                        bad[(matrix, u, n)] = homes
+                        bad[(matrix, chosen, u, n)] = homes
                 if matrix:
-                    specs = [matrix_parts((k, n)) for k in range(1, n + 1)]
-                    ran = sorted(c for spec in specs if spec for c in test_upgrade_matrix.shard_cells(cells, spec))
-                    if ran != cells:
-                        bad[(matrix, "cells", n)] = len(ran)
+                    try:        # 빈 몫을 받은 샤드가 있으면 수트가 "holds none"으로 멈춘다
+                        specs = [matrix_parts((k, n)) for k in range(1, n + 1)]
+                        ran = [c for spec in specs if spec for c in test_upgrade_matrix.shard_cells(picked or cells, spec)]
+                    except SystemExit as e:
+                        ran = [str(e)]
+                    if sorted(ran) != (picked or cells):
+                        bad[(matrix, chosen, "cells", n)] = ran[:3]
     check("샤드: 모든 단위가 어느 n에서든 정확히 한 샤드에서 돈다", not bad, bad)
+    with mock.patch.dict(os.environ, {"OSK_MATRIX": "full", "OSK_MATRIX_CELLS": "v0.0.0/="}):
+        handed = [matrix_parts((k, 3)) for k in (1, 2, 3)]
+    check("샤드: 잘못 고른 칸은 한 샤드만 수트에 넘겨 그 거부를 남긴다",
+          sorted(filter(None, handed)) == ["1/1"], handed)
     check("샤드: 무게표의 단위는 실제 격리 수트이거나 프로세스 안 시험이다",
           set(SECONDS) <= {*rest, MATRIX}, sorted(set(SECONDS) - {*rest, MATRIX}))
     check("샤드: 프로세스 안 시험에서 뗀 갈래는 러너가 읽은 시험 모듈이다",
@@ -295,7 +320,7 @@ def test_shards_cover_every_suite_once():
         seen.append((Path(cmd[-1]).name, (kw.get("env") or {}).get("OSK_MATRIX_SHARD")))
         return subprocess.CompletedProcess(cmd, 0, b"", b"")
     n_pass = len(PASS)
-    full = mock.patch.dict(os.environ, {"OSK_MATRIX": "full"})
+    full = mock.patch.dict(os.environ, {"OSK_MATRIX": "full", "OSK_MATRIX_CELLS": ""})
     second = mock.patch.multiple(sys.modules[__name__], SHARD=(2, 3), TOOK={})
     with mock.patch("subprocess.run", side_effect=run), full, second:
         test_upgrade_matrix_subprocess()

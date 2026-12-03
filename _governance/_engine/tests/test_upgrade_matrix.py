@@ -1038,16 +1038,21 @@ def _source() -> str | None:
     return r.stdout.strip() if r.returncode == 0 else None
 
 
-def _cells() -> list[tuple[str, str]]:
+def selected_cells() -> list[tuple[str, str]]:
+    """The cells this run covers before any sharding: the explicit ones, else every cell
+    (full) or the PR cells. The regression runner sizes its shards by this."""
     raw = os.environ.get("OSK_MATRIX_CELLS")
     if raw:
         cells = [tuple(c.strip().split("/", 1)) for c in raw.split(",") if c.strip()]
         unknown = [c for c in cells if c not in CELLS]
         if unknown:
             raise SystemExit(f"unknown cells {unknown}; known: {sorted(CELLS)}")
-    else:
-        cells = sorted(CELLS) if os.environ.get("OSK_MATRIX") == "full" else PR_CELLS
-    return shard_cells(cells, os.environ.get("OSK_MATRIX_SHARD"))
+        return cells
+    return sorted(CELLS) if os.environ.get("OSK_MATRIX") == "full" else PR_CELLS
+
+
+def _cells() -> list[tuple[str, str]]:
+    return shard_cells(selected_cells(), os.environ.get("OSK_MATRIX_SHARD"))
 
 
 def shard_cells(cells: list[tuple[str, str]], spec: str | None) -> list[tuple[str, str]]:
