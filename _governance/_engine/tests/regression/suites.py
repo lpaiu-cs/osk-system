@@ -18,10 +18,9 @@ from regression.support import check, ENGINE, FAIL, PASS, SKIP, skip
 SUITE_SKIP = 77     # 격리 수트가 "환경 때문에 돌지 못했다"를 알리는 종료 코드
 IN_PROCESS = "프로세스 안 시험"
 MATRIX = "test_upgrade_matrix.py"
-# 전 셀 행렬을 나누는 몫의 수와 그 전체의 무게(초). 샤드 수보다 잘게 나눠야 다른 단위와 무게를 맞출 수 있다 —
-# 무거운 격리 수트를 받은 샤드는 행렬을 덜 받는다. 칸 수(83)를 넘으면 빈 몫이 생긴다.
+# 전 셀 행렬을 나누는 몫의 수. 샤드 수보다 잘게 나눠야 다른 단위와 무게를 맞출 수 있다 — 무거운 격리 수트를
+# 받은 샤드는 행렬을 덜 받는다. 칸 수(83)를 넘으면 빈 몫이 생긴다.
 MATRIX_PARTS = 20
-FULL_MATRIX_SECONDS = 1970
 
 # 프로세스 안 시험에서 떼어 따로 배분하는 갈래(시험 모듈 → 단위 이름). 프로세스 안 시험은 mini-vault 하나를
 # 차례로 쓰므로 아무 갈래나 뗄 수는 없다. 여기 셋은 무겁고(합쳐 프로세스 안 시험의 70%), 새 mini-vault에서
@@ -40,20 +39,28 @@ def lane(fn):
     return LANES.get(fn.__module__, IN_PROCESS)
 
 
-# 샤드 배분의 무게(초) — 가장 느린 기기인 GitHub의 Windows 러너(Python 3.11)에서 잰 값이다(2026-12-03, PR #460).
-# 러너가 끝에 적는 "단위별 소요(초)" 줄로 다시 잰다. 어림이어도 된다: 표에 없는 수트는 이름의 해시로 샤드를
-# 정하므로 모든 수트는 어느 무게에서든 정확히 한 샤드에서 돈다. 틀린 무게는 샤드의 균형만 흐트러뜨린다.
+# 샤드 배분의 무게 — 단위마다 (Windows, macOS, Linux)에서 걸린 초다. GitHub 러너(Python 3.11)에서 세 번 잰
+# 평균이고(2026-12-03, PR #460), 러너가 끝에 적는 "단위별 소요(초)" 줄로 다시 잰다. 기기마다 따로 두는 까닭:
+# 같은 단위가 기기에 따라 몇 배씩 다르다(동기화는 Linux 4초·Windows 80초, 갱신 알림은 macOS만 46초).
+# 어림이어도 된다 — 표에 없는 수트는 이름의 해시로 샤드를 정하므로 모든 수트는 어느 무게에서든 정확히 한
+# 샤드에서 돈다. 틀린 무게는 샤드의 균형만 흐트러뜨린다. 같은 러너도 실행마다 ±30%쯤 흔들린다.
 SECONDS = {
-    "test_growth.py": 106, IN_PROCESS: 88, LANES["regression.sync"]: 76, "test_sync_network.py": 74,
-    "test_integration.py": 71, MATRIX: 67, LANES["regression.release_update"]: 44, LANES["regression.publish"]: 40,
-    "test_response_growth.py": 32, "test_harness.py": 21, "test_setup.py": 20, "test_update_notice.py": 17,
-    "test_organization.py": 15, "test_node_rename.py": 12, "test_growth_daily.py": 12, "test_distillation.py": 11,
-    "test_services.py": 10, "test_hub_and_cluster_moves.py": 9, "test_integration_recovery.py": 7,
-    "test_growth_status.py": 7, "test_codex_forks.py": 5, "test_space_layout.py": 5, "test_architecture.py": 4,
-    "test_retrieval.py": 4, "test_hidden_raw.py": 3, "test_update_review.py": 3, "test_surface_ergonomics.py": 2,
-    "test_raw_view.py": 2, "test_release_workflow.py": 2, "test_surface_snapshot.py": 1, "test_vault.py": 1,
-    "test_transcript_fixtures.py": 1, "test_recall_shadow.py": 1, "test_task_baseline.py": 1,
+    "test_growth.py": (97, 60, 50), LANES["regression.sync"]: (80, 23, 4), "test_sync_network.py": (79, 22, 7),
+    "test_integration.py": (75, 23, 20), IN_PROCESS: (73, 38, 25), MATRIX: (62, 37, 24),
+    "test_response_growth.py": (41, 20, 21), LANES["regression.release_update"]: (41, 20, 12),
+    LANES["regression.publish"]: (41, 15, 11), "test_setup.py": (21, 8, 5), "test_harness.py": (18, 20, 10),
+    "test_organization.py": (17, 10, 7), "test_update_notice.py": (14, 46, 6), "test_distillation.py": (13, 6, 3),
+    "test_growth_daily.py": (12, 6, 6), "test_node_rename.py": (10, 4, 4), "test_services.py": (9, 1, 1),
+    "test_hub_and_cluster_moves.py": (8, 5, 4), "test_growth_status.py": (7, 4, 5),
+    "test_integration_recovery.py": (6, 5, 3), "test_space_layout.py": (5, 4, 3), "test_update_review.py": (5, 3, 3),
+    "test_codex_forks.py": (4, 1, 1), "test_retrieval.py": (4, 2, 2), "test_architecture.py": (3, 4, 3),
+    "test_hidden_raw.py": (3, 1, 1), "test_release_workflow.py": (2, 1, 1), "test_raw_view.py": (2, 2, 1),
+    "test_surface_ergonomics.py": (2, 1, 1), "test_surface_snapshot.py": (1, 1, 1),
+    "test_transcript_fixtures.py": (1, 1, 1), "test_vault.py": (1, 1, 1), "test_task_baseline.py": (1, 1, 1),
+    "test_recall_shadow.py": (1, 1, 1),
 }
+FULL_MATRIX_SECONDS = (2065, 889, 602)      # 전 셀 행렬 전체 — 샤드들이 나눠 돈 시간의 합
+COLUMN = {"win32": 0, "darwin": 1}.get(sys.platform, 2)
 
 
 def parse_shard(spec):
@@ -75,11 +82,12 @@ def matrix_part(j):
 
 
 def weights():
-    """배분할 단위와 그 무게. 전 셀 행렬은 한 단위 대신 몫 하나하나가 단위다."""
-    table = dict(SECONDS)
+    """배분할 단위와 이 기기에서의 무게. 전 셀 행렬은 한 단위 대신 몫 하나하나가 단위다."""
+    table = {unit: seconds[COLUMN] for unit, seconds in SECONDS.items()}
     if os.environ.get("OSK_MATRIX") == "full":
         del table[MATRIX]
-        table.update({matrix_part(j): FULL_MATRIX_SECONDS / MATRIX_PARTS for j in range(1, MATRIX_PARTS + 1)})
+        part = FULL_MATRIX_SECONDS[COLUMN] / MATRIX_PARTS
+        table.update({matrix_part(j): part for j in range(1, MATRIX_PARTS + 1)})
     return table
 
 
