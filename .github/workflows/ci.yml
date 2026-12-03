@@ -20,11 +20,16 @@
 # 판 개발 브랜치(`vX.Y-devel`)로 가는 PR에서는 돌지 않는다. 검증은 릴리스 PR
 # (`vX.Y-devel` → `main`)에서 한 번 한다(docs/SETUP.md "판 개발 브랜치와 검증 시점").
 # `v6.0-devel`은 예외다 — 구조 개편은 바꾼 시험이 없어도 어디서든 깨질 수 있어 PR마다 돈다.
-# 다만 Ubuntu 잡만 돈다. 올리기 전에 개발 기기(Windows)에서 정식 회귀를 돌리므로, CI는 그 기기가
+# 다만 Ubuntu만 돈다. 올리기 전에 개발 기기(Windows)에서 정식 회귀를 돌리므로, CI는 그 기기가
 # 못 보는 Linux를 본다. 전체 행렬은 릴리스 PR에서 돈다(docs/v6.0-refactoring.md "안전망").
 #
 # Python은 어느 잡이든 3.11 하나다 — 지원하는 가장 낮은 판이다. 개발 기기는 3.12에서 정식 회귀를
 # 돌리므로, 3.12에서만 되는 문법은 CI의 3.11이 잡고 3.12 자체는 개발 기기가 본다(2026-11-11 사용자 결정).
+#
+# 기기마다 수트를 러너 여럿(shard)에 나눠 돈다 — 한 러너로 Windows 잡이 PR 13–16분, 전 셀 46분이었다
+# (2026-12). 샤드는 서로 겹치지 않고 합치면 전체다: 프로세스 안 시험 전체와 격리 수트 하나하나를 무게로
+# 나누고, 전 셀 행렬은 모든 샤드가 칸을 나눠 돈다(tests/regression/suites.py). 러너마다 따로 세우므로
+# 샤드끼리 임시 자리·스케줄러 작업·mini-vault를 나누지 않는다. 한 샤드라도 실패하면 그 기기가 실패다.
 
 name: ci
 
@@ -49,10 +54,9 @@ permissions:
 
 jobs:
   suite:
-    name: ${{ matrix.os }} · py${{ matrix.python }}
+    name: ${{ matrix.os }} · py${{ matrix.python }} · ${{ matrix.shard }}
     runs-on: ${{ matrix.os }}
     # 수트 안의 시간 초과(업그레이드 행렬 40분)가 이 제한보다 먼저 와야 끊긴 수트의 출력이 남는다.
-    # 전 셀을 도는 Windows 잡은 31–33분이다(2026-11).
     timeout-minutes: 60
     continue-on-error: ${{ matrix.os == 'macos-latest' }}
     strategy:
@@ -61,11 +65,13 @@ jobs:
         # `github.base_ref`는 PR의 대상 브랜치다. push와 release.yml의 호출에서는 비어 있어 전체를 돈다.
         os: ${{ fromJSON(github.base_ref == 'v6.0-devel' && '["ubuntu-latest"]' || '["windows-latest", "ubuntu-latest", "macos-latest"]') }}
         python: ["3.11"]
+        shard: ["1/3", "2/3", "3/3"]
     env:
       # Windows 러너의 기본 코드페이지(cp1252)로는 한국어 출력이 인코딩되지 않는다.
       PYTHONUTF8: "1"
       OSK_MATRIX: ${{ inputs.upgrade-matrix }}
       OSK_MATRIX_CANDIDATE: ${{ inputs.release-candidate }}
+      OSK_REGRESSION_SHARD: ${{ matrix.shard }}
       # Windows 잡은 작업 스케줄러에 이 수트의 임시 vault 작업을 실제로 등록하고 걷어 본다
       # (tests/test_services.py). 개발 기기에서는 켜지 않는다 — 기기의 스케줄러를 건드린다.
       OSK_TEST_REAL_TASKS: ${{ matrix.os == 'windows-latest' && '1' || '' }}
@@ -76,6 +82,11 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python }}
+          # 내려받은 wheel만 잇는다 — 설치할 판은 여전히 아래 constraints.txt가 정한다.
+          cache: pip
+          cache-dependency-path: |
+            _governance/_engine/requirements.txt
+            _governance/_engine/constraints.txt
       # constraints.txt로 판을 고정한다 — 상류의 새 판이 수트를 흔들면 그것은
       # 고정을 올리는 PR에서 드러나야지, 무관한 PR의 CI에서 드러나면 안 된다.
       - name: 의존성
