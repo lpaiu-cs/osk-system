@@ -775,7 +775,7 @@ def test_p1_timestamps_symlink_transient_io_and_partial_corruption():
         orig_stat = graph.Index.stat_entries
         with mock.patch.object(
             graph.Index, "stat_entries", autospec=True,
-            side_effect=lambda self, failed=None: [(p, k, -1, sz, "/target/one") for p, k, _mt, sz, _ in orig_stat(self, failed)],
+            side_effect=lambda self, failed=None: [(p, k, -1, sz, "/target/one", "const-sig") for p, k, _mt, sz, _, _ in orig_stat(self, failed)],
         ):
             assert search.Searcher(vault, idx_a).work_search("sym11111", 5)[0]["title"] == "Note"
             with mock.patch.object(contract, "parse", wraps=contract.parse) as spy:
@@ -785,7 +785,7 @@ def test_p1_timestamps_symlink_transient_io_and_partial_corruption():
         os.utime(f, ns=(past_ns, past_ns))
         with mock.patch.object(
             graph.Index, "stat_entries", autospec=True,
-            side_effect=lambda self, failed=None: [(p, k, -1, sz, "/target/two") for p, k, _mt, sz, _ in orig_stat(self, failed)],
+            side_effect=lambda self, failed=None: [(p, k, -1, sz, "/target/two", "const-sig") for p, k, _mt, sz, _, _ in orig_stat(self, failed)],
         ):
             assert search.Searcher(vault).work_search("sym22222", 5)[0]["title"] == "Note"
 
@@ -898,6 +898,63 @@ def test_posix_private_db_mode():
             assert (str(db_path), 0o600) in chmod_calls, chmod_calls
 
 
+def test_sealed_stat_sig_chmod_and_mtime_preserving_replace():
+    import stat
+    from osk import contract, search
+    from osk.vault import Vault
+
+    with tempfile.TemporaryDirectory(prefix="osk-lex-statsig-") as d:
+        vault = Vault.open(d)
+        w1 = vault.root / vault.scope / "W1"
+        f = w1 / "SigNote.md"
+        past_ns = time.time_ns() - 60_000_000_000
+        _write_node(f, "261120-0001-sg01", "oldtoken1111 body")
+        os.utime(f, ns=(past_ns, past_ns))
+
+        # 1) Seal cleanly (2nd open hits clean-load with 0 parses).
+        s1 = search.Searcher(vault)
+        assert s1._lexical is not None and s1.work_search("oldtoken1111", 5)[0]["title"] == "SigNote"
+        with mock.patch.object(contract, "parse", wraps=contract.parse) as spy:
+            s2 = search.Searcher(vault)
+            assert s2._lexical is not None and spy.call_count == 0
+
+        # 2) Sealed file replaced with SAME size and SAME mtime_ns via atomic replace -> stat_sig detects it!
+        time.sleep(0.05)
+        tmp = w1 / ".replace-tmp"
+        _write_node(tmp, "261120-0001-sg01", "newtoken2222 body")
+        assert tmp.stat().st_size == f.stat().st_size
+        os.utime(tmp, ns=(past_ns, past_ns))
+        os.replace(tmp, f)
+        s3 = search.Searcher(vault)
+        assert s3._lexical is not None
+        assert s3.work_search("newtoken2222", 5)[0]["title"] == "SigNote"
+        assert not s3.work_search("oldtoken1111", 5)
+
+        # 3) Sealed file permission change (chmod) -> stat_sig invalidates clean-load & _sync_plan!
+        if os.name != "nt" and getattr(os, "geteuid", lambda: 1)() != 0:
+            os.chmod(f, 0o000)
+            try:
+                s_denied = search.Searcher(vault)
+                assert s_denied._lexical is not None
+                assert "SigNote" in s_denied.broken
+                assert not s_denied.work_search("newtoken2222", 5)
+            finally:
+                os.chmod(f, 0o644)
+            s_restored = search.Searcher(vault)
+            assert s_restored._lexical is not None
+            assert "SigNote" not in s_restored.broken
+            assert s_restored.work_search("newtoken2222", 5)[0]["title"] == "SigNote"
+        elif os.name == "nt":
+            # On Windows, toggling read-only attribute flips st_mode in stat_sig without changing mtime/size.
+            os.chmod(f, stat.S_IREAD)
+            try:
+                with mock.patch.object(contract, "parse", wraps=contract.parse) as spy:
+                    s_ro = search.Searcher(vault)
+                    assert s_ro._lexical is not None and spy.call_count == 1
+            finally:
+                os.chmod(f, stat.S_IWRITE | stat.S_IREAD)
+
+
 if __name__ == "__main__":
     test_parity_and_incremental()
     test_racy_same_size_overwrite()
@@ -908,4 +965,5 @@ if __name__ == "__main__":
     test_p1_timestamps_symlink_transient_io_and_partial_corruption()
     test_r2_rebuild_db_id_stale_lock_promotion_avg_idf_and_logical_invalidation()
     test_posix_private_db_mode()
+    test_sealed_stat_sig_chmod_and_mtime_preserving_replace()
     print("PASS: persistent lexical BM25 parity / incremental / racy / recovery / concurrency / P0 / P1 / R2")

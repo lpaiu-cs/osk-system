@@ -392,8 +392,10 @@ class Index:
     def stat_entries(
         self,
         failed: list[tuple[Path, tuple, str]] | None = None,
-    ) -> list[tuple[Path, tuple, int, int, str]]:
-        """노드 파일 목록과 `(mtime_ns, size, reparse_target)` — 디렉토리 판독을 재사용한다.
+    ) -> list[tuple[Path, tuple, int, int, str, str]]:
+        """노드 파일 목록과 `(mtime_ns, size, reparse_target, stat_sig)` — 디렉토리 판독을 재사용한다.
+        `stat_sig`는 추가 syscall 없이 얻은 `(st_dev, st_ino, st_ctime_ns, st_mode)` 문자열로,
+        권한 변경·`mtime` 보존 교체 같은 메타데이터 변화도 감지한다.
         `failed`를 넘기면 `stat()`/`resolve()` 실패 항목을 기록해 호출부가 불완전 스캔으로
         기존 색인 행을 삭제하지 않게 한다."""
         out = []
@@ -407,7 +409,8 @@ class Index:
                 if failed is not None:
                     failed.append((p, kind, f"{p.relative_to(self.vault.root)}: {exc}"))
                 continue
-            out.append((p, kind, st.st_mtime_ns, st.st_size, target))
+            stat_sig = f"{st.st_dev}:{st.st_ino}:{st.st_ctime_ns}:{st.st_mode}"
+            out.append((p, kind, st.st_mtime_ns, st.st_size, target, stat_sig))
         return out
 
     def candidates(self, name: str) -> list[Path]:

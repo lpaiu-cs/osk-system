@@ -31,7 +31,7 @@ from .core import ID_RE, TS_FMT, posix_rel, resolve_in_root
 from .vault import Vault
 
 LOG = logging.getLogger(__name__)
-SCHEMA_VERSION = "2"
+SCHEMA_VERSION = "3"
 BM25_K1, BM25_B, BM25_EPSILON = 1.5, 0.75, 0.25
 EXCL = ("workbench-transit", "governance")
 _CHUNK = 500
@@ -51,7 +51,7 @@ _REQ_COLUMNS = {
     "meta": {"key", "value"},
     "files": {
         "doc_id", "rel", "first_rel", "stem", "stem_cf", "kind0", "scope", "is_hub",
-        "mtime_ns", "size", "target", "sealed", "ok", "broken_err", "node_id",
+        "mtime_ns", "size", "target", "stat_sig", "sealed", "ok", "broken_err", "node_id",
         "summary", "updated", "stamp", "vec_preview", "doc_len", "refs_json",
         "in_corpus", "centrality_d", "tfs",
     },
@@ -66,7 +66,7 @@ _DDL_STMTS = (
     "first_rel TEXT NOT NULL, stem TEXT NOT NULL, stem_cf TEXT NOT NULL, "
     "kind0 TEXT NOT NULL, scope TEXT, is_hub INTEGER NOT NULL, "
     "mtime_ns INTEGER NOT NULL, size INTEGER NOT NULL, target TEXT NOT NULL, "
-    "sealed INTEGER NOT NULL, ok INTEGER NOT NULL, broken_err TEXT, node_id TEXT, "
+    "stat_sig TEXT NOT NULL, sealed INTEGER NOT NULL, ok INTEGER NOT NULL, broken_err TEXT, node_id TEXT, "
     "summary TEXT NOT NULL, updated TEXT NOT NULL, stamp REAL, vec_preview TEXT NOT NULL, "
     "doc_len INTEGER NOT NULL, refs_json TEXT NOT NULL, in_corpus INTEGER NOT NULL, "
     "centrality_d REAL NOT NULL DEFAULT 0.0, tfs BLOB NOT NULL)",
@@ -87,6 +87,7 @@ class _ExistingRow(NamedTuple):
     mtime_ns: int
     size: int
     target: str
+    stat_sig: str
     kind0: str
     scope: str | None
     is_hub: int
@@ -326,7 +327,7 @@ def _stat_rows(vault: Vault, idx: graph.Index) -> tuple[list[tuple], list[tuple]
     plen = len(prefix)
     failed: list[tuple[Path, tuple, str]] = []
     out = []
-    for p, kind, mtime_ns, size, target in idx.stat_entries(failed):
+    for p, kind, mtime_ns, size, target, stat_sig in idx.stat_entries(failed):
         raw_p = str(p)
         rel = raw_p[plen:].replace("\\", "/") if raw_p.startswith(prefix) else posix_rel(p, vault.root)
         sep = rel.rfind("/")
@@ -335,7 +336,7 @@ def _stat_rows(vault: Vault, idx: graph.Index) -> tuple[list[tuple], list[tuple]
         prev_sep = rel.rfind("/", 0, sep) if sep > 0 else -1
         parent = rel[prev_sep + 1:sep] if sep > 0 else ""
         scope = kind[1] if kind[0] == "scope" and len(kind) > 1 else None
-        out.append((rel, p, stem, kind, kind[0], scope, 1 if parent == stem else 0, mtime_ns, size, target))
+        out.append((rel, p, stem, kind, kind[0], scope, 1 if parent == stem else 0, mtime_ns, size, target, stat_sig))
     return out, failed
 
 
@@ -420,16 +421,16 @@ def _try_clean_load(vault: Vault, path: Path, rows: list[tuple], now_ns: int, ma
         if now_ns < state["last_sync_ns"]:
             return None
         cached = {
-            rel: (mt, sz, tgt, k0, sc, hub, sealed)
-            for rel, mt, sz, tgt, k0, sc, hub, sealed in db.execute(
-                "SELECT rel, mtime_ns, size, target, kind0, scope, is_hub, sealed FROM files"
+            rel: (mt, sz, tgt, sig, k0, sc, hub, sealed)
+            for rel, mt, sz, tgt, sig, k0, sc, hub, sealed in db.execute(
+                "SELECT rel, mtime_ns, size, target, stat_sig, kind0, scope, is_hub, sealed FROM files"
             )
         }
         if len(cached) != len(rows):
             return None
         cutoff = now_ns - margin_ns
-        for rel, _p, _stem, _kind, k0, sc, hub, mt, sz, tgt in rows:
-            if mt >= cutoff or cached.get(rel) != (mt, sz, tgt, k0, sc, hub, 1):
+        for rel, _p, _stem, _kind, k0, sc, hub, mt, sz, tgt, sig in rows:
+            if mt >= cutoff or cached.get(rel) != (mt, sz, tgt, sig, k0, sc, hub, 1):
                 return None
         state["broken"] = _load_broken(db)
         _tighten_db_mode(path)
@@ -617,22 +618,22 @@ def _sync_plan(
     dirty: dict[str, tuple] = {}
     cutoff = now_ns - margin_ns
     for r in rows:
-        rel, _p, _stem, _kind, k0, sc, hub, mt, sz, tgt = r
+        rel, _p, _stem, _kind, k0, sc, hub, mt, sz, tgt, sig = r
         old = existing.get(rel)
         if (clock_rollback or mt >= cutoff or old is None or old.sealed != 1
-                or (old.mtime_ns, old.size, old.target, old.kind0, old.scope, old.is_hub)
-                != (mt, sz, tgt, k0, sc, hub)):
+                or (old.mtime_ns, old.size, old.target, old.stat_sig, old.kind0, old.scope, old.is_hub)
+                != (mt, sz, tgt, sig, k0, sc, hub)):
             dirty[rel] = r
     return removed, dirty
 
 
 def _update_row_parsed(db: sqlite3.Connection, did: int, r: tuple, p: dict, sealed: int) -> None:
-    _rel, _path, stem, _kind, k0, sc, hub, mt, sz, tgt = r
+    _rel, _path, stem, _kind, k0, sc, hub, mt, sz, tgt, sig = r
     db.execute(
         "UPDATE files SET stem=?,stem_cf=?,kind0=?,scope=?,is_hub=?,mtime_ns=?,size=?,"
-        "target=?,sealed=?,ok=?,broken_err=?,node_id=?,summary=?,updated=?,stamp=?,"
+        "target=?,stat_sig=?,sealed=?,ok=?,broken_err=?,node_id=?,summary=?,updated=?,stamp=?,"
         "vec_preview=?,doc_len=?,refs_json=? WHERE doc_id=?",
-        (stem, stem.casefold(), k0, sc, hub, mt, sz, tgt, sealed,
+        (stem, stem.casefold(), k0, sc, hub, mt, sz, tgt, sig, sealed,
          p["ok"], p["broken_err"], p["node_id"], p["summary"], p["updated"],
          p["stamp"], p["vec_preview"], p["doc_len"], p["refs_json"], did),
     )
@@ -652,7 +653,7 @@ def _upsert_dirty_rows(
     c_dirty = False
     cutoff = now_ns - margin_ns
     for rel, r in dirty.items():
-        _rel, path, stem, kind, k0, sc, hub, mt, sz, tgt = r
+        _rel, path, stem, kind, k0, sc, hub, mt, sz, tgt, sig = r
         if rel not in parsed_cache:
             parsed_cache[rel] = _parse_entry(vault, idx, path, kind, bool(hub))
         p = parsed_cache[rel]
@@ -661,9 +662,9 @@ def _upsert_dirty_rows(
         if old is None:
             cur = db.execute(
                 "INSERT INTO files(rel,first_rel,stem,stem_cf,kind0,scope,is_hub,mtime_ns,size,"
-                "target,sealed,ok,broken_err,node_id,summary,updated,stamp,vec_preview,doc_len,"
-                "refs_json,in_corpus,centrality_d,tfs) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,0.0,?)",
-                (rel, rel, stem, stem.casefold(), k0, sc, hub, mt, sz, tgt, sealed,
+                "target,stat_sig,sealed,ok,broken_err,node_id,summary,updated,stamp,vec_preview,doc_len,"
+                "refs_json,in_corpus,centrality_d,tfs) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,0.0,?)",
+                (rel, rel, stem, stem.casefold(), k0, sc, hub, mt, sz, tgt, sig, sealed,
                  p["ok"], p["broken_err"], p["node_id"], p["summary"], p["updated"],
                  p["stamp"], p["vec_preview"], p["doc_len"], p["refs_json"], b""),
             )
@@ -813,7 +814,7 @@ def _load_existing_tx(db: sqlite3.Connection) -> dict[str, _ExistingRow]:
     return {
         row[1]: _ExistingRow(row[0], *row[2:])
         for row in db.execute(
-            "SELECT doc_id, rel, first_rel, mtime_ns, size, target, kind0, scope, is_hub, "
+            "SELECT doc_id, rel, first_rel, mtime_ns, size, target, stat_sig, kind0, scope, is_hub, "
             "sealed, ok, stem, node_id, refs_json, in_corpus, tfs FROM files"
         )
     }
