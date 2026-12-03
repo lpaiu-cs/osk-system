@@ -9,7 +9,7 @@
 샤드(CI): OSK_REGRESSION_SHARD=k/n — 전체를 겹치지 않는 n몫으로 나눠 k번째만 돈다(regression/suites.py).
 """
 from __future__ import annotations
-import hashlib, json, sys, traceback
+import hashlib, json, sys, time, traceback
 from pathlib import Path
 
 from regression.support import check, FAIL, _LEAK_BEFORE, MINI, PASS, REAL_TMP, ROOT, RUN_TMP, SKIP, _TMP
@@ -245,15 +245,19 @@ if __name__ == "__main__":
                test_architecture_subprocess, test_surface_snapshot_subprocess, test_vault_subprocess,
                 test_growth_loop_subprocesses, test_release_workflow_subprocess,
                 test_upgrade_matrix_subprocess]:
-        # 샤드에서 프로세스 안 시험은 그 몫을 가진 샤드만 돈다. 격리 수트 갈래(suites)의 함수는
-        # 모든 샤드가 부르고, 그 안의 `_suite`가 제 몫만 고른다.
-        if fn.__module__ != suites.__name__ and not suites.runs_here(suites.IN_PROCESS):
+        # 샤드에서 프로세스 안 시험은 그 몫(`suites.lane`)을 가진 샤드만 돈다. 격리 수트 갈래(suites)의
+        # 함수는 모든 샤드가 부르고, 그 안의 `_suite`가 제 몫만 고르고 걸린 시간도 스스로 적는다.
+        unit = suites.lane(fn) if fn.__module__ != suites.__name__ else None
+        if unit and not suites.runs_here(unit):
             continue
+        began = time.monotonic()
         try:
             fn()
         except Exception as e:
             FAIL.append(f"{fn.__name__} 예외: {e!r}\n"
                         + "".join(traceback.format_exc().splitlines(True)[-6:]))
+        if unit:
+            suites.took(unit, time.monotonic() - began)
     # 이 실행의 몫만 센다 — 같은 기기에서 옛 수트가 동시에 돌면 그 누출도 실 임시
     # 디렉터리에 쌓인다(2026-09-24 실측). 격리 수트(자식)의 상태가 실행 자리에
     # 모였는가(돌림이 통째로 빠짐)와, 이 실행의 vault를 가리키는 상태가 실 임시
@@ -276,16 +280,15 @@ if __name__ == "__main__":
     # 포착(caught)은 격리 수트의 상태가 실행 자리로 왔다는 양성 대조다 — 그 상태를 늘 남기는
     # 대화 포착 수트가 이 실행에서 돈 때만 요구한다. 샤드가 없으면 늘 돈다.
     check("수트가 실 임시 디렉터리에 osk-integration-*·실행 자리를 남기지 않는다",
-          (caught or "test_integration.py" not in suites.RAN)
+          (caught or "test_integration.py" not in suites.TOOK)
           and not leaked and not Path(_TMP.name).exists(),
           f"실행 자리 포착 {len(caught)}건 · 실 임시 누출 {len(leaked)}건 {leaked[:3]}"
           f" · 실행 자리 {_TMP.name} 잔존={Path(_TMP.name).exists()}")
     print(f"회귀 수트: 통과 {len(PASS)} / 실패 {len(FAIL)} / 생략 {len(SKIP)}"
           f"  (mini-vault: {MINI})")
-    if suites.SHARD:
-        print(f"샤드 {suites.SHARD[0]}/{suites.SHARD[1]}: "
-              f"{suites.IN_PROCESS} {'포함' if suites.runs_here(suites.IN_PROCESS) else '없음'}"
-              f" · 격리 수트 {', '.join(suites.RAN) or '없음'}")
+    # 단위마다 걸린 초 — 샤드 배분의 무게(`suites.SECONDS`)를 이 줄에서 다시 잰다.
+    print((f"샤드 {suites.SHARD[0]}/{suites.SHARD[1]} · " if suites.SHARD else "") + "단위별 소요(초): "
+          + (" · ".join(f"{unit} {seconds:.0f}" for unit, seconds in suites.TOOK.items()) or "없음"))
     for f in FAIL:
         print("FAIL:", f)
     for s in SKIP:
