@@ -70,8 +70,8 @@ jobs:
         run: |
           import json, os
           # 기기별 샤드 수. 실행 시간은 가장 늦게 끝나는 잡이 정하므로 가장 느린 Windows를 가장 잘게 나눈다.
-          # 잡 하나를 세우는 데 30초쯤 들고 가장 큰 단위(test_growth.py)가 Windows에서 100초 안팎이라,
-          # PR·push는 8보다 잘게 나눠도 줄지 않는다. release는 전 셀 행렬만큼 일이 많아 더 나눈다.
+          # 잡 하나를 세우는 데 35초쯤 들고 가장 큰 단위(test_growth.py)가 Windows에서 100초 안팎이라,
+          # PR·push는 8보다 잘게 나눠도 거의 줄지 않는다. release는 전 셀 행렬만큼 일이 많아 더 나눈다.
           # 계정의 동시 실행 한도(전체 20잡, macOS 5잡) 안에 둔다 — 넘는 잡은 줄을 서서 오히려 늦어진다.
           if os.environ["BASE"] == "v6.0-devel":
               shards = {"ubuntu-latest": 3}
@@ -120,8 +120,8 @@ jobs:
       - name: 의존성
         if: runner.os != 'Windows'
         run: python -m pip install -r _governance/_engine/requirements.txt -c _governance/_engine/constraints.txt
-      # Windows의 pip은 wheel이 캐시에 있어도 풀고 번역하는 데 20초 안팎을 쓴다(2026-12-03 실측). 같은 요구와
-      # 같은 고정을 uv로 설치한다. 문서의 pip 명령은 위 단계가 Linux와 macOS에서 그대로 돈다.
+      # Windows에서는 같은 요구와 같은 고정을 uv로 설치한다 — pip은 wheel이 캐시에 있어도 평균 21초, uv는
+      # 17초였다(2026-12-03, 잡 50개). 문서의 pip 명령은 위 단계가 Linux와 macOS에서 그대로 돈다.
       # `--compile-bytecode`는 pip이 늘 하는 일이다 — 수트의 자식 프로세스는 `-B`로 돌아, 미리 번역해 두지
       # 않으면 띄울 때마다 의존성을 다시 번역한다.
       - name: 의존성 (Windows)
