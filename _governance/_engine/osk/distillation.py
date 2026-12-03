@@ -33,7 +33,7 @@ def _unwrap(ref: str) -> str:
     return ref[2:-2].strip() if ref.startswith("[[") and ref.endswith("]]") else ref
 
 
-def _source(vault: Vault, ref: str, idx) -> dict:
+def _source(vault: Vault, ref: str, idx, records: raw.Records | None = None) -> dict:
     value = _unwrap(ref)
     if raw.is_native(value):
         raise write.WriteError(
@@ -42,8 +42,9 @@ def _source(vault: Vault, ref: str, idx) -> dict:
         path, number = raw.parse_ref(value)
         if number is None:
             raise write.WriteError(
-                "raw source requires an exact numeric round anchor (예: _cited/<기록>.md#1)")
-        p = raw.raw_file(vault, path)
+                "raw source requires an exact numeric round anchor (예: _cited/<기록>.md#1 또는 3cb03a1b#1)")
+        # cite_round의 짧은 coordinate(예: 3cb03a1b#1)도 유일하면 자동 해소한다(#455).
+        p = (records or raw.Records(vault)).file(path) if "/" not in path else raw.raw_file(vault, path)
         text = raw.read_exact(p)
         raw.next_index(text)  # duplicate/damaged rounds are not resolvable evidence
         span = raw.round_spans(text).get(number)
@@ -73,35 +74,45 @@ def _source(vault: Vault, ref: str, idx) -> dict:
             "id": node.id, "name": p.stem}
 
 
-def _sources(vault: Vault, items, idx) -> list[dict]:
+def _sources_collect(vault: Vault, items, idx) -> tuple[list[dict], list[str]]:
+    """`distill.sources` 전 항목을 한 번에 검사해 유효 출처와 위반 목록을 함께 돌려준다(#455)."""
     if not isinstance(items, list) or not items or len(items) > 64:
-        raise write.WriteError("distill.sources requires 1..64 references")
-    found = {}
+        return [], ["distill.sources requires 1..64 references"]
+    records = raw.Records(vault)
+    found: dict[str, dict] = {}
+    errs: list[str] = []
     for i, item in enumerate(items):
         if isinstance(item, dict):
             if set(item) != {"ref", "hash"} or not isinstance(item["hash"], str):
-                raise write.WriteError(
-                    f"sources[{i}]: source snapshot requires exactly ref and hash "
-                    "(인용 라운드는 해시 없이 round_ref 문자열만 넣어도 된다)")
+                errs.append(f"sources[{i}]: source snapshot requires exactly ref and hash "
+                            "(인용 라운드는 해시 없이 round_ref 문자열만 넣어도 된다)")
+                continue
             ref, expected = item["ref"], item["hash"]
         else:
             ref, expected = item, None
         try:
-            source = _source(vault, ref, idx)
+            source = _source(vault, ref, idx, records=records)
         except (write.WriteError, ValueError) as e:
             prefix = f"sources[{i}] ({ref!r}): "
             items_v = e.violations if isinstance(e, write.WriteError) else [str(e)]
-            raise write.WriteError(prefix + str(e), [prefix + v for v in items_v]) from e
+            errs.extend(prefix + v for v in items_v)
+            continue
         if expected is not None and source["hash"] != expected:
-            # 노드는 고른 뒤 바뀔 수 있다. 인용 라운드는 덧붙이기만 하는 기록이라, 맞지 않는 해시는 거의 언제나
-            # 다른 것의 해시다(원본 턴, cite_round의 agent_sha256). "바뀌었다"고 답하지 않는다(#442).
             msg = ("source changed since selection; pending" if source.get("id") else
                    "hash does not match the cited round; pass the round_ref alone (the engine "
                    "reads its hash) — a turn's hash or cite_round's agent_sha256 is another "
                    "value; pending")
-            raise write.WriteError(f"sources[{i}] ({ref!r}): {msg}")
+            errs.append(f"sources[{i}] ({ref!r}): {msg}")
+            continue
         found[source["ref"]] = source
-    return list(found.values())
+    return list(found.values()), errs
+
+
+def _sources(vault: Vault, items, idx) -> list[dict]:
+    found, errs = _sources_collect(vault, items, idx)
+    if errs:
+        raise write.WriteError(errs[0], errs)
+    return found
 
 
 def _hub_record(vault: Vault, p: Path, idx) -> dict:
@@ -541,46 +552,57 @@ def _completed_before(vault: Vault, job: dict, idx) -> dict:
             "distillation": receipt}
 
 
-def _update_target(vault: Vault, request: dict, idx) -> tuple:
-    """고칠 대상의 지금 해시와, 요청이 남기려는 본문."""
+def _update_target_collect(vault: Vault, request: dict, idx) -> tuple[str | None, str | None, bool, list[str]]:
+    """고칠 대상의 `(지금 해시, 요청이 남기려는 본문, 대상 확정 여부, 위반 목록)`."""
+    supplied_body = request.get("new_text") if request.get("old_text") is not None else request.get("body")
     target_path = nodefile.live_locate(vault, request["name"], idx)
     if target_path is None or not target_path.is_file():
-        raise write.WriteError("distillation target does not exist")
+        return None, supplied_body, False, ["distillation target does not exist"]
     if placement.space_of(vault, target_path)[0] not in _TARGETS:
-        raise write.WriteError("distillation target must be a Scope/Domain/Person node")
+        return None, supplied_body, False, ["distillation target must be a Scope/Domain/Person node"]
     old = contract.parse(target_path)
     selected_hash = sha256_file(target_path)
-    supplied_body = request.get("body")
-    if request.get("old_text") is not None:
-        supplied_body = request.get("new_text")
+    errs: list[str] = []
     if supplied_body is not None and request.get("body") is not None:
         if prose.norm_body(supplied_body) == prose.norm_body(old.body):
-            raise write.WriteError("distillation requires a changed retained body")
-    return selected_hash, supplied_body
+            errs.append("distillation requires a changed retained body")
+    return selected_hash, supplied_body, True, errs
+
+
+def _new_selection_collect(vault: Vault, operation: str, distill: dict, request: dict, idx) -> tuple:
+    """새 작업의 `(출처, 허브, 쓰기 전 대상 해시, 대상 확정 여부, 위반 목록)` — 첫 오류에서 멈추지 않는다(#455)."""
+    sources, errs = _sources_collect(vault, distill["sources"], idx)
+    raw_hub = distill.get("hub")
+    hub = None
+    try:
+        hub = (_default_hub(vault, operation, request, idx)
+               if raw_hub is None or (isinstance(raw_hub, str) and not raw_hub.strip())
+               else _hub(vault, raw_hub, idx))
+    except write.WriteError as e:
+        errs.extend(e.violations)
+    removed = {write.edge_key(vault, str(ref), idx) for ref in
+               contract.as_list((request.get("remove_edges") or {}).get("derived-from", []))}
+    if removed & {write.edge_key(vault, s["ref"], idx) for s in sources if s.get("id")}:
+        errs.append("required provenance was removed; no node written")
+    selected_hash, supplied_body, target_valid = None, request.get("body"), True
+    if operation != "create":
+        try:
+            selected_hash, supplied_body, target_valid, target_errs = _update_target_collect(vault, request, idx)
+            errs.extend(target_errs)
+        except write.WriteError as e:
+            target_valid = False
+            errs.extend(e.violations)
+            supplied_body = request.get("new_text") if request.get("old_text") is not None else request.get("body")
+    if not isinstance(supplied_body, str) or not prose.norm_body(supplied_body):
+        errs.append("distillation requires retained body content")
+    return sources, hub, selected_hash, target_valid, list(dict.fromkeys(errs))
 
 
 def _new_selection(vault: Vault, operation: str, distill: dict, request: dict, idx) -> tuple:
     """새 작업의 `(출처, 허브, 쓰기 전 대상의 해시)`. 요청이 증류의 조건을 채우지 못하면 거부한다."""
-    sources = _sources(vault, distill["sources"], idx)
-    raw_hub = distill.get("hub")
-    hub = (_default_hub(vault, operation, request, idx)
-           if raw_hub is None or (isinstance(raw_hub, str) and not raw_hub.strip())
-           else _hub(vault, raw_hub, idx))
-    # 호출자가 필수 출처를 빼라고 하면 거부한다 — 증류가 그 출처를 다시 대어
-    # 요청을 조용히 뒤집지 않는다(같은 근거를 빼고 대면 남는 것이 쓰기의 규칙이다).
-    # 비교는 실제 제거와 같은 동일성(`write.edge_key`)으로 한다 — 별칭·경로·id
-    # 어느 표기로 빼든 쓰기가 빼는 것이면 여기서도 잡힌다. 인용 라운드는 근거 절의 줄이 다므로
-    # 이행 전 derived-from의 같은 라운드를 빼는 것은 출처를 빼는 것이 아니다.
-    removed = {write.edge_key(vault, str(ref), idx) for ref in
-               contract.as_list((request.get("remove_edges") or {}).get("derived-from", []))}
-    if removed & {write.edge_key(vault, s["ref"], idx) for s in sources if s.get("id")}:
-        raise write.WriteError("required provenance was removed; no node written")
-    if operation == "create":
-        selected_hash, supplied_body = None, request.get("body")
-    else:
-        selected_hash, supplied_body = _update_target(vault, request, idx)
-    if not isinstance(supplied_body, str) or not prose.norm_body(supplied_body):
-        raise write.WriteError("distillation requires retained body content")
+    sources, hub, selected_hash, _target_valid, errs = _new_selection_collect(vault, operation, distill, request, idx)
+    if errs:
+        raise write.WriteError(errs[0], errs)
     return sources, hub, selected_hash
 
 
@@ -589,47 +611,110 @@ class _Distilling:
     저널이 선 뒤의 실패는 영수증에 적는다(`failed`)."""
 
     def __init__(self, vault: Vault, operation: str, key: str, binding: str, job: dict | None, idx,
-                 selection: tuple):
+                 selection: tuple, sel_errs: list[str] | None = None, *, target_valid: bool = True):
         self.vault, self.operation, self.key, self.binding = vault, operation, key, binding
         self.job, self.idx = job, idx
         self.sources, self.hub, self.selected_hash = selection      # `(출처, 허브, 쓰기 전 대상의 해시)`
+        self.sel_errs: list[str] = list(sel_errs or ())
+        self.target_valid: bool = target_valid
 
-    def admit(self, path, n) -> None:
-        """쓰려는 것이 증류의 조건을 채우는가 — 아니면 `WriteError`."""
+    def _admit_placement_errors(self, path, dir_valid: bool, stem_valid: bool) -> list[str]:
         vault, hub, sources = self.vault, self.hub, self.sources
-        current_hash = sha256_file(path) if path.exists() else None
-        if current_hash != self.selected_hash:
-            raise write.WriteError("target changed before write; pending")
-        if self.operation == "update" and prose.norm_body(n.body) == prose.norm_body(contract.parse(path).body):
-            raise write.WriteError("distillation requires a changed retained body")
-        if placement.space_of(vault, path)[0] not in _TARGETS:
-            raise write.WriteError("distillation target must be a Scope/Domain/Person node")
-        if path.parent != resolve_in_root(vault, hub["path"]).parent or path.stem == hub["name"]:
-            raise write.WriteError("target must be a knowledge node under the selected hub")
-        if any(s["path"] in (posix_rel(path, vault.root), hub["path"]) for s in sources):
-            raise write.WriteError("distillation cannot cite its target or wiring hub as input")
+        errs: list[str] = []
+        if dir_valid:
+            check_target = path if stem_valid else path.parent / "x.md"
+            if placement.space_of(vault, check_target)[0] not in _TARGETS:
+                errs.append("distillation target must be a Scope/Domain/Person node")
+            if hub is not None:
+                wrong_parent = path.parent != resolve_in_root(vault, hub["path"]).parent
+                same_hub = stem_valid and path.stem == hub["name"]
+                if wrong_parent or same_hub:
+                    errs.append("target must be a knowledge node under the selected hub")
+        cited_self = dir_valid and stem_valid and any(s["path"] == posix_rel(path, vault.root) for s in sources)
+        cited_hub = hub is not None and any(s["path"] == hub["path"] for s in sources)
+        if cited_self or cited_hub:
+            errs.append("distillation cannot cite its target or wiring hub as input")
+        return errs
+
+    def _admit_target_errors(
+        self, path, n, *, strict: bool = True, dir_valid: bool = True, stem_valid: bool = True,
+        body_valid: bool = True, raw_before: bytes | None = None,
+    ) -> list[str]:
+        errs: list[str] = []
+        if raw_before is None and dir_valid and stem_valid and path.exists():
+            raw_before = path.read_bytes()
+        current_hash = sha256_bytes(raw_before) if raw_before is not None else None
+        check_cas = strict or (self.operation == "update" and self.target_valid)
+        if check_cas and current_hash != self.selected_hash:
+            errs.append("target changed before write; pending")
+        if (self.operation == "update" and body_valid and raw_before is not None
+                and prose.norm_body(n.body) == prose.norm_body(contract.parse_bytes(path, raw_before).body)):
+            errs.append("distillation requires a changed retained body")
+        errs.extend(self._admit_placement_errors(path, dir_valid, stem_valid))
+        return errs
+
+    def admit_errors(
+        self, path, n, *, strict: bool = True, dir_valid: bool = True, stem_valid: bool = True,
+        body_valid: bool = True, raw_before: bytes | None = None,
+    ) -> list[str]:
+        """쓰려는 것이 증류의 조건을 채우지 못하는 항목 전부를 돌려준다(#455)."""
+        vault, sources = self.vault, self.sources
+        errs = self._admit_target_errors(
+            path, n, strict=strict, dir_valid=dir_valid, stem_valid=stem_valid,
+            body_valid=body_valid, raw_before=raw_before,
+        )
         if not prose.norm_body(n.body):
-            raise write.WriteError("distillation has no retained body after validation")
+            errs.append("distillation has no retained body after validation")
         cites = _cites(vault, n, self.idx, legacy=False)
         if not {source["ref"] for source in sources if source.get("id")}.issubset(cites):
-            raise write.WriteError("required provenance was removed; no node written")
+            errs.append("required provenance was removed; no node written")
         unlined = [s for s in sources if not s.get("id") and raw.canonical_ref(vault, s["ref"]) not in cites]
-        if unlined:
-            coords = [raw.coordinate(vault, s["path"], raw.parse_ref(s["ref"])[1]) for s in unlined]
-            raise write.WriteError(
-                "출처 라운드를 관측 절의 줄로 달지 않았다 — 쓰지 않았다",
-                [f"노드 끝 `# 관측` 절에 `- 날짜 · `{c}` · 지지|조건|반례 — 그 턴이 보인 것` "
-                 f"한 줄을 단다(헌법 제8조 6항)" for c in coords])
+        for s in unlined:
+            coord = raw.coordinate(vault, s["path"], raw.parse_ref(s["ref"])[1])
+            errs.append(f"노드 끝 `# 관측` 절에 `- 날짜 · `{coord}` · 지지|조건|반례 — 그 턴이 보인 것` 한 줄을 단다(헌법 제8조 6항)")
+        return errs
+
+    def pre_check(
+        self, path, data, *, dir_valid: bool = True, stem_valid: bool = True, body_valid: bool = True,
+    ) -> list[str]:
+        try:
+            n = contract.parse_bytes(path, data)
+        except ValueError:
+            return []
+        return self.admit_errors(path, n, strict=False, dir_valid=dir_valid, stem_valid=stem_valid, body_valid=body_valid)
+
+    def admit(self, path, n, *, raw_before: bytes | None = None) -> None:
+        """쓰려는 것이 증류의 조건을 채우는가 — 아니면 `WriteError`."""
+        errs = self.admit_errors(path, n, strict=True, dir_valid=True, stem_valid=True, raw_before=raw_before)
+        if errs:
+            msg = "출처 라운드를 관측 절의 줄로 달지 않았다 — 쓰지 않았다" if any("`# 관측`" in e for e in errs) else errs[0]
+            raise write.WriteError(msg, errs)
+
+    def _save_new_job(self, planned: dict, n: contract.Node) -> None:
+        candidate = {"version": 2, "key": self.key, "binding": self.binding,
+                     "sources": self.sources, "hub": self.hub, "target": planned,
+                     "identity": {"id": n.id, "created": n.meta["created"]},
+                     "stamp": n.meta["updated"], "summary_stripped": True,
+                     "drafter_normalized": True}
+        _check_sources(self.vault, candidate, graph.Index(self.vault))
+        try:
+            _save(self.vault, candidate)  # identity and exact expected bytes BEFORE graph write
+        except OSError:
+            if _job_path(self.vault, self.key).is_file():
+                self.job = _load(self.vault, self.key)
+            raise
+        self.job = candidate
 
     def prepare(self, path, data) -> None:
-        """쓰기 직전에 불린다. 쓸 것을 확인하고, 그 정체와 바이트를 저널에 먼저 적는다."""
+        """쓰기 직전에 불린다. 한 번 읽은 바이트로 검증·저널 해시를 고정하고, 저장 성공 뒤 `self.job`을 세운다."""
         vault, job = self.vault, self.job
         n = contract.parse_bytes(path, data)
-        self.admit(path, n)
+        raw_before = path.read_bytes() if path.exists() else None
+        self.admit(path, n, raw_before=raw_before)
         planned = {"name": path.stem, "id": n.id, "path": posix_rel(path, vault.root),
-                   "before_hash": sha256_file(path) if path.exists() else None,
+                   "before_hash": sha256_bytes(raw_before) if raw_before is not None else None,
                    "hash": sha256_bytes(data)}
-        old_body = contract.parse(path).body if path.exists() else ""
+        old_body = contract.parse_bytes(path, raw_before).body if raw_before is not None else ""
         added = _added_segments(old_body, n.body)
         if job and job["target"].get("paragraphs") == _added_segments(old_body, n.body, headings=False):
             # 제목이 단위가 되기 전에 저장한 미완료 저널은 그때 예약한 결속으로 재생한다(#141 리뷰).
@@ -642,12 +727,7 @@ class _Distilling:
             if job["target"] != planned:
                 raise write.WriteError("prepared target changed; pending")
         else:
-            self.job = {"version": 2, "key": self.key, "binding": self.binding,
-                        "sources": self.sources, "hub": self.hub, "target": planned,
-                        "identity": {"id": n.id, "created": n.meta["created"]},
-                        "stamp": n.meta["updated"], "summary_stripped": True}
-            _check_sources(vault, self.job, graph.Index(vault))
-            _save(vault, self.job)  # identity and exact expected bytes BEFORE graph write
+            self._save_new_job(planned, n)
 
     def write(self, request: dict, _seen: dict | None) -> tuple:
         """노드를 쓰고(이미 쓰였으면 건너뛰고) 허브에 잇는다 — `(쓰기의 결과, 영수증)`."""
@@ -682,16 +762,19 @@ class _Distilling:
         # never replace the journal's expected hash to permit a retry.
         legacy_raw = bool(job and job["version"] == 1)
         raw_summary = bool(job and not job.get("summary_stripped"))
+        raw_drafter = bool(job and not job.get("drafter_normalized"))
         if self.operation == "create":
             result = write.create_node_locked(self.vault,
                 **request, _before_write=self.prepare, _legacy_raw=legacy_raw,
-                _raw_summary=raw_summary,
-                _identity=job["identity"] if job else None)
+                _raw_summary=raw_summary, _raw_drafter=raw_drafter,
+                _identity=job["identity"] if job else None,
+                _extra_errs=self.sel_errs, _pre_check=self.pre_check)
         else:
             result = write.update_node_locked(self.vault,
                 **request, _before_write=self.prepare, _legacy_raw=legacy_raw,
                 _raw_summary=raw_summary,
-                _stamp=job["stamp"] if job else None, _seen=_seen)
+                _stamp=job["stamp"] if job else None, _seen=_seen,
+                _extra_errs=self.sel_errs, _pre_check=self.pre_check)
         if self.job is None:
             raise write.WriteError("no retained body was written")
         return result
@@ -751,10 +834,12 @@ def _execute(vault: Vault, operation: str, distill: dict, request: dict, *,
             result["distillation"] = _brief(result["distillation"])
             return result
         if job:
-            selection = job["sources"], job["hub"], job["target"]["before_hash"]
+            selection, target_valid, sel_errs = (job["sources"], job["hub"], job["target"]["before_hash"]), True, []
         else:
-            selection = _new_selection(vault, operation, distill, request, idx)
-        run = _Distilling(vault, operation, key, binding, job, idx, selection)
+            sources, hub, sel_hash, target_valid, sel_errs = _new_selection_collect(vault, operation, distill, request, idx)
+            selection = (sources, hub, sel_hash)
+        run = _Distilling(vault, operation, key, binding, job, idx, selection,
+                          sel_errs=sel_errs, target_valid=target_valid)
         try:
             result, receipt = run.write(request, _seen)
         except Exception as e:      # 격리: 작업이 서 있으면 실패를 영수증에 적는다 — 저장됐는지는 아래에서 파일로 다시 본다

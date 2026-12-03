@@ -168,6 +168,14 @@ def _evidence(sub) -> None:
     q.add_argument("--apply", action="store_true", help="계획대로 옮기고 이행 기록을 남긴다")
 
 
+_HELP_EPILOG = """명령 계층 (모든 하위 명령은 그대로 유지됩니다):
+  일상 핵심:      doctor, status, search, view, search-index, validate, rechecks, rename, update
+  보호·통치:      protect, unprotect, approve, revert, validators, roots, routing, check
+  작업·자동화:    tidy, growth, organization, integration, fork, sm
+  이행·유지보수:  raw migrate, evidence migrate, store-reconcile, release
+"""
+
+
 def build_parser() -> argparse.ArgumentParser:
     """`osk`의 명령 정본 — 파서 구성만 떼어 둔다. 명령을 더하는 순서가 `osk --help`의 순서다.
 
@@ -176,7 +184,11 @@ def build_parser() -> argparse.ArgumentParser:
     빠졌다 — `DELEGATED`의 두 항목은 들여쓰기가 달라 **하나도 걸리지
     않았다**(실측). 명령이 무엇인지 아는 것은 파서이므로 파서에게 묻는다.
     """
-    ap = argparse.ArgumentParser(prog="osk")
+    ap = argparse.ArgumentParser(
+        prog="osk",
+        epilog=_HELP_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("validate", help="검증기 수트 전체 실행")
     sub.add_parser("status", help="체계 현황")

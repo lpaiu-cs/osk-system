@@ -347,7 +347,7 @@ def reference_feedback(vault: Vault, path, meta, body, idx, previous=None) -> di
             **title_date_feedback(vault, path.stem, body, today)}
 
 
-def cas(path: Path, expect_hash: str | None, body_given: bool) -> None:
+def cas(path: Path, expect_hash: str | None, body_given: bool, *, current_hash: str | None = None) -> None:
     """CAS는 **본문 전체 치환**에 결속한다 (Mechanism §6-2 4항). 서명이
     폐지됐으므로 부분 변경(엣지 델타·summary)에는 expect_hash를 요구하지
     않는다 — 보호영역의 승인/반려는 별도 표면(대화형 단말)의 일이다.
@@ -376,6 +376,7 @@ def cas(path: Path, expect_hash: str | None, body_given: bool) -> None:
              "— 해시가 필요 없다. `read_node(view=고칠 문장)`이 그 자리를 앞뒤 문단째 "
              "주고, 그 `body`가 곧 `old_text`다. 전문을 통째로 갈아야 하면 `read_node`로 지금 "
              "본문을 읽고 그 응답의 `hash`를 그대로 넣어라."])
-    if expect_hash and sha256_file(path) != expect_hash:
+    actual = current_hash if current_hash is not None else sha256_file(path)
+    if expect_hash and actual != expect_hash:
         raise WriteError(
             "그 사이 노드가 변경됐다 — 다시 읽고 재시도하라 (CAS 불일치)")

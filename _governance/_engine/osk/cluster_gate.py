@@ -133,6 +133,39 @@ def _write_ack(vault: Vault, d: dict) -> None:
         pass        # 표식을 못 남겨도 쓰기를 막지 않는다 — 1차 거부가 반복될 뿐
 
 
+def validate_new_cluster(vault: Vault, dest: str, dest_dir: Path | None) -> tuple[bool, list[str], str | None]:
+    """신설 군집 경로의 순수 사전 검사 — ACK나 디렉터리를 건드리지 않고 `(top_level, errs, primary)`를 낸다."""
+    if dest_dir is None:
+        msg = f"군집 경로가 vault를 벗어난다: {dest}"
+        return False, [msg], msg
+    if dest_dir.exists() and not dest_dir.is_dir():
+        msg = f"군집 경로에 이미 일반 파일이 있다: {dest}"
+        return False, [msg], msg
+    parent = dest_dir.parent.resolve()
+    space_roots = {(vault.root / vault.scope).resolve(), (vault.root / vault.domain).resolve(),
+                   (vault.root / vault.person).resolve()}
+    top_level = parent in space_roots
+    errs: list[str] = []
+    primary: str | None = None
+    if not top_level and not placement.hub_file(parent):
+        msg = (f"선언되지 않은 군집이다: {dest}. 신설은 Space 루트 바로 아래이거나 "
+               f"**허브가 있는 군집 안**이어야 한다(Mechanism §1 2항 · 시행령 §3 7항). "
+               f"`{parent.name}`에 먼저 동명 허브 노드를 만들면 그 안에 분화할 수 "
+               f"있다. 지금 쓸 수 있는 군집: {', '.join(cluster_names(vault)) or '없음'}")
+        primary = msg
+        errs.append(msg)
+    try:
+        require_node_cluster(placement.space_of(vault, dest_dir / "x.md"), dest)
+    except WriteError as e:
+        primary = primary or str(e)
+        errs.extend(e.violations)
+    name_errs = title_errors(dest_dir.name)
+    if name_errs:
+        primary = primary or "군집 이름 부적격 — 이름이 곧 디렉토리명이다"
+        errs.extend(name_errs)
+    return top_level, list(dict.fromkeys(errs)), primary
+
+
 def new_cluster_gate(vault: Vault, dest: str, dest_dir: Path | None, doing: str) -> Path:
     """선언되지 않은 군집 — **2단계 확인 관문** (Mechanism §6-2 3항).
 
@@ -145,29 +178,9 @@ def new_cluster_gate(vault: Vault, dest: str, dest_dir: Path | None, doing: str)
     통과하면 디렉토리를 만들어 돌려준다. 이후 검사(동명 등)가 거부해 빈
     디렉토리가 남을 수 있는데, git은 빈 디렉토리를 추적하지 않으므로
     무해하고 다음 시도에서는 선언된 군집으로 보인다."""
-    if dest_dir is None:
-        raise WriteError(f"군집 경로가 vault를 벗어난다: {dest}")
-    # 신설이 설 수 있는 자리는 둘이다 — Space 루트 바로 아래(최상위 군집),
-    # 그리고 **이미 선언된 군집 안**(하위 군집). 뒤엣것이 시행령 §3 7항의
-    # 분화다: 한 허브가 지는 주제가 갈리면 하위 허브로 분화하고 상위 허브는
-    # 하위 허브를 참조한다. 구판은 하위를 막았고, 그래서 규범에 있는 분화를
-    # 표면으로 수행할 길이 없었다.
-    parent = dest_dir.parent.resolve()
-    roots = {(vault.root / vault.scope).resolve(), (vault.root / vault.domain).resolve(),
-             (vault.root / vault.person).resolve()}
-    top_level = parent in roots
-    if not top_level and not placement.hub_file(parent):
-        raise WriteError(
-            f"선언되지 않은 군집이다: {dest}. 신설은 Space 루트 바로 아래이거나 "
-            f"**허브가 있는 군집 안**이어야 한다(Mechanism §1 2항 · 시행령 §3 7항). "
-            f"`{parent.name}`에 먼저 동명 허브 노드를 만들면 그 안에 분화할 수 "
-            f"있다. 지금 쓸 수 있는 군집: {', '.join(cluster_names(vault)) or '없음'}")
-    # 확인 표식·디렉토리를 남기기 **전에** 자리를 본다 — 노드 자리가 아닌 곳
-    # (`_misc`·`.notes`)은 물어볼 것도 없이 거부다.
-    require_node_cluster(placement.space_of(vault, dest_dir / "x.md"), dest)
-    name_errs = title_errors(dest_dir.name)
-    if name_errs:
-        raise WriteError("군집 이름 부적격 — 이름이 곧 디렉토리명이다", name_errs)
+    top_level, errs, primary = validate_new_cluster(vault, dest, dest_dir)
+    if errs:
+        raise WriteError(primary or errs[0], errs)
     # 하위 군집에는 **2단계 확인을 붙이지 않는다.** 관문의 일은 "이거 신설인데
     # 맞습니까"를 한 번 묻는 것인데, 하위 군집은 그 물음의 답이 이미 나와 있다 —
     # 부모 허브가 존재한다는 것이 그 갈래를 사용자가 안다는 증거이고, 분화는

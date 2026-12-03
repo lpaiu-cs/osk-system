@@ -88,11 +88,22 @@ def _cached(db, digest):
     return vectors
 
 
+def doc_preview(summary, body: str) -> str:
+    """Embedding input preview shared by `VectorIndex` and the persistent lexical index."""
+    return (str(summary or "").strip() or body.strip())[:500]
+
+
+def doc_text(title: str, summary, body: str) -> str:
+    """Exact document text hashed and embedded for `VectorIndex`."""
+    return title + "\n" + doc_preview(summary, body)
+
+
 def _doc_records(paths):
     docs = []
     for title, _, node in sorted(paths, key=lambda item: item[0]):
-        preview = str(node.meta.get("summary") or "").strip() or node.body.strip()
-        text = title + "\n" + preview[:500]
+        text = node.vec_text if hasattr(node, "vec_text") else doc_text(
+            title, node.meta.get("summary"), node.body
+        )
         docs.append((title, hashlib.sha256(text.encode()).digest(), text))
     return docs
 

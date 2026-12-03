@@ -177,7 +177,7 @@ v4가 더는 읽지 않는 배치와 옮기는 법이 있다.
 시작한다(새 태그는 [릴리스 페이지](https://github.com/lpaiu-cs/osk-system/releases)에 있다):
 
 ```bash
-git clone --branch v6.2.0 https://github.com/lpaiu-cs/osk-system.git my-osk-vault
+git clone --branch v6.2.1 https://github.com/lpaiu-cs/osk-system.git my-osk-vault
 cd my-osk-vault
 git switch -c main
 python _governance/_engine/scripts/setup.py --interactive
@@ -272,7 +272,7 @@ Kiro는 현재 세션의 9·15턴에 통합한다.
 - **교차언어·의미 변주 하이브리드 검색** ([`benchmarks/search_paraphrase.py`](benchmarks/search_paraphrase.py), [`results/search-paraphrase-20261202.json`](benchmarks/results/search-paraphrase-20261202.json)): 공개 26노드 한국어 예제 vault에서 선택적 로컬 `bge-m3` 하이브리드 검색이 영어→한국어 질의를 `0/2`(BM25)에서 `2/2`(모두 1위)로 끌어올렸고, 무관 대조군 `3/3`은 모두 `0건`으로 차단했다(warm MCP `35–92 ms`).
 - **고정 과업 표면 기준선** ([`benchmarks/task_baseline.py`](benchmarks/task_baseline.py), [v6.1 계획과 잰 수](docs/v6.1-milestones.md)): 7개 고정 과업 21회 중 `20/21` 완료(쓰기 과업 `15/15`가 `cite_round`로 인용 기록, 말해 주지 않은 규약 회상 `24/26` 도달; 앞선 무관 30턴 뒤에는 에이전트가 검색을 건너뛰어 `0/3`으로 하락).
 - **실운영 섀도 회상 측정** ([`benchmarks/recall_shadow.py`](benchmarks/recall_shadow.py), Claude Code 전사 376개·노드 2,431개): 에이전트 검색은 상위 8건 **69.4%**(1위 **60%**, 상위 3건 **85%**, 상위 300건 **97%**), 사용자의 말을 그대로 쓴 첫 사용 노드 검색은 **25.0%**(직전 에이전트 응답 결합 시 **30.9%**).
-- **색인 지연 측정** ([`docs/performance-index.md`](docs/performance-index.md), [`results/index-20260922.csv`](benchmarks/results/index-20260922.csv)): 합성 5,000 / 25,000노드에서 warm `read_node` `16.8 / 74.1 ms`, warm `search` `32.9 / 179.5 ms`; 프로세스별 첫 검색 BM25 구축은 `1.97 / 14.70초`로 남아 있다.
+- **색인 지연 측정** ([`docs/performance-index.md`](docs/performance-index.md), [`results/lexical-index-20261203.json`](benchmarks/results/lexical-index-20261203.json), [`results/index-20260922.csv`](benchmarks/results/index-20260922.csv)): 합성 5,000 / 25,000노드에서 로컬 지속 어휘 SQLite 색인(`.osk/search-lexical.sqlite3`, [#454](https://github.com/lpaiu-cs/osk-system/issues/454)) 적용 후 정상 cold `search` **147.5 / 787.5 ms**(기존 `2.09 / 11.02초` 대비 **14.2배 / 14.0배 단축**, 파싱 `0건`), 단일 노드 편집 뒤 `search` **198.0 / 977.6 ms**(파싱 `1건`), warm `search` `35.5 / 156.6 ms`, warm `read_node` `16.8 / 74.1 ms`, 프로세스 메모리(RSS) `205 / 746 MiB → 88 / 171 MiB`로 줄었다(최초 1회 구축 `2.33 / 12.92초`).
 - **아직 재지 않은 것**: 외부 표준 벤치마크(LoCoMo·LongMemEval·MemDev-Bench), 5,000노드 이상 대규모 또는 서버 DB 계열(Graphiti·Mem0)과의 다개월 코딩 코퍼스 교차 비교, 자율 성장의 장기 판단 개선 효과([이슈 #19](https://github.com/lpaiu-cs/osk-system/issues/19), 닫힌 [#20](https://github.com/lpaiu-cs/osk-system/issues/20)의 후속).
 
 ## 알려진 한계
@@ -301,7 +301,7 @@ Kiro는 현재 세션의 9·15턴에 통합한다.
 - **자율 성장은 실험 단계다.** 효과는 아직 측정 중이다
   ([이슈 #19](https://github.com/lpaiu-cs/osk-system/issues/19)·[#178](https://github.com/lpaiu-cs/osk-system/issues/178),
   초기 레버 실측은 닫힌 [#20](https://github.com/lpaiu-cs/osk-system/issues/20)).
-- **통치 문서는 한국어로만 제공된다.** ([docs/FORMAT.md](docs/FORMAT.md)가 디스크 배치·노드 계약·대장·승인 저장소·MCP 표면에 대한 영문 해설을 제공한다.)
+- **통치 문서 정본은 한국어로 제공된다.** ([docs/GOVERNANCE-SUMMARY.md](docs/GOVERNANCE-SUMMARY.md)가 영문 1페이지 통치 요약, [docs/OPERATING.md](docs/OPERATING.md)가 영문 핵심 운용·문제 해결 안내, [docs/FORMAT.md](docs/FORMAT.md)가 디스크 배치·노드 계약·대장·승인 저장소·MCP 표면에 대한 영문 해설을 제공한다.)
 
 ## Governance
 
@@ -365,8 +365,10 @@ v5.7.0은 내지 않았다 — [그 계획](docs/v5.7-milestones.md)의 항목�
 ([계획과 잰 수](docs/v6.1-milestones.md)). v6.2.0은 선택적 로컬 의미 검색(`osk search-index`),
 세션 시작 적응형 지식 지도(MOC)와 허브 미리보기, 노드·하위 군집 개명(`rename_node`·`move_cluster`)과
 반자동 허브 링크 정리, 관측 날짜 자동 정렬·포크 사본 거르기·상시 계측, MCP 표면 인체공학 개선,
-Antigravity `agy` 백그라운드 대화 검토를 더했다([판 올리기](docs/UPGRADING.ko.md)). 남은 후속 과제 —
-쓰이지 않는 제도 줄이기, 프로젝트 사이의 재사용, 지속 색인과 외부 회상 검증 — 는
+Antigravity `agy` 백그라운드 대화 검토를 더했다([판 올리기](docs/UPGRADING.ko.md)). v6.2.1은
+로컬 지속 어휘 BM25 색인(`.osk/search-lexical.sqlite3`, #454), 표면 자동 정규화·일괄 검증·영문 핵심 문서(#455),
+Codex Desktop·Local Work 호환 수정(#456)을 더했다. 남은 후속 과제 —
+쓰이지 않는 제도 줄이기, 프로젝트 사이의 재사용, 외부 회상 검증 — 는
 [v6 계열 로드맵](docs/v6-roadmap.md)에 있다.
 
 ## License

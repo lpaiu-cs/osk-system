@@ -5,7 +5,7 @@
  },
  "totals": {
   "upward_imports": 0,
-  "lazy_imports": 23,
+  "lazy_imports": 22,
   "two_module_cycles": 0,
   "tangled_modules": 0,
   "private_access": 0,
@@ -14,10 +14,10 @@
   "broad_except": 0,
   "boundary_excepts": 43,
   "isolated_excepts": 44,
-  "oversize_functions": 102,
-  "excess_lines": 758,
-  "excess_branches": 840,
-  "late_loads": 1
+  "oversize_functions": 100,
+  "excess_lines": 708,
+  "excess_branches": 804,
+  "late_loads": 0
  },
  "upward_imports": {},
  "lazy_imports": {
@@ -25,7 +25,6 @@
   "osk.doctor": 2,
   "osk.evidence": 1,
   "osk.growth": 1,
-  "osk.harness": 1,
   "osk.node_moves": 1,
   "osk.raw": 2,
   "osk.response_growth": 2,
@@ -232,8 +231,8 @@
    17
   ],
   "osk.native_cli:resolve": [
-   52,
-   35
+   38,
+   24
   ],
   "osk.node_checks:check_edges": [
    50,
@@ -431,14 +430,6 @@
    70,
    40
   ],
-  "osk.write:create_node_locked": [
-   99,
-   26
-  ],
-  "osk.write:update_node_locked": [
-   71,
-   29
-  ],
   "scripts.hooks.claude_session_start:_checkout_cached": [
    29,
    20
@@ -485,9 +476,7 @@
   ]
  },
  "late_loads": {
-  "mcp_server": [
-   "osk.harness -> osk.native_cli"
-  ],
+  "mcp_server": [],
   "sync_daemon": []
  }
 }
