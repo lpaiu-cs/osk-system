@@ -1215,7 +1215,7 @@
  },
  "mcp_tools": {
   "search": {
-   "description": "query로 전 Space 검색(인용 기록·Workbench 제외). summary=요약, title=조회명(name, 옛 주장일 수 있음). 판단·인용 전 read_node.",
+   "description": "query로 전 Space 검색(인용·Workbench 제외). summary=1줄 요약, title=name(옛 주장 가능). 규칙 적용·판단·인용 전 read_node 필수.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -1323,7 +1323,7 @@
    }
   },
   "overview": {
-   "description": "구조 조망. **첫 쓰기 전에 한 번** 부른다. `clusters`=허브 있는 군집 경로\n(`create_node.space`), `open_cases`=`conflicts` 사건 번호,\n`broken`=검색에서 빠진 파손 파일. `session`을 주면 결속 `bindings`(scopes·primary)와\n주된 scope `session_scope`도 반환한다.\n`include`=훅 `[osk 접음]` 줄이 알려 준 블록 → `included`.",
+   "description": "구조 조망. 첫 쓰기 전 1회(단순 조회는 search부터). clusters=허브 군집 경로(create_node.space),\nopen_cases=conflicts 사건 번호, broken=파손 파일. session 지정 시 bindings·session_scope 반환.\ninclude=훅 `[osk 접음]` 블록→included.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -1378,7 +1378,7 @@
       "type": "string"
      },
      "drafter": {
-      "pattern": "^[a-z][a-z0-9.\\-]{0,39}$",
+      "pattern": "^\\s*[A-Za-z][A-Za-z0-9.\\-]{0,39}\\s*$",
       "type": "string"
      },
      "session": {
@@ -1649,7 +1649,7 @@
    }
   },
   "cite_round": {
-   "description": "근거로 쓸 원본 턴 하나를 남긴다. conversation=훅이 준 <하네스>/<대화 ID>.\nquote(사용자 발화 일부)·turn(ID, -1=최신)으로 고르면 엔진이 발화를 옮긴다 —\n전문을 보내지 않는다. note=요지, user=원본 없을 때만. 같은 턴은 같은 round_ref.\ncoordinate=관측 줄 좌표.",
+   "description": "근거 원본 턴 1건을 남긴다. conversation=훅 <하네스>/<대화 ID>.\nquote(발화 일부)·turn(ID, -1=최신)으로 지정(전문 전송 금지). note=요지, user=원본 없을 때만.\ncoordinate=좌표, observation_line=관측 줄 양식.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {

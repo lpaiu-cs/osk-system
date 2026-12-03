@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import ctypes
 import errno
 import time
 
@@ -17,10 +18,33 @@ try:
     import fcntl
     _WINDOWS = False
 except ModuleNotFoundError:      # Windows
+    from ctypes import wintypes
     import msvcrt
     _WINDOWS = True
 
 _REGION = 1      # 선두 1바이트 — 잠금 참여자 전원이 공유하는 관례 구간
+_LOCKFILE_FAIL_IMMEDIATELY = 0x1
+_LOCKFILE_EXCLUSIVE_LOCK = 0x2
+
+if _WINDOWS:
+    class _OVERLAPPED(ctypes.Structure):
+        _fields_ = [
+            ("Internal", ctypes.c_void_p), ("InternalHigh", ctypes.c_void_p),
+            ("Offset", wintypes.DWORD), ("OffsetHigh", wintypes.DWORD),
+            ("hEvent", wintypes.HANDLE),
+        ]
+
+    _K32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _K32.LockFileEx.argtypes = [
+        wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD,
+        wintypes.DWORD, wintypes.DWORD, ctypes.POINTER(_OVERLAPPED),
+    ]
+    _K32.LockFileEx.restype = wintypes.BOOL
+    _K32.UnlockFileEx.argtypes = [
+        wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD,
+        wintypes.DWORD, ctypes.POINTER(_OVERLAPPED),
+    ]
+    _K32.UnlockFileEx.restype = wintypes.BOOL
 
 # 재시도해도 되는 실패는 **경합뿐**이다. `msvcrt.locking`은 잘못된 fd·인자로도
 # 실패하는데(실측: 닫힌 fd → EBADF 9, 음수 nbytes → EINVAL 22), 그것까지 다시
@@ -71,3 +95,29 @@ def unlock(f) -> None:
         msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, _REGION)
     finally:
         f.seek(pos)
+
+
+def lock_rw(f, *, exclusive: bool = False, blocking: bool = True) -> None:
+    """공유(reader) / 배타(writer) 파일 잠금 — POSIX `flock` 및 Windows `LockFileEx`."""
+    if not _WINDOWS:
+        flags = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
+        if not blocking:
+            flags |= fcntl.LOCK_NB
+        fcntl.flock(f, flags)
+        return
+    flags = _LOCKFILE_EXCLUSIVE_LOCK if exclusive else 0
+    if not blocking:
+        flags |= _LOCKFILE_FAIL_IMMEDIATELY
+    ov = _OVERLAPPED()
+    if not _K32.LockFileEx(msvcrt.get_osfhandle(f.fileno()), flags, 0, _REGION, 0, ctypes.byref(ov)):
+        err = ctypes.get_last_error()
+        raise OSError(errno.EACCES, f"LockFileEx failed (winerr={err})")
+
+
+def unlock_rw(f) -> None:
+    """`lock_rw`로 건 공유/배타 잠금을 푼다."""
+    if not _WINDOWS:
+        fcntl.flock(f, fcntl.LOCK_UN)
+        return
+    ov = _OVERLAPPED()
+    _K32.UnlockFileEx(msvcrt.get_osfhandle(f.fileno()), 0, _REGION, 0, ctypes.byref(ov))

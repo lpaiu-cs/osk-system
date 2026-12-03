@@ -1,0 +1,58 @@
+{
+  "measured_at": "2026-12-02",
+  "release": "v6.2.0",
+  "commit": "741b1bef",
+  "fixture": "benchmarks/task_fixture.json (26 nodes)",
+  "environment": "Windows 11, local Ollama 127.0.0.1:11434, Python 3.12 (.venv)",
+  "command": "python benchmarks/search_paraphrase.py",
+  "index": {
+    "model": "bge-m3:latest",
+    "digest": "7907646426070047a77226ac3e684fbbe8410524f7b4a74d02837e43f2146bab",
+    "documents": 26,
+    "embedded": 26
+  },
+  "bm25_cli": {
+    "ko_exact_title": {"kind": "exact", "count": 8, "rank": 1, "ms": 335.8},
+    "en_413_1": {"kind": "cross_en", "count": 0, "rank": null, "ms": 336.5},
+    "en_413_2": {"kind": "cross_en", "count": 0, "rank": null, "ms": 431.6},
+    "ko_para_noshow": {"kind": "para_ko", "count": 8, "rank": 1, "ms": 323.4},
+    "ko_para_staging": {"kind": "para_ko", "count": 8, "rank": 1, "ms": 326.7},
+    "ko_para_retry": {"kind": "para_ko", "count": 6, "rank": 2, "ms": 324.5},
+    "neg_en_weather": {"kind": "negative", "count": 0, "rank": null, "ms": 324.4},
+    "neg_en_pasta": {"kind": "negative", "count": 0, "rank": null, "ms": 317.6},
+    "neg_ko_quantum": {"kind": "negative", "count": 0, "rank": null, "ms": 326.4}
+  },
+  "bm25_mcp": {
+    "ko_exact_title": {"kind": "exact", "count": 8, "rank": 1, "ms": 69.6},
+    "en_413_1": {"kind": "cross_en", "count": 0, "rank": null, "ms": 8.8},
+    "en_413_2": {"kind": "cross_en", "count": 0, "rank": null, "ms": 8.2},
+    "ko_para_noshow": {"kind": "para_ko", "count": 8, "rank": 1, "ms": 8.7},
+    "ko_para_staging": {"kind": "para_ko", "count": 8, "rank": 1, "ms": 10.5},
+    "ko_para_retry": {"kind": "para_ko", "count": 6, "rank": 2, "ms": 8.7},
+    "neg_en_weather": {"kind": "negative", "count": 0, "rank": null, "ms": 7.8},
+    "neg_en_pasta": {"kind": "negative", "count": 0, "rank": null, "ms": 8.3},
+    "neg_ko_quantum": {"kind": "negative", "count": 0, "rank": null, "ms": 8.1}
+  },
+  "hybrid_cli": {
+    "ko_exact_title": {"kind": "exact", "count": 8, "rank": 1, "ms": 384.1},
+    "en_413_1": {"kind": "cross_en", "count": 1, "rank": 1, "ms": 379.2},
+    "en_413_2": {"kind": "cross_en", "count": 6, "rank": 1, "ms": 383.0},
+    "ko_para_noshow": {"kind": "para_ko", "count": 8, "rank": 1, "ms": 357.6},
+    "ko_para_staging": {"kind": "para_ko", "count": 8, "rank": 1, "ms": 418.5},
+    "ko_para_retry": {"kind": "para_ko", "count": 8, "rank": 2, "ms": 404.0},
+    "neg_en_weather": {"kind": "negative", "count": 0, "rank": null, "ms": 372.9},
+    "neg_en_pasta": {"kind": "negative", "count": 0, "rank": null, "ms": 390.9},
+    "neg_ko_quantum": {"kind": "negative", "count": 0, "rank": null, "ms": 367.4}
+  },
+  "hybrid_mcp": {
+    "ko_exact_title": {"kind": "exact", "count": 8, "rank": 1, "ms": 156.3},
+    "en_413_1": {"kind": "cross_en", "count": 1, "rank": 1, "ms": 74.2},
+    "en_413_2": {"kind": "cross_en", "count": 6, "rank": 1, "ms": 62.6},
+    "ko_para_noshow": {"kind": "para_ko", "count": 8, "rank": 1, "ms": 77.8},
+    "ko_para_staging": {"kind": "para_ko", "count": 8, "rank": 1, "ms": 73.8},
+    "ko_para_retry": {"kind": "para_ko", "count": 8, "rank": 2, "ms": 82.1},
+    "neg_en_weather": {"kind": "negative", "count": 0, "rank": null, "ms": 35.4},
+    "neg_en_pasta": {"kind": "negative", "count": 0, "rank": null, "ms": 58.5},
+    "neg_ko_quantum": {"kind": "negative", "count": 0, "rank": null, "ms": 91.7}
+  }
+}

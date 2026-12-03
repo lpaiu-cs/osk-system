@@ -28,8 +28,10 @@
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
   <a href="docs/GETTING-STARTED.md">Getting started</a> ·
+  <a href="docs/OPERATING.md">Operating guide</a> ·
   <a href="#how-knowledge-grows">How it grows</a> ·
-  <a href="docs/SETUP.md">Setup guide</a> ·
+  <a href="#benchmarks-and-measured-evidence">Benchmarks</a> ·
+  <a href="docs/SETUP.md">Setup guide (KO)</a> ·
   <a href="#governance">Design &amp; governance</a>
 </p>
 
@@ -76,9 +78,9 @@ The constitution defines the system in its first sentence:
 
 | What you need | How osk-system does it |
 |---|---|
-| Context that carries into the next conversation | Each session starts with the project's shared memory loaded; the agent searches and reads nodes as needed |
+| Context that carries into the next conversation | Each session starts with the project's shared memory and an adaptive knowledge map (MOC); the agent searches and reads nodes as needed |
 | Knowledge that grows instead of scattering | The same claim updates its existing node; new knowledge grows by connecting to what is already there |
-| Recall you can trace | From a node to its source nodes and to specific conversation rounds |
+| Recall you can trace | From a node to its source nodes and to specific conversation rounds, via lexical BM25 or opt-in local hybrid semantic search |
 | Memory people can read and edit | Local Markdown files, an Obsidian graph, and optional Git synchronization |
 
 ## How knowledge grows
@@ -104,8 +106,9 @@ hooks prompt it.
    afterwards and splits into branches as the topic grows. Knowledge used beyond
    one project is distilled again into Domain (by a scheduled run or on request).
 4. **Recall.** When the next session starts, the project's shared memory (scope
-   memory) is loaded into context, and the agent searches and reads nodes and
-   their evidence.
+   memory) and an adaptive knowledge map (MOC) are loaded into context, and the
+   agent searches (lexical BM25, or hybrid with opt-in local `bge-m3` vectors)
+   and reads nodes and their evidence.
 5. **Recheck.** When evidence changes, the nodes that cite it become recheck
    candidates, and the effect spreads along the citations.
 
@@ -155,10 +158,15 @@ not knowledge the system organizes.
 
 ## The stack
 
-A Python engine exposes MCP tools over stdio, stores knowledge in Markdown,
-and retrieves it with BM25. Obsidian is an optional way to explore the graph;
-Git synchronization is opt-in. Capture and periodic-review adapters currently
-support **Codex, Claude Code, Kiro and Antigravity**. See the
+A Python engine exposes 13 MCP tools over stdio and stores knowledge in plain
+Markdown files. Retrieval uses **character-bigram BM25** (weighted by recency,
+dependency centrality, and scope locality) by default, with **opt-in local
+hybrid semantic search** (`osk search-index` via local Ollama `bge-m3:latest`,
+1024-dim vectors cached in `.osk/search-vectors.sqlite3`, RRF fusion with a
+`0.42` cosine floor and automatic lexical fallback — zero external API calls).
+Obsidian is an optional way to explore the graph; Git synchronization is opt-in.
+Capture and periodic-review adapters currently support **Codex, Claude Code,
+Kiro and Antigravity**. See the
 [runtime dependencies](_governance/_engine/requirements.txt).
 
 ## Quick start
@@ -298,6 +306,18 @@ execution, and failure fallbacks.
 
 </details>
 
+## Benchmarks and measured evidence
+
+Reproducible scripts and recorded measurements live in [benchmarks/README.md](benchmarks/README.md).
+All figures below are self-measured under stated scope limits:
+
+- **5-arm comparative memory benchmarks (v1 720 runs + Astra-designed v2 400 runs across two independent worlds up to 1,536 nodes)** ([`benchmarks/compare_memory.py`](benchmarks/compare_memory.py), [`benchmarks/compare_v2.py`](benchmarks/compare_v2.py), [`results/compare-v2-20261202.json`](benchmarks/results/compare-v2-20261202.json), Claude Code `sonnet-5-5` & Codex `gpt-5.6-sol`, identical local `bge-m3:latest`): at **1,536 Multi-Scope nodes** with lexical traps, conflicts, and `ABSENT` controls (`no-memory` content `0.0%` on both hosts), `osk-hybrid` on Claude reached `30/32 PASS` at `$0.0691/PASS` (`2.29M` tokens, `369.3 s`) — **2.67× cheaper** and **63.6% fewer tokens** than `basic-memory 1.0.0` (`28/32`, `$0.1847/PASS`, `6.30M` tokens, failed `F3` 0/2) and **2.62× cheaper** than 200-line-capped `native` (`31/32`, `$0.1810/PASS`, `5.82M` tokens, `695.5 s`); on Codex at 1,536 nodes, `osk-bm25` reached **32/32 (100%)** with `35.3%` fewer tokens than `basic-memory` (`31/32`, `W1 E4` timeout), while `C2` implicit capture exposed MCP write-contract friction on `W0` `osk-hybrid` and skipped writes on Claude MCP arms (tracked in [#455](https://github.com/lpaiu-cs/osk-system/issues/455); Codex USD unreported).
+- **Cross-lingual & paraphrase hybrid search** ([`benchmarks/search_paraphrase.py`](benchmarks/search_paraphrase.py), [`results/search-paraphrase-20261202.json`](benchmarks/results/search-paraphrase-20261202.json)): on the 26-node Korean harbor fixture, opt-in local `bge-m3` hybrid search lifted cross-lingual English queries from `0/2` (BM25) to `2/2` at rank 1 while keeping all `3/3` unrelated negative controls at `0` hits (warm MCP latency `35–92 ms`).
+- **Fixed-task surface baseline** ([`benchmarks/task_baseline.py`](benchmarks/task_baseline.py), [v6.1 milestones](docs/v6.1-milestones.md)): `20/21` completion across 7 fixed tasks (`15/15` write runs cited turns via `cite_round`; `24/26` on unprompted convention recall, dropping to `0/3` after 30 unrelated prelude turns when the agent stopped calling `search`).
+- **Live-vault shadow recall** ([`benchmarks/recall_shadow.py`](benchmarks/recall_shadow.py), 376 Claude Code transcripts, 2,431 nodes): agent-issued searches hit **69.4%** within top 8 (**60%** rank 1, **85%** top 3, **97%** top 300), vs. **25.0%** (`30.9%` with preceding reply) for raw user utterances on first-used nodes.
+- **Index latency** ([`docs/performance-index.md`](docs/performance-index.md), [`results/lexical-index-20261203.json`](benchmarks/results/lexical-index-20261203.json), [`results/index-20260922.csv`](benchmarks/results/index-20260922.csv)): at 5,000 / 25,000 synthetic nodes, with the persistent lexical SQLite cache (`.osk/search-lexical.sqlite3`, [#454](https://github.com/lpaiu-cs/osk-system/issues/454)), steady-state cold `search` runs in **147.5 / 787.5 ms** (`14.2×` / `14.0×` faster, `0` unchanged files parsed, down from `2.09 / 11.02 s`), single-node edit `search` runs in **198.0 / 977.6 ms** (`1` file parsed), warm `search` runs in `35.5 / 156.6 ms`, warm `read_node` runs in `16.8 / 74.1 ms`, and process RSS drops from `205 / 746 MiB` to **88 / 171 MiB** (one-time initial build `2.33 / 12.92 s`).
+- **Not yet measured**: external standard benchmarks (LoCoMo, LongMemEval, MemDev-Bench), comparative benchmarks at 5,000+ nodes or against server-DB memory systems (Graphiti, Mem0) on a shared multi-month coding corpus, and long-term autonomous growth impact ([issue #19](https://github.com/lpaiu-cs/osk-system/issues/19), follow-up to closed [#20](https://github.com/lpaiu-cs/osk-system/issues/20)).
+
 ## Known limitations
 
 - **Folders outside Git share by name.** The session key is the repository
@@ -326,8 +346,13 @@ execution, and failure fallbacks.
   refuses such a path before writing anything; `--harness` connects the other
   hosts.
 - **Autonomous growth is experimental.** Its effect is still being measured
-  ([issue #20](https://github.com/lpaiu-cs/osk-system/issues/20)).
-- **The governing documents are in Korean only.**
+  ([issue #19](https://github.com/lpaiu-cs/osk-system/issues/19) and
+  [#178](https://github.com/lpaiu-cs/osk-system/issues/178); initial lever
+  measurement in closed [#20](https://github.com/lpaiu-cs/osk-system/issues/20)).
+- **The governing documents are in Korean only.** ([docs/GOVERNANCE-SUMMARY.md](docs/GOVERNANCE-SUMMARY.md)
+  provides a 1-page English summary, [docs/OPERATING.md](docs/OPERATING.md) covers everyday CLI/MCP operations
+  and troubleshooting in English, and [docs/FORMAT.md](docs/FORMAT.md) provides an English non-normative commentary
+  covering the on-disk layout, node contract, ledgers, approval store, and MCP surface.)
 
 ## Governance
 
@@ -344,10 +369,11 @@ organized by the system.
 
 Read **Constitution → Bylaws → Mechanism**. Mechanism §3 (approval ledger) and
 §6-2 (external surface) specify the protected regions and MCP writes described above. These documents
-are currently in Korean; this README is an introduction, not a replacement for
-the governing text.
+are currently in Korean; this README and [docs/GOVERNANCE-SUMMARY.md](docs/GOVERNANCE-SUMMARY.md)
+are English orientations, not replacements for the governing text.
 
-[docs/FORMAT.md](docs/FORMAT.md) is an English, non-normative commentary on the
+[docs/OPERATING.md](docs/OPERATING.md) is the concise English operational and troubleshooting guide,
+and [docs/FORMAT.md](docs/FORMAT.md) is an English, non-normative commentary on the
 on-disk format that the Mechanism defines.
 
 Ratification is the user's explicit act in the canonical repository, fixed by
@@ -404,8 +430,9 @@ call changed, and the organization review runs in the daily run and looks only a
 node and sub-cluster rename (`rename_node`, `move_cluster`) with semi-automatic hub link cleanup,
 engine-aligned observation dates, fork-copy deduplication, routine worker metrics, MCP surface
 ergonomics improvements, and Antigravity background conversation review via `agy` CLI
-([upgrading](docs/UPGRADING.md)). What comes after — a measurement baseline, recall, cost, then
-simplification — is in the [v6 roadmap](docs/v6-roadmap.md) (in Korean).
+([upgrading](docs/UPGRADING.md)). Remaining work — simplification and governance
+trimming, cross-project reuse, persistent lexical indexing, and external recall
+validation — is tracked in the [v6 roadmap](docs/v6-roadmap.md) (in Korean).
 
 ## License
 
