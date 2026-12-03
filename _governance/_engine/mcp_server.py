@@ -38,7 +38,7 @@ from osk.harness import runs as hook_runs  # noqa: E402
 # 도구명이 모듈명을 가린다 — search와 같은 이유로 별칭 import.
 from osk import scope_memory as scope_memory_mod  # noqa: E402
 from osk import search as search_mod  # noqa: E402
-from osk.core import DRAFTER_RE, StaleEngineError, posix_rel, sha256_bytes  # noqa: E402
+from osk.core import StaleEngineError, posix_rel, sha256_bytes  # noqa: E402
 from osk.vault import Vault  # noqa: E402
 
 def _coerce_names(v):
@@ -59,7 +59,13 @@ Summary: TypeAlias = Annotated[
 ]
 # 훅이 호스트 한도 때문에 접은 블록(osk.hook_text) — overview가 돌려준다.
 HookSection: TypeAlias = Literal["tidy", "organization", "recovery"]
-Drafter: TypeAlias = Annotated[str, Field(pattern=DRAFTER_RE)]
+# 스키마는 서버 정규화(앞뒤 공백 제거 + 소문자화) 이전의 대문자·공백 입력도 통과시켜
+# 엄격한 JSON Schema 검증 클라이언트가 정규화 전에 거부하지 않게 한다(#455).
+DRAFTER_INPUT_RE = r"^\s*[A-Za-z][A-Za-z0-9.\-]{0,39}\s*$"
+Drafter: TypeAlias = Annotated[
+    str,
+    WithJsonSchema({"type": "string", "pattern": DRAFTER_INPUT_RE}),
+]
 
 mcp = FastMCP("osk-system")
 _searcher = None
@@ -239,7 +245,7 @@ SEARCH_FIRST = ("새 노드를 세우기 전에 그 주제로 search를 먼저 �
 @mcp.tool()
 def search(query: str, k: Annotated[int, Field(ge=1, le=50)] = 8,
            session: str | None = None) -> list[dict]:
-    """query로 전 Space 검색(인용 기록·Workbench 제외). summary=요약, title=조회명(name, 옛 주장일 수 있음). 판단·인용 전 read_node."""
+    """query로 전 Space 검색(인용·Workbench 제외). summary=1줄 요약, title=name(옛 주장 가능). 규칙 적용·판단·인용 전 read_node 필수."""
     # `session`의 결속 scope가 순위 자질이 된다(시행령 §8 3항 locality). 쓰는 법은 세션 시작
     # 문구가 가르치므로 설명에는 싣지 않는다(상주 예산, validate.SCHEMA_BUDGET).
     global _searched
@@ -475,11 +481,9 @@ def _hook_sections(session: str, include) -> dict:
 
 @mcp.tool()
 def overview(session: str | None = None, include: list[HookSection] | None = None) -> dict:
-    """구조 조망. **첫 쓰기 전에 한 번** 부른다. `clusters`=허브 있는 군집 경로
-    (`create_node.space`), `open_cases`=`conflicts` 사건 번호,
-    `broken`=검색에서 빠진 파손 파일. `session`을 주면 결속 `bindings`(scopes·primary)와
-    주된 scope `session_scope`도 반환한다.
-    `include`=훅 `[osk 접음]` 줄이 알려 준 블록 → `included`."""
+    """구조 조망. 첫 쓰기 전 1회(단순 조회는 search부터). clusters=허브 군집 경로(create_node.space),
+    open_cases=conflicts 사건 번호, broken=파손 파일. session 지정 시 bindings·session_scope 반환.
+    include=훅 `[osk 접음]` 블록→included."""
     idx = _idx()
     out = {
         "clusters": cluster_gate.cluster_names(_vault()),
@@ -663,10 +667,9 @@ def record_candidate(type: CandidateType,
 def cite_round(conversation: str, quote: str | None = None, turn: str | int | None = None,
                note: str | None = None, user: str | None = None,
                session: SkipJsonSchema[str | None] = None) -> dict:
-    """근거로 쓸 원본 턴 하나를 남긴다. conversation=훅이 준 <하네스>/<대화 ID>.
-    quote(사용자 발화 일부)·turn(ID, -1=최신)으로 고르면 엔진이 발화를 옮긴다 —
-    전문을 보내지 않는다. note=요지, user=원본 없을 때만. 같은 턴은 같은 round_ref.
-    coordinate=관측 줄 좌표."""
+    """근거 원본 턴 1건을 남긴다. conversation=훅 <하네스>/<대화 ID>.
+    quote(발화 일부)·turn(ID, -1=최신)으로 지정(전문 전송 금지). note=요지, user=원본 없을 때만.
+    coordinate=좌표, observation_line=관측 줄 양식."""
     return _guard(conversation_cite.cite, _vault(), conversation, quote, turn, note, user=user)
 
 

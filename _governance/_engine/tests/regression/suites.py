@@ -19,7 +19,7 @@ SUITE_SKIP = 77     # 격리 수트가 "환경 때문에 돌지 못했다"를 �
 IN_PROCESS = "프로세스 안 시험"
 MATRIX = "test_upgrade_matrix.py"
 # 전 셀 행렬을 나누는 몫의 수. 샤드 수보다 잘게 나눠야 다른 단위와 무게를 맞출 수 있다 — 무거운 격리 수트를
-# 받은 샤드는 행렬을 덜 받는다. 칸 수(83)를 넘으면 빈 몫이 생긴다.
+# 받은 샤드는 행렬을 덜 받는다. 칸 수보다 많으면 빈 몫이 생긴다.
 MATRIX_PARTS = 20
 
 # 프로세스 안 시험에서 떼어 따로 배분하는 갈래(시험 모듈 → 단위 이름). 프로세스 안 시험은 mini-vault 하나를
@@ -55,7 +55,7 @@ SECONDS = {
     "test_growth_status.py": (8, 5, 5), "test_space_layout.py": (5, 3, 3), "test_update_review.py": (5, 3, 3),
     "test_codex_forks.py": (4, 1, 1), "test_retrieval.py": (4, 2, 2), "test_architecture.py": (3, 4, 3),
     "test_hidden_raw.py": (3, 1, 1), "test_release_workflow.py": (2, 1, 1), "test_raw_view.py": (2, 2, 1),
-    "test_surface_ergonomics.py": (2, 1, 1), "test_surface_snapshot.py": (1, 1, 1),
+    "test_surface_ergonomics.py": (2, 1, 1), "test_search_lexical.py": (2, 1, 1), "test_surface_snapshot.py": (1, 1, 1),
     "test_transcript_fixtures.py": (1, 1, 1), "test_vault.py": (1, 1, 1), "test_task_baseline.py": (1, 1, 1),
     "test_recall_shadow.py": (1, 1, 1),
 }
@@ -199,7 +199,7 @@ def test_vault_subprocess():
     _suite("저장소 값: 한 프로세스에서 연 임시 저장소 둘이 섞이지 않는다", "test_vault.py")
 
 
-GROWTH_SUITES = ("test_distillation.py", "test_node_rename.py", "test_surface_ergonomics.py", "test_hub_and_cluster_moves.py", "test_integration.py", "test_codex_forks.py", "test_integration_recovery.py", "test_growth.py", "test_growth_daily.py", "test_growth_status.py", "test_response_growth.py", "test_retrieval.py", "test_organization.py", "test_hidden_raw.py", "test_raw_view.py", "test_space_layout.py", "test_update_review.py", "test_update_notice.py", "test_harness.py", "test_transcript_fixtures.py", "test_recall_shadow.py", "test_task_baseline.py", "test_setup.py", "test_services.py")
+GROWTH_SUITES = ("test_distillation.py", "test_node_rename.py", "test_surface_ergonomics.py", "test_hub_and_cluster_moves.py", "test_integration.py", "test_codex_forks.py", "test_integration_recovery.py", "test_growth.py", "test_growth_daily.py", "test_growth_status.py", "test_response_growth.py", "test_retrieval.py", "test_search_lexical.py", "test_organization.py", "test_hidden_raw.py", "test_raw_view.py", "test_space_layout.py", "test_update_review.py", "test_update_notice.py", "test_harness.py", "test_transcript_fixtures.py", "test_recall_shadow.py", "test_task_baseline.py", "test_setup.py", "test_services.py")
 
 
 def test_growth_loop_subprocesses():

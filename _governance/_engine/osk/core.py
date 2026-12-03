@@ -335,8 +335,12 @@ def mkdirs_durable(d: Path) -> list[Path]:
     return created
 
 
-def atomic_write(path: Path, data: bytes) -> None:
-    """원자 교체 + 내구화: 임시 파일 fsync → `os.replace` → **부모 디렉터리
+class TargetChangedError(OSError):
+    """최종 교체 직전 대상 파일의 해시가 예상 원본과 달라져 덮어쓰기를 중단했다."""
+
+
+def atomic_write(path: Path, data: bytes, *, expect_hash: str | None = None) -> None:
+    """원자 교체 + 내구화: 임시 파일 fsync → (선택적 `expect_hash` 재대조) → `os.replace` → **부모 디렉터리
     fsync**. 호출부가 이 뒤에 그 파일을 가리키는 대장 기록을 남기므로, 엔트리가
     기록보다 먼저 내구화돼야 전원 차단 뒤 '기록은 있는데 파일은 없는' 상태가
     생기지 않는다. 권한은 mkstemp 기본이다 — 기존 권한을 보존해야 하는 갱신은
@@ -356,6 +360,8 @@ def atomic_write(path: Path, data: bytes) -> None:
         # ponytail: 약 1초의 고정 재시도 — 그보다 오래 쥔 읽기에는 전처럼 실패한다. 실측되면
         # 엔진의 잠금 없는 커서 읽기(integration의 넷)를 상태 잠금 아래로 옮긴다.
         for wait in (0.01, 0.02, 0.05, 0.1, 0.2, 0.5, None):
+            if expect_hash is not None and (not path.is_file() or sha256_file(path) != expect_hash):
+                raise TargetChangedError(errno.EAGAIN, "target changed before replace", str(path))
             try:
                 os.replace(tmp, path)
                 break
@@ -367,6 +373,35 @@ def atomic_write(path: Path, data: bytes) -> None:
         if os.path.exists(tmp):
             os.unlink(tmp)
         raise
+    fsync_dir(path.parent)
+
+
+def atomic_create(path: Path, data: bytes, *, create_parents: bool = True) -> None:
+    """기존 파일을 절대 덮어쓰지 않고 불완전 파일도 노출하지 않는 단일 연산 생성(임시 파일 fsync → `os.link` → 부모 fsync).
+    대상이 이미 있으면 `FileExistsError`, 하드링크 미지원 FS는 최종 경로를 건드리기 전에 `OSError(ENOTSUP)`.
+    `create_parents=False`이면 검사를 마친 부모 디렉터리가 사라졌을 때 재생성하지 않고 `FileNotFoundError`를 낸다."""
+    if create_parents:
+        mkdirs_durable(path.parent)
+    elif not path.parent.is_dir():
+        raise FileNotFoundError(errno.ENOENT, "parent directory vanished", str(path.parent))
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        try:
+            os.link(tmp, path)
+        except (NotImplementedError, OSError) as exc:
+            if isinstance(exc, FileExistsError):
+                raise
+            no_link = {errno.EPERM, errno.EXDEV, getattr(errno, "ENOTSUP", errno.EOPNOTSUPP), errno.EOPNOTSUPP}
+            if isinstance(exc, NotImplementedError) or exc.errno in no_link:
+                raise OSError(errno.ENOTSUP, "atomic non-overwriting create unavailable", str(path)) from exc
+            raise
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
     fsync_dir(path.parent)
 
 

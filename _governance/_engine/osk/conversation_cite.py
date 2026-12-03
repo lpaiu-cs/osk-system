@@ -146,6 +146,9 @@ def _cite_meta(harness: str, owner: str, rid: str, source: str | None, agent: st
             meta["user_conversation"] = user_owner
     if tdate is not None:
         meta["turn_date"] = tdate
+    else:
+        # 원본 턴 날짜가 없는 호출자 제공 인용도 재사용 시 같은 관측 날짜를 유지한다.
+        meta["cited_date"] = core.now_kst()[:10]
     if by == "engine":
         # The words the engine copied: the same turn ID with other words is other evidence. A
         # caller's recollection is not the turn's words and does not decide that.
@@ -153,7 +156,7 @@ def _cite_meta(harness: str, owner: str, rid: str, source: str | None, agent: st
     return meta
 
 
-def _apply_reused(out: dict, kept: dict, by: str, meta: dict, tdate: str | None, note) -> None:
+def _apply_reused(out: dict, kept: dict, by: str, meta: dict, tdate: str | None, note) -> str | None:
     # The record is append-only: report what it holds, and what this read saw apart.
     out.update(user_by=kept.get("user_by"), agent_sha256=kept.get("agent_sha256"))
     kept_date = kept.get("turn_date") or tdate
@@ -168,6 +171,14 @@ def _apply_reused(out: dict, kept: dict, by: str, meta: dict, tdate: str | None,
         out["observed"] = seen
     if (note or "").strip():
         out["note_saved"] = False
+    return kept.get("cited_date")
+
+
+def _observation_line(out: dict, fallback_date: str | None = None) -> str:
+    """`# 관측` 절에 바로 복사해 넣을 수 있는 1줄 양식(#455).
+    원본 `turn_date`와 최초 인용 `cited_date`가 모두 없는 구버전 기록은 날짜 미상 자리를 표시한다."""
+    day = out.get("turn_date") or fallback_date or "<YYYY-MM-DD>"
+    return f"- {day} · `{out['coordinate']}` · 지지 — <보인 것>"
 
 
 def _cite(vault: Vault, p: Path, s: dict, harness: str, sid: str, quote, turn, note, session, space, user) -> dict:
@@ -212,8 +223,8 @@ def _cite(vault: Vault, p: Path, s: dict, harness: str, sid: str, quote, turn, n
         out["turn_date"] = tdate
     if result.get("supersedes"):
         out["supersedes"] = result["supersedes"]   # the turn's words changed since that citation
-    if out["reused"]:
-        _apply_reused(out, result["cited"], by, meta, tdate, note)
+    obs_fallback = _apply_reused(out, result["cited"], by, meta, tdate, note) if out["reused"] else meta.get("cited_date")
+    out["observation_line"] = _observation_line(out, obs_fallback)
     return out
 
 

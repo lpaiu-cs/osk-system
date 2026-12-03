@@ -31,11 +31,11 @@ CAS (Mechanism §6-2 4항): `expect_hash`는 **본문 전체 치환**에 결속�
 않는다. 거부 응답에 현재 해시를 담지 않는다 — 담으면 관측 증명이 연극이 된다.
 """
 from __future__ import annotations
-import re, unicodedata
+import os, re, unicodedata
 from pathlib import Path
 
-from .core import (ID_RE, ledger_append, ledger_read, mutation_lock, new_node_id, now_kst, posix_rel,
-                   resolve_in_root, sha256_bytes, sha256_file)
+from .core import (ID_RE, TargetChangedError, ledger_append, ledger_read, mutation_lock, new_node_id, now_kst,
+                   posix_rel, resolve_in_root, sha256_bytes, sha256_file)
 from . import (approvals, cluster_gate, contract, evictions, evidence, graph, node_checks, nodefile, prose, raw, rechecks,
                workspaces, placement)
 from .contract import as_list, stored_edges
@@ -146,24 +146,29 @@ def _unwired(vault: Vault, path: Path, idx) -> list[dict]:
     return out
 
 
-def _check_title_unique(dest_dir: Path, title: str, idx) -> None:
-    """전역 유일성과 이식성 키 충돌 검사 — 같은 이름·대소문자만 다른 이름이 군집에 섞이지 않게 한다."""
+def _title_unique_errors(dest_dir: Path | None, title: str, idx) -> list[str]:
+    """전역 유일성과 이식성 키 충돌 검사 — 위반 문구 목록을 돌려준다."""
     if title in idx.names:
-        raise WriteError(
-            f"같은 이름의 노드가 이미 있다: {title} — 생성하면 중복 후보가 된다")
+        return [f"같은 이름의 노드가 이미 있다: {title} — 생성하면 중복 후보가 된다"]
     pkey = portable_name_key(title)
     gclash = next((s for s in idx.names if portable_name_key(s) == pkey), None)
     if gclash is not None:
-        raise WriteError(
-            f"이식성 기준으로 같은 이름의 노드가 이미 있다: {gclash} — "
-            f"대소문자나 유니코드 정규화만 다른 이름은 NTFS·APFS에서 같은 "
-            f"경로가 된다. 한 군집으로 모이면 한쪽이 덮인다")
-    clash = name_collision(dest_dir, title)
-    if clash is not None:
-        raise WriteError(
-            f"같은 군집에 이미 있는 이름이다: {clash} — 대소문자나 유니코드 "
-            f"정규화만 다른 이름은 NTFS·APFS에서 **같은 경로**가 되어 그 기기의 "
-            f"체크아웃에서 충돌한다(한쪽만 남는다)")
+        return [f"이식성 기준으로 같은 이름의 노드가 이미 있다: {gclash} — "
+                f"대소문자나 유니코드 정규화만 다른 이름은 NTFS·APFS에서 같은 "
+                f"경로가 된다. 한 군집으로 모이면 한쪽이 덮인다"]
+    if dest_dir is not None and dest_dir.is_dir():
+        clash = name_collision(dest_dir, title)
+        if clash is not None:
+            return [f"같은 군집에 이미 있는 이름이다: {clash} — 대소문자나 유니코드 "
+                    f"정규화만 다른 이름은 NTFS·APFS에서 **같은 경로**가 되어 그 기기의 "
+                    f"체크아웃에서 충돌한다(한쪽만 남는다)"]
+    return []
+
+
+def _check_title_unique(dest_dir: Path, title: str, idx) -> None:
+    errs = _title_unique_errors(dest_dir, title, idx)
+    if errs:
+        raise WriteError(errs[0])
 
 
 def _sync_update_body(vault: Vault, n, name: str, body: str | None, old_text: str | None,
@@ -179,6 +184,11 @@ def _clean_summary(summary, raw_summary: bool = False):
     return summary.strip() if isinstance(summary, str) and not raw_summary else summary
 
 
+def _clean_drafter(drafter, raw_drafter: bool = False):
+    """앞뒤 공백과 대문자를 무손실 정규화한다(#455) — 예: `GPT-5` → `gpt-5`."""
+    return drafter.strip().lower() if isinstance(drafter, str) and not raw_drafter else drafter
+
+
 def _apply_summary(meta: dict, summary, raw_summary: bool = False) -> tuple[bool, str | None]:
     cleaned = _clean_summary(summary, raw_summary)
     if cleaned is not None and str(meta.get("summary")) != cleaned:
@@ -188,108 +198,190 @@ def _apply_summary(meta: dict, summary, raw_summary: bool = False) -> tuple[bool
     return False, None
 
 
+def _missing_dest_msg(vault: Vault, session: str | None) -> str:
+    bound_set = bindings(vault, session)["scopes"]
+    tail = ("이 세션은 일회성 작업 폴더라 결속하지 않는다 — 쓸 때마다 space를 준다"
+            if workspaces.is_one_off(vault, session) else
+            (f"이 프로젝트의 결속은 {', '.join(bound_set)}이지만 주된 scope가 없다 — "
+             f"쓸 때마다 space를 준다. 주된 scope의 지정은 대화 검토나 사용자가 한다"
+             if bound_set else
+             "session(훅이 준 프로젝트 키)도 함께 주면 그 scope가 결속에 더해진다. "
+             "주된 scope는 대화 검토의 소속 판정이나 사용자가 지정한다"))
+    return (f"착지가 정해지지 않았다 — space를 지정하라. "
+            f"지금 쓸 수 있는 군집: {', '.join(cluster_gate.cluster_names(vault)) or '없음'}. {tail}")
+
+
+def _has_md_file(dest_dir: Path) -> bool:
+    """대소문자 구분 파일시스템의 `.MD` 허브·노드도 함께 인식한다(Mechanism §1 4항)."""
+    if placement.hub_file(dest_dir) is not None:
+        return True
+    try:
+        with os.scandir(dest_dir) as it:
+            return any(placement.is_md(e.name) and e.is_file() for e in it)
+    except OSError:
+        return False
+
+
+def _empty_cluster_err(dest_dir: Path) -> str:
+    return (f"`{dest_dir.name}` 군집이 비어 있다. 먼저 군집과 동명의 "
+            f"허브 노드 `{dest_dir.name}`을(를) 만들어 이 군집이 무엇인지 "
+            f"서술하고(summary에는 '하위 군집' 같은 상투어 대신 하위 주제어를 적는다), 그 다음 이 노드를 만들어 허브에서 닿게 하라 "
+            f"(헌법 3조 8항 · 시행령 §3 6항)")
+
+
+def _check_cluster_entry(vault: Vault, dest: str, dest_dir: Path, title: str, idx) -> tuple[Path, tuple, list[str]]:
+    path = dest_dir / f"{title}.md"
+    kind = placement.space_of(vault, path)
+    errs: list[str] = []
+    try:
+        cluster_gate.require_node_cluster(kind, dest)
+    except WriteError as e:
+        errs.extend(e.violations)
+    if (title != dest_dir.name and "Workbench" not in dest_dir.parts
+            and not _has_md_file(dest_dir)):
+        errs.append(_empty_cluster_err(dest_dir))
+    errs.extend(_title_unique_errors(dest_dir, title, idx))
+    return path, kind, errs
+
+
+def _build_create_meta(vault: Vault, summary: str, drafter: str, edges: dict | None, idx, *,
+                       _identity=None, _legacy_raw: bool = False,
+                       _raw_summary: bool = False, _raw_drafter: bool = False) -> dict:
+    now = _identity["created"] if _identity else now_kst()
+    meta = {"id": _identity["id"] if _identity else new_node_id(),
+            "created": now, "updated": now, "author": "agent",
+            "drafter": _clean_drafter(drafter, _raw_drafter),
+            "summary": _clean_summary(summary, _raw_summary)}
+    for pred, tg in (edges or {}).items():
+        if pred not in contract.PREDICATES:
+            continue
+        clean = [t for t in as_list(tg) if isinstance(t, str) and t.strip()]
+        if clean:
+            meta[pred] = _as_links(vault, pred, _merge_edges(vault, [], clean, idx), legacy_raw=_legacy_raw)
+    return meta
+
+
+def _check_create_dest(
+    vault: Vault, title: str, title_errs: list[str], session: str | None, space: str | None, idx,
+) -> tuple[str | None, Path | None, Path, tuple | None, bool, list[str], str | None]:
+    bound = resolve_session(vault, session)
+    dest = space or (f"{vault.scope}/{bound}" if bound else None)
+    errs: list[str] = []
+    dest_dir, path, kind, primary, dir_valid = None, None, None, None, False
+    if not dest:
+        primary = _missing_dest_msg(vault, session)
+        errs.append(primary)
+    else:
+        dest_dir = resolve_in_root(vault, dest)
+        if dest_dir is not None and dest_dir.is_dir():
+            dir_valid = True
+            path, kind, dest_errs = _check_cluster_entry(vault, dest, dest_dir, title, idx)
+            errs.extend(dest_errs)
+        else:
+            top_level, new_errs, new_primary = cluster_gate.validate_new_cluster(vault, dest, dest_dir)
+            dir_valid = dest_dir is not None and not new_errs
+            errs.extend(new_errs)
+            primary = primary or new_primary
+            if not new_errs and not top_level and title != dest_dir.name and "Workbench" not in dest_dir.parts:
+                errs.append(_empty_cluster_err(dest_dir))
+            errs.extend(_title_unique_errors(None, title, idx))
+    safe_stem = title if not title_errs else "placeholder"
+    base_dir = dest_dir if dest_dir is not None else vault.root / vault.scope / "_check"
+    check_path = path if (path is not None and not title_errs) else base_dir / f"{safe_stem}.md"
+    return dest, dest_dir, check_path, kind, dir_valid, errs, primary
+
+
+def _collect_create_validation(
+    vault: Vault, title: str, summary: str, body: str, drafter: str,
+    session: str | None, space: str | None, edges: dict | None, settle: str | None, idx, *,
+    _identity=None, _legacy_raw=False, _raw_summary=False, _raw_drafter=False,
+    _extra_errs: list[str] | None = None, _pre_check=None,
+) -> tuple[str | None, Path | None, Path, tuple | None, dict, str, list[dict], bytes, list[str], str | None]:
+    errs: list[str] = list(_extra_errs or ())
+    primary: str | None = None
+    if settle is not None:
+        try:
+            evictions.require_evict(vault, settle)
+        except WriteError as e:
+            primary = str(e)
+            errs.extend(e.violations)
+    title_errs = title_errors(title)
+    errs.extend(node_checks.check_edges(vault, edges, idx) + title_errs
+                + ephemeral_session_errors(session) + routing_errors(vault, session))
+    dest, dest_dir, check_path, kind, dir_valid, dest_errs, dest_primary = _check_create_dest(
+        vault, title, title_errs, session, space, idx)
+    errs.extend(dest_errs)
+    primary = primary or dest_primary
+    synced_body, date_adjusted = evidence.sync_round_dates(vault, body)
+    meta = _build_create_meta(vault, summary, drafter, edges, idx, _identity=_identity,
+                              _legacy_raw=_legacy_raw, _raw_summary=_raw_summary, _raw_drafter=_raw_drafter)
+    data, render_errs = node_checks.validate_render(vault, check_path, meta, synced_body, idx)
+    errs.extend(render_errs)
+    if _pre_check is not None:
+        errs.extend(_pre_check(check_path, data, dir_valid=dir_valid, stem_valid=not title_errs))
+    if settle is not None and not norm_body(contract.parse_bytes(check_path, data).body):
+        msg = "보존할 본문이 없다 — 쓰지도 처분하지도 않았다"
+        primary = primary or msg
+        errs.append(msg)
+    return dest, dest_dir, check_path, kind, meta, synced_body, date_adjusted, data, list(dict.fromkeys(errs)), primary
+
+
+def _create_node_bytes(vault: Vault, path: Path, data: bytes) -> None:
+    """생성 전용 쓰기 — 기존 파일을 덮지 않고, 사라지거나 빈 디렉터리로 바뀐 군집도 쓰기 직전에 다시 확인한다."""
+    if not path.parent.is_dir():
+        raise WriteError(f"군집 디렉터리가 사라졌다 — 쓰지 않았다: {posix_rel(path.parent, vault.root)}")
+    if path.stem != path.parent.name and "Workbench" not in path.parent.parts and not _has_md_file(path.parent):
+        raise WriteError(_empty_cluster_err(path.parent))
+    if path.exists():
+        raise WriteError(f"같은 경로에 이미 파일이 생겼다 — 쓰지 않았다: {posix_rel(path, vault.root)}")
+    if nodefile.write_file is nodefile.atomic_write:
+        try:
+            nodefile.atomic_create(path, data, create_parents=False)
+        except FileExistsError as exc:
+            raise WriteError(f"같은 경로에 이미 파일이 생겼다 — 쓰지 않았다: {posix_rel(path, vault.root)}") from exc
+        except FileNotFoundError as exc:
+            raise WriteError(f"군집 디렉터리가 사라졌다 — 쓰지 않았다: {posix_rel(path.parent, vault.root)}") from exc
+    else:
+        nodefile.write_file(path, data)
+
+
 def create_node_locked(vault: Vault, title: str, summary: str, body: str, drafter: str,
                 session: str | None = None, space: str | None = None,
                 edges: dict | None = None, settle: str | None = None, *, _before_write=None,
-                _identity=None, _legacy_raw=False, _raw_summary=False, _idx=None) -> dict:
+                _identity=None, _legacy_raw=False, _raw_summary=False, _raw_drafter=False,
+                _idx=None, _extra_errs: list[str] | None = None, _pre_check=None) -> dict:
     """노드 생성. id·시각은 **서버 전속**이고 author는 `agent` 고정이다(D5).
     space가 없으면 세션 라우팅으로 착지를 정하고, 라우팅이 없으면 space를
-    요구한 뒤 성공 시 그 scope로 세션을 확정한다."""
-    # 이 쓰기가 쓰는 색인은 **하나**다 (v3.7.0). 구판은 한 번의 생성에서
-    # 세 벌을 지었다 — 계약 검사·이름 유일성·검증·dangling이 각자 지었고,
-    # 그래서 체감 비용이 단가의 3배였다. 잠금 안이라 그 사이에 파일이
-    # 바뀌지 않으므로 한 벌이면 족하다. 자리 걸기(`_place`)도 같은 벌을 받는다.
+    요구한 뒤 성공 시 그 scope로 세션을 확정한다. 위반은 첫 오류에서 멈추지 않고 일괄 반환한다(#455)."""
     idx = graph.Index(vault) if _idx is None else _idx
     nodefile.require_complete(idx)
-    if settle is not None:
-        evictions.require_evict(vault, settle)
-    errs = (node_checks.check_edges(vault, edges, idx) + title_errors(title)
-            + ephemeral_session_errors(session) + routing_errors(vault, session))
+    dest, dest_dir, path, kind, meta, body, date_adjusted, data, errs, primary = _collect_create_validation(
+        vault, title, summary, body, drafter, session, space, edges, settle, idx,
+        _identity=_identity, _legacy_raw=_legacy_raw, _raw_summary=_raw_summary,
+        _raw_drafter=_raw_drafter, _extra_errs=_extra_errs, _pre_check=_pre_check)
     if errs:
-        raise WriteError("계약 위반 — 쓰지 않았다", errs)
-
-    # 기본 착지는 프로젝트의 주된 scope다. 결속에 없는 scope를 명시해도 거부하지 않는다 —
-    # 한 프로젝트가 여러 scope의 활동을 품고, 성공한 쓰기가 그 scope를 결속에 더한다
-    # (Mechanism §6-2 6항 · 시행령 §3 10항). Domain·Person 착지는 결속과 무관하다.
-    bound = resolve_session(vault, session)
-    dest = space or (f"{vault.scope}/{bound}" if bound else None)
-    if not dest:
-        bound_set = bindings(vault, session)["scopes"]
-        raise WriteError(
-            "착지가 정해지지 않았다 — space를 지정하라. "
-            f"지금 쓸 수 있는 군집: {', '.join(cluster_gate.cluster_names(vault)) or '없음'}. "
-            + ("이 세션은 일회성 작업 폴더라 결속하지 않는다 — 쓸 때마다 space를 준다"
-               if workspaces.is_one_off(vault, session) else
-               (f"이 프로젝트의 결속은 {', '.join(bound_set)}이지만 주된 scope가 없다 — "
-                f"쓸 때마다 space를 준다. 주된 scope의 지정은 대화 검토나 사용자가 한다"
-                if bound_set else
-                "session(훅이 준 프로젝트 키)도 함께 주면 그 scope가 결속에 더해진다. "
-                "주된 scope는 대화 검토의 소속 판정이나 사용자가 지정한다")))
-    dest_dir = resolve_in_root(vault, dest)
+        raise WriteError(primary or "계약·위상 위반 — 쓰지 않았다", errs)
+    recreated = False
     if dest_dir is None or not dest_dir.is_dir():
-        # 신설 후보 — 막는 대신 한 번 묻는다. 통과하면 디렉토리가 생긴다.
-        # (구판은 "신설은 사용자 발의다"라며 전면 거부했으나 그 문구는
-        # 규범 무근거였다 — 헌법은 형성의 자동화를 기본으로 둔다.)
         dest_dir = cluster_gate.new_cluster_gate(vault, dest, dest_dir, "이 쓰기가")
-    path = dest_dir / f"{title}.md"
-    kind = placement.space_of(vault, path)      # 소속은 노드 파일 경로로 판정한다
-    cluster_gate.require_node_cluster(kind, dest)
-    # 새 군집의 첫 노드는 **동명 허브 노드**다 (시행령 §3 6항). 신설
-    # 관문을 지나 방금 생겼든 이미 비어 있든, 허브 없이 출발한 군집은
-    # 이름뿐인 통이 된다 — 무엇인지 서술하는 노드가 먼저다. 이동·재배정
-    # 형성은 이 검사를 받지 않고(§3 1항의 주기 처리 보호) 검증기 보고가
-    # 채움을 독촉한다. Workbench 구획은 자체 계약이라 제외.
-    if (title != dest_dir.name and "Workbench" not in dest_dir.parts
-            and not any(dest_dir.glob("*.md"))):
-        raise WriteError(
-            "새 군집의 첫 노드는 허브 노드다 — 쓰지 않았다",
-            [f"`{dest_dir.name}` 군집이 비어 있다. 먼저 군집과 동명의 "
-             f"허브 노드 `{dest_dir.name}`을(를) 만들어 이 군집이 무엇인지 "
-             f"서술하고(summary에는 '하위 군집' 같은 상투어 대신 하위 주제어를 적는다), 그 다음 이 노드를 만들어 허브에서 닿게 하라 "
-             f"(헌법 3조 8항 · 시행령 §3 6항)"])
+        recreated = True
+    if kind is None or recreated:
+        path, kind, post_errs = _check_cluster_entry(vault, dest, dest_dir, title, idx)
+        if post_errs:
+            raise WriteError(post_errs[0] if len(post_errs) == 1 else "계약·위상 위반 — 쓰지 않았다", post_errs)
+        data, render_errs = node_checks.validate_render(vault, path, meta, body, idx)
+        if render_errs:
+            raise WriteError("계약·위상 위반 — 쓰지 않았다", render_errs)
 
-    # 이름 색인 하나로 끝난다 — 구판의 `nodes ∪ broken`과 **같은 집합**임이
-    # 1,809·10,000 노드 양쪽에서 차집합 공집합으로 검증됐다(심의 실측).
-    # 이 검사 때문에 전 노드를 열 이유가 없다.
-    _check_title_unique(dest_dir, title, idx)
-
-    body, date_adjusted = evidence.sync_round_dates(vault, body)
-    now = _identity["created"] if _identity else now_kst()
-    meta = {"id": _identity["id"] if _identity else new_node_id(),
-            "created": now, "updated": now,
-            "author": "agent", "drafter": drafter, "summary": _clean_summary(summary, _raw_summary)}
-    for pred, tg in (edges or {}).items():
-        meta[pred] = _as_links(vault, pred, _merge_edges(vault, [], tg, idx), legacy_raw=_legacy_raw)
-    data, errs = node_checks.validate_render(vault, path, meta, body, idx)
-    if errs:
-        raise WriteError("계약·위상 위반 — 쓰지 않았다", errs)
-    if settle is not None and not norm_body(contract.parse_bytes(path, data).body):
-        raise WriteError("보존할 본문이 없다 — 쓰지도 처분하지도 않았다")
-
-    _baseline(vault, idx)
     if _before_write is not None:
         _before_write(path, data)
-    nodefile.write_file(path, data)
-    # 방금 쓴 노드를 손에 든 색인의 **이름 색인**에 등재한다 —
-    # `node_checks.dangling_of`가 보는 것은 쓰기 **후**의 상태여야 한다. 구판은 여기서
-    # 색인을 새로 지어 그 상태를 얻었다. 등재하지 않으면 자기 자신을
-    # 가리키는 Link가 dangling으로 잘못 실려, 오타가 아닌 것을 오타라고
-    # 알리게 된다. 판독은 `resolve`가 그때 한 번 한다(파일은 이미 있다).
+    _baseline(vault, idx)
+    _create_node_bytes(vault, path, data)
     idx.register_new(path, kind)
-    # 결속은 **scope일 때만** — Domain/Person에 결속하면 자동 라우팅이
-    # 존재하지 않는 `Scope/<이름>`을 가리켜 그 키가 벽돌이 된다(7차 중대 C).
-    # 주된 scope가 있어도 다른 scope의 쓰기는 집합에 더한다(시행령 §3 10항) —
-    # 이미 결속에 있는 scope는 `bind_after_write`가 거른다.
     bound_now, receipt = None, {}
     if session and kind[0] == "scope":
-        # 결속 값은 **scope 이름**이지 말단 디렉토리명이 아니다. 구판은
-        # `dest_dir.name`을 썼고, 그래서 하위 군집(`Scope/W1/Sub`)에서
-        # 처음 쓴 세션이 존재하지 않는 `Sub`에 묶였다 — 그 뒤 `append_raw`는
-        # `Scope/Sub/_raw/`라는 유령 scope를 만들고, 노드 생성은 최상위
-        # 신설 관문으로 갔다. 깊이는 갈래이지 소속이 아니며(Mechanism §1
-        # 2항), 소속은 `space_of`가 이미 정확히 말해 준다.
         if bind_after_write(vault, receipt, session, kind[1]):
-            bound_now = kind[1]         # 실제로 결속했을 때만 보고한다
+            bound_now = kind[1]
     result = {"ok": True, "name": title,
             "path": posix_rel(path, vault.root), "id": meta["id"],
             "new_hash": sha256_bytes(data),
@@ -410,73 +502,131 @@ def _as_links(vault: Vault, pred: str, targets, *, legacy_raw: bool = False) -> 
     return out[0] if len(out) == 1 else out
 
 
-def _anchor_args(body: str | None, old_text: str | None, new_text: str | None) -> tuple:
-    """앵커 편집의 인자 검사 — 줄바꿈을 접은 `(old_text, new_text)`를 돌려준다."""
-    # 인자 검사는 잠금 **밖**에서 — 형태가 틀린 요청이 잠금을 잡을 이유가 없다.
+def _anchor_arg_errors(body: str | None, old_text: str | None, new_text: str | None) -> tuple:
+    """앵커 편집의 인자 검사 — `(old_text, new_text, errs, primary_msg)`를 돌려준다."""
+    errs: list[str] = []
+    primary: str | None = None
     if (old_text is None) != (new_text is None):
-        raise WriteError(
-            "앵커 편집은 `old_text`와 `new_text`를 함께 받는다 — 쓰지 않았다",
-            ["지울 때는 `new_text`에 빈 문자열을 준다. 한쪽만으로는 무엇을 "
-             "무엇으로 바꾸는지 정해지지 않는다."])
+        primary = "앵커 편집은 `old_text`와 `new_text`를 함께 받는다 — 쓰지 않았다"
+        errs.append("지울 때는 `new_text`에 빈 문자열을 준다. 한쪽만으로는 무엇을 무엇으로 바꾸는지 정해지지 않는다.")
+        return None, None, errs, primary
     if old_text is not None:
         if body is not None:
-            raise WriteError(
-                "`body`와 앵커 편집은 함께 쓸 수 없다 — 쓰지 않았다",
-                ["`body`는 전문 치환이고 앵커는 부분 편집이다. 둘을 함께 주면 "
-                 "어느 쪽이 이겼는지 응답으로 구분되지 않는다. 하나만 보내라."])
-        # 앵커도 **파서가 읽을 형태**로 접는다 — 본문은 CRLF 없이 저장되므로
-        # (`norm_body`), CRLF 앵커를 그대로 대조하면 호출자가 방금 넣은 문장도
-        # 못 찾는다. 접는 자리를 한 벌로 두어 대조와 치환이 갈리지 않게 한다.
+            primary = primary or "`body`와 앵커 편집은 함께 쓸 수 없다 — 쓰지 않았다"
+            errs.append("`body`는 전문 치환이고 앵커는 부분 편집이다. 둘을 함께 주면 어느 쪽이 이겼는지 응답으로 구분되지 않는다. 하나만 보내라.")
         old_text = norm_newlines(old_text)
         new_text = norm_newlines(new_text or "")
         if not old_text:
-            raise WriteError(
-                "`old_text`가 비어 있다 — 쓰지 않았다",
-                ["빈 앵커는 본문의 모든 자리에 맞으므로 고칠 자리를 가리키지 "
-                 "못한다. 바꿀 대목을 그대로 넣어라."])
-        if old_text == new_text:
-            raise WriteError(
-                "`old_text`와 `new_text`가 같다 — 쓰지 않았다",
-                ["바뀌는 것이 없다. 고칠 내용을 `new_text`에 담아라."])
+            primary = primary or "`old_text`가 비어 있다 — 쓰지 않았다"
+            errs.append("빈 앵커는 본문의 모든 자리에 맞으므로 고칠 자리를 가리키지 못한다. 바꿀 대목을 그대로 넣어라.")
+        elif old_text == new_text:
+            primary = primary or "`old_text`와 `new_text`가 같다 — 쓰지 않았다"
+            errs.append("바뀌는 것이 없다. 고칠 내용을 `new_text`에 담아라.")
+    return old_text, new_text, errs, primary
+
+
+def _anchor_args(body: str | None, old_text: str | None, new_text: str | None) -> tuple:
+    old_text, new_text, errs, primary = _anchor_arg_errors(body, old_text, new_text)
+    if errs:
+        raise WriteError(primary or errs[0], errs)
     return old_text, new_text
 
 
-def _node_for_update(vault: Vault, name: str, body: str | None, expect_hash: str | None,
-                     add_edges: dict | None, remove_edges: dict | None, settle: str | None, _idx) -> tuple:
-    """고칠 노드를 찾아 읽는다 — `(색인, 경로, 노드)`. 고쳐도 되는 노드가 아니면 `WriteError`다:
-    엣지의 계약, 노드의 실재, 통치 구획, 파손, 읽은 판과 지금 판의 일치(`expect_hash`)."""
-    # 이 쓰기가 쓰는 색인은 하나다. 같은 잠금 안의 허브 배선은 앞 쓰기의 색인을 넘긴다.
+def _clean_edge_map(edges: dict | None) -> dict | None:
+    if not edges:
+        return None
+    out = {}
+    for pred, tg in edges.items():
+        if pred not in contract.PREDICATES:
+            continue
+        clean = [t for t in as_list(tg) if isinstance(t, str) and t.strip()]
+        if clean:
+            out[pred] = clean
+    return out or None
+
+
+def _locate_update_node(
+    vault: Vault, name: str, idx, errs: list[str], primary: str | None,
+) -> tuple[Path, contract.Node, bytes, str]:
+    try:
+        path = nodefile.live_locate(vault, name, idx)
+    except WriteError as e:
+        raise WriteError(primary or str(e), list(dict.fromkeys(errs + e.violations)), **e.extra) from e
+    if path is None or not path.is_file():
+        msg = f"노드 없음: {name}"
+        raise WriteError(primary or msg, list(dict.fromkeys(errs + [msg])))
+    try:
+        cluster_gate.reject_governance(placement.space_of(vault, path))
+    except WriteError as e:
+        raise WriteError(primary or str(e), list(dict.fromkeys(errs + e.violations)), **e.extra) from e
+    try:
+        orig_bytes = path.read_bytes()
+        n = contract.parse_bytes(path, orig_bytes)
+    except (OSError, ValueError) as e:
+        msg = f"파손된 노드다 — 수동 확인이 먼저다: {name} ({e})"
+        raise WriteError(primary or msg, list(dict.fromkeys(errs + [msg]))) from e
+    return path, n, orig_bytes, sha256_bytes(orig_bytes)
+
+
+def _prepare_update_checks(
+    vault: Vault, name: str, body: str | None, expect_hash: str | None,
+    add_edges: dict | None, remove_edges: dict | None,
+    old_text: str | None, new_text: str | None, settle: str | None, _idx,
+    _extra_errs: list[str] | None = None,
+) -> tuple:
+    old_text, new_text, arg_errs, primary = _anchor_arg_errors(body, old_text, new_text)
+    errs: list[str] = list(_extra_errs or ()) + arg_errs
+    extra: dict = {}
     idx = graph.Index(vault) if _idx is None else _idx
     nodefile.require_complete(idx)
     if settle is not None:
-        evictions.require_evict(vault, settle)
-    errs = node_checks.check_edges(vault, add_edges, idx) + node_checks.check_edges(vault, remove_edges, idx, adding=False)
-    if errs:
-        raise WriteError("계약 위반 — 쓰지 않았다", errs)
-    path = nodefile.live_locate(vault, name, idx)
-    if path is None or not path.is_file():
-        raise WriteError(f"노드 없음: {name}")
-    kind = placement.space_of(vault, path)
-    cluster_gate.reject_governance(kind)
+        try:
+            evictions.require_evict(vault, settle)
+        except WriteError as e:
+            primary = primary or str(e)
+            errs.extend(e.violations)
+    errs.extend(node_checks.check_edges(vault, add_edges, idx))
+    errs.extend(node_checks.check_edges(vault, remove_edges, idx, adding=False))
+    path, n, orig_bytes, orig_hash = _locate_update_node(vault, name, idx, errs, primary)
     if settle is not None:
-        evictions.require_target(path.stem, idx)
+        try:
+            evictions.require_target(path.stem, idx)
+        except WriteError as e:
+            primary = primary or str(e)
+            errs.extend(e.violations)
     try:
-        n = contract.parse(path)
-    except (OSError, ValueError) as e:
-        raise WriteError(f"파손된 노드다 — 수동 확인이 먼저다: {name} ({e})")
+        node_checks.cas(path, expect_hash, body is not None, current_hash=orig_hash)
+    except WriteError as e:
+        primary = primary or str(e)
+        errs.extend(e.violations)
+    return idx, path, n, orig_bytes, orig_hash, old_text, new_text, bool(arg_errs), errs, primary, extra
 
-    node_checks.cas(path, expect_hash, body is not None)   # 위반 시 raise
-    return idx, path, n
+
+def _sync_update_candidate(
+    vault: Vault, n: contract.Node, name: str, body: str | None,
+    old_text: str | None, new_text: str | None, has_arg_errs: bool,
+    errs: list[str], primary: str | None, extra: dict,
+) -> tuple[str | None, list[dict], str | None, bool]:
+    if has_arg_errs:
+        cand = body if body is not None else None
+        return cand, [], primary, False
+    try:
+        synced, adjusted = _sync_update_body(vault, n, name, body, old_text, new_text)
+        return synced, adjusted, primary, True
+    except WriteError as e:
+        errs.extend(e.violations)
+        extra.update(e.extra)
+        return None, [], primary or str(e), False
 
 
-def _recheck_claims(vault: Vault, idx, path: Path, n, rechecked) -> tuple:
+def _recheck_claims(vault: Vault, idx, path: Path, n, rechecked, *, pre_bytes: bytes | None = None) -> tuple:
     """근거 재검토(Mechanism §4-1)의 쓰기 전 상태 — `(쌍, 읽었어야 할 본문의 상태, 이미 끝난 쌍, 이 호출이
     닫는 쌍, 닫을 쌍이 없는 항목의 알림)`."""
     # 근거 재검토(Mechanism §4-1) — 쓰기 전의 쌍과 완료 상태, 이 호출이 `rechecked`에 적은 근거.
     # 잴 수 있는 쌍이 아닌 항목은 쓰기를 막지 않고 응답에 비춘다(헌법 1조 3항).
     _baseline(vault, idx)
     rc_before = rechecks.pairs(idx, n.meta)
-    rc_pre = rechecks.state(path.read_bytes())  # 검토자가 읽었어야 할 노드의 본문
+    rc_pre = rechecks.state(pre_bytes if pre_bytes is not None else path.read_bytes())  # 검토자가 읽었어야 할 노드의 본문
     rc_prior = rechecks.complete_keys(vault, idx, path, n.meta) if rc_before else set()
     rc_again, rc_stray = set(), []
     for ref in as_list(rechecked or []):       # 주지 않은 인자(None)는 적은 것이 없다는 뜻이다
@@ -583,6 +733,89 @@ def update_node(vault: Vault, name: str, body: str | None = None,
                                    _seen=_seen)
 
 
+def _no_change_response(vault: Vault, name: str, path: Path, n: contract.Node, idx,
+                        add_edges, remove_edges, date_note: dict, rc_note: dict,
+                        rc_before, rc_pre, rc_prior, rc_again, _seen) -> dict:
+    res = {"ok": True, "no_change": True, "name": name,
+           "path": posix_rel(path, vault.root), "id": n.id,
+           "new_hash": sha256_file(path), **date_note,
+           **_edge_echo(n, add_edges, remove_edges),
+           **node_checks.reference_feedback(vault, path, n.meta, n.body, idx, n), **rc_note}
+    if rc_again:
+        res.update(rechecks.after_write(vault, idx, path, n.meta, before=rc_before.keys(),
+                                        prior=rc_prior, rechecked=rc_again,
+                                        changed=False, pre=rc_pre, seen=_seen))
+    return res
+
+
+def _strip_extra_meta(meta: dict, errs: list[str], primary: str | None) -> tuple[dict, str | None]:
+    extra_keys = [k for k in meta if k not in contract.ORDER and k not in contract.PREDICATES]
+    if not extra_keys:
+        return meta, primary
+    primary = primary or f"계약 밖 필드가 있는 노드다 — 표면으로 고칠 수 없다: {extra_keys}"
+    errs.extend(f"계약 외 필드: {k}" for k in extra_keys)
+    return {k: v for k, v in meta.items() if k in contract.ORDER or k in contract.PREDICATES}, primary
+
+
+def _finalize_update_meta(
+    vault: Vault, path: Path, n: contract.Node, idx,
+    synced_body: str | None, summary, add_edges, remove_edges,
+    _legacy_raw: bool, _raw_summary: bool, errs: list[str], primary: str | None,
+) -> tuple[dict, dict, str, bool, str | None, bool, str | None]:
+    meta = dict(n.meta)
+    changed, replaced_summary = _apply_summary(meta, summary, _raw_summary)
+    if _edit_edges(vault, meta, _clean_edge_map(add_edges), _clean_edge_map(remove_edges), idx, _legacy_raw):
+        changed = True
+    new_body = n.body if synced_body is None else synced_body
+    if synced_body is not None and norm_body(synced_body) != norm_body(n.body):
+        changed = True
+    val_meta, primary = _strip_extra_meta(meta, errs, primary)
+    only_conflicts = (synced_body is None and summary is None
+                      and not (add_edges or {}).keys() - {"conflicts"}
+                      and not (remove_edges or {}).keys() - {"conflicts"}
+                      and bool(add_edges or remove_edges))
+    return meta, val_meta, new_body, changed, replaced_summary, only_conflicts, primary
+
+
+def _validate_update_bytes(
+    vault: Vault, path: Path, n: contract.Node, idx, val_meta: dict, new_body: str,
+    settle: str | None, _pre_check, errs: list[str], primary: str | None,
+    *, body_valid: bool = True,
+) -> tuple[bytes, str | None]:
+    data, render_errs = node_checks.validate_render(vault, path, val_meta, new_body, idx, n.body)
+    errs.extend(render_errs)
+    if _pre_check is not None:
+        errs.extend(_pre_check(path, data, body_valid=body_valid))
+    if settle is not None:
+        saved_body = norm_body(contract.parse_bytes(path, data).body)
+        if not saved_body or saved_body == norm_body(n.body):
+            primary = primary or "보존할 본문이 없거나 변경되지 않았다 — 쓰지도 처분하지도 않았다"
+            errs.append("settle은 이 호출이 보존한 evict의 rid다. 이미 노드에 보존된 내용이면 본문을 확인한 뒤 CLI tidy settle로 기록하라.")
+    return data, primary
+
+
+def _commit_update_bytes(
+    vault: Vault, idx, path: Path, n: contract.Node, orig_bytes: bytes, orig_hash: str,
+    rechecked, data: bytes, _before_write,
+) -> tuple:
+    """최초 원본 스냅숏 `(orig_bytes, orig_hash)`를 저널 준비·재검토·최종 교체까지 일관되게 대조한다."""
+    if not path.is_file() or sha256_file(path) != orig_hash:
+        raise WriteError("target changed before write; pending")
+    if _before_write is not None:
+        _before_write(path, data)
+    rc = _recheck_claims(vault, idx, path, n, rechecked, pre_bytes=orig_bytes)
+    if nodefile.write_file is nodefile.atomic_write:
+        try:
+            nodefile.atomic_write(path, data, expect_hash=orig_hash)
+        except TargetChangedError as exc:
+            raise WriteError("target changed before write; pending") from exc
+    else:
+        if not path.is_file() or sha256_file(path) != orig_hash:
+            raise WriteError("target changed before write; pending")
+        nodefile.write_file(path, data)
+    return rc
+
+
 def update_node_locked(vault: Vault, name: str, body: str | None = None,
                 expect_hash: str | None = None, summary: str | None = None,
                 add_edges: dict | None = None,
@@ -590,86 +823,41 @@ def update_node_locked(vault: Vault, name: str, body: str | None = None,
                 old_text: str | None = None,
                 new_text: str | None = None, settle: str | None = None,
                 rechecked: list | None = None, *, _before_write=None,
-                _stamp=None, _legacy_raw=False, _raw_summary=False, _seen=None, _idx=None) -> dict:
-    """본문·summary·엣지 수정. 엣지는 **델타**이므로 서버가 잠금 안에서 현재
-    상태에 적용한다 — 낡은 읽기가 앞선 갱신을 덮는 일이 구조적으로 없다.
-
-    `old_text`/`new_text`는 본문의 **앵커 편집**이며 같은 규율을 본문으로
-    넓힌 것이다. 앵커는 "고칠 자리를 봤다"는 증거이므로 "전체를 봤다"는
-    증거(`expect_hash`)를 요구하지 않는다 — §6-2 4항이 부분 변경을 그렇게
-    갈라 둔다. 전문 치환(`body`)은 그대로 해시를 요구한다.
-
-    실측이 이 경로를 부른 이유: 본문을 실은 `update_node` 78건이 그 도구
-    발화 비용의 85%를 썼는데 연속 재작성 간 유사도 중앙값이 0.84였다 —
-    국소 편집에 전문을 다시 뱉고 있었다. 하네스 `Edit`의 실측 대조에서
-    부분 편집은 전문 치환의 0.119배이고 실패율은 오히려 낮다(2.2%)."""
-    old_text, new_text = _anchor_args(body, old_text, new_text)
-    idx, path, n = _node_for_update(vault, name, body, expect_hash, add_edges, remove_edges, settle, _idx)
-    rc_before, rc_pre, rc_prior, rc_again, rc_note = _recheck_claims(vault, idx, path, n, rechecked)
-    body, date_adjusted = _sync_update_body(vault, n, name, body, old_text, new_text)
+                _stamp=None, _legacy_raw=False, _raw_summary=False, _seen=None, _idx=None,
+                _extra_errs: list[str] | None = None, _pre_check=None) -> dict:
+    """본문·summary·엣지 수정. 엣지는 **델타**이며 위반은 첫 오류에서 멈추지 않고 일괄 반환한다(#455)."""
+    idx, path, n, orig_bytes, orig_hash, old_text, new_text, has_arg_errs, errs, primary, extra = _prepare_update_checks(
+        vault, name, body, expect_hash, add_edges, remove_edges, old_text, new_text, settle, _idx, _extra_errs)
+    synced_body, date_adjusted, primary, body_valid = _sync_update_candidate(
+        vault, n, name, body, old_text, new_text, has_arg_errs, errs, primary, extra)
     date_note = {"observation_dates_adjusted": date_adjusted} if date_adjusted else {}
-    meta = dict(n.meta)
-    changed, replaced_summary = _apply_summary(meta, summary, _raw_summary)
-    if _edit_edges(vault, meta, add_edges, remove_edges, idx, _legacy_raw):
-        changed = True
-    new_body = n.body if body is None else body
-    if body is not None and norm_body(body) != norm_body(n.body):
-        changed = True
-    extra_keys = [k for k in meta
-                  if k not in contract.ORDER and k not in contract.PREDICATES]
-    if extra_keys:
-        # 손으로 넣은 필드를 조용히 지우지 않는다 — 직렬화가 계약 필드만
-        # 쓰므로 통과시키면 무경고 소실이 된다(7차 경미 F)
-        raise WriteError(
-            f"계약 밖 필드가 있는 노드다 — 표면으로 고칠 수 없다: {extra_keys}",
-            [f"계약 외 필드: {k}" for k in extra_keys])
-    # conflicts 표지의 부착·원상 제거는 updated을 갱신하지 않는다
-    # (시행령 §1 4항 — 헌법 3조 4항의 예외)
-    only_conflicts = (body is None and summary is None
-                      and not (add_edges or {}).keys() - {"conflicts"}
-                      and not (remove_edges or {}).keys() - {"conflicts"}
-                      and bool(add_edges or remove_edges))
-    if not changed and settle is None:
-        # 변경이 없으면 쓰지 않는다 — 내용이 그대로인데 updated만
-        # 갱신하면 "상태가 변경될 때 갱신한다"(시행령 §1 4항)에 어긋난다
-        res = {"ok": True, "no_change": True, "name": name,
-               "path": posix_rel(path, vault.root), "id": n.id,
-               "new_hash": sha256_file(path), **date_note,
-               **_edge_echo(n, add_edges, remove_edges),
-               **node_checks.reference_feedback(vault, path, n.meta, n.body, idx, n), **rc_note}
-        if rc_again:     # 바꿀 것 없이 점검을 적었다 — 점검 완료(unchanged)
-            res.update(rechecks.after_write(vault, idx, path, n.meta, before=rc_before.keys(),
-                                            prior=rc_prior, rechecked=rc_again,
-                                            changed=False, pre=rc_pre, seen=_seen))
-        return res
+    meta, val_meta, new_body, changed, replaced_summary, only_conflicts, primary = _finalize_update_meta(
+        vault, path, n, idx, synced_body, summary, add_edges, remove_edges,
+        _legacy_raw, _raw_summary, errs, primary)
+    allow_noop = not errs and not changed and settle is None and _before_write is None and _pre_check is None
+    if allow_noop:
+        rc_before, rc_pre, rc_prior, rc_again, rc_note = _recheck_claims(
+            vault, idx, path, n, rechecked, pre_bytes=orig_bytes)
+        return _no_change_response(vault, name, path, n, idx, add_edges, remove_edges,
+                                   date_note, rc_note, rc_before, rc_pre, rc_prior, rc_again, _seen)
     if not only_conflicts:
-        meta["updated"] = _stamp or now_kst()
-
-    data, errs = node_checks.validate_render(vault, path, meta, new_body, idx, n.body)
+        meta["updated"] = val_meta["updated"] = _stamp or now_kst()
+    data, primary = _validate_update_bytes(
+        vault, path, n, idx, val_meta, new_body, settle, _pre_check, errs, primary, body_valid=body_valid)
     if errs:
-        raise WriteError("계약·위상 위반 — 쓰지 않았다", errs)
-    if settle is not None:
-        saved_body = norm_body(contract.parse_bytes(path, data).body)
-        if not saved_body or saved_body == norm_body(n.body):
-            raise WriteError("보존할 본문이 없거나 변경되지 않았다 — 쓰지도 처분하지도 않았다", [
-                "settle은 이 호출이 보존한 evict의 rid다. 이미 노드에 보존된 내용이면 "
-                "본문을 확인한 뒤 CLI tidy settle로 기록하라."])
-    if _before_write is not None:
-        _before_write(path, data)
-    nodefile.write_file(path, data)
+        raise WriteError(primary or "계약·위상 위반 — 쓰지 않았다", list(dict.fromkeys(errs)), **extra)
+    rc_before, rc_pre, rc_prior, rc_again, rc_note = _commit_update_bytes(
+        vault, idx, path, n, orig_bytes, orig_hash, rechecked, data, _before_write)
     out = {"ok": True, "name": name, "path": posix_rel(path, vault.root),
            "id": n.id, "new_hash": sha256_bytes(data),
            "updated_kept": only_conflicts, **date_note,
            **_edge_echo(contract.Node(path=path, meta=meta, body=new_body), add_edges, remove_edges),
            **node_checks.reference_feedback(vault, path, meta, new_body, idx, n), **rc_note}
     out.update(rechecks.after_write(vault, idx, path, meta, before=rc_before.keys(),
-                                    prior=rc_prior, rechecked=rc_again,
-                                    pre=rc_pre, seen=_seen))
-    # 쓰기 직전 본문을 읽었던 호출자는 방금 쓴 본문도 안다 — 쓰기 응답의 해시를 다음
-    # `expect_hash`로 잇는 것과 같은 규율이다. 읽지 않았으면 잇지 않는다.
+                                    prior=rc_prior, rechecked=rc_again, pre=rc_pre, seen=_seen))
     if _seen is not None and _seen.get(n.id) == rc_pre:
         _seen[n.id] = rechecks.state(data)
-    if body is not None:
+    if synced_body is not None:
         out.update(_body_feedback(n, norm_body(new_body), old_text, summary))
     if replaced_summary is not None:
         out["replaced_summary"] = replaced_summary

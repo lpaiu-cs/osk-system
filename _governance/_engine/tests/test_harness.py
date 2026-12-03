@@ -257,6 +257,74 @@ assert sorted(found) == (sorted(expected) if os.name == 'nt' else []), found
 ''')
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
 
+    def test_codex_finds_desktop_cli_in_legacy_and_msix_layouts(self):
+        result = _run(r'''
+import os
+from pathlib import Path
+from osk import harness
+home = Path.home()
+os.environ.update(LOCALAPPDATA=str(home / 'Local'), PROGRAMFILES=str(home / 'ProgramFiles'))
+assert harness.get('codex').cli_candidates() == []
+legacy = home / 'Local/OpenAI/Codex/bin/5449c1f0f26f1f98/codex.exe'
+(home / 'Local/Packages/OpenAI.Codex_2p2nqsd0c76g0').mkdir(parents=True, exist_ok=True)
+msix = home / 'ProgramFiles/WindowsApps/OpenAI.Codex_26.1120.6357.0_x64__2p2nqsd0c76g0/app/resources/codex.exe'
+foreign = home / 'ProgramFiles/WindowsApps/OpenAI.Codex_99.0.0.0_x64__otherpub12345/app/resources/codex.exe'
+for p in (legacy, msix, foreign):
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.touch()
+found = harness.get('codex').cli_candidates()
+assert sorted(found) == (sorted([legacy, msix]) if os.name == 'nt' else []), found
+''')
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+
+    def test_detect_reads_compressed_codex_rollouts(self):
+        result = _run(r'''
+import json
+from pathlib import Path
+import zstandard
+from osk import harness
+plain = Path.home() / 'rollout-2026-10-01T00-00-00-z1.jsonl'
+zst = plain.with_name(plain.name + '.zst')
+raw = (json.dumps({'type': 'session_meta', 'payload': {'id': 'z1'}}) + '\n').encode('utf-8')
+zst.write_bytes(zstandard.ZstdCompressor().compress(raw))
+assert harness.detect({}, 'z1', str(zst)) == 'codex'
+assert harness.detect({}, 'z1', str(plain)) == 'codex'
+assert harness.host_of({'session_id': 'z1', 'transcript_path': str(zst)}).name == 'codex'
+assert harness.host_of({'session_id': 'z1', 'transcript_path': str(plain)}).name == 'codex'
+# Corrupt compressed rollouts translate ZstdError to ValueError so detect() raises and host_of() returns None.
+bad_plain = Path.home() / 'rollout-2026-10-01T00-00-00-zbad.jsonl'
+bad_zst = bad_plain.with_name(bad_plain.name + '.zst')
+bad_zst.write_bytes(b'not a valid zstd frame')
+for target in (bad_zst, bad_plain):
+    try:
+        harness.detect({}, 'zbad', str(target))
+        raise AssertionError(f'corrupt compressed rollout was accepted: {target}')
+    except ValueError as exc:
+        assert 'compressed rollout' in str(exc), exc
+    assert harness.host_of({'session_id': 'zbad', 'transcript_path': str(target)}) is None
+''')
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+
+    def test_corrupt_compressed_rollout_keeps_session_start_memory_isolated(self):
+        self.check_case(r'''
+from osk import scope_memory
+proj = root.parent / 'proj-zbad'
+proj.mkdir()
+scope_memory.replace(VAULT, 'proj-zbad', 'shared project memory survives corrupt zst', space='00_Scope/W1')
+bad_zst = root.parent / 'rollout-2026-10-01T00-00-00-zbad.jsonl.zst'
+bad_zst.write_bytes(b'corrupt zstd payload')
+payload = {'session_id': 'zbad', 'transcript_path': str(bad_zst), 'cwd': str(proj),
+           'hook_event_name': 'SessionStart', 'source': 'startup'}
+r = subprocess.run([py, str(tested_hooks / 'claude_session_start.py')],
+                   input=json.dumps(payload).encode('utf-8'), capture_output=True, timeout=120,
+                   env=os.environ, cwd=str(proj))
+assert r.returncode == 0, r.stderr
+out = json.loads(r.stdout.decode('utf-8'))['hookSpecificOutput']['additionalContext']
+assert out.startswith('[osk 세션 시작'), out
+assert 'shared project memory survives corrupt zst' in out, out
+assert 'osk 세션 시작 진단' not in out, out
+''')
+
     def test_hooks_record_runs_and_keep_their_output(self):
         self.check_case(r'''
 proj = root.parent / 'proj'           # not a Git work tree: the folder name is the session key

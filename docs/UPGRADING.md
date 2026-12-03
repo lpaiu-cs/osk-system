@@ -51,6 +51,14 @@ v6.2.0 adds opt-in local semantic search (`osk search-index`, #413), an adaptive
   - If the report warns on `관측 줄 날짜를 원본 턴의 날로 맞춤 (v6.2)` or `포크 사본 중복 관측 줄 묶기 (v6.2)`, run `python _governance/_engine/scripts/setup.py doctor --migrate` (inspect the plan, then rerun after approval) to clean them in place without altering `updated`, triggering rechecks, or breaking distillation receipts; lines without a local transcript are left untouched, and fork cleanup drops only lines with identical stance and text while unifying the coordinate on lines with distinct text or stances (`지지` vs `조건`/`반례`) without losing observations.
   - If the report includes a `허브 요약` item, inspect each listed hub's child nodes and update its `summary` (≤80 characters) to concrete child topic keywords with `update_node(name=..., summary=...)`, then run `run_validators`. New or edited hubs with boilerplate summaries also receive a non-blocking `hub_summary_note` hint on write.
 
+### v6.2.1
+
+Apply the update as usual. No governance documents changed and your notes need no migration.
+
+- **Persistent lexical BM25 index (`.osk/search-lexical.sqlite3`, #454).** Unchanged sealed nodes are verified via `(path, mtime_ns, size, symlink target)` with `0` Markdown parses, cutting cold `search` from `2,091.8 → 147.5 ms` (`14.2×`, RSS `-56.9%`) at 5,000 nodes and `11,020.5 → 787.5 ms` (`14.0×`, RSS `-77.2%`) at 25,000 nodes while preserving exact BM25 + recency + centrality + RRF parity. Reads run inside a single explicit SQLite transaction with generation-keyed cache invalidation, and corruption, read-only filesystems, or transient locks auto-rebuild or fall back cleanly to in-memory BM25.
+- **Surface ergonomics, fail-all validation, and core English docs (#455).** `drafter` is automatically trimmed and lowercased (`"GPT-5"` → `"gpt-5"`), `distill.sources` resolves unambiguous short `cite_round` coordinates (`3cb03a1b#1`), `cite_round` returns a copy-ready `observation_line`, `create_node`/`update_node`/`distill` return all contract and distillation violations in one response (`violations`), `osk --help` groups all 51 subcommands into 4 layers, and concise English docs (`docs/OPERATING.md`, `docs/GOVERNANCE-SUMMARY.md`) are added.
+- **Codex Desktop & Local Work compatibility fixes (#456).** Excludes nested `codex exec` (`source="exec"`) runs from ordinary conversation capture, reads 7-day-old compressed `.jsonl.zst` rollouts while isolating corrupt zstd streams as `ValueError`, routes Local Work (`codex_work_desktop`) alongside Codex Desktop, adds Windows Store (MSIX) `codex.exe` discovery and migration, and normalizes Windows extended-length paths (`\\?\`).
+
 ## From v6.0 to v6.1
 
 v6.1.0 cuts what responses and background review spend ([plan and counts](v6.1-milestones.md), Korean). There is
