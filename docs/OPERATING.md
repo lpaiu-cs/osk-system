@@ -14,12 +14,15 @@ This is the concise English operational reference for running, checking, and tro
   00_Person/                User-specific preferences, records, and personal context
   _cited/                   Append-only cited conversation rounds (never returned by search)
   _governance/              Governing documents + engine (_governance/_engine/)
-  .osk/                     Local, rebuildable device caches & config (not committed to Git)
-    search-lexical.sqlite3  Persistent lexical BM25 + centrality index (auto-maintained)
-    search-vectors.sqlite3  Opt-in local semantic vector index (Ollama bge-m3)
+  .osk/                     Device-local state, recovery backups, config, and search caches (not committed to Git)
+    search-lexical.sqlite3  Rebuildable lexical BM25 + centrality cache (auto-maintained)
+    search-vectors.sqlite3  Rebuildable opt-in local semantic vector cache (Ollama bge-m3)
+    txn/                    Update transaction manifest & pre-image backups (preserve for `recover.py`)
+    roots.json              Device-local external root mount paths (preserve; not auto-rebuildable)
+    config.json             Optional device-local upstream/update settings (preserve)
 ```
 
-> **Rule of thumb:** Markdown files in `00_Scope/`, `00_Domain/`, `00_Person/`, `_cited/`, and `_governance/` are the source of truth. Anything inside `.osk/` is device-local and safely rebuildable.
+> **Rule of thumb:** Markdown files in `00_Scope/`, `00_Domain/`, `00_Person/`, `_cited/`, and `_governance/` are the source of truth. Inside `.osk/`, only the derived search caches (`search-lexical.sqlite3`, `search-vectors.sqlite3`) are safely rebuildable — never wipe `.osk/` wholesale, because `.osk/txn/` holds pre-image backups required to recover interrupted updates and `.osk/roots.json` / `.osk/config.json` hold device-local user configuration.
 
 ## 2. Everyday CLI commands
 
