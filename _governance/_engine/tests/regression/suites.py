@@ -1,24 +1,92 @@
 """회귀 수트의 한 갈래: 따로 도는 수트 — 격리 시험 모듈을 자식 프로세스로 돌린다.
 
-러너(`tests/test_regression.py`)가 정해진 순서로 돌린다. 따로 돌리는 파일이 아니다."""
+러너(`tests/test_regression.py`)가 정해진 순서로 돌린다. 따로 돌리는 파일이 아니다.
+
+샤드: `OSK_REGRESSION_SHARD=k/n`이면 러너는 전체를 서로 겹치지 않는 n몫으로 나눠 k번째만 돈다 —
+CI가 한 기기의 수트를 러너 여럿에 나눠 돌린다. 나누는 단위는 프로세스 안 시험 전체(`IN_PROCESS`, 같은
+mini-vault를 차례로 쓰므로 쪼개지 않는다)와 격리 수트 하나하나다. 전 셀(`OSK_MATRIX=full`) 업그레이드
+행렬만은 모든 샤드가 돌되 칸을 `OSK_MATRIX_SHARD=k/n`으로 나눈다. 값이 없으면 지금처럼 전부 돈다."""
 from __future__ import annotations
-import os, subprocess, sys
+import hashlib, os, subprocess, sys
+from pathlib import Path
 from unittest import mock
 
 from regression.support import check, ENGINE, FAIL, PASS, SKIP, skip
 
 
 SUITE_SKIP = 77     # 격리 수트가 "환경 때문에 돌지 못했다"를 알리는 종료 코드
+IN_PROCESS = "프로세스 안 시험"
+MATRIX = "test_upgrade_matrix.py"
+
+# 샤드 배분의 무게(초) — 개발 기기(Windows, Python 3.12)에서 잰 값이다(2026-12-03). 어림이어도 된다:
+# 표에 없는 수트는 이름의 해시로 샤드를 정하므로 모든 수트는 어느 무게에서든 정확히 한 샤드에서 돈다.
+# 틀린 무게는 샤드의 균형만 흐트러뜨린다.
+SECONDS = {
+    IN_PROCESS: 262, "test_growth.py": 154, "test_integration.py": 92, MATRIX: 79, "test_sync_network.py": 70,
+    "test_response_growth.py": 40, "test_setup.py": 37, "test_harness.py": 32, "test_organization.py": 26,
+    "test_update_notice.py": 22, "test_growth_daily.py": 21, "test_distillation.py": 15, "test_growth_status.py": 13,
+    "test_integration_recovery.py": 12, "test_node_rename.py": 12, "test_hub_and_cluster_moves.py": 11,
+    "test_space_layout.py": 8, "test_update_review.py": 5, "test_retrieval.py": 4, "test_hidden_raw.py": 4,
+    "test_codex_forks.py": 3, "test_release_workflow.py": 3, "test_surface_ergonomics.py": 3, "test_services.py": 3,
+    "test_architecture.py": 2, "test_raw_view.py": 2, "test_surface_snapshot.py": 1, "test_vault.py": 1,
+    "test_transcript_fixtures.py": 1, "test_recall_shadow.py": 1, "test_task_baseline.py": 1,
+}
 
 
-def _suite(label, name, timeout=180, *, required=False):
+def parse_shard(spec):
+    """`k/n` → (k, n). 빈 값은 None(나누지 않는다). 잘못된 값은 엉뚱한 몫을 돌지 않게 거기서 멈춘다."""
+    if not spec:
+        return None
+    k, _, n = spec.partition("/")
+    if not (k.isdigit() and n.isdigit() and 1 <= int(k) <= int(n)):
+        raise SystemExit(f"OSK_REGRESSION_SHARD는 1 <= k <= n인 k/n이어야 한다: {spec!r}")
+    return int(k), int(n)
+
+
+SHARD = parse_shard(os.environ.get("OSK_REGRESSION_SHARD"))
+
+
+def shard_of(unit, n):
+    """단위가 도는 샤드(1..n). 무게표의 단위는 무거운 것부터 가장 가벼운 샤드에 놓고(LPT),
+    표에 없는 단위는 이름의 해시로 놓는다. 어느 쪽이든 샤드 번호와 무관한 결정적 배정이다.
+    전 셀 행렬은 모든 샤드가 나눠 돌므로 그때는 배분할 단위가 아니다."""
+    full = os.environ.get("OSK_MATRIX") == "full"
+    weights = {u: s for u, s in SECONDS.items() if not (full and u == MATRIX)}
+    if unit not in weights:
+        return int(hashlib.sha256(unit.encode("utf-8")).hexdigest(), 16) % n + 1
+    load = [0.0] * n
+    for u in sorted(weights, key=lambda u: (-weights[u], u)):
+        i = min(range(n), key=lambda i: (load[i], i))
+        if u == unit:
+            return i + 1
+        load[i] += weights[u]
+
+
+def runs_here(unit, shard=None):
+    """이 실행이 그 단위를 도는가 — 샤드가 없으면 늘 돈다."""
+    shard = shard or SHARD
+    return shard is None or shard_of(unit, shard[1]) == shard[0]
+
+
+RAN = []    # 이 실행에서 실제로 돈 격리 수트 — 러너의 끝 점검이 읽는다
+
+
+def _suite(label, name, timeout=180, *, required=False, split=None):
     """격리 수트 하나를 돌려 한 줄로 판정한다. 시간 초과·기동 실패도 그 수트의
     FAIL로 남긴다 — 예외가 러너로 새면 뒤의 수트가 조용히 실행되지 않는다.
-    종료 코드 77은 SKIP이다. 필수 수트면 실행되지 않은 것도 FAIL이다."""
+    종료 코드 77은 SKIP이다. 필수 수트면 실행되지 않은 것도 FAIL이다.
+    샤드에서는 제 몫의 수트만 돈다. `split`은 모든 샤드가 돌며 제 몫을 그 환경 변수로
+    고르는 수트다(업그레이드 행렬의 칸)."""
+    env = None
+    if SHARD and split:
+        env = {**os.environ, split: f"{SHARD[0]}/{SHARD[1]}"}
+    elif not runs_here(name):
+        return
+    RAN.append(name)
     try:
         proc = subprocess.run([sys.executable, "-B", str(ENGINE / "tests" / name)],
                               capture_output=True, timeout=timeout,
-                              stdin=subprocess.DEVNULL)
+                              stdin=subprocess.DEVNULL, env=env)
     except Exception as e:
         out = (getattr(e, "stdout", None) or b"") + (getattr(e, "stderr", None) or b"")
         check(label, False, f"{e!r}\n" + out.decode("utf-8", errors="replace")[-6000:])
@@ -43,9 +111,11 @@ def test_upgrade_matrix_subprocess():
 
     전 셀(full)은 Windows 러너에서 19–20분이 걸리고 판마다 셀이 셋씩 는다. v6.1.0 발행의 첫
     시도에서 25분 제한을 넘겼고 같은 커밋의 재시도는 통과했다(2026-11-17, 셀 65개)."""
+    full = os.environ.get("OSK_MATRIX") == "full"
+    # 샤드에서 전 셀은 모든 샤드가 나눠 돈다. PR 셀(셋)은 한 프로세스가 함께 도는 편이 짧아 한 단위다.
     _suite("업그레이드 경로 행렬(구 릴리스 vault → 자기 updater → 후보)",
-           "test_upgrade_matrix.py", timeout=2400,
-           required=os.environ.get("OSK_MATRIX") == "full")
+           MATRIX, timeout=2400, required=full,
+           split="OSK_MATRIX_SHARD" if full else None)
 
 
 def test_release_workflow_subprocess():
@@ -82,6 +152,11 @@ def test_growth_loop_subprocesses():
         _suite(f"성장 경로 격리 수트: {name}", name, timeout=timeout)
 
 
+def _unsharded():
+    """아래 메타 시험은 샤드와 무관하게 전 수트를 흉내 낸다 — 그 호출은 이 실행의 몫(`RAN`)에 세지 않는다."""
+    return mock.patch.multiple(sys.modules[__name__], SHARD=None, RAN=[])
+
+
 def test_suite_timeout_is_isolated():
     """한 격리 수트의 시간 초과는 그 수트의 FAIL이고, 뒤의 수트는 계속 돈다."""
     first, rest = GROWTH_SUITES[0], GROWTH_SUITES[1:]
@@ -92,7 +167,7 @@ def test_suite_timeout_is_isolated():
         return subprocess.CompletedProcess(cmd, 0, b"", b"")
     n_pass, n_fail = len(PASS), len(FAIL)
     error = None
-    with mock.patch("subprocess.run", side_effect=run):
+    with mock.patch("subprocess.run", side_effect=run), _unsharded():
         try:
             test_growth_loop_subprocesses()
         except Exception as e:
@@ -110,7 +185,7 @@ def test_suite_skip_is_not_pass():
     """격리 수트의 종료 코드 77은 SKIP 한 줄이다 — 통과로도 실패로도 세지 않는다."""
     done = subprocess.CompletedProcess([], SUITE_SKIP, b"...\nSKIP: no release history\n", b"")
     counts = len(PASS), len(FAIL), len(SKIP)
-    with mock.patch("subprocess.run", return_value=done):
+    with mock.patch("subprocess.run", return_value=done), _unsharded():
         _suite("skip-probe", "test_upgrade_matrix.py", timeout=5)
     skipped = SKIP[counts[2]:]
     del SKIP[counts[2]:]
@@ -118,10 +193,53 @@ def test_suite_skip_is_not_pass():
           (len(PASS), len(FAIL)) == counts[:2]
           and skipped == ["skip-probe — SKIP: no release history"], skipped)
     counts = len(PASS), len(FAIL), len(SKIP)
-    with mock.patch("subprocess.run", return_value=done), mock.patch.dict(os.environ, {"OSK_MATRIX": "full"}):
+    full = mock.patch.dict(os.environ, {"OSK_MATRIX": "full"})
+    with mock.patch("subprocess.run", return_value=done), full, _unsharded():
         test_upgrade_matrix_subprocess()
     failed = FAIL[counts[1]:]
     del FAIL[counts[1]:]
     check("full 행렬이 실행되지 않으면 SKIP이 아니라 실패다",
           len(failed) == 1 and "no release history" in failed[0]
           and (len(PASS), len(SKIP)) == (counts[0], counts[2]), failed)
+
+
+def test_shards_cover_every_suite_once():
+    """샤드는 전체를 겹치지 않게 나눈다 — 어떤 n에서든 모든 단위(무게표에 없는 것까지)가 정확히 한 샤드에서
+    돈다. 전 셀 행렬은 모든 샤드가 돌며 칸을 나누므로 칸 쪽(`test_upgrade_matrix.shard_cells`)이 같은 성질을 지킨다."""
+    units = [IN_PROCESS, "test_sync_network.py", MATRIX, "test_release_workflow.py",
+             "test_architecture.py", "test_surface_snapshot.py", "test_vault.py", *GROWTH_SUITES,
+             "test_not_in_the_table.py"]
+    bad = {}
+    for matrix in ("", "full"):
+        with mock.patch.dict(os.environ, {"OSK_MATRIX": matrix}):
+            for n in range(1, 9):
+                for u in units:
+                    homes = [k for k in range(1, n + 1) if runs_here(u, (k, n))]
+                    if len(homes) != 1:
+                        bad[(matrix, u, n)] = homes
+    check("샤드: 모든 단위가 어느 n에서든 정확히 한 샤드에서 돈다", not bad, bad)
+    check("샤드: 무게표의 단위는 실제 격리 수트이거나 프로세스 안 시험이다",
+          set(SECONDS) <= set(units), sorted(set(SECONDS) - set(units)))
+    seen = []
+
+    def run(cmd, **kw):
+        seen.append((Path(cmd[-1]).name, (kw.get("env") or {}).get("OSK_MATRIX_SHARD")))
+        return subprocess.CompletedProcess(cmd, 0, b"", b"")
+    n_pass = len(PASS)
+    full = mock.patch.dict(os.environ, {"OSK_MATRIX": "full"})
+    second = mock.patch.multiple(sys.modules[__name__], SHARD=(2, 3), RAN=[])
+    with mock.patch("subprocess.run", side_effect=run), full, second:
+        test_upgrade_matrix_subprocess()
+        test_growth_loop_subprocesses()
+        mine = [n for n in GROWTH_SUITES if shard_of(n, 3) == 2]
+    del PASS[n_pass:]
+    check("샤드: 전 셀 행렬은 모든 샤드가 돌며 제 몫의 칸(OSK_MATRIX_SHARD)을 넘긴다",
+          seen[:1] == [(MATRIX, "2/3")], seen[:1])
+    check("샤드: 다른 격리 수트는 제 몫만 돌고 칸을 넘기지 않는다",
+          seen[1:] == [(n, None) for n in mine] and mine, seen[1:])
+    for spec in ("", "0/3", "4/3", "a/b", "1/"):
+        try:
+            got = parse_shard(spec)
+        except SystemExit:
+            got = "refused"
+        check(f"샤드 지정 {spec!r}: 빈 값은 전부, 잘못된 값은 거부", got == (None if not spec else "refused"), got)

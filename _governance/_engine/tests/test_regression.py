@@ -6,6 +6,7 @@
 별도 임시 git 저장소, 보호영역 생애 fixture는 별도 subprocess에서 돈다.
 
 실행: cd <vault> && .venv/bin/python _engine/tests/test_regression.py
+샤드(CI): OSK_REGRESSION_SHARD=k/n — 전체를 겹치지 않는 n몫으로 나눠 k번째만 돈다(regression/suites.py).
 """
 from __future__ import annotations
 import hashlib, json, sys, traceback
@@ -106,10 +107,12 @@ from regression.rechecks import (
 )
 from regression.audits import test_audit_fixes_2026_09_02, test_governance_amend_secrets_and_region
 from regression.turn_ledger import test_turn_ledger
+from regression import suites
 from regression.suites import (
     test_architecture_subprocess, test_growth_loop_subprocesses, test_release_workflow_subprocess,
-    test_suite_skip_is_not_pass, test_suite_timeout_is_isolated, test_surface_snapshot_subprocess,
-    test_sync_network_subprocess, test_upgrade_matrix_subprocess, test_vault_subprocess
+    test_shards_cover_every_suite_once, test_suite_skip_is_not_pass, test_suite_timeout_is_isolated,
+    test_surface_snapshot_subprocess, test_sync_network_subprocess, test_upgrade_matrix_subprocess,
+    test_vault_subprocess
 )
 
 
@@ -238,9 +241,14 @@ if __name__ == "__main__":
                test_reparse_cache_membership,
                test_eviction_preservation_mcp,
                test_suite_timeout_is_isolated, test_suite_skip_is_not_pass,
+               test_shards_cover_every_suite_once,
                test_architecture_subprocess, test_surface_snapshot_subprocess, test_vault_subprocess,
                 test_growth_loop_subprocesses, test_release_workflow_subprocess,
                 test_upgrade_matrix_subprocess]:
+        # 샤드에서 프로세스 안 시험은 그 몫을 가진 샤드만 돈다. 격리 수트 갈래(suites)의 함수는
+        # 모든 샤드가 부르고, 그 안의 `_suite`가 제 몫만 고른다.
+        if fn.__module__ != suites.__name__ and not suites.runs_here(suites.IN_PROCESS):
+            continue
         try:
             fn()
         except Exception as e:
@@ -265,12 +273,19 @@ if __name__ == "__main__":
             continue
         if Path(str(root)).is_relative_to(run_root):
             leaked.append(name)
+    # 포착(caught)은 격리 수트의 상태가 실행 자리로 왔다는 양성 대조다 — 그 상태를 늘 남기는
+    # 대화 포착 수트가 이 실행에서 돈 때만 요구한다. 샤드가 없으면 늘 돈다.
     check("수트가 실 임시 디렉터리에 osk-integration-*·실행 자리를 남기지 않는다",
-          caught and not leaked and not Path(_TMP.name).exists(),
+          (caught or "test_integration.py" not in suites.RAN)
+          and not leaked and not Path(_TMP.name).exists(),
           f"실행 자리 포착 {len(caught)}건 · 실 임시 누출 {len(leaked)}건 {leaked[:3]}"
           f" · 실행 자리 {_TMP.name} 잔존={Path(_TMP.name).exists()}")
     print(f"회귀 수트: 통과 {len(PASS)} / 실패 {len(FAIL)} / 생략 {len(SKIP)}"
           f"  (mini-vault: {MINI})")
+    if suites.SHARD:
+        print(f"샤드 {suites.SHARD[0]}/{suites.SHARD[1]}: "
+              f"{suites.IN_PROCESS} {'포함' if suites.runs_here(suites.IN_PROCESS) else '없음'}"
+              f" · 격리 수트 {', '.join(suites.RAN) or '없음'}")
     for f in FAIL:
         print("FAIL:", f)
     for s in SKIP:
