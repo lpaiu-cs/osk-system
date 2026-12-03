@@ -147,32 +147,10 @@ def _cleanup_sidecars(path: Path, *, strict: bool = False) -> None:
                     raise
 
 
-@contextmanager
-def _marker_lock(vault: Vault):
-    """`.rebuild` 표식의 기록과 조건부 소비(compare-and-unlink)만 감싸는 리프 잠금."""
-    lock_path = core.local_lock_path("osk-search-lexical-marker.lock", vault.root)
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    with lock_path.open("a+b") as f:
-        lock_exclusive(f, blocking=True)
-        try:
-            yield
-        finally:
-            unlock(f)
-
-
 def _read_rebuild_marker(path: Path) -> str | None:
     marker = _rebuild_marker(path)
     try:
         return marker.read_text(encoding="utf-8") if marker.is_file() else None
-    except OSError:
-        return None
-
-
-def _peek_rebuild_marker(vault: Vault, path: Path) -> str | None:
-    """`_marker_lock` 안에서 현재 표식 토큰을 읽어 기록 도중의 빈/반쪽 읽기를 막는다."""
-    try:
-        with _marker_lock(vault):
-            return _read_rebuild_marker(path)
     except OSError:
         return None
 
@@ -936,7 +914,7 @@ def _rebuild_corrupt_replace(
                 _cleanup_sidecars(path, strict=True)
                 os.replace(tmp_db, path)
         except OSError:
-            _mark_rebuild_needed(vault, path)
+            _mark_rebuild_needed(path)
             return None
         return state
     finally:
@@ -948,11 +926,10 @@ def _rebuild_corrupt_replace(
         _cleanup_sidecars(tmp_db)
 
 
-def _mark_rebuild_needed(vault: Vault, path: Path) -> None:
+def _mark_rebuild_needed(path: Path) -> None:
     try:
-        with _marker_lock(vault):
-            path.parent.mkdir(parents=True, exist_ok=True)
-            _rebuild_marker(path).write_text(uuid.uuid4().hex, encoding="utf-8")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _rebuild_marker(path).write_text(uuid.uuid4().hex, encoding="utf-8")
     except OSError:
         pass
 
@@ -964,27 +941,24 @@ def _try_clean_load_safe(vault: Vault, path: Path, rows: list[tuple], now_ns: in
         return None
 
 
-def _consume_marker_if_unchanged(vault: Vault, path: Path, seen_token: str | None) -> None:
-    """`_marker_lock` 안에서 대조·삭제를 원자화해 비교 직후 들어온 새 복구 요청을 지우지 않는다."""
-    if seen_token is None:
-        return
-    try:
-        with _marker_lock(vault):
-            if _read_rebuild_marker(path) == seen_token:
-                _rebuild_marker(path).unlink(missing_ok=True)
-    except OSError:
-        pass
+def _consume_marker_if_unchanged(path: Path, seen_token: str | None) -> None:
+    """이 동기화가 시작할 때 인수한 표식과 같은 토큰일 때만 지운다(동기화 중 새로 생긴 복구 요청 보존)."""
+    if seen_token is not None and _read_rebuild_marker(path) == seen_token:
+        try:
+            _rebuild_marker(path).unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def _sync_write_locked(
     vault: Vault, idx: graph.Index, path: Path, rows: list[tuple], now_ns: int, margin_ns: int,
 ) -> dict | None:
-    seen_marker = _peek_rebuild_marker(vault, path)
+    seen_marker = _read_rebuild_marker(path)
     force_reset = False
     if seen_marker is not None:
         force_reset = _db_needs_rebuild(vault, path) if path.is_file() else False
         if not force_reset:
-            _consume_marker_if_unchanged(vault, path, seen_marker)
+            _consume_marker_if_unchanged(path, seen_marker)
             seen_marker = None
     if not force_reset:
         clean = _try_clean_load_safe(vault, path, rows, now_ns, margin_ns)
@@ -1001,7 +975,7 @@ def _sync_write_locked(
             return None
         state = _rebuild_corrupt_replace(vault, idx, path, rows, parsed_cache, now_ns, margin_ns)
     if state is not None:
-        _consume_marker_if_unchanged(vault, path, seen_marker)
+        _consume_marker_if_unchanged(path, seen_marker)
     return state
 
 
@@ -1126,7 +1100,7 @@ class LexicalIndex:
         """질의 중 검출한 손상 의심을 잠금 경합으로 버리지 않고 재검증 표식으로 보존한다.
         실제 재구축 여부는 다음 open이 `_lexical_lock` 안에서 `_db_needs_rebuild()`로 재확인한다."""
         if self.path.is_file():
-            _mark_rebuild_needed(self.vault, self.path)
+            _mark_rebuild_needed(self.path)
 
     def _load_scoring_meta(self, db: sqlite3.Connection, token: tuple[str, int]) -> dict[int, tuple]:
         with self._lock:
