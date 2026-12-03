@@ -842,6 +842,62 @@ def test_p1_timestamps_symlink_transient_io_and_partial_corruption():
         assert s_b._lexical is not None and s_b.work_search("rebuiltblob", 5)[0]["title"] == "Note"
 
 
+def test_posix_private_db_mode():
+    import stat
+    from osk import search, search_lexical
+    from osk.vault import Vault
+
+    with tempfile.TemporaryDirectory(prefix="osk-lex-mode-") as d:
+        vault = Vault.open(d)
+        w1 = vault.root / vault.scope / "W1"
+        f = w1 / "Private.md"
+        _write_node(f, "261120-0001-pm01", "private token alpha")
+        db_path = vault.root / ".osk" / "search-lexical.sqlite3"
+        if os.name != "nt":
+            old_umask = os.umask(0o022)
+            try:
+                # 1) Fresh DB created under umask 022 must be 0600 (never 0644).
+                s1 = search.Searcher(vault)
+                assert s1._lexical is not None
+                assert stat.S_IMODE(db_path.stat().st_mode) == 0o600, oct(db_path.stat().st_mode)
+                # 2) Existing DB + sidecar with loose 0644 mode tightened to 0600 on clean load.
+                wal = db_path.with_name(db_path.name + "-wal")
+                wal.write_bytes(b"")
+                os.chmod(db_path, 0o644)
+                os.chmod(wal, 0o644)
+                s2 = search.Searcher(vault)
+                assert s2._lexical is not None
+                assert stat.S_IMODE(db_path.stat().st_mode) == 0o600
+                if wal.exists():
+                    assert stat.S_IMODE(wal.stat().st_mode) == 0o600
+                    wal.unlink()
+                # 3) Corrupt DB rebuild produces 0600 DB.
+                db_path.write_bytes(b"corrupt payload")
+                os.chmod(db_path, 0o644)
+                s3 = search.Searcher(vault)
+                assert s3._lexical is not None
+                assert stat.S_IMODE(db_path.stat().st_mode) == 0o600
+            finally:
+                os.umask(old_umask)
+        else:
+            # Verify POSIX creation/chmod call sequence via mock even when running on Windows.
+            db_path.parent.mkdir(parents=True, exist_ok=True)
+            chmod_calls = []
+            open_calls = []
+            def fake_open(p, flags, mode=0o777):
+                open_calls.append((str(p), mode))
+                with open(p, "wb"):
+                    pass
+                return 999
+            with mock.patch.object(search_lexical.os, "name", "posix"), \
+                 mock.patch.object(search_lexical.os, "open", side_effect=fake_open), \
+                 mock.patch.object(search_lexical.os, "close"), \
+                 mock.patch.object(search_lexical.os, "chmod", side_effect=lambda p, m: chmod_calls.append((str(p), m))):
+                search_lexical._ensure_private_db_mode(db_path)
+            assert open_calls == [(str(db_path), 0o600)], open_calls
+            assert (str(db_path), 0o600) in chmod_calls, chmod_calls
+
+
 if __name__ == "__main__":
     test_parity_and_incremental()
     test_racy_same_size_overwrite()
@@ -851,4 +907,5 @@ if __name__ == "__main__":
     test_p1_vectors_hash_parity_and_python_api_compat()
     test_p1_timestamps_symlink_transient_io_and_partial_corruption()
     test_r2_rebuild_db_id_stale_lock_promotion_avg_idf_and_logical_invalidation()
+    test_posix_private_db_mode()
     print("PASS: persistent lexical BM25 parity / incremental / racy / recovery / concurrency / P0 / P1 / R2")

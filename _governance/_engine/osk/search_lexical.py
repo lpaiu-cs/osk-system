@@ -147,6 +147,32 @@ def _cleanup_sidecars(path: Path, *, strict: bool = False) -> None:
                     raise
 
 
+def _tighten_db_mode(path: Path) -> None:
+    """POSIX에서 기존 DB 및 SQLite 부속 파일의 권한을 0600으로 좁힌다(읽기 전용 FS는 조용히 넘긴다)."""
+    if os.name == "nt":
+        return
+    for target in (path, *(path.with_name(path.name + s) for s in ("-journal", "-wal", "-shm"))):
+        try:
+            if target.exists() and not target.is_symlink() and (target.stat().st_mode & 0o077):
+                os.chmod(target, 0o600)
+        except OSError:
+            pass
+
+
+def _ensure_private_db_mode(path: Path) -> None:
+    """POSIX에서 색인 DB를 sqlite3.connect 전에 0600으로 선점 생성하고 기존 DB·부속 파일 권한도 0600으로 고정한다."""
+    if os.name == "nt":
+        return
+    try:
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
+        os.close(fd)
+    except FileExistsError:
+        pass
+    for target in (path, *(path.with_name(path.name + s) for s in ("-journal", "-wal", "-shm"))):
+        if target.exists() and not target.is_symlink():
+            os.chmod(target, 0o600)
+
+
 def _read_rebuild_marker(path: Path) -> str | None:
     marker = _rebuild_marker(path)
     try:
@@ -406,6 +432,7 @@ def _try_clean_load(vault: Vault, path: Path, rows: list[tuple], now_ns: int, ma
             if mt >= cutoff or cached.get(rel) != (mt, sz, tgt, k0, sc, hub, 1):
                 return None
         state["broken"] = _load_broken(db)
+        _tighten_db_mode(path)
         return state
 
 
@@ -834,9 +861,12 @@ def _sync_write(
     use_io_lock: bool = True,
 ) -> dict:
     path.parent.mkdir(parents=True, exist_ok=True)
+    _ensure_private_db_mode(path)
     lock_cm = _io_lock(vault, exclusive=False) if use_io_lock else nullcontext()
     with lock_cm:
-        return _sync_write_tx(vault, idx, path, rows, parsed_cache, now_ns, margin_ns, force_reset=force_reset)
+        state = _sync_write_tx(vault, idx, path, rows, parsed_cache, now_ns, margin_ns, force_reset=force_reset)
+    _tighten_db_mode(path)
+    return state
 
 
 def _sync_write_tx(
