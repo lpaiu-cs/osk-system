@@ -177,7 +177,7 @@ v4가 더는 읽지 않는 배치와 옮기는 법이 있다.
 시작한다(새 태그는 [릴리스 페이지](https://github.com/lpaiu-cs/osk-system/releases)에 있다):
 
 ```bash
-git clone --branch v6.2.0 https://github.com/lpaiu-cs/osk-system.git my-osk-vault
+git clone --branch v6.2.1 https://github.com/lpaiu-cs/osk-system.git my-osk-vault
 cd my-osk-vault
 git switch -c main
 python _governance/_engine/scripts/setup.py --interactive
@@ -365,8 +365,10 @@ v5.7.0은 내지 않았다 — [그 계획](docs/v5.7-milestones.md)의 항목�
 ([계획과 잰 수](docs/v6.1-milestones.md)). v6.2.0은 선택적 로컬 의미 검색(`osk search-index`),
 세션 시작 적응형 지식 지도(MOC)와 허브 미리보기, 노드·하위 군집 개명(`rename_node`·`move_cluster`)과
 반자동 허브 링크 정리, 관측 날짜 자동 정렬·포크 사본 거르기·상시 계측, MCP 표면 인체공학 개선,
-Antigravity `agy` 백그라운드 대화 검토를 더했다([판 올리기](docs/UPGRADING.ko.md)). 남은 후속 과제 —
-쓰이지 않는 제도 줄이기, 프로젝트 사이의 재사용, 지속 색인과 외부 회상 검증 — 는
+Antigravity `agy` 백그라운드 대화 검토를 더했다([판 올리기](docs/UPGRADING.ko.md)). v6.2.1은
+로컬 지속 어휘 BM25 색인(`.osk/search-lexical.sqlite3`, #454), 표면 자동 정규화·일괄 검증·영문 핵심 문서(#455),
+Codex Desktop·Local Work 호환 수정(#456)을 더했다. 남은 후속 과제 —
+쓰이지 않는 제도 줄이기, 프로젝트 사이의 재사용, 외부 회상 검증 — 는
 [v6 계열 로드맵](docs/v6-roadmap.md)에 있다.
 
 ## License

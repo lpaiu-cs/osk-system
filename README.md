@@ -202,7 +202,7 @@ release tag rather than `main` (newer tags are on the
 [releases page](https://github.com/lpaiu-cs/osk-system/releases)):
 
 ```bash
-git clone --branch v6.2.0 https://github.com/lpaiu-cs/osk-system.git my-osk-vault
+git clone --branch v6.2.1 https://github.com/lpaiu-cs/osk-system.git my-osk-vault
 cd my-osk-vault
 git switch -c main
 python _governance/_engine/scripts/setup.py --interactive
@@ -430,8 +430,11 @@ call changed, and the organization review runs in the daily run and looks only a
 node and sub-cluster rename (`rename_node`, `move_cluster`) with semi-automatic hub link cleanup,
 engine-aligned observation dates, fork-copy deduplication, routine worker metrics, MCP surface
 ergonomics improvements, and Antigravity background conversation review via `agy` CLI
-([upgrading](docs/UPGRADING.md)). Remaining work — simplification and governance
-trimming, cross-project reuse, persistent lexical indexing, and external recall
+([upgrading](docs/UPGRADING.md)). v6.2.1 adds the persistent local lexical BM25 index
+(`.osk/search-lexical.sqlite3`, #454), surface auto-normalization, fail-all validation,
+and concise English operational/governance docs (#455), plus Codex Desktop and Local Work
+compatibility fixes (#456). Remaining work — simplification and governance
+trimming, cross-project reuse, and external recall
 validation — is tracked in the [v6 roadmap](docs/v6-roadmap.md) (in Korean).
 
 ## License

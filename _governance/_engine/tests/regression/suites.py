@@ -28,7 +28,7 @@ SECONDS = {
     "test_integration_recovery.py": 12, "test_node_rename.py": 12, "test_hub_and_cluster_moves.py": 11,
     "test_space_layout.py": 8, "test_update_review.py": 5, "test_retrieval.py": 4, "test_hidden_raw.py": 4,
     "test_codex_forks.py": 3, "test_release_workflow.py": 3, "test_surface_ergonomics.py": 3, "test_services.py": 3,
-    "test_architecture.py": 2, "test_raw_view.py": 2, "test_surface_snapshot.py": 1, "test_vault.py": 1,
+    "test_architecture.py": 2, "test_raw_view.py": 2, "test_search_lexical.py": 2, "test_surface_snapshot.py": 1, "test_vault.py": 1,
     "test_transcript_fixtures.py": 1, "test_recall_shadow.py": 1, "test_task_baseline.py": 1,
 }
 

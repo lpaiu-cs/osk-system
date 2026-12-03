@@ -44,6 +44,14 @@ v6.2.0은 선택적 로컬 의미 검색(`osk search-index`, #413), 세션 시�
   - 보고에 `관측 줄 날짜를 원본 턴의 날로 맞춤 (v6.2)` 또는 `포크 사본 중복 관측 줄 묶기 (v6.2)` 경고가 있으면 `python _governance/_engine/scripts/setup.py doctor --migrate`(계획 확인 → 승인 뒤 재실행)로 관련 상태·`updated`·증류 영수증을 건드리지 않고 일괄 정리한다. 전사가 없는 기기의 날짜 줄은 그대로 두며, 포크 중복 정리에서는 입장·내용이 모두 같은 줄만 제거하고 내용이 다르거나 입장이 다른(`지지` vs `조건`·`반례`) 줄은 문구를 보존한 채 좌표만 정본 기록으로 통일한다.
   - 보고에 `허브 요약` 항목이 있으면 나열된 허브의 하위 노드를 확인해 `update_node(name=..., summary=...)`로 구체적 주제어(80자 이내)로 고치고 `run_validators`로 확인한다. 앞으로 허브를 만들거나 고칠 때도 상투어 요약에는 비차단 `hub_summary_note` 안내가 함께 붙는다.
 
+### v6.2.1
+
+평소처럼 갱신하면 된다. 통치문서 변경이나 기존 노드 이행은 없다.
+
+- **지속 어휘 BM25 색인(`.osk/search-lexical.sqlite3`)을 도입했다(#454).** 변경되지 않은 봉인 노드는 `(경로, mtime_ns, size, symlink 대상)` 대조만으로 검증해 파싱 `0건`으로 처리하며, 합성 5,000노드 기준 cold `search` `2,091.8 → 147.5 ms`(14.2배)·RSS `-56.9%`, 25,000노드 기준 `11,020.5 → 787.5 ms`(14.0배)·RSS `-77.2%`로 줄였다. 단일 읽기 트랜잭션과 세대별 캐시 무효화를 적용하고, 손상·읽기 전용·잠금 경합 시 자동 재구축 또는 인메모리 BM25로 안전하게 fallback한다.
+- **표면 단순화·일괄 검증·영문 핵심 문서를 보강했다(#455).** `drafter` 앞뒤 공백·대문자 자동 정규화(`"GPT-5"` → `"gpt-5"`), `distill.sources` 단축 좌표(`3cb03a1b#1`) 자동 해석, `cite_round`의 복사 즉시 사용 가능한 `observation_line` 반환, `create_node`·`update_node`·`distill` 위반 항목 일괄 반환(`violations`), CLI `--help` 4계층 분류, 그리고 영문 핵심 운용·통치 안내(`docs/OPERATING.md`, `docs/GOVERNANCE-SUMMARY.md`)를 추가했다.
+- **Codex Desktop·Local Work 호환 결함 5건을 수정했다(#456).** 하위 `codex exec`(`source="exec"`) 대화 포착 누수 차단, 7일 경과 `.jsonl.zst` 전사 읽기 및 손상 `.jsonl.zst`의 `ValueError` 격리, 로컬 Work(`codex_work_desktop`) 분기 처리, Windows Store(MSIX) `codex.exe` 탐색·이전, Windows 확장 길이 경로(`\\?\`) 정규화를 반영했다.
+
 ## v6.0에서 v6.1로
 
 v6.1.0은 응답과 뒤에서 도는 검토가 쓰는 양을 줄인 판이다([계획과 잰 수](v6.1-milestones.md)). 옮길 자료는 없다.
