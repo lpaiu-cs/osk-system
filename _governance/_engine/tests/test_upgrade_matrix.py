@@ -116,6 +116,7 @@ RELEASES = {
     "v6.1.4": "e0c2963aa728abfd6eb311bcfff333d34dac824b",
     "v6.1.5": "670f66e5b4dddd834756458426b619f03b05ca41",
     "v6.2.0": "741b1bef72d7e8c24ba82811ba6f39ea7824b00e",
+    "v6.2.1": "dc73eaeee95ec47e12502f6e5991884ca5a05760",
 }
 LAYOUTS = {"=": "= ", "bare": "", "00_": "00_"}
 # (start, layout) -> the release whose fresh install gave the vault that layout
@@ -207,11 +208,14 @@ CELLS = {
     ("v6.2.0", "00_"): None,
     ("v6.2.0", "="): "v3.20.0",
     ("v6.2.0", "bare"): "v3.20.1",
+    ("v6.2.1", "00_"): None,
+    ("v6.2.1", "="): "v3.20.0",
+    ("v6.2.1", "bare"): "v3.20.1",
 }
 # Per PR: the oldest updater (no gate, no baseline, legacy roots), the newest
 # release on its shipped layout, and the newest release on the legacy layout
 # (most early vaults). The release workflow runs every cell (OSK_MATRIX=full).
-PR_CELLS = [("v3.20.0", "="), ("v6.2.0", "00_"), ("v6.2.0", "=")]
+PR_CELLS = [("v3.20.0", "="), ("v6.2.1", "00_"), ("v6.2.1", "=")]
 # How each release's own docs make a vault. Until v3.22 the README said "clone
 # and switch to your own remote" and nothing recorded a release baseline, so the
 # first update stops on "engine drift" and tells the user to rerun with --adopt.

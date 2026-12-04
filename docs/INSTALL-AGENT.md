@@ -20,9 +20,9 @@ order. Where a step says to ask, ask and wait; do not guess the user's answer.
 
 - Python 3.11 or newer: `python3 --version`, or `py -3.11 --version` on Windows.
 - Git, with `user.name` and `user.email` set (`git config --global --get user.name`).
-- At least one host: Claude Code, Codex, Kiro or Antigravity. `--fork` supports
-  Claude Code, Codex, and Antigravity (`agy` CLI); `--schedule` is for Claude Code
-  and Codex only (Kiro has no background review CLI).
+- At least one host: Claude Code, Codex, Kiro or Antigravity. Setup configures
+  background reviews by default for Claude Code, Codex and Antigravity
+  (`agy` CLI). Kiro reviews inside the session at turns 9 and 15.
 
 If Python or Git is missing, offer to install it, and install it only after the
 user says yes:
@@ -64,10 +64,8 @@ A host is not something to install: the user is already talking to you in one.
   have none yet; the vault then stays local. Say in plain words what that means:
   there is no copy anywhere else, so the user backs the folder up themselves
   until a remote is added ([how](OPERATE-AGENT.md#add-a-private-remote-later)).
-- **Which optional features** to turn on. Each is off unless the user says yes,
-  and each becomes one flag of `setup.py` in steps 4 and 6:
-  - Background fork reviews (`--fork`): every ninth answer, the host reviews the
-    conversation in a hidden one-off fork on the user's subscription.
+- **Which optional features** to turn on. Include a flag in steps 4 and 6 for
+  each feature the user chooses:
   - A daily review run (`--schedule claude`, optionally `--at 07:30`): once a day,
     on the user's Claude subscription, the run reviews what the sessions left and
     compares the Scope notes for Domain knowledge. Register it on one device only.
@@ -103,10 +101,12 @@ With a private repository: `git remote set-url origin <private-url>` and
 ## 4. Plan the installation
 
 From the vault root, with the Python from step 1, adding the flags of the
-features the user chose in step 2:
+features the user chose in step 2. Background reviews use the user's subscription
+and run after every ninth successful final answer when the CLI is ready. If the
+user asks to keep reviews inside the session, pass `--no-fork` in both steps.
 
 ```bash
-python _governance/_engine/scripts/setup.py --apply [--fork] [--schedule claude] [--sync]
+python _governance/_engine/scripts/setup.py --apply [--no-fork] [--schedule claude] [--sync]
 ```
 
 The first run creates `.venv` and installs the dependencies. This takes a
@@ -143,7 +143,7 @@ After the user says yes, run the same command, with the same flags, within an
 hour:
 
 ```bash
-python _governance/_engine/scripts/setup.py --apply [--fork] [--schedule claude] [--sync]
+python _governance/_engine/scripts/setup.py --apply [--no-fork] [--schedule claude] [--sync]
 ```
 
 It applies and reports `steps`, `backups` and `human`. If it asks for

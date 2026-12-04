@@ -5,7 +5,7 @@
 This tutorial is for people who use Claude Code or Codex but have never set up
 osk-system. It starts from an empty folder and ends with a verified setup. At the
 end, your agent writes its first memory, then finds it and reads it back. Written
-for release v6.2.1.
+for release v6.2.2.
 
 To try OSK in a disposable vault first, [follow a refund decision through to the customer reply it affects](#try-a-decision-change).
 
@@ -153,7 +153,7 @@ Your shop shortens its refund window. Which customer-facing note still promises 
 **Prepare a disposable vault.** You need Git, Python 3.11+ and a signed-in Claude Code CLI. In a folder outside your projects, run:
 
 ```sh
-git clone --depth 1 --branch v6.2.1 https://github.com/lpaiu-cs/osk-system.git osk-demo
+git clone --depth 1 --branch v6.2.2 https://github.com/lpaiu-cs/osk-system.git osk-demo
 cd osk-demo
 ```
 
@@ -218,7 +218,7 @@ claude --setting-sources project --strict-mcp-config --mcp-config demo-mcp.json
 
 Clone a release tag, not the `main` branch, which moves between releases. The
 updater compares your files with a release. Starting exactly on one lets Step 2
-record a clean baseline. `v6.2.1` works as written. You can use the newest tag
+record a clean baseline. `v6.2.2` works as written. You can use the newest tag
 from the [releases page](https://github.com/lpaiu-cs/osk-system/releases) instead,
 as long as you use the same tag again in Step 2.
 
@@ -226,7 +226,7 @@ Run these in the folder that will contain the vault, such as `C:/osk` on
 Windows (create it first). The commands are the same on every OS:
 
 ```bash
-git clone --branch v6.2.1 https://github.com/lpaiu-cs/osk-system.git my-osk-vault
+git clone --branch v6.2.2 https://github.com/lpaiu-cs/osk-system.git my-osk-vault
 cd my-osk-vault
 git switch -c main
 ```
@@ -261,9 +261,10 @@ Before it writes, it shows the plan and asks you to confirm. It backs up every
 configuration file it changes and touches only this vault's osk entries (see
 the [setup tool](SETUP.md#설치-도구-setup)). Then do the steps it lists under
 "할 일", such as trusting the hooks in Codex, and continue at
-[Step 5](#step-5-your-first-session). The wizard also asks whether to turn on the
-optional features: background fork reviews, a daily review run and Git sync. The
-manual steps below do the same by hand.
+[Step 5](#step-5-your-first-session). The wizard configures background reviews
+for supported hosts and asks about the optional daily review and Git sync.
+Run it with `--no-fork` to keep reviews inside the session. The manual steps
+below do the same by hand.
 
 macOS/Linux:
 
@@ -296,13 +297,13 @@ from local edits. The updater downloads the release from GitHub to compare.
 macOS/Linux:
 
 ```bash
-.venv/bin/python -m osk.update --to v6.2.1 --apply
+.venv/bin/python -m osk.update --to v6.2.2 --apply
 ```
 
 Windows (PowerShell):
 
 ```powershell
-.venv\Scripts\python.exe -m osk.update --to v6.2.1 --apply
+.venv\Scripts\python.exe -m osk.update --to v6.2.2 --apply
 ```
 
 The first run changes none of your files. It prints the plan, then exits with
@@ -346,7 +347,7 @@ git push
 ```
 
 **Check:** `.venv/bin/python -m osk.update` reports the selected version as
-`current` (`v6.2.1` in this example). On Windows, use
+`current` (`v6.2.2` in this example). On Windows, use
 `.venv\Scripts\python.exe -m osk.update`. `git status` is clean.
 `osk.cli status` shows `"protected_regions": {"_governance": "clean"}`.
 
@@ -901,19 +902,21 @@ To keep the daemon running in the background:
   because the task ends as soon as the daemon starts. To remove the task, run
   `Unregister-ScheduledTask -TaskName osk-sync-daemon`.
 
-## Optional: background fork reviews
+## Background fork reviews
 
 Without fork reviews, reviews happen inside your sessions, at turns 9 and 15.
 With them, the Stop hook launches a hidden, one-shot *fork* of the conversation
 after every 9 successful final answers. The fork keeps the conversation's
 harness, model, working folder and permission mode. It reviews up to 9 turns
 that have not been reviewed yet, and writes knowledge through MCP. It runs on
-your **subscription** login, and never falls back to paid API calls. You turn
-it on per device and per harness.
+your **subscription** login. If the CLI is unavailable, signed out or fails the
+version or containment checks, reviews fall back to the session with a warning.
+Kiro also reviews inside the session.
 
-With v4.1.0 or newer, `python _governance/_engine/scripts/setup.py --apply --fork`
-does item 1: it finds this device's CLIs and writes them into the file. Items 2
-and 3, signing in and checking, are yours.
+Setup does item 1 by default for Claude Code, Codex and Antigravity. To keep
+reviews inside the session, run setup with `--no-fork`. To re-enable background
+reviews later, run `setup.py --apply --fork`. Use `--harness` to limit the change
+to one host. Items 2 and 3, signing in and checking, are yours.
 
 1. **Tell osk which CLI to use.** Create `<vault>/.osk/response-growth.json`.
    Everything under `.osk/` stays on this device: Git ignores it. The file may
@@ -947,7 +950,8 @@ and 3, signing in and checking, are yours.
      Windows), register the absolute path of the binary you run. On macOS or
      Linux, `command -v claude` prints it; in PowerShell,
      `(Get-Command claude).Source` does.
-   - Leave out a harness that you do not want forked.
+   - Use `null` for a harness you want to keep on in-session review, including
+     on later setup runs.
 
 2. **Log the CLI in with your subscription**, using the same binary.
 
@@ -1168,7 +1172,7 @@ About the `엔진 파일에 로컬 수정이 있다` error ("engine files have l
 | `configured CLI version differs from the source harness` | A standalone CLI's version differs from the one that recorded the conversation. Register a binary of that version. |
 | `… subscription login is required; no API fallback` | Log that CLI in with claude.ai (`auth login`) or ChatGPT (`login`). API keys are never used. |
 | `not a Git worktree or trusted Codex project` | Run Codex in a Git repository, or trust the folder in Codex. |
-| `non-first-party endpoint`, `unverified API/provider path` or `unverified provider` | A proxy, profile, provider or API setting would redirect the fork. See [Bridges, proxies and API keys](#optional-background-fork-reviews). |
+| `non-first-party endpoint`, `unverified API/provider path` or `unverified provider` | A proxy, profile, provider or API setting would redirect the fork. See [Bridges, proxies and API keys](#background-fork-reviews). |
 
 ## Where to go next
 

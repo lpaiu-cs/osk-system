@@ -52,6 +52,12 @@ v6.2.0은 선택적 로컬 의미 검색(`osk search-index`, #413), 세션 시�
 - **표면 단순화·일괄 검증·영문 핵심 문서를 보강했다(#455).** `drafter` 앞뒤 공백·대문자 자동 정규화(`"GPT-5"` → `"gpt-5"`), `distill.sources` 단축 좌표(`3cb03a1b#1`) 자동 해석, `cite_round`의 복사 즉시 사용 가능한 `observation_line` 반환, `create_node`·`update_node`·`distill` 위반 항목 일괄 반환(`violations`), CLI `--help` 4계층 분류, 그리고 영문 핵심 운용·통치 안내(`docs/OPERATING.md`, `docs/GOVERNANCE-SUMMARY.md`)를 추가했다.
 - **Codex Desktop·Local Work 호환 결함 5건을 수정했다(#456).** 하위 `codex exec`(`source="exec"`) 대화 포착 누수 차단, 7일 경과 `.jsonl.zst` 전사 읽기 및 손상 `.jsonl.zst`의 `ValueError` 격리, 로컬 Work(`codex_work_desktop`) 분기 처리, Windows Store(MSIX) `codex.exe` 탐색·이전, Windows 확장 길이 경로(`\\?\`) 정규화를 반영했다.
 
+### v6.2.2
+
+설치 도구는 Claude Code·Codex·Antigravity의 백그라운드 대화 검토를 기본으로 구성한다(#467).
+세션 안에서 검토하려면 `setup.py --apply --no-fork`를 쓴다. 엔진 갱신은 기기의 기존
+검토 설정을 유지한다. 이미 설치한 기기에서 새 기본값을 쓰려면 갱신 뒤 설치 도구를 실행한다.
+
 ## v6.0에서 v6.1로
 
 v6.1.0은 응답과 뒤에서 도는 검토가 쓰는 양을 줄인 판이다([계획과 잰 수](v6.1-milestones.md)). 옮길 자료는 없다.

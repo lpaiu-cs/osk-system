@@ -14,9 +14,9 @@
   "broad_except": 0,
   "boundary_excepts": 43,
   "isolated_excepts": 44,
-  "oversize_functions": 100,
+  "oversize_functions": 99,
   "excess_lines": 708,
-  "excess_branches": 804,
+  "excess_branches": 803,
   "late_loads": 0
  },
  "upward_imports": {},
@@ -338,10 +338,6 @@
    42,
    26
   ],
-  "osk.setup:_extras_human": [
-   37,
-   17
-  ],
   "osk.setup:_hooks": [
    60,
    30
@@ -359,8 +355,8 @@
    16
   ],
   "osk.setup:plan": [
-   34,
-   27
+   33,
+   28
   ],
   "osk.setup:text": [
    48,

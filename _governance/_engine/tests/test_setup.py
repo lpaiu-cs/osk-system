@@ -485,20 +485,49 @@ code, out, err = run_boot('doctor', '--json')
 assert code == 0 and 'hosts' in json.loads(out), (out, err)
 ''')
 
+    def test_fork_opt_out_persists_and_uses_foreground_review(self):
+        self.check_case(r'''
+fake_clis(('claude', 'codex', 'agy'))
+baseline()
+from osk import response_growth
+
+def cli(*args):
+    cmd = [py, '-m', 'osk.setup', *args]
+    result = subprocess.run(cmd, capture_output=True, encoding='utf-8')
+    assert result.stdout, result.stderr
+    return json.loads(result.stdout), result.returncode
+
+rep, code = cli('--harness', 'antigravity', '--harness', 'kiro')
+assert code == 0 and set(rep['fork']['entries']) == {'antigravity'}, rep
+assert rep['fork']['entries']['antigravity']['action'] == 'add', rep
+
+flags = ('--apply', '--harness', 'claude')
+config_file = response_growth.config_path(VAULT)
+assert cli(*flags)[1] == 2 and not config_file.exists()
+assert cli(*flags)[1] == 0 and Path(read(config_file)['claude']).is_file()
+assert cli(*flags, '--no-fork')[1] == 2 and read(config_file)['claude']
+assert cli(*flags, '--no-fork')[1] == 0 and read(config_file) == {'claude': None}
+assert cli(*flags)[1] == 0 and read(config_file) == {'claude': None}
+assert response_growth.check(VAULT, 'claude', None, None, str(root), ask=False)['mode'] == 'foreground'
+assert response_growth.check(VAULT, 'kiro', None, None, str(root), ask=False)['mode'] == 'foreground'
+assert cli(*flags, '--fork')[1] == 2
+assert cli(*flags, '--fork')[1] == 0 and Path(read(config_file)['claude']).is_file()
+
+with mock.patch.object(S, '_native_cli', return_value=None):
+    rep, _ = S.run(VAULT, only=['codex'])
+    assert rep['ok'] and rep['fork']['entries']['codex']['action'] == 'manual', rep
+''')
+
     def test_chosen_features_go_through_the_same_confirmation(self):
         self.check_case(FAKE_SERVICES + r'''
 fake_clis()
 baseline()
-S.run(VAULT, apply=True)
-S.run(VAULT, apply=True)                       # hosts connected; only the chosen features remain
-rep, _ = S.run(VAULT)
-assert not rep['changes'] and not any(k in rep for k in ('fork', 'schedule', 'sync')), rep
-# fork: the CLI each host would use is written once confirmed.
-rep, code = S.run(VAULT, apply=True, fork=True)
+# The default install writes fork paths only after confirmation.
+rep, code = S.run(VAULT, apply=True)
 assert code == 2 and {n: e['action'] for n, e in rep['fork']['entries'].items()} == \
     {'claude': 'add', 'codex': 'add'}, rep.get('fork')
 assert any('auth login' in s for s in rep['human']) and any('fork doctor' in s for s in rep['human']), rep['human']
-rep, code = S.run(VAULT, apply=True, fork=True)
+rep, code = S.run(VAULT, apply=True)
 config_file = root / '.osk' / 'response-growth.json'
 config = read(config_file)
 assert code == 0 and rep['ok'] and set(config) == {'claude', 'codex'} and Path(config['claude']).is_file(), rep
@@ -506,8 +535,9 @@ assert code == 0 and rep['ok'] and set(config) == {'claude', 'codex'} and Path(c
 mine = bin_dir / 'my-claude.exe'
 mine.write_text('', encoding='utf-8')
 config_file.write_text(json.dumps({**config, 'claude': str(mine)}), encoding='utf-8')
-rep, code = S.run(VAULT, apply=True, fork=True)
+rep, code = S.run(VAULT, apply=True)
 assert code == 0 and not rep['changes'] and rep['fork']['entries']['claude'] == {'action': 'keep', 'path': str(mine)}, rep
+assert 'schedule' not in rep and 'sync' not in rep, rep
 # Daily run: the command is this vault's MCP only, the subscription only, no other tool.
 rep, code = S.run(VAULT, apply=True, schedule='claude', at='07:30')
 argv = rep['schedule']['command']['argv']
