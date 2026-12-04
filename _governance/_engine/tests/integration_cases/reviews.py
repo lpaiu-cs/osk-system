@@ -525,6 +525,36 @@ class ReviewCases:
         self.assertEqual((done["reviewed_rounds"], done["pending"]), (5, False))
         self.assertNotIn(sid, [j["conversation_id"] for j in it.list_pending(VAULT, 100)["jobs"]])
 
+    def test_claude_file_rewritten_after_its_last_turn_has_still_ended(self):
+        # #464: Claude Code appends rows to a session file long after the last turn: some with no
+        # time, the app's own notes with one. On one device 388 of 402 transcripts were modified
+        # more than ENDED_AFTER after their last turn, and each rewrite kept the conversation's
+        # unreviewed turns from the daily run for another 12 hours.
+        now = time.time()
+        turn = stamped(claude_round(self.sid, 1), now - conversation_capture.ENDED_AFTER - 3600)
+        notes = stamped([{"type": "pr-link", "sessionId": self.sid}], now - 60) + [
+            # Longer than the block the file is read back in.
+            {"type": "last-prompt", "sessionId": self.sid, "leafUuid": "answer-1", "lastPrompt": "x" * 200_000},
+            {"type": "cost-state", "sessionId": self.sid}]
+        ended = lambda: conversation_capture.ended_source(VAULT, conversation_state.load_state(
+            VAULT, conversation_state.state_path(VAULT, "claude", self.sid), "claude", self.sid))
+        listed = lambda: self.sid in [j["conversation_id"] for j in it.list_pending(VAULT, 100)["jobs"]]
+        self.transcript(turn + notes)
+        self.assertTrue(self.capture()["ok"])
+        # The file was written just now; the conversation went quiet with its last turn.
+        self.assertEqual(ended(), str(self.path.resolve()))
+        self.assertTrue(listed())
+        # A turn within the window: the conversation is still going on.
+        self.transcript(turn + stamped(claude_round(self.sid, 2), now - 60) + notes)
+        self.assertIsNone(ended())
+        self.assertFalse(listed())
+        # Turn rows that carry no time are dated by the file.
+        self.transcript(claude_round(self.sid, 1) + claude_round(self.sid, 2) + notes)
+        self.assertIsNone(ended())
+        old = now - conversation_capture.ENDED_AFTER - 60
+        os.utime(self.path, (old, old))
+        self.assertEqual(ended(), str(self.path.resolve()))
+
     def test_complete_review_restarts_the_conversation_cadence(self):
         self.transcript(claude_round(self.sid, 1) + claude_round(self.sid, 2) + claude_round(self.sid, 3))
         self.capture()
