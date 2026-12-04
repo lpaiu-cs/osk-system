@@ -59,6 +59,13 @@ Apply the update as usual. No governance documents changed and your notes need n
 - **Surface ergonomics, fail-all validation, and core English docs (#455).** `drafter` is automatically trimmed and lowercased (`"GPT-5"` → `"gpt-5"`), `distill.sources` resolves unambiguous short `cite_round` coordinates (`3cb03a1b#1`), `cite_round` returns a copy-ready `observation_line`, `create_node`/`update_node`/`distill` return all contract and distillation violations in one response (`violations`), `osk --help` groups all 51 subcommands into 4 layers, and concise English docs (`docs/OPERATING.md`, `docs/GOVERNANCE-SUMMARY.md`) are added.
 - **Codex Desktop & Local Work compatibility fixes (#456).** Excludes nested `codex exec` (`source="exec"`) runs from ordinary conversation capture, reads 7-day-old compressed `.jsonl.zst` rollouts while isolating corrupt zstd streams as `ValueError`, routes Local Work (`codex_work_desktop`) alongside Codex Desktop, adds Windows Store (MSIX) `codex.exe` discovery and migration, and normalizes Windows extended-length paths (`\\?\`).
 
+### v6.2.2
+
+Setup now configures background conversation reviews by default for Claude Code,
+Codex and Antigravity (#467). Use `setup.py --apply --no-fork` to keep reviews
+inside the session. Updating the engine leaves this device's review settings in
+place. To use the new default on an existing device, run setup after updating.
+
 ## From v6.0 to v6.1
 
 v6.1.0 cuts what responses and background review spend ([plan and counts](v6.1-milestones.md), Korean). There is
