@@ -10,9 +10,9 @@
     기준선으로 적는다. 그 갱신의 계획(`review_id`)이 이 계획의 확인에 묶인다.
   · MCP 서버 — 호스트 CLI로 등록한다. CLI가 PATH에 없으면 사람이 할 명령으로 남긴다.
   · 훅 — 호스트의 훅 설정 파일에 세 훅을 병합한다.
-  · 고를 때만(`--fork`·`--schedule`·`--sync`) — 백그라운드 fork가 부를 CLI
-    (`.osk/response-growth.json`), 정기 실행(`.osk/growth-command.json`과 운영체제의 매일
-    작업), 동기화 데몬(운영체제의 상시 서비스). 운영체제 등록은 `osk.services`가 한다.
+  · 지원 호스트의 백그라운드 검토 CLI(`.osk/response-growth.json`, `--no-fork`로 해제).
+  · 고를 때만(`--schedule`·`--sync`) — 정기 실행과 동기화 데몬을 등록한다.
+    운영체제 등록은 `osk.services`가 한다.
 
 vault 밖에는 사용자가 확인한 계획의 osk 등록 항목만 쓴다. 원래 파일은 옆에
 `<이름>.osk-backup-<시각>`으로 백업하고, 이 vault의 osk 항목만 더하거나 바꾸거나 걷어
@@ -52,7 +52,7 @@ AT = "09:00"                      # 정기 실행의 기본 시각
 _AT = re.compile(r"(?:[01]\d|2[0-3]):[0-5]\d")
 _NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 INSTRUCTION = ("여기서 멈추고 사용자에게 이 계획을 설명한 뒤 명시적 확인을 받는다 — 기준선과 "
-               "통치 구획 보호, 호스트별 MCP·훅 변경, 고른 기능(fork CLI·정기 실행의 명령과 "
+               "통치 구획 보호, 호스트별 MCP·훅 변경, fork CLI와 고른 기능(정기 실행의 명령과 "
                "시각·동기화 데몬의 origin), 백업 자리, 사용자가 할 일(human). 확인 "
                "전에는 다시 실행하지 않는다. 확인 뒤 같은 명령을 1시간 안에 한 번 다시 실행하면 "
                "적용한다. 계획이 그 사이 달라지면 새 확인을 요구한다.")
@@ -253,28 +253,34 @@ def _synced(vault: Vault, path: Path) -> bool:
     return r.returncode == 1          # 0 무시된다 · 1 무시되지 않는다 · 128 저장소가 아니다
 
 
-def _fork(vault: Vault, targets: list, uninstall: bool) -> dict:
-    """백그라운드 fork가 부를 CLI(`.osk/response-growth.json`) — 호스트마다 `keep`·`add`·
-    `replace`·`remove`, CLI를 찾지 못하면 `manual`. 적힌 경로가 살아 있으면 그대로 둔다 —
-    사용자가 고른 CLI일 수 있다."""
+def _fork_entry(adapter, current: dict, uninstall: bool, enabled: bool | None) -> dict | None:
+    present = adapter.name in current
+    have = current.get(adapter.name)
+    if uninstall:
+        return {"action": "remove", "path": have} if present else None
+    if have is False:  # 기존 설정으로 대화별 검토 전체를 끈 경우
+        return {"action": "keep", "path": have}
+    change = "replace" if present else "add"
+    unset = present and have is None
+    if enabled is False:
+        # A present null keeps the in-session fallback on later setup runs.
+        return {"action": "keep" if unset else change, "path": None}
+    if (enabled is None and unset) or (isinstance(have, str) and Path(have).is_file()):
+        return {"action": "keep", "path": have}
+    cli = _native_cli(adapter)
+    return {"action": change, "path": cli} if cli else {"action": "manual"}
+
+
+def _fork(vault: Vault, targets: list, uninstall: bool, enabled: bool | None = None) -> dict:
+    """백그라운드 검토 CLI를 계획한다. 이미 설정한 유효한 경로는 유지한다."""
     path = response_growth.config_path(vault)
-    out: dict = {"file": str(path), "entries": {}}
+    out: dict = {"file": str(path), "entries": {}, "enabled": enabled}
     try:
         current = _read_json(path)
     except (OSError, ValueError, SetupError) as e:
         return {**out, "error": f"{type(e).__name__}: {e}"}
-    for adapter in targets:
-        have = current.get(adapter.name)
-        if not adapter.fork or (uninstall and have is None):
-            continue
-        if uninstall:
-            out["entries"][adapter.name] = {"action": "remove", "path": have}
-        elif have is False or isinstance(have, str) and Path(have).is_file():  # false: 사용자가 껐다
-            out["entries"][adapter.name] = {"action": "keep", "path": have}
-        else:
-            cli = _native_cli(adapter)
-            out["entries"][adapter.name] = ({"action": "replace" if have else "add", "path": cli}
-                                            if cli else {"action": "manual"})
+    out["entries"] = {a.name: entry for a in targets if a.fork
+                      if (entry := _fork_entry(a, current, uninstall, enabled)) is not None}
     if not uninstall and out["entries"] and _synced(vault, path):
         out["notes"] = [f"{path}이 Git에서 빠지지 않는다 — 이 기기의 CLI 경로가 다른 기기로 "
                         "간다. `.gitignore`에 `.osk/`를 둔다"]
@@ -464,17 +470,21 @@ def _human(vault: Vault, items: list[dict], baseline: dict | None, uninstall: bo
     return steps
 
 
-def _extras_human(vault: Vault, extras: dict) -> list[str]:
+def _fork_human(fork: dict) -> list[str]:
     steps = []
-    fork = extras.get("fork") or {}
     for name, e in fork.get("entries", {}).items():
         adapter = adapters.get(name)
         if e["action"] == "manual":
             steps.append(f"{adapter.title} fork: 네이티브 CLI를 찾지 못했다 — `{fork['file']}`에 "
                          f"`{name}` CLI의 절대 경로를 적는다(시작 안내서 '백그라운드 fork 검토')")
-        elif e["action"] in ("add", "replace"):
+        elif e["action"] in ("add", "replace") and e["path"] is not None:
             steps.append(f"{adapter.title} fork: `{e['path']} {adapter.login}`로 구독 로그인하고 "
                          f"`osk.cli fork doctor --harness {name}`로 확인한다")
+    return steps
+
+
+def _extras_human(vault: Vault, extras: dict) -> list[str]:
+    steps = _fork_human(extras.get("fork") or {})
     s = extras.get("schedule") or {}
     if s.get("command", {}).get("harness"):
         adapter = adapters.get(s["command"]["harness"])
@@ -520,21 +530,20 @@ def _extras_errors(extras: dict) -> list[str]:
             for e in (part.get("error"), part.get("task", {}).get("error")) if e]
 
 
-def plan(vault: Vault, only: list[str] | None = None, uninstall: bool = False, *, fork: bool = False,
+def plan(vault: Vault, only: list[str] | None = None, uninstall: bool = False, *, fork: bool | None = None,
          schedule: str | None = None, at: str = AT, sync: bool = False) -> dict:
-    """계획 — 호스트의 MCP·훅과 기준선, 고른 기능(fork·정기 실행·동기화). 해제에서 기능을
+    """계획 — 호스트의 MCP·훅, 기준선, 백그라운드 검토와 선택 기능. 해제에서 기능을
     고르면 그 기능만 걷는다. 아무것도 고르지 않으면 이 vault의 osk 등록을 다 걷는다 —
     `--harness`로 호스트를 고른 해제는 그 호스트의 것(fork 설정 포함)만이다."""
-    features = fork or schedule is not None or sync
+    features = fork is True or schedule is not None or sync
     everything = uninstall and not features
     items = [{"harness": a.name, "title": a.title, "mcp": _mcp(vault, a, uninstall),
               "hooks": _hooks(vault, a, uninstall)} for a in (hosts(only) if everything or not uninstall else [])]
     baseline = _baseline(vault, uninstall)
     extras: dict = {}
-    if fork or everything:
-        pool = (hosts(only) if not uninstall else
-                [adapters.get(n) for n in dict.fromkeys(only)] if only else list(adapters.ADAPTERS))
-        extras["fork"] = _fork(vault, pool, uninstall)
+    if not uninstall or fork is True or everything:
+        pool = list(adapters.ADAPTERS) if uninstall and not only else hosts(only)
+        extras["fork"] = _fork(vault, pool, uninstall, fork)
     system = not only and everything
     manager = services.backend(vault) if schedule is not None or sync or system else None
     if schedule is not None or system:
@@ -710,9 +719,8 @@ def _write_fork(vault: Vault, approved: dict, uninstall: bool, stamp: str) -> di
     path = Path(approved["file"])
     step = {"step": "fork CLI", "file": str(path)}
     with core.device_lock(vault):
-        now = _fork(vault, [adapters.get(n) for n in approved["entries"]], uninstall)
-        if ({n: e["action"] for n, e in now.get("entries", {}).items()}
-                != {n: e["action"] for n, e in approved["entries"].items()}):
+        now = _fork(vault, [adapters.get(n) for n in approved["entries"]], uninstall, approved["enabled"])
+        if now.get("error") or now["entries"] != approved["entries"]:
             return {**step, "ok": False, "error": "확인 뒤 fork 설정이 바뀌었다 — 쓰지 않았다. "
                                                   "setup을 다시 계획해 확인받는다"}
         data = _read_json(path)
@@ -825,7 +833,7 @@ def _apply_extras(vault: Vault, p: dict, stamp: str) -> list[dict]:
 
 
 def run(vault: Vault, *, apply: bool = False, uninstall: bool = False, only: list[str] | None = None,
-        fork: bool = False, schedule: str | None = None, at: str = AT,
+        fork: bool | None = None, schedule: str | None = None, at: str = AT,
         sync: bool = False) -> tuple[dict, int]:
     """(보고, 종료코드). 계획은 0, 확인 요청은 2, 적용 실패는 1."""
     p = plan(vault, only, uninstall, fork=fork, schedule=schedule, at=at, sync=sync)
@@ -906,10 +914,8 @@ def _interactive(vault: Vault, uninstall: bool, only: list[str] | None, choices:
     """마법사 — 고를 기능을 묻고, 계획을 보여 주고, 단말에서 확인받아 적용한다(선택 경로)."""
     if not sys.stdin.isatty():
         sys.exit("중단 — --interactive는 대화형 단말에서 쓴다. 에이전트는 --apply 두 단계를 쓴다")
-    if not uninstall and not (choices["fork"] or choices["schedule"] is not None or choices["sync"]):
+    if not uninstall and choices["schedule"] is None and not choices["sync"]:
         yes = lambda q: input(q).strip().lower() == "y"
-        choices["fork"] = yes("백그라운드 fork 검토를 켤까요? 대화의 답변 9회마다 구독으로 검토를 "
-                              "돌립니다 [y/N] ")
         pick = input("매일 한 번 도는 정기 실행을 등록할까요? 쓸 하네스(claude·codex)를 적거나 "
                      "Enter로 건너뜁니다: ").strip().lower()
         choices["schedule"] = pick if pick in adapters.fork_names() else None
@@ -937,14 +943,19 @@ def main(argv: list[str] | None = None) -> int:
                     help="이 호스트만 잇는다(여러 번 쓸 수 있다)")
     ap.add_argument("--interactive", action="store_true",
                     help="계획을 보여 주고 단말에서 확인받아 적용한다")
-    ap.add_argument("--fork", action="store_true",
-                    help="백그라운드 fork 검토가 부를 CLI를 적는다(.osk/response-growth.json)")
+    fork_flags = ap.add_mutually_exclusive_group()
+    fork_flags.add_argument("--fork", action="store_true", default=None,
+                            help="백그라운드 검토를 다시 켠다. 해제 시에는 fork 설정만 걷는다")
+    fork_flags.add_argument("--no-fork", dest="fork", action="store_false",
+                            help="백그라운드 검토를 끄고 세션 안에서 검토한다")
     ap.add_argument("--schedule", nargs="?", const="", metavar="HARNESS",
                     help="매일 도는 정기 실행을 등록한다 — 명령 파일이 없으면 그 하네스로 만든다")
     ap.add_argument("--at", default=AT, help=f"정기 실행 시각(24시간제 HH:MM, 기본 {AT})")
     ap.add_argument("--sync", action="store_true",
                     help="Git 동기화 데몬을 상시 서비스로 등록한다(origin이 개인 저장소여야 한다)")
     a = ap.parse_args(argv)
+    if a.uninstall and a.fork is False:
+        ap.error("--uninstall과 --no-fork는 함께 쓰지 않는다")
     if a.schedule and a.schedule not in adapters.fork_names():
         ap.error(f"--schedule은 {', '.join(adapters.fork_names())} 중 하나다")
     choices = {"fork": a.fork, "schedule": a.schedule, "at": a.at, "sync": a.sync}

@@ -244,8 +244,8 @@ python _governance/_engine/scripts/setup.py --interactive
 (Claude Code·Codex·Kiro·Antigravity)에 MCP 서버와 훅 세 개를 등록한다. 쓰기 전에 계획을 보여 주고 확인을 받는다. 바꾸는 설정 파일은
 모두 백업하고, 이 vault의 osk 항목만 건드린다([설치 도구](SETUP.md#설치-도구-setup)).
 그다음 "할 일"로 나열된 것(Codex의 훅 신뢰 등)을 하고 [5단계](#5단계-첫-세션)로 간다.
-마법사는 선택 기능(백그라운드 fork 검토, 매일 도는 정기 실행, Git 동기화)을 켤지도 묻는다.
-아래 수동 절차는 같은 일을 손으로 한다.
+마법사는 지원 호스트의 백그라운드 검토를 기본 구성하고 정기 실행과 Git 동기화를 켤지 묻는다.
+세션 안에서 검토하려면 `--no-fork`를 붙인다. 아래 수동 절차는 같은 일을 손으로 한다.
 
 macOS/Linux:
 
@@ -858,16 +858,18 @@ $env:SYNC_ENABLED = "1"
   `Stop-ScheduledTask`로는 멈추지 않는다. 작업을 지우려면
   `Unregister-ScheduledTask -TaskName osk-sync-daemon`을 실행한다.
 
-## 선택: 백그라운드 fork 검토
+## 백그라운드 fork 검토
 
 fork 검토가 없으면 검토는 세션 안에서 9턴과 15턴에 이뤄진다. fork 검토를 켜면
 Stop 훅이 성공한 최종 답변 9회마다 대화의 숨은 일회성 *fork*를 띄운다. fork는 원래
 대화의 하네스, 모델, 작업 폴더, 권한 모드를 그대로 이어받는다. 아직 검토하지 않은
-턴을 최대 9개 검토하고, 지식은 MCP로 쓴다. 실행은 **구독** 로그인으로만 하며,
-유료 API 호출로 대체하는 일은 없다. 기기마다, 하네스마다 따로 켠다.
+턴을 최대 9개 검토하고, 지식은 MCP로 쓴다. 실행에는 **구독** 로그인만 쓴다.
+CLI를 찾지 못하거나 로그인·판본·격리 검사에 실패하면 경고와 함께 세션 안 검토로
+전환한다. Kiro도 세션 안에서 검토한다.
 
-v4.1.0 이상에서는 `python _governance/_engine/scripts/setup.py --apply --fork`가 1번을
-한다 — 이 기기의 CLI를 찾아 파일에 적는다. 2·3번(로그인과 확인)은 직접 한다.
+설치 도구는 Claude Code·Codex·Antigravity에 대해 1번을 기본으로 한다. 세션 안에서
+검토하려면 `--no-fork`를 붙이고, 다시 켜려면 `setup.py --apply --fork`를 실행한다.
+`--harness`로 호스트를 고를 수 있다. 2·3번(로그인과 확인)은 직접 한다.
 
 1. **osk에 쓸 CLI를 알려 준다.** `<vault>/.osk/response-growth.json`을 만든다.
    `.osk/` 아래의 모든 것은 이 기기에만 남는다(Git이 무시한다). 이 파일에는
@@ -898,7 +900,7 @@ v4.1.0 이상에서는 `python _governance/_engine/scripts/setup.py --apply --fo
      실행하는 바이너리의 절대 경로를 등록한다. macOS나 Linux에서는
      `command -v claude`가, PowerShell에서는 `(Get-Command claude).Source`가 그
      경로를 알려 준다.
-   - fork를 원하지 않는 하네스는 빼 둔다.
+   - 세션 안 검토를 유지할 하네스는 `null`로 적는다. 설치 도구를 다시 실행해도 유지된다.
 
 2. **같은 바이너리로 구독 로그인을 한다.**
 
@@ -1109,7 +1111,7 @@ Windows (PowerShell):
 | `configured CLI version differs from the source harness` | 따로 설치한 CLI의 버전이 대화를 기록한 버전과 다르다. 그 버전의 바이너리를 등록한다. |
 | `… subscription login is required; no API fallback` | 그 CLI로 claude.ai(`auth login`) 또는 ChatGPT(`login`) 로그인을 한다. API 키는 절대 쓰이지 않는다. |
 | `not a Git worktree or trusted Codex project` | Codex를 Git 저장소에서 실행하거나, Codex에서 그 폴더를 신뢰한다. |
-| `non-first-party endpoint`, `unverified API/provider path`, `unverified provider` | 프록시, profile, 공급자, API 설정이 fork를 다른 곳으로 보낼 수 있다. [브리지, 프록시, API 키](#선택-백그라운드-fork-검토)를 본다. |
+| `non-first-party endpoint`, `unverified API/provider path`, `unverified provider` | 프록시, profile, 공급자, API 설정이 fork를 다른 곳으로 보낼 수 있다. [브리지, 프록시, API 키](#백그라운드-fork-검토)를 본다. |
 
 ## 다음으로 읽을 것
 
