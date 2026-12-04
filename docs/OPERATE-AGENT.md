@@ -229,8 +229,10 @@ are already connected come out as `keep`.
   Tell the user what each uses: forks and the daily run spend the user's
   subscription; sync pushes only with a private remote and a push that asks
   nothing, and without a remote it only commits.
-- Off: `setup.py --uninstall --<flag> --apply`, for example
-  `--uninstall --sync --apply`.
+- To keep reviews inside the session, use `setup.py --apply --no-fork`.
+  Use `--harness` to change one host.
+- To remove a daily run or sync service, use `setup.py --uninstall --<flag> --apply`,
+  for example `--uninstall --sync --apply`.
 
 Each prints its plan first and applies on the confirmed second run, exactly as
 in the install.

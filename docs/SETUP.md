@@ -58,7 +58,8 @@ python _governance/_engine/scripts/setup.py                 # 계획을 본다 �
 python _governance/_engine/scripts/setup.py --apply         # 확인을 요청하고 멈춘다(종료코드 2)
 python _governance/_engine/scripts/setup.py --apply         # 확인 뒤 1시간 안에 한 번 더 — 적용한다
 python _governance/_engine/scripts/setup.py --interactive   # 단말에서 확인받아 적용한다
-python _governance/_engine/scripts/setup.py --apply --fork --schedule claude --sync   # 고른 기능도 함께
+python _governance/_engine/scripts/setup.py --apply --no-fork   # 세션 안에서 대화 검토
+python _governance/_engine/scripts/setup.py --apply --schedule claude --sync   # 고른 기능도 함께
 python _governance/_engine/scripts/setup.py --uninstall --apply   # 이 vault의 osk 등록만 걷어 낸다
 python _governance/_engine/scripts/setup.py doctor          # 연결을 점검한다(읽기만)
 ```
@@ -87,11 +88,13 @@ python _governance/_engine/scripts/setup.py doctor          # 연결을 점검�
 - **확인.** `osk.update`와 같다. 첫 `--apply`는 계획과 `approval_required`를 내고
   멈춘다. 같은 명령을 1시간 안에 다시 부르면 계획이 그대로일 때만 적용한다. 할 일이
   없으면 확인 없이 끝난다.
-- **고르는 기능.** 셋 다 기본은 꺼져 있고 플래그로 고른다. 마법사는 물어서 고른다.
-  - `--fork` — 백그라운드 fork 검토(아래 '대화별 검토 훅')가 부를 CLI를
-    `.osk/response-growth.json`에 적는다. Windows 데스크톱 앱이 둔 CLI가 있으면 가장
-    새로 설치된 것, 없으면 PATH의 CLI다. 이미 적힌 경로가 살아 있으면 그대로 둔다.
-    구독 로그인과 `fork doctor`는 사람이 한다(`human`).
+- **백그라운드 대화 검토.** Claude Code·Codex·Antigravity에서 기본으로 CLI를 찾아
+  `.osk/response-growth.json`에 적는다. Windows 데스크톱 앱의 CLI가 있으면 가장 새로
+  설치된 것을, 없으면 PATH의 CLI를 쓴다. 이미 설정한 유효한 경로는 유지한다.
+  구독 로그인과 `fork doctor`는 사람이 한다(`human`). CLI가 없거나 준비 검사에 실패하면
+  경고와 함께 9·15턴 세션 안 검토로 전환한다. Kiro는 세션 안에서 검토한다.
+  `--no-fork`는 선택한 호스트의 세션 안 검토를 유지하고, `--fork`는 백그라운드 검토를 다시 켠다.
+- **고르는 기능.** 정기 실행과 동기화는 플래그로 고른다. 마법사는 물어서 고른다.
   - `--schedule <하네스>`(`--at HH:MM`, 기본 09:00) — 매일 한 번 도는 정기 실행(아래
     'Scope에서 Domain으로 정기 재검토')을 등록한다. 명령 파일 `.osk/growth-command.json`이
     없으면 그 하네스의 무인 명령을 만든다. 지금은 Claude만이다 — 내장 도구를 모두 끄고
@@ -446,9 +449,10 @@ Windows Codex 앱은 `OpenAI/Codex/bin/<16자리 해시>/codex.exe`가 실제 �
 }
 ```
 
-하네스의 대화별 검토를 끄려면 경로 대신 `false`를 둔다(`"codex": false`). 그 하네스는 fork도
-세션 안 9·15턴 검토도 하지 않고, 끝난 대화를 정기 실행이 통합한다. `setup --fork`는 `false`를
-그대로 둔다. Codex 앱에서 시작한 대화는 설정과 무관하게 이렇게 동작한다. 앱이 요청 맨 앞에
+`setup --no-fork`는 경로 자리에 `null`을 적어 세션 안 9·15턴 검토를 유지한다.
+하네스의 대화별 검토를 모두 끄려면 `false`를 둔다(`"codex": false`). 설치 도구는
+`false`를 유지한다. 이 경우 끝난 대화는 정기 실행이 통합한다. Codex 앱에서 시작한 대화는
+설정과 무관하게 이렇게 동작한다. 앱이 요청 맨 앞에
 싣는 도구 정의를 CLI fork가 재현하지 못해, fork가 원 대화 문맥 전체를 다시 계산하기 때문이다
 ([근거](response-growth.md#codex-desktop-sources-no-longer-fork-2026-10)).
 
