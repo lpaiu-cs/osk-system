@@ -202,7 +202,7 @@ assert shown == '25건 — n0: bad / n1: bad / n2: bad 외 22건', shown
 
 # `doctor --health` is the uncapped state; the update reads it from a separate process.
 here = doctor.health(VAULT, cli.published_tools)
-assert set(here) == {'verdict', 'failures', 'migrations'}, here
+assert set(here) == {'verdict', 'failures', 'migrations', 'repairs'}, here
 assert doctor.health(VAULT, cli.published_tools, migrations=False)['migrations'] == {}
 child = update_health.measure(VAULT, migrations=False)
 assert 'error' not in child and child['verdict'] == here['verdict'], child
@@ -291,7 +291,8 @@ assert code == 2 and rep['approval_required'] and 'health' not in rep, rep
 code, rep = command()
 assert not code and rep['applied'], rep
 h = rep['health']
-assert set(h) == {'before', 'after', 'introduced', 'preexisting', 'resolved', 'migrations', 'instruction'}, h
+assert set(h) == {'before', 'after', 'introduced', 'preexisting', 'resolved', 'migrations', 'repairs',
+                  'instruction'}, h
 brought = sum(v['count'] for v in h['introduced'].values())
 kept = sum(h['preexisting'].values())
 assert h['after']['failures'] == kept + brought and h['before']['failures'] == kept + h['resolved'], h

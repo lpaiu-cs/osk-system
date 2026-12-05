@@ -89,6 +89,19 @@
      },
      {
       "flags": [
+       "--repair"
+      ],
+      "action": "_StoreAction",
+      "nargs": "?",
+      "required": false,
+      "choices": [
+       "mechanical",
+       "unsourced"
+      ],
+      "help": "관측 절의 위반을 기계로 고친다 — 계획(종료코드 2) 뒤 확인된 다음 실행이 적용한다. `unsourced`는 기계로 고칠 수 없는 줄까지 본문의 `## 출처 미확인 관측` 절로 내린다"
+     },
+     {
+      "flags": [
        "--health"
       ],
       "action": "_StoreAction",

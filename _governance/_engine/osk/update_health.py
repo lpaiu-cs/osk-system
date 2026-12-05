@@ -10,7 +10,8 @@
 그래서 적용 직전과 직후에 `osk doctor --health`를 **그때 디스크에 놓인 판의 엔진으로** 따로 띄워 받는다.
 앞의 것은 옛 판의 검사가 본 상태이고, 뒤의 것은 새 판의 검사가 본 같은 노트다. 뒤에만 있는 위반은 새 판이
 새로 잡은 것(`introduced`), 양쪽에 다 있는 것은 전부터 있던 것(`preexisting`)이다. 남은 이행은 새 판의
-것을 싣는다 — 판이 오르며 생긴 이행을 받는 쪽이 릴리스 노트를 읽지 않아도 알게 된다.
+것을 싣는다 — 판이 오르며 생긴 이행을 받는 쪽이 릴리스 노트를 읽지 않아도 알게 된다. 관측 절에서 기계로
+고칠 것(`repairs`)도 새 판이 센 것을 싣는다(`osk doctor --repair`).
 
 갱신을 막지 않는다. 점검을 받지 못해도 적용은 그대로이고, 받지 못했다는 것만 보고에 남는다.
 """
@@ -72,7 +73,7 @@ def _by_check(found: Counter) -> dict[str, int]:
     return dict(sorted(out.items()))
 
 
-def _instruction(introduced: int, preexisting: int, migrations: dict) -> str:
+def _instruction(introduced: int, preexisting: int, migrations: dict, repairs: dict | None = None) -> str:
     said = []
     if introduced:
         said.append(f"새 판의 검사가 새로 잡은 위반이 {introduced}건이다(introduced) — 갱신은 노트를 바꾸지 "
@@ -84,6 +85,9 @@ def _instruction(introduced: int, preexisting: int, migrations: dict) -> str:
     if preexisting:
         said.append(f"갱신 전부터 있던 위반이 {preexisting}건이다(preexisting) — 이번 갱신 때문이 아니다. "
                     "`osk doctor --vault`가 항목마다 고칠 자리를 알린다. 사용자에게 갱신과 무관하다고 알린다.")
+    if (repairs or {}).get("mechanical"):
+        said.append(f"관측 절에 기계로 고칠 것이 {repairs['mechanical']}건이다(repairs) — `osk doctor --repair`가 "
+                    "계획을 보이고, 사용자 확인 뒤의 같은 실행이 고친다.")
     return " ".join(said) or "갱신 앞뒤 점검에 걸린 것이 없다."
 
 
@@ -92,11 +96,12 @@ def compare(before: dict, after: dict) -> dict:
     if "error" in after:
         return {"error": after["error"], "instruction": UNCHECKED}
     now = _violations(after)
+    repairs = after.get("repairs") if isinstance(after.get("repairs"), dict) else {}
     out = {"after": {"verdict": after["verdict"], "failures": sum(now.values())},
-           "migrations": after["migrations"]}
+           "migrations": after["migrations"], "repairs": repairs}
     if "error" in before:
         # 앞을 못 쟀으면 가르지 않는다 — 전부를 새로 생긴 것으로도, 전부터 있던 것으로도 말하지 않는다
-        rest = _instruction(0, 0, after["migrations"]) if after["migrations"] or not now else ""
+        rest = _instruction(0, 0, after["migrations"], repairs) if after["migrations"] or repairs or not now else ""
         return {**out, "before": {"error": before["error"]}, "unsplit": _by_check(now),
                 "instruction": " ".join(filter(None, [UNSPLIT if now else "", rest]))}
     was = _violations(before)
@@ -110,4 +115,5 @@ def compare(before: dict, after: dict) -> dict:
                            for check, n in _by_check(introduced).items()},
             "preexisting": _by_check(kept),
             "resolved": sum(resolved.values()),
-            "instruction": _instruction(sum(introduced.values()), sum(kept.values()), after["migrations"])}
+            "instruction": _instruction(sum(introduced.values()), sum(kept.values()), after["migrations"],
+                                        repairs)}

@@ -1048,7 +1048,8 @@ Windows (PowerShell):
 보고한다. 갱신을 적용한 실행의 보고에는 `health`가 실린다. 갱신 앞뒤에 vault를
 점검해 견준 결과다. `preexisting`의 위반은 갱신 전부터 있던 것이다. `introduced`의
 위반은 새 판의 검사만 잡는 것이고, 할 일은 그 판의 판 올리기 안내에 있다.
-`migrations`는 `doctor --migrate`가 옮길 대상의 수다.
+`migrations`는 `doctor --migrate`가 옮길 대상의 수이고, `repairs`는 관측 절에서
+`doctor --repair`가 스스로 고칠 수 있는 것의 수다.
 
 갱신이 중간에 끊기면 다음 `--apply`가 먼저 복구한다. `osk.update` 자체가 시작되지
 않으면 복구 스크립트를 실행한다. 이 스크립트는 표준 라이브러리만 쓴다.

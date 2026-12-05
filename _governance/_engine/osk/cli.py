@@ -216,14 +216,17 @@ def _doctor_cmd(vault: Vault, a) -> None:
     """`osk doctor` — 이 기기의 하네스 연결과 vault의 남은 이행을 **읽기만** 하며 점검한다. 실패
     항목이 있으면 종료코드 1이다(경고는 0). `--vault`는 vault의 내용(남은 이행·형식·잔재·적체)을 본다.
     `--migrate`는 남은 이행을 계획(종료코드 2)한 뒤, 확인된 다음 실행에서 적용한다 — 본문을 새로 쓰지
-    않는 기계적 변환이고 대상마다 전후를 이행 기록에 남긴다(Mechanism §5). `--health`는 갱신이 앞뒤를
-    견주려고 읽는 상태(위반 전수·남은 이행)를 JSON으로 내고 언제나 0으로 끝난다."""
+    않는 기계적 변환이고 대상마다 전후를 이행 기록에 남긴다(Mechanism §5). `--repair`는 관측 절의 위반을
+    같은 두 걸음으로 고친다(`evidence_repair`). `--health`는 갱신이 앞뒤를 견주려고 읽는 상태(위반 전수·남은
+    이행·수리할 것)를 JSON으로 내고 언제나 0으로 끝난다."""
     from . import doctor
     if a.health:
         return _emit(doctor.health(vault, published_tools, migrations=a.health == "full"))
-    if a.migrate or a.vault:
+    if a.migrate or a.vault or a.repair:
         try:
-            rep, code = doctor.migrate(vault) if a.migrate else doctor.vault(vault, published_tools)
+            rep, code = (doctor.migrate(vault) if a.migrate
+                         else doctor.repair(vault, a.repair == "unsourced") if a.repair
+                         else doctor.vault(vault, published_tools))
         except (write.WriteError, StaleEngineError, ValueError, OSError, RuntimeError) as e:
             rep, code = {"ok": False, "violations": getattr(e, "violations", None) or [str(e)]}, 1
         if a.json or "items" not in rep:
