@@ -824,10 +824,11 @@ class ForkCases:
             ])
             assert worker_preflight.audit_claude_fork(missing_res) == {'ok': False, 'violations': ['Read']}
 
-            # 2. Version gate: Claude newer than verified is refused for forks, but allowed for daily non-fork (--tools "").
+            # 2. No upper version bound: a Claude Code newer than `verified` (doctor's warning only) still
+            #    forks — containment is the PreToolUse deny and the audit above, not a pinned version.
             verified = harness.get('claude').verified
             parts = verified.split('.')
-            newer_ver = f'{parts[0]}.{parts[1]}.{int(parts[2]) + 1}'
+            newer_ver = f'{parts[0]}.{int(parts[1]) + 1}.0'
             folder = str(VAULT.root)
             def query_for(ver):
                 def _q(argv, *a, **kw):
@@ -836,20 +837,19 @@ class ForkCases:
                     return SimpleNamespace(returncode=0, stdout=txt, stderr='')
                 return _q
 
-            with patch.object(worker_preflight.subprocess, 'run', side_effect=query_for(verified)):
-                worker_preflight.preflight(VAULT, {'harness': 'claude', 'cwd': folder, 'version': verified,
-                                                   'permission_mode': 'auto'}, sys.executable, {})
+            for ver in (verified, newer_ver):
+                with patch.object(worker_preflight.subprocess, 'run', side_effect=query_for(ver)):
+                    worker_preflight.preflight(VAULT, {'harness': 'claude', 'cwd': folder, 'version': ver,
+                                                       'permission_mode': 'auto'}, sys.executable, {})
+            # The source-version pin stays: a CLI other than the source's version never forks.
             with patch.object(worker_preflight.subprocess, 'run', side_effect=query_for(newer_ver)):
                 try:
-                    worker_preflight.preflight(VAULT, {'harness': 'claude', 'cwd': folder, 'version': newer_ver,
+                    worker_preflight.preflight(VAULT, {'harness': 'claude', 'cwd': folder, 'version': verified,
                                                        'permission_mode': 'auto'}, sys.executable, {})
                 except ValueError as exc:
-                    assert 'newer than fork-verified' in str(exc), exc
+                    assert 'differs from the source harness' in str(exc), exc
                 else:
-                    raise AssertionError('newer Claude version passed fork preflight')
-                # Daily growth run (check_verified=False) still succeeds on newer Claude CLI.
-                worker_preflight.preflight(VAULT, {'harness': 'claude', 'cwd': folder}, sys.executable, {},
-                                           require_version=False, check_verified=False)
+                    raise AssertionError('CLI of another version than the source passed fork preflight')
 
             # 3. End-to-end breach in a Claude fork rejects the review packet, persists harness breach,
             #    routes a brand-new Claude conversation to foreground, and surfaces a SessionStart warning.
