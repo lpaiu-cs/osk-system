@@ -1196,8 +1196,10 @@ class RecheckCases:
                                      space='00_Scope/W1', edges={'derived-from': 'RepairMerge'})['ok']
             write.update_node(VAULT, 'RepairDown', rechecked=['RepairMerge'])
             assert not rechecks.candidates(VAULT, graph.Index(VAULT))[0]
-            # A distillation whose receipt holds a near-miss line as one of the units it added.
-            good, bad = f'- {DAY} · `{c1}` · 지지 — cited', f'- {DAY} · 기록 `{c1}` · 지지 — cited'
+            # A distillation whose receipt holds a near-miss line as one of the units it added. The line
+            # names two sources, so the repair writes it as two lines.
+            good = f'- {DAY} · `{c1}` · 지지 — cited'
+            bad = f'- {DAY} · 기록 `{c1}`, `notes/report.md` · 지지 — cited'
             saved = D.create_node(VAULT, {'key': 'repair-receipt', 'hub': 'W1',
                                           'sources': [core.posix_rel(record.resolve(), VAULT.root) + '#1']},
                                   title='RepairReceipt', summary='receipt', drafter='gpt-6-astra',
@@ -1287,9 +1289,11 @@ class RecheckCases:
             assert rechecks.state(path('RepairMerge').read_bytes()) != rechecks.state(frozen['RepairMerge'])
             assert not rechecks.candidates(VAULT, graph.Index(VAULT))[0], rechecks.candidates(VAULT, graph.Index(VAULT))
             assert done['applied']['rechecks_carried'] >= 1, done
-            # The receipt follows its line: the rewritten line is the unit it holds, and its round is cited again.
+            # The receipt follows its line: the first of the rewritten lines is the unit it holds, and its
+            # round is cited again.
             repaired = f'- {DAY} · `{c1}` · 지지 — cited (기록)'
-            assert contract.parse(path('RepairReceipt')).body == f'Claim kept.\\n\\n# 관측\\n\\n{repaired}\\n'
+            second = f'- {DAY} · `lab:notes/report.md` · 지지 — cited (기록)'
+            assert contract.parse(path('RepairReceipt')).body == f'Claim kept.\\n\\n# 관측\\n\\n{repaired}\\n{second}\\n'
             held = ds.load(VAULT, 'repair-receipt')['target']['paragraphs']
             assert unit(repaired) in held and unit(bad) not in held, held
             assert D.status(VAULT, 'repair-receipt')['status'] == 'complete', D.status(VAULT, 'repair-receipt')
