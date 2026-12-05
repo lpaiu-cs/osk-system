@@ -34,6 +34,7 @@ class _Suite:
 
     def __init__(self, vault: Vault, read_tools, full: bool = False):
         self.vault, self.read_tools, self.full = vault, read_tools, full
+        self.check = None                       # 지금 도는 검사의 등록부 이름(`CHECKS`) — `run`이 정한다
         self.rep = {"pass": [], "fail": [], "fail_counts": {}, "skipped": []}
         self.idx = graph.Index(vault)
         self.records = None                     # 인용 기록의 색인 — 참조 경고와 근거 절(17)이 함께 쓴다
@@ -41,11 +42,15 @@ class _Suite:
         self.ledgers = []                       # 읽힌 대장 `(경로, 행)` — 5번이 채운다
 
     def ok(self, name: str, errs: list) -> None:
-        """위반은 스무 건까지만 싣고(`full`이면 전부) 전체 건수는 `fail_counts`에 둔다 — 잘린 목록의
-        길이를 건수로 읽으면 위반이 스무 건을 넘는 vault가 언제나 스무 건으로 보인다."""
+        """위반은 스무 건까지만 싣고 전체 건수는 `fail_counts`에 둔다 — 잘린 목록의 길이를 건수로 읽으면
+        위반이 스무 건을 넘는 vault가 언제나 스무 건으로 보인다. `full`이면 자르지 않고, 이름도 등록부의
+        것으로 싣는다 — 보이는 이름은 노드와 행의 수를 품어서(`승인 대장 스키마(전 64행 …)`) 같은 검사가
+        실행마다 다른 이름이 되고, 그 이름으로는 두 실행을 견줄 수 없다."""
         if not errs:
             self.rep["pass"].append(name)
             return
+        if self.full:
+            name = self.check or name
         self.rep["fail"].append({name: errs if self.full else errs[:20]})
         self.rep["fail_counts"][name] = self.rep["fail_counts"].get(name, 0) + len(errs)
 
@@ -374,11 +379,13 @@ CHECKS = (
 
 def run(vault: Vault, read_tools, full: bool = False) -> dict:
     """수트 전체. `read_tools`는 표면이 내놓는 도구의 목록을 읽는 함수다 — 표면 린트(15)가 부른다.
-    `full`이면 검사마다 위반을 자르지 않고 싣는다 — 갱신 앞뒤를 견주는 점검(`doctor.health`)이 쓴다.
+    `full`이면 검사마다 위반을 자르지 않고 등록부의 이름으로 싣는다 — 갱신 앞뒤를 견주는 점검
+    (`doctor.health`)이 쓴다.
 
     검증기는 어떤 입력에도 죽지 않는다(시행령 §11) — 검사가 올린 예외도 그 검사의 실패로 보고한다."""
     s = _Suite(vault, read_tools, full)
     for name, check in CHECKS:
+        s.check = name
         try:
             errs = check(s)
             if errs is not None:

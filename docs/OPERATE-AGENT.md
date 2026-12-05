@@ -119,22 +119,25 @@ reinstall the requirements if `requirements.txt` changed.
    `git commit -m "Update osk-system to <version>"`) and push if there is a
    remote. **Check:** `osk.update` now prints the same `current` and `version`.
 7. **Read `health` in the apply report.** The apply checks the vault just
-   before and just after it writes, each time with the engine that is on disk
-   at that moment, and compares the two. An update never edits notes, so a
-   difference comes from what the new version checks:
+   before and just after it writes, each time with the engine installed in
+   the vault at that moment, and compares the two. An update never edits
+   notes, so a difference comes from what the new version checks:
    - `introduced`: failures that only the new version's checks report. Find
      the step for them in that version's upgrade notes and do it, and tell the
      user that this is new with the version.
    - `migrations`: migrations that are due under the new version.
      `doctor --migrate` handles them, in two steps (see Check the vault).
+     `migrations_unread` lists any whose targets could not be counted, with
+     the reason: show it to the user.
    - `preexisting`: failures that were there before. The update did not cause
      them: say so, and handle them as in Check the vault.
 
    The `instruction` field says the same for this report. When the report has
    no `health` (the engine you updated from did not measure), or `health` has
-   `error` or `unsplit` (one side could not be measured), run `doctor --vault`
-   yourself; what it shows cannot be attributed to the update or cleared of
-   it. The two checks add about half a minute to the apply on a vault of
+   `error` or `unsplit` (one side could not be measured, or notes changed
+   between the two checks), run `doctor --vault` yourself; what it shows
+   cannot be attributed to the update or cleared of it. The two checks add
+   about half a minute to the apply on a vault of
    2,600 notes, and more on a larger one: give the command that time.
 
 When the update refuses or breaks:

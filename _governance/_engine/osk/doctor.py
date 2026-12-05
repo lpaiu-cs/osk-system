@@ -608,9 +608,15 @@ def health(vault: Vault, read_tools, migrations: bool = True) -> dict:
     남은 이행은 계획을 세워야 세어지므로 검증보다 오래 걸린다(큰 vault에서 두 배) — 적용 앞에는 뒤와
     견줄 위반만 재면 되므로 `migrations=False`로 건너뛴다."""
     rep = validate.run(vault, read_tools, full=True)
-    return {"verdict": rep["verdict"],
-            "failures": {name: errs for f in rep["fail"] for name, errs in f.items()},
-            "migrations": {name: n for name, n in _due(vault) if n} if migrations else {}}
+    failures: dict[str, list] = {}
+    for f in rep["fail"]:
+        for name, errs in f.items():      # 한 검사가 결과를 둘로 내도 등록부의 한 이름 아래 모인다
+            failures.setdefault(name, []).extend(errs)
+    due = _due(vault) if migrations else []
+    # 세지 못한 이행은 수가 아니라 까닭이다 — 수와 섞어 실으면 받는 쪽의 합산이 죽는다
+    return {"verdict": rep["verdict"], "failures": failures,
+            "migrations": {name: n for name, n in due if isinstance(n, int) and n},
+            "migrations_unread": {name: n for name, n in due if isinstance(n, str)}}
 
 
 def vault_text(rep: dict) -> str:
