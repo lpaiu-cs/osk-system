@@ -134,11 +134,11 @@ reinstall the requirements if `requirements.txt` changed.
 
    The `instruction` field says the same for this report. When the report has
    no `health` (the engine you updated from did not measure), or `health` has
-   `error` or `unsplit` (one side could not be measured, or notes changed
-   between the two checks), run `doctor --vault` yourself; what it shows
-   cannot be attributed to the update or cleared of it. The two checks add
-   about half a minute to the apply on a vault of
-   2,600 notes, and more on a larger one: give the command that time.
+   `error` or `unsplit` (one side could not be measured, or notes or cited
+   records changed between the two checks), run `doctor --vault` yourself;
+   what it shows cannot be attributed to the update or cleared of it. The two
+   checks add about half a minute to the apply on a vault of 2,600 notes, and
+   more on a larger one: give the command that time.
 
 When the update refuses or breaks:
 

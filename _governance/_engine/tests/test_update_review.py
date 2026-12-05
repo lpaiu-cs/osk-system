@@ -200,18 +200,30 @@ with mock.patch.object(validate, 'run', return_value=capped):
 shown = next(i for i in items if i['check'] == '검증 근거 절')['detail']
 assert shown == '25건 — n0: bad / n1: bad / n2: bad 외 22건', shown
 
-# The notes stamp moves with any note and with nothing else.
+# The stamp moves with what decides a verdict and an update never writes: notes, cited records in
+# the root and in the old places, and the validator activations. Other ledgers leave it alone.
 mark = update_health.stamp(VAULT)
 assert mark == update_health.stamp(VAULT)
 cluster = VAULT.root / VAULT.scope / 'W1'
 cluster.mkdir(parents=True)
 (cluster / 'side.jsonl').write_text('{}')
+VAULT.ledger.mkdir(parents=True)
+(VAULT.ledger / 'growth.jsonl').write_text('{}')
 assert update_health.stamp(VAULT) == mark
 (cluster / 'n.md').write_text('no frontmatter')
 grown = update_health.stamp(VAULT)
 assert grown != mark
 (cluster / 'n.md').write_text('no frontmatter, edited')
 assert update_health.stamp(VAULT) != grown
+records = VAULT.root / '_cited/.records'
+for record in (records / 'claude-0000.txt', cluster / '_raw/.records/old-place.txt', VAULT.validators):
+    before_it = update_health.stamp(VAULT)
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text('arrived')
+    assert update_health.stamp(VAULT) != before_it, record
+    record.unlink()
+(cluster / '_raw/.records').rmdir()
+(cluster / '_raw').rmdir()
 
 # A shown check name carries counts ("노드 계약 (1개)"), so it changes between two runs of one check.
 # The full report is keyed by the registry name, and a failure that stayed is not split into
@@ -230,6 +242,7 @@ assert moved['introduced']['노드 계약']['count'] >= 1, moved
 for leftover in ('n.md', 'm.md', 'side.jsonl'):
     (cluster / leftover).unlink()
 cluster.rmdir()
+(VAULT.ledger / 'growth.jsonl').unlink()
 # One check reporting twice lands under one name.
 twice = {'pass': [], 'fail': [{'가': ['1']}, {'가': ['2']}], 'fail_counts': {'가': 2}, 'skipped': [], 'verdict': 'FAIL'}
 with mock.patch.object(validate, 'run', return_value=twice):
@@ -320,6 +333,22 @@ with mock.patch.object(update_health, 'measure', side_effect=measure), \
     calls.clear()
     args.apply, marks[:], run.return_value = False, [], {'applied': True}
     assert 'health' not in update._run_measured(VAULT, args) and calls == []    # a report-only run never measures
+# With the real stamp: the notes stay as they are, and a cited record or a validator activation
+# arrives while the update runs. Neither "introduced" nor "resolved" is claimed.
+args.apply = True
+for arriving in (records / 'claude-1111.txt', VAULT.validators):
+    def applying(*a, **k):
+        arriving.write_text('synced from another device')
+        return {'applied': True}
+    with mock.patch.object(update_health, 'measure', side_effect=[B, A]), \
+            mock.patch.object(update, 'run', side_effect=applying):
+        h = update._run_measured(VAULT, args)['health']
+    assert h['before'] == {'error': update_health.MOVED} and h['unsplit'] == {'근거 절': 4, '새 검사': 1}, h
+    assert 'introduced' not in h and 'resolved' not in h and 'preexisting' not in h, h
+    arriving.unlink()
+with mock.patch.object(update_health, 'measure', side_effect=[B, A]), \
+        mock.patch.object(update, 'run', return_value={'applied': True}):
+    assert 'introduced' in update._run_measured(VAULT, args)['health']      # nothing arrived: split as usual
 update.withdraw(VAULT)
 
 # The engine that measures is the one installed in the vault being updated, not the one running the

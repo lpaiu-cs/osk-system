@@ -12,8 +12,9 @@
 새로 잡은 것(`introduced`), 양쪽에 다 있는 것은 전부터 있던 것(`preexisting`)이다. 남은 이행은 새 판의
 것을 싣는다 — 판이 오르며 생긴 이행을 받는 쪽이 릴리스 노트를 읽지 않아도 알게 된다.
 
-"같은 노트"는 재서 확인한다(`stamp`). 두 점검 사이에 다른 세션이나 동기화가 노트를 바꿨으면 뒤에만 있는
-위반이 새 판 때문인지 그 변경 때문인지 알 수 없다 — 그때는 가르지 않는다. 한쪽을 재지 못했을 때도 같다.
+"같은 노트"는 재서 확인한다(`stamp`). 두 점검 사이에 다른 세션이나 동기화가 노트·인용 기록·검증기 활성화
+기록을 바꿨으면 앞뒤의 차이가 새 판 때문인지 그 변경 때문인지 알 수 없다 — 그때는 가르지 않는다. 한쪽을
+재지 못했을 때도 같다.
 
 갱신을 막지 않는다. 점검을 받지 못해도 적용은 그대로이고, 받지 못했다는 것만 보고에 남는다.
 """
@@ -26,6 +27,7 @@ import subprocess
 import sys
 from collections import Counter
 
+from . import placement
 from .vault import Vault
 
 # 노드 2천6백 개인 vault에서 검증이 8초, 남은 이행을 세는 데 17초다(2026-12-06 실측). 훨씬 큰 vault도
@@ -38,7 +40,7 @@ UNCHECKED = ("갱신은 적용됐다. 앞뒤 점검은 받지 못했다 — `osk
              "거기 나온 것이 이번 갱신 때문인지는 이 보고로 가를 수 없다.")
 UNSPLIT = ("위반을 갱신 전후로 가르지 못했다(unsplit) — 까닭은 `before.error`에 있다. `osk doctor --vault`로 "
            "지금 상태를 본다.")
-MOVED = "점검하는 사이에 노트가 바뀌었다 — 앞뒤의 점검이 같은 노트를 보지 않았다"
+MOVED = "점검하는 사이에 노트나 인용 기록, 검증기 활성화 기록이 바뀌었다 — 앞뒤의 점검이 같은 것을 보지 않았다"
 
 
 def _well_formed(rep) -> bool:
@@ -76,16 +78,28 @@ def measure(vault: Vault, migrations: bool = True) -> dict:
     return rep if _well_formed(rep) else {"error": "점검 출력의 꼴이 다르다"}
 
 
+def _watched(vault: Vault):
+    """갱신이 쓰지 않으면서 검증의 결과를 정하는 것 — 세 공간의 노트(`.md`), 인용 기록(루트와 옛 자리의
+    `_cited`·`_raw` 아래 전부), 검증기 활성화 기록. 다른 대장은 넣지 않는다: 승인 대장과 갱신 저널은 갱신
+    자신이 쓰고, 성장 대장은 훅이 턴마다 써서 넣으면 거의 언제나 바뀐 것으로 나온다."""
+    for name in sorted({*vault.space_roots.values(), *placement.RECORD_DIRS}):
+        for p in (vault.root / name).rglob("*"):
+            inside = p.relative_to(vault.root).parts[:-1]
+            if p.suffix == ".md" or any(d in inside for d in placement.RECORD_DIRS):
+                yield p
+    if vault.validators.is_file():
+        yield vault.validators
+
+
 def stamp(vault: Vault) -> str:
-    """노트의 지금 모습 — 세 공간 아래 `.md`의 자리·크기·수정 시각. 갱신은 여기에 쓰지 않으므로
-    (Mechanism §1-2 5항) 두 점검의 앞뒤에서 이 값이 같으면 둘은 같은 노트를 봤다. 읽지 못하면 매번 다른
-    값을 낸다 — 같다고 말할 수 없기 때문이다."""
+    """두 점검이 같은 것을 봤는지 가릴 값 — `_watched`의 자리·크기·수정 시각. 갱신은 여기에 쓰지 않으므로
+    (Mechanism §1-2 5항) 두 점검의 앞뒤에서 이 값이 같으면 둘은 같은 노트와 기록을 봤다. 읽지 못하면 매번
+    다른 값을 낸다 — 같다고 말할 수 없기 때문이다."""
     rows = []
     try:
-        for name in sorted(set(vault.space_roots.values())):
-            for p in (vault.root / name).rglob("*.md"):
-                st = p.stat()
-                rows.append((p.relative_to(vault.root).as_posix(), st.st_size, st.st_mtime_ns))
+        for p in _watched(vault):
+            st = p.stat()
+            rows.append((p.relative_to(vault.root).as_posix(), st.st_size, st.st_mtime_ns))
     except OSError:
         return os.urandom(8).hex()
     return hashlib.sha256(json.dumps(sorted(rows)).encode()).hexdigest()
