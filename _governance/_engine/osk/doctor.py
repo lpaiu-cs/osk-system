@@ -382,9 +382,12 @@ MIGRATE_INSTRUCTION = ("여기서 멈추고 사용자에게 옮길 기록과 이
                        "새 확인을 요구한다.")
 
 
-def _confirm(vault: Vault, name: str, review_id: str) -> bool:
+def _confirm(vault: Vault, name: str, review_id: str, show=None) -> bool:
     """확인표 `name`이 1시간 안에 이 계획(`review_id`)에 묶였는가. 그렇다면 표를 지우고 True — 한 번만 쓰이고,
-    실패한 적용도 새 확인을 요구한다. 아니면 이 계획으로 표를 새로 적고 False다."""
+    실패한 적용도 새 확인을 요구한다. 아니면 이 계획으로 표를 새로 적고 False다.
+
+    `show`는 계획을 사용자에게 보일 자리에 적는 일이다. 표보다 **먼저** 한다 — 적다가 실패했는데 표가 남으면
+    다음 실행이 아무도 보지 못한 계획을 확인된 것으로 받아 적용한다."""
     ticket = core.local_lock_path(name, vault.root)
     try:
         pending = json.loads(ticket.read_text(encoding="utf-8"))
@@ -393,6 +396,9 @@ def _confirm(vault: Vault, name: str, review_id: str) -> bool:
     if (not isinstance(pending, dict) or pending.get("review_id") != review_id
             or not isinstance(pending.get("at"), (int, float))
             or not 0 <= time.time() - pending["at"] < CONFIRM_WITHIN):
+        ticket.unlink(missing_ok=True)      # 다른 계획의 표다 — 보이기에 실패해도 남지 않게 먼저 지운다
+        if show is not None:
+            show()
         core.atomic_write(ticket, json.dumps({"review_id": review_id, "at": time.time()}).encode())
         return False
     ticket.unlink(missing_ok=True)
@@ -469,9 +475,9 @@ def repair(vault: Vault, demote: bool = False) -> tuple[dict, int]:
         return {"ok": True, "applied": None, **report}, 0
     plan = {"root": str(vault.root), "mode": report["mode"], "nodes": todo}
     review_id = core.sha256_bytes(json.dumps(plan, ensure_ascii=False, sort_keys=True).encode())
-    if not _confirm(vault, REPAIR_TICKET, review_id):
-        core.atomic_write(repair_plan_path(vault),
-                          "\n".join(er.manifest_lines(items, core.now_kst()[:10])).encode("utf-8"))
+    listing = "\n".join(er.manifest_lines(items, core.now_kst()[:10])).encode("utf-8")
+    if not _confirm(vault, REPAIR_TICKET, review_id,
+                    show=lambda: core.atomic_write(repair_plan_path(vault), listing)):
         return {"ok": False, "approval_required": True, "review_id": review_id, **report,
                 "plan_file": core.posix_rel(repair_plan_path(vault), vault.root),
                 "instruction": REPAIR_INSTRUCTION}, 2

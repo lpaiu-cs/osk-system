@@ -16,7 +16,8 @@
    경로가 선언된 외부 루트 하나에만 있으면 별칭 좌표로 적는다. 입장 낱말이 셋(지지·조건·반례) 밖이면
    중심성에 0으로 드는 `조건`으로 적고 그 낱말은 내용 앞에 남긴다 — 좌표가 사는 줄을 버리지 않는다.
 4. 내리기(`demote`, 고를 때만) — 그러고도 남은 위반 줄을 본문의 `## 출처 미확인 관측` 절로 옮긴다. 글은
-   그대로 남고 근거에서만 빠진다. 출처를 찾을 길이 없는 줄에도 수리가 끝나게 하는 마지막 길이다.
+   그대로 남고 근거에서만 빠진다. 출처를 찾을 길이 없는 줄에도 수리가 끝나게 하는 마지막 길이다. 줄이
+   남지 않은 관측 절도 제목은 둔다.
 
 출처를 찾아야 하는 줄(대화를 다시 인용하거나 URL을 확인해야 하는 줄)은 여기서 고치지 않고 남은 것으로
 보고한다. 날짜만 어긋난 줄은 `doctor --migrate`의 날짜 맞춤이 맡는다.
@@ -86,11 +87,9 @@ def _tidy(lines: list[str]) -> list[str]:
 
 
 def _rebuild(head: str, section: list[str]) -> str:
-    """본문(`head`)과 관측 절의 행으로 본문을 다시 짓는다. 줄이 남지 않은 절은 제목까지 없앤다."""
-    section = _tidy(section)
-    if len(section) == 1:
-        return head.rstrip("\n") + "\n"
-    return head.rstrip("\n") + "\n\n" + "\n".join(section) + "\n"
+    """본문(`head`)과 관측 절의 행으로 본문을 다시 짓는다. 줄이 남지 않은 절도 제목은 둔다 — 제목은 증류
+    영수증이 재는 단위여서(`prose.segment_texts`), 없애면 그 절을 만든 증류의 보존 확인이 깨진다."""
+    return head.rstrip("\n") + "\n\n" + "\n".join(_tidy(section)) + "\n"
 
 
 def _stray_sections(body: str) -> list[tuple[int, int]]:
@@ -128,7 +127,8 @@ def _merge_strays(body: str) -> tuple[str, list[dict]]:
         left, right = body[:off].rstrip("\n"), body[end:].lstrip("\n")
         body = left + "\n\n" + right if left and right else (left or right).rstrip("\n") + "\n"
         moved[:0] = lines
-        actions.append({"action": "merge", "old": head_line.rstrip("\r"), "lines": len(lines)})
+        actions.append({"action": "merge", "old": head_line.rstrip("\r"),
+                        "new": [line.rstrip("\r") for line in lines]})
     return (_into_section(body, moved) if moved else body), actions[::-1]
 
 
@@ -153,6 +153,12 @@ def _in_root(external: roots.Roots, alias: str, rel: str) -> bool:
         return False
 
 
+def _in_vault(ctx: _Ctx, rel: str) -> bool:
+    """그 경로가 vault에 있는가 — 노드로 해석되거나 그 자리에 무엇이든 있으면 있는 것이다."""
+    p = core.resolve_in_root(ctx.vault, rel)
+    return ctx.idx.resolve(rel)[0] == "node" or (p is not None and p.exists())
+
+
 def _coordinate(ctx: _Ctx, token: str) -> str | None:
     """backtick 안의 표기가 가리키는 좌표 — 그대로 해석되면 그대로, vault에 없는 경로가 이 기기에 놓인
     외부 루트 **하나에만** 있으면 그 별칭 좌표. 해석되지 않으면 None이다. 이름은 좌표가 아니다."""
@@ -160,9 +166,11 @@ def _coordinate(ctx: _Ctx, token: str) -> str | None:
         return None
     if evidence.check(ctx.vault, token, ctx.idx, ctx.records, ctx.external) is None:
         return token
-    if evidence.kind(token) != "path":
-        return None
     rel = token.split("#", 1)[0].strip()
+    # 외부 루트는 그 경로가 vault에 **없을 때만** 찾는다. vault에 있는 파일의 없는 제목이나 노드를 가리키는
+    # 좌표는 그 까닭대로 위반으로 남는다 — 같은 경로의 다른 문서로 바꿔 이으면 끊긴 출처가 고쳐진 것처럼 보인다.
+    if evidence.kind(token) != "path" or _in_vault(ctx, rel):
+        return None
     found = [alias for alias in sorted(ctx.external.decl) if _in_root(ctx.external, alias, rel)]
     coord = f"{found[0]}:{token}" if len(found) == 1 else None
     if coord and evidence.check(ctx.vault, coord, ctx.idx, ctx.records, ctx.external) is None:
@@ -227,7 +235,8 @@ def _outside(ctx: _Ctx, body: str) -> int:
     for line, _m in evidence.scan(body):
         loose = _LOOSE.match(line) if _problem(ctx, line) else None
         tokens = _TICK.findall(loose.group(2)) if loose else []
-        n += any(evidence.kind(t) == "path" and _coordinate(ctx, t) is None for t in tokens)
+        n += any(evidence.kind(t) == "path" and not _in_vault(ctx, t.split("#", 1)[0].strip())
+                 and _coordinate(ctx, t) is None for t in tokens)
     return n
 
 
@@ -379,6 +388,16 @@ def _fresh(directory: Path, stem: str) -> Path:
     return path
 
 
+def _carry_receipts(vault: Vault, it: dict, after: str) -> None:
+    """고친 노드를 로컬 증류 저널에 이어 적는다. 영수증은 증류가 더한 단위(목록은 항목 하나씩)의 해시를
+    재므로, 바로잡은 줄은 옛 줄의 해시를 새 줄의 것으로 옮겨야 미ACK 영수증이 깨지지 않는다 — 한 줄이 여러
+    줄이 되면 그 첫 줄이 옛 줄을 잇는다. 옮기기만 한 줄(합치기·올리기·내리기)은 글이 같아 해시도 같다.
+    파일 전체의 해시(대상·출처·허브)는 수리 종류와 무관하게 잇는다."""
+    pairs = [(a["old"], a["new"][0]) for a in it["actions"] if a["action"] == "normalize"]
+    distillation_store.carry_date_fix(vault, it["id"], it["before"], after, pairs)
+    distillation_store.carry_hash_change(vault, it["id"], it["before"], after)
+
+
 def apply(vault: Vault, expect=None, demote: bool = False) -> dict:
     """계획대로 고친다. 전수 목록과 노드마다의 이행 기록을 먼저 남기고 쓴다(Mechanism §5 1·3항). 본문이
     바뀐 노드의 재검토·증류 기록을 새 상태로 이어 적는다. `expect`는 확인받은 대상이다(`targets`)."""
@@ -403,7 +422,7 @@ def apply(vault: Vault, expect=None, demote: bool = False) -> dict:
                 "after": after, "rule": RULE,
                 "note": " · ".join(f"{LABEL[a]} {done[a]}" for a in ACTIONS if done[a])})
             core.atomic_write(path, it["new"])
-            distillation_store.carry_hash_change(vault, it["id"], it["before"], after)
+            _carry_receipts(vault, it, after)
             rewritten[it["id"]] = (old, it["new"])
         carried = rechecks.carry_mechanical_edits(vault, graph.Index(vault), rewritten)
         regions = sorted({r for it in todo for r in approvals.containing_regions(vault, it["path"])})

@@ -41,6 +41,7 @@ UNCHECKED = ("갱신은 적용됐다. 앞뒤 점검은 받지 못했다 — `osk
              "거기 나온 것이 이번 갱신 때문인지는 이 보고로 가를 수 없다.")
 UNSPLIT = ("위반을 갱신 전후로 가르지 못했다(unsplit) — 까닭은 `before.error`에 있다. `osk doctor --vault`로 "
            "지금 상태를 본다.")
+CLEAR = "갱신 앞뒤 점검에 걸린 것이 없다."
 MOVED = "점검하는 사이에 노트나 인용 기록, 검증기 활성화 기록이 바뀌었다 — 앞뒤의 점검이 같은 것을 보지 않았다"
 
 
@@ -136,7 +137,7 @@ def _instruction(introduced: int, preexisting: int, migrations: dict, unread: di
     if (repairs or {}).get("mechanical"):
         said.append(f"관측 절에 기계로 고칠 것이 {repairs['mechanical']}건이다(repairs) — `osk doctor --repair`가 "
                     "계획을 보이고, 사용자 확인 뒤의 같은 실행이 고친다.")
-    return " ".join(said) or "갱신 앞뒤 점검에 걸린 것이 없다."
+    return " ".join(said)
 
 
 def _repairs(after: dict) -> dict:
@@ -158,9 +159,10 @@ def compare(before: dict, after: dict) -> dict:
            **({"repairs": repairs} if repairs else {})}
     if "error" in before:
         # 앞을 못 쟀으면 가르지 않는다 — 전부를 새로 생긴 것으로도, 전부터 있던 것으로도 말하지 않는다
-        rest = _instruction(0, 0, due, unread, repairs) if due or unread or repairs or not now else ""
+        # 가르지 못한 위반이 있는데 "걸린 것이 없다"고 덧붙이지 않는다 — 할 일이 있을 때만 그 일을 잇는다
+        said = [UNSPLIT if now else "", _instruction(0, 0, due, unread, repairs)]
         return {**out, "before": {"error": before["error"]}, "unsplit": _by_check(now),
-                "instruction": " ".join(filter(None, [UNSPLIT if now else "", rest]))}
+                "instruction": " ".join(filter(None, said)) or CLEAR}
     was = _violations(before)
     introduced, resolved, kept = now - was, was - now, now & was
     examples: dict[str, list[str]] = {}
@@ -172,4 +174,5 @@ def compare(before: dict, after: dict) -> dict:
                            for check, n in _by_check(introduced).items()},
             "preexisting": _by_check(kept),
             "resolved": sum(resolved.values()),
-            "instruction": _instruction(sum(introduced.values()), sum(kept.values()), due, unread, repairs)}
+            "instruction": _instruction(sum(introduced.values()), sum(kept.values()), due, unread,
+                                        repairs) or CLEAR}
