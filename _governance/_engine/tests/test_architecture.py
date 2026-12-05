@@ -45,7 +45,7 @@ LAYERS = {
     SERVICE: ["osk.write", "osk.node_checks", "osk.hub_wiring", "osk.node_moves", "osk.search", "osk.authority", "osk.organization", "osk.distillation",
               "osk.validate", "osk.conversation_capture", "osk.conversation_review", "osk.conversation_cite",
               "osk.integration", "osk.growth_plan", "osk.growth_reviews", "osk.growth", "osk.growth_daily", "osk.growth_status",
-              "osk.response_growth", "osk.update_plan", "osk.daemon_control", "osk.update", "osk.release", "osk.publish", "osk.update_check",
+              "osk.response_growth", "osk.update_plan", "osk.daemon_control", "osk.update", "osk.update_health", "osk.release", "osk.publish", "osk.update_check",
               "osk.setup", "osk.services", "osk.doctor", "osk.cli_parser", "osk.evidence_migration", "osk.hook_text", "osk.sync_status",
               "osk._fixture_approvals", "vault_sync"],
     SURFACE: ["osk.cli", "mcp_server", "sync_daemon", "scripts.growth_run", "scripts.setup",

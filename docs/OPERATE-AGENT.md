@@ -117,8 +117,28 @@ reinstall the requirements if `requirements.txt` changed.
    `.venv/bin/python -m pip install -r _governance/_engine/requirements.txt`
    (`.venv\Scripts\python.exe` on Windows). Then commit (`git add -A`,
    `git commit -m "Update osk-system to <version>"`) and push if there is a
-   remote. **Check:** `osk.update` now prints the same `current` and `version`,
-   and `osk.cli validate` ends with `"verdict": "PASS"`.
+   remote. **Check:** `osk.update` now prints the same `current` and `version`.
+7. **Read `health` in the apply report.** The apply checks the vault just
+   before and just after it writes, each time with the engine installed in
+   the vault at that moment, and compares the two. An update never edits
+   notes, so a difference comes from what the new version checks:
+   - `introduced`: failures that only the new version's checks report. Find
+     the step for them in that version's upgrade notes and do it, and tell the
+     user that this is new with the version.
+   - `migrations`: migrations that are due under the new version.
+     `doctor --migrate` handles them, in two steps (see Check the vault).
+     `migrations_unread` lists any whose targets could not be counted, with
+     the reason: show it to the user.
+   - `preexisting`: failures that were there before. The update did not cause
+     them: say so, and handle them as in Check the vault.
+
+   The `instruction` field says the same for this report. When the report has
+   no `health` (the engine you updated from did not measure), or `health` has
+   `error` or `unsplit` (one side could not be measured, or notes or cited
+   records changed between the two checks), run `doctor --vault` yourself;
+   what it shows cannot be attributed to the update or cleared of it. The two
+   checks add about half a minute to the apply on a vault of 2,600 notes, and
+   more on a larger one: give the command that time.
 
 When the update refuses or breaks:
 
@@ -128,6 +148,7 @@ When the update refuses or breaks:
 | The update was interrupted | The next `--apply` recovers first. If `osk.update` itself no longer starts, run `python3 _governance/_engine/scripts/recover.py --apply` (`py -3` on Windows); it needs only the standard library. |
 | `동기화 데몬 잠금이 잡혀 있는데 … 프로세스를 찾지 못했다` | A daemon runs that was started with a relative path. Stop it, start it with the absolute path of `sync_daemon.py` (or `setup.py --apply --sync`), and run the update again. |
 | `<file>.upstream-<version>` files remain | The user had edited those documents. Merge by hand with the user, then delete the extra file. |
+| `validate` or `doctor --vault` fails after the update | Read `health` in the apply report (step 7). Failures under `preexisting` were there before the update. Failures under `introduced` come from the new version's checks, and its upgrade notes say what to do. |
 
 ## Check the connection ("osk 점검해 줘", "is osk working?")
 
@@ -171,7 +192,9 @@ line:
   (`검증 …`, `허브 요약`, `의미 색인`, `대장 크기`), such as an evidence line
   in the wrong shape, a boilerplate hub summary, or a stale/broken local
   semantic index (`osk search-index`). Read the node and fix it with
-  `update_node` (or run `osk search-index` for the vector index).
+  `update_node` (or run `osk search-index` for the vector index). A `검증 …`
+  line gives the full count and shows the first three; `osk.cli validate`
+  lists up to twenty per check, with the full counts in `fail_counts`.
 - **Leftovers** the scheduled review did not finish: recheck candidates,
   stuck captures, a scope memory waiting for recovery, tidy work, and protected
   folders with pending changes. Each line says who does what; pending changes

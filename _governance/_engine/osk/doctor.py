@@ -351,16 +351,25 @@ def _migrations(vault: Vault) -> list[tuple[str, object, object]]:
 MIGRATE_FIX = "`osk doctor --migrate`로 옮긴다 — 첫 실행은 계획만 보이고, 확인 뒤 1시간 안의 같은 실행이 적용한다"
 
 
-def _vault(vault: Vault) -> list[dict]:
-    items = []
+def _due(vault: Vault) -> list[tuple[str, int | str]]:
+    """이행마다 (이름, 옮길 대상의 수) — 세지 못한 이행은 수 대신 그 까닭이다."""
+    out = []
     for name, targets, _apply in _migrations(vault):
         try:
-            n = len(targets())
+            out.append((name, len(targets())))
         except Exception as exc:      # 격리: 진단 항목 하나의 판독 실패가 나머지 진단을 막지 않는다
-            items.append(_item("info", name, f"판독 실패 — {type(exc).__name__}: {exc}"))
-            continue
-        items.append(_item("warn", name, f"옮길 대상 {n}개", MIGRATE_FIX) if n
-                     else _item("ok", name, "옮길 것이 없다"))
+            out.append((name, f"{type(exc).__name__}: {exc}"))
+    return out
+
+
+def _vault(vault: Vault) -> list[dict]:
+    items = []
+    for name, n in _due(vault):
+        if isinstance(n, str):
+            items.append(_item("info", name, f"판독 실패 — {n}"))
+        else:
+            items.append(_item("warn", name, f"옮길 대상 {n}개", MIGRATE_FIX) if n
+                         else _item("ok", name, "옮길 것이 없다"))
     return items
 
 
@@ -448,8 +457,14 @@ def text(rep: dict) -> str:
 _EDIT = "노드를 read_node로 읽고 update_node로 고친다"
 
 
-def _first(errs: list, n: int = 3) -> str:
-    return " / ".join(map(str, errs[:n])) + (f" 외 {len(errs) - n}건" if len(errs) > n else "")
+def _first(errs: list, n: int = 3, total: int | None = None) -> str:
+    """앞의 `n`건과 나머지의 수. `total`은 목록이 잘려 왔을 때의 전체 건수다."""
+    total = len(errs) if total is None else total
+    return " / ".join(map(str, errs[:n])) + (f" 외 {total - n}건" if total > n else "")
+
+
+def _counted(errs: list, total: int) -> str:
+    return f"{total}건 — {_first(errs, total=total)}"
 
 
 def _fmt_size(n: int) -> str:
@@ -525,8 +540,8 @@ def _vault_items(vault: Vault, read_tools) -> list[dict]:
                            "어느 사본이 정본인지 사용자와 정한다 — 엔진은 덮거나 합치지 않는다"))
 
     for f in rep["fail"]:
-        for name, errs in f.items():
-            items.append(_item("fail", f"검증 {name}", f"{len(errs)}건 — {_first(errs)}", _EDIT))
+        for name, errs in f.items():      # 목록은 스무 건에서 잘려 온다 — 건수는 `fail_counts`가 말한다
+            items.append(_item("fail", f"검증 {name}", _counted(errs, rep["fail_counts"][name]), _EDIT))
     for s in rep["skipped"]:
         for name, why in s.items():
             items.append(_item("info", f"검증 {name}", str(why)))
@@ -582,6 +597,26 @@ def vault(vault: Vault, read_tools) -> tuple[dict, int]:
     counts = {level: sum(i["level"] == level for i in items) for level in LEVELS}
     rep = {"ok": not counts["fail"], "root": str(vault.root), "counts": counts, "items": items}
     return rep, 0 if rep["ok"] else 1
+
+
+def health(vault: Vault, read_tools, migrations: bool = True) -> dict:
+    """갱신 앞뒤를 견줄 vault 상태 — 검증기 위반의 전수와 남은 이행의 수. 읽기만 한다.
+
+    `osk.update`가 적용 직전과 직후에 이것을 **그때 디스크에 놓인 판의 엔진으로** 따로 띄워 견준다
+    (`update_health`). 갱신은 노트를 바꾸지 않으므로 앞뒤의 차이는 새 판의 검사와 이행이 만든 것이고,
+    같은 것은 갱신 전부터 있던 것이다. 위반은 자르지 않는다 — 스무 건 뒤의 것도 견줄 수 있어야 한다.
+    남은 이행은 계획을 세워야 세어지므로 검증보다 오래 걸린다(큰 vault에서 두 배) — 적용 앞에는 뒤와
+    견줄 위반만 재면 되므로 `migrations=False`로 건너뛴다."""
+    rep = validate.run(vault, read_tools, full=True)
+    failures: dict[str, list] = {}
+    for f in rep["fail"]:
+        for name, errs in f.items():      # 한 검사가 결과를 둘로 내도 등록부의 한 이름 아래 모인다
+            failures.setdefault(name, []).extend(errs)
+    due = _due(vault) if migrations else []
+    # 세지 못한 이행은 수가 아니라 까닭이다 — 수와 섞어 실으면 받는 쪽의 합산이 죽는다
+    return {"verdict": rep["verdict"], "failures": failures,
+            "migrations": {name: n for name, n in due if isinstance(n, int) and n},
+            "migrations_unread": {name: n for name, n in due if isinstance(n, str)}}
 
 
 def vault_text(rep: dict) -> str:
