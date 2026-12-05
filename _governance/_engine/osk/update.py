@@ -26,6 +26,7 @@
 이 모듈에는 계획과 적용이 남는다: 실행(`run`), 사용자의 확인(`confirm`·`withdraw`), 통치 구획의 검토,
 진입점(`main`). 받은 것의 기록은 `update_state`, 릴리스를 받고 대조하는 일은 `update_source`, 무엇을 쓸 수
 있는지와 계획은 `update_plan`, 크래시-안전 트랜잭션은 `update_txn`, 데몬을 세워 두는 일은 `daemon_control`이 맡는다.
+명령줄로 부른 적용은 앞뒤에 vault를 점검해 견준 것을 보고에 싣는다(`health`) — 재고 견주는 일은 `update_health`다.
 """
 from __future__ import annotations
 import argparse, json, os, re, sys, tempfile, time
@@ -33,7 +34,8 @@ from pathlib import Path
 
 from .core import ledger_append, ledger_damage, ledger_read, sha256_file, sha256_bytes, posix_rel, local_lock_path
 from .core import fsync_dir as _fsync_dir, mkdirs_durable as _mkdirs_durable
-from . import approvals, daemon_control, update_check, update_plan, update_source, update_state, update_txn, approval_acts, region_tree
+from . import (approvals, daemon_control, update_check, update_health, update_plan, update_source, update_state,
+               update_txn, approval_acts, region_tree)
 from .errors import LedgerDamage
 from .vault import Vault
 
@@ -53,17 +55,10 @@ def run(vault: Vault, source: str | None = None, ref: str | None = None,
         preview = _run_locked(vault, source, ref, bundle, False, adopt)
         with daemon_control.exclusive(local_lock_path("osk-update-review.lock", vault.root),
                         "다른 업데이트 확인이 진행 중이다 — 잠시 후 재시도한다"):
-            ticket = local_lock_path(CONFIRMATION, vault.root)
-            try:
-                pending = json.loads(ticket.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                pending = {}
-            if (not isinstance(pending, dict)
-                    or pending.get("review_id") != preview["review_id"]
-                    or not isinstance(pending.get("at"), (int, float))
-                    or not 0 <= time.time() - pending["at"] < 3600):
+            if confirmed(vault) != preview["review_id"]:
                 return _request_approval(vault, preview)
-            ticket.unlink()  # One retry only; even a failed apply needs fresh consent.
+            # One retry only; even a failed apply needs fresh consent.
+            local_lock_path(CONFIRMATION, vault.root).unlink()
             reviewed = preview["review_id"]
     # 잠금 순서는 데몬과 같다: **싱글턴 → mutation**. 싱글턴(osk-sync.lock)은
     # probe로 잠깐 잡았다 놓으면 그 틈에 구버전 데몬이 떠 버리므로(TOCTOU),
@@ -104,6 +99,19 @@ def confirm(vault: Vault, review_id: str) -> None:
     확인한 자기 계획에 담긴 `review_id`를 여기 적고 적용을 한 번만 부른다."""
     update_txn.write_atomic(local_lock_path(CONFIRMATION, vault.root), json.dumps(
         {"review_id": review_id, "at": time.time()}).encode())
+
+
+def confirmed(vault: Vault) -> str | None:
+    """살아 있는 확인표가 묶인 `review_id` — 없거나 꼴이 틀리거나 1시간이 지났으면 None."""
+    try:
+        pending = json.loads(local_lock_path(CONFIRMATION, vault.root).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if (not isinstance(pending, dict) or not isinstance(pending.get("review_id"), str)
+            or not isinstance(pending.get("at"), (int, float))
+            or not 0 <= time.time() - pending["at"] < 3600):
+        return None
+    return pending["review_id"]
 
 
 def withdraw(vault: Vault) -> None:
@@ -441,6 +449,18 @@ def _run_locked(vault: Vault, source: str | None, ref: str | None, bundle: str |
         return out
 
 
+def _run_measured(vault: Vault, a) -> dict:
+    """명령줄의 `run` — 적용까지 간 실행에는 앞뒤 점검의 대조(`health`)를 싣는다(`update_health`).
+
+    확인표가 살아 있으면 이번 실행이 적용까지 갈 수 있으므로 적용 앞의 상태를 먼저 잰다. 계획만 내는 첫
+    실행은 재지 않는다. 계획이 그 사이 바뀌어 다시 확인을 구하게 되면 잰 것은 버린다."""
+    before = update_health.measure(vault, migrations=False) if a.apply and confirmed(vault) else None
+    rep = run(vault, a.source, a.to, a.bundle, a.apply, a.adopt)
+    if before is not None and rep.get("applied"):
+        rep["health"] = update_health.compare(before, update_health.measure(vault))
+    return rep
+
+
 def main(argv=None):
     vault = Vault.open()
     ap = argparse.ArgumentParser(
@@ -481,7 +501,7 @@ def main(argv=None):
             raise SystemExit(1)
         return
     try:
-        rep = run(vault, a.source, a.to, a.bundle, a.apply, a.adopt)
+        rep = _run_measured(vault, a)
     except update_state.UpdateError as e:
         sys.exit(f"[중단] {e}")
     print(json.dumps(rep, ensure_ascii=False, indent=2))

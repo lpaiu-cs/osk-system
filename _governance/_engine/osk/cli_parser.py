@@ -93,6 +93,20 @@ def _fork(sub) -> None:
     q.add_argument("--json", action="store_true")
 
 
+def _doctor(sub) -> None:
+    p = sub.add_parser("doctor", help="이 기기의 하네스 연결과 vault 이행 점검 — MCP·훅 등록, 훅 실행, "
+                                      "전달, 판본, fork, 남은 이행 (읽기 전용)")
+    p.add_argument("--harness", choices=adapters.NAMES, default=None, help="기본: 모두")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--vault", action="store_true",
+                   help="연결 대신 vault 내용 점검 — 남은 이행, 검증기 위반, 정기 검토의 잔재, 대화 검토 적체")
+    p.add_argument("--migrate", action="store_true",
+                   help="남은 이행을 계획하고(종료코드 2), 확인된 다음 실행에서 순서대로 적용해 이행 기록을 남긴다")
+    p.add_argument("--health", nargs="?", const="full", choices=("full", "checks"),
+                   help="갱신 앞뒤를 견줄 상태를 JSON으로 — 검증기 위반 전수와 남은 이행의 수(`osk.update`가 "
+                        "부른다). `checks`는 이행을 세지 않는다")
+
+
 def _sm(sub) -> None:
     # `wm`도 기계 경로다 — SessionStart 훅이 `show`를 불러 전문을 주입한다.
     p = sub.add_parser("sm", help="scope 기억 (훅 경로)")
@@ -209,14 +223,7 @@ def build_parser() -> argparse.ArgumentParser:
     _growth(sub)
     _fork(sub)
 
-    p = sub.add_parser("doctor", help="이 기기의 하네스 연결과 vault 이행 점검 — MCP·훅 등록, 훅 실행, "
-                                      "전달, 판본, fork, 남은 이행 (읽기 전용)")
-    p.add_argument("--harness", choices=adapters.NAMES, default=None, help="기본: 모두")
-    p.add_argument("--json", action="store_true")
-    p.add_argument("--vault", action="store_true",
-                   help="연결 대신 vault 내용 점검 — 남은 이행, 검증기 위반, 정기 검토의 잔재, 대화 검토 적체")
-    p.add_argument("--migrate", action="store_true",
-                   help="남은 이행을 계획하고(종료코드 2), 확인된 다음 실행에서 순서대로 적용해 이행 기록을 남긴다")
+    _doctor(sub)
     _sm(sub)
     _routing(sub)
     _tidy(sub)

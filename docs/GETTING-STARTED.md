@@ -1103,7 +1103,12 @@ After an update:
   restart the sessions, and reinstall the requirements if they changed.
 
 **Check:** `osk.update` without `--apply` now reports the same value for
-`current` and `version`, and `validate` still ends with `"verdict": "PASS"`.
+`current` and `version`. The report of the run that applied the update has a
+`health` section, which compares a check of the vault before and after.
+Failures under `preexisting` were there before the update. Failures under
+`introduced` are ones only the new version's checks find, and that version's
+upgrade notes say what to do about them. `migrations` counts what
+`doctor --migrate` would move.
 
 If an update is interrupted, the next `--apply` recovers first. If `osk.update`
 itself no longer starts, run the recovery script. It uses only the standard

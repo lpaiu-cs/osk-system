@@ -1045,7 +1045,10 @@ Windows (PowerShell):
   세션을 재시작하고, 의존성이 바뀌었으면 다시 설치한다.
 
 **확인:** `--apply` 없이 실행한 `osk.update`가 `current`와 `version`에 같은 값을
-보고하고, `validate`는 여전히 `"verdict": "PASS"`로 끝난다.
+보고한다. 갱신을 적용한 실행의 보고에는 `health`가 실린다. 갱신 앞뒤에 vault를
+점검해 견준 결과다. `preexisting`의 위반은 갱신 전부터 있던 것이다. `introduced`의
+위반은 새 판의 검사만 잡는 것이고, 할 일은 그 판의 판 올리기 안내에 있다.
+`migrations`는 `doctor --migrate`가 옮길 대상의 수다.
 
 갱신이 중간에 끊기면 다음 `--apply`가 먼저 복구한다. `osk.update` 자체가 시작되지
 않으면 복구 스크립트를 실행한다. 이 스크립트는 표준 라이브러리만 쓴다.

@@ -173,6 +173,136 @@ finally:
             self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
 
 
+    def test_apply_reports_vault_health_before_and_after(self):
+        """An applied update says which validator failures it brought and which were already there."""
+        with tempfile.TemporaryDirectory() as td:
+            script = r"""
+import contextlib, io, json, time
+from types import SimpleNamespace
+from unittest import mock
+from osk import cli, core, doctor, update, update_health, validate
+from osk.vault import Vault
+VAULT = Vault.open()
+VAULT.root.mkdir(parents=True, exist_ok=True)
+
+# The validator keeps the shown list short but reports the real count; doctor shows that count.
+errs = [f'n{i}: bad' for i in range(25)]
+s = validate._Suite(VAULT, cli.published_tools)
+s.ok('근거 절', errs)
+assert len(s.rep['fail'][0]['근거 절']) == 20 and s.rep['fail_counts'] == {'근거 절': 25}, s.rep
+s = validate._Suite(VAULT, cli.published_tools, full=True)
+s.ok('근거 절', errs)
+assert len(s.rep['fail'][0]['근거 절']) == 25 and s.rep['fail_counts'] == {'근거 절': 25}, s.rep
+capped = {'pass': [], 'fail': [{'근거 절': errs[:20]}], 'fail_counts': {'근거 절': 25}, 'skipped': [],
+          'verdict': 'FAIL'}
+with mock.patch.object(validate, 'run', return_value=capped):
+    items = doctor.vault(VAULT, cli.published_tools)[0]['items']
+shown = next(i for i in items if i['check'] == '검증 근거 절')['detail']
+assert shown == '25건 — n0: bad / n1: bad / n2: bad 외 22건', shown
+
+# `doctor --health` is the uncapped state; the update reads it from a separate process.
+here = doctor.health(VAULT, cli.published_tools)
+assert set(here) == {'verdict', 'failures', 'migrations'}, here
+assert doctor.health(VAULT, cli.published_tools, migrations=False)['migrations'] == {}
+child = update_health.measure(VAULT, migrations=False)
+assert 'error' not in child and child['verdict'] == here['verdict'], child
+assert child['failures'] == here['failures'], child
+
+# Failures only the new engine reports are `introduced`; those on both sides are `preexisting`.
+# The same wording twice is two failures.
+B = {'verdict': 'FAIL', 'failures': {'근거 절': ['a: x', 'a: x', 'b: y']}, 'migrations': {}}
+A = {'verdict': 'FAIL', 'failures': {'근거 절': ['a: x', 'a: x', 'a: x', 'c: z'], '새 검사': ['n: new']},
+     'migrations': {'이행': 4}}
+c = update_health.compare(B, A)
+assert c['before'] == {'verdict': 'FAIL', 'failures': 3} and c['after'] == {'verdict': 'FAIL', 'failures': 5}, c
+assert c['introduced'] == {'근거 절': {'count': 2, 'examples': ['a: x', 'c: z']},
+                           '새 검사': {'count': 1, 'examples': ['n: new']}}, c
+assert c['preexisting'] == {'근거 절': 2} and c['resolved'] == 1 and c['migrations'] == {'이행': 4}, c
+assert all(word in c['instruction'] for word in ('introduced', 'preexisting', 'doctor --migrate')), c
+many = update_health.compare({**B, 'failures': {}}, {**B, 'failures': {'근거 절': [f'n{i}' for i in range(9)]}})
+assert many['introduced'] == {'근거 절': {'count': 9, 'examples': ['n0', 'n1', 'n2']}}, many
+PASS = {'verdict': 'PASS', 'failures': {}, 'migrations': {}}
+clean = update_health.compare(PASS, PASS)
+assert clean['introduced'] == {} and clean['preexisting'] == {} and clean['resolved'] == 0, clean
+assert clean['instruction'] == '갱신 앞뒤 점검에 걸린 것이 없다.', clean
+same = update_health.compare(B, B)
+assert same['introduced'] == {} and 'introduced' not in same['instruction'], same
+assert '이번 갱신 때문이 아니다' in same['instruction'], same
+# A side that could not be measured is said so, never guessed.
+assert update_health.compare(B, {'error': 'boom'}) == {'error': 'boom', 'instruction': update_health.UNCHECKED}
+half = update_health.compare({'error': 'old engine'}, A)
+assert half['before'] == {'error': 'old engine'} and half['unsplit'] == {'근거 절': 4, '새 검사': 1}, half
+assert 'introduced' not in half and 'preexisting' not in half and half['migrations'] == {'이행': 4}, half
+assert half['instruction'].startswith(update_health.UNSPLIT) and 'doctor --migrate' in half['instruction'], half
+assert update_health.compare({'error': 'old engine'}, PASS)['instruction'] == '갱신 앞뒤 점검에 걸린 것이 없다.'
+
+# A live confirmation ticket is what makes an `--apply` able to write.
+ticket = core.local_lock_path(update.CONFIRMATION, VAULT.root)
+assert update.confirmed(VAULT) is None
+update.confirm(VAULT, 'rid')
+assert update.confirmed(VAULT) == 'rid'
+ticket.write_text(json.dumps({'review_id': 'rid', 'at': time.time() - 3601}))
+assert update.confirmed(VAULT) is None
+ticket.write_text('[]')
+assert update.confirmed(VAULT) is None
+update.withdraw(VAULT)
+
+# Only a run that can apply measures, and only an applied run reports.
+calls = []
+def measure(vault, migrations=True):
+    calls.append(migrations)
+    return B if len(calls) == 1 else A
+args = SimpleNamespace(source=None, to=None, bundle=None, apply=True, adopt=False)
+with mock.patch.object(update_health, 'measure', side_effect=measure), \
+        mock.patch.object(update, 'run', return_value={'approval_required': True}) as run:
+    rep = update._run_measured(VAULT, args)             # no ticket: this run only plans
+    assert calls == [] and 'health' not in rep, (calls, rep)
+    update.confirm(VAULT, 'rid')
+    rep = update._run_measured(VAULT, args)             # confirmed, but the plan changed under the lock
+    assert calls == [False] and 'health' not in rep, (calls, rep)
+    calls.clear()
+    run.return_value = {'applied': True}
+    rep = update._run_measured(VAULT, args)             # before without migrations, after with them
+    assert calls == [False, True] and rep['health'] == update_health.compare(B, A), (calls, rep)
+    calls.clear()
+    args.apply = False
+    run.return_value = {'applied': True}                # a fresh report: the last one already carries `health`
+    assert 'health' not in update._run_measured(VAULT, args) and calls == []    # a report-only run never measures
+update.withdraw(VAULT)
+
+# End to end: the command line plans first, then applies and carries the comparison.
+bundle = VAULT.root.parent / 'bundle'
+(bundle / '_governance/_engine/scripts').mkdir(parents=True)
+(bundle / '_governance/_engine/scripts/publish-manifest.txt').write_text(
+    'MAP _governance/ -> _governance/\nSKEL 00_Scope/\n')
+(bundle / '_governance/Policy.md').write_text('v1')
+files = {p.relative_to(bundle).as_posix(): core.sha256_file(p) for p in bundle.rglob('*') if p.is_file()}
+(bundle / 'release.json').write_text(json.dumps({'version': 'v9.51.0', 'files': files}))
+def command():
+    out, code = io.StringIO(), 0
+    with contextlib.redirect_stdout(out):
+        try:
+            update.main(['--from', str(bundle), '--apply'])
+        except SystemExit as e:
+            code = e.code
+    return code, json.loads(out.getvalue())
+code, rep = command()
+assert code == 2 and rep['approval_required'] and 'health' not in rep, rep
+code, rep = command()
+assert not code and rep['applied'], rep
+h = rep['health']
+assert set(h) == {'before', 'after', 'introduced', 'preexisting', 'resolved', 'migrations', 'instruction'}, h
+brought = sum(v['count'] for v in h['introduced'].values())
+kept = sum(h['preexisting'].values())
+assert h['after']['failures'] == kept + brought and h['before']['failures'] == kept + h['resolved'], h
+"""
+            result = subprocess.run([sys.executable, '-c', script],
+                                    env=dict(os.environ, OSK_VAULT_ROOT=str(Path(td) / 'vault'),
+                                             PYTHONPATH=str(ENGINE)),
+                                    capture_output=True, text=True, encoding='utf-8', timeout=180)
+            self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+
+
     def test_governance_protection_is_part_of_the_transaction(self):
         with tempfile.TemporaryDirectory() as td:
             script = r'''

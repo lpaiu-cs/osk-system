@@ -86,6 +86,19 @@
       "required": false,
       "default": false,
       "help": "남은 이행을 계획하고(종료코드 2), 확인된 다음 실행에서 순서대로 적용해 이행 기록을 남긴다"
+     },
+     {
+      "flags": [
+       "--health"
+      ],
+      "action": "_StoreAction",
+      "nargs": "?",
+      "required": false,
+      "choices": [
+       "checks",
+       "full"
+      ],
+      "help": "갱신 앞뒤를 견줄 상태를 JSON으로 — 검증기 위반 전수와 남은 이행의 수(`osk.update`가 부른다). `checks`는 이행을 세지 않는다"
      }
     ],
     "commands": {}

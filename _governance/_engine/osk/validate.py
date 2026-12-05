@@ -32,17 +32,22 @@ CASE_VERDICT = ("기각", "수정", "존치")
 class _Suite:
     """검증 한 번 — 보고(`rep`)와, 앞의 검사가 읽어 뒤의 검사가 쓰는 것."""
 
-    def __init__(self, vault: Vault, read_tools):
-        self.vault, self.read_tools = vault, read_tools
-        self.rep = {"pass": [], "fail": [], "skipped": []}
+    def __init__(self, vault: Vault, read_tools, full: bool = False):
+        self.vault, self.read_tools, self.full = vault, read_tools, full
+        self.rep = {"pass": [], "fail": [], "fail_counts": {}, "skipped": []}
         self.idx = graph.Index(vault)
         self.records = None                     # 인용 기록의 색인 — 참조 경고와 근거 절(17)이 함께 쓴다
         self.arecs, self.appr_ok = [], False    # 승인 기록부의 행과 판독의 성패 — 못 읽었으면 뒤의 검사가 보류한다
         self.ledgers = []                       # 읽힌 대장 `(경로, 행)` — 5번이 채운다
 
     def ok(self, name: str, errs: list) -> None:
-        (self.rep["pass"].append(name) if not errs
-         else self.rep["fail"].append({name: errs[:20]}))
+        """위반은 스무 건까지만 싣고(`full`이면 전부) 전체 건수는 `fail_counts`에 둔다 — 잘린 목록의
+        길이를 건수로 읽으면 위반이 스무 건을 넘는 vault가 언제나 스무 건으로 보인다."""
+        if not errs:
+            self.rep["pass"].append(name)
+            return
+        self.rep["fail"].append({name: errs if self.full else errs[:20]})
+        self.rep["fail_counts"][name] = self.rep["fail_counts"].get(name, 0) + len(errs)
 
     def skip(self, name: str, why: str) -> None:
         self.rep["skipped"].append({name: why})
@@ -367,18 +372,19 @@ CHECKS = (
 )
 
 
-def run(vault: Vault, read_tools) -> dict:
+def run(vault: Vault, read_tools, full: bool = False) -> dict:
     """수트 전체. `read_tools`는 표면이 내놓는 도구의 목록을 읽는 함수다 — 표면 린트(15)가 부른다.
+    `full`이면 검사마다 위반을 자르지 않고 싣는다 — 갱신 앞뒤를 견주는 점검(`doctor.health`)이 쓴다.
 
     검증기는 어떤 입력에도 죽지 않는다(시행령 §11) — 검사가 올린 예외도 그 검사의 실패로 보고한다."""
-    s = _Suite(vault, read_tools)
+    s = _Suite(vault, read_tools, full)
     for name, check in CHECKS:
         try:
             errs = check(s)
             if errs is not None:
                 s.ok(name, errs)
         except Exception as e:
-            s.rep["fail"].append({name: [f"검사 자체 실패: {e}"]})
+            s.ok(name, [f"검사 자체 실패: {e}"])
     s.rep["verdict"] = "PASS" if not s.rep["fail"] else "FAIL"
     return s.rep
 

@@ -308,7 +308,7 @@ sh osk-cli.sh --help       # vault 루트의 런처 — 같은 것(Windows: .\os
 | `growth plan` / `growth prompt` / `growth run` / `growth review` / `growth checkpoint` | Scope 비교 후보·미리보기·한정 실행·Domain 검토 결과·개별 작업 즉시 기록 |
 | `growth status` | 현재 대기량과 기간별 성장 근거를 구분하는 읽기 전용 보고서 — [분모·판독 한계](growth-status.md) |
 | `fork doctor` | 구독 fork 준비 점검 — 시작/입력 훅과 같은 판정과 근거, 상태·설정을 쓰지 않는다 (아래) |
-| `doctor` | 이 기기의 하네스 연결과 vault 이행 점검 — MCP·훅 등록, 훅 실행 기록, 문맥 전달, 판본, fork 판정, 남은 일괄 이행. 읽기만 한다 (아래). `--vault`는 vault 내용 점검 — 남은 이행, 기록 충돌, 검증기 위반, 허브 요약 점검, 로컬 의미 색인 상태(`의미 색인`), 대장 크기(`대장 크기`), 정기 검토의 잔재(재검토 후보·포착 막힘·scope 복구·정돈·보호영역 대기), 대화 검토 적체(예상 토큰과 `growth run --daily --backlog`). `--migrate`는 남은 이행을 옮긴다 — 첫 실행은 계획과 종료코드 2, 1시간 안의 확인된 같은 실행이 적용하고 이행 기록을 `_ledger/migration/`에 남긴다 |
+| `doctor` | 이 기기의 하네스 연결과 vault 이행 점검 — MCP·훅 등록, 훅 실행 기록, 문맥 전달, 판본, fork 판정, 남은 일괄 이행. 읽기만 한다 (아래). `--vault`는 vault 내용 점검 — 남은 이행, 기록 충돌, 검증기 위반, 허브 요약 점검, 로컬 의미 색인 상태(`의미 색인`), 대장 크기(`대장 크기`), 정기 검토의 잔재(재검토 후보·포착 막힘·scope 복구·정돈·보호영역 대기), 대화 검토 적체(예상 토큰과 `growth run --daily --backlog`). `--migrate`는 남은 이행을 옮긴다 — 첫 실행은 계획과 종료코드 2, 1시간 안의 확인된 같은 실행이 적용하고 이행 기록을 `_ledger/migration/`에 남긴다. `--health`는 갱신이 앞뒤를 견주려고 읽는 상태(검증기 위반 전수와 남은 이행의 수)를 JSON으로 낸다 — `checks`를 붙이면 이행은 세지 않는다 |
 | `organization plan` / `organization review` | 선택한 Scope·기존 Domain의 긴 노드 구간 검토와 참조·허브·분화 완료 확인 |
 | `sm show` / `sm write` | scope 기억 — SessionStart 훅 경로(아래) |
 | `routing show` / `routing bind` / `routing unbind` / `routing primary` / `routing keep` | 프로젝트 결속 — 결속 집합·주된 scope 조회(생략하면 검토 대상), 집합 증감, 주된 scope 지정(**사용자 전속** — 단말 확인을 거치며, 검토의 결정 묶음은 실행기가 적용), 결속 검토의 유지 판정(조직 검토 작업이 없는 프로젝트) (Mechanism §6-2 6항) |
@@ -1660,6 +1660,21 @@ PYTHONPATH=_governance/_engine .venv/bin/python -m osk.update --apply    # 첫 �
 확인은 1시간 동안 그 릴리스 증빙과 정확한 로컬 변경집합에만 유효하며 재시도에서
 소비된다. 대상 변경·만료·실패 후에는 다시 확인한다. 이 표식은 사용자 발화의
 인증 수단이 아니라 선의의 에이전트가 한 번 멈추도록 하는 확인 지점이다.
+
+적용한 실행은 보고에 `health`를 싣는다. 적용 직전과 직후에 `osk doctor --health`를
+**그때 디스크에 놓인 판의 엔진으로** 따로 띄워 받아 견준 것이다(`osk.update_health`).
+갱신은 노트를 바꾸지 않으므로 앞뒤의 차이는 새 판의 검사가 만든 것이다.
+
+- `introduced` — 뒤에만 있는 위반. 새 판의 검사가 새로 잡았다. 검사마다 건수와 앞의 세 건을 싣는다.
+- `preexisting` — 앞뒤에 다 있는 위반. 갱신 전부터 있던 것이고 이번 갱신 때문이 아니다.
+- `resolved` — 앞에만 있던 위반의 수.
+- `migrations` — 새 판에서 남은 이행과 그 대상의 수. `doctor --migrate`가 옮긴다.
+- `instruction` — 위 결과로 에이전트가 할 일.
+
+한쪽을 재지 못하면 가르지 않는다. 뒤를 못 쟀으면 `error`만, 앞을 못 쟀으면(재는 기능이 없던 판에서
+올라온 경우) 지금의 위반을 `unsplit`으로 싣는다. 점검은 갱신을 막지 않는다 — 받지 못해도 적용은
+그대로다. 계획만 내는 첫 실행과 설치 도구가 부르는 적용은 재지 않는다. 검증 두 번과 이행 계획 한 번이
+더 드므로 노드 2천6백 개인 vault에서 적용이 30~40초 길어진다.
 
 v3.20.x의 updater에는 이 관문이 없다. 최초 전환 때는 **검토한 v3.21.1 이상
 체크아웃의 엔진**을 `PYTHONPATH`로 지정하고 `OSK_VAULT_ROOT`는 실제 인스턴스로
