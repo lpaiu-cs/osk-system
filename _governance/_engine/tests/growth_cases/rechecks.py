@@ -1295,6 +1295,8 @@ class RecheckCases:
             told = update_health.compare(A, A)
             assert told['repairs'] == {'mechanical': 2, 'unsourced': 1} and 'doctor --repair' in told['instruction'], told
             old = update_health.compare(A, {k: v for k, v in A.items() if k != 'repairs'})    # an engine without it
-            assert old['repairs'] == {} and 'doctor --repair' not in old['instruction'], old
+            assert 'repairs' not in old and 'doctor --repair' not in old['instruction'], old
+            none = update_health.compare(A, {**A, 'repairs': {'mechanical': 0, 'unsourced': 0}})
+            assert 'repairs' not in none, none
             shutil.rmtree(outside)
         """)

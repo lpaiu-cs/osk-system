@@ -453,11 +453,18 @@ def _run_measured(vault: Vault, a) -> dict:
     """명령줄의 `run` — 적용까지 간 실행에는 앞뒤 점검의 대조(`health`)를 싣는다(`update_health`).
 
     확인표가 살아 있으면 이번 실행이 적용까지 갈 수 있으므로 적용 앞의 상태를 먼저 잰다. 계획만 내는 첫
-    실행은 재지 않는다. 계획이 그 사이 바뀌어 다시 확인을 구하게 되면 잰 것은 버린다."""
-    before = update_health.measure(vault, migrations=False) if a.apply and confirmed(vault) else None
+    실행은 재지 않는다. 계획이 그 사이 바뀌어 다시 확인을 구하게 되면 잰 것은 버린다. 두 점검을 잠금 안에
+    두지 않고 그 사이에 노트와 기록이 바뀌었는지를 본다 — 잠금 안에서 재면 데몬이 그만큼 더 서 있다."""
+    if not (a.apply and confirmed(vault)):
+        return run(vault, a.source, a.to, a.bundle, a.apply, a.adopt)
+    notes = update_health.stamp(vault)
+    before = update_health.measure(vault, migrations=False)
     rep = run(vault, a.source, a.to, a.bundle, a.apply, a.adopt)
-    if before is not None and rep.get("applied"):
-        rep["health"] = update_health.compare(before, update_health.measure(vault))
+    if rep.get("applied"):
+        after = update_health.measure(vault)
+        if "error" not in before and update_health.stamp(vault) != notes:
+            before = {"error": update_health.MOVED}
+        rep["health"] = update_health.compare(before, after)
     return rep
 
 

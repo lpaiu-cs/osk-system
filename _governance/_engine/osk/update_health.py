@@ -7,23 +7,28 @@
 인스턴스에서 갱신 뒤 FAIL 33건이 모두 갱신 전부터 있던 것이었는데, 그것을 알려면 사본에 갱신을 따로
 돌려 앞뒤를 손으로 견줘야 했다.
 
-그래서 적용 직전과 직후에 `osk doctor --health`를 **그때 디스크에 놓인 판의 엔진으로** 따로 띄워 받는다.
+그래서 적용 직전과 직후에 `osk doctor --health`를 **그때 이 vault에 설치된 판의 엔진으로** 따로 띄워 받는다.
 앞의 것은 옛 판의 검사가 본 상태이고, 뒤의 것은 새 판의 검사가 본 같은 노트다. 뒤에만 있는 위반은 새 판이
 새로 잡은 것(`introduced`), 양쪽에 다 있는 것은 전부터 있던 것(`preexisting`)이다. 남은 이행은 새 판의
 것을 싣는다 — 판이 오르며 생긴 이행을 받는 쪽이 릴리스 노트를 읽지 않아도 알게 된다. 관측 절에서 기계로
 고칠 것(`repairs`)도 새 판이 센 것을 싣는다(`osk doctor --repair`).
 
+"같은 노트"는 재서 확인한다(`stamp`). 두 점검 사이에 다른 세션이나 동기화가 노트·인용 기록·검증기 활성화
+기록을 바꿨으면 앞뒤의 차이가 새 판 때문인지 그 변경 때문인지 알 수 없다 — 그때는 가르지 않는다. 한쪽을
+재지 못했을 때도 같다.
+
 갱신을 막지 않는다. 점검을 받지 못해도 적용은 그대로이고, 받지 못했다는 것만 보고에 남는다.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
 import sys
 from collections import Counter
-from pathlib import Path
 
+from . import placement
 from .vault import Vault
 
 # 노드 2천6백 개인 vault에서 검증이 8초, 남은 이행을 세는 데 17초다(2026-12-06 실측). 훨씬 큰 vault도
@@ -34,17 +39,32 @@ _NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
 UNCHECKED = ("갱신은 적용됐다. 앞뒤 점검은 받지 못했다 — `osk doctor --vault`를 직접 돌려 실패 항목을 본다. "
              "거기 나온 것이 이번 갱신 때문인지는 이 보고로 가를 수 없다.")
-UNSPLIT = ("갱신 전 상태를 재지 못해 위반을 갱신 전후로 가르지 못했다(unsplit) — `osk doctor --vault`로 "
+UNSPLIT = ("위반을 갱신 전후로 가르지 못했다(unsplit) — 까닭은 `before.error`에 있다. `osk doctor --vault`로 "
            "지금 상태를 본다.")
+MOVED = "점검하는 사이에 노트나 인용 기록, 검증기 활성화 기록이 바뀌었다 — 앞뒤의 점검이 같은 것을 보지 않았다"
+
+
+def _well_formed(rep) -> bool:
+    """`doctor --health`의 꼴 — 다른 판의 엔진이 낸 것이므로 믿지 않고 본다. 꼴이 틀린 것을 견주다 죽으면
+    이미 적용된 갱신의 보고까지 잃는다."""
+    return (isinstance(rep, dict) and isinstance(rep.get("verdict"), str)
+            and isinstance(rep.get("failures"), dict)
+            and all(isinstance(errs, list) for errs in rep["failures"].values())
+            and isinstance(rep.get("migrations"), dict)
+            and all(isinstance(n, int) for n in rep["migrations"].values())
+            and isinstance(rep.get("migrations_unread", {}), dict))
 
 
 def measure(vault: Vault, migrations: bool = True) -> dict:
-    """이 vault를 `doctor --health`로 잰다 — `{verdict, failures, migrations}`, 받지 못하면 `{error}`.
-    `migrations=False`는 남은 이행을 세지 않는다 — 적용 앞에는 뒤와 견줄 위반만 있으면 된다.
+    """이 vault를 `doctor --health`로 잰다 — `{verdict, failures, migrations, migrations_unread}`, 받지
+    못하면 `{error}`. `migrations=False`는 남은 이행을 세지 않는다 — 적용 앞에는 뒤와 견줄 위반만 있으면 된다.
 
-    새 프로세스여야 한다. 적용 뒤에는 디스크의 엔진이 새 판인데 이 프로세스에는 옛 판의 모듈이 올라 있다 —
-    여기서 import해 재면 옛 검사로 두 번 재거나 옛 모듈과 새 모듈이 섞인다."""
-    engine = Path(__file__).resolve().parents[1]
+    재는 엔진은 **이 vault에 설치된 것**이다. 갱신이 바꾸는 것이 그 엔진이기 때문이다 — 갱신을 돌리는
+    엔진은 다른 자리(검토한 체크아웃)에 있을 수 있고, 그것으로 재면 앞뒤를 같은 검사로 두 번 잰다.
+    새 프로세스여야 한다. 적용 뒤에는 디스크의 엔진이 새 판인데 이 프로세스에는 옛 판의 모듈이 올라 있다."""
+    engine = vault.root / "_governance" / "_engine"
+    if not (engine / "osk").is_dir():
+        return {"error": f"이 vault에 설치된 엔진이 없다: {engine}"}
     env = {**os.environ, "OSK_VAULT_ROOT": str(vault.root), "PYTHONPATH": str(engine)}
     try:
         r = subprocess.run([sys.executable, "-m", "osk.cli", "doctor", "--health", "full" if migrations else "checks"],
@@ -53,12 +73,37 @@ def measure(vault: Vault, migrations: bool = True) -> dict:
         return {"error": f"{type(e).__name__}: {e}"[:300]}
     try:
         rep = json.loads(r.stdout.decode("utf-8"))
-    except (ValueError, RecursionError):      # 옛 판에는 `--health`가 없다 — 사용법 오류가 stderr로 온다
-        return {"error": (r.stderr.decode("utf-8", "replace").strip() or "점검 출력을 읽지 못했다")[-300:]}
-    if not (isinstance(rep, dict) and isinstance(rep.get("failures"), dict)
-            and isinstance(rep.get("migrations"), dict)):
-        return {"error": "점검 출력의 꼴이 다르다"}
-    return rep
+    except (ValueError, RecursionError):      # 옛 판에는 `--health`가 없다 — 사용법 뒤 마지막 줄이 그 오류다
+        said = r.stderr.decode("utf-8", "replace").strip().splitlines()
+        return {"error": (said[-1] if said else "점검 출력을 읽지 못했다")[:300]}
+    return rep if _well_formed(rep) else {"error": "점검 출력의 꼴이 다르다"}
+
+
+def _watched(vault: Vault):
+    """갱신이 쓰지 않으면서 검증의 결과를 정하는 것 — 세 공간의 노트(`.md`), 인용 기록(루트와 옛 자리의
+    `_cited`·`_raw` 아래 전부), 검증기 활성화 기록. 다른 대장은 넣지 않는다: 승인 대장과 갱신 저널은 갱신
+    자신이 쓰고, 성장 대장은 훅이 턴마다 써서 넣으면 거의 언제나 바뀐 것으로 나온다."""
+    for name in sorted({*vault.space_roots.values(), *placement.RECORD_DIRS}):
+        for p in (vault.root / name).rglob("*"):
+            inside = p.relative_to(vault.root).parts[:-1]
+            if placement.is_md(p.name) or any(d in inside for d in placement.RECORD_DIRS):
+                yield p
+    if vault.validators.is_file():
+        yield vault.validators
+
+
+def stamp(vault: Vault) -> str:
+    """두 점검이 같은 것을 봤는지 가릴 값 — `_watched`의 자리·크기·수정 시각. 갱신은 여기에 쓰지 않으므로
+    (Mechanism §1-2 5항) 두 점검의 앞뒤에서 이 값이 같으면 둘은 같은 노트와 기록을 봤다. 읽지 못하면 매번
+    다른 값을 낸다 — 같다고 말할 수 없기 때문이다."""
+    rows = []
+    try:
+        for p in _watched(vault):
+            st = p.stat()
+            rows.append((p.relative_to(vault.root).as_posix(), st.st_size, st.st_mtime_ns))
+    except OSError:
+        return os.urandom(8).hex()
+    return hashlib.sha256(json.dumps(sorted(rows)).encode()).hexdigest()
 
 
 def _violations(health: dict) -> Counter:
@@ -73,7 +118,8 @@ def _by_check(found: Counter) -> dict[str, int]:
     return dict(sorted(out.items()))
 
 
-def _instruction(introduced: int, preexisting: int, migrations: dict, repairs: dict | None = None) -> str:
+def _instruction(introduced: int, preexisting: int, migrations: dict, unread: dict,
+                 repairs: dict | None = None) -> str:
     said = []
     if introduced:
         said.append(f"새 판의 검사가 새로 잡은 위반이 {introduced}건이다(introduced) — 갱신은 노트를 바꾸지 "
@@ -82,6 +128,8 @@ def _instruction(introduced: int, preexisting: int, migrations: dict, repairs: d
     if migrations:
         said.append(f"남은 이행이 {len(migrations)}종 {sum(migrations.values())}건이다(migrations) — "
                     "`osk doctor --migrate`가 계획을 보이고, 사용자 확인 뒤의 같은 실행이 적용한다.")
+    if unread:
+        said.append(f"이행 {len(unread)}종은 대상을 세지 못했다(migrations_unread) — 까닭을 사용자에게 보인다.")
     if preexisting:
         said.append(f"갱신 전부터 있던 위반이 {preexisting}건이다(preexisting) — 이번 갱신 때문이 아니다. "
                     "`osk doctor --vault`가 항목마다 고칠 자리를 알린다. 사용자에게 갱신과 무관하다고 알린다.")
@@ -91,17 +139,26 @@ def _instruction(introduced: int, preexisting: int, migrations: dict, repairs: d
     return " ".join(said) or "갱신 앞뒤 점검에 걸린 것이 없다."
 
 
+def _repairs(after: dict) -> dict:
+    """뒤의 점검이 센 수리할 것 — 없거나 꼴이 다르거나(그 수를 세지 않는 판) 모두 0이면 빈 것이다."""
+    found = after.get("repairs")
+    if not (isinstance(found, dict) and all(isinstance(n, int) for n in found.values()) and any(found.values())):
+        return {}
+    return found
+
+
 def compare(before: dict, after: dict) -> dict:
     """적용 앞(`before`)과 뒤(`after`)의 `measure`를 견준 보고 — 갱신 보고의 `health`다."""
     if "error" in after:
         return {"error": after["error"], "instruction": UNCHECKED}
     now = _violations(after)
-    repairs = after.get("repairs") if isinstance(after.get("repairs"), dict) else {}
+    due, unread, repairs = after["migrations"], after.get("migrations_unread") or {}, _repairs(after)
     out = {"after": {"verdict": after["verdict"], "failures": sum(now.values())},
-           "migrations": after["migrations"], "repairs": repairs}
+           "migrations": due, **({"migrations_unread": unread} if unread else {}),
+           **({"repairs": repairs} if repairs else {})}
     if "error" in before:
         # 앞을 못 쟀으면 가르지 않는다 — 전부를 새로 생긴 것으로도, 전부터 있던 것으로도 말하지 않는다
-        rest = _instruction(0, 0, after["migrations"], repairs) if after["migrations"] or repairs or not now else ""
+        rest = _instruction(0, 0, due, unread, repairs) if due or unread or repairs or not now else ""
         return {**out, "before": {"error": before["error"]}, "unsplit": _by_check(now),
                 "instruction": " ".join(filter(None, [UNSPLIT if now else "", rest]))}
     was = _violations(before)
@@ -115,5 +172,4 @@ def compare(before: dict, after: dict) -> dict:
                            for check, n in _by_check(introduced).items()},
             "preexisting": _by_check(kept),
             "resolved": sum(resolved.values()),
-            "instruction": _instruction(sum(introduced.values()), sum(kept.values()), after["migrations"],
-                                        repairs)}
+            "instruction": _instruction(sum(introduced.values()), sum(kept.values()), due, unread, repairs)}

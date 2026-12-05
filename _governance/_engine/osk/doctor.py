@@ -481,6 +481,12 @@ def repair(vault: Vault, demote: bool = False) -> tuple[dict, int]:
     return {"ok": True, "applied": applied, **report}, 0
 
 
+def _repair_counts(vault: Vault) -> dict[str, int]:
+    """`--repair`가 기계로 고칠 것과 그 뒤에도 남는 위반의 수 — 갱신 보고가 싣는다(`health`)."""
+    c = er.counts(er.plan(vault))
+    return {"mechanical": sum(c[a] for a in er.ACTIONS), "unsourced": c["remaining"]}
+
+
 def _repair_items(vault: Vault) -> list[dict]:
     """관측 절 수리의 점검 항목 — 기계로 고칠 것이 있으면 경고, 출처를 찾아야 할 것만 남았으면 정보다."""
     c = er.counts(er.plan(vault))
@@ -685,13 +691,18 @@ def health(vault: Vault, read_tools, migrations: bool = True) -> dict:
     같은 것은 갱신 전부터 있던 것이다. 위반은 자르지 않는다 — 스무 건 뒤의 것도 견줄 수 있어야 한다.
     남은 이행은 계획을 세워야 세어지므로 검증보다 오래 걸린다(큰 vault에서 두 배) — 적용 앞에는 뒤와
     견줄 위반만 재면 되므로 `migrations=False`로 건너뛴다. `repairs`는 `--repair`가 기계로 고칠 것과 그
-    뒤에도 남는 위반의 수이고, 이행과 함께 센다."""
+    뒤에도 남는 위반의 수이고, 이행을 셀 때만 함께 센다."""
     rep = validate.run(vault, read_tools, full=True)
-    c = er.counts(er.plan(vault)) if migrations else {}
-    return {"verdict": rep["verdict"],
-            "failures": {name: errs for f in rep["fail"] for name, errs in f.items()},
-            "migrations": {name: n for name, n in _due(vault) if n} if migrations else {},
-            "repairs": {"mechanical": sum(c[a] for a in er.ACTIONS), "unsourced": c["remaining"]} if c else {}}
+    failures: dict[str, list] = {}
+    for f in rep["fail"]:
+        for name, errs in f.items():      # 한 검사가 결과를 둘로 내도 등록부의 한 이름 아래 모인다
+            failures.setdefault(name, []).extend(errs)
+    due = _due(vault) if migrations else []
+    # 세지 못한 이행은 수가 아니라 까닭이다 — 수와 섞어 실으면 받는 쪽의 합산이 죽는다
+    return {"verdict": rep["verdict"], "failures": failures,
+            "migrations": {name: n for name, n in due if isinstance(n, int) and n},
+            "migrations_unread": {name: n for name, n in due if isinstance(n, str)},
+            **({"repairs": _repair_counts(vault)} if migrations else {})}
 
 
 def vault_text(rep: dict) -> str:
