@@ -66,6 +66,17 @@ Codex and Antigravity (#467). Use `setup.py --apply --no-fork` to keep reviews
 inside the session. Updating the engine leaves this device's review settings in
 place. To use the new default on an existing device, run setup after updating.
 
+### v6.2.3
+
+Claude Code background reviews run again on current Claude Code (#470). From v6.2.0, a
+Claude fork was refused whenever the running Claude Code was newer than the pinned
+`2.1.281`, so every Claude conversation fell back to in-session review at turns 9 and 15.
+That upper version bound is gone. A fork still runs only on the CLI of the conversation's
+own version, and the PreToolUse deny and the fork tool audit stay. `osk doctor` still warns
+when Claude Code is newer than the checked version (`2.1.335`), but the warning no longer
+turns forks off. Nothing to migrate: restart Claude Code sessions after updating so the
+hooks load the new engine.
+
 ## From v6.0 to v6.1
 
 v6.1.0 cuts what responses and background review spend ([plan and counts](v6.1-milestones.md), Korean). There is
