@@ -15,9 +15,16 @@
    좌표로 해석되면 그 좌표로 줄을 다시 적고, 칸에 있던 나머지 글은 내용 끝의 괄호로 옮긴다. vault에 없는
    경로가 선언된 외부 루트 하나에만 있으면 별칭 좌표로 적는다. 입장 낱말이 셋(지지·조건·반례) 밖이면
    중심성에 0으로 드는 `조건`으로 적고 그 낱말은 내용 앞에 남긴다 — 좌표가 사는 줄을 버리지 않는다.
-4. 내리기(`demote`, 고를 때만) — 그러고도 남은 위반 줄을 본문의 `## 출처 미확인 관측` 절로 옮긴다. 글은
+   관측 줄에 이어 적은 행은 그 줄의 내용 끝에 잇는다.
+4. 내리기(`demote`, 고를 때만) — 그러고도 남은 위반을 본문의 `## 출처 미확인 관측` 절로 옮긴다. 글은
    그대로 남고 근거에서만 빠진다. 출처를 찾을 길이 없는 줄에도 수리가 끝나게 하는 마지막 길이다. 줄이
    남지 않은 관측 절도 제목은 둔다.
+
+관측 절은 **단위**로 다룬다 — 증류의 영수증이 재는 단위(`prose.segment_texts`)와 같은 경계다. 목록 항목은
+뒤따르는 행과 한 단위이고, 옮길 때는 단위째 옮기며 놓는 자리에서도 제 단위로 남게 뗀다. 단위가 달라지는
+수리(바로잡기)는 옛 단위를 잇는 새 단위 **전부**를 저널에 이어 적는다. 무엇이 이었는지 모르는 단위가
+사라지는 수리는 쓰지 않는다. 다른 노드가 제목으로 가리킨 범위가 달라지는 수리도 쓰지 않는다 — 제목
+이행(`evidence_migration.heading_plan`)과 같은 규칙이다.
 
 출처를 찾아야 하는 줄(대화를 다시 인용하거나 URL을 확인해야 하는 줄)은 여기서 고치지 않고 남은 것으로
 보고한다. 날짜만 어긋난 줄은 `doctor --migrate`의 날짜 맞춤이 맡는다.
@@ -33,7 +40,7 @@ from collections import Counter
 from pathlib import Path
 from typing import NamedTuple
 
-from . import (approvals, contract, core, distillation_store, evidence, evidence_migration as em, graph, raw,
+from . import (approvals, contract, core, distillation_store, evidence, evidence_migration as em, graph, prose, raw,
                rechecks, roots, topology, validate)
 from .core import posix_rel, sha256_bytes
 from .vault import Vault
@@ -44,6 +51,7 @@ UNSOURCED_NOTE = ("관측 절에 있었으나 출처를 확인할 수 없어 옮
                   "다시 적고 여기서 지운다.")
 STRAY_PROSE = "끝이 아닌 자리의 관측 절에 줄이 아닌 글이 있다 — 어디까지가 관측인지 사람이 가른다"
 MALFORMED = "형식이 다른 관측 줄"
+SPLIT = "수리가 증류의 보존 단위를 가른다 — 무엇이 이었는지 기계가 말할 수 없다"
 ACTIONS = ("merge", "lift", "normalize", "demote")
 LABEL = {"merge": "관측 절 합치기", "lift": "링크 줄을 본문으로", "normalize": "줄 바로잡기",
          "demote": "출처 미확인으로 내리기", "hold": "보류"}
@@ -56,11 +64,12 @@ _TICK = re.compile(r"`([^`]+)`")
 
 
 class _Ctx(NamedTuple):
-    """좌표를 해석할 때 드는 것 — 노드마다 다시 짓지 않는다."""
+    """좌표와 참조를 해석할 때 드는 것 — 노드마다 다시 짓지 않는다."""
     vault: Vault
     idx: graph.Index
     records: raw.Records
     external: roots.Roots
+    cited: dict            # 노드 id → 다른 노드가 제목으로 가리킨 제목들(`em.cited_headings`)
 
 
 def _headings(body: str) -> list[tuple[int, int, str]]:
@@ -73,8 +82,49 @@ def _headings(body: str) -> list[tuple[int, int, str]]:
     return out
 
 
+def _section(body: str) -> tuple[str, str, list[str]] | None:
+    """(관측 절 앞의 본문, 관측 절의 제목 행, 그 뒤의 행들) — 노드 끝에 관측 절이 없으면 None."""
+    span = rechecks.evidence_span(body)
+    if span is None:
+        return None
+    lines = body[span[0]:].split("\n")
+    return body[:span[0]], lines[0], lines[1:]
+
+
+def _groups(lines: list[str]) -> list[list[str]]:
+    """행들을 증류가 재는 단위로 묶는다 — 경계는 `prose.segment_texts`와 같다. 목록 항목은 다음 항목·제목·빈
+    행 전까지의 행과 한 단위이고, 제목과 빈 행은 홀로 한 묶음이다."""
+    out: list[list[str]] = []
+    for raw_line in lines:
+        line, prev = raw_line.rstrip("\r"), out[-1][0].rstrip("\r") if out else ""
+        if (prev.strip() and line.strip() and not prose.is_item(line) and not prose.is_heading(line)
+                and not prose.is_heading(prev)):
+            out[-1].append(raw_line)
+        else:
+            out.append([raw_line])
+    return out
+
+
+def _text(group: list[str]) -> str:
+    """묶음의 단위 글 — `prose.segment_texts`가 재는 그 글이다."""
+    return "\n".join(line.rstrip("\r") for line in group).strip()
+
+
+def _spaced(groups: list[list[str]], prev: str) -> list[str]:
+    """단위들을 놓을 행 — 목록 항목은 앞 행에 바로 잇고, 그 밖의 단위는 빈 행으로 뗀다. 떼지 않으면 앞
+    항목에 이어진 행으로 읽혀 두 단위가 하나가 된다. `prev`는 놓을 자리 바로 앞의 행이다."""
+    lines = []
+    for group in groups:
+        if prev.strip() and not prose.is_item(group[0]):
+            lines.append("")
+        lines.extend(line.rstrip("\r") for line in group)
+        prev = group[-1]
+    return lines
+
+
 def _tidy(lines: list[str]) -> list[str]:
-    """절의 행 — 제목 뒤 빈 행 하나, 이어진 빈 행은 하나로, 끝의 빈 행은 없이."""
+    """절의 행 — 제목 뒤 빈 행 하나, 이어진 빈 행은 하나로, 끝의 빈 행은 없이. 빈 행을 줄일 뿐 없애지는
+    않으므로 단위의 경계는 그대로다."""
     out = [lines[0]]
     for line in lines[1:]:
         if line.strip() or out[-1].strip():
@@ -106,12 +156,15 @@ def _stray_sections(body: str) -> list[tuple[int, int]]:
 
 
 def _into_section(body: str, lines: list[str]) -> str:
-    """줄들을 노드 끝 관측 절의 맨 앞에 넣는다 — 앞 절의 줄이 먼저 적힌 것이다. 절이 없으면 끝에 연다."""
+    """줄들을 노드 끝 관측 절의 맨 앞에 넣는다 — 앞 절의 줄이 먼저 적힌 것이다. 절이 없으면 끝에 연다.
+    뒤따르는 행이 항목이 아니면 빈 행으로 뗀다 — 떼지 않으면 넣은 마지막 줄에 이어진 행이 된다."""
     span = rechecks.evidence_span(body)
     if span is None:
         return body.rstrip("\n") + f"\n\n# {rechecks.OBSERVATION}\n\n" + "\n".join(lines) + "\n"
     head_line, _, rest = body[span[0]:].partition("\n")
-    return body[:span[0]] + head_line + "\n\n" + "\n".join(lines) + "\n" + rest.lstrip("\n")
+    rest = rest.lstrip("\n")
+    gap = "\n" if not rest or prose.is_item(rest.split("\n", 1)[0]) else "\n\n"
+    return body[:span[0]] + head_line + "\n\n" + "\n".join(lines) + gap + rest
 
 
 def _merge_strays(body: str) -> tuple[str, list[dict]]:
@@ -133,15 +186,19 @@ def _merge_strays(body: str) -> tuple[str, list[dict]]:
 
 
 def _lift_links(body: str) -> tuple[str, list[dict]]:
-    span = rechecks.evidence_span(body)
-    if span is None or not body[:span[0]].strip():
+    parts = _section(body)
+    if parts is None or not parts[0].strip():
         return body, []
-    lines = body[span[0]:].split("\n")
-    lifted = [line.rstrip("\r") for line in lines[1:] if _LINK_LINE.match(line.rstrip("\r"))]
+    head, head_line, lines = parts
+    kept, lifted = [head_line], []
+    for group in _groups(lines):       # 이어진 행이 딸린 링크 항목은 한 단위다 — 첫 줄만 올리면 단위가 갈린다
+        if len(group) == 1 and _LINK_LINE.match(group[0].rstrip("\r")):
+            lifted.append(group[0].rstrip("\r"))
+        else:
+            kept.extend(group)
     if not lifted:
         return body, []
-    kept = [lines[0]] + [line for line in lines[1:] if not _LINK_LINE.match(line.rstrip("\r"))]
-    head = body[:span[0]].rstrip("\n")
+    head = head.rstrip("\n")
     joint = "\n" if head.rsplit("\n", 1)[-1].startswith("- ") else "\n\n"      # 목록 끝이면 그 목록을 잇는다
     return _rebuild(head + joint + "\n".join(lifted), kept), [{"action": "lift", "old": line} for line in lifted]
 
@@ -178,6 +235,14 @@ def _coordinate(ctx: _Ctx, token: str) -> str | None:
     return None
 
 
+def _problem(ctx: _Ctx, line: str) -> str | None:
+    """관측 줄이 근거로 설 수 없는 까닭 — 꼴이 다르거나 좌표가 해석되지 않는다. 날짜만 어긋난 줄은 아니다."""
+    m = evidence.LINE.match(line)
+    if not m:
+        return MALFORMED
+    return evidence.check(ctx.vault, m.group(2), ctx.idx, ctx.records, ctx.external)
+
+
 def _normal_lines(ctx: _Ctx, line: str) -> list[str] | None:
     """근거로 설 수 없는 줄을 바로 적은 줄들 — 좌표마다 한 줄. 기계로 바로잡을 수 없으면 None이다."""
     m = _LOOSE.match(line)
@@ -198,34 +263,37 @@ def _normal_lines(ctx: _Ctx, line: str) -> list[str] | None:
     new = [f"- {day} · `{coord}` · {stance} — {text}" + (f" ({rest})" if rest else "") for coord in coords]
     clean = all(evidence.LINE.match(n) for n in new) and not any(
         evidence.check_date(ctx.vault, day, coord, ctx.records) for coord in coords)
-    return new if clean and new != [line] else None
+    return new if clean else None
+
+
+def _fixed(ctx: _Ctx, group: list[str]) -> list[str] | None:
+    """한 단위를 바로 적은 줄들 — 고칠 것이 없거나 기계로 고칠 수 없으면 None이다. 관측 줄에 이어 적은 행은
+    그 줄의 내용 끝에 잇는다: 관측 절에서는 줄 하나가 근거 하나다(시행령 §1 5항)."""
+    first = group[0].rstrip("\r")
+    if not first.startswith("- "):
+        return None
+    line = " ".join([first.rstrip(), *(more.strip() for more in group[1:])])
+    if _problem(ctx, line) is None:
+        return [line] if len(group) > 1 else None
+    return _normal_lines(ctx, line)
 
 
 def _normalize(ctx: _Ctx, body: str) -> tuple[str, list[dict]]:
-    span = rechecks.evidence_span(body)
-    if span is None:
+    parts = _section(body)
+    if parts is None:
         return body, []
-    lines = body[span[0]:].split("\n")
-    out, actions = [lines[0]], []
-    for raw_line in lines[1:]:
-        cr = "\r" if raw_line.endswith("\r") else ""
-        line = raw_line[:-1] if cr else raw_line
-        new = _normal_lines(ctx, line) if line.strip() and _problem(ctx, line) else None
+    head, head_line, lines = parts
+    out, actions = [head_line], []
+    for group in _groups(lines):
+        new = _fixed(ctx, group) if group[0].strip() else None
         if new is None:
-            out.append(raw_line)
+            out.extend(group)
         else:
+            cr = "\r" if group[0].endswith("\r") else ""
             out.extend(n + cr for n in new)
-            actions.append({"action": "normalize", "old": line, "new": new})
+            actions.append({"action": "normalize", "old": _text(group), "new": new})
     # 관측 절만 바뀐다 — 그 앞의 바이트(관련 상태)는 그대로다
-    return (body[:span[0]] + "\n".join(out) if actions else body), actions
-
-
-def _problem(ctx: _Ctx, line: str) -> str | None:
-    """관측 줄이 근거로 설 수 없는 까닭 — 꼴이 다르거나 좌표가 해석되지 않는다. 날짜만 어긋난 줄은 아니다."""
-    m = evidence.LINE.match(line)
-    if not m:
-        return MALFORMED
-    return evidence.check(ctx.vault, m.group(2), ctx.idx, ctx.records, ctx.external)
+    return (head + "\n".join(out) if actions else body), actions
 
 
 def _outside(ctx: _Ctx, body: str) -> int:
@@ -240,31 +308,32 @@ def _outside(ctx: _Ctx, body: str) -> int:
     return n
 
 
-def _unsourced(head: str, lines: list[str]) -> str:
-    """본문 끝의 `## 출처 미확인 관측` 절에 줄을 잇는다 — 없으면 연다."""
+def _unsourced(head: str, groups: list[list[str]]) -> str:
+    """본문 끝의 `## 출처 미확인 관측` 절에 단위들을 잇는다 — 없으면 연다."""
     heads = _headings(head)
+    head = head.rstrip("\n")
     if heads and heads[-1][1:] == (2, UNSOURCED):
-        return head.rstrip("\n") + "\n" + "\n".join(lines)
-    return head.rstrip("\n") + f"\n\n## {UNSOURCED}\n\n{UNSOURCED_NOTE}\n\n" + "\n".join(lines)
+        return head + "\n" + "\n".join(_spaced(groups, head.rsplit("\n", 1)[-1]))
+    return head + f"\n\n## {UNSOURCED}\n\n{UNSOURCED_NOTE}\n\n" + "\n".join(_spaced(groups, ""))
 
 
 def _demote(ctx: _Ctx, body: str) -> tuple[str, list[dict]]:
-    span = rechecks.evidence_span(body)
-    if span is None or not body[:span[0]].strip():
+    parts = _section(body)
+    if parts is None or not parts[0].strip():
         return body, []
-    lines = body[span[0]:].split("\n")
-    kept, gone, actions = [lines[0]], [], []
-    for raw_line in lines[1:]:
-        line = raw_line.rstrip("\r")
-        why = _problem(ctx, line) if line.strip() else None
+    head, head_line, lines = parts
+    kept, gone, actions = [head_line], [], []
+    for group in _groups(lines):
+        # 관측 절에 설 수 있는 단위는 근거로 서는 한 줄뿐이다 — 그 밖의 단위는 딸린 행까지 단위째 내린다
+        why = None if not group[0].strip() else MALFORMED if len(group) > 1 else _problem(ctx, group[0].rstrip("\r"))
         if why is None:
-            kept.append(raw_line)
+            kept.extend(group)
         else:
-            gone.append(line)
-            actions.append({"action": "demote", "old": line, "reason": why})
+            gone.append(group)
+            actions.append({"action": "demote", "old": _text(group), "reason": why})
     if not gone:
         return body, []
-    return _rebuild(_unsourced(body[:span[0]], gone), kept), actions
+    return _rebuild(_unsourced(head, gone), kept), actions
 
 
 def _repaired(ctx: _Ctx, body: str, demote: bool) -> tuple[str, list[dict]]:
@@ -284,16 +353,43 @@ def _errors(ctx: _Ctx, body: str) -> list[str]:
     return validate.evidence_errors(ctx.vault, body, None, ctx.idx, ctx.records, ctx.external)
 
 
-def _unsafe(path: Path, old: bytes, new: bytes, errs: list[str], left: list[str]) -> str | None:
+def _unit_map(old_body: str, new_body: str, actions: list[dict]) -> dict[str, list[str]] | None:
+    """증류가 재는 단위 가운데 수리로 사라지는 것 → 그것을 잇는 단위들. 옮기기만 한 단위는 글이 같아 여기
+    없다. 바로잡은 단위는 고친 줄 **전부**가 잇고, 걷은 관측 절 제목은 노드 끝 관측 절의 제목이 잇는다.
+    무엇이 이었는지 모르는 단위가 사라지면 None이다 — 그 수리는 쓰지 않는다."""
+    rewritten = {a["old"]: a["new"] for a in actions if a["action"] == "normalize"}
+    after, end = set(prose.segment_texts(new_body)), _section(new_body)
+    title = prose.segment_texts(end[1])[0] if end else None
+    out: dict[str, list[str]] = {}
+    for unit in prose.segment_texts(old_body):
+        if unit in after:
+            continue
+        if unit in rewritten:
+            out[unit] = rewritten[unit]
+        elif title and unit in (rechecks.OBSERVATION, rechecks.EVIDENCE):
+            out[unit] = [title]
+        else:
+            return None
+    return out
+
+
+def _unsafe(ctx: _Ctx, path: Path, node_id: str, old: bytes, new: bytes, grew: bool) -> str | None:
     """고친 바이트를 쓰면 안 되는 까닭 — 없으면 None."""
-    if len(left) > len(errs):
+    if grew:
         return "수리한 뒤 위반이 늘어난다"
     try:
         broke = set(contract.validate(contract.parse_bytes(path, new))) - set(
             contract.validate(contract.parse_bytes(path, old)))
     except ValueError as e:
         return f"수리한 본문이 노드로 읽히지 않는다: {e}"
-    return f"수리한 노드가 계약을 어긴다: {sorted(broke)[0]}" if broke else None
+    if broke:
+        return f"수리한 노드가 계약을 어긴다: {sorted(broke)[0]}"
+    moved = sorted(h for h in ctx.cited.get(node_id, ())
+                   if rechecks.heading_range(old, h) != rechecks.heading_range(new, h))
+    if moved:       # 제목 이행과 같은 규칙이다 — 확인을 받아도, 재검토 기록을 이어 적어도 끊긴 참조는 돌아오지 않는다
+        return ("제목으로 참조된다(" + ", ".join(f"`#{h}`" for h in moved)
+                + ") — 고치면 그 범위가 달라진다(인용은 재검토 후보가 되고, 링크는 가리키던 곳을 잃는다)")
+    return None
 
 
 def _item(ctx: _Ctx, path: Path, demote: bool) -> dict | None:
@@ -308,13 +404,13 @@ def _item(ctx: _Ctx, path: Path, demote: bool) -> dict | None:
     if not errs:
         return None
     new_body, actions = _repaired(ctx, body, demote)
-    item = {"path": posix_rel(path, ctx.vault.root), "id": node_id, "before": sha256_bytes(data),
-            "new": None, "actions": actions, "remaining": _errors(ctx, new_body),
-            "outside": _outside(ctx, new_body)}
+    left = _errors(ctx, new_body)
+    item = {"path": posix_rel(path, ctx.vault.root), "id": node_id, "before": sha256_bytes(data), "new": None,
+            "actions": actions, "remaining": left, "outside": _outside(ctx, new_body), "units": {}}
     if new_body != body:
-        new = data[:off] + new_body.encode("utf-8")
-        why = _unsafe(path, data, new, errs, item["remaining"])
-        item.update({"reason": why, "remaining": errs} if why else {"new": new})
+        new, units = data[:off] + new_body.encode("utf-8"), _unit_map(body, new_body, actions)
+        why = SPLIT if units is None else _unsafe(ctx, path, node_id, data, new, len(left) > len(errs))
+        item.update({"reason": why, "remaining": errs} if why else {"new": new, "units": units})
     return item
 
 
@@ -322,7 +418,7 @@ def plan(vault: Vault, demote: bool = False) -> list[dict]:
     """관측 절에 위반이 있는 노드마다 고칠 것(`actions`)과 고친 뒤에도 남는 위반(`remaining`). `new`는
     고친 바이트이고, 고칠 것이 없거나 쓰면 안 되면 None이다(`reason`). 읽기만 한다."""
     idx = graph.Index(vault)
-    ctx = _Ctx(vault, idx, raw.Records(vault), roots.Roots(vault))
+    ctx = _Ctx(vault, idx, raw.Records(vault), roots.Roots(vault), em.cited_headings(idx))
     items = []
     for _name, (path, kind) in sorted(idx.nodes.items()):
         if kind[0] == "governance":
@@ -351,7 +447,8 @@ def targets(items: list[dict]) -> list[list[str]]:
 
 
 def manifest_lines(items: list[dict], day: str) -> list[str]:
-    """전수 목록 — 노드마다 고칠 줄의 전후, 보류, 남는 위반. 계획을 보일 때와 적용할 때 같은 글이다."""
+    """전수 목록 — 노드마다 고칠 단위의 전후, 보류, 남는 위반. 계획을 보일 때와 적용할 때 같은 글이다.
+    여러 행인 단위는 행마다 들여 적는다."""
     c = counts(items)
     head = [f"# 관측 절 수리 — {day}", "",
             f"규칙 `{RULE}`. 글은 버리지 않는다 — 줄을 옮기거나 좌표 칸을 바로 적을 뿐이다. frontmatter와 "
@@ -361,7 +458,9 @@ def manifest_lines(items: list[dict], day: str) -> list[str]:
     for it in items:
         head.append(f"### `{it['path']}`" + (f" — 쓰지 않는다: {it['reason']}" if it.get("reason") else ""))
         for a in it["actions"]:
-            head.append(f"- {LABEL[a['action']]}: {a['old']}" + (f" — {a['reason']}" if a.get("reason") else ""))
+            first, *more = a["old"].split("\n")
+            head.append(f"- {LABEL[a['action']]}: {first}" + (f" — {a['reason']}" if a.get("reason") else ""))
+            head.extend(f"  {line}" for line in more)
             head.extend(f"  - → {new}" for new in a.get("new", []))
         head.extend(f"- 남는 위반: {e}" for e in it["remaining"])
         head.append("")
@@ -389,12 +488,10 @@ def _fresh(directory: Path, stem: str) -> Path:
 
 
 def _carry_receipts(vault: Vault, it: dict, after: str) -> None:
-    """고친 노드를 로컬 증류 저널에 이어 적는다. 영수증은 증류가 더한 단위(목록은 항목 하나씩)의 해시를
-    재므로, 바로잡은 줄은 옛 줄의 해시를 새 줄의 것으로 옮겨야 미ACK 영수증이 깨지지 않는다 — 한 줄이 여러
-    줄이 되면 그 첫 줄이 옛 줄을 잇는다. 옮기기만 한 줄(합치기·올리기·내리기)은 글이 같아 해시도 같다.
+    """고친 노드를 로컬 증류 저널에 이어 적는다. 영수증은 증류가 더한 단위의 해시를 재므로, 사라진 단위는
+    그것을 잇는 단위 전부로 옮긴다(`_unit_map`) — 하나라도 빠지면 그 줄이 뒤에 지워져도 보존으로 남는다.
     파일 전체의 해시(대상·출처·허브)는 수리 종류와 무관하게 잇는다."""
-    pairs = [(a["old"], a["new"][0]) for a in it["actions"] if a["action"] == "normalize"]
-    distillation_store.carry_date_fix(vault, it["id"], it["before"], after, pairs)
+    distillation_store.carry_units(vault, it["id"], it["before"], after, list(it["units"].items()))
     distillation_store.carry_hash_change(vault, it["id"], it["before"], after)
 
 

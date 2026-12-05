@@ -224,7 +224,13 @@ candidates appear. It does three things:
   parentheses. A path that is not in the vault but is in exactly one mounted
   external root becomes that root's alias coordinate. A stance word other than
   `지지`, `조건` or `반례` becomes `조건` (it counts as zero) and the word
-  stays at the head of the text.
+  stays at the head of the text. A row written under a line is joined to the
+  end of that line.
+
+A note is listed as held, with the reason, and left as it is when the repair
+would change a heading that another note links or cites (`[[note#heading]]`),
+or would break up a list item and the rows under it in a way the engine cannot
+account for. Read that note and settle it with `update_node`.
 
 What is left needs a source: read `remaining_instruction` in the report.
 
