@@ -85,7 +85,7 @@ def _watched(vault: Vault):
     for name in sorted({*vault.space_roots.values(), *placement.RECORD_DIRS}):
         for p in (vault.root / name).rglob("*"):
             inside = p.relative_to(vault.root).parts[:-1]
-            if p.suffix == ".md" or any(d in inside for d in placement.RECORD_DIRS):
+            if placement.is_md(p.name) or any(d in inside for d in placement.RECORD_DIRS):
                 yield p
     if vault.validators.is_file():
         yield vault.validators

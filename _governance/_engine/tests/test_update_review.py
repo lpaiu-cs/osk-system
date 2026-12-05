@@ -215,6 +215,11 @@ grown = update_health.stamp(VAULT)
 assert grown != mark
 (cluster / 'n.md').write_text('no frontmatter, edited')
 assert update_health.stamp(VAULT) != grown
+for shout in ('', 'edited'):                # `Note.MD` is a note on every host (`placement.is_md`)
+    upper = update_health.stamp(VAULT)
+    (cluster / 'Shout.MD').write_text('upper-case extension ' + shout)
+    assert update_health.stamp(VAULT) != upper, shout
+(cluster / 'Shout.MD').unlink()
 records = VAULT.root / '_cited/.records'
 for record in (records / 'claude-0000.txt', cluster / '_raw/.records/old-place.txt', VAULT.validators):
     before_it = update_health.stamp(VAULT)
