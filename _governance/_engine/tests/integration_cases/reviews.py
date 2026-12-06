@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 from unittest import mock
 
-from integration_cases.support import claude_round, evidenced, legacy_cursor, ROOT, stamped, TMP, VAULT
+from integration_cases.support import claude_round, evidenced, legacy_cursor, queued, ROOT, stamped, TMP, VAULT
 from osk import (integration as it, raw, scope_memory, write, nodefile, conversation_capture,  # noqa: E402
                  conversation_cite, conversation_review, conversation_state)  # noqa: E402
 
@@ -553,6 +553,29 @@ class ReviewCases:
         self.assertIsNone(ended())
         old = now - conversation_capture.ENDED_AFTER - 60
         os.utime(self.path, (old, old))
+        self.assertEqual(ended(), str(self.path.resolve()))
+
+    def test_words_sent_into_a_running_claude_turn_keep_the_conversation_going(self):
+        # #464: the parser reads words the user sent while a turn ran as that turn's latest
+        # activity, and no user row follows them. The ended test dates the conversation by them
+        # too, or the daily run would take the turns of a conversation that is still going on.
+        now = time.time()
+        long_ago = now - conversation_capture.ENDED_AFTER - 3600
+        rows = (stamped(claude_round(self.sid, 1), long_ago)
+                + stamped(claude_round(self.sid, 2, finished=False), long_ago + 60))
+        ended = lambda: conversation_capture.ended_source(VAULT, conversation_state.load_state(
+            VAULT, conversation_state.state_path(VAULT, "claude", self.sid), "claude", self.sid))
+        listed = lambda: self.sid in [j["conversation_id"] for j in it.list_pending(VAULT, 100)["jobs"]]
+        self.transcript(rows)
+        self.assertTrue(self.capture()["ok"])
+        self.assertEqual(ended(), str(self.path.resolve()))
+        self.assertTrue(listed())
+        # The user's words, sent into the running turn a minute ago.
+        self.transcript(rows + stamped(queued(self.sid, "late", "one more thing"), now - 60))
+        self.assertIsNone(ended())
+        self.assertFalse(listed())
+        # A queued notice that is not the user's words moves nothing: the parser skips it too.
+        self.transcript(rows + stamped(queued(self.sid, "note", "task done", kind="task-notification"), now - 60))
         self.assertEqual(ended(), str(self.path.resolve()))
 
     def test_complete_review_restarts_the_conversation_cadence(self):

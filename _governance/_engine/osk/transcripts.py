@@ -535,7 +535,9 @@ def _lines_from_end(stream, block: int = 1 << 16):
 
 
 def claude_last_turn_at(path) -> float | None:
-    """When a Claude conversation last went on: the time of its last user or assistant row.
+    """When a Claude conversation last went on: the time of its last user or assistant row, or
+    of words the user sent while a turn ran, which no user row follows (`_queued`) — what the
+    parser reads as a turn's latest activity.
     Claude Code rewrites a session file long after the last turn (#464). It appends rows
     with no time (`cost-state`, `last-prompt`, `custom-title`) and the app's own notes with
     one (`pr-link`, `frame-link`), so neither the file's mtime nor its last timed row says
@@ -548,7 +550,7 @@ def claude_last_turn_at(path) -> float | None:
                 row = json.loads(line)
             except ValueError:
                 continue
-            if (isinstance(row, dict) and row.get("type") in ("user", "assistant")
+            if (isinstance(row, dict) and (row.get("type") in ("user", "assistant") or _queued(row, ()))
                     and (at := _epoch(row)) is not None):
                 return at
     return None
