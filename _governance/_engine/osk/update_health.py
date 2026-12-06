@@ -28,7 +28,7 @@ import subprocess
 import sys
 from collections import Counter
 
-from . import placement
+from . import contract, core, evidence, placement, roots
 from .vault import Vault
 
 # 노드 2천6백 개인 vault에서 검증이 8초, 남은 이행을 세는 데 17초다(2026-12-06 실측). 훨씬 큰 vault도
@@ -82,26 +82,63 @@ def measure(vault: Vault, migrations: bool = True) -> dict:
 
 def _watched(vault: Vault):
     """갱신이 쓰지 않으면서 검증의 결과를 정하는 것 — 세 공간의 노트(`.md`), 인용 기록(루트와 옛 자리의
-    `_cited`·`_raw` 아래 전부), 검증기 활성화 기록. 다른 대장은 넣지 않는다: 승인 대장과 갱신 저널은 갱신
-    자신이 쓰고, 성장 대장은 훅이 턴마다 써서 넣으면 거의 언제나 바뀐 것으로 나온다."""
+    `_cited`·`_raw` 아래 전부), 검증기 활성화 기록, 외부 루트의 선언과 이 기기의 위치. 다른 대장은 넣지
+    않는다: 승인 대장과 갱신 저널은 갱신 자신이 쓰고, 성장 대장은 훅이 턴마다 써서 넣으면 거의 언제나 바뀐
+    것으로 나온다. 노트의 좌표가 가리키는 파일은 `_targets`가 따로 낸다."""
     for name in sorted({*vault.space_roots.values(), *placement.RECORD_DIRS}):
         for p in (vault.root / name).rglob("*"):
             inside = p.relative_to(vault.root).parts[:-1]
             if placement.is_md(p.name) or any(d in inside for d in placement.RECORD_DIRS):
                 yield p
-    if vault.validators.is_file():
-        yield vault.validators
+    for p in (vault.validators, vault.roots, roots.config_path(vault)):
+        if p.is_file():
+            yield p
+
+
+def _targets(vault: Vault, external: roots.Roots, note: Path) -> list[tuple]:
+    """노트의 관측 좌표가 가리키는 파일 — vault의 비노드 파일과 외부 루트의 파일. 좌표의 해석
+    (`evidence.check`)은 그 파일이 있는지와 제목 범위를 읽으므로, 점검 사이에 그 파일이 바뀌면 노트가 그대로여도
+    결과가 달라진다. 없는 파일은 줄이 없다 — 생기면 줄이 생겨 값이 달라진다. 읽히지 않는 노트는 좌표가 없다."""
+    try:
+        data = note.read_bytes()
+        body = data[contract.body_offset(data):].decode("utf-8")
+    except ValueError:      # UnicodeDecodeError는 ValueError다
+        return []
+    rows = []
+    for coord in evidence.coordinates(body):
+        kind, where = evidence.kind(coord), None
+        if kind == "path":
+            where = core.resolve_in_root(vault, coord.split("#", 1)[0].strip())
+        elif kind == "external":
+            alias, rest = roots.split(coord)
+            try:
+                where = external.file(alias, rest.partition("#")[0].strip())
+            except (OSError, ValueError):      # 끊긴 별칭, 루트에 없는 파일
+                where = None
+        else:
+            continue
+        try:
+            st = where.stat() if where is not None else None
+        except OSError:
+            st = None
+        if st is not None:
+            rows.append((coord, st.st_size, st.st_mtime_ns))
+    return rows
 
 
 def stamp(vault: Vault) -> str:
-    """두 점검이 같은 것을 봤는지 가릴 값 — `_watched`의 자리·크기·수정 시각. 갱신은 여기에 쓰지 않으므로
-    (Mechanism §1-2 5항) 두 점검의 앞뒤에서 이 값이 같으면 둘은 같은 노트와 기록을 봤다. 읽지 못하면 매번
-    다른 값을 낸다 — 같다고 말할 수 없기 때문이다."""
+    """두 점검이 같은 것을 봤는지 가릴 값 — `_watched`의 자리·크기·수정 시각과, 노트의 좌표가 가리키는 파일의
+    그것(`_targets`). 갱신은 여기에 쓰지 않으므로(Mechanism §1-2 5항) 두 점검의 앞뒤에서 이 값이 같으면 둘은
+    같은 노트와 기록과 원자료를 봤다. 읽지 못하면 매번 다른 값을 낸다 — 같다고 말할 수 없기 때문이다."""
     rows = []
     try:
+        external = roots.Roots(vault)
         for p in _watched(vault):
             st = p.stat()
-            rows.append((p.relative_to(vault.root).as_posix(), st.st_size, st.st_mtime_ns))
+            rel = p.relative_to(vault.root)
+            rows.append((rel.as_posix(), st.st_size, st.st_mtime_ns))
+            if placement.is_md(p.name) and not any(d in rel.parts for d in placement.RECORD_DIRS):
+                rows += _targets(vault, external, p)
     except OSError:
         return os.urandom(8).hex()
     return hashlib.sha256(json.dumps(sorted(rows)).encode()).hexdigest()

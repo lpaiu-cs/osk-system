@@ -647,6 +647,11 @@ def _checked(vault: Vault, read_tools) -> dict:
     return rep
 
 
+def told(vault: Vault, said: str) -> dict:
+    """`doctor --told <표>` — 점검 실패 알림을 에이전트가 사용자에게 전했다고 적는다(`health_check`)."""
+    return health_check.acknowledge(vault, said)
+
+
 def _vault_items(vault: Vault, read_tools) -> list[dict]:
     """vault 내용 점검의 항목 — 남은 이행(`_vault`), 기록 충돌, 검증기, 잔재, 적체. vault는 읽기만 한다."""
     rep = _checked(vault, read_tools)

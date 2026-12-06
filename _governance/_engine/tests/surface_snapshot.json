@@ -102,6 +102,14 @@
      },
      {
       "flags": [
+       "--told"
+      ],
+      "action": "_StoreAction",
+      "required": false,
+      "help": "점검 실패 알림을 사용자에게 전했다고 적는다 — 사용자 화면이 없는 호스트에서 알림에 실린 표를 그대로 준다. 적기 전에는 세션마다 전하라는 지시가 실린다"
+     },
+     {
+      "flags": [
        "--health"
       ],
       "action": "_StoreAction",

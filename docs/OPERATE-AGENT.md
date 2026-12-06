@@ -137,8 +137,9 @@ reinstall the requirements if `requirements.txt` changed.
 
    The `instruction` field says the same for this report. When the report has
    no `health` (the engine you updated from did not measure), or `health` has
-   `error` or `unsplit` (one side could not be measured, or notes or cited
-   records changed between the two checks), run `doctor --vault` yourself;
+   `error` or `unsplit` (one side could not be measured, or notes, cited
+   records or a file that a note cites changed between the two checks), run
+   `doctor --vault` yourself;
    what it shows cannot be attributed to the update or cleared of it. The two
    checks add about half a minute to the apply on a vault of 2,600 notes, and
    more on a larger one: give the command that time.
@@ -185,8 +186,10 @@ once a day, in the hooks' background worker, and keeps the result on this
 device. When that result is a failure, the session start carries `[osk 점검 —
 검증 실패 …]` with the count per check and the time it was measured, and
 `overview` has a `health` field. The user sees a screen notice when the failure
-is new or has changed, not at every session. Do not start a repair on the
-notice alone: do it when the user asks. `doctor --vault` records what it
+is new or has changed, not at every session. On a host with no screen notice
+the line asks you to tell the user; tell them, then run the `doctor --told …`
+command the line carries, or it asks again at every session. Do not start a
+repair on the notice alone: do it when the user asks. `doctor --vault` records what it
 measures, so once the vault is sound and you run it, the notice is gone from
 the next session on.
 

@@ -230,6 +230,41 @@ for record in (records / 'claude-0000.txt', cluster / '_raw/.records/old-place.t
 (cluster / '_raw/.records').rmdir()
 (cluster / '_raw').rmdir()
 
+# What a coordinate points at decides a verdict too: the check reads that file's headings, in the vault
+# or in an external root. A file that stops existing, or starts to, counts. A file nobody cites does not.
+from osk import roots
+source = VAULT.root / '_sources'
+source.mkdir(exist_ok=True)
+(source / 'cited.md').write_bytes(b'# Results')
+(source / 'idle.md').write_bytes(b'nobody cites this')
+outside = VAULT.root.parent / 'ext-root'
+(outside / 'notes').mkdir(parents=True)
+(outside / 'notes/report.md').write_bytes(b'# Report')
+for step in (lambda: roots.declare(VAULT, 'lab', 'the lab repository'),
+             lambda: roots.mount(VAULT, 'lab', str(outside))):
+    before_it = update_health.stamp(VAULT)
+    step()
+    assert update_health.stamp(VAULT) != before_it, 'a root that was declared or mounted reads differently'
+(cluster / 'cites.md').write_bytes(('---\nid: "260801-zzzz-stmp"\n---\nClaim.\n\n# 관측\n\n'
+                                   '- 2026-11-09 · `_sources/cited.md#Results` · 지지 — a\n'
+                                   '- 2026-11-09 · `lab:notes/report.md` · 지지 — b\n'
+                                   '- 2026-11-09 · `_sources/later.md` · 지지 — c\n').encode('utf-8'))
+cited = update_health.stamp(VAULT)
+(source / 'idle.md').write_bytes(b'edited, and still not cited')
+assert update_health.stamp(VAULT) == cited
+for target in (source / 'cited.md', outside / 'notes/report.md', source / 'later.md'):
+    before_it = update_health.stamp(VAULT)
+    target.write_bytes(b'# A heading that was renamed, or a file that has just arrived')
+    assert update_health.stamp(VAULT) != before_it, target
+there = update_health.stamp(VAULT)
+(source / 'later.md').unlink()
+assert update_health.stamp(VAULT) != there, 'a cited file that went away'
+(cluster / 'cites.md').unlink()              # leave the vault as the checks below expect it
+for left in source.iterdir():
+    left.unlink()
+source.rmdir()
+roots.unmount(VAULT, 'lab')
+
 # A shown check name carries counts ("노드 계약 (1개)"), so it changes between two runs of one check.
 # The full report is keyed by the registry name, and a failure that stayed is not split into
 # "resolved" and "introduced" when the count in the name moves.

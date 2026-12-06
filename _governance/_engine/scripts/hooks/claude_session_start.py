@@ -732,23 +732,21 @@ def _release_notice(vault, host=None) -> tuple[str, str]:
         return f"[osk 릴리스 확인 진단 — {type(exc).__name__}: {exc}; 본 작업은 계속한다.]", ""
 
 
-def _health_notice(vault, host=None) -> tuple[str, str, object]:
-    """(에이전트 문맥, 사용자 화면, 문맥이 실렸을 때 부를 것) — 지난 vault 점검이 실패였을 때만
-    (`osk.health_check`). 재지 않는다: 훅의 분리 작업이 하루 한 번 재고 `doctor --vault`가 다시 남긴 결과를
-    읽을 뿐이다. 사용자에게는 실패의 내용이 바뀐 때에만 알리고, 알렸다고 적는다 — 화면이 있으면 지금,
-    없으면 에이전트에게 전하라는 문맥이 접히지 않고 실렸을 때."""
+def _health_notice(vault, host=None) -> tuple[str, str]:
+    """(에이전트 문맥, 사용자 화면) — 지난 vault 점검이 실패였을 때만(`osk.health_check`). 재지 않는다: 훅의
+    분리 작업이 하루 한 번 재고 `doctor --vault`가 다시 남긴 결과를 읽을 뿐이다. 사용자에게는 실패의 내용이
+    바뀐 때에만 알린다. 사용자 화면에 띄웠으면 그것이 전한 것이므로 여기서 적는다. 화면이 없는 호스트에서는
+    적지 않는다 — 문맥에 실린 것은 에이전트가 받은 것이지 사용자가 들은 것이 아니고, 에이전트가 전한 뒤
+    알림에 실린 명령으로 적는다."""
     try:
         from osk import health_check
         screen = host is None or host.screen
         agent, user, news = health_check.session_notice(vault, screen=screen)
-        if news is None:
-            return agent, user, None
-        if screen:      # 사용자 화면에 띄운다 — 지금 전한 그 실패를 알렸다고 적는다
+        if news is not None and screen:
             health_check.mark_told(vault, news)
-            return agent, user, None
-        return agent, user, lambda: health_check.mark_told(vault, news)
+        return agent, user
     except (OSError, ValueError, KeyError, TypeError) as exc:
-        return f"[osk 점검 판독 진단 — {type(exc).__name__}: {exc}; 본 작업은 계속한다.]", "", None
+        return f"[osk 점검 판독 진단 — {type(exc).__name__}: {exc}; 본 작업은 계속한다.]", ""
 
 
 def _sync_notice(vault, host=None) -> tuple[str, str]:
@@ -792,8 +790,8 @@ def _start_blocks(vault, env: dict, key: str, host, ident, captured: list, bindi
     notice = Block("notice", notice, 40, label="새 릴리스 알림(overview의 update)")
     sync_text, sync_shown = _sync_notice(vault, host)
     sync = Block("sync", sync_text)
-    health_text, health_shown, health_told = _health_notice(vault, host)
-    health = Block("health", health_text, 40, label="vault 점검 알림(overview의 health)", on_shown=health_told)
+    health_text, health_shown = _health_notice(vault, host)
+    health = Block("health", health_text, 40, label="vault 점검 알림(overview의 health)")
     notices = [sync, notice, health]        # 두 갈래가 같은 알림을 싣는다
     screen = "\n".join(s for s in (shown, sync_shown, health_shown) if s)
     scope = bindings["primary"]

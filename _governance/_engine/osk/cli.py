@@ -222,6 +222,8 @@ def _doctor_cmd(vault: Vault, a) -> None:
     from . import doctor
     if a.health:
         return _emit(doctor.health(vault, published_tools, migrations=a.health == "full"))
+    if a.told:
+        return _emit(doctor.told(vault, a.told))
     if a.migrate or a.vault or a.repair:
         try:
             rep, code = (doctor.migrate(vault) if a.migrate

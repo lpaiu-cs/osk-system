@@ -105,6 +105,9 @@ def _doctor(sub) -> None:
     p.add_argument("--repair", nargs="?", const="mechanical", choices=("mechanical", "unsourced"),
                    help="관측 절의 위반을 기계로 고친다 — 계획(종료코드 2) 뒤 확인된 다음 실행이 적용한다. `unsourced`는 "
                         "기계로 고칠 수 없는 줄까지 본문의 `## 출처 미확인 관측` 절로 내린다")
+    p.add_argument("--told", metavar="표", default=None,
+                   help="점검 실패 알림을 사용자에게 전했다고 적는다 — 사용자 화면이 없는 호스트에서 알림에 실린 "
+                        "표를 그대로 준다. 적기 전에는 세션마다 전하라는 지시가 실린다")
     p.add_argument("--health", nargs="?", const="full", choices=("full", "checks"),
                    help="갱신 앞뒤를 견줄 상태를 JSON으로 — 검증기 위반 전수와 남은 이행의 수(`osk.update`가 "
                         "부른다). `checks`는 이행을 세지 않는다")

@@ -1803,6 +1803,29 @@ class RecheckCases:
             relay, none, passed_on = health_check.session_notice(VAULT, screen=False)
             assert none == '' and '사용자에게 한 줄로 전한다: osk-system 점검' in relay and '근거 절 1건' in relay, relay
             assert passed_on == {'근거 절': 1}, passed_on
+            # Reaching the agent's context is not reaching the user. On such a host the instruction stays
+            # until the agent records, with the command the notice carries, that it told the user.
+            # The session start itself records nothing on such a host.
+            import importlib.util
+            from types import SimpleNamespace
+            spec = importlib.util.spec_from_file_location(
+                'osk_session_start', Path(validate.__file__).resolve().parents[1] / 'scripts/hooks/claude_session_start.py')
+            hook = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(hook)
+            assert hook._health_notice(VAULT, SimpleNamespace(screen=False)) == (relay, '')
+            assert health_check.session_notice(VAULT, screen=False)[2] == passed_on, 'the hook marked it told'
+            said = health_check.token(passed_on)
+            assert core.cli_command(VAULT, 'doctor', '--told', said) in relay, relay
+            assert health_check.session_notice(VAULT, screen=False) == (relay, none, passed_on)
+            assert not health_check.acknowledge(VAULT, 'not-this-one')['ok']     # a notice of another result
+            assert health_check.session_notice(VAULT, screen=False)[2] == passed_on
+            import subprocess
+            done = subprocess.run([sys.executable, '-m', 'osk.cli', 'doctor', '--told', said],
+                                  capture_output=True, text=True, encoding='utf-8')
+            assert json.loads(done.stdout)['ok'] is True, done.stdout + done.stderr
+            heard, _, nothing_new = health_check.session_notice(VAULT, screen=False)
+            assert nothing_new is None and '사용자에게 한 줄로 전한다' not in heard, heard
+            assert heard.startswith('[osk 점검 — 검증 실패 1건'), heard         # the agent still hears it
             # A measure that brought nothing back changes nothing, and is tried again in an hour, not before.
             with mock.patch.object(update_health, 'measure', return_value={'error': 'no engine'}) as failed:
                 assert health_check.refresh(VAULT, now=1000.0 + 5 * DAY) is False and failed.call_count == 1

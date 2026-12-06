@@ -19,6 +19,10 @@
 그 사이 다른 세션이 `doctor --vault`로 새 결과를 남길 수 있다. 결과는 **재기 시작한 시각**으로 가린다: 더
 늦게 시작한 점검의 결과가 이미 있으면 먼저 시작해 늦게 끝난 결과는 버린다. 사용자에게 알렸다는 기록은
 **실제로 전한 실패**를 적는다 — 알림을 만든 뒤 결과가 바뀌었으면 새 실패는 아직 알리지 않은 것이다.
+
+사용자 화면이 없는 호스트는 에이전트가 사용자에게 전한다. 문맥에 지시가 실렸다는 것은 전했다는 것이 아니므로,
+그런 호스트에서는 에이전트가 전한 뒤 `doctor --told <표>`로 적어야 지시가 멈춘다(새 릴리스 알림의 `--ack`과
+같다). 표는 그 알림이 전한 실패의 지문이다.
 """
 from __future__ import annotations
 
@@ -111,11 +115,17 @@ def _said(state: dict) -> tuple[str, str]:
     return parts, when
 
 
+def token(failures: dict) -> str:
+    """실패의 지문 — 에이전트가 사용자에게 전한 알림이 어느 결과의 것인지 가린다."""
+    return hashlib.sha256(json.dumps(sorted(failures.items()), ensure_ascii=False).encode("utf-8")).hexdigest()[:10]
+
+
 def session_notice(vault: Vault, screen: bool = True) -> tuple[str, str, dict | None]:
     """(에이전트 문맥, 사용자 화면, 사용자에게 새로 알리는 실패) — 지난 점검이 실패였으면 세션마다
-    에이전트에게 싣는다. 사용자에게는 실패의 내용이 지난번 알린 것과 다를 때만 알린다(`told`) — 화면이 있는
-    호스트는 사용자 화면에, 없는 호스트(`screen=False`)는 에이전트가 한 줄로 전하게 한다. 셋째 값은 그때
-    알리는 실패이고(알릴 것이 없으면 None), 실제로 전했으면 그 값을 `mark_told`에 넘긴다. 읽기만 한다."""
+    에이전트에게 싣는다. 사용자에게는 실패의 내용이 지난번 알린 것과 다를 때만 알린다(`told`). 화면이 있는
+    호스트는 사용자 화면에 띄우고, 띄웠으면 셋째 값을 `mark_told`에 넘긴다. 화면이 없는 호스트
+    (`screen=False`)는 에이전트가 한 줄로 전하게 하고, 전한 뒤 부를 명령(`doctor --told`)을 함께 싣는다 —
+    그 명령이 적기 전에는 세션마다 지시가 실린다. 셋째 값은 그때 알리는 실패다(없으면 None). 읽기만 한다."""
     state = _failing(vault)
     if state is None:
         return "", "", None
@@ -125,7 +135,9 @@ def session_notice(vault: Vault, screen: bool = True) -> tuple[str, str, dict | 
     user = (f"osk-system 점검: 기억 저장소의 검증이 실패했다 — {parts}. 기억은 그대로 쓸 수 있다. 고치려면 "
             "에이전트에게 \"osk 정리해 줘\"라고 요청한다.") if news else ""
     told = ("" if not news else " 사용자 화면에 같은 알림을 띄웠다." if screen
-            else f" 이 호스트에는 사용자 화면 알림이 없다 — 사용자에게 한 줄로 전한다: {user}")
+            else f" 이 호스트에는 사용자 화면 알림이 없다 — 사용자에게 한 줄로 전한다: {user} 전했으면 "
+                 f"`{core.cli_command(vault, 'doctor', '--told', token(state['failures']))}`로 기록한다 — "
+                 "기록할 때까지 이 지시가 세션마다 실린다.")
     agent = (f"[osk 점검 — 검증 실패 {total}건: {parts} · {when}에 잼]{told} 고치는 법은 "
              f"`{vault.root / 'docs' / 'OPERATE-AGENT.md'}`의 Check the vault 절이다 — `doctor --vault`로 지금 "
              "상태를 보고, 관측 절(`근거 절`) 위반은 `doctor --repair`가 먼저다. 사용자가 요청할 때만 고친다. "
@@ -142,6 +154,17 @@ def mark_told(vault: Vault, failures: dict) -> None:
         state = _read(vault)
         if state.get("verdict") == "FAIL" and state.get("told") != failures:
             _write(vault, {**state, "told": failures})
+
+
+def acknowledge(vault: Vault, said: str) -> dict:
+    """에이전트가 사용자에게 전했다고 적는다(`doctor --told <표>`) — 화면이 없는 호스트의 길이다. `said`는
+    그 알림에 실린 표다. 지금의 실패가 그 알림의 것이 아니면 적지 않는다 — 새 결과는 다음 세션이 알린다."""
+    state = _failing(vault)
+    if state is None or token(state["failures"]) != said:
+        return {"ok": False, "reason": "지금의 점검 결과는 그 알림의 것이 아니다 — 적지 않았다. 새 결과는 다음 "
+                                       "세션 시작이 알린다."}
+    mark_told(vault, state["failures"])
+    return {"ok": True, "told": state["failures"]}
 
 
 def surface(vault: Vault) -> dict | None:
