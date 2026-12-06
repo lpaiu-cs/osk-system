@@ -321,15 +321,16 @@ def _why(ctx: _Ctx, group: list[str]) -> str | None:
     return MALFORMED if len(group) > 1 else _problem(ctx, group[0].rstrip("\r"))
 
 
-def _kind(ctx: _Ctx, line: str) -> dict:
+def _kind(ctx: _Ctx, line: str, one_row: bool) -> dict:
     """근거로 설 수 없는 단위가 무엇을 기다리는가 — 모양만으로 가른다. 이 기기에서 찾을 수 있는 것(대화의
-    원본, 그 날짜의 턴)은 지시서가 채운다(`evidence_orders`)."""
+    원본, 그 날짜의 턴)은 지시서가 채운다(`evidence_orders`). `line`은 단위의 행을 이은 것이다. 여러 행인
+    단위는 첫 행의 좌표가 멀쩡해도 꼴이 틀린 것이므로 없는 인용 기록으로 가르지 않는다."""
     if m := _NATIVE.search(line):
         return {"kind": "conversation", "conversation": f"{m['harness']}/{m['sid']}",
                 "turn": m["turn"].rstrip(".,;:)")}
     if m := _NAMED.search(line):
         return {"kind": "conversation", "conversation": f"{m['harness']}/{m['sid']}"}
-    fit = evidence.LINE.match(line)
+    fit = evidence.LINE.match(line) if one_row else None
     if fit and evidence.kind(fit.group(2)) == "round":
         return {"kind": "record"}
     paths = _outside_paths(ctx, line)
@@ -350,7 +351,7 @@ def _rest(ctx: _Ctx, body: str) -> list[dict]:
             late = evidence.check_date(ctx.vault, fit.group(1), fit.group(2), ctx.records)
         if why or late:
             out.append({"line": _text(group), "problem": why or late,
-                        **({"kind": "date"} if late else _kind(ctx, line))})
+                        **({"kind": "date"} if late else _kind(ctx, line, len(group) == 1))})
     return out
 
 
@@ -419,12 +420,17 @@ def _unit_map(old_body: str, new_body: str, actions: list[dict]) -> dict[str, li
 
 
 def _lost(old_body: str, new_body: str, actions: list[dict]) -> bool:
-    """수리가 손대지 않은 근거 줄이 고친 본문에서는 근거 줄로 읽히지 않는가. 옮긴 글이 Markdown 구획을 연 채로
-    끝나면(닫히지 않은 코드 펜스) 그 뒤의 관측 절이 통째로 코드가 된다 — 검증기에는 위반이 없어진 것으로
-    보이고, 서 있던 근거는 좌표와 중심성에서 조용히 빠진다. 단위의 글만 견주는 `_unit_map`은 이것을 못 본다."""
-    touched = Counter(row for a in actions if a["action"] in ("normalize", "demote") for row in a["old"].split("\n"))
-    kept = Counter(m.group(0) for m in evidence.lines(old_body)) - touched
-    return bool(kept - Counter(m.group(0) for m in evidence.lines(new_body)))
+    """수리 뒤에 근거로 서야 할 줄이 고친 본문에서는 근거 줄로 읽히지 않는가. 서야 할 줄은 셋이다 — 수리가
+    손대지 않은 근거 줄, 합쳐서 끝의 절로 옮긴 줄, 바로잡아 새로 적은 줄. 바로잡거나 내린 단위의 옛 행은
+    일부러 없앤 것이라 뺀다. 옮긴 글이 Markdown 구획을 연 채로 끝나면(닫히지 않은 코드 펜스) 그 뒤의 관측
+    절이 통째로 코드가 된다 — 검증기에는 위반이 없어진 것으로 보이고, 근거는 좌표와 중심성에서 조용히
+    빠진다. 단위의 글만 견주는 `_unit_map`은 이것을 못 본다."""
+    def rows(names: tuple, side: str) -> Counter:
+        return Counter(row for a in actions if a["action"] in names
+                       for row in (a[side].split("\n") if side == "old" else a["new"]) if evidence.LINE.match(row))
+    stood = Counter(m.group(0) for m in evidence.lines(old_body)) + rows(("merge",), "new")
+    due = stood - rows(("normalize", "demote"), "old") + rows(("normalize",), "new")
+    return bool(due - Counter(m.group(0) for m in evidence.lines(new_body)))
 
 
 def _unsafe(ctx: _Ctx, path: Path, node_id: str, old: bytes, new: bytes, grew: bool) -> str | None:
