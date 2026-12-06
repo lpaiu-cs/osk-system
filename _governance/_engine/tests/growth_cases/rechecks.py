@@ -1636,6 +1636,14 @@ class RecheckCases:
             cited = {it['path'].rsplit('/', 1)[-1]: it for it in er.plan(VAULT)}['DomainLine.md']
             assert [a['action'] for a in cited['actions']] == ['normalize'] and cited['new'] is None, cited
             assert 'Domain의 인용 기록 직접 참조' in cited['reason'], cited
+            # Nor into a line that takes Workbench working state as evidence, which no note may do.
+            state = VAULT.root / VAULT.scope / 'Workbench' / 'state-notes.txt'
+            state.write_text('working state', encoding='utf-8')
+            rel = core.posix_rel(state, VAULT.root)
+            make('StateLine', f'Claim.\\n\\n# 관측\\n\\n- {DAY} · 메모 `{rel}` · 지지 — noted\\n')
+            working = {it['path'].rsplit('/', 1)[-1]: it for it in er.plan(VAULT)}['StateLine.md']
+            assert [a['action'] for a in working['actions']] == ['normalize'] and working['new'] is None, working
+            assert '작업 상태는 근거로 쓰지 않는다' in working['reason'], working
         """)
 
     def test_every_rule_that_can_be_turned_on_keeps_new_violations_out_and_names_a_repair(self):
