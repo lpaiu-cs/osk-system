@@ -10,7 +10,8 @@
 그래서 적용 직전과 직후에 `osk doctor --health`를 **그때 이 vault에 설치된 판의 엔진으로** 따로 띄워 받는다.
 앞의 것은 옛 판의 검사가 본 상태이고, 뒤의 것은 새 판의 검사가 본 같은 노트다. 뒤에만 있는 위반은 새 판이
 새로 잡은 것(`introduced`), 양쪽에 다 있는 것은 전부터 있던 것(`preexisting`)이다. 남은 이행은 새 판의
-것을 싣는다 — 판이 오르며 생긴 이행을 받는 쪽이 릴리스 노트를 읽지 않아도 알게 된다.
+것을 싣는다 — 판이 오르며 생긴 이행을 받는 쪽이 릴리스 노트를 읽지 않아도 알게 된다. 관측 절에서 기계로
+고칠 것(`repairs`)도 새 판이 센 것을 싣는다(`osk doctor --repair`).
 
 "같은 노트"는 재서 확인한다(`stamp`). 두 점검 사이에 다른 세션이나 동기화가 노트·인용 기록·검증기 활성화
 기록을 바꿨으면 앞뒤의 차이가 새 판 때문인지 그 변경 때문인지 알 수 없다 — 그때는 가르지 않는다. 한쪽을
@@ -40,6 +41,7 @@ UNCHECKED = ("갱신은 적용됐다. 앞뒤 점검은 받지 못했다 — `osk
              "거기 나온 것이 이번 갱신 때문인지는 이 보고로 가를 수 없다.")
 UNSPLIT = ("위반을 갱신 전후로 가르지 못했다(unsplit) — 까닭은 `before.error`에 있다. `osk doctor --vault`로 "
            "지금 상태를 본다.")
+CLEAR = "갱신 앞뒤 점검에 걸린 것이 없다."
 MOVED = "점검하는 사이에 노트나 인용 기록, 검증기 활성화 기록이 바뀌었다 — 앞뒤의 점검이 같은 것을 보지 않았다"
 
 
@@ -117,7 +119,8 @@ def _by_check(found: Counter) -> dict[str, int]:
     return dict(sorted(out.items()))
 
 
-def _instruction(introduced: int, preexisting: int, migrations: dict, unread: dict) -> str:
+def _instruction(introduced: int, preexisting: int, migrations: dict, unread: dict,
+                 repairs: dict | None = None) -> str:
     said = []
     if introduced:
         said.append(f"새 판의 검사가 새로 잡은 위반이 {introduced}건이다(introduced) — 갱신은 노트를 바꾸지 "
@@ -131,7 +134,18 @@ def _instruction(introduced: int, preexisting: int, migrations: dict, unread: di
     if preexisting:
         said.append(f"갱신 전부터 있던 위반이 {preexisting}건이다(preexisting) — 이번 갱신 때문이 아니다. "
                     "`osk doctor --vault`가 항목마다 고칠 자리를 알린다. 사용자에게 갱신과 무관하다고 알린다.")
-    return " ".join(said) or "갱신 앞뒤 점검에 걸린 것이 없다."
+    if (repairs or {}).get("mechanical"):
+        said.append(f"관측 절에 기계로 고칠 것이 {repairs['mechanical']}건이다(repairs) — `osk doctor --repair`가 "
+                    "계획을 보이고, 사용자 확인 뒤의 같은 실행이 고친다.")
+    return " ".join(said)
+
+
+def _repairs(after: dict) -> dict:
+    """뒤의 점검이 센 수리할 것 — 없거나 꼴이 다르거나(그 수를 세지 않는 판) 모두 0이면 빈 것이다."""
+    found = after.get("repairs")
+    if not (isinstance(found, dict) and all(isinstance(n, int) for n in found.values()) and any(found.values())):
+        return {}
+    return found
 
 
 def compare(before: dict, after: dict) -> dict:
@@ -139,14 +153,16 @@ def compare(before: dict, after: dict) -> dict:
     if "error" in after:
         return {"error": after["error"], "instruction": UNCHECKED}
     now = _violations(after)
-    due, unread = after["migrations"], after.get("migrations_unread") or {}
+    due, unread, repairs = after["migrations"], after.get("migrations_unread") or {}, _repairs(after)
     out = {"after": {"verdict": after["verdict"], "failures": sum(now.values())},
-           "migrations": due, **({"migrations_unread": unread} if unread else {})}
+           "migrations": due, **({"migrations_unread": unread} if unread else {}),
+           **({"repairs": repairs} if repairs else {})}
     if "error" in before:
         # 앞을 못 쟀으면 가르지 않는다 — 전부를 새로 생긴 것으로도, 전부터 있던 것으로도 말하지 않는다
-        rest = _instruction(0, 0, due, unread) if due or unread or not now else ""
+        # 가르지 못한 위반이 있는데 "걸린 것이 없다"고 덧붙이지 않는다 — 할 일이 있을 때만 그 일을 잇는다
+        said = [UNSPLIT if now else "", _instruction(0, 0, due, unread, repairs)]
         return {**out, "before": {"error": before["error"]}, "unsplit": _by_check(now),
-                "instruction": " ".join(filter(None, [UNSPLIT if now else "", rest]))}
+                "instruction": " ".join(filter(None, said)) or CLEAR}
     was = _violations(before)
     introduced, resolved, kept = now - was, was - now, now & was
     examples: dict[str, list[str]] = {}
@@ -158,4 +174,5 @@ def compare(before: dict, after: dict) -> dict:
                            for check, n in _by_check(introduced).items()},
             "preexisting": _by_check(kept),
             "resolved": sum(resolved.values()),
-            "instruction": _instruction(sum(introduced.values()), sum(kept.values()), due, unread)}
+            "instruction": _instruction(sum(introduced.values()), sum(kept.values()), due, unread,
+                                        repairs) or CLEAR}

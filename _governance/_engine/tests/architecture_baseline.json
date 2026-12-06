@@ -14,9 +14,9 @@
   "broad_except": 0,
   "boundary_excepts": 43,
   "isolated_excepts": 44,
-  "oversize_functions": 99,
+  "oversize_functions": 98,
   "excess_lines": 708,
-  "excess_branches": 803,
+  "excess_branches": 801,
   "late_loads": 0
  },
  "upward_imports": {},
@@ -169,10 +169,6 @@
   "osk.evidence_migration:_change": [
    32,
    18
-  ],
-  "osk.evidence_migration:heading_plan": [
-   38,
-   17
   ],
   "osk.graph:Index.resolve": [
    51,

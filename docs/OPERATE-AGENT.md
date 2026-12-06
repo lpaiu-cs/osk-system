@@ -131,6 +131,9 @@ reinstall the requirements if `requirements.txt` changed.
      the reason: show it to the user.
    - `preexisting`: failures that were there before. The update did not cause
      them: say so, and handle them as in Check the vault.
+   - `repairs`: what `doctor --repair` can fix by itself (`mechanical`) and
+     what stays after it (`unsourced`); present only when there is something.
+     Offer the repair; it is two steps too.
 
    The `instruction` field says the same for this report. When the report has
    no `health` (the engine you updated from did not measure), or `health` has
@@ -194,11 +197,57 @@ line:
   semantic index (`osk search-index`). Read the node and fix it with
   `update_node` (or run `osk search-index` for the vector index). A `검증 …`
   line gives the full count and shows the first three; `osk.cli validate`
-  lists up to twenty per check, with the full counts in `fail_counts`.
+  lists up to twenty per check, with the full counts in `fail_counts`. For
+  `검증 근거 절` (observation sections), start with `doctor --repair`, below.
 - **Leftovers** the scheduled review did not finish: recheck candidates,
   stuck captures, a scope memory waiting for recovery, tidy work, and protected
   folders with pending changes. Each line says who does what; pending changes
   are the user's to approve or revert.
+
+`doctor --repair` fixes what `검증 근거 절` reports, as far as a machine can.
+The `관측 절 수리` line of `doctor --vault` says how much that is. It is two
+steps, like the update: the first run prints the counts, writes every line's
+before and after to `plan_file` (`.osk/evidence-repair-plan.md`), and exits
+with code 2. Explain the plan, wait for the yes, then run the same command
+again within an hour. It deletes no text, keeps `updated`, logs each note in
+`_ledger/migration/`, and carries the recheck records over, so no recheck
+candidates appear. It does three things:
+
+- An observation section (`# 관측`) left in the middle of a note is merged
+  into the one at the end. A section that holds prose, not lines, is held for
+  a person.
+- A link line (`- [[title]]`) inside the observation section moves up into the
+  body.
+- A line that has a date, a stance and a text, but other words in the
+  coordinate cell, is rewritten around the coordinate in backticks if that
+  coordinate resolves. The other words move to the end of the text in
+  parentheses. A path that is not in the vault but is in exactly one mounted
+  external root becomes that root's alias coordinate. A stance word other than
+  `지지`, `조건` or `반례` becomes `조건` (it counts as zero) and the word
+  stays at the head of the text. A row written under a line is joined to the
+  end of that line.
+
+A note is listed as held, with the reason, and left as it is when the repair
+would change a heading that another note links or cites (`[[note#heading]]`),
+or would break up a list item and the rows under it in a way the engine cannot
+account for. Read that note and settle it with `update_node`.
+
+What is left needs a source: read `remaining_instruction` in the report.
+
+1. If it says lines point at paths outside the vault and the user knows the
+   repository, ask them to declare it as an external root (`osk roots declare
+   <alias> --note <text>`, then `osk roots mount <alias> <path>`; both are the
+   user's own commands) and run `doctor --repair` again.
+2. For the other lines, find the source and rewrite the line with
+   `update_node`: a conversation turn through `cite_round`, which gives the
+   coordinate; a file as a vault path or alias coordinate; a web page as a URL
+   you checked.
+3. For lines whose source cannot be found, `doctor --repair unsourced` (the
+   same two steps) moves them out of the observation section into a body
+   section, `## 출처 미확인 관측`. The words stay; they stop counting as
+   evidence. Say this to the user before the yes. An observation section left
+   in the middle with prose in it is the one thing it leaves: read that note
+   and settle it with `update_node`.
 
 `doctor --migrate` is two steps, like the update. The first run prints, for
 each migration, every record or note it would move or edit, and exits with code 2. Explain

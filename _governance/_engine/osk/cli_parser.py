@@ -102,6 +102,9 @@ def _doctor(sub) -> None:
                    help="연결 대신 vault 내용 점검 — 남은 이행, 검증기 위반, 정기 검토의 잔재, 대화 검토 적체")
     p.add_argument("--migrate", action="store_true",
                    help="남은 이행을 계획하고(종료코드 2), 확인된 다음 실행에서 순서대로 적용해 이행 기록을 남긴다")
+    p.add_argument("--repair", nargs="?", const="mechanical", choices=("mechanical", "unsourced"),
+                   help="관측 절의 위반을 기계로 고친다 — 계획(종료코드 2) 뒤 확인된 다음 실행이 적용한다. `unsourced`는 "
+                        "기계로 고칠 수 없는 줄까지 본문의 `## 출처 미확인 관측` 절로 내린다")
     p.add_argument("--health", nargs="?", const="full", choices=("full", "checks"),
                    help="갱신 앞뒤를 견줄 상태를 JSON으로 — 검증기 위반 전수와 남은 이행의 수(`osk.update`가 "
                         "부른다). `checks`는 이행을 세지 않는다")

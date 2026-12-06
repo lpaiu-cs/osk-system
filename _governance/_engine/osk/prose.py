@@ -56,6 +56,16 @@ _HEADING = re.compile(r"^ {0,3}#{1,6}(?:\s|$)")
 _HEADING_MARKS = re.compile(r"^ {0,3}#{1,6}(?:\s+|$)|\s+#+\s*$")   # 여는 표식과 닫는 `#`열
 
 
+def is_item(line: str) -> bool:
+    """목록 항목을 여는 행인가 — `segment_texts`가 단위를 가르는 그 판정이다."""
+    return bool(_ITEM.match(line))
+
+
+def is_heading(line: str) -> bool:
+    """제목 행인가 — `segment_texts`가 단위를 가르는 그 판정이다."""
+    return bool(_HEADING.match(line))
+
+
 def segment_texts(body: str, headings: bool = True) -> list[str]:
     """보존 확인의 단위 — 빈 줄로 나뉜 문단이고, 목록은 항목 하나씩, 제목은 줄 하나씩이다.
     항목을 하나씩 재는 것은 목록에 한 줄 덧붙인 증류가 같은 목록의 다른 항목이 고쳐질 때마다

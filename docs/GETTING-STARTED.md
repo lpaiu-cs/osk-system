@@ -1108,7 +1108,8 @@ After an update:
 Failures under `preexisting` were there before the update. Failures under
 `introduced` are ones only the new version's checks find, and that version's
 upgrade notes say what to do about them. `migrations` counts what
-`doctor --migrate` would move.
+`doctor --migrate` would move, and `repairs` what `doctor --repair` can fix
+in observation sections by itself.
 
 If an update is interrupted, the next `--apply` recovers first. If `osk.update`
 itself no longer starts, run the recovery script. It uses only the standard

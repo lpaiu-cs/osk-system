@@ -346,6 +346,20 @@ HEADING_RULE = "관측 절 제목 `## 근거` → `# 관측` (v5.6 — 헌법 �
 _OLD_HEAD = re.compile(r"^ {0,3}##[ \t]+" + rechecks.EVIDENCE + r"[ \t#]*(\r?)$")
 
 
+def cited_headings(idx) -> dict[str, set[str]]:
+    """노드 id → 다른 노드가 `derived-from`이나 본문 링크로 가리킨 그 노드의 제목들. 제목의 범위를 바꾸는
+    기계적 변환이 이것으로 참조를 지킨다 — 제목 이행(`heading_plan`)과 관측 절 수리(`evidence_repair`)."""
+    cited: dict[str, set[str]] = defaultdict(set)
+    for _n, (path, _kind) in idx.nodes.items():
+        n = idx.node(path)
+        for ref in [*_refs(n.meta.get("derived-from")), *n.wikirefs()]:
+            t = rechecks.target(str(ref), idx) if "#" in str(ref) else None
+            if t and "#" in t[0]:
+                key, heading = t[0].split("#", 1)
+                cited[key].add(heading)
+    return cited
+
+
 def heading_plan(vault: Vault) -> list[dict]:
     """관측 절이 이행 전 제목 `## 근거`로 열리는 노드와 바꾼 바이트 — 쓰지 않는다. 제목 행만 바꾸고
     frontmatter와 수정시간은 그대로 둔다. 주장과 관측 줄은 한 글자도 바뀌지 않는 표기 이행이고, 관련
@@ -354,14 +368,7 @@ def heading_plan(vault: Vault) -> list[dict]:
     본문 링크로 가리킨 제목 범위가 달라지면(`#근거`가 사라지고, H1 `# 관측`이 앞 H1의 범위를 닫는다)
     보류로 둔다 — `## 근거`도 읽힌다."""
     idx = graph.Index(vault)
-    cited: dict[str, set[str]] = defaultdict(set)   # 노드 id → 제목으로 참조된 제목
-    for _n, (path, kind) in idx.nodes.items():
-        n = idx.node(path)
-        for ref in [*_refs(n.meta.get("derived-from")), *n.wikirefs()]:
-            t = rechecks.target(str(ref), idx) if "#" in str(ref) else None
-            if t and "#" in t[0]:
-                key, heading = t[0].split("#", 1)
-                cited[key].add(heading)
+    cited = cited_headings(idx)
     out = []
     for _n, (path, kind) in sorted(idx.nodes.items()):
         if kind[0] == "governance":

@@ -24,10 +24,12 @@ import shutil
 import subprocess
 import sys
 import time
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
-from . import (contract, core, evictions, evidence_migration as em, growth_daily, node_checks, placement, raw,
+from . import (contract, core, evictions, evidence_migration as em, evidence_repair as er, growth_daily, node_checks,
+               placement, raw,
                rechecks, response_growth, scope_memory, search_vectors, validate, conversation_capture,
                conversation_state)
 from . import harness as adapters
@@ -380,6 +382,29 @@ MIGRATE_INSTRUCTION = ("여기서 멈추고 사용자에게 옮길 기록과 이
                        "새 확인을 요구한다.")
 
 
+def _confirm(vault: Vault, name: str, review_id: str, show=None) -> bool:
+    """확인표 `name`이 1시간 안에 이 계획(`review_id`)에 묶였는가. 그렇다면 표를 지우고 True — 한 번만 쓰이고,
+    실패한 적용도 새 확인을 요구한다. 아니면 이 계획으로 표를 새로 적고 False다.
+
+    `show`는 계획을 사용자에게 보일 자리에 적는 일이다. 표보다 **먼저** 한다 — 적다가 실패했는데 표가 남으면
+    다음 실행이 아무도 보지 못한 계획을 확인된 것으로 받아 적용한다."""
+    ticket = core.local_lock_path(name, vault.root)
+    try:
+        pending = json.loads(ticket.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        pending = {}
+    if (not isinstance(pending, dict) or pending.get("review_id") != review_id
+            or not isinstance(pending.get("at"), (int, float))
+            or not 0 <= time.time() - pending["at"] < CONFIRM_WITHIN):
+        ticket.unlink(missing_ok=True)      # 다른 계획의 표다 — 보이기에 실패해도 남지 않게 먼저 지운다
+        if show is not None:
+            show()
+        core.atomic_write(ticket, json.dumps({"review_id": review_id, "at": time.time()}).encode())
+        return False
+    ticket.unlink(missing_ok=True)
+    return True
+
+
 def migrate(vault: Vault) -> tuple[dict, int]:
     """남은 이행을 적용한다 — (결과, 종료 코드). 이행은 자료 이관이라 사용자가 계획을 본 뒤에 적용한다
     (Mechanism §1 4항·§5 4항·§9 5항). 첫 실행은 이행마다 옮길 대상과 `approval_required`를 내고 2로 끝난다.
@@ -392,18 +417,9 @@ def migrate(vault: Vault) -> tuple[dict, int]:
     if not plan["migrations"]:
         return {"ok": True, "applied": []}, 0
     review_id = core.sha256_bytes(json.dumps(plan, ensure_ascii=False, sort_keys=True).encode())
-    ticket = core.local_lock_path(CONFIRM_TICKET, vault.root)
-    try:
-        pending = json.loads(ticket.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        pending = {}
-    if (not isinstance(pending, dict) or pending.get("review_id") != review_id
-            or not isinstance(pending.get("at"), (int, float))
-            or not 0 <= time.time() - pending["at"] < CONFIRM_WITHIN):
-        core.atomic_write(ticket, json.dumps({"review_id": review_id, "at": time.time()}).encode())
+    if not _confirm(vault, CONFIRM_TICKET, review_id):
         return {"ok": False, "approval_required": True, "review_id": review_id, "plan": plan,
                 "instruction": MIGRATE_INSTRUCTION}, 2
-    ticket.unlink(missing_ok=True)   # 한 번만 — 실패한 적용도 새 확인을 요구한다
     rechecks.ensure_baseline(vault, carry=True)
     confirmed = dict(plan["migrations"])
     after: dict[str, str] = {}   # 이 실행의 앞선 이행이 쓴 노드 → 결과 해시. 뒤 이행은 그것을 예상값으로 받는다
@@ -414,6 +430,78 @@ def migrate(vault: Vault) -> tuple[dict, int]:
             after.update(result.pop("after", {}))
             done.append({"migration": name, **result})
     return {"ok": True, "applied": done}, 0
+
+
+REPAIR_TICKET = "osk-doctor-repair-confirmation.json"
+REPAIR_FIX = ("`osk doctor --repair`가 기계로 고칠 수 있는 것을 고친다 — 첫 실행은 계획만 보이고, 확인 뒤 1시간 안의 "
+              "같은 실행이 적용한다")
+REPAIR_REST = ("남는 줄은 출처를 찾아 관측 절에 형식대로 다시 적는다 — 대화는 cite_round가 주는 coordinate, 그 밖은 "
+               "vault 경로·외부 루트의 별칭 좌표·확인한 URL이다. 찾지 못한 줄은 `osk doctor --repair unsourced`가 "
+               "본문의 `## 출처 미확인 관측` 절로 옮긴다 — 글은 남고 근거에서만 빠진다")
+REPAIR_OUTSIDE = ("좌표 칸에 vault 밖의 경로를 적은 줄이 {n}개다 — 외부 저장소의 파일이면, 사용자가 그 저장소를 "
+                  "`osk roots declare <별칭> --note <설명>`과 `osk roots mount <별칭> <위치>`로 외부 루트에 올린 뒤의 "
+                  "`--repair`가 별칭 좌표로 바로잡는다")
+REPAIR_INSTRUCTION = ("여기서 멈추고 사용자에게 고칠 노드와 줄을 설명한 뒤 명시적 확인을 받는다 — 줄마다의 전후는 "
+                      "`plan_file`에 있다. 확인 뒤 같은 명령을 1시간 안에 한 번 다시 실행하면 적용한다. 계획이 그 사이 "
+                      "달라지면 새 확인을 요구한다.")
+
+
+def repair_plan_path(vault: Vault) -> Path:
+    """수리 계획의 전수 목록 — 이 기기의 `.osk/`에만 둔다."""
+    return vault.root / ".osk" / "evidence-repair-plan.md"
+
+
+def _repair_report(items: list[dict], demote: bool) -> dict:
+    """수리 계획의 보고 — 수, 노드마다 한 줄, 남는 위반에 할 일."""
+    c = er.counts(items)
+    rest = ([REPAIR_REST] if c["remaining"] else []) + (
+        [REPAIR_OUTSIDE.format(n=c["outside"])] if c["outside"] else [])
+    nodes = [{"path": it["path"], "actions": dict(Counter(a["action"] for a in it["actions"])),
+              "remaining": len(it["remaining"]), **({"held": it["reason"]} if it.get("reason") else {})}
+             for it in items]
+    return {"mode": "unsourced" if demote else "mechanical", "counts": c, "nodes": nodes,
+            **({"remaining_instruction": ". ".join(rest) + "."} if rest else {})}
+
+
+def repair(vault: Vault, demote: bool = False) -> tuple[dict, int]:
+    """관측 절의 위반을 기계로 고친다(`evidence_repair`) — (결과, 종료 코드). `migrate`와 같은 두 걸음이다.
+    첫 실행은 고칠 노드와 수를 내고 줄마다의 전후를 `.osk/evidence-repair-plan.md`에 적은 뒤 2로 끝난다.
+    1시간 안에 같은 계획으로 다시 실행하면 적용한다 — 확인은 노드의 원본과 고친 결과에 묶인다.
+    `demote`는 기계로 고칠 수 없는 줄까지 본문의 `## 출처 미확인 관측` 절로 내린다. 고칠 것이 없으면 쓰지
+    않고 0으로 끝나며, 남는 위반에 할 일은 `remaining_instruction`에 싣는다."""
+    items = er.plan(vault, demote)
+    report, todo = _repair_report(items, demote), er.targets(items)
+    if not todo:
+        return {"ok": True, "applied": None, **report}, 0
+    plan = {"root": str(vault.root), "mode": report["mode"], "nodes": todo}
+    review_id = core.sha256_bytes(json.dumps(plan, ensure_ascii=False, sort_keys=True).encode())
+    listing = "\n".join(er.manifest_lines(items, core.now_kst()[:10])).encode("utf-8")
+    if not _confirm(vault, REPAIR_TICKET, review_id,
+                    show=lambda: core.atomic_write(repair_plan_path(vault), listing)):
+        return {"ok": False, "approval_required": True, "review_id": review_id, **report,
+                "plan_file": core.posix_rel(repair_plan_path(vault), vault.root),
+                "instruction": REPAIR_INSTRUCTION}, 2
+    rechecks.ensure_baseline(vault, carry=True)
+    applied = er.apply(vault, expect=todo, demote=demote)
+    applied.pop("after", None)
+    return {"ok": True, "applied": applied, **report}, 0
+
+
+def _repair_counts(vault: Vault) -> dict[str, int]:
+    """`--repair`가 기계로 고칠 것과 그 뒤에도 남는 위반의 수 — 갱신 보고가 싣는다(`health`)."""
+    c = er.counts(er.plan(vault))
+    return {"mechanical": sum(c[a] for a in er.ACTIONS), "unsourced": c["remaining"]}
+
+
+def _repair_items(vault: Vault) -> list[dict]:
+    """관측 절 수리의 점검 항목 — 기계로 고칠 것이 있으면 경고, 출처를 찾아야 할 것만 남았으면 정보다."""
+    c = er.counts(er.plan(vault))
+    fixable = sum(c[a] for a in er.ACTIONS)
+    if not (fixable or c["remaining"]):
+        return []
+    return [_item("warn" if fixable else "info", "관측 절 수리",
+                  f"기계로 고칠 것 {fixable}건(노드 {c['nodes']}개) · 그 뒤에도 남는 위반 {c['remaining']}건",
+                  REPAIR_FIX if fixable else REPAIR_REST)]
 
 
 def report(vault: Vault, only: str | None = None) -> dict:
@@ -455,6 +543,7 @@ def text(rep: dict) -> str:
 # 정기 검토가 닫지 못하고 남긴 일(잔재), 대화 검토 적체. 읽기만 한다 — 이전은 `--migrate`(위)가 하고,
 # 판단이 드는 나머지는 고칠 자리를 알린다.
 _EDIT = "노드를 read_node로 읽고 update_node로 고친다"
+_FIX = {"근거 절": "아래 `관측 절 수리` 항목의 길을 따른다 — `osk doctor --repair`가 먼저다"}   # 검사 이름 → 고치는 길
 
 
 def _first(errs: list, n: int = 3, total: int | None = None) -> str:
@@ -463,8 +552,9 @@ def _first(errs: list, n: int = 3, total: int | None = None) -> str:
     return " / ".join(map(str, errs[:n])) + (f" 외 {total - n}건" if total > n else "")
 
 
-def _counted(errs: list, total: int) -> str:
-    return f"{total}건 — {_first(errs, total=total)}"
+def _failure(name: str, errs: list, total: int) -> dict:
+    """검증기의 실패 하나 — 전체 건수와 앞의 세 건, 그리고 그 검사를 고치는 길."""
+    return _item("fail", f"검증 {name}", f"{total}건 — {_first(errs, total=total)}", _FIX.get(name, _EDIT))
 
 
 def _fmt_size(n: int) -> str:
@@ -541,7 +631,7 @@ def _vault_items(vault: Vault, read_tools) -> list[dict]:
 
     for f in rep["fail"]:
         for name, errs in f.items():      # 목록은 스무 건에서 잘려 온다 — 건수는 `fail_counts`가 말한다
-            items.append(_item("fail", f"검증 {name}", _counted(errs, rep["fail_counts"][name]), _EDIT))
+            items.append(_failure(name, errs, rep["fail_counts"][name]))
     for s in rep["skipped"]:
         for name, why in s.items():
             items.append(_item("info", f"검증 {name}", str(why)))
@@ -587,7 +677,7 @@ def _vault_items(vault: Vault, read_tools) -> list[dict]:
         if state != "clean":
             items.append(_item("info", "보호영역", f"{region} — {state}",
                                "사용자가 대화형 단말에서 `approve`나 `revert`로 처리한다"))
-    return items + _ledger_stats(vault) + _vector_status(vault) + _hub_summaries(vault)
+    return items + _repair_items(vault) + _ledger_stats(vault) + _vector_status(vault) + _hub_summaries(vault)
 
 
 def vault(vault: Vault, read_tools) -> tuple[dict, int]:
@@ -606,7 +696,8 @@ def health(vault: Vault, read_tools, migrations: bool = True) -> dict:
     (`update_health`). 갱신은 노트를 바꾸지 않으므로 앞뒤의 차이는 새 판의 검사와 이행이 만든 것이고,
     같은 것은 갱신 전부터 있던 것이다. 위반은 자르지 않는다 — 스무 건 뒤의 것도 견줄 수 있어야 한다.
     남은 이행은 계획을 세워야 세어지므로 검증보다 오래 걸린다(큰 vault에서 두 배) — 적용 앞에는 뒤와
-    견줄 위반만 재면 되므로 `migrations=False`로 건너뛴다."""
+    견줄 위반만 재면 되므로 `migrations=False`로 건너뛴다. `repairs`는 `--repair`가 기계로 고칠 것과 그
+    뒤에도 남는 위반의 수이고, 이행을 셀 때만 함께 센다."""
     rep = validate.run(vault, read_tools, full=True)
     failures: dict[str, list] = {}
     for f in rep["fail"]:
@@ -616,7 +707,8 @@ def health(vault: Vault, read_tools, migrations: bool = True) -> dict:
     # 세지 못한 이행은 수가 아니라 까닭이다 — 수와 섞어 실으면 받는 쪽의 합산이 죽는다
     return {"verdict": rep["verdict"], "failures": failures,
             "migrations": {name: n for name, n in due if isinstance(n, int) and n},
-            "migrations_unread": {name: n for name, n in due if isinstance(n, str)}}
+            "migrations_unread": {name: n for name, n in due if isinstance(n, str)},
+            **({"repairs": _repair_counts(vault)} if migrations else {})}
 
 
 def vault_text(rep: dict) -> str:
