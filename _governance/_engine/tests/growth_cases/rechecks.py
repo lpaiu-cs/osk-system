@@ -1622,6 +1622,20 @@ class RecheckCases:
             assert doctor.repair(VAULT)[1] == 2 and doctor.repair(VAULT)[1] == 0
             assert fit('FenceFold') == [good + ' more detail'], contract.parse(path('FenceFold')).body
             assert fit('FenceMerge') == [good], contract.parse(path('FenceMerge')).body
+
+            # A repair is held to what a write is held to. A Domain note must not cite a record itself, so
+            # its malformed line is not rewritten into a line that does.
+            cluster = VAULT.root / VAULT.domain / 'D1'
+            cluster.mkdir(parents=True)
+            def lay(name, nid, text):
+                head = ('---\\nid: "' + nid + '"\\ncreated: "2026-08-01 00:00 (KST)"\\nupdated: "2026-08-01 00:00 (KST)"'
+                        '\\nauthor: "agent"\\ndrafter: "sonnet-5"\\nsummary: "' + name + ' fixture"\\n---\\n\\n')
+                (cluster / (name + '.md')).write_bytes((head + text).encode('utf-8'))
+            lay('D1', '260801-zzzz-d1ix', '# D1\\n\\n- [[DomainLine]]\\n')
+            lay('DomainLine', '260801-zzzz-d1n1', f'Claim.\\n\\n# 관측\\n\\n- {DAY} · 기록 `{c1}` · 지지 — cited\\n')
+            cited = {it['path'].rsplit('/', 1)[-1]: it for it in er.plan(VAULT)}['DomainLine.md']
+            assert [a['action'] for a in cited['actions']] == ['normalize'] and cited['new'] is None, cited
+            assert 'Domain의 인용 기록 직접 참조' in cited['reason'], cited
         """)
 
     def test_every_rule_that_can_be_turned_on_keeps_new_violations_out_and_names_a_repair(self):
@@ -1719,6 +1733,17 @@ class RecheckCases:
             had = count('evidence-section')
             assert write.update_node(VAULT, 'CoverOld', old_text='More.', new_text='More, edited.')['ok']
             assert count('evidence-section') == had
+            # A second misplaced section is new though the note has one already: a section put after the last
+            # observation section would take that section out of the evidence too.
+            later = attempt(lambda: write.update_node(VAULT, 'CoverOld', old_text=stray,
+                                                      new_text=stray + '\\n\\n## 이력\\n\\nLater.'))
+            assert not later['ok'] and node_checks.SECTION_AT_END in later['violations'], later
+            assert count('evidence-section') == had
+            # Trading one misplaced section for another is new as well: the count is the same, the section is not.
+            traded = attempt(lambda: write.update_node(
+                VAULT, 'CoverOld', expect_hash=core.sha256_file(path('CoverOld')),
+                body='Claim.\\n\\n## 뒤\\n\\nMore, edited.\\n\\n# 관측\\n\\n' + stray + '\\n\\n## 이력\\n\\nLater.\\n'))
+            assert not traded['ok'] and node_checks.SECTION_AT_END in traded['violations'], traded
             # One more of what is already there is new, and is refused. Taking one away is accepted.
             more = attempt(lambda: write.update_node(VAULT, 'CoverOld', old_text=stray, new_text=stray + '\\n' + stray))
             assert not more['ok'], more

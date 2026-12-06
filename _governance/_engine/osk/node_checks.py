@@ -151,12 +151,13 @@ def validate_render(vault: Vault, path: Path, meta: dict, body: str,
         return out
     if _norm(back.meta) != _norm(meta):
         return data, [f"직렬화 왕복 불일치 — 쓰지 않았다: {sorted(back.meta)} vs {sorted(meta)}"]
-    return data, _validate_node(vault, path, back, body, idx) + new_violations(vault, body, previous_body, idx)
+    return data, node_errors(vault, path, back, body, idx) + new_violations(vault, body, previous_body, idx)
 
 
-def _validate_node(vault: Vault, path: Path, node, body: str, idx) -> list[str]:
+def node_errors(vault: Vault, path: Path, node, body: str, idx) -> list[str]:
     """계약 + 그 노드에서 **나가는 참조**의 위상. 전역 검사는 하지 않는다 —
-    남이 만든 위반 때문에 내 쓰기가 막히면 안 된다 (설계 D10)."""
+    남이 만든 위반 때문에 내 쓰기가 막히면 안 된다 (설계 D10). 쓰기와, 노드를 고쳐 쓰는 수리
+    (`evidence_repair`)가 같은 판정을 쓴다."""
     errs = list(contract.validate(node))
     kind = placement.space_of(vault, path)
     for pred in contract.PREDICATES:

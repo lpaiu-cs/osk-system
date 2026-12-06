@@ -154,7 +154,10 @@ def violations(vault: Vault, text: str, idx: "graph.Index | None" = None, record
     """본문의 관측 절이 어기는 것(Mechanism §6-1 4항) — 절의 자리, 줄의 꼴, 좌표의 해석, 날짜. 검증기와
     쓰기 검사와 수리가 이 판정 하나를 쓴다: 판정이 갈리면 쓰기가 받은 것을 검증기가 실패로 센다."""
     span = rechecks.evidence_span(text)
-    out = [Violation("section", NOT_AT_END, NOT_AT_END)] if _stray_heads(text, span) else []
+    # 잘못 놓인 절마다 하나다. 노드당 하나로 줄이면 이미 그런 절이 있는 노드에 하나를 더하는 쓰기가 새 위반으로
+    # 보이지 않는다 — 끝의 관측 절 뒤에 절을 붙여 그 절까지 근거에서 빼는 쓰기가 그렇다. 정체는 제목 행이다.
+    out = [Violation("section", NOT_AT_END, NOT_AT_END + ": " + text[o:].split("\n", 1)[0].strip())
+           for o in _stray_heads(text, span)]
     if span is None:
         return out
     records = records or raw.Records(vault)
