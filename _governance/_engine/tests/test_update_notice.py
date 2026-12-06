@@ -335,6 +335,34 @@ assert 'systemMessage' not in third, third
 assert '[osk 새 릴리스' not in third['hookSpecificOutput']['additionalContext'], third
 ''')
 
+    def test_session_start_tells_a_failing_vault_check_and_the_user_hears_it_once(self):
+        self.check_case(r'''
+from osk import health_check
+done('v4.0.0', '0')
+cached()
+health_check.record(VAULT, 'FAIL', {'근거 절': 33})
+project = root.parent / 'my-app'
+project.mkdir()
+hook = Path(update.__file__).resolve().parents[1] / 'scripts/hooks/claude_session_start.py'
+def start(session):
+    payload = {'session_id': session, 'cwd': str(project),
+               'hook_event_name': 'SessionStart', 'source': 'startup'}
+    r = subprocess.run([sys.executable, str(hook)], input=json.dumps(payload).encode(),
+                       capture_output=True, timeout=90)
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout.decode('utf-8'))
+first = start('hook-health')
+text = first['hookSpecificOutput']['additionalContext']
+assert '[osk 점검 — 검증 실패 33건: 근거 절 33건' in text, text
+assert 'osk-system 점검' in first['systemMessage'] and '근거 절 33건' in first['systemMessage'], first
+second = start('hook-health-later')       # the agent hears it again; the user was told once
+assert '[osk 점검 — 검증 실패 33건' in second['hookSpecificOutput']['additionalContext'], second
+assert 'osk-system 점검' not in second.get('systemMessage', ''), second
+health_check.record(VAULT, 'PASS', {})
+third = start('hook-health-sound')
+assert '[osk 점검' not in third['hookSpecificOutput']['additionalContext'], third
+''')
+
     def test_start_separates_the_installed_version_from_historical_memory(self):
         self.check_case(r'''
 from osk import routing, scope_memory
@@ -464,6 +492,22 @@ o = M.overview()['update']
 assert o['acked'] is True and 'notify' not in o, o
 done('v4.10.0', '1')
 assert 'update' not in M.overview()
+''')
+
+
+    def test_overview_carries_a_failing_vault_check_for_hosts_without_hooks(self):
+        self.check_case(r'''
+from osk import health_check
+done('v4.0.0', '0')
+cached()          # a release check that is not due: the overview starts no detached worker
+sys.path.insert(0, str(Path(update.__file__).resolve().parents[1]))
+import mcp_server as M
+assert 'health' not in M.overview()
+health_check.record(VAULT, 'FAIL', {'근거 절': 33})
+o = M.overview()['health']
+assert o['verdict'] == 'FAIL' and o['failures'] == {'근거 절': 33} and 'doctor --repair' in o['how'], o
+health_check.record(VAULT, 'PASS', {})
+assert 'health' not in M.overview()
 ''')
 
 

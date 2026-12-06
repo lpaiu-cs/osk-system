@@ -29,7 +29,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import (contract, core, evictions, evidence_migration as em, evidence_orders as eo, evidence_repair as er,
-               growth_daily, node_checks,
+               growth_daily, health_check, node_checks,
                placement, raw,
                rechecks, response_growth, scope_memory, search_vectors, validate, conversation_capture,
                conversation_state)
@@ -638,9 +638,18 @@ def _hub_summaries(vault: Vault) -> list[dict]:
                   "update_node(name=..., summary=...)로 구체 주제어(80자 이내)로 고친다")]
 
 
-def _vault_items(vault: Vault, read_tools) -> list[dict]:
-    """vault 내용 점검의 항목 — 남은 이행(`_vault`), 기록 충돌, 검증기, 잔재, 적체. 읽기만 한다."""
+def _checked(vault: Vault, read_tools) -> dict:
+    """검증을 돌리고 그 결과를 이 기기에 남긴다(`health_check.record`). 세션 시작의 점검 알림이 그 기록을
+    읽으므로, 고친 뒤 `doctor --vault`를 돌리면 알림이 그 자리에서 사라진다."""
+    started = time.time()       # 결과는 재기 시작한 시각으로 가린다 — 늦게 끝난 옛 점검이 이것을 덮지 않는다
     rep = validate.run(vault, read_tools)
+    health_check.record(vault, rep["verdict"], rep["fail_counts"], started)
+    return rep
+
+
+def _vault_items(vault: Vault, read_tools) -> list[dict]:
+    """vault 내용 점검의 항목 — 남은 이행(`_vault`), 기록 충돌, 검증기, 잔재, 적체. vault는 읽기만 한다."""
+    rep = _checked(vault, read_tools)
     items = _vault(vault)
     for c in raw.consolidate(vault)["conflicts"]:
         items.append(_item("warn", "기록 충돌", f"{c['path']} — {c['reason']}",
@@ -698,7 +707,7 @@ def _vault_items(vault: Vault, read_tools) -> list[dict]:
 
 
 def vault(vault: Vault, read_tools) -> tuple[dict, int]:
-    """(보고, 종료 코드) — 읽기만 한다. 실패가 있으면 1이다. 남은 이행의 적용은 `migrate`가 한다.
+    """(보고, 종료 코드) — vault는 읽기만 한다. 실패가 있으면 1이다. 남은 이행의 적용은 `migrate`가 한다.
     `read_tools`는 검증기에 건넬 표면의 도구 목록이다(`validate.run`)."""
     items = _vault_items(vault, read_tools)
     counts = {level: sum(i["level"] == level for i in items) for level in LEVELS}

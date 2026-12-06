@@ -732,6 +732,25 @@ def _release_notice(vault, host=None) -> tuple[str, str]:
         return f"[osk 릴리스 확인 진단 — {type(exc).__name__}: {exc}; 본 작업은 계속한다.]", ""
 
 
+def _health_notice(vault, host=None) -> tuple[str, str, object]:
+    """(에이전트 문맥, 사용자 화면, 문맥이 실렸을 때 부를 것) — 지난 vault 점검이 실패였을 때만
+    (`osk.health_check`). 재지 않는다: 훅의 분리 작업이 하루 한 번 재고 `doctor --vault`가 다시 남긴 결과를
+    읽을 뿐이다. 사용자에게는 실패의 내용이 바뀐 때에만 알리고, 알렸다고 적는다 — 화면이 있으면 지금,
+    없으면 에이전트에게 전하라는 문맥이 접히지 않고 실렸을 때."""
+    try:
+        from osk import health_check
+        screen = host is None or host.screen
+        agent, user, news = health_check.session_notice(vault, screen=screen)
+        if news is None:
+            return agent, user, None
+        if screen:      # 사용자 화면에 띄운다 — 지금 전한 그 실패를 알렸다고 적는다
+            health_check.mark_told(vault, news)
+            return agent, user, None
+        return agent, user, lambda: health_check.mark_told(vault, news)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return f"[osk 점검 판독 진단 — {type(exc).__name__}: {exc}; 본 작업은 계속한다.]", "", None
+
+
 def _sync_notice(vault, host=None) -> tuple[str, str]:
     """(에이전트 문맥, 사용자 화면) — 이 기기의 동기화 데몬이 멈췄을 때만(`sync_daemon.trouble`).
     데몬은 로그에만 남기므로, 여기서 알리지 않으면 사용자는 백업이 멈춘 줄 모른다."""
@@ -773,6 +792,10 @@ def _start_blocks(vault, env: dict, key: str, host, ident, captured: list, bindi
     notice = Block("notice", notice, 40, label="새 릴리스 알림(overview의 update)")
     sync_text, sync_shown = _sync_notice(vault, host)
     sync = Block("sync", sync_text)
+    health_text, health_shown, health_told = _health_notice(vault, host)
+    health = Block("health", health_text, 40, label="vault 점검 알림(overview의 health)", on_shown=health_told)
+    notices = [sync, notice, health]        # 두 갈래가 같은 알림을 싣는다
+    screen = "\n".join(s for s in (shown, sync_shown, health_shown) if s)
     scope = bindings["primary"]
     try:
         from osk import conversation_capture
@@ -788,7 +811,7 @@ def _start_blocks(vault, env: dict, key: str, host, ident, captured: list, bindi
     moc = _moc_block(vault, scope, key)
     others = _bound_memories(vault, scope_memory, key, ident, bindings, keep=75)
     if not scope:
-        return [bootstrap, sync, notice, idle, recheck, recovery, moc, *others, *captured, _bindings_block(vault, key)], "\n".join(s for s in (shown, sync_shown) if s)
+        return [bootstrap, *notices, idle, recheck, recovery, moc, *others, *captured, _bindings_block(vault, key)], screen
     try:
         mem = _memory(vault, scope_memory, key, ident, gate=False, keep=95)
     except Exception as exc:
@@ -800,7 +823,7 @@ def _start_blocks(vault, env: dict, key: str, host, ident, captured: list, bindi
         tidy = Block("tidy", parts["block"], 80, label=parts["label"], pull="overview:tidy")
     except Exception as exc:
         tidy = Block("tidy", f"[osk 정돈 판독 진단 — {type(exc).__name__}: {exc}]")
-    return [banner, bootstrap, sync, notice, idle, recheck, recovery, mem, moc, *others, *captured, tidy, _bindings_block(vault, key)], "\n".join(s for s in (shown, sync_shown) if s)
+    return [banner, bootstrap, *notices, idle, recheck, recovery, mem, moc, *others, *captured, tidy, _bindings_block(vault, key)], screen
 
 
 def main() -> None:

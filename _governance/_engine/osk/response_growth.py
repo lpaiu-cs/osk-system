@@ -10,7 +10,8 @@ import sys
 import time
 from contextlib import closing
 
-from . import core, growth, integration, transcripts, native_cli, conversation_capture, conversation_state
+from . import (core, growth, health_check, integration, transcripts, native_cli, conversation_capture,
+               conversation_state)
 from . import harness as adapters
 from ._portalock import lock_exclusive, unlock
 from .vault import Vault
@@ -190,7 +191,8 @@ def after_hook(vault: Vault, env: dict) -> None:
     redoes only what is still due: a turn that Stop handed over while another worker was
     parsing is not dropped. Last, once a day, it turns on a validator rule that has no record
     and no violations (Bylaws §11(3)) — every install runs this worker, not every install the
-    daily growth run."""
+    daily growth run — and measures the vault check again, so that a failure is told at the next
+    session start (`health_check`)."""
     harness, sid, path = conversation_capture.hook_source(vault, env)
     lock_path = conversation_state.state_path(vault, harness, sid).with_suffix('.defer.lock')
     with lock_path.open('a+b') as lock:
@@ -208,6 +210,10 @@ def after_hook(vault: Vault, env: dict) -> None:
         from . import validate
         validate.auto_activate(vault)
     except Exception:      # 격리: a rule that is not turned on stays report-only
+        pass
+    try:
+        health_check.refresh(vault)
+    except OSError:        # a check that could not be recorded is measured by a later worker
         pass
 
 
