@@ -54,6 +54,8 @@ UNSOURCED_NOTE = ("관측 절에 있었으나 출처를 확인할 수 없어 옮
 STRAY_PROSE = "끝이 아닌 자리의 관측 절에 줄이 아닌 글이 있다 — 어디까지가 관측인지 사람이 가른다"
 MALFORMED = "형식이 다른 관측 줄"
 SPLIT = "수리가 증류의 보존 단위를 가른다 — 무엇이 이었는지 기계가 말할 수 없다"
+LOST = ("수리하면 근거로 서던 줄이 관측 절에서 빠진다 — 옮기는 글이 절의 경계를 바꾼다(닫히지 않은 코드 구획 "
+        "등). 그 글을 먼저 손으로 정리한다")
 ACTIONS = ("merge", "lift", "normalize", "demote")
 LABEL = {"merge": "관측 절 합치기", "lift": "링크 줄을 본문으로", "normalize": "줄 바로잡기",
          "demote": "출처 미확인으로 내리기", "hold": "보류"}
@@ -416,6 +418,15 @@ def _unit_map(old_body: str, new_body: str, actions: list[dict]) -> dict[str, li
     return out
 
 
+def _lost(old_body: str, new_body: str, actions: list[dict]) -> bool:
+    """수리가 손대지 않은 근거 줄이 고친 본문에서는 근거 줄로 읽히지 않는가. 옮긴 글이 Markdown 구획을 연 채로
+    끝나면(닫히지 않은 코드 펜스) 그 뒤의 관측 절이 통째로 코드가 된다 — 검증기에는 위반이 없어진 것으로
+    보이고, 서 있던 근거는 좌표와 중심성에서 조용히 빠진다. 단위의 글만 견주는 `_unit_map`은 이것을 못 본다."""
+    touched = Counter(row for a in actions if a["action"] in ("normalize", "demote") for row in a["old"].split("\n"))
+    kept = Counter(m.group(0) for m in evidence.lines(old_body)) - touched
+    return bool(kept - Counter(m.group(0) for m in evidence.lines(new_body)))
+
+
 def _unsafe(ctx: _Ctx, path: Path, node_id: str, old: bytes, new: bytes, grew: bool) -> str | None:
     """고친 바이트를 쓰면 안 되는 까닭 — 없으면 None."""
     if grew:
@@ -452,7 +463,8 @@ def _item(ctx: _Ctx, path: Path, demote: bool) -> dict | None:
             "actions": actions, "remaining": left, "rest": [], "units": {}}
     if new_body != body:
         new, units = data[:off] + new_body.encode("utf-8"), _unit_map(body, new_body, actions)
-        why = SPLIT if units is None else _unsafe(ctx, path, node_id, data, new, len(left) > len(errs))
+        why = (SPLIT if units is None else LOST if _lost(body, new_body, actions)
+               else _unsafe(ctx, path, node_id, data, new, len(left) > len(errs)))
         item.update({"reason": why, "remaining": errs} if why else {"new": new, "units": units})
     item["rest"] = _rest(ctx, body if item["new"] is None else new_body)      # 디스크에 남을 본문에서 잰다
     return item

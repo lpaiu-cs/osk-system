@@ -1497,6 +1497,16 @@ class RecheckCases:
                                        'problem': '없는 파일: claude/gone-conversation-9',
                                        'conversation': 'claude/gone-conversation-9', 'on_device': False}, by_line[absent]
             assert by_line[undated]['on_device'] and by_line[undated]['candidates'] == [], by_line[undated]
+            # Every candidate can be read. The open last turn, which a citation accepts and a read does not,
+            # is not listed.
+            for order in found:
+                for c in order.get('candidates', []):
+                    assert conversation_cite.read_turns(VAULT, [c['ref']])['turns'][0]['turn'] == c['turn'], c
+            closed = conversation_cite._load_cite_turns
+            def with_open_turn(*a, **k):
+                return closed(*a, **k) + [{'id': 'u9', 'user': 'an open question', 'agent': None, 'owner': SID}]
+            with mock.patch.object(conversation_cite, '_load_cite_turns', side_effect=with_open_turn):
+                assert [t['turn'] for t in conversation_cite.spoken_turns(VAULT, 'claude/' + SID)] == ['u1', 'u2', 'u3']
             # Past the cap the rest is counted, not shown.
             with mock.patch.object(eo, 'SHOWN', 1):
                 capped = {o['line']: o for o in eo.orders(VAULT, er.plan(VAULT))}[named]
@@ -1543,4 +1553,51 @@ class RecheckCases:
             clean, code = doctor.repair(VAULT)
             assert code == 0 and 'work_order' not in clean and 'remaining_instruction' not in clean, clean
             assert clean['counts']['remaining'] == 0 and not doctor.repair_orders_path(VAULT).exists()
+        """)
+
+    def test_doctor_repair_holds_a_note_whose_standing_evidence_would_leave_the_section(self):
+        # Text moved out of the observation section lands before it. If that text opens a Markdown block
+        # and does not close it (an unclosed code fence), the section heading and its good lines become
+        # code: the validator sees no violation any more, and the evidence is gone without a word. Such a
+        # repair is not written; the note is listed as held, and its lines keep their orders.
+        self.check_case("""
+            from osk import contract, core, doctor, evidence, evidence_orders as eo, evidence_repair as er, raw
+
+            DAY = '2026-11-09'
+            record = raw.record_path(VAULT, None, 'claude-a1111111' + '0' * 24)
+            raw.write_raw(VAULT, record, raw.round_block(1, 'the question', 'the gist', cited={
+                'harness': 'claude', 'conversation': 'conv-a', 'turn': '11111111-2222-3333-4444-555555555555',
+                'user_by': 'engine', 'user_sha256': core.sha256_bytes(b'the question'), 'turn_date': DAY}))
+            c1 = raw.coordinate(VAULT, record, 1, raw.Records(VAULT))
+            def path(title):
+                return VAULT.root / '00_Scope/W1' / (title + '.md')
+            def make(title, text):                   # content from before the write check existed
+                assert write.create_node(VAULT, title, title, 'Claim.', 'gpt-6-astra', space='00_Scope/W1')['ok']
+                data = path(title).read_bytes()
+                path(title).write_bytes(data[:contract.body_offset(data)] + text.encode('utf-8'))
+            def fit(title):
+                return [m.group(0) for m in evidence.lines(contract.parse(path(title)).body)]
+            good = f'- {DAY} · `{c1}` · 지지 — fine'
+            lost = f'- {DAY} · `deadbeef#1` · 지지 — lost record'
+            make('FenceOpen', f'Claim.\\n\\n# 관측\\n\\n{good}\\n\\n~~~python\\nprint(1)\\n')
+            make('FenceShut', f'Claim.\\n\\n# 관측\\n\\n{good}\\n{lost}\\n\\n~~~python\\nprint(1)\\n~~~\\n')
+            frozen = path('FenceOpen').read_bytes()
+            assert fit('FenceOpen') == [good] and fit('FenceShut') == [good, lost]
+
+            items = {it['path'].rsplit('/', 1)[-1]: it for it in er.plan(VAULT, demote=True)}
+            held = items['FenceOpen.md']
+            assert held['new'] is None and held['reason'] == er.LOST and len(held['remaining']) == 2, held
+            assert items['FenceShut.md']['new'] is not None and not items['FenceShut.md']['remaining']
+            assert doctor.repair(VAULT, demote=True)[1] == 2
+            done, code = doctor.repair(VAULT, demote=True)
+            assert code == 0 and done['applied']['nodes'] == 1 and done['applied']['hold'] == 1, done
+            # The open fence stayed where it was, and so did the evidence line above it.
+            assert path('FenceOpen').read_bytes() == frozen and fit('FenceOpen') == [good]
+            assert done['work_order']['kinds'] == {'rewrite': 1, 'held': 1}, done['work_order']
+            text = doctor.repair_orders_path(VAULT).read_text(encoding='utf-8')
+            assert '쓰지 않은 까닭: ' + er.LOST in text and '~~~python' in text, text
+            # A closed block moves whole, the line without a source goes with it, and the good line stands.
+            assert fit('FenceShut') == [good], contract.parse(path('FenceShut')).body
+            moved = contract.parse(path('FenceShut')).body
+            assert moved.index(lost) < moved.index('~~~python\\nprint(1)\\n~~~') < moved.index('# 관측'), moved
         """)

@@ -229,8 +229,9 @@ candidates appear. It does three things:
 
 A note is listed as held, with the reason, and left as it is when the repair
 would change a heading that another note links or cites (`[[note#heading]]`),
-or would break up a list item and the rows under it in a way the engine cannot
-account for. Read that note and settle it with `update_node`.
+would break up a list item and the rows under it in a way the engine cannot
+account for, or would take lines that stand as evidence out of the section
+(text that opens a code block and does not close it does that when it moves). Read that note and settle it with `update_node`.
 
 What is left needs a source, and finding it is your work. Every run of
 `doctor --repair` writes a work order for it: `work_order.file` in the report
@@ -242,7 +243,7 @@ on this device.
 | Kind | What the line waits for | What you do |
 |---|---|---|
 | `outside` | A path that is not in the vault or in a mounted external root | If the file moved inside the vault, rewrite the line with its path now. If it belongs to another repository, ask the user where that repository is on this device. They declare it as an external root (`osk roots declare <alias> --note <text>`, then `osk roots mount <alias> <path>`; both are the user's own commands), and the next `doctor --repair` rewrites those lines itself. |
-| `conversation` | The line names a conversation (`<harness>/<id>`) or an original turn (`native:…`) | The work order lists the turns the user spoke on the line's date and the day before and after, read from the transcript on this device. Read a candidate with `read_cited(ref=<native:…>)`. Cite the turn that shows what the line says with `cite_round(conversation=…, turn=…)`, and rewrite the line with the `coordinate` and date in the reply. If no turn shows it, do not cite. If the transcript is not on this device, run the command on the device that has it. If it could not be read, the work order gives the reason, and the same reason stops `cite_round`: tell the user. |
+| `conversation` | The line names a conversation (`<harness>/<id>`) or an original turn (`native:…`) | The work order lists the turns the user spoke on the line's date and the day before and after, read from the transcript on this device. Only finished turns are listed: the open last turn of a conversation cannot be read, though `cite_round(quote=…)` can still cite it. Read a candidate with `read_cited(ref=<native:…>)`. Cite the turn that shows what the line says with `cite_round(conversation=…, turn=…)`, and rewrite the line with the `coordinate` and date in the reply. If no turn shows it, do not cite. If the transcript is not on this device, run the command on the device that has it. If it could not be read, the work order gives the reason, and the same reason stops `cite_round`: tell the user. |
 | `record` | A round coordinate whose record is not in the vault | Sync, then run the command again. If the record is nowhere, cite the turn again only if you know the conversation. |
 | `date` | The date differs from the date of the cited turn | `doctor --migrate` aligns it. |
 | `rewrite` | Any other line: the form is off or the coordinate does not resolve | Read the reason and rewrite the line in the form. A PR, issue, commit or web page takes a URL you opened and checked. A line that points at a note leaves the section; add the note as a `derived-from` edge. |
