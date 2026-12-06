@@ -522,6 +522,40 @@ def _epoch(row: dict) -> float | None:
         return None
 
 
+def _lines_from_end(stream, block: int = 1 << 16):
+    """A seekable binary stream's lines, last first."""
+    at, rest = stream.seek(0, os.SEEK_END), b""
+    while at:
+        step = min(block, at)
+        at -= step
+        stream.seek(at)
+        rest, *lines = (stream.read(step) + rest).split(b"\n")
+        yield from reversed(lines)
+    yield rest
+
+
+def claude_last_turn_at(path) -> float | None:
+    """When a Claude conversation last went on: the time of its last user or assistant row, or
+    of words the user sent while a turn ran, which no user row follows (`_queued`) — what the
+    parser reads as a turn's latest activity.
+    Claude Code rewrites a session file long after the last turn (#464). It appends rows
+    with no time (`cost-state`, `last-prompt`, `custom-title`) and the app's own notes with
+    one (`pr-link`, `frame-link`), so neither the file's mtime nor its last timed row says
+    when the conversation went quiet. None when the file holds no such row."""
+    with open(path, "rb") as stream:
+        for line in _lines_from_end(stream):
+            if b'"timestamp"' not in line:
+                continue
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if (isinstance(row, dict) and (row.get("type") in ("user", "assistant") or _queued(row, ()))
+                    and (at := _epoch(row)) is not None):
+                return at
+    return None
+
+
 def _queued(row: dict, delivered: set) -> str | None:
     """Words the user sent while the turn ran. Claude Code keeps them as a `queued_command`
     attachment and absorbs them into that turn: no user row follows. One delivered as its

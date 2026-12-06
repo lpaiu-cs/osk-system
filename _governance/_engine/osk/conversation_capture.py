@@ -19,7 +19,7 @@ from .vault import Vault
 SOFT, HARD = 9, 15
 
 
-ENDED_AFTER = 12 * 3600  # seconds without a transcript change: the conversation ended (Mechanism §9-4 3항)
+ENDED_AFTER = 12 * 3600  # seconds since the conversation last went on: it has ended (Mechanism §9-4 3항)
 
 
 SOURCE_LOST_AFTER = 7 * 86400  # seconds a native transcript stays missing before its cursor closes as lost (#244)
@@ -713,6 +713,18 @@ def source_clock(s: dict, missing: bool) -> bool:
     return True
 
 
+def _went_on_at(harness: str, path: str) -> float:
+    """When the conversation last went on. The file's mtime says so for every harness but
+    Claude Code, which rewrites a session file with no turn added (#464): a Claude file
+    changed within ENDED_AFTER is dated by its last turn row, and by its mtime only when it
+    holds none."""
+    changed = Path(path).stat().st_mtime
+    if harness == "claude" and time.time() - changed < ENDED_AFTER:
+        at = transcripts.claude_last_turn_at(path)
+        return changed if at is None else at
+    return changed
+
+
 def ended_source(vault: Vault, s: dict) -> str | None:
     """This device's transcript of a conversation that has gone quiet. A worker without
     the conversation reads its unreviewed turns there; a conversation still running keeps
@@ -720,7 +732,7 @@ def ended_source(vault: Vault, s: dict) -> str | None:
     try:
         path = locate_transcript(vault, s["harness"], s["conversation_id"],
                                   s.get("capture_path") or s["transcript_path"])
-        if path and time.time() - Path(path).stat().st_mtime >= ENDED_AFTER:
+        if path and time.time() - _went_on_at(s["harness"], path) >= ENDED_AFTER:
             return path
     except (OSError, ValueError):
         pass

@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 from unittest import mock
 
-from integration_cases.support import claude_round, evidenced, legacy_cursor, ROOT, stamped, TMP, VAULT
+from integration_cases.support import claude_round, evidenced, legacy_cursor, queued, ROOT, stamped, TMP, VAULT
 from osk import (integration as it, raw, scope_memory, write, nodefile, conversation_capture,  # noqa: E402
                  conversation_cite, conversation_review, conversation_state)  # noqa: E402
 
@@ -524,6 +524,59 @@ class ReviewCases:
         done = conversation_review.acknowledge(VAULT, "claude", sid, job["through"], "no_value", "ended fixture turns")
         self.assertEqual((done["reviewed_rounds"], done["pending"]), (5, False))
         self.assertNotIn(sid, [j["conversation_id"] for j in it.list_pending(VAULT, 100)["jobs"]])
+
+    def test_claude_file_rewritten_after_its_last_turn_has_still_ended(self):
+        # #464: Claude Code appends rows to a session file long after the last turn: some with no
+        # time, the app's own notes with one. On one device 388 of 402 transcripts were modified
+        # more than ENDED_AFTER after their last turn, and each rewrite kept the conversation's
+        # unreviewed turns from the daily run for another 12 hours.
+        now = time.time()
+        turn = stamped(claude_round(self.sid, 1), now - conversation_capture.ENDED_AFTER - 3600)
+        notes = stamped([{"type": "pr-link", "sessionId": self.sid}], now - 60) + [
+            # Longer than the block the file is read back in.
+            {"type": "last-prompt", "sessionId": self.sid, "leafUuid": "answer-1", "lastPrompt": "x" * 200_000},
+            {"type": "cost-state", "sessionId": self.sid}]
+        ended = lambda: conversation_capture.ended_source(VAULT, conversation_state.load_state(
+            VAULT, conversation_state.state_path(VAULT, "claude", self.sid), "claude", self.sid))
+        listed = lambda: self.sid in [j["conversation_id"] for j in it.list_pending(VAULT, 100)["jobs"]]
+        self.transcript(turn + notes)
+        self.assertTrue(self.capture()["ok"])
+        # The file was written just now; the conversation went quiet with its last turn.
+        self.assertEqual(ended(), str(self.path.resolve()))
+        self.assertTrue(listed())
+        # A turn within the window: the conversation is still going on.
+        self.transcript(turn + stamped(claude_round(self.sid, 2), now - 60) + notes)
+        self.assertIsNone(ended())
+        self.assertFalse(listed())
+        # Turn rows that carry no time are dated by the file.
+        self.transcript(claude_round(self.sid, 1) + claude_round(self.sid, 2) + notes)
+        self.assertIsNone(ended())
+        old = now - conversation_capture.ENDED_AFTER - 60
+        os.utime(self.path, (old, old))
+        self.assertEqual(ended(), str(self.path.resolve()))
+
+    def test_words_sent_into_a_running_claude_turn_keep_the_conversation_going(self):
+        # #464: the parser reads words the user sent while a turn ran as that turn's latest
+        # activity, and no user row follows them. The ended test dates the conversation by them
+        # too, or the daily run would take the turns of a conversation that is still going on.
+        now = time.time()
+        long_ago = now - conversation_capture.ENDED_AFTER - 3600
+        rows = (stamped(claude_round(self.sid, 1), long_ago)
+                + stamped(claude_round(self.sid, 2, finished=False), long_ago + 60))
+        ended = lambda: conversation_capture.ended_source(VAULT, conversation_state.load_state(
+            VAULT, conversation_state.state_path(VAULT, "claude", self.sid), "claude", self.sid))
+        listed = lambda: self.sid in [j["conversation_id"] for j in it.list_pending(VAULT, 100)["jobs"]]
+        self.transcript(rows)
+        self.assertTrue(self.capture()["ok"])
+        self.assertEqual(ended(), str(self.path.resolve()))
+        self.assertTrue(listed())
+        # The user's words, sent into the running turn a minute ago.
+        self.transcript(rows + stamped(queued(self.sid, "late", "one more thing"), now - 60))
+        self.assertIsNone(ended())
+        self.assertFalse(listed())
+        # A queued notice that is not the user's words moves nothing: the parser skips it too.
+        self.transcript(rows + stamped(queued(self.sid, "note", "task done", kind="task-notification"), now - 60))
+        self.assertEqual(ended(), str(self.path.resolve()))
 
     def test_complete_review_restarts_the_conversation_cadence(self):
         self.transcript(claude_round(self.sid, 1) + claude_round(self.sid, 2) + claude_round(self.sid, 3))
