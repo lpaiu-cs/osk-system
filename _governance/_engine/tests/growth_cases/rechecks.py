@@ -1484,6 +1484,13 @@ class RecheckCases:
             with mock.patch.object(conversation_cite, 'spoken_turns', return_value=unredacted):
                 seen = {x['line']: x for x in eo.orders(VAULT, er.plan(VAULT))}[named]['candidates'][0]['user']
             assert 'sk-' not in seen and 'FILTERED' in seen, seen
+            # A transcript that could not be read is not reported as absent: the reason is given.
+            with mock.patch.object(conversation_cite, 'spoken_turns', side_effect=ValueError('two files for this ID')):
+                blocked = eo.orders(VAULT, er.plan(VAULT))
+            unread = {x['line']: x for x in blocked}[named]
+            assert unread['on_device'] is None and unread['unread'] == 'two files for this ID', unread
+            shown = chr(10).join(eo.lines(VAULT, blocked, '2026-10-21'))
+            assert '원본을 읽지 못했다: two files for this ID' in shown and '원본이 이 기기에 없다' not in shown, shown
             # A line that names the turn has that turn alone. A conversation that is not here says so.
             assert by_line[exact]['exact'] and [c['ref'] for c in by_line[exact]['candidates']] == [ref('u1')]
             assert by_line[absent] == {'path': '00_Scope/W1/OrdersTalk.md', 'line': absent, 'kind': 'conversation',

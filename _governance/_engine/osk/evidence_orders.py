@@ -45,7 +45,8 @@ TODO = {
                      "`cite_round(conversation=<대화>, turn=<턴 ID>)`로 인용한다 — 후보에 없으면 그 턴의 사용자 발화 "
                      "일부를 `quote`로 준다. (3) 응답의 `observation_line`을 양식으로, 그 `coordinate`와 날짜로 줄을 "
                      "고친다. 줄이 적은 것을 보인 턴이 없으면 인용하지 않는다. 원본이 이 기기에 없는 대화는 그 대화를 "
-                     "한 기기에서 `osk doctor --repair`를 다시 실행한다."),
+                     "한 기기에서 `osk doctor --repair`를 다시 실행한다. 원본을 읽지 못한 대화는 그 까닭이 인용도 "
+                     "막는다 — 까닭을 사용자에게 알린다."),
     "record": ("좌표가 가리키는 인용 기록이나 라운드가 vault에 없다. 다른 기기에서 인용하고 아직 동기화되지 않았으면 "
                "동기화한 뒤 다시 잰다. 어디에도 없으면 그 좌표는 되살릴 수 없다 — 어느 대화의 어느 턴이었는지 알면 "
                "`cite_round`로 다시 인용해 받은 `coordinate`로 줄을 고치고, 모르면 그대로 둔다."),
@@ -85,7 +86,8 @@ def _candidate(turn: dict) -> dict:
 def _conversation(vault: Vault, order: dict, seen: dict) -> dict:
     """줄이 댄 대화에서 이 기기가 찾은 것 — 원본이 있는지(`on_device`), 사용자가 말한 턴의 수(`turns`), 인용할
     후보(`candidates`). 줄이 턴까지 댔으면 그 턴 하나가 후보이고(`exact`), 아니면 줄의 날짜 앞뒤 `NEAR`일의
-    턴이다 — 그날의 턴이 먼저이고, 그 안에서는 대화의 순서다. `seen`은 대화마다 한 번 읽은 턴이다."""
+    턴이다 — 그날의 턴이 먼저이고, 그 안에서는 대화의 순서다. 원본을 읽지 못했으면 있는지 없는지 말하지
+    않고 그 까닭을 싣는다(`unread`) — 같은 까닭이 인용도 막는다. `seen`은 대화마다 한 번 읽은 턴이다."""
     name = order["conversation"]
     if name not in seen:
         try:
@@ -93,8 +95,10 @@ def _conversation(vault: Vault, order: dict, seen: dict) -> dict:
         except (OSError, ValueError) as e:      # 받지 않는 대화 이름, 같은 ID의 원본 여럿, 읽히지 않는 원본
             seen[name] = str(e)
     turns = seen[name]
-    if not isinstance(turns, list):
-        return {"on_device": False, **({"why": turns} if turns else {})}
+    if isinstance(turns, str):
+        return {"on_device": None, "unread": turns}
+    if turns is None:
+        return {"on_device": False}
     day = _day(order["line"])
     named = [t for t in turns if t["turn"] == order.get("turn")]
     away = [(abs((at - day).days), t) for t in turns if day and (at := _day(t["turn_date"]))]
@@ -131,8 +135,10 @@ def _found(order: dict, listed: set) -> list[str]:
     """대화를 댄 줄 아래에 적는 것 — 원본이 있는지와 후보 턴. 같은 대화의 같은 후보는 한 번만 싣는다
     (`listed`) — 한 대화를 댄 줄이 여럿이면 후보가 줄마다 되풀이된다."""
     name = f"대화 `{order['conversation']}`"
+    if order.get("unread"):
+        return [f"  - {name} — 원본을 읽지 못했다: {order['unread']}"]
     if not order["on_device"]:
-        return [f"  - {name} — 원본이 이 기기에 없다" + (f"({order['why']})" if order.get("why") else "")]
+        return [f"  - {name} — 원본이 이 기기에 없다"]
     shown = order["candidates"]
     if order["exact"]:
         head = "줄이 댄 턴이 원본에 있다"
