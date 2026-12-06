@@ -27,7 +27,9 @@
 이행(`evidence_migration.heading_plan`)과 같은 규칙이다.
 
 출처를 찾아야 하는 줄(대화를 다시 인용하거나 URL을 확인해야 하는 줄)은 여기서 고치지 않고 남은 것으로
-보고한다. 날짜만 어긋난 줄은 `doctor --migrate`의 날짜 맞춤이 맡는다.
+보고한다. 남는 것마다 무엇을 기다리는지는 모양만으로 가른다(`rest`의 `kind`) — 이름으로 댄 대화, vault에
+없는 인용 기록, 어디에도 없는 경로, 어긋난 날짜, 가운데 남은 절, 그 밖. 줄마다 할 일은 그 종류를 받아
+`evidence_orders`가 지시서로 낸다. 날짜만 어긋난 줄은 `doctor --migrate`의 날짜 맞춤이 맡는다.
 
 쓰기는 이행과 같은 규율이다(`evidence_migration`): 잠금 안에서 계획을 다시 세워 확인받은 대상과 견주고,
 전수 목록과 대상별 전후를 `_ledger/migration/`에 먼저 남긴다. frontmatter와 수정시간은 그대로다. 본문이
@@ -40,8 +42,8 @@ from collections import Counter
 from pathlib import Path
 from typing import NamedTuple
 
-from . import (approvals, contract, core, distillation_store, evidence, evidence_migration as em, graph, prose, raw,
-               rechecks, roots, topology, validate)
+from . import (approvals, contract, core, distillation_store, evidence, evidence_migration as em, graph,
+               harness as adapters, prose, raw, rechecks, roots, topology, validate)
 from .core import posix_rel, sha256_bytes
 from .vault import Vault
 
@@ -61,6 +63,11 @@ _LINK_LINE = re.compile(r"^- \[\[[^\[\]]+\]\][ \t]*$")
 _LOOSE = re.compile(r"^- (\d{4}-\d{2}-\d{2}) · (.+?) · (\S+) — (\S.*)$")
 NEUTRAL = "조건"       # 지지도 반례도 아닌 입장 — 중심성에 0으로 든다(`topology.OBSERVATION_SIGN`)
 _TICK = re.compile(r"`([^`]+)`")
+# 줄이 이름으로 댄 대화 — 원본 턴의 좌표(`raw.native_ref`)이거나 훅이 보이는 `<하네스>/<대화 ID>`다. 뒤쪽은
+# 경로와 모양이 겹치므로 더 이어지는 경로(`/`·확장자)는 받지 않는다.
+_NATIVE = re.compile(r"native:(?P<harness>[a-z]+):(?P<sid>[A-Za-z0-9_.-]+):(?P<turn>[^\s`]+)")
+_NAMED = re.compile(r"(?<![\w./-])(?P<harness>" + "|".join(map(re.escape, adapters.NAMES))
+                    + r")/(?P<sid>[A-Za-z0-9_-]{8,160})(?![\w./-])")
 
 
 class _Ctx(NamedTuple):
@@ -296,16 +303,53 @@ def _normalize(ctx: _Ctx, body: str) -> tuple[str, list[dict]]:
     return (head + "\n".join(out) if actions else body), actions
 
 
-def _outside(ctx: _Ctx, body: str) -> int:
-    """vault에도 선언된 외부 루트에도 없는 경로를 좌표 칸에 적은 줄의 수 — 그 저장소를 외부 루트로 선언하면
+def _outside_paths(ctx: _Ctx, line: str) -> list[str]:
+    """좌표 칸에 적힌, vault에도 이 기기에 놓인 외부 루트에도 없는 경로 — 그 저장소를 외부 루트로 올리면
     바로잡기가 별칭 좌표로 고친다. 선언과 위치는 사용자만 적는다(`osk roots`)."""
-    n = 0
-    for line, _m in evidence.scan(body):
-        loose = _LOOSE.match(line) if _problem(ctx, line) else None
-        tokens = _TICK.findall(loose.group(2)) if loose else []
-        n += any(evidence.kind(t) == "path" and not _in_vault(ctx, t.split("#", 1)[0].strip())
-                 and _coordinate(ctx, t) is None for t in tokens)
-    return n
+    loose = _LOOSE.match(line)
+    return [t for t in (_TICK.findall(loose.group(2)) if loose else [])
+            if evidence.kind(t) == "path" and not _in_vault(ctx, t.split("#", 1)[0].strip())
+            and _coordinate(ctx, t) is None]
+
+
+def _why(ctx: _Ctx, group: list[str]) -> str | None:
+    """단위가 근거로 설 수 없는 까닭 — 관측 절에 설 수 있는 단위는 근거로 서는 한 줄뿐이다."""
+    if not group[0].strip():
+        return None
+    return MALFORMED if len(group) > 1 else _problem(ctx, group[0].rstrip("\r"))
+
+
+def _kind(ctx: _Ctx, line: str) -> dict:
+    """근거로 설 수 없는 단위가 무엇을 기다리는가 — 모양만으로 가른다. 이 기기에서 찾을 수 있는 것(대화의
+    원본, 그 날짜의 턴)은 지시서가 채운다(`evidence_orders`)."""
+    if m := _NATIVE.search(line):
+        return {"kind": "conversation", "conversation": f"{m['harness']}/{m['sid']}",
+                "turn": m["turn"].rstrip(".,;:)")}
+    if m := _NAMED.search(line):
+        return {"kind": "conversation", "conversation": f"{m['harness']}/{m['sid']}"}
+    fit = evidence.LINE.match(line)
+    if fit and evidence.kind(fit.group(2)) == "round":
+        return {"kind": "record"}
+    paths = _outside_paths(ctx, line)
+    return {"kind": "outside", "paths": paths} if paths else {"kind": "rewrite"}
+
+
+def _rest(ctx: _Ctx, body: str) -> list[dict]:
+    """이 본문에 남는 위반마다 글(`line`)·까닭(`problem`)·기다리는 것(`kind`). 검증기가 세는 것을 증류의
+    단위로 묶은 것이다 — 여러 행인 단위는 하나로, 가운데 남은 관측 절은 절마다 하나로 싣는다."""
+    out = [{"kind": "section", "line": body[off:end].split("\n", 1)[0].rstrip("\r"), "problem": em.NOT_AT_END}
+           for off, end in _stray_sections(body)]
+    parts = _section(body)
+    for group in _groups(parts[2]) if parts else []:
+        line = " ".join(row.strip() for row in group)
+        fit = evidence.LINE.match(line) if len(group) == 1 else None
+        why, late = _why(ctx, group), None
+        if fit and why is None:
+            late = evidence.check_date(ctx.vault, fit.group(1), fit.group(2), ctx.records)
+        if why or late:
+            out.append({"line": _text(group), "problem": why or late,
+                        **({"kind": "date"} if late else _kind(ctx, line))})
+    return out
 
 
 def _unsourced(head: str, groups: list[list[str]]) -> str:
@@ -324,8 +368,7 @@ def _demote(ctx: _Ctx, body: str) -> tuple[str, list[dict]]:
     head, head_line, lines = parts
     kept, gone, actions = [head_line], [], []
     for group in _groups(lines):
-        # 관측 절에 설 수 있는 단위는 근거로 서는 한 줄뿐이다 — 그 밖의 단위는 딸린 행까지 단위째 내린다
-        why = None if not group[0].strip() else MALFORMED if len(group) > 1 else _problem(ctx, group[0].rstrip("\r"))
+        why = _why(ctx, group)      # 근거로 설 수 없는 단위는 딸린 행까지 단위째 내린다
         if why is None:
             kept.extend(group)
         else:
@@ -406,17 +449,19 @@ def _item(ctx: _Ctx, path: Path, demote: bool) -> dict | None:
     new_body, actions = _repaired(ctx, body, demote)
     left = _errors(ctx, new_body)
     item = {"path": posix_rel(path, ctx.vault.root), "id": node_id, "before": sha256_bytes(data), "new": None,
-            "actions": actions, "remaining": left, "outside": _outside(ctx, new_body), "units": {}}
+            "actions": actions, "remaining": left, "rest": [], "units": {}}
     if new_body != body:
         new, units = data[:off] + new_body.encode("utf-8"), _unit_map(body, new_body, actions)
         why = SPLIT if units is None else _unsafe(ctx, path, node_id, data, new, len(left) > len(errs))
         item.update({"reason": why, "remaining": errs} if why else {"new": new, "units": units})
+    item["rest"] = _rest(ctx, body if item["new"] is None else new_body)      # 디스크에 남을 본문에서 잰다
     return item
 
 
 def plan(vault: Vault, demote: bool = False) -> list[dict]:
-    """관측 절에 위반이 있는 노드마다 고칠 것(`actions`)과 고친 뒤에도 남는 위반(`remaining`). `new`는
-    고친 바이트이고, 고칠 것이 없거나 쓰면 안 되면 None이다(`reason`). 읽기만 한다."""
+    """관측 절에 위반이 있는 노드마다 고칠 것(`actions`)과 고친 뒤에도 남는 위반 — 검증기의 문구
+    (`remaining`)와, 그것을 단위로 묶어 무엇을 기다리는지 가른 것(`rest`). `new`는 고친 바이트이고, 고칠
+    것이 없거나 쓰면 안 되면 None이다(`reason`). 읽기만 한다."""
     idx = graph.Index(vault)
     ctx = _Ctx(vault, idx, raw.Records(vault), roots.Roots(vault), em.cited_headings(idx))
     items = []
@@ -437,7 +482,7 @@ def counts(items: list[dict]) -> dict:
                     + sum(it["new"] is None and bool(it.get("reason")) for it in items),
             "remaining": sum(len(it["remaining"]) for it in items),
             "remaining_nodes": sum(bool(it["remaining"]) for it in items),
-            "outside": sum(it["outside"] for it in items)}
+            "outside": sum(r["kind"] == "outside" for it in items for r in it["rest"])}
 
 
 def targets(items: list[dict]) -> list[list[str]]:
