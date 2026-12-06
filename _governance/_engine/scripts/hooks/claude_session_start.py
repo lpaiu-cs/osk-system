@@ -740,10 +740,13 @@ def _health_notice(vault, host=None) -> tuple[str, str, object]:
     try:
         from osk import health_check
         screen = host is None or host.screen
-        agent, user = health_check.session_notice(vault, screen=screen)
-        if user:
-            health_check.mark_told(vault)
-        return agent, user, (None if screen else lambda: health_check.mark_told(vault))
+        agent, user, news = health_check.session_notice(vault, screen=screen)
+        if news is None:
+            return agent, user, None
+        if screen:      # 사용자 화면에 띄운다 — 지금 전한 그 실패를 알렸다고 적는다
+            health_check.mark_told(vault, news)
+            return agent, user, None
+        return agent, user, lambda: health_check.mark_told(vault, news)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         return f"[osk 점검 판독 진단 — {type(exc).__name__}: {exc}; 본 작업은 계속한다.]", "", None
 

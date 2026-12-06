@@ -14,6 +14,11 @@
 화면에는 실패의 내용이 바뀐 때에만 띄운다 — 당장 고칠 수 없는 실패를 세션마다 사람에게 되풀이하지 않는다.
 
 기록은 기기 로컬이고 작업 트리마다 따로다. 고치는 일은 여기서 하지 않는다.
+
+기록을 고쳐 쓰는 곳은 이 모듈뿐이고, 읽고 고쳐 쓰는 동안 잠금을 쥔다 — 하루 한 번의 점검은 십여 초가 걸리고
+그 사이 다른 세션이 `doctor --vault`로 새 결과를 남길 수 있다. 결과는 **재기 시작한 시각**으로 가린다: 더
+늦게 시작한 점검의 결과가 이미 있으면 먼저 시작해 늦게 끝난 결과는 버린다. 사용자에게 알렸다는 기록은
+**실제로 전한 실패**를 적는다 — 알림을 만든 뒤 결과가 바뀌었으면 새 실패는 아직 알리지 않은 것이다.
 """
 from __future__ import annotations
 
@@ -24,7 +29,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import core, update_health
+from . import conversation_state, core, update_health
 from .vault import Vault
 
 EVERY = 24 * 3600       # 하루 한 번 잰다 — 검증은 노드 2천여 개에 9초다
@@ -34,7 +39,9 @@ RETRY = 3600            # 재러 갔다가 결과를 남기지 못한 점검을 
 def _path(vault: Vault) -> Path:
     # worktree들은 git 디렉터리를 나눠 쓰지만 노드는 저마다다 — 결과도 작업 트리마다 둔다(`validate.auto_activate`)
     key = hashlib.sha256(str(vault.root).encode("utf-8")).hexdigest()[:16]
-    return core.local_lock_path(f"osk-health-{key}.json", vault.root)
+    # Git이 없는 vault에서는 `local_lock_path`가 `.lock`으로 끝나는 이름을 준다 — 기록과 그 잠금이 한 파일이 되지
+    # 않게 확장자를 정한다(`conversation_state.state_path`와 같다). 잠금은 같은 이름의 `.lock`이다.
+    return core.local_lock_path(f"osk-health-{key}.json", vault.root).with_suffix(".json")
 
 
 def _read(vault: Vault) -> dict:
@@ -49,12 +56,20 @@ def _write(vault: Vault, state: dict) -> None:
     core.atomic_write(_path(vault), json.dumps(state, ensure_ascii=False).encode("utf-8"))
 
 
-def record(vault: Vault, verdict: str, failures: dict[str, int], now: float | None = None) -> None:
-    """점검을 잰 쪽이 결과를 남긴다 — 검증기의 verdict와 실패한 검사마다의 건수. 사용자에게 무엇을 알렸는지
-    (`told`)는 실패가 이어지는 동안 그대로 둔다. 통과하면 지운다 — 나중에 같은 실패가 다시 생기면 새 소식이다."""
-    kept = {k: v for k, v in _read(vault).items() if not (k == "told" and verdict == "PASS")}
-    _write(vault, {**kept, "at": time.time() if now is None else now, "verdict": verdict,
-                   "failures": {name: n for name, n in sorted(failures.items()) if n}})
+def record(vault: Vault, verdict: str, failures: dict[str, int], started: float | None = None) -> bool:
+    """점검을 잰 쪽이 결과를 남긴다 — 검증기의 verdict와 실패한 검사마다의 건수. `started`는 그 점검을 재기
+    시작한 시각이다. 더 늦게 시작한 점검의 결과가 이미 남아 있으면 남기지 않고 False다 — 먼저 시작해 늦게
+    끝난 결과가 새 결과를 덮지 않는다. 사용자에게 무엇을 알렸는지(`told`)는 실패가 이어지는 동안 그대로
+    둔다. 통과하면 지운다 — 나중에 같은 실패가 다시 생기면 새 소식이다."""
+    started = time.time() if started is None else started
+    with conversation_state.locked_path(_path(vault)):
+        state = _read(vault)
+        if isinstance(state.get("at"), (int, float)) and state["at"] > started:
+            return False
+        kept = {k: v for k, v in state.items() if not (k == "told" and verdict == "PASS")}
+        _write(vault, {**kept, "at": started, "verdict": verdict,
+                       "failures": {name: n for name, n in sorted(failures.items()) if n}})
+    return True
 
 
 def due(state: dict, now: float | None = None) -> bool:
@@ -71,15 +86,15 @@ def refresh(vault: Vault, now: float | None = None) -> bool:
     vault에 설치된 엔진의 `doctor --health checks`다(`update_health.measure`) — 검증기는 표면의 도구 목록을
     받아야 하고, 그것은 표면에서 시작한 프로세스만 안다. 받지 못한 점검은 남기지 않고 한 시간 뒤에 다시 잰다."""
     now = time.time() if now is None else now
-    state = _read(vault)
-    if not due(state, now):
-        return False
-    _write(vault, {**state, "asked": now})      # 먼저 적어 겹친 작업이 다시 재지 않게 한다
-    rep = update_health.measure(vault, migrations=False)
+    with conversation_state.locked_path(_path(vault)):
+        state = _read(vault)
+        if not due(state, now):
+            return False
+        _write(vault, {**state, "asked": now})      # 먼저 적어 겹친 작업이 다시 재지 않게 한다
+    rep = update_health.measure(vault, migrations=False)        # 십여 초 — 잠금 밖에서 잰다
     if "error" in rep:
         return False
-    record(vault, rep["verdict"], {name: len(errs) for name, errs in rep["failures"].items()}, now)
-    return True
+    return record(vault, rep["verdict"], {name: len(errs) for name, errs in rep["failures"].items()}, now)
 
 
 def _failing(vault: Vault) -> dict | None:
@@ -96,13 +111,14 @@ def _said(state: dict) -> tuple[str, str]:
     return parts, when
 
 
-def session_notice(vault: Vault, screen: bool = True) -> tuple[str, str]:
-    """(에이전트 문맥, 사용자 화면) — 지난 점검이 실패였으면 세션마다 에이전트에게 싣는다. 사용자에게는 실패의
-    내용이 지난번 알린 것과 다를 때만 알린다(`told`) — 화면이 있는 호스트는 사용자 화면에, 없는 호스트
-    (`screen=False`)는 에이전트가 한 줄로 전하게 한다. 알렸으면 `mark_told`로 적는다. 읽기만 한다."""
+def session_notice(vault: Vault, screen: bool = True) -> tuple[str, str, dict | None]:
+    """(에이전트 문맥, 사용자 화면, 사용자에게 새로 알리는 실패) — 지난 점검이 실패였으면 세션마다
+    에이전트에게 싣는다. 사용자에게는 실패의 내용이 지난번 알린 것과 다를 때만 알린다(`told`) — 화면이 있는
+    호스트는 사용자 화면에, 없는 호스트(`screen=False`)는 에이전트가 한 줄로 전하게 한다. 셋째 값은 그때
+    알리는 실패이고(알릴 것이 없으면 None), 실제로 전했으면 그 값을 `mark_told`에 넘긴다. 읽기만 한다."""
     state = _failing(vault)
     if state is None:
-        return "", ""
+        return "", "", None
     parts, when = _said(state)
     total = sum(state["failures"].values())
     news = state.get("told") != state["failures"]
@@ -114,14 +130,18 @@ def session_notice(vault: Vault, screen: bool = True) -> tuple[str, str]:
              f"`{vault.root / 'docs' / 'OPERATE-AGENT.md'}`의 Check the vault 절이다 — `doctor --vault`로 지금 "
              "상태를 보고, 관측 절(`근거 절`) 위반은 `doctor --repair`가 먼저다. 사용자가 요청할 때만 고친다. "
              "본 작업은 계속한다.")
-    return agent, (user if screen else "")
+    return agent, (user if screen else ""), (dict(state["failures"]) if news else None)
 
 
-def mark_told(vault: Vault) -> None:
-    """지금의 실패를 사용자에게 알렸다고 적는다 — 같은 실패는 다시 사용자에게 알리지 않는다."""
-    state = _failing(vault)
-    if state is not None and state.get("told") != state["failures"]:
-        _write(vault, {**state, "told": state["failures"]})
+def mark_told(vault: Vault, failures: dict) -> None:
+    """그 실패를 사용자에게 알렸다고 적는다 — 같은 실패는 다시 사용자에게 알리지 않는다. `failures`는
+    알림이 실제로 전한 것이다(`session_notice`의 셋째 값): 알림을 만든 뒤 점검 결과가 바뀌었으면 지금의
+    실패는 그것과 다르므로 다음 세션에 알린다. 그 사이 점검이 통과했으면 적지 않는다 — 통과 뒤의 실패는
+    같은 것이어도 새 소식이다."""
+    with conversation_state.locked_path(_path(vault)):
+        state = _read(vault)
+        if state.get("verdict") == "FAIL" and state.get("told") != failures:
+            _write(vault, {**state, "told": failures})
 
 
 def surface(vault: Vault) -> dict | None:

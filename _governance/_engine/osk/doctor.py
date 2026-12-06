@@ -641,8 +641,9 @@ def _hub_summaries(vault: Vault) -> list[dict]:
 def _checked(vault: Vault, read_tools) -> dict:
     """검증을 돌리고 그 결과를 이 기기에 남긴다(`health_check.record`). 세션 시작의 점검 알림이 그 기록을
     읽으므로, 고친 뒤 `doctor --vault`를 돌리면 알림이 그 자리에서 사라진다."""
+    started = time.time()       # 결과는 재기 시작한 시각으로 가린다 — 늦게 끝난 옛 점검이 이것을 덮지 않는다
     rep = validate.run(vault, read_tools)
-    health_check.record(vault, rep["verdict"], rep["fail_counts"])
+    health_check.record(vault, rep["verdict"], rep["fail_counts"], started)
     return rep
 
 
