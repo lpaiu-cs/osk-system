@@ -5,7 +5,7 @@
  },
  "totals": {
   "upward_imports": 0,
-  "lazy_imports": 22,
+  "lazy_imports": 21,
   "two_module_cycles": 0,
   "tangled_modules": 0,
   "private_access": 0,
@@ -31,7 +31,7 @@
   "osk.services": 2,
   "osk.setup": 1,
   "osk.transcripts": 1,
-  "osk.validate": 5,
+  "osk.validate": 4,
   "osk.worker_process": 3
  },
  "two_module_cycles": [],

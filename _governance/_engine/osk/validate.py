@@ -13,6 +13,7 @@ import ast
 import hashlib, json, re
 from pathlib import Path
 from types import SimpleNamespace
+from typing import NamedTuple
 
 from .core import (CASE_RE, RID_RE, ID_RE, ledger_read, ledger_append, ledger_damage, ledger_anchor_index,
                    resolve_one)
@@ -402,29 +403,9 @@ LEFTOVER = "derived-from에 비노드 대상"
 def evidence_errors(vault: Vault, text: str, derived, idx: "graph.Index | None" = None, records=None,
                     external=None) -> list[str]:
     """노드 끝 관측 절의 줄마다 형식과 좌표의 해석, 그리고 `derived-from`에 남은 비노드
-    대상(Mechanism §6-1 4항). `text`는 본문, `derived`는 frontmatter의 `derived-from` 값이다."""
-    from .rechecks import EVIDENCE, OBSERVATION, evidence_span
-    span = evidence_span(text)
-    errs = []
-    # 관측 절이 아닌 자리의 절 제목 — 노드 끝 절의 앞에 남은 옛 `## 근거`도 그렇다(그 줄들은 관측이
-    # 아니게 된다). 본문 맨 앞의 `# 관측`은 노드 제목이다(evidence_span) — 세지 않는다.
-    heads = [o for o, line, c, code, _ in contract.md_lines(text)
-             if not code and c == line.rstrip("\r").expandtabs(4) and (span is None or o != span[0])
-             and (re.match(r"^ {0,3}#[ \t]+" + OBSERVATION + r"[ \t#]*$", c) and text[:o].strip()
-                  or re.match(r"^ {0,3}##[ \t]+" + EVIDENCE + r"[ \t#]*$", c))]
-    if heads:
-        errs.append("관측 절이 노드 끝에 있지 않다")
-    if span is not None:
-        records = records or raw.Records(vault)
-        for line, m in evidence.scan(text):
-            if not m:
-                errs.append(f"형식이 다른 관측 줄: {line[:60]}")
-                continue
-            problem = evidence.check(vault, m.group(2), idx, records, external)
-            if not problem:
-                problem = evidence.check_date(vault, m.group(1), m.group(2), records)
-            if problem:
-                errs.append(problem)
+    대상(Mechanism §6-1 4항). `text`는 본문, `derived`는 frontmatter의 `derived-from` 값이다.
+    절의 판정은 쓰기 검사와 같은 것이다(`evidence.violations`)."""
+    errs = [v.text for v in evidence.violations(vault, text, idx, records, external)]
     left = evidence.leftovers(derived, idx)
     if left:
         errs.append(f"{LEFTOVER} {len(left)}개가 남아 있다 — 관측 절로 옮긴다")
@@ -462,6 +443,36 @@ def validator_active(vault: Vault, rule: str) -> bool:
 
 
 RULES = ("cluster-overview", "evidence-section")
+
+
+class Cover(NamedTuple):
+    """켜지는 규칙의 위반 한 종류가 새로 들어오지 않게 하는 길과, 이미 있는 것을 고치는 길."""
+    write: str          # 새 위반을 쓰기가 어떻게 다루는가 — reject(거부) · fix(고쳐 적는다) · save(받고 보고한다)
+    repair: str         # 이미 있는 위반을 고치는 길
+    norm: str = ""      # `save`인 까닭 — 그 저장을 요구하는 조문
+
+
+# 켜지는 규칙(`RULES`)의 위반 종류마다 한 행. 규칙이 켜지면 그 위반은 verdict를 FAIL로 만든다 — 새 위반을
+# 막는 쓰기 검사와 이미 있는 위반을 고치는 길이 없으면 받는 쪽은 FAIL을 풀 길이 없다. 관측 절 규칙은 쓰기
+# 검사보다 보름 먼저 켜졌고(2026-11-01 · 11-16) 고치는 길은 한 달 뒤에 왔다. 새 규칙과 새 위반 종류는 이
+# 표의 행과 함께 들어온다 — 구조 시험이 표와 실제 쓰기를 견준다(`tests/growth_cases/rechecks.py`의 rule cover).
+#
+# `cluster-overview`의 `unreachable`은 새 노드에 한해서다: 쓰기가 새 노드를 허브에 건다(`write`의 자리 걸기).
+# 허브 본문에서 Link를 지우는 쓰기는 막지 않는다 — 군집을 다시 짜는 중간 상태이고, 조직 검토가 잇는다.
+COVER = {
+    "cluster-overview": {
+        "hub": Cover("reject", "조직 검토(`organization plan --scope <scope>`)"),
+        "unreachable": Cover("fix", "조직 검토(`organization plan --scope <scope>`)"),
+    },
+    "evidence-section": {
+        "section": Cover("reject", "`osk doctor --repair`"),
+        "form": Cover("reject", "`osk doctor --repair`"),
+        "node": Cover("reject", "`osk doctor --repair`의 수리 지시서"),
+        "reference": Cover("save", "`osk doctor --repair`의 수리 지시서", "Mechanism §9-4 1항"),
+        "date": Cover("fix", "`osk doctor --migrate`"),
+        "leftover": Cover("reject", "`osk doctor --migrate`"),
+    },
+}
 AUTO_REASON = "위반 0 — 자동 활성화"
 AUTO_EVERY = 24 * 3600      # 근거 절 검사는 노드 2천여 개에 8초 — 하루 한 번만 잰다
 

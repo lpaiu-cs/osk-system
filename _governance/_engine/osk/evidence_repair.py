@@ -43,7 +43,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from . import (approvals, contract, core, distillation_store, evidence, evidence_migration as em, graph,
-               harness as adapters, prose, raw, rechecks, roots, topology, validate)
+               harness as adapters, prose, raw, rechecks, roots, topology)
 from .core import posix_rel, sha256_bytes
 from .vault import Vault
 
@@ -395,7 +395,7 @@ def _repaired(ctx: _Ctx, body: str, demote: bool) -> tuple[str, list[dict]]:
 
 def _errors(ctx: _Ctx, body: str) -> list[str]:
     """검증기가 이 본문의 관측 절에서 잡는 위반 — `derived-from`의 잔재는 이행(`--migrate`)의 일이라 뺀다."""
-    return validate.evidence_errors(ctx.vault, body, None, ctx.idx, ctx.records, ctx.external)
+    return [v.text for v in evidence.violations(ctx.vault, body, ctx.idx, ctx.records, ctx.external)]
 
 
 def _unit_map(old_body: str, new_body: str, actions: list[dict]) -> dict[str, list[str]] | None:
