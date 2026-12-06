@@ -229,25 +229,38 @@ candidates appear. It does three things:
 
 A note is listed as held, with the reason, and left as it is when the repair
 would change a heading that another note links or cites (`[[note#heading]]`),
-or would break up a list item and the rows under it in a way the engine cannot
-account for. Read that note and settle it with `update_node`.
+would break up a list item and the rows under it in a way the engine cannot
+account for, or would take lines that stand as evidence out of the section
+(text that opens a code block and does not close it does that when it moves). Read that note and settle it with `update_node`.
 
-What is left needs a source: read `remaining_instruction` in the report.
+What is left needs a source, and finding it is your work. Every run of
+`doctor --repair` writes a work order for it: `work_order.file` in the report
+(`.osk/evidence-repair-orders.md`). It lists each line that is left, with the
+reason, under the kind of thing the line waits for; `work_order.kinds` has the
+counts. It describes the notes as they are after the machine repair. It stays
+on this device.
 
-1. If it says lines point at paths outside the vault and the user knows the
-   repository, ask them to declare it as an external root (`osk roots declare
-   <alias> --note <text>`, then `osk roots mount <alias> <path>`; both are the
-   user's own commands) and run `doctor --repair` again.
-2. For the other lines, find the source and rewrite the line with
-   `update_node`: a conversation turn through `cite_round`, which gives the
-   coordinate; a file as a vault path or alias coordinate; a web page as a URL
-   you checked.
-3. For lines whose source cannot be found, `doctor --repair unsourced` (the
-   same two steps) moves them out of the observation section into a body
-   section, `## 출처 미확인 관측`. The words stay; they stop counting as
-   evidence. Say this to the user before the yes. An observation section left
-   in the middle with prose in it is the one thing it leaves: read that note
-   and settle it with `update_node`.
+| Kind | What the line waits for | What you do |
+|---|---|---|
+| `outside` | A path that is not in the vault or in a mounted external root | If the file moved inside the vault, rewrite the line with its path now. If it belongs to another repository, ask the user where that repository is on this device. They declare it as an external root (`osk roots declare <alias> --note <text>`, then `osk roots mount <alias> <path>`; both are the user's own commands), and the next `doctor --repair` rewrites those lines itself. |
+| `conversation` | The line names a conversation (`<harness>/<id>`) or an original turn (`native:…`) | The work order lists the turns the user spoke on the line's date and the day before and after, read from the transcript on this device. Only finished turns are listed: the open last turn of a conversation cannot be read, though `cite_round(quote=…)` can still cite it. Read a candidate with `read_cited(ref=<native:…>)`. Cite the turn that shows what the line says with `cite_round(conversation=…, turn=…)`, and rewrite the line with the `coordinate` and date in the reply. If no turn shows it, do not cite. If the transcript is not on this device, run the command on the device that has it. If it could not be read, the work order gives the reason, and the same reason stops `cite_round`: tell the user. |
+| `record` | A round coordinate whose record is not in the vault | Sync, then run the command again. If the record is nowhere, cite the turn again only if you know the conversation. |
+| `date` | The date differs from the date of the cited turn | `doctor --migrate` aligns it. |
+| `rewrite` | Any other line: the form is off or the coordinate does not resolve | Read the reason and rewrite the line in the form. A PR, issue, commit or web page takes a URL you opened and checked. A line that points at a note leaves the section; add the note as a `derived-from` edge. |
+| `section` | An observation section left in the middle, with prose in it | Read the note, move what is an observation into the section at the end, and rename the heading of what stays. |
+| `held` | A note the repair did not write | Read the reason and settle the note yourself. |
+
+Rewrite one line at a time: `update_node(name=<note title>, old_text=<the
+line as the work order shows it>, new_text=<the new line>)`. Do not invent a
+source. A line stays as it is unless you found a source that shows what it
+says. After your edits run `doctor --repair` again: it writes a new work
+order, and removes the file when nothing is left.
+
+Tell the user which lines are still there and why. After their yes, `doctor
+--repair unsourced` (the same two steps) moves those lines out of the
+observation section into a body section, `## 출처 미확인 관측`. The words
+stay; they stop counting as evidence. It leaves the kinds `date`, `section`
+and `held`, which are not about a missing source.
 
 `doctor --migrate` is two steps, like the update. The first run prints, for
 each migration, every record or note it would move or edit, and exits with code 2. Explain

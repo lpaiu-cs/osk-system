@@ -58,6 +58,12 @@ def _clip(text: str) -> str:
     return text if len(text) <= WIDTH else text[:WIDTH].rstrip() + "…"
 
 
+def shown(user: str) -> str:
+    """사용자 발화 하나가 보인 것 — 하네스의 알림과 표지를 걷고 `WIDTH`자 안팎으로 자른 글. 알림뿐이면 빈
+    글이다. 인용할 턴의 후보를 보이는 쪽(`evidence_orders`)이 쓴다."""
+    return _seen(raw.round_block(1, user, ""))
+
+
 def _git(vault: Vault, *args: str) -> str | None:
     try:
         r = subprocess.run(["git", "-C", str(vault.root), *args], capture_output=True, text=True,

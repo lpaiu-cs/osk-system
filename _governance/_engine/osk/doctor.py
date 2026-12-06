@@ -28,7 +28,8 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
-from . import (contract, core, evictions, evidence_migration as em, evidence_repair as er, growth_daily, node_checks,
+from . import (contract, core, evictions, evidence_migration as em, evidence_orders as eo, evidence_repair as er,
+               growth_daily, node_checks,
                placement, raw,
                rechecks, response_growth, scope_memory, search_vectors, validate, conversation_capture,
                conversation_state)
@@ -435,12 +436,13 @@ def migrate(vault: Vault) -> tuple[dict, int]:
 REPAIR_TICKET = "osk-doctor-repair-confirmation.json"
 REPAIR_FIX = ("`osk doctor --repair`가 기계로 고칠 수 있는 것을 고친다 — 첫 실행은 계획만 보이고, 확인 뒤 1시간 안의 "
               "같은 실행이 적용한다")
-REPAIR_REST = ("남는 줄은 출처를 찾아 관측 절에 형식대로 다시 적는다 — 대화는 cite_round가 주는 coordinate, 그 밖은 "
-               "vault 경로·외부 루트의 별칭 좌표·확인한 URL이다. 찾지 못한 줄은 `osk doctor --repair unsourced`가 "
+REPAIR_REST = ("남는 줄은 출처를 찾아 관측 절에 형식대로 다시 적는다 — `osk doctor --repair`가 줄마다 할 일을 "
+               "지시서(`.osk/evidence-repair-orders.md`)로 낸다. 찾지 못한 줄은 `osk doctor --repair unsourced`가 "
                "본문의 `## 출처 미확인 관측` 절로 옮긴다 — 글은 남고 근거에서만 빠진다")
-REPAIR_OUTSIDE = ("좌표 칸에 vault 밖의 경로를 적은 줄이 {n}개다 — 외부 저장소의 파일이면, 사용자가 그 저장소를 "
-                  "`osk roots declare <별칭> --note <설명>`과 `osk roots mount <별칭> <위치>`로 외부 루트에 올린 뒤의 "
-                  "`--repair`가 별칭 좌표로 바로잡는다")
+REPAIR_ORDERS = ("남는 것마다 할 일은 지시서(`work_order.file`)에 있다 — 종류(`work_order.kinds`)마다 길이 다르고, "
+                 "대화를 댄 줄에는 인용할 후보 턴이 실려 있다. 지시서대로 출처를 찾아 줄을 고친 뒤 이 명령을 다시 "
+                 "실행한다. 출처를 찾지 못한 줄은 사용자에게 알린 뒤 `osk doctor --repair unsourced`로 내린다 — 글은 "
+                 "본문의 `## 출처 미확인 관측` 절에 남고 근거에서만 빠진다.")
 REPAIR_INSTRUCTION = ("여기서 멈추고 사용자에게 고칠 노드와 줄을 설명한 뒤 명시적 확인을 받는다 — 줄마다의 전후는 "
                       "`plan_file`에 있다. 확인 뒤 같은 명령을 1시간 안에 한 번 다시 실행하면 적용한다. 계획이 그 사이 "
                       "달라지면 새 확인을 요구한다.")
@@ -451,26 +453,41 @@ def repair_plan_path(vault: Vault) -> Path:
     return vault.root / ".osk" / "evidence-repair-plan.md"
 
 
-def _repair_report(items: list[dict], demote: bool) -> dict:
-    """수리 계획의 보고 — 수, 노드마다 한 줄, 남는 위반에 할 일."""
-    c = er.counts(items)
-    rest = ([REPAIR_REST] if c["remaining"] else []) + (
-        [REPAIR_OUTSIDE.format(n=c["outside"])] if c["outside"] else [])
+def repair_orders_path(vault: Vault) -> Path:
+    """남는 줄의 수리 지시서 — 이 기기의 원본 대화에서 찾은 것이 실리므로 이 기기의 `.osk/`에만 둔다."""
+    return vault.root / ".osk" / "evidence-repair-orders.md"
+
+
+def _work_order(vault: Vault, items: list[dict], demote: bool) -> dict:
+    """남는 것마다의 지시서를 적고 보고에 실을 것을 낸다. 남는 것이 없으면 옛 지시서를 지운다 — 다 고친 뒤에
+    남은 파일을 다시 따르지 않게 한다."""
+    found, path = eo.orders(vault, items), repair_orders_path(vault)
+    if not found:
+        path.unlink(missing_ok=True)
+        return {}
+    core.atomic_write(path, "\n".join(eo.lines(vault, found, core.now_kst()[:10], demote)).encode("utf-8"))
+    return {"work_order": {"file": core.posix_rel(path, vault.root), "kinds": eo.kinds(found)},
+            "remaining_instruction": REPAIR_ORDERS}
+
+
+def _repair_report(vault: Vault, items: list[dict], demote: bool) -> dict:
+    """수리 계획의 보고 — 수, 노드마다 한 줄, 남는 것에 할 일(지시서)."""
     nodes = [{"path": it["path"], "actions": dict(Counter(a["action"] for a in it["actions"])),
               "remaining": len(it["remaining"]), **({"held": it["reason"]} if it.get("reason") else {})}
              for it in items]
-    return {"mode": "unsourced" if demote else "mechanical", "counts": c, "nodes": nodes,
-            **({"remaining_instruction": ". ".join(rest) + "."} if rest else {})}
+    return {"mode": "unsourced" if demote else "mechanical", "counts": er.counts(items), "nodes": nodes,
+            **_work_order(vault, items, demote)}
 
 
 def repair(vault: Vault, demote: bool = False) -> tuple[dict, int]:
     """관측 절의 위반을 기계로 고친다(`evidence_repair`) — (결과, 종료 코드). `migrate`와 같은 두 걸음이다.
     첫 실행은 고칠 노드와 수를 내고 줄마다의 전후를 `.osk/evidence-repair-plan.md`에 적은 뒤 2로 끝난다.
     1시간 안에 같은 계획으로 다시 실행하면 적용한다 — 확인은 노드의 원본과 고친 결과에 묶인다.
-    `demote`는 기계로 고칠 수 없는 줄까지 본문의 `## 출처 미확인 관측` 절로 내린다. 고칠 것이 없으면 쓰지
-    않고 0으로 끝나며, 남는 위반에 할 일은 `remaining_instruction`에 싣는다."""
+    `demote`는 기계로 고칠 수 없는 줄까지 본문의 `## 출처 미확인 관측` 절로 내린다. 고칠 것이 없으면 노드를
+    쓰지 않고 0으로 끝난다. 남는 것에 할 일은 어느 걸음에서나 지시서(`work_order`)로 낸다 — 수리한 뒤의
+    상태를 두고 잰 것이다."""
     items = er.plan(vault, demote)
-    report, todo = _repair_report(items, demote), er.targets(items)
+    report, todo = _repair_report(vault, items, demote), er.targets(items)
     if not todo:
         return {"ok": True, "applied": None, **report}, 0
     plan = {"root": str(vault.root), "mode": report["mode"], "nodes": todo}

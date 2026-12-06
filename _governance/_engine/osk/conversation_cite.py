@@ -71,6 +71,24 @@ def _load_cite_turns(source: str, harness: str, sid: str, s: dict) -> list[dict]
     return turns
 
 
+def spoken_turns(vault: Vault, conversation: str) -> list[dict] | None:
+    """The completed turns of a conversation that carry the user's words, from this device's
+    transcript: `{turn, ref, turn_date, user}` each, in order. None when the transcript is not on
+    this device. Nothing is written. For a caller that must name a turn to `cite` and holds only
+    the conversation. Every `ref` it gives can be read with `read_turns`: the open last turn, which
+    `cite` accepts and `read_turns` does not, is left out."""
+    harness, sid = _conversation(vault, conversation)
+    with conversation_state.state_lock(vault, harness, sid) as p:
+        s = conversation_state.load_state(vault, p, harness, sid)
+    source = conversation_capture.locate_transcript(vault, harness, sid, s.get("capture_path") or s["transcript_path"])
+    if not (source and Path(source).is_file()):
+        return None
+    turns = [t for t in _load_cite_turns(source, harness, sid, s) if t["user"].strip() and t["agent"] is not None]
+    dates = conversation_capture.turn_dates(harness, sid, source, {t["id"] for t in turns})
+    return [{"turn": t["id"], "ref": raw.native_ref(harness, t["owner"], t["id"]),
+             "turn_date": dates.get(t["id"]), "user": t["user"]} for t in turns]
+
+
 def _relative_turn(turn) -> int | None:
     if isinstance(turn, int) and not isinstance(turn, bool):
         return turn
