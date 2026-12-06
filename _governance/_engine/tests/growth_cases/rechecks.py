@@ -1584,25 +1584,44 @@ class RecheckCases:
             lost = f'- {DAY} · `deadbeef#1` · 지지 — lost record'
             make('FenceOpen', f'Claim.\\n\\n# 관측\\n\\n{good}\\n\\n~~~python\\nprint(1)\\n')
             make('FenceShut', f'Claim.\\n\\n# 관측\\n\\n{good}\\n{lost}\\n\\n~~~python\\nprint(1)\\n~~~\\n')
+            # The same open fence under a line that the repair itself rewrites: a row is written under it.
+            make('FenceFold', f'Claim.\\n\\n# 관측\\n\\n{good}\\n  more detail\\n\\n~~~python\\nprint(1)\\n')
+            # And under a section the repair merges: the lines it moves to the end have to stand there.
+            make('FenceMerge', f'Claim.\\n\\n# 관측\\n\\n{good}\\n\\n## 뒤\\n\\nMore.\\n\\n# 관측\\n\\n~~~python\\nprint(1)\\n')
             frozen = path('FenceOpen').read_bytes()
+            folding = path('FenceFold').read_bytes()
+            merging = path('FenceMerge').read_bytes()
             assert fit('FenceOpen') == [good] and fit('FenceShut') == [good, lost]
 
             items = {it['path'].rsplit('/', 1)[-1]: it for it in er.plan(VAULT, demote=True)}
             held = items['FenceOpen.md']
             assert held['new'] is None and held['reason'] == er.LOST and len(held['remaining']) == 2, held
             assert items['FenceShut.md']['new'] is not None and not items['FenceShut.md']['remaining']
+            # The line the repair writes in place of the folded unit has to stand as well: moving the fence
+            # would put that new line inside the code block.
+            fold = items['FenceFold.md']
+            assert [a['action'] for a in fold['actions']] == ['normalize', 'demote'], fold
+            assert fold['new'] is None and fold['reason'] == er.LOST, fold
+            merge = items['FenceMerge.md']
+            assert [a['action'] for a in merge['actions']] == ['merge', 'demote'], merge
+            assert merge['new'] is None and merge['reason'] == er.LOST, merge
             assert doctor.repair(VAULT, demote=True)[1] == 2
             done, code = doctor.repair(VAULT, demote=True)
-            assert code == 0 and done['applied']['nodes'] == 1 and done['applied']['hold'] == 1, done
+            assert code == 0 and done['applied']['nodes'] == 1 and done['applied']['hold'] == 3, done
             # The open fence stayed where it was, and so did the evidence line above it.
             assert path('FenceOpen').read_bytes() == frozen and fit('FenceOpen') == [good]
-            assert done['work_order']['kinds'] == {'rewrite': 1, 'held': 1}, done['work_order']
+            assert path('FenceFold').read_bytes() == folding and path('FenceMerge').read_bytes() == merging
+            assert done['work_order']['kinds'] == {'rewrite': 4, 'section': 1, 'held': 3}, done['work_order']
             text = doctor.repair_orders_path(VAULT).read_text(encoding='utf-8')
             assert '쓰지 않은 까닭: ' + er.LOST in text and '~~~python' in text, text
             # A closed block moves whole, the line without a source goes with it, and the good line stands.
             assert fit('FenceShut') == [good], contract.parse(path('FenceShut')).body
             moved = contract.parse(path('FenceShut')).body
             assert moved.index(lost) < moved.index('~~~python\\nprint(1)\\n~~~') < moved.index('# 관측'), moved
+            # Without the move the fold and the merge are safe, and the plain repair writes them.
+            assert doctor.repair(VAULT)[1] == 2 and doctor.repair(VAULT)[1] == 0
+            assert fit('FenceFold') == [good + ' more detail'], contract.parse(path('FenceFold')).body
+            assert fit('FenceMerge') == [good], contract.parse(path('FenceMerge')).body
         """)
 
     def test_every_rule_that_can_be_turned_on_keeps_new_violations_out_and_names_a_repair(self):
