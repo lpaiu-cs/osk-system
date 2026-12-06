@@ -129,7 +129,8 @@ def _targets(vault: Vault, external: roots.Roots, note: Path) -> list[tuple]:
 def stamp(vault: Vault) -> str:
     """두 점검이 같은 것을 봤는지 가릴 값 — `_watched`의 자리·크기·수정 시각과, 노트의 좌표가 가리키는 파일의
     그것(`_targets`). 갱신은 여기에 쓰지 않으므로(Mechanism §1-2 5항) 두 점검의 앞뒤에서 이 값이 같으면 둘은
-    같은 노트와 기록과 원자료를 봤다. 읽지 못하면 매번 다른 값을 낸다 — 같다고 말할 수 없기 때문이다."""
+    같은 노트와 기록과 원자료를 봤다. 읽지 못하면 매번 다른 값을 낸다 — 같다고 말할 수 없기 때문이다. 외부
+    루트의 선언이나 이 기기의 위치 파일이 깨져 있어도 그렇다: 점검은 갱신을 막지 않는다."""
     rows = []
     try:
         external = roots.Roots(vault)
@@ -139,7 +140,7 @@ def stamp(vault: Vault) -> str:
             rows.append((rel.as_posix(), st.st_size, st.st_mtime_ns))
             if placement.is_md(p.name) and not any(d in rel.parts for d in placement.RECORD_DIRS):
                 rows += _targets(vault, external, p)
-    except OSError:
+    except (OSError, ValueError):      # 읽히지 않는 파일, 깨진 `.osk/roots.json`이나 루트 선언 대장
         return os.urandom(8).hex()
     return hashlib.sha256(json.dumps(sorted(rows)).encode()).hexdigest()
 

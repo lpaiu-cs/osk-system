@@ -389,6 +389,18 @@ for arriving in (records / 'claude-1111.txt', VAULT.validators):
 with mock.patch.object(update_health, 'measure', side_effect=[B, A]), \
         mock.patch.object(update, 'run', return_value={'applied': True}):
     assert 'introduced' in update._run_measured(VAULT, args)['health']      # nothing arrived: split as usual
+# A device setting that cannot be read does not stop the update. The stamp cannot say that the two
+# checks saw the same thing, so the update is applied and its failures are left unsplit.
+config = roots.config_path(VAULT)
+config.parent.mkdir(exist_ok=True)
+config.write_text('{not json', encoding='utf-8')
+assert update_health.stamp(VAULT) != update_health.stamp(VAULT)
+with mock.patch.object(update_health, 'measure', side_effect=[B, A]), \
+        mock.patch.object(update, 'run', return_value={'applied': True}) as ran:
+    h = update._run_measured(VAULT, args)['health']
+assert ran.called and h['before'] == {'error': update_health.MOVED}, h
+assert h['unsplit'] == {'근거 절': 4, '새 검사': 1} and 'introduced' not in h, h
+config.unlink()
 update.withdraw(VAULT)
 
 # The engine that measures is the one installed in the vault being updated, not the one running the
