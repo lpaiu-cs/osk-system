@@ -43,7 +43,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from . import (approvals, contract, core, distillation_store, evidence, evidence_migration as em, graph,
-               harness as adapters, prose, raw, rechecks, roots, topology, validate)
+               harness as adapters, node_checks, prose, raw, rechecks, roots, topology)
 from .core import posix_rel, sha256_bytes
 from .vault import Vault
 
@@ -396,7 +396,7 @@ def _repaired(ctx: _Ctx, body: str, demote: bool) -> tuple[str, list[dict]]:
 
 def _errors(ctx: _Ctx, body: str) -> list[str]:
     """검증기가 이 본문의 관측 절에서 잡는 위반 — `derived-from`의 잔재는 이행(`--migrate`)의 일이라 뺀다."""
-    return validate.evidence_errors(ctx.vault, body, None, ctx.idx, ctx.records, ctx.external)
+    return [v.text for v in evidence.violations(ctx.vault, body, ctx.idx, ctx.records, ctx.external)]
 
 
 def _unit_map(old_body: str, new_body: str, actions: list[dict]) -> dict[str, list[str]] | None:
@@ -437,13 +437,15 @@ def _unsafe(ctx: _Ctx, path: Path, node_id: str, old: bytes, new: bytes, grew: b
     """고친 바이트를 쓰면 안 되는 까닭 — 없으면 None."""
     if grew:
         return "수리한 뒤 위반이 늘어난다"
+    def errors(data: bytes) -> set:      # 쓰기 경로가 노드 하나에 하는 판정 — 계약과 나가는 참조의 위상
+        node = contract.parse_bytes(path, data)
+        return set(node_checks.node_errors(ctx.vault, path, node, node.body, ctx.idx))
     try:
-        broke = set(contract.validate(contract.parse_bytes(path, new))) - set(
-            contract.validate(contract.parse_bytes(path, old)))
+        broke = errors(new) - errors(old)
     except ValueError as e:
         return f"수리한 본문이 노드로 읽히지 않는다: {e}"
-    if broke:
-        return f"수리한 노드가 계약을 어긴다: {sorted(broke)[0]}"
+    if broke:       # 줄을 바로 적으면 그 좌표가 참조로 서고, 그 참조가 다른 규칙을 어길 수 있다(Domain의 인용 기록 등)
+        return f"수리한 노드가 계약이나 참조 위상을 어긴다: {sorted(broke)[0]}"
     moved = sorted(h for h in ctx.cited.get(node_id, ())
                    if rechecks.heading_range(old, h) != rechecks.heading_range(new, h))
     if moved:       # 제목 이행과 같은 규칙이다 — 확인을 받아도, 재검토 기록을 이어 적어도 끊긴 참조는 돌아오지 않는다

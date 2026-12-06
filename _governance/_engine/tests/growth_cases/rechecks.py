@@ -464,7 +464,10 @@ class RecheckCases:
             node('N')
             node('A', body='주장 A. 출처는 ' + url)
             node('B', body='주장 B.' + section)
-            node('C', body='주장 C.' + section + chr(10) + chr(10) + '## 이력' + chr(10) + chr(10) + 'y')
+            node('C')       # a section after the evidence section: content from before the write check refused it
+            c_path = VAULT.root / '00_Scope/W1/C.md'
+            c_path.write_bytes(nodefile.render(contract.parse(c_path).meta, '주장 C.' + section + chr(10) + chr(10)
+                                               + '## 이력' + chr(10) + chr(10) + 'y'))
             git('add', '-A'); git('commit', '-qm', 'early', when='2026-01-01T12:00:00+09:00')
             def legacy(title, refs):
                 p = VAULT.root / '00_Scope/W1' / (title + '.md')
@@ -1619,4 +1622,139 @@ class RecheckCases:
             assert doctor.repair(VAULT)[1] == 2 and doctor.repair(VAULT)[1] == 0
             assert fit('FenceFold') == [good + ' more detail'], contract.parse(path('FenceFold')).body
             assert fit('FenceMerge') == [good], contract.parse(path('FenceMerge')).body
+
+            # A repair is held to what a write is held to. A Domain note must not cite a record itself, so
+            # its malformed line is not rewritten into a line that does.
+            cluster = VAULT.root / VAULT.domain / 'D1'
+            cluster.mkdir(parents=True)
+            def lay(name, nid, text):
+                head = ('---\\nid: "' + nid + '"\\ncreated: "2026-08-01 00:00 (KST)"\\nupdated: "2026-08-01 00:00 (KST)"'
+                        '\\nauthor: "agent"\\ndrafter: "sonnet-5"\\nsummary: "' + name + ' fixture"\\n---\\n\\n')
+                (cluster / (name + '.md')).write_bytes((head + text).encode('utf-8'))
+            lay('D1', '260801-zzzz-d1ix', '# D1\\n\\n- [[DomainLine]]\\n')
+            lay('DomainLine', '260801-zzzz-d1n1', f'Claim.\\n\\n# 관측\\n\\n- {DAY} · 기록 `{c1}` · 지지 — cited\\n')
+            cited = {it['path'].rsplit('/', 1)[-1]: it for it in er.plan(VAULT)}['DomainLine.md']
+            assert [a['action'] for a in cited['actions']] == ['normalize'] and cited['new'] is None, cited
+            assert 'Domain의 인용 기록 직접 참조' in cited['reason'], cited
+            # Nor into a line that takes Workbench working state as evidence, which no note may do.
+            state = VAULT.root / VAULT.scope / 'Workbench' / 'state-notes.txt'
+            state.write_text('working state', encoding='utf-8')
+            rel = core.posix_rel(state, VAULT.root)
+            make('StateLine', f'Claim.\\n\\n# 관측\\n\\n- {DAY} · 메모 `{rel}` · 지지 — noted\\n')
+            working = {it['path'].rsplit('/', 1)[-1]: it for it in er.plan(VAULT)}['StateLine.md']
+            assert [a['action'] for a in working['actions']] == ['normalize'] and working['new'] is None, working
+            assert '작업 상태는 근거로 쓰지 않는다' in working['reason'], working
+        """)
+
+    def test_every_rule_that_can_be_turned_on_keeps_new_violations_out_and_names_a_repair(self):
+        # A rule that is turned on makes its violations a FAIL. In November 2026 the observation-section
+        # rule was on two weeks before any write check existed, and nothing repaired what had come in.
+        # `validate.COVER` now says, for every kind of violation of every rule that can be turned on, what
+        # a write does with a new one (reject it, fix it, or save and report it under a named norm) and what
+        # repairs an old one. This test holds the table to the writes: each kind is written here, and the
+        # rule's count must move exactly as the table says. The write check and the validator use one judge.
+        self.check_case("""
+            from osk import contract, core, evidence, node_checks, raw
+            from osk.errors import WriteError
+
+            DAY = '2026-11-09'
+            record = raw.record_path(VAULT, None, 'claude-a1111111' + '0' * 24)
+            raw.write_raw(VAULT, record, raw.round_block(1, 'the question', 'the gist', cited={
+                'harness': 'claude', 'conversation': 'conv-a', 'turn': '11111111-2222-3333-4444-555555555555',
+                'user_by': 'engine', 'user_sha256': core.sha256_bytes(b'the question'), 'turn_date': DAY}))
+            c1 = raw.coordinate(VAULT, record, 1, raw.Records(VAULT))
+
+            # A row for every rule that can be turned on, and for every kind the judge can report.
+            assert set(validate.COVER) == set(validate.RULES), validate.COVER
+            assert set(validate.COVER['evidence-section']) == {*evidence.KINDS, 'leftover'}
+            for rule, kinds in validate.COVER.items():
+                for kind, cover in kinds.items():
+                    assert cover.write in ('reject', 'fix', 'save') and cover.repair, (rule, kind)
+                    assert bool(cover.norm) == (cover.write == 'save'), (rule, kind)   # only a saved one needs a norm
+            refused = {k for k, c in validate.COVER['evidence-section'].items() if c.write == 'reject'}
+            assert set(node_checks.GUARDED) == refused - {'leftover'}       # a leftover is refused with the edges
+
+            def count(rule):
+                idx = graph.Index(VAULT)
+                if rule == 'cluster-overview':
+                    return len(validate._cluster_overview_errors(validate.cluster_overview_report(VAULT, idx)))
+                return sum(len(errs) for errs in validate.evidence_section_report(VAULT, idx).values())
+            def attempt(write_it):
+                try:
+                    return write_it()
+                except WriteError as e:
+                    return {'ok': False, 'violations': e.violations}
+            def path(title):
+                return VAULT.root / '00_Scope/W1' / (title + '.md')
+            def body(title):
+                return contract.parse(path(title)).body
+            good = f'- {DAY} · `{c1}` · 지지 — fine'
+            start = 'Claim.\\n\\n# 관측\\n\\n' + good + '\\n'
+            assert write.create_node(VAULT, 'CoverBase', 'base', start, 'gpt-6-astra', space='00_Scope/W1')['ok']
+            assert write.create_node(VAULT, 'CoverOther', 'other', 'Another claim.', 'gpt-6-astra', space='00_Scope/W1')['ok']
+            (VAULT.root / '00_Scope/W1/Empty').mkdir()             # a cluster with no hub note
+            add = lambda line: write.update_node(VAULT, 'CoverBase', old_text=good, new_text=good + '\\n' + line)
+            cases = {
+                ('evidence-section', 'section'): lambda: add('\\n## 후속\\n\\nMore.'),
+                ('evidence-section', 'form'): lambda: add(f'- {DAY} · 사용자 대화 · 지지 — no coordinate'),
+                ('evidence-section', 'node'): lambda: add(f'- {DAY} · `CoverOther` · 지지 — a note'),
+                ('evidence-section', 'reference'): lambda: add(f'- {DAY} · `deadbeef#1` · 지지 — lost record'),
+                ('evidence-section', 'date'): lambda: add(f'- 2026-01-01 · `{c1}` · 조건 — wrong day'),
+                ('evidence-section', 'leftover'): lambda: write.update_node(VAULT, 'CoverBase',
+                                                                         add_edges={'derived-from': c1}),
+                ('cluster-overview', 'hub'): lambda: write.create_node(VAULT, 'CoverLost', 'lost', 'Claim.',
+                                                                       'gpt-6-astra', space='00_Scope/W1/Empty'),
+                ('cluster-overview', 'unreachable'): lambda: write.create_node(VAULT, 'CoverNew', 'new', 'Claim.',
+                                                                               'gpt-6-astra', space='00_Scope/W1'),
+            }
+            assert set(cases) == {(rule, kind) for rule, kinds in validate.COVER.items() for kind in kinds}
+            seen = {}
+            for (rule, kind), write_it in cases.items():
+                cover, before = validate.COVER[rule][kind], count(rule)
+                seen[rule, kind] = res = attempt(write_it)
+                if cover.write == 'reject':
+                    assert not res['ok'] and count(rule) == before, (rule, kind, res)
+                elif cover.write == 'fix':
+                    assert res['ok'] and count(rule) == before, (rule, kind, res)
+                else:       # saved: the violation is there, and the response reports it for a later review
+                    assert res['ok'] and count(rule) == before + 1, (rule, kind, res)
+                    assert res['reference_review']['status'] == 'pending', res
+            # What each refusal says, and what a fix did.
+            assert node_checks.SECTION_AT_END in seen['evidence-section', 'section']['violations']
+            assert node_checks.EVIDENCE_FORMAT in seen['evidence-section', 'form']['violations']
+            assert any('derived-from' in v for v in seen['evidence-section', 'node']['violations'])
+            assert '허브' in ' '.join(seen['cluster-overview', 'hub']['violations'])
+            assert f'- {DAY} · `{c1}` · 조건 — wrong day' in body('CoverBase'), body('CoverBase')
+            assert 'CoverNew' in contract.parse(path('W1')).body
+            # A new note is held to the same: two observation sections are not written.
+            twice = attempt(lambda: write.create_node(
+                VAULT, 'CoverTwice', 'twice', start + '\\n## 후속\\n\\nMore.\\n\\n# 관측\\n\\n' + good + '\\n',
+                'gpt-6-astra', space='00_Scope/W1'))
+            assert not twice['ok'] and node_checks.SECTION_AT_END in twice['violations'], twice
+
+            # What was there before does not stop a write: a note from before the checks can still be edited.
+            assert write.create_node(VAULT, 'CoverOld', 'old', 'Claim.', 'gpt-6-astra', space='00_Scope/W1')['ok']
+            data = path('CoverOld').read_bytes()
+            stray = f'- {DAY} · `CoverOther` · 지지 — a note'
+            old = ('Claim.\\n\\n## 근거\\n\\n' + good + '\\n\\n## 뒤\\n\\nMore.\\n\\n# 관측\\n\\n' + stray + '\\n')
+            path('CoverOld').write_bytes(data[:contract.body_offset(data)] + old.encode('utf-8'))
+            had = count('evidence-section')
+            assert write.update_node(VAULT, 'CoverOld', old_text='More.', new_text='More, edited.')['ok']
+            assert count('evidence-section') == had
+            # A second misplaced section is new though the note has one already: a section put after the last
+            # observation section would take that section out of the evidence too.
+            later = attempt(lambda: write.update_node(VAULT, 'CoverOld', old_text=stray,
+                                                      new_text=stray + '\\n\\n## 이력\\n\\nLater.'))
+            assert not later['ok'] and node_checks.SECTION_AT_END in later['violations'], later
+            assert count('evidence-section') == had
+            # Trading one misplaced section for another is new as well: the count is the same, the section is not.
+            traded = attempt(lambda: write.update_node(
+                VAULT, 'CoverOld', expect_hash=core.sha256_file(path('CoverOld')),
+                body='Claim.\\n\\n## 뒤\\n\\nMore, edited.\\n\\n# 관측\\n\\n' + stray + '\\n\\n## 이력\\n\\nLater.\\n'))
+            assert not traded['ok'] and node_checks.SECTION_AT_END in traded['violations'], traded
+            # One more of what is already there is new, and is refused. Taking one away is accepted.
+            more = attempt(lambda: write.update_node(VAULT, 'CoverOld', old_text=stray, new_text=stray + '\\n' + stray))
+            assert not more['ok'], more
+            assert write.update_node(VAULT, 'CoverOld', old_text=stray, new_text=good)['ok']
+            assert count('evidence-section') == had - 1
         """)

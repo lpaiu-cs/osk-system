@@ -40,7 +40,7 @@ def preview_path(vault: Vault) -> Path:
 
 
 WIDTH = 50                                  # 보인 것 — 50자 안팎
-NOT_AT_END = "관측 절이 노드 끝에 있지 않다"
+NOT_AT_END = evidence.NOT_AT_END
 from .harness.base import GOAL as _GOAL, INJECTED as _SYSTEM   # 하네스가 끼워 넣은 알림
 _OBJECTIVE = re.compile(r"<objective>(.*?)</objective>", re.S)
 _TAG = re.compile(r"</?[A-Za-z][\w-]*(?:\s[^<>]*)?>")

@@ -89,13 +89,32 @@ EVIDENCE_FORMAT = ("관측 줄의 꼴은 `- YYYY-MM-DD · `좌표` · 지지|조
                    "대화 근거의 좌표는 cite_round가 돌려준 coordinate를 쓴다")
 
 
-def new_malformed(body: str, previous_body: str | None) -> list[str]:
-    """이번 쓰기가 더하거나 고친 형식 위반 관측 줄. 이미 있던 줄은 막지 않는다 —
-    남이 만든 위반 때문에 내 쓰기가 막히면 안 된다(설계 D10). 그 줄은 응답이 알린다."""
-    # 줄의 수로 견준다 — 이미 있던 위반 줄과 같은 줄을 하나 더 더한 것도 이번 쓰기가 더한 것이다
-    added = Counter(evidence.malformed(body)) - Counter(evidence.malformed(previous_body or ""))
-    errs = [f"형식이 다른 관측 줄: {line[:60]}" for line in added.elements()]
-    return errs + [EVIDENCE_FORMAT] if errs else []
+SECTION_AT_END = ("관측 절은 노드 끝에 하나만 둔다(헌법 제8조 6항) — 새 줄은 끝의 `# 관측` 절에 더하고, 다른 절은 "
+                  "그 앞에 둔다. 관측 절 뒤에 절을 두면 그 줄들은 근거로 읽히지 않는다")
+# 쓰기가 새로 들이지 않는 관측 절 위반 — 본문만 고치면 풀리는 것이다. 해석되지 않는 좌표(`reference`)는
+# 여기 없다: 미결 참조는 저장 실패로 바꾸지 않고 응답과 검토에 보고한다(Mechanism §9-4 1항). 날짜(`date`)는
+# 쓰기가 인용한 턴의 날짜로 맞춰 적는다(`evidence.sync_round_dates`).
+GUARDED = {"section": SECTION_AT_END, "form": EVIDENCE_FORMAT, "node": ""}
+
+
+def new_violations(vault: Vault, body: str, previous_body: str | None, idx) -> list[str]:
+    """이번 쓰기가 더하거나 고친 관측 절 위반 — 검증기와 같은 판정으로 잰다(`evidence.violations`). 이미
+    있던 것은 막지 않는다 — 남이 만든 위반 때문에 내 쓰기가 막히면 안 된다(설계 D10). 그것은 응답이 알린다."""
+    def found(text):
+        return [v for v in evidence.violations(vault, text, idx) if v.kind in GUARDED]
+    after = found(body)
+    if not after:       # 거의 모든 쓰기다 — 고치기 전 본문은 재지 않는다
+        return []
+    # 수로 견준다 — 이미 있던 위반과 같은 것을 하나 더 더한 것도 이번 쓰기가 더한 것이다
+    added = Counter(v.key for v in after) - Counter(v.key for v in found(previous_body or ""))
+    errs, how = [], []
+    for v in after:
+        if added[v.key] > 0:
+            added[v.key] -= 1
+            errs.append(v.text)
+            if GUARDED[v.kind] and GUARDED[v.kind] not in how:
+                how.append(GUARDED[v.kind])
+    return errs + how
 
 
 def validate_render(vault: Vault, path: Path, meta: dict, body: str,
@@ -132,12 +151,13 @@ def validate_render(vault: Vault, path: Path, meta: dict, body: str,
         return out
     if _norm(back.meta) != _norm(meta):
         return data, [f"직렬화 왕복 불일치 — 쓰지 않았다: {sorted(back.meta)} vs {sorted(meta)}"]
-    return data, _validate_node(vault, path, back, body, idx) + new_malformed(body, previous_body)
+    return data, node_errors(vault, path, back, body, idx) + new_violations(vault, body, previous_body, idx)
 
 
-def _validate_node(vault: Vault, path: Path, node, body: str, idx) -> list[str]:
+def node_errors(vault: Vault, path: Path, node, body: str, idx) -> list[str]:
     """계약 + 그 노드에서 **나가는 참조**의 위상. 전역 검사는 하지 않는다 —
-    남이 만든 위반 때문에 내 쓰기가 막히면 안 된다 (설계 D10)."""
+    남이 만든 위반 때문에 내 쓰기가 막히면 안 된다 (설계 D10). 쓰기와, 노드를 고쳐 쓰는 수리
+    (`evidence_repair`)가 같은 판정을 쓴다."""
     errs = list(contract.validate(node))
     kind = placement.space_of(vault, path)
     for pred in contract.PREDICATES:
