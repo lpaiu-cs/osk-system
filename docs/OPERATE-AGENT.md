@@ -117,8 +117,32 @@ reinstall the requirements if `requirements.txt` changed.
    `.venv/bin/python -m pip install -r _governance/_engine/requirements.txt`
    (`.venv\Scripts\python.exe` on Windows). Then commit (`git add -A`,
    `git commit -m "Update osk-system to <version>"`) and push if there is a
-   remote. **Check:** `osk.update` now prints the same `current` and `version`,
-   and `osk.cli validate` ends with `"verdict": "PASS"`.
+   remote. **Check:** `osk.update` now prints the same `current` and `version`.
+7. **Read `health` in the apply report.** The apply checks the vault just
+   before and just after it writes, each time with the engine installed in
+   the vault at that moment, and compares the two. An update never edits
+   notes, so a difference comes from what the new version checks:
+   - `introduced`: failures that only the new version's checks report. Find
+     the step for them in that version's upgrade notes and do it, and tell the
+     user that this is new with the version.
+   - `migrations`: migrations that are due under the new version.
+     `doctor --migrate` handles them, in two steps (see Check the vault).
+     `migrations_unread` lists any whose targets could not be counted, with
+     the reason: show it to the user.
+   - `preexisting`: failures that were there before. The update did not cause
+     them: say so, and handle them as in Check the vault.
+   - `repairs`: what `doctor --repair` can fix by itself (`mechanical`) and
+     what stays after it (`unsourced`); present only when there is something.
+     Offer the repair; it is two steps too.
+
+   The `instruction` field says the same for this report. When the report has
+   no `health` (the engine you updated from did not measure), or `health` has
+   `error` or `unsplit` (one side could not be measured, or notes, cited
+   records or a file that a note cites changed between the two checks), run
+   `doctor --vault` yourself;
+   what it shows cannot be attributed to the update or cleared of it. The two
+   checks add about half a minute to the apply on a vault of 2,600 notes, and
+   more on a larger one: give the command that time.
 
 When the update refuses or breaks:
 
@@ -128,6 +152,7 @@ When the update refuses or breaks:
 | The update was interrupted | The next `--apply` recovers first. If `osk.update` itself no longer starts, run `python3 _governance/_engine/scripts/recover.py --apply` (`py -3` on Windows); it needs only the standard library. |
 | `동기화 데몬 잠금이 잡혀 있는데 … 프로세스를 찾지 못했다` | A daemon runs that was started with a relative path. Stop it, start it with the absolute path of `sync_daemon.py` (or `setup.py --apply --sync`), and run the update again. |
 | `<file>.upstream-<version>` files remain | The user had edited those documents. Merge by hand with the user, then delete the extra file. |
+| `validate` or `doctor --vault` fails after the update | Read `health` in the apply report (step 7). Failures under `preexisting` were there before the update. Failures under `introduced` come from the new version's checks, and its upgrade notes say what to do. |
 
 ## Check the connection ("osk 점검해 줘", "is osk working?")
 
@@ -156,9 +181,21 @@ what does not, and the `→` fix line of each failing or warning item.
 python _governance/_engine/scripts/setup.py doctor --vault
 ```
 
-It is read-only and takes a few seconds more than the connection check. It
-looks at the notes themselves, in three groups, and ends with the same verdict
-line:
+You may come here from a notice. The engine runs the validators by itself
+once a day, in the hooks' background worker, and keeps the result on this
+device. When that result is a failure, the session start carries `[osk 점검 —
+검증 실패 …]` with the count per check and the time it was measured, and
+`overview` has a `health` field. The user sees a screen notice when the failure
+is new or has changed, not at every session. On a host with no screen notice
+the line asks you to tell the user; tell them, then run the `doctor --told …`
+command the line carries, or it asks again at every session. Do not start a
+repair on the notice alone: do it when the user asks. `doctor --vault` records what it
+measures, so once the vault is sound and you run it, the notice is gone from
+the next session on.
+
+The command changes nothing in the vault and takes a few seconds more than the
+connection check. It looks at the notes themselves, in three groups, and ends
+with the same verdict line:
 
 - **Migrations still due** for formats and places the engine still reads but
   no longer writes: non-node `derived-from` entries, cited records in the old
@@ -171,11 +208,72 @@ line:
   (`검증 …`, `허브 요약`, `의미 색인`, `대장 크기`), such as an evidence line
   in the wrong shape, a boilerplate hub summary, or a stale/broken local
   semantic index (`osk search-index`). Read the node and fix it with
-  `update_node` (or run `osk search-index` for the vector index).
+  `update_node` (or run `osk search-index` for the vector index). A `검증 …`
+  line gives the full count and shows the first three; `osk.cli validate`
+  lists up to twenty per check, with the full counts in `fail_counts`. For
+  `검증 근거 절` (observation sections), start with `doctor --repair`, below.
 - **Leftovers** the scheduled review did not finish: recheck candidates,
   stuck captures, a scope memory waiting for recovery, tidy work, and protected
   folders with pending changes. Each line says who does what; pending changes
   are the user's to approve or revert.
+
+`doctor --repair` fixes what `검증 근거 절` reports, as far as a machine can.
+The `관측 절 수리` line of `doctor --vault` says how much that is. It is two
+steps, like the update: the first run prints the counts, writes every line's
+before and after to `plan_file` (`.osk/evidence-repair-plan.md`), and exits
+with code 2. Explain the plan, wait for the yes, then run the same command
+again within an hour. It deletes no text, keeps `updated`, logs each note in
+`_ledger/migration/`, and carries the recheck records over, so no recheck
+candidates appear. It does three things:
+
+- An observation section (`# 관측`) left in the middle of a note is merged
+  into the one at the end. A section that holds prose, not lines, is held for
+  a person.
+- A link line (`- [[title]]`) inside the observation section moves up into the
+  body.
+- A line that has a date, a stance and a text, but other words in the
+  coordinate cell, is rewritten around the coordinate in backticks if that
+  coordinate resolves. The other words move to the end of the text in
+  parentheses. A path that is not in the vault but is in exactly one mounted
+  external root becomes that root's alias coordinate. A stance word other than
+  `지지`, `조건` or `반례` becomes `조건` (it counts as zero) and the word
+  stays at the head of the text. A row written under a line is joined to the
+  end of that line.
+
+A note is listed as held, with the reason, and left as it is when the repair
+would change a heading that another note links or cites (`[[note#heading]]`),
+would break up a list item and the rows under it in a way the engine cannot
+account for, or would take lines that stand as evidence out of the section
+(text that opens a code block and does not close it does that when it moves). Read that note and settle it with `update_node`.
+
+What is left needs a source, and finding it is your work. Every run of
+`doctor --repair` writes a work order for it: `work_order.file` in the report
+(`.osk/evidence-repair-orders.md`). It lists each line that is left, with the
+reason, under the kind of thing the line waits for; `work_order.kinds` has the
+counts. It describes the notes as they are after the machine repair. It stays
+on this device.
+
+| Kind | What the line waits for | What you do |
+|---|---|---|
+| `outside` | A path that is not in the vault or in a mounted external root | If the file moved inside the vault, rewrite the line with its path now. If it belongs to another repository, ask the user where that repository is on this device. They declare it as an external root (`osk roots declare <alias> --note <text>`, then `osk roots mount <alias> <path>`; both are the user's own commands), and the next `doctor --repair` rewrites those lines itself. |
+| `conversation` | The line names a conversation (`<harness>/<id>`) or an original turn (`native:…`) | The work order lists the turns the user spoke on the line's date and the day before and after, read from the transcript on this device. Only finished turns are listed: the open last turn of a conversation cannot be read, though `cite_round(quote=…)` can still cite it. Read a candidate with `read_cited(ref=<native:…>)`. Cite the turn that shows what the line says with `cite_round(conversation=…, turn=…)`, and rewrite the line with the `coordinate` and date in the reply. If no turn shows it, do not cite. If the transcript is not on this device, run the command on the device that has it. If it could not be read, the work order gives the reason, and the same reason stops `cite_round`: tell the user. |
+| `record` | A round coordinate whose record is not in the vault | Sync, then run the command again. If the record is nowhere, cite the turn again only if you know the conversation. |
+| `date` | The date differs from the date of the cited turn | `doctor --migrate` aligns it. |
+| `rewrite` | Any other line: the form is off or the coordinate does not resolve | Read the reason and rewrite the line in the form. A PR, issue, commit or web page takes a URL you opened and checked. A line that points at a note leaves the section; add the note as a `derived-from` edge. |
+| `section` | An observation section left in the middle, with prose in it | Read the note, move what is an observation into the section at the end, and rename the heading of what stays. |
+| `held` | A note the repair did not write | Read the reason and settle the note yourself. |
+
+Rewrite one line at a time: `update_node(name=<note title>, old_text=<the
+line as the work order shows it>, new_text=<the new line>)`. Do not invent a
+source. A line stays as it is unless you found a source that shows what it
+says. After your edits run `doctor --repair` again: it writes a new work
+order, and removes the file when nothing is left.
+
+Tell the user which lines are still there and why. After their yes, `doctor
+--repair unsourced` (the same two steps) moves those lines out of the
+observation section into a body section, `## 출처 미확인 관측`. The words
+stay; they stop counting as evidence. It leaves the kinds `date`, `section`
+and `held`, which are not about a missing source.
 
 `doctor --migrate` is two steps, like the update. The first run prints, for
 each migration, every record or note it would move or edit, and exits with code 2. Explain
@@ -216,6 +314,7 @@ people ask about most:
 | `[osk 케이던스 — user 턴 N]` | A review is due now; the agent does it, the user does nothing. |
 | `[osk 새 릴리스 — …]` | A newer version exists. Nothing changes until the user asks for the update. The notice returns at every session start until you run the `--ack` command it carries (on a host without a screen notice, after telling the user); you run it yourself, without asking. |
 | `[osk 동기화 멈춤 — …]` | Backups have stopped leaving this device, for the reason given. Ask whether to fix it now ([Check the connection](#check-the-connection-osk-점검해-줘-is-osk-working)). |
+| `[osk 점검 — 검증 실패 …]` | The daily check found notes that fail the validators; the memory still works. The count per check is in the notice. Ask whether to fix it now ([Check the vault](#check-the-vault-osk-정리해-줘-is-my-memory-sound)). |
 | Anything with `진단` or `diagnostic` | A hook step failed. The work continues and nothing was marked done; run `doctor`. |
 | `에 결속돼 있다` (in a refusal) | This folder's memory belongs to another project; the note goes there, or into `00_Domain/` if it is useful beyond one project. |
 | `아직 없는 군집이라 …` (in a refusal) | Creating a new top-level group needs one confirmation; sending the same request again within an hour creates it. |

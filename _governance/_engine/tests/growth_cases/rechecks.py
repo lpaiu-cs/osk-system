@@ -464,7 +464,10 @@ class RecheckCases:
             node('N')
             node('A', body='주장 A. 출처는 ' + url)
             node('B', body='주장 B.' + section)
-            node('C', body='주장 C.' + section + chr(10) + chr(10) + '## 이력' + chr(10) + chr(10) + 'y')
+            node('C')       # a section after the evidence section: content from before the write check refused it
+            c_path = VAULT.root / '00_Scope/W1/C.md'
+            c_path.write_bytes(nodefile.render(contract.parse(c_path).meta, '주장 C.' + section + chr(10) + chr(10)
+                                               + '## 이력' + chr(10) + chr(10) + 'y'))
             git('add', '-A'); git('commit', '-qm', 'early', when='2026-01-01T12:00:00+09:00')
             def legacy(title, refs):
                 p = VAULT.root / '00_Scope/W1' / (title + '.md')
@@ -1134,4 +1137,761 @@ class RecheckCases:
             synced = contract.parse(VAULT.root / '00_Scope/W1/ForkDateSyncNode.md').body
             assert f'- 2026-11-01 · `{cc}` · 조건 — stale day from D' in synced, synced
             assert '2026-11-05' not in synced, synced
+        """)
+
+    def test_doctor_repair_fixes_observation_violations_and_keeps_every_word(self):
+        # `doctor --repair` fixes what the validator's 근거 절 check reports, as far as a machine can:
+        # it merges an observation section left in the middle, lifts link lines into the body and
+        # rewrites near-miss lines whose coordinate resolves. `unsourced` moves the rest out of the
+        # observation section. Nothing is deleted, recheck state is carried, `updated` stays, the
+        # units a distillation receipt holds are carried, and a heading another note cites is not moved.
+        self.check_case("""
+            import shutil
+            from pathlib import Path
+            from unittest import mock
+            from osk import contract, core, distillation as D, distillation_store as ds, doctor
+            from osk import evidence_migration as em, evidence_repair as er, raw, rechecks, roots, update_health
+
+            DAY = '2026-11-09'
+            core.ledger_append(VAULT.validators, {'kind': 'activate', 'rule': 'evidence-section'})
+            record = raw.record_path(VAULT, None, 'claude-a1111111' + '0' * 24)
+            raw.write_raw(VAULT, record, raw.round_block(1, 'the question', 'the gist', cited={
+                'harness': 'claude', 'conversation': 'conv-a', 'turn': '11111111-2222-3333-4444-555555555555',
+                'user_by': 'engine', 'user_sha256': core.sha256_bytes(b'the question'), 'turn_date': DAY}))
+            c1 = raw.coordinate(VAULT, record, 1, raw.Records(VAULT))
+            round1 = core.posix_rel(record.resolve(), VAULT.root) + '#1'
+            outside = Path(str(VAULT.root) + '-ext')          # an external root: a repository outside the vault
+            (outside / 'notes').mkdir(parents=True)
+            (outside / 'notes/report.md').write_text('# Report', encoding='utf-8')
+            # The same path in the vault and in the root: the vault's file lost the heading, the root's has it.
+            for home, text in ((VAULT.root, '# Title'), (outside, '# Results')):
+                (home / '_sources').mkdir(exist_ok=True)
+                (home / '_sources/design.md').write_text(text, encoding='utf-8')
+            roots.declare(VAULT, 'lab', 'the lab repository')
+            roots.mount(VAULT, 'lab', str(outside))
+
+            def path(title):
+                return VAULT.root / '00_Scope/W1' / (title + '.md')
+            def rewrite(title, body):                # content from before the write check existed
+                data = path(title).read_bytes()
+                path(title).write_bytes(data[:contract.body_offset(data)] + body.encode('utf-8'))
+            def make(title, body, **kw):
+                assert write.create_node(VAULT, title, title, 'Claim.', 'gpt-6-astra', space='00_Scope/W1', **kw)['ok']
+                rewrite(title, body)
+            def body(title):
+                return contract.parse(path(title)).body
+            def errors(title):
+                return validate.evidence_errors(VAULT, body(title), None)
+            unit = lambda text: core.sha256_bytes(text.encode())
+            def receipt(key, title, good, bad):
+                # A distillation whose receipt holds, as units it added, content from before the write check:
+                # written with `good` lines, then the file and the journal are set to the `bad` units.
+                saved = D.create_node(VAULT, {'key': key, 'hub': 'W1', 'sources': [round1]}, title=title,
+                                      summary=title, drafter='gpt-6-astra', space='00_Scope/W1',
+                                      body='Claim kept.\\n\\n# 관측\\n\\n' + '\\n'.join(good) + '\\n')
+                assert saved['distillation']['status'] == 'complete', saved
+                job = ds.load(VAULT, key)
+                assert all(unit(g) in job['target']['paragraphs'] for g in good), job
+                rewrite(title, 'Claim kept.\\n\\n# 관측\\n\\n' + '\\n'.join(bad) + '\\n')
+                swap = dict(zip(map(unit, good), map(unit, bad)))
+                job['target']['paragraphs'] = sorted(swap.get(h, h) for h in job['target']['paragraphs'])
+                job['target']['hash'] = core.sha256_file(path(title))
+                ds.save(VAULT, job)
+            def held(key):
+                return ds.load(VAULT, key)['target']['paragraphs']
+
+            make('RepairMerge', f'Claim.\\n\\n# 관측\\n\\n- {DAY} · `{c1}` · 반례 — early\\n\\n## 후속\\n\\nMore.\\n\\n'
+                                f'# 관측\\n\\n- {DAY} · `{c1}` · 지지 — late\\n')
+            make('RepairLift', f'Members.\\n\\n- [[RepairMerge]]\\n\\n# 관측\\n\\n- {DAY} · `{c1}` · 지지 — a\\n\\n'
+                               '- [[RepairNormalize]]\\n')
+            make('RepairNormalize', 'Claim.\\n\\n# 관측\\n'
+                 f'- {DAY} · 레포 `notes/report.md` §3 · 지지 — external\\n'
+                 f'- {DAY} · `{c1}` · 결정 — decided\\n'
+                 f'- {DAY} · 메모 `{c1}`, `notes/missing.md` · 조건 — two\\n'
+                 f'- {DAY} · 사용자 대화 · 지지 — no coordinate\\n'
+                 f'- {DAY} · `deadbeef#1` · 지지 — lost record\\n'
+                 f'- {DAY} · 자료 `other/place.md` · 지지 — elsewhere\\n'
+                 f'- {DAY} · `{c1}` · 지지 — fine\\n')
+            make('RepairHold', f'Claim.\\n\\n# 관측\\n\\nprose, not a line\\n\\n## More\\n\\nx\\n\\n# 관측\\n\\n'
+                               f'- {DAY} · `{c1}` · 지지 — ok\\n')
+            make('RepairHeading', f'Claim.\\n\\n# 관측\\n\\n- {DAY} · 설계 `_sources/design.md#Results` · 지지 — gone\\n')
+            # An old `## 근거` section in the middle. Another note links the heading of RepairCited, not of RepairOld.
+            middle = (f'Claim.\\n\\n## 근거\\n\\n- {DAY} · `{c1}` · 지지 — early\\n\\n## 뒤\\n\\nMore.\\n\\n'
+                      f'# 관측\\n\\n- {DAY} · `{c1}` · 지지 — late\\n')
+            make('RepairOld', middle)
+            make('RepairCited', middle)
+            assert write.create_node(VAULT, 'RepairLinker', 'linker', 'See [[RepairCited#근거]].', 'gpt-6-astra',
+                                     space='00_Scope/W1')['ok']
+            # A note that builds on RepairMerge, with its recheck closed against the content above.
+            assert write.create_node(VAULT, 'RepairDown', 'down', 'Builds on RepairMerge.', 'gpt-6-astra',
+                                     space='00_Scope/W1', edges={'derived-from': 'RepairMerge'})['ok']
+            write.update_node(VAULT, 'RepairDown', rechecked=['RepairMerge'])
+            assert not rechecks.candidates(VAULT, graph.Index(VAULT))[0]
+            # Receipts. One line that names two sources, so the repair writes it as two lines.
+            good = f'- {DAY} · `{c1}` · 지지 — cited'
+            bad = f'- {DAY} · 기록 `{c1}`, `notes/report.md` · 지지 — cited'
+            receipt('repair-receipt', 'RepairReceipt', [good], [bad])
+            assert D.status(VAULT, 'repair-receipt')['status'] == 'pending'       # its round has no line now
+            # And two units of two rows each: a line with a row written under it. The first can be folded
+            # into a line that stands; the second has no source and can only be moved, rows together.
+            folds = f'- {DAY} · `{c1}` · 지지 — head\\n  continued detail'
+            moves = f'- {DAY} · 사용자 대화 · 지지 — nothing\\n  second row'
+            receipt('repair-units', 'RepairUnits', [f'- {DAY} · `{c1}` · 지지 — head', f'- {DAY} · `{c1}` · 조건 — nothing'],
+                    [folds, moves])
+            assert D.status(VAULT, 'repair-units')['status'] == 'complete'
+
+            assert len(errors('RepairMerge')) == 1 and len(errors('RepairLift')) == 1, errors('RepairLift')
+            assert len(errors('RepairNormalize')) == 6 and errors('RepairHold') == ['관측 절이 노드 끝에 있지 않다']
+            assert len(errors('RepairHeading')) == 1 and len(errors('RepairReceipt')) == 1
+            assert len(errors('RepairUnits')) == 3 and len(errors('RepairOld')) == 1 and len(errors('RepairCited')) == 1
+
+            titles = ('RepairMerge', 'RepairLift', 'RepairNormalize', 'RepairHold', 'RepairHeading', 'RepairReceipt',
+                      'RepairUnits', 'RepairOld', 'RepairCited')
+            frozen = {t: path(t).read_bytes() for t in titles}
+            updated = {t: contract.parse(path(t)).meta['updated'] for t in titles}
+            vault_items = {i['check']: i for i in doctor.vault(VAULT, cli.published_tools)[0]['items']}
+            assert vault_items['관측 절 수리']['level'] == 'warn' and '--repair' in vault_items['관측 절 수리']['fix']
+            assert '--repair' in vault_items['검증 근거 절']['fix'], vault_items['검증 근거 절']
+            seen = doctor.health(VAULT, cli.published_tools)['repairs']
+            assert seen == {'mechanical': 8, 'unsourced': 8}, seen
+            assert 'repairs' not in doctor.health(VAULT, cli.published_tools, migrations=False)
+            # The net under all of it: a repair that would lose a unit without saying what took its place is
+            # not written. No rule above does that, so the rows are torn apart here by hand.
+            with mock.patch.object(er, '_groups', side_effect=lambda rows: [[row] for row in rows]):
+                torn = {it['path'].rsplit('/', 1)[-1]: it for it in er.plan(VAULT, demote=True)}['RepairUnits.md']
+            assert torn['new'] is None and torn['reason'] == er.SPLIT, torn
+
+            # A plan that could not be written for the user was not shown: the next run plans, it does not apply.
+            real_write = core.atomic_write
+            def refuse(target, data, **kw):
+                if Path(target).name == doctor.repair_plan_path(VAULT).name:
+                    raise OSError('disk full')
+                return real_write(target, data, **kw)
+            with mock.patch.object(core, 'atomic_write', side_effect=refuse):
+                try:
+                    doctor.repair(VAULT)
+                except OSError:
+                    pass
+                else:
+                    raise AssertionError('the plan file was not written, yet the run went on')
+            assert not core.local_lock_path(doctor.REPAIR_TICKET, VAULT.root).exists()
+
+            # The first run only plans: counts, every unit's before and after in a local file, exit code 2.
+            rep, code = doctor.repair(VAULT)
+            assert code == 2 and rep['approval_required'] and rep['mode'] == 'mechanical', rep
+            assert rep['counts'] == {'nodes': 6, 'merge': 2, 'lift': 1, 'normalize': 5, 'demote': 0, 'hold': 2,
+                                     'remaining': 8, 'remaining_nodes': 5, 'outside': 1}, rep['counts']
+            # What stays is handed over as a work order: one entry per unit, section and held note.
+            assert rep['work_order']['kinds'] == {'outside': 1, 'record': 1, 'rewrite': 3, 'section': 2,
+                                                  'held': 1}, rep['work_order']
+            assert 'unsourced' in rep['remaining_instruction'] and 'work_order.file' in rep['remaining_instruction']
+            orders = (VAULT.root / rep['work_order']['file']).read_text(encoding='utf-8')
+            assert 'roots declare' in orders and '쓰지 않은 까닭: 제목으로 참조된다(`#근거`)' in orders, orders
+            assert '하려던 수리: 관측 절 합치기 1' in orders and '- 절 제목 `## 근거`' in orders, orders
+            assert f'{moves}\\n  - 까닭: 형식이 다른 관측 줄\\n' in orders, orders       # a unit of two rows, as it stands
+            listing = (VAULT.root / rep['plan_file']).read_text(encoding='utf-8')
+            assert f'  - → - {DAY} · `lab:notes/report.md` · 지지 — external (레포 §3)' in listing, listing
+            assert f'- 관측 절 합치기: # 관측\\n  - → - {DAY} · `{c1}` · 반례 — early\\n' in listing, listing
+            assert '보류: # 관측' in listing and '남는 위반: 없는 기록: deadbeef#1' in listing, listing
+            assert 'RepairCited.md` — 쓰지 않는다: 제목으로 참조된다(`#근거`)' in listing, listing
+            assert {t: path(t).read_bytes() for t in titles} == frozen       # a plan writes no note
+            # A confirmation covers one mode: asking for the other plan replaces it.
+            assert doctor.repair(VAULT, demote=True)[1] == 2 and doctor.repair(VAULT)[1] == 2
+            assert {t: path(t).read_bytes() for t in titles} == frozen
+            # A note that changed after the plan was shown needs a new confirmation.
+            rewrite('RepairLift', body('RepairLift') + '\\n')
+            assert doctor.repair(VAULT)[1] == 2 and path('RepairMerge').read_bytes() == frozen['RepairMerge']
+            done, code = doctor.repair(VAULT)
+            assert code == 0 and done['applied']['nodes'] == 6 and done['applied']['remaining'] == 8, done
+
+            assert body('RepairMerge') == (f'Claim.\\n\\n## 후속\\n\\nMore.\\n\\n# 관측\\n\\n- {DAY} · `{c1}` · 반례 — early\\n'
+                                           f'- {DAY} · `{c1}` · 지지 — late\\n'), body('RepairMerge')
+            assert body('RepairLift') == (f'Members.\\n\\n- [[RepairMerge]]\\n- [[RepairNormalize]]\\n\\n# 관측\\n\\n'
+                                          f'- {DAY} · `{c1}` · 지지 — a\\n'), body('RepairLift')
+            fixed = body('RepairNormalize')
+            assert fixed == ('Claim.\\n\\n# 관측\\n'
+                             f'- {DAY} · `lab:notes/report.md` · 지지 — external (레포 §3)\\n'
+                             f'- {DAY} · `{c1}` · 조건 — 결정: decided\\n'
+                             f'- {DAY} · `{c1}` · 조건 — two (메모, `notes/missing.md`)\\n'
+                             f'- {DAY} · 사용자 대화 · 지지 — no coordinate\\n'
+                             f'- {DAY} · `deadbeef#1` · 지지 — lost record\\n'
+                             f'- {DAY} · 자료 `other/place.md` · 지지 — elsewhere\\n'
+                             f'- {DAY} · `{c1}` · 지지 — fine\\n'), fixed
+            assert path('RepairHold').read_bytes() == frozen['RepairHold']       # prose in a stray section: held
+            # The vault has that file, so the line is not relinked to the root's file of the same path.
+            assert path('RepairHeading').read_bytes() == frozen['RepairHeading'] and len(errors('RepairHeading')) == 1
+            # The old heading goes when no note points at it, and stays when one does (`heading_plan`'s rule).
+            assert body('RepairOld') == (f'Claim.\\n\\n## 뒤\\n\\nMore.\\n\\n# 관측\\n\\n- {DAY} · `{c1}` · 지지 — early\\n'
+                                         f'- {DAY} · `{c1}` · 지지 — late\\n'), body('RepairOld')
+            assert path('RepairCited').read_bytes() == frozen['RepairCited'] and len(errors('RepairCited')) == 1
+            assert not errors('RepairMerge') and not errors('RepairLift') and len(errors('RepairNormalize')) == 3
+            assert not errors('RepairOld') and len(errors('RepairUnits')) == 2
+            assert {t: contract.parse(path(t)).meta['updated'] for t in titles} == updated
+            # Only the observation section of RepairNormalize changed, so its related state is the same.
+            assert rechecks.state(path('RepairNormalize').read_bytes()) == rechecks.state(frozen['RepairNormalize'])
+            # RepairMerge's body changed, and the note built on it is still not a recheck candidate.
+            assert rechecks.state(path('RepairMerge').read_bytes()) != rechecks.state(frozen['RepairMerge'])
+            assert not rechecks.candidates(VAULT, graph.Index(VAULT))[0], rechecks.candidates(VAULT, graph.Index(VAULT))
+            assert done['applied']['rechecks_carried'] >= 1, done
+            # A receipt follows its unit. One line became two: both are held, so losing either is noticed.
+            first = f'- {DAY} · `{c1}` · 지지 — cited (기록)'
+            second = f'- {DAY} · `lab:notes/report.md` · 지지 — cited (기록)'
+            assert body('RepairReceipt') == f'Claim kept.\\n\\n# 관측\\n\\n{first}\\n{second}\\n', body('RepairReceipt')
+            assert {unit(first), unit(second)} <= set(held('repair-receipt')) and unit(bad) not in held('repair-receipt')
+            assert D.status(VAULT, 'repair-receipt')['status'] == 'complete', D.status(VAULT, 'repair-receipt')
+            whole = path('RepairReceipt').read_bytes()
+            rewrite('RepairReceipt', f'Claim kept.\\n\\n# 관측\\n\\n{first}\\n')
+            assert D.status(VAULT, 'repair-receipt')['status'] == 'pending', 'a result line was lost unnoticed'
+            path('RepairReceipt').write_bytes(whole)
+            # A row written under a line was folded into it, and the receipt holds the folded line.
+            folded = f'- {DAY} · `{c1}` · 지지 — head continued detail'
+            assert body('RepairUnits') == f'Claim kept.\\n\\n# 관측\\n\\n{folded}\\n{moves}\\n', body('RepairUnits')
+            assert {unit(folded), unit(moves)} <= set(held('repair-units')) and unit(folds) not in held('repair-units')
+            assert D.status(VAULT, 'repair-units')['status'] == 'complete', D.status(VAULT, 'repair-units')
+            # Mechanism §5: one ledger row per note, and a manifest with every unit.
+            events = [e for e in core.ledger_read(em.events_path(VAULT)) if e.get('rule') == er.RULE]
+            assert sorted(e['source'] for e in events) == sorted('00_Scope/W1/' + t + '.md' for t in (
+                'RepairMerge', 'RepairLift', 'RepairNormalize', 'RepairReceipt', 'RepairUnits', 'RepairOld')), events
+            manifest = (VAULT.root / done['applied']['manifest']).read_text(encoding='utf-8')
+            assert '## 결과' in manifest and '줄 바로잡기 5' in manifest, manifest
+            assert f'- 줄 바로잡기: - {DAY} · `{c1}` · 지지 — head\\n    continued detail\\n  - → {folded}\\n' in manifest
+
+            # Nothing mechanical is left: the command says so and writes nothing.
+            again, code = doctor.repair(VAULT)
+            assert code == 0 and again['applied'] is None and again['counts']['remaining'] == 8, again
+            item = {i['check']: i for i in doctor.vault(VAULT, cli.published_tools)[0]['items']}['관측 절 수리']
+            assert item['level'] == 'info' and 'unsourced' in item['fix'], item
+
+            # `unsourced` moves what no machine can source into the body, unit by unit. The words stay.
+            rep, code = doctor.repair(VAULT, demote=True)
+            assert code == 2 and rep['mode'] == 'unsourced' and rep['counts']['demote'] == 5, rep
+            assert doctor.repair(VAULT)[1] == 0                 # nothing mechanical is left, so this run wrote nothing
+            assert len(errors('RepairNormalize')) == 3
+            done, code = doctor.repair(VAULT, demote=True)
+            assert code == 0 and done['applied']['demote'] == 5 and done['applied']['remaining'] == 2, done
+            assert done['work_order']['kinds'] == {'section': 2, 'held': 1}, done['work_order']
+            opened = 'Claim.\\n\\n## ' + er.UNSOURCED + '\\n\\n' + er.UNSOURCED_NOTE + '\\n\\n'
+            demoted = body('RepairNormalize')
+            assert demoted == (opened + f'- {DAY} · 사용자 대화 · 지지 — no coordinate\\n'
+                               f'- {DAY} · `deadbeef#1` · 지지 — lost record\\n'
+                               f'- {DAY} · 자료 `other/place.md` · 지지 — elsewhere\\n\\n# 관측\\n\\n'
+                               f'- {DAY} · `lab:notes/report.md` · 지지 — external (레포 §3)\\n'
+                               f'- {DAY} · `{c1}` · 조건 — 결정: decided\\n'
+                               f'- {DAY} · `{c1}` · 조건 — two (메모, `notes/missing.md`)\\n'
+                               f'- {DAY} · `{c1}` · 지지 — fine\\n'), demoted
+            assert not errors('RepairNormalize')
+            # A note left with no line keeps the heading: it is a unit a distillation receipt may hold.
+            assert body('RepairHeading') == (opened + f'- {DAY} · 설계 `_sources/design.md#Results` · 지지 — gone\\n\\n'
+                                             '# 관측\\n'), body('RepairHeading')
+            assert not errors('RepairHeading')
+            # The two rows moved together, so the unit the receipt holds is still there.
+            assert body('RepairUnits') == ('Claim kept.\\n\\n## ' + er.UNSOURCED + '\\n\\n' + er.UNSOURCED_NOTE + '\\n\\n'
+                                           f'{moves}\\n\\n# 관측\\n\\n{folded}\\n'), body('RepairUnits')
+            assert not errors('RepairUnits') and D.status(VAULT, 'repair-units')['status'] == 'complete'
+            # A later run adds to the same section. A unit that is not a list item is set apart by a blank
+            # row there, or it would read as a row of the item before it.
+            rewrite('RepairNormalize', demoted + f'- {DAY} · 또 다른 대화 · 반례 — later\\n\\nA remark, not a line.\\n')
+            assert doctor.repair(VAULT, demote=True)[1] == 2 and doctor.repair(VAULT, demote=True)[1] == 0
+            twice = body('RepairNormalize')
+            assert twice.count('## ' + er.UNSOURCED) == 1 and twice.count(er.UNSOURCED_NOTE) == 1, twice
+            assert (f'— elsewhere\\n- {DAY} · 또 다른 대화 · 반례 — later\\n\\nA remark, not a line.\\n\\n# 관측\\n'
+                    in twice), twice
+            # What is left is what a person has to settle, and the validator agrees.
+            left = doctor.health(VAULT, cli.published_tools)
+            assert left['repairs'] == {'mechanical': 0, 'unsourced': 2}, left
+            assert left['failures']['근거 절'] == ['RepairCited: 관측 절이 노드 끝에 있지 않다',
+                                                 'RepairHold: 관측 절이 노드 끝에 있지 않다'], left
+            assert D.status(VAULT, 'repair-receipt')['status'] == 'complete'
+
+            # The update report passes the count on and names the command.
+            A = {'verdict': 'FAIL', 'failures': {'근거 절': ['a: x']}, 'migrations': {},
+                 'repairs': {'mechanical': 2, 'unsourced': 1}}
+            told = update_health.compare(A, A)
+            assert told['repairs'] == {'mechanical': 2, 'unsourced': 1} and 'doctor --repair' in told['instruction'], told
+            old = update_health.compare(A, {k: v for k, v in A.items() if k != 'repairs'})    # an engine without it
+            assert 'repairs' not in old and 'doctor --repair' not in old['instruction'], old
+            none = update_health.compare(A, {**A, 'repairs': {'mechanical': 0, 'unsourced': 0}})
+            assert 'repairs' not in none, none
+            # Failures that could not be split are not followed by "nothing was found".
+            unsplit = update_health.compare({'error': 'old engine'}, {**A, 'repairs': {'mechanical': 0, 'unsourced': 5}})
+            assert unsplit['instruction'] == update_health.UNSPLIT, unsplit
+            assert unsplit['repairs'] == {'mechanical': 0, 'unsourced': 5} and unsplit['unsplit'] == {'근거 절': 1}
+            shutil.rmtree(outside)
+        """)
+
+    def test_doctor_repair_work_order_tells_what_each_remaining_line_waits_for(self):
+        # What a machine cannot repair needs a source, and finding it is the agent's work. `doctor --repair`
+        # writes a work order for it: each remaining line with why it fails, what it waits for and which
+        # tool to call. For a line that names a conversation the engine adds what only it can see: whether
+        # the transcript is on this device and which turns the user spoke around the line's date. Following
+        # an order with the values it gives repairs the line.
+        self.check_case("""
+            import json
+            from unittest import mock
+            from osk import (contract, doctor, evidence_orders as eo, evidence_repair as er, roots,
+                             conversation_capture, conversation_cite)
+
+            SID, KEY = 'conv-orders-1', 'sk-' + 'a1B2' * 8
+            tpath = VAULT.root.parent / 'orders-claude.jsonl'
+            def turn(uid, at, words, n):
+                return [{'type': 'user', 'sessionId': SID, 'uuid': uid, 'isSidechain': False, 'timestamp': at,
+                         'message': {'role': 'user', 'content': words}},
+                        {'type': 'assistant', 'sessionId': SID, 'uuid': 'a' + str(n), 'isSidechain': False,
+                         'timestamp': at, 'message': {'role': 'assistant', 'id': 'm' + str(n),
+                                                      'stop_reason': 'end_turn',
+                                                      'content': [{'type': 'text', 'text': 'answer ' + str(n)}]}}]
+            rows = (turn('u1', '2026-10-15T01:00:00Z', 'the plan is ready', 1)
+                    + turn('u2', '2026-10-15T16:00:00Z', 'keep the cache and drop the retry', 2)     # 10-16 in KST
+                    + turn('u3', '2026-10-20T01:00:00Z', 'a later day', 3))
+            tpath.write_text(''.join(json.dumps(r) + chr(10) for r in rows), encoding='utf-8')
+            assert conversation_capture.capture(VAULT, 'claude', SID, str(tpath), 'proj', space='00_Scope/W1')['ok']
+            cited = conversation_cite.cite(VAULT, 'claude/' + SID, turn='u3')
+            assert cited['turn_date'] == '2026-10-20', cited
+            roots.declare(VAULT, 'lab', 'the lab repository')          # declared, not mounted on this device
+
+            def path(title):
+                return VAULT.root / '00_Scope/W1' / (title + '.md')
+            def make(title, lines):                  # content from before the write check existed
+                assert write.create_node(VAULT, title, title, 'Claim.', 'gpt-6-astra', space='00_Scope/W1')['ok']
+                data = path(title).read_bytes()
+                path(title).write_bytes(data[:contract.body_offset(data)]
+                                        + ('Claim.\\n\\n# 관측\\n\\n' + '\\n'.join(lines) + '\\n').encode('utf-8'))
+            named = '- 2026-10-16 · 대화 claude/' + SID + ' · 지지 — the cache stays'
+            exact = '- 2026-10-15 · `native:claude:' + SID + ':u1` · 지지 — the plan'
+            absent = '- 2026-10-15 · `claude/gone-conversation-9` · 지지 — said elsewhere'
+            undated = '- 대화 claude/' + SID + ' 에서 정한 것'
+            again = '- 2026-10-16 · 대화 claude/' + SID + ' · 조건 — the retry goes'
+            make('OrdersTalk', [named, exact, absent, undated, again])
+            outside = '- 2026-10-15 · 자료 `lost/place.md` · 지지 — elsewhere'
+            late = f"- 2026-10-01 · `{cited['coordinate']}` · 지지 — wrong day"
+            folder = '- 2026-10-15 · 자료 `claude/notes-archive/plan.md` · 지지 — a path, not a conversation'
+            make('OrdersRest', [outside, folder, '- 2026-10-15 · `deadbeef#1` · 지지 — lost record',
+                                '- 2026-10-15 · PR #12 · 지지 — merged', late])
+
+            found = eo.orders(VAULT, er.plan(VAULT))
+            by_line = {o['line']: o for o in found}
+            assert eo.kinds(found) == {'outside': 2, 'conversation': 5, 'record': 1, 'date': 1, 'rewrite': 1}, found
+            assert by_line[outside]['paths'] == ['lost/place.md'] and by_line[late]['kind'] == 'date', found
+            assert by_line[folder]['paths'] == ['claude/notes-archive/plan.md'], by_line[folder]
+            ref = lambda uid: 'native:claude:' + SID + ':' + uid
+            # A named conversation: the turns of the line's day first, then the days next to it; not later ones.
+            o = by_line[named]
+            assert o['on_device'] and o['turns'] == 3 and not o['exact'] and o['more'] == 0, o
+            assert [(c['ref'], c['turn_date']) for c in o['candidates']] == [(ref('u2'), '2026-10-16'),
+                                                                             (ref('u1'), '2026-10-15')], o
+            assert o['candidates'][0]['user'] == 'keep the cache and drop the retry', o
+            # Not every harness parser redacts. The words shown go through the secret filter, and before they
+            # are cut: the key starts where the shown words end, and its head alone would pass the filter.
+            unredacted = [{'turn': 'k1', 'ref': 'native:kiro:conv-orders-k:k1', 'turn_date': '2026-10-15',
+                           'user': 'the plan is ready and the key ' + KEY + ' is in the env'}]
+            with mock.patch.object(conversation_cite, 'spoken_turns', return_value=unredacted):
+                seen = {x['line']: x for x in eo.orders(VAULT, er.plan(VAULT))}[named]['candidates'][0]['user']
+            assert 'sk-' not in seen and 'FILTERED' in seen, seen
+            # A transcript that could not be read is not reported as absent: the reason is given.
+            with mock.patch.object(conversation_cite, 'spoken_turns', side_effect=ValueError('two files for this ID')):
+                blocked = eo.orders(VAULT, er.plan(VAULT))
+            unread = {x['line']: x for x in blocked}[named]
+            assert unread['on_device'] is None and unread['unread'] == 'two files for this ID', unread
+            shown = chr(10).join(eo.lines(VAULT, blocked, '2026-10-21'))
+            assert '원본을 읽지 못했다: two files for this ID' in shown and '원본이 이 기기에 없다' not in shown, shown
+            # A line that names the turn has that turn alone. A conversation that is not here says so.
+            assert by_line[exact]['exact'] and [c['ref'] for c in by_line[exact]['candidates']] == [ref('u1')]
+            assert by_line[absent] == {'path': '00_Scope/W1/OrdersTalk.md', 'line': absent, 'kind': 'conversation',
+                                       'problem': '없는 파일: claude/gone-conversation-9',
+                                       'conversation': 'claude/gone-conversation-9', 'on_device': False}, by_line[absent]
+            assert by_line[undated]['on_device'] and by_line[undated]['candidates'] == [], by_line[undated]
+            # Every candidate can be read. The open last turn, which a citation accepts and a read does not,
+            # is not listed.
+            for order in found:
+                for c in order.get('candidates', []):
+                    assert conversation_cite.read_turns(VAULT, [c['ref']])['turns'][0]['turn'] == c['turn'], c
+            closed = conversation_cite._load_cite_turns
+            def with_open_turn(*a, **k):
+                return closed(*a, **k) + [{'id': 'u9', 'user': 'an open question', 'agent': None, 'owner': SID}]
+            with mock.patch.object(conversation_cite, '_load_cite_turns', side_effect=with_open_turn):
+                assert [t['turn'] for t in conversation_cite.spoken_turns(VAULT, 'claude/' + SID)] == ['u1', 'u2', 'u3']
+            # Past the cap the rest is counted, not shown.
+            with mock.patch.object(eo, 'SHOWN', 1):
+                capped = {o['line']: o for o in eo.orders(VAULT, er.plan(VAULT))}[named]
+            assert [c['ref'] for c in capped['candidates']] == [ref('u2')] and capped['more'] == 1, capped
+
+            # The report points at the work order; the file says what to do once per kind.
+            rep, code = doctor.repair(VAULT)
+            assert code == 0 and rep['applied'] is None, rep          # nothing here is a machine's to fix
+            assert rep['work_order'] == {'file': '.osk/evidence-repair-orders.md', 'kinds': eo.kinds(found)}, rep
+            assert 'work_order.file' in rep['remaining_instruction'] and 'unsourced' in rep['remaining_instruction']
+            text = doctor.repair_orders_path(VAULT).read_text(encoding='utf-8')
+            for kind in rep['work_order']['kinds']:
+                assert text.count(eo.TODO[kind]) == 1, kind
+            assert '`osk doctor --repair`가 기계로 고치고도 남는 것 10개다' in text and eo.LAST in text, text
+            assert all(line + chr(10) in text for line in (named, exact, absent, undated, again, outside, late)), text
+            assert '`' + ref('u2') + '` · 2026-10-16 · keep the cache and drop the retry' in text, text
+            # Two lines name the same conversation and day: the candidates are listed once.
+            assert text.count('`' + ref('u2') + '`') == 1 and text.count('위의 같은 대화 줄에 실은 것과 같다') == 1, text
+            assert 'claude/gone-conversation-9` — 원본이 이 기기에 없다' in text and '없는 경로: `lost/place.md`' in text
+            assert '놓이지 않은 외부 루트: `lab`' in text, text
+            item = {i['check']: i for i in doctor.vault(VAULT, cli.published_tools)[0]['items']}['관측 절 수리']
+            assert item['level'] == 'info' and 'evidence-repair-orders.md' in item['fix'], item
+
+            # Following an order with the values it gives: read the candidate, cite it, rewrite the line.
+            pick = by_line[named]['candidates'][0]
+            assert conversation_cite.read_turns(VAULT, [pick['ref']])['turns'][0]['turn'] == pick['turn']
+            got = conversation_cite.cite(VAULT, by_line[named]['conversation'], turn=pick['turn'])
+            fixed = f"- {got['turn_date']} · `{got['coordinate']}` · 지지 — the cache stays"
+            assert write.update_node(VAULT, 'OrdersTalk', old_text=named, new_text=fixed)['ok']
+            after = eo.orders(VAULT, er.plan(VAULT))
+            assert eo.kinds(after)['conversation'] == 4 and named not in {o['line'] for o in after}, after
+            assert fixed in contract.parse(path('OrdersTalk')).body
+
+            # What stays without a source is moved out. A wrong date is not a missing source: it stays, with
+            # its own order. With nothing left the old work order is removed.
+            assert doctor.repair(VAULT, demote=True)[1] == 2
+            done, code = doctor.repair(VAULT, demote=True)
+            assert code == 0 and done['applied']['demote'] == 8 and done['work_order']['kinds'] == {'date': 1}, done
+            text = doctor.repair_orders_path(VAULT).read_text(encoding='utf-8')
+            assert late + chr(10) in text and '--migrate' in text and named not in text, text
+            assert 'unsourced`가 출처 미확인 줄을 내리고도 남는 것 1개다' in text and eo.LAST not in text, text
+            assert write.update_node(VAULT, 'OrdersRest', old_text=late,
+                                     new_text=late.replace('2026-10-01', '2026-10-20'))['ok']
+            clean, code = doctor.repair(VAULT)
+            assert code == 0 and 'work_order' not in clean and 'remaining_instruction' not in clean, clean
+            assert clean['counts']['remaining'] == 0 and not doctor.repair_orders_path(VAULT).exists()
+        """)
+
+    def test_doctor_repair_holds_a_note_whose_standing_evidence_would_leave_the_section(self):
+        # Text moved out of the observation section lands before it. If that text opens a Markdown block
+        # and does not close it (an unclosed code fence), the section heading and its good lines become
+        # code: the validator sees no violation any more, and the evidence is gone without a word. Such a
+        # repair is not written; the note is listed as held, and its lines keep their orders.
+        self.check_case("""
+            from osk import contract, core, doctor, evidence, evidence_orders as eo, evidence_repair as er, raw
+
+            DAY = '2026-11-09'
+            record = raw.record_path(VAULT, None, 'claude-a1111111' + '0' * 24)
+            raw.write_raw(VAULT, record, raw.round_block(1, 'the question', 'the gist', cited={
+                'harness': 'claude', 'conversation': 'conv-a', 'turn': '11111111-2222-3333-4444-555555555555',
+                'user_by': 'engine', 'user_sha256': core.sha256_bytes(b'the question'), 'turn_date': DAY}))
+            c1 = raw.coordinate(VAULT, record, 1, raw.Records(VAULT))
+            def path(title):
+                return VAULT.root / '00_Scope/W1' / (title + '.md')
+            def make(title, text):                   # content from before the write check existed
+                assert write.create_node(VAULT, title, title, 'Claim.', 'gpt-6-astra', space='00_Scope/W1')['ok']
+                data = path(title).read_bytes()
+                path(title).write_bytes(data[:contract.body_offset(data)] + text.encode('utf-8'))
+            def fit(title):
+                return [m.group(0) for m in evidence.lines(contract.parse(path(title)).body)]
+            good = f'- {DAY} · `{c1}` · 지지 — fine'
+            lost = f'- {DAY} · `deadbeef#1` · 지지 — lost record'
+            make('FenceOpen', f'Claim.\\n\\n# 관측\\n\\n{good}\\n\\n~~~python\\nprint(1)\\n')
+            make('FenceShut', f'Claim.\\n\\n# 관측\\n\\n{good}\\n{lost}\\n\\n~~~python\\nprint(1)\\n~~~\\n')
+            # The same open fence under a line that the repair itself rewrites: a row is written under it.
+            make('FenceFold', f'Claim.\\n\\n# 관측\\n\\n{good}\\n  more detail\\n\\n~~~python\\nprint(1)\\n')
+            # And under a section the repair merges: the lines it moves to the end have to stand there.
+            make('FenceMerge', f'Claim.\\n\\n# 관측\\n\\n{good}\\n\\n## 뒤\\n\\nMore.\\n\\n# 관측\\n\\n~~~python\\nprint(1)\\n')
+            frozen = path('FenceOpen').read_bytes()
+            folding = path('FenceFold').read_bytes()
+            merging = path('FenceMerge').read_bytes()
+            assert fit('FenceOpen') == [good] and fit('FenceShut') == [good, lost]
+
+            items = {it['path'].rsplit('/', 1)[-1]: it for it in er.plan(VAULT, demote=True)}
+            held = items['FenceOpen.md']
+            assert held['new'] is None and held['reason'] == er.LOST and len(held['remaining']) == 2, held
+            assert items['FenceShut.md']['new'] is not None and not items['FenceShut.md']['remaining']
+            # The line the repair writes in place of the folded unit has to stand as well: moving the fence
+            # would put that new line inside the code block.
+            fold = items['FenceFold.md']
+            assert [a['action'] for a in fold['actions']] == ['normalize', 'demote'], fold
+            assert fold['new'] is None and fold['reason'] == er.LOST, fold
+            merge = items['FenceMerge.md']
+            assert [a['action'] for a in merge['actions']] == ['merge', 'demote'], merge
+            assert merge['new'] is None and merge['reason'] == er.LOST, merge
+            assert doctor.repair(VAULT, demote=True)[1] == 2
+            done, code = doctor.repair(VAULT, demote=True)
+            assert code == 0 and done['applied']['nodes'] == 1 and done['applied']['hold'] == 3, done
+            # The open fence stayed where it was, and so did the evidence line above it.
+            assert path('FenceOpen').read_bytes() == frozen and fit('FenceOpen') == [good]
+            assert path('FenceFold').read_bytes() == folding and path('FenceMerge').read_bytes() == merging
+            assert done['work_order']['kinds'] == {'rewrite': 4, 'section': 1, 'held': 3}, done['work_order']
+            text = doctor.repair_orders_path(VAULT).read_text(encoding='utf-8')
+            assert '쓰지 않은 까닭: ' + er.LOST in text and '~~~python' in text, text
+            # A closed block moves whole, the line without a source goes with it, and the good line stands.
+            assert fit('FenceShut') == [good], contract.parse(path('FenceShut')).body
+            moved = contract.parse(path('FenceShut')).body
+            assert moved.index(lost) < moved.index('~~~python\\nprint(1)\\n~~~') < moved.index('# 관측'), moved
+            # Without the move the fold and the merge are safe, and the plain repair writes them.
+            assert doctor.repair(VAULT)[1] == 2 and doctor.repair(VAULT)[1] == 0
+            assert fit('FenceFold') == [good + ' more detail'], contract.parse(path('FenceFold')).body
+            assert fit('FenceMerge') == [good], contract.parse(path('FenceMerge')).body
+
+            # A repair is held to what a write is held to. A Domain note must not cite a record itself, so
+            # its malformed line is not rewritten into a line that does.
+            cluster = VAULT.root / VAULT.domain / 'D1'
+            cluster.mkdir(parents=True)
+            def lay(name, nid, text):
+                head = ('---\\nid: "' + nid + '"\\ncreated: "2026-08-01 00:00 (KST)"\\nupdated: "2026-08-01 00:00 (KST)"'
+                        '\\nauthor: "agent"\\ndrafter: "sonnet-5"\\nsummary: "' + name + ' fixture"\\n---\\n\\n')
+                (cluster / (name + '.md')).write_bytes((head + text).encode('utf-8'))
+            lay('D1', '260801-zzzz-d1ix', '# D1\\n\\n- [[DomainLine]]\\n')
+            lay('DomainLine', '260801-zzzz-d1n1', f'Claim.\\n\\n# 관측\\n\\n- {DAY} · 기록 `{c1}` · 지지 — cited\\n')
+            cited = {it['path'].rsplit('/', 1)[-1]: it for it in er.plan(VAULT)}['DomainLine.md']
+            assert [a['action'] for a in cited['actions']] == ['normalize'] and cited['new'] is None, cited
+            assert 'Domain의 인용 기록 직접 참조' in cited['reason'], cited
+            # Nor into a line that takes Workbench working state as evidence, which no note may do.
+            state = VAULT.root / VAULT.scope / 'Workbench' / 'state-notes.txt'
+            state.write_text('working state', encoding='utf-8')
+            rel = core.posix_rel(state, VAULT.root)
+            make('StateLine', f'Claim.\\n\\n# 관측\\n\\n- {DAY} · 메모 `{rel}` · 지지 — noted\\n')
+            working = {it['path'].rsplit('/', 1)[-1]: it for it in er.plan(VAULT)}['StateLine.md']
+            assert [a['action'] for a in working['actions']] == ['normalize'] and working['new'] is None, working
+            assert '작업 상태는 근거로 쓰지 않는다' in working['reason'], working
+        """)
+
+    def test_every_rule_that_can_be_turned_on_keeps_new_violations_out_and_names_a_repair(self):
+        # A rule that is turned on makes its violations a FAIL. In November 2026 the observation-section
+        # rule was on two weeks before any write check existed, and nothing repaired what had come in.
+        # `validate.COVER` now says, for every kind of violation of every rule that can be turned on, what
+        # a write does with a new one (reject it, fix it, or save and report it under a named norm) and what
+        # repairs an old one. This test holds the table to the writes: each kind is written here, and the
+        # rule's count must move exactly as the table says. The write check and the validator use one judge.
+        self.check_case("""
+            from osk import contract, core, evidence, node_checks, raw
+            from osk.errors import WriteError
+
+            DAY = '2026-11-09'
+            record = raw.record_path(VAULT, None, 'claude-a1111111' + '0' * 24)
+            raw.write_raw(VAULT, record, raw.round_block(1, 'the question', 'the gist', cited={
+                'harness': 'claude', 'conversation': 'conv-a', 'turn': '11111111-2222-3333-4444-555555555555',
+                'user_by': 'engine', 'user_sha256': core.sha256_bytes(b'the question'), 'turn_date': DAY}))
+            c1 = raw.coordinate(VAULT, record, 1, raw.Records(VAULT))
+
+            # A row for every rule that can be turned on, and for every kind the judge can report.
+            assert set(validate.COVER) == set(validate.RULES), validate.COVER
+            assert set(validate.COVER['evidence-section']) == {*evidence.KINDS, 'leftover'}
+            for rule, kinds in validate.COVER.items():
+                for kind, cover in kinds.items():
+                    assert cover.write in ('reject', 'fix', 'save') and cover.repair, (rule, kind)
+                    assert bool(cover.norm) == (cover.write == 'save'), (rule, kind)   # only a saved one needs a norm
+            refused = {k for k, c in validate.COVER['evidence-section'].items() if c.write == 'reject'}
+            assert set(node_checks.GUARDED) == refused - {'leftover'}       # a leftover is refused with the edges
+
+            def count(rule):
+                idx = graph.Index(VAULT)
+                if rule == 'cluster-overview':
+                    return len(validate._cluster_overview_errors(validate.cluster_overview_report(VAULT, idx)))
+                return sum(len(errs) for errs in validate.evidence_section_report(VAULT, idx).values())
+            def attempt(write_it):
+                try:
+                    return write_it()
+                except WriteError as e:
+                    return {'ok': False, 'violations': e.violations}
+            def path(title):
+                return VAULT.root / '00_Scope/W1' / (title + '.md')
+            def body(title):
+                return contract.parse(path(title)).body
+            good = f'- {DAY} · `{c1}` · 지지 — fine'
+            start = 'Claim.\\n\\n# 관측\\n\\n' + good + '\\n'
+            assert write.create_node(VAULT, 'CoverBase', 'base', start, 'gpt-6-astra', space='00_Scope/W1')['ok']
+            assert write.create_node(VAULT, 'CoverOther', 'other', 'Another claim.', 'gpt-6-astra', space='00_Scope/W1')['ok']
+            (VAULT.root / '00_Scope/W1/Empty').mkdir()             # a cluster with no hub note
+            add = lambda line: write.update_node(VAULT, 'CoverBase', old_text=good, new_text=good + '\\n' + line)
+            cases = {
+                ('evidence-section', 'section'): lambda: add('\\n## 후속\\n\\nMore.'),
+                ('evidence-section', 'form'): lambda: add(f'- {DAY} · 사용자 대화 · 지지 — no coordinate'),
+                ('evidence-section', 'node'): lambda: add(f'- {DAY} · `CoverOther` · 지지 — a note'),
+                ('evidence-section', 'reference'): lambda: add(f'- {DAY} · `deadbeef#1` · 지지 — lost record'),
+                ('evidence-section', 'date'): lambda: add(f'- 2026-01-01 · `{c1}` · 조건 — wrong day'),
+                ('evidence-section', 'leftover'): lambda: write.update_node(VAULT, 'CoverBase',
+                                                                         add_edges={'derived-from': c1}),
+                ('cluster-overview', 'hub'): lambda: write.create_node(VAULT, 'CoverLost', 'lost', 'Claim.',
+                                                                       'gpt-6-astra', space='00_Scope/W1/Empty'),
+                ('cluster-overview', 'unreachable'): lambda: write.create_node(VAULT, 'CoverNew', 'new', 'Claim.',
+                                                                               'gpt-6-astra', space='00_Scope/W1'),
+            }
+            assert set(cases) == {(rule, kind) for rule, kinds in validate.COVER.items() for kind in kinds}
+            seen = {}
+            for (rule, kind), write_it in cases.items():
+                cover, before = validate.COVER[rule][kind], count(rule)
+                seen[rule, kind] = res = attempt(write_it)
+                if cover.write == 'reject':
+                    assert not res['ok'] and count(rule) == before, (rule, kind, res)
+                elif cover.write == 'fix':
+                    assert res['ok'] and count(rule) == before, (rule, kind, res)
+                else:       # saved: the violation is there, and the response reports it for a later review
+                    assert res['ok'] and count(rule) == before + 1, (rule, kind, res)
+                    assert res['reference_review']['status'] == 'pending', res
+            # What each refusal says, and what a fix did.
+            assert node_checks.SECTION_AT_END in seen['evidence-section', 'section']['violations']
+            assert node_checks.EVIDENCE_FORMAT in seen['evidence-section', 'form']['violations']
+            assert any('derived-from' in v for v in seen['evidence-section', 'node']['violations'])
+            assert '허브' in ' '.join(seen['cluster-overview', 'hub']['violations'])
+            assert f'- {DAY} · `{c1}` · 조건 — wrong day' in body('CoverBase'), body('CoverBase')
+            assert 'CoverNew' in contract.parse(path('W1')).body
+            # A new note is held to the same: two observation sections are not written.
+            twice = attempt(lambda: write.create_node(
+                VAULT, 'CoverTwice', 'twice', start + '\\n## 후속\\n\\nMore.\\n\\n# 관측\\n\\n' + good + '\\n',
+                'gpt-6-astra', space='00_Scope/W1'))
+            assert not twice['ok'] and node_checks.SECTION_AT_END in twice['violations'], twice
+
+            # What was there before does not stop a write: a note from before the checks can still be edited.
+            assert write.create_node(VAULT, 'CoverOld', 'old', 'Claim.', 'gpt-6-astra', space='00_Scope/W1')['ok']
+            data = path('CoverOld').read_bytes()
+            stray = f'- {DAY} · `CoverOther` · 지지 — a note'
+            old = ('Claim.\\n\\n## 근거\\n\\n' + good + '\\n\\n## 뒤\\n\\nMore.\\n\\n# 관측\\n\\n' + stray + '\\n')
+            path('CoverOld').write_bytes(data[:contract.body_offset(data)] + old.encode('utf-8'))
+            had = count('evidence-section')
+            assert write.update_node(VAULT, 'CoverOld', old_text='More.', new_text='More, edited.')['ok']
+            assert count('evidence-section') == had
+            # A second misplaced section is new though the note has one already: a section put after the last
+            # observation section would take that section out of the evidence too.
+            later = attempt(lambda: write.update_node(VAULT, 'CoverOld', old_text=stray,
+                                                      new_text=stray + '\\n\\n## 이력\\n\\nLater.'))
+            assert not later['ok'] and node_checks.SECTION_AT_END in later['violations'], later
+            assert count('evidence-section') == had
+            # Trading one misplaced section for another is new as well: the count is the same, the section is not.
+            traded = attempt(lambda: write.update_node(
+                VAULT, 'CoverOld', expect_hash=core.sha256_file(path('CoverOld')),
+                body='Claim.\\n\\n## 뒤\\n\\nMore, edited.\\n\\n# 관측\\n\\n' + stray + '\\n\\n## 이력\\n\\nLater.\\n'))
+            assert not traded['ok'] and node_checks.SECTION_AT_END in traded['violations'], traded
+            # One more of what is already there is new, and is refused. Taking one away is accepted.
+            more = attempt(lambda: write.update_node(VAULT, 'CoverOld', old_text=stray, new_text=stray + '\\n' + stray))
+            assert not more['ok'], more
+            assert write.update_node(VAULT, 'CoverOld', old_text=stray, new_text=good)['ok']
+            assert count('evidence-section') == had - 1
+        """)
+
+    def test_a_failing_vault_check_is_measured_daily_and_told_at_session_start(self):
+        # A validator failure used to show only to someone who ran the validator: the violations of a rule
+        # that was on sat there for a month. The hooks' worker now measures the check once a day and keeps
+        # the result on this device, `doctor --vault` keeps what it measures, and a session start that finds
+        # a failure there says so in one line. The agent hears it every session while it lasts; the user
+        # hears it when the failure is news.
+        self.check_case("""
+            import contextlib
+            from unittest import mock
+            from osk import (contract, conversation_capture, conversation_state, core, doctor, health_check,
+                             response_growth, update_health)
+
+            DAY = 24 * 3600
+            assert health_check.session_notice(VAULT) == ('', '', None) and health_check.surface(VAULT) is None
+
+            # The daily measure. The check is run by the installed engine in its own process; here it is stood in.
+            failing = {'verdict': 'FAIL', 'failures': {'근거 절': ['A: x', 'B: y'], '노드 계약': ['C: z']},
+                       'migrations': {}, 'migrations_unread': {}}
+            with mock.patch.object(update_health, 'measure', return_value=failing) as measured:
+                assert health_check.refresh(VAULT, now=1000.0) is True
+                assert measured.call_args.kwargs == {'migrations': False}, measured.call_args
+                assert health_check.refresh(VAULT, now=1000.0 + DAY - 1) is False and measured.call_count == 1
+                assert health_check.refresh(VAULT, now=1000.0 + DAY) is True and measured.call_count == 2
+            agent, user, news = health_check.session_notice(VAULT)
+            assert agent.startswith('[osk 점검 — 검증 실패 3건: 근거 절 2건, 노드 계약 1건 · '), agent
+            assert news == {'근거 절': 2, '노드 계약': 1}, news           # what the user is being told
+            assert 'doctor --repair' in agent and '사용자 화면에 같은 알림을 띄웠다' in agent, agent
+            assert user.startswith('osk-system 점검: ') and '근거 절 2건' in user and 'osk 정리해 줘' in user, user
+            assert health_check.surface(VAULT)['failures'] == {'근거 절': 2, '노드 계약': 1}
+            # A growth worker's overview reaches no user and repairs nothing: it is not told.
+            with mock.patch.dict('os.environ', {'OSK_GROWTH_WORKER': '1'}):
+                assert health_check.surface(VAULT) is None
+            # Reading the notice records nothing. Once the user was told, only the agent hears it again.
+            assert health_check.session_notice(VAULT) == (agent, user, news)
+            health_check.mark_told(VAULT, news)
+            again, quiet, nothing = health_check.session_notice(VAULT)
+            assert quiet == '' and nothing is None, (quiet, nothing)
+            assert again.startswith('[osk 점검 — 검증 실패 3건') and '띄웠다' not in again, again
+            # A failure that changed is news. A host with no screen has the agent pass it on.
+            with mock.patch.object(update_health, 'measure', return_value={**failing, 'failures': {'근거 절': ['A: x']}}):
+                assert health_check.refresh(VAULT, now=1000.0 + 3 * DAY) is True
+            relay, none, passed_on = health_check.session_notice(VAULT, screen=False)
+            assert none == '' and '사용자에게 한 줄로 전한다: osk-system 점검' in relay and '근거 절 1건' in relay, relay
+            assert passed_on == {'근거 절': 1}, passed_on
+            # Reaching the agent's context is not reaching the user. On such a host the instruction stays
+            # until the agent records, with the command the notice carries, that it told the user.
+            # The session start itself records nothing on such a host.
+            import importlib.util
+            from types import SimpleNamespace
+            spec = importlib.util.spec_from_file_location(
+                'osk_session_start', Path(validate.__file__).resolve().parents[1] / 'scripts/hooks/claude_session_start.py')
+            hook = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(hook)
+            assert hook._health_notice(VAULT, SimpleNamespace(screen=False)) == (relay, '')
+            assert health_check.session_notice(VAULT, screen=False)[2] == passed_on, 'the hook marked it told'
+            said = health_check.token(passed_on)
+            assert core.cli_command(VAULT, 'doctor', '--told', said) in relay, relay
+            assert health_check.session_notice(VAULT, screen=False) == (relay, none, passed_on)
+            assert not health_check.acknowledge(VAULT, 'not-this-one')['ok']     # a notice of another result
+            assert health_check.session_notice(VAULT, screen=False)[2] == passed_on
+            import subprocess
+            done = subprocess.run([sys.executable, '-m', 'osk.cli', 'doctor', '--told', said],
+                                  capture_output=True, text=True, encoding='utf-8')
+            assert json.loads(done.stdout)['ok'] is True, done.stdout + done.stderr
+            heard, _, nothing_new = health_check.session_notice(VAULT, screen=False)
+            assert nothing_new is None and '사용자에게 한 줄로 전한다' not in heard, heard
+            assert heard.startswith('[osk 점검 — 검증 실패 1건'), heard         # the agent still hears it
+            # A measure that brought nothing back changes nothing, and is tried again in an hour, not before.
+            with mock.patch.object(update_health, 'measure', return_value={'error': 'no engine'}) as failed:
+                assert health_check.refresh(VAULT, now=1000.0 + 5 * DAY) is False and failed.call_count == 1
+                assert health_check.refresh(VAULT, now=1000.0 + 5 * DAY + 60) is False and failed.call_count == 1
+                assert health_check.refresh(VAULT, now=1000.0 + 5 * DAY + 3600) is False and failed.call_count == 2
+            assert health_check.surface(VAULT)['failures'] == {'근거 절': 1}
+            # Two writers of the kept result. A measure that started first and ended last does not put its
+            # result over a newer one: here `doctor --vault` records a pass while the daily measure, which
+            # started before it, is still running.
+            def slow(vault, migrations):
+                assert health_check.record(VAULT, 'PASS', {}, 1000.0 + 7 * DAY + 5)
+                return failing
+            with mock.patch.object(update_health, 'measure', side_effect=slow):
+                assert health_check.refresh(VAULT, now=1000.0 + 7 * DAY) is False       # its result was dropped
+            assert health_check.surface(VAULT) is None, health_check.surface(VAULT)
+            # The later start wins whichever way the two results differ.
+            assert health_check.record(VAULT, 'FAIL', {'근거 절': 4}, 1000.0 + 7 * DAY + 9)
+            assert not health_check.record(VAULT, 'PASS', {}, 1000.0 + 7 * DAY + 6)
+            assert health_check.surface(VAULT)['failures'] == {'근거 절': 4}
+            # The user is recorded as told what the notice said, not what is kept when the record is made: a
+            # result that changed after the notice was written is still news.
+            _, said, shown = health_check.session_notice(VAULT)
+            assert said and shown == {'근거 절': 4}, (said, shown)
+            assert health_check.record(VAULT, 'FAIL', {'근거 절': 4, '노드 계약': 2}, 1000.0 + 7 * DAY + 20)
+            health_check.mark_told(VAULT, shown)
+            assert health_check.session_notice(VAULT)[2] == {'근거 절': 4, '노드 계약': 2}, 'the newer failure was marked told'
+            # A pass that came in between is not undone by a late record either.
+            assert health_check.record(VAULT, 'PASS', {}, 1000.0 + 7 * DAY + 30)
+            health_check.mark_told(VAULT, {'근거 절': 4, '노드 계약': 2})
+            assert health_check.record(VAULT, 'FAIL', {'근거 절': 4, '노드 계약': 2}, 1000.0 + 7 * DAY + 40)
+            assert health_check.session_notice(VAULT)[1], 'a failure after a pass was not told'
+
+            # A check that passes ends the notice, and a later failure of the same kind is news again.
+            kept = health_check.surface(VAULT)['failures']
+            health_check.mark_told(VAULT, kept)
+            assert health_check.session_notice(VAULT)[1] == ''
+            health_check.record(VAULT, 'PASS', {})
+            assert health_check.session_notice(VAULT) == ('', '', None) and health_check.surface(VAULT) is None
+            health_check.record(VAULT, 'FAIL', kept)
+            assert health_check.session_notice(VAULT)[1], 'the same failure after a pass was not told'
+            health_check.record(VAULT, 'PASS', {})
+
+            # `doctor --vault` keeps what it measures: a rule that is on, and a line from before the write check.
+            core.ledger_append(VAULT.validators, {'kind': 'activate', 'rule': 'evidence-section'})
+            assert write.create_node(VAULT, 'HealthOld', 'old', 'Claim.', 'gpt-6-astra', space='00_Scope/W1')['ok']
+            path = VAULT.root / '00_Scope/W1/HealthOld.md'
+            data = path.read_bytes()
+            bad = 'Claim.\\n\\n# 관측\\n\\n- 2026-11-09 · 사용자 대화 · 지지 — no coordinate\\n'
+            path.write_bytes(data[:contract.body_offset(data)] + bad.encode('utf-8'))
+            assert doctor.vault(VAULT, cli.published_tools)[1] == 1
+            assert health_check.surface(VAULT)['failures'].get('근거 절') == 1, health_check.surface(VAULT)
+            assert '근거 절 1건' in health_check.session_notice(VAULT)[0]
+            # Fixed, and checked again: the notice is gone at once, not a day later.
+            path.write_bytes(data)
+            doctor.vault(VAULT, cli.published_tools)
+            assert '근거 절' not in (health_check.surface(VAULT) or {'failures': {}})['failures']
+
+            # The hooks' worker is what asks for the daily measure.
+            conversation_state.state_path(VAULT, 'claude', 's').parent.mkdir(parents=True, exist_ok=True)
+            with mock.patch.object(conversation_capture, 'hook_source', return_value=('claude', 's', None)), \\
+                 mock.patch.object(conversation_capture, 'capture_due', return_value=False), \\
+                 mock.patch.object(conversation_state, 'state_lock', lambda *a: contextlib.nullcontext(None)), \\
+                 mock.patch.object(conversation_state, 'load_state', lambda *a: {}), \\
+                 mock.patch.object(response_growth, '_probe_due', return_value=False), \\
+                 mock.patch.object(validate, 'auto_activate'), \\
+                 mock.patch.object(health_check, 'refresh') as refreshed:
+                response_growth.after_hook(VAULT, {'session': 'k'})
+            assert refreshed.called
         """)

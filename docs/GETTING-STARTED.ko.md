@@ -4,7 +4,7 @@
 
 Claude Code나 Codex는 쓰고 있지만 osk-system은 처음 설정하는 사람을 위한 따라하기
 안내서다. 빈 폴더에서 출발해 검증까지 마친 설정으로 끝난다. 마지막에는 에이전트가
-첫 기억을 쓰고, 그것을 다시 찾아 읽어 낸다. v6.2.3 릴리스 기준이다.
+첫 기억을 쓰고, 그것을 다시 찾아 읽어 낸다. v6.2.4 릴리스 기준이다.
 
 먼저 예제 보관함에서 [환불 기한을 바꾸고 어떤 고객 답변을 다시 봐야 하는지](#결정-변경-따라하기) 확인해 볼 수 있다.
 
@@ -139,7 +139,7 @@ scope 기억으로 남기고, 그 노드에 필요한 턴만 인용한다.
 **예제 보관함 준비.** Git, Python 3.11 이상, 로그인한 Claude Code CLI가 필요하다. 평소 쓰는 프로젝트 바깥 폴더에서 실행한다.
 
 ```sh
-git clone --depth 1 --branch v6.2.3 https://github.com/lpaiu-cs/osk-system.git osk-demo
+git clone --depth 1 --branch v6.2.4 https://github.com/lpaiu-cs/osk-system.git osk-demo
 cd osk-demo
 ```
 
@@ -204,7 +204,7 @@ claude --setting-sources project --strict-mcp-config --mcp-config demo-mcp.json
 
 `main` 브랜치가 아니라 릴리스 태그를 clone한다. `main`은 릴리스 사이에도 움직인다.
 갱신기는 파일을 릴리스와 대조하므로, 정확히 한 릴리스에서 출발해야 2단계에서 깨끗한
-기준선을 기록할 수 있다. `v6.2.3`은 적힌 그대로 쓰면 된다.
+기준선을 기록할 수 있다. `v6.2.4`은 적힌 그대로 쓰면 된다.
 [릴리스 페이지](https://github.com/lpaiu-cs/osk-system/releases)의 최신 태그를 써도
 되지만, 그때는 2단계에서도 같은 태그를 쓴다.
 
@@ -212,7 +212,7 @@ vault를 담을 폴더(Windows라면 `C:/osk` 등, 먼저 만들어 둔다)에�
 OS에서나 같은 명령이다.
 
 ```bash
-git clone --branch v6.2.3 https://github.com/lpaiu-cs/osk-system.git my-osk-vault
+git clone --branch v6.2.4 https://github.com/lpaiu-cs/osk-system.git my-osk-vault
 cd my-osk-vault
 git switch -c main
 ```
@@ -278,13 +278,13 @@ $env:PYTHONPATH = "_governance\_engine"
 macOS/Linux:
 
 ```bash
-.venv/bin/python -m osk.update --to v6.2.3 --apply
+.venv/bin/python -m osk.update --to v6.2.4 --apply
 ```
 
 Windows (PowerShell):
 
 ```powershell
-.venv\Scripts\python.exe -m osk.update --to v6.2.3 --apply
+.venv\Scripts\python.exe -m osk.update --to v6.2.4 --apply
 ```
 
 첫 실행은 어떤 파일도 바꾸지 않는다. 계획을 출력한 뒤 종료코드 2와
@@ -325,7 +325,7 @@ git push
 ```
 
 **확인:** `.venv/bin/python -m osk.update`의 `current`가 선택한 버전을 가리킨다
-(위 예제에서는 `v6.2.3`).
+(위 예제에서는 `v6.2.4`).
 Windows에서는 `.venv\Scripts\python.exe -m osk.update`를 쓴다. `git status`는
 깨끗하다. `osk.cli status`가 `"protected_regions": {"_governance": "clean"}`을
 보여 준다.
@@ -654,6 +654,7 @@ scope가 결속되기 전에도 이 대화의 턴은 추적된다 — 추적은 
 | `[osk 정돈 — …]`, `[osk 정돈이 밀렸다 — …]` | 처분을 기다리는 퇴출된 scope 기억 줄. `밀렸다`는 가장 오래된 항목이 14일을 넘겼다는 뜻이다. |
 | `[osk scope 복구 대기 — …]` | scope 기억이 상한에 닿았다. 에이전트가 항목을 정리하거나 노드로 옮겨야 한다. |
 | `[osk 새 릴리스 — vX.Y.Z · 이 vault vA.B.C]` | 새 릴리스가 나왔다. 같은 알림이 사용자 화면에도 경고로 뜨며, 에이전트가 받았다고 기록할 때까지 세션 시작마다 뜬다. 기록은 에이전트가 스스로 하고, 동기화로 다른 기기에도 닿는다. 에이전트에게 갱신을 요청한다([최신 릴리스로 갱신하기](#최신-릴리스로-갱신하기)). 변경집합을 승인하기 전에는 아무것도 적용되지 않는다. |
+| `[osk 점검 — 검증 실패 N건: …]` | 엔진이 하루 한 번 vault를 점검하는데, 지난 점검에서 검증을 통과하지 못한 노트가 나왔다. 기억은 그대로 쓸 수 있다. 실패가 새로 생기거나 달라졌을 때 같은 알림이 사용자 화면에도 뜬다. 고치려면 에이전트에게 "osk 정리해 줘"라고 요청한다. |
 | `진단`이나 `diagnostic`이 든 문구 | 훅의 한 단계가 실패했다. 작업은 계속되며, 무엇도 완료로 처리되지 않았다. [문제 해결](#문제-해결)을 본다. |
 
 ## 자주 쓰는 명령
@@ -1045,7 +1046,11 @@ Windows (PowerShell):
   세션을 재시작하고, 의존성이 바뀌었으면 다시 설치한다.
 
 **확인:** `--apply` 없이 실행한 `osk.update`가 `current`와 `version`에 같은 값을
-보고하고, `validate`는 여전히 `"verdict": "PASS"`로 끝난다.
+보고한다. 갱신을 적용한 실행의 보고에는 `health`가 실린다. 갱신 앞뒤에 vault를
+점검해 견준 결과다. `preexisting`의 위반은 갱신 전부터 있던 것이다. `introduced`의
+위반은 새 판의 검사만 잡는 것이고, 할 일은 그 판의 판 올리기 안내에 있다.
+`migrations`는 `doctor --migrate`가 옮길 대상의 수이고, `repairs`는 관측 절에서
+`doctor --repair`가 스스로 고칠 수 있는 것의 수다.
 
 갱신이 중간에 끊기면 다음 `--apply`가 먼저 복구한다. `osk.update` 자체가 시작되지
 않으면 복구 스크립트를 실행한다. 이 스크립트는 표준 라이브러리만 쓴다.

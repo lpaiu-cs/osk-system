@@ -12,16 +12,29 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from typing import NamedTuple
 
 from .core import posix_rel
-from . import graph, placement, raw, rechecks, roots
+from . import contract, graph, placement, raw, rechecks, roots
 from .vault import Vault
 
 # 줄 — `- YYYY-MM-DD · `좌표` · 지지|조건|반례 — 내용`
 LINE = re.compile(r"^- (\d{4}-\d{2}-\d{2}) · `([^`]+)` · (지지|조건|반례) — (\S.*)$")
 URL = re.compile(r"^https?://\S+$")
-# 해석은 되지만 자리가 틀린 줄 — 미해석 참조가 아니라 검증기만 보고한다
+# 해석은 되지만 자리가 틀린 줄 — 미해석 참조가 아니다
 NODE_LINE = "노드를 가리키는 근거 줄"
+NOT_AT_END = "관측 절이 노드 끝에 있지 않다"
+
+
+KINDS = ("section", "form", "node", "reference", "date")      # 관측 절 위반의 종류 — `violations`가 내는 전부다
+
+
+class Violation(NamedTuple):
+    """관측 절의 위반 하나. `kind`는 종류(`KINDS`), `text`는 보고할 문구, `key`는 그 위반의 정체다 — 쓰기
+    앞뒤의 본문을 견줄 때 같은 위반이 그대로 남은 것인지 가른다."""
+    kind: str
+    text: str
+    key: str
 
 
 def scan(text: str) -> list[tuple[str, re.Match | None]]:
@@ -125,6 +138,39 @@ def check(vault: Vault, coord: str, idx: "graph.Index | None" = None, records: r
     if heading and rechecks.heading_range(p.read_bytes(), heading) is None:
         return f"없는 제목: {coord}"
     return None
+
+
+def _stray_heads(text: str, span: tuple[int, int] | None) -> list[int]:
+    """관측 절이 아닌 자리의 절 제목 — 노드 끝 절의 앞에 남은 옛 `## 근거`도 그렇다(그 줄들은 관측이
+    아니게 된다). 본문 맨 앞의 `# 관측`은 노드 제목이다(`rechecks.evidence_span`) — 세지 않는다."""
+    return [o for o, line, c, code, _ in contract.md_lines(text)
+            if not code and c == line.rstrip("\r").expandtabs(4) and (span is None or o != span[0])
+            and (re.match(r"^ {0,3}#[ \t]+" + rechecks.OBSERVATION + r"[ \t#]*$", c) and text[:o].strip()
+                 or re.match(r"^ {0,3}##[ \t]+" + rechecks.EVIDENCE + r"[ \t#]*$", c))]
+
+
+def violations(vault: Vault, text: str, idx: "graph.Index | None" = None, records: raw.Records | None = None,
+               external: "roots.Roots | None" = None) -> list[Violation]:
+    """본문의 관측 절이 어기는 것(Mechanism §6-1 4항) — 절의 자리, 줄의 꼴, 좌표의 해석, 날짜. 검증기와
+    쓰기 검사와 수리가 이 판정 하나를 쓴다: 판정이 갈리면 쓰기가 받은 것을 검증기가 실패로 센다."""
+    span = rechecks.evidence_span(text)
+    # 잘못 놓인 절마다 하나다. 노드당 하나로 줄이면 이미 그런 절이 있는 노드에 하나를 더하는 쓰기가 새 위반으로
+    # 보이지 않는다 — 끝의 관측 절 뒤에 절을 붙여 그 절까지 근거에서 빼는 쓰기가 그렇다. 정체는 제목 행이다.
+    out = [Violation("section", NOT_AT_END, NOT_AT_END + ": " + text[o:].split("\n", 1)[0].strip())
+           for o in _stray_heads(text, span)]
+    if span is None:
+        return out
+    records = records or raw.Records(vault)
+    for line, m in scan(text):
+        if not m:
+            out.append(Violation("form", f"형식이 다른 관측 줄: {line[:60]}", line))
+            continue
+        problem = check(vault, m.group(2), idx, records, external)
+        if problem:
+            out.append(Violation("node" if problem.startswith(NODE_LINE) else "reference", problem, problem))
+        elif late := check_date(vault, m.group(1), m.group(2), records):
+            out.append(Violation("date", late, late))
+    return out
 
 
 def leftovers(derived, idx: "graph.Index | None" = None) -> list[str]:

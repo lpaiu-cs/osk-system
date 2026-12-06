@@ -5,7 +5,7 @@
 This tutorial is for people who use Claude Code or Codex but have never set up
 osk-system. It starts from an empty folder and ends with a verified setup. At the
 end, your agent writes its first memory, then finds it and reads it back. Written
-for release v6.2.3.
+for release v6.2.4.
 
 To try OSK in a disposable vault first, [follow a refund decision through to the customer reply it affects](#try-a-decision-change).
 
@@ -153,7 +153,7 @@ Your shop shortens its refund window. Which customer-facing note still promises 
 **Prepare a disposable vault.** You need Git, Python 3.11+ and a signed-in Claude Code CLI. In a folder outside your projects, run:
 
 ```sh
-git clone --depth 1 --branch v6.2.3 https://github.com/lpaiu-cs/osk-system.git osk-demo
+git clone --depth 1 --branch v6.2.4 https://github.com/lpaiu-cs/osk-system.git osk-demo
 cd osk-demo
 ```
 
@@ -218,7 +218,7 @@ claude --setting-sources project --strict-mcp-config --mcp-config demo-mcp.json
 
 Clone a release tag, not the `main` branch, which moves between releases. The
 updater compares your files with a release. Starting exactly on one lets Step 2
-record a clean baseline. `v6.2.3` works as written. You can use the newest tag
+record a clean baseline. `v6.2.4` works as written. You can use the newest tag
 from the [releases page](https://github.com/lpaiu-cs/osk-system/releases) instead,
 as long as you use the same tag again in Step 2.
 
@@ -226,7 +226,7 @@ Run these in the folder that will contain the vault, such as `C:/osk` on
 Windows (create it first). The commands are the same on every OS:
 
 ```bash
-git clone --branch v6.2.3 https://github.com/lpaiu-cs/osk-system.git my-osk-vault
+git clone --branch v6.2.4 https://github.com/lpaiu-cs/osk-system.git my-osk-vault
 cd my-osk-vault
 git switch -c main
 ```
@@ -297,13 +297,13 @@ from local edits. The updater downloads the release from GitHub to compare.
 macOS/Linux:
 
 ```bash
-.venv/bin/python -m osk.update --to v6.2.3 --apply
+.venv/bin/python -m osk.update --to v6.2.4 --apply
 ```
 
 Windows (PowerShell):
 
 ```powershell
-.venv\Scripts\python.exe -m osk.update --to v6.2.3 --apply
+.venv\Scripts\python.exe -m osk.update --to v6.2.4 --apply
 ```
 
 The first run changes none of your files. It prints the plan, then exits with
@@ -347,7 +347,7 @@ git push
 ```
 
 **Check:** `.venv/bin/python -m osk.update` reports the selected version as
-`current` (`v6.2.3` in this example). On Windows, use
+`current` (`v6.2.4` in this example). On Windows, use
 `.venv\Scripts\python.exe -m osk.update`. `git status` is clean.
 `osk.cli status` shows `"protected_regions": {"_governance": "clean"}`.
 
@@ -688,6 +688,7 @@ out of 1,500, and M characters still free (`여유`).
 | `[osk 정돈 — …]`, `[osk 정돈이 밀렸다 — …]` | Evicted scope-memory lines waiting to be settled. `밀렸다` means overdue: older than 14 days. |
 | `[osk scope 복구 대기 — …]` | The scope memory hit its limit. The agent should prune entries or move them into nodes. |
 | `[osk 새 릴리스 — vX.Y.Z · 이 vault vA.B.C]` | A newer release is out. The same notice appears on your screen as a warning at every session start until the agent records that it has taken it in; the agent does that by itself, and the record reaches your other devices by sync. Ask the agent to update ([Keeping up to date](#keeping-up-to-date)); nothing is applied until you approve the changeset. |
+| `[osk 점검 — 검증 실패 N건: …]` | The engine checks the vault once a day, and the last check found notes that fail a validator. Your memory still works. You see the same notice on your screen when the failure is new or has changed. To fix it, ask the agent: "osk 정리해 줘". |
 | Anything containing `진단` or `diagnostic` | A hook step failed. Your work continues, and nothing was marked done. See [Troubleshooting](#troubleshooting). |
 
 ## Everyday commands
@@ -1103,7 +1104,13 @@ After an update:
   restart the sessions, and reinstall the requirements if they changed.
 
 **Check:** `osk.update` without `--apply` now reports the same value for
-`current` and `version`, and `validate` still ends with `"verdict": "PASS"`.
+`current` and `version`. The report of the run that applied the update has a
+`health` section, which compares a check of the vault before and after.
+Failures under `preexisting` were there before the update. Failures under
+`introduced` are ones only the new version's checks find, and that version's
+upgrade notes say what to do about them. `migrations` counts what
+`doctor --migrate` would move, and `repairs` what `doctor --repair` can fix
+in observation sections by itself.
 
 If an update is interrupted, the next `--apply` recovers first. If `osk.update`
 itself no longer starts, run the recovery script. It uses only the standard

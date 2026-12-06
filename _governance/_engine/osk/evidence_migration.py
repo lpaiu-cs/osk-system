@@ -40,7 +40,7 @@ def preview_path(vault: Vault) -> Path:
 
 
 WIDTH = 50                                  # 보인 것 — 50자 안팎
-NOT_AT_END = "관측 절이 노드 끝에 있지 않다"
+NOT_AT_END = evidence.NOT_AT_END
 from .harness.base import GOAL as _GOAL, INJECTED as _SYSTEM   # 하네스가 끼워 넣은 알림
 _OBJECTIVE = re.compile(r"<objective>(.*?)</objective>", re.S)
 _TAG = re.compile(r"</?[A-Za-z][\w-]*(?:\s[^<>]*)?>")
@@ -56,6 +56,12 @@ def _bare(ref) -> str:
 def _clip(text: str) -> str:
     text = " ".join(text.split()).replace("[[", "[").replace("]]", "]")   # 줄은 Link를 만들지 않는다
     return text if len(text) <= WIDTH else text[:WIDTH].rstrip() + "…"
+
+
+def shown(user: str) -> str:
+    """사용자 발화 하나가 보인 것 — 하네스의 알림과 표지를 걷고 `WIDTH`자 안팎으로 자른 글. 알림뿐이면 빈
+    글이다. 인용할 턴의 후보를 보이는 쪽(`evidence_orders`)이 쓴다."""
+    return _seen(raw.round_block(1, user, ""))
 
 
 def _git(vault: Vault, *args: str) -> str | None:
@@ -346,6 +352,20 @@ HEADING_RULE = "관측 절 제목 `## 근거` → `# 관측` (v5.6 — 헌법 �
 _OLD_HEAD = re.compile(r"^ {0,3}##[ \t]+" + rechecks.EVIDENCE + r"[ \t#]*(\r?)$")
 
 
+def cited_headings(idx) -> dict[str, set[str]]:
+    """노드 id → 다른 노드가 `derived-from`이나 본문 링크로 가리킨 그 노드의 제목들. 제목의 범위를 바꾸는
+    기계적 변환이 이것으로 참조를 지킨다 — 제목 이행(`heading_plan`)과 관측 절 수리(`evidence_repair`)."""
+    cited: dict[str, set[str]] = defaultdict(set)
+    for _n, (path, _kind) in idx.nodes.items():
+        n = idx.node(path)
+        for ref in [*_refs(n.meta.get("derived-from")), *n.wikirefs()]:
+            t = rechecks.target(str(ref), idx) if "#" in str(ref) else None
+            if t and "#" in t[0]:
+                key, heading = t[0].split("#", 1)
+                cited[key].add(heading)
+    return cited
+
+
 def heading_plan(vault: Vault) -> list[dict]:
     """관측 절이 이행 전 제목 `## 근거`로 열리는 노드와 바꾼 바이트 — 쓰지 않는다. 제목 행만 바꾸고
     frontmatter와 수정시간은 그대로 둔다. 주장과 관측 줄은 한 글자도 바뀌지 않는 표기 이행이고, 관련
@@ -354,14 +374,7 @@ def heading_plan(vault: Vault) -> list[dict]:
     본문 링크로 가리킨 제목 범위가 달라지면(`#근거`가 사라지고, H1 `# 관측`이 앞 H1의 범위를 닫는다)
     보류로 둔다 — `## 근거`도 읽힌다."""
     idx = graph.Index(vault)
-    cited: dict[str, set[str]] = defaultdict(set)   # 노드 id → 제목으로 참조된 제목
-    for _n, (path, kind) in idx.nodes.items():
-        n = idx.node(path)
-        for ref in [*_refs(n.meta.get("derived-from")), *n.wikirefs()]:
-            t = rechecks.target(str(ref), idx) if "#" in str(ref) else None
-            if t and "#" in t[0]:
-                key, heading = t[0].split("#", 1)
-                cited[key].add(heading)
+    cited = cited_headings(idx)
     out = []
     for _n, (path, kind) in sorted(idx.nodes.items()):
         if kind[0] == "governance":

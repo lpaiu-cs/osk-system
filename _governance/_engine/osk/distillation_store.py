@@ -59,9 +59,12 @@ def iter_jobs(vault: Vault):
         yield path, job
 
 
-def _carry_target(target: dict, old_hash: str, new_hash: str, repl: dict[str, str]) -> bool:
+def _carry_target(target: dict, old_hash: str, new_hash: str, repl: dict[str, str | list[str]]) -> bool:
     if target.get("paragraphs"):
-        new_paras = sorted({repl.get(h, h) for h in target["paragraphs"]})
+        # 한 단위를 여럿이 이으면(값이 목록) 그 **전부**가 보존 대상이다 — 하나만 적으면 나머지가 지워져도
+        # 보존으로 남는다
+        heirs = {h: [new] if isinstance(new, str) else new for h, new in repl.items()}
+        new_paras = sorted({new for h in target["paragraphs"] for new in heirs.get(h, (h,))})
         changed = new_paras != target["paragraphs"]
         if changed:
             target["paragraphs"] = new_paras
@@ -87,11 +90,19 @@ def _carry_sources(sources, node_id: str, old_hash: str, new_hash: str) -> bool:
 
 def carry_date_fix(vault: Vault, node_id: str, old_hash: str, new_hash: str,
                    line_pairs: list[tuple[str, str]]) -> int:
-    """관측 줄 날짜 이행(#442)이 바꾼 줄을 이 저장소의 로컬 증류 저널에 이어 적는다.
-    보존된 주장과 출처는 그대로인데 관측 줄 날짜만 교정돼 미ACK 영수증이 깨지는 일을 막는다.
-    대상(`target`)뿐 아니라 이행 전 해시와 일치하는 출처(`sources[]`) 해시도 함께 잇는다."""
-    repl = {sha256_bytes(old.strip().encode()): sha256_bytes(new.strip().encode())
-            for old, new in line_pairs if old.strip() != new.strip()}
+    """관측 줄 날짜 이행(#442)이 바꾼 줄을 이 저장소의 로컬 증류 저널에 이어 적는다 — 한 줄이 한 줄로
+    바뀐 것이다(`carry_units`)."""
+    return carry_units(vault, node_id, old_hash, new_hash, [(old, [new]) for old, new in line_pairs])
+
+
+def carry_units(vault: Vault, node_id: str, old_hash: str, new_hash: str,
+                units: list[tuple[str, list[str]]]) -> int:
+    """기계적 변환이 바꾼 보존 단위를 이 저장소의 로컬 증류 저널에 이어 적는다 — `(옛 단위, 그것을 잇는
+    단위들)`. 보존된 주장과 출처는 그대로인데 단위의 글만 달라져 미ACK 영수증이 깨지는 일을 막는다. 한
+    단위를 여럿이 이으면 그 전부를 적는다. 대상(`target`)뿐 아니라 이행 전 해시와 일치하는 출처
+    (`sources[]`) 해시도 함께 잇는다."""
+    repl = {sha256_bytes(old.strip().encode()): [sha256_bytes(new.strip().encode()) for new in news]
+            for old, news in units if [old.strip()] != [new.strip() for new in news]}
     if not repl:
         return 0
     updated = 0

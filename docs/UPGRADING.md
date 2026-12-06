@@ -77,6 +77,46 @@ when Claude Code is newer than the checked version (`2.1.335`), but the warning 
 turns forks off. Nothing to migrate: restart Claude Code sessions after updating so the
 hooks load the new engine.
 
+### v6.2.4
+
+This release is about validator failures that nobody saw and nobody could clear (#472 to
+#476). A vault can hold observation lines that the validator's `근거 절` check fails: lines
+written before the write check existed, or in a place the write check did not look at.
+Until now they showed only to someone who ran the validator, and the only fix was to edit
+each note by hand.
+
+After updating, run the vault check once and, if it reports `검증 근거 절`, the repair:
+
+```bash
+python _governance/_engine/scripts/setup.py doctor --vault
+python _governance/_engine/scripts/setup.py doctor --repair
+```
+
+- **The update report has `health`.** `osk.update --apply` measures the validators before
+  and after and says which failures the update introduced and which were there before. The
+  report of this update has no `health` yet: the engine you update from does the measuring.
+- **`doctor --repair` fixes what needs no judgment.** It is two steps, like the update: the
+  first run prints the plan and exits with code 2, the same command within an hour applies
+  it. It merges an observation section left in the middle of a note, moves link lines out
+  of the section, and rewrites a line whose coordinate resolves but whose form is off. It
+  deletes no text and keeps `updated`.
+- **What is left gets a work order.** Every run writes `.osk/evidence-repair-orders.md`:
+  each remaining line, why it fails, and what to do. For a line that names a conversation
+  it lists the turns to cite from. Your agent follows it when you ask.
+- **`doctor --repair unsourced` is the last step.** Lines whose source cannot be found move
+  into a body section, `## 출처 미확인 관측`. The words stay; they stop counting as
+  evidence. After it the check passes.
+- **A failing check is told at session start.** The engine now runs the validators once a
+  day in the background. When the last result is a failure, the session start says so in
+  one line; your screen shows it when the failure is new or has changed.
+
+One behaviour changes for writes. `create_node` and `update_node` now refuse a write that
+adds an observation-section violation of these kinds: a section after the observation
+section (or a second observation section), and a line that points at a note. The refusal
+says how to write it instead. Violations that are already in a note do not block edits to
+that note. A coordinate that does not resolve is still saved and reported for review.
+Nothing to migrate.
+
 ## From v6.0 to v6.1
 
 v6.1.0 cuts what responses and background review spend ([plan and counts](v6.1-milestones.md), Korean). There is

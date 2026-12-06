@@ -5,7 +5,7 @@
  },
  "totals": {
   "upward_imports": 0,
-  "lazy_imports": 22,
+  "lazy_imports": 21,
   "two_module_cycles": 0,
   "tangled_modules": 0,
   "private_access": 0,
@@ -14,9 +14,9 @@
   "broad_except": 0,
   "boundary_excepts": 43,
   "isolated_excepts": 44,
-  "oversize_functions": 99,
+  "oversize_functions": 98,
   "excess_lines": 708,
-  "excess_branches": 803,
+  "excess_branches": 801,
   "late_loads": 0
  },
  "upward_imports": {},
@@ -31,7 +31,7 @@
   "osk.services": 2,
   "osk.setup": 1,
   "osk.transcripts": 1,
-  "osk.validate": 5,
+  "osk.validate": 4,
   "osk.worker_process": 3
  },
  "two_module_cycles": [],
@@ -169,10 +169,6 @@
   "osk.evidence_migration:_change": [
    32,
    18
-  ],
-  "osk.evidence_migration:heading_plan": [
-   38,
-   17
   ],
   "osk.graph:Index.resolve": [
    51,

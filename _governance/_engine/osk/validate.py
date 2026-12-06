@@ -13,6 +13,7 @@ import ast
 import hashlib, json, re
 from pathlib import Path
 from types import SimpleNamespace
+from typing import NamedTuple
 
 from .core import (CASE_RE, RID_RE, ID_RE, ledger_read, ledger_append, ledger_damage, ledger_anchor_index,
                    resolve_one)
@@ -32,17 +33,27 @@ CASE_VERDICT = ("기각", "수정", "존치")
 class _Suite:
     """검증 한 번 — 보고(`rep`)와, 앞의 검사가 읽어 뒤의 검사가 쓰는 것."""
 
-    def __init__(self, vault: Vault, read_tools):
-        self.vault, self.read_tools = vault, read_tools
-        self.rep = {"pass": [], "fail": [], "skipped": []}
+    def __init__(self, vault: Vault, read_tools, full: bool = False):
+        self.vault, self.read_tools, self.full = vault, read_tools, full
+        self.check = None                       # 지금 도는 검사의 등록부 이름(`CHECKS`) — `run`이 정한다
+        self.rep = {"pass": [], "fail": [], "fail_counts": {}, "skipped": []}
         self.idx = graph.Index(vault)
         self.records = None                     # 인용 기록의 색인 — 참조 경고와 근거 절(17)이 함께 쓴다
         self.arecs, self.appr_ok = [], False    # 승인 기록부의 행과 판독의 성패 — 못 읽었으면 뒤의 검사가 보류한다
         self.ledgers = []                       # 읽힌 대장 `(경로, 행)` — 5번이 채운다
 
     def ok(self, name: str, errs: list) -> None:
-        (self.rep["pass"].append(name) if not errs
-         else self.rep["fail"].append({name: errs[:20]}))
+        """위반은 스무 건까지만 싣고 전체 건수는 `fail_counts`에 둔다 — 잘린 목록의 길이를 건수로 읽으면
+        위반이 스무 건을 넘는 vault가 언제나 스무 건으로 보인다. `full`이면 자르지 않고, 이름도 등록부의
+        것으로 싣는다 — 보이는 이름은 노드와 행의 수를 품어서(`승인 대장 스키마(전 64행 …)`) 같은 검사가
+        실행마다 다른 이름이 되고, 그 이름으로는 두 실행을 견줄 수 없다."""
+        if not errs:
+            self.rep["pass"].append(name)
+            return
+        if self.full:
+            name = self.check or name
+        self.rep["fail"].append({name: errs if self.full else errs[:20]})
+        self.rep["fail_counts"][name] = self.rep["fail_counts"].get(name, 0) + len(errs)
 
     def skip(self, name: str, why: str) -> None:
         self.rep["skipped"].append({name: why})
@@ -367,18 +378,21 @@ CHECKS = (
 )
 
 
-def run(vault: Vault, read_tools) -> dict:
+def run(vault: Vault, read_tools, full: bool = False) -> dict:
     """수트 전체. `read_tools`는 표면이 내놓는 도구의 목록을 읽는 함수다 — 표면 린트(15)가 부른다.
+    `full`이면 검사마다 위반을 자르지 않고 등록부의 이름으로 싣는다 — 갱신 앞뒤를 견주는 점검
+    (`doctor.health`)이 쓴다.
 
     검증기는 어떤 입력에도 죽지 않는다(시행령 §11) — 검사가 올린 예외도 그 검사의 실패로 보고한다."""
-    s = _Suite(vault, read_tools)
+    s = _Suite(vault, read_tools, full)
     for name, check in CHECKS:
+        s.check = name
         try:
             errs = check(s)
             if errs is not None:
                 s.ok(name, errs)
         except Exception as e:
-            s.rep["fail"].append({name: [f"검사 자체 실패: {e}"]})
+            s.ok(name, [f"검사 자체 실패: {e}"])
     s.rep["verdict"] = "PASS" if not s.rep["fail"] else "FAIL"
     return s.rep
 
@@ -389,29 +403,9 @@ LEFTOVER = "derived-from에 비노드 대상"
 def evidence_errors(vault: Vault, text: str, derived, idx: "graph.Index | None" = None, records=None,
                     external=None) -> list[str]:
     """노드 끝 관측 절의 줄마다 형식과 좌표의 해석, 그리고 `derived-from`에 남은 비노드
-    대상(Mechanism §6-1 4항). `text`는 본문, `derived`는 frontmatter의 `derived-from` 값이다."""
-    from .rechecks import EVIDENCE, OBSERVATION, evidence_span
-    span = evidence_span(text)
-    errs = []
-    # 관측 절이 아닌 자리의 절 제목 — 노드 끝 절의 앞에 남은 옛 `## 근거`도 그렇다(그 줄들은 관측이
-    # 아니게 된다). 본문 맨 앞의 `# 관측`은 노드 제목이다(evidence_span) — 세지 않는다.
-    heads = [o for o, line, c, code, _ in contract.md_lines(text)
-             if not code and c == line.rstrip("\r").expandtabs(4) and (span is None or o != span[0])
-             and (re.match(r"^ {0,3}#[ \t]+" + OBSERVATION + r"[ \t#]*$", c) and text[:o].strip()
-                  or re.match(r"^ {0,3}##[ \t]+" + EVIDENCE + r"[ \t#]*$", c))]
-    if heads:
-        errs.append("관측 절이 노드 끝에 있지 않다")
-    if span is not None:
-        records = records or raw.Records(vault)
-        for line, m in evidence.scan(text):
-            if not m:
-                errs.append(f"형식이 다른 관측 줄: {line[:60]}")
-                continue
-            problem = evidence.check(vault, m.group(2), idx, records, external)
-            if not problem:
-                problem = evidence.check_date(vault, m.group(1), m.group(2), records)
-            if problem:
-                errs.append(problem)
+    대상(Mechanism §6-1 4항). `text`는 본문, `derived`는 frontmatter의 `derived-from` 값이다.
+    절의 판정은 쓰기 검사와 같은 것이다(`evidence.violations`)."""
+    errs = [v.text for v in evidence.violations(vault, text, idx, records, external)]
     left = evidence.leftovers(derived, idx)
     if left:
         errs.append(f"{LEFTOVER} {len(left)}개가 남아 있다 — 관측 절로 옮긴다")
@@ -449,6 +443,36 @@ def validator_active(vault: Vault, rule: str) -> bool:
 
 
 RULES = ("cluster-overview", "evidence-section")
+
+
+class Cover(NamedTuple):
+    """켜지는 규칙의 위반 한 종류가 새로 들어오지 않게 하는 길과, 이미 있는 것을 고치는 길."""
+    write: str          # 새 위반을 쓰기가 어떻게 다루는가 — reject(거부) · fix(고쳐 적는다) · save(받고 보고한다)
+    repair: str         # 이미 있는 위반을 고치는 길
+    norm: str = ""      # `save`인 까닭 — 그 저장을 요구하는 조문
+
+
+# 켜지는 규칙(`RULES`)의 위반 종류마다 한 행. 규칙이 켜지면 그 위반은 verdict를 FAIL로 만든다 — 새 위반을
+# 막는 쓰기 검사와 이미 있는 위반을 고치는 길이 없으면 받는 쪽은 FAIL을 풀 길이 없다. 관측 절 규칙은 쓰기
+# 검사보다 보름 먼저 켜졌고(2026-11-01 · 11-16) 고치는 길은 한 달 뒤에 왔다. 새 규칙과 새 위반 종류는 이
+# 표의 행과 함께 들어온다 — 구조 시험이 표와 실제 쓰기를 견준다(`tests/growth_cases/rechecks.py`의 rule cover).
+#
+# `cluster-overview`의 `unreachable`은 새 노드에 한해서다: 쓰기가 새 노드를 허브에 건다(`write`의 자리 걸기).
+# 허브 본문에서 Link를 지우는 쓰기는 막지 않는다 — 군집을 다시 짜는 중간 상태이고, 조직 검토가 잇는다.
+COVER = {
+    "cluster-overview": {
+        "hub": Cover("reject", "조직 검토(`organization plan --scope <scope>`)"),
+        "unreachable": Cover("fix", "조직 검토(`organization plan --scope <scope>`)"),
+    },
+    "evidence-section": {
+        "section": Cover("reject", "`osk doctor --repair`"),
+        "form": Cover("reject", "`osk doctor --repair`"),
+        "node": Cover("reject", "`osk doctor --repair`의 수리 지시서"),
+        "reference": Cover("save", "`osk doctor --repair`의 수리 지시서", "Mechanism §9-4 1항"),
+        "date": Cover("fix", "`osk doctor --migrate`"),
+        "leftover": Cover("reject", "`osk doctor --migrate`"),
+    },
+}
 AUTO_REASON = "위반 0 — 자동 활성화"
 AUTO_EVERY = 24 * 3600      # 근거 절 검사는 노드 2천여 개에 8초 — 하루 한 번만 잰다
 
