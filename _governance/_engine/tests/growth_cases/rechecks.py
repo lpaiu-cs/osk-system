@@ -1758,3 +1758,86 @@ class RecheckCases:
             assert write.update_node(VAULT, 'CoverOld', old_text=stray, new_text=good)['ok']
             assert count('evidence-section') == had - 1
         """)
+
+    def test_a_failing_vault_check_is_measured_daily_and_told_at_session_start(self):
+        # A validator failure used to show only to someone who ran the validator: the violations of a rule
+        # that was on sat there for a month. The hooks' worker now measures the check once a day and keeps
+        # the result on this device, `doctor --vault` keeps what it measures, and a session start that finds
+        # a failure there says so in one line. The agent hears it every session while it lasts; the user
+        # hears it when the failure is news.
+        self.check_case("""
+            import contextlib
+            from unittest import mock
+            from osk import (contract, conversation_capture, conversation_state, core, doctor, health_check,
+                             response_growth, update_health)
+
+            DAY = 24 * 3600
+            assert health_check.session_notice(VAULT) == ('', '') and health_check.surface(VAULT) is None
+
+            # The daily measure. The check is run by the installed engine in its own process; here it is stood in.
+            failing = {'verdict': 'FAIL', 'failures': {'근거 절': ['A: x', 'B: y'], '노드 계약': ['C: z']},
+                       'migrations': {}, 'migrations_unread': {}}
+            with mock.patch.object(update_health, 'measure', return_value=failing) as measured:
+                assert health_check.refresh(VAULT, now=1000.0) is True
+                assert measured.call_args.kwargs == {'migrations': False}, measured.call_args
+                assert health_check.refresh(VAULT, now=1000.0 + DAY - 1) is False and measured.call_count == 1
+                assert health_check.refresh(VAULT, now=1000.0 + DAY) is True and measured.call_count == 2
+            agent, user = health_check.session_notice(VAULT)
+            assert agent.startswith('[osk 점검 — 검증 실패 3건: 근거 절 2건, 노드 계약 1건 · '), agent
+            assert 'doctor --repair' in agent and '사용자 화면에 같은 알림을 띄웠다' in agent, agent
+            assert user.startswith('osk-system 점검: ') and '근거 절 2건' in user and 'osk 정리해 줘' in user, user
+            assert health_check.surface(VAULT)['failures'] == {'근거 절': 2, '노드 계약': 1}
+            # A growth worker's overview reaches no user and repairs nothing: it is not told.
+            with mock.patch.dict('os.environ', {'OSK_GROWTH_WORKER': '1'}):
+                assert health_check.surface(VAULT) is None
+            # Reading the notice records nothing. Once the user was told, only the agent hears it again.
+            assert health_check.session_notice(VAULT) == (agent, user)
+            health_check.mark_told(VAULT)
+            again, quiet = health_check.session_notice(VAULT)
+            assert quiet == '' and again.startswith('[osk 점검 — 검증 실패 3건') and '띄웠다' not in again, again
+            # A failure that changed is news. A host with no screen has the agent pass it on.
+            with mock.patch.object(update_health, 'measure', return_value={**failing, 'failures': {'근거 절': ['A: x']}}):
+                assert health_check.refresh(VAULT, now=1000.0 + 3 * DAY) is True
+            relay, none = health_check.session_notice(VAULT, screen=False)
+            assert none == '' and '사용자에게 한 줄로 전한다: osk-system 점검' in relay and '근거 절 1건' in relay, relay
+            # A measure that brought nothing back changes nothing, and is tried again in an hour, not before.
+            with mock.patch.object(update_health, 'measure', return_value={'error': 'no engine'}) as failed:
+                assert health_check.refresh(VAULT, now=1000.0 + 5 * DAY) is False and failed.call_count == 1
+                assert health_check.refresh(VAULT, now=1000.0 + 5 * DAY + 60) is False and failed.call_count == 1
+                assert health_check.refresh(VAULT, now=1000.0 + 5 * DAY + 3600) is False and failed.call_count == 2
+            assert health_check.surface(VAULT)['failures'] == {'근거 절': 1}
+            # A check that passes ends the notice, and a later failure of the same kind is news again.
+            health_check.mark_told(VAULT)
+            health_check.record(VAULT, 'PASS', {})
+            assert health_check.session_notice(VAULT) == ('', '') and health_check.surface(VAULT) is None
+            health_check.record(VAULT, 'FAIL', {'근거 절': 1})
+            assert health_check.session_notice(VAULT)[1], 'the same failure after a pass was not told'
+            health_check.record(VAULT, 'PASS', {})
+
+            # `doctor --vault` keeps what it measures: a rule that is on, and a line from before the write check.
+            core.ledger_append(VAULT.validators, {'kind': 'activate', 'rule': 'evidence-section'})
+            assert write.create_node(VAULT, 'HealthOld', 'old', 'Claim.', 'gpt-6-astra', space='00_Scope/W1')['ok']
+            path = VAULT.root / '00_Scope/W1/HealthOld.md'
+            data = path.read_bytes()
+            bad = 'Claim.\\n\\n# 관측\\n\\n- 2026-11-09 · 사용자 대화 · 지지 — no coordinate\\n'
+            path.write_bytes(data[:contract.body_offset(data)] + bad.encode('utf-8'))
+            assert doctor.vault(VAULT, cli.published_tools)[1] == 1
+            assert health_check.surface(VAULT)['failures'].get('근거 절') == 1, health_check.surface(VAULT)
+            assert '근거 절 1건' in health_check.session_notice(VAULT)[0]
+            # Fixed, and checked again: the notice is gone at once, not a day later.
+            path.write_bytes(data)
+            doctor.vault(VAULT, cli.published_tools)
+            assert '근거 절' not in (health_check.surface(VAULT) or {'failures': {}})['failures']
+
+            # The hooks' worker is what asks for the daily measure.
+            conversation_state.state_path(VAULT, 'claude', 's').parent.mkdir(parents=True, exist_ok=True)
+            with mock.patch.object(conversation_capture, 'hook_source', return_value=('claude', 's', None)), \\
+                 mock.patch.object(conversation_capture, 'capture_due', return_value=False), \\
+                 mock.patch.object(conversation_state, 'state_lock', lambda *a: contextlib.nullcontext(None)), \\
+                 mock.patch.object(conversation_state, 'load_state', lambda *a: {}), \\
+                 mock.patch.object(response_growth, '_probe_due', return_value=False), \\
+                 mock.patch.object(validate, 'auto_activate'), \\
+                 mock.patch.object(health_check, 'refresh') as refreshed:
+                response_growth.after_hook(VAULT, {'session': 'k'})
+            assert refreshed.called
+        """)

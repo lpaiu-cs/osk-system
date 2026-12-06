@@ -180,9 +180,19 @@ what does not, and the `→` fix line of each failing or warning item.
 python _governance/_engine/scripts/setup.py doctor --vault
 ```
 
-It is read-only and takes a few seconds more than the connection check. It
-looks at the notes themselves, in three groups, and ends with the same verdict
-line:
+You may come here from a notice. The engine runs the validators by itself
+once a day, in the hooks' background worker, and keeps the result on this
+device. When that result is a failure, the session start carries `[osk 점검 —
+검증 실패 …]` with the count per check and the time it was measured, and
+`overview` has a `health` field. The user sees a screen notice when the failure
+is new or has changed, not at every session. Do not start a repair on the
+notice alone: do it when the user asks. `doctor --vault` records what it
+measures, so once the vault is sound and you run it, the notice is gone from
+the next session on.
+
+The command changes nothing in the vault and takes a few seconds more than the
+connection check. It looks at the notes themselves, in three groups, and ends
+with the same verdict line:
 
 - **Migrations still due** for formats and places the engine still reads but
   no longer writes: non-node `derived-from` entries, cited records in the old
@@ -301,6 +311,7 @@ people ask about most:
 | `[osk 케이던스 — user 턴 N]` | A review is due now; the agent does it, the user does nothing. |
 | `[osk 새 릴리스 — …]` | A newer version exists. Nothing changes until the user asks for the update. The notice returns at every session start until you run the `--ack` command it carries (on a host without a screen notice, after telling the user); you run it yourself, without asking. |
 | `[osk 동기화 멈춤 — …]` | Backups have stopped leaving this device, for the reason given. Ask whether to fix it now ([Check the connection](#check-the-connection-osk-점검해-줘-is-osk-working)). |
+| `[osk 점검 — 검증 실패 …]` | The daily check found notes that fail the validators; the memory still works. The count per check is in the notice. Ask whether to fix it now ([Check the vault](#check-the-vault-osk-정리해-줘-is-my-memory-sound)). |
 | Anything with `진단` or `diagnostic` | A hook step failed. The work continues and nothing was marked done; run `doctor`. |
 | `에 결속돼 있다` (in a refusal) | This folder's memory belongs to another project; the note goes there, or into `00_Domain/` if it is useful beyond one project. |
 | `아직 없는 군집이라 …` (in a refusal) | Creating a new top-level group needs one confirmation; sending the same request again within an hour creates it. |

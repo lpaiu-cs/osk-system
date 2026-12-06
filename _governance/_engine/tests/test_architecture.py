@@ -46,7 +46,7 @@ LAYERS = {
               "osk.validate", "osk.conversation_capture", "osk.conversation_review", "osk.conversation_cite",
               "osk.integration", "osk.growth_plan", "osk.growth_reviews", "osk.growth", "osk.growth_daily", "osk.growth_status",
               "osk.response_growth", "osk.update_plan", "osk.daemon_control", "osk.update", "osk.update_health", "osk.release", "osk.publish", "osk.update_check",
-              "osk.setup", "osk.services", "osk.doctor", "osk.cli_parser", "osk.evidence_migration", "osk.evidence_repair", "osk.evidence_orders", "osk.hook_text", "osk.sync_status",
+              "osk.setup", "osk.services", "osk.doctor", "osk.cli_parser", "osk.evidence_migration", "osk.evidence_repair", "osk.evidence_orders", "osk.health_check", "osk.hook_text", "osk.sync_status",
               "osk._fixture_approvals", "vault_sync"],
     SURFACE: ["osk.cli", "mcp_server", "sync_daemon", "scripts.growth_run", "scripts.setup",
               "scripts.recover", "scripts.osk_turn_ledger", "scripts.configure_obsidian_graph",

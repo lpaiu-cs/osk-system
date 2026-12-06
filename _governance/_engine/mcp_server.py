@@ -31,7 +31,7 @@ from mcp.server.fastmcp import FastMCP  # noqa: E402
 # 모듈 전역의 `search`를 재결속하면 `search.Searcher`가 죽는다(7차 치명).
 # 서버가 뜬 뒤에 디스크에서 새로 읽는 엔진 모듈이 늘면 안 된다 — 도는 프로세스는 뜬 시각의 코드를
 # 쥔다(`osk.epoch`). 그래서 쓰는 모듈은 함수 안이 아니라 여기서 읽는다. 구조 시험의 `late_loads`가 지킨다.
-from osk import (contract, distillation, epoch, graph, organization, prose, raw, rechecks,  # noqa: E402
+from osk import (contract, distillation, epoch, graph, health_check, organization, prose, raw, rechecks,  # noqa: E402
                  update_check, validate, write, cluster_gate, node_checks, node_moves, nodefile,
                  conversation_cite, placement)
 from osk.harness import runs as hook_runs  # noqa: E402
@@ -515,6 +515,10 @@ def overview(session: str | None = None, include: list[HookSection] | None = Non
         up = {"error": f"{type(e).__name__}: {e}"}
     if up:
         out["update"] = up
+    # 지난 점검이 실패였을 때만 싣는다 — 훅이 없는 하네스도 이 길로 알게 된다. 재지 않고 기록만 읽는다.
+    failing = health_check.surface(_vault())
+    if failing:
+        out["health"] = failing
     if session:
         try:
             # 세션 시작 훅이 이 호출을 안내한다 — 그 뒤에 불렸으면 훅 문맥이 모델에
