@@ -213,10 +213,30 @@ _DECISIONS = {"preserved", "no_value", "deferred"}
 
 def _fields(queue: str, entry, required: set, optional: set) -> None:
     """항목의 필드 — 있어야 할 것이 다 있고, 모르는 것이 없고, 있어야 할 것은 빈 글이 아니다."""
-    if not isinstance(entry, dict) or not required <= set(entry) <= required | optional:
+    if not isinstance(entry, dict):
         raise ValueError(f"invalid {queue} review fields")
+    keys = set(entry)
+    missing = sorted(map(str, required - keys))
+    unexpected = sorted(map(str, keys - (required | optional)))
+    if missing or unexpected:
+        parts = ([f"missing: {', '.join(missing)}"] if missing else []) + (
+            [f"unexpected: {', '.join(unexpected)}"] if unexpected else [])
+        raise ValueError(f"invalid {queue} review fields ({'; '.join(parts)})")
     if any(not isinstance(entry[k], str) or not entry[k].strip() for k in required):
         raise ValueError(f"{queue} review fields must be nonempty strings")
+
+
+def _drop_scope_conversation(entry: dict, job: dict) -> bool:
+    """`scope_jobs`의 편의 키 `conversation`이 정식 `harness/conversation_id`와 일치할 때만 떼어낸다(#478)."""
+    if "conversation" not in entry:
+        return False
+    expected = f"{entry['harness']}/{entry['conversation_id']}"
+    if not isinstance(entry["conversation"], str) or entry["conversation"] != expected:
+        raise ValueError("scope review conversation does not match harness and conversation_id")
+    if "conversation" in job and job["conversation"] != expected:
+        raise ValueError("scope review conversation conflicts with selected job")
+    entry.pop("conversation")
+    return True
 
 
 def _check_domain(entry, planned: dict, notes: list, ident) -> dict:
@@ -236,13 +256,16 @@ def _check_domain(entry, planned: dict, notes: list, ident) -> dict:
 
 
 def _check_scope(entry, planned: dict, notes: list, ident) -> dict:
-    allowed = {":".join((j["harness"], j["conversation_id"], j["through"])) for j in planned["scope_jobs"]}
-    _fields("scope", entry, {"harness", "conversation_id", "through", "outcome", "reason"}, {"targets"})
-    if ident not in allowed:
+    jobs = {":".join((j["harness"], j["conversation_id"], j["through"])): j
+            for j in planned.get("scope_jobs", [])}
+    _fields("scope", entry, {"harness", "conversation_id", "through", "outcome", "reason"},
+            {"targets", "conversation"})
+    if ident not in jobs:
         raise ValueError("unselected scope review")
     if entry["outcome"] not in _DECISIONS | {"summary"}:
         raise ValueError("invalid scope review outcome")
     entry = dict(entry)
+    dropped_conv = _drop_scope_conversation(entry, jobs[ident])
     if entry["outcome"] in {"preserved", "summary"}:
         field = "key" if entry["outcome"] == "preserved" else "text"
         targets = entry.get("targets")
@@ -253,6 +276,8 @@ def _check_scope(entry, planned: dict, notes: list, ident) -> dict:
     elif "targets" in entry:
         entry.pop("targets")
         notes.append(f"scope review {ident}: no_value and deferred close no target; the targets were dropped")
+    if dropped_conv:
+        notes.append(f"scope review {ident}: conversation echoes harness/conversation_id; it was dropped")
     return entry
 
 
