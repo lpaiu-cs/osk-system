@@ -676,8 +676,9 @@ def _sources(k: dict) -> list[str]:
 def _blocked_items(kinds: list[dict]) -> list[dict]:
     """포착이 막힌 대화 — 종류마다 한 줄(`conversation_capture.blocked_kinds`). 가장 최근에 저장된 커서의
     오류 하나로 전체를 말하지 않는다: 하루 묶음이 같은 커서를 날마다 다시 저장하므로 늘 같은 종류만 보인다.
-    검토에 오르지 못한 일은 전사에서 센 턴으로 말한다. 잃은 것이 없다는 말은 원본 전사가 이 기기에 남아
-    있음을 본 종류에만 한다."""
+    검토에 오르지 못한 일은 전사에서 센 턴으로 말한다 — 턴 ID로 센 하한임을 함께 적는다
+    (`conversation_capture._turns`): 부모와 같은 턴을 다른 글로 지닌 사본의 턴은 이 수에 들지 않는다. 잃은
+    것이 없다는 말은 원본 전사가 이 기기에 남아 있음을 본 종류에만 한다."""
     items = []
     for k in kinds:
         ended = (f"끝난 대화 {k['ended']}건은 세션 안 검토(9·15턴)가 다시 오지 않는다 — 풀려야 정기 실행이 검토한다"
@@ -685,7 +686,7 @@ def _blocked_items(kinds: list[dict]) -> list[dict]:
         items.append(_item(
             "warn", "포착 막힘",
             f"{k['kind']} — {'·'.join(k['harnesses'])} 대화 {k['conversations']}건(끝난 대화 {k['ended']}건 · "
-            f"어느 커서도 추적하지 않는 턴 {k['turns']}개 — 전사의 턴 {k['held']}개 중"
+            f"어느 커서도 추적하지 않는 턴 {k['turns']}개 이상(턴 ID로 센 하한) — 전사의 턴 {k['held']}개 중"
             + "".join(f" · {part}" for part in (_uncounted(k), f"원본 없음 {k['missing']}건" if k["missing"] else "",
                                                 f"원본 확인 못함 {k['unseen']}건" if k["unseen"] else "") if part)
             + ")",
@@ -701,7 +702,8 @@ def _backlog_items(vault: Vault, stuck: list[dict]) -> list[dict]:
     except (OSError, ValueError, KeyError, TypeError) as exc:
         return [_item("info", "대화 검토 적체", f"세지 못했다 — {type(exc).__name__}: {exc}")]
     out = b["blocked"]
-    outside = (f" · 포착이 막힌 대화 {out['conversations']}개의 추적되지 않은 턴 {out['turns']}개는 이 수에 들지 않았다"
+    outside = (f" · 포착이 막힌 대화 {out['conversations']}개의 추적되지 않은 턴 {out['turns']}개 이상(턴 ID로 센 하한)은 "
+               "이 수에 들지 않았다"
                + (f" — {_uncounted(out)}" if out["uncounted"] else "") if out["conversations"] else "")
     if b["conversations"]:
         unit = (f"최근 Scope 묶음 {b['measured_batches']}개 실측 평균" if b["measured_batches"]

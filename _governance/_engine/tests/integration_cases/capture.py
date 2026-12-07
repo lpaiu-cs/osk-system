@@ -586,7 +586,7 @@ class CaptureCases:
                           "unseen": 0, "held": 7, "turns": 4, "uncounted": 2, "prompts": 7}, row)
         item = next(i for i in doctor._blocked_items([row]))
         self.assertEqual(item["level"], "warn")
-        self.assertIn("대화 4건(끝난 대화 3건 · 어느 커서도 추적하지 않는 턴 4개 — 전사의 턴 7개 중 · 2건은 턴을 세지 못했다"
+        self.assertIn("대화 4건(끝난 대화 3건 · 어느 커서도 추적하지 않는 턴 4개 이상(턴 ID로 센 하한) — 전사의 턴 7개 중 · 2건은 턴을 세지 못했다"
                       "(원본이 없거나 읽히지 않는다 — 훅이 센 미검토 사용자 입력만 7회 이상) · 원본 없음 1건)", item["detail"])
         self.assertIn("같은 원본은 다시 읽어도 같은 자리에서 거부된다", item["fix"])
         self.assertIn("원본 전사 3건이 이 기기에 남아 있어", item["fix"])
@@ -595,7 +595,7 @@ class CaptureCases:
         stuck = growth_daily.backlog(VAULT, [row])["blocked"]
         self.assertEqual(stuck, {"conversations": 4, "turns": 4, "uncounted": 2, "prompts": 7})
         line = doctor._backlog_items(VAULT, [row])[0]["detail"]
-        self.assertIn("포착이 막힌 대화 4개의 추적되지 않은 턴 4개는 이 수에 들지 않았다 — 2건은 턴을 세지 못했다", line)
+        self.assertIn("포착이 막힌 대화 4개의 추적되지 않은 턴 4개 이상(턴 ID로 센 하한)은 이 수에 들지 않았다 — 2건은 턴을 세지 못했다", line)
 
         # A lookup that fails is not a transcript that is gone: two files for one ID, or no
         # leave to read one, say nothing of whether the turns can still be had.
