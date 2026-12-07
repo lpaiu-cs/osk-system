@@ -173,6 +173,7 @@ what does not, and the `→` fix line of each failing or warning item.
 | No osk text at session start | Same as above. Registering the MCP server alone does not install the hooks; `setup.py --apply` registers both. |
 | Fork items warn with a reason after `foreground —` | Background reviews fall back to in-session reviews at turns 9 and 15, which is normal without a fork setup. The reasons and fixes are in [Troubleshooting](GETTING-STARTED.md#troubleshooting). |
 | `동기화 데몬` warns, or a session starts with `[osk 동기화 멈춤 — …]` | The sync daemon has stopped sending this vault anywhere. `전송 보류`: run `setup.py --apply --sync` (two steps); it checks and records the current origin and push targets, and the daemon sends again on its next round. `데몬이 … 뒤로 돌지 않았다`: start the daemon's registration again (Update, step 5). Any other result that lasted a day: show it to the user; a pull conflict needs a person. |
+| `fork 봉쇄` warns | A background review once called a tool outside the osk MCP, and since then every conversation of that host is reviewed in the session. The line says when and which tools, and how the current engine judges that run's `stdout.txt` again. When it says the run is not a breach now, `doctor --repair` clears the record in its two steps (`containment` in its plan): explain the plan and wait for the yes. When the current engine still finds a breach, show the user the run and report it as an engine defect. When the run is not on this device, turning the fork back on is the user's own security decision: they remove that host's entry from `.osk/fork-containment.json` themselves. |
 | `capture_blocked` in `osk.cli status`, `포착 막힘` in `doctor --vault` | Tracking a conversation's turns is stuck. `kinds` counts the conversations of each kind, and `doctor --vault` gives one line a kind: how many have ended, the turns their transcripts hold that no cursor tracks (counted from the transcripts by turn ID, so a lower bound: a copy that holds a turn differently from its parent has that turn counted as tracked, and captures it as its own once its capture goes on; a conversation whose transcript is gone or does not read is reported as not counted, with the inputs the hooks counted as a lower bound), and whether the transcripts are still on this device. A conversation still running is reviewed in the session at turns 9 and 15; one that has ended is reviewed only after its capture goes on. Turns not captured exist only in the transcript: nothing is lost while it remains, and they cannot be recovered once the host deletes it. A kind marked refused repeats on every retry and is not fixed one conversation at a time: show the kinds and counts to the user and report them as an engine defect. |
 
 ## Check the vault ("osk 정리해 줘", "is my memory sound?")
@@ -218,6 +219,8 @@ with the same verdict line:
   are the user's to approve or revert.
 
 `doctor --repair` fixes what `검증 근거 절` reports, as far as a machine can.
+In the same two steps it also clears a fork containment record (`fork 봉쇄`)
+whose run the current engine now judges clean (`containment` in the report).
 The `관측 절 수리` line of `doctor --vault` says how much that is. It is two
 steps, like the update: the first run prints the counts, writes every line's
 before and after to `plan_file` (`.osk/evidence-repair-plan.md`), and exits

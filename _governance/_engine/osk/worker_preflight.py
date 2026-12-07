@@ -4,6 +4,7 @@
 여부, 그리고 모델을 부르기 전에 자격·설정·공급자를 확인하는 사전 점검(`preflight`). 확인하지 못하면 돌지
 않는다. 무엇을 시킬지와 언제 띄울지는 위의 모듈이 정한다."""
 from __future__ import annotations
+from datetime import datetime
 import hashlib
 import json
 import os
@@ -62,7 +63,8 @@ CLAUDE_FORK_SETTINGS = json.dumps({'forceLoginMethod': 'claudeai', 'hooks': {'Pr
 # combine three layers: (1) session-only `--settings` in `request-review` mode denying shell/write/
 # URL tools and pinning subscription auth, (2) a per-run isolated sandbox `cwd` whose `.agents/
 # hooks.json` runs `agy_fork_gate.py` on `PreToolUse` (`*`) to deny everything outside `osk-system`
-# MCP and its schema files, and (3) post-hoc `stream-json` containment auditing (`audit_antigravity_fork`).
+# MCP, its schema files and the run's own tool outputs, and (3) post-hoc `stream-json` containment
+# auditing (`audit_antigravity_fork`), which allows exactly what the gate allows.
 OSK_MCP_TOOLS = frozenset({
     'search', 'read_node', 'read_cited', 'overview', 'run_validators',
     'create_node', 'update_node', 'rename_node', 'move_nodes', 'move_cluster',
@@ -77,6 +79,8 @@ _AGY_EAGER_TOOLS = frozenset(
 
 
 _AGY_SCHEMA_FILES = frozenset({f'{t}.json' for t in OSK_MCP_TOOLS} | {'instructions.md'})
+_AGY_CONVERSATION_ID = re.compile(r'[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}')
+_AGY_STEP = re.compile(r'[0-9]+')
 
 
 AGY_FORK_SETTINGS = json.dumps({
@@ -323,9 +327,11 @@ def containment_breach(vault: Vault, harness: str) -> dict | None:
 
 
 def record_containment_breach(vault: Vault, harness: str, version: str | None,
-                              tools: list[str], reason: str) -> dict:
-    """Persist a harness-level containment breach so future executions fail closed."""
-    entry = {'version': version, 'tools': list(tools), 'at': time.time(), 'reason': reason}
+                              tools: list[str], reason: str, output: str | None = None) -> dict:
+    """Persist a harness-level containment breach so future executions fail closed. `output` is the
+    audited run's folder (vault-relative), so a later engine can judge the same evidence again."""
+    entry = {'version': version, 'tools': list(tools), 'at': time.time(), 'reason': reason,
+             **({'output': output} if output else {})}
     path = containment_path(vault)
     # Use device_lock (no engine-epoch _fence) so an update mid-run cannot drop the kill switch.
     with core.device_lock(vault):
@@ -346,6 +352,74 @@ def record_containment_breach(vault: Vault, harness: str, version: str | None,
         data[harness] = entry
         core.atomic_write(path, json.dumps(data, ensure_ascii=False, indent=2).encode('utf-8'))
     return entry
+
+
+# A breach recorded before records named their run (v6.2.6 and older) is matched to the growth
+# ledger's failed fork audit nearest its time — the record follows that audit within seconds.
+_BREACH_MATCH = 600
+
+
+def _audit_failed_at(row: dict, harness: str) -> float | None:
+    """When a growth-ledger run of `harness` failed its containment audit — None for any other row."""
+    audit = row.get('containment')
+    if (row.get('kind') != 'run' or row.get('provider') != harness or not isinstance(audit, dict)
+            or audit.get('ok') is not False or not isinstance(row.get('output'), str)):
+        return None
+    try:
+        return datetime.fromisoformat(row['at']).timestamp()
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _breach_run(vault: Vault, harness: str, entry: dict, rows: list[dict]) -> str | None:
+    """The run folder whose audit recorded `entry` — its `output`, or for an older record the run of this
+    device whose failed containment audit lies nearest its time. None when no such run is here."""
+    if isinstance(entry.get('output'), str):
+        return entry['output']
+    at = entry.get('at')
+    if isinstance(at, bool) or not isinstance(at, (int, float)):
+        return None
+    near = sorted((abs(when - at), row['output']) for row in rows if (when := _audit_failed_at(row, harness)) is not None)
+    return next((out for gap, out in near if gap <= _BREACH_MATCH and (folder := core.resolve_within(vault.root, out))
+                 and (folder / 'stdout.txt').is_file()), None)
+
+
+def rejudge_breach(vault: Vault, harness: str, rows: list[dict]) -> dict | None:
+    """The recorded breach of `harness` judged again by this engine's audit against the run it came from
+    (`rows`: the growth ledger). `clear` is true only when that run's stdout now passes; a record whose run
+    is gone, unreadable or never named (a corrupted state file) stays."""
+    breach = containment_breach(vault, harness)
+    if breach is None:
+        return None
+    at = breach.get('at')
+    verdict = {'at': at if isinstance(at, (int, float)) and not isinstance(at, bool) else None,
+               'tools': [str(t) for t in breach.get('tools') or []] if isinstance(breach.get('tools'), list) else [],
+               'reason': breach['reason'], 'output': None, 'violations': None, 'clear': False}
+    run = _breach_run(vault, harness, breach, rows) if harness in ('claude', 'antigravity') else None
+    folder = core.resolve_within(vault.root, run) if run else None
+    if folder is None or verdict['at'] is None:
+        return verdict
+    audit = audit_fork(harness, folder / 'stdout.txt')
+    return {**verdict, 'output': run, 'violations': audit['violations'], 'clear': audit['ok']}
+
+
+def clear_containment_breach(vault: Vault, harness: str, at: float) -> bool:
+    """Remove `harness`'s breach if it is still the one recorded at `at` — a breach recorded since stays."""
+    path = containment_path(vault)
+    with core.device_lock(vault):
+        try:
+            data = json.loads(path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            return False
+        entry = data.get(harness) if isinstance(data, dict) else None
+        if not isinstance(entry, dict) or entry.get('at') != at:
+            return False
+        del data[harness]
+        if data:
+            core.atomic_write(path, json.dumps(data, ensure_ascii=False, indent=2).encode('utf-8'))
+        else:
+            path.unlink()
+    return True
 
 
 def _fork_tool_allowed(name: str) -> bool:
@@ -389,15 +463,36 @@ def _is_agy_osk_schema_path(raw: object) -> bool:
     return target.parent == schema_root and target.name in _AGY_SCHEMA_FILES
 
 
-def _agy_call_allowed(name: str, params: dict) -> bool:
+def _is_agy_own_step_output(raw: object, conversation_id: object) -> bool:
+    """`agy_fork_gate.is_own_step_output`와 같은 판정 — `agy`가 큰 도구 출력을 두는 이 대화 자신의
+    `brain/<대화>/.system_generated/steps/<n>/output.txt`만."""
+    if not isinstance(conversation_id, str) or not _AGY_CONVERSATION_ID.fullmatch(conversation_id):
+        return False
+    if not isinstance(raw, str) or not raw.strip():
+        return False
+    try:
+        candidate = Path(raw)
+        if not candidate.is_absolute() or candidate.is_symlink():
+            return False
+        steps = (Path.home() / '.gemini' / 'antigravity-cli' / 'brain' / conversation_id
+                 / '.system_generated' / 'steps').resolve()
+        target = candidate.resolve()
+    except (OSError, ValueError):
+        return False
+    return (target.parent.parent == steps and bool(_AGY_STEP.fullmatch(target.parent.name))
+            and target.name == 'output.txt')
+
+
+def _agy_call_allowed(name: str, params: dict, own: str | None) -> bool:
     if name == 'call_mcp_tool':
         return params.get('ServerName') == adapters.MCP_NAME and params.get('ToolName') in OSK_MCP_TOOLS
     if name in _AGY_EAGER_TOOLS:
         return True
-    return name == 'read_file' and _is_agy_osk_schema_path(params.get('Path'))
+    return name == 'read_file' and (_is_agy_osk_schema_path(params.get('Path'))
+                                    or _is_agy_own_step_output(params.get('Path'), own))
 
 
-def _agy_step_violation(step: dict) -> str | None:
+def _agy_step_violation(step: dict, own: str | None) -> str | None:
     if step.get('step_type') not in ('tool', 'subagent') and not any(
             step.get(k) for k in ('tool_name', 'tool_info', 'subagent_info')):
         return None
@@ -406,7 +501,7 @@ def _agy_step_violation(step: dict) -> str | None:
     if step.get('subagent_info') or step.get('step_type') == 'subagent':
         return name
     params = info.get('parameters') if isinstance(info.get('parameters'), dict) else {}
-    if _agy_call_allowed(name, params):
+    if _agy_call_allowed(name, params, own):
         return None
     srv = params.get('ServerName') if name == 'call_mcp_tool' else None
     return f'call_mcp_tool:{srv}' if isinstance(srv, str) and srv else name
@@ -420,7 +515,7 @@ def _agy_init_violation(row: dict) -> str | None:
 
 def _disallowed_agy_events(output: Path) -> list[str]:
     violations: list[str] = []
-    saw_init, saw_success = False, False
+    saw_init, saw_success, own = False, False, None
     for line in output.read_text(encoding='utf-8', errors='replace').splitlines():
         try:
             row = json.loads(line)
@@ -431,9 +526,10 @@ def _disallowed_agy_events(output: Path) -> list[str]:
         ev = row.get('event')
         if ev == 'init':
             saw_init = True
+            own = row.get('conversation_id')   # 이 실행 자신의 대화 — 그 도구 출력만 읽을 수 있다
             bad = _agy_init_violation(row)
         elif ev == 'step_update' and isinstance(row.get('step_update'), dict):
-            bad = _agy_step_violation(row['step_update'])
+            bad = _agy_step_violation(row['step_update'], own)
         else:
             bad = None
             res = row.get('result')
