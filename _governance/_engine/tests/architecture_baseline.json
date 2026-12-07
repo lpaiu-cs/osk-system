@@ -14,9 +14,9 @@
   "broad_except": 0,
   "boundary_excepts": 43,
   "isolated_excepts": 44,
-  "oversize_functions": 95,
-  "excess_lines": 661,
-  "excess_branches": 760,
+  "oversize_functions": 94,
+  "excess_lines": 654,
+  "excess_branches": 756,
   "late_loads": 0
  },
  "upward_imports": {},
@@ -359,8 +359,8 @@
    37
   ],
   "osk.transcripts:_antigravity": [
-   55,
-   22
+   57,
+   23
   ],
   "osk.transcripts:_codex_history": [
    31,
@@ -373,10 +373,6 @@
   "osk.transcripts:_native_files": [
    46,
    26
-  ],
-  "osk.transcripts:read": [
-   67,
-   20
   ],
   "osk.update:_governance_review": [
    39,

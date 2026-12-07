@@ -827,7 +827,7 @@ def _turns(s: dict, path: str, shared: set) -> tuple[int, int] | None:
     경계로 다시 읽기, 내용 대조)을 보고서에서 되풀이해야 한다 — 크기를 말하는 수에 그 값을 치르지 않는다."""
     try:
         rounds = transcripts.read(path, s["harness"], s["conversation_id"], rules=turn_rules(s))["rounds"]
-    except (OSError, ValueError):
+    except (OSError, ValueError):   # `transcripts.read` says a malformed transcript as ValueError
         return None
     own = _tracked_turns(s)
     keys = [conversation_state.turn_key(s["harness"], r["id"]) for r in rounds]

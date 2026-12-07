@@ -436,6 +436,33 @@ def read(path: str, harness: str, conversation_id: str, *, rules: dict | None = 
             page.append((n, row))
         rows.extend(page)
         pages.append(page)
+    try:
+        result, readable = _interpret(path, harness, conversation_id, rows, pages, rules)
+    except (TypeError, KeyError, AttributeError, IndexError) as exc:
+        # The reader of outside input raises its own type (CODE-STANDARD 7): a row of the wrong
+        # shape is an unreadable transcript, which `capture` and the doctor report receive as such.
+        raise ValueError(f"unsupported {harness} transcript structure: {type(exc).__name__}: {exc}") from exc
+    if [r["id"] for r in readable["rounds"]] != [r["id"] for r in result["rounds"]]:
+        raise ValueError("dialogue capture changed native completion boundaries")
+    result["dialogue_v1"] = {r["id"]: r for r in readable["rounds"]}
+    result["tail"] = readable.get("tail")
+    result["diagnostics"] = diagnostics + result["diagnostics"]
+    result["pending_tail"] = result["pending_tail"] or bool(diagnostics)
+    result["native_fingerprint"] = fingerprint
+    referenced = any('"tool_evidence_ref"' in r["agent"] for r in readable["rounds"])
+    result["coverage"] = {"mode": "tool-output-reference" if referenced else "inline",
+                          "capture_codec": "dialogue-v1",
+                          "limitation": "User/assistant dialogue is preserved; tool payloads and attachments are native references. Internal reasoning and transport metadata are outside capture scope. Referenced evidence requires its native transcript."}
+    if result.get("ancestor_pending_tails"):
+        result["coverage"]["ancestor_pending_tails"] = result["ancestor_pending_tails"]
+    if rejoined:
+        result["coverage"]["rejoined_lines"] = rejoined
+    return result
+
+
+def _interpret(path: str, harness: str, conversation_id: str, rows: list, pages: list,
+               rules: dict | None) -> tuple[dict, dict]:
+    """The rows read as rounds: `(result, readable)` — the review form and the dialogue form."""
     if harness == "claude":
         result = _claude(rows, conversation_id, rules=rules)
         readable = _claude(rows, conversation_id, dialogue=True, rules=rules)
@@ -461,22 +488,7 @@ def read(path: str, harness: str, conversation_id: str, *, rules: dict | None = 
         result = readable = _antigravity(rows, conversation_id)
     else:
         raise ValueError("harness must be claude, codex, kiro or antigravity")
-    if [r["id"] for r in readable["rounds"]] != [r["id"] for r in result["rounds"]]:
-        raise ValueError("dialogue capture changed native completion boundaries")
-    result["dialogue_v1"] = {r["id"]: r for r in readable["rounds"]}
-    result["tail"] = readable.get("tail")
-    result["diagnostics"] = diagnostics + result["diagnostics"]
-    result["pending_tail"] = result["pending_tail"] or bool(diagnostics)
-    result["native_fingerprint"] = fingerprint
-    referenced = any('"tool_evidence_ref"' in r["agent"] for r in readable["rounds"])
-    result["coverage"] = {"mode": "tool-output-reference" if referenced else "inline",
-                          "capture_codec": "dialogue-v1",
-                          "limitation": "User/assistant dialogue is preserved; tool payloads and attachments are native references. Internal reasoning and transport metadata are outside capture scope. Referenced evidence requires its native transcript."}
-    if result.get("ancestor_pending_tails"):
-        result["coverage"]["ancestor_pending_tails"] = result["ancestor_pending_tails"]
-    if rejoined:
-        result["coverage"]["rejoined_lines"] = rejoined
-    return result
+    return result, readable
 
 
 def _codex_history(pages: list, sid: str, **codec) -> dict:
@@ -561,8 +573,10 @@ def _queued(row: dict, delivered: set) -> str | None:
     attachment and absorbs them into that turn: no user row follows. One delivered as its
     own next prompt is read from that prompt instead."""
     a = row.get("attachment")
+    origin = a.get("origin") if isinstance(a, dict) else None
     if (not isinstance(a, dict) or a.get("type") != "queued_command" or a.get("commandMode") != "prompt"
-            or (a.get("origin") or {}).get("kind", "human") != "human" or a.get("source_uuid") in delivered):
+            or not isinstance(origin or {}, dict) or (origin or {}).get("kind", "human") != "human"
+            or a.get("source_uuid") in delivered):
         return None
     words = a.get("prompt")
     return words if isinstance(words, str) and words.strip() else None
@@ -1273,7 +1287,9 @@ def _antigravity(rows: list, sid: str) -> dict:
 
     for line, row in rows:
         typ, idx = row.get("type"), row.get("step_index")
-        if typ is None or idx is None:
+        # A step number is compared and ordered (`_ag_rewind`): one that is not an integer is a
+        # step this reader does not know, said as such, not a TypeError further on.
+        if typ is None or not isinstance(idx, int) or isinstance(idx, bool):
             raise ValueError(f"unsupported Antigravity step at line {line}")
         locator = f"antigravity:{sid}:{idx}"
         if typ == "USER_INPUT":

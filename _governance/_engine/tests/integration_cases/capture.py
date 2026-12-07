@@ -630,3 +630,27 @@ class CaptureCases:
         block(self.sid + "-ag-stuck", steps, 0, tracked_rows=steps[:2], harness="antigravity", found="step finding")
         stepped = next(k for k in conversation_capture.blocked_kinds(VAULT) if k["kind"] == f"{self.sid} step finding at line N")
         self.assertEqual((stepped["harnesses"], stepped["held"], stepped["turns"]), (["antigravity"], 2, 1), stepped)
+
+        # A malformed transcript is a read error at the reader (CODE-STANDARD 7): a step number that is
+        # not an integer, or a row of the wrong shape that trips a parser, comes out of `read` as
+        # ValueError. The report then counts that one conversation as uncounted; the rest stands.
+        mixed_steps = self.antigravity(self.sid + "-ag-mixed", steps[:2] + [step("12", "USER_INPUT", "third")])
+        with self.assertRaisesRegex(ValueError, "unsupported Antigravity step"):
+            transcripts.read(str(mixed_steps), "antigravity", self.sid + "-ag-mixed")
+        claude = transcripts._claude
+
+        def tripped(rows, sid, **kw):
+            if sid == grown:
+                raise TypeError("'<=' not supported between instances of 'str' and 'int'")
+            return claude(rows, sid, **kw)
+        with mock.patch.object(transcripts, "_claude", side_effect=tripped):
+            with self.assertRaisesRegex(ValueError, "unsupported claude transcript structure: TypeError"):
+                transcripts.read(str(self.path.with_suffix(f".{grown[-5:]}.jsonl")), "claude", grown)
+            survived = next(k for k in conversation_capture.blocked_kinds(VAULT) if k["kind"] == kind)
+        self.assertEqual((survived["conversations"], survived["unseen"], survived["uncounted"]), (4, 0, 3), survived)
+        self.assertIn("3건은 턴을 세지 못했다", doctor._blocked_items([survived])[0]["detail"])
+        # Words queued while a turn ran, with an `origin` that is not an object, are not the user's.
+        odd = Path(TMP.name) / "odd-origin.jsonl"
+        odd.write_text(json.dumps({"type": "attachment", "timestamp": "2026-12-07T00:00:00Z", "attachment": {
+            "type": "queued_command", "commandMode": "prompt", "origin": "cli", "prompt": "hi"}}) + chr(10), encoding="utf-8")
+        self.assertIsNone(transcripts.claude_last_turn_at(odd))
