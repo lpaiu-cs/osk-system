@@ -1234,7 +1234,7 @@ class ForkCases:
 
     def test_antigravity_fork_reads_its_own_outputs_and_a_breach_is_judged_again(self):
         base_tests.GrowthTests().check_case('''
-            from osk import conversation_state, core, doctor, harness, response_growth as rg, worker_preflight
+            from osk import conversation_state, core, doctor, growth_ledger, harness, response_growth as rg, worker_preflight
             from unittest.mock import patch
             from datetime import datetime, timezone
             import os, subprocess
@@ -1344,8 +1344,8 @@ class ForkCases:
                 worker_preflight.containment_path(VAULT).unlink()
 
                 # A record from before records named their run (v6.2.6) is matched to the one ledger run whose failed
-                # audit named the same tools near it, and that stdout must show those violations again under the
-                # rules of its time before this engine's rules can clear them.
+                # audit named the same tools near it. It has no hash, and its tools are names without counts, so no
+                # re-audit shows its stdout whole: it is never cleared, and doctor shows the evidence to the user.
                 entry = worker_preflight.record_containment_breach(VAULT, 'antigravity', None, ['read_file'], 'timed out')
                 assert 'output' not in json.loads(worker_preflight.containment_path(VAULT).read_text(encoding='utf-8'))['antigravity']
                 def row(output, at, ok=False, provider='antigravity', tools=('read_file',)):
@@ -1356,20 +1356,37 @@ class ForkCases:
                           row(dirty, entry['at'] - 1, provider='claude'), row(dirty, entry['at'] - 1, tools=('run_command',))]
                 matched = others + [row(clean, entry['at'] - 2)]
                 b = worker_preflight.rejudge_breach(VAULT, 'antigravity', matched)
-                assert b['clear'] and b['basis'] == 'clean' and b['output'] == clean, b
+                assert not b['clear'] and b['basis'] == 'legacy' and b['reproduced'] and b['output'] == clean, b
+                # Why: a run that read its own output and then another conversation's file was recorded as one
+                # `read_file`. Cut after the first read, its stdout names `read_file` again under the old rules and
+                # passes the new ones — the forbidden read is simply gone.
+                mixed = run_dir('r-mixed', other_out)
+                lines = (VAULT.root / mixed / 'stdout.txt').read_text(encoding='utf-8').splitlines(True)
+                own_read = [r.replace(str(other_out).replace(chr(92), chr(92) * 2), str(own_out).replace(chr(92), chr(92) * 2))
+                            for r in lines[1:]]
+                (VAULT.root / mixed / 'stdout.txt').write_text(''.join(lines[:1] + own_read + lines[1:]), encoding='utf-8')
+                assert worker_preflight.rejudge_breach(VAULT, 'antigravity', [row(mixed, entry['at'] - 2)])['basis'] == 'breach'
+                (VAULT.root / mixed / 'stdout.txt').write_text(''.join(lines[:1] + own_read), encoding='utf-8')
+                b = worker_preflight.rejudge_breach(VAULT, 'antigravity', [row(mixed, entry['at'] - 2)])
+                assert not b['clear'] and b['basis'] == 'legacy' and b['reproduced'], b
                 # None, or more than one, is no match — another run's evidence never stands in for the breach's own.
                 for rows in (others, matched + [row(dirty, entry['at'] + 3)], [row('../outside', entry['at'])]):
                     b = worker_preflight.rejudge_breach(VAULT, 'antigravity', rows)
                     assert not b['clear'] and b['basis'] == 'missing' and b['output'] is None, (rows, b)
-                # A stdout that lost the calls it was recorded on does not show the recorded violation again.
+                # A stdout that lost every call it was recorded on does not even name the recorded violation again.
                 for name, text in (('r-cut', first_row), ('r-empty', b'')):
                     cut = run_dir(name, own_out)
                     (VAULT.root / cut / 'stdout.txt').write_bytes(text)
                     b = worker_preflight.rejudge_breach(VAULT, 'antigravity', [row(cut, entry['at'] - 2)])
-                    assert not b['clear'] and b['basis'] == 'changed', b
+                    assert not b['clear'] and b['basis'] == 'legacy' and not b['reproduced'], b
                 # This vault's ledger has no such run: doctor cannot judge it again and leaves re-enabling to the user.
                 assert doctor._breach(VAULT, harness.get('antigravity'))['fix'] == doctor.BREACH_MANUAL
+                # With the run in the ledger, doctor shows both verdicts and still leaves the decision to the user.
+                core.ledger_append(growth_ledger.ledger_path(VAULT), row(clean, entry['at'] - 2))
+                item = doctor._breach(VAULT, harness.get('antigravity'))
+                assert item['fix'] == doctor.BREACH_LEGACY and clean in item['detail'] and 'read_file' in item['detail'], item
                 assert doctor._containment_clears(VAULT) == []
+                assert doctor.repair(VAULT)[1] == 0 and worker_preflight.containment_breach(VAULT, 'antigravity') is not None
                 # A clear removes only the breach it judged — one recorded since stays.
                 assert not worker_preflight.clear_containment_breach(VAULT, 'antigravity', entry['at'] + 1)
                 assert worker_preflight.clear_containment_breach(VAULT, 'antigravity', entry['at'])

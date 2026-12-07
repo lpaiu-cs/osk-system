@@ -287,6 +287,9 @@ BREACH_STAYS = ("그 실행의 `stdout.txt`에서 허용 밖 도구가 왜 불�
 _BREACH_UNJUDGED = {"missing": "그 실행을 이 기기에서 찾지 못해 다시 판정할 수 없다",
                     "changed": "그 실행의 stdout이 위반을 적을 때의 것이라고 확인되지 않는다 — 남은 것에서 위반을 "
                                "찾지 못한 것은 위반이 오판이었다는 증거가 아니다"}
+BREACH_LEGACY = ("다시 켜는 것은 보안 판단이다 — 그 실행의 `stdout.txt`에서 걸린 호출을 사용자와 함께 보고, 사용자가 "
+                 "`.osk/fork-containment.json`에서 그 하네스 항목을 직접 지운다. 새 기록은 증거의 해시를 남겨 "
+                 "`osk doctor --repair`가 다시 판정한다")
 BREACH_MANUAL = ("다시 켜는 것은 보안 판단이다 — 사용자가 확인한 뒤 `.osk/fork-containment.json`에서 그 하네스 항목을 "
                  "직접 지운다")
 
@@ -305,6 +308,11 @@ def _breach(vault: Vault, adapter) -> dict | None:
     if b["clear"]:
         return _item("warn", "fork 봉쇄", f"{head} — 지금 엔진으로 그 실행({b['output']})을 다시 보면 위반이 아니다",
                      BREACH_CLEAR)
+    if b["basis"] == "legacy":
+        then = (f"그때의 규칙으로는 {', '.join(b['tools'])}가 다시 나오고 지금 엔진으로는 위반이 아니다" if b["reproduced"]
+                else "그때의 규칙으로도 기록된 위반이 다시 나오지 않는다 — 그 stdout은 감사 때와 다르다")
+        return _item("warn", "fork 봉쇄", f"{head} — 실행을 적지 않던 v6.2.6 이전 기록이라 그 실행({b['output']})의 "
+                     f"stdout이 감사 때 그대로인지 확인할 수 없다. {then}", BREACH_LEGACY)
     if b["basis"] == "breach":
         return _item("warn", "fork 봉쇄", f"{head} — 지금 엔진으로도 위반이다: "
                      f"{', '.join(b['violations'])} ({b['output']})", BREACH_STAYS)

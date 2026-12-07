@@ -396,13 +396,9 @@ def _breach_run(harness: str, entry: dict, rows: list[dict]) -> str | None:
     return runs[0] if len(runs) == 1 else None
 
 
-def _same_evidence(vault: Vault, harness: str, breach: dict, run: str, stdout: Path) -> bool:
-    """Is `stdout` the evidence the breach was recorded on? A record that names its run carries the hash of the
-    bytes then audited. An older one must show its recorded violations again under the rules of its time
-    (v6.2.6: before a run could read its own tool outputs) — a stdout cut short or emptied does not."""
-    if 'output' in breach:
-        return breach.get('evidence') is not None and breach.get('evidence') == _evidence(vault, run)
-    return audit_fork(harness, stdout, legacy=True)['violations'] == breach.get('tools')
+def _same_evidence(vault: Vault, breach: dict, run: str) -> bool:
+    """Is the run's stdout the bytes the breach was recorded on? Only a record that names its run carries their hash."""
+    return breach.get('evidence') is not None and breach.get('evidence') == _evidence(vault, run)
 
 
 def rejudge_breach(vault: Vault, harness: str, rows: list[dict]) -> dict | None:
@@ -410,7 +406,9 @@ def rejudge_breach(vault: Vault, harness: str, rows: list[dict]) -> dict | None:
     (`rows`: the growth ledger). `clear` only when the same evidence passes now (`basis` `clean`). The breach
     stays when this engine still finds one (`breach`), when the run is not here (`missing`), and when the
     evidence is not the bytes the breach was recorded on (`changed`) — not finding a violation in what is left
-    is not finding that the violation was a false one."""
+    is not finding that the violation was a false one. A record from v6.2.6 or older (`legacy`) has no hash, and
+    its tools are names without counts, so no re-audit can show its stdout whole: it is never cleared here.
+    `reproduced` (the rules of its time name its tools again) is shown to the user, who decides."""
     breach = containment_breach(vault, harness)
     if breach is None:
         return None
@@ -423,8 +421,10 @@ def rejudge_breach(vault: Vault, harness: str, rows: list[dict]) -> dict | None:
     if folder is None or verdict['at'] is None or not (folder / 'stdout.txt').is_file():
         return verdict
     audit = audit_fork(harness, folder / 'stdout.txt')
-    basis = ('breach' if not audit['ok'] else
-             'clean' if _same_evidence(vault, harness, breach, run, folder / 'stdout.txt') else 'changed')
+    if audit['ok'] and 'output' not in breach:
+        then = audit_fork(harness, folder / 'stdout.txt', legacy=True)['violations']
+        return {**verdict, 'output': run, 'violations': [], 'basis': 'legacy', 'reproduced': then == verdict['tools']}
+    basis = 'breach' if not audit['ok'] else 'clean' if _same_evidence(vault, breach, run) else 'changed'
     return {**verdict, 'output': run, 'violations': audit['violations'], 'clear': basis == 'clean', 'basis': basis}
 
 
@@ -580,7 +580,8 @@ def audit_antigravity_fork(output: Path, legacy: bool = False) -> dict:
 
 def audit_fork(harness: str, output: Path, legacy: bool = False) -> dict:
     """`legacy` audits with the rules of v6.2.6, before a run could read its own tool outputs (Antigravity) —
-    the rules an older breach record was written under. The Claude audit has not changed."""
+    the rules an older breach record was written under, shown to the user who judges it. The Claude audit has
+    not changed."""
     return audit_antigravity_fork(output, legacy) if harness == 'antigravity' else audit_claude_fork(output)
 
 
