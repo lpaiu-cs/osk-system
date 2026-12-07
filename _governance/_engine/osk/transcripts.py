@@ -561,8 +561,10 @@ def _queued(row: dict, delivered: set) -> str | None:
     attachment and absorbs them into that turn: no user row follows. One delivered as its
     own next prompt is read from that prompt instead."""
     a = row.get("attachment")
+    origin = a.get("origin") if isinstance(a, dict) else None
     if (not isinstance(a, dict) or a.get("type") != "queued_command" or a.get("commandMode") != "prompt"
-            or (a.get("origin") or {}).get("kind", "human") != "human" or a.get("source_uuid") in delivered):
+            or not isinstance(origin or {}, dict) or (origin or {}).get("kind", "human") != "human"
+            or a.get("source_uuid") in delivered):
         return None
     words = a.get("prompt")
     return words if isinstance(words, str) and words.strip() else None
@@ -1273,7 +1275,9 @@ def _antigravity(rows: list, sid: str) -> dict:
 
     for line, row in rows:
         typ, idx = row.get("type"), row.get("step_index")
-        if typ is None or idx is None:
+        # A step number is compared and ordered (`_ag_rewind`): one that is not an integer is a
+        # step this reader does not know, said as such, not a TypeError further on.
+        if typ is None or not isinstance(idx, int) or isinstance(idx, bool):
             raise ValueError(f"unsupported Antigravity step at line {line}")
         locator = f"antigravity:{sid}:{idx}"
         if typ == "USER_INPUT":

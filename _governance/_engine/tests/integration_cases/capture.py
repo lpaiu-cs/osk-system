@@ -630,3 +630,24 @@ class CaptureCases:
         block(self.sid + "-ag-stuck", steps, 0, tracked_rows=steps[:2], harness="antigravity", found="step finding")
         stepped = next(k for k in conversation_capture.blocked_kinds(VAULT) if k["kind"] == f"{self.sid} step finding at line N")
         self.assertEqual((stepped["harnesses"], stepped["held"], stepped["turns"]), (["antigravity"], 2, 1), stepped)
+
+        # A malformed transcript is a read error at the reader, and one conversation that fails
+        # to read in any other way is one uncounted conversation: the rest of the report stands.
+        mixed_steps = self.antigravity(self.sid + "-ag-mixed", steps[:2] + [step("12", "USER_INPUT", "third")])
+        with self.assertRaisesRegex(ValueError, "unsupported Antigravity step"):
+            transcripts.read(str(mixed_steps), "antigravity", self.sid + "-ag-mixed")
+        read = transcripts.read
+
+        def broken_read(path, harness, sid, **kw):
+            if sid == grown:
+                raise TypeError("'<=' not supported between instances of 'str' and 'int'")
+            return read(path, harness, sid, **kw)
+
+        def broken_change(harness, path):
+            if copy[-5:] in str(path):
+                raise TypeError("unhashable type: 'dict'")
+            return went_on(harness, path)
+        with mock.patch.object(conversation_capture.transcripts, "read", side_effect=broken_read),                 mock.patch.object(conversation_capture, "_went_on_at", side_effect=broken_change):
+            survived = next(k for k in conversation_capture.blocked_kinds(VAULT) if k["kind"] == kind)
+        self.assertEqual((survived["conversations"], survived["unseen"], survived["uncounted"]), (4, 1, 4), survived)
+        self.assertIn("4건은 턴을 세지 못했다", doctor._blocked_items([survived])[0]["detail"])
