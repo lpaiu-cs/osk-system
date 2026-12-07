@@ -29,9 +29,10 @@ from datetime import datetime
 from pathlib import Path
 
 from . import (contract, core, evictions, evidence_migration as em, evidence_orders as eo, evidence_repair as er,
-               growth_daily, health_check, node_checks,
+               growth_daily, growth_ledger, health_check, node_checks,
                placement, raw,
-               rechecks, response_growth, scope_memory, search_vectors, validate, conversation_capture)
+               rechecks, response_growth, scope_memory, search_vectors, validate, conversation_capture,
+               worker_preflight)
 from . import harness as adapters
 from .harness import base, runs
 from .vault import Vault
@@ -279,6 +280,46 @@ def _version(vault: Vault, adapter, cli: str | None, ran: dict | None = None) ->
     return _item("ok", "판본", f"{source} {version} (검증 {adapter.verified})")
 
 
+BREACH_CLEAR = ("`osk doctor --repair`가 이 기록을 지운다 — 첫 실행은 계획만 보이고, 확인 뒤 1시간 안의 같은 실행이 "
+                "적용한다. 지운 뒤 각 대화는 10분 안에 백그라운드 검토로 돌아온다")
+BREACH_STAYS = ("그 실행의 `stdout.txt`에서 허용 밖 도구가 왜 불렸는지 보고 엔진을 고친다 — 고친 엔진에서 "
+                "`osk doctor --repair`가 다시 판정한다")
+_BREACH_UNJUDGED = {"missing": "그 실행을 이 기기에서 찾지 못해 다시 판정할 수 없다",
+                    "changed": "그 실행의 stdout이 위반을 적을 때의 것이라고 확인되지 않는다 — 남은 것에서 위반을 "
+                               "찾지 못한 것은 위반이 오판이었다는 증거가 아니다"}
+BREACH_LEGACY = ("다시 켜는 것은 보안 판단이다 — 그 실행의 `stdout.txt`에서 걸린 호출을 사용자와 함께 보고, 사용자가 "
+                 "`.osk/fork-containment.json`에서 그 하네스 항목을 직접 지운다. 새 기록은 증거의 해시를 남겨 "
+                 "`osk doctor --repair`가 다시 판정한다")
+BREACH_MANUAL = ("다시 켜는 것은 보안 판단이다 — 사용자가 확인한 뒤 `.osk/fork-containment.json`에서 그 하네스 항목을 "
+                 "직접 지운다")
+
+
+def _breach(vault: Vault, adapter) -> dict | None:
+    """fork 봉쇄 위반 기록(#323) — 언제, 어느 도구였고, 지금 엔진으로 그 실행을 다시 보면 어떤가. 기록이 있는 동안
+    이 하네스의 모든 대화는 세션 안에서 검토되고, 기록은 저절로 풀리지 않는다."""
+    if worker_preflight.containment_breach(vault, adapter.name) is None:
+        return None
+    try:
+        b = worker_preflight.rejudge_breach(vault, adapter.name, growth_ledger.ledger_records(vault))
+    except (OSError, ValueError) as exc:
+        return _item("warn", "fork 봉쇄", f"봉쇄 위반 기록이 있어 모든 대화를 세션 안에서 검토한다 — 다시 판정하지 못했다: {exc}")
+    head = (f"{_kst(b['at']) if b['at'] is not None else '때를 모르는'} 봉쇄 위반 기록"
+            f"({', '.join(b['tools']) or '도구 없음'}) 뒤로 모든 대화를 세션 안에서 검토한다")
+    if b["clear"]:
+        return _item("warn", "fork 봉쇄", f"{head} — 지금 엔진으로 그 실행({b['output']})을 다시 보면 위반이 아니다",
+                     BREACH_CLEAR)
+    if b["basis"] == "legacy":
+        then = (f"그때의 규칙으로는 {', '.join(b['tools'])}가 다시 나오고 지금 엔진으로는 위반이 아니다" if b["reproduced"]
+                else "그때의 규칙으로도 기록된 위반이 다시 나오지 않는다 — 그 stdout은 감사 때와 다르다")
+        return _item("warn", "fork 봉쇄", f"{head} — 실행을 적지 않던 v6.2.6 이전 기록이라 그 실행({b['output']})의 "
+                     f"stdout이 감사 때 그대로인지 확인할 수 없다. {then}", BREACH_LEGACY)
+    if b["basis"] == "breach":
+        return _item("warn", "fork 봉쇄", f"{head} — 지금 엔진으로도 위반이다: "
+                     f"{', '.join(b['violations'])} ({b['output']})", BREACH_STAYS)
+    return _item("warn", "fork 봉쇄", f"{head} — {_BREACH_UNJUDGED[b['basis']]} ({b['output'] or b['reason']})",
+                 BREACH_MANUAL)
+
+
 def _fork(vault: Vault, adapter) -> dict:
     try:
         executable = response_growth.configured(vault, adapter.name)
@@ -288,6 +329,8 @@ def _fork(vault: Vault, adapter) -> dict:
         if not executable:
             return _item("info", "fork", "구독 fork를 설정하지 않았다 — 세션 안에서 9·15턴 검토로 동작한다",
                          "켜려면 SETUP의 '대화별 검토 훅'대로 .osk/response-growth.json에 CLI 경로를 둔다")
+        if (breach := _breach(vault, adapter)) is not None:
+            return breach
         verdict = response_growth.check(vault, adapter.name, None, None, os.getcwd())
     except (OSError, ValueError) as exc:
         return _item("warn", "fork", f"설정을 판정하지 못했다 — {exc}")
@@ -442,9 +485,9 @@ REPAIR_ORDERS = ("남는 것마다 할 일은 지시서(`work_order.file`)에 �
                  "대화를 댄 줄에는 인용할 후보 턴이 실려 있다. 지시서대로 출처를 찾아 줄을 고친 뒤 이 명령을 다시 "
                  "실행한다. 출처를 찾지 못한 줄은 사용자에게 알린 뒤 `osk doctor --repair unsourced`로 내린다 — 글은 "
                  "본문의 `## 출처 미확인 관측` 절에 남고 근거에서만 빠진다.")
-REPAIR_INSTRUCTION = ("여기서 멈추고 사용자에게 고칠 노드와 줄을 설명한 뒤 명시적 확인을 받는다 — 줄마다의 전후는 "
-                      "`plan_file`에 있다. 확인 뒤 같은 명령을 1시간 안에 한 번 다시 실행하면 적용한다. 계획이 그 사이 "
-                      "달라지면 새 확인을 요구한다.")
+REPAIR_INSTRUCTION = ("여기서 멈추고 사용자에게 고칠 노드와 줄, 지울 fork 봉쇄 기록(`containment`)을 설명한 뒤 명시적 "
+                      "확인을 받는다 — 줄마다의 전후는 `plan_file`에 있다. 확인 뒤 같은 명령을 1시간 안에 한 번 다시 "
+                      "실행하면 적용한다. 계획이 그 사이 달라지면 새 확인을 요구한다.")
 
 
 def repair_plan_path(vault: Vault) -> Path:
@@ -478,29 +521,62 @@ def _repair_report(vault: Vault, items: list[dict], demote: bool) -> dict:
             **_work_order(vault, items, demote)}
 
 
+def _containment_clears(vault: Vault) -> list[dict]:
+    """지금 엔진이 그 실행을 다시 보아 위반이 아니라고 판정한 fork 봉쇄 기록 — `--repair`가 지운다. 기록부를 읽지
+    못하면 아무것도 지우지 않는다(관측 절 수리는 그대로 돈다)."""
+    names = [n for n in adapters.fork_names() if worker_preflight.containment_breach(vault, n) is not None]
+    if not names:
+        return []
+    try:
+        rows = growth_ledger.ledger_records(vault)
+    except (OSError, ValueError):
+        return []
+    return [{"harness": n, "at": b["at"], "tools": b["tools"], "output": b["output"]}
+            for n in names if (b := worker_preflight.rejudge_breach(vault, n, rows)) and b["clear"]]
+
+
+def _containment_lines(clears: list[dict]) -> list[str]:
+    if not clears:
+        return []
+    return ["## fork 봉쇄 기록 — 지운다", "",
+            "지금 엔진의 감사로 그 실행의 `stdout.txt`를 다시 보면 위반이 아니다. 지우면 그 하네스의 대화가 다시 "
+            "백그라운드에서 검토된다.", "",
+            *(f"- {c['harness']} — {_kst(c['at'])} 기록({', '.join(c['tools']) or '도구 없음'}), 실행 `{c['output']}`"
+              for c in clears), ""]
+
+
 def repair(vault: Vault, demote: bool = False) -> tuple[dict, int]:
     """관측 절의 위반을 기계로 고친다(`evidence_repair`) — (결과, 종료 코드). `migrate`와 같은 두 걸음이다.
     첫 실행은 고칠 노드와 수를 내고 줄마다의 전후를 `.osk/evidence-repair-plan.md`에 적은 뒤 2로 끝난다.
     1시간 안에 같은 계획으로 다시 실행하면 적용한다 — 확인은 노드의 원본과 고친 결과에 묶인다.
     `demote`는 기계로 고칠 수 없는 줄까지 본문의 `## 출처 미확인 관측` 절로 내린다. 고칠 것이 없으면 노드를
     쓰지 않고 0으로 끝난다. 남는 것에 할 일은 어느 걸음에서나 지시서(`work_order`)로 낸다 — 수리한 뒤의
-    상태를 두고 잰 것이다."""
+    상태를 두고 잰 것이다. 기계 수리(`demote` 아님)는 지금 엔진이 그 실행을 다시 보아 위반이 아니라고
+    판정한 fork 봉쇄 기록(`containment`)도 같은 확인으로 지운다 — 옛 엔진의 오판이 하네스를 계속 막지 않게 한다."""
     items = er.plan(vault, demote)
     report, todo = _repair_report(vault, items, demote), er.targets(items)
-    if not todo:
+    clears = [] if demote else _containment_clears(vault)
+    if clears:
+        report["containment"] = clears
+    if not (todo or clears):
         return {"ok": True, "applied": None, **report}, 0
-    plan = {"root": str(vault.root), "mode": report["mode"], "nodes": todo}
+    plan = {"root": str(vault.root), "mode": report["mode"], "nodes": todo,
+            **({"containment": [[c["harness"], c["at"], c["output"]] for c in clears]} if clears else {})}
     review_id = core.sha256_bytes(json.dumps(plan, ensure_ascii=False, sort_keys=True).encode())
-    listing = "\n".join(er.manifest_lines(items, core.now_kst()[:10])).encode("utf-8")
+    listing = "\n".join([*(er.manifest_lines(items, core.now_kst()[:10]) if todo else []),
+                         *_containment_lines(clears)]).encode("utf-8")
     if not _confirm(vault, REPAIR_TICKET, review_id,
                     show=lambda: core.atomic_write(repair_plan_path(vault), listing)):
         return {"ok": False, "approval_required": True, "review_id": review_id, **report,
                 "plan_file": core.posix_rel(repair_plan_path(vault), vault.root),
                 "instruction": REPAIR_INSTRUCTION}, 2
-    rechecks.ensure_baseline(vault, carry=True)
-    applied = er.apply(vault, expect=todo, demote=demote)
-    applied.pop("after", None)
-    return {"ok": True, "applied": applied, **report}, 0
+    applied = None
+    if todo:
+        rechecks.ensure_baseline(vault, carry=True)
+        applied = er.apply(vault, expect=todo, demote=demote)
+        applied.pop("after", None)
+    cleared = [c["harness"] for c in clears if worker_preflight.clear_containment_breach(vault, c["harness"], c["at"])]
+    return {"ok": True, "applied": applied, **report, **({"containment_cleared": cleared} if clears else {})}, 0
 
 
 def _repair_counts(vault: Vault) -> dict[str, int]:

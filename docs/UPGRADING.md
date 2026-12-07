@@ -155,6 +155,33 @@ worker.
 
 Nothing to migrate. Restart host sessions after updating.
 
+### v6.2.7
+
+Antigravity background reviews come back on a device where a false containment breach had
+turned them off (#487). An `agy` review keeps a large tool output in its own
+`brain/<conversation>/.system_generated/steps/<n>/output.txt` and shows the model only its
+head. Reading that file back was denied, and the fork audit recorded the attempt as a breach.
+That breach turned every Antigravity conversation to in-session review for good, and its stated
+reason was the review's timeout.
+
+- **The gate and the audit allow the run's own tool outputs.** They allow reads of that
+  conversation's own step outputs and nothing else. Every other tool stays denied, and a denied
+  call still counts as a breach.
+- **`doctor` shows a breach (`fork 봉쇄`):** when it was recorded, which tools, and how the current
+  engine judges its run. A new record keeps the run and the hash of the stdout it audited.
+  `doctor --repair` clears it, in its usual two steps, when those same bytes pass the current audit.
+- **A record from v6.2.6 or older is yours to judge.** It has no hash, and names its tools without
+  counts, so no re-audit can show its stdout is whole. `doctor` shows how the old and the new
+  rules judge its run, and repair leaves it. Look at the flagged calls in that run's
+  `stdout.txt`. If they read the run's own step outputs, delete that host's entry from
+  `.osk/fork-containment.json`.
+- **An Antigravity review gets 1200 s.** It cannot inherit the conversation and reads it again,
+  so the measured review was cut off at 600 s while still writing. Other hosts keep 600 s. The
+  daily run waits for a lock held by such a review by trying every 60 s, up to the longest limit
+  and within its day budget.
+
+Nothing to migrate. Restart host sessions after updating.
+
 ## From v6.0 to v6.1
 
 v6.1.0 cuts what responses and background review spend ([plan and counts](v6.1-milestones.md), Korean). There is

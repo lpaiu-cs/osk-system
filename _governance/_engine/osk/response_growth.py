@@ -28,13 +28,18 @@ record_containment_breach = worker_preflight.record_containment_breach
 
 
 def _record_if_breached(vault: Vault, source: dict, result: dict) -> None:
+    """The run's audit already recorded the breach with its run (`growth._finish_reviews`); this conversation
+    turns to in-session review under that reason. The run's own error (a timeout) is not the reason."""
     containment = result.get('containment')
     if not isinstance(containment, dict) or containment.get('ok', True):
         return
-    reason = result.get('error') or f"{source['harness']} fork tool containment violated"
-    record_containment_breach(vault, source['harness'], source.get('version'),
-                              containment.get('violations') or [], reason)
-    _remember(vault, source['harness'], source['conversation_id'], {'mode': 'foreground', 'reason': reason})
+    breach = containment_breach(vault, source['harness'])
+    if breach is None:
+        breach = record_containment_breach(
+            vault, source['harness'], source.get('version'), containment.get('violations') or [],
+            f"{source['harness']} fork tool containment violated: {', '.join(containment.get('violations') or [])}",
+            output=result.get('output'))
+    _remember(vault, source['harness'], source['conversation_id'], {'mode': 'foreground', 'reason': breach['reason']})
 
 
 EVERY = 9
@@ -785,7 +790,8 @@ def run(vault: Vault, source: dict, job: dict, executable: str) -> dict:
             # A new turn or changed model/policy never forks; retry, never spend the attempt.
             return {'ok': False, 'state': 'unavailable', 'error': 'source advanced before fork; review remains pending'}
         source = fresh  # Fork, and measure cache, from the snapshot just checked.
-        result = growth.run(vault, argv, limit=1, timeout=600, scope_job=job, cwd=Path(source['cwd']),
+        result = growth.run(vault, argv, limit=1, timeout=adapters.get(source['harness']).fork_timeout,
+                            scope_job=job, cwd=Path(source['cwd']),
                             worker_env=env, invocation='stop_hook')
         if retry or not _auth_race(vault, result):
             break
