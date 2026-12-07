@@ -363,7 +363,7 @@ organized by the system.
 | Document | Responsibility |
 |---|---|
 | [Constitution](_governance/Constitution.md) | Spaces, nodes, reference topology, delegation, protected regions, cases, and amendments |
-| [Bylaws](_governance/Bylaws.md) | Operating rules for node and cited-record contracts, clusters, pins, delegation, and protected regions |
+| [Bylaws](_governance/Bylaws.md) | Operating rules for node and cited-record contracts, clusters, delegation, and protected regions |
 | [Mechanism](_governance/Mechanism.md) | Physical layout, identifiers, timestamps, ledgers, MCP contracts, link syntax, and secret filtering |
 | [Workbench contract](_governance/Workbench-Contract.md) | The special status and organization rules of the operational Workbench scope |
 

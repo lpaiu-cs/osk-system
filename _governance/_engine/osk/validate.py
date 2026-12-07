@@ -137,7 +137,7 @@ def _approvals(s: _Suite) -> None:
 
 def _ledgers(s: _Suite) -> list[str]:
     """5. 대장 판독 (Mechanism §3 1항 공통). update.jsonl도 이 규율을 따르는 대장이다.
-    signatures.jsonl은 구체제 사료로 판독만 한다(무결 검사 대상)."""
+    signatures.jsonl(구체제 사료)과 pins.jsonl(폐지된 pin)은 보존 기록으로 판독만 한다(무결 검사 대상)."""
     vault, errs = s.vault, []
     s.ledgers = [(approvals.ledger_path(vault), s.arecs)] if s.appr_ok else []
     for p in [vault.signatures, vault.candidates, vault.pins, vault.routing, vault.validators, vault.roots,
@@ -764,7 +764,8 @@ def surface_lint(vault: Vault, read_tools) -> list[str]:
 # Mechanism §6-2 2항 — 표면에서 금지된 권위 심벌 (보호영역 권위·구체제 서명)
 FORBIDDEN_CALLS = ("protect", "unprotect", "approve", "revert",
                    "sign", "unsign", "restore_for_dismissal")
-# 권위 대장을 가리키는 식 — 저장소의 대장 자리(`vault.pins`)이거나 승인 기록부의 자리(`approvals.ledger_path(vault)`).
+# 권위 대장을 가리키는 식 — 저장소의 대장 자리(`vault.roots`)이거나 승인 기록부의 자리(`approvals.ledger_path(vault)`).
+# signatures·pins는 새 기록을 추가하지 않는 보존 기록이다(Mechanism §3 9항·§6) — 표면도 쓰지 않는다.
 AUTHORITY_LEDGERS = ("signatures", "pins", "roots")   # roots — Mechanism §1 6항
 
 

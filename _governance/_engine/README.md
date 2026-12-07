@@ -20,7 +20,7 @@
 | `osk/cli_parser.py` | 명령의 문법 — 무엇을 칠 수 있는지. 검증기가 운용 안내문의 CLI 표를 이것과 대조한다 |
 | `osk/write.py` | Mechanism §6-2 3항 — 노드 쓰기의 단일 통로: 생성·갱신·충돌 후보 기록 |
 | `osk/nodefile.py` | 시행령 §1·Mechanism §6-2 3항 — 노드 파일의 해석(이름 → 파일)과 직렬화, 디스크 쓰기의 한 자리 |
-| `osk/cluster_gate.py` | Mechanism §6-2 3항·시행령 §3 4항 — 군집의 자리 규칙(통치 구획·pin)과 신설 관문 |
+| `osk/cluster_gate.py` | Mechanism §6-2 3항 — 군집의 자리 규칙(통치 구획)과 신설 관문 |
 | `osk/node_checks.py` | 시행령 §1·헌법 8조·Mechanism §6-2 4항 — 쓰기 전 검사(엣지·참조 위상·CAS)와 되먹임 |
 | `osk/node_moves.py`·`hub_wiring.py` | Mechanism §6-2 3항·시행령 §3 — 노드·하위 군집의 이동과 개명(`rename_node`·`move_cluster`), 반자동 허브 링크 정리(`hub_wiring`) |
 | `osk/distillation.py`·`distillation_store.py` | Mechanism §9-4 — 증류 출처 검증·영수증 저널·개명/이행 반려 스냅샷 |
@@ -38,7 +38,7 @@
 | `osk/setup.py`·`scripts/setup.py` | Mechanism §1-2 8항 — 설치 도구: `.venv` 준비(부트스트랩), 릴리스 기준선, 하네스 MCP·훅 등록과 해제(확인한 계획만, 백업, 이 vault의 osk 항목만), 고를 때만 fork CLI·정기 실행·동기화 데몬 |
 | `osk/services.py` | 운영체제 서비스 등록 — 정기 실행·동기화 데몬을 작업 스케줄러·launchd·systemd에(이 vault의 스크립트를 부르는 등록만, 원래 정의 백업) |
 | `osk/publish.py` | Mechanism §1 1항 — 공개 미러 발행(allowlist) |
-| `mcp_server.py` | MCP 노출 — 조회·검증·노드 쓰기·충돌 후보 기록(보호영역 권위·pin 미노출) |
+| `mcp_server.py` | MCP 노출 — 조회·검증·노드 쓰기·충돌 후보 기록(보호영역 권위 미노출) |
 
 ## 사용
 

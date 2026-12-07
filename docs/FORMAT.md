@@ -415,7 +415,6 @@ Every `*.jsonl` file under `00_Scope/Workbench/_ledger/` is a ledger
 | `evictions.jsonl` | `evict`, `settle` | `of` names the evict | scope-memory writes (`evict`); node writes, `osk tidy settle`, growth runner (`settle`) | §9-2 12 |
 | `update.jsonl` | `begin`, `apply`, `remove`, `skip`, `done`, `rollback` | `path` | updater | §1-2 7 |
 | `validators.jsonl` | `activate`, `deactivate` | `rule` | hook worker (`activate` of a rule without records); `osk validators` (user) | §6-1 |
-| `pins.jsonl` | `pin`, `unpin` | `target` | not appended by the engine | §6 |
 | `growth.jsonl` | `plan`, `review`, `run`, `eviction_review`, `recheck_review` | `key` (reviews) | growth runner | none |
 | `rechecks.jsonl` | `complete` | (`node`, `target`) | node writes; session start | §4-1 |
 | `workspaces.jsonl` | `rule` | none | `workspaces.add` (an installing agent) | §6-2 6 |
@@ -423,6 +422,7 @@ Every `*.jsonl` file under `00_Scope/Workbench/_ledger/` is a ledger
 | `roots.jsonl` | `declare`, `retire` | `alias` | `osk roots` (user) | §1 6 |
 | `migration/events.jsonl` | `archive`, `move`, `transform`, `hold`, `drop` | none | not appended by the engine | §5 |
 | `signatures.jsonl` | preserved records | none | never appended | §3 9 |
+| `pins.jsonl` | preserved `pin`, `unpin` records | none | never appended | §6 |
 
 The validator checks every ledger in the table for valid JSON and for the
 presence, format and uniqueness of rids. Optional fields below are marked
@@ -599,11 +599,11 @@ pressure of its size limit (Mechanism §9-2 12):
   checks a rule without records once a day and activates it when it has no
   violations (reason `위반 0 — 자동 활성화`); after that only the user changes
   it.
-- **`pins.jsonl`** (Mechanism §6): `kind` (`pin` or `unpin`), `target` (a
-  vault-relative cluster path or a node id), opt. `reason`. Before moving nodes
-  or clusters, the engine treats a target that has records as pinned unless its
-  single causal maximum is `unpin`; an unreadable or damaged ledger counts as
-  pinned. The engine does not append to this ledger.
+- **`pins.jsonl`** (Mechanism §6): the preserved record of the retired pin.
+  Its rows have `kind` (`pin` or `unpin`), `target` (a vault-relative cluster
+  path or a node id) and opt. `reason`. Nothing appends to it and no decision
+  reads it: moves and renames ignore it, damaged or not. To keep a cluster's
+  placement and name under your approval, protect it (Bylaws §3 4, §6).
 
 ### 4.8 Update journal
 

@@ -27,6 +27,17 @@ device.
   files again. Before you start the daemon, run `git pull` to take the ignore
   rule (`.osk/.gitignore`) first, or update the engine first.
 
+## From v6.2 to v6.3
+
+- **Pin is retired (#455). Governance documents changed.** Bylaws §3 paragraphs 1, 4 and 5,
+  Mechanism §1 3, §6, §6-2 2–3 and §9-4 3, and Workbench contract 2.3. To fix a cluster, protect
+  it with the CLI's `protect` command: changes inside it stay a pending changeset until you
+  approve them, and `move_cluster` does not move or rename its root. Moves and renames no longer
+  read `_ledger/pins.jsonl`, so a pin left there, or a damaged file, no longer blocks
+  `move_nodes`, `move_cluster`, `rename_node` or `osk rename`. The file stays as a preserved
+  record that nothing appends to. If you pinned a cluster, protect it instead. Approve the change
+  to the governance region when you apply the update.
+
 ## From v6.1 to v6.2
 
 v6.2.0 adds opt-in local semantic search (`osk search-index`, #413), an adaptive session-start knowledge map (MOC) with derived hub link previews in `read_node` and write-time hub summary hygiene (#437), engine-aligned observation dates, citations for user-less turns, fork-copy deduplication, routine worker metrics, and dedicated node rename (`rename_node`, #442), leaner growth ledger records (#319), Claude fork tool containment auditing (#323), Antigravity background conversation review via `agy` CLI (#436), clearer distillation-free summary review guidance (#406), MCP surface/engine ergonomics improvements (#451), and semi-automatic hub link cleanup with `move_cluster` sub-cluster/hub rename (#452). Governance documents changed (`Mechanism §6-2 para 7` adding `rename_node` as the 13th MCP tool, `Mechanism §8 para 8` specifying local semantic index hybrid ranking and the `0.42` similarity floor, `Mechanism §9-3 para 1` covering isolated fresh-session background reviews, and `Bylaws §1 para 4` documenting the `updated` exception for backlink rewrites and departure-hub standalone list auto-removal); approve the governance region update when applying the release.

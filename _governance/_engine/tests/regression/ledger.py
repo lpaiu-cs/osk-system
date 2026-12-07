@@ -327,14 +327,14 @@ def test_conflicts_semantics():
                parties=["260802-zzzz-rgm1", "260802-zzzz-rgm2"])
     write_case("CASE-2026-9004", verdict="존치",
                parties=["260802-zzzz-rgm5", "260802-zzzz-rgm6"])
-    VAULT.pins.write_text("", encoding="utf-8")                # 대장 파일(사건 아님)
+    VAULT.evictions.touch()                                    # 대장 파일(사건 아님)
     files = {
         "regr-ca": node_text("260802-zzzz-rga1", "열린 사건", "본문",
                              'conflicts: "[[CASE-2026-9001]]"\n'),
         "regr-cb": node_text("260802-zzzz-rgb1", "종결 사건", "본문",
                              'conflicts: "[[CASE-2026-9002]]"\n'),
         "regr-cc": node_text("260802-zzzz-rgc1", "대장 파일", "본문",
-                             'conflicts: "[[pins]]"\n'),
+                             'conflicts: "[[evictions]]"\n'),
         "regr-cd": node_text("260802-zzzz-rgd1", "비당사자", "본문",
                              'conflicts: "[[CASE-2026-9001]]"\n'),
         "regr-cm1": node_text("260802-zzzz-rgm1", "존치 상호", "본문",
@@ -362,7 +362,7 @@ def test_conflicts_semantics():
               any("regr-cb" in e and "부적격" in e for e in errs), errs)
         check("비당사자의 열린 사건 참조는 부적격(헌법 12조 5항)",
               any("regr-cd" in e and "당사자" in e for e in errs), errs)
-        check("사건 아닌 대장 파일(pins)은 부적격",
+        check("사건 아닌 대장 파일(evictions)은 부적격",
               any("regr-cc" in e for e in errs))
         check("존치 상호+실재 존치 사건 결속은 적격",
               not any("regr-cm1" in e or "regr-cm2 →" in e for e in errs),
