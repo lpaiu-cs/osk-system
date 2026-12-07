@@ -352,19 +352,21 @@ def _choose(vault: Vault, commands: dict, off: dict) -> tuple[str | None, dict |
 
 
 def _batch(vault: Vault, command: list[str], kind: str, size: int, *, until: float, **args) -> dict:
-    """묶음 하나. 다른 실행이 잠금을 쥐었으면(`busy`) `BUSY_POLL`마다 다시 시도하고, 기다림이 `BUSY_WAIT`초나
-    하루 예산의 끝(`until`, `time.monotonic()` 기준)에 닿은 시도의 결과로 끝난다 — 짧은 검토가 쥔 잠금에 가장 긴
-    시한을 통째로 쓰지 않는다."""
-    wait, waited = min(BUSY_WAIT, max(0.0, until - time.monotonic())), 0.0
+    """묶음 하나. 다른 실행이 잠금을 쥐었으면(`busy`) `BUSY_POLL`마다 다시 시도한다 — 짧은 검토가 쥔 잠금에 가장 긴
+    시한을 통째로 쓰지 않는다. 기다림은 벽시계(`time.monotonic()`)로 잰다: 시도마다 잠금 전의 확인(실행 파일·구독
+    로그인)도 시간을 쓰기 때문이다. `BUSY_WAIT`가 지나면 `busy`로 끝나고, 하루 예산의 끝(`until`)이 지나면 다시
+    시도하지 않는다 — 예산 뒤에 새 묶음을 띄우지 않는다."""
+    deadline = min(until, time.monotonic() + BUSY_WAIT)
     while True:
         result = growth.run(vault, command, limit=size, timeout=SCOPE_TIMEOUT if kind == "scope" else LIGHT_TIMEOUT,
                             queues=("scope_jobs",) if kind == "scope" else LIGHT, scope_rounds=SCOPE_ROUNDS,
                             scope_bundle=SCOPE_ROUNDS if kind == "scope" else 0, **args)
-        if result.get("state") != "busy" or waited >= wait:
+        left = deadline - time.monotonic()
+        if result.get("state") != "busy" or left <= 0:
             return result
-        pause = min(BUSY_POLL, wait - waited)
-        time.sleep(pause)
-        waited += pause
+        time.sleep(min(BUSY_POLL, left))
+        if time.monotonic() >= until:
+            return result
 
 
 def _by_provider(commands: list[list[str]]) -> dict:
