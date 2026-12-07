@@ -8,7 +8,7 @@ import uuid
 from pathlib import Path
 from unittest import mock
 
-from integration_cases.support import claude_round, claude_row, queued, stamped, TMP, VAULT
+from integration_cases.support import claude_round, claude_row, legacy_cursor, queued, stamped, TMP, VAULT
 from osk import (integration as it, raw, transcripts, conversation_capture, conversation_review,  # noqa: E402
                  conversation_state)  # noqa: E402
 
@@ -292,6 +292,45 @@ class CopyCases:
         self.assertTrue(copied["ok"], copied)
         self.assertEqual((copied["captured_rounds"], copied["inherited_rounds"]), (1, 0))
         self.assertEqual(copied["pending_refs"], [raw.native_ref("claude", self.sid, rows[0]["uuid"])])
+
+    def _copy_of_a_parent_stored_in(self, scope):
+        """A parent the full-capture engine stored under `00_Scope/<scope>/_raw/`, whose record
+        then moved to the root `_cited/.records/` (v5.2.0) while its cursor kept the old
+        coordinates; and a resumed copy of it with one turn of its own, ready to capture."""
+        parent, child = self.sid + "-p", self.sid + "-c"
+        rows, own = claude_round(parent, 1) + claude_round(parent, 2), claude_round(child, 3)
+        for owner, part in ((parent, rows), (child, own)):
+            for row in part:
+                row["uuid"] = str(uuid.uuid5(uuid.NAMESPACE_URL, owner + row["uuid"]))
+        self.transcript(rows)
+        self.assertTrue(conversation_capture.capture(VAULT, "claude", parent, str(self.path), "capture-tests")["ok"])
+        state, record = legacy_cursor("claude", parent, self.path, scope)
+        moved = VAULT.root / "_cited/.records" / record.name
+        moved.parent.mkdir(parents=True, exist_ok=True)
+        record.replace(moved)
+        name, _ = raw.parse_ref(state["rounds"][0]["ref"])
+        self.assertTrue(name.startswith(f"00_Scope/{scope}/_raw/"), name)
+        self.assertEqual(raw.raw_file(VAULT, name), moved)   # the old coordinate reads the moved record
+        self.transcript([dict(r, sessionId=child) for r in rows] + own)
+        return child, state["rounds"]
+
+    def test_claude_copy_inherits_stored_rounds_whose_record_moved_to_the_root(self):
+        # The scope guard read the resolved file's place, which is `_cited/.records` for every
+        # moved record — never a landing. Every same-scope copy of a stored parent stayed pending.
+        child, stored = self._copy_of_a_parent_stored_in("Capture")
+        st = conversation_capture.capture(VAULT, "claude", child, str(self.path), "capture-tests")
+        self.assertTrue(st["ok"], st)
+        self.assertEqual((st["inherited_rounds"], st["captured_rounds"]), (2, 1), st)
+        s = conversation_state.load_state(VAULT, conversation_state.state_path(VAULT, "claude", child), "claude", child)
+        self.assertEqual([r["ref"] for r in s["inherited"]["rounds"]], [r["ref"] for r in stored])
+
+    def test_claude_copy_refuses_stored_rounds_another_scope_captured(self):
+        # The parent now lands in Capture, but it stored these rounds as W1's; the move to the
+        # root `_cited/` does not make them Capture's.
+        child, _ = self._copy_of_a_parent_stored_in("W1")
+        st = conversation_capture.capture(VAULT, "claude", child, str(self.path), "capture-tests")
+        self.assertFalse(st["ok"], st)
+        self.assertIn("inherited source crossed scope", st["capture_error"])
 
 
     def test_claude_copied_prefix_matches_streamed_tool_order(self):
