@@ -716,7 +716,11 @@ def _recheck_note(vault, rechecks) -> str:
         status = growth_ledger.daily_status(vault, rows=rows)
         daily = status["active"]
         claim_fn = getattr(rechecks, "claim_candidates", None)
-        claim_jobs, claim_pending = claim_fn(vault) if claim_fn else ([], False)
+        claim_code = getattr(claim_fn, "__code__", None)
+        claim_kw = ({"growth_rows": rows}
+                    if claim_code and "growth_rows" in claim_code.co_varnames[:claim_code.co_argcount + claim_code.co_kwonlyargcount]
+                    else {})
+        claim_jobs, claim_pending = claim_fn(vault, **claim_kw) if claim_fn else ([], False)
         if daily and not claim_jobs and not any(r.get("kind") == "recheck_review" for r in rows):
             return ""
         fn = rechecks.candidates

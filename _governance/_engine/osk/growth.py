@@ -543,7 +543,7 @@ def _observe(vault: Vault, planned: dict, manifest: dict) -> tuple:
                              for job in planned["organization_jobs"]}
     eviction_outcomes = {job["key"]: growth_plan.eviction_status(vault, job, idx, growth_rows=rows, growth_par=par)
                          for job in planned["eviction_jobs"]}
-    recheck_claim_outcomes = {job["key"]: growth_plan.recheck_claim_status(vault, job, idx)
+    recheck_claim_outcomes = {job["key"]: growth_plan.recheck_claim_status(vault, job, idx, growth_rows=rows)
                               for job in planned.get("recheck_claim_jobs", [])}
     recheck_outcomes = {job["key"]: growth_plan.recheck_status(vault, job, idx, growth_rows=rows)
                         for job in planned["recheck_jobs"]}

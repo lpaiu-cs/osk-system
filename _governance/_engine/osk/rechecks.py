@@ -416,27 +416,28 @@ def target_change(vault: Vault, key: str, want_state: str, at: str, idx,
     return {"available": True, "side": "target", "diff": diff, "diff_len": len(diff)}
 
 
-def _build_claim_jobs(vault: Vault, idx, pending: dict[str, list], ready: list[dict]) -> list[dict]:
-    """논지 판정 대기 쌍을 대상당 1건의 누적 diff 작업으로 묶고, 판정 불가·대규모 diff는 `ready`로 넘긴다."""
+def _build_claim_jobs(vault: Vault, idx, pending: dict[tuple[str, str], list], ready: list[dict]) -> list[dict]:
+    """논지 판정 대기 쌍을 `(대상, 시작 상태)`별 누적 diff 작업으로 묶고, 판정 불가·대규모 diff는 `ready`로 넘긴다."""
     jobs = []
-    for key, entries in sorted(pending.items()):
-        entries_sorted = sorted(entries, key=lambda e: (e[2], e[0]["id"]))
-        oldest_rts, oldest_at = entries_sorted[0][1], entries_sorted[0][2]
-        sample = entries_sorted[0][0]
-        diff = target_change(vault, key, oldest_rts, oldest_at, idx)
+    for (key, rts), entries in sorted(pending.items()):
+        entries_sorted = sorted(entries, key=lambda e: (e[1], e[0]["id"]))
+        oldest_at, sample = entries_sorted[0][1], entries_sorted[0][0]
+        diff = target_change(vault, key, rts, oldest_at, idx)
         if not diff.get("available"):
             ready.extend(e[0] for e in entries)
             continue
         tid = key.split("#", 1)[0]
         hit = idx.by_id.get(tid)
+        from_short = rts.split(":", 1)[-1][:12]
+        to_short = sample["target_state"].split(":", 1)[-1][:12]
         jobs.append({
-            "key": f"recheck_claim:{key}:{sample['target_state'].split(':', 1)[-1][:12]}",
+            "key": f"recheck_claim:{key}:{from_short}:{to_short}",
             "target": sample["target"],
             "target_key": key,
             "target_title": hit[0].stem if hit else sample["target"],
             "target_state": sample["target_state"],
-            "from_states": sorted({e[1] for e in entries}),
-            "oldest_from_state": oldest_rts,
+            "from_states": [rts],
+            "oldest_from_state": rts,
             "citing_nodes": sorted({e[0]["node"] for e in entries}),
             "pair_count": len(entries),
             "change": {"side": "target", "diff": diff["diff"]},
@@ -455,32 +456,37 @@ def _is_cascade(idx, key: str, revised: set, fh: dict, lc: dict) -> bool:
     return fh[tid] is not None and ((tid, fh[tid]) in revised or (tid, _legacy(idx, tid, lc)) in revised)
 
 
-def _classify_pair(idx, damaged: bool, latest: dict, claims: tuple, revised: set,
-                   cited: dict, fh: dict, lc: dict, row: tuple, key: str,
-                   ts: str | None, ref: str, ready: list, pending: dict) -> None:
+def _raw_pair(idx, damaged: bool, latest: dict, revised: set, cited: dict, fh: dict, lc: dict,
+              row: tuple, key: str, ts: str | None, ref: str) -> tuple[dict, list[dict]] | None:
     name, nid, ns, _ps, kind = row
     maxima = latest.get((nid, key), [])
     why = "대장을 믿을 수 없다" if damaged and ts is not None else _verdict(maxima, ns, ts)
     if why in ("근거가 바뀌었다", "노드가 바뀌었다") and _carried(maxima, idx, nid, ns, key, ts, lc):
-        return
+        return None
     if not why:
-        return
+        return None
     item = {"node": name, "target": ref, "why": why, "id": nid, "key": key,
             "scope": kind[1] if kind[0] == "scope" else None,
             "node_state": ns, "target_state": ts, "cascade": _is_cascade(idx, key, revised, fh, lc),
             "next": sorted(set(cited.get(nid, [])))}
-    if not damaged and why == "근거가 바뀌었다":
-        verdict, rts = _pair_claim(maxima, claims, idx, nid, ns, key, ts, lc)
+    return item, maxima
+
+
+def _route_pair(idx, damaged: bool, claims: tuple, lc: dict, item: dict, maxima: list[dict],
+                ready: list, pending: dict) -> None:
+    # 이미 현재 두 상태에 결속된 사용자 검토 대기(`escalated`)는 논지 판정으로 숨기지 않는다.
+    if "escalated" not in item and not damaged and item["why"] == "근거가 바뀌었다":
+        verdict, rts = _pair_claim(maxima, claims, idx, item["id"], item["node_state"],
+                                   item["key"], item["target_state"], lc)
         if verdict == "unchanged":
             return
         if verdict is None and rts is not None:
-            pending.setdefault(key, []).append((item, rts, str(maxima[-1].get("at", ""))))
+            pending.setdefault((item["key"], rts), []).append((item, str(maxima[-1].get("at", ""))))
             return
     ready.append(item)
 
 
-def _classify(vault: Vault, idx=None, *, growth_rows: list[dict] | None = None,
-              with_reports: bool = True) -> tuple[list[dict], list[dict], bool]:
+def _classify(vault: Vault, idx=None, *, growth_rows: list[dict] | None = None) -> tuple[list[dict], list[dict], bool]:
     """`(즉시 재검토 후보, 논지 판정 대기 작업, 기준선 대기)`."""
     idx = idx or graph.Index(vault)
     recs, ok = read_ledger(vault)
@@ -493,26 +499,26 @@ def _classify(vault: Vault, idx=None, *, growth_rows: list[dict] | None = None,
     for name, _nid, _ns, ps, _kind in rows:
         for key in ps:
             cited.setdefault(key.split("#", 1)[0], []).append(name)
+    raw = [found for row in rows for key, (ts, ref) in row[3].items()
+           if (found := _raw_pair(idx, damaged, latest, revised, cited, fh, lc, row, key, ts, ref))]
+    if raw:
+        _mark_reports(vault, [item for item, _ in raw], idx, lc, growth_rows)
     ready, pending_claims = [], {}
-    for row in rows:
-        for key, (ts, ref) in row[3].items():
-            _classify_pair(idx, damaged, latest, claims, revised, cited, fh, lc,
-                           row, key, ts, ref, ready, pending_claims)
+    for item, maxima in raw:
+        _route_pair(idx, damaged, claims, lc, item, maxima, ready, pending_claims)
     claim_jobs = _build_claim_jobs(vault, idx, pending_claims, ready)
-    if with_reports:
-        _mark_reports(vault, ready, idx, lc, growth_rows)
     return ready, claim_jobs, ok and not recs
 
 
 def candidates(vault: Vault, idx=None, *, growth_rows: list[dict] | None = None) -> tuple[list[dict], bool]:
     """(재검토 후보, 기준선 대기). 읽기만 한다. 논지 판정 대기 쌍은 제외한다(시행령 §7 2항)."""
-    ready, _claims, baseline = _classify(vault, idx, growth_rows=growth_rows, with_reports=True)
+    ready, _claims, baseline = _classify(vault, idx, growth_rows=growth_rows)
     return ready, baseline
 
 
-def claim_candidates(vault: Vault, idx=None) -> tuple[list[dict], bool]:
-    """(논지 판정 대기 작업 목록, 기준선 대기). 읽기만 하며 `growth.jsonl`을 읽지 않는다."""
-    _ready, claim_jobs, baseline = _classify(vault, idx, with_reports=False)
+def claim_candidates(vault: Vault, idx=None, *, growth_rows: list[dict] | None = None) -> tuple[list[dict], bool]:
+    """(논지 판정 대기 작업 목록, 기준선 대기). 읽기만 한다."""
+    _ready, claim_jobs, baseline = _classify(vault, idx, growth_rows=growth_rows)
     return claim_jobs, baseline
 
 
@@ -540,8 +546,8 @@ def record_claim(vault: Vault, target: str, from_states: list[str], to_state: st
     return row
 
 
-def claim_status(vault: Vault, job: dict, idx=None) -> dict:
-    """논지 판정 작업이 닫혔는가 — 모든 `from_states`에 판정이 있거나 대상이 더는 대기 중이 아니면 완료."""
+def claim_status(vault: Vault, job: dict, idx=None, *, growth_rows: list[dict] | None = None) -> dict:
+    """논지 판정 작업이 닫혔는가 — 모든 `from_states`에 판정이 있거나 대상 전이가 더는 대기 중이 아니면 완료."""
     recs, ok = read_ledger(vault)
     if not ok:
         return {"status": "pending", "reason": "recheck ledger damaged"}
@@ -550,8 +556,10 @@ def claim_status(vault: Vault, job: dict, idx=None) -> dict:
     verdicts = [_claim_verdict(claims, job["target_key"], {s}, job["target_state"]) for s in starts]
     if verdicts and all(v is not None for v in verdicts):
         return {"status": "complete", "result": "changed" if "changed" in verdicts else "unchanged"}
-    open_claims, _ = claim_candidates(vault, idx)
-    if not any(c["target_key"] == job["target_key"] and c["target_state"] == job["target_state"] for c in open_claims):
+    open_claims, _ = claim_candidates(vault, idx, growth_rows=growth_rows)
+    want = set(starts)
+    if not any(c["target_key"] == job["target_key"] and c["target_state"] == job["target_state"]
+               and want <= set(c.get("from_states") or ()) for c in open_claims):
         return {"status": "complete", "reason": "target moved or closed"}
     return {"status": "pending"}
 
@@ -589,7 +597,7 @@ def _mark_reports(vault: Vault, items: list[dict], idx, cache: dict,
 
 def report(vault: Vault, idx=None, limit: int = 5) -> dict:
     """표면·검증기가 싣는 요약. 후보와 논지 판정 대기가 모두 없으면 빈 dict."""
-    items, claim_jobs, pending = _classify(vault, idx, with_reports=True)
+    items, claim_jobs, pending = _classify(vault, idx)
     if not items and not claim_jobs:
         return {}
     if pending:
@@ -607,18 +615,36 @@ def report(vault: Vault, idx=None, limit: int = 5) -> dict:
     return out
 
 
-def complete_keys(vault: Vault, idx, path: Path, meta: dict) -> set[str]:
-    """이 노드의 쌍 가운데 지금 점검 완료인 대상 키."""
+def complete_keys(vault: Vault, idx, path: Path, meta: dict) -> dict[str, str]:
+    """이 노드의 쌍 가운데 지금 점검 완료인 `{대상 키: 승계할 target_state}`.
+
+    논지 불변(`claim`)으로만 닫힌 쌍은 원래 점검된 `target_state`를 유지해, 인용 노드 편집 뒤
+    다른 기기의 `changed` 판정이 동기화돼도 보수적 충돌 규칙이 살아 있게 한다."""
     ps = pairs(idx, meta)
     recs, ok = read_ledger(vault) if ps else ([], False)
     if not recs or not ok:
-        return set()
+        return {}
     latest, claims, lc = _latest(recs, meta["id"]), _claim_graph(recs), {}
     ns = state(path.read_bytes())
-    return {k for k, (ts, _ref) in ps.items()
-            if _verdict(latest.get((meta["id"], k), []), ns, ts) is None
-            or _carried(latest.get((meta["id"], k), []), idx, meta["id"], ns, k, ts, lc)
-            or _pair_claim(latest.get((meta["id"], k), []), claims, idx, meta["id"], ns, k, ts, lc)[0] == "unchanged"}
+    out: dict[str, str] = {}
+    for k, (ts, _ref) in ps.items():
+        maxima = latest.get((meta["id"], k), [])
+        if _verdict(maxima, ns, ts) is None or _carried(maxima, idx, meta["id"], ns, k, ts, lc):
+            if ts is not None:
+                out[k] = ts
+        else:
+            verdict, rts = _pair_claim(maxima, claims, idx, meta["id"], ns, k, ts, lc)
+            if verdict == "unchanged" and rts is not None:
+                out[k] = rts
+    return out
+
+
+def _carry_ts(prior, key: str, ts: str) -> str:
+    return prior[key] if isinstance(prior, dict) and prior.get(key) else ts
+
+
+def _needs_explicit_row(prior, key: str, ts: str) -> bool:
+    return key not in prior or (isinstance(prior, dict) and prior.get(key) != ts)
 
 
 def _row(node: str, node_state: str, key: str, target_state: str, result: str,
@@ -831,10 +857,10 @@ def after_write(vault: Vault, idx, path: Path, meta: dict, *, before=frozenset()
                 unread.append(ref)
                 continue
             closed.append(ref)
-            if changed or key not in prior:
+            if changed or _needs_explicit_row(prior, key, ts):
                 rows.append(_row(meta["id"], ns, key, ts, "updated" if changed else "unchanged"))
         elif changed and key in prior:
-            rows.append(_row(meta["id"], ns, key, ts, "unchanged", CARRIED))
+            rows.append(_row(meta["id"], ns, key, _carry_ts(prior, key, ts), "unchanged", CARRIED))
     out = {"recheck_unread": {"targets": unread, "why": (
         "노드나 근거의 본문이 read_node로 읽은 판(비노드 근거는 정기 실행 작업이 보여 준 판)과 "
         "달라 완료를 적지 않았다 — 지금 판을 읽고 rechecked에 다시 적어라")}} if unread else {}

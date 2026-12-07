@@ -579,7 +579,7 @@ def needs_review(vault: Vault, planned: dict, rows: list[dict], idx: graph.Index
                    for j in _jobs(planned, "organization_jobs"))
             or any(growth_plan.eviction_status(vault, j, idx)["status"] != "complete"
                    for j in _jobs(planned, "eviction_jobs"))
-            or any(growth_plan.recheck_claim_status(vault, j, idx)["status"] != "complete"
+            or any(growth_plan.recheck_claim_status(vault, j, idx, growth_rows=rows)["status"] != "complete"
                    for j in _jobs(planned, "recheck_claim_jobs"))
             or any(growth_plan.recheck_status(vault, j, idx)["status"] != "complete"
                    for j in _jobs(planned, "recheck_jobs")))

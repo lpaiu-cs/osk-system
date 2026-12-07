@@ -167,14 +167,15 @@ def pick_recheck_claims(vault: Vault, idx: graph.Index, limit: int,
     rows = growth_ledger.or_read(vault, rows)
     tried = {j["key"]: r["rid"] for r in rows if r.get("kind") == "plan"
              for j in r.get("recheck_claim_jobs", []) if isinstance(j, dict) and "key" in j}
-    claims, pending = rechecks.claim_candidates(vault, idx)
+    claims, pending = rechecks.claim_candidates(vault, idx, growth_rows=rows)
     if pending:
         return []
     return sorted(claims, key=lambda j: (tried.get(j["key"], ""), j["key"]))[:limit]
 
 
-def recheck_claim_status(vault: Vault, job: dict, idx: graph.Index) -> dict:
-    return rechecks.claim_status(vault, job, idx)
+def recheck_claim_status(vault: Vault, job: dict, idx: graph.Index,
+                         growth_rows: list[dict] | None = None) -> dict:
+    return rechecks.claim_status(vault, job, idx, growth_rows=growth_rows)
 
 
 def recheck_status(vault: Vault, job: dict, idx: graph.Index,

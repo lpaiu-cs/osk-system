@@ -2086,3 +2086,139 @@ class RecheckCases:
             assert ok_out['ok'] and not rechecks.claim_candidates(VAULT, graph.Index(VAULT))[0], ok_out
             assert [i['node'] for i in rechecks.candidates(VAULT, graph.Index(VAULT))[0]] == ['Y']
         """)
+
+    def test_recheck_thesis_gate_separates_distinct_start_states_on_revert(self):
+        self.check_case("""
+            import subprocess
+            from osk import rechecks
+            def git(*args):
+                r = subprocess.run(['git', '-C', str(VAULT.root), *args], capture_output=True, text=True)
+                assert r.returncode == 0, r.stderr
+            git('init')
+            git('config', 'user.email', 'test@example.com')
+            git('config', 'user.name', 'Test')
+            node('A', body='Rule A applies to all hosts.')
+            assert write.create_node(VAULT, 'B', 'B', 'B cites A at s0.', 'gpt-6-astra',
+                                     space='00_Scope/W1', edges={'derived-from': 'A'})['ok']
+            git('add', '-A')
+            git('commit', '-m', 's0')
+            s0 = rechecks.state(graph.Index(VAULT).locate('A')[0].read_bytes())
+            # s1 narrows to Linux; C binds at s1.
+            write.update_node(VAULT, 'A', old_text='all hosts.', new_text='Linux hosts only.')
+            assert write.create_node(VAULT, 'C', 'C', 'C cites A at s1.', 'gpt-6-astra',
+                                     space='00_Scope/W1', edges={'derived-from': 'A'})['ok']
+            git('add', '-A')
+            git('commit', '-m', 's1')
+            s1 = rechecks.state(graph.Index(VAULT).locate('A')[0].read_bytes())
+            # s2 reverts back to all hosts (minor wording tweak) — s0->s2 is unchanged, s1->s2 is changed!
+            write.update_node(VAULT, 'A', old_text='Linux hosts only.', new_text='all hosts (clarified).')
+            claims = rechecks.claim_candidates(VAULT, graph.Index(VAULT))[0]
+            assert len(claims) == 2, claims
+            by_start = {c['from_states'][0]: c for c in claims}
+            assert set(by_start) == {s0, s1}, by_start
+            assert by_start[s0]['citing_nodes'] == ['B'] and by_start[s1]['citing_nodes'] == ['C']
+            assert '-Rule A applies to all hosts.' in by_start[s0]['change']['diff']
+            assert '-Rule A applies to Linux hosts only.' in by_start[s1]['change']['diff']
+            # Judging s0->s2 unchanged closes B only, leaving s1->s2 open for C.
+            rechecks.record_claim(VAULT, by_start[s0]['target_key'], [s0], by_start[s0]['target_state'],
+                                  'unchanged', 's0 and s2 share the same all-hosts thesis.')
+            remaining = rechecks.claim_candidates(VAULT, graph.Index(VAULT))[0]
+            assert len(remaining) == 1 and remaining[0]['from_states'] == [s1] and remaining[0]['citing_nodes'] == ['C']
+            assert not rechecks.candidates(VAULT, graph.Index(VAULT))[0]
+            # Judging s1->s2 changed propagates C only while B stays complete.
+            rechecks.record_claim(VAULT, by_start[s1]['target_key'], [s1], by_start[s1]['target_state'],
+                                  'changed', 'Broadened from Linux only back to all hosts.')
+            assert not rechecks.claim_candidates(VAULT, graph.Index(VAULT))[0]
+            assert [i['node'] for i in rechecks.candidates(VAULT, graph.Index(VAULT))[0]] == ['C']
+        """)
+
+    def test_recheck_thesis_gate_carry_preserves_multi_device_conflict_after_citing_edit(self):
+        self.check_case("""
+            import subprocess
+            from osk import rechecks
+            def git(*args):
+                r = subprocess.run(['git', '-C', str(VAULT.root), *args], capture_output=True, text=True)
+                assert r.returncode == 0, r.stderr
+            git('init')
+            git('config', 'user.email', 'test@example.com')
+            git('config', 'user.name', 'Test')
+            node('A', body='Target claim s0.')
+            assert write.create_node(VAULT, 'B', 'B', 'B cites A.', 'gpt-6-astra',
+                                     space='00_Scope/W1', edges={'derived-from': 'A'})['ok']
+            git('add', '-A')
+            git('commit', '-m', 's0')
+            idx = graph.Index(VAULT)
+            aid = idx.node(idx.locate('A')[0]).id
+            s0 = rechecks.state(idx.locate('A')[0].read_bytes())
+            write.update_node(VAULT, 'A', old_text='Target claim s0.', new_text='Target claim s1.')
+            git('add', '-A')
+            git('commit', '-m', 's1')
+            s1 = rechecks.state(idx.locate('A')[0].read_bytes())
+            # Device A judges s0->s1 unchanged, then edits citing node B without explicit recheck.
+            rechecks.record_claim(VAULT, aid, [s0], s1, 'unchanged', 'Device A saw wording tweak.')
+            assert not rechecks.candidates(VAULT, graph.Index(VAULT))[0]
+            write.update_node(VAULT, 'B', old_text='B cites A.', new_text='B cites A with extra note.')
+            carried = [r for r in core.ledger_read(rechecks.ledger_path(VAULT)) if r.get('reason') == rechecks.CARRIED][-1]
+            assert carried['target_state'] == s0, carried
+            assert not rechecks.candidates(VAULT, graph.Index(VAULT))[0]
+            # Device B later syncs a conflicting changed claim for s0->s1 -> B must reopen!
+            rechecks.record_claim(VAULT, aid, [s0], s1, 'changed', 'Device B found thesis shift.')
+            assert [i['node'] for i in rechecks.candidates(VAULT, graph.Index(VAULT))[0]] == ['B']
+            # Explicit recheck on B without body edit writes s1 and closes B permanently.
+            write.update_node(VAULT, 'B', rechecked=['A'])
+            assert not rechecks.candidates(VAULT, graph.Index(VAULT))[0]
+            last = [r for r in core.ledger_read(rechecks.ledger_path(VAULT)) if r.get('kind') == 'complete'][-1]
+            assert last['target_state'] == s1 and last['result'] == 'unchanged', last
+        """)
+
+    def test_recheck_thesis_gate_preserves_existing_escalated_review_on_upgrade(self):
+        self.check_case("""
+            import subprocess
+            from osk import rechecks
+            def git(*args):
+                r = subprocess.run(['git', '-C', str(VAULT.root), *args], capture_output=True, text=True)
+                assert r.returncode == 0, r.stderr
+            git('init')
+            git('config', 'user.email', 'test@example.com')
+            git('config', 'user.name', 'Test')
+            node('A', body='Target claim s0.')
+            for title in ('B', 'C'):
+                assert write.create_node(VAULT, title, title, f'{title} relies on A.', 'gpt-6-astra',
+                                         space='00_Scope/W1', edges={'derived-from': 'A'})['ok']
+            git('add', '-A')
+            git('commit', '-m', 's0')
+            write.update_node(VAULT, 'A', old_text='Target claim s0.', new_text='Target claim s1.')
+            git('add', '-A')
+            git('commit', '-m', 's1')
+            # Simulate a pre-upgrade escalated review already persisted in growth.jsonl for (B, A).
+            idx = graph.Index(VAULT)
+            aid = idx.node(idx.locate('A')[0]).id
+            bid = idx.node(idx.locate('B')[0]).id
+            b_state = rechecks.state(idx.locate('B')[0].read_bytes())
+            a_state = rechecks.state(idx.locate('A')[0].read_bytes())
+            plan = core.ledger_append(growth_ledger.ledger_path(VAULT), {'kind': 'plan', 'work_context': 'daily',
+                                      'candidates': [], 'scope_jobs': [], 'organization_jobs': [],
+                                      'eviction_jobs': [], 'recheck_jobs': [{'key': f'recheck:{bid}:{aid}'}]})
+            core.ledger_append(growth_ledger.ledger_path(VAULT), {
+                'kind': 'recheck_review', 'manifest': plan['rid'], 'key': f'recheck:{bid}:{aid}',
+                'outcome': 'escalated', 'reason': 'Needs user decision.', 'proposal': 'Update B to match s1.',
+                'node': 'B', 'target': '[[A]]', 'node_state': b_state, 'target_state': a_state})
+            # B must stay in escalated user review; only C enters thesis-gate claim_candidates!
+            ready = rechecks.candidates(VAULT, graph.Index(VAULT))[0]
+            assert [i['node'] for i in ready] == ['B'] and 'escalated' in ready[0], ready
+            claims = rechecks.claim_candidates(VAULT, graph.Index(VAULT))[0]
+            assert len(claims) == 1 and claims[0]['citing_nodes'] == ['C'] and claims[0]['pair_count'] == 1, claims
+            rep = rechecks.report(VAULT, graph.Index(VAULT))
+            assert [h['node'] for h in rep['escalated']] == ['B'] and rep['claim_pending'] == {'targets': 1, 'pairs': 1}, rep
+            sys.path.insert(0, str(Path(growth.__file__).resolve().parents[1] / 'scripts/hooks'))
+            import claude_session_start as hook
+            note = hook._recheck_note(VAULT, rechecks)
+            assert '사용자 검토 대기 1건' in note and '논지 판정 대기 대상 1건(쌍 1개)' in note, note
+            # Even after C is cleared by an unchanged claim, B's escalated review stays visible until closed.
+            rechecks.record_claim(VAULT, claims[0]['target_key'], claims[0]['from_states'], claims[0]['target_state'],
+                                  'unchanged', 'Only C was judged unchanged.')
+            rep2 = rechecks.report(VAULT, graph.Index(VAULT))
+            assert [h['node'] for h in rep2['escalated']] == ['B'] and 'claim_pending' not in rep2, rep2
+            write.update_node(VAULT, 'B', rechecked=['A'])
+            assert not rechecks.report(VAULT, graph.Index(VAULT))
+        """)
