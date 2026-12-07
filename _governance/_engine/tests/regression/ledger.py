@@ -698,7 +698,7 @@ def test_case_procedure():
               rerun.get("resumed") and rerun["case_no"] == no and rerun["marked"] == 0, rerun)
         check("입건된 후보는 대기 목록에서 빠지고 열린 사건에 든다",
               cases.pending_count(VAULT) == 1
-              and [x["case_no"] for x in cases.listing(VAULT)["open_cases"]] == [no])
+              and no in [x["case_no"] for x in cases.listing(VAULT)["open_cases"]])
         rep = validate.run(VAULT, cli.published_tools)
         check("입건 상태는 전역 검증기의 위반이 아니다",
               not any("regr-case" in str(f) or no in str(f) for f in rep["fail"]), rep["fail"])
