@@ -417,8 +417,8 @@ def _is_single_cited_ref(ref: str | None) -> bool:
 
 
 def _read_cited_range(conversation: str | None, through: str | None, ref: str | None,
-                      space: str | None, view: str, query: str | None, max_chars: int) -> dict:
-    if not (through and conversation) or ref or space:
+                      view: str, query: str | None, max_chars: int) -> dict:
+    if not (through and conversation) or ref:
         return {"ok": False, "violations": [
             "단건 회상은 ref만(through 제외), 검토 범위 회상은 conversation과 through만(ref 제외, view=review, query·max_chars 선택) 지정하라"]}
     if view != "review":
@@ -428,27 +428,27 @@ def _read_cited_range(conversation: str | None, through: str | None, ref: str | 
 
 
 @mcp.tool()
-def read_cited(ref: str | None = None, space: str | None = None,
+def read_cited(ref: str | None = None,
                max_chars: Annotated[int, Field(ge=200, le=100000)] = 6000,
                view: Literal["review", "full"] | None = "review", query: str | None = None,
                conversation: str | None = None, through: str | None = None,
                session: SkipJsonSchema[str | None] = None) -> dict:
     """인용 기록 회상(ref=단건, conversation+through=검토 범위): ref=경로#N·관측 줄 좌표(번호 없으면 목차)·원본 턴 native:…(previous=앞 턴).
-    인자 없으면 기록 목록(space=옛 scope 자리). 기본 review: 발화·답변 선별 ≤6000자, query=원본 AND 검색, full=포렌식. 생략≠무가치. 전량 이어읽기 금지. hash=원본 출처."""
+    인자 없으면 기록 목록. 기본 review: 발화·답변 선별 ≤6000자, query=원본 AND 검색, full=포렌식. 생략≠무가치. 전량 이어읽기 금지. hash=원본 출처."""
     view = "review" if view is None else view
     ref_clean = ref.strip() if isinstance(ref, str) else ref
-    ignored = (["through"] if through is not None and conversation is None and space is None
+    ignored = (["through"] if through is not None and conversation is None
                and _is_single_cited_ref(ref_clean) else [])
     if ignored:
         through = None
     if through is not None or conversation is not None:
-        return _read_cited_range(conversation, through, ref_clean, space, view, query, max_chars)
+        return _read_cited_range(conversation, through, ref_clean, view, query, max_chars)
     if ref_clean and raw.is_native(ref_clean):
         res = _guard(lambda: {"ok": True, **conversation_cite.read_turns(_vault(), [ref_clean], max_chars, view, query)["turns"][0]})
     elif ref_clean:
         res = _guard(raw.read_round, _vault(), ref_clean, max_chars, view, query)
     else:
-        res = _guard(raw.list_records, _vault(), space)
+        res = _guard(raw.list_records, _vault())
     if ignored and isinstance(res, dict):
         res["ignored"] = ignored
     return res

@@ -213,10 +213,10 @@ def _retained_target(vault: Vault, target: dict, idx) -> Path:
     return p
 
 
-def _cites(vault: Vault, node, idx, *, legacy: bool = True) -> set[str]:
+def _cites(vault: Vault, node, idx, *, legacy: bool = False) -> set[str]:
     """노드가 다는 출처 — `derived-from`의 노드와 근거 절 줄이 가리키는 인용 라운드(헌법 제8조
-    5·6항). `legacy`면 이행 전 `derived-from`에 남은 인용 라운드도 센다 — 그때 적힌 영수증이
-    그대로 확인된다. 새 증류는 줄만 받는다."""
+    5·6항). `derived-from`에 남은 인용 라운드는 옛 형식이라 세지 않는다. `legacy`는 v1 작업의
+    영수증만 준다 — 그 작업은 인용 라운드를 `derived-from`에 위키 표기로 다는 것으로 끝났다."""
     out = evidence.cited_rounds(vault, node.body)
     for ref in contract.stored_edges(node.meta.get("derived-from")):
         try:
@@ -264,17 +264,19 @@ def _node_claude_keys(vault: Vault, node, records: raw.Records) -> set[tuple[str
 
 
 def _sources_cited(vault: Vault, sources: list[dict], node, idx,
-                   records: raw.Records | None = None, *, use_edge_key: bool = False) -> bool:
+                   records: raw.Records | None = None, *, use_edge_key: bool = False, legacy: bool = False) -> bool:
     """`sources` 전부가 `node`에 인용돼 있는가 — 정확한 기록 좌표가 기본이며, 포크 중복 이행으로
-    다른 기록의 같은 Claude `(UUID, user_sha256)` 줄로 합쳐진 경우에도 동일 턴으로 인정한다(#442)."""
+    다른 기록의 같은 Claude `(UUID, user_sha256)` 줄로 합쳐진 경우에도 동일 턴으로 인정한다(#442).
+    `derived-from`은 노드만 센다 — `legacy`는 `_cites`의 것이다."""
     records = raw.Records(vault) if records is None else records
     if use_edge_key:
         kept = {write.edge_key(vault, ref, idx, records)
-                for ref in (*contract.stored_edges(node.meta.get("derived-from")),
+                for ref in (*(r for r in contract.stored_edges(node.meta.get("derived-from"))
+                              if not placement.is_record_ref(r)),
                             *evidence.cited_rounds(vault, node.body, records))}
         missing = [s for s in sources if write.edge_key(vault, s["ref"], idx, records) not in kept]
     else:
-        kept = _cites(vault, node, idx)
+        kept = _cites(vault, node, idx, legacy=legacy)
         missing = [s for s in sources if raw.canonical_ref(vault, s["ref"]) not in kept]
     if not missing:
         return True
@@ -291,7 +293,7 @@ def _verify(vault: Vault, job: dict, idx=None) -> dict:
         target, hub = job["target"], job["hub"]
         p = _retained_target(vault, target, idx)
         node = contract.parse(p)
-        if not _sources_cited(vault, job["sources"], node, idx):
+        if not _sources_cited(vault, job["sources"], node, idx, legacy=job.get("version") == 1):
             raise write.WriteError("target provenance is incomplete; pending")
         retained = True
         placed = write.node_placement(vault, p, idx, selected=job)
@@ -320,7 +322,7 @@ def _brief(receipt: dict) -> dict:
 
 def structure(vault: Vault, receipt: dict, idx=None, records=None) -> str | None:
     """ACK 뒤의 구조 신호 — 대상이 남았는가, 같은 최상위 군집에 있는가, 출처를 아직
-    다는가(노드는 `derived-from`, 인용 라운드는 근거 절의 줄이나 이행 전의 `derived-from`).
+    다는가(노드는 `derived-from`, 인용 라운드는 근거 절의 줄).
     문단·허브·출처 해시는 ACK 때 확인했고 다시 보지 않는다.
     걸리면 그 이유를 돌려줄 뿐 검토를 다시 열지 않는다.
     영수증을 여럿 보는 읽기는 `idx`와 함께 `raw.Records` 하나를 건넨다 — 영수증마다 같은
@@ -665,7 +667,7 @@ class _Distilling:
         )
         if not prose.norm_body(n.body):
             errs.append("distillation has no retained body after validation")
-        cites = _cites(vault, n, self.idx, legacy=False)
+        cites = _cites(vault, n, self.idx)
         if not {source["ref"] for source in sources if source.get("id")}.issubset(cites):
             errs.append("required provenance was removed; no node written")
         unlined = [s for s in sources if not s.get("id") and raw.canonical_ref(vault, s["ref"]) not in cites]

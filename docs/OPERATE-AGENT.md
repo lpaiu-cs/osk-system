@@ -198,13 +198,14 @@ The command changes nothing in the vault and takes a few seconds more than the
 connection check. It looks at the notes themselves, in three groups, and ends
 with the same verdict line:
 
-- **Migrations still due** for formats and places the engine still reads but
-  no longer writes: non-node `derived-from` entries, cited records in the old
-  places (`_cited/` or `_raw/` under a scope or `00_Person/`), the old
-  `## 근거` heading, observation-line dates still recorded as review dates
-  instead of original turn dates (v6.2), and fork-copy duplicate observation
-  lines pointing to different records of the same turn (v6.2). `doctor --migrate`
-  handles all five; nothing else needs it.
+- **Migrations still due.** Three are old formats the engine no longer reads at
+  all — non-node `derived-from` entries, cited records in the old places
+  (`_cited/` or `_raw/` under a scope or `00_Person/`) or stored as `.md`, and the
+  old `## 근거` heading — so the validator also fails on each one (`검증 옛 형식`)
+  until it moves. Two are v6.2 corrections: observation-line dates still recorded
+  as review dates instead of original turn dates, and fork-copy duplicate
+  observation lines pointing to different records of the same turn.
+  `doctor --migrate` handles all five; nothing else needs it.
 - **Format and hygiene problems** the validators and vault checks find
   (`검증 …`, `허브 요약`, `의미 색인`, `대장 크기`), such as an evidence line
   in the wrong shape, a boilerplate hub summary, or a stale/broken local
@@ -288,15 +289,17 @@ changes differ:
   old coordinates in notes keep working. A record whose name also exists in
   another place is reported as `기록 충돌` and left where it is: decide with
   the user which copy is the real one.
-- Notes with non-node `derived-from` entries are edited, as `evidence migrate
-  --apply` does: each entry leaves the frontmatter and becomes a `지지` line
+- Notes with non-node `derived-from` entries are edited: each entry leaves the
+  frontmatter and becomes a `지지` line
   in the note's observation section (`# 관측`), `updated` changes, and the
   migration is logged in `_ledger/migration/`. Entries that cannot become a
   line stay, with the reason in the result.
 - The old `## 근거` heading becomes `# 관측`. Only the heading line changes;
   `updated` and the related state stay, so no recheck candidates appear. A
   note whose body opens with `## 근거`, or whose heading range another note
-  cites or links, is held and keeps the old heading, which still reads.
+  cites or links, is held and keeps the old heading. The engine does not read
+  a held section as observations; the validator keeps naming it under `옛 형식`
+  until you fix it by hand.
 - Observation dates from past reviews are aligned to the original turn date
   (KST) where the cited turn's timestamp is on this device; `updated`, related
   state, and completed distillation receipts are preserved.

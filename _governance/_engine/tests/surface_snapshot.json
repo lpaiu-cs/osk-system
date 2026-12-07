@@ -124,28 +124,6 @@
     ],
     "commands": {}
    },
-   "evidence": {
-    "help": "근거 절 (헌법 제8조 6항)",
-    "options": [],
-    "commands": {
-     "migrate": {
-      "help": "비노드 derived-from을 근거 절의 지지 줄로 옮기는 이행 계획 (v5.4)",
-      "options": [
-       {
-        "flags": [
-         "--apply"
-        ],
-        "action": "_StoreTrueAction",
-        "nargs": 0,
-        "required": false,
-        "default": false,
-        "help": "계획대로 옮기고 이행 기록을 남긴다"
-       }
-      ],
-      "commands": {}
-     }
-    }
-   },
    "fork": {
     "help": "구독 fork 준비 점검 (읽기 전용)",
     "options": [],
@@ -652,28 +630,6 @@
      }
     ],
     "commands": {}
-   },
-   "raw": {
-    "help": "`_raw/` 기록의 숨김 저장 이관",
-    "options": [],
-    "commands": {
-     "migrate": {
-      "help": "기존 Markdown 원료의 숨김 .txt 이관 계획",
-      "options": [
-       {
-        "flags": [
-         "--apply"
-        ],
-        "action": "_StoreTrueAction",
-        "nargs": 0,
-        "required": false,
-        "default": false,
-        "help": "계획을 적용; 생략하면 읽기 전용"
-       }
-      ],
-      "commands": {}
-     }
-    }
    },
    "rechecks": {
     "help": "근거 재검토 후보 전체 (시행령 §7 2항)",
@@ -1297,17 +1253,11 @@
    }
   },
   "read_cited": {
-   "description": "인용 기록 회상(ref=단건, conversation+through=검토 범위): ref=경로#N·관측 줄 좌표(번호 없으면 목차)·원본 턴 native:…(previous=앞 턴).\n인자 없으면 기록 목록(space=옛 scope 자리). 기본 review: 발화·답변 선별 ≤6000자, query=원본 AND 검색, full=포렌식. 생략≠무가치. 전량 이어읽기 금지. hash=원본 출처.",
+   "description": "인용 기록 회상(ref=단건, conversation+through=검토 범위): ref=경로#N·관측 줄 좌표(번호 없으면 목차)·원본 턴 native:…(previous=앞 턴).\n인자 없으면 기록 목록. 기본 review: 발화·답변 선별 ≤6000자, query=원본 AND 검색, full=포렌식. 생략≠무가치. 전량 이어읽기 금지. hash=원본 출처.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
      "ref": {
-      "type": [
-       "string",
-       "null"
-      ]
-     },
-     "space": {
       "type": [
        "string",
        "null"

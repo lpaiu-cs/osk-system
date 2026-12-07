@@ -38,16 +38,17 @@ def long_hub(scope='W1'):
 def legacy(sid, transcript, scope='W1'):
     # Rewrite a fresh cursor as the full-capture engine (<= v4.1) left it: rounds stored
     # in _raw/. The daily worker reviews only these; original turns stay with their conversation.
+    # `osk doctor --migrate` has moved the record into the root _cited/; the refs keep the old spelling.
     from osk import integration, raw, transcripts, conversation_capture, conversation_cite, conversation_review, conversation_state
     path = conversation_state.state_path(VAULT, 'claude', sid)
     s = conversation_state.load_state(VAULT, path, 'claude', sid)
     shown = list(transcripts.read(str(transcript), 'claude', sid)['dialogue_v1'].values())
-    record = VAULT.root / '00_Scope' / scope / '_raw' / '.records' / (s['record'] + '.txt')
+    record = VAULT.root / '_cited' / '.records' / (s['record'] + '.txt')
     blocks = [raw.round_block(i, raw.escape_numeric_h2(r['user']), raw.escape_numeric_h2(r['agent']),
                          dialogue_id=r['id']) for i, r in enumerate(shown, 1)]
     record.parent.mkdir(parents=True, exist_ok=True)
     record.write_bytes(chr(10).join(blocks).encode('utf-8'))
-    rel = record.relative_to(VAULT.root).as_posix()
+    rel = '00_Scope/' + scope + '/_raw/.records/' + record.name
     s['rounds'] = [{'id': r['id'], 'ref': rel + '#' + str(i), 'completion': r['completion'],
                     'hash': core.sha256_bytes(b.rstrip(chr(10)).encode('utf-8'))}
                    for i, (r, b) in enumerate(zip(shown, blocks), 1)]
@@ -97,10 +98,10 @@ UPGRADE_CARRY = """
     rechecks.state = lambda data, node=True: core.sha256_bytes(data[contract.body_offset(data):] if node else data)
     node('A')
     node('D')
-    record = VAULT.root / ('00_Scope/W1/_raw/.records/claude-c38d8ef2' + '0' * 24 + '.txt')
+    record = VAULT.root / ('_cited/.records/claude-c38d8ef2' + '0' * 24 + '.txt')
     record.parent.mkdir(parents=True, exist_ok=True)
     record.write_text(raw.round_block(1, 'independent observation', 'observed'), encoding='utf-8')
-    evidence = chr(10).join(['', '', '## 근거', '', '- 2026-10-05 · `c38d8ef2#1` · 지지 — an observation'])
+    evidence = chr(10).join(['', '', '# 관측', '', '- 2026-10-05 · `c38d8ef2#1` · 지지 — an observation'])
     # B also cites D, listed first: every carried row of B says its version was made by a recheck
     for title, body, basis in (('B', 'B relies on A.', ['D', 'A']), ('C', 'C relies on B.', ['B'])):
         assert write.create_node(VAULT, title, title, body + evidence, 'gpt-6-astra', space='00_Scope/W1',
@@ -141,7 +142,7 @@ UPGRADE_CARRY = """
     with open(growth_ledger.ledger_path(VAULT), 'a', encoding='utf-8') as f:
         f.write(json.dumps({**review, 'rid': core._next_rid(review['rid'])}, ensure_ascii=False) + chr(10))
     held()
-    # a 근거 section is not a related state — editing the cited node's, then the citing node's
+    # an observation section is not a related state — editing the cited node's, then the citing node's
     write.update_node(VAULT, 'B', old_text='— an observation', new_text='— an observation, reworded')
     held()
     write.update_node(VAULT, 'C', old_text='— an observation', new_text='— an observation, reworded')
@@ -158,10 +159,10 @@ UPGRADE_NO_PAIR = """
     new_state = rechecks.state
     rechecks.state = lambda data, node=True: core.sha256_bytes(data[contract.body_offset(data):] if node else data)
     node('A')
-    record = VAULT.root / ('00_Scope/W1/_raw/.records/claude-c38d8ef2' + '0' * 24 + '.txt')
+    record = VAULT.root / ('_cited/.records/claude-c38d8ef2' + '0' * 24 + '.txt')
     record.parent.mkdir(parents=True, exist_ok=True)
     record.write_text(raw.round_block(1, 'independent observation', 'observed'), encoding='utf-8')
-    evidence = chr(10).join(['', '', '## 근거', '', '- 2026-10-05 · `c38d8ef2#1` · 지지 — an observation'])
+    evidence = chr(10).join(['', '', '# 관측', '', '- 2026-10-05 · `c38d8ef2#1` · 지지 — an observation'])
     for title, body, basis in (('B', 'B relies on A.', 'A'), ('C', 'C relies on B.', 'B')):
         assert write.create_node(VAULT, title, title, body + evidence, 'gpt-6-astra', space='00_Scope/W1',
                                  edges={'derived-from': basis})['ok']

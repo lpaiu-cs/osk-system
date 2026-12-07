@@ -388,7 +388,5 @@ class LandingCases:
                                          drafter="gpt-6-astra",
                                          space="00_Person/Habits")
         self.assertEqual(made2["distillation"]["status"], "complete", made2)
-        self.assertTrue(raw.is_person(VAULT, "00_Person") and raw.is_person(VAULT, "Person") and raw.is_person(VAULT, "= Person"))
-        self.assertFalse(raw.is_person(VAULT, "00_Person/Habits"))
         listed = [r["path"] for r in raw.list_records(VAULT)["records"]]        # the root `_cited/` listing
         self.assertIn(cited["path"], listed)

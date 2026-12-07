@@ -65,7 +65,7 @@ def create_node(vault: Vault, title: str, summary: str, body: str, drafter: str,
 
 
 def _append_hub_link(body: str, title: str) -> str:
-    """허브 본문에 하위 링크를 더한다. 끝부분에 `# 관측`(또는 `## 근거`) 절이 있으면 그 앞에
+    """허브 본문에 하위 링크를 더한다. 끝부분에 `# 관측` 절이 있으면 그 앞에
     넣어 관측 줄 형식 검사에 걸리지 않게 한다(#424)."""
     span = rechecks.evidence_span(body)
     link = f"- [[{title}]]"
@@ -494,7 +494,7 @@ def _as_links(vault: Vault, pred: str, targets, *, legacy_raw: bool = False) -> 
         s = str(t).strip()
         if (not legacy_raw and pred == "derived-from" and placement.is_record_ref(s)
                 and not re.match(r"^(?:\[\[\s*)?https?://", s)):
-            out.append(raw.canonical_ref(vault, s))
+            out.append(s)       # 이행 전에 남은 비노드 대상 — 고쳐 적지 않는다(`osk doctor --migrate`가 옮긴다)
         elif s.startswith("[[") or (pred == "derived-from" and re.match(ID_RE, s)):
             out.append(s)
         else:

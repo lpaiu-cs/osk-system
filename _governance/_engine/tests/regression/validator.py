@@ -229,7 +229,7 @@ def test_surface_smoke():
         "record_candidate": lambda: M.record_candidate(
             "duplication", ["regr-smoke", "regr-smoke2-rn"], "스모크"),
         "cite_round": lambda: M.cite_round("claude/regr-smoke-talk", quote="질문"),
-        "read_cited": lambda: M.read_cited(space="00_Scope/W1"),
+        "read_cited": lambda: M.read_cited(),
         "scope_memory": lambda: M.scope_memory("repo/smoke-wm",
                                                    space="00_Scope/W1"),
     }
@@ -597,8 +597,8 @@ def test_setup_doc_drift():
         check("없어진 명령이 표에 남은 것을 잡는다 (#42)",
               any("없어진 명령이 남아 있다: osk-sign" in x for x in e), e)
 
-        #    ⑥ 묶음 이름(`raw`·`sm`)은 적어도 되고 안 적어도 된다
-        _setup(full, "넷", rows + chr(10) + "| `raw` / `sm` | 묶음 |")
+        #    ⑥ 묶음 이름(`roots`·`sm`)은 적어도 되고 안 적어도 된다
+        _setup(full, "넷", rows + chr(10) + "| `roots` / `sm` | 묶음 |")
         check("묶음 이름은 표류로 세지 않는다 (#42)", _drift() == [], _drift())
 
         #    ⑦ **설명 칸의 backtick은 명령이 아니다.** 행 전체를 훑으면 설명에

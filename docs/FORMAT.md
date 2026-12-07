@@ -226,7 +226,8 @@ The body is Markdown, as Obsidian reads it.
   `- <date> · <coordinate> · 지지|조건|반례 — <what it showed>` (Constitution
   Article 8 6, Bylaws §1 5, Mechanism §8 9). When the node reads the observation
   in its own terms, the same line carries that reading (Constitution Article 9 3).
-  A section opened by the pre-v5.6 heading `## 근거` reads the same, and
+  The pre-v5.6 heading `## 근거` opens no section: the engine does not read
+  lines under it, the validator names it under `옛 형식`, and
   `osk doctor --migrate` renames it. A `# 관측` with nothing before it is the
   title of a node named 관측, not the section. The coordinate is written as code rather than a link and has
   one of four forms. A cited round is the record hash shortened to its first 8
@@ -281,10 +282,10 @@ Mechanism §8 2). Non-node evidence is a line in the evidence section instead
   round (`"_cited/.records/<record>.txt#N"`, or an older coordinate under a
   scope's `_cited/` or `_raw/` or under `00_Person/_cited/`, also as a wikilink
   or with a `.md` record path; section 6.1) or another non-node file
-  (`"[[_sources/plan.pdf]]"`). The engine still reads them and a write may
-  remove them, but no write adds one. The validator rule `evidence-section`
-  reports them until they move to the evidence section;
-  `osk evidence migrate` moves them as `지지` lines.
+  (`"[[_sources/plan.pdf]]"`). They are an old format: the engine does not read
+  them as evidence, and a write may remove them, but no write adds one. The
+  validator's `옛 형식` check reports each node that holds one, whatever rule is
+  activated, and `osk doctor --migrate` moves them as `지지` lines.
 
 `conflicts` is a case marker (Mechanism §8 2; Bylaws §9 4). Its target is
 either `"[[CASE-<year>-<n>]]"`, an open (`docketed`) case that lists the node as
@@ -723,7 +724,7 @@ maximum among `review` records with that key.
 
 The engine reads these for the integrity checks of section 4.1. It appends to
 `migration/events.jsonl` only while a bulk migration runs (`osk doctor
---migrate`, or `osk evidence migrate --apply`), and never to `signatures.jsonl`.
+--migrate`, `osk doctor --repair`), and never to `signatures.jsonl`.
 
 - **`migration/events.jsonl`** (Mechanism §5 2): `kind`, `source`, `dest`
   (path or null), `before`, `after` (hash or null), `rule`, opt. `note`. A
@@ -833,14 +834,15 @@ enters a record only when the MCP tool `cite_round` cites that turn
   to is a judgement about its nodes, not about the record.
 - **Legacy locations.** Records that engines before v5.2 wrote under
   `00_Scope/<scope>/_cited/`, `00_Scope/<scope>/_raw/` (in the same two layouts
-  or as `00_Scope/<scope>/_raw/<record>.md`) and `00_Person/_cited/` read as
-  cited records of the same name. A record with the same name in a legacy
-  location stays the canonical record and takes new citations; a new record is
-  created at the root. Nothing is moved automatically; moving legacy records to
-  the root is a separate change set. The engine renames a `.md` record, bytes unchanged, to
-  its `.txt` path when a citation next appends to it, and
-  `osk raw migrate --apply` renames all of them. When both forms exist, the
-  engine refuses to choose. The validator reports `.md` records.
+  or as `00_Scope/<scope>/_raw/<record>.md`) and `00_Person/_cited/`, and any
+  `.md` record, are an old format. The engine neither reads nor appends to them,
+  and it refuses a citation whose record name exists only there — a second root
+  record would give the old coordinates two meanings. The validator's
+  `옛 형식` check names each such file, and `osk doctor --migrate` moves them,
+  bytes unchanged, to `_cited/.records/` (Mechanism §5 4, §9 5). It never
+  chooses between two copies of one name; those stay and are reported as
+  `기록 충돌`. A coordinate written with an old-place or `.md` path still names
+  the root record of the same name (Mechanism §8 9).
 - **Names.** The engine names a conversation's record
   `<harness>-<32 hex digits>`, derived from the harness and the conversation
   ID. Record names follow the title rules of section 3; two names that match

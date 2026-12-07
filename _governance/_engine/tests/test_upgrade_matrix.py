@@ -34,7 +34,9 @@ Per cell, everything as S's users do it, with S's own code:
    where S has it);
 4. check with the candidate: exit codes, version, every mapped file against the
    candidate's release.json (an oracle read from its manifest, not the updater),
-   every other file byte-identical (ledgers only appended), the validator, MCP over
+   every other file byte-identical (ledgers only appended), what S left in old
+   formats named by the validator and moved by `osk doctor --migrate` (the
+   candidate reads only the current ones, #455), the validator, MCP over
    stdio (overview, search, read_node by name and id, read_cited, scope memory,
    run_validators), the SessionStart hook keeping the key, binding and memory and
    carrying S's eviction to tidy, the conversation tracked on across the update
@@ -719,6 +721,29 @@ def _validate(vault: Path) -> dict:
     return rep
 
 
+def _migrate_old_formats(vault: Path, check, facts: dict) -> None:
+    """What S left in old formats (#455): the candidate reads only the current formats, its validator names
+    each old one left, and `osk doctor --migrate` moves them — a plan first, then the same run once the user
+    says yes. A synced vault keeps its content in git and the migration dates a round by that history, so the
+    content is committed first. A candidate from before the cut reports no `old_formats`: nothing to do."""
+    v = _validate(vault)
+    old = facts["old_formats"] = v.get("old_formats")
+    if not old or not any(old.values()):
+        return
+    check("old formats: the validator names each one it counts",
+          (v.get("fail_counts") or {}).get("옛 형식") == sum(old.values()), v.get("fail_counts"))
+    _git("add", "-A", "--", ".", ":(exclude).osk", cwd=vault)
+    _git("commit", "-q", "--allow-empty", "-m", "matrix: the content before the migration", cwd=vault)
+    runs = [_py(vault, "-m", "osk.cli", "doctor", "--migrate") for _ in range(2)]
+    exits = [r.returncode for r in runs]
+    facts["migrate"] = {"exits": exits, "applied": [a.get("migration") for a in
+                                                    (_json_tail(runs[-1].stdout) or {}).get("applied") or []]}
+    check("old formats: doctor --migrate plans, then applies once confirmed", exits == [2, 0],
+          {"exits": exits, "out": (runs[-1].stdout[-800:] + runs[-1].stderr[-800:]).strip()})
+    left = _validate(vault).get("old_formats") or {}
+    check("old formats: none left after the migration", not any(left.values()), left)
+
+
 def _split(rep: dict, dirs=()) -> tuple[list, list]:
     """Validator failures as (the rest, the messages about `dirs`)."""
     rest, about = [], []
@@ -940,6 +965,7 @@ def run_cell(up: Upstream, cand: str, work: Path, start: str, layout: str) -> di
         check("version: nothing left to apply", not any(report.get(k) for k in (
             "add", "update", "remove", "rebaseline", "conflict", "engine_drift")),
               {k: report.get(k) for k in ("add", "update", "remove", "rebaseline", "conflict")})
+        _migrate_old_formats(vault, check, facts)
         v = _validate(vault)
         facts["validate"] = {"verdict": v.get("verdict"), "warnings": _warnings(v)}
         rest, rejected = _split(v, aside)

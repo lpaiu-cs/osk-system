@@ -53,7 +53,7 @@ Run commands from the vault root using the vault's `.venv` Python (`PYTHONPATH=_
 
 ### Workflow, automation & one-time migrations
 - **Workflow / automation:** `tidy` (settle evicted scope memory lines), `growth` (periodic Scope -> Domain review), `organization` (hub/reference cleanup), `integration` (conversation review queue), `fork doctor` (background fork readiness), `sm` (scope memory CLI).
-- **One-time migrations:** `raw migrate`, `evidence migrate`, `store-reconcile`.
+- **One-time migrations:** `doctor --migrate` (old formats: non-node `derived-from`, old-place and `.md` cited records, the `## 근거` heading), `store-reconcile`.
 
 Run `python -m osk.cli --help` to see all layers and subcommands.
 

@@ -586,9 +586,9 @@ def test_issue455_normalization_batch_errors_and_cli_help() -> None:
           and "search" in pub["overview"]["description"]
           and "observation_line" in pub["cite_round"]["description"])
     help_txt = cli_parser.build_parser().format_help()
-    check("osk --help 4계층 안내 포함 및 51개 하위 명령 유지",
+    check("osk --help 4계층 안내 포함 및 49개 하위 명령 유지",
           all(lbl in help_txt for lbl in ("일상 핵심", "보호·통치", "작업·자동화", "이행·유지보수"))
-          and len(validate.cli_commands()[1]) == 51)
+          and len(validate.cli_commands()[1]) == 49)
     # search(session=...) must NOT record overview delivery for doctor
     sess_key = "read-only-no-ov-455"
     hook_runs.record_run(VAULT, "claude", "start", sess_key)

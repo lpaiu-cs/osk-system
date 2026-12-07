@@ -63,12 +63,13 @@ def test_audit_fixes_2026_09_02():
         mine.append(p)
         r = _w(write.update_node, VAULT, "audit-edge", add_edges={"derived-from": "W1"})
         got = str(contract.parse(p).meta.get("derived-from"))
+        # 이행 전의 비노드 대상은 고쳐 적지 않고 바이트 그대로 둔다 — `osk doctor --migrate`가 옮긴다(#455)
         check("엣지를 더해도 `#라운드`가 남는다 (#26)",
-              "audrec.txt#3" in got, got)
+              "[[00_Scope/W1/_raw/audrec#3]]" in got, got)
         r = _w(write.update_node, VAULT, "audit-edge",
                remove_edges={"derived-from": "W1"})
         got = str(contract.parse(p).meta.get("derived-from"))
-        check("엣지를 빼도 `#라운드`가 남는다 (#26)", "audrec.txt#3" in got, got)
+        check("엣지를 빼도 `#라운드`가 남는다 (#26)", "[[00_Scope/W1/_raw/audrec#3]]" in got, got)
         #    같은 호출 안의 중복은 한 번만 앉는다
         r = _w(write.update_node, VAULT, "audit-edge",
                add_edges={"derived-from": ["W1", "W1", "[[W1]]"]})

@@ -341,8 +341,9 @@ def centrality_checks():
     assert explain['W1'] == 0 and explain['B'] == 0 and explain['Note'] == 0, explain
     # Σ D = Σ (E − w_O·(|O⁺| − |O⁻|)) — only A has observation lines, net 2 − 1
     assert sum(depend.values()) == sum(explain.values()) - (2 - 1), (explain, depend)
+    # the pre-v5.6 `## 근거` heading opens no observation section — only `osk doctor --migrate` reads it (#455)
     legacy = obs.replace('# 관측', '## 근거')
-    assert topology.centrality(VAULT, Index([('A', 'scope', [], legacy)]))[0]['A'] == 1
+    assert topology.centrality(VAULT, Index([('A', 'scope', [], legacy)]))[0]['A'] == 0
 
 
 def read_checks():

@@ -23,7 +23,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import (approvals, contract, conversation_capture, core, distillation, evidence, graph, nodefile, prose,
-               raw, raw_view, rechecks, validate, placement)
+               raw, raw_view, rechecks, placement)
 from .core import posix_rel, sha256_bytes
 from .vault import Vault
 
@@ -35,12 +35,9 @@ def events_path(vault: Vault) -> Path:
 RULE = "비노드 derived-from을 근거 절의 지지 줄로 (v5.4 — 헌법 제8조 5·6항)"
 
 
-def preview_path(vault: Vault) -> Path:
-    return vault.root / ".osk" / "evidence-section-plan.md"
-
-
 WIDTH = 50                                  # 보인 것 — 50자 안팎
 NOT_AT_END = evidence.NOT_AT_END
+HEADS = rechecks.MIGRATION_HEADS     # 이행은 옛 제목 `## 근거`로 열린 관측 절도 읽는다(Mechanism §5 4항)
 from .harness.base import GOAL as _GOAL, INJECTED as _SYSTEM   # 하네스가 끼워 넣은 알림
 _OBJECTIVE = re.compile(r"<objective>(.*?)</objective>", re.S)
 _TAG = re.compile(r"</?[A-Za-z][\w-]*(?:\s[^<>]*)?>")
@@ -51,6 +48,11 @@ def _bare(ref) -> str:
     if s.startswith("[[") and s.endswith("]]"):
         s = s[2:-2]
     return s.split("|", 1)[0].strip()
+
+
+def _span(body: str) -> tuple[int, int] | None:
+    """노드 끝 관측 절 — 옛 제목 `## 근거`로 열린 것도 절이다(`HEADS`)."""
+    return rechecks.evidence_span(body, HEADS)
 
 
 def _clip(text: str) -> str:
@@ -144,15 +146,15 @@ def _refs(derived) -> list:
 
 
 def _items(vault: Vault, n, idx, records) -> list[dict]:
-    """노드의 비노드 `derived-from` 항목(evidence.leftovers와 같은 대상)과 그 처리."""
-    coords, cited = set(evidence.coordinates(n.body)), evidence.cited_rounds(vault, n.body, records)
+    """노드의 비노드 `derived-from` 항목(`old_formats.derived`와 같은 대상)과 그 처리."""
+    coords, cited = set(evidence.coordinates(n.body, HEADS)), evidence.cited_rounds(vault, n.body, records, HEADS)
     out = []
     for ref in _refs(n.meta.get("derived-from")):
         s, it = _bare(ref), {"entry": str(ref)}
         if placement.is_record_ref(s):
             rec, index = raw.parse_ref(s)
             try:
-                p = raw.raw_file(vault, rec)
+                p = records.raw_file(rec)
             except (OSError, ValueError):
                 out.append({**it, "kind": "round", "action": "hold", "reason": f"없는 기록: {rec}"})
                 continue
@@ -160,7 +162,7 @@ def _items(vault: Vault, n, idx, records) -> list[dict]:
                 out.append({**it, "kind": "round", "action": "hold", "reason": "라운드 번호가 없는 기록 참조"})
                 continue
             it.update(kind="round", coord=raw.coordinate(vault, p, index, records), record=p, index=index)
-            covered = raw.canonical_ref(vault, s) in cited
+            covered = raw.canonical_ref(vault, s, records) in cited
         elif evidence.kind(s) in ("url", "external"):
             it.update(kind=evidence.kind(s), coord=s)
             covered = s in coords
@@ -189,12 +191,12 @@ def _change(vault: Vault, path: Path, n, items: list[dict]) -> dict:
     body = data[contract.body_offset(data):].decode("utf-8")
     lines = [it["line"] for it in items if it["action"] == "line"]
     if lines:
-        span = rechecks.evidence_span(body)
+        span = _span(body)
         add = prose.space_numeric_tags("\n".join(lines)) + "\n"
         new_body = body.rstrip("\n") + "\n" + add if span else body + "# 관측\n\n" + add
         start = span[0] if span else len(body)
-        if (span is None and NOT_AT_END in validate.evidence_errors(vault, body, [])
-                or not body.endswith("\n") or (rechecks.evidence_span(new_body) or (None,))[0] != start):
+        if (span is None and NOT_AT_END in [v.text for v in evidence.violations(vault, body, heads=HEADS)]
+                or not body.endswith("\n") or (_span(new_body) or (None,))[0] != start):
             for it in items:
                 if it["action"] == "line":
                     it.update(action="hold", reason="근거 절을 본문을 바꾸지 않고 노드 끝에 달 수 없다")
@@ -216,7 +218,7 @@ def _change(vault: Vault, path: Path, n, items: list[dict]) -> dict:
 def plan(vault: Vault) -> dict:
     """노드마다 옮길 항목과 새 바이트 — 쓰지 않는다. 통치 문서는 근거 절 검증기의 대상이 아니므로
     빠진다(validate.evidence_section_report와 같다)."""
-    idx, records = graph.Index(vault), raw.Records(vault)
+    idx, records = graph.Index(vault), raw.Records(vault, legacy=True)
     found = []
     for _name_, (path, kind) in sorted(idx.nodes.items()):
         if kind[0] != "governance":
@@ -279,17 +281,6 @@ def _manifest(p: dict, day: str) -> str:
     return "\n".join(out)
 
 
-def preview(vault: Vault) -> dict:
-    """계획만 낸다 — 전수 목록은 이 기기의 `.osk/`에 쓰고, 대장과 노드는 건드리지 않는다."""
-    p = plan(vault)
-    preview_path(vault).parent.mkdir(parents=True, exist_ok=True)
-    preview_path(vault).write_text(_manifest(p, core.now_kst()[:10]), encoding="utf-8")
-    holds = [{"path": n["path"], "entry": it["entry"], "reason": it["reason"]}
-             for n in p["nodes"] for it in n["items"] if it["action"] == "hold"]
-    return {"ok": True, "nodes": sum(1 for n in p["nodes"] if n["new"]), **p["counts"],
-            "protected_regions": p["regions"], "holds": holds, "plan": posix_rel(preview_path(vault), vault.root)}
-
-
 def _confirmed(planned: list[tuple[str, str]], expect) -> None:
     """잠금 안에서 다시 세운 계획의 (경로, 원본 해시)가 모두 확인받은 대상(`osk doctor --migrate`의
     `[[경로, 해시], …]`)에 있어야 쓴다 — 확인받지 않은 노드도, 확인 뒤 바뀐 노드도 아무것도 쓰기 전에 새
@@ -341,12 +332,6 @@ def apply(vault: Vault, expect=None) -> dict:
             "after": {n["path"]: sha256_bytes(n["new"]) for n in p["nodes"] if n["new"] is not None}}
 
 
-def pending(vault: Vault) -> int:
-    """옮길 노드 수 — `osk doctor`의 점검(읽기만). 보류만 남은 노드는 세지 않는다 — 세면 doctor가
-    영구히 경고하고 `--migrate`마다 빈 전수 목록이 생긴다. 계획은 남은 항목에만 비싸다."""
-    return sum(1 for n in plan(vault)["nodes"] if n["new"])
-
-
 # ── v5.6: 관측 절 제목 `## 근거` → `# 관측` (헌법 제8조 6항, Mechanism §4-1 1항) ──
 HEADING_RULE = "관측 절 제목 `## 근거` → `# 관측` (v5.6 — 헌법 제8조 6항)"
 _OLD_HEAD = re.compile(r"^ {0,3}##[ \t]+" + rechecks.EVIDENCE + r"[ \t#]*(\r?)$")
@@ -385,7 +370,7 @@ def heading_plan(vault: Vault) -> list[dict]:
             body = data[off:].decode("utf-8")
         except UnicodeDecodeError:
             continue
-        span = rechecks.evidence_span(body)
+        span = _span(body)
         end = body.find("\n", span[0]) if span else -1
         m = _OLD_HEAD.match(body[span[0]:end if end >= 0 else len(body)]) if span else None
         if m is None:
@@ -396,8 +381,8 @@ def heading_plan(vault: Vault) -> list[dict]:
         item = {"path": posix_rel(path, vault.root), "before": sha256_bytes(data), "new": new}
         moved = sorted(h for h in cited.get(idx.node(path).id, ())
                        if rechecks.heading_range(data, h) != rechecks.heading_range(new, h))
-        if ((rechecks.evidence_span(new_body) or (None,))[0] != span[0]
-                or rechecks.state(new) != rechecks.state(data)):
+        if ((_span(new_body) or (None,))[0] != span[0]
+                or rechecks.state(new) != rechecks.state(data, HEADS)):
             item.update(new=None, reason="바꾸면 관측 절로 읽히지 않는다 — 본문 맨 앞의 `# 관측`은 노드 제목이다")
         elif moved:
             item.update(new=None, reason="제목으로 참조된다(" + ", ".join(f"`#{h}`" for h in moved)
@@ -460,11 +445,11 @@ def _collect_round_refs(idx, records: raw.Records) -> tuple[list[tuple], dict[Pa
             node_id = idx.node(path).id
         except (OSError, UnicodeDecodeError, ValueError):
             continue
-        span = rechecks.evidence_span(body)
+        span = _span(body)
         if span is None:
             continue
         has_round = False
-        for m in evidence.lines(body):
+        for m in evidence.lines(body, HEADS):
             coord = m.group(2)
             rm = raw.ROUND.match(coord) if evidence.kind(coord) == "round" else None
             if rm is None:
@@ -569,8 +554,8 @@ def _rewrite_node_dates(vault: Vault, path: Path, node_id: str, data: bytes, off
     new = data[:off] + new_body.encode("utf-8")
     item = {"path": posix_rel(path, vault.root), "id": node_id,
             "before": sha256_bytes(data), "new": new, "changes": changes}
-    if ((rechecks.evidence_span(new_body) or (None,))[0] != span[0]
-            or rechecks.state(new) != rechecks.state(data)):
+    if ((_span(new_body) or (None,))[0] != span[0]
+            or rechecks.state(new, HEADS) != rechecks.state(data, HEADS)):
         item.update(new=None, reason="날짜를 바꾼 뒤 관측 절 경계나 관련 상태가 달라진다")
     return item
 
@@ -593,7 +578,7 @@ def date_plan(vault: Vault) -> list[dict]:
     """원본 턴의 날과 어긋난 관측 줄이 있는 노드와 바꾼 바이트 — 쓰지 않는다(#442).
     관측 줄의 날짜 토큰만 제자리에서 바꾸고 frontmatter·수정시간·관련 상태는 그대로 두므로
     재검토 후보가 생기지 않는다. 전사가 이 기기에 없어 턴 날짜를 모르는 줄은 건드리지 않는다."""
-    idx, records = graph.Index(vault), raw.Records(vault)
+    idx, records = graph.Index(vault), raw.Records(vault, legacy=True)
     candidates, by_file = _collect_round_refs(idx, records)
     if not by_file:
         return []
@@ -727,7 +712,7 @@ def _dedup_node(vault: Vault, path: Path, node_id: str, records: raw.Records) ->
         body = data[off:].decode("utf-8")
     except (OSError, UnicodeDecodeError, ValueError):
         return None
-    span = rechecks.evidence_span(body)
+    span = _span(body)
     if span is None:
         return None
     head, section = body[:span[0]], body[span[0]:]
@@ -748,8 +733,8 @@ def _dedup_node(vault: Vault, path: Path, node_id: str, records: raw.Records) ->
     new = data[:off] + new_body.encode("utf-8")
     item = {"path": posix_rel(path, vault.root), "id": node_id,
             "before": sha256_bytes(data), "new": new, "actions": actions}
-    if ((rechecks.evidence_span(new_body) or (None,))[0] != span[0]
-            or rechecks.state(new) != rechecks.state(data)):
+    if ((_span(new_body) or (None,))[0] != span[0]
+            or rechecks.state(new, HEADS) != rechecks.state(data, HEADS)):
         item.update(new=None, reason="중복 줄을 정리한 뒤 관측 절 경계나 관련 상태가 달라진다")
     return item
 
@@ -757,7 +742,7 @@ def _dedup_node(vault: Vault, path: Path, node_id: str, records: raw.Records) ->
 def dedup_plan(vault: Vault) -> list[dict]:
     """서로 다른 포크 기록이 같은 Claude `(UUID, user_sha256)`를 가리키는 관측 줄이 겹친 노드 목록(#442).
     같은 기록의 복수 관측은 건드리지 않으며, 내용이 다른 줄은 삭제하지 않고 좌표만 정본 기록으로 통일한다."""
-    idx, records = graph.Index(vault), raw.Records(vault)
+    idx, records = graph.Index(vault), raw.Records(vault, legacy=True)
     items = []
     for _name_, (path, kind) in sorted(idx.nodes.items()):
         if kind[0] == "governance":
