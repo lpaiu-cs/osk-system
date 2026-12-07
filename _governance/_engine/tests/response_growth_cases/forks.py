@@ -1023,10 +1023,11 @@ class ForkCases:
                 assert bad_res == {'ok': False, 'violations': [
                     '<permission_mode:always-proceed>', 'search_web', 'invoke_subagent', 'read_file', 'call_mcp_tool:evil-mcp']}, bad_res
 
-            # 3. Version gate, capability flag gate, and fail-closed missing-model routing.
+            # 3. Version floor (no upper bound), capability flag gate, and fail-closed missing-model routing.
             ag = harness.get('antigravity')
-            ver_parts = ag.fork_verified.split('.')
-            newer_ver = f'{ver_parts[0]}.{ver_parts[1]}.{int(ver_parts[2]) + 1}'
+            ok_ver = ag.fork_min_version
+            ver_parts = ok_ver.split('.')
+            newer_ver = f'{ver_parts[0]}.{int(ver_parts[1]) + 1}.0'
             older_ver = '1.5.12'
             folder = str(VAULT.root)
             def agy_query(ver, help_text='--settings --input-format --disable-slash-commands'):
@@ -1035,7 +1036,7 @@ class ForkCases:
                     return SimpleNamespace(returncode=0, stdout=txt, stderr='')
                 return _q
 
-            with patch.object(worker_preflight.subprocess, 'run', side_effect=agy_query(ag.fork_verified)):
+            with patch.object(worker_preflight.subprocess, 'run', side_effect=agy_query(ok_ver)):
                 worker_preflight.preflight(VAULT, {'harness': 'antigravity', 'cwd': folder,
                                                    'model': 'gemini-4-neon-high', 'finals': ['0']}, sys.executable, {})
                 # Before any final answer (`finals=[]`, `require_version=False`), missing model still passes probe.
@@ -1049,16 +1050,19 @@ class ForkCases:
                     assert 'actual source model is unavailable' in str(exc), exc
                 else:
                     raise AssertionError('missing Antigravity model passed preflight with finals')
-            for bad_ver, needle in ((older_ver, 'older than minimum contained'), (newer_ver, 'newer than fork-verified')):
-                with patch.object(worker_preflight.subprocess, 'run', side_effect=agy_query(bad_ver)):
-                    try:
-                        worker_preflight.preflight(VAULT, {'harness': 'antigravity', 'cwd': folder,
-                                                           'model': 'gemini-4-neon-high'}, sys.executable, {})
-                    except ValueError as exc:
-                        assert needle in str(exc), exc
-                    else:
-                        raise AssertionError(f'bad agy version {bad_ver} passed preflight')
-            with patch.object(worker_preflight.subprocess, 'run', side_effect=agy_query(ag.fork_verified, '--output-format')):
+            # An agy newer than any version checked here still forks — containment is the gate and the audit.
+            with patch.object(worker_preflight.subprocess, 'run', side_effect=agy_query(newer_ver)):
+                worker_preflight.preflight(VAULT, {'harness': 'antigravity', 'cwd': folder,
+                                                   'model': 'gemini-4-neon-high'}, sys.executable, {})
+            with patch.object(worker_preflight.subprocess, 'run', side_effect=agy_query(older_ver)):
+                try:
+                    worker_preflight.preflight(VAULT, {'harness': 'antigravity', 'cwd': folder,
+                                                       'model': 'gemini-4-neon-high'}, sys.executable, {})
+                except ValueError as exc:
+                    assert 'older than minimum contained' in str(exc), exc
+                else:
+                    raise AssertionError(f'agy {older_ver} below the containment floor passed preflight')
+            with patch.object(worker_preflight.subprocess, 'run', side_effect=agy_query(ok_ver, '--output-format')):
                 try:
                     worker_preflight.preflight(VAULT, {'harness': 'antigravity', 'cwd': folder,
                                                        'model': 'gemini-4-neon-high'}, sys.executable, {})
@@ -1123,7 +1127,7 @@ class ForkCases:
                 json.dumps({'step_index': 1, 'source': 'MODEL', 'type': 'PLANNER_RESPONSE', 'status': 'DONE',
                             'content': 'yo'}) + chr(10),
                 encoding='utf-8')
-            with patch.object(worker_preflight.subprocess, 'run', side_effect=agy_query(ag.fork_verified)):
+            with patch.object(worker_preflight.subprocess, 'run', side_effect=agy_query(ok_ver)):
                 nm_verdict = rg.probe(VAULT, {'harness': 'antigravity', 'session_id': 'ag-nomodel',
                                               'cwd': folder, 'transcript_path': str(nomodel_tx)})
             assert nm_verdict['mode'] == 'foreground' and 'actual source model is unavailable' in nm_verdict['reason'], nm_verdict
@@ -1144,7 +1148,7 @@ class ForkCases:
                 return None, 0, None
 
             with patch.dict(os.environ, env_home), \\
-                    patch.object(worker_preflight.subprocess, 'run', side_effect=agy_query(ag.fork_verified)), \\
+                    patch.object(worker_preflight.subprocess, 'run', side_effect=agy_query(ok_ver)), \\
                     patch.object(growth, '_launch', side_effect=fake_ag_launch):
                 res = rg.run(VAULT, source, job, sys.executable)
             assert not res['ok'] and res.get('final_reviews', {}).get('state') == 'rejected', res
@@ -1211,7 +1215,7 @@ class ForkCases:
             assert worker_preflight.containment_breach(VAULT, 'claude') is not None
             assert worker_preflight.containment_breach(VAULT, 'codex') is not None
             # 6d) fork doctor --harness antigravity reports Gemini/containment endpoint, not ANTHROPIC_BASE_URL.
-            with patch.object(worker_preflight.subprocess, 'run', side_effect=agy_query(ag.fork_verified)):
+            with patch.object(worker_preflight.subprocess, 'run', side_effect=agy_query(ok_ver)):
                 doc = rg.doctor(VAULT, 'antigravity')
             assert 'ANTHROPIC_BASE_URL' not in doc['endpoint'] and 'GEMINI_API_KEY' in doc['endpoint'], doc
             # 6e) OSK_GROWTH_WORKER=1 emits `{}` for Antigravity hook payloads only (not ambient env alone).

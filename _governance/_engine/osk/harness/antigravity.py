@@ -42,8 +42,7 @@ class Antigravity(Adapter):
     fork = True             # v6.2: `agy` CLI로 백그라운드 대화 검토 지원 (KV 캐시 승계 없음)
     fork_inherits_context = False
     fork_cli = "agy"
-    fork_min_version = "1.5.13"
-    fork_verified = "1.5.21"
+    fork_min_version = "1.5.13"     # 봉쇄 플래그가 있는 가장 낮은 agy — 상한은 두지 않는다(v6.2.5)
     verified = "2.36.0"
     guide = "Ab"            # 안내서 '선택: Antigravity 연결'
     reload = "Antigravity는 훅을 턴마다 다시 읽는다 — 새 대화에서 확인한다"

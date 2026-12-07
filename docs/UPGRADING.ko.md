@@ -100,6 +100,14 @@ python _governance/_engine/scripts/setup.py doctor --repair
 거부 문구가 어떻게 적어야 하는지 알려 준다. 노트에 이미 있던 위반은 그 노트의 편집을 막지 않는다.
 해석되지 않는 좌표는 지금처럼 저장하고 검토에 보고한다. 옮길 자료는 없다.
 
+### v6.2.5
+
+최신 `agy` CLI에서 Antigravity 백그라운드 대화 검토가 다시 돈다. v6.2.0부터는 설정한 `agy`가 고정한
+`1.5.21`보다 새로우면 fork를 거부해, 모든 Antigravity 대화가 세션 안 9·15턴 검토로 물러나 있었다.
+v6.2.3에서 Claude Code의 상한을 없앨 때(#470) 이 상한은 남아 있었다. 이제 없앴다. 하한 `1.5.13`과 필수
+봉쇄 플래그(`--settings`·`--input-format`·`--disable-slash-commands`) 검사, 세션 전용 `--settings` 거부,
+격리 폴더의 `PreToolUse` 관문, fork 도구 감사는 그대로다. 옮길 자료는 없다.
+
 ## v6.0에서 v6.1로
 
 v6.1.0은 응답과 뒤에서 도는 검토가 쓰는 양을 줄인 판이다([계획과 잰 수](v6.1-milestones.md)). 옮길 자료는 없다.

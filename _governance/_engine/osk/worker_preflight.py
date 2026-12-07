@@ -508,9 +508,11 @@ def _check_antigravity_version(version, check_verified: bool) -> None:
     if adapters.newer(ag.fork_min_version, actual):
         raise ValueError(
             f'Antigravity CLI {actual} is older than minimum contained {ag.fork_min_version}; use in-session review')
-    if adapters.newer(actual, ag.fork_verified):
-        raise ValueError(
-            f'Antigravity CLI {actual} is newer than fork-verified {ag.fork_verified}; use in-session review')
+    # No upper version bound, as with Claude Code (#470): a pinned `1.5.21` turned every agy fork
+    # off once agy moved on (1.5.25 by 12-07). Containment does not rest on the version — the
+    # session `--settings` deny, the isolated `PreToolUse` gate (`agy_fork_gate.py`), the required
+    # flags checked in `_preflight_antigravity`, and `audit_antigravity_fork`, which fails closed
+    # on any non-OSK tool and records a harness-wide breach.
 
 
 def _preflight_antigravity(source: dict, executable: str, cwd: str, env: dict,
