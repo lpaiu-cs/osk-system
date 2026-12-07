@@ -532,6 +532,27 @@ def _check_cmd(vault: Vault, a) -> None:
     print(json.dumps(authority.check(vault, a.action), ensure_ascii=False, indent=2))
 
 
+def _case_cmd(vault: Vault, a) -> None:
+    """사건부 (헌법 제12조) — 목록은 누구나, 각하·입건·판결은 사용자 전속이라 대화형 확인을 받는다."""
+    from . import cases
+    if a.case_cmd == "list":
+        _emit(cases.listing(vault))
+        return
+    if a.case_cmd == "dismiss":
+        _confirm(f"충돌 후보 {a.rid}를 각하합니까? 사건이 되지 않고 같은 근거로는 다시 상정되지 않습니다. [y/N] ")
+        act = lambda: cases.dismiss(vault, a.rid, a.reason)
+    elif a.case_cmd == "docket":
+        _confirm(f"충돌 후보 {a.rid}를 입건합니까? 사건 기록을 만들고 당사자 노드에 conflicts 표지를 답니다. [y/N] ")
+        act = lambda: cases.docket(vault, a.rid)
+    else:
+        _confirm(f"{a.case_no}를 {a.verdict}(으)로 판결합니까? 판결은 판례로 남고 바꾸지 않습니다. [y/N] ")
+        act = lambda: cases.adjudicate(vault, a.case_no, a.verdict, a.text)
+    try:
+        _emit(act())
+    except (write.WriteError, StaleEngineError, OSError) as e:
+        _refuse(getattr(e, "violations", None) or [str(e)], getattr(e, "extra", None))
+
+
 def _protect_cmd(vault: Vault, a) -> None:
     st = approvals.state(vault, a.region)
     print(f"보호영역 지정: {a.region}\n현재 상태: {st}")
@@ -647,6 +668,7 @@ _COMMANDS = {
     "fork": _fork_cmd, "doctor": _doctor_cmd, "sm": _sm_cmd, "routing": _routing_cmd, "roots": _roots_cmd,
     "evidence": _evidence_cmd, "tidy": _tidy_cmd,
     "protect": _protect_cmd, "unprotect": _unprotect_cmd, "approve": _approve_cmd, "revert": _revert_cmd,
+    "case": _case_cmd,
     "store-reconcile": _store_reconcile_cmd,
 }
 

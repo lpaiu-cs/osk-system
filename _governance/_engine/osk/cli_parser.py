@@ -188,9 +188,24 @@ def _evidence(sub) -> None:
     q.add_argument("--apply", action="store_true", help="계획대로 옮기고 이행 기록을 남긴다")
 
 
+def _case(sub) -> None:
+    p = sub.add_parser("case", help="사건부 — 충돌 후보의 각하·입건과 판결 (헌법 제12조)")
+    cs = p.add_subparsers(dest="case_cmd", required=True)
+    cs.add_parser("list", help="심의를 기다리는 충돌 후보와 열린 사건")
+    q = cs.add_parser("dismiss", help="[사용자 전속] 충돌 후보 각하")
+    q.add_argument("rid", help="후보의 rid 또는 그 유일한 앞부분")
+    q.add_argument("--reason", default="")
+    q = cs.add_parser("docket", help="[사용자 전속] 충돌 후보 입건 — 사건번호·사건 기록·당사자 표지")
+    q.add_argument("rid", help="후보의 rid 또는 그 유일한 앞부분")
+    q = cs.add_parser("adjudicate", help="[사용자 전속] 사건 판결 — 기각·수정·존치를 당사자에 적용")
+    q.add_argument("case_no", help="CASE-<연도>-<일련>")
+    q.add_argument("verdict", choices=("기각", "수정", "존치"))
+    q.add_argument("--text", default="", help="판결문 — 수정 판결은 무엇을 고쳤는지 적는다")
+
+
 _HELP_EPILOG = """명령 계층 (모든 하위 명령은 그대로 유지됩니다):
   일상 핵심:      doctor, status, search, view, search-index, validate, rechecks, rename, update
-  보호·통치:      protect, unprotect, approve, revert, validators, roots, routing, check
+  보호·통치:      protect, unprotect, approve, revert, case, validators, roots, routing, check
   작업·자동화:    tidy, growth, organization, integration, fork, sm
   이행·유지보수:  raw migrate, evidence migrate, store-reconcile, release
 """
@@ -249,6 +264,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("region"); p.add_argument("--reason", default="")
     p = sub.add_parser("revert", help="[사용자 전속] 변경집합 반려(원상 복원)")
     p.add_argument("region"); p.add_argument("--reason", default="")
+    _case(sub)
     p = sub.add_parser("store-reconcile",
                        help="내용 주소 저장소를 파일 이름 기준으로 판독·이행")
     p.add_argument("--apply", action="store_true",

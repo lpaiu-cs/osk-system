@@ -31,7 +31,7 @@ from mcp.server.fastmcp import FastMCP  # noqa: E402
 # 모듈 전역의 `search`를 재결속하면 `search.Searcher`가 죽는다(7차 치명).
 # 서버가 뜬 뒤에 디스크에서 새로 읽는 엔진 모듈이 늘면 안 된다 — 도는 프로세스는 뜬 시각의 코드를
 # 쥔다(`osk.epoch`). 그래서 쓰는 모듈은 함수 안이 아니라 여기서 읽는다. 구조 시험의 `late_loads`가 지킨다.
-from osk import (contract, distillation, epoch, graph, health_check, organization, prose, raw, rechecks,  # noqa: E402
+from osk import (cases, contract, distillation, epoch, graph, health_check, organization, prose, raw, rechecks,  # noqa: E402
                  update_check, validate, write, cluster_gate, node_checks, node_moves, nodefile,
                  conversation_cite, placement)
 from osk.harness import runs as hook_runs  # noqa: E402
@@ -479,6 +479,15 @@ def _hook_sections(session: str, include) -> dict:
     return out
 
 
+def _case_candidates() -> dict:
+    """심의를 기다리는 충돌 후보의 수 — 처분은 사용자 전속이라 수만 싣는다(헌법 제12조 2항)."""
+    try:
+        n = cases.pending_count(_vault())
+    except (OSError, ValueError):   # 격리: 대장 판독 실패는 조망을 막지 않는다 — 검증기가 대장을 따로 본다
+        return {}
+    return {"case_candidates": n} if n else {}
+
+
 @mcp.tool()
 def overview(session: str | None = None, include: list[HookSection] | None = None) -> dict:
     """구조 조망. 첫 쓰기 전 1회(단순 조회는 search부터). clusters=허브 군집 경로(create_node.space),
@@ -491,6 +500,7 @@ def overview(session: str | None = None, include: list[HookSection] | None = Non
         "broken": sorted(getattr(idx, "broken", None) or {}),
         "nodes": len(idx.nodes),
         **_engine_state(),
+        **_case_candidates(),
     }
     try:
         # 재검토 요약은 노드 전수를 다시 읽는다 — 색인과 같은 지문에 묶어 그 색인에 접는다(#194).

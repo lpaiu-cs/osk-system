@@ -41,3 +41,4 @@
    - Broken Markdown files, ambiguous duplicate names/IDs, stale running engines, and unreadable scans are never silently guessed around — writes refuse with explicit violations, and reads/validators isolate and report them.
 7. **Conflict adjudication (`record_candidate` & cases).**
    - When an agent detects contradiction, duplication, competition, or delegation overlap between nodes, it records a candidate via `record_candidate` for human review rather than silently overwriting the other claim.
+   - The user disposes of candidates with the terminal-only `osk case` command: `dismiss` (no case, the same basis is never raised again), `docket` (case number, case file, `conflicts` markers on the parties), and `adjudicate` with one of three verdicts — dismissed and revised remove the markers, coexistence swaps them for mutual links between the parties. Pending candidates surface in the session-start notice and `overview`'s `case_candidates`.

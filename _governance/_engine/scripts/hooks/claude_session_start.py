@@ -784,6 +784,21 @@ def _sync_notice(vault, host=None) -> tuple[str, str]:
             f"전한다: {user} {how}"), ""
 
 
+def _case_notice(vault) -> str:
+    """충돌 심의 요청(헌법 제12조 2항, 시행령 §8 2항의 판정 후보 채널) — 처분을 기다리는 후보가 있을 때만.
+    각하·입건·판결은 사용자 전속이라 에이전트는 전하기만 한다."""
+    try:
+        from osk import cases
+        n = cases.pending_count(vault)
+    except (OSError, ValueError) as exc:
+        return f"[osk 사건부 판독 진단 — {type(exc).__name__}: {exc}; 본 작업은 계속한다.]"
+    if not n:
+        return ""
+    return (f"[osk 충돌 심의 요청 — 처분을 기다리는 충돌 후보 {n}건] 각하·입건·판결은 사용자 전속이다 — "
+            "사용자에게 한 줄로 전하고, 원하면 `osk case list`로 후보를 보인다. 처분 명령은 사용자가 "
+            "단말에서 직접 실행한다.")
+
+
 def _moc_block(vault, scope: str | None, key: str):
     """세션 시작 지식 지도(MOC) 블록(#437) — 주된 scope와 Domain 최상위 허브의 순수 상태 지형도.
     `keep=78`로 주된 `scope_memory`(95)·복구(90)·정돈(80) 아래, 보조 결속 기억(75) 위에 둔다."""
@@ -807,7 +822,8 @@ def _start_blocks(vault, env: dict, key: str, host, ident, captured: list, bindi
     sync = Block("sync", sync_text)
     health_text, health_shown = _health_notice(vault, host)
     health = Block("health", health_text, 40, label="vault 점검 알림(overview의 health)")
-    notices = [sync, notice, health]        # 두 갈래가 같은 알림을 싣는다
+    case = Block("case", _case_notice(vault), 40, label="충돌 심의 요청(overview의 case_candidates)")
+    notices = [sync, notice, health, case]  # 두 갈래가 같은 알림을 싣는다
     screen = "\n".join(s for s in (shown, sync_shown, health_shown) if s)
     scope = bindings["primary"]
     try:

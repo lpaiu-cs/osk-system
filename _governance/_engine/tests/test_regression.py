@@ -14,7 +14,7 @@ from pathlib import Path
 
 from regression.support import check, FAIL, _LEAK_BEFORE, MINI, PASS, REAL_TMP, ROOT, RUN_TMP, SKIP, _TMP
 from regression.ledger import (
-    test_anchor_no_order_fallback, test_conflict_candidates, test_conflicts_open_case_path, test_conflicts_semantics,
+    test_anchor_no_order_fallback, test_case_procedure, test_conflict_candidates, test_conflicts_open_case_path, test_conflicts_semantics,
     test_cycle_normalization, test_fingerprint_move, test_fork_failclosed_and_reseal,
     test_jsonl_readers_line_separators, test_ledger_corruption_resilience, test_ledger_damage_is_a_kind,
     test_ledger_read_waits_out_append_lock,
@@ -141,7 +141,7 @@ if __name__ == "__main__":
                test_write_routing, test_write_session_alias,
                test_write_candidate_basis,
                test_write_serialized, test_surface_smoke,
-               test_render_roundtrip, test_conflicts_open_case_path,
+               test_render_roundtrip, test_conflicts_open_case_path, test_case_procedure,
                test_routing_not_bricked, test_extra_field_preserved,
                test_alias_cycle_returns_input, test_candidate_needs_distinct,
                test_edge_target_normalization, test_update_no_change,

@@ -318,6 +318,7 @@ sh osk-cli.sh --help       # vault 루트의 런처 — 같은 것(Windows: .\os
 | `tidy list` / `tidy prompt` / `tidy settle` / `tidy discard` | 정돈 — 미처분 퇴출 항목의 목록·전용 세션 프롬프트·처분 기록, 경유 노드 폐기 (Mechanism §9-3 · Workbench 계약 §3, 아래) |
 | `protect` / `unprotect` | **사용자 전속** — 보호영역 지정·해제 |
 | `approve` / `revert` | **사용자 전속** — 변경집합 승인·반려 |
+| `case list` / `case dismiss` / `case docket` / `case adjudicate` | 사건부 — 심의를 기다리는 충돌 후보와 열린 사건의 목록, 후보의 각하·입건, 사건의 판결(기각·수정·존치). 목록 밖은 **사용자 전속** — 단말 확인을 거친다 (헌법 제12조 · 시행령 §9 · Mechanism §4) |
 | `store-reconcile` | 내용 주소 저장소를 파일 이름 기준으로 판독·이행 (EOL 이행) |
 | `update` / `release` | 갱신 / 릴리스 선언 — 인자를 그대로 위임한다 |
 
@@ -337,6 +338,14 @@ sh osk-cli.sh --help       # vault 루트의 런처 — 같은 것(Windows: .\os
 물리적으로 지킨다(Mechanism §6-2 2항). 이 명령들은 대화형 단말을 요구하며,
 표준입력이 단말이 아니면 묻지 않고 중단한다 — 파이프로 무인 승인이 성립하지
 않게 한다.
+
+사건부의 처분(`case dismiss`·`case docket`·`case adjudicate`)도 같은 이유로 MCP에 없고
+대화형 단말을 요구한다. 에이전트가 할 수 있는 것은 충돌 후보의 상정(`record_candidate`)과,
+처분을 기다리는 후보가 있을 때 세션 시작 안내와 `overview`의 `case_candidates`를 사용자에게
+전하는 것까지다. 입건은 사건 기록(`_ledger/case/CASE-<연도>-<일련>.md`)을 만들고 당사자
+노드에 `conflicts` 표지를 단다. 판결의 기각·수정은 표지를 떼고, 존치는 표지를 상대 당사자로
+서로 치환한다. 수정 판결의 변경은 판결 전에 평소의 쓰기로 노드에 반영하고, 판결문(`--text`)에
+무엇을 고쳤는지 적는다.
 
 `check`는 적용 봉투를 기계로 평가할 수 있기 전까지 **언제나 보류를 낸다**. 강제할
 수 없는 것을 강제한 척하지 않는다.

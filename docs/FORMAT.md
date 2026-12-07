@@ -552,15 +552,18 @@ bounded by `moves_seen` (section 4.2), as one chain:
 
 | Field | Value |
 |---|---|
-| `kind` | `candidate`, or `dismiss` (appended by the user) |
+| `kind` | `candidate` (appended by `record_candidate`), or `dismiss` / `docket` (appended by the user's `osk case`) |
 | `basis` | `sha256:` of the UTF-8 string `v1\|<type>\|<id>@<file hash>,…`, one entry per party, sorted |
 | `basis_version` | `1` |
 | `type` | `contradiction`, `duplication`, `competition` or `delegation-overlap` |
 | `nodes` | the party ids, sorted |
 | `reason` | opt. text |
+| `case_no` | `docket` only: the case number given |
 
 A record with the same `basis` and `basis_version` already in the ledger
-suppresses a repeat. When a party's file changes, its hash, and so the basis,
+suppresses a repeat. Each basis has at most one candidate and one
+disposition (`dismiss` or `docket`). The ledger is the record of the
+disposition; the case file and the party markers apply it. When a party's file changes, its hash, and so the basis,
 changes too (Mechanism §4 2).
 
 Case files are `case/CASE-<year>-<n>.md` (Mechanism §4 4). A case file starts
@@ -571,6 +574,14 @@ fields are `case_no` (equal to the file name), `status` (`docketed` or
 `수정`, `존치`, or null), `verdict_at`, `applied` and `schema_version`. A case
 file that contains `pre_sign` keeps it. Links inside a case file are for
 display only (Mechanism §4 5).
+
+`osk case docket` writes new case files with `schema_version: 2` and no
+`pre_sign`, lists and nulls in JSON flow style, and a body with the parties as
+links, the basis and the course of review. `osk case adjudicate` closes the
+header, adds `- <time> 판결: <verdict>` and a `## 판결` section with the
+judgment text, then applies the verdict to the parties: `기각` and `수정`
+remove the case marker, `존치` replaces it with links to the other parties
+(Mechanism §4 6).
 
 ### 4.6 Evictions
 
