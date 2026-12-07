@@ -15,7 +15,7 @@ def ledger_path(vault: Vault) -> Path:
     return vault.ledger / "growth.jsonl"
 
 
-QUEUES = ("candidates", "scope_jobs", "organization_jobs", "eviction_jobs", "recheck_jobs")
+QUEUES = ("candidates", "scope_jobs", "organization_jobs", "eviction_jobs", "recheck_claim_jobs", "recheck_jobs")
 
 
 # 실패가 아니라 대기다(#173): 다른 실행이 잠금을 쥐었거나(`busy`) 한도에 막혔다(`limited`).
@@ -113,9 +113,12 @@ def _rechecks_done(plan: dict, result: dict | None, rows: list[dict]) -> bool:
         return False
     deferred = {r.get("key") for r in rows if r.get("kind") == "recheck_review"
                 and r.get("manifest") == plan["rid"] and r.get("outcome") == "deferred"}
+    claim_outcomes = result.get("recheck_claim_outcomes") or {}
+    claims_ok = all((claim_outcomes.get(j["key"]) or {}).get("status") == "complete"
+                    for j in plan.get("recheck_claim_jobs", []))
     outcomes = result.get("recheck_outcomes") or {}
-    return all((outcomes.get(j["key"]) or {}).get("status") == "complete" or j["key"] in deferred
-               for j in plan.get("recheck_jobs", []))
+    return claims_ok and all((outcomes.get(j["key"]) or {}).get("status") == "complete" or j["key"] in deferred
+                             for j in plan.get("recheck_jobs", []))
 
 
 def daily_active(vault: Vault, days: int = 3, rows: list[dict] | None = None) -> bool:

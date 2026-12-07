@@ -1895,3 +1895,194 @@ class RecheckCases:
                 response_growth.after_hook(VAULT, {'session': 'k'})
             assert refreshed.called
         """)
+
+    def test_recheck_thesis_gate_unchanged_closes_all_citing_pairs_without_recheck(self):
+        self.check_case("""
+            import subprocess
+            from osk import growth_status, rechecks
+            def git(*args):
+                r = subprocess.run(['git', '-C', str(VAULT.root), *args], capture_output=True, text=True)
+                assert r.returncode == 0, r.stderr
+            git('init')
+            git('config', 'user.email', 'test@example.com')
+            git('config', 'user.name', 'Test')
+            obs = '- 2026-10-05 · `c38d8ef2#1` · 지지 — initial support'
+            node('A', body='Claim A holds under condition X.\\n\\n# 관측\\n\\n' + obs)
+            for title in ('B', 'C'):
+                assert write.create_node(VAULT, title, title, f'{title} relies on A.', 'gpt-6-astra',
+                                         space='00_Scope/W1', edges={'derived-from': 'A'})['ok']
+            git('add', '-A')
+            git('commit', '-m', 'base')
+            # Edit both body (wording detail) and observation section — claim diff must exclude `# 관측`.
+            write.update_node(VAULT, 'A', old_text='condition X.', new_text='condition X (clarified).')
+            write.update_node(VAULT, 'A', old_text=obs, new_text=obs + '\\n- 2026-10-06 · `c38d8ef2#2` · 지지 — extra obs')
+            assert not rechecks.candidates(VAULT, graph.Index(VAULT))[0], 'unjudged target must wait for thesis gate'
+            claims, pending = rechecks.claim_candidates(VAULT, graph.Index(VAULT))
+            assert not pending and len(claims) == 1, (claims, pending)
+            cj = claims[0]
+            assert cj['pair_count'] == 2 and cj['citing_nodes'] == ['B', 'C'], cj
+            assert 'condition X (clarified).' in cj['change']['diff'] and 'extra obs' not in cj['change']['diff'], cj
+            rep = rechecks.report(VAULT, graph.Index(VAULT))
+            assert rep['count'] == 0 and rep['claim_pending'] == {'targets': 1, 'pairs': 2}, rep
+            # Session-start hook reports pending thesis-gate count separately.
+            sys.path.insert(0, str(Path(growth.__file__).resolve().parents[1] / 'scripts/hooks'))
+            import claude_session_start as hook
+            note = hook._recheck_note(VAULT, rechecks)
+            assert '논지 판정 대기 대상 1건(쌍 2개)' in note, note
+            # Stop fork must NOT pick up claim jobs or unjudged citing pairs.
+            planned_fork = {'candidates': [], 'scope_jobs': [], 'organization_jobs': []}
+            write.bind_session(VAULT, 'proj-fork', 'W1')
+            growth._fork_scope(VAULT, {'session': 'proj-fork'}, planned_fork, 3)
+            assert not planned_fork.get('recheck_claim_jobs') and not planned_fork['recheck_jobs'], planned_fork
+            # Daily growth run judges the claim as unchanged via osk_reviews.recheck_claim.
+            claim_worker = (
+                "import json, sys; "
+                "text = sys.stdin.read(); "
+                "assert 'For recheck_claim_jobs' in text and 'recheck_claim' in text; "
+                "plan = json.loads(text.rsplit('Finish once every selected candidate has a disposition.' + chr(10), 1)[1]); "
+                "assert len(plan['recheck_claim_jobs']) == 1 and not plan['recheck_jobs'], plan; "
+                "cj = plan['recheck_claim_jobs'][0]; "
+                "pkt = {'osk_reviews': {'manifest': plan['manifest'], 'domain': [], 'scope': [], "
+                "'recheck_claim': [{'key': cj['key'], 'result': 'unchanged', 'reason': 'Clarified wording only.'}]}}; "
+                "print(json.dumps(pkt))"
+            )
+            res = growth.run(VAULT, [sys.executable, '-B', '-c', claim_worker], limit=3, queues=('recheck_claim_jobs', 'recheck_jobs'))
+            assert res['ok'] and res['recheck_claim_outcomes'][cj['key']]['status'] == 'complete', res
+            # Lean growth.jsonl omits diff payload from persisted recheck_claim_jobs (#319).
+            saved_plan = [r for r in growth_ledger.ledger_records(VAULT) if r.get('kind') == 'plan'][-1]
+            assert 'change' not in saved_plan['recheck_claim_jobs'][0], saved_plan['recheck_claim_jobs']
+            # Both citing pairs are now complete with zero pair-level rechecks!
+            assert not rechecks.candidates(VAULT, graph.Index(VAULT))[0]
+            assert not rechecks.claim_candidates(VAULT, graph.Index(VAULT))[0]
+            assert not rechecks.report(VAULT, graph.Index(VAULT))
+            # Editing B later carries the claim-cleared pair forward cleanly without reopening A.
+            write.update_node(VAULT, 'B', old_text='B relies on A.', new_text='B still relies on A.')
+            assert not rechecks.candidates(VAULT, graph.Index(VAULT))[0]
+            assert not rechecks.claim_candidates(VAULT, graph.Index(VAULT))[0]
+            # Re-checkpointing the same claim is idempotent (no duplicate claim row).
+            claim_rows_before = [r for r in core.ledger_read(rechecks.ledger_path(VAULT)) if r.get('kind') == 'claim']
+            assert len(claim_rows_before) == 1
+            retry = growth_reviews.checkpoint(VAULT, {'osk_reviews': {'manifest': saved_plan['rid'], 'domain': [], 'scope': [],
+                'recheck_claim': [{'key': cj['key'], 'result': 'unchanged', 'reason': 'Clarified wording only.'}]}})
+            assert retry['ok'], retry
+            claim_rows_after = [r for r in core.ledger_read(rechecks.ledger_path(VAULT)) if r.get('kind') == 'claim']
+            assert len(claim_rows_after) == 1
+            # growth_status reports claim_unchanged history and 0 pending claims.
+            from datetime import datetime, timedelta, timezone
+            st = growth_status.report(VAULT, until=(datetime.now(timezone.utc) + timedelta(seconds=5)).isoformat())
+            assert st['recheck_history']['by_category'].get('claim_unchanged') == 1, st['recheck_history']
+            assert st['rechecks']['claim_pending_targets'] == 0 and st['rechecks']['claim_pending_pairs'] == 0, st['rechecks']
+        """)
+
+    def test_recheck_thesis_gate_changed_and_multi_device_conflict_propagate(self):
+        self.check_case("""
+            import subprocess
+            from osk import rechecks
+            def git(*args):
+                r = subprocess.run(['git', '-C', str(VAULT.root), *args], capture_output=True, text=True)
+                assert r.returncode == 0, r.stderr
+            git('init')
+            git('config', 'user.email', 'test@example.com')
+            git('config', 'user.name', 'Test')
+            node('A', body='Rule A applies to all hosts.')
+            for title in ('B', 'C'):
+                assert write.create_node(VAULT, title, title, f'{title} relies on A.', 'gpt-6-astra',
+                                         space='00_Scope/W1', edges={'derived-from': 'A'})['ok']
+            git('add', '-A')
+            git('commit', '-m', 's0')
+            idx = graph.Index(VAULT)
+            aid = idx.node(idx.locate('A')[0]).id
+            s0 = rechecks.state(idx.locate('A')[0].read_bytes())
+            # Edit A (s0 -> s1) and judge as changed -> B and C propagate to recheck_jobs.
+            write.update_node(VAULT, 'A', old_text='all hosts.', new_text='Linux hosts only.')
+            git('add', '-A')
+            git('commit', '-m', 's1')
+            s1 = rechecks.state(idx.locate('A')[0].read_bytes())
+            cj = rechecks.claim_candidates(VAULT, graph.Index(VAULT))[0][0]
+            rechecks.record_claim(VAULT, cj['target_key'], cj['from_states'], cj['target_state'],
+                                  'changed', 'Scope narrowed to Linux.')
+            assert not rechecks.claim_candidates(VAULT, graph.Index(VAULT))[0]
+            assert sorted(i['node'] for i in rechecks.candidates(VAULT, graph.Index(VAULT))[0]) == ['B', 'C']
+            # Close B and C at s1, then test chained unchanged (s1 -> s2 -> s3) and multi-device conflict.
+            write.update_node(VAULT, 'B', rechecked=['A'])
+            write.update_node(VAULT, 'C', rechecked=['A'])
+            write.update_node(VAULT, 'A', old_text='Linux hosts only.', new_text='Linux hosts only (note 1).')
+            git('add', '-A')
+            git('commit', '-m', 's2')
+            s2 = rechecks.state(idx.locate('A')[0].read_bytes())
+            rechecks.record_claim(VAULT, aid, [s1], s2, 'unchanged', 'Note 1 wording only.')
+            assert not rechecks.candidates(VAULT, graph.Index(VAULT))[0]
+            write.update_node(VAULT, 'A', old_text='note 1', new_text='note 2')
+            git('add', '-A')
+            git('commit', '-m', 's3')
+            s3 = rechecks.state(idx.locate('A')[0].read_bytes())
+            rechecks.record_claim(VAULT, aid, [s2], s3, 'unchanged', 'Note 2 wording only.')
+            assert not rechecks.candidates(VAULT, graph.Index(VAULT))[0], 'chained unchanged must stay complete'
+            # Multi-device conflict on s2 -> s3: another device judged changed -> changed wins conservatively.
+            rechecks.record_claim(VAULT, aid, [s2], s3, 'changed', 'Other device saw condition shift.')
+            assert sorted(i['node'] for i in rechecks.candidates(VAULT, graph.Index(VAULT))[0]) == ['B', 'C']
+            # Even if a third device wrote a direct s1 -> s3 unchanged, the s2 -> s3 changed path still wins.
+            rechecks.record_claim(VAULT, aid, [s1], s3, 'unchanged', 'Direct unchanged conflicts with changed hop.')
+            assert sorted(i['node'] for i in rechecks.candidates(VAULT, graph.Index(VAULT))[0]) == ['B', 'C']
+        """)
+
+    def test_recheck_thesis_gate_cumulative_diff_oversize_bypass_and_validation(self):
+        self.check_case("""
+            import subprocess
+            from osk import rechecks
+            def git(*args):
+                r = subprocess.run(['git', '-C', str(VAULT.root), *args], capture_output=True, text=True)
+                assert r.returncode == 0, r.stderr
+            git('init')
+            git('config', 'user.email', 'test@example.com')
+            git('config', 'user.name', 'Test')
+            node('A', body='## Spec\\nInitial spec rule.\\n\\n## Notes\\nBackground note.')
+            node('X', body='Target X initial claim.')
+            assert write.create_node(VAULT, 'B', 'B', 'B cites A Spec.', 'gpt-6-astra',
+                                     space='00_Scope/W1', edges={'derived-from': 'A#Spec'})['ok']
+            assert write.create_node(VAULT, 'Y', 'Y', 'Y cites X.', 'gpt-6-astra',
+                                     space='00_Scope/W1', edges={'derived-from': 'X'})['ok']
+            git('add', '-A')
+            git('commit', '-m', 'base')
+            # Editing outside #Spec creates neither claim nor recheck.
+            write.update_node(VAULT, 'A', old_text='Background note.', new_text='Background note revised.')
+            assert not rechecks.claim_candidates(VAULT, graph.Index(VAULT))[0]
+            assert not rechecks.candidates(VAULT, graph.Index(VAULT))[0]
+            # Cumulative diff across two edits to #Spec (s0 -> s1 -> s2) shows change from s0 to s2.
+            write.update_node(VAULT, 'A', old_text='Initial spec rule.', new_text='Mid spec rule.')
+            git('add', '-A')
+            git('commit', '-m', 'mid')
+            write.update_node(VAULT, 'A', old_text='Mid spec rule.', new_text='Final spec rule.')
+            claims = rechecks.claim_candidates(VAULT, graph.Index(VAULT))[0]
+            assert len(claims) == 1 and claims[0]['target_key'].endswith('#Spec'), claims
+            assert '-Initial spec rule.' in claims[0]['change']['diff'] and '+Final spec rule.' in claims[0]['change']['diff'], claims
+            # Oversize diff (>6,000 chars) on X bypasses thesis gate and goes straight to recheck_jobs!
+            huge = '\\n'.join(f'Detailed clause {i}: ' + ('x' * 70) for i in range(90))
+            write.update_node(VAULT, 'X', old_text='Target X initial claim.', new_text=huge)
+            assert [c['target_key'] for c in rechecks.claim_candidates(VAULT, graph.Index(VAULT))[0]] == [claims[0]['target_key']]
+            assert [i['node'] for i in rechecks.candidates(VAULT, graph.Index(VAULT))[0]] == ['Y']
+            # select_work orders recheck_claim_jobs ahead of recheck_jobs in work_order.
+            planned = growth_plan.plan(VAULT, 5)
+            planned['work_context'] = 'daily'
+            growth_plan.select_work(planned, 5, [])
+            order = [w['queue'] for w in planned['work_order'] if w['queue'] in ('recheck_claim_jobs', 'recheck_jobs')]
+            assert order == ['recheck_claim_jobs', 'recheck_jobs'], planned['work_order']
+            # Packet validation isolates malformed recheck_claim entries (invalid/non-string result, duplicate, unselected, extra field).
+            manifest = register({**planned, 'scope_jobs': []})
+            ck = planned['recheck_claim_jobs'][0]['key']
+            for bad in (
+                [{'key': ck, 'result': 'deferred', 'reason': 'bad enum'}],
+                [{'key': ck, 'result': ['changed'], 'reason': 'non-string result'}],
+                [{'key': ck, 'result': 'changed', 'reason': 'extra', 'proposal': 'nope'}],
+                [{'key': 'recheck_claim:unknown:deadbeef', 'result': 'changed', 'reason': 'unselected'}],
+                [{'key': ck, 'result': 'changed', 'reason': 'dup1'}, {'key': ck, 'result': 'unchanged', 'reason': 'dup2'}],
+            ):
+                out = growth_reviews.checkpoint(VAULT, {'osk_reviews': {'manifest': manifest['rid'], 'domain': [], 'scope': [],
+                                                                        'recheck_claim': bad}})
+                assert not out['ok'] and out['errors'], (bad, out)
+            # Heading-range unchanged claim clears B cleanly.
+            ok_out = growth_reviews.checkpoint(VAULT, {'osk_reviews': {'manifest': manifest['rid'], 'domain': [], 'scope': [],
+                'recheck_claim': [{'key': ck, 'result': 'unchanged', 'reason': 'Spec wording only.'}]}})
+            assert ok_out['ok'] and not rechecks.claim_candidates(VAULT, graph.Index(VAULT))[0], ok_out
+            assert [i['node'] for i in rechecks.candidates(VAULT, graph.Index(VAULT))[0]] == ['Y']
+        """)

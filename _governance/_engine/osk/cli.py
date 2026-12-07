@@ -440,8 +440,9 @@ def _validate_cmd(vault: Vault, a) -> None:
 def _rechecks_cmd(vault: Vault, a) -> None:
     from . import rechecks
     items, pending = rechecks.candidates(vault)
+    claims, _ = rechecks.claim_candidates(vault)
     _emit({"baseline_pending": pending, "count": len(items), "items": items,
-           "close": rechecks.CLOSE})
+           "claim_pending": claims, "close": rechecks.CLOSE})
 
 
 def _validators_cmd(vault: Vault, a) -> None:

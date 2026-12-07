@@ -15,7 +15,7 @@
   "boundary_excepts": 43,
   "isolated_excepts": 44,
   "oversize_functions": 94,
-  "excess_lines": 654,
+  "excess_lines": 648,
   "excess_branches": 756,
   "late_loads": 0
  },
@@ -207,7 +207,7 @@
    18
   ],
   "osk.growth_status:report": [
-   98,
+   92,
    8
   ],
   "osk.integration:_known_pending": [

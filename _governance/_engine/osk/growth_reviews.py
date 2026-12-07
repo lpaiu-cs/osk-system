@@ -170,7 +170,7 @@ def _fenced_packet(rows: list) -> dict | None:
     return packet if isinstance(packet, dict) and set(packet) == {"osk_reviews"} else None
 
 
-_QUEUES = ("domain", "scope", "organization", "eviction", "recheck")
+_QUEUES = ("domain", "scope", "organization", "eviction", "recheck_claim", "recheck")
 
 
 def _jobs(planned: dict, field: str) -> list[dict]:
@@ -351,8 +351,17 @@ def _check_recheck(entry, planned: dict, notes: list, ident) -> dict:
     return entry
 
 
+def _check_recheck_claim(entry, planned: dict, notes: list, ident) -> dict:
+    if not isinstance(entry, dict) or entry.get("result") not in ("unchanged", "changed"):
+        raise ValueError("a recheck_claim review result must be unchanged or changed")
+    _fields("recheck_claim", entry, {"key", "result", "reason"}, set())
+    if ident not in _by_key(planned, "recheck_claim_jobs"):
+        raise ValueError("unselected recheck_claim review")
+    return dict(entry)
+
+
 _ENTRY_CHECKS = {"domain": _check_domain, "scope": _check_scope, "organization": _check_organization,
-                 "eviction": _check_eviction, "recheck": _check_recheck}
+                 "eviction": _check_eviction, "recheck_claim": _check_recheck_claim, "recheck": _check_recheck}
 
 
 def _check_entry(queue: str, entry, planned: dict, notes: list) -> dict:
@@ -531,6 +540,20 @@ def _apply_recheck(vault: Vault, entries: list[dict], planned: dict, result: dic
             _failed(result, f"Recheck {key}", exc)
 
 
+def _apply_recheck_claim(vault: Vault, entries: list[dict], planned: dict, result: dict) -> None:
+    selected = _by_key(planned, "recheck_claim_jobs")
+    for entry in entries:
+        key = entry["key"]
+        try:
+            job = selected[key]
+            with core.mutation_lock(vault):
+                rechecks.record_claim(vault, job["target_key"], job["from_states"],
+                                      job["target_state"], entry["result"], entry["reason"])
+            result.setdefault("recheck_claim", {})[key] = "recorded"
+        except (ValueError, KeyError, OSError) as exc:
+            _failed(result, f"Recheck claim {key}", exc)
+
+
 def _apply_reviews(vault: Vault, reviews: dict, planned: dict) -> dict:
     result = {"state": "applied", "domain": {}, "scope": {}, "organization": {}, "eviction": {},
               "errors": list(reviews.get("errors", [])), "faults": [], "notes": list(reviews.get("notes", []))}
@@ -538,6 +561,7 @@ def _apply_reviews(vault: Vault, reviews: dict, planned: dict) -> dict:
     _apply_scope(vault, reviews.get("scope", []), planned, result)
     _apply_organization(vault, reviews.get("organization", []), planned, result)
     _apply_eviction(vault, reviews.get("eviction", []), planned, result)
+    _apply_recheck_claim(vault, reviews.get("recheck_claim", []), planned, result)
     _apply_recheck(vault, reviews.get("recheck", []), planned, result)
     if result["errors"]:
         result["state"] = "incomplete"
@@ -555,5 +579,7 @@ def needs_review(vault: Vault, planned: dict, rows: list[dict], idx: graph.Index
                    for j in _jobs(planned, "organization_jobs"))
             or any(growth_plan.eviction_status(vault, j, idx)["status"] != "complete"
                    for j in _jobs(planned, "eviction_jobs"))
+            or any(growth_plan.recheck_claim_status(vault, j, idx)["status"] != "complete"
+                   for j in _jobs(planned, "recheck_claim_jobs"))
             or any(growth_plan.recheck_status(vault, j, idx)["status"] != "complete"
                    for j in _jobs(planned, "recheck_jobs")))

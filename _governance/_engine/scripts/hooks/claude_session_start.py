@@ -678,32 +678,18 @@ def _daily_note(vault) -> str:
             "대화 검토와 재검토가 쌓인다. `osk growth status`로 확인한다. 본 작업은 계속한다.]")
 
 
-def _recheck_note(vault, rechecks) -> str:
-    """근거 재검토에서 본 세션이 알아야 할 것 — 사용자 검토를 기다리는 수정, 그리고
-    정기 실행이 없을 때 쌓이는 후보(그 처리는 대화 검토 fork가 이 scope 몫을 맡는다).
-    둘 다 없으면 아무것도 싣지 않는다."""
-    try:
-        from osk import growth_ledger
-        rows = growth_ledger.ledger_records(vault)
-        status = growth_ledger.daily_status(vault, rows=rows)
-        daily = status["active"]
-        if daily and not any(r.get("kind") == "recheck_review" for r in rows):
-            return ""
-        fn = rechecks.candidates
-        code = getattr(fn, "__code__", None)
-        kw = ({"growth_rows": rows}
-              if code and "growth_rows" in code.co_varnames[:code.co_argcount + code.co_kwonlyargcount] else {})
-        items, pending = fn(vault, **kw)
-    except Exception as exc:
-        return f"[osk 근거 재검토 판독 진단 — {type(exc).__name__}: {exc}]"
-    if pending:
-        return ""
+def _format_recheck_notes(items: list, claim_jobs: list, daily: bool, status: dict) -> str:
     held = sum("escalated" in i for i in items)
     notes = []
     if held:
         notes.append(f"[osk 근거 재검토 — 사용자 검토 대기 {held}건. 재검토로 고친 수정이 그 "
                      "노드를 인용한 노드들까지 고치게 만든다. overview의 rechecks.escalated에서 "
                      "수정안을 보고 정한다.]")
+    if claim_jobs:
+        claim_pairs = sum(j.get("pair_count", 0) for j in claim_jobs)
+        notes.append(f"[osk 근거 재검토 — 논지 판정 대기 대상 {len(claim_jobs)}건(쌍 {claim_pairs}개). "
+                     "다음 정기 실행이 주장이 바뀌었는지 먼저 판정한 뒤 필요한 쌍만 재검토한다. "
+                     "본 작업은 계속한다.]")
     if not daily and len(items) > held and status["ran"]:
         # 돌았지만 그날 재검토를 맡지 못했다 — 재검토 묶음이 차례를 받지 못했거나, 고른 재검토를
         # 판정하지 못했다(#301). '돌지 않았다'고 쓰면 매일 도는 실행을 다시 켜라는 안내가 된다.
@@ -718,6 +704,31 @@ def _recheck_note(vault, rechecks) -> str:
                      "실행이 맡으니 SETUP의 'Scope에서 Domain으로 정기 재검토'로 켠다. 본 작업은 "
                      "계속한다.]")
     return "\n".join(notes)
+
+
+def _recheck_note(vault, rechecks) -> str:
+    """근거 재검토에서 본 세션이 알아야 할 것 — 사용자 검토를 기다리는 수정, 논지 판정 대기,
+    그리고 정기 실행이 없을 때 쌓이는 후보(그 처리는 대화 검토 fork가 이 scope 몫을 맡는다).
+    모두 없으면 아무것도 싣지 않는다."""
+    try:
+        from osk import growth_ledger
+        rows = growth_ledger.ledger_records(vault)
+        status = growth_ledger.daily_status(vault, rows=rows)
+        daily = status["active"]
+        claim_fn = getattr(rechecks, "claim_candidates", None)
+        claim_jobs, claim_pending = claim_fn(vault) if claim_fn else ([], False)
+        if daily and not claim_jobs and not any(r.get("kind") == "recheck_review" for r in rows):
+            return ""
+        fn = rechecks.candidates
+        code = getattr(fn, "__code__", None)
+        kw = ({"growth_rows": rows}
+              if code and "growth_rows" in code.co_varnames[:code.co_argcount + code.co_kwonlyargcount] else {})
+        items, pending = fn(vault, **kw)
+    except Exception as exc:
+        return f"[osk 근거 재검토 판독 진단 — {type(exc).__name__}: {exc}]"
+    if pending or claim_pending:
+        return ""
+    return _format_recheck_notes(items, claim_jobs, daily, status)
 
 
 def _release_notice(vault, host=None) -> tuple[str, str]:

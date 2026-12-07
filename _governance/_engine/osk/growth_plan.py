@@ -161,6 +161,22 @@ def pick_rechecks(vault: Vault, idx: graph.Index, limit: int, scope: str | None 
     return _with_change(vault, jobs[:limit], idx)
 
 
+def pick_recheck_claims(vault: Vault, idx: graph.Index, limit: int,
+                        rows: list[dict] | None = None) -> list[dict]:
+    """고를 논지 판정 작업 — 정기 실행 전용, 시도한 적 없는 대상부터 `limit`개."""
+    rows = growth_ledger.or_read(vault, rows)
+    tried = {j["key"]: r["rid"] for r in rows if r.get("kind") == "plan"
+             for j in r.get("recheck_claim_jobs", []) if isinstance(j, dict) and "key" in j}
+    claims, pending = rechecks.claim_candidates(vault, idx)
+    if pending:
+        return []
+    return sorted(claims, key=lambda j: (tried.get(j["key"], ""), j["key"]))[:limit]
+
+
+def recheck_claim_status(vault: Vault, job: dict, idx: graph.Index) -> dict:
+    return rechecks.claim_status(vault, job, idx)
+
+
 def recheck_status(vault: Vault, job: dict, idx: graph.Index,
                    growth_rows: list[dict] | None = None) -> dict:
     """그 쌍이 더는 후보가 아니면 완료다 — `rechecked`로 닫았거나 근거를 뺐다."""
@@ -295,9 +311,9 @@ def plan_locked(vault: Vault, limit: int, rows: list[dict] | None = None) -> dic
         eviction_jobs.append(job)
     eviction_jobs.sort(key=lambda j: (attempts.get(j["of"], ""), j["of"]))
     eviction_jobs = eviction_jobs[:limit]
-    recheck_jobs = pick_rechecks(vault, idx, limit, rows=rows)
     return {"candidates": candidates, "organization_jobs": organization_jobs, "eviction_jobs": eviction_jobs,
-            "recheck_jobs": recheck_jobs, "source_count": len(sources),
+            "recheck_claim_jobs": pick_recheck_claims(vault, idx, limit, rows=rows),
+            "recheck_jobs": pick_rechecks(vault, idx, limit, rows=rows), "source_count": len(sources),
             "cluster_count": len(clusters), "domain_count": len(domains),
             "limit": limit, "max_sources_per_candidate": 2 * BATCH_SIZE}
 
@@ -378,6 +394,16 @@ def skip_stalled(jobs: list[dict], stalled: set, limit: int, planned: dict) -> l
     return [j for j in jobs if _job_place(j) not in stalled][:limit]
 
 
+def _claims_before_rechecks(work_order: list[dict]) -> None:
+    """첫 차례 공정 순환(`work_order[0]`)은 지키면서 나머지 자리에서 논지 판정을 재검토 앞에 둔다."""
+    slots = [i for i in range(1, len(work_order))
+             if work_order[i]["queue"] in ("recheck_claim_jobs", "recheck_jobs")]
+    ordered = ([work_order[i] for i in slots if work_order[i]["queue"] == "recheck_claim_jobs"]
+               + [work_order[i] for i in slots if work_order[i]["queue"] == "recheck_jobs"])
+    for slot, item in zip(slots, ordered):
+        work_order[slot] = item
+
+
 def select_work(planned: dict, limit: int, rows: list[dict]) -> None:
     """Share the run budget across queues; recorded attempts drive fair rotation."""
     last = {key: -1 for key in growth_ledger.QUEUES}
@@ -416,6 +442,7 @@ def select_work(planned: dict, limit: int, rows: list[dict]) -> None:
         # from workers that time out before reaching their later selected jobs.
         first = min(range(len(work_order)), key=lambda i: last_first[work_order[i]["queue"]])
         work_order.insert(0, work_order.pop(first))
+        _claims_before_rechecks(work_order)
     planned["queued_not_selected"] = {key: len(planned[key]) - len(selected[key]) for key in growth_ledger.QUEUES}
     planned.update(selected)
     planned["work_order"] = work_order

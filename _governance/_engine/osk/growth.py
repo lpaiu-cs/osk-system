@@ -33,7 +33,11 @@ def _ledger_plan(planned: dict) -> dict:
     """대장에 적을 계획 행 — 작업자 프롬프트와 반복 안내 본문을 빼고 판정·정체 추적에 필요한 필드만 남긴다."""
     jobs = [{k: v for k, v in job.items() if k not in _LEDGER_OMIT_SCOPE}
             for job in planned.get("scope_jobs", [])]
-    return {**planned, "scope_jobs": jobs}
+    out = {**planned, "scope_jobs": jobs}
+    if "recheck_claim_jobs" in planned:
+        out["recheck_claim_jobs"] = [{k: v for k, v in j.items() if k != "change"}
+                                     for j in planned["recheck_claim_jobs"]]
+    return out
 
 
 def _ledger_capture(catchup: dict) -> dict:
@@ -96,6 +100,14 @@ _QUEUE_RULES = (
     "with a concrete content-based reason; uncertainty means deferred. Do not sweep the "
     "whole eviction ledger. Report each decision in the final packet using the job's key; "
     "node/merged require the actual target title.\n"
+    "For recheck_claim_jobs, a derived-from target changed and citing nodes await thesis-gate "
+    "judgment before pair-level recheck (Bylaws §7 2). Read change.diff (and target via read_node "
+    "if context is needed) and judge whether the edit changed the target's claim/thesis: "
+    "report changed if any conclusion, rule, applicability condition, limit or verdict was added, "
+    "removed or altered, if thesis and detail edits are mixed, or if uncertain; report unchanged "
+    "ONLY for pure wording/order edits, applying an existing conclusion to a case, status/progress "
+    "transitions, or detail/value fixes that leave the thesis intact. Do not edit any node for "
+    "recheck_claim_jobs; report each decision in osk_reviews.recheck_claim.\n"
     "For recheck_jobs, node cites target as derived-from and target changed since node was "
     "last checked; change holds the diff of the side that changed, or a note to read the full "
     "text. Read both through osk read_node, in full or the ranges you need (a check is not "
@@ -253,7 +265,7 @@ _REVIEW_RULES = (
     "\"reason\":\"<decision, limits and omissions>\",\"target\":\"<Domain title, preserved only>\"}],"
     "\"scope\":[{\"key\":\"<scope job key>\",\"outcome\":\"preserved|summary|no_value|deferred\","
     "\"reason\":\"<decision and limits>\",\"targets\":[{\"key\":\"<job key>:<suffix>\"}]}]}}. "
-    "Use empty arrays when that queue is empty. Identify every review entry across all five "
+    "Use empty arrays when that queue is empty. Identify every review entry across all review "
     "queues solely by its selected job key — plan fields like conversation, harness, "
     "conversation_id, through, scope, and of are for MCP calls (read_cited, cite_round, "
     "settle=of), not osk_reviews keys. In scope entries, top-level key is the selected job's "
@@ -270,6 +282,8 @@ _REVIEW_RULES = (
     "\"reason\":\"<reason>\",\"target\":\"<node title, node/merged only>\"}] inside "
     "osk_reviews for selected eviction_jobs (use job.key here and job.of for MCP settle=of); "
     "omit target unless outcome is node/merged. "
+    "Add recheck_claim:[{\"key\":\"<recheck_claim job key>\",\"result\":\"unchanged|changed\","
+    "\"reason\":\"<reason>\"}] inside osk_reviews for selected recheck_claim_jobs. "
     "Add recheck:[{\"key\":\"<recheck job key>\",\"outcome\":\"escalated\",\"reason\":\"<reason>\","
     "\"proposal\":\"<proposal>\"}] inside osk_reviews for recheck_jobs you escalate to the user, "
     "and recheck:[{\"key\":\"<recheck job key>\",\"outcome\":\"deferred\",\"reason\":\"<reason>\"}] "
@@ -331,7 +345,7 @@ def _organized(job: dict, outcome: dict) -> bool:
 
 
 def _progress(planned: dict, outcomes: dict, scope: dict, organization: dict, eviction: dict,
-              recheck: dict) -> dict:
+              recheck_claim: dict, recheck: dict) -> dict:
     """작업마다 진척했는가 — 닫았거나(보존·무가치·완료·올림) 정돈이 남은 단위를 줄였다. 보류는
     진척이 아니다. 하루 묶음은 진척 없는 묶음에서 멈추고, 진척 없던 작업을 그날 다시 고르지
     않는다(#175)."""
@@ -339,6 +353,7 @@ def _progress(planned: dict, outcomes: dict, scope: dict, organization: dict, ev
             + [j["key"] for j in planned["scope_jobs"] if scope[j["key"]]["status"] == "complete"]
             + [j["key"] for j in planned["organization_jobs"] if _organized(j, organization[j["key"]])]
             + [j["key"] for j in planned["eviction_jobs"] if eviction[j["key"]]["status"] == "complete"]
+            + [j["key"] for j in planned.get("recheck_claim_jobs", []) if recheck_claim[j["key"]]["status"] == "complete"]
             + [j["key"] for j in planned["recheck_jobs"] if recheck[j["key"]]["status"] == "complete"])
     keys = [j["key"] for key in growth_ledger.QUEUES for j in planned.get(key, [])]
     return {"made": made, "none": [k for k in keys if k not in made]}
@@ -528,15 +543,18 @@ def _observe(vault: Vault, planned: dict, manifest: dict) -> tuple:
                              for job in planned["organization_jobs"]}
     eviction_outcomes = {job["key"]: growth_plan.eviction_status(vault, job, idx, growth_rows=rows, growth_par=par)
                          for job in planned["eviction_jobs"]}
+    recheck_claim_outcomes = {job["key"]: growth_plan.recheck_claim_status(vault, job, idx)
+                              for job in planned.get("recheck_claim_jobs", [])}
     recheck_outcomes = {job["key"]: growth_plan.recheck_status(vault, job, idx, growth_rows=rows)
                         for job in planned["recheck_jobs"]}
-    return receipts, outcomes, scope_outcomes, organization_outcomes, eviction_outcomes, recheck_outcomes
+    return (receipts, outcomes, scope_outcomes, organization_outcomes, eviction_outcomes,
+            recheck_claim_outcomes, recheck_outcomes)
 
 
 def _complete(returncode, error, planned: dict, final_reviews: dict, receipts: dict, queue_outcomes: tuple) -> bool:
-    """이 실행이 고른 것을 다 닫았는가. `queue_outcomes`는 큐마다의 작업 상태다(scope, 조직, 퇴출, 재검토).
+    """이 실행이 고른 것을 다 닫았는가. `queue_outcomes`는 큐마다의 작업 상태다(scope, 조직, 퇴출, 논지 판정, 재검토).
     조직 검토는 남은 구간을 줄였으면 제 몫을 한 것이다(`_organized`)."""
-    scope, organization_outcomes, eviction, recheck = queue_outcomes
+    scope, organization_outcomes, eviction, recheck_claim, recheck = queue_outcomes
     # Catch-up includes unrelated conversations. Their failures remain visible
     # in capture; only selected conversations can block this bounded run.
     return (returncode == 0 and error is None
@@ -545,7 +563,8 @@ def _complete(returncode, error, planned: dict, final_reviews: dict, receipts: d
             and not final_reviews["errors"]
             and all(receipts.values())
             and all(_organized(j, organization_outcomes[j["key"]]) for j in planned["organization_jobs"])
-            and all(s["status"] == "complete" for outcomes in (scope, eviction, recheck) for s in outcomes.values()))
+            and all(s["status"] == "complete" for outcomes in (scope, eviction, recheck_claim, recheck)
+                    for s in outcomes.values()))
 
 
 def _validate_run_args(invocation: str, scope_job: dict | None, timeout: int, limit: int) -> None:
@@ -572,9 +591,10 @@ def _run_record(vault: Vault, manifest: dict, planned: dict, command: list[str],
                 returncode: int | None, error: str | None, cleanup_error: str | None,
                 final_reviews: dict, limited: bool, observed: tuple) -> dict:
     """실행 기록부(`growth.jsonl`)에 남길 `kind: "run"` 행 — 상시 계측 지표(`metrics`)를 함께 싣는다(#442)."""
-    (receipts, outcomes, scope_outcomes, organization_outcomes, eviction_outcomes, recheck_outcomes) = observed
+    (receipts, outcomes, scope_outcomes, organization_outcomes, eviction_outcomes,
+     recheck_claim_outcomes, recheck_outcomes) = observed
     complete = _complete(returncode, error, planned, final_reviews, receipts, (
-        scope_outcomes, organization_outcomes, eviction_outcomes, recheck_outcomes))
+        scope_outcomes, organization_outcomes, eviction_outcomes, recheck_claim_outcomes, recheck_outcomes))
     provider = worker_usage.provider(command) or (
         "antigravity" if worker_preflight.antigravity_fork_command(command) else None)
     return {"kind": "run", "manifest": manifest["rid"],
@@ -582,14 +602,16 @@ def _run_record(vault: Vault, manifest: dict, planned: dict, command: list[str],
             "provider": provider, "usage": usage,
             "metrics": worker_metrics.run_metrics(vault, directory, retry),
             "progress": _progress(planned, outcomes, scope_outcomes, organization_outcomes,
-                                  eviction_outcomes, recheck_outcomes),
+                                  eviction_outcomes, recheck_claim_outcomes, recheck_outcomes),
             "selected": len(receipts) + len(scope_outcomes) + len(organization_outcomes)
-            + len(eviction_outcomes) + len(recheck_outcomes), "returncode": returncode,
+            + len(eviction_outcomes) + len(recheck_claim_outcomes) + len(recheck_outcomes),
+            "returncode": returncode,
             "domain_selected": len(receipts), "scope_selected": len(scope_outcomes),
             "error": error, "cleanup_error": cleanup_error, "outcomes": outcomes,
             "domain_outcomes": outcomes, "scope_outcomes": scope_outcomes,
             "organization_outcomes": organization_outcomes,
             "eviction_outcomes": eviction_outcomes,
+            "recheck_claim_outcomes": recheck_claim_outcomes,
             "recheck_outcomes": recheck_outcomes,
             "final_reviews": final_reviews, **({"retry": retry} if retry else {}),
             **({"containment": containment} if containment is not None else {}),
