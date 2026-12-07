@@ -17,11 +17,9 @@ class Claude(Adapter):
     name = "claude"
     title = "Claude Code"
     cli = "claude"
-    # doctor의 판본 경고 기준일 뿐 fork를 막지 않는다(`worker_preflight._check_version`).
     # 2026-12-06 2.1.335에서 확인: 훅 stdin(SessionStart·UserPromptSubmit·Stop)의 osk가 읽는 키와
     # `hookSpecificOutput` 주입, 전사 판독(2.1.334·2.1.335 대화), 실제 fork 1회의 PreToolUse 거부
     # (bypassPermissions에서 Bash·Write·Read 거부, osk MCP 통과).
-    verified = "2.1.335"
     fork = True
     guide = "3b"
     reload = "Claude Code는 훅을 세션을 시작할 때 읽는다 — 새 세션을 열고 `/hooks`에서 확인한다"

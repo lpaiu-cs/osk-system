@@ -776,7 +776,7 @@ class ForkCases:
 
     def test_claude_fork_containment_audit_and_version_gate(self):
         base_tests.GrowthTests().check_case('''
-            from osk import conversation_capture, conversation_state, growth, harness, integration, response_growth as rg, worker_preflight
+            from osk import conversation_capture, conversation_state, growth, integration, response_growth as rg, worker_preflight
             from unittest.mock import patch
             import os, subprocess
             from types import SimpleNamespace
@@ -824,11 +824,8 @@ class ForkCases:
             ])
             assert worker_preflight.audit_claude_fork(missing_res) == {'ok': False, 'violations': ['Read']}
 
-            # 2. No upper version bound: a Claude Code newer than `verified` (doctor's warning only) still
-            #    forks — containment is the PreToolUse deny and the audit above, not a pinned version.
-            verified = harness.get('claude').verified
-            parts = verified.split('.')
-            newer_ver = f'{parts[0]}.{int(parts[1]) + 1}.0'
+            # 2. No upper version bound. The source and CLI must still match.
+            verified, newer_ver = '2.1.335', '3.0.0'
             folder = str(VAULT.root)
             def query_for(ver):
                 def _q(argv, *a, **kw):

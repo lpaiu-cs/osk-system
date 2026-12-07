@@ -33,7 +33,6 @@ class Kiro(Adapter):
     name = "kiro"
     title = "Kiro"
     cli = "kiro"            # IDE 실행기 — 판본(`--version`)만 묻는다
-    verified = "1.1.70"
     guide = "Kb"            # 안내서 '선택: Kiro 연결'
     reload = "Kiro는 신뢰한 작업 폴더에서만 훅을 돌린다 — 폴더를 신뢰하고 새 채팅을 연다"
     trust = "Kiro가 작업 폴더를 신뢰할지 물으면 허락한다 — 신뢰하지 않은 폴더에서는 osk 훅이 돌지 않는다"

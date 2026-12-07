@@ -111,7 +111,7 @@ def version_order(version: str) -> tuple:
             tuple((0, int(v)) if v.isdigit() else (1, v) for v in suffix.split('.')))
 
 
-def _codex_version(candidate, env=None) -> str | None:
+def codex_version(candidate, env=None) -> str | None:
     try:
         result = subprocess.run([str(candidate), '--version'], env=env, shell=False,
                                 capture_output=True, text=True, encoding='utf-8', timeout=5,
@@ -217,7 +217,7 @@ def runtime_codex() -> str | None:
     use it when it is Desktop-managed, otherwise stay with the transcript's version."""
     named = os.environ.get(DESKTOP_ENV)
     path = codex_ancestor() if named is None else named if _managed_codex(Path(named)) else None
-    return _codex_version(path) if path else None
+    return codex_version(path) if path else None
 
 
 def _claude_desktop(base: Path) -> bool:
@@ -271,11 +271,11 @@ def _codex_siblings(path: Path) -> list[Path]:
 
 
 def _resolve_codex(executable: str, path: Path, version: str | None, env) -> str:
-    if version is not None and path.is_file() and _codex_version(path, env) == version:
+    if version is not None and path.is_file() and codex_version(path, env) == version:
         return executable
     matches = []
     for candidate in _codex_siblings(path):
-        found = _codex_version(candidate, env)
+        found = codex_version(candidate, env)
         if found and (version is None or found == version):
             matches.append((version_order(found), str(candidate)))
     if not matches:
