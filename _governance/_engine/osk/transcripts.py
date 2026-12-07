@@ -605,6 +605,25 @@ def _rewound(rows: list) -> set:
     return dropped
 
 
+def _lineage(rows: list, cursor) -> set:
+    """`cursor`에서 부모 좌표를 따라 오르며 지나는 행들의 대화 ID — 이 대화로 이어지는 조상 대화다.
+    압축 경계(`compact_boundary`)는 압축 전 마지막 메시지를 논리 부모로 적는데, 턴 도중의 자동 압축은
+    전사에 쓰지 않은 메시지를 적는다. 그 빈자리는 다른 대화의 행이 아니다 — 경계를 쓴 대화가 그 앞에
+    마지막으로 쓴 행에서 잇는다. 다른 대화의 행으로는 건너가지 않는다."""
+    at = {r["uuid"]: i for i, (_, r) in enumerate(rows) if r.get("uuid")}
+    chain, visited = set(), set()
+    while cursor in at and cursor not in visited:
+        visited.add(cursor)
+        i = at[cursor]
+        row = rows[i][1]
+        chain.add(row.get("sessionId"))
+        cursor = row.get("parentUuid") or row.get("logicalParentUuid")
+        if cursor not in at and row.get("subtype") == "compact_boundary":
+            cursor = next((r["uuid"] for _, r in reversed(rows[:i])
+                           if r.get("uuid") and r.get("sessionId") == row.get("sessionId")), None)
+    return chain
+
+
 def _own_history(rows: list, sid: str) -> bool:
     """이 파일이 이 대화의 것인가. 부모의 과거와 자식의 UI 기록만 든 갓 갈라진 파일이면 False이고,
     이 대화로 이어지지 않는 다른 대화의 행이 섞였으면 ValueError다."""
@@ -612,21 +631,14 @@ def _own_history(rows: list, sid: str) -> bool:
     if identities == {sid}:
         return True
     own = next((i for i, (_, r) in enumerate(rows) if r.get("sessionId") == sid and r.get("uuid")), None)
-    if sid in identities and own is None:
+    if own is None and sid in identities:
         return False
-    ancestors = {r.get("uuid") for _, r in rows[:own] if r.get("uuid")} if own is not None else set()
-    by_uuid = {r["uuid"]: r for _, r in rows[:own] if r.get("uuid")} if own is not None else {}
-    chain, visited = set(), set()
-    cursor = rows[own][1].get("parentUuid") if own is not None else None
-    while cursor in by_uuid and cursor not in visited:
-        visited.add(cursor)
-        ancestor = by_uuid[cursor]
-        chain.add(ancestor.get("sessionId"))
-        cursor = ancestor.get("parentUuid") or ancestor.get("logicalParentUuid")
-    foreign = {r.get("sessionId") for _, r in rows[:own]
+    before = rows[:own] if own is not None else []
+    first = rows[own][1].get("parentUuid") if own is not None else None
+    foreign = {r.get("sessionId") for _, r in before
                if r.get("type") in ("user", "assistant") and r.get("sessionId") != sid}
-    if (own is None or not ancestors or rows[own][1].get("parentUuid") not in ancestors
-            or not foreign.issubset(chain)
+    if (first not in {r["uuid"] for _, r in before if r.get("uuid")}
+            or not foreign.issubset(_lineage(before, first))
             or any(r.get("sessionId") not in (None, sid) for _, r in rows[own:])):
         raise ValueError("Claude transcript sessionId does not match a linked ancestor prefix")
     return True

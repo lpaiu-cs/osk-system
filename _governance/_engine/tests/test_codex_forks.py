@@ -303,15 +303,17 @@ class CodexForkTests(unittest.TestCase):
 
     def test_legacy_failure_phase_does_not_infer_no_input_from_empty_fields(self):
         s = conversation_state.load_state(VAULT, conversation_state.state_path(VAULT, "codex", self.child), "codex", self.child)
-        for error, phase in (("WriteError: 착지 미정", "landing"),
-                             ("ValueError: conversation scope changed", "landing"),
-                             ("ValueError: native round identity prefix changed", "replay"),
-                             ("ValueError: Codex history identity mismatch", "read"),
-                             ("unrecognized old failure", "unknown")):
+        # What the engine read whole and refused repeats on every retry: it is told apart from
+        # what the user can act on.
+        for error, phase, state in (("WriteError: 착지 미정", "landing", "action_required"),
+                                    ("ValueError: conversation scope changed", "landing", "action_required"),
+                                    ("ValueError: native round identity prefix changed", "replay", "refused"),
+                                    ("ValueError: Codex history identity mismatch", "read", "refused"),
+                                    ("unrecognized old failure", "unknown", "action_required")):
             with self.subTest(error=error):
                 s["capture_error"] = error
                 advice = conversation_capture._capture_recovery(VAULT, s)
-                self.assertEqual((advice["state"], advice["phase"]), ("action_required", phase))
+                self.assertEqual((advice["state"], advice["phase"]), (state, phase))
         s["capture_failure_phase"] = "read"
         with mock.patch.object(conversation_capture, "locate_transcript", side_effect=AssertionError("recorded phase is sufficient")):
             self.assertEqual(conversation_capture._capture_recovery(VAULT, s)["basis"], "recorded_phase")

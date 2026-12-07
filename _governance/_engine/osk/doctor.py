@@ -31,8 +31,7 @@ from pathlib import Path
 from . import (contract, core, evictions, evidence_migration as em, evidence_orders as eo, evidence_repair as er,
                growth_daily, health_check, node_checks,
                placement, raw,
-               rechecks, response_growth, scope_memory, search_vectors, validate, conversation_capture,
-               conversation_state)
+               rechecks, response_growth, scope_memory, search_vectors, validate, conversation_capture)
 from . import harness as adapters
 from .harness import base, runs
 from .vault import Vault
@@ -652,6 +651,33 @@ def told(vault: Vault, said: str) -> dict:
     return health_check.acknowledge(vault, said)
 
 
+# 엔진이 다 읽고 거부한 포착은 사용자도 에이전트도 그 대화에서 풀 수 없다 — 엔진이 고쳐져야 한다
+_BLOCKED_FIX = {"refused": "같은 원본은 다시 읽어도 같은 자리에서 거부된다 — 대화마다 손으로 되살리지 않는다. 종류와 "
+                           "건수를 사용자에게 보이고 엔진 결함으로 보고한다"}
+
+
+def _blocked_items(vault: Vault) -> list[dict]:
+    """포착이 막힌 대화 — 종류마다 한 줄(`conversation_capture.blocked_kinds`). 가장 최근에 저장된 커서의
+    오류 하나로 전체를 말하지 않는다: 하루 묶음이 같은 커서를 날마다 다시 저장하므로 늘 같은 종류만 보인다.
+    잃은 것이 없다는 말은 원본 전사가 이 기기에 남아 있음을 본 종류에만 한다."""
+    items = []
+    for k in conversation_capture.blocked_kinds(vault):
+        held = k["conversations"] - k["missing"]
+        lost = (f"원본 전사 {held}건이 이 기기에 남아 있어 그 턴은 아직 잃지 않았다 — 하네스가 오래된 전사를 지우기 전에 "
+                "풀려야 한다" if held else "")
+        gone = (f"{k['missing']}건은 원본 전사가 이 기기에 없다 — 포착하지 못한 턴은 여기서 되찾지 못한다"
+                if k["missing"] else "")
+        ended = (f"끝난 대화 {k['ended']}건은 세션 안 검토(9·15턴)가 다시 오지 않는다 — 풀려야 정기 실행이 검토한다"
+                 if k["ended"] else "")
+        items.append(_item(
+            "warn", "포착 막힘",
+            f"{k['kind']} — {'·'.join(k['harnesses'])} 대화 {k['conversations']}건(끝난 대화 {k['ended']}건 · "
+            f"훅이 센 미검토 사용자 입력 {k['prompts']}회" + (f" · 원본 없음 {k['missing']}건" if k["missing"] else "") + ")",
+            _BLOCKED_FIX.get(k["state"], k["next_action"])
+            + "".join(f" · {part}" for part in (ended, lost, gone) if part)))
+    return items
+
+
 def _vault_items(vault: Vault, read_tools) -> list[dict]:
     """vault 내용 점검의 항목 — 남은 이행(`_vault`), 기록 충돌, 검증기, 잔재, 적체. vault는 읽기만 한다."""
     rep = _checked(vault, read_tools)
@@ -678,13 +704,7 @@ def _vault_items(vault: Vault, read_tools) -> list[dict]:
         items.append(_item("warn", "근거 재검토", f"후보 {rc}건이 닫히지 않았다",
                            "`osk.cli rechecks`의 후보마다 노드와 근거를 읽고, 맞으면 update_node(rechecked=[대상])로 "
                            "닫는다 — cascade거나 다음 노드까지 고치게 되는 수정은 사용자에게 올린다"))
-    blocked = conversation_state.blocked(vault, limit=1000)
-    if blocked["count"]:
-        gone = sum(c["error"].startswith("FileNotFoundError") for c in blocked["conversations"])
-        items.append(_item("warn", "포착 막힘", f"대화 {blocked['count']}건"
-                           + (f" — 그중 {gone}건은 원본 전사가 이 기기에서 지워졌다" if gone else "")
-                           + f" · 최근 오류: {blocked['conversations'][0]['error'][:160]}",
-                           "잃은 것은 없다 — 검토는 9·15턴에 계속된다. 오류를 사용자에게 보인다"))
+    items += _blocked_items(vault)
     for r in scope_memory.recovery_status(vault):
         items.append(_item("warn", "scope 복구 대기", f"{r['session']} → {r['scope'] or '착지 미정'} · {r['since']}부터",
                            f"프로젝트 {r['session']}의 새 세션을 열면 시작 훅이 복구 절차를 싣는다"))
@@ -697,13 +717,18 @@ def _vault_items(vault: Vault, read_tools) -> list[dict]:
     except (OSError, ValueError, KeyError, TypeError) as exc:
         items.append(_item("info", "대화 검토 적체", f"세지 못했다 — {type(exc).__name__}: {exc}"))
     else:
+        stuck = b["blocked"]
+        uncounted = (f" · 포착이 막힌 대화 {stuck['conversations']}개의 턴은 세지 못했다(훅이 센 미검토 사용자 입력 "
+                     f"{stuck['prompts']}회)" if stuck["conversations"] else "")
         if b["conversations"]:
             unit = (f"최근 Scope 묶음 {b['measured_batches']}개 실측 평균" if b["measured_batches"]
                     else "실측이 없어 첫 추정")
             items.append(_item("info", "대화 검토 적체",
                                f"끝난 대화 {b['conversations']}개·{b['turns']}턴 — Scope 묶음 약 {b['batches']}개, "
-                               f"예상 약 {b['tokens']:,} 토큰(묶음당 {b['unit_tokens']:,}, {unit})",
+                               f"예상 약 {b['tokens']:,} 토큰(묶음당 {b['unit_tokens']:,}, {unit}){uncounted}",
                                growth_daily.BACKLOG_COMMAND))
+        elif uncounted:
+            items.append(_item("info", "대화 검토 적체", "검토할 수 있는 끝난 대화는 없다" + uncounted))
     for region, state in sorted((rep.get("protected_regions") or {}).items()):
         if state != "clean":
             items.append(_item("info", "보호영역", f"{region} — {state}",

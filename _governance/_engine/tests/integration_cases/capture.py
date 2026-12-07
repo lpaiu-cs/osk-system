@@ -474,3 +474,84 @@ class CaptureCases:
         self.assertEqual(recovered["reviews"], before["reviews"])
         self.assertEqual((len(recovered["rounds"]), recovered["reviewed_count"]), (2, 1))
         self.assertEqual(conversation_capture.capture(VAULT, "claude", self.sid, None, "capture-tests")["appended"], 0)
+
+    def test_a_refused_capture_is_told_apart_from_one_a_retry_resolves(self):
+        # A capture the engine read whole and refused meets the same refusal on every retry;
+        # a file still being written or an I/O failure does not. Both were "capture remains
+        # pending" with the advice to check and retry.
+        self.transcript(claude_round(self.sid, 1))
+        self.assertTrue(self.capture()["ok"])
+        state_path = conversation_state.state_path(VAULT, "claude", self.sid)
+        cursor = lambda: conversation_state.load_state(VAULT, state_path, "claude", self.sid)
+        changed = claude_round(self.sid, 1)
+        changed[0]["uuid"] = "user-1-rewritten"
+        candidate = self.path.with_suffix(".changed.jsonl")
+        candidate.write_text("".join(json.dumps(r) + "\n" for r in changed), encoding="utf-8")
+        refused = conversation_capture.capture(VAULT, "claude", self.sid, str(candidate), "capture-tests")
+        self.assertEqual((refused["ok"], refused["capture_recovery"]["state"], refused["capture_recovery"]["phase"]),
+                         (False, "refused", "replay"), refused)
+        self.assertNotIn("remains pending", refused["capture_error"])
+        self.assertTrue(cursor()["capture_refused"])
+        # The refusal is that engine's. The accepted source has not changed, so the daily run
+        # leaves it alone — until another engine version is in place, which reads it once more.
+        waiting = lambda: [s["conversation_id"] for s in it._known_pending(VAULT, None)[0]]
+        self.assertNotIn(self.sid, waiting())
+        with mock.patch.object(conversation_capture.update_state, "current_version", return_value="v9.9.9"):
+            self.assertEqual(conversation_capture.status(VAULT, "claude", self.sid)["capture_recovery"]["state"], "retryable")
+            self.assertIn(self.sid, waiting())
+        for failure in (PermissionError("the file is in use"), json.JSONDecodeError("cut short", "{", 1),
+                        UnicodeDecodeError("utf-8", b"\xea", 0, 1, "cut short")):
+            with mock.patch.object(transcripts, "read", side_effect=failure):
+                busy = self.capture()
+            self.assertEqual((busy["ok"], busy["capture_recovery"]["state"], busy["capture_recovery"]["phase"]),
+                             (False, "action_required", "read"), (failure, busy))
+            self.assertFalse(cursor()["capture_refused"], failure)
+        # A cursor an engine without the mark left: the recorded phase and the error's kind tell.
+        with conversation_state.state_lock(VAULT, "claude", self.sid) as p:
+            s = conversation_state.load_state(VAULT, p, "claude", self.sid)
+            del s["capture_refused"]
+            s.update(capture_failure_phase="replay", capture_error="ValueError: inherited source crossed scope; capture remains pending")
+            conversation_state.save_state(p, s)
+            self.assertEqual(conversation_capture.state_view(VAULT, s)["capture_recovery"]["state"], "refused")
+            s["capture_error"] = "PermissionError: the file is in use"
+            self.assertEqual(conversation_capture.state_view(VAULT, s)["capture_recovery"]["state"], "action_required")
+        cleared = self.capture()
+        self.assertEqual((cleared["ok"], cleared["capture_recovery"]["state"]), (True, "ready"), cleared)
+        self.assertNotIn("capture_refused", cursor())
+
+    def test_blocked_captures_are_reported_by_kind_with_what_is_still_on_this_device(self):
+        # The report took the newest-saved cursor's error for all of them and said nothing was
+        # lost. Each kind is counted; "not lost" is said only of transcripts seen on this device.
+        from osk import doctor, growth_daily
+        ended = time.time() - conversation_capture.ENDED_AFTER - 3600
+        for n, (prompts, kept) in enumerate(((3, True), (4, True), (2, False))):
+            sid = f"{self.sid}-{n}"
+            self.transcript(claude_round(sid, 1))
+            source = self.path.with_suffix(f".{n}.jsonl")
+            self.path.replace(source)
+            os.utime(source, (ended, ended))
+            self.assertTrue(conversation_capture.capture(VAULT, "claude", sid, str(source), "capture-tests")["ok"])
+            with conversation_state.state_lock(VAULT, "claude", sid) as p:
+                s = conversation_state.load_state(VAULT, p, "claude", sid)
+                s.update(prompt_count=prompts, capture_pending=True, capture_failure_phase="replay",
+                         capture_refused={"engine": None},
+                         capture_error=f"ValueError: {self.sid} finding at line {n + 7}; not captured")
+                conversation_state.save_state(p, s)
+            if not kept:
+                source.unlink()
+        kind = f"{self.sid} finding at line N"
+        self.assertEqual(conversation_state.blocked(VAULT)["kinds"][kind], 3)
+        row = next(k for k in conversation_capture.blocked_kinds(VAULT) if k["kind"] == kind)
+        self.assertEqual({k: row[k] for k in ("state", "harnesses", "conversations", "ended", "missing", "prompts")},
+                         {"state": "refused", "harnesses": ["claude"], "conversations": 3, "ended": 2, "missing": 1,
+                          "prompts": 9}, row)
+        item = next(i for i in doctor._blocked_items(VAULT) if kind in i["detail"])
+        self.assertEqual(item["level"], "warn")
+        self.assertIn("대화 3건(끝난 대화 2건 · 훅이 센 미검토 사용자 입력 9회 · 원본 없음 1건)", item["detail"])
+        self.assertIn("같은 원본은 다시 읽어도 같은 자리에서 거부된다", item["fix"])
+        self.assertIn("원본 전사 2건이 이 기기에 남아 있어", item["fix"])
+        self.assertIn("1건은 원본 전사가 이 기기에 없다", item["fix"])
+        self.assertNotIn("잃은 것은 없다", item["fix"])
+        stuck = growth_daily.backlog(VAULT)["blocked"]
+        self.assertGreaterEqual(stuck["conversations"], 3, stuck)
+        self.assertGreaterEqual(stuck["prompts"], 9, stuck)

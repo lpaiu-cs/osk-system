@@ -169,7 +169,8 @@ def _scope_unit(rows: list[dict]) -> tuple[int, int]:
 def backlog(vault: Vault) -> dict:
     """대화 검토 적체(#306) — 정기 실행이 지금 검토할 수 있는 대화와 턴(끝난 대화의 원본 턴과 저장
     라운드), 같은 scope의 작은 꼬리를 9턴까지 묶는 Scope 묶음 수의 추정(남는 꼬리를 큰 것부터 채운다),
-    예상 토큰(Scope 묶음 단가 × 묶음 수). 대화 상태를 쓰지 않고 읽기만 한다."""
+    예상 토큰(Scope 묶음 단가 × 묶음 수). 포착이 막힌 대화의 턴은 커서에 없어 이 수에 들지 않는다 —
+    그런 대화의 수와 훅이 센 미검토 사용자 입력을 따로 싣는다(`blocked`). 대화 상태를 쓰지 않고 읽기만 한다."""
     unit, measured = _scope_unit(growth_ledger.ledger_records(vault))
     scopes: dict = {}
     conversations = turns = 0
@@ -191,8 +192,11 @@ def backlog(vault: Vault) -> dict:
             else:
                 bins[room] += tail
         batches += len(bins)
+    stuck = conversation_capture.blocked_kinds(vault)
     return {"conversations": conversations, "turns": turns, "batches": batches, "unit_tokens": unit,
-            "measured_batches": measured, "tokens": batches * unit}
+            "measured_batches": measured, "tokens": batches * unit,
+            "blocked": {"conversations": sum(k["conversations"] for k in stuck),
+                        "prompts": sum(k["prompts"] for k in stuck)}}
 
 
 def _adjustments(rows: list[dict]) -> list[dict]:
