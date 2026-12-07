@@ -201,7 +201,7 @@ def _inherited_rounds(vault: Vault, s: dict, rounds: list, dialogue_v1: dict | N
             # A parent tracked by original turn: same turn ID and the same reviewed text.
             return source["hash"] in turn_hashes(pair, dialogue_v1)
         name, number = raw.parse_ref(source["ref"])
-        if "/".join(raw.raw_file(vault, name).relative_to(vault.root).parts[:2]) != s["space"]:
+        if not s["space"] or raw.coordinate_space(vault, name) != ("raw", raw.scope_of_space(vault, s["space"])):
             raise ValueError("inherited source crossed scope; capture remains pending")
         if name not in cache:
             text = raw.read_exact(raw.raw_file(vault, name))

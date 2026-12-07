@@ -712,6 +712,14 @@ def record_space(vault: Vault, path: str, records: "Records | None" = None) -> t
     return placement.space_of(vault, raw_file(vault, path))
 
 
+def coordinate_space(vault: Vault, path: str) -> tuple:
+    """기록 좌표의 경로 부분이 **적은** 자리의 소속 — 해소되는 파일의 소속(`record_space`)이 아니다.
+    옛 포착이 저장한 라운드의 좌표(`00_Scope/<이름>/_raw/…`)는 기록이 루트 `_cited/`로 옮겨 간
+    뒤에도(v5.2.0) 그대로이고, 옮긴 파일의 자리에는 scope가 없다. 그 라운드를 포착한 scope는
+    좌표만 적고 있다 — 루트 좌표는 `("raw", None)`이다."""
+    return placement.space_of(vault, vault.root / path)
+
+
 def round_spans(text: str) -> dict:
     """index → (시작, 끝). 라운드 범위는 그 제목 행의 첫 바이트부터 다음 숫자
     라운드 제목의 직전까지이고, 다음이 없으면 파일 끝까지다(Mechanism §8 3항)."""
