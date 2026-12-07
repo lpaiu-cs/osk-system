@@ -127,6 +127,34 @@ gone now. The `1.5.13` floor and the check for the containment flags (`--setting
 `--input-format`, `--disable-slash-commands`) stay, as do the session `--settings` deny,
 the `PreToolUse` gate in the isolated folder and the fork tool audit. Nothing to migrate.
 
+### v6.2.6
+
+Conversations whose capture was stuck for good, and so never reached review, capture again
+(#481, #483). There were five causes. After cited records moved to the root `_cited/`, the
+inheritance check of a resumed conversation always refused it as crossing scope. A mid-turn
+auto-compaction leaves a parent link to a message never written, which broke the lineage of a
+copy of a copy. A copy whose original branched inside a turn, or whose transcript changed after
+review, carries other text under the same turn ID and was refused. Antigravity compared old
+`start:end` turn IDs as they were, and took a message sent again at the same step for a rewind.
+A copy that cannot be proven is now captured as the conversation's own from the turn where it
+diverges, and turns another conversation already reviewed with the same text close without a
+worker.
+
+- **Nothing to do after updating.** The next daily run reads the captures an older engine
+  refused again with the current engine. Their unreviewed turns join the backlog from that day.
+- **`doctor --vault` reports capture blocks one line per kind:** ended conversations, whether
+  the transcripts are still on the device, and the turns no cursor tracks (a lower bound counted
+  by turn ID). It says nothing is lost only for kinds whose transcripts remain.
+- **Ended conversations (#464).** A Claude conversation no longer drops out of the daily review
+  and the backlog for 12 hours when Claude adds metadata to its transcript: the time of the last
+  user or assistant row decides. The definition sentence in the governing Mechanism changed, so
+  the update plan shows a protected-region change.
+- **Daily review replies (#478, #482).** A scope reply that echoes the job's `conversation` is
+  accepted when the value matches the job, so `growth run --daily --backlog` no longer stops on
+  `item_fault`.
+
+Nothing to migrate. Restart host sessions after updating.
+
 ## From v6.0 to v6.1
 
 v6.1.0 cuts what responses and background review spend ([plan and counts](v6.1-milestones.md), Korean). There is

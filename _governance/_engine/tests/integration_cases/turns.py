@@ -890,12 +890,83 @@ class TurnCases:
         second = conversation_capture.capture(VAULT, "antigravity", self.sid, str(ag), self.sid, "00_Scope/W1")
         self.assertTrue(second["ok"], second)
         self.assertEqual(second["captured_rounds"], 2)
-        # Rewinding past reviewed round 0 is rejected cleanly.
+        # Rewinding to reviewed round 0 and sending it again with other words opens the same turn
+        # anew: the capture goes on, the unreviewed branch after it is dropped, and only that
+        # turn comes back to review. Refusing it stopped the conversation's capture for good.
         ag.write_text(ag.read_text(encoding="utf-8") + "\n".join([
             json.dumps({"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE",
                         "created_at": "2026-11-29T10:03:00Z", "content": "<USER_REQUEST>\nq1-new\n</USER_REQUEST>"}),
             json.dumps({"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
                         "created_at": "2026-11-29T10:03:05Z", "content": "a1-new"}),
         ]) + "\n", encoding="utf-8")
-        bad = conversation_capture.capture(VAULT, "antigravity", self.sid, str(ag), self.sid, "00_Scope/W1")
-        self.assertIn("Antigravity rewound past a reviewed turn", bad["capture_error"] or "")
+        again = conversation_capture.capture(VAULT, "antigravity", self.sid, str(ag), self.sid, "00_Scope/W1")
+        self.assertTrue(again["ok"], again)
+        self.assertEqual((again["captured_rounds"], again["reviewed_rounds"], again["reverted"]), (1, 1, 1), again)
+        self.assertEqual([item["refs"] for item in again["repair_pending"].values()],
+                         [[f"native:antigravity:{self.sid}:0"]], again["repair_pending"])
+
+    def test_antigravity_rewinds_are_judged_by_the_turns_that_remain(self):
+        # Two refusals that never cleared. A cursor from before #425 holds `<start>:<end>` ids;
+        # once its transcript had any rewind, the reverted turns were looked up by raw id and
+        # every old turn read as gone ("native round identity prefix changed"). And an input
+        # sent again at the same step reopens the same turn id: the parser lists that id as
+        # reverted, and a reviewed turn listed there was "rewound past" though it stands as
+        # reviewed.
+        step = lambda i, typ, text="": {"step_index": i, "source": "x", "type": typ, "status": "DONE",
+                                        "content": f"<USER_REQUEST>\n{text}\n</USER_REQUEST>" if typ == "USER_INPUT" else text}
+        turn = lambda i, words: [step(i, "USER_INPUT", words), step(i + 1, "PLANNER_RESPONSE", f"answer to {words}")]
+        capture = lambda sid, path: conversation_capture.capture(VAULT, "antigravity", sid, str(path), self.sid, "00_Scope/W1")
+
+        def reviewed(sid, st):
+            snap = it.prompt(VAULT, "antigravity", sid, offline=True, include_organization=False)
+            return conversation_review.acknowledge(VAULT, "antigravity", sid, snap["through"], "no_value", "ok")
+
+        # An old `start:end` cursor, then a rewind among the new turns.
+        old = self.sid + "-old"
+        base = turn(0, "first") + turn(40, "second")
+        ag = self.antigravity(old, base)
+        self.assertEqual(capture(old, ag)["captured_rounds"], 2)
+        sp = conversation_state.state_path(VAULT, "antigravity", old)
+        state = json.loads(sp.read_text(encoding="utf-8"))
+        state["rounds"][0]["id"], state["rounds"][1]["id"], state["reviewed_count"] = "0:1", "40:41", 1
+        state["snapshots"] = {conversation_state.snapshot(state): {"count": 2, "prompt_count": 0}}
+        sp.write_text(json.dumps(state, ensure_ascii=False, sort_keys=True), encoding="utf-8")
+        self.antigravity(old, base + turn(50, "third, taken back") + turn(50, "third") + turn(60, "fourth"))
+        went_on = capture(old, ag)
+        self.assertEqual((went_on["ok"], went_on["captured_rounds"], went_on["appended"], went_on["reviewed_rounds"]),
+                         (True, 4, 2, 1), went_on)
+        self.assertFalse(went_on["repair_pending"])
+
+        # Inputs sent again at their own step — before any reply, and after a reply had begun —
+        # then reviewed as they stand. Later captures find the reviewed turns in place.
+        same = self.sid + "-same"
+        steps = (turn(0, "first") + [step(10, "USER_INPUT", "secnd")] + turn(10, "second")
+                 + [step(30, "USER_INPUT", "third"), step(31, "PLANNER_RESPONSE", "an answer left unfinished")]
+                 + turn(30, "third"))
+        ag = self.antigravity(same, steps)
+        first = capture(same, ag)
+        self.assertEqual((first["ok"], first["captured_rounds"]), (True, 3), first)
+        self.assertEqual(reviewed(same, first)["reviewed_rounds"], 3)
+        self.antigravity(same, steps + turn(40, "fourth"))
+        later = capture(same, ag)
+        self.assertEqual((later["ok"], later["captured_rounds"], later["appended"], later["reviewed_rounds"]),
+                         (True, 4, 1, 3), later)
+        self.assertFalse(later["repair_pending"], "a turn that reads as reviewed is not reviewed again")
+
+        # What still refuses: a reviewed turn that is gone, and a turn gone with no rewind to explain it.
+        gone = self.sid + "-gone"
+        steps = turn(0, "first") + turn(10, "second")
+        ag = self.antigravity(gone, steps)
+        self.assertEqual(reviewed(gone, capture(gone, ag))["reviewed_rounds"], 2)
+        self.antigravity(gone, steps + turn(5, "from the middle of the first"))
+        refused = capture(gone, ag)
+        self.assertFalse(refused["ok"], refused)
+        self.assertIn("Antigravity rewound past a reviewed turn", refused["capture_error"])
+        lost = self.sid + "-lost"
+        steps = turn(0, "first") + turn(10, "second") + turn(20, "third")
+        ag = self.antigravity(lost, steps)
+        self.assertEqual(capture(lost, ag)["captured_rounds"], 3)
+        self.antigravity(lost, turn(0, "first") + turn(20, "third") + turn(30, "fourth, taken back") + turn(30, "fourth"))
+        refused = capture(lost, ag)
+        self.assertFalse(refused["ok"], refused)
+        self.assertIn("native round identity prefix changed", refused["capture_error"])

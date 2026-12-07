@@ -8,7 +8,7 @@ import uuid
 from pathlib import Path
 from unittest import mock
 
-from integration_cases.support import claude_round, claude_row, queued, stamped, TMP, VAULT
+from integration_cases.support import claude_round, claude_row, legacy_cursor, queued, stamped, TMP, VAULT
 from osk import (integration as it, raw, transcripts, conversation_capture, conversation_review,  # noqa: E402
                  conversation_state)  # noqa: E402
 
@@ -293,6 +293,126 @@ class CopyCases:
         self.assertEqual((copied["captured_rounds"], copied["inherited_rounds"]), (1, 0))
         self.assertEqual(copied["pending_refs"], [raw.native_ref("claude", self.sid, rows[0]["uuid"])])
 
+    def _copy_of_a_parent_stored_in(self, scope):
+        """A parent the full-capture engine stored under `00_Scope/<scope>/_raw/`, whose record
+        then moved to the root `_cited/.records/` (v5.2.0) while its cursor kept the old
+        coordinates; and a resumed copy of it with one turn of its own, ready to capture."""
+        parent, child = self.sid + "-p", self.sid + "-c"
+        rows, own = claude_round(parent, 1) + claude_round(parent, 2), claude_round(child, 3)
+        for owner, part in ((parent, rows), (child, own)):
+            for row in part:
+                row["uuid"] = str(uuid.uuid5(uuid.NAMESPACE_URL, owner + row["uuid"]))
+        self.transcript(rows)
+        self.assertTrue(conversation_capture.capture(VAULT, "claude", parent, str(self.path), "capture-tests")["ok"])
+        state, record = legacy_cursor("claude", parent, self.path, scope)
+        moved = VAULT.root / "_cited/.records" / record.name
+        moved.parent.mkdir(parents=True, exist_ok=True)
+        record.replace(moved)
+        name, _ = raw.parse_ref(state["rounds"][0]["ref"])
+        self.assertTrue(name.startswith(f"00_Scope/{scope}/_raw/"), name)
+        self.assertEqual(raw.raw_file(VAULT, name), moved)   # the old coordinate reads the moved record
+        self.transcript([dict(r, sessionId=child) for r in rows] + own)
+        return child, state["rounds"]
+
+    def test_claude_copy_inherits_stored_rounds_whose_record_moved_to_the_root(self):
+        # The scope guard read the resolved file's place, which is `_cited/.records` for every
+        # moved record — never a landing. Every same-scope copy of a stored parent stayed pending.
+        child, stored = self._copy_of_a_parent_stored_in("Capture")
+        st = conversation_capture.capture(VAULT, "claude", child, str(self.path), "capture-tests")
+        self.assertTrue(st["ok"], st)
+        self.assertEqual((st["inherited_rounds"], st["captured_rounds"]), (2, 1), st)
+        s = conversation_state.load_state(VAULT, conversation_state.state_path(VAULT, "claude", child), "claude", child)
+        self.assertEqual([r["ref"] for r in s["inherited"]["rounds"]], [r["ref"] for r in stored])
+
+    def test_claude_copy_does_not_inherit_stored_rounds_another_scope_captured(self):
+        # The parent now lands in Capture, but it stored these rounds as W1's; the move to the
+        # root `_cited/` does not make them Capture's. They show nothing of the copy's turns:
+        # the copy tracks those as its own and is not refused.
+        child, stored = self._copy_of_a_parent_stored_in("W1")
+        st = conversation_capture.capture(VAULT, "claude", child, str(self.path), "capture-tests")
+        self.assertTrue(st["ok"], st)
+        self.assertEqual((st["inherited_rounds"], st["captured_rounds"]), (0, 3), st)
+        # A prefix the cursor already holds is another matter: one that names W1's rounds is refused.
+        with conversation_state.state_lock(VAULT, "claude", child) as p:
+            s = conversation_state.load_state(VAULT, p, "claude", child)
+            s["inherited"], s["rounds"], s["snapshots"] = {"rounds": stored}, s["rounds"][2:], {}
+            conversation_state.save_state(p, s)
+        refused = conversation_capture.capture(VAULT, "claude", child, str(self.path), "capture-tests")
+        self.assertFalse(refused["ok"], refused)
+        self.assertIn("inherited source crossed scope", refused["capture_error"])
+        self.assertEqual(refused["capture_recovery"]["state"], "refused")
+
+    def test_claude_copy_holding_a_turn_differently_tracks_it_as_its_own(self):
+        # Two copies of one original can hold the same turn differently: an older copy kept only
+        # the main chain of a turn's parallel tool calls, a later one every row. The turn ID is
+        # the same and the text is not, so the turn cannot be shown to be a copy. Refusing it
+        # kept the later copy from ever being captured ("copied native round ID has different
+        # content", every day): it tracks that turn and what follows as its own.
+        lossy, full = self.sid + "-lossy", self.sid + "-full"
+        ids = lambda name: str(uuid.uuid5(uuid.NAMESPACE_URL, self.sid + name))
+        call = lambda n: [{"type": "tool_use", "id": f"call-{n}", "name": "probe", "input": {"n": n}}]
+        result = lambda n: [{"type": "tool_result", "tool_use_id": f"call-{n}", "content": f"evidence {n}"}]
+
+        def history(sid, calls):
+            return ([claude_row(sid, "user", "question", ids("q"))]
+                    + [claude_row(sid, "assistant", call(n), ids(f"c{n}"), "tool_use", "m-1") for n in calls]
+                    + [claude_row(sid, "user", result(n), ids(f"r{n}")) for n in calls]
+                    + [claude_row(sid, "assistant", [{"type": "text", "text": "answer"}], ids("end"), "end_turn", "m-2"),
+                       claude_row(sid, "user", "next question", ids("q2")),
+                       claude_row(sid, "assistant", [{"type": "text", "text": "next answer"}], ids("end2"), "end_turn", "m-3")])
+        self.transcript(history(lossy, (3,)))
+        kept = conversation_capture.capture(VAULT, "claude", lossy, str(self.path), "capture-tests")
+        self.assertEqual(kept["captured_rounds"], 2, kept)
+        tail = claude_round(full, 9)
+        for row in tail:
+            row["uuid"] = ids(full + row["uuid"])
+        self.transcript(history(full, (1, 2, 3)) + tail)
+        st = conversation_capture.capture(VAULT, "claude", full, str(self.path), "capture-tests")
+        self.assertTrue(st["ok"], st)
+        self.assertEqual((st["inherited_rounds"], st["captured_rounds"]), (0, 3), st)
+        self.assertEqual(st["pending_refs"][0], raw.native_ref("claude", full, ids("q")))
+        again = conversation_capture.capture(VAULT, "claude", full, str(self.path), "capture-tests")
+        self.assertEqual((again["ok"], again["appended"]), (True, 0), again)
+
+    def test_claude_fork_seen_before_its_own_turn_reads_its_prefix_with_its_parents_rules(self):
+        # A fork's file begins as the parent's history and the child's UI rows: its first capture
+        # reads no turn. That capture pinned the copy's rule boundaries to "none" all the same,
+        # so the first capture that had a turn read the copied prefix with the new rules. The
+        # prefix did not read as the parent had tracked it and the copy stopped for good.
+        parent, child = self.sid + "-parent", self.sid + "-child"
+        old = time.time() - 60 * 3600
+        rows = (stamped(claude_round(parent, 1, finished=False) + queued(parent, "q-p", "noted while it ran"), old)
+                + stamped(claude_round(parent, 2), old + 13 * 3600))
+        own = stamped(claude_round(child, 3), old + 30 * 3600)
+        for owner, part in ((parent, rows), (child, own)):
+            for row in part:
+                if "uuid" in row:
+                    row["uuid"] = str(uuid.uuid5(uuid.NAMESPACE_URL, owner + row["uuid"]))
+        own[0]["parentUuid"] = rows[-1]["uuid"]
+        title = [{"type": "custom-title", "sessionId": child, "customTitle": "fork"}]
+        self.transcript(rows)
+        with mock.patch.object(conversation_capture, "turn_rules", return_value=None):
+            self.assertTrue(conversation_capture.capture(VAULT, "claude", parent, str(self.path), "capture-tests")["ok"])
+        tracked = conversation_state.load_state(VAULT, conversation_state.state_path(VAULT, "claude", parent), "claude", parent)["rounds"]
+        self.assertEqual(len(tracked), 1, "the parent's legacy round joins the turn and the next prompt")
+        cursor = lambda: conversation_state.load_state(VAULT, conversation_state.state_path(VAULT, "claude", child), "claude", child)
+        self.transcript(rows + title)
+        empty = conversation_capture.capture(VAULT, "claude", child, str(self.path), "capture-tests")
+        self.assertEqual((empty["ok"], empty["captured_rounds"], empty["inherited_rounds"]), (True, 0, 0), empty)
+        self.assertFalse({"turns_since", "prompts_since", "harness_since"} & set(cursor()), "a cursor tracking nothing holds no boundary")
+        # A cursor an earlier engine left pinned while it tracked nothing is read the same way.
+        with conversation_state.state_lock(VAULT, "claude", child) as p:
+            s = conversation_state.load_state(VAULT, p, "claude", child)
+            s.update(turns_since=None, prompts_since=None, harness_since=None)
+            conversation_state.save_state(p, s)
+        self.transcript(rows + title + own)
+        st = conversation_capture.capture(VAULT, "claude", child, str(self.path), "capture-tests")
+        self.assertTrue(st["ok"], st)
+        self.assertEqual((st["inherited_rounds"], st["captured_rounds"]), (1, 1), st)
+        self.assertEqual((cursor()["turns_since"], cursor()["prompts_since"]), (tracked[0]["id"], tracked[0]["id"]))
+        again = conversation_capture.capture(VAULT, "claude", child, str(self.path), "capture-tests")
+        self.assertEqual((again["ok"], again["appended"], again["inherited_rounds"]), (True, 0, 1), again)
+
 
     def test_claude_copied_prefix_matches_streamed_tool_order(self):
         # Streaming execution appends a result between the parallel calls of one
@@ -321,13 +441,13 @@ class CopyCases:
                 r["uuid"] = str(uuid.uuid5(uuid.NAMESPACE_URL, child + str(n)))
                 r["timestamp"] = f"2026-09-27T09:14:{n:02d}.000Z"
             copied = json.loads(json.dumps([dict(r, sessionId=child) for r in (q, c1, c2, r1, r2, end)]))
-            if changed:  # Order is forgiven, content is not.
+            if changed:  # Order is forgiven; other content is a turn of the copy's own.
                 copied[3]["message"]["content"][0]["content"] = "other evidence"
             self.transcript(copied + tail)
             captured = conversation_capture.capture(VAULT, "claude", child, str(self.path), "capture-tests")
             if changed:
-                self.assertFalse(captured["ok"])
-                self.assertIn("copied native round ID has different content", captured["capture_error"])
+                self.assertTrue(captured["ok"], captured)
+                self.assertEqual((captured["captured_rounds"], captured["inherited_rounds"]), (2, 0))
             else:
                 self.assertTrue(captured["ok"], captured)
                 self.assertEqual((captured["captured_rounds"], captured["inherited_rounds"]), (1, 1))
@@ -359,13 +479,13 @@ class CopyCases:
                 r["uuid"] = str(uuid.uuid5(uuid.NAMESPACE_URL, child + str(n)))
                 r["timestamp"] = f"2026-10-12T18:04:{n:02d}.000Z"
             copied = json.loads(json.dumps([dict(r, sessionId=child) for r in (q, c1, c2, c3, r1, r3, r2, end)]))
-            if changed:  # Order is forgiven, content is not.
+            if changed:  # Order is forgiven; other content is a turn of the copy's own.
                 copied[6]["message"]["content"][0]["content"] = "other evidence"
             self.transcript(copied + tail)
             captured = conversation_capture.capture(VAULT, "claude", child, str(self.path), "capture-tests")
             if changed:
-                self.assertFalse(captured["ok"])
-                self.assertIn("copied native round ID has different content", captured["capture_error"])
+                self.assertTrue(captured["ok"], captured)
+                self.assertEqual((captured["captured_rounds"], captured["inherited_rounds"]), (2, 0))
             else:
                 self.assertTrue(captured["ok"], captured)
                 self.assertEqual((captured["captured_rounds"], captured["inherited_rounds"]), (1, 1))
@@ -398,13 +518,13 @@ class CopyCases:
                 r["uuid"] = str(uuid.uuid5(uuid.NAMESPACE_URL, child + str(n)))
                 r["timestamp"] = f"2026-09-27T09:16:{n:02d}.000Z"
             copied = json.loads(json.dumps([dict(r, sessionId=child) for r in (q, c2, c1, r1, r2, end)]))
-            if changed:  # Order is forgiven, content is not.
+            if changed:  # Order is forgiven; other content is a turn of the copy's own.
                 copied[3]["message"]["content"][0]["content"] = "other evidence"
             self.transcript(copied + tail)
             captured = conversation_capture.capture(VAULT, "claude", child, str(self.path), "capture-tests")
             if changed:
-                self.assertFalse(captured["ok"])
-                self.assertIn("copied native round ID has different content", captured["capture_error"])
+                self.assertTrue(captured["ok"], captured)
+                self.assertEqual((captured["captured_rounds"], captured["inherited_rounds"]), (2, 0))
             else:
                 self.assertTrue(captured["ok"], captured)
                 self.assertEqual((captured["captured_rounds"], captured["inherited_rounds"]), (1, 1))
@@ -421,6 +541,45 @@ class CopyCases:
         self.assertTrue(self.capture()["ok"])
         self.transcript(parent + child + claude_round("unrelated", 3))
         self.assertFalse(self.capture()["ok"])
+
+    def test_claude_lineage_goes_on_past_a_compact_boundary_whose_parent_was_never_written(self):
+        # Auto-compaction in the middle of a turn names a message it has not written as the
+        # boundary's logical parent. In a copy of a copy the walk from this conversation's first
+        # row stopped at that boundary, never reached the grandparent, and took the
+        # grandparent's turns for another conversation's: refused on every retry.
+        g, p = self.sid + "-G", self.sid + "-P"
+
+        def turn(sid, n, parent):
+            q = {**claude_row(sid, "user", f"question {n}", f"{sid}-q{n}"), "parentUuid": parent}
+            a = {**claude_row(sid, "assistant", [{"type": "text", "text": f"answer {n}"}], f"{sid}-a{n}",
+                              "end_turn", f"{sid}-m{n}"), "parentUuid": q["uuid"]}
+            return [q, a]
+        boundary = {"type": "system", "subtype": "compact_boundary", "sessionId": p, "uuid": "boundary",
+                    "isSidechain": False, "parentUuid": None, "logicalParentUuid": "never-written",
+                    "compactMetadata": {"trigger": "auto", "runningTurnSends": {"uuids": ["never-written"]}}}
+        summary = {**claude_row(p, "user", "summary of the turns before", "summary"),
+                   "parentUuid": "boundary", "isCompactSummary": True}
+        marks = [{"type": "custom-title", "sessionId": sid, "customTitle": "kept"} for sid in (g, p)]
+        older, old, newer = turn(g, 1, None), turn(p, 2, f"{g}-a1"), turn(p, 3, "summary")
+        own = lambda sid: turn(sid, 4, f"{p}-a3")
+        self.transcript(older + old + [boundary, summary] + newer + marks + own(self.sid))
+        st = self.capture()
+        self.assertTrue(st["ok"], st)
+        self.assertEqual(st["captured_rounds"], 4, st)
+        # The gap is the boundary's own conversation going on, never a bridge into another one.
+        # A conversation nothing links to is still refused: before the parent's rows, where the
+        # rows before the boundary would be, and after this conversation's own.
+        stranger = turn("stranger", 9, None)
+        for n, rows in enumerate((
+                lambda sid: stranger + turn(p, 2, None) + [boundary, summary] + newer + own(sid),
+                lambda sid: stranger + [boundary, summary] + newer + own(sid),
+                lambda sid: older + old + [boundary, summary] + newer + own(sid) + stranger)):
+            sid = f"{self.sid}-mixed{n}"
+            self.transcript(rows(sid))
+            refused = conversation_capture.capture(VAULT, "claude", sid, str(self.path), "capture-tests")
+            self.assertFalse(refused["ok"], (n, refused))
+            self.assertIn("linked ancestor prefix", refused["capture_error"])
+            self.assertEqual(refused["capture_recovery"]["state"], "refused")
 
     def test_claude_metadata_only_fork_has_no_new_completed_round(self):
         self.transcript(claude_round("parent", 1) + [

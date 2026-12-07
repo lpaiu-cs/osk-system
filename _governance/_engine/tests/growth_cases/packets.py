@@ -498,3 +498,117 @@ class PacketCases:
             assert 'already_complete' in result['final_reviews']['domain'].values(), result
             assert len([r for r in core.ledger_read(growth_ledger.ledger_path(VAULT)) if r['kind']=='review']) == result['domain_selected'] == 2
         """)
+
+    def test_scope_review_accepts_reading_plan_conversation_echo_in_final_and_checkpoint(self):
+        self.check_case("""
+            from osk import conversation_capture, conversation_state
+            for sid in ('first', 'second'):
+                path = VAULT.root / (sid + '.jsonl')
+                rows = [
+                    {'type':'user','sessionId':sid,'uuid':sid+'-u','message':{'role':'user','content':'fixture question'}},
+                    {'type':'assistant','sessionId':sid,'uuid':sid+'-a','message':{
+                        'role':'assistant','id':sid+'-m','content':[{'type':'text','text':'fixture answer'}],
+                        'stop_reason':'end_turn'}}]
+                path.write_text(''.join(json.dumps(row)+'\\n' for row in rows), encoding='utf-8')
+                assert conversation_capture.capture(VAULT, 'claude', sid, str(path), 'echo-fixture', space='00_Scope/W1')['ok']
+                legacy(sid, path)
+            # The worker parses the actual _reading_plan JSON from stdin and echoes job['conversation'].
+            echo_worker = (
+                "import json, sys; "
+                "text = sys.stdin.read(); "
+                "assert 'conversation field is for read_cited and cite_round only' in text; "
+                "plan = json.loads(text.rsplit('Finish once every selected candidate has a disposition.' + chr(10), 1)[1]); "
+                "j = plan['scope_jobs'][0]; "
+                "assert j['conversation'] == j['harness'] + '/' + j['conversation_id'], j; "
+                "print(json.dumps({'osk_reviews': {'manifest': plan['manifest'], 'domain': [], 'scope': ["
+                "{'harness': j['harness'], 'conversation_id': j['conversation_id'], "
+                "'conversation': j['conversation'], 'through': j['through'], "
+                "'outcome': 'no_value', 'reason': 'Echoed conversation from reading plan.'}]}}))"
+            )
+            result = growth.run(VAULT, [sys.executable, '-B', '-c', echo_worker], limit=1, queues={'scope_jobs'})
+            assert result['ok'], result
+            assert result['final_reviews']['state'] == 'applied' and not result['final_reviews']['errors'], result
+            assert any('conversation echoes harness/conversation_id' in n for n in result['final_reviews']['notes']), result
+            first_state = conversation_state.load_state(
+                VAULT, conversation_state.state_path(VAULT, 'claude', 'first'), 'claude', 'first')
+            assert len(first_state['reviews']) == 1 and 'conversation' not in first_state['reviews'][0], first_state
+            # Second conversation: register plan and submit the same echoed conversation through checkpoint twice.
+            empty = growth.run(VAULT, [sys.executable, '-B', '-c', 'import sys; sys.stdin.read()'], limit=1, queues={'scope_jobs'})
+            assert not empty['ok']
+            second_plan = [r for r in core.ledger_read(growth_ledger.ledger_path(VAULT)) if r['kind'] == 'plan'][-1]
+            visible = growth._reading_plan(second_plan)['scope_jobs'][0]
+            assert visible['conversation_id'] == 'second' and visible['conversation'] == 'claude/second', visible
+            cp_packet = {'osk_reviews': {'manifest': second_plan['rid'], 'domain': [], 'scope': [{
+                'harness': visible['harness'], 'conversation_id': visible['conversation_id'],
+                'conversation': visible['conversation'], 'through': visible['through'],
+                'outcome': 'no_value', 'reason': 'Checkpoint with echoed conversation.'}]}}
+            first_cp = growth_reviews.checkpoint(VAULT, cp_packet)
+            assert first_cp['ok'] and any('conversation echoes harness/conversation_id' in n for n in first_cp['notes']), first_cp
+            second_cp = growth_reviews.checkpoint(VAULT, cp_packet)
+            assert second_cp['ok'] and list(second_cp['scope'].values()) == ['already_complete'], second_cp
+            second_state = conversation_state.load_state(
+                VAULT, conversation_state.state_path(VAULT, 'claude', 'second'), 'claude', 'second')
+            assert len(second_state['reviews']) == 1 and 'conversation' not in second_state['reviews'][0], second_state
+        """)
+
+    def test_scope_conversation_mismatch_and_unknown_fields_reject_only_that_entry(self):
+        self.check_case("""
+            from osk import conversation_capture, conversation_state
+            def make_conv(sid):
+                path = VAULT.root / (sid + '.jsonl')
+                rows = [
+                    {'type':'user','sessionId':sid,'uuid':sid+'-u','message':{'role':'user','content':'fixture question'}},
+                    {'type':'assistant','sessionId':sid,'uuid':sid+'-a','message':{
+                        'role':'assistant','id':sid+'-m','content':[{'type':'text','text':'fixture answer'}],
+                        'stop_reason':'end_turn'}}]
+                path.write_text(''.join(json.dumps(row)+'\\n' for row in rows), encoding='utf-8')
+                assert conversation_capture.capture(VAULT, 'claude', sid, str(path), 'err-fixture', space='00_Scope/W1')['ok']
+                legacy(sid, path)
+            node('A')
+            make_conv('bad-conv')
+            # Contradictory conversation rejects only the scope entry (no ghost notes) while domain still applies.
+            bad_echo = growth.run(
+                VAULT, [sys.executable, '-B', '-c', packet_worker("q['osk_reviews']['scope'][0]['conversation']='claude/other'")],
+                limit=3, queues={'candidates', 'scope_jobs'})
+            assert not bad_echo['ok'] and bad_echo['final_reviews']['state'] == 'incomplete', bad_echo
+            assert any('conversation does not match' in e for e in bad_echo['final_reviews']['errors']), bad_echo
+            assert not bad_echo['final_reviews']['notes'], bad_echo
+            assert set(bad_echo['domain_outcomes'].values()) == {'no_value'}, bad_echo
+            assert conversation_capture.status(VAULT, 'claude', 'bad-conv')['reviewed_rounds'] == 0
+            # Unknown key (checked_units) names the unexpected key and still lets the sibling domain review apply.
+            node('B', 'W2')
+            bad_key = growth.run(
+                VAULT, [sys.executable, '-B', '-c', packet_worker("q['osk_reviews']['scope'][0]['checked_units']=[]")],
+                limit=3, queues={'candidates', 'scope_jobs'})
+            assert not bad_key['ok'] and bad_key['final_reviews']['state'] == 'incomplete', bad_key
+            assert any('invalid scope review fields' in e and 'unexpected: checked_units' in e
+                       for e in bad_key['final_reviews']['errors']), bad_key
+            assert not bad_key['final_reviews']['notes'], bad_key
+            assert set(bad_key['domain_outcomes'].values()) == {'no_value'}, bad_key
+            # Direct _validate_packet edge cases: non-string/empty conversation, conflicting job conversation,
+            # later targets failure (no ghost notes), wrong through, missing/unexpected key diagnostics, sparse plan.
+            plan = [r for r in core.ledger_read(growth_ledger.ledger_path(VAULT)) if r['kind'] == 'plan'][-1]
+            job = plan['scope_jobs'][0]
+            base = {'harness': job['harness'], 'conversation_id': job['conversation_id'],
+                    'through': job['through'], 'outcome': 'no_value', 'reason': 'Checked.'}
+            planned = {'manifest': 'm1', 'candidates': [], 'scope_jobs': [dict(job)]}
+            def check(entry, plan_override=None):
+                pkt = {'osk_reviews': {'manifest': 'm1', 'domain': [], 'scope': [entry]}}
+                return growth_reviews._validate_packet(pkt, planned if plan_override is None else plan_override)
+            for wrong in ('claude/wrong', '', None, 123):
+                out = check({**base, 'conversation': wrong})
+                assert not out['scope'] and not out['notes'] and any('conversation does not match' in e for e in out['errors']), (wrong, out)
+            stale_plan = {'manifest': 'm1', 'candidates': [], 'scope_jobs': [{**job, 'conversation': 'claude/stale'}]}
+            out = check({**base, 'conversation': 'claude/bad-conv'}, stale_plan)
+            assert not out['scope'] and not out['notes'] and any('conflicts with selected job' in e for e in out['errors']), out
+            out = check({**base, 'conversation': 'claude/bad-conv', 'outcome': 'preserved'})
+            assert not out['scope'] and not out['notes'] and any('exact target keys' in e for e in out['errors']), out
+            out = check({**base, 'conversation': 'claude/bad-conv', 'through': 'sha256:wrong'})
+            assert not out['scope'] and not out['notes'] and any('unselected scope review' in e for e in out['errors']), out
+            out = check({k: v for k, v in base.items() if k != 'through'})
+            assert not out['scope'] and any('invalid scope review fields' in e and 'missing: through' in e for e in out['errors']), out
+            out = check({**base, 'command': 'must never execute'})
+            assert not out['scope'] and any('invalid scope review fields' in e and 'unexpected: command' in e for e in out['errors']), out
+            out = check(base, {'manifest': 'm1', 'candidates': []})
+            assert not out['scope'] and any('unselected scope review' in e for e in out['errors']), out
+        """)

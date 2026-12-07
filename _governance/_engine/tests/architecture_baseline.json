@@ -14,9 +14,9 @@
   "broad_except": 0,
   "boundary_excepts": 43,
   "isolated_excepts": 44,
-  "oversize_functions": 98,
-  "excess_lines": 708,
-  "excess_branches": 801,
+  "oversize_functions": 95,
+  "excess_lines": 680,
+  "excess_branches": 767,
   "late_loads": 0
  },
  "upward_imports": {},
@@ -106,17 +106,13 @@
    56,
    30
   ],
-  "osk.conversation_capture:_capture_apply": [
-   62,
-   16
-  ],
   "osk.conversation_capture:_capture_recovery": [
-   51,
-   23
+   42,
+   17
   ],
   "osk.conversation_capture:_inherited_rounds": [
-   83,
-   27
+   64,
+   14
   ],
   "osk.conversation_capture:_land": [
    31,
@@ -151,8 +147,8 @@
    19
   ],
   "osk.doctor:_vault_items": [
-   55,
-   25
+   38,
+   20
   ],
   "osk.evictions:_check_settle": [
    24,
@@ -367,8 +363,8 @@
    37
   ],
   "osk.transcripts:_antigravity": [
-   55,
-   22
+   57,
+   23
   ],
   "osk.transcripts:_codex_history": [
    31,
@@ -381,14 +377,6 @@
   "osk.transcripts:_native_files": [
    46,
    26
-  ],
-  "osk.transcripts:_own_history": [
-   22,
-   21
-  ],
-  "osk.transcripts:read": [
-   67,
-   20
   ],
   "osk.update:_governance_review": [
    39,

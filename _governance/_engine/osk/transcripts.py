@@ -436,6 +436,33 @@ def read(path: str, harness: str, conversation_id: str, *, rules: dict | None = 
             page.append((n, row))
         rows.extend(page)
         pages.append(page)
+    try:
+        result, readable = _interpret(path, harness, conversation_id, rows, pages, rules)
+    except (TypeError, KeyError, AttributeError, IndexError) as exc:
+        # The reader of outside input raises its own type (CODE-STANDARD 7): a row of the wrong
+        # shape is an unreadable transcript, which `capture` and the doctor report receive as such.
+        raise ValueError(f"unsupported {harness} transcript structure: {type(exc).__name__}: {exc}") from exc
+    if [r["id"] for r in readable["rounds"]] != [r["id"] for r in result["rounds"]]:
+        raise ValueError("dialogue capture changed native completion boundaries")
+    result["dialogue_v1"] = {r["id"]: r for r in readable["rounds"]}
+    result["tail"] = readable.get("tail")
+    result["diagnostics"] = diagnostics + result["diagnostics"]
+    result["pending_tail"] = result["pending_tail"] or bool(diagnostics)
+    result["native_fingerprint"] = fingerprint
+    referenced = any('"tool_evidence_ref"' in r["agent"] for r in readable["rounds"])
+    result["coverage"] = {"mode": "tool-output-reference" if referenced else "inline",
+                          "capture_codec": "dialogue-v1",
+                          "limitation": "User/assistant dialogue is preserved; tool payloads and attachments are native references. Internal reasoning and transport metadata are outside capture scope. Referenced evidence requires its native transcript."}
+    if result.get("ancestor_pending_tails"):
+        result["coverage"]["ancestor_pending_tails"] = result["ancestor_pending_tails"]
+    if rejoined:
+        result["coverage"]["rejoined_lines"] = rejoined
+    return result
+
+
+def _interpret(path: str, harness: str, conversation_id: str, rows: list, pages: list,
+               rules: dict | None) -> tuple[dict, dict]:
+    """The rows read as rounds: `(result, readable)` — the review form and the dialogue form."""
     if harness == "claude":
         result = _claude(rows, conversation_id, rules=rules)
         readable = _claude(rows, conversation_id, dialogue=True, rules=rules)
@@ -461,22 +488,7 @@ def read(path: str, harness: str, conversation_id: str, *, rules: dict | None = 
         result = readable = _antigravity(rows, conversation_id)
     else:
         raise ValueError("harness must be claude, codex, kiro or antigravity")
-    if [r["id"] for r in readable["rounds"]] != [r["id"] for r in result["rounds"]]:
-        raise ValueError("dialogue capture changed native completion boundaries")
-    result["dialogue_v1"] = {r["id"]: r for r in readable["rounds"]}
-    result["tail"] = readable.get("tail")
-    result["diagnostics"] = diagnostics + result["diagnostics"]
-    result["pending_tail"] = result["pending_tail"] or bool(diagnostics)
-    result["native_fingerprint"] = fingerprint
-    referenced = any('"tool_evidence_ref"' in r["agent"] for r in readable["rounds"])
-    result["coverage"] = {"mode": "tool-output-reference" if referenced else "inline",
-                          "capture_codec": "dialogue-v1",
-                          "limitation": "User/assistant dialogue is preserved; tool payloads and attachments are native references. Internal reasoning and transport metadata are outside capture scope. Referenced evidence requires its native transcript."}
-    if result.get("ancestor_pending_tails"):
-        result["coverage"]["ancestor_pending_tails"] = result["ancestor_pending_tails"]
-    if rejoined:
-        result["coverage"]["rejoined_lines"] = rejoined
-    return result
+    return result, readable
 
 
 def _codex_history(pages: list, sid: str, **codec) -> dict:
@@ -522,13 +534,49 @@ def _epoch(row: dict) -> float | None:
         return None
 
 
+def _lines_from_end(stream, block: int = 1 << 16):
+    """A seekable binary stream's lines, last first."""
+    at, rest = stream.seek(0, os.SEEK_END), b""
+    while at:
+        step = min(block, at)
+        at -= step
+        stream.seek(at)
+        rest, *lines = (stream.read(step) + rest).split(b"\n")
+        yield from reversed(lines)
+    yield rest
+
+
+def claude_last_turn_at(path) -> float | None:
+    """When a Claude conversation last went on: the time of its last user or assistant row, or
+    of words the user sent while a turn ran, which no user row follows (`_queued`) — what the
+    parser reads as a turn's latest activity.
+    Claude Code rewrites a session file long after the last turn (#464). It appends rows
+    with no time (`cost-state`, `last-prompt`, `custom-title`) and the app's own notes with
+    one (`pr-link`, `frame-link`), so neither the file's mtime nor its last timed row says
+    when the conversation went quiet. None when the file holds no such row."""
+    with open(path, "rb") as stream:
+        for line in _lines_from_end(stream):
+            if b'"timestamp"' not in line:
+                continue
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if (isinstance(row, dict) and (row.get("type") in ("user", "assistant") or _queued(row, ()))
+                    and (at := _epoch(row)) is not None):
+                return at
+    return None
+
+
 def _queued(row: dict, delivered: set) -> str | None:
     """Words the user sent while the turn ran. Claude Code keeps them as a `queued_command`
     attachment and absorbs them into that turn: no user row follows. One delivered as its
     own next prompt is read from that prompt instead."""
     a = row.get("attachment")
+    origin = a.get("origin") if isinstance(a, dict) else None
     if (not isinstance(a, dict) or a.get("type") != "queued_command" or a.get("commandMode") != "prompt"
-            or (a.get("origin") or {}).get("kind", "human") != "human" or a.get("source_uuid") in delivered):
+            or not isinstance(origin or {}, dict) or (origin or {}).get("kind", "human") != "human"
+            or a.get("source_uuid") in delivered):
         return None
     words = a.get("prompt")
     return words if isinstance(words, str) and words.strip() else None
@@ -571,6 +619,25 @@ def _rewound(rows: list) -> set:
     return dropped
 
 
+def _lineage(rows: list, cursor) -> set:
+    """`cursor`에서 부모 좌표를 따라 오르며 지나는 행들의 대화 ID — 이 대화로 이어지는 조상 대화다.
+    압축 경계(`compact_boundary`)는 압축 전 마지막 메시지를 논리 부모로 적는데, 턴 도중의 자동 압축은
+    전사에 쓰지 않은 메시지를 적는다. 그 빈자리는 다른 대화의 행이 아니다 — 경계를 쓴 대화가 그 앞에
+    마지막으로 쓴 행에서 잇는다. 다른 대화의 행으로는 건너가지 않는다."""
+    at = {r["uuid"]: i for i, (_, r) in enumerate(rows) if r.get("uuid")}
+    chain, visited = set(), set()
+    while cursor in at and cursor not in visited:
+        visited.add(cursor)
+        i = at[cursor]
+        row = rows[i][1]
+        chain.add(row.get("sessionId"))
+        cursor = row.get("parentUuid") or row.get("logicalParentUuid")
+        if cursor not in at and row.get("subtype") == "compact_boundary":
+            cursor = next((r["uuid"] for _, r in reversed(rows[:i])
+                           if r.get("uuid") and r.get("sessionId") == row.get("sessionId")), None)
+    return chain
+
+
 def _own_history(rows: list, sid: str) -> bool:
     """이 파일이 이 대화의 것인가. 부모의 과거와 자식의 UI 기록만 든 갓 갈라진 파일이면 False이고,
     이 대화로 이어지지 않는 다른 대화의 행이 섞였으면 ValueError다."""
@@ -578,21 +645,14 @@ def _own_history(rows: list, sid: str) -> bool:
     if identities == {sid}:
         return True
     own = next((i for i, (_, r) in enumerate(rows) if r.get("sessionId") == sid and r.get("uuid")), None)
-    if sid in identities and own is None:
+    if own is None and sid in identities:
         return False
-    ancestors = {r.get("uuid") for _, r in rows[:own] if r.get("uuid")} if own is not None else set()
-    by_uuid = {r["uuid"]: r for _, r in rows[:own] if r.get("uuid")} if own is not None else {}
-    chain, visited = set(), set()
-    cursor = rows[own][1].get("parentUuid") if own is not None else None
-    while cursor in by_uuid and cursor not in visited:
-        visited.add(cursor)
-        ancestor = by_uuid[cursor]
-        chain.add(ancestor.get("sessionId"))
-        cursor = ancestor.get("parentUuid") or ancestor.get("logicalParentUuid")
-    foreign = {r.get("sessionId") for _, r in rows[:own]
+    before = rows[:own] if own is not None else []
+    first = rows[own][1].get("parentUuid") if own is not None else None
+    foreign = {r.get("sessionId") for _, r in before
                if r.get("type") in ("user", "assistant") and r.get("sessionId") != sid}
-    if (own is None or not ancestors or rows[own][1].get("parentUuid") not in ancestors
-            or not foreign.issubset(chain)
+    if (first not in {r["uuid"] for _, r in before if r.get("uuid")}
+            or not foreign.issubset(_lineage(before, first))
             or any(r.get("sessionId") not in (None, sid) for _, r in rows[own:])):
         raise ValueError("Claude transcript sessionId does not match a linked ancestor prefix")
     return True
@@ -1227,7 +1287,9 @@ def _antigravity(rows: list, sid: str) -> dict:
 
     for line, row in rows:
         typ, idx = row.get("type"), row.get("step_index")
-        if typ is None or idx is None:
+        # A step number is compared and ordered (`_ag_rewind`): one that is not an integer is a
+        # step this reader does not know, said as such, not a TypeError further on.
+        if typ is None or not isinstance(idx, int) or isinstance(idx, bool):
             raise ValueError(f"unsupported Antigravity step at line {line}")
         locator = f"antigravity:{sid}:{idx}"
         if typ == "USER_INPUT":

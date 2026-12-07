@@ -166,10 +166,14 @@ def _scope_unit(rows: list[dict]) -> tuple[int, int]:
     return (round(sum(got) / len(got)) if got else SCOPE_UNIT_COST), len(got)
 
 
-def backlog(vault: Vault) -> dict:
+def backlog(vault: Vault, blocked: list | None = None) -> dict:
     """대화 검토 적체(#306) — 정기 실행이 지금 검토할 수 있는 대화와 턴(끝난 대화의 원본 턴과 저장
     라운드), 같은 scope의 작은 꼬리를 9턴까지 묶는 Scope 묶음 수의 추정(남는 꼬리를 큰 것부터 채운다),
-    예상 토큰(Scope 묶음 단가 × 묶음 수). 대화 상태를 쓰지 않고 읽기만 한다."""
+    예상 토큰(Scope 묶음 단가 × 묶음 수). 포착이 막힌 대화의 턴은 커서에 없어 이 수에 들지 않는다 —
+    그런 대화의 수, 전사에서 센 추적되지 않은 턴, 세지 못한 대화의 수와 그 하한을 따로 싣는다(`blocked`,
+    `conversation_capture.blocked_kinds` — 이미 모았으면 `blocked`로 건넨다). `blocked.turns`는 턴 ID로 센
+    하한이다: 부모와 같은 턴을 다른 글로 지닌 사본의 턴과 다른 scope의 커서만 추적하는 턴은 들지 않으므로
+    포착이 풀린 뒤 실제로 검토에 오르는 턴은 이보다 많을 수 있다. 대화 상태를 쓰지 않고 읽기만 한다."""
     unit, measured = _scope_unit(growth_ledger.ledger_records(vault))
     scopes: dict = {}
     conversations = turns = 0
@@ -191,8 +195,10 @@ def backlog(vault: Vault) -> dict:
             else:
                 bins[room] += tail
         batches += len(bins)
+    stuck = conversation_capture.blocked_kinds(vault) if blocked is None else blocked
     return {"conversations": conversations, "turns": turns, "batches": batches, "unit_tokens": unit,
-            "measured_batches": measured, "tokens": batches * unit}
+            "measured_batches": measured, "tokens": batches * unit,
+            "blocked": {key: sum(k[key] for k in stuck) for key in ("conversations", "turns", "uncounted", "prompts")}}
 
 
 def _adjustments(rows: list[dict]) -> list[dict]:
