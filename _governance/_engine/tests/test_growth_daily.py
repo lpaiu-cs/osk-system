@@ -723,8 +723,13 @@ class DailyTests(unittest.TestCase):
             # L = 9 leaves three places: Scope takes them up to L − 3.
             assert day['state'] == 'daily_limit' and [c['queues'] for c in calls] == [('scope_jobs',)] * 3, (day, calls)
             calls.clear()
+            # The earlier runs spent the whole budget (50 of 50 minutes). On a coarse clock the check reads the same
+            # tick as the start; 1000.0628 - 3000 + 3000 rounds past 1000.0628, so the end of the budget must be
+            # the start plus what is left, or the day runs on (Windows CI, 12-08).
+            from types import SimpleNamespace
+            frozen = SimpleNamespace(monotonic=lambda: 1000.0628, sleep=time.sleep, time=time.time)
             with patch.object(growth, 'run', side_effect=fake), patch.object(growth_daily, 'DAY_SECONDS', 50 * 60), \\
-                    patch.object(growth_daily, 'adjust', return_value=adjustment(9)):
+                    patch.object(growth_daily, 'time', frozen), patch.object(growth_daily, 'adjust', return_value=adjustment(9)):
                 day = growth_daily.daily(VAULT, [['worker']])
             assert day['state'] == 'time_budget' and not calls and day['day_seconds'] >= 50 * 60, day
         """)

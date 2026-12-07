@@ -447,6 +447,13 @@ def _note_day(vault: Vault, day: str, stop: str | None, batches: list, backlog: 
         errors.append({"days": f"{type(exc).__name__}: {exc}"})
 
 
+def _budget_end(started: float, earlier: float, backlog: bool) -> float:
+    """그날 앞선 실행(`earlier`초)까지 더한 벽시계 예산의 끝(`time.monotonic()` 기준) — 적체 일괄에는 없다. 남은 예산을
+    먼저 센다: `started - earlier + DAY_SECONDS`는 부동소수 결합 순서로, 예산을 다 쓴 날(earlier == DAY_SECONDS)에도
+    `started`보다 커져 그날을 멈추지 못할 수 있다(Windows CI, 12-08)."""
+    return float("inf") if backlog else started + (DAY_SECONDS - earlier)
+
+
 def _day_stop(until: float, done: dict, limit: int, kind: str | None, faults: dict, backlog: bool) -> str | None:
     """하루를 멈출 까닭 — 벽시계 예산(`until`), 하루 한도(적체 일괄에는 둘 다 없다), 고를 작업이 없음. 없으면 None."""
     if time.monotonic() >= until:
@@ -475,7 +482,7 @@ def daily(vault: Vault, commands: list[list[str]], *, invocation: str = "schedul
     recorded = fresh                 # 새로 정했으면 첫 묶음의 계획에 판단 근거를 싣는다
     limit = adjustment["limit"]
     exclude, done, earlier = _spent_today(rows, day)
-    until = float("inf") if backlog else started - earlier + DAY_SECONDS   # 그날 앞선 실행까지 더한 벽시계 예산의 끝
+    until = _budget_end(started, earlier, backlog)
     left, off, faults, streak = {"scope", "light"}, {}, {}, {}
     batches, stop, skipped = [], None, {}
     while stop is None:

@@ -16,7 +16,7 @@
   "isolated_excepts": 44,
   "oversize_functions": 95,
   "excess_lines": 676,
-  "excess_branches": 762,
+  "excess_branches": 761,
   "late_loads": 0
  },
  "upward_imports": {},
@@ -180,7 +180,7 @@
   ],
   "osk.growth_daily:daily": [
    61,
-   24
+   23
   ],
   "osk.growth_daily:idle": [
    28,
