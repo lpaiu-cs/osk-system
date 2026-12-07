@@ -378,6 +378,7 @@ class QueueCases:
             long_hub()
             text = growth.prompt(VAULT, growth_plan.plan(VAULT, 3))
             assert organization.guidance(cli=False) in text and 'expect_view_hash' in organization.guidance()
+            assert 'intentional=[{id,relation:Link,ref,reason}]' in text, text[:600]
             assert 'organization review의 JSON stdin' not in text, text[:600]
             units = [u for j in json.loads(text.rsplit(chr(10), 1)[1])['organization_jobs'] for u in j['review_units']]
             assert units

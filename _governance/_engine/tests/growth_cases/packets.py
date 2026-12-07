@@ -505,7 +505,7 @@ class PacketCases:
             from osk import conversation_capture, conversation_state, evictions, rechecks
             node('A')
             long_hub()
-            assert write.create_node(VAULT, 'B', 'B', 'B relies on A.', 'gpt-6-astra',
+            assert write.create_node(VAULT, 'B', 'B', 'B relies on A. See [[open question]].', 'gpt-6-astra',
                                      space='00_Scope/W1', edges={'derived-from': 'A'})['ok']
             write.update_node(VAULT, 'A', old_text='A reusable observation', new_text='A revised observation')
             ev = evictions.record_evict(VAULT, 'W1', 'session', 'Aged temporary note for unified key test.')
@@ -523,15 +523,21 @@ class PacketCases:
                 "import json, sys; "
                 "text = sys.stdin.read(); "
                 "assert 'Identify every review entry across all five queues solely by its selected job key' in text; "
+                "assert 'intentional=[{id,relation:Link,ref,reason}]' in text; "
+                "assert json.dumps({'id':'<node id>','relation':'Link','ref':'<ref>','reason':'<why kept>'}, separators=(',', ':')) in text; "
                 "assert 'organization review의 JSON stdin' not in text; "
                 "assert '실행 명령 접두부:' not in text; "
                 "plan = json.loads(text.rsplit('Finish once every selected candidate has a disposition.' + chr(10), 1)[1]); "
                 "assert all(plan[q] for q in ('candidates', 'scope_jobs', 'organization_jobs', 'eviction_jobs', 'recheck_jobs')), plan; "
+                "kept = lambda j: [{'id': r['id'], 'relation': 'Link', 'ref': r['ref'], 'reason': 'Open exploratory question.'} "
+                "                  for r in j.get('references', []) if r.get('relation') == 'Link']; "
+                "assert all(kept(j) for j in plan['organization_jobs']), plan['organization_jobs']; "
                 "pkt = {'osk_reviews': {"
                 "'manifest': plan['manifest'], "
                 "'domain': [{'key': c['key'], 'outcome': 'no_value', 'reason': 'No reusable Domain synthesis.'} for c in plan['candidates']], "
                 "'scope': [{'key': j['key'], 'outcome': 'no_value', 'reason': 'One-off fixture dialogue.'} for j in plan['scope_jobs']], "
-                "'organization': [{'key': j['key'], 'outcome': 'complete', 'reason': 'Coherent fixture group.', 'intentional': [], "
+                "'organization': [{'key': j['key'], 'outcome': 'complete', 'reason': 'Coherent fixture group.', "
+                "'intentional': kept(j), "
                 "'checked': [{'unit': u['unit'], 'reason': 'Checked fixture range.'} for u in j['review_units']]} for j in plan['organization_jobs']], "
                 "'eviction': [{'key': j['key'], 'outcome': 'discarded', 'reason': 'Temporary note already obsolete.'} for j in plan['eviction_jobs']], "
                 "'recheck': [{'key': j['key'], 'outcome': 'escalated', 'reason': 'Needs user decision.', 'proposal': 'Review B against A.'} for j in plan['recheck_jobs']]}}; "
@@ -550,6 +556,8 @@ class PacketCases:
             assert set(final['recheck']) == {j['key'] for j in plan['recheck_jobs']}, final
             assert set(final['scope']) == set(result['scope_outcomes']), (final['scope'], result['scope_outcomes'])
             assert set(final['eviction']) == set(result['eviction_outcomes']), (final['eviction'], result['eviction_outcomes'])
+            org_row = organization.load_state(VAULT)['reviews']['W1']
+            assert org_row['outcome'] == 'complete' and [i['ref'] for i in org_row['intentional']] == ['open question'], org_row
             # Persisted eviction_review ledger row keeps FORMAT.md §4.9 fields (uses 'of', never adds 'key').
             ev_rows = [r for r in core.ledger_read(growth_ledger.ledger_path(VAULT)) if r['kind'] == 'eviction_review']
             assert len(ev_rows) == 1 and ev_rows[0]['of'] == ev['rid'] and 'key' not in ev_rows[0], ev_rows

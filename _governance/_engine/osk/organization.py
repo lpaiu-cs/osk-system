@@ -647,8 +647,9 @@ def guidance(*, cli: bool = True) -> str:
             "checked는 선택한 구간의 현행 본문에 결속된다. 계획 뒤 고치거나 만든 노드의 구간은 review 때 "
             "넘김으로 기록돼 12시간 동안 계획에 오지 않는다(coverage.handoff) — 자기 정정은 다른 검토자가 본다. "
             "coverage.remaining이 이번 checked 수보다 크면 전체 완료가 아니므로 deferred로 부분 진척을 저장한다. "
+            "유지할 탐색 질문 Link는 intentional=[{id,relation:Link,ref,reason}]에 남긴다. "
             + ("처음 선택한 key와 최신 after=snapshot, scope, outcome=complete|deferred, reason, checked, "
-               "intentional=[{id,relation:Link,ref,reason}]를 organization review의 JSON stdin으로 낸다. "
+               "intentional을 organization review의 JSON stdin으로 낸다. "
                if cli else "")
             + "정돈이 불필요하면 현재 구조가 맞는 이유를 기록하고, 미완료면 deferred로 남긴다.")
 
