@@ -308,7 +308,7 @@ sh osk-cli.sh --help       # vault 루트의 런처 — 같은 것(Windows: .\os
 | `growth plan` / `growth prompt` / `growth run` / `growth review` / `growth checkpoint` | Scope 비교 후보·미리보기·한정 실행·Domain 검토 결과·개별 작업 즉시 기록 |
 | `growth status` | 현재 대기량과 기간별 성장 근거를 구분하는 읽기 전용 보고서 — [분모·판독 한계](growth-status.md) |
 | `fork doctor` | 구독 fork 준비 점검 — 시작/입력 훅과 같은 판정과 근거, 상태·설정을 쓰지 않는다 (아래) |
-| `doctor` | 이 기기의 하네스 연결과 vault 이행 점검 — MCP·훅 등록, 훅 실행 기록, 문맥 전달, 판본, fork 판정, 남은 일괄 이행. 읽기만 한다 (아래). `--vault`는 vault 내용 점검 — 남은 이행, 기록 충돌, 검증기 위반, 허브 요약 점검, 로컬 의미 색인 상태(`의미 색인`), 대장 크기(`대장 크기`), 정기 검토의 잔재(재검토 후보·포착 막힘·scope 복구·정돈·보호영역 대기), 대화 검토 적체(예상 토큰과 `growth run --daily --backlog`). `--migrate`는 남은 이행을 옮긴다 — 첫 실행은 계획과 종료코드 2, 1시간 안의 확인된 같은 실행이 적용하고 이행 기록을 `_ledger/migration/`에 남긴다. `--repair`는 관측 절의 위반을 기계로 고친다 — 같은 두 걸음이고, 남는 줄마다 할 일을 수리 지시서(`.osk/evidence-repair-orders.md`)로 내며, `unsourced`를 붙이면 기계로 고칠 수 없는 줄까지 본문의 `## 출처 미확인 관측` 절로 내린다(아래). `--told <표>`는 점검 실패 알림을 사용자에게 전했다고 적는다 — 사용자 화면이 없는 호스트에서 에이전트가 알림에 실린 명령 그대로 부른다. `--health`는 갱신이 앞뒤를 견주려고 읽는 상태(검증기 위반 전수, 남은 이행과 수리할 것의 수)를 JSON으로 낸다 — `checks`를 붙이면 이행과 수리는 세지 않는다 |
+| `doctor` | 이 기기의 하네스 연결과 vault 이행 점검 — MCP·훅 등록, 훅 실행 기록, 문맥 전달, 판본, fork 판정, 남은 일괄 이행. 읽기만 한다 (아래). `--vault`는 vault 내용 점검 — 남은 이행, 기록 충돌, 검증기 위반, 허브 요약 점검, 로컬 의미 색인 상태(`의미 색인`), 대장 크기(`대장 크기`), 정기 검토의 잔재(재검토 후보·포착 막힘·scope 복구·정돈·보호영역 대기), 대화 검토 적체(예상 토큰과 `growth run --daily --backlog`). `--migrate`는 남은 이행을 옮긴다 — 첫 실행은 계획과 종료코드 2, 1시간 안의 확인된 같은 실행이 적용하고 이행 기록을 `_ledger/migration/`에 남긴다. `--repair`는 관측 절의 위반을 기계로 고친다 — 같은 두 걸음이고, 남는 줄마다 할 일을 수리 지시서(`.osk/evidence-repair-orders.md`)로 내며, `unsourced`를 붙이면 기계로 고칠 수 없는 줄까지 본문의 `## 출처 미확인 관측` 절로 내린다(아래). 기계 수리는 지금 엔진이 그 실행을 다시 보아 위반이 아닌 fork 봉쇄 기록(`.osk/fork-containment.json`)도 같은 확인으로 지운다. `--told <표>`는 점검 실패 알림을 사용자에게 전했다고 적는다 — 사용자 화면이 없는 호스트에서 에이전트가 알림에 실린 명령 그대로 부른다. `--health`는 갱신이 앞뒤를 견주려고 읽는 상태(검증기 위반 전수, 남은 이행과 수리할 것의 수)를 JSON으로 낸다 — `checks`를 붙이면 이행과 수리는 세지 않는다 |
 | `organization plan` / `organization review` | 선택한 Scope·기존 Domain의 긴 노드 구간 검토와 참조·허브·분화 완료 확인 |
 | `sm show` / `sm write` | scope 기억 — SessionStart 훅 경로(아래) |
 | `routing show` / `routing bind` / `routing unbind` / `routing primary` / `routing keep` | 프로젝트 결속 — 결속 집합·주된 scope 조회(생략하면 검토 대상), 집합 증감, 주된 scope 지정(**사용자 전속** — 단말 확인을 거치며, 검토의 결정 묶음은 실행기가 적용), 결속 검토의 유지 판정(조직 검토 작업이 없는 프로젝트) (Mechanism §6-2 6항) |
@@ -468,7 +468,15 @@ Windows Codex 앱은 `OpenAI/Codex/bin/<16자리 해시>/codex.exe`가 실제 �
    `loggedIn=False`이면 2단계를 다시 한다.
 4. Claude fork는 원본과 CLI의 판본이 일치하는지 확인하고, 실행 뒤 `stdout.txt`의
    비-OSK `tool_use`를 사후 감사(`audit_claude_fork`)한다. 위반이 감지되면 검토 묶음을 거부하고
-   `.osk/fork-containment.json`에 기록해 해당 하네스를 즉시 인세션 검토로 전환한다.
+   `.osk/fork-containment.json`에 기록해 해당 하네스를 즉시 인세션 검토로 전환한다. 기록은 저절로 풀리지
+   않는다 — 그 실행 폴더(`output`)와 감사한 `stdout.txt`의 해시(`evidence`)를 함께 남기고, `doctor`의
+   `fork 봉쇄` 항목이 언제·어느 도구였는지와 지금 엔진으로 그 실행을 다시 본 판정을 보인다. 같은 바이트를
+   지금 엔진이 위반이 아니라고 볼 때만 `doctor --repair`(두 걸음)가 기록을 지운다. 증거가 없거나 달라졌으면
+   기록은 남고, 다시 켜는 것은 사용자의 판단이다 — 남은 것에서 위반을 찾지 못한 것은 위반이 오판이었다는
+   증거가 아니다. 실행 폴더가 없는 v6.2.6 이전 기록은 해시가 없고 도구를 이름으로만(횟수 없이) 적어, 그
+   `stdout.txt`가 감사 때 그대로인지 보일 길이 없다 — `doctor --repair`가 지우지 않는다. `doctor`는 같은
+   도구로 감사에 실패한 실행이 기록부에 하나뿐일 때 그 실행을 그때의 규칙과 지금 규칙으로 본 결과를 보이고,
+   사용자가 그 호출을 본 뒤 `.osk/fork-containment.json`에서 그 항목을 직접 지운다.
 
 **사용 전 점검 — `fork doctor`.** 등록 뒤 모델 호출 없이 판정을 미리 본다(`--harness claude|codex|antigravity`). 시작/입력 훅의
 분리 작업자가 묻는 것과 같은 검사로 백그라운드 fork 여부와 거부 사유를 내고, 등록 CLI·실제 선택
@@ -529,7 +537,7 @@ fork에만 원 대화의 캐시 키를 물려주므로 `--ephemeral`은 뺄 수 
 대신 실행 결과의 `cache.first_request_floor`가 첫 요청 적중률의 하한을 적는다
 ([근거](response-growth.md#codex-desktop-sources-no-longer-fork-2026-10)).
 
-Stop의 한 작업자는 원 대화 검토를 기존 600초 안에 처리한다. 다른 대화나 Domain을 붙이지 않는다.
+Stop의 한 작업자는 원 대화 검토를 그 하네스의 시한(`fork_timeout`) 안에 처리한다 — 600초, 원 대화 문맥을 잇지 못해 대화를 처음부터 다시 읽는 Antigravity는 1200초다(2026-12-02 실측: 600초 상한에 596초·90단계에서 쓰던 중 잘렸다). 다른 대화나 Domain을 붙이지 않는다. 정기 실행은 그 잠금을 가장 긴 시한까지 60초마다 다시 시도하며 기다린다(하루 예산 안에서만).
 조직 검토는 정기 실행이 맡는다. 같은 실행에서 대화 검토가 그 Scope에 노드를 쓰면 조직 검토는 판정 없이
 미뤄야 하고, 쓰지 않아도 대화 검토에 밀려 손대지 못하기 때문이다. 정기 실행이 최근 3일 안에 재검토를
 맡지 못한 설치에서만 Stop 작업자가 **같은 Scope의 조직 작업 1건**을 함께 맡는다 — 그때는 그것이 유일한
@@ -556,7 +564,7 @@ Mechanism §6-2 10항). `create_node`는 새 노드를 같은 쓰기 안에서 �
 사유를 `placement_error`로 알린다. Workbench는 자체 계약이라 걸지 않는다. 갈래 안의 정리와 허브의 분화는
 조직 검토가 맡는다.
 
-한 번의 시도는 기존 성장 실행기의 600초 상한·최종 결정·저장 영수증 검증을 쓴다.
+한 번의 시도는 기존 성장 실행기의 하네스별 상한(위)·최종 결정·저장 영수증 검증을 쓴다.
 계수와 검토 커서는 별개다. 실패/보류는 검토를 완료하지 않고, 다음 9회 또는 기존
 일일 catchup에서 이어간다. 모델 호출 전 가용성 검사 실패는 Stop 시도 횟수도 소비하지
 않으므로 로그인 복구 뒤 다음 Stop에서 재시도할 수 있다. 이미 실행 중이면 추가 모델을
@@ -804,13 +812,17 @@ Antigravity(2.0 앱)는 **B 등급**이다 — 시작·입력·종료 훅과 대
   2. **실행별 격리 작업 폴더 `PreToolUse` 관문**: 원본 작업 폴더 대신 임시 격리 폴더에
      `.agents/hooks.json`(`PreToolUse`, `matcher: "*"` → `scripts/hooks/agy_fork_gate.py`)을 두고
      실행해, `osk-system` MCP 13개 도구와 `~/.gemini/antigravity-cli/mcp/osk-system/` 직속 스키마
-     파일 외 모든 도구(`run_command`, `write_file`, `search_web`, `invoke_subagent`, 타 MCP 등)를
+     파일, 그리고 이 실행 자신의 도구 출력(`~/.gemini/antigravity-cli/brain/<관문 입력의 conversationId>/
+     .system_generated/steps/<n>/output.txt` — `agy`는 큰 도구 출력을 여기 두고 모델에는 앞부분만 보인다)
+     외 모든 도구(`run_command`, `write_file`, `search_web`, `invoke_subagent`, 타 MCP 등)를
      실행 전에 차단한다.
   3. **사후 `stream-json` 감사·판본/모델 게이트**: `agy` 판본(`1.5.13` 이상 — 상한은 두지 않는다), 필수 플래그
      (`--settings`·`--input-format`·`--disable-slash-commands`), Windows `cmd /c` 경로 안전성,
      원본 전사의 실제 모델 식별자(`valid_source_model`)를 검증한다. 실행 후 `audit_antigravity_fork`가
-     비-OSK 도구/서브에이전트 호출이나 예상 밖 `permission_mode`를 감지하면 검토 묶음을 거부하고
-     `.osk/fork-containment.json`에 기록해 인세션 검토로 전환한다.
+     관문이 허용하는 것 밖의 도구/서브에이전트 호출이나 예상 밖 `permission_mode`를 감지하면 검토 묶음을
+     거부하고 `.osk/fork-containment.json`에 그 실행 폴더와 함께 기록해 인세션 검토로 전환한다(풀기는 위
+     Claude 4단계와 같다). 관문이 거부한 호출도 위반으로 센다 — 거부 문구는 실행된 도구도 낼 수 있어
+     증거가 되지 못한다.
 
 ### 연결 점검 (`doctor`)
 

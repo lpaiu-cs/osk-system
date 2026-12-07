@@ -28,6 +28,7 @@ import time
 
 from . import (core, growth, integration, growth_status, raw, transcripts, conversation_capture, conversation_review,
                growth_ledger, worker_process)
+from . import harness as adapters
 from .vault import Vault
 from . import worker_usage
 
@@ -36,7 +37,10 @@ SCOPE_ROUNDS = growth.SCOPE_ROUNDS_PER_JOB
 SCOPE_TIMEOUT = 900                      # 9라운드 작업은 대화별 검토 실측으로 최대 9.8분이다
 LIGHT_SIZE, LIGHT_TIMEOUT = 3, 600
 LIGHT = tuple(q for q in growth_ledger.QUEUES if q != "scope_jobs")
-BUSY_WAIT = 600                          # 잠금을 쥔 대화별 검토는 작업자 시한(600초) 안에 끝난다
+# 잠금을 쥔 대화별 검토 fork는 제 하네스의 시한(`fork_timeout`, Antigravity 1200초) 안에 끝난다 — 그 가장 긴
+# 시한까지 BUSY_POLL마다 다시 시도한다. 하루 예산 안에서만 기다리므로 작업 스케줄러 제한(+30분)을 넘지 않는다.
+BUSY_WAIT = max(a.fork_timeout for a in adapters.ADAPTERS if a.fork)
+BUSY_POLL = 60
 WEEK = 7                                 # D — 소진일에도 Claude로 대신 돌므로 매일 돈다
 REST_AT = 0.9                            # 공급자의 주간 사용률이 이 이상이면 쉰다(#306 D3)
 ITEM_FAULTS = 2                          # 진척 없이 항목 오류만 낸 묶음이 연달아 이만큼이면 그 큐를 멈춘다(#420)
@@ -347,16 +351,22 @@ def _choose(vault: Vault, commands: dict, off: dict) -> tuple[str | None, dict |
     return None, limits, skipped
 
 
-def _batch(vault: Vault, command: list[str], kind: str, size: int, **args) -> dict:
-    """묶음 하나. 다른 실행이 잠금을 쥐었으면(`busy`) 기다렸다가 한 번 다시 시도한다."""
-    for wait in (True, False):
+def _batch(vault: Vault, command: list[str], kind: str, size: int, *, until: float, **args) -> dict:
+    """묶음 하나. 다른 실행이 잠금을 쥐었으면(`busy`) `BUSY_POLL`마다 다시 시도한다 — 짧은 검토가 쥔 잠금에 가장 긴
+    시한을 통째로 쓰지 않는다. 기다림은 벽시계(`time.monotonic()`)로 잰다: 시도마다 잠금 전의 확인(실행 파일·구독
+    로그인)도 시간을 쓰기 때문이다. `BUSY_WAIT`가 지나면 `busy`로 끝나고, 하루 예산의 끝(`until`)이 지나면 다시
+    시도하지 않는다 — 예산 뒤에 새 묶음을 띄우지 않는다."""
+    deadline = min(until, time.monotonic() + BUSY_WAIT)
+    while True:
         result = growth.run(vault, command, limit=size, timeout=SCOPE_TIMEOUT if kind == "scope" else LIGHT_TIMEOUT,
                             queues=("scope_jobs",) if kind == "scope" else LIGHT, scope_rounds=SCOPE_ROUNDS,
                             scope_bundle=SCOPE_ROUNDS if kind == "scope" else 0, **args)
-        if result.get("state") != "busy" or not wait:
+        left = deadline - time.monotonic()
+        if result.get("state") != "busy" or left <= 0:
             return result
-        time.sleep(BUSY_WAIT)
-    return result
+        time.sleep(min(BUSY_POLL, left))
+        if time.monotonic() >= until:
+            return result
 
 
 def _by_provider(commands: list[list[str]]) -> dict:
@@ -437,6 +447,24 @@ def _note_day(vault: Vault, day: str, stop: str | None, batches: list, backlog: 
         errors.append({"days": f"{type(exc).__name__}: {exc}"})
 
 
+def _budget_end(started: float, earlier: float, backlog: bool) -> float:
+    """그날 앞선 실행(`earlier`초)까지 더한 벽시계 예산의 끝(`time.monotonic()` 기준) — 적체 일괄에는 없다. 남은 예산을
+    먼저 센다: `started - earlier + DAY_SECONDS`는 부동소수 결합 순서로, 예산을 다 쓴 날(earlier == DAY_SECONDS)에도
+    `started`보다 커져 그날을 멈추지 못할 수 있다(Windows CI, 12-08)."""
+    return float("inf") if backlog else started + (DAY_SECONDS - earlier)
+
+
+def _day_stop(until: float, done: dict, limit: int, kind: str | None, faults: dict, backlog: bool) -> str | None:
+    """하루를 멈출 까닭 — 벽시계 예산(`until`), 하루 한도(적체 일괄에는 둘 다 없다), 고를 작업이 없음. 없으면 None."""
+    if time.monotonic() >= until:
+        return "time_budget"
+    if not backlog and done["scope"] + done["light"] >= limit:
+        return "daily_limit"
+    if kind is None:
+        return next((s for s in ("worker_fault", "item_fault") if s in faults.values()), "empty")
+    return None
+
+
 def daily(vault: Vault, commands: list[list[str]], *, invocation: str = "scheduled", backlog: bool = False) -> dict:
     """하루 정기 성장 실행. 명령은 공급자마다 하나다(Codex, 그리고 대신 돌 Claude 워커). `backlog`는 대화
     검토 적체를 일괄로 돈다 — 주간 조정·하루 한도·벽시계 예산 없이 Scope 묶음만, 대기열이 비거나 작업자
@@ -454,16 +482,12 @@ def daily(vault: Vault, commands: list[list[str]], *, invocation: str = "schedul
     recorded = fresh                 # 새로 정했으면 첫 묶음의 계획에 판단 근거를 싣는다
     limit = adjustment["limit"]
     exclude, done, earlier = _spent_today(rows, day)
+    until = _budget_end(started, earlier, backlog)
     left, off, faults, streak = {"scope", "light"}, {}, {}, {}
     batches, stop, skipped = [], None, {}
     while stop is None:
         kind = ("scope" if "scope" in left else None) if backlog else _next_kind(done, left, limit)
-        if not backlog and time.monotonic() - started + earlier >= DAY_SECONDS:
-            stop = "time_budget"
-        elif not backlog and done["scope"] + done["light"] >= limit:
-            stop = "daily_limit"
-        elif kind is None:
-            stop = next((s for s in ("worker_fault", "item_fault") if s in faults.values()), "empty")
+        stop = _day_stop(until, done, limit, kind, faults, backlog)
         if stop:
             break
         who, limits, skipped = _choose(vault, by, off)
@@ -477,7 +501,7 @@ def daily(vault: Vault, commands: list[list[str]], *, invocation: str = "schedul
         if recorded:
             info["adjustment"] = adjustment
         result = _batch(vault, by[who], kind, 1 if kind == "scope" else min(LIGHT_SIZE, limit - sum(done.values())),
-                        capture=False, exclude=frozenset(exclude), daily=info, invocation=invocation)
+                        until=until, capture=False, exclude=frozenset(exclude), daily=info, invocation=invocation)
         state = result.get("state")
         if result.get("manifest"):
             recorded = False         # 판단 근거는 이 계획에 남았다

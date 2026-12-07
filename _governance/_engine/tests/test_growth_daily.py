@@ -589,23 +589,60 @@ class DailyTests(unittest.TestCase):
             assert growth_plan.stalled(row('p1', ['Organization o1: x']) + row('p2', ['Organization o1: x'])) == set()
         """)
 
-    def test_day_waits_once_on_a_busy_lock(self):
+    def test_day_polls_a_busy_lock_up_to_the_longest_fork_limit(self):
         self.check_case("""
+            from osk import harness
+            # A Stop fork holds the growth lock up to its harness's limit; the day waits that long at most.
+            assert growth_daily.BUSY_WAIT == max(a.fork_timeout for a in harness.ADAPTERS if a.fork)
+            assert growth_daily.BUSY_WAIT >= harness.get('antigravity').fork_timeout > harness.get('claude').fork_timeout
+            from types import SimpleNamespace
+            # The day's clock, seen only by growth_daily: a sleep moves it, and so does each try, whose checks
+            # before the lock (the worker's file, the subscription login) take time of their own.
+            clock = SimpleNamespace(now=1000.0, cost=0.0, sleeps=[])
+            def sleep(seconds):
+                clock.sleeps.append(seconds)
+                clock.now += seconds
+            day_time = SimpleNamespace(monotonic=lambda: clock.now, sleep=sleep, time=time.time)
             answers = []
             def fake(vault, command, **args):
+                clock.now += clock.cost
                 return answers.pop(0)
             ok = {'kind': 'run', 'manifest': 'm', 'state': 'complete', 'returncode': 0, 'selected': 1,
                   'provider': None, 'progress': {'made': [], 'none': ['k']}, 'usage': {'measured': False}}
             busy = {'ok': False, 'state': 'busy'}
             skipped = {'ok': True, 'state': 'skipped', 'selected': 0}
-            with patch.object(growth, 'run', side_effect=fake), patch.object(growth_daily, 'BUSY_WAIT', 0), \\
+            with patch.object(growth, 'run', side_effect=fake), patch.object(growth_daily, 'time', day_time), \\
+                    patch.object(growth_daily, 'BUSY_WAIT', 120), patch.object(growth_daily, 'BUSY_POLL', 50), \\
                     patch.object(growth_daily, 'adjust', return_value=adjustment(6)):
+                # A short holder costs one poll, not the whole wait.
                 answers[:] = [busy, ok, skipped, skipped]
                 day = growth_daily.daily(VAULT, [['worker']])
                 assert day['state'] == 'empty' and len(day['batches']) == 1 and not answers, day
-                answers[:] = [busy, busy]
+                assert clock.sleeps == [50], clock.sleeps
+                # A holder past the wait ends the day busy after polling up to it (50 + 50 + 20 = 120 s).
+                clock.sleeps.clear()
+                answers[:] = [busy, busy, busy, busy]
                 day = growth_daily.daily(VAULT, [['worker']])
                 assert day['state'] == 'busy' and day['ok'] and not day['batches'] and not answers, day
+                assert clock.sleeps == [50, 50, 20], clock.sleeps
+                # Each try spends 30 s before the lock: the wait is the clock's, not the sum of the sleeps.
+                clock.sleeps.clear()
+                clock.cost = 30.0
+                answers[:] = [busy, busy, busy]
+                start = clock.now
+                assert growth_daily._batch(VAULT, ['worker'], 'scope', 1, until=float('inf'))['state'] == 'busy'
+                assert clock.sleeps == [50, 10] and not answers and clock.now - start == 150, (clock.sleeps, clock.now - start)
+                # The day's budget ends inside the wait: no try after it, though the lock comes free then.
+                clock.sleeps.clear()
+                clock.cost = 0.0
+                answers[:] = [busy, busy, ok]
+                assert growth_daily._batch(VAULT, ['worker'], 'scope', 1, until=clock.now + 70)['state'] == 'busy'
+                assert clock.sleeps == [50, 20] and answers == [ok], (clock.sleeps, answers)
+                # With no budget left one try ends it.
+                clock.sleeps.clear()
+                answers[:] = [busy]
+                assert growth_daily._batch(VAULT, ['worker'], 'scope', 1, until=0)['state'] == 'busy'
+                assert clock.sleeps == [] and not answers, clock.sleeps
         """)
 
     def test_week_is_measured_once_and_todays_stalled_jobs_stay_out(self):
@@ -686,8 +723,13 @@ class DailyTests(unittest.TestCase):
             # L = 9 leaves three places: Scope takes them up to L − 3.
             assert day['state'] == 'daily_limit' and [c['queues'] for c in calls] == [('scope_jobs',)] * 3, (day, calls)
             calls.clear()
+            # The earlier runs spent the whole budget (50 of 50 minutes). On a coarse clock the check reads the same
+            # tick as the start; 1000.0628 - 3000 + 3000 rounds past 1000.0628, so the end of the budget must be
+            # the start plus what is left, or the day runs on (Windows CI, 12-08).
+            from types import SimpleNamespace
+            frozen = SimpleNamespace(monotonic=lambda: 1000.0628, sleep=time.sleep, time=time.time)
             with patch.object(growth, 'run', side_effect=fake), patch.object(growth_daily, 'DAY_SECONDS', 50 * 60), \\
-                    patch.object(growth_daily, 'adjust', return_value=adjustment(9)):
+                    patch.object(growth_daily, 'time', frozen), patch.object(growth_daily, 'adjust', return_value=adjustment(9)):
                 day = growth_daily.daily(VAULT, [['worker']])
             assert day['state'] == 'time_budget' and not calls and day['day_seconds'] >= 50 * 60, day
         """)
