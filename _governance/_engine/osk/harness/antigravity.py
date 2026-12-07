@@ -41,6 +41,9 @@ class Antigravity(Adapter):
     cli = ""                # 앱에는 판본을 주는 CLI가 없다 — `agy`는 별도 제품이다
     fork = True             # v6.2: `agy` CLI로 백그라운드 대화 검토 지원 (KV 캐시 승계 없음)
     fork_inherits_context = False
+    # 문맥을 잇지 못해 대화를 처음부터 다시 읽는다. 2026-12-02 실측: 13턴 대화의 검토가 600초 상한에
+    # 596초·90단계에서 잘렸다 — 470초가량 다시 읽고, 인용 7건·노드 3개를 쓰던 중이었다. 두 배를 둔다.
+    fork_timeout = 1200
     fork_cli = "agy"
     fork_min_version = "1.5.13"     # 봉쇄 플래그가 있는 가장 낮은 agy — 상한은 두지 않는다(v6.2.5)
     verified = "2.36.0"

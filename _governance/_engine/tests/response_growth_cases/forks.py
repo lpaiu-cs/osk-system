@@ -1231,3 +1231,205 @@ class ForkCases:
                                             'ANTIGRAVITY_CONVERSATION_ID': 'ambient-shell'})
             assert other_sil.returncode == 0 and other_sil.stdout == '', (other_sil.stdout, other_sil.stderr)
         ''')
+
+    def test_antigravity_fork_reads_its_own_outputs_and_a_breach_is_judged_again(self):
+        base_tests.GrowthTests().check_case('''
+            from osk import conversation_state, core, doctor, growth_ledger, harness, response_growth as rg, worker_preflight
+            from unittest.mock import patch
+            from datetime import datetime, timezone
+            import os, subprocess
+            import scripts.hooks.agy_fork_gate as gate
+
+            fake_home = VAULT.root / 'ag-home'
+            env_home = {'HOME': str(fake_home), 'USERPROFILE': str(fake_home)}
+            own, other = 'bc486efa-0f99-48ae-aba7-04b03b4d621d', '7007966f-b48b-4dc2-a51c-a9cd8259d823'
+            brain = fake_home / '.gemini' / 'antigravity-cli' / 'brain'
+            def step_file(conv, step='11', name='output.txt'):
+                p = brain / conv / '.system_generated' / 'steps' / step / name
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text('big osk output', encoding='utf-8')
+                return p
+            own_out, other_out = step_file(own), step_file(other)
+            transcript = brain / own / '.system_generated' / 'logs' / 'transcript_full.jsonl'
+            transcript.parent.mkdir(parents=True)
+            transcript.write_text('{}', encoding='utf-8')
+
+            # 1. agy keeps a large tool output in the run's own brain folder and shows the model its head. The
+            #    gate lets the fork read exactly that (2026-12-02: two such reads were denied, and the audit then
+            #    turned every Antigravity conversation to in-session review).
+            def read(path, conv=own):
+                return {'conversationId': conv, 'toolCall': {'name': 'read_file', 'args': {'Path': str(path)}}}
+            allowed = [read(own_out), read(step_file(own, '0'))]
+            denied = [
+                read(other_out),                                   # another conversation's output
+                read(own_out, other), read(own_out, None), read(own_out, '../' + own),
+                {'toolCall': {'name': 'read_file', 'args': {'Path': str(own_out)}}},   # no conversation named
+                read(step_file(own, '11', 'other.txt')), read(step_file(own, '1a')),
+                read(transcript),                                  # the run's transcript is not a tool output
+                read(own_out.parent / '..' / '..' / 'logs' / 'transcript_full.jsonl'),
+                read('output.txt'),
+            ]
+            with patch.dict(os.environ, env_home):
+                for case in allowed:
+                    assert gate.decide(case) == {'decision': 'auto_approve'}, case
+                for case in denied:
+                    assert gate.decide(case)['decision'] == 'deny', case
+                # The post-hoc audit allows exactly what the gate allows.
+                for case in allowed + denied:
+                    assert worker_preflight._agy_call_allowed('read_file', case['toolCall']['args'], case.get('conversationId')) == (
+                        gate.decide(case)['decision'] == 'auto_approve'), case
+                hook_script = Path(rg.__file__).resolve().parents[1] / 'scripts' / 'hooks' / 'agy_fork_gate.py'
+                proc = subprocess.run([sys.executable, str(hook_script)], input=json.dumps(read(own_out)),
+                                      text=True, capture_output=True, timeout=15, env={**os.environ, **env_home})
+                assert proc.returncode == 0 and json.loads(proc.stdout) == {'decision': 'auto_approve'}, (proc.stdout, proc.stderr)
+
+            def run_dir(name, path, conv=own):
+                folder = VAULT.root / '.osk' / 'growth' / 'runs' / name
+                folder.mkdir(parents=True, exist_ok=True)
+                step = {'conversation_id': conv, 'step_index': 23, 'step_type': 'tool', 'tool_name': 'read_file',
+                        'tool_info': {'name': 'read_file', 'parameters': {'Path': str(path)}}}
+                rows = [{'event': 'init', 'conversation_id': conv, 'init': {'permission_mode': 'request-review'}},
+                        {'event': 'step_update', 'step_update': {**step, 'state': 'ACTIVE'}},
+                        {'event': 'step_update', 'step_update': {**step, 'state': 'DONE'}}]
+                (folder / 'stdout.txt').write_text(''.join(json.dumps(r) + chr(10) for r in rows), encoding='utf-8')
+                return core.posix_rel(folder, VAULT.root)
+
+            with patch.dict(os.environ, env_home):
+                clean, dirty, anonymous = run_dir('r-own', own_out), run_dir('r-other', other_out), run_dir('r-anon', own_out, None)
+                audit = lambda rel: worker_preflight.audit_antigravity_fork(VAULT.root / rel / 'stdout.txt')
+                assert audit(clean) == {'ok': True, 'violations': []}, audit(clean)
+                assert audit(dirty) == audit(anonymous) == {'ok': False, 'violations': ['read_file']}
+
+                # 2. A breach names its run and the hash of the stdout it audited, so a later engine judges the very
+                #    same bytes again (#323 kill switch).
+                worker_preflight.record_containment_breach(VAULT, 'antigravity', None, ['read_file'], 'old engine: read_file',
+                                                           output=clean)
+                b = worker_preflight.rejudge_breach(VAULT, 'antigravity', [])
+                assert b['clear'] and b['basis'] == 'clean' and b['output'] == clean and b['violations'] == [], b
+                assert b['tools'] == ['read_file'], b
+                item = doctor._breach(VAULT, harness.get('antigravity'))
+                assert item['level'] == 'warn' and clean in item['detail'] and item['fix'] == doctor.BREACH_CLEAR, item
+                # `doctor --repair` clears it in its two steps: the plan first, the same run within an hour applies.
+                plan, code = doctor.repair(VAULT)
+                assert code == 2 and plan['approval_required'] and plan['containment'][0]['harness'] == 'antigravity', plan
+                assert worker_preflight.containment_breach(VAULT, 'antigravity') is not None
+                assert clean in (VAULT.root / plan['plan_file']).read_text(encoding='utf-8')
+                done, code = doctor.repair(VAULT)
+                assert code == 0 and done['containment_cleared'] == ['antigravity'], done
+                assert worker_preflight.containment_breach(VAULT, 'antigravity') is None
+                assert not worker_preflight.containment_path(VAULT).exists()
+
+                # Evidence that is not the audited bytes never clears: a stdout emptied, or cut to its first row,
+                # after the record shows no violation, and that is not a finding that there was none.
+                stdout = VAULT.root / clean / 'stdout.txt'
+                kept = stdout.read_bytes()
+                first_row = kept.split(chr(10).encode())[0] + chr(10).encode()
+                worker_preflight.record_containment_breach(VAULT, 'antigravity', None, ['run_command'], 'r', output=clean)
+                for damaged in (b'', first_row):
+                    stdout.write_bytes(damaged)
+                    b = worker_preflight.rejudge_breach(VAULT, 'antigravity', [])
+                    assert not b['clear'] and b['basis'] == 'changed' and b['violations'] == [], b
+                    assert doctor._breach(VAULT, harness.get('antigravity'))['fix'] == doctor.BREACH_MANUAL
+                    assert doctor._containment_clears(VAULT) == []
+                stdout.write_bytes(kept)
+                worker_preflight.containment_path(VAULT).unlink()
+
+                # A run this engine still finds in breach stays, and repair leaves it.
+                worker_preflight.record_containment_breach(VAULT, 'antigravity', None, ['read_file'], 'r', output=dirty)
+                b = worker_preflight.rejudge_breach(VAULT, 'antigravity', [])
+                assert not b['clear'] and b['basis'] == 'breach' and b['violations'] == ['read_file'] and b['output'] == dirty, b
+                assert doctor._breach(VAULT, harness.get('antigravity'))['fix'] == doctor.BREACH_STAYS
+                assert doctor._containment_clears(VAULT) == []
+                assert doctor.repair(VAULT)[1] == 0 and worker_preflight.containment_breach(VAULT, 'antigravity') is not None
+                worker_preflight.containment_path(VAULT).unlink()
+
+                # A record from before records named their run (v6.2.6) is matched to the one ledger run whose failed
+                # audit named the same tools near it. It has no hash, and its tools are names without counts, so no
+                # re-audit shows its stdout whole: it is never cleared, and doctor shows the evidence to the user.
+                entry = worker_preflight.record_containment_breach(VAULT, 'antigravity', None, ['read_file'], 'timed out')
+                assert 'output' not in json.loads(worker_preflight.containment_path(VAULT).read_text(encoding='utf-8'))['antigravity']
+                def row(output, at, ok=False, provider='antigravity', tools=('read_file',)):
+                    return {'kind': 'run', 'provider': provider, 'output': output,
+                            'containment': {'ok': ok, 'violations': [] if ok else list(tools)},
+                            'at': datetime.fromtimestamp(at, timezone.utc).isoformat()}
+                others = [row(dirty, entry['at'] - 5000), row(dirty, entry['at'] - 1, ok=True),
+                          row(dirty, entry['at'] - 1, provider='claude'), row(dirty, entry['at'] - 1, tools=('run_command',))]
+                matched = others + [row(clean, entry['at'] - 2)]
+                b = worker_preflight.rejudge_breach(VAULT, 'antigravity', matched)
+                assert not b['clear'] and b['basis'] == 'legacy' and b['reproduced'] and b['output'] == clean, b
+                # Why: a run that read its own output and then another conversation's file was recorded as one
+                # `read_file`. Cut after the first read, its stdout names `read_file` again under the old rules and
+                # passes the new ones — the forbidden read is simply gone.
+                mixed = run_dir('r-mixed', other_out)
+                lines = (VAULT.root / mixed / 'stdout.txt').read_text(encoding='utf-8').splitlines(True)
+                own_read = [r.replace(str(other_out).replace(chr(92), chr(92) * 2), str(own_out).replace(chr(92), chr(92) * 2))
+                            for r in lines[1:]]
+                (VAULT.root / mixed / 'stdout.txt').write_text(''.join(lines[:1] + own_read + lines[1:]), encoding='utf-8')
+                assert worker_preflight.rejudge_breach(VAULT, 'antigravity', [row(mixed, entry['at'] - 2)])['basis'] == 'breach'
+                (VAULT.root / mixed / 'stdout.txt').write_text(''.join(lines[:1] + own_read), encoding='utf-8')
+                b = worker_preflight.rejudge_breach(VAULT, 'antigravity', [row(mixed, entry['at'] - 2)])
+                assert not b['clear'] and b['basis'] == 'legacy' and b['reproduced'], b
+                # None, or more than one, is no match — another run's evidence never stands in for the breach's own.
+                for rows in (others, matched + [row(dirty, entry['at'] + 3)], [row('../outside', entry['at'])]):
+                    b = worker_preflight.rejudge_breach(VAULT, 'antigravity', rows)
+                    assert not b['clear'] and b['basis'] == 'missing' and b['output'] is None, (rows, b)
+                # A stdout that lost every call it was recorded on does not even name the recorded violation again.
+                for name, text in (('r-cut', first_row), ('r-empty', b'')):
+                    cut = run_dir(name, own_out)
+                    (VAULT.root / cut / 'stdout.txt').write_bytes(text)
+                    b = worker_preflight.rejudge_breach(VAULT, 'antigravity', [row(cut, entry['at'] - 2)])
+                    assert not b['clear'] and b['basis'] == 'legacy' and not b['reproduced'], b
+                # This vault's ledger has no such run: doctor cannot judge it again and leaves re-enabling to the user.
+                assert doctor._breach(VAULT, harness.get('antigravity'))['fix'] == doctor.BREACH_MANUAL
+                # With the run in the ledger, doctor shows both verdicts and still leaves the decision to the user.
+                core.ledger_append(growth_ledger.ledger_path(VAULT), row(clean, entry['at'] - 2))
+                item = doctor._breach(VAULT, harness.get('antigravity'))
+                assert item['fix'] == doctor.BREACH_LEGACY and clean in item['detail'] and 'read_file' in item['detail'], item
+                assert doctor._containment_clears(VAULT) == []
+                assert doctor.repair(VAULT)[1] == 0 and worker_preflight.containment_breach(VAULT, 'antigravity') is not None
+                # A clear removes only the breach it judged — one recorded since stays.
+                assert not worker_preflight.clear_containment_breach(VAULT, 'antigravity', entry['at'] + 1)
+                assert worker_preflight.clear_containment_breach(VAULT, 'antigravity', entry['at'])
+                # An unreadable state file blocks every fork harness and is never judged clean. The records written
+                # over it name no tools, so no run is theirs.
+                worker_preflight.containment_path(VAULT).write_text('{broken', encoding='utf-8')
+                b = worker_preflight.rejudge_breach(VAULT, 'antigravity', matched)
+                assert not b['clear'] and b['output'] is None, b
+                worker_preflight.record_containment_breach(VAULT, 'antigravity', None, ['run_command'], 'after corruption')
+                stand_in = json.loads(worker_preflight.containment_path(VAULT).read_text(encoding='utf-8'))['claude']
+                assert stand_in['tools'] == [], stand_in
+                b = worker_preflight.rejudge_breach(VAULT, 'claude', [row(clean, stand_in['at'], provider='claude')])
+                assert not b['clear'] and b['basis'] == 'missing', b
+                assert doctor._containment_clears(VAULT) == []
+                worker_preflight.containment_path(VAULT).unlink()
+
+            # 3. A fork that breached and then timed out keeps the audit's reason, not the timeout's text.
+            msg = 'Antigravity fork invoked disallowed tool(s) without verifiable containment: read_file'
+            worker_preflight.record_containment_breach(VAULT, 'antigravity', None, ['read_file'], msg, output=dirty)
+            source = {'harness': 'antigravity', 'conversation_id': own}
+            timed_out = {'containment': {'ok': False, 'violations': ['read_file']}, 'output': dirty,
+                         'error': "Command '[agy]' timed out after 595.719 seconds"}
+            rg._record_if_breached(VAULT, source, timed_out)
+            assert worker_preflight.containment_breach(VAULT, 'antigravity')['reason'] == msg
+            with conversation_state.state_lock(VAULT, 'antigravity', own) as sp:
+                probe = conversation_state.load_state(VAULT, sp, 'antigravity', own)['response_growth_probe']
+            assert probe['mode'] == 'foreground' and probe['reason'] == msg, probe
+            worker_preflight.containment_path(VAULT).unlink()
+            rg._record_if_breached(VAULT, source, timed_out)
+            b = worker_preflight.containment_breach(VAULT, 'antigravity')
+            assert 'timed out' not in b['reason'] and 'read_file' in b['reason'] and b['output'] == dirty, b
+            worker_preflight.containment_path(VAULT).unlink()
+
+            # 4. agy cannot inherit the conversation and reads it again, so its fork has its own, longer limit.
+            assert harness.get('antigravity').fork_timeout == 1200 and harness.get('claude').fork_timeout == 600
+            seen = {}
+            def fake_run(vault, argv, **kw):
+                seen.update(kw)
+                return {'ok': True, 'state': 'complete'}
+            src = {'harness': 'antigravity', 'conversation_id': own, 'cwd': str(VAULT.root),
+                   'transcript_path': str(transcript), 'active': False}
+            with patch.object(rg, 'command', return_value=['agy']), patch.object(rg, 'profile', return_value=dict(src)):
+                with patch.object(rg.growth, 'run', side_effect=fake_run):
+                    rg.run(VAULT, src, {'harness': 'antigravity', 'conversation_id': own}, 'agy')
+            assert seen.get('timeout') == 1200, seen.get('timeout')
+        ''')
