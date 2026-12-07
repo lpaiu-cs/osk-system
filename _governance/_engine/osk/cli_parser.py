@@ -15,13 +15,6 @@ DELEGATED = {"update": "정본 릴리스로 갱신 (osk.update로 위임)",
 
 # 하위 명령을 가진 명령은 제 함수에 문법을 둔다. 받는 것은 `osk`의 하위 명령 자리(`sub`)다.
 
-def _raw(sub) -> None:
-    p = sub.add_parser("raw", help="`_raw/` 기록의 숨김 저장 이관")
-    rs = p.add_subparsers(dest="raw_cmd", required=True)
-    q = rs.add_parser("migrate", help="기존 Markdown 원료의 숨김 .txt 이관 계획")
-    q.add_argument("--apply", action="store_true", help="계획을 적용; 생략하면 읽기 전용")
-
-
 def _integration(sub) -> None:
     p = sub.add_parser("integration", help="대화별 포착·통합 대기 (scope 공유 기억과 별개)")
     ins = p.add_subparsers(dest="integration_cmd", required=True)
@@ -181,13 +174,6 @@ def _roots(sub) -> None:
     q.add_argument("alias")
 
 
-def _evidence(sub) -> None:
-    p = sub.add_parser("evidence", help="근거 절 (헌법 제8조 6항)")
-    ev = p.add_subparsers(dest="evidence_cmd", required=True)
-    q = ev.add_parser("migrate", help="비노드 derived-from을 근거 절의 지지 줄로 옮기는 이행 계획 (v5.4)")
-    q.add_argument("--apply", action="store_true", help="계획대로 옮기고 이행 기록을 남긴다")
-
-
 def _case(sub) -> None:
     p = sub.add_parser("case", help="사건부 — 충돌 후보의 각하·입건과 판결 (헌법 제12조)")
     cs = p.add_subparsers(dest="case_cmd", required=True)
@@ -203,11 +189,11 @@ def _case(sub) -> None:
     q.add_argument("--text", default="", help="판결문 — 수정 판결은 무엇을 고쳤는지 적는다")
 
 
-_HELP_EPILOG = """명령 계층 (모든 하위 명령은 그대로 유지됩니다):
+_HELP_EPILOG = """명령 계층:
   일상 핵심:      doctor, status, search, view, search-index, validate, rechecks, rename, update
   보호·통치:      protect, unprotect, approve, revert, case, validators, roots, routing, check
   작업·자동화:    tidy, growth, organization, integration, fork, sm
-  이행·유지보수:  raw migrate, evidence migrate, store-reconcile, release
+  이행·유지보수:  doctor --migrate, store-reconcile, release
 """
 
 
@@ -238,7 +224,6 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("rename", help="노드 개명 — 같은 군집 안에서 제목·파일명을 바꾸고 들어오는 링크를 자동 갱신")
     p.add_argument("old_title", help="기존 노드 제목 또는 동명 충돌 시 id")
     p.add_argument("new_title", help="새 노드 제목")
-    _raw(sub)
     _integration(sub)
     _organization(sub)
     _growth(sub)
@@ -255,7 +240,6 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--deactivate", metavar="RULE")
     p.add_argument("--reason", default="")
     _roots(sub)
-    _evidence(sub)
     p = sub.add_parser("protect", help="[사용자 전속] 보호영역 지정")
     p.add_argument("region"); p.add_argument("--reason", default="")
     p = sub.add_parser("unprotect", help="[사용자 전속] 보호영역 해제")

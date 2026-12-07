@@ -9,7 +9,7 @@ import json, sys
 from pathlib import Path
 
 from .core import StaleEngineError
-from . import (graph, approvals, authority, raw, scope_memory, validate, search, search_vectors,
+from . import (graph, approvals, authority, scope_memory, validate, search, search_vectors,
                write, evictions, approval_acts, node_moves, region_tree, placement)
 from . import harness as adapters
 from .vault import Vault
@@ -85,7 +85,7 @@ def _refuse(violations: list, extra: dict | None = None) -> None:
 
 def _raw_stdin():
     """훅이 보내는 봉투를 읽는다. **바이트로 읽어 UTF-8로 푼다** — 콘솔
-    인코딩을 타면 기록이 그 기기의 코드페이지에 인질이 되는데, `_raw/`는
+    인코딩을 타면 기록이 그 기기의 코드페이지에 인질이 되는데, 인용 기록은
     append-only라 나중에 고칠 수도 없다."""
     if sys.stdin.isatty():
         sys.exit('stdin으로 JSON 봉투를 넘겨라 (훅·파이프). 형식: '
@@ -97,15 +97,6 @@ def _raw_stdin():
         return json.loads(data.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as e:
         sys.exit(f"stdin 판독 실패 — {type(e).__name__}: {e}")
-
-
-def _raw_cmd(vault: Vault, a) -> None:
-    """`osk raw migrate` — `_raw/`의 Markdown 기록을 숨김 `.txt`로 옮긴다(Mechanism §9 5항).
-    대화를 기록에 옮겨 쌓는 경로는 두지 않는다 — 인용은 `cite_round`가 맡는다."""
-    try:
-        _emit(raw.migrate(vault, apply=a.apply))
-    except (write.WriteError, StaleEngineError, OSError) as e:
-        _refuse(getattr(e, "violations", [str(e)]))
 
 
 def _rename_cmd(vault: Vault, a) -> None:
@@ -364,21 +355,6 @@ def _roots_cmd(vault: Vault, a) -> None:
             out = {}
         _emit({"ok": True, **out, **roots.show(vault)})
     except (ValueError, OSError) as e:
-        _refuse([str(e)])
-
-
-def _evidence_cmd(vault: Vault, a) -> None:
-    """`osk evidence migrate` — 비노드 `derived-from`을 근거 절의 `지지` 줄로 옮긴다(v5.4 이행,
-    Mechanism §5). 인자가 없으면 계획만 내고 노드와 대장은 건드리지 않는다. `--apply`는 확인 없이
-    옮긴다 — 본문을 바꾸지 않고 노드마다 전후를 이행 기록에 남기는 기계적 변환이라 사용자 전속
-    행위가 아니며, 에이전트가 갱신 뒤 실행한다."""
-    from . import evidence_migration
-    try:
-        if not a.apply:
-            _emit(evidence_migration.preview(vault))
-            return
-        _emit(evidence_migration.apply(vault))
-    except (ValueError, OSError, RuntimeError) as e:
         _refuse([str(e)])
 
 
@@ -664,9 +640,9 @@ _COMMANDS = {
     "validate": _validate_cmd, "rechecks": _rechecks_cmd, "validators": _validators_cmd, "status": _status_cmd,
     "search": _search_cmd, "view": _search_cmd, "search-index": _search_cmd, "check": _check_cmd,
     "rename": _rename_cmd,
-    "raw": _raw_cmd, "integration": _integration_cmd, "growth": _growth_cmd, "organization": _organization_cmd,
+    "integration": _integration_cmd, "growth": _growth_cmd, "organization": _organization_cmd,
     "fork": _fork_cmd, "doctor": _doctor_cmd, "sm": _sm_cmd, "routing": _routing_cmd, "roots": _roots_cmd,
-    "evidence": _evidence_cmd, "tidy": _tidy_cmd,
+    "tidy": _tidy_cmd,
     "protect": _protect_cmd, "unprotect": _unprotect_cmd, "approve": _approve_cmd, "revert": _revert_cmd,
     "case": _case_cmd,
     "store-reconcile": _store_reconcile_cmd,

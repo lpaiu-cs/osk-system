@@ -50,7 +50,7 @@ def setup(ack=True):
     cite = conversation_cite.cite(VAULT, 'claude/' + sid, turn='-1')
     first['cited'] = cite['round_ref']
     # The round is bound by its 근거 line, not by derived-from (Constitution art. 8 §6).
-    first['line'] = chr(10).join(['', '', '## 근거', '', '- 2026-10-31 · `' + cite['coordinate'] + '` · 지지 — question 1'])
+    first['line'] = chr(10).join(['', '', '# 관측', '', '- 2026-10-31 · `' + cite['coordinate'] + '` · 지지 — question 1'])
     created = D.create_node(VAULT, {'key':proof_key,'sources':[first['cited']],'hub':'W1'},
                             title='Retained observation', summary='Recovery evidence',
                             body='A completed observation worth retaining.' + first['line'],
@@ -60,19 +60,20 @@ def setup(ack=True):
         assert not preserved(first['through'])['pending']
     return first, created
 def stored(n):
-    # The full-capture engine (<= v4.1) kept each round in `_raw/`, tracked by its hash.
+    # The full-capture engine (<= v4.1) kept each round in `_raw/`, tracked by its hash. `osk doctor
+    # --migrate` has moved the record into the root `_cited/`; the cursor keeps the old-place spelling.
     capture(n)
     path = conversation_state.state_path(VAULT, 'claude', sid)
     s = conversation_state.load_state(VAULT, path, 'claude', sid)
     parsed = transcripts.read(str(native), 'claude', sid)
     shown = parsed['dialogue_v1']
-    record = VAULT.root / '00_Scope/W1/_raw/.records' / (s['record'] + '.txt')
+    record = VAULT.root / '_cited/.records' / (s['record'] + '.txt')
     blocks = [raw.round_block(i, raw.escape_numeric_h2(shown[r['id']]['user']),
                          raw.escape_numeric_h2(shown[r['id']]['agent']), dialogue_id=r['id'])
               for i, r in enumerate(parsed['rounds'], 1)]
     record.parent.mkdir(parents=True, exist_ok=True)
     record.write_bytes('\\n'.join(blocks).encode('utf-8'))
-    rel = record.relative_to(VAULT.root).as_posix()
+    rel = '00_Scope/W1/_raw/.records/' + record.name
     s['rounds'] = [{'id': r['id'], 'ref': f'{rel}#{i}', 'completion': r['completion'],
                     'hash': core.sha256_bytes(block.rstrip('\\n').encode('utf-8'))}
                    for i, (r, block) in enumerate(zip(parsed['rounds'], blocks), 1)]

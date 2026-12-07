@@ -199,7 +199,7 @@ class ReviewCases:
         self.assertEqual(replayed["pending_refs"], [old_ref])
         self.assertEqual(replayed["appended"], 0)
         self.assertEqual(legacy.read_bytes(), saved)  # tracking never rewrites a record
-        moved = raw.migrate(VAULT, apply=True)
+        moved = raw.consolidate(VAULT, apply=True)
         self.assertIn(legacy.relative_to(ROOT).as_posix(), [f["from"] for f in moved["files"]])
         self.assertFalse(legacy.exists())
         self.assertEqual(physical.read_bytes(), saved)

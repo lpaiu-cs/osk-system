@@ -34,7 +34,9 @@ Per cell, everything as S's users do it, with S's own code:
    where S has it);
 4. check with the candidate: exit codes, version, every mapped file against the
    candidate's release.json (an oracle read from its manifest, not the updater),
-   every other file byte-identical (ledgers only appended), the validator, MCP over
+   every other file byte-identical (ledgers only appended), what S left in old
+   formats named by the validator and moved by `osk doctor --migrate` (the
+   candidate reads only the current ones, #455), the validator, MCP over
    stdio (overview, search, read_node by name and id, read_cited, scope memory,
    run_validators), the SessionStart hook keeping the key, binding and memory and
    carrying S's eviction to tidy, the conversation tracked on across the update
@@ -510,7 +512,9 @@ def _drive_mcp(cfg: dict) -> dict:
         async with stdio_client(params) as (r, w):
             async with ClientSession(r, w) as s:
                 await s.initialize()
-                out = {"tools": sorted(t.name for t in (await s.list_tools()).tools)}
+                listed = (await s.list_tools()).tools
+                out = {"tools": sorted(t.name for t in listed)}
+                takes = {t.name: set((t.inputSchema or {}).get("properties") or {}) for t in listed}
 
                 async def call(tool, args):
                     res = await s.call_tool(tool, args)
@@ -527,7 +531,9 @@ def _drive_mcp(cfg: dict) -> dict:
                 read = "read_cited" if "read_cited" in out["tools"] else "read_raw"
                 out["raw"] = {ref: await call(read, {"ref": ref, "view": "full"})
                               for ref in cfg["rounds"]}
-                records = (await call(read, {"space": cfg["space"]})).get("records") or []
+                # Before #455 the list took a scope's old place (`space`); after it the root list is the only one.
+                listing = {"space": cfg["space"]} if "space" in takes.get(read, ()) else {}
+                records = (await call(read, listing)).get("records") or []
                 talk = [r for r in records if r.get("record") != "matrix-log"]
                 out["conversation"] = {"records": records, "rounds": {
                     str(n): await call(read, {"ref": f"{t['path']}#{n}", "view": "full"})
@@ -717,6 +723,31 @@ def _validate(vault: Path) -> dict:
         raise CellFailure(f"validate did not run (exit {r.returncode}): "
                           f"{(r.stdout[-500:] + r.stderr[-2500:]).strip()}")
     return rep
+
+
+def _migrate_old_formats(vault: Path, check, facts: dict) -> None:
+    """What S left in old formats (#455): the candidate reads only the current formats, its validator names
+    each old one left, and `osk doctor --migrate` moves them — a plan first, then the same run once the user
+    says yes. A synced vault keeps its content in git and the migration dates a round by the history of its
+    record, so the places the validator names are committed first. A candidate from before the cut reports
+    no `old_formats`: nothing to do."""
+    v = _validate(vault)
+    old = facts["old_formats"] = v.get("old_formats")
+    if not old or not any(old.values()):
+        return
+    named = [str(m).split(": ", 1)[0] for f in v.get("fail") or [] for m in f.get("옛 형식", [])]
+    check("old formats: the validator names each one it counts",
+          (v.get("fail_counts") or {}).get("옛 형식") == sum(old.values()) == len(named), v.get("fail_counts"))
+    _git("add", "-f", "--", *named, cwd=vault)
+    _git("commit", "-q", "-m", "matrix: what S left, as its sync would have kept it", "--", *named, cwd=vault)
+    runs = [_py(vault, "-m", "osk.cli", "doctor", "--migrate") for _ in range(2)]
+    exits = [r.returncode for r in runs]
+    facts["migrate"] = {"exits": exits, "applied": [a.get("migration") for a in
+                                                    (_json_tail(runs[-1].stdout) or {}).get("applied") or []]}
+    check("old formats: doctor --migrate plans, then applies once confirmed", exits == [2, 0],
+          {"exits": exits, "out": (runs[-1].stdout[-800:] + runs[-1].stderr[-800:]).strip()})
+    left = _validate(vault).get("old_formats") or {}
+    check("old formats: none left after the migration", not any(left.values()), left)
 
 
 def _split(rep: dict, dirs=()) -> tuple[list, list]:
@@ -940,6 +971,7 @@ def run_cell(up: Upstream, cand: str, work: Path, start: str, layout: str) -> di
         check("version: nothing left to apply", not any(report.get(k) for k in (
             "add", "update", "remove", "rebaseline", "conflict", "engine_drift")),
               {k: report.get(k) for k in ("add", "update", "remove", "rebaseline", "conflict")})
+        _migrate_old_formats(vault, check, facts)
         v = _validate(vault)
         facts["validate"] = {"verdict": v.get("verdict"), "warnings": _warnings(v)}
         rest, rejected = _split(v, aside)

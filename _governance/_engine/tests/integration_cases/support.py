@@ -60,7 +60,7 @@ def evidenced(body, *refs):
     sources against these lines (Constitution art. 8 §6)."""
     lines = [f"- 2026-10-31 · `{raw.coordinate(VAULT, raw.raw_file(VAULT, raw.parse_ref(ref)[0]), raw.parse_ref(ref)[1])}`"
              " · 지지 — the cited turn" for ref in refs]
-    return body + "\n\n## 근거\n\n" + "\n".join(lines)
+    return body + "\n\n# 관측\n\n" + "\n".join(lines)
 
 
 def queued(sid, uid, words, *, kind="human", mode="prompt", reason="absorbed_mid_turn"):
@@ -99,18 +99,20 @@ def codex_user_item(sid, n, text):
 
 def legacy_cursor(harness, sid, transcript, scope="Capture"):
     """Rewrite a fresh cursor as the full-capture engine (<= v4.1) left it: each completed
-    round stored in `_raw/` and tracked by its block hash. Upgraded instances keep these."""
+    round stored in `_raw/` and tracked by its block hash. Upgraded instances keep these cursors;
+    `osk doctor --migrate` has moved the record into the root `_cited/`, so the refs keep the
+    old-place spelling while the bytes are at the root (Mechanism §8 9항)."""
     path = conversation_state.state_path(VAULT, harness, sid)
     s = conversation_state.load_state(VAULT, path, harness, sid)
     parsed = transcripts.read(str(transcript), harness, sid)
     shown = parsed["dialogue_v1"]
-    record = ROOT / "00_Scope" / scope / "_raw/.records" / (s["record"] + ".txt")
+    record = ROOT / "_cited/.records" / (s["record"] + ".txt")
     blocks = [raw.round_block(i, raw.escape_numeric_h2(shown[r["id"]]["user"]),
                          raw.escape_numeric_h2(shown[r["id"]]["agent"]), dialogue_id=r["id"])
               for i, r in enumerate(parsed["rounds"], 1)]
     record.parent.mkdir(parents=True, exist_ok=True)
     record.write_bytes("\n".join(blocks).encode("utf-8"))
-    rel = record.relative_to(ROOT).as_posix()
+    rel = f"00_Scope/{scope}/_raw/.records/{record.name}"
     s["rounds"] = [{"id": r["id"], "ref": f"{rel}#{i}", "completion": r["completion"],
                     "hash": core.sha256_bytes(block.rstrip("\n").encode("utf-8"))}
                    for i, (r, block) in enumerate(zip(parsed["rounds"], blocks), 1)]

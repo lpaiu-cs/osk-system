@@ -18,7 +18,7 @@ from typing import NamedTuple
 from .core import (CASE_RE, RID_RE, ID_RE, ledger_read, ledger_append, ledger_damage, ledger_anchor_index,
                    resolve_one)
 from . import (contract, graph, signatures, approvals, authority, secrets, evictions, raw, core, evidence,
-               roots, placement, topology, cli_parser)
+               roots, placement, topology, cli_parser, old_formats)
 from .errors import LedgerDamage
 from .vault import Vault
 
@@ -325,17 +325,22 @@ def _cluster_overview(s: _Suite) -> None:
     s.gated("군집 허브 노드", _cluster_overview_errors(co), active)
 
 
+def _old_formats(s: _Suite) -> list[str]:
+    """옛 형식 (Mechanism §5 4항 · §6-1 4항). 엔진이 읽지 않는 옛 자리의 기록, 옛 제목 `## 근거`,
+    `derived-from`의 비노드 대상 — 남은 것은 근거에서 말없이 빠지므로 규칙의 활성과 무관하게 실패다.
+    종류마다의 수를 싣는다 — `evidence_section_leftovers`는 비노드 대상이 남은 노드의 수다."""
+    found = old_formats.scan(s.vault, s.idx)
+    s.rep["old_formats"] = old_formats.counts(found)
+    s.rep["evidence_section_leftovers"] = len(found["derived"])
+    return old_formats.problems(found)
+
+
 def _evidence_section(s: _Suite) -> None:
     """17. 노드 끝 근거 절 (헌법 9조 2항 · 시행령 §7 2항 · Mechanism §6-1 4항)."""
     external = roots.Roots(s.vault)
     ev = evidence_section_report(s.vault, s.idx, external, s.records)
-    # `derived-from`에 남은 비노드는 이행 전 노드마다 걸리므로 노드 수로만 싣는다 — 줄의
-    # 위반이 그 수백 줄에 묻히지 않게 한다. verdict 산입(활성화 뒤)은 둘 다 센다.
-    left = [n for n, es in ev.items() if any(e.startswith(LEFTOVER) for e in es)]
-    s.rep["evidence_section"] = {n: shown for n, es in ev.items()
-                                 if (shown := [e for e in es if not e.startswith(LEFTOVER)])}
+    s.rep["evidence_section"] = ev
     s.rep["evidence_section_checks"] = {"url": "format_only", "claim_support": "not_checked"}
-    s.rep["evidence_section_leftovers"] = len(left)
     # 이 기기에 없는 외부 루트 — 위반이 아니라 보류이며 루트마다 한 번 알린다
     s.rep["evidence_section_held"] = external.held
     active = validator_active(s.vault, "evidence-section")
@@ -349,6 +354,7 @@ CHECKS = (
     ("노드 계약", _nodes),
     ("공간 배치·`_` 규칙", lambda s: placement.layout_violations(s.vault)),              # 2. 배치 (Mechanism §1)
     ("raw 저장 경계", lambda s: raw.storage_violations(s.vault)),
+    ("옛 형식", _old_formats),
     ("참조 위상", lambda s: topology.topology_check(s.vault, s.idx)),                    # 3. 헌법 8조 3항
     ("동명 노드 중복", lambda s: [f"{stem}: {v}" for stem, v in s.idx.dup_stems.items()]),
     ("미해석 참조 경고", _reference_warnings),
@@ -397,19 +403,12 @@ def run(vault: Vault, read_tools, full: bool = False) -> dict:
     return s.rep
 
 
-LEFTOVER = "derived-from에 비노드 대상"
-
-
-def evidence_errors(vault: Vault, text: str, derived, idx: "graph.Index | None" = None, records=None,
+def evidence_errors(vault: Vault, text: str, idx: "graph.Index | None" = None, records=None,
                     external=None) -> list[str]:
-    """노드 끝 관측 절의 줄마다 형식과 좌표의 해석, 그리고 `derived-from`에 남은 비노드
-    대상(Mechanism §6-1 4항). `text`는 본문, `derived`는 frontmatter의 `derived-from` 값이다.
-    절의 판정은 쓰기 검사와 같은 것이다(`evidence.violations`)."""
-    errs = [v.text for v in evidence.violations(vault, text, idx, records, external)]
-    left = evidence.leftovers(derived, idx)
-    if left:
-        errs.append(f"{LEFTOVER} {len(left)}개가 남아 있다 — 관측 절로 옮긴다")
-    return errs
+    """노드 끝 관측 절의 줄마다 형식과 좌표의 해석(Mechanism §6-1 4항). `text`는 본문이다. 절의 판정은
+    쓰기 검사와 같은 것이다(`evidence.violations`). `derived-from`에 남은 비노드 대상은 옛 형식의
+    검사가 따로 알린다(`old_formats`)."""
+    return [v.text for v in evidence.violations(vault, text, idx, records, external)]
 
 
 def evidence_section_report(vault: Vault, idx: "graph.Index", external=None, records=None) -> dict:
@@ -424,7 +423,7 @@ def evidence_section_report(vault: Vault, idx: "graph.Index", external=None, rec
             n = idx.node(path)
         except (OSError, ValueError):
             continue
-        errs = evidence_errors(vault, n.body, n.meta.get("derived-from"), idx, records, external)
+        errs = evidence_errors(vault, n.body, idx, records, external)
         if errs:
             out[name] = errs
     return out
@@ -470,7 +469,6 @@ COVER = {
         "node": Cover("reject", "`osk doctor --repair`의 수리 지시서"),
         "reference": Cover("save", "`osk doctor --repair`의 수리 지시서", "Mechanism §9-4 1항"),
         "date": Cover("fix", "`osk doctor --migrate`"),
-        "leftover": Cover("reject", "`osk doctor --migrate`"),
     },
 }
 AUTO_REASON = "위반 0 — 자동 활성화"
