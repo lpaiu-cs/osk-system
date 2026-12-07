@@ -106,17 +106,22 @@ def failure_kind(error: str) -> str:
     return re.sub(r"\d+", "N", (text if name == "ValueError" else error).split(";")[0]).strip()
 
 
-def blocked_states(vault: Vault):
-    """`(cursor, last save)` of every conversation whose capture is stuck on this device.
+def cursors(vault: Vault):
+    """`(cursor, last save)` of every conversation this device tracks for this vault.
     Read without a lock: a report's material, never a decision's."""
-    probe = state_path(vault, "claude", "probe")
+    probe, root = state_path(vault, "claude", "probe"), str(vault.root.resolve())
     for p in probe.parent.glob("-".join(probe.name.split("-")[:3]) + "-*.json"):
         try:
             s = json.loads(p.read_text(encoding="utf-8"))
-            if s.get("capture_error") and s.get("root") == str(vault.root.resolve()):
+            if s.get("root") == root:
                 yield validate_state(vault, s, s["harness"], s["conversation_id"]), p.stat().st_mtime
         except (OSError, ValueError, KeyError):
             continue
+
+
+def blocked_states(vault: Vault):
+    """Those of `cursors` whose capture is stuck."""
+    return ((s, saved) for s, saved in cursors(vault) if s.get("capture_error"))
 
 
 def blocked(vault: Vault, limit: int = 10) -> dict:

@@ -796,29 +796,53 @@ def _went_on_at(harness: str, path: str) -> float:
     return changed
 
 
+def _turns(s: dict, path: str, tracked: set) -> tuple[int, int] | None:
+    """이 대화의 원본 전사가 지닌 턴의 수와, 그 가운데 어느 커서도 추적하지 않는 턴의 수. 읽히지 않으면
+    None이다 — 세지 못한 것을 다른 수로 대신하지 않는다. 턴은 그것을 연 원본 행으로 알아본다
+    (`turn_key`): 사본의 복제된 앞부분은 부모 대화의 커서가 추적하므로 추적되지 않은 턴에 들지 않는다."""
+    try:
+        rounds = transcripts.read(path, s["harness"], s["conversation_id"], rules=turn_rules(s))["rounds"]
+    except (OSError, ValueError):
+        return None
+    keys = [(s["harness"], conversation_state.turn_key(s["harness"], r["id"])) for r in rounds]
+    return len(keys), sum(k not in tracked for k in keys)
+
+
 def blocked_kinds(vault: Vault) -> list[dict]:
     """포착이 막힌 대화를 종류별로 모은다(§9-3 3항) — 건수가 많은 종류부터. 종류는 엔진이 찾은 것
     (`failure_kind`)과 그 대화들이 풀리는 길(`_capture_recovery`의 `state`)이다. 종류마다 대화 수, 끝난
-    대화 수(`ended` — 세션 안 검토가 다시 오지 않는다), 원본이 이 기기에 없는 수(`missing`), 훅이 센
-    미검토 사용자 입력 수(`prompts`)를 싣는다. 포착하지 못한 턴은 원본 전사에만 있다: 원본이 남아
-    있는 동안은 잃은 것이 없고, 없으면 되찾지 못한다. 읽기만 한다."""
-    now = time.time()
-    kinds = {}
-    for s, _saved in conversation_state.blocked_states(vault):
+    대화 수(`ended` — 세션 안 검토가 다시 오지 않는다), 원본이 이 기기에 없는 수(`missing`)를 싣는다.
+
+    막혀서 검토에 오르지 못한 일의 크기는 전사에서 센다: 원본 전사들이 지닌 턴(`held`)과 그 가운데 이
+    vault의 어느 커서도 추적하지 않는 턴(`turns`, `_turns`)이다. 훅이 센 사용자 입력은 그 수가 아니다 —
+    훅이 돌기 전의 턴과 훅 없이 지난 턴이 빠진다. 원본이 없거나 읽히지 않아 세지 못한 대화는
+    `uncounted`로 따로 세고, 그 대화들에 대해서만 훅이 센 미검토 입력(`prompts`)을 하한으로 싣는다.
+    포착하지 못한 턴은 원본 전사에만 있다: 원본이 남아 있는 동안은 잃은 것이 없고, 없으면 되찾지
+    못한다. 읽기만 한다 — 막힌 대화의 전사를 하나씩 읽으므로 막힌 대화가 많으면 그만큼 걸린다."""
+    now, kinds, states = time.time(), {}, list(conversation_state.cursors(vault))
+    tracked = {(s["harness"], conversation_state.turn_key(s["harness"], r["id"]))
+               for s, _saved in states for r in (s.get("inherited") or {}).get("rounds", []) + s["rounds"]}
+    for s, _saved in states:
+        if not s.get("capture_error"):
+            continue
         advice = _capture_recovery(vault, s)
         key = conversation_state.failure_kind(s["capture_error"]), advice["state"]
         row = kinds.setdefault(key, {"kind": key[0], "state": key[1], "next_action": advice["next_action"],
-                                     "harnesses": [], "conversations": 0, "ended": 0, "missing": 0, "prompts": 0})
+                                     "harnesses": [], "conversations": 0, "ended": 0, "missing": 0,
+                                     "held": 0, "turns": 0, "uncounted": 0, "prompts": 0})
         try:
             found = locate_transcript(vault, s["harness"], s["conversation_id"],
                                       s.get("capture_path") or s.get("transcript_path"))
             went_on = _went_on_at(s["harness"], found) if found else None
         except (OSError, ValueError):
             went_on = None      # 원본이 이 기기에 없다
+        counted = _turns(s, found, tracked) if went_on is not None else None
         row["conversations"] += 1
         row["missing"] += went_on is None
         row["ended"] += went_on is not None and now - went_on >= ENDED_AFTER
-        row["prompts"] += max(0, s["prompt_count"] - s["reviewed_prompt_count"])
+        row["held"], row["turns"] = row["held"] + (counted or (0, 0))[0], row["turns"] + (counted or (0, 0))[1]
+        row["uncounted"] += counted is None
+        row["prompts"] += 0 if counted else max(0, s["prompt_count"] - s["reviewed_prompt_count"])
         if s["harness"] not in row["harnesses"]:
             row["harnesses"].append(s["harness"])
     return sorted(kinds.values(), key=lambda r: (-r["conversations"], r["kind"]))

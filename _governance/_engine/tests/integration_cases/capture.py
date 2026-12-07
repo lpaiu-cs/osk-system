@@ -519,39 +519,66 @@ class CaptureCases:
         self.assertEqual((cleared["ok"], cleared["capture_recovery"]["state"]), (True, "ready"), cleared)
         self.assertNotIn("capture_refused", cursor())
 
-    def test_blocked_captures_are_reported_by_kind_with_what_is_still_on_this_device(self):
-        # The report took the newest-saved cursor's error for all of them and said nothing was
-        # lost. Each kind is counted; "not lost" is said only of transcripts seen on this device.
+    def test_blocked_captures_are_reported_by_kind_with_the_turns_no_cursor_tracks(self):
+        # The report took the newest-saved cursor's error for all of them, counted the user
+        # inputs the hooks saw, and said nothing was lost. Each kind is counted; the work kept
+        # from review is the turns its transcripts hold that no cursor tracks; what cannot be
+        # counted is said so; "not lost" is said only of transcripts seen on this device.
+        import uuid
         from osk import doctor, growth_daily
         ended = time.time() - conversation_capture.ENDED_AFTER - 3600
-        for n, (prompts, kept) in enumerate(((3, True), (4, True), (2, False))):
-            sid = f"{self.sid}-{n}"
-            self.transcript(claude_round(sid, 1))
-            source = self.path.with_suffix(f".{n}.jsonl")
-            self.path.replace(source)
-            os.utime(source, (ended, ended))
+
+        def turns(owner, sid, numbers):
+            rows = [r for n in numbers for r in claude_round(sid, n)]
+            for row in rows:
+                row["uuid"] = str(uuid.uuid5(uuid.NAMESPACE_URL, self.sid + owner + row["uuid"]))
+            return rows
+
+        def block(sid, rows, prompts, tracked_rows=None):
+            source = self.path.with_suffix(f".{sid[-5:]}.jsonl")
+            write_rows = lambda found: source.write_text("".join(json.dumps(r) + "\n" for r in found), encoding="utf-8")
+            write_rows(rows if tracked_rows is None else tracked_rows)
             self.assertTrue(conversation_capture.capture(VAULT, "claude", sid, str(source), "capture-tests")["ok"])
+            write_rows(rows)
+            os.utime(source, (ended, ended))
             with conversation_state.state_lock(VAULT, "claude", sid) as p:
                 s = conversation_state.load_state(VAULT, p, "claude", sid)
                 s.update(prompt_count=prompts, capture_pending=True, capture_failure_phase="replay",
                          capture_refused={"engine": None},
-                         capture_error=f"ValueError: {self.sid} finding at line {n + 7}; not captured")
+                         capture_error=f"ValueError: {self.sid} finding at line {prompts + 7}; not captured")
                 conversation_state.save_state(p, s)
-            if not kept:
-                source.unlink()
+            return source
+
+        grown, parent, copy, gone, mixed = (f"{self.sid}-{name}" for name in ("grown", "owner", "copy1", "gone1", "mixed"))
+        # Three turns, one tracked before the capture stuck, one input the hooks counted.
+        block(grown, turns(grown, grown, (1, 2, 3)), 1, tracked_rows=turns(grown, grown, (1,)))
+        # A copy that tracks nothing: its parent's cursor tracks the two copied turns, two are its own.
+        copied = turns(parent, parent, (1, 2))
+        own = turns(copy, copy, (3, 4))
+        own[0]["parentUuid"] = copied[-1]["uuid"]
+        self.transcript(copied)
+        self.assertEqual(conversation_capture.capture(VAULT, "claude", parent, str(self.path), "capture-tests")["captured_rounds"], 2)
+        title = [{"type": "custom-title", "sessionId": copy, "customTitle": "fork"}]
+        block(copy, copied + title + own, 0, tracked_rows=copied + title)
+        # A transcript gone from this device, and one that does not read: neither can be counted.
+        block(gone, turns(gone, gone, (1, 2)), 2).unlink()
+        block(mixed, turns(mixed, mixed, (1,)) + turns(mixed, "stranger", (2,)), 5, tracked_rows=turns(mixed, mixed, (1,)))
+
         kind = f"{self.sid} finding at line N"
-        self.assertEqual(conversation_state.blocked(VAULT)["kinds"][kind], 3)
+        self.assertEqual(conversation_state.blocked(VAULT)["kinds"][kind], 4)
         row = next(k for k in conversation_capture.blocked_kinds(VAULT) if k["kind"] == kind)
-        self.assertEqual({k: row[k] for k in ("state", "harnesses", "conversations", "ended", "missing", "prompts")},
-                         {"state": "refused", "harnesses": ["claude"], "conversations": 3, "ended": 2, "missing": 1,
-                          "prompts": 9}, row)
-        item = next(i for i in doctor._blocked_items(VAULT) if kind in i["detail"])
+        self.assertEqual({k: v for k, v in row.items() if k not in ("kind", "next_action")},
+                         {"state": "refused", "harnesses": ["claude"], "conversations": 4, "ended": 3, "missing": 1,
+                          "held": 7, "turns": 4, "uncounted": 2, "prompts": 7}, row)
+        item = next(i for i in doctor._blocked_items([row]))
         self.assertEqual(item["level"], "warn")
-        self.assertIn("대화 3건(끝난 대화 2건 · 훅이 센 미검토 사용자 입력 9회 · 원본 없음 1건)", item["detail"])
+        self.assertIn("대화 4건(끝난 대화 3건 · 어느 커서도 추적하지 않는 턴 4개 — 전사의 턴 7개 중 · 2건은 턴을 세지 못했다"
+                      "(원본이 없거나 읽히지 않는다 — 훅이 센 미검토 사용자 입력만 7회 이상) · 원본 없음 1건)", item["detail"])
         self.assertIn("같은 원본은 다시 읽어도 같은 자리에서 거부된다", item["fix"])
-        self.assertIn("원본 전사 2건이 이 기기에 남아 있어", item["fix"])
+        self.assertIn("원본 전사 3건이 이 기기에 남아 있어", item["fix"])
         self.assertIn("1건은 원본 전사가 이 기기에 없다", item["fix"])
         self.assertNotIn("잃은 것은 없다", item["fix"])
-        stuck = growth_daily.backlog(VAULT)["blocked"]
-        self.assertGreaterEqual(stuck["conversations"], 3, stuck)
-        self.assertGreaterEqual(stuck["prompts"], 9, stuck)
+        stuck = growth_daily.backlog(VAULT, [row])["blocked"]
+        self.assertEqual(stuck, {"conversations": 4, "turns": 4, "uncounted": 2, "prompts": 7})
+        line = doctor._backlog_items(VAULT, [row])[0]["detail"]
+        self.assertIn("포착이 막힌 대화 4개의 추적되지 않은 턴 4개는 이 수에 들지 않았다 — 2건은 턴을 세지 못했다", line)

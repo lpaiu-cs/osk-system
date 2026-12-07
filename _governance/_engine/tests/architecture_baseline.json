@@ -16,7 +16,7 @@
   "isolated_excepts": 44,
   "oversize_functions": 96,
   "excess_lines": 687,
-  "excess_branches": 776,
+  "excess_branches": 771,
   "late_loads": 0
  },
  "upward_imports": {},
@@ -147,8 +147,8 @@
    19
   ],
   "osk.doctor:_vault_items": [
-   54,
-   25
+   38,
+   20
   ],
   "osk.evictions:_check_settle": [
    24,
