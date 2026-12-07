@@ -493,12 +493,22 @@ class CaptureCases:
         self.assertNotIn("remains pending", refused["capture_error"])
         self.assertTrue(cursor()["capture_refused"])
         # The refusal is that engine's. The accepted source has not changed, so the daily run
-        # leaves it alone — until another engine version is in place, which reads it once more.
+        # leaves it alone — until other engine code runs, which reads it once more. The engine is
+        # told by its code, not its release: an engine edited in place keeps its release.
         waiting = lambda: [s["conversation_id"] for s in it._known_pending(VAULT, None)[0]]
+        state = lambda: conversation_capture.status(VAULT, "claude", self.sid)["capture_recovery"]["state"]
+        self.assertEqual(cursor()["capture_refused"], {"engine": conversation_capture.epoch.loaded()})
         self.assertNotIn(self.sid, waiting())
-        with mock.patch.object(conversation_capture.update_state, "current_version", return_value="v9.9.9"):
-            self.assertEqual(conversation_capture.status(VAULT, "claude", self.sid)["capture_recovery"]["state"], "retryable")
+        with mock.patch.object(conversation_capture.epoch, "loaded", return_value="other-code"):
+            self.assertEqual(state(), "retryable")
             self.assertIn(self.sid, waiting())
+        # An engine that could not be measured is not known to be the one that refused.
+        with conversation_state.state_lock(VAULT, "claude", self.sid) as p:
+            s = conversation_state.load_state(VAULT, p, "claude", self.sid)
+            s["capture_refused"] = {"engine": conversation_capture.epoch.UNKNOWN}
+            conversation_state.save_state(p, s)
+        with mock.patch.object(conversation_capture.epoch, "loaded", return_value=conversation_capture.epoch.UNKNOWN):
+            self.assertEqual(state(), "retryable")
         for failure in (PermissionError("the file is in use"), json.JSONDecodeError("cut short", "{", 1),
                         UnicodeDecodeError("utf-8", b"\xea", 0, 1, "cut short")):
             with mock.patch.object(transcripts, "read", side_effect=failure):
@@ -506,13 +516,15 @@ class CaptureCases:
             self.assertEqual((busy["ok"], busy["capture_recovery"]["state"], busy["capture_recovery"]["phase"]),
                              (False, "action_required", "read"), (failure, busy))
             self.assertFalse(cursor()["capture_refused"], failure)
-        # A cursor an engine without the mark left: the recorded phase and the error's kind tell.
+        # A cursor an engine without the mark left: the recorded phase and the error's kind tell
+        # a refusal, and nothing says this engine made it — it is read once more.
         with conversation_state.state_lock(VAULT, "claude", self.sid) as p:
             s = conversation_state.load_state(VAULT, p, "claude", self.sid)
             del s["capture_refused"]
             s.update(capture_failure_phase="replay", capture_error="ValueError: inherited source crossed scope; capture remains pending")
             conversation_state.save_state(p, s)
-            self.assertEqual(conversation_capture.state_view(VAULT, s)["capture_recovery"]["state"], "refused")
+            self.assertTrue(conversation_capture.refused(s))
+            self.assertEqual(conversation_capture.state_view(VAULT, s)["capture_recovery"]["state"], "retryable")
             s["capture_error"] = "PermissionError: the file is in use"
             self.assertEqual(conversation_capture.state_view(VAULT, s)["capture_recovery"]["state"], "action_required")
         cleared = self.capture()
@@ -525,7 +537,7 @@ class CaptureCases:
         # from review is the turns its transcripts hold that no cursor tracks; what cannot be
         # counted is said so; "not lost" is said only of transcripts seen on this device.
         import uuid
-        from osk import doctor, growth_daily
+        from osk import doctor, epoch, growth_daily
         ended = time.time() - conversation_capture.ENDED_AFTER - 3600
 
         def turns(owner, sid, numbers):
@@ -534,18 +546,20 @@ class CaptureCases:
                 row["uuid"] = str(uuid.uuid5(uuid.NAMESPACE_URL, self.sid + owner + row["uuid"]))
             return rows
 
-        def block(sid, rows, prompts, tracked_rows=None):
-            source = self.path.with_suffix(f".{sid[-5:]}.jsonl")
+        def block(sid, rows, prompts, tracked_rows=None, harness="claude", found="finding"):
+            source = (self.path.with_suffix(f".{sid[-5:]}.jsonl") if harness == "claude"
+                      else Path(TMP.name) / sid / "transcript_full.jsonl")
+            source.parent.mkdir(parents=True, exist_ok=True)
             write_rows = lambda found: source.write_text("".join(json.dumps(r) + "\n" for r in found), encoding="utf-8")
             write_rows(rows if tracked_rows is None else tracked_rows)
-            self.assertTrue(conversation_capture.capture(VAULT, "claude", sid, str(source), "capture-tests")["ok"])
+            self.assertTrue(conversation_capture.capture(VAULT, harness, sid, str(source), "capture-tests")["ok"])
             write_rows(rows)
             os.utime(source, (ended, ended))
-            with conversation_state.state_lock(VAULT, "claude", sid) as p:
-                s = conversation_state.load_state(VAULT, p, "claude", sid)
+            with conversation_state.state_lock(VAULT, harness, sid) as p:
+                s = conversation_state.load_state(VAULT, p, harness, sid)
                 s.update(prompt_count=prompts, capture_pending=True, capture_failure_phase="replay",
-                         capture_refused={"engine": None},
-                         capture_error=f"ValueError: {self.sid} finding at line {prompts + 7}; not captured")
+                         capture_refused={"engine": epoch.loaded()},
+                         capture_error=f"ValueError: {self.sid} {found} at line {prompts + 7}; not captured")
                 conversation_state.save_state(p, s)
             return source
 
@@ -569,7 +583,7 @@ class CaptureCases:
         row = next(k for k in conversation_capture.blocked_kinds(VAULT) if k["kind"] == kind)
         self.assertEqual({k: v for k, v in row.items() if k not in ("kind", "next_action")},
                          {"state": "refused", "harnesses": ["claude"], "conversations": 4, "ended": 3, "missing": 1,
-                          "held": 7, "turns": 4, "uncounted": 2, "prompts": 7}, row)
+                          "unseen": 0, "held": 7, "turns": 4, "uncounted": 2, "prompts": 7}, row)
         item = next(i for i in doctor._blocked_items([row]))
         self.assertEqual(item["level"], "warn")
         self.assertIn("대화 4건(끝난 대화 3건 · 어느 커서도 추적하지 않는 턴 4개 — 전사의 턴 7개 중 · 2건은 턴을 세지 못했다"
@@ -582,3 +596,37 @@ class CaptureCases:
         self.assertEqual(stuck, {"conversations": 4, "turns": 4, "uncounted": 2, "prompts": 7})
         line = doctor._backlog_items(VAULT, [row])[0]["detail"]
         self.assertIn("포착이 막힌 대화 4개의 추적되지 않은 턴 4개는 이 수에 들지 않았다 — 2건은 턴을 세지 못했다", line)
+
+        # A lookup that fails is not a transcript that is gone: two files for one ID, or no
+        # leave to read one, say nothing of whether the turns can still be had.
+        found, went_on = conversation_capture.locate_transcript, conversation_capture._went_on_at
+
+        def lookup(vault, harness, sid, saved=None):
+            if sid == grown:
+                raise ValueError("multiple transcripts for this ID; provide explicit harness/transcript_path")
+            return found(vault, harness, sid, saved)
+
+        def last_change(harness, path):
+            if copy[-5:] in str(path):
+                raise PermissionError("the folder is not ours to read")
+            return went_on(harness, path)
+        with mock.patch.object(conversation_capture, "locate_transcript", side_effect=lookup), \
+                mock.patch.object(conversation_capture, "_went_on_at", side_effect=last_change):
+            unseen = next(k for k in conversation_capture.blocked_kinds(VAULT) if k["kind"] == kind)
+        self.assertEqual((unseen["missing"], unseen["unseen"], unseen["ended"], unseen["uncounted"]), (1, 2, 1, 4), unseen)
+        told = doctor._blocked_items([unseen])[0]
+        self.assertIn("원본 없음 1건 · 원본 확인 못함 2건", told["detail"])
+        self.assertIn("원본 전사 1건이 이 기기에 남아 있어", told["fix"])
+        self.assertIn("2건은 원본 전사가 있는지 알아내지 못했다", told["fix"])
+
+        # A step number is one conversation's own: another Antigravity conversation tracking
+        # steps 0 and 10 does not make this one's step 10 tracked.
+        step = lambda i, typ, text: {"step_index": i, "source": "x", "type": typ, "status": "DONE", "content": text}
+        steps = [step(0, "USER_INPUT", "first"), step(1, "PLANNER_RESPONSE", "first answer"),
+                 step(10, "USER_INPUT", "second"), step(11, "PLANNER_RESPONSE", "second answer")]
+        other = self.antigravity(self.sid + "-ag-other", steps)
+        self.assertEqual(conversation_capture.capture(VAULT, "antigravity", self.sid + "-ag-other", str(other),
+                                                      "capture-tests")["captured_rounds"], 2)
+        block(self.sid + "-ag-stuck", steps, 0, tracked_rows=steps[:2], harness="antigravity", found="step finding")
+        stepped = next(k for k in conversation_capture.blocked_kinds(VAULT) if k["kind"] == f"{self.sid} step finding at line N")
+        self.assertEqual((stepped["harnesses"], stepped["held"], stepped["turns"]), (["antigravity"], 2, 1), stepped)

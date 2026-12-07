@@ -11,7 +11,7 @@ import time
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
-from . import conversation_state, core, raw, secrets, transcripts, update_state, workspaces, write
+from . import conversation_state, core, epoch, raw, secrets, transcripts, workspaces, write
 from . import harness as adapters
 from .vault import Vault
 
@@ -66,7 +66,7 @@ def _capture_recovery(vault: Vault, s: dict) -> dict:
                 if missing and not (s["rounds"] or s["prompt_count"] or s.get("native_fingerprint")):
                     phase = "awaiting_native"
         if refused(s, phase):
-            return _refusal_advice(vault, s, phase, basis)
+            return _refusal_advice(s, phase, basis)
         actions = {
             "awaiting_native": "같은 대화의 원본이 생성된 뒤 다시 capture한다.",
             "landing": "기존 대화의 scope를 유지하며 명시적인 프로젝트 키와 착지를 확인한다.",
@@ -96,12 +96,15 @@ def refused(s: dict, phase: str | None = None) -> bool:
         "capture_refused", phase in ("read", "replay") and s["capture_error"].startswith("ValueError:")))
 
 
-def _refusal_advice(vault: Vault, s: dict, phase: str, basis: str) -> dict:
-    """거부된 포착이 풀리는 길. 거부는 그것을 한 엔진의 것이다: 다른 판의 엔진이 거부했으면(표시 없는 옛
-    커서도) 원본이 그대로여도 지금 엔진으로 다시 읽는다 — 하루 묶음이 `retryable`을 다시 포착한다
-    (`integration._known_pending`). 고친 엔진이 놓여도 원본이 바뀌지 않은 대화가 막힌 채 남지 않게 한다."""
+def _refusal_advice(s: dict, phase: str, basis: str) -> dict:
+    """거부된 포착이 풀리는 길. 거부는 그것을 한 엔진의 것이다 — 엔진은 이 프로세스가 실은 코드의
+    판으로 알아본다(`epoch.loaded`). 릴리스 판은 엔진을 직접 고치면 그대로이고 갱신 이력이 없으면 비어
+    있어, 고친 엔진을 옛 엔진과 가리지 못한다. 거부한 엔진이 지금 엔진과 같다고 **보일 때만** `refused`다:
+    표시 없는 옛 커서와 재지 못한 판은 같다는 증거가 아니다. 그 밖에는 원본이 그대로여도 지금 엔진으로
+    다시 읽는다 — 하루 묶음이 `retryable`을 다시 포착한다(`integration._known_pending`). 고친 엔진이
+    놓여도 원본이 바뀌지 않은 대화가 막힌 채 남지 않게 한다."""
     mark = s.get("capture_refused")
-    if (mark.get("engine") if isinstance(mark, dict) else None) != update_state.current_version(vault):
+    if not (isinstance(mark, dict) and mark.get("engine") == epoch.loaded() != epoch.UNKNOWN):
         return {"state": "retryable", "phase": phase, "basis": basis,
                 "next_action": "다른 판의 엔진이 거부한 포착이다. 지금 엔진으로 같은 대화를 다시 capture한다 — 하루 묶음이 한다."}
     return {"state": "refused", "phase": phase, "basis": basis,
@@ -393,7 +396,7 @@ def _capture_failed(vault: Vault, p: Path, s: dict, exc: Exception, phase: str) 
     # 거부한 엔진의 판을 함께 적는다(`_refusal_advice`).
     s["capture_refused"] = (phase in ("read", "replay") and isinstance(exc, ValueError)
                             and not isinstance(exc, (json.JSONDecodeError, UnicodeError))
-                            and {"engine": update_state.current_version(vault)})
+                            and {"engine": epoch.loaded()})
     # Only a validation refusal discards the candidate source; an I/O failure
     # keeps it for the next pathless retry.
     if phase != "landing" and isinstance(exc, ValueError):
@@ -807,22 +810,49 @@ def _went_on_at(harness: str, path: str) -> float:
     return changed
 
 
-def _turns(s: dict, path: str, tracked: set) -> tuple[int, int] | None:
+def _tracked_turns(s: dict) -> set:
+    return {conversation_state.turn_key(s["harness"], r["id"])
+            for r in (s.get("inherited") or {}).get("rounds", []) + s["rounds"]}
+
+
+def _turns(s: dict, path: str, shared: set) -> tuple[int, int] | None:
     """이 대화의 원본 전사가 지닌 턴의 수와, 그 가운데 어느 커서도 추적하지 않는 턴의 수. 읽히지 않으면
     None이다 — 세지 못한 것을 다른 수로 대신하지 않는다. 턴은 그것을 연 원본 행으로 알아본다
-    (`turn_key`): 사본의 복제된 앞부분은 부모 대화의 커서가 추적하므로 추적되지 않은 턴에 들지 않는다."""
+    (`turn_key`). 제 커서가 추적하는 턴은 그대로 견주고, 다른 대화의 커서와는 **원본 행의 UUID로만**
+    견준다(`shared`) — 사본이 부모와 나누는 것이 그것이고 `_copied_prefix`가 복제를 알아보는 기준이다.
+    Antigravity의 단계 번호처럼 대화마다 다시 쓰이는 ID는 다른 대화의 것과 같아도 같은 턴이 아니다.
+
+    같은 UUID를 다른 글로 지닌 사본의 턴과 다른 scope의 커서만 추적하는 턴은 추적된 것으로 센다. 포착이
+    풀리면 그런 턴은 이 대화의 것으로 포착되므로 그때 이 수는 하한이다. 가리려면 포착의 판정(부모의 규칙
+    경계로 다시 읽기, 내용 대조)을 보고서에서 되풀이해야 한다 — 크기를 말하는 수에 그 값을 치르지 않는다."""
     try:
         rounds = transcripts.read(path, s["harness"], s["conversation_id"], rules=turn_rules(s))["rounds"]
     except (OSError, ValueError):
         return None
-    keys = [(s["harness"], conversation_state.turn_key(s["harness"], r["id"])) for r in rounds]
-    return len(keys), sum(k not in tracked for k in keys)
+    own = _tracked_turns(s)
+    keys = [conversation_state.turn_key(s["harness"], r["id"]) for r in rounds]
+    return len(keys), sum(k not in own and (s["harness"], k) not in shared for k in keys)
+
+
+def _source(vault: Vault, s: dict) -> tuple[str | None, bool | None, float | None]:
+    """막힌 대화의 원본 전사 — `(경로, 이 기기에 있는가, 마지막으로 이어진 시각)`. 있는가는 있다(True)·
+    없다(False)·알아내지 못했다(None)다: 같은 ID의 후보가 여럿이거나 읽을 권한이 없는 것은 없다는 뜻이
+    아니다. 없다고 말하는 것은 없음을 본 때뿐이다."""
+    try:
+        found = locate_transcript(vault, s["harness"], s["conversation_id"],
+                                  s.get("capture_path") or s.get("transcript_path"))
+        return found, bool(found), _went_on_at(s["harness"], found) if found else None
+    except FileNotFoundError:
+        return None, False, None
+    except (OSError, ValueError):
+        return None, None, None
 
 
 def blocked_kinds(vault: Vault) -> list[dict]:
     """포착이 막힌 대화를 종류별로 모은다(§9-3 3항) — 건수가 많은 종류부터. 종류는 엔진이 찾은 것
     (`failure_kind`)과 그 대화들이 풀리는 길(`_capture_recovery`의 `state`)이다. 종류마다 대화 수, 끝난
-    대화 수(`ended` — 세션 안 검토가 다시 오지 않는다), 원본이 이 기기에 없는 수(`missing`)를 싣는다.
+    대화 수(`ended` — 세션 안 검토가 다시 오지 않는다), 원본이 이 기기에 없음을 본 수(`missing`),
+    있는지 알아내지 못한 수(`unseen`, `_source`)를 싣는다.
 
     막혀서 검토에 오르지 못한 일의 크기는 전사에서 센다: 원본 전사들이 지닌 턴(`held`)과 그 가운데 이
     vault의 어느 커서도 추적하지 않는 턴(`turns`, `_turns`)이다. 훅이 센 사용자 입력은 그 수가 아니다 —
@@ -831,25 +861,20 @@ def blocked_kinds(vault: Vault) -> list[dict]:
     포착하지 못한 턴은 원본 전사에만 있다: 원본이 남아 있는 동안은 잃은 것이 없고, 없으면 되찾지
     못한다. 읽기만 한다 — 막힌 대화의 전사를 하나씩 읽으므로 막힌 대화가 많으면 그만큼 걸린다."""
     now, kinds, states = time.time(), {}, list(conversation_state.cursors(vault))
-    tracked = {(s["harness"], conversation_state.turn_key(s["harness"], r["id"]))
-               for s, _saved in states for r in (s.get("inherited") or {}).get("rounds", []) + s["rounds"]}
+    shared = {(s["harness"], key) for s, _saved in states for key in _tracked_turns(s) if raw.UUID_RE.fullmatch(key)}
     for s, _saved in states:
         if not s.get("capture_error"):
             continue
         advice = _capture_recovery(vault, s)
         key = conversation_state.failure_kind(s["capture_error"]), advice["state"]
         row = kinds.setdefault(key, {"kind": key[0], "state": key[1], "next_action": advice["next_action"],
-                                     "harnesses": [], "conversations": 0, "ended": 0, "missing": 0,
+                                     "harnesses": [], "conversations": 0, "ended": 0, "missing": 0, "unseen": 0,
                                      "held": 0, "turns": 0, "uncounted": 0, "prompts": 0})
-        try:
-            found = locate_transcript(vault, s["harness"], s["conversation_id"],
-                                      s.get("capture_path") or s.get("transcript_path"))
-            went_on = _went_on_at(s["harness"], found) if found else None
-        except (OSError, ValueError):
-            went_on = None      # 원본이 이 기기에 없다
-        counted = _turns(s, found, tracked) if went_on is not None else None
+        found, there, went_on = _source(vault, s)
+        counted = _turns(s, found, shared) if there else None
         row["conversations"] += 1
-        row["missing"] += went_on is None
+        row["missing"] += there is False
+        row["unseen"] += there is None
         row["ended"] += went_on is not None and now - went_on >= ENDED_AFTER
         row["held"], row["turns"] = row["held"] + (counted or (0, 0))[0], row["turns"] + (counted or (0, 0))[1]
         row["uncounted"] += counted is None

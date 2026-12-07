@@ -303,12 +303,12 @@ class CodexForkTests(unittest.TestCase):
 
     def test_legacy_failure_phase_does_not_infer_no_input_from_empty_fields(self):
         s = conversation_state.load_state(VAULT, conversation_state.state_path(VAULT, "codex", self.child), "codex", self.child)
-        # What the engine read whole and refused repeats on every retry: it is told apart from
-        # what the user can act on.
+        # What an engine read whole and refused is told apart from what the user can act on. A
+        # cursor with no mark of which engine refused it is read once more by this one.
         for error, phase, state in (("WriteError: 착지 미정", "landing", "action_required"),
                                     ("ValueError: conversation scope changed", "landing", "action_required"),
-                                    ("ValueError: native round identity prefix changed", "replay", "refused"),
-                                    ("ValueError: Codex history identity mismatch", "read", "refused"),
+                                    ("ValueError: native round identity prefix changed", "replay", "retryable"),
+                                    ("ValueError: Codex history identity mismatch", "read", "retryable"),
                                     ("unrecognized old failure", "unknown", "action_required")):
             with self.subTest(error=error):
                 s["capture_error"] = error

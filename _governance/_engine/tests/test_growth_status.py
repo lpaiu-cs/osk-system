@@ -78,7 +78,7 @@ class GrowthStatusTests(unittest.TestCase):
             assert result['ok'],result
             counts=result['integration']
             assert counts['capture_failure_phases']=={'awaiting_native':1,'landing':1,'read':1,'replay':1},counts
-            assert counts['capture_recovery_states']=={'awaiting_input':1,'action_required':1,'refused':2,'pending':1},counts
+            assert counts['capture_recovery_states']=={'awaiting_input':1,'action_required':1,'retryable':2,'pending':1},counts
             assert files()==before
             assert all(i['capture_recovery']['next_action'] for i in counts['items'])
         ''')

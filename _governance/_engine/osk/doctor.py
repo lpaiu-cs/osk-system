@@ -662,6 +662,17 @@ def _uncounted(k: dict) -> str:
             f"{k['prompts']}회 이상)" if k["uncounted"] else "")
 
 
+def _sources(k: dict) -> list[str]:
+    """원본 전사에 대해 본 것만 말한다 — 남아 있음을 본 건, 없음을 본 건, 알아내지 못한 건."""
+    held = k["conversations"] - k["missing"] - k["unseen"]
+    return [f"원본 전사 {held}건이 이 기기에 남아 있어 그 턴은 아직 잃지 않았다 — 하네스가 오래된 전사를 지우기 전에 "
+            "풀려야 한다" if held else "",
+            f"{k['missing']}건은 원본 전사가 이 기기에 없다 — 포착하지 못한 턴은 여기서 되찾지 못한다"
+            if k["missing"] else "",
+            f"{k['unseen']}건은 원본 전사가 있는지 알아내지 못했다(같은 ID의 후보가 여럿이거나 읽지 못했다) — 없다는 "
+            "뜻이 아니다" if k["unseen"] else ""]
+
+
 def _blocked_items(kinds: list[dict]) -> list[dict]:
     """포착이 막힌 대화 — 종류마다 한 줄(`conversation_capture.blocked_kinds`). 가장 최근에 저장된 커서의
     오류 하나로 전체를 말하지 않는다: 하루 묶음이 같은 커서를 날마다 다시 저장하므로 늘 같은 종류만 보인다.
@@ -669,21 +680,17 @@ def _blocked_items(kinds: list[dict]) -> list[dict]:
     있음을 본 종류에만 한다."""
     items = []
     for k in kinds:
-        held = k["conversations"] - k["missing"]
-        lost = (f"원본 전사 {held}건이 이 기기에 남아 있어 그 턴은 아직 잃지 않았다 — 하네스가 오래된 전사를 지우기 전에 "
-                "풀려야 한다" if held else "")
-        gone = (f"{k['missing']}건은 원본 전사가 이 기기에 없다 — 포착하지 못한 턴은 여기서 되찾지 못한다"
-                if k["missing"] else "")
         ended = (f"끝난 대화 {k['ended']}건은 세션 안 검토(9·15턴)가 다시 오지 않는다 — 풀려야 정기 실행이 검토한다"
                  if k["ended"] else "")
         items.append(_item(
             "warn", "포착 막힘",
             f"{k['kind']} — {'·'.join(k['harnesses'])} 대화 {k['conversations']}건(끝난 대화 {k['ended']}건 · "
             f"어느 커서도 추적하지 않는 턴 {k['turns']}개 — 전사의 턴 {k['held']}개 중"
-            + "".join(f" · {part}" for part in (_uncounted(k), f"원본 없음 {k['missing']}건" if k["missing"] else "") if part)
+            + "".join(f" · {part}" for part in (_uncounted(k), f"원본 없음 {k['missing']}건" if k["missing"] else "",
+                                                f"원본 확인 못함 {k['unseen']}건" if k["unseen"] else "") if part)
             + ")",
             _BLOCKED_FIX.get(k["state"], k["next_action"])
-            + "".join(f" · {part}" for part in (ended, lost, gone) if part)))
+            + "".join(f" · {part}" for part in (ended, *_sources(k)) if part)))
     return items
 
 
