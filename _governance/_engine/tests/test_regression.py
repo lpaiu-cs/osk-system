@@ -63,7 +63,7 @@ from regression.write import (
     test_project_bindings, test_refusal_teaches_address, test_render_roundtrip, test_routing_not_bricked,
     test_topology_rejects_wiki_node_derived_from, test_update_no_change, test_validate_uses_destination_path,
     test_write_candidate_basis, test_write_cas_body_bound, test_write_contract, test_write_edge_coordinates,
-    test_write_move_and_pin, test_write_pin_subtree_and_fork, test_write_routing, test_write_serialized,
+    test_write_move, test_write_pin_record_is_inert, test_write_routing, test_write_serialized,
     test_write_session_alias
 )
 from regression.publish import (
@@ -137,7 +137,7 @@ if __name__ == "__main__":
                test_mcp_hardening_fail_closed,
                test_write_cas_body_bound, test_anchor_edit, test_full_body_dropped,
                test_edge_single_list_roundtrip,
-               test_write_move_and_pin,
+               test_write_move,
                test_write_routing, test_write_session_alias,
                test_write_candidate_basis,
                test_write_serialized, test_surface_smoke,
@@ -235,7 +235,7 @@ if __name__ == "__main__":
                test_review_packet_sets_aside_a_mistyped_entry, test_every_cli_command_has_its_handler,
                 test_write_edge_coordinates, test_node_heading_edge_coordinates,
                 test_derived_from_once_per_round,
-               test_write_pin_subtree_and_fork,
+               test_write_pin_record_is_inert,
                test_review_empty_memory_and_incomplete_region,
                test_review_root_reparse_and_lazy_search, test_read_cache_dependencies,
                test_reparse_cache_membership,

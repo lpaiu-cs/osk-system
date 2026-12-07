@@ -465,9 +465,9 @@ def posix_rel(p: Path, relative_to: Path) -> str:
 
     `str(Path)`는 OS 표기를 낸다. Windows에서는 구분자가 역슬래시(`_engine\osk`)로
     나오는데, 이 체계의 규칙은 전부 슬래시로 쓰인다(매니페스트 `DENY _engine/`,
-    pin 대상 `Scope/W2/`, 대장의 `path`). 그래서 OS 표기를 그대로 비교에 넘기면
+    보호영역 `00_Scope/W2`, 대장의 `path`). 그래서 OS 표기를 그대로 비교에 넘기면
     규칙이 **조용히 안 걸린다** — 실측으로 Windows에서 DENY 8개가 0건을 제외했고
-    `move_node`의 pin 거부가 통과했다.
+    `move_node`의 (폐지된) pin 거부가 통과했다.
 
     트리는 기기 사이에서 공유되므로 키도 기록도 기기에 의존하면 안 된다.
     비교에 쓰거나 대장에 적는 경로는 전부 이 함수를 거친다."""

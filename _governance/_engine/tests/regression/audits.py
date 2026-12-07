@@ -173,17 +173,7 @@ def test_audit_fixes_2026_09_02():
         for sub in ("AudX", "AudY"):
             (ROOT / f"00_Scope/W1/{sub}/audit-dup.md").unlink()
 
-        # ⑨ pin은 노드 id에도 걸린다 (#36)
-        #    되돌리면 — `_plan_move`의 `cluster_gate.pinned` 검사를 지우면 실패한다.
-        nid = contract.parse(ROOT / "00_Scope/W1/AudX/audit-bind.md").id
-        core.ledger_append(VAULT.pins, {"kind": "pin", "target": nid,
-                                       "reason": "감사 회귀 시험"})
-        r = _w(node_moves.move_nodes, VAULT, ["audit-bind"], "00_Scope/W1/AudZ")
-        core.ledger_append(VAULT.pins, {"kind": "unpin", "target": nid,
-                                       "reason": "시험 종료"})
-        check("노드 id pin이 이동을 막는다 (#36)",
-              not r.get("ok") and any("pin" in v for v in
-                                      r.get("violations", [])), r)
+        # ⑨ (pin 폐지로 삭제 — #455. 남은 pin 기록의 무효는 `test_write_pin_record_is_inert`가 본다)
 
         # ⑩ `overview`는 별칭 해소 결과를 내지 않는다 (#36)
         try:

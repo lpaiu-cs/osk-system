@@ -21,7 +21,7 @@ _governance/
     tests/             회귀 수트
     scripts/           설치 도구(setup.py), 발행 매니페스트, launchd/systemd 예시
 00_Scope/ 00_Domain/ 00_Person/   지식 공간
-00_Scope/Workbench/_ledger/     대장 — 승인·pin·세션 라우팅·갱신 저널 (append-only)
+00_Scope/Workbench/_ledger/     대장 — 승인·세션 라우팅·갱신 저널 (append-only)
 ```
 
 ## 준비

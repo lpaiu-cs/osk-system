@@ -1,7 +1,7 @@
 ---
 id: 260802-114u-iter
 created: 2026-08-02 13:22 (KST)
-updated: 2026-12-04 13:08 (KST)
+updated: 2026-12-08 01:40 (KST)
 author: user
 drafter: fable-5.1
 summary: "물리 최소 사양 — 배치 선언표, id·rid 형식, 대장 규약, 위임 절, 링크 문법, 비밀값 필터"
@@ -38,15 +38,16 @@ derived-from: "[[2026-07-28-space-structure-deliberation-record]]"
 3. Workbench scope의 내부: 루트의 파일은 작업 상태(비노드)다. 노드는
    `transit/`(경유 노드)에만 둔다. `_ledger/`는 대장 구획으로
    `approvals.jsonl`(승인 기록부 — §3)·`approved/`(승인본 보관 — §3)·
-   `case/`(사건부)·`migration/`(이행 기록)·`pins.jsonl`(pin 기록)·
+   `case/`(사건부)·`migration/`(이행 기록)·
    `routing.jsonl`(프로젝트 라우팅)·`rechecks.jsonl`(근거 재검토 완료 기록 —
    §4-1)·`update.jsonl`(갱신 저널 — §1-2 7항)·`validators.jsonl`(검증기
    활성화 기록 — §6-1)·`moves.jsonl`(이동 기록부 — 시행령 §6 4항)·
    `evictions.jsonl`(퇴출 기록부 — §9-2 12항)·`growth.jsonl`(성장 기록부 —
    §4-1 4항·§9-4)·`workspaces.jsonl`(일회성 작업 폴더 규칙 — §6-2 6항)·
    `roots.jsonl`(외부 루트 선언 — 6항)을 담는다.
-   `signatures.jsonl`은 선행 체제 서명 기록부의 보존 기록이며 새 기록을
-   추가하지 않는다. `_scope_memory/`는 scope별 공유 기억이다(§9-2).
+   `signatures.jsonl`은 선행 체제 서명 기록부의, `pins.jsonl`은 폐지된 pin
+   지시의 보존 기록이며(§3 9항 · §6) 새 기록을 추가하지 않는다.
+   `_scope_memory/`는 scope별 공유 기억이다(§9-2).
 4. **접두 규칙**: Space 루트는 `00_Scope`·`00_Domain`·`00_Person`이다. 엔진은
    각 Space에서 자료가 있는 루트 하나를 쓰고, 접두가 다른 같은 Space의
    루트도 읽는다. 같은 Space의 여러 루트에 자료가 있으면 병합하지 않고
@@ -500,11 +501,12 @@ derived-from: "[[2026-07-28-space-structure-deliberation-record]]"
 
 ## §6 pin 기록 (`_ledger/pins.jsonl`)
 
-1. `{"rid": "<UUIDv7>", "parents": ["<head rid>", ...],
+1. `pins.jsonl`은 폐지된 pin 지시의 보존 기록이다 — 새 기록을 추가하지
+   않으며, 어떤 판정의 근거도 아니다. 군집의 고정은 보호영역의 지정으로
+   한다(시행령 §3 4항).
+2. 보존된 행의 형식: `{"rid": "<UUIDv7>", "parents": ["<head rid>", ...],
    "kind": "pin"|"unpin",
    "target": "<군집 경로 또는 노드 id>", "at": "<ISO>", "reason": "<선택>"}`
-2. 군집의 형성·분화·재배정 판정은 실행 전에 이 파일을 대조한다(시행령 §3
-   4항). pin은 노드가 아니며 위임의 효력을 갖지 않는다.
 
 ## §6-1 검증기 활성화 기록 (`_ledger/validators.jsonl`)
 
@@ -563,13 +565,12 @@ derived-from: "[[2026-07-28-space-structure-deliberation-record]]"
    경계**다 — 클라이언트는 선언된 도구만 호출할 수 있으므로, 무엇을 선언하는지가
    곧 그 클라이언트의 능력이다.
 2. **권위 비노출 원칙**: 보호영역 권위(protect·unprotect·approve·
-   revert)와 pin 기록은 외부 표면에 노출하지 않는다. 지정·해제·승인·반려의
+   revert)는 외부 표면에 노출하지 않는다. 지정·해제·승인·반려의
    발의는 §3 7항의 업데이트 수용·최초 지정 예외 외에는 대화형 단말 전속이다
    (헌법 10조 1~2항). 표면의 어떤 도구도 승인
-   기록부·승인본 보관과 pin 기록에 기록을 추가해서는 안 된다.
+   기록부·승인본 보관에 기록을 추가해서는 안 된다.
 3. 그 밖의 도구는 노출할 수 있다. 노드를 쓰는 도구는 쓰기 전에 노드 계약과
-   참조 위상을 검증하고, 군집의 배치를 바꾸는 도구는 pin 기록을 대조한다
-   (시행령 §3 4항 · 이 문서 §6 2항) — 표면은 계약 검증의 강제 지점이다.
+   참조 위상을 검증한다 — 표면은 계약 검증의 강제 지점이다.
    선언되지 않은 군집으로의 쓰기·이동은 **2단계 확인**을 지난다 — 1차 요청은
    신설임을 알리며 거부하고, 같은 군집에 대한 재시도(1시간 안)는 신설로
    통과시킨다. 이 관문은 보안 경계가 아니라 선의의 에이전트를 위한 확인
@@ -1047,7 +1048,7 @@ derived-from: "[[2026-07-28-space-structure-deliberation-record]]"
    보고한다. 조직 검토 작업이 없는 프로젝트의 결속 판정은 `routing` 명령으로
    적는다. 두 검토에는 그 scope의 허브 트리를 싣는다. 허브의 분화 시에는
    현재 구조 유지·기존 입구 통합·분화 중 본문에 맞는 선택을 하며 수량만으로
-   분화하지 않는다. 같은 최상위 군집 내부의 비고정 배치와 domain의 형성은
+   분화하지 않는다. 같은 최상위 군집 내부의 배치와 domain의 형성은
    시행령 §3 1항을 따르고, 보호영역의 승인을 대신하지 않는다.
 4. 검토 선택은 노드 id·경로·내용 해시의 snapshot에 결속하고, 완료는 최신
    snapshot, 기존 id 보존, 지역 허브와 부모·자식 배선, 참조 수리로 확인한다.

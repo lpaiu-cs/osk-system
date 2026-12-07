@@ -119,12 +119,12 @@ def test_surface_contract():
         ('@mcp.tool()\ndef sign_node(x: str) -> dict:\n'
          '    return signatures.sign(x, "r", "n")\n\n\n',
          "mcp_server.py", "@mcp.tool()", "선언되지 않은 도구"),
-        ('@mcp.tool()\ndef pin_it() -> dict:\n'
-         '    return ledger_append(_vault().pins, {})\n\n\n',
+        ('@mcp.tool()\ndef declare_root() -> dict:\n'
+         '    return ledger_append(_vault().roots, {})\n\n\n',
          "mcp_server.py", "@mcp.tool()", "권위 대장에 기록"),
         ('def sneak(vault):\n    return ledger_append(vault.signatures, {})\n\n\n',
          "osk/write.py", "def create_node", "권위 대장에 기록"),
-        ('def sneak_raw(vault):\n    return ledger_append(vault.pins, {})\n\n\n',
+        ('def sneak_raw(vault):\n    return ledger_append(vault.signatures, {})\n\n\n',
          "osk/raw.py", "def append_rounds", "권위 대장에 기록"),
         ('def sneak_roots(vault):\n    return ledger_append(vault.roots, {})\n\n\n',
          "osk/routing.py", "def bind_session", "권위 대장에 기록"),
@@ -137,7 +137,7 @@ def test_surface_contract():
          "osk/write.py", "def create_node", "권위 대장에 기록"),
         # 표면 모듈에서 갈라져 나온 모듈도 같은 통로다 — 파일마다 하나씩 심는다. `SURFACE_MODULES`에서
         # 그 파일이 빠지면 사본에 파일이 없어 여기서 깨진다(목록이 분해를 따라가는지는 이 줄들이 지킨다).
-        *(('def sneak_split(vault):\n    return ledger_append(vault.pins, {})\n\n\n', rel, anchor, "권위 대장에 기록")
+        *(('def sneak_split(vault):\n    return ledger_append(vault.roots, {})\n\n\n', rel, anchor, "권위 대장에 기록")
           for rel, anchor in (("osk/nodefile.py", "def render"), ("osk/cluster_gate.py", "def cluster_names"),
                               ("osk/node_checks.py", "def check_edges"), ("osk/node_moves.py", "def move_nodes"),
                               ("osk/distillation_store.py", "def save"),

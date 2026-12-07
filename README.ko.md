@@ -312,7 +312,7 @@ Kiro는 현재 세션의 9·15턴에 통합한다.
 | 문서 | 무엇을 정하는가 |
 |---|---|
 | [Constitution.md](_governance/Constitution.md) | **헌법** — Space·노드·참조 위상·위임·보호영역·사건·개정의 기본 질서 |
-| [Bylaws.md](_governance/Bylaws.md) | **시행령** — 헌법이 맡긴 운영 규칙: 노드 계약, `_cited` 계약, 군집과 pin, 율령, 위임 운영, 보호영역, 사건부 |
+| [Bylaws.md](_governance/Bylaws.md) | **시행령** — 헌법이 맡긴 운영 규칙: 노드 계약, `_cited` 계약, 군집 조직, 율령, 위임 운영, 보호영역, 사건부 |
 | [Mechanism.md](_governance/Mechanism.md) | **물리 최소 사양** — 배치 선언표, id·시각 형식, 대장 규약, 외부 표면(MCP) 계약, 링크 문법, 비밀값 필터 |
 | [Workbench-Contract.md](_governance/Workbench-Contract.md) | **Workbench 계약** — 운영 활동 scope의 특별 지위와 정돈 규율 |
 
