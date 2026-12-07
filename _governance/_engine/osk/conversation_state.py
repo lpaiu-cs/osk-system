@@ -96,23 +96,50 @@ def snapshot(s: dict) -> str | None:
         sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
 
 
-def blocked(vault: Vault, limit: int = 10) -> dict:
-    """Conversations whose capture is stuck on this device, newest first (§9-3 3항).
-    `observed` is the cursor's last save; the hooks keep only a one-line notice."""
-    from datetime import datetime
-    probe = state_path(vault, "claude", "probe")
-    rows = []
+def failure_kind(error: str) -> str:
+    """A capture failure's kind: what the engine found, without the parts that differ from one
+    conversation to the next. `ValueError: <finding>; <what it did>` is its finding with
+    numbers masked; any other exception is its type — an I/O error's text is a path."""
+    name, _, text = error.partition(": ")
+    if name != "ValueError" and re.fullmatch(r"[A-Za-z]+(Error|Missing)", name):
+        return name
+    return re.sub(r"\d+", "N", (text if name == "ValueError" else error).split(";")[0]).strip()
+
+
+def cursors(vault: Vault):
+    """`(cursor, last save)` of every conversation this device tracks for this vault.
+    Read without a lock: a report's material, never a decision's."""
+    probe, root = state_path(vault, "claude", "probe"), str(vault.root.resolve())
     for p in probe.parent.glob("-".join(probe.name.split("-")[:3]) + "-*.json"):
         try:
             s = json.loads(p.read_text(encoding="utf-8"))
-            if s.get("capture_error") and s.get("root") == str(vault.root.resolve()):
-                rows.append({"harness": s["harness"], "conversation_id": s["conversation_id"],
-                             "error": s["capture_error"], "observed": datetime.fromtimestamp(
-                                 p.stat().st_mtime, core.KST).strftime(core.TS_FMT)})
+            if s.get("root") == root:
+                yield validate_state(vault, s, s["harness"], s["conversation_id"]), p.stat().st_mtime
         except (OSError, ValueError, KeyError):
             continue
+
+
+def blocked_states(vault: Vault):
+    """Those of `cursors` whose capture is stuck."""
+    return ((s, saved) for s, saved in cursors(vault) if s.get("capture_error"))
+
+
+def blocked(vault: Vault, limit: int = 10) -> dict:
+    """Conversations whose capture is stuck on this device, newest first (§9-3 3항), and how
+    many of each kind (`failure_kind`). `observed` is the cursor's last save; the hooks keep
+    only a one-line notice. The newest save says nothing of the rest: a daily retry saves
+    the same cursors again every day, so the count of each kind is given whole."""
+    from datetime import datetime
+    rows, kinds = [], {}
+    for s, saved in blocked_states(vault):
+        rows.append({"harness": s["harness"], "conversation_id": s["conversation_id"],
+                     "error": s["capture_error"], "observed": datetime.fromtimestamp(
+                         saved, core.KST).strftime(core.TS_FMT)})
+        kind = failure_kind(s["capture_error"])
+        kinds[kind] = kinds.get(kind, 0) + 1
     rows.sort(key=lambda r: r["observed"], reverse=True)
-    return {"count": len(rows), "conversations": rows[:limit]}
+    return {"count": len(rows), "kinds": dict(sorted(kinds.items(), key=lambda k: (-k[1], k[0]))),
+            "conversations": rows[:limit]}
 
 
 def memory_seen(vault: Vault, harness: str, conversation_id: str, digest: str, scope: str | None = None) -> bool:

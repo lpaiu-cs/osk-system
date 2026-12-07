@@ -11,7 +11,7 @@ import time
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
-from . import conversation_state, core, raw, secrets, transcripts, workspaces, write
+from . import conversation_state, core, epoch, raw, secrets, transcripts, workspaces, write
 from . import harness as adapters
 from .vault import Vault
 
@@ -25,25 +25,30 @@ ENDED_AFTER = 12 * 3600  # seconds since the conversation last went on: it has e
 SOURCE_LOST_AFTER = 7 * 86400  # seconds a native transcript stays missing before its cursor closes as lost (#244)
 
 
+def _failure_phase(s: dict) -> tuple[str, str]:
+    """포착이 실패한 단계와 그 근거. 단계를 적지 않던 엔진이 남긴 커서는 오류의 글로 가린다."""
+    phase = s.get("capture_failure_phase", "unknown")
+    if phase != "unknown":
+        return phase, "recorded_phase"
+    error = s["capture_error"]
+    for found, words in (
+            ("landing", ("착지", "프로젝트 키", "프로젝트 키", "scope changed", "project changed", "scope is invalid")),
+            ("replay", ("prefix", "접두부", "저장된 기록보다 짧다")),
+            ("read", ("identity", "session_meta", "sessionId", "history_base")),
+            ("source", ("FileNotFoundError", "native transcript path unavailable"))):
+        if any(t in error for t in words):
+            return found, "legacy_diagnostic"
+    return phase, "legacy_diagnostic"
+
+
 def _capture_recovery(vault: Vault, s: dict) -> dict:
     """Advice only; it never relaxes capture identity or acknowledges stored raw."""
     if s.get("source_lost"):
         return {"state": "closed", "phase": "source_lost", "basis": "source_lookup",
                 "next_action": "원본이 다시 나타나면 같은 대화를 capture해 이어 간다. 검토하지 못한 원본 턴은 "
                                "`source_lost.refs`에 남아 있다."}
-    phase = s.get("capture_failure_phase", "unknown")
     if s.get("capture_error"):
-        basis = "recorded_phase" if phase != "unknown" else "legacy_diagnostic"
-        if phase == "unknown":
-            error = s["capture_error"]
-            if any(t in error for t in ("착지", "프로젝트 키", "프로젝트 키", "scope changed", "project changed", "scope is invalid")):
-                phase = "landing"
-            elif any(t in error for t in ("prefix", "접두부", "저장된 기록보다 짧다")):
-                phase = "replay"
-            elif any(t in error for t in ("identity", "session_meta", "sessionId", "history_base")):
-                phase = "read"
-            elif "FileNotFoundError" in error or "native transcript path unavailable" in error:
-                phase = "source"
+        phase, basis = _failure_phase(s)
         if phase == "source":
             # A recorded miss is checked too: Codex compresses a cold rollout in place (#203).
             try:
@@ -60,12 +65,14 @@ def _capture_recovery(vault: Vault, s: dict) -> dict:
                             "next_action": "같은 ID의 원본 후보(Codex 압축본 포함)를 찾았다. 현재 엔진으로 capture하여 신원·접두부를 다시 검증한다."}
                 if missing and not (s["rounds"] or s["prompt_count"] or s.get("native_fingerprint")):
                     phase = "awaiting_native"
+        if refused(s, phase):
+            return _refusal_advice(s, phase, basis)
         actions = {
             "awaiting_native": "같은 대화의 원본이 생성된 뒤 다시 capture한다.",
             "landing": "기존 대화의 scope를 유지하며 명시적인 프로젝트 키와 착지를 확인한다.",
             "source": "이 기기에 같은 대화 ID의 원본이 평문으로도 Codex 압축본(`.jsonl.zst`)으로도 없다. 원본을 복구하거나 올바른 전사 경로를 명시한다.",
             "dependency": "원본은 있으나 Codex 압축본(`.jsonl.zst`)을 풀 `zstandard`가 이 vault의 .venv에 없다. `_governance/_engine/requirements.txt`를 다시 설치한 뒤 같은 대화를 capture한다.",
-            "read": "원본의 대화 ID·형식·연결된 과거 전사를 확인하고 같은 대화로 재시도한다.",
+            "read": "원본을 끝까지 읽지 못했다(쓰이는 중이었거나 읽기 실패) — 같은 대화를 다시 capture한다.",
             "replay": "추적 중인 턴 순서와 원본 접두부(이어받은 부모 턴 포함)를 확인한다. 기존 좌표나 검토 커서를 초기화하지 않는다.",
         }
         return {"state": "awaiting_input" if phase == "awaiting_native" else "action_required",
@@ -78,6 +85,32 @@ def _capture_recovery(vault: Vault, s: dict) -> dict:
         return {"state": "awaiting_input", "phase": "unobserved", "basis": "saved_cursor",
                 "next_action": "같은 대화의 원본이 생성된 뒤 다시 capture한다."}
     return {"state": "ready", "phase": "complete", "basis": "saved_cursor", "next_action": None}
+
+
+def refused(s: dict, phase: str | None = None) -> bool:
+    """엔진이 원본을 다 읽고 거부한 실패인가(`_capture_failed`) — 같은 원본은 같은 엔진이 다시 읽어도 같은
+    자리에서 거부된다. 쓰이는 중이던 파일이나 읽기 실패처럼 다시 읽으면 풀리는 것과 다르다. 이 표시를 남기지
+    않던 엔진의 커서는 적힌 단계와 오류의 종류로 가린다."""
+    phase = phase or s.get("capture_failure_phase")
+    return bool(s.get("capture_error")) and bool(s.get(
+        "capture_refused", phase in ("read", "replay") and s["capture_error"].startswith("ValueError:")))
+
+
+def _refusal_advice(s: dict, phase: str, basis: str) -> dict:
+    """거부된 포착이 풀리는 길. 거부는 그것을 한 엔진의 것이다 — 엔진은 이 프로세스가 실은 코드의
+    판으로 알아본다(`epoch.loaded`). 릴리스 판은 엔진을 직접 고치면 그대로이고 갱신 이력이 없으면 비어
+    있어, 고친 엔진을 옛 엔진과 가리지 못한다. 거부한 엔진이 지금 엔진과 같다고 **보일 때만** `refused`다:
+    표시 없는 옛 커서와 재지 못한 판은 같다는 증거가 아니다. 그 밖에는 원본이 그대로여도 지금 엔진으로
+    다시 읽는다 — 하루 묶음이 `retryable`을 다시 포착한다(`integration._known_pending`). 고친 엔진이
+    놓여도 원본이 바뀌지 않은 대화가 막힌 채 남지 않게 한다."""
+    mark = s.get("capture_refused")
+    if not (isinstance(mark, dict) and mark.get("engine") == epoch.loaded() != epoch.UNKNOWN):
+        return {"state": "retryable", "phase": phase, "basis": basis,
+                "next_action": "다른 판의 엔진이 거부한 포착이다. 지금 엔진으로 같은 대화를 다시 capture한다 — 하루 묶음이 한다."}
+    return {"state": "refused", "phase": phase, "basis": basis,
+            "next_action": "같은 원본은 다시 capture해도 같은 자리에서 거부된다 — 대화가 이어져 원본이 바뀌거나 "
+                           "엔진이 고쳐져야 풀린다. 대화마다 손으로 되살리지 않는다: `doctor --vault`의 포착 막힘을 "
+                           "사용자에게 보인다. 기존 좌표나 검토 커서를 초기화하지 않는다."}
 
 
 def state_view(vault: Vault, s: dict) -> dict:
@@ -147,11 +180,11 @@ def _fork_parent_turns(s: dict, rounds: list, dialogue_v1: dict | None = None) -
     their hashes, so a later capture refuses a changed parent prefix."""
     parent = [r for r in rounds if r.get("origin_conversation_id") not in (None, s["conversation_id"])]
     if rounds[:len(parent)] != parent:
-        raise ValueError("Codex fork parent turns must precede the conversation's own; capture remains pending")
+        raise ValueError("Codex fork parent turns must precede the conversation's own; not captured")
     known = (s.get("inherited") or {}).get("rounds")
     if known is not None and ([k["id"] for k in known] != [r["id"] for r in parent] or any(
             k["hash"] not in turn_hashes(r, dialogue_v1) for k, r in zip(known, parent))):
-        raise ValueError("inherited native prefix changed; capture remains pending")
+        raise ValueError("inherited native prefix changed; not captured")
     if parent and known is None:
         s["inherited"] = {"rounds": [
             {"id": r["id"], "ref": raw.native_ref("codex", r["origin_conversation_id"], r["id"]),
@@ -184,6 +217,43 @@ def _scope_cursors(vault: Vault, s: dict):
             continue
 
 
+def _copied_prefix(vault: Vault, s: dict, rounds: list, dialogue_v1: dict | None, matches) -> list:
+    """처음 포착하는 Claude 사본(resume·fork)의 복제된 앞부분 — 같은 scope의 다른 커서가 이미 추적한
+    턴들의 출처다. 턴마다 그 커서가 저장한 판과 견주고(`matches`), 복제임을 보일 수 없는 첫 턴에서
+    앞부분은 끝난다: 그 턴부터는 이 대화의 것으로 포착한다 — 거부하지 않는다. 같은 원본 턴 ID가 다른
+    글을 지니는 것은 사본들이 원본을 다르게 옮겨서다(병렬 도구 호출의 곁가지를 버린 사본과 다 옮긴
+    사본). 거부하면 그 대화는 끝내 포착되지 않고, 받아들이면 많아야 그 턴을 두 번 검토한다 — 같은
+    글로 이미 검토된 턴은 따라잡기가 닫는다(#442). 읽을 수 없거나 다른 scope가 포착한 저장 라운드도
+    아무것도 보이지 못한다. 이미 정한 앞부분이 어긋나는 것은 다르다 — 그것은 `_inherited_rounds`가
+    거부한다."""
+    if not rounds or not re.fullmatch(r"[0-9a-fA-F-]{36}", rounds[0]["id"].split(":")[0]):
+        return []
+    known, landings = {}, {}
+    # ponytail: one local-state scan on first capture; index native IDs if this grows costly.
+    for owner, landing in _scope_cursors(vault, s):
+        for source in owner["rounds"]:
+            if s["space"] or raw.is_native(source["ref"]):   # 저장 라운드는 그 scope의 것이다
+                known.setdefault(source["id"], []).append(source)
+                landings[source["id"], source["ref"]] = landing
+
+    def proven(pair, source) -> bool:
+        try:
+            return matches(pair, source)
+        except ValueError:
+            return False
+
+    shared = []
+    for pair in rounds:
+        source = next((r for r in known.get(pair["id"], []) if proven(pair, r)), None)
+        if source is None:
+            break
+        shared.append(source)
+    if shared and not s["space"]:
+        # 재개 사본은 같은 대화가 이어진 것이다 — 부모가 고정한 착지를 잇는다
+        s["space"] = next(filter(None, (landings[r["id"], r["ref"]] for r in shared)), None)
+    return shared
+
+
 def _inherited_rounds(vault: Vault, s: dict, rounds: list, dialogue_v1: dict | None = None) -> list:
     """Reuse only the caller's copied prefix, with native ID and byte evidence."""
     if s["harness"] == "codex":
@@ -202,14 +272,14 @@ def _inherited_rounds(vault: Vault, s: dict, rounds: list, dialogue_v1: dict | N
             return source["hash"] in turn_hashes(pair, dialogue_v1)
         name, number = raw.parse_ref(source["ref"])
         if not s["space"] or raw.coordinate_space(vault, name) != ("raw", raw.scope_of_space(vault, s["space"])):
-            raise ValueError("inherited source crossed scope; capture remains pending")
+            raise ValueError("inherited source crossed scope; not captured")
         if name not in cache:
             text = raw.read_exact(raw.raw_file(vault, name))
             cache[name] = text, raw.round_spans(text)
         text, spans = cache[name]
-        block = text[slice(*spans[number])]
+        block = text[slice(*spans.get(number, (0, 0)))]
         if core.sha256_bytes(block.rstrip("\n").encode()) != source["hash"]:
-            raise ValueError("inherited raw changed; capture remains pending")
+            raise ValueError("inherited raw changed; not captured")
         readable = raw.round_body(block).startswith(raw.DIALOGUE_V1)
         if readable:
             pair = (dialogue_v1 or {})[pair["id"]]
@@ -239,33 +309,14 @@ def _inherited_rounds(vault: Vault, s: dict, rounds: list, dialogue_v1: dict | N
         return False
 
     if inherited is None:
-        known, landings = {}, {}
-        if rounds and re.fullmatch(r"[0-9a-fA-F-]{36}", rounds[0]["id"].split(":")[0]):
-            # ponytail: one local-state scan on first capture; index native IDs if this grows costly.
-            for owner, landing in _scope_cursors(vault, s):
-                for source in owner["rounds"]:
-                    if s["space"] or raw.is_native(source["ref"]):   # 저장 라운드는 그 scope의 것이다
-                        known.setdefault(source["id"], []).append(source)
-                        landings[source["id"], source["ref"]] = landing
-        shared = []
-        for pair in rounds:
-            candidates = known.get(pair["id"], [])
-            if not candidates:
-                break
-            source = next((r for r in candidates if matches(pair, r)), None)
-            if source is None:
-                raise ValueError("copied native round ID has different content; capture remains pending")
-            shared.append(source)
+        shared = _copied_prefix(vault, s, rounds, dialogue_v1, matches)
         inherited = {"rounds": shared} if shared else None
-        if shared and not s["space"]:
-            # 재개 사본은 같은 대화가 이어진 것이다 — 부모가 고정한 착지를 잇는다
-            s["space"] = next((landings[r["id"], r["ref"]] for r in shared if landings.get((r["id"], r["ref"]))), None)
     if inherited:
         prefix = inherited["rounds"]
         if (len(rounds) < len(prefix)
                 or any(pair["id"] != source["id"] or not matches(pair, source)
                        for pair, source in zip(rounds, prefix))):
-            raise ValueError("inherited native prefix changed; capture remains pending")
+            raise ValueError("inherited native prefix changed; not captured")
         s["inherited"] = inherited
         return rounds[len(prefix):]
     return rounds
@@ -319,8 +370,8 @@ def capture(vault: Vault, harness: str, conversation_id: str, transcript_path: s
             return found
         native_path, rules, s = found
         try:
-            if rules and "turns_since" not in s and not s["rounds"] and not s.get("inherited"):
-                rules.update(_copied_since(vault, s, native_path))
+            if rules and not s["rounds"] and not s.get("inherited"):
+                rules.update(_copied_since(vault, s, native_path))   # 추적을 시작하는 판독이 경계를 정한다(`_pin_rules`)
             parsed = transcripts.read(native_path, harness, conversation_id, rules=rules)
         except Exception as exc:      # 격리: 읽지 못한 포착은 단계와 함께 상태에 적는다 — 다음 포착이 다시 한다
             with conversation_state.state_lock(vault, harness, conversation_id) as p:
@@ -341,6 +392,11 @@ def _capture_failed(vault: Vault, p: Path, s: dict, exc: Exception, phase: str) 
         phase = "dependency"
     s["capture_pending"], s["capture_error"] = True, f"{type(exc).__name__}: {exc}"
     s["capture_failure_phase"] = phase
+    # 다 읽고 거부한 것만 되풀이된다 — 잘린 JSON·문자(쓰이는 중이던 파일)와 읽기 실패는 다시 읽으면 풀린다.
+    # 거부한 엔진의 판을 함께 적는다(`_refusal_advice`).
+    s["capture_refused"] = (phase in ("read", "replay") and isinstance(exc, ValueError)
+                            and not isinstance(exc, (json.JSONDecodeError, UnicodeError))
+                            and {"engine": epoch.loaded()})
     # Only a validation refusal discards the candidate source; an I/O failure
     # keeps it for the next pathless retry.
     if phase != "landing" and isinstance(exc, ValueError):
@@ -378,7 +434,7 @@ def _land(vault: Vault, s: dict, transcript_path: str | None, session: str, spac
     if pinned:
         scope = raw.scope_of_space(vault, pinned)
         if not scope:
-            raise ValueError("saved conversation scope is invalid; capture remains pending")
+            raise ValueError("saved conversation scope is invalid; not captured")
         pinned = (vault.scope + '/') + scope
     # 착지는 검토의 문맥(허브 트리·조직 검토)이지 인용 기록의 자리가 아니다 — 기록은 루트
     # `_cited/` 한 자리다(헌법 4조 3항). 명시한 space가 먼저, 다음이 고정된 착지, 그 다음이
@@ -413,6 +469,7 @@ def _capture_source(vault: Vault, harness: str, conversation_id: str, transcript
         s = conversation_state.load_state(vault, p, harness, conversation_id)
         s["capture_pending"], s["capture_error"] = True, None
         s.pop("capture_failure_phase", None)
+        s.pop("capture_refused", None)
         conversation_state.save_state(p, s)  # Persist intent before reading; failures remain pending.
         phase = "landing"
         try:
@@ -458,8 +515,9 @@ def _check_round_prefix(harness: str, kept: list, rounds: list, parsed: dict) ->
 
 
 def _reopen_resumed(s: dict, resumed: list[dict]) -> None:
-    """Register a review repair when an already-reviewed Antigravity turn appends steps
-    after an async wakeup (`SYSTEM_MESSAGE`), keeping prior review history intact (#425)."""
+    """Register a review repair when an already-reviewed Antigravity turn reads differently:
+    it appended steps after an async wakeup (`SYSTEM_MESSAGE`, #425), or the user rewound to
+    it and sent it again (`_apply_reverted`). Prior review history stays intact."""
     if not resumed:
         return
     pending = s.setdefault("repair_pending", {})
@@ -473,7 +531,7 @@ def _reopen_resumed(s: dict, resumed: list[dict]) -> None:
         [s["root"], s["harness"], s["conversation_id"], "resumed", version]).encode("utf-8"))
     s["snapshots"][token] = {"count": s["reviewed_count"], "prompt_count": s["prompt_count"],
                              "repair_refs": ordered}
-    pending[token] = {"reason": "Antigravity turn resumed after review; review the appended steps",
+    pending[token] = {"reason": "Antigravity turn changed after its review (resumed or sent again); review it as it reads now",
                       "refs": ordered, "since": core.now_iso(), "review_count": len(s["reviews"]),
                       "version": version, "corrected": ordered, "targets": [], "resumed": True}
 
@@ -506,17 +564,27 @@ _REVERT_ERROR = {
 
 
 def _apply_reverted(harness: str, s: dict, kept: list, rounds: list, reverted_set: set) -> tuple[list, list, list]:
-    by_id = {r["id"]: r for r in rounds}
-    if len(by_id) != len(rounds):
+    """원본이 되돌린 턴을 추적에서 뺀다 — `(남은 추적, 빠진 자리, 추적 순서로 놓은 라운드)`. 턴은 라운드의
+    신원으로 견준다(`round_identity`, `_check_round_prefix`와 같다): Antigravity의 옛 커서는 `시작:끝`을
+    적었고 지금 판독은 `시작`을 낸다. 날 ID로 견주면 옛 커서의 턴이 모두 사라진 것으로 보인다.
+
+    되돌렸다는 표시가 없는데 사라진 턴은 거부한다. 검토한 턴이 **사라졌으면** 거부한다 — 그 검토가 가리킬
+    턴이 없다. 되돌렸다가 같은 자리에 다시 선 턴은 사라진 것이 아니다: Antigravity는 같은 단계에 입력을
+    다시 보내면 같은 ID로 턴을 다시 연다. 그 턴이 검토한 글 그대로면 아무 일도 없고, 글이 달라졌으면
+    `_track_rounds`가 그 턴만 다시 검토에 올린다(`_reopen_resumed`)."""
+    key = lambda rid: conversation_state.round_identity(harness, rid)
+    live = {key(r["id"]): r for r in rounds}
+    if len(live) != len(rounds):
         raise ValueError("native round identity prefix changed; the review cursor was not moved")
-    gone = [i for i, r in enumerate(kept) if r["id"] not in by_id]
-    if any(kept[i]["id"] not in reverted_set for i in gone):
+    undone = {key(rid) for rid in reverted_set}
+    gone = [i for i, r in enumerate(kept) if key(r["id"]) not in live]
+    if any(key(kept[i]["id"]) not in undone for i in gone):
         raise ValueError("native round identity prefix changed; the review cursor was not moved")
-    if (gone and gone[0] < s["reviewed_count"]) or any(r["id"] in reverted_set for r in kept[:s["reviewed_count"]]):
+    if gone and gone[0] < s["reviewed_count"]:
         raise ValueError(_REVERT_ERROR.get(harness, "Claude rewound past a reviewed turn; the review cursor was not moved"))
-    kept = [r for r in kept if r["id"] in by_id]
-    known = {r["id"] for r in kept}
-    return kept, gone, [by_id[r["id"]] for r in kept] + [r for r in rounds if r["id"] not in known]
+    kept = [r for r in kept if key(r["id"]) in live]
+    known = {key(r["id"]) for r in kept}
+    return kept, gone, [live[key(r["id"])] for r in kept] + [r for r in rounds if key(r["id"]) not in known]
 
 
 def _prune_changed_state(s: dict, tracked: list, changed: list, gone: list) -> None:
@@ -535,6 +603,25 @@ def _prune_changed_state(s: dict, tracked: list, changed: list, gone: list) -> N
 
 def _is_scripted_codex(harness: str, parsed: dict) -> bool:
     return parsed.get("originator") == "codex_exec" or (harness == "codex" and parsed.get("source") == "exec")
+
+
+_RULE_BOUNDS = {"turns_since": "since", "prompts_since": "prompts_since", "harness_since": "harness_since"}
+
+
+def _pin_rules(s: dict, rules: dict | None, fresh: bool) -> None:
+    """이 판독이 쓴 턴 규칙의 경계를 커서에 고정한다(`turn_rules`) — 추적을 시작하는 판독이 한 번 정한다
+    (`fresh`). 아무것도 추적하지 않는 커서는 경계를 지니지 않는다: 갓 갈라진 사본의 파일에는 부모의 과거와
+    자식의 UI 기록뿐이라 첫 포착이 한 턴도 읽지 못하는데, 그때 고정한 경계는 복제된 앞부분을 보기 전의
+    것이다. 그 경계로 읽은 앞부분은 부모가 추적한 판과 갈라져 복제로 보이지 않는다. 그런 커서가 이미 지닌
+    경계는 걷어 낸다."""
+    if not rules:
+        return
+    tracking = bool(s["rounds"] or s.get("inherited"))
+    for key, rule in _RULE_BOUNDS.items():
+        if not tracking:
+            s.pop(key, None)
+        elif rule in rules and (fresh or key not in s):
+            s[key] = rules[rule]
 
 
 def _capture_apply(vault: Vault, p: Path, s: dict, parsed: dict, native_path: str, rules: dict | None) -> dict:
@@ -556,6 +643,7 @@ def _capture_apply(vault: Vault, p: Path, s: dict, parsed: dict, native_path: st
     # ponytail: serialize tracking until its cursor is saved; use per-scope
     # locks if capture throughput matters.
     with conversation_state.locked_path(core.local_lock_path("osk-capture-prefix.lock", vault.root)):
+        fresh = not (s["rounds"] or s.get("inherited"))
         rounds = _inherited_rounds(vault, s, parsed["rounds"], parsed.get("dialogue_v1"))
         kept, gone = s["rounds"], []
         if harness == "codex" or parsed.get("reverted"):
@@ -578,11 +666,7 @@ def _capture_apply(vault: Vault, p: Path, s: dict, parsed: dict, native_path: st
         tracked.extend(reopened)
         s["rounds"] = tracked
         _reopen_resumed(s, resumed)
-        if rules:
-            s.setdefault("turns_since", rules["since"])
-            s.setdefault("prompts_since", rules["prompts_since"])
-            if "harness_since" in rules:
-                s.setdefault("harness_since", rules["harness_since"])
+        _pin_rules(s, rules, fresh)
         if changed or gone:
             _prune_changed_state(s, tracked, changed, gone)
         appended = len(s["rounds"]) - len(prior)
@@ -597,7 +681,7 @@ def _capture_apply(vault: Vault, p: Path, s: dict, parsed: dict, native_path: st
         s.pop("capture_path", None)
         s["coverage"] = coverage
         if s["capture_error"]:
-            s["capture_failure_phase"] = "read"
+            s["capture_failure_phase"], s["capture_refused"] = "read", False   # 쓰이는 중인 꼬리 — 다시 읽으면 풀린다
         s["native_fingerprint"] = parsed["native_fingerprint"]
         conversation_state.save_state(p, s)
         return {**current_view(vault, s, p), "appended": appended, "changed": len(changed), "reverted": len(gone)}
@@ -709,6 +793,7 @@ def source_clock(s: dict, missing: bool) -> bool:
     s["source_lost"] = {"since": s["source_missing_since"], "closed": now, "refs": lost_refs}
     s.update(capture_pending=False, capture_error=None)
     s.pop("capture_failure_phase", None)
+    s.pop("capture_refused", None)
     s.pop("capture_path", None)
     return True
 
@@ -723,6 +808,80 @@ def _went_on_at(harness: str, path: str) -> float:
         at = transcripts.claude_last_turn_at(path)
         return changed if at is None else at
     return changed
+
+
+def _tracked_turns(s: dict) -> set:
+    return {conversation_state.turn_key(s["harness"], r["id"])
+            for r in (s.get("inherited") or {}).get("rounds", []) + s["rounds"]}
+
+
+def _turns(s: dict, path: str, shared: set) -> tuple[int, int] | None:
+    """이 대화의 원본 전사가 지닌 턴의 수와, 그 가운데 어느 커서도 추적하지 않는 턴의 수. 읽히지 않으면
+    None이다 — 세지 못한 것을 다른 수로 대신하지 않는다. 턴은 그것을 연 원본 행으로 알아본다
+    (`turn_key`). 제 커서가 추적하는 턴은 그대로 견주고, 다른 대화의 커서와는 **원본 행의 UUID로만**
+    견준다(`shared`) — 사본이 부모와 나누는 것이 그것이고 `_copied_prefix`가 복제를 알아보는 기준이다.
+    Antigravity의 단계 번호처럼 대화마다 다시 쓰이는 ID는 다른 대화의 것과 같아도 같은 턴이 아니다.
+
+    같은 UUID를 다른 글로 지닌 사본의 턴과 다른 scope의 커서만 추적하는 턴은 추적된 것으로 센다. 포착이
+    풀리면 그런 턴은 이 대화의 것으로 포착되므로 그때 이 수는 하한이다. 가리려면 포착의 판정(부모의 규칙
+    경계로 다시 읽기, 내용 대조)을 보고서에서 되풀이해야 한다 — 크기를 말하는 수에 그 값을 치르지 않는다."""
+    try:
+        rounds = transcripts.read(path, s["harness"], s["conversation_id"], rules=turn_rules(s))["rounds"]
+    except (OSError, ValueError):
+        return None
+    own = _tracked_turns(s)
+    keys = [conversation_state.turn_key(s["harness"], r["id"]) for r in rounds]
+    return len(keys), sum(k not in own and (s["harness"], k) not in shared for k in keys)
+
+
+def _source(vault: Vault, s: dict) -> tuple[str | None, bool | None, float | None]:
+    """막힌 대화의 원본 전사 — `(경로, 이 기기에 있는가, 마지막으로 이어진 시각)`. 있는가는 있다(True)·
+    없다(False)·알아내지 못했다(None)다: 같은 ID의 후보가 여럿이거나 읽을 권한이 없는 것은 없다는 뜻이
+    아니다. 없다고 말하는 것은 없음을 본 때뿐이다."""
+    try:
+        found = locate_transcript(vault, s["harness"], s["conversation_id"],
+                                  s.get("capture_path") or s.get("transcript_path"))
+        return found, bool(found), _went_on_at(s["harness"], found) if found else None
+    except FileNotFoundError:
+        return None, False, None
+    except (OSError, ValueError):
+        return None, None, None
+
+
+def blocked_kinds(vault: Vault) -> list[dict]:
+    """포착이 막힌 대화를 종류별로 모은다(§9-3 3항) — 건수가 많은 종류부터. 종류는 엔진이 찾은 것
+    (`failure_kind`)과 그 대화들이 풀리는 길(`_capture_recovery`의 `state`)이다. 종류마다 대화 수, 끝난
+    대화 수(`ended` — 세션 안 검토가 다시 오지 않는다), 원본이 이 기기에 없음을 본 수(`missing`),
+    있는지 알아내지 못한 수(`unseen`, `_source`)를 싣는다.
+
+    막혀서 검토에 오르지 못한 일의 크기는 전사에서 센다: 원본 전사들이 지닌 턴(`held`)과 그 가운데 이
+    vault의 어느 커서도 추적하지 않는 턴(`turns`, `_turns` — 턴 ID로 센 하한이다)이다. 훅이 센 사용자 입력은 그 수가 아니다 —
+    훅이 돌기 전의 턴과 훅 없이 지난 턴이 빠진다. 원본이 없거나 읽히지 않아 세지 못한 대화는
+    `uncounted`로 따로 세고, 그 대화들에 대해서만 훅이 센 미검토 입력(`prompts`)을 하한으로 싣는다.
+    포착하지 못한 턴은 원본 전사에만 있다: 원본이 남아 있는 동안은 잃은 것이 없고, 없으면 되찾지
+    못한다. 읽기만 한다 — 막힌 대화의 전사를 하나씩 읽으므로 막힌 대화가 많으면 그만큼 걸린다."""
+    now, kinds, states = time.time(), {}, list(conversation_state.cursors(vault))
+    shared = {(s["harness"], key) for s, _saved in states for key in _tracked_turns(s) if raw.UUID_RE.fullmatch(key)}
+    for s, _saved in states:
+        if not s.get("capture_error"):
+            continue
+        advice = _capture_recovery(vault, s)
+        key = conversation_state.failure_kind(s["capture_error"]), advice["state"]
+        row = kinds.setdefault(key, {"kind": key[0], "state": key[1], "next_action": advice["next_action"],
+                                     "harnesses": [], "conversations": 0, "ended": 0, "missing": 0, "unseen": 0,
+                                     "held": 0, "turns": 0, "uncounted": 0, "prompts": 0})
+        found, there, went_on = _source(vault, s)
+        counted = _turns(s, found, shared) if there else None
+        row["conversations"] += 1
+        row["missing"] += there is False
+        row["unseen"] += there is None
+        row["ended"] += went_on is not None and now - went_on >= ENDED_AFTER
+        row["held"], row["turns"] = row["held"] + (counted or (0, 0))[0], row["turns"] + (counted or (0, 0))[1]
+        row["uncounted"] += counted is None
+        row["prompts"] += 0 if counted else max(0, s["prompt_count"] - s["reviewed_prompt_count"])
+        if s["harness"] not in row["harnesses"]:
+            row["harnesses"].append(s["harness"])
+    return sorted(kinds.values(), key=lambda r: (-r["conversations"], r["kind"]))
 
 
 def ended_source(vault: Vault, s: dict) -> str | None:
