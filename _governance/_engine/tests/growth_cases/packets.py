@@ -522,7 +522,7 @@ class PacketCases:
             unified_worker = (
                 "import json, sys; "
                 "text = sys.stdin.read(); "
-                "assert 'Identify every review entry across all five queues solely by its selected job key' in text; "
+                "assert 'Identify every review entry across all review queues solely by its selected job key' in text; "
                 "assert 'intentional=[{id,relation:Link,ref,reason}]' in text; "
                 "assert json.dumps({'id':'<node id>','relation':'Link','ref':'<ref>','reason':'<why kept>'}, separators=(',', ':')) in text; "
                 "assert 'organization review의 JSON stdin' not in text; "

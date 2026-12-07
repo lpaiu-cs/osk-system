@@ -523,19 +523,37 @@ class QueueCases:
 
     def test_every_queue_and_its_later_candidate_get_turns_while_nothing_completes(self):
         self.check_case("""
-            import os, time
+            import os, subprocess, time
             from unittest.mock import patch
             from osk import evictions, integration, conversation_capture, conversation_cite, conversation_review, conversation_state
-            # #136 M4 fixture: two candidates in each of the five queues and a worker that never
-            # acknowledges or submits a packet. Within five runs of limit=3 every queue is chosen,
+            # #136 M4 fixture: two candidates in each of the queues and a worker that never
+            # acknowledges or submits a packet. Within six runs of limit=3 every queue is chosen,
             # and so is the second candidate of every queue: a stalled first one holds no budget.
+            def git(*args):
+                r = subprocess.run(['git', '-C', str(VAULT.root), *args], capture_output=True, text=True)
+                assert r.returncode == 0, r.stderr
+            git('init')
+            git('config', 'user.email', 'test@example.com')
+            git('config', 'user.name', 'Test')
             node('A')
             node('B', 'W2')
+            node('T1')
+            node('T2')
             long_hub(); long_hub('W2')
+            for title, basis in (('TC1', 'T1'), ('TC2', 'T2')):
+                assert write.create_node(VAULT, title, title, title + ' relies on ' + basis + '.', 'gpt-6-astra',
+                                         space='00_Scope/W1', edges={'derived-from': basis})['ok']
+            git('add', '-A')
+            git('commit', '-m', 'base')
+            # T1, T2 have committed git history -> small edits become recheck_claim_jobs.
+            write.update_node(VAULT, 'T1', old_text='T1 reusable observation', new_text='T1 wording note')
+            write.update_node(VAULT, 'T2', old_text='T2 reusable observation', new_text='T2 wording note')
+            # R1, R2 cite A which has no committed version for its post-edit state -> direct recheck_jobs.
+            write.update_node(VAULT, 'A', old_text='A reusable observation', new_text='A intermediate observation')
             for title in ('R1', 'R2'):
                 assert write.create_node(VAULT, title, title, title + ' relies on A.', 'gpt-6-astra',
                                          space='00_Scope/W1', edges={'derived-from': 'A'})['ok']
-            write.update_node(VAULT, 'A', old_text='A reusable observation', new_text='A revised observation')
+            write.update_node(VAULT, 'A', old_text='A intermediate observation', new_text='A revised observation')
             for i in range(2):
                 evictions.record_evict(VAULT, 'W1', 'session', 'Temporary observation ' + str(i))
             ended = time.time() - conversation_capture.ENDED_AFTER - 60
@@ -547,7 +565,7 @@ class QueueCases:
                 assert conversation_capture.capture(VAULT, 'claude', sid, str(path), sid + '-project', space='00_Scope/W1')['ok']
                 os.utime(path, (ended, ended))
             ident = {'candidates': 'key', 'scope_jobs': 'conversation_id', 'organization_jobs': 'scope',
-                     'eviction_jobs': 'of', 'recheck_jobs': 'key'}
+                     'eviction_jobs': 'of', 'recheck_claim_jobs': 'key', 'recheck_jobs': 'key'}
             assert set(ident) == set(growth_ledger.QUEUES)
             worker = [sys.executable, '-c', 'import sys; sys.stdin.read()']    # never acknowledges
             seen = {k: [] for k in ident}
@@ -555,7 +573,7 @@ class QueueCases:
                 planned = growth_plan.plan(VAULT, 3)       # Scope jobs join at run time, from the conversations
                 assert all(len(planned[k]) >= 2 for k in ident if k != 'scope_jobs'), planned
                 assert len(integration._known_pending(VAULT, 3)[0]) == 2
-                for _ in range(5):
+                for _ in range(6):
                     result = growth.run(VAULT, worker, limit=3)
                     assert not result['ok'] and result['selected'] == 3, result
                     plan = [r for r in core.ledger_read(growth_ledger.ledger_path(VAULT)) if r['kind']=='plan'][-1]
