@@ -37,6 +37,24 @@ device.
   `move_nodes`, `move_cluster`, `rename_node` or `osk rename`. The file stays as a preserved
   record that nothing appends to. If you pinned a cluster, protect it instead. Approve the change
   to the governance region when you apply the update.
+- **The engine no longer reads old formats (#455). Run `osk doctor --migrate` first.** The three
+  formats are records in old locations or stored as `.md` (v5.2), the `## 근거` observation heading
+  (v5.6), and non-node targets in `derived-from` (v5.4). Search, rechecks, writes and citation now
+  read only root `_cited/.records/*.txt`, `# 관측` and observation lines. Only `osk doctor --migrate`
+  still reads the old formats and converts them, and the validator's new `옛 형식` check fails for
+  each one left. A vault that already ran the v5.2, v5.4 and v5.6 migrations has nothing to do. If
+  `osk doctor --vault` lists pending migrations, run `osk doctor --migrate` (plan, then confirm) on
+  v6.2 before you update, or right after. Coordinates written with an old path still resolve by
+  record name to the root record. `osk raw migrate`, `osk evidence migrate` and `read_cited`'s
+  `space` argument are gone; `doctor --migrate` covers them. Governance: Bylaws §2 7, Mechanism
+  §4-1 1, §5 4, §6-1 4, §8 2, §8 9 and §9 5.
+- **Conflict cases can now be disposed of (#455).** The new terminal-only `osk case` command lists
+  waiting conflict candidates and open cases, and lets you dismiss or docket a candidate and
+  adjudicate a case (dismissed, revised or coexistence). Docketing writes the case file and the
+  parties' `conflicts` markers; adjudication applies the verdict to them. When candidates wait,
+  the session-start hook says so and `overview` returns `case_candidates`. Case markers inside a
+  protected region now show in its changeset like any other change. Governance: Bylaws §6 4 and
+  §9 4, Mechanism §4 1, 6 and 7.
 
 ## From v6.1 to v6.2
 

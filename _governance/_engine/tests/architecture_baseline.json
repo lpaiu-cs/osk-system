@@ -15,8 +15,8 @@
   "boundary_excepts": 43,
   "isolated_excepts": 44,
   "oversize_functions": 94,
-  "excess_lines": 642,
-  "excess_branches": 749,
+  "excess_lines": 610,
+  "excess_branches": 732,
   "late_loads": 0
  },
  "upward_imports": {},
@@ -355,8 +355,8 @@
    19
   ],
   "osk.topology:topology_check": [
-   93,
-   37
+   61,
+   20
   ],
   "osk.transcripts:_antigravity": [
    57,
