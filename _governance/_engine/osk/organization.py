@@ -615,8 +615,8 @@ def readout(jobs: list[dict]) -> list[dict]:
     return result
 
 
-def guidance() -> str:
-    """The whole rule text — growth prompts and `plan` carry it; hooks carry `HOOK_GUIDANCE`."""
+def guidance(*, cli: bool = True) -> str:
+    """The whole rule text — growth prompts (`cli=False`) and `plan` (`cli=True`) carry it; hooks carry `HOOK_GUIDANCE`."""
     return ("저장 완료와 참조·조직 완료는 다르다. 아래 선택된 군집의 요약·크기·참조 목록을 먼저 보고 "
             "이번 작업의 판정 대상은 review_units의 최대 3개 구간(각 4000자 이하)이다. read_node(name=id, view=view)로 읽는다. "
             "반환된 view_hash가 그 구간의 expect_view_hash와 다르면 새 plan에서 범위를 확인한 뒤 읽는다"
@@ -642,23 +642,25 @@ def guidance() -> str:
             "하위 노드들이 다루는 구체적 주제어를 적는다. "
             "중단 시 같은 ID의 현재 위치부터 확인해 남은 작업을 이어라. "
             "missing_ids가 실린 작업은 완료를 받지 않는다 — 판정한 구간은 deferred로 낸다. "
-            "완료 전에 organization plan --scope <scope> --preview로 최신 snapshot을 읽고, "
-            "검토한 각 구간의 주장·적용 조건·분화 또는 유지 이유를 checked=[{unit,reason}]에 남긴다. "
+            + ("완료 전에 organization plan --scope <scope> --preview로 최신 snapshot을 읽고, " if cli else "")
+            + "검토한 각 구간의 주장·적용 조건·분화 또는 유지 이유를 checked=[{unit,reason}]에 남긴다. "
             "checked는 선택한 구간의 현행 본문에 결속된다. 계획 뒤 고치거나 만든 노드의 구간은 review 때 "
             "넘김으로 기록돼 12시간 동안 계획에 오지 않는다(coverage.handoff) — 자기 정정은 다른 검토자가 본다. "
             "coverage.remaining이 이번 checked 수보다 크면 전체 완료가 아니므로 deferred로 부분 진척을 저장한다. "
-            "처음 선택한 key와 최신 after=snapshot, scope, outcome=complete|deferred, reason, checked, "
-            "intentional=[{id,relation:Link,ref,reason}]를 organization review의 JSON stdin으로 낸다. "
-            "정돈이 불필요하면 현재 구조가 맞는 이유를 기록하고, 미완료면 deferred로 남긴다.")
+            + ("처음 선택한 key와 최신 after=snapshot, scope, outcome=complete|deferred, reason, checked, "
+               "intentional=[{id,relation:Link,ref,reason}]를 organization review의 JSON stdin으로 낸다. "
+               if cli else "")
+            + "정돈이 불필요하면 현재 구조가 맞는 이유를 기록하고, 미완료면 deferred로 남긴다.")
 
 
 def prompt(vault: Vault, jobs: list[dict], *, inventory: bool = True) -> str:
     if not jobs:
         return ""
-    command = core.cli_command(vault, "organization")
-    return ("\n[osk 참조·조직 검토]\n" + guidance() + "\n"
-            + "실행 명령 접두부: " + command + "\n"
-            + (json.dumps(readout(jobs), ensure_ascii=False) if inventory else "목록은 아래 organization_jobs에 있다.\n"))
+    head = "\n[osk 참조·조직 검토]\n" + guidance(cli=inventory) + "\n"
+    if inventory:
+        return (head + "실행 명령 접두부: " + core.cli_command(vault, "organization") + "\n"
+                + json.dumps(readout(jobs), ensure_ascii=False))
+    return head + "목록은 아래 organization_jobs에 있다.\n"
 
 
 # 훅에 싣는 몫 — 착수와 완료의 조건, 판정이 결속되는 값. 나머지 규칙과 군집·노드 목록은

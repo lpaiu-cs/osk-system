@@ -353,8 +353,8 @@ class PacketCases:
                 ("q['osk_reviews']['domain'][0]['key']='unselected'", False),
                 ("q['osk_reviews']['domain'].append(q['osk_reviews']['domain'][0])", False),
                 ("q['osk_reviews']['domain'][0]['command']='must never execute'", False),
-                ("q['osk_reviews']['scope']=[{'harness':'claude','conversation_id':'unknown',"
-                 "'through':'unknown','outcome':'no_value','reason':'Spoof'}]", True)):
+                ("q['osk_reviews']['scope']=[{'key':'scope-review-unknown',"
+                 "'outcome':'no_value','reason':'Spoof'}]", True)):
             # The packet is right and one entry is not: only that entry is set aside with its
             # reason, and the other decisions in the packet still apply (헌법 1조 3항).
             self.check_case(f"""
@@ -499,116 +499,205 @@ class PacketCases:
             assert len([r for r in core.ledger_read(growth_ledger.ledger_path(VAULT)) if r['kind']=='review']) == result['domain_selected'] == 2
         """)
 
-    def test_scope_review_accepts_reading_plan_conversation_echo_in_final_and_checkpoint(self):
+    def test_unified_key_contract_across_all_five_queues_from_reading_plan(self):
         self.check_case("""
-            from osk import conversation_capture, conversation_state
-            for sid in ('first', 'second'):
-                path = VAULT.root / (sid + '.jsonl')
-                rows = [
-                    {'type':'user','sessionId':sid,'uuid':sid+'-u','message':{'role':'user','content':'fixture question'}},
-                    {'type':'assistant','sessionId':sid,'uuid':sid+'-a','message':{
-                        'role':'assistant','id':sid+'-m','content':[{'type':'text','text':'fixture answer'}],
-                        'stop_reason':'end_turn'}}]
-                path.write_text(''.join(json.dumps(row)+'\\n' for row in rows), encoding='utf-8')
-                assert conversation_capture.capture(VAULT, 'claude', sid, str(path), 'echo-fixture', space='00_Scope/W1')['ok']
-                legacy(sid, path)
-            # The worker parses the actual _reading_plan JSON from stdin and echoes job['conversation'].
-            echo_worker = (
+            from unittest.mock import patch
+            from osk import conversation_capture, conversation_state, evictions, rechecks
+            node('A')
+            long_hub()
+            assert write.create_node(VAULT, 'B', 'B', 'B relies on A.', 'gpt-6-astra',
+                                     space='00_Scope/W1', edges={'derived-from': 'A'})['ok']
+            write.update_node(VAULT, 'A', old_text='A reusable observation', new_text='A revised observation')
+            ev = evictions.record_evict(VAULT, 'W1', 'session', 'Aged temporary note for unified key test.')
+            path = VAULT.root / 'conv-all.jsonl'
+            rows = [
+                {'type':'user','sessionId':'conv-all','uuid':'u1','message':{'role':'user','content':'fixture question'}},
+                {'type':'assistant','sessionId':'conv-all','uuid':'a1','message':{
+                    'role':'assistant','id':'m1','content':[{'type':'text','text':'fixture answer'}],
+                    'stop_reason':'end_turn'}}]
+            path.write_text(''.join(json.dumps(row)+'\\n' for row in rows), encoding='utf-8')
+            assert conversation_capture.capture(VAULT, 'claude', 'conv-all', str(path), 'all-fixture', space='00_Scope/W1')['ok']
+            legacy('conv-all', path)
+            # Worker parses the actual _reading_plan JSON from stdin and uses ONLY each job's key across all 5 queues.
+            unified_worker = (
                 "import json, sys; "
                 "text = sys.stdin.read(); "
-                "assert 'conversation field is for read_cited and cite_round only' in text; "
+                "assert 'Identify every review entry across all five queues solely by its selected job key' in text; "
+                "assert 'organization review의 JSON stdin' not in text; "
+                "assert '실행 명령 접두부:' not in text; "
                 "plan = json.loads(text.rsplit('Finish once every selected candidate has a disposition.' + chr(10), 1)[1]); "
-                "j = plan['scope_jobs'][0]; "
-                "assert j['conversation'] == j['harness'] + '/' + j['conversation_id'], j; "
-                "print(json.dumps({'osk_reviews': {'manifest': plan['manifest'], 'domain': [], 'scope': ["
-                "{'harness': j['harness'], 'conversation_id': j['conversation_id'], "
-                "'conversation': j['conversation'], 'through': j['through'], "
-                "'outcome': 'no_value', 'reason': 'Echoed conversation from reading plan.'}]}}))"
+                "assert all(plan[q] for q in ('candidates', 'scope_jobs', 'organization_jobs', 'eviction_jobs', 'recheck_jobs')), plan; "
+                "pkt = {'osk_reviews': {"
+                "'manifest': plan['manifest'], "
+                "'domain': [{'key': c['key'], 'outcome': 'no_value', 'reason': 'No reusable Domain synthesis.'} for c in plan['candidates']], "
+                "'scope': [{'key': j['key'], 'outcome': 'no_value', 'reason': 'One-off fixture dialogue.'} for j in plan['scope_jobs']], "
+                "'organization': [{'key': j['key'], 'outcome': 'complete', 'reason': 'Coherent fixture group.', 'intentional': [], "
+                "'checked': [{'unit': u['unit'], 'reason': 'Checked fixture range.'} for u in j['review_units']]} for j in plan['organization_jobs']], "
+                "'eviction': [{'key': j['key'], 'outcome': 'discarded', 'reason': 'Temporary note already obsolete.'} for j in plan['eviction_jobs']], "
+                "'recheck': [{'key': j['key'], 'outcome': 'escalated', 'reason': 'Needs user decision.', 'proposal': 'Review B against A.'} for j in plan['recheck_jobs']]}}; "
+                "print(json.dumps(pkt))"
             )
-            result = growth.run(VAULT, [sys.executable, '-B', '-c', echo_worker], limit=1, queues={'scope_jobs'})
+            with patch.object(evictions, 'age_days', return_value=17):
+                result = growth.run(VAULT, [sys.executable, '-B', '-c', unified_worker], limit=10)
             assert result['ok'], result
-            assert result['final_reviews']['state'] == 'applied' and not result['final_reviews']['errors'], result
-            assert any('conversation echoes harness/conversation_id' in n for n in result['final_reviews']['notes']), result
-            first_state = conversation_state.load_state(
-                VAULT, conversation_state.state_path(VAULT, 'claude', 'first'), 'claude', 'first')
-            assert len(first_state['reviews']) == 1 and 'conversation' not in first_state['reviews'][0], first_state
-            # Second conversation: register plan and submit the same echoed conversation through checkpoint twice.
-            empty = growth.run(VAULT, [sys.executable, '-B', '-c', 'import sys; sys.stdin.read()'], limit=1, queues={'scope_jobs'})
-            assert not empty['ok']
-            second_plan = [r for r in core.ledger_read(growth_ledger.ledger_path(VAULT)) if r['kind'] == 'plan'][-1]
-            visible = growth._reading_plan(second_plan)['scope_jobs'][0]
-            assert visible['conversation_id'] == 'second' and visible['conversation'] == 'claude/second', visible
-            cp_packet = {'osk_reviews': {'manifest': second_plan['rid'], 'domain': [], 'scope': [{
-                'harness': visible['harness'], 'conversation_id': visible['conversation_id'],
-                'conversation': visible['conversation'], 'through': visible['through'],
-                'outcome': 'no_value', 'reason': 'Checkpoint with echoed conversation.'}]}}
-            first_cp = growth_reviews.checkpoint(VAULT, cp_packet)
-            assert first_cp['ok'] and any('conversation echoes harness/conversation_id' in n for n in first_cp['notes']), first_cp
-            second_cp = growth_reviews.checkpoint(VAULT, cp_packet)
-            assert second_cp['ok'] and list(second_cp['scope'].values()) == ['already_complete'], second_cp
-            second_state = conversation_state.load_state(
-                VAULT, conversation_state.state_path(VAULT, 'claude', 'second'), 'claude', 'second')
-            assert len(second_state['reviews']) == 1 and 'conversation' not in second_state['reviews'][0], second_state
+            final = result['final_reviews']
+            assert final['state'] == 'applied' and not final['errors'] and not final['notes'], final
+            plan = [r for r in core.ledger_read(growth_ledger.ledger_path(VAULT)) if r['kind'] == 'plan'][-1]
+            assert set(final['domain']) == {c['key'] for c in plan['candidates']}, final
+            assert set(final['scope']) == {j['key'] for j in plan['scope_jobs']}, final
+            assert set(final['organization']) == {j['key'] for j in plan['organization_jobs']}, final
+            assert set(final['eviction']) == {j['key'] for j in plan['eviction_jobs']}, final
+            assert set(final['recheck']) == {j['key'] for j in plan['recheck_jobs']}, final
+            assert set(final['scope']) == set(result['scope_outcomes']), (final['scope'], result['scope_outcomes'])
+            assert set(final['eviction']) == set(result['eviction_outcomes']), (final['eviction'], result['eviction_outcomes'])
+            # Persisted eviction_review ledger row keeps FORMAT.md §4.9 fields (uses 'of', never adds 'key').
+            ev_rows = [r for r in core.ledger_read(growth_ledger.ledger_path(VAULT)) if r['kind'] == 'eviction_review']
+            assert len(ev_rows) == 1 and ev_rows[0]['of'] == ev['rid'] and 'key' not in ev_rows[0], ev_rows
+            assert set(ev_rows[0]) - {'rid', 'parents', 'at'} == {'kind', 'manifest', 'of', 'outcome', 'reason', 'settlement'}, ev_rows[0]
+            assert len(conversation_state.load_state(
+                VAULT, conversation_state.state_path(VAULT, 'claude', 'conv-all'), 'claude', 'conv-all')['reviews']) == 1
+            assert [h['node'] for h in rechecks.report(VAULT, graph.Index(VAULT))['escalated']] == ['B']
         """)
 
-    def test_scope_conversation_mismatch_and_unknown_fields_reject_only_that_entry(self):
+    def test_checkpoint_unified_key_cli_and_crash_recovery_idempotency(self):
         self.check_case("""
-            from osk import conversation_capture, conversation_state
-            def make_conv(sid):
-                path = VAULT.root / (sid + '.jsonl')
-                rows = [
-                    {'type':'user','sessionId':sid,'uuid':sid+'-u','message':{'role':'user','content':'fixture question'}},
-                    {'type':'assistant','sessionId':sid,'uuid':sid+'-a','message':{
-                        'role':'assistant','id':sid+'-m','content':[{'type':'text','text':'fixture answer'}],
-                        'stop_reason':'end_turn'}}]
-                path.write_text(''.join(json.dumps(row)+'\\n' for row in rows), encoding='utf-8')
-                assert conversation_capture.capture(VAULT, 'claude', sid, str(path), 'err-fixture', space='00_Scope/W1')['ok']
-                legacy(sid, path)
+            import subprocess
+            from unittest.mock import patch
+            from osk import conversation_capture, conversation_state, evictions
             node('A')
-            make_conv('bad-conv')
-            # Contradictory conversation rejects only the scope entry (no ghost notes) while domain still applies.
-            bad_echo = growth.run(
-                VAULT, [sys.executable, '-B', '-c', packet_worker("q['osk_reviews']['scope'][0]['conversation']='claude/other'")],
-                limit=3, queues={'candidates', 'scope_jobs'})
-            assert not bad_echo['ok'] and bad_echo['final_reviews']['state'] == 'incomplete', bad_echo
-            assert any('conversation does not match' in e for e in bad_echo['final_reviews']['errors']), bad_echo
-            assert not bad_echo['final_reviews']['notes'], bad_echo
-            assert set(bad_echo['domain_outcomes'].values()) == {'no_value'}, bad_echo
-            assert conversation_capture.status(VAULT, 'claude', 'bad-conv')['reviewed_rounds'] == 0
-            # Unknown key (checked_units) names the unexpected key and still lets the sibling domain review apply.
-            node('B', 'W2')
-            bad_key = growth.run(
-                VAULT, [sys.executable, '-B', '-c', packet_worker("q['osk_reviews']['scope'][0]['checked_units']=[]")],
-                limit=3, queues={'candidates', 'scope_jobs'})
-            assert not bad_key['ok'] and bad_key['final_reviews']['state'] == 'incomplete', bad_key
-            assert any('invalid scope review fields' in e and 'unexpected: checked_units' in e
-                       for e in bad_key['final_reviews']['errors']), bad_key
-            assert not bad_key['final_reviews']['notes'], bad_key
-            assert set(bad_key['domain_outcomes'].values()) == {'no_value'}, bad_key
-            # Direct _validate_packet edge cases: non-string/empty conversation, conflicting job conversation,
-            # later targets failure (no ghost notes), wrong through, missing/unexpected key diagnostics, sparse plan.
-            plan = [r for r in core.ledger_read(growth_ledger.ledger_path(VAULT)) if r['kind'] == 'plan'][-1]
-            job = plan['scope_jobs'][0]
-            base = {'harness': job['harness'], 'conversation_id': job['conversation_id'],
-                    'through': job['through'], 'outcome': 'no_value', 'reason': 'Checked.'}
-            planned = {'manifest': 'm1', 'candidates': [], 'scope_jobs': [dict(job)]}
-            def check(entry, plan_override=None):
-                pkt = {'osk_reviews': {'manifest': 'm1', 'domain': [], 'scope': [entry]}}
-                return growth_reviews._validate_packet(pkt, planned if plan_override is None else plan_override)
-            for wrong in ('claude/wrong', '', None, 123):
-                out = check({**base, 'conversation': wrong})
-                assert not out['scope'] and not out['notes'] and any('conversation does not match' in e for e in out['errors']), (wrong, out)
-            stale_plan = {'manifest': 'm1', 'candidates': [], 'scope_jobs': [{**job, 'conversation': 'claude/stale'}]}
-            out = check({**base, 'conversation': 'claude/bad-conv'}, stale_plan)
-            assert not out['scope'] and not out['notes'] and any('conflicts with selected job' in e for e in out['errors']), out
-            out = check({**base, 'conversation': 'claude/bad-conv', 'outcome': 'preserved'})
-            assert not out['scope'] and not out['notes'] and any('exact target keys' in e for e in out['errors']), out
-            out = check({**base, 'conversation': 'claude/bad-conv', 'through': 'sha256:wrong'})
-            assert not out['scope'] and not out['notes'] and any('unselected scope review' in e for e in out['errors']), out
-            out = check({k: v for k, v in base.items() if k != 'through'})
-            assert not out['scope'] and any('invalid scope review fields' in e and 'missing: through' in e for e in out['errors']), out
-            out = check({**base, 'command': 'must never execute'})
-            assert not out['scope'] and any('invalid scope review fields' in e and 'unexpected: command' in e for e in out['errors']), out
-            out = check(base, {'manifest': 'm1', 'candidates': []})
-            assert not out['scope'] and any('unselected scope review' in e for e in out['errors']), out
+            ev = evictions.record_evict(VAULT, 'W1', 'session', 'Reusable fact settled before crash.')
+            path = VAULT.root / 'cp-conv.jsonl'
+            rows = [
+                {'type':'user','sessionId':'cp-conv','uuid':'u1','message':{'role':'user','content':'fixture question'}},
+                {'type':'assistant','sessionId':'cp-conv','uuid':'a1','message':{
+                    'role':'assistant','id':'m1','content':[{'type':'text','text':'fixture answer'}],
+                    'stop_reason':'end_turn'}}]
+            path.write_text(''.join(json.dumps(row)+'\\n' for row in rows), encoding='utf-8')
+            assert conversation_capture.capture(VAULT, 'claude', 'cp-conv', str(path), 'cp-fixture', space='00_Scope/W1')['ok']
+            legacy('cp-conv', path)
+            with patch.object(evictions, 'age_days', return_value=17):
+                empty = growth.run(VAULT, [sys.executable, '-B', '-c', 'import sys; sys.stdin.read()'],
+                                   limit=5, queues={'scope_jobs', 'eviction_jobs'})
+                assert not empty['ok']
+                plan = [r for r in core.ledger_read(growth_ledger.ledger_path(VAULT)) if r['kind'] == 'plan'][-1]
+                s_job = plan['scope_jobs'][0]
+                e_job = plan['eviction_jobs'][0]
+                # Simulate interruption after evictions.jsonl settlement was written but before growth.jsonl eviction_review.
+                settled = evictions.settle(VAULT, e_job['of'], 'node', target='A', reason='Saved before crash.')
+                assert len([r for r in evictions.records(VAULT) if r['kind'] == 'settle']) == 1
+                assert not [r for r in core.ledger_read(growth_ledger.ledger_path(VAULT)) if r['kind'] == 'eviction_review']
+                cp_packet = {'osk_reviews': {
+                    'manifest': plan['rid'], 'domain': [],
+                    'scope': [{'key': s_job['key'], 'outcome': 'no_value', 'reason': 'No durable claim.'}],
+                    'eviction': [{'key': e_job['key'], 'outcome': 'node', 'target': 'A',
+                                  'reason': 'Retry after crash reuses settlement.'}]}}
+                cp_file = VAULT.root / 'unified-cp.json'
+                cp_file.write_text(json.dumps(cp_packet), encoding='utf-8')
+                done = subprocess.run([sys.executable, '-B', '-m', 'osk.cli', 'growth', 'checkpoint', '--file', str(cp_file)],
+                                      capture_output=True, text=True, encoding='utf-8')
+                assert done.returncode == 0, done.stdout + done.stderr
+                first = json.loads(done.stdout)
+                assert first['ok'] and first['scope'] == {s_job['key']: 'recorded'}, first
+                assert first['eviction'] == {e_job['key']: 'recorded'}, first
+                # Retry through checkpoint(): both ledgers and conversation state remain idempotent.
+                second = growth_reviews.checkpoint(VAULT, cp_packet)
+                assert second['ok'] and second['scope'] == {s_job['key']: 'already_complete'}, second
+                assert second['eviction'] == {e_job['key']: 'recorded'}, second
+                ev_reviews = [r for r in core.ledger_read(growth_ledger.ledger_path(VAULT)) if r['kind'] == 'eviction_review']
+                assert len(ev_reviews) == 1 and ev_reviews[0]['settlement'] == settled['rid'], ev_reviews
+                assert len([r for r in evictions.records(VAULT) if r['kind'] == 'settle']) == 1
+                assert len(conversation_state.load_state(
+                    VAULT, conversation_state.state_path(VAULT, 'claude', 'cp-conv'), 'claude', 'cp-conv')['reviews']) == 1
+        """)
+
+    def test_legacy_fields_duplicates_sparse_plans_and_ghost_notes(self):
+        self.check_case("""
+            from unittest.mock import patch
+            from osk import conversation_capture, evictions
+            node('A')
+            long_hub()
+            ev = evictions.record_evict(VAULT, 'W1', 'session', 'Temporary note.')
+            path = VAULT.root / 'strict-conv.jsonl'
+            rows = [
+                {'type':'user','sessionId':'strict-conv','uuid':'u1','message':{'role':'user','content':'fixture question'}},
+                {'type':'assistant','sessionId':'strict-conv','uuid':'a1','message':{
+                    'role':'assistant','id':'m1','content':[{'type':'text','text':'fixture answer'}],
+                    'stop_reason':'end_turn'}}]
+            path.write_text(''.join(json.dumps(row)+'\\n' for row in rows), encoding='utf-8')
+            assert conversation_capture.capture(VAULT, 'claude', 'strict-conv', str(path), 'strict-fixture', space='00_Scope/W1')['ok']
+            legacy('strict-conv', path)
+            with patch.object(evictions, 'age_days', return_value=17):
+                # Legacy/echo fields on scope reject only that entry while sibling domain review still applies.
+                bad_echo = growth.run(
+                    VAULT, [sys.executable, '-B', '-c', packet_worker("q['osk_reviews']['scope'][0]['conversation']='claude/strict-conv'")],
+                    limit=3, queues={'candidates', 'scope_jobs'})
+                assert not bad_echo['ok'] and bad_echo['final_reviews']['state'] == 'incomplete', bad_echo
+                assert any('invalid scope review fields' in e and 'unexpected: conversation' in e
+                           for e in bad_echo['final_reviews']['errors']), bad_echo
+                assert not bad_echo['final_reviews']['notes'], bad_echo
+                assert set(bad_echo['domain_outcomes'].values()) == {'no_value'}, bad_echo
+                assert conversation_capture.status(VAULT, 'claude', 'strict-conv')['reviewed_rounds'] == 0
+                plan_row = [r for r in core.ledger_read(growth_ledger.ledger_path(VAULT)) if r['kind'] == 'plan'][-1]
+                s_job = plan_row['scope_jobs'][0]
+                full_plan = growth_plan.plan(VAULT, 3)
+            c_key = full_plan['candidates'][0]['key'] if full_plan['candidates'] else 'cand-1'
+            o_job = full_plan['organization_jobs'][0]
+            e_job = full_plan['eviction_jobs'][0]
+            planned = {'manifest': 'm1', 'candidates': [{'key': c_key}], 'scope_jobs': [dict(s_job)],
+                       'organization_jobs': [dict(o_job)], 'eviction_jobs': [dict(e_job)],
+                       'recheck_jobs': [{'key': 'rc-1'}]}
+            # 1) Legacy identifiers and echoed fields are rejected with missing/unexpected diagnostics and zero ghost notes.
+            legacy_cases = [
+                ('scope', {'harness': s_job['harness'], 'conversation_id': s_job['conversation_id'],
+                           'through': s_job['through'], 'outcome': 'no_value', 'reason': 'r'}, 'missing: key'),
+                ('scope', {'key': s_job['key'], 'conversation': 'claude/strict-conv', 'outcome': 'no_value', 'reason': 'r'}, 'unexpected: conversation'),
+                ('scope', {'key': s_job['key'], 'through': s_job['through'], 'outcome': 'no_value', 'reason': 'r'}, 'unexpected: through'),
+                ('organization', {'key': o_job['key'], 'scope': o_job['scope'], 'outcome': 'deferred', 'reason': 'r'}, 'unexpected: scope'),
+                ('eviction', {'of': e_job['of'], 'outcome': 'discarded', 'reason': 'r'}, 'missing: key'),
+                ('eviction', {'key': e_job['key'], 'of': e_job['of'], 'outcome': 'discarded', 'reason': 'r'}, 'unexpected: of'),
+            ]
+            for queue, entry, expected_msg in legacy_cases:
+                pkt = {'osk_reviews': {'manifest': 'm1', 'domain': [], 'scope': [], queue: [entry]}}
+                out = growth_reviews._validate_packet(pkt, planned)
+                assert not out[queue] and not out['notes'] and any(expected_msg in e for e in out['errors']), (queue, entry, out)
+            # 2) Duplicate detection runs before content validation (even when one duplicate is malformed) with no ghost notes.
+            dup_pkt = {'osk_reviews': {'manifest': 'm1', 'domain': [], 'scope': [
+                {'key': s_job['key'], 'outcome': 'no_value', 'reason': 'first', 'targets': [{'key': 'drop-me'}]},
+                {'key': s_job['key'], 'outcome': 'invalid', 'reason': 'second', 'extra': 1}],
+                'eviction': [
+                {'key': e_job['key'], 'outcome': 'discarded', 'reason': 'a', 'target': 'drop-me'},
+                {'key': e_job['key'], 'outcome': 'deferred', 'reason': 'b'}]}}
+            dup_out = growth_reviews._validate_packet(dup_pkt, planned)
+            assert not dup_out['scope'] and not dup_out['eviction'] and not dup_out['notes'], dup_out
+            assert len(dup_out['errors']) == 4 and all('more than once' in e for e in dup_out['errors']), dup_out
+            # 3) Non-dict, non-string/unhashable/blank keys and unselected deferred recheck with proposal produce no ghost notes.
+            bad_entries = [None, 123, {'key': [], 'outcome': 'no_value', 'reason': 'r'},
+                           {'key': {}, 'outcome': 'no_value', 'reason': 'r'},
+                           {'key': '  ', 'outcome': 'no_value', 'reason': 'r'}]
+            bad_out = growth_reviews._validate_packet(
+                {'osk_reviews': {'manifest': 'm1', 'domain': bad_entries, 'scope': [],
+                                 'recheck': [{'key': 'unselected-rc', 'outcome': 'deferred', 'reason': 'r', 'proposal': 'drop'}]}},
+                planned)
+            assert not bad_out['domain'] and not bad_out['recheck'] and not bad_out['notes'], bad_out
+            assert len(bad_out['errors']) == len(bad_entries) + 1, bad_out
+            # 4) Sparse and partially corrupted plans never crash unrelated queues; eviction_jobs without 'key' still resolves.
+            corrupt_plan = {'manifest': 'm1', 'candidates': [{'key': c_key}, 'not-a-dict', {}],
+                            'scope_jobs': [{'key': s_job['key'], 'harness': 'claude'}],  # missing conversation_id/through
+                            'organization_jobs': None,
+                            'eviction_jobs': [{'of': e_job['of'], 'scope': 'W1', 'text': 'old'}]}
+            sparse_out = growth_reviews._validate_packet(
+                {'osk_reviews': {'manifest': 'm1',
+                                 'domain': [{'key': c_key, 'outcome': 'no_value', 'reason': 'ok'}],
+                                 'scope': [{'key': s_job['key'], 'outcome': 'no_value', 'reason': 'broken job'}],
+                                 'eviction': [{'key': 'eviction:' + e_job['of'], 'outcome': 'discarded', 'reason': 'ok'}]}},
+                corrupt_plan)
+            assert len(sparse_out['domain']) == 1 and len(sparse_out['eviction']) == 1 and not sparse_out['scope'], sparse_out
+            assert any('unselected scope review' in e for e in sparse_out['errors']), sparse_out
+            # 5) Manifest None == None is rejected, and needs_review handles sparse plans cleanly.
+            try:
+                growth_reviews._validate_packet({'osk_reviews': {'manifest': None, 'domain': [], 'scope': []}}, {})
+                raise AssertionError('None manifest matched missing plan manifest')
+            except ValueError as exc:
+                assert 'manifest does not match' in str(exc), exc
+            assert not growth_reviews.needs_review(VAULT, {'candidates': []}, [], graph.Index(VAULT))
         """)
