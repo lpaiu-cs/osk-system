@@ -147,7 +147,7 @@ class GrowthStatusTests(unittest.TestCase):
                 reviews=[]
                 for name,outcome in cases.items():
                     if outcome is None: continue
-                    entry={'of':jobs[name]['of'],'outcome':outcome,'reason':'Fixture review decision.'}
+                    entry={'key':jobs[name]['key'],'outcome':outcome,'reason':'Fixture review decision.'}
                     if outcome in ('node','merged'): entry['target']='Retained'
                     reviews.append(entry)
                 done=growth_reviews.checkpoint(VAULT, {'osk_reviews':{'manifest':plan['rid'],'domain':[],

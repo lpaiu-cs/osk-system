@@ -14,9 +14,9 @@
   "broad_except": 0,
   "boundary_excepts": 43,
   "isolated_excepts": 44,
-  "oversize_functions": 96,
-  "excess_lines": 687,
-  "excess_branches": 771,
+  "oversize_functions": 95,
+  "excess_lines": 661,
+  "excess_branches": 760,
   "late_loads": 0
  },
  "upward_imports": {},
@@ -201,10 +201,6 @@
   "osk.growth_plan:stalled": [
    18,
    16
-  ],
-  "osk.growth_reviews:_apply_reviews": [
-   86,
-   26
   ],
   "osk.growth_status:_runs": [
    56,

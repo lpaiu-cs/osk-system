@@ -149,12 +149,12 @@ class OrganizationTests(unittest.TestCase):
             before = organization.plan(VAULT, 'W1')
             from osk import growth, growth_ledger, growth_plan, growth_reviews, worker_process
             packet = {'osk_reviews':{'manifest':'fixture','domain':[],'scope':[],
-                      'organization':[{'key':job['key'],'scope':'W1','outcome':'deferred',
+                      'organization':[{'key':job['key'],'outcome':'deferred',
                       'reason':'Forged later selection','checked':[{'unit':before['review_units'][0]['unit'],'reason':'not in manifest'}]}]}}
             # A unit outside the manifest is dropped and named; the entry itself still applies.
             out = growth_reviews._validate_packet(packet,{'manifest':'fixture','candidates':[],
                                           'scope_jobs':[],'organization_jobs':[job]})
-            assert out['organization'][0]['checked'] == [] and out['notes'], out
+            assert out['organization'][0]['checked'] == [] and any('outside this manifest' in n for n in out['notes']), out
             for malformed in ([], {}, None):
                 packet['osk_reviews']['organization'][0]['checked'][0]['unit'] = malformed
                 out = growth_reviews._validate_packet(packet,{'manifest':'fixture','candidates':[],

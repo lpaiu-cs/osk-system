@@ -170,8 +170,41 @@ def _fenced_packet(rows: list) -> dict | None:
     return packet if isinstance(packet, dict) and set(packet) == {"osk_reviews"} else None
 
 
-_QUEUE_IDS = {"domain": ("key",), "scope": ("harness", "conversation_id", "through"),
-              "organization": ("key",), "eviction": ("of",), "recheck": ("key",)}
+_QUEUES = ("domain", "scope", "organization", "eviction", "recheck")
+
+
+def _jobs(planned: dict, field: str) -> list[dict]:
+    """희소·손상 계획에서도 안전하게 작업 목록을 읽는다 — 비-list·비-dict 항목은 건너뛴다."""
+    items = planned.get(field)
+    return [j for j in items if isinstance(j, dict)] if isinstance(items, list) else []
+
+
+def _by_key(planned: dict, field: str) -> dict[str, dict]:
+    return {j["key"]: j for j in _jobs(planned, field)
+            if isinstance(j.get("key"), str) and j["key"].strip()}
+
+
+def _scope_jobs(planned: dict) -> dict[str, dict]:
+    return {k: j for k, j in _by_key(planned, "scope_jobs").items()
+            if all(isinstance(j.get(f), str) and j[f].strip()
+                   for f in ("harness", "conversation_id", "through"))}
+
+
+def _org_jobs(planned: dict) -> dict[str, dict]:
+    return {k: j for k, j in _by_key(planned, "organization_jobs").items()
+            if isinstance(j.get("scope"), str) and j["scope"].strip()}
+
+
+def _eviction_jobs(planned: dict) -> dict[str, dict]:
+    out = {}
+    for j in _jobs(planned, "eviction_jobs"):
+        of = j.get("of")
+        if not (isinstance(of, str) and of.strip()):
+            continue
+        key = j.get("key")
+        canon = key if isinstance(key, str) and key.strip() else f"eviction:{of}"
+        out[canon] = j
+    return out
 
 
 def _validate_packet(packet: dict, planned: dict) -> dict:
@@ -180,32 +213,35 @@ def _validate_packet(packet: dict, planned: dict) -> dict:
     않는다(헌법 1조 3항). 같은 항목이 겹치면 어느 판정인지 정할 수 없어 모두 받지 않는다.
     판정의 뜻이 분명한데 붙은 군더더기(보류의 targets 등)는 떼고 받으며 `notes`로 알린다."""
     reviews = packet.get("osk_reviews")
-    if not isinstance(reviews, dict) or not {"manifest", "domain", "scope"} <= set(reviews) <= {"manifest", *_QUEUE_IDS}:
+    if not isinstance(reviews, dict) or not {"manifest", "domain", "scope"} <= set(reviews) <= {"manifest", *_QUEUES}:
         raise ValueError("review packet needs exactly manifest, domain and scope")
-    if reviews["manifest"] != planned["manifest"]:
+    manifest = reviews["manifest"]
+    if not isinstance(manifest, str) or not manifest.strip() or manifest != planned.get("manifest"):
         raise ValueError("review packet manifest does not match this run")
-    if any(not isinstance(reviews.get(q, []), list) for q in _QUEUE_IDS):
+    if any(not isinstance(reviews.get(q, []), list) for q in _QUEUES):
         raise ValueError("each review queue must be a list")
-    out = {"manifest": reviews["manifest"], "errors": [], "notes": []}
-    for queue in _QUEUE_IDS:
+    out = {"manifest": manifest, "errors": [], "notes": []}
+    for queue in _QUEUES:
         entries = reviews.get(queue, [])
-        ids = [_entry_id(queue, e) for e in entries]
+        ids = [_entry_id(e) for e in entries]
         out[queue] = []
         for entry, ident in zip(entries, ids):
+            entry_notes: list[str] = []
             try:
                 if ident is not None and ids.count(ident) > 1:
                     raise ValueError("the same item is reviewed more than once in this packet")
-                out[queue].append(_check_entry(queue, entry, planned, out["notes"]))
+                out[queue].append(_ENTRY_CHECKS[queue](entry, planned, entry_notes, ident))
+                out["notes"].extend(entry_notes)
             except ValueError as exc:
                 out["errors"].append(f"{queue} review {ident or '?'}: {exc}")
     return out
 
 
-def _entry_id(queue: str, entry) -> str | None:
-    fields = _QUEUE_IDS[queue]
-    if not isinstance(entry, dict) or not all(isinstance(entry.get(f), str) for f in fields):
+def _entry_id(entry) -> str | None:
+    if not isinstance(entry, dict):
         return None
-    return ":".join(entry[f] for f in fields)
+    key = entry.get("key")
+    return key if isinstance(key, str) and key.strip() else None
 
 
 _DECISIONS = {"preserved", "no_value", "deferred"}
@@ -226,21 +262,8 @@ def _fields(queue: str, entry, required: set, optional: set) -> None:
         raise ValueError(f"{queue} review fields must be nonempty strings")
 
 
-def _drop_scope_conversation(entry: dict, job: dict) -> bool:
-    """`scope_jobs`의 편의 키 `conversation`이 정식 `harness/conversation_id`와 일치할 때만 떼어낸다(#478)."""
-    if "conversation" not in entry:
-        return False
-    expected = f"{entry['harness']}/{entry['conversation_id']}"
-    if not isinstance(entry["conversation"], str) or entry["conversation"] != expected:
-        raise ValueError("scope review conversation does not match harness and conversation_id")
-    if "conversation" in job and job["conversation"] != expected:
-        raise ValueError("scope review conversation conflicts with selected job")
-    entry.pop("conversation")
-    return True
-
-
 def _check_domain(entry, planned: dict, notes: list, ident) -> dict:
-    allowed = {c["key"] for c in planned["candidates"]}
+    allowed = _by_key(planned, "candidates")
     _fields("domain", entry, {"key", "outcome", "reason"}, {"target"})
     if ident not in allowed:
         raise ValueError("unselected domain review")
@@ -256,16 +279,13 @@ def _check_domain(entry, planned: dict, notes: list, ident) -> dict:
 
 
 def _check_scope(entry, planned: dict, notes: list, ident) -> dict:
-    jobs = {":".join((j["harness"], j["conversation_id"], j["through"])): j
-            for j in planned.get("scope_jobs", [])}
-    _fields("scope", entry, {"harness", "conversation_id", "through", "outcome", "reason"},
-            {"targets", "conversation"})
+    jobs = _scope_jobs(planned)
+    _fields("scope", entry, {"key", "outcome", "reason"}, {"targets"})
     if ident not in jobs:
         raise ValueError("unselected scope review")
     if entry["outcome"] not in _DECISIONS | {"summary"}:
         raise ValueError("invalid scope review outcome")
     entry = dict(entry)
-    dropped_conv = _drop_scope_conversation(entry, jobs[ident])
     if entry["outcome"] in {"preserved", "summary"}:
         field = "key" if entry["outcome"] == "preserved" else "text"
         targets = entry.get("targets")
@@ -276,15 +296,13 @@ def _check_scope(entry, planned: dict, notes: list, ident) -> dict:
     elif "targets" in entry:
         entry.pop("targets")
         notes.append(f"scope review {ident}: no_value and deferred close no target; the targets were dropped")
-    if dropped_conv:
-        notes.append(f"scope review {ident}: conversation echoes harness/conversation_id; it was dropped")
     return entry
 
 
 def _check_organization(entry, planned: dict, notes: list, ident) -> dict:
-    jobs = {j["key"]: j for j in planned.get("organization_jobs", [])}
-    _fields("organization", entry, {"key", "scope", "outcome", "reason"}, {"after", "intentional", "checked"})
-    if entry["key"] not in jobs or jobs[entry["key"]]["scope"] != entry["scope"]:
+    jobs = _org_jobs(planned)
+    _fields("organization", entry, {"key", "outcome", "reason"}, {"after", "intentional", "checked"})
+    if ident not in jobs:
         raise ValueError("unselected organization review")
     if entry["outcome"] not in {"complete", "deferred"}:
         raise ValueError("invalid organization outcome")
@@ -292,28 +310,28 @@ def _check_organization(entry, planned: dict, notes: list, ident) -> dict:
     if not isinstance(checked, list) or any(not isinstance(i, dict) or not isinstance(i.get("unit"), str)
                                             for i in checked):
         raise ValueError("organization checked units must be objects with a unit")
-    units = {u["unit"] for u in jobs[entry["key"]].get("review_units", [])}
+    units = {u["unit"] for u in jobs[ident].get("review_units", [])
+             if isinstance(u, dict) and isinstance(u.get("unit"), str)}
     kept = [i for i in checked if i["unit"] in units]
     if len(kept) != len(checked):
         notes.append(f"organization review {ident}: {len(checked) - len(kept)} checked unit(s) outside "
                      "this manifest were dropped")
-    return {**entry, "checked": kept} if "checked" in entry else entry
+    return {**entry, "checked": kept} if "checked" in entry else dict(entry)
 
 
 def _check_eviction(entry, planned: dict, notes: list, ident) -> dict:
-    fields = {"of", "outcome", "reason"}
-    if (not isinstance(entry, dict) or not fields <= set(entry) <= fields | {"target"}
-            or any(not isinstance(entry[k], str) or not entry[k].strip() for k in fields)):
-        raise ValueError("invalid eviction review fields")
-    if entry["of"] not in {j["of"] for j in planned.get("eviction_jobs", [])}:
+    jobs = _eviction_jobs(planned)
+    _fields("eviction", entry, {"key", "outcome", "reason"}, {"target"})
+    if ident not in jobs:
         raise ValueError("unselected eviction review")
     if entry["outcome"] not in {"node", "merged", "discarded", "deferred"}:
         raise ValueError("invalid eviction outcome")
+    entry = dict(entry)
     if entry["outcome"] in {"node", "merged"}:
         if not isinstance(entry.get("target"), str) or not entry["target"].strip():
             raise ValueError("preserved eviction requires a target title")
     elif "target" in entry:
-        entry = {k: v for k, v in entry.items() if k != "target"}
+        entry.pop("target")
         notes.append(f"eviction review {ident}: discarded and deferred name no target; the target was dropped")
     return entry
 
@@ -322,13 +340,13 @@ def _check_recheck(entry, planned: dict, notes: list, ident) -> dict:
     # 튜플과 견준다 — 집합과 견주면 `outcome`이 목록·객체일 때 `TypeError`가 계약(ValueError)보다 먼저 난다
     if not isinstance(entry, dict) or entry.get("outcome") not in ("escalated", "deferred"):
         raise ValueError("a recheck review only escalates or defers; a check closes through update_node")
-    fields = {"key", "outcome", "reason"} | ({"proposal"} if entry["outcome"] == "escalated" else set())
+    entry = dict(entry)
     if entry["outcome"] == "deferred" and "proposal" in entry:
-        entry = {k: v for k, v in entry.items() if k != "proposal"}
+        entry.pop("proposal")
         notes.append(f"recheck review {ident}: a deferral carries no proposal; the proposal was dropped")
-    if set(entry) != fields or any(not isinstance(entry[k], str) or not entry[k].strip() for k in fields):
-        raise ValueError("invalid recheck review fields")
-    if entry["key"] not in {j["key"] for j in planned.get("recheck_jobs", [])}:
+    required = {"key", "outcome", "reason"} | ({"proposal"} if entry["outcome"] == "escalated" else set())
+    _fields("recheck", entry, required, set())
+    if ident not in _by_key(planned, "recheck_jobs"):
         raise ValueError("unselected recheck review")
     return entry
 
@@ -339,7 +357,7 @@ _ENTRY_CHECKS = {"domain": _check_domain, "scope": _check_scope, "organization":
 
 def _check_entry(queue: str, entry, planned: dict, notes: list) -> dict:
     """한 항목의 계약. 맞으면 (군더더기를 뗀) 항목을 돌려주고, 아니면 ValueError."""
-    return _ENTRY_CHECKS[queue](entry, planned, notes, _entry_id(queue, entry))
+    return _ENTRY_CHECKS[queue](entry, planned, notes, _entry_id(entry))
 
 
 def apply_final_reviews(vault: Vault, output: Path, planned: dict) -> dict:
@@ -409,90 +427,118 @@ def _apply_domain(vault: Vault, entries: list[dict], manifest: str, result: dict
             _failed(result, f"Domain {key}", exc)
 
 
-def _apply_reviews(vault: Vault, reviews: dict, planned: dict) -> dict:
-    result = {"state": "applied", "domain": {}, "scope": {}, "organization": {}, "eviction": {},
-              "errors": list(reviews.get("errors", [])), "faults": [], "notes": list(reviews.get("notes", []))}
-    _apply_domain(vault, reviews["domain"], planned["manifest"], result)
-    for entry in reviews["scope"]:
-        key = ":".join(entry[k] for k in ("harness", "conversation_id", "through"))
+def _apply_scope(vault: Vault, entries: list[dict], planned: dict, result: dict) -> None:
+    selected = _scope_jobs(planned)
+    for entry in entries:
+        key = entry["key"]
         try:
-            done = conversation_review.review_status(vault, entry["harness"], entry["conversation_id"], entry["through"])
+            job = selected[key]
+            done = conversation_review.review_status(vault, job["harness"], job["conversation_id"], job["through"])
             if done["status"] == "complete":
                 result["scope"][key] = "already_complete"
             else:
-                conversation_review.acknowledge(vault, **entry)
+                conversation_review.acknowledge(
+                    vault, job["harness"], job["conversation_id"], job["through"],
+                    entry["outcome"], entry["reason"], targets=entry.get("targets"))
                 result["scope"][key] = "recorded"
-        except (ValueError, OSError) as exc:
+        except (ValueError, KeyError, OSError) as exc:
             _failed(result, f"Scope {key}", exc)
-    selected = {j["key"]: j for j in planned.get("organization_jobs", [])}
-    for entry in reviews.get("organization", []):
+
+
+def _apply_organization(vault: Vault, entries: list[dict], planned: dict, result: dict) -> None:
+    selected = _org_jobs(planned)
+    for entry in entries:
+        key = entry["key"]
         try:
+            job = selected[key]
             with core.mutation_lock(vault):
-                done = organization.status(vault, selected[entry["key"]])
+                done = organization.status(vault, job)
                 # A worker without the CLI cannot read a fresh snapshot, so it is held to the
                 # one its plan gave it. Unit keys cover bodies, not references: any change in the
                 # scope since the plan — another session's edges or the worker's own writes —
                 # keeps the job from completing what was not reviewed. Units it checked that
                 # are still unchanged stay as deferred progress, and the units its own writes
                 # changed go to another reviewer (organization.review).
-                entry = {"after": selected[entry["key"]]["snapshot"], **entry}
+                payload = {"after": job["snapshot"], **entry, "scope": job["scope"]}
             if done["status"] != "complete":
-                row = organization.review(vault, **entry)
+                row = organization.review(vault, **payload)
                 if row.get("skipped"):
-                    result["notes"].append(f"Organization {entry['key']}: {len(row['skipped'])} checked unit(s) "
+                    result["notes"].append(f"Organization {key}: {len(row['skipped'])} checked unit(s) "
                                            "changed after reading and were not recorded")
-            result["organization"][entry["key"]] = "recorded"
+            result["organization"][key] = "recorded"
         except (ValueError, KeyError, OSError) as exc:
-            _failed(result, f"Organization {entry['key']}", exc)
-    selected_evictions = {j["of"]: j for j in planned.get("eviction_jobs", [])}
-    for entry in reviews.get("eviction", []):
+            _failed(result, f"Organization {key}", exc)
+
+
+def _apply_eviction(vault: Vault, entries: list[dict], planned: dict, result: dict) -> None:
+    selected = _eviction_jobs(planned)
+    for entry in entries:
+        key = entry["key"]
         try:
+            job = selected[key]
+            of = job["of"]
+            fields = {k: v for k, v in entry.items() if k != "key"}
             with core.mutation_lock(vault):
-                done = growth_plan.eviction_status(vault, selected_evictions[entry["of"]])
+                done = growth_plan.eviction_status(vault, job)
                 if done.get("reason"):
                     raise ValueError(done["reason"])
-                record = {"kind": "eviction_review", "manifest": planned["manifest"], **entry}
+                record = {"kind": "eviction_review", "manifest": planned["manifest"], "of": of, **fields}
                 if entry["outcome"] != "deferred":
                     last = done.get("settlement")
                     if last and any(last.get(k) != entry.get(k) for k in ("outcome", "target")):
                         raise ValueError("eviction already has a different disposition")
                     if not last:
-                        last = evictions.settle_locked(vault, **entry)
+                        last = evictions.settle_locked(
+                            vault, of, entry["outcome"], entry.get("target"), entry["reason"])
                     record["settlement"] = last["rid"]
                 previous = done.get("review") or {}
                 if isinstance(previous.get("manifest"), str) and (
                         core.rid_key(previous["manifest"]) > core.rid_key(planned["manifest"])):
-                    result["notes"].append(f"Eviction {entry['of']}: a newer selection already reviewed it; "
+                    result["notes"].append(f"Eviction {key}: a newer selection already reviewed it; "
                                            "this report is kept as history and does not change it")
                 if any(previous.get(k) != v for k, v in record.items()):
                     core.ledger_append(growth_ledger.ledger_path(vault), record)
-                result["eviction"][entry["of"]] = "recorded"
+                result["eviction"][key] = "recorded"
         except (ValueError, KeyError, OSError) as exc:
-            _failed(result, f"Eviction {entry['of']}", exc)
-    selected_rechecks = {j["key"]: j for j in planned.get("recheck_jobs", [])}
-    for entry in reviews.get("recheck", []):
-        job = selected_rechecks[entry["key"]]
+            _failed(result, f"Eviction {key}", exc)
+
+
+def _apply_recheck(vault: Vault, entries: list[dict], planned: dict, result: dict) -> None:
+    selected = _by_key(planned, "recheck_jobs")
+    for entry in entries:
+        key = entry["key"]
         try:
+            job = selected[key]
             with core.mutation_lock(vault):
                 now = [i for i in rechecks.candidates(vault, growth_plan.node_index(vault))[0]
                        if i["id"] == job["id"] and i["key"] == job["target_key"]]
                 if not now:
-                    result["notes"].append(f"Recheck {entry['key']}: already closed; nothing to record")
-                    result.setdefault("recheck", {})[entry["key"]] = "already_closed"
+                    result["notes"].append(f"Recheck {key}: already closed; nothing to record")
+                    result.setdefault("recheck", {})[key] = "already_closed"
                     continue
                 if (now[0]["node_state"], now[0]["target_state"]) != (job["node_state"], job["target_state"]):
                     # 보고는 선택 때의 두 상태에 대한 것으로 남는다. 올림이면 지금 상태와 달라
                     # 표시가 붙지 않아 그 쌍이 다시 선택되고, 보류면 다음 작업이 바뀐 사실을 함께 받는다.
-                    result["notes"].append(f"Recheck {entry['key']}: the node or target changed since "
+                    result["notes"].append(f"Recheck {key}: the node or target changed since "
                                            "selection; the report is kept for the selected states")
                 if "escalated" not in now[0]:
                     core.ledger_append(growth_ledger.ledger_path(vault), {
                         "kind": "recheck_review", "manifest": planned["manifest"], **entry,
                         "node": job["node"], "target": job["target"],
                         "node_state": job["node_state"], "target_state": job["target_state"]})
-            result.setdefault("recheck", {})[entry["key"]] = "recorded"
-        except (ValueError, OSError) as exc:
-            _failed(result, f"Recheck {entry['key']}", exc)
+            result.setdefault("recheck", {})[key] = "recorded"
+        except (ValueError, KeyError, OSError) as exc:
+            _failed(result, f"Recheck {key}", exc)
+
+
+def _apply_reviews(vault: Vault, reviews: dict, planned: dict) -> dict:
+    result = {"state": "applied", "domain": {}, "scope": {}, "organization": {}, "eviction": {},
+              "errors": list(reviews.get("errors", [])), "faults": [], "notes": list(reviews.get("notes", []))}
+    _apply_domain(vault, reviews.get("domain", []), planned["manifest"], result)
+    _apply_scope(vault, reviews.get("scope", []), planned, result)
+    _apply_organization(vault, reviews.get("organization", []), planned, result)
+    _apply_eviction(vault, reviews.get("eviction", []), planned, result)
+    _apply_recheck(vault, reviews.get("recheck", []), planned, result)
     if result["errors"]:
         result["state"] = "incomplete"
     return result
@@ -501,12 +547,13 @@ def _apply_reviews(vault: Vault, reviews: dict, planned: dict) -> dict:
 def needs_review(vault: Vault, planned: dict, rows: list[dict], idx: graph.Index) -> bool:
     """선택한 작업 가운데 아직 열린 것이 있으면 작업자의 최종 결과 묶음을 적용한다 —
     다섯 큐 모두다. 재검토만 남은 실행도 올림과 보류를 그 묶음으로 보고한다."""
-    return (any(not growth_plan.completed(vault, c["key"], rows, idx) for c in planned["candidates"])
+    return (any(not growth_plan.completed(vault, c["key"], rows, idx) for c in _jobs(planned, "candidates"))
             or any(conversation_review.review_status_locked(vault,
                 j["harness"], j["conversation_id"], j["through"])["status"] != "complete"
-                for j in planned["scope_jobs"])
+                for j in _jobs(planned, "scope_jobs"))
             or any(organization.status(vault, j, idx)["status"] != "complete"
-                   for j in planned["organization_jobs"])
-            or any(growth_plan.eviction_status(vault, j, idx)["status"] != "complete" for j in planned["eviction_jobs"])
+                   for j in _jobs(planned, "organization_jobs"))
+            or any(growth_plan.eviction_status(vault, j, idx)["status"] != "complete"
+                   for j in _jobs(planned, "eviction_jobs"))
             or any(growth_plan.recheck_status(vault, j, idx)["status"] != "complete"
-                   for j in planned.get("recheck_jobs", [])))
+                   for j in _jobs(planned, "recheck_jobs")))
