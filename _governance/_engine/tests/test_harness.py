@@ -230,9 +230,25 @@ resumed = rows(root.parent / 'versions.jsonl', {'sessionId': 'v', 'version': '2.
 assert claude.transcript_version(str(resumed)) == '2.1.281'
 created = rows(root.parent / 'rollout-v.jsonl', {'type': 'session_meta', 'payload': {'id': 'v', 'cli_version': '0.154.0'}})
 assert codex.transcript_version(str(created)) == '0.154.0'
-assert harness.newer('0.158.0-alpha.2', codex.verified) and not harness.newer('0.154.0', codex.verified)
-assert harness.newer('2.2.0', claude.verified) and not harness.newer(claude.verified, claude.verified)
-assert not harness.newer('unknown', claude.verified) and not harness.newer(None, claude.verified)
+assert harness.newer('1.5.13', '1.5.12') and not harness.newer('1.5.13', '1.5.13')
+assert not harness.newer('unknown', '1.5.13') and not harness.newer(None, '1.5.13')
+from osk import doctor
+with mock.patch.dict(os.environ, CODEX_VERSION='0.174.0-alpha.17'):
+    runs.record_run(VAULT, 'codex', 'stop', 'v')
+stop = runs.read(VAULT)['runs']['codex/stop']
+with mock.patch.dict(os.environ, CODEX_VERSION='invalid'):
+    assert runs._runtime_version('codex') is None
+with mock.patch.object(conversation_capture, 'recent_transcript', return_value=str(created)):
+    ran = {'start': {'version': '0.162.0', 'at': stop['at']-1}, 'stop': stop}
+    assert doctor._version(VAULT, codex, None, ran)['detail'] == '최근 훅 실행 0.174.0-alpha.17'
+    with mock.patch.object(doctor.response_growth, 'configured', return_value=py), \
+         mock.patch.object(doctor.native_cli, 'resolve', return_value=py) as resolve, \
+         mock.patch.object(doctor.native_cli, 'codex_version', return_value='0.175.0') as probe:
+        assert doctor._version(VAULT, codex, None, {})['detail'] == '설정된 fork CLI 0.175.0'
+        resolve.assert_called_once_with(py)
+        probe.assert_called_once_with(py)
+        resolve.side_effect = ValueError('missing CLI')
+        assert doctor._version(VAULT, codex, None, {})['detail'] == '최근 대화 생성 0.154.0'
 ''')
 
     def test_claude_finds_the_desktop_cli_in_either_layout(self):
@@ -439,7 +455,7 @@ def codex_config(python):
         f'[hooks.state.{s(str(hooks_json) + ":session_start:0:0")}]\ntrusted_hash = "sha256:{"0" * 64}"\n',
         encoding='utf-8')
 codex_config(gone)
-# The newest captured Claude conversation gives its version; Codex falls back to PATH.
+# The newest captured Claude conversation gives its version; an unrelated Codex on PATH is ignored.
 native = rows(claude_home / 'projects' / 'p' / 'c1.jsonl', {'sessionId': 'c1', 'version': '2.1.200'},
               {'sessionId': 'c1', 'version': '2.1.999'})
 conversation_state.state_path(VAULT, 'claude', 'c1').write_text(
@@ -480,7 +496,7 @@ assert '신뢰' not in c['훅 UserPromptSubmit']['detail'], c['훅 UserPromptSub
 assert c['훅 UserPromptSubmit']['fix'] == harness.get('claude').reload, c['훅 UserPromptSubmit']
 assert c['훅 Stop']['level'] == 'warn' and '/elsewhere/' in c['훅 Stop']['detail'], c['훅 Stop']
 assert c['전달']['level'] == 'ok' and 'session=proj' in c['전달']['detail'], c['전달']
-assert c['판본']['level'] == 'warn' and '최근 대화 2.1.999' in c['판본']['detail'], c['판본']
+assert c['판본']['level'] == 'info' and '최근 대화 2.1.999' in c['판본']['detail'], c['판본']
 assert c['fork']['level'] == 'info', c['fork']
 x = items(rep, 'codex')
 assert x['MCP']['level'] == 'fail' and str(gone) in x['MCP']['detail'], x['MCP']
@@ -489,7 +505,7 @@ assert x['훅 SessionStart']['level'] == 'warn' and '신뢰' not in x['훅 Sessi
 assert x['훅 UserPromptSubmit']['level'] == 'warn' and '신뢰 기록도' in x['훅 UserPromptSubmit']['detail'], x
 assert x['훅 Stop']['level'] == 'warn' and '등록되지 않았다' in x['훅 Stop']['detail'], x['훅 Stop']
 assert '전달' not in x, 'Codex never started a session here'
-assert x['판본']['level'] == 'ok' and 'PATH CLI 0.1.0' in x['판본']['detail'], x['판본']
+assert x['판본']['level'] == 'info' and '알 수 없다' in x['판본']['detail'], x['판본']
 # With the registered Python back, nothing fails; warnings do not change the exit code.
 codex_config(py)
 code, text, err = doctor()
@@ -816,7 +832,7 @@ rep = doctor.report(VAULT, 'kiro')
 got = {i['check']: i for i in rep['hosts'][0]['items']}
 assert got['MCP']['level'] == 'ok', got
 assert all(got[f'훅 {n}']['level'] == 'ok' for n in ('SessionStart', 'UserPromptSubmit', 'Stop')), got
-assert got['판본']['level'] == 'ok' and '1.1.70' in got['판본']['detail'], got
+assert got['판본']['level'] == 'info' and '1.1.70' in got['판본']['detail'], got
 assert 'fork' not in got, got
 ''')
 
@@ -934,7 +950,7 @@ with mock.patch.dict(os.environ, {'ANTIGRAVITY_CONVERSATION_ID': sid}):
 assert hook('claude_session_start.py', {**given, 'conversationId': 'ag-ver-1'},
             ANTIGRAVITY_CONVERSATION_ID='ag-ver-1', ANTIGRAVITY_LS_VERSION='hub-2.99.0')
 ver_rep = {i['check']: i for i in doctor.report(VAULT, 'antigravity')['hosts'][0]['items']}
-assert ver_rep['판본']['level'] == 'warn' and '2.99.0' in ver_rep['판본']['detail'], ver_rep['판본']
+assert ver_rep['판본']['level'] == 'info' and '2.99.0' in ver_rep['판본']['detail'], ver_rep['판본']
 # #431: PreInvocation(invocationNum=0) after PLANNER_RESPONSE / SYSTEM_MESSAGE(SYSTEM) is an async wakeup.
 before_wake = conversation_capture.status(VAULT, 'antigravity', sid)['prompt_count']
 wake_tx = rows(transcript.with_name('wake.jsonl').parent / 'transcript_full.jsonl',

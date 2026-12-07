@@ -466,7 +466,7 @@ Windows Codex 앱은 `OpenAI/Codex/bin/<16자리 해시>/codex.exe`가 실제 �
 3. `fork doctor --harness claude`(아래)에서 `auth`가 `authMethod=claude.ai`, 구독 종류
    `pro`·`max`·`team`·`enterprise`이고 `cli_version`이 원 전사 판본과 같은지 확인한다.
    `loggedIn=False`이면 2단계를 다시 한다.
-4. v6.2부터 Claude fork는 검증 판본 상한을 넘는 새 CLI를 사전 게이트하고, 실행 뒤 `stdout.txt`의
+4. Claude fork는 원본과 CLI의 판본이 일치하는지 확인하고, 실행 뒤 `stdout.txt`의
    비-OSK `tool_use`를 사후 감사(`audit_claude_fork`)한다. 위반이 감지되면 검토 묶음을 거부하고
    `.osk/fork-containment.json`에 기록해 해당 하네스를 즉시 인세션 검토로 전환한다.
 
@@ -791,8 +791,7 @@ Antigravity(2.0 앱)는 **B 등급**이다 — 시작·입력·종료 훅과 대
   남긴다. 추론, 주입된 문맥, 체크포인트, 요청에 붙는 메타데이터는 싣지 않는다. rewind로 `step_index`가
   역행하면 덮어써진 미검토 라운드는 정리하고 기검토 라운드 역행은 거절한다. 최종 답변 없이 다음 입력을 만난 턴은 그 종료 기록을 남긴다 — 오류가 있으면
   failed, 그 밖은 interrupted다.
-- 확인한 판은 Antigravity `2.36.0`(`hub-2.36.0`)이다 — 훅 실행 시 `ANTIGRAVITY_LS_VERSION`을
-  `runs`에 기록해 `doctor`가 판본과 비교할 수 있다.
+- Antigravity 훅 실행 시 `ANTIGRAVITY_LS_VERSION`을 `runs`에 기록해 `doctor`가 판본을 표시한다.
 - **백그라운드 검토(`agy` CLI) 격리·모델 검증(v6.2).** `.osk/response-growth.json`의
   `"antigravity"`에 `agy` 경로를 두고 `fork doctor --harness antigravity`로 준비 상태를 점검한다.
   실행은 다음 3중 봉쇄와 사전 검증을 모두 통과해야 시작되며, 하나라도 만족하지 않으면 현재 세션
@@ -859,11 +858,10 @@ CLI가 모두 없다)는 건너뛴다.
 - **전달.** 세션 시작 훅은 `overview(session=…)` 호출을 안내한다. 그 프로젝트 키의
   `overview`가 세션 시작 뒤에 불렸으면 훅 문맥이 모델에 닿았다고 본다. 짐작이지
   증명이 아니다 — 기록이 없으면 새 세션에서 프로젝트 키를 물어 확인하라고 안내한다.
-- **판본.** 이 vault가 가장 최근에 포착한 대화의 판본(없으면 PATH의 CLI가 내는
-  `--version`, Antigravity는 최근 훅 실행이 `runs`에 기록한 `ANTIGRAVITY_LS_VERSION`)을
-  어댑터가 확인한 판과 비교한다. Codex 전사는 대화를 만든 판을 적으므로 이어 쓴 옛 대화는 옛
-  판으로 보인다. 더 새 판이면 경고한다 — 훅 입출력이나 전사 형식이 바뀌었을 수 있다는 뜻이고,
-  동작을 막지 않는다. 아직 훅 실행 기록이 없는 Antigravity는 알 수 없다고 적는다.
+- **판본.** 관측한 판본과 출처를 참고 정보로 표시한다. Codex와 Antigravity는 판본이 기록된
+  가장 최근 훅 실행을 본다. Codex는 기록이 없으면 설정된 fork CLI의 판본을 조회하고,
+  조회할 수 없으면 최근 대화의 생성 판본을 표시한다.
+  Claude Code와 Kiro는 최근 대화, 그다음 PATH의 CLI를 본다. 판본을 모르면 알 수 없다고 적는다.
 - **fork.** 백그라운드 검토 CLI를 설정했으면 `fork doctor`와 같은 판정(`response_growth.check`)을
   한 줄로 싣는다(Claude Code·Codex·Antigravity). 인증·판본·봉쇄 조건을 조회하되 추론은 띄우지
   않는다. 백그라운드 검토 CLI가 없는 Kiro에는 이 항목이 없다.
@@ -978,8 +976,8 @@ CLI가 모두 없다)는 건너뛴다.
   `cluster-overview`의 `unreachable`은 새 노드에 한한다 — 허브 본문에서 Link를 지우는 쓰기는 막지 않는다.
 
 호스트마다 다른 것 — 판별, 전사 위치, 훅 출력 형식, MCP·훅 등록 자리, 신뢰 기록,
-확인한 판본 — 은 엔진의 `osk/harness/` 어댑터 한 곳에 있다. 포착과 훅 스크립트와
-`doctor`는 하네스 이름을 직접 가르지 않고 이 등록부에 묻는다. 전사 형식 해석
+판본 해석 — 은 엔진의 `osk/harness/` 어댑터 한 곳에 있다. 포착과 훅 스크립트와
+`doctor`는 이 등록부를 사용한다. 전사 형식 해석
 (`osk/transcripts.py`)과 구독 fork(`osk/response_growth.py`)는 제 모듈에 있고,
 어댑터는 fork 지원 여부만 선언한다.
 

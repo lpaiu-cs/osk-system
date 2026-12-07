@@ -542,7 +542,6 @@ def _check_version(harness: str, executable: str, expected: str | None, cwd: str
     # turned every fork off within a day of each bump (2.1.281 pinned 09-26, gated 11-30, 2.1.335
     # by 12-06). Containment is the PreToolUse deny in `CLAUDE_FORK_SETTINGS`, and
     # `audit_claude_fork` fails closed on any non-OSK tool_use and records a harness-wide breach.
-    # `Claude.verified` drives only the doctor's version warning.
 
 
 def preflight(vault: Vault, source: dict, executable: str, env: dict, *, require_version: bool = True,

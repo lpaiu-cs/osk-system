@@ -2,7 +2,7 @@
 
 호스트마다 따로 본다: MCP·훅이 등록됐는가(설정 파일), 훅이 실제로 불렸는가(이
 기기의 실행 기록, `osk.harness.runs`), 훅 문맥이 모델에 닿았는가(세션 시작 뒤
-overview), 판본이 확인한 범위인가, 구독 fork가 준비됐는가. 등록 파일만으로 실행을
+overview), 어떤 판본이 관측됐는가, 구독 fork가 준비됐는가. 등록 파일만으로 실행을
 판정하지 않는다 — 신뢰하지 않은 Codex 훅이나 새로 열지 않은 Claude Code 세션은 설정
 파일에 있어도 돌지 않는다.
 
@@ -29,7 +29,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import (contract, core, evictions, evidence_migration as em, evidence_orders as eo, evidence_repair as er,
-               growth_daily, health_check, node_checks,
+               growth_daily, health_check, native_cli, node_checks,
                placement, raw,
                rechecks, response_growth, scope_memory, search_vectors, validate, conversation_capture)
 from . import harness as adapters
@@ -248,35 +248,40 @@ def _delivery(start: dict | None, overview: dict) -> dict | None:
 
 
 def _version(vault: Vault, adapter, cli: str | None, ran: dict | None = None) -> dict:
-    version, source = None, ""
+    if adapter.name in ("codex", "antigravity"):
+        version = runs.latest_version(ran or {})
+        if version:
+            return _item("info", "판본", f"최근 훅 실행 {version}")
+    if adapter.name == "codex":
+        cli = None  # PATH의 독립 설치본은 Desktop의 실행 판본을 알려주지 않는다.
+        try:
+            configured = response_growth.configured(vault, adapter.name)
+            if configured and Path(configured).is_absolute():
+                executable = native_cli.resolve(configured)
+                version = native_cli.codex_version(executable)
+                if version:
+                    return _item("info", "판본", f"설정된 fork CLI {version}")
+        except (OSError, ValueError):
+            pass
     try:
         path = conversation_capture.recent_transcript(vault, adapter.name)
-        if path:
-            version, source = adapter.transcript_version(path), "최근 대화"
+        version = adapter.transcript_version(path) if path else None
+        if version:
+            source = "최근 대화 생성" if adapter.name == "codex" else "최근 대화"
+            return _item("info", "판본", f"{source} {version}")
     except (OSError, ValueError):
         pass
-    if not version and cli:
+    if cli:
         try:
             r = subprocess.run([cli, "--version"], capture_output=True, text=True, encoding="utf-8",
                                errors="replace", timeout=10, stdin=subprocess.DEVNULL,
                                creationflags=_NO_WINDOW)
-            version, source = adapter.parse_version(r.stdout.strip()), "PATH CLI"
+            version = adapter.parse_version(r.stdout.strip())
+            if version:
+                return _item("info", "판본", f"PATH CLI {version}")
         except (OSError, subprocess.TimeoutExpired):
             pass
-    if not version and isinstance(ran, dict):
-        for ev in ("start", "input", "stop"):
-            v = (ran.get(ev) or {}).get("version")
-            if isinstance(v, str) and v:
-                version, source = v, "최근 훅 실행"
-                break
-    if not version:
-        asked = f"포착한 대화도 PATH의 `{adapter.cli}`도" if adapter.cli else "판본을 물을 CLI가 없고 포착한 대화도"
-        return _item("info", "판본", f"알 수 없다 — {asked} 판본을 주지 않았다 (검증 {adapter.verified})")
-    if adapters.newer(version, adapter.verified):
-        return _item("warn", "판본", f"{source} {version} — 검증한 {adapter.verified}보다 새 판이다. "
-                     "훅 입출력이나 전사 형식이 바뀌었을 수 있다",
-                     "포착·주입이 이상하면 이 판본과 함께 알린다")
-    return _item("ok", "판본", f"{source} {version} (검증 {adapter.verified})")
+    return _item("info", "판본", "알 수 없다")
 
 
 def _fork(vault: Vault, adapter) -> dict:

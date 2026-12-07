@@ -21,12 +21,14 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import time
 
 from .. import core
 from .._portalock import lock_exclusive, unlock
 from ..vault import Vault
+from ..native_cli import SEMVER
 
 STATE = "osk-hook-runs.json"
 # 비Git vault의 대체 자리는 이름의 stem으로 갈리므로(core.local_lock_path) 세 이름의 stem이 달라야 한다.
@@ -122,7 +124,17 @@ def first_call(vault: Vault, host: str | None, event: str, env: dict) -> bool:
     return first[0]
 
 
+def latest_version(ran: dict) -> str | None:
+    """한 호스트의 사건별 기록에서 판본이 남은 가장 최근 실행을 찾는다."""
+    records = [r for r in ran.values() if isinstance(r, dict) and isinstance(r.get("at"), (int, float))
+               and isinstance(r.get("version"), str) and r["version"]]
+    return max(records, key=lambda r: r["at"])["version"] if records else None
+
+
 def _runtime_version(host: str | None) -> str | None:
+    if host == "codex":
+        raw = (os.environ.get("CODEX_VERSION") or "").strip()
+        return raw if re.fullmatch(SEMVER, raw) else None
     if host != "antigravity":
         return None
     raw = (os.environ.get("ANTIGRAVITY_LS_VERSION") or "").strip()
