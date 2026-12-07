@@ -512,7 +512,9 @@ def _drive_mcp(cfg: dict) -> dict:
         async with stdio_client(params) as (r, w):
             async with ClientSession(r, w) as s:
                 await s.initialize()
-                out = {"tools": sorted(t.name for t in (await s.list_tools()).tools)}
+                listed = (await s.list_tools()).tools
+                out = {"tools": sorted(t.name for t in listed)}
+                takes = {t.name: set((t.inputSchema or {}).get("properties") or {}) for t in listed}
 
                 async def call(tool, args):
                     res = await s.call_tool(tool, args)
@@ -529,7 +531,9 @@ def _drive_mcp(cfg: dict) -> dict:
                 read = "read_cited" if "read_cited" in out["tools"] else "read_raw"
                 out["raw"] = {ref: await call(read, {"ref": ref, "view": "full"})
                               for ref in cfg["rounds"]}
-                records = (await call(read, {"space": cfg["space"]})).get("records") or []
+                # Before #455 the list took a scope's old place (`space`); after it the root list is the only one.
+                listing = {"space": cfg["space"]} if "space" in takes.get(read, ()) else {}
+                records = (await call(read, listing)).get("records") or []
                 talk = [r for r in records if r.get("record") != "matrix-log"]
                 out["conversation"] = {"records": records, "rounds": {
                     str(n): await call(read, {"ref": f"{t['path']}#{n}", "view": "full"})
@@ -724,16 +728,18 @@ def _validate(vault: Path) -> dict:
 def _migrate_old_formats(vault: Path, check, facts: dict) -> None:
     """What S left in old formats (#455): the candidate reads only the current formats, its validator names
     each old one left, and `osk doctor --migrate` moves them — a plan first, then the same run once the user
-    says yes. A synced vault keeps its content in git and the migration dates a round by that history, so the
-    content is committed first. A candidate from before the cut reports no `old_formats`: nothing to do."""
+    says yes. A synced vault keeps its content in git and the migration dates a round by the history of its
+    record, so the places the validator names are committed first. A candidate from before the cut reports
+    no `old_formats`: nothing to do."""
     v = _validate(vault)
     old = facts["old_formats"] = v.get("old_formats")
     if not old or not any(old.values()):
         return
+    named = [str(m).split(": ", 1)[0] for f in v.get("fail") or [] for m in f.get("옛 형식", [])]
     check("old formats: the validator names each one it counts",
-          (v.get("fail_counts") or {}).get("옛 형식") == sum(old.values()), v.get("fail_counts"))
-    _git("add", "-A", "--", ".", ":(exclude).osk", cwd=vault)
-    _git("commit", "-q", "--allow-empty", "-m", "matrix: the content before the migration", cwd=vault)
+          (v.get("fail_counts") or {}).get("옛 형식") == sum(old.values()) == len(named), v.get("fail_counts"))
+    _git("add", "-f", "--", *named, cwd=vault)
+    _git("commit", "-q", "-m", "matrix: what S left, as its sync would have kept it", "--", *named, cwd=vault)
     runs = [_py(vault, "-m", "osk.cli", "doctor", "--migrate") for _ in range(2)]
     exits = [r.returncode for r in runs]
     facts["migrate"] = {"exits": exits, "applied": [a.get("migration") for a in
