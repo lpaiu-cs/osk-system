@@ -284,6 +284,9 @@ BREACH_CLEAR = ("`osk doctor --repair`가 이 기록을 지운다 — 첫 실행
                 "적용한다. 지운 뒤 각 대화는 10분 안에 백그라운드 검토로 돌아온다")
 BREACH_STAYS = ("그 실행의 `stdout.txt`에서 허용 밖 도구가 왜 불렸는지 보고 엔진을 고친다 — 고친 엔진에서 "
                 "`osk doctor --repair`가 다시 판정한다")
+_BREACH_UNJUDGED = {"missing": "그 실행을 이 기기에서 찾지 못해 다시 판정할 수 없다",
+                    "changed": "그 실행의 stdout이 위반을 적을 때의 것이라고 확인되지 않는다 — 남은 것에서 위반을 "
+                               "찾지 못한 것은 위반이 오판이었다는 증거가 아니다"}
 BREACH_MANUAL = ("다시 켜는 것은 보안 판단이다 — 사용자가 확인한 뒤 `.osk/fork-containment.json`에서 그 하네스 항목을 "
                  "직접 지운다")
 
@@ -302,10 +305,10 @@ def _breach(vault: Vault, adapter) -> dict | None:
     if b["clear"]:
         return _item("warn", "fork 봉쇄", f"{head} — 지금 엔진으로 그 실행({b['output']})을 다시 보면 위반이 아니다",
                      BREACH_CLEAR)
-    if b["output"]:
+    if b["basis"] == "breach":
         return _item("warn", "fork 봉쇄", f"{head} — 지금 엔진으로도 위반이다: "
                      f"{', '.join(b['violations'])} ({b['output']})", BREACH_STAYS)
-    return _item("warn", "fork 봉쇄", f"{head} — 그 실행을 이 기기에서 찾지 못해 다시 판정할 수 없다: {b['reason']}",
+    return _item("warn", "fork 봉쇄", f"{head} — {_BREACH_UNJUDGED[b['basis']]} ({b['output'] or b['reason']})",
                  BREACH_MANUAL)
 
 

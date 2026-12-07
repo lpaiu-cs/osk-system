@@ -329,9 +329,10 @@ def containment_breach(vault: Vault, harness: str) -> dict | None:
 def record_containment_breach(vault: Vault, harness: str, version: str | None,
                               tools: list[str], reason: str, output: str | None = None) -> dict:
     """Persist a harness-level containment breach so future executions fail closed. `output` is the
-    audited run's folder (vault-relative), so a later engine can judge the same evidence again."""
+    audited run's folder (vault-relative) and `evidence` the hash of its stdout, so a later engine can
+    judge the very bytes that were audited again (`rejudge_breach`)."""
     entry = {'version': version, 'tools': list(tools), 'at': time.time(), 'reason': reason,
-             **({'output': output} if output else {})}
+             **({'output': output, 'evidence': _evidence(vault, output)} if output else {})}
     path = containment_path(vault)
     # Use device_lock (no engine-epoch _fence) so an update mid-run cannot drop the kill switch.
     with core.device_lock(vault):
@@ -354,16 +355,25 @@ def record_containment_breach(vault: Vault, harness: str, version: str | None,
     return entry
 
 
+def _evidence(vault: Vault, output: str | None) -> str | None:
+    """The hash of a run's stdout — the bytes its containment audit read."""
+    folder = core.resolve_within(vault.root, output) if output else None
+    try:
+        return 'sha256:' + hashlib.sha256((folder / 'stdout.txt').read_bytes()).hexdigest() if folder else None
+    except OSError:
+        return None
+
+
 # A breach recorded before records named their run (v6.2.6 and older) is matched to the growth
-# ledger's failed fork audit nearest its time — the record follows that audit within seconds.
+# ledger's failed fork audit that named the same tools — the record follows that audit within seconds.
 _BREACH_MATCH = 600
 
 
-def _audit_failed_at(row: dict, harness: str) -> float | None:
-    """When a growth-ledger run of `harness` failed its containment audit — None for any other row."""
+def _audit_failed_at(row: dict, harness: str, tools: list) -> float | None:
+    """When a growth-ledger run of `harness` failed its containment audit on exactly `tools` — None for any other row."""
     audit = row.get('containment')
     if (row.get('kind') != 'run' or row.get('provider') != harness or not isinstance(audit, dict)
-            or audit.get('ok') is not False or not isinstance(row.get('output'), str)):
+            or audit.get('ok') is not False or audit.get('violations') != tools or not isinstance(row.get('output'), str)):
         return None
     try:
         return datetime.fromisoformat(row['at']).timestamp()
@@ -371,36 +381,51 @@ def _audit_failed_at(row: dict, harness: str) -> float | None:
         return None
 
 
-def _breach_run(vault: Vault, harness: str, entry: dict, rows: list[dict]) -> str | None:
-    """The run folder whose audit recorded `entry` — its `output`, or for an older record the run of this
-    device whose failed containment audit lies nearest its time. None when no such run is here."""
+def _breach_run(harness: str, entry: dict, rows: list[dict]) -> str | None:
+    """The run folder whose audit recorded `entry`: its `output`, or for an older record the one run whose failed
+    audit named the same tools within `_BREACH_MATCH` of it. None or several is no match — another run's evidence
+    never stands in for the one that recorded the breach — and a record without tools (one written over a corrupted
+    state file) has no run."""
     if isinstance(entry.get('output'), str):
         return entry['output']
-    at = entry.get('at')
-    if isinstance(at, bool) or not isinstance(at, (int, float)):
+    at, tools = entry.get('at'), entry.get('tools')
+    if isinstance(at, bool) or not isinstance(at, (int, float)) or not isinstance(tools, list) or not tools:
         return None
-    near = sorted((abs(when - at), row['output']) for row in rows if (when := _audit_failed_at(row, harness)) is not None)
-    return next((out for gap, out in near if gap <= _BREACH_MATCH and (folder := core.resolve_within(vault.root, out))
-                 and (folder / 'stdout.txt').is_file()), None)
+    runs = [row['output'] for row in rows
+            if (when := _audit_failed_at(row, harness, tools)) is not None and abs(when - at) <= _BREACH_MATCH]
+    return runs[0] if len(runs) == 1 else None
+
+
+def _same_evidence(vault: Vault, harness: str, breach: dict, run: str, stdout: Path) -> bool:
+    """Is `stdout` the evidence the breach was recorded on? A record that names its run carries the hash of the
+    bytes then audited. An older one must show its recorded violations again under the rules of its time
+    (v6.2.6: before a run could read its own tool outputs) — a stdout cut short or emptied does not."""
+    if 'output' in breach:
+        return breach.get('evidence') is not None and breach.get('evidence') == _evidence(vault, run)
+    return audit_fork(harness, stdout, legacy=True)['violations'] == breach.get('tools')
 
 
 def rejudge_breach(vault: Vault, harness: str, rows: list[dict]) -> dict | None:
     """The recorded breach of `harness` judged again by this engine's audit against the run it came from
-    (`rows`: the growth ledger). `clear` is true only when that run's stdout now passes; a record whose run
-    is gone, unreadable or never named (a corrupted state file) stays."""
+    (`rows`: the growth ledger). `clear` only when the same evidence passes now (`basis` `clean`). The breach
+    stays when this engine still finds one (`breach`), when the run is not here (`missing`), and when the
+    evidence is not the bytes the breach was recorded on (`changed`) — not finding a violation in what is left
+    is not finding that the violation was a false one."""
     breach = containment_breach(vault, harness)
     if breach is None:
         return None
-    at = breach.get('at')
+    at, tools = breach.get('at'), breach.get('tools')
     verdict = {'at': at if isinstance(at, (int, float)) and not isinstance(at, bool) else None,
-               'tools': [str(t) for t in breach.get('tools') or []] if isinstance(breach.get('tools'), list) else [],
-               'reason': breach['reason'], 'output': None, 'violations': None, 'clear': False}
-    run = _breach_run(vault, harness, breach, rows) if harness in ('claude', 'antigravity') else None
+               'tools': [str(t) for t in tools] if isinstance(tools, list) else [],
+               'reason': breach['reason'], 'output': None, 'violations': None, 'clear': False, 'basis': 'missing'}
+    run = _breach_run(harness, breach, rows) if harness in ('claude', 'antigravity') else None
     folder = core.resolve_within(vault.root, run) if run else None
-    if folder is None or verdict['at'] is None:
+    if folder is None or verdict['at'] is None or not (folder / 'stdout.txt').is_file():
         return verdict
     audit = audit_fork(harness, folder / 'stdout.txt')
-    return {**verdict, 'output': run, 'violations': audit['violations'], 'clear': audit['ok']}
+    basis = ('breach' if not audit['ok'] else
+             'clean' if _same_evidence(vault, harness, breach, run, folder / 'stdout.txt') else 'changed')
+    return {**verdict, 'output': run, 'violations': audit['violations'], 'clear': basis == 'clean', 'basis': basis}
 
 
 def clear_containment_breach(vault: Vault, harness: str, at: float) -> bool:
@@ -513,7 +538,7 @@ def _agy_init_violation(row: dict) -> str | None:
     return None if mode == 'request-review' else f'<permission_mode:{mode}>'
 
 
-def _disallowed_agy_events(output: Path) -> list[str]:
+def _disallowed_agy_events(output: Path, legacy: bool = False) -> list[str]:
     violations: list[str] = []
     saw_init, saw_success, own = False, False, None
     for line in output.read_text(encoding='utf-8', errors='replace').splitlines():
@@ -526,7 +551,8 @@ def _disallowed_agy_events(output: Path) -> list[str]:
         ev = row.get('event')
         if ev == 'init':
             saw_init = True
-            own = row.get('conversation_id')   # 이 실행 자신의 대화 — 그 도구 출력만 읽을 수 있다
+            # 이 실행 자신의 대화 — 그 도구 출력만 읽을 수 있다. v6.2.6까지의 규칙(`legacy`)은 그것도 막았다.
+            own = None if legacy else row.get('conversation_id')
             bad = _agy_init_violation(row)
         elif ev == 'step_update' and isinstance(row.get('step_update'), dict):
             bad = _agy_step_violation(row['step_update'], own)
@@ -542,18 +568,20 @@ def _disallowed_agy_events(output: Path) -> list[str]:
     return violations
 
 
-def audit_antigravity_fork(output: Path) -> dict:
+def audit_antigravity_fork(output: Path, legacy: bool = False) -> dict:
     """Post-hoc containment audit for Antigravity `agy` stream-json: fail closed on any non-OSK tool
     invocation, subagent step, or unexpected permission mode."""
     try:
-        violations = _disallowed_agy_events(output)
+        violations = _disallowed_agy_events(output, legacy)
     except OSError as exc:
         return {'ok': False, 'violations': [f'<unreadable stdout: {type(exc).__name__}>']}
     return {'ok': not violations, 'violations': violations}
 
 
-def audit_fork(harness: str, output: Path) -> dict:
-    return audit_antigravity_fork(output) if harness == 'antigravity' else audit_claude_fork(output)
+def audit_fork(harness: str, output: Path, legacy: bool = False) -> dict:
+    """`legacy` audits with the rules of v6.2.6, before a run could read its own tool outputs (Antigravity) —
+    the rules an older breach record was written under. The Claude audit has not changed."""
+    return audit_antigravity_fork(output, legacy) if harness == 'antigravity' else audit_claude_fork(output)
 
 
 def _disallowed_tool_uses(output: Path) -> list[str]:

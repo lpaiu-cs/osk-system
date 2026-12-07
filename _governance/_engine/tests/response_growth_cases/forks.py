@@ -1300,11 +1300,13 @@ class ForkCases:
                 assert audit(clean) == {'ok': True, 'violations': []}, audit(clean)
                 assert audit(dirty) == audit(anonymous) == {'ok': False, 'violations': ['read_file']}
 
-                # 2. A breach names its run, so a later engine judges the same stdout again (#323 kill switch).
+                # 2. A breach names its run and the hash of the stdout it audited, so a later engine judges the very
+                #    same bytes again (#323 kill switch).
                 worker_preflight.record_containment_breach(VAULT, 'antigravity', None, ['read_file'], 'old engine: read_file',
                                                            output=clean)
                 b = worker_preflight.rejudge_breach(VAULT, 'antigravity', [])
-                assert b['clear'] and b['output'] == clean and b['violations'] == [] and b['tools'] == ['read_file'], b
+                assert b['clear'] and b['basis'] == 'clean' and b['output'] == clean and b['violations'] == [], b
+                assert b['tools'] == ['read_file'], b
                 item = doctor._breach(VAULT, harness.get('antigravity'))
                 assert item['level'] == 'warn' and clean in item['detail'] and item['fix'] == doctor.BREACH_CLEAR, item
                 # `doctor --repair` clears it in its two steps: the plan first, the same run within an hour applies.
@@ -1317,38 +1319,70 @@ class ForkCases:
                 assert worker_preflight.containment_breach(VAULT, 'antigravity') is None
                 assert not worker_preflight.containment_path(VAULT).exists()
 
+                # Evidence that is not the audited bytes never clears: a stdout emptied, or cut to its first row,
+                # after the record shows no violation, and that is not a finding that there was none.
+                stdout = VAULT.root / clean / 'stdout.txt'
+                kept = stdout.read_bytes()
+                first_row = kept.split(chr(10).encode())[0] + chr(10).encode()
+                worker_preflight.record_containment_breach(VAULT, 'antigravity', None, ['run_command'], 'r', output=clean)
+                for damaged in (b'', first_row):
+                    stdout.write_bytes(damaged)
+                    b = worker_preflight.rejudge_breach(VAULT, 'antigravity', [])
+                    assert not b['clear'] and b['basis'] == 'changed' and b['violations'] == [], b
+                    assert doctor._breach(VAULT, harness.get('antigravity'))['fix'] == doctor.BREACH_MANUAL
+                    assert doctor._containment_clears(VAULT) == []
+                stdout.write_bytes(kept)
+                worker_preflight.containment_path(VAULT).unlink()
+
                 # A run this engine still finds in breach stays, and repair leaves it.
                 worker_preflight.record_containment_breach(VAULT, 'antigravity', None, ['read_file'], 'r', output=dirty)
                 b = worker_preflight.rejudge_breach(VAULT, 'antigravity', [])
-                assert not b['clear'] and b['violations'] == ['read_file'] and b['output'] == dirty, b
+                assert not b['clear'] and b['basis'] == 'breach' and b['violations'] == ['read_file'] and b['output'] == dirty, b
                 assert doctor._breach(VAULT, harness.get('antigravity'))['fix'] == doctor.BREACH_STAYS
                 assert doctor._containment_clears(VAULT) == []
                 assert doctor.repair(VAULT)[1] == 0 and worker_preflight.containment_breach(VAULT, 'antigravity') is not None
                 worker_preflight.containment_path(VAULT).unlink()
 
-                # A record from before records named their run is matched to the ledger's failed audit nearest it.
+                # A record from before records named their run (v6.2.6) is matched to the one ledger run whose failed
+                # audit named the same tools near it, and that stdout must show those violations again under the
+                # rules of its time before this engine's rules can clear them.
                 entry = worker_preflight.record_containment_breach(VAULT, 'antigravity', None, ['read_file'], 'timed out')
                 assert 'output' not in json.loads(worker_preflight.containment_path(VAULT).read_text(encoding='utf-8'))['antigravity']
-                def row(output, at, ok=False, provider='antigravity'):
+                def row(output, at, ok=False, provider='antigravity', tools=('read_file',)):
                     return {'kind': 'run', 'provider': provider, 'output': output,
-                            'containment': {'ok': ok, 'violations': [] if ok else ['read_file']},
+                            'containment': {'ok': ok, 'violations': [] if ok else list(tools)},
                             'at': datetime.fromtimestamp(at, timezone.utc).isoformat()}
-                rows = [row(dirty, entry['at'] - 5000), row(clean, entry['at'] - 2), row(dirty, entry['at'] - 1, ok=True),
-                        row(dirty, entry['at'] - 1, provider='claude'), row('../outside', entry['at'])]
-                b = worker_preflight.rejudge_breach(VAULT, 'antigravity', rows)
-                assert b['clear'] and b['output'] == clean, b
-                far = worker_preflight.rejudge_breach(VAULT, 'antigravity', rows[:1])
-                assert not far['clear'] and far['output'] is None, far
+                others = [row(dirty, entry['at'] - 5000), row(dirty, entry['at'] - 1, ok=True),
+                          row(dirty, entry['at'] - 1, provider='claude'), row(dirty, entry['at'] - 1, tools=('run_command',))]
+                matched = others + [row(clean, entry['at'] - 2)]
+                b = worker_preflight.rejudge_breach(VAULT, 'antigravity', matched)
+                assert b['clear'] and b['basis'] == 'clean' and b['output'] == clean, b
+                # None, or more than one, is no match — another run's evidence never stands in for the breach's own.
+                for rows in (others, matched + [row(dirty, entry['at'] + 3)], [row('../outside', entry['at'])]):
+                    b = worker_preflight.rejudge_breach(VAULT, 'antigravity', rows)
+                    assert not b['clear'] and b['basis'] == 'missing' and b['output'] is None, (rows, b)
+                # A stdout that lost the calls it was recorded on does not show the recorded violation again.
+                for name, text in (('r-cut', first_row), ('r-empty', b'')):
+                    cut = run_dir(name, own_out)
+                    (VAULT.root / cut / 'stdout.txt').write_bytes(text)
+                    b = worker_preflight.rejudge_breach(VAULT, 'antigravity', [row(cut, entry['at'] - 2)])
+                    assert not b['clear'] and b['basis'] == 'changed', b
                 # This vault's ledger has no such run: doctor cannot judge it again and leaves re-enabling to the user.
                 assert doctor._breach(VAULT, harness.get('antigravity'))['fix'] == doctor.BREACH_MANUAL
                 assert doctor._containment_clears(VAULT) == []
                 # A clear removes only the breach it judged — one recorded since stays.
                 assert not worker_preflight.clear_containment_breach(VAULT, 'antigravity', entry['at'] + 1)
                 assert worker_preflight.clear_containment_breach(VAULT, 'antigravity', entry['at'])
-                # An unreadable state file blocks every fork harness and is never judged clean.
+                # An unreadable state file blocks every fork harness and is never judged clean. The records written
+                # over it name no tools, so no run is theirs.
                 worker_preflight.containment_path(VAULT).write_text('{broken', encoding='utf-8')
-                b = worker_preflight.rejudge_breach(VAULT, 'antigravity', rows)
+                b = worker_preflight.rejudge_breach(VAULT, 'antigravity', matched)
                 assert not b['clear'] and b['output'] is None, b
+                worker_preflight.record_containment_breach(VAULT, 'antigravity', None, ['run_command'], 'after corruption')
+                stand_in = json.loads(worker_preflight.containment_path(VAULT).read_text(encoding='utf-8'))['claude']
+                assert stand_in['tools'] == [], stand_in
+                b = worker_preflight.rejudge_breach(VAULT, 'claude', [row(clean, stand_in['at'], provider='claude')])
+                assert not b['clear'] and b['basis'] == 'missing', b
                 assert doctor._containment_clears(VAULT) == []
                 worker_preflight.containment_path(VAULT).unlink()
 

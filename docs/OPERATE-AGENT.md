@@ -220,7 +220,8 @@ with the same verdict line:
 
 `doctor --repair` fixes what `검증 근거 절` reports, as far as a machine can.
 In the same two steps it also clears a fork containment record (`fork 봉쇄`)
-whose run the current engine now judges clean (`containment` in the report).
+when the current engine judges the very stdout it was recorded on clean
+(`containment` in the report); a stdout that changed or is gone keeps it.
 The `관측 절 수리` line of `doctor --vault` says how much that is. It is two
 steps, like the update: the first run prints the counts, writes every line's
 before and after to `plan_file` (`.osk/evidence-repair-plan.md`), and exits
