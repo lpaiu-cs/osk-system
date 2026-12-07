@@ -117,6 +117,16 @@ says how to write it instead. Violations that are already in a note do not block
 that note. A coordinate that does not resolve is still saved and reported for review.
 Nothing to migrate.
 
+### v6.2.5
+
+Antigravity background reviews run again on current `agy` CLI. From v6.2.0, an
+Antigravity fork was refused whenever the configured `agy` was newer than the pinned
+`1.5.21`, so every Antigravity conversation fell back to in-session review at turns 9
+and 15. v6.2.3 removed the same bound for Claude Code (#470) but left this one. It is
+gone now. The `1.5.13` floor and the check for the containment flags (`--settings`,
+`--input-format`, `--disable-slash-commands`) stay, as do the session `--settings` deny,
+the `PreToolUse` gate in the isolated folder and the fork tool audit. Nothing to migrate.
+
 ## From v6.0 to v6.1
 
 v6.1.0 cuts what responses and background review spend ([plan and counts](v6.1-milestones.md), Korean). There is

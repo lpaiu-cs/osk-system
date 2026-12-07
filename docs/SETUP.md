@@ -807,7 +807,7 @@ Antigravity(2.0 앱)는 **B 등급**이다 — 시작·입력·종료 훅과 대
      실행해, `osk-system` MCP 13개 도구와 `~/.gemini/antigravity-cli/mcp/osk-system/` 직속 스키마
      파일 외 모든 도구(`run_command`, `write_file`, `search_web`, `invoke_subagent`, 타 MCP 등)를
      실행 전에 차단한다.
-  3. **사후 `stream-json` 감사·판본/모델 게이트**: `agy` 판본(`1.5.13`~`1.5.21`), 필수 플래그
+  3. **사후 `stream-json` 감사·판본/모델 게이트**: `agy` 판본(`1.5.13` 이상 — 상한은 두지 않는다), 필수 플래그
      (`--settings`·`--input-format`·`--disable-slash-commands`), Windows `cmd /c` 경로 안전성,
      원본 전사의 실제 모델 식별자(`valid_source_model`)를 검증한다. 실행 후 `audit_antigravity_fork`가
      비-OSK 도구/서브에이전트 호출이나 예상 밖 `permission_mode`를 감지하면 검토 묶음을 거부하고
