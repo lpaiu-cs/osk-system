@@ -2219,6 +2219,10 @@ class RecheckCases:
                                   'unchanged', 'Only C was judged unchanged.')
             rep2 = rechecks.report(VAULT, graph.Index(VAULT))
             assert [h['node'] for h in rep2['escalated']] == ['B'] and 'claim_pending' not in rep2, rep2
+            # Editing B without explicit rechecked=['A'] must NOT carry completion via C's unchanged claim!
+            assert aid not in rechecks.complete_keys(VAULT, graph.Index(VAULT), idx.locate('B')[0], idx.node(idx.locate('B')[0]).meta)
+            write.update_node(VAULT, 'B', old_text='B relies on A.', new_text='B relies on A (unrelated note).')
+            assert [i['node'] for i in rechecks.candidates(VAULT, graph.Index(VAULT))[0]] == ['B'], 'escalated pair vanished after unrelated edit'
             write.update_node(VAULT, 'B', rechecked=['A'])
             assert not rechecks.report(VAULT, graph.Index(VAULT))
         """)

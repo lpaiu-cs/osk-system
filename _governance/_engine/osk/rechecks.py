@@ -615,11 +615,13 @@ def report(vault: Vault, idx=None, limit: int = 5) -> dict:
     return out
 
 
-def complete_keys(vault: Vault, idx, path: Path, meta: dict) -> dict[str, str]:
+def complete_keys(vault: Vault, idx, path: Path, meta: dict,
+                  *, growth_rows: list[dict] | None = None) -> dict[str, str]:
     """이 노드의 쌍 가운데 지금 점검 완료인 `{대상 키: 승계할 target_state}`.
 
     논지 불변(`claim`)으로만 닫힌 쌍은 원래 점검된 `target_state`를 유지해, 인용 노드 편집 뒤
-    다른 기기의 `changed` 판정이 동기화돼도 보수적 충돌 규칙이 살아 있게 한다."""
+    다른 기기의 `changed` 판정이 동기화돼도 보수적 충돌 규칙이 살아 있게 한다. 현재 두 상태에
+    결속된 `escalated` 보고가 있는 쌍은 논지 불변보다 우선하므로 완료로 치지 않는다."""
     ps = pairs(idx, meta)
     recs, ok = read_ledger(vault) if ps else ([], False)
     if not recs or not ok:
@@ -627,6 +629,7 @@ def complete_keys(vault: Vault, idx, path: Path, meta: dict) -> dict[str, str]:
     latest, claims, lc = _latest(recs, meta["id"]), _claim_graph(recs), {}
     ns = state(path.read_bytes())
     out: dict[str, str] = {}
+    via_claim: list[tuple[dict, str]] = []
     for k, (ts, _ref) in ps.items():
         maxima = latest.get((meta["id"], k), [])
         if _verdict(maxima, ns, ts) is None or _carried(maxima, idx, meta["id"], ns, k, ts, lc):
@@ -635,7 +638,12 @@ def complete_keys(vault: Vault, idx, path: Path, meta: dict) -> dict[str, str]:
         else:
             verdict, rts = _pair_claim(maxima, claims, idx, meta["id"], ns, k, ts, lc)
             if verdict == "unchanged" and rts is not None:
-                out[k] = rts
+                via_claim.append(({"id": meta["id"], "key": k, "node_state": ns, "target_state": ts}, rts))
+    if via_claim:
+        _mark_reports(vault, [item for item, _ in via_claim], idx, lc, growth_rows)
+        for item, rts in via_claim:
+            if "escalated" not in item:
+                out[item["key"]] = rts
     return out
 
 

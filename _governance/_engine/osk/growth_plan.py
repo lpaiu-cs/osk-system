@@ -190,7 +190,7 @@ def recheck_status(vault: Vault, job: dict, idx: graph.Index,
         stored = meta.get("derived-from") or []
         kept = job["target"] in (stored if isinstance(stored, list) else [stored])
         return {"status": "complete", "reason": "basis dangling" if kept else "basis removed"}
-    if job["target_key"] in rechecks.complete_keys(vault, idx, hit[0], meta):
+    if job["target_key"] in rechecks.complete_keys(vault, idx, hit[0], meta, growth_rows=growth_rows):
         return {"status": "complete"}
     open_ = [i for i in rechecks.candidates(vault, idx, growth_rows=growth_rows)[0]
              if i["id"] == job["id"] and i["key"] == job["target_key"]]
