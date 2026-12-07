@@ -512,8 +512,9 @@ def _check_round_prefix(harness: str, kept: list, rounds: list, parsed: dict) ->
 
 
 def _reopen_resumed(s: dict, resumed: list[dict]) -> None:
-    """Register a review repair when an already-reviewed Antigravity turn appends steps
-    after an async wakeup (`SYSTEM_MESSAGE`), keeping prior review history intact (#425)."""
+    """Register a review repair when an already-reviewed Antigravity turn reads differently:
+    it appended steps after an async wakeup (`SYSTEM_MESSAGE`, #425), or the user rewound to
+    it and sent it again (`_apply_reverted`). Prior review history stays intact."""
     if not resumed:
         return
     pending = s.setdefault("repair_pending", {})
@@ -527,7 +528,7 @@ def _reopen_resumed(s: dict, resumed: list[dict]) -> None:
         [s["root"], s["harness"], s["conversation_id"], "resumed", version]).encode("utf-8"))
     s["snapshots"][token] = {"count": s["reviewed_count"], "prompt_count": s["prompt_count"],
                              "repair_refs": ordered}
-    pending[token] = {"reason": "Antigravity turn resumed after review; review the appended steps",
+    pending[token] = {"reason": "Antigravity turn changed after its review (resumed or sent again); review it as it reads now",
                       "refs": ordered, "since": core.now_iso(), "review_count": len(s["reviews"]),
                       "version": version, "corrected": ordered, "targets": [], "resumed": True}
 
@@ -560,17 +561,27 @@ _REVERT_ERROR = {
 
 
 def _apply_reverted(harness: str, s: dict, kept: list, rounds: list, reverted_set: set) -> tuple[list, list, list]:
-    by_id = {r["id"]: r for r in rounds}
-    if len(by_id) != len(rounds):
+    """원본이 되돌린 턴을 추적에서 뺀다 — `(남은 추적, 빠진 자리, 추적 순서로 놓은 라운드)`. 턴은 라운드의
+    신원으로 견준다(`round_identity`, `_check_round_prefix`와 같다): Antigravity의 옛 커서는 `시작:끝`을
+    적었고 지금 판독은 `시작`을 낸다. 날 ID로 견주면 옛 커서의 턴이 모두 사라진 것으로 보인다.
+
+    되돌렸다는 표시가 없는데 사라진 턴은 거부한다. 검토한 턴이 **사라졌으면** 거부한다 — 그 검토가 가리킬
+    턴이 없다. 되돌렸다가 같은 자리에 다시 선 턴은 사라진 것이 아니다: Antigravity는 같은 단계에 입력을
+    다시 보내면 같은 ID로 턴을 다시 연다. 그 턴이 검토한 글 그대로면 아무 일도 없고, 글이 달라졌으면
+    `_track_rounds`가 그 턴만 다시 검토에 올린다(`_reopen_resumed`)."""
+    key = lambda rid: conversation_state.round_identity(harness, rid)
+    live = {key(r["id"]): r for r in rounds}
+    if len(live) != len(rounds):
         raise ValueError("native round identity prefix changed; the review cursor was not moved")
-    gone = [i for i, r in enumerate(kept) if r["id"] not in by_id]
-    if any(kept[i]["id"] not in reverted_set for i in gone):
+    undone = {key(rid) for rid in reverted_set}
+    gone = [i for i, r in enumerate(kept) if key(r["id"]) not in live]
+    if any(key(kept[i]["id"]) not in undone for i in gone):
         raise ValueError("native round identity prefix changed; the review cursor was not moved")
-    if (gone and gone[0] < s["reviewed_count"]) or any(r["id"] in reverted_set for r in kept[:s["reviewed_count"]]):
+    if gone and gone[0] < s["reviewed_count"]:
         raise ValueError(_REVERT_ERROR.get(harness, "Claude rewound past a reviewed turn; the review cursor was not moved"))
-    kept = [r for r in kept if r["id"] in by_id]
-    known = {r["id"] for r in kept}
-    return kept, gone, [by_id[r["id"]] for r in kept] + [r for r in rounds if r["id"] not in known]
+    kept = [r for r in kept if key(r["id"]) in live]
+    known = {key(r["id"]) for r in kept}
+    return kept, gone, [live[key(r["id"])] for r in kept] + [r for r in rounds if key(r["id"]) not in known]
 
 
 def _prune_changed_state(s: dict, tracked: list, changed: list, gone: list) -> None:
