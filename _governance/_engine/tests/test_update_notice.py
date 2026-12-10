@@ -511,5 +511,37 @@ assert 'health' not in M.overview()
 ''')
 
 
+    def test_doctor_warns_when_canonical_workflows_remain_in_personal_vault(self):
+        self.check_case(r'''
+from osk import doctor
+wf_dir = root / '.github' / 'workflows'
+wf_dir.mkdir(parents=True)
+ci_yml = wf_dir / 'ci.yml'
+rel_yml = wf_dir / 'release.yml'
+ci_yml.write_text('name: ci\nrun: python _governance/_engine/tests/test_regression.py\n', encoding='utf-8')
+rel_yml.write_text('name: release\nuses: ./.github/workflows/ci.yml\nfile: release.json\n', encoding='utf-8')
+# Without update history (e.g. canonical checkout), doctor stays quiet.
+assert doctor.canonical_workflows(VAULT) == []
+assert not any(i['check'] == '정본 워크플로' for i in doctor._engine(VAULT, {'runs': {}}))
+# Once this vault has update history (personal instance), doctor warns with removal steps.
+done('v6.2.7', '0')
+assert doctor.canonical_workflows(VAULT) == ['.github/workflows/ci.yml', '.github/workflows/release.yml']
+item = {i['check']: i for i in doctor._engine(VAULT, {'runs': {}})}['정본 워크플로']
+assert item['level'] == 'warn' and 'git rm -r .github/workflows' in item['fix'], item
+# Canonical git origin suppresses the warning.
+subprocess.run(['git', '-C', str(root), 'init', '-q', '-b', 'main'], check=True)
+subprocess.run(['git', '-C', str(root), 'remote', 'add', 'origin', 'https://github.com/lpaiu-cs/osk-system.git'], check=True)
+assert doctor.canonical_workflows(VAULT) == []
+# Personal private remote triggers the warning again.
+subprocess.run(['git', '-C', str(root), 'remote', 'set-url', 'origin', 'https://github.com/someone/my-vault.git'], check=True)
+assert doctor.canonical_workflows(VAULT) == ['.github/workflows/ci.yml', '.github/workflows/release.yml']
+# User's own custom workflow is not flagged.
+ci_yml.write_text('name: my-notes-check\nrun: echo ok\n', encoding='utf-8')
+rel_yml.unlink()
+assert doctor.canonical_workflows(VAULT) == []
+assert not any(i['check'] == '정본 워크플로' for i in doctor._engine(VAULT, {'runs': {}}))
+''')
+
+
 if __name__ == '__main__':
     unittest.main()

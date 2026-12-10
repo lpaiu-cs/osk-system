@@ -13,6 +13,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[3]
 WORKFLOW = ROOT / '.github/workflows/release.yml'
+CI_WORKFLOW = ROOT / '.github/workflows/ci.yml'
 BASH = (Path(os.environ.get('ProgramFiles', 'C:/Program Files')) / 'Git/bin/bash.exe'
         if os.name == 'nt' else shutil.which('bash'))
 SHA = 'a' * 40
@@ -107,6 +108,17 @@ class ReleaseWorkflowTests(unittest.TestCase):
         proc, calls = self.run_publication(release_failure='1')
         self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertEqual(sum(call.startswith('release create ') for call in calls), 1)
+
+
+@unittest.skipUnless(CI_WORKFLOW.exists(), 'canonical ci workflow required')
+class CiWorkflowTests(unittest.TestCase):
+    def test_push_runs_only_on_canonical_repository(self):
+        wf = yaml.load(CI_WORKFLOW.read_text(encoding='utf-8'), Loader=yaml.BaseLoader)
+        plan = wf['jobs']['plan']
+        cond = plan.get('if', '')
+        self.assertIn("github.event_name != 'push'", cond)
+        self.assertIn("github.repository == 'lpaiu-cs/osk-system'", cond)
+        self.assertEqual(wf['jobs']['suite']['needs'], 'plan')
 
 
 if __name__ == '__main__':

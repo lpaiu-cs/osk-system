@@ -31,7 +31,7 @@ from pathlib import Path
 from . import (contract, core, evictions, evidence_migration as em, evidence_orders as eo, evidence_repair as er,
                growth_daily, growth_ledger, health_check, node_checks,
                placement, raw,
-               rechecks, response_growth, scope_memory, search_vectors, validate, conversation_capture,
+               rechecks, response_growth, scope_memory, search_vectors, update_state, validate, conversation_capture,
                worker_preflight)
 from . import harness as adapters
 from .harness import base, runs
@@ -105,6 +105,59 @@ def _probe(prefix) -> tuple[str, str] | None:
     return _PROBED[key]
 
 
+_CANONICAL_WORKFLOW_MARKERS = (
+    (".github/workflows/ci.yml", ("_governance/_engine/tests/test_regression.py",)),
+    (".github/workflows/release.yml", ("uses: ./.github/workflows/ci.yml", "release.json")),
+)
+
+
+def _origin_is_canonical(vault: Vault) -> bool:
+    """이 저장소의 `origin`(fetch·push)이 공개 정본 저장소를 가리키는가."""
+    for args in (("remote", "get-url", "origin"), ("remote", "get-url", "--push", "--all", "origin")):
+        try:
+            r = subprocess.run(["git", "-C", str(vault.root), *args], capture_output=True, text=True,
+                               timeout=10, stdin=subprocess.DEVNULL, creationflags=_NO_WINDOW)
+        except (OSError, subprocess.SubprocessError):
+            return False
+        if r.returncode == 0 and any(update_state.is_canonical(u) for u in r.stdout.splitlines() if u.strip()):
+            return True
+    return False
+
+
+def canonical_workflows(vault: Vault) -> list[str]:
+    """개인 인스턴스에 정본 전용 `.github/workflows/`가 그대로 남아 있으면 그 상대 경로를 돌려준다.
+
+    정본 체크아웃(`origin`이 정본이거나 갱신 이력이 없음)과 사용자가 직접 작성한 커스텀 워크플로는
+    건드리지 않는다."""
+    if not update_state.has_history(vault) or _origin_is_canonical(vault):
+        return []
+    found = []
+    for rel, markers in _CANONICAL_WORKFLOW_MARKERS:
+        p = vault.root / rel
+        if not p.is_file():
+            continue
+        try:
+            text = p.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        if all(m in text for m in markers):
+            found.append(rel)
+    return found
+
+
+def _workflow_items(vault: Vault) -> list[dict]:
+    leftover = canonical_workflows(vault)
+    if not leftover:
+        return []
+    return [_item(
+        "warn", "정본 워크플로",
+        f"정본의 GitHub Actions 워크플로({', '.join(leftover)})가 개인 vault에 남아 있다 — "
+        "main에 push할 때마다 정본 CI가 돌 수 있다",
+        "정본 전용 설비이며 osk.update 대상이 아니다. 개인 vault에서는 "
+        "`git rm -r .github/workflows` 뒤 커밋해 제거한다",
+    )]
+
+
 def _engine(vault: Vault, records: dict) -> list[dict]:
     items = []
     v = sys.version_info
@@ -148,7 +201,7 @@ def _engine(vault: Vault, records: dict) -> list[dict]:
         if key.startswith("unknown/") and isinstance(run, dict):
             items.append(_item("info", "알 수 없는 호스트", f"훅 {key.split('/', 1)[1]}이 {_kst(run.get('at'))}에 "
                                "호스트를 알아보지 못한 채 불렸다 — 훅 입력을 읽지 못했거나 osk가 모르는 호스트다"))
-    return items
+    return items + _workflow_items(vault)
 
 
 def _mcp(vault: Vault, adapter, servers: list[dict]) -> list[dict]:

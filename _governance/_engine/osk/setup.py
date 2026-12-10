@@ -40,7 +40,7 @@ from pathlib import Path
 from . import (core, services, update, response_growth, sync_status, growth_ledger, worker_process, daemon_control,
                update_source, update_state, worker_usage)
 from . import harness as adapters
-from .doctor import engine_dir, venv_python
+from .doctor import canonical_workflows, engine_dir, venv_python
 from .harness import base
 import vault_sync
 from .vault import Vault
@@ -411,9 +411,16 @@ def _sync(vault: Vault, manager, uninstall: bool) -> dict:
     if errors:
         return {"origin": url, "push": pushes, "error": "; ".join(errors)}
     same = vault_sync.targets_match(vault_sync.approved_targets(vault.root), url, pushes)
-    return {"origin": url, "push": pushes,
-            "targets": {"file": str(file), "action": "keep" if same else "record"},
-            "task": services.plan(vault, manager, "sync", services.job(vault, "sync"), False)}
+    out = {"origin": url, "push": pushes,
+           "targets": {"file": str(file), "action": "keep" if same else "record"},
+           "task": services.plan(vault, manager, "sync", services.job(vault, "sync"), False)}
+    leftover = canonical_workflows(vault)
+    if leftover:
+        out["notes"] = [
+            f"정본 전용 워크플로({', '.join(leftover)})가 남아 있다 — main에 push할 때마다 정본 CI가 돌 수 있으므로 "
+            "개인 vault에서는 `git rm -r .github/workflows` 뒤 커밋해 제거한다"
+        ]
+    return out
 
 
 def _release(vault: Vault) -> str:
