@@ -4,6 +4,7 @@
 from __future__ import annotations
 import json, os, shutil, subprocess, sys, tempfile
 from pathlib import Path
+import tarfile, zipfile
 from unittest import mock
 
 from regression.support import check, ENGINE, node_text, ROOT, skip, VAULT, _vault_at
@@ -57,6 +58,102 @@ def test_publish_manifest():
         empty.write_text("# 주석뿐\n", encoding="utf-8")
         check("MAP 없는 매니페스트 거부",
               raises(lambda: publish.parse_manifest(empty)))
+
+
+def test_publish_instance_archive():
+    """인스턴스 배포 아카이브는 `.github/`·대장을 빼고 필수 골격·증빙만 안전하게 담는다."""
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        src = tmp / "canonical"
+        (src / "_governance/_engine/scripts").mkdir(parents=True)
+        shutil.copytree(ENGINE / "osk", src / "_governance/_engine/osk",
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        (src / "_governance/Doc.md").write_text(node_text("260802-arcc-0001", "아카이브 통치 문서"),
+                                                encoding="utf-8")
+        (src / "_governance/_ledger").mkdir()
+        (src / "_governance/_ledger/private.jsonl").write_text("{}\n", encoding="utf-8")
+        (src / "docs").mkdir()
+        (src / "docs/GUIDE.md").write_text("# guide\n", encoding="utf-8")
+        (src / "osk-cli.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+        (src / ".gitignore").write_text(".venv/\n.osk/\n", encoding="utf-8")
+        (src / "LICENSE").write_text("MIT\n", encoding="utf-8")
+        (src / "release.json").write_text('{"version": "v9.9.9", "files": {}}\n', encoding="utf-8")
+        (src / ".github/workflows").mkdir(parents=True)
+        (src / ".github/workflows/ci.yml").write_text("name: ci\n", encoding="utf-8")
+        (src / ".github/workflows/release.yml").write_text("name: release\n", encoding="utf-8")
+        man = src / "_governance/_engine/scripts/publish-manifest.txt"
+        man.write_text(
+            "MAP  _governance/ -> _governance/\n"
+            "MAP  docs/ -> docs/\n"
+            "MAP  osk-cli.sh -> osk-cli.sh\n"
+            "KEEP .github/workflows/ci.yml\n"
+            "KEEP .github/workflows/release.yml\n"
+            "KEEP .gitignore\n"
+            "KEEP LICENSE\n"
+            "KEEP release.json\n"
+            "DENY _ledger/\n"
+            "DENY __pycache__/\n"
+            "SKEL 00_Scope/\n"
+            "SKEL 00_Domain/\n"
+            "SKEL 00_Person/\n",
+            encoding="utf-8",
+        )
+        v = _vault_at(src)
+        tgz = tmp / "out" / "osk-system-v9.9.9.tar.gz"
+        zpath = tmp / "out" / "osk-system-v9.9.9.zip"
+        rep_t = publish.build_archive(v, tgz, manifest=man, require_attestation=True)
+        rep_z = publish.build_archive(v, zpath, manifest=man, require_attestation=True)
+        check("인스턴스 아카이브(.tar.gz·.zip) 생성 성공",
+              rep_t["ok"] and rep_z["ok"] and tgz.is_file() and zpath.is_file(), (rep_t, rep_z))
+        with tarfile.open(tgz, "r:gz") as tf:
+            t_names = sorted(tf.getnames())
+            sh_mode = tf.getmember("osk-cli.sh").mode
+        with zipfile.ZipFile(zpath) as zf:
+            z_names = sorted(zf.namelist())
+        check("tar.gz와 zip의 항목 목록이 같다", t_names == z_names, (len(t_names), len(z_names)))
+        check("인스턴스 아카이브에 .github/와 _ledger/가 전혀 들어가지 않는다",
+              not any(n.startswith(".github/") or "_ledger/" in n for n in t_names), t_names)
+        check("인스턴스 필수 파일(.gitignore·LICENSE·release.json·골격)이 담긴다",
+              {".gitignore", "LICENSE", "release.json", "00_Scope/.gitkeep",
+               "00_Domain/.gitkeep", "00_Person/.gitkeep", "osk-cli.sh"} <= set(t_names), t_names)
+        check("osk-cli.sh는 실행 권한(0755)으로 담긴다", sh_mode == 0o755, oct(sh_mode))
+
+        # 압축을 푼 폴더가 그대로 유효한 vault로 검증을 통과한다.
+        extracted = tmp / "fresh-vault"
+        extracted.mkdir()
+        with tarfile.open(tgz, "r:gz") as tf:
+            if sys.version_info >= (3, 12):
+                tf.extractall(extracted, filter="data")
+            else:
+                tf.extractall(extracted)
+        vrep = validate.run(_vault_at(extracted), cli.published_tools)
+        check("아카이브 해제 직후 검증기가 PASS한다", vrep["verdict"] == "PASS", vrep["fail"])
+
+        # 실패 경계: .github/ MAP, 비밀값, release.json 누락, 미지원 확장자 모두 fail-closed
+        bad_man = tmp / "bad-github.txt"
+        bad_man.write_text("MAP .github/ -> .github/\n", encoding="utf-8")
+        def _err(fn):
+            try:
+                fn()
+                return None
+            except publish.PublishError as exc:
+                return str(exc)
+        e_gh = _err(lambda: publish.build_archive(v, tmp / "bad-gh.zip", manifest=bad_man))
+        check("매니페스트에 .github/가 들어와도 인스턴스 아카이브는 거부한다",
+              e_gh is not None and ".github/" in e_gh and not (tmp / "bad-gh.zip").exists(), e_gh)
+        (src / "docs/leak.txt").write_text('token = "ghp_' + "A" * 36 + '"\n', encoding="utf-8")
+        e_sec = _err(lambda: publish.build_archive(v, tmp / "bad-sec.zip", manifest=man))
+        check("비밀값이 있으면 아카이브를 쓰지 않고 거부한다",
+              e_sec is not None and "비밀값" in e_sec and not (tmp / "bad-sec.zip").exists(), e_sec)
+        (src / "docs/leak.txt").unlink()
+        (src / "release.json").unlink()
+        e_att = _err(lambda: publish.build_archive(v, tmp / "bad-att.zip", manifest=man,
+                                                   require_attestation=True))
+        check("require_attestation 시 release.json 누락을 거부한다",
+              e_att is not None and "release.json" in e_att, e_att)
+        e_ext = _err(lambda: publish.build_archive(v, tmp / "bad.rar", manifest=man))
+        check("미지원 아카이브 확장자를 거부한다",
+              e_ext is not None and "지원하지 않는" in e_ext, e_ext)
 
 
 def test_publish_guards():

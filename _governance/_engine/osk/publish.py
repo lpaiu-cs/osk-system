@@ -28,6 +28,7 @@ cherry-pick하는 방식이었고, 그것은 두 저장소의 **경로가 같다
 from __future__ import annotations
 import argparse, json, os, re, shutil, subprocess, sys, tempfile
 from pathlib import Path
+import gzip, io, tarfile, zipfile
 
 from .core import posix_rel
 from . import secrets, placement
@@ -331,28 +332,131 @@ def run(vault: Vault, public: Path, apply: bool = False, push: bool = False,
     return out
 
 
+INSTANCE_ROOT_FILES = (".gitignore", "LICENSE", "release.json")
+_ARCHIVE_EXECUTABLES = frozenset({"osk-cli.sh"})
+
+
+def collect_instance(vault: Vault, man: dict, root: Path | None = None,
+                     *, require_attestation: bool = False) -> list[tuple[Path, str]]:
+    """신규 개인 vault용 배포 목록 — 매니페스트 MAP + 인스턴스 필수 루트 파일만 담고 `.github/`는 배제한다."""
+    root = vault.root if root is None else root
+    items = collect(vault, man, root)
+    have = {dst for _, dst in items}
+    for name in INSTANCE_ROOT_FILES:
+        p = root / name
+        if p.is_file() and name not in have:
+            items.append((p, name))
+        elif name == "release.json" and require_attestation and name not in have:
+            raise PublishError("인스턴스 아카이브에 비준증빙(release.json)이 없다")
+    items.sort(key=lambda x: x[1])
+    bad = [dst for _, dst in items if dst == ".github" or dst.startswith(".github/")]
+    if bad:
+        raise PublishError(f"인스턴스 아카이브는 정본 전용 경로(.github/)를 담지 않는다: {bad[:5]}")
+    return items
+
+
+def _archive_entries(items: list[tuple[Path, str]], skel: list[str]) -> list[tuple[str, bytes, int]]:
+    rows = [(rel, src.read_bytes(), 0o755 if rel in _ARCHIVE_EXECUTABLES else 0o644)
+            for src, rel in items]
+    seen = {rel for rel, _, _ in rows}
+    for s in skel:
+        marker = s.rstrip("/") + "/.gitkeep"
+        if marker not in seen:
+            rows.append((marker, b"", 0o644))
+            seen.add(marker)
+    return sorted(rows, key=lambda r: r[0])
+
+
+def _write_tar_gz(dest: Path, entries: list[tuple[str, bytes, int]]) -> None:
+    tmp = dest.with_name(dest.name + ".tmp")
+    done = False
+    try:
+        with tmp.open("wb") as raw, gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as gz:
+            with tarfile.open(fileobj=gz, mode="w", format=tarfile.PAX_FORMAT) as tf:
+                for rel, data, mode in entries:
+                    info = tarfile.TarInfo(name=rel)
+                    info.size = len(data)
+                    info.mtime = 0
+                    info.mode = mode
+                    tf.addfile(info, io.BytesIO(data))
+        os.replace(tmp, dest)
+        done = True
+    finally:
+        if not done:
+            tmp.unlink(missing_ok=True)
+
+
+def _write_zip(dest: Path, entries: list[tuple[str, bytes, int]]) -> None:
+    tmp = dest.with_name(dest.name + ".tmp")
+    done = False
+    try:
+        with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for rel, data, mode in entries:
+                info = zipfile.ZipInfo(filename=rel, date_time=(2026, 1, 1, 0, 0, 0))
+                info.compress_type = zipfile.ZIP_DEFLATED
+                info.external_attr = (0o100000 | mode) << 16
+                zf.writestr(info, data)
+        os.replace(tmp, dest)
+        done = True
+    finally:
+        if not done:
+            tmp.unlink(missing_ok=True)
+
+
+def build_archive(vault: Vault, dest: Path, *, root: Path | None = None,
+                  manifest: Path | None = None, require_attestation: bool = False) -> dict:
+    """정본 트리에서 `.github/`과 개발 이력이 빠진 신규 인스턴스 아카이브(`.tar.gz`·`.zip`)를 만든다."""
+    root = vault.root if root is None else root
+    man = parse_manifest(manifest or manifest_path(vault))
+    items = collect_instance(vault, man, root, require_attestation=require_attestation)
+    errs = guard_knowledge(items) + guard_secrets(items)
+    if errs:
+        raise PublishError("인스턴스 아카이브 가드 위반 — 아무것도 쓰지 않았다:\n  "
+                           + "\n  ".join(errs))
+    entries = _archive_entries(items, man["skel"])
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    name = dest.name.lower()
+    if name.endswith((".tar.gz", ".tgz")):
+        _write_tar_gz(dest, entries)
+    elif name.endswith(".zip"):
+        _write_zip(dest, entries)
+    else:
+        raise PublishError(f"지원하지 않는 아카이브 형식이다(.tar.gz 또는 .zip 필요): {dest.name}")
+    return {"ok": True, "archive": str(dest), "files": len(items), "skel": len(man["skel"])}
+
+
 def main(argv=None):
     vault = Vault.open()
     ap = argparse.ArgumentParser(
         prog="osk-publish",
-        description="공개 미러 발행 — 기본은 보고, 쓰기는 --apply, 올리기는 --push")
+        description="공개 미러 발행 또는 인스턴스 배포 아카이브 생성")
     ap.add_argument("--public", default=os.environ.get("OSK_PUBLIC_ROOT"),
                     help="공개 저장소 경로 (또는 OSK_PUBLIC_ROOT)")
+    ap.add_argument("--archive", help="인스턴스 배포 아카이브(.tar.gz 또는 .zip) 생성 경로")
+    ap.add_argument("--require-attestation", action="store_true",
+                    help="아카이브에 release.json이 반드시 있어야 한다")
     ap.add_argument("--apply", action="store_true")
     ap.add_argument("--push", action="store_true")
     ap.add_argument("-m", "--message")
     ap.add_argument("--manifest", help="기본: _engine/scripts/publish-manifest.txt")
     a = ap.parse_args(argv)
+    man = Path(a.manifest) if a.manifest else None
+    if a.archive:
+        try:
+            rep = build_archive(vault, Path(a.archive).resolve(), manifest=man,
+                                require_attestation=a.require_attestation)
+        except PublishError as e:
+            sys.exit(f"[중단] {e}")
+        print(json.dumps(rep, ensure_ascii=False, indent=2))
+        return
     if not a.public:
-        sys.exit("공개 저장소 경로가 필요하다: --public <경로> 또는 OSK_PUBLIC_ROOT")
+        sys.exit("공개 저장소 경로(--public / OSK_PUBLIC_ROOT) 또는 --archive가 필요하다")
     if a.push and not sys.stdin.isatty():
         sys.exit("발행은 바깥으로 나가는 행위다 — 대화형 단말에서만 push한다")
     try:
-        rep = run(vault, Path(a.public).resolve(), a.apply, a.push, a.message,
-                  Path(a.manifest) if a.manifest else None)
+        rep = run(vault, Path(a.public).resolve(), a.apply, a.push, a.message, man)
     except PublishError as e:
         sys.exit(f"[중단] {e}")
-    import json
     print(json.dumps(rep, ensure_ascii=False, indent=2))
 
 

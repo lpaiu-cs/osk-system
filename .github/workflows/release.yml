@@ -41,6 +41,11 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
       - name: 비준증빙을 확인하고 Release를 만든다
         env:
           GH_TOKEN: ${{ github.token }}
@@ -61,10 +66,18 @@ jobs:
             exit 0
           fi
 
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+
           # 브랜치가 움직여도 검증한 커밋의 증빙만 읽는다. 태그는 아직 공개하지 않았다.
           if ! gh api "repos/$REPO/contents/release.json?ref=$COMMIT" --jq '.content' \
-               | base64 -d > release.json; then
+               | base64 -d > "$work/release.json"; then
             echo "::error::$COMMIT 에 release.json이 없다 — 정식 릴리스 커밋이 아니다."
+            exit 1
+          fi
+
+          if [ ! -f release.json ] || ! cmp -s release.json "$work/release.json"; then
+            echo "::error::체크아웃한 release.json이 검증 커밋의 증빙과 다르다 — 중단한다."
             exit 1
           fi
 
@@ -76,8 +89,8 @@ jobs:
             exit 1
           fi
 
-          ver=$(python3 -c 'import json;print(json.load(open("release.json"))["version"])')
-          num=$(python3 -c 'import json;print(len(json.load(open("release.json"))["files"]))')
+          ver=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["version"])' "$work/release.json")
+          num=$(python3 -c 'import json,sys;print(len(json.load(open(sys.argv[1]))["files"]))' "$work/release.json")
 
           if [ "$ver" != "$TAG" ]; then
             echo "::error::증빙의 버전($ver)이 태그($TAG)와 다르다 — 만들지 않는다."
@@ -90,6 +103,7 @@ jobs:
           {
             printf '비준증빙 `release.json` — 파일 %s건의 내용 해시로 이 판본을 고정한다.\n' "$num"
             printf '인스턴스는 증빙과 전수 대조한 것만 적용한다.\n\n'
+            printf '새 개인 vault 설치는 아래 첨부된 인스턴스 배포 아카이브(`osk-system-%s.tar.gz` 또는 `.zip`, 정본 `.github/`·개발 이력 제외)를 내려받아 초기화한다.\n\n' "$TAG"
             printf '첫 적용 요청은 변경집합과 하네스 재시작 필요성을 보여주고 멈춘다. 사용자 명시 재승인 뒤에만 같은 명령을 다시 실행한다.\n\n'
             printf 'v3.20.x에서 처음 전환할 때는 새 릴리스 체크아웃의 엔진을 PYTHONPATH로, 실제 인스턴스를 OSK_VAULT_ROOT로 지정한다. 자세한 절차는 SETUP을 따른다.\n\n'
             printf '```bash\n'
@@ -98,7 +112,7 @@ jobs:
             printf '설치·운용은 [docs/SETUP.md](../blob/%s/docs/SETUP.md)에 있다.\n\n' "$TAG"
             printf '메이저 판을 올릴 때는 [docs/UPGRADING.md](../blob/%s/docs/UPGRADING.md)를 먼저 읽는다.\n\n' "$TAG"
             printf -- '---\n\n%s\n' "$notes"
-          } > notes.md
+          } > "$work/notes.md"
 
           # 기본 토큰으로 발행할 후보는 현재 main과 같아야 한다. main이 움직이면
           # 다른 workflow를 포함할 수 있으므로 새 후보로 전체 검사를 다시 한다.
@@ -108,5 +122,14 @@ jobs:
             exit 1
           fi
 
-          # --target의 정확한 SHA로 태그를 만들면서 정식 Release를 공개한다.
-          gh release create "$TAG" --repo "$REPO" --target "$COMMIT" --title "$TAG" --notes-file notes.md
+          # 정본 전용 `.github/`과 git 이력을 뺀 신규 인스턴스 배포 아카이브를 생성한다.
+          tarball="$work/osk-system-${TAG}.tar.gz"
+          zipball="$work/osk-system-${TAG}.zip"
+          PYTHONPATH=_governance/_engine OSK_VAULT_ROOT="$PWD" python3 -m osk.publish \
+            --archive "$tarball" --require-attestation
+          PYTHONPATH=_governance/_engine OSK_VAULT_ROOT="$PWD" python3 -m osk.publish \
+            --archive "$zipball" --require-attestation
+
+          # --target의 정확한 SHA로 태그를 만들면서 정식 Release와 인스턴스 아카이브를 공개한다.
+          gh release create "$TAG" "$tarball" "$zipball" \
+            --repo "$REPO" --target "$COMMIT" --title "$TAG" --notes-file "$work/notes.md"
