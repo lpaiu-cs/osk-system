@@ -513,7 +513,7 @@ assert 'health' not in M.overview()
 
     def test_doctor_warns_when_canonical_workflows_remain_in_personal_vault(self):
         self.check_case(r'''
-from osk import doctor
+from osk import doctor, setup
 wf_dir = root / '.github' / 'workflows'
 wf_dir.mkdir(parents=True)
 ci_yml = wf_dir / 'ci.yml'
@@ -523,21 +523,35 @@ rel_yml.write_text('name: release\nuses: ./.github/workflows/ci.yml\nfile: relea
 # Without update history (e.g. canonical checkout), doctor stays quiet.
 assert doctor.canonical_workflows(VAULT) == []
 assert not any(i['check'] == '정본 워크플로' for i in doctor._engine(VAULT, {'runs': {}}))
-# Once this vault has update history (personal instance), doctor warns with removal steps.
+# Once this vault has update history (personal instance), doctor warns with targeted git rm.
 done('v6.2.7', '0')
 assert doctor.canonical_workflows(VAULT) == ['.github/workflows/ci.yml', '.github/workflows/release.yml']
 item = {i['check']: i for i in doctor._engine(VAULT, {'runs': {}})}['정본 워크플로']
-assert item['level'] == 'warn' and 'git rm -r .github/workflows' in item['fix'], item
+assert item['level'] == 'warn', item
+assert 'git rm .github/workflows/ci.yml .github/workflows/release.yml' in item['fix'], item
+assert 'git rm -r' not in item['fix'] and '확인한 뒤' in item['fix'], item
 # Canonical git origin suppresses the warning.
 subprocess.run(['git', '-C', str(root), 'init', '-q', '-b', 'main'], check=True)
 subprocess.run(['git', '-C', str(root), 'remote', 'add', 'origin', 'https://github.com/lpaiu-cs/osk-system.git'], check=True)
 assert doctor.canonical_workflows(VAULT) == []
-# Personal private remote triggers the warning again.
+# Personal private remote with coexisting custom workflow targets ONLY the canonical file.
 subprocess.run(['git', '-C', str(root), 'remote', 'set-url', 'origin', 'https://github.com/someone/my-vault.git'], check=True)
-assert doctor.canonical_workflows(VAULT) == ['.github/workflows/ci.yml', '.github/workflows/release.yml']
-# User's own custom workflow is not flagged.
-ci_yml.write_text('name: my-notes-check\nrun: echo ok\n', encoding='utf-8')
 rel_yml.unlink()
+backup_yml = wf_dir / 'backup.yml'
+backup_yml.write_text('name: my-backup\nrun: echo backup\n', encoding='utf-8')
+assert doctor.canonical_workflows(VAULT) == ['.github/workflows/ci.yml']
+item = {i['check']: i for i in doctor._engine(VAULT, {'runs': {}})}['정본 워크플로']
+assert 'git rm .github/workflows/ci.yml`' in item['fix'], item
+assert 'backup.yml' not in item['fix'] and 'git rm -r' not in item['fix'], item
+# setup._sync surfaces the same targeted note when canonical and custom workflows coexist.
+with mock.patch.object(setup, '_sync_checks', return_value=(None, [], [])), \
+     mock.patch.object(setup.services, 'plan', return_value={'action': 'keep'}):
+    sync_plan = setup._sync(VAULT, None, False)
+assert sync_plan.get('notes'), sync_plan
+note = sync_plan['notes'][0]
+assert 'git rm .github/workflows/ci.yml`' in note and 'backup.yml' not in note and 'git rm -r' not in note, note
+# User's own custom workflow alone is not flagged.
+ci_yml.write_text('name: my-notes-check\nrun: echo ok\n', encoding='utf-8')
 assert doctor.canonical_workflows(VAULT) == []
 assert not any(i['check'] == '정본 워크플로' for i in doctor._engine(VAULT, {'runs': {}}))
 ''')

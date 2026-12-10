@@ -145,6 +145,13 @@ def canonical_workflows(vault: Vault) -> list[str]:
     return found
 
 
+def canonical_workflow_fix(leftover: list[str]) -> str:
+    """검출된 정본 워크플로 경로만 제거하도록 안내 문구를 만든다."""
+    targets = " ".join(leftover)
+    return (f"정본 전용 설비이며 osk.update 대상이 아니다. 직접 수정한 내용이 없는지 확인한 뒤 "
+            f"`git rm {targets}` 후 커밋해 제거한다")
+
+
 def _workflow_items(vault: Vault) -> list[dict]:
     leftover = canonical_workflows(vault)
     if not leftover:
@@ -153,8 +160,7 @@ def _workflow_items(vault: Vault) -> list[dict]:
         "warn", "정본 워크플로",
         f"정본의 GitHub Actions 워크플로({', '.join(leftover)})가 개인 vault에 남아 있다 — "
         "main에 push할 때마다 정본 CI가 돌 수 있다",
-        "정본 전용 설비이며 osk.update 대상이 아니다. 개인 vault에서는 "
-        "`git rm -r .github/workflows` 뒤 커밋해 제거한다",
+        canonical_workflow_fix(leftover),
     )]
 
 
