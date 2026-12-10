@@ -26,11 +26,11 @@ cherry-pick하는 방식이었고, 그것은 두 저장소의 **경로가 같다
 서명은 각 인스턴스 사용자의 수용 기록이지 발행·효력의 요건이 아니다.
 """
 from __future__ import annotations
-import argparse, json, os, re, shutil, subprocess, sys, tempfile
+import argparse, hashlib, json, os, re, shutil, subprocess, sys, tempfile
 from pathlib import Path
 
 from .core import posix_rel
-from . import secrets, placement
+from . import layout, placement, secrets
 from .vault import Vault
 
 
@@ -125,20 +125,66 @@ def guard_knowledge(items: list[tuple[Path, str]]) -> list[str]:
     return errs
 
 
+SECRETS_MODULE_DST = "_governance/_engine/osk/secrets.py"
+_SCOPE_ROOTS = frozenset(p + "Scope" for p in layout.PREFIXES)
+_HEX2_RE = re.compile(r"^[0-9a-f]{2}$")
+_HEX62_RE = re.compile(r"^[0-9a-f]{62}$")
+
+# v2.1.0~v6.2.7 정식 릴리스의 `_governance/_engine/osk/secrets.py` 내용 해시(SHA-256).
+# 그 판본들의 POSITIVE/POSITIVE_ATTACHED fixture는 완성 리터럴이라 자기 필터에 적중했고,
+# `_governance` 보호영역 승인본(`_ledger/approved/objects/<2>/<62>`)에 바이트 사본으로 남는다.
+# 이후 판본은 `secrets.py`의 모든 fixture를 문자열 조합으로 써 자기 필터에 적중하지 않으므로
+# 이 집합은 닫혀 있으며 새 릴리스마다 늘리지 않는다(#496·#497).
+KNOWN_SECRETS_FIXTURE_SHA256 = frozenset({
+    "56b57c351b20bedc721990cbc37f5ea6bed9303f812c0fae26f27bc3a26ca173",  # v2.1.0..v3.0.0
+    "0e76b8c0b0362e02a260d75e574ebf90ff9f4a425bf1c9f9d11f7ba813a29f78",  # v3.1.0..v3.9.1
+    "8a0ea6e558a1c8bc6fec47c46f375ed3311d828dab262b80b6b9eea60133c4b2",  # v3.11.0..v3.14.1
+    "258c4415f6903b25f7dd70ab39a7580135b61281312ccdb24bf484b08e433b5a",  # v3.15.0..v3.22.2
+    "ad1ea1c3db37a68010cb1d3148eae1c4027773285397502c1a9004403de2d08a",  # v4.0.0..v4.1.8
+    "c3b3e4151635a174056d84ae0005ca86b47776e83a0d041f005dbc96bd20ed0f",  # v5.0.0..v5.6.0
+    "f1db146069cfa52c6c81c2faf7dfdaf2d41894fb2732a00aba478b3a36d8af96",  # v6.0.0..v6.2.7
+})
+
+
+def _approved_object_hex(dst: str) -> str | None:
+    """`<scope>/Workbench/_ledger/approved/objects/<2hex>/<62hex>`에서 64자리 해시를 꺼낸다."""
+    parts = str(dst).replace("\\", "/").split("/")
+    if (len(parts) == 7
+            and parts[0] in _SCOPE_ROOTS
+            and parts[1:5] == ["Workbench", "_ledger", "approved", "objects"]
+            and _HEX2_RE.fullmatch(parts[5])
+            and _HEX62_RE.fullmatch(parts[6])):
+        return parts[5] + parts[6]
+    return None
+
+
+def _is_exempt_secrets_fixture(dst: str, raw: bytes) -> bool:
+    """구 정식 릴리스의 `osk/secrets.py` 테스트 예제(원본 또는 내용 주소 승인 사본)만 면제한다.
+
+    임의 경로(`other/osk/secrets.py`·일반 문서), 해시 불일치 변조 사본, 미검증 바이트는
+    모두 차단한다(fail-closed)."""
+    rel = str(dst).replace("\\", "/")
+    digest = hashlib.sha256(raw).hexdigest()
+    if digest not in KNOWN_SECRETS_FIXTURE_SHA256:
+        return False
+    if rel == SECRETS_MODULE_DST:
+        return True
+    expected = _approved_object_hex(rel)
+    return expected is not None and digest == expected
+
+
 def guard_secrets(items: list[tuple[Path, str]]) -> list[str]:
     """나가는 전 파일을 훑는다. 보고에는 경로와 패턴 이름만 싣는다 —
     비밀값 자체는 어디에도 적지 않는다(Mechanism §9)."""
     errs = []
     for src, dst in items:
-        if src.name == "secrets.py" and "osk" in src.parts:
-            continue
         try:
-            text = src.read_text(encoding="utf-8", errors="ignore")
+            raw = src.read_bytes()
         except OSError as e:
             errs.append(f"{dst}: 판독 실패 {e}")
             continue
-        _, hits = secrets.filter_text(text)
-        if hits:
+        _, hits = secrets.filter_text(raw.decode("utf-8", errors="ignore"))
+        if hits and not _is_exempt_secrets_fixture(dst, raw):
             errs.append(f"{dst}: 비밀값 패턴 {sorted(set(hits))}")
     return errs
 
