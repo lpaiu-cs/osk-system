@@ -1,0 +1,85 @@
+name: Bug Report
+description: Report a bug in osk-system (engine, MCP server, hooks, or setup)
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! Both English and Korean are welcome.
+        Please do **not** include secrets, tokens, or private vault notes.
+        For documentation typos, use a blank issue or direct PR.
+        For security vulnerabilities, use [Private Vulnerability Reporting](https://github.com/lpaiu-cs/osk-system/security/advisories/new) instead.
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: A clear and concise description of the bug.
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Optional commands, MCP calls, or session actions that trigger the issue.
+      placeholder: |
+        1. Run `...`
+        2. Call `...`
+        3. Observe error
+    validations:
+      required: false
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: Optional description of what you expected to happen instead.
+    validations:
+      required: false
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System
+      options:
+        - Windows
+        - macOS
+        - Linux
+        - Other
+    validations:
+      required: true
+
+  - type: dropdown
+    id: harness
+    attributes:
+      label: Agent Harness
+      options:
+        - Claude Code
+        - Codex
+        - Kiro
+        - Antigravity
+        - Standalone MCP client
+        - CLI only
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: versions
+    attributes:
+      label: osk-system and Python versions
+      description: Optional. Check `release.json` (or `git rev-parse HEAD` on a dev branch) and run `--version` with the Python interpreter used for osk-system.
+      placeholder: "e.g., osk-system v6.2.7 (or commit SHA), Python 3.12.7"
+    validations:
+      required: false
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs or doctor output
+      description: Optional output from `_governance/_engine/scripts/setup.py doctor`, `osk-cli.sh`/`osk-cli.cmd`, or error tracebacks (redact any sensitive paths or data).
+      render: text
+    validations:
+      required: false

@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security Vulnerability (Private Report)
+    url: https://github.com/lpaiu-cs/osk-system/security/advisories/new
+    about: Report security vulnerabilities privately via GitHub Security Advisories instead of a public issue.
