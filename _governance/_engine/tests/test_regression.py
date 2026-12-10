@@ -67,9 +67,10 @@ from regression.write import (
     test_write_session_alias
 )
 from regression.publish import (
-    test_current_version_equivalent_heads, test_fresh_install_protects_governance, test_publish_binds_checked_bytes,
-    test_publish_external_engine_preserves_manifest, test_publish_guards, test_publish_instance_archive,
-    test_publish_manifest,
+    test_current_version_equivalent_heads, test_fresh_install_protects_governance,
+    test_guard_secrets_approved_fixtures, test_publish_binds_checked_bytes,
+    test_publish_external_engine_preserves_manifest, test_publish_guards,
+    test_publish_instance_archive, test_publish_manifest,
     test_publish_preserves_mapped_dot_directories, test_publish_validator_uses_snapshot
 )
 from regression.release_update import test_release_and_update
@@ -153,6 +154,7 @@ if __name__ == "__main__":
                test_dup_stem_write_refused,
                test_sync_pins_main, test_daemon_no_bare_git_spawn,
                test_publish_manifest, test_publish_guards,
+               test_guard_secrets_approved_fixtures,
                test_conflict_candidates,
                test_current_version_equivalent_heads, test_release_and_update,
                test_fresh_install_protects_governance,

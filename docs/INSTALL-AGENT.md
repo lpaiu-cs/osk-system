@@ -42,8 +42,8 @@ every commit, and `--global` makes this the identity of every Git repository on
 this device, which is the normal setup for a user who has none yet. A GitHub
 user who would rather not show their address can give the noreply address from
 GitHub's e-mail settings. A user who wants the identity for osk only gets it
-with `--local` instead, run inside the vault after step 3 and inside each folder
-of step 9.
+with `--local` instead, run inside the vault in step 3 right after `git init`
+(before the first commit) and inside each folder of step 9.
 
 ```bash
 git config --global user.name "<name>"
@@ -100,8 +100,6 @@ mkdir -p <folder>
 curl -fsSL https://github.com/lpaiu-cs/osk-system/releases/download/<tag>/osk-system-<tag>.tar.gz | tar -xz -C <folder>
 cd <folder>
 git init -b main
-git add -A
-git commit -m "chore: initialize osk-system <tag>"
 ```
 
 Windows (PowerShell):
@@ -112,6 +110,21 @@ Expand-Archive osk.zip -DestinationPath <folder>
 Remove-Item osk.zip
 cd <folder>
 git init -b main
+```
+
+If the user chose a repository-local Git identity in step 1 instead of
+`--global`, configure it now — before creating the first commit — so the
+initial commit succeeds without a global identity and records the chosen name
+and e-mail:
+
+```bash
+git config --local user.name "<name>"
+git config --local user.email "<email>"
+```
+
+Then create the initial commit:
+
+```bash
 git add -A
 git commit -m "chore: initialize osk-system <tag>"
 ```
