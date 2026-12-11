@@ -31,6 +31,10 @@
 # 전 셀 행렬의 스무 몫을 그 기기에서 잰 무게로 나눈다(tests/regression/suites.py). 러너마다 따로 세우므로
 # 샤드끼리 임시 자리·스케줄러 작업·mini-vault를 나누지 않는다. 한 샤드라도 실패하면 그 기기가 실패다.
 # 샤드 수는 기기와 호출에 따라 다르다(`plan` 잡).
+#
+# `push`는 정본 저장소(`lpaiu-cs/osk-system`)에서만 돈다 — 예전 설치 안내대로 정본을 clone해
+# 개인 비공개 저장소 `main`으로 push한 vault에서 매번 15개 러너 잡과 임시 릴리스 검사가 돌지
+# 않게 막는다(기여자 포크의 `pull_request`와 정본 `release.yml`의 `workflow_call`은 그대로 돈다).
 
 name: ci
 
@@ -57,6 +61,7 @@ jobs:
   # 기기와 샤드의 표를 만든다 — 샤드 수가 기기마다 달라 고정된 행렬로 적을 수 없다.
   plan:
     name: 샤드 나누기
+    if: github.event_name != 'push' || github.repository == 'lpaiu-cs/osk-system'
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.table.outputs.matrix }}

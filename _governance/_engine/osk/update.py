@@ -40,6 +40,26 @@ from .errors import LedgerDamage
 from .vault import Vault
 
 
+def _attach_workflow_warning(vault: Vault, rep: dict) -> dict:
+    """개인 vault에 정본 전용 워크플로가 남아 있으면 갱신 보고(계획·확인·적용)에 경고를 싣는다."""
+    leftover = update_state.canonical_workflows(vault, require_history=False)
+    if not leftover:
+        return rep
+    fix = update_state.canonical_workflow_fix(leftover)
+    files = ", ".join(leftover)
+    rep["canonical_workflows"] = {
+        "files": leftover,
+        "warning": f"정본의 GitHub Actions 워크플로({files})가 개인 vault에 남아 있다 — main에 push할 때마다 정본 CI가 돌 수 있다",
+        "fix": fix,
+    }
+    if rep.get("applied") and isinstance(rep.get("note"), str):
+        rep["note"] = rep["note"] + f" · 정본 워크플로({files}) 잔존: {fix}"
+    elif rep.get("approval_required") and isinstance(rep.get("instruction"), str):
+        rep["instruction"] = (rep["instruction"]
+                              + f" 이 vault에 정본 워크플로({files})가 남아 있다 — {fix} 이것도 함께 알린다.")
+    return rep
+
+
 def run(vault: Vault, source: str | None = None, ref: str | None = None,
         bundle: str | None = None, apply: bool = False,
         adopt: bool = False) -> dict:
@@ -47,7 +67,7 @@ def run(vault: Vault, source: str | None = None, ref: str | None = None,
     복구한 뒤에야 상태를 판정한다(Mechanism §1-2 7항) — 복구가 판정 뒤에 오면
     half-applied 상태가 drift·adopt 거부로 오판되어 복구에 도달하지 못한다."""
     if not apply:
-        return _run_locked(vault, source, ref, bundle, False, adopt)
+        return _attach_workflow_warning(vault, _run_locked(vault, source, ref, bundle, False, adopt))
     reviewed = None
     # The first attempt must show the plan while the daemon and MCP can stay up.
     # Crash recovery is different: restore the already-authorized pre-image first.
@@ -56,7 +76,7 @@ def run(vault: Vault, source: str | None = None, ref: str | None = None,
         with daemon_control.exclusive(local_lock_path("osk-update-review.lock", vault.root),
                         "다른 업데이트 확인이 진행 중이다 — 잠시 후 재시도한다"):
             if confirmed(vault) != preview["review_id"]:
-                return _request_approval(vault, preview)
+                return _attach_workflow_warning(vault, _request_approval(vault, preview))
             # One retry only; even a failed apply needs fresh consent.
             local_lock_path(CONFIRMATION, vault.root).unlink()
             reviewed = preview["review_id"]
@@ -87,7 +107,7 @@ def run(vault: Vault, source: str | None = None, ref: str | None = None,
             rep["recovered"] = recovered
     if daemon:
         rep["daemon"] = daemon
-    return rep
+    return _attach_workflow_warning(vault, rep)
 
 
 CONFIRMATION = "osk-update-confirmation.json"   # 기기 로컬 확인표 {review_id, at}
