@@ -6,6 +6,7 @@ from __future__ import annotations
 import json, os, re, subprocess
 from pathlib import Path
 from .core import causal_maxima, ledger_read
+from .errors import LedgerDamage
 from .vault import Vault
 
 
@@ -42,10 +43,9 @@ class UpdateError(RuntimeError):
 
 
 _NO_WINDOW = 0x08000000 if os.name == "nt" else 0
-_CANONICAL_WORKFLOW_MARKERS = (
-    (".github/workflows/ci.yml", ("_governance/_engine/tests/test_regression.py",)),
-    (".github/workflows/release.yml", ("uses: ./.github/workflows/ci.yml", "release.json")),
-)
+_CANONICAL_CI_PATH = ".github/workflows/ci.yml"
+_CANONICAL_CI_MARKER = "_governance/_engine/tests/test_regression.py"
+_CANONICAL_CI_GUARD = "github.repository == 'lpaiu-cs/osk-system'"
 
 
 def _origin_is_canonical(root: Path) -> bool:
@@ -61,40 +61,30 @@ def _origin_is_canonical(root: Path) -> bool:
     return False
 
 
-def has_canonical_ci(root: Path) -> bool:
-    """개인 vault에 `push`로 실행되는 정본 `.github/workflows/ci.yml`이 남아 있는가."""
-    rel, markers = _CANONICAL_WORKFLOW_MARKERS[0]
-    p = root / rel
+def canonical_workflows(vault: Vault, *, require_history: bool = True) -> list[str]:
+    """개인 인스턴스에 저장소 가드 없는 정본 `.github/workflows/ci.yml`이 남아 있으면 그 경로를 돌려준다.
+
+    파일 존재와 시그니처를 먼저 확인해 워크플로가 없는 일반 vault에서는 git을 띄우지 않는다.
+    정본 체크아웃(`origin`이 정본이거나 갱신 이력이 없음), `push`로 실행되지 않는 `release.yml`,
+    저장소 가드가 이미 들어간 `ci.yml`, 사용자 커스텀 워크플로, 손상된 갱신 저널은 모두 안전하게 건너뛴다."""
+    p = vault.root / _CANONICAL_CI_PATH
     if not p.is_file():
-        return False
+        return []
     try:
         text = p.read_text(encoding="utf-8", errors="ignore")
     except OSError:
-        return False
-    return all(m in text for m in markers) and not _origin_is_canonical(root)
-
-
-def canonical_workflows(vault: Vault, *, require_history: bool = True) -> list[str]:
-    """개인 인스턴스에 정본 전용 `.github/workflows/`가 남아 있으면 그 상대 경로를 돌려준다.
-
-    파일 존재와 시그니처를 먼저 확인해 워크플로가 없는 일반 vault에서는 git을 띄우지 않는다.
-    정본 체크아웃(`origin`이 정본이거나 갱신 이력이 없음)과 사용자 커스텀 워크플로는 건드리지 않는다."""
-    found = []
-    for rel, markers in _CANONICAL_WORKFLOW_MARKERS:
-        p = vault.root / rel
-        if not p.is_file():
-            continue
+        return []
+    if _CANONICAL_CI_MARKER not in text or _CANONICAL_CI_GUARD in text:
+        return []
+    if require_history:
         try:
-            text = p.read_text(encoding="utf-8", errors="ignore")
-        except OSError:
-            continue
-        if all(m in text for m in markers):
-            found.append(rel)
-    if not found:
+            if not has_history(vault):
+                return []
+        except (OSError, LedgerDamage):
+            return []
+    if _origin_is_canonical(vault.root):
         return []
-    if (require_history and not has_history(vault)) or _origin_is_canonical(vault.root):
-        return []
-    return found
+    return [_CANONICAL_CI_PATH]
 
 
 def canonical_workflow_fix(leftover: list[str]) -> str:

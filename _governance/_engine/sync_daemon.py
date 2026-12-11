@@ -160,12 +160,6 @@ def _keep_local(root: Path) -> None:
         vault_sync.run_git(root, ["rm", "-r", "--cached", "--quiet", "--", ".osk"], 60)
 
 
-def _commit_message(root: Path) -> str:
-    """주기 백업 커밋 메시지 — 정본 `ci.yml`이 남아 있는 기존 vault에서만 `[skip ci]`로 과금을 막는다."""
-    base = f"sync: {datetime.now():%Y-%m-%d %H:%M:%S} (daemon)"
-    return f"{base} [skip ci]" if update_state.has_canonical_ci(root) else base
-
-
 def _once_locked(root: Path, fetched: tuple[str, str | None] | None) -> tuple[str, str | None]:
     # 동기화 대상은 main 고정이다. HEAD를 따라가면 어떤 세션이 잠깐 다른
     # 브랜치를 checkout해 둔 사이에 그 브랜치가 정본인 양 커밋·push된다.
@@ -189,7 +183,7 @@ def _once_locked(root: Path, fetched: tuple[str, str | None] | None) -> tuple[st
         _keep_local(root)
     except OSError as e:
         print(f"sync: .osk/를 로컬로 두지 못했다 — {e}", file=sys.stderr)
-    msg = _commit_message(root)
+    msg = f"sync: {datetime.now():%Y-%m-%d %H:%M:%S} (daemon)"
     ok, st, detail = vault_sync.commit_local(root, msg)
     if st != "ok":
         return f"commit 실패: {st} {detail}", None

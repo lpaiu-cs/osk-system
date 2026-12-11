@@ -523,20 +523,27 @@ rel_yml.write_text('name: release\nuses: ./.github/workflows/ci.yml\nfile: relea
 # Without update history (e.g. canonical checkout), doctor stays quiet.
 assert doctor.canonical_workflows(VAULT) == []
 assert not any(i['check'] == '정본 워크플로' for i in doctor._engine(VAULT, {'runs': {}}))
-# Once this vault has update history (personal instance), doctor warns with targeted git rm.
+# Once this vault has update history (personal instance), only push-triggered ci.yml is flagged (never workflow_dispatch release.yml).
 done('v6.2.7', '0')
-assert doctor.canonical_workflows(VAULT) == ['.github/workflows/ci.yml', '.github/workflows/release.yml']
+assert doctor.canonical_workflows(VAULT) == ['.github/workflows/ci.yml']
 item = {i['check']: i for i in doctor._engine(VAULT, {'runs': {}})}['정본 워크플로']
 assert item['level'] == 'warn', item
-assert 'git rm .github/workflows/ci.yml .github/workflows/release.yml' in item['fix'], item
-assert 'git rm -r' not in item['fix'] and '확인한 뒤' in item['fix'], item
+assert 'git rm .github/workflows/ci.yml`' in item['fix'], item
+assert 'release.yml' not in item['fix'] and 'git rm -r' not in item['fix'] and '확인한 뒤' in item['fix'], item
+# Already-guarded canonical ci.yml does not run on personal push and stays quiet.
+ci_yml.write_text(
+    "name: ci\nif: github.event_name != 'push' || github.repository == 'lpaiu-cs/osk-system'\n"
+    "run: python _governance/_engine/tests/test_regression.py\n",
+    encoding='utf-8',
+)
+assert doctor.canonical_workflows(VAULT) == []
+ci_yml.write_text('name: ci\nrun: python _governance/_engine/tests/test_regression.py\n', encoding='utf-8')
 # Canonical git origin suppresses the warning.
 subprocess.run(['git', '-C', str(root), 'init', '-q', '-b', 'main'], check=True)
 subprocess.run(['git', '-C', str(root), 'remote', 'add', 'origin', 'https://github.com/lpaiu-cs/osk-system.git'], check=True)
 assert doctor.canonical_workflows(VAULT) == []
-# Personal private remote with coexisting custom workflow targets ONLY the canonical file.
+# Personal private remote with coexisting custom workflow targets ONLY ci.yml.
 subprocess.run(['git', '-C', str(root), 'remote', 'set-url', 'origin', 'https://github.com/someone/my-vault.git'], check=True)
-rel_yml.unlink()
 backup_yml = wf_dir / 'backup.yml'
 backup_yml.write_text('name: my-backup\nrun: echo backup\n', encoding='utf-8')
 assert doctor.canonical_workflows(VAULT) == ['.github/workflows/ci.yml']
@@ -550,7 +557,15 @@ with mock.patch.object(setup, '_sync_checks', return_value=(None, [], [])), \
 assert sync_plan.get('notes'), sync_plan
 note = sync_plan['notes'][0]
 assert 'git rm .github/workflows/ci.yml`' in note and 'backup.yml' not in note and 'git rm -r' not in note, note
-# User's own custom workflow alone is not flagged.
+# Damaged update.jsonl never crashes doctor or setup.
+with update_state.journal_path(VAULT).open('a', encoding='utf-8') as f:
+    f.write('{"kind": "done", "broken\n')
+assert doctor.canonical_workflows(VAULT) == []
+eng_items = doctor._engine(VAULT, {'runs': {}})
+assert any(i['check'] == 'Python' for i in eng_items), eng_items
+# release.yml alone or user's own custom workflow is never flagged.
+update_state.journal_path(VAULT).unlink()
+done('v6.2.7', '0')
 ci_yml.write_text('name: my-notes-check\nrun: echo ok\n', encoding='utf-8')
 assert doctor.canonical_workflows(VAULT) == []
 assert not any(i['check'] == '정본 워크플로' for i in doctor._engine(VAULT, {'runs': {}}))
@@ -600,6 +615,7 @@ assert '[osk 정본 워크플로 잔존 — .github/workflows/ci.yml]' in a_msg,
 assert '사용자에게 한 줄로 전한다' in a_msg and 'git rm .github/workflows/ci.yml`' in a_msg and 'backup.yml' not in a_msg, a_msg
 
 ci_yml.unlink()
+(wf_dir / 'release.yml').write_text('name: release\nuses: ./.github/workflows/ci.yml\nfile: release.json\n', encoding='utf-8')
 quiet_c = start_claude('wf-claude-2')
 assert '[osk 정본 워크플로 잔존' not in quiet_c['hookSpecificOutput']['additionalContext'], quiet_c
 assert '정본 GitHub Actions 워크플로' not in quiet_c.get('systemMessage', ''), quiet_c

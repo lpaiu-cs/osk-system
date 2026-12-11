@@ -659,8 +659,8 @@ def local_only():
     print('local-only vault: PASS (no origin, non-origin remote, public canonical, unconfirmed and changed targets)')
 
 
-def daemon_skip_ci_boundary():
-    """Attach [skip ci] to daemon commits only while leftover canonical ci.yml exists in a personal vault."""
+def daemon_does_not_skip_custom_workflows():
+    """Daemon commits never attach [skip ci], even when canonical ci.yml and custom workflows coexist."""
     with tempfile.TemporaryDirectory() as td:
         root = Path(td) / 'vault'
         root.mkdir()
@@ -683,28 +683,15 @@ def daemon_skip_ci_boundary():
         git('add', '-A')
         git('commit', '-qm', 'base')
 
-        # Clean personal vault and custom-workflow-only vault never get [skip ci].
-        (root / 'note.txt').write_text('no-workflows')
-        assert sync.once(root) == 'ok (로컬 커밋만 — 원격 없음)'
-        assert '[skip ci]' not in git('log', '-1', '--pretty=%s')
-
         wf_dir = root / '.github' / 'workflows'
         wf_dir.mkdir(parents=True)
         (wf_dir / 'backup.yml').write_text('name: my-backup\nrun: echo ok\n', encoding='utf-8')
+        (wf_dir / 'ci.yml').write_text('name: ci\nrun: python _governance/_engine/tests/test_regression.py\n',
+                                       encoding='utf-8')
         assert sync.once(root) == 'ok (로컬 커밋만 — 원격 없음)'
-        assert '[skip ci]' not in git('log', '-1', '--pretty=%s')
-
-        # Leftover canonical ci.yml triggers [skip ci] immediately to block unintended Actions charges.
-        ci_yml = wf_dir / 'ci.yml'
-        ci_yml.write_text('name: ci\nrun: python _governance/_engine/tests/test_regression.py\n', encoding='utf-8')
-        assert sync.once(root) == 'ok (로컬 커밋만 — 원격 없음)'
-        assert '[skip ci]' in git('log', '-1', '--pretty=%s')
-
-        # Removing canonical ci.yml restores normal CI triggering for custom workflows.
-        ci_yml.unlink()
-        assert sync.once(root) == 'ok (로컬 커밋만 — 원격 없음)'
-        assert '[skip ci]' not in git('log', '-1', '--pretty=%s')
-    print('daemon [skip ci] boundary: PASS (clean, custom-only, leftover canonical ci, after removal)')
+        subject = git('log', '-1', '--pretty=%s')
+        assert '[skip ci]' not in subject, subject
+    print('daemon commit message: PASS (never attaches [skip ci] over user workflows)')
 
 
 if __name__ == '__main__':
@@ -713,4 +700,4 @@ if __name__ == '__main__':
     receiving_device()
     untrack_ahead_remote()
     local_only()
-    daemon_skip_ci_boundary()
+    daemon_does_not_skip_custom_workflows()
