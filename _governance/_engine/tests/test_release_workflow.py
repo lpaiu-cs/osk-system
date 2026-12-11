@@ -1,6 +1,7 @@
 """Exercise the publication shell with a local gh stand-in; never contact GitHub."""
 from pathlib import Path
 import base64
+import hashlib
 import json
 import os
 import shutil
@@ -23,7 +24,14 @@ STUB = r'''
 gh() {
   printf '%s\n' "$*" >> "$CALLS"
   case "$*" in
-    "release view "*) return 1 ;;
+    *"/releases?per_page=100"*)
+      if [ "${RELEASE_LOOKUP_FAILURE:-0}" = 1 ]; then
+        printf 'gh: Service Unavailable (HTTP 503)\n' >&2
+        return 1
+      fi
+      if [ -n "${EXISTING_RELEASE:-}" ]; then
+        printf '%s\n' "$EXISTING_RELEASE"
+      fi ;;
     *"contents/release.json?ref="*) printf '%s' "$ATTESTATION" ;;
     *"git/matching-refs/"*)
       if [ "$REF_FAILURE" = 1 ]; then return 1; fi
@@ -32,7 +40,7 @@ gh() {
     *"git/ref/heads/main"*)
       if [ "$MAIN_FAILURE" = 1 ]; then return 1; fi
       printf '%s' "$MAIN_SHA" ;;
-    "release create "*)
+    "release create "*|"release upload "*)
       if [ -n "${SAVE_ASSETS:-}" ]; then
         mkdir -p "$SAVE_ASSETS"
         for arg in "$@"; do
@@ -41,7 +49,11 @@ gh() {
           esac
         done
       fi
-      return "$RELEASE_FAILURE" ;;
+      case "$*" in
+        "release create "*) return "$RELEASE_FAILURE" ;;
+        "release upload "*) return "${UPLOAD_FAILURE:-0}" ;;
+      esac ;;
+    "release edit "*) return "${EDIT_FAILURE:-0}" ;;
     *) printf 'Unexpected gh call\n' >&2; return 1 ;;
   esac
 }
@@ -55,7 +67,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.steps = self.workflow['jobs']['mirror']['steps']
         self.step = next(step for step in self.steps if 'run' in step)
 
-    def _stage_checkout(self, dest: Path, att_bytes: bytes):
+    def _stage_checkout(self, dest: Path, version: str, checkout_att_bytes: bytes | None = None) -> bytes:
         (dest / '_governance/_engine/scripts').mkdir(parents=True)
         shutil.copytree(ROOT / '_governance/_engine/osk', dest / '_governance/_engine/osk',
                         ignore=shutil.ignore_patterns('__pycache__'))
@@ -83,23 +95,36 @@ class ReleaseWorkflowTests(unittest.TestCase):
         (dest / '.github/workflows').mkdir(parents=True)
         (dest / '.github/workflows/ci.yml').write_text('name: ci\n', encoding='utf-8')
         (dest / '.github/workflows/release.yml').write_text('name: release\n', encoding='utf-8')
-        (dest / 'release.json').write_bytes(att_bytes)
+        files = {}
+        for p in sorted(dest.rglob('*')):
+            if p.is_file():
+                rel = p.relative_to(dest).as_posix()
+                files[rel] = 'sha256:' + hashlib.sha256(p.read_bytes()).hexdigest()
+        att_bytes = json.dumps({'version': version, 'files': files}).encode()
+        (dest / 'release.json').write_bytes(att_bytes if checkout_att_bytes is None else checkout_att_bytes)
+        return att_bytes
 
     def run_publication(self, *, tag='v4.0.0', version='v4.0.0', existing='', ref_failure='0',
-                        release_failure='0', main_sha=SHA, main_failure='0',
-                        checkout_att_bytes: bytes | None = None):
+                        release_lookup_failure='0',
+                        release_failure='0', upload_failure='0', edit_failure='0',
+                        main_sha=SHA, main_failure='0',
+                        checkout_att_bytes: bytes | None = None,
+                        existing_release: dict | str | None = None):
         with tempfile.TemporaryDirectory(prefix='osk-release-workflow-') as td:
             path = Path(td)
             checkout = path / 'checkout'
             assets = path / 'assets'
-            att_bytes = json.dumps({'version': version, 'files': {}}).encode()
-            self._stage_checkout(checkout, att_bytes if checkout_att_bytes is None else checkout_att_bytes)
+            att_bytes = self._stage_checkout(checkout, version, checkout_att_bytes)
             script, calls = path / 'publish.sh', path / 'calls.txt'
             script.write_text(STUB + self.step['run'], encoding='utf-8', newline='\n')
             env = dict(os.environ, TAG=tag, COMMIT=SHA, REPO='fixture/repo',
                        CALLS=calls.as_posix(), SAVE_ASSETS=assets.as_posix(),
                        EXISTING=existing, REF_FAILURE=ref_failure,
-                       RELEASE_FAILURE=release_failure, MAIN_SHA=main_sha, MAIN_FAILURE=main_failure,
+                       RELEASE_LOOKUP_FAILURE=release_lookup_failure,
+                       RELEASE_FAILURE=release_failure, UPLOAD_FAILURE=upload_failure,
+                       EDIT_FAILURE=edit_failure, MAIN_SHA=main_sha, MAIN_FAILURE=main_failure,
+                       EXISTING_RELEASE=(existing_release if isinstance(existing_release, str)
+                                         else (json.dumps(existing_release) if existing_release is not None else '')),
                        ATTESTATION=base64.b64encode(att_bytes).decode())
             # The workflow uses python3; point the shell at this test's interpreter.
             wrapper = path / 'python3'
@@ -132,11 +157,13 @@ class ReleaseWorkflowTests(unittest.TestCase):
         proc, calls, members = self.run_publication()
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertTrue(any('release.json?ref=' + SHA in call for call in calls))
-        self.assertIn('--target ' + SHA, calls[-1])
-        self.assertTrue(calls[-1].startswith('release create v4.0.0 '))
-        self.assertIn('osk-system-v4.0.0.tar.gz', calls[-1])
-        self.assertIn('osk-system-v4.0.0.zip', calls[-1])
-        self.assertNotIn('--prerelease', calls[-1])
+        create_call = next(c for c in calls if c.startswith('release create v4.0.0 '))
+        self.assertIn('--draft', create_call)
+        self.assertIn('--target ' + SHA, create_call)
+        self.assertIn('osk-system-v4.0.0.tar.gz', create_call)
+        self.assertIn('osk-system-v4.0.0.zip', create_call)
+        self.assertNotIn('--prerelease', create_call)
+        self.assertEqual(calls[-1], 'release edit v4.0.0 --repo fixture/repo --draft=false')
         self.assertEqual(sorted(members), ['osk-system-v4.0.0.tar.gz', 'osk-system-v4.0.0.zip'])
         for name, names in members.items():
             self.assertFalse(any(n.startswith('.github/') for n in names), (name, names))
@@ -144,18 +171,86 @@ class ReleaseWorkflowTests(unittest.TestCase):
                 self.assertIn(required, names, (name, required))
 
     def test_failed_preconditions_do_not_publish(self):
+        dup_draft = json.dumps({'draft': True, 'target_commitish': SHA, 'assets': []})
         for changes in ({'existing': 'b' * 40}, {'ref_failure': '1'},
+                        {'release_lookup_failure': '1'},
+                        {'release_lookup_failure': '1',
+                         'existing_release': {'draft': True, 'target_commitish': SHA, 'assets': []}},
                         {'version': 'v3.22.2'}, {'tag': 'v4.0.0-rc.1'},
-                        {'checkout_att_bytes': b'{"version":"v4.0.0","files":{"x":"y"}}'}):
+                        {'checkout_att_bytes': b'{"version":"v4.0.0","files":{"x":"y"}}'},
+                        {'existing_release': {'draft': True, 'target_commitish': 'b' * 40, 'assets': []}},
+                        {'existing_release': dup_draft + '\n' + dup_draft},
+                        {'existing_release': '{}'},
+                        {'existing_release': '{broken-json'}):
             with self.subTest(changes=changes):
                 proc, calls, _ = self.run_publication(**changes)
                 self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                self.assertFalse(any(call.startswith('release create ') for call in calls), calls)
+                self.assertFalse(any(call.startswith(('release create ', 'release upload ', 'release edit '))
+                                     for call in calls), calls)
 
     def test_retry_with_the_same_tag_commit_can_finish(self):
         proc, calls, _ = self.run_publication(existing=SHA)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn('--target ' + SHA, calls[-1])
+        create_call = next(c for c in calls if c.startswith('release create v4.0.0 '))
+        self.assertIn('--target ' + SHA, create_call)
+        self.assertEqual(calls[-1], 'release edit v4.0.0 --repo fixture/repo --draft=false')
+
+    def test_retry_resumes_incomplete_draft_or_missing_assets_and_skips_complete_release(self):
+        good_tar = {'name': 'osk-system-v4.0.0.tar.gz', 'state': 'uploaded', 'size': 4096}
+        good_zip = {'name': 'osk-system-v4.0.0.zip', 'state': 'uploaded', 'size': 4096}
+        starter_zip = {'name': 'osk-system-v4.0.0.zip', 'state': 'starter', 'size': 0}
+
+        # 1) Draft left behind with one uploaded asset: upload ONLY the missing zip, then publish.
+        proc, calls, members = self.run_publication(
+            existing_release={'draft': True, 'target_commitish': SHA, 'assets': [good_tar]})
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertFalse(any(c.startswith('release create ') for c in calls), calls)
+        upload = next(c for c in calls if c.startswith('release upload v4.0.0 '))
+        self.assertIn('osk-system-v4.0.0.zip', upload)
+        self.assertNotIn('osk-system-v4.0.0.tar.gz', upload)
+        self.assertIn('--clobber', upload)
+        self.assertEqual(calls[-1], 'release edit v4.0.0 --repo fixture/repo --draft=false')
+        self.assertEqual(sorted(members), ['osk-system-v4.0.0.zip'])
+
+        # 2) Published release with target_commitish='main' (branch name) while real tag matches SHA,
+        #    and zip stuck in 'starter' state (size 0): must NOT skip as done, must upload ONLY zip.
+        proc, calls, members = self.run_publication(
+            existing=SHA,
+            existing_release={'draft': False, 'target_commitish': 'main',
+                              'assets': [good_tar, starter_zip]})
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        upload = next(c for c in calls if c.startswith('release upload v4.0.0 '))
+        self.assertIn('osk-system-v4.0.0.zip', upload)
+        self.assertNotIn('osk-system-v4.0.0.tar.gz', upload)
+        self.assertFalse(any(c.startswith(('release create ', 'release edit ')) for c in calls), calls)
+        self.assertEqual(sorted(members), ['osk-system-v4.0.0.zip'])
+
+        # 3) If uploading the missing zip fails on a published release, the already-uploaded tar.gz
+        #    is never passed to --clobber so it cannot be deleted mid-recovery.
+        proc, calls, _ = self.run_publication(
+            existing=SHA, upload_failure='1',
+            existing_release={'draft': False, 'target_commitish': 'main', 'assets': [good_tar]})
+        self.assertNotEqual(proc.returncode, 0)
+        upload = next(c for c in calls if c.startswith('release upload v4.0.0 '))
+        self.assertIn('osk-system-v4.0.0.zip', upload)
+        self.assertNotIn('osk-system-v4.0.0.tar.gz', upload)
+
+        # 4) Published release with both assets uploaded and non-empty: exit 0 untouched.
+        proc, calls, members = self.run_publication(
+            existing=SHA,
+            existing_release={'draft': False, 'target_commitish': 'main',
+                              'assets': [good_tar, good_zip]})
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(len(calls), 1, calls)
+        self.assertEqual(members, {})
+
+        # 5) Published release whose tag does not exist refuses recovery (fail-closed).
+        proc, calls, _ = self.run_publication(
+            existing='',
+            existing_release={'draft': False, 'target_commitish': SHA, 'assets': [good_tar]})
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertFalse(any(c.startswith(('release create ', 'release upload ', 'release edit '))
+                             for c in calls), calls)
 
     def test_builtin_token_has_write_permission_only_for_publication(self):
         self.assertEqual(self.step['env']['GH_TOKEN'], '${{ github.token }}')
@@ -168,12 +263,14 @@ class ReleaseWorkflowTests(unittest.TestCase):
             with self.subTest(changes=changes):
                 proc, calls, _ = self.run_publication(**changes)
                 self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                self.assertFalse(any(call.startswith('release create ') for call in calls), calls)
+                self.assertFalse(any(call.startswith(('release create ', 'release upload ', 'release edit '))
+                                     for call in calls), calls)
 
     def test_publication_api_failure_is_not_reported_as_success(self):
         proc, calls, _ = self.run_publication(release_failure='1')
         self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertEqual(sum(call.startswith('release create ') for call in calls), 1)
+        self.assertFalse(any(call.startswith('release edit ') for call in calls), calls)
 
 
 @unittest.skipUnless(CI_WORKFLOW.exists(), 'canonical ci workflow required')

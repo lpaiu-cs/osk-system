@@ -128,8 +128,6 @@ def guard_knowledge(items: list[tuple[Path, str]]) -> list[str]:
 
 SECRETS_MODULE_DST = "_governance/_engine/osk/secrets.py"
 _SCOPE_ROOTS = frozenset(p + "Scope" for p in layout.PREFIXES)
-_HEX2_RE = re.compile(r"^[0-9a-f]{2}$")
-_HEX62_RE = re.compile(r"^[0-9a-f]{62}$")
 
 # v2.1.0~v6.2.7 정식 릴리스의 `_governance/_engine/osk/secrets.py` 내용 해시(SHA-256).
 # 그 판본들의 POSITIVE/POSITIVE_ATTACHED fixture는 완성 리터럴이라 자기 필터에 적중했고,
@@ -147,18 +145,6 @@ KNOWN_SECRETS_FIXTURE_SHA256 = frozenset({
 })
 
 
-def _approved_object_hex(dst: str) -> str | None:
-    """`<scope>/Workbench/_ledger/approved/objects/<2hex>/<62hex>`에서 64자리 해시를 꺼낸다."""
-    parts = str(dst).replace("\\", "/").split("/")
-    if (len(parts) == 7
-            and parts[0] in _SCOPE_ROOTS
-            and parts[1:5] == ["Workbench", "_ledger", "approved", "objects"]
-            and _HEX2_RE.fullmatch(parts[5])
-            and _HEX62_RE.fullmatch(parts[6])):
-        return parts[5] + parts[6]
-    return None
-
-
 def _is_exempt_secrets_fixture(dst: str, raw: bytes) -> bool:
     """구 정식 릴리스의 `osk/secrets.py` 테스트 예제(원본 또는 내용 주소 승인 사본)만 면제한다.
 
@@ -168,10 +154,9 @@ def _is_exempt_secrets_fixture(dst: str, raw: bytes) -> bool:
     digest = hashlib.sha256(raw).hexdigest()
     if digest not in KNOWN_SECRETS_FIXTURE_SHA256:
         return False
-    if rel == SECRETS_MODULE_DST:
-        return True
-    expected = _approved_object_hex(rel)
-    return expected is not None and digest == expected
+    return rel == SECRETS_MODULE_DST or rel in {
+        f"{s}/Workbench/_ledger/approved/objects/{digest[:2]}/{digest[2:]}" for s in _SCOPE_ROOTS
+    }
 
 
 def guard_secrets(items: list[tuple[Path, str]]) -> list[str]:
@@ -413,40 +398,71 @@ def _archive_entries(items: list[tuple[Path, str]], skel: list[str]) -> list[tup
     return sorted(rows, key=lambda r: r[0])
 
 
+def _verify_archive_attestation(items: list[tuple[Path, str]],
+                                entries: list[tuple[str, bytes, int]]) -> None:
+    """`require_attestation`일 때 아카이브에 담기는 모든 파일이 `release.json` 해시와 일치하는지 대조한다."""
+    by_rel = {rel: data for rel, data, _ in entries}
+    att_raw = by_rel.get("release.json")
+    if att_raw is None:
+        raise PublishError("인스턴스 아카이브에 비준증빙(release.json)이 없다")
+    try:
+        att = json.loads(att_raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as e:
+        raise PublishError(f"비준증빙(release.json) 파싱 실패: {e}") from e
+    files = att.get("files") if isinstance(att, dict) else None
+    if not isinstance(files, dict):
+        raise PublishError("비준증빙(release.json)에 files 표가 없다")
+    bad = []
+    for _src, rel in items:
+        if rel == "release.json":
+            continue
+        actual = "sha256:" + hashlib.sha256(by_rel[rel]).hexdigest()
+        if files.get(rel) != actual:
+            bad.append(rel)
+    if bad:
+        raise PublishError(f"비준증빙과 일치하지 않는 파일이 인스턴스 아카이브에 있다: {bad[:5]}")
+
+
 def _write_tar_gz(dest: Path, entries: list[tuple[str, bytes, int]]) -> None:
-    tmp = dest.with_name(dest.name + ".tmp")
+    tmp_path: Path | None = None
     done = False
     try:
-        with tmp.open("wb") as raw, gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as gz:
-            with tarfile.open(fileobj=gz, mode="w", format=tarfile.PAX_FORMAT) as tf:
-                for rel, data, mode in entries:
-                    info = tarfile.TarInfo(name=rel)
-                    info.size = len(data)
-                    info.mtime = 0
-                    info.mode = mode
-                    tf.addfile(info, io.BytesIO(data))
-        os.replace(tmp, dest)
+        with tempfile.NamedTemporaryFile(dir=dest.parent, prefix=f".{dest.name}.",
+                                         suffix=".tmp", delete=False) as raw:
+            tmp_path = Path(raw.name)
+            with gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as gz:
+                with tarfile.open(fileobj=gz, mode="w", format=tarfile.PAX_FORMAT) as tf:
+                    for rel, data, mode in entries:
+                        info = tarfile.TarInfo(name=rel)
+                        info.size = len(data)
+                        info.mtime = 0
+                        info.mode = mode
+                        tf.addfile(info, io.BytesIO(data))
+        os.replace(tmp_path, dest)
         done = True
     finally:
-        if not done:
-            tmp.unlink(missing_ok=True)
+        if not done and tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
 
 
 def _write_zip(dest: Path, entries: list[tuple[str, bytes, int]]) -> None:
-    tmp = dest.with_name(dest.name + ".tmp")
+    tmp_path: Path | None = None
     done = False
     try:
-        with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-            for rel, data, mode in entries:
-                info = zipfile.ZipInfo(filename=rel, date_time=(2026, 1, 1, 0, 0, 0))
-                info.compress_type = zipfile.ZIP_DEFLATED
-                info.external_attr = (0o100000 | mode) << 16
-                zf.writestr(info, data)
-        os.replace(tmp, dest)
+        with tempfile.NamedTemporaryFile(dir=dest.parent, prefix=f".{dest.name}.",
+                                         suffix=".tmp", delete=False) as raw:
+            tmp_path = Path(raw.name)
+            with zipfile.ZipFile(raw, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                for rel, data, mode in entries:
+                    info = zipfile.ZipInfo(filename=rel, date_time=(2026, 1, 1, 0, 0, 0))
+                    info.compress_type = zipfile.ZIP_DEFLATED
+                    info.external_attr = (0o100000 | mode) << 16
+                    zf.writestr(info, data)
+        os.replace(tmp_path, dest)
         done = True
     finally:
-        if not done:
-            tmp.unlink(missing_ok=True)
+        if not done and tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
 
 
 def _mapped_roots(src_root: Path, man: dict, extra: tuple[str, ...] = ()) -> set[str]:
@@ -486,6 +502,8 @@ def build_archive(vault: Vault, dest: Path, *, root: Path | None = None,
             raise PublishError("인스턴스 아카이브 가드 위반 — 아무것도 쓰지 않았다:\n  "
                                + "\n  ".join(errs))
         entries = _archive_entries(items, man["skel"])
+        if require_attestation:
+            _verify_archive_attestation(items, entries)
         dest.parent.mkdir(parents=True, exist_ok=True)
         if name.endswith((".tar.gz", ".tgz")):
             _write_tar_gz(dest, entries)
