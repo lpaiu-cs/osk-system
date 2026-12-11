@@ -72,8 +72,11 @@ Update only when the user asks. Several devices sharing one vault update on
 **one** device; on the others, `git pull`, restart the host sessions, and
 reinstall the requirements if `requirements.txt` changed.
 
-1. **Check.** `osk.update` without flags prints `version`, the newest release,
-   and `current`. If they are equal, say so and stop.
+1. **Check.** Compare `current` with the requested release (by default the latest stable tag).
+   Across major versions, pin the next major's first stable tag for this step, including
+   with older clients. For example, run `--to v7.0.0` before `--to v7.2.3` from v6.
+   Within one major, go directly to the requested tag. If already there, stop.
+   A routing-aware updater reports `version` for this step and `final_target` when another step is needed.
 2. **Read the release notes** at
    `https://github.com/lpaiu-cs/osk-system/releases/tag/<version>`, and the
    section for that version in that release's own upgrade notes,
@@ -117,7 +120,8 @@ reinstall the requirements if `requirements.txt` changed.
    `.venv/bin/python -m pip install -r _governance/_engine/requirements.txt`
    (`.venv\Scripts\python.exe` on Windows). Then commit (`git add -A`,
    `git commit -m "Update osk-system to <version>"`) and push if there is a
-   remote. **Check:** `osk.update` now prints the same `current` and `version`.
+   remote. **Check:** verify `current` equals the tag just applied. If another step remains,
+   repeat with the newly installed engine and obtain fresh approval.
 7. **Read `health` in the apply report.** The apply checks the vault just
    before and just after it writes, each time with the engine installed in
    the vault at that moment, and compares the two. An update never edits

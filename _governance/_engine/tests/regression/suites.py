@@ -178,12 +178,11 @@ def test_upgrade_matrix_subprocess():
     """구 릴리스가 만들고 쓴 vault를 그 릴리스 자신의 updater로 후보에 올린다
     (v3.20.1 사고의 경로). full을 요청했으면 이력 부재도 실패다.
 
-    전 셀(full)은 Windows 러너에서 19–20분이 걸리고 판마다 셀이 셋씩 는다. v6.1.0 발행의 첫
-    시도에서 25분 제한을 넘겼고 같은 커밋의 재시도는 통과했다(2026-11-17, 셀 65개)."""
+    메이저 첫 판은 직전 메이저 전수, 그 밖의 발행은 대표 경로를 검사한다."""
     full = os.environ.get("OSK_MATRIX") == "full"
     parts = None
     if full and SHARD:
-        # 샤드에서 전 셀은 몫으로 나눠 돈다. PR 셀(셋)은 한 프로세스가 함께 도는 편이 짧아 한 단위다.
+        # 샤드에서 전 셀은 몫으로 나눠 돈다. PR 대표 경로는 한 프로세스가 함께 도는 편이 짧아 한 단위다.
         parts = matrix_parts()
         if not parts:
             return
@@ -284,11 +283,19 @@ def test_shards_cover_every_suite_once():
     rest = [IN_PROCESS, *LANES.values(), "test_sync_network.py", "test_release_workflow.py",
             "test_architecture.py", "test_surface_snapshot.py", "test_vault.py", *GROWTH_SUITES,
             "test_not_in_the_table.py"]
-    cells = sorted(test_upgrade_matrix.CELLS)
-    retired = [cell for cell, via in test_upgrade_matrix.CELLS.items()
-               if cell[1] == "bare" or "v3.20.1" in (cell[0], via)]
-    check("업그레이드 경로: 접두사 없는 형식과 v3.20.1 출발·경유를 제외한다",
-          not retired and "v3.20.1" not in test_upgrade_matrix.RELEASES, retired)
+    # Use a fixed candidate and catalog even inside a release job for a different version.
+    releases = test_upgrade_matrix.RELEASES
+    with (mock.patch.object(test_upgrade_matrix, "release_catalog", return_value=releases),
+          mock.patch.object(test_upgrade_matrix, "_source", return_value=None),
+          mock.patch.dict(os.environ, OSK_MATRIX_CANDIDATE="v6.0.0", OSK_MATRIX_CELLS="", OSK_MATRIX="full")):
+        _check_upgrade_shards(test_upgrade_matrix, rest, releases)
+
+
+def _check_upgrade_shards(test_upgrade_matrix, rest, releases):
+    cells = sorted(test_upgrade_matrix.selected_cells())
+    check("메이저 첫 판은 직전 메이저 정식판 전체와 두 형식만 검사한다",
+          cells == sorted((tag, layout) for tag in releases if tag.startswith("v5.")
+                          for layout in ("=", "00_")), cells)
     bad = {}
     # 이 실행에 `OSK_MATRIX_CELLS`가 있어도 아래는 제 값으로 본다 — 그 값은 몫의 수를 바꾼다.
     for matrix, picked in (("", []), ("full", []), ("full", cells[:1]), ("full", cells[:3]), ("full", cells[:25])):
@@ -310,13 +317,14 @@ def test_shards_cover_every_suite_once():
                     if sorted(ran) != (picked or cells):
                         bad[(matrix, chosen, "cells", n)] = ran[:3]
     check("샤드: 모든 단위가 어느 n에서든 정확히 한 샤드에서 돈다", not bad, bad)
-    latest_layouts = {("v6.10.0", layout): None for layout in ("00_", "=")}
-    with (mock.patch.dict(test_upgrade_matrix.RELEASES, {"v6.10.0": "", "v6.9.0": ""}, clear=True),
-          mock.patch.dict(test_upgrade_matrix.CELLS, latest_layouts),
-          mock.patch.dict(os.environ, {"OSK_MATRIX": "full", "OSK_MATRIX_CELLS": "representative"})):
-        representative = test_upgrade_matrix.selected_cells()
-    check("macOS 대표 경로: 최초 업데이터와 최신 출발 버전의 두 형식을 한 번씩 검사한다",
-          sorted(representative) == sorted([("v3.20.0", "="), *latest_layouts]), representative)
+    catalog = {tag: "" for tag in ("v5.6.0", "v6.0.0", "v6.9.0", "v6.10.0", "v6.10.1", "v7.0.0")}
+    for candidate, sources in (("v6.10.1", ("v6.0.0", "v6.10.0")), ("v6.1.0", ("v6.0.0",))):
+        picked = test_upgrade_matrix.selected_cells(catalog, candidate)
+        check(f"{candidate}: 첫 판과 직전 정식판의 두 형식을 중복 없이 검사한다",
+              picked == [(t, layout) for t in sources for layout in ("=", "00_")], picked)
+    check("메이저 첫 판에서 최신으로 올릴 때 직전 메이저 데이터를 이어 받는다",
+          test_upgrade_matrix.carried_release(catalog, "v6.0.0", "v6.10.1") == "v5.6.0"
+          and test_upgrade_matrix.carried_release(catalog, "v6.10.0", "v6.10.1") is None)
     with mock.patch.dict(os.environ, {"OSK_MATRIX": "full", "OSK_MATRIX_CELLS": "v0.0.0/="}):
         handed = [matrix_parts((k, 3)) for k in (1, 2, 3)]
     check("샤드: 잘못 고른 칸은 한 샤드만 수트에 넘겨 그 거부를 남긴다",

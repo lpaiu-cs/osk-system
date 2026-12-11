@@ -16,6 +16,14 @@ def semver(tag) -> tuple[int, int, int] | None:
     return tuple(int(g) for g in m.groups()) if m else None
 
 
+def next_release(current: str | None, target: str) -> str:
+    """Enter each newer major at its first stable release. A fresh install has no prior hop."""
+    installed, requested = semver(current), semver(target)
+    if installed and requested and installed[0] < requested[0]:
+        return f"v{installed[0] + 1}.0.0"
+    return target
+
+
 def latest_release_tag(url: str, *, timeout: float = 60,
                        unattended: bool = False) -> str | None:
     """정본의 정식 릴리스 태그 중 최신 semver(`vX.Y.Z`) — 없으면 None.

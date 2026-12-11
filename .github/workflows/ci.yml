@@ -4,9 +4,6 @@
 # pytest는 그것을 삼킨다(conftest.py 참고). release.yml이 공개 전 후보 커밋에
 # 이 워크플로를 불러, 수트가 통과한 판본만 태그와 Release로 공개한다.
 #
-# macOS는 참고용이다(실패해도 막지 않는다) — NFC/NFD 파일명과 대소문자 무시
-# 파일시스템(`.MD`)에서 알려진 차이가 있다.
-#
 # 임시 경로는 정규 경로가 아닐 수 있다 — Windows 러너는 8.3 이름(RUNNER~1),
 # macOS는 /var → /private/var 링크다. 날것 철자와 정규 철자가 섞이는 결함을
 # Linux에서도 잡도록 Linux 잡은 심볼릭 링크 별칭을 TMPDIR로 쓴다.
@@ -15,8 +12,8 @@
 # 있어야 돈다 — 그래서 checkout은 전체 이력(fetch-depth: 0)이다. 얕은 checkout이면
 # 그 수트는 SKIP이다. 후보는 checkout한 HEAD다: PR은 임시 clone 안에서 만든 버림
 # 릴리스로, release.yml은 아직 공개하지 않은 버전과 SHA를 지정한다.
-# main PR은 Windows와 Ubuntu에서 대표 3경로를 검사한다. 발행 전에는 두 OS에서 전체 경로를,
-# macOS에서 대표 3경로를 검사한다. 발행 검사는 OS마다 두 몫으로 나누며 이력 부재는 실패다.
+# main PR은 Windows·Ubuntu 대표 경로, 발행은 세 OS에서 같은 정책으로 검사한다.
+# 메이저 첫 판은 직전 메이저 전수, 마이너·패치는 메이저 첫 판과 직전 정식판에서 올린다.
 
 name: ci
 
@@ -33,10 +30,6 @@ on:
       - 'SECURITY.md'
   workflow_call:
     inputs:
-      upgrade-matrix:
-        description: "full이면 Windows·Ubuntu 전체 경로와 macOS 대표 3경로를 검사한다 (기본: 대표 3경로)"
-        type: string
-        default: ""
       release-candidate:
         description: "공개 전 비준증빙 커밋: vX.Y.Z=정확한 SHA"
         type: string
@@ -57,16 +50,14 @@ jobs:
     runs-on: ${{ matrix.os }}
     # 수트 안의 시간 초과(업그레이드 행렬 40분)가 이 제한보다 먼저 와야 끊긴 수트의 출력이 남는다.
     timeout-minutes: 60
-    continue-on-error: ${{ matrix.os == 'macos-latest' }}
     strategy:
       matrix:
-        os: ${{ fromJSON(inputs.upgrade-matrix == 'full' && '["ubuntu-latest","windows-latest","macos-latest"]' || '["ubuntu-latest","windows-latest"]') }}
-        shard: ${{ fromJSON(inputs.upgrade-matrix == 'full' && '["1/2","2/2"]' || '["1/1"]') }}
+        os: ${{ fromJSON(inputs.release-candidate != '' && '["ubuntu-latest","windows-latest","macos-latest"]' || '["ubuntu-latest","windows-latest"]') }}
+        shard: ${{ fromJSON(inputs.release-candidate != '' && '["1/2","2/2"]' || '["1/1"]') }}
     env:
       # Windows 러너의 기본 코드페이지(cp1252)로는 한국어 출력이 인코딩되지 않는다.
       PYTHONUTF8: "1"
-      OSK_MATRIX: ${{ inputs.upgrade-matrix }}
-      OSK_MATRIX_CELLS: ${{ inputs.upgrade-matrix == 'full' && matrix.os == 'macos-latest' && 'representative' || '' }}
+      OSK_MATRIX: ${{ inputs.release-candidate && 'full' || '' }}
       OSK_MATRIX_CANDIDATE: ${{ inputs.release-candidate }}
       OSK_REGRESSION_SHARD: ${{ matrix.shard }}
       # Windows 잡은 작업 스케줄러에 이 수트의 임시 vault 작업을 실제로 등록하고 걷어 본다

@@ -29,7 +29,7 @@
 명령줄로 부른 적용은 앞뒤에 vault를 점검해 견준 것을 보고에 싣는다(`health`) — 재고 견주는 일은 `update_health`다.
 """
 from __future__ import annotations
-import argparse, json, os, re, sys, tempfile, time
+import argparse, json, os, sys, tempfile, time
 from pathlib import Path
 
 from .core import ledger_append, ledger_damage, ledger_read, sha256_file, sha256_bytes, posix_rel, local_lock_path
@@ -208,35 +208,38 @@ def _governance_review(vault: Vault, tree: Path, p: dict, side_write: list, ad_w
     return out
 
 
-def _release_tree(cfg: dict, source: str, ref: str | None, bundle: str | None, td: str) -> tuple:
-    """정본의 릴리스를 임시 폴더에 받는다 — `(트리, 요청한 태그)`. 꾸러미에서 받으면 태그는 None이다."""
-    self_tag = None
-    if source == "git":
-        url = cfg.get("url", update_state.DEFAULT_UPSTREAM)
-        pin = ref or cfg.get("pin")
-        if pin is not None:
-            # 명시 ref/pin도 정식 릴리스 태그여야 한다 — 브랜치(`--to main`)로
-            # 태그 경계를 우회하지 못하게, 형식·실재를 함께 확인한다(§1-2 3항).
-            if not re.match(update_state.VERSION_RE, str(pin)):
-                raise update_state.UpdateError(f"명시 ref/pin은 vX.Y.Z 태그여야 한다: {pin}")
-            if not update_source.tag_exists(url, pin):
-                raise update_state.UpdateError(f"정본에 그 릴리스 태그가 없다: {pin}")
-            tag = pin
-        else:
-            tag = update_source.latest_release_tag(url)   # 기본은 최신 정식 태그(HEAD 아님)
-            if tag is None:
-                raise update_state.UpdateError(
-                    "정본에 정식 릴리스 태그(vX.Y.Z)가 없다 — 정본에서 "
-                    "먼저 릴리스하거나 --to로 참조를 지정한다")
-        tree = update_source.fetch_git(url, tag, Path(td))
-        self_tag = tag                       # 증빙 version이 이 태그와 같아야 한다
-    elif source == "bundle":
+def _release_tree(vault: Vault, cfg: dict, source: str, ref: str | None, bundle: str | None, td: str) -> tuple:
+    """Fetch one approved hop; keep the final destination visible in the plan."""
+    current = update_state.current_version(vault)
+    if current is None and update_state.has_history(vault):
+        raise update_state.UpdateError("갱신 이력에서 현재 버전을 결정할 수 없다 — 업데이트 경로를 선택하기 전에 저널을 확인한다")
+    route = {"current": current}
+    if source == "bundle":
         if not bundle:
             raise update_state.UpdateError("bundle 출처에는 --from <경로>가 필요하다")
         tree = update_source.fetch_bundle(bundle, Path(td))
-    else:
+        target = update_source.load_release(tree)["version"]
+        hop = update_source.next_release(current, target)
+        if hop != target:
+            raise update_state.UpdateError(f"{current} → {target}: 먼저 {hop} 꾸러미를 적용한 뒤 다시 실행한다")
+        return tree, None, route
+    if source != "git":
         raise update_state.UpdateError(f"미정의 출처: {source} (git·bundle)")
-    return tree, self_tag
+    url = cfg.get("url", update_state.DEFAULT_UPSTREAM)
+    target = ref or cfg.get("pin")
+    if target is None:
+        target = update_source.latest_release_tag(url)
+        if target is None:
+            raise update_state.UpdateError("정본에 정식 릴리스 태그(vX.Y.Z)가 없다")
+    elif not update_source.semver(target):
+        raise update_state.UpdateError(f"명시 ref/pin은 vX.Y.Z 태그여야 한다: {target}")
+    elif not update_source.tag_exists(url, target):
+        raise update_state.UpdateError(f"정본에 그 릴리스 태그가 없다: {target}")
+    hop = update_source.next_release(current, target)
+    tree = update_source.fetch_git(url, hop, Path(td))
+    if hop != target:
+        route.update(final_target=target, next_step=f"{hop} 적용 후 새 엔진으로 --to {target} 계획을 확인한다")
+    return tree, hop, route
 
 
 def _attested(vault: Vault, tree: Path, self_tag: str | None) -> tuple:
@@ -342,13 +345,13 @@ def _run_locked(vault: Vault, source: str | None, ref: str | None, bundle: str |
             "이미 갱신 관리 이력이 있다 — adopt는 최초 편입에만 허용된다. "
             "로컬 수정은 정본에서 고치거나 로컬 사본을 정리한 뒤 갱신한다")
     with tempfile.TemporaryDirectory() as td:
-        tree, self_tag = _release_tree(cfg, source, ref, bundle, td)
+        tree, self_tag, route = _release_tree(vault, cfg, source, ref, bundle, td)
         rel, attest_id = _attested(vault, tree, self_tag)
         targets, skel, skipped = update_plan.apply_set(vault, tree, rel)
         p = update_plan.plan(vault, tree, targets, adopt)
         dests = lambda pairs: [d for _s, d in pairs]
         out = {"ok": True, "applied": False, "version": rel["version"],
-               "current": update_state.current_version(vault), "files": len(targets),
+               "files": len(targets), **route,
                "add": dests(p["add"]), "update": dests(p["update"]),
                "same": p["same"], "rebaseline": dests(p["rebaseline"]),
                "conflict": dests(p["conflict"]), "engine_drift": p["engine_drift"],

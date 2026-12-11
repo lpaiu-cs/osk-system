@@ -40,13 +40,12 @@ Per cell, everything as S's users do it, with S's own code:
    the protected region's revert and approve, governance protection, and a second
    update to the same tag (candidate's updater) changing no file, a third a no-op.
 
-Adding a starting release: put its commit in RELEASES, its supported layouts in
-CELLS, and list it in NO_BASELINE if its own docs record no release baseline.
+Stable release tags supply new starting commits. Published historical pins take precedence.
+For a minor or patch, the major-entry fixture carries data forward from the previous major.
 
 Environment:
-    OSK_MATRIX=full                 every cell (default: representative cells)
+    OSK_MATRIX=full                 release policy: exhaustive at X.0.0, representative otherwise
     OSK_MATRIX_CELLS=v3.20.0/=,...  explicit cells (layouts `=`, `00_`)
-    OSK_MATRIX_CELLS=representative oldest updater and both layouts of the newest starting release
     OSK_MATRIX_SHARD=<k>[,<k>…]/<n> only those of n disjoint shards of those cells
                                     (CI runs the shards on separate runners)
     OSK_MATRIX_SOURCE=<repo|bundle> history holding the releases (default: this checkout)
@@ -66,6 +65,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import hashlib
+from functools import lru_cache
 import io
 import json
 import os
@@ -92,6 +92,7 @@ RELEASES = {
     "v4.1.2": "9bbf08febc5a1fb2af068006735ed79cbdb71178",
     "v4.1.3": "edf9523fe32c5d9a08ab41b95dd464b3d0fe433f",
     "v4.1.8": "4ec2809f0c5eb6e52c92525035820867381c91d6",
+    "v5.0.0": "75c24c065bfd3e4a77eea87f59af72bb8a6bfa3e",
     "v5.0.1": "caa8ec52a282002eea414a37b1d0a8fe40c5410e",
     "v5.1.0": "54955cc87b642897aa9aa54d12b15dedd0843bc4",
     "v5.2.0": "fa12e27392ae142304b7c89b7cdf8fe60eec129f",
@@ -120,83 +121,11 @@ RELEASES = {
     "v6.2.5": "26539439018371383ae33b57a4f8ff7592404df2",
     "v6.2.6": "7b97f01df2972d71f50a962166ffa9c4822a694f",
     "v6.2.7": "9cb7cfe01de8e2e6c791a5656a0451ed1b0f08e9",
+    "v6.2.8": "54e736632953dc5afdf3af04c1f96ce16a53e51d",
 }
 LAYOUTS = {"=": "= ", "00_": "00_"}
-# (start, layout) -> the release whose fresh install gave the vault that layout
-# (None: a fresh install of start itself).
-CELLS = {
-    ("v3.20.0", "="): None,
-    ("v3.21.2", "00_"): None,
-    ("v3.21.2", "="): "v3.20.0",
-    ("v3.22.2", "00_"): None,
-    ("v3.22.2", "="): "v3.20.0",
-    ("v4.0.0", "00_"): None,
-    ("v4.0.0", "="): "v3.20.0",
-    ("v4.1.1", "00_"): None,
-    ("v4.1.1", "="): "v3.20.0",
-    ("v4.1.2", "00_"): None,
-    ("v4.1.2", "="): "v3.20.0",
-    ("v4.1.3", "00_"): None,
-    ("v4.1.3", "="): "v3.20.0",
-    ("v4.1.8", "00_"): None,
-    ("v4.1.8", "="): "v3.20.0",
-    ("v5.0.1", "00_"): None,
-    ("v5.0.1", "="): "v3.20.0",
-    ("v5.1.0", "00_"): None,
-    ("v5.1.0", "="): "v3.20.0",
-    ("v5.2.0", "00_"): None,
-    ("v5.2.0", "="): "v3.20.0",
-    ("v5.2.1", "00_"): None,
-    ("v5.2.1", "="): "v3.20.0",
-    ("v5.3.0", "00_"): None,
-    ("v5.3.0", "="): "v3.20.0",
-    ("v5.3.1", "00_"): None,
-    ("v5.3.1", "="): "v3.20.0",
-    ("v5.3.2", "00_"): None,
-    ("v5.3.2", "="): "v3.20.0",
-    ("v5.3.3", "00_"): None,
-    ("v5.3.3", "="): "v3.20.0",
-    ("v5.4.0", "00_"): None,
-    ("v5.4.0", "="): "v3.20.0",
-    ("v5.4.1", "00_"): None,
-    ("v5.4.1", "="): "v3.20.0",
-    ("v5.4.2", "00_"): None,
-    ("v5.4.2", "="): "v3.20.0",
-    ("v5.5.0", "00_"): None,
-    ("v5.5.0", "="): "v3.20.0",
-    ("v5.6.0", "00_"): None,
-    ("v5.6.0", "="): "v3.20.0",
-    ("v6.0.0", "00_"): None,
-    ("v6.0.0", "="): "v3.20.0",
-    ("v6.1.0", "00_"): None,
-    ("v6.1.0", "="): "v3.20.0",
-    ("v6.1.1", "00_"): None,
-    ("v6.1.1", "="): "v3.20.0",
-    ("v6.1.2", "00_"): None,
-    ("v6.1.2", "="): "v3.20.0",
-    ("v6.1.3", "00_"): None,
-    ("v6.1.3", "="): "v3.20.0",
-    ("v6.1.4", "00_"): None,
-    ("v6.1.4", "="): "v3.20.0",
-    ("v6.1.5", "00_"): None,
-    ("v6.1.5", "="): "v3.20.0",
-    ("v6.2.0", "00_"): None,
-    ("v6.2.0", "="): "v3.20.0",
-    ("v6.2.1", "00_"): None,
-    ("v6.2.1", "="): "v3.20.0",
-    ("v6.2.2", "00_"): None,
-    ("v6.2.2", "="): "v3.20.0",
-    ("v6.2.3", "00_"): None,
-    ("v6.2.3", "="): "v3.20.0",
-    ("v6.2.4", "00_"): None,
-    ("v6.2.4", "="): "v3.20.0",
-    ("v6.2.5", "00_"): None,
-    ("v6.2.5", "="): "v3.20.0",
-    ("v6.2.6", "00_"): None,
-    ("v6.2.6", "="): "v3.20.0",
-    ("v6.2.7", "00_"): None,
-    ("v6.2.7", "="): "v3.20.0",
-}
+LEGACY_INSTALL = "v3.20.0"
+
 # How each release's own docs make a vault. Until v3.22 the README said "clone
 # and switch to your own remote" and nothing recorded a release baseline, so the
 # first update stops on "engine drift" and tells the user to rerun with --adopt.
@@ -532,26 +461,27 @@ DRIVERS = {"content": _drive_content, "mcp": _drive_mcp, "user": _drive_user}
 class Upstream:
     """A private clone of the source history that serves releases to vaults.
 
-    Tags are set here from RELEASES (and the candidate), so a stale or moved tag
-    in the source never decides what a cell installs. Nothing is written to the
-    source repository."""
+    Historical releases are pinned by commit. New stable tags are resolved to
+    commits for this run. Nothing is written to the source repository."""
 
     def __init__(self, source: str, work: Path):
         # A local repository or bundle is fixed against the caller's directory
         # before any git call runs in `work`.
         self.source = str(Path(source).resolve()) if Path(source).exists() else source
         self.work = work
+        self.releases = release_catalog(self.source)
         self.path = work / "upstream"
         _git("clone", "-q", "--no-checkout", self.source, str(self.path))
         self.moved = {}
-        for tag, sha in RELEASES.items():
+        for tag, sha in self.releases.items():
             if not self.has(sha):
                 continue
             was = _run(["git", "rev-parse", "-q", "--verify", f"refs/tags/{tag}^{{commit}}"],
                        cwd=self.path).stdout.strip()
             if was and was != sha:
                 self.moved[tag] = was
-            _git("tag", "-f", tag, sha, cwd=self.path)
+            if was != sha:
+                _git("tag", "-f", tag, sha, cwd=self.path)
 
     def has(self, sha: str) -> bool:
         return _run(["git", "cat-file", "-e", f"{sha}^{{commit}}"], cwd=self.path).returncode == 0
@@ -580,17 +510,14 @@ class Upstream:
     def head_candidate(self) -> tuple[str, str]:
         """The source HEAD as the candidate: its own release tag when HEAD is a
         release commit (the release workflow), else a throwaway release of HEAD
-        made here with HEAD's own osk.release, under a version above every tag.
+        made here with HEAD's own osk.release, under the next patch version.
         The source repository is never touched."""
         if not self.has(self.head):
             raise CellFailure(f"source HEAD {self.head} is not in the clone")
-        tags = _git("tag", "-l", "v*", cwd=self.path).split()
         for tag in _git("tag", "--points-at", self.head, cwd=self.path).split():
             if re.fullmatch(r"v\d+\.\d+\.\d+", tag) and self.release_json(tag)["version"] == tag:
                 return tag, f"release {tag} at the source HEAD"
-        top = max((int(m[1]) for t in tags if (m := re.fullmatch(r"v(\d+)\.\d+\.\d+", t))),
-                  default=0)
-        version = f"v{top + 1}.0.0"
+        version = next_patch(self.releases)
         _git("checkout", "-q", "-B", "osk-matrix-candidate", self.head, cwd=self.path)
         r = _py(self.path, "-m", "osk.release", "--version", version, "--apply")
         rep = _json_tail(r.stdout) or {}
@@ -663,7 +590,7 @@ def _install(up: Upstream, dest: Path, release: str) -> Path:
     caller's."""
     vault = dest / "vault"
     _git("clone", "-q", "--no-checkout", str(up.path), str(vault))
-    _git("checkout", "-q", "-B", "main", RELEASES[release], cwd=vault)
+    _git("checkout", "-q", "-B", "main", up.releases[release], cwd=vault)
     _git("remote", "remove", "origin", cwd=vault)
     (vault / ".osk").mkdir()
     (vault / ".osk/config.json").write_text(json.dumps(
@@ -799,8 +726,9 @@ class Conversation:
 
 def run_cell(up: Upstream, cand: str, work: Path, start: str, layout: str) -> dict:
     t0 = time.monotonic()
-    via = CELLS[(start, layout)]
-    res = {"cell": f"{start}/{layout}", "via": via, "steps": [], "checks": {}, "facts": {}}
+    via = LEGACY_INSTALL if layout == "=" and start != LEGACY_INSTALL else None
+    carry = carried_release(up.releases, start, cand)
+    res = {"cell": f"{start}/{layout}", "via": via, "carried_from": carry, "steps": [], "checks": {}, "facts": {}}
     checks, facts = res["checks"], res["facts"]
 
     def check(label, cond, detail=""):
@@ -816,7 +744,7 @@ def run_cell(up: Upstream, cand: str, work: Path, start: str, layout: str) -> di
         _git("commit", "-q", "--allow-empty", "-m", "work", cwd=repo)
 
         # 1. The vault as S's users have it.
-        first = via or start
+        first = via or carry or start
         vault = _install(up, cell, first)
         shipped = sorted(p.name for p in vault.iterdir()
                          if p.name.endswith(("Scope", "Domain", "Person")))
@@ -829,8 +757,10 @@ def run_cell(up: Upstream, cand: str, work: Path, start: str, layout: str) -> di
         a = _drive(vault, "content", {**cfg, "phase": "A"})
         conv.start("startup")
         conv.turn()
-        if via:
-            _update(vault, start, res["steps"])                  # the via release's updater
+        if carry and first != carry:
+            _update(vault, carry, res["steps"])
+        if first != start:
+            _update(vault, start, res["steps"])
         b = _drive(vault, "content", {**cfg, "phase": "B", "cite": not a["round1"]})
         conv.turn()
         facts["content"] = {**a, **b}
@@ -1015,6 +945,7 @@ def run_cell(up: Upstream, cand: str, work: Path, start: str, layout: str) -> di
 
 # ── the matrix ───────────────────────────────────────────────────────────────
 
+@lru_cache(maxsize=1)
 def _source() -> str | None:
     src = os.environ.get("OSK_MATRIX_SOURCE")
     if src:
@@ -1023,23 +954,68 @@ def _source() -> str | None:
     return r.stdout.strip() if r.returncode == 0 else None
 
 
-def selected_cells() -> list[tuple[str, str]]:
-    """Select paths before sharding so the runner and its workers use the same cells."""
+def version(tag: str) -> tuple[int, int, int]:
+    if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
+        raise SystemExit(f"invalid stable release tag: {tag!r}")
+    return tuple(map(int, tag[1:].split(".")))
+
+
+@lru_cache(maxsize=4)
+def release_catalog(source: str | None) -> dict[str, str]:
+    releases = dict(RELEASES)
+    if source:
+        # Peeled annotated tags and lightweight tags both identify a commit.
+        refs = _git("ls-remote", "--tags", source, "v*")
+        for line in sorted(refs.splitlines(), key=lambda row: row.endswith("^{}")):
+            sha, tag = line.split("\trefs/tags/")
+            tag = tag.removesuffix("^{}")
+            if re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag) and version(tag)[0] >= 5 and tag not in RELEASES:
+                releases[tag] = sha
+    return releases
+
+
+def next_patch(releases) -> str:
+    major, minor, patch = max(map(version, releases))
+    return f"v{major}.{minor}.{patch + 1}"
+
+
+def carried_release(releases, start: str, candidate: str) -> str | None:
+    major, minor, patch = version(start)
+    if minor or patch or start == candidate or version(candidate)[0] != major:
+        return None
+    previous = [tag for tag in releases if version(tag)[0] == major - 1]
+    if not previous:
+        raise SystemExit(f"missing prior major for the {start} upgrade fixture")
+    return max(previous, key=version)
+
+
+def selected_cells(releases=None, candidate=None) -> list[tuple[str, str]]:
+    """Only a new major requires every stable release of the immediately preceding major."""
+    if releases is None:
+        releases = release_catalog(_source())
     raw = os.environ.get("OSK_MATRIX_CELLS")
-    if not raw and os.environ.get("OSK_MATRIX") == "full":
-        return sorted(CELLS)
-    if not raw or raw == "representative":
-        latest = max(RELEASES, key=lambda tag: tuple(map(int, tag[1:].split("."))))
-        raw = f"v3.20.0/=,{latest}/00_,{latest}/="
-    cells = [tuple(c.strip().split("/", 1)) for c in raw.split(",") if c.strip()]
-    unknown = [c for c in cells if c not in CELLS]
-    if unknown:
-        raise SystemExit(f"unknown cells {unknown}; known: {sorted(CELLS)}")
-    return cells
-
-
-def _cells() -> list[tuple[str, str]]:
-    return shard_cells(selected_cells(), os.environ.get("OSK_MATRIX_SHARD"))
+    if raw and raw != "representative":
+        cells = [tuple(c.strip().split("/", 1)) for c in raw.split(",") if c.strip()]
+        if not cells or any(len(c) != 2 or c[0] not in releases or c[1] not in LAYOUTS
+                            or c == (LEGACY_INSTALL, "00_") for c in cells):
+            raise SystemExit(f"unknown upgrade cells: {raw}")
+        return cells
+    candidate = candidate or os.environ.get("OSK_MATRIX_CANDIDATE", "").split("=")[0] or next_patch(releases)
+    target = version(candidate)
+    major, minor, patch = target
+    if minor == patch == 0:
+        starts = sorted((tag for tag in releases if version(tag)[0] == major - 1), key=version)
+        if not starts:
+            raise SystemExit(f"no starting releases for {candidate}")
+        if os.environ.get("OSK_MATRIX") != "full" or raw == "representative":
+            starts = [starts[0], starts[-1]]
+    else:
+        entry = f"v{major}.0.0"
+        if entry not in releases:
+            raise SystemExit(f"missing major entry {entry} for {candidate}")
+        latest = max((tag for tag in releases if version(tag)[0] == major and version(tag) < target), key=version)
+        starts = [entry, latest]
+    return [(tag, layout) for tag in dict.fromkeys(starts) for layout in LAYOUTS]
 
 
 def shard_cells(cells: list[tuple[str, str]], spec: str | None) -> list[tuple[str, str]]:
@@ -1052,7 +1028,7 @@ def shard_cells(cells: list[tuple[str, str]], spec: str | None) -> list[tuple[st
     ks = ks.split(",")
     if not (n.isdigit() and all(k.isdigit() and 1 <= int(k) <= int(n) for k in ks)):
         raise SystemExit(f"OSK_MATRIX_SHARD must be k[,k...]/n with 1 <= k <= n, not {spec!r}")
-    order = sorted(cells, key=lambda c: (CELLS[c] is None, c))
+    order = sorted(cells, key=lambda c: (c[1] != "=", c))
     dealt = {c for k in ks for c in order[int(k) - 1::int(n)]}
     if not dealt:
         raise SystemExit(f"shard {spec} of {len(cells)} cells holds none")
@@ -1065,18 +1041,10 @@ def main() -> int:
     if not src:
         print("SKIP: no source history (not a git checkout and OSK_MATRIX_SOURCE unset)")
         return SKIP_EXIT
-    cells = _cells()
     # Read-only git objects on Windows: the cleanup resets permissions itself.
     with tempfile.TemporaryDirectory(prefix="osk-matrix-", ignore_cleanup_errors=True) as td:
         work = Path(os.path.realpath(td))
         up = Upstream(src, work)
-        need = {r for c in cells for r in (c[0], CELLS[c] or c[0])}
-        missing = sorted(r for r in need if not up.has(RELEASES[r]))
-        if missing:
-            print(f"SKIP: the source history lacks {missing} "
-                  f"({', '.join(RELEASES[r][:12] for r in missing)}) — a shallow checkout? "
-                  f"CI needs actions/checkout fetch-depth: 0")
-            return SKIP_EXIT
         spec = os.environ.get("OSK_MATRIX_CANDIDATE")
         if spec:
             cand, _, sha = spec.partition("=")
@@ -1088,11 +1056,20 @@ def main() -> int:
             how = f"{cand} from the source" + (f" pinned at {sha[:12]}" if sha else "")
         else:
             cand, how = up.head_candidate()
+        cells = shard_cells(selected_cells(up.releases, cand), os.environ.get("OSK_MATRIX_SHARD"))
+        need = {tag for tag, _ in cells}
+        need.update(filter(None, (carried_release(up.releases, tag, cand) for tag, _ in cells)))
+        if any(layout == "=" for _, layout in cells):
+            need.add(LEGACY_INSTALL)
+        missing = sorted(tag for tag in need if not up.has(up.releases[tag]))
+        if missing:
+            print(f"SKIP: source lacks {missing}; CI needs full history (fetch-depth: 0)")
+            return SKIP_EXIT
         prep = time.monotonic() - t0
         print(f"candidate: {how}; source: {src}; prepared in {prep:.1f}s", flush=True)
         for tag, was in sorted(up.moved.items()):
             print(f"note: the source's {tag} points at {was[:12]}; the matrix uses the "
-                  f"release {RELEASES[tag][:12]}")
+                  f"release {up.releases[tag][:12]}")
         jobs = max(1, int(os.environ.get("OSK_MATRIX_JOBS") or 4))
 
         def cell(c):

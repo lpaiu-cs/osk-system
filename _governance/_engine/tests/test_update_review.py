@@ -22,6 +22,46 @@ class UpdateReviewTests(unittest.TestCase):
             release.main(['--version', 'v9.21.0', '--apply'])
         run.assert_called_once_with(Vault.open(), 'v9.21.0', True)
 
+    def test_major_entry_requires_its_own_approval(self):
+        import json
+        from unittest import mock
+        sys.path.insert(0, str(ENGINE))
+        from osk import core, update, update_source, update_state
+        from osk.vault import Vault
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            vault = Vault.open(root / "vault")
+            tags = ("v6.2.8", "v7.0.0", "v7.2.3")
+            for tag in tags:
+                tree = root / tag
+                manifest = tree / "_governance/_engine/scripts/publish-manifest.txt"
+                manifest.parent.mkdir(parents=True)
+                manifest.write_text("MAP _governance/ -> _governance/\n")
+                payload = tree / "_governance/version.txt"
+                payload.write_text(tag)
+                files = {p.relative_to(tree).as_posix(): core.sha256_file(p) for p in (manifest, payload)}
+                (tree / "release.json").write_text(json.dumps({"version": tag, "files": files}))
+            with (mock.patch.object(update_source, "tag_exists", side_effect=lambda url, tag: tag in tags),
+                  mock.patch.object(update_source, "latest_release_tag", return_value=tags[-1]),
+                  mock.patch.object(update_source, "fetch_git", side_effect=lambda url, tag, dest: root / tag)):
+                self.assertTrue(update.run(vault, ref=tags[0], apply=True)["approval_required"])
+                self.assertTrue(update.run(vault, ref=tags[0], apply=True)["applied"])
+                with self.assertRaisesRegex(update_state.UpdateError, tags[1]):
+                    update.run(vault, bundle=str(root / tags[-1]), apply=True)
+                first = update.run(vault, apply=True)
+                self.assertEqual((first["current"], first["version"], first["final_target"]), tags)
+                self.assertTrue(first["approval_required"])
+                self.assertEqual(update.run(vault, ref=tags[-1], apply=True)["version"], tags[1])
+                self.assertEqual(update_state.current_version(vault), tags[1])
+                second = update.run(vault, apply=True)
+                self.assertTrue(second["approval_required"])
+                self.assertEqual(second["version"], tags[-1])
+                self.assertNotIn("final_target", second)
+                self.assertTrue(update.run(vault, apply=True)["applied"])
+                self.assertEqual(update_state.current_version(vault), tags[-1])
+                self.assertEqual(update_source.next_release("v5.9.0", "v8.3.1"), "v6.0.0")
+
     def test_checkpoint_and_governance_acceptance(self):
         with tempfile.TemporaryDirectory() as td:
             script = r'''
