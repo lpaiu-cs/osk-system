@@ -202,34 +202,49 @@ claude --setting-sources project --strict-mcp-config --mcp-config demo-mcp.json
 
 ## 1단계: vault 만들기
 
-`main` 브랜치가 아니라 릴리스 태그를 clone한다. `main`은 릴리스 사이에도 움직인다.
-갱신기는 파일을 릴리스와 대조하므로, 정확히 한 릴리스에서 출발해야 2단계에서 깨끗한
-기준선을 기록할 수 있다. `v6.2.7`은 적힌 그대로 쓰면 된다.
+`main` 브랜치를 clone하지 않고, 정식 릴리스의 **인스턴스 배포 아카이브**로 시작한다.
+정본의 개발 커밋 이력과 정본 전용 `.github/`(CI·릴리스 워크플로)가 개인 vault로
+따라가지 않으며, 갱신기가 비교하는 정확한 릴리스 파일과 `release.json`만 깔끔하게
+담긴다. `v6.2.7`은 적힌 그대로 쓰면 된다.
 [릴리스 페이지](https://github.com/lpaiu-cs/osk-system/releases)의 최신 태그를 써도
 되지만, 그때는 2단계에서도 같은 태그를 쓴다.
 
-vault를 담을 폴더(Windows라면 `C:/osk` 등, 먼저 만들어 둔다)에서 실행한다. 어느
-OS에서나 같은 명령이다.
+vault를 담을 폴더(Windows라면 `C:/osk` 등, 먼저 만들어 둔다)에서 실행한다.
+
+macOS/Linux:
 
 ```bash
-git clone --branch v6.2.7 https://github.com/lpaiu-cs/osk-system.git my-osk-vault
+mkdir my-osk-vault
+curl -fsSL https://github.com/lpaiu-cs/osk-system/releases/download/v6.2.7/osk-system-v6.2.7.tar.gz | tar -xz -C my-osk-vault
 cd my-osk-vault
-git switch -c main
+git init -b main
+git add -A
+git commit -m "chore: initialize osk-system v6.2.7"
 ```
 
-vault가 개인 원격을 가리키게 하고 push한다.
+Windows (PowerShell):
+
+```powershell
+Invoke-WebRequest https://github.com/lpaiu-cs/osk-system/releases/download/v6.2.7/osk-system-v6.2.7.zip -OutFile osk.zip
+Expand-Archive osk.zip -DestinationPath my-osk-vault
+Remove-Item osk.zip
+cd my-osk-vault
+git init -b main
+git add -A
+git commit -m "chore: initialize osk-system v6.2.7"
+```
+
+개인 원격 저장소가 있다면 연결하고 push한다. 아직 개인 원격이 없다면 이 두 줄은 건너뛴다.
 
 ```bash
-git remote set-url origin <your-private-remote-url>
+git remote add origin <your-private-remote-url>
 git push -u origin main
 ```
 
-vault를 공개 저장소에 push하지 않는다. 아직 개인 원격이 없다면 대신
-`git remote remove origin`을 실행한다. 그러지 않으면 나중에 동기화 데몬이 아직
-릴리스되지 않은 upstream 변경을 vault로 끌어온다.
+vault를 공개 정본 저장소에 push하지 않는다.
 
-**확인:** `git status`가 `On branch main`을 보인다. `git remote -v`에는 개인 원격
-URL이 보이고, 원격을 지웠다면 아무것도 나오지 않는다.
+**확인:** `git status`가 `On branch main`을 보이고 `.github/` 폴더가 없다. `git remote -v`에는
+개인 원격 URL이 보이고, 아직 연결하지 않았다면 아무것도 나오지 않는다.
 
 ## 2단계: 엔진 설치와 릴리스 기준선 기록
 

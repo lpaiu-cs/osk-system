@@ -198,15 +198,22 @@ try the [decision-change walkthrough](docs/GETTING-STARTED.md#try-a-decision-cha
 v4: it lists the placements v4 no longer reads and how to move them.
 
 **To install by hand**, you need Python 3.11 or newer and Git. Start from a
-release tag rather than `main` (newer tags are on the
+release's instance archive (no upstream `.github/` workflows or commit history;
+newer tags are on the
 [releases page](https://github.com/lpaiu-cs/osk-system/releases)):
 
 ```bash
-git clone --branch v6.2.7 https://github.com/lpaiu-cs/osk-system.git my-osk-vault
+mkdir my-osk-vault
+curl -fsSL https://github.com/lpaiu-cs/osk-system/releases/download/v6.2.7/osk-system-v6.2.7.tar.gz | tar -xz -C my-osk-vault
 cd my-osk-vault
-git switch -c main
+git init -b main && git add -A && git commit -m "chore: initialize osk-system v6.2.7"
 python _governance/_engine/scripts/setup.py --interactive
 ```
+
+On Windows PowerShell, download `osk-system-v6.2.7.zip` with `Invoke-WebRequest`
+and `Expand-Archive`, then run the same `git init` and
+`py -3.12 _governance/_engine/scripts/setup.py --interactive`
+([Getting started Step 1](docs/GETTING-STARTED.md#step-1-create-your-vault)).
 
 Use `python3` if `python` is missing, or `py -3.12` on Windows. The setup tool
 creates `.venv`, installs the dependencies and records the release baseline, so
