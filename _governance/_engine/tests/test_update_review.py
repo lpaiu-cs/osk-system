@@ -60,11 +60,13 @@ class UpdateReviewTests(unittest.TestCase):
                 (vault.root / "_governance/_engine/osk/update.py").write_bytes(
                     (root / tags[0] / "_governance/_engine/osk/update.py").read_bytes())
                 (vault.root / update_state.ATTESTATION).write_bytes((root / tags[0] / "release.json").read_bytes())
-                fresh = update.run(vault, adopt=True)
+                with mock.patch.object(update_route, "_installed_step", side_effect=AssertionError("unapproved engine")):
+                    fresh = update.run(vault, adopt=True)
                 self.assertEqual((fresh["current"], fresh["via"], fresh["version"]), (None, [tags[1]], tags[2]))
                 self.assertTrue(update.run(vault, ref=tags[0], apply=True)["approval_required"])
                 self.assertTrue(update.run(vault, ref=tags[0], apply=True)["applied"])
-                first = update.run(vault, apply=True)
+                with mock.patch.object(subprocess, "run", side_effect=AssertionError("unapproved process")):
+                    first = update.run(vault, apply=True)
                 self.assertEqual((first["current"], first["via"], first["version"]), (tags[0], [tags[1]], tags[2]))
                 self.assertTrue(first["approval_required"])
                 self.assertIn("_governance/through-entry.md", first["add"])
@@ -77,11 +79,15 @@ class UpdateReviewTests(unittest.TestCase):
                 att = json.loads((final / "release.json").read_text())
                 att["files"]["_governance/version.txt"] = core.sha256_file(file)
                 (final / "release.json").write_text(json.dumps(att))
-                revised = update.run(vault, bundle=str(final), apply=True)
+                with mock.patch.object(subprocess, "run", side_effect=AssertionError("unapproved bundle code")):
+                    revised = update.run(vault, bundle=str(final), apply=True)
                 self.assertTrue(revised["approval_required"])
                 self.assertNotEqual(revised["review_id"], first["review_id"])
                 self.assertEqual(update_state.current_version(vault), tags[0])
-                result = update.run(vault, bundle=str(final), apply=True)
+                with mock.patch.object(update_route, "_installed_step", wraps=update_route._installed_step) as worker:
+                    result = update.run(vault, bundle=str(final), apply=True)
+                    self.assertTrue(worker.called)
+                    self.assertTrue(all(call.args[0].root == vault.root for call in worker.call_args_list))
                 self.assertTrue(result["applied"])
                 self.assertEqual([s["version"] for s in result["steps"]], list(tags[1:]))
                 self.assertEqual(update_state.current_version(vault), tags[-1])

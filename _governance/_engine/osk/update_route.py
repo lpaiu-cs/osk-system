@@ -105,8 +105,11 @@ def _walk(vault, steps, current, adopt, first_step, expected=None):
     plans, results = [], []
     for n, (tree, tag) in enumerate(steps):
         def step(ticket):
-            if n == 0:
-                return first_step(vault, tree, tag, current, ticket is not None, adopt, ticket)
+            # Before approval every release is input data for the running engine.
+            # Only the approved live update may execute an installed entry engine.
+            if expected is None or n == 0:
+                prior = steps[n - 1][1] if n else current
+                return first_step(vault, tree, tag, prior, ticket is not None, adopt and n == 0, ticket)
             return _installed_step(vault, tree, ticket)
 
         plan = step(None)
