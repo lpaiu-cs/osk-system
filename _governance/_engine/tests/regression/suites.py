@@ -306,6 +306,13 @@ def test_shards_cover_every_suite_once():
                     if sorted(ran) != (picked or cells):
                         bad[(matrix, chosen, "cells", n)] = ran[:3]
     check("샤드: 모든 단위가 어느 n에서든 정확히 한 샤드에서 돈다", not bad, bad)
+    latest_layouts = {("v6.10.0", layout): None for layout in ("00_", "=", "bare")}
+    with (mock.patch.dict(test_upgrade_matrix.RELEASES, {"v6.10.0": "", "v6.9.0": ""}, clear=True),
+          mock.patch.dict(test_upgrade_matrix.CELLS, latest_layouts),
+          mock.patch.dict(os.environ, {"OSK_MATRIX": "full", "OSK_MATRIX_CELLS": "representative"})):
+        representative = test_upgrade_matrix.selected_cells()
+    check("macOS 대표 경로: 최초 업데이터와 최신 출발 버전의 세 형식을 한 번씩 검사한다",
+          sorted(representative) == sorted([("v3.20.0", "="), *latest_layouts]), representative)
     with mock.patch.dict(os.environ, {"OSK_MATRIX": "full", "OSK_MATRIX_CELLS": "v0.0.0/="}):
         handed = [matrix_parts((k, 3)) for k in (1, 2, 3)]
     check("샤드: 잘못 고른 칸은 한 샤드만 수트에 넘겨 그 거부를 남긴다",

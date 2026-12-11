@@ -15,10 +15,8 @@
 # 있어야 돈다 — 그래서 checkout은 전체 이력(fetch-depth: 0)이다. 얕은 checkout이면
 # 그 수트는 SKIP이다. 후보는 checkout한 HEAD다: PR은 임시 clone 안에서 만든 버림
 # 릴리스로, release.yml은 아직 공개하지 않은 버전과 SHA를 지정한다.
-# PR은 PR_CELLS만, release.yml은 전 셀을 돈다. full의 SKIP은 실패다.
-#
-# main PR은 Windows와 Linux에서 한 번씩 검사한다. 발행 전에는 macOS도 검사하고,
-# 전체 업그레이드 행렬을 운영체제마다 두 몫으로 나눠 잡의 시간 제한 안에 마친다.
+# main PR은 Windows와 Ubuntu에서 PR_CELLS를 검사한다. 발행 전에는 두 OS에서 전 셀을,
+# macOS에서 대표 4셀을 검사한다. 발행 검사는 OS마다 두 몫으로 나누며 이력 부재는 실패다.
 
 name: ci
 
@@ -36,7 +34,7 @@ on:
   workflow_call:
     inputs:
       upgrade-matrix:
-        description: "full이면 업그레이드 경로 행렬의 전 셀을 돈다 (기본: PR 셀)"
+        description: "full이면 Windows·Ubuntu 전체 경로와 macOS 대표 4경로를 검사한다 (기본: PR 셀)"
         type: string
         default: ""
       release-candidate:
@@ -68,6 +66,7 @@ jobs:
       # Windows 러너의 기본 코드페이지(cp1252)로는 한국어 출력이 인코딩되지 않는다.
       PYTHONUTF8: "1"
       OSK_MATRIX: ${{ inputs.upgrade-matrix }}
+      OSK_MATRIX_CELLS: ${{ inputs.upgrade-matrix == 'full' && matrix.os == 'macos-latest' && 'representative' || '' }}
       OSK_MATRIX_CANDIDATE: ${{ inputs.release-candidate }}
       OSK_REGRESSION_SHARD: ${{ matrix.shard }}
       # Windows 잡은 작업 스케줄러에 이 수트의 임시 vault 작업을 실제로 등록하고 걷어 본다

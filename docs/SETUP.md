@@ -1640,8 +1640,9 @@ osk validate                    # 전 영역 clean
   이전 실행을 취소한다. 릴리스 PR의 마지막 커밋에는 `[skip ci]`를 붙이지 않는다.
 - 릴리스 PR에서는 로컬에서도 정식 회귀(`tests/test_regression.py`)와 전체 업그레이드 행렬
   (`OSK_MATRIX=full`)을 돌린다. 병합 후 `main` push로 CI를 반복하지 않는다.
-  태그 발행 전 `release.yml`이 후보 SHA의 전체 행렬을 Windows·Ubuntu·macOS에서 검사한다.
-  Windows와 Ubuntu의 성공이 발행 조건이고 macOS 결과는 참고용이다.
+  태그 발행 전 `release.yml`이 후보 SHA의 전체 업그레이드 경로를 Windows와 Ubuntu에서 검사한다.
+  macOS는 최초 업데이터(`v3.20.0/=`)와 행렬에 등록된 최신 출발 버전의 세 폴더 형식(`00_`, `=`, `bare`)을
+  검사한다. 세 OS 모두 일반 회귀 수트를 돌린다. Windows와 Ubuntu의 성공이 발행 조건이고 macOS 결과는 참고용이다.
 - CI의 Python은 어느 잡이든 3.11 하나다 — 지원하는 가장 낮은 판이다. 개발 기기는 3.12에서 정식
   회귀를 돌리므로, 3.12에서만 되는 문법은 CI가 잡고 3.12 자체는 개발 기기가 본다. 3.12 이상의 판을
   CI가 따로 보지는 않는다(2026-11-11 사용자 결정).
@@ -1696,7 +1697,7 @@ gh workflow run release.yml --ref main -f version=vX.Y.Z
 ```
 
 Actions의 `release` 실행에서 고정된 SHA와 선언한 버전을 확인한다. workflow는 그
-SHA의 전체 회귀 수트와 **전체 업그레이드 행렬**(모든 출발 릴리스와 레이아웃의 칸)을 먼저 실행한다.
+SHA의 회귀 수트를 먼저 실행한다. 업그레이드 경로는 Windows·Ubuntu에서 전체, macOS에서 위의 대표 4경로를 검사한다.
 행렬을 실행할 이력이 없으면 실패이며, 필수 검사가 통과한 뒤에만 같은 SHA에
 원격 태그와 정식 GitHub Release를 함께 만든다. 실행 중 브랜치가 움직여도 대상을
 바꾸지 않고 발행을 중단한다. `vX.Y.Z` 정식 형식을 그대로 쓰며 별도 RC 판본은 만들지 않는다.

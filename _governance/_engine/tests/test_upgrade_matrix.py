@@ -49,6 +49,7 @@ release baseline.
 Environment:
     OSK_MATRIX=full                 every cell (default: PR_CELLS)
     OSK_MATRIX_CELLS=v3.20.0/=,...  explicit cells (layouts `=`, `bare`, `00_`)
+    OSK_MATRIX_CELLS=representative oldest updater and all three layouts of the newest starting release
     OSK_MATRIX_SHARD=<k>[,<k>…]/<n> only those of n disjoint shards of those cells
                                     (CI runs the shards on separate runners)
     OSK_MATRIX_SOURCE=<repo|bundle> history holding the releases (default: this checkout)
@@ -238,7 +239,7 @@ CELLS = {
 }
 # Per PR: the oldest updater (no gate, no baseline, legacy roots), the newest
 # release on its shipped layout, and the newest release on the legacy layout
-# (most early vaults). The release workflow runs every cell (OSK_MATRIX=full).
+# (most early vaults).
 PR_CELLS = [("v3.20.0", "="), ("v6.2.7", "00_"), ("v6.2.7", "=")]
 # How each release's own docs make a vault. Until v3.22 the README said "clone
 # and switch to your own remote" and nothing recorded a release baseline, so the
@@ -1067,9 +1068,11 @@ def _source() -> str | None:
 
 
 def selected_cells() -> list[tuple[str, str]]:
-    """The cells this run covers before any sharding: the explicit ones, else every cell
-    (full) or the PR cells. The regression runner sizes its shards by this."""
+    """Select paths before sharding so the runner and its workers use the same cells."""
     raw = os.environ.get("OSK_MATRIX_CELLS")
+    if raw == "representative":
+        latest = max(RELEASES, key=lambda tag: tuple(map(int, tag[1:].split("."))))
+        raw = f"v3.20.0/=,{latest}/00_,{latest}/=,{latest}/bare"
     if raw:
         cells = [tuple(c.strip().split("/", 1)) for c in raw.split(",") if c.strip()]
         unknown = [c for c in cells if c not in CELLS]
