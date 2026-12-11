@@ -275,13 +275,13 @@ class ReleaseWorkflowTests(unittest.TestCase):
 
 @unittest.skipUnless(CI_WORKFLOW.exists(), 'canonical ci workflow required')
 class CiWorkflowTests(unittest.TestCase):
-    def test_push_runs_only_on_canonical_repository(self):
+    def test_ci_runs_on_main_prs_and_release_calls(self):
         wf = yaml.load(CI_WORKFLOW.read_text(encoding='utf-8'), Loader=yaml.BaseLoader)
-        plan = wf['jobs']['plan']
-        cond = plan.get('if', '')
+        self.assertEqual(set(wf['on']), {'pull_request', 'workflow_call'})
+        self.assertEqual(wf['on']['pull_request']['branches'], ['main'])
+        cond = wf['jobs']['suite']['if']
         self.assertIn("github.event_name != 'push'", cond)
         self.assertIn("github.repository == 'lpaiu-cs/osk-system'", cond)
-        self.assertEqual(wf['jobs']['suite']['needs'], 'plan')
 
 
 if __name__ == '__main__':

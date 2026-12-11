@@ -17,32 +17,22 @@
 # 릴리스로, release.yml은 아직 공개하지 않은 버전과 SHA를 지정한다.
 # PR은 PR_CELLS만, release.yml은 전 셀을 돈다. full의 SKIP은 실패다.
 #
-# 판 개발 브랜치(`vX.Y-devel`)로 가는 PR에서는 돌지 않는다. 검증은 릴리스 PR
-# (`vX.Y-devel` → `main`)에서 한 번 한다(docs/SETUP.md "판 개발 브랜치와 검증 시점").
-# `v6.0-devel`은 예외다 — 구조 개편은 바꾼 시험이 없어도 어디서든 깨질 수 있어 PR마다 돈다.
-# 다만 Ubuntu만 돈다. 올리기 전에 개발 기기(Windows)에서 정식 회귀를 돌리므로, CI는 그 기기가
-# 못 보는 Linux를 본다. 전체 행렬은 릴리스 PR에서 돈다(docs/v6.0-refactoring.md "안전망").
-#
-# Python은 어느 잡이든 3.11 하나다 — 지원하는 가장 낮은 판이다. 개발 기기는 3.12에서 정식 회귀를
-# 돌리므로, 3.12에서만 되는 문법은 CI의 3.11이 잡고 3.12 자체는 개발 기기가 본다(2026-11-11 사용자 결정).
-#
-# 기기마다 수트를 러너 여럿(shard)에 나눠 돈다 — 한 러너로 Windows 잡이 PR 13–16분, 전 셀 46분이었다
-# (2026-12). 샤드는 서로 겹치지 않고 합치면 전체다: 프로세스 안 시험과 거기서 뗀 갈래, 격리 수트 하나하나,
-# 전 셀 행렬의 스무 몫을 그 기기에서 잰 무게로 나눈다(tests/regression/suites.py). 러너마다 따로 세우므로
-# 샤드끼리 임시 자리·스케줄러 작업·mini-vault를 나누지 않는다. 한 샤드라도 실패하면 그 기기가 실패다.
-# 샤드 수는 기기와 호출에 따라 다르다(`plan` 잡).
-#
-# `push`는 정본 저장소(`lpaiu-cs/osk-system`)에서만 돈다 — 예전 설치 안내대로 정본을 clone해
-# 개인 비공개 저장소 `main`으로 push한 vault에서 매번 15개 러너 잡과 임시 릴리스 검사가 돌지
-# 않게 막는다(기여자 포크의 `pull_request`와 정본 `release.yml`의 `workflow_call`은 그대로 돈다).
+# main PR은 Windows와 Linux에서 한 번씩 검사한다. 발행 전에는 macOS도 검사하고,
+# 전체 업그레이드 행렬을 운영체제마다 두 몫으로 나눠 잡의 시간 제한 안에 마친다.
 
 name: ci
 
 on:
-  push:
-    branches: [main]
   pull_request:
-    branches: [main, v6.0-devel]
+    branches: [main]
+    paths-ignore:
+      - 'README*.md'
+      - 'docs/assets/readme/**'
+      - '.github/ISSUE_TEMPLATE/**'
+      - '.github/PULL_REQUEST_TEMPLATE.md'
+      - 'CODE_OF_CONDUCT.md'
+      - 'CONTRIBUTING.md'
+      - 'SECURITY.md'
   workflow_call:
     inputs:
       upgrade-matrix:
@@ -57,48 +47,23 @@ on:
 permissions:
   contents: read
 
-jobs:
-  # 기기와 샤드의 표를 만든다 — 샤드 수가 기기마다 달라 고정된 행렬로 적을 수 없다.
-  plan:
-    name: 샤드 나누기
-    if: github.event_name != 'push' || github.repository == 'lpaiu-cs/osk-system'
-    runs-on: ubuntu-latest
-    outputs:
-      matrix: ${{ steps.table.outputs.matrix }}
-    steps:
-      - id: table
-        shell: python
-        env:
-          # `github.base_ref`는 PR의 대상 브랜치다. push와 release.yml의 호출에서는 비어 있다.
-          BASE: ${{ github.base_ref }}
-          FULL: ${{ inputs.upgrade-matrix }}
-        run: |
-          import json, os
-          # 기기별 샤드 수. 실행 시간은 가장 늦게 끝나는 잡이 정하므로 가장 느린 Windows를 가장 잘게 나눈다.
-          # 잡 하나를 세우는 데 35초쯤 들고 가장 큰 단위(test_growth.py)가 Windows에서 100초 안팎이라,
-          # PR·push는 8보다 잘게 나눠도 거의 줄지 않는다. release는 전 셀 행렬만큼 일이 많아 더 나눈다.
-          # 계정의 동시 실행 한도(전체 20잡, macOS 5잡) 안에 둔다 — 넘는 잡은 줄을 서서 오히려 늦어진다.
-          if os.environ["BASE"] == "v6.0-devel":
-              shards = {"ubuntu-latest": 3}
-          elif os.environ["FULL"] == "full":
-              shards = {"windows-latest": 10, "ubuntu-latest": 4, "macos-latest": 5}
-          else:
-              shards = {"windows-latest": 8, "ubuntu-latest": 3, "macos-latest": 4}
-          include = [{"os": name, "python": "3.11", "shard": f"{k}/{n}"}
-                     for name, n in shards.items() for k in range(1, n + 1)]
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
-              print("matrix=" + json.dumps({"include": include}), file=out)
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+jobs:
   suite:
-    needs: plan
-    name: ${{ matrix.os }} · py${{ matrix.python }} · ${{ matrix.shard }}
+    # 구버전의 개인 vault도 이 조건으로 push에 안전한 정본 워크플로를 식별한다.
+    if: github.event_name != 'push' || github.repository == 'lpaiu-cs/osk-system'
+    name: ${{ matrix.os }} · ${{ matrix.shard }}
     runs-on: ${{ matrix.os }}
     # 수트 안의 시간 초과(업그레이드 행렬 40분)가 이 제한보다 먼저 와야 끊긴 수트의 출력이 남는다.
     timeout-minutes: 60
     continue-on-error: ${{ matrix.os == 'macos-latest' }}
     strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+      matrix:
+        os: ${{ fromJSON(inputs.upgrade-matrix == 'full' && '["ubuntu-latest","windows-latest","macos-latest"]' || '["ubuntu-latest","windows-latest"]') }}
+        shard: ${{ fromJSON(inputs.upgrade-matrix == 'full' && '["1/2","2/2"]' || '["1/1"]') }}
     env:
       # Windows 러너의 기본 코드페이지(cp1252)로는 한국어 출력이 인코딩되지 않는다.
       PYTHONUTF8: "1"
@@ -114,7 +79,7 @@ jobs:
           fetch-depth: 0      # 업그레이드 경로 행렬: 구 릴리스의 커밋·태그
       - uses: actions/setup-python@v6
         with:
-          python-version: ${{ matrix.python }}
+          python-version: '3.11'
           # 내려받은 wheel만 잇는다 — 설치할 판은 여전히 아래 constraints.txt가 정한다.
           cache: pip
           cache-dependency-path: |
