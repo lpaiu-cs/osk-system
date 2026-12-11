@@ -511,5 +511,165 @@ assert 'health' not in M.overview()
 ''')
 
 
+    def test_doctor_warns_when_canonical_workflows_remain_in_personal_vault(self):
+        self.check_case(r'''
+from osk import doctor, setup
+wf_dir = root / '.github' / 'workflows'
+wf_dir.mkdir(parents=True)
+ci_yml = wf_dir / 'ci.yml'
+rel_yml = wf_dir / 'release.yml'
+ci_yml.write_text('name: ci\nrun: python _governance/_engine/tests/test_regression.py\n', encoding='utf-8')
+rel_yml.write_text('name: release\nuses: ./.github/workflows/ci.yml\nfile: release.json\n', encoding='utf-8')
+# Without update history (e.g. canonical checkout), doctor stays quiet.
+assert doctor.canonical_workflows(VAULT) == []
+assert not any(i['check'] == '정본 워크플로' for i in doctor._engine(VAULT, {'runs': {}}))
+# Once this vault has update history (personal instance), only push-triggered ci.yml is flagged (never workflow_dispatch release.yml).
+done('v6.2.7', '0')
+assert doctor.canonical_workflows(VAULT) == ['.github/workflows/ci.yml']
+item = {i['check']: i for i in doctor._engine(VAULT, {'runs': {}})}['정본 워크플로']
+assert item['level'] == 'warn', item
+assert 'git rm .github/workflows/ci.yml`' in item['fix'], item
+assert 'release.yml' not in item['fix'] and 'git rm -r' not in item['fix'] and '확인한 뒤' in item['fix'], item
+# Already-guarded canonical ci.yml does not run on personal push and stays quiet.
+ci_yml.write_text(
+    "name: ci\nif: github.event_name != 'push' || github.repository == 'lpaiu-cs/osk-system'\n"
+    "run: python _governance/_engine/tests/test_regression.py\n",
+    encoding='utf-8',
+)
+assert doctor.canonical_workflows(VAULT) == []
+ci_yml.write_text('name: ci\nrun: python _governance/_engine/tests/test_regression.py\n', encoding='utf-8')
+# Canonical git origin suppresses the warning.
+subprocess.run(['git', '-C', str(root), 'init', '-q', '-b', 'main'], check=True)
+subprocess.run(['git', '-C', str(root), 'remote', 'add', 'origin', 'https://github.com/lpaiu-cs/osk-system.git'], check=True)
+assert doctor.canonical_workflows(VAULT) == []
+# Personal private remote with coexisting custom workflow targets ONLY ci.yml.
+subprocess.run(['git', '-C', str(root), 'remote', 'set-url', 'origin', 'https://github.com/someone/my-vault.git'], check=True)
+backup_yml = wf_dir / 'backup.yml'
+backup_yml.write_text('name: my-backup\nrun: echo backup\n', encoding='utf-8')
+assert doctor.canonical_workflows(VAULT) == ['.github/workflows/ci.yml']
+item = {i['check']: i for i in doctor._engine(VAULT, {'runs': {}})}['정본 워크플로']
+assert 'git rm .github/workflows/ci.yml`' in item['fix'], item
+assert 'backup.yml' not in item['fix'] and 'git rm -r' not in item['fix'], item
+# setup._sync surfaces the same targeted note when canonical and custom workflows coexist.
+with mock.patch.object(setup, '_sync_checks', return_value=(None, [], [])), \
+     mock.patch.object(setup.services, 'plan', return_value={'action': 'keep'}):
+    sync_plan = setup._sync(VAULT, None, False)
+assert sync_plan.get('notes'), sync_plan
+note = sync_plan['notes'][0]
+assert 'git rm .github/workflows/ci.yml`' in note and 'backup.yml' not in note and 'git rm -r' not in note, note
+# Damaged update.jsonl never crashes doctor or setup.
+with update_state.journal_path(VAULT).open('a', encoding='utf-8') as f:
+    f.write('{"kind": "done", "broken\n')
+assert doctor.canonical_workflows(VAULT) == []
+eng_items = doctor._engine(VAULT, {'runs': {}})
+assert any(i['check'] == 'Python' for i in eng_items), eng_items
+# release.yml alone or user's own custom workflow is never flagged.
+update_state.journal_path(VAULT).unlink()
+done('v6.2.7', '0')
+ci_yml.write_text('name: my-notes-check\nrun: echo ok\n', encoding='utf-8')
+assert doctor.canonical_workflows(VAULT) == []
+assert not any(i['check'] == '정본 워크플로' for i in doctor._engine(VAULT, {'runs': {}}))
+''')
+
+    def test_session_start_hook_warns_about_canonical_workflows_on_screen_and_headless_hosts(self):
+        self.check_case(r'''
+done('v6.2.7', '0')
+cached(latest='v6.2.7')
+wf_dir = root / '.github' / 'workflows'
+wf_dir.mkdir(parents=True)
+ci_yml = wf_dir / 'ci.yml'
+ci_yml.write_text('name: ci\nrun: python _governance/_engine/tests/test_regression.py\n', encoding='utf-8')
+(wf_dir / 'backup.yml').write_text('name: my-backup\nrun: echo ok\n', encoding='utf-8')
+project = root.parent / 'my-app'
+project.mkdir()
+hook = Path(update.__file__).resolve().parents[1] / 'scripts/hooks/claude_session_start.py'
+
+def start_claude(sid):
+    payload = {'session_id': sid, 'cwd': str(project),
+               'hook_event_name': 'SessionStart', 'source': 'startup'}
+    r = subprocess.run([sys.executable, str(hook)], input=json.dumps(payload).encode(),
+                       capture_output=True, timeout=90)
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout.decode('utf-8'))
+
+def start_agy(sid):
+    payload = {'conversationId': sid, 'workspacePaths': [str(project)],
+               'transcriptPath': str(root.parent / sid / 'transcript_full.jsonl')}
+    r = subprocess.run([sys.executable, str(hook)], input=json.dumps(payload).encode(),
+                       capture_output=True, timeout=90,
+                       env={**os.environ, 'ANTIGRAVITY_CONVERSATION_ID': sid})
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout.decode('utf-8'))
+
+c_out = start_claude('wf-claude-1')
+ctx = c_out['hookSpecificOutput']['additionalContext']
+sys_msg = c_out.get('systemMessage', '')
+assert '[osk 정본 워크플로 잔존 — .github/workflows/ci.yml]' in ctx, ctx
+assert 'git rm .github/workflows/ci.yml`' in ctx and 'backup.yml' not in ctx and 'git rm -r' not in ctx, ctx
+assert '정본 GitHub Actions 워크플로(.github/workflows/ci.yml)' in sys_msg and 'git rm .github/workflows/ci.yml`' in sys_msg, sys_msg
+
+a_out = start_agy('wf-agy-1')
+assert 'systemMessage' not in a_out, a_out
+a_msg = a_out['injectSteps'][0]['systemMessage']['systemMessage']
+assert '[osk 정본 워크플로 잔존 — .github/workflows/ci.yml]' in a_msg, a_msg
+assert '사용자에게 한 줄로 전한다' in a_msg and 'git rm .github/workflows/ci.yml`' in a_msg and 'backup.yml' not in a_msg, a_msg
+
+ci_yml.unlink()
+(wf_dir / 'release.yml').write_text('name: release\nuses: ./.github/workflows/ci.yml\nfile: release.json\n', encoding='utf-8')
+quiet_c = start_claude('wf-claude-2')
+assert '[osk 정본 워크플로 잔존' not in quiet_c['hookSpecificOutput']['additionalContext'], quiet_c
+assert '정본 GitHub Actions 워크플로' not in quiet_c.get('systemMessage', ''), quiet_c
+''')
+
+    def test_update_report_warns_when_canonical_workflows_remain(self):
+        self.check_case(r'''
+import hashlib
+(root / '_governance').mkdir(exist_ok=True)
+wf_dir = root / '.github' / 'workflows'
+wf_dir.mkdir(parents=True)
+ci_yml = wf_dir / 'ci.yml'
+ci_yml.write_text('name: ci\nrun: python _governance/_engine/tests/test_regression.py\n', encoding='utf-8')
+(wf_dir / 'backup.yml').write_text('name: my-backup\nrun: echo ok\n', encoding='utf-8')
+
+bundle = root.parent / 'bundle-v628'
+(bundle / '_governance/_engine/scripts').mkdir(parents=True)
+(bundle / 'docs').mkdir()
+man_bytes = b'MAP docs/ -> docs/\nSKEL 00_Scope/\n'
+doc_bytes = b'# updated guide\n'
+(bundle / '_governance/_engine/scripts/publish-manifest.txt').write_bytes(man_bytes)
+(bundle / 'docs/GUIDE.md').write_bytes(doc_bytes)
+att = {
+    'version': 'v6.2.8',
+    'at': '2026-12-11T00:00:00+09:00',
+    'files': {
+        '_governance/_engine/scripts/publish-manifest.txt': 'sha256:' + hashlib.sha256(man_bytes).hexdigest(),
+        'docs/GUIDE.md': 'sha256:' + hashlib.sha256(doc_bytes).hexdigest(),
+    },
+}
+(bundle / 'release.json').write_text(json.dumps(att), encoding='utf-8')
+
+preview = update.run(VAULT, source='bundle', bundle=str(bundle), apply=False)
+assert preview['canonical_workflows']['files'] == ['.github/workflows/ci.yml'], preview
+assert 'git rm .github/workflows/ci.yml`' in preview['canonical_workflows']['fix'], preview
+assert 'backup.yml' not in preview['canonical_workflows']['fix'] and 'git rm -r' not in preview['canonical_workflows']['fix']
+
+ask = update.run(VAULT, source='bundle', bundle=str(bundle), apply=True)
+assert ask.get('approval_required') is True, ask
+assert ask['canonical_workflows']['files'] == ['.github/workflows/ci.yml'], ask
+assert '정본 워크플로(.github/workflows/ci.yml)' in ask['instruction'], ask['instruction']
+assert 'git rm .github/workflows/ci.yml`' in ask['instruction'], ask['instruction']
+
+applied = update.run(VAULT, source='bundle', bundle=str(bundle), apply=True)
+assert applied.get('applied') is True, applied
+assert applied['canonical_workflows']['files'] == ['.github/workflows/ci.yml'], applied
+assert '정본 워크플로(.github/workflows/ci.yml)' in applied['note'], applied['note']
+assert 'git rm .github/workflows/ci.yml`' in applied['note'], applied['note']
+
+ci_yml.unlink()
+clean = update.run(VAULT, source='bundle', bundle=str(bundle), apply=False)
+assert 'canonical_workflows' not in clean, clean
+''')
+
+
 if __name__ == '__main__':
     unittest.main()

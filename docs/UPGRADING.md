@@ -182,6 +182,31 @@ reason was the review's timeout.
 
 Nothing to migrate. Restart host sessions after updating.
 
+### v6.2.8
+
+Fixes the false-positive secret scan on approved engine copies and stops upstream CI from
+running in personal vaults (#496, #497, #498, #499, #500, #501).
+
+- **No false positives on `secrets.py` or its approved copies (#496, #497, #498).** Built-in
+  fixture tokens in `_governance/_engine/osk/secrets.py` are now assembled by concatenation so
+  the source itself produces zero hits. Historical approved copies of `secrets.py` from releases
+  v2.1.0–v6.2.7 left under `_ledger/approved/objects/` are exempted only when both the path and
+  the exact SHA-256 hash match one of the 7 released revisions.
+- **Safety net and cleanup guidance for existing cloned vaults (#499).** Personal vaults created
+  with `git clone` may still carry `.github/workflows/ci.yml`, which triggers upstream CI on
+  every push. Upstream `ci.yml` now guards `push` runs to `lpaiu-cs/osk-system`. While an
+  unguarded legacy `ci.yml` remains in a personal vault, the sync daemon attaches `[skip ci]`
+  automatically to stop unexpected Actions usage, and `setup.py doctor`, `setup.py --sync`, the
+  session-start hook, and `osk.update` reports surface a removal notice.
+- **Instance release archives for new installs (#500, #501).** Starting with v6.2.8, each GitHub
+  Release attaches `osk-system-v6.2.8.tar.gz` and `.zip` without upstream `.github/` workflows
+  or commit history. New-install guides now initialize from those archives instead of cloning.
+
+Nothing to migrate. Restart host sessions after updating. If your existing vault was cloned from
+the canonical repository and still has `.github/workflows/ci.yml`, remove it with
+`git rm .github/workflows/ci.yml && git commit -m "chore: remove upstream osk CI workflow"` (the
+sync daemon stops attaching `[skip ci]` as soon as the legacy workflow is gone).
+
 ## From v6.0 to v6.1
 
 v6.1.0 cuts what responses and background review spend ([plan and counts](v6.1-milestones.md), Korean). There is
