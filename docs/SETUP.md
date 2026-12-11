@@ -174,6 +174,15 @@ vault 밖에서 쓰는 파일은 아래뿐이다(Mechanism §1-2 8항). 설정 �
 | macOS | 〃 | `~/Library/LaunchAgents/com.osk-system.{growth,sync}.<해시>.plist` | `launchctl bootstrap` |
 | Linux | 〃 | `~/.config/systemd/user/osk-growth-<해시>.{service,timer}`·`osk-sync-<해시>.service` | `systemctl --user enable --now` |
 
+- 기기가 꺼져 예정 시각을 넘기면 Windows는 작업 스케줄러의 `StartWhenAvailable`,
+  Linux는 systemd 타이머의 `Persistent=true`로 다음 기회에 한 번 실행한다.
+  macOS는 매일 정해진 시각(`StartCalendarInterval`)과 로그인할 때(`RunAtLoad`)에
+  `growth run --daily --due HH:MM`으로 확인한다. 시각은 기기의 현지 시각이다.
+- Mac에서는 마지막 예정 시각이 등록·교체(plist 수정 시각)보다 앞서거나, 그 예정 시각
+  이후 끝난 정기 실행이 `.osk/growth/days.jsonl`에 있으면 `not_due`로 끝난다.
+  일괄 실행(`--backlog`)은 세지 않는다. 며칠을 놓쳐도 한 번만 돌고 하루 한도는 그대로다.
+  실행 중에 다음 예정 시각이 지나도 겹쳐 돌지 않는다. 수동으로 `--due` 없이 부르는
+  `--daily`는 이 판정을 거치지 않는다. [기존 Mac의 예약 갱신](UPGRADING.ko.md#macos-정기-실행).
 - 이 vault의 등록인지는 명령이 이 vault의 `growth_run.py`·`sync_daemon.py`를 부르는지로
   가린다. 옛 안내서의 이름(`osk-domain-growth`·`osk-sync-daemon`, 예시의
   `com.example.ltm-vault-daemon`·`ltm-vault-daemon`)으로 손수 만든 등록도 명령이 이 vault

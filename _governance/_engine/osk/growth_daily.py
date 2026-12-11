@@ -29,6 +29,7 @@ import time
 from . import (core, growth, integration, growth_status, raw, transcripts, conversation_capture, conversation_review,
                growth_ledger, worker_process)
 from . import harness as adapters
+from ._portalock import lock_exclusive
 from .vault import Vault
 from . import worker_usage
 
@@ -228,6 +229,39 @@ def adjust(vault: Vault, rows: list[dict], providers: list[str], now: datetime |
              target if target > previous else max(target, -(-previous // 2)))
     return {"at": now.isoformat(timespec="seconds"), "N": n, "S": s, "target": target, "previous": previous,
             "limit": limit, "inflow": inflow, "work": {p: measured["work"][p] for p in providers}}
+
+
+def _completed_since(vault: Vault, since: float) -> bool:
+    """시작한 날(day)이 아니라 끝난 시각(at)을 본다. 앞선 실행 중 예정 시각이 지날 수도 있다."""
+    try:
+        with (vault.root / DAYS).open("rb") as f:
+            for line in f:
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue  # 잘린 한 줄이 다른 날의 유효한 기록을 가리지 않는다.
+                if isinstance(row, dict) and not row.get("backlog"):
+                    at = _at(row)
+                    if at is not None and at.timestamp() >= since:
+                        return True
+    except FileNotFoundError:
+        pass
+    return False
+
+
+def run_if_due(vault: Vault, commands: list[list[str]], *, since: float | None, invocation: str) -> dict:
+    """로그인과 매일 예약이 겹쳐도 판정부터 종료 기록까지 한 번만 돈다. 묶음별 실행 잠금과는 별개다."""
+    if since is None:
+        return {"ok": True, "state": "not_due"}
+    path = core.local_lock_path("osk-growth-due.lock", vault.root)
+    with path.open("a") as lock:
+        try:
+            lock_exclusive(lock, blocking=False)
+        except (BlockingIOError, PermissionError):  # flock은 EAGAIN, Windows LK_NBLCK는 EACCES
+            return {"ok": True, "state": "busy"}
+        if _completed_since(vault, since):
+            return {"ok": True, "state": "not_due"}
+        return daily(vault, commands, invocation=invocation)
 
 
 def idle(vault: Vault, today: str | None = None) -> dict | None:

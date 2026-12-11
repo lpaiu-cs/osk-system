@@ -67,6 +67,8 @@ def _growth(sub) -> None:
             q.add_argument("--timeout", type=int, default=600)
             q.add_argument("--daily", action="store_true",
                            help="하루 정기 실행: 주간 한도 조정, 묶음 실행, 묶음마다 한도 조회(--limit·--timeout 무시)")
+            q.add_argument("--due", metavar="HH:MM",
+                           help="--daily와 함께: 최근 예정 뒤로 정기 실행이 끝난 적이 없을 때만 실행(macOS 로그인 보충)")
             q.add_argument("--backlog", action="store_true",
                            help="--daily와 함께: 대화 검토 적체를 일괄로 — 하루 한도·벽시계 예산 없이 Scope 묶음만, "
                                 "대기열이 빌 때까지(공급자는 주간 사용률 0.9에서 쉰다)")

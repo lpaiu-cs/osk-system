@@ -14,9 +14,9 @@
   "broad_except": 0,
   "boundary_excepts": 43,
   "isolated_excepts": 44,
-  "oversize_functions": 95,
+  "oversize_functions": 94,
   "excess_lines": 676,
-  "excess_branches": 761,
+  "excess_branches": 758,
   "late_loads": 0
  },
  "upward_imports": {},
@@ -93,10 +93,6 @@
   "osk.approvals:changeset": [
    80,
    34
-  ],
-  "osk.cli:_growth_cmd": [
-   41,
-   18
   ],
   "osk.contract:md_lines": [
    67,

@@ -10,7 +10,7 @@ from pathlib import Path
 
 from .core import StaleEngineError
 from . import (graph, approvals, authority, raw, scope_memory, validate, search, search_vectors,
-               write, evictions, approval_acts, node_moves, region_tree, placement)
+               write, evictions, approval_acts, node_moves, region_tree, placement, services)
 from . import harness as adapters
 from .vault import Vault
 from . import cli_parser
@@ -147,9 +147,30 @@ def _integration_cmd(vault: Vault, a) -> None:
         _refuse(getattr(e, "violations", [str(e)]))
 
 
+def _growth_run(vault: Vault, a) -> dict:
+    from . import growth, growth_daily, worker_process
+    if a.due is not None and (not a.daily or a.backlog or a.check):
+        raise ValueError("--due requires --daily without --backlog or --check")
+    if a.backlog and not a.daily:
+        raise ValueError("--backlog goes with --daily")
+    if len(a.command_file) > 1 and not (a.daily or a.check):
+        raise ValueError("several --command-file go only with --daily (one per provider)")
+    commands = [json.loads(Path(f).read_text(encoding="utf-8-sig")) for f in a.command_file]
+    # argv 검사는 실행기의 계약 하나를 따른다. 빈 인자도 argv다(Claude의 `--tools ""`).
+    if a.check:
+        checks = [worker_process.check_command(vault, c) for c in commands]
+        return checks[0] if len(checks) == 1 else {"ok": all(c["ok"] for c in checks), "commands": checks}
+    if a.due is not None:
+        since = services.Launchd(vault).last_due(a.due)
+        return growth_daily.run_if_due(vault, commands, since=since, invocation=a.invocation)
+    if a.daily:
+        return growth_daily.daily(vault, commands, invocation=a.invocation, backlog=a.backlog)
+    return growth.run(vault, commands[0], limit=a.limit, timeout=a.timeout, invocation=a.invocation)
+
+
 def _growth_cmd(vault: Vault, a) -> None:
     """Bounded growth execution and read-only evidence reporting."""
-    from . import growth, growth_ledger, growth_plan, growth_reviews, worker_process
+    from . import growth, growth_ledger, growth_plan, growth_reviews
     try:
         if a.growth_cmd == "status":
             from . import growth_status
@@ -166,21 +187,7 @@ def _growth_cmd(vault: Vault, a) -> None:
             result = growth_reviews.checkpoint(vault, growth_reviews.strict_json(
                 Path(a.file).read_text(encoding="utf-8-sig")))
         else:
-            commands = [json.loads(Path(f).read_text(encoding="utf-8-sig")) for f in a.command_file]
-            if len(commands) > 1 and not (a.daily or a.check):
-                raise ValueError("several --command-file go only with --daily (one per provider)")
-            if a.backlog and not a.daily:
-                raise ValueError("--backlog goes with --daily")
-            # argv 검사는 실행기의 계약 하나(`worker_process.check_command`)를 따른다 — 여기서 따로
-            # 검사하면 둘이 어긋난다. 빈 인자도 argv다(Claude의 `--tools ""`).
-            if a.check:
-                checks = [worker_process.check_command(vault, c) for c in commands]
-                result = checks[0] if len(checks) == 1 else {"ok": all(c["ok"] for c in checks), "commands": checks}
-            elif a.daily:
-                from . import growth_daily
-                result = growth_daily.daily(vault, commands, invocation=a.invocation, backlog=a.backlog)
-            else:
-                result = growth.run(vault, commands[0], limit=a.limit, timeout=a.timeout, invocation=a.invocation)
+            result = _growth_run(vault, a)
         _emit(result)
         # 실행은 작업이 남아도(`incomplete`) 실패가 아니다 — 남은 것을 실패 코드로 내면
         # 운영체제 스케줄러에 매일 도는 실행이 매일 실패로 남는다. 하루 묶음은 대기(한도·잠금)를
