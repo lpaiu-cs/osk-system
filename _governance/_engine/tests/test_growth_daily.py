@@ -59,7 +59,7 @@ class DailyTests(unittest.TestCase):
             path = VAULT.root / growth_daily.DAYS
             slot = datetime(2026, 12, 8, 9, tzinfo=timezone(timedelta(hours=9)))
             def due(at):
-                return growth_daily.run_if_due(VAULT, [['worker']], since=at, invocation='scheduled')['state']
+                return growth_daily.daily(VAULT, [['worker']], since=at)['state']
             def row(when, **extra):
                 return {'day': when.date().isoformat(), 'at': when.astimezone(timezone.utc).isoformat(), **extra}
             def run(*args, **kw):
@@ -67,8 +67,7 @@ class DailyTests(unittest.TestCase):
                 assert due(slot.timestamp()) == 'busy'
                 lines(path, [row(slot, day='2026-12-07', state='empty')])
                 return {'ok': True, 'state': 'empty'}
-            with patch.object(growth_daily, 'daily', side_effect=run) as worker:
-                assert due(None) == 'not_due' and not path.exists()
+            with patch.object(growth_daily, '_run_day', side_effect=run) as worker:
                 assert due(slot.timestamp()) == 'empty'  # no file, first eligible day
                 assert due(slot.timestamp()) == 'not_due'  # finished at the exact minute
                 assert worker.call_count == 1
@@ -80,6 +79,28 @@ class DailyTests(unittest.TestCase):
                 assert due(slot.timestamp()) == 'not_due'
                 assert due((slot - timedelta(days=1)).timestamp()) == 'not_due'
                 assert worker.call_count == 2
+        """)
+
+    def test_manual_and_login_run_cannot_spend_the_same_daily_budget(self):
+        self.check_case("""
+            commands = [['worker']]
+            def manual():
+                return growth_daily.daily(VAULT, commands, invocation='manual')['state']
+            def login():
+                return growth_daily.daily(VAULT, commands, since=0)['state']
+            def inside(*args, **kw):
+                assert manual() == login() == 'busy'
+                return {'ok': True, 'state': 'empty'}
+            with patch.object(growth_daily, '_run_day', side_effect=inside) as worker:
+                assert login() == 'empty'
+                assert manual() == 'empty'
+                assert worker.call_count == 2
+            assert not (VAULT.root / growth_daily.DAYS).exists()
+            # A completed scheduled run suppresses a second login, not a manual request.
+            lines(VAULT.root / growth_daily.DAYS, [{'at': datetime.now(timezone.utc).isoformat()}])
+            with patch.object(growth_daily, '_run_day', return_value={'state': 'empty'}) as worker:
+                assert login() == 'not_due' and manual() == 'empty'
+                assert worker.call_count == 1
         """)
 
     def test_due_cli_skips_without_touching_capture_or_the_day_log(self):

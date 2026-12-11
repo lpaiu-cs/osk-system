@@ -170,13 +170,13 @@
    99,
    30
   ],
+  "osk.growth_daily:_run_day": [
+   61,
+   23
+  ],
   "osk.growth_daily:_scan": [
    23,
    21
-  ],
-  "osk.growth_daily:daily": [
-   61,
-   23
   ],
   "osk.growth_daily:idle": [
    28,

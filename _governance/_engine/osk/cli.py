@@ -160,11 +160,13 @@ def _growth_run(vault: Vault, a) -> dict:
     if a.check:
         checks = [worker_process.check_command(vault, c) for c in commands]
         return checks[0] if len(checks) == 1 else {"ok": all(c["ok"] for c in checks), "commands": checks}
-    if a.due is not None:
-        since = services.Launchd(vault).last_due(a.due)
-        return growth_daily.run_if_due(vault, commands, since=since, invocation=a.invocation)
     if a.daily:
-        return growth_daily.daily(vault, commands, invocation=a.invocation, backlog=a.backlog)
+        since = None
+        if a.due is not None:
+            since = services.Launchd(vault).last_due(a.due)
+            if since is None:
+                return {"ok": True, "state": "not_due"}
+        return growth_daily.daily(vault, commands, invocation=a.invocation, backlog=a.backlog, since=since)
     return growth.run(vault, commands[0], limit=a.limit, timeout=a.timeout, invocation=a.invocation)
 
 

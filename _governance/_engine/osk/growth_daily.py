@@ -249,21 +249,6 @@ def _completed_since(vault: Vault, since: float) -> bool:
     return False
 
 
-def run_if_due(vault: Vault, commands: list[list[str]], *, since: float | None, invocation: str) -> dict:
-    """로그인과 매일 예약이 겹쳐도 판정부터 종료 기록까지 한 번만 돈다. 묶음별 실행 잠금과는 별개다."""
-    if since is None:
-        return {"ok": True, "state": "not_due"}
-    path = core.local_lock_path("osk-growth-due.lock", vault.root)
-    with path.open("a") as lock:
-        try:
-            lock_exclusive(lock, blocking=False)
-        except (BlockingIOError, PermissionError):  # flock은 EAGAIN, Windows LK_NBLCK는 EACCES
-            return {"ok": True, "state": "busy"}
-        if _completed_since(vault, since):
-            return {"ok": True, "state": "not_due"}
-        return daily(vault, commands, invocation=invocation)
-
-
 def idle(vault: Vault, today: str | None = None) -> dict | None:
     """정기 실행이 묶음을 하나도 돌지 못한 날이 오늘까지 이어지면 그 날들과 마지막 까닭(`DAYS`). 기록이
     없는 날도 센다 — 정기 실행이 시작되지 않은 날이다(`missing`). 오늘은 기록이 있을 때만 센다(아직 돌 때가
@@ -499,7 +484,24 @@ def _day_stop(until: float, done: dict, limit: int, kind: str | None, faults: di
     return None
 
 
-def daily(vault: Vault, commands: list[list[str]], *, invocation: str = "scheduled", backlog: bool = False) -> dict:
+def daily(vault: Vault, commands: list[list[str]], *, invocation: str = "scheduled", backlog: bool = False,
+          since: float | None = None) -> dict:
+    """예약·로그인·수동 실행 모두 하루 예산을 읽기 전부터 종료 기록까지 한 번에 하나만 돈다.
+    묶음별 잠금만으로는 두 실행이 같은 잔여 예산을 읽을 수 있다. 적체 일괄은 하루 예산 밖이다."""
+    if backlog:
+        return _run_day(vault, commands, invocation=invocation, backlog=True)
+    path = core.local_lock_path("osk-growth-day.lock", vault.root)
+    with path.open("a") as lock:
+        try:
+            lock_exclusive(lock, blocking=False)
+        except (BlockingIOError, PermissionError):  # flock은 EAGAIN, Windows LK_NBLCK는 EACCES
+            return {"ok": True, "state": "busy"}
+        if since is not None and _completed_since(vault, since):
+            return {"ok": True, "state": "not_due"}
+        return _run_day(vault, commands, invocation=invocation, backlog=False)
+
+
+def _run_day(vault: Vault, commands: list[list[str]], *, invocation: str, backlog: bool) -> dict:
     """하루 정기 성장 실행. 명령은 공급자마다 하나다(Codex, 그리고 대신 돌 Claude 워커). `backlog`는 대화
     검토 적체를 일괄로 돈다 — 주간 조정·하루 한도·벽시계 예산 없이 Scope 묶음만, 대기열이 비거나 작업자
     이상이 나거나 모든 공급자가 쉴 때까지."""
