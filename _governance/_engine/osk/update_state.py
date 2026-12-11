@@ -61,20 +61,29 @@ def _origin_is_canonical(root: Path) -> bool:
     return False
 
 
+def _has_unguarded_ci_file(root: Path) -> bool:
+    p = root / _CANONICAL_CI_PATH
+    if not p.is_file():
+        return False
+    try:
+        text = p.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return False
+    return _CANONICAL_CI_MARKER in text and _CANONICAL_CI_GUARD not in text
+
+
+def has_unguarded_canonical_ci(root: Path) -> bool:
+    """개인 vault에 저장소 가드 없는 구 정본 `.github/workflows/ci.yml`이 남아 있는가."""
+    return _has_unguarded_ci_file(root) and not _origin_is_canonical(root)
+
+
 def canonical_workflows(vault: Vault, *, require_history: bool = True) -> list[str]:
     """개인 인스턴스에 저장소 가드 없는 정본 `.github/workflows/ci.yml`이 남아 있으면 그 경로를 돌려준다.
 
     파일 존재와 시그니처를 먼저 확인해 워크플로가 없는 일반 vault에서는 git을 띄우지 않는다.
     정본 체크아웃(`origin`이 정본이거나 갱신 이력이 없음), `push`로 실행되지 않는 `release.yml`,
     저장소 가드가 이미 들어간 `ci.yml`, 사용자 커스텀 워크플로, 손상된 갱신 저널은 모두 안전하게 건너뛴다."""
-    p = vault.root / _CANONICAL_CI_PATH
-    if not p.is_file():
-        return []
-    try:
-        text = p.read_text(encoding="utf-8", errors="ignore")
-    except OSError:
-        return []
-    if _CANONICAL_CI_MARKER not in text or _CANONICAL_CI_GUARD in text:
+    if not _has_unguarded_ci_file(vault.root):
         return []
     if require_history:
         try:

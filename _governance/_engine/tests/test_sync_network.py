@@ -659,8 +659,8 @@ def local_only():
     print('local-only vault: PASS (no origin, non-origin remote, public canonical, unconfirmed and changed targets)')
 
 
-def daemon_does_not_skip_custom_workflows():
-    """Daemon commits never attach [skip ci], even when canonical ci.yml and custom workflows coexist."""
+def daemon_skip_ci_boundary():
+    """Attach [skip ci] only while an unguarded legacy canonical ci.yml remains in a personal vault."""
     with tempfile.TemporaryDirectory() as td:
         root = Path(td) / 'vault'
         root.mkdir()
@@ -683,15 +683,37 @@ def daemon_does_not_skip_custom_workflows():
         git('add', '-A')
         git('commit', '-qm', 'base')
 
+        # 1) Clean vault and custom-workflow-only vault never get [skip ci].
+        (root / 'note.txt').write_text('no-workflows')
+        assert sync.once(root) == 'ok (로컬 커밋만 — 원격 없음)'
+        assert '[skip ci]' not in git('log', '-1', '--pretty=%s')
+
         wf_dir = root / '.github' / 'workflows'
         wf_dir.mkdir(parents=True)
         (wf_dir / 'backup.yml').write_text('name: my-backup\nrun: echo ok\n', encoding='utf-8')
-        (wf_dir / 'ci.yml').write_text('name: ci\nrun: python _governance/_engine/tests/test_regression.py\n',
-                                       encoding='utf-8')
         assert sync.once(root) == 'ok (로컬 커밋만 — 원격 없음)'
-        subject = git('log', '-1', '--pretty=%s')
-        assert '[skip ci]' not in subject, subject
-    print('daemon commit message: PASS (never attaches [skip ci] over user workflows)')
+        assert '[skip ci]' not in git('log', '-1', '--pretty=%s')
+
+        # 2) Already-guarded canonical ci.yml does not need [skip ci].
+        ci_yml = wf_dir / 'ci.yml'
+        ci_yml.write_text(
+            "name: ci\nif: github.event_name != 'push' || github.repository == 'lpaiu-cs/osk-system'\n"
+            "run: python _governance/_engine/tests/test_regression.py\n",
+            encoding='utf-8',
+        )
+        assert sync.once(root) == 'ok (로컬 커밋만 — 원격 없음)'
+        assert '[skip ci]' not in git('log', '-1', '--pretty=%s')
+
+        # 3) Unguarded legacy canonical ci.yml triggers [skip ci] immediately to block charges.
+        ci_yml.write_text('name: ci\nrun: python _governance/_engine/tests/test_regression.py\n', encoding='utf-8')
+        assert sync.once(root) == 'ok (로컬 커밋만 — 원격 없음)'
+        assert '[skip ci]' in git('log', '-1', '--pretty=%s')
+
+        # 4) Removing legacy canonical ci.yml restores normal CI triggering for custom workflows.
+        ci_yml.unlink()
+        assert sync.once(root) == 'ok (로컬 커밋만 — 원격 없음)'
+        assert '[skip ci]' not in git('log', '-1', '--pretty=%s')
+    print('daemon [skip ci] boundary: PASS (clean, custom-only, guarded ci, legacy ci, after removal)')
 
 
 if __name__ == '__main__':
@@ -700,4 +722,4 @@ if __name__ == '__main__':
     receiving_device()
     untrack_ahead_remote()
     local_only()
-    daemon_does_not_skip_custom_workflows()
+    daemon_skip_ci_boundary()
