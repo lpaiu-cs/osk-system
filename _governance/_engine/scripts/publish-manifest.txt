@@ -48,6 +48,14 @@ KEEP release.json
 KEEP .github/workflows/release.yml
 # release.yml이 부르는 회귀 수트 워크플로 — 지워지면 Release가 만들어지지 않는다.
 KEEP .github/workflows/ci.yml
+# GitHub Community Standards — 공개 저장소 운영 문서와 이슈·PR 템플릿.
+KEEP CODE_OF_CONDUCT.md
+KEEP CONTRIBUTING.md
+KEEP SECURITY.md
+KEEP .github/PULL_REQUEST_TEMPLATE.md
+KEEP .github/ISSUE_TEMPLATE/bug_report.yml
+KEEP .github/ISSUE_TEMPLATE/feature_request.yml
+KEEP .github/ISSUE_TEMPLATE/config.yml
 
 # ── 대상 안에서도 나가지 않는 것 ────────────────────────────
 # 대장은 이 인스턴스의 권위 기록이다 — 노드 id·해시·사유·세션 키가 들어 있고
