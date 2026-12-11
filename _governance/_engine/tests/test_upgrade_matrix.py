@@ -470,12 +470,12 @@ class Upstream:
         # before any git call runs in `work`.
         self.source = str(Path(source).resolve()) if Path(source).exists() else source
         self.work = work
-        self.releases = release_catalog(self.source)
         self.path = work / "upstream"
         _git("clone", "-q", "--no-checkout", self.source, str(self.path))
         self.moved = {}
         refs = source_tags(str(self.path))
-        for tag, sha in self.releases.items():
+        self.releases = supported_tags(refs)
+        for tag, sha in RELEASES.items():
             was = refs.get(tag)
             if was != sha and self.has(sha):
                 if was:
@@ -967,7 +967,7 @@ def version(tag: str) -> tuple[int, int, int]:
 
 
 def source_tags(source: str) -> dict[str, str]:
-    """Resolve lightweight tags and annotated tags to the commits the updater installs."""
+    """Read stable refs, preferring peeled commits when the source advertises them."""
     refs = _git("ls-remote", "--tags", source, "v*")
     tags = {}
     for line in sorted(refs.splitlines(), key=lambda row: row.endswith("^{}")):
@@ -978,10 +978,13 @@ def source_tags(source: str) -> dict[str, str]:
     return tags
 
 
+def supported_tags(tags):
+    return {tag: sha for tag, sha in tags.items() if version(tag)[0] >= 5} | RELEASES
+
+
 @lru_cache(maxsize=4)
 def release_catalog(source: str | None) -> dict[str, str]:
-    tags = source_tags(source) if source else {}
-    return {tag: sha for tag, sha in tags.items() if version(tag)[0] >= 5} | RELEASES
+    return supported_tags(source_tags(source) if source else {})
 
 
 def next_patch(releases) -> str:
