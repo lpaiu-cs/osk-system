@@ -8,7 +8,7 @@ CI가 한 기기의 수트를 러너 여럿에 나눠 돌린다. 나누는 단�
 아니라 몫(`matrix_split`)이 저마다 단위이고, 샤드는 받은 몫의 칸을 `OSK_MATRIX_SHARD`로 한 번에 돈다.
 값이 없으면 지금처럼 전부 돈다."""
 from __future__ import annotations
-import hashlib, os, subprocess, sys, time
+import hashlib, os, subprocess, sys, tempfile, time
 from pathlib import Path
 from unittest import mock
 
@@ -280,6 +280,24 @@ def test_shards_cover_every_suite_once():
     돈다. 전 셀 행렬은 몫이 단위이고, 샤드들이 받은 몫의 칸을 모으면 돌 칸이 한 번씩이다 — 전 셀이든
     `OSK_MATRIX_CELLS`로 고른 몇 칸이든, 빈 몫을 받는 샤드는 없다."""
     import test_upgrade_matrix
+    # A tagged HEAD can be older than the newest tag available in a complete checkout.
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+        repo = Path(td) / "source"
+        test_upgrade_matrix._git("init", "-q", str(repo))
+        (repo / "release.json").write_text('{"version":"v42.1.0"}', encoding="utf-8")
+        test_upgrade_matrix._git("add", "release.json", cwd=repo)
+        test_upgrade_matrix._git("commit", "-qm", "release", cwd=repo)
+        test_upgrade_matrix._git("tag", "v42.1.0", cwd=repo)
+        test_upgrade_matrix._git("tag", "v42.0.0", cwd=repo)
+        test_upgrade_matrix._git("commit", "--allow-empty", "-qm", "later", cwd=repo)
+        test_upgrade_matrix._git("tag", "v42.2.8", cwd=repo)
+        test_upgrade_matrix._git("checkout", "-q", "--detach", "v42.1.0", cwd=repo)
+        with (mock.patch.object(test_upgrade_matrix, "_source", return_value=str(repo)),
+              mock.patch.dict(os.environ, OSK_MATRIX="full", OSK_MATRIX_CANDIDATE="", OSK_MATRIX_CELLS="")):
+            up = test_upgrade_matrix.Upstream(str(repo), Path(td))
+            actual = test_upgrade_matrix.selected_cells(up.releases, up.head_candidate()[0])
+            check("후보 생략: 태그가 붙은 HEAD에서 배분과 실행이 두 경로로 일치한다",
+                  matrix_split()[0] == len(actual) == 2 and test_upgrade_matrix.selected_cells() == actual)
     rest = [IN_PROCESS, *LANES.values(), "test_sync_network.py", "test_release_workflow.py",
             "test_architecture.py", "test_surface_snapshot.py", "test_vault.py", *GROWTH_SUITES,
             "test_not_in_the_table.py"]

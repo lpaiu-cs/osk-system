@@ -506,17 +506,19 @@ class Upstream:
                               "OSK_MATRIX_CANDIDATE=<tag>[=<sha>]")
         return self._head
 
-    def head_candidate(self) -> tuple[str, str]:
-        """The source HEAD as the candidate: its own release tag when HEAD is a
-        release commit (the release workflow), else a throwaway release of HEAD
-        made here with HEAD's own osk.release, under the next patch version.
-        The source repository is never touched."""
+    def head_version(self) -> tuple[str, bool]:
+        """Select the version without creating the throwaway release used by workers."""
         if not self.has(self.head):
             raise CellFailure(f"source HEAD {self.head} is not in the clone")
         for tag in _git("tag", "--points-at", self.head, cwd=self.path).split():
             if re.fullmatch(r"v\d+\.\d+\.\d+", tag) and self.release_json(tag)["version"] == tag:
-                return tag, f"release {tag} at the source HEAD"
-        version = next_patch(self.releases)
+                return tag, True
+        return next_patch(self.releases), False
+
+    def head_candidate(self) -> tuple[str, str]:
+        version, tagged = self.head_version()
+        if tagged:
+            return version, f"release {version} at the source HEAD"
         _git("checkout", "-q", "-B", "osk-matrix-candidate", self.head, cwd=self.path)
         r = _py(self.path, "-m", "osk.release", "--version", version, "--apply")
         rep = _json_tail(r.stdout) or {}
@@ -992,6 +994,13 @@ def next_patch(releases) -> str:
     return f"v{major}.{minor}.{patch + 1}"
 
 
+@lru_cache(maxsize=4)
+def implicit_candidate(source: str) -> str:
+    # Local sharding without an explicit candidate must inspect the same pinned refs as its workers.
+    with tempfile.TemporaryDirectory(prefix="osk-matrix-head-", ignore_cleanup_errors=True) as td:
+        return Upstream(source, Path(td)).head_version()[0]
+
+
 def carried_release(releases, start: str, candidate: str) -> str | None:
     major, minor, patch = version(start)
     if minor or patch or start == candidate or version(candidate)[0] != major:
@@ -1013,7 +1022,10 @@ def selected_cells(releases=None, candidate=None) -> list[tuple[str, str]]:
                             or c == (LEGACY_INSTALL, "00_") for c in cells):
             raise SystemExit(f"unknown upgrade cells: {raw}")
         return cells
-    candidate = candidate or os.environ.get("OSK_MATRIX_CANDIDATE", "").split("=")[0] or next_patch(releases)
+    candidate = candidate or os.environ.get("OSK_MATRIX_CANDIDATE", "").split("=")[0]
+    if not candidate:
+        source = _source()
+        candidate = implicit_candidate(source) if source else next_patch(releases)
     target = version(candidate)
     major, minor, patch = target
     if minor == patch == 0:
