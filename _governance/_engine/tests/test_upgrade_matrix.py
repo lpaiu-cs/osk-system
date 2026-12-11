@@ -7,10 +7,11 @@ included). Every suite passed: no test made a vault with release X, updated it
 with X's own updater, and then used it.
 
 A cell is (starting release S, Space-root layout). Only layouts S can hold are
-cells, and each vault gets its layout the way a real one did:
+cells. Both layouts contain data written by the actual starting engine:
 
     `00_`  a fresh install of S (v3.21.0+ ships `00_Scope`)
-    `= `   a fresh v3.20.0 install; for a later S, v3.20.0's own updater took it to S
+    `= `   seed the empty roots under their legacy names before baseline or user data.
+           Historical v3/v4 reproductions still start from their original v3.20.0 install.
 
 `= ` on v3.20.1 is not a cell: that engine refuses the vault, so it can be neither
 used nor updated by it. It is what the known-bad candidate reproduces:
@@ -473,14 +474,12 @@ class Upstream:
         self.path = work / "upstream"
         _git("clone", "-q", "--no-checkout", self.source, str(self.path))
         self.moved = {}
+        refs = source_tags(str(self.path))
         for tag, sha in self.releases.items():
-            if not self.has(sha):
-                continue
-            was = _run(["git", "rev-parse", "-q", "--verify", f"refs/tags/{tag}^{{commit}}"],
-                       cwd=self.path).stdout.strip()
-            if was and was != sha:
-                self.moved[tag] = was
-            if was != sha:
+            was = refs.get(tag)
+            if was != sha and self.has(sha):
+                if was:
+                    self.moved[tag] = was
                 _git("tag", "-f", tag, sha, cwd=self.path)
 
     def has(self, sha: str) -> bool:
@@ -726,7 +725,7 @@ class Conversation:
 
 def run_cell(up: Upstream, cand: str, work: Path, start: str, layout: str) -> dict:
     t0 = time.monotonic()
-    via = LEGACY_INSTALL if layout == "=" and start != LEGACY_INSTALL else None
+    via = LEGACY_INSTALL if layout == "=" and start != LEGACY_INSTALL and version(start)[0] < 5 else None
     carry = carried_release(up.releases, start, cand)
     res = {"cell": f"{start}/{layout}", "via": via, "carried_from": carry, "steps": [], "checks": {}, "facts": {}}
     checks, facts = res["checks"], res["facts"]
@@ -746,6 +745,13 @@ def run_cell(up: Upstream, cand: str, work: Path, start: str, layout: str) -> di
         # 1. The vault as S's users have it.
         first = via or carry or start
         vault = _install(up, cell, first)
+        if layout == "=" and version(first)[0] >= 5:
+            # Set up an inherited layout before the old engine writes any paths or hashes.
+            for fresh, legacy in zip(_roots("00_"), _roots("=")):
+                root = vault / fresh
+                if {p.name for p in root.iterdir()} - {".gitkeep"}:
+                    raise CellFailure(f"{first}: expected an empty installation skeleton at {fresh}")
+                root.rename(vault / legacy)
         shipped = sorted(p.name for p in vault.iterdir()
                          if p.name.endswith(("Scope", "Domain", "Person")))
         if shipped != sorted([S, D, P]):
@@ -960,18 +966,22 @@ def version(tag: str) -> tuple[int, int, int]:
     return tuple(map(int, tag[1:].split(".")))
 
 
+def source_tags(source: str) -> dict[str, str]:
+    """Resolve lightweight tags and annotated tags to the commits the updater installs."""
+    refs = _git("ls-remote", "--tags", source, "v*")
+    tags = {}
+    for line in sorted(refs.splitlines(), key=lambda row: row.endswith("^{}")):
+        sha, ref = line.split("\trefs/tags/")
+        tag = ref.removesuffix("^{}")
+        if re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
+            tags[tag] = sha
+    return tags
+
+
 @lru_cache(maxsize=4)
 def release_catalog(source: str | None) -> dict[str, str]:
-    releases = dict(RELEASES)
-    if source:
-        # Peeled annotated tags and lightweight tags both identify a commit.
-        refs = _git("ls-remote", "--tags", source, "v*")
-        for line in sorted(refs.splitlines(), key=lambda row: row.endswith("^{}")):
-            sha, tag = line.split("\trefs/tags/")
-            tag = tag.removesuffix("^{}")
-            if re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag) and version(tag)[0] >= 5 and tag not in RELEASES:
-                releases[tag] = sha
-    return releases
+    tags = source_tags(source) if source else {}
+    return {tag: sha for tag, sha in tags.items() if version(tag)[0] >= 5} | RELEASES
 
 
 def next_patch(releases) -> str:
@@ -1020,8 +1030,7 @@ def selected_cells(releases=None, candidate=None) -> list[tuple[str, str]]:
 
 def shard_cells(cells: list[tuple[str, str]], spec: str | None) -> list[tuple[str, str]]:
     """`k[,k…]/n`: the named ones of n disjoint shards that together hold every cell once.
-    A cell reached through an older release's updater makes its vault twice, so
-    those are dealt first: every shard gets about as many of them as of the rest."""
+    Deal the legacy layout first so shards cover both folder formats evenly."""
     if not spec:
         return cells
     ks, _, n = spec.partition("/")
@@ -1059,7 +1068,7 @@ def main() -> int:
         cells = shard_cells(selected_cells(up.releases, cand), os.environ.get("OSK_MATRIX_SHARD"))
         need = {tag for tag, _ in cells}
         need.update(filter(None, (carried_release(up.releases, tag, cand) for tag, _ in cells)))
-        if any(layout == "=" for _, layout in cells):
+        if any(layout == "=" and version(tag)[0] < 5 for tag, layout in cells):
             need.add(LEGACY_INSTALL)
         missing = sorted(tag for tag in need if not up.has(up.releases[tag]))
         if missing:

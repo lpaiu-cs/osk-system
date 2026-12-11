@@ -45,6 +45,10 @@ class UpdateReviewTests(unittest.TestCase):
             with (mock.patch.object(update_source, "tag_exists", side_effect=lambda url, tag: tag in tags),
                   mock.patch.object(update_source, "latest_release_tag", return_value=tags[-1]),
                   mock.patch.object(update_source, "fetch_git", side_effect=lambda url, tag, dest: root / tag)):
+                vault.root.mkdir(exist_ok=True)
+                (vault.root / update_state.ATTESTATION).write_bytes((root / tags[0] / "release.json").read_bytes())
+                fresh = update.run(vault)
+                self.assertEqual((fresh["current"], fresh["version"], fresh["final_target"]), (None, tags[1], tags[-1]))
                 self.assertTrue(update.run(vault, ref=tags[0], apply=True)["approval_required"])
                 self.assertTrue(update.run(vault, ref=tags[0], apply=True)["applied"])
                 with self.assertRaisesRegex(update_state.UpdateError, tags[1]):

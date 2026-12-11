@@ -214,6 +214,9 @@ def _release_tree(vault: Vault, cfg: dict, source: str, ref: str | None, bundle:
     if current is None and update_state.has_history(vault):
         raise update_state.UpdateError("갱신 이력에서 현재 버전을 결정할 수 없다 — 업데이트 경로를 선택하기 전에 저널을 확인한다")
     route = {"current": current}
+    if current is None and (vault.root / update_state.ATTESTATION).is_file():
+        # Fresh archive: setup has not recorded the shipped version in the journal yet.
+        current = update_source.load_release(vault.root)["version"]
     if source == "bundle":
         if not bundle:
             raise update_state.UpdateError("bundle 출처에는 --from <경로>가 필요하다")
