@@ -4,7 +4,7 @@
 
 Claude Code나 Codex는 쓰고 있지만 osk-system은 처음 설정하는 사람을 위한 따라하기
 안내서다. 빈 폴더에서 출발해 검증까지 마친 설정으로 끝난다. 마지막에는 에이전트가
-첫 기억을 쓰고, 그것을 다시 찾아 읽어 낸다. v6.2.7 릴리스 기준이다.
+첫 기억을 쓰고, 그것을 다시 찾아 읽어 낸다. v6.2.8 릴리스 기준이다.
 
 먼저 예제 보관함에서 [환불 기한을 바꾸고 어떤 고객 답변을 다시 봐야 하는지](#결정-변경-따라하기) 확인해 볼 수 있다.
 
@@ -139,7 +139,7 @@ scope 기억으로 남기고, 그 노드에 필요한 턴만 인용한다.
 **예제 보관함 준비.** Git, Python 3.11 이상, 로그인한 Claude Code CLI가 필요하다. 평소 쓰는 프로젝트 바깥 폴더에서 실행한다.
 
 ```sh
-git clone --depth 1 --branch v6.2.7 https://github.com/lpaiu-cs/osk-system.git osk-demo
+git clone --depth 1 --branch v6.2.8 https://github.com/lpaiu-cs/osk-system.git osk-demo
 cd osk-demo
 ```
 
@@ -205,7 +205,7 @@ claude --setting-sources project --strict-mcp-config --mcp-config demo-mcp.json
 `main` 브랜치를 clone하지 않고, 정식 릴리스의 **인스턴스 배포 아카이브**로 시작한다.
 정본의 개발 커밋 이력과 정본 전용 `.github/`(CI·릴리스 워크플로)가 개인 vault로
 따라가지 않으며, 갱신기가 비교하는 정확한 릴리스 파일과 `release.json`만 깔끔하게
-담긴다. `v6.2.7`은 적힌 그대로 쓰면 된다.
+담긴다. `v6.2.8`은 적힌 그대로 쓰면 된다.
 [릴리스 페이지](https://github.com/lpaiu-cs/osk-system/releases)의 최신 태그를 써도
 되지만, 그때는 2단계에서도 같은 태그를 쓴다.
 
@@ -215,23 +215,23 @@ macOS/Linux:
 
 ```bash
 mkdir my-osk-vault
-curl -fsSL https://github.com/lpaiu-cs/osk-system/releases/download/v6.2.7/osk-system-v6.2.7.tar.gz | tar -xz -C my-osk-vault
+curl -fsSL https://github.com/lpaiu-cs/osk-system/releases/download/v6.2.8/osk-system-v6.2.8.tar.gz | tar -xz -C my-osk-vault
 cd my-osk-vault
 git init -b main
 git add -A
-git commit -m "chore: initialize osk-system v6.2.7"
+git commit -m "chore: initialize osk-system v6.2.8"
 ```
 
 Windows (PowerShell):
 
 ```powershell
-Invoke-WebRequest https://github.com/lpaiu-cs/osk-system/releases/download/v6.2.7/osk-system-v6.2.7.zip -OutFile osk.zip
+Invoke-WebRequest https://github.com/lpaiu-cs/osk-system/releases/download/v6.2.8/osk-system-v6.2.8.zip -OutFile osk.zip
 Expand-Archive osk.zip -DestinationPath my-osk-vault
 Remove-Item osk.zip
 cd my-osk-vault
 git init -b main
 git add -A
-git commit -m "chore: initialize osk-system v6.2.7"
+git commit -m "chore: initialize osk-system v6.2.8"
 ```
 
 개인 원격 저장소가 있다면 연결하고 push한다. 아직 개인 원격이 없다면 이 두 줄은 건너뛴다.
@@ -293,13 +293,13 @@ $env:PYTHONPATH = "_governance\_engine"
 macOS/Linux:
 
 ```bash
-.venv/bin/python -m osk.update --to v6.2.7 --apply
+.venv/bin/python -m osk.update --to v6.2.8 --apply
 ```
 
 Windows (PowerShell):
 
 ```powershell
-.venv\Scripts\python.exe -m osk.update --to v6.2.7 --apply
+.venv\Scripts\python.exe -m osk.update --to v6.2.8 --apply
 ```
 
 첫 실행은 어떤 파일도 바꾸지 않는다. 계획을 출력한 뒤 종료코드 2와
@@ -340,7 +340,7 @@ git push
 ```
 
 **확인:** `.venv/bin/python -m osk.update`의 `current`가 선택한 버전을 가리킨다
-(위 예제에서는 `v6.2.7`).
+(위 예제에서는 `v6.2.8`).
 Windows에서는 `.venv\Scripts\python.exe -m osk.update`를 쓴다. `git status`는
 깨끗하다. `osk.cli status`가 `"protected_regions": {"_governance": "clean"}`을
 보여 준다.

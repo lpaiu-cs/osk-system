@@ -179,13 +179,13 @@ v4가 더는 읽지 않는 배치와 옮기는 법이 있다.
 
 ```bash
 mkdir my-osk-vault
-curl -fsSL https://github.com/lpaiu-cs/osk-system/releases/download/v6.2.7/osk-system-v6.2.7.tar.gz | tar -xz -C my-osk-vault
+curl -fsSL https://github.com/lpaiu-cs/osk-system/releases/download/v6.2.8/osk-system-v6.2.8.tar.gz | tar -xz -C my-osk-vault
 cd my-osk-vault
-git init -b main && git add -A && git commit -m "chore: initialize osk-system v6.2.7"
+git init -b main && git add -A && git commit -m "chore: initialize osk-system v6.2.8"
 python _governance/_engine/scripts/setup.py --interactive
 ```
 
-Windows PowerShell에서는 `osk-system-v6.2.7.zip`을 내려받아 `Expand-Archive`로 푼 뒤 같은
+Windows PowerShell에서는 `osk-system-v6.2.8.zip`을 내려받아 `Expand-Archive`로 푼 뒤 같은
 `git init`과 `py -3.12 _governance/_engine/scripts/setup.py --interactive`를 실행한다
 ([시작 안내서 1단계](docs/GETTING-STARTED.ko.md#1단계-vault-만들기)).
 

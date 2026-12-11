@@ -5,7 +5,7 @@
 This tutorial is for people who use Claude Code or Codex but have never set up
 osk-system. It starts from an empty folder and ends with a verified setup. At the
 end, your agent writes its first memory, then finds it and reads it back. Written
-for release v6.2.7.
+for release v6.2.8.
 
 To try OSK in a disposable vault first, [follow a refund decision through to the customer reply it affects](#try-a-decision-change).
 
@@ -153,7 +153,7 @@ Your shop shortens its refund window. Which customer-facing note still promises 
 **Prepare a disposable vault.** You need Git, Python 3.11+ and a signed-in Claude Code CLI. In a folder outside your projects, run:
 
 ```sh
-git clone --depth 1 --branch v6.2.7 https://github.com/lpaiu-cs/osk-system.git osk-demo
+git clone --depth 1 --branch v6.2.8 https://github.com/lpaiu-cs/osk-system.git osk-demo
 cd osk-demo
 ```
 
@@ -219,7 +219,7 @@ claude --setting-sources project --strict-mcp-config --mcp-config demo-mcp.json
 Start from the **instance release archive** rather than cloning the canonical
 repository. The archive contains only the exact release files and `release.json`
 without upstream commit history or canonical-only `.github/` workflows (so
-pushing your private vault never triggers upstream CI). `v6.2.7` works as
+pushing your private vault never triggers upstream CI). `v6.2.8` works as
 written. You can use the newest tag from the
 [releases page](https://github.com/lpaiu-cs/osk-system/releases) instead, as
 long as you use the same tag again in Step 2.
@@ -231,23 +231,23 @@ macOS/Linux:
 
 ```bash
 mkdir my-osk-vault
-curl -fsSL https://github.com/lpaiu-cs/osk-system/releases/download/v6.2.7/osk-system-v6.2.7.tar.gz | tar -xz -C my-osk-vault
+curl -fsSL https://github.com/lpaiu-cs/osk-system/releases/download/v6.2.8/osk-system-v6.2.8.tar.gz | tar -xz -C my-osk-vault
 cd my-osk-vault
 git init -b main
 git add -A
-git commit -m "chore: initialize osk-system v6.2.7"
+git commit -m "chore: initialize osk-system v6.2.8"
 ```
 
 Windows (PowerShell):
 
 ```powershell
-Invoke-WebRequest https://github.com/lpaiu-cs/osk-system/releases/download/v6.2.7/osk-system-v6.2.7.zip -OutFile osk.zip
+Invoke-WebRequest https://github.com/lpaiu-cs/osk-system/releases/download/v6.2.8/osk-system-v6.2.8.zip -OutFile osk.zip
 Expand-Archive osk.zip -DestinationPath my-osk-vault
 Remove-Item osk.zip
 cd my-osk-vault
 git init -b main
 git add -A
-git commit -m "chore: initialize osk-system v6.2.7"
+git commit -m "chore: initialize osk-system v6.2.8"
 ```
 
 If you have a private remote, connect it and push (skip these two lines if you
@@ -316,13 +316,13 @@ from local edits. The updater downloads the release from GitHub to compare.
 macOS/Linux:
 
 ```bash
-.venv/bin/python -m osk.update --to v6.2.7 --apply
+.venv/bin/python -m osk.update --to v6.2.8 --apply
 ```
 
 Windows (PowerShell):
 
 ```powershell
-.venv\Scripts\python.exe -m osk.update --to v6.2.7 --apply
+.venv\Scripts\python.exe -m osk.update --to v6.2.8 --apply
 ```
 
 The first run changes none of your files. It prints the plan, then exits with
@@ -366,7 +366,7 @@ git push
 ```
 
 **Check:** `.venv/bin/python -m osk.update` reports the selected version as
-`current` (`v6.2.7` in this example). On Windows, use
+`current` (`v6.2.8` in this example). On Windows, use
 `.venv\Scripts\python.exe -m osk.update`. `git status` is clean.
 `osk.cli status` shows `"protected_regions": {"_governance": "clean"}`.
 

@@ -204,13 +204,13 @@ newer tags are on the
 
 ```bash
 mkdir my-osk-vault
-curl -fsSL https://github.com/lpaiu-cs/osk-system/releases/download/v6.2.7/osk-system-v6.2.7.tar.gz | tar -xz -C my-osk-vault
+curl -fsSL https://github.com/lpaiu-cs/osk-system/releases/download/v6.2.8/osk-system-v6.2.8.tar.gz | tar -xz -C my-osk-vault
 cd my-osk-vault
-git init -b main && git add -A && git commit -m "chore: initialize osk-system v6.2.7"
+git init -b main && git add -A && git commit -m "chore: initialize osk-system v6.2.8"
 python _governance/_engine/scripts/setup.py --interactive
 ```
 
-On Windows PowerShell, download `osk-system-v6.2.7.zip` with `Invoke-WebRequest`
+On Windows PowerShell, download `osk-system-v6.2.8.zip` with `Invoke-WebRequest`
 and `Expand-Archive`, then run the same `git init` and
 `py -3.12 _governance/_engine/scripts/setup.py --interactive`
 ([Getting started Step 1](docs/GETTING-STARTED.md#step-1-create-your-vault)).

@@ -151,6 +151,24 @@ v6.2.3에서 Claude Code의 상한을 없앨 때(#470) 이 상한은 남아 있�
 
 옮길 자료는 없다. 갱신 뒤 하네스 세션을 새로 연다.
 
+### v6.2.8
+
+개인 vault에서 정본 CI가 돌며 과금·오탐을 일으키던 문제와 승인 사본 비밀값 오탐을 고쳤다(#496, #497, #498, #499, #500, #501).
+
+- **승인 사본 비밀값 오탐 해소(#496, #497, #498).** `_governance/_engine/osk/secrets.py`의 검출 예시 문자열을 조합식으로 분리해
+  정본 자체의 오탐을 없앴다. 과거 정식 릴리스(v2.1.0–v6.2.7)의 `secrets.py`가 `_ledger/approved/objects/`에 승인 사본으로
+  남아 있는 경우도, 내용 해시(SHA-256) 7종과 허용 경로가 모두 일치할 때만 면제해 `osk.release`와 업그레이드 행렬의 오탐을 막는다.
+- **기존 개인 vault의 정본 CI 안전망과 정리 안내(#499).** 예전에 `git clone`으로 설치해 `.github/workflows/ci.yml`이 남아 있는
+  개인 vault는 push마다 정본 CI가 돌아 Actions 한도를 쓸 수 있다. 정본 `ci.yml`에 정본 저장소(`lpaiu-cs/osk-system`) 밖의
+  push 실행을 막는 조건을 넣었고, 가드 없는 옛 `ci.yml`이 남아 있는 vault에서는 동기화 데몬이 임시로 `[skip ci]`를 붙여
+  즉시 과금을 막는다. `setup.py doctor`·`setup.py --sync`·세션 시작 훅·`osk.update` 보고가 잔존 정본 `ci.yml`을 알린다.
+- **신규 설치용 인스턴스 배포 아카이브(#500, #501).** 이번 판부터 GitHub Release에 정본 `.github/`와 개발 이력을 뺀
+  `osk-system-v6.2.8.tar.gz`·`.zip`을 함께 발행한다. 신규 설치 안내는 `git clone` 대신 이 아카이브로 초기화한다.
+
+옮길 자료는 없다. 갱신 뒤 하네스 세션을 새로 연다. 예전에 `git clone`으로 설치한 개인 vault에 정본 `.github/workflows/ci.yml`이
+남아 있다면 `git rm .github/workflows/ci.yml && git commit -m "chore: remove upstream osk CI workflow"`로 지운다(지우면
+동기화 데몬의 임시 `[skip ci]`도 즉시 풀린다).
+
 ## v6.0에서 v6.1로
 
 v6.1.0은 응답과 뒤에서 도는 검토가 쓰는 양을 줄인 판이다([계획과 잰 수](v6.1-milestones.md)). 옮길 자료는 없다.
