@@ -60,10 +60,20 @@ jobs:
             exit 1
           fi
 
-          # 이미 있으면 손대지 않는다 — 손으로 쓴 노트를 덮지 않기 위해서다.
-          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
-            echo "$TAG 는 이미 Release가 있다 — 그대로 둔다."
-            exit 0
+          # 이미 공개됐고 필수 인스턴스 아카이브 2종이 모두 첨부돼 있을 때만 건너뛴다 —
+          # 업로드 도중 중단된 초안·불완전 릴리스는 아래 검증 뒤 에셋을 채워 마무리한다.
+          rel_state=$(gh release view "$TAG" --repo "$REPO" --json isDraft,targetCommitish,assets 2>/dev/null || true)
+          rel_mode="create"
+          if [ -n "$rel_state" ]; then
+            rel_mode=$(python3 -c 'import json,sys; t,c,d=sys.argv[1],sys.argv[2],json.loads(sys.argv[3]); w={f"osk-system-{t}.tar.gz",f"osk-system-{t}.zip"}; h={a.get("name") for a in d.get("assets") or []}; tg=d.get("targetCommitish") or ""; print("done" if not d.get("isDraft") and w<=h else ("mismatch:"+tg if tg and tg!=c else ("resume-draft" if d.get("isDraft") else "resume-assets")))' "$TAG" "$COMMIT" "$rel_state")
+            if [ "$rel_mode" = "done" ]; then
+              echo "$TAG 는 이미 Release와 아카이브 2종이 공개돼 있다 — 그대로 둔다."
+              exit 0
+            fi
+            if [[ "$rel_mode" == mismatch:* ]]; then
+              echo "::error::기존 미완료 Release의 커밋(${rel_mode#mismatch:})이 검증한 커밋($COMMIT)과 다르다."
+              exit 1
+            fi
           fi
 
           work=$(mktemp -d)
@@ -130,6 +140,14 @@ jobs:
           PYTHONPATH=_governance/_engine OSK_VAULT_ROOT="$PWD" python3 -m osk.publish \
             --archive "$zipball" --require-attestation
 
-          # --target의 정확한 SHA로 태그를 만들면서 정식 Release와 인스턴스 아카이브를 공개한다.
-          gh release create "$TAG" "$tarball" "$zipball" \
-            --repo "$REPO" --target "$COMMIT" --title "$TAG" --notes-file "$work/notes.md"
+          # 초안으로 생성·첨부가 모두 끝난 뒤에만 공개한다. 재시도 시 미완료 초안·누락 에셋을 채운다.
+          if [ "$rel_mode" = "create" ]; then
+            gh release create "$TAG" "$tarball" "$zipball" \
+              --draft --repo "$REPO" --target "$COMMIT" --title "$TAG" --notes-file "$work/notes.md"
+            gh release edit "$TAG" --repo "$REPO" --draft=false
+          else
+            gh release upload "$TAG" "$tarball" "$zipball" --repo "$REPO" --clobber
+            if [ "$rel_mode" = "resume-draft" ]; then
+              gh release edit "$TAG" --repo "$REPO" --draft=false
+            fi
+          fi

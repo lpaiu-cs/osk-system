@@ -77,7 +77,6 @@ def test_publish_instance_archive():
         (src / "osk-cli.sh").write_text("#!/bin/sh\n", encoding="utf-8")
         (src / ".gitignore").write_text(".venv/\n.osk/\n", encoding="utf-8")
         (src / "LICENSE").write_text("MIT\n", encoding="utf-8")
-        (src / "release.json").write_text('{"version": "v9.9.9", "files": {}}\n', encoding="utf-8")
         (src / ".github/workflows").mkdir(parents=True)
         (src / ".github/workflows/ci.yml").write_text("name: ci\n", encoding="utf-8")
         (src / ".github/workflows/release.yml").write_text("name: release\n", encoding="utf-8")
@@ -98,13 +97,32 @@ def test_publish_instance_archive():
             "SKEL 00_Person/\n",
             encoding="utf-8",
         )
+        def _write_attestation():
+            files = {}
+            for p in sorted(src.rglob("*")):
+                if p.is_file() and p.name != "release.json" and "_ledger" not in p.parts:
+                    rel = p.relative_to(src).as_posix()
+                    files[rel] = "sha256:" + hashlib.sha256(p.read_bytes()).hexdigest()
+            (src / "release.json").write_text(
+                json.dumps({"version": "v9.9.9", "files": files}), encoding="utf-8")
+        _write_attestation()
         v = _vault_at(src)
-        tgz = tmp / "out" / "osk-system-v9.9.9.tar.gz"
-        zpath = tmp / "out" / "osk-system-v9.9.9.zip"
+        out_dir = tmp / "out"
+        out_dir.mkdir()
+        tgz = out_dir / "osk-system-v9.9.9.tar.gz"
+        zpath = out_dir / "osk-system-v9.9.9.zip"
+        # 옆에 미리 있던 <dest>.tmp 파일이 아카이브 생성으로 덮이거나 지워지지 않아야 한다.
+        sibling_t = out_dir / (tgz.name + ".tmp")
+        sibling_z = out_dir / (zpath.name + ".tmp")
+        sibling_t.write_bytes(b"keep-sibling-tar-tmp")
+        sibling_z.write_bytes(b"keep-sibling-zip-tmp")
         rep_t = publish.build_archive(v, tgz, manifest=man, require_attestation=True)
         rep_z = publish.build_archive(v, zpath, manifest=man, require_attestation=True)
         check("인스턴스 아카이브(.tar.gz·.zip) 생성 성공",
               rep_t["ok"] and rep_z["ok"] and tgz.is_file() and zpath.is_file(), (rep_t, rep_z))
+        check("아카이브 생성이 옆의 기존 .tmp 파일을 덮어쓰거나 지우지 않는다",
+              sibling_t.read_bytes() == b"keep-sibling-tar-tmp"
+              and sibling_z.read_bytes() == b"keep-sibling-zip-tmp")
         with tarfile.open(tgz, "r:gz") as tf:
             t_names = sorted(tf.getnames())
             sh_mode = tf.getmember("osk-cli.sh").mode
@@ -129,7 +147,7 @@ def test_publish_instance_archive():
         vrep = validate.run(_vault_at(extracted), cli.published_tools)
         check("아카이브 해제 직후 검증기가 PASS한다", vrep["verdict"] == "PASS", vrep["fail"])
 
-        # 실패 경계: .github/ MAP, 비밀값, release.json 누락, 미지원 확장자 모두 fail-closed
+        # 실패 경계: .github/ MAP, 비밀값, release.json 누락·불일치·미등재 파일, 미지원 확장자 모두 fail-closed
         bad_man = tmp / "bad-github.txt"
         bad_man.write_text("MAP .github/ -> .github/\n", encoding="utf-8")
         def _err(fn):
@@ -146,6 +164,21 @@ def test_publish_instance_archive():
         check("비밀값이 있으면 아카이브를 쓰지 않고 거부한다",
               e_sec is not None and "비밀값" in e_sec and not (tmp / "bad-sec.zip").exists(), e_sec)
         (src / "docs/leak.txt").unlink()
+        # 증빙과 다른 바이트 및 증빙에 없는 미등재 파일 모두 차단한다.
+        (src / "docs/GUIDE.md").write_text("# modified without updating release.json\n", encoding="utf-8")
+        e_drift = _err(lambda: publish.build_archive(v, tmp / "bad-drift.zip", manifest=man,
+                                                     require_attestation=True))
+        check("require_attestation 시 증빙과 바이트가 다른 파일을 거부한다",
+              e_drift is not None and "docs/GUIDE.md" in e_drift and not (tmp / "bad-drift.zip").exists(),
+              e_drift)
+        (src / "docs/GUIDE.md").write_text("# guide\n", encoding="utf-8")
+        (src / "docs/unattested.md").write_text("# extra\n", encoding="utf-8")
+        e_extra = _err(lambda: publish.build_archive(v, tmp / "bad-extra.zip", manifest=man,
+                                                     require_attestation=True))
+        check("require_attestation 시 증빙에 없는 미등재 파일을 거부한다",
+              e_extra is not None and "docs/unattested.md" in e_extra and not (tmp / "bad-extra.zip").exists(),
+              e_extra)
+        (src / "docs/unattested.md").unlink()
         (src / "release.json").unlink()
         e_att = _err(lambda: publish.build_archive(v, tmp / "bad-att.zip", manifest=man,
                                                    require_attestation=True))
@@ -156,11 +189,11 @@ def test_publish_instance_archive():
               e_ext is not None and "지원하지 않는" in e_ext, e_ext)
 
         # 스냅샷 바이트 묶임: 가드 검사 직후 원본 파일이 바뀌어도 아카이브에는 검사한 바이트만 담긴다.
-        (src / "release.json").write_text('{"version": "v9.9.9", "files": {}}\n', encoding="utf-8")
         guide = src / "docs/GUIDE.md"
         checked_bytes = b"# checked snapshot guide\n"
         mutated_bytes = ('# mutated after check\ntoken = "ghp_' + "A" * 36 + '"\n').encode("utf-8")
         guide.write_bytes(checked_bytes)
+        _write_attestation()
         real_guard_secrets = publish.guard_secrets
         def mutate_after_guard(items):
             errs = real_guard_secrets(items)
