@@ -183,35 +183,61 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertEqual(calls[-1], 'release edit v4.0.0 --repo fixture/repo --draft=false')
 
     def test_retry_resumes_incomplete_draft_or_missing_assets_and_skips_complete_release(self):
-        # 1) Draft left behind by an interrupted upload: re-upload both assets and publish.
+        good_tar = {'name': 'osk-system-v4.0.0.tar.gz', 'state': 'uploaded', 'size': 4096}
+        good_zip = {'name': 'osk-system-v4.0.0.zip', 'state': 'uploaded', 'size': 4096}
+        starter_zip = {'name': 'osk-system-v4.0.0.zip', 'state': 'starter', 'size': 0}
+
+        # 1) Draft left behind with one uploaded asset: upload ONLY the missing zip, then publish.
         proc, calls, members = self.run_publication(
-            existing_release={'isDraft': True, 'targetCommitish': SHA,
-                              'assets': [{'name': 'osk-system-v4.0.0.tar.gz'}]})
+            existing_release={'isDraft': True, 'targetCommitish': SHA, 'assets': [good_tar]})
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertFalse(any(c.startswith('release create ') for c in calls), calls)
         upload = next(c for c in calls if c.startswith('release upload v4.0.0 '))
+        self.assertIn('osk-system-v4.0.0.zip', upload)
+        self.assertNotIn('osk-system-v4.0.0.tar.gz', upload)
         self.assertIn('--clobber', upload)
         self.assertEqual(calls[-1], 'release edit v4.0.0 --repo fixture/repo --draft=false')
-        self.assertEqual(sorted(members), ['osk-system-v4.0.0.tar.gz', 'osk-system-v4.0.0.zip'])
+        self.assertEqual(sorted(members), ['osk-system-v4.0.0.zip'])
 
-        # 2) Published release missing assets: upload missing assets without silently succeeding early.
+        # 2) Published release with targetCommitish='main' (branch name) while real tag matches SHA,
+        #    and zip stuck in 'starter' state (size 0): must NOT skip as done, must upload ONLY zip.
         proc, calls, members = self.run_publication(
             existing=SHA,
-            existing_release={'isDraft': False, 'targetCommitish': SHA, 'assets': []})
+            existing_release={'isDraft': False, 'targetCommitish': 'main',
+                              'assets': [good_tar, starter_zip]})
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertTrue(any(c.startswith('release upload v4.0.0 ') for c in calls), calls)
+        upload = next(c for c in calls if c.startswith('release upload v4.0.0 '))
+        self.assertIn('osk-system-v4.0.0.zip', upload)
+        self.assertNotIn('osk-system-v4.0.0.tar.gz', upload)
         self.assertFalse(any(c.startswith(('release create ', 'release edit ')) for c in calls), calls)
-        self.assertEqual(sorted(members), ['osk-system-v4.0.0.tar.gz', 'osk-system-v4.0.0.zip'])
+        self.assertEqual(sorted(members), ['osk-system-v4.0.0.zip'])
 
-        # 3) Published release with both assets intact: exit 0 without touching notes or assets.
+        # 3) If uploading the missing zip fails on a published release, the already-uploaded tar.gz
+        #    is never passed to --clobber so it cannot be deleted mid-recovery.
+        proc, calls, _ = self.run_publication(
+            existing=SHA, upload_failure='1',
+            existing_release={'isDraft': False, 'targetCommitish': 'main', 'assets': [good_tar]})
+        self.assertNotEqual(proc.returncode, 0)
+        upload = next(c for c in calls if c.startswith('release upload v4.0.0 '))
+        self.assertIn('osk-system-v4.0.0.zip', upload)
+        self.assertNotIn('osk-system-v4.0.0.tar.gz', upload)
+
+        # 4) Published release with both assets uploaded and non-empty: exit 0 untouched.
         proc, calls, members = self.run_publication(
             existing=SHA,
-            existing_release={'isDraft': False, 'targetCommitish': SHA,
-                              'assets': [{'name': 'osk-system-v4.0.0.tar.gz'},
-                                         {'name': 'osk-system-v4.0.0.zip'}]})
+            existing_release={'isDraft': False, 'targetCommitish': 'main',
+                              'assets': [good_tar, good_zip]})
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertEqual(len(calls), 1, calls)
         self.assertEqual(members, {})
+
+        # 5) Published release whose tag does not exist refuses recovery (fail-closed).
+        proc, calls, _ = self.run_publication(
+            existing='',
+            existing_release={'isDraft': False, 'targetCommitish': SHA, 'assets': [good_tar]})
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertFalse(any(c.startswith(('release create ', 'release upload ', 'release edit '))
+                             for c in calls), calls)
 
     def test_builtin_token_has_write_permission_only_for_publication(self):
         self.assertEqual(self.step['env']['GH_TOKEN'], '${{ github.token }}')
