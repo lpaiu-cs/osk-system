@@ -1633,22 +1633,15 @@ osk validate                    # 전 영역 clean
 - 판(vX.Y)을 시작하면 `main`에서 `vX.Y-devel` 브랜치를 만든다(예: `v5.2-devel`). 그 판의
   PR은 모두 이 브랜치를 대상으로 하고, `main`에는 릴리스 PR(`vX.Y-devel` → `main`)만
   들어간다.
-- 개발 브랜치로 가는 커밋과 PR에서는 CI와 전체 회귀를 돌리지 않는다. 커밋 제목에
-  `[skip ci]`를 붙인다. `ci` workflow도 `main`을 대상으로 한 PR과 `main` push에서만 돈다.
-  로컬 검증은 바꾼 곳의 시험 모듈만 하나씩 따로 돌린다. 시험 모듈을 한 프로세스에
-  섞지 않는다.
-- 릴리스 PR에서만 CI 전체를 돌리고, 로컬에서 정식 회귀(`tests/test_regression.py`)와 전체
-  업그레이드 행렬(`OSK_MATRIX=full`)을 돈다. GitHub는 PR head 커밋의 메시지에
-  `[skip ci]`가 있으면 그 PR의 CI를 건너뛴다. 그래서 릴리스 PR의 마지막 커밋에는 붙이지
-  않는다.
-- 이유: 전체 회귀는 Windows에서 9~20분 걸리고, CI는 PR마다 세 기기(Windows·Ubuntu·macOS)를 기기마다
-  러너 여럿에 나눠 돈다. 판 하나에
-  PR이 수십 건이므로, 검증을 릴리스 PR 한 번으로 모아 시간과 Actions 비용을 줄인다.
-- 예외: `v6.0-devel`로 가는 PR은 CI를 돈다. 구조 개편은 동작을 바꾸지 않는 대신 코드 전체를
-  옮기므로, 바꾼 시험만으로는 깨진 곳을 찾지 못한다. 그 PR의 커밋에는 `[skip ci]`를 붙이지
-  않고, 로컬에서도 정식 회귀를 돈다([개편 계획](v6.0-refactoring.md), 2026-11-10).
-  이 PR의 CI는 Ubuntu만 돈다. 개발 기기가 Windows에서 정식 회귀를 돌린 뒤에 올리므로
-  CI는 Linux만 보고, 전체 행렬은 릴리스 PR에서 돈다(2026-11-10 사용자 결정).
+- 개발 브랜치로 가는 커밋에는 `[skip ci]`를 붙이고, 로컬에서 바꾼 곳의 시험 모듈만
+  하나씩 별도 프로세스로 돌린다.
+- `main` 대상 PR은 Windows와 Ubuntu에서 정식 회귀와 대표 업그레이드 경로를 검사한다.
+  README·기여 안내·GitHub 템플릿만 바뀐 PR은 건너뛴다. 같은 PR에 새 커밋이 올라오면
+  이전 실행을 취소한다. 릴리스 PR의 마지막 커밋에는 `[skip ci]`를 붙이지 않는다.
+- 릴리스 PR에서는 로컬에서도 정식 회귀(`tests/test_regression.py`)와 전체 업그레이드 행렬
+  (`OSK_MATRIX=full`)을 돌린다. 병합 후 `main` push로 CI를 반복하지 않는다.
+  태그 발행 전 `release.yml`이 후보 SHA의 전체 행렬을 Windows·Ubuntu·macOS에서 검사한다.
+  Windows와 Ubuntu의 성공이 발행 조건이고 macOS 결과는 참고용이다.
 - CI의 Python은 어느 잡이든 3.11 하나다 — 지원하는 가장 낮은 판이다. 개발 기기는 3.12에서 정식
   회귀를 돌리므로, 3.12에서만 되는 문법은 CI가 잡고 3.12 자체는 개발 기기가 본다. 3.12 이상의 판을
   CI가 따로 보지는 않는다(2026-11-11 사용자 결정).

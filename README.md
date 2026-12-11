@@ -38,8 +38,8 @@
 ---
 
 > **Status: developer public beta.** The maintainer uses it daily on Windows 11.
-> CI runs the test suite on Windows and Linux, and on macOS as a non-blocking
-> job; daily use on macOS is not yet verified. Your vault is a Git repository:
+> CI tests Windows and Linux. Releases also run a non-blocking macOS check.
+> Daily use on macOS is still unverified. Your vault is a Git repository:
 > keep it pushed to your own private remote, or otherwise backed up, before every
 > update. See the [known limitations](#known-limitations).
 
