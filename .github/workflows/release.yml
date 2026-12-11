@@ -67,10 +67,15 @@ jobs:
           rel_target=""
           missing_assets="osk-system-${TAG}.tar.gz osk-system-${TAG}.zip"
           if [ -n "$rel_state" ]; then
-            IFS=' ' read -r rel_mode rel_target missing_assets <<< "$(python3 -c 'import json,sys; t,d=sys.argv[1],json.loads(sys.argv[2]); want=[f"osk-system-{t}.tar.gz",f"osk-system-{t}.zip"]; good={a.get("name") for a in d.get("assets") or [] if a.get("state")=="uploaded" and (a.get("size") or 0)>0}; miss=[n for n in want if n not in good]; mode="done" if not d.get("isDraft") and not miss else ("resume-draft" if d.get("isDraft") else "resume-assets"); tg=(d.get("targetCommitish") or "-").replace(" ","_"); print(mode,tg," ".join(miss))' "$TAG" "$rel_state" | tr -d '\r')"
+            rel_parsed=$(python3 -c 'import json,sys; t,d=sys.argv[1],json.loads(sys.argv[2]); want=[f"osk-system-{t}.tar.gz",f"osk-system-{t}.zip"]; good={a.get("name") for a in d.get("assets") or [] if a.get("state")=="uploaded" and (a.get("size") or 0)>0}; miss=[n for n in want if n not in good]; mode="done" if not d.get("isDraft") and not miss else ("resume-draft" if d.get("isDraft") else "resume-assets"); tg=(d.get("targetCommitish") or "-").replace(" ","_"); print(mode,tg," ".join(miss))' "$TAG" "$rel_state" | tr -d '\r')
+            IFS=' ' read -r rel_mode rel_target missing_assets <<< "$rel_parsed"
             if [ "$rel_mode" = "done" ]; then
               echo "$TAG 는 이미 Release와 아카이브 2종이 정상 공개돼 있다 — 그대로 둔다."
               exit 0
+            fi
+            if [ "$rel_mode" != "resume-draft" ] && [ "$rel_mode" != "resume-assets" ]; then
+              echo "::error::릴리스 상태 분류 실패: $rel_mode"
+              exit 1
             fi
           fi
 

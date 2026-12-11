@@ -105,7 +105,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
                         release_failure='0', upload_failure='0', edit_failure='0',
                         main_sha=SHA, main_failure='0',
                         checkout_att_bytes: bytes | None = None,
-                        existing_release: dict | None = None):
+                        existing_release: dict | str | None = None):
         with tempfile.TemporaryDirectory(prefix='osk-release-workflow-') as td:
             path = Path(td)
             checkout = path / 'checkout'
@@ -118,7 +118,8 @@ class ReleaseWorkflowTests(unittest.TestCase):
                        EXISTING=existing, REF_FAILURE=ref_failure,
                        RELEASE_FAILURE=release_failure, UPLOAD_FAILURE=upload_failure,
                        EDIT_FAILURE=edit_failure, MAIN_SHA=main_sha, MAIN_FAILURE=main_failure,
-                       EXISTING_RELEASE=(json.dumps(existing_release) if existing_release is not None else ''),
+                       EXISTING_RELEASE=(existing_release if isinstance(existing_release, str)
+                                         else (json.dumps(existing_release) if existing_release is not None else '')),
                        ATTESTATION=base64.b64encode(att_bytes).decode())
             # The workflow uses python3; point the shell at this test's interpreter.
             wrapper = path / 'python3'
@@ -168,7 +169,8 @@ class ReleaseWorkflowTests(unittest.TestCase):
         for changes in ({'existing': 'b' * 40}, {'ref_failure': '1'},
                         {'version': 'v3.22.2'}, {'tag': 'v4.0.0-rc.1'},
                         {'checkout_att_bytes': b'{"version":"v4.0.0","files":{"x":"y"}}'},
-                        {'existing_release': {'isDraft': True, 'targetCommitish': 'b' * 40, 'assets': []}}):
+                        {'existing_release': {'isDraft': True, 'targetCommitish': 'b' * 40, 'assets': []}},
+                        {'existing_release': '{broken-json'}):
             with self.subTest(changes=changes):
                 proc, calls, _ = self.run_publication(**changes)
                 self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
