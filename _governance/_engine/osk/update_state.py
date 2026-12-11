@@ -48,17 +48,30 @@ _CANONICAL_WORKFLOW_MARKERS = (
 )
 
 
-def _origin_is_canonical(vault: Vault) -> bool:
+def _origin_is_canonical(root: Path) -> bool:
     """이 저장소의 `origin`(fetch·push)이 공개 정본 저장소를 가리키는가."""
     for args in (("remote", "get-url", "origin"), ("remote", "get-url", "--push", "--all", "origin")):
         try:
-            r = subprocess.run(["git", "-C", str(vault.root), *args], capture_output=True, text=True,
+            r = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True,
                                timeout=10, stdin=subprocess.DEVNULL, creationflags=_NO_WINDOW)
         except (OSError, subprocess.SubprocessError):
             return False
         if r.returncode == 0 and any(is_canonical(u) for u in r.stdout.splitlines() if u.strip()):
             return True
     return False
+
+
+def has_canonical_ci(root: Path) -> bool:
+    """개인 vault에 `push`로 실행되는 정본 `.github/workflows/ci.yml`이 남아 있는가."""
+    rel, markers = _CANONICAL_WORKFLOW_MARKERS[0]
+    p = root / rel
+    if not p.is_file():
+        return False
+    try:
+        text = p.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return False
+    return all(m in text for m in markers) and not _origin_is_canonical(root)
 
 
 def canonical_workflows(vault: Vault, *, require_history: bool = True) -> list[str]:
@@ -79,7 +92,7 @@ def canonical_workflows(vault: Vault, *, require_history: bool = True) -> list[s
             found.append(rel)
     if not found:
         return []
-    if (require_history and not has_history(vault)) or _origin_is_canonical(vault):
+    if (require_history and not has_history(vault)) or _origin_is_canonical(vault.root):
         return []
     return found
 
