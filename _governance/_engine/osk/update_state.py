@@ -3,9 +3,10 @@
 갱신 설정(어느 정본에서 받는가)과 갱신 저널을 읽는다. 저널이 직전 적용 상태의 정본이다: 마친
 트랜잭션의 인과 극대가 지금 판과 엔진이 관리하는 파일을 말한다. 받고 적용하는 일은 위의 모듈이 한다."""
 from __future__ import annotations
-import json, re
+import json, os, re, subprocess
 from pathlib import Path
 from .core import causal_maxima, ledger_read
+from .errors import LedgerDamage
 from .vault import Vault
 
 
@@ -39,6 +40,67 @@ VERSION_RE = r"^v\d+\.\d+\.\d+$"             # 릴리스·태그·자동 탐색�
 
 class UpdateError(RuntimeError):
     """갱신 중단 — 인스턴스에 아무것도 쓰지 않는다."""
+
+
+_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
+_CANONICAL_CI_PATH = ".github/workflows/ci.yml"
+_CANONICAL_CI_MARKER = "_governance/_engine/tests/test_regression.py"
+_CANONICAL_CI_GUARD = "github.repository == 'lpaiu-cs/osk-system'"
+
+
+def _origin_is_canonical(root: Path) -> bool:
+    """이 저장소의 `origin`(fetch·push)이 공개 정본 저장소를 가리키는가."""
+    for args in (("remote", "get-url", "origin"), ("remote", "get-url", "--push", "--all", "origin")):
+        try:
+            r = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True,
+                               timeout=10, stdin=subprocess.DEVNULL, creationflags=_NO_WINDOW)
+        except (OSError, subprocess.SubprocessError):
+            return False
+        if r.returncode == 0 and any(is_canonical(u) for u in r.stdout.splitlines() if u.strip()):
+            return True
+    return False
+
+
+def _has_unguarded_ci_file(root: Path) -> bool:
+    p = root / _CANONICAL_CI_PATH
+    if not p.is_file():
+        return False
+    try:
+        text = p.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return False
+    return _CANONICAL_CI_MARKER in text and _CANONICAL_CI_GUARD not in text
+
+
+def has_unguarded_canonical_ci(root: Path) -> bool:
+    """개인 vault에 저장소 가드 없는 구 정본 `.github/workflows/ci.yml`이 남아 있는가."""
+    return _has_unguarded_ci_file(root) and not _origin_is_canonical(root)
+
+
+def canonical_workflows(vault: Vault, *, require_history: bool = True) -> list[str]:
+    """개인 인스턴스에 저장소 가드 없는 정본 `.github/workflows/ci.yml`이 남아 있으면 그 경로를 돌려준다.
+
+    파일 존재와 시그니처를 먼저 확인해 워크플로가 없는 일반 vault에서는 git을 띄우지 않는다.
+    정본 체크아웃(`origin`이 정본이거나 갱신 이력이 없음), `push`로 실행되지 않는 `release.yml`,
+    저장소 가드가 이미 들어간 `ci.yml`, 사용자 커스텀 워크플로, 손상된 갱신 저널은 모두 안전하게 건너뛴다."""
+    if not _has_unguarded_ci_file(vault.root):
+        return []
+    if require_history:
+        try:
+            if not has_history(vault):
+                return []
+        except (OSError, LedgerDamage):
+            return []
+    if _origin_is_canonical(vault.root):
+        return []
+    return [_CANONICAL_CI_PATH]
+
+
+def canonical_workflow_fix(leftover: list[str]) -> str:
+    """검출된 정본 워크플로 경로만 제거하도록 안내 문구를 만든다."""
+    targets = " ".join(leftover)
+    return (f"정본 전용 설비이며 osk.update 대상이 아니다. 직접 수정한 내용이 없는지 확인한 뒤 "
+            f"`git rm {targets}` 후 커밋해 제거한다")
 
 
 def load_config(vault: Vault) -> dict:

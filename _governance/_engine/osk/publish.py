@@ -26,11 +26,12 @@ cherry-pick하는 방식이었고, 그것은 두 저장소의 **경로가 같다
 서명은 각 인스턴스 사용자의 수용 기록이지 발행·효력의 요건이 아니다.
 """
 from __future__ import annotations
-import argparse, json, os, re, shutil, subprocess, sys, tempfile
+import argparse, hashlib, json, os, re, shutil, subprocess, sys, tempfile
 from pathlib import Path
+import gzip, io, tarfile, zipfile
 
 from .core import posix_rel
-from . import secrets, placement
+from . import layout, placement, secrets
 from .vault import Vault
 
 
@@ -125,20 +126,51 @@ def guard_knowledge(items: list[tuple[Path, str]]) -> list[str]:
     return errs
 
 
+SECRETS_MODULE_DST = "_governance/_engine/osk/secrets.py"
+_SCOPE_ROOTS = frozenset(p + "Scope" for p in layout.PREFIXES)
+
+# v2.1.0~v6.2.7 정식 릴리스의 `_governance/_engine/osk/secrets.py` 내용 해시(SHA-256).
+# 그 판본들의 POSITIVE/POSITIVE_ATTACHED fixture는 완성 리터럴이라 자기 필터에 적중했고,
+# `_governance` 보호영역 승인본(`_ledger/approved/objects/<2>/<62>`)에 바이트 사본으로 남는다.
+# 이후 판본은 `secrets.py`의 모든 fixture를 문자열 조합으로 써 자기 필터에 적중하지 않으므로
+# 이 집합은 닫혀 있으며 새 릴리스마다 늘리지 않는다(#496·#497).
+KNOWN_SECRETS_FIXTURE_SHA256 = frozenset({
+    "56b57c351b20bedc721990cbc37f5ea6bed9303f812c0fae26f27bc3a26ca173",  # v2.1.0..v3.0.0
+    "0e76b8c0b0362e02a260d75e574ebf90ff9f4a425bf1c9f9d11f7ba813a29f78",  # v3.1.0..v3.9.1
+    "8a0ea6e558a1c8bc6fec47c46f375ed3311d828dab262b80b6b9eea60133c4b2",  # v3.11.0..v3.14.1
+    "258c4415f6903b25f7dd70ab39a7580135b61281312ccdb24bf484b08e433b5a",  # v3.15.0..v3.22.2
+    "ad1ea1c3db37a68010cb1d3148eae1c4027773285397502c1a9004403de2d08a",  # v4.0.0..v4.1.8
+    "c3b3e4151635a174056d84ae0005ca86b47776e83a0d041f005dbc96bd20ed0f",  # v5.0.0..v5.6.0
+    "f1db146069cfa52c6c81c2faf7dfdaf2d41894fb2732a00aba478b3a36d8af96",  # v6.0.0..v6.2.7
+})
+
+
+def _is_exempt_secrets_fixture(dst: str, raw: bytes) -> bool:
+    """구 정식 릴리스의 `osk/secrets.py` 테스트 예제(원본 또는 내용 주소 승인 사본)만 면제한다.
+
+    임의 경로(`other/osk/secrets.py`·일반 문서), 해시 불일치 변조 사본, 미검증 바이트는
+    모두 차단한다(fail-closed)."""
+    rel = str(dst).replace("\\", "/")
+    digest = hashlib.sha256(raw).hexdigest()
+    if digest not in KNOWN_SECRETS_FIXTURE_SHA256:
+        return False
+    return rel == SECRETS_MODULE_DST or rel in {
+        f"{s}/Workbench/_ledger/approved/objects/{digest[:2]}/{digest[2:]}" for s in _SCOPE_ROOTS
+    }
+
+
 def guard_secrets(items: list[tuple[Path, str]]) -> list[str]:
     """나가는 전 파일을 훑는다. 보고에는 경로와 패턴 이름만 싣는다 —
     비밀값 자체는 어디에도 적지 않는다(Mechanism §9)."""
     errs = []
     for src, dst in items:
-        if src.name == "secrets.py" and "osk" in src.parts:
-            continue
         try:
-            text = src.read_text(encoding="utf-8", errors="ignore")
+            raw = src.read_bytes()
         except OSError as e:
             errs.append(f"{dst}: 판독 실패 {e}")
             continue
-        _, hits = secrets.filter_text(text)
-        if hits:
+        _, hits = secrets.filter_text(raw.decode("utf-8", errors="ignore"))
+        if hits and not _is_exempt_secrets_fixture(dst, raw):
             errs.append(f"{dst}: 비밀값 패턴 {sorted(set(hits))}")
     return errs
 
@@ -331,28 +363,187 @@ def run(vault: Vault, public: Path, apply: bool = False, push: bool = False,
     return out
 
 
+INSTANCE_ROOT_FILES = (".gitignore", "LICENSE", "release.json")
+_ARCHIVE_EXECUTABLES = frozenset({"osk-cli.sh"})
+
+
+def collect_instance(vault: Vault, man: dict, root: Path | None = None,
+                     *, require_attestation: bool = False) -> list[tuple[Path, str]]:
+    """신규 개인 vault용 배포 목록 — 매니페스트 MAP + 인스턴스 필수 루트 파일만 담고 `.github/`는 배제한다."""
+    root = vault.root if root is None else root
+    items = collect(vault, man, root)
+    have = {dst for _, dst in items}
+    for name in INSTANCE_ROOT_FILES:
+        p = root / name
+        if p.is_file() and name not in have:
+            items.append((p, name))
+        elif name == "release.json" and require_attestation and name not in have:
+            raise PublishError("인스턴스 아카이브에 비준증빙(release.json)이 없다")
+    items.sort(key=lambda x: x[1])
+    bad = [dst for _, dst in items if dst == ".github" or dst.startswith(".github/")]
+    if bad:
+        raise PublishError(f"인스턴스 아카이브는 정본 전용 경로(.github/)를 담지 않는다: {bad[:5]}")
+    return items
+
+
+def _archive_entries(items: list[tuple[Path, str]], skel: list[str]) -> list[tuple[str, bytes, int]]:
+    rows = [(rel, src.read_bytes(), 0o755 if rel in _ARCHIVE_EXECUTABLES else 0o644)
+            for src, rel in items]
+    seen = {rel for rel, _, _ in rows}
+    for s in skel:
+        marker = s.rstrip("/") + "/.gitkeep"
+        if marker not in seen:
+            rows.append((marker, b"", 0o644))
+            seen.add(marker)
+    return sorted(rows, key=lambda r: r[0])
+
+
+def _verify_archive_attestation(items: list[tuple[Path, str]],
+                                entries: list[tuple[str, bytes, int]]) -> None:
+    """`require_attestation`일 때 아카이브에 담기는 모든 파일이 `release.json` 해시와 일치하는지 대조한다."""
+    by_rel = {rel: data for rel, data, _ in entries}
+    att_raw = by_rel.get("release.json")
+    if att_raw is None:
+        raise PublishError("인스턴스 아카이브에 비준증빙(release.json)이 없다")
+    try:
+        att = json.loads(att_raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as e:
+        raise PublishError(f"비준증빙(release.json) 파싱 실패: {e}") from e
+    files = att.get("files") if isinstance(att, dict) else None
+    if not isinstance(files, dict):
+        raise PublishError("비준증빙(release.json)에 files 표가 없다")
+    bad = []
+    for _src, rel in items:
+        if rel == "release.json":
+            continue
+        actual = "sha256:" + hashlib.sha256(by_rel[rel]).hexdigest()
+        if files.get(rel) != actual:
+            bad.append(rel)
+    if bad:
+        raise PublishError(f"비준증빙과 일치하지 않는 파일이 인스턴스 아카이브에 있다: {bad[:5]}")
+
+
+def _write_tar_gz(dest: Path, entries: list[tuple[str, bytes, int]]) -> None:
+    tmp_path: Path | None = None
+    done = False
+    try:
+        with tempfile.NamedTemporaryFile(dir=dest.parent, prefix=f".{dest.name}.",
+                                         suffix=".tmp", delete=False) as raw:
+            tmp_path = Path(raw.name)
+            with gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as gz:
+                with tarfile.open(fileobj=gz, mode="w", format=tarfile.PAX_FORMAT) as tf:
+                    for rel, data, mode in entries:
+                        info = tarfile.TarInfo(name=rel)
+                        info.size = len(data)
+                        info.mtime = 0
+                        info.mode = mode
+                        tf.addfile(info, io.BytesIO(data))
+        os.replace(tmp_path, dest)
+        done = True
+    finally:
+        if not done and tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+
+
+def _write_zip(dest: Path, entries: list[tuple[str, bytes, int]]) -> None:
+    tmp_path: Path | None = None
+    done = False
+    try:
+        with tempfile.NamedTemporaryFile(dir=dest.parent, prefix=f".{dest.name}.",
+                                         suffix=".tmp", delete=False) as raw:
+            tmp_path = Path(raw.name)
+            with zipfile.ZipFile(raw, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                for rel, data, mode in entries:
+                    info = zipfile.ZipInfo(filename=rel, date_time=(2026, 1, 1, 0, 0, 0))
+                    info.compress_type = zipfile.ZIP_DEFLATED
+                    info.external_attr = (0o100000 | mode) << 16
+                    zf.writestr(info, data)
+        os.replace(tmp_path, dest)
+        done = True
+    finally:
+        if not done and tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+
+
+def _mapped_roots(src_root: Path, man: dict, extra: tuple[str, ...] = ()) -> set[str]:
+    mapped = set(extra)
+    for src, _dst in man["map"]:
+        source = (src_root / src.rstrip("/")).resolve()
+        if not source.is_relative_to(src_root):
+            raise PublishError(f"MAP 출처가 vault 밖이다: {src}")
+        parts = source.relative_to(src_root).parts
+        mapped.add(parts[0] if parts else "")
+    return mapped
+
+
+def build_archive(vault: Vault, dest: Path, *, root: Path | None = None,
+                  manifest: Path | None = None, require_attestation: bool = False) -> dict:
+    """정본 트리에서 `.github/`과 개발 이력이 빠진 신규 인스턴스 아카이브(`.tar.gz`·`.zip`)를 만든다.
+
+    `run()`과 마찬가지로 격리된 임시 스냅샷(`_snapshot_ignored`로 리파스·심볼릭 링크 차단)을 만든 뒤
+    같은 스냅샷 바이트에 대해 가드 검사와 아카이브 생성을 수행한다."""
+    src_root = (vault.root if root is None else root).resolve()
+    man = parse_manifest(manifest or manifest_path(vault))
+    name = dest.name.lower()
+    if not (name.endswith((".tar.gz", ".tgz")) or name.endswith(".zip")):
+        raise PublishError(f"지원하지 않는 아카이브 형식이다(.tar.gz 또는 .zip 필요): {dest.name}")
+    mapped_roots = _mapped_roots(src_root, man, INSTANCE_ROOT_FILES)
+    snap_vault = Vault(src_root, vault.scope, vault.domain, vault.person)
+    with tempfile.TemporaryDirectory(prefix="osk-archive-") as td:
+        snap = Path(td) / "vault"
+        try:
+            shutil.copytree(src_root, snap, symlinks=True,
+                            ignore=lambda d, ns: _snapshot_ignored(snap_vault, d, ns, mapped_roots))
+            items = collect_instance(vault, man, snap, require_attestation=require_attestation)
+        except OSError as e:
+            raise PublishError(f"인스턴스 아카이브 스냅샷 생성 실패 — 아무것도 쓰지 않았다: {e}") from e
+        errs = guard_knowledge(items) + guard_secrets(items)
+        if errs:
+            raise PublishError("인스턴스 아카이브 가드 위반 — 아무것도 쓰지 않았다:\n  "
+                               + "\n  ".join(errs))
+        entries = _archive_entries(items, man["skel"])
+        if require_attestation:
+            _verify_archive_attestation(items, entries)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if name.endswith((".tar.gz", ".tgz")):
+            _write_tar_gz(dest, entries)
+        else:
+            _write_zip(dest, entries)
+    return {"ok": True, "archive": str(dest), "files": len(items), "skel": len(man["skel"])}
+
+
 def main(argv=None):
     vault = Vault.open()
     ap = argparse.ArgumentParser(
         prog="osk-publish",
-        description="공개 미러 발행 — 기본은 보고, 쓰기는 --apply, 올리기는 --push")
+        description="공개 미러 발행 또는 인스턴스 배포 아카이브 생성")
     ap.add_argument("--public", default=os.environ.get("OSK_PUBLIC_ROOT"),
                     help="공개 저장소 경로 (또는 OSK_PUBLIC_ROOT)")
+    ap.add_argument("--archive", help="인스턴스 배포 아카이브(.tar.gz 또는 .zip) 생성 경로")
+    ap.add_argument("--require-attestation", action="store_true",
+                    help="아카이브에 release.json이 반드시 있어야 한다")
     ap.add_argument("--apply", action="store_true")
     ap.add_argument("--push", action="store_true")
     ap.add_argument("-m", "--message")
     ap.add_argument("--manifest", help="기본: _engine/scripts/publish-manifest.txt")
     a = ap.parse_args(argv)
+    man = Path(a.manifest) if a.manifest else None
+    if a.archive:
+        try:
+            rep = build_archive(vault, Path(a.archive).resolve(), manifest=man,
+                                require_attestation=a.require_attestation)
+        except PublishError as e:
+            sys.exit(f"[중단] {e}")
+        print(json.dumps(rep, ensure_ascii=False, indent=2))
+        return
     if not a.public:
-        sys.exit("공개 저장소 경로가 필요하다: --public <경로> 또는 OSK_PUBLIC_ROOT")
+        sys.exit("공개 저장소 경로(--public / OSK_PUBLIC_ROOT) 또는 --archive가 필요하다")
     if a.push and not sys.stdin.isatty():
         sys.exit("발행은 바깥으로 나가는 행위다 — 대화형 단말에서만 push한다")
     try:
-        rep = run(vault, Path(a.public).resolve(), a.apply, a.push, a.message,
-                  Path(a.manifest) if a.manifest else None)
+        rep = run(vault, Path(a.public).resolve(), a.apply, a.push, a.message, man)
     except PublishError as e:
         sys.exit(f"[중단] {e}")
-    import json
     print(json.dumps(rep, ensure_ascii=False, indent=2))
 
 

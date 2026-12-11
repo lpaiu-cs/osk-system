@@ -35,6 +35,7 @@ from . import (contract, core, evictions, evidence_migration as em, evidence_ord
                worker_preflight)
 from . import harness as adapters
 from .harness import base, runs
+from .update_state import canonical_workflow_fix, canonical_workflows
 from .vault import Vault
 
 LEVELS = ("ok", "info", "warn", "fail")
@@ -105,6 +106,18 @@ def _probe(prefix) -> tuple[str, str] | None:
     return _PROBED[key]
 
 
+def _workflow_items(vault: Vault) -> list[dict]:
+    leftover = canonical_workflows(vault)
+    if not leftover:
+        return []
+    return [_item(
+        "warn", "정본 워크플로",
+        f"정본의 GitHub Actions 워크플로({', '.join(leftover)})가 개인 vault에 남아 있다 — "
+        "main에 push할 때마다 정본 CI가 돌 수 있다",
+        canonical_workflow_fix(leftover),
+    )]
+
+
 def _engine(vault: Vault, records: dict) -> list[dict]:
     items = []
     v = sys.version_info
@@ -148,7 +161,7 @@ def _engine(vault: Vault, records: dict) -> list[dict]:
         if key.startswith("unknown/") and isinstance(run, dict):
             items.append(_item("info", "알 수 없는 호스트", f"훅 {key.split('/', 1)[1]}이 {_kst(run.get('at'))}에 "
                                "호스트를 알아보지 못한 채 불렸다 — 훅 입력을 읽지 못했거나 osk가 모르는 호스트다"))
-    return items
+    return items + _workflow_items(vault)
 
 
 def _mcp(vault: Vault, adapter, servers: list[dict]) -> list[dict]:

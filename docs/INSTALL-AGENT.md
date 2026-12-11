@@ -42,8 +42,8 @@ every commit, and `--global` makes this the identity of every Git repository on
 this device, which is the normal setup for a user who has none yet. A GitHub
 user who would rather not show their address can give the noreply address from
 GitHub's e-mail settings. A user who wants the identity for osk only gets it
-with `--local` instead, run inside the vault after step 3 and inside each folder
-of step 9.
+with `--local` instead, run inside the vault in step 3 right after `git init`
+(before the first commit) and inside each folder of step 9.
 
 ```bash
 git config --global user.name "<name>"
@@ -78,25 +78,64 @@ A host is not something to install: the user is already talking to you in one.
     pushing needs the private repository and a push that does not ask for a
     password.
 
-## 3. Clone the newest release
+## 3. Download the newest release archive
 
-Clone a release tag, not the `main` branch: the updater compares the vault with
-a release. Find the newest `vX.Y.Z` tag of the canonical repository:
+Start from the release's **instance archive** (`osk-system-<tag>.tar.gz` or
+`.zip`), not `main` and not a raw git clone: the archive carries the exact
+release files and `release.json` without upstream commit history or
+canonical-only `.github/` workflows. Find the newest `vX.Y.Z` tag of the
+canonical repository:
 
 ```bash
 python -c "import re,subprocess;t=subprocess.run(['git','ls-remote','--tags','--refs','https://github.com/lpaiu-cs/osk-system.git'],capture_output=True,text=True,check=True).stdout;print(max(re.findall(r'refs/tags/(v\d+\.\d+\.\d+)$',t,re.M),key=lambda v:tuple(map(int,v[1:].split('.')))))"
 ```
 
-Then, with that tag and the folder from step 2:
+Then download and extract that release's archive into `<folder>` from step 2,
+and initialize a fresh Git repository on `main`:
+
+macOS/Linux:
 
 ```bash
-git clone --branch <tag> https://github.com/lpaiu-cs/osk-system.git <folder>
+mkdir -p <folder>
+curl -fsSL https://github.com/lpaiu-cs/osk-system/releases/download/<tag>/osk-system-<tag>.tar.gz | tar -xz -C <folder>
 cd <folder>
-git switch -c main
+git init -b main
 ```
 
-With a private repository: `git remote set-url origin <private-url>` and
-`git push -u origin main`. Without one: `git remote remove origin`.
+Windows (PowerShell):
+
+```powershell
+Invoke-WebRequest https://github.com/lpaiu-cs/osk-system/releases/download/<tag>/osk-system-<tag>.zip -OutFile osk.zip
+Expand-Archive osk.zip -DestinationPath <folder>
+Remove-Item osk.zip
+cd <folder>
+git init -b main
+```
+
+If the user chose a repository-local Git identity in step 1 instead of
+`--global`, configure it now — before creating the first commit — so the
+initial commit succeeds without a global identity and records the chosen name
+and e-mail:
+
+```bash
+git config --local user.name "<name>"
+git config --local user.email "<email>"
+```
+
+Then create the initial commit:
+
+```bash
+git add -A
+git commit -m "chore: initialize osk-system <tag>"
+```
+
+If an older release tag predates instance archives, fall back to
+`git clone --branch <tag> https://github.com/lpaiu-cs/osk-system.git <folder>`,
+switch to `main`, remove `.github/` (`git rm -rf .github` and commit), and
+remove or replace the upstream `origin` before pushing.
+
+With a private repository: `git remote add origin <private-url>` and
+`git push -u origin main`. Without one, leave no `origin` configured.
 
 ## 4. Plan the installation
 

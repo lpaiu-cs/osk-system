@@ -769,6 +769,27 @@ def _sync_notice(vault, host=None) -> tuple[str, str]:
             f"전한다: {user} {how}"), ""
 
 
+def _workflow_notice(vault, host=None) -> tuple[str, str]:
+    """(에이전트 문맥, 사용자 화면) — 개인 vault에 정본 전용 `.github/workflows/`가 남아 있을 때만."""
+    try:
+        from osk import update_state
+        leftover = update_state.canonical_workflows(vault)
+        if not leftover:
+            return "", ""
+        fix = update_state.canonical_workflow_fix(leftover)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return f"[osk 정본 워크플로 판독 진단 — {type(exc).__name__}: {exc}; 본 작업은 계속한다.]", ""
+    files = ", ".join(leftover)
+    user = (f"개인 vault에 정본 GitHub Actions 워크플로({files})가 남아 있다 — "
+            "main에 push할 때마다 정본 CI가 돌 수 있다. "
+            f"{fix}")
+    if host is None or host.screen:
+        return (f"[osk 정본 워크플로 잔존 — {files}] 사용자 화면에 같은 알림을 띄웠다. "
+                f"{fix} 사용자가 요청할 때만 실행한다."), user
+    return (f"[osk 정본 워크플로 잔존 — {files}] 이 호스트에는 사용자 화면 알림이 없다 — "
+            f"사용자에게 한 줄로 전한다: {user} 사용자가 요청할 때만 실행한다."), ""
+
+
 def _moc_block(vault, scope: str | None, key: str):
     """세션 시작 지식 지도(MOC) 블록(#437) — 주된 scope와 Domain 최상위 허브의 순수 상태 지형도.
     `keep=78`로 주된 `scope_memory`(95)·복구(90)·정돈(80) 아래, 보조 결속 기억(75) 위에 둔다."""
@@ -790,10 +811,12 @@ def _start_blocks(vault, env: dict, key: str, host, ident, captured: list, bindi
     notice = Block("notice", notice, 40, label="새 릴리스 알림(overview의 update)")
     sync_text, sync_shown = _sync_notice(vault, host)
     sync = Block("sync", sync_text)
+    wf_text, wf_shown = _workflow_notice(vault, host)
+    wf = Block("workflows", wf_text)
     health_text, health_shown = _health_notice(vault, host)
     health = Block("health", health_text, 40, label="vault 점검 알림(overview의 health)")
-    notices = [sync, notice, health]        # 두 갈래가 같은 알림을 싣는다
-    screen = "\n".join(s for s in (shown, sync_shown, health_shown) if s)
+    notices = [sync, wf, notice, health]        # 두 갈래가 같은 알림을 싣는다
+    screen = "\n".join(s for s in (shown, sync_shown, wf_shown, health_shown) if s)
     scope = bindings["primary"]
     try:
         from osk import conversation_capture
