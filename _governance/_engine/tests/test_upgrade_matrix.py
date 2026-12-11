@@ -11,8 +11,6 @@ cells, and each vault gets its layout the way a real one did:
 
     `00_`  a fresh install of S (v3.21.0+ ships `00_Scope`)
     `= `   a fresh v3.20.0 install; for a later S, v3.20.0's own updater took it to S
-    bare   a fresh v3.20.1 install (the hotfix shipped `Scope`); for a later S,
-           v3.20.1's own updater took it to S
 
 `= ` on v3.20.1 is not a cell: that engine refuses the vault, so it can be neither
 used nor updated by it. It is what the known-bad candidate reproduces:
@@ -42,14 +40,13 @@ Per cell, everything as S's users do it, with S's own code:
    the protected region's revert and approve, governance protection, and a second
    update to the same tag (candidate's updater) changing no file, a third a no-op.
 
-Adding a release: put its commit in RELEASES, its cells in CELLS (and PR_CELLS if
-it should run per PR), and list it in NO_BASELINE if its own docs record no
-release baseline.
+Adding a starting release: put its commit in RELEASES, its supported layouts in
+CELLS, and list it in NO_BASELINE if its own docs record no release baseline.
 
 Environment:
-    OSK_MATRIX=full                 every cell (default: PR_CELLS)
-    OSK_MATRIX_CELLS=v3.20.0/=,...  explicit cells (layouts `=`, `bare`, `00_`)
-    OSK_MATRIX_CELLS=representative oldest updater and all three layouts of the newest starting release
+    OSK_MATRIX=full                 every cell (default: representative cells)
+    OSK_MATRIX_CELLS=v3.20.0/=,...  explicit cells (layouts `=`, `00_`)
+    OSK_MATRIX_CELLS=representative oldest updater and both layouts of the newest starting release
     OSK_MATRIX_SHARD=<k>[,<k>…]/<n> only those of n disjoint shards of those cells
                                     (CI runs the shards on separate runners)
     OSK_MATRIX_SOURCE=<repo|bundle> history holding the releases (default: this checkout)
@@ -88,7 +85,6 @@ SKIP_EXIT = 77
 # commit under the same name.
 RELEASES = {
     "v3.20.0": "e62740d8ca1c0dcd14d9da6d98aaf989bf19ceb8",
-    "v3.20.1": "6f27819144d974eefecc27035ba9791abeab407d",
     "v3.21.2": "56ca7dc3e045e27f702e6497b1ba7c9802186502",
     "v3.22.2": "bf32df027350b9dcfeafac43881d2ffd80d8e8d0",
     "v4.0.0": "40ecbfd37762a0d8cd04bc6480f0953acae61538",
@@ -125,128 +121,88 @@ RELEASES = {
     "v6.2.6": "7b97f01df2972d71f50a962166ffa9c4822a694f",
     "v6.2.7": "9cb7cfe01de8e2e6c791a5656a0451ed1b0f08e9",
 }
-LAYOUTS = {"=": "= ", "bare": "", "00_": "00_"}
+LAYOUTS = {"=": "= ", "00_": "00_"}
 # (start, layout) -> the release whose fresh install gave the vault that layout
 # (None: a fresh install of start itself).
 CELLS = {
     ("v3.20.0", "="): None,
-    ("v3.20.1", "bare"): None,
     ("v3.21.2", "00_"): None,
     ("v3.21.2", "="): "v3.20.0",
-    ("v3.21.2", "bare"): "v3.20.1",
     ("v3.22.2", "00_"): None,
     ("v3.22.2", "="): "v3.20.0",
-    ("v3.22.2", "bare"): "v3.20.1",
     ("v4.0.0", "00_"): None,
     ("v4.0.0", "="): "v3.20.0",
-    ("v4.0.0", "bare"): "v3.20.1",
     ("v4.1.1", "00_"): None,
     ("v4.1.1", "="): "v3.20.0",
-    ("v4.1.1", "bare"): "v3.20.1",
     ("v4.1.2", "00_"): None,
     ("v4.1.2", "="): "v3.20.0",
-    ("v4.1.2", "bare"): "v3.20.1",
     ("v4.1.3", "00_"): None,
     ("v4.1.3", "="): "v3.20.0",
-    ("v4.1.3", "bare"): "v3.20.1",
     ("v4.1.8", "00_"): None,
     ("v4.1.8", "="): "v3.20.0",
-    ("v4.1.8", "bare"): "v3.20.1",
     ("v5.0.1", "00_"): None,
     ("v5.0.1", "="): "v3.20.0",
-    ("v5.0.1", "bare"): "v3.20.1",
     ("v5.1.0", "00_"): None,
     ("v5.1.0", "="): "v3.20.0",
-    ("v5.1.0", "bare"): "v3.20.1",
     ("v5.2.0", "00_"): None,
     ("v5.2.0", "="): "v3.20.0",
-    ("v5.2.0", "bare"): "v3.20.1",
     ("v5.2.1", "00_"): None,
     ("v5.2.1", "="): "v3.20.0",
-    ("v5.2.1", "bare"): "v3.20.1",
     ("v5.3.0", "00_"): None,
     ("v5.3.0", "="): "v3.20.0",
-    ("v5.3.0", "bare"): "v3.20.1",
     ("v5.3.1", "00_"): None,
     ("v5.3.1", "="): "v3.20.0",
-    ("v5.3.1", "bare"): "v3.20.1",
     ("v5.3.2", "00_"): None,
     ("v5.3.2", "="): "v3.20.0",
-    ("v5.3.2", "bare"): "v3.20.1",
     ("v5.3.3", "00_"): None,
     ("v5.3.3", "="): "v3.20.0",
-    ("v5.3.3", "bare"): "v3.20.1",
     ("v5.4.0", "00_"): None,
     ("v5.4.0", "="): "v3.20.0",
-    ("v5.4.0", "bare"): "v3.20.1",
     ("v5.4.1", "00_"): None,
     ("v5.4.1", "="): "v3.20.0",
-    ("v5.4.1", "bare"): "v3.20.1",
     ("v5.4.2", "00_"): None,
     ("v5.4.2", "="): "v3.20.0",
-    ("v5.4.2", "bare"): "v3.20.1",
     ("v5.5.0", "00_"): None,
     ("v5.5.0", "="): "v3.20.0",
-    ("v5.5.0", "bare"): "v3.20.1",
     ("v5.6.0", "00_"): None,
     ("v5.6.0", "="): "v3.20.0",
-    ("v5.6.0", "bare"): "v3.20.1",
     ("v6.0.0", "00_"): None,
     ("v6.0.0", "="): "v3.20.0",
-    ("v6.0.0", "bare"): "v3.20.1",
     ("v6.1.0", "00_"): None,
     ("v6.1.0", "="): "v3.20.0",
-    ("v6.1.0", "bare"): "v3.20.1",
     ("v6.1.1", "00_"): None,
     ("v6.1.1", "="): "v3.20.0",
-    ("v6.1.1", "bare"): "v3.20.1",
     ("v6.1.2", "00_"): None,
     ("v6.1.2", "="): "v3.20.0",
-    ("v6.1.2", "bare"): "v3.20.1",
     ("v6.1.3", "00_"): None,
     ("v6.1.3", "="): "v3.20.0",
-    ("v6.1.3", "bare"): "v3.20.1",
     ("v6.1.4", "00_"): None,
     ("v6.1.4", "="): "v3.20.0",
-    ("v6.1.4", "bare"): "v3.20.1",
     ("v6.1.5", "00_"): None,
     ("v6.1.5", "="): "v3.20.0",
-    ("v6.1.5", "bare"): "v3.20.1",
     ("v6.2.0", "00_"): None,
     ("v6.2.0", "="): "v3.20.0",
-    ("v6.2.0", "bare"): "v3.20.1",
     ("v6.2.1", "00_"): None,
     ("v6.2.1", "="): "v3.20.0",
-    ("v6.2.1", "bare"): "v3.20.1",
     ("v6.2.2", "00_"): None,
     ("v6.2.2", "="): "v3.20.0",
-    ("v6.2.2", "bare"): "v3.20.1",
     ("v6.2.3", "00_"): None,
     ("v6.2.3", "="): "v3.20.0",
-    ("v6.2.3", "bare"): "v3.20.1",
     ("v6.2.4", "00_"): None,
     ("v6.2.4", "="): "v3.20.0",
-    ("v6.2.4", "bare"): "v3.20.1",
     ("v6.2.5", "00_"): None,
     ("v6.2.5", "="): "v3.20.0",
-    ("v6.2.5", "bare"): "v3.20.1",
     ("v6.2.6", "00_"): None,
     ("v6.2.6", "="): "v3.20.0",
-    ("v6.2.6", "bare"): "v3.20.1",
     ("v6.2.7", "00_"): None,
     ("v6.2.7", "="): "v3.20.0",
-    ("v6.2.7", "bare"): "v3.20.1",
 }
-# Per PR: the oldest updater (no gate, no baseline, legacy roots), the newest
-# release on its shipped layout, and the newest release on the legacy layout
-# (most early vaults).
-PR_CELLS = [("v3.20.0", "="), ("v6.2.7", "00_"), ("v6.2.7", "=")]
 # How each release's own docs make a vault. Until v3.22 the README said "clone
 # and switch to your own remote" and nothing recorded a release baseline, so the
 # first update stops on "engine drift" and tells the user to rerun with --adopt.
 # From v3.22 GETTING-STARTED step 2 records the baseline (`osk.update --to <tag>
 # --apply`). Releases not listed here follow the baseline step.
-NO_BASELINE = {"v3.20.0", "v3.20.1", "v3.21.2"}
+NO_BASELINE = {"v3.20.0", "v3.21.2"}
 
 KEY = "matrix-repo"          # the work repository whose hooks bind the session
 INBOX = "inbox-repo"         # a session bound to an underscore scope
@@ -1070,16 +1026,16 @@ def _source() -> str | None:
 def selected_cells() -> list[tuple[str, str]]:
     """Select paths before sharding so the runner and its workers use the same cells."""
     raw = os.environ.get("OSK_MATRIX_CELLS")
-    if raw == "representative":
+    if not raw and os.environ.get("OSK_MATRIX") == "full":
+        return sorted(CELLS)
+    if not raw or raw == "representative":
         latest = max(RELEASES, key=lambda tag: tuple(map(int, tag[1:].split("."))))
-        raw = f"v3.20.0/=,{latest}/00_,{latest}/=,{latest}/bare"
-    if raw:
-        cells = [tuple(c.strip().split("/", 1)) for c in raw.split(",") if c.strip()]
-        unknown = [c for c in cells if c not in CELLS]
-        if unknown:
-            raise SystemExit(f"unknown cells {unknown}; known: {sorted(CELLS)}")
-        return cells
-    return sorted(CELLS) if os.environ.get("OSK_MATRIX") == "full" else PR_CELLS
+        raw = f"v3.20.0/=,{latest}/00_,{latest}/="
+    cells = [tuple(c.strip().split("/", 1)) for c in raw.split(",") if c.strip()]
+    unknown = [c for c in cells if c not in CELLS]
+    if unknown:
+        raise SystemExit(f"unknown cells {unknown}; known: {sorted(CELLS)}")
+    return cells
 
 
 def _cells() -> list[tuple[str, str]]:

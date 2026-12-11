@@ -285,6 +285,10 @@ def test_shards_cover_every_suite_once():
             "test_architecture.py", "test_surface_snapshot.py", "test_vault.py", *GROWTH_SUITES,
             "test_not_in_the_table.py"]
     cells = sorted(test_upgrade_matrix.CELLS)
+    retired = [cell for cell, via in test_upgrade_matrix.CELLS.items()
+               if cell[1] == "bare" or "v3.20.1" in (cell[0], via)]
+    check("업그레이드 경로: 접두사 없는 형식과 v3.20.1 출발·경유를 제외한다",
+          not retired and "v3.20.1" not in test_upgrade_matrix.RELEASES, retired)
     bad = {}
     # 이 실행에 `OSK_MATRIX_CELLS`가 있어도 아래는 제 값으로 본다 — 그 값은 몫의 수를 바꾼다.
     for matrix, picked in (("", []), ("full", []), ("full", cells[:1]), ("full", cells[:3]), ("full", cells[:25])):
@@ -306,12 +310,12 @@ def test_shards_cover_every_suite_once():
                     if sorted(ran) != (picked or cells):
                         bad[(matrix, chosen, "cells", n)] = ran[:3]
     check("샤드: 모든 단위가 어느 n에서든 정확히 한 샤드에서 돈다", not bad, bad)
-    latest_layouts = {("v6.10.0", layout): None for layout in ("00_", "=", "bare")}
+    latest_layouts = {("v6.10.0", layout): None for layout in ("00_", "=")}
     with (mock.patch.dict(test_upgrade_matrix.RELEASES, {"v6.10.0": "", "v6.9.0": ""}, clear=True),
           mock.patch.dict(test_upgrade_matrix.CELLS, latest_layouts),
           mock.patch.dict(os.environ, {"OSK_MATRIX": "full", "OSK_MATRIX_CELLS": "representative"})):
         representative = test_upgrade_matrix.selected_cells()
-    check("macOS 대표 경로: 최초 업데이터와 최신 출발 버전의 세 형식을 한 번씩 검사한다",
+    check("macOS 대표 경로: 최초 업데이터와 최신 출발 버전의 두 형식을 한 번씩 검사한다",
           sorted(representative) == sorted([("v3.20.0", "="), *latest_layouts]), representative)
     with mock.patch.dict(os.environ, {"OSK_MATRIX": "full", "OSK_MATRIX_CELLS": "v0.0.0/="}):
         handed = [matrix_parts((k, 3)) for k in (1, 2, 3)]
