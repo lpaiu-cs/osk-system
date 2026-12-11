@@ -575,6 +575,8 @@ def local_only():
         assert sync.once(root) == 'ok (로컬 커밋만 — 원격 없음)'
         assert sync.last(root)['status'].startswith('ok') and sync.trouble(root) is None
         assert git('status', '--porcelain') == '' and git('rev-list', '--count', 'HEAD') == '2'
+        commit_subject = git('log', '-1', '--pretty=%s')
+        assert '[skip ci]' in commit_subject, commit_subject
         git('remote', 'add', 'upstream', 'https://example.invalid/not-origin.git')
         (root / 'note.txt').write_text('again')
         assert sync.once(root) == 'ok (로컬 커밋만 — 원격 없음)', 'a remote that is not origin counted as one'

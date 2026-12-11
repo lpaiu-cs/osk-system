@@ -3,7 +3,7 @@
 갱신 설정(어느 정본에서 받는가)과 갱신 저널을 읽는다. 저널이 직전 적용 상태의 정본이다: 마친
 트랜잭션의 인과 극대가 지금 판과 엔진이 관리하는 파일을 말한다. 받고 적용하는 일은 위의 모듈이 한다."""
 from __future__ import annotations
-import json, re
+import json, os, re, subprocess
 from pathlib import Path
 from .core import causal_maxima, ledger_read
 from .vault import Vault
@@ -39,6 +39,56 @@ VERSION_RE = r"^v\d+\.\d+\.\d+$"             # 릴리스·태그·자동 탐색�
 
 class UpdateError(RuntimeError):
     """갱신 중단 — 인스턴스에 아무것도 쓰지 않는다."""
+
+
+_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
+_CANONICAL_WORKFLOW_MARKERS = (
+    (".github/workflows/ci.yml", ("_governance/_engine/tests/test_regression.py",)),
+    (".github/workflows/release.yml", ("uses: ./.github/workflows/ci.yml", "release.json")),
+)
+
+
+def _origin_is_canonical(vault: Vault) -> bool:
+    """이 저장소의 `origin`(fetch·push)이 공개 정본 저장소를 가리키는가."""
+    for args in (("remote", "get-url", "origin"), ("remote", "get-url", "--push", "--all", "origin")):
+        try:
+            r = subprocess.run(["git", "-C", str(vault.root), *args], capture_output=True, text=True,
+                               timeout=10, stdin=subprocess.DEVNULL, creationflags=_NO_WINDOW)
+        except (OSError, subprocess.SubprocessError):
+            return False
+        if r.returncode == 0 and any(is_canonical(u) for u in r.stdout.splitlines() if u.strip()):
+            return True
+    return False
+
+
+def canonical_workflows(vault: Vault, *, require_history: bool = True) -> list[str]:
+    """개인 인스턴스에 정본 전용 `.github/workflows/`가 남아 있으면 그 상대 경로를 돌려준다.
+
+    파일 존재와 시그니처를 먼저 확인해 워크플로가 없는 일반 vault에서는 git을 띄우지 않는다.
+    정본 체크아웃(`origin`이 정본이거나 갱신 이력이 없음)과 사용자 커스텀 워크플로는 건드리지 않는다."""
+    found = []
+    for rel, markers in _CANONICAL_WORKFLOW_MARKERS:
+        p = vault.root / rel
+        if not p.is_file():
+            continue
+        try:
+            text = p.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        if all(m in text for m in markers):
+            found.append(rel)
+    if not found:
+        return []
+    if (require_history and not has_history(vault)) or _origin_is_canonical(vault):
+        return []
+    return found
+
+
+def canonical_workflow_fix(leftover: list[str]) -> str:
+    """검출된 정본 워크플로 경로만 제거하도록 안내 문구를 만든다."""
+    targets = " ".join(leftover)
+    return (f"정본 전용 설비이며 osk.update 대상이 아니다. 직접 수정한 내용이 없는지 확인한 뒤 "
+            f"`git rm {targets}` 후 커밋해 제거한다")
 
 
 def load_config(vault: Vault) -> dict:

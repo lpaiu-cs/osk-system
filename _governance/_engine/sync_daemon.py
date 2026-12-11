@@ -183,7 +183,7 @@ def _once_locked(root: Path, fetched: tuple[str, str | None] | None) -> tuple[st
         _keep_local(root)
     except OSError as e:
         print(f"sync: .osk/를 로컬로 두지 못했다 — {e}", file=sys.stderr)
-    msg = f"sync: {datetime.now():%Y-%m-%d %H:%M:%S} (daemon)"
+    msg = f"sync: {datetime.now():%Y-%m-%d %H:%M:%S} (daemon) [skip ci]"  # 기존 vault 정본 CI 과금 차단
     ok, st, detail = vault_sync.commit_local(root, msg)
     if st != "ok":
         return f"commit 실패: {st} {detail}", None
