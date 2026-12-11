@@ -272,29 +272,37 @@ def _case_headers(s: _Suite) -> None:
 
 
 def _recorded_secrets(s: _Suite) -> list[str]:
-    """13. _raw 비밀값 (Mechanism §9 1항 — '기록 시 치환'의 집행 지점).
+    """13. 비밀값 미기록 (Mechanism §9 1·4항).
     보고에는 경로와 패턴 이름만 싣는다 — 비밀값 자체는 절대 싣지 않는다.
 
-    `_wm`도 함께 훑는다 — 통로에는 필터가 걸려 있지만(osk/wm.py), 통로 밖 유입(수동 편집·구 엔진
-    기기에서의 동기화·나중에 추가된 패턴)은 그 필터를 지나지 않는다. §9 1항이 검증기를 집행 지점으로
-    두는 이유가 그것이다."""
-    vault, errs = s.vault, []
-    for d in sorted([*(vault.root / vault.scope).rglob("_cited"), *(vault.root / vault.scope).rglob("_raw"),
-                     *(vault.root / vault.scope).rglob("_scope_memory"), vault.root / vault.person / "_cited",
-                     vault.root / "_cited"]):
-        if not d.is_dir():
-            continue
-        for p in sorted(d.rglob("*")):
-            if not p.is_file():
+    경계별로 실패 조건을 분리한다(#322):
+      - 활성 `_scope_memory/`: 미래 세션에 자동 재주입되고 가변이므로 적중 시 FAIL.
+      - 과거 불변 `_cited/`·`_raw/`: 패턴 확장 시 기존 기록이 무결성 실패로 전 vault를
+        막지 않도록, 판독 실패만 FAIL로 두고 패턴 적중은 `warnings["cited_secrets"]`
+        보안 감사 경고로 보고한다."""
+    vault, errs, cited_hits = s.vault, [], []
+    sm_dirs = sorted((vault.root / vault.scope).rglob("_scope_memory"))
+    cited_dirs = sorted([*(vault.root / vault.scope).rglob("_cited"),
+                         *(vault.root / vault.scope).rglob("_raw"),
+                         vault.root / vault.person / "_cited",
+                         vault.root / "_cited"])
+    for dirs, bucket in ((sm_dirs, errs), (cited_dirs, cited_hits)):
+        for d in dirs:
+            if not d.is_dir():
                 continue
-            try:
-                text = p.read_text(encoding="utf-8", errors="ignore")
-            except OSError as e:
-                errs.append(f"{p.relative_to(vault.root)}: 판독 실패 {e}")
-                continue
-            _, hits = secrets.filter_text(text)
-            if hits:
-                errs.append(f"{p.relative_to(vault.root)}: {sorted(set(hits))}")
+            for p in sorted(d.rglob("*")):
+                if not p.is_file():
+                    continue
+                try:
+                    text = p.read_text(encoding="utf-8", errors="ignore")
+                except OSError as e:
+                    errs.append(f"{p.relative_to(vault.root)}: 판독 실패 {e}")
+                    continue
+                _, hits = secrets.filter_text(text)
+                if hits:
+                    bucket.append(f"{p.relative_to(vault.root)}: {sorted(set(hits))}")
+    if cited_hits:
+        s.rep.setdefault("warnings", {})["cited_secrets"] = cited_hits
     return errs
 
 
@@ -363,7 +371,7 @@ CHECKS = (
     ("승인 대장 스키마", _approval_schema),
     ("퇴출 기록부 스키마", _eviction_schema),
     ("사건 파일 헤더", _case_headers),
-    ("인용 기록·_scope_memory 비밀값 미기록", _recorded_secrets),
+    ("비밀값 미기록(_scope_memory · 인용 기록 감사)", _recorded_secrets),
     # 14. 정합성 검사 — 충돌 후보 (헌법 12조 1·2항). 기계 판정이 가능한 유형만 검출해 **보고**한다.
     #     상정·각하는 사용자 전속이므로 대장에 자동으로 기록하지 않는다(헌법 12조 3항 · 시행령 §11 3항).
     ("정합성 검사(충돌 후보 없음)", lambda s: conflict_candidates(s.idx)),

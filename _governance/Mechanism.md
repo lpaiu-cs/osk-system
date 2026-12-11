@@ -780,10 +780,17 @@ derived-from: "[[2026-07-28-space-structure-deliberation-record]]"
    |---|---|
    | pem-private-key | `-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----` |
    | aws-access-key | `(?<![A-Za-z0-9_])AKIA[0-9A-Z]{16}(?![A-Za-z0-9_])` |
+   | aws-secret-access-key | `(?<![A-Za-z0-9_])(?i:aws_secret_access_key)\s*[:=]\s*['"]?[A-Za-z0-9/+=]{40}(?![A-Za-z0-9_/+=])['"]?` |
    | github-token | `(?<![A-Za-z0-9_])gh[pousr]_[A-Za-z0-9]{36,}(?![A-Za-z0-9_])` |
+   | github-pat | `(?<![A-Za-z0-9_])github_pat_[A-Za-z0-9_]{36,}(?![A-Za-z0-9_])` |
+   | gitlab-pat | `(?<![A-Za-z0-9_])glpat-[A-Za-z0-9_\-]{20,}(?![A-Za-z0-9_])` |
    | openai-style-key | `(?<![A-Za-z0-9_])sk-[A-Za-z0-9_\-]{20,}(?![A-Za-z0-9_])` |
-   | slack-token | `(?<![A-Za-z0-9_])xox[baprs]-[A-Za-z0-9\-]{10,}(?![A-Za-z0-9_])` |
+   | stripe-live-key | `(?<![A-Za-z0-9_])[sr]k_live_[A-Za-z0-9]{20,}(?![A-Za-z0-9_])` |
+   | slack-token | `(?<![A-Za-z0-9_])xox[baprse]-[A-Za-z0-9\-]{10,}(?![A-Za-z0-9_])` |
+   | slack-app-token | `(?<![A-Za-z0-9_])xapp-[A-Za-z0-9\-]{10,}(?![A-Za-z0-9_])` |
    | google-api-key | `(?<![A-Za-z0-9_])AIza[0-9A-Za-z_\-]{35}(?![A-Za-z0-9_])` |
+   | huggingface-token | `(?<![A-Za-z0-9_])hf_[A-Za-z]{34}(?![A-Za-z0-9_])` |
+   | npm-token | `(?<![A-Za-z0-9_])npm_[A-Za-z0-9]{36}(?![A-Za-z0-9_])` |
    | bearer-header | `Authorization:\s*Bearer\s+[A-Za-z0-9_\-.~+/]+=*` |
 
    토큰의 경계는 **ASCII 단어문자로만** 판정한다 — `ghp_…를`·`AKIA…이다`처럼
@@ -799,9 +806,13 @@ derived-from: "[[2026-07-28-space-structure-deliberation-record]]"
 4. 인용 기록의 쓰기는 기존 파일의 정확한 바이트를 새 파일의 접두부로 보존하는
    append만 허용한다. 접두부가 달라지면 쓰기를 거부한다. 새 라운드는 시행령
    §2 7항과 이 문서 §8 3항의 다음 index 제목으로 시작하며, 기존 index를
-   고치거나 재번호화하지 않는다. 접두부 판정은 **치환 뒤 바이트**로 한다 —
-   패턴이 늘어 이미 기록된 부분까지 새로 치환돼야 하면 접두부가 어긋나
-   거부되며, 증거를 소급해 고쳐 쓰지 않는다.
+   고치거나 재번호화하지 않는다. 기존 파일이 있으면 **기존 원 바이트의 접두부
+   보존을 먼저 확인하고, 비밀값 치환은 새로 잇는 구간에만 적용한다** — 이미
+   기록된 바이트를 소급해 고쳐 쓰지 않으며, 과거 바이트에만 새 패턴 적중이
+   있어도 새 라운드의 append를 막지 않는다. 다만 기존 바이트와 새 구간의
+   경계에 걸치는 비밀값 패턴이 생기면 쓰기를 거부한다. 검증기는 과거 인용
+   기록의 비밀값 적중을 무결성 실패가 아니라 보안 감사 경고로 보고하며, 활성
+   scope 기억의 적중과 공개 반출 차단은 실패로 유지한다.
 5. 인용 기록의 물리 자리는 `_cited/.records/<기록 이름>.txt`다 — Space 밖의
    상설 비노드 구획(헌법 4조 3항, §1 2항)이며 scope나 Person 아래에 따로
    두지 않는다.

@@ -725,3 +725,146 @@ def test_governance_amend_secrets_and_region():
                 smp.write_bytes(prior)
         except OSError:
             pass
+
+
+def test_secret_filter_boundary_322():
+    """#322 경량 안 B: 고신뢰 패턴 확장·신규 구간만 치환·경계 걸침 거부·검증기/doctor 경고 분리."""
+    from osk import cli, doctor, raw as R, scope_memory as SM, secrets
+    # 모든 합성 토큰은 문자열 조합으로 만든다 — 저장소 소스 자체의 비밀값 스캔 통과 유지
+    gh_pat = "github_pat_" + "a" * 22 + "_" + "b" * 59
+    gl_pat = "glpat-" + "c" * 20
+    st_live = "sk_live_" + "d" * 24
+    rk_live = "rk_live_" + "e" * 24
+    xoxe = "xoxe-1-" + "f" * 16
+    xapp = "xapp-1-" + "A0123456789" + "-1234567890-" + "g" * 16
+    hf_tok = "hf_" + "H" * 34
+    npm_tok = "npm_" + "n" * 36
+    aws_sec = "aws_secret_access_key=" + "wJalrXUtnFEMI/K7MDENG/bPxRfiCY" + "EXAMPLEKEY"
+    aws_sec_quoted = 'AWS_SECRET_ACCESS_KEY: "' + "wJalrXUtnFEMI/K7MDENG/bPxRfiCY" + 'EXAMPLEKEY"'
+    jwt_bare = "eyJ" + "a" * 20 + ".eyJ" + "b" * 20 + "." + "c" * 20
+    pem_open = "-----BEGIN RSA " + "PRIVATE KEY-----\nabc\n"
+    pem_close = "-----END RSA " + "PRIVATE KEY-----\n"
+
+    # ① 신규·확장 패턴 탐지 + JWT/비비밀값 비치환
+    for want, sample in (
+        ("github-pat", f"토큰 {gh_pat}를 넣었다"),
+        ("gitlab-pat", f"토큰 {gl_pat}이다"),
+        ("stripe-live-key", f"키 {st_live}와 {rk_live}로 호출"),
+        ("slack-token", f"{xoxe}가 남았다"),
+        ("slack-app-token", f"{xapp}와 연결"),
+        ("huggingface-token", f"{hf_tok}을 썼다"),
+        ("npm-token", f"{npm_tok}로 배포"),
+        ("aws-secret-access-key", aws_sec + "이다"),
+        ("aws-secret-access-key", aws_sec_quoted),
+    ):
+        out, hits = secrets.filter_text(sample)
+        check(f"신규·확장 비밀값 패턴 적중: {want} (#322)",
+              want in hits and out != sample, (hits, out[:60]))
+
+    for neg in (
+        jwt_bare,
+        "pk_live_" + "a" * 24,
+        "sk_test_" + "a" * 24,
+        "aws_secret_access_key=${AWS_SECRET_ACCESS_KEY}",
+        "hf_model_config_with_underscores_and_long_name",
+    ):
+        _out, hits = secrets.filter_text(neg)
+        check(f"비비밀값/JWT 비치환 (#322): {neg[:24]}", not hits, hits)
+
+    # ② 과거 `_cited/`에 새 패턴에 걸리는 토큰이 남아 있어도 append가 막히지 않고 신규 구간만 치환된다
+    rec_name = "regr-322-legacy-cited"
+    rec_path = R.record_path(VAULT, None, rec_name)
+    pem_path = R.record_path(VAULT, None, "regr-322-pem-boundary")
+    split_path = R.record_path(VAULT, None, "regr-322-split-boundary")
+    smp = SM.sm_path(VAULT, "W1")
+    sm_prior = smp.read_bytes() if smp.is_file() else None
+    tmp_pub = None
+    try:
+        rec_path.parent.mkdir(parents=True, exist_ok=True)
+        legacy_r1 = R.round_block(1, f"과거 라운드 토큰 {gh_pat}", "응답 1")
+        rec_path.write_bytes(legacy_r1.encode("utf-8"))
+        before_bytes = rec_path.read_bytes()
+
+        res = _w(_append_round, "repo/regr-322", rec_name, f"신규 라운드 {st_live}", "응답 2")
+        check("과거 토큰이 든 인용 기록에도 새 라운드 append가 성공한다 (#322)",
+              res.get("ok") is True, res)
+        after_bytes = rec_path.read_bytes()
+        after_text = after_bytes.decode("utf-8")
+        check("과거 바이트는 소급 치환 없이 그대로 보존된다 (#322)",
+              after_bytes.startswith(before_bytes), (len(before_bytes), len(after_bytes)))
+        check("신규 라운드의 비밀값만 치환된다 (#322)",
+              st_live not in after_text and "[FILTERED:stripe-live-key]" in after_text, after_text[-120:])
+        check("반환 filtered에는 신규 구간의 적중만 실린다 (#322)",
+              res.get("filtered") == ["stripe-live-key"], res)
+
+        # ③ 기존 바이트와 새 구간의 경계에 걸치는 패턴(PEM·분할 토큰)은 fail-closed로 거부한다
+        pem_path.write_bytes(pem_open.encode("utf-8"))
+        pem_before = pem_path.read_bytes()
+        err_pem = None
+        try:
+            R.write_raw(VAULT, pem_path, pem_open + pem_close)
+        except ValueError as e:
+            err_pem = str(e)
+        check("경계에 걸친 PEM 패턴 append는 거부된다 (#322)",
+              err_pem is not None and "경계" in err_pem and "pem-private-key" in err_pem, err_pem)
+        check("PEM 경계 거부 시 기존 파일은 손대지 않는다 (#322)",
+              pem_path.read_bytes() == pem_before)
+
+        part1, part2 = "AKIA" + "IOSF", "ODNN7EXAMPLE"
+        split_path.write_bytes(part1.encode("utf-8"))
+        split_before = split_path.read_bytes()
+        err_split = None
+        try:
+            R.write_raw(VAULT, split_path, part1 + part2)
+        except ValueError as e:
+            err_split = str(e)
+        check("경계에 걸친 분할 토큰 append는 거부된다 (#322)",
+              err_split is not None and "경계" in err_split and "aws-access-key" in err_split, err_split)
+        check("분할 토큰 경계 거부 시 기존 파일은 손대지 않는다 (#322)",
+              split_path.read_bytes() == split_before)
+
+        # ④ validate·doctor 경계 분리: 과거 `_cited/` 적중은 PASS + 경고, 활성 `_scope_memory/`는 FAIL
+        rep = validate.run(VAULT, cli.published_tools)
+        cited_warns = (rep.get("warnings") or {}).get("cited_secrets") or []
+        check("과거 `_cited/` 비밀값 적중은 verdict를 FAIL로 만들지 않는다 (#322)",
+              rep["verdict"] == "PASS", rep["fail"])
+        check("과거 `_cited/` 적중은 warnings.cited_secrets에 경로·패턴명만 보고한다 (#322)",
+              any(rec_name in w and "github-pat" in w for w in cited_warns)
+              and all(gh_pat not in w for w in cited_warns), cited_warns)
+
+        doc_rep, doc_code = doctor.vault(VAULT, cli.published_tools)
+        doc_items = [i for i in doc_rep["items"] if i.get("check") == "인용 기록 비밀값 감사"]
+        check("doctor --vault가 과거 인용 기록 비밀값 감사를 warn으로 노출하고 원문을 싣지 않는다 (#322)",
+              doc_code == 0 and len(doc_items) == 1 and doc_items[0]["level"] == "warn"
+              and "github-pat" in doc_items[0]["detail"]
+              and gh_pat not in json.dumps(doc_rep, ensure_ascii=False), doc_items)
+
+        # 활성 `_scope_memory/`에 비밀값이 직접 들어가면 여전히 FAIL이다
+        smp.parent.mkdir(parents=True, exist_ok=True)
+        smp.write_text(f"- 유입 테스트 {gh_pat}\n", encoding="utf-8")
+        rep_sm = validate.run(VAULT, cli.published_tools)
+        check("활성 `_scope_memory/` 비밀값 적중은 FAIL을 유지한다 (#322)",
+              rep_sm["verdict"] == "FAIL"
+              and any("비밀값" in next(iter(f)) for f in rep_sm["fail"])
+              and gh_pat not in json.dumps(rep_sm, ensure_ascii=False), rep_sm["fail"])
+
+        # ⑤ 공개 반출(`publish.guard_secrets`)은 신규 패턴 적중 시 차단하고 원문을 노출하지 않는다
+        tmp_pub = Path(tempfile.mkdtemp(prefix="osk-pub-322-"))
+        leak = tmp_pub / "sample.txt"
+        leak.write_text(f"leak {gh_pat} and {st_live}\n", encoding="utf-8")
+        se = publish.guard_secrets([(leak, "sample.txt")])
+        check("공개 반출 가드가 신규 패턴을 차단하고 원문을 숨긴다 (#322)",
+              len(se) == 1 and "github-pat" in se[0] and "stripe-live-key" in se[0]
+              and gh_pat not in se[0] and st_live not in se[0], se)
+    finally:
+        for p in (rec_path, pem_path, split_path):
+            p.unlink(missing_ok=True)
+        if tmp_pub is not None:
+            rmtree_force(tmp_pub)
+        try:
+            if sm_prior is None:
+                smp.unlink(missing_ok=True)
+            else:
+                smp.write_bytes(sm_prior)
+        except OSError:
+            pass
