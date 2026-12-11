@@ -79,9 +79,30 @@ def validate_state(vault: Vault, s: dict, harness: str, sid: str) -> dict:
         raise ValueError("integration state identity/version mismatch; not reset")
     if not (isinstance(s.get("rounds"), list) and isinstance(s.get("snapshots"), dict)
             and isinstance(s.get("reviewed_count"), int)
-            and 0 <= s["reviewed_count"] <= len(s["rounds"])):
+            and 0 <= s["reviewed_count"] <= len(s["rounds"])
+            and all(isinstance(r, dict) and ("reverted_reviewed" not in r or
+                    r["reverted_reviewed"] is True and i < s["reviewed_count"]) for i, r in enumerate(s["rounds"]))):
         raise ValueError("damaged integration cursor; not reset")
     return s
+
+
+def live_rounds(s: dict) -> list[dict]:
+    """현재 대화의 턴. 되돌린 검토 완료 턴은 과거 ACK가 가리키는 자리에만 남는다.
+    reviewed_count와 snapshot.count는 항상 그 자리를 포함한 원래 목록의 위치다."""
+    return [r for r in s["rounds"] if not r.get("reverted_reviewed")]
+
+
+def superseded_keys(s: dict, refs, repair: dict | None) -> set[str]:
+    """Antigravity can replace just the reply at a reused step. Even its user
+    hash then matches the previous citation. Don't offer that review's receipt
+    as proof of the new reply. A stored evidence correction keeps its own rules."""
+    if repair and not repair.get("resumed"):
+        return set()
+    replaced = set(refs) & {r["ref"] for r in s["rounds"] if r.get("reverted_reviewed") or r.get("prior_hashes")}
+    if not replaced:
+        return set()
+    return {receipt["key"] for review in s["reviews"] if replaced.intersection(review["refs"])
+            for receipt in review.get("receipts", []) if "key" in receipt}
 
 
 def save_state(p: Path, s: dict) -> None:
@@ -217,9 +238,13 @@ def short_ids(s: dict):
 
 def range_text(s: dict, refs) -> str:
     """Where a review's turns sit in the conversation, by position and short ID."""
-    at = {r["ref"]: i + 1 for i, r in enumerate(s["rounds"])}
+    live = live_rounds(s)
+    at = {r["ref"]: i + 1 for i, r in enumerate(live)}
+    if any(ref not in at for ref in refs):
+        # A correction may reopen a historical receipt after the turn left the conversation.
+        return f"과거 검토의 턴 {len(refs)}개(되돌린 턴 포함)"
     refs = sorted(refs, key=lambda ref: at.get(ref, 0))
-    pos, short, total = [at.get(ref, 0) for ref in refs], short_ids(s), f"전체 {len(s['rounds'])}턴"
+    pos, short, total = [at[ref] for ref in refs], short_ids(s), f"전체 {len(live)}턴"
     if len(refs) == 1:
         return f"{pos[0]}번째 턴 1개(`{short(refs[0])}`, {total})"
     if pos == list(range(pos[0], pos[0] + len(pos))):

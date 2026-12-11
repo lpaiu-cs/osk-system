@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 import time
+from collections import Counter
 from contextlib import closing
 
 from . import (core, growth, health_check, integration, transcripts, native_cli, conversation_capture,
@@ -477,6 +478,7 @@ def process_stop(vault: Vault, env: dict, *, flush_timeout: float = 5) -> dict:
 def _ag_profile(native: Path, sid: str, result: dict) -> dict:
     parsed = transcripts.read(str(native), 'antigravity', sid)
     model = None
+    inputs = Counter()
     with closing(transcripts.native_lines(str(native), 'antigravity', sid)) as stream:
         for line in stream:
             if not line.endswith(b'\n'):
@@ -484,9 +486,13 @@ def _ag_profile(native: Path, sid: str, result: dict) -> dict:
                 break
             if line.strip():
                 row = json.loads(line)
+                if row.get('type') == 'USER_INPUT':
+                    inputs[str(row['step_index'])] += 1
                 if row.get('type') == 'PLANNER_RESPONSE' and isinstance(row.get('model'), str):
                     model = row['model']
     result['finals'] = [r['id'] for r in parsed['rounds'] if r.get('completion') == 'completed']
+    result['reverted'] = parsed['reverted']
+    result['ag_revisions'] = {i: n for i, n in inputs.items() if n > 1}
     result['active'] = result['active'] or bool(parsed.get('pending_tail'))
     result['last_successful'] = bool(
         parsed['rounds'] and parsed['rounds'][-1].get('completion') == 'completed' and not result['active'])
@@ -509,7 +515,7 @@ def profile(vault: Vault, path: str, harness: str, sid: str) -> dict:
     finals, identified, context, turn, permission = set(), False, {}, None, None
     if harness == 'antigravity':
         return _ag_profile(native, sid, result)
-    with closing(transcripts.native_lines(str(native), harness, sid)) as stream:
+    with closing(transcripts.native_lines(str(native), harness, sid, own_only=True)) as stream:
         for line in stream:
             if not line.endswith(b'\n'):
                 result['active'] = True
@@ -585,6 +591,24 @@ def _source_unchanged(source: dict) -> bool:
                                          source['conversation_id']) == source['fingerprint']
 
 
+def _retained_finals(saved: dict, source: dict) -> list:
+    """A rewind removes a comparison anchor, never a Stop from the running count.
+    Antigravity reuses step numbers. An input at the same step is new only once,
+    even though every future read of the file reports the historical rewind."""
+    undone = set(source.get('reverted', ()))
+    if source['harness'] != 'antigravity':
+        return [i for i in saved['seen'] if i not in undone]
+    current, previous = source.get('ag_revisions', {}), saved.get('ag_revisions')
+    ids = source['finals']
+    kept = []
+    for i in saved['seen']:
+        matches = len(kept) < len(ids) and ids[len(kept)] == i
+        # A legacy cursor has only IDs. Baseline the matching prefix once.
+        if i not in undone or matches and (previous is None or previous.get(i) == current.get(i)):
+            kept.append(i)
+    return kept
+
+
 def observe(vault: Vault, source: dict) -> dict:
     """Deduplicate native completions; deployment/resume never replays old history."""
     harness, sid = source['harness'], source['conversation_id']
@@ -599,9 +623,7 @@ def observe(vault: Vault, source: dict) -> dict:
                      'history_baselined': True}
             state['response_growth'] = saved
         else:
-            # A turn Codex reverted is out of the conversation now (#208); its Stop was
-            # real, so the count keeps it.
-            seen = [i for i in saved['seen'] if i not in source.get('reverted', ())]
+            seen = _retained_finals(saved, source)
             # Older versions saw only the current page. Restoring an explicit
             # history prefix must not count pre-installation finals as new Stops.
             start = (ids.index(seen[0]) if harness == 'codex' and seen
@@ -617,6 +639,8 @@ def observe(vault: Vault, source: dict) -> dict:
             saved['count'] += len(ids) - start - len(seen)
             saved['seen'] = ids
             saved['history_baselined'] = True
+        if harness == 'antigravity':
+            saved['ag_revisions'] = source.get('ag_revisions', {})
         conversation_state.save_state(path, state)
         return {'count': saved['count'], 'attempted_count': saved['attempted_count'],
                 'due': saved['count'] - saved['attempted_count'] >= EVERY,

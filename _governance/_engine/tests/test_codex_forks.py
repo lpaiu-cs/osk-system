@@ -518,14 +518,96 @@ class RevertedTurnTests(unittest.TestCase):
             conversation_review.acknowledge(VAULT, "codex", self.parent, second["through"], "no_value", "synthetic fixture")
         self.assertEqual(conversation_capture.capture(VAULT, "codex", self.parent, None, "forks")["appended"], 0)
 
-    def test_a_reviewed_reverted_turn_is_refused_by_name(self):
+    def test_a_reviewed_revert_preserves_the_ack_and_tracks_the_replacement_once(self):
         _, second, _, new = self.revert(self.parent, reviewed=True)
-        before = json.loads(conversation_state.state_path(VAULT, "codex", self.parent).read_text(encoding="utf-8"))["rounds"]
+        path = conversation_state.state_path(VAULT, "codex", self.parent)
+        before = json.loads(path.read_text(encoding="utf-8"))
         found = conversation_capture.capture(VAULT, "codex", self.parent, str(new), "forks")
-        self.assertFalse(found["ok"])
-        self.assertIn("Codex reverted a reviewed turn", found["capture_error"])
-        after = json.loads(conversation_state.state_path(VAULT, "codex", self.parent).read_text(encoding="utf-8"))["rounds"]
-        self.assertEqual(after, before)
+        self.assertTrue(found["ok"], found)
+        self.assertEqual((found["captured_rounds"], found["reviewed_rounds"], found["reverted_reviewed"]), (2, 1, 1))
+        self.assertEqual(found["pending_refs"], [raw.native_ref("codex", self.parent, "t2b")])
+        after = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(after["reviews"], before["reviews"])
+        self.assertEqual(after["reviewed_count"], before["reviewed_count"])
+        self.assertEqual(after["rounds"][1], {**before["rounds"][1], "reverted_reviewed": True})
+        self.assertEqual(conversation_review.review_status(VAULT, "codex", self.parent, second["through"])["status"], "complete")
+        self.assertNotEqual(second["through"], found["through"])
+        job = it.prompt(VAULT, "codex", self.parent, include_organization=False)
+        self.assertIn("2번째 턴", job["range"])
+        self.assertIn("rewind_context", job)
+        shown = conversation_cite.read_review(VAULT, "codex/" + self.parent, job["through"])
+        self.assertEqual([t["turn"] for t in shown["turns"]], ["t2b"])
+        with self.assertRaisesRegex(ValueError, "not an unreviewed snapshot"):
+            conversation_review.acknowledge(VAULT, "codex", self.parent, second["through"], "no_value", "late reply")
+        closed = conversation_review.acknowledge(VAULT, "codex", self.parent, job["through"], "no_value", "new answer")
+        self.assertFalse(closed["pending"])
+        again = conversation_capture.capture(VAULT, "codex", self.parent, None, "forks")
+        self.assertEqual((again["appended"], again["reverted"], again["pending_refs"]), (0, 0, []))
+
+    def test_older_refusal_finds_the_unique_successor_even_when_the_old_page_is_readable(self):
+        sid = self.parent
+        old = self.page(sid, sid, [])
+        limit = old.stat().st_size
+        self.page(sid, sid, turn(sid, "original"))
+        previous = conversation_capture.capture(VAULT, "codex", sid, str(old), "forks")
+        conversation_review.acknowledge(VAULT, "codex", sid, previous["through"], "no_value", "reviewed")
+        path = conversation_state.state_path(VAULT, "codex", sid)
+        state = json.loads(path.read_text(encoding="utf-8"))
+        state.update(capture_error="ValueError: Codex reverted a reviewed turn (thread/revert); the review cursor was not moved",
+                     capture_pending=True, capture_failure_phase="replay", capture_refused={"engine": "old"})
+        conversation_state.save_state(path, state)
+        middle = self.page(sid, sid + "_middle", [], base=(sid, limit))
+        last = self.page(sid, sid + "_last", turn(sid, "retry"), base=("middle", middle.stat().st_size))
+        other = self.page(sid, sid + "_ambiguous", turn(sid, "unrelated"), base=(sid, limit))
+        blocked = conversation_capture.capture(VAULT, "codex", sid, None, "forks")
+        self.assertIn("ambiguous", blocked["capture_error"])
+        self.assertEqual(Path(blocked["transcript_path"]), old)
+        other.unlink()
+        # capture_known passes the last verified path, not None.
+        found = conversation_capture.capture(VAULT, "codex", sid, str(old), "forks")
+        self.assertTrue(found["ok"], found)
+        self.assertEqual(Path(found["transcript_path"]), last)
+        self.assertEqual(found["pending_refs"], [raw.native_ref("codex", sid, "retry")])
+        self.assertEqual((found["reviewed_rounds"], found["reviewed_through"]), (0, None))
+        self.assertNotIn("codex_revert_pending", json.loads(path.read_text(encoding="utf-8")))
+
+    def test_replacement_still_being_written_is_not_acknowledged(self):
+        sid = self.parent
+        _, previous, old, new = self.revert(sid, reviewed=True)
+        head = new.read_bytes().splitlines(keepends=True)[0]
+        new.write_bytes(head + b"".join((json.dumps(r) + "\n").encode() for r in turn(sid, "retry", finished=False)))
+        partial = conversation_capture.capture(VAULT, "codex", sid, str(new), "forks")
+        self.assertTrue(partial["ok"] and partial["capture_pending"], partial)
+        self.assertEqual((partial["pending_refs"], partial["reviewed_rounds"]), ([], 1))
+        self.assertEqual(conversation_review.review_status(VAULT, "codex", sid, previous["through"])["status"], "complete")
+        stale = conversation_capture.capture(VAULT, "codex", sid, str(old), "forks")
+        self.assertFalse(stale["ok"])
+        self.assertEqual(Path(stale["transcript_path"]), new)
+        new.write_bytes(head + b"".join((json.dumps(r) + "\n").encode() for r in turn(sid, "retry")))
+        completed = conversation_capture.capture(VAULT, "codex", sid, None, "forks")
+        self.assertTrue(completed["ok"], completed)
+        self.assertEqual(completed["pending_refs"], [raw.native_ref("codex", sid, "retry")])
+
+    def test_consecutive_reverts_keep_reviews_but_invalidate_a_pending_batch(self):
+        sid = self.parent
+        _, second, _, new = self.revert(sid, reviewed=True)
+        third = conversation_capture.capture(VAULT, "codex", sid, str(new), "forks")
+        conversation_review.acknowledge(VAULT, "codex", sid, third["through"], "no_value", "reviewed replacement")
+        with new.open("a", encoding="utf-8") as f:
+            f.write("".join(json.dumps(r) + "\n" for r in turn(sid, "t3")))
+        stale = conversation_capture.capture(VAULT, "codex", sid, str(new), "forks")
+        next_page = self.page(sid, sid + "-c", turn(sid, "t2c") + turn(sid, "t3c"),
+                              base=(sid + "-b", len(new.read_bytes().splitlines(keepends=True)[0])))
+        again = conversation_capture.capture(VAULT, "codex", sid, str(next_page), "forks")
+        self.assertEqual((again["reverted"], again["reverted_reviewed"], again["appended"]), (2, 2, 2))
+        for completed in (second, third):
+            self.assertEqual(conversation_review.review_status(VAULT, "codex", sid, completed["through"])["status"], "complete")
+        with self.assertRaisesRegex(ValueError, "not an unreviewed snapshot"):
+            conversation_review.acknowledge(VAULT, "codex", sid, stale["through"], "no_value", "too late")
+        job = it.prompt(VAULT, "codex", sid, max_rounds=1, include_organization=False)
+        self.assertEqual(job["pending_refs"], [raw.native_ref("codex", sid, "t2c")])
+        st = conversation_review.acknowledge(VAULT, "codex", sid, job["through"], "no_value", "bounded")
+        self.assertEqual(st["pending_refs"], [raw.native_ref("codex", sid, "t3c")])
 
     def test_a_missing_turn_that_was_not_reverted_is_still_refused(self):
         _, _, old, _ = self.revert(self.parent)
@@ -571,6 +653,15 @@ class RevertedTurnTests(unittest.TestCase):
         new = self.page(self.child, self.child + "-b", turn(self.child, "c2b"),
                         base=(self.child + "-a", own), fork=self.parent)
         self.assertEqual(transcripts.read(str(new), "codex", self.child)["reverted"], ["c2"])
+        # Stop must reach capture on a fork too. Neither the parent's completed
+        # turns nor a later change in the parent belongs to the child's clock.
+        from osk import response_growth
+        first = response_growth.profile(VAULT, str(child), "codex", self.child)
+        self.assertEqual(first["finals"], ["c1", "c2"])
+        self.assertEqual(response_growth.observe(VAULT, first)["count"], 0)
+        second = response_growth.profile(VAULT, str(new), "codex", self.child)
+        self.assertEqual(second["finals"], ["c1", "c2b"])
+        self.assertEqual(response_growth.observe(VAULT, second)["count"], 1)
 
 
 if __name__ == "__main__":

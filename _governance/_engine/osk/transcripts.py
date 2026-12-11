@@ -295,6 +295,21 @@ def _native_files(path: str, harness: str, sid: str) -> list[tuple[Path, int | N
         current, limit = matches.pop(), base["end_byte_offset"]
 
 
+def codex_successor(saved: str, sid: str, candidates: list[Path]) -> str:
+    """Recover the page an older engine refused. It discarded the new path and
+    retained the old page, which still parses successfully but omits the new work.
+    Only a single declared chain through that page identifies its successor."""
+    anchor = on_disk(saved)
+    if not anchor:
+        raise ValueError("previous Codex page unavailable; cannot verify the reverted turn")
+    chains = [[p for p, _ in _native_files(str(path), "codex", sid)] for path in candidates]
+    tips = [chain[-1] for chain in chains if any(anchor.samefile(p) for p in chain[:-1])
+            and all(any(other[-1].samefile(p) for p in chain) for other in chains)]
+    if len(tips) != 1:
+        raise ValueError("Codex successor missing or ambiguous; provide the current transcript path")
+    return str(tips[0])
+
+
 def workspace(path: str, harness: str) -> dict | None:
     """이 대화의 작업 폴더와 하네스 판본 — 일회성 작업 폴더의 판별에만 쓴다(Mechanism §6-2 6항).
     앞쪽 행만 읽는다. Claude는 행마다, Codex는 첫 `session_meta`가 담는다. 모르면 None이다."""
@@ -365,8 +380,17 @@ def reverted(path: str, harness: str, sid: str) -> list[str]:
     return turns
 
 
-def native_lines(path: str, harness: str, sid: str):
+def native_lines(path: str, harness: str, sid: str, *, own_only: bool = False):
+    """The Stop counter follows only the conversation's own pages. _native_files
+    checks the declared fork ancestry before any parent can be skipped."""
+    started = not own_only or harness != "codex"
     for native, remaining in _native_files(path, harness, sid):
+        if not started:
+            with open_native(native) as stream:
+                header = next(line for line in stream if line.strip())
+            if json.loads(header)["payload"]["id"] != sid:
+                continue
+            started = True
         yield from _page_lines(native, remaining)
 
 

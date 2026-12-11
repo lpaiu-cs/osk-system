@@ -104,7 +104,7 @@ def _match_turn_id(turns: list[dict], s: dict, harness: str, raw_turn: str) -> l
         # A review range names its turns by a prefix unique among the tracked turns
         # (`conversation_state.short_ids`, #219), so it resolves among those alone — not a fork parent's turn
         # or the open tail. An exact ID wins, so a short step number ("2") never matches "20".
-        tracked = {conversation_state.turn_key(harness, r["id"]) for r in s["rounds"]}
+        tracked = {conversation_state.turn_key(harness, r["id"]) for r in conversation_state.live_rounds(s)}
         matched = [(i, t) for i, t in enumerate(turns) if t["id"] in tracked and t["id"].startswith(key)]
     return matched
 
@@ -293,7 +293,8 @@ def _load_read_conversation(vault: Vault, harness: str, sid: str, wanted: set[st
         raise WriteError(f"the transcript of {harness}/{sid} is not on this device")
     parsed = transcripts.read(source, harness, sid, rules=conversation_capture.turn_rules(s))
     shown = parsed.get("dialogue_v1") or {}
-    tracked = {conversation_state.turn_key(harness, r["id"]): r["hash"] for r in s["rounds"] if raw.is_native(r["ref"])}
+    tracked = {conversation_state.turn_key(harness, r["id"]): r["hash"]
+               for r in conversation_state.live_rounds(s) if raw.is_native(r["ref"])}
     turns = [(conversation_state.turn_key(harness, r["id"]), shown.get(r["id"], r),
               conversation_capture.turn_hashes(r, parsed.get("dialogue_v1")),
               r.get("origin_conversation_id") or sid) for r in parsed["rounds"]]

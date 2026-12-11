@@ -15,8 +15,8 @@
   "boundary_excepts": 43,
   "isolated_excepts": 44,
   "oversize_functions": 95,
-  "excess_lines": 676,
-  "excess_branches": 761,
+  "excess_lines": 655,
+  "excess_branches": 750,
   "late_loads": 0
  },
  "upward_imports": {},
@@ -127,8 +127,8 @@
    20
   ],
   "osk.conversation_review:acknowledge": [
-   81,
-   45
+   53,
+   34
   ],
   "osk.core:effective_parents": [
    22,
