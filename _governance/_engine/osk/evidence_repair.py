@@ -14,7 +14,7 @@
 3. 바로잡기(`normalize`) — 날짜·입장·내용은 갖췄는데 좌표 칸에 다른 글이 섞인 줄. backtick 안의 표기가
    좌표로 해석되면 그 좌표로 줄을 다시 적고, 칸에 있던 나머지 글은 내용 끝의 괄호로 옮긴다. vault에 없는
    경로가 선언된 외부 루트 하나에만 있으면 별칭 좌표로 적는다. 입장 낱말이 셋(지지·조건·반례) 밖이면
-   중심성에 0으로 드는 `조건`으로 적고 그 낱말은 내용 앞에 남긴다 — 좌표가 사는 줄을 버리지 않는다.
+   중립 입장 `조건`으로 적고 그 낱말은 내용 앞에 남긴다 — 좌표가 사는 줄을 버리지 않는다.
    관측 줄에 이어 적은 행은 그 줄의 내용 끝에 잇는다.
 4. 내리기(`demote`, 고를 때만) — 그러고도 남은 위반을 본문의 `## 출처 미확인 관측` 절로 옮긴다. 글은
    그대로 남고 근거에서만 빠진다. 출처를 찾을 길이 없는 줄에도 수리가 끝나게 하는 마지막 길이다. 줄이
@@ -43,7 +43,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from . import (approvals, contract, core, distillation_store, evidence, evidence_migration as em, graph,
-               harness as adapters, node_checks, prose, raw, rechecks, roots, topology)
+               harness as adapters, node_checks, prose, raw, rechecks, roots)
 from .core import posix_rel, sha256_bytes
 from .vault import Vault
 
@@ -63,7 +63,7 @@ LABEL = {"merge": "관측 절 합치기", "lift": "링크 줄을 본문으로", 
 _ATX = re.compile(r"^ {0,3}(#{1,2})(?:[ \t]+(.*?))?[ \t]*$")
 _LINK_LINE = re.compile(r"^- \[\[[^\[\]]+\]\][ \t]*$")
 _LOOSE = re.compile(r"^- (\d{4}-\d{2}-\d{2}) · (.+?) · (\S+) — (\S.*)$")
-NEUTRAL = "조건"       # 지지도 반례도 아닌 입장 — 중심성에 0으로 든다(`topology.OBSERVATION_SIGN`)
+NEUTRAL = "조건"       # 지지도 반례도 아닌 중립 입장(`evidence.STANCES`)
 _TICK = re.compile(r"`([^`]+)`")
 # 줄이 이름으로 댄 대화 — 원본 턴의 좌표(`raw.native_ref`)이거나 훅이 보이는 `<하네스>/<대화 ID>`다. 뒤쪽은
 # 경로와 모양이 겹치므로 더 이어지는 경로(`/`·확장자)는 받지 않는다.
@@ -258,7 +258,7 @@ def _normal_lines(ctx: _Ctx, line: str) -> list[str] | None:
     if not m:
         return None
     day, middle, stance, text = m.groups()
-    if stance not in topology.OBSERVATION_SIGN:      # 셋 밖의 입장 낱말은 내용 앞에 남기고 0으로 드는 입장으로 적는다
+    if stance not in evidence.STANCES:      # 셋 밖의 입장 낱말은 내용 앞에 남기고 중립 입장으로 적는다
         stance, text = NEUTRAL, f"{stance}: {text}"
     coords, rest = [], middle
     for token in _TICK.findall(middle):

@@ -18,6 +18,7 @@ from .core import posix_rel
 from . import contract, graph, placement, raw, rechecks, roots
 from .vault import Vault
 
+STANCES = ("지지", "조건", "반례")                            # 관측 절 줄의 입장 낱말(시행령 §1 5항)
 # 줄 — `- YYYY-MM-DD · `좌표` · 지지|조건|반례 — 내용`
 LINE = re.compile(r"^- (\d{4}-\d{2}-\d{2}) · `([^`]+)` · (지지|조건|반례) — (\S.*)$")
 URL = re.compile(r"^https?://\S+$")
