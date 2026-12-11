@@ -34,7 +34,7 @@ from pathlib import Path
 
 from .core import ledger_append, ledger_damage, ledger_read, sha256_file, sha256_bytes, posix_rel, local_lock_path
 from .core import fsync_dir as _fsync_dir, mkdirs_durable as _mkdirs_durable
-from . import (approvals, daemon_control, update_check, update_health, update_plan, update_source, update_state,
+from . import (approvals, daemon_control, update_check, update_health, update_plan, update_route, update_source, update_state,
                update_txn, approval_acts, region_tree)
 from .errors import LedgerDamage
 from .vault import Vault
@@ -208,41 +208,41 @@ def _governance_review(vault: Vault, tree: Path, p: dict, side_write: list, ad_w
     return out
 
 
-def _release_tree(vault: Vault, cfg: dict, source: str, ref: str | None, bundle: str | None, td: str) -> tuple:
-    """Fetch one approved hop; keep the final destination visible in the plan."""
+def _release_steps(vault, cfg, source, ref, bundle, directory):
     current = update_state.current_version(vault)
-    if current is None and update_state.has_history(vault):
-        raise update_state.UpdateError("갱신 이력에서 현재 버전을 결정할 수 없다 — 업데이트 경로를 선택하기 전에 저널을 확인한다")
-    route = {"current": current}
-    if current is None and (vault.root / update_state.ATTESTATION).is_file():
-        # Fresh archive: setup has not recorded the shipped version in the journal yet.
-        current = update_source.load_release(vault.root)["version"]
+    installed = current
+    if installed is None:
+        if update_state.has_history(vault):
+            raise update_state.UpdateError("갱신 이력에서 현재 버전을 결정할 수 없다 — 저널을 확인한다")
+        if (vault.root / update_state.ATTESTATION).is_file():
+            installed = update_source.load_release(vault.root)["version"]
     if source == "bundle":
         if not bundle:
             raise update_state.UpdateError("bundle 출처에는 --from <경로>가 필요하다")
-        tree = update_source.fetch_bundle(bundle, Path(td))
-        target = update_source.load_release(tree)["version"]
-        hop = update_source.next_release(current, target)
-        if hop != target:
-            raise update_state.UpdateError(f"{current} → {target}: 먼저 {hop} 꾸러미를 적용한 뒤 다시 실행한다")
-        return tree, None, route
-    if source != "git":
+        final = update_source.fetch_bundle(bundle, directory)
+        target = update_source.load_release(final)["version"]
+    elif source == "git":
+        url = cfg.get("url", update_state.DEFAULT_UPSTREAM)
+        target = update_source.requested_tag(url, ref or cfg.get("pin"))
+    else:
         raise update_state.UpdateError(f"미정의 출처: {source} (git·bundle)")
-    url = cfg.get("url", update_state.DEFAULT_UPSTREAM)
-    target = ref or cfg.get("pin")
-    if target is None:
-        target = update_source.latest_release_tag(url)
-        if target is None:
-            raise update_state.UpdateError("정본에 정식 릴리스 태그(vX.Y.Z)가 없다")
-    elif not update_source.semver(target):
-        raise update_state.UpdateError(f"명시 ref/pin은 vX.Y.Z 태그여야 한다: {target}")
-    elif not update_source.tag_exists(url, target):
-        raise update_state.UpdateError(f"정본에 그 릴리스 태그가 없다: {target}")
-    hop = update_source.next_release(current, target)
-    tree = update_source.fetch_git(url, hop, Path(td))
-    if hop != target:
-        route.update(final_target=target, next_step=f"{hop} 적용 후 새 엔진으로 --to {target} 계획을 확인한다")
-    return tree, hop, route
+    steps = []
+    for tag in update_source.release_path(installed, target):
+        dest = directory / tag
+        dest.mkdir()
+        if source == "git":
+            tree = update_source.fetch_git(url, tag, dest)
+        elif tag == target:
+            tree = final
+        else:
+            parent = Path(bundle).expanduser().resolve().parent
+            choices = (parent / tag, parent / f"osk-system-{tag}.tar.gz", parent / f"{tag}.tar.gz")
+            entry = next((p for p in choices if p.exists()), None)
+            if entry is None:
+                raise update_state.UpdateError(f"{target} 갱신에 필요한 {tag} 꾸러미를 {parent}에 함께 둔다")
+            tree = update_source.fetch_bundle(str(entry), dest)
+        steps.append((tree, tag))
+    return current, steps
 
 
 def _attested(vault: Vault, tree: Path, self_tag: str | None) -> tuple:
@@ -348,131 +348,153 @@ def _run_locked(vault: Vault, source: str | None, ref: str | None, bundle: str |
             "이미 갱신 관리 이력이 있다 — adopt는 최초 편입에만 허용된다. "
             "로컬 수정은 정본에서 고치거나 로컬 사본을 정리한 뒤 갱신한다")
     with tempfile.TemporaryDirectory() as td:
-        tree, self_tag, route = _release_tree(vault, cfg, source, ref, bundle, td)
-        rel, attest_id = _attested(vault, tree, self_tag)
-        targets, skel, skipped = update_plan.apply_set(vault, tree, rel)
-        p = update_plan.plan(vault, tree, targets, adopt)
-        dests = lambda pairs: [d for _s, d in pairs]
-        out = {"ok": True, "applied": False, "version": rel["version"],
-               "files": len(targets), **route,
-               "add": dests(p["add"]), "update": dests(p["update"]),
-               "same": p["same"], "rebaseline": dests(p["rebaseline"]),
-               "conflict": dests(p["conflict"]), "engine_drift": p["engine_drift"],
-               "adopted": dests(p["adopted"]),
-               "remove": p["remove"], "remove_conflict": p["remove_conflict"],
-               "skipped": len(skipped)}
-        if p["engine_drift"]:
-            raise update_state.UpdateError(
-                "엔진 파일에 로컬 수정이 있다 — 갱신 전체를 중단한다. 엔진을 "
-                "고치는 자리는 정본이다(Mechanism §1-2 6항). 기존 인스턴스의 "
-                "최초 편입이면 --adopt로 현재 릴리스를 기준선 삼는다:\n  "
-                + "\n  ".join(p["engine_drift"][:10]))
-        # (잠금·미완료 트랜잭션 복구는 run()이 이미 끝냈다 — 여기는 잠금 안이다.)
-        v = rel["version"]
-        # 사이드카는 사용자의 수동 병합 작업 파일이다 — 덮을 것/인정할 것/보존할
-        # 것을 먼저 가른다. 관리 파일과 경로가 겹치면 중단한다.
-        _dests = {d for _s, d in targets} | set(p["remove"])
-        side_write, side_kept, side_held, side_collide = update_plan.sidecar_plan(vault,
-            p, tree, v, _dests)
-        # adopt가 덮을 로컬 내용도 같은 규율로 옆에 남긴다 — 덮기 전 바이트를
-        # 여기서 읽어 둔다(아래 적용 루프가 그 자리를 먼저 덮을 수 있다).
-        ad_write, ad_kept, ad_blocked, ad_collide = update_plan.adopt_sidecar_plan(vault,
-            p, v, _dests)
-        out["sidecar_held"] = side_held
-        out["adopt_blocked"] = ad_blocked
-        if ad_blocked:
-            raise update_state.UpdateError(
-                "adopt가 덮을 자리의 사이드카가 이미 있고 내용이 다르다 — "
-                "아무것도 쓰지 않았다. 진행하면 지금 파일의 로컬 수정이 어디에도 "
-                "남지 않는다(성공 뒤 pre-image도 지워진다). 그 사이드카를 확인해 "
-                "필요한 것을 챙긴 뒤 옮기거나 지우고 다시 실행하라:\n  "
-                + (chr(10) + "  ").join(ad_blocked[:10]))
-        side_collide = side_collide + ad_collide
-        if side_collide:
-            raise update_state.UpdateError(
-                "사이드카 경로가 정식 관리 파일과 겹친다 — 갱신을 중단한다"
-                "(관리 파일을 되덮게 된다):\n  " + "\n  ".join(side_collide[:10]))
-        governance = _governance_review(vault, tree, p, side_write, ad_write, targets, rel)
-        out["governance"] = governance
-        out["restart_required"] = True
-        out["attestation"] = attest_id
-        out["layout"] = vault.space_roots
-        out["review_id"] = _review_id(vault, out, _dests, side_write, ad_write, skel, adopt)
+        current, steps = _release_steps(vault, cfg, source, ref, bundle, Path(td))
+        if len(steps) == 1:
+            tree, tag = steps[0]
+            return _step(vault, tree, tag, current, apply, adopt, reviewed)
+        # Verify every snapshot before any intermediate engine can be loaded.
+        for tree, tag in steps:
+            _attested(vault, tree, tag)
+        report, paths = update_route.preview(vault, steps, current, adopt, Path(td), _step)
+        report["review_id"] = _review_id(vault, report, paths, [], [], [], adopt)
         if not apply:
-            if update_txn.txn_manifest(vault).is_file():
-                out["pending_txn"] = True
-            return out
-        if reviewed != out["review_id"]:
-            return _request_approval(vault, out)
-        _require_journal(vault)
-        txn = os.urandom(8).hex()                # 파일과 저널을 묶는 트랜잭션 id
-        # 이번에 건드릴 파일(canonical 상대)의 pre-image를 영속 백업하고 manifest를
-        # 기록한 **뒤에만** target을 건드린다. 이후 크래시는 다음 실행이 판정한다:
-        # done(txn)이 있으면 roll-forward, 없으면 rollback.
-        touch = [dest for _s, dest in p["add"] + p["update"]]
-        touch += list(p["remove"])
-        touch += [side for _s, side in side_write]
-        touch += [side for _b, side in ad_write]
-        touch += [posix_rel(d / ".gitkeep", vault.root) for d in skel if not d.exists()]
-        accept_governance = governance["base"] and governance["after"] != governance["base"]
-        establish = governance.get("protect") == "establish"
-        if accept_governance or establish:
-            touch.append(posix_rel(approvals.ledger_path(vault), vault.root))
-        update_txn.txn_begin(vault, txn, v, touch)
-        ledger_append(update_state.journal_path(vault), {"kind": "begin", "txn": txn,
-                                       "version": v, "adopt": bool(adopt)})
-        applied, removed, sidecars, made_skel = [], [], [], []
+            return report
+        if reviewed != report["review_id"]:
+            return _request_approval(vault, report)
         try:
-            for local, side in ad_write:      # **덮기 전에** 로컬을 옆에 남긴다
-                update_txn.write_atomic(vault.root / side, local)
-                sidecars.append(side)
-            sidecars += ad_kept
-            for src, dest in p["add"] + p["update"]:
-                update_txn.write_atomic(vault.root / dest, (tree / src).read_bytes())
-                applied.append(dest)
-            for path in p["remove"]:              # path는 이미 canonical(P1)
-                tp = vault.root / path
-                tp.unlink(missing_ok=True)
-                _fsync_dir(tp.parent)             # 삭제 엔트리 내구화(전원 차단)
-                removed.append(path)
-            for src, side in side_write:          # 없던 사이드카만 쓴다
-                update_txn.write_atomic(vault.root / side, (tree / src).read_bytes())
-                sidecars.append(side)
-            sidecars += side_kept                 # 이미 같은 것은 그대로 인정
-            for d in skel:                        # 이미 _allowed_skel로 봉쇄·검증됨
-                if not d.exists():
-                    _mkdirs_durable(d)            # 만든 각 조상의 부모까지 내구화
-                    update_txn.write_atomic(d / ".gitkeep", b"")
-                    made_skel.append(posix_rel(d, vault.root))
-            if accept_governance:
-                approval_acts.approve_locked(vault, "_governance", governance["base"],
-                                          governance["after"],
-                                          f"osk.update {v}; user confirmation: {reviewed}")
-            if establish:                     # 확인받은 증빙 tree 그대로만 지정
-                approval_acts.protect(vault, "_governance",
-                                  f"osk.update {v}; user confirmation: {reviewed}",
-                                  expect_work=governance["after"], _locked=True)
-        except (OSError, ValueError) as e:
-            update_txn.txn_recover(vault, ledger_read(update_state.journal_path(vault)))   # done(txn) 없음 → rollback
-            ledger_append(update_state.journal_path(vault),
-                          {"kind": "rollback", "txn": txn, "version": v,
-                           "why": str(e)[:200]})
-            raise update_state.UpdateError(f"갱신 적용 중 실패 — 원상복구했다: {e}")
+            return update_route.apply(vault, steps, report, adopt, _step)
+        except (OSError, ValueError, update_state.UpdateError) as error:
+            withdraw(vault)
+            installed = update_state.current_version(vault)
+            raise update_state.UpdateError(
+                f"{report['version']} 갱신 중단 (현재 기록된 판: {installed}): {error}") from error
 
-        _journal_done(vault, txn, v, p, applied, removed, sidecars, attest_id)
-        # 커밋 기록의 **디렉터리 엔트리**까지 내구화한 뒤에만 표식을 지운다 —
-        # 저널이 이번에 처음 생겼으면 이름이 유실될 수 있고, 그러면 파일은 새
-        # 판인데 복구 표식도 없어 baseline이 통째로 사라진다.
-        update_txn.fsync_journal_home(vault)
-        update_txn.txn_clear(vault)                              # 커밋 완료 — 트랜잭션 영역 정리
-        out.update(applied=True, applied_files=len(applied),
-                   removed=removed, sidecars=sidecars, skel_created=made_skel,
-                   governance_accepted=bool(accept_governance),
-                   governance_protected=("established" if establish
-                                         else governance.get("protect")),
-                   note="엔진이 갱신되었으면 실행 중인 MCP 서버를 재시작한다 — "
-                        "이 기기의 동기화 데몬은 갱신이 멈췄다 다시 띄운다(daemon)")
+
+def _step(vault, tree, self_tag, current, apply, adopt, reviewed):
+    rel, attest_id = _attested(vault, tree, self_tag)
+    targets, skel, skipped = update_plan.apply_set(vault, tree, rel)
+    p = update_plan.plan(vault, tree, targets, adopt)
+    dests = lambda pairs: [d for _s, d in pairs]
+    out = {"ok": True, "applied": False, "version": rel["version"],
+           "files": len(targets), "current": current,
+           "add": dests(p["add"]), "update": dests(p["update"]),
+           "same": p["same"], "rebaseline": dests(p["rebaseline"]),
+           "conflict": dests(p["conflict"]), "engine_drift": p["engine_drift"],
+           "adopted": dests(p["adopted"]),
+           "remove": p["remove"], "remove_conflict": p["remove_conflict"],
+           "skipped": len(skipped)}
+    if p["engine_drift"]:
+        raise update_state.UpdateError(
+            "엔진 파일에 로컬 수정이 있다 — 갱신 전체를 중단한다. 엔진을 "
+            "고치는 자리는 정본이다(Mechanism §1-2 6항). 기존 인스턴스의 "
+            "최초 편입이면 --adopt로 현재 릴리스를 기준선 삼는다:\n  "
+            + "\n  ".join(p["engine_drift"][:10]))
+    # (잠금·미완료 트랜잭션 복구는 run()이 이미 끝냈다 — 여기는 잠금 안이다.)
+    v = rel["version"]
+    # 사이드카는 사용자의 수동 병합 작업 파일이다 — 덮을 것/인정할 것/보존할
+    # 것을 먼저 가른다. 관리 파일과 경로가 겹치면 중단한다.
+    _dests = {d for _s, d in targets} | set(p["remove"])
+    side_write, side_kept, side_held, side_collide = update_plan.sidecar_plan(vault,
+        p, tree, v, _dests)
+    # adopt가 덮을 로컬 내용도 같은 규율로 옆에 남긴다 — 덮기 전 바이트를
+    # 여기서 읽어 둔다(아래 적용 루프가 그 자리를 먼저 덮을 수 있다).
+    ad_write, ad_kept, ad_blocked, ad_collide = update_plan.adopt_sidecar_plan(vault,
+        p, v, _dests)
+    out["sidecar_held"] = side_held
+    out["adopt_blocked"] = ad_blocked
+    if ad_blocked:
+        raise update_state.UpdateError(
+            "adopt가 덮을 자리의 사이드카가 이미 있고 내용이 다르다 — "
+            "아무것도 쓰지 않았다. 진행하면 지금 파일의 로컬 수정이 어디에도 "
+            "남지 않는다(성공 뒤 pre-image도 지워진다). 그 사이드카를 확인해 "
+            "필요한 것을 챙긴 뒤 옮기거나 지우고 다시 실행하라:\n  "
+            + (chr(10) + "  ").join(ad_blocked[:10]))
+    side_collide = side_collide + ad_collide
+    if side_collide:
+        raise update_state.UpdateError(
+            "사이드카 경로가 정식 관리 파일과 겹친다 — 갱신을 중단한다"
+            "(관리 파일을 되덮게 된다):\n  " + "\n  ".join(side_collide[:10]))
+    governance = _governance_review(vault, tree, p, side_write, ad_write, targets, rel)
+    out["governance"] = governance
+    out["restart_required"] = True
+    out["attestation"] = attest_id
+    out["layout"] = vault.space_roots
+    out["review_id"] = _review_id(vault, out, _dests, side_write, ad_write, skel, adopt)
+    if not apply:
+        if update_txn.txn_manifest(vault).is_file():
+            out["pending_txn"] = True
         return out
+    if reviewed != out["review_id"]:
+        return _request_approval(vault, out)
+    _require_journal(vault)
+    txn = os.urandom(8).hex()                # 파일과 저널을 묶는 트랜잭션 id
+    # 이번에 건드릴 파일(canonical 상대)의 pre-image를 영속 백업하고 manifest를
+    # 기록한 **뒤에만** target을 건드린다. 이후 크래시는 다음 실행이 판정한다:
+    # done(txn)이 있으면 roll-forward, 없으면 rollback.
+    touch = [dest for _s, dest in p["add"] + p["update"]]
+    touch += list(p["remove"])
+    touch += [side for _s, side in side_write]
+    touch += [side for _b, side in ad_write]
+    touch += [posix_rel(d / ".gitkeep", vault.root) for d in skel if not d.exists()]
+    accept_governance = governance["base"] and governance["after"] != governance["base"]
+    establish = governance.get("protect") == "establish"
+    if accept_governance or establish:
+        touch.append(posix_rel(approvals.ledger_path(vault), vault.root))
+    update_txn.txn_begin(vault, txn, v, touch)
+    ledger_append(update_state.journal_path(vault), {"kind": "begin", "txn": txn,
+                                   "version": v, "adopt": bool(adopt)})
+    applied, removed, sidecars, made_skel = [], [], [], []
+    try:
+        for local, side in ad_write:      # **덮기 전에** 로컬을 옆에 남긴다
+            update_txn.write_atomic(vault.root / side, local)
+            sidecars.append(side)
+        sidecars += ad_kept
+        for src, dest in p["add"] + p["update"]:
+            update_txn.write_atomic(vault.root / dest, (tree / src).read_bytes())
+            applied.append(dest)
+        for path in p["remove"]:              # path는 이미 canonical(P1)
+            tp = vault.root / path
+            tp.unlink(missing_ok=True)
+            _fsync_dir(tp.parent)             # 삭제 엔트리 내구화(전원 차단)
+            removed.append(path)
+        for src, side in side_write:          # 없던 사이드카만 쓴다
+            update_txn.write_atomic(vault.root / side, (tree / src).read_bytes())
+            sidecars.append(side)
+        sidecars += side_kept                 # 이미 같은 것은 그대로 인정
+        for d in skel:                        # 이미 _allowed_skel로 봉쇄·검증됨
+            if not d.exists():
+                _mkdirs_durable(d)            # 만든 각 조상의 부모까지 내구화
+                update_txn.write_atomic(d / ".gitkeep", b"")
+                made_skel.append(posix_rel(d, vault.root))
+        if accept_governance:
+            approval_acts.approve_locked(vault, "_governance", governance["base"],
+                                      governance["after"],
+                                      f"osk.update {v}; user confirmation: {reviewed}")
+        if establish:                     # 확인받은 증빙 tree 그대로만 지정
+            approval_acts.protect(vault, "_governance",
+                              f"osk.update {v}; user confirmation: {reviewed}",
+                              expect_work=governance["after"], _locked=True)
+    except (OSError, ValueError) as e:
+        update_txn.txn_recover(vault, ledger_read(update_state.journal_path(vault)))   # done(txn) 없음 → rollback
+        ledger_append(update_state.journal_path(vault),
+                      {"kind": "rollback", "txn": txn, "version": v,
+                       "why": str(e)[:200]})
+        raise update_state.UpdateError(f"갱신 적용 중 실패 — 원상복구했다: {e}")
+
+    _journal_done(vault, txn, v, p, applied, removed, sidecars, attest_id)
+    # 커밋 기록의 **디렉터리 엔트리**까지 내구화한 뒤에만 표식을 지운다 —
+    # 저널이 이번에 처음 생겼으면 이름이 유실될 수 있고, 그러면 파일은 새
+    # 판인데 복구 표식도 없어 baseline이 통째로 사라진다.
+    update_txn.fsync_journal_home(vault)
+    update_txn.txn_clear(vault)                              # 커밋 완료 — 트랜잭션 영역 정리
+    out.update(applied=True, applied_files=len(applied),
+               removed=removed, sidecars=sidecars, skel_created=made_skel,
+               governance_accepted=bool(accept_governance),
+               governance_protected=("established" if establish
+                                     else governance.get("protect")),
+               note="엔진이 갱신되었으면 실행 중인 MCP 서버를 재시작한다 — "
+                    "이 기기의 동기화 데몬은 갱신이 멈췄다 다시 띄운다(daemon)")
+    return out
 
 
 def _run_measured(vault: Vault, a) -> dict:

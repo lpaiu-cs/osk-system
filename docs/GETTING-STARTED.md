@@ -1053,12 +1053,13 @@ full design, see
 
 ## Keeping up to date
 
-When crossing a major version, install the **next major’s first stable release** first.
-For example, update `v6.1.4 → v7.0.0 → v7.2.3`. Within one major, go directly
-to the requested release. Older updaters select the latest tag by default:
-pass `--to v7.0.0` explicitly for the first step. Review and approve each
-step separately, then use the newly installed engine for the next step.
-For offline updates, supply each step’s bundle in the same order.
+Review and approve the update to the final version once. When crossing a major version,
+the updater installs its first stable release internally. For example, approving
+`v6.1.4 → v7.2.3` installs `v7.0.0`, then its engine finishes the update to `v7.2.3`.
+Within one major the update is direct. Offline, place the entry release directory
+(e.g. `v7.0.0`) or `osk-system-v7.0.0.tar.gz` beside the final bundle.
+For an older updater, use the engine from a verified, routing-aware release checkout
+and point `OSK_VAULT_ROOT` at the existing vault.
 
 You do not need to watch the releases page. Once a day, the session-start hook
 and the MCP `overview` ask the canonical repository for its release tags

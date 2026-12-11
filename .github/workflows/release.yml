@@ -128,11 +128,10 @@ jobs:
             printf '인스턴스는 증빙과 전수 대조한 것만 적용한다.\n\n'
             printf '새 개인 vault 설치는 아래 첨부된 인스턴스 배포 아카이브(`osk-system-%s.tar.gz` 또는 `.zip`, 정본 `.github/`·개발 이력 제외)를 내려받아 초기화한다.\n\n' "$TAG"
             printf '첫 적용 요청은 변경집합과 하네스 재시작 필요성을 보여주고 멈춘다. 사용자 명시 재승인 뒤에만 같은 명령을 다시 실행한다.\n\n'
-            printf '메이저가 바뀌면 설치된 판의 다음 메이저 첫 정식판을 먼저 적용한다(예: v6.x → v7.0.0 → v7.2.3). 구 업데이터는 각 단계의 태그를 --to로 지정한다. 단계마다 변경사항을 확인하고 별도로 승인한다.\n\n'
+            printf '메이저가 바뀌면 설치된 판의 다음 메이저 첫 정식판을 먼저 적용한다(예: v6.x → v7.0.0 → v7.2.3). 최종판까지의 변경사항을 한 번 승인하면 경유판 적용과 최종 갱신을 이어서 실행한다. 구 업데이터는 SETUP의 경유 지원 엔진 사용법을 따른다.\n\n'
             printf 'v3.20.x에서 처음 전환할 때는 새 릴리스 체크아웃의 엔진을 PYTHONPATH로, 실제 인스턴스를 OSK_VAULT_ROOT로 지정한다. 자세한 절차는 SETUP을 따른다.\n\n'
             printf '```bash\n'
-            printf '# STEP에 위 절차로 정한 이번 단계의 태그를 넣는다.\n'
-            printf 'PYTHONPATH=_governance/_engine .venv/bin/python -m osk.update --to "${STEP:?set STEP to the release tag for this step}" --apply\n'
+            printf 'PYTHONPATH=_governance/_engine .venv/bin/python -m osk.update --to %s --apply\n' "$TAG"
             printf '```\n\n'
             printf '설치·운용은 [docs/SETUP.md](../blob/%s/docs/SETUP.md)에 있다.\n\n' "$TAG"
             printf '메이저 판을 올릴 때는 [docs/UPGRADING.md](../blob/%s/docs/UPGRADING.md)를 먼저 읽는다.\n\n' "$TAG"
