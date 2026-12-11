@@ -23,12 +23,14 @@ STUB = r'''
 gh() {
   printf '%s\n' "$*" >> "$CALLS"
   case "$*" in
-    "release view "*)
-      if [ -n "${EXISTING_RELEASE:-}" ]; then
-        printf '%s' "$EXISTING_RELEASE"
-        return 0
+    *"/releases?per_page=100"*)
+      if [ "${RELEASE_LOOKUP_FAILURE:-0}" = 1 ]; then
+        printf 'gh: Service Unavailable (HTTP 503)\n' >&2
+        return 1
       fi
-      return 1 ;;
+      if [ -n "${EXISTING_RELEASE:-}" ]; then
+        printf '%s\n' "$EXISTING_RELEASE"
+      fi ;;
     *"contents/release.json?ref="*) printf '%s' "$ATTESTATION" ;;
     *"git/matching-refs/"*)
       if [ "$REF_FAILURE" = 1 ]; then return 1; fi
@@ -102,6 +104,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         return att_bytes
 
     def run_publication(self, *, tag='v4.0.0', version='v4.0.0', existing='', ref_failure='0',
+                        release_lookup_failure='0',
                         release_failure='0', upload_failure='0', edit_failure='0',
                         main_sha=SHA, main_failure='0',
                         checkout_att_bytes: bytes | None = None,
@@ -116,6 +119,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
             env = dict(os.environ, TAG=tag, COMMIT=SHA, REPO='fixture/repo',
                        CALLS=calls.as_posix(), SAVE_ASSETS=assets.as_posix(),
                        EXISTING=existing, REF_FAILURE=ref_failure,
+                       RELEASE_LOOKUP_FAILURE=release_lookup_failure,
                        RELEASE_FAILURE=release_failure, UPLOAD_FAILURE=upload_failure,
                        EDIT_FAILURE=edit_failure, MAIN_SHA=main_sha, MAIN_FAILURE=main_failure,
                        EXISTING_RELEASE=(existing_release if isinstance(existing_release, str)
@@ -166,10 +170,16 @@ class ReleaseWorkflowTests(unittest.TestCase):
                 self.assertIn(required, names, (name, required))
 
     def test_failed_preconditions_do_not_publish(self):
+        dup_draft = json.dumps({'draft': True, 'target_commitish': SHA, 'assets': []})
         for changes in ({'existing': 'b' * 40}, {'ref_failure': '1'},
+                        {'release_lookup_failure': '1'},
+                        {'release_lookup_failure': '1',
+                         'existing_release': {'draft': True, 'target_commitish': SHA, 'assets': []}},
                         {'version': 'v3.22.2'}, {'tag': 'v4.0.0-rc.1'},
                         {'checkout_att_bytes': b'{"version":"v4.0.0","files":{"x":"y"}}'},
-                        {'existing_release': {'isDraft': True, 'targetCommitish': 'b' * 40, 'assets': []}},
+                        {'existing_release': {'draft': True, 'target_commitish': 'b' * 40, 'assets': []}},
+                        {'existing_release': dup_draft + '\n' + dup_draft},
+                        {'existing_release': '{}'},
                         {'existing_release': '{broken-json'}):
             with self.subTest(changes=changes):
                 proc, calls, _ = self.run_publication(**changes)
@@ -191,7 +201,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
 
         # 1) Draft left behind with one uploaded asset: upload ONLY the missing zip, then publish.
         proc, calls, members = self.run_publication(
-            existing_release={'isDraft': True, 'targetCommitish': SHA, 'assets': [good_tar]})
+            existing_release={'draft': True, 'target_commitish': SHA, 'assets': [good_tar]})
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertFalse(any(c.startswith('release create ') for c in calls), calls)
         upload = next(c for c in calls if c.startswith('release upload v4.0.0 '))
@@ -201,11 +211,11 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertEqual(calls[-1], 'release edit v4.0.0 --repo fixture/repo --draft=false')
         self.assertEqual(sorted(members), ['osk-system-v4.0.0.zip'])
 
-        # 2) Published release with targetCommitish='main' (branch name) while real tag matches SHA,
+        # 2) Published release with target_commitish='main' (branch name) while real tag matches SHA,
         #    and zip stuck in 'starter' state (size 0): must NOT skip as done, must upload ONLY zip.
         proc, calls, members = self.run_publication(
             existing=SHA,
-            existing_release={'isDraft': False, 'targetCommitish': 'main',
+            existing_release={'draft': False, 'target_commitish': 'main',
                               'assets': [good_tar, starter_zip]})
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         upload = next(c for c in calls if c.startswith('release upload v4.0.0 '))
@@ -218,7 +228,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         #    is never passed to --clobber so it cannot be deleted mid-recovery.
         proc, calls, _ = self.run_publication(
             existing=SHA, upload_failure='1',
-            existing_release={'isDraft': False, 'targetCommitish': 'main', 'assets': [good_tar]})
+            existing_release={'draft': False, 'target_commitish': 'main', 'assets': [good_tar]})
         self.assertNotEqual(proc.returncode, 0)
         upload = next(c for c in calls if c.startswith('release upload v4.0.0 '))
         self.assertIn('osk-system-v4.0.0.zip', upload)
@@ -227,7 +237,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         # 4) Published release with both assets uploaded and non-empty: exit 0 untouched.
         proc, calls, members = self.run_publication(
             existing=SHA,
-            existing_release={'isDraft': False, 'targetCommitish': 'main',
+            existing_release={'draft': False, 'target_commitish': 'main',
                               'assets': [good_tar, good_zip]})
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertEqual(len(calls), 1, calls)
@@ -236,7 +246,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         # 5) Published release whose tag does not exist refuses recovery (fail-closed).
         proc, calls, _ = self.run_publication(
             existing='',
-            existing_release={'isDraft': False, 'targetCommitish': SHA, 'assets': [good_tar]})
+            existing_release={'draft': False, 'target_commitish': SHA, 'assets': [good_tar]})
         self.assertNotEqual(proc.returncode, 0)
         self.assertFalse(any(c.startswith(('release create ', 'release upload ', 'release edit '))
                              for c in calls), calls)

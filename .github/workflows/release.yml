@@ -62,12 +62,15 @@ jobs:
 
           # 이미 공개됐고 필수 인스턴스 아카이브 2종이 모두 정상 업로드(state=uploaded, size>0)된
           # 경우에만 건너뛴다 — 중단된 초안·누락/starter 에셋은 아래 검증 뒤 해당 파일만 채워 마무리한다.
-          rel_state=$(gh release view "$TAG" --repo "$REPO" --json isDraft,targetCommitish,assets 2>/dev/null || true)
+          # 단건 조회의 404를 || true로 삼키면 503·권한 오류까지 새 릴리스 생성으로 흐르므로,
+          # 목록 API로 조회 성공 여부와 태그 미존재를 구조적으로 분리한다(초안 포함).
+          rel_state=$(gh api --paginate "repos/$REPO/releases?per_page=100" \
+                        --jq ".[] | select(.tag_name == \"$TAG\") | {draft, target_commitish, assets: [.assets[]? | {name, state, size}]}")
           rel_mode="create"
           rel_target=""
           missing_assets="osk-system-${TAG}.tar.gz osk-system-${TAG}.zip"
           if [ -n "$rel_state" ]; then
-            rel_parsed=$(python3 -c 'import json,sys; t,d=sys.argv[1],json.loads(sys.argv[2]); want=[f"osk-system-{t}.tar.gz",f"osk-system-{t}.zip"]; good={a.get("name") for a in d.get("assets") or [] if a.get("state")=="uploaded" and (a.get("size") or 0)>0}; miss=[n for n in want if n not in good]; mode="done" if not d.get("isDraft") and not miss else ("resume-draft" if d.get("isDraft") else "resume-assets"); tg=(d.get("targetCommitish") or "-").replace(" ","_"); print(mode,tg," ".join(miss))' "$TAG" "$rel_state" | tr -d '\r')
+            rel_parsed=$(python3 -c 'import json,sys; t=sys.argv[1]; rows=[json.loads(l) for l in sys.argv[2].splitlines() if l.strip()]; len(rows)==1 or sys.exit("duplicate or empty release match"); d=rows[0]; draft=d["draft"]; assets=d["assets"]; (isinstance(draft,bool) and isinstance(assets,list)) or sys.exit("invalid release payload"); want=[f"osk-system-{t}.tar.gz",f"osk-system-{t}.zip"]; good={a.get("name") for a in assets if a.get("state")=="uploaded" and (a.get("size") or 0)>0}; miss=[n for n in want if n not in good]; mode="done" if not draft and not miss else ("resume-draft" if draft else "resume-assets"); tg=(d.get("target_commitish") or "-").replace(" ","_"); print(mode,tg," ".join(miss))' "$TAG" "$rel_state" | tr -d '\r')
             IFS=' ' read -r rel_mode rel_target missing_assets <<< "$rel_parsed"
             if [ "$rel_mode" = "done" ]; then
               echo "$TAG 는 이미 Release와 아카이브 2종이 정상 공개돼 있다 — 그대로 둔다."
