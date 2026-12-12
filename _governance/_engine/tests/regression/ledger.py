@@ -765,6 +765,46 @@ def test_case_procedure():
         rep = validate.run(VAULT, cli.published_tools)
         check("당사자가 지워진 사건을 닫은 뒤에도 전역 검증기의 위반이 없다",
               not any("regr-case" in str(x) or no3 in str(x) for x in rep["fail"]), rep["fail"])
+
+        # CRLF로 저장된 사건 기록 — Windows 편집기나 git의 줄바꿈 변환이 그렇게 남긴다. 판결은 본문을 지우지 않는다
+        node("regr-case-g", "260802-zzzz-rcg1"), node("regr-case-h", "260802-zzzz-rch1")
+        r5 = write.record_candidate(VAULT, "competition", ["regr-case-g", "regr-case-h"], "같은 물음")
+        no4 = cases.docket(VAULT, r5["rid"])["case_no"]
+        cp = VAULT.ledger / "case" / f"{no4}.md"
+        cp.write_bytes((cp.read_bytes().decode("utf-8") + "- 심의: 사용자가 적은 경과\n")
+                       .replace("\n", "\r\n").encode("utf-8"))
+        cj = _w(cases.adjudicate, VAULT, no4, "기각", "근거 없음")
+        kept = cp.read_text(encoding="utf-8")
+        check("CRLF 사건 기록의 판결은 근거와 심의 경과를 보존한다",
+              cj.get("ok") and all(s in kept for s in ("## 당사자", "## 근거", "사용자가 적은 경과", "## 판결"))
+              and (graph.load_cases(VAULT).get(no4) or {}).get("status") == "adjudicated", (cj, kept))
+
+        # 존치 치환은 읽은 바이트 하나로 판독하고 CAS한다 — 판독과 쓰기 사이에 편집기가 저장한 것을 덮지 않는다
+        m, n = node("regr-case-m", "260802-zzzz-rcm1"), node("regr-case-n", "260802-zzzz-rcn1")
+        r6 = write.record_candidate(VAULT, "contradiction", ["regr-case-m", "regr-case-n"], "양립 불가")
+        no5 = cases.docket(VAULT, r6["rid"])["case_no"]
+        clock, saved, line = cases.now_kst, [], "편집기에서 덧붙인 줄"
+
+        def external_save():        # `_swap`이 첫 당사자를 읽은 뒤, 쓰기 전
+            if not saved:
+                for p_ in (m, n):
+                    p_.write_bytes(p_.read_bytes() + f"\n{line}\n".encode("utf-8"))
+                saved.append(True)
+            return clock()
+
+        stopped = None
+        try:
+            with mock.patch.object(cases, "now_kst", external_save):
+                cases.adjudicate(VAULT, no5, "존치", "둘 다 둔다")
+        except core.TargetChangedError as exc:
+            stopped = exc
+        check("존치 치환은 판독 뒤의 외부 저장을 덮지 않고 멈춘다",
+              saved and stopped is not None and all(line in p_.read_text(encoding="utf-8") for p_ in (m, n))
+              and marks(m) == [no5] and marks(n) == [no5], (stopped, marks(m), marks(n)))
+        rj = cases.adjudicate(VAULT, no5, "존치")
+        check("멈춘 존치는 같은 판결로 마저 적용되고 외부 저장은 남는다",
+              rj.get("resumed") and marks(m) == ["regr-case-n"] and marks(n) == ["regr-case-m"]
+              and all(line in p_.read_text(encoding="utf-8") for p_ in (m, n)), (rj, marks(m), marks(n)))
     finally:
         for p_ in made:
             p_.unlink(missing_ok=True)

@@ -102,12 +102,22 @@ def legacy_dirs(vault: Vault):
     yield vault.root / vault.person / CITED
 
 
+def _suffixed(d: Path, suffix: str) -> list[Path]:
+    """`d` 바로 아래에서 그 확장자를 가진 항목 — 대소문자를 가리지 않는다. `glob("*.md")`는 호스트를 따르므로
+    대소문자를 가리는 파일시스템에서 `Legacy.MD`를 놓친다 — `_record_pair`는 그것을 기록으로 읽는데도."""
+    try:
+        return [p for p in d.iterdir() if p.suffix.lower() == suffix]
+    except OSError:
+        return []     # `Path.glob`과 같다 — 없거나 못 읽는 디렉터리에는 항목이 없다
+
+
 def legacy_record_files(vault: Vault) -> list[Path]:
     """옛 형식으로 남은 인용 기록 파일 — 루트 `_cited/`의 `.md` 저장본과 옛 자리의 기록 전부. 이 순서가
     이관이 같은 이름의 사본 가운데 옮길 것을 고르는 순서다(`consolidate`)."""
-    out = sorted((vault.root / CITED).glob("*.md"))
+    out = sorted(_suffixed(vault.root / CITED, ".md"))
     for d in legacy_dirs(vault):
-        out += sorted({*d.glob("*.md"), *(d / ".records").glob("*.txt"), *(d / ".records").glob("*/record.txt")})
+        out += sorted([*_suffixed(d, ".md"), *_suffixed(d / ".records", ".txt"),
+                       *(d / ".records").glob("*/record.txt")])
     return out
 
 

@@ -4,6 +4,7 @@ The engine reads and writes only the root `_cited/.records/*.txt`. Records left 
 `_cited/`·`_raw/`, `00_Person/_cited/`) or as `.md` storage are not read: a coordinate spelled with an old
 path still names the root record of the same name, the old-format check reports what is left, and only
 `osk doctor --migrate` (`raw.consolidate`) moves it (Mechanism §5 4항 · §8 9항 · §9 5항)."""
+import fnmatch
 import os
 from pathlib import Path
 import sys
@@ -89,6 +90,16 @@ def main():
         assert old.read_bytes() == original and not list(cited.glob("Legacy*"))
         # The old-format check reports it by path alone, and the validator fails on it whatever is activated.
         assert old_formats.scan(VAULT)["records"] == ["00_Scope/W1/_raw/Legacy.MD"]
+        # On a case-sensitive host `glob("*.md")` does not return `Legacy.MD`; the listing must not depend on it,
+        # or the record is neither read nor reported nor migrated there.
+        host_glob = Path.glob
+
+        def strict_glob(self, pattern, **kw):
+            return (p for p in host_glob(self, pattern, **kw)
+                    if fnmatch.fnmatchcase(p.name, pattern.rsplit("/", 1)[-1]))
+        with mock.patch.object(Path, "glob", strict_glob):
+            assert old_formats.scan(VAULT)["records"] == ["00_Scope/W1/_raw/Legacy.MD"]
+            assert raw.consolidate(VAULT)["count"] == 1
         rep = validate.run(VAULT, cli.published_tools)
         failed = {name: errs for f in rep["fail"] for name, errs in f.items()}
         assert rep["old_formats"]["records"] == 1 and "doctor --migrate" in failed["옛 형식"][0], rep

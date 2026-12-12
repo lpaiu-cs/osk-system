@@ -134,7 +134,9 @@ def _split_case(path: Path) -> tuple[dict, str, str]:
     head = parse_case(path)
     if head is None:
         raise CaseError(f"사건 기록의 머리를 읽지 못했다: {path.name} — 고치지 않았다")
-    text = data.decode("utf-8")
+    # 머리와 같은 줄바꿈으로 가른다 — `parse_case`는 `read_text`로 CRLF를 접어 읽는다. 접지 않으면 CRLF로
+    # 저장된 사건 기록에는 `\n\n`이 없어 본문이 비고, 판결이 근거와 심의 경과를 지운다
+    text = data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
     body = text.split("\n\n", 1)[1] if "\n\n" in text else ""
     return head, body, sha256_bytes(data)
 
@@ -209,7 +211,8 @@ def _swap(vault: Vault, ids: dict[str, Path], case_no: str) -> list[str]:
     titles = {i: p.stem for i, p in ids.items()}
     plan = []
     for i, path in ids.items():
-        node = contract.parse(path)
+        before = path.read_bytes()      # 읽은 바이트 하나로 판독하고 CAS한다 — 그 사이의 외부 저장을 덮지 않는다
+        node = contract.parse_bytes(path, before)
         cur = stored_edges(node.meta.get("conflicts"))
         keep = [t for t in cur if contract.target_stem(t) != case_no]
         have = {contract.target_stem(t) for t in keep}
@@ -220,7 +223,7 @@ def _swap(vault: Vault, ids: dict[str, Path], case_no: str) -> list[str]:
         new = keep + add
         meta["conflicts"] = new[0] if len(new) == 1 else new
         meta["updated"] = now_kst()
-        plan.append((i, path, path.read_bytes(), nodefile.render(meta, node.body)))
+        plan.append((i, path, before, nodefile.render(meta, node.body)))
     written = []
     try:
         for i, path, before, after in plan:
