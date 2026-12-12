@@ -70,7 +70,7 @@ def check_edges(vault: Vault, edges: dict | None, idx, *, adding: bool = True) -
                     # 인용 기록·라운드 좌표·URL·별칭 좌표·경로는 모양으로, 이름은 해석으로 가른다
                     errs.append(
                         f"derived-from은 노드만 받는다: {t} — 비노드 근거는 노드 끝 `# 관측` 절에 "
-                        f"`- 날짜 · `좌표` · 지지|조건|반례 — 보인 것` 한 줄로 적는다(헌법 제8조 5·6항). "
+                        f"`- 날짜 · `좌표` — 보인 것` 한 줄로 적는다(헌법 제8조 5·6항). "
                         f"인용 라운드의 좌표는 cite_round·read_cited가 주는 coordinate다")
                 continue
             if pred == "conflicts" and not re.match(CASE_RE, t.strip()):
@@ -85,8 +85,8 @@ def check_edges(vault: Vault, edges: dict | None, idx, *, adding: bool = True) -
     return errs
 
 
-EVIDENCE_FORMAT = ("관측 줄의 꼴은 `- YYYY-MM-DD · `좌표` · 지지|조건|반례 — 내용`이다(시행령 §1 5항). "
-                   "대화 근거의 좌표는 cite_round가 돌려준 coordinate를 쓴다")
+EVIDENCE_FORMAT = ("관측 줄의 꼴은 `- YYYY-MM-DD · `좌표` — 내용`이다(시행령 §1 5항). "
+                   "구형 3칸(`· 지지|조건|반례`)은 새로 쓸 수 없다. 대화 근거의 좌표는 cite_round가 돌려준 coordinate를 쓴다")
 
 
 SECTION_AT_END = ("관측 절은 노드 끝에 하나만 둔다(헌법 제8조 6항) — 새 줄은 끝의 `# 관측` 절에 더하고, 다른 절은 "
@@ -97,23 +97,42 @@ SECTION_AT_END = ("관측 절은 노드 끝에 하나만 둔다(헌법 제8조 6
 GUARDED = {"section": SECTION_AT_END, "form": EVIDENCE_FORMAT, "node": ""}
 
 
+def _added_legacy_3col(body: str, previous_body: str | None) -> list[str]:
+    """이번 쓰기가 새로 더하거나 수정한 구형 3칸(`· 지지|조건|반례`) 관측 줄 — 즉시 차단 대상(#491)."""
+    after = evidence.legacy_3col_lines(body)
+    if not after:
+        return []
+    added = Counter(after) - Counter(evidence.legacy_3col_lines(previous_body or ""))
+    out = []
+    for line in after:
+        if added[line] > 0:
+            added[line] -= 1
+            out.append(f"구형 3칸 관측 줄은 새로 쓸 수 없다: {line[:60]}")
+    return out
+
+
 def new_violations(vault: Vault, body: str, previous_body: str | None, idx) -> list[str]:
     """이번 쓰기가 더하거나 고친 관측 절 위반 — 검증기와 같은 판정으로 잰다(`evidence.violations`). 이미
-    있던 것은 막지 않는다 — 남이 만든 위반 때문에 내 쓰기가 막히면 안 된다(설계 D10). 그것은 응답이 알린다."""
+    있던 것은 막지 않는다 — 남이 만든 위반 때문에 내 쓰기가 막히면 안 된다(설계 D10). 그것은 응답이 알린다.
+    구형 3칸 줄도 기존 노드에 그대로 남은 것은 허용하되 신규 추가·수정은 즉시 차단한다(#491)."""
     def found(text):
         return [v for v in evidence.violations(vault, text, idx) if v.kind in GUARDED]
     after = found(body)
-    if not after:       # 거의 모든 쓰기다 — 고치기 전 본문은 재지 않는다
-        return []
-    # 수로 견준다 — 이미 있던 위반과 같은 것을 하나 더 더한 것도 이번 쓰기가 더한 것이다
-    added = Counter(v.key for v in after) - Counter(v.key for v in found(previous_body or ""))
     errs, how = [], []
-    for v in after:
-        if added[v.key] > 0:
-            added[v.key] -= 1
-            errs.append(v.text)
-            if GUARDED[v.kind] and GUARDED[v.kind] not in how:
-                how.append(GUARDED[v.kind])
+    if after:
+        # 수로 견준다 — 이미 있던 위반과 같은 것을 하나 더 더한 것도 이번 쓰기가 더한 것이다
+        added = Counter(v.key for v in after) - Counter(v.key for v in found(previous_body or ""))
+        for v in after:
+            if added[v.key] > 0:
+                added[v.key] -= 1
+                errs.append(v.text)
+                if GUARDED[v.kind] and GUARDED[v.kind] not in how:
+                    how.append(GUARDED[v.kind])
+    legacy_errs = _added_legacy_3col(body, previous_body)
+    if legacy_errs:
+        errs.extend(legacy_errs)
+        if EVIDENCE_FORMAT not in how:
+            how.append(EVIDENCE_FORMAT)
     return errs + how
 
 

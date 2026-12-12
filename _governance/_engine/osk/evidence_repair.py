@@ -62,8 +62,8 @@ LABEL = {"merge": "관측 절 합치기", "lift": "링크 줄을 본문으로", 
 
 _ATX = re.compile(r"^ {0,3}(#{1,2})(?:[ \t]+(.*?))?[ \t]*$")
 _LINK_LINE = re.compile(r"^- \[\[[^\[\]]+\]\][ \t]*$")
-_LOOSE = re.compile(r"^- (\d{4}-\d{2}-\d{2}) · (.+?) · (\S+) — (\S.*)$")
-NEUTRAL = "조건"       # 지지도 반례도 아닌 중립 입장(`evidence.STANCES`)
+_LOOSE_3COL = re.compile(r"^- (\d{4}-\d{2}-\d{2}) · (.+?) · ([^\s`]+) — (\S.*)$")
+_LOOSE_2COL = re.compile(r"^- (\d{4}-\d{2}-\d{2}) · (.+?) — (\S.*)$")
 _TICK = re.compile(r"`([^`]+)`")
 # 줄이 이름으로 댄 대화 — 원본 턴의 좌표(`raw.native_ref`)이거나 훅이 보이는 `<하네스>/<대화 ID>`다. 뒤쪽은
 # 경로와 모양이 겹치므로 더 이어지는 경로(`/`·확장자)는 받지 않는다.
@@ -244,22 +244,33 @@ def _coordinate(ctx: _Ctx, token: str) -> str | None:
     return None
 
 
+def _parse_loose(line: str) -> tuple[str, str, str | None, str] | None:
+    if m := _LOOSE_3COL.match(line):
+        return m.group(1), m.group(2), m.group(3), m.group(4)
+    if m := _LOOSE_2COL.match(line):
+        return m.group(1), m.group(2), None, m.group(3)
+    return None
+
+
 def _problem(ctx: _Ctx, line: str) -> str | None:
-    """관측 줄이 근거로 설 수 없는 까닭 — 꼴이 다르거나 좌표가 해석되지 않는다. 날짜만 어긋난 줄은 아니다."""
-    m = evidence.LINE.match(line)
+    """관측 줄이 근거로 설 수 없는 까닭 — 꼴이 다르거나 좌표가 해석되지 않는다. 날짜만 어긋난 줄은 아니다.
+    유효한 구형 3칸 줄은 수리 대상에서 제외해 그대로 둔다(#491)."""
+    m = evidence.PARSE_LINE.match(line)
     if not m:
         return MALFORMED
     return evidence.check(ctx.vault, m.group(2), ctx.idx, ctx.records, ctx.external)
 
 
 def _normal_lines(ctx: _Ctx, line: str) -> list[str] | None:
-    """근거로 설 수 없는 줄을 바로 적은 줄들 — 좌표마다 한 줄. 기계로 바로잡을 수 없으면 None이다."""
-    m = _LOOSE.match(line)
-    if not m:
+    """근거로 설 수 없는 손상 줄을 2칸 공식 형식으로 바로 적은 줄들 — 좌표마다 한 줄.
+    기계로 바로잡을 수 없으면 None이다. 손상 줄에 `지지` 외의 입장 낱말(`조건`·`반례`·비표준)이
+    있었으면 내용 머리에 `<낱말>: ` 접두로 의미를 보존한다(#491)."""
+    parsed = _parse_loose(line)
+    if not parsed:
         return None
-    day, middle, stance, text = m.groups()
-    if stance not in evidence.STANCES:      # 셋 밖의 입장 낱말은 내용 앞에 남기고 중립 입장으로 적는다
-        stance, text = NEUTRAL, f"{stance}: {text}"
+    day, middle, stance, text = parsed
+    if stance and stance != "지지" and not text.startswith(f"{stance}:"):
+        text = f"{stance}: {text}"
     coords, rest = [], middle
     for token in _TICK.findall(middle):
         coord = _coordinate(ctx, token)
@@ -269,7 +280,7 @@ def _normal_lines(ctx: _Ctx, line: str) -> list[str] | None:
     if not coords:
         return None
     rest = re.sub(r"\s+,", ",", " ".join(rest.split())).strip(" ,·")       # 좌표 칸에 있던 나머지 글
-    new = [f"- {day} · `{coord}` · {stance} — {text}" + (f" ({rest})" if rest else "") for coord in coords]
+    new = [f"- {day} · `{coord}` — {text}" + (f" ({rest})" if rest else "") for coord in coords]
     clean = all(evidence.LINE.match(n) for n in new) and not any(
         evidence.check_date(ctx.vault, day, coord, ctx.records) for coord in coords)
     return new if clean else None
@@ -308,8 +319,8 @@ def _normalize(ctx: _Ctx, body: str) -> tuple[str, list[dict]]:
 def _outside_paths(ctx: _Ctx, line: str) -> list[str]:
     """좌표 칸에 적힌, vault에도 이 기기에 놓인 외부 루트에도 없는 경로 — 그 저장소를 외부 루트로 올리면
     바로잡기가 별칭 좌표로 고친다. 선언과 위치는 사용자만 적는다(`osk roots`)."""
-    loose = _LOOSE.match(line)
-    return [t for t in (_TICK.findall(loose.group(2)) if loose else [])
+    parsed = _parse_loose(line)
+    return [t for t in (_TICK.findall(parsed[1]) if parsed else [])
             if evidence.kind(t) == "path" and not _in_vault(ctx, t.split("#", 1)[0].strip())
             and _coordinate(ctx, t) is None]
 
@@ -330,7 +341,7 @@ def _kind(ctx: _Ctx, line: str, one_row: bool) -> dict:
                 "turn": m["turn"].rstrip(".,;:)")}
     if m := _NAMED.search(line):
         return {"kind": "conversation", "conversation": f"{m['harness']}/{m['sid']}"}
-    fit = evidence.LINE.match(line) if one_row else None
+    fit = evidence.PARSE_LINE.match(line) if one_row else None
     if fit and evidence.kind(fit.group(2)) == "round":
         return {"kind": "record"}
     paths = _outside_paths(ctx, line)
@@ -345,7 +356,7 @@ def _rest(ctx: _Ctx, body: str) -> list[dict]:
     parts = _section(body)
     for group in _groups(parts[2]) if parts else []:
         line = " ".join(row.strip() for row in group)
-        fit = evidence.LINE.match(line) if len(group) == 1 else None
+        fit = evidence.PARSE_LINE.match(line) if len(group) == 1 else None
         why, late = _why(ctx, group), None
         if fit and why is None:
             late = evidence.check_date(ctx.vault, fit.group(1), fit.group(2), ctx.records)
@@ -427,7 +438,7 @@ def _lost(old_body: str, new_body: str, actions: list[dict]) -> bool:
     빠진다. 단위의 글만 견주는 `_unit_map`은 이것을 못 본다."""
     def rows(names: tuple, side: str) -> Counter:
         return Counter(row for a in actions if a["action"] in names
-                       for row in (a[side].split("\n") if side == "old" else a["new"]) if evidence.LINE.match(row))
+                       for row in (a[side].split("\n") if side == "old" else a["new"]) if evidence.PARSE_LINE.match(row))
     stood = Counter(m.group(0) for m in evidence.lines(old_body)) + rows(("merge",), "new")
     due = stood - rows(("normalize", "demote"), "old") + rows(("normalize",), "new")
     return bool(due - Counter(m.group(0) for m in evidence.lines(new_body)))

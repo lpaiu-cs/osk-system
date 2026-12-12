@@ -18,11 +18,14 @@ from .core import posix_rel
 from . import contract, graph, placement, raw, rechecks, roots
 from .vault import Vault
 
-STANCES = ("지지", "조건", "반례")                            # 관측 절 줄의 입장 낱말(시행령 §1 5항)
-# 현행 공식 3칸 줄 — `- YYYY-MM-DD · `좌표` · 지지|조건|반례 — 내용` (쓰기·검증기 정책, Step 2 전까지 유지)
-LINE = re.compile(r"^- (\d{4}-\d{2}-\d{2}) · `([^`]+)` · (지지|조건|반례) — (\S.*)$")
-# 읽기 호환 파서(#491 Step 1) — 구형 3칸과 신형 2칸(`- YYYY-MM-DD · `좌표` — 내용`) 모두 읽는다.
-# 그룹 번호(1=날짜, 2=좌표, 3=입장 또는 None, 4=내용)는 `LINE`과 동일하다.
+STANCES = ("지지", "조건", "반례")                            # 구형 3칸 관측 줄의 입장 낱말(읽기 호환용)
+# 공식 2칸 관측 줄 — `- YYYY-MM-DD · `좌표` — 내용` (헌법 제8조 6항 · 시행령 §1 5항 · Mechanism §8 9항)
+LINE_2COL = re.compile(r"^- (\d{4}-\d{2}-\d{2}) · `([^`]+)` — (\S.*)$")
+# 구형 3칸 관측 줄 — 읽기·검증·반려에서는 과도기 호환으로 읽되, 신규 쓰기는 차단한다(#491 Step 2b).
+LEGACY_3COL = re.compile(r"^- (\d{4}-\d{2}-\d{2}) · `([^`]+)` · (지지|조건|반례) — (\S.*)$")
+LINE = LINE_2COL
+# 읽기 호환 파서 — 신형 2칸과 구형 3칸을 모두 읽는다.
+# 그룹 번호(1=날짜, 2=좌표, 3=구형 입장 또는 None, 4=내용).
 PARSE_LINE = re.compile(r"^- (\d{4}-\d{2}-\d{2}) · `([^`]+)`(?: · (지지|조건|반례))? — (\S.*)$")
 URL = re.compile(r"^https?://\S+$")
 # 해석은 되지만 자리가 틀린 줄 — 미해석 참조가 아니다
@@ -41,9 +44,9 @@ class Violation(NamedTuple):
     key: str
 
 
-def scan(text: str, *, compat: bool = False) -> list[tuple[str, re.Match | None]]:
-    """노드 끝 관측 절의 빈 줄이 아닌 줄마다 (줄, 매치 또는 None). 기본은 현행 공식 3칸(`LINE`),
-    `compat=True`는 신형 2칸·구형 3칸 읽기 호환(`PARSE_LINE`)이다."""
+def scan(text: str, *, compat: bool = True) -> list[tuple[str, re.Match | None]]:
+    """노드 끝 관측 절의 빈 줄이 아닌 줄마다 (줄, 매치 또는 None). 기본(`compat=True`)은 신형 2칸과
+    구형 3칸을 모두 읽고(`PARSE_LINE`), `compat=False`는 공식 2칸(`LINE`)만 받는다."""
     span = rechecks.evidence_span(text)
     if span is None:
         return []
@@ -57,7 +60,7 @@ def scan(text: str, *, compat: bool = False) -> list[tuple[str, re.Match | None]
 
 
 def lines(text: str) -> list[re.Match]:
-    """노드 끝 관측 절에서 현행 공식 형식이 맞는 줄(시행령 §1 5항)."""
+    """노드 끝 관측 절에서 유효한 줄(신형 2칸·구형 3칸 읽기 호환, 시행령 §1 5항)."""
     return [m for _, m in scan(text) if m]
 
 
@@ -66,13 +69,18 @@ def parse_lines(text: str) -> list[re.Match]:
     return [m for _, m in scan(text, compat=True) if m]
 
 
+def legacy_3col_lines(text: str) -> list[str]:
+    """노드 끝 관측 절에 적힌 구형 3칸(`· 지지|조건|반례`) 줄 목록 — 신규 쓰기 차단에 쓴다(#491)."""
+    return [line for line, m in scan(text) if m and m.group(3) is not None]
+
+
 def malformed(text: str) -> list[str]:
     """노드 끝 관측 절에서 형식이 다른 줄."""
     return [line for line, m in scan(text) if m is None]
 
 
 def coordinates(text: str) -> list[str]:
-    """관측 절 줄의 좌표(현행 공식 형식)."""
+    """관측 절 줄의 좌표(신형 2칸·구형 3칸 읽기 호환)."""
     return [m[2] for m in lines(text)]
 
 
@@ -82,12 +90,12 @@ def parse_coordinates(text: str) -> list[str]:
 
 
 def cited_rounds(vault: Vault, text: str, records: raw.Records | None = None, *,
-                 compat: bool = False) -> set[str]:
+                 compat: bool = True) -> set[str]:
     """근거 절의 줄이 가리키는 인용 라운드 — `raw.canonical_ref` 꼴. 해석되는 좌표만 담는다 —
     범위·복수 목록은 기록에 다 있을 때만 펴므로 펴는 수가 기록의 라운드 수를 넘지 않는다."""
     records = records or raw.Records(vault)
     out = set()
-    coords = parse_coordinates(text) if compat else coordinates(text)
+    coords = parse_coordinates(text) if compat else [m[2] for _, m in scan(text, compat=False) if m]
     for coord in coords:
         if kind(coord) != "round" or check(vault, coord, records=records) is not None:
             continue
@@ -272,7 +280,7 @@ def sync_round_dates(vault: Vault, body: str, records: raw.Records | None = None
     for raw_line in raw_lines[1:]:
         cr = "\r" if raw_line.endswith("\r") else ""
         line = raw_line[:-1] if cr else raw_line
-        m = LINE.match(line)
+        m = PARSE_LINE.match(line)
         if m and prior is not None and prior.get(line, 0) > 0:
             prior[line] -= 1
         elif m:

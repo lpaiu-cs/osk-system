@@ -294,20 +294,23 @@ def _ensure_provenance(vault: Vault, job: dict, idx=None) -> None:
                                 event_id=eid, region_heads=heads, accepted_regions=acc)
 
 
-def _canon_prov_ref(vault: Vault, ref: str, is_node: bool = False) -> str:
+def _canon_prov_ref(vault: Vault, ref: str, is_node: bool = False,
+                    records: raw.Records | None = None) -> str:
     if is_node or "#" not in ref:
         return ref.strip()
     try:
-        return raw.canonical_ref(vault, _unwrap(ref))
+        return raw.canonical_ref(vault, _unwrap(ref), records)
     except (write.WriteError, ValueError):
         return ref.strip()
 
 
-def _expected_prov_sources(vault: Vault, job: dict) -> list[dict]:
+def _expected_prov_sources(vault: Vault, job: dict, records: raw.Records | None = None) -> list[dict]:
     srcs = job.get("provenance_sources") or job["sources"]
     if job.get("provenance_sources"):
-        raw_req = {(_canon_prov_ref(vault, s["ref"]), s["hash"]) for s in job["sources"] if not s.get("id")}
-        prov_pairs = {(_canon_prov_ref(vault, s["ref"]), s["hash"]) for s in srcs if isinstance(s, dict)}
+        raw_req = {(_canon_prov_ref(vault, s["ref"], records=records), s["hash"])
+                   for s in job["sources"] if not s.get("id")}
+        prov_pairs = {(_canon_prov_ref(vault, s["ref"], records=records), s["hash"])
+                      for s in srcs if isinstance(s, dict)}
         if not raw_req <= prov_pairs or len(srcs) != len(job["sources"]):
             raise write.WriteError("provenance sources mismatch; pending")
     return srcs
@@ -430,7 +433,7 @@ def _structure_provenance(vault: Vault, receipt: dict, node, idx, records, prov_
     eid = receipt.get("provenance_event_id")
     if not isinstance(eid, str) or not eid:
         return "provenance record missing or revoked"
-    srcs = _expected_prov_sources(vault, receipt)
+    srcs = _expected_prov_sources(vault, receipt, records)
     pidx = provenance.event_index(provenance.read_rows(vault)) if prov_index is None else prov_index
     if not provenance.matches_active_event(pidx, eid, target["id"], srcs, kind=kind, covered_by=covered_by):
         return "provenance record missing or revoked"
@@ -686,8 +689,9 @@ def _update_target_collect(vault: Vault, request: dict, idx) -> tuple[str | None
     selected_hash = sha256_file(target_path)
     errs: list[str] = []
     if supplied_body is not None and request.get("body") is not None:
-        if prose.norm_body(supplied_body) == prose.norm_body(old.body):
-            errs.append("distillation requires a changed retained body")
+        if prose.main_prose(supplied_body) == prose.main_prose(old.body):
+            errs.append("distillation requires a changed main_prose "
+                        "(본문 변경 없는 재확인은 distill={key, sources, covered_by}를 쓰라)")
     return selected_hash, supplied_body, True, errs
 
 
@@ -715,7 +719,8 @@ def _new_selection_collect(vault: Vault, operation: str, distill: dict, request:
             target_valid = False
             errs.extend(e.violations)
             supplied_body = request.get("new_text") if request.get("old_text") is not None else request.get("body")
-    if not isinstance(supplied_body, str) or not prose.norm_body(supplied_body):
+    is_anchor_edit = operation != "create" and request.get("old_text") is not None
+    if not isinstance(supplied_body, str) or (not is_anchor_edit and not prose.main_prose(supplied_body)):
         errs.append("distillation requires retained body content")
     return sources, hub, selected_hash, target_valid, list(dict.fromkeys(errs))
 
@@ -770,8 +775,9 @@ class _Distilling:
         if check_cas and current_hash != self.selected_hash:
             errs.append("target changed before write; pending")
         if (self.operation == "update" and body_valid and raw_before is not None
-                and prose.norm_body(n.body) == prose.norm_body(contract.parse_bytes(path, raw_before).body)):
-            errs.append("distillation requires a changed retained body")
+                and prose.main_prose(n.body) == prose.main_prose(contract.parse_bytes(path, raw_before).body)):
+            errs.append("distillation requires a changed main_prose "
+                        "(본문 변경 없는 재확인은 distill={key, sources, covered_by}를 쓰라)")
         errs.extend(self._admit_placement_errors(path, dir_valid, stem_valid))
         return errs
 
@@ -785,15 +791,11 @@ class _Distilling:
             path, n, strict=strict, dir_valid=dir_valid, stem_valid=stem_valid,
             body_valid=body_valid, raw_before=raw_before,
         )
-        if not prose.norm_body(n.body):
+        if not prose.main_prose(n.body):
             errs.append("distillation has no retained body after validation")
         cites = _cites(vault, n, self.idx, legacy=False)
         if not {source["ref"] for source in sources if source.get("id")}.issubset(cites):
             errs.append("required provenance was removed; no node written")
-        unlined = [s for s in sources if not s.get("id") and raw.canonical_ref(vault, s["ref"]) not in cites]
-        for s in unlined:
-            coord = raw.coordinate(vault, s["path"], raw.parse_ref(s["ref"])[1])
-            errs.append(f"노드 끝 `# 관측` 절에 `- 날짜 · `{coord}` · 지지|조건|반례 — 그 턴이 보인 것` 한 줄을 단다(헌법 제8조 6항)")
         return errs
 
     def pre_check(
@@ -809,8 +811,7 @@ class _Distilling:
         """쓰려는 것이 증류의 조건을 채우는가 — 아니면 `WriteError`."""
         errs = self.admit_errors(path, n, strict=True, dir_valid=True, stem_valid=True, raw_before=raw_before)
         if errs:
-            msg = "출처 라운드를 관측 절의 줄로 달지 않았다 — 쓰지 않았다" if any("`# 관측`" in e for e in errs) else errs[0]
-            raise write.WriteError(msg, errs)
+            raise write.WriteError(errs[0], errs)
 
     def _save_new_job(self, planned: dict, n: contract.Node) -> None:
         candidate = {"version": 2, "key": self.key, "binding": self.binding,
@@ -842,14 +843,20 @@ class _Distilling:
                    "before_hash": sha256_bytes(raw_before) if raw_before is not None else None,
                    "hash": sha256_bytes(data)}
         old_body = contract.parse_bytes(path, raw_before).body if raw_before is not None else ""
-        added = _added_segments(old_body, n.body)
-        if job and job["target"].get("paragraphs") == _added_segments(old_body, n.body, headings=False):
-            # 제목이 단위가 되기 전에 저장한 미완료 저널은 그때 예약한 결속으로 재생한다(#141 리뷰).
-            added = job["target"]["paragraphs"]
-        # 더한 단위가 없으면(삭제만 한 쓰기) 파일 전체에 결속한다. 이 판 이전에 시작한
-        # 작업은 그 작업의 형식(파일 전체)을 그대로 잇는다.
-        if added and (job is None or "paragraphs" in job["target"]):
-            planned["paragraphs"] = added
+        if job is None or job["target"].get("paragraphs_scope") == "main_prose":
+            planned["paragraphs_scope"] = "main_prose"
+            added = _added_segments(old_body, n.body, main_only=True)
+            if added:
+                planned["paragraphs"] = added
+            else:
+                planned["main_prose_hash"] = prose.main_prose_digest(n.body)
+        else:
+            added = _added_segments(old_body, n.body)
+            if job["target"].get("paragraphs") == _added_segments(old_body, n.body, headings=False):
+                # 제목이 단위가 되기 전에 저장한 미완료 저널은 그때 예약한 결속으로 재생한다(#141 리뷰).
+                added = job["target"]["paragraphs"]
+            if added and "paragraphs" in job["target"]:
+                planned["paragraphs"] = added
         if job:
             if job["target"] != planned:
                 raise write.WriteError("prepared target changed; pending")
@@ -923,10 +930,10 @@ class _Distilling:
 def _distill_review_summary(result: dict, job: dict | None) -> None:
     if not isinstance(result.get("review_summary"), dict):
         return
-    has_paragraphs = bool(job and job["target"].get("paragraphs"))
+    keeps_summary = bool(job and (job["target"].get("paragraphs") or job["target"].get("main_prose_hash")))
     note = (
         "검색에 표시되는 요약이다. 바뀐 결정과 다르면 distill 없이 new_hash를 expect_hash로 주어 summary를 갱신하라."
-        if has_paragraphs else
+        if keeps_summary else
         "검색에 표시되는 요약이다. 이 증류는 본문 전체 해시에 묶여 있으므로 ACK 뒤 distill 없이 summary를 갱신하라."
     )
     result["review_summary"] = {**result["review_summary"], "note": note}
@@ -1128,4 +1135,7 @@ def update_node(vault: Vault, distill: dict, *, _seen: dict | None = None, **kwa
                 value is not None for key, value in kwargs.items() if key != "name"):
             raise write.WriteError("resume accepts only name and distill={resume:key}; no mutations")
         return resume(vault, distill["resume"], name=kwargs["name"])
+    if isinstance(distill, dict) and "covered_by" in distill:
+        name = kwargs.pop("name", None)
+        return record_covered(vault, distill, name, **kwargs)
     return _execute(vault, "update", distill, kwargs, _seen=_seen)

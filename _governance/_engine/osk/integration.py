@@ -659,18 +659,20 @@ def _landing_notes(vault: Vault, s: dict, st: dict, scope: str | None) -> str:
     return text
 
 
-# 2026-10-05 사용자 결정(#136 M5 정보 회귀 금지, M3 `## 근거` 절). 작업자 지시(growth.prompt)와 같은 규칙.
-# 2026-11-07(#273): 본문을 고치지 않고 줄만 다는 것은 지지에 한한다 — 조건·반례는 본문도 고칠 수 있다.
+# #491 Step 2b: 출처 원장(_ledger/provenance.jsonl) 기반 증명, covered_by 0바이트 재확인, 2칸 관측 문법.
 _OBSERVATION_RULES = (
     "검토하는 턴이 현행 노드보다 오래됐을 수 있다. 옛 사실은 날짜를 붙인 이력으로만 더하고, "
     "현행 주장을 옛 내용으로 바꾸거나 약화·재배열하지 않는다. 선후가 불분명하면 보류한다. "
-    "distill.sources에 준 라운드는 노드 끝 `# 관측` 절에 `- 날짜 · 좌표 · 지지|조건|반례 — 그 턴이 "
-    "보인 것(50자 안팎)` 한 줄씩 단다 — derived-from은 노드만 받고, 엔진은 출처를 이 줄로 확인한다. "
-    "노드 끝에 관측 절(`# 관측`, v5.6 전의 `## 근거`)이 이미 있으면 새로 열지 않고 거기에 잇는다. "
+    "distill.sources의 원료 라운드 출처는 출처 원장(`_ledger/provenance.jsonl`)이 자동 보존하므로 "
+    "모든 라운드마다 `# 관측` 줄을 달지 않아도 된다(derived-from은 노드만 받는다). "
+    "기존 노드가 이미 품고 있는 결정을 본문 변경 없이 재확인만 할 때는 노드를 고쳐 쓰지 말고 "
+    "`update_node(name=..., distill={key, sources, covered_by})`에 본문(`main_prose`)의 유일 구절(10..200자)을 "
+    "넘겨 0바이트로 기록한다. 사람이 읽을 핵심 관측을 노드 끝 `# 관측` 절에 남길 때는 2칸 형식 "
+    "`- 날짜 · `좌표` — 그 턴이 보인 것(50자 안팎)`으로 적는다(구형 3칸 `지지|조건|반례` 금지). "
+    "노드 끝에 관측 절(`# 관측`, v5.6 전의 `## 근거`)이 이미 있으면 새로 열지 않고 거기에 잇고, "
     "그 턴을 노드의 말로 해석했으면 해석을 같은 줄에 적는다. "
-    "이미 노드에 있는 주장을 받치기만 하는 턴은 본문을 고쳐 쓰지 않고 그 줄만 단다. "
     "좌표는 링크가 아니라 코드 글자로, 회상·인용 결과의 coordinate를 쓴다(`42cf0fc0#1`, "
-    "이어진 라운드는 `42cf0fc0#41–42`). "
+    "`42cf0fc0#41–42`, `42cf0fc0#12,45–47,88`). "
 )
 
 
@@ -691,7 +693,7 @@ def _turn_notes(st: dict, stored: list, offline: bool, harness: str, conversatio
                  "턴마다 선별본(≤6000자)과 바로 앞 턴의 `previous`가 온다. 앞선 맥락은 판단에 꼭 필요할 때만 "
                  "`previous`로 한 턴씩 거슬러 읽고, 대화 전체를 읽지 않는다. 노드로 옮길 지식이 나온 턴만 "
                  f"cite_round(conversation=\"{harness}/{conversation_id}\", turn=<턴 ID>)로 인용하고, 받은 "
-                 "round_ref를 distill.sources로, coordinate를 관측 줄로 써 출처와 허브 Link를 완성한다.\n")
+                 "round_ref를 distill.sources로 써 출처 원장과 허브 Link를 완성한다(기존 본문 재확인은 covered_by).\n")
     elif turns:
         # The reviewer usually holds these turns, but not after a compaction: one call reads
         # the range (#219). Citing is the only vault write of dialogue, and only for evidence a
@@ -702,7 +704,7 @@ def _turn_notes(st: dict, stored: list, offline: bool, harness: str, conversatio
                  "이 범위만 한 번에 읽는다(턴마다 발화·응답 각 ≤1500자). 노드로 옮길 지식이 나온 범위 안 "
                  f"턴만 cite_round(conversation=\"{harness}/{conversation_id}\", quote=그 턴 사용자 발화의 "
                  "짧은 일부 또는 turn=read_cited가 준 short)로 인용하고, 받은 round_ref를 distill.sources로, "
-                 "coordinate를 관측 줄로 써 출처와 허브 Link를 완성한다. 범위 안에 남길 지식이 없으면 no_value로 닫는다.\n")
+                 "round_ref를 distill.sources로 써 출처 원장과 허브 Link를 완성한다(기존 본문 재확인은 covered_by). 범위 안에 남길 지식이 없으면 no_value로 닫는다.\n")
     return text
 
 

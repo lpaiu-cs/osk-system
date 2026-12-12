@@ -27,7 +27,7 @@ ORDER = ("outside", "conversation", "record", "date", "rewrite", "section", "hel
 TITLE = {"outside": "어디에도 없는 경로", "conversation": "대화를 이름으로 댄 줄", "record": "vault에 없는 인용 기록",
          "date": "날짜가 어긋난 줄", "rewrite": "꼴이나 좌표가 다른 줄", "section": "노드 가운데 남은 관측 절",
          "held": "수리가 쓰지 않은 노드"}
-FORM = "- YYYY-MM-DD · `좌표` · 지지|조건|반례 — 보인 것"
+FORM = "- YYYY-MM-DD · `좌표` — 보인 것"
 HOW = (f"줄마다 출처를 찾아 관측 절에 형식대로 다시 적는다 — `{FORM}`. 한 줄씩 "
        "`update_node(name=<노드 제목>, old_text=<아래의 줄 그대로>, new_text=<고친 줄>)`로 바꾼다. 노드 제목은 "
        "경로의 파일 이름이다. 출처는 찾는 것이지 만드는 것이 아니다 — 줄이 적은 것을 실제로 보인 출처가 없으면 "
