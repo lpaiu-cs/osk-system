@@ -178,8 +178,9 @@ def write_raw(vault: Vault, path: Path | str, text: str) -> tuple[Path, list[str
     필터를 우회하는 기록 쓰기 경로를 두지 않기 위해, 대화를 파일로 남기는
     코드는 장래에도 이 함수를 통과해야 한다 — 치환은 호출자 재량이 아니다.
     vault 밖 경로·기록 구획 밖 경로는 기록하지 않고 거부한다(fail-closed).
-    `text`는 **파일 전문**이며, 기존 파일이 있으면 그 바이트를 접두부로
-    보존해야 한다(아래 append 판정). 반환은 (기록한 경로, 적중 패턴 목록)."""
+    `text`는 **파일 전문**이며, 기존 파일이 있으면 그 원 바이트를 접두부로
+    보존하고 새로 잇는 구간에만 비밀값 치환을 적용한다(Mechanism §9 4항).
+    반환은 (기록한 경로, 신규 구간에서 적중한 패턴 목록)."""
     p = resolve_in_root(vault, path)
     if p is None:
         raise ValueError(f"vault 밖 경로 — 인용 기록 거부: {path}")
@@ -187,22 +188,35 @@ def write_raw(vault: Vault, path: Path | str, text: str) -> tuple[Path, list[str
         raise ValueError(f"인용 기록 구획(`_cited/`·`_raw/`) 밖 경로 — 이 통로로 기록할 수 없다: {p}")
     if p != _record_pair(vault, p)[1] or p != _record_file(vault, p):
         raise ValueError("raw 쓰기는 숨김 .records의 정본 .txt 경로에만 허용한다")
-    filtered, hits = secrets.filter_text(text)
     # 바이트로 쓴다 — 라운드 범위·상태 해시가 "정규화하지 않은 UTF-8 바이트"로
     # 정의돼 있으므로(Mechanism §8 3~4항), 텍스트 모드의 개행 변환이 끼면
     # Windows에서 쓴 기록만 해시가 달라진다.
-    data = filtered.encode("utf-8")
-    # Mechanism §9 4항 — 기록 쓰기는 기존 파일의 정확한 바이트를 새 파일의
-    # 접두부로 보존하는 append만 허용한다. 판정은 **치환 뒤** 바이트로 한다:
-    # 기존 파일도 이 통로를 지나며 치환됐으므로 평소에는 그대로 일치하고,
-    # 패턴이 늘어 과거 기록까지 새로 치환돼야 하는 경우에만 접두부가 어긋나
-    # 거부된다 — 증거를 소급해 고쳐 쓰는 대신 멈추는 쪽이 감사 추적을 지킨다.
     if p.exists():
         prior = p.read_bytes()
-        if not data.startswith(prior):
+        raw_bytes = text.encode("utf-8")
+        # Mechanism §9 4항 — 기존 원 바이트의 접두부 보존을 먼저 확인하고,
+        # 새로 덧붙는 구간에만 현재 비밀값 필터를 적용한다. 패턴이 늘어도
+        # 과거 바이트를 소급 치환하지 않으며, 과거 바이트에만 새 패턴 적중이
+        # 있어도 새 라운드의 append를 막지 않는다.
+        if not raw_bytes.startswith(prior):
             raise ValueError(
                 f"append 아님 — 기존 {len(prior)}바이트가 접두부로 보존되지 "
                 f"않았다. 인용 기록은 불변이며 append만 허용한다: {p}")
+        try:
+            prior_text = prior.decode("utf-8")
+            suffix_text = raw_bytes[len(prior):].decode("utf-8")
+        except UnicodeDecodeError as e:
+            raise ValueError(f"인용 기록 UTF-8 경계 손상 — append 거부: {p}") from e
+        filtered_suffix, hits = secrets.filter_text(suffix_text)
+        cross = secrets.boundary_hits(prior_text, filtered_suffix)
+        if cross:
+            raise ValueError(
+                f"경계에 걸친 비밀값 패턴({', '.join(sorted(set(cross)))}) — "
+                f"기존 바이트를 고칠 수 없어 append를 거부한다: {p}")
+        data = prior + filtered_suffix.encode("utf-8")
+    else:
+        filtered, hits = secrets.filter_text(text)
+        data = filtered.encode("utf-8")
     atomic_write(p, data)       # 원자 교체 — 미치환 중간 상태를 남기지 않는다
     return p, hits
 
