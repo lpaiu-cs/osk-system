@@ -929,6 +929,72 @@ def _child():
                     provenance.record_distilled(VAULT, key, failed["id"],
                                                 [{"ref": "other", "hash": "sha256:00"}], event_id=eid)
 
+            def test_provenance_readded_paragraph_with_new_source_is_revoked_on_revert(self):
+                """문단 제거 후 새 출처로 같은 문단을 재증류·반려할 때 기존 승인본의 문단 일치로 오인증하지 않는다."""
+                import mcp_server as m
+                from osk import approval_acts, approvals, graph, provenance, region_tree
+                target = write.create_node(
+                    VAULT, "ProvReadd491", "readd",
+                    "Paragraph A stays.\n\nParagraph B originally without source.",
+                    "fable-5", space="00_Scope/W1")
+                new_src = write.create_node(
+                    VAULT, "ProvReaddNewSrc491", "ns", "brand new source S",
+                    "fable-5", space="00_Scope/W1")
+                approval_acts.protect(VAULT, "00_Scope/W1", "baseline with A and B")
+                try:
+                    tpath = VAULT.root / target["path"]
+                    # 1) 미승인 편집으로 문단 B 제거
+                    write.update_node(VAULT, target["id"], body="Paragraph A stays.",
+                                      expect_hash=core.sha256_file(tpath))
+                    # 2) 새 출처 S로 문단 B를 다시 추가하는 정상 증류
+                    readd_key = "prov-491-readd-b-new-src"
+                    out = D.update_node(
+                        VAULT, {"key": readd_key, "sources": [new_src["id"]], "hub": "W1"},
+                        name=target["id"],
+                        body="Paragraph A stays.\n\nParagraph B originally without source.",
+                        expect_hash=core.sha256_file(tpath))
+                    self.assertEqual(out["distillation"]["status"], "complete")
+                    rec = D.status(VAULT, readd_key)
+                    readd_eid = rec["provenance_event_id"]
+                    # 기존 승인본은 증류 이전 세대이자 출처 S를 인용하지 않으므로 accepted_regions에 기록되면 안 된다
+                    self.assertNotIn("provenance_accepted_regions", rec)
+                    row = next(r for r in provenance.read_rows(VAULT) if r.get("event_id") == readd_eid)
+                    self.assertNotIn("accepted_regions", row)
+                    # 3) 반려 시 새 출처 S의 인용이 사라지므로 원장 이벤트도 반드시 revoked 되어야 한다
+                    approval_acts.revert(
+                        VAULT, "00_Scope/W1", approvals.approved_hash(VAULT, "00_Scope/W1"),
+                        region_tree.working_tree_hash(VAULT, "00_Scope/W1"), "revert readd")
+                    evs = {e["event_id"]: e for e in provenance.index_events(provenance.read_rows(VAULT))[target["id"]]}
+                    self.assertEqual(evs[readd_eid]["status"], "revoked")
+                    cited = m.read_cited(node=target["id"])
+                    self.assertTrue(cited["ok"], cited)
+                    self.assertNotIn(new_src["id"], {s["ref"] for s in cited["sources"] if s["status"] == "active"})
+                    self.assertIn(new_src["id"], {s["ref"] for s in cited["sources"] if s["status"] == "revoked"})
+                    # 4) append 실패 후 후속 승인 Q가 문단 B는 담았지만 출처 S 인용이 빠진 경우에도 승인본으로 인정 금지
+                    write.update_node(VAULT, target["id"], body="Paragraph A stays.",
+                                      expect_hash=core.sha256_file(tpath))
+                    c_key = "prov-491-readd-no-cite-in-Q"
+                    with mock.patch.object(provenance, "record_distilled", side_effect=OSError("disk full")):
+                        c_fail = D.update_node(
+                            VAULT, {"key": c_key, "sources": [new_src["id"]], "hub": "W1"},
+                            name=target["id"],
+                            body="Paragraph A stays.\n\nParagraph B originally without source.",
+                            expect_hash=core.sha256_file(tpath))
+                    self.assertEqual(c_fail["distillation"]["status"], "pending")
+                    write.update_node(
+                        VAULT, target["id"],
+                        body="Paragraph A stays.\n\nParagraph B originally without source.\n\nExtra approved note.",
+                        remove_edges={"derived-from": [new_src["id"]]},
+                        expect_hash=core.sha256_file(tpath))
+                    approval_acts.approve(
+                        VAULT, "00_Scope/W1", approvals.approved_hash(VAULT, "00_Scope/W1"),
+                        region_tree.working_tree_hash(VAULT, "00_Scope/W1"), "approve B without S")
+                    c_job = D._load(VAULT, c_key)
+                    self.assertEqual(D._approved_target_regions(VAULT, c_job, graph.Index(VAULT)), {})
+                finally:
+                    if approvals.is_protected(VAULT, "00_Scope/W1"):
+                        approval_acts.unprotect(VAULT, "00_Scope/W1", "cleanup")
+
             def test_provenance_revert_cross_device_and_preserves_approved_history(self):
                 import mcp_server as m
                 from osk import approval_acts, approvals, distillation_store as ds, provenance, region_tree

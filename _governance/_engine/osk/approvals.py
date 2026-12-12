@@ -312,6 +312,13 @@ def _ancestors(par: dict[str, list[str]], roots: list[str], *, include_roots: bo
     return out
 
 
+def is_strict_ancestor(recs: list[dict], ancestor_rid: str, descendant_rid: str) -> bool:
+    """`ancestor_rid`가 `descendant_rid`의 엄격한 인과 조상인가(같지 않고 조상 폐포에 포함)."""
+    if not ancestor_rid or not descendant_rid or ancestor_rid == descendant_rid:
+        return False
+    return ancestor_rid in _ancestors(effective_parents(recs), [descendant_rid], include_roots=False)
+
+
 def latest_acceptance_rid(vault: Vault, region: str, recs: list[dict] | None = None) -> str | None:
     """`region`의 현행 승인본을 세운 최신 `protect`·`approve` 기록의 rid."""
     recs = records(vault) if recs is None else recs

@@ -286,30 +286,40 @@ def _sources_cited(vault: Vault, sources: list[dict], node, idx,
     return all((k := _source_claude_key(s)) is not None and k in keys for s in missing)
 
 
-def _approved_region_matches_target(vault: Vault, region: str, target: dict, recs: list[dict]) -> str | None:
+def _approved_blob_matches(vault: Vault, job: dict, entry_rel: str, blob: bytes, idx) -> bool:
+    if not distillation_store.target_matches_bytes(job["target"], Path(entry_rel), blob):
+        return False
+    try:
+        approved_node = contract.parse_bytes(Path(entry_rel), blob)
+    except ValueError:
+        return False
+    return _sources_cited(vault, job["sources"], approved_node, idx)
+
+
+def _approved_region_matches_target(vault: Vault, region: str, job: dict,
+                                    recs: list[dict], idx) -> str | None:
     appr = approvals.approved_hash(vault, region, recs)
     rid = approvals.latest_acceptance_rid(vault, region, recs)
     if not appr or not rid:
         return None
+    base_rid = (job.get("provenance_region_heads") or {}).get(region)
+    if base_rid is not None and not approvals.is_strict_ancestor(recs, base_rid, rid):
+        return None
     table = region_tree.tree_table_for_region(vault, region, appr)
     if not table:
         return None
-    rel = target.get("path")
-    if isinstance(rel, str) and rel in table:
-        blob = region_tree.store_get(vault, table[rel])
-        if blob is not None and distillation_store.target_matches_bytes(target, Path(rel), blob):
-            return rid
-    for entry_rel, digest in table.items():
-        if entry_rel == rel or not entry_rel.endswith(".md"):
-            continue
-        blob = region_tree.store_get(vault, digest)
-        if blob is not None and distillation_store.target_matches_bytes(target, Path(entry_rel), blob):
+    rel = job["target"].get("path")
+    order = ([rel] if isinstance(rel, str) and rel in table else []) + [
+        k for k in table if k != rel and k.endswith(".md")]
+    for entry_rel in order:
+        blob = region_tree.store_get(vault, table[entry_rel])
+        if blob is not None and _approved_blob_matches(vault, job, entry_rel, blob, idx):
             return rid
     return None
 
 
-def _approved_target_regions(vault: Vault, job: dict) -> dict[str, str]:
-    """장애 복구(`resume`) 시 대상 증류 내용이 이미 승인본 스냅샷에 수용된 보호영역의 승인 rid 맵(#491)."""
+def _approved_target_regions(vault: Vault, job: dict, idx=None) -> dict[str, str]:
+    """장애 복구(`resume`) 시 예약 이후의 승인본 스냅샷에 내용·출처 결속이 모두 수용된 보호영역의 승인 rid 맵(#491)."""
     target = job.get("target")
     if not isinstance(target, dict) or not target.get("path"):
         return {}
@@ -320,15 +330,16 @@ def _approved_target_regions(vault: Vault, job: dict) -> dict[str, str]:
     recs = approvals.records(vault)
     if not recs or approvals.ledger_is_damaged(vault, recs):
         return {}
+    idx = graph.Index(vault) if idx is None else idx
     out: dict[str, str] = {}
     for r in sorted(regs):
-        rid = _approved_region_matches_target(vault, r, target, recs)
+        rid = _approved_region_matches_target(vault, r, job, recs, idx)
         if rid:
             out[r] = rid
     return out
 
 
-def _ensure_provenance(vault: Vault, job: dict) -> None:
+def _ensure_provenance(vault: Vault, job: dict, idx=None) -> None:
     """신규 증류(Step 1)의 출처 이벤트를 Git 추적 원장에 멱등 기록한다."""
     eid = job.get("provenance_event_id")
     if not isinstance(eid, str) or not eid:
@@ -340,7 +351,7 @@ def _ensure_provenance(vault: Vault, job: dict) -> None:
                                    region_heads=heads, accepted_regions=acc):
         return
     if not acc:
-        detected = _approved_target_regions(vault, job)
+        detected = _approved_target_regions(vault, job, idx)
         if detected:
             job["provenance_accepted_regions"] = acc = detected
             _save(vault, job)
@@ -600,7 +611,7 @@ def _wire_hub(vault: Vault, job: dict) -> dict:
         raise write.WriteError(proof.get("reason", "retained knowledge is not verified"))
     p = _retained_target(vault, job["target"], idx)
     write.node_placement(vault, p, idx, repair=True, selected=job)
-    _ensure_provenance(vault, job)
+    _ensure_provenance(vault, job, idx)
     return _verify(vault, job)
 
 
