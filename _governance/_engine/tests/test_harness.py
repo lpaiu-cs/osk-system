@@ -230,7 +230,7 @@ resumed = rows(root.parent / 'versions.jsonl', {'sessionId': 'v', 'version': '2.
 assert claude.transcript_version(str(resumed)) == '2.1.281'
 created = rows(root.parent / 'rollout-v.jsonl', {'type': 'session_meta', 'payload': {'id': 'v', 'cli_version': '0.154.0'}})
 assert codex.transcript_version(str(created)) == '0.154.0'
-assert harness.newer('0.158.0-alpha.2', codex.verified) and not harness.newer('0.154.0', codex.verified)
+assert harness.newer('0.175.0', codex.verified) and not harness.newer('0.154.0', codex.verified)
 assert harness.newer('2.2.0', claude.verified) and not harness.newer(claude.verified, claude.verified)
 assert not harness.newer('unknown', claude.verified) and not harness.newer(None, claude.verified)
 ''')

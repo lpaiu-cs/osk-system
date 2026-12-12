@@ -19,7 +19,9 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -263,12 +265,34 @@ def _delivery(start: dict | None, overview: dict) -> dict | None:
 
 def _version(vault: Vault, adapter, cli: str | None, ran: dict | None = None) -> dict:
     version, source = None, ""
-    try:
-        path = conversation_capture.recent_transcript(vault, adapter.name)
-        if path:
-            version, source = adapter.transcript_version(path), "최근 대화"
-    except (OSError, ValueError):
-        pass
+    if adapter.name == "codex" and isinstance(ran, dict):
+        # A resumed transcript keeps its creation version; hooks report the runtime.
+        candidates = []
+        for order, event in enumerate(("start", "input", "stop")):
+            record = ran.get(event)
+            if not isinstance(record, dict):
+                continue
+            value = record.get("version")
+            if not isinstance(value, str) or not re.fullmatch(adapters.SEMVER, value.strip()):
+                continue
+            at = record.get("at", 0)
+            if not isinstance(at, (int, float)) or isinstance(at, bool):
+                at = 0
+            try:
+                if not math.isfinite(at):
+                    at = 0
+            except OverflowError:
+                at = 0
+            candidates.append((at, order, value.strip()))
+        if candidates:
+            version, source = max(candidates)[2], "최근 훅 실행"
+    if not version:
+        try:
+            path = conversation_capture.recent_transcript(vault, adapter.name)
+            if path:
+                version, source = adapter.transcript_version(path), "최근 대화"
+        except (OSError, ValueError):
+            pass
     if not version and cli:
         try:
             r = subprocess.run([cli, "--version"], capture_output=True, text=True, encoding="utf-8",
@@ -277,7 +301,7 @@ def _version(vault: Vault, adapter, cli: str | None, ran: dict | None = None) ->
             version, source = adapter.parse_version(r.stdout.strip()), "PATH CLI"
         except (OSError, subprocess.TimeoutExpired):
             pass
-    if not version and isinstance(ran, dict):
+    if not version and adapter.name != "codex" and isinstance(ran, dict):
         for ev in ("start", "input", "stop"):
             v = (ran.get(ev) or {}).get("version")
             if isinstance(v, str) and v:

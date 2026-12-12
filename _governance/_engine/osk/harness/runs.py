@@ -123,6 +123,13 @@ def first_call(vault: Vault, host: str | None, event: str, env: dict) -> bool:
 
 
 def _runtime_version(host: str | None) -> str | None:
+    if host == "codex":
+        raw = (os.environ.get("CODEX_VERSION") or "").strip()
+        # Desktop hooks may omit CODEX_VERSION; use the emitting managed binary.
+        if raw:
+            return raw
+        from .. import native_cli
+        return native_cli.runtime_codex()
     if host != "antigravity":
         return None
     raw = (os.environ.get("ANTIGRAVITY_LS_VERSION") or "").strip()
@@ -133,6 +140,8 @@ def _runtime_version(host: str | None) -> str | None:
 
 def record_run(vault: Vault, host: str | None, event: str, session: str | None) -> bool:
     """훅 하나가 불렸다. 호스트를 알아보지 못했으면 `unknown`으로 적는다."""
+    if os.environ.get("OSK_GROWTH_WORKER") == "1":
+        return False
     entry = {"at": time.time(), "session": session, "python": sys.executable}
     version = _runtime_version(host)
     if version:

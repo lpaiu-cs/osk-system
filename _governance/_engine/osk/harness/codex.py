@@ -21,8 +21,8 @@ class Codex(Adapter):
     name = "codex"
     title = "Codex"
     cli = "codex"
-    # 2026-09-26 이 기기에서 osk 훅이 포착한 가장 새 대화의 판.
-    verified = "0.155.0-alpha.16.3"
+    # Known-working Windows runtime reported by the maintainer in #480.
+    verified = "0.174.0-alpha.17"
     fork = True
     guide = "4b"
     reload = ("Codex는 새로 추가하거나 바뀐 훅을 `/hooks`에서 신뢰하기 전까지 건너뛴다 — "
