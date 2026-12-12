@@ -415,16 +415,16 @@ def _due(vault: Vault) -> list[tuple[str, int | str]]:
     return out
 
 
-def _two_col_hold_items(vault: Vault) -> list[dict]:
-    """구형 3칸 이행에서 보류된 노드를 `doctor --vault`에 숨기지 않고 노출한다(#491 Step 4)."""
+def _migration_hold_items(vault: Vault) -> list[dict]:
+    """구형 3칸 이행 보류 및 선행 이행의 미완료 증류 보류를 `doctor --vault`에 숨기지 않고 노출한다(#491 Step 4)."""
     try:
-        holds = em.two_col_holds(vault)
+        holds = em.migration_holds(vault)
     except (OSError, ValueError):
         return []
     if not holds:
         return []
     detail = _first([f"{h['path']}({h['reason']})" for h in holds], 2)
-    return [_item("warn", "구형 3칸 관측 줄 이행 보류", f"{len(holds)}개 — {detail}",
+    return [_item("warn", "이행 보류", f"{len(holds)}개 — {detail}",
                   "보류 사유를 먼저 해소한 뒤 `osk doctor --migrate`를 다시 실행한다")]
 
 
@@ -436,7 +436,7 @@ def _vault(vault: Vault) -> list[dict]:
         else:
             items.append(_item("warn", name, f"옮길 대상 {n}개", MIGRATE_FIX) if n
                          else _item("ok", name, "옮길 것이 없다"))
-    return items + _two_col_hold_items(vault)
+    return items + _migration_hold_items(vault)
 
 
 CONFIRM_TICKET = "osk-doctor-confirmation.json"
@@ -476,7 +476,7 @@ def _plan_protected_regions(vault: Vault, migrations: list) -> list[str]:
 
 def _held_migrate_result(applied: list, holds: list[dict]) -> tuple[dict, int]:
     return {"ok": False, "applied": applied, "held": holds,
-            "instruction": "이행 보류된 구형 3칸 노드가 남아 있다 — 보류 사유를 먼저 해소한 뒤 "
+            "instruction": "이행 보류된 노드가 남아 있다 — 보류 사유를 먼저 해소한 뒤 "
                            "`osk doctor --migrate`를 다시 실행한다"}, 1
 
 
@@ -489,7 +489,7 @@ def migrate(vault: Vault) -> tuple[dict, int]:
     정의로 이어 적는다 — 그러지 않으면 바이트가 바뀐 노드의 기록이 옛 정의로 맞지 않아 그 쌍이 후보가 된다."""
     plan = {"root": str(vault.root),
             "migrations": [[name, found] for name, targets, _ in _migrations(vault) if (found := targets())]}
-    holds = em.two_col_holds(vault)
+    holds = em.migration_holds(vault)
     if not plan["migrations"]:
         return _held_migrate_result([], holds) if holds else ({"ok": True, "applied": []}, 0)
     review_id = core.sha256_bytes(json.dumps(plan, ensure_ascii=False, sort_keys=True).encode())
@@ -508,7 +508,7 @@ def migrate(vault: Vault) -> tuple[dict, int]:
             result = apply([[p, after.get(p, h)] for p, h in confirmed[name]])
             after.update(result.pop("after", {}))
             done.append({"migration": name, **result})
-    remaining_holds = em.two_col_holds(vault)
+    remaining_holds = em.migration_holds(vault)
     return _held_migrate_result(done, remaining_holds) if remaining_holds else ({"ok": True, "applied": done}, 0)
 
 

@@ -2519,7 +2519,7 @@ class RecheckCases:
             # Hold-only state: doctor --vault warns about holds, and doctor --migrate exits 1 with held list!
             vrep, vcode = doctor.vault(VAULT, cli.published_tools)
             assert vcode == 1
-            hold_items = [i for i in vrep['items'] if i['check'] == '구형 3칸 관측 줄 이행 보류']
+            hold_items = [i for i in vrep['items'] if i['check'] == '이행 보류']
             assert len(hold_items) == 1 and hold_items[0]['level'] == 'warn' and '2개' in hold_items[0]['detail'], vrep['items']
             mrep, mcode = doctor.migrate(VAULT)
             assert mcode == 1 and not mrep['ok'] and len(mrep['held']) == 2, mrep
@@ -2638,4 +2638,36 @@ class RecheckCases:
             final, fcode = doctor.migrate(VAULT)
             assert fcode == 0 and final['ok'] and 'held' not in final, final
             assert validate.run(VAULT, cli.published_tools)['verdict'] == 'PASS'
+
+            # 3) PR #526 Round 2 regression: a 2-col-only node (NO legacy 3-col lines anywhere in the vault)
+            #    held ONLY in a predecessor migration (date) by an in-flight distillation must still be reported
+            #    in BOTH doctor --vault and doctor --migrate (never silently returning ok=True, code=0)!
+            n_2col_hold = write.create_node(VAULT, 'DateHeld2Col', 'date held 2col', 'Two-col claim.', 'gpt-6-astra', space='00_Scope/W1')
+            dp = VAULT.root / n_2col_hold['path']
+            dp.write_bytes(dp.read_bytes()[:contract.body_offset(dp.read_bytes())] + (
+                f'Two-col claim.\\n\\n# 관측\\n\\n- 2026-11-25 · `{ca}` — 2col date held by inflight\\n'
+            ).encode('utf-8'))
+            dp_before = dp.read_bytes()
+            ds.save(VAULT, {
+                'version': 2, 'key': 'inflight-r2-date-only', 'kind': 'update_node', 'status': 'reserved',
+                'target': {'id': n_2col_hold['id'], 'name': 'DateHeld2Col', 'path': n_2col_hold['path'],
+                           'before_hash': core.sha256_bytes(dp_before), 'hash': 'sha256:' + 'd' * 64,
+                           'paragraphs': [core.sha256_bytes(b'Next 2col prose.')], 'paragraphs_scope': 'main_prose'},
+                'sources': [{'kind': 'raw', 'ref': f'{rel_a}#1', 'hash': raw.round_hash(raw.read_exact(pa))}],
+                'hub': None,
+            })
+            v2, _ = doctor.vault(VAULT, cli.published_tools)
+            h_items = [i for i in v2['items'] if i['check'] == '이행 보류']
+            assert len(h_items) == 1 and h_items[0]['level'] == 'warn' and n_2col_hold['path'] in h_items[0]['detail'], v2['items']
+            m2, c2 = doctor.migrate(VAULT)
+            assert c2 == 1 and not m2['ok'] and m2['applied'] == [], m2
+            assert len(m2['held']) == 1 and m2['held'][0]['path'] == n_2col_hold['path'], m2
+            assert m2['held'][0]['migration'] == '관측 줄 날짜를 원본 턴의 날로 맞춤 (v6.2)', m2
+            assert dp.read_bytes() == dp_before
+            # Clearing the in-flight distillation unblocks date migration cleanly.
+            ds.job_path(VAULT, 'inflight-r2-date-only').unlink()
+            assert doctor.migrate(VAULT)[1] == 2
+            m3, c3 = doctor.migrate(VAULT)
+            assert c3 == 0 and m3['ok'] and 'held' not in m3, m3
+            assert f'- 2026-10-20 · `{ca}` — 2col date held by inflight' in contract.parse(dp).body
         """)

@@ -199,7 +199,7 @@ def _hold_pending_items(vault: Vault, items: list[dict], idx) -> list[dict]:
     pending = _pending_by_node(vault, ids, idx)
     for it in items:
         if it.get("new") is not None and (reason := _pending_hold_reason(pending.get(it["id"]))):
-            it.update(new=None, reason=reason)
+            it.update(new=None, reason=reason, pending_distillation=True)
     return items
 
 
@@ -211,7 +211,7 @@ def _hold_pending_v54(vault: Vault, nodes: list[dict], idx) -> None:
     pending = _pending_by_node(vault, ids, idx)
     for node in nodes:
         if node.get("new") is not None and (reason := _pending_hold_reason(pending.get(node["id"]))):
-            node["new"] = None
+            node.update(new=None, reason=reason, pending_distillation=True)
             for it in node["items"]:
                 if it["action"] in ("line", "covered"):
                     it.update(action="hold", reason=reason)
@@ -1016,6 +1016,28 @@ def two_col_holds(vault: Vault) -> list[dict]:
     """3칸 → 2칸 이행에서 보류된 노드 목록(`path`·`reason`) — `doctor`가 숨기지 않게 노출한다."""
     return [{"path": it["path"], "reason": it["reason"]}
             for it in two_col_plan(vault) if it["new"] is None]
+
+
+def migration_holds(vault: Vault) -> list[dict]:
+    """`doctor --vault`/`--migrate`가 숨기지 않고 보고할 보류 항목 목록(#491 Step 4).
+    필수 3칸 이행 보류 전체와, 미완료 증류 작업 때문에 선행 이행(`v5.4`·`heading`·`date`·`dedup`)에서
+    일시 보류된 노드를 경로 기준으로 중복 없이 모은다."""
+    holds = two_col_holds(vault)
+    if not distillation_store.iter_jobs(vault):
+        return holds
+    seen = {h["path"] for h in holds}
+    predecessors = (
+        ("비노드 derived-from → 관측 줄 (v5.4)", lambda: plan(vault)["nodes"]),
+        ("관측 절 제목 `## 근거` → `# 관측` (v5.6)", lambda: heading_plan(vault)),
+        ("관측 줄 날짜를 원본 턴의 날로 맞춤 (v6.2)", lambda: date_plan(vault)),
+        ("포크 사본 중복 관측 줄 묶기 (v6.2)", lambda: dedup_plan(vault)),
+    )
+    for label, fetch in predecessors:
+        for it in fetch():
+            if it.get("pending_distillation") and it["path"] not in seen:
+                seen.add(it["path"])
+                holds.append({"path": it["path"], "reason": it["reason"], "migration": label})
+    return holds
 
 
 def _job_node_ids(vault: Vault) -> set[str]:
