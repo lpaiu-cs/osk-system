@@ -749,6 +749,7 @@ assert status([])['state'] == 'mcp_only'
 assert A.assess(VAULT, host, [], hooks, trust)['state'] == 'hooks_only'
 M._HOST = name
 assert M.overview(key)['activation']['state'] == 'mcp_only'
+assert status()['state'] == 'mcp_only', 'MCP used but no hook processed a session'
 first = begin('one')
 other = begin('two', False)
 assert A.warning(VAULT, name) == ('', ''), 'two parallel first inputs are not two missed Stops'
@@ -797,6 +798,8 @@ with mock.patch.object(host, 'registrations', return_value=(servers,hooks,[])), 
     shown = doctor.text(report)
     assert not report['ok'] and '/hooks' in shown and '시작·입력 확인 · 종료 미확인' in shown, shown
     assert report['hosts'][0]['activation']['state'] == 'untrusted'
+    assert report['hosts'][0]['summary']['level'] == 'fail' and report['counts']['fail'] >= 1
+    assert doctor.report(VAULT, name)['hosts'][0]['summary']['level'] == 'warn'
     assert '활성화 검증 미통과' in shown
 A.prompted(VAULT, name, 'missing-stop', key, 0, 2, False)
 said, why = A.warning(VAULT, name)
@@ -1167,6 +1170,7 @@ for name in ('kiro', 'antigravity'):
     assert hook('stop') == ('' if name == 'kiro' else '{}')
     # The hook returned before its worker ran. No delivery message or doctor --told is involved.
     pending = doctor.report(VAULT, name, verify=True)
+    assert pending['hosts'][0]['summary']['level'] == 'warn' and not pending['counts']['fail']
     assert not pending['ok'] and pending['hosts'][0]['activation']['checks'] == {
         'start': True, 'input': True, 'stop': True, 'mcp': True, 'capture': False}, pending
     response_growth.after_hook(VAULT, {**host.normalize(given), 'harness': name, 'session': 'proj'})
