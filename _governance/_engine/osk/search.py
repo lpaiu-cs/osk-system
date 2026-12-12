@@ -10,6 +10,7 @@
 않는다(헌법 11조 3항).
 
 랭킹: 관련성은 문자 bigram BM25 (rank_bm25 · 지속 역색인 `search_lexical`)이고,
+제목·`summary`·끝 관측 절(`# 관측`)을 뺀 주장 본문을 색인한다(#491).
 노출 순위는 거기에 최신성·중심성·locality를 곱한다(시행령 §8 3항, 계수는
 Mechanism §8 8항). 준비한 로컬 의미 색인은 어휘 검색의 선두를 보존하고 기본
 결과 여덟 자리까지 보충한다.
@@ -124,7 +125,7 @@ class Searcher:
         for stem, p, kind, n in parsed:
             if kind[0] in ("workbench-transit", "governance"):
                 continue
-            toks = _tokens(f"{stem} {n.meta.get('summary','')} {n.body}")
+            toks = _tokens(f"{stem} {n.meta.get('summary','')} {search_lexical.index_body(n.body)}")
             self._mem_paths.append((stem, p, n))
             self.scope_of.append(kind[1] if kind[0] == "scope" and len(kind) > 1 else None)
             self.tokens.append(set(toks))

@@ -26,7 +26,9 @@ def search_checks():
                 ('!!!', 'punctuation only title', 'scope'),
                 ('Hidden', 'Long exact title', 'workbench-transit'),
                 ('Rules', 'Long exact title', 'governance'),
-                ('Other', 'independent control', 'scope'),
+                ('Other', 'independent control\n\n# 관측\n\n- 2026-11-20 · `deadbeef#1` — obsexcludedonly', 'scope'),
+                ('LegacyObs', 'legacy claim\n\n## 근거\n\n- 2026-11-20 · `deadbeef#2` · 지지 — legacyobsexcluded', 'scope'),
+                ('ObsTitle', '# 관측\n\nobstitlekept', 'scope'),
             ]):
                 path = VAULT.root / f'{i}.md'
                 self.nodes[title] = (path, (kind, 'W1'))
@@ -44,6 +46,10 @@ def search_checks():
         'Long exact title', 'LONG EXACT TITLE'}
     assert not s.work_search('Hidden') and not s.work_search('Rules')
     assert not s.work_search('absentword')
+    assert not s.work_search('obsexcludedonly')
+    # the pre-v5.6 `## 근거` heading opens no section (#455): until it is migrated its lines are body text
+    assert s.work_search('legacyobsexcluded', 1)[0]['title'] == 'LegacyObs'
+    assert s.work_search('obstitlekept', 1)[0]['title'] == 'ObsTitle'
     # Non-title queries retain the original BM25 order and score, including zero IDF.
     for query in ('title filler', 'independent', 'punctuation'):
         q = search._tokens(query)
@@ -84,7 +90,7 @@ def semantic_checks():
         folder.mkdir(parents=True)
         calls = []
         for i, title in enumerate(("Alpha", "Beta", "Delta", "Gamma", "Zulu")):
-            content = "갱신 절차" if title == "Zulu" else "lexical match"
+            content = "갱신 절차" if title == "Zulu" else "lexical match\n\n# 관측\n\n- 2026-11-20 · `a1b2c3d4#1` — 갱신 관측잡음"
             (folder / (title + ".md")).write_text(f"---\nid: '261120-1234-test000{i}'\n---\n{content}", encoding="utf8")
         for hidden in (vault.root / "_governance", vault.root / vault.scope / "Workbench/transit"):
             hidden.mkdir(parents=True, exist_ok=True)
@@ -94,6 +100,7 @@ def semantic_checks():
         assert not s.work_search("업데이트") and not calls and not model.called
         assert s.vectors.prepare()["embedded"] == 5
         assert not any("excluded secret" in text for text in calls)
+        assert not any("관측잡음" in text for text in calls)
         assert s.vectors.prepare()["embedded"] == 0
         server.reset_mock()
         assert s.view_search("lexical", 3) == lexical[:3] and not server.called

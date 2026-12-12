@@ -25,13 +25,13 @@ from types import SimpleNamespace
 from typing import NamedTuple
 import uuid
 
-from . import contract, core, graph, placement, rechecks, roots, search_vectors, topology
+from . import contract, core, graph, placement, prose, roots, search_vectors, topology
 from ._portalock import lock_exclusive, lock_rw, unlock, unlock_rw
 from .core import ID_RE, TS_FMT, posix_rel, resolve_in_root
 from .vault import Vault
 
 LOG = logging.getLogger(__name__)
-SCHEMA_VERSION = "3"
+SCHEMA_VERSION = "4"
 BM25_K1, BM25_B, BM25_EPSILON = 1.5, 0.75, 0.25
 EXCL = ("workbench-transit", "governance")
 _CHUNK = 500
@@ -106,6 +106,12 @@ def stamp(updated) -> float | None:
         return datetime.strptime(str(updated), TS_FMT).replace(tzinfo=core.KST).timestamp()
     except ValueError:
         return None
+
+
+def index_body(body: str) -> str:
+    """어휘 검색 색인 본문 — 끝 관측 절(`# 관측`)을 뺀 주장 본문(#491). 이행 전 제목
+    `## 근거`의 절은 관측 절이 아니다 — 옛 형식으로 남은 동안에는 본문으로 색인된다(Mechanism §4-1 1항)."""
+    return prose.split_observations(body)[0]
 
 
 def tokenize(text: str) -> list[str]:
@@ -274,12 +280,11 @@ def _iter_blob_tids(blob: bytes):
     return (tid for tid, _tf in pairs)
 
 
-def _extract_refs(node: contract.Node, is_hub: bool, kind0: str) -> list[list[str]]:
+def _extract_refs(node: contract.Node, is_hub: bool, kind0: str, obs_start: int | None = None) -> list[list[str]]:
     if is_hub or kind0 in EXCL:
         return []
-    span = rechecks.evidence_span(node.body)
     refs = {("derived-from", t) for t in node.edges("derived-from") if not placement.is_record_ref(t)}
-    refs |= {("Link", t) for t in node.wikilinks(span[0] if span else None)}
+    refs |= {("Link", t) for t in node.wikilinks(obs_start)}
     return [[rel_t, target] for rel_t, target in sorted(refs)]
 
 
@@ -303,12 +308,15 @@ def _parse_entry(vault: Vault, idx: graph.Index, p: Path, kind: tuple, is_hub: b
     summary = str(raw_sum)
     updated = str(n.meta.get("updated", ""))
     doc_stamp = None if is_hub else stamp(n.meta.get("updated"))
-    vec_preview = search_vectors.doc_preview(n.meta.get("summary"), n.body)
-    refs = _extract_refs(n, is_hub, kind[0])
     if kind[0] in EXCL:
-        tf_map, doc_len = {}, 0
+        refs, vec_preview, tf_map, doc_len = [], "", {}, 0
     else:
-        toks = tokenize(f"{stem} {raw_sum} {n.body}")
+        span = prose.evidence_span(n.body)
+        obs_start = span[0] if span else None
+        body_text = n.body if obs_start is None else n.body[:obs_start]
+        vec_preview = search_vectors.doc_preview(raw_sum, n.body)
+        refs = _extract_refs(n, is_hub, kind[0], obs_start)
+        toks = tokenize(f"{stem} {raw_sum} {body_text}")
         tf_map, doc_len = dict(Counter(toks)), len(toks)
     return {
         "ok": 1, "transient": False, "broken_err": None, "node_id": n.id,
