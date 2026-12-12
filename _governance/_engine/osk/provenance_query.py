@@ -90,7 +90,7 @@ def _add_entry(table: dict[tuple, dict], order: list[tuple], *,
 def _collect_observations(vault: Vault, body: str, records: raw.Records,
                           rhashes: dict[Path, dict[int, str]],
                           table: dict[tuple, dict], order: list[tuple]) -> None:
-    for m in evidence.parse_lines(body):
+    for m in evidence.lines(body):
         coord = m.group(2)
         if evidence.kind(coord) != "round":
             _add_entry(table, order, ref=coord, rhash=None, status="active", origin="observation")

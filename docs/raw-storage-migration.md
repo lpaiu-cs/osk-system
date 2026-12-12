@@ -1,12 +1,12 @@
 # Hidden raw storage
 
-Cited records are evidence, not knowledge nodes. New records use the root
-`_cited/.records/<record>.txt` (v5.2; v5.0–v5.1 wrote
-`00_Scope/<scope>/_cited/.records/<record>.txt`, which the engine still reads):
-a non-Markdown extension inside a dot directory. Records that older engines
-wrote under `_raw/` keep the same hidden layout,
-`00_Scope/<scope>/_raw/.records/<record>.txt`, and
-`raw migrate` below still moves their legacy Markdown form there. (A vault that
+Cited records are evidence, not knowledge nodes. Records live in the root
+`_cited/.records/<record>.txt` (v5.2): a non-Markdown extension inside a dot
+directory, and the only place the engine reads. v5.0–v5.1 wrote
+`00_Scope/<scope>/_cited/.records/<record>.txt`, older engines wrote under
+`_raw/` in the same hidden layout or as visible Markdown. Those are an old
+format: the engine no longer reads them, the validator names each under
+`옛 형식`, and `osk doctor --migrate` moves them to the root (below). (A vault that
 kept a legacy `= Scope` or `Scope` root uses that root name; see
 [Space paths](space-layout-migration.md).) The text codec, numeric round
 headings, secret filtering and append-only prefix are unchanged. Git preserves
@@ -51,17 +51,18 @@ checkout at a live vault whose old capture processes are still active.
 Run with the instance's Python and engine import path configured:
 
 ```powershell
-python -m osk.cli raw migrate
-python -m osk.cli raw migrate --apply
-python -m osk.cli raw migrate
+python -m osk.cli doctor --migrate
+python -m osk.cli doctor --migrate
 ```
 
-The first command previews every source, destination, size and SHA-256. The
-second holds the normal vault mutation lock, renames files without changing
-bytes and verifies each destination hash. The final command should report zero
-remaining Markdown records. An interrupted migration can be retried; conflicting
-old/new copies are refused rather than overwritten. The next citation into a
-legacy `.md` record also migrates it.
+The first command prints every source with its SHA-256 and exits 2; after the
+user's yes, the same command within an hour holds the normal vault mutation
+lock, renames files without changing bytes and verifies each destination hash.
+`osk raw migrate`, which renamed `.md` records in place, is retired: the move
+goes straight to the root. An interrupted migration can be retried; conflicting
+old/new copies are refused rather than overwritten. Until a record is moved, a
+citation under its name is refused — the engine no longer appends to an old
+place.
 
 No original transcript is deleted or rewritten. The old physical filename
 disappears because the same file is moved. A physical rollback requires the
@@ -69,7 +70,8 @@ reverse move as well as an engine rollback; an old engine cannot read the new
 layout. Preserve the migration JSON with the rollout evidence.
 
 Existing node wiki links are not silently rewritten: that would alter receipt
-target bytes. They continue to resolve through OSK's legacy alias. Obsidian may
+target bytes. A coordinate spelled with an old-place or `.md` path keeps naming
+the root record of the same name (Mechanism §8 9). Obsidian may
 show those old references as unresolved nodes if its `hideUnresolved` setting is
 off. Keep the existing node-only graph view during rollout; rewrite old node
 citations through MCP only as a separately verified graph change. Newly written
@@ -78,7 +80,7 @@ raw citations use the plain form automatically.
 ## Gathering old places into the root
 
 `doctor --vault` counts records still kept in an old place (`_cited/` or
-`_raw/` under a scope, and `00_Person/_cited/`), and `doctor --migrate`
+`_raw/` under a scope, and `00_Person/_cited/`) or as `.md`, and `doctor --migrate`
 moves them into the root `_cited/.records/` — the data move Mechanism §9 5항
 leaves to a separately reviewed changeset. The first `--migrate` prints every
 source and exits 2; the same command within an hour applies. Each file is

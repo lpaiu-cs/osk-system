@@ -5,7 +5,7 @@
   1. 출발 허브의 순수 단독 목록 줄(`- [[노드]]`, `* [[노드]]`, 경로형 단독 줄) 자동 제거 및 `updated` 불변·빈 줄 정돈·재검토 승계
   2. 설명·문장·별칭·소제목·하위 들여쓰기 자식 목록·코드 블록·`# 관측` 절 보존 + 원문 문단(`excerpts`)·`hash` 동봉
   3. 혼합 허브(단독 목록 + 문장 설명 공존) 및 도착 허브(`add`) 목차·본문 동봉(≤4000자 전문, >4000자 목차·절단) + 1회 `update_node` 기입
-  4. 출발 허브 pin/미완료 증류 시 `auto_remove_skipped` 안전 보류
+  4. 출발 허브 미완료 증류 시 `auto_remove_skipped` 안전 보류(남은 pin 기록은 보류 사유가 아니다)
   5. 최상위 군집 건너기(`crossed_scope`) 시 단독 목록 자동 제거로 검증기 즉시 PASS
 - 결정 3-A:
   1. `move_cluster(name, dest_parent=None, new_name=None)` 인자 조합 검증(둘 다 생략 거부, 최상위 군집 거부, 일반 노드 거부, 보호영역 루트 자체 거부, `_`/`.`/충돌/계약외필드 거부)
@@ -216,21 +216,25 @@ def test_decision2a_semi_auto_hub_cleanup() -> None:
                   for h in r_cross["hub_links"])
           and "[[CrossNode]]" not in contract.parse(_TMP / "00_Scope/W1/W1.md").body, r_cross)
 
-    # 출발 허브가 pin된 경우(허브 id pin): 자동 제거 건너뛰고 auto_remove_skipped + remove/excerpts 보고.
+    # pin은 폐지됐다(#455): 출발 허브 id에 남은 pin 기록은 자동 제거를 보류시키지 않는다.
     pin_dir = _TMP / "00_Scope/W1/PinSrc"
     pin_dir.mkdir(exist_ok=True)
     (pin_dir / "PinSrc.md").write_text(
         _node("261001-pn00-0001", "고정 허브", "# PinSrc\n\n- [[PinLeaf]]"), encoding="utf-8")
     (pin_dir / "PinLeaf.md").write_text(_node("261001-pl00-0001", "이동 잎", "본문"), encoding="utf-8")
+    old_pins = VAULT.pins.read_bytes() if VAULT.pins.exists() else None
     core.ledger_append(VAULT.pins, {"kind": "pin", "target": "261001-pn00-0001", "reason": "허브 id 고정"})
     try:
         r_pin = node_moves.move_nodes(VAULT, ["PinLeaf"], "00_Scope/W1/SubDst")
         p_dep = next(h for h in r_pin["hub_links"] if h["hub"] == "PinSrc")
-        check("허브 id pin 시 자동 제거 건너뛰고 auto_remove_skipped=pinned와 remove/excerpts 반환",
-              p_dep.get("auto_remove_skipped") == "pinned" and p_dep.get("remove") == ["PinLeaf"]
-              and "[[PinLeaf]]" in contract.parse(pin_dir / "PinSrc.md").body, p_dep)
+        check("출발 허브 id에 남은 pin 기록은 자동 제거를 보류시키지 않는다",
+              "auto_remove_skipped" not in p_dep and p_dep.get("auto_removed") == ["PinLeaf"]
+              and "[[PinLeaf]]" not in contract.parse(pin_dir / "PinSrc.md").body, p_dep)
     finally:
-        core.ledger_append(VAULT.pins, {"kind": "unpin", "target": "261001-pn00-0001", "reason": "해제"})
+        if old_pins is None:
+            VAULT.pins.unlink(missing_ok=True)
+        else:
+            VAULT.pins.write_bytes(old_pins)
 
 
 def test_decision3a_cluster_rename_only_and_children() -> None:
@@ -1023,9 +1027,9 @@ def test_r9_cluster_move_out_then_rename_again_reverts_child_path_refs() -> None
 
 
 def test_r10_security_audit_regressions() -> None:
-    """독립 보안 감사 회귀: (1) move_cluster 동명 하위 노드 누락 방지(pin·record_move),
+    """독립 보안 감사 회귀: (1) move_cluster 동명 하위 노드 누락 방지(idx.entries_under),
     (2) 비보호→보호 동시 이동+개명 뒤 반려 시 내부 자식 링크 원복, (3) 볼트 루트 해석 경로 링크([[00_Scope/..]]) 무크래시."""
-    # 1) 동명 하위 노드(00_Scope/W1/DupSub/TwinNode.md vs 00_Scope/W2/TwinNode.md)가 있어도 pin·이동 모두 감지
+    # 1) 동명 하위 노드(00_Scope/W1/DupSub/TwinNode.md vs 00_Scope/W2/TwinNode.md)가 있어도 군집의 자식을 바로 고른다
     sub_d = _TMP / "00_Scope/W1/DupSub"
     sub_d.mkdir(parents=True, exist_ok=True)
     (sub_d / "DupSub.md").write_text(
@@ -1038,24 +1042,27 @@ def test_r10_security_audit_regressions() -> None:
                       new_text="- [[ChainExtRef]]\n- [[DupSub]]")
     write.update_node(VAULT, "W2", old_text="- [[W2OutRef]]",
                       new_text="- [[W2OutRef]]\n- [[00_Scope/W2/TwinNode]]")
-    # TwinNode A의 id를 pin하면 idx.nodes에서 W2/TwinNode에 덮여도 move_cluster가 pin을 잡아 거부해야 한다.
+    # TwinNode A가 idx.nodes에서 W2/TwinNode에 덮여도 개명은 그 군집의 자식 A만 옮긴다. TwinNode A의 id에
+    # 남은 pin 기록은 개명을 막지 않는다(pin 폐지 — #455).
     pin_path = VAULT.pins
     pin_path.parent.mkdir(parents=True, exist_ok=True)
-    old_pin = pin_path.read_text(encoding="utf-8") if pin_path.exists() else None
+    old_pin = pin_path.read_bytes() if pin_path.exists() else None
     core.ledger_append(pin_path, {"kind": "pin", "target": "261001-r10a-0001", "reason": "r10 pin"})
     try:
-        try:
-            node_moves.move_cluster(VAULT, "DupSub", new_name="DupSubRen")
-            pin_err = None
-        except WriteError as e:
-            pin_err = e
-        check("R10a 동명 하위 노드가 pin된 군집 이동·개명 거부(idx.entries_under)",
-              pin_err is not None and "pin" in str(pin_err), pin_err)
+        r_ren = node_moves.move_cluster(VAULT, "DupSub", new_name="DupSubRen")
+        moved_a = _TMP / "00_Scope/W1/DupSubRen/TwinNode.md"
+        check("R10a 동명 하위 노드를 품은 군집 개명은 자식 A만 옮기고 남은 pin 기록에 막히지 않는다",
+              r_ren.get("ok") is True and moved_a.is_file()
+              and contract.parse(moved_a).id == "261001-r10a-0001"
+              and contract.parse(twin_w2).id == "261001-r10b-0001", r_ren)
+        r_back = node_moves.move_cluster(VAULT, "DupSubRen", new_name="DupSub")
+        check("R10a 되돌리는 개명도 자식 A를 제자리로 옮긴다",
+              r_back.get("ok") is True and (sub_d / "TwinNode.md").is_file(), r_back)
     finally:
         if old_pin is None:
             pin_path.unlink(missing_ok=True)
         else:
-            pin_path.write_text(old_pin, encoding="utf-8")
+            pin_path.write_bytes(old_pin)
     # 정리(동명 노드 테스트 후 validate 통과를 위해 W2 사본 제거 + W2 링크 원복)
     twin_w2.unlink()
     write.update_node(VAULT, "W2", old_text="- [[W2OutRef]]\n- [[00_Scope/W2/TwinNode]]",

@@ -2,8 +2,8 @@
 점검 완료를 기록한다(시행령 §7 2·3항 · Mechanism §4-1 · §8 4항).
 
 추적하는 대상은 노드(id로 식별)와 그 안의 제목 범위(`#제목`)다. 비노드는 재지 않는다 —
-`derived-from`은 노드만 받고(헌법 제8조 5항), 이행 전에 남은 비노드 대상도 후보를 만들지
-않는다(Mechanism §4-1 1항). 허브 노드는 갈래의 입구라 그 변경을
+`derived-from`은 노드만 받는다(헌법 제8조 5항) — 이행 전에 남은 비노드 대상은 읽지 않고, 옛 형식의
+검사(`old_formats`)가 알린다. 허브 노드는 갈래의 입구라 그 변경을
 전파하지 않는다(시행령 §7 2항 단서) — 제목 범위로 가리켜도 같다. 해석되지 않는
 대상은 완료를 만들지 않는다 — dangling으로 따로 보고된다.
 
@@ -44,6 +44,7 @@ _ALREADY = "재검토 대장에 이미 기록이 있다"
 EVIDENCE = prose.EVIDENCE
 OBSERVATION = prose.OBSERVATION
 SECTION_HEADS = prose.SECTION_HEADS
+MIGRATION_HEADS = prose.MIGRATION_HEADS
 # 후보 계산이 삼킨 판독 실패(OSError)의 누계. 표면은 이 수가 그대로인 동안 낸 요약만 지문에
 # 접는다 — 잠금이 풀려도 지문(경로·mtime·크기)은 그대로라, 빠진 근거가 계속 빠진다(#194).
 misses = 0
@@ -61,21 +62,22 @@ def _read_bytes(path: Path) -> bytes:
 evidence_span = prose.evidence_span
 
 
-def _strip_obs(data: bytes) -> bytes:
+def _strip_obs(data: bytes, heads=SECTION_HEADS) -> bytes:
     """관련 본문 바이트(frontmatter·끝 관측 절 제외) — `state()`가 재는 정확한 범위."""
     body = data[contract.body_offset(data):]
     try:
         text = body.decode("utf-8")
-        span = evidence_span(text)
+        span = evidence_span(text, heads)
     except UnicodeDecodeError:
         return body
     return body if span is None else text[:span[0]].encode("utf-8")
 
 
-def state(data: bytes) -> str:
+def state(data: bytes, heads=SECTION_HEADS) -> str:
     """관련 상태의 해시(Mechanism §4-1 1항) — 노드의 frontmatter를 닫는 행의 다음
-    바이트부터 끝까지에서 노드 끝 관측 절을 뺀 것. 정규화하지 않은 바이트로 잰다."""
-    return sha256_bytes(_strip_obs(data))
+    바이트부터 끝까지에서 노드 끝 관측 절을 뺀 것. 정규화하지 않은 바이트로 잰다. `heads`는
+    `evidence_span`의 것이다 — 이행은 옛 제목으로 잰 상태가 바꾼 뒤에도 같은지 본다."""
+    return sha256_bytes(_strip_obs(data, heads))
 
 
 def _bfs(starts: set[str], *adjs: dict[str, set[str]]) -> set[str]:

@@ -59,21 +59,23 @@ _HEADING_MARKS = re.compile(r"^ {0,3}#{1,6}(?:\s+|$)|\s+#+\s*$")   # 여는 표�
 _ATX = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*$")
 EVIDENCE = "근거"   # 관측 절의 참조 표지이자 이행 전 제목 `## 근거`
 OBSERVATION = "관측"
-# 관측 절을 여는 제목(단계, 이름) — `# 관측`과 이행 전의 `## 근거`(Mechanism §4-1 1항)
-SECTION_HEADS = {(1, OBSERVATION), (2, EVIDENCE)}
+# 관측 절을 여는 제목(단계, 이름) — `# 관측` 하나다(Mechanism §4-1 1항)
+SECTION_HEADS = frozenset({(1, OBSERVATION)})
+# 이행(`osk doctor --migrate`)만 읽는 제목 — v5.6 전의 `## 근거`도 관측 절을 연다(Mechanism §5 4항)
+MIGRATION_HEADS = SECTION_HEADS | {(2, EVIDENCE)}
 
 
-def evidence_span(text: str) -> tuple[int, int] | None:
-    """노드 끝의 관측 절(Mechanism §4-1 1항) — `# 관측`(이행 전 `## 근거`) 제목 행부터 본문
-    끝까지의 문자 범위. 그 뒤에 `#`·`##` 제목이 있으면 관측 절이 아니다. 노드 자신의 제목만 센다 —
-    코드 구획의 `#` 행과 인용·목록 안의 제목은 아니다."""
+def evidence_span(text: str, heads=SECTION_HEADS) -> tuple[int, int] | None:
+    """노드 끝의 관측 절(Mechanism §4-1 1항) — `# 관측` 제목 행부터 본문 끝까지의 문자 범위. 그 뒤에
+    `#`·`##` 제목이 있으면 관측 절이 아니다. 노드 자신의 제목만 센다 — 코드 구획의 `#` 행과 인용·목록
+    안의 제목은 아니다. `heads`는 절을 여는 제목이다 — 이행만 `MIGRATION_HEADS`를 준다."""
     last = None
     for off, line, content, code, _cont in contract.md_lines(text):
         top = not code and content == line.rstrip("\r").expandtabs(4)   # 컨테이너 밖의 행
         h = _ATX.match(content) if top else None
         if h and len(h.group(1)) <= 2:
             last = (off, len(h.group(1)), re.sub(r"(?:^|[ \t]+)#+$", "", h.group(2) or "").strip())
-    if not last or last[1:] not in SECTION_HEADS:
+    if not last or last[1:] not in heads:
         return None
     # 앞에 아무것도 없는 `# 관측`은 노드 `관측`의 제목 행이지 관측 절이 아니다 — 절로 읽으면 주장
     # 전체가 관련 상태에서 빠져 재검토가 전파되지 않는다(#310 리뷰).

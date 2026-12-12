@@ -209,7 +209,7 @@ _REVIEW_RULES = (
     "`- <round date> · `<coordinate>` — <what the round showed, about 50 characters>` (never "
     "legacy 3-column `지지|조건|반례`). The coordinate, written as code in backticks rather than "
     "a link, is what cite_round or read_cited returns (such as `42cf0fc0#1`, `42cf0fc0#41–42`, "
-    "or `42cf0fc0#12,45–47,88`). If the node already ends with `# 관측` (or pre-v5.6 `## 근거`), "
+    "or `42cf0fc0#12,45–47,88`). If the node already ends with `# 관측`, "
     "append there rather than opening a second section; put any node-specific reading on the "
     "same line. "
     "Use each Scope job's key plus a stable target suffix for distill.key. A key is bound to "
