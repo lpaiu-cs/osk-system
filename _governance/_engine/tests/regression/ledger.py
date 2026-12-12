@@ -671,9 +671,14 @@ def test_case_procedure():
         check("짧거나 없는 rid는 거부", not _w(cases.dismiss, VAULT, "ab")["ok"]
               and not _w(cases.dismiss, VAULT, "zzzzzzzz")["ok"])
 
-        # 각하 — 사건이 아니고, 같은 근거는 다시 상정되지 않는다
-        dz = cases.dismiss(VAULT, r3["rid"], "같은 주장이 아니다")
-        check("각하는 후보 대장에 dismiss를 잇는다", dz["ok"] and dz["dismissed"] == r3["rid"], dz)
+        # 각하 — 사건이 아니고, 같은 근거는 다시 상정되지 않는다. CLI는 확인을 묻지 않는다 — 에이전트도
+        # 실행한다(Mechanism §4 6항, 12-12 사용자)
+        dz = {}
+        with mock.patch.object(cli, "_emit", dz.update), \
+                mock.patch.object(cli, "_confirm", side_effect=AssertionError("확인을 묻지 않는다")) as ask:
+            cli.main(["case", "dismiss", r3["rid"], "--reason", "같은 주장이 아니다"])
+        check("osk case dismiss는 확인 없이 실행된다", ask.call_count == 0, dz)
+        check("각하는 후보 대장에 dismiss를 잇는다", dz.get("ok") and dz.get("dismissed") == r3["rid"], dz)
         again = write.record_candidate(VAULT, "duplication", ["regr-case-a", "regr-case-c"], "다시")
         check("각하된 근거는 재상정되지 않는다(헌법 12조 3항)", again["deduped"] and again["kind"] == "dismiss", again)
         check("각하된 후보는 입건하지 않는다", not _w(cases.docket, VAULT, r3["rid"])["ok"])

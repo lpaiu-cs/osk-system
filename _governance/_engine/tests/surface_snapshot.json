@@ -33,7 +33,7 @@
     "options": [],
     "commands": {
      "adjudicate": {
-      "help": "[사용자 전속] 사건 판결 — 기각·수정·존치를 당사자에 적용",
+      "help": "사건 판결 — 기각·수정·존치를 당사자에 적용",
       "options": [
        {
         "flags": [
@@ -68,7 +68,7 @@
       "commands": {}
      },
      "dismiss": {
-      "help": "[사용자 전속] 충돌 후보 각하",
+      "help": "충돌 후보 각하",
       "options": [
        {
         "flags": [
@@ -90,7 +90,7 @@
       "commands": {}
      },
      "docket": {
-      "help": "[사용자 전속] 충돌 후보 입건 — 사건번호·사건 기록·당사자 표지",
+      "help": "충돌 후보 입건 — 사건번호·사건 기록·당사자 표지",
       "options": [
        {
         "flags": [

@@ -72,7 +72,7 @@ Run `python -m osk.cli --help` to see all layers and subcommands.
   - `distill.sources` accepts either full `round_ref` paths or unambiguous short `cite_round` coordinates (e.g., `"3cb03a1b#1"`).
   - Write validation collects all contract, topology, observation-line, and distillation violations in a single response (`violations`) so callers can fix everything in one retry.
 - **Cite & session state:** `cite_round` (returns `round_ref`, `coordinate`, and a copy-ready `observation_line` for `# 관측`), `scope_memory`, `record_candidate`.
-  - `record_candidate` only raises a conflict candidate. Dismissing, docketing and adjudicating are the user's, through the terminal-only `osk case` command; when candidates are waiting, `overview` returns `case_candidates` and the session-start hook says so — relay it to the user.
+  - `record_candidate` only raises a conflict candidate. Dismissing, docketing and adjudicating go through the `osk case` command (`dismiss`, `docket`, `adjudicate`), which asks for no confirmation, so run it when the user asks; when candidates are waiting, `overview` returns `case_candidates` and the session-start hook says so — relay it to the user.
 
 ## 5. Troubleshooting
 

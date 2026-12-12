@@ -498,7 +498,7 @@ def _hook_sections(session: str, include) -> dict:
 
 
 def _case_candidates() -> dict:
-    """심의를 기다리는 충돌 후보의 수 — 처분은 사용자 전속이라 수만 싣는다(헌법 제12조 2항)."""
+    """심의를 기다리는 충돌 후보의 수(헌법 제12조 2항) — 처분은 CLI `osk case`가 한다."""
     try:
         n = cases.pending_count(_vault())
     except (OSError, ValueError):   # 격리: 대장 판독 실패는 조망을 막지 않는다 — 검증기가 대장을 따로 본다

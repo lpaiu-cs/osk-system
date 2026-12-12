@@ -553,7 +553,7 @@ bounded by `moves_seen` (section 4.2), as one chain:
 
 | Field | Value |
 |---|---|
-| `kind` | `candidate` (appended by `record_candidate`), or `dismiss` / `docket` (appended by the user's `osk case`) |
+| `kind` | `candidate` (appended by `record_candidate`), or `dismiss` / `docket` (appended by `osk case`) |
 | `basis` | `sha256:` of the UTF-8 string `v1\|<type>\|<id>@<file hash>,…`, one entry per party, sorted |
 | `basis_version` | `1` |
 | `type` | `contradiction`, `duplication`, `competition` or `delegation-overlap` |

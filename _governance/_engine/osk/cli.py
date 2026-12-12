@@ -509,19 +509,17 @@ def _check_cmd(vault: Vault, a) -> None:
 
 
 def _case_cmd(vault: Vault, a) -> None:
-    """사건부 (헌법 제12조) — 목록은 누구나, 각하·입건·판결은 사용자 전속이라 대화형 확인을 받는다."""
+    """사건부 (헌법 제12조) — 목록·각하·입건·판결. 실행을 사용자의 지시로 보아 확인을 묻지 않는다 —
+    에이전트도 실행한다(Mechanism §4 6항)."""
     from . import cases
     if a.case_cmd == "list":
         _emit(cases.listing(vault))
         return
     if a.case_cmd == "dismiss":
-        _confirm(f"충돌 후보 {a.rid}를 각하합니까? 사건이 되지 않고 같은 근거로는 다시 상정되지 않습니다. [y/N] ")
         act = lambda: cases.dismiss(vault, a.rid, a.reason)
     elif a.case_cmd == "docket":
-        _confirm(f"충돌 후보 {a.rid}를 입건합니까? 사건 기록을 만들고 당사자 노드에 conflicts 표지를 답니다. [y/N] ")
         act = lambda: cases.docket(vault, a.rid)
     else:
-        _confirm(f"{a.case_no}를 {a.verdict}(으)로 판결합니까? 판결은 판례로 남고 바꾸지 않습니다. [y/N] ")
         act = lambda: cases.adjudicate(vault, a.case_no, a.verdict, a.text)
     try:
         _emit(act())

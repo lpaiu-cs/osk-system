@@ -785,8 +785,7 @@ def _sync_notice(vault, host=None) -> tuple[str, str]:
 
 
 def _case_notice(vault) -> str:
-    """충돌 심의 요청(헌법 제12조 2항, 시행령 §8 2항의 판정 후보 채널) — 처분을 기다리는 후보가 있을 때만.
-    각하·입건·판결은 사용자 전속이라 에이전트는 전하기만 한다."""
+    """충돌 심의 요청(헌법 제12조 2항, 시행령 §8 2항의 판정 후보 채널) — 처분을 기다리는 후보가 있을 때만."""
     try:
         from osk import cases
         n = cases.pending_count(vault)
@@ -794,9 +793,8 @@ def _case_notice(vault) -> str:
         return f"[osk 사건부 판독 진단 — {type(exc).__name__}: {exc}; 본 작업은 계속한다.]"
     if not n:
         return ""
-    return (f"[osk 충돌 심의 요청 — 처분을 기다리는 충돌 후보 {n}건] 각하·입건·판결은 사용자 전속이다 — "
-            "사용자에게 한 줄로 전하고, 원하면 `osk case list`로 후보를 보인다. 처분 명령은 사용자가 "
-            "단말에서 직접 실행한다.")
+    return (f"[osk 충돌 심의 요청 — 처분을 기다리는 충돌 후보 {n}건] 사용자에게 한 줄로 전한다. 후보는 "
+            "`osk case list`로 보고, 각하·입건·판결은 `osk case dismiss|docket|adjudicate`로 한다.")
 
 
 def _moc_block(vault, scope: str | None, key: str):
