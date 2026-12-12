@@ -52,15 +52,6 @@ def _plan_move(vault: Vault, name: str, dest_dir: Path, dest_space: str, idx):
         n = contract.parse(path)
     except (OSError, ValueError) as e:
         raise WriteError(f"파손된 노드다 — 수동 확인이 먼저다: {name} ({e})")
-    # pin은 **군집 경로 또는 노드 id**를 대상으로 한다(Mechanism §6 1항 ·
-    # 시행령 §3 4항 "필요하면 개별 노드의 배치에도 붙일 수 있다"). 구판은
-    # 디렉토리만 대조해 노드 pin이 이동에서 조용히 무시됐다. 판독을 위로
-    # 옮겨 id를 손에 쥔 뒤 함께 본다.
-    if cluster_gate.pinned(vault, posix_rel(path.parent, vault.root) + "/",
-               posix_rel(dest_dir, vault.root) + "/", n.id):
-        raise WriteError(
-            "pin으로 고정됐거나 pin 판정이 미확정이다 — 자동 재배정에서 제외된다 "
-            "(시행령 §3 4항). 사용자 발의로만 옮긴다")
     return path, target, n
 
 
@@ -148,7 +139,7 @@ def _move_topology(vault: Vault, plans, stale, idx) -> list[str]:
 
 def move_node(vault: Vault, name: str, dest_space: str, *, _seen: dict | None = None) -> dict:
     """군집 재배정. 이동은 바이트 불변이라 CAS가 없다(경로는 상태, 동일성은
-    id). pin된 군집은 출발·도착 어느 쪽이든 거부한다(시행령 §3 4항)."""
+    id)."""
     r = move_nodes(vault, [name], dest_space, _seen=_seen)
     if not r["ok"]:
         return r
@@ -631,12 +622,6 @@ def move_cluster(vault: Vault, name: str, dest_parent: str | None = None,
         target_dir, case_only_dir, case_only_hub = _check_cluster_target(
             vault, src, hub_node, sdir, ddir, target_name, moving_parent, renaming, idx)
         inside = _cluster_inside(idx, sdir)
-        if cluster_gate.pinned(vault, posix_rel(sdir, vault.root), posix_rel(ddir, vault.root),
-                               *(idx.node(p).id for p, _k in inside),
-                               subtree=posix_rel(sdir, vault.root)):
-            raise WriteError(
-                "pin으로 고정됐거나 pin 판정이 미확정인 군집·노드가 있다 "
-                "— 사용자 발의로만 옮긴다 (시행령 §3 4항)")
         if renaming:
             return _execute_cluster_rename(
                 vault, idx, src, hub_node, sdir, ddir, target_dir, inside, moving_parent,
@@ -841,11 +826,7 @@ def _check_rename_source(vault: Vault, path: Path, n: contract.Node, idx) -> Non
              f"허브만 개명하면 군집 폴더명과 어긋난다.",
              "하위 군집·허브 개명은 `move_cluster(name=..., new_name=...)`를 이용하라 — "
              "폴더와 허브 파일·역참조를 함께 개명한다."])
-    if cluster_gate.pinned(vault, posix_rel(path.parent, vault.root) + "/", n.id):
-        raise WriteError(
-            "pin으로 고정됐거나 pin 판정이 미확정이다 — 개명할 수 없다 "
-            "(시행령 §3 4항). 사용자 발의로만 바꾼다")
-    extra = [k for k in n.meta if k not in contract.ORDER and k not in contract.PREDICATES]
+    extra =[k for k in n.meta if k not in contract.ORDER and k not in contract.PREDICATES]
     if extra:
         raise WriteError(
             f"계약 밖 필드가 있는 노드다 — 표면으로 개명할 수 없다: {extra}",
@@ -1402,7 +1383,7 @@ def rename_node(vault: Vault, old_title: str, new_title: str, *, _seen: dict | N
 
     - 개명된 당사자 노드의 `updated`는 갱신하되 재검토 후보로 만들지 않는다.
     - 역참조만 치환된 다른 노드의 `updated`는 건드리지 않고, 직전 완료 재검토 기록을 `이어받음` 승계한다.
-    - 허브·통치·pin·미완료 증류(당사자·역참조 전체)·보호경계 불일치·이름 충돌은 쓰기 전에 거부한다.
+    - 허브·통치·미완료 증류(당사자·역참조 전체)·보호경계 불일치·이름 충돌은 쓰기 전에 거부한다.
     - 파일 교체·역참조·승계 전체 계획을 저널에 선기록해 어느 단계에서 중단돼도 재시도로 수렴한다."""
     with mutation_lock(vault):
         idx = graph.Index(vault)

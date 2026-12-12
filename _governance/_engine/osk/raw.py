@@ -1,9 +1,12 @@
-"""osk.raw — 인용 기록(`_cited/`, `_raw/` 호환)의 라운드 append.
+"""osk.raw — 인용 기록(루트 `_cited/.records/`)의 라운드 append.
 
 구현 근거: 헌법 4조 3~4항(세션을 가진 scope의 `_cited/`·append-only),
 시행령 §2(세션당 정본 하나·보존 범위·라운드 제목), Mechanism §8 3항(라운드
-제목 문법과 숫자 H2 escape)·§9 4~5항(접두부 보존 append·물리 자리와 `_raw/` 읽기)·
+제목 문법과 숫자 H2 escape)·§9 4~5항(접두부 보존 append·물리 자리)·
 §9 9항(원본 턴 좌표를 담은 인용 라운드).
+
+엔진은 루트 `_cited/.records/`의 `.txt`만 읽고 쓴다. 옛 자리(`legacy_dirs`)와 `.md` 저장본의 기록은
+이관(`consolidate`, `osk doctor --migrate`)만 읽는다 — 다른 길은 그것을 알아보고 거부할 뿐이다.
 
 라운드 index는 **엔진 전속**이다. 호출자가 번호를 고르면 중복·역행이 계약
 위반으로 들어오는데(Mechanism §8 3항), 그것은 `[[경로#index]]` 라운드 참조의
@@ -90,40 +93,47 @@ CITED = placement.RECORD_DIRS[0]
 
 
 def legacy_dirs(vault: Vault):
-    """옛 자리 — scope 아래의 `_cited/`·`_raw/`와 Person의 `_cited/`(Mechanism §9 5항)."""
+    """옛 자리 — scope 아래의 `_cited/`·`_raw/`와 Person의 `_cited/`. 엔진은 여기의 기록을 읽지 않는다 —
+    이관(`consolidate`)과 옛 형식의 검사(`old_formats`), 쓰기의 거부만 본다(Mechanism §5 4항·§9 5항)."""
     for scope in scope_names(vault):
         for name in placement.RECORD_DIRS:
             yield vault.root / vault.scope / scope / name
     yield vault.root / vault.person / CITED
 
 
-def locate_record(vault: Vault, record: str, listing=naming.Listing) -> Path | None:
-    """같은 이름의 기록이 실재하는 자리 — 루트 `_cited/`가 먼저, 그 다음 옛 자리. 없으면 None.
-    이식성 기준으로 같은 이름은 같은 정본이다. `listing`은 `_record_pair`의 것이다."""
-    root = _record_file(vault, vault.root / CITED / f"{record}.md", listing)
-    if root.exists():
-        return root
+def legacy_record_files(vault: Vault) -> list[Path]:
+    """옛 형식으로 남은 인용 기록 파일 — 루트 `_cited/`의 `.md` 저장본과 옛 자리의 기록 전부. 이 순서가
+    이관이 같은 이름의 사본 가운데 옮길 것을 고르는 순서다(`consolidate`)."""
+    out = sorted((vault.root / CITED).glob("*.md"))
     for d in legacy_dirs(vault):
-        if not d.is_dir():
-            continue
-        p = _record_file(vault, d / f"{record}.md", listing)     # 구·신 저장본이 함께 있으면 여기서 거부된다
-        if p.exists():
-            return p
+        out += sorted({*d.glob("*.md"), *(d / ".records").glob("*.txt"), *(d / ".records").glob("*/record.txt")})
+    return out
+
+
+def locate_record(vault: Vault, record: str, listing=naming.Listing, *, legacy: bool = False) -> Path | None:
+    """같은 이름의 기록 — 루트 `_cited/.records/`의 저장본. 없으면 None. 이식성 기준으로 같은 이름은 같은
+    정본이다. `listing`은 `_record_pair`의 것이다. `legacy`는 이관과 쓰기의 거부만 준다 — 루트의 `.md`
+    저장본과 옛 자리의 기록도 같은 이름의 기록으로 찾는다(루트가 먼저)."""
+    store = _legacy_file if legacy else _record_file
+    root = store(vault, vault.root / CITED / f"{record}.md", listing)
+    if root.exists() or not legacy:
+        return root if root.exists() else None
+    for d in legacy_dirs(vault):
+        if d.is_dir() and (p := _legacy_file(vault, d / f"{record}.md", listing)).exists():
+            return p     # 구·신 저장본이 함께 있으면 `_legacy_file`이 거부한다
     return None
 
 
 def record_path(vault: Vault, scope: str | None, record: str) -> Path:
-    """기록의 정본 파일. 옛 자리에 같은 이름이 있으면 그 기록에 잇고(Mechanism §9 5항), 없으면
-    루트 `_cited/.records`다(헌법 4조 3항). `scope`는 호환 인자이며 자리를 정하지 않는다."""
-    return locate_record(vault, record) or _record_file(vault, vault.root / CITED / f"{record}.md")
-
-
-def is_person(vault: Vault, space: str | None) -> bool:
-    """Person Space의 인용 기록 자리를 가리키는 착지인가(`"00_Person"`). 옛 루트 이름(`= Person`·
-    `Person`)으로 적어도 이 vault의 Person 루트로 읽는다."""
-    from .layout import adapt_path
-    name = (space or "").strip().strip("/")
-    return bool(name) and "/" not in name and adapt_path(name, vault.space_roots) == vault.person
+    """기록의 정본 파일 — 루트 `_cited/.records/`의 `.txt`다(헌법 4조 3항). 같은 이름의 기록이 옛 자리나
+    `.md` 저장본으로만 남았으면 거부한다 — 루트에 새 기록을 열면 같은 이름의 두 기록이 생겨, 이미 쓴
+    좌표가 다른 라운드를 가리키게 된다(Mechanism §9 5항). `scope`는 호환 인자이며 자리를 정하지 않는다."""
+    p = _record_file(vault, vault.root / CITED / f"{record}.md")
+    if not p.exists() and (held := locate_record(vault, record, legacy=True)) is not None:
+        raise WriteError("옛 형식의 기록 — 쓰지 않았다",
+                         [f"같은 이름의 기록이 `{posix_rel(held, vault.root)}`에 있다. 엔진은 옛 자리와 `.md` "
+                          f"저장본을 읽지 않는다 — `osk doctor --migrate`로 루트 `{CITED}/.records/`에 옮긴 뒤 잇는다"])
+    return p
 
 
 def _record_pair(vault: Vault, path: Path | str, listing=naming.Listing) -> tuple[Path, Path]:
@@ -166,6 +176,12 @@ def _record_pair(vault: Vault, path: Path | str, listing=naming.Listing) -> tupl
 
 
 def _record_file(vault: Vault, path: Path | str, listing=naming.Listing) -> Path:
+    """기록 좌표의 경로 → 저장본(`.records/`의 `.txt`). 옛 `.md` 저장본은 읽지 않는다(`_legacy_file`)."""
+    return _record_pair(vault, path, listing)[1]
+
+
+def _legacy_file(vault: Vault, path: Path | str, listing=naming.Listing) -> Path:
+    """이관만 읽는 저장본 — `.md`가 있으면 그것, 없으면 `.txt`. 둘이 함께 있으면 정본을 고르지 않는다."""
     old, new = _record_pair(vault, path, listing)
     if old.exists() and new.exists():
         raise WriteError("raw 구·신 저장본이 함께 있다 — 덮어쓰거나 임의로 합치지 않았다")
@@ -173,7 +189,7 @@ def _record_file(vault: Vault, path: Path | str, listing=naming.Listing) -> Path
 
 
 def write_raw(vault: Vault, path: Path | str, text: str) -> tuple[Path, list[str]]:
-    """인용 기록(`_cited/`, 호환 `_raw/`)의 **단일 통로** (Mechanism §9 · 시행령 §2 3항).
+    """인용 기록(루트 `_cited/.records/`)의 **단일 통로** (Mechanism §9 · 시행령 §2 3항).
 
     필터를 우회하는 기록 쓰기 경로를 두지 않기 위해, 대화를 파일로 남기는
     코드는 장래에도 이 함수를 통과해야 한다 — 치환은 호출자 재량이 아니다.
@@ -184,10 +200,16 @@ def write_raw(vault: Vault, path: Path | str, text: str) -> tuple[Path, list[str
     p = resolve_in_root(vault, path)
     if p is None:
         raise ValueError(f"vault 밖 경로 — 인용 기록 거부: {path}")
-    if placement.space_of(vault, p)[0] != "raw":
+    kind = placement.space_of(vault, p)
+    if kind[0] != "raw":
         raise ValueError(f"인용 기록 구획(`_cited/`·`_raw/`) 밖 경로 — 이 통로로 기록할 수 없다: {p}")
-    if p != _record_pair(vault, p)[1] or p != _record_file(vault, p):
+    if kind != ("raw", None):
+        raise ValueError(f"옛 자리 — 인용 기록은 루트 `{CITED}/.records/`에만 쓴다: {p}")
+    old, new = _record_pair(vault, p)
+    if p != new:
         raise ValueError("raw 쓰기는 숨김 .records의 정본 .txt 경로에만 허용한다")
+    if old.exists():
+        raise ValueError(f"옛 `.md` 저장본이 있다 — `osk doctor --migrate`로 옮긴 뒤 잇는다: {old}")
     # 바이트로 쓴다 — 라운드 범위·상태 해시가 "정규화하지 않은 UTF-8 바이트"로
     # 정의돼 있으므로(Mechanism §8 3~4항), 텍스트 모드의 개행 변환이 끼면
     # Windows에서 쓴 기록만 해시가 달라진다.
@@ -221,46 +243,16 @@ def write_raw(vault: Vault, path: Path | str, text: str) -> tuple[Path, list[str
     return p, hits
 
 
-def _migrate_file(vault: Vault, path: Path) -> Path:
-    """Caller holds mutation_lock. Rename preserves bytes and survives retry."""
-    old, new = _record_pair(vault, path)
-    current = _record_file(vault, path)  # Detect conflicts even for a replay with no append.
-    if current == old and old.is_file():
-        digest = sha256_file(old)
-        new.parent.mkdir(parents=True, exist_ok=True)
-        old.rename(new)
-        if sha256_file(new) != digest:
-            raise WriteError("raw 이관 후 해시 불일치 — 성공으로 처리하지 않았다")
-    return new
-
-
-def migrate(vault: Vault, *, apply: bool = False) -> dict:
-    """Preview or move existing raw files. Nodes and raw content are never edited."""
-    with mutation_lock(vault):
-        plans = []
-        for scope in scope_names(vault):
-            directory = vault.root / vault.scope / scope / "_raw"
-            for path in sorted(directory.rglob("*")):
-                if path.is_file() and path.suffix.lower() == ".md":
-                    old, new = _record_pair(vault, path)
-                    _record_file(vault, path)  # Preflight every conflict before any rename.
-                    plans.append({"from": posix_rel(old, vault.root), "to": posix_rel(new, vault.root),
-                                  "hash": sha256_file(old), "bytes": old.stat().st_size})
-        if apply:
-            for plan in plans:
-                _migrate_file(vault, vault.root / plan["from"])
-        return {"ok": True, "applied": apply, "count": len(plans), "files": plans}
-
-
 CONSOLIDATE_RULE = "옛 자리의 인용 기록 → 루트 `_cited/.records/` (v5.2 — Mechanism §9 5항)"
 
 
 def consolidate(vault: Vault, *, apply: bool = False, expect: list | None = None) -> dict:
-    """옛 자리의 기록을 루트 `_cited/.records/`로 옮긴다 — Mechanism §9 5항의 자료 이관. 바이트와
-    라운드 번호를 보존하고, 옛 좌표는 같은 이름으로 계속 해석된다. 노드는 고치지 않는다.
+    """옛 자리의 기록과 `.md` 저장본을 루트 `_cited/.records/`의 `.txt`로 옮긴다 — Mechanism §9 5항의
+    자료 이관. 바이트와 라운드 번호를 보존하고, 옛 자리의 좌표는 같은 이름으로 계속 해석된다. 노드는
+    고치지 않는다.
 
     `.md`·`.txt` 저장본이 함께 있거나 같은 이름이 루트나 앞선 옛 자리에도 있으면 그 사본은 옮기지
-    않고 `conflicts`로 낸다 — 덮거나 합치지 않는다. 옮기는 사본은 `locate_record`가 지금 고르는
+    않고 `conflicts`로 낸다 — 덮거나 합치지 않는다. 옮기는 사본은 `locate_record(legacy=True)`가 고르는
     바로 그것이라(같은 순서로 훑는다) 이관 전후에 좌표가 가리키는 기록이 같다. `expect`는 확인받은
     `[[from, hash], …]`이며, 잠금 안에서 다시 세운 계획이 그와 다르면 아무것도 옮기지 않는다. 계획만
     세울 때는 잠그지 않는다 — `osk doctor`는 읽기만 하고 잠금 파일도 만들지 않는다. 옮길 때는 이행
@@ -268,24 +260,22 @@ def consolidate(vault: Vault, *, apply: bool = False, expect: list | None = None
     (Mechanism §5 1~3항)."""
     with (mutation_lock(vault) if apply else contextlib.nullcontext()):
         moves, conflicts, seen = [], [], {}
-        for d in legacy_dirs(vault):
-            for f in sorted({*d.glob("*.md"), *(d / ".records").glob("*.txt"),
-                             *(d / ".records").glob("*/record.txt")}):
-                try:
-                    src = _record_file(vault, f)
-                    name = _record_pair(vault, src)[0].stem
-                    dst = _record_file(vault, vault.root / CITED / f"{name}.md")
-                except WriteError as e:
-                    conflicts.append({"path": posix_rel(f, vault.root), "reason": e.args[0]})
-                    continue
-                key = naming.portable_name_key(name)
-                if dst.exists() or key in seen:
-                    other = posix_rel(dst, vault.root) if dst.exists() else seen[key]
-                    conflicts.append({"path": posix_rel(src, vault.root), "reason": f"같은 이름의 기록이 {other}에 있다"})
-                    continue
-                seen[key] = posix_rel(src, vault.root)
-                moves.append({"from": seen[key], "to": posix_rel(dst, vault.root),
-                              "hash": sha256_file(src), "bytes": src.stat().st_size})
+        for f in legacy_record_files(vault):
+            try:
+                src = _legacy_file(vault, f)
+                name = _record_pair(vault, src)[0].stem
+                dst = _record_file(vault, vault.root / CITED / f"{name}.md")
+            except WriteError as e:
+                conflicts.append({"path": posix_rel(f, vault.root), "reason": e.args[0]})
+                continue
+            key = naming.portable_name_key(name)
+            if dst.exists() or key in seen:
+                other = posix_rel(dst, vault.root) if dst.exists() else seen[key]
+                conflicts.append({"path": posix_rel(src, vault.root), "reason": f"같은 이름의 기록이 {other}에 있다"})
+                continue
+            seen[key] = posix_rel(src, vault.root)
+            moves.append({"from": seen[key], "to": posix_rel(dst, vault.root),
+                          "hash": sha256_file(src), "bytes": src.stat().st_size})
         if expect is not None and [[m["from"], m["hash"]] for m in moves] != expect:
             raise WriteError("확인받은 이관 계획과 지금의 계획이 다르다 — 옮기지 않았다")
         manifest = None
@@ -332,8 +322,8 @@ def consolidate(vault: Vault, *, apply: bool = False, expect: list | None = None
 
 
 def canonical_ref(vault: Vault, ref: str, records: "Records | None" = None) -> str:
-    """Compare old wiki coordinates and new plain coordinates by the same record.
-    `records`를 주면 기록 자리를 그 색인 위에서 한 번만 찾는다(`Records.canonical`)."""
+    """기록 좌표를 정본 표기로 접는다 — 위키링크·`.md`·옛 자리의 표기도 같은 이름의 기록이면 같은 값이다
+    (Mechanism §8 9항). `records`를 주면 기록 자리를 그 색인 위에서 한 번만 찾는다(`Records.canonical`)."""
     value = ref.strip()
     if value.startswith("[[") and value.endswith("]]"):
         value = value[2:-2].strip()
@@ -345,12 +335,25 @@ def canonical_ref(vault: Vault, ref: str, records: "Records | None" = None) -> s
     return posix_rel(physical, vault.root) + (sep + anchor if sep else "")
 
 
-def _canonical_file(vault: Vault, path: str, listing=naming.Listing) -> Path:
-    """기록 좌표의 경로 부분 → 그 기록의 정본 파일(없으면 새 저장본의 자리)."""
-    old, physical = _record_pair(vault, path, listing)
-    if not physical.exists() and not old.exists():
-        # 옛 자리의 좌표가 루트의 기록을(또는 그 반대를) 가리킨다 — 같은 이름은 같은 기록이다
-        found = locate_record(vault, old.stem, listing)
+def _at_root(vault: Vault, path: Path | str) -> Path | str:
+    """옛 자리의 표기 → 같은 이름의 루트 기록 자리(Mechanism §8 9항). 옛 것은 표기뿐이다 — 옛 자리에 남은
+    파일을 열지 않는다. 루트의 표기와 기록 구획 밖의 경로는 그대로 두어 `_record_pair`가 판정한다."""
+    p = resolve_in_root(vault, path)
+    kind = placement.space_of(vault, p) if p is not None else ("support",)
+    if kind[0] != "raw" or kind[1] is None:
+        return path
+    name = p.parent.name if p.name == "record.txt" and p.parent.parent.name == ".records" else (
+        p.stem if p.suffix.lower() in (".md", ".txt") else p.name)
+    return vault.root / CITED / f"{name}.md"
+
+
+def _canonical_file(vault: Vault, path: str, listing=naming.Listing, *, legacy: bool = False) -> Path:
+    """기록 좌표의 경로 부분 → 그 기록의 정본 파일(없으면 새 저장본의 자리). `legacy`는 `locate_record`의 것이다
+    — 그때만 옛 자리의 표기가 그 자리의 파일을 가리킨다."""
+    old, physical = _record_pair(vault, path if legacy else _at_root(vault, path), listing)
+    if not physical.exists() and not (legacy and old.exists()):
+        # 옛 자리의 표기가 루트의 기록을 가리킨다 — 같은 이름은 같은 기록이다(Mechanism §8 9항)
+        found = locate_record(vault, old.stem, listing, legacy=legacy)
         if found is not None:
             physical = found
     return physical
@@ -402,18 +405,9 @@ UUID_RE = re.compile(r"^[0-9a-fA-F-]{36}$")
 
 
 def all_record_files(vault: Vault) -> list[Path]:
-    """루트 `_cited/`와 옛 자리의 모든 인용 기록 파일(정렬, 중복 제거)."""
-    found, seen = [], set()
-    for d in (vault.root / CITED, *legacy_dirs(vault)):
-        if not d.is_dir():
-            continue
-        for f in sorted({*d.glob("*.md"), *(d / ".records").glob("*.txt"),
-                         *(d / ".records").glob("*/record.txt")}):
-            key = f.resolve()
-            if key not in seen:
-                seen.add(key)
-                found.append(f)
-    return found
+    """루트 `_cited/.records/`의 모든 인용 기록 파일(정렬)."""
+    d = vault.root / CITED / ".records"
+    return sorted({*d.glob("*.txt"), *d.glob("*/record.txt")})
 
 
 def find_cited_by_turn(vault: Vault, harness: str, turn: str,
@@ -529,15 +523,15 @@ def storage_error(path: str, text: str) -> str | None:
 
 
 def storage_violations(vault: Vault) -> list[str]:
+    """루트 `_cited/.records/`의 기록이 어긴 저장 경계. 옛 자리와 `.md` 저장본은 옛 형식의 검사가 따로
+    알린다(`old_formats`) — 엔진이 읽지 않는 것을 열어 보지 않는다."""
     errors = []
-    dirs = [d for name in placement.RECORD_DIRS for d in (vault.root / vault.scope).glob(f"*/{name}")]
-    for directory in sorted(d for d in (*dirs, vault.root / vault.person / CITED, vault.root / CITED) if d.is_dir()):
-        for p in directory.rglob("*"):
-            if p.is_file() and p.suffix.lower() in {".md", ".txt"}:
-                rel = posix_rel(p, vault.root)
-                error = storage_error(rel, read_exact(p))
-                if error:
-                    errors.append(f"{rel}: {error}")
+    for p in sorted((vault.root / CITED / ".records").rglob("*")):
+        if p.is_file() and p.suffix.lower() == ".txt":
+            rel = posix_rel(p, vault.root)
+            error = storage_error(rel, read_exact(p))
+            if error:
+                errors.append(f"{rel}: {error}")
     return errors
 
 
@@ -569,8 +563,7 @@ def round_block(index: int, user: str, agent: str, *, dialogue_id: str | None = 
 
 
 # scope 열거·space 표기 판정은 `graph`가 한 벌로 소유한다(`wm`도 같은 것을 쓴다).
-scope_names, _space_list, scope_of_space = (
-    placement.scope_names, placement.space_list, placement.scope_of_space)
+scope_names, scope_of_space = placement.scope_names, placement.scope_of_space
 
 def _reuse_cited(vault: Vault, p: Path, cited: dict) -> tuple[dict | None, str | None]:
     """같은 턴(또는 Claude 포크 사본의 같은 UUID+user_sha256)의 기존 인용 라운드를 찾는다(#442)."""
@@ -605,9 +598,8 @@ def append_rounds(vault: Vault, session: str | None, record: str, pairs: list,
     건다(Mechanism §6-2 3항). index는 배치 안에서도 엔진이 이어 매긴다.
 
     기록의 자리는 루트 `_cited/`다(헌법 4조 3항) — 착지도 결속도 필요 없다. 같은
-    이름의 기록이 옛 자리(scope 아래 `_cited/`·`_raw/`, Person `_cited/`)에 있으면
-    그 기록에 잇는다(Mechanism §9 5항). `space`·`bind`는 호환 인자이며 자리를
-    정하지 않는다."""
+    이름의 기록이 옛 자리나 `.md` 저장본으로만 남았으면 쓰지 않는다(`record_path`).
+    `space`·`bind`는 호환 인자이며 자리를 정하지 않는다."""
     if cited is not None and len(pairs) != 1:
         raise ValueError("a citation appends exactly one round")
     if not pairs:
@@ -647,8 +639,7 @@ def append_rounds(vault: Vault, session: str | None, record: str, pairs: list,
             prior += "\n"
         # 되돌아온 경로를 쓴다 — 통로가 봉쇄·해소한 그 경로가 실제로 기록된
         # 자리이고, `ROOT`도 해소된 값이라 둘의 상대 계산이 어긋나지 않는다.
-        written, hits = write_raw(vault,
-            _migrate_file(vault, p), prior + ("\n" if prior else "") + "\n".join(blocks))
+        written, hits = write_raw(vault, p, prior + ("\n" if prior else "") + "\n".join(blocks))
 
         rel = posix_rel(written, vault.root)
         # `round_ref`를 그대로 돌려준다 — 이 값이 곧 `derived-from`의 비노드
@@ -697,10 +688,11 @@ def parse_ref(ref: str) -> tuple[str, int | None]:
     return path.strip(), int(idx)
 
 
-def raw_file(vault: Vault, path: str, listing=naming.Listing) -> Path:
-    """`_raw/` 안의 실재 파일로 해소한다. 봉쇄는 쓰기와 **같은 규율**이다 —
+def raw_file(vault: Vault, path: str, listing=naming.Listing, *, legacy: bool = False) -> Path:
+    """기록 좌표의 경로를 실재 파일로 해소한다. 봉쇄는 쓰기와 **같은 규율**이다 —
     읽기라고 느슨하게 두면 `[[../../어딘가]]`가 vault 밖을 읽는 창이 된다.
-    `listing`은 `_record_pair`의 것이다 — 같은 경로를 여러 번 찾는 읽기는 `Records.raw_file`을 쓴다."""
+    `listing`은 `_record_pair`의 것이다 — 같은 경로를 여러 번 찾는 읽기는 `Records.raw_file`을 쓴다.
+    `legacy`는 이관만 준다(`locate_record`)."""
     p = resolve_in_root(vault, path)
     if p is None:
         raise WriteError("vault 밖 경로 — 읽지 않았다", [f"경로: {path}"])
@@ -708,10 +700,10 @@ def raw_file(vault: Vault, path: str, listing=naming.Listing) -> Path:
         raise WriteError(
             "인용 기록 구획(`_cited/`·`_raw/`) 밖 경로 — 이 도구로 읽지 않는다",
             [f"`{path}`는 세션 기록이 아니다. 노드는 `read_node`로 읽는다"])
-    p = _record_file(vault, p, listing)
+    p = _legacy_file(vault, p, listing) if legacy else _record_file(vault, _at_root(vault, p), listing)
     if not p.is_file():
-        # 옛 자리의 좌표로 루트의 기록을, 또는 그 반대를 가리킨 경우 — 같은 이름은 같은 기록이다
-        found = locate_record(vault, _record_pair(vault, p, listing)[0].stem, listing)
+        # 이식성 기준으로 같은 이름의 기록 — 이관은 옛 자리의 표기로 루트의 기록도 찾는다
+        found = locate_record(vault, _record_pair(vault, p, listing)[0].stem, listing, legacy=legacy)
         if found is None:
             raise WriteError("없는 기록", [f"그런 세션 기록이 없다: {path}"])
         return found
@@ -843,20 +835,19 @@ class Records:
     좌표의 기록 자리(`canonical`·`raw_file`)도 이 색인 위에서 경로마다 한 번만 찾는다. 별칭
     판정(`_record_pair`)은 디렉터리를 통째로 읽어야 하므로, 좌표마다 새로 찾으면 근거 줄 수 ×
     기록 수만큼 항목을 훑는다. 그래서 이것은 **읽기 하나의 스냅숏**이다 — 들고 있는 동안
-    쓴 기록은 보이지 않을 수 있으니, 쓰기를 사이에 두고 이어 쓰지 않는다."""
+    쓴 기록은 보이지 않을 수 있으니, 쓰기를 사이에 두고 이어 쓰지 않는다.
 
-    def __init__(self, vault: Vault):
-        self.vault = vault
+    색인은 루트 `_cited/.records/`의 기록이다. `legacy`는 이관(`osk doctor --migrate`)만 준다 — 옛
+    자리와 `.md` 저장본의 기록도 같은 이름으로 싣고 그 자리로 해소한다(`locate_record`)."""
+
+    def __init__(self, vault: Vault, *, legacy: bool = False):
+        self.vault, self.legacy = vault, legacy
         self._listings: dict[Path, naming.Listing] = {}
         self._canonical: dict[str, Path] = {}
         self._raw_files: dict[str, Path] = {}
         self._spaces: dict[str, tuple] = {}
-        self.names: set[str] = set()
-        for d in (vault.root / CITED, *legacy_dirs(vault)):
-            if d.is_dir():
-                for f in (*d.glob("*.md"), *(d / ".records").glob("*.txt"),
-                          *(d / ".records").glob("*/record.txt")):
-                    self.names.add(f.parent.name if f.name == "record.txt" else f.stem)
+        self.names: set[str] = {record_name(f) for f in (*all_record_files(vault),
+                                                         *(legacy_record_files(vault) if legacy else ()))}
         self.hexes: dict[str, list[str]] = {}
         for name in self.names:
             m = HASHED.match(name)
@@ -876,13 +867,13 @@ class Records:
     def canonical(self, path: str) -> Path:
         """기록 좌표의 경로 부분 → 정본 파일(`canonical_ref`의 기록 자리)."""
         if path not in self._canonical:
-            self._canonical[path] = _canonical_file(self.vault, path, self.listing)
+            self._canonical[path] = _canonical_file(self.vault, path, self.listing, legacy=self.legacy)
         return self._canonical[path]
 
     def raw_file(self, path: str) -> Path:
         """`raw_file`과 같은 해소 — 같은 경로는 한 번만 찾는다."""
         if path not in self._raw_files:
-            self._raw_files[path] = raw_file(self.vault, path, self.listing)
+            self._raw_files[path] = raw_file(self.vault, path, self.listing, legacy=self.legacy)
         return self._raw_files[path]
 
     def space(self, path: str) -> tuple:
@@ -924,7 +915,7 @@ class Records:
                     raise WriteError("없는 기록" if not names else "모호한 좌표",
                                            [f"`{record}`에 맞는 기록 {len(names)}개"
                                             + (f": {names[:3]}" if names else "")])
-                found = locate_record(self.vault, names[0], self.listing)
+                found = locate_record(self.vault, names[0], self.listing, legacy=self.legacy)
                 if found is None:
                     raise WriteError("없는 기록", [f"`{record}`"])
                 self._files[record] = found
@@ -1078,27 +1069,11 @@ def read_round(vault: Vault, ref: str, max_chars: int = 20000, view: str = "full
                            max_chars, view, query, sides, records)
 
 
-def list_records(vault: Vault, space: str | None = None) -> dict:
-    """세션 기록 목록 — 좌표를 모를 때 여기서 시작한다. `space`가 없으면 루트 `_cited/`(새
-    기록의 자리)이고, scope나 Person을 주면 그 옛 자리의 기록이다."""
-    if not space:
-        scope, dirs = CITED, [vault.root / CITED]
-    elif is_person(vault, space):
-        scope, dirs = vault.person, [vault.root / vault.person / CITED]
-    else:
-        scope = scope_of_space(vault, space)
-        if not scope or scope not in scope_names(vault):
-            raise WriteError(
-                "없는 scope", [f"`{space}`는 scope가 아니다. 가능한 space: "
-                              f"{_space_list(vault)}"])
-        dirs = [vault.root / vault.scope / scope / name for name in placement.RECORD_DIRS]
+def list_records(vault: Vault) -> dict:
+    """세션 기록 목록 — 좌표를 모를 때 여기서 시작한다. 루트 `_cited/.records/`의 기록이다."""
     out = []
-    files = sorted({f for d in dirs
-                    for f in (*d.glob("*.md"), *(d / ".records").glob("*.txt"),
-                              *(d / ".records").glob("*/record.txt"))})
-    for candidate in files:
-        f = _record_file(vault, candidate)
+    for f in all_record_files(vault):
         text = read_exact(f)
-        out.append({"record": _record_pair(vault, f)[0].stem, "path": posix_rel(f, vault.root),
+        out.append({"record": record_name(f), "path": posix_rel(f, vault.root),
                     "rounds": len(rounds(text)), "chars": len(text)})
-    return {"ok": True, "scope": scope, "records": out}
+    return {"ok": True, "scope": CITED, "records": out}

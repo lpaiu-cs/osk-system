@@ -9,7 +9,7 @@
 | Document | Role |
 |---|---|
 | [`_governance/Constitution.md`](../_governance/Constitution.md) | Core principles: user ownership, Spaces, nodes, reference topology, evidence, delegation, protected regions, conflict cases, and amendment rules |
-| [`_governance/Bylaws.md`](../_governance/Bylaws.md) | Operational contracts: required frontmatter fields, `# 관측` observation lines, cluster/hub hierarchy, pin records, and failure-as-hold rules |
+| [`_governance/Bylaws.md`](../_governance/Bylaws.md) | Operational contracts: required frontmatter fields, `# 관측` observation lines, cluster/hub hierarchy, and failure-as-hold rules |
 | [`_governance/Mechanism.md`](../_governance/Mechanism.md) | Mechanical specs: file naming, IDs, KST timestamps, append-only ledgers, the 13 MCP tools, link syntax, recheck propagation, and secret filtering |
 | [`_governance/Workbench-Contract.md`](../_governance/Workbench-Contract.md) | Operational Workbench scope (`_ledger/`, `_scope_memory/`, `transit/`), kept separate from citable long-term knowledge |
 
@@ -34,10 +34,11 @@
    - Search covers all knowledge Spaces (excluding `_governance/` and `Workbench/transit/`), ranking BM25 relevance multiplied by bounded recency, dependency centrality `D(v)`, and session scope locality (plus opt-in local `bge-m3` semantic RRF).
    - Editing an upstream source marks downstream `derived-from` dependents as **recheck candidates** (`rechecks`), surfaced in `overview` and closed via `update_node(rechecked=...)`.
 5. **Protected regions & human-only authority.**
-   - Agents can only call the 13 MCP tools declared in `Mechanism.md §6-2`. They can **never** call `protect`, `unprotect`, `approve`, `revert`, or edit approval/pin/root ledgers.
+   - Agents can only call the 13 MCP tools declared in `Mechanism.md §6-2`. They can **never** call `protect`, `unprotect`, `approve`, `revert`, or edit approval/root ledgers or the preserved signature/pin records.
    - Agent edits inside a user-protected knowledge cluster (such as `00_Domain/Principles/`) immediately apply to the working copy as a pending **changeset**, which remains pending until the user runs `approve` or `revert` in an interactive terminal.
    - `_governance/` is explicitly rejected on the MCP write surface (`cluster_gate.reject_governance`); governing documents and engine files update only through canonical release updates (`python -m osk.update`).
 6. **Fail-closed, hold-and-report.**
    - Broken Markdown files, ambiguous duplicate names/IDs, stale running engines, and unreadable scans are never silently guessed around — writes refuse with explicit violations, and reads/validators isolate and report them.
 7. **Conflict adjudication (`record_candidate` & cases).**
    - When an agent detects contradiction, duplication, competition, or delegation overlap between nodes, it records a candidate via `record_candidate` for human review rather than silently overwriting the other claim.
+   - Candidates are disposed of with the `osk case` command, which asks for no confirmation — an agent acting on the user's instruction runs it too: `dismiss` (no case, the same basis is never raised again), `docket` (case number, case file, `conflicts` markers on the parties), and `adjudicate` with one of three verdicts — dismissed and revised remove the markers, coexistence swaps them for mutual links between the parties. Pending candidates surface in the session-start notice and `overview`'s `case_candidates`.

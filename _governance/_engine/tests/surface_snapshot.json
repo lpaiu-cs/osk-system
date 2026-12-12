@@ -28,6 +28,88 @@
     ],
     "commands": {}
    },
+   "case": {
+    "help": "사건부 — 충돌 후보의 각하·입건과 판결 (헌법 제12조)",
+    "options": [],
+    "commands": {
+     "adjudicate": {
+      "help": "사건 판결 — 기각·수정·존치를 당사자에 적용",
+      "options": [
+       {
+        "flags": [
+         "case_no"
+        ],
+        "action": "_StoreAction",
+        "required": true,
+        "help": "CASE-<연도>-<일련>"
+       },
+       {
+        "flags": [
+         "verdict"
+        ],
+        "action": "_StoreAction",
+        "required": true,
+        "choices": [
+         "기각",
+         "수정",
+         "존치"
+        ]
+       },
+       {
+        "flags": [
+         "--text"
+        ],
+        "action": "_StoreAction",
+        "required": false,
+        "default": "",
+        "help": "판결문 — 수정 판결은 무엇을 고쳤는지 적는다"
+       }
+      ],
+      "commands": {}
+     },
+     "dismiss": {
+      "help": "충돌 후보 각하",
+      "options": [
+       {
+        "flags": [
+         "rid"
+        ],
+        "action": "_StoreAction",
+        "required": true,
+        "help": "후보의 rid 또는 그 유일한 앞부분"
+       },
+       {
+        "flags": [
+         "--reason"
+        ],
+        "action": "_StoreAction",
+        "required": false,
+        "default": ""
+       }
+      ],
+      "commands": {}
+     },
+     "docket": {
+      "help": "충돌 후보 입건 — 사건번호·사건 기록·당사자 표지",
+      "options": [
+       {
+        "flags": [
+         "rid"
+        ],
+        "action": "_StoreAction",
+        "required": true,
+        "help": "후보의 rid 또는 그 유일한 앞부분"
+       }
+      ],
+      "commands": {}
+     },
+     "list": {
+      "help": "심의를 기다리는 충돌 후보와 열린 사건",
+      "options": [],
+      "commands": {}
+     }
+    }
+   },
    "check": {
     "help": "권한 사전 검사",
     "options": [
@@ -123,28 +205,6 @@
      }
     ],
     "commands": {}
-   },
-   "evidence": {
-    "help": "근거 절 (헌법 제8조 6항)",
-    "options": [],
-    "commands": {
-     "migrate": {
-      "help": "비노드 derived-from을 근거 절의 지지 줄로 옮기는 이행 계획 (v5.4)",
-      "options": [
-       {
-        "flags": [
-         "--apply"
-        ],
-        "action": "_StoreTrueAction",
-        "nargs": 0,
-        "required": false,
-        "default": false,
-        "help": "계획대로 옮기고 이행 기록을 남긴다"
-       }
-      ],
-      "commands": {}
-     }
-    }
    },
    "fork": {
     "help": "구독 fork 준비 점검 (읽기 전용)",
@@ -652,28 +712,6 @@
      }
     ],
     "commands": {}
-   },
-   "raw": {
-    "help": "`_raw/` 기록의 숨김 저장 이관",
-    "options": [],
-    "commands": {
-     "migrate": {
-      "help": "기존 Markdown 원료의 숨김 .txt 이관 계획",
-      "options": [
-       {
-        "flags": [
-         "--apply"
-        ],
-        "action": "_StoreTrueAction",
-        "nargs": 0,
-        "required": false,
-        "default": false,
-        "help": "계획을 적용; 생략하면 읽기 전용"
-       }
-      ],
-      "commands": {}
-     }
-    }
    },
    "rechecks": {
     "help": "근거 재검토 후보 전체 (시행령 §7 2항)",
@@ -1297,17 +1335,11 @@
    }
   },
   "read_cited": {
-   "description": "인용 회상(ref=단건, conversation+through=검토 범위, node=노드 출처·cursor): ref=경로#N·관측 좌표(번호 없으면 목차)·원본 턴 native:…(previous=앞 턴).\n무인자=기록 목록(space=옛 scope). 기본 review(선별 ≤6000자, query=AND 검색), full=포렌식. 생략≠무가치. 전량 이어읽기 금지. hash=원본 출처.",
+   "description": "인용 회상(ref=단건, conversation+through=검토 범위, node=노드 출처·cursor): ref=경로#N·관측 좌표(번호 없으면 목차)·원본 턴 native:…(previous=앞 턴).\n무인자=기록 목록. 기본 review(선별 ≤6000자, query=AND 검색), full=포렌식. 생략≠무가치. 전량 이어읽기 금지. hash=원본 출처.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
      "ref": {
-      "type": [
-       "string",
-       "null"
-      ]
-     },
-     "space": {
       "type": [
        "string",
        "null"

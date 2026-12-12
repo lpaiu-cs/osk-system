@@ -27,6 +27,36 @@ device.
   files again. Before you start the daemon, run `git pull` to take the ignore
   rule (`.osk/.gitignore`) first, or update the engine first.
 
+## From v6.2 to v6.3
+
+- **Pin is retired (#455). Governance documents changed.** Bylaws §3 paragraphs 1, 4 and 5,
+  Mechanism §1 3, §6, §6-2 2–3 and §9-4 3, and Workbench contract 2.3. To fix a cluster, protect
+  it with the CLI's `protect` command: changes inside it stay a pending changeset until you
+  approve them, and `move_cluster` does not move or rename its root. Moves and renames no longer
+  read `_ledger/pins.jsonl`, so a pin left there, or a damaged file, no longer blocks
+  `move_nodes`, `move_cluster`, `rename_node` or `osk rename`. The file stays as a preserved
+  record that nothing appends to. If you pinned a cluster, protect it instead. Approve the change
+  to the governance region when you apply the update.
+- **The engine no longer reads old formats (#455). Run `osk doctor --migrate` first.** The three
+  formats are records in old locations or stored as `.md` (v5.2), the `## 근거` observation heading
+  (v5.6), and non-node targets in `derived-from` (v5.4). Search, rechecks, writes and citation now
+  read only root `_cited/.records/*.txt`, `# 관측` and observation lines. Only `osk doctor --migrate`
+  still reads the old formats and converts them, and the validator's new `옛 형식` check fails for
+  each one left. A vault that already ran the v5.2, v5.4 and v5.6 migrations has nothing to do. If
+  `osk doctor --vault` lists pending migrations, run `osk doctor --migrate` (plan, then confirm) on
+  v6.2 before you update, or right after. Coordinates written with an old path still resolve by
+  record name to the root record. `osk raw migrate`, `osk evidence migrate` and `read_cited`'s
+  `space` argument are gone; `doctor --migrate` covers them. Governance: Bylaws §2 7, Mechanism
+  §4-1 1, §5 4, §6-1 4, §8 2, §8 9 and §9 5.
+- **Conflict cases can now be disposed of (#455).** The new `osk case` command lists
+  waiting conflict candidates and open cases, and lets you dismiss or docket a candidate and
+  adjudicate a case (dismissed, revised or coexistence). It asks for no confirmation, so an
+  agent can run it for you. Docketing writes the case file and the
+  parties' `conflicts` markers; adjudication applies the verdict to them. When candidates wait,
+  the session-start hook says so and `overview` returns `case_candidates`. Case markers inside a
+  protected region now show in its changeset like any other change. Governance: Bylaws §6 4 and
+  §9 4, Mechanism §4 1, 6 and 7.
+
 ## From v6.1 to v6.2
 
 v6.2.0 adds opt-in local semantic search (`osk search-index`, #413), an adaptive session-start knowledge map (MOC) with derived hub link previews in `read_node` and write-time hub summary hygiene (#437), engine-aligned observation dates, citations for user-less turns, fork-copy deduplication, routine worker metrics, and dedicated node rename (`rename_node`, #442), leaner growth ledger records (#319), Claude fork tool containment auditing (#323), Antigravity background conversation review via `agy` CLI (#436), clearer distillation-free summary review guidance (#406), MCP surface/engine ergonomics improvements (#451), and semi-automatic hub link cleanup with `move_cluster` sub-cluster/hub rename (#452). Governance documents changed (`Mechanism §6-2 para 7` adding `rename_node` as the 13th MCP tool, `Mechanism §8 para 8` specifying local semantic index hybrid ranking and the `0.42` similarity floor, `Mechanism §9-3 para 1` covering isolated fresh-session background reviews, and `Bylaws §1 para 4` documenting the `updated` exception for backlink rewrites and departure-hub standalone list auto-removal); approve the governance region update when applying the release.

@@ -41,10 +41,12 @@ class Violation(NamedTuple):
     key: str
 
 
-def scan(text: str, *, compat: bool = False) -> list[tuple[str, re.Match | None]]:
-    """노드 끝 관측 절의 빈 줄이 아닌 줄마다 (줄, 매치 또는 None). 기본은 현행 공식 3칸(`LINE`),
-    `compat=True`는 신형 2칸·구형 3칸 읽기 호환(`PARSE_LINE`)이다."""
-    span = rechecks.evidence_span(text)
+def scan(text: str, heads=rechecks.SECTION_HEADS, *, compat: bool = False) -> list[tuple[str, re.Match | None]]:
+    """노드 끝 관측 절의 빈 줄이 아닌 줄마다 (줄, 매치 또는 None). 빈 줄 밖의 모든 줄이 근거 줄이다 —
+    하위 목록·문단·다른 표지도 형식 위반이다(시행령 §1 5항). 기본은 현행 공식 3칸(`LINE`), `compat=True`는
+    신형 2칸·구형 3칸 읽기 호환(`PARSE_LINE`)이다. `heads`는 절을 여는 제목이다(`rechecks.evidence_span`)
+    — 이행만 옛 제목을 준다."""
+    span = rechecks.evidence_span(text, heads)
     if span is None:
         return []
     rx = PARSE_LINE if compat else LINE
@@ -56,9 +58,9 @@ def scan(text: str, *, compat: bool = False) -> list[tuple[str, re.Match | None]
     return out
 
 
-def lines(text: str) -> list[re.Match]:
+def lines(text: str, heads=rechecks.SECTION_HEADS) -> list[re.Match]:
     """노드 끝 관측 절에서 현행 공식 형식이 맞는 줄(시행령 §1 5항)."""
-    return [m for _, m in scan(text) if m]
+    return [m for _, m in scan(text, heads) if m]
 
 
 def parse_lines(text: str) -> list[re.Match]:
@@ -71,9 +73,9 @@ def malformed(text: str) -> list[str]:
     return [line for line, m in scan(text) if m is None]
 
 
-def coordinates(text: str) -> list[str]:
+def coordinates(text: str, heads=rechecks.SECTION_HEADS) -> list[str]:
     """관측 절 줄의 좌표(현행 공식 형식)."""
-    return [m[2] for m in lines(text)]
+    return [m[2] for m in lines(text, heads)]
 
 
 def parse_coordinates(text: str) -> list[str]:
@@ -81,13 +83,13 @@ def parse_coordinates(text: str) -> list[str]:
     return [m[2] for m in parse_lines(text)]
 
 
-def cited_rounds(vault: Vault, text: str, records: raw.Records | None = None, *,
-                 compat: bool = False) -> set[str]:
+def cited_rounds(vault: Vault, text: str, records: raw.Records | None = None,
+                 heads=rechecks.SECTION_HEADS, *, compat: bool = False) -> set[str]:
     """근거 절의 줄이 가리키는 인용 라운드 — `raw.canonical_ref` 꼴. 해석되는 좌표만 담는다 —
     범위·복수 목록은 기록에 다 있을 때만 펴므로 펴는 수가 기록의 라운드 수를 넘지 않는다."""
     records = records or raw.Records(vault)
     out = set()
-    coords = parse_coordinates(text) if compat else coordinates(text)
+    coords = parse_coordinates(text) if compat else coordinates(text, heads)
     for coord in coords:
         if kind(coord) != "round" or check(vault, coord, records=records) is not None:
             continue
@@ -162,28 +164,29 @@ def check(vault: Vault, coord: str, idx: "graph.Index | None" = None, records: r
     return None
 
 
-def _stray_heads(text: str, span: tuple[int, int] | None) -> list[int]:
-    """관측 절이 아닌 자리의 절 제목 — 노드 끝 절의 앞에 남은 옛 `## 근거`도 그렇다(그 줄들은 관측이
-    아니게 된다). 본문 맨 앞의 `# 관측`은 노드 제목이다(`rechecks.evidence_span`) — 세지 않는다."""
+def _stray_heads(text: str, span: tuple[int, int] | None, heads=rechecks.SECTION_HEADS) -> list[int]:
+    """관측 절이 아닌 자리의 절 제목(`heads`) — 그 아래 줄들은 관측이 아니게 된다. 본문 맨 앞의
+    `# 관측`은 노드 제목이다(`rechecks.evidence_span`) — 세지 않는다."""
+    pats = [(n, re.compile(r"^ {0,3}" + "#" * n + r"[ \t]+" + title + r"[ \t#]*$")) for n, title in heads]
     return [o for o, line, c, code, _ in contract.md_lines(text)
             if not code and c == line.rstrip("\r").expandtabs(4) and (span is None or o != span[0])
-            and (re.match(r"^ {0,3}#[ \t]+" + rechecks.OBSERVATION + r"[ \t#]*$", c) and text[:o].strip()
-                 or re.match(r"^ {0,3}##[ \t]+" + rechecks.EVIDENCE + r"[ \t#]*$", c))]
+            and any(p.match(c) and (n > 1 or text[:o].strip()) for n, p in pats)]
 
 
 def violations(vault: Vault, text: str, idx: "graph.Index | None" = None, records: raw.Records | None = None,
-               external: "roots.Roots | None" = None) -> list[Violation]:
+               external: "roots.Roots | None" = None, heads=rechecks.SECTION_HEADS) -> list[Violation]:
     """본문의 관측 절이 어기는 것(Mechanism §6-1 4항) — 절의 자리, 줄의 꼴, 좌표의 해석, 날짜. 검증기와
-    쓰기 검사와 수리가 이 판정 하나를 쓴다: 판정이 갈리면 쓰기가 받은 것을 검증기가 실패로 센다."""
-    span = rechecks.evidence_span(text)
+    쓰기 검사와 수리가 이 판정 하나를 쓴다: 판정이 갈리면 쓰기가 받은 것을 검증기가 실패로 센다.
+    `heads`는 절을 여는 제목이다(`scan`) — 이행만 옛 제목을 준다."""
+    span = rechecks.evidence_span(text, heads)
     # 잘못 놓인 절마다 하나다. 노드당 하나로 줄이면 이미 그런 절이 있는 노드에 하나를 더하는 쓰기가 새 위반으로
     # 보이지 않는다 — 끝의 관측 절 뒤에 절을 붙여 그 절까지 근거에서 빼는 쓰기가 그렇다. 정체는 제목 행이다.
     out = [Violation("section", NOT_AT_END, NOT_AT_END + ": " + text[o:].split("\n", 1)[0].strip())
-           for o in _stray_heads(text, span)]
+           for o in _stray_heads(text, span, heads)]
     if span is None:
         return out
     records = records or raw.Records(vault)
-    for line, m in scan(text):
+    for line, m in scan(text, heads):
         if not m:
             out.append(Violation("form", f"형식이 다른 관측 줄: {line[:60]}", line))
             continue
@@ -192,25 +195,6 @@ def violations(vault: Vault, text: str, idx: "graph.Index | None" = None, record
             out.append(Violation("node" if problem.startswith(NODE_LINE) else "reference", problem, problem))
         elif late := check_date(vault, m.group(1), m.group(2), records):
             out.append(Violation("date", late, late))
-    return out
-
-
-def leftovers(derived, idx: "graph.Index | None" = None) -> list[str]:
-    """`derived-from`에 남은 비노드 대상(Mechanism §8 2항) — 인용 기록·URL·외부 루트의 파일,
-    그리고 색인이 비노드로 해석하는 경로."""
-    refs = derived if isinstance(derived, list) else [] if derived in (None, "") else [derived]
-    out = []
-    for ref in refs:
-        s = str(ref).strip()
-        if s.startswith("[[") and s.endswith("]]"):
-            s = s[2:-2]
-        s = s.split("|", 1)[0].strip()
-        name = s.split("#", 1)[0].strip()
-        if placement.is_record_ref(s) or kind(s) in ("url", "external"):
-            out.append(str(ref))
-        # 노드 제목은 열어 보지 않는다 — 경로이거나 비노드 이름일 때만 해석한다
-        elif idx is not None and ("/" in name or name in idx.nonnode) and idx.resolve(name)[0] == "nonnode":
-            out.append(str(ref))
     return out
 
 

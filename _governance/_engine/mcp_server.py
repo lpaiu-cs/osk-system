@@ -3,11 +3,11 @@
 이 표면은 프로세스 경계다 — 클라이언트는 여기 선언된 도구만 호출할 수 있으므로,
 무엇을 선언하는지가 곧 그 클라이언트의 능력이다.
 
-**권위 비노출**: 보호영역 권위(`protect`·`unprotect`·`approve`·`revert`)와
-pin 기록은 노출하지 않는다. 지정·해제·승인·반려의 발의는 대화형 단말
+**권위 비노출**: 보호영역 권위(`protect`·`unprotect`·`approve`·`revert`)는
+노출하지 않는다. 지정·해제·승인·반려의 발의는 대화형 단말
 전속이다(헌법 10조 1~2항). 쓰기 도구는 전부 `osk.write`의 단일 통로를 거치며,
-그 통로는 승인 기록부와 pin 기록에 쓰지 않는다 — 검증기의 표면 세그먼트가 이
-사실을 AST로 강제한다.
+그 통로는 승인 기록부와 보존 기록(서명·pin)에 쓰지 않는다 — 검증기의 표면
+세그먼트가 이 사실을 AST로 강제한다.
 
 표면을 통한 쓰기는 보호영역 안에서도 평소처럼 작업본에 반영될 뿐이며,
 승인본과의 차이는 변경집합으로 남는다. 그것을 승인본으로 만드는 것은 사용자의
@@ -31,8 +31,8 @@ from mcp.server.fastmcp import FastMCP  # noqa: E402
 # 모듈 전역의 `search`를 재결속하면 `search.Searcher`가 죽는다(7차 치명).
 # 서버가 뜬 뒤에 디스크에서 새로 읽는 엔진 모듈이 늘면 안 된다 — 도는 프로세스는 뜬 시각의 코드를
 # 쥔다(`osk.epoch`). 그래서 쓰는 모듈은 함수 안이 아니라 여기서 읽는다. 구조 시험의 `late_loads`가 지킨다.
-from osk import (contract, distillation, epoch, graph, health_check, organization, prose, provenance_query, raw,  # noqa: E402
-                 rechecks, update_check, validate, write, cluster_gate, node_checks, node_moves, nodefile,
+from osk import (cases, contract, distillation, epoch, graph, health_check, organization, prose, provenance_query,  # noqa: E402
+                 raw, rechecks, update_check, validate, write, cluster_gate, node_checks, node_moves, nodefile,
                  conversation_cite, placement)
 from osk.harness import runs as hook_runs  # noqa: E402
 # 도구명이 모듈명을 가린다 — search와 같은 이유로 별칭 import.
@@ -417,20 +417,20 @@ def _is_single_cited_ref(ref: str | None) -> bool:
     return raw.parse_ref(s)[1] is not None
 
 
-def _read_cited_node(node: str | None, cursor: str | None, ref: str | None, space: str | None,
+def _read_cited_node(node: str | None, cursor: str | None, ref: str | None,
                      conversation: str | None, through: str | None, query: str | None,
                      max_chars: int) -> dict:
     if not (isinstance(node, str) and node.strip()):
         return {"ok": False, "violations": ["cursor는 node와 함께 지정하라"]}
-    if any(v is not None for v in (ref, space, conversation, through, query)):
+    if any(v is not None for v in (ref, conversation, through, query)):
         return {"ok": False, "violations": [
-            "노드 출처 조회(node)는 ref·space·conversation·through·query와 함께 지정할 수 없다(max_chars·cursor 선택)"]}
+            "노드 출처 조회(node)는 ref·conversation·through·query와 함께 지정할 수 없다(max_chars·cursor 선택)"]}
     return _guard(provenance_query.node_sources, _vault(), node, max_chars, cursor)
 
 
 def _read_cited_range(conversation: str | None, through: str | None, ref: str | None,
-                      space: str | None, view: str, query: str | None, max_chars: int) -> dict:
-    if not (through and conversation) or ref or space:
+                      view: str, query: str | None, max_chars: int) -> dict:
+    if not (through and conversation) or ref:
         return {"ok": False, "violations": [
             "단건 회상은 ref만(through 제외), 검토 범위 회상은 conversation과 through만(ref 제외, view=review, query·max_chars 선택) 지정하라"]}
     if view != "review":
@@ -439,35 +439,34 @@ def _read_cited_range(conversation: str | None, through: str | None, ref: str | 
     return _guard(conversation_cite.read_review, _vault(), conversation, through, query, max_chars)
 
 
-def _read_cited_ref(ref_clean: str | None, space: str | None, max_chars: int,
-                    view: str, query: str | None) -> dict:
+def _read_cited_ref(ref_clean: str | None, max_chars: int, view: str, query: str | None) -> dict:
     if ref_clean and raw.is_native(ref_clean):
         return _guard(lambda: {"ok": True, **conversation_cite.read_turns(_vault(), [ref_clean], max_chars, view, query)["turns"][0]})
     if ref_clean:
         return _guard(raw.read_round, _vault(), ref_clean, max_chars, view, query)
-    return _guard(raw.list_records, _vault(), space)
+    return _guard(raw.list_records, _vault())
 
 
 @mcp.tool()
-def read_cited(ref: str | None = None, space: str | None = None,
+def read_cited(ref: str | None = None,
                max_chars: Annotated[int, Field(ge=200, le=100000)] = 6000,
                view: Literal["review", "full"] | None = "review", query: str | None = None,
                conversation: str | None = None, through: str | None = None,
                node: str | None = None, cursor: str | None = None,
                session: SkipJsonSchema[str | None] = None) -> dict:
     """인용 회상(ref=단건, conversation+through=검토 범위, node=노드 출처·cursor): ref=경로#N·관측 좌표(번호 없으면 목차)·원본 턴 native:…(previous=앞 턴).
-    무인자=기록 목록(space=옛 scope). 기본 review(선별 ≤6000자, query=AND 검색), full=포렌식. 생략≠무가치. 전량 이어읽기 금지. hash=원본 출처."""
+    무인자=기록 목록. 기본 review(선별 ≤6000자, query=AND 검색), full=포렌식. 생략≠무가치. 전량 이어읽기 금지. hash=원본 출처."""
     if node is not None or cursor is not None:
-        return _read_cited_node(node, cursor, ref, space, conversation, through, query, max_chars)
+        return _read_cited_node(node, cursor, ref, conversation, through, query, max_chars)
     view = "review" if view is None else view
     ref_clean = ref.strip() if isinstance(ref, str) else ref
-    ignored = (["through"] if through is not None and conversation is None and space is None
+    ignored = (["through"] if through is not None and conversation is None
                and _is_single_cited_ref(ref_clean) else [])
     if ignored:
         through = None
     if through is not None or conversation is not None:
-        return _read_cited_range(conversation, through, ref_clean, space, view, query, max_chars)
-    res = _read_cited_ref(ref_clean, space, max_chars, view, query)
+        return _read_cited_range(conversation, through, ref_clean, view, query, max_chars)
+    res = _read_cited_ref(ref_clean, max_chars, view, query)
     if ignored and isinstance(res, dict):
         res["ignored"] = ignored
     return res
@@ -498,6 +497,15 @@ def _hook_sections(session: str, include) -> dict:
     return out
 
 
+def _case_candidates() -> dict:
+    """심의를 기다리는 충돌 후보의 수(헌법 제12조 2항) — 처분은 CLI `osk case`가 한다."""
+    try:
+        n = cases.pending_count(_vault())
+    except (OSError, ValueError):   # 격리: 대장 판독 실패는 조망을 막지 않는다 — 검증기가 대장을 따로 본다
+        return {}
+    return {"case_candidates": n} if n else {}
+
+
 @mcp.tool()
 def overview(session: str | None = None, include: list[HookSection] | None = None) -> dict:
     """구조 조망. 첫 쓰기 전 1회(단순 조회는 search부터). clusters=허브 군집 경로(create_node.space),
@@ -510,6 +518,7 @@ def overview(session: str | None = None, include: list[HookSection] | None = Non
         "broken": sorted(getattr(idx, "broken", None) or {}),
         "nodes": len(idx.nodes),
         **_engine_state(),
+        **_case_candidates(),
     }
     try:
         # 재검토 요약은 노드 전수를 다시 읽는다 — 색인과 같은 지문에 묶어 그 색인에 접는다(#194).

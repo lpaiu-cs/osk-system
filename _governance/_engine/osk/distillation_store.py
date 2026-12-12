@@ -330,11 +330,11 @@ def resolve_source(vault: Vault, ref: str, idx, records: raw.Records | None = No
             "id": node.id, "name": p.stem}
 
 
-def cited_sources(vault: Vault, node, idx, *, legacy: bool = True,
+def cited_sources(vault: Vault, node, idx, *, legacy: bool = False,
                   records: raw.Records | None = None) -> set[str]:
     """노드가 다는 출처 — `derived-from`의 노드와 근거 절 줄이 가리키는 인용 라운드(헌법 제8조
-    5·6항). `legacy`면 이행 전 `derived-from`에 남은 인용 라운드도 센다 — 그때 적힌 영수증이
-    그대로 확인된다. 새 증류는 줄만 받는다."""
+    5·6항). `derived-from`에 남은 인용 라운드는 옛 형식이라 세지 않는다. `legacy`는 v1 작업의
+    영수증만 준다 — 그 작업은 인용 라운드를 `derived-from`에 위키 표기로 다는 것으로 끝났다."""
     out = evidence.cited_rounds(vault, node.body, records)
     for ref in contract.stored_edges(node.meta.get("derived-from")):
         try:
@@ -374,11 +374,12 @@ def node_claude_keys(vault: Vault, node, records: raw.Records) -> set[tuple[str,
 
 
 def sources_cited_in_node(vault: Vault, sources: list[dict], node, idx,
-                          records: raw.Records | None = None) -> bool:
+                          records: raw.Records | None = None, *, legacy: bool = False) -> bool:
     """`sources` 전부가 `node`에 인용돼 있는가 — 정확한 기록 좌표가 기본이며, 포크 중복 이행으로
-    다른 기록의 같은 Claude `(UUID, user_sha256)` 줄로 합쳐진 경우에도 동일 턴으로 인정한다(#442)."""
+    다른 기록의 같은 Claude `(UUID, user_sha256)` 줄로 합쳐진 경우에도 동일 턴으로 인정한다(#442).
+    `legacy`는 `cited_sources`의 것이다."""
     recs = raw.Records(vault) if records is None else records
-    kept = cited_sources(vault, node, idx, records=recs)
+    kept = cited_sources(vault, node, idx, legacy=legacy, records=recs)
     missing = [s for s in sources if raw.canonical_ref(vault, s["ref"], recs) not in kept]
     if not missing:
         return True

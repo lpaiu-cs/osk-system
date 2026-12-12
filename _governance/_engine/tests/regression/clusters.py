@@ -487,7 +487,7 @@ def test_move_topology_refused():
         "regr-mt6": node_text("260925-rgmt-0006", body="경로형 [[00_Scope/W1/regr-mt7]]"),
         "regr-mt7": node_text("260925-rgmt-0007", body="대상"),
         "regr-mt8": node_text("260925-rgmt-0008",
-                              body="원료에서\n\n## 근거\n\n- 2026-09-25 · `c38d8ef2#1` · 지지 — 관측"),
+                              body="원료에서\n\n# 관측\n\n- 2026-09-25 · `c38d8ef2#1` · 지지 — 관측"),
     }
     try:
         for d in (mt, mx, md):

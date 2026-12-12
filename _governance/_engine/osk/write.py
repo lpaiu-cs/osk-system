@@ -1,8 +1,7 @@
 """osk.write — 노드 쓰기의 **단일 통로**.
 
 구현 근거: Mechanism §6-2 3항(표면은 계약 검증의 강제 지점), 시행령 §1(노드
-계약)·§3 4항(pin 대조)·§11(실패는 보류·보고), 헌법 8조(참조 위상)·12조
-2항(충돌 후보 기록).
+계약)·§11(실패는 보류·보고), 헌법 8조(참조 위상)·12조 2항(충돌 후보 기록).
 
 MCP 도구와 CLI가 **같은 이 통로**를 쓴다 — 쓰기 경로가 둘로 갈라지면 한쪽만
 계약을 지키게 된다.
@@ -11,7 +10,7 @@ MCP 도구와 CLI가 **같은 이 통로**를 쓴다 — 쓰기 경로가 둘로
 신설 관문은 `cluster_gate`, 쓰기 전 검사는 `node_checks`, 이동은 `node_moves`다. 여기에는
 생성·갱신·충돌 후보 기록이 남는다. 표면 검사(`validate.SURFACE_MODULES`)는 이 모두를 본다.
 
-이 모듈은 승인 기록부와 pin 기록에 **결코 쓰지 않는다**(Mechanism §6-2 2항).
+이 모듈은 승인 기록부와 보존 기록(서명·pin)에 **결코 쓰지 않는다**(Mechanism §6-2 2항·§3 9항·§6).
 보호영역의 승인·반려는 사용자 전속(대화형 단말)이며, 표면 쓰기는 언제나
 작업본에 반영될 뿐이다(§6-2 8항) — 검증기의 표면 세그먼트가 이를 AST로
 강제한다.
@@ -65,7 +64,7 @@ def create_node(vault: Vault, title: str, summary: str, body: str, drafter: str,
 
 
 def _append_hub_link(body: str, title: str) -> str:
-    """허브 본문에 하위 링크를 더한다. 끝부분에 `# 관측`(또는 `## 근거`) 절이 있으면 그 앞에
+    """허브 본문에 하위 링크를 더한다. 끝부분에 `# 관측` 절이 있으면 그 앞에
     넣어 관측 줄 형식 검사에 걸리지 않게 한다(#424)."""
     span = rechecks.evidence_span(body)
     link = f"- [[{title}]]"
@@ -494,7 +493,7 @@ def _as_links(vault: Vault, pred: str, targets, *, legacy_raw: bool = False) -> 
         s = str(t).strip()
         if (not legacy_raw and pred == "derived-from" and placement.is_record_ref(s)
                 and not re.match(r"^(?:\[\[\s*)?https?://", s)):
-            out.append(raw.canonical_ref(vault, s))
+            out.append(s)       # 이행 전에 남은 비노드 대상 — 고쳐 적지 않는다(`osk doctor --migrate`가 옮긴다)
         elif s.startswith("[[") or (pred == "derived-from" and re.match(ID_RE, s)):
             out.append(s)
         else:
@@ -933,11 +932,14 @@ def record_candidate(vault: Vault, type: str, nodes: list[str], reason: str = ""
                 " 충돌은 성립하지 않는다")
         basis = _basis(type, parties)
         recs = ledger_read(vault.candidates)
-        for r in recs:
-            if r.get("basis") == basis and r.get("basis_version") == 1:
-                return {"ok": True, "deduped": True, "rid": r.get("rid"),
-                        "kind": r.get("kind"), "basis": basis,
-                        "note": "같은 근거의 기록이 이미 있다 (헌법 12조 2·3항)"}
+        same = [r for r in recs if r.get("basis") == basis and r.get("basis_version") == 1]
+        if same:
+            # 처분(각하·입건)이 있으면 그것을 알린다 — 후보만 알리면 각하된 근거를 다시 묻게 된다
+            r = next((x for x in same if x.get("kind") in ("dismiss", "docket")), same[0])
+            return {"ok": True, "deduped": True, "rid": r.get("rid"),
+                    "kind": r.get("kind"), "basis": basis,
+                    **({"case_no": r["case_no"]} if r.get("case_no") else {}),
+                    "note": "같은 근거의 기록이 이미 있다 (헌법 12조 2·3항)"}
         rec = ledger_append(vault.candidates, {
             "kind": "candidate", "basis": basis, "basis_version": 1,
             "type": type, "nodes": [i for i, _ in parties], "reason": reason})

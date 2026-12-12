@@ -213,7 +213,7 @@ def _child():
                         journal = D._job_path(VAULT, self.key).read_bytes()
                         job = D._load(VAULT, self.key)
                         self.assertEqual(job["target"]["hash"], core.sha256_bytes(reserved[0]))
-                        raw.migrate(VAULT, apply=True)
+                        raw.consolidate(VAULT, apply=True)
                         evidence = source.read_bytes()
                         source.write_bytes(evidence.replace(b"observed evidence", b"changed evidence"))
                         failed = D._execute(VAULT, operation, self.spec, request)
@@ -238,7 +238,7 @@ def _child():
             def test_new_raw_journal_retries_with_its_evidence_line(self):
                 record = raw.append_rounds(VAULT, self.name, self.name + "-raw", [{"user": "q", "agent": "a"}], "00_Scope/W1")
                 self.spec["sources"] = [record["round_refs"][0]]
-                self.args["body"] += ("\n\n## 근거\n\n- 2026-10-31 · `"
+                self.args["body"] += ("\n\n# 관측\n\n- 2026-10-31 · `"
                                       + raw.coordinate(VAULT, record["path"], 1) + "` · 지지 — q")
                 atomic = nodefile.write_file
                 target = VAULT.root / "00_Scope/W1" / (self.args["title"] + ".md")
@@ -467,7 +467,7 @@ def _child():
                 self.spec["sources"] = [record["round_refs"][0]]
                 line = "- 2026-10-31 · `{}` · 지지 — first observation"
                 first, second = (raw.coordinate(VAULT, record["path"], n) for n in (1, 2))
-                self.args["body"] += "\n\n## 근거\n\n" + line.format(first)
+                self.args["body"] += "\n\n# 관측\n\n" + line.format(first)
                 out = self.create()
                 self.assertEqual(out["distillation"]["status"], "complete")
                 node = contract.parse(VAULT.root / out["path"])

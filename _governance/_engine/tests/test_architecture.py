@@ -34,7 +34,7 @@ KERNEL, MODEL, STORE, SERVICE, SURFACE = range(5)
 LAYERS = {
     KERNEL: ["osk", "osk._portalock", "osk.epoch", "osk.layout", "osk.vault", "osk.core", "osk.errors"],
     MODEL: ["osk.contract", "osk.naming", "osk.prose", "osk.secrets", "osk.raw_view"],
-    STORE: ["osk.placement", "osk.graph", "osk.topology", "osk.search_vectors", "osk.search_lexical", "osk.nodefile", "osk.cluster_gate", "osk.raw", "osk.evidence", "osk.roots", "osk.workspaces", "osk.signatures", "osk.routing",
+    STORE: ["osk.placement", "osk.graph", "osk.topology", "osk.search_vectors", "osk.search_lexical", "osk.nodefile", "osk.cluster_gate", "osk.raw", "osk.evidence", "osk.old_formats", "osk.roots", "osk.workspaces", "osk.signatures", "osk.routing",
             "osk.region_tree", "osk.approvals", "osk.approval_acts", "osk.scope_memory", "osk.evictions", "osk.rechecks", "osk.transcripts",
             "osk.distillation_store", "osk.provenance",
             "osk.conversation_state", "osk.growth_ledger", "osk.worker_process", "osk.worker_preflight",
@@ -42,7 +42,7 @@ LAYERS = {
             "osk.update_state", "osk.update_source", "osk.update_txn",
             "osk.native_cli", "osk.harness", "osk.harness.base", "osk.harness.runs", "osk.harness.claude",
             "osk.harness.codex", "osk.harness.kiro", "osk.harness.antigravity"],
-    SERVICE: ["osk.write", "osk.node_checks", "osk.hub_wiring", "osk.node_moves", "osk.search", "osk.authority", "osk.organization", "osk.distillation", "osk.provenance_query",
+    SERVICE: ["osk.write", "osk.node_checks", "osk.hub_wiring", "osk.node_moves", "osk.cases", "osk.search", "osk.authority", "osk.organization", "osk.distillation", "osk.provenance_query",
               "osk.validate", "osk.conversation_capture", "osk.conversation_review", "osk.conversation_cite",
               "osk.integration", "osk.growth_plan", "osk.growth_reviews", "osk.growth", "osk.growth_daily", "osk.growth_status",
               "osk.response_growth", "osk.update_plan", "osk.daemon_control", "osk.update", "osk.update_health", "osk.release", "osk.publish", "osk.update_check",

@@ -12,7 +12,7 @@ import os
 import re
 from pathlib import Path
 
-from . import (approvals, cluster_gate, contract, distillation, distillation_store, nodefile, placement, rechecks)
+from . import (approvals, contract, distillation, distillation_store, nodefile, placement, rechecks)
 from .core import posix_rel, resolve_in_root, sha256_bytes, sha256_file
 from .vault import Vault
 
@@ -203,8 +203,6 @@ def _auto_edit_skip_reason(vault: Vault, hub: Path, dest: Path,
         touched_regs.update(approvals.containing_regions(vault, old_rel))
     if touched_regs - hub_regs:
         return "protected_boundary"
-    if cluster_gate.pinned(vault, posix_rel(hub.parent, vault.root) + "/", node.id):
-        return "pinned"
     if distillation.pending_for_nodes(vault, {node.id}, idx):
         return "pending_distillation"
     return None

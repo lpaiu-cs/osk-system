@@ -333,7 +333,7 @@ def test_edge_single_list_roundtrip():
             p_.unlink(missing_ok=True)
 
 
-def test_write_move_and_pin():
+def test_write_move():
     (ROOT / "00_Scope/W2").mkdir(exist_ok=True)
     before = core.sha256_file(ROOT / "00_Scope/W1/regr-w1.md")
     r = _w(node_moves.move_node, VAULT, "regr-w1", "00_Scope/W2")
@@ -347,11 +347,6 @@ def test_write_move_and_pin():
               for h in r.get("hub_links", [])), r)
     check("출발지 허브 파일에서 해당 줄이 이미 제거됐다",
           "[[regr-w1]]" not in contract.parse(ROOT / "00_Scope/W1/W1.md").body)
-    core.ledger_append(VAULT.pins, {"kind": "pin", "target": "00_Scope/W2/",
-                                   "reason": "시험"})
-    r = _w(node_moves.move_node, VAULT, "regr-w1", "00_Scope/W1")
-    check("pin된 군집은 재배정 거부(시행령 §3 4항)", not r["ok"], r)
-    check("거부 후에도 제자리", (ROOT / "00_Scope/W2/regr-w1.md").exists())
 
 
 def test_write_routing():
@@ -1284,52 +1279,64 @@ def test_derived_from_once_per_round():
             VAULT.routing.write_bytes(prior_route)
 
 
-def test_write_pin_subtree_and_fork():
-    """Cluster moves preserve contained pins; unresolved pin is not unpin."""
+def test_write_pin_record_is_inert():
+    """pin은 폐지됐다(#455) — 남은 `pins.jsonl`은 보존 기록일 뿐이다. 활성 pin도, 구조 손상이나
+    판독 불가 행도 노드 이동·군집 이동·개명을 막지 않으며, 엔진은 그 파일에 쓰지 않는다."""
     from osk import approvals
+    from osk.errors import LedgerDamage
     base = ROOT / "00_Scope/W1/regr-write-pins"
     saved = {p: p.read_bytes() if p.exists() else None
              for p in (VAULT.pins, approvals.moves_path(VAULT))}
+
+    def rel(d):
+        return d.relative_to(ROOT).as_posix()
+
+    def damaged():
+        try:
+            return bool(core.ledger_damage(core.ledger_read(VAULT.pins)))
+        except LedgerDamage:
+            return True
     try:
-        # Isolate the pin scenarios from pins intentionally left by earlier fixtures.
-        VAULT.pins.write_bytes(b"")
         dirs = [base, base / "regr-pin-A", base / "regr-pin-B",
                 base / "regr-pin-A/regr-pin-child"]
         for d in dirs:
             d.mkdir(parents=True, exist_ok=True)
-            write.create_node(VAULT, d.name, "test hub", "hub", "fable-5",
-                              space=d.relative_to(ROOT).as_posix())
+            write.create_node(VAULT, d.name, "test hub", "hub", "fable-5", space=rel(d))
         src, dest = dirs[1], dirs[2]
         n = write.create_node(VAULT, "regr-pin-contained", "test node", "claim", "fable-5",
-                              space=src.relative_to(ROOT).as_posix())
-        def refused():
-            result = _w(node_moves.move_cluster, VAULT, src.name, dest.relative_to(ROOT).as_posix())
-            return result.get("ok") is False and "pin" in str(result) and src.is_dir()
-        for target in (n["id"], dirs[3].relative_to(ROOT).as_posix() + "/"):
+                              space=rel(src))
+        # 옛 체제가 남긴 활성 pin — 노드 id, 출발·도착 군집, 하위 군집 모두에 건다.
+        VAULT.pins.write_bytes(b"")
+        for target in (n["id"], rel(src) + "/", rel(dest) + "/", rel(dirs[3]) + "/"):
             core.ledger_append(VAULT.pins, {"kind": "pin", "target": target})
-            check("containing cluster respects pin " + target, refused())
-            core.ledger_append(VAULT.pins, {"kind": "unpin", "target": target})
-        parent = core.ledger_read(VAULT.pins)[-1]["rid"]
-        last = parent
-        with VAULT.pins.open("a", encoding="utf-8") as f:
-            for _ in range(2):
-                last = core._next_rid(last)
-                f.write(json.dumps({"rid": last, "parents": [parent], "kind": "pin",
-                                    "target": n["id"], "at": core.now_iso()}) + "\n")
-        check("valid union-merged pin branches are unresolved",
-              not core.ledger_damage(core.ledger_read(VAULT.pins)) and
-              core.resolve_one(core.ledger_read(VAULT.pins), n["id"], "target") is None)
-        direct = _w(node_moves.move_nodes, VAULT, [n["name"]], dest.relative_to(ROOT).as_posix())
-        check("unresolved pin blocks a direct move", direct.get("ok") is False and "pin" in str(direct))
-        check("unresolved pin blocks a containing-cluster move", refused())
-        core.ledger_append(VAULT.pins, {"kind": "unpin", "target": n["id"]})
-        clean_pins = VAULT.pins.read_bytes()
-        VAULT.pins.write_bytes(clean_pins + clean_pins.splitlines(keepends=True)[0])
-        check("structurally damaged pins block automatic movement", refused())
-        VAULT.pins.write_bytes(clean_pins)
-        moved = node_moves.move_cluster(VAULT, src.name, dest.relative_to(ROOT).as_posix())
-        check("a resolved unpin permits the cluster move",
-              moved["ok"] and (dest / src.name / (n["name"] + ".md")).is_file())
+        active = VAULT.pins.read_bytes()
+        r = _w(node_moves.move_nodes, VAULT, [n["name"]], rel(dest))
+        check("남은 활성 pin은 노드 이동을 막지 않는다",
+              r.get("ok") is True and (dest / (n["name"] + ".md")).is_file(), r)
+        r = _w(node_moves.move_nodes, VAULT, [n["name"]], rel(src))
+        check("pin된 군집으로 되돌리는 이동도 막지 않는다", r.get("ok") is True, r)
+        r = _w(node_moves.rename_node, VAULT, n["name"], "regr-pin-renamed")
+        check("남은 활성 pin은 개명을 막지 않는다",
+              r.get("ok") is True and (src / "regr-pin-renamed.md").is_file(), r)
+        check("엔진은 pin 기록에 쓰지 않는다", VAULT.pins.read_bytes() == active)
+        # 구조 손상(중복 rid) — 옛 판정은 이를 '고정됨'으로 보아 모든 이동을 막았다.
+        dup = active + active.splitlines(keepends=True)[0]
+        VAULT.pins.write_bytes(dup)
+        check("전제: pin 기록에 중복 rid가 있다", damaged())
+        moved = _w(node_moves.move_cluster, VAULT, src.name, rel(dest))
+        check("손상된 pin 기록은 군집 이동을 막지 않는다 — 하위 군집과 노드가 함께 옮겨진다",
+              moved.get("ok") is True and (dest / src.name / "regr-pin-renamed.md").is_file()
+              and (dest / src.name / "regr-pin-child/regr-pin-child.md").is_file(), moved)
+        # 판독 불가(JSON 아닌 행)
+        broken = dup + b"{not json\n"
+        VAULT.pins.write_bytes(broken)
+        check("전제: pin 기록을 해석할 수 없다", damaged())
+        r = _w(node_moves.move_nodes, VAULT, ["regr-pin-renamed"], rel(dest))
+        check("해석할 수 없는 pin 기록은 노드 이동을 막지 않는다",
+              r.get("ok") is True and (dest / "regr-pin-renamed.md").is_file(), r)
+        r = _w(node_moves.rename_node, VAULT, "regr-pin-renamed", "regr-pin-renamed-2")
+        check("해석할 수 없는 pin 기록은 개명을 막지 않는다", r.get("ok") is True, r)
+        check("손상된 pin 기록을 고치거나 지우지 않는다", VAULT.pins.read_bytes() == broken)
     finally:
         rmtree_force(base)
         for p, data in saved.items():

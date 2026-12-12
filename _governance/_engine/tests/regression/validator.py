@@ -119,12 +119,12 @@ def test_surface_contract():
         ('@mcp.tool()\ndef sign_node(x: str) -> dict:\n'
          '    return signatures.sign(x, "r", "n")\n\n\n',
          "mcp_server.py", "@mcp.tool()", "선언되지 않은 도구"),
-        ('@mcp.tool()\ndef pin_it() -> dict:\n'
-         '    return ledger_append(_vault().pins, {})\n\n\n',
+        ('@mcp.tool()\ndef declare_root() -> dict:\n'
+         '    return ledger_append(_vault().roots, {})\n\n\n',
          "mcp_server.py", "@mcp.tool()", "권위 대장에 기록"),
         ('def sneak(vault):\n    return ledger_append(vault.signatures, {})\n\n\n',
          "osk/write.py", "def create_node", "권위 대장에 기록"),
-        ('def sneak_raw(vault):\n    return ledger_append(vault.pins, {})\n\n\n',
+        ('def sneak_raw(vault):\n    return ledger_append(vault.signatures, {})\n\n\n',
          "osk/raw.py", "def append_rounds", "권위 대장에 기록"),
         ('def sneak_roots(vault):\n    return ledger_append(vault.roots, {})\n\n\n',
          "osk/routing.py", "def bind_session", "권위 대장에 기록"),
@@ -137,7 +137,7 @@ def test_surface_contract():
          "osk/write.py", "def create_node", "권위 대장에 기록"),
         # 표면 모듈에서 갈라져 나온 모듈도 같은 통로다 — 파일마다 하나씩 심는다. `SURFACE_MODULES`에서
         # 그 파일이 빠지면 사본에 파일이 없어 여기서 깨진다(목록이 분해를 따라가는지는 이 줄들이 지킨다).
-        *(('def sneak_split(vault):\n    return ledger_append(vault.pins, {})\n\n\n', rel, anchor, "권위 대장에 기록")
+        *(('def sneak_split(vault):\n    return ledger_append(vault.roots, {})\n\n\n', rel, anchor, "권위 대장에 기록")
           for rel, anchor in (("osk/nodefile.py", "def render"), ("osk/cluster_gate.py", "def cluster_names"),
                               ("osk/node_checks.py", "def check_edges"), ("osk/node_moves.py", "def move_nodes"),
                               ("osk/distillation_store.py", "def save"),
@@ -229,7 +229,7 @@ def test_surface_smoke():
         "record_candidate": lambda: M.record_candidate(
             "duplication", ["regr-smoke", "regr-smoke2-rn"], "스모크"),
         "cite_round": lambda: M.cite_round("claude/regr-smoke-talk", quote="질문"),
-        "read_cited": lambda: M.read_cited(space="00_Scope/W1"),
+        "read_cited": lambda: M.read_cited(),
         "scope_memory": lambda: M.scope_memory("repo/smoke-wm",
                                                    space="00_Scope/W1"),
     }
@@ -597,8 +597,8 @@ def test_setup_doc_drift():
         check("없어진 명령이 표에 남은 것을 잡는다 (#42)",
               any("없어진 명령이 남아 있다: osk-sign" in x for x in e), e)
 
-        #    ⑥ 묶음 이름(`raw`·`sm`)은 적어도 되고 안 적어도 된다
-        _setup(full, "넷", rows + chr(10) + "| `raw` / `sm` | 묶음 |")
+        #    ⑥ 묶음 이름(`roots`·`sm`)은 적어도 되고 안 적어도 된다
+        _setup(full, "넷", rows + chr(10) + "| `roots` / `sm` | 묶음 |")
         check("묶음 이름은 표류로 세지 않는다 (#42)", _drift() == [], _drift())
 
         #    ⑦ **설명 칸의 backtick은 명령이 아니다.** 행 전체를 훑으면 설명에

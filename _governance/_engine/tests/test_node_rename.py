@@ -5,7 +5,7 @@
 - `updated` 규칙(당사자 갱신, 역참조 노드 불변) 및 `rechecks.jsonl` 비전파(`이어받음`)
 - 자기 대소문자 개명 2단계 임시 파일 교체 및 보호영역 반려 복원
 - 동명 노드 복구용 숨김 `id` 안내·해석 및 모호한 평문 `[[옛 제목]]` 보존
-- 허브(최상위·하위 `move_cluster` 안내)·통치·pin·계약외필드·금지 제목 거부
+- 허브(최상위·하위 `move_cluster` 안내)·통치·계약외필드·금지 제목 거부, 남은 pin 기록 무시
 - 미완료 `distillation` 거부, 완료 영수증 승계, 중단 복구 저널 재시도 수렴
 - MCP 표준 nullable 압축(`SCHEMA_BUDGET = 8000` 내 13도구), 인자 별칭·숨김 `session`, CLI `osk rename`
 """
@@ -255,7 +255,7 @@ def test_duplicate_stem_recovery_via_hidden_id() -> None:
         w2_hub.write_text(w2_hub.read_text(encoding="utf-8").replace("\n- [[DupTitle]]\n", "\n"), encoding="utf-8")
 
 
-def test_hub_governance_pin_and_title_refusals() -> None:
+def test_hub_governance_and_title_refusals() -> None:
     err_top = _expect_write_error(node_moves.rename_node, VAULT, "W1", "W1Renamed")
     check("최상위 허브 개명 거부 및 move_cluster/사용자 제안 안내",
           err_top is not None and "move_cluster" in "\n".join(err_top.violations), err_top)
@@ -269,16 +269,20 @@ def test_hub_governance_pin_and_title_refusals() -> None:
         check(f"금지 제목 거부 ({bad[:10]!r})",
               _expect_write_error(node_moves.rename_node, VAULT, "NewNode", bad) is not None)
 
+    # pin은 폐지됐다(#455) — 남은 pin 기록은 노드·군집 어느 쪽에 걸렸어도 개명을 막지 않는다.
     pin_n = write.create_node(VAULT, "PinNode", "핀 대상", "본문", "fable-5", space="00_Scope/W1")
     pins_before = VAULT.pins.read_bytes() if VAULT.pins.exists() else None
     try:
         core.ledger_append(VAULT.pins, {"kind": "pin", "target": pin_n["id"], "reason": "test"})
-        check("pin된 노드 개명 거부",
-              _expect_write_error(node_moves.rename_node, VAULT, "PinNode", "PinNew") is not None)
-        core.ledger_append(VAULT.pins, {"kind": "unpin", "target": pin_n["id"], "reason": "test"})
         core.ledger_append(VAULT.pins, {"kind": "pin", "target": "00_Scope/W1/", "reason": "test"})
-        check("pin된 군집 안 노드 개명 거부",
-              _expect_write_error(node_moves.rename_node, VAULT, "PinNode", "PinNew") is not None)
+        frozen = VAULT.pins.read_bytes()
+        res = node_moves.rename_node(VAULT, "PinNode", "PinNew")
+        check("남은 pin 기록은 노드 개명을 막지 않는다",
+              res["ok"] and (ROOT / "00_Scope/W1/PinNew.md").is_file(), res)
+        back = node_moves.rename_node(VAULT, "PinNew", "PinNode")
+        check("되돌리는 개명도 막지 않고, pin 기록에 쓰지 않는다",
+              back["ok"] and (ROOT / "00_Scope/W1/PinNode.md").is_file()
+              and VAULT.pins.read_bytes() == frozen, back)
     finally:
         if pins_before is None:
             VAULT.pins.unlink(missing_ok=True)
@@ -933,7 +937,7 @@ def main() -> int:
     for fn in (test_basic_rename_backlinks_and_updated_rules,
                test_self_case_only_rename_and_protected_revert,
                test_duplicate_stem_recovery_via_hidden_id,
-               test_hub_governance_pin_and_title_refusals,
+               test_hub_governance_and_title_refusals,
                test_mcp_surface_compression_aliases_and_cli,
                test_rechecks_non_cascade_and_cross_space,
                test_distillation_pending_refusal_carryover_and_crash_resume,

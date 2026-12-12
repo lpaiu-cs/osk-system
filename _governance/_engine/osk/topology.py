@@ -34,41 +34,9 @@ def topology_check(vault: Vault, idx: graph.Index) -> list[str]:
                 name = name.split("#", 1)[0].strip()
             r = idx.resolve(name)
             if pred == "conflicts":
-                # 사건 표지의 예외 — 열린(docketed) 사건 또는 존치 판결 결속 노드뿐
                 if cases is None:
                     cases = graph.load_cases(vault)
-                if r[0] == "nonnode" and r[1][0] == "ledger":
-                    # 헌법 12조 5항 — 사건을 참조하는 것은 **당사자 노드**뿐이다
-                    case = cases.get(name) or {}
-                    parties = [str(x) for x in (case.get("parties") or [])]
-                    if str(case.get("case_no")) != name\
-                            or str(case.get("status")) != "docketed":
-                        errs.append(
-                            f"conflicts 대상 부적격(열린 사건 아님): {stem} → {name}")
-                    elif n.id not in parties:
-                        errs.append(
-                            f"conflicts 대상 부적격(사건의 당사자 아님): {stem} → {name}")
-                    continue
-                if r[0] == "node":
-                    tp = idx.nodes.get(name)
-                    back = idx.node(tp[0]).edges("conflicts") if tp else []
-                    my_id = n.id
-                    other_id = idx.node(tp[0]).id if tp else None
-                    bound = any(
-                        # 판결은 사용자가 내린다 — 미종결 사건에 verdict를
-                        # 선기입해 결속을 얻을 수 없다(restore의 ⓑ와 대칭)
-                        str(c.get("status")) == "adjudicated"
-                        and str(c.get("verdict")) == "존치"
-                        and my_id in [str(x) for x in (c.get("parties") or [])]
-                        and other_id in [str(x) for x in (c.get("parties") or [])]
-                        for c in cases.values())
-                    if stem in back and bound:
-                        continue  # 존치 상호 치환 + 실재 존치 사건 결속
-                    errs.append(
-                        f"conflicts 존치 결속 실패: {stem} → {name} "
-                        f"(상호={stem in back}, 존치 사건={bound})")
-                    continue
-                errs.append(f"conflicts 대상 부적격: {stem} → {name} ({r[0]})")
+                errs += conflicts_errors(idx, stem, n, name, r, cases)
                 continue
             if pred == "derived-from" and "/" in name and r[0] == "node":
                 # 노드 근거는 **제목**으로 단다(Mechanism §8 2항). 경로 표기는
@@ -109,6 +77,41 @@ def topology_check(vault: Vault, idx: graph.Index) -> list[str]:
                     errs.append(f"scope 간 직접 참조: [{kind[1]}] {stem} → "
                                 f"{name} {tkind}")
     return errs
+
+
+def conflicts_errors(idx: graph.Index, stem: str, n, name: str, r: tuple, cases: dict) -> list[str]:
+    """`conflicts` 표지 하나의 적격 — 참조 위상의 예외(헌법 8조 3항)는 열린(docketed) 사건의
+    당사자이거나, 존치가 판결된 사건으로 결속된 상호 치환뿐이다(헌법 12조 5항, 시행령 §9 4항).
+    전역 검사와 판결의 적용(`cases`)이 같은 판정을 쓴다."""
+    if r[0] == "nonnode" and r[1][0] == "ledger":
+        return _case_ref_errors(stem, n, name, cases)
+    if r[0] == "node":
+        return _coexist_errors(idx, stem, n, name, cases)
+    return [f"conflicts 대상 부적격: {stem} → {name} ({r[0]})"]
+
+
+def _case_ref_errors(stem: str, n, name: str, cases: dict) -> list[str]:
+    """사건을 참조하는 표지 — 열린 사건의 **당사자 노드**뿐이다(헌법 12조 5항)."""
+    case = cases.get(name) or {}
+    if str(case.get("case_no")) != name or str(case.get("status")) != "docketed":
+        return [f"conflicts 대상 부적격(열린 사건 아님): {stem} → {name}"]
+    if n.id not in [str(x) for x in (case.get("parties") or [])]:
+        return [f"conflicts 대상 부적격(사건의 당사자 아님): {stem} → {name}"]
+    return []
+
+
+def _coexist_errors(idx: graph.Index, stem: str, n, name: str, cases: dict) -> list[str]:
+    """노드를 참조하는 표지 — 상호 치환이고, 둘을 당사자로 한 존치 판결이 실재해야 한다.
+    판결은 사용자가 내린다 — 미종결 사건에 verdict를 선기입해 결속을 얻을 수 없다."""
+    tp = idx.nodes.get(name)
+    back = idx.node(tp[0]).edges("conflicts") if tp else []
+    pair = {n.id, idx.node(tp[0]).id if tp else None}
+    bound = any(str(c.get("status")) == "adjudicated" and str(c.get("verdict")) == "존치"
+                and pair <= {str(x) for x in (c.get("parties") or [])}
+                for c in cases.values())
+    if stem in back and bound:
+        return []  # 존치 상호 치환 + 실재 존치 사건 결속
+    return [f"conflicts 존치 결속 실패: {stem} → {name} (상호={stem in back}, 존치 사건={bound})"]
 
 
 def dangling_refs(vault: Vault, idx: graph.Index) -> list[str]:

@@ -412,7 +412,7 @@ def _unit_map(old_body: str, new_body: str, actions: list[dict]) -> dict[str, li
             continue
         if unit in rewritten:
             out[unit] = rewritten[unit]
-        elif title and unit in (rechecks.OBSERVATION, rechecks.EVIDENCE):
+        elif title and unit == rechecks.OBSERVATION:
             out[unit] = [title]
         else:
             return None

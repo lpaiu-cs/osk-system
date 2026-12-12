@@ -63,12 +63,13 @@ def test_audit_fixes_2026_09_02():
         mine.append(p)
         r = _w(write.update_node, VAULT, "audit-edge", add_edges={"derived-from": "W1"})
         got = str(contract.parse(p).meta.get("derived-from"))
+        # 이행 전의 비노드 대상은 고쳐 적지 않고 바이트 그대로 둔다 — `osk doctor --migrate`가 옮긴다(#455)
         check("엣지를 더해도 `#라운드`가 남는다 (#26)",
-              "audrec.txt#3" in got, got)
+              "[[00_Scope/W1/_raw/audrec#3]]" in got, got)
         r = _w(write.update_node, VAULT, "audit-edge",
                remove_edges={"derived-from": "W1"})
         got = str(contract.parse(p).meta.get("derived-from"))
-        check("엣지를 빼도 `#라운드`가 남는다 (#26)", "audrec.txt#3" in got, got)
+        check("엣지를 빼도 `#라운드`가 남는다 (#26)", "[[00_Scope/W1/_raw/audrec#3]]" in got, got)
         #    같은 호출 안의 중복은 한 번만 앉는다
         r = _w(write.update_node, VAULT, "audit-edge",
                add_edges={"derived-from": ["W1", "W1", "[[W1]]"]})
@@ -173,17 +174,7 @@ def test_audit_fixes_2026_09_02():
         for sub in ("AudX", "AudY"):
             (ROOT / f"00_Scope/W1/{sub}/audit-dup.md").unlink()
 
-        # ⑨ pin은 노드 id에도 걸린다 (#36)
-        #    되돌리면 — `_plan_move`의 `cluster_gate.pinned` 검사를 지우면 실패한다.
-        nid = contract.parse(ROOT / "00_Scope/W1/AudX/audit-bind.md").id
-        core.ledger_append(VAULT.pins, {"kind": "pin", "target": nid,
-                                       "reason": "감사 회귀 시험"})
-        r = _w(node_moves.move_nodes, VAULT, ["audit-bind"], "00_Scope/W1/AudZ")
-        core.ledger_append(VAULT.pins, {"kind": "unpin", "target": nid,
-                                       "reason": "시험 종료"})
-        check("노드 id pin이 이동을 막는다 (#36)",
-              not r.get("ok") and any("pin" in v for v in
-                                      r.get("violations", [])), r)
+        # ⑨ (pin 폐지로 삭제 — #455. 남은 pin 기록의 무효는 `test_write_pin_record_is_inert`가 본다)
 
         # ⑩ `overview`는 별칭 해소 결과를 내지 않는다 (#36)
         try:

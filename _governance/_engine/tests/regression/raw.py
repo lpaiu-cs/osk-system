@@ -228,14 +228,14 @@ def test_non_node_evidence_is_an_evidence_line():
                drafter="fable-5", space=sp)
         check("근거 줄 없는 인용 라운드는 증류하지 않는다", not r.get("ok") and coord in str(r), r)
         r = _w(D.create_node, VAULT, spec, title="regr-evid", summary="s",
-               body="주장.\n\n## 근거\n\n" + line, drafter="fable-5", space=sp)
+               body="주장.\n\n# 관측\n\n" + line, drafter="fable-5", space=sp)
         check("근거 줄로 단 인용 라운드는 증류된다",
               r.get("distillation", {}).get("status") == "complete", r)
         check("인용 라운드는 derived-from에 달지 않는다", "derived-from" not in contract.parse(made).meta)
         huge = line.replace("#1`", "#1–100000000`")
         check("기록에 다 있지 않은 범위는 펴지 않는다",
-              evidence.cited_rounds(VAULT, "주장.\n\n## 근거\n\n" + huge) == set()
-              and evidence.cited_rounds(VAULT, "주장.\n\n## 근거\n\n" + line) == {raw.canonical_ref(VAULT, ref)})
+              evidence.cited_rounds(VAULT, "주장.\n\n# 관측\n\n" + huge) == set()
+              and evidence.cited_rounds(VAULT, "주장.\n\n# 관측\n\n" + line) == {raw.canonical_ref(VAULT, ref)})
         r = _w(write.update_node, VAULT, "regr-evid", old_text=line,
                new_text=line + "\n" + line.replace("#1`", "#9`"))
         items = (r.get("reference_review") or {}).get("items", [])
@@ -251,12 +251,12 @@ def test_non_node_evidence_is_an_evidence_line():
         # Domain 노드의 근거 절은 인용 기록을 가리키지 않는다 — 쓰기와 전역 검사 모두
         dom.mkdir(parents=True, exist_ok=True)
         (dom / "regr-EvD.md").write_text(node_text("260802-zzzz-evd2", "허브"), encoding="utf-8")
-        r = _w(write.create_node, VAULT, "regr-evd-claim", "s", "주장.\n\n## 근거\n\n" + line, "fable-5",
+        r = _w(write.create_node, VAULT, "regr-evd-claim", "s", "주장.\n\n# 관측\n\n" + line, "fable-5",
                space="00_Domain/regr-EvD")
         check("Domain 노드의 근거 줄은 인용 라운드를 가리키지 않는다",
               not r.get("ok") and "Domain의 인용 기록 직접 참조(근거 절)" in str(r), r)
         (dom / "regr-evd-hand.md").write_text(node_text("260802-zzzz-evd3",
-                                                        body="주장.\n\n## 근거\n\n" + line), encoding="utf-8")
+                                                        body="주장.\n\n# 관측\n\n" + line), encoding="utf-8")
         check("손으로 쓴 Domain 근거 줄은 전역 위상 검사가 잡는다",
               any("regr-evd-hand → " + coord in e for e in topology.topology_check(VAULT, graph.Index(VAULT))))
         idx = graph.Index(VAULT)
@@ -340,7 +340,6 @@ def test_raw_read():
     mine = [x for x in ls.get("records", []) if x["record"] == REC]
     check("기록 목록", len(mine) == 1 and ls.get("scope") == "_cited", ls.get("scope"))
     check("목록은 라운드 수를 센다", bool(mine) and mine[0]["rounds"] == 3, mine)
-    check("옛 자리의 목록은 비어 있다", _w(raw.list_records, VAULT, SP).get("records") == [])
 
     # 봉쇄는 쓰기와 같은 규율이다 — 읽기라고 느슨하면 vault 밖을 읽는 창이 된다
     for label, ref in (

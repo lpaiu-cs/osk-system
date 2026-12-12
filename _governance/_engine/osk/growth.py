@@ -209,7 +209,7 @@ _REVIEW_RULES = (
     "in backticks rather than a link, is the coordinate that cite_round or read_cited returns, "
     "such as 42cf0fc0#1; "
     "consecutive rounds that make one point share a line, such as 42cf0fc0#41–42. If the node "
-    "already ends with an observation section (\"# 관측\", or \"## 근거\" from before v5.6), add "
+    "already ends with an observation section (\"# 관측\"), add "
     "the line there rather than opening a second one. When the node reads the round in its own "
     "terms, put that reading on the same line. Add a line "
     "only for independent support, a condition or a counterexample; keep actions and "

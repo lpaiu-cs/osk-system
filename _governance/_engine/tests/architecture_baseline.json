@@ -5,7 +5,7 @@
  },
  "totals": {
   "upward_imports": 0,
-  "lazy_imports": 21,
+  "lazy_imports": 20,
   "two_module_cycles": 0,
   "tangled_modules": 0,
   "private_access": 0,
@@ -15,8 +15,8 @@
   "boundary_excepts": 43,
   "isolated_excepts": 44,
   "oversize_functions": 93,
-  "excess_lines": 644,
-  "excess_branches": 744,
+  "excess_lines": 610,
+  "excess_branches": 726,
   "late_loads": 0
  },
  "upward_imports": {},
@@ -26,7 +26,7 @@
   "osk.evidence": 1,
   "osk.growth": 1,
   "osk.node_moves": 1,
-  "osk.raw": 2,
+  "osk.raw": 1,
   "osk.response_growth": 2,
   "osk.services": 2,
   "osk.setup": 1,
@@ -267,12 +267,12 @@
    23
   ],
   "osk.raw:append_rounds": [
-   52,
+   51,
    23
   ],
   "osk.raw:consolidate": [
-   63,
-   23
+   61,
+   22
   ],
   "osk.rechecks:_carry": [
    31,
@@ -351,8 +351,8 @@
    19
   ],
   "osk.topology:topology_check": [
-   93,
-   37
+   61,
+   20
   ],
   "osk.transcripts:_antigravity": [
    57,
