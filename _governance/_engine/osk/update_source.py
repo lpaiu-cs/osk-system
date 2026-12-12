@@ -16,6 +16,30 @@ def semver(tag) -> tuple[int, int, int] | None:
     return tuple(int(g) for g in m.groups()) if m else None
 
 
+def release_path(current: str | None, target: str):
+    """Yield the entry release of each newer major exactly once, ending at the target."""
+    installed, requested = semver(current), semver(target)
+    if installed and requested:
+        for major in range(installed[0] + 1, requested[0] + 1):
+            entry = f"v{major}.0.0"
+            if entry != target:
+                yield entry
+    yield target
+
+
+def requested_tag(url: str, pin: str | None) -> str:
+    if pin is None:
+        latest = latest_release_tag(url)
+        if latest is None:
+            raise update_state.UpdateError("정본에 정식 릴리스 태그(vX.Y.Z)가 없다")
+        return latest
+    if not semver(pin):
+        raise update_state.UpdateError(f"명시 ref/pin은 vX.Y.Z 태그여야 한다: {pin}")
+    if not tag_exists(url, pin):
+        raise update_state.UpdateError(f"정본에 그 릴리스 태그가 없다: {pin}")
+    return pin
+
+
 def latest_release_tag(url: str, *, timeout: float = 60,
                        unattended: bool = False) -> str | None:
     """정본의 정식 릴리스 태그 중 최신 semver(`vX.Y.Z`) — 없으면 None.

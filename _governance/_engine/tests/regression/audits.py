@@ -425,17 +425,14 @@ def test_governance_amend_secrets_and_region():
               validate.secret_pattern_drift(VAULT))
 
         #    이 저장소의 **소스 자신**이 자기 필터에 걸리지 않아야 한다.
-        #    정식 릴리스의 전제는 스냅샷 전 파일을 이 필터로 훑고 `osk/secrets.py`
-        #    만 면제하므로, 어딘가에 완성된 키 형상이 있으면 선언이 **항상**
-        #    막힌다. 경계를 고치면서 이 위험이 커졌다 — 뒤에 한글이 붙어 통과하던
-        #    문자열이 이제 적중한다. fixture는 문자열 조합으로 쓴다.
+        #    정식 릴리스의 전제는 스냅샷 전 파일을 이 필터로 훑으므로, `osk/secrets.py`를
+        #    포함해 어딘가에 완성된 키 형상이 있으면 선언과 보호영역 승인 사본이
+        #    막힌다(#496·#497). fixture는 모두 문자열 조합으로 쓴다.
         src_hits = []
         for _p in sorted(ENGINE.rglob("*.py")) + sorted(
                 ENGINE.parent.glob("*.md")):
             if "__pycache__" in _p.parts:
                 continue
-            if _p.name == "secrets.py" and "osk" in _p.parts:
-                continue                       # guard_secrets와 같은 면제
             _o, _h = secrets.filter_text(
                 _p.read_text(encoding="utf-8", errors="ignore"))
             if _h:

@@ -36,24 +36,27 @@ def filter_text(text: str) -> tuple[str, list[str]]:
 
 
 # ── fixture (Mechanism §9 2항 — 활성화 요건) ──────────────────────────
+# 모든 양성 fixture는 문자열 조합으로 쓴다 — 완성 리터럴이 소스에 남으면
+# `_governance` 보호영역 승인 사본(`_ledger/approved/objects/<2>/<62>`)이
+# 자기 비밀값 필터에 걸려 릴리스·CI를 막는다(#496·#497).
 POSITIVE = {
-    "pem-private-key": "-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----",
-    "aws-access-key": "key=AKIAIOSFODNN7EXAMPLE",
+    "pem-private-key": "-----BEGIN " + "RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----",
+    "aws-access-key": "key=AKIA" + "IOSFODNN7EXAMPLE",
     "github-token": "ghp_" + "a" * 36,
     "openai-style-key": "sk-" + "a" * 24,
-    "slack-token": "xoxb-1234567890-abc",
+    "slack-token": "xoxb-" + "1234567890-abc",
     "google-api-key": "AIza" + "a" * 35,
-    "bearer-header": "Authorization: Bearer abc.def-ghi",
+    "bearer-header": "Authorization: " + "Bearer abc.def-ghi",
 }
 # 비ASCII가 **직결된** 양성 — Mechanism §9 2항이 요구하는 사례다. 구판 fixture는
 # 전부 ASCII 문맥이라 `\b`의 미탐을 통과시켰고, 그래서 그 결함이 조문·코드
 # 양쪽에 오래 남았다. 조사가 붙는 순간 걸러지지 않는 것이 실사용의 다수다.
 POSITIVE_ATTACHED = {
-    "aws-access-key": "키 AKIAIOSFODNN7EXAMPLE이다",
+    "aws-access-key": "키 AKIA" + "IOSFODNN7EXAMPLE이다",
     "github-token": "토큰 ghp_" + "a" * 36 + "를 썼다",
     "openai-style-key": "sk-ant-api03-" + "x" * 24 + "가 새었다",
     "google-api-key": "AIza" + "b" * 35 + "로 불렀다",
-    "slack-token": "xoxb-1234567890-abc와 함께",
+    "slack-token": "xoxb-" + "1234567890-abc와 함께",
 }
 NEGATIVE = [
     "일반 문장에는 아무 일도 없다",

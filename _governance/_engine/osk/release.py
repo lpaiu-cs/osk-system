@@ -8,7 +8,7 @@ release.json은 릴리스 전 파일(자신 제외)의 경로→내용 해시 �
 선언의 전제 (전부 fail-closed):
 1. **깨끗한 작업 트리** — 증빙은 커밋과 일치해야 한다.
 2. **검증기 PASS** — 깨진 트리에서 선언하지 않는다.
-3. **비밀값 스캔** — 릴리스 전 파일을 훑는다 (secrets.py 자기 면제 동일).
+3. **비밀값 스캔** — 릴리스 전 파일을 훑는다 (구 정식 릴리스 `secrets.py` 사본만 내용 해시로 면제).
 """
 from __future__ import annotations
 import argparse, hashlib, json, os, re, subprocess, sys, tempfile
