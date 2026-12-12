@@ -24,54 +24,11 @@ _TARGETS = ("scope", "domain", "person")
 _job_path = distillation_store.job_path
 _load = distillation_store.load
 _save = distillation_store.save
-
-
-def _unwrap(ref: str) -> str:
-    if not isinstance(ref, str) or not ref.strip():
-        raise write.WriteError("distill source must be a nonempty reference")
-    ref = ref.strip()
-    return ref[2:-2].strip() if ref.startswith("[[") and ref.endswith("]]") else ref
-
-
-def _source(vault: Vault, ref: str, idx, records: raw.Records | None = None) -> dict:
-    value = _unwrap(ref)
-    if raw.is_native(value):
-        raise write.WriteError(
-            "native:... 원시 턴은 먼저 cite_round로 인용한 뒤 반환된 round_ref를 넣어라")
-    if "#" in value:
-        path, number = raw.parse_ref(value)
-        if number is None:
-            raise write.WriteError(
-                "raw source requires an exact numeric round anchor (예: _cited/<기록>.md#1 또는 3cb03a1b#1)")
-        # cite_round의 짧은 coordinate(예: 3cb03a1b#1)도 유일하면 자동 해소한다(#455).
-        p = (records or raw.Records(vault)).file(path) if "/" not in path else raw.raw_file(vault, path)
-        text = raw.read_exact(p)
-        raw.next_index(text)  # duplicate/damaged rounds are not resolvable evidence
-        span = raw.round_spans(text).get(number)
-        if span is None:
-            raise write.WriteError(
-                "source round does not exist — cite_round의 round_ref 또는 read_cited 목차로 번호를 확인하라")
-        # Trailing round separators are not evidence; later append must not
-        # invalidate the unchanged round. Hash the full stored round, untruncated.
-        source = {"ref": raw.canonical_ref(vault, f"{posix_rel(p, vault.root)}#{number}"),
-                  "path": posix_rel(p, vault.root), "hash": raw.round_hash(text[span[0]:span[1]])}
-        native = raw.cited_native(text[span[0]:span[1]])
-        if native:
-            source["native"] = native  # The cited original turn binds review receipts,
-            words = raw.cited_header(text[span[0]:span[1]]).get("user_sha256")
-            if words:
-                source["native_user"] = words  # with the words it cited.
-        return source
-    p = nodefile.live_locate(vault, value, idx)
-    if p is None or not p.is_file() or placement.space_of(vault, p)[0] not in ("scope", "domain"):
-        raise write.WriteError(
-            "source must resolve to a Scope/Domain node or exact raw round — "
-            "기존 노드 제목·id를 확인하거나 대화 턴이면 cite_round로 먼저 인용하라")
-    node = contract.parse(p)
-    if not prose.norm_body(node.body):
-        raise write.WriteError("source node has no retained body")
-    return {"ref": node.id, "path": posix_rel(p, vault.root), "hash": sha256_file(p),
-            "id": node.id, "name": p.stem}
+_unwrap = distillation_store.unwrap_ref
+_source = distillation_store.resolve_source
+_cites = distillation_store.cited_sources
+_source_claude_key = distillation_store.source_claude_key
+_node_claude_keys = distillation_store.node_claude_keys
 
 
 def _sources_collect(vault: Vault, items, idx) -> tuple[list[dict], list[str]]:
@@ -232,23 +189,6 @@ def _retained_target(vault: Vault, target: dict, idx) -> Path:
     return p
 
 
-def _cites(vault: Vault, node, idx, *, legacy: bool = True) -> set[str]:
-    """노드가 다는 출처 — `derived-from`의 노드와 근거 절 줄이 가리키는 인용 라운드(헌법 제8조
-    5·6항). `legacy`면 이행 전 `derived-from`에 남은 인용 라운드도 센다 — 그때 적힌 영수증이
-    그대로 확인된다. 새 증류는 줄만 받는다."""
-    out = evidence.cited_rounds(vault, node.body)
-    for ref in contract.stored_edges(node.meta.get("derived-from")):
-        try:
-            source = _source(vault, ref, idx)
-        except (write.WriteError, OSError, ValueError, TypeError):
-            # An unrelated pre-existing citation need not be a valid new
-            # distillation input. Only the requested evidence is certified.
-            continue
-        if legacy or source.get("id"):
-            out.add(source["ref"])
-    return out
-
-
 def _receipt(job: dict, reason: str | None = None) -> dict:
     out = {"key": job["key"], "status": "pending" if reason else "complete",
            "sources": job["sources"], "target": job["target"], "hub": job["hub"]}
@@ -263,44 +203,17 @@ def _receipt(job: dict, reason: str | None = None) -> dict:
     return out
 
 
-def _source_claude_key(source: dict) -> tuple[str, str, str] | None:
-    native = source.get("native") or ""
-    usha = source.get("native_user")
-    if not (native.startswith("native:claude:") and isinstance(usha, str) and usha):
-        return None
-    parts = native.split(":", 3)
-    return ("claude", parts[3], usha) if len(parts) == 4 and raw.UUID_RE.fullmatch(parts[3]) else None
-
-
-def _node_claude_keys(vault: Vault, node, records: raw.Records) -> set[tuple[str, str, str]]:
-    """노드 관측 절이 인용한 Claude UUID 턴 `(harness, turn_uuid, user_sha256)` 집합(#442)."""
-    keys = set()
-    for ref in evidence.cited_rounds(vault, node.body, records):
-        path_s, idx_num = raw.parse_ref(ref)
-        if idx_num is None:
-            continue
-        try:
-            key = records.claude_turn_key(records.raw_file(path_s), idx_num)
-        except (write.WriteError, OSError, ValueError):
-            continue
-        if key:
-            keys.add(key)
-    return keys
-
-
 def _sources_cited(vault: Vault, sources: list[dict], node, idx,
                    records: raw.Records | None = None, *, use_edge_key: bool = False) -> bool:
     """`sources` 전부가 `node`에 인용돼 있는가 — 정확한 기록 좌표가 기본이며, 포크 중복 이행으로
     다른 기록의 같은 Claude `(UUID, user_sha256)` 줄로 합쳐진 경우에도 동일 턴으로 인정한다(#442)."""
+    if not use_edge_key:
+        return distillation_store.sources_cited_in_node(vault, sources, node, idx, records)
     records = raw.Records(vault) if records is None else records
-    if use_edge_key:
-        kept = {write.edge_key(vault, ref, idx, records)
-                for ref in (*contract.stored_edges(node.meta.get("derived-from")),
-                            *evidence.cited_rounds(vault, node.body, records))}
-        missing = [s for s in sources if write.edge_key(vault, s["ref"], idx, records) not in kept]
-    else:
-        kept = _cites(vault, node, idx)
-        missing = [s for s in sources if raw.canonical_ref(vault, s["ref"]) not in kept]
+    kept = {write.edge_key(vault, ref, idx, records)
+            for ref in (*contract.stored_edges(node.meta.get("derived-from")),
+                        *evidence.cited_rounds(vault, node.body, records))}
+    missing = [s for s in sources if write.edge_key(vault, s["ref"], idx, records) not in kept]
     if not missing:
         return True
     keys = _node_claude_keys(vault, node, records)

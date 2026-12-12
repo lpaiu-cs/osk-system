@@ -1858,8 +1858,47 @@ def _child():
                     self.assertEqual(res_ok["distillation"]["status"], "complete")
                     self.assertEqual(D.status(VAULT, k_acc)["status"], "complete")
                     self.assertEqual(provenance.schema_errors(provenance.read_rows(VAULT)), [])
+
+                    # 3) 증류 쓰기(원장 실패) 이후 다기기 동기화로 무관한 기존 derived-from 대상이
+                    #    동명 중복(live_locate WriteError)이 돼도 필수 출처가 유효하면 승인 전 flush가 정상 통과한다 (PR #516 R2 회귀)
+                    src_ok = write.create_node(VAULT, "S2aR2SrcOk", "ok", "valid src body",
+                                               "fable-5", space="00_Scope/W1")
+                    dup_a = write.create_node(VAULT, "S2aR2DupRef", "da", "dup a",
+                                              "fable-5", space="00_Scope/W1")
+                    t_dup = write.create_node(
+                        VAULT, "S2aR2TargetWithDup", "td", "base with unrelated derived-from",
+                        "fable-5", space="00_Scope/W1", edges={"derived-from": ["[[S2aR2DupRef]]"]})
+                    t_dupp = VAULT.root / t_dup["path"]
+                    k_dup = "s2a-r2-unrelated-dup-derived"
+                    with mock.patch.object(provenance, "record_distilled", side_effect=OSError("disk full")):
+                        f_dup = D.update_node(
+                            VAULT, {"key": k_dup, "sources": [src_ok["id"]], "hub": "W1"},
+                            name=t_dup["id"],
+                            body="base with unrelated derived-from\n\nadded valid claim",
+                            expect_hash=core.sha256_file(t_dupp))
+                    self.assertEqual(f_dup["distillation"]["status"], "pending")
+                    eid_dup = ds.load(VAULT, k_dup)["provenance_event_id"]
+                    # 다기기 동기화로 다른 폴더에 동명 노드 유입 모사 (live_locate가 WriteError를 던지는 상태)
+                    dup_b_path = VAULT.root / "00_Scope/W2/S2aR2DupRef.md"
+                    dup_b_path.parent.mkdir(parents=True, exist_ok=True)
+                    dup_b_path.write_text(
+                        (VAULT.root / dup_a["path"]).read_text(encoding="utf-8").replace(
+                            dup_a["id"], "261212-9999-dupclone"),
+                        encoding="utf-8")
+                    try:
+                        q_dup = approval_acts.approve(
+                            VAULT, "00_Scope/W1", approvals.approved_hash(VAULT, "00_Scope/W1"),
+                            region_tree.working_tree_hash(VAULT, "00_Scope/W1"), "approve with unrelated dup")
+                        self.assertIn(eid_dup, provenance.accepted_event_ids(
+                            provenance.read_rows(VAULT), set(q_dup.get("provenance_seen") or ())))
+                    finally:
+                        dup_b_path.unlink(missing_ok=True)
                 finally:
                     if approvals.is_protected(VAULT, "00_Scope/W1"):
+                        b_clean = approvals.approved_hash(VAULT, "00_Scope/W1")
+                        w_clean = region_tree.working_tree_hash(VAULT, "00_Scope/W1")
+                        if b_clean and w_clean and b_clean != w_clean:
+                            approval_acts.revert(VAULT, "00_Scope/W1", b_clean, w_clean, "cleanup revert")
                         approval_acts.unprotect(VAULT, "00_Scope/W1", "cleanup")
 
             def test_step2a_record_covered_validation_idempotency_and_37_rounds_zero_bloat(self):
