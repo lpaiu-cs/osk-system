@@ -212,6 +212,37 @@ def inspect_events(rows: list[dict]) -> tuple[dict[str, list[dict]], dict[str, l
     return by_node, conflicts_by_node
 
 
+def event_index(rows: list[dict]) -> dict:
+    """원장 행을 한 번 훑어 `structure()`·검토 상태 조회용 스냅샷 색인을 만든다(#491)."""
+    valid, conflicts, revoked = _scan_events(rows)
+    by_eid = {eid: {**ev, "status": "revoked" if eid in revoked else "active"}
+              for eid, ev in valid.items()}
+    return {"by_eid": by_eid, "conflicts": set(conflicts), "revoked": revoked}
+
+
+def matches_active_event(index: dict, event_id: str, node_id: str, sources: list[dict], *,
+                         kind: str = "distilled", covered_by: str | None = None) -> bool:
+    """사전 색인(`event_index`)에서 정확히 일치하는 활성·비충돌 이벤트가 있는지 판정한다."""
+    if event_id in index["conflicts"]:
+        return False
+    ev = index["by_eid"].get(event_id)
+    if not ev or ev["status"] != "active" or ev["kind"] != kind or ev["node_id"] != node_id:
+        return False
+    if kind == "covered" and ev.get("covered_by") != covered_by:
+        return False
+    try:
+        return ev["sources"] == canonical_sources(sources)
+    except WriteError:
+        return False
+
+
+def event_state_for_id(rows: list[dict], event_id: str) -> str:
+    """`event_id`의 단순 존재 상태(`absent` | `revoked` | `present`)."""
+    if any(r.get("kind") == "revoked" and r.get("revokes") == event_id for r in rows):
+        return "revoked"
+    return "present" if any(r.get("event_id") == event_id for r in rows) else "absent"
+
+
 def index_events(rows: list[dict]) -> dict[str, list[dict]]:
     """원장 행에서 논리 중복 제거·충돌 제외·반려 상태를 반영한 `{node_id: [event, ...]}` 색인을 만든다."""
     return inspect_events(rows)[0]
@@ -248,27 +279,37 @@ def _want_signature(kind: str, node_id: str, sources: list[dict], *,
     return norm, heads, acc, sig
 
 
+def event_state(vault: Vault, event_id: str, node_id: str, sources: list[dict], *,
+                kind: str = "distilled", covered_by: str | None = None,
+                region_heads: dict[str, str] | None = None,
+                accepted_regions: dict[str, str] | None = None,
+                rows: list[dict] | None = None) -> str:
+    """해당 `event_id`의 기대 페이로드 대비 원장 상태(`absent` | `active` | `revoked` | `conflict`)."""
+    _norm, _heads, _acc, want = _want_signature(
+        kind, node_id, sources, covered_by=covered_by,
+        region_heads=region_heads, accepted_regions=accepted_regions)
+    data = read_rows(vault) if rows is None else rows
+    return _event_state(data, event_id, want)
+
+
 def has_active_event(vault: Vault, event_id: str, node_id: str, sources: list[dict], *,
                      kind: str = "distilled", covered_by: str | None = None,
                      region_heads: dict[str, str] | None = None,
                      accepted_regions: dict[str, str] | None = None,
                      rows: list[dict] | None = None) -> bool:
     """해당 `event_id`가 원장에 일치하는 페이로드로 확정되어 있고 취소되지 않았는가."""
-    _norm, _heads, _acc, want = _want_signature(
+    return event_state(
+        vault, event_id, node_id, sources, kind=kind, covered_by=covered_by,
+        region_heads=region_heads, accepted_regions=accepted_regions, rows=rows) == "active"
+
+
+def _append_event(vault: Vault, eid: str, kind: str, node_id: str, sources: list[dict], *,
+                  covered_by: str | None = None,
+                  region_heads: dict[str, str] | None = None,
+                  accepted_regions: dict[str, str] | None = None) -> str:
+    norm, heads, acc, want = _want_signature(
         kind, node_id, sources, covered_by=covered_by,
         region_heads=region_heads, accepted_regions=accepted_regions)
-    data = read_rows(vault) if rows is None else rows
-    return _event_state(data, event_id, want) == "active"
-
-
-def record_distilled(vault: Vault, key: str, node_id: str, sources: list[dict], *,
-                     event_id: str | None = None,
-                     region_heads: dict[str, str] | None = None,
-                     accepted_regions: dict[str, str] | None = None) -> str:
-    """증류 출처 이벤트를 멱등 append한다. 동일 페이로드 중복은 건너뛰고 충돌·반려는 거부한다."""
-    eid = event_id or event_id_for("distilled", key, node_id)
-    norm, heads, acc, want = _want_signature(
-        "distilled", node_id, sources, region_heads=region_heads, accepted_regions=accepted_regions)
     state = _event_state(read_rows(vault), eid, want)
     if state == "active":
         return eid
@@ -286,9 +327,11 @@ def record_distilled(vault: Vault, key: str, node_id: str, sources: list[dict], 
         return None
 
     row: dict = {
-        "version": 1, "event_id": eid, "kind": "distilled",
+        "version": 1, "event_id": eid, "kind": kind,
         "node_id": node_id, "sources": norm,
     }
+    if kind == "covered":
+        row["covered_by"] = covered_by
     if heads:
         row["region_heads"] = heads
     if acc:
@@ -298,6 +341,27 @@ def record_distilled(vault: Vault, key: str, node_id: str, sources: list[dict], 
     except ValueError as e:
         raise WriteError(str(e)) from e
     return eid
+
+
+def record_distilled(vault: Vault, key: str, node_id: str, sources: list[dict], *,
+                     event_id: str | None = None,
+                     region_heads: dict[str, str] | None = None,
+                     accepted_regions: dict[str, str] | None = None) -> str:
+    """증류 출처 이벤트를 멱등 append한다. 동일 페이로드 중복은 건너뛰고 충돌·반려는 거부한다."""
+    eid = event_id or event_id_for("distilled", key, node_id)
+    return _append_event(vault, eid, "distilled", node_id, sources,
+                         region_heads=region_heads, accepted_regions=accepted_regions)
+
+
+def record_covered(vault: Vault, key: str, node_id: str, sources: list[dict], covered_by: str, *,
+                   event_id: str | None = None,
+                   region_heads: dict[str, str] | None = None) -> str:
+    """재확인(`covered`) 출처 이벤트를 멱등 append한다. 동일 페이로드 중복은 건너뛰고 충돌·반려는 거부한다."""
+    if not isinstance(covered_by, str) or not covered_by.strip():
+        raise WriteError("covered provenance event requires nonempty covered_by")
+    eid = event_id or event_id_for("covered", key, node_id)
+    return _append_event(vault, eid, "covered", node_id, sources,
+                         covered_by=covered_by.strip(), region_heads=region_heads)
 
 
 def record_revoked(vault: Vault, event_id: str, node_id: str, reason: str = "revert") -> bool:
@@ -336,14 +400,29 @@ def accepted_event_ids(rows: list[dict], seen_heads: set[str]) -> set[str]:
             if r.get("rid") in accepted_rids and isinstance(r.get("event_id"), str)}
 
 
+def _should_revoke_on_revert(ev: dict, nid: str, region: str, accepted: set[str],
+                             accepted_region_rids: set[str] | frozenset[str],
+                             pre_region_ids: set[str] | frozenset[str],
+                             covered_survives) -> bool:
+    if ev["status"] != "active" or ev["event_id"] in accepted:
+        return False
+    if not (region in (ev.get("region_heads") or {}) or nid in pre_region_ids):
+        return False
+    if ev["kind"] == "covered":
+        return not (covered_survives is not None and covered_survives(nid, ev.get("covered_by", "")))
+    return (ev.get("accepted_regions") or {}).get(region) not in accepted_region_rids
+
+
 def revoke_for_revert(vault: Vault, region: str, accepted_prov_heads: set[str],
                       surviving_outside_ids: set[str],
                       pre_region_ids: set[str] | frozenset[str] = frozenset(),
-                      accepted_region_rids: set[str] | frozenset[str] = frozenset()) -> int:
+                      accepted_region_rids: set[str] | frozenset[str] = frozenset(),
+                      covered_survives=None) -> int:
     """보호영역 반려(`region`)로 효력이 사라진 미승인 활성 이벤트를 취소한다(#491).
 
-    현행 승인본의 `provenance_seen` 조상 폐포 또는 승인본 대조로 확정된 `accepted_regions`에
-    포함된 이벤트는 이미 승인됐으므로 보존하고, 미승인 영역 귀속 이벤트만 취소한다."""
+    - `distilled`: `provenance_seen` 조상 폐포 또는 승인 계보의 `accepted_regions`에 들면 보존, 아니면 취소.
+    - `covered`: `provenance_seen`에 이미 들었거나, 반려 후 복원된 승인본에서 `covered_by`가 유일 일치로
+      살아 있으면 보존하고, 노드 삭제·미승인 문장 소멸·중복 모호화(`hits != 1`) 시 취소한다."""
     rows = read_rows(vault)
     accepted = accepted_event_ids(rows, accepted_prov_heads)
     by_node, _conflicts = inspect_events(rows)
@@ -352,10 +431,8 @@ def revoke_for_revert(vault: Vault, region: str, accepted_prov_heads: set[str],
         if nid in surviving_outside_ids:
             continue
         for ev in events:
-            if (ev["status"] != "active" or ev["event_id"] in accepted
-                    or (ev.get("accepted_regions") or {}).get(region) in accepted_region_rids):
-                continue
-            if region in (ev.get("region_heads") or {}) or nid in pre_region_ids:
+            if _should_revoke_on_revert(ev, nid, region, accepted, accepted_region_rids,
+                                        pre_region_ids, covered_survives):
                 if record_revoked(vault, ev["event_id"], nid, reason="revert"):
                     revoked += 1
     return revoked

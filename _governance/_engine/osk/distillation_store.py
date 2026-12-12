@@ -11,8 +11,8 @@ import hashlib
 import json
 from pathlib import Path
 
-from . import contract, nodefile, prose
-from .core import local_lock_path, sha256_bytes, sha256_file
+from . import contract, evidence, nodefile, placement, prose, raw
+from .core import local_lock_path, mutation_lock, posix_rel, sha256_bytes, sha256_file
 from .errors import WriteError
 from .vault import Vault
 
@@ -59,23 +59,27 @@ def iter_jobs(vault: Vault):
         yield path, job
 
 
-def _carry_target(target: dict, old_hash: str, new_hash: str, repl: dict[str, str | list[str]]) -> bool:
+def _carry_target(target: dict, old_hash: str, new_hash: str, repl: dict[str, str | list[str]],
+                  *, main_repl: dict[str, str | list[str]] | None = None,
+                  main_prose_hash_pair: tuple[str, str] | None = None) -> bool:
+    is_main = target.get("paragraphs_scope") == "main_prose"
+    changed = False
     if target.get("paragraphs"):
-        # 한 단위를 여럿이 이으면(값이 목록) 그 **전부**가 보존 대상이다 — 하나만 적으면 나머지가 지워져도
-        # 보존으로 남는다
-        heirs = {h: [new] if isinstance(new, str) else new for h, new in repl.items()}
+        use_repl = main_repl if (is_main and main_repl is not None) else repl
+        heirs = {h: [new] if isinstance(new, str) else new for h, new in use_repl.items()}
         new_paras = sorted({new for h in target["paragraphs"] for new in heirs.get(h, (h,))})
-        changed = new_paras != target["paragraphs"]
-        if changed:
+        if new_paras != target["paragraphs"]:
             target["paragraphs"] = new_paras
-        if target.get("hash") == old_hash and old_hash != new_hash:
-            target["hash"] = new_hash
             changed = True
-        return changed
+    elif is_main and main_prose_hash_pair is not None:
+        old_mph, new_mph = main_prose_hash_pair
+        if target.get("main_prose_hash") == old_mph and old_mph != new_mph:
+            target["main_prose_hash"] = new_mph
+            changed = True
     if target.get("hash") == old_hash and old_hash != new_hash:
         target["hash"] = new_hash
-        return True
-    return False
+        changed = True
+    return changed
 
 
 def _carry_sources(sources, node_id: str, old_hash: str, new_hash: str) -> bool:
@@ -91,12 +95,13 @@ def _carry_sources(sources, node_id: str, old_hash: str, new_hash: str) -> bool:
 def carry_date_fix(vault: Vault, node_id: str, old_hash: str, new_hash: str,
                    line_pairs: list[tuple[str, str]]) -> int:
     """관측 줄 날짜 이행(#442)이 바꾼 줄을 이 저장소의 로컬 증류 저널에 이어 적는다 — 한 줄이 한 줄로
-    바뀐 것이다(`carry_units`)."""
-    return carry_units(vault, node_id, old_hash, new_hash, [(old, [new]) for old, new in line_pairs])
+    바뀐 것이다(`carry_units`). `main_prose` 결속 저널의 문단·해시는 관측 절 밖이므로 건드리지 않는다."""
+    return carry_units(vault, node_id, old_hash, new_hash, [(old, [new]) for old, new in line_pairs],
+                       obs_only=True)
 
 
 def carry_units(vault: Vault, node_id: str, old_hash: str, new_hash: str,
-                units: list[tuple[str, list[str]]]) -> int:
+                units: list[tuple[str, list[str]]], *, obs_only: bool = False) -> int:
     """기계적 변환이 바꾼 보존 단위를 이 저장소의 로컬 증류 저널에 이어 적는다 — `(옛 단위, 그것을 잇는
     단위들)`. 보존된 주장과 출처는 그대로인데 단위의 글만 달라져 미ACK 영수증이 깨지는 일을 막는다. 한
     단위를 여럿이 이으면 그 전부를 적는다. 대상(`target`)뿐 아니라 이행 전 해시와 일치하는 출처
@@ -111,7 +116,8 @@ def carry_units(vault: Vault, node_id: str, old_hash: str, new_hash: str,
         prev_sources = copy.deepcopy(job.get("sources"))
         target = job.get("target")
         t_ok = (isinstance(target, dict) and target.get("id") == node_id
-                and _carry_target(target, old_hash, new_hash, repl))
+                and _carry_target(target, old_hash, new_hash, repl,
+                                  main_repl={} if obs_only else None))
         s_ok = _carry_sources(job.get("sources"), node_id, old_hash, new_hash)
         if t_ok or s_ok:
             _record_revert_snapshot(job, prev_target, prev_sources)
@@ -120,13 +126,20 @@ def carry_units(vault: Vault, node_id: str, old_hash: str, new_hash: str,
     return updated
 
 
-def _segment_repl(old_body: str, rewrite_fn) -> dict[str, str]:
+def _segment_repl(old_body: str, rewrite_fn, *, main_only: bool = False) -> dict[str, str]:
+    src_body = prose.main_prose(old_body) if main_only else old_body
     repl = {}
-    for seg in prose.segment_texts(old_body):
+    for seg in prose.segment_texts(src_body):
         new_seg, changed = rewrite_fn(seg)
         if changed and new_seg != seg:
             repl[sha256_bytes(seg.encode())] = sha256_bytes(new_seg.encode())
     return repl
+
+
+def _rewritten_main_prose_hashes(old_body: str, rewrite_fn) -> tuple[str, str] | None:
+    old_mp = prose.main_prose(old_body)
+    rewritten, changed = rewrite_fn(old_mp)
+    return (prose.main_prose_digest(old_body), prose.main_prose_digest(rewritten)) if changed else None
 
 
 def _rename_job_refs(job: dict, renamed_id: str, new_name: str, new_path: str) -> bool:
@@ -190,17 +203,17 @@ def carry_hash_change(vault: Vault, node_id: str, old_hash: str, new_hash: str) 
 
 
 def _apply_moved_refs(job: dict, moved_refs: dict[str, tuple[str, str]],
-                      by_id: dict[str, tuple[str, str, dict[str, str]]]) -> bool:
+                      by_id: dict[str, tuple[str, str, dict[str, str], dict[str, str], tuple[str, str] | None]]) -> bool:
     changed = False
     for nid, (m_name, m_path) in moved_refs.items():
         if _rename_job_refs(job, nid, m_name, m_path):
             changed = True
     target = job.get("target")
     if isinstance(target, dict) and target.get("id") in by_id:
-        oh, nh, repl = by_id[target["id"]]
-        if _carry_target(target, oh, nh, repl):
+        oh, nh, repl, main_repl, mph_pair = by_id[target["id"]]
+        if _carry_target(target, oh, nh, repl, main_repl=main_repl, main_prose_hash_pair=mph_pair):
             changed = True
-    for nid, (oh, nh, _repl) in by_id.items():
+    for nid, (oh, nh, _repl, _mrepl, _mphp) in by_id.items():
         if _carry_sources(job.get("sources"), nid, oh, nh):
             changed = True
         if _carry_hub_hash(job.get("hub"), nid, oh, nh):
@@ -215,7 +228,10 @@ def carry_rename(vault: Vault, renamed_id: str, new_name: str, new_path: str,
 
     반려(revert) 시 이전 영수증 상태를 정확히 되돌릴 수 있도록 개명 직전의
     `(target, sources, hub)` 스냅숏을 로컬 저널에 보관한다."""
-    by_id = {c["id"]: (c["old_hash"], c["new_hash"], _segment_repl(c["old_body"], rewrite_fn))
+    by_id = {c["id"]: (c["old_hash"], c["new_hash"],
+                       _segment_repl(c["old_body"], rewrite_fn),
+                       _segment_repl(c["old_body"], rewrite_fn, main_only=True),
+                       _rewritten_main_prose_hashes(c["old_body"], rewrite_fn))
              for c in mechanical_changes if c.get("id")}
     moved_refs = {renamed_id: (new_name, new_path)}
     for nid, (m_name, m_path) in (extra_moved or {}).items():
@@ -242,10 +258,145 @@ def target_matches_bytes(target, path: Path, data: bytes) -> bool:
         return False
     if node.id != target["id"]:
         return False
+    if target.get("covered_by"):
+        return prose.validate_covered_by(node.body, target["covered_by"])[1] is None
+    if target.get("paragraphs_scope") == "main_prose":
+        if target.get("paragraphs"):
+            segs = {sha256_bytes(t.encode()) for t in prose.segment_texts(prose.main_prose(node.body))}
+            return set(target["paragraphs"]) <= segs
+        if target.get("main_prose_hash"):
+            return prose.main_prose_digest(node.body) == target["main_prose_hash"]
+        return False
     if target.get("paragraphs"):
         segs = {sha256_bytes(t.encode()) for t in prose.segment_texts(node.body)}
         return set(target["paragraphs"]) <= segs
     return sha256_bytes(data) == target.get("hash")
+
+
+def uses_ledger_raw_proof(record: dict) -> bool:
+    """원료 라운드 출처 증명을 원장 이벤트로 수행하는 Step 2 영수증인가."""
+    if record.get("kind") == "covered":
+        return True
+    target = record.get("target") or {}
+    return target.get("paragraphs_scope") == "main_prose" and bool(record.get("provenance_event_id"))
+
+
+def unwrap_ref(ref: str) -> str:
+    if not isinstance(ref, str) or not ref.strip():
+        raise WriteError("distill source must be a nonempty reference")
+    ref = ref.strip()
+    return ref[2:-2].strip() if ref.startswith("[[") and ref.endswith("]]") else ref
+
+
+def resolve_source(vault: Vault, ref: str, idx, records: raw.Records | None = None) -> dict:
+    """증류 출처 참조(Scope/Domain 노드 또는 정확한 숫자 라운드 앵커)를 정규화·검증한다."""
+    value = unwrap_ref(ref)
+    if raw.is_native(value):
+        raise WriteError(
+            "native:... 원시 턴은 먼저 cite_round로 인용한 뒤 반환된 round_ref를 넣어라")
+    if "#" in value:
+        path, number = raw.parse_ref(value)
+        if number is None:
+            raise WriteError(
+                "raw source requires an exact numeric round anchor (예: _cited/<기록>.md#1 또는 3cb03a1b#1)")
+        # cite_round의 짧은 coordinate(예: 3cb03a1b#1)도 유일하면 자동 해소한다(#455).
+        p = (records or raw.Records(vault)).file(path) if "/" not in path else raw.raw_file(vault, path)
+        text = raw.read_exact(p)
+        raw.next_index(text)  # duplicate/damaged rounds are not resolvable evidence
+        span = raw.round_spans(text).get(number)
+        if span is None:
+            raise WriteError(
+                "source round does not exist — cite_round의 round_ref 또는 read_cited 목차로 번호를 확인하라")
+        # Trailing round separators are not evidence; later append must not
+        # invalidate the unchanged round. Hash the full stored round, untruncated.
+        source = {"ref": raw.canonical_ref(vault, f"{posix_rel(p, vault.root)}#{number}"),
+                  "path": posix_rel(p, vault.root), "hash": raw.round_hash(text[span[0]:span[1]])}
+        native = raw.cited_native(text[span[0]:span[1]])
+        if native:
+            source["native"] = native  # The cited original turn binds review receipts,
+            words = raw.cited_header(text[span[0]:span[1]]).get("user_sha256")
+            if words:
+                source["native_user"] = words  # with the words it cited.
+        return source
+    p = nodefile.live_locate(vault, value, idx)
+    if p is None or not p.is_file() or placement.space_of(vault, p)[0] not in ("scope", "domain"):
+        raise WriteError(
+            "source must resolve to a Scope/Domain node or exact raw round — "
+            "기존 노드 제목·id를 확인하거나 대화 턴이면 cite_round로 먼저 인용하라")
+    node = contract.parse(p)
+    if not prose.norm_body(node.body):
+        raise WriteError("source node has no retained body")
+    return {"ref": node.id, "path": posix_rel(p, vault.root), "hash": sha256_file(p),
+            "id": node.id, "name": p.stem}
+
+
+def cited_sources(vault: Vault, node, idx, *, legacy: bool = True,
+                  records: raw.Records | None = None) -> set[str]:
+    """노드가 다는 출처 — `derived-from`의 노드와 근거 절 줄이 가리키는 인용 라운드(헌법 제8조
+    5·6항). `legacy`면 이행 전 `derived-from`에 남은 인용 라운드도 센다 — 그때 적힌 영수증이
+    그대로 확인된다. 새 증류는 줄만 받는다."""
+    out = evidence.cited_rounds(vault, node.body, records)
+    for ref in contract.stored_edges(node.meta.get("derived-from")):
+        try:
+            source = resolve_source(vault, ref, idx, records=records)
+        except (WriteError, OSError, ValueError, TypeError):
+            # An unrelated pre-existing citation need not be a valid new
+            # distillation input. Only the requested evidence is certified.
+            continue
+        if legacy or source.get("id"):
+            out.add(source["ref"])
+    return out
+
+
+def source_claude_key(source: dict) -> tuple[str, str, str] | None:
+    native = source.get("native") or ""
+    usha = source.get("native_user")
+    if not (native.startswith("native:claude:") and isinstance(usha, str) and usha):
+        return None
+    parts = native.split(":", 3)
+    return ("claude", parts[3], usha) if len(parts) == 4 and raw.UUID_RE.fullmatch(parts[3]) else None
+
+
+def node_claude_keys(vault: Vault, node, records: raw.Records) -> set[tuple[str, str, str]]:
+    """노드 관측 절이 인용한 Claude UUID 턴 `(harness, turn_uuid, user_sha256)` 집합(#442)."""
+    keys: set[tuple[str, str, str]] = set()
+    for ref in evidence.cited_rounds(vault, node.body, records):
+        path_s, idx_num = raw.parse_ref(ref)
+        if idx_num is None:
+            continue
+        try:
+            key = records.claude_turn_key(records.raw_file(path_s), idx_num)
+        except (WriteError, OSError, ValueError):
+            continue
+        if key:
+            keys.add(key)
+    return keys
+
+
+def sources_cited_in_node(vault: Vault, sources: list[dict], node, idx,
+                          records: raw.Records | None = None) -> bool:
+    """`sources` 전부가 `node`에 인용돼 있는가 — 정확한 기록 좌표가 기본이며, 포크 중복 이행으로
+    다른 기록의 같은 Claude `(UUID, user_sha256)` 줄로 합쳐진 경우에도 동일 턴으로 인정한다(#442)."""
+    recs = raw.Records(vault) if records is None else records
+    kept = cited_sources(vault, node, idx, records=recs)
+    missing = [s for s in sources if raw.canonical_ref(vault, s["ref"], recs) not in kept]
+    if not missing:
+        return True
+    keys = node_claude_keys(vault, node, recs)
+    return all((k := source_claude_key(s)) is not None and k in keys for s in missing)
+
+
+def approved_blob_matches(vault: Vault, job: dict, entry_rel: str, blob: bytes, idx,
+                          records: raw.Records | None = None) -> bool:
+    """승인본 blob이 증류 저널의 내용 결속과 필수 출처 인용을 모두 충족하는가(Step 1·Step 2 공통 판정)."""
+    if not target_matches_bytes(job["target"], Path(entry_rel), blob):
+        return False
+    try:
+        approved_node = contract.parse_bytes(Path(entry_rel), blob)
+    except ValueError:
+        return False
+    srcs = [s for s in job["sources"] if s.get("id")] if uses_ledger_raw_proof(job) else job["sources"]
+    return not srcs or sources_cited_in_node(vault, srcs, approved_node, idx, records)
 
 
 def target_matches_disk(vault: Vault, target) -> bool:
@@ -271,12 +422,14 @@ def _source_matches_disk(vault: Vault, src) -> bool:
     return p is not None and sha256_file(p) == src.get("hash")
 
 
-def _mechanical_segment_repl(pre_b: bytes, post_b: bytes) -> dict[str, str]:
+def _mechanical_segment_repl(pre_b: bytes, post_b: bytes, *, main_only: bool = False) -> dict[str, str]:
     try:
         pre_body = contract.parse_bytes(Path("x.md"), pre_b).body
         post_body = contract.parse_bytes(Path("x.md"), post_b).body
     except ValueError:
         return {}
+    if main_only:
+        pre_body, post_body = prose.main_prose(pre_body), prose.main_prose(post_body)
     pre_segs, post_segs = prose.segment_texts(pre_body), prose.segment_texts(post_body)
     if len(pre_segs) != len(post_segs):
         return {}
@@ -292,8 +445,15 @@ def _carry_target_on_revert(vault: Vault, target, mechanical: dict[str, tuple[by
         return None
     pre_b, post_b = pair
     cand = copy.deepcopy(target)
+    try:
+        mph_pair = (prose.main_prose_digest(contract.parse_bytes(Path("x.md"), pre_b).body),
+                    prose.main_prose_digest(contract.parse_bytes(Path("x.md"), post_b).body))
+    except ValueError:
+        mph_pair = None
     if not _carry_target(cand, sha256_bytes(pre_b), sha256_bytes(post_b),
-                         _mechanical_segment_repl(pre_b, post_b)):
+                         _mechanical_segment_repl(pre_b, post_b),
+                         main_repl=_mechanical_segment_repl(pre_b, post_b, main_only=True),
+                         main_prose_hash_pair=mph_pair):
         return None
     return cand if _target_matches_disk(vault, cand) else None
 
@@ -441,3 +601,22 @@ def dry_run_legacy_paragraphs(vault: Vault) -> dict:
         counts[res["status"]] = counts.get(res["status"], 0) + 1
         items.append(res)
     return {"total": len(items), "counts": counts, "items": items}
+
+
+def upgrade_legacy_paragraphs(vault: Vault, *, dry_run: bool = True) -> dict:
+    """명시적 구형 영수증 전환(#491 Step 2a) — `ready_main_prose`로 안전 입증된 로컬 저널만
+    `paragraphs_scope="main_prose"`로 전환한다. 읽기·검증 경로에서는 자동 호출하지 않는다."""
+    if dry_run:
+        return {**dry_run_legacy_paragraphs(vault), "dry_run": True, "upgraded": []}
+    counts: dict[str, int] = {}
+    upgraded: list[str] = []
+    with mutation_lock(vault):
+        for _path, job in iter_jobs(vault):
+            res = classify_legacy_job(vault, job)
+            counts[res["status"]] = counts.get(res["status"], 0) + 1
+            if res["status"] == "ready_main_prose" and res.get("kept_main"):
+                job["target"]["paragraphs"] = list(res["kept_main"])
+                job["target"]["paragraphs_scope"] = "main_prose"
+                save(vault, job)
+                upgraded.append(job["key"])
+    return {"total": sum(counts.values()), "counts": counts, "dry_run": False, "upgraded": upgraded}

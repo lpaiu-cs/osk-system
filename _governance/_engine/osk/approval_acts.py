@@ -8,8 +8,8 @@ import contextlib, hashlib, json, os, re, unicodedata, uuid
 from pathlib import Path
 from .core import (posix_rel, atomic_write, fsync_dir, mkdirs_durable, resolve_in_root, ledger_append,
                    causal_maxima, mutation_lock, rid_key, canon_rel, local_lock_path, sha256_bytes)
-from . import (approvals, contract, distillation_store, graph, nodefile, provenance, rechecks, region_tree,
-               signatures)
+from . import (approvals, contract, distillation_store, graph, nodefile, prose, provenance, raw, rechecks,
+               region_tree, signatures)
 from .vault import Vault
 
 
@@ -142,7 +142,7 @@ def approve_locked(vault: Vault, region: str, base: str, expect_work: str,
     return ledger_append(approvals.ledger_path(vault), {
         "kind": "approve", "region": reg, "base": base,
         "accepted": accepted, "moves_seen": approvals.moves_boundary(vault),
-        "provenance_seen": provenance.boundary(vault), "reason": reason},
+        "provenance_seen": _flush_and_provenance_boundary(vault, reg, accepted), "reason": reason},
         expect=lambda recs2: (
             None if ({r["rid"] for r in causal_maxima(recs2, reg, None,
                                                       "region")}
@@ -1078,13 +1078,97 @@ def _outside_region_node_ids(idx: graph.Index, region_real: Path) -> set[str]:
     return out
 
 
+def _approved_blob_for_job(vault: Vault, table: dict[str, str], job: dict,
+                           idx_box: list, rec_box: list) -> bool:
+    rel = job["target"].get("path")
+    order = ([rel] if isinstance(rel, str) and rel in table else []) + [
+        k for k in table if k != rel and k.endswith(".md")]
+    for entry_rel in order:
+        blob = region_tree.store_get(vault, table[entry_rel])
+        if blob is None or not distillation_store.target_matches_bytes(job["target"], Path(entry_rel), blob):
+            continue
+        if not idx_box:
+            idx_box.append(graph.Index(vault))
+        if not rec_box:
+            rec_box.append(raw.Records(vault))
+        if distillation_store.approved_blob_matches(vault, job, entry_rel, blob, idx_box[0], rec_box[0]):
+            return True
+    return False
+
+
+def _flush_one_pending(vault: Vault, reg: str, table: dict[str, str],
+                       rows: list[dict], job: dict, idx_box: list, rec_box: list) -> str | None:
+    if job.get("kind") == "covered":
+        return None
+    eid, target = job.get("provenance_event_id"), job.get("target")
+    if not (isinstance(eid, str) and eid and isinstance(target, dict) and target.get("id")):
+        return None
+    if provenance.event_state_for_id(rows, eid) != "absent":
+        return None
+    tpath = str(target.get("path") or "")
+    if not (reg in (job.get("provenance_region_heads") or {}) or tpath == reg or tpath.startswith(reg + "/")):
+        return None
+    if not _approved_blob_for_job(vault, table, job, idx_box, rec_box):
+        return None
+    srcs = job.get("provenance_sources") or job["sources"]
+    return provenance.record_distilled(
+        vault, job["key"], target["id"], srcs,
+        event_id=eid, region_heads=job.get("provenance_region_heads"),
+        accepted_regions=job.get("provenance_accepted_regions"))
+
+
+def _flush_and_provenance_boundary(vault: Vault, reg: str, accepted: str) -> list[str]:
+    """승인 직전 이 영역 승인본에 이미 반영된 로컬 미완료 증류 출처를 먼저 원장에 flush해
+    `provenance_seen`에 정식 포함한다(#491 Step 2a). flush나 경계 포함이 실패하면 승인을 중단한다."""
+    table = region_tree.tree_table_for_region(vault, reg, accepted) or {}
+    rows = provenance.read_rows(vault)
+    flushed: set[str] = set()
+    idx_box: list = []
+    rec_box: list = []
+    for _jpath, job in distillation_store.iter_jobs(vault):
+        eid = _flush_one_pending(vault, reg, table, rows, job, idx_box, rec_box)
+        if eid:
+            flushed.add(eid)
+    b = provenance.boundary(vault)
+    if flushed and not (flushed <= provenance.accepted_event_ids(provenance.read_rows(vault), set(b))):
+        raise ValueError("승인 직전 출처 원장 경계 반영 확인 실패 — 승인하지 않았다")
+    return b
+
+
+def _covered_survives_fn(idx: graph.Index, region_real: Path):
+    cache: dict[str, str | None] = {}
+
+    def _check(nid: str, covered_by: str) -> bool:
+        if nid not in cache:
+            hit = idx.by_id.get(nid)
+            if hit is None or nid in idx.dup_ids:
+                cache[nid] = None
+            else:
+                rp = Path(os.path.realpath(hit[0]))
+                if rp != region_real and not rp.is_relative_to(region_real):
+                    cache[nid] = None
+                else:
+                    try:
+                        cache[nid] = contract.parse(hit[0]).body
+                    except (OSError, ValueError):
+                        cache[nid] = None
+        body = cache[nid]
+        return body is not None and prose.validate_covered_by(body, covered_by)[1] is None
+
+    return _check
+
+
 def _revoke_reverted_provenance(vault: Vault, region_dir: Path, reg: str,
                                 pre_recs: list[dict], pre_region_ids: set[str]) -> int:
     """보호영역 반려로 효력이 사라진 미승인 추적 출처 이벤트를 append-only로 취소한다(#491)."""
     accepted_heads, accepted_rids = approvals.accepted_provenance_state(vault, reg, pre_recs)
-    outside = _outside_region_node_ids(graph.Index(vault), Path(os.path.realpath(region_dir)))
+    idx = graph.Index(vault)
+    region_real = Path(os.path.realpath(region_dir))
+    outside = _outside_region_node_ids(idx, region_real)
     return provenance.revoke_for_revert(
-        vault, reg, accepted_heads, outside, pre_region_ids, accepted_region_rids=accepted_rids)
+        vault, reg, accepted_heads, outside, pre_region_ids,
+        accepted_region_rids=accepted_rids,
+        covered_survives=_covered_survives_fn(idx, region_real))
 
 
 def _post_revert_renames(vault: Vault, region_dir: Path, reg: str, revert_ctx: dict | None,
