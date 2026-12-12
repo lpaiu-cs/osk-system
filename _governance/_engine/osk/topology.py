@@ -13,9 +13,6 @@ from .vault import Vault
 W_LINK, W_DERIVED = 1.0, 3.0  # 계수는 mechanism 재량 — 초기값 (Link·derived-from)
 
 
-W_OBSERVATION = 1.0           # 관측 줄 하나의 가중 w_O (Mechanism §8 6항)
-
-
 def topology_check(vault: Vault, idx: graph.Index) -> list[str]:
     """참조 위상 검증 (헌법 8조 3항 + 4조 5항 + conflicts 예외). 근거 절의 좌표도 참조다
     (8조 2항) — 인용 기록은 모양으로 가리고, vault의 비노드 파일은 Link와 같은 규칙을 지난다."""
@@ -193,28 +190,25 @@ def reference_review(vault: Vault, node: contract.Node, idx: graph.Index,
     return out
 
 
-OBSERVATION_SIGN = {"지지": 1, "반례": -1, "조건": 0}   # 관측 줄의 설명적 중심성 산입(시행령 §7 1항)
-
-
 REFERENCE_WEIGHT = {"derived-from": W_DERIVED, "Link": W_LINK}
 
 
 def centrality(vault: Vault, idx: graph.Index) -> tuple[dict[str, float], dict[str, float]]:
-    """중심성 C(v) = (E(v), D(v)) — (설명적, 의존적)을 stem으로 키잡은 두 사전으로 낸다(헌법 제11조
-    2항, Mechanism §8 6항). R의 참조 하나가 참조하는 쪽의 E와 참조받는 쪽의 D에 같은 가중을
-    더하고, 관측 절의 줄은 E에만 지지 +1·반례 −1·조건 0으로 더한다(w_O = 1). R은 참조의 유무를
-    센다 — 같은 쌍의 같은 참조는 하나이고, 자기 참조·허브가 거는 참조·관측 절 안의 Link는 들지
-    않는다. Workbench(헌법 4조 5항)와 통치 구획(시행령 §10 1항)은 출발·도착 모두 불산입이다."""
+    """중심성 C(v) = (E(v), D(v)) — (설명적, 의존적)을 산입 대상 노드의 stem으로 키잡은 두 사전으로
+    낸다(헌법 제11조 2항, 시행령 §7 1항, Mechanism §8 6항). R의 참조 하나가 참조하는 쪽의 E와
+    참조받는 쪽의 D에 같은 가중을 더해 산입 대상 전체에서 Σ D = Σ E, E ≥ 0, D ≥ 0이 성립한다.
+    R은 참조의 유무를 센다 — 같은 쌍의 같은 참조는 하나이고, 자기 참조·허브가 거는 참조·관측 절 안의
+    Link·관측 절의 줄은 들지 않는다. Workbench(헌법 4조 5항)와 통치 구획(시행령 §10 1항)은 출발·도착
+    모두 불산입이며 반환 사전에서도 제외한다."""
     EXCL = ("workbench-transit", "governance")
-    score: dict[str, float] = {s: 0.0 for s in idx.nodes}
-    explain: dict[str, float] = {s: 0.0 for s in idx.nodes}
-    for stem, (p, kind) in idx.nodes.items():
-        if kind[0] in EXCL:
-            continue
-        n = idx.node(p)
-        explain[stem] = sum(OBSERVATION_SIGN[m[3]] for m in evidence.lines(n.body)) * W_OBSERVATION
+    included = [stem for stem, (_p, kind) in idx.nodes.items() if kind[0] not in EXCL]
+    score: dict[str, float] = {s: 0.0 for s in included}
+    explain: dict[str, float] = {s: 0.0 for s in included}
+    for stem in included:
+        p, _kind = idx.nodes[stem]
         if placement.is_hub(p):
             continue
+        n = idx.node(p)
         span = rechecks.evidence_span(n.body)
         # 인용 기록 좌표는 비노드다(Mechanism §8 6항) — 기록 파일을 찾아 해석하지 않고
         # 건너뛴다. 그 해석이 중심성 계산 시간의 90%였다(#170, 노드 2,334개에서 6.4초).

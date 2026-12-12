@@ -294,15 +294,16 @@ def ranking_checks():
 
 
 def centrality_checks():
-    """C(v) = (E(v), D(v)) (Constitution 11.2, Mechanism §8 6): a reference raises the referrer's E
-    and the referred's D by the same weight; observation lines add to E only — 지지 +1, 반례 −1,
-    조건 0. R counts presence: a repeated reference counts once, and self-references, a hub's
-    references and Links inside the observation section are not in R, so Σ D = Σ (E − observation
-    term). Workbench and governance count on neither side."""
+    """Pure topological C(v) = (E(v), D(v)) (Constitution 11.2, Bylaws §7 1, Mechanism §8 6):
+    R counts presence of node-to-node Link(1) and derived-from(3), excluding self-references,
+    hub outgoing references, Links inside the observation section, and observation lines;
+    workbench-transit and governance are excluded from both sides and from the returned dicts,
+    so Σ D = Σ E and E ≥ 0, D ≥ 0 hold across all included nodes (including hub incoming D)."""
     import re
-    from osk import core, topology
+    from osk import topology
     from osk.vault import Vault
     VAULT = Vault.open()
+    assert not hasattr(topology, 'W_OBSERVATION') and not hasattr(topology, 'OBSERVATION_SIGN')
 
     class Index:
         def __init__(self, specs):
@@ -321,28 +322,42 @@ def centrality_checks():
         def resolve(self, name):
             return ('node', self.nodes[name][1]) if name in self.nodes else ('dangling',)
 
-    obs = '\n'.join(['claim on [[B]], again [[B]], itself [[A]] and [[Gone]]', '', '# 관측', '',
-                     '- 2026-11-09 · `a1b2c3d4#1` · 지지 — explained',
-                     '- 2026-11-09 · `a1b2c3d4#2` · 지지 — explained too, read with [[C]]',
-                     '- 2026-11-09 · `a1b2c3d4#3` · 조건 — under a condition',
-                     '- 2026-11-09 · `a1b2c3d4#4` · 반례 — not explained, against [[B]]',
-                     'not a line'])
-    nodes = Index([
-        ('B', 'scope', [], 'base'),
-        ('C', 'scope', ['B', 'B'], 'c'),
-        ('A', 'scope', ['B', 'A'], obs),
-        ('W1', 'scope', ['C'], '[[A]] [[B]]'),
-        ('Note', 'workbench-transit', ['B'], 'transit'),
-    ])
-    explain, depend = topology.centrality(VAULT, nodes)
-    assert explain['A'] == 3 + 1 + (2 - 1), explain     # derived-from 3, Link 1, 지지 2 − 반례 1
-    assert explain['C'] == 3, explain                   # the repeated derived-from counts once
-    assert depend['B'] == 3 + 1 + 3 and depend['A'] == 0 and depend['C'] == 0, depend
-    assert explain['W1'] == 0 and explain['B'] == 0 and explain['Note'] == 0, explain
-    # Σ D = Σ (E − w_O·(|O⁺| − |O⁻|)) — only A has observation lines, net 2 − 1
-    assert sum(depend.values()) == sum(explain.values()) - (2 - 1), (explain, depend)
-    legacy = obs.replace('# 관측', '## 근거')
-    assert topology.centrality(VAULT, Index([('A', 'scope', [], legacy)]))[0]['A'] == 1
+    lead = 'claim on [[B]], again [[B]], hub [[W1]], itself [[A]], [[Note]], [[Gov]] and [[Gone]]'
+    obs_add = '\n'.join([lead, '', '# 관측', '',
+                         '- 2026-11-09 · `a1b2c3d4#1` · 지지 — explained',
+                         '- 2026-11-09 · `a1b2c3d4#2` · 지지 — explained too, read with [[C]]',
+                         '- 2026-11-09 · `a1b2c3d4#3` · 조건 — under a condition',
+                         '- 2026-11-09 · `a1b2c3d4#4` · 반례 — not explained, against [[B]]',
+                         'not a line'])
+    obs_edit = '\n'.join([lead, '', '# 관측', '',
+                          '- 2026-11-09 · `a1b2c3d4#4` · 반례 — counterexample 1',
+                          '- 2026-11-09 · `a1b2c3d4#5` · 반례 — counterexample 2',
+                          '- 2026-11-09 · `a1b2c3d4#6` · 반례 — counterexample 3'])
+    hub_body = '[[A]] [[B]]\n\n# 관측\n\n- 2026-11-09 · `a1b2c3d4#9` · 지지 — hub obs'
+
+    def run(a_body):
+        nodes = Index([
+            ('B', 'scope', [], 'base'),
+            ('C', 'scope', ['B', 'B'], 'c'),
+            ('A', 'scope', ['B', 'A', 'W1', 'Note', 'Gov'], a_body),
+            ('W1', 'scope', ['C'], hub_body),
+            ('Note', 'workbench-transit', ['B'], 'transit [[A]]'),
+            ('Gov', 'governance', ['B'], 'gov [[A]]'),
+        ])
+        return topology.centrality(VAULT, nodes)
+
+    explain, depend = run(obs_add)
+    assert set(explain) == set(depend) == {'A', 'B', 'C', 'W1'}, (explain, depend)
+    assert explain['A'] == (3 + 1) + (3 + 1), explain   # B(df+Link) + W1(df+Link), obs ignored
+    assert explain['C'] == 3, explain                   # repeated derived-from counts once
+    assert explain['W1'] == 0 and explain['B'] == 0, explain
+    assert depend['B'] == 3 + 1 + 3 and depend['W1'] == 3 + 1, depend
+    assert depend['A'] == 0 and depend['C'] == 0, depend
+    assert all(v >= 0 for v in explain.values()) and all(v >= 0 for v in depend.values())
+    assert sum(depend.values()) == sum(explain.values()), (explain, depend)
+    # Adding, editing, deleting # 관측 (and legacy ## 근거) lines leaves E and D invariant
+    for variant in (lead, obs_edit, obs_add.replace('# 관측', '## 근거')):
+        assert run(variant) == (explain, depend), variant
 
 
 def read_checks():
