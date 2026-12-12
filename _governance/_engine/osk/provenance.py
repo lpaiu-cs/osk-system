@@ -20,7 +20,7 @@ import os
 from pathlib import Path
 
 from . import approvals, region_tree
-from .core import effective_parents, heads, ledger_append, ledger_read, mutation_lock_path
+from .core import effective_parents, heads, ledger_append, ledger_read, mutation_lock, mutation_lock_path
 from .errors import WriteError
 from .vault import Vault
 
@@ -135,7 +135,7 @@ def _revert_plan(vault: Vault, path: Path, retry_region: str | None = None) -> d
     reg = plan["region"]
     head = approvals.region_record(vault, reg)
     if not head or head["rid"] != plan["prior"]:
-        raise ValueError(f"반려 중 승인 기록이 바뀌었다 — 복구 계획을 보존했다: {reg}")
+        raise ValueError(f'반려 중 승인 기록이 바뀌었다 — 복구 계획을 보존했다. osk revert "{reg}" --recover 명령으로 검토하라')
     tree = region_tree.working_tree_hash(vault, reg)
     if tree == plan["target_tree"]:
         plan["restored"] = True
@@ -185,6 +185,45 @@ def finish_revert(vault: Vault, *, retry_region: str | None = None) -> dict[str,
         apply_revocations(vault, plan["targets"])
     path.unlink(missing_ok=True)
     return {}
+
+
+def recovery_review(vault: Vault, region: str) -> dict:
+    """승인 계보가 달라진 미확정 반려만 사용자가 다시 판단한다. 일반 조회·동기화는 이 길을 쓰지 않는다."""
+    path = revert_plan_path(vault)
+    if not path.is_file():
+        raise ValueError("중단된 반려가 없다")
+    plan = json.loads(path.read_text(encoding="utf-8"))
+    if plan["region"] != region or plan["restored"]:
+        raise ValueError("이 영역의 미확정 반려가 아니다")
+    recs = approvals.records(vault)
+    branches = approvals.divergence(vault, region, recs)
+    work = region_tree.working_tree_hash(vault, region)
+    if not branches or approvals.ledger_is_damaged(vault, recs) or work is None:
+        raise ValueError("승인 기록 또는 작업본을 확인할 수 없다 — 복구 계획을 보존했다")
+    rids = [r["rid"] for r in branches]
+    if rids == [plan["prior"]]:
+        raise ValueError("반려 당시의 승인 기록이 그대로다 — --recover 없이 반려하라")
+    seen, accepted = approvals.provenance_ancestry(region, recs, rids)
+    rows = ledger_read(vault.provenance)
+    if not seen.issubset({r.get("rid") for r in rows}):
+        raise ValueError("승인된 출처 기록이 빠져 있다 — 복구 계획을 보존했다")
+    protected = accepted_event_ids(rows, seen)
+    events = event_index(rows)["by_eid"]
+    targets = {eid: nid for eid, nid in _missing_revocations(rows, plan["targets"])
+               if work != plan.get("before_tree") and eid not in protected
+               and (events[eid].get("accepted_regions") or {}).get(region) not in accepted}
+    return {"plan": plan, "branches": branches, "work": work, "targets": targets,
+            "events": {eid: events[eid] for eid in plan["targets"] if eid in events}, "heads": heads(rows)}
+
+
+def recover_revert(vault: Vault, region: str, reviewed: dict) -> None:
+    """사용자가 확인한 취소만 기록한다. 파일 복원과 봉합 승인은 별개로 남긴다."""
+    with mutation_lock(vault):
+        if recovery_review(vault, region) != reviewed:
+            raise ValueError("검토한 반려 계획·승인 기록·작업본·출처가 달라졌다 — 다시 검토하라")
+        if reviewed["targets"]:
+            apply_revocations(vault, reviewed["targets"])
+        revert_plan_path(vault).unlink()
 
 
 def schema_errors(rows: list[dict]) -> list[str]:

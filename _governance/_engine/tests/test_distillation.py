@@ -2323,6 +2323,68 @@ def _child():
                         rows = core.ledger_read(v.provenance)
                         self.assertEqual([r.get("revokes") for r in rows if r["kind"] == "revoked"], [eid])
 
+            def test_revert_recovery_reviews_changed_and_forked_approvals(self):
+                import json
+                from osk import approval_acts as acts, approvals, cli, cli_parser, provenance, region_tree
+
+                reg = "00_Scope/W1"
+                for fork in (False, True):
+                    with self.subTest(fork=fork), tempfile.TemporaryDirectory() as root:
+                        v = Vault.open(root)
+                        validate.make_mini_vault(v, root)
+                        prior = acts.protect(v, reg)
+                        added = write.create_node(v, "Discard", "test", "Discard me.", "fable-5", space=reg)
+                        src = [{"ref": "src", "hash": "hash"}]
+                        keep = provenance.record_distilled(v, "accepted", added["id"], src)
+                        seen = core.heads(core.ledger_read(v.provenance))
+                        drop = provenance.record_distilled(v, "other", added["id"], src)
+                        work = region_tree.working_tree_hash(v, reg)
+                        base = prior["accepted"]
+                        with mock.patch.object(acts, "_record_revert", side_effect=Crash), self.assertRaises(Crash):
+                            acts.revert(v, reg, base, work)
+
+                        # 다른 기기의 승인 유입. 한 갈래에서만 수용한 출처도 보존한다.
+                        path = approvals.ledger_path(v)
+                        remote = core.ledger_append(path, {"region": reg, "kind": "approve", "base": base,
+                                                           "accepted": base, "provenance_seen": seen})
+                        one = provenance.recovery_review(v, reg)
+                        if fork:
+                            other = dict(remote, rid=core._next_rid(remote["rid"]), provenance_seen=[])
+                            with path.open("a", encoding="utf-8") as f:
+                                f.write(json.dumps(other) + "\n")
+                            with self.assertRaisesRegex(ValueError, "다시 검토"):
+                                provenance.recover_revert(v, reg, one)
+                        branches = approvals.divergence(v, reg)
+                        self.assertEqual(len(branches), 2 if fork else 1)
+                        original = path.read_bytes()
+                        with self.assertRaisesRegex(ValueError, "--recover"):
+                            provenance.finish_revert(v)
+                        review = provenance.recovery_review(v, reg)
+                        self.assertEqual(review["targets"], {drop: added["id"]})
+                        args = cli_parser.build_parser().parse_args(["revert", reg, "--recover"])
+                        with mock.patch("builtins.print") as shown, mock.patch.object(sys.stdin, "isatty", return_value=False):
+                            with self.assertRaises(SystemExit):
+                                cli._revert_cmd(v, args)
+                        output = str(shown.call_args_list)
+                        for value in [keep, drop, "src", *(r["rid"] for r in branches)]:
+                            self.assertIn(value, output)
+                        self.assertTrue(provenance.revert_plan_path(v).exists())
+                        self.assertEqual(len(core.ledger_read(v.provenance)), 2)
+                        with mock.patch("builtins.print"), mock.patch.object(cli, "_confirm") as confirm:
+                            cli._revert_cmd(v, args)
+                            confirm.assert_called_once()
+                        self.assertEqual(path.read_bytes(), original)
+                        self.assertEqual(region_tree.working_tree_hash(v, reg), base)
+                        self.assertFalse(provenance.revert_plan_path(v).exists())
+                        if fork:
+                            acts.approve(v, reg, None, base, seal_heads=[r["rid"] for r in branches])
+                        else:
+                            write.create_node(v, "Later", "test", "Later change.", "fable-5", space=reg)
+                            acts.revert(v, reg, base, region_tree.working_tree_hash(v, reg))
+                        events = provenance.event_index(provenance.read_rows(v))["by_eid"]
+                        self.assertEqual(events[keep]["status"], "active")
+                        self.assertEqual(events[drop]["status"], "revoked")
+
             def test_revert_idle_path_skips_approval_history(self):
                 from osk import approvals, provenance
                 with mock.patch.object(approvals, "records", side_effect=AssertionError("unexpected approval scan")):

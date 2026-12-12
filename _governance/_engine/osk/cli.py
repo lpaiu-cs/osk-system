@@ -10,7 +10,7 @@ from pathlib import Path
 
 from .core import StaleEngineError
 from . import (graph, approvals, authority, scope_memory, validate, search, search_vectors,
-               write, evictions, approval_acts, node_moves, region_tree, placement)
+               write, evictions, approval_acts, node_moves, region_tree, placement, provenance)
 from . import harness as adapters
 from .vault import Vault
 from . import cli_parser
@@ -580,7 +580,26 @@ def _approve_cmd(vault: Vault, a) -> None:
     print("승인 등재:", rec["rid"], "| 새 승인본:", rec["accepted"])
 
 
+def _recover_revert_cmd(vault: Vault, region: str) -> None:
+    review = provenance.recovery_review(vault, region)
+    plan = review["plan"]
+    print(f"중단된 반려 {region} — 당시 승인 기록 {plan['prior']}")
+    print(f"복원 전 {plan.get('before_tree')} → 목표 {plan['target_tree']} / 현재 {review['work']}")
+    for branch in review["branches"]:
+        print(f"승인 기록 {branch['rid']} {branch['kind']} {branch.get('accepted') or branch.get('base')}")
+        _print_changeset(vault, region, record=branch, expect_work=review["work"])
+    for eid, nid in plan["targets"].items():
+        print(f"  {'취소' if eid in review['targets'] else '변경 없음'}  {eid}  노드 {nid}")
+        for source in review["events"].get(eid, {}).get("sources", []):
+            print(f"    {source['ref']!r}  {source['hash']!r}")
+    _confirm("파일과 승인 기록은 그대로 두고 위 출처 처리를 확정해 반려 복구를 끝냅니까? [y/N] ")
+    provenance.recover_revert(vault, region, review)
+    print("반려 복구 완료. 남은 변경집합이나 승인 갈래는 별도로 검토하십시오.")
+
+
 def _revert_cmd(vault: Vault, a) -> None:
+    if a.recover:
+        return _recover_revert_cmd(vault, a.region)
     st = approvals.state(vault, a.region)
     if st != "pending":
         sys.exit(f"반려할 변경집합이 없다 — 상태: {st}")

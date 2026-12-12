@@ -472,8 +472,16 @@ cancellations under the mutation lock before proceeding.
 If neither tree matches, keep the plan and stop provenance reads, node changes,
 approval and sync. Back up any intervening edits, review the current changes
 and retry `revert` for the same region. The retry carries forward the original
-targets, even across another interruption. A changed approval head requires
-reconciliation first. Recovery never creates an approval record.
+targets, even across another interruption.
+
+If another device changed or forked the approval history before the marker
+was saved, run `osk revert REGION --recover` in a terminal. Review the
+current changes against each branch and the proposed action for each original
+event. Events accepted on any branch and events from an unchanged pre-revert
+tree stay intact. Confirm only if the listed cancellations should stand.
+The command rechecks the plan, approval heads, working tree and provenance
+under the mutation lock. It changes neither node files nor approvals. Review
+any remaining changes or divergent approvals separately.
 
 - **State** (Mechanism §3 5): the single causal maximum for a `region` decides
   it. After `protect` or `approve` the approved snapshot is `accepted`; after

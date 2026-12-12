@@ -762,6 +762,16 @@
       "action": "_StoreAction",
       "required": false,
       "default": ""
+     },
+     {
+      "flags": [
+       "--recover"
+      ],
+      "action": "_StoreTrueAction",
+      "nargs": 0,
+      "required": false,
+      "default": false,
+      "help": "반려 중 승인 기록이 달라진 경우 출처 취소만 재검토"
      }
     ],
     "commands": {}
