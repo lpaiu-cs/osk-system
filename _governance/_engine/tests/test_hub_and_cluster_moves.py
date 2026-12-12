@@ -88,7 +88,7 @@ def _setup_vault() -> None:
             "# 출발 허브\n\n## 단순 목록\n\n- [[BareA]]\n* [[BareB]]\n- [[00_Scope/W1/SubSrc/PathBare]]\n"
             "- [[MixedC]]\n- [[ChildBullet]]\n  - 중첩된 하위 메모\n\n## 설명 포함\n\n"
             "- [[ExplainedD]] — 정산 예외 핵심 규칙\n이 문단은 [[MixedC]]와 [[AliasE|별칭E]]와 [[HeadF#절1]]을 참조한다.\n\n"
-            "```markdown\n- [[BareA]]\n```\n\n# 관측\n\n- 2026-10-01 · `https://example.com/a` · 지지 — [[BareA]] 관측 메모"),
+            "```markdown\n- [[BareA]]\n```\n\n# 관측\n\n- 2026-10-01 · `https://example.com/a` — [[BareA]] 관측 메모"),
         "00_Scope/W1/SubSrc/BareA.md": _node("261001-ba00-0001", "단독 A", "본문 A"),
         "00_Scope/W1/SubSrc/BareB.md": _node("261001-bb00-0001", "단독 B", "본문 B"),
         "00_Scope/W1/SubSrc/PathBare.md": _node("261001-pb00-0001", "경로 단독", "본문 PB"),

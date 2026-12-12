@@ -1,6 +1,6 @@
 """osk.evidence — 근거 절의 줄과 좌표.
 
-구현 근거: 헌법 제8조 6항(근거 절), 시행령 §1 5항(줄마다 날짜·좌표·지지|조건|반례·보인 것),
+구현 근거: 헌법 제8조 6항(관측 절), 시행령 §1 5항(줄마다 날짜·좌표·보인 것),
 Mechanism §8 9항(줄과 좌표의 형식)·§6-1 4항(검증기)·§9 8항(회상은 좌표로).
 
 좌표는 대상에 따라 넷이다 — 인용 기록의 라운드, vault의 비노드 파일, 외부 루트의 파일, URL.
@@ -21,8 +21,9 @@ from .vault import Vault
 STANCES = ("지지", "조건", "반례")                            # 구형 3칸 관측 줄의 입장 낱말(읽기 호환용)
 # 공식 2칸 관측 줄 — `- YYYY-MM-DD · `좌표` — 내용` (헌법 제8조 6항 · 시행령 §1 5항 · Mechanism §8 9항)
 LINE_2COL = re.compile(r"^- (\d{4}-\d{2}-\d{2}) · `([^`]+)` — (\S.*)$")
-# 구형 3칸 관측 줄 — 읽기·검증·반려에서는 과도기 호환으로 읽되, 신규 쓰기는 차단한다(#491 Step 2b).
+# 구형 3칸 관측 줄 — 읽기·이행·반려 호환용으로 해석하되, 신규 쓰기는 차단하고 v6.3 검증기는 즉시 FAIL로 잡는다(#491).
 LEGACY_3COL = re.compile(r"^- (\d{4}-\d{2}-\d{2}) · `([^`]+)` · (지지|조건|반례) — (\S.*)$")
+LEGACY_3COL_CHECK = "구형 3칸 관측 줄"
 LINE = LINE_2COL
 # 읽기 호환 파서 — 신형 2칸과 구형 3칸을 모두 읽는다.
 # 그룹 번호(1=날짜, 2=좌표, 3=구형 입장 또는 None, 4=내용).
@@ -70,8 +71,27 @@ def parse_lines(text: str) -> list[re.Match]:
 
 
 def legacy_3col_lines(text: str) -> list[str]:
-    """노드 끝 관측 절에 적힌 구형 3칸(`· 지지|조건|반례`) 줄 목록 — 신규 쓰기 차단에 쓴다(#491)."""
+    """노드 끝 관측 절에 적힌 구형 3칸(`· 지지|조건|반례`) 줄 목록 — 신규 쓰기 차단과 이행·검증에 쓴다(#491)."""
     return [line for line, m in scan(text) if m and m.group(3) is not None]
+
+
+def to_two_col_text(stance: str | None, text: str) -> str:
+    """구형 입장 낱말을 2칸 내용 평문으로 옮긴다(#491). `지지`는 떼고, 그 밖은 이미
+    `<낱말>:`로 시작하지 않을 때만 `<낱말>: ` 접두를 붙인다."""
+    if stance and stance != "지지" and not text.startswith(f"{stance}:"):
+        return f"{stance}: {text}"
+    return text
+
+
+def convert_legacy_3col(line: str) -> tuple[str, str, bool] | None:
+    """유효한 구형 3칸 관측 줄을 2칸 공식 형식으로 1:1 변환한다(#491 Step 4).
+    `(새 줄, 원래 입장, 접두어 부착 여부)` — 3칸이 아니면 None."""
+    m = LEGACY_3COL.match(line)
+    if not m:
+        return None
+    day, coord, stance, text = m.group(1), m.group(2), m.group(3), m.group(4)
+    new_text = to_two_col_text(stance, text)
+    return f"- {day} · `{coord}` — {new_text}", stance, new_text != text
 
 
 def malformed(text: str) -> list[str]:
@@ -318,7 +338,7 @@ def _record_key(records: raw.Records, record: str):
         return record
 
 
-def _has_continuation(raw_lines: list[str], idx: int) -> bool:
+def has_continuation(raw_lines: list[str], idx: int) -> bool:
     if idx + 1 >= len(raw_lines):
         return False
     nxt = raw_lines[idx + 1].rstrip("\r")
@@ -378,7 +398,7 @@ def normalize_observations(vault: Vault, body: str, records: raw.Records | None 
         cr = "\r" if raw_line.endswith("\r") else ""
         line = raw_line[:-1] if cr else raw_line
         m = LINE_2COL.match(line)
-        if not m or _has_continuation(raw_lines, i):
+        if not m or has_continuation(raw_lines, i):
             out.append(raw_line)
             continue
         day, coord, text = m.group(1), m.group(2), m.group(3)

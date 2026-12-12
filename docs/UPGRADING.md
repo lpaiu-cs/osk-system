@@ -27,6 +27,25 @@ device.
   files again. Before you start the daemon, run `git pull` to take the ignore
   rule (`.osk/.gitignore`) first, or update the engine first.
 
+## From v6.2 to v6.3
+
+v6.3.0 retires the stance column (`지지` / `조건` / `반례`) in `# 관측` sections in favor of the official 2-column format (`- YYYY-MM-DD · \`coordinate\` — note`) backed by a Git-tracked provenance ledger (`_ledger/provenance.jsonl`, #491). Governance documents changed (`Constitution Art. 8 §6 & Art. 9 §2`, `Bylaws §1 paras 4–5, §7 paras 1–2, §11 para 2`, and `Mechanism §5 paras 3–4, §6-1 paras 4–5, §8 paras 6, 8, 9`); approve the governance region update when applying the release.
+
+- **Mandatory immediate validation for legacy 3-column observation lines (`구형 3칸 관측 줄`, #491 Step 4).** Regardless of whether `evidence-section` is activated, v6.3 validators immediately fail on remaining legacy 3-column observation lines to enforce one-shot migration via `osk doctor --migrate`. Valid 3-column lines are never touched by `doctor --repair`.
+- **Lossless 1:1 rewrite and `.txt` migration manifest.** The 6th migration (`구형 3칸 관측 줄 → 2칸 공식 형식 (v6.3)`) rewrites `· 지지 — X` → `— X`, `· 조건 — X` → `— 조건: X`, and `· 반례 — X` → `— 반례: X` (skipping duplicate prefixes), while keeping `updated`, `rechecks.state`, heading-range rechecks, and completed local distillation receipts intact. Its manifest is written to `_ledger/migration/observation-2col-YYYY-MM-DD.txt` (plain `.txt` to avoid Obsidian search/graph noise) and lists migrated `반례` lines dated after the node's `created` date under `## 사후 반례 참고` without adding any section to knowledge notes.
+- **Multi-device, local receipt, and protected-region notes:**
+  - v6.2 engines cannot parse 2-column observation lines. **Upgrade every write device to v6.3 and restart host sessions first**, then run `doctor --migrate` once on a single device.
+  - Finish any **in-flight distillation jobs** on each write device before migrating (nodes with in-flight distillations are held automatically, and un-ACKed local receipts on other devices cannot be carried over from the migrating device).
+  - Protected-region nodes rewritten by migration require `osk approve` to make the 2-column version the baseline; running `osk revert` restores the legacy 3-column baseline and re-triggers the mandatory validator failure.
+- **Recommended upgrade sequence:**
+  1. Upgrade the engine to v6.3 on all write devices and restart host sessions.
+  2. Check that no in-flight distillation jobs remain on any write device.
+  3. Run `osk doctor --vault` to inspect pending migrations and validation status.
+  4. Run `osk doctor --migrate` to preview the plan (exit code `2`), then confirm and re-run within one hour.
+  5. If any node is held due to wrapped multi-line 3-column items or malformed lines, run `osk doctor --repair` first and then re-run `osk doctor --migrate`.
+  6. Review protected-region changesets and run `osk approve`.
+  7. Verify a clean vault with `osk doctor --vault` and `osk validate`.
+
 ## From v6.1 to v6.2
 
 v6.2.0 adds opt-in local semantic search (`osk search-index`, #413), an adaptive session-start knowledge map (MOC) with derived hub link previews in `read_node` and write-time hub summary hygiene (#437), engine-aligned observation dates, citations for user-less turns, fork-copy deduplication, routine worker metrics, and dedicated node rename (`rename_node`, #442), leaner growth ledger records (#319), Claude fork tool containment auditing (#323), Antigravity background conversation review via `agy` CLI (#436), clearer distillation-free summary review guidance (#406), MCP surface/engine ergonomics improvements (#451), and semi-automatic hub link cleanup with `move_cluster` sub-cluster/hub rename (#452). Governance documents changed (`Mechanism §6-2 para 7` adding `rename_node` as the 13th MCP tool, `Mechanism §8 para 8` specifying local semantic index hybrid ranking and the `0.42` similarity floor, `Mechanism §9-3 para 1` covering isolated fresh-session background reviews, and `Bylaws §1 para 4` documenting the `updated` exception for backlink rewrites and departure-hub standalone list auto-removal); approve the governance region update when applying the release.

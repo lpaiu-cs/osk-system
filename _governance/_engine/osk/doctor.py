@@ -28,7 +28,7 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
-from . import (contract, core, evictions, evidence_migration as em, evidence_orders as eo, evidence_repair as er,
+from . import (approvals, contract, core, evictions, evidence_migration as em, evidence_orders as eo, evidence_repair as er,
                growth_daily, growth_ledger, health_check, native_cli, node_checks,
                placement, raw,
                rechecks, response_growth, scope_memory, search_vectors, validate, conversation_capture,
@@ -395,7 +395,10 @@ def _migrations(vault: Vault) -> list[tuple[str, object, object]]:
              lambda targets: em.date_apply(vault, expect=targets)),
             ("포크 사본 중복 관측 줄 묶기 (v6.2)",
              lambda: [[it["path"], it["before"]] for it in em.dedup_plan(vault) if it["new"] is not None],
-             lambda targets: em.dedup_apply(vault, expect=targets))]
+             lambda targets: em.dedup_apply(vault, expect=targets)),
+            ("구형 3칸 관측 줄 → 2칸 공식 형식 (v6.3)",
+             lambda: [[it["path"], it["before"]] for it in em.two_col_plan(vault) if it["new"] is not None],
+             lambda targets: em.two_col_apply(vault, expect=targets))]
 
 
 MIGRATE_FIX = "`osk doctor --migrate`로 옮긴다 — 첫 실행은 계획만 보이고, 확인 뒤 1시간 안의 같은 실행이 적용한다"
@@ -412,6 +415,19 @@ def _due(vault: Vault) -> list[tuple[str, int | str]]:
     return out
 
 
+def _two_col_hold_items(vault: Vault) -> list[dict]:
+    """구형 3칸 이행에서 보류된 노드를 `doctor --vault`에 숨기지 않고 노출한다(#491 Step 4)."""
+    try:
+        holds = em.two_col_holds(vault)
+    except (OSError, ValueError):
+        return []
+    if not holds:
+        return []
+    detail = _first([f"{h['path']}({h['reason']})" for h in holds], 2)
+    return [_item("warn", "구형 3칸 관측 줄 이행 보류", f"{len(holds)}개 — {detail}",
+                  "보류 사유를 먼저 해소한 뒤 `osk doctor --migrate`를 다시 실행한다")]
+
+
 def _vault(vault: Vault) -> list[dict]:
     items = []
     for name, n in _due(vault):
@@ -420,7 +436,7 @@ def _vault(vault: Vault) -> list[dict]:
         else:
             items.append(_item("warn", name, f"옮길 대상 {n}개", MIGRATE_FIX) if n
                          else _item("ok", name, "옮길 것이 없다"))
-    return items
+    return items + _two_col_hold_items(vault)
 
 
 CONFIRM_TICKET = "osk-doctor-confirmation.json"
@@ -453,6 +469,11 @@ def _confirm(vault: Vault, name: str, review_id: str, show=None) -> bool:
     return True
 
 
+def _plan_protected_regions(vault: Vault, migrations: list) -> list[str]:
+    return sorted({r for _name, rows in migrations for path, _h in rows
+                   for r in approvals.containing_regions(vault, path)})
+
+
 def migrate(vault: Vault) -> tuple[dict, int]:
     """남은 이행을 적용한다 — (결과, 종료 코드). 이행은 자료 이관이라 사용자가 계획을 본 뒤에 적용한다
     (Mechanism §1 4항·§5 4항·§9 5항). 첫 실행은 이행마다 옮길 대상과 `approval_required`를 내고 2로 끝난다.
@@ -462,12 +483,20 @@ def migrate(vault: Vault) -> tuple[dict, int]:
     정의로 이어 적는다 — 그러지 않으면 바이트가 바뀐 노드의 기록이 옛 정의로 맞지 않아 그 쌍이 후보가 된다."""
     plan = {"root": str(vault.root),
             "migrations": [[name, found] for name, targets, _ in _migrations(vault) if (found := targets())]}
+    holds = em.two_col_holds(vault)
     if not plan["migrations"]:
+        if holds:
+            return {"ok": False, "applied": [], "held": holds,
+                    "instruction": "이행 보류된 구형 3칸 노드가 남아 있다 — 보류 사유를 먼저 해소한 뒤 "
+                                   "`osk doctor --migrate`를 다시 실행한다"}, 1
         return {"ok": True, "applied": []}, 0
     review_id = core.sha256_bytes(json.dumps(plan, ensure_ascii=False, sort_keys=True).encode())
     if not _confirm(vault, CONFIRM_TICKET, review_id):
+        regions = _plan_protected_regions(vault, plan["migrations"])
+        extra = {**({"held": holds} if holds else {}),
+                 **({"protected_regions": regions} if regions else {})}
         return {"ok": False, "approval_required": True, "review_id": review_id, "plan": plan,
-                "instruction": MIGRATE_INSTRUCTION}, 2
+                "instruction": MIGRATE_INSTRUCTION, **extra}, 2
     rechecks.ensure_baseline(vault, carry=True)
     confirmed = dict(plan["migrations"])
     after: dict[str, str] = {}   # 이 실행의 앞선 이행이 쓴 노드 → 결과 해시. 뒤 이행은 그것을 예상값으로 받는다
@@ -640,7 +669,8 @@ def text(rep: dict) -> str:
 # 정기 검토가 닫지 못하고 남긴 일(잔재), 대화 검토 적체. 읽기만 한다 — 이전은 `--migrate`(위)가 하고,
 # 판단이 드는 나머지는 고칠 자리를 알린다.
 _EDIT = "노드를 read_node로 읽고 update_node로 고친다"
-_FIX = {"근거 절": "아래 `관측 절 수리` 항목의 길을 따른다 — `osk doctor --repair`가 먼저다"}   # 검사 이름 → 고치는 길
+_FIX = {"근거 절": "아래 `관측 절 수리` 항목의 길을 따른다 — `osk doctor --repair`가 먼저다",
+        validate.LEGACY_3COL_CHECK: MIGRATE_FIX}   # 검사 이름 → 고치는 길
 
 
 def _first(errs: list, n: int = 3, total: int | None = None) -> str:

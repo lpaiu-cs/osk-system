@@ -104,7 +104,7 @@ def test_basic_rename_backlinks_and_updated_rules() -> None:
         "```markdown\n[[OldNode]]\n```\n\n"
         "    [[OldNode]]\n\n"
         "# 관측\n"
-        "- 2026-08-01 · `https://example.com/a` · 지지 — [[OldNode]] 근거 확인"
+        "- 2026-08-01 · `https://example.com/a` — [[OldNode]] 근거 확인"
     )
     sib_p = ROOT / "00_Scope/W1/Sibling.md"
     sib_p.write_text(
@@ -150,7 +150,7 @@ def test_basic_rename_backlinks_and_updated_rules() -> None:
               "일반 [[NewNode]]", "별칭 [[NewNode|표시]]", "절 [[NewNode#개요]]",
               "절별칭 [[NewNode#개요|표시]]", "임베드 ![[NewNode]]",
               "경로 [[NewNode]]", "확장자경로 [[NewNode#개요]]",
-              "지지 — [[NewNode]] 근거 확인",
+              "`https://example.com/a` — [[NewNode]] 근거 확인",
               "비매칭 [[OldNode2]]", "![[00_Scope/W1/OldNode.png]]", "[[00_Scope/W1/OldNode.txt]]",
               "`[[OldNode]]`", "```markdown\n[[OldNode]]\n```", "\n    [[OldNode]]")),
           sib_after.body)

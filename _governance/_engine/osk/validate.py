@@ -359,6 +359,40 @@ def _evidence_section(s: _Suite) -> None:
     s.gated("근거 절", [f"{n}: {e}" for n, es in sorted(ev.items()) for e in es], active)
 
 
+LEGACY_3COL_CHECK = evidence.LEGACY_3COL_CHECK
+LEGACY_3COL_ERR = "구형 3칸 관측 줄이 남아 있다 — `osk doctor --migrate`로 2칸 형식으로 옮긴다"
+
+
+def legacy_3col_report(idx: "graph.Index") -> dict[str, int]:
+    """노드별 구형 3칸 관측 줄 수(#491 Step 4). 없는 노드는 싣지 않는다."""
+    out: dict[str, int] = {}
+    for name, (path, kind) in sorted(idx.nodes.items()):
+        if kind[0] == "governance":
+            continue
+        try:
+            n = idx.node(path)
+        except (OSError, ValueError):
+            continue
+        cnt = len(evidence.legacy_3col_lines(n.body))
+        if cnt:
+            out[name] = cnt
+    return out
+
+
+def _legacy_3col(s: _Suite) -> None:
+    """18. 구형 3칸 관측 줄 이행 미완료 (헌법 8조 6항 · Mechanism §8 9항 · 시행령 §11 2항 예외).
+    v6.3부터는 `evidence-section` 활성화 여부와 무관하게 모든 저장소에서 즉시 FAIL로 잡아
+    `osk doctor --migrate` 일괄 이행을 강제한다(#491 Step 4). 오류 문구는 노드당 고정 문자열로
+    두어 줄 수 변동이 `update_health` 비교를 흔들지 않게 한다."""
+    found = legacy_3col_report(s.idx)
+    s.rep["evidence_section_legacy_3col"] = {
+        "nodes": len(found),
+        "lines": sum(found.values()),
+        "fix": "osk doctor --migrate",
+    }
+    s.ok(LEGACY_3COL_CHECK, [f"{n}: {LEGACY_3COL_ERR}" for n in sorted(found)])
+
+
 # 검사의 등록부 — `(이름, 검사)`. 이름은 검사가 위반 목록을 돌려줄 때의 보고 이름이고, 검사가 예외를 올렸을 때
 # 그 실패를 적는 이름이다. 검사를 더하는 일은 여기에 한 줄을 더하는 일이다.
 CHECKS = (
@@ -392,6 +426,7 @@ CHECKS = (
     ("운용 안내문 대조(도구 목록·CLI 표)", lambda s: setup_doc_drift(s.vault)),
     ("군집 허브 노드", _cluster_overview),
     ("근거 절", _evidence_section),
+    (LEGACY_3COL_CHECK, _legacy_3col),
 )
 
 

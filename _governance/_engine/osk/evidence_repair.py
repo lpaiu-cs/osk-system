@@ -29,7 +29,8 @@
 출처를 찾아야 하는 줄(대화를 다시 인용하거나 URL을 확인해야 하는 줄)은 여기서 고치지 않고 남은 것으로
 보고한다. 남는 것마다 무엇을 기다리는지는 모양만으로 가른다(`rest`의 `kind`) — 이름으로 댄 대화, vault에
 없는 인용 기록, 어디에도 없는 경로, 어긋난 날짜, 가운데 남은 절, 그 밖. 줄마다 할 일은 그 종류를 받아
-`evidence_orders`가 지시서로 낸다. 날짜만 어긋난 줄은 `doctor --migrate`의 날짜 맞춤이 맡는다.
+`evidence_orders`가 지시서로 낸다. 날짜만 어긋난 줄과 유효한 구형 3칸 줄은 수리 대상에서 제외하며
+`doctor --migrate`가 전담한다.
 
 쓰기는 이행과 같은 규율이다(`evidence_migration`): 잠금 안에서 계획을 다시 세워 확인받은 대상과 견주고,
 전수 목록과 대상별 전후를 `_ledger/migration/`에 먼저 남긴다. frontmatter와 수정시간은 그대로다. 본문이
@@ -288,8 +289,7 @@ def _normal_lines(ctx: _Ctx, line: str) -> list[str] | None:
     if not parsed:
         return None
     day, middle, stance, text = parsed
-    if stance and stance != "지지" and not text.startswith(f"{stance}:"):
-        text = f"{stance}: {text}"
+    text = evidence.to_two_col_text(stance, text)
     coords, rest = [], middle
     for token in _TICK.findall(middle):
         coord = _coordinate(ctx, token)

@@ -368,7 +368,7 @@ def _roots_cmd(vault: Vault, a) -> None:
 
 
 def _evidence_cmd(vault: Vault, a) -> None:
-    """`osk evidence migrate` — 비노드 `derived-from`을 근거 절의 `지지` 줄로 옮긴다(v5.4 이행,
+    """`osk evidence migrate` — 비노드 `derived-from`을 관측 절의 2칸 줄로 옮긴다(v5.4 이행,
     Mechanism §5). 인자가 없으면 계획만 내고 노드와 대장은 건드리지 않는다. `--apply`는 확인 없이
     옮긴다 — 본문을 바꾸지 않고 노드마다 전후를 이행 기록에 남기는 기계적 변환이라 사용자 전속
     행위가 아니며, 에이전트가 갱신 뒤 실행한다."""
