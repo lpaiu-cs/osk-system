@@ -2561,3 +2561,81 @@ class RecheckCases:
                 if approvals.is_protected(VAULT, '00_Scope/W1'):
                     approval_acts.unprotect(VAULT, '00_Scope/W1', 'cleanup')
         """)
+
+    def test_step4_round1_predecessor_pending_hold_and_mixed_migrate_remaining_holds(self):
+        # PR #526 Round 1 review regressions:
+        # 1) Predecessor migrations (heading/date/dedup) must ALSO hold nodes bound to an in-flight
+        #    pre-write distillation so `before_hash` replay is never broken before two_col runs.
+        # 2) When another migration applies cleanly while legacy 3-col nodes remain held, doctor.migrate
+        #    must still return ok=False, exit code 1, and include the remaining held 3-col nodes.
+        self.check_case("""
+            from osk import (cli, contract, core, distillation_store as ds,
+                             doctor, evidence_migration as em, raw, validate, write)
+
+            usha = core.sha256_bytes(b'r1-q')
+            h_a = {'harness': 'claude', 'conversation': 'c-r1-a', 'turn': '54041111-2222-3333-4444-555555555555',
+                   'user_by': 'engine', 'user_sha256': usha, 'turn_date': '2026-10-20'}
+            h_b = {'harness': 'claude', 'conversation': 'c-r1-b', 'turn': '54041111-2222-3333-4444-555555555555',
+                   'user_by': 'engine', 'user_sha256': usha, 'turn_date': '2026-10-20'}
+            pa = raw.record_path(VAULT, None, 'claude-5404aaaa' + '0' * 24)
+            pb = raw.record_path(VAULT, None, 'claude-5404bbbb' + '0' * 24)
+            raw.write_raw(VAULT, pa, raw.round_block(1, 'r1-q', 'g1', cited=h_a))
+            raw.write_raw(VAULT, pb, raw.round_block(1, 'r1-q', 'g2', cited=h_b))
+            recs = raw.Records(VAULT)
+            ca, cb = raw.coordinate(VAULT, pa, 1, recs), raw.coordinate(VAULT, pb, 1, recs)
+            rel_a = core.posix_rel(pa.resolve(), VAULT.root)
+
+            # 1) Node needing heading + date + dedup + two_col AND bound to an in-flight pre-write distillation.
+            n_pend = write.create_node(VAULT, 'PendingAllPreds', 'pend all', 'Pending claim.', 'gpt-6-astra', space='00_Scope/W1')
+            pp = VAULT.root / n_pend['path']
+            pp.write_bytes(pp.read_bytes()[:contract.body_offset(pp.read_bytes())] + (
+                'Pending claim.\\n\\n## 근거\\n\\n'
+                f'- 2026-11-25 · `{ca}` · 지지 — pred obs\\n'
+                f'- 2026-11-25 · `{cb}` · 지지 — pred obs\\n'
+            ).encode('utf-8'))
+            pp_before_bytes = pp.read_bytes()
+            pp_before_hash = core.sha256_bytes(pp_before_bytes)
+            ds.save(VAULT, {
+                'version': 2, 'key': 'inflight-r1-preds', 'kind': 'update_node', 'status': 'reserved',
+                'target': {'id': n_pend['id'], 'name': 'PendingAllPreds', 'path': n_pend['path'],
+                           'before_hash': pp_before_hash, 'hash': 'sha256:' + 'e' * 64,
+                           'paragraphs': [core.sha256_bytes(b'Future prose.')], 'paragraphs_scope': 'main_prose'},
+                'sources': [{'kind': 'raw', 'ref': f'{rel_a}#1', 'hash': raw.round_hash(raw.read_exact(pa))}],
+                'hub': None,
+            })
+
+            # Verify ALL predecessor plans (heading/date/dedup) AND two_col_plan hold PendingAllPreds!
+            for fn in (em.heading_plan, em.date_plan, em.dedup_plan, em.two_col_plan):
+                hits = [it for it in fn(VAULT) if it['path'] == n_pend['path']]
+                assert len(hits) == 1 and hits[0]['new'] is None and '미완료 증류 작업' in hits[0]['reason'], (fn.__name__, hits)
+
+            # 2) Separate clean 2-col node needing date migration while PendingAllPreds remains held.
+            n_clean = write.create_node(VAULT, 'CleanDateOnly', 'clean date', 'Clean claim.', 'gpt-6-astra', space='00_Scope/W1')
+            cp = VAULT.root / n_clean['path']
+            cp.write_bytes(cp.read_bytes()[:contract.body_offset(cp.read_bytes())] + (
+                f'Clean claim.\\n\\n# 관측\\n\\n- 2026-11-25 · `{ca}` — date fix needed\\n'
+            ).encode('utf-8'))
+
+            # Step 1 confirm shows date migration for CleanDateOnly AND held list for PendingAllPreds.
+            plan, pcode = doctor.migrate(VAULT)
+            assert pcode == 2 and plan['approval_required'], plan
+            assert [m[0] for m in plan['plan']['migrations']] == ['관측 줄 날짜를 원본 턴의 날로 맞춤 (v6.2)'], plan
+            assert len(plan.get('held') or []) == 1 and plan['held'][0]['path'] == n_pend['path'], plan
+
+            # Step 2 apply runs date migration on CleanDateOnly, leaves PendingAllPreds byte-identical,
+            # and STILL returns ok=False, code=1 with remaining held 3-col node (validate is still FAIL!).
+            done, dcode = doctor.migrate(VAULT)
+            assert dcode == 1 and not done['ok'], done
+            assert [a['migration'] for a in done['applied']] == ['관측 줄 날짜를 원본 턴의 날로 맞춤 (v6.2)'], done
+            assert len(done.get('held') or []) == 1 and done['held'][0]['path'] == n_pend['path'], done
+            assert f'- 2026-10-20 · `{ca}` — date fix needed' in contract.parse(cp).body
+            assert pp.read_bytes() == pp_before_bytes, 'predecessor migration mutated in-flight distillation node!'
+            assert validate.run(VAULT, cli.published_tools)['verdict'] == 'FAIL'
+
+            # Once in-flight distillation clears, follow-up doctor.migrate completes everything and validate PASSES!
+            ds.job_path(VAULT, 'inflight-r1-preds').unlink()
+            assert doctor.migrate(VAULT)[1] == 2
+            final, fcode = doctor.migrate(VAULT)
+            assert fcode == 0 and final['ok'] and 'held' not in final, final
+            assert validate.run(VAULT, cli.published_tools)['verdict'] == 'PASS'
+        """)

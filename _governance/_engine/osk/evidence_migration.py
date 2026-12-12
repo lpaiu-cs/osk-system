@@ -177,10 +177,50 @@ def _items(vault: Vault, n, idx, records) -> list[dict]:
     return out
 
 
+def _pending_by_node(vault: Vault, node_ids: set[str], idx) -> dict[str, list[dict]]:
+    pending: dict[str, list[dict]] = defaultdict(list)
+    for p in distillation.pending_for_nodes(vault, node_ids, idx):
+        pending[p["node_id"]].append(p)
+    return pending
+
+
+def _pending_hold_reason(jobs: list[dict] | None) -> str | None:
+    if not jobs:
+        return None
+    detail = ", ".join(f"`{j['key']}`({j['reason']})" for j in jobs[:2])
+    return f"미완료 증류 작업이 걸려 있다({detail}) — 증류를 먼저 마친 뒤 이행한다"
+
+
+def _hold_pending_items(vault: Vault, items: list[dict], idx) -> list[dict]:
+    """미완료(쓰기 전 예약) 증류 작업이 걸린 노드는 이행을 보류해 `before_hash` 재생 깨짐을 막는다(#491)."""
+    ids = {it["id"] for it in items if it.get("new") is not None and it.get("id")}
+    if not ids:
+        return items
+    pending = _pending_by_node(vault, ids, idx)
+    for it in items:
+        if it.get("new") is not None and (reason := _pending_hold_reason(pending.get(it["id"]))):
+            it.update(new=None, reason=reason)
+    return items
+
+
+def _hold_pending_v54(vault: Vault, nodes: list[dict], idx) -> None:
+    """v5.4 이행 대상 중 미완료 증류 작업이 걸린 노드는 쓰지 않고 보류한다."""
+    ids = {n["id"] for n in nodes if n.get("new") is not None and n.get("id")}
+    if not ids:
+        return
+    pending = _pending_by_node(vault, ids, idx)
+    for node in nodes:
+        if node.get("new") is not None and (reason := _pending_hold_reason(pending.get(node["id"]))):
+            node["new"] = None
+            for it in node["items"]:
+                if it["action"] in ("line", "covered"):
+                    it.update(action="hold", reason=reason)
+
+
 def _change(vault: Vault, path: Path, n, items: list[dict]) -> dict:
     """한 노드의 새 바이트 — frontmatter만 다시 쓰고, 본문은 그대로 둔 채 끝에 줄을 잇는다."""
     data = path.read_bytes()
-    out = {"path": posix_rel(path, vault.root), "items": items, "before": sha256_bytes(data), "new": None}
+    out = {"path": posix_rel(path, vault.root), "id": n.id, "items": items, "before": sha256_bytes(data), "new": None}
     extra = set(n.meta) - set(contract.ORDER) - set(contract.PREDICATES)
     if extra:
         for it in items:
@@ -248,6 +288,7 @@ def plan(vault: Vault) -> dict:
             else:
                 it.update(action="line", line=line)
         nodes.append(_change(vault, path, n, items))
+    _hold_pending_v54(vault, nodes, idx)
     counts = Counter(it["action"] for node in nodes for it in node["items"])
     return {"nodes": nodes, "counts": {k: counts[k] for k in ("line", "covered", "hold")},
             "regions": sorted({r for node in nodes if node["new"] for r in approvals.containing_regions(vault, node["path"])})}
@@ -403,7 +444,7 @@ def heading_plan(vault: Vault) -> list[dict]:
             item.update(new=None, reason="제목으로 참조된다(" + ", ".join(f"`#{h}`" for h in moved)
                         + ") — 바꾸면 그 범위가 달라진다(인용은 재검토 후보가 되고, 링크는 가리키던 곳을 잃는다)")
         out.append(item)
-    return out
+    return _hold_pending_items(vault, out, idx)
 
 
 def heading_apply(vault: Vault, expect=None) -> dict:
@@ -609,7 +650,7 @@ def date_plan(vault: Vault) -> list[dict]:
     for path, node_id, data, off, body, span in candidates:
         if item := _rewrite_node_dates(vault, path, node_id, data, off, body, span, records, resolved):
             items.append(item)
-    return items
+    return _hold_pending_items(vault, items, idx)
 
 
 def _date_manifest_lines(day: str, todo: list[dict], holds: list[str]) -> list[str]:
@@ -773,7 +814,7 @@ def dedup_plan(vault: Vault) -> list[dict]:
             continue
         if item := _dedup_node(vault, path, node_id, records):
             items.append(item)
-    return items
+    return _hold_pending_items(vault, items, idx)
 
 
 def _dedup_manifest_lines(day: str, todo: list[dict], holds: list[str]) -> list[str]:
@@ -902,9 +943,8 @@ def _posthoc_entries(created_day: str | None, changes: list[dict]) -> tuple[list
 def _two_col_check_holds(data: bytes, new: bytes, new_body: str, span_start: int,
                          node_id: str, cited: dict[str, set[str]],
                          pending: dict[str, list[dict]]) -> tuple[str | None, list[str]]:
-    if jobs := pending.get(node_id):
-        detail = ", ".join(f"`{j['key']}`({j['reason']})" for j in jobs[:2])
-        return f"미완료 증류 작업이 걸려 있다({detail}) — 증류를 먼저 마친 뒤 이행한다", []
+    if reason := _pending_hold_reason(pending.get(node_id)):
+        return reason, []
     if ((rechecks.evidence_span(new_body) or (None,))[0] != span_start
             or rechecks.state(new) != rechecks.state(data)):
         return "2칸으로 바꾼 뒤 관측 절 경계나 관련 상태가 달라진다", []
@@ -964,14 +1004,12 @@ def two_col_plan(vault: Vault) -> list[dict]:
     if not candidates:
         return []
     cited = cited_headings(idx)
-    pending: dict[str, list[dict]] = defaultdict(list)
-    for p in distillation.pending_for_nodes(vault, {n.id for _, n in candidates}, idx):
-        pending[p["node_id"]].append(p)
+    pending = _pending_by_node(vault, {n.id for _, n in candidates}, idx)
     out = []
     for path, n in candidates:
         if item := _two_col_node(vault, path, n, cited, pending):
             out.append(item)
-    return out
+    return _hold_pending_items(vault, out, idx)
 
 
 def two_col_holds(vault: Vault) -> list[dict]:

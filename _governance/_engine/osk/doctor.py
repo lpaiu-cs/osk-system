@@ -474,6 +474,12 @@ def _plan_protected_regions(vault: Vault, migrations: list) -> list[str]:
                    for r in approvals.containing_regions(vault, path)})
 
 
+def _held_migrate_result(applied: list, holds: list[dict]) -> tuple[dict, int]:
+    return {"ok": False, "applied": applied, "held": holds,
+            "instruction": "이행 보류된 구형 3칸 노드가 남아 있다 — 보류 사유를 먼저 해소한 뒤 "
+                           "`osk doctor --migrate`를 다시 실행한다"}, 1
+
+
 def migrate(vault: Vault) -> tuple[dict, int]:
     """남은 이행을 적용한다 — (결과, 종료 코드). 이행은 자료 이관이라 사용자가 계획을 본 뒤에 적용한다
     (Mechanism §1 4항·§5 4항·§9 5항). 첫 실행은 이행마다 옮길 대상과 `approval_required`를 내고 2로 끝난다.
@@ -485,11 +491,7 @@ def migrate(vault: Vault) -> tuple[dict, int]:
             "migrations": [[name, found] for name, targets, _ in _migrations(vault) if (found := targets())]}
     holds = em.two_col_holds(vault)
     if not plan["migrations"]:
-        if holds:
-            return {"ok": False, "applied": [], "held": holds,
-                    "instruction": "이행 보류된 구형 3칸 노드가 남아 있다 — 보류 사유를 먼저 해소한 뒤 "
-                                   "`osk doctor --migrate`를 다시 실행한다"}, 1
-        return {"ok": True, "applied": []}, 0
+        return _held_migrate_result([], holds) if holds else ({"ok": True, "applied": []}, 0)
     review_id = core.sha256_bytes(json.dumps(plan, ensure_ascii=False, sort_keys=True).encode())
     if not _confirm(vault, CONFIRM_TICKET, review_id):
         regions = _plan_protected_regions(vault, plan["migrations"])
@@ -506,7 +508,8 @@ def migrate(vault: Vault) -> tuple[dict, int]:
             result = apply([[p, after.get(p, h)] for p, h in confirmed[name]])
             after.update(result.pop("after", {}))
             done.append({"migration": name, **result})
-    return {"ok": True, "applied": done}, 0
+    remaining_holds = em.two_col_holds(vault)
+    return _held_migrate_result(done, remaining_holds) if remaining_holds else ({"ok": True, "applied": done}, 0)
 
 
 REPAIR_TICKET = "osk-doctor-repair-confirmation.json"
