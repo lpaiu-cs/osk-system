@@ -7,7 +7,7 @@ import os, re, tempfile
 from collections import Counter
 from pathlib import Path
 from .core import ID_RE, CASE_RE, now_kst, sha256_file
-from . import contract, evidence, graph, nodefile, raw, rechecks, placement, topology
+from . import contract, evidence, graph, nodefile, prose, raw, rechecks, placement, topology, validate
 from .errors import WriteError
 from .vault import Vault
 
@@ -70,7 +70,7 @@ def check_edges(vault: Vault, edges: dict | None, idx, *, adding: bool = True) -
                     # 인용 기록·라운드 좌표·URL·별칭 좌표·경로는 모양으로, 이름은 해석으로 가른다
                     errs.append(
                         f"derived-from은 노드만 받는다: {t} — 비노드 근거는 노드 끝 `# 관측` 절에 "
-                        f"`- 날짜 · `좌표` · 지지|조건|반례 — 보인 것` 한 줄로 적는다(헌법 제8조 5·6항). "
+                        f"`- 날짜 · `좌표` — 보인 것` 한 줄로 적는다(헌법 제8조 5·6항). "
                         f"인용 라운드의 좌표는 cite_round·read_cited가 주는 coordinate다")
                 continue
             if pred == "conflicts" and not re.match(CASE_RE, t.strip()):
@@ -85,8 +85,8 @@ def check_edges(vault: Vault, edges: dict | None, idx, *, adding: bool = True) -
     return errs
 
 
-EVIDENCE_FORMAT = ("관측 줄의 꼴은 `- YYYY-MM-DD · `좌표` · 지지|조건|반례 — 내용`이다(시행령 §1 5항). "
-                   "대화 근거의 좌표는 cite_round가 돌려준 coordinate를 쓴다")
+EVIDENCE_FORMAT = ("관측 줄의 꼴은 `- YYYY-MM-DD · `좌표` — 내용`이다(시행령 §1 5항). "
+                   "구형 3칸(`· 지지|조건|반례`)은 새로 쓸 수 없다. 대화 근거의 좌표는 cite_round가 돌려준 coordinate를 쓴다")
 
 
 SECTION_AT_END = ("관측 절은 노드 끝에 하나만 둔다(헌법 제8조 6항) — 새 줄은 끝의 `# 관측` 절에 더하고, 다른 절은 "
@@ -94,31 +94,63 @@ SECTION_AT_END = ("관측 절은 노드 끝에 하나만 둔다(헌법 제8조 6
 # 쓰기가 새로 들이지 않는 관측 절 위반 — 본문만 고치면 풀리는 것이다. 해석되지 않는 좌표(`reference`)는
 # 여기 없다: 미결 참조는 저장 실패로 바꾸지 않고 응답과 검토에 보고한다(Mechanism §9-4 1항). 날짜(`date`)는
 # 쓰기가 인용한 턴의 날짜로 맞춰 적는다(`evidence.sync_round_dates`).
+OLD_HEADING = ("관측 절의 제목은 `# 관측`이다 — `## 근거`는 옛 제목이라 엔진이 관측 절로 읽지 않는다. 관측은 노드 끝 "
+               "`# 관측` 절에 적고, 산문 절이면 다른 제목을 쓴다. 옛 제목으로 열린 절이 남은 노드에는 `# 관측` 절을 "
+               "덧붙이지 않는다 — 옛 줄들이 근거에서 빠진다. `osk doctor --migrate`로 먼저 옮긴다")
 GUARDED = {"section": SECTION_AT_END, "form": EVIDENCE_FORMAT, "node": ""}
+# 옛 형식의 제목은 관측 절 규칙의 위반이 아니다(`validate.COVER`) — 규칙의 활성과 무관하게 따로 막는다
+_HOW = {**GUARDED, evidence.OLD_HEAD_KIND: OLD_HEADING}
 
 
-def new_violations(vault: Vault, body: str, previous_body: str | None, idx) -> list[str]:
-    """이번 쓰기가 더하거나 고친 관측 절 위반 — 검증기와 같은 판정으로 잰다(`evidence.violations`). 이미
-    있던 것은 막지 않는다 — 남이 만든 위반 때문에 내 쓰기가 막히면 안 된다(설계 D10). 그것은 응답이 알린다."""
-    def found(text):
-        return [v for v in evidence.violations(vault, text, idx) if v.kind in GUARDED]
-    after = found(body)
-    if not after:       # 거의 모든 쓰기다 — 고치기 전 본문은 재지 않는다
+def _added_legacy_3col(body: str, previous_body: str | None) -> list[str]:
+    """이번 쓰기가 새로 더하거나 수정한 구형 3칸(`· 지지|조건|반례`) 관측 줄 — 즉시 차단 대상(#491). 옛 제목
+    `## 근거`로 열린 절의 줄도 같은 셈에 넣는다(`MIGRATION_HEADS`) — 이미 있던 줄은 제목만 `# 관측`으로 고쳐도
+    새 줄이 아니고, 옛 절에 새로 적는 3칸 줄은 제목 이행 뒤 관측 줄이 된다."""
+    heads = rechecks.MIGRATION_HEADS
+    after = evidence.legacy_3col_lines(body, heads)
+    if not after:
         return []
-    # 수로 견준다 — 이미 있던 위반과 같은 것을 하나 더 더한 것도 이번 쓰기가 더한 것이다
-    added = Counter(v.key for v in after) - Counter(v.key for v in found(previous_body or ""))
+    added = Counter(after) - Counter(evidence.legacy_3col_lines(previous_body or "", heads))
+    out = []
+    for line in after:
+        if added[line] > 0:
+            added[line] -= 1
+            out.append(f"구형 3칸 관측 줄은 새로 쓸 수 없다: {line[:60]}")
+    return out
+
+
+def new_violations(vault: Vault, body: str, previous_body: str | None, idx,
+                   *, allow_legacy_3col: bool = False) -> list[str]:
+    """이번 쓰기가 더하거나 고친 관측 절 위반 — 검증기와 같은 판정으로 잰다(`evidence.violations`). 이미
+    있던 것은 막지 않는다 — 남이 만든 위반 때문에 내 쓰기가 막히면 안 된다(설계 D10). 그것은 응답이 알린다.
+    구형 3칸 줄도 기존 노드에 그대로 남은 것은 허용하되 신규 추가·수정은 즉시 차단한다(#491).
+    옛 제목 `## 근거`도 같은 셈으로 막는다(`evidence.old_heads`) — 쓰기가 받은 것을 검증기가 옛 형식으로
+    세거나, 옛 절의 줄을 이행이 옮기지 못하게 가리는 쓰기다."""
+    def found(text):
+        return ([v for v in evidence.violations(vault, text, idx) if v.kind in GUARDED]
+                + evidence.old_heads(text))
+    after = found(body)
     errs, how = [], []
-    for v in after:
-        if added[v.key] > 0:
-            added[v.key] -= 1
-            errs.append(v.text)
-            if GUARDED[v.kind] and GUARDED[v.kind] not in how:
-                how.append(GUARDED[v.kind])
+    if after:
+        # 수로 견준다 — 이미 있던 위반과 같은 것을 하나 더 더한 것도 이번 쓰기가 더한 것이다
+        added = Counter(v.key for v in after) - Counter(v.key for v in found(previous_body or ""))
+        for v in after:
+            if added[v.key] > 0:
+                added[v.key] -= 1
+                errs.append(v.text)
+                if _HOW[v.kind] and _HOW[v.kind] not in how:
+                    how.append(_HOW[v.kind])
+    legacy_errs = [] if allow_legacy_3col else _added_legacy_3col(body, previous_body)
+    if legacy_errs:
+        errs.extend(legacy_errs)
+        if EVIDENCE_FORMAT not in how:
+            how.append(EVIDENCE_FORMAT)
     return errs + how
 
 
 def validate_render(vault: Vault, path: Path, meta: dict, body: str,
-                     idx, previous_body: str | None = None) -> tuple[bytes, list[str]]:
+                     idx, previous_body: str | None = None,
+                     *, _allow_legacy_3col: bool = False) -> tuple[bytes, list[str]]:
     """**렌더된 바이트를 되읽어** 검증한다 — 쓰려던 것이 아니라 쓸 것을
     검증해야 한다(7차 중대 A). 직렬화가 깨뜨린 것은 dict 검사로는 안 보인다.
     `previous_body`는 고치기 전 본문이다 — 만들기는 없다."""
@@ -151,7 +183,8 @@ def validate_render(vault: Vault, path: Path, meta: dict, body: str,
         return out
     if _norm(back.meta) != _norm(meta):
         return data, [f"직렬화 왕복 불일치 — 쓰지 않았다: {sorted(back.meta)} vs {sorted(meta)}"]
-    return data, node_errors(vault, path, back, body, idx) + new_violations(vault, body, previous_body, idx)
+    return data, (node_errors(vault, path, back, back.body, idx)
+                  + new_violations(vault, back.body, previous_body, idx, allow_legacy_3col=_allow_legacy_3col))
 
 
 def node_errors(vault: Vault, path: Path, node, body: str, idx) -> list[str]:
@@ -162,15 +195,16 @@ def node_errors(vault: Vault, path: Path, node, body: str, idx) -> list[str]:
     kind = placement.space_of(vault, path)
     for pred in contract.PREDICATES:
         for t in node.edges(pred):
-            errs += topology_of(vault, idx, kind, path.stem, t, pred, node.id)
+            errs += topology_of(vault, idx, kind, node, t, pred)
     for t in node.wikilinks():
-        errs += topology_of(vault, idx, kind, path.stem, t, None, node.id)
+        errs += topology_of(vault, idx, kind, node, t, None)
     for t in evidence.coordinates(body):
-        errs += topology_of(vault, idx, kind, path.stem, t, rechecks.EVIDENCE, node.id)
+        errs += topology_of(vault, idx, kind, node, t, rechecks.EVIDENCE)
     return errs
 
 
-def topology_of(vault: Vault, idx, kind, stem, name, pred, node_id=None) -> list[str]:
+def topology_of(vault: Vault, idx, kind, node, name, pred, *, resolve=None) -> list[str]:
+    stem = node.path.stem
     if pred == rechecks.EVIDENCE:
         # 근거 절의 좌표도 참조다(헌법 제8조 2·3항). 인용 기록은 모양으로 가린다 — 줄인 좌표는
         # 경로가 아니라 색인이 해석하지 못한다. vault의 비노드 파일은 Link와 같은 규칙을 지나고,
@@ -182,18 +216,10 @@ def topology_of(vault: Vault, idx, kind, stem, name, pred, node_id=None) -> list
         if k != "path":
             return []
         name = name.split("#", 1)[0].strip()
+    r = (resolve or idx.resolve)(name)
     if pred == "conflicts":
-        # 사건 표지는 참조 위상의 예외다(헌법 8조). 표면에서는 열린 사건에
-        # 당사자로서 다는 것만 허용한다 — 전역 topology_check와 같은 의미론.
-        case = graph.load_cases(vault).get(name)
-        if not case:
-            return [f"실재하지 않는 사건 참조: {stem} → {name}"]
-        if str(case.get("status")) != "docketed":
-            return [f"열린 사건이 아니다: {stem} → {name} ({case.get('status')})"]
-        if node_id not in [str(x) for x in (case.get("parties") or [])]:
-            return [f"그 사건의 당사자가 아니다: {stem} → {name} (헌법 12조 5항)"]
-        return []
-    r = idx.resolve(name)
+        # 새 표지는 check_edges가 제한한다. 저장된 표지는 판결로 치환한 상대 당사자일 수도 있다.
+        return topology.conflicts_errors(idx, stem, node, name, r, graph.load_cases(vault))
     if r[0] in ("external", "dangling"):
         # 대상이 아직 없어도 **경로가 소속을 말한다.** 헌법 8조 3항의 금지는
         # 파일의 실재를 조건으로 걸지 않는데, 구판은 dangling을 먼저 걸러
@@ -248,6 +274,48 @@ CLAIM_GUIDANCE = (
     "노드의 분할은 대상에 결론·조건·근거를 먼저 보존하고 쓰기 응답으로 저장을 확인한 뒤 허브 양쪽을 연결하고, 마지막에 원문의 "
     "해당 구간만 짧은 결론과 링크로 접는다. 사실과 변경 이유를 보존하되 중복 문단을 영구히 쌓지 않는다. "
 )
+
+
+OBS_DENSE_LINES = 12
+UMBRELLA_PROSE_CHARS = 10_000
+UMBRELLA_OBS_LINES = 6
+
+
+def needs_observation_review(path: Path, body: str) -> bool:
+    """관측 절 과밀(`obs_dense`) 또는 비대 우산 노드(`umbrella_bloat`)로 조직 검토 대상인가(#491)."""
+    obs_lines = len(evidence.lines(body))
+    if obs_lines >= OBS_DENSE_LINES:
+        return True
+    return (not placement.is_hub(path) and obs_lines >= UMBRELLA_OBS_LINES
+            and len(prose.main_prose(body)) >= UMBRELLA_PROSE_CHARS)
+
+
+def observation_signals(vault: Vault, path: Path, body: str, records: raw.Records | None = None) -> dict:
+    """관측 절 비차단 소프트 신호(`obs_unmerged`·`obs_dense`·`umbrella_bloat`) — 하드 상한 금지(#491)."""
+    stats = evidence.observation_stats(vault, body, records)
+    obs_lines, unmerged = stats["obs_lines"], stats["unmerged_pairs"]
+    if obs_lines == 0:
+        return {}
+    signals: list[str] = []
+    if unmerged > 0:
+        signals.append("obs_unmerged")
+    if obs_lines >= OBS_DENSE_LINES:
+        signals.append("obs_dense")
+    main_chars = len(prose.main_prose(body))
+    if not placement.is_hub(path) and main_chars >= UMBRELLA_PROSE_CHARS and obs_lines >= UMBRELLA_OBS_LINES:
+        signals.append("umbrella_bloat")
+    if not signals:
+        return {}
+    advice: dict = {
+        "signals": signals, "obs_lines": obs_lines, "main_prose_chars": main_chars,
+        "instruction": (
+            "관측 절 정리·분할 신호다(하드 상한 없음, 전체 이력은 출처 원장이 보존). "
+            "인접·중복 관측은 복수 좌표로 압축하고, 비대한 주장은 독립 노드로 분할한다."
+        ),
+    }
+    if unmerged > 0:
+        advice["unmerged_pairs"] = unmerged
+    return {"observation_advice": advice}
 
 
 def size_feedback(path, body: str) -> dict:
@@ -347,6 +415,36 @@ def title_date_feedback(vault: Vault, title: str, body: str, today: str) -> dict
     )}
 
 
+def _pending_references(vault: Vault, refs: list[dict]) -> dict:
+    """저장한 노드의 미해결 관측만 센다. 일반 링크 경고는 전체 검증의 실패 수에 들지 않는다."""
+    review = {"status": "pending", "items": refs}
+    pending = [r for r in refs if r["issue"] == "evidence_unresolved"]
+    impact = ""
+    if pending:
+        added = sum(r["new"] for r in pending)
+        existing = len(pending) - added
+        try:
+            active = validate.validator_active(vault, "evidence-section", strict=True)
+        except (OSError, ValueError, TypeError):  # 저장은 끝났다. 대장 판독·행 해석 실패는 영향만 미확정이다.
+            active = failures = None
+            effect = "검증 설정을 읽지 못해 전체 검증에 미치는 영향을 확인할 수 없다."
+        else:
+            failures = len(pending) if active else 0
+            effect = ("전체 검증에서 근거 절 실패(FAIL)로 집계된다." if active else
+                      "근거 절 규칙이 비활성이라 전체 검증에서 보고만 한다.")
+        review["validation"] = {"rule": "evidence-section", "active": active,
+                                "new": added, "existing": existing, "fail_count": failures}
+        impact = (f"미해결 관측 출처 {len(pending)}건(신규 {added}건, 기존 {existing}건). {effect} "
+                  "Git 축약 표기(owner/repo@sha:path)는 내부 파일 경로로 해석된다. ")
+    review["instruction"] = (
+        f"내용은 저장됐다. 참조 검토는 미결이다. {impact}노드 근거는 search/read_node의 정확한 제목으로 "
+        "derived-from에, 비노드 근거는 관측 절에 적는다. 대화는 cite_round의 coordinate, "
+        "내부 파일은 루트 기준 경로, 외부 파일은 연결한 별칭:상대경로 또는 확인한 URL을 쓴다. "
+        "원료는 지식 노드나 허브가 아니다. 빈 가짜 노드를 만들지 말라. "
+        "organization plan --scope <scope>가 다음 검토로 이어받는다.")
+    return review
+
+
 def reference_feedback(vault: Vault, path, meta, body, idx, previous=None) -> dict:
     node = contract.Node(path=path, meta=meta, body=body)
     refs = topology.reference_review(vault, node, idx, previous)
@@ -355,15 +453,10 @@ def reference_feedback(vault: Vault, path, meta, body, idx, previous=None) -> di
     if bad := evidence.malformed(body):      # 이미 있던 위반 — 새 위반은 validate_render가 거부했다
         out["malformed_evidence"] = bad
     if refs:
-        out["reference_review"] = {
-            "status": "pending", "items": refs,
-            "instruction": "내용은 저장됐다. 참조 검토는 미결이다. 노드 근거는 search/read_node의 정확한 제목으로 "
-                           "derived-from에, 비노드 근거는 관측 절의 좌표로 적는다 — 인용 라운드는 coordinate, "
-                           "vault 원료는 루트 기준 경로, 외부 루트는 별칭 좌표, 그 밖은 확인한 URL이다. "
-                           "원료는 지식 노드나 허브가 아니다. 빈 가짜 노드를 만들지 말라. "
-                           "organization plan --scope <scope>가 다음 검토로 이어받는다."}
+        out["reference_review"] = _pending_references(vault, refs)
     today = (str(meta.get("created") or "")[:10] or now_kst()[:10]) if previous is None else now_kst()[:10]
-    return {**out, **size_feedback(path, body), **hub_summary_feedback(path, str(meta.get("summary", ""))),
+    return {**out, **size_feedback(path, body), **observation_signals(vault, path, body),
+            **hub_summary_feedback(path, str(meta.get("summary", ""))),
             **title_date_feedback(vault, path.stem, body, today)}
 
 

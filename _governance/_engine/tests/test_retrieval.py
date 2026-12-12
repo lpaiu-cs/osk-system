@@ -26,7 +26,9 @@ def search_checks():
                 ('!!!', 'punctuation only title', 'scope'),
                 ('Hidden', 'Long exact title', 'workbench-transit'),
                 ('Rules', 'Long exact title', 'governance'),
-                ('Other', 'independent control', 'scope'),
+                ('Other', 'independent control\n\n# 관측\n\n- 2026-11-20 · `deadbeef#1` — obsexcludedonly', 'scope'),
+                ('LegacyObs', 'legacy claim\n\n## 근거\n\n- 2026-11-20 · `deadbeef#2` · 지지 — legacyobsexcluded', 'scope'),
+                ('ObsTitle', '# 관측\n\nobstitlekept', 'scope'),
             ]):
                 path = VAULT.root / f'{i}.md'
                 self.nodes[title] = (path, (kind, 'W1'))
@@ -44,6 +46,10 @@ def search_checks():
         'Long exact title', 'LONG EXACT TITLE'}
     assert not s.work_search('Hidden') and not s.work_search('Rules')
     assert not s.work_search('absentword')
+    assert not s.work_search('obsexcludedonly')
+    # the pre-v5.6 `## 근거` heading opens no section (#455): until it is migrated its lines are body text
+    assert s.work_search('legacyobsexcluded', 1)[0]['title'] == 'LegacyObs'
+    assert s.work_search('obstitlekept', 1)[0]['title'] == 'ObsTitle'
     # Non-title queries retain the original BM25 order and score, including zero IDF.
     for query in ('title filler', 'independent', 'punctuation'):
         q = search._tokens(query)
@@ -84,7 +90,7 @@ def semantic_checks():
         folder.mkdir(parents=True)
         calls = []
         for i, title in enumerate(("Alpha", "Beta", "Delta", "Gamma", "Zulu")):
-            content = "갱신 절차" if title == "Zulu" else "lexical match"
+            content = "갱신 절차" if title == "Zulu" else "lexical match\n\n# 관측\n\n- 2026-11-20 · `a1b2c3d4#1` — 갱신 관측잡음"
             (folder / (title + ".md")).write_text(f"---\nid: '261120-1234-test000{i}'\n---\n{content}", encoding="utf8")
         for hidden in (vault.root / "_governance", vault.root / vault.scope / "Workbench/transit"):
             hidden.mkdir(parents=True, exist_ok=True)
@@ -94,6 +100,7 @@ def semantic_checks():
         assert not s.work_search("업데이트") and not calls and not model.called
         assert s.vectors.prepare()["embedded"] == 5
         assert not any("excluded secret" in text for text in calls)
+        assert not any("관측잡음" in text for text in calls)
         assert s.vectors.prepare()["embedded"] == 0
         server.reset_mock()
         assert s.view_search("lexical", 3) == lexical[:3] and not server.called
@@ -294,15 +301,16 @@ def ranking_checks():
 
 
 def centrality_checks():
-    """C(v) = (E(v), D(v)) (Constitution 11.2, Mechanism §8 6): a reference raises the referrer's E
-    and the referred's D by the same weight; observation lines add to E only — 지지 +1, 반례 −1,
-    조건 0. R counts presence: a repeated reference counts once, and self-references, a hub's
-    references and Links inside the observation section are not in R, so Σ D = Σ (E − observation
-    term). Workbench and governance count on neither side."""
+    """Pure topological C(v) = (E(v), D(v)) (Constitution 11.2, Bylaws §7 1, Mechanism §8 6):
+    R counts presence of node-to-node Link(1) and derived-from(3), excluding self-references,
+    hub outgoing references, Links inside the observation section, and observation lines;
+    workbench-transit and governance are excluded from both sides and from the returned dicts,
+    so Σ D = Σ E and E ≥ 0, D ≥ 0 hold across all included nodes (including hub incoming D)."""
     import re
-    from osk import core, topology
+    from osk import topology
     from osk.vault import Vault
     VAULT = Vault.open()
+    assert not hasattr(topology, 'W_OBSERVATION') and not hasattr(topology, 'OBSERVATION_SIGN')
 
     class Index:
         def __init__(self, specs):
@@ -321,28 +329,46 @@ def centrality_checks():
         def resolve(self, name):
             return ('node', self.nodes[name][1]) if name in self.nodes else ('dangling',)
 
-    obs = '\n'.join(['claim on [[B]], again [[B]], itself [[A]] and [[Gone]]', '', '# 관측', '',
-                     '- 2026-11-09 · `a1b2c3d4#1` · 지지 — explained',
-                     '- 2026-11-09 · `a1b2c3d4#2` · 지지 — explained too, read with [[C]]',
-                     '- 2026-11-09 · `a1b2c3d4#3` · 조건 — under a condition',
-                     '- 2026-11-09 · `a1b2c3d4#4` · 반례 — not explained, against [[B]]',
-                     'not a line'])
-    nodes = Index([
-        ('B', 'scope', [], 'base'),
-        ('C', 'scope', ['B', 'B'], 'c'),
-        ('A', 'scope', ['B', 'A'], obs),
-        ('W1', 'scope', ['C'], '[[A]] [[B]]'),
-        ('Note', 'workbench-transit', ['B'], 'transit'),
-    ])
-    explain, depend = topology.centrality(VAULT, nodes)
-    assert explain['A'] == 3 + 1 + (2 - 1), explain     # derived-from 3, Link 1, 지지 2 − 반례 1
-    assert explain['C'] == 3, explain                   # the repeated derived-from counts once
-    assert depend['B'] == 3 + 1 + 3 and depend['A'] == 0 and depend['C'] == 0, depend
-    assert explain['W1'] == 0 and explain['B'] == 0 and explain['Note'] == 0, explain
-    # Σ D = Σ (E − w_O·(|O⁺| − |O⁻|)) — only A has observation lines, net 2 − 1
-    assert sum(depend.values()) == sum(explain.values()) - (2 - 1), (explain, depend)
-    legacy = obs.replace('# 관측', '## 근거')
-    assert topology.centrality(VAULT, Index([('A', 'scope', [], legacy)]))[0]['A'] == 1
+    lead = 'claim on [[B]], again [[B]], hub [[W1]], itself [[A]], [[Note]], [[Gov]] and [[Gone]]'
+    obs_add = '\n'.join([lead, '', '# 관측', '',
+                         '- 2026-11-09 · `a1b2c3d4#1` · 지지 — explained',
+                         '- 2026-11-09 · `a1b2c3d4#2` · 지지 — explained too, read with [[C]]',
+                         '- 2026-11-09 · `a1b2c3d4#3` · 조건 — under a condition',
+                         '- 2026-11-09 · `a1b2c3d4#4` · 반례 — not explained, against [[B]]',
+                         'not a line'])
+    obs_edit = '\n'.join([lead, '', '# 관측', '',
+                          '- 2026-11-09 · `a1b2c3d4#4` · 반례 — counterexample 1',
+                          '- 2026-11-09 · `a1b2c3d4#5` · 반례 — counterexample 2',
+                          '- 2026-11-09 · `a1b2c3d4#6` · 반례 — counterexample 3'])
+    hub_body = '[[A]] [[B]]\n\n# 관측\n\n- 2026-11-09 · `a1b2c3d4#9` · 지지 — hub obs'
+
+    def run(a_body):
+        nodes = Index([
+            ('B', 'scope', [], 'base'),
+            ('C', 'scope', ['B', 'B'], 'c'),
+            ('A', 'scope', ['B', 'A', 'W1', 'Note', 'Gov'], a_body),
+            ('W1', 'scope', ['C'], hub_body),
+            ('Note', 'workbench-transit', ['B'], 'transit [[A]]'),
+            ('Gov', 'governance', ['B'], 'gov [[A]]'),
+        ])
+        return topology.centrality(VAULT, nodes)
+
+    explain, depend = run(obs_add)
+    assert set(explain) == set(depend) == {'A', 'B', 'C', 'W1'}, (explain, depend)
+    assert explain['A'] == (3 + 1) + (3 + 1), explain   # B(df+Link) + W1(df+Link), obs ignored
+    assert explain['C'] == 3, explain                   # repeated derived-from counts once
+    assert explain['W1'] == 0 and explain['B'] == 0, explain
+    assert depend['B'] == 3 + 1 + 3 and depend['W1'] == 3 + 1, depend
+    assert depend['A'] == 0 and depend['C'] == 0, depend
+    assert all(v >= 0 for v in explain.values()) and all(v >= 0 for v in depend.values())
+    assert sum(depend.values()) == sum(explain.values()), (explain, depend)
+    # Adding, editing, deleting # 관측 lines leaves E and D invariant
+    for variant in (lead, obs_edit):
+        assert run(variant) == (explain, depend), variant
+    # the pre-v5.6 `## 근거` heading opens no observation section — only `osk doctor --migrate` reads it
+    # (#455) — so its new Link to C counts as a claim link (the one to B is already counted)
+    legacy_e, legacy_d = run(obs_add.replace('# 관측', '## 근거'))
+    assert legacy_e['A'] == explain['A'] + 1 and legacy_d['C'] == depend['C'] + 1, (legacy_e, legacy_d)
 
 
 def read_checks():

@@ -21,8 +21,6 @@ class Codex(Adapter):
     name = "codex"
     title = "Codex"
     cli = "codex"
-    # 2026-09-26 이 기기에서 osk 훅이 포착한 가장 새 대화의 판.
-    verified = "0.155.0-alpha.16.3"
     fork = True
     guide = "4b"
     reload = ("Codex는 새로 추가하거나 바뀐 훅을 `/hooks`에서 신뢰하기 전까지 건너뛴다 — "
@@ -83,7 +81,7 @@ class Codex(Adapter):
         return version if isinstance(version, str) and re.fullmatch(_SEMVER, version) else None
 
     def mcp_argv(self, python, server):
-        return ["codex", "mcp", "add", MCP_NAME, "--", str(python), str(server)]
+        return ["codex", "mcp", "add", MCP_NAME, "--", str(python), str(server), "--harness", self.name]
 
     def mcp_remove_argv(self):
         return ["codex", "mcp", "remove", MCP_NAME]

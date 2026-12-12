@@ -9,8 +9,10 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 
 from . import contract
+from .core import sha256_bytes
 
 # 옵시디언 태그 방어 (Mechanism §8 7항). `#1227` 같은 순수 숫자 참조는
 # 옵시디언 태그가 아니지만(태그는 비숫자 문자 1개 이상 필요), 조사·가운뎃점이
@@ -54,6 +56,100 @@ def norm_body(body: str) -> str:
 _ITEM = re.compile(r"^ {0,3}(?:[-*+]|\d+[.)])\s")
 _HEADING = re.compile(r"^ {0,3}#{1,6}(?:\s|$)")
 _HEADING_MARKS = re.compile(r"^ {0,3}#{1,6}(?:\s+|$)|\s+#+\s*$")   # 여는 표식과 닫는 `#`열
+_ATX = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*$")
+EVIDENCE = "근거"   # 관측 절의 참조 표지이자 이행 전 제목 `## 근거`
+OBSERVATION = "관측"
+# 관측 절을 여는 제목(단계, 이름) — `# 관측` 하나다(Mechanism §4-1 1항)
+SECTION_HEADS = frozenset({(1, OBSERVATION)})
+# 이행(`osk doctor --migrate`)만 읽는 제목 — v5.6 전의 `## 근거`도 관측 절을 연다(Mechanism §5 4항)
+MIGRATION_HEADS = SECTION_HEADS | {(2, EVIDENCE)}
+
+
+def evidence_span(text: str, heads=SECTION_HEADS) -> tuple[int, int] | None:
+    """노드 끝의 관측 절(Mechanism §4-1 1항) — `# 관측` 제목 행부터 본문 끝까지의 문자 범위. 그 뒤에
+    `#`·`##` 제목이 있으면 관측 절이 아니다. 노드 자신의 제목만 센다 — 코드 구획의 `#` 행과 인용·목록
+    안의 제목은 아니다. `heads`는 절을 여는 제목이다 — 이행만 `MIGRATION_HEADS`를 준다."""
+    last = None
+    for off, line, content, code, _cont in contract.md_lines(text):
+        top = not code and content == line.rstrip("\r").expandtabs(4)   # 컨테이너 밖의 행
+        h = _ATX.match(content) if top else None
+        if h and len(h.group(1)) <= 2:
+            last = (off, len(h.group(1)), re.sub(r"(?:^|[ \t]+)#+$", "", h.group(2) or "").strip())
+    if not last or last[1:] not in heads:
+        return None
+    # 앞에 아무것도 없는 `# 관측`은 노드 `관측`의 제목 행이지 관측 절이 아니다 — 절로 읽으면 주장
+    # 전체가 관련 상태에서 빠져 재검토가 전파되지 않는다(#310 리뷰).
+    if last[1] == 1 and not text[:last[0]].strip():
+        return None
+    return (last[0], len(text))
+
+
+def split_observations(body: str) -> tuple[str, str]:
+    """본문을 `(주장 본문, 끝 관측 절)`로 나눈다. 끝 관측 절이 없으면 `(body, "")`다."""
+    span = evidence_span(body)
+    return (body, "") if span is None else (body[:span[0]], body[span[0]:])
+
+
+def main_prose(body: str) -> str:
+    """끝 관측 절을 뺀 정규화 주장 본문 — `norm_body`와 같은 정규화를 적용한다."""
+    return norm_body(split_observations(body)[0])
+
+
+def main_prose_digest(body: str) -> str:
+    """끝 관측 절을 뺀 정규화 주장 본문(`main_prose`)의 결정적 SHA-256 해시(#491)."""
+    return sha256_bytes(main_prose(body).encode("utf-8"))
+
+
+COVERED_MIN_CHARS = 10
+COVERED_MAX_CHARS = 200
+_COVERED_DECOR_RE = re.compile(r"[\s*_~`#>\-|\[\]()\"'.,:;!?·—–/\\]+")
+
+
+def covered_searchable(body: str) -> str:
+    """`covered_by` 대조용 `main_prose` 텍스트 — 코드 블록(펜스·들여쓰기 코드)과 제목 행을 분리자로
+    치환한다(#491). 일반 문장 안의 인라인 코드(경로·식별자·플래그)는 서술의 일부로 남긴다."""
+    mp = unicodedata.normalize("NFC", main_prose(body))
+    out = []
+    for _off, line, content, code, _cont in contract.md_lines(mp):
+        out.append("\x00" if code or _ATX.match(content) else line.rstrip("\r"))
+    return "\n".join(out)
+
+
+def covered_match_count(body: str, quote: str) -> int:
+    """`covered_searchable(body)`에서 `quote`가 공백 관용 일치로 매칭되는 고유 시작 위치 수."""
+    hay = covered_searchable(body)
+    q = unicodedata.normalize("NFC", norm_newlines(quote)).strip()
+    if not q or "\x00" in q:
+        return 0
+    starts: set[int] = set()
+    for cand in dict.fromkeys((q, space_numeric_tags(q))):
+        tokens = cand.split()
+        if not tokens:
+            continue
+        pat = r"\s+".join(re.escape(tok) for tok in tokens)
+        starts.update(m.start() for m in re.finditer(f"(?={pat})", hay))
+    return len(starts)
+
+
+def validate_covered_by(body: str, covered_by: str) -> tuple[str | None, str | None]:
+    """`covered_by` 구절 검증 — 성공 시 `(정규화 구절, None)`, 실패 시 `(None, 오류 문구)`(#491)."""
+    if not isinstance(covered_by, str):
+        return None, "covered_by는 비어 있지 않은 문자열이어야 한다"
+    q = unicodedata.normalize("NFC", norm_newlines(covered_by)).strip()
+    if not q or "\x00" in q or len(q) > COVERED_MAX_CHARS:
+        return None, f"covered_by는 1..{COVERED_MAX_CHARS}자여야 한다"
+    substantive = "".join(
+        ch for ch in _COVERED_DECOR_RE.sub("", q)
+        if unicodedata.category(ch) not in ("Cf", "Cc", "Zs"))
+    if len(substantive) < COVERED_MIN_CHARS:
+        return None, f"covered_by는 공백·장식을 제외한 실질 문자 {COVERED_MIN_CHARS}자 이상이어야 한다"
+    hits = covered_match_count(body, q)
+    if hits == 0:
+        return None, ("covered_by 구절이 현재 노드 본문(main_prose)에 없다 — "
+                      "본문에 실존하는 유일 구절을 인용하거나 본문을 개정하라")
+    if hits > 1:
+        return None, "covered_by 구절이 본문에 여러 번 나온다 — 유일하게 구분되도록 더 길게 인용하라"
+    return q, None
 
 
 def is_item(line: str) -> bool:

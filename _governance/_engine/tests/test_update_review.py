@@ -25,17 +25,18 @@ class UpdateReviewTests(unittest.TestCase):
 
     def test_one_approval_covers_the_final_release_and_its_major_entry(self):
         import json
+        from types import SimpleNamespace
         from unittest import mock
         sys.path.insert(0, str(ENGINE))
-        from osk import core, update, update_route, update_source, update_state
+        from osk import core, epoch, publish, update, update_route, update_source, update_state, worker_preflight as wp
         from osk.vault import Vault
 
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             vault = Vault.open(root / "vault")
             # Keep the fixture small while letting the installed entry updater run in a real child process.
-            shutil.copytree(ENGINE / "osk", vault.root / "_governance/_engine/osk",
-                            ignore=shutil.ignore_patterns("__pycache__"))
+            engine = vault.root / "_governance/_engine"
+            shutil.copytree(ENGINE / "osk", engine / "osk", ignore=shutil.ignore_patterns("__pycache__"))
             tags = ("v6.2.8", "v7.0.0", "v7.2.3")
             for tag in tags:
                 tree = root / tag
@@ -53,11 +54,16 @@ class UpdateReviewTests(unittest.TestCase):
                     doc = tree / "_governance" / name
                     doc.write_text(name)
                     files[doc.relative_to(tree).as_posix()] = core.sha256_file(doc)
+                if tag == tags[1]:
+                    workflow = tree / ".github/workflows/ci.yml"
+                    workflow.parent.mkdir(parents=True)
+                    workflow.write_text("name: ci")
+                    files[".github/workflows/ci.yml"] = core.sha256_file(workflow)
                 (tree / "release.json").write_text(json.dumps({"version": tag, "files": files}))
             with (mock.patch.object(update_source, "tag_exists", side_effect=lambda url, tag: tag in tags),
                   mock.patch.object(update_source, "latest_release_tag", return_value=tags[-1]),
                   mock.patch.object(update_source, "fetch_git", side_effect=lambda url, tag, dest: root / tag)):
-                (vault.root / "_governance/_engine/osk/update.py").write_bytes(
+                (engine / "osk/update.py").write_bytes(
                     (root / tags[0] / "_governance/_engine/osk/update.py").read_bytes())
                 (vault.root / update_state.ATTESTATION).write_bytes((root / tags[0] / "release.json").read_bytes())
                 with mock.patch.object(update_route, "_installed_step", side_effect=AssertionError("unapproved engine")):
@@ -65,10 +71,23 @@ class UpdateReviewTests(unittest.TestCase):
                 self.assertEqual((fresh["current"], fresh["via"], fresh["version"]), (None, [tags[1]], tags[2]))
                 self.assertTrue(update.run(vault, ref=tags[0], apply=True)["approval_required"])
                 self.assertTrue(update.run(vault, ref=tags[0], apply=True)["applied"])
+                # This evidence passes re-audit even at the entry release. Only the final engine may lift the block.
+                args = SimpleNamespace(source=None, to=None, bundle=None, apply=True, adopt=False)
+                output = ".osk/run/one"
+                log = vault.root / output / "stdout.txt"
+                log.parent.mkdir(parents=True)
+                log.write_bytes(b'{"type":"result"}\n')
+
+                def block():
+                    return wp.record_containment_breach(vault, "claude", tags[0], ["old"], "blocked",
+                                                        output, evidence=core.sha256_file(log))
+
+                entry = block()
                 with mock.patch.object(subprocess, "run", side_effect=AssertionError("unapproved process")):
-                    first = update.run(vault, apply=True)
+                    first = update._run_measured(vault, args)
                 self.assertEqual((first["current"], first["via"], first["version"]), (tags[0], [tags[1]], tags[2]))
                 self.assertTrue(first["approval_required"])
+                self.assertEqual(wp.containment_breach(vault, "claude"), entry)
                 self.assertIn("_governance/through-entry.md", first["add"])
                 self.assertNotIn("_governance/only-at-entry.md", first["add"] + first["remove"])
                 self.assertEqual(update_state.current_version(vault), tags[0])
@@ -79,15 +98,33 @@ class UpdateReviewTests(unittest.TestCase):
                 att = json.loads((final / "release.json").read_text())
                 att["files"]["_governance/version.txt"] = core.sha256_file(file)
                 (final / "release.json").write_text(json.dumps(att))
+                # The instance archive omits upstream workflows. It must never shadow a full offline bundle.
+                offline = root / "offline"
+                final = shutil.copytree(final, offline / tags[-1])
+                via = root / tags[1]
+                archive = offline / f"osk-system-{tags[1]}.tar.gz"
+                publish.build_archive(vault, archive, root=via, require_attestation=True,
+                                      manifest=via / "_governance/_engine/scripts/publish-manifest.txt")
+                with self.assertRaisesRegex(update_state.UpdateError, "ci.yml"):
+                    update.run(vault, bundle=str(archive))
+                with self.assertRaisesRegex(update_state.UpdateError, "v7.0.0.tar.gz"):
+                    update.run(vault, bundle=str(final))
+                shutil.make_archive(str(offline / tags[1]), "gztar", root_dir=via)
                 with mock.patch.object(subprocess, "run", side_effect=AssertionError("unapproved bundle code")):
                     revised = update.run(vault, bundle=str(final), apply=True)
                 self.assertTrue(revised["approval_required"])
                 self.assertNotEqual(revised["review_id"], first["review_id"])
                 self.assertEqual(update_state.current_version(vault), tags[0])
-                with mock.patch.object(update_route, "_installed_step", wraps=update_route._installed_step) as worker:
-                    result = update.run(vault, bundle=str(final), apply=True)
+                args.bundle = str(final)
+                with (mock.patch.object(update_route, "_installed_step", wraps=update_route._installed_step) as worker,
+                      mock.patch.object(wp, "clear_containment_breach", wraps=wp.clear_containment_breach) as clear):
+                    result = update._run_measured(vault, args)
                     self.assertTrue(worker.called)
                     self.assertTrue(all(call.args[0].root == vault.root for call in worker.call_args_list))
+                    clear.assert_called_once_with(vault, "claude", entry["at"], clean_evidence=entry["evidence"],
+                                                  clean_output=output, installed_rev=epoch.measure_at(engine))
+                self.assertEqual(result["health"]["containment_cleared"], ["claude"])
+                self.assertIsNone(wp.containment_breach(vault, "claude"))
                 self.assertTrue(result["applied"])
                 self.assertEqual([s["version"] for s in result["steps"]], list(tags[1:]))
                 self.assertEqual(update_state.current_version(vault), tags[-1])
@@ -95,7 +132,9 @@ class UpdateReviewTests(unittest.TestCase):
                 # An interrupted final hop leaves a bootable, committed entry release.
                 self.assertTrue(update.run(vault, ref=tags[0], apply=True)["approval_required"])
                 self.assertTrue(update.run(vault, ref=tags[0], apply=True)["applied"])
-                self.assertTrue(update.run(vault, apply=True)["approval_required"])
+                args.bundle = None
+                entry = block()
+                self.assertTrue(update._run_measured(vault, args)["approval_required"])
                 installed_step = update_route._installed_step
 
                 def interrupt(v, tree, ticket):
@@ -105,8 +144,9 @@ class UpdateReviewTests(unittest.TestCase):
 
                 with mock.patch.object(update_route, "_installed_step", side_effect=interrupt):
                     with self.assertRaisesRegex(update_state.UpdateError, "v7.0.0.*injected interruption"):
-                        update.run(vault, apply=True)
+                        update._run_measured(vault, args)
                 self.assertEqual(update_state.current_version(vault), tags[1])
+                self.assertEqual(wp.containment_breach(vault, "claude"), entry)
                 self.assertIsNone(update.confirmed(vault))
                 self.assertTrue(update.run(vault, apply=True)["approval_required"])
                 self.assertTrue(update.run(vault, apply=True)["applied"])
@@ -272,7 +312,7 @@ finally:
 import contextlib, io, json, time
 from types import SimpleNamespace
 from unittest import mock
-from osk import cli, core, doctor, update, update_health, validate
+from osk import cli, core, doctor, epoch, update, update_health, validate
 from osk.vault import Vault
 VAULT = Vault.open()
 VAULT.root.mkdir(parents=True, exist_ok=True)
@@ -382,7 +422,7 @@ with mock.patch.object(validate, 'run', return_value=twice):
 
 # A migration that could not be counted is a reason, not a count: it is kept apart and still reported.
 due = [('센 이행', 3), ('못 센 이행', 'PermissionError: denied'), ('없는 이행', 0)]
-with mock.patch.object(doctor, '_due', return_value=due):
+with mock.patch.object(doctor, '_due', return_value=(due, [], [])):
     counted = doctor.health(VAULT, cli.published_tools)
 assert counted['migrations'] == {'센 이행': 3}, counted
 assert counted['migrations_unread'] == {'못 센 이행': 'PermissionError: denied'}, counted
@@ -551,6 +591,7 @@ code, rep = command()
 assert code == 2 and rep['approval_required'] and 'health' not in rep, rep
 code, rep = command()
 assert not code and rep['applied'], rep
+assert rep['engine_rev'] == epoch.measure_at(VAULT.root / '_governance/_engine') != epoch.UNKNOWN
 h = rep['health']
 assert '설치된 엔진이 없다' in h['before']['error'] and h['unsplit'] == {'가': 2}, h
 assert h['after'] == {'verdict': 'FAIL', 'failures': 2} and 'introduced' not in h, h
@@ -571,6 +612,125 @@ assert h['resolved'] == 1 and h['migrations'] == {'이행': 2}, h
                                     capture_output=True, text=True, encoding='utf-8', timeout=180)
             self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
 
+
+    def test_only_the_applied_engines_clean_unchanged_evidence_can_lift_a_block(self):
+        with tempfile.TemporaryDirectory() as td:
+            script = r'''
+import json
+from types import SimpleNamespace
+from unittest import mock
+from osk import cli, core, doctor, epoch, update, update_health, worker_preflight as wp
+from osk.vault import Vault
+vault = Vault.open()
+output = '.osk/run/one'
+log = vault.root / output / 'stdout.txt'
+log.parent.mkdir(parents=True)
+original = b'{"type":"result"}\n'
+log.write_bytes(original)
+entry = wp.record_containment_breach(vault, 'claude', 'v1', ['old'], 'blocked', output, evidence=core.sha256_bytes(original))
+status = wp.containment_path(vault)
+recorded = status.read_bytes()
+row = {'harness': 'claude', 'basis': 'clean', 'output': output, 'at': entry['at'], 'evidence': entry['evidence']}
+assert 'containment' not in doctor.health(vault, cli.published_tools, migrations=False)
+health = doctor.health(vault, cli.published_tools)
+actual, = health['containment']
+assert row.items() <= actual.items(), actual
+assert status.read_bytes() == recorded
+
+# Health from an installed engine crosses a process boundary. Even a seemingly clean verdict
+# from a failing process, or one without an unambiguous identity, must never authorize a write.
+engine = vault.root / '_governance/_engine'
+(engine / 'osk').mkdir(parents=True)
+rules = engine / 'osk/rules.py'
+rules.write_text('version = 1')
+with mock.patch.object(epoch, 'ENGINE_ROOT', engine):
+    installed = epoch.on_disk()
+assert installed != epoch.loaded()  # the updater can run from a separate checkout
+old = {'verdict': 'PASS', 'failures': {}, 'migrations': {}}
+def measure(payload, code=0):
+    proc = SimpleNamespace(returncode=code, stdout=json.dumps(payload).encode())
+    with mock.patch.object(update_health.subprocess, 'run', return_value=proc):
+        return update_health.measure(vault)
+clean = {**old, 'containment': [row], 'containment_epoch': installed}
+assert measure(old) == old and measure(clean) == clean
+assert 'error' in measure(clean, 1)
+for bad in (None, {}, [None], [row, row], [{**row, 'at': True}], [{**row, 'at': None}],
+            [{**row, 'basis': 'unknown'}], [{**row, 'harness': []}], [{**row, 'evidence': 'sha256:bad'}],
+            [{**row, 'evidence': None}], [{**row, 'output': ''}], [{**row, 'output': 3}]):
+    assert 'error' in measure({**old, 'containment': bad}), bad
+seen = update_health.compare(old, clean)
+assert seen['containment'] == [row] and 'containment_cleared' not in seen and 'doctor --repair' in seen['instruction']
+assert 'containment' not in update_health.compare(clean, old)  # no carry-over from the old engine
+
+args = SimpleNamespace(source=None, to=None, bundle=None, apply=True, adopt=False)
+def applied(before, after, accepted=True, revision=installed):
+    with mock.patch.object(update, 'confirmed', return_value='rid'), \
+            mock.patch.object(update, 'run', return_value={'applied': accepted, 'engine_rev': revision}), \
+            mock.patch.object(update_health, 'measure', side_effect=[before, after]):
+        return update._run_measured(vault, args)
+assert 'health' not in applied(clean, clean, accepted=False)
+assert 'error' in applied(clean, {'error': 'not measured'})['health']
+assert 'containment' not in applied(clean, old)['health']
+for basis in ('legacy', 'changed', 'missing', 'breach'):
+    block = {**row, 'basis': basis}
+    after = {**old, 'containment': [block], 'failures': {'test': ['violation']}}
+    h = applied({'error': 'old engine'}, measure(after))['health']
+    assert h['unsplit'] == {'test': 1} and h['instruction'].startswith(update_health.UNSPLIT), h
+    assert h['containment'] == [block] and h['containment_cleared'] == [] and basis in h['instruction'], h
+assert status.read_bytes() == recorded
+
+# Swap the engine after the child reports clean but before the device lock is granted.
+from contextlib import contextmanager
+lock = core.device_lock
+@contextmanager
+def sync_between_checks(v):
+    with lock(v):
+        rules.write_text('version = 2')
+        yield
+with mock.patch.object(core, 'device_lock', sync_between_checks):
+    assert applied(old, clean)['health']['containment_cleared'] == []
+assert status.read_bytes() == recorded
+rules.unlink()
+assert applied(old, clean)['health']['containment_cleared'] == []
+rules.write_text('version = 1')
+assert health['containment_epoch'] == epoch.loaded()
+assert applied(old, clean, revision='b' * 12)['health']['containment_cleared'] == []
+for reported in ({}, {'containment_epoch': epoch.UNKNOWN}, {'containment_epoch': 'a' * 12}):
+    assert applied(old, {**old, **reported, 'containment': [row]})['health']['containment_cleared'] == []
+assert status.read_bytes() == recorded
+
+# Same time and identical bytes at a different path are insufficient. So are different bytes
+# in the same location, or a new record written between the post-update audit and the lock.
+for other in ({**entry, 'at': entry['at'] + 1}, {**entry, 'output': '.osk/run/two'}):
+    copy = vault.root / other['output'] / 'stdout.txt'
+    copy.parent.mkdir(exist_ok=True)
+    copy.write_bytes(original)
+    status.write_text(json.dumps({'claude': other}))
+    assert applied(old, clean)['health']['containment_cleared'] == []
+    assert wp.containment_breach(vault, 'claude') == other
+status.write_bytes(recorded)
+log.write_bytes(original + b'changed')
+h = applied(old, clean)['health']
+assert h['containment_cleared'] == [] and 'doctor --vault' in h['instruction'], h
+log.write_bytes(original)
+with mock.patch.object(wp, 'clear_containment_breach', side_effect=OSError('read only')):
+    report = applied(old, clean)
+assert report['applied'] and report['health']['containment_cleared'] == []
+assert status.read_bytes() == recorded
+
+held = wp.record_containment_breach(vault, 'antigravity', 'v1', ['other'], 'still blocked')
+mixed = {**clean, 'containment': [row, {'harness': 'antigravity', 'at': held['at'], 'basis': 'legacy',
+                                      'evidence': None, 'output': None}]}
+h = applied({'error': 'before unavailable'}, measure(mixed))['health']
+assert h['containment'] == mixed['containment'] and h['containment_cleared'] == ['claude'], h
+assert '해제했다' in h['instruction'] and 'antigravity(legacy)' in h['instruction'], h
+assert update_health.CLEAR not in h['instruction'] and json.loads(status.read_bytes()) == {'antigravity': held}
+'''
+            result = subprocess.run([sys.executable, '-c', script],
+                                    env=dict(os.environ, OSK_VAULT_ROOT=str(Path(td) / 'vault'),
+                                             PYTHONPATH=str(ENGINE)),
+                                    capture_output=True, text=True, encoding='utf-8', timeout=120)
+            self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
 
     def test_governance_protection_is_part_of_the_transaction(self):
         with tempfile.TemporaryDirectory() as td:

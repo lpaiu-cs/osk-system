@@ -212,15 +212,17 @@ def test_vault_subprocess():
     _suite("저장소 값: 한 프로세스에서 연 임시 저장소 둘이 섞이지 않는다", "test_vault.py")
 
 
-GROWTH_SUITES = ("test_distillation.py", "test_node_rename.py", "test_surface_ergonomics.py", "test_hub_and_cluster_moves.py", "test_integration.py", "test_codex_forks.py", "test_integration_recovery.py", "test_growth.py", "test_growth_daily.py", "test_growth_status.py", "test_response_growth.py", "test_retrieval.py", "test_search_lexical.py", "test_organization.py", "test_hidden_raw.py", "test_raw_view.py", "test_space_layout.py", "test_update_review.py", "test_update_notice.py", "test_harness.py", "test_transcript_fixtures.py", "test_recall_shadow.py", "test_task_baseline.py", "test_setup.py", "test_services.py")
+GROWTH_SUITES = ("test_distillation.py", "test_node_rename.py", "test_surface_ergonomics.py", "test_hub_and_cluster_moves.py", "test_integration.py", "test_codex_forks.py", "test_integration_recovery.py", "test_growth.py", "test_growth_daily.py", "test_growth_status.py", "test_response_growth.py", "test_retrieval.py", "test_search_lexical.py", "test_organization.py", "test_hidden_raw.py", "test_migration_ledger.py", "test_raw_view.py", "test_space_layout.py", "test_update_review.py", "test_update_notice.py", "test_harness.py", "test_transcript_fixtures.py", "test_recall_shadow.py", "test_task_baseline.py", "test_setup.py", "test_services.py")
 
 
 def test_growth_loop_subprocesses():
+    # The 72-case capture suite exceeds 180s on hosted Windows runners
+    # while still progressing. Keep a finite budget for its durable I/O.
+    # The 77-case growth suite did the same (PR #327; about 110s on a dev machine).
+    # The 67-case distillation child took 137s on Windows. Let its 240s timeout fire first.
+    slow_windows = ("test_integration.py", "test_growth.py", "test_distillation.py")
     for name in GROWTH_SUITES:
-        # The 72-case capture suite exceeds 180s on hosted Windows runners
-        # while still progressing. Keep a finite budget for its durable I/O.
-        # The 77-case growth suite did the same (PR #327; about 110s on a dev machine).
-        timeout = 300 if os.name == "nt" and name in ("test_integration.py", "test_growth.py") else 180
+        timeout = 300 if os.name == "nt" and name in slow_windows else 180
         _suite(f"성장 경로 격리 수트: {name}", name, timeout=timeout)
 
 

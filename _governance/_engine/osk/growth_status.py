@@ -10,7 +10,7 @@ from collections import Counter
 from datetime import datetime
 import json
 
-from . import (core, epoch, organization, rechecks, evictions, distillation, harness, response_growth,
+from . import (core, epoch, organization, provenance, rechecks, evictions, distillation, harness, response_growth,
                conversation_capture, conversation_state, growth_ledger, growth_plan, raw, update_state,
                worker_metrics)
 from .vault import Vault
@@ -70,7 +70,7 @@ def _integration(vault: Vault, states: list[dict]) -> dict:
             'capture_recovery': view['capture_recovery'],
             'last_route': view['response_growth_route'],
             'last_fork_result': view['response_growth'].get('last_result'),
-            'round_endings': dict(Counter(r.get('completion', 'unknown') for r in state['rounds'])),
+            'round_endings': dict(Counter(r.get('completion', 'unknown') for r in conversation_state.live_rounds(state))),
         })
     totals = {key: sum(item[key] for item in items) for key in (
         'captured_rounds', 'unreviewed_rounds', 'repair_jobs', 'repair_rounds', 'review_pending_rounds',
@@ -162,8 +162,10 @@ def _recheck_history(rows: list[dict], since: datetime | None, until: datetime) 
     window = _window(rows, since, until)
     counts, items = Counter(), []
     for row in window.pop('rows'):
-        result, reason = row.get('result'), row.get('reason')
-        if reason == rechecks.CARRIED:      # 이어 적은 기록 — 옛 정의의 `updated`를 이은 것도 여기다
+        kind, result, reason = row.get('kind'), row.get('result'), row.get('reason')
+        if kind == 'claim':
+            label = f'claim_{result}' if result in ('unchanged', 'changed') else 'unknown'
+        elif reason == rechecks.CARRIED:      # 이어 적은 기록 — 옛 정의의 `updated`를 이은 것도 여기다
             label = 'carried'
         elif result == 'bound':
             label = 'baseline' if reason == rechecks.BASELINE else 'binding'
@@ -194,17 +196,30 @@ def _organization(vault: Vault, idx) -> dict:
             'basis': 'current body ranges and structural receipts; not semantic verification'}
 
 
+def _current_rechecks(vault: Vault, idx) -> dict:
+    items, baseline = rechecks.candidates(vault, idx)
+    claims, _ = rechecks.claim_candidates(vault, idx)
+    return {'baseline_pending': baseline, 'candidate_pairs': len(items),
+            'awaiting_agent': sum('escalated' not in i for i in items),
+            'deferred': sum('deferred' in i and 'escalated' not in i for i in items),
+            'escalated': sum('escalated' in i for i in items),
+            'claim_pending_targets': len(claims),
+            'claim_pending_pairs': sum(c['pair_count'] for c in claims)}
+
+
 def _preservation(vault: Vault, receipts: list[dict], idx) -> dict:
     unique = {json.dumps(r, sort_keys=True): r for r in receipts}
     records = raw.Records(vault)     # 영수증들이 같은 기록을 인용한다 — 기록 자리는 한 번만 찾는다
+    prov_index = provenance.event_index(provenance.read_rows(vault))
     items = [{'key': r['key'], 'target_id': r['target'].get('id'),
-              'structure': distillation.structure(vault, r, idx, records)} for r in unique.values()]
+              'structure': distillation.structure(vault, r, idx, records, prov_index=prov_index)}
+             for r in unique.values()]
     return {'receipt_versions': len(items),
             'structure': dict(Counter('broken' if i['structure'] else 'intact' for i in items)),
             'items': items,
             'basis': 'distinct saved receipts in the history window; after acknowledgement only the target, '
-                     'its top-level cluster and its derived-from sources are checked, and a break is reported, '
-                     'not reopened; not new-node counts'}
+                     'its top-level cluster, derived-from sources, and active provenance/covered_by records '
+                     'are checked, and a break is reported, not reopened; not new-node counts'}
 
 
 def report(vault: Vault, *, since: str | None = None, until: str | None = None, preflight: bool = False) -> dict:
@@ -288,13 +303,7 @@ def report(vault: Vault, *, since: str | None = None, until: str | None = None, 
         out.update(organization=None, rechecks=None, preservation=None)
     else:
         section('organization', lambda: _organization(vault, idx))
-        def current_rechecks():
-            items, baseline = rechecks.candidates(vault, idx)
-            return {'baseline_pending': baseline, 'candidate_pairs': len(items),
-                    'awaiting_agent': sum('escalated' not in i for i in items),
-                    'deferred': sum('deferred' in i and 'escalated' not in i for i in items),
-                    'escalated': sum('escalated' in i for i in items)}
-        section('rechecks', current_rechecks)
+        section('rechecks', lambda: _current_rechecks(vault, idx))
         def preservation():
             receipts = [p for r in chosen if r.get('outcome') == 'preserved' for p in r['receipts']]
             # Domain review records hold synchronized receipts too.

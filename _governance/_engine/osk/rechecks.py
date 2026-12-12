@@ -2,8 +2,8 @@
 점검 완료를 기록한다(시행령 §7 2·3항 · Mechanism §4-1 · §8 4항).
 
 추적하는 대상은 노드(id로 식별)와 그 안의 제목 범위(`#제목`)다. 비노드는 재지 않는다 —
-`derived-from`은 노드만 받고(헌법 제8조 5항), 이행 전에 남은 비노드 대상도 후보를 만들지
-않는다(Mechanism §4-1 1항). 허브 노드는 갈래의 입구라 그 변경을
+`derived-from`은 노드만 받는다(헌법 제8조 5항) — 이행 전에 남은 비노드 대상은 읽지 않고, 옛 형식의
+검사(`old_formats`)가 알린다. 허브 노드는 갈래의 입구라 그 변경을
 전파하지 않는다(시행령 §7 2항 단서) — 제목 범위로 가리켜도 같다. 해석되지 않는
 대상은 완료를 만들지 않는다 — dangling으로 따로 보고된다.
 
@@ -20,7 +20,7 @@ from pathlib import Path
 
 from .core import (ID_RE, causal_maxima, effective_parents, ledger_damage, ledger_extend, ledger_read,
                    posix_rel, sha256_bytes)
-from . import contract, graph, growth_ledger, placement
+from . import contract, graph, growth_ledger, placement, prose
 from .errors import LedgerDamage
 from .vault import Vault
 
@@ -32,18 +32,19 @@ def ledger_path(vault: Vault) -> Path:
 
 BASELINE = "기준선"
 CARRIED = "이어받음"
+CLAIM_DIFF_LIMIT = 6000
 CLOSE = ("근거와 노드를 read_node로 읽는다(전문이나 필요한 범위). 노드가 맞으면 update_node(name, "
          "rechecked=[target])로 점검을 적는다(unchanged). 고쳐야 하면 그 수정이 next의 "
          "노드들까지 고치게 만들지 않을 때만 같은 호출로 고친다(updated). 그런 수정이거나 cascade가 "
          "참이면 고치지 않고 수정안을 사용자에게 올린다. 관측 줄은 바꾸지 않고, 설명하지 못하는 관측은 "
-         "조건·반례 줄로 남기며, 다시 해석해도 관측 쪽에서 되돌아오는 참조를 걸지 않는다. 읽은 뒤 어느 "
+         "본문이나 관측 절에 한계·예외로 남기며, 다시 해석해도 관측 쪽에서 되돌아오는 참조를 걸지 않는다. 읽은 뒤 어느 "
          "쪽 본문이 바뀌었으면 완료가 적히지 않는다(recheck_unread)")
 _ATX = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*$")
 _ALREADY = "재검토 대장에 이미 기록이 있다"
-EVIDENCE = "근거"   # 관측 절의 참조 표지이자 이행 전 제목 `## 근거`
-OBSERVATION = "관측"
-# 관측 절을 여는 제목(단계, 이름) — `# 관측`과 이행 전의 `## 근거`(Mechanism §4-1 1항)
-SECTION_HEADS = {(1, OBSERVATION), (2, EVIDENCE)}
+EVIDENCE = prose.EVIDENCE
+OBSERVATION = prose.OBSERVATION
+SECTION_HEADS = prose.SECTION_HEADS
+MIGRATION_HEADS = prose.MIGRATION_HEADS
 # 후보 계산이 삼킨 판독 실패(OSError)의 누계. 표면은 이 수가 그대로인 동안 낸 요약만 지문에
 # 접는다 — 잠금이 풀려도 지문(경로·mtime·크기)은 그대로라, 빠진 근거가 계속 빠진다(#194).
 misses = 0
@@ -58,34 +59,95 @@ def _read_bytes(path: Path) -> bytes:
         raise
 
 
-def evidence_span(text: str) -> tuple[int, int] | None:
-    """노드 끝의 관측 절(Mechanism §4-1 1항) — `# 관측`(이행 전 `## 근거`) 제목 행부터 본문
-    끝까지의 문자 범위. 그 뒤에 `#`·`##` 제목이 있으면 관측 절이 아니다. 노드 자신의 제목만 센다 —
-    코드 구획의 `#` 행과 인용·목록 안의 제목은 아니다."""
-    last = None
-    for off, line, content, code, _cont in contract.md_lines(text):
-        top = not code and content == line.rstrip("\r").expandtabs(4)   # 컨테이너 밖의 행
-        h = _ATX.match(content) if top else None
-        if h and len(h.group(1)) <= 2:
-            last = (off, len(h.group(1)), re.sub(r"(?:^|[ \t]+)#+$", "", h.group(2) or "").strip())
-    if not last or last[1:] not in SECTION_HEADS:
-        return None
-    # 앞에 아무것도 없는 `# 관측`은 노드 `관측`의 제목 행이지 관측 절이 아니다 — 절로 읽으면 주장
-    # 전체가 관련 상태에서 빠져 재검토가 전파되지 않는다(#310 리뷰).
-    if last[1] == 1 and not text[:last[0]].strip():
-        return None
-    return (last[0], len(text))
+evidence_span = prose.evidence_span
 
 
-def state(data: bytes) -> str:
-    """관련 상태의 해시(Mechanism §4-1 1항) — 노드의 frontmatter를 닫는 행의 다음
-    바이트부터 끝까지에서 노드 끝 관측 절을 뺀 것. 정규화하지 않은 바이트로 잰다."""
+def _strip_obs(data: bytes, heads=SECTION_HEADS) -> bytes:
+    """관련 본문 바이트(frontmatter·끝 관측 절 제외) — `state()`가 재는 정확한 범위."""
     body = data[contract.body_offset(data):]
     try:
-        span = evidence_span(body.decode("utf-8"))
+        text = body.decode("utf-8")
+        span = evidence_span(text, heads)
     except UnicodeDecodeError:
-        span = None
-    return sha256_bytes(body if span is None else body.decode("utf-8")[:span[0]].encode("utf-8"))
+        return body
+    return body if span is None else text[:span[0]].encode("utf-8")
+
+
+def state(data: bytes, heads=SECTION_HEADS) -> str:
+    """관련 상태의 해시(Mechanism §4-1 1항) — 노드의 frontmatter를 닫는 행의 다음
+    바이트부터 끝까지에서 노드 끝 관측 절을 뺀 것. 정규화하지 않은 바이트로 잰다. `heads`는
+    `evidence_span`의 것이다 — 이행은 옛 제목으로 잰 상태가 바꾼 뒤에도 같은지 본다."""
+    return sha256_bytes(_strip_obs(data, heads))
+
+
+def _bfs(starts: set[str], *adjs: dict[str, set[str]]) -> set[str]:
+    seen, stack = set(starts), list(starts)
+    while stack:
+        cur = stack.pop()
+        for adj in adjs:
+            for nxt in adj.get(cur, ()):
+                if nxt not in seen:
+                    seen.add(nxt)
+                    stack.append(nxt)
+    return seen
+
+
+def _claim_graph(records: list[dict]) -> tuple[dict, dict, dict]:
+    """`kind == "claim"` 행에서 대상별 (changed 쌍 집합, 안전 unchanged 인접표, changed 인접표)를 만든다."""
+    bad: dict[str, set[tuple[str, str]]] = {}
+    c_adj: dict[str, dict[str, set[str]]] = {}
+    raw_u: list[tuple[str, str, str]] = []
+    for r in records:
+        if r.get("kind") != "claim":
+            continue
+        tgt, to_st, res = r.get("target"), r.get("to_state"), r.get("result")
+        starts = r.get("from_states")
+        if not (isinstance(tgt, str) and isinstance(to_st, str) and isinstance(starts, list)
+                and res in ("unchanged", "changed")):
+            continue
+        for s in starts:
+            if not isinstance(s, str) or not s:
+                continue
+            if res == "changed":
+                bad.setdefault(tgt, set()).add((s, to_st))
+                c_adj.setdefault(tgt, {}).setdefault(s, set()).add(to_st)
+            else:
+                raw_u.append((tgt, s, to_st))
+    u_adj: dict[str, dict[str, set[str]]] = {}
+    for tgt, s, to_st in raw_u:
+        if (s, to_st) not in bad.get(tgt, ()):
+            u_adj.setdefault(tgt, {}).setdefault(s, set()).add(to_st)
+    return bad, u_adj, c_adj
+
+
+def _claim_verdict(claims: tuple, target: str, starts: set[str], cur: str | None) -> str | None:
+    """대상 변경의 논지 판정 결과(`unchanged` | `changed` | None). 갈린 판정은 보수적으로 `changed`."""
+    if cur is None or not starts:
+        return None
+    bad, u_adj_all, c_adj_all = claims
+    t_bad = bad.get(target, ())
+    if any((s, cur) in t_bad for s in starts):
+        return "changed"
+    u_adj, c_adj = u_adj_all.get(target, {}), c_adj_all.get(target, {})
+    u_reach = _bfs(starts, u_adj)
+    c_starts = {nxt for s in u_reach for nxt in c_adj.get(s, ())}
+    if cur in _bfs(c_starts, u_adj, c_adj):
+        return "changed"
+    return "unchanged" if cur in u_reach else None
+
+
+def _pair_claim(maxima: list[dict], claims: tuple, idx, nid: str, ns: str, key: str,
+                ts: str | None, cache: dict) -> tuple[str | None, str | None]:
+    """`(판정, 단일 완료 기록의 rts)` — `node_state`가 맞고 `target_state`만 바뀐 쌍에만 판정을 낸다."""
+    if not maxima or ts is None:
+        return None, None
+    states = {(m.get("node_state"), m.get("target_state")) for m in maxima}
+    if len(states) != 1:
+        return None, None
+    rns, rts = next(iter(states))
+    if not isinstance(rts, str) or rns not in (ns, _legacy(idx, nid, cache)):
+        return None, None
+    return _claim_verdict(claims, key, {rts}, ts), rts
 
 
 def _legacy(idx, nid: str, cache: dict) -> str | None:
@@ -272,51 +334,222 @@ def read_ledger(vault: Vault) -> tuple[list[dict], bool]:
     return recs, not ledger_damage(recs, ledger_path(vault))
 
 
-def candidates(vault: Vault, idx=None, *, growth_rows: list[dict] | None = None) -> tuple[list[dict], bool]:
-    """(재검토 후보, 기준선 대기). 읽기만 한다.
+def _history_git(vault: Vault, *args: str) -> subprocess.CompletedProcess:
+    # Windows에서 git이 MCP 서버가 읽는 입력 파이프를 물려받으면 overview가 멈출 수 있다.
+    return subprocess.run(
+        ["git", "-c", "core.quotepath=false", "-C", str(vault.root), *args],
+        stdin=subprocess.DEVNULL, capture_output=True, timeout=20,
+        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
 
-    후보마다 `next`(이 노드를 인용한 노드들 — 이 노드를 고치면 다음에 재검토될
-    곳)와 `cascade`(대상의 지금 판이 재검토로 고친 판인가)를 싣는다. 재검토로 고친
-    노드의 재전파가 또 수정을 부르면 그 수정은 사람이 본다(시행령 §7 2항)."""
+
+def _recent_versions(vault: Vault, rel: str, limit: int = 10) -> list[bytes]:
+    """개명이나 같은 초 커밋으로 `_versions`에 잡히지 않은 최근 커밋 판을 최대 `limit`개 읽는다."""
+    out = []
+    try:
+        r = _history_git(vault, "log", f"-n{limit}", "--follow", "--name-status", "--format=COMMIT:%H", "--", rel)
+        if r.returncode != 0:
+            return out
+        cur_sha = None
+        for line in r.stdout.decode("utf-8", "replace").splitlines():
+            if line.startswith("COMMIT:"):
+                cur_sha = line[7:].strip()
+            elif line.strip() and cur_sha:
+                path = line.split("\t")[-1].strip()
+                b = _history_git(vault, "show", f"{cur_sha}:{path}")
+                if b.returncode == 0:
+                    out.append(b.stdout)
+                cur_sha = None
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return out
+
+
+def _match_target_version(versions: list[bytes], heading: str, want_state: str) -> bytes | None:
+    cut = (lambda b: heading_range(b, heading)) if heading else _strip_obs
+    for ver in versions:
+        old = cut(ver)
+        if old is not None and want_state in (
+                sha256_bytes(old), sha256_bytes(ver[contract.body_offset(ver):]) if not heading else None):
+            return old
+    return None
+
+
+def target_change(vault: Vault, key: str, want_state: str, at: str, idx,
+                  *, limit: int = CLAIM_DIFF_LIMIT) -> dict:
+    """대상 변경의 누적 diff(관측 절 제외, 한도 초과·이력 부재 시 `available: False`)."""
+    if not (vault.root / ".git").exists():
+        return {"available": False, "reason": "no git history"}
+    tid, _, heading = key.partition("#")
+    hit = idx.by_id.get(tid) if re.match(ID_RE, tid) else None
+    if hit is None:
+        return {"available": False, "reason": "target missing"}
+    try:
+        cur_bytes = _read_bytes(hit[0])
+    except OSError:
+        return {"available": False, "reason": "target unreadable"}
+    new = heading_range(cur_bytes, heading) if heading else _strip_obs(cur_bytes)
+    if new is None:
+        return {"available": False, "reason": "target range missing"}
+    rel = posix_rel(hit[0], vault.root)
+    old = (_match_target_version(_versions(vault, rel, at), heading, want_state)
+           or _match_target_version(_recent_versions(vault, rel), heading, want_state))
+    if old is None:
+        return {"available": False, "reason": "checked version not found in git history"}
+    diff = _diff(old, new, limit=limit + 1)
+    if diff is None:
+        return {"available": False, "reason": "target diff undecodable"}
+    if len(diff) > limit:
+        return {"available": False, "truncated": True, "diff_len": len(diff),
+                "reason": f"diff exceeds {limit} chars"}
+    return {"available": True, "side": "target", "diff": diff, "diff_len": len(diff)}
+
+
+def _build_claim_jobs(vault: Vault, idx, pending: dict[tuple[str, str], list], ready: list[dict]) -> list[dict]:
+    """논지 판정 대기 쌍을 `(대상, 시작 상태)`별 누적 diff 작업으로 묶고, 판정 불가·대규모 diff는 `ready`로 넘긴다."""
+    jobs = []
+    for (key, rts), entries in sorted(pending.items()):
+        entries_sorted = sorted(entries, key=lambda e: (e[1], e[0]["id"]))
+        oldest_at, sample = entries_sorted[0][1], entries_sorted[0][0]
+        diff = target_change(vault, key, rts, oldest_at, idx)
+        if not diff.get("available"):
+            ready.extend(e[0] for e in entries)
+            continue
+        tid = key.split("#", 1)[0]
+        hit = idx.by_id.get(tid)
+        from_short = rts.split(":", 1)[-1][:12]
+        to_short = sample["target_state"].split(":", 1)[-1][:12]
+        jobs.append({
+            "key": f"recheck_claim:{key}:{from_short}:{to_short}",
+            "target": sample["target"],
+            "target_key": key,
+            "target_title": hit[0].stem if hit else sample["target"],
+            "target_state": sample["target_state"],
+            "from_states": [rts],
+            "oldest_from_state": rts,
+            "citing_nodes": sorted({e[0]["node"] for e in entries}),
+            "pair_count": len(entries),
+            "change": {"side": "target", "diff": diff["diff"]},
+        })
+    return jobs
+
+
+def _is_cascade(idx, key: str, revised: set, fh: dict, lc: dict) -> bool:
+    tid = key.split("#", 1)[0]
+    if tid not in fh:
+        hit = idx.by_id.get(tid) if re.match(ID_RE, tid) else None
+        try:
+            fh[tid] = state(_read_bytes(hit[0])) if hit else None
+        except OSError:
+            fh[tid] = None
+    return fh[tid] is not None and ((tid, fh[tid]) in revised or (tid, _legacy(idx, tid, lc)) in revised)
+
+
+def _raw_pair(idx, damaged: bool, latest: dict, revised: set, cited: dict, fh: dict, lc: dict,
+              row: tuple, key: str, ts: str | None, ref: str) -> tuple[dict, list[dict]] | None:
+    name, nid, ns, _ps, kind = row
+    maxima = latest.get((nid, key), [])
+    why = "대장을 믿을 수 없다" if damaged and ts is not None else _verdict(maxima, ns, ts)
+    if why in ("근거가 바뀌었다", "노드가 바뀌었다") and _carried(maxima, idx, nid, ns, key, ts, lc):
+        return None
+    if not why:
+        return None
+    item = {"node": name, "target": ref, "why": why, "id": nid, "key": key,
+            "scope": kind[1] if kind[0] == "scope" else None,
+            "node_state": ns, "target_state": ts, "cascade": _is_cascade(idx, key, revised, fh, lc),
+            "next": sorted(set(cited.get(nid, [])))}
+    return item, maxima
+
+
+def _route_pair(idx, damaged: bool, claims: tuple, lc: dict, item: dict, maxima: list[dict],
+                ready: list, pending: dict) -> None:
+    # 이미 현재 두 상태에 결속된 사용자 검토 대기(`escalated`)는 논지 판정으로 숨기지 않는다.
+    if "escalated" not in item and not damaged and item["why"] == "근거가 바뀌었다":
+        verdict, rts = _pair_claim(maxima, claims, idx, item["id"], item["node_state"],
+                                   item["key"], item["target_state"], lc)
+        if verdict == "unchanged":
+            return
+        if verdict is None and rts is not None:
+            pending.setdefault((item["key"], rts), []).append((item, str(maxima[-1].get("at", ""))))
+            return
+    ready.append(item)
+
+
+def _classify(vault: Vault, idx=None, *, growth_rows: list[dict] | None = None) -> tuple[list[dict], list[dict], bool]:
+    """`(즉시 재검토 후보, 논지 판정 대기 작업, 기준선 대기)`."""
     idx = idx or graph.Index(vault)
     recs, ok = read_ledger(vault)
     damaged = not ok
     latest = {} if damaged else _latest(recs)
+    claims = ({}, {}, {}) if damaged else _claim_graph(recs)
     revised = {(r.get("node"), r.get("node_state")) for r in recs
                if r.get("kind") == "complete" and r.get("result") == "updated"}
-    rows, cited, fh = list(_citing(idx, {})), {}, {}
+    rows, cited, fh, lc = list(_citing(idx, {})), {}, {}, {}
     for name, _nid, _ns, ps, _kind in rows:
         for key in ps:
             cited.setdefault(key.split("#", 1)[0], []).append(name)
+    raw = [found for row in rows for key, (ts, ref) in row[3].items()
+           if (found := _raw_pair(idx, damaged, latest, revised, cited, fh, lc, row, key, ts, ref))]
+    if raw:
+        _mark_reports(vault, [item for item, _ in raw], idx, lc, growth_rows)
+    ready, pending_claims = [], {}
+    for item, maxima in raw:
+        _route_pair(idx, damaged, claims, lc, item, maxima, ready, pending_claims)
+    claim_jobs = _build_claim_jobs(vault, idx, pending_claims, ready)
+    return ready, claim_jobs, ok and not recs
 
-    lc = {}
 
-    def cascade(key: str) -> bool:
-        tid = key.split("#", 1)[0]
-        if tid not in fh:
-            hit = idx.by_id.get(tid) if re.match(ID_RE, tid) else None
-            try:
-                fh[tid] = state(_read_bytes(hit[0])) if hit else None
-            except OSError:
-                fh[tid] = None
-        # 재검토로 고친 판이 옛 정의로 적혔어도 내용이 그대로면 그 판이다
-        return fh[tid] is not None and ((tid, fh[tid]) in revised or (tid, _legacy(idx, tid, lc)) in revised)
+def candidates(vault: Vault, idx=None, *, growth_rows: list[dict] | None = None) -> tuple[list[dict], bool]:
+    """(재검토 후보, 기준선 대기). 읽기만 한다. 논지 판정 대기 쌍은 제외한다(시행령 §7 2항)."""
+    ready, _claims, baseline = _classify(vault, idx, growth_rows=growth_rows)
+    return ready, baseline
 
-    out = []
-    for name, nid, ns, ps, kind in rows:
-        for key, (ts, ref) in ps.items():
-            why = ("대장을 믿을 수 없다" if damaged and ts is not None
-                   else _verdict(latest.get((nid, key), []), ns, ts))
-            if why in ("근거가 바뀌었다", "노드가 바뀌었다") and _carried(
-                    latest.get((nid, key), []), idx, nid, ns, key, ts, lc):
-                why = None
-            if why:
-                out.append({"node": name, "target": ref, "why": why, "id": nid, "key": key,
-                            "scope": kind[1] if kind[0] == "scope" else None,
-                            "node_state": ns, "target_state": ts, "cascade": cascade(key),
-                            "next": sorted(set(cited.get(nid, [])))})
-    _mark_reports(vault, out, idx, lc, growth_rows)
-    return out, ok and not recs
+
+def claim_candidates(vault: Vault, idx=None, *, growth_rows: list[dict] | None = None) -> tuple[list[dict], bool]:
+    """(논지 판정 대기 작업 목록, 기준선 대기). 읽기만 한다."""
+    _ready, claim_jobs, baseline = _classify(vault, idx, growth_rows=growth_rows)
+    return claim_jobs, baseline
+
+
+def record_claim(vault: Vault, target: str, from_states: list[str], to_state: str,
+                 result: str, reason: str) -> dict:
+    """논지 판정 행(`kind: "claim"`)을 재검토 대장에 멱등 기록한다(Mechanism §4-1 1항)."""
+    if result not in ("unchanged", "changed"):
+        raise ValueError("claim result must be unchanged or changed")
+    if not all(isinstance(v, str) and v.strip() for v in (target, to_state, reason)):
+        raise ValueError("claim target, to_state and reason must be nonempty strings")
+    if not isinstance(from_states, list) or not from_states or any(
+            not isinstance(s, str) or not s.strip() for s in from_states):
+        raise ValueError("claim from_states must be a nonempty list of state hashes")
+    starts = sorted(set(from_states))
+    recs, ok = read_ledger(vault)
+    if not ok:
+        raise ValueError("recheck ledger is damaged")
+    for r in reversed(recs):
+        if (r.get("kind") == "claim" and r.get("target") == target and r.get("to_state") == to_state
+                and r.get("result") == result and set(starts) <= set(r.get("from_states") or ())):
+            return r
+    row = {"kind": "claim", "target": target, "from_states": starts, "to_state": to_state,
+           "result": result, "reason": reason.strip()}
+    ledger_extend(ledger_path(vault), [row])
+    return row
+
+
+def claim_status(vault: Vault, job: dict, idx=None, *, growth_rows: list[dict] | None = None) -> dict:
+    """논지 판정 작업이 닫혔는가 — 모든 `from_states`에 판정이 있거나 대상 전이가 더는 대기 중이 아니면 완료."""
+    recs, ok = read_ledger(vault)
+    if not ok:
+        return {"status": "pending", "reason": "recheck ledger damaged"}
+    claims = _claim_graph(recs)
+    starts = job.get("from_states") or []
+    verdicts = [_claim_verdict(claims, job["target_key"], {s}, job["target_state"]) for s in starts]
+    if verdicts and all(v is not None for v in verdicts):
+        return {"status": "complete", "result": "changed" if "changed" in verdicts else "unchanged"}
+    open_claims, _ = claim_candidates(vault, idx, growth_rows=growth_rows)
+    want = set(starts)
+    if not any(c["target_key"] == job["target_key"] and c["target_state"] == job["target_state"]
+               and want <= set(c.get("from_states") or ()) for c in open_claims):
+        return {"status": "complete", "reason": "target moved or closed"}
+    return {"status": "pending"}
 
 
 def _mark_reports(vault: Vault, items: list[dict], idx, cache: dict,
@@ -351,34 +584,63 @@ def _mark_reports(vault: Vault, items: list[dict], idx, cache: dict,
 
 
 def report(vault: Vault, idx=None, limit: int = 5) -> dict:
-    """표면·검증기가 싣는 요약. 후보가 없으면 빈 dict."""
-    items, pending = candidates(vault, idx)
-    if not items:
+    """표면·검증기가 싣는 요약. 후보와 논지 판정 대기가 모두 없으면 빈 dict."""
+    items, claim_jobs, pending = _classify(vault, idx)
+    if not items and not claim_jobs:
         return {}
     if pending:
-        return {"baseline_pending": len(items),
+        return {"baseline_pending": len(items) + sum(j["pair_count"] for j in claim_jobs),
                 "note": "재검토 기록이 없다 — 다음 쓰기나 세션 시작이 지금 근거를 기준선으로 적는다"}
     mine = [i for i in items if "escalated" not in i]
-    out = {"count": len(mine), "close": CLOSE,
-           "items": [{k: i[k] for k in ("node", "target", "why", "cascade", "next")} for i in mine[:limit]]}
+    out: dict = {"count": len(mine), "close": CLOSE,
+                 "items": [{k: i[k] for k in ("node", "target", "why", "cascade", "next")} for i in mine[:limit]]}
     held = [{"node": i["node"], "target": i["target"], **i["escalated"]}
             for i in items if "escalated" in i]
     if held:
         out["escalated"] = held      # 사람 검토 대기 — 에이전트의 큐에서 빠진다
+    if claim_jobs:
+        out["claim_pending"] = {"targets": len(claim_jobs), "pairs": sum(j["pair_count"] for j in claim_jobs)}
     return out
 
 
-def complete_keys(vault: Vault, idx, path: Path, meta: dict) -> set[str]:
-    """이 노드의 쌍 가운데 지금 점검 완료인 대상 키."""
+def complete_keys(vault: Vault, idx, path: Path, meta: dict,
+                  *, growth_rows: list[dict] | None = None) -> dict[str, str]:
+    """이 노드의 쌍 가운데 지금 점검 완료인 `{대상 키: 승계할 target_state}`.
+
+    논지 불변(`claim`)으로만 닫힌 쌍은 원래 점검된 `target_state`를 유지해, 인용 노드 편집 뒤
+    다른 기기의 `changed` 판정이 동기화돼도 보수적 충돌 규칙이 살아 있게 한다. 현재 두 상태에
+    결속된 `escalated` 보고가 있는 쌍은 논지 불변보다 우선하므로 완료로 치지 않는다."""
     ps = pairs(idx, meta)
     recs, ok = read_ledger(vault) if ps else ([], False)
     if not recs or not ok:
-        return set()
-    latest, lc = _latest(recs, meta["id"]), {}
+        return {}
+    latest, claims, lc = _latest(recs, meta["id"]), _claim_graph(recs), {}
     ns = state(path.read_bytes())
-    return {k for k, (ts, _ref) in ps.items()
-            if _verdict(latest.get((meta["id"], k), []), ns, ts) is None
-            or _carried(latest.get((meta["id"], k), []), idx, meta["id"], ns, k, ts, lc)}
+    out: dict[str, str] = {}
+    via_claim: list[tuple[dict, str]] = []
+    for k, (ts, _ref) in ps.items():
+        maxima = latest.get((meta["id"], k), [])
+        if _verdict(maxima, ns, ts) is None or _carried(maxima, idx, meta["id"], ns, k, ts, lc):
+            if ts is not None:
+                out[k] = ts
+        else:
+            verdict, rts = _pair_claim(maxima, claims, idx, meta["id"], ns, k, ts, lc)
+            if verdict == "unchanged" and rts is not None:
+                via_claim.append(({"id": meta["id"], "key": k, "node_state": ns, "target_state": ts}, rts))
+    if via_claim:
+        _mark_reports(vault, [item for item, _ in via_claim], idx, lc, growth_rows)
+        for item, rts in via_claim:
+            if "escalated" not in item:
+                out[item["key"]] = rts
+    return out
+
+
+def _carry_ts(prior, key: str, ts: str) -> str:
+    return prior[key] if isinstance(prior, dict) and prior.get(key) else ts
+
+
+def _needs_explicit_row(prior, key: str, ts: str) -> bool:
+    return key not in prior or (isinstance(prior, dict) and prior.get(key) != ts)
 
 
 def _row(node: str, node_state: str, key: str, target_state: str, result: str,
@@ -393,15 +655,13 @@ def _row(node: str, node_state: str, key: str, target_state: str, result: str,
 def _versions(vault: Vault, rel: str, at: str) -> list[bytes]:
     """`at` 바로 앞과 바로 뒤에 그 경로를 바꾼 커밋의 판. 이력이 없으면 빈 목록.
     정기 실행은 Windows에서 창 없이(`pythonw`) 돈다 — 콘솔 프로그램인 git에 창을 만들지 않는다."""
-    out, quiet = [], 0x08000000 if os.name == "nt" else 0
+    out = []
     for args in (("-1", f"--before={at}"), ("--reverse", f"--after={at}")):
         try:
-            r = subprocess.run(["git", "-C", str(vault.root), "log", *args, "--format=%H", "--", rel],
-                               capture_output=True, timeout=20, creationflags=quiet)
+            r = _history_git(vault, "log", *args, "--format=%H", "--", rel)
             sha = r.stdout.decode("ascii", "replace").split()[:1] if r.returncode == 0 else []
             if sha:
-                b = subprocess.run(["git", "-C", str(vault.root), "show", f"{sha[0]}:./{rel}"],
-                                   capture_output=True, timeout=20, creationflags=quiet)
+                b = _history_git(vault, "show", f"{sha[0]}:./{rel}")
                 if b.returncode == 0:
                     out.append(b.stdout)
         except (OSError, subprocess.SubprocessError):
@@ -591,10 +851,10 @@ def after_write(vault: Vault, idx, path: Path, meta: dict, *, before=frozenset()
                 unread.append(ref)
                 continue
             closed.append(ref)
-            if changed or key not in prior:
+            if changed or _needs_explicit_row(prior, key, ts):
                 rows.append(_row(meta["id"], ns, key, ts, "updated" if changed else "unchanged"))
         elif changed and key in prior:
-            rows.append(_row(meta["id"], ns, key, ts, "unchanged", CARRIED))
+            rows.append(_row(meta["id"], ns, key, _carry_ts(prior, key, ts), "unchanged", CARRIED))
     out = {"recheck_unread": {"targets": unread, "why": (
         "노드나 근거의 본문이 read_node로 읽은 판(비노드 근거는 정기 실행 작업이 보여 준 판)과 "
         "달라 완료를 적지 않았다 — 지금 판을 읽고 rechecked에 다시 적어라")}} if unread else {}

@@ -12,6 +12,7 @@ import re
 import shlex
 from pathlib import Path
 from .. import core
+from ..vault import Vault
 
 MCP_NAME = "osk-system"
 # osk의 세 훅 사건과 그 스크립트. 두 호스트가 같은 스크립트를 부른다 — 파일 이름의
@@ -27,6 +28,16 @@ INJECTED = re.compile(r"<(system-reminder|task-notification|local-command-stdout
                       r"environment_context|user_instructions|heartbeat|turn_aborted)\b[^>]*>.*?</\1>|<!--.*?-->", re.S)
 # Codex 목표 이어가기 — 하네스가 다시 보내는 차례다. 안의 목표(`objective`)만 사용자가 처음 준 글이다
 GOAL = re.compile(r"<codex_internal_context\b[^>]*>.*?</codex_internal_context>", re.S)
+
+
+def engine_dir(vault: Vault) -> Path:
+    """등록 명령이 가리켜야 할 엔진 — 훅과 MCP 서버는 자기 파일 자리로 vault를 찾는다."""
+    return vault.root / "_governance" / "_engine"
+
+
+def venv_python(vault: Vault) -> Path:
+    """이 vault의 가상환경 Python — 등록 명령이 써야 하는 자리."""
+    return vault.root / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 
 
 def injected_only(prompt) -> bool:
@@ -138,7 +149,7 @@ def paste_line(argvs) -> str:
 
 
 def _groups(hooks):
-    """`{"hooks": {사건: [{"matcher", "hooks": [항목…]}]}}`의 (사건, 묶음, 순번, 항목, matcher).
+    """`{"hooks": {사건: [{"matcher", "hooks": [항목…]}]}}`의 (사건, 묶음 번호, 순번, 항목, 묶음).
     목록이 아닌 값(Codex의 `[hooks.state]` 같은 표)은 사건이 아니므로 건너뛴다."""
     if not isinstance(hooks, dict):
         return
@@ -147,10 +158,21 @@ def _groups(hooks):
             continue
         for g, group in enumerate(groups):
             entries = group.get("hooks") if isinstance(group, dict) else None
-            matcher = group.get("matcher") if isinstance(group, dict) else None
             for i, entry in enumerate(entries if isinstance(entries, list) else []):
                 if isinstance(entry, dict):
-                    yield event, g, i, entry, matcher
+                    yield event, g, i, entry, group
+
+
+def _disabled(entry) -> bool:
+    return isinstance(entry, dict) and (entry.get("disabled") is True or entry.get("enabled") is False)
+
+
+def _all_hooks_disabled(host: str, data: dict) -> bool:
+    """Codex의 config.toml에서 훅을 끄면 hooks.json에 따로 둔 등록도 모두 꺼진다."""
+    if host == "claude":
+        return data.get("disableAllHooks") is True
+    features = data.get("features")
+    return host == "codex" and isinstance(features, dict) and features.get("hooks") is False
 
 
 def read_config(file: Path) -> dict | None:
@@ -171,7 +193,6 @@ class Adapter:
     title = ""       # 사람에게 보이는 이름
     cli = ""         # PATH에서 찾는 명령 이름
     fork_cli = ""    # 백그라운드 검토 워커 CLI 이름 (비어 있으면 cli와 같다)
-    verified = ""    # 훅 입출력·전사 형식을 확인한 가장 새 판
     fork = False     # 구독 fork(`osk.response_growth`)를 지원하는가
     fork_inherits_context = True  # 백그라운드 검토 워커가 원대화 문맥(KV 캐시)을 이어받는가
     fork_timeout = 600   # 대화별 검토 fork 한 번의 벽시계 상한(초) — 정기 실행은 잠금을 이만큼 기다린다
@@ -361,26 +382,28 @@ class Adapter:
         return None
 
     def registrations(self) -> tuple[list[dict], list[dict], list[str]]:
-        """(MCP 등록, 훅 등록, 읽지 못한 파일) — 설정 파일을 읽기만 한다."""
-        servers, hooks, errors = [], [], []
-        for file in self.mcp_files():
+        """(MCP 등록, 훅 등록, 읽지 못한 파일) — 명시적으로 꺼진 등록은 disabled로 표시한다."""
+        servers, hooks, errors, configs = [], [], [], {}
+        mcp_files, hook_files = self.mcp_files(), self.hook_files()
+        for file in dict.fromkeys([*mcp_files, *hook_files]):
             try:
-                data = read_config(file)
+                configs[file] = read_config(file) or {}
             except (OSError, ValueError) as exc:
                 errors.append(f"{file}: {type(exc).__name__}: {exc}")
-                continue
-            table = self.mcp_servers(data) if data else {}
+        for file in mcp_files:
+            table = self.mcp_servers(configs.get(file, {}))
             for name, entry in table.items() if isinstance(table, dict) else ():
                 if isinstance(entry, dict):
-                    servers.append({"file": file, "name": name, "tokens": command_tokens(entry)})
-        for file in self.hook_files():
-            try:
-                data = read_config(file)
-            except (OSError, ValueError) as exc:
-                errors.append(f"{file}: {type(exc).__name__}: {exc}")
-                continue
-            for event, g, i, entry, matcher in _groups(self.hook_table(data or {})):
+                    servers.append({"file": file, "name": name, "tokens": command_tokens(entry),
+                                    **({"disabled": True} if _disabled(entry) else {})})
+        off = any(_all_hooks_disabled(self.name, configs.get(file, {})) for file in hook_files)
+        for file in hook_files:
+            data = configs.get(file, {})
+            for event, g, i, entry, group in _groups(self.hook_table(data)):
+                # Antigravity는 훅 이름 아래에 사건별 목록과 공통 enabled 설정을 함께 둔다.
+                section = data.get(group["_name"]) if self.name == "antigravity" else None
+                disabled = off or any(map(_disabled, (entry, group, section)))
                 hooks.append({"file": file, "event": event, "group": g, "index": i,
-                              "matcher": matcher, "tokens": command_tokens(entry),
-                              "timeout": entry.get("timeout")})
+                              "matcher": group.get("matcher"), "tokens": command_tokens(entry),
+                              "timeout": entry.get("timeout"), **({"disabled": True} if disabled else {})})
         return servers, hooks, errors

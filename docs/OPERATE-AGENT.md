@@ -135,6 +135,12 @@ reinstall the requirements if `requirements.txt` changed.
      the reason: show it to the user.
    - `preexisting`: failures that were there before. The update did not cause
      them: say so, and handle them as in Check the vault.
+   - `containment` lists the blocked hosts and the new engine’s verdicts.
+     Tell the user which hosts appear in `containment_cleared`. Only an
+     unchanged log that passes the new audit qualifies for automatic recovery
+     on the updating device. For remaining blocks, including on devices that
+     only pulled the update, follow the connection check below. An older
+     updater may omit this report. The next session still shows the block.
    - `repairs`: what `doctor --repair` can fix by itself (`mechanical`) and
      what stays after it (`unsourced`); present only when there is something.
      Offer the repair; it is two steps too.
@@ -164,6 +170,11 @@ When the update refuses or breaks:
 python _governance/_engine/scripts/setup.py doctor
 ```
 
+Read the activation summary first. To verify an installation, use
+[the first conversation check](INSTALL-AGENT.md#8-check-the-connection).
+The default command keeps its usual exit codes. With `--harness HOST --verify`,
+an incomplete first turn also returns a nonzero exit code.
+
 It is read-only. For each host it shows whether the MCP server and the three
 hooks point at this vault, when each hook last ran on this device, whether the
 session-start text reached the agent, the host version, and the fork setup. It
@@ -177,7 +188,7 @@ what does not, and the `→` fix line of each failing or warning item.
 | No osk text at session start | Same as above. Registering the MCP server alone does not install the hooks; `setup.py --apply` registers both. |
 | Fork items warn with a reason after `foreground —` | Background reviews fall back to in-session reviews at turns 9 and 15, which is normal without a fork setup. The reasons and fixes are in [Troubleshooting](GETTING-STARTED.md#troubleshooting). |
 | `동기화 데몬` warns, or a session starts with `[osk 동기화 멈춤 — …]` | The sync daemon has stopped sending this vault anywhere. `전송 보류`: run `setup.py --apply --sync` (two steps); it checks and records the current origin and push targets, and the daemon sends again on its next round. `데몬이 … 뒤로 돌지 않았다`: start the daemon's registration again (Update, step 5). Any other result that lasted a day: show it to the user; a pull conflict needs a person. |
-| `fork 봉쇄` warns | A background review once called a tool outside the osk MCP, and since then every conversation of that host is reviewed in the session. The line says when and which tools, and how the current engine judges that run's `stdout.txt` again. When it says the run is not a breach now, `doctor --repair` clears the record in its two steps (`containment` in its plan): explain the plan and wait for the yes. When the current engine still finds a breach, show the user the run and report it as an engine defect. A record from v6.2.6 or older carries no hash of its evidence, so repair never clears it: the line shows how the old and the current rules judge its run, and the `→` line asks you to go through the flagged calls in that `stdout.txt` with the user. When that record's run, or any run, is not on this device, or its evidence changed, turning the fork back on is the user's own security decision: they remove that host's entry from `.osk/fork-containment.json` themselves. |
+| `fork 봉쇄` warns | A background review once called a tool outside the osk MCP, and since then every conversation of that host is reviewed in the session. The line says when and which tools, and how the current engine judges that run's `stdout.txt` again. When it says the run is not a breach now, `doctor --repair` clears the record in its two steps (`containment` in its plan): explain the plan and wait for the yes. When the current engine still finds a breach, show the user the run and report it as an engine defect. A record from v6.2.6 or older carries no hash of its evidence, so repair never clears it: the line shows how the old and the current rules judge its run, and the `→` line asks you to go through the flagged calls in that `stdout.txt` with the user. When that record's run, or any run, is not on this device, or its evidence changed, turning the fork back on is the user's own security decision: give them the command `fork unseal --harness <name>` to run in their own interactive terminal. Never run it for them. |
 | `capture_blocked` in `osk.cli status`, `포착 막힘` in `doctor --vault` | Tracking a conversation's turns is stuck. `kinds` counts the conversations of each kind, and `doctor --vault` gives one line a kind: how many have ended, the turns their transcripts hold that no cursor tracks (counted from the transcripts by turn ID, so a lower bound: a copy that holds a turn differently from its parent has that turn counted as tracked, and captures it as its own once its capture goes on; a conversation whose transcript is gone or does not read is reported as not counted, with the inputs the hooks counted as a lower bound), and whether the transcripts are still on this device. A conversation still running is reviewed in the session at turns 9 and 15; one that has ended is reviewed only after its capture goes on. Turns not captured exist only in the transcript: nothing is lost while it remains, and they cannot be recovered once the host deletes it. A kind marked refused repeats on every retry and is not fixed one conversation at a time: show the kinds and counts to the user and report them as an engine defect. |
 
 ## Check the vault ("osk 정리해 줘", "is my memory sound?")
@@ -190,25 +201,41 @@ You may come here from a notice. The engine runs the validators by itself
 once a day, in the hooks' background worker, and keeps the result on this
 device. When that result is a failure, the session start carries `[osk 점검 —
 검증 실패 …]` with the count per check and the time it was measured, and
-`overview` has a `health` field. The user sees a screen notice when the failure
-is new or has changed, not at every session. On a host with no screen notice
+`overview` has a `health` field. The screen notice shows the last check time
+in KST and the failure counts. Work can continue. Run
+`doctor --vault` for a fresh result. The notice appears when a check first
+fails or its failure count changes. On a host with no screen notice
 the line asks you to tell the user; tell them, then run the `doctor --told …`
 command the line carries, or it asks again at every session. Do not start a
 repair on the notice alone: do it when the user asks. `doctor --vault` records what it
 measures, so once the vault is sound and you run it, the notice is gone from
 the next session on.
 
+After a successful write, check `reference_review.validation` if present.
+It counts unresolved observation lines on that note, split into `new` and
+`existing`. With the rule active, `fail_count` tells you how many of those
+lines count against the full check. If the engine cannot read the rule
+settings, `active` and `fail_count` are both `null`. Check each item's `problem`
+and verify the source. For a file outside the vault, use a registered,
+mounted root's `alias:relative/path` or a URL you checked. OSK treats
+`owner/repo@sha:path` as a local path. For a conversation, use the exact
+`coordinate` from `cite_round`.
+
 The command changes nothing in the vault and takes a few seconds more than the
 connection check. It looks at the notes themselves, in three groups, and ends
 with the same verdict line:
 
-- **Migrations still due** for formats and places the engine still reads but
-  no longer writes: non-node `derived-from` entries, cited records in the old
-  places (`_cited/` or `_raw/` under a scope or `00_Person/`), the old
-  `## 근거` heading, observation-line dates still recorded as review dates
-  instead of original turn dates (v6.2), and fork-copy duplicate observation
-  lines pointing to different records of the same turn (v6.2). `doctor --migrate`
-  handles all five; nothing else needs it.
+- **Migrations still due.** Three are old formats the engine no longer reads at
+  all — non-node `derived-from` entries, cited records in the old places
+  (`_cited/` or `_raw/` under a scope or `00_Person/`) or stored as `.md`, and the
+  old `## 근거` heading — so the validator also fails on each one (`검증 옛 형식`)
+  until it moves. Two are v6.2 corrections: observation-line dates still recorded
+  as review dates instead of original turn dates, and fork-copy duplicate
+  observation lines pointing to different records of the same turn.
+  The sixth migration converts legacy 3-column observation lines
+  (`· 지지|조건|반례`) to the 2-column format required by v6.3.
+  The seventh moves older migration and repair manifests to `.txt`.
+  Run `doctor --migrate` for all seven.
 - **Format and hygiene problems** the validators and vault checks find
   (`검증 …`, `허브 요약`, `의미 색인`, `대장 크기`), such as an evidence line
   in the wrong shape, a boilerplate hub summary, or a stale/broken local
@@ -216,7 +243,8 @@ with the same verdict line:
   `update_node` (or run `osk search-index` for the vector index). A `검증 …`
   line gives the full count and shows the first three; `osk.cli validate`
   lists up to twenty per check, with the full counts in `fail_counts`. For
-  `검증 근거 절` (observation sections), start with `doctor --repair`, below.
+  `검증 구형 3칸 관측 줄`, run `doctor --migrate`, below; for `검증 근거 절`
+  (damaged or unresolved observation lines), start with `doctor --repair`.
 - **Leftovers** the scheduled review did not finish: recheck candidates,
   stuck captures, a scope memory waiting for recovery, tidy work, and protected
   folders with pending changes. Each line says who does what; pending changes
@@ -239,14 +267,15 @@ candidates appear. It does three things:
   a person.
 - A link line (`- [[title]]`) inside the observation section moves up into the
   body.
-- A line that has a date, a stance and a text, but other words in the
-  coordinate cell, is rewritten around the coordinate in backticks if that
-  coordinate resolves. The other words move to the end of the text in
-  parentheses. A path that is not in the vault but is in exactly one mounted
-  external root becomes that root's alias coordinate. A stance word other than
-  `지지`, `조건` or `반례` becomes `조건` (it counts as zero) and the word
-  stays at the head of the text. A row written under a line is joined to the
-  end of that line.
+- A damaged line that has a date and text, but other words in the
+  coordinate cell (or an optional stance token), is rewritten into the
+  2-column format around the coordinate in backticks if that coordinate
+  resolves. The other words move to the end of the text in parentheses. A
+  path that is not in the vault but is in exactly one mounted external root
+  becomes that root's alias coordinate. A non-`지지` stance word (`조건`,
+  `반례`, or any custom label) is preserved at the head of the text as
+  `<word>: <text>`. A row written under a line is joined to the end of that
+  line. Valid legacy 3-column lines are left untouched.
 
 A note is listed as held, with the reason, and left as it is when the repair
 would change a heading that another note links or cites (`[[note#heading]]`),
@@ -284,7 +313,7 @@ stay; they stop counting as evidence. It leaves the kinds `date`, `section`
 and `held`, which are not about a missing source.
 
 `doctor --migrate` is two steps, like the update. The first run prints, for
-each migration, every record or note it would move or edit, and exits with code 2. Explain
+each migration, every record, note or manifest it would move or edit, and exits with code 2. Explain
 the plan, wait for the yes, then run the same command again within an hour. The
 changes differ:
 
@@ -292,15 +321,17 @@ changes differ:
   old coordinates in notes keep working. A record whose name also exists in
   another place is reported as `기록 충돌` and left where it is: decide with
   the user which copy is the real one.
-- Notes with non-node `derived-from` entries are edited, as `evidence migrate
-  --apply` does: each entry leaves the frontmatter and becomes a `지지` line
+- Notes with non-node `derived-from` entries are edited: each entry leaves the
+  frontmatter and becomes a 2-column line
   in the note's observation section (`# 관측`), `updated` changes, and the
   migration is logged in `_ledger/migration/`. Entries that cannot become a
   line stay, with the reason in the result.
 - The old `## 근거` heading becomes `# 관측`. Only the heading line changes;
   `updated` and the related state stay, so no recheck candidates appear. A
   note whose body opens with `## 근거`, or whose heading range another note
-  cites or links, is held and keeps the old heading, which still reads.
+  cites or links, is held and keeps the old heading. The engine does not read
+  a held section as observations; the validator keeps naming it under `옛 형식`
+  until you fix it by hand.
 - Observation dates from past reviews are aligned to the original turn date
   (KST) where the cited turn's timestamp is on this device; `updated`, related
   state, and completed distillation receipts are preserved.
@@ -308,6 +339,23 @@ changes differ:
   across different fork records) drop exact duplicates and unify differing
   stance/text lines onto the canonical record coordinate (and its turn date)
   while preserving every distinct observation text and `updated`.
+- Legacy 3-column observation lines (`· 지지|조건|반례`) are rewritten 1:1 into
+  the official 2-column format (`지지` removed; `조건`/`반례` preserved at the
+  head of the text as `조건: ` / `반례: ` unless already prefixed). `updated`,
+  `rechecks.state`, heading-range recheck records, and completed local
+  distillation receipts are preserved. The manifest is written as plain text
+  (`_ledger/migration/observation-2col-YYYY-MM-DD.txt`, avoiding Obsidian
+  Markdown noise) and includes a `## 사후 반례 참고` section listing migrated
+  `반례` lines dated after the node's `created` date. Notes with in-flight
+  distillations or multi-line wrapped 3-column items are held and surfaced in
+  both `doctor --vault` and `doctor --migrate` until resolved; protected-region
+  changes require `osk approve` (reverting restores the 3-column lines and
+  re-triggers the mandatory validator failure).
+- For older migration and repair manifests, show the user the proposed
+  `.md` to `.txt` extension change. The bytes stay the same. Migrate on one
+  device and sync the result. For held files, inspect the listed references,
+  incomplete reports, conflicts and Git ignore rules with the user before retrying.
+  Never rename or overwrite them to clear a warning.
 
 ## Messages the user asks about
 

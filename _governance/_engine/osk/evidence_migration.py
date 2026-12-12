@@ -1,11 +1,11 @@
-"""osk.evidence_migration — 비노드 `derived-from`을 근거 절의 `지지` 줄로 옮긴다(v5.4 이행).
+"""osk.evidence_migration — 비노드 `derived-from`을 관측 절의 2칸 줄로 옮긴다(v5.4 이행, #491 2칸 형식).
 
 구현 근거: 헌법 제8조 5·6항·제14조 8~10항, 시행령 §1 4·5항, Mechanism §5(이행 기록)·§8 9항(줄).
 
-엣지마다 판정하지 않는다. 입장은 모두 `지지`이고, 줄의 날짜와 보인 것은 이미 있는 것을 기계로
-옮긴다 — 인용 라운드는 그 라운드가 기록에 들어온 커밋의 날과 인용 때 적은 요지(없으면 시스템 알림을
-걷은 사용자 발화의 앞부분, 사용자 차례가 알림뿐이면 응답의 앞부분), 파일·URL은 그 항목을 처음 단
-커밋의 날과 파일 이름·주소의 끝부분이다.
+엣지마다 판정하지 않는다. 줄의 날짜와 보인 것은 이미 있는 것을 기계로 2칸 공식 형식
+(`- 날짜 · `좌표` — 보인 것`)으로 옮긴다 — 인용 라운드는 그 라운드가 기록에 들어온 커밋의 날과 인용 때
+적은 요지(없으면 시스템 알림을 걷은 사용자 발화의 앞부분, 사용자 차례가 알림뿐이면 응답의 앞부분),
+파일·URL은 그 항목을 처음 단 커밋의 날과 파일 이름·주소의 끝부분이다.
 근거 줄이 이미 그 좌표를 덮으면 frontmatter 항목만 지운다. 줄을 만들 수 없는 항목은 보류로
 frontmatter에 남는다.
 
@@ -22,25 +22,19 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import (approvals, contract, conversation_capture, core, distillation, evidence, graph, nodefile, prose,
-               raw, raw_view, rechecks, validate, placement)
+from . import (approvals, contract, conversation_capture, core, distillation, distillation_store, evidence,
+               graph, migration_ledger as ml, nodefile, prose, raw, raw_view, rechecks, placement)
 from .core import posix_rel, sha256_bytes
+from .migration_ledger import events_path
 from .vault import Vault
 
 
-def events_path(vault: Vault) -> Path:
-    return vault.ledger / "migration" / "events.jsonl"
-
-
-RULE = "비노드 derived-from을 근거 절의 지지 줄로 (v5.4 — 헌법 제8조 5·6항)"
-
-
-def preview_path(vault: Vault) -> Path:
-    return vault.root / ".osk" / "evidence-section-plan.md"
+RULE = "비노드 derived-from을 관측 절 줄로 (v5.4 — 헌법 제8조 5·6항)"
 
 
 WIDTH = 50                                  # 보인 것 — 50자 안팎
 NOT_AT_END = evidence.NOT_AT_END
+HEADS = rechecks.MIGRATION_HEADS     # 이행은 옛 제목 `## 근거`로 열린 관측 절도 읽는다(Mechanism §5 4항)
 from .harness.base import GOAL as _GOAL, INJECTED as _SYSTEM   # 하네스가 끼워 넣은 알림
 _OBJECTIVE = re.compile(r"<objective>(.*?)</objective>", re.S)
 _TAG = re.compile(r"</?[A-Za-z][\w-]*(?:\s[^<>]*)?>")
@@ -51,6 +45,11 @@ def _bare(ref) -> str:
     if s.startswith("[[") and s.endswith("]]"):
         s = s[2:-2]
     return s.split("|", 1)[0].strip()
+
+
+def _span(body: str) -> tuple[int, int] | None:
+    """노드 끝 관측 절 — 옛 제목 `## 근거`로 열린 것도 절이다(`HEADS`)."""
+    return rechecks.evidence_span(body, HEADS)
 
 
 def _clip(text: str) -> str:
@@ -144,15 +143,15 @@ def _refs(derived) -> list:
 
 
 def _items(vault: Vault, n, idx, records) -> list[dict]:
-    """노드의 비노드 `derived-from` 항목(evidence.leftovers와 같은 대상)과 그 처리."""
-    coords, cited = set(evidence.coordinates(n.body)), evidence.cited_rounds(vault, n.body, records)
+    """노드의 비노드 `derived-from` 항목(`old_formats.derived`와 같은 대상)과 그 처리."""
+    coords, cited = set(evidence.coordinates(n.body, HEADS)), evidence.cited_rounds(vault, n.body, records, HEADS)
     out = []
     for ref in _refs(n.meta.get("derived-from")):
         s, it = _bare(ref), {"entry": str(ref)}
         if placement.is_record_ref(s):
             rec, index = raw.parse_ref(s)
             try:
-                p = raw.raw_file(vault, rec)
+                p = records.raw_file(rec)
             except (OSError, ValueError):
                 out.append({**it, "kind": "round", "action": "hold", "reason": f"없는 기록: {rec}"})
                 continue
@@ -160,7 +159,7 @@ def _items(vault: Vault, n, idx, records) -> list[dict]:
                 out.append({**it, "kind": "round", "action": "hold", "reason": "라운드 번호가 없는 기록 참조"})
                 continue
             it.update(kind="round", coord=raw.coordinate(vault, p, index, records), record=p, index=index)
-            covered = raw.canonical_ref(vault, s) in cited
+            covered = raw.canonical_ref(vault, s, records) in cited
         elif evidence.kind(s) in ("url", "external"):
             it.update(kind=evidence.kind(s), coord=s)
             covered = s in coords
@@ -177,10 +176,50 @@ def _items(vault: Vault, n, idx, records) -> list[dict]:
     return out
 
 
+def _pending_by_node(vault: Vault, node_ids: set[str], idx) -> dict[str, list[dict]]:
+    pending: dict[str, list[dict]] = defaultdict(list)
+    for p in distillation.pending_for_nodes(vault, node_ids, idx):
+        pending[p["node_id"]].append(p)
+    return pending
+
+
+def _pending_hold_reason(jobs: list[dict] | None) -> str | None:
+    if not jobs:
+        return None
+    detail = ", ".join(f"`{j['key']}`({j['reason']})" for j in jobs[:2])
+    return f"미완료 증류 작업이 걸려 있다({detail}) — 증류를 먼저 마친 뒤 이행한다"
+
+
+def _hold_pending_items(vault: Vault, items: list[dict], idx) -> list[dict]:
+    """미완료(쓰기 전 예약) 증류 작업이 걸린 노드는 이행을 보류해 `before_hash` 재생 깨짐을 막는다(#491)."""
+    ids = {it["id"] for it in items if it.get("new") is not None and it.get("id")}
+    if not ids:
+        return items
+    pending = _pending_by_node(vault, ids, idx)
+    for it in items:
+        if it.get("new") is not None and (reason := _pending_hold_reason(pending.get(it["id"]))):
+            it.update(new=None, reason=reason, pending_distillation=True)
+    return items
+
+
+def _hold_pending_v54(vault: Vault, nodes: list[dict], idx) -> None:
+    """v5.4 이행 대상 중 미완료 증류 작업이 걸린 노드는 쓰지 않고 보류한다."""
+    ids = {n["id"] for n in nodes if n.get("new") is not None and n.get("id")}
+    if not ids:
+        return
+    pending = _pending_by_node(vault, ids, idx)
+    for node in nodes:
+        if node.get("new") is not None and (reason := _pending_hold_reason(pending.get(node["id"]))):
+            node.update(new=None, reason=reason, pending_distillation=True)
+            for it in node["items"]:
+                if it["action"] in ("line", "covered"):
+                    it.update(action="hold", reason=reason)
+
+
 def _change(vault: Vault, path: Path, n, items: list[dict]) -> dict:
     """한 노드의 새 바이트 — frontmatter만 다시 쓰고, 본문은 그대로 둔 채 끝에 줄을 잇는다."""
     data = path.read_bytes()
-    out = {"path": posix_rel(path, vault.root), "items": items, "before": sha256_bytes(data), "new": None}
+    out = {"path": posix_rel(path, vault.root), "id": n.id, "items": items, "before": sha256_bytes(data), "new": None}
     extra = set(n.meta) - set(contract.ORDER) - set(contract.PREDICATES)
     if extra:
         for it in items:
@@ -189,12 +228,12 @@ def _change(vault: Vault, path: Path, n, items: list[dict]) -> dict:
     body = data[contract.body_offset(data):].decode("utf-8")
     lines = [it["line"] for it in items if it["action"] == "line"]
     if lines:
-        span = rechecks.evidence_span(body)
+        span = _span(body)
         add = prose.space_numeric_tags("\n".join(lines)) + "\n"
         new_body = body.rstrip("\n") + "\n" + add if span else body + "# 관측\n\n" + add
         start = span[0] if span else len(body)
-        if (span is None and NOT_AT_END in validate.evidence_errors(vault, body, [])
-                or not body.endswith("\n") or (rechecks.evidence_span(new_body) or (None,))[0] != start):
+        if (span is None and NOT_AT_END in [v.text for v in evidence.violations(vault, body, heads=HEADS)]
+                or not body.endswith("\n") or (_span(new_body) or (None,))[0] != start):
             for it in items:
                 if it["action"] == "line":
                     it.update(action="hold", reason="근거 절을 본문을 바꾸지 않고 노드 끝에 달 수 없다")
@@ -216,7 +255,7 @@ def _change(vault: Vault, path: Path, n, items: list[dict]) -> dict:
 def plan(vault: Vault) -> dict:
     """노드마다 옮길 항목과 새 바이트 — 쓰지 않는다. 통치 문서는 근거 절 검증기의 대상이 아니므로
     빠진다(validate.evidence_section_report와 같다)."""
-    idx, records = graph.Index(vault), raw.Records(vault)
+    idx, records = graph.Index(vault), raw.Records(vault, legacy=True)
     found = []
     for _name_, (path, kind) in sorted(idx.nodes.items()):
         if kind[0] != "governance":
@@ -238,7 +277,7 @@ def plan(vault: Vault) -> dict:
                 day, text = seen[it["record"]].get(it["index"], (None, ""))
             else:
                 day, text = _entry_day(vault, path, _bare(it["entry"])), _clip(_name(it["coord"], it["kind"]))
-            line = f"- {day} · `{it['coord']}` · 지지 — {text}"
+            line = f"- {day} · `{it['coord']}` — {text}"
             if not day:
                 it.update(action="hold", reason="날짜를 정할 수 없다 — git 기록에 없다")
             elif not text:
@@ -248,6 +287,7 @@ def plan(vault: Vault) -> dict:
             else:
                 it.update(action="line", line=line)
         nodes.append(_change(vault, path, n, items))
+    _hold_pending_v54(vault, nodes, idx)
     counts = Counter(it["action"] for node in nodes for it in node["items"])
     return {"nodes": nodes, "counts": {k: counts[k] for k in ("line", "covered", "hold")},
             "regions": sorted({r for node in nodes if node["new"] for r in approvals.containing_regions(vault, node["path"])})}
@@ -256,13 +296,12 @@ def plan(vault: Vault) -> dict:
 def _manifest(p: dict, day: str) -> str:
     """착수 때의 전수 목록(Mechanism §5 3항) — 노드마다 원래 항목과 그 처리."""
     c = p["counts"]
-    out = [f"# 근거 절 이행 — {day}", "",
-           "비노드 `derived-from`을 노드 끝 근거 절의 `지지` 줄로 옮긴 기록이다(헌법 제8조 5·6항·제14조 8·9항,",
+    out = [f"# 관측 절 이행 — {day}", "",
+           "비노드 `derived-from`을 노드 끝 관측 절의 2칸 줄로 옮긴 기록이다(헌법 제8조 5·6항·제14조 8·9항,",
            f"Mechanism §5). 노드마다의 변경은 `events.jsonl`에 규칙 `{RULE}`로 남는다.", "",
            "## 규칙", "",
-           "- 근거 줄이 이미 그 좌표를 덮으면 frontmatter 항목만 지운다(덮임).",
-           "- 아니면 `- 날짜 · `좌표` · 지지 — 보인 것` 줄을 노드 끝 근거 절에 잇는다. 입장은 모두 `지지`이며 "
-           "엣지마다 판정하지 않는다.",
+           "- 관측 줄이 이미 그 좌표를 덮으면 frontmatter 항목만 지운다(덮임).",
+           "- 아니면 `- 날짜 · `좌표` — 보인 것` 줄을 노드 끝 관측 절에 잇는다. 엣지마다 별도 입장을 판정하지 않는다.",
            "- 날짜: 인용 라운드는 그 라운드가 기록에 들어온 커밋의 날, 파일·URL은 그 항목을 처음 단 커밋의 날.",
            "- 보인 것: 인용 때 적은 요지, 없으면 시스템 알림을 걷은 사용자 발화의 앞부분(50자), 사용자 차례가 "
            "알림뿐이면 응답의 앞부분. 파일은 이름(과 제목), URL은 주소의 끝부분. 새로 쓰거나 요약하지 않는다.",
@@ -277,17 +316,6 @@ def _manifest(p: dict, day: str) -> str:
             out.append(f"- `{it['entry']}` → {how}")
         out.append("")
     return "\n".join(out)
-
-
-def preview(vault: Vault) -> dict:
-    """계획만 낸다 — 전수 목록은 이 기기의 `.osk/`에 쓰고, 대장과 노드는 건드리지 않는다."""
-    p = plan(vault)
-    preview_path(vault).parent.mkdir(parents=True, exist_ok=True)
-    preview_path(vault).write_text(_manifest(p, core.now_kst()[:10]), encoding="utf-8")
-    holds = [{"path": n["path"], "entry": it["entry"], "reason": it["reason"]}
-             for n in p["nodes"] for it in n["items"] if it["action"] == "hold"]
-    return {"ok": True, "nodes": sum(1 for n in p["nodes"] if n["new"]), **p["counts"],
-            "protected_regions": p["regions"], "holds": holds, "plan": posix_rel(preview_path(vault), vault.root)}
 
 
 def _confirmed(planned: list[tuple[str, str]], expect) -> None:
@@ -306,15 +334,11 @@ def apply(vault: Vault, expect=None) -> dict:
     """계획대로 옮긴다. 전수 목록을 먼저 적고, 노드마다 이행 기록을 남긴 뒤 쓴다(Mechanism §5 1·3항).
     끝나면 전수 목록을 결과와 보류로 닫는다. 동기화와 쓰기는 같은 잠금을 기다린다. `expect`는 확인받은
     대상이다(`_confirmed`)."""
-    with core.mutation_lock(vault):
+    with nodefile.mutation(vault):
         p = plan(vault)
         _confirmed([(n["path"], n["before"]) for n in p["nodes"] if n["new"] is not None], expect)
         day = core.now_kst()[:10]
-        manifest = events_path(vault).parent / f"evidence-section-{day}.md"
-        k = 1
-        while manifest.exists():
-            k += 1
-            manifest = events_path(vault).parent / f"evidence-section-{day}-{k}.md"
+        manifest = ml.fresh(vault, f"evidence-section-{day}")
         core.atomic_write(manifest, _manifest(p, day).encode("utf-8"))
         written = 0
         for node in p["nodes"]:
@@ -327,7 +351,7 @@ def apply(vault: Vault, expect=None) -> dict:
             core.ledger_append(events_path(vault), {"kind": "transform", "source": node["path"], "dest": node["path"],
                                         "before": node["before"], "after": sha256_bytes(node["new"]),
                                         "rule": RULE, "note": f"줄 {done['line']} · 덮임 {done['covered']}"})
-            core.atomic_write(path, node["new"])
+            core.atomic_write(path, node["new"], expect_hash=node["before"])
             written += 1
         holds = [f"- `{n['path']}` `{it['entry']}` — {it['reason']}"
                  for n in p["nodes"] for it in n["items"] if it["action"] == "hold"]
@@ -341,15 +365,8 @@ def apply(vault: Vault, expect=None) -> dict:
             "after": {n["path"]: sha256_bytes(n["new"]) for n in p["nodes"] if n["new"] is not None}}
 
 
-def pending(vault: Vault) -> int:
-    """옮길 노드 수 — `osk doctor`의 점검(읽기만). 보류만 남은 노드는 세지 않는다 — 세면 doctor가
-    영구히 경고하고 `--migrate`마다 빈 전수 목록이 생긴다. 계획은 남은 항목에만 비싸다."""
-    return sum(1 for n in plan(vault)["nodes"] if n["new"])
-
-
 # ── v5.6: 관측 절 제목 `## 근거` → `# 관측` (헌법 제8조 6항, Mechanism §4-1 1항) ──
 HEADING_RULE = "관측 절 제목 `## 근거` → `# 관측` (v5.6 — 헌법 제8조 6항)"
-_OLD_HEAD = re.compile(r"^ {0,3}##[ \t]+" + rechecks.EVIDENCE + r"[ \t#]*(\r?)$")
 
 
 def cited_headings(idx) -> dict[str, set[str]]:
@@ -372,7 +389,7 @@ def heading_plan(vault: Vault) -> list[dict]:
     상태(제목 앞까지)도 그대로라 재검토 후보가 생기지 않는다. 바꾼 뒤 같은 자리에서 관측 절로 읽히지
     않거나(본문 맨 앞의 `# 관측`은 노드 제목이다) 상태가 달라지거나, 다른 노드가 `derived-from`이나
     본문 링크로 가리킨 제목 범위가 달라지면(`#근거`가 사라지고, H1 `# 관측`이 앞 H1의 범위를 닫는다)
-    보류로 둔다 — `## 근거`도 읽힌다."""
+    보류로 둔다 — 그 노드는 옛 형식으로 남고 검증기가 알린다(`old_formats`)."""
     idx = graph.Index(vault)
     cited = cited_headings(idx)
     out = []
@@ -385,39 +402,33 @@ def heading_plan(vault: Vault) -> list[dict]:
             body = data[off:].decode("utf-8")
         except UnicodeDecodeError:
             continue
-        span = rechecks.evidence_span(body)
-        end = body.find("\n", span[0]) if span else -1
-        m = _OLD_HEAD.match(body[span[0]:end if end >= 0 else len(body)]) if span else None
+        m = evidence.old_heading(body)
         if m is None:
             continue
-        line_end = span[0] + m.end()
-        new_body = body[:span[0]] + "# " + rechecks.OBSERVATION + m.group(1) + body[line_end:]
+        new_body = body[:m.start()] + "# " + rechecks.OBSERVATION + body[m.end():]
         new = data[:off] + new_body.encode("utf-8")
-        item = {"path": posix_rel(path, vault.root), "before": sha256_bytes(data), "new": new}
-        moved = sorted(h for h in cited.get(idx.node(path).id, ())
+        node_id = idx.node(path).id
+        item = {"path": posix_rel(path, vault.root), "id": node_id, "before": sha256_bytes(data), "new": new}
+        moved = sorted(h for h in cited.get(node_id, ())
                        if rechecks.heading_range(data, h) != rechecks.heading_range(new, h))
-        if ((rechecks.evidence_span(new_body) or (None,))[0] != span[0]
-                or rechecks.state(new) != rechecks.state(data)):
+        if ((_span(new_body) or (None,))[0] != m.start()
+                or rechecks.state(new) != rechecks.state(data, HEADS)):
             item.update(new=None, reason="바꾸면 관측 절로 읽히지 않는다 — 본문 맨 앞의 `# 관측`은 노드 제목이다")
         elif moved:
             item.update(new=None, reason="제목으로 참조된다(" + ", ".join(f"`#{h}`" for h in moved)
                         + ") — 바꾸면 그 범위가 달라진다(인용은 재검토 후보가 되고, 링크는 가리키던 곳을 잃는다)")
         out.append(item)
-    return out
+    return _hold_pending_items(vault, out, idx)
 
 
 def heading_apply(vault: Vault, expect=None) -> dict:
     """제목을 바꾼다. 전수 목록을 먼저 적고, 노드마다 이행 기록을 남긴 뒤 쓴다(Mechanism §5 1·3항).
     `expect`는 확인받은 대상이다(`_confirmed`)."""
-    with core.mutation_lock(vault):
+    with nodefile.mutation(vault):
         items = heading_plan(vault)
         _confirmed([(it["path"], it["before"]) for it in items if it["new"] is not None], expect)
         day = core.now_kst()[:10]
-        manifest = events_path(vault).parent / f"observation-heading-{day}.md"
-        k = 1
-        while manifest.exists():
-            k += 1
-            manifest = events_path(vault).parent / f"observation-heading-{day}-{k}.md"
+        manifest = ml.fresh(vault, f"observation-heading-{day}")
         holds = [f"- `{it['path']}` — {it['reason']}" for it in items if it["new"] is None]
         todo = [it for it in items if it["new"] is not None]
         head = [f"# 관측 절 제목 이행 — {day}", "",
@@ -431,10 +442,14 @@ def heading_apply(vault: Vault, expect=None) -> dict:
             path = vault.root / it["path"]
             if sha256_bytes(path.read_bytes()) != it["before"]:
                 raise RuntimeError(f"계획 뒤에 바뀐 노드 — 멈췄다: {it['path']}")
+            after_hash = sha256_bytes(it["new"])
             core.ledger_append(events_path(vault), {"kind": "transform", "source": it["path"], "dest": it["path"],
-                                        "before": it["before"], "after": sha256_bytes(it["new"]),
+                                        "before": it["before"], "after": after_hash,
                                         "rule": HEADING_RULE})
-            core.atomic_write(path, it["new"])
+            core.atomic_write(path, it["new"], expect_hash=it["before"])
+            distillation_store.carry_units(
+                vault, it["id"], it["before"], after_hash,
+                [(rechecks.EVIDENCE, [rechecks.OBSERVATION])], obs_only=True)
         close = ["## 결과", "", f"- 쓴 노드 {len(todo)}개 · 보류 {len(holds)}",
                  "- 보호영역: " + (", ".join(regions) + " — 사용자 승인(`osk approve`)이 필요하다"
                                   if regions else "없음"), "", "### 보류", "", *(holds or ["없음"]), ""]
@@ -460,23 +475,23 @@ def _collect_round_refs(idx, records: raw.Records) -> tuple[list[tuple], dict[Pa
             node_id = idx.node(path).id
         except (OSError, UnicodeDecodeError, ValueError):
             continue
-        span = rechecks.evidence_span(body)
+        span = _span(body)
         if span is None:
             continue
         has_round = False
-        for m in evidence.lines(body):
+        for m in evidence.lines(body, HEADS):
             coord = m.group(2)
-            rm = raw.ROUND.match(coord) if evidence.kind(coord) == "round" else None
-            if rm is None:
+            parsed = raw.parse_round_coord(coord) if evidence.kind(coord) == "round" else None
+            if parsed is None:
                 continue
             has_round = True
             try:
-                rp = records.file(rm["record"])
-                rspan = evidence.valid_round_span(rm, records.rounds(rp))
+                rp = records.file(parsed[0])
+                expanded = raw.expand_round_coord(coord, records.rounds(rp))
             except (OSError, ValueError):
                 continue
-            if rspan is not None:
-                by_file[rp].update(rspan)
+            if expanded is not None:
+                by_file[rp].update(expanded[1])
         if has_round:
             candidates.append((path, node_id, data, off, body, span))
     return candidates, by_file
@@ -551,11 +566,10 @@ def _rewrite_node_dates(vault: Vault, path: Path, node_id: str, data: bytes, off
     for raw_line in raw_lines[1:]:
         cr = "\r" if raw_line.endswith("\r") else ""
         line = raw_line[:-1] if cr else raw_line
-        m = evidence.LINE.match(line)
+        m = evidence.PARSE_LINE.match(line)
         if m and evidence.kind(m.group(2)) == "round":
             day, coord = m.group(1), m.group(2)
-            rm = raw.ROUND.match(coord)
-            dates = _line_resolved_dates(rm, records, resolved)
+            dates = _line_resolved_dates(coord, records, resolved)
             if dates and not (min(dates) <= day <= max(dates)):
                 fixed = max(dates)
                 new_line = f"- {fixed}" + line[len(f"- {day}"):]
@@ -569,31 +583,33 @@ def _rewrite_node_dates(vault: Vault, path: Path, node_id: str, data: bytes, off
     new = data[:off] + new_body.encode("utf-8")
     item = {"path": posix_rel(path, vault.root), "id": node_id,
             "before": sha256_bytes(data), "new": new, "changes": changes}
-    if ((rechecks.evidence_span(new_body) or (None,))[0] != span[0]
-            or rechecks.state(new) != rechecks.state(data)):
+    if ((_span(new_body) or (None,))[0] != span[0]
+            or rechecks.state(new, HEADS) != rechecks.state(data, HEADS)):
         item.update(new=None, reason="날짜를 바꾼 뒤 관측 절 경계나 관련 상태가 달라진다")
     return item
 
 
-def _line_resolved_dates(rm, records: raw.Records, resolved: dict[tuple[Path, int], str]) -> list[str]:
-    if rm is None:
+def _line_resolved_dates(coord: str, records: raw.Records, resolved: dict[tuple[Path, int], str]) -> list[str]:
+    parsed = raw.parse_round_coord(coord)
+    if parsed is None:
         return []
     try:
-        rp = records.file(rm["record"])
-        rspan = evidence.valid_round_span(rm, records.rounds(rp))
+        rp = records.file(parsed[0])
+        expanded = raw.expand_round_coord(coord, records.rounds(rp))
     except (OSError, ValueError):
         return []
-    if rspan is None:
+    if expanded is None:
         return []
-    found = [resolved[(rp, n)] for n in rspan if (rp, n) in resolved]
-    return found if len(found) == len(rspan) else []
+    nums = expanded[1]
+    found = [resolved[(rp, n)] for n in nums if (rp, n) in resolved]
+    return found if len(found) == len(nums) else []
 
 
 def date_plan(vault: Vault) -> list[dict]:
     """원본 턴의 날과 어긋난 관측 줄이 있는 노드와 바꾼 바이트 — 쓰지 않는다(#442).
     관측 줄의 날짜 토큰만 제자리에서 바꾸고 frontmatter·수정시간·관련 상태는 그대로 두므로
     재검토 후보가 생기지 않는다. 전사가 이 기기에 없어 턴 날짜를 모르는 줄은 건드리지 않는다."""
-    idx, records = graph.Index(vault), raw.Records(vault)
+    idx, records = graph.Index(vault), raw.Records(vault, legacy=True)
     candidates, by_file = _collect_round_refs(idx, records)
     if not by_file:
         return []
@@ -604,7 +620,7 @@ def date_plan(vault: Vault) -> list[dict]:
     for path, node_id, data, off, body, span in candidates:
         if item := _rewrite_node_dates(vault, path, node_id, data, off, body, span, records, resolved):
             items.append(item)
-    return items
+    return _hold_pending_items(vault, items, idx)
 
 
 def _date_manifest_lines(day: str, todo: list[dict], holds: list[str]) -> list[str]:
@@ -624,15 +640,11 @@ def _date_manifest_lines(day: str, todo: list[dict], holds: list[str]) -> list[s
 def date_apply(vault: Vault, expect=None) -> dict:
     """관측 줄 날짜를 원본 턴의 날로 맞춘다. 전수 목록과 이행 기록을 먼저 남긴 뒤 쓰고,
     로컬 증류 저널의 보존 문단 해시도 함께 이어 적어 미ACK 영수증을 보존한다."""
-    with core.mutation_lock(vault):
+    with nodefile.mutation(vault):
         items = date_plan(vault)
         _confirmed([(it["path"], it["before"]) for it in items if it["new"] is not None], expect)
         day = core.now_kst()[:10]
-        manifest = events_path(vault).parent / f"observation-dates-{day}.md"
-        k = 1
-        while manifest.exists():
-            k += 1
-            manifest = events_path(vault).parent / f"observation-dates-{day}-{k}.md"
+        manifest = ml.fresh(vault, f"observation-dates-{day}")
         holds = [f"- `{it['path']}` — {it['reason']}" for it in items if it["new"] is None]
         todo = [it for it in items if it["new"] is not None]
         head = _date_manifest_lines(day, todo, holds)
@@ -648,7 +660,7 @@ def date_apply(vault: Vault, expect=None) -> dict:
             core.ledger_append(events_path(vault), {"kind": "transform", "source": it["path"], "dest": it["path"],
                                         "before": it["before"], "after": after_hash,
                                         "rule": DATE_RULE, "note": f"줄 {n_lines}"})
-            core.atomic_write(path, it["new"])
+            core.atomic_write(path, it["new"], expect_hash=it["before"])
             distillation.carry_date_fix(vault, it["id"], it["before"], after_hash,
                                         [(c["old_line"], c["new_line"]) for c in it["changes"]])
             total_lines += n_lines
@@ -683,7 +695,7 @@ def _fork_dup_actions(raw_lines: list[str], records: raw.Records) -> list[dict]:
     groups: dict[tuple, list[tuple[int, str, str, str, str, str, str]]] = defaultdict(list)
     for i in range(1, len(raw_lines)):
         line = raw_lines[i].rstrip("\r")
-        m = evidence.LINE.match(line)
+        m = evidence.PARSE_LINE.match(line)
         if not (m and evidence.kind(m.group(2)) == "round"):
             continue
         rm = raw.ROUND.match(m.group(2))
@@ -712,7 +724,7 @@ def _fork_dup_actions(raw_lines: list[str], records: raw.Records) -> list[dict]:
                                 "kept_coordinate": kept_coord, "old_coordinate": coord,
                                 "old_line": line, "new_line": seen[ckey]})
             else:
-                new_line = f"- {kept_date or day} · `{kept_coord}` · {stance} — {txt}"
+                new_line = f"- {kept_date or day} · `{kept_coord}`" + (f" · {stance}" if stance else "") + f" — {txt}"
                 seen[ckey] = new_line
                 actions.append({"action": "unify", "index": li, "turn": turn, "stance": stance,
                                 "kept_coordinate": kept_coord, "old_coordinate": coord,
@@ -727,7 +739,7 @@ def _dedup_node(vault: Vault, path: Path, node_id: str, records: raw.Records) ->
         body = data[off:].decode("utf-8")
     except (OSError, UnicodeDecodeError, ValueError):
         return None
-    span = rechecks.evidence_span(body)
+    span = _span(body)
     if span is None:
         return None
     head, section = body[:span[0]], body[span[0]:]
@@ -748,8 +760,8 @@ def _dedup_node(vault: Vault, path: Path, node_id: str, records: raw.Records) ->
     new = data[:off] + new_body.encode("utf-8")
     item = {"path": posix_rel(path, vault.root), "id": node_id,
             "before": sha256_bytes(data), "new": new, "actions": actions}
-    if ((rechecks.evidence_span(new_body) or (None,))[0] != span[0]
-            or rechecks.state(new) != rechecks.state(data)):
+    if ((_span(new_body) or (None,))[0] != span[0]
+            or rechecks.state(new, HEADS) != rechecks.state(data, HEADS)):
         item.update(new=None, reason="중복 줄을 정리한 뒤 관측 절 경계나 관련 상태가 달라진다")
     return item
 
@@ -757,7 +769,7 @@ def _dedup_node(vault: Vault, path: Path, node_id: str, records: raw.Records) ->
 def dedup_plan(vault: Vault) -> list[dict]:
     """서로 다른 포크 기록이 같은 Claude `(UUID, user_sha256)`를 가리키는 관측 줄이 겹친 노드 목록(#442).
     같은 기록의 복수 관측은 건드리지 않으며, 내용이 다른 줄은 삭제하지 않고 좌표만 정본 기록으로 통일한다."""
-    idx, records = graph.Index(vault), raw.Records(vault)
+    idx, records = graph.Index(vault), raw.Records(vault, legacy=True)
     items = []
     for _name_, (path, kind) in sorted(idx.nodes.items()):
         if kind[0] == "governance":
@@ -768,7 +780,7 @@ def dedup_plan(vault: Vault) -> list[dict]:
             continue
         if item := _dedup_node(vault, path, node_id, records):
             items.append(item)
-    return items
+    return _hold_pending_items(vault, items, idx)
 
 
 def _dedup_manifest_lines(day: str, todo: list[dict], holds: list[str]) -> list[str]:
@@ -783,7 +795,8 @@ def _dedup_manifest_lines(day: str, todo: list[dict], holds: list[str]) -> list[
         head.append(f"### `{it['path']}`")
         for a in it["actions"]:
             tag = "동일 줄 제거" if a["action"] == "drop" else "좌표 통일"
-            head.append(f"- {tag} `{a['old_coordinate']}`→`{a['kept_coordinate']}` ({a['stance']}): {a['old_line']}")
+            stance_note = f" ({a['stance']})" if a.get("stance") else ""
+            head.append(f"- {tag} `{a['old_coordinate']}`→`{a['kept_coordinate']}`{stance_note}: {a['old_line']}")
     head.extend(h.replace("` — ", "` → 보류 — ", 1) for h in holds)
     head.append("")
     return head
@@ -792,15 +805,11 @@ def _dedup_manifest_lines(day: str, todo: list[dict], holds: list[str]) -> list[
 def dedup_apply(vault: Vault, expect=None) -> dict:
     """포크 사본 중복 관측 줄을 정리한다. 전수 목록과 이행 기록을 먼저 남긴 뒤 쓰고,
     로컬 증류 저널의 보존 문단·출처 해시도 함께 이어 적는다."""
-    with core.mutation_lock(vault):
+    with nodefile.mutation(vault):
         items = dedup_plan(vault)
         _confirmed([(it["path"], it["before"]) for it in items if it["new"] is not None], expect)
         day = core.now_kst()[:10]
-        manifest = events_path(vault).parent / f"fork-duplicates-{day}.md"
-        k = 1
-        while manifest.exists():
-            k += 1
-            manifest = events_path(vault).parent / f"fork-duplicates-{day}-{k}.md"
+        manifest = ml.fresh(vault, f"fork-duplicates-{day}")
         holds = [f"- `{it['path']}` — {it['reason']}" for it in items if it["new"] is None]
         todo = [it for it in items if it["new"] is not None]
         head = _dedup_manifest_lines(day, todo, holds)
@@ -817,7 +826,7 @@ def dedup_apply(vault: Vault, expect=None) -> dict:
             core.ledger_append(events_path(vault), {"kind": "transform", "source": it["path"], "dest": it["path"],
                                         "before": it["before"], "after": after_hash,
                                         "rule": DEDUP_RULE, "note": f"제거 {n_drop} · 좌표 통일 {n_uni}"})
-            core.atomic_write(path, it["new"])
+            core.atomic_write(path, it["new"], expect_hash=it["before"])
             distillation.carry_date_fix(vault, it["id"], it["before"], after_hash,
                                         [(a["old_line"], a["new_line"]) for a in it["actions"]])
             total_lines += len(it["actions"])
@@ -830,5 +839,275 @@ def dedup_apply(vault: Vault, expect=None) -> dict:
         core.atomic_write(manifest, ("\n".join(head) + "\n" + "\n".join(close)).encode("utf-8"))
     return {"ok": True, "nodes": len(todo), "lines": total_lines, "dropped": total_dropped,
             "unified": total_unified, "holds": len(holds), "protected_regions": regions,
+            "manifest": posix_rel(manifest, vault.root),
+            "after": {it["path"]: sha256_bytes(it["new"]) for it in todo}}
+
+
+# ── v6.3: 구형 3칸 관측 줄 → 2칸 공식 형식 (#491 Step 4) ────────────────────────
+TWO_COL = "구형 3칸 관측 줄 → 2칸 공식 형식 (v6.3)"
+TWO_COL_RULE = "구형 3칸 관측 줄 → 2칸 공식 형식 (v6.3 — #491)"
+_DAY_PREFIX = re.compile(r"^(\d{4}-\d{2}-\d{2})\b")
+
+
+def _created_day(meta: dict) -> str | None:
+    m = _DAY_PREFIX.match(str(meta.get("created") or "").strip())
+    if not m:
+        return None
+    try:
+        datetime.strptime(m.group(1), "%Y-%m-%d")
+        return m.group(1)
+    except ValueError:
+        return None
+
+
+def _rewrite_two_col_lines(section: str) -> tuple[str, list[dict], str | None]:
+    """관측 절의 유효한 단독 구형 3칸 줄을 2칸 공식 형식으로 1:1 치환한다(#491 Step 4)."""
+    if "\r" in section.replace("\r\n", ""):
+        return section, [], "관측 절에 단독 CR 줄바꿈이 있어 수동 정리가 필요하다"
+    raw_lines = section.split("\n")
+    out_lines, changes, hold_reason = [raw_lines[0]], [], None
+    for i in range(1, len(raw_lines)):
+        raw_line = raw_lines[i]
+        cr = "\r" if raw_line.endswith("\r") else ""
+        line = raw_line[:-1] if cr else raw_line
+        conv = evidence.convert_legacy_3col(line)
+        if conv is None:
+            out_lines.append(raw_line)
+            continue
+        if evidence.has_continuation(raw_lines, i):
+            hold_reason = ("구형 3칸 줄에 이어진 행이 있다 — 먼저 `osk doctor --repair`로 여러 줄을 "
+                           "한 줄로 합친 뒤 이행한다")
+            out_lines.append(raw_line)
+            continue
+        new_line, stance, prefixed = conv
+        if not evidence.LINE_2COL.fullmatch(new_line):
+            hold_reason = "변환한 줄이 2칸 공식 형식에 맞지 않는다"
+            out_lines.append(raw_line)
+            continue
+        lm = evidence.LEGACY_3COL.match(line)
+        changes.append({"day": lm.group(1), "coord": lm.group(2), "stance": stance, "prefixed": prefixed,
+                        "old_line": line, "new_line": new_line})
+        out_lines.append(new_line + cr)
+    return "\n".join(out_lines), changes, hold_reason
+
+
+def _posthoc_entries(created_day: str | None, changes: list[dict]) -> tuple[list[dict], list[dict]]:
+    posthoc, unknown = [], []
+    for c in changes:
+        if c["stance"] != "반례":
+            continue
+        if created_day is None:
+            unknown.append(c)
+        elif c["day"] > created_day:
+            posthoc.append(c)
+    return posthoc, unknown
+
+
+def _two_col_check_holds(data: bytes, new: bytes, new_body: str, span_start: int,
+                         node_id: str, cited: dict[str, set[str]],
+                         pending: dict[str, list[dict]]) -> tuple[str | None, list[str]]:
+    if reason := _pending_hold_reason(pending.get(node_id)):
+        return reason, []
+    if ((_span(new_body) or (None,))[0] != span_start
+            or rechecks.state(new, HEADS) != rechecks.state(data, HEADS)):
+        return "2칸으로 바꾼 뒤 관측 절 경계나 관련 상태가 달라진다", []
+    moved = sorted(h for h in cited.get(node_id, ())
+                   if rechecks.heading_range(data, h) != rechecks.heading_range(new, h))
+    broken = [h for h in moved if rechecks.heading_range(new, h) is None]
+    if broken:
+        return ("제목 참조(" + ", ".join(f"`#{h}`" for h in broken)
+                + ")가 바꾼 뒤 해석되지 않는다"), []
+    return None, moved
+
+
+def _two_col_node(vault: Vault, path: Path, node, cited: dict[str, set[str]],
+                  pending: dict[str, list[dict]]) -> dict | None:
+    try:
+        data = path.read_bytes()
+        off = contract.body_offset(data)
+        body = data[off:].decode("utf-8")
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+    span = _span(body)
+    if span is None:
+        return None
+    new_sec, changes, hold_reason = _rewrite_two_col_lines(body[span[0]:])
+    if not changes and hold_reason is None:
+        return None
+    new_body = body[:span[0]] + new_sec
+    new = data[:off] + new_body.encode("utf-8")
+    created_day = _created_day(node.meta)
+    posthoc, unknown = _posthoc_entries(created_day, changes)
+    carried: list[str] = []
+    if hold_reason is None:
+        hold_reason, carried = _two_col_check_holds(data, new, new_body, span[0], node.id, cited, pending)
+    item = {"path": posix_rel(path, vault.root), "id": node.id, "before": sha256_bytes(data),
+            "new": None if hold_reason else new, "changes": changes, "created_day": created_day,
+            "posthoc": posthoc, "posthoc_unknown": unknown, "carried_headings": carried}
+    if hold_reason:
+        item["reason"] = hold_reason
+    return item
+
+
+def two_col_plan(vault: Vault) -> list[dict]:
+    """구형 3칸 관측 줄이 있는 노드와 2칸 1:1 치환 결과 — 쓰지 않는다(#491 Step 4).
+    frontmatter·`updated`·`rechecks.state`·CRLF·빈 줄을 그대로 보존하며, 미완료 증류 작업이
+    걸렸거나 연속 행·단독 CR·제목 해석 깨짐이 있는 노드는 보류로 낸다."""
+    idx = graph.Index(vault)
+    candidates = []
+    for _name, (path, kind) in sorted(idx.nodes.items()):
+        if kind[0] == "governance":
+            continue
+        try:
+            n = idx.node(path)
+        except (OSError, ValueError):
+            continue
+        if evidence.legacy_3col_lines(n.body, HEADS):
+            candidates.append((path, n))
+    if not candidates:
+        return []
+    cited = cited_headings(idx)
+    pending = _pending_by_node(vault, {n.id for _, n in candidates}, idx)
+    out = []
+    for path, n in candidates:
+        if item := _two_col_node(vault, path, n, cited, pending):
+            out.append(item)
+    return out
+
+
+def collect_holds(holds: dict[str, dict], name: str, rows: list[dict]) -> None:
+    """경로별로 미완료 증류 보류를 한 번만 싣고, 같은 노드에 3칸 이행 보류가 있으면 그것을 우선한다."""
+    for item in rows:
+        if name in (TWO_COL, ml.TITLE) and item["new"] is None:
+            holds[item["path"]] = {"path": item["path"], "reason": item["reason"]}
+        elif item.get("pending_distillation"):
+            holds.setdefault(item["path"], {"path": item["path"], "reason": item["reason"], "migration": name})
+
+
+def migration_holds(vault: Vault) -> list[dict]:
+    """`doctor --vault`/`--migrate`가 숨기지 않고 보고할 보류 항목 목록(#491 Step 4).
+    장부 이관·필수 3칸 이행 보류와, 미완료 증류 작업 때문에 선행 이행(`v5.4`·`heading`·`date`·`dedup`)에서
+    일시 보류된 노드를 경로 기준으로 중복 없이 모은다."""
+    holds = {}
+    collect_holds(holds, TWO_COL, two_col_plan(vault))
+    collect_holds(holds, ml.TITLE, ml.plan(vault))
+    if next(distillation_store.iter_jobs(vault), None) is None:
+        return list(holds.values())
+    predecessors = (
+        ("비노드 derived-from → 관측 줄 (v5.4)", lambda: plan(vault)["nodes"]),
+        ("관측 절 제목 `## 근거` → `# 관측` (v5.6)", lambda: heading_plan(vault)),
+        ("관측 줄 날짜를 원본 턴의 날로 맞춤 (v6.2)", lambda: date_plan(vault)),
+        ("포크 사본 중복 관측 줄 묶기 (v6.2)", lambda: dedup_plan(vault)),
+    )
+    for label, fetch in predecessors:
+        collect_holds(holds, label, fetch())
+    return list(holds.values())
+
+
+def _job_node_ids(vault: Vault) -> set[str]:
+    """로컬 증류 저널이 참조하는 대상·출처 노드 ID 집합 — 대량 이행 시 불필요한 저널 순회를 피한다."""
+    ids: set[str] = set()
+    for _path, job in distillation_store.iter_jobs(vault):
+        target = job.get("target")
+        if isinstance(target, dict) and target.get("id"):
+            ids.add(str(target["id"]))
+        for src in job.get("sources") or ():
+            if isinstance(src, dict) and src.get("id"):
+                ids.add(str(src["id"]))
+    return ids
+
+
+def _two_col_manifest_head(day: str, todo: list[dict], holds: list[str]) -> list[str]:
+    sc = Counter(c["stance"] for it in todo for c in it["changes"])
+    skipped = sum(1 for it in todo for c in it["changes"] if c["stance"] != "지지" and not c["prefixed"])
+    total_lines = sum(len(it["changes"]) for it in todo)
+    head = [f"# 구형 3칸 관측 줄 → 2칸 공식 형식 이행 — {day}", "",
+            f"규칙: `{TWO_COL_RULE}`",
+            "변환: `· 지지 — X` → `— X`, `· 조건 — X` → `— 조건: X`, `· 반례 — X` → `— 반례: X` "
+            "(이미 같은 접두어로 시작하면 중복 부착 생략). frontmatter·수정시간·관련 상태는 그대로 둔다.", "",
+            f"## 대상 — 노드 {len(todo)}개 · 줄 {total_lines}개 "
+            f"(지지 {sc['지지']} · 조건 {sc['조건']} · 반례 {sc['반례']} · 접두 생략 {skipped}) · 보류 {len(holds)}", ""]
+    for it in todo:
+        nc = Counter(c["stance"] for c in it["changes"])
+        nskip = sum(1 for c in it["changes"] if c["stance"] != "지지" and not c["prefixed"])
+        parts = [f"{s} {nc[s]}" for s in evidence.STANCES if nc[s]]
+        if nskip:
+            parts.append(f"접두 생략 {nskip}")
+        head.append(f"- `{it['path']}` — {len(it['changes'])}줄 ({', '.join(parts)})")
+    head.extend(h.replace("` — ", "` → 보류 — ", 1) for h in holds)
+    head.append("")
+    return head
+
+
+def _two_col_manifest_close(todo: list[dict], holds: list[str], regions: list[str],
+                            carried: int) -> list[str]:
+    total_lines = sum(len(it["changes"]) for it in todo)
+    region_line = (", ".join(regions) + " — 사용자 승인(`osk approve`)이 필요하다 "
+                   "(승인하면 2칸이 승인본이 되고, `osk revert`로 반려하면 구형 3칸과 검증 실패가 돌아온다)"
+                   if regions else "없음")
+    close = ["## 결과", "",
+             f"- 쓴 노드 {len(todo)}개 · 바꾼 줄 {total_lines}개 · 보류 {len(holds)}"
+             + (f" · 제목 참조 재검토 승계 {carried}건" if carried else ""),
+             f"- 보호영역: {region_line}", "", "### 보류", "", *(holds or ["없음"]), "",
+             "## 사후 반례 참고", "",
+             "이관 대상 중 원래 입장이 `반례`이고 관측 날짜가 노드 생성일(KST)보다 늦은 줄의 참고 목록이다. "
+             "날짜만으로 본문 미반영을 단정하지 않으며, 필요 시 원 노드를 열어 본문 반영 여부를 확인한다.", ""]
+    refs = [f"- `{it['path']}` (`{it['id']}`, created {it['created_day']}) — "
+            f"{c['day']} · `{c['coord']}`: {c['old_line']}"
+            for it in todo for c in it["posthoc"]]
+    unknowns = [f"- `{it['path']}` (`{it['id']}`, created 판정 불가) — "
+                f"{c['day']} · `{c['coord']}`: {c['old_line']}"
+                for it in todo for c in it["posthoc_unknown"]]
+    close.extend(refs or ["없음"])
+    if unknowns:
+        close.extend(["", "### 사후 반례 판정 불가 (created 날짜 누락·비정형)", "", *unknowns])
+    close.append("")
+    return close
+
+
+def two_col_apply(vault: Vault, expect=None) -> dict:
+    """구형 3칸 관측 줄을 2칸 공식 형식으로 1:1 이행한다(#491 Step 4).
+    전수 목록(`.txt`)과 `events.jsonl` 이행 기록을 먼저 남긴 뒤 쓰고, 관련 로컬 증류 저널과
+    제목 범위 재검토 기록을 새 바이트로 이어 적는다."""
+    with nodefile.mutation(vault):
+        items = two_col_plan(vault)
+        todo = [it for it in items if it["new"] is not None]
+        held_items = [it for it in items if it["new"] is None]
+        _confirmed([(it["path"], it["before"]) for it in todo], expect)
+        day = core.now_kst()[:10]
+        manifest = ml.fresh(vault, f"observation-2col-{day}")
+        holds = [f"- `{it['path']}` — {it['reason']}" for it in held_items]
+        head = _two_col_manifest_head(day, todo, holds)
+        core.atomic_write(manifest, "\n".join(head).encode("utf-8"))
+        regions = sorted({r for it in todo for r in approvals.containing_regions(vault, it["path"])})
+        job_ids = _job_node_ids(vault)
+        rewritten: dict[str, tuple[bytes, bytes]] = {}
+        total_lines = 0
+        for it in todo:
+            path = vault.root / it["path"]
+            raw_before = path.read_bytes()
+            if sha256_bytes(raw_before) != it["before"]:
+                raise RuntimeError(f"계획 뒤에 바뀐 노드 — 멈췄다: {it['path']}")
+            sc = Counter(c["stance"] for c in it["changes"])
+            after_hash = sha256_bytes(it["new"])
+            core.ledger_append(events_path(vault), {
+                "kind": "transform", "source": it["path"], "dest": it["path"],
+                "before": it["before"], "after": after_hash, "rule": TWO_COL_RULE,
+                "note": f"줄 {len(it['changes'])} (지지 {sc['지지']}, 조건 {sc['조건']}, 반례 {sc['반례']})"})
+            core.atomic_write(path, it["new"], expect_hash=it["before"])
+            if it["id"] in job_ids:
+                distillation_store.carry_units(
+                    vault, it["id"], it["before"], after_hash,
+                    [(c["old_line"], [c["new_line"]]) for c in it["changes"]], obs_only=True)
+            if it["carried_headings"]:
+                rewritten[it["id"]] = (raw_before, it["new"])
+            total_lines += len(it["changes"])
+        carried = rechecks.carry_mechanical_edits(vault, graph.Index(vault), rewritten) if rewritten else 0
+        close = _two_col_manifest_close(todo, holds, regions, carried)
+        core.atomic_write(manifest, ("\n".join(head) + "\n" + "\n".join(close)).encode("utf-8"))
+    posthoc_count = sum(len(it["posthoc"]) for it in todo)
+    return {"ok": True, "nodes": len(todo), "lines": total_lines, "holds": len(held_items),
+            "held": [{"path": h["path"], "reason": h["reason"]} for h in held_items],
+            "posthoc_counterexamples": posthoc_count, "protected_regions": regions,
             "manifest": posix_rel(manifest, vault.root),
             "after": {it["path"]: sha256_bytes(it["new"]) for it in todo}}

@@ -45,7 +45,7 @@ A vault is one self-contained directory tree, normally a Git repository
 | `00_Scope/Workbench/` | the operational scope (table below) | in `transit/` only |
 | `00_Domain/<domain>/` | a domain | yes |
 | `00_Person/<facet>/` | a facet | yes |
-| `00_Person/_cited/` | cited records that v5.1 kept here; read as a legacy location (section 6.1) | no |
+| `00_Person/_cited/` | v5.1 cited records awaiting migration to `_cited/.records/` (section 6.1) | no |
 | `_cited/` | the cited records, outside every Space (Constitution art. 4 §3; section 6.1) | no |
 | `_governance/` | the governing documents and `records/` | yes, special |
 | `_governance/_engine/` | the engine, sync tools and test suite | no |
@@ -137,7 +137,7 @@ Body in Markdown, with links such as [[Another node]].
 
 # 관측
 
-- 2026-08-02 · `3f9c2a7e#2` · 지지 — what the cited round showed
+- 2026-08-02 · `3f9c2a7e#2` — what the cited round showed
 ```
 
 ### 2.1 Frontmatter
@@ -222,26 +222,34 @@ The body is Markdown, as Obsidian reads it.
   none, and a full-width colon also reads. A clause with a missing section or
   item grants nothing.
 - **Observation section**: a claim node may end with a `# 관측` section that
-  lists its non-node evidence — observations — one list item per piece:
-  `- <date> · <coordinate> · 지지|조건|반례 — <what it showed>` (Constitution
-  Article 8 6, Bylaws §1 5, Mechanism §8 9). When the node reads the observation
+  lists its key human-readable non-node evidence — observations — one list item per piece:
+  `- <date> · <coordinate> — <what it showed>` (Constitution
+  Article 8 6, Bylaws §1 5, Mechanism §8 9). Legacy 3-column lines
+  (`- <date> · <coordinate> · 지지|조건|반례 — <what it showed>`) remain readable
+  but fail validation under `구형 3칸 관측 줄` in v6.3, even when the
+  `evidence-section` rule is inactive. New writes cannot add or modify
+  these lines. Use `osk doctor --migrate` to convert them to two columns.
+  When the node reads the observation
   in its own terms, the same line carries that reading (Constitution Article 9 3).
-  A section opened by the pre-v5.6 heading `## 근거` reads the same, and
-  `osk doctor --migrate` renames it. A `# 관측` with nothing before it is the
+  The pre-v5.6 heading `## 근거` opens no section: the engine does not read
+  lines under it, the validator names it under `옛 형식`, and
+  `osk doctor --migrate` renames it. A write that adds that heading is refused,
+  and so is one that appends a `# 관측` section after a section it still opens —
+  the old lines would drop out of both the evidence and the migration. A `# 관측` with nothing before it is the
   title of a node named 관측, not the section. The coordinate is written as code rather than a link and has
   one of four forms. A cited round is the record hash shortened to its first 8
   hex characters (longer when two records share them) and the round number,
-  such as `42cf0fc0#1`; consecutive rounds that make one point share a line
-  (`42cf0fc0#41–42`), and `cite_round` and `read_cited` return the coordinate as
+  such as `42cf0fc0#1`; consecutive or multiple rounds from the same record that make one point share a line
+  (`42cf0fc0#41–42`, `42cf0fc0#12,45–47,88`), and `cite_round` and `read_cited` return the coordinate as
   `coordinate`. A record without a hash name keeps its whole name. A vault
   non-node file is its root-relative path, with `#<heading>` when needed; a
   registered external root's file is `<alias>:<path>` (section 4.13); a web
   page is its URL.
-  Only independent support, a condition or a
-  counterexample gets a line; actions and numbers stay in the body. A
-  distillation's cited-round sources are checked against these lines, and a
-  round that only supports a held claim adds its line without rewriting the
-  claim. A Domain node cites no round here either (Constitution Article 8 3),
+  Full distillation and reconfirmation provenance is persisted in `_ledger/provenance.jsonl`
+  (Mechanism §8 10) and queried via `read_cited(node=...)`, so distillation no longer
+  forces a `# 관측` line for every cited round; reconfirming a claim an existing node
+  already holds uses `update_node(distill={key, sources, covered_by})` with zero `.md`
+  diff. A Domain node cites no round here either (Constitution Article 8 3),
   and a coordinate that does not resolve is reported with the write and in
   reference reviews (Mechanism §9-4 1). The section is not part of the node's
   state for rechecks (Bylaws §7 2):
@@ -281,10 +289,10 @@ Mechanism §8 2). Non-node evidence is a line in the evidence section instead
   round (`"_cited/.records/<record>.txt#N"`, or an older coordinate under a
   scope's `_cited/` or `_raw/` or under `00_Person/_cited/`, also as a wikilink
   or with a `.md` record path; section 6.1) or another non-node file
-  (`"[[_sources/plan.pdf]]"`). The engine still reads them and a write may
-  remove them, but no write adds one. The validator rule `evidence-section`
-  reports them until they move to the evidence section;
-  `osk evidence migrate` moves them as `지지` lines.
+  (`"[[_sources/plan.pdf]]"`). They are an old format: the engine does not read
+  them as evidence, and a write may remove them, but no write adds one. The
+  validator's `옛 형식` check reports each node that holds one, whatever rule is
+  activated, and `osk doctor --migrate` moves them as 2-column observation lines.
 
 `conflicts` is a case marker (Mechanism §8 2; Bylaws §9 4). Its target is
 either `"[[CASE-<year>-<n>]]"`, an open (`docketed`) case that lists the node as
@@ -411,18 +419,19 @@ Every `*.jsonl` file under `00_Scope/Workbench/_ledger/` is a ledger
 | `approvals.jsonl` | `protect`, `approve`, `revert`, `unprotect` | `region` | CLI (user); updater | §3 |
 | `routing.jsonl` | `bind`, `alias` | `session` | first writes; session hooks | §6-2 6 |
 | `moves.jsonl` | `move` | none (section 4.4) | node and cluster moves | §1 3 |
-| `case/candidates.jsonl` | `candidate`, `dismiss` | `basis` | MCP `record_candidate` (`candidate` only) | §4 1–2 |
+| `case/candidates.jsonl` | `candidate`, `dismiss`, `docket` | `basis` | MCP `record_candidate` (`candidate`); CLI `osk case` (`dismiss`, `docket`) | §4 1–2, 6 |
 | `evictions.jsonl` | `evict`, `settle` | `of` names the evict | scope-memory writes (`evict`); node writes, `osk tidy settle`, growth runner (`settle`) | §9-2 12 |
 | `update.jsonl` | `begin`, `apply`, `remove`, `skip`, `done`, `rollback` | `path` | updater | §1-2 7 |
 | `validators.jsonl` | `activate`, `deactivate` | `rule` | hook worker (`activate` of a rule without records); `osk validators` (user) | §6-1 |
-| `pins.jsonl` | `pin`, `unpin` | `target` | not appended by the engine | §6 |
 | `growth.jsonl` | `plan`, `review`, `run`, `eviction_review`, `recheck_review` | `key` (reviews) | growth runner | none |
 | `rechecks.jsonl` | `complete` | (`node`, `target`) | node writes; session start | §4-1 |
 | `workspaces.jsonl` | `rule` | none | `workspaces.add` (an installing agent) | §6-2 6 |
 | `release.jsonl` | `ack` | none (section 4.12) | `osk.update --ack` (an agent) | none |
 | `roots.jsonl` | `declare`, `retire` | `alias` | `osk roots` (user) | §1 6 |
-| `migration/events.jsonl` | `archive`, `move`, `transform`, `hold`, `drop` | none | not appended by the engine | §5 |
+| `provenance.jsonl` | `distilled`, `covered`, `revoked` | `event_id` | distillation, `covered_by`, `revert` | §8 10 |
+| `migration/events.jsonl` | `archive`, `move`, `transform`, `hold`, `drop` | none | `osk doctor --migrate`, `osk doctor --repair` | §5 |
 | `signatures.jsonl` | preserved records | none | never appended | §3 9 |
+| `pins.jsonl` | preserved `pin`, `unpin` records | none | never appended | §6 |
 
 The validator checks every ledger in the table for valid JSON and for the
 presence, format and uniqueness of rids. Optional fields below are marked
@@ -445,6 +454,36 @@ free text that is empty when none was given. Tree values are
 `sha256:<64 hex>` tree hashes (section 5). `moves_seen` lists the heads of
 `moves.jsonl` when the record was written; it bounds which moves a later revert
 undoes. A record without `moves_seen` is bounded by rid time instead.
+`protect` and `approve` records also carry `provenance_seen` (opt.), the heads
+of `provenance.jsonl` at approval time (after flushing any already-approved
+pending local distillations); a later `revert` uses it to decide which
+unapproved provenance events to append as `revoked` (Mechanism §8 10).
+
+Before restoring files, a revert with affected provenance saves the rejected
+`event_id` and `node_id` pairs in one local recovery file per working tree.
+After verifying the restored tree, it appends the `revoked` events, writes
+the `revert` row last, then removes the file. Both ledgers sync as usual.
+
+After interruption, readers reflect confirmed cancellations without writing.
+If the completion marker is missing, compare the original approval head and
+the working tree with the saved hashes. A match with the restored tree confirms
+the cancellations. A match with the pre-revert tree leaves the events intact.
+Node changes (including moves and renames), approval and sync finish confirmed
+cancellations under the mutation lock before proceeding.
+
+If neither tree matches, keep the plan and stop provenance reads, node changes,
+approval and sync. Back up any intervening edits, review the current changes
+and retry `revert` for the same region. The retry carries forward the original
+targets, even across another interruption.
+
+If another device changed or forked the approval history before the marker
+was saved, run `osk revert REGION --recover` in a terminal. Review the
+current changes against each branch and the proposed action for each original
+event. Events accepted on any branch and events from an unchanged pre-revert
+tree stay intact. Confirm only if the listed cancellations should stand.
+The command rechecks the plan, approval heads, working tree and provenance
+under the mutation lock. It changes neither node files nor approvals. Review
+any remaining changes or divergent approvals separately.
 
 - **State** (Mechanism §3 5): the single causal maximum for a `region` decides
   it. After `protect` or `approve` the approved snapshot is `accepted`; after
@@ -552,15 +591,18 @@ bounded by `moves_seen` (section 4.2), as one chain:
 
 | Field | Value |
 |---|---|
-| `kind` | `candidate`, or `dismiss` (appended by the user) |
+| `kind` | `candidate` (appended by `record_candidate`), or `dismiss` / `docket` (appended by `osk case`) |
 | `basis` | `sha256:` of the UTF-8 string `v1\|<type>\|<id>@<file hash>,…`, one entry per party, sorted |
 | `basis_version` | `1` |
 | `type` | `contradiction`, `duplication`, `competition` or `delegation-overlap` |
 | `nodes` | the party ids, sorted |
 | `reason` | opt. text |
+| `case_no` | `docket` only: the case number given |
 
 A record with the same `basis` and `basis_version` already in the ledger
-suppresses a repeat. When a party's file changes, its hash, and so the basis,
+suppresses a repeat. Each basis has at most one candidate and one
+disposition (`dismiss` or `docket`). The ledger is the record of the
+disposition; the case file and the party markers apply it. When a party's file changes, its hash, and so the basis,
 changes too (Mechanism §4 2).
 
 Case files are `case/CASE-<year>-<n>.md` (Mechanism §4 4). A case file starts
@@ -571,6 +613,14 @@ fields are `case_no` (equal to the file name), `status` (`docketed` or
 `수정`, `존치`, or null), `verdict_at`, `applied` and `schema_version`. A case
 file that contains `pre_sign` keeps it. Links inside a case file are for
 display only (Mechanism §4 5).
+
+`osk case docket` writes new case files with `schema_version: 2` and no
+`pre_sign`, lists and nulls in JSON flow style, and a body with the parties as
+links, the basis and the course of review. `osk case adjudicate` closes the
+header, adds `- <time> 판결: <verdict>` and a `## 판결` section with the
+judgment text, then applies the verdict to the parties: `기각` and `수정`
+remove the case marker, `존치` replaces it with links to the other parties
+(Mechanism §4 6).
 
 ### 4.6 Evictions
 
@@ -599,11 +649,11 @@ pressure of its size limit (Mechanism §9-2 12):
   checks a rule without records once a day and activates it when it has no
   violations (reason `위반 0 — 자동 활성화`); after that only the user changes
   it.
-- **`pins.jsonl`** (Mechanism §6): `kind` (`pin` or `unpin`), `target` (a
-  vault-relative cluster path or a node id), opt. `reason`. Before moving nodes
-  or clusters, the engine treats a target that has records as pinned unless its
-  single causal maximum is `unpin`; an unreadable or damaged ledger counts as
-  pinned. The engine does not append to this ledger.
+- **`pins.jsonl`** (Mechanism §6): the preserved record of the retired pin.
+  Its rows have `kind` (`pin` or `unpin`), `target` (a vault-relative cluster
+  path or a node id) and opt. `reason`. Nothing appends to it and no decision
+  reads it: moves and renames ignore it, damaged or not. To keep a cluster's
+  placement and name under your approval, protect it (Bylaws §3 4, §6).
 
 ### 4.8 Update journal
 
@@ -723,12 +773,14 @@ maximum among `review` records with that key.
 
 The engine reads these for the integrity checks of section 4.1. It appends to
 `migration/events.jsonl` only while a bulk migration runs (`osk doctor
---migrate`, or `osk evidence migrate --apply`), and never to `signatures.jsonl`.
+--migrate`, `osk doctor --repair`), and never to `signatures.jsonl`.
 
 - **`migration/events.jsonl`** (Mechanism §5 2): `kind`, `source`, `dest`
   (path or null), `before`, `after` (hash or null), `rule`, opt. `note`. A
-  migration also keeps a manifest in `migration/` and closes the ledger when it
-  ends (Mechanism §5 3).
+  migration or repair writes a `.txt` manifest in `migration/` and closes it when
+  finished (Mechanism §5 3). The final step of `doctor --migrate` can move
+  older `.md` manifests byte for byte. This does not change case files or
+  scope memory.
 - **`signatures.jsonl`** (Mechanism §3 9): a preserved record set. Nothing is
   appended to it and no decision reads it.
 
@@ -833,14 +885,19 @@ enters a record only when the MCP tool `cite_round` cites that turn
   to is a judgement about its nodes, not about the record.
 - **Legacy locations.** Records that engines before v5.2 wrote under
   `00_Scope/<scope>/_cited/`, `00_Scope/<scope>/_raw/` (in the same two layouts
-  or as `00_Scope/<scope>/_raw/<record>.md`) and `00_Person/_cited/` read as
-  cited records of the same name. A record with the same name in a legacy
-  location stays the canonical record and takes new citations; a new record is
-  created at the root. Nothing is moved automatically; moving legacy records to
-  the root is a separate change set. The engine renames a `.md` record, bytes unchanged, to
-  its `.txt` path when a citation next appends to it, and
-  `osk raw migrate --apply` renames all of them. When both forms exist, the
-  engine refuses to choose. The validator reports `.md` records.
+  or as `00_Scope/<scope>/_raw/<record>.md`) and `00_Person/_cited/`, and any
+  `.md` record, are an old format. The engine neither reads nor appends to them,
+  and it refuses a citation whose record name exists only there — a second root
+  record would give the old coordinates two meanings. The validator's
+  `옛 형식` check names each such file, and `osk doctor --migrate` moves them,
+  bytes unchanged, to `_cited/.records/` (Mechanism §5 4, §9 5). When one name
+  has several copies, only one is the record — the root copy, or failing that
+  the copy in the first old place — and the others stay where they are and are
+  reported as `기록 충돌`; nothing is overwritten or merged. A coordinate written
+  with an old-place or `.md` path names the root record of the same name
+  (Mechanism §8 9), except while a copy still sits at that old place, or a
+  root `.md` copy sits beside the `.txt` record of the same name: then it
+  resolves to nothing, because the copy may be a different record.
 - **Names.** The engine names a conversation's record
   `<harness>-<32 hex digits>`, derived from the harness and the conversation
   ID. Record names follow the title rules of section 3; two names that match

@@ -20,7 +20,7 @@
 | `osk/cli_parser.py` | 명령의 문법 — 무엇을 칠 수 있는지. 검증기가 운용 안내문의 CLI 표를 이것과 대조한다 |
 | `osk/write.py` | Mechanism §6-2 3항 — 노드 쓰기의 단일 통로: 생성·갱신·충돌 후보 기록 |
 | `osk/nodefile.py` | 시행령 §1·Mechanism §6-2 3항 — 노드 파일의 해석(이름 → 파일)과 직렬화, 디스크 쓰기의 한 자리 |
-| `osk/cluster_gate.py` | Mechanism §6-2 3항·시행령 §3 4항 — 군집의 자리 규칙(통치 구획·pin)과 신설 관문 |
+| `osk/cluster_gate.py` | Mechanism §6-2 3항 — 군집의 자리 규칙(통치 구획)과 신설 관문 |
 | `osk/node_checks.py` | 시행령 §1·헌법 8조·Mechanism §6-2 4항 — 쓰기 전 검사(엣지·참조 위상·CAS)와 되먹임 |
 | `osk/node_moves.py`·`hub_wiring.py` | Mechanism §6-2 3항·시행령 §3 — 노드·하위 군집의 이동과 개명(`rename_node`·`move_cluster`), 반자동 허브 링크 정리(`hub_wiring`) |
 | `osk/distillation.py`·`distillation_store.py` | Mechanism §9-4 — 증류 출처 검증·영수증 저널·개명/이행 반려 스냅샷 |
@@ -33,12 +33,12 @@
 | `osk/epoch.py` | 판본 관문 — 이 프로세스가 적재한 엔진과 디스크의 대조 |
 | `osk/update.py`·`osk/release.py` | Mechanism §1-2 — 정본 릴리스와 인스턴스 갱신. 갱신은 받은 것의 기록(`update_state`), 릴리스를 받고 비준증빙과 대조하기(`update_source`), 무엇을 쓸 수 있는지와 계획(`update_plan`), 크래시-안전 트랜잭션(`update_txn`), 적용하는 동안 데몬 세워 두기(`daemon_control`), 계획과 적용(`update`)으로 나뉜다 |
 | `osk/update_check.py` | 새 릴리스 알림 — 태그만 묻는 하루 한 번의 분리 확인, 에이전트가 `--ack`로 받을 때까지 세션 시작마다 알림, `overview`·`status` 표시(적용하지 않는다) |
-| `osk/harness/` | 하네스 어댑터 — 호스트(Claude Code·Codex·Kiro·Antigravity)마다 다른 판별·전사 위치·훅 출력·등록 자리·신뢰·확인한 판본의 한 자리, 훅 실행 기록(`runs.py`) |
+| `osk/harness/` | 하네스 어댑터 — 호스트(Claude Code·Codex·Kiro·Antigravity)마다 다른 판별·전사 위치·훅 출력·등록 자리·신뢰·판본 해석의 한 자리, 훅 실행 기록(`runs.py`) |
 | `osk/doctor.py` | `osk doctor` — 이 기기의 하네스 연결 점검(등록·실행·전달·판본·fork, 읽기 전용) |
 | `osk/setup.py`·`scripts/setup.py` | Mechanism §1-2 8항 — 설치 도구: `.venv` 준비(부트스트랩), 릴리스 기준선, 하네스 MCP·훅 등록과 해제(확인한 계획만, 백업, 이 vault의 osk 항목만), 고를 때만 fork CLI·정기 실행·동기화 데몬 |
 | `osk/services.py` | 운영체제 서비스 등록 — 정기 실행·동기화 데몬을 작업 스케줄러·launchd·systemd에(이 vault의 스크립트를 부르는 등록만, 원래 정의 백업) |
 | `osk/publish.py` | Mechanism §1 1항 — 공개 미러 발행(allowlist) |
-| `mcp_server.py` | MCP 노출 — 조회·검증·노드 쓰기·충돌 후보 기록(보호영역 권위·pin 미노출) |
+| `mcp_server.py` | MCP 노출 — 조회·검증·노드 쓰기·충돌 후보 기록(보호영역 권위 미노출) |
 
 ## 사용
 

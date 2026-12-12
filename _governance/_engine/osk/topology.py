@@ -3,17 +3,15 @@
 참조 위상의 검사(`topology_check`), 노드 하나와 전체의 참조 보고(`reference_review`·`reference_report`),
 중심성(`centrality`). 색인(`graph.Index`)으로 참조를 풀고, 근거 줄과 인용 기록과 재검토 기록을 함께 읽는다."""
 from __future__ import annotations
+from collections import Counter
 import re
 from .core import ID_RE
-from . import contract, evidence, graph, placement, raw, rechecks
+from . import contract, evidence, graph, placement, provenance, raw, rechecks
 from .errors import WriteError
 from .vault import Vault
 
 
 W_LINK, W_DERIVED = 1.0, 3.0  # 계수는 mechanism 재량 — 초기값 (Link·derived-from)
-
-
-W_OBSERVATION = 1.0           # 관측 줄 하나의 가중 w_O (Mechanism §8 6항)
 
 
 def topology_check(vault: Vault, idx: graph.Index) -> list[str]:
@@ -37,41 +35,9 @@ def topology_check(vault: Vault, idx: graph.Index) -> list[str]:
                 name = name.split("#", 1)[0].strip()
             r = idx.resolve(name)
             if pred == "conflicts":
-                # 사건 표지의 예외 — 열린(docketed) 사건 또는 존치 판결 결속 노드뿐
                 if cases is None:
                     cases = graph.load_cases(vault)
-                if r[0] == "nonnode" and r[1][0] == "ledger":
-                    # 헌법 12조 5항 — 사건을 참조하는 것은 **당사자 노드**뿐이다
-                    case = cases.get(name) or {}
-                    parties = [str(x) for x in (case.get("parties") or [])]
-                    if str(case.get("case_no")) != name\
-                            or str(case.get("status")) != "docketed":
-                        errs.append(
-                            f"conflicts 대상 부적격(열린 사건 아님): {stem} → {name}")
-                    elif n.id not in parties:
-                        errs.append(
-                            f"conflicts 대상 부적격(사건의 당사자 아님): {stem} → {name}")
-                    continue
-                if r[0] == "node":
-                    tp = idx.nodes.get(name)
-                    back = idx.node(tp[0]).edges("conflicts") if tp else []
-                    my_id = n.id
-                    other_id = idx.node(tp[0]).id if tp else None
-                    bound = any(
-                        # 판결은 사용자가 내린다 — 미종결 사건에 verdict를
-                        # 선기입해 결속을 얻을 수 없다(restore의 ⓑ와 대칭)
-                        str(c.get("status")) == "adjudicated"
-                        and str(c.get("verdict")) == "존치"
-                        and my_id in [str(x) for x in (c.get("parties") or [])]
-                        and other_id in [str(x) for x in (c.get("parties") or [])]
-                        for c in cases.values())
-                    if stem in back and bound:
-                        continue  # 존치 상호 치환 + 실재 존치 사건 결속
-                    errs.append(
-                        f"conflicts 존치 결속 실패: {stem} → {name} "
-                        f"(상호={stem in back}, 존치 사건={bound})")
-                    continue
-                errs.append(f"conflicts 대상 부적격: {stem} → {name} ({r[0]})")
+                errs += conflicts_errors(idx, stem, n, name, r, cases)
                 continue
             if pred == "derived-from" and "/" in name and r[0] == "node":
                 # 노드 근거는 **제목**으로 단다(Mechanism §8 2항). 경로 표기는
@@ -111,7 +77,60 @@ def topology_check(vault: Vault, idx: graph.Index) -> list[str]:
                 if not ok:
                     errs.append(f"scope 간 직접 참조: [{kind[1]}] {stem} → "
                                 f"{name} {tkind}")
+    return errs + _domain_provenance_errors(vault, idx)
+
+
+def _domain_provenance_errors(vault: Vault, idx: graph.Index) -> list[str]:
+    """출처 원장(`_ledger/provenance.jsonl`)의 활성 원료 라운드 참조에 대한 헌법 제8조 3항 검사(#491)."""
+    try:
+        prov_raw = provenance.active_raw_refs_by_node(vault)
+    except (OSError, ValueError):
+        return []
+    if not prov_raw:
+        return []
+    errs = []
+    for stem, (p, kind) in idx.nodes.items():
+        if kind[0] != "domain":
+            continue
+        for ref in prov_raw.get(idx.node(p).id, ()):
+            errs.append(f"Domain의 인용 기록 직접 참조(출처 원장): {stem} → {ref}")
     return errs
+
+
+def conflicts_errors(idx: graph.Index, stem: str, n, name: str, r: tuple, cases: dict) -> list[str]:
+    """`conflicts` 표지 하나의 적격 — 참조 위상의 예외(헌법 8조 3항)는 열린(docketed) 사건의
+    당사자이거나, 존치가 판결된 사건으로 결속된 상호 치환뿐이다(헌법 12조 5항, 시행령 §9 4항).
+    전역 검사와 노드 쓰기·이동, 판결의 적용(`cases`)이 같은 판정을 쓴다."""
+    if r[0] == "nonnode" and r[1][0] == "ledger":
+        return _case_ref_errors(stem, n, name, cases)
+    if r[0] == "node":
+        return _coexist_errors(idx, stem, n, name, cases)
+    return [f"conflicts 대상 부적격: {stem} → {name} ({r[0]})"]
+
+
+def _case_ref_errors(stem: str, n, name: str, cases: dict) -> list[str]:
+    """사건을 참조하는 표지 — 열린 사건의 **당사자 노드**뿐이다(헌법 12조 5항)."""
+    case = cases.get(name) or {}
+    if str(case.get("case_no")) != name or str(case.get("status")) != "docketed":
+        return [f"conflicts 대상 부적격(열린 사건 아님): {stem} → {name}"]
+    if n.id not in [str(x) for x in (case.get("parties") or [])]:
+        return [f"conflicts 대상 부적격(사건의 당사자 아님): {stem} → {name}"]
+    return []
+
+
+def _coexist_errors(idx: graph.Index, stem: str, n, name: str, cases: dict) -> list[str]:
+    """노드를 참조하는 표지 — 상호 치환이고, 둘을 당사자로 한 존치 판결이 실재해야 한다.
+    판결은 사용자가 내린다 — 미종결 사건에 verdict를 선기입해 결속을 얻을 수 없다."""
+    matches, _ = idx.lookup_name(name)
+    other = idx.node(matches[0][0]) if len(matches) == 1 else None
+    back = other.edges("conflicts") if other else []
+    pair = {n.id, other.id if other else None}
+    bound = any(str(c.get("status")) == "adjudicated" and str(c.get("verdict")) == "존치"
+                and pair <= {str(x) for x in (c.get("parties") or [])}
+                for c in cases.values())
+    if stem in back and bound:
+        return []  # 존치 상호 치환 + 실재 존치 사건 결속
+    return [f"conflicts 존치 결속 실패: {stem} → {name} (상호={stem in back}, 존치 사건={bound})"]
 
 
 def dangling_refs(vault: Vault, idx: graph.Index) -> list[str]:
@@ -180,41 +199,48 @@ def reference_review(vault: Vault, node: contract.Node, idx: graph.Index,
             if kind == "dangling":
                 item["candidates"] = difflib.get_close_matches(target, idx.names, n=3, cutoff=0.65)
             out.append(item)
-    coords = evidence.coordinates(node.body)
-    if coords:
-        before = set(evidence.coordinates(previous.body)) if previous else set()
-        records = records or raw.Records(vault)
-        for coord in coords:
-            problem = evidence.check(vault, coord, idx, records)
-            if problem and not problem.startswith(evidence.NODE_LINE):
-                out.append({"id": node.id, "relation": "근거", "ref": coord,
-                            "resolution": "unresolved", "issue": "evidence_unresolved",
-                            "problem": problem, "new": coord not in before})
+    out.extend(_evidence_review(vault, node, idx, previous, records))
     return out
 
 
-OBSERVATION_SIGN = {"지지": 1, "반례": -1, "조건": 0}   # 관측 줄의 설명적 중심성 산입(시행령 §7 1항)
+def _evidence_review(vault: Vault, node: contract.Node, idx: graph.Index,
+                     previous: contract.Node | None, records) -> list[dict]:
+    """검증기는 저장된 줄마다 센다. 같은 좌표를 다시 쓴 줄도 이전 개수를 넘으면 신규다."""
+    coords = evidence.coordinates(node.body)
+    if not coords:
+        return []
+    before = Counter(evidence.coordinates(previous.body)) if previous else Counter()
+    records = records or raw.Records(vault)
+    out = []
+    for coord in coords:
+        problem = evidence.check(vault, coord, idx, records)
+        if problem and not problem.startswith(evidence.NODE_LINE):
+            out.append({"id": node.id, "relation": "근거", "ref": coord,
+                        "resolution": "unresolved", "issue": "evidence_unresolved",
+                        "problem": problem, "new": before[coord] <= 0})
+            before[coord] -= 1
+    return out
 
 
 REFERENCE_WEIGHT = {"derived-from": W_DERIVED, "Link": W_LINK}
 
 
 def centrality(vault: Vault, idx: graph.Index) -> tuple[dict[str, float], dict[str, float]]:
-    """중심성 C(v) = (E(v), D(v)) — (설명적, 의존적)을 stem으로 키잡은 두 사전으로 낸다(헌법 제11조
-    2항, Mechanism §8 6항). R의 참조 하나가 참조하는 쪽의 E와 참조받는 쪽의 D에 같은 가중을
-    더하고, 관측 절의 줄은 E에만 지지 +1·반례 −1·조건 0으로 더한다(w_O = 1). R은 참조의 유무를
-    센다 — 같은 쌍의 같은 참조는 하나이고, 자기 참조·허브가 거는 참조·관측 절 안의 Link는 들지
-    않는다. Workbench(헌법 4조 5항)와 통치 구획(시행령 §10 1항)은 출발·도착 모두 불산입이다."""
+    """중심성 C(v) = (E(v), D(v)) — (설명적, 의존적)을 산입 대상 노드의 stem으로 키잡은 두 사전으로
+    낸다(헌법 제11조 2항, 시행령 §7 1항, Mechanism §8 6항). R의 참조 하나가 참조하는 쪽의 E와
+    참조받는 쪽의 D에 같은 가중을 더해 산입 대상 전체에서 Σ D = Σ E, E ≥ 0, D ≥ 0이 성립한다.
+    R은 참조의 유무를 센다 — 같은 쌍의 같은 참조는 하나이고, 자기 참조·허브가 거는 참조·관측 절 안의
+    Link·관측 절의 줄은 들지 않는다. Workbench(헌법 4조 5항)와 통치 구획(시행령 §10 1항)은 출발·도착
+    모두 불산입이며 반환 사전에서도 제외한다."""
     EXCL = ("workbench-transit", "governance")
-    score: dict[str, float] = {s: 0.0 for s in idx.nodes}
-    explain: dict[str, float] = {s: 0.0 for s in idx.nodes}
-    for stem, (p, kind) in idx.nodes.items():
-        if kind[0] in EXCL:
-            continue
-        n = idx.node(p)
-        explain[stem] = sum(OBSERVATION_SIGN[m[3]] for m in evidence.lines(n.body)) * W_OBSERVATION
+    included = [stem for stem, (_p, kind) in idx.nodes.items() if kind[0] not in EXCL]
+    score: dict[str, float] = {s: 0.0 for s in included}
+    explain: dict[str, float] = {s: 0.0 for s in included}
+    for stem in included:
+        p, _kind = idx.nodes[stem]
         if placement.is_hub(p):
             continue
+        n = idx.node(p)
         span = rechecks.evidence_span(n.body)
         # 인용 기록 좌표는 비노드다(Mechanism §8 6항) — 기록 파일을 찾아 해석하지 않고
         # 건너뛴다. 그 해석이 중심성 계산 시간의 90%였다(#170, 노드 2,334개에서 6.4초).

@@ -58,7 +58,7 @@ class Vault:
         return self.ledger / "case" / "candidates.jsonl"
 
     @property
-    def pins(self) -> Path:
+    def pins(self) -> Path:                 # 폐지된 pin의 보존 기록 (Mechanism §6) — 판정에 쓰지 않는다
         return self.ledger / "pins.jsonl"
 
     @property
@@ -76,3 +76,7 @@ class Vault:
     @property
     def roots(self) -> Path:                # 외부 루트 선언 (Mechanism §1 6항)
         return self.ledger / "roots.jsonl"
+
+    @property
+    def provenance(self) -> Path:           # 영수증 출처 원장 (#491)
+        return self.ledger / "provenance.jsonl"

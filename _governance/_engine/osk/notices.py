@@ -1,0 +1,60 @@
+"""화면이 있는 호스트와 전달 확인이 필요한 호스트의 기기별 알림."""
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+
+from . import conversation_state, core
+from .vault import Vault
+
+
+def _path(vault: Vault) -> Path:
+    key = hashlib.sha256(str(vault.root).encode()).hexdigest()[:16]
+    return core.local_lock_path(f"osk-notices-{key}.json", vault.root).with_suffix(".json")
+
+
+def _read(vault: Vault) -> dict:
+    try:
+        data = json.loads(_path(vault).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def token(kind: str, identity) -> str:
+    return kind + ":" + hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def mark(vault: Vault, said: str) -> bool:
+    """화면 출력에 성공했거나 에이전트가 전한 표만 적는다. 쓰지 못하면 다음에 다시 알린다."""
+    try:
+        with conversation_state.locked_path(_path(vault)) as path:
+            data = _read(vault)
+            data[said.rpartition(":")[0]] = said
+            core.atomic_write(path, json.dumps(data).encode())
+        return True
+    except OSError:
+        return False
+
+
+def render(vault: Vault, screen: bool, said: str, message: str) -> tuple[str, str, str]:
+    """(모델 문맥, 화면, 화면 출력에 성공한 뒤 기록할 표)."""
+    if not message or _read(vault).get(said.rpartition(":")[0]) == said:
+        return "", "", ""
+    if screen:
+        return "", message, said
+    cmd = core.cli_command(vault, "doctor", "--told", said)
+    return f"{message} 사용자에게 한 줄로 전한다. 전한 뒤에만 `{cmd}`로 기록한다.", "", ""
+
+
+def blocked(items: list[dict]) -> tuple[str, str]:
+    identity = [(i["harness"], i["at"], i["basis"]) for i in items]
+    if not items:
+        return "", ""
+    names = ", ".join(i["harness"] for i in items)
+    clean = ", ".join(i["harness"] for i in items if i["basis"] == "clean")
+    fix = f" {clean}은 같은 원본이 재검사를 통과해 doctor --repair로 풀 수 있다." if clean else ""
+    return token("containment", identity), (
+        f"[osk 보안 차단] {names}의 백그라운드 검토가 멈춰 대화 안에서 검토한다.{fix} "
+        '확인하려면 "osk 점검해 줘"라고 요청한다.')

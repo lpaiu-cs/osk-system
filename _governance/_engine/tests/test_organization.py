@@ -149,12 +149,12 @@ class OrganizationTests(unittest.TestCase):
             before = organization.plan(VAULT, 'W1')
             from osk import growth, growth_ledger, growth_plan, growth_reviews, worker_process
             packet = {'osk_reviews':{'manifest':'fixture','domain':[],'scope':[],
-                      'organization':[{'key':job['key'],'scope':'W1','outcome':'deferred',
+                      'organization':[{'key':job['key'],'outcome':'deferred',
                       'reason':'Forged later selection','checked':[{'unit':before['review_units'][0]['unit'],'reason':'not in manifest'}]}]}}
             # A unit outside the manifest is dropped and named; the entry itself still applies.
             out = growth_reviews._validate_packet(packet,{'manifest':'fixture','candidates':[],
                                           'scope_jobs':[],'organization_jobs':[job]})
-            assert out['organization'][0]['checked'] == [] and out['notes'], out
+            assert out['organization'][0]['checked'] == [] and any('outside this manifest' in n for n in out['notes']), out
             for malformed in ([], {}, None):
                 packet['osk_reviews']['organization'][0]['checked'][0]['unit'] = malformed
                 out = growth_reviews._validate_packet(packet,{'manifest':'fixture','candidates':[],
@@ -374,6 +374,135 @@ class OrganizationTests(unittest.TestCase):
                              creationflags=0x08000000 if os.name=="nt" else 0)
             self.assertEqual(r.returncode,0,r.stdout+r.stderr)
 
+    def test_missing_round_does_not_hide_a_valid_observation_source(self):
+        self.case(r"""
+            from osk import provenance_query, raw
+            rec = raw.append_rounds(VAULT, "repo/obs", "claude-12345678" + "0" * 24, [("q", "a")],
+                                    cited={"harness": "claude", "conversation": "obs", "turn": "turn-1",
+                                           "turn_date": "2026-12-12", "user_by": "engine",
+                                           "user_sha256": core.sha256_bytes(b"q")})
+            first = raw.coordinate(VAULT, rec["path"], 1)
+            missing = raw.coordinate(VAULT, rec["path"], 3)
+            def line(coord):
+                return f"- 2026-12-12 · `{coord}` — same observation"
+
+            # A plain write leaves no distillation ledger or journal to supply the source.
+            saved = node("Observed", "Claim.\n\n# 관측\n\n" + line(first))
+            initial, = provenance_query.node_sources(VAULT, saved["id"])["sources"]
+            assert initial["status"] == "active" and initial["ref"] == rec["round_refs"][0], initial
+            assert initial["origin"] == ["observation"] and initial["coordinate"] == first, initial
+
+            both = line(first) + "\n" + line(missing)
+            edit = write.update_node(VAULT, "Observed", old_text=line(first), new_text=both)
+            assert edit["ok"], edit
+            body = contract.parse(VAULT.root / saved["path"]).body
+            sources = provenance_query.node_sources(VAULT, saved["id"])["sources"]
+            assert initial in sources, (body, sources)
+            assert len(sources) == 2 and any(s["ref"] == missing and s["status"] == "unresolved"
+                                             and s["origin"] == ["observation"] for s in sources), sources
+            assert both in body, body
+            assert [i["ref"] for i in edit["reference_review"]["items"]] == [missing], edit
+        """)
+
+    def test_unresolved_observations_report_validation_impact_and_recover(self):
+        self.case("""
+            import tempfile
+            from osk import doctor, harness, health_check, raw, roots
+            validate.auto_activate(VAULT)
+            assert validate.validator_active(VAULT, "evidence-section")
+            assert validate.run(VAULT, [])["verdict"] == "PASS"
+
+            def line(coord, note="sample"):
+                return f"- 2026-12-12 · `{coord}` — {note}"
+
+            refs = ["results/example.csv", "org/project@abcdef1:src/example.py",
+                    "/Users/example/demo.txt", "deadbeef#5", "deadbeef#6"]
+            body = "Sample claim" + chr(10)*2 + "# 관측" + chr(10)*2
+            result = node("Example", body + chr(10).join(map(line, refs)))
+            review = result["reference_review"]
+            assert result["ok"] and review["status"] == "pending"
+            # Neither round resolves. Each must retain its own coordinate and validation failure.
+            assert review["validation"] == {"rule": "evidence-section", "active": True,
+                                             "new": 5, "existing": 0, "fail_count": 5}, review
+            assert {r["ref"] for r in review["items"]} == set(refs), review
+            assert "전체 검증" in review["instruction"] and "FAIL" in review["instruction"]
+            assert all(r["problem"] and "hint" not in r for r in review["items"])
+            assert all(s in review["instruction"] for s in ("별칭", "URL", "owner/repo@sha:path", "cite_round"))
+            report = validate.run(VAULT, [])
+            assert report["verdict"] == "FAIL" and report["fail_counts"] == {"근거 절": 5}
+            assert doctor._repair_counts(VAULT) == {"mechanical": 0, "unsourced": 5}
+            assert doctor.vault(VAULT, [])[1] == 1
+            agent, user, _ = health_check.session_notice(VAULT)
+            screen = harness.get("codex").hook_output("start", agent, user)["systemMessage"]
+            assert "지난 저장소 점검" in screen and health_check.surface(VAULT)["measured"] in screen
+            assert "근거 절 5건" in screen and "KST" in screen, screen
+            assert "계속" in screen and "doctor --vault" in screen
+            assert not any(x in screen for x in ["Example", "example.csv", "deadbeef", "demo.txt", "sample"])
+
+            # Reusing a coordinate in a different observation adds a failure even though the path is old.
+            edit = write.update_node(VAULT, "Example", summary="Updated summary")
+            existing = edit["reference_review"]["validation"]
+            assert edit["ok"] and existing["new"] == 0 and existing["existing"] == 5, edit
+            path = VAULT.root / result["path"]
+            def replace(text):
+                return write.update_node(VAULT, "Example", body=text, expect_hash=core.sha256_file(path))
+            more = replace(contract.parse(path).body.rstrip() + chr(10) + line(refs[0], "different observation"))
+            impact = more["reference_review"]["validation"]
+            assert impact == dict(existing, new=1, fail_count=6), impact
+            assert sum(r["new"] for r in more["reference_review"]["items"]) == 1
+            assert validate.run(VAULT, [])["fail_counts"] == {"근거 절": 6}
+            record = raw.append_rounds(VAULT, "repo/example", "claude-example" + "5" * 24, [("q", "a")])
+            coord = raw.coordinate(VAULT, record["path"], 1)
+            with tempfile.TemporaryDirectory(dir=VAULT.root.parent) as project:
+                local = Path(project) / refs[0]
+                local.parent.mkdir()
+                local.write_text("example", encoding="utf-8")
+                roots.declare(VAULT, "project", "External project")
+                roots.mount(VAULT, "project", project)
+                good = ["project:" + refs[0], coord, "https://example.org/source"]
+                fixed = replace(body + chr(10).join(map(line, good)))
+                assert fixed["ok"] and "reference_review" not in fixed, fixed
+                assert validate.run(VAULT, [])["verdict"] == "PASS"
+                doctor.vault(VAULT, [])
+                assert health_check.session_notice(VAULT) == ("", "", None)
+        """)
+
+    def test_inactive_observation_rule_and_unrelated_links_do_not_claim_failures(self):
+        self.case("""
+            from osk import roots
+            assert not validate.validator_active(VAULT, "evidence-section")
+            roots.declare(VAULT, "unbound", "not connected on this machine")
+            body = chr(10).join(["Claim [[missing link]]", "", "# 관측", "",
+                                "- 2026-12-12 · `unbound:file.txt` — on another device",
+                                "- 2026-12-12 · `missing/file.txt` — unavailable"])
+            review = node("Inactive", body)["reference_review"]
+            assert review["validation"] == {"rule": "evidence-section", "active": False,
+                                             "new": 1, "existing": 0, "fail_count": 0}, review
+            assert "보고만" in review["instruction"] and "FAIL" not in review["instruction"]
+            report = validate.run(VAULT, [])
+            assert report["verdict"] == "PASS", report
+            assert "validation" not in node("LinkOnly", "Claim [[missing link]]")["reference_review"]
+        """)
+
+    def test_unreadable_validation_state_cannot_turn_a_saved_edit_into_a_failure(self):
+        self.case("""
+            import mcp_server as m
+            m.search("Example")
+            body = chr(10).join(["Claim", "", "# 관측", "", "- 2026-12-12 · `a/b.csv` — sample"])
+            result = m.create_node("Example", "first", body, "gpt-6-astra", space="00_Scope/W1")
+            assert result["ok"], result
+            VAULT.validators.parent.mkdir(exist_ok=True, parents=True)
+            bad_row = json.dumps({"kind": "activate", "rule": "evidence-section", "rid": []})
+            for index, data in enumerate([bad_row, "{"]):
+                VAULT.validators.write_text(data, encoding="utf-8")
+                summary = f"edit {index}"
+                result = m.update_node("Example", summary=summary)
+                assert result["ok"] and contract.parse(VAULT.root / result["path"]).meta["summary"] == summary, result
+                review = result["reference_review"]
+                assert review["validation"]["active"] is None and review["validation"]["fail_count"] is None
+                assert "확인할 수 없다" in review["instruction"], review
+        """)
+
     def test_reference_roles_survive_restart_and_only_individual_links_can_be_retained(self):
         self.case("""
             a=node("A", "A fact with [[future question]]", {"derived-from":"missing source"})
@@ -396,7 +525,7 @@ class OrganizationTests(unittest.TestCase):
 
     def test_source_navigation_and_raw_round_are_not_knowledge_nodes(self):
         self.case("""
-            rp=VAULT.root/"00_Scope/W1/_raw/evidence.md"; rp.parent.mkdir(parents=True,exist_ok=True)
+            rp=VAULT.root/"_cited/.records/evidence.txt"; rp.parent.mkdir(parents=True,exist_ok=True)   # 옛 자리의 표기도 루트의 기록이다
             rp.write_text("## 1"+chr(10)+"User evidence",encoding="utf-8")
             from unittest import mock
             with mock.patch.object(node_checks, "check_edges", return_value=[]):   # written before v5.4
@@ -627,10 +756,10 @@ class OrganizationTests(unittest.TestCase):
             rejected(lambda: organization.review(VAULT, job["key"],"W1","complete","No content retained",after=organization.snapshot(VAULT, "W1")["snapshot"]))
             p=nodefile.live_locate(VAULT, a["id"],graph.Index(VAULT))
             write.update_node(VAULT, "A",body="Restored knowledge",expect_hash=core.sha256_file(p))
-            rp=VAULT.root/"00_Scope/W1/_raw/evidence.md"; rp.parent.mkdir(parents=True,exist_ok=True)
+            rp=VAULT.root/"_cited/.records/evidence.txt"; rp.parent.mkdir(parents=True,exist_ok=True)   # 옛 자리의 표기도 루트의 기록이다
             rp.write_text("## 1"+chr(10)+"Observed",encoding="utf-8")
             for anchor in ("999","not-a-round"):
-                section=chr(10)*2+"## 근거"+chr(10)*2+"- 2026-10-31 · `evidence#"+anchor+"` · 지지 — observed"
+                section=chr(10)*2+"# 관측"+chr(10)*2+"- 2026-10-31 · `evidence#"+anchor+"` — observed"
                 result=write.update_node(VAULT, "A",old_text="Restored knowledge",new_text="Restored knowledge"+section)
                 assert any(i["issue"]=="evidence_unresolved" for i in result["reference_review"]["items"]),result
                 rejected(lambda: organization.review(VAULT, job["key"],"W1","complete","Invalid evidence coordinate",after=organization.snapshot(VAULT, "W1")["snapshot"]))
@@ -768,6 +897,108 @@ class OrganizationTests(unittest.TestCase):
                 assert ord_res["ok"] and "hub_summary_note" not in ord_res, ord_res
             assert organization.plan(VAULT, "W1")["status"] == "complete"
             assert "상투어 대신" in organization.guidance() and "상투어 대신" in organization.HOOK_GUIDANCE
+        """)
+
+    def test_step5_obs_normalize_soft_signals_and_organization_linkage(self):
+        self.case("""
+            from osk import evidence, raw
+            # Create a cited record with 16 rounds across two turn dates.
+            rec = raw.append_rounds(
+                VAULT, "repo/step5", "claude-55555555" + "0" * 24,
+                [(f"q{i}", f"a{i}") for i in range(1, 17)],
+            )
+            p_rec = VAULT.root / rec["path"]
+            c_short = raw.coordinate(VAULT, rec["path"], 1).split("#")[0]
+
+            # 1) Write-time deterministic normalization: sort/dedup/range, exact dedup, same-(day,rec,text) merge,
+            #    while NEVER merging lines with different text.
+            raw_obs = (
+                "정규화 테스트 주장.\\n\\n# 관측\\n\\n"
+                f"- 2026-11-10 · `{c_short}#5,2-3,4,2,8` — 같은 결론\\n"
+                f"- 2026-11-10 · `{c_short}#1` — 같은 결론\\n"
+                f"- 2026-11-10 · `{c_short}#9` — 다른 결론 A\\n"
+                f"- 2026-11-10 · `{c_short}#10` — 다른 결론 B\\n"
+                f"- 2026-11-10 · `{c_short}#13` — 패턴 'a  b'\\n"
+                f"- 2026-11-10 · `{c_short}#14` — 패턴 'a b'\\n"
+                f"- 2026-11-10 · `{c_short}#15` — 패턴 'a\\tb'\\n"
+                "- 2026-11-10 · `https://example.com/spec` — 외부 스펙\\n"
+                "- 2026-11-10 · `https://example.com/spec` — 외부 스펙\\n"
+                "- 2026-11-10 · `https://example.com/ws` — 공백  두칸\\n"
+                "- 2026-11-10 · `https://example.com/ws` — 공백 두칸\\n"
+            )
+            r = write.create_node(VAULT, "NormNode", "norm", raw_obs, "gpt-6-astra", space="00_Scope/W1")
+            assert r["ok"] and r.get("observation_normalized"), r
+            np = VAULT.root / r["path"]
+            saved = contract.parse(np).body
+            assert f"- 2026-11-10 · `{c_short}#1–5,8` — 같은 결론" in saved, saved
+            assert f"- 2026-11-10 · `{c_short}#9` — 다른 결론 A" in saved, saved
+            assert f"- 2026-11-10 · `{c_short}#10` — 다른 결론 B" in saved, saved
+            # Internal spaces/tabs distinguish observation texts and must NEVER be collapsed into one line.
+            assert f"- 2026-11-10 · `{c_short}#13` — 패턴 'a  b'" in saved, saved
+            assert f"- 2026-11-10 · `{c_short}#14` — 패턴 'a b'" in saved, saved
+            assert f"- 2026-11-10 · `{c_short}#15` — 패턴 'a\\tb'" in saved, saved
+            assert saved.count("https://example.com/spec") == 1, saved
+            assert saved.count("https://example.com/ws") == 2, saved
+            # Adjacent rounds with DIFFERENT text (#9 and #10) emit non-blocking obs_unmerged signal.
+            assert "observation_advice" in r and "obs_unmerged" in r["observation_advice"]["signals"], r
+            assert r["observation_advice"]["unmerged_pairs"] >= 1, r["observation_advice"]
+            # Unrelated prose-only edit leaves an existing observation section untouched (even if legacy 3-col).
+            leg = f"- 2026-11-10 · `{c_short}#12` · 지지 — 구형 3칸"
+            np.write_bytes(np.read_bytes() + (leg + "\\n" + leg + "\\n").encode("utf-8"))
+            u_prose = write.update_node(VAULT, "NormNode", old_text="정규화 테스트 주장.", new_text="정규화 주장 개정.")
+            assert u_prose["ok"] and "observation_normalized" not in u_prose, u_prose
+            assert contract.parse(np).body.count(leg) == 2
+            # Anchor edit appending a same-(day, record, text) line merges into the existing 2-col line.
+            u_merge = write.update_node(
+                VAULT, "NormNode",
+                old_text=f"- 2026-11-10 · `{c_short}#1–5,8` — 같은 결론",
+                new_text=f"- 2026-11-10 · `{c_short}#1–5,8` — 같은 결론\\n- 2026-11-10 · `{c_short}#6-7` — 같은 결론",
+            )
+            assert u_merge["ok"] and u_merge.get("observation_normalized"), u_merge
+            assert f"- 2026-11-10 · `{c_short}#1–8` — 같은 결론" in contract.parse(np).body
+
+            # 2) obs_dense (>=12 lines, short body < 12k): non-blocking write + triggers organization review_units.
+            dense_lines = "\\n".join(
+                f"- 2026-11-10 · `{c_short}#{i}` — 독립 관측 {i}" for i in range(1, 14)
+            )
+            r_dense = write.create_node(
+                VAULT, "DenseNode", "dense", f"짧은 주장.\\n\\n# 관측\\n\\n{dense_lines}\\n",
+                "gpt-6-astra", space="00_Scope/W1",
+            )
+            assert r_dense["ok"] and "obs_dense" in r_dense["observation_advice"]["signals"], r_dense
+            assert "organization_advice" not in r_dense  # <12k chars, not caught by size_feedback alone
+
+            # 3) umbrella_bloat (main_prose >= 10,000 chars and obs >= 6 lines, total < 12,000 chars):
+            #    triggers umbrella_bloat and organization review_units; 5 obs lines does not.
+            prose_10k = "가나다라마바사아자차 " * 920  # ~10,120 chars
+            five_obs = "\\n".join(f"- 2026-11-10 · `{c_short}#{i}` — 관측 {i}" for i in (1, 3, 5, 7, 9))
+            six_obs = five_obs + f"\\n- 2026-11-10 · `{c_short}#11` — 관측 11"
+            r_u5 = write.create_node(
+                VAULT, "Umbrella5", "u5", f"{prose_10k}\\n\\n# 관측\\n\\n{five_obs}\\n",
+                "gpt-6-astra", space="00_Scope/W1",
+            )
+            assert r_u5["ok"] and "observation_advice" not in r_u5, r_u5
+            r_u6 = write.create_node(
+                VAULT, "Umbrella6", "u6", f"{prose_10k}\\n\\n# 관측\\n\\n{six_obs}\\n",
+                "gpt-6-astra", space="00_Scope/W1",
+            )
+            assert r_u6["ok"] and "umbrella_bloat" in r_u6["observation_advice"]["signals"], r_u6
+            assert "organization_advice" not in r_u6  # total <12k, caught specifically by umbrella_bloat
+
+            # 4) Organization linkage: snapshot, plan review_units, hook_readout.observation_nodes, guidance.
+            snap = organization.snapshot(VAULT, "W1")
+            by_name = {n["name"]: n for n in snap["nodes"]}
+            assert "obs_dense" in by_name["DenseNode"]["observation_advice"]["signals"]
+            assert "umbrella_bloat" in by_name["Umbrella6"]["observation_advice"]["signals"]
+            assert "observation_advice" not in by_name["Umbrella5"]
+            job = organization.plan(VAULT, "W1")
+            unit_names = {u["name"] for u in job["review_units"]}
+            assert "Umbrella6" in unit_names or "DenseNode" in unit_names, job["review_units"]
+            assert "Umbrella5" not in unit_names
+            hr = organization.hook_readout(job)
+            obs_names = {n["name"] for n in hr.get("observation_nodes", [])}
+            assert {"NormNode", "DenseNode", "Umbrella6"} <= obs_names, hr
+            assert "observation_advice" in organization.guidance()
         """)
 
 

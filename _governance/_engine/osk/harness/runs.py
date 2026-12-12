@@ -21,12 +21,14 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import time
 
 from .. import core
 from .._portalock import lock_exclusive, unlock
 from ..vault import Vault
+from ..native_cli import SEMVER
 
 STATE = "osk-hook-runs.json"
 # 비Git vault의 대체 자리는 이름의 stem으로 갈리므로(core.local_lock_path) 세 이름의 stem이 달라야 한다.
@@ -84,6 +86,29 @@ def _update(vault: Vault, change, name: str = STATE, keys: tuple[str, ...] = ("r
     return True
 
 
+def _evidence_name(vault: Vault) -> str:
+    # 같은 git 디렉터리를 공유하는 작업 트리도 설치와 대화는 따로다.
+    key = core.sha256_bytes(str(vault.root).encode())[7:23]
+    return f"osk-hook-evidence-{key}.json"
+
+
+def evidence(vault: Vault, host: str) -> dict:
+    record = _load(vault, _evidence_name(vault), ("hosts",))["hosts"].get(host)
+    return record if isinstance(record, dict) else {}
+
+
+def amend(vault: Vault, host: str, change) -> bool:
+    def edit(data):
+        hosts = data["hosts"]
+        if not isinstance(hosts.get(host), dict):
+            hosts[host] = {}
+        change(hosts[host])
+    try:
+        return _update(vault, edit, _evidence_name(vault), ("hosts",))
+    except (OSError, ValueError, TypeError):
+        return False  # 실행 증거를 못 적으면 활성화 확인이 대기로 남는다.
+
+
 def first_call(vault: Vault, host: str | None, event: str, env: dict) -> bool:
     """이 사건의 첫 호출인가. 같은 호스트·사건·입력(전사 크기 포함)이 창 안에 이미
     왔으면 거짓이다 — 두 자리에 등록된 훅의 두 번째 호출이다. 그때는 그 사실을 남겨
@@ -122,7 +147,17 @@ def first_call(vault: Vault, host: str | None, event: str, env: dict) -> bool:
     return first[0]
 
 
+def latest_version(ran: dict) -> str | None:
+    """한 호스트의 사건별 기록에서 판본이 남은 가장 최근 실행을 찾는다."""
+    records = [r for r in ran.values() if isinstance(r, dict) and isinstance(r.get("at"), (int, float))
+               and isinstance(r.get("version"), str) and r["version"]]
+    return max(records, key=lambda r: r["at"])["version"] if records else None
+
+
 def _runtime_version(host: str | None) -> str | None:
+    if host == "codex":
+        raw = (os.environ.get("CODEX_VERSION") or "").strip()
+        return raw if re.fullmatch(SEMVER, raw) else None
     if host != "antigravity":
         return None
     raw = (os.environ.get("ANTIGRAVITY_LS_VERSION") or "").strip()

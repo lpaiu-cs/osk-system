@@ -31,7 +31,8 @@ def _units(node) -> list[dict]:
     """Stable paragraph-bounded excerpts; appending does not invalidate earlier pages."""
     # 구간은 긴 노드(organization_advice가 붙는 노드)에서만 만든다. 짧은 본문이 맞는지는 보존할 때의
     # 판단과 재검토가 맡는다 — 모든 본문을 다시 읽게 하면 쓰기마다 대상이 다시 생겨 끝나지 않았다.
-    if not node_checks.size_feedback(node.path, node.body):
+    if not (node_checks.size_feedback(node.path, node.body)
+            or node_checks.needs_observation_review(node.path, node.body)):
         return []
     body, result, start, occurrences = node.body, [], 0, {}
     breaks = [m.end() for m in re.finditer(r"\n\n+|\n(?=#{1,6} )", body)]
@@ -178,7 +179,7 @@ def snapshot(vault: Vault, scope: str, idx=None) -> dict:
         nodes.append({"id": node.id, "name": name, "path": core.posix_rel(path, vault.root),
                       "hash": digest, "summary": str(node.meta.get("summary", "")),
                       "hub": placement.is_hub(path), "has_body": bool(prose.norm_body(node.body)),
-                      "body_chars": len(node.body), **node_checks.size_feedback(path, node.body)})
+                      "body_chars": len(node.body), **node_checks.size_feedback(path, node.body), **node_checks.observation_signals(vault, path, node.body, records)})
         references.extend(topology.reference_review(vault, node, idx, records=records))
     links = {}
     for p, node in parsed.items():
@@ -615,8 +616,8 @@ def readout(jobs: list[dict]) -> list[dict]:
     return result
 
 
-def guidance() -> str:
-    """The whole rule text — growth prompts and `plan` carry it; hooks carry `HOOK_GUIDANCE`."""
+def guidance(*, cli: bool = True) -> str:
+    """The whole rule text — growth prompts (`cli=False`) and `plan` (`cli=True`) carry it; hooks carry `HOOK_GUIDANCE`."""
     return ("저장 완료와 참조·조직 완료는 다르다. 아래 선택된 군집의 요약·크기·참조 목록을 먼저 보고 "
             "이번 작업의 판정 대상은 review_units의 최대 3개 구간(각 4000자 이하)이다. read_node(name=id, view=view)로 읽는다. "
             "반환된 view_hash가 그 구간의 expect_view_hash와 다르면 새 plan에서 범위를 확인한 뒤 읽는다"
@@ -630,10 +631,12 @@ def guidance() -> str:
             "수를 보인다. 분화 시에는 현재 구조 유지·기존 입구 통합·분화 중 본문에 맞는 선택을 하며 "
             "수량만으로 분화하지 않는다. "
             "organization_advice가 있으면 실행 일지 누적과 허브의 본문 중복을 점검한다. "
+            "observation_advice(obs_dense·obs_unmerged·umbrella_bloat)가 있으면 출처 원장이 전체 이력을 "
+            "보존하므로 핵심 관측만 복수 좌표로 압축하고, 비대한 우산 노드는 독립 주제로 분할한다. "
             "허브는 현재 탐색 지도이며 단계별 보고서가 아니다. 결론·적용 조건·출처를 유지하고 "
             "기존 결론을 고치되 매번 진행 기록을 덧붙이지 않는다. 레포의 실행 상세는 레포 문서를 인용한다. "
             "예산 안에 판단하지 못한 내용은 삭제하거나 완료라 하지 말고, 다음 노드 ID·절·질문을 deferred에 남긴다. "
-            "같은 최상위 군집 내부의 비고정 배치는 수행하고 변경을 보고한다. pin·보호영역·최상위 경계는 유지한다. "
+            "같은 최상위 군집 내부의 배치는 수행하고 변경을 보고한다. 보호영역·최상위 경계는 유지한다. "
             "오래 쓸 결론은 노드, 전사·레포 문서는 원료다. 원료 Markdown을 지식 노드나 허브로 승격하지 말라. "
             "외부 레포 문서는 확인한 URL로, vault 원료는 루트 기준 경로와 정확한 라운드로 인용한다. "
             "미해석 PE는 실제 근거로 수리하고, 탐색 질문 Link는 개별 사유로 유지할 수 있다. "
@@ -642,23 +645,26 @@ def guidance() -> str:
             "하위 노드들이 다루는 구체적 주제어를 적는다. "
             "중단 시 같은 ID의 현재 위치부터 확인해 남은 작업을 이어라. "
             "missing_ids가 실린 작업은 완료를 받지 않는다 — 판정한 구간은 deferred로 낸다. "
-            "완료 전에 organization plan --scope <scope> --preview로 최신 snapshot을 읽고, "
-            "검토한 각 구간의 주장·적용 조건·분화 또는 유지 이유를 checked=[{unit,reason}]에 남긴다. "
+            + ("완료 전에 organization plan --scope <scope> --preview로 최신 snapshot을 읽고, " if cli else "")
+            + "검토한 각 구간의 주장·적용 조건·분화 또는 유지 이유를 checked=[{unit,reason}]에 남긴다. "
             "checked는 선택한 구간의 현행 본문에 결속된다. 계획 뒤 고치거나 만든 노드의 구간은 review 때 "
             "넘김으로 기록돼 12시간 동안 계획에 오지 않는다(coverage.handoff) — 자기 정정은 다른 검토자가 본다. "
             "coverage.remaining이 이번 checked 수보다 크면 전체 완료가 아니므로 deferred로 부분 진척을 저장한다. "
-            "처음 선택한 key와 최신 after=snapshot, scope, outcome=complete|deferred, reason, checked, "
-            "intentional=[{id,relation:Link,ref,reason}]를 organization review의 JSON stdin으로 낸다. "
-            "정돈이 불필요하면 현재 구조가 맞는 이유를 기록하고, 미완료면 deferred로 남긴다.")
+            "유지할 탐색 질문 Link는 intentional=[{id,relation:Link,ref,reason}]에 남긴다. "
+            + ("처음 선택한 key와 최신 after=snapshot, scope, outcome=complete|deferred, reason, checked, "
+               "intentional을 organization review의 JSON stdin으로 낸다. "
+               if cli else "")
+            + "정돈이 불필요하면 현재 구조가 맞는 이유를 기록하고, 미완료면 deferred로 남긴다.")
 
 
 def prompt(vault: Vault, jobs: list[dict], *, inventory: bool = True) -> str:
     if not jobs:
         return ""
-    command = core.cli_command(vault, "organization")
-    return ("\n[osk 참조·조직 검토]\n" + guidance() + "\n"
-            + "실행 명령 접두부: " + command + "\n"
-            + (json.dumps(readout(jobs), ensure_ascii=False) if inventory else "목록은 아래 organization_jobs에 있다.\n"))
+    head = "\n[osk 참조·조직 검토]\n" + guidance(cli=inventory) + "\n"
+    if inventory:
+        return (head + "실행 명령 접두부: " + core.cli_command(vault, "organization") + "\n"
+                + json.dumps(readout(jobs), ensure_ascii=False))
+    return head + "목록은 아래 organization_jobs에 있다.\n"
 
 
 # 훅에 싣는 몫 — 착수와 완료의 조건, 판정이 결속되는 값. 나머지 규칙과 군집·노드 목록은
@@ -670,7 +676,7 @@ HOOK_GUIDANCE = (
     "바뀐 것이니 새 plan으로 범위를 다시 확인한 뒤 읽는다. "
     "previous_deferral.snapshot_changed가 참이면 이전 판단을 이어받지 말고 "
     "현행을 확인한다. 틀린 곳은 그 자리에서 고치되 정정 전후의 판단과 출처를 보존하고, 고친 구간은 다음 "
-    "검토로 넘긴다. 판단하지 못한 내용은 지우거나 완료라 하지 않는다. pin·보호영역·최상위 경계를 유지하고 "
+    "검토로 넘긴다. 판단하지 못한 내용은 지우거나 완료라 하지 않는다. 보호영역·최상위 경계를 유지하고 "
     "원료를 노드·허브로 승격하지 않는다. 허브의 분화(시행령 §3 7항)는 이 검토가 맡는다 — hub_tree가 그 "
     "scope의 허브와 허브마다 직속 노드 수를 보인다. 분화 시에는 현재 구조 유지·기존 입구 통합·분화 중 본문에 "
     "맞는 선택을 하며 수량만으로 분화하지 않는다. 허브를 만들거나 고칠 때 summary에는 상투어 대신 하위 주제어를 적는다. 제출 전에 접두부 + `plan --scope <scope> --preview`로 최신 "
@@ -696,9 +702,13 @@ def hook_readout(job: dict) -> dict:
     if prior:
         out["previous_deferral"] = {k: prior[k] for k in ("snapshot_changed", "at", "reason") if k in prior}
     broken = [c for c in job.get("clusters", []) if c.get("missing_links") or c.get("branch_bypass")]
+    obs_nodes = [{"id": n["id"], "name": n["name"],
+                  "signals": n["observation_advice"]["signals"],
+                  "obs_lines": n["observation_advice"]["obs_lines"]}
+                 for n in job.get("nodes", []) if "observation_advice" in n]
     for name, items in (("issues", job.get("issues")), ("references", job.get("references")),
                         ("pending_moves", job.get("pending_moves")), ("missing_ids", job.get("missing_ids")),
-                        ("clusters", broken)):
+                        ("clusters", broken), ("observation_nodes", obs_nodes)):
         if items:
             out[name] = items[:_LIST_CAP]
             if len(items) > _LIST_CAP:

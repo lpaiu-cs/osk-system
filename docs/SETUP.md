@@ -21,7 +21,7 @@ _governance/
     tests/             회귀 수트
     scripts/           설치 도구(setup.py), 발행 매니페스트, launchd/systemd 예시
 00_Scope/ 00_Domain/ 00_Person/   지식 공간
-00_Scope/Workbench/_ledger/     대장 — 승인·pin·세션 라우팅·갱신 저널 (append-only)
+00_Scope/Workbench/_ledger/     대장 — 승인·세션 라우팅·갱신 저널 (append-only)
 ```
 
 ## 준비
@@ -174,6 +174,17 @@ vault 밖에서 쓰는 파일은 아래뿐이다(Mechanism §1-2 8항). 설정 �
 | macOS | 〃 | `~/Library/LaunchAgents/com.osk-system.{growth,sync}.<해시>.plist` | `launchctl bootstrap` |
 | Linux | 〃 | `~/.config/systemd/user/osk-growth-<해시>.{service,timer}`·`osk-sync-<해시>.service` | `systemctl --user enable --now` |
 
+- 기기가 꺼져 예정 시각을 넘기면 Windows는 작업 스케줄러의 `StartWhenAvailable`,
+  Linux는 systemd 타이머의 `Persistent=true`로 다음 기회에 한 번 실행한다.
+  macOS는 매일 정해진 시각(`StartCalendarInterval`)과 로그인할 때(`RunAtLoad`)에
+  `growth run --daily --due HH:MM`으로 확인한다. 시각은 기기의 현지 시각이다.
+- Mac에서는 마지막 예정 시각이 등록·교체(plist 수정 시각)보다 앞서거나, 그 예정 시각
+  이후 끝난 정기 실행이 `.osk/growth/days.jsonl`에 있으면 `not_due`로 끝난다.
+  일괄 실행(`--backlog`)은 세지 않는다. 며칠을 놓쳐도 한 번만 돌고 하루 한도는 그대로다.
+  [기존 Mac의 예약 갱신](UPGRADING.ko.md#macos-정기-실행).
+- 같은 기기에서 같은 vault의 정기 실행이 이미 돌고 있으면 다음 호출은 `busy`로 끝난다.
+  수동 `--daily`도 같은 하루 예산을 쓰므로 겹쳐 돌지 않는다. `--due`가 없으면 예정 시각
+  판정만 건너뛴다.
 - 이 vault의 등록인지는 명령이 이 vault의 `growth_run.py`·`sync_daemon.py`를 부르는지로
   가린다. 옛 안내서의 이름(`osk-domain-growth`·`osk-sync-daemon`, 예시의
   `com.example.ltm-vault-daemon`·`ltm-vault-daemon`)으로 손수 만든 등록도 명령이 이 vault
@@ -262,16 +273,21 @@ scope나 Person 아래에 두지 않는다(헌법 4조 3항). 구판이 scope �
 보호영역 권위와 pin은 **표면에 영구히 노출하지 않는다**(Mechanism §6-2 2항).
 지정·해제·승인·반려의 발의는 사용자 전속이므로 아래 CLI에만 있다.
 
+**도구만 사용**하려면 `.mcp.json.example`의 `<REPO>`를 바꿔 연결한다.
+**자동 포착까지 확인**하려면 해당 앱의 MCP 등록에 `--harness`와 앱 이름을 넣고 훅 세 개도 등록한다.
+새 대화 첫 입력으로 **osk 활성화 확인**을 보내고, 답변이 끝난 뒤 아래 [연결 점검](#연결-점검-doctor)을 따른다.
+
 Claude Code에 user scope로 등록:
 
 ```bash
-claude mcp add --scope user osk-system -- <REPO>/.venv/bin/python <REPO>/_governance/_engine/mcp_server.py
+claude mcp add --scope user osk-system -- <REPO>/.venv/bin/python <REPO>/_governance/_engine/mcp_server.py --harness claude
 ```
 
 JSON 설정 파일을 직접 쓰는 클라이언트(Antigravity의
-`~/.gemini/config/mcp_config.json` 등)는 `.mcp.json.example`을 그대로 베끼고
-`<REPO>`만 바꾼다. Codex는 TOML(`~/.codex/config.toml`)을 읽으므로 JSON을 베끼지
-않고 `codex mcp add osk-system -- <REPO>/.venv/bin/python <REPO>/_governance/_engine/mcp_server.py`로
+`~/.gemini/config/mcp_config.json` 등)는 `.mcp.json.example`에서
+`<REPO>`를 바꾼다. 자동 포착을 확인하려면 `"--tools-only"`도
+`"--harness", "antigravity"` 또는 `"--harness", "kiro"`로 바꾼다. Codex는 TOML(`~/.codex/config.toml`)을 읽으므로 JSON을 베끼지
+않고 `codex mcp add osk-system -- <REPO>/.venv/bin/python <REPO>/_governance/_engine/mcp_server.py --harness codex`로
 등록한다. 전송은 stdio다.
 
 Windows에서는 두 경로의 실행 파일 부분이 `.venv\Scripts\python.exe`가 되고,
@@ -301,23 +317,23 @@ sh osk-cli.sh --help       # vault 루트의 런처 — 같은 것(Windows: .\os
 | `check` | 권한 사전 검사 |
 | `rename` | 노드 개명 — 같은 군집 안에서 제목·파일명을 바꾸고 들어오는 링크를 자동 갱신 |
 | `validators` | 검증기 활성화 현황. 기록이 없는 규칙은 위반이 0이면 엔진이 켜고(하루 한 번 잰다), 해제·재활성화는 **사용자 전속**이다 (시행령 §11 3항 · Mechanism §6-1) |
-| `raw migrate` | `_raw/` 구 Markdown 기록의 숨김 `.txt` 이관 계획; `--apply`로 적용 |
 | `integration capture` / `integration status` / `integration prompt` / `integration review` | 실제 대화별 포착·통합 대기·검토 결과 |
 | `integration list` / `integration catchup` | 알려진 대화의 통합 대기 목록·종료 꼬리 따라잡기 |
 | `integration reopen` | 저장·인용 라운드를 정정한 쪽이 그 라운드를 읽은 검토를 다시 연다(`--ref` 반복, `--reason`) |
 | `growth plan` / `growth prompt` / `growth run` / `growth review` / `growth checkpoint` | Scope 비교 후보·미리보기·한정 실행·Domain 검토 결과·개별 작업 즉시 기록 |
 | `growth status` | 현재 대기량과 기간별 성장 근거를 구분하는 읽기 전용 보고서 — [분모·판독 한계](growth-status.md) |
+| `fork unseal` | 원본을 확인할 수 없는 과거 차단을 직접 검토한 사용자가 대화형 터미널에서만 해제한다. `--harness <이름>` 필수 |
 | `fork doctor` | 구독 fork 준비 점검 — 시작/입력 훅과 같은 판정과 근거, 상태·설정을 쓰지 않는다 (아래) |
 | `doctor` | 이 기기의 하네스 연결과 vault 이행 점검 — MCP·훅 등록, 훅 실행 기록, 문맥 전달, 판본, fork 판정, 남은 일괄 이행. 읽기만 한다 (아래). `--vault`는 vault 내용 점검 — 남은 이행, 기록 충돌, 검증기 위반, 허브 요약 점검, 로컬 의미 색인 상태(`의미 색인`), 대장 크기(`대장 크기`), 정기 검토의 잔재(재검토 후보·포착 막힘·scope 복구·정돈·보호영역 대기), 대화 검토 적체(예상 토큰과 `growth run --daily --backlog`). `--migrate`는 남은 이행을 옮긴다 — 첫 실행은 계획과 종료코드 2, 1시간 안의 확인된 같은 실행이 적용하고 이행 기록을 `_ledger/migration/`에 남긴다. `--repair`는 관측 절의 위반을 기계로 고친다 — 같은 두 걸음이고, 남는 줄마다 할 일을 수리 지시서(`.osk/evidence-repair-orders.md`)로 내며, `unsourced`를 붙이면 기계로 고칠 수 없는 줄까지 본문의 `## 출처 미확인 관측` 절로 내린다(아래). 기계 수리는 지금 엔진이 그 실행을 다시 보아 위반이 아닌 fork 봉쇄 기록(`.osk/fork-containment.json`)도 같은 확인으로 지운다. `--told <표>`는 점검 실패 알림을 사용자에게 전했다고 적는다 — 사용자 화면이 없는 호스트에서 에이전트가 알림에 실린 명령 그대로 부른다. `--health`는 갱신이 앞뒤를 견주려고 읽는 상태(검증기 위반 전수, 남은 이행과 수리할 것의 수)를 JSON으로 낸다 — `checks`를 붙이면 이행과 수리는 세지 않는다 |
 | `organization plan` / `organization review` | 선택한 Scope·기존 Domain의 긴 노드 구간 검토와 참조·허브·분화 완료 확인 |
 | `sm show` / `sm write` | scope 기억 — SessionStart 훅 경로(아래) |
 | `routing show` / `routing bind` / `routing unbind` / `routing primary` / `routing keep` | 프로젝트 결속 — 결속 집합·주된 scope 조회(생략하면 검토 대상), 집합 증감, 주된 scope 지정(**사용자 전속** — 단말 확인을 거치며, 검토의 결정 묶음은 실행기가 적용), 결속 검토의 유지 판정(조직 검토 작업이 없는 프로젝트) (Mechanism §6-2 6항) |
-| `evidence migrate` | 비노드 `derived-from`을 노드 끝 관측 절의 `지지` 줄로 옮기는 이행 계획(v5.4 — 전수는 `.osk/evidence-section-plan.md`); `--apply`는 확인 없이 옮기고 이행 기록을 `_ledger/migration/`에 남긴다 (헌법 제8조 5·6항·제14조 8·9항 · Mechanism §5) |
 | `roots show` / `roots declare` / `roots retire` / `roots mount` / `roots unmount` | 외부 루트 — 별칭마다 선언·이 기기의 위치 조회, 별칭의 선언·해제(대장, 모든 기기), 이 기기의 위치 지정·삭제(`.osk/roots.json`). 조회 밖은 **사용자 전속** — 단말 확인을 거친다 (시행령 §2 8항 · Mechanism §1 6항) |
 | `rechecks` | 근거 재검토 후보 전체 — 근거가 바뀐 참조 노드 (시행령 §7 2항, 아래) |
 | `tidy list` / `tidy prompt` / `tidy settle` / `tidy discard` | 정돈 — 미처분 퇴출 항목의 목록·전용 세션 프롬프트·처분 기록, 경유 노드 폐기 (Mechanism §9-3 · Workbench 계약 §3, 아래) |
 | `protect` / `unprotect` | **사용자 전속** — 보호영역 지정·해제 |
 | `approve` / `revert` | **사용자 전속** — 변경집합 승인·반려 |
+| `case list` / `case dismiss` / `case docket` / `case adjudicate` | 사건부 — 심의를 기다리는 충돌 후보와 열린 사건의 목록, 후보의 각하·입건, 사건의 판결(기각·수정·존치). 확인을 묻지 않으므로 에이전트도 실행한다 (헌법 제12조 · 시행령 §9 · Mechanism §4) |
 | `store-reconcile` | 내용 주소 저장소를 파일 이름 기준으로 판독·이행 (EOL 이행) |
 | `update` / `release` | 갱신 / 릴리스 선언 — 인자를 그대로 위임한다 |
 
@@ -337,6 +353,22 @@ sh osk-cli.sh --help       # vault 루트의 런처 — 같은 것(Windows: .\os
 물리적으로 지킨다(Mechanism §6-2 2항). 이 명령들은 대화형 단말을 요구하며,
 표준입력이 단말이 아니면 묻지 않고 중단한다 — 파이프로 무인 승인이 성립하지
 않게 한다.
+
+사건부의 처분(`case dismiss`·`case docket`·`case adjudicate`)은 이와 달리 단말 확인을
+거치지 않는다. 처분은 사용자의 것이지만 에이전트는 사용자의 지시로 움직이므로, 엔진은 실행을
+사용자의 지시로 보아 묻지도 경고하지도 않는다 — 에이전트가 셸에서 실행해도 된다(MCP 도구는
+아니다). 처분을 기다리는 후보가 있으면 세션 시작 안내와 `overview`의 `case_candidates`가
+알린다. 입건은 사건 기록(`_ledger/case/CASE-<연도>-<일련>.md`)을 만들고 당사자
+노드에 `conflicts` 표지를 단다. 판결의 기각·수정은 표지를 떼고, 존치는 표지를 상대 당사자로
+서로 치환한다. 수정 판결의 변경은 판결 전에 평소의 쓰기로 노드에 반영하고, 판결문(`--text`)에
+무엇을 고쳤는지 적는다.
+
+`osk case list`와 `doctor --vault`에서 중단된 입건과 판결을 확인한다. `incomplete`에
+`command`가 있으면 기존 처분과 당사자를 확인한 뒤 그 명령을 다시 실행한다. 이미 기록된
+수정 판결은 판결문을 다시 입력할 필요가 없다. 같은 후보에 대해 기기마다 서로 다른 처분을
+기록했고 어느 쪽이 나중인지 확인되지 않으면 `conflicts`에 두 기록의 식별자가 표시된다.
+이때는 관련 처분과 판결을 멈추고 병합된 대장과 사건 기록을 검토한다. 파일의 줄 순서만으로
+처분을 정하거나 기록을 지우지 않는다.
 
 `check`는 적용 봉투를 기계로 평가할 수 있기 전까지 **언제나 보류를 낸다**. 강제할
 수 없는 것을 강제한 척하지 않는다.
@@ -466,17 +498,17 @@ Windows Codex 앱은 `OpenAI/Codex/bin/<16자리 해시>/codex.exe`가 실제 �
 3. `fork doctor --harness claude`(아래)에서 `auth`가 `authMethod=claude.ai`, 구독 종류
    `pro`·`max`·`team`·`enterprise`이고 `cli_version`이 원 전사 판본과 같은지 확인한다.
    `loggedIn=False`이면 2단계를 다시 한다.
-4. v6.2부터 Claude fork는 검증 판본 상한을 넘는 새 CLI를 사전 게이트하고, 실행 뒤 `stdout.txt`의
+4. Claude fork는 원본과 CLI의 판본이 일치하는지 확인하고, 실행 뒤 `stdout.txt`의
    비-OSK `tool_use`를 사후 감사(`audit_claude_fork`)한다. 위반이 감지되면 검토 묶음을 거부하고
-   `.osk/fork-containment.json`에 기록해 해당 하네스를 즉시 인세션 검토로 전환한다. 기록은 저절로 풀리지
-   않는다 — 그 실행 폴더(`output`)와 감사한 `stdout.txt`의 해시(`evidence`)를 함께 남기고, `doctor`의
-   `fork 봉쇄` 항목이 언제·어느 도구였는지와 지금 엔진으로 그 실행을 다시 본 판정을 보인다. 같은 바이트를
-   지금 엔진이 위반이 아니라고 볼 때만 `doctor --repair`(두 걸음)가 기록을 지운다. 증거가 없거나 달라졌으면
-   기록은 남고, 다시 켜는 것은 사용자의 판단이다 — 남은 것에서 위반을 찾지 못한 것은 위반이 오판이었다는
-   증거가 아니다. 실행 폴더가 없는 v6.2.6 이전 기록은 해시가 없고 도구를 이름으로만(횟수 없이) 적어, 그
-   `stdout.txt`가 감사 때 그대로인지 보일 길이 없다 — `doctor --repair`가 지우지 않는다. `doctor`는 같은
-   도구로 감사에 실패한 실행이 기록부에 하나뿐일 때 그 실행을 그때의 규칙과 지금 규칙으로 본 결과를 보이고,
-   사용자가 그 호출을 본 뒤 `.osk/fork-containment.json`에서 그 항목을 직접 지운다.
+   `.osk/fork-containment.json`에 기록해 해당 하네스를 즉시 인세션 검토로 전환한다. 시작 훅은 새 차단과
+   재판정 변경을 한 번 알린다. 화면이 없는 호스트는 사용자에게 전하고 안내된 `doctor --told`로 확인한다.
+   `overview`에도 차단된 호스트가 나온다. `doctor`의 `fork 봉쇄` 항목에서 실행 폴더와 적발 도구를 확인한다.
+   - 기록 당시의 SHA-256과 같은 `stdout.txt`를 새 엔진이 재감사해 위반이 없을 때만 해제할 수 있다.
+     이 기능을 지원하는 갱신기로 승인된 갱신을 마치면 그 기기에서만 자동 해제하고 결과를 보고한다.
+     다른 기기나 이전 갱신기에서 넘어온 경우 `doctor --repair`로 계획을 확인한 뒤 적용한다.
+   - 여전히 위반이면 차단을 유지한다. 해시가 없는 옛 기록, 바뀌었거나 없는 원본은 자동 해제하지 않는다.
+     사용자가 위험을 검토하고 직접 터미널에서 `fork unseal --harness <이름>`으로 그 기록만 확인한다.
+     에이전트는 이 명령을 실행하지 않는다.
 
 **사용 전 점검 — `fork doctor`.** 등록 뒤 모델 호출 없이 판정을 미리 본다(`--harness claude|codex|antigravity`). 시작/입력 훅의
 분리 작업자가 묻는 것과 같은 검사로 백그라운드 fork 여부와 거부 사유를 내고, 등록 CLI·실제 선택
@@ -704,7 +736,7 @@ Kiro는 B 등급이다 — 시작·입력·종료 훅과 대화 전사는 있고
 `~/.kiro/settings/mcp.json`:
 
 ```json
-{"mcpServers": {"osk-system": {"command": "<PYTHON>", "args": ["<ENGINE>/mcp_server.py"]}}}
+{"mcpServers": {"osk-system": {"command": "<PYTHON>", "args": ["<ENGINE>/mcp_server.py", "--harness", "kiro"]}}}
 ```
 
 `~/.kiro/hooks/osk-system.json`:
@@ -754,7 +786,7 @@ Antigravity(2.0 앱)는 **B 등급**이다 — 시작·입력·종료 훅과 대
 `~/.gemini/config/mcp_config.json`:
 
 ```json
-{"mcpServers": {"osk-system": {"command": "<PYTHON>", "args": ["<ENGINE>/mcp_server.py"]}}}
+{"mcpServers": {"osk-system": {"command": "<PYTHON>", "args": ["<ENGINE>/mcp_server.py", "--harness", "antigravity"]}}}
 ```
 
 `~/.gemini/config/hooks.json`:
@@ -799,8 +831,7 @@ Antigravity(2.0 앱)는 **B 등급**이다 — 시작·입력·종료 훅과 대
   남긴다. 추론, 주입된 문맥, 체크포인트, 요청에 붙는 메타데이터는 싣지 않는다. rewind로 `step_index`가
   역행하면 덮어써진 미검토 라운드는 정리하고 기검토 라운드 역행은 거절한다. 최종 답변 없이 다음 입력을 만난 턴은 그 종료 기록을 남긴다 — 오류가 있으면
   failed, 그 밖은 interrupted다.
-- 확인한 판은 Antigravity `2.36.0`(`hub-2.36.0`)이다 — 훅 실행 시 `ANTIGRAVITY_LS_VERSION`을
-  `runs`에 기록해 `doctor`가 판본과 비교할 수 있다.
+- Antigravity 훅 실행 시 `ANTIGRAVITY_LS_VERSION`을 `runs`에 기록해 `doctor`가 판본을 표시한다.
 - **백그라운드 검토(`agy` CLI) 격리·모델 검증(v6.2).** `.osk/response-growth.json`의
   `"antigravity"`에 `agy` 경로를 두고 `fork doctor --harness antigravity`로 준비 상태를 점검한다.
   실행은 다음 3중 봉쇄와 사전 검증을 모두 통과해야 시작되며, 하나라도 만족하지 않으면 현재 세션
@@ -832,8 +863,21 @@ Antigravity(2.0 앱)는 **B 등급**이다 — 시작·입력·종료 훅과 대
 내고, `--harness`는 호스트 하나로 좁힌다. 설정이 osk를 띄우지 못하는 경우(Python
 3.11 미만, `mcp` 패키지 없음, 등록 명령의 Python 없음, 등록한 MCP Python이 서버를
 띄우지 못함)만 실패이며 종료코드 1이다.
-등록하지 않은 기능은 경고다. 이 기기에서 흔적이 없는 호스트(설정 폴더·실행 기록·PATH의
-CLI가 모두 없다)는 건너뛴다.
+맨 위의 앱별 활성화 상태를 먼저 본다. 사용하지 않는 앱은 정보로만 보인다.
+
+처음 쓸 앱을 계획 전에 정해 계획과 적용에 같은 `--harness`를 준다.
+등록과 신뢰를 마치고 새 대화에서 위 확인 요청에 대한 첫 답변이 끝나면 다음처럼 검증한다.
+`codex` 대신 `claude`, `kiro`, `antigravity`도 쓸 수 있다.
+
+```bash
+python _governance/_engine/scripts/setup.py doctor --harness codex --verify
+```
+
+`--verify`는 같은 대화의 시작·입력·종료 훅, MCP 실호출, 완료된 첫 턴 포착을 모두 확인해야 성공한다.
+비동기 포착 중에는 잠시 기다렸다가 다시 실행한다. 도구만 연결됨(`mcp_only`), 훅만 연결됨(`hooks_only`),
+일부 누락(`partial`), 신뢰 필요 또는 비활성화(`untrusted`), 확인 대기(`pending`)에서는 1로 끝난다.
+기본 점검은 기존 종료코드를 유지한다. 시작·입력에서 반쪽 활성화를 알리면 화면이 없는 앱에서는
+안내문을 사용자에게 전한 뒤에만 지정된 `doctor --told` 명령을 실행한다.
 
 - **등록.** MCP 서버와 세 훅이 이 vault의 엔진 사본(`<vault>/_governance/_engine`)을
   부르는지 본다 — 훅과 서버는 자기 파일 자리로 vault를 찾으므로 다른 자리의 엔진을
@@ -852,10 +896,9 @@ CLI가 모두 없다)는 건너뛴다.
   키·그 훅을 돌린 Python 경로·시각뿐이다. 등록됐는데 기록이 없으면 Claude Code에는
   새 세션을, Codex에는 `/hooks`의 신뢰를, Kiro에는 작업 폴더 신뢰와 새 채팅을, Antigravity에는
   새 대화를 안내한다.
-  Codex는 `config.toml`의
-  `[hooks.state]`에 지금 등록의 신뢰 기록이 있는지 먼저 본다. 실행 기록은
-  호스트·사건별이라 옛 등록의 실행일 수 있으므로, 신뢰 기록이 없으면 실행 기록이
-  있어도 경고한다(신뢰 기록이 있으면 정의가 바뀌었는지는 실행 기록이 말한다). 문서의 자리 밖(프로젝트 설정·플러그인)에 등록한 훅도 실행 기록으로 드러나고,
+  Codex는 가능하면 `hooks/list`에서 현재 해시와 신뢰·활성 여부를 대조한다.
+  CLI를 조회할 수 없으면 등록 파일의 신뢰 기록을 검사하고, 확인용 대화에서 실행 증거를 요구한다.
+  문서의 자리 밖(프로젝트 설정·플러그인)에 등록한 훅도 실행 기록으로 드러나고,
   입력을 읽지 못해 호스트를 알아보지 못한 실행은 엔진 항목에 따로 보인다. 기록은 이
   판의 훅이 처음 불린 때부터 쌓인다.
 - **중복.** 같은 사건이 두 자리에 등록되면 호스트는 훅을 같은 입력으로 두 번 띄운다.
@@ -868,31 +911,36 @@ CLI가 모두 없다)는 건너뛴다.
   호출이 있었으면 경고한다. SessionStart는 묶음의 matcher가 고르는 시작 원인(`startup`·
   `resume`·`clear`·`compact`)이 겹칠 때만 함께 걸린다 — `startup` 묶음과 `resume` 묶음에
   따로 둔 등록은 중복이 아니다.
-- **전달.** 세션 시작 훅은 `overview(session=…)` 호출을 안내한다. 그 프로젝트 키의
-  `overview`가 세션 시작 뒤에 불렸으면 훅 문맥이 모델에 닿았다고 본다. 짐작이지
-  증명이 아니다 — 기록이 없으면 새 세션에서 프로젝트 키를 물어 확인하라고 안내한다.
-- **판본.** 이 vault가 가장 최근에 포착한 대화의 판본(없으면 PATH의 CLI가 내는
-  `--version`, Antigravity는 최근 훅 실행이 `runs`에 기록한 `ANTIGRAVITY_LS_VERSION`)을
-  어댑터가 확인한 판과 비교한다. Codex 전사는 대화를 만든 판을 적으므로 이어 쓴 옛 대화는 옛
-  판으로 보인다. 더 새 판이면 경고한다 — 훅 입출력이나 전사 형식이 바뀌었을 수 있다는 뜻이고,
-  동작을 막지 않는다. 아직 훅 실행 기록이 없는 Antigravity는 알 수 없다고 적는다.
+- **전달.** 첫 대화 확인에만 시작 문맥의 일회용 값을 붙여 `overview`를 호출한다.
+  서버는 등록 인자의 앱 이름과 대화별 확인값을 대조하고 본래 프로젝트 키로 조회한다.
+  기기 로컬 실행 기록에는 앱과 대화 ID, 키, 시각, 확인값과 포착 위치만 남긴다.
+  프로젝트 키만 같은 다른 대화나 작업자 호출로는 확인되지 않는다.
+- **판본.** 관측한 판본과 출처를 참고 정보로 표시한다. Codex와 Antigravity는 판본이 기록된
+  가장 최근 훅 실행을 본다. Codex는 기록이 없으면 설정된 fork CLI의 판본을 조회하고,
+  조회할 수 없으면 최근 대화의 생성 판본을 표시한다.
+  Claude Code와 Kiro는 최근 대화, 그다음 PATH의 CLI를 본다. 판본을 모르면 알 수 없다고 적는다.
 - **fork.** 백그라운드 검토 CLI를 설정했으면 `fork doctor`와 같은 판정(`response_growth.check`)을
   한 줄로 싣는다(Claude Code·Codex·Antigravity). 인증·판본·봉쇄 조건을 조회하되 추론은 띄우지
   않는다. 백그라운드 검토 CLI가 없는 Kiro에는 이 항목이 없다.
 - **vault 이행.** 판이 바뀌어 옛 표기·자리의 자료를 옮겨야 하는 일괄 이행마다 옮길 대상의 수를 싣는다.
-  남았으면 경고다. `osk doctor --migrate`가 남은 이행을 옮긴다 — 첫 실행은 이행마다 옮길 대상을 보이고
+  남았으면 경고다. 엔진은 옛 형식 — 옛 자리와 `.md` 저장본의 인용 기록, 관측 절 제목 `## 근거`,
+  `derived-from`의 비노드 대상 — 을 읽지 않는다. 남은 것은 검증기의 `옛 형식` 검사가 자리마다 실패로
+  알리고(`validate`의 `old_formats`가 종류마다의 수다), 갱신의 앞뒤 점검이 남은 이행으로 싣는다. 그것을
+  읽고 옮기는 길은 `osk doctor --migrate` 하나다 — 첫 실행은 이행마다 옮길 대상을 보이고
   종료코드 2로 끝난다. 사용자에게 설명하고 확인을 받은 뒤 1시간 안에 같은 명령을 다시 실행하면 정한
   순서로 적용한다. 계획이 그 사이 달라지면 새 확인을 요구한다. 이행마다 착수 때 전수 목록과 대상별
   전후를 `_ledger/migration/`에 남기고(Mechanism §5), 보호영역 안의 노드는 변경집합으로 남아 사용자
-  승인을 기다린다. 지금 이행은 다섯이고, 이 순서로 한다.
-  - 비노드 `derived-from` → 관측 절의 `지지` 줄(v5.4, `evidence migrate`와 같다). 라운드 날짜를 기록의
-    지금 경로에 대한 `git blame`으로 정하므로 기록 이관보다 먼저다.
-  - 옛 자리(scope·Person 아래 `_cited/`·`_raw/`)의 인용 기록 → 루트 `_cited/`. 바이트 그대로 옮기고
-    노드는 고치지 않는다 — 옛 좌표는 기록 이름으로 계속 해석된다. 같은 이름이 다른 자리에도 있으면
-    옮기지 않고 `doctor --vault`가 `기록 충돌`로 알린다.
+  승인을 기다린다. 지금 이행은 일곱이고, 이 순서로 한다.
+  - 비노드 `derived-from` → 관측 절의 2칸 줄(v5.4). 라운드 날짜를 기록의 지금 경로에 대한
+    `git blame`으로 정하므로 기록 이관보다 먼저다.
+  - 옛 자리(scope·Person 아래 `_cited/`·`_raw/`)의 인용 기록과 `.md` 저장본 → 루트 `_cited/.records/`의
+    `.txt`. 바이트 그대로 옮기고 노드는 고치지 않는다 — 옛 자리의 표기로 적은 좌표는 기록 이름으로 계속
+    해석된다. 같은 이름이 다른 자리에도 있으면 그 사본은 옮기지 않고 `doctor --vault`가 `기록 충돌`로 알리며,
+    사본이 남은 옛 자리의 표기는 풀리지 않는다. 옮기기
+    전에는 같은 이름의 새 라운드를 쓰지 않는다 — 루트에 같은 이름의 두 번째 기록이 생기지 않게 한다.
   - 관측 절 제목 `## 근거` → `# 관측`(v5.6). 제목 행만 바꾸며 frontmatter·수정시간·관련 상태는
     그대로다. 적용 전에 옛 정의로 적은 재검토 기록을 지금 정의로 이어 적으므로 재검토 후보가 생기지
-    않는다. 다음 노드는 보류하고 옛 제목으로 둔다 — 옛 제목도 관측 절로 읽힌다.
+    않는다. 다음 노드는 보류하고 옛 제목으로 둔다 — 그 절은 관측 절로 읽히지 않으므로 손으로 고친다.
     - 본문이 `## 근거`로 시작하는 노드: 바꾸면 `# 관측`이 노드 제목으로 읽힌다.
     - 다른 노드가 `derived-from`이나 본문 링크로 제목(`[[노드#제목]]`)을 가리키고, 그 범위가 바뀌는
       노드: `#근거`는 사라지고, H1 `# 관측`이 앞 H1의 범위를 닫는다.
@@ -904,6 +952,19 @@ CLI가 모두 없다)는 건너뛴다.
     가리키는 중복 관측 줄 가운데 입장·내용이 모두 같은 줄은 제거하고, 입장이나 문구가 다른 줄은
     문구를 보존한 채 정본 기록 좌표(및 그 턴의 날짜)로 통일한다. `updated`·재검토·증류 영수증을
     보존한다.
+  - 구형 3칸 관측 줄 → 2칸 공식 형식(v6.3). `- 날짜 · \`좌표\` · 지지|조건|반례 — 내용`을 무손실 1:1
+    치환한다(`지지` 제거, `조건`·`반례`는 같은 접두어가 없을 때만 내용 머리에 `조건: `·`반례: ` 보존).
+    `updated`·`rechecks.state`·완료된 로컬 증류 영수증(반려 스냅샷 포함)·제목 범위 참조 재검토를
+    보존하며, 장부는 Obsidian 잡음을 막기 위해 `_ledger/migration/observation-2col-YYYY-MM-DD.txt`로
+    남기고 원래 입장이 `반례`이면서 날짜가 노드 생성일보다 늦은 줄은 그 `.txt` 장부의 `## 사후 반례 참고`
+    절에 별도로 적는다. 미완료 증류 작업이 걸린 노드나 연속 행으로 깨진 3칸 줄 등은 보류로 남기며,
+    보류만 남아도 `--vault`와 `--migrate`가 사유와 복구 경로를 노출한다. v6.3 검증기는 활성화 여부와
+    무관하게 구형 3칸 잔재를 즉시 `FAIL`(`구형 3칸 관측 줄`)로 잡는다.
+  - 이행·수리 장부 `.md` → `.txt`(v6.3). `_ledger/migration/` 바로 아래의 기존 장부 중 파일명과
+    첫 제목의 종류·날짜가 일치하고 `## 결과`에 요약이 있는 파일을 같은 자리에서 옮긴다. 파일 내용과
+    `events.jsonl`의 기존 행은 유지한다. 장부 이름이 노드에 나오거나, 동명 파일이나 충돌 표시가 있거나,
+    결과가 불완전하거나, Git이 새 이름을 무시하면 보류한다. `doctor --vault`에서 경로와 사유를 확인한다.
+    여러 기기에서는 한 곳에서만 이행한 뒤 동기화한다. 이후 이행·수리 장부도 모두 `.txt`로 쓴다.
 - **관측 절 수리.** 검증기의 `근거 절` 검사가 잡는 위반 가운데 판단 없이 고칠 수 있는 것을 `osk doctor
   --repair`가 고친다(`osk.evidence_repair`). 이행은 판이 바뀌어 옛 표기가 된 것을 옮기고, 수리는 쓰기
   검사가 생기기 전에 들어왔거나 쓰기 검사가 보지 않는 자리로 들어온 위반을 고친다. `--vault`의
@@ -917,12 +978,13 @@ CLI가 모두 없다)는 건너뛴다.
   - 합치기. 끝이 아닌 자리에 남은 관측 절의 줄을 노드 끝 관측 절의 앞에 넣고 그 제목을 걷는다. 줄이
     아닌 글이 든 절은 보류한다 — 어디까지가 관측인지 사람이 가른다.
   - 올리기. 관측 절에 든 노드 링크 줄(`- [[제목]]`)을 본문 끝으로 올린다.
-  - 바로잡기. 날짜·입장·내용은 갖췄는데 좌표 칸에 다른 글이 섞인 줄을, backtick 안의 표기가 좌표로
-    해석될 때 그 좌표로 다시 적는다. 칸의 나머지 글은 내용 끝의 괄호로 옮긴다. vault에 없는 경로가 이
-    기기에 놓인 외부 루트 하나에만 있으면 별칭 좌표로 적는다 — vault에 있는 파일의 없는 제목이나 노드를
-    가리키는 좌표는 외부 루트에서 찾지 않고 위반으로 둔다. 입장 낱말이 지지·조건·반례 밖이면 중심성에
-    0으로 드는 `조건`으로 적고 그 낱말은 내용 앞에 남긴다. 관측 줄 아래에 이어 적은 행은 그 줄의 내용
-    끝에 잇는다 — 관측 절에서는 줄 하나가 근거 하나다.
+  - 바로잡기. 날짜·내용은 갖췄는데 좌표 칸에 다른 글이 섞였거나 손상된 줄을, backtick 안의 표기가
+    좌표로 해석될 때 2칸 공식 형식으로 다시 적는다. 칸의 나머지 글은 내용 끝의 괄호로 옮긴다. vault에
+    없는 경로가 이 기기에 놓인 외부 루트 하나에만 있으면 별칭 좌표로 적는다 — vault에 있는 파일의 없는
+    제목이나 노드를 가리키는 좌표는 외부 루트에서 찾지 않고 위반으로 둔다. 손상 줄에 `지지` 외의 입장
+    낱말(`조건`·`반례`·비표준)이 있었으면 내용 머리에 `<낱말>: ` 접두로 의미를 보존한다. 유효한 한 줄
+    구형 3칸 줄은 수리 대상에서 제외해 `--migrate`가 전담한다. 관측 줄 아래에 이어 적은 행은 그 줄의
+    내용 끝에 잇는다 — 관측 절에서는 줄 하나가 근거 하나다.
   - 내리기(`--repair unsourced`일 때만). 그러고도 남은 줄 — 꼴이 다르거나 좌표가 해석되지 않는 줄 — 을
     본문의 `## 출처 미확인 관측` 절로 옮긴다. 글은 남고 근거에서만 빠진다. 줄이 남지 않은 관측 절도
     제목은 둔다 — 제목은 증류 영수증이 재는 단위다. 날짜만 어긋난 줄은 내리지 않는다(이행의 날짜 맞춤이
@@ -934,8 +996,8 @@ CLI가 모두 없다)는 건너뛴다.
   다음 노드는 쓰지 않고 까닭과 함께 보류로 낸다.
   - 무엇이 이었는지 기계가 말할 수 없는 단위가 사라지는 수리.
   - 다른 노드가 `derived-from`이나 링크로 가리킨 제목의 범위가 달라지는 수리 — 제목 이행과 같은 규칙이다
-    (`evidence_migration.cited_headings`). 가운데 남은 `## 근거`를 다른 노드가 `[[노드#근거]]`로 가리키면
-    합치지 않는다.
+    (`evidence_migration.cited_headings`). 가운데 남은 `# 관측`을 다른 노드가 `[[노드#관측]]`으로 가리키면
+    합치지 않는다. 옛 제목 `## 근거`는 관측 절이 아니므로 수리가 보지 않는다 — 이행(`--migrate`)이 맡는다.
   - 근거로 서던 줄이 관측 절에서 빠지는 수리. 옮기는 글이 Markdown 구획을 연 채로 끝나면(닫히지 않은 코드
     펜스) 그 뒤의 관측 절이 통째로 코드로 읽힌다 — 검증기에는 위반이 없어진 것으로 보이므로 따로 막는다.
     손대지 않은 줄뿐 아니라 합쳐 옮긴 줄과 바로잡아 새로 적은 줄도 고친 본문에서 근거로 읽혀야 한다.
@@ -977,10 +1039,16 @@ CLI가 모두 없다)는 건너뛴다.
   걷으며 다른 하나를 만드는 쓰기도 더한 것이다.
   위반의 종류마다 하는 일이 다르다.
   - 거부한다 — 관측 절 뒤에 다른 절을 두거나 관측 절을 둘 두는 쓰기(`section`), 꼴이 다른 줄(`form`), 노드를
-    가리키는 줄(`node`, 노드 근거는 `derived-from`이다), `derived-from`의 비노드 대상(`leftover`).
+    가리키는 줄(`node`, 노드 근거는 `derived-from`이다). `derived-from`의 비노드 대상도 거부한다 — 그것은 옛 형식이라
+    이 규칙이 아니라 늘 도는 `옛 형식` 검사가 알리고 `osk doctor --migrate`가 옮긴다.
   - 고쳐 적는다 — 인용한 턴의 날짜와 다른 날짜(`date`).
   - 받고 보고한다 — 해석되지 않는 좌표(`reference`). 미결 참조는 저장 실패로 바꾸지 않는다(Mechanism §9-4
-    1항). 응답의 `reference_review`와 검토, 수리 지시서가 잇는다.
+    1항). 응답의 `reference_review`에서 항목별 원인(`items[].problem`)과 공통 안내(`instruction`)를 확인한다.
+    `reference_review.validation`은 이 노드에 저장된 미해결 관측 줄을 신규(`new`)와 기존(`existing`)으로
+    나눈다. 같은 좌표도 별도 줄에 남으면 각각 세고, 합쳐진 라운드는 한 줄로 센다. `evidence-section`이
+    활성 상태면 두 수의 합이 전체 검증 실패에 포함된다(`fail_count`). 비활성 상태면 보고만 하고
+    `fail_count`는 0이다. 이 수는 해당 노드의 미해결 관측 출처만 나타낸다. 검증 설정을 읽지 못하면
+    `active`와 `fail_count`는 `null`이며 저장 결과는 그대로 유지한다.
 
   켜지는 규칙(`cluster-overview`·`evidence-section`)의 위반 종류마다 이 셋 가운데 무엇인지와 이미 있는 위반을
   고치는 길이 `validate.COVER`에 한 행씩 있다. 규칙이 켜지면 위반은 verdict를 FAIL로 만들므로, 새 위반을 막는
@@ -990,8 +1058,8 @@ CLI가 모두 없다)는 건너뛴다.
   `cluster-overview`의 `unreachable`은 새 노드에 한한다 — 허브 본문에서 Link를 지우는 쓰기는 막지 않는다.
 
 호스트마다 다른 것 — 판별, 전사 위치, 훅 출력 형식, MCP·훅 등록 자리, 신뢰 기록,
-확인한 판본 — 은 엔진의 `osk/harness/` 어댑터 한 곳에 있다. 포착과 훅 스크립트와
-`doctor`는 하네스 이름을 직접 가르지 않고 이 등록부에 묻는다. 전사 형식 해석
+판본 해석 — 은 엔진의 `osk/harness/` 어댑터 한 곳에 있다. 포착과 훅 스크립트와
+`doctor`는 이 등록부를 사용한다. 전사 형식 해석
 (`osk/transcripts.py`)과 구독 fork(`osk/response_growth.py`)는 제 모듈에 있고,
 어댑터는 fork 지원 여부만 선언한다.
 
@@ -1376,8 +1444,9 @@ Linux). 손으로 등록하려면 Windows는 아래 스크립트를 **별도로 
 
 `derived-from` 대상의 본문이 바뀌면 그 대상을 인용한 노드가 재검토 후보가 된다(시행령
 §7 2·3항 · Mechanism §4-1). 대상은 노드와 그 안의 `#제목` 범위다. 노드는
-본문만 보므로 요약·배선만 바뀐 노드는 후보를 만들지 않는다. 본문 끝의 관측 절(`# 관측`, 옛
-`## 근거`)도 보지 않으므로, 관측 줄을 더해도 그 노드를 인용한 노드가 후보가 되지 않는다. 비노드 근거(인용
+본문만 보므로 요약·배선만 바뀐 노드는 후보를 만들지 않는다. 본문 끝의 관측 절(`# 관측`)도 보지 않으므로,
+관측 줄을 더해도 그 노드를 인용한 노드가 후보가 되지 않는다. 옛 제목 `## 근거` 아래는 관측 절이 아니라 본문으로
+잰다 — `osk doctor --migrate`가 제목을 바꾸면 그 전에 적은 재검토 기록이 그대로 맞는다. 비노드 근거(인용
 라운드·파일·URL)는 재지 않는다.
 
 - **보는 곳:** `overview`의 `rechecks`(후보 수·앞 5건·닫는 법), 검증기 경고 `rechecks`,
@@ -1734,8 +1803,11 @@ vault도 같은 이유로 기존 커서를 보지 못한다. 기준선은 다음
 
 최종 버전까지의 변경을 보고 한 번 승인한다. 메이저를 건너면 업데이터가 내부적으로 각 메이저의 첫 정식판을 거친다.
 예를 들어 `v6.1.4`에서 `v7.2.3`을 승인하면 `v7.0.0`을 먼저 적용하고 그 엔진으로 `v7.2.3`까지 마친다.
-같은 메이저 안에서는 목적 버전으로 바로 간다. 오프라인에서는 최종 꾸러미 옆에 경유판 디렉터리(`v7.0.0`)나
-`osk-system-v7.0.0.tar.gz`를 함께 둔다. 구 업데이터로 메이저를 건널 때는 경유 기능이 있는 정식판 체크아웃의
+같은 메이저 안에서는 목적 버전으로 바로 간다. 오프라인 갱신에는 최종판과 경유판 모두 정식 태그의
+전체 파일이 필요하다. 각 판의 `release.json`과 거기에 적힌 파일의 경로·내용을 그대로 보존한다.
+최종 꾸러미 옆에 경유판 디렉터리(`v7.0.0/`)나 `v7.0.0.tar.gz`를 함께 둔다.
+`osk-system-v7.0.0.tar.gz`는 정본 전용 파일을 뺀 신규 설치용이므로 갱신에 쓸 수 없다.
+구 업데이터로 메이저를 건널 때는 경유 기능이 있는 정식판 체크아웃의
 엔진을 사용하고 `OSK_VAULT_ROOT`를 기존 인스턴스로 지정한다.
 계획을 보여줄 때는 현재 실행 중인 엔진이 임시 사본에서 전체 변경을 계산한다. 실제 경유판 엔진은
 승인 후에 실행하며, 그 엔진이 계산한 변경이 승인한 계획과 다르면 현재 설치된 판을 알리고 멈춘다.
@@ -1869,7 +1941,8 @@ python3 _governance/_engine/scripts/recover.py --apply
   남겼으면, 먼저 시작해 늦게 끝난 결과는 버린다. 사용자에게 알렸다는 기록은 실제로 전한 실패를 적는다.
 - **알림.** 지난 점검이 실패였으면 세션 시작 훅이 에이전트 문맥에 `[osk 점검 — 검증 실패 N건: …]`를
   싣는다 — 검사마다의 건수, 잰 시각, 고치는 절(OPERATE-AGENT의 Check the vault). 실패가 있는 동안
-  세션마다 싣는다. 사용자 화면(`systemMessage`)에는 실패의 내용이 지난번 알린 것과 다를 때만 띄운다 — 당장
+  세션마다 싣는다. 사용자 화면(`systemMessage`)에는 지난 저장소 점검 시각(KST)과 건수, 작업을 계속할 수
+  있다는 안내와 최신 상태를 확인하는 방법(`doctor --vault`)을 표시한다. 검사별 실패 건수가 바뀔 때만 띄운다 — 당장
   고칠 수 없는 실패를 세션마다 사람에게 되풀이하지 않는다. 사용자 화면만의 자리가 없는 Kiro·Antigravity
   에서는 그때 에이전트가 사용자에게 한 줄로 전하게 한다. 문맥에 지시가 실린 것은 사용자가 들은 것이 아니므로,
   그런 호스트에서는 에이전트가 전한 뒤 알림에 실린 `doctor --told <표>`로 적어야 지시가 멈춘다(새 릴리스

@@ -54,6 +54,11 @@ A host is not something to install: the user is already talking to you in one.
 
 ## 2. Ask the user
 
+- **Which host to use first.** Pick `claude`, `codex`, `kiro` or `antigravity`
+  before planning. Substitute it for HOST throughout. If the user wants
+  several, repeat `--harness` for them in both installation commands and
+  verify each one when the user first uses it.
+
 - **Where** to create the vault. Suggest a short path without spaces or shell
   special characters (quotes, `& % ! $ ( ) ; ,`): `C:/osk/vault` on Windows,
   `~/osk-vault` elsewhere. On Windows the home folder often carries a user name
@@ -145,7 +150,7 @@ and run after every ninth successful final answer when the CLI is ready. If the
 user asks to keep reviews inside the session, pass `--no-fork` in both steps.
 
 ```bash
-python _governance/_engine/scripts/setup.py --apply [--no-fork] [--schedule claude] [--sync]
+python _governance/_engine/scripts/setup.py --harness HOST --apply [--no-fork] [--schedule claude] [--sync]
 ```
 
 The first run creates `.venv` and installs the dependencies. This takes a
@@ -182,10 +187,11 @@ After the user says yes, run the same command, with the same flags, within an
 hour:
 
 ```bash
-python _governance/_engine/scripts/setup.py --apply [--no-fork] [--schedule claude] [--sync]
+python _governance/_engine/scripts/setup.py --harness HOST --apply [--no-fork] [--schedule claude] [--sync]
 ```
 
-It applies and reports `steps`, `backups` and `human`. If it asks for
+The report lists `steps`, `backups` and `human`. An applied or unchanged
+configuration still needs the first conversation check in step 8. If it asks for
 approval again, the plan changed in between: show the new plan and ask again.
 
 Then check the one-off workspaces. Some harnesses open each conversation or
@@ -220,17 +226,26 @@ Skip `git push` if the vault has no remote.
 
 ## 8. Check the connection
 
-After the user has opened a new session:
+Before switching sessions, give the user these two steps and the vault
+path. Installation is complete for HOST only after the check succeeds.
+
+1. Open a **new** conversation in the chosen project. Send
+   **osk 활성화 확인** as the first message. The agent should call the
+   verification form of `overview` exactly as the start hook shows it and
+   give a one-line answer. The one-time value is only for this call. If
+   missing, check the three hook registrations and host trust.
+2. After that answer ends, run the following from the vault root in the
+   original session or terminal. Allow time for asynchronous capture.
 
 ```bash
-python _governance/_engine/scripts/setup.py doctor
+python _governance/_engine/scripts/setup.py doctor --harness HOST --verify
 ```
 
-For each host it shows whether the MCP server and the three hooks point at this
-vault, when each hook last ran on this device, and whether the agent called
-`overview` after the session started. Report failures to the user. A hook that
-has not run yet needs a new session (Claude Code), trust (Codex), a trusted
-workspace folder and a new chat (Kiro) or a new conversation (Antigravity).
+Exit 0 confirms that the same conversation received the startup context,
+processed real input, called MCP, fired Stop and captured a completed turn.
+A pending check can be repeated. For a missing event, follow the fix line,
+including Codex `/hooks` trust or Kiro folder trust, then retry in a new
+conversation. A tools-only connection can still serve ordinary MCP calls.
 
 ## 9. Help with the first session
 

@@ -38,10 +38,13 @@
 ---
 
 > **Status: developer public beta.** The maintainer uses it daily on Windows 11.
-> Releases must pass CI on Windows, Linux, and macOS.
-> Daily use on macOS is still unverified. Your vault is a Git repository:
-> keep it pushed to your own private remote, or otherwise backed up, before every
-> update. See the [known limitations](#known-limitations).
+> Releases must pass CI on Windows, Linux, and macOS. The macOS job was
+> non-blocking in v6.2.8.
+> On one Apple silicon Mac, we checked setup, MCP, Codex hook capture, local
+> sync, diagnostics and an upgrade to v6.2.8. See the [macOS results and
+> limits](docs/OPERATING.md#macos-verification) for the versions and tests.
+> Back up your vault before every update, for example by pushing it to your
+> own private Git remote. See the [known limitations](#known-limitations).
 
 **Set it up with your agent.** Paste this line into Claude Code, Codex, Kiro or Antigravity:
 
@@ -204,13 +207,13 @@ newer tags are on the
 
 ```bash
 mkdir my-osk-vault
-curl -fsSL https://github.com/lpaiu-cs/osk-system/releases/download/v6.2.8/osk-system-v6.2.8.tar.gz | tar -xz -C my-osk-vault
+curl -fsSL https://github.com/lpaiu-cs/osk-system/releases/download/v6.3.0/osk-system-v6.3.0.tar.gz | tar -xz -C my-osk-vault
 cd my-osk-vault
-git init -b main && git add -A && git commit -m "chore: initialize osk-system v6.2.8"
+git init -b main && git add -A && git commit -m "chore: initialize osk-system v6.3.0"
 python _governance/_engine/scripts/setup.py --interactive
 ```
 
-On Windows PowerShell, download `osk-system-v6.2.8.zip` with `Invoke-WebRequest`
+On Windows PowerShell, download `osk-system-v6.3.0.zip` with `Invoke-WebRequest`
 and `Expand-Archive`, then run the same `git init` and
 `py -3.12 _governance/_engine/scripts/setup.py --interactive`
 ([Getting started Step 1](docs/GETTING-STARTED.md#step-1-create-your-vault)).
@@ -225,7 +228,11 @@ checks each connection.
 [Getting started](docs/GETTING-STARTED.md#step-2-install-the-engine-and-record-the-release-baseline)
 shows the same steps one command at a time.
 
-- **Another MCP client:** copy [.mcp.json.example](.mcp.json.example) and replace
+- **Automatic capture.** After registration, send **osk 활성화 확인** as the
+  first message of a new conversation. After the answer, run
+  `python _governance/_engine/scripts/setup.py doctor --harness codex --verify`.
+  Replace `codex` with `claude`, `kiro` or `antigravity` as appropriate.
+- **Tools only in another MCP client.** Copy [.mcp.json.example](.mcp.json.example) and replace
   `<REPO>` with the vault's absolute path (on Windows the interpreter is
   `.venv/Scripts/python.exe`). The [setup guide](docs/SETUP.md) covers
   client-specific registration, hooks and Windows commands. The detailed
@@ -370,7 +377,7 @@ organized by the system.
 | Document | Responsibility |
 |---|---|
 | [Constitution](_governance/Constitution.md) | Spaces, nodes, reference topology, delegation, protected regions, cases, and amendments |
-| [Bylaws](_governance/Bylaws.md) | Operating rules for node and cited-record contracts, clusters, pins, delegation, and protected regions |
+| [Bylaws](_governance/Bylaws.md) | Operating rules for node and cited-record contracts, clusters, delegation, and protected regions |
 | [Mechanism](_governance/Mechanism.md) | Physical layout, identifiers, timestamps, ledgers, MCP contracts, link syntax, and secret filtering |
 | [Workbench contract](_governance/Workbench-Contract.md) | The special status and organization rules of the operational Workbench scope |
 

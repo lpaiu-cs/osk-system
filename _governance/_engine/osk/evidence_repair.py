@@ -11,11 +11,11 @@
    보류한다(어디까지가 관측인지는 사람이 가른다).
 2. 올리기(`lift`) — 관측 절에 든 노드 링크 줄(`- [[제목]]`)을 본문 끝으로 올린다. 허브에 구성원을 잇는
    줄이 관측 절 뒤에 붙은 것이다.
-3. 바로잡기(`normalize`) — 날짜·입장·내용은 갖췄는데 좌표 칸에 다른 글이 섞인 줄. backtick 안의 표기가
-   좌표로 해석되면 그 좌표로 줄을 다시 적고, 칸에 있던 나머지 글은 내용 끝의 괄호로 옮긴다. vault에 없는
-   경로가 선언된 외부 루트 하나에만 있으면 별칭 좌표로 적는다. 입장 낱말이 셋(지지·조건·반례) 밖이면
-   중심성에 0으로 드는 `조건`으로 적고 그 낱말은 내용 앞에 남긴다 — 좌표가 사는 줄을 버리지 않는다.
-   관측 줄에 이어 적은 행은 그 줄의 내용 끝에 잇는다.
+3. 바로잡기(`normalize`) — 날짜와 내용은 갖췄는데 좌표 칸에 다른 글이 섞였거나 여러 줄로 깨진 줄.
+   backtick 안의 표기가 좌표로 해석되면 2칸 공식 형식으로 줄을 다시 적고, 칸에 있던 나머지 글은 내용
+   끝의 괄호로 옮긴다. vault에 없는 경로가 선언된 외부 루트 하나에만 있으면 별칭 좌표로 적는다. 손상
+   줄에 `지지` 외의 입장 낱말(`조건`·`반례`·비표준)이 있었으면 내용 머리에 `<낱말>: ` 접두로 의미를
+   보존한다. 관측 줄에 이어 적은 행은 그 줄의 내용 끝에 잇는다.
 4. 내리기(`demote`, 고를 때만) — 그러고도 남은 위반을 본문의 `## 출처 미확인 관측` 절로 옮긴다. 글은
    그대로 남고 근거에서만 빠진다. 출처를 찾을 길이 없는 줄에도 수리가 끝나게 하는 마지막 길이다. 줄이
    남지 않은 관측 절도 제목은 둔다.
@@ -29,7 +29,8 @@
 출처를 찾아야 하는 줄(대화를 다시 인용하거나 URL을 확인해야 하는 줄)은 여기서 고치지 않고 남은 것으로
 보고한다. 남는 것마다 무엇을 기다리는지는 모양만으로 가른다(`rest`의 `kind`) — 이름으로 댄 대화, vault에
 없는 인용 기록, 어디에도 없는 경로, 어긋난 날짜, 가운데 남은 절, 그 밖. 줄마다 할 일은 그 종류를 받아
-`evidence_orders`가 지시서로 낸다. 날짜만 어긋난 줄은 `doctor --migrate`의 날짜 맞춤이 맡는다.
+`evidence_orders`가 지시서로 낸다. 날짜만 어긋난 줄과 유효한 구형 3칸 줄은 수리 대상에서 제외하며
+`doctor --migrate`가 전담한다.
 
 쓰기는 이행과 같은 규율이다(`evidence_migration`): 잠금 안에서 계획을 다시 세워 확인받은 대상과 견주고,
 전수 목록과 대상별 전후를 `_ledger/migration/`에 먼저 남긴다. frontmatter와 수정시간은 그대로다. 본문이
@@ -42,8 +43,8 @@ from collections import Counter
 from pathlib import Path
 from typing import NamedTuple
 
-from . import (approvals, contract, core, distillation_store, evidence, evidence_migration as em, graph,
-               harness as adapters, node_checks, prose, raw, rechecks, roots, topology)
+from . import (approvals, contract, core, distillation_store, evidence, evidence_migration as em, graph, migration_ledger as ml,
+               harness as adapters, node_checks, nodefile, prose, raw, rechecks, roots)
 from .core import posix_rel, sha256_bytes
 from .vault import Vault
 
@@ -62,8 +63,8 @@ LABEL = {"merge": "관측 절 합치기", "lift": "링크 줄을 본문으로", 
 
 _ATX = re.compile(r"^ {0,3}(#{1,2})(?:[ \t]+(.*?))?[ \t]*$")
 _LINK_LINE = re.compile(r"^- \[\[[^\[\]]+\]\][ \t]*$")
-_LOOSE = re.compile(r"^- (\d{4}-\d{2}-\d{2}) · (.+?) · (\S+) — (\S.*)$")
-NEUTRAL = "조건"       # 지지도 반례도 아닌 입장 — 중심성에 0으로 든다(`topology.OBSERVATION_SIGN`)
+_LOOSE_HEAD = re.compile(r"^- (\d{4}-\d{2}-\d{2}) · (.+)$")
+_STANCE_TAIL = re.compile(r"^(.+) · ([^\s`]+)$")
 _TICK = re.compile(r"`([^`]+)`")
 # 줄이 이름으로 댄 대화 — 원본 턴의 좌표(`raw.native_ref`)이거나 훅이 보이는 `<하네스>/<대화 ID>`다. 뒤쪽은
 # 경로와 모양이 겹치므로 더 이어지는 경로(`/`·확장자)는 받지 않는다.
@@ -244,22 +245,51 @@ def _coordinate(ctx: _Ctx, token: str) -> str | None:
     return None
 
 
+def _split_em_dash(rest: str) -> tuple[str, str] | None:
+    """백틱 바깥의 첫 ` — ` 경계로 `(좌표·입장 영역, 내용)`을 가른다. 닫히지 않은 백틱은 거부한다."""
+    in_tick = False
+    for i, ch in enumerate(rest):
+        if ch == "`":
+            in_tick = not in_tick
+        elif not in_tick and rest.startswith(" — ", i):
+            left, right = rest[:i], rest[i + 3:]
+            return (left, right) if left and right and not right[0].isspace() else None
+    return None
+
+
+def _parse_loose(line: str) -> tuple[str, str, str | None, str] | None:
+    if m := evidence.PARSE_LINE.match(line):
+        return m.group(1), f"`{m.group(2)}`", m.group(3), m.group(4)
+    head = _LOOSE_HEAD.match(line)
+    if not head:
+        return None
+    parts = _split_em_dash(head.group(2))
+    if not parts:
+        return None
+    left, text = parts
+    if (sm := _STANCE_TAIL.match(left)) and "`" in sm.group(1):
+        return head.group(1), sm.group(1), sm.group(2), text
+    return head.group(1), left, None, text
+
+
 def _problem(ctx: _Ctx, line: str) -> str | None:
-    """관측 줄이 근거로 설 수 없는 까닭 — 꼴이 다르거나 좌표가 해석되지 않는다. 날짜만 어긋난 줄은 아니다."""
-    m = evidence.LINE.match(line)
+    """관측 줄이 근거로 설 수 없는 까닭 — 꼴이 다르거나 좌표가 해석되지 않는다. 날짜만 어긋난 줄은 아니다.
+    유효한 구형 3칸 줄은 수리 대상에서 제외해 그대로 둔다(#491)."""
+    m = evidence.PARSE_LINE.match(line)
     if not m:
         return MALFORMED
     return evidence.check(ctx.vault, m.group(2), ctx.idx, ctx.records, ctx.external)
 
 
 def _normal_lines(ctx: _Ctx, line: str) -> list[str] | None:
-    """근거로 설 수 없는 줄을 바로 적은 줄들 — 좌표마다 한 줄. 기계로 바로잡을 수 없으면 None이다."""
-    m = _LOOSE.match(line)
-    if not m:
+    """근거로 설 수 없는 손상 줄을 2칸 공식 형식으로 바로 적은 줄들 — 좌표마다 한 줄.
+    기계로 바로잡을 수 없으면 None이다. 손상 줄에 `지지` 외의 입장 낱말(`조건`·`반례`·비표준)이
+    있었으면 내용 머리에 `<낱말>: ` 접두로 의미를 보존한다(#491)."""
+    parsed = _parse_loose(line)
+    if not parsed:
         return None
-    day, middle, stance, text = m.groups()
-    if stance not in topology.OBSERVATION_SIGN:      # 셋 밖의 입장 낱말은 내용 앞에 남기고 0으로 드는 입장으로 적는다
-        stance, text = NEUTRAL, f"{stance}: {text}"
+    day, middle, stance, text = parsed
+    text = evidence.to_two_col_text(stance, text)
     coords, rest = [], middle
     for token in _TICK.findall(middle):
         coord = _coordinate(ctx, token)
@@ -269,7 +299,7 @@ def _normal_lines(ctx: _Ctx, line: str) -> list[str] | None:
     if not coords:
         return None
     rest = re.sub(r"\s+,", ",", " ".join(rest.split())).strip(" ,·")       # 좌표 칸에 있던 나머지 글
-    new = [f"- {day} · `{coord}` · {stance} — {text}" + (f" ({rest})" if rest else "") for coord in coords]
+    new = [f"- {day} · `{coord}` — {text}" + (f" ({rest})" if rest else "") for coord in coords]
     clean = all(evidence.LINE.match(n) for n in new) and not any(
         evidence.check_date(ctx.vault, day, coord, ctx.records) for coord in coords)
     return new if clean else None
@@ -277,13 +307,16 @@ def _normal_lines(ctx: _Ctx, line: str) -> list[str] | None:
 
 def _fixed(ctx: _Ctx, group: list[str]) -> list[str] | None:
     """한 단위를 바로 적은 줄들 — 고칠 것이 없거나 기계로 고칠 수 없으면 None이다. 관측 줄에 이어 적은 행은
-    그 줄의 내용 끝에 잇는다: 관측 절에서는 줄 하나가 근거 하나다(시행령 §1 5항)."""
+    그 줄의 내용 끝에 잇는다: 관측 절에서는 줄 하나가 근거 하나다(시행령 §1 5항).
+    유효한 한 줄 구형 3칸 줄은 그대로 두되, 여러 줄로 깨져 다시 쓰는 줄은 2칸 공식 형식으로 직렬화한다(#491)."""
     first = group[0].rstrip("\r")
     if not first.startswith("- "):
         return None
     line = " ".join([first.rstrip(), *(more.strip() for more in group[1:])])
-    if _problem(ctx, line) is None:
-        return [line] if len(group) > 1 else None
+    if len(group) == 1 and _problem(ctx, line) is None:
+        return None
+    if len(group) > 1 and evidence.LINE_2COL.match(line) and _problem(ctx, line) is None:
+        return [line]
     return _normal_lines(ctx, line)
 
 
@@ -308,8 +341,8 @@ def _normalize(ctx: _Ctx, body: str) -> tuple[str, list[dict]]:
 def _outside_paths(ctx: _Ctx, line: str) -> list[str]:
     """좌표 칸에 적힌, vault에도 이 기기에 놓인 외부 루트에도 없는 경로 — 그 저장소를 외부 루트로 올리면
     바로잡기가 별칭 좌표로 고친다. 선언과 위치는 사용자만 적는다(`osk roots`)."""
-    loose = _LOOSE.match(line)
-    return [t for t in (_TICK.findall(loose.group(2)) if loose else [])
+    parsed = _parse_loose(line)
+    return [t for t in (_TICK.findall(parsed[1]) if parsed else [])
             if evidence.kind(t) == "path" and not _in_vault(ctx, t.split("#", 1)[0].strip())
             and _coordinate(ctx, t) is None]
 
@@ -330,7 +363,7 @@ def _kind(ctx: _Ctx, line: str, one_row: bool) -> dict:
                 "turn": m["turn"].rstrip(".,;:)")}
     if m := _NAMED.search(line):
         return {"kind": "conversation", "conversation": f"{m['harness']}/{m['sid']}"}
-    fit = evidence.LINE.match(line) if one_row else None
+    fit = evidence.PARSE_LINE.match(line) if one_row else None
     if fit and evidence.kind(fit.group(2)) == "round":
         return {"kind": "record"}
     paths = _outside_paths(ctx, line)
@@ -345,7 +378,7 @@ def _rest(ctx: _Ctx, body: str) -> list[dict]:
     parts = _section(body)
     for group in _groups(parts[2]) if parts else []:
         line = " ".join(row.strip() for row in group)
-        fit = evidence.LINE.match(line) if len(group) == 1 else None
+        fit = evidence.PARSE_LINE.match(line) if len(group) == 1 else None
         why, late = _why(ctx, group), None
         if fit and why is None:
             late = evidence.check_date(ctx.vault, fit.group(1), fit.group(2), ctx.records)
@@ -412,7 +445,7 @@ def _unit_map(old_body: str, new_body: str, actions: list[dict]) -> dict[str, li
             continue
         if unit in rewritten:
             out[unit] = rewritten[unit]
-        elif title and unit in (rechecks.OBSERVATION, rechecks.EVIDENCE):
+        elif title and unit == rechecks.OBSERVATION:
             out[unit] = [title]
         else:
             return None
@@ -427,7 +460,7 @@ def _lost(old_body: str, new_body: str, actions: list[dict]) -> bool:
     빠진다. 단위의 글만 견주는 `_unit_map`은 이것을 못 본다."""
     def rows(names: tuple, side: str) -> Counter:
         return Counter(row for a in actions if a["action"] in names
-                       for row in (a[side].split("\n") if side == "old" else a["new"]) if evidence.LINE.match(row))
+                       for row in (a[side].split("\n") if side == "old" else a["new"]) if evidence.PARSE_LINE.match(row))
     stood = Counter(m.group(0) for m in evidence.lines(old_body)) + rows(("merge",), "new")
     due = stood - rows(("normalize", "demote"), "old") + rows(("normalize",), "new")
     return bool(due - Counter(m.group(0) for m in evidence.lines(new_body)))
@@ -544,14 +577,6 @@ def _confirmed(planned: list[list[str]], expect) -> None:
                            "`osk doctor --repair`로 새 확인을 받는다: " + ", ".join(extra))
 
 
-def _fresh(directory: Path, stem: str) -> Path:
-    path, k = directory / f"{stem}.md", 1
-    while path.exists():
-        k += 1
-        path = directory / f"{stem}-{k}.md"
-    return path
-
-
 def _carry_receipts(vault: Vault, it: dict, after: str) -> None:
     """고친 노드를 로컬 증류 저널에 이어 적는다. 영수증은 증류가 더한 단위의 해시를 재므로, 사라진 단위는
     그것을 잇는 단위 전부로 옮긴다(`_unit_map`) — 하나라도 빠지면 그 줄이 뒤에 지워져도 보존으로 남는다.
@@ -563,12 +588,12 @@ def _carry_receipts(vault: Vault, it: dict, after: str) -> None:
 def apply(vault: Vault, expect=None, demote: bool = False) -> dict:
     """계획대로 고친다. 전수 목록과 노드마다의 이행 기록을 먼저 남기고 쓴다(Mechanism §5 1·3항). 본문이
     바뀐 노드의 재검토·증류 기록을 새 상태로 이어 적는다. `expect`는 확인받은 대상이다(`targets`)."""
-    with core.mutation_lock(vault):
+    with nodefile.mutation(vault):
         items = plan(vault, demote)
         todo = [it for it in items if it["new"] is not None]
         _confirmed(targets(items), expect)
         day = core.now_kst()[:10]
-        manifest = _fresh(em.events_path(vault).parent, f"evidence-repair-{day}")
+        manifest = ml.fresh(vault, f"evidence-repair-{day}")
         head = manifest_lines(items, day)
         core.atomic_write(manifest, "\n".join(head).encode("utf-8"))
         rewritten = {}
@@ -583,7 +608,7 @@ def apply(vault: Vault, expect=None, demote: bool = False) -> dict:
                 "kind": "transform", "source": it["path"], "dest": it["path"], "before": it["before"],
                 "after": after, "rule": RULE,
                 "note": " · ".join(f"{LABEL[a]} {done[a]}" for a in ACTIONS if done[a])})
-            core.atomic_write(path, it["new"])
+            core.atomic_write(path, it["new"], expect_hash=it["before"])
             _carry_receipts(vault, it, after)
             rewritten[it["id"]] = (old, it["new"])
         carried = rechecks.carry_mechanical_edits(vault, graph.Index(vault), rewritten)

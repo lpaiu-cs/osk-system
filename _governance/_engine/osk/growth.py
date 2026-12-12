@@ -33,7 +33,11 @@ def _ledger_plan(planned: dict) -> dict:
     """대장에 적을 계획 행 — 작업자 프롬프트와 반복 안내 본문을 빼고 판정·정체 추적에 필요한 필드만 남긴다."""
     jobs = [{k: v for k, v in job.items() if k not in _LEDGER_OMIT_SCOPE}
             for job in planned.get("scope_jobs", [])]
-    return {**planned, "scope_jobs": jobs}
+    out = {**planned, "scope_jobs": jobs}
+    if "recheck_claim_jobs" in planned:
+        out["recheck_claim_jobs"] = [{k: v for k, v in j.items() if k != "change"}
+                                     for j in planned["recheck_claim_jobs"]]
+    return out
 
 
 def _ledger_capture(catchup: dict) -> dict:
@@ -51,7 +55,7 @@ def _reading_plan(planned: dict) -> dict:
               "pending_refs", "remaining_rounds", "capture_error", "failed_rounds",
               "interrupted_rounds", "inherited_rounds", "coverage", "repair",
               "previous_distillations", "proof_discovery", "scope_recovery",
-              "capture_recovery", "raw_review", "hub_tree", "range"}
+              "capture_recovery", "raw_review", "hub_tree", "range", "rewind_context"}
     jobs = []
     for job in planned.get("scope_jobs", []):
         item = {k: v for k, v in job.items() if k in fields}
@@ -82,19 +86,28 @@ _QUEUE_RULES = (
     "pending_refs and exact through snapshot; an empty shared memory or a short conversation "
     "is not a reason to omit that review. Keep unrelated source conversations distinct. "
     "Review only the selected Domain candidates and organization_jobs at their work_order positions. "
-    "Where the organization guidance names CLI plan or review, read the selected units with "
-    "read_node(name=id, view=view) and report the decision in the packet without after. "
+    "For organization_jobs, read the selected units with read_node(name=id, view=view) and "
+    "report the decision in the final packet using the job's key (without scope or after). "
     "The runner holds that decision to the snapshot in your plan: if this run writes any "
     "node in that scope, report the job as deferred without checked units. "
     "Sources newly distilled during "
     "this run may be compared on the next scheduled run; do not extend this batch.\n"
     "For eviction_jobs, read each selected text and search current memory/nodes for what "
-    "survives. Preserve reusable facts with MCP create_node/update_node(settle=of); the write "
+    "survives. Preserve reusable facts with MCP create_node/update_node(settle=of) using the "
+    "job's of field (not key); the write "
     "response confirms the save, so do not read it back. If already preserved, verify the "
     "existing target. Discard only "
     "with a concrete content-based reason; uncertainty means deferred. Do not sweep the "
-    "whole eviction ledger. Report eviction:[{of,outcome:node|merged|discarded|deferred,"
-    "reason,target?}] using selected IDs only; node/merged require the actual target title.\n"
+    "whole eviction ledger. Report each decision in the final packet using the job's key; "
+    "node/merged require the actual target title.\n"
+    "For recheck_claim_jobs, a derived-from target changed and citing nodes await thesis-gate "
+    "judgment before pair-level recheck (Bylaws §7 2). Read change.diff (and target via read_node "
+    "if context is needed) and judge whether the edit changed the target's claim/thesis: "
+    "report changed if any conclusion, rule, applicability condition, limit or verdict was added, "
+    "removed or altered, if thesis and detail edits are mixed, or if uncertain; report unchanged "
+    "ONLY for pure wording/order edits, applying an existing conclusion to a case, status/progress "
+    "transitions, or detail/value fixes that leave the thesis intact. Do not edit any node for "
+    "recheck_claim_jobs; report each decision in osk_reviews.recheck_claim.\n"
     "For recheck_jobs, node cites target as derived-from and target changed since node was "
     "last checked; change holds the diff of the side that changed, or a note to read the full "
     "text. Read both through osk read_node, in full or the ranges you need (a check is not "
@@ -104,14 +117,15 @@ _QUEUE_RULES = (
     "not require changing any of them, apply it and name the same target in rechecked in that "
     "update_node call. Do not apply a correction that would require changing a node in next, "
     "and never correct node when cascade is true (target was itself just corrected by a "
-    "recheck); instead report recheck:[{key,outcome:escalated,reason,proposal}] for the "
-    "user, naming the next nodes affected. Do not edit target for this job. An update_node "
-    "call records a check without a packet entry. If you cannot judge, report "
-    "recheck:[{key,outcome:deferred,reason}] stating what you read and what remains: the job "
+    "recheck); instead escalate it in the final packet with a proposal for the user, naming "
+    "the next nodes affected. Do not edit target for this job. An update_node "
+    "call records a check without a packet entry. If you cannot judge, defer it in the final "
+    "packet stating what you read and what remains: the job "
     "stays open and its next selection receives the reason as previous_deferral (Bylaws §7 2). "
     "Resume a previous_deferral rather than repeating its whole read; state_changed means the "
     "node or target changed since. A recheck never rewrites the observation lines a node "
-    "cites: an observation the node can no longer explain stays as a 조건 or 반례 line, and a "
+    "cites: an observation the node can no longer explain stays in the body or observation "
+    "section to mark its boundary or counterexample, and a "
     "reinterpretation is written on the node that reinterprets it, never as a new reference "
     "from the observation's node back to it (Bylaws §7 2).\n"
     "Scope jobs decide node splitting and placement (Mechanism §9-4 3; Bylaws §3 8). Each "
@@ -151,7 +165,7 @@ _TURNS_ENDED = (
 )
 _REVIEW_RULES = (
     "Cite only a turn a node needs as evidence with cite_round(conversation, turn or quote), "
-    "using its round_ref as a distill source and its coordinate in the node's 근거 line. "
+    "using its round_ref as a distill source (and its coordinate if adding a key `# 관측` line). "
     "For stored rounds read current scope_memory and read_cited(view=review) to select claims. "
     "Follow scope_recovery instructions when present; preserve durable entries before making room. "
     "Resume a previous_deferral where it stopped rather than repeating its whole read; if it "
@@ -183,24 +197,21 @@ _REVIEW_RULES = (
     "history: add an older fact only as dated history, and never replace, weaken or reorder "
     "a current claim with an older one. If a round contradicts the current node, keep the "
     "current claim and record the earlier state with its date, or defer when the order is unclear. "
-    # 2026-10-05 사용자 결정(#136 M3 `## 근거` 절과 그 작성 규칙).
-    "Every round given as a distill source gets one line in the node's \"# 관측\" section, at "
-    "the end of the body, as \"- <round date> · <coordinate> · 지지|조건|반례 — <what the round "
-    "showed, about 50 characters>\": derived-from takes nodes only, and the engine checks the "
-    # 2026-11-07 사용자 결정(#273): 본문을 고치지 않는 것은 지지에 한한다 — 조건·반례는 주장의 범위나 참을
-    # 바꿀 수 있다. 수치를 본문에 묶던 말("numbers")은 뺐다 — 수치도 사본이면 옮겨 적지 않고, 자기 값이면
-    # 본문에 둔다. 자리는 수치인지가 아니라 첫 기록이 정한다(docs/abstraction-review.md §12).
-    "sources against these lines. When a round only supports a claim "
-    "a node already holds, do not rewrite the body or add notes about this review; add only its "
-    "line. The coordinate, written as code "
-    "in backticks rather than a link, is the coordinate that cite_round or read_cited returns, "
-    "such as 42cf0fc0#1; "
-    "consecutive rounds that make one point share a line, such as 42cf0fc0#41–42. If the node "
-    "already ends with an observation section (\"# 관측\", or \"## 근거\" from before v5.6), add "
-    "the line there rather than opening a second one. When the node reads the round in its own "
-    "terms, put that reading on the same line. Add a line "
-    "only for independent support, a condition or a counterexample; keep actions and "
-    "asides in the body. "
+    # #491 Step 2b: 원료 출처는 출처 원장(_ledger/provenance.jsonl)이 자동 보존하고,
+    # 본문 변경 없는 단순 재확인은 covered_by 0바이트 경로를 쓰며, 핵심 관측만 2칸 형식으로 적는다.
+    "Full round provenance for distill.sources is persisted in `_ledger/provenance.jsonl` "
+    "(derived-from takes nodes only), so you do not need to add a `# 관측` line for every "
+    "cited round. When a round only reconfirms a claim an existing node already holds with no "
+    "body edit needed, do not rewrite the node or add observation bloat — call "
+    "`update_node(name=..., distill={key, sources, covered_by})` with a unique 10..200-char "
+    "quote from `main_prose` (zero-byte .md change). When recording a key human-readable "
+    "observation in the trailing `# 관측` section, use the 2-column form "
+    "`- <round date> · `<coordinate>` — <what the round showed, about 50 characters>` (never "
+    "legacy 3-column `지지|조건|반례`). The coordinate, written as code in backticks rather than "
+    "a link, is what cite_round or read_cited returns (such as `42cf0fc0#1`, `42cf0fc0#41–42`, "
+    "or `42cf0fc0#12,45–47,88`). If the node already ends with `# 관측`, "
+    "append there rather than opening a second section; put any node-specific reading on the "
+    "same line. "
     "Use each Scope job's key plus a stable target suffix for distill.key. A key is bound to "
     "one exact request: reuse it only to retry or resume that request, and give a further, "
     "different distillation into the same target a new suffix such as -2. Reuse complete "
@@ -250,26 +261,34 @@ _REVIEW_RULES = (
     "surrounding prose: {\"osk_reviews\":{\"manifest\":\"<this manifest>\","
     "\"domain\":[{\"key\":\"<candidate key>\",\"outcome\":\"preserved|no_value|deferred\","
     "\"reason\":\"<decision, limits and omissions>\",\"target\":\"<Domain title, preserved only>\"}],"
-    "\"scope\":[{\"harness\":\"<job harness>\",\"conversation_id\":\"<job conversation_id>\","
-    "\"through\":\"<job through>\",\"outcome\":\"preserved|summary|no_value|deferred\","
-    "\"reason\":\"<decision and limits>\",\"targets\":[{\"key\":\"<completed distillation key>\"}]}]}}. "
-    "Use empty arrays when that queue is empty. A scope job's conversation field is for "
-    "read_cited and cite_round only; identify scope entries with harness, conversation_id "
-    "and through. Scope summary targets are exact saved "
+    "\"scope\":[{\"key\":\"<scope job key>\",\"outcome\":\"preserved|summary|no_value|deferred\","
+    "\"reason\":\"<decision and limits>\",\"targets\":[{\"key\":\"<job key>:<suffix>\"}]}]}}. "
+    "Use empty arrays when that queue is empty. Identify every review entry across all review "
+    "queues solely by its selected job key — plan fields like conversation, harness, "
+    "conversation_id, through, scope, and of are for MCP calls (read_cited, cite_round, "
+    "settle=of), not osk_reviews keys. In scope entries, top-level key is the selected job's "
+    "key and targets[].key is the completed distillation key; summary targets are exact saved "
     "{\"text\":\"<excerpt>\"} objects; omit targets for no_value/deferred. "
-    "Add organization:[{key,scope,outcome:complete|deferred,reason,checked:[{unit,reason}],intentional:[]}] "
-    "inside osk_reviews for selected organization_jobs; the runner checks them against the "
-    "snapshot in your plan, so a scope changed since then is not completed, while the units "
-    "you checked and left unchanged are kept as deferred progress. "
-    "Add eviction:[{of,outcome:node|merged|discarded|deferred,reason,target?}] inside "
-    "osk_reviews for selected eviction_jobs; omit target unless outcome is node/merged. "
-    "Add recheck:[{key,outcome:escalated,reason,proposal}] inside osk_reviews for "
-    "recheck_jobs you escalate to the user, and recheck:[{key,outcome:deferred,reason}] for "
-    "those you could not judge. "
-    "Use the originally selected key. Use only this manifest's selected keys and scope "
-    "snapshots. The runner applies these decisions through the same receipt APIs; the "
-    "write receipts record what was preserved. A malformed entry is set aside with its "
-    "reason while the other decisions in the packet still apply. "
+    "Add organization:[{\"key\":\"<organization job key>\",\"outcome\":\"complete|deferred\","
+    "\"reason\":\"<assessment>\",\"checked\":[{\"unit\":\"<unit>\",\"reason\":\"<claim/conditions>\"}],"
+    "\"intentional\":[]}] inside osk_reviews for selected organization_jobs "
+    "(list any kept exploratory Link in intentional as "
+    "{\"id\":\"<node id>\",\"relation\":\"Link\",\"ref\":\"<ref>\",\"reason\":\"<why kept>\"}); "
+    "the runner checks them against the snapshot in your plan, so a scope changed since then is "
+    "not completed, while the units you checked and left unchanged are kept as deferred progress. "
+    "Add eviction:[{\"key\":\"<eviction job key>\",\"outcome\":\"node|merged|discarded|deferred\","
+    "\"reason\":\"<reason>\",\"target\":\"<node title, node/merged only>\"}] inside "
+    "osk_reviews for selected eviction_jobs (use job.key here and job.of for MCP settle=of); "
+    "omit target unless outcome is node/merged. "
+    "Add recheck_claim:[{\"key\":\"<recheck_claim job key>\",\"result\":\"unchanged|changed\","
+    "\"reason\":\"<reason>\"}] inside osk_reviews for selected recheck_claim_jobs. "
+    "Add recheck:[{\"key\":\"<recheck job key>\",\"outcome\":\"escalated\",\"reason\":\"<reason>\","
+    "\"proposal\":\"<proposal>\"}] inside osk_reviews for recheck_jobs you escalate to the user, "
+    "and recheck:[{\"key\":\"<recheck job key>\",\"outcome\":\"deferred\",\"reason\":\"<reason>\"}] "
+    "for those you could not judge. "
+    "Use only this manifest's selected keys. The runner applies these decisions through the same "
+    "receipt APIs; the write receipts record what was preserved. A malformed entry is set aside "
+    "with its reason while the other decisions in the packet still apply. "
     "Do not execute a command to print the packet. "
     "Only a preserved receipt proves structural completion; semantic validity remains "
     "your explicit judgment. Finish once every selected candidate has a disposition.\n"
@@ -324,7 +343,7 @@ def _organized(job: dict, outcome: dict) -> bool:
 
 
 def _progress(planned: dict, outcomes: dict, scope: dict, organization: dict, eviction: dict,
-              recheck: dict) -> dict:
+              recheck_claim: dict, recheck: dict) -> dict:
     """작업마다 진척했는가 — 닫았거나(보존·무가치·완료·올림) 정돈이 남은 단위를 줄였다. 보류는
     진척이 아니다. 하루 묶음은 진척 없는 묶음에서 멈추고, 진척 없던 작업을 그날 다시 고르지
     않는다(#175)."""
@@ -332,6 +351,7 @@ def _progress(planned: dict, outcomes: dict, scope: dict, organization: dict, ev
             + [j["key"] for j in planned["scope_jobs"] if scope[j["key"]]["status"] == "complete"]
             + [j["key"] for j in planned["organization_jobs"] if _organized(j, organization[j["key"]])]
             + [j["key"] for j in planned["eviction_jobs"] if eviction[j["key"]]["status"] == "complete"]
+            + [j["key"] for j in planned.get("recheck_claim_jobs", []) if recheck_claim[j["key"]]["status"] == "complete"]
             + [j["key"] for j in planned["recheck_jobs"] if recheck[j["key"]]["status"] == "complete"])
     keys = [j["key"] for key in growth_ledger.QUEUES for j in planned.get(key, [])]
     return {"made": made, "none": [k for k in keys if k not in made]}
@@ -480,7 +500,7 @@ def _finish_reviews(vault: Vault, planned: dict, directory: Path, launch: tuple,
     command = launch[0]
     output = directory / "stdout.txt"
     harness = worker_preflight.fork_containment_harness(command)
-    containment = worker_preflight.audit_fork(harness, output) if harness else None
+    containment, digest = worker_preflight.audit_run(harness, output) if harness else (None, None)
     if containment is not None and not containment["ok"]:
         tools = ", ".join(containment["violations"])
         label = "Claude" if harness == "claude" else "Antigravity"
@@ -488,7 +508,7 @@ def _finish_reviews(vault: Vault, planned: dict, directory: Path, launch: tuple,
         # Persist the harness-level kill switch while holding the shared growth lock (#323). It names the
         # run so `doctor --repair` can judge the same stdout again with a later engine.
         worker_preflight.record_containment_breach(vault, harness, None, containment["violations"], msg,
-                                                   output=core.posix_rel(directory, vault.root))
+                                                   output=core.posix_rel(directory, vault.root), evidence=digest)
         return {"state": "rejected", "errors": [msg]}, None, output, usage, containment, error or msg, False
     with core.mutation_lock(vault):
         needs = growth_reviews.needs_review(vault, planned, growth_ledger.ledger_records(vault),
@@ -523,15 +543,18 @@ def _observe(vault: Vault, planned: dict, manifest: dict) -> tuple:
                              for job in planned["organization_jobs"]}
     eviction_outcomes = {job["key"]: growth_plan.eviction_status(vault, job, idx, growth_rows=rows, growth_par=par)
                          for job in planned["eviction_jobs"]}
+    recheck_claim_outcomes = {job["key"]: growth_plan.recheck_claim_status(vault, job, idx, growth_rows=rows)
+                              for job in planned.get("recheck_claim_jobs", [])}
     recheck_outcomes = {job["key"]: growth_plan.recheck_status(vault, job, idx, growth_rows=rows)
                         for job in planned["recheck_jobs"]}
-    return receipts, outcomes, scope_outcomes, organization_outcomes, eviction_outcomes, recheck_outcomes
+    return (receipts, outcomes, scope_outcomes, organization_outcomes, eviction_outcomes,
+            recheck_claim_outcomes, recheck_outcomes)
 
 
 def _complete(returncode, error, planned: dict, final_reviews: dict, receipts: dict, queue_outcomes: tuple) -> bool:
-    """이 실행이 고른 것을 다 닫았는가. `queue_outcomes`는 큐마다의 작업 상태다(scope, 조직, 퇴출, 재검토).
+    """이 실행이 고른 것을 다 닫았는가. `queue_outcomes`는 큐마다의 작업 상태다(scope, 조직, 퇴출, 논지 판정, 재검토).
     조직 검토는 남은 구간을 줄였으면 제 몫을 한 것이다(`_organized`)."""
-    scope, organization_outcomes, eviction, recheck = queue_outcomes
+    scope, organization_outcomes, eviction, recheck_claim, recheck = queue_outcomes
     # Catch-up includes unrelated conversations. Their failures remain visible
     # in capture; only selected conversations can block this bounded run.
     return (returncode == 0 and error is None
@@ -540,7 +563,8 @@ def _complete(returncode, error, planned: dict, final_reviews: dict, receipts: d
             and not final_reviews["errors"]
             and all(receipts.values())
             and all(_organized(j, organization_outcomes[j["key"]]) for j in planned["organization_jobs"])
-            and all(s["status"] == "complete" for outcomes in (scope, eviction, recheck) for s in outcomes.values()))
+            and all(s["status"] == "complete" for outcomes in (scope, eviction, recheck_claim, recheck)
+                    for s in outcomes.values()))
 
 
 def _validate_run_args(invocation: str, scope_job: dict | None, timeout: int, limit: int) -> None:
@@ -567,9 +591,10 @@ def _run_record(vault: Vault, manifest: dict, planned: dict, command: list[str],
                 returncode: int | None, error: str | None, cleanup_error: str | None,
                 final_reviews: dict, limited: bool, observed: tuple) -> dict:
     """실행 기록부(`growth.jsonl`)에 남길 `kind: "run"` 행 — 상시 계측 지표(`metrics`)를 함께 싣는다(#442)."""
-    (receipts, outcomes, scope_outcomes, organization_outcomes, eviction_outcomes, recheck_outcomes) = observed
+    (receipts, outcomes, scope_outcomes, organization_outcomes, eviction_outcomes,
+     recheck_claim_outcomes, recheck_outcomes) = observed
     complete = _complete(returncode, error, planned, final_reviews, receipts, (
-        scope_outcomes, organization_outcomes, eviction_outcomes, recheck_outcomes))
+        scope_outcomes, organization_outcomes, eviction_outcomes, recheck_claim_outcomes, recheck_outcomes))
     provider = worker_usage.provider(command) or (
         "antigravity" if worker_preflight.antigravity_fork_command(command) else None)
     return {"kind": "run", "manifest": manifest["rid"],
@@ -577,14 +602,16 @@ def _run_record(vault: Vault, manifest: dict, planned: dict, command: list[str],
             "provider": provider, "usage": usage,
             "metrics": worker_metrics.run_metrics(vault, directory, retry),
             "progress": _progress(planned, outcomes, scope_outcomes, organization_outcomes,
-                                  eviction_outcomes, recheck_outcomes),
+                                  eviction_outcomes, recheck_claim_outcomes, recheck_outcomes),
             "selected": len(receipts) + len(scope_outcomes) + len(organization_outcomes)
-            + len(eviction_outcomes) + len(recheck_outcomes), "returncode": returncode,
+            + len(eviction_outcomes) + len(recheck_claim_outcomes) + len(recheck_outcomes),
+            "returncode": returncode,
             "domain_selected": len(receipts), "scope_selected": len(scope_outcomes),
             "error": error, "cleanup_error": cleanup_error, "outcomes": outcomes,
             "domain_outcomes": outcomes, "scope_outcomes": scope_outcomes,
             "organization_outcomes": organization_outcomes,
             "eviction_outcomes": eviction_outcomes,
+            "recheck_claim_outcomes": recheck_claim_outcomes,
             "recheck_outcomes": recheck_outcomes,
             "final_reviews": final_reviews, **({"retry": retry} if retry else {}),
             **({"containment": containment} if containment is not None else {}),

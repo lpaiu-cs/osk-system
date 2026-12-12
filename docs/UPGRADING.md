@@ -7,6 +7,23 @@ listed below. Routine updates are covered in
 [Getting started, Keeping up to date](GETTING-STARTED.md#keeping-up-to-date)
 and in [SETUP](SETUP.md) (Korean).
 
+## macOS daily schedule
+
+If you already schedule daily reviews on this Mac, the engine update leaves
+the existing LaunchAgent in place. To pick up a missed run at the next login,
+register the schedule again once after updating. Keep the existing
+`.osk/growth-command.json` and substitute your usual local time for `09:00`.
+
+```sh
+.venv/bin/python _governance/_engine/scripts/setup.py --schedule --at 09:00 --apply
+```
+
+Check the plan, including any other changes. The old calendar-only job shows
+`replace`. After confirmation, repeat the same command within an hour.
+An active job with the new definition shows `keep`. The new schedule starts
+at registration and skips earlier dates. If you schedule reviews on another
+device, leave this Mac unscheduled.
+
 ## Vaults that committed `.osk/`
 
 `.osk/` holds device-local settings. In an older vault whose ignore rules lack
@@ -26,6 +43,73 @@ device.
   older daemon commits before it pulls, so it can commit that device's `.osk/`
   files again. Before you start the daemon, run `git pull` to take the ignore
   rule (`.osk/.gitignore`) first, or update the engine first.
+
+## From v6.2 to v6.3
+
+v6.3.0 retires the stance column (`지지` / `조건` / `반례`) in `# 관측` sections in favor of the official 2-column format (`- YYYY-MM-DD · \`coordinate\` — note`) backed by a Git-tracked provenance ledger (`_ledger/provenance.jsonl`, #491). Governance documents changed (`Constitution Art. 8 §6 & Art. 9 §2`, `Bylaws §1 paras 4–5, §7 paras 1–2, §11 para 2`, and `Mechanism §5 paras 3–4, §6-1 paras 4–5, §8 paras 6, 8, 9`); approve the governance region update when applying the release.
+
+- **Mandatory immediate validation for legacy 3-column observation lines (`구형 3칸 관측 줄`, #491 Step 4).** Regardless of whether `evidence-section` is activated, v6.3 validators immediately fail on remaining legacy 3-column observation lines to enforce one-shot migration via `osk doctor --migrate`. Valid 3-column lines are never touched by `doctor --repair`.
+- **Lossless 1:1 rewrite and `.txt` migration manifest.** The 6th migration (`구형 3칸 관측 줄 → 2칸 공식 형식 (v6.3)`) rewrites `· 지지 — X` → `— X`, `· 조건 — X` → `— 조건: X`, and `· 반례 — X` → `— 반례: X` (skipping duplicate prefixes), while keeping `updated`, `rechecks.state`, heading-range rechecks, and completed local distillation receipts intact. Its manifest is written to `_ledger/migration/observation-2col-YYYY-MM-DD.txt` (plain `.txt` to avoid Obsidian search/graph noise) and lists migrated `반례` lines dated after the node's `created` date under `## 사후 반례 참고` without adding any section to knowledge notes.
+- **Migration and repair manifests (#525).** All new manifests in `_ledger/migration/` use `.txt`.
+  Updating alone leaves old files in place. The seventh step of `osk doctor --migrate` moves recognized,
+  completed `.md` manifests to `.txt` after approval, preserving their bytes and recording each move in
+  `events.jsonl`. Check `doctor --vault` for references in notes, unfinished manifests, name conflicts and Git ignore rules.
+  Run the migration on one device and sync the result to the rest.
+- **Multi-device, local receipt, and protected-region notes:**
+  - v6.2 engines cannot parse 2-column observation lines. **Upgrade every write device to v6.3 and restart host sessions first**, then run `doctor --migrate` once on a single device.
+  - Finish any **in-flight distillation jobs** on each write device before migrating (nodes with in-flight distillations are held automatically, and un-ACKed local receipts on other devices cannot be carried over from the migrating device).
+  - Protected-region nodes rewritten by migration require `osk approve` to make the 2-column version the baseline; running `osk revert` restores the legacy 3-column baseline and re-triggers the mandatory validator failure.
+- **Recommended upgrade sequence:**
+  1. Upgrade the engine to v6.3 on all write devices and restart host sessions.
+  2. Check that no in-flight distillation jobs remain on any write device.
+  3. Run `osk doctor --vault` to inspect pending migrations and validation status.
+  4. Run `osk doctor --migrate` to preview the plan (exit code `2`), then confirm and re-run within one hour.
+  5. If any node is held due to wrapped multi-line 3-column items or malformed lines, run `osk doctor --repair` first and then re-run `osk doctor --migrate`.
+  6. Review protected-region changesets and run `osk approve`.
+  7. Verify a clean vault with `osk doctor --vault` and `osk validate`.
+
+- **Rewound conversations (#512, #495).** A rewind keeps the review history of completed
+  reviews. `integration status` reports those removed turns as `reverted_reviewed`.
+  A new answer gets its own review. To verify a new installation, start a new conversation
+  and follow [the first-turn check](INSTALL-AGENT.md#8-check-the-connection).
+- **Blocked background reviews (#513).** On each device upgraded with the v6.2 updater
+  or through sync, check `doctor`. If it reports a false positive, review the
+  `doctor --repair` plan before approving it. Starting with the v6.3 updater, an approved
+  update can lift a block on that device after the final engine finds no violation and
+  the original output still matches its recorded SHA-256. Missing or changed evidence
+  keeps the block in place.
+
+- **Pin is retired (#455). Governance documents changed.** Bylaws §3 paragraphs 1, 4 and 5,
+  Mechanism §1 3, §6, §6-2 2–3 and §9-4 3, and Workbench contract 2.3. To fix a cluster, protect
+  it with the CLI's `protect` command: changes inside it stay a pending changeset until you
+  approve them, and `move_cluster` does not move or rename its root. Moves and renames no longer
+  read `_ledger/pins.jsonl`, so a pin left there, or a damaged file, no longer blocks
+  `move_nodes`, `move_cluster`, `rename_node` or `osk rename`. The file stays as a preserved
+  record that nothing appends to. If you pinned a cluster, protect it instead. Approve the change
+  to the governance region when you apply the update.
+- **The engine no longer reads old formats (#455). Run `osk doctor --migrate` first.** The three
+  formats are records in old locations or stored as `.md` (v5.2), the `## 근거` observation heading
+  (v5.6), and non-node targets in `derived-from` (v5.4). Search, rechecks, writes and citation now
+  read only root `_cited/.records/*.txt`, `# 관측` and observation lines. Only `osk doctor --migrate`
+  still reads the old formats and converts them, and the validator's new `옛 형식` check fails for
+  each one left. Skip these three if you already ran the v5.2, v5.4 and v5.6 migrations. If
+  `osk doctor --vault` lists pending migrations, run `osk doctor --migrate` (plan, then confirm) on
+  v6.2 before you update, or right after. Coordinates written with an old path still resolve by
+  record name to the root record — except while a copy remains at that old place (a copy the
+  migration held as `기록 충돌` may be a different record of the same name). Writes take in no
+  old format: one that adds a `## 근거` heading is refused, and so is one that appends a `# 관측`
+  section to a note that still ends in a `## 근거` section. `osk raw migrate`, `osk evidence migrate` and `read_cited`'s
+  `space` argument are gone; `doctor --migrate` covers them. Governance: Bylaws §2 7, Mechanism
+  §4-1 1, §5 4, §6-1 4, §8 2, §8 9 and §9 5.
+- **Conflict cases can now be disposed of (#455).** The new `osk case` command lists
+  waiting conflict candidates and open cases, and lets you dismiss or docket a candidate and
+  adjudicate a case (dismissed, revised or coexistence). It asks for no confirmation, so an
+  agent can run it for you. Docketing writes the case file and the
+  parties' `conflicts` markers; adjudication applies the verdict to them, skipping a party
+  deleted since. When candidates wait,
+  the session-start hook says so and `overview` returns `case_candidates`. Case markers inside a
+  protected region now show in its changeset like any other change. Governance: Bylaws §6 4 and
+  §9 4, Mechanism §4 1, 6 and 7.
 
 ## From v6.1 to v6.2
 

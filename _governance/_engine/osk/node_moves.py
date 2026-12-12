@@ -9,10 +9,10 @@ import os
 import re
 import unicodedata
 from pathlib import Path
-from .core import (ID_RE, local_lock_path, mutation_lock, now_kst, posix_rel, resolve_in_root,
+from .core import (ID_RE, local_lock_path, now_kst, posix_rel, resolve_in_root,
                    sha256_bytes, sha256_file)
 from . import (approvals, cluster_gate, contract, distillation, distillation_store, evidence, graph,
-               hub_wiring, node_checks, nodefile, rechecks, scope_memory, placement)
+               hub_wiring, node_checks, nodefile, provenance, rechecks, scope_memory, placement)
 from .errors import WriteError
 from .naming import Listing, name_collision, portable_name_key, title_errors
 from .vault import Vault
@@ -52,15 +52,6 @@ def _plan_move(vault: Vault, name: str, dest_dir: Path, dest_space: str, idx):
         n = contract.parse(path)
     except (OSError, ValueError) as e:
         raise WriteError(f"파손된 노드다 — 수동 확인이 먼저다: {name} ({e})")
-    # pin은 **군집 경로 또는 노드 id**를 대상으로 한다(Mechanism §6 1항 ·
-    # 시행령 §3 4항 "필요하면 개별 노드의 배치에도 붙일 수 있다"). 구판은
-    # 디렉토리만 대조해 노드 pin이 이동에서 조용히 무시됐다. 판독을 위로
-    # 옮겨 id를 손에 쥔 뒤 함께 본다.
-    if cluster_gate.pinned(vault, posix_rel(path.parent, vault.root) + "/",
-               posix_rel(dest_dir, vault.root) + "/", n.id):
-        raise WriteError(
-            "pin으로 고정됐거나 pin 판정이 미확정이다 — 자동 재배정에서 제외된다 "
-            "(시행령 §3 4항). 사용자 발의로만 옮긴다")
     return path, target, n
 
 
@@ -111,19 +102,17 @@ def _move_topology(vault: Vault, plans, stale, idx) -> list[str]:
 
     gone = {Path(os.path.realpath(src)) for src in after}
 
-    class _After:                     # `node_checks.topology_of`가 색인에 묻는 것은 해석뿐이다
-        @staticmethod
-        def resolve(name):
-            r = idx.resolve(name)
-            if r[0] != "node":
-                return r
-            if "/" in name:
-                # 경로형은 옛 자리를 가리킨다 — 이동 뒤에는 끊긴 참조(경고)다.
-                # 옛 소속으로 판정하면 함께 옮기는 두 노드 사이의 경로형 Link가
-                # scope 간 위반으로 오판돼 이동이 거부됐다.
-                p = resolve_in_root(vault, name)
-                return ("dangling",) if p is not None and {p, p.with_suffix(".md")} & gone else r
-            return ("node", new_kind[name]) if name in new_kind else r
+    def resolve_after(name):
+        r = idx.resolve(name)
+        if r[0] != "node":
+            return r
+        if "/" in name:
+            # 경로형은 옛 자리를 가리킨다 — 이동 뒤에는 끊긴 참조(경고)다.
+            # 옛 소속으로 판정하면 함께 옮기는 두 노드 사이의 경로형 Link가
+            # scope 간 위반으로 오판돼 이동이 거부됐다.
+            p = resolve_in_root(vault, name)
+            return ("dangling",) if p is not None and {p, p.with_suffix(".md")} & gone else r
+        return ("node", new_kind[name]) if name in new_kind else r
 
     hub_keep = {h["hub"]: set(h["remove"]) for h in stale if "remove" in h}
     out = []
@@ -139,16 +128,31 @@ def _move_topology(vault: Vault, plans, stale, idx) -> list[str]:
         for t, pred in refs:
             if pred is None and contract.target_stem(t) in hub_keep.get(p.stem, ()):
                 continue
-            errs = node_checks.topology_of(vault, _After, k1, p.stem, t, pred, n.id)
-            if errs and not node_checks.topology_of(vault, idx, k0, p.stem, t, pred, n.id):
+            errs = node_checks.topology_of(vault, idx, k1, n, t, pred, resolve=resolve_after)
+            if errs and not node_checks.topology_of(vault, idx, k0, n, t, pred):
                 # 쓰기용 꼬리("옮기는 중이면 먼저 옮기고…")는 여기서 거꾸로 읽힌다
                 out += [e.split(" — ", 1)[0] for e in errs]
+    out += _move_provenance_errors(vault, moved, after)
     return list(dict.fromkeys(out))   # Link와 derived-from이 같은 줄을 낸다
+
+
+def _move_provenance_errors(vault: Vault, moved: dict, after: dict) -> list[str]:
+    """출처 원장에 활성 원료 라운드를 가진 노드의 Domain 이동을 차단한다(헌법 제8조 3항, #491)."""
+    to_domain = [(src, n) for src, n in moved.items()
+                 if after.get(src, (None,))[0] == "domain" and placement.space_of(vault, src)[0] != "domain"]
+    if not to_domain:
+        return []
+    try:
+        prov_raw = provenance.active_raw_refs_by_node(vault)
+    except (OSError, ValueError) as e:
+        raise WriteError(f"출처 원장을 읽을 수 없어 Domain 이동을 진행하지 않았다: {e}") from e
+    return [f"Domain의 인용 기록 직접 참조(출처 원장): {src.stem} → {ref}"
+            for src, n in to_domain for ref in prov_raw.get(n.id, ())]
 
 
 def move_node(vault: Vault, name: str, dest_space: str, *, _seen: dict | None = None) -> dict:
     """군집 재배정. 이동은 바이트 불변이라 CAS가 없다(경로는 상태, 동일성은
-    id). pin된 군집은 출발·도착 어느 쪽이든 거부한다(시행령 §3 4항)."""
+    id)."""
     r = move_nodes(vault, [name], dest_space, _seen=_seen)
     if not r["ok"]:
         return r
@@ -172,7 +176,7 @@ def move_nodes(vault: Vault, names: list[str], dest_space: str, *, _seen: dict |
     이동은 바이트 불변이라 되돌리기가 다시 옮기는 일이다)."""
     if not names:
         raise WriteError("옮길 노드가 없다")
-    with mutation_lock(vault):
+    with nodefile.mutation(vault):
         idx = graph.Index(vault)                     # 이 이동이 쓰는 색인은 하나다
         nodefile.require_complete(idx)
         dest_dir = resolve_in_root(vault, dest_space)
@@ -609,7 +613,7 @@ def move_cluster(vault: Vault, name: str, dest_parent: str | None = None,
       `approvals.record_move`와 전 노드의 `[[옛 허브명]]` 역참조 치환·재검토 승계를 수행한다(결정 3-A)."""
     if dest_parent is None and new_name is None:
         raise WriteError("dest_parent 또는 new_name 중 하나 이상을 지정하라 — 아무것도 변경하지 않았다")
-    with mutation_lock(vault):
+    with nodefile.mutation(vault):
         idx = graph.Index(vault)
         nodefile.require_complete(idx)
         resumed, idx = _recover_rename_journal(vault, idx, name, new_name, _seen, for_cluster=True,
@@ -631,12 +635,6 @@ def move_cluster(vault: Vault, name: str, dest_parent: str | None = None,
         target_dir, case_only_dir, case_only_hub = _check_cluster_target(
             vault, src, hub_node, sdir, ddir, target_name, moving_parent, renaming, idx)
         inside = _cluster_inside(idx, sdir)
-        if cluster_gate.pinned(vault, posix_rel(sdir, vault.root), posix_rel(ddir, vault.root),
-                               *(idx.node(p).id for p, _k in inside),
-                               subtree=posix_rel(sdir, vault.root)):
-            raise WriteError(
-                "pin으로 고정됐거나 pin 판정이 미확정인 군집·노드가 있다 "
-                "— 사용자 발의로만 옮긴다 (시행령 §3 4항)")
         if renaming:
             return _execute_cluster_rename(
                 vault, idx, src, hub_node, sdir, ddir, target_dir, inside, moving_parent,
@@ -665,7 +663,7 @@ def discard_transit(vault: Vault, title: str, confirm: str | None = None) -> dic
     사용자에게 확인받은 그 해시로 다시 부를 때만 지운다 — 확인한 뒤 바뀐 판은 지우지
     않는다. 새 대장은 두지 않는다. 지우기 전 판은 이 기기에 사본으로 남긴다 — 동기화
     전의 판은 vault git 이력에 없을 수 있다."""
-    with mutation_lock(vault):
+    with nodefile.mutation(vault):
         idx = graph.Index(vault)
         if not idx.complete:
             raise ValueError("vault를 전부 관측하지 못했다 — 폐기하지 않았다: "
@@ -841,10 +839,6 @@ def _check_rename_source(vault: Vault, path: Path, n: contract.Node, idx) -> Non
              f"허브만 개명하면 군집 폴더명과 어긋난다.",
              "하위 군집·허브 개명은 `move_cluster(name=..., new_name=...)`를 이용하라 — "
              "폴더와 허브 파일·역참조를 함께 개명한다."])
-    if cluster_gate.pinned(vault, posix_rel(path.parent, vault.root) + "/", n.id):
-        raise WriteError(
-            "pin으로 고정됐거나 pin 판정이 미확정이다 — 개명할 수 없다 "
-            "(시행령 §3 4항). 사용자 발의로만 바꾼다")
     extra = [k for k in n.meta if k not in contract.ORDER and k not in contract.PREDICATES]
     if extra:
         raise WriteError(
@@ -1402,9 +1396,9 @@ def rename_node(vault: Vault, old_title: str, new_title: str, *, _seen: dict | N
 
     - 개명된 당사자 노드의 `updated`는 갱신하되 재검토 후보로 만들지 않는다.
     - 역참조만 치환된 다른 노드의 `updated`는 건드리지 않고, 직전 완료 재검토 기록을 `이어받음` 승계한다.
-    - 허브·통치·pin·미완료 증류(당사자·역참조 전체)·보호경계 불일치·이름 충돌은 쓰기 전에 거부한다.
+    - 허브·통치·미완료 증류(당사자·역참조 전체)·보호경계 불일치·이름 충돌은 쓰기 전에 거부한다.
     - 파일 교체·역참조·승계 전체 계획을 저널에 선기록해 어느 단계에서 중단돼도 재시도로 수렴한다."""
-    with mutation_lock(vault):
+    with nodefile.mutation(vault):
         idx = graph.Index(vault)
         nodefile.require_complete(idx)
         resumed, idx = _recover_rename_journal(vault, idx, old_title, new_title, _seen)

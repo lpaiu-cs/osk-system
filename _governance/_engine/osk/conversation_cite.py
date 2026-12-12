@@ -104,7 +104,7 @@ def _match_turn_id(turns: list[dict], s: dict, harness: str, raw_turn: str) -> l
         # A review range names its turns by a prefix unique among the tracked turns
         # (`conversation_state.short_ids`, #219), so it resolves among those alone — not a fork parent's turn
         # or the open tail. An exact ID wins, so a short step number ("2") never matches "20".
-        tracked = {conversation_state.turn_key(harness, r["id"]) for r in s["rounds"]}
+        tracked = {conversation_state.turn_key(harness, r["id"]) for r in conversation_state.live_rounds(s)}
         matched = [(i, t) for i, t in enumerate(turns) if t["id"] in tracked and t["id"].startswith(key)]
     return matched
 
@@ -196,7 +196,7 @@ def _observation_line(out: dict, fallback_date: str | None = None) -> str:
     """`# 관측` 절에 바로 복사해 넣을 수 있는 1줄 양식(#455).
     원본 `turn_date`와 최초 인용 `cited_date`가 모두 없는 구버전 기록은 날짜 미상 자리를 표시한다."""
     day = out.get("turn_date") or fallback_date or "<YYYY-MM-DD>"
-    return f"- {day} · `{out['coordinate']}` · 지지 — <보인 것>"
+    return f"- {day} · `{out['coordinate']}` — <보인 것>"
 
 
 def _cite(vault: Vault, p: Path, s: dict, harness: str, sid: str, quote, turn, note, session, space, user) -> dict:
@@ -293,7 +293,8 @@ def _load_read_conversation(vault: Vault, harness: str, sid: str, wanted: set[st
         raise WriteError(f"the transcript of {harness}/{sid} is not on this device")
     parsed = transcripts.read(source, harness, sid, rules=conversation_capture.turn_rules(s))
     shown = parsed.get("dialogue_v1") or {}
-    tracked = {conversation_state.turn_key(harness, r["id"]): r["hash"] for r in s["rounds"] if raw.is_native(r["ref"])}
+    tracked = {conversation_state.turn_key(harness, r["id"]): r["hash"]
+               for r in conversation_state.live_rounds(s) if raw.is_native(r["ref"])}
     turns = [(conversation_state.turn_key(harness, r["id"]), shown.get(r["id"], r),
               conversation_capture.turn_hashes(r, parsed.get("dialogue_v1")),
               r.get("origin_conversation_id") or sid) for r in parsed["rounds"]]

@@ -57,7 +57,7 @@ def _raise(err: OSError):
     raise err
 
 
-def engine_files() -> list[Path]:
+def engine_files(root: Path | None = None) -> list[Path]:
     """판에 산입하는 파일 — 엔진의 `.py` 전부.
 
     정렬은 `_engine` 상대경로의 POSIX 표기 기준이다. 디렉토리 열거 순서는
@@ -70,37 +70,44 @@ def engine_files() -> list[Path]:
     그 값이 되므로 그 프로세스는 영원히 "안 낡음"이 되고 관문이 통째로
     no-op가 된다 — 이 모듈이 선언한 fail-closed의 정반대다. 그래서 열거
     실패도, 결과가 빈 것도 오류로 올린다."""
+    root = root or ENGINE_ROOT
     out: list[Path] = []
-    for dirpath, dirnames, filenames in os.walk(ENGINE_ROOT, onerror=_raise):
+    for dirpath, dirnames, filenames in os.walk(root, onerror=_raise):
         dirnames[:] = [d for d in dirnames if d not in _SKIP_DIRS]
         for f in filenames:
             if f.endswith(".py"):
                 out.append(Path(dirpath) / f)
     if not out:
-        raise OSError(f"엔진 `.py`를 하나도 찾지 못했다: {ENGINE_ROOT} — "
+        raise OSError(f"엔진 `.py`를 하나도 찾지 못했다: {root} — "
                       f"판을 잴 수 없다")
-    return sorted(out, key=lambda p: p.relative_to(ENGINE_ROOT).as_posix())
+    return sorted(out, key=lambda p: p.relative_to(root).as_posix())
 
 
-def _digest() -> str:
+def _digest(root: Path | None = None) -> str:
     """파일 집합의 판. 경로를 내용과 함께 넣어야 **파일의 추가·삭제·개명**도
     판을 바꾼다 — 내용만 이으면 모듈 하나가 통째로 사라져도 같은 판이 된다.
     구분자를 넣는 것은 경계 없이 이으면 서로 다른 집합이 같은 바이트열이 되기
     때문이다."""
+    root = root or ENGINE_ROOT
     h = hashlib.sha256()
-    for p in engine_files():
-        h.update(p.relative_to(ENGINE_ROOT).as_posix().encode())
+    for p in engine_files(root):
+        h.update(p.relative_to(root).as_posix().encode())
         h.update(b"\0")
         h.update(p.read_bytes())
         h.update(b"\0")
     return h.hexdigest()[:12]
 
 
-def _measure() -> str:
+def measure_at(root: Path) -> str:
+    """갱신을 실행하는 체크아웃과 대상 저장소에 설치한 엔진은 다를 수 있다."""
     try:
-        return _digest()
+        return _digest(root)
     except OSError:
         return UNKNOWN
+
+
+def _measure() -> str:
+    return measure_at(ENGINE_ROOT)
 
 
 # import 시각의 판 — 이 프로세스의 신분이다.

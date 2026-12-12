@@ -33,7 +33,6 @@ class Kiro(Adapter):
     name = "kiro"
     title = "Kiro"
     cli = "kiro"            # IDE 실행기 — 판본(`--version`)만 묻는다
-    verified = "1.1.70"
     guide = "Kb"            # 안내서 '선택: Kiro 연결'
     reload = "Kiro는 신뢰한 작업 폴더에서만 훅을 돌린다 — 폴더를 신뢰하고 새 채팅을 연다"
     trust = "Kiro가 작업 폴더를 신뢰할지 물으면 허락한다 — 신뢰하지 않은 폴더에서는 osk 훅이 돌지 않는다"
@@ -85,7 +84,7 @@ class Kiro(Adapter):
         # 경로 갱신이 차단 해제가 되지 않게 한다. 이 vault의 서버를 가리키던 항목은 다 남기고
         # 실행 경로만 바꾼다. 다른 vault의 항목은 정책만 남긴다 — 그 환경은 그 vault를 가리킨다.
         kept = old if mentions(command_tokens(old), Path(server)) else {k: old[k] for k in _POLICY if k in old}
-        servers[MCP_NAME] = {**kept, "command": python, "args": [server]}
+        servers[MCP_NAME] = {**kept, "command": python, "args": [server, "--harness", self.name]}
         return {**data, "mcpServers": servers}
 
     def hook_files(self):

@@ -36,9 +36,12 @@
 
 ---
 
-> **상태: 개발자 공개 베타.** 관리자가 Windows 11에서 매일 쓰고 있다. CI는
-> 릴리스 발행 전 Windows·Linux·macOS 세 곳에서 모두 통과해야 한다. macOS에서의 일상 사용은 아직 검증하지 않았다. vault는 Git
-> 저장소다 — 갱신하기 전에 자신의 비공개 원격에 push해 두거나 따로 백업한다.
+> **상태: 개발자 공개 베타.** 관리자가 Windows 11에서 매일 쓰고 있다.
+> 릴리스 발행 전 Windows·Linux·macOS에서 CI를 모두 통과해야 한다.
+> v6.2.8에서 macOS 결과는 참고용이었다.
+> Apple Silicon Mac 한 대에서 설치, MCP 연결, Codex 훅의 대화 포착, 로컬 동기화,
+> 진단과 v6.2.8 갱신을 확인했다. [macOS 검증 결과와 한계](docs/OPERATING.md#macos-verification)에
+> 시험한 환경과 범위를 적었다. 갱신하기 전에 자신의 비공개 Git 원격에 push하거나 따로 백업한다.
 > [알려진 한계](#알려진-한계)를 먼저 본다.
 
 **에이전트로 설치하기.** Claude Code·Codex·Kiro·Antigravity에 이 한 줄을 붙여 넣는다:
@@ -178,13 +181,13 @@ v4가 더는 읽지 않는 배치와 옮기는 법이 있다.
 
 ```bash
 mkdir my-osk-vault
-curl -fsSL https://github.com/lpaiu-cs/osk-system/releases/download/v6.2.8/osk-system-v6.2.8.tar.gz | tar -xz -C my-osk-vault
+curl -fsSL https://github.com/lpaiu-cs/osk-system/releases/download/v6.3.0/osk-system-v6.3.0.tar.gz | tar -xz -C my-osk-vault
 cd my-osk-vault
-git init -b main && git add -A && git commit -m "chore: initialize osk-system v6.2.8"
+git init -b main && git add -A && git commit -m "chore: initialize osk-system v6.3.0"
 python _governance/_engine/scripts/setup.py --interactive
 ```
 
-Windows PowerShell에서는 `osk-system-v6.2.8.zip`을 내려받아 `Expand-Archive`로 푼 뒤 같은
+Windows PowerShell에서는 `osk-system-v6.3.0.zip`을 내려받아 `Expand-Archive`로 푼 뒤 같은
 `git init`과 `py -3.12 _governance/_engine/scripts/setup.py --interactive`를 실행한다
 ([시작 안내서 1단계](docs/GETTING-STARTED.ko.md#1단계-vault-만들기)).
 
@@ -195,7 +198,10 @@ Windows PowerShell에서는 `osk-system-v6.2.8.zip`을 내려받아 `Expand-Arch
 `python _governance/_engine/scripts/setup.py doctor`로 연결을 점검한다. 같은 과정을 한
 명령씩 따라가려면 [시작 안내서 2단계](docs/GETTING-STARTED.ko.md#2단계-엔진-설치와-릴리스-기준선-기록)를 본다.
 
-- **다른 MCP 클라이언트:** [.mcp.json.example](.mcp.json.example)을 복사해 `<REPO>`를 vault의
+- **자동 포착 확인.** 등록한 앱의 새 대화 첫 입력으로 **osk 활성화 확인**을 보낸다.
+  답변이 끝난 뒤 `python _governance/_engine/scripts/setup.py doctor --harness codex --verify`를 실행한다.
+  앱에 따라 `codex` 자리에 `claude`, `kiro`, `antigravity`를 쓴다.
+- **다른 MCP 클라이언트에서 도구만 사용.** [.mcp.json.example](.mcp.json.example)을 복사해 `<REPO>`를 vault의
   절대경로로 바꾼다(Windows의 인터프리터는 `.venv/Scripts/python.exe`). 클라이언트별 등록·훅
   설정과 Windows 명령은 [설치·운용 가이드](docs/SETUP.md)를 따른다.
 - **Obsidian:** `my-osk-vault` 폴더를 보관함으로 연다.
@@ -317,7 +323,7 @@ Kiro는 현재 세션의 9·15턴에 통합한다.
 | 문서 | 무엇을 정하는가 |
 |---|---|
 | [Constitution.md](_governance/Constitution.md) | **헌법** — Space·노드·참조 위상·위임·보호영역·사건·개정의 기본 질서 |
-| [Bylaws.md](_governance/Bylaws.md) | **시행령** — 헌법이 맡긴 운영 규칙: 노드 계약, `_cited` 계약, 군집과 pin, 율령, 위임 운영, 보호영역, 사건부 |
+| [Bylaws.md](_governance/Bylaws.md) | **시행령** — 헌법이 맡긴 운영 규칙: 노드 계약, `_cited` 계약, 군집 조직, 율령, 위임 운영, 보호영역, 사건부 |
 | [Mechanism.md](_governance/Mechanism.md) | **물리 최소 사양** — 배치 선언표, id·시각 형식, 대장 규약, 외부 표면(MCP) 계약, 링크 문법, 비밀값 필터 |
 | [Workbench-Contract.md](_governance/Workbench-Contract.md) | **Workbench 계약** — 운영 활동 scope의 특별 지위와 정돈 규율 |
 

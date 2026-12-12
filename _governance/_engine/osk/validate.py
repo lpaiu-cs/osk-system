@@ -17,8 +17,8 @@ from typing import NamedTuple
 
 from .core import (CASE_RE, RID_RE, ID_RE, ledger_read, ledger_append, ledger_damage, ledger_anchor_index,
                    resolve_one)
-from . import (contract, graph, signatures, approvals, authority, secrets, evictions, raw, core, evidence,
-               roots, placement, topology, cli_parser)
+from . import (case_state, contract, graph, signatures, approvals, authority, secrets, evictions, raw, core, evidence,
+               provenance, roots, placement, topology, cli_parser, old_formats)
 from .errors import LedgerDamage
 from .vault import Vault
 
@@ -137,11 +137,11 @@ def _approvals(s: _Suite) -> None:
 
 def _ledgers(s: _Suite) -> list[str]:
     """5. 대장 판독 (Mechanism §3 1항 공통). update.jsonl도 이 규율을 따르는 대장이다.
-    signatures.jsonl은 구체제 사료로 판독만 한다(무결 검사 대상)."""
+    signatures.jsonl(구체제 사료)과 pins.jsonl(폐지된 pin)은 보존 기록으로 판독만 한다(무결 검사 대상)."""
     vault, errs = s.vault, []
     s.ledgers = [(approvals.ledger_path(vault), s.arecs)] if s.appr_ok else []
     for p in [vault.signatures, vault.candidates, vault.pins, vault.routing, vault.validators, vault.roots,
-              approvals.moves_path(vault), vault.evictions,
+              approvals.moves_path(vault), vault.evictions, vault.provenance,
               vault.ledger / "migration" / "events.jsonl", vault.ledger / "rechecks.jsonl",
               vault.ledger / "update.jsonl", vault.ledger / "growth.jsonl", vault.ledger / "release.jsonl"]:
         try:
@@ -243,6 +243,14 @@ def _eviction_schema(s: _Suite) -> None:
     s.ok(f"퇴출 기록부 스키마({len(erecs)}행)", evictions.schema_errors(erecs))
 
 
+def _provenance_schema(s: _Suite) -> None:
+    """11c. 영수증 출처 원장 스키마 및 논리 이벤트 충돌 검사(#491)."""
+    precs = next((rs for p, rs in s.ledgers if p == s.vault.provenance), None)
+    if precs is None:
+        return s.skip("출처 원장 스키마", "출처 원장 판독 실패 — 검사 불성립")
+    s.ok(f"출처 원장 스키마({len(precs)}행)", provenance.schema_errors(precs))
+
+
 def _case_headers(s: _Suite) -> None:
     """12. 사건 파일 헤더 (Mechanism §4 3항) — 파싱 실패를 여기서 직접 보고한다
     (topology_check의 'conflicts 대상 부적격'으로 오보되지 않게)."""
@@ -271,30 +279,49 @@ def _case_headers(s: _Suite) -> None:
     s.ok(f"사건 파일 헤더 ({len(cases)}건)", errs)
 
 
+def _case_dispositions(s: _Suite) -> None:
+    recs = next((rs for p, rs in s.ledgers if p == s.vault.candidates), None)
+    if recs is None:
+        return s.skip("사건 처분", "후보 대장 판독 실패 — 검사 불성립")
+    conflicts, incomplete = case_state.problems(s.idx, case_state.by_basis(recs), graph.load_cases(s.vault))
+    errs = [c["reason"] for c in conflicts]
+    for item in incomplete:
+        errs.append(f"{item['case_no']}: {item['reason']} — {item.get('command', 'osk case list')}")
+    s.ok("사건 처분", errs)
+
+
 def _recorded_secrets(s: _Suite) -> list[str]:
-    """13. _raw 비밀값 (Mechanism §9 1항 — '기록 시 치환'의 집행 지점).
+    """13. 비밀값 미기록 (Mechanism §9 1·4항).
     보고에는 경로와 패턴 이름만 싣는다 — 비밀값 자체는 절대 싣지 않는다.
 
-    `_wm`도 함께 훑는다 — 통로에는 필터가 걸려 있지만(osk/wm.py), 통로 밖 유입(수동 편집·구 엔진
-    기기에서의 동기화·나중에 추가된 패턴)은 그 필터를 지나지 않는다. §9 1항이 검증기를 집행 지점으로
-    두는 이유가 그것이다."""
-    vault, errs = s.vault, []
-    for d in sorted([*(vault.root / vault.scope).rglob("_cited"), *(vault.root / vault.scope).rglob("_raw"),
-                     *(vault.root / vault.scope).rglob("_scope_memory"), vault.root / vault.person / "_cited",
-                     vault.root / "_cited"]):
-        if not d.is_dir():
-            continue
-        for p in sorted(d.rglob("*")):
-            if not p.is_file():
+    경계별로 실패 조건을 분리한다(#322):
+      - 활성 `_scope_memory/`: 미래 세션에 자동 재주입되고 가변이므로 적중 시 FAIL.
+      - 과거 불변 `_cited/`·`_raw/`: 패턴 확장 시 기존 기록이 무결성 실패로 전 vault를
+        막지 않도록, 판독 실패만 FAIL로 두고 패턴 적중은 `warnings["cited_secrets"]`
+        보안 감사 경고로 보고한다."""
+    vault, errs, cited_hits = s.vault, [], []
+    sm_dirs = sorted((vault.root / vault.scope).rglob("_scope_memory"))
+    cited_dirs = sorted([*(vault.root / vault.scope).rglob("_cited"),
+                         *(vault.root / vault.scope).rglob("_raw"),
+                         vault.root / vault.person / "_cited",
+                         vault.root / "_cited"])
+    for dirs, bucket in ((sm_dirs, errs), (cited_dirs, cited_hits)):
+        for d in dirs:
+            if not d.is_dir():
                 continue
-            try:
-                text = p.read_text(encoding="utf-8", errors="ignore")
-            except OSError as e:
-                errs.append(f"{p.relative_to(vault.root)}: 판독 실패 {e}")
-                continue
-            _, hits = secrets.filter_text(text)
-            if hits:
-                errs.append(f"{p.relative_to(vault.root)}: {sorted(set(hits))}")
+            for p in sorted(d.rglob("*")):
+                if not p.is_file():
+                    continue
+                try:
+                    text = p.read_text(encoding="utf-8", errors="ignore")
+                except OSError as e:
+                    errs.append(f"{p.relative_to(vault.root)}: 판독 실패 {e}")
+                    continue
+                _, hits = secrets.filter_text(text)
+                if hits:
+                    bucket.append(f"{p.relative_to(vault.root)}: {sorted(set(hits))}")
+    if cited_hits:
+        s.rep.setdefault("warnings", {})["cited_secrets"] = cited_hits
     return errs
 
 
@@ -325,22 +352,61 @@ def _cluster_overview(s: _Suite) -> None:
     s.gated("군집 허브 노드", _cluster_overview_errors(co), active)
 
 
+def _old_formats(s: _Suite) -> list[str]:
+    """옛 형식 (Mechanism §5 4항 · §6-1 4항). 엔진이 읽지 않는 옛 자리의 기록, 옛 제목 `## 근거`,
+    `derived-from`의 비노드 대상 — 남은 것은 근거에서 말없이 빠지므로 규칙의 활성과 무관하게 실패다.
+    종류마다의 수를 싣는다 — `evidence_section_leftovers`는 비노드 대상이 남은 노드의 수다."""
+    found = old_formats.scan(s.vault, s.idx)
+    s.rep["old_formats"] = old_formats.counts(found)
+    s.rep["evidence_section_leftovers"] = len(found["derived"])
+    return old_formats.problems(found)
+
+
 def _evidence_section(s: _Suite) -> None:
     """17. 노드 끝 근거 절 (헌법 9조 2항 · 시행령 §7 2항 · Mechanism §6-1 4항)."""
     external = roots.Roots(s.vault)
     ev = evidence_section_report(s.vault, s.idx, external, s.records)
-    # `derived-from`에 남은 비노드는 이행 전 노드마다 걸리므로 노드 수로만 싣는다 — 줄의
-    # 위반이 그 수백 줄에 묻히지 않게 한다. verdict 산입(활성화 뒤)은 둘 다 센다.
-    left = [n for n, es in ev.items() if any(e.startswith(LEFTOVER) for e in es)]
-    s.rep["evidence_section"] = {n: shown for n, es in ev.items()
-                                 if (shown := [e for e in es if not e.startswith(LEFTOVER)])}
+    s.rep["evidence_section"] = ev
     s.rep["evidence_section_checks"] = {"url": "format_only", "claim_support": "not_checked"}
-    s.rep["evidence_section_leftovers"] = len(left)
     # 이 기기에 없는 외부 루트 — 위반이 아니라 보류이며 루트마다 한 번 알린다
     s.rep["evidence_section_held"] = external.held
     active = validator_active(s.vault, "evidence-section")
     s.rep["evidence_section_active"] = active
     s.gated("근거 절", [f"{n}: {e}" for n, es in sorted(ev.items()) for e in es], active)
+
+
+LEGACY_3COL_CHECK = evidence.LEGACY_3COL_CHECK
+LEGACY_3COL_ERR = "구형 3칸 관측 줄이 남아 있다 — `osk doctor --migrate`로 2칸 형식으로 옮긴다"
+
+
+def legacy_3col_report(idx: "graph.Index") -> dict[str, int]:
+    """노드별 구형 3칸 관측 줄 수(#491 Step 4). 없는 노드는 싣지 않는다."""
+    out: dict[str, int] = {}
+    for name, (path, kind) in sorted(idx.nodes.items()):
+        if kind[0] == "governance":
+            continue
+        try:
+            n = idx.node(path)
+        except (OSError, ValueError):
+            continue
+        cnt = len(evidence.legacy_3col_lines(n.body))
+        if cnt:
+            out[name] = cnt
+    return out
+
+
+def _legacy_3col(s: _Suite) -> None:
+    """18. 구형 3칸 관측 줄 이행 미완료 (헌법 8조 6항 · Mechanism §8 9항 · 시행령 §11 2항 예외).
+    v6.3부터는 `evidence-section` 활성화 여부와 무관하게 모든 저장소에서 즉시 FAIL로 잡아
+    `osk doctor --migrate` 일괄 이행을 강제한다(#491 Step 4). 오류 문구는 노드당 고정 문자열로
+    두어 줄 수 변동이 `update_health` 비교를 흔들지 않게 한다."""
+    found = legacy_3col_report(s.idx)
+    s.rep["evidence_section_legacy_3col"] = {
+        "nodes": len(found),
+        "lines": sum(found.values()),
+        "fix": "osk doctor --migrate",
+    }
+    s.ok(LEGACY_3COL_CHECK, [f"{n}: {LEGACY_3COL_ERR}" for n in sorted(found)])
 
 
 # 검사의 등록부 — `(이름, 검사)`. 이름은 검사가 위반 목록을 돌려줄 때의 보고 이름이고, 검사가 예외를 올렸을 때
@@ -349,6 +415,7 @@ CHECKS = (
     ("노드 계약", _nodes),
     ("공간 배치·`_` 규칙", lambda s: placement.layout_violations(s.vault)),              # 2. 배치 (Mechanism §1)
     ("raw 저장 경계", lambda s: raw.storage_violations(s.vault)),
+    ("옛 형식", _old_formats),
     ("참조 위상", lambda s: topology.topology_check(s.vault, s.idx)),                    # 3. 헌법 8조 3항
     ("동명 노드 중복", lambda s: [f"{stem}: {v}" for stem, v in s.idx.dup_stems.items()]),
     ("미해석 참조 경고", _reference_warnings),
@@ -362,10 +429,12 @@ CHECKS = (
     ("승인 기록부 정합(stale·승인본 해석)", _approval_integrity),
     ("승인 대장 스키마", _approval_schema),
     ("퇴출 기록부 스키마", _eviction_schema),
+    ("출처 원장 스키마", _provenance_schema),
     ("사건 파일 헤더", _case_headers),
+    ("사건 처분", _case_dispositions),
     ("인용 기록·_scope_memory 비밀값 미기록", _recorded_secrets),
     # 14. 정합성 검사 — 충돌 후보 (헌법 12조 1·2항). 기계 판정이 가능한 유형만 검출해 **보고**한다.
-    #     상정·각하는 사용자 전속이므로 대장에 자동으로 기록하지 않는다(헌법 12조 3항 · 시행령 §11 3항).
+    #     상정·각하는 검증기의 일이 아니므로 대장에 자동으로 기록하지 않는다(헌법 12조 3항 · 시행령 §11 3항).
     ("정합성 검사(충돌 후보 없음)", lambda s: conflict_candidates(s.idx)),
     ("외부 표면 계약(도구 목록·권위 비노출)", _surface_contract),
     ("표면 린트(스키마 건전·가르침)", _surface_lint),
@@ -375,6 +444,7 @@ CHECKS = (
     ("운용 안내문 대조(도구 목록·CLI 표)", lambda s: setup_doc_drift(s.vault)),
     ("군집 허브 노드", _cluster_overview),
     ("근거 절", _evidence_section),
+    (LEGACY_3COL_CHECK, _legacy_3col),
 )
 
 
@@ -397,19 +467,12 @@ def run(vault: Vault, read_tools, full: bool = False) -> dict:
     return s.rep
 
 
-LEFTOVER = "derived-from에 비노드 대상"
-
-
-def evidence_errors(vault: Vault, text: str, derived, idx: "graph.Index | None" = None, records=None,
+def evidence_errors(vault: Vault, text: str, idx: "graph.Index | None" = None, records=None,
                     external=None) -> list[str]:
-    """노드 끝 관측 절의 줄마다 형식과 좌표의 해석, 그리고 `derived-from`에 남은 비노드
-    대상(Mechanism §6-1 4항). `text`는 본문, `derived`는 frontmatter의 `derived-from` 값이다.
-    절의 판정은 쓰기 검사와 같은 것이다(`evidence.violations`)."""
-    errs = [v.text for v in evidence.violations(vault, text, idx, records, external)]
-    left = evidence.leftovers(derived, idx)
-    if left:
-        errs.append(f"{LEFTOVER} {len(left)}개가 남아 있다 — 관측 절로 옮긴다")
-    return errs
+    """노드 끝 관측 절의 줄마다 형식과 좌표의 해석(Mechanism §6-1 4항). `text`는 본문이다. 절의 판정은
+    쓰기 검사와 같은 것이다(`evidence.violations`). `derived-from`에 남은 비노드 대상은 옛 형식의
+    검사가 따로 알린다(`old_formats`)."""
+    return [v.text for v in evidence.violations(vault, text, idx, records, external)]
 
 
 def evidence_section_report(vault: Vault, idx: "graph.Index", external=None, records=None) -> dict:
@@ -424,19 +487,22 @@ def evidence_section_report(vault: Vault, idx: "graph.Index", external=None, rec
             n = idx.node(path)
         except (OSError, ValueError):
             continue
-        errs = evidence_errors(vault, n.body, n.meta.get("derived-from"), idx, records, external)
+        errs = evidence_errors(vault, n.body, idx, records, external)
         if errs:
             out[name] = errs
     return out
 
 
-def validator_active(vault: Vault, rule: str) -> bool:
+def validator_active(vault: Vault, rule: str, *, strict: bool = False) -> bool:
     """검증기 규칙의 활성 여부 (Mechanism §6-1). 규칙별 인과 극대가 현재
     상태이고, 대장이 없거나 미확정(분기)이면 비활성이다 — fail-open이 아니라
-    보고-전용으로 남는 쪽이 안전하다(시행령 §11 2항: 집행은 활성화 뒤에만)."""
+    보고-전용으로 남는 쪽이 안전하다(시행령 §11 2항: 집행은 활성화 뒤에만).
+    쓰기 응답은 `strict=True`로 대장 판독 실패와 비활성을 구분한다."""
     try:
         recs = ledger_read(vault.validators)
     except (OSError, LedgerDamage):
+        if strict:
+            raise
         return False
     r = resolve_one(recs, rule, "rule")
     return bool(r and r.get("kind") == "activate")
@@ -470,7 +536,6 @@ COVER = {
         "node": Cover("reject", "`osk doctor --repair`의 수리 지시서"),
         "reference": Cover("save", "`osk doctor --repair`의 수리 지시서", "Mechanism §9-4 1항"),
         "date": Cover("fix", "`osk doctor --migrate`"),
-        "leftover": Cover("reject", "`osk doctor --migrate`"),
     },
 }
 AUTO_REASON = "위반 0 — 자동 활성화"
@@ -764,7 +829,8 @@ def surface_lint(vault: Vault, read_tools) -> list[str]:
 # Mechanism §6-2 2항 — 표면에서 금지된 권위 심벌 (보호영역 권위·구체제 서명)
 FORBIDDEN_CALLS = ("protect", "unprotect", "approve", "revert",
                    "sign", "unsign", "restore_for_dismissal")
-# 권위 대장을 가리키는 식 — 저장소의 대장 자리(`vault.pins`)이거나 승인 기록부의 자리(`approvals.ledger_path(vault)`).
+# 권위 대장을 가리키는 식 — 저장소의 대장 자리(`vault.roots`)이거나 승인 기록부의 자리(`approvals.ledger_path(vault)`).
+# signatures·pins는 새 기록을 추가하지 않는 보존 기록이다(Mechanism §3 9항·§6) — 표면도 쓰지 않는다.
 AUTHORITY_LEDGERS = ("signatures", "pins", "roots")   # roots — Mechanism §1 6항
 
 

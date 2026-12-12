@@ -15,13 +15,6 @@ DELEGATED = {"update": "정본 릴리스로 갱신 (osk.update로 위임)",
 
 # 하위 명령을 가진 명령은 제 함수에 문법을 둔다. 받는 것은 `osk`의 하위 명령 자리(`sub`)다.
 
-def _raw(sub) -> None:
-    p = sub.add_parser("raw", help="`_raw/` 기록의 숨김 저장 이관")
-    rs = p.add_subparsers(dest="raw_cmd", required=True)
-    q = rs.add_parser("migrate", help="기존 Markdown 원료의 숨김 .txt 이관 계획")
-    q.add_argument("--apply", action="store_true", help="계획을 적용; 생략하면 읽기 전용")
-
-
 def _integration(sub) -> None:
     p = sub.add_parser("integration", help="대화별 포착·통합 대기 (scope 공유 기억과 별개)")
     ins = p.add_subparsers(dest="integration_cmd", required=True)
@@ -67,6 +60,8 @@ def _growth(sub) -> None:
             q.add_argument("--timeout", type=int, default=600)
             q.add_argument("--daily", action="store_true",
                            help="하루 정기 실행: 주간 한도 조정, 묶음 실행, 묶음마다 한도 조회(--limit·--timeout 무시)")
+            q.add_argument("--due", metavar="HH:MM",
+                           help="--daily와 함께: 최근 예정 뒤로 정기 실행이 끝난 적이 없을 때만 실행(macOS 로그인 보충)")
             q.add_argument("--backlog", action="store_true",
                            help="--daily와 함께: 대화 검토 적체를 일괄로 — 하루 한도·벽시계 예산 없이 Scope 묶음만, "
                                 "대기열이 빌 때까지(공급자는 주간 사용률 0.9에서 쉰다)")
@@ -84,13 +79,15 @@ def _growth(sub) -> None:
 
 
 def _fork(sub) -> None:
-    p = sub.add_parser("fork", help="구독 fork 준비 점검 (읽기 전용)")
+    p = sub.add_parser("fork", help="구독 fork 준비 점검과 봉쇄 해제")
     fs = p.add_subparsers(dest="fork_cmd", required=True)
     q = fs.add_parser("doctor", help="route()의 판정과 근거 — 상태·설정을 쓰지 않는다")
     q.add_argument("--harness", choices=adapters.fork_names(), default=None, help="기본: 모두")
     q.add_argument("--session", default=None, help="실제 하네스 대화 ID")
     q.add_argument("--transcript", default=None, help="전사 경로 (기본: 훅과 같은 방식으로 찾는다)")
     q.add_argument("--json", action="store_true")
+    q = fs.add_parser("unseal", help="실행 증거를 확인할 수 없는 봉쇄를 사용자가 대화형 단말에서 직접 해제")
+    q.add_argument("--harness", choices=adapters.fork_names(), required=True)
 
 
 def _doctor(sub) -> None:
@@ -98,6 +95,8 @@ def _doctor(sub) -> None:
                                       "전달, 판본, fork, 남은 이행 (읽기 전용)")
     p.add_argument("--harness", choices=adapters.NAMES, default=None, help="기본: 모두")
     p.add_argument("--json", action="store_true")
+    p.add_argument("--verify", action="store_true",
+                   help="--harness로 고른 호스트가 새 대화 한 턴의 훅·MCP·포착을 확인해야 성공한다")
     p.add_argument("--vault", action="store_true",
                    help="연결 대신 vault 내용 점검 — 남은 이행, 검증기 위반, 정기 검토의 잔재, 대화 검토 적체")
     p.add_argument("--migrate", action="store_true",
@@ -181,18 +180,26 @@ def _roots(sub) -> None:
     q.add_argument("alias")
 
 
-def _evidence(sub) -> None:
-    p = sub.add_parser("evidence", help="근거 절 (헌법 제8조 6항)")
-    ev = p.add_subparsers(dest="evidence_cmd", required=True)
-    q = ev.add_parser("migrate", help="비노드 derived-from을 근거 절의 지지 줄로 옮기는 이행 계획 (v5.4)")
-    q.add_argument("--apply", action="store_true", help="계획대로 옮기고 이행 기록을 남긴다")
+def _case(sub) -> None:
+    p = sub.add_parser("case", help="사건부 — 충돌 후보의 각하·입건과 판결 (헌법 제12조)")
+    cs = p.add_subparsers(dest="case_cmd", required=True)
+    cs.add_parser("list", help="심의 대기 후보와 열린 사건, 처분 충돌과 적용 재개 명령")
+    q = cs.add_parser("dismiss", help="충돌 후보 각하")
+    q.add_argument("rid", help="후보의 rid 또는 그 유일한 앞부분")
+    q.add_argument("--reason", default="")
+    q = cs.add_parser("docket", help="충돌 후보 입건 — 사건번호·사건 기록·당사자 표지")
+    q.add_argument("rid", help="후보의 rid 또는 그 유일한 앞부분")
+    q = cs.add_parser("adjudicate", help="사건 판결 — 기각·수정·존치를 당사자에 적용")
+    q.add_argument("case_no", help="CASE-<연도>-<일련>")
+    q.add_argument("verdict", choices=("기각", "수정", "존치"))
+    q.add_argument("--text", default="", help="판결문 — 수정 판결은 무엇을 고쳤는지 적는다")
 
 
-_HELP_EPILOG = """명령 계층 (모든 하위 명령은 그대로 유지됩니다):
+_HELP_EPILOG = """명령 계층:
   일상 핵심:      doctor, status, search, view, search-index, validate, rechecks, rename, update
-  보호·통치:      protect, unprotect, approve, revert, validators, roots, routing, check
+  보호·통치:      protect, unprotect, approve, revert, case, validators, roots, routing, check
   작업·자동화:    tidy, growth, organization, integration, fork, sm
-  이행·유지보수:  raw migrate, evidence migrate, store-reconcile, release
+  이행·유지보수:  doctor --migrate, store-reconcile, release
 """
 
 
@@ -223,7 +230,6 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("rename", help="노드 개명 — 같은 군집 안에서 제목·파일명을 바꾸고 들어오는 링크를 자동 갱신")
     p.add_argument("old_title", help="기존 노드 제목 또는 동명 충돌 시 id")
     p.add_argument("new_title", help="새 노드 제목")
-    _raw(sub)
     _integration(sub)
     _organization(sub)
     _growth(sub)
@@ -240,7 +246,6 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--deactivate", metavar="RULE")
     p.add_argument("--reason", default="")
     _roots(sub)
-    _evidence(sub)
     p = sub.add_parser("protect", help="[사용자 전속] 보호영역 지정")
     p.add_argument("region"); p.add_argument("--reason", default="")
     p = sub.add_parser("unprotect", help="[사용자 전속] 보호영역 해제")
@@ -249,6 +254,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("region"); p.add_argument("--reason", default="")
     p = sub.add_parser("revert", help="[사용자 전속] 변경집합 반려(원상 복원)")
     p.add_argument("region"); p.add_argument("--reason", default="")
+    p.add_argument("--recover", action="store_true", help="반려 중 승인 기록이 달라진 경우 출처 취소만 재검토")
+    _case(sub)
     p = sub.add_parser("store-reconcile",
                        help="내용 주소 저장소를 파일 이름 기준으로 판독·이행")
     p.add_argument("--apply", action="store_true",

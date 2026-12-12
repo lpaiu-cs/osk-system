@@ -29,7 +29,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -40,8 +39,9 @@ from pathlib import Path
 from . import (core, services, update, response_growth, sync_status, growth_ledger, worker_process, daemon_control,
                update_source, update_state, worker_usage)
 from . import harness as adapters
-from .doctor import canonical_workflow_fix, canonical_workflows, engine_dir, venv_python
-from .harness import base
+from .harness import activation, base
+from .harness.base import engine_dir, venv_python
+from .update_state import canonical_workflow_fix, canonical_workflows
 import vault_sync
 from .vault import Vault
 
@@ -49,7 +49,6 @@ TICKET = "osk-setup-confirmation.json"
 CONFIRM_WITHIN = 3600
 CHANGES = ("add", "replace", "remove")
 AT = "09:00"                      # 정기 실행의 기본 시각
-_AT = re.compile(r"(?:[01]\d|2[0-3]):[0-5]\d")
 _NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 INSTRUCTION = ("여기서 멈추고 사용자에게 이 계획을 설명한 뒤 명시적 확인을 받는다 — 기준선과 "
                "통치 구획 보호, 호스트별 MCP·훅 변경, fork CLI와 고른 기능(정기 실행의 명령과 "
@@ -177,8 +176,9 @@ def _mcp(vault: Vault, adapter, uninstall: bool) -> dict:
     ours = {base.fold(str(target))} if target else set()
     named = [s for s in servers if s["name"] == base.MCP_NAME and base.fold(str(s["file"])) in ours]
     mine = [s for s in named if base.mentions(s["tokens"], server)]
-    want = [base.fold(python.as_posix())]
-    same = [s for s in mine if [base.fold(t) for t in base.before(s["tokens"], server)] == want]
+    want = [base.fold(python.as_posix()), base.fold(server.as_posix())]
+    same = [s for s in mine if [base.fold(t) for t in s["tokens"][:2]] == want
+            and s["tokens"][2:] == ["--harness", adapter.name]]
     out: dict = {"file": str(target) if target else None}
     elsewhere = sorted({str(s["file"]) for s in servers
                         if s["name"] == base.MCP_NAME and base.fold(str(s["file"])) not in ours})
@@ -207,6 +207,23 @@ def _mcp(vault: Vault, adapter, uninstall: bool) -> dict:
             out["content"] = adapter.mcp_write(data, python.as_posix(),
                                                None if uninstall else server.as_posix())
         return out
+    return _mcp_cli(adapter, target, runs, out, python, server, bool(mine))
+
+
+def _mcp_cli(adapter, target: Path, runs: list, out: dict, python: Path, server: Path, mine: bool) -> dict:
+    if out["action"] == "replace" and mine:
+        # CLI의 remove/add는 이 항목에 둔 제한·사용자 환경까지 지운다. 예전 등록에
+        # 호스트 이름만 붙이려다 도구를 다시 켜거나 접근 정책을 잃어서는 안 된다.
+        try:
+            table = adapter.mcp_servers(base.read_config(target) or {})
+            entry = table.get(base.MCP_NAME) if isinstance(table, dict) else None
+        except (OSError, ValueError) as e:
+            return {"action": "error", "error": f"{type(e).__name__}: {e}"}
+        if not isinstance(entry, dict) or entry.get("env") or set(entry) - {"type", "command", "args", "env"}:
+            args = json.dumps([server.as_posix(), "--harness", adapter.name], ensure_ascii=False)
+            out["manual_edit"] = (f"`{target}`의 `{base.MCP_NAME}`에 사용자 설정이 있어 재등록하지 않는다. "
+                                  f"기존 정책을 유지하고 command를 `{python.as_posix()}`, args를 `{args}`로 맞춘다")
+            return out
     if runs:
         out["files"] = [str(target)] if target and target.is_file() else []
         cli = shutil.which(adapter.cli)
@@ -296,7 +313,7 @@ def _schedule(vault: Vault, manager, harness: str | None, at: str, uninstall: bo
     if uninstall:
         out["task"] = services.plan(vault, manager, "growth", None, True)
         return out
-    if not _AT.fullmatch(at):
+    if not services.SCHEDULE_TIME.fullmatch(at):
         return {**out, "error": f"시각은 24시간제 HH:MM이다 — {at!r}"}
     if file.is_file():
         try:
@@ -461,9 +478,11 @@ def _human(vault: Vault, items: list[dict], baseline: dict | None, uninstall: bo
         adapter, mcp, hooks = adapters.get(item["harness"]), item["mcp"], item["hooks"]
         if mcp.get("manual"):
             steps.append(f"{adapter.title}: `{mcp['manual']}`를 실행한다 — `{adapter.cli}` CLI가 PATH에 없다")
-        if hooks.get("changed") and adapter.trust and not uninstall:
+        if mcp.get("manual_edit"):
+            steps.append(mcp["manual_edit"])
+        if adapter.trust and not uninstall:
             steps.append(adapter.trust)
-        if hooks.get("changed") or mcp.get("action") in CHANGES:
+        if uninstall and (hooks.get("changed") or mcp.get("action") in CHANGES):
             steps.append(f"{adapter.title}의 세션을 새로 연다 — 훅과 MCP는 세션을 시작할 때 읽힌다")
     if not items and not uninstall:
         steps.append(f"이 기기에서 {'·'.join(a.title for a in adapters.ADAPTERS)}의 흔적(설정 폴더·"
@@ -473,7 +492,12 @@ def _human(vault: Vault, items: list[dict], baseline: dict | None, uninstall: bo
     if not uninstall:
         steps += _extras_human(vault, extras)
     if not uninstall and items:
-        steps.append("새 세션을 연 뒤 `setup.py doctor`로 연결을 확인한다")
+        first, *others = items
+        steps.append(f"{first['title']}에서 새 대화를 열고 “osk 활성화 확인”을 요청한다. 시작 훅이 안내한 "
+                     f"확인용 overview를 호출해 첫 답변이 끝난 뒤 "
+                     f"`setup.py doctor --harness {first['harness']} --verify`로 확인한다")
+        steps += [f"{h['title']}도 처음 쓸 때 같은 확인을 거쳐 "
+                  f"`setup.py doctor --harness {h['harness']} --verify`를 실행한다" for h in others]
     return steps
 
 
@@ -658,42 +682,54 @@ def _write_mcp(vault: Vault, adapter, approved: dict, uninstall: bool, stamp: st
                   lambda: _mcp(vault, adapter, uninstall), ("action", "replaces"), approved, stamp)
 
 
+def _apply_mcp_cli(vault: Vault, adapter, mcp: dict, uninstall: bool, stamp: str) -> tuple[list, list]:
+    # 이름으로 걷는 명령은 그 사이 다른 vault가 그 이름을 가져가도 같다. 확인받은
+    # 명령과 그것이 걷는 남의 등록(`replaces`)까지 모두 같은지 다시 본다.
+    now = _mcp(vault, adapter, uninstall)
+    if any(now.get(k) != mcp.get(k) for k in ("action", "run", "replaces")):
+        return [{"step": f"{adapter.name} mcp", "ok": False,
+                 "error": "확인 뒤 MCP 등록이 바뀌었다 — 실행하지 않았다. setup을 다시 계획해 확인받는다"}], []
+    backups = [b for f in mcp["files"] for b in [_backup(Path(f), stamp)] if b]
+    cli = shutil.which(adapter.cli)
+    done = []
+    for argv in mcp["run"]:
+        try:
+            r = subprocess.run(_invocation(cli or argv[0], argv), capture_output=True, text=True,
+                               encoding="utf-8", errors="replace", timeout=120,
+                               stdin=subprocess.DEVNULL, creationflags=_NO_WINDOW)
+            code, output = r.returncode, (r.stdout + r.stderr).strip()[-400:]
+        except (OSError, ValueError, subprocess.SubprocessError) as e:
+            code, output = None, f"{type(e).__name__}: {e}"
+        # 옛 등록을 걷는 명령은 그 등록이 다른 범위에 있으면 실패할 수 있다 — 뒤의 등록이 판정한다.
+        removing = argv == adapter.mcp_remove_argv() and mcp["action"] == "replace"
+        done.append({"step": f"{adapter.name} mcp", "command": core.shell_join(argv),
+                     "ok": code == 0 or removing, "returncode": code, "output": output})
+    return done, backups
+
+
+def _activation_step(vault: Vault, name: str) -> dict:
+    """실제 등록을 바꾼 호스트의 검증 기준을 갱신한다. 옛 대화로 새 설정을 증명하지 않는다."""
+    try:
+        saved = activation.applied(vault, name)
+    except (OSError, ValueError):
+        saved = False
+    return {"step": f"{name} 적용 시각", "ok": saved,
+            **({} if saved else {"error": "설정을 썼지만 검증 기준을 남기지 못했다. 새 대화에서 다시 확인한다"})}
+
+
 def _apply(vault: Vault, p: dict) -> dict:
     stamp = datetime.now(core.KST).strftime("%Y%m%d-%H%M%S")
-    done, backups, ok = [], [], True
+    done, backups, pending = [], [], []
     if p["baseline"] and p["baseline"].get("state") == "record":
         result = _record_baseline(vault, p["baseline"])
         done.append({"step": "baseline", **result})
-        ok &= result["ok"]
     for item in p["hosts"]:
+        start = len(done)
         adapter, mcp, hooks = adapters.get(item["harness"]), item["mcp"], item["hooks"]
         if mcp.get("run"):
-            # 확인한 명령이 지금도 같은 명령인지, 그것이 걷는 남의 등록(`replaces`)도 같은지
-            # 다시 본다 — 이름으로 걷는 명령은 그 사이 다른 vault가 그 이름을 가져가도
-            # 같아서, 확인한 적 없는 등록을 지우게 된다.
-            now = _mcp(vault, adapter, p["uninstall"])
-            if any(now.get(k) != mcp.get(k) for k in ("action", "run", "replaces")):
-                done.append({"step": f"{adapter.name} mcp", "ok": False,
-                             "error": "확인 뒤 MCP 등록이 바뀌었다 — 실행하지 않았다. "
-                                      "setup을 다시 계획해 확인받는다"})
-                ok = False
-                mcp = {}
-        if mcp.get("run"):
-            backups += [b for f in mcp["files"] for b in [_backup(Path(f), stamp)] if b]
-            cli = shutil.which(adapter.cli)
-            for argv in mcp["run"]:
-                try:
-                    r = subprocess.run(_invocation(cli or argv[0], argv), capture_output=True, text=True,
-                                       encoding="utf-8", errors="replace", timeout=120,
-                                       stdin=subprocess.DEVNULL, creationflags=_NO_WINDOW)
-                    code, output = r.returncode, (r.stdout + r.stderr).strip()[-400:]
-                except (OSError, ValueError, subprocess.SubprocessError) as e:
-                    code, output = None, f"{type(e).__name__}: {e}"
-                # 옛 등록을 걷는 명령은 그 등록이 다른 범위에 있으면 실패할 수 있다 — 뒤의 등록이 판정한다.
-                removing = argv == adapter.mcp_remove_argv() and mcp["action"] == "replace"
-                done.append({"step": f"{adapter.name} mcp", "command": core.shell_join(argv),
-                             "ok": code == 0 or removing, "returncode": code, "output": output})
-                ok &= code == 0 or removing
+            results, saved = _apply_mcp_cli(vault, adapter, mcp, p["uninstall"], stamp)
+            done += results
+            backups += saved
         if "content" in mcp:
             try:
                 result = _write_mcp(vault, adapter, mcp, p["uninstall"], stamp)
@@ -702,7 +738,6 @@ def _apply(vault: Vault, p: dict) -> dict:
                           "error": f"{type(e).__name__}: {e}"}
             backups += [result.pop("backup")] if result.get("backup") else []
             done.append(result)
-            ok &= result["ok"]
         if hooks.get("changed"):
             try:
                 result = _write_hooks(vault, adapter, hooks, p["uninstall"], stamp)
@@ -711,13 +746,15 @@ def _apply(vault: Vault, p: dict) -> dict:
                           "error": f"{type(e).__name__}: {e}"}
             backups += [result.pop("backup")] if result.get("backup") else []
             done.append(result)
-            ok &= result["ok"]
+        if not p["uninstall"] and len(done) > start and all(s["ok"] for s in done[start:]):
+            done.append(_activation_step(vault, adapter.name))
+            pending.append(adapter.title)
     for result in _apply_extras(vault, p, stamp):
         backups += result.pop("backups", [])
         done.append(result)
-        ok &= result["ok"]
-    return {"ok": ok, "applied": True, "uninstall": p["uninstall"], "steps": done,
-            "backups": backups, "human": p["human"]}
+    return {"ok": all(s["ok"] for s in done), "applied": True, "uninstall": p["uninstall"], "steps": done,
+            "backups": backups, "human": p["human"],
+            **({"note": f"{', '.join(pending)} 설정 적용됨 · 첫 대화 1턴 확인 대기"} if pending else {})}
 
 
 def _write_fork(vault: Vault, approved: dict, uninstall: bool, stamp: str) -> dict:
@@ -849,7 +886,7 @@ def run(vault: Vault, *, apply: bool = False, uninstall: bool = False, only: lis
     if not p["ok"]:
         return {**report(p), "applied": False}, 1
     if not p["changes"]:
-        return {**report(p), "applied": False, "note": "할 일이 없다 — 이미 이어져 있다"}, 0
+        return {**report(p), "applied": False, "note": _unchanged(p)}, 0
     ticket = core.local_lock_path(TICKET, vault.root)
     try:
         pending = json.loads(ticket.read_text(encoding="utf-8"))
@@ -863,6 +900,12 @@ def run(vault: Vault, *, apply: bool = False, uninstall: bool = False, only: lis
     ticket.unlink(missing_ok=True)   # 한 번만 — 실패한 적용도 새 확인을 요구한다
     result = _apply(vault, p)
     return result, 0 if result["ok"] else 1
+
+
+def _unchanged(p: dict) -> str:
+    if p["uninstall"] or not p["hosts"]:
+        return "자동으로 변경할 설정이 없다"
+    return "자동으로 변경할 설정이 없다. 활성화 여부는 새 대화에서 첫 답변을 마친 뒤 확인한다"
 
 
 def text(rep: dict) -> str:
@@ -912,15 +955,30 @@ def text(rep: dict) -> str:
         lines.append(f"{'완료' if step['ok'] else '실패'}: {step['step']}"
                      + (f" — {step.get('error') or step.get('output')}" if not step["ok"] else ""))
     lines += [f"백업: {b}" for b in rep.get("backups", [])]
+    lines.extend([rep["note"]] if rep.get("note") else [])
     lines += [f"할 일: {s}" for s in rep.get("human", [])]
     lines += [f"오류: {e}" for e in rep.get("errors", [])]
     return "\n".join(lines)
+
+
+def _pick_hosts() -> list[str]:
+    pool = [a.name for a in hosts()]
+    if len(pool) < 2:
+        return pool
+    selected = input(f"먼저 쓸 호스트를 고릅니다({', '.join(pool)}). 여러 개는 쉼표로 구분하고 "
+                     "모두 등록하려면 Enter를 누릅니다. ").strip().lower()
+    only = [name.strip() for name in selected.split(",")] if selected else pool
+    if not set(only) <= set(pool):
+        sys.exit("위 목록에서 고른 호스트 이름을 입력한다")
+    return only
 
 
 def _interactive(vault: Vault, uninstall: bool, only: list[str] | None, choices: dict) -> int:
     """마법사 — 고를 기능을 묻고, 계획을 보여 주고, 단말에서 확인받아 적용한다(선택 경로)."""
     if not sys.stdin.isatty():
         sys.exit("중단 — --interactive는 대화형 단말에서 쓴다. 에이전트는 --apply 두 단계를 쓴다")
+    if not uninstall and not only:
+        only = _pick_hosts()
     if not uninstall and choices["schedule"] is None and not choices["sync"]:
         yes = lambda q: input(q).strip().lower() == "y"
         pick = input("매일 한 번 도는 정기 실행을 등록할까요? 쓸 하네스(claude·codex)를 적거나 "
@@ -930,7 +988,7 @@ def _interactive(vault: Vault, uninstall: bool, only: list[str] | None, choices:
     p = plan(vault, only, uninstall, **choices)
     print(text(report(p)))
     if not p["ok"] or not p["changes"]:
-        print("할 일이 없다." if p["ok"] else "계획에 오류가 있어 적용하지 않는다.")
+        print(_unchanged(p) if p["ok"] else "계획에 오류가 있어 적용하지 않는다.")
         return 0 if p["ok"] else 1
     if input("이 계획을 적용합니까? [y/N] ").strip().lower() != "y":
         print("중단")

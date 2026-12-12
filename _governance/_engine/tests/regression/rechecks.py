@@ -193,7 +193,12 @@ def test_rechecks():
             git("add", "-A"); git("commit", "-qm", "1")
             (Path(g) / "a b.md").write_bytes(b"new\n")
             git("add", "-A"); git("commit", "-qm", "2", when="2026-09-03T10:00:00+09:00")
-            got = rechecks._versions(_vault_at(g), "a b.md", "2026-09-02T10:00:00+09:00")
+            with mock.patch.object(subprocess, "run", wraps=subprocess.run) as history:
+                got = rechecks._versions(_vault_at(g), "a b.md", "2026-09-02T10:00:00+09:00")
+                recent = rechecks._recent_versions(_vault_at(g), "a b.md")
+            check("MCP의 입력 파이프를 git 이력 조회에 넘기지 않는다",
+                  recent == list(reversed(got)) and all(
+                      call.kwargs.get("stdin") == subprocess.DEVNULL for call in history.call_args_list))
             check("git 이력에서 점검 시각 앞뒤의 판을 꺼낸다", got == [b"old\n", b"new\n"], got)
 
         # 표면의 `read_node` 기록이 있으면 그 판이 쓰기 직전과 같을 때만 완료를 적는다

@@ -52,7 +52,7 @@ class QueueCases:
             with patch.object(evictions, 'age_days', return_value=17):
                 action = "from osk import evictions, write, cluster_gate, node_checks, node_moves, nodefile; j=p['eviction_jobs'][0]; saved=write.create_node(VAULT, 'Partial', 'Partial evidence', 'Only the first claim is verified.', 'fixture', space='00_Scope/W1', settle=j['of']); assert saved['ok']; "
                 if DEFERRED_CASE:
-                    action += "q['osk_reviews']['eviction']=[{'of':j['of'],'outcome':'deferred','reason':'First claim saved; resume second claim against the source.'}]; assert growth_reviews.checkpoint(VAULT, q)['ok']"
+                    action += "q['osk_reviews']['eviction']=[{'key':j['key'],'outcome':'deferred','reason':'First claim saved; resume second claim against the source.'}]; assert growth_reviews.checkpoint(VAULT, q)['ok']"
                 else:
                     action += "sys.exit(7)"
                 result = growth.run(VAULT, [sys.executable, '-B', '-c', packet_worker(action)], limit=1)
@@ -70,13 +70,13 @@ class QueueCases:
                 # disposition or target is set aside and the eviction stays open.
                 for outcome, target in (('merged', 'Partial'), ('node', 'Elsewhere')):
                     mismatch = {'osk_reviews': {'manifest':manifest['rid'], 'domain':[], 'scope':[],
-                                'eviction':[{'of':item['rid'],'outcome':outcome,'target':target,
+                                'eviction':[{'key':job['key'],'outcome':outcome,'target':target,
                                              'reason':'Disagrees with the recorded settlement.'}]}}
                     refused = growth_reviews.checkpoint(VAULT, mismatch)
                     assert not refused['ok'] and any('different disposition' in e for e in refused['errors']), refused
                     assert growth_plan.eviction_status(VAULT, job)['status'] == 'pending'
                 packet = {'osk_reviews': {'manifest':manifest['rid'], 'domain':[], 'scope':[],
-                          'eviction':[{'of':item['rid'],'outcome':'node','target':'Partial',
+                          'eviction':[{'key':job['key'],'outcome':'node','target':'Partial',
                                        'reason':'Both claims now checked; second is a one-off value.'}]}}
                 assert growth_reviews.checkpoint(VAULT, packet)['ok']
                 assert growth_plan.eviction_status(VAULT, job)['status'] == 'complete'
@@ -85,11 +85,11 @@ class QueueCases:
                 assert len([r for r in core.ledger_read(growth_ledger.ledger_path(VAULT)) if r['kind']=='eviction_review']) == count
                 assert not growth_plan.plan(VAULT)['eviction_jobs']
                 # A later explicit deferral must supersede even a completed review.
-                packet['osk_reviews']['eviction'] = [{'of':item['rid'],'outcome':'deferred','reason':'Reopen a newly disputed condition.'}]
+                packet['osk_reviews']['eviction'] = [{'key':job['key'],'outcome':'deferred','reason':'Reopen a newly disputed condition.'}]
                 assert growth_reviews.checkpoint(VAULT, packet)['ok']
                 assert growth_plan.eviction_status(VAULT, job)['status'] == 'pending'
                 assert growth_plan.plan(VAULT)['eviction_jobs'][0]['of'] == item['rid']
-                packet['osk_reviews']['eviction'] = [{'of':item['rid'],'outcome':'node','target':'Partial','reason':'Dispute resolved against the source.'}]
+                packet['osk_reviews']['eviction'] = [{'key':job['key'],'outcome':'node','target':'Partial','reason':'Dispute resolved against the source.'}]
                 assert growth_reviews.checkpoint(VAULT, packet)['ok']
             """.replace('DEFERRED_CASE', repr(deferred)))
 
@@ -319,7 +319,7 @@ class QueueCases:
             # The conversation's own Stop fork holds the turn and reviews it.
             job = integration.prompt(VAULT, 'claude','short',include_organization=False)
             for change in (
-                    "q['osk_reviews']['scope'][0]['through']='stale-snapshot'",
+                    "q['osk_reviews']['scope'][0]['key']='stale-snapshot'",
                     "q['osk_reviews']['scope'][0].update(outcome='preserved',targets=[{'key':'missing-proof'}])"):
                 rejected = growth.run(VAULT, [sys.executable,'-c',packet_worker(change)],scope_job=job)
                 assert not rejected['ok'] and rejected['final_reviews']['errors'], rejected
@@ -377,7 +377,9 @@ class QueueCases:
             node('B')
             long_hub()
             text = growth.prompt(VAULT, growth_plan.plan(VAULT, 3))
-            assert organization.guidance() in text and 'expect_view_hash' in organization.guidance()
+            assert organization.guidance(cli=False) in text and 'expect_view_hash' in organization.guidance()
+            assert 'intentional=[{id,relation:Link,ref,reason}]' in text, text[:600]
+            assert 'organization review의 JSON stdin' not in text, text[:600]
             units = [u for j in json.loads(text.rsplit(chr(10), 1)[1])['organization_jobs'] for u in j['review_units']]
             assert units
             for u in units:
@@ -521,19 +523,37 @@ class QueueCases:
 
     def test_every_queue_and_its_later_candidate_get_turns_while_nothing_completes(self):
         self.check_case("""
-            import os, time
+            import os, subprocess, time
             from unittest.mock import patch
             from osk import evictions, integration, conversation_capture, conversation_cite, conversation_review, conversation_state
-            # #136 M4 fixture: two candidates in each of the five queues and a worker that never
-            # acknowledges or submits a packet. Within five runs of limit=3 every queue is chosen,
+            # #136 M4 fixture: two candidates in each of the queues and a worker that never
+            # acknowledges or submits a packet. Within six runs of limit=3 every queue is chosen,
             # and so is the second candidate of every queue: a stalled first one holds no budget.
+            def git(*args):
+                r = subprocess.run(['git', '-C', str(VAULT.root), *args], capture_output=True, text=True)
+                assert r.returncode == 0, r.stderr
+            git('init')
+            git('config', 'user.email', 'test@example.com')
+            git('config', 'user.name', 'Test')
             node('A')
             node('B', 'W2')
+            node('T1')
+            node('T2')
             long_hub(); long_hub('W2')
+            for title, basis in (('TC1', 'T1'), ('TC2', 'T2')):
+                assert write.create_node(VAULT, title, title, title + ' relies on ' + basis + '.', 'gpt-6-astra',
+                                         space='00_Scope/W1', edges={'derived-from': basis})['ok']
+            git('add', '-A')
+            git('commit', '-m', 'base')
+            # T1, T2 have committed git history -> small edits become recheck_claim_jobs.
+            write.update_node(VAULT, 'T1', old_text='T1 reusable observation', new_text='T1 wording note')
+            write.update_node(VAULT, 'T2', old_text='T2 reusable observation', new_text='T2 wording note')
+            # R1, R2 cite A which has no committed version for its post-edit state -> direct recheck_jobs.
+            write.update_node(VAULT, 'A', old_text='A reusable observation', new_text='A intermediate observation')
             for title in ('R1', 'R2'):
                 assert write.create_node(VAULT, title, title, title + ' relies on A.', 'gpt-6-astra',
                                          space='00_Scope/W1', edges={'derived-from': 'A'})['ok']
-            write.update_node(VAULT, 'A', old_text='A reusable observation', new_text='A revised observation')
+            write.update_node(VAULT, 'A', old_text='A intermediate observation', new_text='A revised observation')
             for i in range(2):
                 evictions.record_evict(VAULT, 'W1', 'session', 'Temporary observation ' + str(i))
             ended = time.time() - conversation_capture.ENDED_AFTER - 60
@@ -545,7 +565,7 @@ class QueueCases:
                 assert conversation_capture.capture(VAULT, 'claude', sid, str(path), sid + '-project', space='00_Scope/W1')['ok']
                 os.utime(path, (ended, ended))
             ident = {'candidates': 'key', 'scope_jobs': 'conversation_id', 'organization_jobs': 'scope',
-                     'eviction_jobs': 'of', 'recheck_jobs': 'key'}
+                     'eviction_jobs': 'of', 'recheck_claim_jobs': 'key', 'recheck_jobs': 'key'}
             assert set(ident) == set(growth_ledger.QUEUES)
             worker = [sys.executable, '-c', 'import sys; sys.stdin.read()']    # never acknowledges
             seen = {k: [] for k in ident}
@@ -553,7 +573,7 @@ class QueueCases:
                 planned = growth_plan.plan(VAULT, 3)       # Scope jobs join at run time, from the conversations
                 assert all(len(planned[k]) >= 2 for k in ident if k != 'scope_jobs'), planned
                 assert len(integration._known_pending(VAULT, 3)[0]) == 2
-                for _ in range(5):
+                for _ in range(6):
                     result = growth.run(VAULT, worker, limit=3)
                     assert not result['ok'] and result['selected'] == 3, result
                     plan = [r for r in core.ledger_read(growth_ledger.ledger_path(VAULT)) if r['kind']=='plan'][-1]
@@ -660,14 +680,14 @@ class QueueCases:
                 assert growth_plan.plan(VAULT, 1)['eviction_jobs'][0]['of'] == items[1]['rid']  # Unattempted work progresses.
                 assert len(evictions.unsettled(VAULT)) == 3
                 packet = {'osk_reviews': {'manifest':manifest['rid'], 'domain':[], 'scope':[],
-                          'eviction':[{'of':items[0]['rid'],'outcome':'discarded',
+                          'eviction':[{'key':selected[0]['key'],'outcome':'discarded',
                                        'reason':'Only the completed fixture job counter; no durable claim.'}]}}
                 assert growth_reviews.checkpoint(VAULT, packet)['ok']
                 assert len(evictions.unsettled(VAULT)) == 2
                 assert growth_plan.eviction_status(VAULT, selected[0])['status'] == 'complete'
                 assert growth_reviews.checkpoint(VAULT, packet)['ok']
                 assert len([r for r in evictions.records(VAULT) if r['kind']=='settle']) == 1
-                packet['osk_reviews']['eviction'][0]['of'] = items[1]['rid']
+                packet['osk_reviews']['eviction'][0]['key'] = 'eviction:' + items[1]['rid']
                 refused = growth_reviews.checkpoint(VAULT, packet)
                 assert not refused['ok'] and any('unselected eviction review' in e for e in refused['errors']), refused
                 assert len([r for r in evictions.records(VAULT) if r['kind']=='settle']) == 1

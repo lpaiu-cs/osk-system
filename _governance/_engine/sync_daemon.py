@@ -21,7 +21,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import vault_sync  # noqa: E402
-from osk import core, epoch, raw, update_state  # noqa: E402
+from osk import core, epoch, provenance, raw, update_state  # noqa: E402
 from osk._portalock import lock_exclusive, unlock  # noqa: E402
 # 잠금 자리와 마지막 주기의 기록은 `osk.sync_status`에 산다 — update·setup·doctor가 데몬을 import하지 않고 읽는다.
 from osk.sync_status import STALE, STATUS, last, trouble  # noqa: E402,F401
@@ -97,6 +97,12 @@ def _apply(root: Path, fetched: tuple[str, str | None] | None = None) -> tuple[s
             return "locked", None
         if (root / ".osk" / "txn" / "manifest.json").is_file():
             return "pending-txn", None
+        # 로컬 복구 파일은 전송되지 않는다. 복원된 본문을 커밋하기 전에 출처 취소도 마친다.
+        vault = Vault.open(root)
+        if provenance.revert_plan_path(vault).exists():
+            if epoch.stale():
+                return "반려 복구 대기 — 동기화 데몬을 재시작하라", None
+            provenance.finish_revert(vault)
         return _once_locked(root, fetched)
     finally:
         if acquired:                 # 소유하지 않은 잠금은 풀지 않는다(Windows 안전)

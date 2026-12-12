@@ -2,6 +2,39 @@
 
 This is the concise English operational reference for running, checking, and troubleshooting an `osk-system` vault. For step-by-step first-time setup see [GETTING-STARTED.md](GETTING-STARTED.md); for the full Korean operator manual see [SETUP.md](SETUP.md); for the 1-page governance summary see [GOVERNANCE-SUMMARY.md](GOVERNANCE-SUMMARY.md).
 
+## macOS verification
+
+On December 12, 2026, we checked one Apple silicon Mac running macOS 26.5
+with case-insensitive APFS and Python 3.12.4. The existing v6.2.7 installation
+provided the daily-use observations. Installation, file changes and upgrades
+ran in disposable vaults.
+
+| Check | What we observed |
+|---|---|
+| Existing installation | Codex and Claude Code had run all three hooks. A session start was followed by an MCP `overview` call for the same project. The sync LaunchAgent was running and its latest cycle succeeded. |
+| Connection diagnostics | `doctor` reported zero failures and seven warnings on the existing installation. Three concerned unobserved Kiro hooks, two concerned newer host versions, one concerned Claude background review login and one concerned a pending date migration. |
+| Fresh v6.2.8 installation | Setup registered Codex in a temporary home. A second plan found no changes. A client connected over stdio, listed 13 tools and called `overview` and `search`. |
+| Capture and diagnostics | We invoked the installed SessionStart, UserPromptSubmit and Stop commands with a synthetic Codex conversation. The background worker captured one completed turn without error. All 22 vault checks passed. The fresh profile still required user trust for the hooks in Codex. |
+| APFS and local sync | The daemon committed creation, atomic replacement and deletion of a Korean filename. NFC and NFD spellings resolved to the same file. A second daemon could not acquire the lock. A separate FSEvents observer saw renames and removal. The daemon itself polls Git. |
+| Upgrade from v6.2.7 to v6.2.8 | The upgrade suite passed 35/35 checks with `00_Scope` and 37/37 with `= Scope`. A repeat update applied zero files in both layouts. |
+
+These checks cover one Mac. They do not establish long-term reliability on other
+Macs, Intel or case-sensitive volumes. The isolated sync test had no remote.
+Kiro had registrations but no observed hook runs. On a new Codex install, trust
+the hooks in `/hooks`. Send **osk 활성화 확인** as the first message in a new
+conversation. After the reply finishes, run
+`python _governance/_engine/scripts/setup.py doctor --harness codex --verify` to
+check all three hooks, the MCP call and capture of that first turn.
+
+To repeat the upgrade checks, use a development checkout of `v6.2.8` with
+both release tags and dependencies installed. The suite creates temporary
+repositories and uses synthetic records.
+
+```sh
+OSK_MATRIX_CELLS='v6.2.7/00_,v6.2.7/=' OSK_MATRIX_CANDIDATE=v6.2.8 \
+  .venv/bin/python _governance/_engine/tests/test_upgrade_matrix.py
+```
+
 ## 1. Vault layout at a glance
 
 ```text
@@ -53,7 +86,7 @@ Run commands from the vault root using the vault's `.venv` Python (`PYTHONPATH=_
 
 ### Workflow, automation & one-time migrations
 - **Workflow / automation:** `tidy` (settle evicted scope memory lines), `growth` (periodic Scope -> Domain review), `organization` (hub/reference cleanup), `integration` (conversation review queue), `fork doctor` (background fork readiness), `sm` (scope memory CLI).
-- **One-time migrations:** `raw migrate`, `evidence migrate`, `store-reconcile`.
+- **One-time migrations:** `doctor --migrate` (old formats: non-node `derived-from`, old-place and `.md` cited records, the `## 근거` heading), `store-reconcile`.
 
 Run `python -m osk.cli --help` to see all layers and subcommands.
 
@@ -72,6 +105,7 @@ Run `python -m osk.cli --help` to see all layers and subcommands.
   - `distill.sources` accepts either full `round_ref` paths or unambiguous short `cite_round` coordinates (e.g., `"3cb03a1b#1"`).
   - Write validation collects all contract, topology, observation-line, and distillation violations in a single response (`violations`) so callers can fix everything in one retry.
 - **Cite & session state:** `cite_round` (returns `round_ref`, `coordinate`, and a copy-ready `observation_line` for `# 관측`), `scope_memory`, `record_candidate`.
+  - `record_candidate` only raises a conflict candidate. Dismissing, docketing and adjudicating go through the `osk case` command (`dismiss`, `docket`, `adjudicate`), which asks for no confirmation, so run it when the user asks; when candidates are waiting, `overview` returns `case_candidates` and the session-start hook says so — relay it to the user.
 
 ## 5. Troubleshooting
 

@@ -1,8 +1,7 @@
 """osk.write — 노드 쓰기의 **단일 통로**.
 
 구현 근거: Mechanism §6-2 3항(표면은 계약 검증의 강제 지점), 시행령 §1(노드
-계약)·§3 4항(pin 대조)·§11(실패는 보류·보고), 헌법 8조(참조 위상)·12조
-2항(충돌 후보 기록).
+계약)·§11(실패는 보류·보고), 헌법 8조(참조 위상)·12조 2항(충돌 후보 기록).
 
 MCP 도구와 CLI가 **같은 이 통로**를 쓴다 — 쓰기 경로가 둘로 갈라지면 한쪽만
 계약을 지키게 된다.
@@ -11,7 +10,7 @@ MCP 도구와 CLI가 **같은 이 통로**를 쓴다 — 쓰기 경로가 둘로
 신설 관문은 `cluster_gate`, 쓰기 전 검사는 `node_checks`, 이동은 `node_moves`다. 여기에는
 생성·갱신·충돌 후보 기록이 남는다. 표면 검사(`validate.SURFACE_MODULES`)는 이 모두를 본다.
 
-이 모듈은 승인 기록부와 pin 기록에 **결코 쓰지 않는다**(Mechanism §6-2 2항).
+이 모듈은 승인 기록부와 보존 기록(서명·pin)에 **결코 쓰지 않는다**(Mechanism §6-2 2항·§3 9항·§6).
 보호영역의 승인·반려는 사용자 전속(대화형 단말)이며, 표면 쓰기는 언제나
 작업본에 반영될 뿐이다(§6-2 8항) — 검증기의 표면 세그먼트가 이를 AST로
 강제한다.
@@ -36,7 +35,7 @@ from pathlib import Path
 
 from .core import (ID_RE, TargetChangedError, ledger_append, ledger_read, mutation_lock, new_node_id, now_kst,
                    posix_rel, resolve_in_root, sha256_bytes, sha256_file)
-from . import (approvals, cluster_gate, contract, evictions, evidence, graph, node_checks, nodefile, prose, raw, rechecks,
+from . import (approvals, case_state, cluster_gate, contract, evictions, evidence, graph, node_checks, nodefile, prose, raw, rechecks,
                workspaces, placement)
 from .contract import as_list, stored_edges
 from .errors import WriteError
@@ -58,16 +57,17 @@ def create_node(vault: Vault, title: str, summary: str, body: str, drafter: str,
                 session: str | None = None, space: str | None = None,
                 edges: dict | None = None, settle: str | None = None) -> dict:
     """Create an ordinary node under the shared mutation lock, then hang it in its place."""
-    with mutation_lock(vault):
+    with nodefile.mutation(vault):
         idx = graph.Index(vault)             # 생성과 자리 걸기가 이 한 벌을 쓴다
         return _place(vault, create_node_locked(vault, title, summary, body, drafter, session,
                                           space, edges, settle, _idx=idx), idx)
 
 
 def _append_hub_link(body: str, title: str) -> str:
-    """허브 본문에 하위 링크를 더한다. 끝부분에 `# 관측`(또는 `## 근거`) 절이 있으면 그 앞에
-    넣어 관측 줄 형식 검사에 걸리지 않게 한다(#424)."""
-    span = rechecks.evidence_span(body)
+    """허브 본문에 하위 링크를 더한다. 끝부분에 `# 관측` 절이 있으면 그 앞에
+    넣어 관측 줄 형식 검사에 걸리지 않게 한다(#424). 이행 전의 옛 제목 `## 근거`로 열린 절도 같은
+    자리로 본다 — 그 안에 넣은 링크는 제목 이행 뒤 관측 절의 형식 위반이 되고 Link에서도 빠진다."""
+    span = rechecks.evidence_span(body, rechecks.MIGRATION_HEADS)
     link = f"- [[{title}]]"
     if span is None:
         head = body.rstrip()
@@ -171,13 +171,27 @@ def _check_title_unique(dest_dir: Path, title: str, idx) -> None:
         raise WriteError(errs[0])
 
 
+def _obs_notes(date_adjusted: list[dict], obs_norm: list[dict]) -> dict:
+    out: dict = {}
+    if date_adjusted:
+        out["observation_dates_adjusted"] = date_adjusted
+    if obs_norm:
+        out["observation_normalized"] = obs_norm
+    return out
+
+
 def _sync_update_body(vault: Vault, n, name: str, body: str | None, old_text: str | None,
-                      new_text: str | None) -> tuple[str | None, list[dict]]:
+                      new_text: str | None, *, allow_legacy_3col: bool = False,
+                      idx=None) -> tuple[str | None, list[dict], list[dict]]:
     if old_text is not None:
         body = _anchored_body(n, name, old_text, new_text)
     if body is None:
-        return None, []
-    return evidence.sync_round_dates(vault, body, previous_body=n.body)
+        return None, [], []
+    synced, adjusted = evidence.sync_round_dates(vault, norm_newlines(body), previous_body=n.body)
+    obs_norm: list[dict] = []
+    if not allow_legacy_3col:
+        synced, obs_norm = evidence.normalize_observations(vault, synced, previous_body=n.body, idx=idx)
+    return synced, adjusted, obs_norm
 
 
 def _clean_summary(summary, raw_summary: bool = False):
@@ -295,7 +309,7 @@ def _collect_create_validation(
     vault: Vault, title: str, summary: str, body: str, drafter: str,
     session: str | None, space: str | None, edges: dict | None, settle: str | None, idx, *,
     _identity=None, _legacy_raw=False, _raw_summary=False, _raw_drafter=False,
-    _extra_errs: list[str] | None = None, _pre_check=None,
+    _extra_errs: list[str] | None = None, _pre_check=None, _allow_legacy_3col: bool = False,
 ) -> tuple[str | None, Path | None, Path, tuple | None, dict, str, list[dict], bytes, list[str], str | None]:
     errs: list[str] = list(_extra_errs or ())
     primary: str | None = None
@@ -312,10 +326,14 @@ def _collect_create_validation(
         vault, title, title_errs, session, space, idx)
     errs.extend(dest_errs)
     primary = primary or dest_primary
-    synced_body, date_adjusted = evidence.sync_round_dates(vault, body)
+    synced_body, date_adjusted = evidence.sync_round_dates(vault, norm_newlines(body))
+    obs_norm: list[dict] = []
+    if not _allow_legacy_3col:
+        synced_body, obs_norm = evidence.normalize_observations(vault, synced_body, idx=idx)
     meta = _build_create_meta(vault, summary, drafter, edges, idx, _identity=_identity,
                               _legacy_raw=_legacy_raw, _raw_summary=_raw_summary, _raw_drafter=_raw_drafter)
-    data, render_errs = node_checks.validate_render(vault, check_path, meta, synced_body, idx)
+    data, render_errs = node_checks.validate_render(
+        vault, check_path, meta, synced_body, idx, _allow_legacy_3col=_allow_legacy_3col)
     errs.extend(render_errs)
     if _pre_check is not None:
         errs.extend(_pre_check(check_path, data, dir_valid=dir_valid, stem_valid=not title_errs))
@@ -323,7 +341,7 @@ def _collect_create_validation(
         msg = "보존할 본문이 없다 — 쓰지도 처분하지도 않았다"
         primary = primary or msg
         errs.append(msg)
-    return dest, dest_dir, check_path, kind, meta, synced_body, date_adjusted, data, list(dict.fromkeys(errs)), primary
+    return dest, dest_dir, check_path, kind, meta, synced_body, date_adjusted, obs_norm, data, list(dict.fromkeys(errs)), primary
 
 
 def _create_node_bytes(vault: Vault, path: Path, data: bytes) -> None:
@@ -349,16 +367,18 @@ def create_node_locked(vault: Vault, title: str, summary: str, body: str, drafte
                 session: str | None = None, space: str | None = None,
                 edges: dict | None = None, settle: str | None = None, *, _before_write=None,
                 _identity=None, _legacy_raw=False, _raw_summary=False, _raw_drafter=False,
-                _idx=None, _extra_errs: list[str] | None = None, _pre_check=None) -> dict:
+                _idx=None, _extra_errs: list[str] | None = None, _pre_check=None,
+                _allow_legacy_3col: bool = False) -> dict:
     """노드 생성. id·시각은 **서버 전속**이고 author는 `agent` 고정이다(D5).
     space가 없으면 세션 라우팅으로 착지를 정하고, 라우팅이 없으면 space를
     요구한 뒤 성공 시 그 scope로 세션을 확정한다. 위반은 첫 오류에서 멈추지 않고 일괄 반환한다(#455)."""
     idx = graph.Index(vault) if _idx is None else _idx
     nodefile.require_complete(idx)
-    dest, dest_dir, path, kind, meta, body, date_adjusted, data, errs, primary = _collect_create_validation(
+    dest, dest_dir, path, kind, meta, body, date_adjusted, obs_norm, data, errs, primary = _collect_create_validation(
         vault, title, summary, body, drafter, session, space, edges, settle, idx,
         _identity=_identity, _legacy_raw=_legacy_raw, _raw_summary=_raw_summary,
-        _raw_drafter=_raw_drafter, _extra_errs=_extra_errs, _pre_check=_pre_check)
+        _raw_drafter=_raw_drafter, _extra_errs=_extra_errs, _pre_check=_pre_check,
+        _allow_legacy_3col=_allow_legacy_3col)
     if errs:
         raise WriteError(primary or "계약·위상 위반 — 쓰지 않았다", errs)
     recreated = False
@@ -369,7 +389,8 @@ def create_node_locked(vault: Vault, title: str, summary: str, body: str, drafte
         path, kind, post_errs = _check_cluster_entry(vault, dest, dest_dir, title, idx)
         if post_errs:
             raise WriteError(post_errs[0] if len(post_errs) == 1 else "계약·위상 위반 — 쓰지 않았다", post_errs)
-        data, render_errs = node_checks.validate_render(vault, path, meta, body, idx)
+        data, render_errs = node_checks.validate_render(
+            vault, path, meta, body, idx, _allow_legacy_3col=_allow_legacy_3col)
         if render_errs:
             raise WriteError("계약·위상 위반 — 쓰지 않았다", render_errs)
 
@@ -385,8 +406,7 @@ def create_node_locked(vault: Vault, title: str, summary: str, body: str, drafte
     result = {"ok": True, "name": title,
             "path": posix_rel(path, vault.root), "id": meta["id"],
             "new_hash": sha256_bytes(data),
-            "bound_scope": bound_now, **receipt,
-            **({"observation_dates_adjusted": date_adjusted} if date_adjusted else {}),
+            "bound_scope": bound_now, **receipt, **_obs_notes(date_adjusted, obs_norm),
             **node_checks.reference_feedback(vault, path, meta, body, idx)}
     result.update(rechecks.after_write(vault, idx, path, meta))
     return evictions.after_node_write(vault, result, settle, "node", title)
@@ -494,7 +514,7 @@ def _as_links(vault: Vault, pred: str, targets, *, legacy_raw: bool = False) -> 
         s = str(t).strip()
         if (not legacy_raw and pred == "derived-from" and placement.is_record_ref(s)
                 and not re.match(r"^(?:\[\[\s*)?https?://", s)):
-            out.append(raw.canonical_ref(vault, s))
+            out.append(s)       # 이행 전에 남은 비노드 대상 — 고쳐 적지 않는다(`osk doctor --migrate`가 옮긴다)
         elif s.startswith("[[") or (pred == "derived-from" and re.match(ID_RE, s)):
             out.append(s)
         else:
@@ -606,17 +626,19 @@ def _sync_update_candidate(
     vault: Vault, n: contract.Node, name: str, body: str | None,
     old_text: str | None, new_text: str | None, has_arg_errs: bool,
     errs: list[str], primary: str | None, extra: dict,
-) -> tuple[str | None, list[dict], str | None, bool]:
+    *, allow_legacy_3col: bool = False, idx=None,
+) -> tuple[str | None, list[dict], list[dict], str | None, bool]:
     if has_arg_errs:
         cand = body if body is not None else None
-        return cand, [], primary, False
+        return cand, [], [], primary, False
     try:
-        synced, adjusted = _sync_update_body(vault, n, name, body, old_text, new_text)
-        return synced, adjusted, primary, True
+        synced, adjusted, obs_norm = _sync_update_body(
+            vault, n, name, body, old_text, new_text, allow_legacy_3col=allow_legacy_3col, idx=idx)
+        return synced, adjusted, obs_norm, primary, True
     except WriteError as e:
         errs.extend(e.violations)
         extra.update(e.extra)
-        return None, [], primary or str(e), False
+        return None, [], [], primary or str(e), False
 
 
 def _recheck_claims(vault: Vault, idx, path: Path, n, rechecked, *, pre_bytes: bytes | None = None) -> tuple:
@@ -727,7 +749,7 @@ def update_node(vault: Vault, name: str, body: str | None = None,
     `_seen` is the surface's record of the bodies its caller read (node id →
     `rechecks.state`); a recorded read must still match for a recheck to close
     (Mechanism §4-1)."""
-    with mutation_lock(vault):
+    with nodefile.mutation(vault):
         return update_node_locked(vault, name, body, expect_hash, summary, add_edges,
                                    remove_edges, old_text, new_text, settle, rechecked,
                                    _seen=_seen)
@@ -780,9 +802,10 @@ def _finalize_update_meta(
 def _validate_update_bytes(
     vault: Vault, path: Path, n: contract.Node, idx, val_meta: dict, new_body: str,
     settle: str | None, _pre_check, errs: list[str], primary: str | None,
-    *, body_valid: bool = True,
+    *, body_valid: bool = True, _allow_legacy_3col: bool = False,
 ) -> tuple[bytes, str | None]:
-    data, render_errs = node_checks.validate_render(vault, path, val_meta, new_body, idx, n.body)
+    data, render_errs = node_checks.validate_render(
+        vault, path, val_meta, new_body, idx, n.body, _allow_legacy_3col=_allow_legacy_3col)
     errs.extend(render_errs)
     if _pre_check is not None:
         errs.extend(_pre_check(path, data, body_valid=body_valid))
@@ -824,13 +847,15 @@ def update_node_locked(vault: Vault, name: str, body: str | None = None,
                 new_text: str | None = None, settle: str | None = None,
                 rechecked: list | None = None, *, _before_write=None,
                 _stamp=None, _legacy_raw=False, _raw_summary=False, _seen=None, _idx=None,
-                _extra_errs: list[str] | None = None, _pre_check=None) -> dict:
+                _extra_errs: list[str] | None = None, _pre_check=None,
+                _allow_legacy_3col: bool = False) -> dict:
     """본문·summary·엣지 수정. 엣지는 **델타**이며 위반은 첫 오류에서 멈추지 않고 일괄 반환한다(#455)."""
     idx, path, n, orig_bytes, orig_hash, old_text, new_text, has_arg_errs, errs, primary, extra = _prepare_update_checks(
         vault, name, body, expect_hash, add_edges, remove_edges, old_text, new_text, settle, _idx, _extra_errs)
-    synced_body, date_adjusted, primary, body_valid = _sync_update_candidate(
-        vault, n, name, body, old_text, new_text, has_arg_errs, errs, primary, extra)
-    date_note = {"observation_dates_adjusted": date_adjusted} if date_adjusted else {}
+    synced_body, date_adjusted, obs_norm, primary, body_valid = _sync_update_candidate(
+        vault, n, name, body, old_text, new_text, has_arg_errs, errs, primary, extra,
+        allow_legacy_3col=_allow_legacy_3col, idx=idx)
+    date_note = _obs_notes(date_adjusted, obs_norm)
     meta, val_meta, new_body, changed, replaced_summary, only_conflicts, primary = _finalize_update_meta(
         vault, path, n, idx, synced_body, summary, add_edges, remove_edges,
         _legacy_raw, _raw_summary, errs, primary)
@@ -843,7 +868,8 @@ def update_node_locked(vault: Vault, name: str, body: str | None = None,
     if not only_conflicts:
         meta["updated"] = val_meta["updated"] = _stamp or now_kst()
     data, primary = _validate_update_bytes(
-        vault, path, n, idx, val_meta, new_body, settle, _pre_check, errs, primary, body_valid=body_valid)
+        vault, path, n, idx, val_meta, new_body, settle, _pre_check, errs, primary,
+        body_valid=body_valid, _allow_legacy_3col=_allow_legacy_3col)
     if errs:
         raise WriteError(primary or "계약·위상 위반 — 쓰지 않았다", list(dict.fromkeys(errs)), **extra)
     rc_before, rc_pre, rc_prior, rc_again, rc_note = _commit_update_bytes(
@@ -905,7 +931,7 @@ def _dropped(old_body: str, new_body: str) -> list[str]:
 def record_candidate(vault: Vault, type: str, nodes: list[str], reason: str = "") -> dict:
     """충돌 후보 상정 (헌법 12조 2항). 같은 근거(basis)의 후보·각하가 이미
     있으면 append하지 않고 기존 기록을 돌려준다 — 12조 2항 후단의 중복 금지와
-    12조 3항의 각하 억제가 여기서 함께 닫힌다. 각하는 사용자 전속이다."""
+    12조 3항의 각하 억제가 여기서 함께 닫힌다. 각하는 `osk case dismiss`가 한다."""
     with mutation_lock(vault):
         if type not in CANDIDATE_TYPES:
             raise WriteError(f"미정의 충돌 유형: {type} (Mechanism §4 3항)")
@@ -933,11 +959,14 @@ def record_candidate(vault: Vault, type: str, nodes: list[str], reason: str = ""
                 " 충돌은 성립하지 않는다")
         basis = _basis(type, parties)
         recs = ledger_read(vault.candidates)
-        for r in recs:
-            if r.get("basis") == basis and r.get("basis_version") == 1:
-                return {"ok": True, "deduped": True, "rid": r.get("rid"),
-                        "kind": r.get("kind"), "basis": basis,
-                        "note": "같은 근거의 기록이 이미 있다 (헌법 12조 2·3항)"}
+        slot = case_state.by_basis(recs).get(basis)
+        if slot and slot["conflict"]:
+            raise WriteError(case_state.conflict_message(slot))
+        if slot and (r := slot["disposition"] or slot["candidate"]):
+            return {"ok": True, "deduped": True, "rid": r.get("rid"),
+                    "kind": r.get("kind"), "basis": basis,
+                    **({"case_no": r["case_no"]} if r.get("case_no") else {}),
+                    "note": "같은 근거의 기록이 이미 있다 (헌법 12조 2·3항)"}
         rec = ledger_append(vault.candidates, {
             "kind": "candidate", "basis": basis, "basis_version": 1,
             "type": type, "nodes": [i for i, _ in parties], "reason": reason})

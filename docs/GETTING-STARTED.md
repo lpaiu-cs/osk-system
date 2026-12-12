@@ -5,7 +5,7 @@
 This tutorial is for people who use Claude Code or Codex but have never set up
 osk-system. It starts from an empty folder and ends with a verified setup. At the
 end, your agent writes its first memory, then finds it and reads it back. Written
-for release v6.2.8.
+for release v6.3.0.
 
 To try OSK in a disposable vault first, [follow a refund decision through to the customer reply it affects](#try-a-decision-change).
 
@@ -153,7 +153,7 @@ Your shop shortens its refund window. Which customer-facing note still promises 
 **Prepare a disposable vault.** You need Git, Python 3.11+ and a signed-in Claude Code CLI. In a folder outside your projects, run:
 
 ```sh
-git clone --depth 1 --branch v6.2.8 https://github.com/lpaiu-cs/osk-system.git osk-demo
+git clone --depth 1 --branch v6.3.0 https://github.com/lpaiu-cs/osk-system.git osk-demo
 cd osk-demo
 ```
 
@@ -219,7 +219,7 @@ claude --setting-sources project --strict-mcp-config --mcp-config demo-mcp.json
 Start from the **instance release archive** rather than cloning the canonical
 repository. The archive contains only the exact release files and `release.json`
 without upstream commit history or canonical-only `.github/` workflows (so
-pushing your private vault never triggers upstream CI). `v6.2.8` works as
+pushing your private vault never triggers upstream CI). `v6.3.0` works as
 written. You can use the newest tag from the
 [releases page](https://github.com/lpaiu-cs/osk-system/releases) instead, as
 long as you use the same tag again in Step 2.
@@ -231,23 +231,23 @@ macOS/Linux:
 
 ```bash
 mkdir my-osk-vault
-curl -fsSL https://github.com/lpaiu-cs/osk-system/releases/download/v6.2.8/osk-system-v6.2.8.tar.gz | tar -xz -C my-osk-vault
+curl -fsSL https://github.com/lpaiu-cs/osk-system/releases/download/v6.3.0/osk-system-v6.3.0.tar.gz | tar -xz -C my-osk-vault
 cd my-osk-vault
 git init -b main
 git add -A
-git commit -m "chore: initialize osk-system v6.2.8"
+git commit -m "chore: initialize osk-system v6.3.0"
 ```
 
 Windows (PowerShell):
 
 ```powershell
-Invoke-WebRequest https://github.com/lpaiu-cs/osk-system/releases/download/v6.2.8/osk-system-v6.2.8.zip -OutFile osk.zip
+Invoke-WebRequest https://github.com/lpaiu-cs/osk-system/releases/download/v6.3.0/osk-system-v6.3.0.zip -OutFile osk.zip
 Expand-Archive osk.zip -DestinationPath my-osk-vault
 Remove-Item osk.zip
 cd my-osk-vault
 git init -b main
 git add -A
-git commit -m "chore: initialize osk-system v6.2.8"
+git commit -m "chore: initialize osk-system v6.3.0"
 ```
 
 If you have a private remote, connect it and push (skip these two lines if you
@@ -316,13 +316,13 @@ from local edits. The updater downloads the release from GitHub to compare.
 macOS/Linux:
 
 ```bash
-.venv/bin/python -m osk.update --to v6.2.8 --apply
+.venv/bin/python -m osk.update --to v6.3.0 --apply
 ```
 
 Windows (PowerShell):
 
 ```powershell
-.venv\Scripts\python.exe -m osk.update --to v6.2.8 --apply
+.venv\Scripts\python.exe -m osk.update --to v6.3.0 --apply
 ```
 
 The first run changes none of your files. It prints the plan, then exits with
@@ -366,7 +366,7 @@ git push
 ```
 
 **Check:** `.venv/bin/python -m osk.update` reports the selected version as
-`current` (`v6.2.8` in this example). On Windows, use
+`current` (`v6.3.0` in this example). On Windows, use
 `.venv\Scripts\python.exe -m osk.update`. `git status` is clean.
 `osk.cli status` shows `"protected_regions": {"_governance": "clean"}`.
 
@@ -521,11 +521,8 @@ again.
 Codex skips new or changed hook definitions until you trust them. Start Codex,
 open `/hooks`, review each osk entry and trust it, then start a new session.
 
-**Check:** the hand-run test from Step 3b prints your repository's session key;
-the test is the same for Codex. `codex features list` shows `hooks` as `true`,
-which is the default on Codex 0.154. In a new session, ask the agent: *"What
-session key did the osk hook give you?"* It should answer with the repository
-name.
+Run `codex features list` and check that `hooks` is `true`. The manual test in
+Step 3b also prints your repository's session key for Codex.
 
 **Check both hosts at once:** after you have opened a new session in each host,
 run `doctor` from the vault root with `PYTHONPATH` set (Step 2):
@@ -538,10 +535,22 @@ trust in `/hooks` (Codex). `doctor` only reads.
 
 ## Step 5: Your first session
 
-Open Claude Code or Codex **inside a project repository**, such as
-`~/code/my-app`, not inside the vault. The folder name becomes the session key,
-so the examples use `my-app`; use your own. The harness may ask you to allow
-each osk tool the first time; allow it.
+Open a **new conversation inside a project repository**, such as
+`~/code/my-app`. The examples use the folder name `my-app` as the session key.
+Substitute your own project name.
+
+**Verify automatic capture.** Send **osk 활성화 확인** as the first message.
+The agent should call `overview` with the one-time value from the start hook.
+Allow the tool if prompted. Once the reply ends, run this from the vault root.
+
+```bash
+python _governance/_engine/scripts/setup.py doctor --harness codex --verify
+```
+
+Use `claude`, `kiro` or `antigravity` in place of `codex` for the other hosts.
+Exit code 0 confirms that all three hooks ran, the agent called MCP and OSK
+captured the completed first turn in the same conversation. If capture is
+pending, wait briefly and run the command again.
 
 **What the hook tells the agent.** In a repository with no binding yet, the
 session-start text begins like this:
@@ -744,10 +753,8 @@ contents are in 'Kiro에 잇는다' in [SETUP](SETUP.md).
 **Kb. Register the hooks.** Put the three hooks (SessionStart, UserPromptSubmit and Stop)
 in `~/.kiro/hooks/osk-system.json`. Their commands call the same scripts as in 3b.
 
-**Check:** Kiro runs hooks **only in trusted workspace folders**. When Kiro asks whether to
-trust a folder you open, allow it. Then ask the agent in a new chat for the session key the
-osk hook gave it. It should answer with the repository name. `doctor --harness kiro`
-checks it too.
+Kiro runs hooks **only in trusted workspace folders**. After trusting your
+project folder, follow [Step 5](#step-5-your-first-session) with `--harness kiro`.
 
 ## Optional: connect Antigravity
 
@@ -768,9 +775,7 @@ under the hook name `osk-system` in `~/.gemini/config/hooks.json`. Their command
 same scripts as in 3b. On Windows the commands are written without quotes, so the Python
 and vault paths must not contain spaces or cmd special characters such as `&`.
 
-**Check:** Ask the agent in a new conversation for the session key the osk hook gave it. It
-should answer with the repository name. `doctor --harness antigravity` checks it
-too.
+Verify automatic capture in [Step 5](#step-5-your-first-session) with `--harness antigravity`.
 
 ## Optional: browse the vault in Obsidian
 
@@ -1056,8 +1061,12 @@ full design, see
 Review and approve the update to the final version once. When crossing a major version,
 the updater installs its first stable release internally. For example, approving
 `v6.1.4 → v7.2.3` installs `v7.0.0`, then its engine finishes the update to `v7.2.3`.
-Within one major the update is direct. Offline, place the entry release directory
-(e.g. `v7.0.0`) or `osk-system-v7.0.0.tar.gz` beside the final bundle.
+Within one major the update is direct. Offline, use the complete release tree
+for both the entry and final releases. Preserve each tag's `release.json` and
+every file it lists, including the original paths and bytes. Place the entry
+directory (`v7.0.0/`) or `v7.0.0.tar.gz` beside the final bundle.
+The new-install archive `osk-system-v7.0.0.tar.gz` omits upstream files
+and cannot be used for updates.
 For an older updater, use the engine from a verified, routing-aware release checkout
 and point `OSK_VAULT_ROOT` at the existing vault.
 

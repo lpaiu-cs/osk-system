@@ -103,8 +103,10 @@ def test_parity_and_incremental():
         (w1 / "BrokenNote.md").write_text("---\nbad: [yaml\n", encoding="utf-8")
 
         queries = ["Alpha", "alpha", "  ALPHA  ", "!!!", "shared ranking",
-                   "한글 토큰", "alpha alpha", "GovSecret", "TransitTmp", "absent", "  "]
+                   "한글 토큰", "alpha alpha", "GovSecret", "TransitTmp", "absent", "  ",
+                   "abcd1234"]
         _assert_parity(vault, queries)
+        assert search.Searcher(vault).work_search("abcd1234", 5) == []
 
         # Wait past racy window so cached entries seal, then verify cold start parses 0 files.
         margin_s = graph.racy_margin_ns(vault) / 1e9
@@ -955,6 +957,118 @@ def test_sealed_stat_sig_chmod_and_mtime_preserving_replace():
                 os.chmod(f, stat.S_IWRITE | stat.S_IREAD)
 
 
+def test_observation_section_excluded_from_bm25_vectors_and_v3_upgrade():
+    from osk import search, search_lexical, search_vectors
+    from osk.vault import Vault
+
+    with tempfile.TemporaryDirectory(prefix="osk-lex-obs-excl-") as d:
+        vault = Vault.open(d)
+        w1 = vault.root / vault.scope / "W1"
+        t_same = "2026-11-20 09:00 (KST)"
+        _write_node(
+            w1 / "ObsNew.md", "261120-0001-ob01",
+            "핵심 정책 주장 본문.\n\n# 관측\n\n- 2026-11-20 · `a1b2c3d4#1` — 벼락소나기 obsonlytoken",
+            summary="", updated=t_same,
+        )
+        _write_node(
+            w1 / "ObsLegacy.md", "261120-0001-ob02",
+            "구형 정책 주장 본문.\n\n## 근거\n\n- 2026-11-20 · `deadbeef#9` · 지지 — 뭉게구름 legacyobstoken",
+            summary="", updated=t_same,
+        )
+        _write_node(
+            w1 / "TitleObs.md", "261120-0001-ob03",
+            "# 관측\n\n무지개다리 titleobsbody",
+            summary="관측 제목 노드", updated=t_same,
+        )
+        _write_node(
+            w1 / "FencedObs.md", "261120-0001-ob04",
+            "펜스 본문.\n\n```markdown\n# 관측\n은하수별빛 fencedtoken\n```\n",
+            summary="펜스 노드", updated=t_same,
+        )
+        # Umbrella node has 30 noisy observation lines repeating the query term, yet must match Clean's exact BM25 score.
+        obs_noise = "\n".join(
+            f"- 2026-11-20 · `abcd{i:04d}#{i}` — 공통주장 sharedclaim 밤하늘달빛 {i}"
+            for i in range(1, 31)
+        )
+        _write_node(
+            w1 / "Umbrella.md", "261120-0001-ob05",
+            f"공통주장 sharedclaim 동일한 문장.\n\n# 관측\n\n{obs_noise}",
+            summary="동일 요약", updated=t_same,
+        )
+        _write_node(
+            w1 / "Clean.md", "261120-0001-ob06",
+            "공통주장 sharedclaim 동일한 문장.",
+            summary="동일 요약", updated=t_same,
+        )
+
+        queries = [
+            "obsonlytoken", "벼락소나기", "a1b2c3d4",
+            "legacyobstoken", "뭉게구름", "deadbeef",
+            "titleobsbody", "무지개다리",
+            "fencedtoken", "은하수별빛",
+            "공통주장", "sharedclaim", "밤하늘달빛",
+        ]
+        _assert_parity(vault, queries, locals_list=(None,))
+
+        s = search.Searcher(vault)
+        assert s._lexical is not None
+        for noise_q in ("obsonlytoken", "벼락소나기", "a1b2c3d4", "밤하늘달빛"):
+            assert s.work_search(noise_q, 10) == [], (noise_q, s.work_search(noise_q, 10))
+        # The pre-v5.6 `## 근거` heading opens no observation section (#455): while a note is left in that
+        # old format its lines are body text and stay indexed; `osk doctor --migrate` renames the heading.
+        for legacy_q in ("legacyobstoken", "뭉게구름", "deadbeef"):
+            assert [h["title"] for h in s.work_search(legacy_q, 10)] == ["ObsLegacy"], legacy_q
+        assert [h["title"] for h in s.work_search("titleobsbody", 5)] == ["TitleObs"]
+        assert [h["title"] for h in s.work_search("무지개다리", 5)] == ["TitleObs"]
+        assert [h["title"] for h in s.work_search("fencedtoken", 5)] == ["FencedObs"]
+        assert [h["title"] for h in s.work_search("은하수별빛", 5)] == ["FencedObs"]
+
+        # Exact score & doc_len invariance between Clean and Umbrella despite 30 observation lines.
+        scores = {h["title"]: h["score"] for h in s.work_search("sharedclaim", 10)}
+        assert scores["Umbrella"] == scores["Clean"], scores
+        db_path = vault.root / ".osk" / "search-lexical.sqlite3"
+        with closing(sqlite3.connect(db_path)) as db:
+            dlens = dict(db.execute("SELECT stem, doc_len FROM files WHERE stem IN ('Umbrella', 'Clean')"))
+            assert dlens["Umbrella"] == dlens["Clean"], dlens
+            assert db.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == search_lexical.SCHEMA_VERSION
+
+        # Appending an observation section to Clean does not alter its BM25 score.
+        _write_node(
+            w1 / "Clean.md", "261120-0001-ob06",
+            f"공통주장 sharedclaim 동일한 문장.\n\n# 관측\n\n{obs_noise}",
+            summary="동일 요약", updated=t_same,
+        )
+        scores_after = {h["title"]: h["score"] for h in search.Searcher(vault).work_search("sharedclaim", 10)}
+        assert scores_after["Clean"] == scores["Clean"], (scores, scores_after)
+
+        # Vector preview excludes trailing observation sections when summary is empty and matches persistent cache.
+        vec_from_lex = search_vectors._doc_records(s._vector_docs())
+        vec_from_disk = search_vectors._doc_records(search_vectors._searchable_paths(vault))
+        assert vec_from_lex == vec_from_disk
+        by_title = {title: text for title, _h, text in vec_from_disk}
+        assert "obsonlytoken" not in by_title["ObsNew"] and "핵심 정책 주장 본문." in by_title["ObsNew"]
+        assert "legacyobstoken" in by_title["ObsLegacy"] and "구형 정책 주장 본문." in by_title["ObsLegacy"]
+
+        # Upgrade from sealed schema_version='3' (with stale observation tokens) auto-rebuilds to SCHEMA_VERSION='4'.
+        past_ns = time.time_ns() - 60_000_000_000
+        for p in w1.glob("*.md"):
+            os.utime(p, ns=(past_ns, past_ns))
+        search.Searcher(vault)  # seal all rows
+        with closing(sqlite3.connect(db_path)) as db:
+            did = db.execute("SELECT doc_id FROM files WHERE stem='ObsNew'").fetchone()[0]
+            db.execute("INSERT INTO terms(term, df) VALUES('stalev3obstoken', 1)")
+            tid = db.execute("SELECT tid FROM terms WHERE term='stalev3obstoken'").fetchone()[0]
+            db.execute("INSERT INTO postings(tid, doc_id, tf) VALUES(?, ?, 1)", (tid, did))
+            db.execute("UPDATE meta SET value='3' WHERE key='schema_version'")
+            db.commit()
+        upgraded = search.Searcher(vault)
+        assert upgraded._lexical is not None
+        assert upgraded.work_search("stalev3obstoken", 5) == []
+        assert upgraded.work_search("핵심 정책", 5)[0]["title"] == "ObsNew"
+        with closing(sqlite3.connect(db_path)) as db:
+            assert db.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "4"
+
+
 if __name__ == "__main__":
     test_parity_and_incremental()
     test_racy_same_size_overwrite()
@@ -966,4 +1080,5 @@ if __name__ == "__main__":
     test_r2_rebuild_db_id_stale_lock_promotion_avg_idf_and_logical_invalidation()
     test_posix_private_db_mode()
     test_sealed_stat_sig_chmod_and_mtime_preserving_replace()
-    print("PASS: persistent lexical BM25 parity / incremental / racy / recovery / concurrency / P0 / P1 / R2")
+    test_observation_section_excluded_from_bm25_vectors_and_v3_upgrade()
+    print("PASS: persistent lexical BM25 parity / incremental / racy / recovery / concurrency / P0 / P1 / R2 / obs-excl")

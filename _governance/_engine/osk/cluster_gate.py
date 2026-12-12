@@ -1,13 +1,12 @@
 """osk.cluster_gate — 군집의 자리 규칙과 신설 관문 (Mechanism §6-2 3항).
 
-노드가 놓일 수 있는 군집인지, 통치 구획인지, pin된 자리인지를 가리고, 새 군집은 확인을 거쳐서만
-서게 한다."""
+노드가 놓일 수 있는 군집인지, 통치 구획인지를 가리고, 새 군집은 확인을 거쳐서만 서게 한다."""
 from __future__ import annotations
 import json, os, time
 from pathlib import Path
-from .core import ledger_damage, ledger_read, posix_rel, resolve_one
+from .core import posix_rel
 from . import placement
-from .errors import LedgerDamage, WriteError
+from .errors import WriteError
 from .naming import title_errors
 from .vault import Vault
 
@@ -39,27 +38,6 @@ def reject_governance(kind: tuple) -> None:
         raise WriteError(
             "통치 구획은 표면 쓰기 대상이 아니다 — 통치 문서의 개정은 정본 "
             "저장소에서 하고 갱신으로 도달한다 (헌법 3조 6항·시행령 §10 1항)")
-
-
-def pinned(vault: Vault, *targets: str, subtree: str | None = None) -> bool:
-    """대상 또는 이동할 하위 군집의 pin·미확정 여부. 대장은 한 번만 읽는다."""
-    try:
-        recs = ledger_read(vault.pins)
-    except (OSError, LedgerDamage):
-        return True             # 판독 실패는 보수적으로 '고정됨' — fail-closed
-    if ledger_damage(recs, vault.pins):
-        return True
-    wanted = {t.rstrip("/") for t in targets}
-    prefix = subtree.rstrip("/") + "/" if subtree else None
-    keys = {r.get("target") for r in recs if r.get("target")}
-    for k in keys:
-        if str(k).rstrip("/") not in wanted and not (prefix and str(k).startswith(prefix)):
-            continue
-        r = resolve_one(recs, k, "target")
-        # 분기·손상은 unpin이 아니다(Mechanism §3 1·2항).
-        if r is None or r.get("kind") != "unpin":
-            return True
-    return False
 
 
 def cluster_names(vault: Vault) -> list[str]:
