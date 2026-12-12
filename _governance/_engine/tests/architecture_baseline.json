@@ -14,9 +14,9 @@
   "broad_except": 0,
   "boundary_excepts": 43,
   "isolated_excepts": 44,
-  "oversize_functions": 91,
+  "oversize_functions": 90,
   "excess_lines": 598,
-  "excess_branches": 709,
+  "excess_branches": 706,
   "late_loads": 0
  },
  "upward_imports": {},
@@ -96,10 +96,6 @@
    30,
    16
   ],
-  "osk.cli:_growth_cmd": [
-   41,
-   18
-  ],
   "osk.contract:md_lines": [
    67,
    40
@@ -172,13 +168,13 @@
    99,
    30
   ],
+  "osk.growth_daily:_run_day": [
+   61,
+   23
+  ],
   "osk.growth_daily:_scan": [
    23,
    21
-  ],
-  "osk.growth_daily:daily": [
-   61,
-   23
   ],
   "osk.growth_daily:idle": [
    28,
