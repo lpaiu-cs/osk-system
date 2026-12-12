@@ -857,6 +857,65 @@ def _child():
                         provenance.record_distilled(
                             VAULT, rev_key, rev_out["id"], rev_job["sources"],
                             event_id=rev_eid, region_heads=rev_heads)
+                    # 3b) 보호영역 append 실패 → 승인 → resume → 무관한 변경(및 자기 미승인 편집) 반려 시 보존,
+                    #     반대로 승인 없이 resume한 미승인 이벤트는 반려 시 정상 취소
+                    import mcp_server as m
+                    unrel = write.create_node(VAULT, "ProvCrashUnrel491", "u", "unrelated body",
+                                              "fable-5", space="00_Scope/W1")
+                    approval_acts.approve(
+                        VAULT, "00_Scope/W1", approvals.approved_hash(VAULT, "00_Scope/W1"),
+                        region_tree.working_tree_hash(VAULT, "00_Scope/W1"), "seed unrelated")
+                    ca_key = "prov-491-crash-approve-resume"
+                    with mock.patch.object(provenance, "record_distilled", side_effect=OSError("disk full")):
+                        ca_fail = D.create_node(
+                            VAULT, {"key": ca_key, "sources": [src["id"]], "hub": "W1"},
+                            title="ProvCrashApprove491", summary="ca",
+                            body="approved before provenance resume", drafter="fable-5", space="00_Scope/W1")
+                    self.assertEqual(ca_fail["distillation"]["status"], "pending")
+                    self.assertEqual(ca_fail["distillation"]["preservation"]["status"], "complete")
+                    q_ca = approval_acts.approve(
+                        VAULT, "00_Scope/W1", approvals.approved_hash(VAULT, "00_Scope/W1"),
+                        region_tree.working_tree_hash(VAULT, "00_Scope/W1"), "approve before resume")
+                    ca_res = D.resume(VAULT, ca_key)
+                    self.assertEqual(ca_res["distillation"]["status"], "complete")
+                    ca_receipt = D.status(VAULT, ca_key)
+                    ca_eid = ca_receipt["provenance_event_id"]
+                    self.assertEqual((ca_receipt.get("provenance_accepted_regions") or {}).get("00_Scope/W1"), q_ca["rid"])
+                    # 무관한 노드 수정 후 반려: 승인 후 복구된 출처와 영수증은 active/complete로 유지돼야 한다
+                    write.update_node(VAULT, unrel["id"], body="unrelated pending edit",
+                                      expect_hash=core.sha256_file(VAULT.root / unrel["path"]))
+                    approval_acts.revert(
+                        VAULT, "00_Scope/W1", approvals.approved_hash(VAULT, "00_Scope/W1"),
+                        region_tree.working_tree_hash(VAULT, "00_Scope/W1"), "revert unrelated after resume")
+                    ca_evs = {e["event_id"]: e for e in provenance.index_events(provenance.read_rows(VAULT))[ca_fail["id"]]}
+                    self.assertEqual(ca_evs[ca_eid]["status"], "active")
+                    self.assertEqual(D.verify_receipt(VAULT, ca_receipt)["status"], "complete")
+                    self.assertIn(src["id"], {s["ref"] for s in m.read_cited(node=ca_fail["id"])["sources"]
+                                              if s["status"] == "active"})
+                    # 같은 노드 자체를 미승인 편집한 뒤 승인본 Q로 반려해도 복구된 출처는 여전히 active다
+                    write.update_node(VAULT, ca_fail["id"], body="unapproved overwrite of resumed node",
+                                      expect_hash=core.sha256_file(VAULT.root / ca_fail["path"]))
+                    approval_acts.revert(
+                        VAULT, "00_Scope/W1", approvals.approved_hash(VAULT, "00_Scope/W1"),
+                        region_tree.working_tree_hash(VAULT, "00_Scope/W1"), "revert self edit back to Q")
+                    ca_evs2 = {e["event_id"]: e for e in provenance.index_events(provenance.read_rows(VAULT))[ca_fail["id"]]}
+                    self.assertEqual(ca_evs2[ca_eid]["status"], "active")
+                    self.assertEqual(D.verify_receipt(VAULT, ca_receipt)["status"], "complete")
+                    # 반대로 승인 없이 append 실패 → resume → 반려하면 미승인 이벤트는 정상 취소된다
+                    cu_key = "prov-491-crash-unapproved-resume"
+                    with mock.patch.object(provenance, "record_distilled", side_effect=OSError("disk full")):
+                        cu_fail = D.create_node(
+                            VAULT, {"key": cu_key, "sources": [src["id"]], "hub": "W1"},
+                            title="ProvCrashUnapproved491", summary="cu",
+                            body="never approved before resume", drafter="fable-5", space="00_Scope/W1")
+                    self.assertEqual(cu_fail["distillation"]["status"], "pending")
+                    self.assertEqual(D.resume(VAULT, cu_key)["distillation"]["status"], "complete")
+                    cu_eid = D._load(VAULT, cu_key)["provenance_event_id"]
+                    approval_acts.revert(
+                        VAULT, "00_Scope/W1", approvals.approved_hash(VAULT, "00_Scope/W1"),
+                        region_tree.working_tree_hash(VAULT, "00_Scope/W1"), "revert unapproved resumed")
+                    cu_evs = {e["event_id"]: e for e in provenance.index_events(provenance.read_rows(VAULT))[cu_fail["id"]]}
+                    self.assertEqual(cu_evs[cu_eid]["status"], "revoked")
                 finally:
                     if approvals.is_protected(VAULT, "00_Scope/W1"):
                         approval_acts.unprotect(VAULT, "00_Scope/W1", "cleanup")

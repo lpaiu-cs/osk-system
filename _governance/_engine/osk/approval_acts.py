@@ -1081,9 +1081,10 @@ def _outside_region_node_ids(idx: graph.Index, region_real: Path) -> set[str]:
 def _revoke_reverted_provenance(vault: Vault, region_dir: Path, reg: str,
                                 pre_recs: list[dict], pre_region_ids: set[str]) -> int:
     """보호영역 반려로 효력이 사라진 미승인 추적 출처 이벤트를 append-only로 취소한다(#491)."""
-    accepted_heads = approvals.accepted_provenance_heads(vault, reg, pre_recs)
+    accepted_heads, accepted_rids = approvals.accepted_provenance_state(vault, reg, pre_recs)
     outside = _outside_region_node_ids(graph.Index(vault), Path(os.path.realpath(region_dir)))
-    return provenance.revoke_for_revert(vault, reg, accepted_heads, outside, pre_region_ids)
+    return provenance.revoke_for_revert(
+        vault, reg, accepted_heads, outside, pre_region_ids, accepted_region_rids=accepted_rids)
 
 
 def _post_revert_renames(vault: Vault, region_dir: Path, reg: str, revert_ctx: dict | None,

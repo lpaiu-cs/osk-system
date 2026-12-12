@@ -312,28 +312,56 @@ def _ancestors(par: dict[str, list[str]], roots: list[str], *, include_roots: bo
     return out
 
 
-def accepted_provenance_heads(vault: Vault, region: str, recs: list[dict] | None = None) -> set[str]:
-    """`region`의 현행 승인본에 도달하는 모든 `protect`·`approve`가 목격한 `provenance.jsonl` head rid 집합.
-
-    `revert`는 수용이 아니므로 제외한다. 다기기 환경에서 다른 기기의 미승인 증류가 같은 이전 승인
-    세대에 묶였더라도, 현행 승인본을 만든 `protect`·`approve`의 `provenance_seen` 조상 폐포에
-    들지 않으면 승인되지 않은 것으로 가른다(#491)."""
+def latest_acceptance_rid(vault: Vault, region: str, recs: list[dict] | None = None) -> str | None:
+    """`region`의 현행 승인본을 세운 최신 `protect`·`approve` 기록의 rid."""
     recs = records(vault) if recs is None else recs
     head = region_record(vault, region, recs)
     if not head or not head.get("rid"):
-        return set()
+        return None
+    if head.get("kind") in ("protect", "approve"):
+        return head["rid"]
     par = effective_parents(recs)
     head_anc = _ancestors(par, [head["rid"]], include_roots=True)
-    out: set[str] = set()
+    acc = [r for r in recs if r.get("region") == region and r.get("rid") in head_anc
+           and r.get("kind") in ("protect", "approve")]
+    if not acc:
+        return None
+    superseded = _ancestors(par, [r["rid"] for r in acc], include_roots=False)
+    maxima = [r["rid"] for r in acc if r["rid"] not in superseded]
+    return maxima[0] if len(maxima) == 1 else None
+
+
+def accepted_provenance_state(vault: Vault, region: str,
+                              recs: list[dict] | None = None) -> tuple[set[str], set[str]]:
+    """`region`의 현행 승인본에 도달하는 `protect`·`approve`들의 `(provenance_seen head 집합, 승인 rid 집합)`.
+
+    `revert`는 수용이 아니므로 제외한다. 다기기 환경에서 다른 기기의 미승인 증류가 같은 이전 승인
+    세대에 묶였더라도 `provenance_seen` 조상 폐포에 들지 않으면 미승인으로 가르고, 장애 복구
+    (`resume`)로 승인본에 이미 수용된 내용을 뒤늦게 기록한 이벤트는 `accepted_regions`의 승인 rid로
+    보존한다(#491)."""
+    recs = records(vault) if recs is None else recs
+    head = region_record(vault, region, recs)
+    if not head or not head.get("rid"):
+        return set(), set()
+    par = effective_parents(recs)
+    head_anc = _ancestors(par, [head["rid"]], include_roots=True)
+    prov_heads: set[str] = set()
+    acc_rids: set[str] = set()
     for r in recs:
         if r.get("region") != region or r.get("rid") not in head_anc:
             continue
         if r.get("kind") not in ("protect", "approve"):
             continue
+        acc_rids.add(r["rid"])
         for prid in r.get("provenance_seen") or ():
             if isinstance(prid, str) and prid:
-                out.add(prid)
-    return out
+                prov_heads.add(prid)
+    return prov_heads, acc_rids
+
+
+def accepted_provenance_heads(vault: Vault, region: str, recs: list[dict] | None = None) -> set[str]:
+    """`region`의 현행 승인본에 도달하는 모든 `protect`·`approve`가 목격한 `provenance.jsonl` head rid 집합."""
+    return accepted_provenance_state(vault, region, recs)[0]
 
 
 def _moved_from_regions(vault: Vault, node_id: str, recs: list[dict], exclude: set[str]) -> set[str]:

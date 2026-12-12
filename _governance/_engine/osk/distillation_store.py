@@ -233,6 +233,21 @@ def carry_rename(vault: Vault, renamed_id: str, new_name: str, new_path: str,
     return updated
 
 
+def target_matches_bytes(target, path: Path, data: bytes) -> bool:
+    if not isinstance(target, dict) or not target.get("id"):
+        return False
+    try:
+        node = contract.parse_bytes(path, data)
+    except ValueError:
+        return False
+    if node.id != target["id"]:
+        return False
+    if target.get("paragraphs"):
+        segs = {sha256_bytes(t.encode()) for t in prose.segment_texts(node.body)}
+        return set(target["paragraphs"]) <= segs
+    return sha256_bytes(data) == target.get("hash")
+
+
 def target_matches_disk(vault: Vault, target) -> bool:
     if not isinstance(target, dict) or not target.get("path") or not target.get("id"):
         return False
@@ -241,15 +256,9 @@ def target_matches_disk(vault: Vault, target) -> bool:
         return False
     try:
         data = p.read_bytes()
-        node = contract.parse_bytes(p, data)
-    except (OSError, ValueError):
+    except OSError:
         return False
-    if node.id != target["id"]:
-        return False
-    if target.get("paragraphs"):
-        segs = {sha256_bytes(t.encode()) for t in prose.segment_texts(node.body)}
-        return set(target["paragraphs"]) <= segs
-    return sha256_bytes(data) == target.get("hash")
+    return target_matches_bytes(target, p, data)
 
 
 _target_matches_disk = target_matches_disk

@@ -15,7 +15,7 @@ import json
 from pathlib import Path
 
 from . import (approvals, contract, conversation_capture, conversation_state, distillation_store, evidence,
-               graph, nodefile, prose, provenance, raw, secrets, transcripts, write, placement)
+               graph, nodefile, prose, provenance, raw, region_tree, secrets, transcripts, write, placement)
 from .core import local_lock_path, mutation_lock, posix_rel, resolve_in_root, sha256_bytes, sha256_file
 from .vault import Vault
 
@@ -233,7 +233,8 @@ def _cites(vault: Vault, node, idx, *, legacy: bool = True) -> set[str]:
 def _receipt(job: dict, reason: str | None = None) -> dict:
     out = {"key": job["key"], "status": "pending" if reason else "complete",
            "sources": job["sources"], "target": job["target"], "hub": job["hub"]}
-    for field in ("provenance_event_id", "provenance_sources", "provenance_region_heads"):
+    for field in ("provenance_event_id", "provenance_sources",
+                  "provenance_region_heads", "provenance_accepted_regions"):
         if job.get(field):
             out[field] = job[field]
     if reason:
@@ -285,14 +286,66 @@ def _sources_cited(vault: Vault, sources: list[dict], node, idx,
     return all((k := _source_claude_key(s)) is not None and k in keys for s in missing)
 
 
+def _approved_region_matches_target(vault: Vault, region: str, target: dict, recs: list[dict]) -> str | None:
+    appr = approvals.approved_hash(vault, region, recs)
+    rid = approvals.latest_acceptance_rid(vault, region, recs)
+    if not appr or not rid:
+        return None
+    table = region_tree.tree_table_for_region(vault, region, appr)
+    if not table:
+        return None
+    rel = target.get("path")
+    if isinstance(rel, str) and rel in table:
+        blob = region_tree.store_get(vault, table[rel])
+        if blob is not None and distillation_store.target_matches_bytes(target, Path(rel), blob):
+            return rid
+    for entry_rel, digest in table.items():
+        if entry_rel == rel or not entry_rel.endswith(".md"):
+            continue
+        blob = region_tree.store_get(vault, digest)
+        if blob is not None and distillation_store.target_matches_bytes(target, Path(entry_rel), blob):
+            return rid
+    return None
+
+
+def _approved_target_regions(vault: Vault, job: dict) -> dict[str, str]:
+    """장애 복구(`resume`) 시 대상 증류 내용이 이미 승인본 스냅샷에 수용된 보호영역의 승인 rid 맵(#491)."""
+    target = job.get("target")
+    if not isinstance(target, dict) or not target.get("path"):
+        return {}
+    regs = set(approvals.containing_regions(vault, target["path"]))
+    regs |= set((job.get("provenance_region_heads") or {}).keys())
+    if not regs:
+        return {}
+    recs = approvals.records(vault)
+    if not recs or approvals.ledger_is_damaged(vault, recs):
+        return {}
+    out: dict[str, str] = {}
+    for r in sorted(regs):
+        rid = _approved_region_matches_target(vault, r, target, recs)
+        if rid:
+            out[r] = rid
+    return out
+
+
 def _ensure_provenance(vault: Vault, job: dict) -> None:
     """신규 증류(Step 1)의 출처 이벤트를 Git 추적 원장에 멱등 기록한다."""
     eid = job.get("provenance_event_id")
     if not isinstance(eid, str) or not eid:
         return
     srcs = job.get("provenance_sources") or job["sources"]
+    heads = job.get("provenance_region_heads")
+    acc = job.get("provenance_accepted_regions")
+    if provenance.has_active_event(vault, eid, job["target"]["id"], srcs,
+                                   region_heads=heads, accepted_regions=acc):
+        return
+    if not acc:
+        detected = _approved_target_regions(vault, job)
+        if detected:
+            job["provenance_accepted_regions"] = acc = detected
+            _save(vault, job)
     provenance.record_distilled(vault, job["key"], job["target"]["id"], srcs,
-                                event_id=eid, region_heads=job.get("provenance_region_heads"))
+                                event_id=eid, region_heads=heads, accepted_regions=acc)
 
 
 def _check_provenance(vault: Vault, job: dict) -> None:
@@ -300,8 +353,10 @@ def _check_provenance(vault: Vault, job: dict) -> None:
     srcs = job.get("provenance_sources") or job["sources"]
     target_id = job["target"]["id"]
     heads = job.get("provenance_region_heads")
+    acc = job.get("provenance_accepted_regions")
     if isinstance(eid, str) and eid:
-        if not provenance.has_active_event(vault, eid, target_id, srcs, region_heads=heads):
+        if not provenance.has_active_event(vault, eid, target_id, srcs,
+                                           region_heads=heads, accepted_regions=acc):
             raise write.WriteError("provenance record missing or revoked; pending")
         return
     key = job.get("key")
@@ -310,7 +365,8 @@ def _check_provenance(vault: Vault, job: dict) -> None:
     derived = provenance.event_id_for("distilled", key, target_id)
     rows = provenance.read_rows(vault)
     if any(r.get("event_id") == derived for r in rows):
-        if not provenance.has_active_event(vault, derived, target_id, srcs, region_heads=heads, rows=rows):
+        if not provenance.has_active_event(vault, derived, target_id, srcs,
+                                           region_heads=heads, accepted_regions=acc, rows=rows):
             raise write.WriteError("provenance record missing or revoked; pending")
 
 
