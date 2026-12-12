@@ -424,6 +424,7 @@ Every `*.jsonl` file under `00_Scope/Workbench/_ledger/` is a ledger
 | `workspaces.jsonl` | `rule` | none | `workspaces.add` (an installing agent) | §6-2 6 |
 | `release.jsonl` | `ack` | none (section 4.12) | `osk.update --ack` (an agent) | none |
 | `roots.jsonl` | `declare`, `retire` | `alias` | `osk roots` (user) | §1 6 |
+| `provenance.jsonl` | `distilled`, `covered`, `revoked` | `event_id` | distillation, `covered_by`, `revert` | §8 10 |
 | `migration/events.jsonl` | `archive`, `move`, `transform`, `hold`, `drop` | none | not appended by the engine | §5 |
 | `signatures.jsonl` | preserved records | none | never appended | §3 9 |
 
@@ -448,6 +449,10 @@ free text that is empty when none was given. Tree values are
 `sha256:<64 hex>` tree hashes (section 5). `moves_seen` lists the heads of
 `moves.jsonl` when the record was written; it bounds which moves a later revert
 undoes. A record without `moves_seen` is bounded by rid time instead.
+`protect` and `approve` records also carry `provenance_seen` (opt.), the heads
+of `provenance.jsonl` at approval time (after flushing any already-approved
+pending local distillations); a later `revert` uses it to decide which
+unapproved provenance events to append as `revoked` (Mechanism §8 10).
 
 - **State** (Mechanism §3 5): the single causal maximum for a `region` decides
   it. After `protect` or `approve` the approved snapshot is `accepted`; after

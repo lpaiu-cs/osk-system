@@ -629,7 +629,8 @@ def _binding_notes(vault: Vault, s: dict, st: dict) -> str:
 # scope와 Domain의 주장은 주제 검색으로만 에이전트 앞에 놓이므로, 새 노드를 쓰기 전의 검색을 지시로 강제한다.
 _SEARCH_FIRST = (
     "노드를 새로 쓰기 전에 반드시 그 주제로 search를 먼저 불러 비슷한 기존 노드를 찾는다 — 결과에는 이 "
-    "scope 밖의 다른 scope와 Domain 노드도 든다(시행령 §3 8항). 주장이 같으면 그 노드를 갱신하고, 새 노드가 "
+    "scope 밖의 다른 scope와 Domain 노드도 든다(시행령 §3 8항). 같은 scope·Person에 주장이 같은 노드가 있으면 "
+    "갱신하고(Domain 노드는 원료 라운드 직접 증류 불가 — Scope에 두고 derived-from), 새 노드가 "
     "찾은 노드의 주장에 실제로 기대면 derived-from으로 건다. 주제만 겹치면 걸지 않는다. search를 한 번도 "
     "부르지 않은 세션의 create_node는 거부된다(Mechanism §6-2 10항). "
 )
@@ -703,7 +704,7 @@ def _turn_notes(st: dict, stored: list, offline: bool, harness: str, conversatio
                  f"read_cited(conversation=\"{harness}/{conversation_id}\", through=아래 through)로 "
                  "이 범위만 한 번에 읽는다(턴마다 발화·응답 각 ≤1500자). 노드로 옮길 지식이 나온 범위 안 "
                  f"턴만 cite_round(conversation=\"{harness}/{conversation_id}\", quote=그 턴 사용자 발화의 "
-                 "짧은 일부 또는 turn=read_cited가 준 short)로 인용하고, 받은 round_ref를 distill.sources로, "
+                 "짧은 일부 또는 turn=read_cited가 준 short)로 인용하고, 받은 "
                  "round_ref를 distill.sources로 써 출처 원장과 허브 Link를 완성한다(기존 본문 재확인은 covered_by). 범위 안에 남길 지식이 없으면 no_value로 닫는다.\n")
     return text
 

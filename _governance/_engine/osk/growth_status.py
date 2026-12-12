@@ -218,8 +218,8 @@ def _preservation(vault: Vault, receipts: list[dict], idx) -> dict:
             'structure': dict(Counter('broken' if i['structure'] else 'intact' for i in items)),
             'items': items,
             'basis': 'distinct saved receipts in the history window; after acknowledgement only the target, '
-                     'its top-level cluster and its derived-from sources are checked, and a break is reported, '
-                     'not reopened; not new-node counts'}
+                     'its top-level cluster, derived-from sources, and active provenance/covered_by records '
+                     'are checked, and a break is reported, not reopened; not new-node counts'}
 
 
 def report(vault: Vault, *, since: str | None = None, until: str | None = None, preflight: bool = False) -> dict:

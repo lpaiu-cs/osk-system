@@ -111,7 +111,8 @@ def _added_legacy_3col(body: str, previous_body: str | None) -> list[str]:
     return out
 
 
-def new_violations(vault: Vault, body: str, previous_body: str | None, idx) -> list[str]:
+def new_violations(vault: Vault, body: str, previous_body: str | None, idx,
+                   *, allow_legacy_3col: bool = False) -> list[str]:
     """이번 쓰기가 더하거나 고친 관측 절 위반 — 검증기와 같은 판정으로 잰다(`evidence.violations`). 이미
     있던 것은 막지 않는다 — 남이 만든 위반 때문에 내 쓰기가 막히면 안 된다(설계 D10). 그것은 응답이 알린다.
     구형 3칸 줄도 기존 노드에 그대로 남은 것은 허용하되 신규 추가·수정은 즉시 차단한다(#491)."""
@@ -128,7 +129,7 @@ def new_violations(vault: Vault, body: str, previous_body: str | None, idx) -> l
                 errs.append(v.text)
                 if GUARDED[v.kind] and GUARDED[v.kind] not in how:
                     how.append(GUARDED[v.kind])
-    legacy_errs = _added_legacy_3col(body, previous_body)
+    legacy_errs = [] if allow_legacy_3col else _added_legacy_3col(body, previous_body)
     if legacy_errs:
         errs.extend(legacy_errs)
         if EVIDENCE_FORMAT not in how:
@@ -137,7 +138,8 @@ def new_violations(vault: Vault, body: str, previous_body: str | None, idx) -> l
 
 
 def validate_render(vault: Vault, path: Path, meta: dict, body: str,
-                     idx, previous_body: str | None = None) -> tuple[bytes, list[str]]:
+                     idx, previous_body: str | None = None,
+                     *, _allow_legacy_3col: bool = False) -> tuple[bytes, list[str]]:
     """**렌더된 바이트를 되읽어** 검증한다 — 쓰려던 것이 아니라 쓸 것을
     검증해야 한다(7차 중대 A). 직렬화가 깨뜨린 것은 dict 검사로는 안 보인다.
     `previous_body`는 고치기 전 본문이다 — 만들기는 없다."""
@@ -170,7 +172,8 @@ def validate_render(vault: Vault, path: Path, meta: dict, body: str,
         return out
     if _norm(back.meta) != _norm(meta):
         return data, [f"직렬화 왕복 불일치 — 쓰지 않았다: {sorted(back.meta)} vs {sorted(meta)}"]
-    return data, node_errors(vault, path, back, body, idx) + new_violations(vault, body, previous_body, idx)
+    return data, (node_errors(vault, path, back, back.body, idx)
+                  + new_violations(vault, back.body, previous_body, idx, allow_legacy_3col=_allow_legacy_3col))
 
 
 def node_errors(vault: Vault, path: Path, node, body: str, idx) -> list[str]:

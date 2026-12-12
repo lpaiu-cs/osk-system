@@ -11,11 +11,11 @@
    보류한다(어디까지가 관측인지는 사람이 가른다).
 2. 올리기(`lift`) — 관측 절에 든 노드 링크 줄(`- [[제목]]`)을 본문 끝으로 올린다. 허브에 구성원을 잇는
    줄이 관측 절 뒤에 붙은 것이다.
-3. 바로잡기(`normalize`) — 날짜·입장·내용은 갖췄는데 좌표 칸에 다른 글이 섞인 줄. backtick 안의 표기가
-   좌표로 해석되면 그 좌표로 줄을 다시 적고, 칸에 있던 나머지 글은 내용 끝의 괄호로 옮긴다. vault에 없는
-   경로가 선언된 외부 루트 하나에만 있으면 별칭 좌표로 적는다. 입장 낱말이 셋(지지·조건·반례) 밖이면
-   중립 입장 `조건`으로 적고 그 낱말은 내용 앞에 남긴다 — 좌표가 사는 줄을 버리지 않는다.
-   관측 줄에 이어 적은 행은 그 줄의 내용 끝에 잇는다.
+3. 바로잡기(`normalize`) — 날짜와 내용은 갖췄는데 좌표 칸에 다른 글이 섞였거나 여러 줄로 깨진 줄.
+   backtick 안의 표기가 좌표로 해석되면 2칸 공식 형식으로 줄을 다시 적고, 칸에 있던 나머지 글은 내용
+   끝의 괄호로 옮긴다. vault에 없는 경로가 선언된 외부 루트 하나에만 있으면 별칭 좌표로 적는다. 손상
+   줄에 `지지` 외의 입장 낱말(`조건`·`반례`·비표준)이 있었으면 내용 머리에 `<낱말>: ` 접두로 의미를
+   보존한다. 관측 줄에 이어 적은 행은 그 줄의 내용 끝에 잇는다.
 4. 내리기(`demote`, 고를 때만) — 그러고도 남은 위반을 본문의 `## 출처 미확인 관측` 절로 옮긴다. 글은
    그대로 남고 근거에서만 빠진다. 출처를 찾을 길이 없는 줄에도 수리가 끝나게 하는 마지막 길이다. 줄이
    남지 않은 관측 절도 제목은 둔다.
@@ -62,8 +62,8 @@ LABEL = {"merge": "관측 절 합치기", "lift": "링크 줄을 본문으로", 
 
 _ATX = re.compile(r"^ {0,3}(#{1,2})(?:[ \t]+(.*?))?[ \t]*$")
 _LINK_LINE = re.compile(r"^- \[\[[^\[\]]+\]\][ \t]*$")
-_LOOSE_3COL = re.compile(r"^- (\d{4}-\d{2}-\d{2}) · (.+?) · ([^\s`]+) — (\S.*)$")
-_LOOSE_2COL = re.compile(r"^- (\d{4}-\d{2}-\d{2}) · (.+?) — (\S.*)$")
+_LOOSE_HEAD = re.compile(r"^- (\d{4}-\d{2}-\d{2}) · (.+)$")
+_STANCE_TAIL = re.compile(r"^(.+) · ([^\s`]+)$")
 _TICK = re.compile(r"`([^`]+)`")
 # 줄이 이름으로 댄 대화 — 원본 턴의 좌표(`raw.native_ref`)이거나 훅이 보이는 `<하네스>/<대화 ID>`다. 뒤쪽은
 # 경로와 모양이 겹치므로 더 이어지는 경로(`/`·확장자)는 받지 않는다.
@@ -244,12 +244,31 @@ def _coordinate(ctx: _Ctx, token: str) -> str | None:
     return None
 
 
-def _parse_loose(line: str) -> tuple[str, str, str | None, str] | None:
-    if m := _LOOSE_3COL.match(line):
-        return m.group(1), m.group(2), m.group(3), m.group(4)
-    if m := _LOOSE_2COL.match(line):
-        return m.group(1), m.group(2), None, m.group(3)
+def _split_em_dash(rest: str) -> tuple[str, str] | None:
+    """백틱 바깥의 첫 ` — ` 경계로 `(좌표·입장 영역, 내용)`을 가른다. 닫히지 않은 백틱은 거부한다."""
+    in_tick = False
+    for i, ch in enumerate(rest):
+        if ch == "`":
+            in_tick = not in_tick
+        elif not in_tick and rest.startswith(" — ", i):
+            left, right = rest[:i], rest[i + 3:]
+            return (left, right) if left and right and not right[0].isspace() else None
     return None
+
+
+def _parse_loose(line: str) -> tuple[str, str, str | None, str] | None:
+    if m := evidence.PARSE_LINE.match(line):
+        return m.group(1), f"`{m.group(2)}`", m.group(3), m.group(4)
+    head = _LOOSE_HEAD.match(line)
+    if not head:
+        return None
+    parts = _split_em_dash(head.group(2))
+    if not parts:
+        return None
+    left, text = parts
+    if (sm := _STANCE_TAIL.match(left)) and "`" in sm.group(1):
+        return head.group(1), sm.group(1), sm.group(2), text
+    return head.group(1), left, None, text
 
 
 def _problem(ctx: _Ctx, line: str) -> str | None:
@@ -288,13 +307,16 @@ def _normal_lines(ctx: _Ctx, line: str) -> list[str] | None:
 
 def _fixed(ctx: _Ctx, group: list[str]) -> list[str] | None:
     """한 단위를 바로 적은 줄들 — 고칠 것이 없거나 기계로 고칠 수 없으면 None이다. 관측 줄에 이어 적은 행은
-    그 줄의 내용 끝에 잇는다: 관측 절에서는 줄 하나가 근거 하나다(시행령 §1 5항)."""
+    그 줄의 내용 끝에 잇는다: 관측 절에서는 줄 하나가 근거 하나다(시행령 §1 5항).
+    유효한 한 줄 구형 3칸 줄은 그대로 두되, 여러 줄로 깨져 다시 쓰는 줄은 2칸 공식 형식으로 직렬화한다(#491)."""
     first = group[0].rstrip("\r")
     if not first.startswith("- "):
         return None
     line = " ".join([first.rstrip(), *(more.strip() for more in group[1:])])
-    if _problem(ctx, line) is None:
-        return [line] if len(group) > 1 else None
+    if len(group) == 1 and _problem(ctx, line) is None:
+        return None
+    if len(group) > 1 and evidence.LINE_2COL.match(line) and _problem(ctx, line) is None:
+        return [line]
     return _normal_lines(ctx, line)
 
 

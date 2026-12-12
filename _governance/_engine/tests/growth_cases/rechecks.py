@@ -1133,10 +1133,11 @@ class RecheckCases:
             write.create_node(VAULT, 'ForkDateSyncNode', 'date sync',
                               f'Claim.\\n\\n# 관측\\n\\n- 2026-11-01 · `{cc}` — from C\\n- 2026-11-05 · `{cd}` — 조건: stale day from D',
                               'gpt-6-astra', space='00_Scope/W1')
-            em.dedup_apply(VAULT)
+            res_dedup = em.dedup_apply(VAULT)
             synced = contract.parse(VAULT.root / '00_Scope/W1/ForkDateSyncNode.md').body
             assert f'- 2026-11-01 · `{cc}` — 조건: stale day from D' in synced, synced
             assert '2026-11-05' not in synced, synced
+            assert '(None)' not in (VAULT.root / res_dedup['manifest']).read_text(encoding='utf-8')
         """)
 
     def test_doctor_repair_fixes_observation_violations_and_keeps_every_word(self):
@@ -1350,7 +1351,7 @@ class RecheckCases:
             assert D.status(VAULT, 'repair-receipt')['status'] == 'pending', 'a result line was lost unnoticed'
             path('RepairReceipt').write_bytes(whole)
             # A row written under a line was folded into it, and the receipt holds the folded line.
-            folded = f'- {DAY} · `{c1}` · 지지 — head continued detail'
+            folded = f'- {DAY} · `{c1}` — head continued detail'
             assert body('RepairUnits') == f'Claim kept.\\n\\n# 관측\\n\\n{folded}\\n{moves}\\n', body('RepairUnits')
             assert {unit(folded), unit(moves)} <= set(held('repair-units')) and unit(folds) not in held('repair-units')
             assert D.status(VAULT, 'repair-units')['status'] == 'complete', D.status(VAULT, 'repair-units')
@@ -1626,7 +1627,7 @@ class RecheckCases:
             assert moved.index(lost) < moved.index('~~~python\\nprint(1)\\n~~~') < moved.index('# 관측'), moved
             # Without the move the fold and the merge are safe, and the plain repair writes them.
             assert doctor.repair(VAULT)[1] == 2 and doctor.repair(VAULT)[1] == 0
-            assert fit('FenceFold') == [good + ' more detail'], contract.parse(path('FenceFold')).body
+            assert fit('FenceFold') == [f'- {DAY} · `{c1}` — fine more detail'], contract.parse(path('FenceFold')).body
             assert fit('FenceMerge') == [good], contract.parse(path('FenceMerge')).body
 
             # A repair is held to what a write is held to. A Domain note must not cite a record itself, so
