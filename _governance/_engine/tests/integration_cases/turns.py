@@ -1013,6 +1013,9 @@ class TurnCases:
         with self.assertRaisesRegex(ValueError, "previous answer"):
             conversation_review.acknowledge(VAULT, "antigravity", self.sid, token, "preserved",
                                             "stale receipt", [{"key": self.sid}])
+        saved = job["key"] + ":second"
+        self._discovery_save({"cited": cite}, saved, "Saved before the next rewind")
+        self.assertEqual([r["key"] for r in self._ag_prompt()["previous_distillations"]], [saved])
         # The text can even come back to the same version while the reviewer is still running.
         self.antigravity(self.sid, steps + turn("third"))
         capture()
@@ -1022,9 +1025,78 @@ class TurnCases:
         with self.assertRaisesRegex(ValueError, "not an unreviewed snapshot"):
             conversation_review.acknowledge(VAULT, "antigravity", self.sid, token, "no_value", "late")
         latest, = current["repair_pending"]
+        self.assertFalse(self._ag_prompt()["previous_distillations"])
+        with self.assertRaisesRegex(ValueError, "previous answer"):
+            conversation_review.acknowledge(VAULT, "antigravity", self.sid, latest, "preserved",
+                                            "late receipt", [{"key": saved}])
         closed = conversation_review.acknowledge(VAULT, "antigravity", self.sid, latest, "no_value", "checked")
         self.assertFalse(closed["pending"])
         self.assertFalse(capture()["pending"])
+
+    @staticmethod
+    def _ag_reply(step, answer):
+        return [{"step_index": step, "type": "USER_INPUT", "content": f"<USER_REQUEST>\nquestion {step}\n</USER_REQUEST>"},
+                {"step_index": step + 1, "type": "PLANNER_RESPONSE", "status": "DONE", "content": answer}]
+
+    def _ag_capture(self, steps):
+        path = self.antigravity(self.sid, steps)
+        return conversation_capture.capture(VAULT, "antigravity", self.sid, str(path), self.sid, "00_Scope/W1")
+
+    def _ag_prompt(self):
+        return it.prompt(VAULT, "antigravity", self.sid, include_organization=False)
+
+    def test_antigravity_lost_ack_cannot_reuse_a_receipt_after_answer_changes(self):
+        steps = self._ag_reply(0, "start") + self._ag_reply(10, "first answer")
+        first = self._ag_capture(steps)
+        ack = lambda token, key: conversation_review.acknowledge(
+            VAULT, "antigravity", self.sid, token, "preserved", "saved", [{"key": key}])
+        conversation_review.acknowledge(VAULT, "antigravity", self.sid, first["through"], "no_value", "old")
+        # Reuse a retired step behind a new input. Save B, then lose its ACK.
+        steps += self._ag_reply(5, "branch") + self._ag_reply(10, "answer B")
+        self._ag_capture(steps)
+        b = self._ag_prompt()
+        cite = conversation_cite.cite(VAULT, "antigravity/" + self.sid, turn="10")["round_ref"]
+        key = b["key"] + ":answer-b"
+        self._discovery_save({"cited": cite}, key, "Saved before acknowledgement")
+        self.assertEqual([r["key"] for r in self._ag_prompt()["previous_distillations"]], [key])
+        # A larger batch may still recover B while the answer is unchanged.
+        steps += self._ag_reply(20, "more")
+        self._ag_capture(steps)
+        self.assertEqual([r["key"] for r in self._ag_prompt()["previous_distillations"]], [key])
+        self._ag_capture(steps + self._ag_reply(10, "answer C"))
+        c = self._ag_prompt()
+        self.assertNotEqual(c["through"], b["through"])
+        self.assertEqual(c["previous_distillations"], [])
+        with self.assertRaisesRegex(ValueError, "previous answer"):
+            ack(c["through"], key)
+        # Same user words keep their citation. A fresh write can still close C.
+        again = conversation_cite.cite(VAULT, "antigravity/" + self.sid, turn="10")
+        self.assertEqual(again["round_ref"], cite)
+        fresh = c["key"] + ":answer-c"
+        self._discovery_save({"cited": cite}, fresh, "New answer at the reused step")
+        self.assertEqual([r["key"] for r in self._ag_prompt()["previous_distillations"]], [fresh])
+        self.assertFalse(ack(c["through"], fresh)["pending"])
+
+    def test_antigravity_older_ack_cannot_consume_new_rewind_context(self):
+        steps = self._ag_reply(0, "original")
+        first = self._ag_capture(steps)
+        cite = conversation_cite.cite(VAULT, "antigravity/" + self.sid, turn="0")["round_ref"]
+        node = self._discovery_save({"cited": cite}, self.sid, "Prior evidence at step zero")
+        conversation_review.acknowledge(VAULT, "antigravity", self.sid, first["through"],
+                                        "preserved", "original", [{"key": self.sid}])
+        later = self._ag_reply(10, "unchanged")
+        self._ag_capture(steps + later)
+        before = self._ag_prompt()
+        self.assertNotIn("rewind_context", before)
+        self._ag_capture(steps + later + self._ag_reply(0, "replacement") + later)
+        # The already-issued review of 10 is still valid. It never saw the rewind of 0.
+        conversation_review.acknowledge(VAULT, "antigravity", self.sid, before["through"], "no_value", "late")
+        repair = self._ag_prompt()
+        self.assertEqual(repair["pending_refs"], [raw.native_ref("antigravity", self.sid, "0")])
+        self.assertEqual(repair["rewind_context"]["prior_evidence"], [{"node": node["id"], "citation": cite}])
+        conversation_review.acknowledge(VAULT, "antigravity", self.sid, repair["through"], "no_value", "compared")
+        self._ag_capture(steps + later + self._ag_reply(0, "replacement") + later + self._ag_reply(20, "new"))
+        self.assertNotIn("rewind_context", self._ag_prompt())
 
     def test_antigravity_second_rewind_cancels_only_superseded_resumed_steps(self):
         from osk import response_growth

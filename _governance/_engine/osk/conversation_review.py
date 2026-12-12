@@ -87,13 +87,16 @@ def _source_matches_review(vault: Vault, sources: list[dict], refs: set[str], wo
     return False
 
 
-def _preserved_receipt(vault: Vault, s: dict, key: str, refs: set[str], words: dict) -> dict:
+def _preserved_receipt(vault: Vault, s: dict, key: str, refs: set[str], words: dict, repair: dict | None) -> dict:
     receipt = distillation.status_locked(vault, key)
     sources = receipt.get("sources", [])
     # Each refusal says which condition failed and what the target cites (#219).
     if receipt.get("status") != "complete":
         raise ValueError(f"target {key} has no complete body/source/hub receipt: "
                          f"{receipt.get('reason') or receipt.get('status')}")
+    if not conversation_state.receipt_current(s, refs, repair, receipt):
+        raise ValueError("target belongs to a previous answer or lacks this step's review key; "
+                         "use the current review key and a stable target suffix")
     if not _source_matches_review(vault, sources, refs, words):
         covered = {raw.canonical_ref(vault, ref) for ref in refs}
         short = conversation_state.short_ids(s)
@@ -116,9 +119,10 @@ def _preserved_receipt(vault: Vault, s: dict, key: str, refs: set[str], words: d
 def _advance_review(s: dict, through: str, snap: dict) -> None:
     s["reviewed_count"] = max(s["reviewed_count"], snap["count"])
     s["reviewed_prompt_count"] = max(s["reviewed_prompt_count"], snap["prompt_count"])
-    repair = s.get("repair_pending", {}).pop(through, None)
-    if not repair or repair.get("resumed"):
+    s.get("repair_pending", {}).pop(through, None)
+    if through in s.get("rewind_shown", ()):
         s.pop("rewind_refs", None)
+        s.pop("rewind_shown")
     conversation_state.advance_deduped(s)
     if s["reviewed_count"] == len(s["rounds"]) and not s.get("repair_pending"):
         # Every tracked turn is reviewed, whoever reviewed it (Mechanism §9-3 1항).
@@ -158,13 +162,10 @@ def acknowledge(vault: Vault, harness: str, conversation_id: str, through: str,
         if outcome == "preserved":
             if not isinstance(targets, list) or not targets:
                 raise ValueError("preserved requires completed distillation targets [{key:...}]")
-            superseded = conversation_state.superseded_keys(s, refs, repair)
             for target in targets:
                 if not isinstance(target, dict) or not isinstance(target.get("key"), str):
                     raise ValueError("preserved target must name a distillation key")
-                if target["key"] in superseded:
-                    raise ValueError("target belongs to a previous answer at this step; review the new answer separately")
-                receipts.append(_preserved_receipt(vault, s, target["key"], refs, words))
+                receipts.append(_preserved_receipt(vault, s, target["key"], refs, words, repair))
         elif outcome == "summary":
             # 일회성 작업 폴더의 대화는 그 키의 결속이 아니라 대화에 고정한 착지의 기억을 본다
             # 대화에 고정한 착지가 있으면 그 scope의 기억이다 — 프로젝트의 주된 scope와 다를 수 있다

@@ -92,17 +92,31 @@ def live_rounds(s: dict) -> list[dict]:
     return [r for r in s["rounds"] if not r.get("reverted_reviewed")]
 
 
-def superseded_keys(s: dict, refs, repair: dict | None) -> set[str]:
-    """Antigravity can replace just the reply at a reused step. Even its user
-    hash then matches the previous citation. Don't offer that review's receipt
-    as proof of the new reply. A stored evidence correction keeps its own rules."""
-    if repair and not repair.get("resumed"):
-        return set()
-    replaced = set(refs) & {r["ref"] for r in s["rounds"] if r.get("reverted_reviewed") or r.get("prior_hashes")}
+def review_key(through: str, repair: dict | None) -> str:
+    """The immutable distillation request starts with this snapshot's key."""
+    key = "scope-review-" + through.removeprefix("sha256:")
+    return key + f"-repair-{repair['review_count']}" if repair else key
+
+
+def receipt_current(s: dict, refs, repair: dict | None, proof: dict) -> bool:
+    """At a reused Antigravity step even the citation can be identical. A saved
+    write may have lost its ACK, so check its request key against still-valid
+    snapshots, not the ACK history. Growing the batch keeps earlier snapshots."""
+    if s["harness"] != "antigravity" or repair and not repair.get("resumed"):
+        return True
+    cited = set(refs) & {source.get("native") for source in proof["sources"]}
+    replaced = {r["ref"] for r in s["rounds"] if r["ref"] in cited
+                and (r.get("reverted_reviewed") or r.get("prior_hashes"))}
     if not replaced:
-        return set()
-    return {receipt["key"] for review in s["reviews"] if replaced.intersection(review["refs"])
-            for receipt in review.get("receipts", []) if "key" in receipt}
+        return True
+    key = proof["key"].partition(":")[0]
+    for token, snap in s["snapshots"].items():
+        pending = s.get("repair_pending", {}).get(token)
+        if snap["count"] <= s["reviewed_count"] and not (pending and pending.get("resumed")):
+            continue
+        if key == review_key(token, pending):
+            return replaced.issubset(review_refs(s, token))
+    return False
 
 
 def save_state(p: Path, s: dict) -> None:

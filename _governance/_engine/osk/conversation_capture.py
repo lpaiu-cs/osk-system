@@ -563,12 +563,14 @@ def _track_rounds(harness: str, conversation_id: str, reviewed: int, rounds: lis
         hashes = turn_hashes(r, parsed.get("dialogue_v1"))
         entry = prior.get(conversation_state.round_identity(harness, r["id"]))
         if entry and raw.is_native(entry["ref"]) and entry["hash"] not in hashes:
+            # A write can finish before the ACK. Even an unreviewed A → B → A
+            # must not recreate the first A's snapshot and its request key.
+            if harness == "antigravity" and r["id"] in parsed.get("reverted", ()):
+                entry = {**entry, "prior_hashes": [*entry.get("prior_hashes", []), entry["hash"]]}
             if i >= reviewed:
                 entry = {**entry, "id": r["id"], "completion": r["completion"], "hash": hashes[0]}
                 changed.append(i)
             elif harness == "antigravity":
-                if r["id"] in parsed.get("reverted", ()):
-                    entry = {**entry, "prior_hashes": [*entry.get("prior_hashes", []), entry["hash"]]}
                 entry = {**entry, "id": r["id"], "completion": r["completion"], "hash": hashes[0]}
                 resumed.append(entry)
         tracked.append(entry or {
@@ -665,6 +667,7 @@ def _replay(s: dict, rounds: list, parsed: dict) -> tuple[int, int, int]:
     affected = retired | {r["ref"] for r in resumed if r["id"] in parsed.get("reverted", ())}
     if affected:
         s["rewind_refs"] = sorted(affected | set(s.get("rewind_refs", ())))
+        s.pop("rewind_shown", None)
     if changed or gone:
         _prune_changed_state(s, tracked, changed, gone)
     return appended, len(changed), len(gone)

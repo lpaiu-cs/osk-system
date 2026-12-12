@@ -405,7 +405,7 @@ def catchup(vault: Vault, limit: int = 20, *, max_rounds: int = conversation_sta
             "awaiting_native": awaiting_native, **({"deduped_turns": deduped_turns} if deduped_turns else {})}
 
 
-def _select_repair(s: dict, p, st: dict, max_rounds: int, tokens: list | None = None) -> None:
+def _select_repair(s: dict, st: dict, max_rounds: int, tokens: list | None = None) -> None:
     """정정으로 다시 열린 검토 가운데 가장 이른 것을 이번 범위로 삼는다."""
     pool = s["repair_pending"] if tokens is None else tokens
     token = min(pool, key=lambda t: (s["snapshots"][t]["count"], t))
@@ -426,7 +426,6 @@ def _select_repair(s: dict, p, st: dict, max_rounds: int, tokens: list | None = 
         s["snapshots"][token]["repair_parts"] = parts
         del s["repair_pending"][token]
         token = parts[0]
-        conversation_state.save_state(p, s)
     st["through"] = token
     st["pending_refs"] = s["repair_pending"][token]["refs"]
     st["remaining_rounds"] = (len(s["rounds"]) - s["reviewed_count"]
@@ -461,13 +460,13 @@ def _range_end(s: dict, max_rounds: int, offline: bool, ended, deduped: set[str]
     return i, picked
 
 
-def _select_range(vault: Vault, s: dict, p, st: dict, max_rounds: int, offline: bool) -> None:
+def _select_range(vault: Vault, s: dict, st: dict, max_rounds: int, offline: bool) -> None:
     """이번 검토가 볼 범위를 고르고 그 snapshot을 상태에 적는다 — `through`·`pending_refs`·`remaining_rounds`."""
     ended = conversation_capture.ended_source(vault, s) if offline else None
     deduped = conversation_state.deduped_refs(s)
     repairs = _eligible_repairs(s, offline, ended)
     if repairs:
-        _select_repair(s, p, st, max_rounds, repairs)
+        _select_repair(s, st, max_rounds, repairs)
         return
     count, picked = _range_end(s, max_rounds, offline, ended, deduped)
     if picked > 0:
@@ -477,7 +476,6 @@ def _select_range(vault: Vault, s: dict, p, st: dict, max_rounds: int, offline: 
         # prompt counter does not claim newer unreviewed prompts as done.
         s["snapshots"].setdefault(token, {"count": count, "prompt_count": min(
             s["prompt_count"], s["reviewed_prompt_count"] + picked)})
-        conversation_state.save_state(p, s)
         st["through"] = token
         st["pending_refs"] = [r["ref"] for r in s["rounds"][s["reviewed_count"]:count] if r["ref"] not in deduped]
         st["remaining_rounds"] = sum(1 for r in s["rounds"][count:] if r["ref"] not in deduped)
@@ -615,8 +613,8 @@ def _distillation_notes(vault: Vault, harness: str, conversation_id: str, s: dic
         discovered = distillation.discover(vault, st["pending_refs"], since=since)
     except (ValueError, OSError, write.WriteError) as exc:
         discovered = {"proofs": [], "errors": [{"reason": str(exc)}], "truncated": False, "scanned": 0}
-    superseded = conversation_state.superseded_keys(s, st["pending_refs"], st.get("repair"))
-    st["previous_distillations"] = [p for p in discovered["proofs"] if p["key"] not in superseded]
+    st["previous_distillations"] = [p for p in discovered["proofs"]
+                                    if conversation_state.receipt_current(s, st["pending_refs"], st.get("repair"), p)]
     st["proof_discovery"] = {k: discovered[k] for k in ("errors", "truncated", "scanned")}
     if st["previous_distillations"]:
         text += ("기존 저장 증거가 있다. complete이면 본문을 다시 쓰지 말고 기존 key를 "
@@ -779,14 +777,17 @@ def prompt(vault: Vault, harness: str, conversation_id: str, *, include_organiza
     with conversation_state.state_lock(vault, harness, conversation_id) as p:
         s = conversation_state.load_state(vault, p, harness, conversation_id)
         st = conversation_capture.current_view(vault, s, p)
-        _select_range(vault, s, p, st, max_rounds, offline)
+        _select_range(vault, s, st, max_rounds, offline)
         st["raw_review"] = _raw_review(vault, s, st["pending_refs"])
+        rewind = _rewind_notes(s, st)
+        if rewind and st["through"] not in s.get("rewind_shown", ()):
+            s.setdefault("rewind_shown", []).append(st["through"])
+        if st["pending_refs"]:
+            conversation_state.save_state(p, s)
     # One snapshot identity for ordinary hooks and dedicated workers alike.
     # A later snapshot must not collide with an immutable distillation request.
-    st["key"] = "scope-review-" + st["through"].removeprefix("sha256:") if st["pending_refs"] else None
-    if st.get("repair"):
-        st["key"] += f"-repair-{st['repair']['review_count']}"
-    text = _capture_notes(st, s, harness, conversation_id, offline) + _repair_notes(st) + _rewind_notes(s, st)
+    st["key"] = conversation_state.review_key(st["through"], st.get("repair")) if st["pending_refs"] else None
+    text = _capture_notes(st, s, harness, conversation_id, offline) + _repair_notes(st) + rewind
     scopes = _review_scopes(vault, s, st)
     jobs = []
     try:
