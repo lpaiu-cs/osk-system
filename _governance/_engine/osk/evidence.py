@@ -292,3 +292,135 @@ def sync_round_dates(vault: Vault, body: str, records: raw.Records | None = None
                 changed.append({"coordinate": coord, "was": day, "fixed": fixed})
         out.append(line + cr)
     return (head + "\n".join(out), changed) if changed else (body, [])
+
+
+_MAX_NORM_EXPAND = 512
+
+
+def _expand_bounded_coord(coord: str) -> tuple[str, list[int]] | None:
+    """라운드 좌표를 기록 I/O 없이 상한(`_MAX_NORM_EXPAND`) 안에서 전개한다."""
+    parsed = raw.parse_round_coord(coord)
+    if parsed is None:
+        return None
+    record, ranges = parsed
+    if sum(b - a + 1 for a, b in ranges) > _MAX_NORM_EXPAND:
+        return None
+    nums: set[int] = set()
+    for a, b in ranges:
+        nums.update(range(a, b + 1))
+    return record, sorted(nums)
+
+
+def _record_key(records: raw.Records, record: str):
+    try:
+        return records.file(record)
+    except (OSError, ValueError):
+        return record
+
+
+def _has_continuation(raw_lines: list[str], idx: int) -> bool:
+    if idx + 1 >= len(raw_lines):
+        return False
+    nxt = raw_lines[idx + 1].rstrip("\r")
+    return bool(nxt.strip()) and not nxt.startswith("- ")
+
+
+def _try_merge_round(out: list[str], round_slots: dict[tuple, list], changes: list[dict],
+                     day: str, record: str, rec_key, nums: list[int], coord: str, text: str, cr: str) -> None:
+    rkey = (day, rec_key, text)
+    slot = round_slots.get(rkey)
+    if slot is not None:
+        merged_nums = sorted(slot[2] | set(nums))
+        merged_coord = raw.format_round_coord(slot[1], merged_nums)
+        if raw.parse_round_coord(merged_coord) is not None:
+            slot[2] = set(merged_nums)
+            out[slot[0]] = f"- {day} · `{merged_coord}` — {slot[3]}" + slot[4]
+            changes.append({"kind": "merged", "coordinate": merged_coord, "removed": coord})
+            return
+    norm_coord = raw.format_round_coord(record, nums)
+    if norm_coord != coord:
+        changes.append({"kind": "coord", "was": coord, "fixed": norm_coord})
+    slot_idx = len(out)
+    out.append(f"- {day} · `{norm_coord}` — {text}" + cr)
+    round_slots.setdefault(rkey, [slot_idx, record, set(nums), text, cr])
+
+
+def _is_dedup_nonround(coord: str, idx: "graph.Index | None") -> bool:
+    """비-라운드 좌표 중 노드를 가리키는 위반 줄(`node`)을 제외한 유효 비노드 좌표인가."""
+    k = kind(coord)
+    if k in ("url", "external"):
+        return True
+    if k != "path":
+        return False
+    return idx is None or idx.resolve(coord.split("#", 1)[0].strip())[0] != "node"
+
+
+def normalize_observations(vault: Vault, body: str, records: raw.Records | None = None, *,
+                           previous_body: str | None = None,
+                           idx: "graph.Index | None" = None) -> tuple[str, list[dict]]:
+    """쓰기 시점 결정론적 관측 절 정규화(#491 Step 5):
+    1. 공식 2칸 라운드 좌표의 오름차순·중복 제거·인접 범위화(`#12,13,14 → #12–14`, `-` → `–`).
+    2. 유효 비노드 2칸 줄의 완전 중복 제거(노드 좌표 위반 줄은 건드리지 않고 검증기에 넘긴다).
+    3. 같은 `(날짜, 기록, 내용)`의 2칸 라운드 줄 자동 병합(내용이 다른 줄은 병합 금지).
+    구형 3칸 줄과 손상·연속 줄, 관측 절을 건드리지 않은 편집은 그대로 보존한다."""
+    span = rechecks.evidence_span(body)
+    if span is None:
+        return body, []
+    if previous_body is not None:
+        prev_span = rechecks.evidence_span(previous_body)
+        if prev_span is not None and body[span[0]:].strip() == previous_body[prev_span[0]:].strip():
+            return body, []
+    head, section = body[:span[0]], body[span[0]:]
+    raw_lines = section.split("\n")
+    out, changes, round_slots, seen_exact = [raw_lines[0]], [], {}, set()
+    for i in range(1, len(raw_lines)):
+        raw_line = raw_lines[i]
+        cr = "\r" if raw_line.endswith("\r") else ""
+        line = raw_line[:-1] if cr else raw_line
+        m = LINE_2COL.match(line)
+        if not m or _has_continuation(raw_lines, i):
+            out.append(raw_line)
+            continue
+        day, coord, text = m.group(1), m.group(2), m.group(3)
+        expanded = _expand_bounded_coord(coord) if kind(coord) == "round" else None
+        if expanded is None:
+            ekey = (day, coord, text)
+            if _is_dedup_nonround(coord, idx) and ekey in seen_exact:
+                changes.append({"kind": "dedup", "coordinate": coord})
+            else:
+                seen_exact.add(ekey)
+                out.append(raw_line)
+            continue
+        record, nums = expanded
+        records = records or raw.Records(vault)
+        _try_merge_round(out, round_slots, changes, day, record, _record_key(records, record), nums, coord, text, cr)
+    return (head + "\n".join(out), changes) if changes else (body, [])
+
+
+def observation_stats(vault: Vault, body: str, records: raw.Records | None = None) -> dict:
+    """관측 절의 유효 줄 수와 미병합·인접·중복 라운드 쌍 수(`obs_unmerged`·`obs_dense`용, #491)."""
+    matched = lines(body)
+    if not matched:
+        return {"obs_lines": 0, "unmerged_pairs": 0}
+    unmerged = 0
+    by_rec: dict = {}
+    for m in matched:
+        coord = m.group(2)
+        if kind(coord) != "round":
+            continue
+        expanded = _expand_bounded_coord(coord)
+        if expanded is None:
+            continue
+        record, nums = expanded
+        if raw.format_round_coord(record, nums) != coord:
+            unmerged += 1
+        records = records or raw.Records(vault)
+        by_rec.setdefault(_record_key(records, record), []).append(set(nums))
+    for groups in by_rec.values():
+        for i in range(len(groups)):
+            ni = groups[i]
+            for j in range(i + 1, len(groups)):
+                nj = groups[j]
+                if (ni & nj) or any((n + 1) in nj or (n - 1) in nj for n in ni):
+                    unmerged += 1
+    return {"obs_lines": len(matched), "unmerged_pairs": unmerged}
