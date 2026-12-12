@@ -28,7 +28,7 @@ class UpdateReviewTests(unittest.TestCase):
         from types import SimpleNamespace
         from unittest import mock
         sys.path.insert(0, str(ENGINE))
-        from osk import core, epoch, update, update_route, update_source, update_state, worker_preflight as wp
+        from osk import core, epoch, publish, update, update_route, update_source, update_state, worker_preflight as wp
         from osk.vault import Vault
 
         with tempfile.TemporaryDirectory() as td:
@@ -54,6 +54,11 @@ class UpdateReviewTests(unittest.TestCase):
                     doc = tree / "_governance" / name
                     doc.write_text(name)
                     files[doc.relative_to(tree).as_posix()] = core.sha256_file(doc)
+                if tag == tags[1]:
+                    workflow = tree / ".github/workflows/ci.yml"
+                    workflow.parent.mkdir(parents=True)
+                    workflow.write_text("name: ci")
+                    files[".github/workflows/ci.yml"] = core.sha256_file(workflow)
                 (tree / "release.json").write_text(json.dumps({"version": tag, "files": files}))
             with (mock.patch.object(update_source, "tag_exists", side_effect=lambda url, tag: tag in tags),
                   mock.patch.object(update_source, "latest_release_tag", return_value=tags[-1]),
@@ -93,6 +98,18 @@ class UpdateReviewTests(unittest.TestCase):
                 att = json.loads((final / "release.json").read_text())
                 att["files"]["_governance/version.txt"] = core.sha256_file(file)
                 (final / "release.json").write_text(json.dumps(att))
+                # The instance archive omits upstream workflows. It must never shadow a full offline bundle.
+                offline = root / "offline"
+                final = shutil.copytree(final, offline / tags[-1])
+                via = root / tags[1]
+                archive = offline / f"osk-system-{tags[1]}.tar.gz"
+                publish.build_archive(vault, archive, root=via, require_attestation=True,
+                                      manifest=via / "_governance/_engine/scripts/publish-manifest.txt")
+                with self.assertRaisesRegex(update_state.UpdateError, "ci.yml"):
+                    update.run(vault, bundle=str(archive))
+                with self.assertRaisesRegex(update_state.UpdateError, "v7.0.0.tar.gz"):
+                    update.run(vault, bundle=str(final))
+                shutil.make_archive(str(offline / tags[1]), "gztar", root_dir=via)
                 with mock.patch.object(subprocess, "run", side_effect=AssertionError("unapproved bundle code")):
                     revised = update.run(vault, bundle=str(final), apply=True)
                 self.assertTrue(revised["approval_required"])

@@ -1061,8 +1061,12 @@ full design, see
 Review and approve the update to the final version once. When crossing a major version,
 the updater installs its first stable release internally. For example, approving
 `v6.1.4 → v7.2.3` installs `v7.0.0`, then its engine finishes the update to `v7.2.3`.
-Within one major the update is direct. Offline, place the entry release directory
-(e.g. `v7.0.0`) or `osk-system-v7.0.0.tar.gz` beside the final bundle.
+Within one major the update is direct. Offline, use the complete release tree
+for both the entry and final releases. Preserve each tag's `release.json` and
+every file it lists, including the original paths and bytes. Place the entry
+directory (`v7.0.0/`) or `v7.0.0.tar.gz` beside the final bundle.
+The new-install archive `osk-system-v7.0.0.tar.gz` omits upstream files
+and cannot be used for updates.
 For an older updater, use the engine from a verified, routing-aware release checkout
 and point `OSK_VAULT_ROOT` at the existing vault.
 

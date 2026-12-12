@@ -244,10 +244,13 @@ def _release_steps(vault, cfg, source, ref, bundle, directory):
             tree = final
         else:
             parent = Path(bundle).expanduser().resolve().parent
-            choices = (parent / tag, parent / f"osk-system-{tag}.tar.gz", parent / f"{tag}.tar.gz")
+            # osk-system-{tag}.tar.gz는 정본 전용 파일을 뺀 신규 설치용이다.
+            choices = (parent / tag, parent / f"{tag}.tar.gz")
             entry = next((p for p in choices if p.exists()), None)
             if entry is None:
-                raise update_state.UpdateError(f"{target} 갱신에 필요한 {tag} 꾸러미를 {parent}에 함께 둔다")
+                raise update_state.UpdateError(
+                    f"{target} 갱신에 필요한 전체 정본 꾸러미({tag}/ 또는 {tag}.tar.gz)를 {parent}에 함께 둔다. "
+                    f"osk-system-{tag}.tar.gz는 신규 설치용이다.")
             tree = update_source.fetch_bundle(str(entry), dest)
         steps.append((tree, tag))
     return current, steps
@@ -551,7 +554,7 @@ def main(argv=None):
         description="정본 릴리스로 갱신 — 기본은 보고, 쓰기는 --apply")
     ap.add_argument("--apply", action="store_true")
     ap.add_argument("--to", help="버전 태그 pin (기본: 설정의 pin 또는 최신 릴리스 태그)")
-    ap.add_argument("--from", dest="bundle", help="로컬 bundle 경로 (오프라인)")
+    ap.add_argument("--from", dest="bundle", help="오프라인 갱신용 전체 정본 디렉터리 또는 tar (신규 설치용 아카이브 제외)")
     ap.add_argument("--source", choices=("git", "bundle"))
     ap.add_argument("--adopt", action="store_true",
                     help="기존 인스턴스의 최초 편입 — 현재 릴리스를 기준선 삼는다")
