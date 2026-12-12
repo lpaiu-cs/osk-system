@@ -18,7 +18,7 @@ from typing import NamedTuple
 from .core import (CASE_RE, RID_RE, ID_RE, ledger_read, ledger_append, ledger_damage, ledger_anchor_index,
                    resolve_one)
 from . import (contract, graph, signatures, approvals, authority, secrets, evictions, raw, core, evidence,
-               roots, placement, topology, cli_parser)
+               provenance, roots, placement, topology, cli_parser)
 from .errors import LedgerDamage
 from .vault import Vault
 
@@ -141,7 +141,7 @@ def _ledgers(s: _Suite) -> list[str]:
     vault, errs = s.vault, []
     s.ledgers = [(approvals.ledger_path(vault), s.arecs)] if s.appr_ok else []
     for p in [vault.signatures, vault.candidates, vault.pins, vault.routing, vault.validators, vault.roots,
-              approvals.moves_path(vault), vault.evictions,
+              approvals.moves_path(vault), vault.evictions, vault.provenance,
               vault.ledger / "migration" / "events.jsonl", vault.ledger / "rechecks.jsonl",
               vault.ledger / "update.jsonl", vault.ledger / "growth.jsonl", vault.ledger / "release.jsonl"]:
         try:
@@ -241,6 +241,14 @@ def _eviction_schema(s: _Suite) -> None:
     if erecs is None:
         return s.skip("퇴출 기록부 스키마", "퇴출 기록부 판독 실패 — 검사 불성립")
     s.ok(f"퇴출 기록부 스키마({len(erecs)}행)", evictions.schema_errors(erecs))
+
+
+def _provenance_schema(s: _Suite) -> None:
+    """11c. 영수증 출처 원장 스키마 및 논리 이벤트 충돌 검사(#491)."""
+    precs = next((rs for p, rs in s.ledgers if p == s.vault.provenance), None)
+    if precs is None:
+        return s.skip("출처 원장 스키마", "출처 원장 판독 실패 — 검사 불성립")
+    s.ok(f"출처 원장 스키마({len(precs)}행)", provenance.schema_errors(precs))
 
 
 def _case_headers(s: _Suite) -> None:
@@ -370,6 +378,7 @@ CHECKS = (
     ("승인 기록부 정합(stale·승인본 해석)", _approval_integrity),
     ("승인 대장 스키마", _approval_schema),
     ("퇴출 기록부 스키마", _eviction_schema),
+    ("출처 원장 스키마", _provenance_schema),
     ("사건 파일 헤더", _case_headers),
     ("인용 기록·_scope_memory 비밀값 미기록", _recorded_secrets),
     # 14. 정합성 검사 — 충돌 후보 (헌법 12조 1·2항). 기계 판정이 가능한 유형만 검출해 **보고**한다.

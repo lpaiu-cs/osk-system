@@ -19,8 +19,11 @@ from . import contract, graph, placement, raw, rechecks, roots
 from .vault import Vault
 
 STANCES = ("지지", "조건", "반례")                            # 관측 절 줄의 입장 낱말(시행령 §1 5항)
-# 줄 — `- YYYY-MM-DD · `좌표` · 지지|조건|반례 — 내용`
+# 현행 공식 3칸 줄 — `- YYYY-MM-DD · `좌표` · 지지|조건|반례 — 내용` (쓰기·검증기 정책, Step 2 전까지 유지)
 LINE = re.compile(r"^- (\d{4}-\d{2}-\d{2}) · `([^`]+)` · (지지|조건|반례) — (\S.*)$")
+# 읽기 호환 파서(#491 Step 1) — 구형 3칸과 신형 2칸(`- YYYY-MM-DD · `좌표` — 내용`) 모두 읽는다.
+# 그룹 번호(1=날짜, 2=좌표, 3=입장 또는 None, 4=내용)는 `LINE`과 동일하다.
+PARSE_LINE = re.compile(r"^- (\d{4}-\d{2}-\d{2}) · `([^`]+)`(?: · (지지|조건|반례))? — (\S.*)$")
 URL = re.compile(r"^https?://\S+$")
 # 해석은 되지만 자리가 틀린 줄 — 미해석 참조가 아니다
 NODE_LINE = "노드를 가리키는 근거 줄"
@@ -38,23 +41,29 @@ class Violation(NamedTuple):
     key: str
 
 
-def scan(text: str) -> list[tuple[str, re.Match | None]]:
-    """노드 끝 관측 절의 빈 줄이 아닌 줄마다 (줄, `LINE`의 매치 또는 None). 빈 줄 밖의 모든 줄이
-    근거 줄이다 — 하위 목록·문단·다른 표지도 형식 위반이다(시행령 §1 5항)."""
+def scan(text: str, *, compat: bool = False) -> list[tuple[str, re.Match | None]]:
+    """노드 끝 관측 절의 빈 줄이 아닌 줄마다 (줄, 매치 또는 None). 기본은 현행 공식 3칸(`LINE`),
+    `compat=True`는 신형 2칸·구형 3칸 읽기 호환(`PARSE_LINE`)이다."""
     span = rechecks.evidence_span(text)
     if span is None:
         return []
+    rx = PARSE_LINE if compat else LINE
     out = []
     for line in text[span[0]:].split("\n")[1:]:
         line = line.rstrip("\r")
         if line.strip():
-            out.append((line, LINE.match(line)))
+            out.append((line, rx.match(line)))
     return out
 
 
 def lines(text: str) -> list[re.Match]:
-    """노드 끝 관측 절에서 형식이 맞는 줄(시행령 §1 5항)."""
+    """노드 끝 관측 절에서 현행 공식 형식이 맞는 줄(시행령 §1 5항)."""
     return [m for _, m in scan(text) if m]
+
+
+def parse_lines(text: str) -> list[re.Match]:
+    """노드 끝 관측 절에서 구형 3칸·신형 2칸 모두 읽어 매치로 돌려준다(#491 읽기 호환)."""
+    return [m for _, m in scan(text, compat=True) if m]
 
 
 def malformed(text: str) -> list[str]:
@@ -63,22 +72,34 @@ def malformed(text: str) -> list[str]:
 
 
 def coordinates(text: str) -> list[str]:
-    """관측 절 줄의 좌표."""
+    """관측 절 줄의 좌표(현행 공식 형식)."""
     return [m[2] for m in lines(text)]
 
 
-def cited_rounds(vault: Vault, text: str, records: raw.Records | None = None) -> set[str]:
+def parse_coordinates(text: str) -> list[str]:
+    """관측 절 줄의 좌표(구형 3칸·신형 2칸 읽기 호환)."""
+    return [m[2] for m in parse_lines(text)]
+
+
+def cited_rounds(vault: Vault, text: str, records: raw.Records | None = None, *,
+                 compat: bool = False) -> set[str]:
     """근거 절의 줄이 가리키는 인용 라운드 — `raw.canonical_ref` 꼴. 해석되는 좌표만 담는다 —
-    범위는 기록에 다 있을 때만 펴므로 펴는 수가 기록의 라운드 수를 넘지 않는다."""
+    범위·복수 목록은 기록에 다 있을 때만 펴므로 펴는 수가 기록의 라운드 수를 넘지 않는다."""
     records = records or raw.Records(vault)
     out = set()
-    for coord in coordinates(text):
-        m = raw.ROUND.match(coord) if kind(coord) == "round" else None
-        if m is None or check(vault, coord, records=records) is not None:
+    coords = parse_coordinates(text) if compat else coordinates(text)
+    for coord in coords:
+        if kind(coord) != "round" or check(vault, coord, records=records) is not None:
             continue
-        rel = posix_rel(records.file(m["record"]), vault.root)
-        out |= {raw.canonical_ref(vault, f"{rel}#{n}", records)
-                for n in range(int(m["first"]), int(m["last"] or m["first"]) + 1)}
+        parsed = raw.parse_round_coord(coord)
+        if parsed is None:
+            continue
+        p = records.file(parsed[0])
+        expanded = raw.expand_round_coord(coord, records.rounds(p))
+        if expanded is None:
+            continue
+        rel = posix_rel(p, vault.root)
+        out |= {raw.canonical_ref(vault, f"{rel}#{n}", records) for n in expanded[1]}
     return out
 
 
@@ -88,7 +109,7 @@ def kind(coord: str) -> str:
         return "url"
     if roots.split(coord):
         return "external"
-    if placement.is_record_ref(coord) or "/" not in coord and raw.ROUND.match(coord):
+    if placement.is_record_ref(coord) or "/" not in coord and raw.ROUND_SPEC.match(coord):
         return "round"
     return "path" if "/" in coord else "name"
 
@@ -111,18 +132,18 @@ def check(vault: Vault, coord: str, idx: "graph.Index | None" = None, records: r
             return f"{e}: {coord}"
         return None
     if k == "round":
-        m = raw.ROUND.match(coord)
-        if m is None:
-            return f"라운드가 없는 기록 좌표: {coord}"
+        parsed = raw.parse_round_coord(coord)
+        if parsed is None:
+            return (f"없는 라운드: {coord}" if raw.ROUND_SPEC.match(coord)
+                    else f"라운드가 없는 기록 좌표: {coord}")
         records = records or raw.Records(vault)
         try:
-            p = records.file(m["record"])
+            p = records.file(parsed[0])
             have = records.rounds(p)
         except (OSError, ValueError) as e:     # WriteError는 ValueError다
             return (f"모호한 좌표: {coord} — 기록 여럿에 걸린다" if e.args[:1] == ("모호한 좌표",)
                     else f"없는 기록: {coord}")
-        first, last = int(m["first"]), int(m["last"] or m["first"])
-        if last < first or any(n not in have for n in range(first, last + 1)):
+        if raw.expand_round_coord(coord, have) is None:
             return f"없는 라운드: {coord}"
         return None
     target = coord.split("#", 1)[0].strip()
@@ -210,17 +231,17 @@ def round_dates(vault: Vault, coord: str, records: raw.Records | None = None) ->
     없으면 빈 목록을 돌려준다 — 구판 인용·옛 `_raw/` 라운드는 강제하지 않는다."""
     if kind(coord) != "round":
         return []
-    m = raw.ROUND.match(coord)
-    if m is None:
+    parsed = raw.parse_round_coord(coord)
+    if parsed is None:
         return []
     records = records or raw.Records(vault)
     try:
-        path = records.file(m["record"])
+        path = records.file(parsed[0])
         rd = records.round_dates(path)
     except (OSError, ValueError):
         return []
-    span = valid_round_span(m, rd)
-    return [rd[n] for n in span] if span is not None else []
+    expanded = raw.expand_round_coord(coord, rd)
+    return [rd[n] for n in expanded[1]] if expanded is not None else []
 
 
 def check_date(vault: Vault, day: str, coord: str, records: raw.Records | None = None) -> str | None:

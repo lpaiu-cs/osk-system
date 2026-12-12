@@ -20,7 +20,7 @@ from pathlib import Path
 
 from .core import (ID_RE, causal_maxima, effective_parents, ledger_damage, ledger_extend, ledger_read,
                    posix_rel, sha256_bytes)
-from . import contract, graph, growth_ledger, placement
+from . import contract, graph, growth_ledger, placement, prose
 from .errors import LedgerDamage
 from .vault import Vault
 
@@ -41,10 +41,9 @@ CLOSE = ("근거와 노드를 read_node로 읽는다(전문이나 필요한 범�
          "쪽 본문이 바뀌었으면 완료가 적히지 않는다(recheck_unread)")
 _ATX = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*$")
 _ALREADY = "재검토 대장에 이미 기록이 있다"
-EVIDENCE = "근거"   # 관측 절의 참조 표지이자 이행 전 제목 `## 근거`
-OBSERVATION = "관측"
-# 관측 절을 여는 제목(단계, 이름) — `# 관측`과 이행 전의 `## 근거`(Mechanism §4-1 1항)
-SECTION_HEADS = {(1, OBSERVATION), (2, EVIDENCE)}
+EVIDENCE = prose.EVIDENCE
+OBSERVATION = prose.OBSERVATION
+SECTION_HEADS = prose.SECTION_HEADS
 # 후보 계산이 삼킨 판독 실패(OSError)의 누계. 표면은 이 수가 그대로인 동안 낸 요약만 지문에
 # 접는다 — 잠금이 풀려도 지문(경로·mtime·크기)은 그대로라, 빠진 근거가 계속 빠진다(#194).
 misses = 0
@@ -59,23 +58,7 @@ def _read_bytes(path: Path) -> bytes:
         raise
 
 
-def evidence_span(text: str) -> tuple[int, int] | None:
-    """노드 끝의 관측 절(Mechanism §4-1 1항) — `# 관측`(이행 전 `## 근거`) 제목 행부터 본문
-    끝까지의 문자 범위. 그 뒤에 `#`·`##` 제목이 있으면 관측 절이 아니다. 노드 자신의 제목만 센다 —
-    코드 구획의 `#` 행과 인용·목록 안의 제목은 아니다."""
-    last = None
-    for off, line, content, code, _cont in contract.md_lines(text):
-        top = not code and content == line.rstrip("\r").expandtabs(4)   # 컨테이너 밖의 행
-        h = _ATX.match(content) if top else None
-        if h and len(h.group(1)) <= 2:
-            last = (off, len(h.group(1)), re.sub(r"(?:^|[ \t]+)#+$", "", h.group(2) or "").strip())
-    if not last or last[1:] not in SECTION_HEADS:
-        return None
-    # 앞에 아무것도 없는 `# 관측`은 노드 `관측`의 제목 행이지 관측 절이 아니다 — 절로 읽으면 주장
-    # 전체가 관련 상태에서 빠져 재검토가 전파되지 않는다(#310 리뷰).
-    if last[1] == 1 and not text[:last[0]].strip():
-        return None
-    return (last[0], len(text))
+evidence_span = prose.evidence_span
 
 
 def _strip_obs(data: bytes) -> bytes:

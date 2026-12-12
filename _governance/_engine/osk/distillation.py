@@ -14,8 +14,8 @@ import hashlib
 import json
 from pathlib import Path
 
-from . import (contract, conversation_capture, conversation_state, distillation_store, evidence, graph, nodefile,
-               prose, raw, secrets, transcripts, write, placement)
+from . import (approvals, contract, conversation_capture, conversation_state, distillation_store, evidence,
+               graph, nodefile, prose, provenance, raw, region_tree, secrets, transcripts, write, placement)
 from .core import local_lock_path, mutation_lock, posix_rel, resolve_in_root, sha256_bytes, sha256_file
 from .vault import Vault
 
@@ -233,6 +233,10 @@ def _cites(vault: Vault, node, idx, *, legacy: bool = True) -> set[str]:
 def _receipt(job: dict, reason: str | None = None) -> dict:
     out = {"key": job["key"], "status": "pending" if reason else "complete",
            "sources": job["sources"], "target": job["target"], "hub": job["hub"]}
+    for field in ("provenance_event_id", "provenance_sources",
+                  "provenance_region_heads", "provenance_accepted_regions"):
+        if job.get(field):
+            out[field] = job[field]
     if reason:
         out["reason"] = reason
     return out
@@ -282,7 +286,102 @@ def _sources_cited(vault: Vault, sources: list[dict], node, idx,
     return all((k := _source_claude_key(s)) is not None and k in keys for s in missing)
 
 
-def _verify(vault: Vault, job: dict, idx=None) -> dict:
+def _approved_blob_matches(vault: Vault, job: dict, entry_rel: str, blob: bytes, idx) -> bool:
+    if not distillation_store.target_matches_bytes(job["target"], Path(entry_rel), blob):
+        return False
+    try:
+        approved_node = contract.parse_bytes(Path(entry_rel), blob)
+    except ValueError:
+        return False
+    return _sources_cited(vault, job["sources"], approved_node, idx)
+
+
+def _approved_region_matches_target(vault: Vault, region: str, job: dict,
+                                    recs: list[dict], idx) -> str | None:
+    appr = approvals.approved_hash(vault, region, recs)
+    rid = approvals.latest_acceptance_rid(vault, region, recs)
+    if not appr or not rid:
+        return None
+    base_rid = (job.get("provenance_region_heads") or {}).get(region)
+    if base_rid is not None and not approvals.is_strict_ancestor(recs, base_rid, rid):
+        return None
+    table = region_tree.tree_table_for_region(vault, region, appr)
+    if not table:
+        return None
+    rel = job["target"].get("path")
+    order = ([rel] if isinstance(rel, str) and rel in table else []) + [
+        k for k in table if k != rel and k.endswith(".md")]
+    for entry_rel in order:
+        blob = region_tree.store_get(vault, table[entry_rel])
+        if blob is not None and _approved_blob_matches(vault, job, entry_rel, blob, idx):
+            return rid
+    return None
+
+
+def _approved_target_regions(vault: Vault, job: dict, idx=None) -> dict[str, str]:
+    """장애 복구(`resume`) 시 예약 이후의 승인본 스냅샷에 내용·출처 결속이 모두 수용된 보호영역의 승인 rid 맵(#491)."""
+    target = job.get("target")
+    if not isinstance(target, dict) or not target.get("path"):
+        return {}
+    regs = set(approvals.containing_regions(vault, target["path"]))
+    regs |= set((job.get("provenance_region_heads") or {}).keys())
+    if not regs:
+        return {}
+    recs = approvals.records(vault)
+    if not recs or approvals.ledger_is_damaged(vault, recs):
+        return {}
+    idx = graph.Index(vault) if idx is None else idx
+    out: dict[str, str] = {}
+    for r in sorted(regs):
+        rid = _approved_region_matches_target(vault, r, job, recs, idx)
+        if rid:
+            out[r] = rid
+    return out
+
+
+def _ensure_provenance(vault: Vault, job: dict, idx=None) -> None:
+    """신규 증류(Step 1)의 출처 이벤트를 Git 추적 원장에 멱등 기록한다."""
+    eid = job.get("provenance_event_id")
+    if not isinstance(eid, str) or not eid:
+        return
+    srcs = job.get("provenance_sources") or job["sources"]
+    heads = job.get("provenance_region_heads")
+    acc = job.get("provenance_accepted_regions")
+    if provenance.has_active_event(vault, eid, job["target"]["id"], srcs,
+                                   region_heads=heads, accepted_regions=acc):
+        return
+    if not acc:
+        detected = _approved_target_regions(vault, job, idx)
+        if detected:
+            job["provenance_accepted_regions"] = acc = detected
+            _save(vault, job)
+    provenance.record_distilled(vault, job["key"], job["target"]["id"], srcs,
+                                event_id=eid, region_heads=heads, accepted_regions=acc)
+
+
+def _check_provenance(vault: Vault, job: dict) -> None:
+    eid = job.get("provenance_event_id")
+    srcs = job.get("provenance_sources") or job["sources"]
+    target_id = job["target"]["id"]
+    heads = job.get("provenance_region_heads")
+    acc = job.get("provenance_accepted_regions")
+    if isinstance(eid, str) and eid:
+        if not provenance.has_active_event(vault, eid, target_id, srcs,
+                                           region_heads=heads, accepted_regions=acc):
+            raise write.WriteError("provenance record missing or revoked; pending")
+        return
+    key = job.get("key")
+    if not isinstance(key, str) or not key:
+        return
+    derived = provenance.event_id_for("distilled", key, target_id)
+    rows = provenance.read_rows(vault)
+    if any(r.get("event_id") == derived for r in rows):
+        if not provenance.has_active_event(vault, derived, target_id, srcs,
+                                           region_heads=heads, accepted_regions=acc, rows=rows):
+            raise write.WriteError("provenance record missing or revoked; pending")
+
+
+def _verify(vault: Vault, job: dict, idx=None, *, require_provenance: bool = True) -> dict:
     retained = False
     try:
         idx = graph.Index(vault) if idx is None else idx
@@ -295,6 +394,8 @@ def _verify(vault: Vault, job: dict, idx=None) -> dict:
             raise write.WriteError("target provenance is incomplete; pending")
         retained = True
         placed = write.node_placement(vault, p, idx, selected=job)
+        if require_provenance:
+            _check_provenance(vault, job)
         receipt = _receipt(job)
         receipt["preservation"] = {"status": "complete"}
         receipt["placement"] = placed
@@ -505,11 +606,12 @@ def _wire_hub(vault: Vault, job: dict) -> dict:
     """Resume current navigation without rewriting the historical receipt."""
     idx = graph.Index(vault)
     nodefile.require_complete(idx)
-    proof = _verify(vault, job)
+    proof = _verify(vault, job, idx, require_provenance=False)
     if proof.get("preservation", {}).get("status") != "complete":
         raise write.WriteError(proof.get("reason", "retained knowledge is not verified"))
     p = _retained_target(vault, job["target"], idx)
     write.node_placement(vault, p, idx, repair=True, selected=job)
+    _ensure_provenance(vault, job, idx)
     return _verify(vault, job)
 
 
@@ -695,7 +797,12 @@ class _Distilling:
                      "sources": self.sources, "hub": self.hub, "target": planned,
                      "identity": {"id": n.id, "created": n.meta["created"]},
                      "stamp": n.meta["updated"], "summary_stripped": True,
-                     "drafter_normalized": True}
+                     "drafter_normalized": True,
+                     "provenance_event_id": provenance.event_id_for("distilled", self.key, n.id),
+                     "provenance_sources": provenance.canonical_sources(self.sources)}
+        region_heads = approvals.binding_region_heads(self.vault, planned["path"], n.id)
+        if region_heads:
+            candidate["provenance_region_heads"] = region_heads
         _check_sources(self.vault, candidate, graph.Index(self.vault))
         try:
             _save(self.vault, candidate)  # identity and exact expected bytes BEFORE graph write
