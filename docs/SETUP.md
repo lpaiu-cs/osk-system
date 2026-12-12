@@ -306,6 +306,7 @@ sh osk-cli.sh --help       # vault 루트의 런처 — 같은 것(Windows: .\os
 | `integration reopen` | 저장·인용 라운드를 정정한 쪽이 그 라운드를 읽은 검토를 다시 연다(`--ref` 반복, `--reason`) |
 | `growth plan` / `growth prompt` / `growth run` / `growth review` / `growth checkpoint` | Scope 비교 후보·미리보기·한정 실행·Domain 검토 결과·개별 작업 즉시 기록 |
 | `growth status` | 현재 대기량과 기간별 성장 근거를 구분하는 읽기 전용 보고서 — [분모·판독 한계](growth-status.md) |
+| `fork unseal` | 원본을 확인할 수 없는 과거 차단을 직접 검토한 사용자가 대화형 터미널에서만 해제한다. `--harness <이름>` 필수 |
 | `fork doctor` | 구독 fork 준비 점검 — 시작/입력 훅과 같은 판정과 근거, 상태·설정을 쓰지 않는다 (아래) |
 | `doctor` | 이 기기의 하네스 연결과 vault 이행 점검 — MCP·훅 등록, 훅 실행 기록, 문맥 전달, 판본, fork 판정, 남은 일괄 이행. 읽기만 한다 (아래). `--vault`는 vault 내용 점검 — 남은 이행, 기록 충돌, 검증기 위반, 허브 요약 점검, 로컬 의미 색인 상태(`의미 색인`), 대장 크기(`대장 크기`), 정기 검토의 잔재(재검토 후보·포착 막힘·scope 복구·정돈·보호영역 대기), 대화 검토 적체(예상 토큰과 `growth run --daily --backlog`). `--migrate`는 남은 이행을 옮긴다 — 첫 실행은 계획과 종료코드 2, 1시간 안의 확인된 같은 실행이 적용하고 이행 기록을 `_ledger/migration/`에 남긴다. `--repair`는 관측 절의 위반을 기계로 고친다 — 같은 두 걸음이고, 남는 줄마다 할 일을 수리 지시서(`.osk/evidence-repair-orders.md`)로 내며, `unsourced`를 붙이면 기계로 고칠 수 없는 줄까지 본문의 `## 출처 미확인 관측` 절로 내린다(아래). 기계 수리는 지금 엔진이 그 실행을 다시 보아 위반이 아닌 fork 봉쇄 기록(`.osk/fork-containment.json`)도 같은 확인으로 지운다. `--told <표>`는 점검 실패 알림을 사용자에게 전했다고 적는다 — 사용자 화면이 없는 호스트에서 에이전트가 알림에 실린 명령 그대로 부른다. `--health`는 갱신이 앞뒤를 견주려고 읽는 상태(검증기 위반 전수, 남은 이행과 수리할 것의 수)를 JSON으로 낸다 — `checks`를 붙이면 이행과 수리는 세지 않는다 |
 | `organization plan` / `organization review` | 선택한 Scope·기존 Domain의 긴 노드 구간 검토와 참조·허브·분화 완료 확인 |
@@ -476,15 +477,15 @@ Windows Codex 앱은 `OpenAI/Codex/bin/<16자리 해시>/codex.exe`가 실제 �
    `loggedIn=False`이면 2단계를 다시 한다.
 4. Claude fork는 원본과 CLI의 판본이 일치하는지 확인하고, 실행 뒤 `stdout.txt`의
    비-OSK `tool_use`를 사후 감사(`audit_claude_fork`)한다. 위반이 감지되면 검토 묶음을 거부하고
-   `.osk/fork-containment.json`에 기록해 해당 하네스를 즉시 인세션 검토로 전환한다. 기록은 저절로 풀리지
-   않는다 — 그 실행 폴더(`output`)와 감사한 `stdout.txt`의 해시(`evidence`)를 함께 남기고, `doctor`의
-   `fork 봉쇄` 항목이 언제·어느 도구였는지와 지금 엔진으로 그 실행을 다시 본 판정을 보인다. 같은 바이트를
-   지금 엔진이 위반이 아니라고 볼 때만 `doctor --repair`(두 걸음)가 기록을 지운다. 증거가 없거나 달라졌으면
-   기록은 남고, 다시 켜는 것은 사용자의 판단이다 — 남은 것에서 위반을 찾지 못한 것은 위반이 오판이었다는
-   증거가 아니다. 실행 폴더가 없는 v6.2.6 이전 기록은 해시가 없고 도구를 이름으로만(횟수 없이) 적어, 그
-   `stdout.txt`가 감사 때 그대로인지 보일 길이 없다 — `doctor --repair`가 지우지 않는다. `doctor`는 같은
-   도구로 감사에 실패한 실행이 기록부에 하나뿐일 때 그 실행을 그때의 규칙과 지금 규칙으로 본 결과를 보이고,
-   사용자가 그 호출을 본 뒤 `.osk/fork-containment.json`에서 그 항목을 직접 지운다.
+   `.osk/fork-containment.json`에 기록해 해당 하네스를 즉시 인세션 검토로 전환한다. 시작 훅은 새 차단과
+   재판정 변경을 한 번 알린다. 화면이 없는 호스트는 사용자에게 전하고 안내된 `doctor --told`로 확인한다.
+   `overview`에도 차단된 호스트가 나온다. `doctor`의 `fork 봉쇄` 항목에서 실행 폴더와 적발 도구를 확인한다.
+   - 기록 당시의 SHA-256과 같은 `stdout.txt`를 새 엔진이 재감사해 위반이 없을 때만 해제할 수 있다.
+     이 기능을 지원하는 갱신기로 승인된 갱신을 마치면 그 기기에서만 자동 해제하고 결과를 보고한다.
+     다른 기기나 이전 갱신기에서 넘어온 경우 `doctor --repair`로 계획을 확인한 뒤 적용한다.
+   - 여전히 위반이면 차단을 유지한다. 해시가 없는 옛 기록, 바뀌었거나 없는 원본은 자동 해제하지 않는다.
+     사용자가 위험을 검토하고 직접 터미널에서 `fork unseal --harness <이름>`으로 그 기록만 확인한다.
+     에이전트는 이 명령을 실행하지 않는다.
 
 **사용 전 점검 — `fork doctor`.** 등록 뒤 모델 호출 없이 판정을 미리 본다(`--harness claude|codex|antigravity`). 시작/입력 훅의
 분리 작업자가 묻는 것과 같은 검사로 백그라운드 fork 여부와 거부 사유를 내고, 등록 CLI·실제 선택

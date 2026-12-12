@@ -290,7 +290,7 @@ with mock.patch.object(validate, 'run', return_value=twice):
 
 # A migration that could not be counted is a reason, not a count: it is kept apart and still reported.
 due = [('센 이행', 3), ('못 센 이행', 'PermissionError: denied'), ('없는 이행', 0)]
-with mock.patch.object(doctor, '_due', return_value=due):
+with mock.patch.object(doctor, '_due', return_value=(due, [], [])):
     counted = doctor.health(VAULT, cli.published_tools)
 assert counted['migrations'] == {'센 이행': 3}, counted
 assert counted['migrations_unread'] == {'못 센 이행': 'PermissionError: denied'}, counted
@@ -479,6 +479,98 @@ assert h['resolved'] == 1 and h['migrations'] == {'이행': 2}, h
                                     capture_output=True, text=True, encoding='utf-8', timeout=180)
             self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
 
+
+    def test_only_the_applied_engines_clean_unchanged_evidence_can_lift_a_block(self):
+        with tempfile.TemporaryDirectory() as td:
+            script = r'''
+import json
+from types import SimpleNamespace
+from unittest import mock
+from osk import cli, doctor, update, update_health, worker_preflight as wp
+from osk.vault import Vault
+vault = Vault.open()
+output = '.osk/run/one'
+log = vault.root / output / 'stdout.txt'
+log.parent.mkdir(parents=True)
+original = b'{"type":"result"}\n'
+log.write_bytes(original)
+entry = wp.record_containment_breach(vault, 'claude', 'v1', ['old'], 'blocked', output)
+status = wp.containment_path(vault)
+recorded = status.read_bytes()
+row = {'harness': 'claude', 'basis': 'clean', 'output': output, 'at': entry['at'], 'evidence': entry['evidence']}
+assert 'containment' not in doctor.health(vault, cli.published_tools, migrations=False)
+actual, = doctor.health(vault, cli.published_tools)['containment']
+assert row.items() <= actual.items(), actual
+assert status.read_bytes() == recorded
+
+# Health from an installed engine crosses a process boundary. Even a seemingly clean verdict
+# from a failing process, or one without an unambiguous identity, must never authorize a write.
+(vault.root / '_governance/_engine/osk').mkdir(parents=True)
+old = {'verdict': 'PASS', 'failures': {}, 'migrations': {}}
+def measure(payload, code=0):
+    proc = SimpleNamespace(returncode=code, stdout=json.dumps(payload).encode())
+    with mock.patch.object(update_health.subprocess, 'run', return_value=proc):
+        return update_health.measure(vault)
+clean = {**old, 'containment': [row]}
+assert measure(old) == old and measure(clean) == clean
+assert 'error' in measure(clean, 1)
+for bad in (None, {}, [None], [row, row], [{**row, 'at': True}], [{**row, 'at': None}],
+            [{**row, 'basis': 'unknown'}], [{**row, 'harness': []}], [{**row, 'evidence': 'sha256:bad'}],
+            [{**row, 'evidence': None}], [{**row, 'output': ''}], [{**row, 'output': 3}]):
+    assert 'error' in measure({**old, 'containment': bad}), bad
+seen = update_health.compare(old, clean)
+assert seen['containment'] == [row] and 'containment_cleared' not in seen and 'doctor --repair' in seen['instruction']
+assert 'containment' not in update_health.compare(clean, old)  # no carry-over from the old engine
+
+args = SimpleNamespace(source=None, to=None, bundle=None, apply=True, adopt=False)
+def applied(before, after, accepted=True):
+    with mock.patch.object(update, 'confirmed', return_value='rid'), \
+            mock.patch.object(update, 'run', return_value={'applied': accepted}), \
+            mock.patch.object(update_health, 'measure', side_effect=[before, after]):
+        return update._run_measured(vault, args)
+assert 'health' not in applied(clean, clean, accepted=False)
+assert 'error' in applied(clean, {'error': 'not measured'})['health']
+assert 'containment' not in applied(clean, old)['health']
+for basis in ('legacy', 'changed', 'missing', 'breach'):
+    block = {**row, 'basis': basis}
+    after = {**old, 'containment': [block], 'failures': {'test': ['violation']}}
+    h = applied({'error': 'old engine'}, measure(after))['health']
+    assert h['unsplit'] == {'test': 1} and h['instruction'].startswith(update_health.UNSPLIT), h
+    assert h['containment'] == [block] and h['containment_cleared'] == [] and basis in h['instruction'], h
+assert status.read_bytes() == recorded
+
+# Same time and identical bytes at a different path are insufficient. So are different bytes
+# in the same location, or a new record written between the post-update audit and the lock.
+for other in ({**entry, 'at': entry['at'] + 1}, {**entry, 'output': '.osk/run/two'}):
+    copy = vault.root / other['output'] / 'stdout.txt'
+    copy.parent.mkdir(exist_ok=True)
+    copy.write_bytes(original)
+    status.write_text(json.dumps({'claude': other}))
+    assert applied(old, clean)['health']['containment_cleared'] == []
+    assert wp.containment_breach(vault, 'claude') == other
+status.write_bytes(recorded)
+log.write_bytes(original + b'changed')
+h = applied(old, clean)['health']
+assert h['containment_cleared'] == [] and 'doctor --vault' in h['instruction'], h
+log.write_bytes(original)
+with mock.patch.object(wp, 'clear_containment_breach', side_effect=OSError('read only')):
+    report = applied(old, clean)
+assert report['applied'] and report['health']['containment_cleared'] == []
+assert status.read_bytes() == recorded
+
+held = wp.record_containment_breach(vault, 'antigravity', 'v1', ['other'], 'still blocked')
+mixed = {**clean, 'containment': [row, {'harness': 'antigravity', 'at': held['at'], 'basis': 'legacy',
+                                      'evidence': None, 'output': None}]}
+h = applied({'error': 'before unavailable'}, measure(mixed))['health']
+assert h['containment'] == mixed['containment'] and h['containment_cleared'] == ['claude'], h
+assert '해제했다' in h['instruction'] and 'antigravity(legacy)' in h['instruction'], h
+assert update_health.CLEAR not in h['instruction'] and json.loads(status.read_bytes()) == {'antigravity': held}
+'''
+            result = subprocess.run([sys.executable, '-c', script],
+                                    env=dict(os.environ, OSK_VAULT_ROOT=str(Path(td) / 'vault'),
+                                             PYTHONPATH=str(ENGINE)),
+                                    capture_output=True, text=True, encoding='utf-8', timeout=120)
+            self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
 
     def test_governance_protection_is_part_of_the_transaction(self):
         with tempfile.TemporaryDirectory() as td:

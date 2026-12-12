@@ -77,13 +77,15 @@ def _growth(sub) -> None:
 
 
 def _fork(sub) -> None:
-    p = sub.add_parser("fork", help="구독 fork 준비 점검 (읽기 전용)")
+    p = sub.add_parser("fork", help="구독 fork 준비 점검과 봉쇄 해제")
     fs = p.add_subparsers(dest="fork_cmd", required=True)
     q = fs.add_parser("doctor", help="route()의 판정과 근거 — 상태·설정을 쓰지 않는다")
     q.add_argument("--harness", choices=adapters.fork_names(), default=None, help="기본: 모두")
     q.add_argument("--session", default=None, help="실제 하네스 대화 ID")
     q.add_argument("--transcript", default=None, help="전사 경로 (기본: 훅과 같은 방식으로 찾는다)")
     q.add_argument("--json", action="store_true")
+    q = fs.add_parser("unseal", help="실행 증거를 확인할 수 없는 봉쇄를 사용자가 대화형 단말에서 직접 해제")
+    q.add_argument("--harness", choices=adapters.fork_names(), required=True)
 
 
 def _doctor(sub) -> None:

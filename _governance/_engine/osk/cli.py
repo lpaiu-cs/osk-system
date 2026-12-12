@@ -183,10 +183,54 @@ def _growth_cmd(vault: Vault, a) -> None:
         _refuse(getattr(e, "violations", [str(e)]))
 
 
+def _unseal_review(vault: Vault, harness: str, entry: dict) -> tuple[dict, str | None]:
+    """사용자가 확인할 판정과, 확인 중에도 같은 증거인지 가릴 지문. 원문은 출력하지 않는다."""
+    from . import core, growth_ledger, worker_preflight
+    rows = [] if "output" in entry else growth_ledger.ledger_records(vault)
+    b = worker_preflight.rejudge_breach(vault, harness, rows)
+    if not b or b["at"] is None or b["at"] != entry.get("at"):
+        raise ValueError("봉쇄 기록을 식별하지 못했다. doctor로 다시 확인한다")
+    run = b["output"] or entry.get("output")
+    path = None
+    if run is not None or "output" in entry:
+        path = core.resolve_within(vault.root, f"{run}/stdout.txt")
+        if not isinstance(run, str) or not run or path != vault.root / run / "stdout.txt":
+            raise ValueError("봉쇄 기록의 실행 경로가 잘못됐다")
+    report = {"harness": harness, "at": b["at"], "tools": b["tools"], "basis": b["basis"],
+              "stdout": str(path) if path else None, "violations": b["violations"]}
+    return report, b.get("observed")
+
+
+def _fork_unseal(vault: Vault, harness: str) -> None:
+    """판정할 수 없는 과거 기록 하나만 사용자가 해제한다. 확인하는 동안의 새 기록은 잠금 안에서 거른다."""
+    from . import worker_preflight
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        raise ValueError("봉쇄 해제는 대화형 단말에서 사용자가 판정을 보고 직접 확인해야 한다")
+    entry = worker_preflight.containment_breach(vault, harness)
+    if entry is None:
+        raise ValueError(f"{harness}의 봉쇄 기록이 없다")
+    if (not isinstance(entry.get("reason"), str) or not isinstance(entry.get("tools"), list)
+            or not all(isinstance(t, str) and t for t in entry["tools"])):
+        raise ValueError("봉쇄 기록이 손상되어 해제하지 않았다")
+    report, digest = _unseal_review(vault, harness, entry)
+    _emit(report)
+    if report["basis"] == "clean":
+        raise ValueError("현재 판정으로 해제할 수 있다. doctor --repair로 진행한다")
+    if report["basis"] not in ("legacy", "changed", "missing"):
+        raise ValueError("현재 엔진에서도 위반이 확인되어 봉쇄를 유지한다")
+    _confirm(f"원본 증거를 검증할 수 없습니다. 이 기기의 {harness} 백그라운드 검토 차단을 해제합니까? [y/N] ")
+    if ((report, digest) != _unseal_review(vault, harness, entry)
+            or not worker_preflight.clear_containment_breach(vault, harness, report["at"], expected=entry)):
+        raise ValueError("확인 중에 증거나 봉쇄 기록이 바뀌어 해제하지 않았다")
+    _emit({"ok": True, "containment_cleared": [harness]})
+
+
 def _fork_cmd(vault: Vault, a) -> None:
-    """`osk fork doctor` — route()의 판정과 근거를 **읽기만** 한다. 상태·설정을 쓰지 않는다."""
+    """`fork doctor`는 읽기 전용이고, `fork unseal`만 사용자가 확인한 기록을 지운다."""
     from . import response_growth
     try:
+        if a.fork_cmd == "unseal":
+            return _fork_unseal(vault, a.harness)
         reports = [response_growth.doctor(vault, h, a.session, a.transcript)
                    for h in ([a.harness] if a.harness else adapters.fork_names())]
     except (ValueError, OSError) as e:

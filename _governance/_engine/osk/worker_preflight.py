@@ -14,7 +14,8 @@ import subprocess
 import sys
 import threading
 import time
-from . import core, conversation_state, native_cli
+from . import containment, core, conversation_state, native_cli
+from .containment import containment_breach, containment_path
 from . import harness as adapters
 from .vault import Vault
 
@@ -307,25 +308,6 @@ def codex_trusted(cwd: str, config: dict) -> bool:
         for k, v in projects.items() if os.path.normcase(os.path.normpath(k)) == key} == {'trusted'}
 
 
-def containment_path(vault: Vault) -> Path:
-    return vault.root / '.osk/fork-containment.json'
-
-
-def containment_breach(vault: Vault, harness: str) -> dict | None:
-    """Return a recorded harness-level containment breach (#323), failing closed on unreadable state."""
-    path = containment_path(vault)
-    if not path.exists():
-        return None
-    try:
-        data = json.loads(path.read_text(encoding='utf-8'))
-    except (OSError, ValueError):
-        return {'reason': f'{harness} fork containment state is unreadable; use in-session review'}
-    if not isinstance(data, dict):
-        return {'reason': f'{harness} fork containment state is invalid; use in-session review'}
-    entry = data.get(harness)
-    return entry if isinstance(entry, dict) and entry.get('reason') else None
-
-
 def record_containment_breach(vault: Vault, harness: str, version: str | None,
                               tools: list[str], reason: str, output: str | None = None) -> dict:
     """Persist a harness-level containment breach so future executions fail closed. `output` is the
@@ -355,11 +337,18 @@ def record_containment_breach(vault: Vault, harness: str, version: str | None,
     return entry
 
 
+def _stdout(vault: Vault, run: str | None) -> Path | None:
+    if not isinstance(run, str) or not run:
+        return None
+    path = core.resolve_within(vault.root, run + '/stdout.txt')
+    return path if path == vault.root / run / 'stdout.txt' and path.is_file() else None
+
+
 def _evidence(vault: Vault, output: str | None) -> str | None:
     """The hash of a run's stdout — the bytes its containment audit read."""
-    folder = core.resolve_within(vault.root, output) if output else None
+    path = _stdout(vault, output)
     try:
-        return 'sha256:' + hashlib.sha256((folder / 'stdout.txt').read_bytes()).hexdigest() if folder else None
+        return core.sha256_file(path) if path else None
     except OSError:
         return None
 
@@ -396,11 +385,6 @@ def _breach_run(harness: str, entry: dict, rows: list[dict]) -> str | None:
     return runs[0] if len(runs) == 1 else None
 
 
-def _same_evidence(vault: Vault, breach: dict, run: str) -> bool:
-    """Is the run's stdout the bytes the breach was recorded on? Only a record that names its run carries their hash."""
-    return breach.get('evidence') is not None and breach.get('evidence') == _evidence(vault, run)
-
-
 def rejudge_breach(vault: Vault, harness: str, rows: list[dict]) -> dict | None:
     """The recorded breach of `harness` judged again by this engine's audit against the run it came from
     (`rows`: the growth ledger). `clear` only when the same evidence passes now (`basis` `clean`). The breach
@@ -415,20 +399,51 @@ def rejudge_breach(vault: Vault, harness: str, rows: list[dict]) -> dict | None:
     at, tools = breach.get('at'), breach.get('tools')
     verdict = {'at': at if isinstance(at, (int, float)) and not isinstance(at, bool) else None,
                'tools': [str(t) for t in tools] if isinstance(tools, list) else [],
+               'evidence': breach.get('evidence') if isinstance(breach.get('evidence'), str) else None,
                'reason': breach['reason'], 'output': None, 'violations': None, 'clear': False, 'basis': 'missing'}
     run = _breach_run(harness, breach, rows) if harness in ('claude', 'antigravity') else None
-    folder = core.resolve_within(vault.root, run) if run else None
-    if folder is None or verdict['at'] is None or not (folder / 'stdout.txt').is_file():
+    path = _stdout(vault, run)
+    if path is None or verdict['at'] is None or not isinstance(tools, list) or not tools:
         return verdict
-    audit = audit_fork(harness, folder / 'stdout.txt')
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return verdict
+    # 감사와 해시는 같은 바이트에서 구한다. 그 사이 파일이 교체돼도 판정과 증거가 섞이지 않는다.
+    verdict['observed'] = core.sha256_bytes(data)
+    audit = audit_fork(harness, data)
     if audit['ok'] and 'output' not in breach:
-        then = audit_fork(harness, folder / 'stdout.txt', legacy=True)['violations']
+        then = audit_fork(harness, data, legacy=True)['violations']
         return {**verdict, 'output': run, 'violations': [], 'basis': 'legacy', 'reproduced': then == verdict['tools']}
-    basis = 'breach' if not audit['ok'] else 'clean' if _same_evidence(vault, breach, run) else 'changed'
+    same = verdict['evidence'] == verdict['observed']
+    basis = 'breach' if not audit['ok'] else 'clean' if same else 'changed'
     return {**verdict, 'output': run, 'violations': audit['violations'], 'clear': basis == 'clean', 'basis': basis}
 
 
-def clear_containment_breach(vault: Vault, harness: str, at: float) -> bool:
+def containment_status(vault: Vault) -> list[dict]:
+    """기록에 실행 경로가 없는 옛 판은 doctor만 대장과 대조한다. 훅에서는 해제 가능성이 없다."""
+    out = []
+    for name, record in containment.entries(vault).items():
+        if 'output' not in record:
+            basis = 'legacy' if record.get('tools') and record.get('at') else 'missing'
+            at = record.get('at')
+            item = {'at': at if type(at) in (int, float) else None, 'output': None, 'basis': basis}
+        else:
+            item = rejudge_breach(vault, name, [])
+            if not item:
+                continue
+        out.append({'harness': name, **{k: item.get(k) for k in ('at', 'basis', 'output', 'evidence', 'tools')}})
+    return out
+
+
+def _unchanged(vault: Vault, harness: str, entry: dict, digest: str | None, output: str | None) -> bool:
+    return bool(harness in ('claude', 'antigravity') and entry.get('reason') and output and digest
+                and entry.get('output') == output and entry.get('evidence') == digest
+                and _evidence(vault, output) == digest)
+
+
+def clear_containment_breach(vault: Vault, harness: str, at: float, *, expected: dict | None = None,
+                             clean_evidence: str | None = None, clean_output: str | None = None) -> bool:
     """Remove `harness`'s breach if it is still the one recorded at `at` — a breach recorded since stays."""
     path = containment_path(vault)
     with core.device_lock(vault):
@@ -437,8 +452,13 @@ def clear_containment_breach(vault: Vault, harness: str, at: float) -> bool:
         except (OSError, ValueError):
             return False
         entry = data.get(harness) if isinstance(data, dict) else None
-        if not isinstance(entry, dict) or entry.get('at') != at:
+        if not isinstance(entry, dict) or entry.get('at') != at or path.is_symlink():
             return False
+        if expected is not None and entry != expected:
+            return False
+        if clean_evidence is not None or clean_output is not None:
+            if not _unchanged(vault, harness, entry, clean_evidence, clean_output):
+                return False
         del data[harness]
         if data:
             core.atomic_write(path, json.dumps(data, ensure_ascii=False, indent=2).encode('utf-8'))
@@ -538,10 +558,15 @@ def _agy_init_violation(row: dict) -> str | None:
     return None if mode == 'request-review' else f'<permission_mode:{mode}>'
 
 
-def _disallowed_agy_events(output: Path, legacy: bool = False) -> list[str]:
+def _audit_lines(output: Path | bytes) -> list[str]:
+    data = output if isinstance(output, bytes) else output.read_bytes()
+    return data.decode('utf-8', errors='replace').splitlines()
+
+
+def _disallowed_agy_events(output: Path | bytes, legacy: bool = False) -> list[str]:
     violations: list[str] = []
     saw_init, saw_success, own = False, False, None
-    for line in output.read_text(encoding='utf-8', errors='replace').splitlines():
+    for line in _audit_lines(output):
         try:
             row = json.loads(line)
         except ValueError:
@@ -568,7 +593,7 @@ def _disallowed_agy_events(output: Path, legacy: bool = False) -> list[str]:
     return violations
 
 
-def audit_antigravity_fork(output: Path, legacy: bool = False) -> dict:
+def audit_antigravity_fork(output: Path | bytes, legacy: bool = False) -> dict:
     """Post-hoc containment audit for Antigravity `agy` stream-json: fail closed on any non-OSK tool
     invocation, subagent step, or unexpected permission mode."""
     try:
@@ -578,16 +603,16 @@ def audit_antigravity_fork(output: Path, legacy: bool = False) -> dict:
     return {'ok': not violations, 'violations': violations}
 
 
-def audit_fork(harness: str, output: Path, legacy: bool = False) -> dict:
+def audit_fork(harness: str, output: Path | bytes, legacy: bool = False) -> dict:
     """`legacy` audits with the rules of v6.2.6, before a run could read its own tool outputs (Antigravity) —
     the rules an older breach record was written under, shown to the user who judges it. The Claude audit has
     not changed."""
     return audit_antigravity_fork(output, legacy) if harness == 'antigravity' else audit_claude_fork(output)
 
 
-def _disallowed_tool_uses(output: Path) -> list[str]:
+def _disallowed_tool_uses(output: Path | bytes) -> list[str]:
     violations: list[str] = []
-    for line in output.read_text(encoding='utf-8', errors='replace').splitlines():
+    for line in _audit_lines(output):
         try:
             row = json.loads(line)
         except ValueError:
@@ -608,7 +633,7 @@ def _disallowed_tool_uses(output: Path) -> list[str]:
     return violations
 
 
-def audit_claude_fork(output: Path) -> dict:
+def audit_claude_fork(output: Path | bytes) -> dict:
     """Post-hoc containment audit (#323): fail closed on any non-OSK tool_use.
 
     Claude Code stream-json carries no tool-output-independent proof that PreToolUse

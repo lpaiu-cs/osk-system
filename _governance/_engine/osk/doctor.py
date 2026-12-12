@@ -29,7 +29,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import (approvals, contract, core, evictions, evidence_migration as em, evidence_orders as eo, evidence_repair as er,
-               growth_daily, growth_ledger, health_check, native_cli, node_checks, placement, raw,
+               growth_daily, growth_ledger, health_check, notices, native_cli, node_checks, placement, raw,
                rechecks, response_growth, scope_memory, search_vectors, validate, conversation_capture,
                worker_preflight)
 from . import harness as adapters
@@ -291,20 +291,22 @@ BREACH_STAYS = ("그 실행의 `stdout.txt`에서 허용 밖 도구가 왜 불�
 _BREACH_UNJUDGED = {"missing": "그 실행을 이 기기에서 찾지 못해 다시 판정할 수 없다",
                     "changed": "그 실행의 stdout이 위반을 적을 때의 것이라고 확인되지 않는다 — 남은 것에서 위반을 "
                                "찾지 못한 것은 위반이 오판이었다는 증거가 아니다"}
-BREACH_LEGACY = ("다시 켜는 것은 보안 판단이다 — 그 실행의 `stdout.txt`에서 걸린 호출을 사용자와 함께 보고, 사용자가 "
-                 "`.osk/fork-containment.json`에서 그 하네스 항목을 직접 지운다. 새 기록은 증거의 해시를 남겨 "
-                 "`osk doctor --repair`가 다시 판정한다")
-BREACH_MANUAL = ("다시 켜는 것은 보안 판단이다 — 사용자가 확인한 뒤 `.osk/fork-containment.json`에서 그 하네스 항목을 "
-                 "직접 지운다")
+BREACH_MANUAL = ("다시 켜려면 사용자가 직접 터미널에서 `fork unseal --harness <이름>`으로 판정과 원본 경로를 "
+                 "확인하고 결정한다. 에이전트가 대신 실행하지 않는다")
+BREACH_LEGACY = "그 실행의 stdout.txt에서 걸린 호출을 사용자와 함께 살펴본다. " + BREACH_MANUAL
 
 
 def _breach(vault: Vault, adapter) -> dict | None:
     """fork 봉쇄 위반 기록(#323) — 언제, 어느 도구였고, 지금 엔진으로 그 실행을 다시 보면 어떤가. 기록이 있는 동안
     이 하네스의 모든 대화는 세션 안에서 검토되고, 기록은 저절로 풀리지 않는다."""
-    if worker_preflight.containment_breach(vault, adapter.name) is None:
+    entry = worker_preflight.containment_breach(vault, adapter.name)
+    if entry is None:
         return None
     try:
-        b = worker_preflight.rejudge_breach(vault, adapter.name, growth_ledger.ledger_records(vault))
+        rows = [] if "output" in entry else growth_ledger.ledger_records(vault)
+        b = worker_preflight.rejudge_breach(vault, adapter.name, rows)
+        if not b:
+            return None
     except (OSError, ValueError) as exc:
         return _item("warn", "fork 봉쇄", f"봉쇄 위반 기록이 있어 모든 대화를 세션 안에서 검토한다 — 다시 판정하지 못했다: {exc}")
     head = (f"{_kst(b['at']) if b['at'] is not None else '때를 모르는'} 봉쇄 위반 기록"
@@ -577,17 +579,8 @@ def _repair_report(vault: Vault, items: list[dict], demote: bool) -> dict:
 
 
 def _containment_clears(vault: Vault) -> list[dict]:
-    """지금 엔진이 그 실행을 다시 보아 위반이 아니라고 판정한 fork 봉쇄 기록 — `--repair`가 지운다. 기록부를 읽지
-    못하면 아무것도 지우지 않는다(관측 절 수리는 그대로 돈다)."""
-    names = [n for n in adapters.fork_names() if worker_preflight.containment_breach(vault, n) is not None]
-    if not names:
-        return []
-    try:
-        rows = growth_ledger.ledger_records(vault)
-    except (OSError, ValueError):
-        return []
-    return [{"harness": n, "at": b["at"], "tools": b["tools"], "output": b["output"]}
-            for n in names if (b := worker_preflight.rejudge_breach(vault, n, rows)) and b["clear"]]
+    """기록 당시와 같은 실행 출력이 지금 엔진의 검사를 통과해야 수리 계획에 넣는다."""
+    return [item for item in worker_preflight.containment_status(vault) if item["basis"] == "clean"]
 
 
 def _containment_lines(clears: list[dict]) -> list[str]:
@@ -616,7 +609,7 @@ def repair(vault: Vault, demote: bool = False) -> tuple[dict, int]:
     if not (todo or clears):
         return {"ok": True, "applied": None, **report}, 0
     plan = {"root": str(vault.root), "mode": report["mode"], "nodes": todo,
-            **({"containment": [[c["harness"], c["at"], c["output"]] for c in clears]} if clears else {})}
+            **({"containment": [[c["harness"], c["at"], c["output"], c["evidence"]] for c in clears]} if clears else {})}
     review_id = core.sha256_bytes(json.dumps(plan, ensure_ascii=False, sort_keys=True).encode())
     listing = "\n".join([*(er.manifest_lines(items, core.now_kst()[:10]) if todo else []),
                          *_containment_lines(clears)]).encode("utf-8")
@@ -630,7 +623,8 @@ def repair(vault: Vault, demote: bool = False) -> tuple[dict, int]:
         rechecks.ensure_baseline(vault, carry=True)
         applied = er.apply(vault, expect=todo, demote=demote)
         applied.pop("after", None)
-    cleared = [c["harness"] for c in clears if worker_preflight.clear_containment_breach(vault, c["harness"], c["at"])]
+    cleared = [c["harness"] for c in clears if worker_preflight.clear_containment_breach(
+        vault, c["harness"], c["at"], clean_evidence=c["evidence"], clean_output=c["output"])]
     return {"ok": True, "applied": applied, **report, **({"containment_cleared": cleared} if clears else {})}, 0
 
 
@@ -780,6 +774,9 @@ def _checked(vault: Vault, read_tools) -> dict:
 
 def told(vault: Vault, said: str) -> dict:
     """`doctor --told <표>` — 점검 실패 알림을 에이전트가 사용자에게 전했다고 적는다(`health_check`)."""
+    if said.startswith("containment:"):
+        current, _ = notices.blocked(worker_preflight.containment_status(vault))
+        return {"ok": said == current and notices.mark(vault, said)}
     return health_check.acknowledge(vault, said)
 
 
@@ -904,6 +901,9 @@ def vault(vault: Vault, read_tools) -> tuple[dict, int]:
     """(보고, 종료 코드) — vault는 읽기만 한다. 실패가 있으면 1이다. 남은 이행의 적용은 `migrate`가 한다.
     `read_tools`는 검증기에 건넬 표면의 도구 목록이다(`validate.run`)."""
     items = _vault_items(vault, read_tools)
+    for name in adapters.fork_names():
+        if item := _breach(vault, adapters.get(name)):
+            items.append({**item, "detail": f"{name} — {item['detail']}"})
     counts = {level: sum(i["level"] == level for i in items) for level in LEVELS}
     rep = {"ok": not counts["fail"], "root": str(vault.root), "counts": counts, "items": items}
     return rep, 0 if rep["ok"] else 1
@@ -924,10 +924,12 @@ def health(vault: Vault, read_tools, migrations: bool = True) -> dict:
         for name, errs in f.items():      # 한 검사가 결과를 둘로 내도 등록부의 한 이름 아래 모인다
             failures.setdefault(name, []).extend(errs)
     due = _due(vault)[0] if migrations else []
+    blocked = worker_preflight.containment_status(vault) if migrations else []
     # 세지 못한 이행은 수가 아니라 까닭이다 — 수와 섞어 실으면 받는 쪽의 합산이 죽는다
     return {"verdict": rep["verdict"], "failures": failures,
             "migrations": {name: n for name, n in due if isinstance(n, int) and n},
             "migrations_unread": {name: n for name, n in due if isinstance(n, str)},
+            **({"containment": blocked} if blocked else {}),
             **({"repairs": _repair_counts(vault)} if migrations else {})}
 
 

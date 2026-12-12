@@ -495,6 +495,57 @@ assert 'update' not in M.overview()
 ''')
 
 
+    def test_containment_notice_and_recheck_are_bound_to_the_block(self):
+        self.check_case(r'''
+from osk import doctor, harness, notices, worker_preflight as w, hook_text
+from scripts.hooks import claude_session_start as start
+import mcp_server as M
+done('v4.0.0', '0')
+cached()
+assert 'containment' not in M.overview()
+assert start._containment_notice(VAULT, None) == ('', '', '')
+folder = root / 'old'
+folder.mkdir()
+log = folder / 'stdout.txt'
+log.write_text('{"message":{"content":[{"type":"tool_use","name":"bad"}]}}')
+entry = w.record_containment_breach(VAULT, 'claude', None, ['bad'], 'r', output='old')
+assert M.overview()['containment']['blocked'] == ['claude']
+with mock.patch.dict(os.environ, OSK_GROWTH_WORKER='1'):
+    assert 'containment' not in M.overview()
+def call():
+    payload = {'session_id': str(time.time_ns()), 'cwd': str(root), 'harness': 'claude',
+               'hook_event_name': 'SessionStart', 'source': 'startup'}
+    import io
+    with mock.patch('sys.stdin', io.StringIO(json.dumps(payload))), mock.patch.object(start, 'emit_raw') as emitted, \
+            mock.patch('osk.response_growth.defer'):
+        start.main()
+    return json.loads(emitted.call_args.args[0]).get('systemMessage', '')
+assert '보안 차단' in call()
+assert '보안 차단' not in call()
+# Same bytes with an engine whose new audit accepts them, as on a second device.
+with mock.patch.object(w, 'audit_fork', return_value={'ok': True, 'violations': []}):
+    text, user, ack = start._containment_notice(VAULT, harness.get('codex'))
+    assert 'doctor --repair' in user and not text and ack.startswith('containment:'), (text, user, ack)
+    for host in ('kiro', 'antigravity'):
+        agent, screen, silent = start._containment_notice(VAULT, harness.get(host))
+        assert ack in agent and '사용자에게 한 줄' in agent and not screen and not silent
+        kept, _ = hook_text.assemble([hook_text.Block("containment", agent), hook_text.Block("body", "x"*3000, 95)], 2800)
+        assert ack in kept
+    assert doctor.told(VAULT, ack)['ok']
+    assert start._containment_notice(VAULT, None) == ('', '', '')
+    assert w.containment_breach(VAULT, 'claude') == entry
+assert not doctor.told(VAULT, ack)['ok']
+assert '보안 차단' in call()
+assert '보안 차단' not in call()
+w.record_containment_breach(VAULT, 'claude', None, ['bad'], 'r', output='old')
+assert '보안 차단' in call()
+assert w.containment_status(VAULT)[0]['basis'] == 'breach'
+log.write_text('{}')
+assert w.containment_status(VAULT)[0]['basis'] == 'changed'
+log.unlink()
+assert w.containment_status(VAULT)[0]['basis'] == 'missing'
+''')
+
     def test_overview_carries_a_failing_vault_check_for_hosts_without_hooks(self):
         self.check_case(r'''
 from osk import health_check

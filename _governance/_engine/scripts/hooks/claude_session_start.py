@@ -764,6 +764,12 @@ def _health_notice(vault, host=None) -> tuple[str, str]:
         return f"[osk 점검 판독 진단 — {type(exc).__name__}: {exc}; 본 작업은 계속한다.]", ""
 
 
+def _containment_notice(vault, host):
+    from osk import notices, worker_preflight
+    state = worker_preflight.containment_status(vault)
+    return notices.render(vault, host is None or host.screen, *notices.blocked(state))
+
+
 def _sync_notice(vault, host=None) -> tuple[str, str]:
     """(에이전트 문맥, 사용자 화면) — 이 기기의 동기화 데몬이 멈췄을 때만(`sync_daemon.trouble`).
     데몬은 로그에만 남기므로, 여기서 알리지 않으면 사용자는 백업이 멈춘 줄 모른다."""
@@ -891,10 +897,18 @@ def main() -> None:
         except Exception:
             bindings = {"scopes": [], "primary": None, "undetermined": False}
         blocks, shown = _start_blocks(vault, env, key, host, ident, captured, bindings)
+        from osk import notices
+        from osk.hook_text import Block
+        text, screen, receipt = _containment_notice(vault, host)
+        if text:
+            blocks.insert(1, Block("containment", text))
+        shown = "\n".join(filter(None, (screen, shown)))
         out, _ = assemble(blocks, _budget(env, host), session=key)
         if not out:
             return
         emit_context("start", out, shown, host)
+        if receipt:
+            notices.mark(vault, receipt)
     except Exception as exc:
         emit_context("start", f"[osk 세션 시작 진단 — {type(exc).__name__}: {exc}; 본 작업은 계속한다.]",
                      host=host)

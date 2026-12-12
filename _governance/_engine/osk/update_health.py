@@ -11,7 +11,8 @@
 앞의 것은 옛 판의 검사가 본 상태이고, 뒤의 것은 새 판의 검사가 본 같은 노트다. 뒤에만 있는 위반은 새 판이
 새로 잡은 것(`introduced`), 양쪽에 다 있는 것은 전부터 있던 것(`preexisting`)이다. 남은 이행은 새 판의
 것을 싣는다 — 판이 오르며 생긴 이행을 받는 쪽이 릴리스 노트를 읽지 않아도 알게 된다. 관측 절에서 기계로
-고칠 것(`repairs`)도 새 판이 센 것을 싣는다(`osk doctor --repair`).
+고칠 것(`repairs`)과 백그라운드 검토 차단의 재판정(`containment`)도 새 판이 본 것을 싣는다.
+점검과 대조는 읽기 전용이다. 실제로 해제한 차단은 적용을 마친 호출자가 따로 알린다.
 
 "같은 노트"는 재서 확인한다(`stamp`). 두 점검 사이에 다른 세션이나 동기화가 노트·인용 기록·검증기 활성화
 기록을 바꿨으면 앞뒤의 차이가 새 판 때문인지 그 변경 때문인지 알 수 없다 — 그때는 가르지 않는다. 한쪽을
@@ -24,6 +25,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 from collections import Counter
@@ -45,6 +47,26 @@ CLEAR = "갱신 앞뒤 점검에 걸린 것이 없다."
 MOVED = "점검하는 사이에 노트나 인용 기록, 검증기 활성화 기록이 바뀌었다 — 앞뒤의 점검이 같은 것을 보지 않았다"
 
 
+def _judgment(row) -> bool:
+    """해제 근거로 쓸 clean에는 원본 실행과 기록 시각, 해시가 모두 있어야 한다."""
+    if not isinstance(row, dict) or not isinstance(row.get("harness"), str) or not row["harness"].strip():
+        return False
+    at, output, evidence = row.get("at"), row.get("output"), row.get("evidence")
+    if at is not None and (type(at) not in (int, float) or not 0 <= at < float("inf")):
+        return False
+    if not all(x is None or isinstance(x, str) for x in (output, evidence)):
+        return False
+    if row.get("basis") == "clean":
+        return bool(at is not None and output and output.strip() and re.fullmatch(r"sha256:[0-9a-f]{64}", evidence or ""))
+    return row.get("basis") in ("legacy", "breach", "missing", "changed")
+
+
+def _containment_list(rows) -> bool:
+    """한 호스트에 두 판정이 있으면 어느 쪽도 해제 근거로 믿지 않는다."""
+    return (isinstance(rows, list) and all(_judgment(r) for r in rows)
+            and len(rows) == len({r["harness"] for r in rows}))
+
+
 def _well_formed(rep) -> bool:
     """`doctor --health`의 꼴 — 다른 판의 엔진이 낸 것이므로 믿지 않고 본다. 꼴이 틀린 것을 견주다 죽으면
     이미 적용된 갱신의 보고까지 잃는다."""
@@ -53,7 +75,8 @@ def _well_formed(rep) -> bool:
             and all(isinstance(errs, list) for errs in rep["failures"].values())
             and isinstance(rep.get("migrations"), dict)
             and all(isinstance(n, int) for n in rep["migrations"].values())
-            and isinstance(rep.get("migrations_unread", {}), dict))
+            and isinstance(rep.get("migrations_unread", {}), dict)
+            and _containment_list(rep.get("containment", [])))
 
 
 def measure(vault: Vault, migrations: bool = True) -> dict:
@@ -77,6 +100,8 @@ def measure(vault: Vault, migrations: bool = True) -> dict:
     except (ValueError, RecursionError):      # 옛 판에는 `--health`가 없다 — 사용법 뒤 마지막 줄이 그 오류다
         said = r.stderr.decode("utf-8", "replace").strip().splitlines()
         return {"error": (said[-1] if said else "점검 출력을 읽지 못했다")[:300]}
+    if r.returncode:
+        return {"error": f"점검 명령이 실패했다(종료 코드 {r.returncode})"}
     return rep if _well_formed(rep) else {"error": "점검 출력의 꼴이 다르다"}
 
 
@@ -186,8 +211,8 @@ def _repairs(after: dict) -> dict:
     return found
 
 
-def compare(before: dict, after: dict) -> dict:
-    """적용 앞(`before`)과 뒤(`after`)의 `measure`를 견준 보고 — 갱신 보고의 `health`다."""
+def _checks(before: dict, after: dict) -> dict:
+    """노트 검증과 남은 이행·수리만 견준다. 노트가 바뀌어도 기기별 차단의 재판정은 따로 보인다."""
     if "error" in after:
         return {"error": after["error"], "instruction": UNCHECKED}
     now = _violations(after)
@@ -214,3 +239,26 @@ def compare(before: dict, after: dict) -> dict:
             "resolved": sum(resolved.values()),
             "instruction": _instruction(sum(introduced.values()), sum(kept.values()), due, unread,
                                         repairs) or CLEAR}
+
+
+def compare(before: dict, after: dict, *, cleared: list[str] | None = None) -> dict:
+    """갱신 보고의 `health` — 새 엔진의 재판정과 그 뒤 실제로 해제한 호스트를 구별한다."""
+    out = _checks(before, after)
+    if "error" in out or not (rows := after.get("containment")):
+        return out
+    out["containment"] = rows
+    said = [] if out["instruction"] == CLEAR else [out["instruction"]]
+    if cleared is not None:
+        out["containment_cleared"] = cleared
+    if cleared:
+        said.append(f"{', '.join(cleared)} 백그라운드 검토 차단을 해제했다. 같은 실행 기록이 새 판의 검사를 통과했다.")
+    clean = [r["harness"] for r in rows if r["basis"] == "clean" and r["harness"] not in (cleared or [])]
+    if clean:
+        said.append(f"{', '.join(clean)} 실행은 새 판의 검사를 통과했으나 차단을 해제하지 않았다. "
+                    "`osk doctor --vault`로 다시 확인하고 해제 가능하면 `osk doctor --repair`로 계획을 본다.")
+    blocked = [f"{r['harness']}({r['basis']})" for r in rows if r["basis"] != "clean"]
+    if blocked:
+        said.append(f"{', '.join(blocked)} 백그라운드 검토 차단은 갱신으로 풀리지 않았다. "
+                    "`osk doctor --vault`로 사유를 확인하고 사용자에게 알린다.")
+    out["instruction"] = " ".join(said)
+    return out
