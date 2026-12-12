@@ -198,7 +198,7 @@ def test_release_workflow_subprocess():
 def test_architecture_subprocess():
     """구조 규범(docs/CODE-STANDARD.md)의 실측이 기준선과 같다 — 위반이 늘어도, 줄이고 기준선을 낮추지
     않아도 실패다. 엔진을 import하지 않는 `ast` 시험이라 엔진이 깨져 있어도 돈다."""
-    _suite("구조 규범: 층·지연 import·밑줄 접근·넓은 예외·함수 크기가 기준선과 같다", "test_architecture.py")
+    _suite("구조 규범의 실측이 기준선과 같다", "test_architecture.py")
 
 
 def test_surface_snapshot_subprocess():

@@ -53,8 +53,9 @@ KEEP CODE_OF_CONDUCT.md
 KEEP CONTRIBUTING.md
 KEEP SECURITY.md
 KEEP .github/PULL_REQUEST_TEMPLATE.md
-KEEP .github/ISSUE_TEMPLATE/bug_report.yml
-KEEP .github/ISSUE_TEMPLATE/feature_request.yml
+KEEP .github/ISSUE_TEMPLATE/bug_report.md
+KEEP .github/ISSUE_TEMPLATE/feature_request.md
+KEEP .github/ISSUE_TEMPLATE/issue.md
 KEEP .github/ISSUE_TEMPLATE/config.yml
 
 # ── 대상 안에서도 나가지 않는 것 ────────────────────────────

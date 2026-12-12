@@ -2,22 +2,30 @@
 
 Thank you for your interest in contributing to `osk-system`.
 
-Both English and Korean are welcome in issues and pull requests.
+Write issues and pull requests in English or Korean. Edit the Markdown freely, keeping headings in English and removing sections that don't apply.
 
-The four governing documents under `_governance/` (`Constitution.md`, `Bylaws.md`, `Mechanism.md`, `Workbench-Contract.md`) are intentionally maintained in **Korean only** so that release attestation hashes (`release.json`) are not duplicated across parallel translations. For English orientation and operational guides, see [README.md](README.md), [docs/GETTING-STARTED.md](docs/GETTING-STARTED.md), [docs/INSTALL-AGENT.md](docs/INSTALL-AGENT.md), [docs/OPERATE-AGENT.md](docs/OPERATE-AGENT.md), [docs/OPERATING.md](docs/OPERATING.md), [docs/FORMAT.md](docs/FORMAT.md), and [docs/GOVERNANCE-SUMMARY.md](docs/GOVERNANCE-SUMMARY.md).
+The four governing documents under `_governance/` are maintained in Korean. See the [English summary](docs/GOVERNANCE-SUMMARY.md) and the [guide to the file format](docs/FORMAT.md) for background.
 
 ## Ways to Contribute
 
-- **Report bugs** using the [Bug Report](https://github.com/lpaiu-cs/osk-system/issues/new?template=bug_report.yml) form (use a blank issue or direct PR for small documentation typos).
-- **Propose features or improvements** using the [Feature Request](https://github.com/lpaiu-cs/osk-system/issues/new?template=feature_request.yml) form.
+- **[Report a bug](https://github.com/lpaiu-cs/osk-system/issues/new?template=bug_report.md)** by describing the symptoms. Add steps to reproduce if you know them.
+- **[Open a detailed issue](https://github.com/lpaiu-cs/osk-system/issues/new?template=issue.md)** to share an investigation and its scope. Include the root cause only if you know it.
+- **[Propose a feature](https://github.com/lpaiu-cs/osk-system/issues/new?template=feature_request.md)** by describing the problem you want to solve.
 - **Improve documentation or translations** for `README` and `docs/` guides (excluding `_governance/` governing documents).
 - **Submit code fixes or harness adapters** via pull request.
 
-For security vulnerabilities, follow [SECURITY.md](SECURITY.md) instead of opening a public issue.
+Use `[Area] Summary` for issue titles, for example `[Search] Exact matches are missing`. For small documentation fixes, a blank issue or a direct PR is fine.
+Keep vulnerability details private. See [SECURITY.md](SECURITY.md).
+
+## Engine Changes
+
+Follow the [engine code standard](docs/CODE-STANDARD.md) (in Korean) and nearby conventions that agree with it. Keep the code clear and maintainable as you apply these rules.
+
+Fix problems where they originate. Check other callers and existing data before removing a workaround. Share code when callers rely on the same rule. When behavior, names or call relationships change, update or remove stale comments in the affected functions and their callers.
 
 ## Development Setup
 
-Requirements: **Python 3.11+** and **Git**. See [docs/SETUP.md](docs/SETUP.md) for platform details.
+Install **Python 3.11+** and **Git**. See [docs/SETUP.md](docs/SETUP.md) for platform details.
 
 **macOS / Linux:**
 
@@ -37,13 +45,13 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r _governance/_engine/requirements.txt -c _governance/_engine/constraints.txt
 ```
 
-For manual CLI testing on Windows, run `.\osk-cli.cmd` from the vault root, or invoke the module directly with `PYTHONPATH=_governance/_engine` and `.\.venv\Scripts\python.exe -m osk.cli` (or `-m osk.update`).
+For manual CLI testing in PowerShell, run `.\osk-cli.cmd` from the vault root. To invoke the module directly, set `$env:PYTHONPATH = "_governance/_engine"` first, then run `.\.venv\Scripts\python.exe -m osk.cli`.
 
 ## Running Tests
 
-**Do not use `pytest`.** The regression runner uses custom `check()` assertions that collect failures and exit non-zero at the end, which `pytest` swallows.
+Run the test scripts directly. **Do not use `pytest`.** The official runner collects `check()` failures and reports them at the end.
 
-**Everyday development:** Run only the relevant test modules directly, **each in its own Python process** (do not combine multiple test modules in one process — `test_integration` uses the repository itself as a vault):
+During development, run only the relevant test modules, **each in its own Python process**. Here is an example for setup changes.
 
 ```bash
 # macOS / Linux
@@ -55,38 +63,25 @@ For manual CLI testing on Windows, run `.\osk-cli.cmd` from the vault root, or i
 .\.venv\Scripts\python.exe _governance/_engine/tests/test_setup.py
 ```
 
-**When adding new engine files:** Register them with Git before running regression checks (`git add -N -- <new-file>`), then run the full regression suite.
+- Register new engine files with `git add -N -- <new-file>` before checks that use Git's file list.
+- Run [test_architecture.py](_governance/_engine/tests/test_architecture.py) for engine code changes. Register new modules in `LAYERS` first.
+- When moving or refactoring engine code, or changing MCP tools or `osk` CLI options, run [test_surface_snapshot.py](_governance/_engine/tests/test_surface_snapshot.py).
 
-**Full regression suite (release PRs or cross-cutting changes):**
-
-```bash
-# macOS / Linux
-.venv/bin/python _governance/_engine/tests/test_regression.py
-```
-
-```powershell
-# Windows
-.\.venv\Scripts\python.exe _governance/_engine/tests/test_regression.py
-```
-
-If your changes touch `osk.update` or upgrade paths, also verify the full upgrade matrix with `OSK_MATRIX=full`.
-
-**CI behavior:** `.github/workflows/ci.yml` runs the regression suite on Python 3.11 across Windows and Linux (blocking) and macOS (non-blocking). Full CI triggers on PRs to `main` and pushes to `main` (normal PRs targeting `vX.Y-devel` do not trigger full CI).
+For release PRs, use the full [regression suite](_governance/_engine/tests/test_regression.py). See [release verification](docs/SETUP.md#정본-릴리스와-갱신) and the [CI workflow](.github/workflows/ci.yml) for the current platform and upgrade checks.
 
 ## Repository Conventions
 
 - **Never commit personal vault data.** `00_Scope/`, `00_Domain/`, and `00_Person/` in this repository are empty skeletons for new instances. Do not commit personal notes, `_cited/`, `_ledger/`, transcripts, or secrets.
 - **Discuss governing or large changes first.** Open an issue before submitting a PR that changes rules in the four governing documents (`Constitution.md`, `Bylaws.md`, `Mechanism.md`, `Workbench-Contract.md`) or introduces major architectural changes.
-- **Do not use YAML frontmatter in non-node Markdown files.** Any `.md` file outside `_governance/` starting with `---` fails `layout_violations` and `publish.guard_knowledge` as a leaked knowledge node. Use `.yml` Issue Forms under `.github/ISSUE_TEMPLATE/`.
+- **Keep YAML frontmatter out of project guides.** OSK can mistake a guide starting with `---` for a knowledge node. GitHub uses frontmatter in the public repository's Markdown templates under `.github/ISSUE_TEMPLATE/`.
 - **Regular `100644` file modes only.** Release attestation (`release.json`) requires standard `100644` blobs and rejects symlinks, submodules, and executable bits (`100755`), including on newly added scripts.
-- **AI-assisted pull requests.** Using AI coding agents is fine, as long as you understand every change, verify it locally, and keep PRs small and focused.
 
 ## Pull Request Process
 
-1. Fork the repository and branch from the active development branch (`vX.Y-devel`), targeting that same `vX.Y-devel` branch in your PR. `main` is reserved for release PRs (`vX.Y-devel` -> `main`).
+1. Branch from the `vX.Y-devel` branch for your target release and open the PR against that same branch. `main` is reserved for release PRs (`vX.Y-devel` -> `main`).
 2. For normal development PRs targeting `vX.Y-devel`, include `[skip ci]` in commit subjects (omit `[skip ci]` on release PRs).
-3. Keep changes focused and small, run the relevant tests locally, and confirm there are no unintended changes to `release.json` or skeleton directories.
-4. Fill out the PR template with why the change is needed and how you verified it.
+3. For a linked issue, use a title such as `Task #123: Restore exact matches` and start the description with `Related issue: #123`. Otherwise, use a short descriptive title and remove the issue line.
+4. Review the entire diff, including AI-assisted changes. In the [PR template](.github/PULL_REQUEST_TEMPLATE.md), explain the change and how you checked it.
 
 ## Code of Conduct and License
 
