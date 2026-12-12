@@ -29,7 +29,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import (approvals, contract, core, epoch, evictions, evidence_migration as em, evidence_orders as eo, evidence_repair as er,
-               growth_daily, growth_ledger, health_check, notices, native_cli, node_checks, placement, raw,
+               growth_daily, growth_ledger, health_check, migration_ledger as ml, notices, native_cli, node_checks, placement, raw,
                rechecks, response_growth, scope_memory, search_vectors, validate, conversation_capture,
                worker_preflight)
 from . import daemon_control, harness as adapters, services, sync_status, update_check
@@ -439,7 +439,8 @@ def _migrations(vault: Vault) -> list[tuple[str, object, object]]:
             ("포크 사본 중복 관측 줄 묶기 (v6.2)", lambda: em.dedup_plan(vault),
              lambda targets: em.dedup_apply(vault, expect=targets)),
             (em.TWO_COL, lambda: em.two_col_plan(vault),
-             lambda targets: em.two_col_apply(vault, expect=targets))]
+             lambda targets: em.two_col_apply(vault, expect=targets)),
+            (ml.TITLE, lambda: ml.plan(vault), lambda targets: ml.apply(vault, expect=targets))]
 
 
 MIGRATE_FIX = "`osk doctor --migrate`로 옮긴다 — 첫 실행은 계획만 보이고, 확인 뒤 1시간 안의 같은 실행이 적용한다"
@@ -473,7 +474,7 @@ def _due(vault: Vault) -> tuple[list[tuple[str, int | str]], list[tuple[str, str
 
 
 def _migration_hold_items(holds: list[dict]) -> list[dict]:
-    """구형 3칸 이행 보류 및 선행 이행의 미완료 증류 보류를 `doctor --vault`에 숨기지 않고 노출한다(#491 Step 4)."""
+    """이행 장부와 노드의 보류 사유를 `doctor --vault`에 숨기지 않고 노출한다(#491 Step 4)."""
     if not holds:
         return []
     detail = _first([f"{h['path']}({h['reason']})" for h in holds], 2)
@@ -526,13 +527,13 @@ def _confirm(vault: Vault, name: str, review_id: str, show=None) -> bool:
 
 
 def _plan_protected_regions(vault: Vault, migrations: list) -> list[str]:
-    return sorted({r for _name, rows in migrations for path, _h in rows
+    return sorted({r for name, rows in migrations if name != ml.TITLE for path, _h in rows
                    for r in approvals.containing_regions(vault, path)})
 
 
 def _held_migrate_result(applied: list, holds: list[dict]) -> tuple[dict, int]:
     return {"ok": False, "applied": applied, "held": holds,
-            "instruction": "이행 보류된 노드가 남아 있다 — 보류 사유를 먼저 해소한 뒤 "
+            "instruction": "이행 보류 항목이 남아 있다 — 보류 사유를 먼저 해소한 뒤 "
                            "`osk doctor --migrate`를 다시 실행한다"}, 1
 
 
@@ -558,8 +559,9 @@ def migrate(vault: Vault) -> tuple[dict, int]:
                  **({"protected_regions": regions} if regions else {})}
         return {"ok": False, "approval_required": True, "review_id": review_id, "plan": plan,
                 "instruction": MIGRATE_INSTRUCTION, **extra}, 2
-    rechecks.ensure_baseline(vault, carry=True)
     confirmed = dict(plan["migrations"])
+    if set(confirmed) != {ml.TITLE}:
+        rechecks.ensure_baseline(vault, carry=True)
     after: dict[str, str] = {}   # 이 실행의 앞선 이행이 쓴 노드 → 결과 해시. 뒤 이행은 그것을 예상값으로 받는다
     done = []
     for name, _read, apply in _migrations(vault):

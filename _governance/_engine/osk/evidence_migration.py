@@ -23,13 +23,10 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import (approvals, contract, conversation_capture, core, distillation, distillation_store, evidence,
-               graph, nodefile, prose, raw, raw_view, rechecks, placement)
+               graph, migration_ledger as ml, nodefile, prose, raw, raw_view, rechecks, placement)
 from .core import posix_rel, sha256_bytes
+from .migration_ledger import events_path
 from .vault import Vault
-
-
-def events_path(vault: Vault) -> Path:
-    return vault.ledger / "migration" / "events.jsonl"
 
 
 RULE = "비노드 derived-from을 관측 절 줄로 (v5.4 — 헌법 제8조 5·6항)"
@@ -341,11 +338,7 @@ def apply(vault: Vault, expect=None) -> dict:
         p = plan(vault)
         _confirmed([(n["path"], n["before"]) for n in p["nodes"] if n["new"] is not None], expect)
         day = core.now_kst()[:10]
-        manifest = events_path(vault).parent / f"evidence-section-{day}.md"
-        k = 1
-        while manifest.exists():
-            k += 1
-            manifest = events_path(vault).parent / f"evidence-section-{day}-{k}.md"
+        manifest = ml.fresh(vault, f"evidence-section-{day}")
         core.atomic_write(manifest, _manifest(p, day).encode("utf-8"))
         written = 0
         for node in p["nodes"]:
@@ -435,11 +428,7 @@ def heading_apply(vault: Vault, expect=None) -> dict:
         items = heading_plan(vault)
         _confirmed([(it["path"], it["before"]) for it in items if it["new"] is not None], expect)
         day = core.now_kst()[:10]
-        manifest = events_path(vault).parent / f"observation-heading-{day}.md"
-        k = 1
-        while manifest.exists():
-            k += 1
-            manifest = events_path(vault).parent / f"observation-heading-{day}-{k}.md"
+        manifest = ml.fresh(vault, f"observation-heading-{day}")
         holds = [f"- `{it['path']}` — {it['reason']}" for it in items if it["new"] is None]
         todo = [it for it in items if it["new"] is not None]
         head = [f"# 관측 절 제목 이행 — {day}", "",
@@ -655,11 +644,7 @@ def date_apply(vault: Vault, expect=None) -> dict:
         items = date_plan(vault)
         _confirmed([(it["path"], it["before"]) for it in items if it["new"] is not None], expect)
         day = core.now_kst()[:10]
-        manifest = events_path(vault).parent / f"observation-dates-{day}.md"
-        k = 1
-        while manifest.exists():
-            k += 1
-            manifest = events_path(vault).parent / f"observation-dates-{day}-{k}.md"
+        manifest = ml.fresh(vault, f"observation-dates-{day}")
         holds = [f"- `{it['path']}` — {it['reason']}" for it in items if it["new"] is None]
         todo = [it for it in items if it["new"] is not None]
         head = _date_manifest_lines(day, todo, holds)
@@ -824,11 +809,7 @@ def dedup_apply(vault: Vault, expect=None) -> dict:
         items = dedup_plan(vault)
         _confirmed([(it["path"], it["before"]) for it in items if it["new"] is not None], expect)
         day = core.now_kst()[:10]
-        manifest = events_path(vault).parent / f"fork-duplicates-{day}.md"
-        k = 1
-        while manifest.exists():
-            k += 1
-            manifest = events_path(vault).parent / f"fork-duplicates-{day}-{k}.md"
+        manifest = ml.fresh(vault, f"fork-duplicates-{day}")
         holds = [f"- `{it['path']}` — {it['reason']}" for it in items if it["new"] is None]
         todo = [it for it in items if it["new"] is not None]
         head = _dedup_manifest_lines(day, todo, holds)
@@ -997,7 +978,7 @@ def two_col_plan(vault: Vault) -> list[dict]:
 def collect_holds(holds: dict[str, dict], name: str, rows: list[dict]) -> None:
     """경로별로 미완료 증류 보류를 한 번만 싣고, 같은 노드에 3칸 이행 보류가 있으면 그것을 우선한다."""
     for item in rows:
-        if name == TWO_COL and item["new"] is None:
+        if name in (TWO_COL, ml.TITLE) and item["new"] is None:
             holds[item["path"]] = {"path": item["path"], "reason": item["reason"]}
         elif item.get("pending_distillation"):
             holds.setdefault(item["path"], {"path": item["path"], "reason": item["reason"], "migration": name})
@@ -1005,10 +986,11 @@ def collect_holds(holds: dict[str, dict], name: str, rows: list[dict]) -> None:
 
 def migration_holds(vault: Vault) -> list[dict]:
     """`doctor --vault`/`--migrate`가 숨기지 않고 보고할 보류 항목 목록(#491 Step 4).
-    필수 3칸 이행 보류 전체와, 미완료 증류 작업 때문에 선행 이행(`v5.4`·`heading`·`date`·`dedup`)에서
+    장부 이관·필수 3칸 이행 보류와, 미완료 증류 작업 때문에 선행 이행(`v5.4`·`heading`·`date`·`dedup`)에서
     일시 보류된 노드를 경로 기준으로 중복 없이 모은다."""
     holds = {}
     collect_holds(holds, TWO_COL, two_col_plan(vault))
+    collect_holds(holds, ml.TITLE, ml.plan(vault))
     if next(distillation_store.iter_jobs(vault), None) is None:
         return list(holds.values())
     predecessors = (
@@ -1083,16 +1065,6 @@ def _two_col_manifest_close(todo: list[dict], holds: list[str], regions: list[st
     return close
 
 
-def _fresh_txt_manifest(vault: Vault, stem: str) -> Path:
-    """Obsidian 네이티브 검색·그래프 잡음을 막기 위해 `.txt` 확장자로 이행 장부를 연다(#491 Step 4)."""
-    manifest = events_path(vault).parent / f"{stem}.txt"
-    k = 1
-    while manifest.exists():
-        k += 1
-        manifest = events_path(vault).parent / f"{stem}-{k}.txt"
-    return manifest
-
-
 def two_col_apply(vault: Vault, expect=None) -> dict:
     """구형 3칸 관측 줄을 2칸 공식 형식으로 1:1 이행한다(#491 Step 4).
     전수 목록(`.txt`)과 `events.jsonl` 이행 기록을 먼저 남긴 뒤 쓰고, 관련 로컬 증류 저널과
@@ -1103,7 +1075,7 @@ def two_col_apply(vault: Vault, expect=None) -> dict:
         held_items = [it for it in items if it["new"] is None]
         _confirmed([(it["path"], it["before"]) for it in todo], expect)
         day = core.now_kst()[:10]
-        manifest = _fresh_txt_manifest(vault, f"observation-2col-{day}")
+        manifest = ml.fresh(vault, f"observation-2col-{day}")
         holds = [f"- `{it['path']}` — {it['reason']}" for it in held_items]
         head = _two_col_manifest_head(day, todo, holds)
         core.atomic_write(manifest, "\n".join(head).encode("utf-8"))

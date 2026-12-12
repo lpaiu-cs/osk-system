@@ -285,6 +285,7 @@ def main():
                  and e["source"] in {m["from"] for m in plan["files"]}]
         assert [(e["kind"], e["source"], e["before"]) for e in moved] == [
             ("move", m["from"], m["hash"]) for m in plan["files"]], moved
+        assert rep["applied"][0]["manifest"].endswith(".txt"), rep
         listing = (root / rep["applied"][0]["manifest"]).read_text(encoding="utf-8")
         assert all(f"`{m['from']}` → `{m['to']}`" in listing for m in plan["files"]), listing
         assert "## 결과" in listing and "→ 보류 — " in listing, listing

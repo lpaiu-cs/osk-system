@@ -1,0 +1,158 @@
+"""이행·수리 장부의 경로와 기존 Markdown 장부의 승인된 확장자 이관(Mechanism §5)."""
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+from datetime import date
+from pathlib import Path
+
+from . import core, placement
+from .errors import WriteError
+from .vault import Vault
+
+TITLE = "이행·수리 장부 .md → .txt (v6.3)"
+_TITLES = {
+    "evidence-section": ("근거 절 이행", "관측 절 이행"),
+    "observation-heading": ("관측 절 제목 이행",),
+    "observation-dates": ("관측 줄 날짜 이행",),
+    "fork-duplicates": ("포크 사본 중복 관측 줄 이행",),
+    "cited-records": ("인용 기록 이관",),
+    "evidence-repair": ("관측 절 수리",),
+}
+_STEM = re.compile(r"(" + "|".join(_TITLES) + r")-([0-9]{4}-[0-9]{2}-[0-9]{2})(?:-[1-9][0-9]*)?")
+
+
+def events_path(vault: Vault) -> Path:
+    path = vault.ledger / "migration" / "events.jsonl"
+    if not core.canon_rel(vault.root, core.posix_rel(path, vault.root)):
+        raise WriteError("이행 대장 경로에 링크가 있어 중단했다")
+    return path
+
+
+def _ignored(vault: Vault, paths: list[str]) -> set[str]:
+    """무시되는 .txt로 옮기면 동기화 때 원본 삭제만 전파된다."""
+    if not (vault.root / ".git").exists():
+        return set()
+    try:
+        proc = subprocess.run(["git", "check-ignore", "--stdin", "-z"], cwd=vault.root,
+                              input=("\0".join(paths) + "\0").encode(), capture_output=True, timeout=30,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise WriteError("장부의 Git 무시 여부를 확인하지 못했다") from exc
+    if proc.returncode not in (0, 1):
+        raise WriteError("장부의 Git 무시 여부를 확인하지 못했다")
+    return set(proc.stdout.decode().split("\0")) - {""}
+
+
+def fresh(vault: Vault, stem: str) -> Path:
+    """같은 날 앞서 쓴 장부와 아직 옮기지 않은 .md 장부의 자리를 비워 둔다."""
+    folder = events_path(vault).parent
+    taken = {p.name.casefold() for p in folder.iterdir()} if folder.is_dir() else set()
+    name, k = stem, 1
+    while f"{name}.txt" in taken or f"{name}.md" in taken:
+        k += 1
+        name = f"{stem}-{k}"
+    dest = folder / f"{name}.txt"
+    if _ignored(vault, [core.posix_rel(dest, vault.root)]):
+        raise WriteError(f"Git이 이행 장부를 무시한다 — 무시 설정을 확인한다: {dest.name}")
+    return dest
+
+
+def _references(vault: Vault) -> dict[str, str]:
+    # 경로 좌표 외에 확장자를 생략한 위키 링크도 있어 장부 이름 자체를 찾는다.
+    refs, errors = {}, []
+    for path, _ in placement.iter_nodes(vault, errors):
+        for match in _STEM.finditer(path.read_text(encoding="utf-8").casefold()):
+            refs.setdefault(match[0], core.posix_rel(path, vault.root))
+    if errors:
+        raise WriteError("노드를 모두 읽지 못해 장부 참조를 확인할 수 없다")
+    return refs
+
+
+def _legacy(vault: Vault, path: Path, match: re.Match) -> dict | None:
+    prefix, day = match.groups()
+    rel = core.posix_rel(path, vault.root)
+    if not core.canon_rel(vault.root, rel) or not path.is_file():
+        return None
+    data = path.read_bytes()
+    try:
+        date.fromisoformat(day)
+        text = data.decode("utf-8-sig")
+        lines = text.splitlines()
+    except ValueError:
+        return None
+    conflict = any(s.startswith(("<<<<<<< ", "=======", ">>>>>>> ")) for s in lines)
+    titles = {f"# {title} — {day}" for title in _TITLES[prefix]}
+    if not titles.intersection(lines if conflict else lines[:1]):
+        return None
+    reason = ""
+    if conflict or not re.search(r"^## 결과\r?\n(?:\r?\n)*- \S", text, re.MULTILINE):
+        reason = "결과 요약이 없거나 충돌 표시가 남은 장부"
+    return {"path": rel, "before": core.sha256_bytes(data), "new": rel[:-3] + ".txt", "reason": reason}
+
+
+def plan(vault: Vault) -> list[dict]:
+    folder = events_path(vault).parent
+    if not folder.is_dir():
+        return []
+    files = sorted(folder.iterdir())
+    rows = [row for p in files if p.suffix == ".md" and (match := _STEM.fullmatch(p.stem))
+            if (row := _legacy(vault, p, match))]
+    if not rows:
+        return []
+    refs = _references(vault)
+    ignored = _ignored(vault, [r["new"] for r in rows])
+    taken = {p.name.casefold() for p in files}
+    for row in rows:
+        src, dst = vault.root / row["path"], vault.root / row["new"]
+        if row["new"] in ignored:
+            row["reason"] = "Git이 대상 장부를 무시한다 — 무시 설정을 확인한다"
+        elif src.stem in refs:
+            row["reason"] = f"장부를 참조하는 노드가 있다 — {refs[src.stem]}"
+        elif dst.name in taken and not (core.canon_rel(vault.root, row["new"]) and dst.exists() and src.samefile(dst)):
+            row["reason"] = f"같은 이름의 대상이 이미 있다 — {dst.name}"
+        if row["reason"]:
+            row["new"] = None
+    return rows
+
+
+def _move(vault: Vault, row: dict) -> None:
+    src, dst = vault.root / row["path"], vault.root / row["new"]
+    digest = row["before"]
+    if not core.canon_rel(vault.root, row["path"]) or core.sha256_file(src) != digest:
+        raise WriteError(f"확인 뒤 바뀐 장부 — {src.name}")
+    core.ledger_append(events_path(vault), {"kind": "move", "source": row["path"], "dest": row["new"],
+                                           "before": digest, "after": digest, "rule": TITLE})
+    # rename은 POSIX에서 대상을 덮는다. 링크 직후 중단됐다면 같은 파일인지 확인하고 마저 옮긴다.
+    try:
+        os.link(src, dst)
+    except FileExistsError:
+        if not core.canon_rel(vault.root, row["new"]) or not src.samefile(dst):
+            raise
+    core.fsync_dir(dst.parent)
+    if not src.samefile(dst) or core.sha256_file(dst) != digest:
+        raise WriteError(f"이관 중 바뀐 장부 — 원본을 지우지 않았다: {src.name}")
+    src.unlink()
+    core.fsync_dir(src.parent)
+
+
+def apply(vault: Vault, expect: list) -> dict:
+    with core.mutation_lock(vault):
+        rows = plan(vault)
+        todo = [r for r in rows if r["new"]]
+        if [[r["path"], r["before"]] for r in todo] != expect:
+            raise WriteError("확인받은 장부 이관 계획과 달라졌다 — 옮기지 않았다")
+        day = core.now_kst()[:10]
+        manifest = fresh(vault, f"migration-ledgers-{day}")
+        head = [f"# {TITLE} — {day}", "", "## 대상", ""]
+        for r in rows:
+            dest = r["new"] or f"보류 — {r['reason']}"
+            head.append(f"- {r['path']} → {dest} ({r['before']})")
+        core.atomic_create(manifest, "\n".join(head).encode())
+        for row in todo:
+            _move(vault, row)
+        held = len(rows) - len(todo)
+        head.extend(["", "## 결과", "", f"- 옮긴 장부 {len(todo)}개 · 보류 {held}개", ""])
+        core.atomic_write(manifest, "\n".join(head).encode())
+        return {"ok": True, "count": len(todo), "holds": held, "manifest": core.posix_rel(manifest, vault.root)}

@@ -43,7 +43,7 @@ from collections import Counter
 from pathlib import Path
 from typing import NamedTuple
 
-from . import (approvals, contract, core, distillation_store, evidence, evidence_migration as em, graph,
+from . import (approvals, contract, core, distillation_store, evidence, evidence_migration as em, graph, migration_ledger as ml,
                harness as adapters, node_checks, nodefile, prose, raw, rechecks, roots)
 from .core import posix_rel, sha256_bytes
 from .vault import Vault
@@ -577,14 +577,6 @@ def _confirmed(planned: list[list[str]], expect) -> None:
                            "`osk doctor --repair`로 새 확인을 받는다: " + ", ".join(extra))
 
 
-def _fresh(directory: Path, stem: str) -> Path:
-    path, k = directory / f"{stem}.md", 1
-    while path.exists():
-        k += 1
-        path = directory / f"{stem}-{k}.md"
-    return path
-
-
 def _carry_receipts(vault: Vault, it: dict, after: str) -> None:
     """고친 노드를 로컬 증류 저널에 이어 적는다. 영수증은 증류가 더한 단위의 해시를 재므로, 사라진 단위는
     그것을 잇는 단위 전부로 옮긴다(`_unit_map`) — 하나라도 빠지면 그 줄이 뒤에 지워져도 보존으로 남는다.
@@ -601,7 +593,7 @@ def apply(vault: Vault, expect=None, demote: bool = False) -> dict:
         todo = [it for it in items if it["new"] is not None]
         _confirmed(targets(items), expect)
         day = core.now_kst()[:10]
-        manifest = _fresh(em.events_path(vault).parent, f"evidence-repair-{day}")
+        manifest = ml.fresh(vault, f"evidence-repair-{day}")
         head = manifest_lines(items, day)
         core.atomic_write(manifest, "\n".join(head).encode("utf-8"))
         rewritten = {}
