@@ -34,6 +34,14 @@ Stop counter. Its separate input counter always advances, including in backgroun
 so losing CLI access cannot restart the fallback's overdue work at zero. Resume retains
 both counters. Enabling the feature does not replay all old answers.
 
+Rewinding a conversation preserves its completed reviews, citations and cumulative
+Stop count. Only turns the host identifies as withdrawn leave the active review range.
+The next review can compare the replacement with earlier evidence in `rewind_context`.
+Codex counts completions on the conversation's own pages, excluding the declared fork
+parent. Claude Code keeps earlier messages in the transcript and marks a rewind.
+Antigravity can reuse a step number, so the counter tracks repeated inputs at that
+step and counts a replacement once, even across repeated reads.
+
 Start/input hooks never wait on the CLI: a detached worker they start runs the local
 authentication/version queries (at most every 10 minutes, 30 s per query), with no
 inference, and the hooks read its last verdict — the fork route until it first answers.

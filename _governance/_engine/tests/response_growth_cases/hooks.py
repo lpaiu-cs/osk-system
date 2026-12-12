@@ -291,6 +291,7 @@ class HookCases:
             rg.after_hook(VAULT, more[0])
             said = [run(stop, 'Stop', n)[0] for n in (5, 6)]
             assert 'capture diagnostic' in said[0] and 'prefix changed' in said[0] and not said[1], said
+            assert said[0].count('ValueError:') == 1, said
         ''')
 
     def test_input_hook_imports_no_yaml_or_tz_data(self):

@@ -8,7 +8,7 @@ import uuid
 from pathlib import Path
 from unittest import mock
 
-from integration_cases.support import claude_round, claude_row, legacy_cursor, queued, stamped, TMP, VAULT
+from integration_cases.support import claude_round, claude_row, evidenced, legacy_cursor, queued, stamped, TMP, VAULT
 from osk import (integration as it, raw, transcripts, conversation_capture, conversation_review,  # noqa: E402
                  conversation_state)  # noqa: E402
 
@@ -53,17 +53,60 @@ class CopyCases:
         self.assertNotIn("question 2", " ".join(t["user"] for t in self.turns(rules=conversation_capture.turn_rules(s))))
         self.assertEqual(self.capture()["appended"], 0)
 
-    def test_claude_rewind_past_a_reviewed_turn_is_refused_by_name(self):
+    def test_claude_rewind_keeps_past_receipts_and_only_reviews_the_new_branch(self):
+        from osk import conversation_cite, distillation
         one, two = claude_round(self.sid, 1), claude_round(self.sid, 2)
         self.transcript(one + two)
-        first = self.capture()
-        conversation_review.acknowledge(VAULT, "claude", self.sid, first["through"], "no_value", "synthetic fixture")
-        before = conversation_state.load_state(VAULT, conversation_state.state_path(VAULT, "claude", self.sid), "claude", self.sid)["rounds"]
+        first = conversation_capture.capture(VAULT, "claude", self.sid, str(self.path), self.sid, "00_Scope/W1")
+        cite = conversation_cite.cite(VAULT, "claude/" + self.sid, quote="question 2")["round_ref"]
+        job = {"key": self.sid, "sources": [cite], "hub": "W1"}
+        node = distillation.create_node(VAULT, job, title="Before the rewind", summary="retained evidence",
+                                       body=evidenced("The second answer informed this decision.", cite),
+                                       drafter="fable-5", space="00_Scope/W1")
+        recorded = conversation_review.acknowledge(VAULT, "claude", self.sid, first["through"], "preserved",
+                                                   "answer two", [{"key": self.sid}])
+        files = [VAULT.root / node["path"], raw.raw_file(VAULT, raw.parse_ref(cite)[0])]
+        originals = [f.read_bytes() for f in files]
         self.transcript(one + two + [self.rewind("answer-1")] + claude_round(self.sid, 3))
-        found = self.capture()
-        self.assertFalse(found["ok"])
-        self.assertIn("Claude rewound past a reviewed turn", found["capture_error"])
-        self.assertEqual(conversation_state.load_state(VAULT, conversation_state.state_path(VAULT, "claude", self.sid), "claude", self.sid)["rounds"], before)
+        capture = lambda: conversation_capture.capture(VAULT, "claude", self.sid, str(self.path), self.sid)
+        found = capture()
+        self.assertTrue(found["ok"], found)
+        self.assertEqual((found["reverted_reviewed"], found["reviewed_rounds"], found["captured_rounds"]), (1, 1, 2))
+        self.assertEqual(found["pending_refs"], [raw.native_ref("claude", self.sid, "user-3")])
+        old = conversation_review.review_status(VAULT, "claude", self.sid, first["through"])
+        self.assertEqual(old["review"], recorded["last_review"])
+        self.assertEqual(old["status"], "complete")
+        prompt = it.prompt(VAULT, "claude", self.sid, include_organization=False)
+        self.assertEqual(prompt["rewind_context"]["prior_evidence"], [{"node": node["id"], "citation": cite}])
+        self.assertIn("2번째 턴", prompt["range"])
+        with self.assertRaisesRegex(ValueError, "cites no turn"):
+            conversation_review.acknowledge(VAULT, "claude", self.sid, prompt["through"],
+                                             "preserved", "old proof", [{"key": self.sid}])
+        conversation_review.acknowledge(VAULT, "claude", self.sid, prompt["through"], "deferred", "later")
+        self.assertIn("rewind_context", it.prompt(VAULT, "claude", self.sid, include_organization=False))
+        conversation_review.acknowledge(VAULT, "claude", self.sid, prompt["through"], "no_value", "new words")
+        self.assertFalse(capture()["pending"])
+        self.assertEqual([f.read_bytes() for f in files], originals)
+        # An explicit evidence correction can still reopen the historical review.
+        reopened = conversation_review.reopen(VAULT, "claude", self.sid, [cite], "corrected observation")
+        self.assertTrue(reopened["repair_pending"])
+        repair = it.prompt(VAULT, "claude", self.sid, include_organization=False)
+        self.assertEqual(repair["through"], first["through"])
+        self.assertNotIn("rewind_context", repair)
+        done = conversation_review.acknowledge(VAULT, "claude", self.sid, repair["through"], "no_value", "checked")
+        self.assertFalse(done["pending"])
+
+    def test_claude_rewind_into_a_copy_preserves_the_parents_review(self):
+        at = time.time() - 2 * 86400
+        parent, opath, _ = self.fork(at, at + 100)
+        original = conversation_capture.status(VAULT, "claude", parent)
+        conversation_review.acknowledge(VAULT, "claude", parent, original["through"], "no_value", "parent")
+        copies = it._copies_by_parent(VAULT)[("claude", parent)]
+        self.assertEqual(it._drop_fork_rewound(VAULT, "claude", parent, copies), 0)
+        again = conversation_capture.capture(VAULT, "claude", parent, str(opath), "capture-tests")
+        self.assertEqual((again["reviewed_rounds"], again["pending_refs"]), (3, []))
+        child = conversation_capture.status(VAULT, "claude", copies[0][0]["conversation_id"])
+        self.assertEqual((child["inherited_rounds"], child["reviewed_rounds"], len(child["pending_refs"])), (1, 0, 1))
 
     def test_claude_rewind_into_a_copy_drops_the_turns_it_left_behind(self):
         # #235: the app's rewind cuts a copy right before the message it rewinds to and goes on
