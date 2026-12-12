@@ -104,7 +104,7 @@
       "commands": {}
      },
      "list": {
-      "help": "심의를 기다리는 충돌 후보와 열린 사건",
+      "help": "심의 대기 후보와 열린 사건, 처분 충돌과 적용 재개 명령",
       "options": [],
       "commands": {}
      }
@@ -148,6 +148,16 @@
       "nargs": 0,
       "required": false,
       "default": false
+     },
+     {
+      "flags": [
+       "--verify"
+      ],
+      "action": "_StoreTrueAction",
+      "nargs": 0,
+      "required": false,
+      "default": false,
+      "help": "--harness로 고른 호스트가 새 대화 한 턴의 훅·MCP·포착을 확인해야 성공한다"
      },
      {
       "flags": [
@@ -207,7 +217,7 @@
     "commands": {}
    },
    "fork": {
-    "help": "구독 fork 준비 점검 (읽기 전용)",
+    "help": "구독 fork 준비 점검과 봉쇄 해제",
     "options": [],
     "commands": {
      "doctor": {
@@ -250,6 +260,24 @@
         "nargs": 0,
         "required": false,
         "default": false
+       }
+      ],
+      "commands": {}
+     },
+     "unseal": {
+      "help": "실행 증거를 확인할 수 없는 봉쇄를 사용자가 대화형 단말에서 직접 해제",
+      "options": [
+       {
+        "flags": [
+         "--harness"
+        ],
+        "action": "_StoreAction",
+        "required": true,
+        "choices": [
+         "antigravity",
+         "claude",
+         "codex"
+        ]
        }
       ],
       "commands": {}
@@ -385,6 +413,14 @@
         "required": false,
         "default": false,
         "help": "하루 정기 실행: 주간 한도 조정, 묶음 실행, 묶음마다 한도 조회(--limit·--timeout 무시)"
+       },
+       {
+        "flags": [
+         "--due"
+        ],
+        "action": "_StoreAction",
+        "required": false,
+        "help": "--daily와 함께: 최근 예정 뒤로 정기 실행이 끝난 적이 없을 때만 실행(macOS 로그인 보충)"
        },
        {
         "flags": [
