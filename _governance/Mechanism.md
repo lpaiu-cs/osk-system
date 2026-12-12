@@ -780,7 +780,7 @@ derived-from: "[[2026-07-28-space-structure-deliberation-record]]"
    |---|---|
    | pem-private-key | `-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----` |
    | aws-access-key | `(?<![A-Za-z0-9_])AKIA[0-9A-Z]{16}(?![A-Za-z0-9_])` |
-   | aws-secret-access-key | `(?<![A-Za-z0-9_])(?i:aws_secret_access_key)\s*[:=]\s*['"]?[A-Za-z0-9/+=]{40}(?![A-Za-z0-9_/+=])['"]?` |
+   | aws-secret-access-key | `(?<![A-Za-z0-9_])['"]?(?i:aws_secret_access_key)['"]?\s*[:=]\s*['"]?[A-Za-z0-9/+=]{40}(?![A-Za-z0-9_/+=])['"]?` |
    | github-token | `(?<![A-Za-z0-9_])gh[pousr]_[A-Za-z0-9]{36,}(?![A-Za-z0-9_])` |
    | github-pat | `(?<![A-Za-z0-9_])github_pat_[A-Za-z0-9_]{36,}(?![A-Za-z0-9_])` |
    | gitlab-pat | `(?<![A-Za-z0-9_])glpat-[A-Za-z0-9_\-]{20,}(?![A-Za-z0-9_])` |

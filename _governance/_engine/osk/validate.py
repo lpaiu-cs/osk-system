@@ -371,7 +371,7 @@ CHECKS = (
     ("승인 대장 스키마", _approval_schema),
     ("퇴출 기록부 스키마", _eviction_schema),
     ("사건 파일 헤더", _case_headers),
-    ("비밀값 미기록(_scope_memory · 인용 기록 감사)", _recorded_secrets),
+    ("인용 기록·_scope_memory 비밀값 미기록", _recorded_secrets),
     # 14. 정합성 검사 — 충돌 후보 (헌법 12조 1·2항). 기계 판정이 가능한 유형만 검출해 **보고**한다.
     #     상정·각하는 사용자 전속이므로 대장에 자동으로 기록하지 않는다(헌법 12조 3항 · 시행령 §11 3항).
     ("정합성 검사(충돌 후보 없음)", lambda s: conflict_candidates(s.idx)),

@@ -17,7 +17,7 @@ import re
 PATTERNS = {
     "pem-private-key": r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----",
     "aws-access-key": r"(?<![A-Za-z0-9_])AKIA[0-9A-Z]{16}(?![A-Za-z0-9_])",
-    "aws-secret-access-key": r'''(?<![A-Za-z0-9_])(?i:aws_secret_access_key)\s*[:=]\s*['"]?[A-Za-z0-9/+=]{40}(?![A-Za-z0-9_/+=])['"]?''',
+    "aws-secret-access-key": r'''(?<![A-Za-z0-9_])['"]?(?i:aws_secret_access_key)['"]?\s*[:=]\s*['"]?[A-Za-z0-9/+=]{40}(?![A-Za-z0-9_/+=])['"]?''',
     "github-token": r"(?<![A-Za-z0-9_])gh[pousr]_[A-Za-z0-9]{36,}(?![A-Za-z0-9_])",
     "github-pat": r"(?<![A-Za-z0-9_])github_pat_[A-Za-z0-9_]{36,}(?![A-Za-z0-9_])",
     "gitlab-pat": r"(?<![A-Za-z0-9_])glpat-[A-Za-z0-9_\-]{20,}(?![A-Za-z0-9_])",
@@ -61,7 +61,7 @@ def boundary_hits(prefix: str, suffix: str) -> list[str]:
 POSITIVE = {
     "pem-private-key": "-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----",
     "aws-access-key": "key=" + "AKIA" + "IOSFODNN7EXAMPLE",
-    "aws-secret-access-key": "aws_secret_access_key=" + "wJalrXUtnFEMI/K7MDENG/bPxRfiCY" + "EXAMPLEKEY",
+    "aws-secret-access-key": '{"aws_secret_access_key": "' + "wJalrXUtnFEMI/K7MDENG/bPxRfiCY" + 'EXAMPLEKEY"}',
     "github-token": "ghp_" + "a" * 36,
     "github-pat": "github_pat_" + "a" * 22 + "_" + "b" * 59,
     "gitlab-pat": "glpat-" + "a" * 20,
@@ -108,6 +108,7 @@ NEGATIVE = [
     "aws_secret_access_key=${AWS_SECRET_ACCESS_KEY}",
     'aws_secret_access_key=""',
     "aws_secret_access_key=" + "a" * 41,   # 표준 40자 초과
+    '{"not_aws_secret_access_key": "' + "wJalrXUtnFEMI/K7MDENG/bPxRfiCY" + 'EXAMPLEKEY"}',
     "eyJ" + "a" * 20 + ".eyJ" + "b" * 20 + "." + "c" * 20,  # 일반 JWT는 자동 치환 제외
     "Authorization: Basic abc",
     # ASCII 단어문자가 앞뒤에 붙으면 여전히 토큰이 아니다 — 경계를 넓힌 것이

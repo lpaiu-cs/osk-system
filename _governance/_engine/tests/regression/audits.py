@@ -741,6 +741,8 @@ def test_secret_filter_boundary_322():
     npm_tok = "npm_" + "n" * 36
     aws_sec = "aws_secret_access_key=" + "wJalrXUtnFEMI/K7MDENG/bPxRfiCY" + "EXAMPLEKEY"
     aws_sec_quoted = 'AWS_SECRET_ACCESS_KEY: "' + "wJalrXUtnFEMI/K7MDENG/bPxRfiCY" + 'EXAMPLEKEY"'
+    aws_sec_json = '{"aws_secret_access_key": "' + "wJalrXUtnFEMI/K7MDENG/bPxRfiCY" + 'EXAMPLEKEY"}'
+    aws_sec_single = "{'AWS_SECRET_ACCESS_KEY': '" + "wJalrXUtnFEMI/K7MDENG/bPxRfiCY" + "EXAMPLEKEY'}"
     jwt_bare = "eyJ" + "a" * 20 + ".eyJ" + "b" * 20 + "." + "c" * 20
     pem_open = "-----BEGIN RSA " + "PRIVATE KEY-----\nabc\n"
     pem_close = "-----END RSA " + "PRIVATE KEY-----\n"
@@ -756,6 +758,8 @@ def test_secret_filter_boundary_322():
         ("npm-token", f"{npm_tok}로 배포"),
         ("aws-secret-access-key", aws_sec + "이다"),
         ("aws-secret-access-key", aws_sec_quoted),
+        ("aws-secret-access-key", aws_sec_json),
+        ("aws-secret-access-key", aws_sec_single),
     ):
         out, hits = secrets.filter_text(sample)
         check(f"신규·확장 비밀값 패턴 적중: {want} (#322)",
@@ -766,6 +770,7 @@ def test_secret_filter_boundary_322():
         "pk_live_" + "a" * 24,
         "sk_test_" + "a" * 24,
         "aws_secret_access_key=${AWS_SECRET_ACCESS_KEY}",
+        '{"not_aws_secret_access_key": "' + "wJalrXUtnFEMI/K7MDENG/bPxRfiCY" + 'EXAMPLEKEY"}',
         "hf_model_config_with_underscores_and_long_name",
     ):
         _out, hits = secrets.filter_text(neg)
@@ -843,9 +848,9 @@ def test_secret_filter_boundary_322():
         smp.parent.mkdir(parents=True, exist_ok=True)
         smp.write_text(f"- 유입 테스트 {gh_pat}\n", encoding="utf-8")
         rep_sm = validate.run(VAULT, cli.published_tools)
-        check("활성 `_scope_memory/` 비밀값 적중은 FAIL을 유지한다 (#322)",
+        check("활성 `_scope_memory/` 비밀값 적중은 기존 검증 항목 식별자로 FAIL을 유지한다 (#322)",
               rep_sm["verdict"] == "FAIL"
-              and any("비밀값" in next(iter(f)) for f in rep_sm["fail"])
+              and any("인용 기록·_scope_memory 비밀값 미기록" in f for f in rep_sm["fail"])
               and gh_pat not in json.dumps(rep_sm, ensure_ascii=False), rep_sm["fail"])
 
         # ⑤ 공개 반출(`publish.guard_secrets`)은 신규 패턴 적중 시 차단하고 원문을 노출하지 않는다
