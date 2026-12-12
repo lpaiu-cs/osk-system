@@ -2297,3 +2297,455 @@ class RecheckCases:
             write.update_node(VAULT, 'B', rechecked=['A'])
             assert not rechecks.report(VAULT, graph.Index(VAULT))
         """)
+
+    def test_step4_legacy_3col_mandatory_validate_and_doctor_guidance(self):
+        # #491 Step 4 (A1): legacy 3-col observation lines fail validate immediately on ALL vaults
+        # regardless of `evidence-section` activation state, never get hijacked by `doctor --repair`,
+        # and route users to `doctor --migrate` across doctor, health_check, and update_health.
+        self.check_case("""
+            from osk import cli, contract, core, doctor, health_check, raw, update_health, validate, write
+
+            rec = raw.record_path(VAULT, None, 'claude-5401a111' + '0' * 24)
+            raw.write_raw(VAULT, rec, raw.round_block(1, 'q1', 'g1', cited={
+                'harness': 'claude', 'conversation': 'c-s4-a1', 'turn': 't1',
+                'user_by': 'engine', 'user_sha256': core.sha256_bytes(b'q1'), 'turn_date': '2026-11-10'}))
+            c1 = raw.coordinate(VAULT, rec, 1, raw.Records(VAULT))
+
+            created = write.create_node(VAULT, 'Legacy3ColA1', 'a1 host', 'Claim.', 'gpt-6-astra', space='00_Scope/W1')
+            p = VAULT.root / created['path']
+            head = p.read_bytes()[:contract.body_offset(p.read_bytes())]
+            p.write_bytes(head + f'Claim.\\n\\n# 관측\\n\\n- 2026-11-10 · `{c1}` · 지지 — 구형 3칸\\n'.encode('utf-8'))
+
+            # 1) Unrecorded evidence-section -> STILL FAIL on legacy 3-col check, while 근거 절 stays clean.
+            rep0 = validate.run(VAULT, cli.published_tools)
+            assert rep0['verdict'] == 'FAIL' and not rep0['evidence_section_active'], rep0
+            assert any(validate.LEGACY_3COL_CHECK in d for d in rep0['fail']), rep0['fail']
+            assert not any('근거 절' in d for d in rep0['fail']), rep0['fail']
+            assert rep0['evidence_section'] == {}, rep0['evidence_section']
+            assert rep0['evidence_section_legacy_3col'] == {'nodes': 1, 'lines': 1, 'fix': 'osk doctor --migrate'}
+
+            # 2) Explicitly deactivated evidence-section -> STILL FAIL.
+            core.ledger_append(VAULT.validators, {'kind': 'deactivate', 'rule': 'evidence-section', 'reason': 'test'})
+            rep_off = validate.run(VAULT, cli.published_tools)
+            assert rep_off['verdict'] == 'FAIL' and not rep_off['evidence_section_active'], rep_off
+            assert any(validate.LEGACY_3COL_CHECK in d for d in rep_off['fail']), rep_off['fail']
+
+            # 3) Activated evidence-section -> STILL FAIL only on legacy 3-col, not 근거 절.
+            core.ledger_append(VAULT.validators, {'kind': 'activate', 'rule': 'evidence-section', 'reason': 'test'})
+            rep_on = validate.run(VAULT, cli.published_tools)
+            assert rep_on['verdict'] == 'FAIL' and rep_on['evidence_section_active'], rep_on
+            assert any(validate.LEGACY_3COL_CHECK in d for d in rep_on['fail']), rep_on['fail']
+            assert not any('근거 절' in d for d in rep_on['fail']), rep_on['fail']
+
+            # 4) doctor --repair and --repair unsourced NEVER hijack valid 3-col lines.
+            before_bytes = p.read_bytes()
+            rep_r1, code_r1 = doctor.repair(VAULT, demote=False)
+            rep_r2, code_r2 = doctor.repair(VAULT, demote=True)
+            assert (code_r1, rep_r1['applied']) == (0, None), rep_r1
+            assert (code_r2, rep_r2['applied']) == (0, None), rep_r2
+            assert p.read_bytes() == before_bytes
+
+            # 5) doctor --vault & health_check guide legacy 3-col strictly to --migrate (not --repair).
+            vrep, vcode = doctor.vault(VAULT, cli.published_tools)
+            assert vcode == 1
+            chk = {i['check']: i for i in vrep['items']}
+            assert chk[f'검증 {validate.LEGACY_3COL_CHECK}']['level'] == 'fail'
+            assert '--migrate' in chk[f'검증 {validate.LEGACY_3COL_CHECK}']['fix']
+            assert '--repair' not in chk[f'검증 {validate.LEGACY_3COL_CHECK}']['fix']
+            assert '관측 절 수리' not in chk
+
+            agent, user, news = health_check.session_notice(VAULT)
+            assert 'doctor --migrate' in agent and 'doctor --repair' not in agent, agent
+            assert news == {validate.LEGACY_3COL_CHECK: 1}, news
+            surf = health_check.surface(VAULT)
+            assert 'doctor --migrate' in surf['how'] and 'doctor --repair' not in surf['how'], surf
+
+            # Mixed failures (both 근거 절 and 구형 3칸 관측 줄) mention both --migrate and --repair.
+            health_check.record(VAULT, 'FAIL', {validate.LEGACY_3COL_CHECK: 1, '근거 절': 2}, started=9999999999.0)
+            mix_agent, _, _ = health_check.session_notice(VAULT)
+            mix_surf = health_check.surface(VAULT)
+            assert 'doctor --migrate' in mix_agent and 'doctor --repair' in mix_agent, mix_agent
+            assert 'doctor --migrate' in mix_surf['how'] and 'doctor --repair' in mix_surf['how'], mix_surf
+
+            # update_health reports introduced legacy 3-col failure and pending 6th migration.
+            clean_before = {'verdict': 'PASS', 'failures': {}, 'migrations': {}, 'migrations_unread': {}}
+            after_h = doctor.health(VAULT, cli.published_tools)
+            diff = update_health.compare(clean_before, after_h)
+            assert validate.LEGACY_3COL_CHECK in diff['introduced'], diff
+            assert any('구형 3칸 관측 줄' in k for k in diff['migrations']), diff
+        """)
+
+    def test_step4_two_col_migration_lossless_txt_manifest_posthoc_and_chain(self):
+        # #491 Step 4 (A2 + A3 + A4): 6th migration runs after heading -> date -> dedup,
+        # performs lossless 1:1 rewrite preserving CRLF/no-EOF-newline/spacing/updated/rechecks,
+        # writes a .txt manifest with ## 사후 반례 참고 (never modifying knowledge nodes with extra sections),
+        # carries completed local distillation receipts (without running upgrade_legacy_paragraphs),
+        # carries heading-range rechecks, and is completely idempotent on re-run.
+        self.check_case("""
+            import re as _re
+            import subprocess
+            from osk import (cli, contract, core, distillation as D, distillation_store as ds,
+                             doctor, evidence, evidence_migration as em, graph, raw, rechecks, validate, write)
+
+            def git(*args):
+                r = subprocess.run(['git', '-C', str(VAULT.root), *args], capture_output=True, text=True)
+                assert r.returncode == 0, r.stderr
+            git('init'); git('config', 'user.email', 't@e'); git('config', 'user.name', 't')
+
+            # Two fork records pointing to the same Claude turn UUID + user hash (for dedup -> two_col chain).
+            usha = core.sha256_bytes(b'fork-q1')
+            h_a = {'harness': 'claude', 'conversation': 'conv-a', 'turn': '54021111-2222-3333-4444-555555555555',
+                   'user_by': 'engine', 'user_sha256': usha, 'turn_date': '2026-10-15'}
+            h_b = {'harness': 'claude', 'conversation': 'conv-b', 'turn': '54021111-2222-3333-4444-555555555555',
+                   'user_by': 'engine', 'user_sha256': usha, 'turn_date': '2026-10-15'}
+            pa = raw.record_path(VAULT, None, 'claude-5402aaaa' + '0' * 24)
+            pb = raw.record_path(VAULT, None, 'claude-5402bbbb' + '0' * 24)
+            raw.write_raw(VAULT, pa, raw.round_block(1, 'fork-q1', 'ga', cited=h_a))
+            raw.write_raw(VAULT, pb, raw.round_block(1, 'fork-q1', 'gb', cited=h_b))
+            # A later turn for post-hoc counterexample testing.
+            pc = raw.record_path(VAULT, None, 'claude-5402cccc' + '0' * 24)
+            raw.write_raw(VAULT, pc, raw.round_block(1, 'posthoc-q', 'gc', cited={
+                'harness': 'claude', 'conversation': 'conv-c', 'turn': 'uuid-s4-c1',
+                'user_by': 'engine', 'user_sha256': core.sha256_bytes(b'posthoc-q'), 'turn_date': '2026-11-20'}))
+            recs = raw.Records(VAULT)
+            ca, cb, cc = raw.coordinate(VAULT, pa, 1, recs), raw.coordinate(VAULT, pb, 1, recs), raw.coordinate(VAULT, pc, 1, recs)
+            rel_c = core.posix_rel(pc.resolve(), VAULT.root)
+
+            # 1) Main host node: created 2026-10-15, has 지지/조건/반례, already-prefixed 조건:/반례:,
+            #    post-hoc 반례 (2026-11-20 > 2026-10-15), same-day 반례 (2026-10-15 == created -> NOT post-hoc),
+            #    mixed existing 2-col line with double internal spaces preserved, CRLF, and NO trailing newline!
+            host = write.create_node(VAULT, 'TwoColHost', 'two col host', 'Main claim.', 'gpt-6-astra', space='00_Scope/W1')
+            hp = VAULT.root / host['path']
+            raw_h = hp.read_bytes().decode('utf-8')
+            raw_h = raw_h.replace(host['id'], '261015-' + host['id'][7:], 1)
+            raw_h = _re.sub(r'(?m)^created:.*$', 'created: 2026-10-15 09:00 (KST)', raw_h, count=1)
+            off = contract.body_offset(raw_h.encode('utf-8'))
+            body_crlf = (
+                'Main claim.\\r\\n\\r\\n# 관측\\r\\n\\r\\n'
+                f'- 2026-10-15 · `{ca}` · 지지 — support  with  spaces\\r\\n'
+                f'- 2026-10-15 · `{ca}` · 조건 — needs flag\\r\\n'
+                f'- 2026-10-15 · `{ca}` · 조건 — 조건: already prefixed cond\\r\\n'
+                f'- 2026-10-15 · `{ca}` · 반례 — same day counter\\r\\n'
+                f'- 2026-11-20 · `{cc}` · 반례 — posthoc failure case\\r\\n'
+                f'- 2026-11-20 · `{cc}` · 반례 — 반례: already prefixed posthoc\\r\\n'
+                f'- 2026-10-15 · `{ca}` — existing  2col  line'
+            )
+            hp.write_bytes(raw_h.encode('utf-8')[:off] + body_crlf.encode('utf-8'))
+            host_id = contract.parse(hp).id
+            # Add a legacy un-ACKed distillation journal pointing at TwoColHost (both legacy full-body target
+            # and a downstream source reference) to verify carry_units preserves both without upgrading scope.
+            hp_hash = core.sha256_file(hp)
+            old_sup = f'- 2026-10-15 · `{ca}` · 지지 — support  with  spaces'
+            ds.save(VAULT, {
+                'version': 2, 'key': 'legacy-s4-target', 'kind': 'create_node', 'status': 'complete',
+                'target': {'id': host_id, 'name': 'TwoColHost', 'path': host['path'],
+                           'hash': hp_hash, 'paragraphs': [core.sha256_bytes(old_sup.encode())]},
+                'sources': [{'kind': 'raw', 'ref': f'{rel_c}#1', 'hash': raw.round_hash(raw.read_exact(pc))}],
+                'hub': None,
+            })
+            # Downstream node citing TwoColHost#관측 heading range + downstream receipt.
+            down = write.create_node(VAULT, 'HeadingCiter', 'cites obs heading', 'Cites obs section.',
+                                     'gpt-6-astra', space='00_Scope/W1', edges={'derived-from': 'TwoColHost#관측'})
+            ds.save(VAULT, {
+                'version': 2, 'key': 'legacy-s4-down', 'kind': 'create_node', 'status': 'complete',
+                'target': {'id': down['id'], 'name': 'HeadingCiter', 'path': down['path'],
+                           'hash': core.sha256_file(VAULT.root / down['path']),
+                           'paragraphs': [core.sha256_bytes(b'Cites obs section.')]},
+                'sources': [{'kind': 'node', 'id': host_id, 'name': 'TwoColHost', 'hash': hp_hash}],
+                'hub': None,
+            })
+
+            # 2) Chained node: heading (## 근거) + wrong date (2026-11-25 -> 2026-10-15) + fork dedup
+            #    with Astra's tricky case: `ca · 지지 — 반례: X` vs `cb · 반례 — X`!
+            #    Because dedup runs BEFORE two_col, both distinct stances survive!
+            chain = write.create_node(VAULT, 'ChainNode', 'chain host', 'Chain claim.', 'gpt-6-astra', space='00_Scope/W1')
+            cp = VAULT.root / chain['path']
+            c_head = cp.read_bytes()[:contract.body_offset(cp.read_bytes())]
+            cp.write_bytes(c_head + (
+                'Chain claim.\\n\\n## 근거\\n\\n'
+                f'- 2026-11-25 · `{ca}` · 지지 — 반례: X\\n'
+                f'- 2026-11-25 · `{cb}` · 반례 — X\\n'
+            ).encode('utf-8'))
+
+            git('add', '-A'); git('commit', '-qm', 'seed')
+            rechecks.ensure_baseline(VAULT)
+            before_host_updated = contract.parse(hp).meta['updated']
+            before_host_state = rechecks.state(hp.read_bytes())
+            before_chain_updated = contract.parse(cp).meta['updated']
+            # Only migration interprets the pre-v5.6 heading as an observation section.
+            before_chain_state = rechecks.state(cp.read_bytes(), rechecks.MIGRATION_HEADS)
+
+            # Run 2-step doctor.migrate (chaining heading -> date -> dedup -> two_col).
+            plan, code = doctor.migrate(VAULT)
+            assert code == 2 and plan['approval_required'], plan
+            names = [m[0] for m in plan['plan']['migrations']]
+            assert names[-1] == '구형 3칸 관측 줄 → 2칸 공식 형식 (v6.3)', names
+            assert names.index('포크 사본 중복 관측 줄 묶기 (v6.2)') < names.index('구형 3칸 관측 줄 → 2칸 공식 형식 (v6.3)'), names
+
+            done, code = doctor.migrate(VAULT)
+            assert code == 0 and done['ok'], done
+            two_col_res = [a for a in done['applied'] if '구형 3칸 관측 줄' in a['migration']][0]
+            assert two_col_res['nodes'] == 2 and two_col_res['lines'] == 8 and two_col_res['holds'] == 0, two_col_res
+            assert two_col_res['posthoc_counterexamples'] == 2, two_col_res
+            assert two_col_res['manifest'].endswith('.txt'), two_col_res['manifest']
+            assert not list(em.events_path(VAULT).parent.glob('observation-2col-*.md')), 'must never create .md manifest'
+
+            # Verify TwoColHost bytes: CRLF, no trailing newline, 1:1 prefix rules, spacing, updated, state, no extra section.
+            after_hp = hp.read_bytes()
+            after_hp_text = after_hp.decode('utf-8')
+            assert '\\r\\n' in after_hp_text and not after_hp_text.endswith('\\n'), repr(after_hp_text[-40:])
+            assert f'- 2026-10-15 · `{ca}` — support  with  spaces\\r\\n' in after_hp_text
+            assert f'- 2026-10-15 · `{ca}` — 조건: needs flag\\r\\n' in after_hp_text
+            assert f'- 2026-10-15 · `{ca}` — 조건: already prefixed cond\\r\\n' in after_hp_text
+            assert '조건: 조건:' not in after_hp_text and '반례: 반례:' not in after_hp_text
+            assert f'- 2026-10-15 · `{ca}` — 반례: same day counter\\r\\n' in after_hp_text
+            assert f'- 2026-11-20 · `{cc}` — 반례: posthoc failure case\\r\\n' in after_hp_text
+            assert f'- 2026-11-20 · `{cc}` — 반례: already prefixed posthoc\\r\\n' in after_hp_text
+            assert f'- 2026-10-15 · `{ca}` — existing  2col  line' in after_hp_text
+            assert '사후 반례 참고' not in after_hp_text
+            assert contract.parse(hp).meta['updated'] == before_host_updated
+            assert rechecks.state(after_hp) == before_host_state
+
+            # Verify ChainNode: heading converted, date aligned to 2026-10-15, BOTH distinct-stance lines survived dedup -> two_col!
+            after_cp = cp.read_bytes()
+            after_cp_body = contract.parse(cp).body
+            assert '# 관측' in after_cp_body and '## 근거' not in after_cp_body
+            assert after_cp_body.count(f'- 2026-10-15 · `{ca}` — 반례: X') == 2, after_cp_body
+            assert contract.parse(cp).meta['updated'] == before_chain_updated
+            assert rechecks.state(after_cp) == before_chain_state
+
+            # Verify .txt manifest contents (stance breakdown + ## 사후 반례 참고 with ONLY post-hoc lines).
+            mtxt = (VAULT.root / two_col_res['manifest']).read_text(encoding='utf-8')
+            assert '## 사후 반례 참고' in mtxt
+            assert 'posthoc failure case' in mtxt and 'already prefixed posthoc' in mtxt
+            assert 'same day counter' not in mtxt.split('## 사후 반례 참고', 1)[1]
+
+            # Verify events.jsonl logged TWO_COL_RULE.
+            ev_rows = [e for e in core.ledger_read(em.events_path(VAULT)) if e.get('rule') == em.TWO_COL_RULE]
+            assert {e['source'] for e in ev_rows} == {host['path'], chain['path']}, ev_rows
+
+            # Verify heading-range recheck carried over (zero false recheck candidates!).
+            assert rechecks.candidates(VAULT, graph.Index(VAULT))[0] == [], rechecks.candidates(VAULT, graph.Index(VAULT))
+
+            # Verify local distillation journals carried over WITHOUT running upgrade_legacy_paragraphs (A4).
+            j_target = ds.load(VAULT, 'legacy-s4-target')
+            j_down = ds.load(VAULT, 'legacy-s4-down')
+            new_sup = f'- 2026-10-15 · `{ca}` — support  with  spaces'
+            assert j_target['target']['hash'] == core.sha256_bytes(after_hp)
+            assert j_target['target']['paragraphs'] == [core.sha256_bytes(new_sup.encode())]
+            assert 'paragraphs_scope' not in j_target['target']
+            assert j_down['sources'][0]['hash'] == core.sha256_bytes(after_hp)
+
+            # Verify validate now PASSES and 2nd doctor.migrate is completely idempotent!
+            vfinal = validate.run(VAULT, cli.published_tools)
+            assert vfinal['verdict'] == 'PASS', vfinal
+            assert doctor.migrate(VAULT) == ({'ok': True, 'applied': []}, 0)
+            assert len(list(em.events_path(VAULT).parent.glob('observation-2col-*.txt'))) == 1
+        """)
+
+    def test_step4_two_col_holds_pending_distillation_multiline_and_protected_revert(self):
+        # #491 Step 4 safeguards:
+        # 1) In-flight pre-write distillation holds the node (never breaking before_hash replay).
+        # 2) Wrapped multi-line 3-col observation holds the node with --repair guidance.
+        # 3) Hold-only state is never hidden as "nothing to migrate" in doctor --vault or --migrate.
+        # 4) Protected-region migration -> revert restores 3-col & re-triggers FAIL -> re-migrate -> approve -> PASS.
+        self.check_case("""
+            from osk import (approval_acts, approvals, cli, contract, core, distillation_store as ds,
+                             doctor, evidence_migration as em, raw, region_tree, validate, write)
+
+            rec = raw.record_path(VAULT, None, 'claude-5403dddd' + '0' * 24)
+            raw.write_raw(VAULT, rec, raw.round_block(1, 'hold-q1', 'hold-g1', cited={
+                'harness': 'claude', 'conversation': 'c-s4-h', 'turn': 't-h1',
+                'user_by': 'engine', 'user_sha256': core.sha256_bytes(b'hold-q1'), 'turn_date': '2026-11-10'}))
+            c1 = raw.coordinate(VAULT, rec, 1, raw.Records(VAULT))
+            rel_rec = core.posix_rel(rec.resolve(), VAULT.root)
+
+            # A) Node with in-flight pre-write distillation job.
+            n_pend = write.create_node(VAULT, 'Pending3Col', 'pend', 'Pending claim.', 'gpt-6-astra', space='00_Scope/W1')
+            pp = VAULT.root / n_pend['path']
+            pp.write_bytes(pp.read_bytes()[:contract.body_offset(pp.read_bytes())]
+                           + f'Pending claim.\\n\\n# 관측\\n\\n- 2026-11-10 · `{c1}` · 지지 — held by inflight\\n'.encode('utf-8'))
+            pp_before = core.sha256_file(pp)
+            ds.save(VAULT, {
+                'version': 2, 'key': 'inflight-s4', 'kind': 'update_node', 'status': 'reserved',
+                'target': {'id': n_pend['id'], 'name': 'Pending3Col', 'path': n_pend['path'],
+                           'before_hash': pp_before, 'hash': 'sha256:' + 'f' * 64,
+                           'paragraphs': [core.sha256_bytes(b'Next paragraph.')], 'paragraphs_scope': 'main_prose'},
+                'sources': [{'kind': 'raw', 'ref': f'{rel_rec}#1', 'hash': raw.round_hash(raw.read_exact(rec))}],
+                'hub': None,
+            })
+
+            # B) Node with wrapped multi-line 3-col observation.
+            n_wrap = write.create_node(VAULT, 'Wrapped3Col', 'wrap', 'Wrapped claim.', 'gpt-6-astra', space='00_Scope/W1')
+            wp = VAULT.root / n_wrap['path']
+            wp.write_bytes(wp.read_bytes()[:contract.body_offset(wp.read_bytes())]
+                           + f'Wrapped claim.\\n\\n# 관측\\n\\n- 2026-11-10 · `{c1}` · 조건 — first row\\n  second row\\n'.encode('utf-8'))
+
+            # Hold-only state: doctor --vault warns about holds, and doctor --migrate exits 1 with held list!
+            vrep, vcode = doctor.vault(VAULT, cli.published_tools)
+            assert vcode == 1
+            hold_items = [i for i in vrep['items'] if i['check'] == '이행 보류']
+            assert len(hold_items) == 1 and hold_items[0]['level'] == 'warn' and '2개' in hold_items[0]['detail'], vrep['items']
+            mrep, mcode = doctor.migrate(VAULT)
+            assert mcode == 1 and not mrep['ok'] and len(mrep['held']) == 2, mrep
+            reasons = {h['path']: h['reason'] for h in mrep['held']}
+            assert '미완료 증류 작업' in reasons[n_pend['path']], reasons
+            assert 'doctor --repair' in reasons[n_wrap['path']], reasons
+
+            # Repair fixes wrapped 3-col into clean 2-col; clearing in-flight job unblocks Pending3Col.
+            assert doctor.repair(VAULT)[1] == 2
+            r_done, r_code = doctor.repair(VAULT)
+            assert r_code == 0 and r_done['applied']['nodes'] == 1, r_done
+            assert f'- 2026-11-10 · `{c1}` — 조건: first row second row' in contract.parse(wp).body
+            ds.job_path(VAULT, 'inflight-s4').unlink()
+
+            # Protected-region lifecycle: migrate -> revert -> FAIL -> re-migrate -> approve -> PASS!
+            approval_acts.protect(VAULT, '00_Scope/W1', 'step4 revert check')
+            try:
+                plan, pcode = doctor.migrate(VAULT)
+                assert pcode == 2 and plan.get('protected_regions') == ['00_Scope/W1'], plan
+                done, dcode = doctor.migrate(VAULT)
+                assert dcode == 0 and done['applied'][0]['protected_regions'] == ['00_Scope/W1'], done
+                assert validate.run(VAULT, cli.published_tools)['verdict'] == 'PASS'
+
+                # Revert restores 3-col baseline and re-triggers mandatory FAIL!
+                approval_acts.revert(VAULT, '00_Scope/W1', approvals.approved_hash(VAULT, '00_Scope/W1'),
+                                     region_tree.working_tree_hash(VAULT, '00_Scope/W1'), 'revert migration')
+                assert '· 지지 — held by inflight' in contract.parse(pp).body
+                rep_rev = validate.run(VAULT, cli.published_tools)
+                assert rep_rev['verdict'] == 'FAIL' and any(validate.LEGACY_3COL_CHECK in d for d in rep_rev['fail']), rep_rev
+
+                # Re-migrate + approve makes 2-col the clean baseline!
+                assert doctor.migrate(VAULT)[1] == 2
+                assert doctor.migrate(VAULT)[1] == 0
+                approval_acts.approve(VAULT, '00_Scope/W1', approvals.approved_hash(VAULT, '00_Scope/W1'),
+                                      region_tree.working_tree_hash(VAULT, '00_Scope/W1'), 'approve 2col migration')
+                assert validate.run(VAULT, cli.published_tools)['verdict'] == 'PASS'
+                assert approvals.state(VAULT, '00_Scope/W1') == 'clean'
+            finally:
+                if approvals.is_protected(VAULT, '00_Scope/W1'):
+                    approval_acts.unprotect(VAULT, '00_Scope/W1', 'cleanup')
+        """)
+
+    def test_step4_round1_predecessor_pending_hold_and_mixed_migrate_remaining_holds(self):
+        # PR #526 Round 1 review regressions:
+        # 1) Predecessor migrations (heading/date/dedup) must ALSO hold nodes bound to an in-flight
+        #    pre-write distillation so `before_hash` replay is never broken before two_col runs.
+        # 2) When another migration applies cleanly while legacy 3-col nodes remain held, doctor.migrate
+        #    must still return ok=False, exit code 1, and include the remaining held 3-col nodes.
+        self.check_case("""
+            from osk import (cli, contract, core, distillation_store as ds,
+                             doctor, evidence_migration as em, raw, validate, write)
+
+            usha = core.sha256_bytes(b'r1-q')
+            h_a = {'harness': 'claude', 'conversation': 'c-r1-a', 'turn': '54041111-2222-3333-4444-555555555555',
+                   'user_by': 'engine', 'user_sha256': usha, 'turn_date': '2026-10-20'}
+            h_b = {'harness': 'claude', 'conversation': 'c-r1-b', 'turn': '54041111-2222-3333-4444-555555555555',
+                   'user_by': 'engine', 'user_sha256': usha, 'turn_date': '2026-10-20'}
+            pa = raw.record_path(VAULT, None, 'claude-5404aaaa' + '0' * 24)
+            pb = raw.record_path(VAULT, None, 'claude-5404bbbb' + '0' * 24)
+            raw.write_raw(VAULT, pa, raw.round_block(1, 'r1-q', 'g1', cited=h_a))
+            raw.write_raw(VAULT, pb, raw.round_block(1, 'r1-q', 'g2', cited=h_b))
+            recs = raw.Records(VAULT)
+            ca, cb = raw.coordinate(VAULT, pa, 1, recs), raw.coordinate(VAULT, pb, 1, recs)
+            rel_a = core.posix_rel(pa.resolve(), VAULT.root)
+
+            # 1) Node needing heading + date + dedup + two_col AND bound to an in-flight pre-write distillation.
+            n_pend = write.create_node(VAULT, 'PendingAllPreds', 'pend all', 'Pending claim.', 'gpt-6-astra', space='00_Scope/W1')
+            pp = VAULT.root / n_pend['path']
+            pp.write_bytes(pp.read_bytes()[:contract.body_offset(pp.read_bytes())] + (
+                'Pending claim.\\n\\n## 근거\\n\\n'
+                f'- 2026-11-25 · `{ca}` · 지지 — pred obs\\n'
+                f'- 2026-11-25 · `{cb}` · 지지 — pred obs\\n'
+            ).encode('utf-8'))
+            pp_before_bytes = pp.read_bytes()
+            pp_before_hash = core.sha256_bytes(pp_before_bytes)
+            ds.save(VAULT, {
+                'version': 2, 'key': 'inflight-r1-preds', 'kind': 'update_node', 'status': 'reserved',
+                'target': {'id': n_pend['id'], 'name': 'PendingAllPreds', 'path': n_pend['path'],
+                           'before_hash': pp_before_hash, 'hash': 'sha256:' + 'e' * 64,
+                           'paragraphs': [core.sha256_bytes(b'Future prose.')], 'paragraphs_scope': 'main_prose'},
+                'sources': [{'kind': 'raw', 'ref': f'{rel_a}#1', 'hash': raw.round_hash(raw.read_exact(pa))}],
+                'hub': None,
+            })
+
+            # Verify ALL predecessor plans (heading/date/dedup) AND two_col_plan hold PendingAllPreds!
+            for fn in (em.heading_plan, em.date_plan, em.dedup_plan, em.two_col_plan):
+                hits = [it for it in fn(VAULT) if it['path'] == n_pend['path']]
+                assert len(hits) == 1 and hits[0]['new'] is None and '미완료 증류 작업' in hits[0]['reason'], (fn.__name__, hits)
+
+            # 2) Separate clean 2-col node needing date migration while PendingAllPreds remains held.
+            n_clean = write.create_node(VAULT, 'CleanDateOnly', 'clean date', 'Clean claim.', 'gpt-6-astra', space='00_Scope/W1')
+            cp = VAULT.root / n_clean['path']
+            cp.write_bytes(cp.read_bytes()[:contract.body_offset(cp.read_bytes())] + (
+                f'Clean claim.\\n\\n# 관측\\n\\n- 2026-11-25 · `{ca}` — date fix needed\\n'
+            ).encode('utf-8'))
+
+            # Step 1 confirm shows date migration for CleanDateOnly AND held list for PendingAllPreds.
+            # Reporting holds must reuse the plans even when a distillation job exists.
+            from unittest import mock
+            with (mock.patch.object(em, 'heading_plan', wraps=em.heading_plan) as heading,
+                  mock.patch.object(em, 'two_col_plan', wraps=em.two_col_plan) as two_col):
+                plan, pcode = doctor.migrate(VAULT)
+                heading.assert_called_once_with(VAULT)
+                two_col.assert_called_once_with(VAULT)
+            assert pcode == 2 and plan['approval_required'], plan
+            assert [m[0] for m in plan['plan']['migrations']] == ['관측 줄 날짜를 원본 턴의 날로 맞춤 (v6.2)'], plan
+            assert len(plan.get('held') or []) == 1 and plan['held'][0]['path'] == n_pend['path'], plan
+
+            # Step 2 apply runs date migration on CleanDateOnly, leaves PendingAllPreds byte-identical,
+            # and STILL returns ok=False, code=1 with remaining held 3-col node (validate is still FAIL!).
+            done, dcode = doctor.migrate(VAULT)
+            assert dcode == 1 and not done['ok'], done
+            assert [a['migration'] for a in done['applied']] == ['관측 줄 날짜를 원본 턴의 날로 맞춤 (v6.2)'], done
+            assert len(done.get('held') or []) == 1 and done['held'][0]['path'] == n_pend['path'], done
+            assert f'- 2026-10-20 · `{ca}` — date fix needed' in contract.parse(cp).body
+            assert pp.read_bytes() == pp_before_bytes, 'predecessor migration mutated in-flight distillation node!'
+            assert validate.run(VAULT, cli.published_tools)['verdict'] == 'FAIL'
+
+            # Once in-flight distillation clears, follow-up doctor.migrate completes everything and validate PASSES!
+            ds.job_path(VAULT, 'inflight-r1-preds').unlink()
+            assert doctor.migrate(VAULT)[1] == 2
+            final, fcode = doctor.migrate(VAULT)
+            assert fcode == 0 and final['ok'] and 'held' not in final, final
+            assert validate.run(VAULT, cli.published_tools)['verdict'] == 'PASS'
+
+            # 3) PR #526 Round 2 regression: a 2-col-only node (NO legacy 3-col lines anywhere in the vault)
+            #    held ONLY in a predecessor migration (date) by an in-flight distillation must still be reported
+            #    in BOTH doctor --vault and doctor --migrate (never silently returning ok=True, code=0)!
+            n_2col_hold = write.create_node(VAULT, 'DateHeld2Col', 'date held 2col', 'Two-col claim.', 'gpt-6-astra', space='00_Scope/W1')
+            dp = VAULT.root / n_2col_hold['path']
+            dp.write_bytes(dp.read_bytes()[:contract.body_offset(dp.read_bytes())] + (
+                f'Two-col claim.\\n\\n# 관측\\n\\n- 2026-11-25 · `{ca}` — 2col date held by inflight\\n'
+            ).encode('utf-8'))
+            dp_before = dp.read_bytes()
+            ds.save(VAULT, {
+                'version': 2, 'key': 'inflight-r2-date-only', 'kind': 'update_node', 'status': 'reserved',
+                'target': {'id': n_2col_hold['id'], 'name': 'DateHeld2Col', 'path': n_2col_hold['path'],
+                           'before_hash': core.sha256_bytes(dp_before), 'hash': 'sha256:' + 'd' * 64,
+                           'paragraphs': [core.sha256_bytes(b'Next 2col prose.')], 'paragraphs_scope': 'main_prose'},
+                'sources': [{'kind': 'raw', 'ref': f'{rel_a}#1', 'hash': raw.round_hash(raw.read_exact(pa))}],
+                'hub': None,
+            })
+            v2, _ = doctor.vault(VAULT, cli.published_tools)
+            h_items = [i for i in v2['items'] if i['check'] == '이행 보류']
+            assert len(h_items) == 1 and h_items[0]['level'] == 'warn' and n_2col_hold['path'] in h_items[0]['detail'], v2['items']
+            m2, c2 = doctor.migrate(VAULT)
+            assert c2 == 1 and not m2['ok'] and m2['applied'] == [], m2
+            assert len(m2['held']) == 1 and m2['held'][0]['path'] == n_2col_hold['path'], m2
+            assert m2['held'][0]['migration'] == '관측 줄 날짜를 원본 턴의 날로 맞춤 (v6.2)', m2
+            assert dp.read_bytes() == dp_before
+            # Clearing the in-flight distillation unblocks date migration cleanly.
+            ds.job_path(VAULT, 'inflight-r2-date-only').unlink()
+            assert doctor.migrate(VAULT)[1] == 2
+            m3, c3 = doctor.migrate(VAULT)
+            assert c3 == 0 and m3['ok'] and 'held' not in m3, m3
+            assert f'- 2026-10-20 · `{ca}` — 2col date held by inflight' in contract.parse(dp).body
+            # PR #526 Round 3 regression: when no local distillation jobs exist, migration_holds()
+            # must short-circuit via next(iter_jobs(...), None) and never re-run predecessor plans!
+            with (mock.patch.object(em, 'plan', side_effect=AssertionError('plan called')),
+                  mock.patch.object(em, 'heading_plan', side_effect=AssertionError('heading_plan called')),
+                  mock.patch.object(em, 'date_plan', side_effect=AssertionError('date_plan called')),
+                  mock.patch.object(em, 'dedup_plan', side_effect=AssertionError('dedup_plan called'))):
+                assert em.migration_holds(VAULT) == []
+        """)

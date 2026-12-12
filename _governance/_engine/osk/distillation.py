@@ -1073,15 +1073,16 @@ def _job_in_flight(vault: Vault, job: dict, idx) -> str | None:
     return None
 
 
-def _job_role_for_nodes(job: dict, wanted: set[str]) -> tuple[str, str] | None:
+def _job_roles_for_nodes(job: dict, wanted: set[str]) -> list[tuple[str, str, str]]:
+    hits = []
     for role in ("target", "hub"):
         rec = job.get(role)
         if isinstance(rec, dict) and rec.get("id") in wanted:
-            return role, str(rec.get("name") or rec.get("id"))
+            hits.append((role, str(rec.get("name") or rec.get("id")), str(rec["id"])))
     for src in job.get("sources") or ():
         if isinstance(src, dict) and src.get("id") in wanted:
-            return "source", str(src.get("name") or src.get("id"))
-    return None
+            hits.append(("source", str(src.get("name") or src.get("id")), str(src["id"])))
+    return hits
 
 
 def pending_for_nodes(vault: Vault, node_ids: set[str], idx) -> list[dict]:
@@ -1091,12 +1092,13 @@ def pending_for_nodes(vault: Vault, node_ids: set[str], idx) -> list[dict]:
         return []
     found = []
     for _path, job in distillation_store.iter_jobs(vault):
-        hit = _job_role_for_nodes(job, wanted)
-        if hit is None:
+        hits = _job_roles_for_nodes(job, wanted)
+        if not hits:
             continue
         reason = _job_in_flight(vault, job, idx)
         if reason is not None:
-            found.append({"key": job["key"], "role": hit[0], "node": hit[1], "reason": reason})
+            for role, name, nid in hits:
+                found.append({"key": job["key"], "role": role, "node": name, "node_id": nid, "reason": reason})
     return found
 
 

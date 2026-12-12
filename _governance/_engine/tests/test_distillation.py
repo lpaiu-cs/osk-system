@@ -2488,7 +2488,8 @@ def _child():
                                     caught.exception.violations)
                     self.assertIn(node_checks.EVIDENCE_FORMAT, caught.exception.violations)
                     self.assertFalse((VAULT.root / f"00_Scope/W1/S2bBlock3Col_{stance}.md").exists())
-                # 2) 디스크에 이미 존재하는 구형 3칸 노드는 validate·무관한 편집·2칸 추가·삭제·반려 모두 통과
+                # 2) 디스크에 이미 존재하는 구형 3칸 노드는 v6.3 필수 이행 검사(구형 3칸 관측 줄)에서 FAIL하되,
+                #    `근거 절` 수리 오류는 오염시키지 않으며 무관한 편집·2칸 추가·삭제·반려는 통과한다(#491 Step 4)
                 base = write.create_node(VAULT, "S2bLegacy3ColHost", "legacy host", "초기 본문.",
                                          "fable-5", space="00_Scope/W1")
                 p = VAULT.root / base["path"]
@@ -2498,6 +2499,14 @@ def _child():
                 p.write_bytes(raw_bytes[:contract.body_offset(raw_bytes)]
                               + f"초기 본문.\n\n# 관측\n\n{leg1}\n{leg2}\n".encode("utf-8"))
                 rep = validate.run(VAULT, cli.published_tools)
+                self.assertEqual(rep["verdict"], "FAIL", rep)
+                self.assertTrue(any(validate.LEGACY_3COL_CHECK in d for d in rep.get("fail") or ()), rep.get("fail"))
+                self.assertTrue(any("S2bLegacy3ColHost:" in e for d in rep.get("fail") or ()
+                                    for e in d.get(validate.LEGACY_3COL_CHECK, ())), rep.get("fail"))
+                leg_rep = rep.get("evidence_section_legacy_3col") or {}
+                self.assertEqual(leg_rep.get("fix"), "osk doctor --migrate")
+                self.assertGreaterEqual(leg_rep.get("nodes", 0), 1)
+                self.assertGreaterEqual(leg_rep.get("lines", 0), 2)
                 self.assertEqual(validate.evidence_errors(VAULT, contract.parse(p).body, []), [])
                 self.assertNotIn("S2bLegacy3ColHost", rep.get("evidence_section") or {})
                 self.assertFalse(any("근거 절" in d or "노드 계약" in d for d in rep.get("fail") or ()),

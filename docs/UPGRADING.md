@@ -29,6 +29,23 @@ device.
 
 ## From v6.2 to v6.3
 
+v6.3.0 retires the stance column (`지지` / `조건` / `반례`) in `# 관측` sections in favor of the official 2-column format (`- YYYY-MM-DD · \`coordinate\` — note`) backed by a Git-tracked provenance ledger (`_ledger/provenance.jsonl`, #491). Governance documents changed (`Constitution Art. 8 §6 & Art. 9 §2`, `Bylaws §1 paras 4–5, §7 paras 1–2, §11 para 2`, and `Mechanism §5 paras 3–4, §6-1 paras 4–5, §8 paras 6, 8, 9`); approve the governance region update when applying the release.
+
+- **Mandatory immediate validation for legacy 3-column observation lines (`구형 3칸 관측 줄`, #491 Step 4).** Regardless of whether `evidence-section` is activated, v6.3 validators immediately fail on remaining legacy 3-column observation lines to enforce one-shot migration via `osk doctor --migrate`. Valid 3-column lines are never touched by `doctor --repair`.
+- **Lossless 1:1 rewrite and `.txt` migration manifest.** The 6th migration (`구형 3칸 관측 줄 → 2칸 공식 형식 (v6.3)`) rewrites `· 지지 — X` → `— X`, `· 조건 — X` → `— 조건: X`, and `· 반례 — X` → `— 반례: X` (skipping duplicate prefixes), while keeping `updated`, `rechecks.state`, heading-range rechecks, and completed local distillation receipts intact. Its manifest is written to `_ledger/migration/observation-2col-YYYY-MM-DD.txt` (plain `.txt` to avoid Obsidian search/graph noise) and lists migrated `반례` lines dated after the node's `created` date under `## 사후 반례 참고` without adding any section to knowledge notes.
+- **Multi-device, local receipt, and protected-region notes:**
+  - v6.2 engines cannot parse 2-column observation lines. **Upgrade every write device to v6.3 and restart host sessions first**, then run `doctor --migrate` once on a single device.
+  - Finish any **in-flight distillation jobs** on each write device before migrating (nodes with in-flight distillations are held automatically, and un-ACKed local receipts on other devices cannot be carried over from the migrating device).
+  - Protected-region nodes rewritten by migration require `osk approve` to make the 2-column version the baseline; running `osk revert` restores the legacy 3-column baseline and re-triggers the mandatory validator failure.
+- **Recommended upgrade sequence:**
+  1. Upgrade the engine to v6.3 on all write devices and restart host sessions.
+  2. Check that no in-flight distillation jobs remain on any write device.
+  3. Run `osk doctor --vault` to inspect pending migrations and validation status.
+  4. Run `osk doctor --migrate` to preview the plan (exit code `2`), then confirm and re-run within one hour.
+  5. If any node is held due to wrapped multi-line 3-column items or malformed lines, run `osk doctor --repair` first and then re-run `osk doctor --migrate`.
+  6. Review protected-region changesets and run `osk approve`.
+  7. Verify a clean vault with `osk doctor --vault` and `osk validate`.
+
 - **Pin is retired (#455). Governance documents changed.** Bylaws §3 paragraphs 1, 4 and 5,
   Mechanism §1 3, §6, §6-2 2–3 and §9-4 3, and Workbench contract 2.3. To fix a cluster, protect
   it with the CLI's `protect` command: changes inside it stay a pending changeset until you
@@ -42,7 +59,7 @@ device.
   (v5.6), and non-node targets in `derived-from` (v5.4). Search, rechecks, writes and citation now
   read only root `_cited/.records/*.txt`, `# 관측` and observation lines. Only `osk doctor --migrate`
   still reads the old formats and converts them, and the validator's new `옛 형식` check fails for
-  each one left. A vault that already ran the v5.2, v5.4 and v5.6 migrations has nothing to do. If
+  each one left. Skip these three if you already ran the v5.2, v5.4 and v5.6 migrations. If
   `osk doctor --vault` lists pending migrations, run `osk doctor --migrate` (plan, then confirm) on
   v6.2 before you update, or right after. Coordinates written with an old path still resolve by
   record name to the root record — except while a copy remains at that old place (a copy the

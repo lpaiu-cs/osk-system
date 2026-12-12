@@ -33,7 +33,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import conversation_state, core, update_health
+from . import conversation_state, core, evidence, update_health
 from .vault import Vault
 
 EVERY = 24 * 3600       # 하루 한 번 잰다 — 검증은 노드 2천여 개에 9초다
@@ -120,6 +120,21 @@ def token(failures: dict) -> str:
     return hashlib.sha256(json.dumps(sorted(failures.items()), ensure_ascii=False).encode("utf-8")).hexdigest()[:10]
 
 
+def _fix_hint(failures: dict, *, compact: bool = False) -> str:
+    """실패 항목에 맞는 우선 조치 안내 — 구형 3칸 이행 잔재에 `--repair`를 오안내하지 않는다(#491 Step 4)."""
+    has_legacy = evidence.LEGACY_3COL_CHECK in failures
+    has_evidence = "근거 절" in failures
+    if has_legacy and not has_evidence:
+        return ("`doctor --vault`로 보고 `doctor --migrate`로 이행한다." if compact
+                else "`doctor --vault`로 지금 상태를 보고, 구형 3칸 관측 줄은 `doctor --migrate`로 이행한다.")
+    if has_legacy and has_evidence:
+        return ("`doctor --vault`로 보고 `doctor --migrate`(3칸 이행)와 `doctor --repair`(손상 줄 수리)로 고친다."
+                if compact else "`doctor --vault`로 지금 상태를 보고, 구형 3칸 관측 줄은 `doctor --migrate`로 "
+                "이행하고 손상된 관측 절(`근거 절`) 위반은 `doctor --repair`로 고친다.")
+    return ("`doctor --vault`로 보고 `doctor --repair`로 고친다." if compact
+            else "`doctor --vault`로 지금 상태를 보고, 관측 절(`근거 절`) 위반은 `doctor --repair`가 먼저다.")
+
+
 def session_notice(vault: Vault, screen: bool = True) -> tuple[str, str, dict | None]:
     """(에이전트 문맥, 사용자 화면, 사용자에게 새로 알리는 실패) — 지난 점검이 실패였으면 세션마다
     에이전트에게 싣는다. 사용자에게는 실패의 내용이 지난번 알린 것과 다를 때만 알린다(`told`). 화면이 있는
@@ -140,8 +155,8 @@ def session_notice(vault: Vault, screen: bool = True) -> tuple[str, str, dict | 
                  f"`{core.cli_command(vault, 'doctor', '--told', token(state['failures']))}`로 기록한다 — "
                  "기록할 때까지 이 지시가 세션마다 실린다.")
     agent = (f"[osk 점검 — 검증 실패 {total}건: {parts} · {when}에 잼]{told} 고치는 법은 "
-             f"`{vault.root / 'docs' / 'OPERATE-AGENT.md'}`의 Check the vault 절이다 — `doctor --vault`로 지금 "
-             "상태를 보고, 관측 절(`근거 절`) 위반은 `doctor --repair`가 먼저다. 사용자가 요청할 때만 고친다. "
+             f"`{vault.root / 'docs' / 'OPERATE-AGENT.md'}`의 Check the vault 절이다 — "
+             f"{_fix_hint(state['failures'])} 사용자가 요청할 때만 고친다. "
              "본 작업은 계속한다.")
     return agent, (user if screen else ""), (dict(state["failures"]) if news else None)
 
@@ -176,5 +191,5 @@ def surface(vault: Vault) -> dict | None:
     if state is None:
         return None
     return {"verdict": "FAIL", "failures": state["failures"], "measured": _said(state)[1],
-            "how": "docs/OPERATE-AGENT.md의 Check the vault 절 — `doctor --vault`로 보고 `doctor --repair`로 "
-                   "고친다. 사용자가 요청할 때만 고친다."}
+            "how": f"docs/OPERATE-AGENT.md의 Check the vault 절 — {_fix_hint(state['failures'], compact=True)} "
+                   "사용자가 요청할 때만 고친다."}

@@ -217,7 +217,9 @@ with the same verdict line:
   until it moves. Two are v6.2 corrections: observation-line dates still recorded
   as review dates instead of original turn dates, and fork-copy duplicate
   observation lines pointing to different records of the same turn.
-  `doctor --migrate` handles all five; nothing else needs it.
+  The sixth migration converts legacy 3-column observation lines
+  (`· 지지|조건|반례`) to the 2-column format required by v6.3.
+  Run `doctor --migrate` for all six.
 - **Format and hygiene problems** the validators and vault checks find
   (`검증 …`, `허브 요약`, `의미 색인`, `대장 크기`), such as an evidence line
   in the wrong shape, a boilerplate hub summary, or a stale/broken local
@@ -225,7 +227,8 @@ with the same verdict line:
   `update_node` (or run `osk search-index` for the vector index). A `검증 …`
   line gives the full count and shows the first three; `osk.cli validate`
   lists up to twenty per check, with the full counts in `fail_counts`. For
-  `검증 근거 절` (observation sections), start with `doctor --repair`, below.
+  `검증 구형 3칸 관측 줄`, run `doctor --migrate`, below; for `검증 근거 절`
+  (damaged or unresolved observation lines), start with `doctor --repair`.
 - **Leftovers** the scheduled review did not finish: recheck candidates,
   stuck captures, a scope memory waiting for recovery, tidy work, and protected
   folders with pending changes. Each line says who does what; pending changes
@@ -320,6 +323,18 @@ changes differ:
   across different fork records) drop exact duplicates and unify differing
   stance/text lines onto the canonical record coordinate (and its turn date)
   while preserving every distinct observation text and `updated`.
+- Legacy 3-column observation lines (`· 지지|조건|반례`) are rewritten 1:1 into
+  the official 2-column format (`지지` removed; `조건`/`반례` preserved at the
+  head of the text as `조건: ` / `반례: ` unless already prefixed). `updated`,
+  `rechecks.state`, heading-range recheck records, and completed local
+  distillation receipts are preserved. The manifest is written as plain text
+  (`_ledger/migration/observation-2col-YYYY-MM-DD.txt`, avoiding Obsidian
+  Markdown noise) and includes a `## 사후 반례 참고` section listing migrated
+  `반례` lines dated after the node's `created` date. Notes with in-flight
+  distillations or multi-line wrapped 3-column items are held and surfaced in
+  both `doctor --vault` and `doctor --migrate` until resolved; protected-region
+  changes require `osk approve` (reverting restores the 3-column lines and
+  re-triggers the mandatory validator failure).
 
 ## Messages the user asks about
 
