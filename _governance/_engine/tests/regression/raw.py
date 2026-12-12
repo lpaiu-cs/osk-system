@@ -214,8 +214,9 @@ def test_non_node_evidence_is_an_evidence_line():
     src = ROOT / "_sources/regr-evid.md"
     src.parent.mkdir(exist_ok=True)
     src.write_text("# 결과\n\nx\n", encoding="utf-8")
-    line = f"- 2026-10-31 · `{coord}` · 지지 — 관측"
+    line = f"- 2026-10-31 · `{coord}` — 관측"
     made = ROOT / sp / "regr-evid.md"
+    made_noobs = ROOT / sp / "regr-evid-noobs.md"
     legacy = ROOT / sp / "regr-evid-old.md"
     try:
         for bad in (ref, coord, "https://example.com/a", "_sources/regr-evid.md", "docs:a.md"):
@@ -223,10 +224,13 @@ def test_non_node_evidence_is_an_evidence_line():
                    edges={"derived-from": bad})
             check(f"derived-from은 비노드를 받지 않는다: {bad}",
                   not r.get("ok") and "derived-from은 노드만" in str(r), r)
-        spec = {"key": "regr-evid", "sources": [ref], "hub": "W1"}
-        r = _w(D.create_node, VAULT, spec, title="regr-evid", summary="s", body="주장.",
+        spec_noobs = {"key": "regr-evid-noobs", "sources": [ref], "hub": "W1"}
+        r = _w(D.create_node, VAULT, spec_noobs, title="regr-evid-noobs", summary="s", body="주장.",
                drafter="fable-5", space=sp)
-        check("근거 줄 없는 인용 라운드는 증류하지 않는다", not r.get("ok") and coord in str(r), r)
+        check("Step 2b: 관측 줄 없는 인용 라운드도 원장 증명으로 증류된다",
+              r.get("distillation", {}).get("status") == "complete"
+              and "derived-from" not in contract.parse(made_noobs).meta, r)
+        spec = {"key": "regr-evid", "sources": [ref], "hub": "W1"}
         r = _w(D.create_node, VAULT, spec, title="regr-evid", summary="s",
                body="주장.\n\n## 근거\n\n" + line, drafter="fable-5", space=sp)
         check("근거 줄로 단 인용 라운드는 증류된다",
@@ -265,10 +269,12 @@ def test_non_node_evidence_is_an_evidence_line():
               and rechecks.target("regr-evid", idx) is not None)
     finally:
         _unhang("W1", "regr-evid")
-        for p in (made, legacy, src, ROOT / rec["path"]):
+        _unhang("W1", "regr-evid-noobs")
+        for p in (made, made_noobs, legacy, src, ROOT / rec["path"]):
             p.unlink(missing_ok=True)
         rmtree_force(dom)
         D._job_path(VAULT, "regr-evid").unlink(missing_ok=True)
+        D._job_path(VAULT, "regr-evid-noobs").unlink(missing_ok=True)
 
 
 def test_raw_read():

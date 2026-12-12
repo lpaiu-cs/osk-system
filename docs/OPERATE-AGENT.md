@@ -235,14 +235,15 @@ candidates appear. It does three things:
   a person.
 - A link line (`- [[title]]`) inside the observation section moves up into the
   body.
-- A line that has a date, a stance and a text, but other words in the
-  coordinate cell, is rewritten around the coordinate in backticks if that
-  coordinate resolves. The other words move to the end of the text in
-  parentheses. A path that is not in the vault but is in exactly one mounted
-  external root becomes that root's alias coordinate. A stance word other than
-  `지지`, `조건` or `반례` becomes `조건` (it counts as zero) and the word
-  stays at the head of the text. A row written under a line is joined to the
-  end of that line.
+- A damaged line that has a date and text, but other words in the
+  coordinate cell (or an optional stance token), is rewritten into the
+  2-column format around the coordinate in backticks if that coordinate
+  resolves. The other words move to the end of the text in parentheses. A
+  path that is not in the vault but is in exactly one mounted external root
+  becomes that root's alias coordinate. A non-`지지` stance word (`조건`,
+  `반례`, or any custom label) is preserved at the head of the text as
+  `<word>: <text>`. A row written under a line is joined to the end of that
+  line. Valid legacy 3-column lines are left untouched.
 
 A note is listed as held, with the reason, and left as it is when the repair
 would change a heading that another note links or cites (`[[note#heading]]`),
@@ -289,7 +290,7 @@ changes differ:
   another place is reported as `기록 충돌` and left where it is: decide with
   the user which copy is the real one.
 - Notes with non-node `derived-from` entries are edited, as `evidence migrate
-  --apply` does: each entry leaves the frontmatter and becomes a `지지` line
+  --apply` does: each entry leaves the frontmatter and becomes a 2-column line
   in the note's observation section (`# 관측`), `updated` changes, and the
   migration is logged in `_ledger/migration/`. Entries that cannot become a
   line stay, with the reason in the result.

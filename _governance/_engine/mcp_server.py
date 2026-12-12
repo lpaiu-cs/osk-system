@@ -595,14 +595,11 @@ def create_node(title: Title, summary: Summary, body: str, drafter: Drafter,
                 edges: Edges | None = None, settle: str | None = None,
                 distill: dict | None = None) -> dict:
     """생성(선 search 필수). 전역 유일 `title`=파일명=`name`, `body`=본문 전문. `drafter`=모델명(하네스명 금지).
-    `space`는 전체 군집 경로(`00_Scope/W1`); 모르면 `overview`.
-    `session`=훅이 준 프로젝트 키(대화 id 금지). `space` 생략 시 주된 scope;
-    다른 scope도 되며 결속에 더한다. `bound_scope`는 새 결속만 보고한다.
-    `edges`: `derived-from`은 근거 노드 제목만(비노드는 본문 끝 `# 관측` 줄),
-    `conflicts`는 열린 사건 번호(`CASE-2026-1`).
-    `settle`=보존한 evict rid. 처분 결과: `settlement`.
-    증류는 `distill={key,sources,hub?}`: 고정 작업 키·근거 ref 목록(라운드는 관측 줄 필수)·허브(생략 시 대상 군집).
-    `distillation.status=complete`까지 같은 요청으로 재시도한다."""
+    `space`=군집 경로(`00_Scope/W1`, 모르면 `overview`). `session`=훅 프로젝트 키(대화 id 금지);
+    `space` 생략 시 주된 scope, 다른 scope는 결속 추가(`bound_scope` 보고).
+    `edges`: `derived-from`=근거 노드 제목(비노드는 끝 `# 관측` 줄), `conflicts`=열린 사건(`CASE-2026-1`).
+    `settle`=보존한 evict rid(`settlement` 보고).
+    증류: `distill={key,sources,hub?}`(허브 생략 시 대상 군집). `distillation.status=complete`까지 같은 요청 재시도."""
     if not _searched:
         return {"ok": False, "violations": [SEARCH_FIRST]}
     if distill is not None:
@@ -626,9 +623,9 @@ def update_node(name: Annotated[str, Field(validation_alias=AliasChoices("name",
                 distill: dict | None = None,
                 session: SkipJsonSchema[str | None] = None) -> dict:
     """name의 주장·조건을 정정한다. 결정 변경은 summary에, 이유는 본문에 반영한다. 독립 주장은 분화한다.
-    old_text→new_text는 유일 앵커 치환(해시 불필요). 전문 body는 expect_hash 필수. 엣지는 선-읽기 없는 델타.
-    dangling=대상 없는 링크. settle=이 갱신으로 보존한 evict rid, 처분 결과는 settlement.
-    distill은 create_node와 같다. 저장 후 연결만 재개: distill={resume:키}."""
+    old_text→new_text는 유일 앵커 치환(해시 불요). 전문 body는 expect_hash 필수. 엣지는 선-읽기 없는 델타.
+    dangling=대상 없는 링크. settle=보존한 evict rid(`settlement`).
+    distill은 create_node와 같다. 연결 재개: `{resume:키}`. 본문 무수정 재확인: `{key,sources,covered_by}`(본문 유일 구절 10..200자)."""
     if distill is not None:
         # 주지 않은 `rechecked`는 싣지 않는다 — 요청 결속이 이 인자 이전의 작업과 같게 남는다
         extra = {} if rechecked is None else {"rechecked": rechecked}

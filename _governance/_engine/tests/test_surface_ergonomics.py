@@ -564,7 +564,6 @@ def test_issue455_normalization_batch_errors_and_cli_help() -> None:
           and "sources[0]" in bv and "sources[1]" in bv
           and "하네스명" in bv and "90자" in bv
           and "형식이 다른 관측 줄" in bv and "derived-from은 노드만" in bv
-          and cited["coordinate"] in bv
           and not (ROOT / "00_Scope/W1/BatchCreateFail.md").exists()
           and distillation._load(VAULT, "k-batch-455") is None, r_batch)
 
@@ -638,7 +637,7 @@ def test_p0_refused_side_effects_and_create_overwrite_guard() -> None:
         conversation_capture.capture(v, "claude", "p0-talk", str(talk), "repo/p0", "00_Scope/W1")
         cited = conversation_cite.cite(v, "claude/p0-talk", quote="기준 결정이다")
         tdate = cited["turn_date"]
-        obs_orig = f"- {tdate} · `{cited['coordinate']}` · 지지 — 기준 확인"
+        obs_orig = f"- {tdate} · `{cited['coordinate']}` — 기준 확인"
         child.write_text(
             f'---\nid: "260801-chd9-0003"\ncreated: "2026-08-01 09:00 (KST)"\n'
             f'updated: "2026-08-01 09:00 (KST)"\nauthor: "agent"\ndrafter: "fable-5"\n'
@@ -673,7 +672,7 @@ def test_p0_refused_side_effects_and_create_overwrite_guard() -> None:
         # First create baseline AFTER updating Src in a separate check? No, keep baseline absent first,
         # AND also verify when a recheck IS pending!
         before = _snapshot_vault_side_effects(v, tracked, seen)
-        obs_wrong_day = f"- 2026-09-09 · `{cited['coordinate']}` · 지지 — 기준 확인"
+        obs_wrong_day = f"- 2026-09-09 · `{cited['coordinate']}` — 기준 확인"
         r_noop_d = mcp_server._guard(
             distillation.update_node, v, {"key": "k-p0-noop", "sources": [cited["coordinate"]]},
             name="Child", old_text=obs_orig, new_text=obs_wrong_day,
@@ -681,7 +680,7 @@ def test_p0_refused_side_effects_and_create_overwrite_guard() -> None:
         after = _snapshot_vault_side_effects(v, tracked, seen)
         check("날짜 보정으로 무변경이 된 distill update_node+rechecked가 부작용 없이 실패",
               r_noop_d.get("ok") is False
-              and any("changed retained body" in m for m in r_noop_d.get("violations", []))
+              and any("changed main_prose" in m for m in r_noop_d.get("violations", []))
               and after == before, (r_noop_d, before, after))
 
         # Now actually establish a pending recheck (edit Src), confirm failed distill no_change does NOT close it,
@@ -933,8 +932,8 @@ def test_p0_refused_side_effects_and_create_overwrite_guard() -> None:
             distillation.update_node, v, {"key": "k-r2-badanc", "sources": [cited["coordinate"]]},
             name="Child", old_text="존재하지 않는 앵커 문자열", new_text="전혀 다른 새 문장")
         bav = "\n".join(r_bad_anc.get("violations", []))
-        check("실패한 anchor 증류 update가 허위 changed retained body 위반을 덧붙이지 않음",
-              r_bad_anc.get("ok") is False and "changed retained body" not in bav, r_bad_anc)
+        check("실패한 anchor 증류 update가 허위 changed main_prose 위반을 덧붙이지 않음",
+              r_bad_anc.get("ok") is False and "changed main_prose" not in bav, r_bad_anc)
 
 
 def test_p1_mcp_dispatch_edge_validations_and_stability() -> None:
@@ -1034,7 +1033,7 @@ def test_p1_mcp_dispatch_edge_validations_and_stability() -> None:
     sv = "\n".join(r_same.get("violations", []))
     check("무변경 전문 증류 update가 허위 target changed before write를 덧붙이지 않음",
           r_same.get("ok") is False
-          and "changed retained body" in sv and "target changed before write" not in sv, r_same)
+          and "changed main_prose" in sv and "target changed before write" not in sv, r_same)
 
     # Low #1: caller-supplied cite_round reused next day keeps stable observation_line date
     with mock.patch.object(core, "now_kst", return_value="2026-12-03 10:00 (KST)"):
@@ -1122,6 +1121,23 @@ def test_p1_mcp_dispatch_edge_validations_and_stability() -> None:
         check("_clean_drafter(_raw_drafter=True/False) 분기 확인",
               write._clean_drafter("  GPT-5 ", True) == "  GPT-5 "
               and write._clean_drafter("  GPT-5 ", False) == "gpt-5")
+
+    # #491 Step 2b: Real FastMCP dispatch of update_node(distill={key, sources, covered_by})
+    cov_quote = "실제 FastMCP update_node 경유 covered_by 0바이트 재확인 문장입니다."
+    r_cov_node = mcp_server.create_node(
+        title="McpDispatchCovered", summary="covered 대상", body=cov_quote,
+        drafter="fable-5", space="00_Scope/W1")
+    check("전제: covered 대상 노드 생성", r_cov_node.get("ok") is True, r_cov_node)
+    cov_p = ROOT / r_cov_node["path"]
+    cov_before = cov_p.read_bytes()
+    r_disp_cov = asyncio.run(_call("update_node", {
+        "name": r_cov_node["id"],
+        "distill": {"key": "k-p1-mcp-cov", "sources": [cited["coordinate"]], "covered_by": cov_quote},
+    }))
+    check("실제 FastMCP dispatch에서 update_node(distill={key,sources,covered_by}) 0바이트 통과",
+          r_disp_cov.get("ok") is True and r_disp_cov.get("covered") is True
+          and r_disp_cov.get("distillation", {}).get("kind") == "covered"
+          and cov_p.read_bytes() == cov_before, r_disp_cov)
 
 
 def main() -> int:

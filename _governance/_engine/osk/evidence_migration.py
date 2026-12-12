@@ -238,7 +238,7 @@ def plan(vault: Vault) -> dict:
                 day, text = seen[it["record"]].get(it["index"], (None, ""))
             else:
                 day, text = _entry_day(vault, path, _bare(it["entry"])), _clip(_name(it["coord"], it["kind"]))
-            line = f"- {day} · `{it['coord']}` · 지지 — {text}"
+            line = f"- {day} · `{it['coord']}` — {text}"
             if not day:
                 it.update(action="hold", reason="날짜를 정할 수 없다 — git 기록에 없다")
             elif not text:
@@ -551,7 +551,7 @@ def _rewrite_node_dates(vault: Vault, path: Path, node_id: str, data: bytes, off
     for raw_line in raw_lines[1:]:
         cr = "\r" if raw_line.endswith("\r") else ""
         line = raw_line[:-1] if cr else raw_line
-        m = evidence.LINE.match(line)
+        m = evidence.PARSE_LINE.match(line)
         if m and evidence.kind(m.group(2)) == "round":
             day, coord = m.group(1), m.group(2)
             dates = _line_resolved_dates(coord, records, resolved)
@@ -684,7 +684,7 @@ def _fork_dup_actions(raw_lines: list[str], records: raw.Records) -> list[dict]:
     groups: dict[tuple, list[tuple[int, str, str, str, str, str, str]]] = defaultdict(list)
     for i in range(1, len(raw_lines)):
         line = raw_lines[i].rstrip("\r")
-        m = evidence.LINE.match(line)
+        m = evidence.PARSE_LINE.match(line)
         if not (m and evidence.kind(m.group(2)) == "round"):
             continue
         rm = raw.ROUND.match(m.group(2))
