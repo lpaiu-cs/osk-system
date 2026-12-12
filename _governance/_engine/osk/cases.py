@@ -45,10 +45,12 @@ def _records(vault: Vault) -> list[dict]:
     return recs
 
 
-def _disposed(basis: str):
+def _disposed(basis: str, case_no: str | None = None):
     """잠금 안의 전제 — 같은 근거에 이미 처분이 있으면 잇지 않는다(다른 기기의 처분이 동기화로
     들어온 사이의 경합을 닫는다)."""
     def check(recs: list[dict]) -> str | None:
+        if case_no and any(r.get("kind") == "docket" and r.get("case_no") == case_no for r in recs):
+            return f"이미 배정된 사건번호 {case_no} — 다시 입건한다"
         slot = case_state.by_basis(recs).get(basis, {})
         if slot.get("conflict"):
             return case_state.conflict_message(slot)
@@ -286,10 +288,11 @@ def docket(vault: Vault, ref: str) -> dict:
         parties = _party_paths(vault, idx, cand.get("nodes") or [])
         resumed = disp is not None
         if not resumed:
+            number = _next_case_no(vault, recs)
             disp = ledger_append(vault.candidates, {
                 "kind": "docket", "basis": cand["basis"], "basis_version": 1, "type": cand.get("type"),
-                "nodes": list(cand.get("nodes") or []), "case_no": _next_case_no(vault, recs)},
-                expect=_disposed(cand["basis"]))
+                "nodes": list(cand.get("nodes") or []), "case_no": number},
+                expect=_disposed(cand["basis"], number))
         case_no = str(disp.get("case_no"))
         if not re.match(CASE_RE, case_no):
             raise CaseError(f"입건 기록의 사건번호가 형식에 맞지 않는다: {case_no}")

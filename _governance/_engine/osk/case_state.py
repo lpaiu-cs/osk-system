@@ -22,7 +22,7 @@ def by_basis(recs: list[dict]) -> dict[str, dict]:
                 slot["candidate"] = row
         elif _disposition(row):
             slot["decisions"].append(row)
-    parents = None
+    parents, numbers = None, {}
     for basis, slot in slots.items():
         rows = slot.pop("decisions")
         if len(rows) > 1:
@@ -32,13 +32,27 @@ def by_basis(recs: list[dict]) -> dict[str, dict]:
             rows = sorted(heads or rows, key=lambda r: str(r.get("rid")))
         slot["disposition"] = rows[0] if len(rows) == 1 else None
         slot["conflict"] = rows if len(rows) > 1 else []
+        for row in rows:
+            if row.get("kind") == "docket" and row.get("case_no"):
+                numbers.setdefault(str(row["case_no"]), []).append(row)
+    # 서로 다른 기기가 같은 일련을 낼 수 있다. 당사자가 같아도 근거가 다르면 같은 사건이 아니다.
+    for no, rows in numbers.items():
+        owners = {r["basis"] for r in rows}
+        if len(owners) > 1:
+            for basis in owners:
+                slot = slots[basis]
+                slot["collision"] = no
+                if slot["disposition"]:
+                    slot["conflict"] = sorted(rows, key=lambda r: str(r.get("rid")))
+                    slot["disposition"] = None
     return slots
 
 
 def conflict_message(slot: dict) -> str:
     decisions = ", ".join(f"{r['kind']} {r.get('rid')} {r.get('case_no', '')}".strip()
                           for r in slot["conflict"])
-    return f"후보 {(slot['candidate'] or {}).get('rid')}의 처분 미확정 — {decisions}. 대장의 갈래를 확인한다"
+    cause = f"사건번호 충돌 {slot['collision']}" if slot.get("collision") else "처분 미확정"
+    return f"후보 {(slot['candidate'] or {}).get('rid')}의 {cause} — {decisions}. 대장의 갈래를 확인한다"
 
 
 def problems(idx: graph.Index, slots: dict, headers: dict) -> tuple[list[dict], list[dict]]:

@@ -683,6 +683,38 @@ def _check_concurrent_decisions(candidate, no):
         path.write_bytes(original)
 
 
+def _check_case_number_collision(candidate, no):
+    """두 기기가 같은 당사자에 관한 다른 심의를 같은 일련번호로 입건하고 사건 파일 하나만 남겼다."""
+    from osk import cases
+    path = VAULT.candidates
+    before = path.read_bytes()
+    case = path.parent / f"{no}.md"
+    saved = case.read_bytes()
+    try:
+        other = write.record_candidate(VAULT, "contradiction", ["regr-case-a", "regr-case-b"], "다른 근거")
+        record = core.ledger_read(path)[-1]
+        core.ledger_append(path, {"kind": "docket", "basis_version": 1, "basis": other["basis"],
+                                 "nodes": record["nodes"], "type": record["type"], "case_no": no})
+        snapshot = path.read_bytes()
+        view = cases.listing(VAULT)
+        check("같은 당사자라도 다른 근거에 배정된 중복 사건번호는 보류한다",
+              {item["rid"] for item in view["conflicts"]} == {candidate["rid"], other["rid"]}
+              and no not in [c["case_no"] for c in view["open_cases"]]
+              and not view["incomplete"], view)
+        failures = validate.run(VAULT, cli.published_tools)["fail"]
+        check("검증과 입건·판결은 번호 충돌을 보고하고 기존 사건과 대장을 유지한다",
+              any(no in str(f) and "사건번호 충돌" in str(f) for f in failures)
+              and all(not _w(cases.docket, VAULT, r["rid"])["ok"] for r in (candidate, other))
+              and not _w(cases.adjudicate, VAULT, no, "기각")["ok"]
+              and case.read_bytes() == saved and path.read_bytes() == snapshot, failures)
+        core.ledger_append(path, {"kind": "dismiss", "basis_version": 1, "basis": other["basis"],
+                                 "nodes": record["nodes"], "type": record["type"]})
+        check("유효한 입건만 비교해 처분이 바뀐 뒤에는 과거 일련번호를 중복으로 세지 않는다",
+              not cases.listing(VAULT)["conflicts"] and cases.docket(VAULT, candidate["rid"])["resumed"])
+    finally:
+        path.write_bytes(before)
+
+
 def test_case_procedure():
     from osk import cases, contract
     VAULT.candidates.write_text("", encoding="utf-8")
@@ -735,7 +767,8 @@ def test_case_procedure():
 
         ua = updated(a)
         with mock.patch.object(cases, "atomic_create", side_effect=cases.CaseError("사건 기록 생성 중단")):
-            stopped = _w(cases.docket, VAULT, r1["rid"][:12])
+            # 같은 밀리초에 여러 후보를 상정할 수 있으므로 일련번호까지 포함한 접두부를 쓴다.
+            stopped = _w(cases.docket, VAULT, r1["rid"][:18])
         records = core.ledger_read(VAULT.candidates)
         no, = (r["case_no"] for r in records if r["kind"] == "docket" and r["basis"] == r1["basis"])
         command = f"osk case docket {r1['rid']}"
@@ -775,6 +808,7 @@ def test_case_procedure():
               not any("regr-case" in str(f) or no in str(f) for f in rep["fail"]), rep["fail"])
 
         _check_concurrent_decisions(r1, no)
+        _check_case_number_collision(r1, no)
 
         # 판결 — 존치: 사건 표지를 상대 당사자로 상호 치환
         check("미정의 출구는 거부", not _w(cases.adjudicate, VAULT, no, "보류")["ok"])
