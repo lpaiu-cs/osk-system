@@ -366,7 +366,8 @@ def _activation_item(adapter, status: dict, verify: bool) -> dict:
            f'새 대화 첫 입력으로 "osk 활성화 확인"을 요청한 뒤 doctor --harness {adapter.name} --verify로 확인한다')
     if state == "pending" and all(v for k, v in status["checks"].items() if k != "capture"):
         fix = "비동기 포착이 끝나도록 잠시 기다렸다가 같은 명령을 다시 실행한다. 계속되면 doctor --vault로 점검한다"
-    return _item("warn", "활성화", detail, fix)
+    defect = state in {"untrusted", "mcp_only", "hooks_only", "partial"}
+    return _item("fail" if verify and defect else "warn", "활성화", detail, fix)
 
 
 def _hook_items(vault: Vault, adapter, hooks, ours, trust, ran) -> list[dict]:

@@ -184,7 +184,7 @@ def _classification(state: dict, row: dict, registered: set, has_mcp: bool, untr
         return "untrusted"
     if not has_mcp:
         return "hooks_only" if registered or row else "unused"
-    if not registered and not row:
+    if not row and (not registered or state.get("overview")):
         return "mcp_only"
     original = row.get("wiring", {}).get("events", [])
     if missing_stop or missing_start or set(original) - registered:
