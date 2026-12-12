@@ -4,12 +4,13 @@
 다기기 동기화되는 노드별 출처 이력의 정본이다.
 
 설계 규율:
-- 최소 필드만 기록한다(`version`, `rid`, `at`, `event_id`, `kind`, `node_id`, `sources`).
-  기기 로컬 `path`·`native`·`binding`·문단 해시는 담지 않는다.
+- 최소 필드만 기록한다(`version`, `rid`, `at`, `event_id`, `kind`, `node_id`, `sources`,
+  보호영역 안일 때 선택적 `region_heads`). 기기 로컬 `path`·`native`·`binding`·문단 해시는 담지 않는다.
 - 분산 멱등성: `merge=union` 뒤 같은 `event_id`의 동일 페이로드는 논리 중복 제거하고,
   같은 `event_id`에 다른 페이로드가 충돌하면 무결성 위반으로 거부·보고한다.
 - 보호영역 반려(`revert`): 물리적 행 삭제 대신 append-only 취소 이벤트(`kind="revoked"`)를
-  남겨 `merge=union`으로 되살아나는 일을 막는다.
+  남겨 `merge=union`으로 되살아나는 일을 막는다. 취소 대상은 로컬 저널이 아닌 Git 추적
+  `region_heads`와 반려 경계(`approvals.unapproved_epoch_rids`)로 결정한다.
 """
 from __future__ import annotations
 
@@ -42,6 +43,20 @@ def canonical_sources(sources: list[dict]) -> list[dict]:
     return [{"ref": ref, "hash": h} for ref, h in sorted(pairs)]
 
 
+def canonical_region_heads(region_heads: dict[str, str] | None) -> dict[str, str]:
+    """보호영역 결속 맵(`{region: approval_head_rid}`)을 정규화·정렬한다."""
+    if region_heads is None:
+        return {}
+    if not isinstance(region_heads, dict):
+        raise WriteError("provenance region_heads must be a dict")
+    pairs: list[tuple[str, str]] = []
+    for reg, rid in region_heads.items():
+        if not isinstance(reg, str) or not reg.strip() or not isinstance(rid, str) or not rid.strip():
+            raise WriteError("provenance region_heads requires nonempty string region and rid")
+        pairs.append((reg.strip(), rid.strip()))
+    return dict(sorted(pairs))
+
+
 def event_id_for(kind: str, key: str, node_id: str) -> str:
     """기기 간 결정적 논리 이벤트 ID — 같은 `(kind, key, node_id)`는 같은 ID를 받는다."""
     if kind not in ("distilled", "covered"):
@@ -64,6 +79,19 @@ def _norm_source_tuples(srcs) -> tuple[tuple[str, str], ...] | None:
     return tuple(sorted(norm))
 
 
+def _norm_region_heads(raw_heads) -> tuple[tuple[str, str], ...] | None:
+    if raw_heads is None:
+        return ()
+    if not isinstance(raw_heads, dict):
+        return None
+    pairs: list[tuple[str, str]] = []
+    for reg, rid in raw_heads.items():
+        if not isinstance(reg, str) or not reg.strip() or not isinstance(rid, str) or not rid.strip():
+            return None
+        pairs.append((reg.strip(), rid.strip()))
+    return tuple(sorted(pairs))
+
+
 def _row_signature(row: dict) -> tuple | None:
     kind = row.get("kind")
     nid = row.get("node_id")
@@ -73,12 +101,13 @@ def _row_signature(row: dict) -> tuple | None:
         revokes = row.get("revokes")
         return ("revoked", nid, revokes) if isinstance(revokes, str) and revokes.strip() else None
     norm = _norm_source_tuples(row.get("sources"))
-    if norm is None:
+    heads = _norm_region_heads(row.get("region_heads"))
+    if norm is None or heads is None:
         return None
     if kind == "covered":
         cb = row.get("covered_by")
-        return ("covered", nid, norm, cb) if isinstance(cb, str) and cb.strip() else None
-    return ("distilled", nid, norm)
+        return ("covered", nid, norm, cb, heads) if isinstance(cb, str) and cb.strip() else None
+    return ("distilled", nid, norm, heads)
 
 
 def read_rows(vault: Vault) -> list[dict]:
@@ -107,37 +136,85 @@ def schema_errors(rows: list[dict]) -> list[str]:
     return errs
 
 
-def index_events(rows: list[dict]) -> dict[str, list[dict]]:
-    """원장 행을 한 번 훑어 논리 중복 제거·반려 상태를 반영한 `{node_id: [event, ...]}` 색인을 만든다."""
-    revoked = {r["revokes"] for r in rows
-               if r.get("kind") == "revoked" and isinstance(r.get("revokes"), str)}
-    by_eid: dict[str, dict] = {}
-    order: list[str] = []
+def _build_event(eid: str, r: dict, sig: tuple) -> dict:
+    entry = {
+        "event_id": eid,
+        "kind": sig[0],
+        "node_id": sig[1],
+        "sources": [{"ref": ref, "hash": h} for ref, h in sig[2]],
+        "status": "active",
+        "at": r.get("at"),
+    }
+    if sig[0] == "covered":
+        entry["covered_by"] = sig[3]
+        heads = sig[4]
+    else:
+        heads = sig[3]
+    if heads:
+        entry["region_heads"] = dict(heads)
+    return entry
+
+
+def _conflict_entry(eid: str, prev_row: dict | None, row: dict) -> dict:
+    nids = {nid.strip() for x in (prev_row, row) if isinstance(x, dict)
+            and isinstance((nid := x.get("node_id")), str) and nid.strip()}
+    return {"event_id": eid, "node_ids": nids, "reason": "event_id 페이로드 충돌"}
+
+
+def _scan_events(rows: list[dict]) -> tuple[dict[str, dict], dict[str, dict], set[str]]:
+    """원장 행을 훑어 `(유효 이벤트, 충돌 이벤트, 취소 대상 event_id 집합)`을 분리한다."""
+    sigs: dict[str, tuple | None] = {}
+    first_row: dict[str, dict] = {}
+    valid: dict[str, dict] = {}
+    revoke_targets: dict[str, str] = {}
+    conflicts: dict[str, dict] = {}
     for r in rows:
-        kind = r.get("kind")
         eid = r.get("event_id")
-        if kind not in ("distilled", "covered") or not isinstance(eid, str) or eid in by_eid:
+        if not isinstance(eid, str) or not eid.strip():
             continue
         sig = _row_signature(r)
-        if sig is None:
+        if eid in conflicts:
+            nid = r.get("node_id")
+            if isinstance(nid, str) and nid.strip():
+                conflicts[eid]["node_ids"].add(nid.strip())
             continue
-        entry = {
-            "event_id": eid,
-            "kind": kind,
-            "node_id": r["node_id"],
-            "sources": [{"ref": ref, "hash": h} for ref, h in sig[2]],
-            "status": "revoked" if eid in revoked else "active",
-            "at": r.get("at"),
-        }
-        if kind == "covered":
-            entry["covered_by"] = r["covered_by"]
-        by_eid[eid] = entry
-        order.append(eid)
+        if eid in sigs:
+            if sig != sigs[eid]:
+                valid.pop(eid, None)
+                revoke_targets.pop(eid, None)
+                conflicts[eid] = _conflict_entry(eid, first_row[eid], r)
+            continue
+        sigs[eid] = sig
+        first_row[eid] = r
+        if sig is not None and sig[0] == "revoked":
+            revoke_targets[eid] = sig[2]
+        elif sig is not None:
+            valid[eid] = _build_event(eid, r, sig)
+    return valid, conflicts, set(revoke_targets.values())
+
+
+def inspect_events(rows: list[dict]) -> tuple[dict[str, list[dict]], dict[str, list[dict]]]:
+    """원장 행을 한 번 훑어 `(노드별 정상 이벤트, 노드별 event_id 충돌 보고)`를 돌려준다.
+
+    동일 페이로드 중복(`merge=union`)은 1건으로 접고, 같은 `event_id`에 서로 다른 페이로드가
+    충돌하면 정상 출처에서 제외하고 `conflicts_by_node`에 명시적으로 보고한다."""
+    valid, conflicts, revoked = _scan_events(rows)
     by_node: dict[str, list[dict]] = {}
-    for eid in order:
-        ev = by_eid[eid]
+    for eid, ev in valid.items():
+        if eid in revoked:
+            ev["status"] = "revoked"
         by_node.setdefault(ev["node_id"], []).append(ev)
-    return by_node
+    conflicts_by_node: dict[str, list[dict]] = {}
+    for eid, info in conflicts.items():
+        item = {"event_id": eid, "reason": info["reason"]}
+        for nid in sorted(info["node_ids"]):
+            conflicts_by_node.setdefault(nid, []).append(item)
+    return by_node, conflicts_by_node
+
+
+def index_events(rows: list[dict]) -> dict[str, list[dict]]:
+    """원장 행에서 논리 중복 제거·충돌 제외·반려 상태를 반영한 `{node_id: [event, ...]}` 색인을 만든다."""
+    return inspect_events(rows)[0]
 
 
 def _event_state(rows: list[dict], event_id: str, want_sig: tuple) -> str:
@@ -156,23 +233,35 @@ def _event_state(rows: list[dict], event_id: str, want_sig: tuple) -> str:
     return "active" if matched else "absent"
 
 
+def _want_signature(kind: str, node_id: str, sources: list[dict], *,
+                    covered_by: str | None = None,
+                    region_heads: dict[str, str] | None = None) -> tuple[list[dict], dict[str, str], tuple]:
+    norm = canonical_sources(sources)
+    heads = canonical_region_heads(region_heads)
+    src_t = tuple((s["ref"], s["hash"]) for s in norm)
+    head_t = tuple(heads.items())
+    sig = (("covered", node_id, src_t, covered_by, head_t)
+           if kind == "covered" else ("distilled", node_id, src_t, head_t))
+    return norm, heads, sig
+
+
 def has_active_event(vault: Vault, event_id: str, node_id: str, sources: list[dict], *,
                      kind: str = "distilled", covered_by: str | None = None,
+                     region_heads: dict[str, str] | None = None,
                      rows: list[dict] | None = None) -> bool:
     """해당 `event_id`가 원장에 일치하는 페이로드로 확정되어 있고 취소되지 않았는가."""
-    norm = canonical_sources(sources)
-    want = (("covered", node_id, tuple((s["ref"], s["hash"]) for s in norm), covered_by)
-            if kind == "covered" else ("distilled", node_id, tuple((s["ref"], s["hash"]) for s in norm)))
+    _norm, _heads, want = _want_signature(kind, node_id, sources,
+                                          covered_by=covered_by, region_heads=region_heads)
     data = read_rows(vault) if rows is None else rows
     return _event_state(data, event_id, want) == "active"
 
 
 def record_distilled(vault: Vault, key: str, node_id: str, sources: list[dict], *,
-                     event_id: str | None = None) -> str:
+                     event_id: str | None = None,
+                     region_heads: dict[str, str] | None = None) -> str:
     """증류 출처 이벤트를 멱등 append한다. 동일 페이로드 중복은 건너뛰고 충돌·반려는 거부한다."""
     eid = event_id or event_id_for("distilled", key, node_id)
-    norm = canonical_sources(sources)
-    want = ("distilled", node_id, tuple((s["ref"], s["hash"]) for s in norm))
+    norm, heads, want = _want_signature("distilled", node_id, sources, region_heads=region_heads)
     state = _event_state(read_rows(vault), eid, want)
     if state == "active":
         return eid
@@ -189,11 +278,14 @@ def record_distilled(vault: Vault, key: str, node_id: str, sources: list[dict], 
             return f"provenance event_id conflict: {eid}"
         return None
 
+    row: dict = {
+        "version": 1, "event_id": eid, "kind": "distilled",
+        "node_id": node_id, "sources": norm,
+    }
+    if heads:
+        row["region_heads"] = heads
     try:
-        ledger_append(vault.provenance, {
-            "version": 1, "event_id": eid, "kind": "distilled",
-            "node_id": node_id, "sources": norm,
-        }, expect=_expect)
+        ledger_append(vault.provenance, row, expect=_expect)
     except ValueError as e:
         raise WriteError(str(e)) from e
     return eid
@@ -211,3 +303,22 @@ def record_revoked(vault: Vault, event_id: str, node_id: str, reason: str = "rev
         "node_id": node_id, "revokes": event_id, "reason": reason,
     })
     return True
+
+
+def revoke_for_revert(vault: Vault, region: str, epoch_rids: set[str],
+                      surviving_outside_ids: set[str]) -> int:
+    """보호영역 반려(`region`, 직전 미승인 세대 `epoch_rids`)로 효력이 사라진 활성 이벤트를 취소한다."""
+    if not epoch_rids:
+        return 0
+    by_node, _conflicts = inspect_events(read_rows(vault))
+    revoked = 0
+    for nid, events in by_node.items():
+        if nid in surviving_outside_ids:
+            continue
+        for ev in events:
+            if ev["status"] != "active":
+                continue
+            if (ev.get("region_heads") or {}).get(region) in epoch_rids:
+                if record_revoked(vault, ev["event_id"], nid, reason="revert"):
+                    revoked += 1
+    return revoked

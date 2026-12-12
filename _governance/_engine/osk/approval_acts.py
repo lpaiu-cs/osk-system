@@ -541,7 +541,7 @@ def revert(vault: Vault, region: str, base: str, expect_work: str, reason: str =
             expect=lambda recs2: (            # 복원 중 유입된 승인을 덮지 않는다
                 None if approvals.approved_hash(vault, reg, recs2) == base else
                 f"승인본이 그 사이 바뀌었다(다른 기기 기록 유입) — 다시 보라: {reg}"))
-        _post_revert_renames(vault, d, reg, revert_ctx)
+        _post_revert_renames(vault, d, reg, revert_ctx, recs)
         return row
 
 
@@ -1053,24 +1053,31 @@ def _is_mechanical_revert_body(vault: Vault, root_real: Path,
     return rewritten == post_body
 
 
-def _revoke_reverted_provenance(vault: Vault, reg: str) -> int:
-    """보호영역 반려로 원상 복구된 노드의 추적 출처 이벤트를 append-only로 취소한다(#491)."""
-    revoked = 0
-    for _path, job in distillation_store.iter_jobs(vault):
-        eid = job.get("provenance_event_id")
-        target = job.get("target")
-        if not (isinstance(eid, str) and eid and isinstance(target, dict) and target.get("id")):
-            continue
-        tpath = str(target.get("path") or "")
-        if not (tpath == reg or tpath.startswith(reg + "/")):
-            continue
-        if not distillation_store.target_matches_disk(vault, target):
-            if provenance.record_revoked(vault, eid, target["id"], reason="revert"):
-                revoked += 1
-    return revoked
+def _outside_region_node_ids(idx: graph.Index, region_real: Path) -> set[str]:
+    out: set[str] = set()
+    for nid, (p, _meta) in idx.by_id.items():
+        rp = Path(os.path.realpath(p))
+        if rp != region_real and not rp.is_relative_to(region_real):
+            out.add(nid)
+    for nid, paths in idx.dup_ids.items():
+        if any((rp := Path(os.path.realpath(p))) != region_real
+               and not rp.is_relative_to(region_real) for p in paths):
+            out.add(nid)
+    return out
 
 
-def _post_revert_renames(vault: Vault, region_dir: Path, reg: str, revert_ctx: dict | None) -> None:
+def _revoke_reverted_provenance(vault: Vault, region_dir: Path, reg: str,
+                                pre_recs: list[dict]) -> int:
+    """보호영역 반려로 효력이 사라진 추적 출처 이벤트를 append-only로 취소한다(#491)."""
+    epoch_rids = approvals.unapproved_epoch_rids(vault, reg, pre_recs)
+    if not epoch_rids:
+        return 0
+    outside = _outside_region_node_ids(graph.Index(vault), Path(os.path.realpath(region_dir)))
+    return provenance.revoke_for_revert(vault, reg, epoch_rids, outside)
+
+
+def _post_revert_renames(vault: Vault, region_dir: Path, reg: str, revert_ctx: dict | None,
+                         pre_recs: list[dict]) -> None:
     """보호영역 반려로 되돌려진 개명에 맞춰 재검토 승계와 로컬 증류 영수증을 정합화한다(#442)."""
     if revert_ctx is not None:
         idx = graph.Index(vault)
@@ -1092,8 +1099,8 @@ def _post_revert_renames(vault: Vault, region_dir: Path, reg: str, revert_ctx: d
         if mechanical:
             rechecks.carry_mechanical_edits(vault, idx, mechanical)
         distillation_store.restore_on_revert(vault, mechanical=mechanical)
-        _revoke_reverted_provenance(vault, reg)
+        _revoke_reverted_provenance(vault, region_dir, reg, pre_recs)
         _clear_revert_journal(vault, reg)
         return
     distillation_store.restore_on_revert(vault)
-    _revoke_reverted_provenance(vault, reg)
+    _revoke_reverted_provenance(vault, region_dir, reg, pre_recs)

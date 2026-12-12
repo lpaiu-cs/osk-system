@@ -117,14 +117,22 @@ def _collect_observations(vault: Vault, body: str, records: raw.Records,
 
 
 def _collect_ledger_provenance(vault: Vault, node_id: str, records: raw.Records,
-                               table: dict[tuple, dict], order: list[tuple]) -> None:
-    events = provenance.index_events(provenance.read_rows(vault)).get(node_id, ())
+                               table: dict[tuple, dict], order: list[tuple]
+                               ) -> tuple[list[dict], set[str]]:
+    by_node, conflicts_by_node = provenance.inspect_events(provenance.read_rows(vault))
+    events = by_node.get(node_id, ())
+    excluded: set[str] = set()
     for ev in events:
+        if ev["status"] == "revoked":
+            excluded.add(ev["event_id"])
         for src in ev["sources"]:
             ref = src["ref"]
             _add_entry(table, order, ref=ref, rhash=src.get("hash"), status=ev["status"],
                        origin="provenance", coordinate=_coord_for_ref(vault, ref, records),
                        covered_by=ev.get("covered_by"))
+    conflicts = conflicts_by_node.get(node_id, [])
+    excluded.update(c["event_id"] for c in conflicts)
+    return conflicts, excluded
 
 
 def _add_aux_sources(vault: Vault, sources, records: raw.Records, origin: str,
@@ -152,8 +160,12 @@ def _collect_growth_sources(vault: Vault, node_id: str, records: raw.Records,
 
 
 def _collect_local_journals(vault: Vault, node_id: str, records: raw.Records,
-                            table: dict[tuple, dict], order: list[tuple]) -> None:
+                            table: dict[tuple, dict], order: list[tuple],
+                            excluded_eids: set[str] | frozenset[str] = frozenset()) -> None:
     for _path, job in distillation_store.iter_jobs(vault):
+        eid = job.get("provenance_event_id")
+        if isinstance(eid, str) and eid in excluded_eids:
+            continue
         target = job.get("target")
         if (isinstance(target, dict) and target.get("id") == node_id
                 and distillation_store.target_matches_disk(vault, target)):
@@ -161,9 +173,10 @@ def _collect_local_journals(vault: Vault, node_id: str, records: raw.Records,
 
 
 def _collect_auxiliary(vault: Vault, node_id: str, records: raw.Records,
-                       table: dict[tuple, dict], order: list[tuple]) -> list[str]:
+                       table: dict[tuple, dict], order: list[tuple],
+                       excluded_eids: set[str] | frozenset[str] = frozenset()) -> list[str]:
     aux_warnings = _collect_growth_sources(vault, node_id, records, table, order)
-    _collect_local_journals(vault, node_id, records, table, order)
+    _collect_local_journals(vault, node_id, records, table, order, excluded_eids)
     return aux_warnings
 
 
@@ -179,7 +192,9 @@ def _parse_cursor(cursor: str | None, total: int) -> int:
 
 
 def _paginate(base: dict, entries: list[dict], max_chars: int, cursor: str | None) -> dict:
-    cap = min(max(int(max_chars), MIN_MAX_CHARS), SERVER_MAX_CHARS)
+    if isinstance(max_chars, bool) or not isinstance(max_chars, int) or max_chars < MIN_MAX_CHARS:
+        raise WriteError(f"max_chars는 {MIN_MAX_CHARS} 이상의 정수여야 한다")
+    cap = min(max_chars, SERVER_MAX_CHARS)
     total = len(entries)
     offset = _parse_cursor(cursor, total)
     chosen: list[dict] = []
@@ -190,16 +205,19 @@ def _paginate(base: dict, entries: list[dict], max_chars: int, cursor: str | Non
         if idx + 1 < total:
             probe["next_cursor"] = str(idx + 1)
         size = len(json.dumps(probe, ensure_ascii=False))
-        if size > cap and chosen:
+        if size > cap:
+            if not chosen:
+                raise WriteError(f"max_chars({cap})가 부족해 출처 1건을 담을 수 없다 — 최소 {size} 이상으로 지정하라")
             break
         chosen.append(entries[idx])
         idx += 1
-        if size > cap:
-            break
     truncated = idx < total
     out = {**base, "sources": chosen, "total": total, "truncated": truncated}
     if truncated:
         out["next_cursor"] = str(idx)
+    final_size = len(json.dumps(out, ensure_ascii=False))
+    if final_size > cap:
+        raise WriteError(f"max_chars({cap})가 응답 메타데이터보다 작다 — 최소 {final_size} 이상으로 지정하라")
     return out
 
 
@@ -213,10 +231,15 @@ def node_sources(vault: Vault, node: str, max_chars: int = 6000,
     order: list[tuple] = []
     rhashes: dict[Path, dict[int, str]] = {}
     _collect_observations(vault, n.body, records, rhashes, table, order)
-    _collect_ledger_provenance(vault, n.id, records, table, order)
-    aux_warnings = _collect_auxiliary(vault, n.id, records, table, order)
+    conflicts, excluded_eids = _collect_ledger_provenance(vault, n.id, records, table, order)
+    aux_warnings = _collect_auxiliary(vault, n.id, records, table, order, excluded_eids)
     entries = [table[k] for k in order]
-    base = {"ok": True, "node_id": n.id, "name": p.stem, "path": core.posix_rel(p, vault.root)}
-    if aux_warnings:
-        base["warnings"] = aux_warnings
+    base: dict = {"ok": True, "node_id": n.id, "name": p.stem, "path": core.posix_rel(p, vault.root)}
+    warnings = list(aux_warnings)
+    if conflicts:
+        base["conflicts"] = conflicts
+        warnings.insert(0, f"provenance.jsonl event_id 충돌 {len(conflicts)}건 — "
+                           "충돌한 출처는 정본에서 제외했다(run_validators로 확인)")
+    if warnings:
+        base["warnings"] = warnings
     return _paginate(base, entries, max_chars, cursor)

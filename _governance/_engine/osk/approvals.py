@@ -300,6 +300,63 @@ def region_of(vault: Vault, path: Path | str) -> str | None:
     return max(regions, key=len) if regions else None
 
 
+def _ancestors(par: dict[str, list[str]], roots: list[str], *, include_roots: bool) -> set[str]:
+    out: set[str] = set()
+    stack = list(roots) if include_roots else [p for r in roots for p in par.get(r, ())]
+    while stack:
+        rid = stack.pop()
+        if rid in out:
+            continue
+        out.add(rid)
+        stack.extend(par.get(rid, ()))
+    return out
+
+
+def unapproved_epoch_rids(vault: Vault, region: str, recs: list[dict] | None = None) -> set[str]:
+    """`region`의 현행 승인본이 세워진 뒤 승인 없이 이어진 revert 사슬의 head rid 집합(현재 극대 포함).
+
+    이전 승인(`approve`)·재지정(`protect`)으로 이미 확정된 세대의 rid는 제외한다 — 반려가
+    과거 승인된 출처 이벤트를 취소하지 않고, 현행 미승인 변경집합에 묶인 이벤트만 정확히 가른다(#491)."""
+    recs = records(vault) if recs is None else recs
+    head = region_record(vault, region, recs)
+    if not head or not head.get("rid"):
+        return set()
+    par = effective_parents(recs)
+    head_anc = _ancestors(par, [head["rid"]], include_roots=True)
+    reg_recs = [r for r in recs if r.get("region") == region and r.get("rid") in head_anc]
+    non_reverts = [r["rid"] for r in reg_recs if r.get("kind") != "revert"]
+    superseded = _ancestors(par, non_reverts, include_roots=False)
+    return {r["rid"] for r in reg_recs if r["rid"] not in superseded}
+
+
+def _moved_from_regions(vault: Vault, node_id: str, recs: list[dict], exclude: set[str]) -> set[str]:
+    if not node_id:
+        return set()
+    move_rows = ledger_read(moves_path(vault))
+    if not any(r.get("node") == node_id for r in move_rows):
+        return set()
+    return {r for r in protected_regions(vault) if r not in exclude
+            and any(m.get("node") == node_id for m in moves_since(vault, r, recs))}
+
+
+def binding_region_heads(vault: Vault, path: Path | str, node_id: str = "") -> dict[str, str]:
+    """`path`·`node_id`가 현재 묶여 있는 보호영역별 유일 인과 극대 rid 매핑(#491).
+
+    보호영역 밖의 일반 노드는 빈 dict를 돌려준다. 보호영역에서 미승인 상태로 옮겨 나온 노드가
+    영역 밖에서 증류된 뒤 반려로 원위치·덮어쓰기되는 경로까지 추적한다."""
+    recs = records(vault)
+    if not recs or ledger_is_damaged(vault, recs):
+        return {}
+    regs = set(containing_regions(vault, path))
+    regs |= _moved_from_regions(vault, node_id, recs, regs)
+    out: dict[str, str] = {}
+    for r in sorted(regs):
+        rec = region_record(vault, r, recs)
+        if rec and rec.get("rid"):
+            out[r] = rec["rid"]
+    return out
+
+
 def changeset(vault: Vault, region: str, *, record: dict | None = None,
               expect_work: str | None = None) -> dict | None:
     """승인본과 작업본의 **차이** — 헌법 10조 2항이 사용자에게 검토를 요구하는

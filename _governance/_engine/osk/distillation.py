@@ -14,8 +14,8 @@ import hashlib
 import json
 from pathlib import Path
 
-from . import (contract, conversation_capture, conversation_state, distillation_store, evidence, graph, nodefile,
-               prose, provenance, raw, secrets, transcripts, write, placement)
+from . import (approvals, contract, conversation_capture, conversation_state, distillation_store, evidence,
+               graph, nodefile, prose, provenance, raw, secrets, transcripts, write, placement)
 from .core import local_lock_path, mutation_lock, posix_rel, resolve_in_root, sha256_bytes, sha256_file
 from .vault import Vault
 
@@ -288,7 +288,8 @@ def _ensure_provenance(vault: Vault, job: dict) -> None:
     if not isinstance(eid, str) or not eid:
         return
     srcs = job.get("provenance_sources") or job["sources"]
-    provenance.record_distilled(vault, job["key"], job["target"]["id"], srcs, event_id=eid)
+    provenance.record_distilled(vault, job["key"], job["target"]["id"], srcs,
+                                event_id=eid, region_heads=job.get("provenance_region_heads"))
 
 
 def _check_provenance(vault: Vault, job: dict) -> None:
@@ -296,7 +297,8 @@ def _check_provenance(vault: Vault, job: dict) -> None:
     if not isinstance(eid, str) or not eid:
         return
     srcs = job.get("provenance_sources") or job["sources"]
-    if not provenance.has_active_event(vault, eid, job["target"]["id"], srcs):
+    if not provenance.has_active_event(vault, eid, job["target"]["id"], srcs,
+                                       region_heads=job.get("provenance_region_heads")):
         raise write.WriteError("provenance record missing or revoked; pending")
 
 
@@ -719,6 +721,9 @@ class _Distilling:
                      "drafter_normalized": True,
                      "provenance_event_id": provenance.event_id_for("distilled", self.key, n.id),
                      "provenance_sources": provenance.canonical_sources(self.sources)}
+        region_heads = approvals.binding_region_heads(self.vault, planned["path"], n.id)
+        if region_heads:
+            candidate["provenance_region_heads"] = region_heads
         _check_sources(self.vault, candidate, graph.Index(self.vault))
         try:
             _save(self.vault, candidate)  # identity and exact expected bytes BEFORE graph write
