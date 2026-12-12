@@ -65,8 +65,9 @@ def create_node(vault: Vault, title: str, summary: str, body: str, drafter: str,
 
 def _append_hub_link(body: str, title: str) -> str:
     """허브 본문에 하위 링크를 더한다. 끝부분에 `# 관측` 절이 있으면 그 앞에
-    넣어 관측 줄 형식 검사에 걸리지 않게 한다(#424)."""
-    span = rechecks.evidence_span(body)
+    넣어 관측 줄 형식 검사에 걸리지 않게 한다(#424). 이행 전의 옛 제목 `## 근거`로 열린 절도 같은
+    자리로 본다 — 그 안에 넣은 링크는 제목 이행 뒤 관측 절의 형식 위반이 되고 Link에서도 빠진다."""
+    span = rechecks.evidence_span(body, rechecks.MIGRATION_HEADS)
     link = f"- [[{title}]]"
     if span is None:
         head = body.rstrip()
@@ -904,7 +905,7 @@ def _dropped(old_body: str, new_body: str) -> list[str]:
 def record_candidate(vault: Vault, type: str, nodes: list[str], reason: str = "") -> dict:
     """충돌 후보 상정 (헌법 12조 2항). 같은 근거(basis)의 후보·각하가 이미
     있으면 append하지 않고 기존 기록을 돌려준다 — 12조 2항 후단의 중복 금지와
-    12조 3항의 각하 억제가 여기서 함께 닫힌다. 각하는 사용자 전속이다."""
+    12조 3항의 각하 억제가 여기서 함께 닫힌다. 각하는 `osk case dismiss`가 한다."""
     with mutation_lock(vault):
         if type not in CANDIDATE_TYPES:
             raise WriteError(f"미정의 충돌 유형: {type} (Mechanism §4 3항)")

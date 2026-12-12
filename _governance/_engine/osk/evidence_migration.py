@@ -357,7 +357,7 @@ def heading_plan(vault: Vault) -> list[dict]:
     상태(제목 앞까지)도 그대로라 재검토 후보가 생기지 않는다. 바꾼 뒤 같은 자리에서 관측 절로 읽히지
     않거나(본문 맨 앞의 `# 관측`은 노드 제목이다) 상태가 달라지거나, 다른 노드가 `derived-from`이나
     본문 링크로 가리킨 제목 범위가 달라지면(`#근거`가 사라지고, H1 `# 관측`이 앞 H1의 범위를 닫는다)
-    보류로 둔다 — `## 근거`도 읽힌다."""
+    보류로 둔다 — 그 노드는 옛 형식으로 남고 검증기가 알린다(`old_formats`)."""
     idx = graph.Index(vault)
     cited = cited_headings(idx)
     out = []

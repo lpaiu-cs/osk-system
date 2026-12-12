@@ -271,10 +271,24 @@ def main():
             assert dest.parent == cited and core.sha256_file(dest) == m["hash"]
         for name, text in before.items():
             assert raw.read_round(VAULT, f"00_Scope/W1/_raw/{name}.md#1")["text"] == text   # 옛 자리의 표기
+        # 사본이 보류돼 남은 옛 자리의 표기는 루트의 같은 이름 기록으로 풀지 않는다 — 이름만 같은 다른 기록이다.
+        # 풀면 그 좌표가 조용히 다른 라운드를 가리킨다. 사본이 없는 옛 자리의 표기는 그대로 루트로 풀린다(#455 감사)
+        from osk import evidence
+        held_ref, rooted = "00_Scope/W1/_raw/new.md#1", raw.read_round(VAULT, first["round_ref"])["text"]
+        try:
+            raw.read_round(VAULT, held_ref)
+            raise AssertionError("a coordinate naming a held old-place copy resolved")
+        except write.WriteError as e:
+            assert "옛 자리에 기록이 남아 있다: 00_Scope/W1/_raw/.records/new.txt" in e.violations[0], e.violations
+        assert evidence.check(VAULT, held_ref) == f"없는 기록: {held_ref}"
+        assert evidence.check(VAULT, held_ref, records=raw.Records(VAULT)) == f"없는 기록: {held_ref}"
+        assert raw.canonical_ref(VAULT, held_ref) not in (first["round_ref"], raw.canonical_ref(VAULT, first["round_ref"]))
+        assert raw.read_round(VAULT, "00_Scope/W1/_cited/new.md#1")["text"] == rooted
         assert target.read_bytes() == saved and D.verify_receipt(VAULT, historic)["status"] == "complete"
         assert raw.consolidate(VAULT)["count"] == 0
         shadow.unlink()
         assert old_formats.scan(VAULT)["records"] == []
+        assert raw.read_round(VAULT, held_ref)["text"] == rooted and evidence.check(VAULT, held_ref) is None
         print("PASS hidden storage, old places unread and reported, byte identity, conflict/retry, provenance, "
               "consolidation")
 

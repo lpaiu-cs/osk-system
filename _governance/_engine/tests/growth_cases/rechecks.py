@@ -323,6 +323,31 @@ class RecheckCases:
             assert evidence.coordinates(stranded) == ['c38d8ef20#1'] and not old_formats.old_heading(stranded)
             assert [v.text for v in evidence.violations(VAULT, stranded, idx, records, heads=rechecks.MIGRATION_HEADS)] == [
                 '관측 절이 노드 끝에 있지 않다']
+            # the write surface takes in neither form: a new trailing `## 근거` would fail the validator at once, and
+            # a `# 관측` appended after an old section turns its lines into body text the migration no longer finds.
+            # An old section that is already there does not block other edits, and renaming the heading by hand is
+            # an ordinary write (#455 audit)
+            from osk import node_checks, write
+            assert [v.key for v in evidence.old_heads(longer)] == [evidence.OLD_HEAD + ': 끝']
+            assert [v.key for v in evidence.old_heads(stranded)] == [evidence.OLD_HEAD + ': 앞']
+            assert evidence.old_heads(observed) == [] and evidence.old_heads('x' + chr(10) + '### 근거') == []
+            assert node_checks.new_violations(VAULT, longer, None, idx)[0].startswith(evidence.OLD_HEAD)
+            assert node_checks.new_violations(VAULT, stranded, longer, idx)[0].startswith(evidence.OLD_HEAD)
+            assert node_checks.new_violations(VAULT, longer + chr(10) + 'more', longer, idx) == []
+            assert node_checks.new_violations(VAULT, observed, longer, idx) == []
+            try:
+                write.create_node(VAULT, 'OldHead', 's', 'claim' + chr(10) + chr(10) + '## 근거' + chr(10) + chr(10) + 'because',
+                                  'm', space='00_Scope/W1')
+                raise AssertionError('a new trailing `## 근거` was written')
+            except write.WriteError as e:
+                assert e.violations[0].startswith(evidence.OLD_HEAD) and 'doctor --migrate' in e.violations[-1], e.violations
+            assert not (VAULT.root / '00_Scope/W1/OldHead.md').exists()
+            # a hub that still ends in an old section takes its child link before that section, as it does before
+            # `# 관측`: inside it the link would become a malformed observation line once the heading is renamed
+            hub = 'hub text' + chr(10) + chr(10) + '## 근거' + chr(10) + chr(10) + '- 2026-10-05 · `c38d8ef20#1` · 지지 — h' + chr(10)
+            linked = write._append_hub_link(hub, 'Child')
+            assert linked.index('- [[Child]]') < linked.index('## 근거') and linked.endswith('지지 — h' + chr(10)), linked
+            assert evidence.old_heads(linked) == evidence.old_heads(hub)
             # a non-node left in derived-from is an old format, not an evidence-section violation; a node there is not
             assert validate.evidence_errors(VAULT, 'x', idx) == []
             assert old_formats.derived(['N', first['round_refs'][0]], idx) == [first['round_refs'][0]]
@@ -537,16 +562,16 @@ class RecheckCases:
         self.check_case("""
             from osk import doctor, evidence_migration as em, rechecks
             line = '- 2026-11-09 · `https://example.com/a` · 지지 — page'
-            node('L', body='주장 L.' + chr(10) + chr(10) + '## 근거' + chr(10) + chr(10) + line)
-            node('T', body='## 근거' + chr(10) + chr(10) + line)
+            old_node('L', '주장 L.' + chr(10) + chr(10) + '## 근거' + chr(10) + chr(10) + line)
+            old_node('T', '## 근거' + chr(10) + chr(10) + line)
             node('O', body='주장 O.' + chr(10) + chr(10) + '# 관측' + chr(10) + chr(10) + line)
-            node('Tab', body='주장 Tab.' + chr(10) + chr(10) + '##' + chr(9) + '근거' + chr(10) + chr(10) + line)
+            old_node('Tab', '주장 Tab.' + chr(10) + chr(10) + '##' + chr(9) + '근거' + chr(10) + chr(10) + line)
             # X is cited by heading range: an H1 `# 관측` would close the range of `# X`, so it is held
-            node('X', body='# X' + chr(10) + chr(10) + '주장 X.' + chr(10) + chr(10) + '## 근거' + chr(10) + chr(10) + line)
+            old_node('X', '# X' + chr(10) + chr(10) + '주장 X.' + chr(10) + chr(10) + '## 근거' + chr(10) + chr(10) + line)
             assert write.create_node(VAULT, 'C', 'C', 'C relies on X.', 'gpt-6-astra', space='00_Scope/W1',
                                      edges={'derived-from': 'X#X'})['ok']
             # Y's section is only linked from another body, not cited: the link would lose its anchor (#311 review)
-            node('Y', body='주장 Y.' + chr(10) + chr(10) + '## 근거' + chr(10) + chr(10) + line)
+            old_node('Y', '주장 Y.' + chr(10) + chr(10) + '## 근거' + chr(10) + chr(10) + line)
             node('D', body='D reads [[Y#근거]].')
             paths = {t: VAULT.root / '00_Scope/W1' / (t + '.md') for t in ('L', 'T', 'O', 'Tab', 'X', 'Y')}
             before = {t: p.read_bytes() for t, p in paths.items()}
@@ -623,8 +648,8 @@ class RecheckCases:
             (old / (name + '.txt')).write_bytes(raw.round_block(1, '옛 자리의 질문', '답').encode())
             # A also keeps the legacy `## 근거` heading: the v5.4 lines land in it, then the v5.6 rename takes
             # A at the hash v5.4 wrote — the confirmed hash carried forward, not a change after the yes.
-            node('A', body='주장 A.' + chr(10) + chr(10) + '## 근거' + chr(10) + chr(10)
-                 + '- 2026-11-09 · `https://example.com/a` · 지지 — page')
+            old_node('A', '주장 A.' + chr(10) + chr(10) + '## 근거' + chr(10) + chr(10)
+                     + '- 2026-11-09 · `https://example.com/a` · 지지 — page')
             a = VAULT.root / '00_Scope/W1/A.md'
             n = contract.parse(a)
             a.write_bytes(nodefile.render({**n.meta, 'derived-from': ['00_Scope/W1/_raw/.records/' + name + '.txt#1']}, n.body))

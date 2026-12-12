@@ -45,14 +45,18 @@ device.
   each one left. A vault that already ran the v5.2, v5.4 and v5.6 migrations has nothing to do. If
   `osk doctor --vault` lists pending migrations, run `osk doctor --migrate` (plan, then confirm) on
   v6.2 before you update, or right after. Coordinates written with an old path still resolve by
-  record name to the root record. `osk raw migrate`, `osk evidence migrate` and `read_cited`'s
+  record name to the root record — except while a copy remains at that old place (a copy the
+  migration held as `기록 충돌` may be a different record of the same name). Writes take in no
+  old format: one that adds a `## 근거` heading is refused, and so is one that appends a `# 관측`
+  section to a note that still ends in a `## 근거` section. `osk raw migrate`, `osk evidence migrate` and `read_cited`'s
   `space` argument are gone; `doctor --migrate` covers them. Governance: Bylaws §2 7, Mechanism
   §4-1 1, §5 4, §6-1 4, §8 2, §8 9 and §9 5.
 - **Conflict cases can now be disposed of (#455).** The new `osk case` command lists
   waiting conflict candidates and open cases, and lets you dismiss or docket a candidate and
   adjudicate a case (dismissed, revised or coexistence). It asks for no confirmation, so an
   agent can run it for you. Docketing writes the case file and the
-  parties' `conflicts` markers; adjudication applies the verdict to them. When candidates wait,
+  parties' `conflicts` markers; adjudication applies the verdict to them, skipping a party
+  deleted since. When candidates wait,
   the session-start hook says so and `overview` returns `case_candidates`. Case markers inside a
   protected region now show in its changeset like any other change. Governance: Bylaws §6 4 and
   §9 4, Mechanism §4 1, 6 and 7.

@@ -161,16 +161,20 @@ def _new_case_text(case_no: str, cand: dict, disp: dict, titles: list[str]) -> s
 
 # ── 당사자 표지 ─────────────────────────────────────────────────────────
 
-def _party_paths(vault: Vault, idx, ids) -> dict[str, Path]:
-    """당사자 id → 지금의 파일. 사라지거나 모호한 당사자가 있으면 절차를 시작하지 않는다."""
+def _party_paths(vault: Vault, idx, ids, gone: list | None = None) -> dict[str, Path]:
+    """당사자 id → 지금의 파일. 사라지거나 모호한 당사자가 있으면 절차를 시작하지 않는다. `gone`을 주면
+    사라진 당사자는 거기에 담고 넘어간다 — 판결만 그렇게 한다: 사건이 열린 동안 당사자가 지워졌다고 남은
+    당사자의 표지와 사건을 닫을 길이 없어지면 안 된다. 모호한(같은 id가 둘인) 당사자는 고르지 않는다."""
     out, missing = {}, []
     for i in ids:
         i = str(i)
         hit = idx.by_id.get(i) if i not in idx.dup_ids else None
-        if hit is None:
-            missing.append(i)
-        else:
+        if hit is not None:
             out[i] = hit[0]
+        elif gone is not None and i not in idx.dup_ids:
+            gone.append(i)
+        else:
+            missing.append(i)
     if missing:
         raise CaseError(f"당사자 노드를 찾지 못했다(삭제·모호): {missing} — 쓰지 않았다")
     return out
@@ -237,7 +241,7 @@ def _swap(vault: Vault, ids: dict[str, Path], case_no: str) -> list[str]:
     return [i for i, *_ in plan]
 
 
-# ── 사용자 전속 절차 ────────────────────────────────────────────────────
+# ── 처분 절차 ───────────────────────────────────────────────────────────
 
 def dismiss(vault: Vault, ref: str, reason: str = "") -> dict:
     """각하 (헌법 제12조 3항) — 심의 없이 후보를 닫는다. 같은 근거의 재상정을 막는 데 쓰인다."""
@@ -320,19 +324,24 @@ def adjudicate(vault: Vault, case_no: str, verdict: str, text: str = "") -> dict
     """판결 (헌법 제12조 6항, 시행령 §9 3·4항) — 머리를 닫고 판결문을 잇고 출구를 적용한다.
 
     수정 판결의 변경은 판결 전에 노드에 반영한다(평소의 쓰기로) — 여기서는 무엇을 고쳤는지
-    판결문에 적고 표지를 뗀다. 같은 판결을 다시 부르면 적용만 마저 한다."""
+    판결문에 적고 표지를 뗀다. 같은 판결을 다시 부르면 적용만 마저 한다. 입건 뒤에 지워진 당사자는
+    건너뛰고 남은 당사자에게 적용한다 — 중복 사건은 한쪽을 지우는 것이 흔한 수정이다."""
     _verdict_errors(verdict, text)
     with mutation_lock(vault):
         path, head, body, orig = _open_case(vault, case_no, verdict)
-        parties = _party_paths(vault, graph.Index(vault), head.get("parties") or [])
+        gone: list[str] = []
+        parties = _party_paths(vault, graph.Index(vault), head.get("parties") or [], gone)
         if verdict == "존치" and len(parties) < 2:
-            raise CaseError("존치는 둘 이상의 당사자 사이에서만 성립한다")
+            raise CaseError("존치는 둘 이상의 당사자 사이에서만 성립한다"
+                            + (f" — 사라진 당사자: {gone}. 기각이나 수정으로 닫는다" if gone else ""))
         resumed = str(head.get("status")) == "adjudicated"
         if not resumed:
-            _close(path, head, body, orig, verdict, text, ", ".join(p.stem for p in parties.values()))
+            names = ", ".join(p.stem for p in parties.values()) or "(남은 당사자 없음)"
+            _close(path, head, body, orig, verdict, text,
+                   names + (f" · 사라진 당사자: {', '.join(gone)}" if gone else ""))
         changed = (_swap(vault, parties, case_no) if verdict == "존치"
                    else _mark(vault, parties, case_no, attach=False))
         return {"ok": True, "case_no": case_no, "verdict": verdict,
                 "parties": [p.stem for p in parties.values()], "changed": len(changed),
-                **({"resumed": True} if resumed else {}),
+                **({"gone": gone} if gone else {}), **({"resumed": True} if resumed else {}),
                 "note": "판결을 적용했다 — 사건 기록은 판례로 남는다"}

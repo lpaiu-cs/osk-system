@@ -728,16 +728,43 @@ def test_case_procedure():
         check("같은 판결을 다시 부르면 적용만 마저 한다",
               cases.adjudicate(VAULT, no, "존치").get("resumed"))
 
-        # 판결 — 기각: 사건 표지를 뗀다
-        no2 = cases.docket(VAULT, r2["rid"])["case_no"]
+        # 판결 — 기각: 사건 표지를 뗀다. 입건과 판결도 CLI가 확인 없이 실행한다
+        dk2, kj = {}, {}
+        with mock.patch.object(cli, "_confirm", side_effect=AssertionError("확인을 묻지 않는다")) as ask:
+            with mock.patch.object(cli, "_emit", dk2.update):
+                cli.main(["case", "docket", r2["rid"]])
+            no2 = dk2.get("case_no") or ""
+            uc = updated(c)
+            with mock.patch.object(cli, "_emit", kj.update):
+                cli.main(["case", "adjudicate", no2, "기각"])
+        check("osk case docket·adjudicate는 확인 없이 실행된다", ask.call_count == 0 and dk2.get("ok"), (dk2, kj))
         check("일련은 이어진다", no2 != no and no2.rsplit("-", 1)[0] == no.rsplit("-", 1)[0])
-        uc = updated(c)
-        kj = cases.adjudicate(VAULT, no2, "기각")
         check("기각은 표지를 떼고 updated를 고치지 않는다",
-              kj["ok"] and not marks(c) and not marks(d) and updated(c) == uc, (kj, marks(c)))
+              kj.get("ok") and not marks(c) and not marks(d) and updated(c) == uc, (kj, marks(c)))
         rep = validate.run(VAULT, cli.published_tools)
         check("판결 뒤에도 전역 검증기의 위반이 없다",
               not any("regr-case" in str(f) or no in str(f) or no2 in str(f) for f in rep["fail"]), rep["fail"])
+
+        # 입건 뒤에 당사자가 지워진 사건 — 중복의 흔한 수정이다. 남은 당사자에게 적용하고 닫는다
+        e, f = node("regr-case-e", "260802-zzzz-rce1"), node("regr-case-f", "260802-zzzz-rcf1")
+        r4 = write.record_candidate(VAULT, "duplication", ["regr-case-e", "regr-case-f"], "같은 주장")
+        no3 = cases.docket(VAULT, r4["rid"])["case_no"]
+        f.unlink()
+        keep = _w(cases.adjudicate, VAULT, no3, "존치", "둘 다 둔다")
+        check("당사자가 하나만 남으면 존치는 성립하지 않는다",
+              not keep["ok"] and marks(e) == [no3]
+              and (graph.load_cases(VAULT).get(no3) or {}).get("status") == "docketed", keep)
+        gj = _w(cases.adjudicate, VAULT, no3, "수정", "regr-case-f를 지웠다")
+        head = graph.load_cases(VAULT).get(no3) or {}
+        check("사라진 당사자는 건너뛰고 남은 당사자의 표지를 떼며 사건을 닫는다",
+              gj.get("ok") and gj.get("gone") == ["260802-zzzz-rcf1"] and not marks(e)
+              and head.get("status") == "adjudicated" and "260802-zzzz-rcf1" in str(head.get("applied")),
+              (gj, head))
+        check("닫힌 사건은 열린 사건 목록에서 빠진다",
+              no3 not in [x["case_no"] for x in cases.listing(VAULT)["open_cases"]])
+        rep = validate.run(VAULT, cli.published_tools)
+        check("당사자가 지워진 사건을 닫은 뒤에도 전역 검증기의 위반이 없다",
+              not any("regr-case" in str(x) or no3 in str(x) for x in rep["fail"]), rep["fail"])
     finally:
         for p_ in made:
             p_.unlink(missing_ok=True)

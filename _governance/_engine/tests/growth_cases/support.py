@@ -28,6 +28,11 @@ def node(title, scope='W1', body=None):
     write.update_node(VAULT, scope, body=old.rstrip() + chr(10) + '- [[' + title + ']]', expect_hash=core.sha256_file(hub))
     return next(s for c in growth_plan.plan(VAULT, 20)['candidates'] for s in c['sources']
                 if s['name'] == title)
+def old_node(title, body, scope='W1'):
+    # a body in an old format, on disk as an older engine left it — the write surface no longer takes one in
+    node(title, scope)
+    p = VAULT.root / '00_Scope' / scope / (title + '.md')
+    p.write_bytes(nodefile.render(contract.parse(p).meta, body))
 def long_hub(scope='W1'):
     # 정리 검토는 신호가 있는 scope만 싣는다 — 6,000자를 넘는 허브는 구간 둘의 작업이 된다.
     hub = VAULT.root / '00_Scope' / scope / (scope + '.md')

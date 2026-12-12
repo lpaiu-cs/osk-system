@@ -826,7 +826,7 @@ def _check_rename_source(vault: Vault, path: Path, n: contract.Node, idx) -> Non
              f"허브만 개명하면 군집 폴더명과 어긋난다.",
              "하위 군집·허브 개명은 `move_cluster(name=..., new_name=...)`를 이용하라 — "
              "폴더와 허브 파일·역참조를 함께 개명한다."])
-    extra =[k for k in n.meta if k not in contract.ORDER and k not in contract.PREDICATES]
+    extra = [k for k in n.meta if k not in contract.ORDER and k not in contract.PREDICATES]
     if extra:
         raise WriteError(
             f"계약 밖 필드가 있는 노드다 — 표면으로 개명할 수 없다: {extra}",

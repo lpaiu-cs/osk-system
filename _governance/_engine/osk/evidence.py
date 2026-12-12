@@ -198,6 +198,28 @@ def violations(vault: Vault, text: str, idx: "graph.Index | None" = None, record
     return out
 
 
+OLD_HEAD = "옛 관측 절 제목 `## 근거`"
+OLD_HEAD_KIND = "old-heading"       # `KINDS`에 없다 — 관측 절 규칙의 위반이 아니라 옛 형식이다
+_OLD_HEAD_LINE = re.compile(r"^ {0,3}##[ \t]+" + rechecks.EVIDENCE + r"[ \t#]*\r?$", re.M)
+
+
+def old_heads(text: str) -> list[Violation]:
+    """옛 제목 `## 근거`가 절 제목 자리에 놓인 곳 — 이행이 관측 절의 제목으로 읽을 행이다
+    (`rechecks.MIGRATION_HEADS`). 지금 엔진은 그 절을 관측 절로 읽지 않으므로 쓰기가 새로 들이지 않는다.
+    노드 끝 절을 여는 것(`끝`)과 그 밖(`앞`)을 정체로 가른다 — 옛 절 뒤에 `# 관측`을 붙이는 쓰기는 같은
+    제목 행을 `끝`에서 `앞`으로 옮기고, 그러면 그 절의 줄들은 근거에서도 제목 이행의 대상에서도 빠진다.
+    `violations`와 따로 둔다 — 이미 남은 옛 절은 검증기가 옛 형식으로 알린다(`old_formats`)."""
+    if not _OLD_HEAD_LINE.search(text):      # 거의 모든 본문이다
+        return []
+    span = rechecks.evidence_span(text, rechecks.MIGRATION_HEADS)
+    out = []
+    if span is not None and span != rechecks.evidence_span(text):
+        out.append(Violation(OLD_HEAD_KIND, OLD_HEAD + " — 노드 끝 절을 연다", OLD_HEAD + ": 끝"))
+    out += [Violation(OLD_HEAD_KIND, OLD_HEAD + " — 노드 끝 절이 아닌 자리에 있다", OLD_HEAD + ": 앞")
+            for _ in _stray_heads(text, span, frozenset({(2, rechecks.EVIDENCE)}))]
+    return out
+
+
 def valid_round_span(m, have) -> range | None:
     """실제 기록에 존재하는 라운드 집합(`have`) 안에 닫힌 유효 범위만 `range`로 돌려준다.
     `#1–100000000` 같은 비정상 범위가 검증 전에 무제한 전개되는 것을 막는다(#442)."""

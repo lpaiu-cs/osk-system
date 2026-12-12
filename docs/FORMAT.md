@@ -228,7 +228,9 @@ The body is Markdown, as Obsidian reads it.
   in its own terms, the same line carries that reading (Constitution Article 9 3).
   The pre-v5.6 heading `## 근거` opens no section: the engine does not read
   lines under it, the validator names it under `옛 형식`, and
-  `osk doctor --migrate` renames it. A `# 관측` with nothing before it is the
+  `osk doctor --migrate` renames it. A write that adds that heading is refused,
+  and so is one that appends a `# 관측` section after a section it still opens —
+  the old lines would drop out of both the evidence and the migration. A `# 관측` with nothing before it is the
   title of a node named 관측, not the section. The coordinate is written as code rather than a link and has
   one of four forms. A cited round is the record hash shortened to its first 8
   hex characters (longer when two records share them) and the round number,
@@ -412,7 +414,7 @@ Every `*.jsonl` file under `00_Scope/Workbench/_ledger/` is a ledger
 | `approvals.jsonl` | `protect`, `approve`, `revert`, `unprotect` | `region` | CLI (user); updater | §3 |
 | `routing.jsonl` | `bind`, `alias` | `session` | first writes; session hooks | §6-2 6 |
 | `moves.jsonl` | `move` | none (section 4.4) | node and cluster moves | §1 3 |
-| `case/candidates.jsonl` | `candidate`, `dismiss` | `basis` | MCP `record_candidate` (`candidate` only) | §4 1–2 |
+| `case/candidates.jsonl` | `candidate`, `dismiss`, `docket` | `basis` | MCP `record_candidate` (`candidate`); CLI `osk case` (`dismiss`, `docket`) | §4 1–2, 6 |
 | `evictions.jsonl` | `evict`, `settle` | `of` names the evict | scope-memory writes (`evict`); node writes, `osk tidy settle`, growth runner (`settle`) | §9-2 12 |
 | `update.jsonl` | `begin`, `apply`, `remove`, `skip`, `done`, `rollback` | `path` | updater | §1-2 7 |
 | `validators.jsonl` | `activate`, `deactivate` | `rule` | hook worker (`activate` of a rule without records); `osk validators` (user) | §6-1 |
@@ -850,10 +852,13 @@ enters a record only when the MCP tool `cite_round` cites that turn
   and it refuses a citation whose record name exists only there — a second root
   record would give the old coordinates two meanings. The validator's
   `옛 형식` check names each such file, and `osk doctor --migrate` moves them,
-  bytes unchanged, to `_cited/.records/` (Mechanism §5 4, §9 5). It never
-  chooses between two copies of one name; those stay and are reported as
-  `기록 충돌`. A coordinate written with an old-place or `.md` path still names
-  the root record of the same name (Mechanism §8 9).
+  bytes unchanged, to `_cited/.records/` (Mechanism §5 4, §9 5). When one name
+  has several copies, only one is the record — the root copy, or failing that
+  the copy in the first old place — and the others stay where they are and are
+  reported as `기록 충돌`; nothing is overwritten or merged. A coordinate written
+  with an old-place or `.md` path names the root record of the same name
+  (Mechanism §8 9), except while a copy still sits at that old place: then it
+  resolves to nothing, because the copy may be a different record.
 - **Names.** The engine names a conversation's record
   `<harness>-<32 hex digits>`, derived from the harness and the conversation
   ID. Record names follow the title rules of section 3; two names that match
