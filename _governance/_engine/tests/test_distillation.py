@@ -728,8 +728,678 @@ def _child():
                 self.assertNotIn("review_summary", fixed)
                 self.assertEqual(D.status(VAULT, self.key)["status"], "complete")
 
+        class Step1ProvenanceFoundation(unittest.TestCase):
+            """#491 Step 1: prose 분리, 복수 좌표·2칸 읽기 파서, 추적 원장, 구형 판정기, read_cited(node)."""
 
-        suite = unittest.defaultTestLoader.loadTestsFromTestCase(Recovery)
+            def test_prose_split_observations_edge_cases(self):
+                from osk import prose, rechecks
+                self.assertIs(rechecks.evidence_span, prose.evidence_span)
+                body = "주장 본문.\n\n# 관측\n\n- 2026-11-09 · `a#1` · 지지 — ok\n"
+                main, obs = prose.split_observations(body)
+                self.assertEqual(main.strip(), "주장 본문.")
+                self.assertTrue(obs.startswith("# 관측"))
+                self.assertEqual(prose.main_prose(body), "주장 본문.")
+                # 코드 펜스 안의 `# 관측`은 관측 절이 아니다
+                fenced = "주장.\n\n```markdown\n# 관측\n\n- fake\n```\n"
+                self.assertIsNone(prose.evidence_span(fenced))
+                self.assertEqual(prose.split_observations(fenced), (fenced, ""))
+                # 앞선 `# 관측` 뒤에 다른 최상위 절이 있고 끝에 진짜 `# 관측`이 있으면 끝 절만 분리
+                dup = "주장.\n\n# 관측\n\n옛 줄\n\n## 후속\n\n남는 절.\n\n# 관측\n\n- 2026-11-09 · `a#1` · 지지 — 끝\n"
+                m2, o2 = prose.split_observations(dup)
+                self.assertIn("## 후속", m2)
+                self.assertTrue(o2.startswith("# 관측\n\n- 2026-11-09"))
+                # `# 관측` 뒤에 다른 `# 절`이 오면 관측 절이 아니다
+                trailing = "주장.\n\n# 관측\n\n- x\n\n# 다른절\n\n끝\n"
+                self.assertIsNone(prose.evidence_span(trailing))
+                # 본문 맨 앞 `# 관측`은 노드 제목이지 관측 절이 아니다
+                title_only = "# 관측\n\n관측이라는 개념의 설명."
+                self.assertIsNone(prose.evidence_span(title_only))
+
+            def test_multi_round_coord_and_dual_read_parser(self):
+                from osk import evidence, raw
+                self.assertEqual(raw.parse_round_coord("c38d8ef2#12,45–47,88"),
+                                 ("c38d8ef2", [(12, 12), (45, 47), (88, 88)]))
+                self.assertEqual(raw.parse_round_coord("c38d8ef2#12,45-47,88"),
+                                 ("c38d8ef2", [(12, 12), (45, 47), (88, 88)]))
+                self.assertEqual(raw.format_round_coord("c38d8ef2", [88, 46, 12, 45, 47, 12]),
+                                 "c38d8ef2#12,45–47,88")
+                # 역순, 0, 초대형 DoS 범위, 항목 상한 초과는 None으로 거부
+                for bad in ("c38d8ef2#5–2", "c38d8ef2#0", "c38d8ef2#1–999999999999",
+                            "c38d8ef2#" + ",".join(str(i) for i in range(1, 66))):
+                    self.assertIsNone(raw.parse_round_coord(bad), bad)
+                # 범위 내 결번·없는 라운드는 무음 누락 없이 None 반환
+                self.assertIsNone(raw.expand_round_coord("c38d8ef2#1–3", {1, 3}))
+                self.assertIsNone(raw.expand_round_coord("c38d8ef2#1,99", {1, 2, 3}))
+                self.assertEqual(raw.expand_round_coord("c38d8ef2#1,3–4", {1, 2, 3, 4}),
+                                 ("c38d8ef2", [1, 3, 4]))
+                # 실제 기록에서 복수 라운드 read_round 및 없는 라운드 거부 확인
+                rec_name = "claude-491multi" + "a" * 24
+                r1 = raw.append_rounds(VAULT, "repo/491", rec_name, [
+                    ("질문 1", "답변 1"), ("질문 2", "답변 2"), ("질문 3", "답변 3")])
+                short = raw.Records(VAULT).short(rec_name)
+                got = raw.read_round(VAULT, f"{short}#1,3", max_chars=4000, view="full")
+                self.assertTrue(got["ok"])
+                self.assertEqual(got["indices"], [1, 3])
+                self.assertEqual([x["index"] for x in got["rounds"]], [1, 3])
+                with self.assertRaises(write.WriteError):
+                    raw.read_round(VAULT, f"{short}#1,99", max_chars=4000, view="full")
+                with self.assertRaises(write.WriteError):
+                    raw.read_round(VAULT, f"{short}#1–999999999999", max_chars=4000, view="full")
+                # 2칸·3칸 읽기 호환 파서 vs 현행 공식 3칸 정책 분리
+                mixed = (
+                    "주장.\n\n# 관측\n\n"
+                    f"- 2026-11-09 · `{short}#1,3` · 지지 — 구형 3칸\n"
+                    f"- 2026-11-10 · `{short}#2` — 신형 2칸\n"
+                )
+                self.assertEqual(len(evidence.lines(mixed)), 1)
+                self.assertEqual(len(evidence.malformed(mixed)), 1)  # Step 1에서는 공식 정책 유지
+                compat = evidence.parse_lines(mixed)
+                self.assertEqual(len(compat), 2)
+                self.assertEqual((compat[0].group(1), compat[0].group(2), compat[0].group(3), compat[0].group(4)),
+                                 ("2026-11-09", f"{short}#1,3", "지지", "구형 3칸"))
+                self.assertEqual((compat[1].group(1), compat[1].group(2), compat[1].group(3), compat[1].group(4)),
+                                 ("2026-11-10", f"{short}#2", None, "신형 2칸"))
+                self.assertEqual(len(evidence.cited_rounds(VAULT, mixed, compat=True)), 3)
+                self.assertEqual(len(evidence.cited_rounds(VAULT, mixed, compat=False)), 2)
+
+            def test_provenance_ledger_crash_union_conflict_and_revert(self):
+                from osk import approval_acts, approvals, cli, provenance, region_tree, validate
+                src = write.create_node(VAULT, "ProvSrc491", "src", "source claim 491",
+                                        "fable-5", space="00_Scope/W1")
+                key = "prov-491-crash-test"
+                spec = {"key": key, "sources": [src["id"]], "hub": "W1"}
+                # 1) 노드·허브 저장 후 provenance append 실패 시 ACK 차단(pending), resume으로 복구
+                with mock.patch.object(provenance, "record_distilled", side_effect=OSError("disk full")):
+                    failed = D.create_node(VAULT, spec, title="ProvCrash491", summary="crash",
+                                           body="claim saved before ledger", drafter="fable-5",
+                                           space="00_Scope/W1")
+                self.assertEqual(failed["distillation"]["status"], "pending")
+                self.assertEqual(failed["distillation"]["preservation"]["status"], "complete")
+                self.assertEqual(D.status(VAULT, key)["status"], "pending")
+                resumed = D.resume(VAULT, key)
+                self.assertEqual(resumed["distillation"]["status"], "complete")
+                self.assertEqual(D.status(VAULT, key)["status"], "complete")
+                # 최소 스키마 검증: 기기 로컬 필드 미포함, 비보호 영역은 region_heads 생략
+                rows = provenance.read_rows(VAULT)
+                mine = [r for r in rows if r.get("node_id") == failed["id"]]
+                self.assertEqual(len(mine), 1)
+                self.assertFalse({"path", "native", "native_user", "binding", "paragraphs", "region_heads"} & set(mine[0]))
+                # 2) 동일 페이로드 중복(merge=union)은 검증 통과 및 논리 중복 제거
+                eid = mine[0]["event_id"]
+                core.ledger_append(VAULT.provenance, {
+                    "version": 1, "event_id": eid, "kind": "distilled",
+                    "node_id": failed["id"], "sources": mine[0]["sources"],
+                })
+                self.assertEqual(provenance.schema_errors(provenance.read_rows(VAULT)), [])
+                self.assertEqual(len(provenance.index_events(provenance.read_rows(VAULT))[failed["id"]]), 1)
+                # 3) 보호영역 revert 시 append-only 취소 이벤트 기록 및 재사용 거부
+                approval_acts.protect(VAULT, "00_Scope/W1", "test revert revocation")
+                try:
+                    rev_key = "prov-491-revert-test"
+                    rev_out = D.create_node(VAULT, {"key": rev_key, "sources": [src["id"]], "hub": "W1"},
+                                            title="ProvRevert491", summary="rev",
+                                            body="will be reverted", drafter="fable-5", space="00_Scope/W1")
+                    self.assertEqual(rev_out["distillation"]["status"], "complete")
+                    rev_job = D._load(VAULT, rev_key)
+                    rev_eid = rev_job["provenance_event_id"]
+                    rev_heads = rev_job.get("provenance_region_heads")
+                    self.assertIn("00_Scope/W1", rev_heads or {})
+                    self.assertTrue(provenance.has_active_event(
+                        VAULT, rev_eid, rev_out["id"], rev_job["sources"], region_heads=rev_heads))
+                    base = approvals.approved_hash(VAULT, "00_Scope/W1")
+                    work = region_tree.working_tree_hash(VAULT, "00_Scope/W1")
+                    approval_acts.revert(VAULT, "00_Scope/W1", base, work, "revert test")
+                    self.assertFalse(provenance.has_active_event(
+                        VAULT, rev_eid, rev_out["id"], rev_job["sources"], region_heads=rev_heads))
+                    idx_ev = provenance.index_events(provenance.read_rows(VAULT))[rev_out["id"]]
+                    self.assertEqual(idx_ev[0]["status"], "revoked")
+                    with self.assertRaises(write.WriteError):
+                        provenance.record_distilled(
+                            VAULT, rev_key, rev_out["id"], rev_job["sources"],
+                            event_id=rev_eid, region_heads=rev_heads)
+                    # 3b) 보호영역 append 실패 → 승인 → resume → 무관한 변경(및 자기 미승인 편집) 반려 시 보존,
+                    #     반대로 승인 없이 resume한 미승인 이벤트는 반려 시 정상 취소
+                    import mcp_server as m
+                    unrel = write.create_node(VAULT, "ProvCrashUnrel491", "u", "unrelated body",
+                                              "fable-5", space="00_Scope/W1")
+                    approval_acts.approve(
+                        VAULT, "00_Scope/W1", approvals.approved_hash(VAULT, "00_Scope/W1"),
+                        region_tree.working_tree_hash(VAULT, "00_Scope/W1"), "seed unrelated")
+                    ca_key = "prov-491-crash-approve-resume"
+                    with mock.patch.object(provenance, "record_distilled", side_effect=OSError("disk full")):
+                        ca_fail = D.create_node(
+                            VAULT, {"key": ca_key, "sources": [src["id"]], "hub": "W1"},
+                            title="ProvCrashApprove491", summary="ca",
+                            body="approved before provenance resume", drafter="fable-5", space="00_Scope/W1")
+                    self.assertEqual(ca_fail["distillation"]["status"], "pending")
+                    self.assertEqual(ca_fail["distillation"]["preservation"]["status"], "complete")
+                    q_ca = approval_acts.approve(
+                        VAULT, "00_Scope/W1", approvals.approved_hash(VAULT, "00_Scope/W1"),
+                        region_tree.working_tree_hash(VAULT, "00_Scope/W1"), "approve before resume")
+                    ca_res = D.resume(VAULT, ca_key)
+                    self.assertEqual(ca_res["distillation"]["status"], "complete")
+                    ca_receipt = D.status(VAULT, ca_key)
+                    ca_eid = ca_receipt["provenance_event_id"]
+                    self.assertEqual((ca_receipt.get("provenance_accepted_regions") or {}).get("00_Scope/W1"), q_ca["rid"])
+                    # 무관한 노드 수정 후 반려: 승인 후 복구된 출처와 영수증은 active/complete로 유지돼야 한다
+                    write.update_node(VAULT, unrel["id"], body="unrelated pending edit",
+                                      expect_hash=core.sha256_file(VAULT.root / unrel["path"]))
+                    approval_acts.revert(
+                        VAULT, "00_Scope/W1", approvals.approved_hash(VAULT, "00_Scope/W1"),
+                        region_tree.working_tree_hash(VAULT, "00_Scope/W1"), "revert unrelated after resume")
+                    ca_evs = {e["event_id"]: e for e in provenance.index_events(provenance.read_rows(VAULT))[ca_fail["id"]]}
+                    self.assertEqual(ca_evs[ca_eid]["status"], "active")
+                    self.assertEqual(D.verify_receipt(VAULT, ca_receipt)["status"], "complete")
+                    self.assertIn(src["id"], {s["ref"] for s in m.read_cited(node=ca_fail["id"])["sources"]
+                                              if s["status"] == "active"})
+                    # 같은 노드 자체를 미승인 편집한 뒤 승인본 Q로 반려해도 복구된 출처는 여전히 active다
+                    write.update_node(VAULT, ca_fail["id"], body="unapproved overwrite of resumed node",
+                                      expect_hash=core.sha256_file(VAULT.root / ca_fail["path"]))
+                    approval_acts.revert(
+                        VAULT, "00_Scope/W1", approvals.approved_hash(VAULT, "00_Scope/W1"),
+                        region_tree.working_tree_hash(VAULT, "00_Scope/W1"), "revert self edit back to Q")
+                    ca_evs2 = {e["event_id"]: e for e in provenance.index_events(provenance.read_rows(VAULT))[ca_fail["id"]]}
+                    self.assertEqual(ca_evs2[ca_eid]["status"], "active")
+                    self.assertEqual(D.verify_receipt(VAULT, ca_receipt)["status"], "complete")
+                    # 반대로 승인 없이 append 실패 → resume → 반려하면 미승인 이벤트는 정상 취소된다
+                    cu_key = "prov-491-crash-unapproved-resume"
+                    with mock.patch.object(provenance, "record_distilled", side_effect=OSError("disk full")):
+                        cu_fail = D.create_node(
+                            VAULT, {"key": cu_key, "sources": [src["id"]], "hub": "W1"},
+                            title="ProvCrashUnapproved491", summary="cu",
+                            body="never approved before resume", drafter="fable-5", space="00_Scope/W1")
+                    self.assertEqual(cu_fail["distillation"]["status"], "pending")
+                    self.assertEqual(D.resume(VAULT, cu_key)["distillation"]["status"], "complete")
+                    cu_eid = D._load(VAULT, cu_key)["provenance_event_id"]
+                    approval_acts.revert(
+                        VAULT, "00_Scope/W1", approvals.approved_hash(VAULT, "00_Scope/W1"),
+                        region_tree.working_tree_hash(VAULT, "00_Scope/W1"), "revert unapproved resumed")
+                    cu_evs = {e["event_id"]: e for e in provenance.index_events(provenance.read_rows(VAULT))[cu_fail["id"]]}
+                    self.assertEqual(cu_evs[cu_eid]["status"], "revoked")
+                finally:
+                    if approvals.is_protected(VAULT, "00_Scope/W1"):
+                        approval_acts.unprotect(VAULT, "00_Scope/W1", "cleanup")
+                # 4) 같은 event_id에 다른 출처 충돌 시 거부 및 schema_errors 적발
+                bad_rows = provenance.read_rows(VAULT) + [{
+                    "version": 1, "event_id": eid, "kind": "distilled",
+                    "node_id": failed["id"], "sources": [{"ref": "other", "hash": "sha256:00"}],
+                }]
+                self.assertTrue(any("event_id 충돌" in e for e in provenance.schema_errors(bad_rows)))
+                with self.assertRaises(write.WriteError):
+                    provenance.record_distilled(VAULT, key, failed["id"],
+                                                [{"ref": "other", "hash": "sha256:00"}], event_id=eid)
+
+            def test_provenance_readded_paragraph_with_new_source_is_revoked_on_revert(self):
+                """문단 제거 후 새 출처로 같은 문단을 재증류·반려할 때 기존 승인본의 문단 일치로 오인증하지 않는다."""
+                import mcp_server as m
+                from osk import approval_acts, approvals, graph, provenance, region_tree
+                target = write.create_node(
+                    VAULT, "ProvReadd491", "readd",
+                    "Paragraph A stays.\n\nParagraph B originally without source.",
+                    "fable-5", space="00_Scope/W1")
+                new_src = write.create_node(
+                    VAULT, "ProvReaddNewSrc491", "ns", "brand new source S",
+                    "fable-5", space="00_Scope/W1")
+                approval_acts.protect(VAULT, "00_Scope/W1", "baseline with A and B")
+                try:
+                    tpath = VAULT.root / target["path"]
+                    # 1) 미승인 편집으로 문단 B 제거
+                    write.update_node(VAULT, target["id"], body="Paragraph A stays.",
+                                      expect_hash=core.sha256_file(tpath))
+                    # 2) 새 출처 S로 문단 B를 다시 추가하는 정상 증류
+                    readd_key = "prov-491-readd-b-new-src"
+                    out = D.update_node(
+                        VAULT, {"key": readd_key, "sources": [new_src["id"]], "hub": "W1"},
+                        name=target["id"],
+                        body="Paragraph A stays.\n\nParagraph B originally without source.",
+                        expect_hash=core.sha256_file(tpath))
+                    self.assertEqual(out["distillation"]["status"], "complete")
+                    rec = D.status(VAULT, readd_key)
+                    readd_eid = rec["provenance_event_id"]
+                    # 기존 승인본은 증류 이전 세대이자 출처 S를 인용하지 않으므로 accepted_regions에 기록되면 안 된다
+                    self.assertNotIn("provenance_accepted_regions", rec)
+                    row = next(r for r in provenance.read_rows(VAULT) if r.get("event_id") == readd_eid)
+                    self.assertNotIn("accepted_regions", row)
+                    # 3) 반려 시 새 출처 S의 인용이 사라지므로 원장 이벤트도 반드시 revoked 되어야 한다
+                    approval_acts.revert(
+                        VAULT, "00_Scope/W1", approvals.approved_hash(VAULT, "00_Scope/W1"),
+                        region_tree.working_tree_hash(VAULT, "00_Scope/W1"), "revert readd")
+                    evs = {e["event_id"]: e for e in provenance.index_events(provenance.read_rows(VAULT))[target["id"]]}
+                    self.assertEqual(evs[readd_eid]["status"], "revoked")
+                    cited = m.read_cited(node=target["id"])
+                    self.assertTrue(cited["ok"], cited)
+                    self.assertNotIn(new_src["id"], {s["ref"] for s in cited["sources"] if s["status"] == "active"})
+                    self.assertIn(new_src["id"], {s["ref"] for s in cited["sources"] if s["status"] == "revoked"})
+                    # 4) append 실패 후 후속 승인 Q가 문단 B는 담았지만 출처 S 인용이 빠진 경우에도 승인본으로 인정 금지
+                    write.update_node(VAULT, target["id"], body="Paragraph A stays.",
+                                      expect_hash=core.sha256_file(tpath))
+                    c_key = "prov-491-readd-no-cite-in-Q"
+                    with mock.patch.object(provenance, "record_distilled", side_effect=OSError("disk full")):
+                        c_fail = D.update_node(
+                            VAULT, {"key": c_key, "sources": [new_src["id"]], "hub": "W1"},
+                            name=target["id"],
+                            body="Paragraph A stays.\n\nParagraph B originally without source.",
+                            expect_hash=core.sha256_file(tpath))
+                    self.assertEqual(c_fail["distillation"]["status"], "pending")
+                    write.update_node(
+                        VAULT, target["id"],
+                        body="Paragraph A stays.\n\nParagraph B originally without source.\n\nExtra approved note.",
+                        remove_edges={"derived-from": [new_src["id"]]},
+                        expect_hash=core.sha256_file(tpath))
+                    approval_acts.approve(
+                        VAULT, "00_Scope/W1", approvals.approved_hash(VAULT, "00_Scope/W1"),
+                        region_tree.working_tree_hash(VAULT, "00_Scope/W1"), "approve B without S")
+                    c_job = D._load(VAULT, c_key)
+                    self.assertEqual(D._approved_target_regions(VAULT, c_job, graph.Index(VAULT)), {})
+                finally:
+                    if approvals.is_protected(VAULT, "00_Scope/W1"):
+                        approval_acts.unprotect(VAULT, "00_Scope/W1", "cleanup")
+
+            def test_provenance_revert_cross_device_and_preserves_approved_history(self):
+                import mcp_server as m
+                from osk import approval_acts, approvals, distillation_store as ds, provenance, region_tree
+                src1 = write.create_node(VAULT, "ProvCrossSrc1", "s1", "source one",
+                                         "fable-5", space="00_Scope/W1")
+                src2 = write.create_node(VAULT, "ProvCrossSrc2", "s2", "source two",
+                                         "fable-5", space="00_Scope/W1")
+                other = write.create_node(VAULT, "ProvOtherUnrel", "o", "unrelated node",
+                                          "fable-5", space="00_Scope/W1")
+                approval_acts.protect(VAULT, "00_Scope/W1", "cross-device revert test")
+                try:
+                    # 1) 과거 승인된 증류: 이후 정상 편집으로 원 문단이 바뀌어도 무관한 반려에서 보존돼야 한다
+                    keep_out = D.create_node(
+                        VAULT, {"key": "prov-cross-keep", "sources": [src1["id"]], "hub": "W1"},
+                        title="ProvCrossKeep", summary="keep",
+                        body="original distilled paragraph", drafter="fable-5", space="00_Scope/W1")
+                    keep_id = keep_out["id"]
+                    keep_eid = D._load(VAULT, "prov-cross-keep")["provenance_event_id"]
+                    b1 = approvals.approved_hash(VAULT, "00_Scope/W1")
+                    w1 = region_tree.working_tree_hash(VAULT, "00_Scope/W1")
+                    r1 = approval_acts.approve(VAULT, "00_Scope/W1", b1, w1, "approve initial distill")
+                    # 원 증류 문단을 아예 교체하는 후속 승인 편집(로컬 저널 target_matches_disk()는 False가 된다)
+                    keep_hash = core.sha256_file(VAULT.root / keep_out["path"])
+                    write.update_node(VAULT, keep_id, body="completely rewritten after approval",
+                                      expect_hash=keep_hash)
+                    b2 = approvals.approved_hash(VAULT, "00_Scope/W1")
+                    w2 = region_tree.working_tree_hash(VAULT, "00_Scope/W1")
+                    r2 = approval_acts.approve(VAULT, "00_Scope/W1", b2, w2, "approve rewrite")
+                    # 무관한 노드를 고친 뒤 반려 — 과거 승인된 ProvCrossKeep의 출처는 절대 취소되면 안 된다
+                    other_hash = core.sha256_file(VAULT.root / other["path"])
+                    write.update_node(VAULT, other["id"], body="unrelated pending edit",
+                                      expect_hash=other_hash)
+                    approval_acts.revert(
+                        VAULT, "00_Scope/W1", approvals.approved_hash(VAULT, "00_Scope/W1"),
+                        region_tree.working_tree_hash(VAULT, "00_Scope/W1"), "revert unrelated edit")
+                    evs_after_unrel = {e["event_id"]: e for e in provenance.index_events(provenance.read_rows(VAULT))[keep_id]}
+                    self.assertEqual(evs_after_unrel[keep_eid]["status"], "active")
+                    # 2) 다른 기기(로컬 저널 없음)에서의 반려: 신규 생성 + 기존 노드 증류 추가 모두 취소돼야 한다
+                    new_out = D.create_node(
+                        VAULT, {"key": "prov-cross-new", "sources": [src2["id"]], "hub": "W1"},
+                        title="ProvCrossNew", summary="new",
+                        body="unapproved new node", drafter="fable-5", space="00_Scope/W1")
+                    new_eid = D._load(VAULT, "prov-cross-new")["provenance_event_id"]
+                    keep_hash2 = core.sha256_file(VAULT.root / keep_out["path"])
+                    upd_out = D.update_node(
+                        VAULT, {"key": "prov-cross-upd", "sources": [src2["id"]], "hub": "W1"},
+                        name=keep_id,
+                        body="completely rewritten after approval\n\nunapproved distilled addition",
+                        expect_hash=keep_hash2)
+                    self.assertEqual(upd_out["distillation"]["status"], "complete")
+                    upd_eid = D._load(VAULT, "prov-cross-upd")["provenance_event_id"]
+                    # 다른 clone/기기 환경을 모사하기 위해 기기 로컬 증류 저널을 전부 제거한다
+                    for jpath, _job in list(ds.iter_jobs(VAULT)):
+                        jpath.unlink(missing_ok=True)
+                    self.assertEqual(list(ds.iter_jobs(VAULT)), [])
+                    # 승인 경계 확인: r2까지의 승인 기록만 provenance_seen에 포함된다
+                    acc_heads = approvals.accepted_provenance_heads(VAULT, "00_Scope/W1")
+                    self.assertTrue(acc_heads)
+                    self.assertIn(keep_eid, provenance.accepted_event_ids(provenance.read_rows(VAULT), acc_heads))
+                    self.assertNotIn(new_eid, provenance.accepted_event_ids(provenance.read_rows(VAULT), acc_heads))
+                    self.assertNotIn(upd_eid, provenance.accepted_event_ids(provenance.read_rows(VAULT), acc_heads))
+                    approval_acts.revert(
+                        VAULT, "00_Scope/W1", approvals.approved_hash(VAULT, "00_Scope/W1"),
+                        region_tree.working_tree_hash(VAULT, "00_Scope/W1"), "cross-device revert")
+                    by_node = provenance.index_events(provenance.read_rows(VAULT))
+                    new_evs = {e["event_id"]: e for e in by_node[new_out["id"]]}
+                    keep_evs = {e["event_id"]: e for e in by_node[keep_id]}
+                    self.assertEqual(new_evs[new_eid]["status"], "revoked")
+                    self.assertEqual(keep_evs[upd_eid]["status"], "revoked")
+                    self.assertEqual(keep_evs[keep_eid]["status"], "active")
+                    # read_cited(node=...)에서도 취소된 출처는 active로 나오지 않고, 승인된 출처만 active로 남는다
+                    cited = m.read_cited(node=keep_id)
+                    self.assertTrue(cited["ok"], cited)
+                    active_refs = {s["ref"] for s in cited["sources"] if s["status"] == "active"}
+                    revoked_refs = {s["ref"] for s in cited["sources"] if s["status"] == "revoked"}
+                    self.assertIn(src1["id"], active_refs)
+                    self.assertNotIn(src2["id"], active_refs)
+                    self.assertIn(src2["id"], revoked_refs)
+                finally:
+                    if approvals.is_protected(VAULT, "00_Scope/W1"):
+                        approval_acts.unprotect(VAULT, "00_Scope/W1", "cleanup")
+
+            def test_provenance_concurrent_two_device_approve_merge_revert(self):
+                """두 기기가 같은 승인본 P에서 독립 변경 후 A가 Q를 승인하고, 병합 뒤 B의 미승인 증류를 반려하는 회귀시험."""
+                import json
+                import mcp_server as m
+                from osk import approval_acts, approvals, distillation_store as ds, provenance, region_tree
+                src_a = write.create_node(VAULT, "ConcSrcA", "sa", "source A", "fable-5", space="00_Scope/W1")
+                src_b = write.create_node(VAULT, "ConcSrcB", "sb", "source B", "fable-5", space="00_Scope/W1")
+                node_a = write.create_node(VAULT, "ConcNodeA", "na", "base body A", "fable-5", space="00_Scope/W1")
+                node_b = write.create_node(VAULT, "ConcNodeB", "nb", "base body B", "fable-5", space="00_Scope/W1")
+                p_rec = approval_acts.protect(VAULT, "00_Scope/W1", "shared base P")
+                try:
+                    # 공통 기준 P의 provenance.jsonl 및 NodeB 스냅샷 저장
+                    prov_at_p = VAULT.provenance.read_bytes() if VAULT.provenance.exists() else b""
+                    node_b_path = VAULT.root / node_b["path"]
+                    node_b_at_p = node_b_path.read_bytes()
+                    # 기기 B (P 기준, A의 승인을 모름): NodeB에 미승인 증류 추가
+                    b_out = D.update_node(
+                        VAULT, {"key": "conc-device-b", "sources": [src_b["id"]], "hub": "W1"},
+                        name=node_b["id"], body="base body B\n\ndevice B unapproved distill",
+                        expect_hash=core.sha256_bytes(node_b_at_p))
+                    self.assertEqual(b_out["distillation"]["status"], "complete")
+                    b_eid = D._load(VAULT, "conc-device-b")["provenance_event_id"]
+                    b_prov_row = next(r for r in provenance.read_rows(VAULT) if r.get("event_id") == b_eid)
+                    self.assertEqual((b_prov_row.get("region_heads") or {}).get("00_Scope/W1"), p_rec["rid"])
+                    node_b_after_b = node_b_path.read_bytes()
+                    # 기기 A 상태로 복구(B의 변경과 로컬 저널을 아직 받지 않은 상태)
+                    D._job_path(VAULT, "conc-device-b").unlink(missing_ok=True)
+                    VAULT.provenance.write_bytes(prov_at_p)
+                    node_b_path.write_bytes(node_b_at_p)
+                    # 기기 A (P 기준): NodeA에 증류 후 승인본 Q 확정
+                    node_a_path = VAULT.root / node_a["path"]
+                    a_out = D.update_node(
+                        VAULT, {"key": "conc-device-a", "sources": [src_a["id"]], "hub": "W1"},
+                        name=node_a["id"], body="base body A\n\ndevice A approved distill",
+                        expect_hash=core.sha256_file(node_a_path))
+                    self.assertEqual(a_out["distillation"]["status"], "complete")
+                    a_eid = D._load(VAULT, "conc-device-a")["provenance_event_id"]
+                    a_prov_row = next(r for r in provenance.read_rows(VAULT) if r.get("event_id") == a_eid)
+                    q_rec = approval_acts.approve(
+                        VAULT, "00_Scope/W1", approvals.approved_hash(VAULT, "00_Scope/W1"),
+                        region_tree.working_tree_hash(VAULT, "00_Scope/W1"), "device A approves Q")
+                    self.assertIn(a_prov_row["rid"], q_rec.get("provenance_seen") or ())
+                    self.assertNotIn(b_prov_row["rid"], q_rec.get("provenance_seen") or ())
+                    # Git 병합(merge=union + B의 작업본 반영, 로컬 저널 없음)
+                    with open(VAULT.provenance, "a", encoding="utf-8") as f:
+                        f.write(json.dumps(b_prov_row, ensure_ascii=False) + "\n")
+                    node_b_path.write_bytes(node_b_after_b)
+                    for jpath, _job in list(ds.iter_jobs(VAULT)):
+                        jpath.unlink(missing_ok=True)
+                    # 병합 후 B의 미승인 증류를 승인본 Q로 반려
+                    approval_acts.revert(
+                        VAULT, "00_Scope/W1", approvals.approved_hash(VAULT, "00_Scope/W1"),
+                        region_tree.working_tree_hash(VAULT, "00_Scope/W1"), "revert B after Q")
+                    by_node = provenance.index_events(provenance.read_rows(VAULT))
+                    self.assertEqual({e["event_id"]: e["status"] for e in by_node[node_b["id"]]}[b_eid], "revoked")
+                    self.assertEqual({e["event_id"]: e["status"] for e in by_node[node_a["id"]]}[a_eid], "active")
+                    cited_b = m.read_cited(node=node_b["id"])
+                    self.assertTrue(cited_b["ok"], cited_b)
+                    self.assertEqual([s for s in cited_b["sources"] if s["status"] == "active"], [])
+                    self.assertEqual({s["ref"] for s in cited_b["sources"] if s["status"] == "revoked"}, {src_b["id"]})
+                    cited_a = m.read_cited(node=node_a["id"])
+                    self.assertTrue(cited_a["ok"], cited_a)
+                    self.assertIn(src_a["id"], {s["ref"] for s in cited_a["sources"] if s["status"] == "active"})
+                    self.assertEqual(node_b_path.read_bytes(), node_b_at_p)
+                finally:
+                    if approvals.is_protected(VAULT, "00_Scope/W1"):
+                        approval_acts.unprotect(VAULT, "00_Scope/W1", "cleanup")
+
+            def test_growth_review_and_verify_receipt_block_revoked_and_conflicted_provenance(self):
+                """성장 기록부와 verify_receipt가 취소·충돌 출처를 재활성화·우회하지 않고 구형 호환은 유지하는지 검증."""
+                import mcp_server as m
+                from osk import approval_acts, approvals, growth_ledger, provenance, region_tree
+                dom_space = f"{VAULT.domain}/Dom491"
+                dom_dir = VAULT.root / dom_space
+                dom_dir.mkdir(parents=True, exist_ok=True)
+                write.create_node(VAULT, "Dom491", "domain hub", "Dom491 hub", "fable-5", space=dom_space)
+                dom_node = write.create_node(VAULT, "DomNode491", "dom", "initial domain claim",
+                                             "fable-5", space=dom_space)
+                src_rev = write.create_node(VAULT, "DomSrcRev491", "sr", "revoked domain source",
+                                            "fable-5", space="00_Scope/W1")
+                src_conf = write.create_node(VAULT, "DomSrcConf491", "sc", "conflict domain source",
+                                             "fable-5", space="00_Scope/W1")
+                src_leg = write.create_node(VAULT, "DomSrcLeg491", "sl", "legacy growth source",
+                                            "fable-5", space="00_Scope/W1")
+                approval_acts.protect(VAULT, dom_space, "protect domain")
+                orig_growth = growth_ledger.ledger_path(VAULT).read_bytes() if growth_ledger.ledger_path(VAULT).exists() else None
+                try:
+                    # 1) 보호된 Domain 기존 노드에 증류 추가 → 영수증이 provenance 결속 필드를 보존해야 한다
+                    dom_path = VAULT.root / dom_node["path"]
+                    upd = D.update_node(
+                        VAULT, {"key": "dom-491-rev", "sources": [src_rev["id"]], "hub": "Dom491"},
+                        name=dom_node["id"], body="initial domain claim\n\nadded domain distillation",
+                        expect_hash=core.sha256_file(dom_path))
+                    self.assertEqual(upd["distillation"]["status"], "complete")
+                    receipt_rev = D.status(VAULT, "dom-491-rev")
+                    self.assertTrue(receipt_rev.get("provenance_event_id"))
+                    self.assertTrue(receipt_rev.get("provenance_sources"))
+                    self.assertIn(dom_space, receipt_rev.get("provenance_region_heads") or {})
+                    self.assertEqual(D.verify_receipt(VAULT, receipt_rev)["status"], "complete")
+                    # 성장 기록부에 preserved 리뷰 저장 + 구형(pre-#491) preserved 리뷰 1건 추가
+                    core.ledger_append(growth_ledger.ledger_path(VAULT), {
+                        "kind": "review", "key": "growth-rev-491", "manifest": "m1",
+                        "outcome": "preserved", "target": "DomNode491", "reason": "preserved before revert",
+                        "distillation": receipt_rev,
+                    })
+                    core.ledger_append(growth_ledger.ledger_path(VAULT), {
+                        "kind": "review", "key": "growth-leg-491", "manifest": "m0",
+                        "outcome": "preserved", "target": "DomNode491", "reason": "legacy pre-491 review",
+                        "distillation": {
+                            "key": "legacy-pre-491-only",
+                            "target": {"id": dom_node["id"], "name": "DomNode491", "path": dom_node["path"]},
+                            "sources": [{"ref": src_leg["id"], "hash": src_leg["new_hash"]}],
+                        },
+                    })
+                    # 반려 수행: 원장 이벤트는 revoked가 되고, 성장 기록부 경유로 active 재노출되면 안 된다
+                    approval_acts.revert(
+                        VAULT, dom_space, approvals.approved_hash(VAULT, dom_space),
+                        region_tree.working_tree_hash(VAULT, dom_space), "revert domain distill")
+                    cited = m.read_cited(node=dom_node["id"])
+                    self.assertTrue(cited["ok"], cited)
+                    active_refs = {s["ref"] for s in cited["sources"] if s["status"] == "active"}
+                    revoked_refs = {s["ref"] for s in cited["sources"] if s["status"] == "revoked"}
+                    self.assertNotIn(src_rev["id"], active_refs)
+                    self.assertIn(src_rev["id"], revoked_refs)
+                    # 구형 pre-#491 성장 기록부 호환은 그대로 유지된다
+                    self.assertIn(src_leg["id"], active_refs)
+                    # 2) 파일이 그대로라도 원장이 revoked·conflict이면 verify_receipt가 실패해야 하며,
+                    #    신규 영수증에서 provenance_event_id를 떼어 구형 경로로 우회할 수 없어야 한다
+                    upd_c = D.update_node(
+                        VAULT, {"key": "dom-491-conf", "sources": [src_conf["id"]], "hub": "Dom491"},
+                        name=dom_node["id"], body="initial domain claim\n\nconflict verify body",
+                        expect_hash=core.sha256_file(dom_path))
+                    self.assertEqual(upd_c["distillation"]["status"], "complete")
+                    receipt_conf = D.status(VAULT, "dom-491-conf")
+                    conf_eid = receipt_conf["provenance_event_id"]
+                    core.ledger_append(growth_ledger.ledger_path(VAULT), {
+                        "kind": "review", "key": "growth-conf-491", "manifest": "m2",
+                        "outcome": "preserved", "target": "DomNode491", "reason": "before conflict",
+                        "distillation": receipt_conf,
+                    })
+                    orig_prov = VAULT.provenance.read_bytes()
+                    try:
+                        # 원장 event_id 충돌 주입(파일 본문·허브는 그대로 유지)
+                        core.ledger_append(VAULT.provenance, {
+                            "version": 1, "event_id": conf_eid, "kind": "distilled",
+                            "node_id": dom_node["id"],
+                            "sources": [{"ref": "tampered-src", "hash": "sha256:00"}],
+                        })
+                        self.assertEqual(D.verify_receipt(VAULT, receipt_conf)["status"], "pending")
+                        stripped = {k: v for k, v in receipt_conf.items()
+                                    if k not in ("provenance_event_id", "provenance_sources", "provenance_region_heads")}
+                        self.assertEqual(D.verify_receipt(VAULT, stripped)["status"], "pending")
+                        cited_c = m.read_cited(node=dom_node["id"])
+                        self.assertTrue(cited_c["ok"], cited_c)
+                        self.assertIn(conf_eid, [c["event_id"] for c in cited_c.get("conflicts") or ()])
+                        self.assertNotIn(src_conf["id"], {s["ref"] for s in cited_c["sources"] if s["status"] == "active"})
+                    finally:
+                        VAULT.provenance.write_bytes(orig_prov)
+                    # 정리용 반려 후 보호 해제
+                    approval_acts.revert(
+                        VAULT, dom_space, approvals.approved_hash(VAULT, dom_space),
+                        region_tree.working_tree_hash(VAULT, dom_space), "cleanup dom")
+                finally:
+                    if orig_growth is None:
+                        growth_ledger.ledger_path(VAULT).unlink(missing_ok=True)
+                    else:
+                        growth_ledger.ledger_path(VAULT).write_bytes(orig_growth)
+                    if approvals.is_protected(VAULT, dom_space):
+                        approval_acts.unprotect(VAULT, dom_space, "cleanup")
+
+            def test_legacy_receipt_classifier_conservative_dry_run(self):
+                from osk import distillation_store as ds, raw
+                rec = raw.append_rounds(VAULT, "repo/491leg", "claude-491leg" + "b" * 24, [("q", "a")])
+                coord = raw.coordinate(VAULT, rec["path"], 1)
+                obs_line = f"- 2026-11-09 · `{coord}` · 지지 — observed"
+                out = D.create_node(VAULT, {"key": "leg-491-main", "sources": [rec["round_refs"][0]], "hub": "W1"},
+                                    title="Leg491Main", summary="leg",
+                                    body=f"Original claim.\n\n# 관측\n\n{obs_line}\n",
+                                    drafter="fable-5", space="00_Scope/W1")
+                job = ds.load(VAULT, "leg-491-main")
+                # 원 파일 해시 일치: main과 obs 귀속이 정확히 분리된다
+                c1 = ds.classify_legacy_job(VAULT, job)
+                self.assertEqual(c1["status"], "ready_main_prose")
+                self.assertEqual(c1["kept_main"], [core.sha256_bytes(b"Original claim.")])
+                self.assertTrue(c1["dropped_obs"])
+                # 본문 문단을 지우고 같은 문구를 관측 절에만 남긴 변조: 오인증 금지 → uncertain_keep_legacy
+                target = VAULT.root / out["path"]
+                raw_txt = target.read_text(encoding="utf-8")
+                target.write_text(
+                    raw_txt.replace("Original claim.", "Different body.", 1) + "\nOriginal claim.\n",
+                    encoding="utf-8")
+                c2 = ds.classify_legacy_job(VAULT, job)
+                self.assertEqual(c2["status"], "uncertain_keep_legacy")
+                # 전체 파일 구형 및 빈 paragraphs는 obs_only로 자동 해석 금지
+                self.assertEqual(ds.classify_legacy_job(VAULT, {**job, "target": {
+                    k: v for k, v in job["target"].items() if k != "paragraphs"}})["status"], "whole_file_legacy")
+                self.assertEqual(ds.classify_legacy_job(VAULT, {**job, "target": {
+                    **job["target"], "paragraphs": []}})["status"], "empty_invalid")
+                # dry-run은 읽기 전용으로 저널을 고치지 않는다
+                before_job = ds.load(VAULT, "leg-491-main")
+                summary = ds.dry_run_legacy_paragraphs(VAULT)
+                self.assertGreaterEqual(summary["total"], 1)
+                self.assertEqual(ds.load(VAULT, "leg-491-main"), before_job)
+
+            def test_read_cited_node_sources_pagination_and_exclusions(self):
+                import json
+                import mcp_server as m
+                from osk import provenance, provenance_query, raw
+                pairs = [(f"질문 {i}", f"답변 {i}") for i in range(1, 13)]
+                rec = raw.append_rounds(VAULT, "repo/491q", "claude-491q" + "c" * 24, pairs)
+                short = raw.Records(VAULT).short("claude-491q" + "c" * 24)
+                obs_lines = [f"- 2026-11-09 · `{short}#1,3–4` · 지지 — multi"]
+                obs_lines += [f"- 2026-11-09 · `{short}#{i}` — two col" for i in range(5, 13)]
+                # 2칸 줄은 Step 1 쓰기 정책상 거부되므로 일단 3칸으로 증류 생성 뒤, 2칸 읽기 호환은 파일에 보강
+                n = D.create_node(
+                    VAULT, {"key": "query-491-node", "sources": [rec["round_refs"][0], rec["round_refs"][2]], "hub": "W1"},
+                    title="Query491Node", summary="q",
+                    body=f"본문.\n\n# 관측\n\n- 2026-11-09 · `{short}#1,3–4` · 지지 — multi\n",
+                    drafter="fable-5", space="00_Scope/W1")
+                p = VAULT.root / n["path"]
+                p.write_text(p.read_text(encoding="utf-8") + "\n".join(obs_lines[1:]) + "\n", encoding="utf-8")
+                # 동일 ref에 서로 다른 hash가 있는 보조 원장 이벤트는 합치지 않고 분리 유지
+                provenance.record_distilled(VAULT, "query-491-diffhash", n["id"],
+                                            [{"ref": rec["round_refs"][0], "hash": "sha256:deadbeef"}])
+                # 상호 배타 인자 거부
+                self.assertFalse(m.read_cited(node="Query491Node", ref=f"{short}#1")["ok"])
+                self.assertFalse(m.read_cited(cursor="0")["ok"])
+                # 페이지네이션: 작은 max_chars로 끝까지 순회 시 중복·누락 0
+                collected, cursor = [], None
+                pages = 0
+                while True:
+                    res = m.read_cited(node=n["id"], max_chars=500, cursor=cursor)
+                    self.assertTrue(res["ok"], res)
+                    self.assertLessEqual(len(json.dumps(res, ensure_ascii=False)), 500)
+                    collected.extend(res["sources"])
+                    pages += 1
+                    if not res["truncated"]:
+                        self.assertNotIn("next_cursor", res)
+                        break
+                    cursor = res["next_cursor"]
+                    self.assertLess(pages, 30)
+                self.assertGreater(pages, 1)
+                self.assertEqual(len(collected), res["total"])
+                # round 1은 observation+provenance+local_journal로 합쳐지고, 다른 hash 항목은 별도 유지
+                r1_rows = [s for s in collected if s["ref"] == rec["round_refs"][0]]
+                self.assertEqual(len(r1_rows), 2)
+                self.assertTrue(any({"observation", "provenance", "local_journal"} <= set(s["origin"]) for s in r1_rows))
+                self.assertTrue(any(s.get("hash") == "sha256:deadbeef" and s["origin"] == ["provenance"] for s in r1_rows))
+                # 잘못된 cursor 거부
+                self.assertFalse(m.read_cited(node=n["id"], cursor="not-a-number")["ok"])
+                self.assertFalse(m.read_cited(node=n["id"], cursor="9999")["ok"])
+
+            def test_read_cited_reports_conflicted_event_id_and_enforces_max_chars(self):
+                import json
+                import re
+                import mcp_server as m
+                from osk import provenance, provenance_query
+                src = write.create_node(VAULT, "ProvConfSrc491", "s", "conflict source body",
+                                        "fable-5", space="00_Scope/W1")
+                out = D.create_node(
+                    VAULT, {"key": "prov-491-conflict-query", "sources": [src["id"]], "hub": "W1"},
+                    title="ProvConflictQuery491", summary="conf",
+                    body="conflict query node body", drafter="fable-5", space="00_Scope/W1")
+                nid = out["id"]
+                eid = D._load(VAULT, "prov-491-conflict-query")["provenance_event_id"]
+                orig_prov = VAULT.provenance.read_bytes() if VAULT.provenance.exists() else None
+                try:
+                    # merge=union 이후 동일 event_id에 서로 다른 페이로드가 충돌한 상태
+                    core.ledger_append(VAULT.provenance, {
+                        "version": 1, "event_id": eid, "kind": "distilled",
+                        "node_id": nid, "sources": [{"ref": "other-conflict-src", "hash": "sha256:deadbeef"}],
+                    })
+                    rows = provenance.read_rows(VAULT)
+                    by_node, conflicts_by_node = provenance.inspect_events(rows)
+                    self.assertNotIn(eid, [e["event_id"] for e in by_node.get(nid, ())])
+                    self.assertIn(eid, [c["event_id"] for c in conflicts_by_node.get(nid, ())])
+                    self.assertNotIn(eid, [e["event_id"] for e in provenance.index_events(rows).get(nid, ())])
+                    res = m.read_cited(node=nid)
+                    self.assertTrue(res["ok"], res)
+                    self.assertEqual([c["event_id"] for c in res.get("conflicts") or ()], [eid])
+                    self.assertTrue(any("event_id 충돌" in w for w in res.get("warnings") or ()))
+                    # 충돌한 이벤트는 원장·로컬 저널 어느 경로로도 정상 active 출처로 반환되면 안 된다
+                    self.assertEqual(res["sources"], [])
+                finally:
+                    if orig_prov is None:
+                        VAULT.provenance.unlink(missing_ok=True)
+                    else:
+                        VAULT.provenance.write_bytes(orig_prov)
+                # max_chars 엄격 상한: 1) 첫 항목이 예산 초과 시 최소 예산 명시 오류
+                too_small = m.read_cited(node=nid, max_chars=200)
+                self.assertFalse(too_small["ok"], too_small)
+                msg = "; ".join(too_small.get("violations") or ())
+                m_min = re.search(r"최소 (\d+) 이상", msg)
+                self.assertIsNotNone(m_min, msg)
+                needed = int(m_min.group(1))
+                self.assertGreater(needed, 200)
+                exact = m.read_cited(node=nid, max_chars=needed)
+                self.assertTrue(exact["ok"], exact)
+                self.assertLessEqual(len(json.dumps(exact, ensure_ascii=False)), needed)
+                self.assertEqual(len(exact["sources"]), 1)
+                # 2) 빈 페이지(출처 0건)에서도 메타데이터가 max_chars를 넘으면 최소 예산 명시 오류
+                long_title = "LongMetadataNode491_" + ("x" * 90)
+                empty_node = write.create_node(VAULT, long_title, "empty", "no sources here",
+                                               "fable-5", space="00_Scope/W1")
+                empty_small = m.read_cited(node=empty_node["id"], max_chars=200)
+                self.assertFalse(empty_small["ok"], empty_small)
+                msg_empty = "; ".join(empty_small.get("violations") or ())
+                m_empty = re.search(r"최소 (\d+) 이상", msg_empty)
+                self.assertIsNotNone(m_empty, msg_empty)
+                empty_needed = int(m_empty.group(1))
+                self.assertGreater(empty_needed, 200)
+                empty_ok = m.read_cited(node=empty_node["id"], max_chars=empty_needed)
+                self.assertTrue(empty_ok["ok"], empty_ok)
+                self.assertEqual(empty_ok["sources"], [])
+                self.assertLessEqual(len(json.dumps(empty_ok, ensure_ascii=False)), empty_needed)
+                # 3) MIN_MAX_CHARS 미만 직접 호출 거부
+                with self.assertRaises(write.WriteError):
+                    provenance_query.node_sources(VAULT, nid, max_chars=50)
+
+        suite = unittest.TestSuite([
+            unittest.defaultTestLoader.loadTestsFromTestCase(Recovery),
+            unittest.defaultTestLoader.loadTestsFromTestCase(Step1ProvenanceFoundation),
+        ])
         result = unittest.TextTestRunner(verbosity=2).run(suite)
         return result.wasSuccessful()
 

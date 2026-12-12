@@ -105,7 +105,9 @@ from regression.rechecks import (
     test_overview_rechecks_cache, test_read_cache_dependencies, test_rechecks, test_reparse_cache_membership,
     test_review_empty_memory_and_incomplete_region, test_review_root_reparse_and_lazy_search
 )
-from regression.audits import test_audit_fixes_2026_09_02, test_governance_amend_secrets_and_region
+from regression.audits import (
+    test_audit_fixes_2026_09_02, test_governance_amend_secrets_and_region, test_secret_filter_boundary_322
+)
 from regression.turn_ledger import test_turn_ledger
 from regression import suites
 from regression.suites import (
@@ -223,6 +225,7 @@ if __name__ == "__main__":
                test_fingerprint_scope_and_racy, test_engine_epoch_fence,
                test_audit_fixes_2026_09_02,
                test_governance_amend_secrets_and_region,
+               test_secret_filter_boundary_322,
                test_region_root_is_not_an_excluded_compartment,
                test_setup_doc_drift, test_documented_one_liners, test_turn_ledger, test_evictions,
                test_sync_pending_git_operations, test_sync_git_unknown_is_not_absent,

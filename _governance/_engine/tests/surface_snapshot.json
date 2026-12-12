@@ -1335,7 +1335,7 @@
    }
   },
   "read_cited": {
-   "description": "인용 기록 회상(ref=단건, conversation+through=검토 범위): ref=경로#N·관측 줄 좌표(번호 없으면 목차)·원본 턴 native:…(previous=앞 턴).\n인자 없으면 기록 목록. 기본 review: 발화·답변 선별 ≤6000자, query=원본 AND 검색, full=포렌식. 생략≠무가치. 전량 이어읽기 금지. hash=원본 출처.",
+   "description": "인용 회상(ref=단건, conversation+through=검토 범위, node=노드 출처·cursor): ref=경로#N·관측 좌표(번호 없으면 목차)·원본 턴 native:…(previous=앞 턴).\n무인자=기록 목록. 기본 review(선별 ≤6000자, query=AND 검색), full=포렌식. 생략≠무가치. 전량 이어읽기 금지. hash=원본 출처.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -1379,6 +1379,18 @@
       ]
      },
      "through": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "node": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "cursor": {
       "type": [
        "string",
        "null"

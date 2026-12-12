@@ -300,6 +300,105 @@ def region_of(vault: Vault, path: Path | str) -> str | None:
     return max(regions, key=len) if regions else None
 
 
+def _ancestors(par: dict[str, list[str]], roots: list[str], *, include_roots: bool) -> set[str]:
+    out: set[str] = set()
+    stack = list(roots) if include_roots else [p for r in roots for p in par.get(r, ())]
+    while stack:
+        rid = stack.pop()
+        if rid in out:
+            continue
+        out.add(rid)
+        stack.extend(par.get(rid, ()))
+    return out
+
+
+def is_strict_ancestor(recs: list[dict], ancestor_rid: str, descendant_rid: str) -> bool:
+    """`ancestor_rid`가 `descendant_rid`의 엄격한 인과 조상인가(같지 않고 조상 폐포에 포함)."""
+    if not ancestor_rid or not descendant_rid or ancestor_rid == descendant_rid:
+        return False
+    return ancestor_rid in _ancestors(effective_parents(recs), [descendant_rid], include_roots=False)
+
+
+def latest_acceptance_rid(vault: Vault, region: str, recs: list[dict] | None = None) -> str | None:
+    """`region`의 현행 승인본을 세운 최신 `protect`·`approve` 기록의 rid."""
+    recs = records(vault) if recs is None else recs
+    head = region_record(vault, region, recs)
+    if not head or not head.get("rid"):
+        return None
+    if head.get("kind") in ("protect", "approve"):
+        return head["rid"]
+    par = effective_parents(recs)
+    head_anc = _ancestors(par, [head["rid"]], include_roots=True)
+    acc = [r for r in recs if r.get("region") == region and r.get("rid") in head_anc
+           and r.get("kind") in ("protect", "approve")]
+    if not acc:
+        return None
+    superseded = _ancestors(par, [r["rid"] for r in acc], include_roots=False)
+    maxima = [r["rid"] for r in acc if r["rid"] not in superseded]
+    return maxima[0] if len(maxima) == 1 else None
+
+
+def accepted_provenance_state(vault: Vault, region: str,
+                              recs: list[dict] | None = None) -> tuple[set[str], set[str]]:
+    """`region`의 현행 승인본에 도달하는 `protect`·`approve`들의 `(provenance_seen head 집합, 승인 rid 집합)`.
+
+    `revert`는 수용이 아니므로 제외한다. 다기기 환경에서 다른 기기의 미승인 증류가 같은 이전 승인
+    세대에 묶였더라도 `provenance_seen` 조상 폐포에 들지 않으면 미승인으로 가르고, 장애 복구
+    (`resume`)로 승인본에 이미 수용된 내용을 뒤늦게 기록한 이벤트는 `accepted_regions`의 승인 rid로
+    보존한다(#491)."""
+    recs = records(vault) if recs is None else recs
+    head = region_record(vault, region, recs)
+    if not head or not head.get("rid"):
+        return set(), set()
+    par = effective_parents(recs)
+    head_anc = _ancestors(par, [head["rid"]], include_roots=True)
+    prov_heads: set[str] = set()
+    acc_rids: set[str] = set()
+    for r in recs:
+        if r.get("region") != region or r.get("rid") not in head_anc:
+            continue
+        if r.get("kind") not in ("protect", "approve"):
+            continue
+        acc_rids.add(r["rid"])
+        for prid in r.get("provenance_seen") or ():
+            if isinstance(prid, str) and prid:
+                prov_heads.add(prid)
+    return prov_heads, acc_rids
+
+
+def accepted_provenance_heads(vault: Vault, region: str, recs: list[dict] | None = None) -> set[str]:
+    """`region`의 현행 승인본에 도달하는 모든 `protect`·`approve`가 목격한 `provenance.jsonl` head rid 집합."""
+    return accepted_provenance_state(vault, region, recs)[0]
+
+
+def _moved_from_regions(vault: Vault, node_id: str, recs: list[dict], exclude: set[str]) -> set[str]:
+    if not node_id:
+        return set()
+    move_rows = ledger_read(moves_path(vault))
+    if not any(r.get("node") == node_id for r in move_rows):
+        return set()
+    return {r for r in protected_regions(vault) if r not in exclude
+            and any(m.get("node") == node_id for m in moves_since(vault, r, recs))}
+
+
+def binding_region_heads(vault: Vault, path: Path | str, node_id: str = "") -> dict[str, str]:
+    """`path`·`node_id`가 현재 묶여 있는 보호영역별 유일 인과 극대 rid 매핑(#491).
+
+    보호영역 밖의 일반 노드는 빈 dict를 돌려준다. 보호영역에서 미승인 상태로 옮겨 나온 노드가
+    영역 밖에서 증류된 뒤 반려로 원위치·덮어쓰기되는 경로까지 추적한다."""
+    recs = records(vault)
+    if not recs or ledger_is_damaged(vault, recs):
+        return {}
+    regs = set(containing_regions(vault, path))
+    regs |= _moved_from_regions(vault, node_id, recs, regs)
+    out: dict[str, str] = {}
+    for r in sorted(regs):
+        rec = region_record(vault, r, recs)
+        if rec and rec.get("rid"):
+            out[r] = rec["rid"]
+    return out
+
+
 def changeset(vault: Vault, region: str, *, record: dict | None = None,
               expect_work: str | None = None) -> dict | None:
     """승인본과 작업본의 **차이** — 헌법 10조 2항이 사용자에게 검토를 요구하는

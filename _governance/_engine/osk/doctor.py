@@ -821,6 +821,17 @@ def _backlog_items(vault: Vault, stuck: list[dict]) -> list[dict]:
     return [_item("info", "대화 검토 적체", "검토할 수 있는 끝난 대화는 없다" + outside)] if outside else []
 
 
+def _cited_secret_items(warnings: dict) -> list[dict]:
+    """과거 인용 기록(`_cited/`·`_raw/`)의 비밀값 감사 경고 항목(Mechanism §9 4항)."""
+    hits = warnings.get("cited_secrets") or []
+    if not hits:
+        return []
+    return [_item(
+        "warn", "인용 기록 비밀값 감사",
+        f"과거 인용 기록 {len(hits)}개 파일에서 패턴 적중 — {_first(hits, 2)}",
+        "해당 자격증명이 아직 유효하면 즉시 폐기·회전한다 — 인용 기록은 불변이므로 원문을 임의로 고치지 않는다")]
+
+
 def _vault_items(vault: Vault, read_tools) -> list[dict]:
     """vault 내용 점검의 항목 — 남은 이행(`_vault`), 기록 충돌, 검증기, 잔재, 적체. vault는 읽기만 한다."""
     rep = _checked(vault, read_tools)
@@ -860,7 +871,7 @@ def _vault_items(vault: Vault, read_tools) -> list[dict]:
         if state != "clean":
             items.append(_item("info", "보호영역", f"{region} — {state}",
                                "사용자가 대화형 단말에서 `approve`나 `revert`로 처리한다"))
-    return items + _repair_items(vault) + _ledger_stats(vault) + _vector_status(vault) + _hub_summaries(vault)
+    return items + _cited_secret_items(warnings) + _repair_items(vault) + _ledger_stats(vault) + _vector_status(vault) + _hub_summaries(vault)
 
 
 def vault(vault: Vault, read_tools) -> tuple[dict, int]:

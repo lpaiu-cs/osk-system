@@ -451,17 +451,17 @@ def _collect_round_refs(idx, records: raw.Records) -> tuple[list[tuple], dict[Pa
         has_round = False
         for m in evidence.lines(body, HEADS):
             coord = m.group(2)
-            rm = raw.ROUND.match(coord) if evidence.kind(coord) == "round" else None
-            if rm is None:
+            parsed = raw.parse_round_coord(coord) if evidence.kind(coord) == "round" else None
+            if parsed is None:
                 continue
             has_round = True
             try:
-                rp = records.file(rm["record"])
-                rspan = evidence.valid_round_span(rm, records.rounds(rp))
+                rp = records.file(parsed[0])
+                expanded = raw.expand_round_coord(coord, records.rounds(rp))
             except (OSError, ValueError):
                 continue
-            if rspan is not None:
-                by_file[rp].update(rspan)
+            if expanded is not None:
+                by_file[rp].update(expanded[1])
         if has_round:
             candidates.append((path, node_id, data, off, body, span))
     return candidates, by_file
@@ -539,8 +539,7 @@ def _rewrite_node_dates(vault: Vault, path: Path, node_id: str, data: bytes, off
         m = evidence.LINE.match(line)
         if m and evidence.kind(m.group(2)) == "round":
             day, coord = m.group(1), m.group(2)
-            rm = raw.ROUND.match(coord)
-            dates = _line_resolved_dates(rm, records, resolved)
+            dates = _line_resolved_dates(coord, records, resolved)
             if dates and not (min(dates) <= day <= max(dates)):
                 fixed = max(dates)
                 new_line = f"- {fixed}" + line[len(f"- {day}"):]
@@ -560,18 +559,20 @@ def _rewrite_node_dates(vault: Vault, path: Path, node_id: str, data: bytes, off
     return item
 
 
-def _line_resolved_dates(rm, records: raw.Records, resolved: dict[tuple[Path, int], str]) -> list[str]:
-    if rm is None:
+def _line_resolved_dates(coord: str, records: raw.Records, resolved: dict[tuple[Path, int], str]) -> list[str]:
+    parsed = raw.parse_round_coord(coord)
+    if parsed is None:
         return []
     try:
-        rp = records.file(rm["record"])
-        rspan = evidence.valid_round_span(rm, records.rounds(rp))
+        rp = records.file(parsed[0])
+        expanded = raw.expand_round_coord(coord, records.rounds(rp))
     except (OSError, ValueError):
         return []
-    if rspan is None:
+    if expanded is None:
         return []
-    found = [resolved[(rp, n)] for n in rspan if (rp, n) in resolved]
-    return found if len(found) == len(rspan) else []
+    nums = expanded[1]
+    found = [resolved[(rp, n)] for n in nums if (rp, n) in resolved]
+    return found if len(found) == len(nums) else []
 
 
 def date_plan(vault: Vault) -> list[dict]:
@@ -697,7 +698,7 @@ def _fork_dup_actions(raw_lines: list[str], records: raw.Records) -> list[dict]:
                                 "kept_coordinate": kept_coord, "old_coordinate": coord,
                                 "old_line": line, "new_line": seen[ckey]})
             else:
-                new_line = f"- {kept_date or day} · `{kept_coord}` · {stance} — {txt}"
+                new_line = f"- {kept_date or day} · `{kept_coord}`" + (f" · {stance}" if stance else "") + f" — {txt}"
                 seen[ckey] = new_line
                 actions.append({"action": "unify", "index": li, "turn": turn, "stance": stance,
                                 "kept_coordinate": kept_coord, "old_coordinate": coord,

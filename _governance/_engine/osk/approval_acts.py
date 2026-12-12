@@ -8,7 +8,8 @@ import contextlib, hashlib, json, os, re, unicodedata, uuid
 from pathlib import Path
 from .core import (posix_rel, atomic_write, fsync_dir, mkdirs_durable, resolve_in_root, ledger_append,
                    causal_maxima, mutation_lock, rid_key, canon_rel, local_lock_path, sha256_bytes)
-from . import (approvals, contract, distillation_store, graph, nodefile, rechecks, region_tree, signatures)
+from . import (approvals, contract, distillation_store, graph, nodefile, provenance, rechecks, region_tree,
+               signatures)
 from .vault import Vault
 
 
@@ -51,7 +52,7 @@ def protect(vault: Vault, region: str, reason: str = "", *, expect_work: str | N
         return ledger_append(approvals.ledger_path(vault), {
             "kind": "protect", "region": reg, "base": None,
             "accepted": accepted, "moves_seen": approvals.moves_boundary(vault),
-            "reason": reason},
+            "provenance_seen": provenance.boundary(vault), "reason": reason},
             # 잠금 안에서 본문과 같은 전제를 다시 본다 — `not is_protected`로는
             # 부족하다(is_protected는 stale에서도 False다). 스냅샷 중 비교 불능
             # 기록이 유입돼 stale이 되면, 그 분기가 표면화되지 않고 새 초기
@@ -141,7 +142,7 @@ def approve_locked(vault: Vault, region: str, base: str, expect_work: str,
     return ledger_append(approvals.ledger_path(vault), {
         "kind": "approve", "region": reg, "base": base,
         "accepted": accepted, "moves_seen": approvals.moves_boundary(vault),
-        "reason": reason},
+        "provenance_seen": provenance.boundary(vault), "reason": reason},
         expect=lambda recs2: (
             None if ({r["rid"] for r in causal_maxima(recs2, reg, None,
                                                       "region")}
@@ -514,7 +515,7 @@ def revert(vault: Vault, region: str, base: str, expect_work: str, reason: str =
         # 삭제 순회가 보기 전에 원위치로 나가고, 밖으로 간 노드는 승인본 내용
         # 쓰기가 덮기 전에 제자리로 돌아온다(순서가 뒤면 밖의 내용이 승인본을
         # 덮거나 이동 노드가 삭제된다).
-        revert_ctx = _apply_revert_files(vault, d, table, unmoves, staged, reg, base)
+        revert_ctx, pre_region_ids = _apply_revert_files(vault, d, table, unmoves, staged, reg, base)
         # 복원 완료 최종 확인 — 작업본 tree가 실제로 승인본과 일치할 때만 기록한다.
         # 삭제·쓰기가 부분 실패해 작업본이 여전히 pending인데도 '복원을 마친 뒤에만
         # 기록한다'(Mechanism §3 6항)는 계약이 지켜진 것처럼 감사 대장에 남지 않게
@@ -540,7 +541,7 @@ def revert(vault: Vault, region: str, base: str, expect_work: str, reason: str =
             expect=lambda recs2: (            # 복원 중 유입된 승인을 덮지 않는다
                 None if approvals.approved_hash(vault, reg, recs2) == base else
                 f"승인본이 그 사이 바뀌었다(다른 기기 기록 유입) — 다시 보라: {reg}"))
-        _post_revert_renames(vault, d, reg, revert_ctx)
+        _post_revert_renames(vault, d, reg, revert_ctx, recs, pre_region_ids)
         return row
 
 
@@ -1011,10 +1012,22 @@ def _apply_outside_journal(vault: Vault, d: Path, ctx: dict, reg: str, *,
     return mech
 
 
+def _region_node_ids(vault: Vault, region_dir: Path, unmoves: list[tuple[Path, Path]] = ()) -> set[str]:
+    out: set[str] = set()
+    for _rel, p in region_tree.region_files(vault, region_dir):
+        if p.suffix.lower() == ".md" and (nid := signatures.id_of(p)):
+            out.add(nid)
+    for now_at, _home in unmoves:
+        if now_at.suffix.lower() == ".md" and now_at.is_file() and (nid := signatures.id_of(now_at)):
+            out.add(nid)
+    return out
+
+
 def _apply_revert_files(vault: Vault, d: Path, table: dict[str, str],
                         unmoves: list[tuple[Path, Path]],
                         staged: list[tuple[Path, bytes]],
-                        reg: str, base: str) -> dict | None:
+                        reg: str, base: str) -> tuple[dict | None, set[str]]:
+    pre_region_ids = _region_node_ids(vault, d, unmoves)
     ctx, is_fresh = _merge_revert_journal(vault, d, reg, base, unmoves, staged)
     if ctx is not None:
         ctx["outside_mech"] = _apply_outside_journal(vault, d, ctx, reg, rollback_on_fail=is_fresh)
@@ -1030,7 +1043,7 @@ def _apply_revert_files(vault: Vault, d: Path, table: dict[str, str],
         fsync_dir(now_at.parent)
     _apply_tree(vault, d, table, staged)
     _prune_empty_dirs(leftover_dirs, region_real)
-    return ctx
+    return ctx, pre_region_ids
 
 
 def _is_mechanical_revert_body(vault: Vault, root_real: Path,
@@ -1052,7 +1065,30 @@ def _is_mechanical_revert_body(vault: Vault, root_real: Path,
     return rewritten == post_body
 
 
-def _post_revert_renames(vault: Vault, region_dir: Path, reg: str, revert_ctx: dict | None) -> None:
+def _outside_region_node_ids(idx: graph.Index, region_real: Path) -> set[str]:
+    out: set[str] = set()
+    for nid, (p, _meta) in idx.by_id.items():
+        rp = Path(os.path.realpath(p))
+        if rp != region_real and not rp.is_relative_to(region_real):
+            out.add(nid)
+    for nid, paths in idx.dup_ids.items():
+        if any((rp := Path(os.path.realpath(p))) != region_real
+               and not rp.is_relative_to(region_real) for p in paths):
+            out.add(nid)
+    return out
+
+
+def _revoke_reverted_provenance(vault: Vault, region_dir: Path, reg: str,
+                                pre_recs: list[dict], pre_region_ids: set[str]) -> int:
+    """보호영역 반려로 효력이 사라진 미승인 추적 출처 이벤트를 append-only로 취소한다(#491)."""
+    accepted_heads, accepted_rids = approvals.accepted_provenance_state(vault, reg, pre_recs)
+    outside = _outside_region_node_ids(graph.Index(vault), Path(os.path.realpath(region_dir)))
+    return provenance.revoke_for_revert(
+        vault, reg, accepted_heads, outside, pre_region_ids, accepted_region_rids=accepted_rids)
+
+
+def _post_revert_renames(vault: Vault, region_dir: Path, reg: str, revert_ctx: dict | None,
+                         pre_recs: list[dict], pre_region_ids: set[str]) -> None:
     """보호영역 반려로 되돌려진 개명에 맞춰 재검토 승계와 로컬 증류 영수증을 정합화한다(#442)."""
     if revert_ctx is not None:
         idx = graph.Index(vault)
@@ -1074,6 +1110,8 @@ def _post_revert_renames(vault: Vault, region_dir: Path, reg: str, revert_ctx: d
         if mechanical:
             rechecks.carry_mechanical_edits(vault, idx, mechanical)
         distillation_store.restore_on_revert(vault, mechanical=mechanical)
+        _revoke_reverted_provenance(vault, region_dir, reg, pre_recs, pre_region_ids)
         _clear_revert_journal(vault, reg)
         return
     distillation_store.restore_on_revert(vault)
+    _revoke_reverted_provenance(vault, region_dir, reg, pre_recs, pre_region_ids)

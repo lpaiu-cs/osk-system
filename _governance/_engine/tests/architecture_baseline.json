@@ -14,9 +14,9 @@
   "broad_except": 0,
   "boundary_excepts": 43,
   "isolated_excepts": 44,
-  "oversize_functions": 94,
+  "oversize_functions": 93,
   "excess_lines": 610,
-  "excess_branches": 732,
+  "excess_branches": 726,
   "late_loads": 0
  },
  "upward_imports": {},
@@ -160,7 +160,7 @@
   ],
   "osk.evidence:check": [
    42,
-   23
+   22
   ],
   "osk.evidence_migration:_change": [
    32,
@@ -273,10 +273,6 @@
   "osk.raw:consolidate": [
    61,
    22
-  ],
-  "osk.raw:read_round": [
-   51,
-   20
   ],
   "osk.rechecks:_carry": [
    31,

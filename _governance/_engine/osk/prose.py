@@ -54,6 +54,43 @@ def norm_body(body: str) -> str:
 _ITEM = re.compile(r"^ {0,3}(?:[-*+]|\d+[.)])\s")
 _HEADING = re.compile(r"^ {0,3}#{1,6}(?:\s|$)")
 _HEADING_MARKS = re.compile(r"^ {0,3}#{1,6}(?:\s+|$)|\s+#+\s*$")   # 여는 표식과 닫는 `#`열
+_ATX = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*$")
+EVIDENCE = "근거"   # 관측 절의 참조 표지이자 이행 전 제목 `## 근거`
+OBSERVATION = "관측"
+# 관측 절을 여는 제목(단계, 이름) — `# 관측` 하나다(Mechanism §4-1 1항)
+SECTION_HEADS = frozenset({(1, OBSERVATION)})
+# 이행(`osk doctor --migrate`)만 읽는 제목 — v5.6 전의 `## 근거`도 관측 절을 연다(Mechanism §5 4항)
+MIGRATION_HEADS = SECTION_HEADS | {(2, EVIDENCE)}
+
+
+def evidence_span(text: str, heads=SECTION_HEADS) -> tuple[int, int] | None:
+    """노드 끝의 관측 절(Mechanism §4-1 1항) — `# 관측` 제목 행부터 본문 끝까지의 문자 범위. 그 뒤에
+    `#`·`##` 제목이 있으면 관측 절이 아니다. 노드 자신의 제목만 센다 — 코드 구획의 `#` 행과 인용·목록
+    안의 제목은 아니다. `heads`는 절을 여는 제목이다 — 이행만 `MIGRATION_HEADS`를 준다."""
+    last = None
+    for off, line, content, code, _cont in contract.md_lines(text):
+        top = not code and content == line.rstrip("\r").expandtabs(4)   # 컨테이너 밖의 행
+        h = _ATX.match(content) if top else None
+        if h and len(h.group(1)) <= 2:
+            last = (off, len(h.group(1)), re.sub(r"(?:^|[ \t]+)#+$", "", h.group(2) or "").strip())
+    if not last or last[1:] not in heads:
+        return None
+    # 앞에 아무것도 없는 `# 관측`은 노드 `관측`의 제목 행이지 관측 절이 아니다 — 절로 읽으면 주장
+    # 전체가 관련 상태에서 빠져 재검토가 전파되지 않는다(#310 리뷰).
+    if last[1] == 1 and not text[:last[0]].strip():
+        return None
+    return (last[0], len(text))
+
+
+def split_observations(body: str) -> tuple[str, str]:
+    """본문을 `(주장 본문, 끝 관측 절)`로 나눈다. 끝 관측 절이 없으면 `(body, "")`다."""
+    span = evidence_span(body)
+    return (body, "") if span is None else (body[:span[0]], body[span[0]:])
+
+
+def main_prose(body: str) -> str:
+    """끝 관측 절을 뺀 정규화 주장 본문 — `norm_body`와 같은 정규화를 적용한다."""
+    return norm_body(split_observations(body)[0])
 
 
 def is_item(line: str) -> bool:
