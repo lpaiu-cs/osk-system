@@ -2382,6 +2382,69 @@ class RecheckCases:
             assert any('구형 3칸 관측 줄' in k for k in diff['migrations']), diff
         """)
 
+    def test_observation_migration_and_repair_preserve_external_edits_after_logging(self):
+        for action in ('migrate', 'repair'):
+            with self.subTest(action=action):
+                self.check_case(r"""
+                    from unittest import TestCase, mock
+                    from osk import distillation_store as ds, doctor, evidence_migration as em
+
+                    run = doctor.ACTION
+                    repairing = run is doctor.repair
+                    (VAULT.root / '_sources').mkdir(exist_ok=True)
+                    (VAULT.root / '_sources/report.md').write_bytes(b'Report')
+                    prefix = '자료 ' if repairing else ''
+                    line = f'- 2026-11-10 · {prefix}`_sources/report.md` · 지지 — report'
+                    old_node('Race', 'Claim.\n\n# 관측\n\n' + line + '\n')
+                    rel = '00_Scope/W1/Race.md'
+                    path = VAULT.root / rel
+                    edited = path.read_bytes().replace(b'Claim.', b'External edit.')
+                    original = core.sha256_file(path)
+                    hub = '00_Scope/W1/W1.md'
+                    ds.save(VAULT, {
+                        'version': 2, 'key': 'race', 'kind': 'create_node', 'status': 'complete',
+                        'target': {'id': contract.parse(path).id, 'name': 'Race', 'path': rel,
+                                   'hash': original, 'paragraphs': [core.sha256_bytes(line.encode())]},
+                        'sources': [], 'hub': {'id': contract.parse(VAULT.root / hub).id, 'name': 'W1', 'path': hub},
+                    })
+                    receipt = ds.load(VAULT, 'race')
+                    events = em.events_path(VAULT)
+                    append = core.ledger_append
+                    def save_after_log(ledger, row, *args, **kwargs):
+                        result = append(ledger, row, *args, **kwargs)
+                        if ledger == events and row.get('kind') == 'transform' and row['source'] == rel:
+                            path.write_bytes(edited)
+                        return result
+
+                    first, code = run(VAULT)
+                    assert code == 2, first
+                    with mock.patch.object(core, 'ledger_append', save_after_log):
+                        with TestCase().assertRaises(core.TargetChangedError):
+                            run(VAULT)
+                    assert path.read_bytes() == edited
+                    assert ds.load(VAULT, 'race') == receipt
+                    pattern = 'evidence-repair-*.txt' if repairing else 'observation-2col-*.txt'
+                    interrupted, = events.parent.glob(pattern)
+                    assert '## 결과' not in interrupted.read_text(encoding='utf-8')
+                    assert core.ledger_read(events)[-1]['before'] == original
+
+                    # The intent remains in the ledger. Only a newly confirmed plan may finish.
+                    again, code = run(VAULT)
+                    assert code == 2 and again['review_id'] != first['review_id'], again
+                    assert path.read_bytes() == edited
+                    done, code = run(VAULT)
+                    assert code == 0 and done['applied'], done
+                    assert b'External edit.' in path.read_bytes()
+                    fixed = next(s for s in contract.parse(path).body.splitlines() if s.startswith('- '))
+                    assert fixed != line and ds.load(VAULT, 'race')['target']['paragraphs'] == [core.sha256_bytes(fixed.encode())]
+                    event = core.ledger_read(events)[-1]
+                    assert event['before'] == core.sha256_bytes(edited) and event['after'] == core.sha256_file(path)
+                    completed, = set(events.parent.glob(pattern)) - {interrupted}
+                    assert '## 결과' in completed.read_text(encoding='utf-8')
+                    assert '## 결과' not in interrupted.read_text(encoding='utf-8')
+                    assert not run(VAULT)[0]['applied']
+                """.replace('doctor.ACTION', 'doctor.' + action))
+
     def test_step4_two_col_migration_lossless_txt_manifest_posthoc_and_chain(self):
         # #491 Step 4 (A2 + A3 + A4): 6th migration runs after heading -> date -> dedup,
         # performs lossless 1:1 rewrite preserving CRLF/no-EOF-newline/spacing/updated/rechecks,

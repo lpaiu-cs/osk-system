@@ -608,7 +608,7 @@ def apply(vault: Vault, expect=None, demote: bool = False) -> dict:
                 "kind": "transform", "source": it["path"], "dest": it["path"], "before": it["before"],
                 "after": after, "rule": RULE,
                 "note": " · ".join(f"{LABEL[a]} {done[a]}" for a in ACTIONS if done[a])})
-            core.atomic_write(path, it["new"])
+            core.atomic_write(path, it["new"], expect_hash=it["before"])
             _carry_receipts(vault, it, after)
             rewritten[it["id"]] = (old, it["new"])
         carried = rechecks.carry_mechanical_edits(vault, graph.Index(vault), rewritten)

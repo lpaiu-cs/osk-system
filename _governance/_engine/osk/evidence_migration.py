@@ -351,7 +351,7 @@ def apply(vault: Vault, expect=None) -> dict:
             core.ledger_append(events_path(vault), {"kind": "transform", "source": node["path"], "dest": node["path"],
                                         "before": node["before"], "after": sha256_bytes(node["new"]),
                                         "rule": RULE, "note": f"줄 {done['line']} · 덮임 {done['covered']}"})
-            core.atomic_write(path, node["new"])
+            core.atomic_write(path, node["new"], expect_hash=node["before"])
             written += 1
         holds = [f"- `{n['path']}` `{it['entry']}` — {it['reason']}"
                  for n in p["nodes"] for it in n["items"] if it["action"] == "hold"]
@@ -446,7 +446,7 @@ def heading_apply(vault: Vault, expect=None) -> dict:
             core.ledger_append(events_path(vault), {"kind": "transform", "source": it["path"], "dest": it["path"],
                                         "before": it["before"], "after": after_hash,
                                         "rule": HEADING_RULE})
-            core.atomic_write(path, it["new"])
+            core.atomic_write(path, it["new"], expect_hash=it["before"])
             distillation_store.carry_units(
                 vault, it["id"], it["before"], after_hash,
                 [(rechecks.EVIDENCE, [rechecks.OBSERVATION])], obs_only=True)
@@ -660,7 +660,7 @@ def date_apply(vault: Vault, expect=None) -> dict:
             core.ledger_append(events_path(vault), {"kind": "transform", "source": it["path"], "dest": it["path"],
                                         "before": it["before"], "after": after_hash,
                                         "rule": DATE_RULE, "note": f"줄 {n_lines}"})
-            core.atomic_write(path, it["new"])
+            core.atomic_write(path, it["new"], expect_hash=it["before"])
             distillation.carry_date_fix(vault, it["id"], it["before"], after_hash,
                                         [(c["old_line"], c["new_line"]) for c in it["changes"]])
             total_lines += n_lines
@@ -826,7 +826,7 @@ def dedup_apply(vault: Vault, expect=None) -> dict:
             core.ledger_append(events_path(vault), {"kind": "transform", "source": it["path"], "dest": it["path"],
                                         "before": it["before"], "after": after_hash,
                                         "rule": DEDUP_RULE, "note": f"제거 {n_drop} · 좌표 통일 {n_uni}"})
-            core.atomic_write(path, it["new"])
+            core.atomic_write(path, it["new"], expect_hash=it["before"])
             distillation.carry_date_fix(vault, it["id"], it["before"], after_hash,
                                         [(a["old_line"], a["new_line"]) for a in it["actions"]])
             total_lines += len(it["actions"])
@@ -1094,7 +1094,7 @@ def two_col_apply(vault: Vault, expect=None) -> dict:
                 "kind": "transform", "source": it["path"], "dest": it["path"],
                 "before": it["before"], "after": after_hash, "rule": TWO_COL_RULE,
                 "note": f"줄 {len(it['changes'])} (지지 {sc['지지']}, 조건 {sc['조건']}, 반례 {sc['반례']})"})
-            core.atomic_write(path, it["new"])
+            core.atomic_write(path, it["new"], expect_hash=it["before"])
             if it["id"] in job_ids:
                 distillation_store.carry_units(
                     vault, it["id"], it["before"], after_hash,
