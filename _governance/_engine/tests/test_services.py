@@ -53,6 +53,24 @@ class ServicesTests(unittest.TestCase):
         result = _run(body, **kw)
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
 
+    def test_launchd_latest_local_slot_excludes_the_time_before_registration(self):
+        self.check_case(r'''
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+m = services.Launchd(VAULT, run)
+slot = datetime(2026, 3, 8, 7, 30, tzinfo=ZoneInfo('America/New_York'))
+yesterday = slot - timedelta(days=1)
+assert slot.timestamp() - yesterday.timestamp() == 23 * 3600
+assert m.last_due('07:30', slot - timedelta(seconds=1)) == yesterday.timestamp()
+assert m.last_due('07:30', slot) == slot.timestamp()
+file = m.plist('growth')
+file.parent.mkdir(parents=True)
+file.touch()
+os.utime(file, (slot.timestamp() + 1,) * 2)
+assert m.last_due('07:30', slot + timedelta(hours=2)) is None
+assert m.last_due('07:30', slot + timedelta(days=1)) == (slot + timedelta(days=1)).timestamp()
+''')
+
     def test_launchd_agents_are_this_vaults_and_replace_the_example(self):
         self.check_case(r'''
 m = services.Launchd(VAULT, run)
@@ -80,11 +98,19 @@ assert services.plan(VAULT, m, 'sync', sync, False)['action'] == 'keep'
 assert (agents / 'com.other.plist').is_file()
 # The daily run fires at the chosen minute.
 p = services.plan(VAULT, m, 'growth', growth, False)
-assert p['action'] == 'add' and '07:30' in p['command'], p
+assert p['action'] == 'add' and '--due 07:30' in p['command'], p
 services.apply(VAULT, m, 'growth', growth, p, False, '20260927-090001')
 data = plistlib.loads((agents / f"{m.ident('growth')}.plist").read_bytes())
 assert data['StartCalendarInterval'] == {'Hour': 7, 'Minute': 30} and 'KeepAlive' not in data, data
 assert data['ProgramArguments'][1:4] == [str(growth_py), '--command-file', str(command_file)], data
+assert data['RunAtLoad'] and data['ProgramArguments'][4:] == ['--daily', '--due', '07:30'], data
+assert '--due' not in growth['args'] and '--due' not in m.definition('sync', sync)['ProgramArguments']
+assert services.plan(VAULT, m, 'growth', growth, False)['action'] == 'keep'
+# An earlier calendar-only registration must be replaced even if the time stays the same.
+del data['RunAtLoad'], data['ProgramArguments'][-2:]
+m.plist('growth').write_bytes(plistlib.dumps(data))
+assert services.plan(VAULT, m, 'growth', growth, False)['action'] == 'replace'
+m.plist('growth').write_bytes(plistlib.dumps(m.definition('growth', growth)))
 # A changed minute is a replacement; uninstalling removes both and backs them up.
 later = services.job(VAULT, 'growth', command_files=[command_file], at='08:00')
 assert services.plan(VAULT, m, 'growth', later, False)['action'] == 'replace'
