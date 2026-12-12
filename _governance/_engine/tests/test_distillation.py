@@ -2794,6 +2794,86 @@ def _child():
                 self.assertTrue(ds.load(VAULT, "r2-heading-legacy-j").get("rename_snapshots"))
                 self.assertTrue(ds.load(VAULT, "r2-heading-downstream").get("rename_snapshots"))
 
+            def test_issue491_final_acceptance_37_rounds_zero_bloat_and_counterexample_branch(self):
+                import mcp_server as m
+                from osk import provenance
+                # #491 최종 인수 검증:
+                # 1) 본문에 이미 반영된 37개 라운드 처리 시 노드 증가 0줄 · 영수증에서 37개 전부 회수 · 재실행 중복 0건
+                # 2) 결론에 어긋나는 반례 라운드 투입 시 covered_by 거부 → 본문 개정 또는 충돌 상정 유도
+                rec = raw.append_rounds(
+                    VAULT, "repo/acc491", "claude-49149149" + "0" * 24,
+                    [(f"재확인 질문 {i}", f"기존 결정 일치 {i}") for i in range(1, 38)]
+                    + [("반례 질문 38", "기존 결정과 모순되는 반례 관측")],
+                )
+                self.assertEqual(len(rec["round_refs"]), 38)
+                quote = "표준 정책은 모든 쓰기 경로에서 관측 절 하드 상한을 두지 않고 원장으로 이력을 보존한다."
+                target = write.create_node(
+                    VAULT, "Acceptance491Node", "acc491", quote, "fable-5", space="00_Scope/W1")
+                peer = write.create_node(
+                    VAULT, "Acceptance491Conflict", "acc491c", "하드 상한 5줄을 강제해야 한다.",
+                    "fable-5", space="00_Scope/W1")
+                tp = VAULT.root / target["path"]
+                before_bytes = tp.read_bytes()
+                m._searched = True
+
+                # 37개 라운드를 공개 MCP update_node(covered_by=...)로 1건씩 처리
+                for i in range(37):
+                    res = m.update_node(
+                        name=target["id"],
+                        distill={"key": f"acc491-cov-{i + 1:02d}",
+                                 "sources": [rec["round_refs"][i]], "covered_by": quote},
+                    )
+                    self.assertTrue(res["ok"] and res["covered"], (i, res))
+                # 노드 파일 변화 0바이트 (# 관측 증가 0줄)
+                self.assertEqual(tp.read_bytes(), before_bytes)
+                self.assertEqual(evidence.lines(contract.parse(tp).body), [])
+
+                # 재실행 시 원장 중복 0건
+                rows_after_37 = len(provenance.read_rows(VAULT))
+                for i in (0, 18, 36):
+                    retry = m.update_node(
+                        name=target["id"],
+                        distill={"key": f"acc491-cov-{i + 1:02d}",
+                                 "sources": [rec["round_refs"][i]], "covered_by": quote},
+                    )
+                    self.assertTrue(retry["ok"] and retry.get("resumed"), retry)
+                self.assertEqual(len(provenance.read_rows(VAULT)), rows_after_37)
+
+                # read_cited(node=...) 페이지네이션으로 37개 라운드 출처 전부 회수 가능
+                recovered, cursor = set(), None
+                for _ in range(10):
+                    page = m.read_cited(node=target["id"], max_chars=4000, cursor=cursor)
+                    self.assertTrue(page["ok"], page)
+                    for item in page["sources"]:
+                        if item.get("ref"):
+                            recovered.add(item["ref"])
+                    cursor = page.get("next_cursor")
+                    if not cursor:
+                        break
+                self.assertIsNone(cursor)
+                self.assertEqual(recovered, set(rec["round_refs"][:37]))
+
+                # 반례 라운드(38번)를 본문에 없는 반례 문구로 covered_by 덮기 시도 → 거부
+                bad_cov = m.update_node(
+                    name=target["id"],
+                    distill={"key": "acc491-counter-bad",
+                             "sources": [rec["round_refs"][37]],
+                             "covered_by": "하드 상한 5줄을 강제하는 예외가 적용된다."},
+                )
+                self.assertFalse(bad_cov["ok"], bad_cov)
+                # 본문 개정(distill update) 또는 충돌 상정(record_candidate)으로 정상 분기
+                revised = m.update_node(
+                    name=target["id"],
+                    body=quote + "\n\n예외: 초대형 턴 폭주 시에는 관측 절 대신 원장만 기록한다.",
+                    expect_hash=core.sha256_file(tp),
+                    distill={"key": "acc491-counter-revise",
+                             "sources": [rec["round_refs"][37]], "hub": "W1"},
+                )
+                self.assertTrue(revised["ok"] and revised["distillation"]["status"] == "complete", revised)
+                cand = write.record_candidate(VAULT, "contradiction", [target["id"], peer["id"]],
+                                              "반례 38번 기반 상충 정책 심의 상정")
+                self.assertTrue(cand["ok"], cand)
+
         suite = unittest.TestSuite([
             unittest.defaultTestLoader.loadTestsFromTestCase(Recovery),
             unittest.defaultTestLoader.loadTestsFromTestCase(Step1ProvenanceFoundation),

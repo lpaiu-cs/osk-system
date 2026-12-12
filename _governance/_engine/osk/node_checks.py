@@ -7,7 +7,7 @@ import os, re, tempfile
 from collections import Counter
 from pathlib import Path
 from .core import ID_RE, CASE_RE, now_kst, sha256_file
-from . import contract, evidence, graph, nodefile, raw, rechecks, placement, topology
+from . import contract, evidence, graph, nodefile, prose, raw, rechecks, placement, topology
 from .errors import WriteError
 from .vault import Vault
 
@@ -272,6 +272,48 @@ CLAIM_GUIDANCE = (
 )
 
 
+OBS_DENSE_LINES = 12
+UMBRELLA_PROSE_CHARS = 10_000
+UMBRELLA_OBS_LINES = 6
+
+
+def needs_observation_review(path: Path, body: str) -> bool:
+    """관측 절 과밀(`obs_dense`) 또는 비대 우산 노드(`umbrella_bloat`)로 조직 검토 대상인가(#491)."""
+    obs_lines = len(evidence.lines(body))
+    if obs_lines >= OBS_DENSE_LINES:
+        return True
+    return (not placement.is_hub(path) and obs_lines >= UMBRELLA_OBS_LINES
+            and len(prose.main_prose(body)) >= UMBRELLA_PROSE_CHARS)
+
+
+def observation_signals(vault: Vault, path: Path, body: str, records: raw.Records | None = None) -> dict:
+    """관측 절 비차단 소프트 신호(`obs_unmerged`·`obs_dense`·`umbrella_bloat`) — 하드 상한 금지(#491)."""
+    stats = evidence.observation_stats(vault, body, records)
+    obs_lines, unmerged = stats["obs_lines"], stats["unmerged_pairs"]
+    if obs_lines == 0:
+        return {}
+    signals: list[str] = []
+    if unmerged > 0:
+        signals.append("obs_unmerged")
+    if obs_lines >= OBS_DENSE_LINES:
+        signals.append("obs_dense")
+    main_chars = len(prose.main_prose(body))
+    if not placement.is_hub(path) and main_chars >= UMBRELLA_PROSE_CHARS and obs_lines >= UMBRELLA_OBS_LINES:
+        signals.append("umbrella_bloat")
+    if not signals:
+        return {}
+    advice: dict = {
+        "signals": signals, "obs_lines": obs_lines, "main_prose_chars": main_chars,
+        "instruction": (
+            "관측 절 정리·분할 신호다(하드 상한 없음, 전체 이력은 출처 원장이 보존). "
+            "인접·중복 관측은 복수 좌표로 압축하고, 비대한 주장은 독립 노드로 분할한다."
+        ),
+    }
+    if unmerged > 0:
+        advice["unmerged_pairs"] = unmerged
+    return {"observation_advice": advice}
+
+
 def size_feedback(path, body: str) -> dict:
     """Reading-cost hint, not a storage cap or permission to discard knowledge."""
     hub = placement.is_hub(path)
@@ -385,7 +427,8 @@ def reference_feedback(vault: Vault, path, meta, body, idx, previous=None) -> di
                            "원료는 지식 노드나 허브가 아니다. 빈 가짜 노드를 만들지 말라. "
                            "organization plan --scope <scope>가 다음 검토로 이어받는다."}
     today = (str(meta.get("created") or "")[:10] or now_kst()[:10]) if previous is None else now_kst()[:10]
-    return {**out, **size_feedback(path, body), **hub_summary_feedback(path, str(meta.get("summary", ""))),
+    return {**out, **size_feedback(path, body), **observation_signals(vault, path, body),
+            **hub_summary_feedback(path, str(meta.get("summary", ""))),
             **title_date_feedback(vault, path.stem, body, today)}
 
 
