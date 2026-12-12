@@ -31,7 +31,8 @@ def _units(node) -> list[dict]:
     """Stable paragraph-bounded excerpts; appending does not invalidate earlier pages."""
     # 구간은 긴 노드(organization_advice가 붙는 노드)에서만 만든다. 짧은 본문이 맞는지는 보존할 때의
     # 판단과 재검토가 맡는다 — 모든 본문을 다시 읽게 하면 쓰기마다 대상이 다시 생겨 끝나지 않았다.
-    if not node_checks.size_feedback(node.path, node.body):
+    if not (node_checks.size_feedback(node.path, node.body)
+            or node_checks.needs_observation_review(node.path, node.body)):
         return []
     body, result, start, occurrences = node.body, [], 0, {}
     breaks = [m.end() for m in re.finditer(r"\n\n+|\n(?=#{1,6} )", body)]
@@ -178,7 +179,7 @@ def snapshot(vault: Vault, scope: str, idx=None) -> dict:
         nodes.append({"id": node.id, "name": name, "path": core.posix_rel(path, vault.root),
                       "hash": digest, "summary": str(node.meta.get("summary", "")),
                       "hub": placement.is_hub(path), "has_body": bool(prose.norm_body(node.body)),
-                      "body_chars": len(node.body), **node_checks.size_feedback(path, node.body)})
+                      "body_chars": len(node.body), **node_checks.size_feedback(path, node.body), **node_checks.observation_signals(vault, path, node.body, records)})
         references.extend(topology.reference_review(vault, node, idx, records=records))
     links = {}
     for p, node in parsed.items():
@@ -630,6 +631,8 @@ def guidance(*, cli: bool = True) -> str:
             "수를 보인다. 분화 시에는 현재 구조 유지·기존 입구 통합·분화 중 본문에 맞는 선택을 하며 "
             "수량만으로 분화하지 않는다. "
             "organization_advice가 있으면 실행 일지 누적과 허브의 본문 중복을 점검한다. "
+            "observation_advice(obs_dense·obs_unmerged·umbrella_bloat)가 있으면 출처 원장이 전체 이력을 "
+            "보존하므로 핵심 관측만 복수 좌표로 압축하고, 비대한 우산 노드는 독립 주제로 분할한다. "
             "허브는 현재 탐색 지도이며 단계별 보고서가 아니다. 결론·적용 조건·출처를 유지하고 "
             "기존 결론을 고치되 매번 진행 기록을 덧붙이지 않는다. 레포의 실행 상세는 레포 문서를 인용한다. "
             "예산 안에 판단하지 못한 내용은 삭제하거나 완료라 하지 말고, 다음 노드 ID·절·질문을 deferred에 남긴다. "
@@ -699,9 +702,13 @@ def hook_readout(job: dict) -> dict:
     if prior:
         out["previous_deferral"] = {k: prior[k] for k in ("snapshot_changed", "at", "reason") if k in prior}
     broken = [c for c in job.get("clusters", []) if c.get("missing_links") or c.get("branch_bypass")]
+    obs_nodes = [{"id": n["id"], "name": n["name"],
+                  "signals": n["observation_advice"]["signals"],
+                  "obs_lines": n["observation_advice"]["obs_lines"]}
+                 for n in job.get("nodes", []) if "observation_advice" in n]
     for name, items in (("issues", job.get("issues")), ("references", job.get("references")),
                         ("pending_moves", job.get("pending_moves")), ("missing_ids", job.get("missing_ids")),
-                        ("clusters", broken)):
+                        ("clusters", broken), ("observation_nodes", obs_nodes)):
         if items:
             out[name] = items[:_LIST_CAP]
             if len(items) > _LIST_CAP:

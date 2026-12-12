@@ -171,13 +171,27 @@ def _check_title_unique(dest_dir: Path, title: str, idx) -> None:
         raise WriteError(errs[0])
 
 
+def _obs_notes(date_adjusted: list[dict], obs_norm: list[dict]) -> dict:
+    out: dict = {}
+    if date_adjusted:
+        out["observation_dates_adjusted"] = date_adjusted
+    if obs_norm:
+        out["observation_normalized"] = obs_norm
+    return out
+
+
 def _sync_update_body(vault: Vault, n, name: str, body: str | None, old_text: str | None,
-                      new_text: str | None) -> tuple[str | None, list[dict]]:
+                      new_text: str | None, *, allow_legacy_3col: bool = False,
+                      idx=None) -> tuple[str | None, list[dict], list[dict]]:
     if old_text is not None:
         body = _anchored_body(n, name, old_text, new_text)
     if body is None:
-        return None, []
-    return evidence.sync_round_dates(vault, norm_newlines(body), previous_body=n.body)
+        return None, [], []
+    synced, adjusted = evidence.sync_round_dates(vault, norm_newlines(body), previous_body=n.body)
+    obs_norm: list[dict] = []
+    if not allow_legacy_3col:
+        synced, obs_norm = evidence.normalize_observations(vault, synced, previous_body=n.body, idx=idx)
+    return synced, adjusted, obs_norm
 
 
 def _clean_summary(summary, raw_summary: bool = False):
@@ -313,6 +327,9 @@ def _collect_create_validation(
     errs.extend(dest_errs)
     primary = primary or dest_primary
     synced_body, date_adjusted = evidence.sync_round_dates(vault, norm_newlines(body))
+    obs_norm: list[dict] = []
+    if not _allow_legacy_3col:
+        synced_body, obs_norm = evidence.normalize_observations(vault, synced_body, idx=idx)
     meta = _build_create_meta(vault, summary, drafter, edges, idx, _identity=_identity,
                               _legacy_raw=_legacy_raw, _raw_summary=_raw_summary, _raw_drafter=_raw_drafter)
     data, render_errs = node_checks.validate_render(
@@ -324,7 +341,7 @@ def _collect_create_validation(
         msg = "보존할 본문이 없다 — 쓰지도 처분하지도 않았다"
         primary = primary or msg
         errs.append(msg)
-    return dest, dest_dir, check_path, kind, meta, synced_body, date_adjusted, data, list(dict.fromkeys(errs)), primary
+    return dest, dest_dir, check_path, kind, meta, synced_body, date_adjusted, obs_norm, data, list(dict.fromkeys(errs)), primary
 
 
 def _create_node_bytes(vault: Vault, path: Path, data: bytes) -> None:
@@ -357,7 +374,7 @@ def create_node_locked(vault: Vault, title: str, summary: str, body: str, drafte
     요구한 뒤 성공 시 그 scope로 세션을 확정한다. 위반은 첫 오류에서 멈추지 않고 일괄 반환한다(#455)."""
     idx = graph.Index(vault) if _idx is None else _idx
     nodefile.require_complete(idx)
-    dest, dest_dir, path, kind, meta, body, date_adjusted, data, errs, primary = _collect_create_validation(
+    dest, dest_dir, path, kind, meta, body, date_adjusted, obs_norm, data, errs, primary = _collect_create_validation(
         vault, title, summary, body, drafter, session, space, edges, settle, idx,
         _identity=_identity, _legacy_raw=_legacy_raw, _raw_summary=_raw_summary,
         _raw_drafter=_raw_drafter, _extra_errs=_extra_errs, _pre_check=_pre_check,
@@ -389,8 +406,7 @@ def create_node_locked(vault: Vault, title: str, summary: str, body: str, drafte
     result = {"ok": True, "name": title,
             "path": posix_rel(path, vault.root), "id": meta["id"],
             "new_hash": sha256_bytes(data),
-            "bound_scope": bound_now, **receipt,
-            **({"observation_dates_adjusted": date_adjusted} if date_adjusted else {}),
+            "bound_scope": bound_now, **receipt, **_obs_notes(date_adjusted, obs_norm),
             **node_checks.reference_feedback(vault, path, meta, body, idx)}
     result.update(rechecks.after_write(vault, idx, path, meta))
     return evictions.after_node_write(vault, result, settle, "node", title)
@@ -610,17 +626,19 @@ def _sync_update_candidate(
     vault: Vault, n: contract.Node, name: str, body: str | None,
     old_text: str | None, new_text: str | None, has_arg_errs: bool,
     errs: list[str], primary: str | None, extra: dict,
-) -> tuple[str | None, list[dict], str | None, bool]:
+    *, allow_legacy_3col: bool = False, idx=None,
+) -> tuple[str | None, list[dict], list[dict], str | None, bool]:
     if has_arg_errs:
         cand = body if body is not None else None
-        return cand, [], primary, False
+        return cand, [], [], primary, False
     try:
-        synced, adjusted = _sync_update_body(vault, n, name, body, old_text, new_text)
-        return synced, adjusted, primary, True
+        synced, adjusted, obs_norm = _sync_update_body(
+            vault, n, name, body, old_text, new_text, allow_legacy_3col=allow_legacy_3col, idx=idx)
+        return synced, adjusted, obs_norm, primary, True
     except WriteError as e:
         errs.extend(e.violations)
         extra.update(e.extra)
-        return None, [], primary or str(e), False
+        return None, [], [], primary or str(e), False
 
 
 def _recheck_claims(vault: Vault, idx, path: Path, n, rechecked, *, pre_bytes: bytes | None = None) -> tuple:
@@ -834,9 +852,10 @@ def update_node_locked(vault: Vault, name: str, body: str | None = None,
     """본문·summary·엣지 수정. 엣지는 **델타**이며 위반은 첫 오류에서 멈추지 않고 일괄 반환한다(#455)."""
     idx, path, n, orig_bytes, orig_hash, old_text, new_text, has_arg_errs, errs, primary, extra = _prepare_update_checks(
         vault, name, body, expect_hash, add_edges, remove_edges, old_text, new_text, settle, _idx, _extra_errs)
-    synced_body, date_adjusted, primary, body_valid = _sync_update_candidate(
-        vault, n, name, body, old_text, new_text, has_arg_errs, errs, primary, extra)
-    date_note = {"observation_dates_adjusted": date_adjusted} if date_adjusted else {}
+    synced_body, date_adjusted, obs_norm, primary, body_valid = _sync_update_candidate(
+        vault, n, name, body, old_text, new_text, has_arg_errs, errs, primary, extra,
+        allow_legacy_3col=_allow_legacy_3col, idx=idx)
+    date_note = _obs_notes(date_adjusted, obs_norm)
     meta, val_meta, new_body, changed, replaced_summary, only_conflicts, primary = _finalize_update_meta(
         vault, path, n, idx, synced_body, summary, add_edges, remove_edges,
         _legacy_raw, _raw_summary, errs, primary)

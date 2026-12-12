@@ -770,6 +770,108 @@ class OrganizationTests(unittest.TestCase):
             assert "상투어 대신" in organization.guidance() and "상투어 대신" in organization.HOOK_GUIDANCE
         """)
 
+    def test_step5_obs_normalize_soft_signals_and_organization_linkage(self):
+        self.case("""
+            from osk import evidence, raw
+            # Create a cited record with 16 rounds across two turn dates.
+            rec = raw.append_rounds(
+                VAULT, "repo/step5", "claude-55555555" + "0" * 24,
+                [(f"q{i}", f"a{i}") for i in range(1, 17)],
+            )
+            p_rec = VAULT.root / rec["path"]
+            c_short = raw.coordinate(VAULT, rec["path"], 1).split("#")[0]
+
+            # 1) Write-time deterministic normalization: sort/dedup/range, exact dedup, same-(day,rec,text) merge,
+            #    while NEVER merging lines with different text.
+            raw_obs = (
+                "정규화 테스트 주장.\\n\\n# 관측\\n\\n"
+                f"- 2026-11-10 · `{c_short}#5,2-3,4,2,8` — 같은 결론\\n"
+                f"- 2026-11-10 · `{c_short}#1` — 같은 결론\\n"
+                f"- 2026-11-10 · `{c_short}#9` — 다른 결론 A\\n"
+                f"- 2026-11-10 · `{c_short}#10` — 다른 결론 B\\n"
+                f"- 2026-11-10 · `{c_short}#13` — 패턴 'a  b'\\n"
+                f"- 2026-11-10 · `{c_short}#14` — 패턴 'a b'\\n"
+                f"- 2026-11-10 · `{c_short}#15` — 패턴 'a\\tb'\\n"
+                "- 2026-11-10 · `https://example.com/spec` — 외부 스펙\\n"
+                "- 2026-11-10 · `https://example.com/spec` — 외부 스펙\\n"
+                "- 2026-11-10 · `https://example.com/ws` — 공백  두칸\\n"
+                "- 2026-11-10 · `https://example.com/ws` — 공백 두칸\\n"
+            )
+            r = write.create_node(VAULT, "NormNode", "norm", raw_obs, "gpt-6-astra", space="00_Scope/W1")
+            assert r["ok"] and r.get("observation_normalized"), r
+            np = VAULT.root / r["path"]
+            saved = contract.parse(np).body
+            assert f"- 2026-11-10 · `{c_short}#1–5,8` — 같은 결론" in saved, saved
+            assert f"- 2026-11-10 · `{c_short}#9` — 다른 결론 A" in saved, saved
+            assert f"- 2026-11-10 · `{c_short}#10` — 다른 결론 B" in saved, saved
+            # Internal spaces/tabs distinguish observation texts and must NEVER be collapsed into one line.
+            assert f"- 2026-11-10 · `{c_short}#13` — 패턴 'a  b'" in saved, saved
+            assert f"- 2026-11-10 · `{c_short}#14` — 패턴 'a b'" in saved, saved
+            assert f"- 2026-11-10 · `{c_short}#15` — 패턴 'a\\tb'" in saved, saved
+            assert saved.count("https://example.com/spec") == 1, saved
+            assert saved.count("https://example.com/ws") == 2, saved
+            # Adjacent rounds with DIFFERENT text (#9 and #10) emit non-blocking obs_unmerged signal.
+            assert "observation_advice" in r and "obs_unmerged" in r["observation_advice"]["signals"], r
+            assert r["observation_advice"]["unmerged_pairs"] >= 1, r["observation_advice"]
+            # Unrelated prose-only edit leaves an existing observation section untouched (even if legacy 3-col).
+            leg = f"- 2026-11-10 · `{c_short}#12` · 지지 — 구형 3칸"
+            np.write_bytes(np.read_bytes() + (leg + "\\n" + leg + "\\n").encode("utf-8"))
+            u_prose = write.update_node(VAULT, "NormNode", old_text="정규화 테스트 주장.", new_text="정규화 주장 개정.")
+            assert u_prose["ok"] and "observation_normalized" not in u_prose, u_prose
+            assert contract.parse(np).body.count(leg) == 2
+            # Anchor edit appending a same-(day, record, text) line merges into the existing 2-col line.
+            u_merge = write.update_node(
+                VAULT, "NormNode",
+                old_text=f"- 2026-11-10 · `{c_short}#1–5,8` — 같은 결론",
+                new_text=f"- 2026-11-10 · `{c_short}#1–5,8` — 같은 결론\\n- 2026-11-10 · `{c_short}#6-7` — 같은 결론",
+            )
+            assert u_merge["ok"] and u_merge.get("observation_normalized"), u_merge
+            assert f"- 2026-11-10 · `{c_short}#1–8` — 같은 결론" in contract.parse(np).body
+
+            # 2) obs_dense (>=12 lines, short body < 12k): non-blocking write + triggers organization review_units.
+            dense_lines = "\\n".join(
+                f"- 2026-11-10 · `{c_short}#{i}` — 독립 관측 {i}" for i in range(1, 14)
+            )
+            r_dense = write.create_node(
+                VAULT, "DenseNode", "dense", f"짧은 주장.\\n\\n# 관측\\n\\n{dense_lines}\\n",
+                "gpt-6-astra", space="00_Scope/W1",
+            )
+            assert r_dense["ok"] and "obs_dense" in r_dense["observation_advice"]["signals"], r_dense
+            assert "organization_advice" not in r_dense  # <12k chars, not caught by size_feedback alone
+
+            # 3) umbrella_bloat (main_prose >= 10,000 chars and obs >= 6 lines, total < 12,000 chars):
+            #    triggers umbrella_bloat and organization review_units; 5 obs lines does not.
+            prose_10k = "가나다라마바사아자차 " * 920  # ~10,120 chars
+            five_obs = "\\n".join(f"- 2026-11-10 · `{c_short}#{i}` — 관측 {i}" for i in (1, 3, 5, 7, 9))
+            six_obs = five_obs + f"\\n- 2026-11-10 · `{c_short}#11` — 관측 11"
+            r_u5 = write.create_node(
+                VAULT, "Umbrella5", "u5", f"{prose_10k}\\n\\n# 관측\\n\\n{five_obs}\\n",
+                "gpt-6-astra", space="00_Scope/W1",
+            )
+            assert r_u5["ok"] and "observation_advice" not in r_u5, r_u5
+            r_u6 = write.create_node(
+                VAULT, "Umbrella6", "u6", f"{prose_10k}\\n\\n# 관측\\n\\n{six_obs}\\n",
+                "gpt-6-astra", space="00_Scope/W1",
+            )
+            assert r_u6["ok"] and "umbrella_bloat" in r_u6["observation_advice"]["signals"], r_u6
+            assert "organization_advice" not in r_u6  # total <12k, caught specifically by umbrella_bloat
+
+            # 4) Organization linkage: snapshot, plan review_units, hook_readout.observation_nodes, guidance.
+            snap = organization.snapshot(VAULT, "W1")
+            by_name = {n["name"]: n for n in snap["nodes"]}
+            assert "obs_dense" in by_name["DenseNode"]["observation_advice"]["signals"]
+            assert "umbrella_bloat" in by_name["Umbrella6"]["observation_advice"]["signals"]
+            assert "observation_advice" not in by_name["Umbrella5"]
+            job = organization.plan(VAULT, "W1")
+            unit_names = {u["name"] for u in job["review_units"]}
+            assert "Umbrella6" in unit_names or "DenseNode" in unit_names, job["review_units"]
+            assert "Umbrella5" not in unit_names
+            hr = organization.hook_readout(job)
+            obs_names = {n["name"] for n in hr.get("observation_nodes", [])}
+            assert {"NormNode", "DenseNode", "Umbrella6"} <= obs_names, hr
+            assert "observation_advice" in organization.guidance()
+        """)
+
 
 if __name__=="__main__":
     unittest.main()
