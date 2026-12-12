@@ -732,9 +732,9 @@ trust = dict.fromkeys(host.events.values(), True)
 snap = {'known': True, 'events': list(harness.SCRIPTS), 'mcp': True}
 def status(reg=hooks, trusted=trust):
     return A.assess(VAULT, host, servers, reg, trusted)
-def begin(sid, requested=True):
+def begin(sid, requested=True, wiring=snap):
     code, _ = A.challenge(key)
-    A.started(VAULT, name, sid, key, code, snap)
+    A.started(VAULT, name, sid, key, code, wiring)
     A.prompted(VAULT, name, sid, key, 0, 1, requested)
     return key + '#osk-check-' + code
 def capture(sid, completion='completed', pending=False, count=1):
@@ -786,10 +786,10 @@ begin('new')
 assert not status()['checks']['mcp'] and not status()['checks']['stop']
 assert A.applied(VAULT, name)
 assert status()['state'] == 'pending' and not any(status()['checks'].values())
-token = begin('missing-stop')
-assert '종료' in A.warning(VAULT, name, {**snap, 'events':['start','input']})[1]
+token = begin('missing-stop', wiring={**snap, 'events':['start','input']})
+assert '종료' in A.warning(VAULT, name)[1]
 M.overview(token)
-assert status()['state'] == 'pending'
+assert status(hooks[:-1])['state'] == 'partial'
 with mock.patch.object(host, 'registrations', return_value=(servers,hooks,[])), \
      mock.patch.object(worker_preflight, 'codex_hook_trust', return_value={**trust,'Stop':False}), \
      mock.patch.object(doctor, '_engine', return_value=[]), mock.patch.object(doctor,'_vault',return_value=[]), \
@@ -814,6 +814,85 @@ assert not A.called(VAULT, name, key, A.split(token)[1])
 # Diagnostics never consume a call or make the server unusable on malformed local telemetry.
 runs.amend(VAULT, name, lambda state: state.update(chats={'bad': {'at':1, 'start':'oops'}}))
 assert M.overview(key)['activation']['state'] == 'mcp_only'
+''')
+
+    def test_activation_gaps_are_local_to_each_conversation(self):
+        self.check_case(r'''
+from osk import doctor, notices
+from osk.harness import activation as A
+name, key = 'kiro', 'proj'
+host = harness.get(name)
+servers = [{'tokens': [py, str(server), '--harness', name]}]
+hooks = [{'event': e} for e in host.events.values()]
+trust = dict.fromkeys(host.events.values(), True)
+snap = {'known': True, 'events': list(harness.SCRIPTS), 'mcp': True}
+def normal(sid):
+    A.started(VAULT, name, sid, key, 'token', snap)
+    A.prompted(VAULT, name, sid, key, 0, 1, False)
+    A.stopped(VAULT, name, sid, key)
+def still_missing(which, other):
+    token, message = A.warning(VAULT, name)
+    assert which in message, message
+    normal(other)
+    assert A.warning(VAULT, name) == (token, message), 'another chat hid the warning or changed its token'
+    assert A.assess(VAULT, host, servers, hooks, trust)['state'] == 'partial'
+    assert A.surface(VAULT, name, 0, key, None)['activation']['state'] == 'partial'
+    assert doctor.told(VAULT, token)['ok'] and not notices.render(VAULT, False, token, message)[0]
+    return token
+A.started(VAULT, name, 'a', key, 'token', snap)
+A.prompted(VAULT, name, 'a', key, 0, 1, False)
+assert A.warning(VAULT, name, {**snap, 'events': ['start', 'input']}) == ('', ''), 'another chat lent its wiring'
+A.prompted(VAULT, name, 'a', key, 0, 2, False)
+old = still_missing('종료', 'b')
+A.stopped(VAULT, name, 'a', key)
+assert A.warning(VAULT, name) == ('', '') and not doctor.told(VAULT, old)['ok']
+A.prompted(VAULT, name, 'a', key, 1, 3, False)
+A.prompted(VAULT, name, 'a', key, 1, 4, False)
+assert A.warning(VAULT, name)[0] != old, 'a new missed Stop needs its own receipt'
+A.stopped(VAULT, name, 'a', key)
+A.prompted(VAULT, name, 'c', key, 0, 1, False)
+still_missing('시작', 'd')
+A.started(VAULT, name, 'c', key, 'token', snap)
+assert A.warning(VAULT, name) == ('', '')
+# One outstanding input is enough when this chat also has no Stop registration or execution.
+A.started(VAULT, name, 'e', key, 'token', {**snap, 'events': ['start', 'input']})
+A.prompted(VAULT, name, 'e', key, 0, 1, False)
+still_missing('종료', 'f')
+''')
+
+    def test_activation_keeps_latest_verification_outside_recent_chats(self):
+        self.check_case(r'''
+from osk.harness import activation as A
+name, key = 'kiro', 'proj'
+def evidence():
+    return A.evidence(VAULT, name, runs.evidence(VAULT, name))
+def begin(sid):
+    A.started(VAULT, name, sid, key, sid, {})
+    A.prompted(VAULT, name, sid, key, 0, 1, True)
+def churn(prefix):
+    for i in range(runs.KEEP + 1):
+        A.started(VAULT, name, prefix + str(i), key, 'ordinary', {})
+    chats = runs.evidence(VAULT, name)['chats']
+    assert len(chats) <= runs.KEEP + 1 and prefix + '0' not in chats
+begin('verified')
+assert A.called(VAULT, name, key, 'verified')
+A.stopped(VAULT, name, 'verified', key)
+path = conversation_state.state_path(VAULT, name, 'verified')
+chat = conversation_state.load_state(VAULT, path, name, 'verified')
+chat.update(session=key, prompt_count=1, rounds=[{'completion': 'completed'}])
+conversation_state.save_state(path, chat)
+assert evidence()['capture']
+churn('a')
+assert evidence()['capture'] and evidence()['mcp'], 'ordinary chats evicted the installation check'
+begin('late')
+begin('retry')
+assert A.called(VAULT, name, key, 'late')
+assert evidence()['attempt'] and not evidence().get('mcp'), 'a late response supplanted the new check'
+A.started(VAULT, name, 'retry', key, 'resumed', {})
+assert evidence()['attempt'] and not evidence().get('mcp')
+churn('b')
+assert evidence()['attempt'] and not evidence().get('mcp'), 'an unfinished verification was forgotten'
+assert A.applied(VAULT, name) and not evidence(), 'registration change must invalidate the proof'
 ''')
 
     def test_recording_waits_briefly_and_keeps_recent_sessions(self):

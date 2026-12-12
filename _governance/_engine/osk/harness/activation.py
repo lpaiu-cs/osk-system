@@ -40,6 +40,11 @@ def _chats(state: dict) -> dict:
             and all(type(c.get(k, 0)) in (int, float) for k in stamps)}
 
 
+def _latest(chats: dict) -> tuple[str, dict]:
+    # 먼저 시작한 확인의 MCP 응답이 늦게 와도 새 시도를 덮지 않는다.
+    return max(chats.items(), key=lambda p: (p[1].get("attempt") or p[1].get("mcp", 0), p[1]["at"]))
+
+
 def _event(vault: Vault, host: str, sid: str, key: str, change) -> None:
     def edit(state):
         chats = _chats(state)
@@ -50,7 +55,14 @@ def _event(vault: Vault, host: str, sid: str, key: str, change) -> None:
         change(row, now)
         row["at"] = now
         chats[sid] = row
-        state["chats"] = dict(sorted(chats.items(), key=lambda p: p[1]["at"])[-runs.KEEP:])
+        if len(chats) > runs.KEEP:
+            recent = sorted(chats, key=lambda k: chats[k]["at"])
+            latest, check = _latest(chats)
+            if check.get("attempt") or check.get("mcp"):
+                recent.remove(latest)  # 최근 설치 확인 한 건은 일반 대화 보존 한도 밖이다.
+            for old in recent[:-runs.KEEP]:
+                del chats[old]
+        state["chats"] = chats
     runs.amend(vault, host, edit)
 
 
@@ -66,8 +78,11 @@ def started(vault: Vault, host: str, sid: str, key: str, code: str, snapshot: di
         waiting = row.get("waiting", 0)
         if row.get("mcp") and row.get("stop"):
             return  # 재개한 대화의 확인 기록은 새 세션 시작이 덮지 않는다.
+        attempt = row.get("attempt")
         row.clear()
         row.update(key=key, start=now, nonce=code, waiting=waiting, wiring=snapshot)
+        if attempt:
+            row["attempt"] = attempt
     _event(vault, host, sid, key, record)
 
 
@@ -141,7 +156,7 @@ def evidence(vault: Vault, name: str, state: dict) -> dict:
     chats = _chats(state)
     if not chats:
         return {}
-    sid, row = max(chats.items(), key=lambda p: (max(p[1].get("mcp", 0), p[1].get("attempt", 0)), p[1]["at"]))
+    sid, row = _latest(chats)
     return {**row, "capture": _captured(vault, name, sid, row)}
 
 
@@ -170,12 +185,20 @@ def registration(vault: Vault, host: str) -> dict:
         return {}
 
 
-def _gaps(state: dict) -> tuple[bool, bool]:
-    chats = _chats(state).values()
-    last_stop = max((c.get("last_stop", 0) for c in chats), default=0)
-    last_start = max((c.get("start", 0) for c in chats), default=0)
-    missing_stop = any(c.get("waiting", 0) >= 2 and c.get("last_input", 0) > last_stop for c in chats)
-    return missing_stop, any(c.get("input", 0) > last_start and not c.get("start") for c in chats)
+def _gaps(state: dict) -> tuple[dict, dict]:
+    """누락된 대화와 그 구간만 알림에 묶는다. 다른 대화의 시작·종료는 이 구간을 닫지 않는다."""
+    missing_stop, missing_start = {}, {}
+    for sid, c in _chats(state).items():
+        if c.get("input") and not c.get("start"):
+            missing_start[sid] = c["input"]
+        if not c.get("waiting"):
+            continue
+        # 종료 등록도 실행도 없는 대화만 첫 입력 뒤부터 경고한다.
+        wiring = c.get("wiring", {})
+        unregistered = wiring.get("known") and "stop" not in wiring.get("events", [])
+        if c["waiting"] >= 2 or (unregistered and not c.get("last_stop")):
+            missing_stop[sid] = c.get("last_stop") or c.get("input") or c.get("start")
+    return missing_stop, missing_start
 
 
 def _classification(state: dict, row: dict, registered: set, has_mcp: bool, untrusted: bool) -> str:
@@ -238,11 +261,6 @@ def warning(vault: Vault, host: str, snapshot: dict | None = None) -> tuple[str,
     if snapshot is None:
         latest = max(_chats(state).values(), key=lambda c: c["at"], default={})
         snapshot = latest.get("wiring") or {}
-    if snapshot.get("known") and "stop" not in snapshot.get("events", []):
-        # 한 번의 미종료만으로 병행 대화를 경고하지 않는다. 종료 등록도 실행도 없을 때만 앞당긴다.
-        chats = _chats(state).values()
-        if any(c.get("waiting") for c in chats) and not any(c.get("last_stop") for c in chats):
-            missing_stop = True
     why = []
     if missing_stop:
         why.append("입력이 이어졌지만 종료 훅이 오지 않았다")
@@ -252,8 +270,7 @@ def warning(vault: Vault, host: str, snapshot: dict | None = None) -> tuple[str,
         why.append("MCP 도구 등록을 찾지 못했다")
     if not why:
         return "", ""
-    stamp = max((c.get("last_stop", 0) for c in _chats(state).values()), default=0) if missing_stop else 0
-    token = notices.token("activation:" + host, (state.get("since"), stamp, why))
+    token = notices.token("activation:" + host, (state.get("since"), missing_stop, missing_start, why))
     return token, f"[osk 반쪽 활성화] {adapter.title}에서 {', '.join(why)}. “osk 점검해 줘”로 확인한다."
 
 
@@ -271,7 +288,8 @@ def surface(vault: Vault, host: str | None, started_at: float, key: str | None, 
         return {"activation": {"state": "pending", "how": "MCP 확인. 답변이 끝나면 doctor --verify로 포착을 확인한다."}}
     if code:
         return {"activation": {"state": "partial", "how": "확인용 호출이 이 앱의 첫 입력과 일치하지 않는다. 새 대화에서 다시 확인한다."}}
-    if not fresh or any(_gaps(state)):
-        status = "partial" if any(_gaps(state)) else "pending" if recent else "mcp_only"
+    partial = any(_gaps(state))
+    if not fresh or partial:
+        status = "partial" if partial else "pending" if recent else "mcp_only"
         return {"activation": {"state": status, "how": f"시작·입력·종료와 포착을 doctor --harness {host} --verify로 확인한다."}}
     return {}
