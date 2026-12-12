@@ -16,7 +16,7 @@ from __future__ import annotations
 import json, re
 from pathlib import Path
 
-from .core import (CASE_RE, ledger_append, ledger_read, mutation_lock, now_iso, now_kst,
+from .core import (CASE_RE, TargetChangedError, ledger_append, ledger_read, mutation_lock, now_iso, now_kst,
                    atomic_create, atomic_write, sha256_bytes, sha256_file)
 from . import contract, graph, nodefile, topology, write
 from .contract import stored_edges
@@ -206,7 +206,9 @@ def _swap(vault: Vault, ids: dict[str, Path], case_no: str) -> list[str]:
 
     표면은 노드 사이의 `conflicts`를 달지 못한다(상호성과 존치 사건 결속은 한쪽씩 쓰는 동안
     성립하지 않는다). 그래서 모두 쓴 뒤에 위상을 한꺼번에 보고, 어긋나면 모두 원상으로 돌린다.
-    표지의 치환은 실질 변경이라 `updated`를 고친다."""
+    표지의 치환은 실질 변경이라 `updated`를 고친다. 원상으로 돌릴 때도 여기서 쓴 바이트 그대로인
+    노드만 돌린다 — 그 사이 바깥에서 고친 노드를 덮으면 그 편집을 잃는다. 그런 노드는 치환된 채로
+    두고 알린다: 같은 판결을 다시 부르면 남은 당사자를 마저 치환한다."""
     idx = graph.Index(vault)
     titles = {i: p.stem for i, p in ids.items()}
     plan = []
@@ -228,7 +230,7 @@ def _swap(vault: Vault, ids: dict[str, Path], case_no: str) -> list[str]:
     try:
         for i, path, before, after in plan:
             atomic_write(path, after, expect_hash=sha256_bytes(before))
-            written.append((path, before))
+            written.append((path, before, sha256_bytes(after)))
         idx, cases = graph.Index(vault), graph.load_cases(vault)
         errs = []
         for path in ids.values():
@@ -237,9 +239,18 @@ def _swap(vault: Vault, ids: dict[str, Path], case_no: str) -> list[str]:
                 errs += topology.conflicts_errors(idx, path.stem, node, t, idx.resolve(t), cases)
         if errs:
             raise CaseError("존치 치환 뒤 위상 검사가 실패했다 — 당사자 노드를 원상으로 돌렸다", errs)
-    except Exception:
-        for path, before in reversed(written):
-            atomic_write(path, before)
+    except Exception as exc:
+        kept = []
+        for path, before, mine in reversed(written):
+            try:
+                atomic_write(path, before, expect_hash=mine)
+            except TargetChangedError:
+                kept.append(path.stem)
+        if kept:
+            raise CaseError(
+                "존치 치환을 마치지 못했다 — 치환한 뒤 바깥에서 고쳐진 당사자는 원상으로 돌리지 않았다",
+                [f"{exc}", f"치환된 채로 둔 당사자: {', '.join(kept)} — 덮으면 그 편집을 잃는다. 같은 판결을 "
+                           f"다시 부르면 남은 당사자를 마저 치환한다"]) from exc
         raise
     return [i for i, *_ in plan]
 

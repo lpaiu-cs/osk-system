@@ -865,7 +865,8 @@ enters a record only when the MCP tool `cite_round` cites that turn
   the copy in the first old place — and the others stay where they are and are
   reported as `기록 충돌`; nothing is overwritten or merged. A coordinate written
   with an old-place or `.md` path names the root record of the same name
-  (Mechanism §8 9), except while a copy still sits at that old place: then it
+  (Mechanism §8 9), except while a copy still sits at that old place, or a
+  root `.md` copy sits beside the `.txt` record of the same name: then it
   resolves to nothing, because the copy may be a different record.
 - **Names.** The engine names a conversation's record
   `<harness>-<32 hex digits>`, derived from the harness and the conversation

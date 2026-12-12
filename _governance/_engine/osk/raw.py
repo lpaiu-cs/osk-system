@@ -361,12 +361,16 @@ def _at_root(vault: Vault, path: Path | str) -> Path | str:
 def _held(vault: Vault, path: Path | str, listing=naming.Listing) -> Path | None:
     """옛 자리의 표기가 가리키는 바로 그 자리에 아직 남은 사본 — 이관이 보류한 것이다(`consolidate`의
     `conflicts`). 열지 않고 있는지만 본다. 남아 있으면 그 표기는 루트의 같은 이름 기록으로 풀지 않는다 —
-    이름만 같은 다른 기록일 수 있고, 풀면 이미 쓴 좌표가 다른 라운드를 가리킨다(Mechanism §9 5항)."""
+    이름만 같은 다른 기록일 수 있고, 풀면 이미 쓴 좌표가 다른 라운드를 가리킨다(Mechanism §9 5항).
+    루트의 `.md` 표기도 같다 — `.md` 저장본이 같은 이름의 `.txt` 기록과 함께 남았으면 그 표기가 어느 쪽을
+    가리키는지 정할 수 없다. `.txt` 표기와 줄인 좌표는 `.txt` 기록 그대로다."""
     p = resolve_in_root(vault, path)
     kind = placement.space_of(vault, p) if p is not None else ("support",)
-    if kind[0] != "raw" or kind[1] is None:
+    if kind[0] != "raw" or kind[1] is None and ".records" in (p.parent.name, p.parent.parent.name):
         return None
     old, new = _record_pair(vault, p, listing)
+    if kind[1] is None:
+        return old if old.exists() and new.exists() else None
     return old if old.exists() else new if new.exists() else None
 
 
@@ -728,9 +732,9 @@ def raw_file(vault: Vault, path: str, listing=naming.Listing, *, legacy: bool = 
             [f"`{path}`는 세션 기록이 아니다. 노드는 `read_node`로 읽는다"])
     if not legacy and (held := _held(vault, p, listing)) is not None:
         raise WriteError("없는 기록", [
-            f"옛 자리에 기록이 남아 있다: {posix_rel(held, vault.root)} — 엔진은 옛 자리를 읽지 않고, 이 표기를 "
-            f"루트의 같은 이름 기록으로 풀지도 않는다(다른 기록일 수 있다). `osk doctor --migrate`로 옮긴 뒤 "
-            f"해석된다 — 이관이 보류한 사본이면 `osk doctor`의 `기록 충돌`을 먼저 푼다"])
+            f"옛 형식의 기록이 남아 있다: {posix_rel(held, vault.root)} — 엔진은 옛 자리와 `.md` 저장본을 읽지 "
+            f"않고, 이 표기를 루트의 같은 이름 기록으로 풀지도 않는다(다른 기록일 수 있다). `osk doctor --migrate`로 "
+            f"옮긴 뒤 해석된다 — 이관이 보류한 사본이면 `osk doctor`의 `기록 충돌`을 먼저 푼다"])
     p = _legacy_file(vault, p, listing) if legacy else _record_file(vault, _at_root(vault, p), listing)
     if not p.is_file():
         # 이식성 기준으로 같은 이름의 기록 — 이관은 옛 자리의 표기로 루트의 기록도 찾는다

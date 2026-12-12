@@ -805,6 +805,30 @@ def test_case_procedure():
         check("멈춘 존치는 같은 판결로 마저 적용되고 외부 저장은 남는다",
               rj.get("resumed") and marks(m) == ["regr-case-n"] and marks(n) == ["regr-case-m"]
               and all(line in p_.read_text(encoding="utf-8") for p_ in (m, n)), (rj, marks(m), marks(n)))
+
+        # 원상 복구도 여기서 쓴 바이트 그대로인 노드만 돌린다 — 첫 당사자를 치환한 뒤 편집기가 두 당사자를
+        # 저장하면 둘째의 쓰기가 멈추는데, 그때 첫 당사자를 옛 바이트로 덮으면 그 저장을 잃는다
+        p, q = node("regr-case-p", "260802-zzzz-rcp1"), node("regr-case-q", "260802-zzzz-rcq1")
+        r7 = write.record_candidate(VAULT, "contradiction", ["regr-case-p", "regr-case-q"], "양립 불가")
+        no6 = cases.docket(VAULT, r7["rid"])["case_no"]
+        put, first = cases.atomic_write, []
+
+        def write_then_save(path, data, **kw):
+            put(path, data, **kw)
+            if path in (p, q) and not first:
+                first.append(path)
+                for p_ in (p, q):
+                    p_.write_bytes(p_.read_bytes() + f"\n{line}\n".encode("utf-8"))
+
+        with mock.patch.object(cases, "atomic_write", write_then_save):
+            half = _w(cases.adjudicate, VAULT, no6, "존치", "둘 다 둔다")
+        check("존치의 원상 복구는 치환 뒤 바깥에서 고쳐진 당사자를 덮지 않는다",
+              not half["ok"] and len(first) == 1 and first[0].stem in half["violations"][-1]
+              and all(line in p_.read_text(encoding="utf-8") for p_ in (p, q)), (half, first))
+        rj2 = cases.adjudicate(VAULT, no6, "존치")
+        check("원상 복구를 건너뛴 존치도 같은 판결로 마저 적용된다",
+              rj2.get("resumed") and marks(p) == ["regr-case-q"] and marks(q) == ["regr-case-p"]
+              and all(line in p_.read_text(encoding="utf-8") for p_ in (p, q)), (rj2, marks(p), marks(q)))
     finally:
         for p_ in made:
             p_.unlink(missing_ok=True)

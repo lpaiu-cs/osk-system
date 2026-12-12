@@ -131,6 +131,20 @@ def main():
         assert [m["to"] for m in raw.consolidate(VAULT, apply=True)["files"]] == ["_cited/.records/rootmd.txt"]
         assert raw.read_round(VAULT, "_cited/rootmd.md#1")["index"] == 1
         assert append_round("hidden-test", "rootmd", "q2", "a2")["index"] == 2
+        # A root `.md` copy that sits beside the `.txt` record of the same name may be another record: until
+        # the conflict is cleared the `.md` spelling resolves to neither, the `.txt` spelling keeps naming the
+        # record, and consolidation holds the copy (PR 490 review).
+        put(root_md, raw.round_block(1, "another q", "another a").encode())
+        try:
+            raw.read_round(VAULT, "_cited/rootmd.md#1")
+            raise AssertionError("a `.md` spelling resolved to the `.txt` record beside a held `.md` copy")
+        except write.WriteError as e:
+            assert "옛 형식의 기록이 남아 있다: _cited/rootmd.md" in e.violations[0], e.violations
+        assert raw.canonical_ref(VAULT, "_cited/rootmd.md#1") != raw.canonical_ref(VAULT, "_cited/.records/rootmd.txt#1")
+        assert raw.read_round(VAULT, "_cited/.records/rootmd.txt#2")["index"] == 2
+        assert [c["path"] for c in raw.consolidate(VAULT)["conflicts"]] == ["_cited/rootmd.md"]
+        root_md.unlink()  # Test fixture cleanup only.
+        assert raw.read_round(VAULT, "_cited/rootmd.md#2")["index"] == 2
 
         # NFC/NFD duplicates can coexist even on Windows. Never choose one.
         for directory, suffix in ((base, ".md"), (base / ".records", ".txt")):
@@ -290,7 +304,7 @@ def main():
             raw.read_round(VAULT, held_ref)
             raise AssertionError("a coordinate naming a held old-place copy resolved")
         except write.WriteError as e:
-            assert "옛 자리에 기록이 남아 있다: 00_Scope/W1/_raw/.records/new.txt" in e.violations[0], e.violations
+            assert "옛 형식의 기록이 남아 있다: 00_Scope/W1/_raw/.records/new.txt" in e.violations[0], e.violations
         assert evidence.check(VAULT, held_ref) == f"없는 기록: {held_ref}"
         assert evidence.check(VAULT, held_ref, records=raw.Records(VAULT)) == f"없는 기록: {held_ref}"
         assert raw.canonical_ref(VAULT, held_ref) not in (first["round_ref"], raw.canonical_ref(VAULT, first["round_ref"]))
