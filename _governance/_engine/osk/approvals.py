@@ -312,21 +312,28 @@ def _ancestors(par: dict[str, list[str]], roots: list[str], *, include_roots: bo
     return out
 
 
-def unapproved_epoch_rids(vault: Vault, region: str, recs: list[dict] | None = None) -> set[str]:
-    """`region`의 현행 승인본이 세워진 뒤 승인 없이 이어진 revert 사슬의 head rid 집합(현재 극대 포함).
+def accepted_provenance_heads(vault: Vault, region: str, recs: list[dict] | None = None) -> set[str]:
+    """`region`의 현행 승인본에 도달하는 모든 `protect`·`approve`가 목격한 `provenance.jsonl` head rid 집합.
 
-    이전 승인(`approve`)·재지정(`protect`)으로 이미 확정된 세대의 rid는 제외한다 — 반려가
-    과거 승인된 출처 이벤트를 취소하지 않고, 현행 미승인 변경집합에 묶인 이벤트만 정확히 가른다(#491)."""
+    `revert`는 수용이 아니므로 제외한다. 다기기 환경에서 다른 기기의 미승인 증류가 같은 이전 승인
+    세대에 묶였더라도, 현행 승인본을 만든 `protect`·`approve`의 `provenance_seen` 조상 폐포에
+    들지 않으면 승인되지 않은 것으로 가른다(#491)."""
     recs = records(vault) if recs is None else recs
     head = region_record(vault, region, recs)
     if not head or not head.get("rid"):
         return set()
     par = effective_parents(recs)
     head_anc = _ancestors(par, [head["rid"]], include_roots=True)
-    reg_recs = [r for r in recs if r.get("region") == region and r.get("rid") in head_anc]
-    non_reverts = [r["rid"] for r in reg_recs if r.get("kind") != "revert"]
-    superseded = _ancestors(par, non_reverts, include_roots=False)
-    return {r["rid"] for r in reg_recs if r["rid"] not in superseded}
+    out: set[str] = set()
+    for r in recs:
+        if r.get("region") != region or r.get("rid") not in head_anc:
+            continue
+        if r.get("kind") not in ("protect", "approve"):
+            continue
+        for prid in r.get("provenance_seen") or ():
+            if isinstance(prid, str) and prid:
+                out.add(prid)
+    return out
 
 
 def _moved_from_regions(vault: Vault, node_id: str, recs: list[dict], exclude: set[str]) -> set[str]:

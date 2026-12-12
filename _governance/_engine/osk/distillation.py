@@ -233,6 +233,9 @@ def _cites(vault: Vault, node, idx, *, legacy: bool = True) -> set[str]:
 def _receipt(job: dict, reason: str | None = None) -> dict:
     out = {"key": job["key"], "status": "pending" if reason else "complete",
            "sources": job["sources"], "target": job["target"], "hub": job["hub"]}
+    for field in ("provenance_event_id", "provenance_sources", "provenance_region_heads"):
+        if job.get(field):
+            out[field] = job[field]
     if reason:
         out["reason"] = reason
     return out
@@ -294,12 +297,21 @@ def _ensure_provenance(vault: Vault, job: dict) -> None:
 
 def _check_provenance(vault: Vault, job: dict) -> None:
     eid = job.get("provenance_event_id")
-    if not isinstance(eid, str) or not eid:
-        return
     srcs = job.get("provenance_sources") or job["sources"]
-    if not provenance.has_active_event(vault, eid, job["target"]["id"], srcs,
-                                       region_heads=job.get("provenance_region_heads")):
-        raise write.WriteError("provenance record missing or revoked; pending")
+    target_id = job["target"]["id"]
+    heads = job.get("provenance_region_heads")
+    if isinstance(eid, str) and eid:
+        if not provenance.has_active_event(vault, eid, target_id, srcs, region_heads=heads):
+            raise write.WriteError("provenance record missing or revoked; pending")
+        return
+    key = job.get("key")
+    if not isinstance(key, str) or not key:
+        return
+    derived = provenance.event_id_for("distilled", key, target_id)
+    rows = provenance.read_rows(vault)
+    if any(r.get("event_id") == derived for r in rows):
+        if not provenance.has_active_event(vault, derived, target_id, srcs, region_heads=heads, rows=rows):
+            raise write.WriteError("provenance record missing or revoked; pending")
 
 
 def _verify(vault: Vault, job: dict, idx=None, *, require_provenance: bool = True) -> dict:

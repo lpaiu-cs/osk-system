@@ -925,10 +925,12 @@ def _child():
                     for jpath, _job in list(ds.iter_jobs(VAULT)):
                         jpath.unlink(missing_ok=True)
                     self.assertEqual(list(ds.iter_jobs(VAULT)), [])
-                    # 연속 반려 세대 경계 확인: r2 이후 revert 사슬은 포함하고 과거 승인 r1은 배제한다
-                    epoch = approvals.unapproved_epoch_rids(VAULT, "00_Scope/W1")
-                    self.assertIn(r2["rid"], epoch)
-                    self.assertNotIn(r1["rid"], epoch)
+                    # 승인 경계 확인: r2까지의 승인 기록만 provenance_seen에 포함된다
+                    acc_heads = approvals.accepted_provenance_heads(VAULT, "00_Scope/W1")
+                    self.assertTrue(acc_heads)
+                    self.assertIn(keep_eid, provenance.accepted_event_ids(provenance.read_rows(VAULT), acc_heads))
+                    self.assertNotIn(new_eid, provenance.accepted_event_ids(provenance.read_rows(VAULT), acc_heads))
+                    self.assertNotIn(upd_eid, provenance.accepted_event_ids(provenance.read_rows(VAULT), acc_heads))
                     approval_acts.revert(
                         VAULT, "00_Scope/W1", approvals.approved_hash(VAULT, "00_Scope/W1"),
                         region_tree.working_tree_hash(VAULT, "00_Scope/W1"), "cross-device revert")
@@ -949,6 +951,176 @@ def _child():
                 finally:
                     if approvals.is_protected(VAULT, "00_Scope/W1"):
                         approval_acts.unprotect(VAULT, "00_Scope/W1", "cleanup")
+
+            def test_provenance_concurrent_two_device_approve_merge_revert(self):
+                """두 기기가 같은 승인본 P에서 독립 변경 후 A가 Q를 승인하고, 병합 뒤 B의 미승인 증류를 반려하는 회귀시험."""
+                import json
+                import mcp_server as m
+                from osk import approval_acts, approvals, distillation_store as ds, provenance, region_tree
+                src_a = write.create_node(VAULT, "ConcSrcA", "sa", "source A", "fable-5", space="00_Scope/W1")
+                src_b = write.create_node(VAULT, "ConcSrcB", "sb", "source B", "fable-5", space="00_Scope/W1")
+                node_a = write.create_node(VAULT, "ConcNodeA", "na", "base body A", "fable-5", space="00_Scope/W1")
+                node_b = write.create_node(VAULT, "ConcNodeB", "nb", "base body B", "fable-5", space="00_Scope/W1")
+                p_rec = approval_acts.protect(VAULT, "00_Scope/W1", "shared base P")
+                try:
+                    # 공통 기준 P의 provenance.jsonl 및 NodeB 스냅샷 저장
+                    prov_at_p = VAULT.provenance.read_bytes() if VAULT.provenance.exists() else b""
+                    node_b_path = VAULT.root / node_b["path"]
+                    node_b_at_p = node_b_path.read_bytes()
+                    # 기기 B (P 기준, A의 승인을 모름): NodeB에 미승인 증류 추가
+                    b_out = D.update_node(
+                        VAULT, {"key": "conc-device-b", "sources": [src_b["id"]], "hub": "W1"},
+                        name=node_b["id"], body="base body B\n\ndevice B unapproved distill",
+                        expect_hash=core.sha256_bytes(node_b_at_p))
+                    self.assertEqual(b_out["distillation"]["status"], "complete")
+                    b_eid = D._load(VAULT, "conc-device-b")["provenance_event_id"]
+                    b_prov_row = next(r for r in provenance.read_rows(VAULT) if r.get("event_id") == b_eid)
+                    self.assertEqual((b_prov_row.get("region_heads") or {}).get("00_Scope/W1"), p_rec["rid"])
+                    node_b_after_b = node_b_path.read_bytes()
+                    # 기기 A 상태로 복구(B의 변경과 로컬 저널을 아직 받지 않은 상태)
+                    D._job_path(VAULT, "conc-device-b").unlink(missing_ok=True)
+                    VAULT.provenance.write_bytes(prov_at_p)
+                    node_b_path.write_bytes(node_b_at_p)
+                    # 기기 A (P 기준): NodeA에 증류 후 승인본 Q 확정
+                    node_a_path = VAULT.root / node_a["path"]
+                    a_out = D.update_node(
+                        VAULT, {"key": "conc-device-a", "sources": [src_a["id"]], "hub": "W1"},
+                        name=node_a["id"], body="base body A\n\ndevice A approved distill",
+                        expect_hash=core.sha256_file(node_a_path))
+                    self.assertEqual(a_out["distillation"]["status"], "complete")
+                    a_eid = D._load(VAULT, "conc-device-a")["provenance_event_id"]
+                    a_prov_row = next(r for r in provenance.read_rows(VAULT) if r.get("event_id") == a_eid)
+                    q_rec = approval_acts.approve(
+                        VAULT, "00_Scope/W1", approvals.approved_hash(VAULT, "00_Scope/W1"),
+                        region_tree.working_tree_hash(VAULT, "00_Scope/W1"), "device A approves Q")
+                    self.assertIn(a_prov_row["rid"], q_rec.get("provenance_seen") or ())
+                    self.assertNotIn(b_prov_row["rid"], q_rec.get("provenance_seen") or ())
+                    # Git 병합(merge=union + B의 작업본 반영, 로컬 저널 없음)
+                    with open(VAULT.provenance, "a", encoding="utf-8") as f:
+                        f.write(json.dumps(b_prov_row, ensure_ascii=False) + "\n")
+                    node_b_path.write_bytes(node_b_after_b)
+                    for jpath, _job in list(ds.iter_jobs(VAULT)):
+                        jpath.unlink(missing_ok=True)
+                    # 병합 후 B의 미승인 증류를 승인본 Q로 반려
+                    approval_acts.revert(
+                        VAULT, "00_Scope/W1", approvals.approved_hash(VAULT, "00_Scope/W1"),
+                        region_tree.working_tree_hash(VAULT, "00_Scope/W1"), "revert B after Q")
+                    by_node = provenance.index_events(provenance.read_rows(VAULT))
+                    self.assertEqual({e["event_id"]: e["status"] for e in by_node[node_b["id"]]}[b_eid], "revoked")
+                    self.assertEqual({e["event_id"]: e["status"] for e in by_node[node_a["id"]]}[a_eid], "active")
+                    cited_b = m.read_cited(node=node_b["id"])
+                    self.assertTrue(cited_b["ok"], cited_b)
+                    self.assertEqual([s for s in cited_b["sources"] if s["status"] == "active"], [])
+                    self.assertEqual({s["ref"] for s in cited_b["sources"] if s["status"] == "revoked"}, {src_b["id"]})
+                    cited_a = m.read_cited(node=node_a["id"])
+                    self.assertTrue(cited_a["ok"], cited_a)
+                    self.assertIn(src_a["id"], {s["ref"] for s in cited_a["sources"] if s["status"] == "active"})
+                    self.assertEqual(node_b_path.read_bytes(), node_b_at_p)
+                finally:
+                    if approvals.is_protected(VAULT, "00_Scope/W1"):
+                        approval_acts.unprotect(VAULT, "00_Scope/W1", "cleanup")
+
+            def test_growth_review_and_verify_receipt_block_revoked_and_conflicted_provenance(self):
+                """성장 기록부와 verify_receipt가 취소·충돌 출처를 재활성화·우회하지 않고 구형 호환은 유지하는지 검증."""
+                import mcp_server as m
+                from osk import approval_acts, approvals, growth_ledger, provenance, region_tree
+                dom_space = f"{VAULT.domain}/Dom491"
+                dom_dir = VAULT.root / dom_space
+                dom_dir.mkdir(parents=True, exist_ok=True)
+                write.create_node(VAULT, "Dom491", "domain hub", "Dom491 hub", "fable-5", space=dom_space)
+                dom_node = write.create_node(VAULT, "DomNode491", "dom", "initial domain claim",
+                                             "fable-5", space=dom_space)
+                src_rev = write.create_node(VAULT, "DomSrcRev491", "sr", "revoked domain source",
+                                            "fable-5", space="00_Scope/W1")
+                src_conf = write.create_node(VAULT, "DomSrcConf491", "sc", "conflict domain source",
+                                             "fable-5", space="00_Scope/W1")
+                src_leg = write.create_node(VAULT, "DomSrcLeg491", "sl", "legacy growth source",
+                                            "fable-5", space="00_Scope/W1")
+                approval_acts.protect(VAULT, dom_space, "protect domain")
+                orig_growth = growth_ledger.ledger_path(VAULT).read_bytes() if growth_ledger.ledger_path(VAULT).exists() else None
+                try:
+                    # 1) 보호된 Domain 기존 노드에 증류 추가 → 영수증이 provenance 결속 필드를 보존해야 한다
+                    dom_path = VAULT.root / dom_node["path"]
+                    upd = D.update_node(
+                        VAULT, {"key": "dom-491-rev", "sources": [src_rev["id"]], "hub": "Dom491"},
+                        name=dom_node["id"], body="initial domain claim\n\nadded domain distillation",
+                        expect_hash=core.sha256_file(dom_path))
+                    self.assertEqual(upd["distillation"]["status"], "complete")
+                    receipt_rev = D.status(VAULT, "dom-491-rev")
+                    self.assertTrue(receipt_rev.get("provenance_event_id"))
+                    self.assertTrue(receipt_rev.get("provenance_sources"))
+                    self.assertIn(dom_space, receipt_rev.get("provenance_region_heads") or {})
+                    self.assertEqual(D.verify_receipt(VAULT, receipt_rev)["status"], "complete")
+                    # 성장 기록부에 preserved 리뷰 저장 + 구형(pre-#491) preserved 리뷰 1건 추가
+                    core.ledger_append(growth_ledger.ledger_path(VAULT), {
+                        "kind": "review", "key": "growth-rev-491", "manifest": "m1",
+                        "outcome": "preserved", "target": "DomNode491", "reason": "preserved before revert",
+                        "distillation": receipt_rev,
+                    })
+                    core.ledger_append(growth_ledger.ledger_path(VAULT), {
+                        "kind": "review", "key": "growth-leg-491", "manifest": "m0",
+                        "outcome": "preserved", "target": "DomNode491", "reason": "legacy pre-491 review",
+                        "distillation": {
+                            "key": "legacy-pre-491-only",
+                            "target": {"id": dom_node["id"], "name": "DomNode491", "path": dom_node["path"]},
+                            "sources": [{"ref": src_leg["id"], "hash": src_leg["new_hash"]}],
+                        },
+                    })
+                    # 반려 수행: 원장 이벤트는 revoked가 되고, 성장 기록부 경유로 active 재노출되면 안 된다
+                    approval_acts.revert(
+                        VAULT, dom_space, approvals.approved_hash(VAULT, dom_space),
+                        region_tree.working_tree_hash(VAULT, dom_space), "revert domain distill")
+                    cited = m.read_cited(node=dom_node["id"])
+                    self.assertTrue(cited["ok"], cited)
+                    active_refs = {s["ref"] for s in cited["sources"] if s["status"] == "active"}
+                    revoked_refs = {s["ref"] for s in cited["sources"] if s["status"] == "revoked"}
+                    self.assertNotIn(src_rev["id"], active_refs)
+                    self.assertIn(src_rev["id"], revoked_refs)
+                    # 구형 pre-#491 성장 기록부 호환은 그대로 유지된다
+                    self.assertIn(src_leg["id"], active_refs)
+                    # 2) 파일이 그대로라도 원장이 revoked·conflict이면 verify_receipt가 실패해야 하며,
+                    #    신규 영수증에서 provenance_event_id를 떼어 구형 경로로 우회할 수 없어야 한다
+                    upd_c = D.update_node(
+                        VAULT, {"key": "dom-491-conf", "sources": [src_conf["id"]], "hub": "Dom491"},
+                        name=dom_node["id"], body="initial domain claim\n\nconflict verify body",
+                        expect_hash=core.sha256_file(dom_path))
+                    self.assertEqual(upd_c["distillation"]["status"], "complete")
+                    receipt_conf = D.status(VAULT, "dom-491-conf")
+                    conf_eid = receipt_conf["provenance_event_id"]
+                    core.ledger_append(growth_ledger.ledger_path(VAULT), {
+                        "kind": "review", "key": "growth-conf-491", "manifest": "m2",
+                        "outcome": "preserved", "target": "DomNode491", "reason": "before conflict",
+                        "distillation": receipt_conf,
+                    })
+                    orig_prov = VAULT.provenance.read_bytes()
+                    try:
+                        # 원장 event_id 충돌 주입(파일 본문·허브는 그대로 유지)
+                        core.ledger_append(VAULT.provenance, {
+                            "version": 1, "event_id": conf_eid, "kind": "distilled",
+                            "node_id": dom_node["id"],
+                            "sources": [{"ref": "tampered-src", "hash": "sha256:00"}],
+                        })
+                        self.assertEqual(D.verify_receipt(VAULT, receipt_conf)["status"], "pending")
+                        stripped = {k: v for k, v in receipt_conf.items()
+                                    if k not in ("provenance_event_id", "provenance_sources", "provenance_region_heads")}
+                        self.assertEqual(D.verify_receipt(VAULT, stripped)["status"], "pending")
+                        cited_c = m.read_cited(node=dom_node["id"])
+                        self.assertTrue(cited_c["ok"], cited_c)
+                        self.assertIn(conf_eid, [c["event_id"] for c in cited_c.get("conflicts") or ()])
+                        self.assertNotIn(src_conf["id"], {s["ref"] for s in cited_c["sources"] if s["status"] == "active"})
+                    finally:
+                        VAULT.provenance.write_bytes(orig_prov)
+                    # 정리용 반려 후 보호 해제
+                    approval_acts.revert(
+                        VAULT, dom_space, approvals.approved_hash(VAULT, dom_space),
+                        region_tree.working_tree_hash(VAULT, dom_space), "cleanup dom")
+                finally:
+                    if orig_growth is None:
+                        growth_ledger.ledger_path(VAULT).unlink(missing_ok=True)
+                    else:
+                        growth_ledger.ledger_path(VAULT).write_bytes(orig_growth)
+                    if approvals.is_protected(VAULT, dom_space):
+                        approval_acts.unprotect(VAULT, dom_space, "cleanup")
 
             def test_legacy_receipt_classifier_conservative_dry_run(self):
                 from osk import distillation_store as ds, raw

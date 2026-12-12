@@ -9,15 +9,15 @@
 - 분산 멱등성: `merge=union` 뒤 같은 `event_id`의 동일 페이로드는 논리 중복 제거하고,
   같은 `event_id`에 다른 페이로드가 충돌하면 무결성 위반으로 거부·보고한다.
 - 보호영역 반려(`revert`): 물리적 행 삭제 대신 append-only 취소 이벤트(`kind="revoked"`)를
-  남겨 `merge=union`으로 되살아나는 일을 막는다. 취소 대상은 로컬 저널이 아닌 Git 추적
-  `region_heads`와 반려 경계(`approvals.unapproved_epoch_rids`)로 결정한다.
+  남겨 `merge=union`으로 되살아나는 일을 막는다. 취소 대상은 로컬 저널이 아닌 `protect`·`approve`의
+  `provenance_seen` 인과 경계와 반려 대상 영역 귀속(`region_heads`·반려 전 영역 노드)으로 결정한다.
 """
 from __future__ import annotations
 
 import hashlib
 from pathlib import Path
 
-from .core import ledger_append, ledger_read
+from .core import effective_parents, heads, ledger_append, ledger_read
 from .errors import WriteError
 from .vault import Vault
 
@@ -305,20 +305,46 @@ def record_revoked(vault: Vault, event_id: str, node_id: str, reason: str = "rev
     return True
 
 
-def revoke_for_revert(vault: Vault, region: str, epoch_rids: set[str],
-                      surviving_outside_ids: set[str]) -> int:
-    """보호영역 반려(`region`, 직전 미승인 세대 `epoch_rids`)로 효력이 사라진 활성 이벤트를 취소한다."""
-    if not epoch_rids:
-        return 0
-    by_node, _conflicts = inspect_events(read_rows(vault))
+def boundary(vault: Vault) -> list[str]:
+    """지금 이 순간 출처 원장의 head rid들 — 보호영역 `protect`·`approve`의 `provenance_seen`에 박제한다."""
+    return heads(read_rows(vault))
+
+
+def accepted_event_ids(rows: list[dict], seen_heads: set[str]) -> set[str]:
+    """`seen_heads`의 인과 조상 폐포에 포함된 논리 `event_id` 집합."""
+    if not seen_heads:
+        return set()
+    par = effective_parents(rows)
+    accepted_rids: set[str] = set()
+    stack = list(seen_heads)
+    while stack:
+        rid = stack.pop()
+        if rid in accepted_rids:
+            continue
+        accepted_rids.add(rid)
+        stack.extend(par.get(rid, ()))
+    return {r["event_id"] for r in rows
+            if r.get("rid") in accepted_rids and isinstance(r.get("event_id"), str)}
+
+
+def revoke_for_revert(vault: Vault, region: str, accepted_prov_heads: set[str],
+                      surviving_outside_ids: set[str],
+                      pre_region_ids: set[str] | frozenset[str] = frozenset()) -> int:
+    """보호영역 반려(`region`)로 효력이 사라진 미승인 활성 이벤트를 취소한다(#491).
+
+    현행 승인본의 `provenance_seen` 조상 폐포에 포함된 이벤트는 이미 승인됐으므로 보존하고,
+    승인되지 않았으며 반려 후 영역 밖에서 생존하지 않은 영역 귀속 이벤트만 취소한다."""
+    rows = read_rows(vault)
+    accepted = accepted_event_ids(rows, accepted_prov_heads)
+    by_node, _conflicts = inspect_events(rows)
     revoked = 0
     for nid, events in by_node.items():
         if nid in surviving_outside_ids:
             continue
         for ev in events:
-            if ev["status"] != "active":
+            if ev["status"] != "active" or ev["event_id"] in accepted:
                 continue
-            if (ev.get("region_heads") or {}).get(region) in epoch_rids:
+            if region in (ev.get("region_heads") or {}) or nid in pre_region_ids:
                 if record_revoked(vault, ev["event_id"], nid, reason="revert"):
                     revoked += 1
     return revoked

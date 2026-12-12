@@ -118,12 +118,15 @@ def _collect_observations(vault: Vault, body: str, records: raw.Records,
 
 def _collect_ledger_provenance(vault: Vault, node_id: str, records: raw.Records,
                                table: dict[tuple, dict], order: list[tuple]
-                               ) -> tuple[list[dict], set[str]]:
+                               ) -> tuple[list[dict], set[str], set[str]]:
     by_node, conflicts_by_node = provenance.inspect_events(provenance.read_rows(vault))
     events = by_node.get(node_id, ())
+    active: set[str] = set()
     excluded: set[str] = set()
     for ev in events:
-        if ev["status"] == "revoked":
+        if ev["status"] == "active":
+            active.add(ev["event_id"])
+        else:
             excluded.add(ev["event_id"])
         for src in ev["sources"]:
             ref = src["ref"]
@@ -132,7 +135,21 @@ def _collect_ledger_provenance(vault: Vault, node_id: str, records: raw.Records,
                        covered_by=ev.get("covered_by"))
     conflicts = conflicts_by_node.get(node_id, [])
     excluded.update(c["event_id"] for c in conflicts)
-    return conflicts, excluded
+    return conflicts, active, excluded
+
+
+def _is_valid_aux_receipt(record: dict, node_id: str,
+                          active_eids: set[str] | frozenset[str],
+                          excluded_eids: set[str] | frozenset[str]) -> bool:
+    """보조 출처 영수증(성장 기록부·로컬 저널)이 원장의 취소·충돌·부재 이벤트를 우회 재활성화하지 않는가."""
+    eid = record.get("provenance_event_id")
+    if isinstance(eid, str) and eid:
+        return eid in active_eids and eid not in excluded_eids
+    key = record.get("key")
+    if isinstance(key, str) and key:
+        if provenance.event_id_for("distilled", key, node_id) in excluded_eids:
+            return False
+    return True
 
 
 def _add_aux_sources(vault: Vault, sources, records: raw.Records, origin: str,
@@ -145,7 +162,9 @@ def _add_aux_sources(vault: Vault, sources, records: raw.Records, origin: str,
 
 
 def _collect_growth_sources(vault: Vault, node_id: str, records: raw.Records,
-                            table: dict[tuple, dict], order: list[tuple]) -> list[str]:
+                            table: dict[tuple, dict], order: list[tuple],
+                            active_eids: set[str] | frozenset[str] = frozenset(),
+                            excluded_eids: set[str] | frozenset[str] = frozenset()) -> list[str]:
     try:
         grows = growth_ledger.ledger_records(vault)
     except (OSError, LedgerDamage):
@@ -154,29 +173,36 @@ def _collect_growth_sources(vault: Vault, node_id: str, records: raw.Records,
         if row.get("kind") != "review" or row.get("outcome") != "preserved":
             continue
         dist = row.get("distillation") or {}
-        if (dist.get("target") or {}).get("id") == node_id:
-            _add_aux_sources(vault, dist.get("sources"), records, "growth_ledger", table, order)
+        if (dist.get("target") or {}).get("id") != node_id:
+            continue
+        if not _is_valid_aux_receipt(dist, node_id, active_eids, excluded_eids):
+            continue
+        _add_aux_sources(vault, dist.get("provenance_sources") or dist.get("sources"),
+                         records, "growth_ledger", table, order)
     return []
 
 
 def _collect_local_journals(vault: Vault, node_id: str, records: raw.Records,
                             table: dict[tuple, dict], order: list[tuple],
+                            active_eids: set[str] | frozenset[str] = frozenset(),
                             excluded_eids: set[str] | frozenset[str] = frozenset()) -> None:
     for _path, job in distillation_store.iter_jobs(vault):
-        eid = job.get("provenance_event_id")
-        if isinstance(eid, str) and eid in excluded_eids:
-            continue
         target = job.get("target")
-        if (isinstance(target, dict) and target.get("id") == node_id
-                and distillation_store.target_matches_disk(vault, target)):
-            _add_aux_sources(vault, job.get("sources"), records, "local_journal", table, order)
+        if not (isinstance(target, dict) and target.get("id") == node_id):
+            continue
+        if not _is_valid_aux_receipt(job, node_id, active_eids, excluded_eids):
+            continue
+        if distillation_store.target_matches_disk(vault, target):
+            _add_aux_sources(vault, job.get("provenance_sources") or job.get("sources"),
+                             records, "local_journal", table, order)
 
 
 def _collect_auxiliary(vault: Vault, node_id: str, records: raw.Records,
                        table: dict[tuple, dict], order: list[tuple],
+                       active_eids: set[str] | frozenset[str] = frozenset(),
                        excluded_eids: set[str] | frozenset[str] = frozenset()) -> list[str]:
-    aux_warnings = _collect_growth_sources(vault, node_id, records, table, order)
-    _collect_local_journals(vault, node_id, records, table, order, excluded_eids)
+    aux_warnings = _collect_growth_sources(vault, node_id, records, table, order, active_eids, excluded_eids)
+    _collect_local_journals(vault, node_id, records, table, order, active_eids, excluded_eids)
     return aux_warnings
 
 
@@ -231,8 +257,8 @@ def node_sources(vault: Vault, node: str, max_chars: int = 6000,
     order: list[tuple] = []
     rhashes: dict[Path, dict[int, str]] = {}
     _collect_observations(vault, n.body, records, rhashes, table, order)
-    conflicts, excluded_eids = _collect_ledger_provenance(vault, n.id, records, table, order)
-    aux_warnings = _collect_auxiliary(vault, n.id, records, table, order, excluded_eids)
+    conflicts, active_eids, excluded_eids = _collect_ledger_provenance(vault, n.id, records, table, order)
+    aux_warnings = _collect_auxiliary(vault, n.id, records, table, order, active_eids, excluded_eids)
     entries = [table[k] for k in order]
     base: dict = {"ok": True, "node_id": n.id, "name": p.stem, "path": core.posix_rel(p, vault.root)}
     warnings = list(aux_warnings)
