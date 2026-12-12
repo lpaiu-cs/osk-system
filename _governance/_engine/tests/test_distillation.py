@@ -2163,6 +2163,83 @@ def _child():
                         approval_acts.unprotect(VAULT, "00_Scope/W1", "cleanup")
 
 
+            def test_revert_interruption_does_not_reapprove_rejected_provenance(self):
+                from osk import (approval_acts as acts, approvals, conversation_capture, conversation_cite,
+                                 conversation_review, provenance, provenance_query, region_tree)
+                reg = "00_Scope/W1"
+
+                def work():
+                    return region_tree.working_tree_hash(VAULT, reg)
+
+                for phase in ("before_marker", "before_record", "after_record", "partial"):
+                    sid = "revert-" + phase
+                    transcript = self._make_claude_transcript(sid, 1)
+                    st = conversation_capture.capture(VAULT, "claude", sid, str(transcript), "test/revert")
+                    src = conversation_cite.cite(VAULT, "claude/" + sid, turn=sid + "-u-1",
+                                                 note="one", space=reg)["round_ref"]
+                    target = write.create_node(VAULT, sid, "test", "Approved text.", "fable-5", space=reg)
+                    nid, path = target["id"], VAULT.root / target["path"]
+                    base = acts.protect(VAULT, reg)["accepted"]
+                    D.update_node(VAULT, {"key": sid, "sources": [src], "hub": "W1"}, name=nid,
+                                  body="This unapproved decision will be rejected.", expect_hash=core.sha256_file(path))
+                    receipt = D.status(VAULT, sid)
+                    eid = receipt["provenance_event_id"]
+                    ack = conversation_review.acknowledge(
+                        VAULT, "claude", sid, st["through"], "preserved", "test", [{"key": sid}])
+                    self.assertFalse(ack["pending"])
+                    self.assertIsNone(D.structure(VAULT, receipt))
+                    if phase == "before_marker":
+                        # 예약만 남고 본문 복원에 들어가지 못했다면 출처는 여전히 유효하다.
+                        with mock.patch.object(acts, "_apply_tree", side_effect=Crash), self.assertRaises(Crash):
+                            acts.revert(VAULT, reg, base, work())
+                        self.assertNotEqual(work(), base)
+                        self.assertIsNone(D.structure(Vault.open(), receipt))
+                    if phase == "partial":
+                        D.record_covered(VAULT, {"key": sid + "-covered", "sources": [src],
+                                                "covered_by": "This unapproved decision"}, name=nid)
+                        second = D.status(VAULT, sid + "-covered")["provenance_event_id"]
+                    original = provenance.record_revoked
+                    def interrupt(*args, **kwargs):
+                        if phase == "partial":
+                            original(*args, **kwargs)
+                        raise Crash()
+                    hook = {"before_marker": (acts, "_record_revert"),
+                            "before_record": (acts, "ledger_append")}.get(phase, (provenance, "record_revoked"))
+                    with mock.patch.object(*hook, side_effect=interrupt), self.assertRaises(Crash):
+                        acts.revert(VAULT, reg, base, work())
+                    self.assertEqual(work(), base)
+                    head = approvals.region_record(VAULT, reg)
+                    self.assertEqual(head["kind"], "protect" if phase.startswith("before") else "revert")
+                    journal = acts._revert_journal_path(VAULT, reg)
+                    if phase == "after_record":
+                        journal.unlink()  # 다른 기기에는 동기화된 반려 행만 있다.
+                    reopened = Vault.open()
+                    disk_before = reopened.provenance.read_bytes()
+                    self.assertIn("revoked", D.structure(reopened, receipt) or "", phase)
+                    self.assertEqual({s["status"] for s in provenance_query.node_sources(reopened, nid)["sources"]},
+                                     {"revoked"})
+                    rs = conversation_review.review_status(reopened, "claude", sid, st["through"])
+                    self.assertTrue(rs.get("structure"), rs)
+                    self.assertEqual(reopened.provenance.read_bytes(), disk_before)
+                    followup = sid + "-later"
+                    D.update_node(reopened, {"key": followup, "sources": [src], "hub": "W1"}, name=nid,
+                                  body="A separate later edit.", expect_hash=core.sha256_file(path))
+                    later = D.status(reopened, followup)["provenance_event_id"]
+                    if phase == "after_record":
+                        with mock.patch.object(provenance, "record_revoked", side_effect=OSError("disk full")), \
+                                self.assertRaises(OSError):
+                            acts.approve(reopened, reg, base, work())
+                        self.assertEqual(approvals.region_record(reopened, reg), head)
+                    accepted = acts.approve(reopened, reg, base, work())["accepted"]
+                    self.assertFalse(journal.exists())
+                    write.update_node(reopened, nid, body="Another change.", expect_hash=core.sha256_file(path))
+                    acts.revert(reopened, reg, accepted, work())
+                    disk = core.ledger_read(reopened.provenance)
+                    for rejected in ([eid, second] if phase == "partial" else [eid]):
+                        self.assertEqual(sum(r.get("revokes") == rejected for r in disk), 1)
+                    self.assertEqual(provenance.event_index(disk)["by_eid"][later]["status"], "active")
+                    acts.unprotect(reopened, reg)
+
             def test_step2a_covered_conversation_review_discover_ack_and_reopen(self):
                 from osk import conversation_capture, conversation_cite, conversation_review
                 sid = "s2a-b4-review-conv"

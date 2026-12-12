@@ -4,11 +4,11 @@
 비대화형으로 기록한다. 이 모듈의 함수는 MCP 표면에 노출하지 않는다(§6-2 2항) — 표면 검사가 네 이름
 (`protect`·`approve`·`revert`·`unprotect`)의 호출을 막는다."""
 from __future__ import annotations
-import contextlib, hashlib, json, os, re, unicodedata, uuid
+import contextlib, json, os, re, unicodedata, uuid
 from pathlib import Path
 from .core import (posix_rel, atomic_write, fsync_dir, mkdirs_durable, resolve_in_root, ledger_append,
-                   causal_maxima, mutation_lock, rid_key, canon_rel, local_lock_path, sha256_bytes)
-from . import (approvals, contract, distillation_store, graph, nodefile, prose, provenance, raw, rechecks,
+                   causal_maxima, mutation_lock, rid_key, canon_rel, sha256_bytes)
+from . import (approvals, contract, distillation_store, graph, nodefile, placement, prose, provenance, raw, rechecks,
                region_tree, signatures)
 from .vault import Vault
 
@@ -501,6 +501,7 @@ def revert(vault: Vault, region: str, base: str, expect_work: str, reason: str =
 
         unmoves = _plan_revert_unmoves(vault, d, reg, base, table, recs)  # 이동 복원 계획(무변)
         staged = _stage_tree(vault, d, table, unmoves)     # 준비 — 아직 아무것도 건드리지 않았다
+        targets = _revert_targets(vault, d, reg, recs, unmoves, staged)
         # 준비를 마치고 **첫 쓰기 직전에** 두 전제를 다시 본다. 복원은 파괴적이므로
         # 전제는 기록의 정직성만이 아니라 파일을 건드리기 전에 유효해야 한다 —
         # 사후 검사는 기록만 막을 뿐 파괴는 이미 끝난 뒤다.
@@ -515,7 +516,7 @@ def revert(vault: Vault, region: str, base: str, expect_work: str, reason: str =
         # 삭제 순회가 보기 전에 원위치로 나가고, 밖으로 간 노드는 승인본 내용
         # 쓰기가 덮기 전에 제자리로 돌아온다(순서가 뒤면 밖의 내용이 승인본을
         # 덮거나 이동 노드가 삭제된다).
-        revert_ctx, pre_region_ids = _apply_revert_files(vault, d, table, unmoves, staged, reg, base)
+        revert_ctx = _apply_revert_files(vault, d, table, unmoves, staged, reg, base, recs, targets)
         # 복원 완료 최종 확인 — 작업본 tree가 실제로 승인본과 일치할 때만 기록한다.
         # 삭제·쓰기가 부분 실패해 작업본이 여전히 pending인데도 '복원을 마친 뒤에만
         # 기록한다'(Mechanism §3 6항)는 계약이 지켜진 것처럼 감사 대장에 남지 않게
@@ -534,15 +535,23 @@ def revert(vault: Vault, region: str, base: str, expect_work: str, reason: str =
         if now != record_base:
             raise ValueError(
                 "복원이 승인본과 일치하지 않는다 — revert를 기록하지 않았다(fail-closed)")
-        row = ledger_append(approvals.ledger_path(vault), {
-            "kind": "revert", "region": reg, "base": record_base,
-            "discarded": discarded, "moves_seen": approvals.moves_boundary(vault),
-            "reason": reason},
-            expect=lambda recs2: (            # 복원 중 유입된 승인을 덮지 않는다
-                None if approvals.approved_hash(vault, reg, recs2) == base else
-                f"승인본이 그 사이 바뀌었다(다른 기기 기록 유입) — 다시 보라: {reg}"))
-        _post_revert_renames(vault, d, reg, revert_ctx, recs, pre_region_ids)
+        row = _record_revert(vault, reg, base, record_base, discarded, reason, revert_ctx)
+        _post_revert_renames(vault, reg, revert_ctx)
         return row
+
+
+def _record_revert(vault: Vault, reg: str, base: str, record_base: str, discarded: str,
+                   reason: str, ctx: dict | None) -> dict:
+    row = {"kind": "revert", "region": reg, "base": record_base,
+           "discarded": discarded, "moves_seen": approvals.moves_boundary(vault), "reason": reason}
+    if ctx and ctx.get("provenance_revocations"):
+        # 작업본이 다시 바뀌어도 복원 완료와 취소 대상을 잃지 않는다. 기기 간에는 반려 행이 맡는다.
+        ctx["restored"] = True
+        _save_revert_journal(vault, reg, ctx)
+        row["provenance_revocations"] = ctx["provenance_revocations"]
+    return ledger_append(approvals.ledger_path(vault), row, expect=lambda recs: (
+        None if approvals.approved_hash(vault, reg, recs) == base else
+        f"승인본이 그 사이 바뀌었다(다른 기기 기록 유입) — 다시 보라: {reg}"))
 
 
 def unprotect(vault: Vault, region: str, reason: str = "") -> dict:
@@ -562,6 +571,7 @@ def unprotect(vault: Vault, region: str, reason: str = "") -> dict:
         if st == "pending":
             raise ValueError(
                 "미처리 변경집합이 있다 — 해제 전에 승인 또는 반려로 처분하라 (시행령 §6 5항)")
+        provenance.finish_reverts(vault)
         base = approvals.approved_hash(vault, reg, recs)
         return ledger_append(approvals.ledger_path(vault), {
             "kind": "unprotect", "region": reg,
@@ -779,9 +789,7 @@ def _plan_outside_reverts(vault: Vault, region_dir: Path,
 
 
 def _revert_journal_path(vault: Vault, reg: str) -> Path:
-    root = os.path.normcase(os.path.realpath(vault.root))
-    key = hashlib.sha256(f"{root}\0{reg}".encode()).hexdigest()[:16]
-    return local_lock_path(f"osk-revert-{key}.json", vault.root)
+    return provenance.revert_journal_path(vault, reg)
 
 
 def _load_revert_journal(vault: Vault, reg: str, base: str) -> dict | None:
@@ -801,6 +809,7 @@ def _load_revert_journal(vault: Vault, reg: str, base: str) -> dict | None:
 
 
 def _save_revert_journal(vault: Vault, reg: str, data: dict) -> None:
+    data = {k: v for k, v in data.items() if k != "outside_mech"}
     nodefile.write_file(_revert_journal_path(vault, reg),
                         json.dumps(data, ensure_ascii=False, sort_keys=True).encode())
 
@@ -1026,10 +1035,16 @@ def _region_node_ids(vault: Vault, region_dir: Path, unmoves: list[tuple[Path, P
 def _apply_revert_files(vault: Vault, d: Path, table: dict[str, str],
                         unmoves: list[tuple[Path, Path]],
                         staged: list[tuple[Path, bytes]],
-                        reg: str, base: str) -> tuple[dict | None, set[str]]:
-    pre_region_ids = _region_node_ids(vault, d, unmoves)
+                        reg: str, base: str, recs: list[dict], targets: dict[str, str]) -> dict | None:
     ctx, is_fresh = _merge_revert_journal(vault, d, reg, base, unmoves, staged)
-    if ctx is not None:
+    if targets:
+        ctx = ctx or {"version": 1, "region": reg, "base": base}
+        ctx.update(provenance_revocations=targets, prior=approvals.region_record(vault, reg, recs)["rid"],
+                   target_tree=sha256_bytes(region_tree.manifest_blob(sorted(table.items()))), restored=False)
+        _save_revert_journal(vault, reg, ctx)
+    elif ctx:
+        ctx.pop("provenance_revocations", None)
+    if ctx and ctx.get("outside"):
         ctx["outside_mech"] = _apply_outside_journal(vault, d, ctx, reg, rollback_on_fail=is_fresh)
     region_real = Path(os.path.realpath(d))
     leftover_dirs = {now_at.parent for now_at, home in unmoves if str(now_at.parent) != str(home.parent)}
@@ -1043,7 +1058,7 @@ def _apply_revert_files(vault: Vault, d: Path, table: dict[str, str],
         fsync_dir(now_at.parent)
     _apply_tree(vault, d, table, staged)
     _prune_empty_dirs(leftover_dirs, region_real)
-    return ctx, pre_region_ids
+    return ctx
 
 
 def _is_mechanical_revert_body(vault: Vault, root_real: Path,
@@ -1065,15 +1080,16 @@ def _is_mechanical_revert_body(vault: Vault, root_real: Path,
     return rewritten == post_body
 
 
-def _outside_region_node_ids(idx: graph.Index, region_real: Path) -> set[str]:
+def _outside_region_node_ids(idx: graph.Index, region_real: Path, destinations: dict[Path, Path]) -> set[str]:
+    def outside(p):
+        return not Path(os.path.realpath(destinations.get(p, p))).is_relative_to(region_real)
+
     out: set[str] = set()
     for nid, (p, _meta) in idx.by_id.items():
-        rp = Path(os.path.realpath(p))
-        if rp != region_real and not rp.is_relative_to(region_real):
+        if outside(p):
             out.add(nid)
     for nid, paths in idx.dup_ids.items():
-        if any((rp := Path(os.path.realpath(p))) != region_real
-               and not rp.is_relative_to(region_real) for p in paths):
+        if any(outside(p) for p in paths):
             out.add(nid)
     return out
 
@@ -1135,46 +1151,44 @@ def _flush_and_provenance_boundary(vault: Vault, reg: str, accepted: str) -> lis
     return b
 
 
-def _covered_survives_fn(idx: graph.Index, region_real: Path):
-    cache: dict[str, str | None] = {}
+def _covered_survives_fn(vault: Vault, staged: list[tuple[Path, bytes]]):
+    """복원 직후의 본문은 이미 준비한 승인본 바이트다. 중복 ID에는 유일한 근거가 없다."""
+    bodies = {}
+    for path, data in staged:
+        if not placement.is_md(path.name) or not placement.is_node_home(placement.space_of(vault, path)):
+            continue
+        try:
+            node = contract.parse_bytes(path, data)
+        except ValueError:
+            continue
+        bodies[node.id] = node.body if node.id not in bodies else None
 
     def _check(nid: str, covered_by: str) -> bool:
-        if nid not in cache:
-            hit = idx.by_id.get(nid)
-            if hit is None or nid in idx.dup_ids:
-                cache[nid] = None
-            else:
-                rp = Path(os.path.realpath(hit[0]))
-                if rp != region_real and not rp.is_relative_to(region_real):
-                    cache[nid] = None
-                else:
-                    try:
-                        cache[nid] = contract.parse(hit[0]).body
-                    except (OSError, ValueError):
-                        cache[nid] = None
-        body = cache[nid]
+        body = bodies.get(nid)
         return body is not None and prose.validate_covered_by(body, covered_by)[1] is None
 
     return _check
 
 
-def _revoke_reverted_provenance(vault: Vault, region_dir: Path, reg: str,
-                                pre_recs: list[dict], pre_region_ids: set[str]) -> int:
-    """보호영역 반려로 효력이 사라진 미승인 추적 출처 이벤트를 append-only로 취소한다(#491)."""
+def _revert_targets(vault: Vault, region_dir: Path, reg: str, pre_recs: list[dict],
+                    unmoves: list[tuple[Path, Path]], staged: list[tuple[Path, bytes]]) -> dict[str, str]:
+    """이동의 최종 위치와 복원될 본문으로 취소할 이벤트를 첫 쓰기 전에 정한다."""
+    rows = provenance.finish_reverts(vault)
+    if not rows:
+        return {}
     accepted_heads, accepted_rids = approvals.accepted_provenance_state(vault, reg, pre_recs)
     idx = graph.Index(vault)
     region_real = Path(os.path.realpath(region_dir))
-    outside = _outside_region_node_ids(idx, region_real)
-    return provenance.revoke_for_revert(
-        vault, reg, accepted_heads, outside, pre_region_ids,
+    outside = _outside_region_node_ids(idx, region_real, dict(unmoves))
+    return provenance.revert_targets(
+        rows, reg, accepted_heads, outside, _region_node_ids(vault, region_dir, unmoves),
         accepted_region_rids=accepted_rids,
-        covered_survives=_covered_survives_fn(idx, region_real))
+        covered_survives=_covered_survives_fn(vault, staged))
 
 
-def _post_revert_renames(vault: Vault, region_dir: Path, reg: str, revert_ctx: dict | None,
-                         pre_recs: list[dict], pre_region_ids: set[str]) -> None:
+def _post_revert_renames(vault: Vault, reg: str, revert_ctx: dict | None) -> None:
     """보호영역 반려로 되돌려진 개명에 맞춰 재검토 승계와 로컬 증류 영수증을 정합화한다(#442)."""
-    if revert_ctx is not None:
+    if revert_ctx and "renames" in revert_ctx:
         idx = graph.Index(vault)
         root_real = Path(os.path.realpath(vault.root))
         reverted_renames = [(root_real / a, root_real / h) for a, h in revert_ctx.get("renames") or ()]
@@ -1194,8 +1208,8 @@ def _post_revert_renames(vault: Vault, region_dir: Path, reg: str, revert_ctx: d
         if mechanical:
             rechecks.carry_mechanical_edits(vault, idx, mechanical)
         distillation_store.restore_on_revert(vault, mechanical=mechanical)
-        _revoke_reverted_provenance(vault, region_dir, reg, pre_recs, pre_region_ids)
+    else:
+        distillation_store.restore_on_revert(vault)
+    if revert_ctx is not None:
+        provenance.finish_reverts(vault)
         _clear_revert_journal(vault, reg)
-        return
-    distillation_store.restore_on_revert(vault)
-    _revoke_reverted_provenance(vault, region_dir, reg, pre_recs, pre_region_ids)

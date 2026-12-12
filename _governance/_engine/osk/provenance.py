@@ -14,10 +14,14 @@
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import json
+import os
 from pathlib import Path
 
-from .core import effective_parents, heads, ledger_append, ledger_read
+from . import approvals, region_tree
+from .core import effective_parents, heads, ledger_append, ledger_read, local_lock_path
 from .errors import WriteError
 from .vault import Vault
 
@@ -110,8 +114,87 @@ def _row_signature(row: dict) -> tuple | None:
     return ("distilled", nid, norm, heads, acc)
 
 
+def revert_journal_path(vault: Vault, reg: str) -> Path:
+    root = os.path.normcase(os.path.realpath(vault.root))
+    key = hashlib.sha256(f"{root}\0{reg}".encode()).hexdigest()[:16]
+    return local_lock_path(f"osk-revert-{key}.json", vault.root)
+
+
+def _revocation(event_id: str, node_id: str, reason: str = "revert") -> dict:
+    return {"version": 1, "event_id": f"revoke:{event_id}", "kind": "revoked",
+            "node_id": node_id, "revokes": event_id, "reason": reason}
+
+
+def _restored_plans(vault: Vault, recs: list[dict]):
+    """복원 완료 직후 반려 행을 쓰기 전에 끊겨도 복구한다. 준비만 한 계획은 제외한다."""
+    for reg in {r["region"] for r in recs if isinstance(r.get("region"), str)}:
+        path = revert_journal_path(vault, reg)
+        try:
+            plan = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            continue
+        if plan.get("version") != 1 or plan.get("region") != reg or not plan.get("provenance_revocations"):
+            continue
+        if not plan.get("restored"):
+            head = approvals.region_record(vault, reg, recs)
+            if not head or head.get("rid") != plan["prior"]:
+                continue
+            if region_tree.working_tree_hash(vault, reg) != plan["target_tree"]:
+                continue
+        yield path, plan
+
+
+def _pending_revocations(vault: Vault, rows: list[dict]) -> tuple[dict[str, str], list[Path]]:
+    """기기 간에는 반려 행, 기록 전에는 로컬 계획에 확정한 ID만 재생한다."""
+    if not rows:
+        return {}, []
+    recs = approvals.records(vault)
+    targets, done = {}, []
+    for rec in recs:
+        if rec.get("kind") == "revert":
+            ids = rec.get("provenance_revocations", {})
+            if not isinstance(ids, dict):
+                raise ValueError("반려 기록의 provenance_revocations 형식 위반")
+            targets.update(ids)
+    for path, plan in _restored_plans(vault, recs):
+        targets.update(plan["provenance_revocations"])
+        if "renames" not in plan:  # 이동 저널은 역참조·영수증 복원까지 마친 호출자가 지운다.
+            done.append(path)
+    if not targets:
+        return {}, done
+    # 이미 끝난 반려 때문에 모든 출처와 본문 인용을 다시 해석하지 않는다.
+    relevant = [r for r in rows if r.get("kind") == "revoked" or
+                (isinstance(r.get("event_id"), str) and r["event_id"] in targets)]
+    events, _, revoked = _scan_events(relevant)
+    return {eid: ev["node_id"] for eid, ev in events.items()
+            if eid not in revoked and ev["node_id"] == targets[eid]}, done
+
+
 def read_rows(vault: Vault) -> list[dict]:
-    return ledger_read(vault.provenance)
+    """조회는 쓰지 않는다. 미완료 취소도 즉시 반영하고 실제 원장 기록은 변경 잠금 안에서 마친다."""
+    rows = ledger_read(vault.provenance)
+    pending, _ = _pending_revocations(vault, rows)
+    rows.extend(_revocation(eid, nid) for eid, nid in pending.items())
+    return rows
+
+
+def finish_reverts(vault: Vault) -> list[dict]:
+    """호출자가 변경 잠금을 쥔다. 취소 기록 실패는 뒤따르는 승인·반려를 중단시킨다."""
+    rows = ledger_read(vault.provenance)
+    pending, done = _pending_revocations(vault, rows)
+    for eid, nid in pending.items():
+        if not record_revoked(vault, eid, nid):
+            raise ValueError(f"반려한 출처를 취소하지 못했다: {eid}")
+    for path in done:
+        with contextlib.suppress(OSError):
+            path.unlink()
+    return ledger_read(vault.provenance) if pending else rows
+
+
+def finish_before_edit(vault: Vault, path: Path) -> None:
+    """복원 직후 완료 표시 전에 끊긴 반려는 다음 편집으로 tree가 달라지기 전에 확정한다."""
+    if any(revert_journal_path(vault, p.as_posix()).exists() for p in path.relative_to(vault.root).parents):
+        finish_reverts(vault)
 
 
 def schema_errors(rows: list[dict]) -> list[str]:
@@ -366,21 +449,18 @@ def record_covered(vault: Vault, key: str, node_id: str, sources: list[dict], co
 
 def record_revoked(vault: Vault, event_id: str, node_id: str, reason: str = "revert") -> bool:
     """보호영역 반려로 효력이 사라진 출처 이벤트를 append-only로 취소한다(멱등)."""
-    rows = read_rows(vault)
+    rows = ledger_read(vault.provenance)
     if any(r.get("kind") == "revoked" and r.get("revokes") == event_id for r in rows):
         return False
     if not any(r.get("event_id") == event_id for r in rows):
         return False
-    ledger_append(vault.provenance, {
-        "version": 1, "event_id": f"revoke:{event_id}", "kind": "revoked",
-        "node_id": node_id, "revokes": event_id, "reason": reason,
-    })
+    ledger_append(vault.provenance, _revocation(event_id, node_id, reason))
     return True
 
 
 def boundary(vault: Vault) -> list[str]:
-    """지금 이 순간 출처 원장의 head rid들 — 보호영역 `protect`·`approve`의 `provenance_seen`에 박제한다."""
-    return heads(read_rows(vault))
+    """변경 잠금 안에서 미완료 취소를 마친 뒤 protect·approve의 provenance_seen을 정한다."""
+    return heads(finish_reverts(vault))
 
 
 def accepted_event_ids(rows: list[dict], seen_heads: set[str]) -> set[str]:
@@ -413,29 +493,27 @@ def _should_revoke_on_revert(ev: dict, nid: str, region: str, accepted: set[str]
     return (ev.get("accepted_regions") or {}).get(region) not in accepted_region_rids
 
 
-def revoke_for_revert(vault: Vault, region: str, accepted_prov_heads: set[str],
-                      surviving_outside_ids: set[str],
-                      pre_region_ids: set[str] | frozenset[str] = frozenset(),
-                      accepted_region_rids: set[str] | frozenset[str] = frozenset(),
-                      covered_survives=None) -> int:
-    """보호영역 반려(`region`)로 효력이 사라진 미승인 활성 이벤트를 취소한다(#491).
+def revert_targets(rows: list[dict], region: str, accepted_prov_heads: set[str],
+                   surviving_outside_ids: set[str],
+                   pre_region_ids: set[str] | frozenset[str] = frozenset(),
+                   accepted_region_rids: set[str] | frozenset[str] = frozenset(),
+                   covered_survives=None) -> dict[str, str]:
+    """보호영역 반려(`region`)로 효력이 사라질 미승인 활성 이벤트를 고른다.
 
     - `distilled`: `provenance_seen` 조상 폐포 또는 승인 계보의 `accepted_regions`에 들면 보존, 아니면 취소.
     - `covered`: `provenance_seen`에 이미 들었거나, 반려 후 복원된 승인본에서 `covered_by`가 유일 일치로
       살아 있으면 보존하고, 노드 삭제·미승인 문장 소멸·중복 모호화(`hits != 1`) 시 취소한다."""
-    rows = read_rows(vault)
     accepted = accepted_event_ids(rows, accepted_prov_heads)
     by_node, _conflicts = inspect_events(rows)
-    revoked = 0
+    targets = {}
     for nid, events in by_node.items():
         if nid in surviving_outside_ids:
             continue
         for ev in events:
             if _should_revoke_on_revert(ev, nid, region, accepted, accepted_region_rids,
                                         pre_region_ids, covered_survives):
-                if record_revoked(vault, ev["event_id"], nid, reason="revert"):
-                    revoked += 1
-    return revoked
+                targets[ev["event_id"]] = nid
+    return targets
 
 
 def active_raw_refs_by_node(vault: Vault) -> dict[str, list[str]]:

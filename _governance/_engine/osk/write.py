@@ -37,7 +37,7 @@ from pathlib import Path
 from .core import (ID_RE, TargetChangedError, ledger_append, ledger_read, mutation_lock, new_node_id, now_kst,
                    posix_rel, resolve_in_root, sha256_bytes, sha256_file)
 from . import (approvals, cluster_gate, contract, evictions, evidence, graph, node_checks, nodefile, prose, raw, rechecks,
-               workspaces, placement)
+               workspaces, placement, provenance)
 from .contract import as_list, stored_edges
 from .errors import WriteError
 from .naming import name_collision, portable_name_key, title_errors
@@ -346,6 +346,7 @@ def _collect_create_validation(
 
 def _create_node_bytes(vault: Vault, path: Path, data: bytes) -> None:
     """생성 전용 쓰기 — 기존 파일을 덮지 않고, 사라지거나 빈 디렉터리로 바뀐 군집도 쓰기 직전에 다시 확인한다."""
+    provenance.finish_before_edit(vault, path)
     if not path.parent.is_dir():
         raise WriteError(f"군집 디렉터리가 사라졌다 — 쓰지 않았다: {posix_rel(path.parent, vault.root)}")
     if path.stem != path.parent.name and "Workbench" not in path.parent.parts and not _has_md_file(path.parent):
@@ -822,6 +823,7 @@ def _commit_update_bytes(
     rechecked, data: bytes, _before_write,
 ) -> tuple:
     """최초 원본 스냅숏 `(orig_bytes, orig_hash)`를 저널 준비·재검토·최종 교체까지 일관되게 대조한다."""
+    provenance.finish_before_edit(vault, path)
     if not path.is_file() or sha256_file(path) != orig_hash:
         raise WriteError("target changed before write; pending")
     if _before_write is not None:
