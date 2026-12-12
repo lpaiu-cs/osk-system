@@ -54,6 +54,73 @@ class DailyTests(unittest.TestCase):
                                     creationflags=0x08000000 if os.name == "nt" else 0)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_login_coalesces_missed_days_and_a_run_spanning_the_next_slot(self):
+        self.check_case("""
+            path = VAULT.root / growth_daily.DAYS
+            slot = datetime(2026, 12, 8, 9, tzinfo=timezone(timedelta(hours=9)))
+            def due(at):
+                return growth_daily.daily(VAULT, [['worker']], since=at)['state']
+            def row(when, **extra):
+                return {'day': when.date().isoformat(), 'at': when.astimezone(timezone.utc).isoformat(), **extra}
+            def run(*args, **kw):
+                # The login worker still owns the lock when the next calendar event arrives.
+                assert due(slot.timestamp()) == 'busy'
+                lines(path, [row(slot, day='2026-12-07', state='empty')])
+                return {'ok': True, 'state': 'empty'}
+            with patch.object(growth_daily, '_run_day', side_effect=run) as worker:
+                assert due(slot.timestamp()) == 'empty'  # no file, first eligible day
+                assert due(slot.timestamp()) == 'not_due'  # finished at the exact minute
+                assert worker.call_count == 1
+                lines(path, [row(slot - timedelta(days=5)), row(slot + timedelta(minutes=1), backlog=True)])
+                assert due(slot.timestamp()) == 'empty'
+                assert worker.call_count == 2
+                with path.open('a', encoding='utf-8') as f:
+                    f.write('{')
+                assert due(slot.timestamp()) == 'not_due'
+                assert due((slot - timedelta(days=1)).timestamp()) == 'not_due'
+                assert worker.call_count == 2
+        """)
+
+    def test_manual_and_login_run_cannot_spend_the_same_daily_budget(self):
+        self.check_case("""
+            commands = [['worker']]
+            def manual():
+                return growth_daily.daily(VAULT, commands, invocation='manual')['state']
+            def login():
+                return growth_daily.daily(VAULT, commands, since=0)['state']
+            def inside(*args, **kw):
+                assert manual() == login() == 'busy'
+                return {'ok': True, 'state': 'empty'}
+            with patch.object(growth_daily, '_run_day', side_effect=inside) as worker:
+                assert login() == 'empty'
+                assert manual() == 'empty'
+                assert worker.call_count == 2
+            assert not (VAULT.root / growth_daily.DAYS).exists()
+            # A completed scheduled run suppresses a second login, not a manual request.
+            lines(VAULT.root / growth_daily.DAYS, [{'at': datetime.now(timezone.utc).isoformat()}])
+            with patch.object(growth_daily, '_run_day', return_value={'state': 'empty'}) as worker:
+                assert login() == 'not_due' and manual() == 'empty'
+                assert worker.call_count == 1
+        """)
+
+    def test_due_cli_skips_without_touching_capture_or_the_day_log(self):
+        self.check_case("""
+            path = lines(VAULT.root / growth_daily.DAYS, [{'at': datetime.now(timezone.utc).isoformat()}])
+            before = path.read_bytes()
+            command = lines(VAULT.root / 'command.json', [['no-such-worker']])
+            def invoke(*flags):
+                return subprocess.run([sys.executable, '-B', '-m', 'osk.cli', 'growth', 'run',
+                                       '--command-file', str(command), *flags], capture_output=True,
+                                      text=True, encoding='utf-8', timeout=60)
+            args = ('--daily', '--due', '00:00')
+            p = invoke(*args)
+            assert p.returncode == 0 and json.loads(p.stdout) == {'ok': True, 'state': 'not_due'}, p
+            for flags in (args[1:], (*args, '--backlog'), (*args, '--check'), (*args[:2], '24:00')):
+                p = invoke(*flags)
+                assert p.returncode == 1 and '--due' in p.stdout, p
+            assert path.read_bytes() == before
+        """)
+
     def test_codex_limit_read_counts_credits_and_treats_silence_as_exhausted(self):
         self.check_case("""
             # The app-server's JSON-RPC: initialize, then account/rateLimits/read; no model call.
