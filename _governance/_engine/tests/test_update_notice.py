@@ -508,7 +508,7 @@ folder = root / 'old'
 folder.mkdir()
 log = folder / 'stdout.txt'
 log.write_text('{"message":{"content":[{"type":"tool_use","name":"bad"}]}}')
-entry = w.record_containment_breach(VAULT, 'claude', None, ['bad'], 'r', output='old')
+entry = w.record_containment_breach(VAULT, 'claude', None, ['bad'], 'r', output='old', evidence=w.audit_run('claude', log)[1])
 assert M.overview()['containment']['blocked'] == ['claude']
 with mock.patch.dict(os.environ, OSK_GROWTH_WORKER='1'):
     assert 'containment' not in M.overview()
@@ -537,11 +537,23 @@ with mock.patch.object(w, 'audit_fork', return_value={'ok': True, 'violations': 
 assert not doctor.told(VAULT, ack)['ok']
 assert '보안 차단' in call()
 assert '보안 차단' not in call()
-w.record_containment_breach(VAULT, 'claude', None, ['bad'], 'r', output='old')
+w.record_containment_breach(VAULT, 'claude', None, ['bad'], 'r', output='old', evidence=w.audit_run('claude', log)[1])
 assert '보안 차단' in call()
 assert w.containment_status(VAULT)[0]['basis'] == 'breach'
 log.write_text('{}')
 assert w.containment_status(VAULT)[0]['basis'] == 'changed'
+# A replacement between the first audit and persistence must never become the original evidence.
+log.write_text('{"message":{"content":[{"type":"tool_use","name":"bad"}]}}')
+audit, digest = w.audit_run('claude', log)
+assert digest and not audit['ok']
+log.write_text('{}')
+w.record_containment_breach(VAULT, 'claude', None, audit['violations'], 'r', 'old', evidence=digest)
+assert w.containment_status(VAULT)[0]['basis'] == 'changed'
+log.write_bytes(b'[' * 3000)
+assert w.containment_status(VAULT)[0]['basis'] == 'missing'
+assert w.audit_run('claude', log)[1] is None
+assert '보안 차단' in call()
+log.write_text('{}')
 log.unlink()
 assert w.containment_status(VAULT)[0]['basis'] == 'missing'
 ''')

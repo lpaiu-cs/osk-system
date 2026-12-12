@@ -309,12 +309,13 @@ def codex_trusted(cwd: str, config: dict) -> bool:
 
 
 def record_containment_breach(vault: Vault, harness: str, version: str | None,
-                              tools: list[str], reason: str, output: str | None = None) -> dict:
+                              tools: list[str], reason: str, output: str | None = None, *,
+                              evidence: str | None = None) -> dict:
     """Persist a harness-level containment breach so future executions fail closed. `output` is the
     audited run's folder (vault-relative) and `evidence` the hash of its stdout, so a later engine can
     judge the very bytes that were audited again (`rejudge_breach`)."""
     entry = {'version': version, 'tools': list(tools), 'at': time.time(), 'reason': reason,
-             **({'output': output, 'evidence': _evidence(vault, output)} if output else {})}
+             **({'output': output, 'evidence': evidence} if output else {})}
     path = containment_path(vault)
     # Use device_lock (no engine-epoch _fence) so an update mid-run cannot drop the kill switch.
     with core.device_lock(vault):
@@ -407,14 +408,14 @@ def rejudge_breach(vault: Vault, harness: str, rows: list[dict]) -> dict | None:
         return verdict
     try:
         data = path.read_bytes()
-    except OSError:
+        # 감사와 해시는 같은 바이트에서 구한다. 그 사이 파일이 교체돼도 판정과 증거가 섞이지 않는다.
+        verdict['observed'] = core.sha256_bytes(data)
+        audit = audit_fork(harness, data)
+        if audit['ok'] and 'output' not in breach:
+            then = audit_fork(harness, data, legacy=True)['violations']
+            return {**verdict, 'output': run, 'violations': [], 'basis': 'legacy', 'reproduced': then == verdict['tools']}
+    except (OSError, RecursionError, ValueError, TypeError):
         return verdict
-    # 감사와 해시는 같은 바이트에서 구한다. 그 사이 파일이 교체돼도 판정과 증거가 섞이지 않는다.
-    verdict['observed'] = core.sha256_bytes(data)
-    audit = audit_fork(harness, data)
-    if audit['ok'] and 'output' not in breach:
-        then = audit_fork(harness, data, legacy=True)['violations']
-        return {**verdict, 'output': run, 'violations': [], 'basis': 'legacy', 'reproduced': then == verdict['tools']}
     same = verdict['evidence'] == verdict['observed']
     basis = 'breach' if not audit['ok'] else 'clean' if same else 'changed'
     return {**verdict, 'output': run, 'violations': audit['violations'], 'clear': basis == 'clean', 'basis': basis}
@@ -601,6 +602,16 @@ def audit_antigravity_fork(output: Path | bytes, legacy: bool = False) -> dict:
     except OSError as exc:
         return {'ok': False, 'violations': [f'<unreadable stdout: {type(exc).__name__}>']}
     return {'ok': not violations, 'violations': violations}
+
+
+def audit_run(harness: str, output: Path) -> tuple[dict, str | None]:
+    """Hash only the bytes actually audited. A later read could see another run's stdout."""
+    try:
+        data = output.read_bytes()
+        result = audit_fork(harness, data)
+    except (OSError, RecursionError, ValueError, TypeError) as exc:
+        return {'ok': False, 'violations': [f'<unreadable stdout: {type(exc).__name__}>']}, None
+    return result, None if result['ok'] else core.sha256_bytes(data)
 
 
 def audit_fork(harness: str, output: Path | bytes, legacy: bool = False) -> dict:

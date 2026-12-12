@@ -486,7 +486,7 @@ assert h['resolved'] == 1 and h['migrations'] == {'이행': 2}, h
 import json
 from types import SimpleNamespace
 from unittest import mock
-from osk import cli, doctor, update, update_health, worker_preflight as wp
+from osk import cli, core, doctor, update, update_health, worker_preflight as wp
 from osk.vault import Vault
 vault = Vault.open()
 output = '.osk/run/one'
@@ -494,7 +494,7 @@ log = vault.root / output / 'stdout.txt'
 log.parent.mkdir(parents=True)
 original = b'{"type":"result"}\n'
 log.write_bytes(original)
-entry = wp.record_containment_breach(vault, 'claude', 'v1', ['old'], 'blocked', output)
+entry = wp.record_containment_breach(vault, 'claude', 'v1', ['old'], 'blocked', output, evidence=core.sha256_bytes(original))
 status = wp.containment_path(vault)
 recorded = status.read_bytes()
 row = {'harness': 'claude', 'basis': 'clean', 'output': output, 'at': entry['at'], 'evidence': entry['evidence']}

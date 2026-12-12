@@ -500,7 +500,7 @@ def _finish_reviews(vault: Vault, planned: dict, directory: Path, launch: tuple,
     command = launch[0]
     output = directory / "stdout.txt"
     harness = worker_preflight.fork_containment_harness(command)
-    containment = worker_preflight.audit_fork(harness, output) if harness else None
+    containment, digest = worker_preflight.audit_run(harness, output) if harness else (None, None)
     if containment is not None and not containment["ok"]:
         tools = ", ".join(containment["violations"])
         label = "Claude" if harness == "claude" else "Antigravity"
@@ -508,7 +508,7 @@ def _finish_reviews(vault: Vault, planned: dict, directory: Path, launch: tuple,
         # Persist the harness-level kill switch while holding the shared growth lock (#323). It names the
         # run so `doctor --repair` can judge the same stdout again with a later engine.
         worker_preflight.record_containment_breach(vault, harness, None, containment["violations"], msg,
-                                                   output=core.posix_rel(directory, vault.root))
+                                                   output=core.posix_rel(directory, vault.root), evidence=digest)
         return {"state": "rejected", "errors": [msg]}, None, output, usage, containment, error or msg, False
     with core.mutation_lock(vault):
         needs = growth_reviews.needs_review(vault, planned, growth_ledger.ledger_records(vault),

@@ -782,7 +782,8 @@ class ForkCases:
             path = wp.containment_path(VAULT)
             other = wp.record_containment_breach(VAULT, 'antigravity', None, ['read_file'], 'other')
             def record(output=None):
-                return wp.record_containment_breach(VAULT, 'claude', None, ['Bash'], 'blocked', output=output)
+                return wp.record_containment_breach(VAULT, 'claude', None, ['Bash'], 'blocked', output=output,
+                                                    evidence=core.sha256_file(stdout) if output and output == run else None)
             def unseal(basis=None, *, tty=True, answer='y', change=None, succeeds=False):
                 shown = []
                 def confirm(prompt):
@@ -1367,7 +1368,7 @@ class ForkCases:
                 # 2. A breach names its run and the hash of the stdout it audited, so a later engine judges the very
                 #    same bytes again (#323 kill switch).
                 worker_preflight.record_containment_breach(VAULT, 'antigravity', None, ['read_file'], 'old engine: read_file',
-                                                           output=clean)
+                                                           output=clean, evidence=core.sha256_file(VAULT.root / clean / 'stdout.txt'))
                 b = worker_preflight.rejudge_breach(VAULT, 'antigravity', [])
                 assert b['clear'] and b['basis'] == 'clean' and b['output'] == clean and b['violations'] == [], b
                 assert b['tools'] == ['read_file'], b
@@ -1388,7 +1389,8 @@ class ForkCases:
                 stdout = VAULT.root / clean / 'stdout.txt'
                 kept = stdout.read_bytes()
                 first_row = kept.split(chr(10).encode())[0] + chr(10).encode()
-                worker_preflight.record_containment_breach(VAULT, 'antigravity', None, ['run_command'], 'r', output=clean)
+                worker_preflight.record_containment_breach(VAULT, 'antigravity', None, ['run_command'], 'r',
+                                                           output=clean, evidence=core.sha256_file(VAULT.root / clean / 'stdout.txt'))
                 for damaged in (b'', first_row):
                     stdout.write_bytes(damaged)
                     b = worker_preflight.rejudge_breach(VAULT, 'antigravity', [])
@@ -1399,7 +1401,8 @@ class ForkCases:
                 worker_preflight.containment_path(VAULT).unlink()
 
                 # A run this engine still finds in breach stays, and repair leaves it.
-                worker_preflight.record_containment_breach(VAULT, 'antigravity', None, ['read_file'], 'r', output=dirty)
+                worker_preflight.record_containment_breach(VAULT, 'antigravity', None, ['read_file'], 'r',
+                                                           output=dirty, evidence=core.sha256_file(VAULT.root / dirty / 'stdout.txt'))
                 b = worker_preflight.rejudge_breach(VAULT, 'antigravity', [])
                 assert not b['clear'] and b['basis'] == 'breach' and b['violations'] == ['read_file'] and b['output'] == dirty, b
                 assert doctor._breach(VAULT, harness.get('antigravity'))['fix'] == doctor.BREACH_STAYS
@@ -1469,7 +1472,8 @@ class ForkCases:
 
             # 3. A fork that breached and then timed out keeps the audit's reason, not the timeout's text.
             msg = 'Antigravity fork invoked disallowed tool(s) without verifiable containment: read_file'
-            worker_preflight.record_containment_breach(VAULT, 'antigravity', None, ['read_file'], msg, output=dirty)
+            worker_preflight.record_containment_breach(VAULT, 'antigravity', None, ['read_file'], msg,
+                                                       output=dirty, evidence=core.sha256_file(VAULT.root / dirty / 'stdout.txt'))
             source = {'harness': 'antigravity', 'conversation_id': own}
             timed_out = {'containment': {'ok': False, 'violations': ['read_file']}, 'output': dirty,
                          'error': "Command '[agy]' timed out after 595.719 seconds"}
