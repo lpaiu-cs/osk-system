@@ -68,6 +68,17 @@ v6.3.0 retires the stance column (`지지` / `조건` / `반례`) in `# 관측` 
   6. Review protected-region changesets and run `osk approve`.
   7. Verify a clean vault with `osk doctor --vault` and `osk validate`.
 
+- **Rewound conversations (#512, #495).** A rewind keeps the review history of completed
+  reviews. `integration status` reports those removed turns as `reverted_reviewed`.
+  A new answer gets its own review. To verify a new installation, start a new conversation
+  and follow [the first-turn check](INSTALL-AGENT.md#8-check-the-connection).
+- **Blocked background reviews (#513).** On each device upgraded with the v6.2 updater
+  or through sync, check `doctor`. If it reports a false positive, review the
+  `doctor --repair` plan before approving it. Starting with the v6.3 updater, an approved
+  update can lift a block on that device after the final engine finds no violation and
+  the original output still matches its recorded SHA-256. Missing or changed evidence
+  keeps the block in place.
+
 - **Pin is retired (#455). Governance documents changed.** Bylaws §3 paragraphs 1, 4 and 5,
   Mechanism §1 3, §6, §6-2 2–3 and §9-4 3, and Workbench contract 2.3. To fix a cluster, protect
   it with the CLI's `protect` command: changes inside it stay a pending changeset until you

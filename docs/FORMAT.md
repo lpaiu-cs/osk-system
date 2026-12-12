@@ -45,7 +45,7 @@ A vault is one self-contained directory tree, normally a Git repository
 | `00_Scope/Workbench/` | the operational scope (table below) | in `transit/` only |
 | `00_Domain/<domain>/` | a domain | yes |
 | `00_Person/<facet>/` | a facet | yes |
-| `00_Person/_cited/` | cited records that v5.1 kept here; read as a legacy location (section 6.1) | no |
+| `00_Person/_cited/` | v5.1 cited records awaiting migration to `_cited/.records/` (section 6.1) | no |
 | `_cited/` | the cited records, outside every Space (Constitution art. 4 §3; section 6.1) | no |
 | `_governance/` | the governing documents and `records/` | yes, special |
 | `_governance/_engine/` | the engine, sync tools and test suite | no |
@@ -226,8 +226,10 @@ The body is Markdown, as Obsidian reads it.
   `- <date> · <coordinate> — <what it showed>` (Constitution
   Article 8 6, Bylaws §1 5, Mechanism §8 9). Legacy 3-column lines
   (`- <date> · <coordinate> · 지지|조건|반례 — <what it showed>`) remain readable
-  and valid in validators, while new writes block adding or modifying legacy
-  3-column lines. When the node reads the observation
+  but fail validation under `구형 3칸 관측 줄` in v6.3, even when the
+  `evidence-section` rule is inactive. New writes cannot add or modify
+  these lines. Use `osk doctor --migrate` to convert them to two columns.
+  When the node reads the observation
   in its own terms, the same line carries that reading (Constitution Article 9 3).
   The pre-v5.6 heading `## 근거` opens no section: the engine does not read
   lines under it, the validator names it under `옛 형식`, and
@@ -427,7 +429,7 @@ Every `*.jsonl` file under `00_Scope/Workbench/_ledger/` is a ledger
 | `release.jsonl` | `ack` | none (section 4.12) | `osk.update --ack` (an agent) | none |
 | `roots.jsonl` | `declare`, `retire` | `alias` | `osk roots` (user) | §1 6 |
 | `provenance.jsonl` | `distilled`, `covered`, `revoked` | `event_id` | distillation, `covered_by`, `revert` | §8 10 |
-| `migration/events.jsonl` | `archive`, `move`, `transform`, `hold`, `drop` | none | not appended by the engine | §5 |
+| `migration/events.jsonl` | `archive`, `move`, `transform`, `hold`, `drop` | none | `osk doctor --migrate`, `osk doctor --repair` | §5 |
 | `signatures.jsonl` | preserved records | none | never appended | §3 9 |
 | `pins.jsonl` | preserved `pin`, `unpin` records | none | never appended | §6 |
 

@@ -21,7 +21,10 @@ ran in disposable vaults.
 These checks cover one Mac. They do not establish long-term reliability on other
 Macs, Intel or case-sensitive volumes. The isolated sync test had no remote.
 Kiro had registrations but no observed hook runs. On a new Codex install, trust
-the hooks in `/hooks`, open a session and run `doctor` to check delivery.
+the hooks in `/hooks`. Send **osk 활성화 확인** as the first message in a new
+conversation. After the reply finishes, run
+`python _governance/_engine/scripts/setup.py doctor --harness codex --verify` to
+check all three hooks, the MCP call and capture of that first turn.
 
 To repeat the upgrade checks, use a development checkout of `v6.2.8` with
 both release tags and dependencies installed. The suite creates temporary
