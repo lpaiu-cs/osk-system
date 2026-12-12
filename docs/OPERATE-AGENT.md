@@ -230,7 +230,8 @@ with the same verdict line:
   observation lines pointing to different records of the same turn.
   The sixth migration converts legacy 3-column observation lines
   (`· 지지|조건|반례`) to the 2-column format required by v6.3.
-  Run `doctor --migrate` for all six.
+  The seventh moves older migration and repair manifests to `.txt`.
+  Run `doctor --migrate` for all seven.
 - **Format and hygiene problems** the validators and vault checks find
   (`검증 …`, `허브 요약`, `의미 색인`, `대장 크기`), such as an evidence line
   in the wrong shape, a boilerplate hub summary, or a stale/broken local
@@ -308,7 +309,7 @@ stay; they stop counting as evidence. It leaves the kinds `date`, `section`
 and `held`, which are not about a missing source.
 
 `doctor --migrate` is two steps, like the update. The first run prints, for
-each migration, every record or note it would move or edit, and exits with code 2. Explain
+each migration, every record, note or manifest it would move or edit, and exits with code 2. Explain
 the plan, wait for the yes, then run the same command again within an hour. The
 changes differ:
 
@@ -346,6 +347,11 @@ changes differ:
   both `doctor --vault` and `doctor --migrate` until resolved; protected-region
   changes require `osk approve` (reverting restores the 3-column lines and
   re-triggers the mandatory validator failure).
+- For older migration and repair manifests, show the user the proposed
+  `.md` to `.txt` extension change. The bytes stay the same. Migrate on one
+  device and sync the result. For held files, inspect the listed references,
+  incomplete reports, conflicts and Git ignore rules with the user before retrying.
+  Never rename or overwrite them to clear a warning.
 
 ## Messages the user asks about
 

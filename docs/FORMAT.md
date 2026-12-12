@@ -775,8 +775,10 @@ The engine reads these for the integrity checks of section 4.1. It appends to
 
 - **`migration/events.jsonl`** (Mechanism §5 2): `kind`, `source`, `dest`
   (path or null), `before`, `after` (hash or null), `rule`, opt. `note`. A
-  migration also keeps a manifest in `migration/` and closes the ledger when it
-  ends (Mechanism §5 3).
+  migration or repair writes a `.txt` manifest in `migration/` and closes it when
+  finished (Mechanism §5 3). The final step of `doctor --migrate` can move
+  older `.md` manifests byte for byte. This does not change case files or
+  scope memory.
 - **`signatures.jsonl`** (Mechanism §3 9): a preserved record set. Nothing is
   appended to it and no decision reads it.
 

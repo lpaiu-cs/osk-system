@@ -640,7 +640,7 @@ class RecheckCases:
                 '00_Scope/W1/T.md', '00_Scope/W1/X.md', '00_Scope/W1/Y.md'], after
             # nothing left: a rerun applies nothing and opens no empty manifest
             assert doctor.migrate(VAULT) == ({'ok': True, 'applied': []}, 0)
-            assert len(list(em.events_path(VAULT).parent.glob('observation-heading-*.md'))) == 1
+            assert len(list(em.events_path(VAULT).parent.glob('observation-heading-*.txt'))) == 1
         """)
 
     def test_doctor_migrates_evidence_before_moving_old_place_records(self):
@@ -677,6 +677,8 @@ class RecheckCases:
             applied = {a['migration']: a for a in rep['applied']}
             assert code == 0 and list(applied) == [v54, v52, v56], rep
             assert applied[v52]['count'] == 2 and applied[v54]['nodes'] == 1 and applied[v56]['nodes'] == 1, applied
+            manifests = [VAULT.root / item['manifest'] for item in applied.values()]
+            assert all(p.suffix == '.txt' and p.is_file() for p in manifests), manifests
             na = contract.parse(a)
             assert 'derived-from' not in na.meta and 'c38d8ef2#1' in evidence.coordinates(na.body), na.body
             assert '# 관측' in na.body and '## 근거' not in na.body, na.body
@@ -1422,7 +1424,9 @@ class RecheckCases:
             events = [e for e in core.ledger_read(em.events_path(VAULT)) if e.get('rule') == er.RULE]
             assert sorted(e['source'] for e in events) == sorted('00_Scope/W1/' + t + '.md' for t in (
                 'RepairMerge', 'RepairLift', 'RepairNormalize', 'RepairReceipt', 'RepairUnits', 'RepairOld')), events
-            manifest = (VAULT.root / done['applied']['manifest']).read_text(encoding='utf-8')
+            repair_path = VAULT.root / done['applied']['manifest']
+            assert repair_path.suffix == '.txt', repair_path
+            manifest = repair_path.read_text(encoding='utf-8')
             assert '## 결과' in manifest and '줄 바로잡기 5' in manifest, manifest
             assert f'- 줄 바로잡기: - {DAY} · `{c1}` · 지지 — head\\n    continued detail\\n  - → {folded}\\n' in manifest
 
@@ -1439,6 +1443,9 @@ class RecheckCases:
             assert len(errors('RepairNormalize')) == 3
             done, code = doctor.repair(VAULT, demote=True)
             assert code == 0 and done['applied']['demote'] == 5 and done['applied']['remaining'] == 2, done
+            demote_path = VAULT.root / done['applied']['manifest']
+            assert demote_path != repair_path and demote_path.suffix == '.txt' and demote_path.is_file(), demote_path
+            assert repair_path.read_text(encoding='utf-8') == manifest
             assert done['work_order']['kinds'] == {'section': 2, 'held': 1}, done['work_order']
             opened = 'Claim.\\n\\n## ' + er.UNSOURCED + '\\n\\n' + er.UNSOURCED_NOTE + '\\n\\n'
             demoted = body('RepairNormalize')
@@ -2487,8 +2494,9 @@ class RecheckCases:
             two_col_res = [a for a in done['applied'] if '구형 3칸 관측 줄' in a['migration']][0]
             assert two_col_res['nodes'] == 2 and two_col_res['lines'] == 8 and two_col_res['holds'] == 0, two_col_res
             assert two_col_res['posthoc_counterexamples'] == 2, two_col_res
-            assert two_col_res['manifest'].endswith('.txt'), two_col_res['manifest']
-            assert not list(em.events_path(VAULT).parent.glob('observation-2col-*.md')), 'must never create .md manifest'
+            manifests = [VAULT.root / item['manifest'] for item in done['applied']]
+            assert all(p.suffix == '.txt' and p.is_file() for p in manifests), manifests
+            assert not list(em.events_path(VAULT).parent.glob('*.md')), 'must never create .md manifest'
 
             # Verify TwoColHost bytes: CRLF, no trailing newline, 1:1 prefix rules, spacing, updated, state, no extra section.
             after_hp = hp.read_bytes()

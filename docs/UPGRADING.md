@@ -50,6 +50,11 @@ v6.3.0 retires the stance column (`지지` / `조건` / `반례`) in `# 관측` 
 
 - **Mandatory immediate validation for legacy 3-column observation lines (`구형 3칸 관측 줄`, #491 Step 4).** Regardless of whether `evidence-section` is activated, v6.3 validators immediately fail on remaining legacy 3-column observation lines to enforce one-shot migration via `osk doctor --migrate`. Valid 3-column lines are never touched by `doctor --repair`.
 - **Lossless 1:1 rewrite and `.txt` migration manifest.** The 6th migration (`구형 3칸 관측 줄 → 2칸 공식 형식 (v6.3)`) rewrites `· 지지 — X` → `— X`, `· 조건 — X` → `— 조건: X`, and `· 반례 — X` → `— 반례: X` (skipping duplicate prefixes), while keeping `updated`, `rechecks.state`, heading-range rechecks, and completed local distillation receipts intact. Its manifest is written to `_ledger/migration/observation-2col-YYYY-MM-DD.txt` (plain `.txt` to avoid Obsidian search/graph noise) and lists migrated `반례` lines dated after the node's `created` date under `## 사후 반례 참고` without adding any section to knowledge notes.
+- **Migration and repair manifests (#525).** All new manifests in `_ledger/migration/` use `.txt`.
+  Updating alone leaves old files in place. The seventh step of `osk doctor --migrate` moves recognized,
+  completed `.md` manifests to `.txt` after approval, preserving their bytes and recording each move in
+  `events.jsonl`. Check `doctor --vault` for references in notes, unfinished manifests, name conflicts and Git ignore rules.
+  Run the migration on one device and sync the result to the rest.
 - **Multi-device, local receipt, and protected-region notes:**
   - v6.2 engines cannot parse 2-column observation lines. **Upgrade every write device to v6.3 and restart host sessions first**, then run `doctor --migrate` once on a single device.
   - Finish any **in-flight distillation jobs** on each write device before migrating (nodes with in-flight distillations are held automatically, and un-ACKed local receipts on other devices cannot be carried over from the migrating device).

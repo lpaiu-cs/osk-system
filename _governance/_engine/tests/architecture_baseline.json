@@ -15,8 +15,8 @@
   "boundary_excepts": 43,
   "isolated_excepts": 44,
   "oversize_functions": 90,
-  "excess_lines": 598,
-  "excess_branches": 706,
+  "excess_lines": 597,
+  "excess_branches": 705,
   "late_loads": 0
  },
  "upward_imports": {},
@@ -265,8 +265,8 @@
    23
   ],
   "osk.raw:consolidate": [
-   61,
-   22
+   57,
+   21
   ],
   "osk.rechecks:_carry": [
    31,

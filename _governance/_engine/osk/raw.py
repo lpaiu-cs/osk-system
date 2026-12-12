@@ -26,7 +26,7 @@ from .core import atomic_write, mutation_lock, posix_rel, resolve_in_root, sha25
 # `naming`의 `title_errors`·`name_collision`을 그대로 쓴다 — 파일명 이식성
 # 규칙(Windows 예약명·링크 파서 충돌·ext4 바이트 상한·대소문자 접기)의 정본은
 # 한 벌이어야 한다. 여기서 다시 쓰면 두 규칙이 조용히 갈라진다.
-from . import naming, placement, raw_view, routing, secrets
+from . import migration_ledger as ml, naming, placement, raw_view, routing, secrets
 from .errors import WriteError
 from .vault import Vault
 
@@ -292,13 +292,9 @@ def consolidate(vault: Vault, *, apply: bool = False, expect: list | None = None
         manifest = None
         if apply and moves:
             from .core import atomic_write, ledger_append, now_kst
-            events = vault.ledger / "migration" / "events.jsonl"
+            events = ml.events_path(vault)
             day = now_kst()[:10]
-            manifest = events.parent / f"cited-records-{day}.md"
-            k = 1
-            while manifest.exists():
-                k += 1
-                manifest = events.parent / f"cited-records-{day}-{k}.md"
+            manifest = ml.fresh(vault, f"cited-records-{day}")
             holds = [f"- `{c['path']}` → 보류 — {c['reason']}" for c in conflicts]
             head = [f"# 인용 기록 이관 — {day}", "",
                     f"옛 자리의 인용 기록을 루트 `{CITED}/.records/`로 옮긴다. 규칙 `{CONSOLIDATE_RULE}`. 바이트와",
