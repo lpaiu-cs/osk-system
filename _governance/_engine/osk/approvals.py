@@ -350,8 +350,12 @@ def accepted_provenance_state(vault: Vault, region: str,
     head = region_record(vault, region, recs)
     if not head or not head.get("rid"):
         return set(), set()
-    par = effective_parents(recs)
-    head_anc = _ancestors(par, [head["rid"]], include_roots=True)
+    return provenance_ancestry(region, recs, [head["rid"]])
+
+
+def provenance_ancestry(region: str, recs: list[dict], rids: list[str]) -> tuple[set[str], set[str]]:
+    """검토한 갈래 중 어느 하나라도 수용한 출처의 경계와 승인 기록을 모은다."""
+    head_anc = _ancestors(effective_parents(recs), rids, include_roots=True)
     prov_heads: set[str] = set()
     acc_rids: set[str] = set()
     for r in recs:

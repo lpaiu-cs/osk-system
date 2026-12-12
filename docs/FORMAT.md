@@ -457,6 +457,32 @@ of `provenance.jsonl` at approval time (after flushing any already-approved
 pending local distillations); a later `revert` uses it to decide which
 unapproved provenance events to append as `revoked` (Mechanism §8 10).
 
+Before restoring files, a revert with affected provenance saves the rejected
+`event_id` and `node_id` pairs in one local recovery file per working tree.
+After verifying the restored tree, it appends the `revoked` events, writes
+the `revert` row last, then removes the file. Both ledgers sync as usual.
+
+After interruption, readers reflect confirmed cancellations without writing.
+If the completion marker is missing, compare the original approval head and
+the working tree with the saved hashes. A match with the restored tree confirms
+the cancellations. A match with the pre-revert tree leaves the events intact.
+Node changes (including moves and renames), approval and sync finish confirmed
+cancellations under the mutation lock before proceeding.
+
+If neither tree matches, keep the plan and stop provenance reads, node changes,
+approval and sync. Back up any intervening edits, review the current changes
+and retry `revert` for the same region. The retry carries forward the original
+targets, even across another interruption.
+
+If another device changed or forked the approval history before the marker
+was saved, run `osk revert REGION --recover` in a terminal. Review the
+current changes against each branch and the proposed action for each original
+event. Events accepted on any branch and events from an unchanged pre-revert
+tree stay intact. Confirm only if the listed cancellations should stand.
+The command rechecks the plan, approval heads, working tree and provenance
+under the mutation lock. It changes neither node files nor approvals. Review
+any remaining changes or divergent approvals separately.
+
 - **State** (Mechanism §3 5): the single causal maximum for a `region` decides
   it. After `protect` or `approve` the approved snapshot is `accepted`; after
   `revert` it is `base`; after `unprotect` the region is unprotected. Several

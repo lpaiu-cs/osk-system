@@ -6,12 +6,21 @@
 `write_file`은 노드와 기억 파일이 디스크에 닿는 한 자리다 — 시험이 쓰기 실패를 여기서 흉내 낸다."""
 from __future__ import annotations
 import json, os, re
+from contextlib import contextmanager
 from pathlib import Path
-from .core import ID_RE, posix_rel, resolve_in_root, atomic_write, atomic_create
-from . import contract, graph, placement, roots
+from .core import ID_RE, posix_rel, resolve_in_root, atomic_write, atomic_create, mutation_lock
+from . import contract, graph, placement, provenance, roots
 from .errors import WriteError
 from .prose import norm_body, norm_newlines
 from .vault import Vault
+
+
+@contextmanager
+def mutation(vault: Vault):
+    """노드 변경은 조회용 잠금과 달리, 작업본이 바뀌기 전에 중단된 반려를 마친다."""
+    with mutation_lock(vault):
+        provenance.finish_revert(vault)
+        yield
 
 
 def live_locate(vault: Vault, name: str, idx) -> Path | None:

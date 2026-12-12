@@ -658,7 +658,7 @@ def _wire_hub(vault: Vault, job: dict) -> dict:
 
 def resume(vault: Vault, key: str, *, name: str | None = None) -> dict:
     """Resume hub wiring without reconstructing or changing the retained body."""
-    with mutation_lock(vault):
+    with nodefile.mutation(vault):
         job = _load(vault, key)
         if job is None:
             return {"ok": False, "distillation": {"key": key, "status": "pending",
@@ -1013,7 +1013,7 @@ def _execute(vault: Vault, operation: str, distill: dict, request: dict, *,
         if isinstance(request.get(field), str):
             request[field], hits = secrets.filter_text(request[field])
             filtered.update(hits)
-    with mutation_lock(vault):
+    with nodefile.mutation(vault):
         job = _load(vault, key)
         if job and job["binding"] != binding:
             raise write.WriteError("distill.key is already bound to a different request")
@@ -1157,7 +1157,7 @@ def record_covered(vault: Vault, distill: dict, name: str, **other_kwargs) -> di
     key = _validate_covered_request(vault, distill, name, other_kwargs)
     binding = sha256_bytes(json.dumps(
         ["covered", distill, {"name": name}], ensure_ascii=False, sort_keys=True).encode())
-    with mutation_lock(vault):
+    with nodefile.mutation(vault):
         job = _load(vault, key)
         if job and job.get("binding") != binding:
             raise write.WriteError("distill.key is already bound to a different request")

@@ -248,6 +248,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("region"); p.add_argument("--reason", default="")
     p = sub.add_parser("revert", help="[사용자 전속] 변경집합 반려(원상 복원)")
     p.add_argument("region"); p.add_argument("--reason", default="")
+    p.add_argument("--recover", action="store_true", help="반려 중 승인 기록이 달라진 경우 출처 취소만 재검토")
     _case(sub)
     p = sub.add_parser("store-reconcile",
                        help="내용 주소 저장소를 파일 이름 기준으로 판독·이행")

@@ -57,7 +57,7 @@ def create_node(vault: Vault, title: str, summary: str, body: str, drafter: str,
                 session: str | None = None, space: str | None = None,
                 edges: dict | None = None, settle: str | None = None) -> dict:
     """Create an ordinary node under the shared mutation lock, then hang it in its place."""
-    with mutation_lock(vault):
+    with nodefile.mutation(vault):
         idx = graph.Index(vault)             # 생성과 자리 걸기가 이 한 벌을 쓴다
         return _place(vault, create_node_locked(vault, title, summary, body, drafter, session,
                                           space, edges, settle, _idx=idx), idx)
@@ -749,7 +749,7 @@ def update_node(vault: Vault, name: str, body: str | None = None,
     `_seen` is the surface's record of the bodies its caller read (node id →
     `rechecks.state`); a recorded read must still match for a recheck to close
     (Mechanism §4-1)."""
-    with mutation_lock(vault):
+    with nodefile.mutation(vault):
         return update_node_locked(vault, name, body, expect_hash, summary, add_edges,
                                    remove_edges, old_text, new_text, settle, rechecked,
                                    _seen=_seen)
