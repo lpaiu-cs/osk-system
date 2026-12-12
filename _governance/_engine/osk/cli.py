@@ -10,7 +10,7 @@ from pathlib import Path
 
 from .core import StaleEngineError
 from . import (graph, approvals, authority, scope_memory, validate, search, search_vectors,
-               write, evictions, approval_acts, node_moves, region_tree, placement, provenance)
+               write, evictions, approval_acts, node_moves, region_tree, placement, provenance, services)
 from . import harness as adapters
 from .vault import Vault
 from . import cli_parser
@@ -138,9 +138,32 @@ def _integration_cmd(vault: Vault, a) -> None:
         _refuse(getattr(e, "violations", [str(e)]))
 
 
+def _growth_run(vault: Vault, a) -> dict:
+    from . import growth, growth_daily, worker_process
+    if a.due is not None and (not a.daily or a.backlog or a.check):
+        raise ValueError("--due requires --daily without --backlog or --check")
+    if a.backlog and not a.daily:
+        raise ValueError("--backlog goes with --daily")
+    if len(a.command_file) > 1 and not (a.daily or a.check):
+        raise ValueError("several --command-file go only with --daily (one per provider)")
+    commands = [json.loads(Path(f).read_text(encoding="utf-8-sig")) for f in a.command_file]
+    # argv 검사는 실행기의 계약 하나를 따른다. 빈 인자도 argv다(Claude의 `--tools ""`).
+    if a.check:
+        checks = [worker_process.check_command(vault, c) for c in commands]
+        return checks[0] if len(checks) == 1 else {"ok": all(c["ok"] for c in checks), "commands": checks}
+    if a.daily:
+        since = None
+        if a.due is not None:
+            since = services.Launchd(vault).last_due(a.due)
+            if since is None:
+                return {"ok": True, "state": "not_due"}
+        return growth_daily.daily(vault, commands, invocation=a.invocation, backlog=a.backlog, since=since)
+    return growth.run(vault, commands[0], limit=a.limit, timeout=a.timeout, invocation=a.invocation)
+
+
 def _growth_cmd(vault: Vault, a) -> None:
     """Bounded growth execution and read-only evidence reporting."""
-    from . import growth, growth_ledger, growth_plan, growth_reviews, worker_process
+    from . import growth, growth_ledger, growth_plan, growth_reviews
     try:
         if a.growth_cmd == "status":
             from . import growth_status
@@ -157,21 +180,7 @@ def _growth_cmd(vault: Vault, a) -> None:
             result = growth_reviews.checkpoint(vault, growth_reviews.strict_json(
                 Path(a.file).read_text(encoding="utf-8-sig")))
         else:
-            commands = [json.loads(Path(f).read_text(encoding="utf-8-sig")) for f in a.command_file]
-            if len(commands) > 1 and not (a.daily or a.check):
-                raise ValueError("several --command-file go only with --daily (one per provider)")
-            if a.backlog and not a.daily:
-                raise ValueError("--backlog goes with --daily")
-            # argv 검사는 실행기의 계약 하나(`worker_process.check_command`)를 따른다 — 여기서 따로
-            # 검사하면 둘이 어긋난다. 빈 인자도 argv다(Claude의 `--tools ""`).
-            if a.check:
-                checks = [worker_process.check_command(vault, c) for c in commands]
-                result = checks[0] if len(checks) == 1 else {"ok": all(c["ok"] for c in checks), "commands": checks}
-            elif a.daily:
-                from . import growth_daily
-                result = growth_daily.daily(vault, commands, invocation=a.invocation, backlog=a.backlog)
-            else:
-                result = growth.run(vault, commands[0], limit=a.limit, timeout=a.timeout, invocation=a.invocation)
+            result = _growth_run(vault, a)
         _emit(result)
         # 실행은 작업이 남아도(`incomplete`) 실패가 아니다 — 남은 것을 실패 코드로 내면
         # 운영체제 스케줄러에 매일 도는 실행이 매일 실패로 남는다. 하루 묶음은 대기(한도·잠금)를
@@ -183,10 +192,54 @@ def _growth_cmd(vault: Vault, a) -> None:
         _refuse(getattr(e, "violations", [str(e)]))
 
 
+def _unseal_review(vault: Vault, harness: str, entry: dict) -> tuple[dict, str | None]:
+    """사용자가 확인할 판정과, 확인 중에도 같은 증거인지 가릴 지문. 원문은 출력하지 않는다."""
+    from . import core, growth_ledger, worker_preflight
+    rows = [] if "output" in entry else growth_ledger.ledger_records(vault)
+    b = worker_preflight.rejudge_breach(vault, harness, rows)
+    if not b or b["at"] is None or b["at"] != entry.get("at"):
+        raise ValueError("봉쇄 기록을 식별하지 못했다. doctor로 다시 확인한다")
+    run = b["output"] or entry.get("output")
+    path = None
+    if run is not None or "output" in entry:
+        path = core.resolve_within(vault.root, f"{run}/stdout.txt")
+        if not isinstance(run, str) or not run or path != vault.root / run / "stdout.txt":
+            raise ValueError("봉쇄 기록의 실행 경로가 잘못됐다")
+    report = {"harness": harness, "at": b["at"], "tools": b["tools"], "basis": b["basis"],
+              "stdout": str(path) if path else None, "violations": b["violations"]}
+    return report, b.get("observed")
+
+
+def _fork_unseal(vault: Vault, harness: str) -> None:
+    """판정할 수 없는 과거 기록 하나만 사용자가 해제한다. 확인하는 동안의 새 기록은 잠금 안에서 거른다."""
+    from . import worker_preflight
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        raise ValueError("봉쇄 해제는 대화형 단말에서 사용자가 판정을 보고 직접 확인해야 한다")
+    entry = worker_preflight.containment_breach(vault, harness)
+    if entry is None:
+        raise ValueError(f"{harness}의 봉쇄 기록이 없다")
+    if (not isinstance(entry.get("reason"), str) or not isinstance(entry.get("tools"), list)
+            or not all(isinstance(t, str) and t for t in entry["tools"])):
+        raise ValueError("봉쇄 기록이 손상되어 해제하지 않았다")
+    report, digest = _unseal_review(vault, harness, entry)
+    _emit(report)
+    if report["basis"] == "clean":
+        raise ValueError("현재 판정으로 해제할 수 있다. doctor --repair로 진행한다")
+    if report["basis"] not in ("legacy", "changed", "missing"):
+        raise ValueError("현재 엔진에서도 위반이 확인되어 봉쇄를 유지한다")
+    _confirm(f"원본 증거를 검증할 수 없습니다. 이 기기의 {harness} 백그라운드 검토 차단을 해제합니까? [y/N] ")
+    if ((report, digest) != _unseal_review(vault, harness, entry)
+            or not worker_preflight.clear_containment_breach(vault, harness, report["at"], expected=entry)):
+        raise ValueError("확인 중에 증거나 봉쇄 기록이 바뀌어 해제하지 않았다")
+    _emit({"ok": True, "containment_cleared": [harness]})
+
+
 def _fork_cmd(vault: Vault, a) -> None:
-    """`osk fork doctor` — route()의 판정과 근거를 **읽기만** 한다. 상태·설정을 쓰지 않는다."""
+    """`fork doctor`는 읽기 전용이고, `fork unseal`만 사용자가 확인한 기록을 지운다."""
     from . import response_growth
     try:
+        if a.fork_cmd == "unseal":
+            return _fork_unseal(vault, a.harness)
         reports = [response_growth.doctor(vault, h, a.session, a.transcript)
                    for h in ([a.harness] if a.harness else adapters.fork_names())]
     except (ValueError, OSError) as e:
@@ -203,6 +256,10 @@ def _fork_cmd(vault: Vault, a) -> None:
     sys.stdout.buffer.flush()
 
 
+def _connection_only(a) -> bool:
+    return bool(a.harness and not any((a.health, a.vault, a.told, a.migrate, a.repair)))
+
+
 def _doctor_cmd(vault: Vault, a) -> None:
     """`osk doctor` — 이 기기의 하네스 연결과 vault의 남은 이행을 **읽기만** 하며 점검한다. 실패
     항목이 있으면 종료코드 1이다(경고는 0). `--vault`는 vault의 내용(남은 이행·형식·잔재·적체)을 본다.
@@ -211,6 +268,8 @@ def _doctor_cmd(vault: Vault, a) -> None:
     같은 두 걸음으로 고친다(`evidence_repair`). `--health`는 갱신이 앞뒤를 견주려고 읽는 상태(위반 전수·남은
     이행·수리할 것)를 JSON으로 내고 언제나 0으로 끝난다."""
     from . import doctor
+    if a.verify and not _connection_only(a):
+        _refuse(["doctor --verify는 --harness <이름>과 함께 연결 점검에만 쓴다"])
     if a.health:
         return _emit(doctor.health(vault, published_tools, migrations=a.health == "full"))
     if a.told:
@@ -230,7 +289,7 @@ def _doctor_cmd(vault: Vault, a) -> None:
         if code:
             sys.exit(code)
         return
-    rep = doctor.report(vault, a.harness)
+    rep = doctor.report(vault, a.harness, verify=a.verify)
     if a.json:
         _emit(rep)
     else:

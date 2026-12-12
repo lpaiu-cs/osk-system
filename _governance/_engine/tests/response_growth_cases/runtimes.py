@@ -705,6 +705,47 @@ class RuntimeCases:
                 with self.assertRaisesRegex(ValueError, 'deny hook'):
                     rg.command(VAULT, source, executable, {})
 
+    def test_codex_doctor_checks_user_hooks_without_fork_overrides(self):
+        from osk import harness
+        adapter = harness.get('codex')
+        home = adapter.home()
+        home.mkdir(parents=True, exist_ok=True)
+        config, hooks_json = home / 'config.toml', home / 'hooks.json'
+        groups = {event: [adapter.hook_group(key, 'echo ' + key)] for key, event in adapter.events.items()}
+        groups['SessionStart'][0]['matcher'] = 'startup'
+        groups['SessionStart'].append({**groups['SessionStart'][0], 'matcher': 'resume'})
+        hooks_json.write_text(json.dumps({'hooks': groups}), encoding='utf-8')
+        keys = [f'{hooks_json}:{suffix}' for suffix in ('session_start:0:0', 'session_start:1:0',
+                                                         'user_prompt_submit:0:0', 'stop:0:0')]
+        rows = [{'key': key, 'enabled': True, 'trustStatus': 'trusted', 'currentHash': 'sha256:' + str(i) * 64}
+                for i, key in enumerate(keys)]
+        config.write_text(''.join(f'[hooks.state.{json.dumps(h["key"])}]\ntrusted_hash="{h["currentHash"]}"\n'
+                                  for h in rows), encoding='utf-8')
+        _, hooks, errors = adapter.registrations()
+        self.assertFalse(errors)
+        self.assertEqual(len(hooks), 4)
+        expected = {name: True for name in adapter.events.values()}
+        with patch.object(worker_preflight.shutil, 'which', return_value='codex'), \
+                patch.object(worker_preflight, '_codex_hooks', return_value=rows) as query:
+            self.assertEqual(worker_preflight.codex_hook_trust(VAULT, []), {})
+            query.assert_not_called()
+            self.assertEqual(worker_preflight.codex_hook_trust(VAULT, hooks), expected)
+            query.assert_called_once_with(['codex', 'app-server'], str(VAULT.root), dict(os.environ))
+            for change in ({'enabled': False}, {'trustStatus': 'modified'}, {'trustStatus': 'untrusted'},
+                           {'currentHash': 'sha256:' + 'f' * 64}, {'key': 'some-other-file:stop:0:0'}):
+                with self.subTest(change=change):
+                    query.return_value = [*rows[:-1], {**rows[-1], **change}]
+                    self.assertEqual(worker_preflight.codex_hook_trust(VAULT, hooks), {**expected, 'Stop': False})
+            query.return_value = rows[1:]  # One trusted matcher cannot stand in for the missing one.
+            self.assertEqual(worker_preflight.codex_hook_trust(VAULT, hooks), {**expected, 'SessionStart': False})
+            query.return_value = []  # features.hooks=false
+            self.assertEqual(worker_preflight.codex_hook_trust(VAULT, hooks), dict.fromkeys(expected, False))
+            query.return_value = None  # unsupported or no reply
+            self.assertEqual(worker_preflight.codex_hook_trust(VAULT, hooks), {})
+            for failure in (FileNotFoundError(), subprocess.TimeoutExpired('codex', 5)):
+                query.side_effect = failure
+                self.assertEqual(worker_preflight.codex_hook_trust(VAULT, hooks), {})
+
     def test_desktop_source_routes_off_and_never_forks(self):
         # Desktop's first request leads with tool definitions only the running app serves
         # (codex_app over its pipe) — a CLI fork would recompute the whole parent context.

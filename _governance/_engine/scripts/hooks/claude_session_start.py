@@ -555,6 +555,19 @@ def _once(vault, ident, text: str, view: dict, startup: bool) -> bool:
     return bool(text) and (shown or startup)
 
 
+def _process_event(vault, env, key, startup):
+    from osk import conversation_capture
+    from osk.harness import activation
+    if startup:
+        return conversation_capture.hook_land(vault, env, key)
+    harness, sid, _ = conversation_capture.hook_source(vault, env)
+    # Stop 경로의 검토도 입력 시계는 잃지 않는다. 실제로 센 뒤에만 전달 증거를 남긴다.
+    captured = conversation_capture.tick(vault, harness, sid)
+    requested = "osk 활성화 확인" in str(env.get("prompt", ""))
+    activation.prompted(vault, harness, sid, key, captured["captured_rounds"], captured["prompt_count"], requested)
+    return captured
+
+
 def capture_blocks(vault, env: dict, key: str, *, startup: bool = False):
     """이 대화의 포착·검토 조각 — `([Block], (harness, 대화 ID) | None)`. 조립과 예산은
     호출자가 한다(`osk.hook_text`). None이면 이 대화의 사건이 아니다.
@@ -567,15 +580,8 @@ def capture_blocks(vault, env: dict, key: str, *, startup: bool = False):
     from osk.hook_text import Block
     ident = None
     try:
-        if startup:
-            captured = conversation_capture.hook_land(vault, env, key)
-            harness, sid, cadence = captured["harness"], captured["conversation_id"], None
-        else:
-            harness, sid, _ = conversation_capture.hook_source(vault, env)
-            # Always retain the input clock, even while Stop owns background scheduling.
-            # Losing CLI auth must not start the fallback's overdue work at zero again.
-            captured = cadence = conversation_capture.tick(vault, harness, sid)
-        ident = (harness, sid)
+        captured = cadence = _process_event(vault, env, key, startup)
+        ident = (harness, sid) = captured["harness"], captured["conversation_id"]
         selected = response_growth.route(vault, env)
         try:
             response_growth.defer(vault, env, key, probe_due=selected['probe_due'])
@@ -764,6 +770,12 @@ def _health_notice(vault, host=None) -> tuple[str, str]:
         return f"[osk 점검 판독 진단 — {type(exc).__name__}: {exc}; 본 작업은 계속한다.]", ""
 
 
+def _containment_notice(vault, host):
+    from osk import notices, worker_preflight
+    state = worker_preflight.containment_status(vault)
+    return notices.render(vault, host is None or host.screen, *notices.blocked(state))
+
+
 def _sync_notice(vault, host=None) -> tuple[str, str]:
     """(에이전트 문맥, 사용자 화면) — 이 기기의 동기화 데몬이 멈췄을 때만(`sync_daemon.trouble`).
     데몬은 로그에만 남기므로, 여기서 알리지 않으면 사용자는 백업이 멈춘 줄 모른다."""
@@ -853,6 +865,43 @@ def _start_blocks(vault, env: dict, key: str, host, ident, captured: list, bindi
     return [banner, bootstrap, *notices, idle, recheck, recovery, mem, moc, *others, *captured, tidy, _bindings_block(vault, key)], screen
 
 
+def activation_notice(vault, host, ident, snapshot=None):
+    from osk import harness, notices
+    from osk.harness import activation
+    if not ident:
+        return "", "", ""
+    adapter = host or harness.get(ident[0])
+    return notices.render(vault, adapter.screen, *activation.warning(vault, adapter.name, snapshot))
+
+
+def _emit_start(vault, blocks, shown, env, host, ident, key):
+    from osk import notices
+    from osk.harness import activation
+    from osk.hook_text import Block, assemble
+    receipts = []
+    slot = next(i + 1 for i, b in enumerate(blocks) if b.name == "bootstrap")
+    snapshot = activation.registration(vault, ident[0]) if ident else {}
+    for name, (text, screen, receipt) in (("containment", _containment_notice(vault, host)),
+                                          ("activation", activation_notice(vault, host, ident, snapshot))):
+        if text:
+            blocks.insert(slot, Block(name, text))
+        if screen:
+            shown = "\n".join(filter(None, (screen, shown)))
+            receipts.append(receipt)
+    if ident:
+        code, prompt = activation.challenge(key)
+        blocks.insert(slot, Block("verify", prompt, 99, label="설치 확인"))
+    out, folded = assemble(blocks, _budget(env, host), session=key)
+    if not out:
+        return
+    emit_context("start", out, shown, host)
+    if ident:
+        issued = code if "verify" not in folded and prompt in out else ""
+        activation.started(vault, *ident, key, issued, snapshot)
+    for receipt in receipts:
+        notices.mark(vault, receipt)
+
+
 def main() -> None:
     if os.environ.get("OSK_GROWTH_WORKER") == "1":
         worker_silence()
@@ -881,7 +930,6 @@ def main() -> None:
                 rechecks.ensure_baseline(vault, carry=True)
         except Exception:
             pass
-        from osk.hook_text import assemble
         found = capture_blocks(vault, env, key, startup=True)
         if found is None:
             return
@@ -891,10 +939,7 @@ def main() -> None:
         except Exception:
             bindings = {"scopes": [], "primary": None, "undetermined": False}
         blocks, shown = _start_blocks(vault, env, key, host, ident, captured, bindings)
-        out, _ = assemble(blocks, _budget(env, host), session=key)
-        if not out:
-            return
-        emit_context("start", out, shown, host)
+        _emit_start(vault, blocks, shown, env, host, ident, key)
     except Exception as exc:
         emit_context("start", f"[osk 세션 시작 진단 — {type(exc).__name__}: {exc}; 본 작업은 계속한다.]",
                      host=host)

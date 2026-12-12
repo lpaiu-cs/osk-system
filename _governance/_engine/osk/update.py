@@ -15,6 +15,9 @@
 그리고 무엇이 와도 **인스턴스 소유 바닥**(Mechanism §1-2 5항)에는 쓰지
 않는다 — `00_Scope`·`00_Domain`·`00_Person`과 이름이 다른 같은 Space의 루트 아래(골격 제외)·`_ledger/`·`_raw/`·`_sources/`·
 `.osk/`. 바닥은 매니페스트가 아니라 `update_plan`의 상수다.
+명령줄에서 승인된 적용을 확정하고 잠금을 푼 뒤에는 별도로 이 기기의 백그라운드 검토 차단을
+점검한다. 새 엔진이 같은 증거를 재감사해 통과한 차단만 운영 절차로 해제한다. 릴리스가
+지정하는 파일 작업에 넣지 않으며 해제 실패가 이미 확정한 적용을 되돌리지 않는다.
 
 적용 규율 (Mechanism §1-2 6항):
 - 직전 적용 상태(저널의 인과 극대)와 같은 파일 → 덮는다.
@@ -34,9 +37,10 @@ from pathlib import Path
 
 from .core import ledger_append, ledger_damage, ledger_read, sha256_file, sha256_bytes, posix_rel, local_lock_path
 from .core import fsync_dir as _fsync_dir, mkdirs_durable as _mkdirs_durable
-from . import (approvals, daemon_control, update_check, update_health, update_plan, update_source, update_state,
-               update_txn, approval_acts, region_tree)
+from . import (approvals, daemon_control, epoch, update_check, update_health, update_plan, update_source, update_state,
+               update_txn, approval_acts, region_tree, worker_preflight)
 from .errors import LedgerDamage
+from .harness.base import engine_dir
 from .vault import Vault
 
 
@@ -83,6 +87,8 @@ def run(vault: Vault, source: str | None = None, ref: str | None = None,
                                         # 복구는 유효하다**. 손상 자체는 아래
                                         # 정상 경로의 엄격 판독이 보고한다.
         rep = _run_locked(vault, source, ref, bundle, True, adopt, reviewed)
+        if rep.get("applied"):
+            rep["engine_rev"] = epoch.measure_at(engine_dir(vault))
         if recovered:
             rep["recovered"] = recovered
     if daemon:
@@ -128,7 +134,9 @@ def _request_approval(vault: Vault, report: dict) -> dict:
         "사용자 재승인을 받기 전에는 자동 재시도하지 마라. 재승인 후 같은 명령을 "
         "1시간 안에 한 번 재시도하면 적용한다 — 이 vault의 동기화 데몬은 적용 단계가 "
         "멈추고 끝나면 다시 띄운다. 릴리스·로컬 변경집합이 달라지거나 적용이 실패하면 "
-        "새 확인을 요구한다. 적용 후 모든 연결 하네스의 MCP 서버를 재시작해야 한다."
+        "새 확인을 요구한다. 적용 후 이 기기의 백그라운드 검토 차단도 점검한다. "
+        "기록 당시와 같은 실행 로그가 새 판의 검사를 통과한 차단만 자동 해제한다고 사용자에게 알린다. "
+        "적용 후 모든 연결 하네스의 MCP 서버를 재시작해야 한다."
         + _PROTECT_NOTE.get(report.get("governance", {}).get("protect"), "")))
 
 
@@ -449,6 +457,25 @@ def _run_locked(vault: Vault, source: str | None, ref: str | None, bundle: str |
         return out
 
 
+def _clear_rechecked(vault: Vault, after: dict, applied_rev: str | None) -> list[str]:
+    """적용을 마친 뒤 새 엔진이 확인한 차단만 해제한다. 옛 판으로 도구 감사를 되풀이하지 않고
+    기기 잠금 안에서 엔진 판·차단 시각·실행 경로·원본 바이트가 재판정과 같은지 확인한다."""
+    cleared = []
+    if ("error" in after or not applied_rev or applied_rev == epoch.UNKNOWN
+            or after.get("containment_epoch") != applied_rev):
+        return cleared
+    for row in after.get("containment", []):
+        if row["basis"] != "clean":
+            continue
+        try:
+            if worker_preflight.clear_containment_breach(vault, row["harness"], row["at"],
+                    clean_evidence=row["evidence"], clean_output=row["output"], installed_rev=applied_rev):
+                cleared.append(row["harness"])
+        except (OSError, ValueError):  # 해제하지 못한 호스트는 점검 보고에 남겨 다시 확인하게 한다.
+            continue
+    return cleared
+
+
 def _run_measured(vault: Vault, a) -> dict:
     """명령줄의 `run` — 적용까지 간 실행에는 앞뒤 점검의 대조(`health`)를 싣는다(`update_health`).
 
@@ -464,7 +491,8 @@ def _run_measured(vault: Vault, a) -> dict:
         after = update_health.measure(vault)
         if "error" not in before and update_health.stamp(vault) != notes:
             before = {"error": update_health.MOVED}
-        rep["health"] = update_health.compare(before, after)
+        cleared = _clear_rechecked(vault, after, rep.get("engine_rev"))
+        rep["health"] = update_health.compare(before, after, cleared=cleared)
     return rep
 
 

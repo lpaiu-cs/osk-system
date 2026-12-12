@@ -60,6 +60,8 @@ def _growth(sub) -> None:
             q.add_argument("--timeout", type=int, default=600)
             q.add_argument("--daily", action="store_true",
                            help="하루 정기 실행: 주간 한도 조정, 묶음 실행, 묶음마다 한도 조회(--limit·--timeout 무시)")
+            q.add_argument("--due", metavar="HH:MM",
+                           help="--daily와 함께: 최근 예정 뒤로 정기 실행이 끝난 적이 없을 때만 실행(macOS 로그인 보충)")
             q.add_argument("--backlog", action="store_true",
                            help="--daily와 함께: 대화 검토 적체를 일괄로 — 하루 한도·벽시계 예산 없이 Scope 묶음만, "
                                 "대기열이 빌 때까지(공급자는 주간 사용률 0.9에서 쉰다)")
@@ -77,13 +79,15 @@ def _growth(sub) -> None:
 
 
 def _fork(sub) -> None:
-    p = sub.add_parser("fork", help="구독 fork 준비 점검 (읽기 전용)")
+    p = sub.add_parser("fork", help="구독 fork 준비 점검과 봉쇄 해제")
     fs = p.add_subparsers(dest="fork_cmd", required=True)
     q = fs.add_parser("doctor", help="route()의 판정과 근거 — 상태·설정을 쓰지 않는다")
     q.add_argument("--harness", choices=adapters.fork_names(), default=None, help="기본: 모두")
     q.add_argument("--session", default=None, help="실제 하네스 대화 ID")
     q.add_argument("--transcript", default=None, help="전사 경로 (기본: 훅과 같은 방식으로 찾는다)")
     q.add_argument("--json", action="store_true")
+    q = fs.add_parser("unseal", help="실행 증거를 확인할 수 없는 봉쇄를 사용자가 대화형 단말에서 직접 해제")
+    q.add_argument("--harness", choices=adapters.fork_names(), required=True)
 
 
 def _doctor(sub) -> None:
@@ -91,6 +95,8 @@ def _doctor(sub) -> None:
                                       "전달, 판본, fork, 남은 이행 (읽기 전용)")
     p.add_argument("--harness", choices=adapters.NAMES, default=None, help="기본: 모두")
     p.add_argument("--json", action="store_true")
+    p.add_argument("--verify", action="store_true",
+                   help="--harness로 고른 호스트가 새 대화 한 턴의 훅·MCP·포착을 확인해야 성공한다")
     p.add_argument("--vault", action="store_true",
                    help="연결 대신 vault 내용 점검 — 남은 이행, 검증기 위반, 정기 검토의 잔재, 대화 검토 적체")
     p.add_argument("--migrate", action="store_true",

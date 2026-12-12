@@ -86,6 +86,29 @@ def _update(vault: Vault, change, name: str = STATE, keys: tuple[str, ...] = ("r
     return True
 
 
+def _evidence_name(vault: Vault) -> str:
+    # 같은 git 디렉터리를 공유하는 작업 트리도 설치와 대화는 따로다.
+    key = core.sha256_bytes(str(vault.root).encode())[7:23]
+    return f"osk-hook-evidence-{key}.json"
+
+
+def evidence(vault: Vault, host: str) -> dict:
+    record = _load(vault, _evidence_name(vault), ("hosts",))["hosts"].get(host)
+    return record if isinstance(record, dict) else {}
+
+
+def amend(vault: Vault, host: str, change) -> bool:
+    def edit(data):
+        hosts = data["hosts"]
+        if not isinstance(hosts.get(host), dict):
+            hosts[host] = {}
+        change(hosts[host])
+    try:
+        return _update(vault, edit, _evidence_name(vault), ("hosts",))
+    except (OSError, ValueError, TypeError):
+        return False  # 실행 증거를 못 적으면 활성화 확인이 대기로 남는다.
+
+
 def first_call(vault: Vault, host: str | None, event: str, env: dict) -> bool:
     """이 사건의 첫 호출인가. 같은 호스트·사건·입력(전사 크기 포함)이 창 안에 이미
     왔으면 거짓이다 — 두 자리에 등록된 훅의 두 번째 호출이다. 그때는 그 사실을 남겨

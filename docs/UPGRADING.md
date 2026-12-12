@@ -7,6 +7,23 @@ listed below. Routine updates are covered in
 [Getting started, Keeping up to date](GETTING-STARTED.md#keeping-up-to-date)
 and in [SETUP](SETUP.md) (Korean).
 
+## macOS daily schedule
+
+If you already schedule daily reviews on this Mac, the engine update leaves
+the existing LaunchAgent in place. To pick up a missed run at the next login,
+register the schedule again once after updating. Keep the existing
+`.osk/growth-command.json` and substitute your usual local time for `09:00`.
+
+```sh
+.venv/bin/python _governance/_engine/scripts/setup.py --schedule --at 09:00 --apply
+```
+
+Check the plan, including any other changes. The old calendar-only job shows
+`replace`. After confirmation, repeat the same command within an hour.
+An active job with the new definition shows `keep`. The new schedule starts
+at registration and skips earlier dates. If you schedule reviews on another
+device, leave this Mac unscheduled.
+
 ## Vaults that committed `.osk/`
 
 `.osk/` holds device-local settings. In an older vault whose ignore rules lack

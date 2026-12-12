@@ -9,11 +9,11 @@ overview), 어떤 판본이 관측됐는가, 구독 fork가 준비됐는가. 등
 이 vault의 노드가 지금 체제의 표기를 따르는지도 본다(호환성·일괄 이행). 옮기는 것은
 `--migrate`(`migrate`)뿐이다.
 
-그 밖에는 상태와 설정을 쓰지 않는다. 호스트 CLI에는 `--version`만 묻고, fork 판정은
+그 밖에는 상태와 설정을 쓰지 않는다. 호스트 CLI에는 판본과 Codex 훅 신뢰 상태를 묻고, fork 판정은
 `fork doctor`와 같은 `response_growth.check`다(인증 상태 조회는 하되 추론은 없다).
 MCP 등록의 해석기는 한 번 띄워 판본과 서버가 import하는 패키지만 본다 — 이 명령을
 돌리는 Python이 아니라 등록된 Python이 서버를 띄우기 때문이다.
-실패(`fail`)는 설정이 osk를 띄우지 못하는 경우뿐이다 — 등록하지 않은 기능은 경고다.
+기본 종료코드는 유지한다. `--verify`는 지정한 앱에서 새 대화 한 턴의 확인이 끝나야 성공한다.
 """
 from __future__ import annotations
 
@@ -28,12 +28,13 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
-from . import (approvals, contract, core, evictions, evidence_migration as em, evidence_orders as eo, evidence_repair as er,
-               growth_daily, growth_ledger, health_check, native_cli, node_checks, placement, raw,
+from . import (approvals, contract, core, epoch, evictions, evidence_migration as em, evidence_orders as eo, evidence_repair as er,
+               growth_daily, growth_ledger, health_check, notices, native_cli, node_checks, placement, raw,
                rechecks, response_growth, scope_memory, search_vectors, validate, conversation_capture,
                worker_preflight)
-from . import harness as adapters
-from .harness import base, runs
+from . import daemon_control, harness as adapters, services, sync_status, update_check
+from .harness import activation, base, runs
+from .harness.base import engine_dir, venv_python
 from .vault import Vault
 
 LEVELS = ("ok", "info", "warn", "fail")
@@ -41,12 +42,6 @@ _NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 DUP_RECENT = 7 * 24 * 3600   # 중복 호출을 알리는 기간(초) — 등록을 고친 뒤에는 사라진다
 _ONE = ("같은 호출에 함께 걸리는 등록을 하나로 합친다(SessionStart는 matcher의 원인이 겹치지 않게 "
         "나눠도 된다) — osk는 같은 호출을 한 번만 처리하지만 호스트는 매번 두 번 띄운다")
-
-
-def engine_dir(vault: Vault) -> Path:
-    """등록 명령이 가리켜야 할 엔진 — 이 vault 안의 사본이다. 훅과 MCP 서버는 자기 파일
-    자리로 vault를 찾으므로, 다른 자리의 엔진을 부르는 등록은 이 vault가 아니다."""
-    return vault.root / "_governance" / "_engine"
 
 
 def _item(level: str, check: str, detail: str, fix: str | None = None) -> dict:
@@ -58,11 +53,6 @@ def _kst(at) -> str:
         return datetime.fromtimestamp(at, core.KST).strftime(core.TS_FMT)
     except (TypeError, ValueError, OverflowError, OSError):
         return "?"
-
-
-def venv_python(vault: Vault) -> Path:
-    """이 vault의 가상환경 Python — 등록 명령이 써야 하는 자리."""
-    return vault.root / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 
 
 def _runnable(program: str) -> bool:
@@ -104,6 +94,35 @@ def _probe(prefix) -> tuple[str, str] | None:
     return _PROBED[key]
 
 
+def _daemon_items(vault: Vault) -> list[dict]:
+    """마지막 기록이 없으면 등록과 실행을 따로 확인한다. 운영체제 조회는 doctor에서만 한다."""
+    rec = sync_status.last(vault.root)
+    if rec:
+        trouble = sync_status.trouble(vault.root)
+        return [_item("warn" if trouble else "ok", "동기화 데몬",
+                      trouble or f"마지막 주기 {_kst(rec['at'])} — {rec.get('status')}",
+                      "에이전트용 안내 docs/OPERATE-AGENT.md의 Check the connection 절을 따른다 — 전송 "
+                      "보류는 `setup.py --apply --sync`를 두 단계로, 돌지 않는 데몬은 그 등록을 다시 "
+                      "시작한다" if trouble else None)]
+    traces, errors = [], []
+    try:
+        manager = services.backend(vault)
+        if manager and any(services.owns(vault, "sync", r["name"], r["tokens"]) for r in manager.entries()):
+            traces.append("서비스 등록")
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError) as exc:
+        errors.append(f"서비스 등록 조회 실패({type(exc).__name__})")
+    try:
+        if daemon_control.daemon_pids(vault):
+            traces.append("실행 중인 프로세스")
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        errors.append(f"프로세스 조회 실패({type(exc).__name__})")
+    if traces:
+        detail = f"데몬 흔적 있음({', '.join(traces)}) · 마지막 동기화 확인 불가"
+        return [_item("warn", "동기화 데몬", " · ".join([detail, *errors]),
+                      "이 저장소의 데몬이 실행 중인지와 로그를 확인한다. 마지막 주기 기록이 남으면 다시 점검한다.")]
+    return [_item("info", "동기화 데몬", " · ".join(errors))] if errors else []
+
+
 def _engine(vault: Vault, records: dict) -> list[dict]:
     items = []
     v = sys.version_info
@@ -119,7 +138,6 @@ def _engine(vault: Vault, records: dict) -> list[dict]:
     else:
         items.append(_item("ok", "mcp 패키지", "설치됨"))
     try:
-        from . import update_check
         rep = update_check.report(vault)
         if rep.get("available"):
             items.append(_item("info", "릴리스", f"새 릴리스 {rep['latest']} (이 vault {rep['current']})",
@@ -132,15 +150,7 @@ def _engine(vault: Vault, records: dict) -> list[dict]:
     except Exception as exc:      # 격리: 진단 항목 하나의 판독 실패가 나머지 진단을 막지 않는다
         items.append(_item("info", "릴리스", f"판독 실패 — {type(exc).__name__}: {exc}"))
     try:
-        from . import sync_status
-        rec = sync_status.last(vault.root)
-        if rec:
-            trouble = sync_status.trouble(vault.root)
-            items.append(_item("warn" if trouble else "ok", "동기화 데몬",
-                               trouble or f"마지막 주기 {_kst(rec['at'])} — {rec.get('status')}",
-                               "에이전트용 안내 docs/OPERATE-AGENT.md의 Check the connection 절을 따른다 — 전송 "
-                               "보류는 `setup.py --apply --sync`를 두 단계로, 돌지 않는 데몬은 그 등록을 다시 "
-                               "시작한다" if trouble else None))
+        items.extend(_daemon_items(vault))
     except Exception as exc:      # 격리: 진단 항목 하나의 판독 실패가 나머지 진단을 막지 않는다
         items.append(_item("info", "동기화 데몬", f"판독 실패 — {type(exc).__name__}: {exc}"))
     for key, run in sorted(records["runs"].items()):
@@ -158,7 +168,9 @@ def _mcp(vault: Vault, adapter, servers: list[dict]) -> list[dict]:
         out = []
         for s in mine:
             where, prefix = f"{s['name']} ({s['file']})", base.before(s["tokens"], server)
-            if not _runnable(s["tokens"][0]):
+            if s.get("disabled"):
+                out.append(_item("warn", "MCP", f"{where} · 등록은 있으나 비활성화됐다", "호스트에서 MCP 등록을 확인한다"))
+            elif not _runnable(s["tokens"][0]):
                 out.append(_item("fail", "MCP", f"{s['name']}의 Python이 없다: {s['tokens'][0]} ({s['file']})",
                                  fix))
             elif prefix and (bad := _probe(prefix)):
@@ -233,18 +245,13 @@ def _hook(vault: Vault, adapter, event: str, hooks: list[dict], run: dict | None
     return _item("warn", f"훅 {name}", f"등록되지 않았다({files})", fix)
 
 
-def _delivery(start: dict | None, overview: dict) -> dict | None:
-    session = start.get("session") if isinstance(start, dict) else None
-    if not session:
-        return None
-    at, seen = start.get("at"), overview.get(session)
-    if isinstance(at, (int, float)) and isinstance(seen, (int, float)) and seen >= at:
-        return _item("ok", "전달", f"세션 시작({_kst(at)}) 뒤 overview(session={session})가 불렸다 — "
-                     "훅 문맥이 모델에 닿았다고 본다")
-    return _item("info", "전달", f"마지막 세션 시작({_kst(at)}, session={session}) 뒤 overview 기록이 없다 "
-                 "— 훅 문맥이 모델에 닿았는지 알 수 없다",
-                 '새 세션에서 에이전트에게 "osk 훅이 알려 준 프로젝트 키가 뭐야?"라고 묻는다 — '
-                 "저장소 이름으로 답해야 한다")
+def _delivery(start: dict | None, status: dict) -> dict | None:
+    if status["checks"]["mcp"]:
+        return _item("ok", "전달", "첫 입력 처리 후 같은 대화의 확인용 overview가 불렸다")
+    if isinstance(start, dict) and start.get("session"):
+        return _item("info", "전달", f"session={start['session']} · 프로젝트 키만으로는 전달 여부를 알 수 없다",
+                     '새 대화 첫 입력으로 "osk 활성화 확인"을 요청한다')
+    return None
 
 
 def _version(vault: Vault, adapter, cli: str | None, ran: dict | None = None) -> dict:
@@ -291,20 +298,22 @@ BREACH_STAYS = ("그 실행의 `stdout.txt`에서 허용 밖 도구가 왜 불�
 _BREACH_UNJUDGED = {"missing": "그 실행을 이 기기에서 찾지 못해 다시 판정할 수 없다",
                     "changed": "그 실행의 stdout이 위반을 적을 때의 것이라고 확인되지 않는다 — 남은 것에서 위반을 "
                                "찾지 못한 것은 위반이 오판이었다는 증거가 아니다"}
-BREACH_LEGACY = ("다시 켜는 것은 보안 판단이다 — 그 실행의 `stdout.txt`에서 걸린 호출을 사용자와 함께 보고, 사용자가 "
-                 "`.osk/fork-containment.json`에서 그 하네스 항목을 직접 지운다. 새 기록은 증거의 해시를 남겨 "
-                 "`osk doctor --repair`가 다시 판정한다")
-BREACH_MANUAL = ("다시 켜는 것은 보안 판단이다 — 사용자가 확인한 뒤 `.osk/fork-containment.json`에서 그 하네스 항목을 "
-                 "직접 지운다")
+BREACH_MANUAL = ("다시 켜려면 사용자가 직접 터미널에서 `fork unseal --harness <이름>`으로 판정과 원본 경로를 "
+                 "확인하고 결정한다. 에이전트가 대신 실행하지 않는다")
+BREACH_LEGACY = "그 실행의 stdout.txt에서 걸린 호출을 사용자와 함께 살펴본다. " + BREACH_MANUAL
 
 
 def _breach(vault: Vault, adapter) -> dict | None:
     """fork 봉쇄 위반 기록(#323) — 언제, 어느 도구였고, 지금 엔진으로 그 실행을 다시 보면 어떤가. 기록이 있는 동안
     이 하네스의 모든 대화는 세션 안에서 검토되고, 기록은 저절로 풀리지 않는다."""
-    if worker_preflight.containment_breach(vault, adapter.name) is None:
+    entry = worker_preflight.containment_breach(vault, adapter.name)
+    if entry is None:
         return None
     try:
-        b = worker_preflight.rejudge_breach(vault, adapter.name, growth_ledger.ledger_records(vault))
+        rows = [] if "output" in entry else growth_ledger.ledger_records(vault)
+        b = worker_preflight.rejudge_breach(vault, adapter.name, rows)
+        if not b:
+            return None
     except (OSError, ValueError) as exc:
         return _item("warn", "fork 봉쇄", f"봉쇄 위반 기록이 있어 모든 대화를 세션 안에서 검토한다 — 다시 판정하지 못했다: {exc}")
     head = (f"{_kst(b['at']) if b['at'] is not None else '때를 모르는'} 봉쇄 위반 기록"
@@ -344,20 +353,52 @@ def _fork(vault: Vault, adapter) -> dict:
                  f"근거는 `fork doctor --harness {adapter.name}`로 본다")
 
 
-def _host(vault: Vault, adapter, records: dict) -> dict:
+def _activation_item(adapter, status: dict, verify: bool) -> dict:
+    state = status["state"]
+    detail = f"{state} · {status['detail']}"
+    if state == "active":
+        return _item("ok", "활성화", detail)
+    if status["applied"] and not status["used"] and not any(status["checks"].values()):
+        detail = "설정 적용됨 · 첫 대화 1턴 확인 대기 · " + detail
+    if state == "unused" and not verify:
+        return _item("info", "활성화", "이 저장소를 연결하지 않은 앱")
+    fix = (f"setup.py --harness {adapter.name}로 등록을 확인한다. {adapter.reload}. "
+           f'새 대화 첫 입력으로 "osk 활성화 확인"을 요청한 뒤 doctor --harness {adapter.name} --verify로 확인한다')
+    if state == "pending" and all(v for k, v in status["checks"].items() if k != "capture"):
+        fix = "비동기 포착이 끝나도록 잠시 기다렸다가 같은 명령을 다시 실행한다. 계속되면 doctor --vault로 점검한다"
+    defect = state in {"untrusted", "mcp_only", "hooks_only", "partial"}
+    return _item("fail" if verify and defect else "warn", "활성화", detail, fix)
+
+
+def _hook_items(vault: Vault, adapter, hooks, ours, trust, ran) -> list[dict]:
+    items = []
+    for event, name in adapter.events.items():
+        if trust.get(name) is False or any(h.get("disabled") for h in ours if h["event"] == name):
+            items.append(_item("warn", f"훅 {name}", "현재 등록이 비활성화됐거나 신뢰가 일치하지 않는다", adapter.reload))
+        else:
+            items.append(_hook(vault, adapter, event, hooks, ran.get(event)))
+    return items
+
+
+def _host(vault: Vault, adapter, records: dict, verify: bool = False) -> dict:
     head = {"harness": adapter.name, "title": adapter.title}
     prefix = adapter.name + "/"
     ran = {k[len(prefix):]: v for k, v in records["runs"].items()
            if k.startswith(prefix) and isinstance(v, dict)}
     cli = shutil.which(adapter.cli)
-    home = adapter.home()
-    if not (home.is_dir() or ran or cli):
-        return {**head, "in_use": False,
-                "items": [_item("info", "설치", f"이 기기에서 쓴 흔적이 없다({home}) — 건너뛴다")]}
     servers, hooks, errors = adapter.registrations()
+    mine, ours = activation.wiring(vault, adapter, servers, hooks)
+    trust = worker_preflight.codex_hook_trust(vault, ours) if adapter.name == "codex" else {}
+    status = activation.assess(vault, adapter, mine, ours, trust)
+    summary = _activation_item(adapter, status, verify)
+    head.update(activation=status, summary=summary)
+    blocked = adapter.fork and worker_preflight.containment_breach(vault, adapter.name)
+    if not (mine or ours or ran or errors or status["used"] or blocked):
+        return {**head, "in_use": False,
+                "items": [_item("info", "설치", "이 저장소에 연결한 기록이 없다")]}
     items = [_item("warn", "설정 판독", e) for e in errors]
     items += _mcp(vault, adapter, servers)
-    items += [_hook(vault, adapter, event, hooks, ran.get(event)) for event in adapters.SCRIPTS]
+    items += _hook_items(vault, adapter, hooks, ours, trust, ran)
     now = time.time()
     for event in adapters.SCRIPTS:
         at = records.get("duplicates", {}).get(prefix + event)
@@ -365,7 +406,7 @@ def _host(vault: Vault, adapter, records: dict) -> dict:
             items.append(_item("warn", f"중복 호출 {adapter.events[event]}",
                                f"같은 호출이 두 번 들어와 한 번만 처리했다(마지막 {_kst(at)}) — 등록이 겹친다",
                                _ONE + ". 설정 파일에 한 곳뿐이면 프로젝트 설정·플러그인 같은 다른 자리를 본다"))
-    delivery = _delivery(ran.get("start"), records["overview"])
+    delivery = _delivery(ran.get("start"), status)
     if delivery:
         items.append(delivery)
     items.append(_version(vault, adapter, cli, ran))
@@ -577,17 +618,8 @@ def _repair_report(vault: Vault, items: list[dict], demote: bool) -> dict:
 
 
 def _containment_clears(vault: Vault) -> list[dict]:
-    """지금 엔진이 그 실행을 다시 보아 위반이 아니라고 판정한 fork 봉쇄 기록 — `--repair`가 지운다. 기록부를 읽지
-    못하면 아무것도 지우지 않는다(관측 절 수리는 그대로 돈다)."""
-    names = [n for n in adapters.fork_names() if worker_preflight.containment_breach(vault, n) is not None]
-    if not names:
-        return []
-    try:
-        rows = growth_ledger.ledger_records(vault)
-    except (OSError, ValueError):
-        return []
-    return [{"harness": n, "at": b["at"], "tools": b["tools"], "output": b["output"]}
-            for n in names if (b := worker_preflight.rejudge_breach(vault, n, rows)) and b["clear"]]
+    """기록 당시와 같은 실행 출력이 지금 엔진의 검사를 통과해야 수리 계획에 넣는다."""
+    return [item for item in worker_preflight.containment_status(vault) if item["basis"] == "clean"]
 
 
 def _containment_lines(clears: list[dict]) -> list[str]:
@@ -616,7 +648,7 @@ def repair(vault: Vault, demote: bool = False) -> tuple[dict, int]:
     if not (todo or clears):
         return {"ok": True, "applied": None, **report}, 0
     plan = {"root": str(vault.root), "mode": report["mode"], "nodes": todo,
-            **({"containment": [[c["harness"], c["at"], c["output"]] for c in clears]} if clears else {})}
+            **({"containment": [[c["harness"], c["at"], c["output"], c["evidence"]] for c in clears]} if clears else {})}
     review_id = core.sha256_bytes(json.dumps(plan, ensure_ascii=False, sort_keys=True).encode())
     listing = "\n".join([*(er.manifest_lines(items, core.now_kst()[:10]) if todo else []),
                          *_containment_lines(clears)]).encode("utf-8")
@@ -630,7 +662,8 @@ def repair(vault: Vault, demote: bool = False) -> tuple[dict, int]:
         rechecks.ensure_baseline(vault, carry=True)
         applied = er.apply(vault, expect=todo, demote=demote)
         applied.pop("after", None)
-    cleared = [c["harness"] for c in clears if worker_preflight.clear_containment_breach(vault, c["harness"], c["at"])]
+    cleared = [c["harness"] for c in clears if worker_preflight.clear_containment_breach(
+        vault, c["harness"], c["at"], clean_evidence=c["evidence"], clean_output=c["output"])]
     return {"ok": True, "applied": applied, **report, **({"containment_cleared": cleared} if clears else {})}, 0
 
 
@@ -651,16 +684,17 @@ def _repair_items(vault: Vault) -> list[dict]:
                   REPAIR_FIX if fixable else REPAIR_REST)]
 
 
-def report(vault: Vault, only: str | None = None) -> dict:
+def report(vault: Vault, only: str | None = None, *, verify: bool = False) -> dict:
     """호스트별 점검 결과. `only`는 하네스 이름 하나로 좁힌다."""
     records = {**runs.read(vault), "duplicates": runs.duplicates(vault)}
     engine = _engine(vault, records)
     content = _vault(vault)
-    hosts = [_host(vault, a, records) for a in adapters.ADAPTERS if only in (None, a.name)]
-    items = engine + content + [i for h in hosts for i in h["items"]]
+    hosts = [_host(vault, a, records, verify) for a in adapters.ADAPTERS if only in (None, a.name)]
+    items = engine + content + [i for h in hosts for i in [h["summary"], *h["items"]]]
     counts = {level: sum(i["level"] == level for i in items) for level in LEVELS}
-    return {"ok": not counts["fail"], "root": str(vault.root), "counts": counts,
-            "engine": engine, "vault": content, "hosts": hosts}
+    confirmed = bool(hosts) and all(h["activation"]["state"] == "active" for h in hosts)
+    return {"ok": not counts["fail"] and (not verify or confirmed), "root": str(vault.root), "counts": counts,
+            "engine": engine, "vault": content, "hosts": hosts, "verify": verify}
 
 
 def _section(lines: list, title: str, items: list) -> None:
@@ -677,11 +711,14 @@ def _verdict(c: dict) -> str:
 
 def text(rep: dict) -> str:
     lines = [f"osk doctor — {rep['root']}"]
+    _section(lines, "활성화", [{**h["summary"], "check": h["title"]} for h in rep["hosts"]])
     _section(lines, "엔진", rep["engine"])
     _section(lines, "vault 이행", rep["vault"])
     for h in rep["hosts"]:
         _section(lines, h["title"], h["items"])
     lines.append(_verdict(rep["counts"]))
+    if rep["verify"] and not rep["ok"]:
+        lines.append("활성화 검증 미통과")
     return "\n".join(lines) + "\n"
 
 
@@ -780,6 +817,13 @@ def _checked(vault: Vault, read_tools) -> dict:
 
 def told(vault: Vault, said: str) -> dict:
     """`doctor --told <표>` — 점검 실패 알림을 에이전트가 사용자에게 전했다고 적는다(`health_check`)."""
+    if said.startswith("activation:"):
+        name = said.split(":")[1]
+        current = activation.warning(vault, name)[0] if name in adapters.NAMES else None
+        return {"ok": said == current and notices.mark(vault, said)}
+    if said.startswith("containment:"):
+        current, _ = notices.blocked(worker_preflight.containment_status(vault))
+        return {"ok": said == current and notices.mark(vault, said)}
     return health_check.acknowledge(vault, said)
 
 
@@ -904,6 +948,9 @@ def vault(vault: Vault, read_tools) -> tuple[dict, int]:
     """(보고, 종료 코드) — vault는 읽기만 한다. 실패가 있으면 1이다. 남은 이행의 적용은 `migrate`가 한다.
     `read_tools`는 검증기에 건넬 표면의 도구 목록이다(`validate.run`)."""
     items = _vault_items(vault, read_tools)
+    for name in adapters.fork_names():
+        if item := _breach(vault, adapters.get(name)):
+            items.append({**item, "detail": f"{name} — {item['detail']}"})
     counts = {level: sum(i["level"] == level for i in items) for level in LEVELS}
     rep = {"ok": not counts["fail"], "root": str(vault.root), "counts": counts, "items": items}
     return rep, 0 if rep["ok"] else 1
@@ -924,10 +971,12 @@ def health(vault: Vault, read_tools, migrations: bool = True) -> dict:
         for name, errs in f.items():      # 한 검사가 결과를 둘로 내도 등록부의 한 이름 아래 모인다
             failures.setdefault(name, []).extend(errs)
     due = _due(vault)[0] if migrations else []
+    blocked = worker_preflight.containment_status(vault) if migrations else []
     # 세지 못한 이행은 수가 아니라 까닭이다 — 수와 섞어 실으면 받는 쪽의 합산이 죽는다
     return {"verdict": rep["verdict"], "failures": failures,
             "migrations": {name: n for name, n in due if isinstance(n, int) and n},
             "migrations_unread": {name: n for name, n in due if isinstance(n, str)},
+            **({"containment": blocked, "containment_epoch": epoch.loaded()} if blocked else {}),
             **({"repairs": _repair_counts(vault)} if migrations else {})}
 
 

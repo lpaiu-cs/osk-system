@@ -174,6 +174,17 @@ vault 밖에서 쓰는 파일은 아래뿐이다(Mechanism §1-2 8항). 설정 �
 | macOS | 〃 | `~/Library/LaunchAgents/com.osk-system.{growth,sync}.<해시>.plist` | `launchctl bootstrap` |
 | Linux | 〃 | `~/.config/systemd/user/osk-growth-<해시>.{service,timer}`·`osk-sync-<해시>.service` | `systemctl --user enable --now` |
 
+- 기기가 꺼져 예정 시각을 넘기면 Windows는 작업 스케줄러의 `StartWhenAvailable`,
+  Linux는 systemd 타이머의 `Persistent=true`로 다음 기회에 한 번 실행한다.
+  macOS는 매일 정해진 시각(`StartCalendarInterval`)과 로그인할 때(`RunAtLoad`)에
+  `growth run --daily --due HH:MM`으로 확인한다. 시각은 기기의 현지 시각이다.
+- Mac에서는 마지막 예정 시각이 등록·교체(plist 수정 시각)보다 앞서거나, 그 예정 시각
+  이후 끝난 정기 실행이 `.osk/growth/days.jsonl`에 있으면 `not_due`로 끝난다.
+  일괄 실행(`--backlog`)은 세지 않는다. 며칠을 놓쳐도 한 번만 돌고 하루 한도는 그대로다.
+  [기존 Mac의 예약 갱신](UPGRADING.ko.md#macos-정기-실행).
+- 같은 기기에서 같은 vault의 정기 실행이 이미 돌고 있으면 다음 호출은 `busy`로 끝난다.
+  수동 `--daily`도 같은 하루 예산을 쓰므로 겹쳐 돌지 않는다. `--due`가 없으면 예정 시각
+  판정만 건너뛴다.
 - 이 vault의 등록인지는 명령이 이 vault의 `growth_run.py`·`sync_daemon.py`를 부르는지로
   가린다. 옛 안내서의 이름(`osk-domain-growth`·`osk-sync-daemon`, 예시의
   `com.example.ltm-vault-daemon`·`ltm-vault-daemon`)으로 손수 만든 등록도 명령이 이 vault
@@ -262,16 +273,21 @@ scope나 Person 아래에 두지 않는다(헌법 4조 3항). 구판이 scope �
 보호영역 권위와 pin은 **표면에 영구히 노출하지 않는다**(Mechanism §6-2 2항).
 지정·해제·승인·반려의 발의는 사용자 전속이므로 아래 CLI에만 있다.
 
+**도구만 사용**하려면 `.mcp.json.example`의 `<REPO>`를 바꿔 연결한다.
+**자동 포착까지 확인**하려면 해당 앱의 MCP 등록에 `--harness`와 앱 이름을 넣고 훅 세 개도 등록한다.
+새 대화 첫 입력으로 **osk 활성화 확인**을 보내고, 답변이 끝난 뒤 아래 [연결 점검](#연결-점검-doctor)을 따른다.
+
 Claude Code에 user scope로 등록:
 
 ```bash
-claude mcp add --scope user osk-system -- <REPO>/.venv/bin/python <REPO>/_governance/_engine/mcp_server.py
+claude mcp add --scope user osk-system -- <REPO>/.venv/bin/python <REPO>/_governance/_engine/mcp_server.py --harness claude
 ```
 
 JSON 설정 파일을 직접 쓰는 클라이언트(Antigravity의
-`~/.gemini/config/mcp_config.json` 등)는 `.mcp.json.example`을 그대로 베끼고
-`<REPO>`만 바꾼다. Codex는 TOML(`~/.codex/config.toml`)을 읽으므로 JSON을 베끼지
-않고 `codex mcp add osk-system -- <REPO>/.venv/bin/python <REPO>/_governance/_engine/mcp_server.py`로
+`~/.gemini/config/mcp_config.json` 등)는 `.mcp.json.example`에서
+`<REPO>`를 바꾼다. 자동 포착을 확인하려면 `"--tools-only"`도
+`"--harness", "antigravity"` 또는 `"--harness", "kiro"`로 바꾼다. Codex는 TOML(`~/.codex/config.toml`)을 읽으므로 JSON을 베끼지
+않고 `codex mcp add osk-system -- <REPO>/.venv/bin/python <REPO>/_governance/_engine/mcp_server.py --harness codex`로
 등록한다. 전송은 stdio다.
 
 Windows에서는 두 경로의 실행 파일 부분이 `.venv\Scripts\python.exe`가 되고,
@@ -306,6 +322,7 @@ sh osk-cli.sh --help       # vault 루트의 런처 — 같은 것(Windows: .\os
 | `integration reopen` | 저장·인용 라운드를 정정한 쪽이 그 라운드를 읽은 검토를 다시 연다(`--ref` 반복, `--reason`) |
 | `growth plan` / `growth prompt` / `growth run` / `growth review` / `growth checkpoint` | Scope 비교 후보·미리보기·한정 실행·Domain 검토 결과·개별 작업 즉시 기록 |
 | `growth status` | 현재 대기량과 기간별 성장 근거를 구분하는 읽기 전용 보고서 — [분모·판독 한계](growth-status.md) |
+| `fork unseal` | 원본을 확인할 수 없는 과거 차단을 직접 검토한 사용자가 대화형 터미널에서만 해제한다. `--harness <이름>` 필수 |
 | `fork doctor` | 구독 fork 준비 점검 — 시작/입력 훅과 같은 판정과 근거, 상태·설정을 쓰지 않는다 (아래) |
 | `doctor` | 이 기기의 하네스 연결과 vault 이행 점검 — MCP·훅 등록, 훅 실행 기록, 문맥 전달, 판본, fork 판정, 남은 일괄 이행. 읽기만 한다 (아래). `--vault`는 vault 내용 점검 — 남은 이행, 기록 충돌, 검증기 위반, 허브 요약 점검, 로컬 의미 색인 상태(`의미 색인`), 대장 크기(`대장 크기`), 정기 검토의 잔재(재검토 후보·포착 막힘·scope 복구·정돈·보호영역 대기), 대화 검토 적체(예상 토큰과 `growth run --daily --backlog`). `--migrate`는 남은 이행을 옮긴다 — 첫 실행은 계획과 종료코드 2, 1시간 안의 확인된 같은 실행이 적용하고 이행 기록을 `_ledger/migration/`에 남긴다. `--repair`는 관측 절의 위반을 기계로 고친다 — 같은 두 걸음이고, 남는 줄마다 할 일을 수리 지시서(`.osk/evidence-repair-orders.md`)로 내며, `unsourced`를 붙이면 기계로 고칠 수 없는 줄까지 본문의 `## 출처 미확인 관측` 절로 내린다(아래). 기계 수리는 지금 엔진이 그 실행을 다시 보아 위반이 아닌 fork 봉쇄 기록(`.osk/fork-containment.json`)도 같은 확인으로 지운다. `--told <표>`는 점검 실패 알림을 사용자에게 전했다고 적는다 — 사용자 화면이 없는 호스트에서 에이전트가 알림에 실린 명령 그대로 부른다. `--health`는 갱신이 앞뒤를 견주려고 읽는 상태(검증기 위반 전수, 남은 이행과 수리할 것의 수)를 JSON으로 낸다 — `checks`를 붙이면 이행과 수리는 세지 않는다 |
 | `organization plan` / `organization review` | 선택한 Scope·기존 Domain의 긴 노드 구간 검토와 참조·허브·분화 완료 확인 |
@@ -476,15 +493,15 @@ Windows Codex 앱은 `OpenAI/Codex/bin/<16자리 해시>/codex.exe`가 실제 �
    `loggedIn=False`이면 2단계를 다시 한다.
 4. Claude fork는 원본과 CLI의 판본이 일치하는지 확인하고, 실행 뒤 `stdout.txt`의
    비-OSK `tool_use`를 사후 감사(`audit_claude_fork`)한다. 위반이 감지되면 검토 묶음을 거부하고
-   `.osk/fork-containment.json`에 기록해 해당 하네스를 즉시 인세션 검토로 전환한다. 기록은 저절로 풀리지
-   않는다 — 그 실행 폴더(`output`)와 감사한 `stdout.txt`의 해시(`evidence`)를 함께 남기고, `doctor`의
-   `fork 봉쇄` 항목이 언제·어느 도구였는지와 지금 엔진으로 그 실행을 다시 본 판정을 보인다. 같은 바이트를
-   지금 엔진이 위반이 아니라고 볼 때만 `doctor --repair`(두 걸음)가 기록을 지운다. 증거가 없거나 달라졌으면
-   기록은 남고, 다시 켜는 것은 사용자의 판단이다 — 남은 것에서 위반을 찾지 못한 것은 위반이 오판이었다는
-   증거가 아니다. 실행 폴더가 없는 v6.2.6 이전 기록은 해시가 없고 도구를 이름으로만(횟수 없이) 적어, 그
-   `stdout.txt`가 감사 때 그대로인지 보일 길이 없다 — `doctor --repair`가 지우지 않는다. `doctor`는 같은
-   도구로 감사에 실패한 실행이 기록부에 하나뿐일 때 그 실행을 그때의 규칙과 지금 규칙으로 본 결과를 보이고,
-   사용자가 그 호출을 본 뒤 `.osk/fork-containment.json`에서 그 항목을 직접 지운다.
+   `.osk/fork-containment.json`에 기록해 해당 하네스를 즉시 인세션 검토로 전환한다. 시작 훅은 새 차단과
+   재판정 변경을 한 번 알린다. 화면이 없는 호스트는 사용자에게 전하고 안내된 `doctor --told`로 확인한다.
+   `overview`에도 차단된 호스트가 나온다. `doctor`의 `fork 봉쇄` 항목에서 실행 폴더와 적발 도구를 확인한다.
+   - 기록 당시의 SHA-256과 같은 `stdout.txt`를 새 엔진이 재감사해 위반이 없을 때만 해제할 수 있다.
+     이 기능을 지원하는 갱신기로 승인된 갱신을 마치면 그 기기에서만 자동 해제하고 결과를 보고한다.
+     다른 기기나 이전 갱신기에서 넘어온 경우 `doctor --repair`로 계획을 확인한 뒤 적용한다.
+   - 여전히 위반이면 차단을 유지한다. 해시가 없는 옛 기록, 바뀌었거나 없는 원본은 자동 해제하지 않는다.
+     사용자가 위험을 검토하고 직접 터미널에서 `fork unseal --harness <이름>`으로 그 기록만 확인한다.
+     에이전트는 이 명령을 실행하지 않는다.
 
 **사용 전 점검 — `fork doctor`.** 등록 뒤 모델 호출 없이 판정을 미리 본다(`--harness claude|codex|antigravity`). 시작/입력 훅의
 분리 작업자가 묻는 것과 같은 검사로 백그라운드 fork 여부와 거부 사유를 내고, 등록 CLI·실제 선택
@@ -712,7 +729,7 @@ Kiro는 B 등급이다 — 시작·입력·종료 훅과 대화 전사는 있고
 `~/.kiro/settings/mcp.json`:
 
 ```json
-{"mcpServers": {"osk-system": {"command": "<PYTHON>", "args": ["<ENGINE>/mcp_server.py"]}}}
+{"mcpServers": {"osk-system": {"command": "<PYTHON>", "args": ["<ENGINE>/mcp_server.py", "--harness", "kiro"]}}}
 ```
 
 `~/.kiro/hooks/osk-system.json`:
@@ -762,7 +779,7 @@ Antigravity(2.0 앱)는 **B 등급**이다 — 시작·입력·종료 훅과 대
 `~/.gemini/config/mcp_config.json`:
 
 ```json
-{"mcpServers": {"osk-system": {"command": "<PYTHON>", "args": ["<ENGINE>/mcp_server.py"]}}}
+{"mcpServers": {"osk-system": {"command": "<PYTHON>", "args": ["<ENGINE>/mcp_server.py", "--harness", "antigravity"]}}}
 ```
 
 `~/.gemini/config/hooks.json`:
@@ -839,8 +856,21 @@ Antigravity(2.0 앱)는 **B 등급**이다 — 시작·입력·종료 훅과 대
 내고, `--harness`는 호스트 하나로 좁힌다. 설정이 osk를 띄우지 못하는 경우(Python
 3.11 미만, `mcp` 패키지 없음, 등록 명령의 Python 없음, 등록한 MCP Python이 서버를
 띄우지 못함)만 실패이며 종료코드 1이다.
-등록하지 않은 기능은 경고다. 이 기기에서 흔적이 없는 호스트(설정 폴더·실행 기록·PATH의
-CLI가 모두 없다)는 건너뛴다.
+맨 위의 앱별 활성화 상태를 먼저 본다. 사용하지 않는 앱은 정보로만 보인다.
+
+처음 쓸 앱을 계획 전에 정해 계획과 적용에 같은 `--harness`를 준다.
+등록과 신뢰를 마치고 새 대화에서 위 확인 요청에 대한 첫 답변이 끝나면 다음처럼 검증한다.
+`codex` 대신 `claude`, `kiro`, `antigravity`도 쓸 수 있다.
+
+```bash
+python _governance/_engine/scripts/setup.py doctor --harness codex --verify
+```
+
+`--verify`는 같은 대화의 시작·입력·종료 훅, MCP 실호출, 완료된 첫 턴 포착을 모두 확인해야 성공한다.
+비동기 포착 중에는 잠시 기다렸다가 다시 실행한다. 도구만 연결됨(`mcp_only`), 훅만 연결됨(`hooks_only`),
+일부 누락(`partial`), 신뢰 필요 또는 비활성화(`untrusted`), 확인 대기(`pending`)에서는 1로 끝난다.
+기본 점검은 기존 종료코드를 유지한다. 시작·입력에서 반쪽 활성화를 알리면 화면이 없는 앱에서는
+안내문을 사용자에게 전한 뒤에만 지정된 `doctor --told` 명령을 실행한다.
 
 - **등록.** MCP 서버와 세 훅이 이 vault의 엔진 사본(`<vault>/_governance/_engine`)을
   부르는지 본다 — 훅과 서버는 자기 파일 자리로 vault를 찾으므로 다른 자리의 엔진을
@@ -859,10 +889,9 @@ CLI가 모두 없다)는 건너뛴다.
   키·그 훅을 돌린 Python 경로·시각뿐이다. 등록됐는데 기록이 없으면 Claude Code에는
   새 세션을, Codex에는 `/hooks`의 신뢰를, Kiro에는 작업 폴더 신뢰와 새 채팅을, Antigravity에는
   새 대화를 안내한다.
-  Codex는 `config.toml`의
-  `[hooks.state]`에 지금 등록의 신뢰 기록이 있는지 먼저 본다. 실행 기록은
-  호스트·사건별이라 옛 등록의 실행일 수 있으므로, 신뢰 기록이 없으면 실행 기록이
-  있어도 경고한다(신뢰 기록이 있으면 정의가 바뀌었는지는 실행 기록이 말한다). 문서의 자리 밖(프로젝트 설정·플러그인)에 등록한 훅도 실행 기록으로 드러나고,
+  Codex는 가능하면 `hooks/list`에서 현재 해시와 신뢰·활성 여부를 대조한다.
+  CLI를 조회할 수 없으면 등록 파일의 신뢰 기록을 검사하고, 확인용 대화에서 실행 증거를 요구한다.
+  문서의 자리 밖(프로젝트 설정·플러그인)에 등록한 훅도 실행 기록으로 드러나고,
   입력을 읽지 못해 호스트를 알아보지 못한 실행은 엔진 항목에 따로 보인다. 기록은 이
   판의 훅이 처음 불린 때부터 쌓인다.
 - **중복.** 같은 사건이 두 자리에 등록되면 호스트는 훅을 같은 입력으로 두 번 띄운다.
@@ -875,9 +904,10 @@ CLI가 모두 없다)는 건너뛴다.
   호출이 있었으면 경고한다. SessionStart는 묶음의 matcher가 고르는 시작 원인(`startup`·
   `resume`·`clear`·`compact`)이 겹칠 때만 함께 걸린다 — `startup` 묶음과 `resume` 묶음에
   따로 둔 등록은 중복이 아니다.
-- **전달.** 세션 시작 훅은 `overview(session=…)` 호출을 안내한다. 그 프로젝트 키의
-  `overview`가 세션 시작 뒤에 불렸으면 훅 문맥이 모델에 닿았다고 본다. 짐작이지
-  증명이 아니다 — 기록이 없으면 새 세션에서 프로젝트 키를 물어 확인하라고 안내한다.
+- **전달.** 첫 대화 확인에만 시작 문맥의 일회용 값을 붙여 `overview`를 호출한다.
+  서버는 등록 인자의 앱 이름과 대화별 확인값을 대조하고 본래 프로젝트 키로 조회한다.
+  기기 로컬 실행 기록에는 앱과 대화 ID, 키, 시각, 확인값과 포착 위치만 남긴다.
+  프로젝트 키만 같은 다른 대화나 작업자 호출로는 확인되지 않는다.
 - **판본.** 관측한 판본과 출처를 참고 정보로 표시한다. Codex와 Antigravity는 판본이 기록된
   가장 최근 훅 실행을 본다. Codex는 기록이 없으면 설정된 fork CLI의 판본을 조회하고,
   조회할 수 없으면 최근 대화의 생성 판본을 표시한다.

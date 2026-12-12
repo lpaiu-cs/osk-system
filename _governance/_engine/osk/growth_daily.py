@@ -29,6 +29,7 @@ import time
 from . import (core, growth, integration, growth_status, raw, transcripts, conversation_capture, conversation_review,
                growth_ledger, worker_process)
 from . import harness as adapters
+from ._portalock import lock_exclusive
 from .vault import Vault
 from . import worker_usage
 
@@ -228,6 +229,24 @@ def adjust(vault: Vault, rows: list[dict], providers: list[str], now: datetime |
              target if target > previous else max(target, -(-previous // 2)))
     return {"at": now.isoformat(timespec="seconds"), "N": n, "S": s, "target": target, "previous": previous,
             "limit": limit, "inflow": inflow, "work": {p: measured["work"][p] for p in providers}}
+
+
+def _completed_since(vault: Vault, since: float) -> bool:
+    """시작한 날(day)이 아니라 끝난 시각(at)을 본다. 앞선 실행 중 예정 시각이 지날 수도 있다."""
+    try:
+        with (vault.root / DAYS).open("rb") as f:
+            for line in f:
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue  # 잘린 한 줄이 다른 날의 유효한 기록을 가리지 않는다.
+                if isinstance(row, dict) and not row.get("backlog"):
+                    at = _at(row)
+                    if at is not None and at.timestamp() >= since:
+                        return True
+    except FileNotFoundError:
+        pass
+    return False
 
 
 def idle(vault: Vault, today: str | None = None) -> dict | None:
@@ -465,7 +484,24 @@ def _day_stop(until: float, done: dict, limit: int, kind: str | None, faults: di
     return None
 
 
-def daily(vault: Vault, commands: list[list[str]], *, invocation: str = "scheduled", backlog: bool = False) -> dict:
+def daily(vault: Vault, commands: list[list[str]], *, invocation: str = "scheduled", backlog: bool = False,
+          since: float | None = None) -> dict:
+    """예약·로그인·수동 실행 모두 하루 예산을 읽기 전부터 종료 기록까지 한 번에 하나만 돈다.
+    묶음별 잠금만으로는 두 실행이 같은 잔여 예산을 읽을 수 있다. 적체 일괄은 하루 예산 밖이다."""
+    if backlog:
+        return _run_day(vault, commands, invocation=invocation, backlog=True)
+    path = core.local_lock_path("osk-growth-day.lock", vault.root)
+    with path.open("a") as lock:
+        try:
+            lock_exclusive(lock, blocking=False)
+        except (BlockingIOError, PermissionError):  # flock은 EAGAIN, Windows LK_NBLCK는 EACCES
+            return {"ok": True, "state": "busy"}
+        if since is not None and _completed_since(vault, since):
+            return {"ok": True, "state": "not_due"}
+        return _run_day(vault, commands, invocation=invocation, backlog=False)
+
+
+def _run_day(vault: Vault, commands: list[list[str]], *, invocation: str, backlog: bool) -> dict:
     """하루 정기 성장 실행. 명령은 공급자마다 하나다(Codex, 그리고 대신 돌 Claude 워커). `backlog`는 대화
     검토 적체를 일괄로 돈다 — 주간 조정·하루 한도·벽시계 예산 없이 Scope 묶음만, 대기열이 비거나 작업자
     이상이 나거나 모든 공급자가 쉴 때까지."""
