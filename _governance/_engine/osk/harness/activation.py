@@ -185,10 +185,12 @@ def registration(vault: Vault, host: str) -> dict:
         return {}
 
 
-def _gaps(state: dict) -> tuple[dict, dict]:
+def _gaps(state: dict, since: float = 0) -> tuple[dict, dict]:
     """누락된 대화와 그 구간만 알림에 묶는다. 다른 대화의 시작·종료는 이 구간을 닫지 않는다."""
     missing_stop, missing_start = {}, {}
     for sid, c in _chats(state).items():
+        if c.get("last_input", c.get("input", 0)) < since:
+            continue
         if c.get("input") and not c.get("start"):
             missing_start[sid] = c["input"]
         if not c.get("waiting"):
@@ -202,7 +204,6 @@ def _gaps(state: dict) -> tuple[dict, dict]:
 
 
 def _classification(state: dict, row: dict, registered: set, has_mcp: bool, untrusted: bool) -> str:
-    missing_stop, missing_start = _gaps(state)
     if untrusted:
         return "untrusted"
     if not has_mcp:
@@ -210,7 +211,9 @@ def _classification(state: dict, row: dict, registered: set, has_mcp: bool, untr
     if not row and (not registered or state.get("overview")):
         return "mcp_only"
     original = row.get("wiring", {}).get("events", [])
-    if missing_stop or missing_start or set(original) - registered:
+    # 이전 대화의 경고는 남기되 새 설치 확인을 시작한 뒤 발생한 누락만 검증에 반영한다.
+    since = row.get("start", 0) if row.get("attempt") or row.get("mcp") else 0
+    if any(_gaps(state, since)) or set(original) - registered:
         return "partial"
     if any(k not in registered and not row.get(k) for k in base.SCRIPTS):
         return "partial"

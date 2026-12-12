@@ -801,6 +801,23 @@ with mock.patch.object(host, 'registrations', return_value=(servers,hooks,[])), 
     assert report['hosts'][0]['summary']['level'] == 'fail' and report['counts']['fail'] >= 1
     assert doctor.report(VAULT, name)['hosts'][0]['summary']['level'] == 'warn'
     assert '활성화 검증 미통과' in shown
+    # A trust change does not run setup. Keep both gaps visible, but let a fresh check pass.
+    A.prompted(VAULT, name, 'no-start', key, 0, 1, True)
+    A.stopped(VAULT, name, 'no-start', key)
+    previous = A.warning(VAULT, name)
+    assert '시작' in previous[1] and '종료' in previous[1]
+    with mock.patch.object(worker_preflight, 'codex_hook_trust', return_value=trust):
+        M.overview(begin('recovered'))
+        A.stopped(VAULT, name, 'recovered', key)
+        assert not doctor.report(VAULT, name, verify=True)['ok'], 'capture is still pending'
+        capture('recovered')
+        verified = doctor.report(VAULT, name, verify=True)
+        assert verified['ok'] and '활성화 확인 완료' in doctor.text(verified), verified
+        assert previous == A.warning(VAULT, name), 'verification must not consume the other chats’ warnings'
+        assert M.overview(key)['activation']['state'] == 'partial'
+        A.prompted(VAULT, name, 'no-start', key, 1, 2, False)
+        assert status()['state'] == 'partial', 'a fresh problem in the old chat must still count'
+    assert not doctor.report(VAULT, name, verify=True)['ok'], 'a new trust failure must still count'
 A.prompted(VAULT, name, 'missing-stop', key, 0, 2, False)
 said, why = A.warning(VAULT, name)
 assert '종료' in why and said.startswith('activation:codex:')
