@@ -181,7 +181,7 @@ def main():
         out = D.create_node(VAULT, {"key": "legacy-proof", "sources": [ref], "hub": "W1"},
                             title="hidden-raw-proof", summary="preserved observation",
                             body="The observed result is retained.\n\n# 관측\n\n"
-                                 "- 2026-10-31 · `proof#1` · 지지 — durable observation",
+                                 "- 2026-10-31 · `proof#1` — durable observation",
                             drafter="test-model", space="00_Scope/W1")
         assert out["distillation"]["status"] == "complete", out
         target = root / out["path"]

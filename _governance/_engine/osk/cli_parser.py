@@ -182,9 +182,9 @@ def _roots(sub) -> None:
 
 
 def _evidence(sub) -> None:
-    p = sub.add_parser("evidence", help="근거 절 (헌법 제8조 6항)")
+    p = sub.add_parser("evidence", help="관측 절 (헌법 제8조 6항)")
     ev = p.add_subparsers(dest="evidence_cmd", required=True)
-    q = ev.add_parser("migrate", help="비노드 derived-from을 근거 절의 지지 줄로 옮기는 이행 계획 (v5.4)")
+    q = ev.add_parser("migrate", help="비노드 derived-from을 관측 절 줄로 옮기는 이행 계획 (v5.4)")
     q.add_argument("--apply", action="store_true", help="계획대로 옮기고 이행 기록을 남긴다")
 
 

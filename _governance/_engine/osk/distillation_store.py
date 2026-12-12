@@ -386,9 +386,21 @@ def sources_cited_in_node(vault: Vault, sources: list[dict], node, idx,
     return all((k := source_claude_key(s)) is not None and k in keys for s in missing)
 
 
+DOMAIN_RAW_ERR = ("Domain 노드는 인용 기록(원료 라운드)을 직접 증류·재확인할 수 없다 — "
+                  "Scope 노드로 증류한 뒤 derived-from으로 참조하라(헌법 제8조 3항)")
+
+
+def has_domain_raw_violation(vault: Vault, target_path: Path, sources: list[dict]) -> bool:
+    """Domain 대상에 원료 라운드(비노드) 출처를 직접 거는 헌법 제8조 3항 위반인가."""
+    return (placement.space_of(vault, target_path)[0] == "domain"
+            and any(isinstance(s, dict) and not s.get("id") for s in sources))
+
+
 def approved_blob_matches(vault: Vault, job: dict, entry_rel: str, blob: bytes, idx,
                           records: raw.Records | None = None) -> bool:
     """승인본 blob이 증류 저널의 내용 결속과 필수 출처 인용을 모두 충족하는가(Step 1·Step 2 공통 판정)."""
+    if has_domain_raw_violation(vault, vault.root / entry_rel, job.get("sources") or []):
+        return False
     if not target_matches_bytes(job["target"], Path(entry_rel), blob):
         return False
     try:

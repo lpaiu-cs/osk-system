@@ -630,7 +630,7 @@ class OrganizationTests(unittest.TestCase):
             rp=VAULT.root/"00_Scope/W1/_raw/evidence.md"; rp.parent.mkdir(parents=True,exist_ok=True)
             rp.write_text("## 1"+chr(10)+"Observed",encoding="utf-8")
             for anchor in ("999","not-a-round"):
-                section=chr(10)*2+"## 근거"+chr(10)*2+"- 2026-10-31 · `evidence#"+anchor+"` · 지지 — observed"
+                section=chr(10)*2+"## 근거"+chr(10)*2+"- 2026-10-31 · `evidence#"+anchor+"` — observed"
                 result=write.update_node(VAULT, "A",old_text="Restored knowledge",new_text="Restored knowledge"+section)
                 assert any(i["issue"]=="evidence_unresolved" for i in result["reference_review"]["items"]),result
                 rejected(lambda: organization.review(VAULT, job["key"],"W1","complete","Invalid evidence coordinate",after=organization.snapshot(VAULT, "W1")["snapshot"]))

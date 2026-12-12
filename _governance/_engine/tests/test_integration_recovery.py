@@ -50,7 +50,7 @@ def setup(ack=True):
     cite = conversation_cite.cite(VAULT, 'claude/' + sid, turn='-1')
     first['cited'] = cite['round_ref']
     # The round is bound by its 근거 line, not by derived-from (Constitution art. 8 §6).
-    first['line'] = chr(10).join(['', '', '## 근거', '', '- 2026-10-31 · `' + cite['coordinate'] + '` · 지지 — question 1'])
+    first['line'] = chr(10).join(['', '', '## 근거', '', '- 2026-10-31 · `' + cite['coordinate'] + '` — question 1'])
     created = D.create_node(VAULT, {'key':proof_key,'sources':[first['cited']],'hub':'W1'},
                             title='Retained observation', summary='Recovery evidence',
                             body='A completed observation worth retaining.' + first['line'],
@@ -134,13 +134,18 @@ class IntegrationRecoveryTests(unittest.TestCase):
 
     def test_structural_break_is_reported_not_reopened(self):
         self.check_case("""
+            from osk import provenance
             first, created = setup()
             dropped = write.update_node(VAULT, created['id'], body='A completed observation worth retaining.',
-                                        expect_hash=created['new_hash'])   # drops the 근거 line
+                                        expect_hash=created['new_hash'])   # Step 2b: provenance lives in ledger, not 근거
             assert dropped['ok'], dropped
+            kept = conversation_review.review_status(VAULT, 'claude', sid, first['through'])
+            assert kept['status'] == 'complete' and 'structure' not in kept, kept
+            eid = D._load(VAULT, proof_key)['provenance_event_id']
+            provenance.record_revoked(VAULT, eid, created['id'], reason='test-revoke')
             done = conversation_review.review_status(VAULT, 'claude', sid, first['through'])
             assert done['status'] == 'complete', done
-            assert done['structure'] == [{'key': proof_key, 'reason': 'target no longer cites its source'}], done
+            assert done['structure'] == [{'key': proof_key, 'reason': 'provenance record missing or revoked'}], done
             (VAULT.root / created['path']).unlink()
             gone = conversation_review.review_status(VAULT, 'claude', sid, first['through'])
             assert gone['structure'][0]['reason'] == 'target missing', gone

@@ -5,7 +5,7 @@
 from __future__ import annotations
 import re
 from .core import ID_RE
-from . import contract, evidence, graph, placement, raw, rechecks
+from . import contract, evidence, graph, placement, provenance, raw, rechecks
 from .errors import WriteError
 from .vault import Vault
 
@@ -108,6 +108,23 @@ def topology_check(vault: Vault, idx: graph.Index) -> list[str]:
                 if not ok:
                     errs.append(f"scope 간 직접 참조: [{kind[1]}] {stem} → "
                                 f"{name} {tkind}")
+    return errs + _domain_provenance_errors(vault, idx)
+
+
+def _domain_provenance_errors(vault: Vault, idx: graph.Index) -> list[str]:
+    """출처 원장(`_ledger/provenance.jsonl`)의 활성 원료 라운드 참조에 대한 헌법 제8조 3항 검사(#491)."""
+    try:
+        prov_raw = provenance.active_raw_refs_by_node(vault)
+    except (OSError, ValueError):
+        return []
+    if not prov_raw:
+        return []
+    errs = []
+    for stem, (p, kind) in idx.nodes.items():
+        if kind[0] != "domain":
+            continue
+        for ref in prov_raw.get(idx.node(p).id, ()):
+            errs.append(f"Domain의 인용 기록 직접 참조(출처 원장): {stem} → {ref}")
     return errs
 
 

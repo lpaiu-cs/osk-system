@@ -285,7 +285,7 @@ class GrowthStatusTests(unittest.TestCase):
             for i in range(3):
                 out=distillation.create_node(VAULT,{'key':'k'+str(i),'sources':[cited['round_refs'][i]],'hub':'W1'},
                     title='Kept '+str(i),summary='kept',
-                    body='Durable claim '+str(i)+'.'+chr(10)*2+'# 관측'+chr(10)*2+'- 2026-10-01 · `observed#1–3` · 지지 — seen',
+                    body='Durable claim '+str(i)+'.'+chr(10)*2+'# 관측'+chr(10)*2+'- 2026-10-01 · `observed#1–3` — seen',
                     drafter='test',space='00_Scope/W1')
                 assert out['distillation']['status']=='complete',out
                 receipts.append(distillation.status(VAULT,'k'+str(i)))
@@ -477,7 +477,7 @@ class GrowthStatusTests(unittest.TestCase):
             recs = raw.Records(VAULT)
             ca, cb = raw.coordinate(VAULT, p_a, 1, recs), raw.coordinate(VAULT, p_b, 1, recs)
             res_n = write.create_node(VAULT, 'MetricDup', 'dup',
-                                      f'Claim.\\n\\n# 관측\\n\\n- 2026-11-10 · `{ca}` · 지지 — one\\n- 2026-11-10 · `{cb}` · 지지 — two',
+                                      f'Claim.\\n\\n# 관측\\n\\n- 2026-11-10 · `{ca}` — one\\n- 2026-11-10 · `{cb}` — two',
                                       'gpt-6-astra', space='00_Scope/W1')
             assert res_n['ok'], res_n
 

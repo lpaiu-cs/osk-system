@@ -124,7 +124,8 @@ _QUEUE_RULES = (
     "stays open and its next selection receives the reason as previous_deferral (Bylaws §7 2). "
     "Resume a previous_deferral rather than repeating its whole read; state_changed means the "
     "node or target changed since. A recheck never rewrites the observation lines a node "
-    "cites: an observation the node can no longer explain stays as a 조건 or 반례 line, and a "
+    "cites: an observation the node can no longer explain stays in the body or observation "
+    "section to mark its boundary or counterexample, and a "
     "reinterpretation is written on the node that reinterprets it, never as a new reference "
     "from the observation's node back to it (Bylaws §7 2).\n"
     "Scope jobs decide node splitting and placement (Mechanism §9-4 3; Bylaws §3 8). Each "
@@ -164,7 +165,7 @@ _TURNS_ENDED = (
 )
 _REVIEW_RULES = (
     "Cite only a turn a node needs as evidence with cite_round(conversation, turn or quote), "
-    "using its round_ref as a distill source and its coordinate in the node's 근거 line. "
+    "using its round_ref as a distill source (and its coordinate if adding a key `# 관측` line). "
     "For stored rounds read current scope_memory and read_cited(view=review) to select claims. "
     "Follow scope_recovery instructions when present; preserve durable entries before making room. "
     "Resume a previous_deferral where it stopped rather than repeating its whole read; if it "
@@ -196,24 +197,21 @@ _REVIEW_RULES = (
     "history: add an older fact only as dated history, and never replace, weaken or reorder "
     "a current claim with an older one. If a round contradicts the current node, keep the "
     "current claim and record the earlier state with its date, or defer when the order is unclear. "
-    # 2026-10-05 사용자 결정(#136 M3 `## 근거` 절과 그 작성 규칙).
-    "Every round given as a distill source gets one line in the node's \"# 관측\" section, at "
-    "the end of the body, as \"- <round date> · <coordinate> · 지지|조건|반례 — <what the round "
-    "showed, about 50 characters>\": derived-from takes nodes only, and the engine checks the "
-    # 2026-11-07 사용자 결정(#273): 본문을 고치지 않는 것은 지지에 한한다 — 조건·반례는 주장의 범위나 참을
-    # 바꿀 수 있다. 수치를 본문에 묶던 말("numbers")은 뺐다 — 수치도 사본이면 옮겨 적지 않고, 자기 값이면
-    # 본문에 둔다. 자리는 수치인지가 아니라 첫 기록이 정한다(docs/abstraction-review.md §12).
-    "sources against these lines. When a round only supports a claim "
-    "a node already holds, do not rewrite the body or add notes about this review; add only its "
-    "line. The coordinate, written as code "
-    "in backticks rather than a link, is the coordinate that cite_round or read_cited returns, "
-    "such as 42cf0fc0#1; "
-    "consecutive rounds that make one point share a line, such as 42cf0fc0#41–42. If the node "
-    "already ends with an observation section (\"# 관측\", or \"## 근거\" from before v5.6), add "
-    "the line there rather than opening a second one. When the node reads the round in its own "
-    "terms, put that reading on the same line. Add a line "
-    "only for independent support, a condition or a counterexample; keep actions and "
-    "asides in the body. "
+    # #491 Step 2b: 원료 출처는 출처 원장(_ledger/provenance.jsonl)이 자동 보존하고,
+    # 본문 변경 없는 단순 재확인은 covered_by 0바이트 경로를 쓰며, 핵심 관측만 2칸 형식으로 적는다.
+    "Full round provenance for distill.sources is persisted in `_ledger/provenance.jsonl` "
+    "(derived-from takes nodes only), so you do not need to add a `# 관측` line for every "
+    "cited round. When a round only reconfirms a claim an existing node already holds with no "
+    "body edit needed, do not rewrite the node or add observation bloat — call "
+    "`update_node(name=..., distill={key, sources, covered_by})` with a unique 10..200-char "
+    "quote from `main_prose` (zero-byte .md change). When recording a key human-readable "
+    "observation in the trailing `# 관측` section, use the 2-column form "
+    "`- <round date> · `<coordinate>` — <what the round showed, about 50 characters>` (never "
+    "legacy 3-column `지지|조건|반례`). The coordinate, written as code in backticks rather than "
+    "a link, is what cite_round or read_cited returns (such as `42cf0fc0#1`, `42cf0fc0#41–42`, "
+    "or `42cf0fc0#12,45–47,88`). If the node already ends with `# 관측` (or pre-v5.6 `## 근거`), "
+    "append there rather than opening a second section; put any node-specific reading on the "
+    "same line. "
     "Use each Scope job's key plus a stable target suffix for distill.key. A key is bound to "
     "one exact request: reuse it only to retry or resume that request, and give a further, "
     "different distillation into the same target a new suffix such as -2. Reuse complete "

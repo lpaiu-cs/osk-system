@@ -626,9 +626,9 @@ def test_update_no_change():
 def test_evidence_line_format_on_write():
     """쓰기는 이번에 더하거나 고친 형식 위반 관측 줄을 거부한다(#321). 이미 있던 위반은 막지 않고
     응답의 `malformed_evidence`로 알린다(설계 D10). 좌표 미해석은 지금처럼 막지 않는다."""
-    ok_line = "- 2026-11-09 · `https://example.com/a` · 지지 — 바른 줄"
-    bads = ["- 2026-11-09 · 사용자 대화 · 지지 — 좌표가 인라인 코드가 아니다",
-            "- 2026-11-07 · PR #12 · 반례 — 좌표가 PR 번호 맨글이다",
+    ok_line = "- 2026-11-09 · `https://example.com/a` — 바른 줄"
+    bads = ["- 2026-11-09 · 사용자 대화 — 좌표가 인라인 코드가 아니다",
+            "- 2026-11-07 · PR #12 — 좌표가 PR 번호 맨글이다",
             "- 2026-11-04 · `<기록>#1` · 결정 — 입장이 셋 밖이다"]
     p = ROOT / "00_Scope/W1/regr-evfmt.md"
     try:
@@ -659,7 +659,7 @@ def test_evidence_line_format_on_write():
         r = _w(write.update_node, VAULT, "regr-evfmt", old_text=bads[1], new_text=f"{bads[1]}\n{bads[1]}")
         check("이미 있던 틀린 줄과 같은 줄을 하나 더 더하면 거부한다",
               not r["ok"] and r["violations"].count(f"형식이 다른 관측 줄: {bads[1][:60]}") == 1, r)
-        fixed ="- 2026-11-07 · `https://example.com/pr/12` · 반례 — 고친 줄"
+        fixed = "- 2026-11-07 · `https://example.com/pr/12` — 고친 줄"
         r = _w(write.update_node, VAULT, "regr-evfmt", old_text=bads[1], new_text=fixed)
         check("틀린 줄을 바르게 고치면 받고 목록이 빈다", r["ok"] and "malformed_evidence" not in r, r)
     finally:

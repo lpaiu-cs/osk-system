@@ -389,7 +389,7 @@ def test_surface_name_roundtrip():
     check("정정 전 이름과 id로 변경 이유를 열 수 있다",
           first["title"] == h["title"] and first["id"] == h["id"] and
           all("호환성" in M.read_node(key)["body"] for key in (first["title"], first["id"])), first)
-    evidence = "\n\n# 관측\n- 2026-11-19 · `https://example.org/policy` · 지지 — 적용 조건"
+    evidence = "\n\n# 관측\n- 2026-11-19 · `https://example.org/policy` — 적용 조건"
     for label, claim, supplied, review in [
         ("근거 추가", reason + evidence, None, False),
         ("근거 정정", reason + evidence.replace("적용 조건", "적용 일자"), None, False),

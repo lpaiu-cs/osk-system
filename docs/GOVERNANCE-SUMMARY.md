@@ -27,9 +27,9 @@
      ```markdown
      # 관측
 
-     - 2026-12-03 · `3cb03a1b#1` · 지지 — What this turn or source showed
+     - 2026-12-03 · `3cb03a1b#1` — What this turn or source showed
      ```
-     Each line marks `지지` (supports), `조건` (conditional), or `반례` (counterexample).
+     Full round provenance is tracked in `_ledger/provenance.jsonl` (queryable via `read_cited(node=...)`), so `# 관측` only needs human-readable highlights; reconfirming an existing claim uses `update_node(distill={key, sources, covered_by})` with zero `.md` changes.
 4. **Search & rechecks.**
    - Search covers all knowledge Spaces (excluding `_governance/` and `Workbench/transit/`), ranking BM25 relevance multiplied by bounded recency, dependency centrality `D(v)`, and session scope locality (plus opt-in local `bge-m3` semantic RRF).
    - Editing an upstream source marks downstream `derived-from` dependents as **recheck candidates** (`rechecks`), surfaced in `overview` and closed via `update_node(rechecked=...)`.

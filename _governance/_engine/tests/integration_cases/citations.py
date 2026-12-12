@@ -562,7 +562,7 @@ print(json.dumps({'record': st['record'], 'refs': st['pending_refs'], 'appended'
                          (True, cited["round_ref"], "user-1", "2026-10-11"))
 
         # Distillation with a wrong execution-day date gets auto-aligned and binds the review ACK to n-2.
-        body = f"Merged with score 99.\n\n# 관측\n\n- 2026-12-01 · `{cited['coordinate']}` · 지지 — benchmark merged"
+        body = f"Merged with score 99.\n\n# 관측\n\n- 2026-12-01 · `{cited['coordinate']}` — benchmark merged"
         saved = D.create_node(VAULT, {"key": self.sid + "-n2", "sources": [cited["round_ref"]], "hub": "W1"},
                               title=self.sid + "-n2", summary="merged score 99", body=body,
                               drafter="test-model", space="00_Scope/W1")
@@ -570,7 +570,7 @@ print(json.dumps({'record': st['record'], 'refs': st['pending_refs'], 'appended'
         self.assertEqual(saved["observation_dates_adjusted"],
                          [{"coordinate": cited["coordinate"], "was": "2026-12-01", "fixed": "2026-10-11"}])
         saved_body = contract.parse(ROOT / saved["path"]).body
-        self.assertIn(f"- 2026-10-11 · `{cited['coordinate']}` · 지지 — benchmark merged", saved_body)
+        self.assertIn(f"- 2026-10-11 · `{cited['coordinate']}` — benchmark merged", saved_body)
         conversation_review.acknowledge(VAULT, "claude", self.sid, st["through"], "preserved",
                                         "Merged result recorded.", [{"key": self.sid + "-n2"}])
         self.assertEqual(conversation_review.review_status(VAULT, "claude", self.sid, st["through"])["status"], "complete")

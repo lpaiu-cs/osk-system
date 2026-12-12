@@ -137,7 +137,7 @@ Body in Markdown, with links such as [[Another node]].
 
 # 관측
 
-- 2026-08-02 · `3f9c2a7e#2` · 지지 — what the cited round showed
+- 2026-08-02 · `3f9c2a7e#2` — what the cited round showed
 ```
 
 ### 2.1 Frontmatter
@@ -222,26 +222,29 @@ The body is Markdown, as Obsidian reads it.
   none, and a full-width colon also reads. A clause with a missing section or
   item grants nothing.
 - **Observation section**: a claim node may end with a `# 관측` section that
-  lists its non-node evidence — observations — one list item per piece:
-  `- <date> · <coordinate> · 지지|조건|반례 — <what it showed>` (Constitution
-  Article 8 6, Bylaws §1 5, Mechanism §8 9). When the node reads the observation
+  lists its key human-readable non-node evidence — observations — one list item per piece:
+  `- <date> · <coordinate> — <what it showed>` (Constitution
+  Article 8 6, Bylaws §1 5, Mechanism §8 9). Legacy 3-column lines
+  (`- <date> · <coordinate> · 지지|조건|반례 — <what it showed>`) remain readable
+  and valid in validators, while new writes block adding or modifying legacy
+  3-column lines. When the node reads the observation
   in its own terms, the same line carries that reading (Constitution Article 9 3).
   A section opened by the pre-v5.6 heading `## 근거` reads the same, and
   `osk doctor --migrate` renames it. A `# 관측` with nothing before it is the
   title of a node named 관측, not the section. The coordinate is written as code rather than a link and has
   one of four forms. A cited round is the record hash shortened to its first 8
   hex characters (longer when two records share them) and the round number,
-  such as `42cf0fc0#1`; consecutive rounds that make one point share a line
-  (`42cf0fc0#41–42`), and `cite_round` and `read_cited` return the coordinate as
+  such as `42cf0fc0#1`; consecutive or multiple rounds from the same record that make one point share a line
+  (`42cf0fc0#41–42`, `42cf0fc0#12,45–47,88`), and `cite_round` and `read_cited` return the coordinate as
   `coordinate`. A record without a hash name keeps its whole name. A vault
   non-node file is its root-relative path, with `#<heading>` when needed; a
   registered external root's file is `<alias>:<path>` (section 4.13); a web
   page is its URL.
-  Only independent support, a condition or a
-  counterexample gets a line; actions and numbers stay in the body. A
-  distillation's cited-round sources are checked against these lines, and a
-  round that only supports a held claim adds its line without rewriting the
-  claim. A Domain node cites no round here either (Constitution Article 8 3),
+  Full distillation and reconfirmation provenance is persisted in `_ledger/provenance.jsonl`
+  (Mechanism §8 10) and queried via `read_cited(node=...)`, so distillation no longer
+  forces a `# 관측` line for every cited round; reconfirming a claim an existing node
+  already holds uses `update_node(distill={key, sources, covered_by})` with zero `.md`
+  diff. A Domain node cites no round here either (Constitution Article 8 3),
   and a coordinate that does not resolve is reported with the write and in
   reference reviews (Mechanism §9-4 1). The section is not part of the node's
   state for rechecks (Bylaws §7 2):
@@ -284,7 +287,7 @@ Mechanism §8 2). Non-node evidence is a line in the evidence section instead
   (`"[[_sources/plan.pdf]]"`). The engine still reads them and a write may
   remove them, but no write adds one. The validator rule `evidence-section`
   reports them until they move to the evidence section;
-  `osk evidence migrate` moves them as `지지` lines.
+  `osk evidence migrate` moves them as 2-column observation lines.
 
 `conflicts` is a case marker (Mechanism §8 2; Bylaws §9 4). Its target is
 either `"[[CASE-<year>-<n>]]"`, an open (`docketed`) case that lists the node as
@@ -421,6 +424,7 @@ Every `*.jsonl` file under `00_Scope/Workbench/_ledger/` is a ledger
 | `workspaces.jsonl` | `rule` | none | `workspaces.add` (an installing agent) | §6-2 6 |
 | `release.jsonl` | `ack` | none (section 4.12) | `osk.update --ack` (an agent) | none |
 | `roots.jsonl` | `declare`, `retire` | `alias` | `osk roots` (user) | §1 6 |
+| `provenance.jsonl` | `distilled`, `covered`, `revoked` | `event_id` | distillation, `covered_by`, `revert` | §8 10 |
 | `migration/events.jsonl` | `archive`, `move`, `transform`, `hold`, `drop` | none | not appended by the engine | §5 |
 | `signatures.jsonl` | preserved records | none | never appended | §3 9 |
 
@@ -445,6 +449,10 @@ free text that is empty when none was given. Tree values are
 `sha256:<64 hex>` tree hashes (section 5). `moves_seen` lists the heads of
 `moves.jsonl` when the record was written; it bounds which moves a later revert
 undoes. A record without `moves_seen` is bounded by rid time instead.
+`protect` and `approve` records also carry `provenance_seen` (opt.), the heads
+of `provenance.jsonl` at approval time (after flushing any already-approved
+pending local distillations); a later `revert` uses it to decide which
+unapproved provenance events to append as `revoked` (Mechanism §8 10).
 
 - **State** (Mechanism §3 5): the single causal maximum for a `region` decides
   it. After `protect` or `approve` the approved snapshot is `accepted`; after

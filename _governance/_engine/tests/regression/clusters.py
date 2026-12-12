@@ -325,7 +325,7 @@ def test_plain_write_placement():
               r.get("hub_links") == [{"hub": "W1", "add": ["regr-pl"]}], r)
 
         # 끝부분에 `# 관측` 절이 있는 허브에는 관측 절 앞에 Link 줄을 넣어 형식 위반을 피한다(#424)
-        obs_line = "- 2026-11-26 · `https://example.com/spec` · 지지 — 허브 관측"
+        obs_line = "- 2026-11-26 · `https://example.com/spec` — 허브 관측"
         obs_body = f"{top_body.rstrip()}\n\n# 관측\n\n{obs_line}\n"
         check("전제: 허브에 관측 절 추가",
               _w(write.update_node, VAULT, "W1", body=obs_body, expect_hash=C.sha256_file(top)).get("ok"))

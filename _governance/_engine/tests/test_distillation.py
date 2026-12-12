@@ -239,7 +239,7 @@ def _child():
                 record = raw.append_rounds(VAULT, self.name, self.name + "-raw", [{"user": "q", "agent": "a"}], "00_Scope/W1")
                 self.spec["sources"] = [record["round_refs"][0]]
                 self.args["body"] += ("\n\n## 근거\n\n- 2026-10-31 · `"
-                                      + raw.coordinate(VAULT, record["path"], 1) + "` · 지지 — q")
+                                      + raw.coordinate(VAULT, record["path"], 1) + "` — q")
                 atomic = nodefile.write_file
                 target = VAULT.root / "00_Scope/W1" / (self.args["title"] + ".md")
                 reserved = []
@@ -465,7 +465,7 @@ def _child():
                     [{"user": "first observation", "agent": "first result"},
                      {"user": "second observation", "agent": "second result"}], space="00_Scope/W1")
                 self.spec["sources"] = [record["round_refs"][0]]
-                line = "- 2026-10-31 · `{}` · 지지 — first observation"
+                line = "- 2026-10-31 · `{}` — first observation"
                 first, second = (raw.coordinate(VAULT, record["path"], n) for n in (1, 2))
                 self.args["body"] += "\n\n## 근거\n\n" + line.format(first)
                 out = self.create()
@@ -475,11 +475,15 @@ def _child():
                 raw.append_rounds(VAULT, self.name, self.name,
                     [{"user": "third observation", "agent": "third result"}])
                 self.assertEqual(D.status(VAULT, self.key)["status"], "complete")
-                # Isolate exact-anchor verification: even a matching target byte
-                # receipt cannot turn round #2 into evidence from round #1.
+                # Step 2b: raw provenance lives in _ledger/provenance.jsonl, so editing # 관측 stays complete.
                 write.update_node(VAULT, out["id"], old_text=line.format(first), new_text=line.format(second))
+                self.assertEqual(D.status(VAULT, self.key)["status"], "complete")
+                # Isolate legacy exact-anchor verification: for pre-Step2 receipts without ledger proof,
+                # even a matching target byte receipt cannot turn round #2 into evidence from round #1.
                 job = D._load(VAULT, self.key)
                 job["target"].pop("paragraphs", None)
+                job["target"].pop("paragraphs_scope", None)
+                job.pop("provenance_event_id", None)
                 job["target"]["hash"] = core.sha256_file(VAULT.root / out["path"])
                 D._save(VAULT, job)
                 checked = D.status(VAULT, self.key)
@@ -602,6 +606,7 @@ def _child():
                         D.create_node(VAULT, self.spec, **args)
                 job = D._load(VAULT, self.key)
                 self.assertFalse(target.exists())
+                job["target"].pop("paragraphs_scope", None)
                 job["target"]["paragraphs"] = [core.sha256_bytes(b"Verified on Linux.")]  # the earlier engine's
                 D._save(VAULT, job)
                 again = D.create_node(VAULT, self.spec, **args)
@@ -612,7 +617,7 @@ def _child():
             def test_legacy_whole_file_receipt_keeps_its_binding(self):
                 out = self.create()
                 legacy = D.status(VAULT, self.key)
-                legacy["target"] = {k: v for k, v in legacy["target"].items() if k != "paragraphs"}
+                legacy["target"] = {k: v for k, v in legacy["target"].items() if k not in ("paragraphs", "paragraphs_scope")}
                 target = VAULT.root / out["path"]
                 body = contract.parse(target).body
                 write.update_node(VAULT, out["id"], body=body.rstrip() + "\n\nA later, unrelated note.\n",
@@ -785,14 +790,16 @@ def _child():
                     raw.read_round(VAULT, f"{short}#1,99", max_chars=4000, view="full")
                 with self.assertRaises(write.WriteError):
                     raw.read_round(VAULT, f"{short}#1–999999999999", max_chars=4000, view="full")
-                # 2칸·3칸 읽기 호환 파서 vs 현행 공식 3칸 정책 분리
+                # 2칸 공식 문법 vs 구형 3칸 읽기 호환 파서 분리 (Step 2b)
                 mixed = (
                     "주장.\n\n# 관측\n\n"
                     f"- 2026-11-09 · `{short}#1,3` · 지지 — 구형 3칸\n"
                     f"- 2026-11-10 · `{short}#2` — 신형 2칸\n"
                 )
-                self.assertEqual(len(evidence.lines(mixed)), 1)
-                self.assertEqual(len(evidence.malformed(mixed)), 1)  # Step 1에서는 공식 정책 유지
+                self.assertEqual(len(evidence.lines(mixed)), 2)
+                self.assertEqual(len(evidence.malformed(mixed)), 0)
+                self.assertEqual(len([m for _, m in evidence.scan(mixed, compat=False) if m]), 1)
+                self.assertEqual(len(evidence.legacy_3col_lines(mixed)), 1)
                 compat = evidence.parse_lines(mixed)
                 self.assertEqual(len(compat), 2)
                 self.assertEqual((compat[0].group(1), compat[0].group(2), compat[0].group(3), compat[0].group(4)),
@@ -800,7 +807,7 @@ def _child():
                 self.assertEqual((compat[1].group(1), compat[1].group(2), compat[1].group(3), compat[1].group(4)),
                                  ("2026-11-10", f"{short}#2", None, "신형 2칸"))
                 self.assertEqual(len(evidence.cited_rounds(VAULT, mixed, compat=True)), 3)
-                self.assertEqual(len(evidence.cited_rounds(VAULT, mixed, compat=False)), 2)
+                self.assertEqual(len(evidence.cited_rounds(VAULT, mixed, compat=False)), 1)
 
             def test_provenance_ledger_crash_union_conflict_and_revert(self):
                 from osk import approval_acts, approvals, cli, provenance, region_tree, validate
@@ -1257,15 +1264,20 @@ def _child():
                         approval_acts.unprotect(VAULT, dom_space, "cleanup")
 
             def test_legacy_receipt_classifier_conservative_dry_run(self):
-                from osk import distillation_store as ds, raw
+                from osk import distillation_store as ds, prose, raw
                 rec = raw.append_rounds(VAULT, "repo/491leg", "claude-491leg" + "b" * 24, [("q", "a")])
                 coord = raw.coordinate(VAULT, rec["path"], 1)
-                obs_line = f"- 2026-11-09 · `{coord}` · 지지 — observed"
+                obs_line = f"- 2026-11-09 · `{coord}` — observed"
                 out = D.create_node(VAULT, {"key": "leg-491-main", "sources": [rec["round_refs"][0]], "hub": "W1"},
                                     title="Leg491Main", summary="leg",
                                     body=f"Original claim.\n\n# 관측\n\n{obs_line}\n",
                                     drafter="fable-5", space="00_Scope/W1")
                 job = ds.load(VAULT, "leg-491-main")
+                # Step 2 이전 전체 본문 결속 구형 저널 모사
+                job["target"].pop("paragraphs_scope", None)
+                job["target"]["paragraphs"] = sorted(
+                    core.sha256_bytes(t.encode()) for t in prose.segment_texts(contract.parse(VAULT.root / out["path"]).body))
+                ds.save(VAULT, job)
                 # 원 파일 해시 일치: main과 obs 귀속이 정확히 분리된다
                 c1 = ds.classify_legacy_job(VAULT, job)
                 self.assertEqual(c1["status"], "ready_main_prose")
@@ -1297,13 +1309,14 @@ def _child():
                 pairs = [(f"질문 {i}", f"답변 {i}") for i in range(1, 13)]
                 rec = raw.append_rounds(VAULT, "repo/491q", "claude-491q" + "c" * 24, pairs)
                 short = raw.Records(VAULT).short("claude-491q" + "c" * 24)
-                obs_lines = [f"- 2026-11-09 · `{short}#1,3–4` · 지지 — multi"]
-                obs_lines += [f"- 2026-11-09 · `{short}#{i}` — two col" for i in range(5, 13)]
-                # 2칸 줄은 Step 1 쓰기 정책상 거부되므로 일단 3칸으로 증류 생성 뒤, 2칸 읽기 호환은 파일에 보강
+                obs_lines = [f"- 2026-11-09 · `{short}#1,3–4` — multi"]
+                obs_lines.append(f"- 2026-11-09 · `{short}#5` · 지지 — legacy three col")
+                obs_lines += [f"- 2026-11-09 · `{short}#{i}` — two col" for i in range(6, 13)]
+                # 공식 2칸으로 증류 생성 뒤, 구형 3칸 읽기 호환 + 다수 2칸 줄은 파일에 보강
                 n = D.create_node(
                     VAULT, {"key": "query-491-node", "sources": [rec["round_refs"][0], rec["round_refs"][2]], "hub": "W1"},
                     title="Query491Node", summary="q",
-                    body=f"본문.\n\n# 관측\n\n- 2026-11-09 · `{short}#1,3–4` · 지지 — multi\n",
+                    body=f"본문.\n\n# 관측\n\n- 2026-11-09 · `{short}#1,3–4` — multi\n",
                     drafter="fable-5", space="00_Scope/W1")
                 p = VAULT.root / n["path"]
                 p.write_text(p.read_text(encoding="utf-8") + "\n".join(obs_lines[1:]) + "\n", encoding="utf-8")
@@ -1434,7 +1447,7 @@ def _child():
                 # 1) main_prose 문단 결속 + 원장 출처 증명 (노드 끝 # 관측 없이도 _verify/structure 통과)
                 target = write.create_node(
                     VAULT, "S2aMainTarget", "mt",
-                    "첫 번째 주장 문단입니다.\n\n두 번째 주장 문단입니다.\n\n# 관측\n\n- 2026-11-09 · `초기 메모` · 지지 — 초기 관측\n",
+                    "첫 번째 주장 문단입니다.\n\n두 번째 주장 문단입니다.\n\n# 관측\n\n- 2026-11-09 · `초기 메모` — 초기 관측\n",
                     "fable-5", space="00_Scope/W1", edges={"derived-from": [src_node["id"]]})
                 tp = VAULT.root / target["path"]
                 hub_p = VAULT.root / "00_Scope/W1/W1.md"
@@ -1484,7 +1497,7 @@ def _child():
                 self.assertEqual(D.verify_receipt(VAULT, del_receipt)["status"], "complete")
                 write.update_node(
                     VAULT, target["id"],
-                    body="첫 번째 주장 문단입니다.\n\n두 번째 주장 문단입니다.\n\n# 관측\n\n- 2026-11-10 · `메모` · 지지 — 새 관측\n",
+                    body="첫 번째 주장 문단입니다.\n\n두 번째 주장 문단입니다.\n\n# 관측\n\n- 2026-11-10 · `메모` — 새 관측\n",
                     expect_hash=core.sha256_file(tp))
                 self.assertEqual(D.verify_receipt(VAULT, del_receipt)["status"], "complete")
                 self.assertTrue(ds.target_matches_bytes(del_receipt["target"], tp, tp.read_bytes()))
@@ -1552,25 +1565,37 @@ def _child():
                                         [("q1", "a1"), ("q2", "a2")])
                 coord1 = raw.coordinate(VAULT, rec["path"], 1)
                 coord2 = raw.coordinate(VAULT, rec["path"], 2)
-                # ready_main_prose 구형 저널 (pre-#491 모사: provenance_event_id 제거)
+                # ready_main_prose 구형 저널 (pre-#491 모사: paragraphs_scope·provenance_event_id 제거)
                 n_ready = D.create_node(
                     VAULT, {"key": "s2a-upg-ready", "sources": [rec["round_refs"][0]], "hub": "W1"},
                     title="S2aUpgReady", summary="ur",
-                    body=f"핵심 주장 문단.\n\n# 관측\n\n- 2026-11-09 · `{coord1}` · 지지 — obs1\n",
+                    body=f"핵심 주장 문단.\n\n# 관측\n\n- 2026-11-09 · `{coord1}` — obs1\n",
                     drafter="fable-5", space="00_Scope/W1")
                 j_ready = ds.load(VAULT, "s2a-upg-ready")
+                j_ready["target"].pop("paragraphs_scope", None)
+                j_ready["target"]["paragraphs"] = sorted(
+                    core.sha256_bytes(t.encode()) for t in prose.segment_texts(contract.parse(VAULT.root / n_ready["path"]).body))
                 j_ready.pop("provenance_event_id", None)
                 j_ready.pop("provenance_sources", None)
                 ds.save(VAULT, j_ready)
-                # ready_obs_only 구형 저널 (관측 줄만 추가된 update)
+                # ready_obs_only 구형 저널 (pre-#491 관측 줄만 추가된 update 모사)
                 n_obs = write.create_node(VAULT, "S2aUpgObsOnly", "uo", "기존 본문만 있음.",
                                           "fable-5", space="00_Scope/W1")
                 n_obs_p = VAULT.root / n_obs["path"]
-                D.update_node(
-                    VAULT, {"key": "s2a-upg-obs", "sources": [rec["round_refs"][1]], "hub": "W1"},
-                    name=n_obs["id"],
-                    body=f"기존 본문만 있음.\n\n# 관측\n\n- 2026-11-09 · `{coord2}` · 지지 — obs2\n",
-                    expect_hash=core.sha256_file(n_obs_p))
+                obs_only_tail = f"# 관측\n\n- 2026-11-09 · `{coord2}` — obs2\n"
+                write.update_node(VAULT, n_obs["id"],
+                                  body=f"기존 본문만 있음.\n\n{obs_only_tail}",
+                                  expect_hash=core.sha256_file(n_obs_p))
+                hub_p = VAULT.root / "00_Scope/W1/W1.md"
+                ds.save(VAULT, {
+                    "version": 2, "key": "s2a-upg-obs", "binding": "b-s2a-upg-obs",
+                    "sources": [{"ref": rec["round_refs"][1], "path": rec["path"], "hash": "sha256:00"}],
+                    "hub": {"name": "W1", "id": contract.parse(hub_p).id,
+                            "path": "00_Scope/W1/W1.md", "hash": core.sha256_file(hub_p)},
+                    "target": {"name": "S2aUpgObsOnly", "id": n_obs["id"], "path": n_obs["path"],
+                               "hash": core.sha256_file(n_obs_p),
+                               "paragraphs": sorted(core.sha256_bytes(t.encode()) for t in prose.segment_texts(obs_only_tail))},
+                })
                 j_obs_before = ds.load(VAULT, "s2a-upg-obs")
                 # dry_run=True 는 어떤 저널도 변경하지 않는다
                 dr = ds.upgrade_legacy_paragraphs(VAULT, dry_run=True)
@@ -1597,7 +1622,7 @@ def _child():
                                                 "fable-5", space="00_Scope/W1")
                 n_carry = write.create_node(
                     VAULT, "S2aCarryMain", "cm",
-                    f"참조 문단 [[S2aLinkPeerOld]].\n\n# 관측\n\n- 2026-11-01 · `{coord1}` · 지지 — old date\n",
+                    f"참조 문단 [[S2aLinkPeerOld]].\n\n# 관측\n\n- 2026-11-01 · `{coord1}` — old date\n",
                     "fable-5", space="00_Scope/W1")
                 cp = VAULT.root / n_carry["path"]
                 old_h = core.sha256_file(cp)
@@ -1617,8 +1642,8 @@ def _child():
                     })
                 ds.carry_date_fix(
                     VAULT, n_carry["id"], old_h, "sha256:newdate",
-                    [(f"- 2026-11-01 · `{coord1}` · 지지 — old date",
-                      f"- 2026-11-09 · `{coord1}` · 지지 — old date")])
+                    [(f"- 2026-11-01 · `{coord1}` — old date",
+                      f"- 2026-11-09 · `{coord1}` — old date")])
                 self.assertEqual(ds.load(VAULT, k_para)["target"]["paragraphs"],
                                  [core.sha256_bytes("참조 문단 [[S2aLinkPeerOld]].".encode())])
                 self.assertEqual(ds.load(VAULT, k_hash)["target"]["main_prose_hash"],
@@ -1781,7 +1806,7 @@ def _child():
                 rec = raw.append_rounds(VAULT, "repo/s2a-r1", "claude-s2a-r1" + "6" * 24,
                                         [("q1", "a1"), ("q2", "a2")])
                 coord1 = raw.coordinate(VAULT, rec["path"], 1)
-                obs1 = f"- 2026-11-10 · `{coord1}` · 지지 — existing obs"
+                obs1 = f"- 2026-11-10 · `{coord1}` — existing obs"
                 # 1) 기존 관측 줄이 이미 있는 노드에서 주장 문단만 추가하는 Step 1 증류 → 원장 실패 →
                 #    관측 줄만 삭제한 상태로 approve 시, 문단 결속은 통과해도 원료 라운드 인용이 없으므로 flush 금지!
                 n1 = write.create_node(
@@ -1800,6 +1825,9 @@ def _child():
                             expect_hash=core.sha256_file(n1p))
                     self.assertEqual(fail_leg["distillation"]["status"], "pending")
                     j_leg = ds.load(VAULT, k_leg)
+                    # Step 1·구형 저널(paragraphs_scope 없음) 모사
+                    j_leg["target"].pop("paragraphs_scope", None)
+                    ds.save(VAULT, j_leg)
                     eid_leg = j_leg["provenance_event_id"]
                     # 새 주장 문단만 남기고 관측 줄을 삭제한 채 승인
                     write.update_node(VAULT, n1["id"], body="기존 문단.\n\n새 주장 문단.",
@@ -1920,7 +1948,7 @@ def _child():
                     "code_only_sentence = '코드 블록 전용 고유 문장입니다'\n"
                     "```\n\n"
                     "# 관측\n\n"
-                    "- 2026-11-09 · `외부` · 지지 — 관측 절에만 존재하는 고유 문구입니다\n"
+                    "- 2026-11-09 · `외부` — 관측 절에만 존재하는 고유 문구입니다\n"
                 )
                 target = write.create_node(VAULT, "S2aCovTarget", "ct", body, "fable-5", space="00_Scope/W1")
                 tp = VAULT.root / target["path"]
@@ -2149,7 +2177,7 @@ def _child():
                 d_out = D.create_node(
                     VAULT, {"key": "s2a-b4-dist", "sources": [c1["round_ref"]], "hub": "W1"},
                     title="S2aB4Dist", summary="d",
-                    body=f"새로 증류한 결정입니다.\n\n# 관측\n\n- 2026-11-10 · `{coord1}` · 지지 — turn1\n",
+                    body=f"새로 증류한 결정입니다.\n\n# 관측\n\n- 2026-11-10 · `{coord1}` — turn1\n",
                     drafter="fable-5", space="00_Scope/W1")
                 self.assertEqual(d_out["distillation"]["status"], "complete")
                 cov_node = write.create_node(
@@ -2199,10 +2227,578 @@ def _child():
                 self.assertEqual(rs3["status"], "pending")
                 self.assertTrue(rs3.get("repair_pending"))
 
+        class Step2bSwitchAndPublicCovered(unittest.TestCase):
+            """#491 Step 2b: 구형 3칸 신규 차단·기존 호환, 2칸 생성·수리, main_prose 증류 전환, 공개 MCP covered_by."""
+
+            def test_step2b_legacy_3col_blocked_on_write_while_existing_survives_validate_and_revert(self):
+                from osk import approval_acts, approvals, cli, node_checks, region_tree, validate
+                rec = raw.append_rounds(VAULT, "repo/s2b-3col", "claude-s2b-3col" + "1" * 24,
+                                        [("q1", "a1"), ("q2", "a2")])
+                c1 = raw.coordinate(VAULT, rec["path"], 1)
+                c2 = raw.coordinate(VAULT, rec["path"], 2)
+                # 1) 신규 create_node 에서 3칸(지지/조건/반례)은 모두 즉시 차단
+                for stance in ("지지", "조건", "반례"):
+                    with self.assertRaises(write.WriteError) as caught:
+                        write.create_node(
+                            VAULT, f"S2bBlock3Col_{stance}", "block",
+                            f"본문.\n\n# 관측\n\n- 2026-11-10 · `{c1}` · {stance} — 차단 대상\n",
+                            "fable-5", space="00_Scope/W1")
+                    self.assertTrue(any("구형 3칸 관측 줄" in v for v in caught.exception.violations),
+                                    caught.exception.violations)
+                    self.assertIn(node_checks.EVIDENCE_FORMAT, caught.exception.violations)
+                    self.assertFalse((VAULT.root / f"00_Scope/W1/S2bBlock3Col_{stance}.md").exists())
+                # 2) 디스크에 이미 존재하는 구형 3칸 노드는 validate·무관한 편집·2칸 추가·삭제·반려 모두 통과
+                base = write.create_node(VAULT, "S2bLegacy3ColHost", "legacy host", "초기 본문.",
+                                         "fable-5", space="00_Scope/W1")
+                p = VAULT.root / base["path"]
+                leg1 = f"- 2026-11-10 · `{c1}` · 지지 — 기존 3칸 지지"
+                leg2 = f"- 2026-11-10 · `{c2}` · 반례 — 기존 3칸 반례"
+                raw_bytes = p.read_bytes()
+                p.write_bytes(raw_bytes[:contract.body_offset(raw_bytes)]
+                              + f"초기 본문.\n\n# 관측\n\n{leg1}\n{leg2}\n".encode("utf-8"))
+                rep = validate.run(VAULT, cli.published_tools)
+                self.assertEqual(validate.evidence_errors(VAULT, contract.parse(p).body, []), [])
+                self.assertNotIn("S2bLegacy3ColHost", rep.get("evidence_section") or {})
+                self.assertFalse(any("근거 절" in d or "노드 계약" in d for d in rep.get("fail") or ()),
+                                 rep.get("fail"))
+                # 무관한 본문 수정 통과
+                u1 = write.update_node(VAULT, base["id"], old_text="초기 본문.", new_text="개정된 본문.")
+                self.assertTrue(u1["ok"], u1)
+                # 기존 3칸 옆에 신형 2칸 추가 통과
+                two_col = f"- 2026-11-10 · `{c1}` — 신규 2칸 관측"
+                u2 = write.update_node(VAULT, base["id"], old_text=leg2, new_text=f"{leg2}\n{two_col}")
+                self.assertTrue(u2["ok"], u2)
+                # 기존 3칸과 동일한 3칸 줄을 하나 더 복사 추가하거나, 기존 3칸을 3칸으로 수정하면 차단
+                with self.assertRaises(write.WriteError) as dup3:
+                    write.update_node(VAULT, base["id"], old_text=leg1, new_text=f"{leg1}\n{leg1}")
+                self.assertTrue(any("구형 3칸 관측 줄" in v for v in dup3.exception.violations))
+                with self.assertRaises(write.WriteError) as mod3:
+                    write.update_node(VAULT, base["id"], old_text=leg1,
+                                      new_text=f"- 2026-11-10 · `{c1}` · 조건 — 수정된 3칸")
+                self.assertTrue(any("구형 3칸 관측 줄" in v for v in mod3.exception.violations))
+                # 기존 3칸을 2칸으로 전환하거나 삭제하는 수정은 통과
+                u3 = write.update_node(VAULT, base["id"], old_text=leg1,
+                                       new_text=f"- 2026-11-10 · `{c1}` — 2칸으로 전환")
+                self.assertTrue(u3["ok"], u3)
+                # 3) 보호영역 revert 가 승인본의 기존 3칸 줄을 정상 복원
+                approval_acts.protect(VAULT, "00_Scope/W1", "s2b revert legacy 3col")
+                try:
+                    write.update_node(VAULT, base["id"], old_text=leg2, new_text="")
+                    self.assertNotIn(leg2, contract.parse(p).body)
+                    approval_acts.revert(VAULT, "00_Scope/W1", approvals.approved_hash(VAULT, "00_Scope/W1"),
+                                         region_tree.working_tree_hash(VAULT, "00_Scope/W1"), "restore legacy 3col")
+                    self.assertIn(leg2, contract.parse(p).body)
+                finally:
+                    if approvals.is_protected(VAULT, "00_Scope/W1"):
+                        approval_acts.unprotect(VAULT, "00_Scope/W1", "cleanup")
+
+            def test_step2b_distill_main_prose_without_obs_delete_only_and_obs_only_rejection(self):
+                from osk import distillation_store as ds, prose, provenance
+                rec = raw.append_rounds(VAULT, "repo/s2b-mp", "claude-s2b-mp" + "2" * 24,
+                                        [("q1", "a1"), ("q2", "a2"), ("q3", "a3")])
+                r1, r2, r3 = rec["round_refs"]
+                c1 = raw.coordinate(VAULT, rec["path"], 1)
+                c2 = raw.coordinate(VAULT, rec["path"], 2)
+                # 1) # 관측 절이 아예 없는 원료 라운드 증류 생성 성공 + paragraphs_scope="main_prose"
+                created = D.create_node(
+                    VAULT, {"key": "s2b-noobs-create", "sources": [r1], "hub": "W1"},
+                    title="S2bNoObsNode", summary="no obs create",
+                    body="첫째 핵심 주장입니다.\n\n둘째 보조 문단입니다.",
+                    drafter="fable-5", space="00_Scope/W1")
+                self.assertEqual(created["distillation"]["status"], "complete", created)
+                j_create = ds.load(VAULT, "s2b-noobs-create")
+                self.assertEqual(j_create["target"].get("paragraphs_scope"), "main_prose")
+                self.assertTrue(j_create["target"].get("paragraphs"))
+                # 이후 2칸 # 관측을 추가·수정·삭제해도 status/structure 모두 complete/None 유지
+                tp = VAULT.root / created["path"]
+                write.update_node(
+                    VAULT, created["id"],
+                    body=f"첫째 핵심 주장입니다.\n\n둘째 보조 문단입니다.\n\n# 관측\n\n- 2026-11-10 · `{c1}` — 첫 하이라이트\n",
+                    expect_hash=core.sha256_file(tp))
+                self.assertEqual(D.status(VAULT, "s2b-noobs-create")["status"], "complete")
+                self.assertIsNone(D.structure(VAULT, j_create))
+                # 2) # 관측만 바꾸는 distill update (anchor·full-body 모두) 거부 + covered_by 안내 + 부작용 0
+                before_bytes = tp.read_bytes()
+                before_rows = len(provenance.read_rows(VAULT))
+                with self.assertRaises(write.WriteError) as anc_obs:
+                    D.update_node(
+                        VAULT, {"key": "s2b-obs-only-anc", "sources": [r2], "hub": "W1"},
+                        name=created["id"],
+                        old_text=f"- 2026-11-10 · `{c1}` — 첫 하이라이트",
+                        new_text=f"- 2026-11-10 · `{c1}` — 첫 하이라이트\n- 2026-11-10 · `{c2}` — 관측만 추가")
+                self.assertTrue(any("changed main_prose" in v and "covered_by" in v for v in anc_obs.exception.violations),
+                                anc_obs.exception.violations)
+                with self.assertRaises(write.WriteError) as full_obs:
+                    D.update_node(
+                        VAULT, {"key": "s2b-obs-only-full", "sources": [r2], "hub": "W1"},
+                        name=created["id"],
+                        body=f"첫째 핵심 주장입니다.\n\n둘째 보조 문단입니다.\n\n# 관측\n\n- 2026-11-10 · `{c2}` — 관측만 교체\n",
+                        expect_hash=core.sha256_file(tp))
+                self.assertTrue(any("changed main_prose" in v and "covered_by" in v for v in full_obs.exception.violations),
+                                full_obs.exception.violations)
+                self.assertEqual(tp.read_bytes(), before_bytes)
+                self.assertEqual(len(provenance.read_rows(VAULT)), before_rows)
+                self.assertIsNone(ds.load(VAULT, "s2b-obs-only-anc"))
+                self.assertIsNone(ds.load(VAULT, "s2b-obs-only-full"))
+                # 3) 삭제 전용 distill update(old_text + new_text=""): main_prose_hash 결속 + # 관측 편집 생존
+                deleted = D.update_node(
+                    VAULT, {"key": "s2b-delete-only", "sources": [r2], "hub": "W1"},
+                    name=created["id"], old_text="\n\n둘째 보조 문단입니다.", new_text="")
+                self.assertEqual(deleted["distillation"]["status"], "complete", deleted)
+                j_del = ds.load(VAULT, "s2b-delete-only")
+                self.assertEqual(j_del["target"].get("paragraphs_scope"), "main_prose")
+                self.assertNotIn("paragraphs", j_del["target"])
+                self.assertEqual(j_del["target"].get("main_prose_hash"),
+                                 prose.main_prose_digest(contract.parse(tp).body))
+                # # 관측을 삭제해도 삭제 전용 영수증은 complete 유지
+                write.update_node(VAULT, created["id"], body="첫째 핵심 주장입니다.", expect_hash=core.sha256_file(tp))
+                self.assertEqual(D.status(VAULT, "s2b-delete-only")["status"], "complete")
+                # 4) main_prose 전체 삭제 시 거부
+                with self.assertRaises(write.WriteError) as empty_del:
+                    D.update_node(
+                        VAULT, {"key": "s2b-delete-all", "sources": [r3], "hub": "W1"},
+                        name=created["id"], old_text="첫째 핵심 주장입니다.", new_text="")
+                self.assertTrue(any("no retained body" in v for v in empty_del.exception.violations),
+                                empty_del.exception.violations)
+                # main_prose 변경 시 삭제 전용 영수증은 pending으로 무효화
+                write.update_node(VAULT, created["id"], old_text="첫째 핵심 주장입니다.", new_text="첫째 주장 개정.")
+                self.assertEqual(D.status(VAULT, "s2b-delete-only")["status"], "pending")
+
+            def test_step2b_public_mcp_update_node_covered_by_and_2col_repair(self):
+                import json
+                import mcp_server as m
+                from osk import (conversation_capture, conversation_cite, conversation_review,
+                                 evidence_repair as er, provenance)
+                # 1) cite_round 가 공식 2칸 observation_line 을 내놓는지 확인
+                sid = "s2b-public-mcp-cov"
+                rows = [
+                    {"type": "user", "sessionId": sid, "uuid": f"{sid}-u-1", "isSidechain": False,
+                     "timestamp": "2026-11-10T01:00:00Z",
+                     "message": {"role": "user", "content": "공개 MCP covered_by 확인 질문"}},
+                    {"type": "assistant", "sessionId": sid, "uuid": f"{sid}-a-1", "isSidechain": False,
+                     "timestamp": "2026-11-10T01:00:05Z",
+                     "message": {"role": "assistant", "content": [{"type": "text", "text": "확인 완료"}],
+                                 "id": f"{sid}-m-1", "stop_reason": "end_turn"}},
+                ]
+                tp_tr = Path(folder) / f"{sid}.jsonl"
+                tp_tr.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+                st = conversation_capture.capture(VAULT, "claude", sid, str(tp_tr), "repo/s2b-mcp")
+                cited = conversation_cite.cite(VAULT, f"claude/{sid}", turn=f"{sid}-u-1",
+                                               note="2칸 확인", space="00_Scope/W1")
+                obs_sample = cited["observation_line"].replace("<보인 것>", "2칸 확인")
+                self.assertIsNotNone(evidence.LINE_2COL.match(obs_sample), cited["observation_line"])
+                self.assertIsNone(evidence.LEGACY_3COL.match(obs_sample), cited["observation_line"])
+
+                # 2) 공개 MCP update_node(distill={key, sources, covered_by}) 0바이트 성공·멱등·가드·ACK·read_cited
+                quote = "공개 MCP update_node 경유 재확인용 고유 결정 문장입니다."
+                node_res = write.create_node(VAULT, "S2bMcpCovTarget", "mcp cov", quote, "fable-5", space="00_Scope/W1")
+                np = VAULT.root / node_res["path"]
+                hub_p = VAULT.root / "00_Scope/W1/W1.md"
+                before_np, before_hub = np.read_bytes(), hub_p.read_bytes()
+
+                # create_node 는 covered_by 를 거부한다
+                m._searched = True
+                bad_create = m.create_node(
+                    title="S2bBadCreateCov", summary="bad", body=quote, drafter="fable-5", space="00_Scope/W1",
+                    distill={"key": "s2b-bad-create-cov", "sources": [cited["round_ref"]], "covered_by": quote})
+                self.assertFalse(bad_create["ok"], bad_create)
+                # update_node + covered_by 와 변이 인자 혼용 거부
+                for mut in ({"body": "x"}, {"old_text": quote, "new_text": "y"}, {"summary": "s"},
+                            {"rechecked": ["S2bMcpCovTarget"]}, {"settle": "rid-1"}):
+                    bad_mut = m.update_node(
+                        name=node_res["id"],
+                        distill={"key": "s2b-bad-mut", "sources": [cited["round_ref"]], "covered_by": quote},
+                        **mut)
+                    self.assertFalse(bad_mut["ok"], (mut, bad_mut))
+                # 정상 공개 MCP 호출
+                cov_ok = m.update_node(
+                    name=node_res["id"],
+                    distill={"key": "s2b-mcp-cov-1", "sources": [cited["round_ref"]], "covered_by": quote})
+                self.assertTrue(cov_ok["ok"] and cov_ok["covered"], cov_ok)
+                self.assertEqual(cov_ok["distillation"]["kind"], "covered")
+                self.assertEqual(cov_ok["distillation"]["status"], "complete")
+                self.assertEqual(np.read_bytes(), before_np)
+                self.assertEqual(hub_p.read_bytes(), before_hub)
+                # 멱등 재시도
+                rows_before_retry = len(provenance.read_rows(VAULT))
+                cov_retry = m.update_node(
+                    name=node_res["id"],
+                    distill={"key": "s2b-mcp-cov-1", "sources": [cited["round_ref"]], "covered_by": quote})
+                self.assertTrue(cov_retry["ok"] and cov_retry.get("resumed"), cov_retry)
+                self.assertEqual(len(provenance.read_rows(VAULT)), rows_before_retry)
+                # read_cited(node=...) 및 conversation_review.acknowledge 연동
+                rc = m.read_cited(node=node_res["id"])
+                self.assertTrue(rc["ok"] and any(s.get("covered_by") == quote for s in rc["sources"]), rc)
+                ack = conversation_review.acknowledge(
+                    VAULT, "claude", sid, st["through"], "preserved", "mcp covered ack", [{"key": "s2b-mcp-cov-1"}])
+                self.assertFalse(ack["pending"], ack)
+                self.assertEqual(conversation_review.review_status(VAULT, "claude", sid, st["through"])["status"], "complete")
+
+                # 3) evidence_repair: 유효 3칸은 건드리지 않고, 손상 3칸·손상 2칸은 2칸(+입장 접두 보존)으로 수리
+                c1 = cited["coordinate"]
+                rep_node = write.create_node(VAULT, "S2bRepairStance", "rep", "수리 본문.", "fable-5", space="00_Scope/W1")
+                rp = VAULT.root / rep_node["path"]
+                rbytes = rp.read_bytes()
+                damaged = (
+                    "수리 본문.\n\n# 관측\n\n"
+                    f"- 2026-11-10 · `{c1}` · 지지 — 유효 구형 3칸은 무변경\n"
+                    f"- 2026-11-10 · 기록 `{c1}` · 지지 — 손상 3칸 지지 탈락\n"
+                    f"- 2026-11-10 · 기록 `{c1}` · 조건 — 손상 3칸 조건 보존\n"
+                    f"- 2026-11-10 · 기록 `{c1}` · 반례 — 반례: 중복 접두 방지\n"
+                    f"- 2026-11-10 · 메모 `{c1}` — 손상 2칸 수리\n"
+                )
+                rp.write_bytes(rbytes[:contract.body_offset(rbytes)] + damaged.encode("utf-8"))
+                er.apply(VAULT)
+                fixed_body = contract.parse(rp).body
+                self.assertIn(f"- 2026-11-10 · `{c1}` · 지지 — 유효 구형 3칸은 무변경", fixed_body)
+                self.assertIn(f"- 2026-11-10 · `{c1}` — 손상 3칸 지지 탈락 (기록)", fixed_body)
+                self.assertIn(f"- 2026-11-10 · `{c1}` — 조건: 손상 3칸 조건 보존 (기록)", fixed_body)
+                self.assertIn(f"- 2026-11-10 · `{c1}` — 반례: 중복 접두 방지 (기록)", fixed_body)
+                self.assertIn(f"- 2026-11-10 · `{c1}` — 손상 2칸 수리 (메모)", fixed_body)
+
+            def test_step2b_round2_domain_raw_block_and_crlf_guards(self):
+                import json
+                from osk import (conversation_capture, conversation_cite, distillation_store as ds,
+                                 graph, node_moves, provenance, topology)
+                rec = raw.append_rounds(VAULT, "repo/s2b-r2-dom", "claude-s2b-r2dom" + "1" * 24,
+                                        [("dq1", "da1"), ("dq2", "da2")])
+                r1, r2 = rec["round_refs"]
+                c1 = raw.coordinate(VAULT, rec["path"], 1)
+                dom_space = f"{VAULT.domain}/DomR2"
+                (VAULT.root / dom_space).mkdir(parents=True, exist_ok=True)
+                write.create_node(VAULT, "DomR2", "dom hub", "DomR2 hub", "fable-5", space=dom_space)
+                dom_node = write.create_node(
+                    VAULT, "DomR2Existing", "dom existing", "기존 Domain 결정 문장이 여기에 있습니다.",
+                    "fable-5", space=dom_space)
+                scope_src = write.create_node(
+                    VAULT, "ScopeSrcForDomR2", "scope src", "Scope 출처 본문.",
+                    "fable-5", space="00_Scope/W1")
+                before_rows = len(provenance.read_rows(VAULT))
+                # 1) P1-1: Domain 대상에 원료 라운드 직접 증류(생성·수정·혼합)·covered_by 모두 차단
+                with self.assertRaises(write.WriteError) as d_create:
+                    D.create_node(
+                        VAULT, {"key": "r2-dom-raw-create", "sources": [r1], "hub": "DomR2"},
+                        title="DomR2RawCreate", summary="bad", body="Domain raw 금지.",
+                        drafter="fable-5", space=dom_space)
+                self.assertTrue(any("Domain 노드는 인용 기록" in v for v in d_create.exception.violations))
+                with self.assertRaises(write.WriteError) as d_mixed:
+                    D.update_node(
+                        VAULT, {"key": "r2-dom-mixed-upd", "sources": [scope_src["id"], r1], "hub": "DomR2"},
+                        name=dom_node["id"], body="기존 Domain 결정 문장이 여기에 있습니다.\n\n혼합 시도.",
+                        expect_hash=core.sha256_file(VAULT.root / dom_node["path"]))
+                self.assertTrue(any("Domain 노드는 인용 기록" in v for v in d_mixed.exception.violations))
+                with self.assertRaises(write.WriteError) as d_cov:
+                    D.record_covered(
+                        VAULT, {"key": "r2-dom-raw-cov", "sources": [r1],
+                                "covered_by": "기존 Domain 결정 문장이 여기에 있습니다."},
+                        name=dom_node["id"])
+                self.assertIn("Domain 노드는 인용 기록", str(d_cov.exception))
+                self.assertEqual(len(provenance.read_rows(VAULT)), before_rows)
+                # Scope 노드만 출처로 삼는 Domain 증류는 정상 허용
+                d_ok = D.create_node(
+                    VAULT, {"key": "r2-dom-node-ok", "sources": [scope_src["id"]], "hub": "DomR2"},
+                    title="DomR2NodeOk", summary="ok", body="Scope 노드를 통한 정상 Domain 증류.",
+                    drafter="fable-5", space=dom_space)
+                self.assertEqual(d_ok["distillation"]["status"], "complete", d_ok)
+                # 2) P1-1: 원장에만 원료 라운드 출처가 남은 Scope 노드의 Domain 이동 차단
+                ledger_only = D.create_node(
+                    VAULT, {"key": "r2-scope-ledger-only", "sources": [r1], "hub": "W1"},
+                    title="ScopeLedgerOnlyR2", summary="lo", body="관측 절 없는 원장 출처 Scope 노드.",
+                    drafter="fable-5", space="00_Scope/W1")
+                self.assertEqual(ledger_only["distillation"]["status"], "complete", ledger_only)
+                with self.assertRaises(write.WriteError) as mv_err:
+                    node_moves.move_nodes(VAULT, [ledger_only["id"]], dom_space)
+                self.assertTrue(any("Domain의 인용 기록 직접 참조" in v for v in mv_err.exception.violations),
+                                mv_err.exception.violations)
+                # 3) P1-1: topology_check 가 Domain 노드의 활성 원료 provenance 를 전역 위반으로 잡는다
+                s_r2 = D._source(VAULT, r2, graph.Index(VAULT))
+                bad_eid = provenance.record_distilled(VAULT, "r2-manual-dom-prov", dom_node["id"], [s_r2])
+                topo_errs = topology.topology_check(VAULT, graph.Index(VAULT))
+                self.assertTrue(any("Domain의 인용 기록 직접 참조(출처 원장)" in e and "DomR2Existing" in e
+                                    for e in topo_errs), topo_errs)
+                # 승인본 blob 매칭도 Domain+raw 를 거부한다
+                self.assertFalse(ds.approved_blob_matches(
+                    VAULT, {"sources": [s_r2], "target": {"id": dom_node["id"], "paragraphs_scope": "main_prose",
+                                                          "paragraphs": [core.sha256_bytes("기존 Domain 결정 문장이 여기에 있습니다.".encode())]},
+                            "provenance_event_id": bad_eid},
+                    dom_node["path"], (VAULT.root / dom_node["path"]).read_bytes(), graph.Index(VAULT)))
+                # 취소(revoked) 후에는 활성 위반이 사라진다
+                provenance.record_revoked(VAULT, bad_eid, dom_node["id"], reason="cleanup test")
+                topo_after = topology.topology_check(VAULT, graph.Index(VAULT))
+                self.assertFalse(any("DomR2Existing" in e for e in topo_after), topo_after)
+
+                # 4) P1-6: 단독 CR(\r) · CRLF(\r\n) 본문으로 구형 3칸·Domain 참조·날짜 정렬 우회 불가
+                with self.assertRaises(write.WriteError) as cr_3col:
+                    write.create_node(
+                        VAULT, "CrBypass3Col", "cr",
+                        f"주장.\r\r# 관측\r\r- 2026-11-10 · `{c1}` · 지지 — CR 우회 시도",
+                        "fable-5", space="00_Scope/W1")
+                self.assertTrue(any("구형 3칸 관측 줄" in v for v in cr_3col.exception.violations),
+                                cr_3col.exception.violations)
+                with self.assertRaises(write.WriteError) as cr_dom:
+                    write.create_node(
+                        VAULT, "CrBypassDom", "cr dom",
+                        f"주장.\r\r# 관측\r\r- 2026-11-10 · `{c1}` — CR Domain 우회",
+                        "fable-5", space=dom_space)
+                self.assertTrue(any("Domain의 인용 기록 직접 참조" in v for v in cr_dom.exception.violations),
+                                cr_dom.exception.violations)
+                # CR 단독 개행에서도 update_node 의 날짜 자동 정렬(sync_round_dates)이 정상 동작한다
+                sid = "r2-cr-date-sync"
+                cr_rows = [
+                    {"type": "user", "sessionId": sid, "uuid": f"{sid}-u-1", "isSidechain": False,
+                     "timestamp": "2026-11-10T01:00:00Z",
+                     "message": {"role": "user", "content": "cr date question"}},
+                    {"type": "assistant", "sessionId": sid, "uuid": f"{sid}-a-1", "isSidechain": False,
+                     "timestamp": "2026-11-10T01:00:05Z",
+                     "message": {"role": "assistant", "content": [{"type": "text", "text": "cr date answer"}],
+                                 "id": f"{sid}-m-1", "stop_reason": "end_turn"}},
+                ]
+                tp_tr = Path(folder) / f"{sid}.jsonl"
+                tp_tr.write_text("\n".join(json.dumps(r) for r in cr_rows) + "\n", encoding="utf-8")
+                conversation_capture.capture(VAULT, "claude", sid, str(tp_tr), "repo/r2-cr")
+                cited_d = conversation_cite.cite(VAULT, f"claude/{sid}", turn=f"{sid}-u-1",
+                                                 note="cr date", space="00_Scope/W1")
+                cr_node = write.create_node(VAULT, "CrDateNode", "crd", "초기.", "fable-5", space="00_Scope/W1")
+                cr_upd = write.update_node(
+                    VAULT, cr_node["id"],
+                    body=f"갱신.\r\r# 관측\r\r- 2026-12-31 · `{cited_d['coordinate']}` — CR 날짜",
+                    expect_hash=cr_node["new_hash"])
+                self.assertTrue(cr_upd["ok"] and cr_upd.get("observation_dates_adjusted"), cr_upd)
+                self.assertIn(f"- {cited_d['turn_date']} · `{cited_d['coordinate']}` — CR 날짜",
+                              contract.parse(VAULT.root / cr_node["path"]).body)
+
+            def test_step2b_round2_legacy_replay_revoked_retry_and_discover_guards(self):
+                import json
+                from osk import (approval_acts, approvals, distillation_store as ds,
+                                 graph, node_moves, nodefile, prose, provenance, region_tree)
+                rec = raw.append_rounds(VAULT, "repo/s2b-r2-rep", "claude-s2b-r2rep" + "2" * 24,
+                                        [("rq1", "ra1"), ("rq2", "ra2"), ("rq3", "ra3"), ("rq4", "ra4")])
+                r1, r2, r3, r4 = rec["round_refs"]
+                c1 = raw.coordinate(VAULT, rec["path"], 1)
+                c2 = raw.coordinate(VAULT, rec["path"], 2)
+                hub_p = VAULT.root / "00_Scope/W1/W1.md"
+                idx = graph.Index(VAULT)
+                hub_rec = D._hub(VAULT, "W1", idx)
+
+                # 1) P1-3: Step 2 이전 미완료 로컬 저널(create with 3-col + obs-only update)의 정확한 재시도 재생
+                create_distill = {"key": "r2-legacy-create-replay", "sources": [r1], "hub": "W1"}
+                create_req = {
+                    "title": "LegacyReplayCreateR2", "summary": "leg create",
+                    "body": f"구형 생성 본문.\n\n# 관측\n\n- 2026-11-10 · `{c1}` · 지지 — 구형 3칸 관측\n",
+                    "drafter": "fable-5", "space": "00_Scope/W1",
+                }
+                create_binding = core.sha256_bytes(json.dumps(
+                    ["create", create_distill, create_req], ensure_ascii=False, sort_keys=True).encode())
+                leg_id = core.new_node_id()
+                leg_ts = core.now_kst()
+                leg_meta = {"id": leg_id, "created": leg_ts, "updated": leg_ts, "author": "agent",
+                            "drafter": "fable-5", "summary": "leg create"}
+                leg_bytes = nodefile.render(leg_meta, create_req["body"])
+                s1 = D._source(VAULT, r1, idx)
+                ds.save(VAULT, {
+                    "version": 2, "key": create_distill["key"], "binding": create_binding,
+                    "sources": [s1], "hub": hub_rec,
+                    "identity": {"id": leg_id, "created": leg_ts}, "stamp": leg_ts,
+                    "summary_stripped": True, "drafter_normalized": True,
+                    "target": {
+                        "name": "LegacyReplayCreateR2", "id": leg_id,
+                        "path": "00_Scope/W1/LegacyReplayCreateR2.md",
+                        "before_hash": None, "hash": core.sha256_bytes(leg_bytes),
+                        "paragraphs": D._added_segments("", contract.parse_bytes(
+                            VAULT.root / "00_Scope/W1/LegacyReplayCreateR2.md", leg_bytes).body),
+                    },
+                })
+                rep_create = D.create_node(VAULT, create_distill, **create_req)
+                self.assertEqual(rep_create["distillation"]["status"], "complete", rep_create)
+                self.assertIn(f"- 2026-11-10 · `{c1}` · 지지 — 구형 3칸 관측",
+                              contract.parse(VAULT.root / rep_create["path"]).body)
+
+                # 구형 obs-only update 미완료 저널(main_prose 무변경 + 3칸 추가)도 정확한 재시도 시 완료된다
+                upd_p = VAULT.root / rep_create["path"]
+                before_upd_bytes = upd_p.read_bytes()
+                before_upd_hash = core.sha256_bytes(before_upd_bytes)
+                old_node = contract.parse_bytes(upd_p, before_upd_bytes)
+                upd_body = old_node.body.rstrip() + f"\n- 2026-11-10 · `{c2}` · 조건 — 구형 관측만 추가\n"
+                upd_distill = {"key": "r2-legacy-update-replay", "sources": [r2], "hub": "W1"}
+                upd_req = {"name": leg_id, "body": upd_body, "expect_hash": before_upd_hash}
+                upd_binding = core.sha256_bytes(json.dumps(
+                    ["update", upd_distill, upd_req], ensure_ascii=False, sort_keys=True).encode())
+                upd_ts = core.now_kst()
+                upd_meta = {**old_node.meta, "updated": upd_ts}
+                upd_bytes = nodefile.render(upd_meta, upd_body)
+                s2 = D._source(VAULT, r2, graph.Index(VAULT))
+                ds.save(VAULT, {
+                    "version": 2, "key": upd_distill["key"], "binding": upd_binding,
+                    "sources": [s2], "hub": D._hub(VAULT, "W1", graph.Index(VAULT)),
+                    "stamp": upd_ts, "summary_stripped": True, "drafter_normalized": True,
+                    "target": {
+                        "name": "LegacyReplayCreateR2", "id": leg_id,
+                        "path": "00_Scope/W1/LegacyReplayCreateR2.md",
+                        "before_hash": before_upd_hash, "hash": core.sha256_bytes(upd_bytes),
+                        "paragraphs": D._added_segments(old_node.body, contract.parse_bytes(upd_p, upd_bytes).body),
+                    },
+                })
+                rep_upd = D.update_node(VAULT, upd_distill, **upd_req)
+                self.assertEqual(rep_upd["distillation"]["status"], "complete", rep_upd)
+                self.assertIn(f"- 2026-11-10 · `{c2}` · 조건 — 구형 관측만 추가", contract.parse(upd_p).body)
+
+                # 2) P1-4: 보호영역 revert 후 취소된 증류의 원본 요청 재시도는 노드를 덮어쓰지 않고 거부 + rename 미차단
+                rev_base = write.create_node(VAULT, "RevRetryR2", "rev retry", "초기 보호 본문.",
+                                             "fable-5", space="00_Scope/W1")
+                rev_p = VAULT.root / rev_base["path"]
+                approval_acts.protect(VAULT, "00_Scope/W1", "r2 protect revert retry")
+                try:
+                    before_rev_bytes = rev_p.read_bytes()
+                    before_rev_hash = core.sha256_bytes(before_rev_bytes)
+                    rev_distill = {"key": "r2-revoked-orig-retry", "sources": [r3], "hub": "W1"}
+                    rev_req = {"name": rev_base["id"], "body": "초기 보호 본문.\n\n반려될 증류 문단.",
+                               "expect_hash": before_rev_hash}
+                    done_rev = D.update_node(VAULT, rev_distill, **rev_req)
+                    self.assertEqual(done_rev["distillation"]["status"], "complete", done_rev)
+                    approval_acts.revert(VAULT, "00_Scope/W1", approvals.approved_hash(VAULT, "00_Scope/W1"),
+                                         region_tree.working_tree_hash(VAULT, "00_Scope/W1"), "revert distill")
+                    self.assertEqual(rev_p.read_bytes(), before_rev_bytes)
+                    # 원본 요청 그대로 재시도해도 노드 바이트를 다시 쓰지 않고 즉시 거부
+                    with self.assertRaises(write.WriteError) as retry_err:
+                        D.update_node(VAULT, rev_distill, **rev_req)
+                    self.assertIn("revoked", str(retry_err.exception))
+                    self.assertEqual(rev_p.read_bytes(), before_rev_bytes)
+                    # _job_in_flight / pending_for_nodes 에서 제외되어 rename_node 를 막지 않는다
+                    self.assertEqual(D.pending_for_node(VAULT, rev_base["id"], graph.Index(VAULT)), [])
+                    ren = node_moves.rename_node(VAULT, rev_base["id"], "RevRetryR2Renamed")
+                    self.assertTrue(ren["ok"], ren)
+                finally:
+                    if approvals.is_protected(VAULT, "00_Scope/W1"):
+                        appr = approvals.approved_hash(VAULT, "00_Scope/W1")
+                        cur = region_tree.working_tree_hash(VAULT, "00_Scope/W1")
+                        if cur != appr:
+                            approval_acts.approve(VAULT, "00_Scope/W1", appr, cur, "cleanup approve r2")
+                        approval_acts.unprotect(VAULT, "00_Scope/W1", "cleanup r2")
+
+                # 3) P2-5 & P3-2: discover()는 허브 링크가 빠진 revoked 작업을 proofs에 넣지 않고 원장 1회 공유
+                disc_node = D.create_node(
+                    VAULT, {"key": "r2-disc-revoked-unlinked", "sources": [r4], "hub": "W1"},
+                    title="DiscRevUnlinkedR2", summary="disc", body="디스커버 취소 테스트 본문.",
+                    drafter="fable-5", space="00_Scope/W1")
+                self.assertEqual(disc_node["distillation"]["status"], "complete", disc_node)
+                disc_job = ds.load(VAULT, "r2-disc-revoked-unlinked")
+                # 허브 링크 제거 + provenance 취소 동시 발생
+                hub_node = contract.parse(hub_p)
+                write.update_node(VAULT, "W1",
+                                  body=hub_node.body.replace("- [[DiscRevUnlinkedR2]]\n", ""),
+                                  expect_hash=core.sha256_file(hub_p))
+                provenance.record_revoked(VAULT, disc_job["provenance_event_id"], disc_node["id"], reason="r2 test")
+                with mock.patch.object(provenance, "read_rows", wraps=provenance.read_rows) as spy_rows:
+                    found = D.discover(VAULT, [r1, r4])
+                self.assertFalse(any(p["key"] == "r2-disc-revoked-unlinked" for p in found["proofs"]), found)
+                self.assertTrue(any(e.get("key") == "r2-disc-revoked-unlinked" and "revoked" in e.get("reason", "")
+                                    for e in found["errors"]), found)
+                self.assertEqual(spy_rows.call_count, 1)
+
+            def test_step2b_round2_prose_covered_repair_heading_and_dedup_guards(self):
+                from osk import (distillation_store as ds, evidence_migration as em,
+                                 evidence_repair as er, graph, prose)
+                rec = raw.append_rounds(VAULT, "repo/s2b-r2-misc", "claude-s2b-r2misc" + "3" * 24,
+                                        [("mq1", "ma1"), ("mq2", "ma2")])
+                r1, r2 = rec["round_refs"]
+                c1 = raw.coordinate(VAULT, rec["path"], 1)
+
+                # 1) P2-1: 기존 # 관측 절이 있는 노드에서 앞쪽 주장을 전부 삭제하거나 빈 줄만 바꾸는 증류 차단
+                p21 = write.create_node(
+                    VAULT, "P21ObsOnlyNode", "p21",
+                    f"첫 주장 문단.\n\n둘째 주장 문단.\n\n# 관측\n\n- 2026-11-10 · `{c1}` — 기존 관측\n",
+                    "fable-5", space="00_Scope/W1")
+                p21_p = VAULT.root / p21["path"]
+                with self.assertRaises(write.WriteError) as del_prose:
+                    D.update_node(
+                        VAULT, {"key": "r2-p21-only-obs", "sources": [r1], "hub": "W1"},
+                        name=p21["id"],
+                        body=f"# 관측\n\n- 2026-11-10 · `{c1}` — 기존 관측\n",
+                        expect_hash=core.sha256_file(p21_p))
+                self.assertTrue(any("no retained body" in v for v in del_prose.exception.violations),
+                                del_prose.exception.violations)
+                with self.assertRaises(write.WriteError) as blank_only:
+                    D.update_node(
+                        VAULT, {"key": "r2-p21-blank-only", "sources": [r1], "hub": "W1"},
+                        name=p21["id"],
+                        body=f"첫 주장 문단.\n\n\n둘째 주장 문단.\n\n# 관측\n\n- 2026-11-10 · `{c1}` — 기존 관측\n",
+                        expect_hash=core.sha256_file(p21_p))
+                self.assertTrue(any("changed main_prose" in v for v in blank_only.exception.violations),
+                                blank_only.exception.violations)
+                # 진짜 제목이 `# 관측`인 노드의 정상 개정은 허용된다
+                real_obs_title = write.create_node(
+                    VAULT, "RealObsTitleNode", "rot", "# 관측\n\n원래 주장 문단.",
+                    "fable-5", space="00_Scope/W1")
+                ok_rot = D.update_node(
+                    VAULT, {"key": "r2-p21-real-title", "sources": [r1], "hub": "W1"},
+                    name=real_obs_title["id"], body="# 관측\n\n개정된 주장 문단.",
+                    expect_hash=real_obs_title["new_hash"])
+                self.assertEqual(ok_rot["distillation"]["status"], "complete", ok_rot)
+
+                # 2) P2-2: 인라인 코드(`#491은 ...`)와 일반 문장(#491 은 ...)에 각 1회씩 나타나면 모호(2회)로 거부
+                ambig_body = "코드 `#491은 정책 적용 문구` 및 일반 #491 은 정책 적용 문구."
+                self.assertEqual(prose.covered_match_count(ambig_body, "#491은 정책 적용 문구"), 2)
+                self.assertIsNotNone(prose.validate_covered_by(ambig_body, "#491은 정책 적용 문구")[1])
+
+                # 3) P1-5 & P2-3: evidence_repair 본문 백틱 오승격 방지 + 멀티라인 3칸 접기의 2칸 직렬화
+                rep_n = write.create_node(VAULT, "R2RepairEdge", "rep", "수리 테스트.", "fable-5", space="00_Scope/W1")
+                rep_p = VAULT.root / rep_n["path"]
+                rbytes = rep_p.read_bytes()
+                prose_bt = f"- 2026-11-10 · 미인용 대화 — 본문에 `{c1}` 와 · 결과 — 설명"
+                edge_body = (
+                    "수리 테스트.\n\n# 관측\n\n"
+                    f"{prose_bt}\n"
+                    f"- 2026-11-10 · 메모 `{c1}` — 본문에 · 결과 — 설명\n"
+                    f"- 2026-11-10 · `{c1}` · 지지 — 지지 첫줄\n  지지 둘째줄\n"
+                    f"- 2026-11-10 · `{c1}` · 조건 — 조건 첫줄\n  조건 둘째줄\n"
+                    f"- 2026-11-10 · `{c1}` · 반례 — 반례 첫줄\n  반례 둘째줄\n"
+                )
+                rep_p.write_bytes(rbytes[:contract.body_offset(rbytes)] + edge_body.encode("utf-8"))
+                er.apply(VAULT)
+                repaired = contract.parse(rep_p).body
+                self.assertIn(prose_bt, repaired)  # 본문 백틱이 출처 좌표로 오승격되지 않음
+                self.assertIn(f"- 2026-11-10 · `{c1}` — 본문에 · 결과 — 설명 (메모)", repaired)
+                self.assertIn(f"- 2026-11-10 · `{c1}` — 지지 첫줄 지지 둘째줄", repaired)
+                self.assertIn(f"- 2026-11-10 · `{c1}` — 조건: 조건 첫줄 조건 둘째줄", repaired)
+                self.assertIn(f"- 2026-11-10 · `{c1}` — 반례: 반례 첫줄 반례 둘째줄", repaired)
+
+                # 4) P2-4: heading_apply(## 근거 → # 관측)가 미ACK 구형 저널과 하위 출처 해시를 보존한다
+                h_node = write.create_node(
+                    VAULT, "R2HeadingCarry", "hc",
+                    f"제목 이행 주장.\n\n## 근거\n\n- 2026-11-10 · `{c1}` — 구형 제목 관측\n",
+                    "fable-5", space="00_Scope/W1")
+                hp = VAULT.root / h_node["path"]
+                h_before = core.sha256_file(hp)
+                hub_rec = D._hub(VAULT, "W1", graph.Index(VAULT))
+                s1 = D._source(VAULT, r1, graph.Index(VAULT))
+                ds.save(VAULT, {
+                    "version": 2, "key": "r2-heading-legacy-j", "binding": "b-r2-hl",
+                    "sources": [s1], "hub": hub_rec,
+                    "target": {
+                        "name": "R2HeadingCarry", "id": h_node["id"], "path": h_node["path"],
+                        "hash": h_before,
+                        "paragraphs": sorted(core.sha256_bytes(t.encode())
+                                             for t in prose.segment_texts(contract.parse(hp).body)),
+                    },
+                })
+                down = D.create_node(
+                    VAULT, {"key": "r2-heading-downstream", "sources": [h_node["id"]], "hub": "W1"},
+                    title="R2HeadingDown", summary="hd", body="R2HeadingCarry에 의존하는 하위 노드.",
+                    drafter="fable-5", space="00_Scope/W1")
+                self.assertEqual(down["distillation"]["status"], "complete", down)
+                self.assertEqual(D.status(VAULT, "r2-heading-legacy-j")["status"], "complete")
+                em.heading_apply(VAULT)
+                self.assertIn("# 관측", contract.parse(hp).body)
+                self.assertEqual(D.status(VAULT, "r2-heading-legacy-j")["status"], "complete")
+                self.assertEqual(D.status(VAULT, "r2-heading-downstream")["status"], "complete")
+                self.assertTrue(ds.load(VAULT, "r2-heading-legacy-j").get("rename_snapshots"))
+                self.assertTrue(ds.load(VAULT, "r2-heading-downstream").get("rename_snapshots"))
+
         suite = unittest.TestSuite([
             unittest.defaultTestLoader.loadTestsFromTestCase(Recovery),
             unittest.defaultTestLoader.loadTestsFromTestCase(Step1ProvenanceFoundation),
             unittest.defaultTestLoader.loadTestsFromTestCase(Step2aProofAndCoveredCore),
+            unittest.defaultTestLoader.loadTestsFromTestCase(Step2bSwitchAndPublicCovered),
         ])
         result = unittest.TextTestRunner(verbosity=2).run(suite)
         return result.wasSuccessful()
