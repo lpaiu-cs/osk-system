@@ -374,6 +374,104 @@ class OrganizationTests(unittest.TestCase):
                              creationflags=0x08000000 if os.name=="nt" else 0)
             self.assertEqual(r.returncode,0,r.stdout+r.stderr)
 
+    def test_unresolved_observations_report_validation_impact_and_recover(self):
+        self.case("""
+            import tempfile
+            from osk import doctor, harness, health_check, raw, roots
+            validate.auto_activate(VAULT)
+            assert validate.validator_active(VAULT, "evidence-section")
+            assert validate.run(VAULT, [])["verdict"] == "PASS"
+
+            def line(coord, note="sample"):
+                return f"- 2026-12-12 · `{coord}` — {note}"
+
+            refs = ["results/example.csv", "org/project@abcdef1:src/example.py",
+                    "/Users/example/demo.txt", "deadbeef#5", "deadbeef#6"]
+            body = "Sample claim" + chr(10)*2 + "# 관측" + chr(10)*2
+            result = node("Example", body + chr(10).join(map(line, refs)))
+            review = result["reference_review"]
+            assert result["ok"] and review["status"] == "pending"
+            # Adjacent rounds with identical observations share one stored line.
+            assert review["validation"] == {"rule": "evidence-section", "active": True,
+                                             "new": 4, "existing": 0, "fail_count": 4}, review
+            assert "전체 검증" in review["instruction"] and "FAIL" in review["instruction"]
+            assert all(r["problem"] and "hint" not in r for r in review["items"])
+            assert all(s in review["instruction"] for s in ("별칭", "URL", "owner/repo@sha:path", "cite_round"))
+            report = validate.run(VAULT, [])
+            assert report["verdict"] == "FAIL" and report["fail_counts"] == {"근거 절": 4}
+            assert doctor._repair_counts(VAULT) == {"mechanical": 0, "unsourced": 4}
+            assert doctor.vault(VAULT, [])[1] == 1
+            agent, user, _ = health_check.session_notice(VAULT)
+            screen = harness.get("codex").hook_output("start", agent, user)["systemMessage"]
+            assert "지난 저장소 점검" in screen and health_check.surface(VAULT)["measured"] in screen
+            assert "근거 절 4건" in screen and "KST" in screen, screen
+            assert "계속" in screen and "doctor --vault" in screen
+            assert not any(x in screen for x in ["Example", "example.csv", "deadbeef", "demo.txt", "sample"])
+
+            # Reusing a coordinate in a different observation adds a failure even though the path is old.
+            edit = write.update_node(VAULT, "Example", summary="Updated summary")
+            existing = edit["reference_review"]["validation"]
+            assert edit["ok"] and existing["new"] == 0 and existing["existing"] == 4, edit
+            path = VAULT.root / result["path"]
+            def replace(text):
+                return write.update_node(VAULT, "Example", body=text, expect_hash=core.sha256_file(path))
+            more = replace(contract.parse(path).body.rstrip() + chr(10) + line(refs[0], "different observation"))
+            impact = more["reference_review"]["validation"]
+            assert impact == dict(existing, new=1, fail_count=5), impact
+            assert sum(r["new"] for r in more["reference_review"]["items"]) == 1
+            assert validate.run(VAULT, [])["fail_counts"] == {"근거 절": 5}
+            record = raw.append_rounds(VAULT, "repo/example", "claude-example" + "5" * 24, [("q", "a")])
+            coord = raw.coordinate(VAULT, record["path"], 1)
+            with tempfile.TemporaryDirectory(dir=VAULT.root.parent) as project:
+                local = Path(project) / refs[0]
+                local.parent.mkdir()
+                local.write_text("example", encoding="utf-8")
+                roots.declare(VAULT, "project", "External project")
+                roots.mount(VAULT, "project", project)
+                good = ["project:" + refs[0], coord, "https://example.org/source"]
+                fixed = replace(body + chr(10).join(map(line, good)))
+                assert fixed["ok"] and "reference_review" not in fixed, fixed
+                assert validate.run(VAULT, [])["verdict"] == "PASS"
+                doctor.vault(VAULT, [])
+                assert health_check.session_notice(VAULT) == ("", "", None)
+        """)
+
+    def test_inactive_observation_rule_and_unrelated_links_do_not_claim_failures(self):
+        self.case("""
+            from osk import roots
+            assert not validate.validator_active(VAULT, "evidence-section")
+            roots.declare(VAULT, "unbound", "not connected on this machine")
+            body = chr(10).join(["Claim [[missing link]]", "", "# 관측", "",
+                                "- 2026-12-12 · `unbound:file.txt` — on another device",
+                                "- 2026-12-12 · `missing/file.txt` — unavailable"])
+            review = node("Inactive", body)["reference_review"]
+            assert review["validation"] == {"rule": "evidence-section", "active": False,
+                                             "new": 1, "existing": 0, "fail_count": 0}, review
+            assert "보고만" in review["instruction"] and "FAIL" not in review["instruction"]
+            report = validate.run(VAULT, [])
+            assert report["verdict"] == "PASS", report
+            assert "validation" not in node("LinkOnly", "Claim [[missing link]]")["reference_review"]
+        """)
+
+    def test_unreadable_validation_state_cannot_turn_a_saved_edit_into_a_failure(self):
+        self.case("""
+            import mcp_server as m
+            m.search("Example")
+            body = chr(10).join(["Claim", "", "# 관측", "", "- 2026-12-12 · `a/b.csv` — sample"])
+            result = m.create_node("Example", "first", body, "gpt-6-astra", space="00_Scope/W1")
+            assert result["ok"], result
+            VAULT.validators.parent.mkdir(exist_ok=True, parents=True)
+            bad_row = json.dumps({"kind": "activate", "rule": "evidence-section", "rid": []})
+            for index, data in enumerate([bad_row, "{"]):
+                VAULT.validators.write_text(data, encoding="utf-8")
+                summary = f"edit {index}"
+                result = m.update_node("Example", summary=summary)
+                assert result["ok"] and contract.parse(VAULT.root / result["path"]).meta["summary"] == summary, result
+                review = result["reference_review"]
+                assert review["validation"]["active"] is None and review["validation"]["fail_count"] is None
+                assert "확인할 수 없다" in review["instruction"], review
+        """)
+
     def test_reference_roles_survive_restart_and_only_individual_links_can_be_retained(self):
         self.case("""
             a=node("A", "A fact with [[future question]]", {"derived-from":"missing source"})

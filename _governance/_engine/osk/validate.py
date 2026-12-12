@@ -447,13 +447,16 @@ def evidence_section_report(vault: Vault, idx: "graph.Index", external=None, rec
     return out
 
 
-def validator_active(vault: Vault, rule: str) -> bool:
+def validator_active(vault: Vault, rule: str, *, strict: bool = False) -> bool:
     """검증기 규칙의 활성 여부 (Mechanism §6-1). 규칙별 인과 극대가 현재
     상태이고, 대장이 없거나 미확정(분기)이면 비활성이다 — fail-open이 아니라
-    보고-전용으로 남는 쪽이 안전하다(시행령 §11 2항: 집행은 활성화 뒤에만)."""
+    보고-전용으로 남는 쪽이 안전하다(시행령 §11 2항: 집행은 활성화 뒤에만).
+    쓰기 응답은 `strict=True`로 대장 판독 실패와 비활성을 구분한다."""
     try:
         recs = ledger_read(vault.validators)
     except (OSError, LedgerDamage):
+        if strict:
+            raise
         return False
     r = resolve_one(recs, rule, "rule")
     return bool(r and r.get("kind") == "activate")
