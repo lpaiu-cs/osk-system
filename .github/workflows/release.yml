@@ -3,7 +3,7 @@
 # 이 워크플로는 **권위를 만들지 않는다**. 증빙은 정본에서의 릴리스 선언과
 # `release.json`이 이미 끝냈고(시행령 §10 6항), 여기서는 그 사실을 옮겨 적을
 # 뿐이다. 로컬 osk.release로 만든 비준증빙 커밋을 브랜치로만 먼저 보낸다.
-# updater는 git 태그를 읽으므로, 회귀 수트와 전체 업그레이드 행렬이 통과하기
+# updater는 git 태그를 읽으므로, 세 OS의 회귀 수트와 해당 판의 업그레이드 검사가 통과하기
 # 전에는 원격 태그도 만들지 않는다. 실행 시작의 SHA가 검증·공개의 같은 대상이다.
 #
 # 발행 매니페스트에 `.github/`가 없으므로 이 파일은 릴리스 payload에 들어가지
@@ -30,7 +30,6 @@ jobs:
   test:
     uses: ./.github/workflows/ci.yml
     with:
-      upgrade-matrix: full
       release-candidate: ${{ inputs.version }}=${{ github.sha }}
     permissions:
       contents: read
@@ -133,9 +132,10 @@ jobs:
             printf '인스턴스는 증빙과 전수 대조한 것만 적용한다.\n\n'
             printf '새 개인 vault 설치는 아래 첨부된 인스턴스 배포 아카이브(`osk-system-%s.tar.gz` 또는 `.zip`, 정본 `.github/`·개발 이력 제외)를 내려받아 초기화한다.\n\n' "$TAG"
             printf '첫 적용 요청은 변경집합과 하네스 재시작 필요성을 보여주고 멈춘다. 사용자 명시 재승인 뒤에만 같은 명령을 다시 실행한다.\n\n'
+            printf '메이저가 바뀌면 설치된 판의 다음 메이저 첫 정식판을 먼저 적용한다(예: v6.x → v7.0.0 → v7.2.3). 최종판까지의 변경사항을 한 번 승인하면 경유판 적용과 최종 갱신을 이어서 실행한다. 구 업데이터는 SETUP의 경유 지원 엔진 사용법을 따른다.\n\n'
             printf 'v3.20.x에서 처음 전환할 때는 새 릴리스 체크아웃의 엔진을 PYTHONPATH로, 실제 인스턴스를 OSK_VAULT_ROOT로 지정한다. 자세한 절차는 SETUP을 따른다.\n\n'
             printf '```bash\n'
-            printf 'PYTHONPATH=_governance/_engine .venv/bin/python -m osk.update --apply --to %s\n' "$TAG"
+            printf 'PYTHONPATH=_governance/_engine .venv/bin/python -m osk.update --to %s --apply\n' "$TAG"
             printf '```\n\n'
             printf '설치·운용은 [docs/SETUP.md](%s/blob/%s/docs/SETUP.md)에 있다.\n\n' "$repo_url" "$TAG"
             printf '메이저 판을 올릴 때는 [docs/UPGRADING.md](%s/blob/%s/docs/UPGRADING.md)를 먼저 읽는다.\n\n' "$repo_url" "$TAG"

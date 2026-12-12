@@ -15,8 +15,8 @@
   "boundary_excepts": 43,
   "isolated_excepts": 44,
   "oversize_functions": 95,
-  "excess_lines": 676,
-  "excess_branches": 761,
+  "excess_lines": 666,
+  "excess_branches": 757,
   "late_loads": 0
  },
  "upward_imports": {},
@@ -382,9 +382,9 @@
    39,
    18
   ],
-  "osk.update:_run_locked": [
-   134,
-   24
+  "osk.update:_step": [
+   124,
+   20
   ],
   "osk.update:main": [
    45,

@@ -161,7 +161,12 @@ class ReleaseWorkflowTests(unittest.TestCase):
         checkout_step = next(s for s in self.steps if str(s.get('uses', '')).startswith('actions/checkout@'))
         self.assertEqual(checkout_step['with']['ref'], '${{ github.sha }}')
         inputs = self.workflow['jobs']['test']['with']
-        self.assertEqual(inputs['upgrade-matrix'], 'full')
+        ci = yaml.load(CI_WORKFLOW.read_text(encoding='utf-8'), Loader=yaml.BaseLoader)
+        suite = ci['jobs']['suite']
+        self.assertNotIn('continue-on-error', suite)
+        self.assertNotIn('OSK_MATRIX_CELLS', suite['env'])
+        self.assertIn('["ubuntu-latest","windows-latest","macos-latest"]', suite['strategy']['matrix']['os'])
+        self.assertIn("inputs.release-candidate && 'full'", suite['env']['OSK_MATRIX'])
         self.assertEqual(inputs['release-candidate'], '${{ inputs.version }}=${{ github.sha }}')
         self.assertEqual(self.step['env']['COMMIT'], '${{ github.sha }}')
         self.assertEqual(self.step['env']['SERVER_URL'], '${{ github.server_url }}')
