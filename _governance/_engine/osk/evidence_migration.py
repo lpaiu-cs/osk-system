@@ -333,7 +333,6 @@ def apply(vault: Vault, expect=None) -> dict:
 
 # ── v5.6: 관측 절 제목 `## 근거` → `# 관측` (헌법 제8조 6항, Mechanism §4-1 1항) ──
 HEADING_RULE = "관측 절 제목 `## 근거` → `# 관측` (v5.6 — 헌법 제8조 6항)"
-_OLD_HEAD = re.compile(r"^ {0,3}##[ \t]+" + rechecks.EVIDENCE + r"[ \t#]*(\r?)$")
 
 
 def cited_headings(idx) -> dict[str, set[str]]:
@@ -369,19 +368,16 @@ def heading_plan(vault: Vault) -> list[dict]:
             body = data[off:].decode("utf-8")
         except UnicodeDecodeError:
             continue
-        span = _span(body)
-        end = body.find("\n", span[0]) if span else -1
-        m = _OLD_HEAD.match(body[span[0]:end if end >= 0 else len(body)]) if span else None
+        m = evidence.old_heading(body)
         if m is None:
             continue
-        line_end = span[0] + m.end()
-        new_body = body[:span[0]] + "# " + rechecks.OBSERVATION + m.group(1) + body[line_end:]
+        new_body = body[:m.start()] + "# " + rechecks.OBSERVATION + body[m.end():]
         new = data[:off] + new_body.encode("utf-8")
         node_id = idx.node(path).id
         item = {"path": posix_rel(path, vault.root), "id": node_id, "before": sha256_bytes(data), "new": new}
         moved = sorted(h for h in cited.get(node_id, ())
                        if rechecks.heading_range(data, h) != rechecks.heading_range(new, h))
-        if ((_span(new_body) or (None,))[0] != span[0]
+        if ((_span(new_body) or (None,))[0] != m.start()
                 or rechecks.state(new) != rechecks.state(data, HEADS)):
             item.update(new=None, reason="바꾸면 관측 절로 읽히지 않는다 — 본문 맨 앞의 `# 관측`은 노드 제목이다")
         elif moved:
