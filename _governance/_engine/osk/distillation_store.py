@@ -156,7 +156,10 @@ def _carry_hub_hash(hub, node_id: str, old_hash: str, new_hash: str) -> bool:
 
 def _record_revert_snapshot(job: dict, prev_target, prev_sources, prev_hub=None) -> None:
     snaps = job.setdefault("rename_snapshots", [])
-    snap = {"target": prev_target, "sources": prev_sources, **({"hub": prev_hub} if prev_hub is not None else {})}
+    eid = job.get("provenance_event_id")
+    snap = {"target": prev_target, "sources": prev_sources,
+            **({"hub": prev_hub} if prev_hub is not None else {}),
+            **({"provenance_event_id": eid} if isinstance(eid, str) and eid else {})}
     if not isinstance(snaps, list):
         snaps = job["rename_snapshots"] = []
     if not snaps or snaps[-1] != snap:
@@ -230,7 +233,7 @@ def carry_rename(vault: Vault, renamed_id: str, new_name: str, new_path: str,
     return updated
 
 
-def _target_matches_disk(vault: Vault, target) -> bool:
+def target_matches_disk(vault: Vault, target) -> bool:
     if not isinstance(target, dict) or not target.get("path") or not target.get("id"):
         return False
     p = nodefile.exact_rel_exists(vault, target["path"])
@@ -247,6 +250,9 @@ def _target_matches_disk(vault: Vault, target) -> bool:
         segs = {sha256_bytes(t.encode()) for t in prose.segment_texts(node.body)}
         return set(target["paragraphs"]) <= segs
     return sha256_bytes(data) == target.get("hash")
+
+
+_target_matches_disk = target_matches_disk
 
 
 def _source_matches_disk(vault: Vault, src) -> bool:
@@ -371,3 +377,58 @@ def restore_on_revert(vault: Vault, mechanical: dict[str, tuple[bytes, bytes]] |
             save(vault, job)
             restored += 1
     return restored
+
+
+def _partition_legacy_target(target: dict, data: bytes, node) -> dict:
+    paras = target["paragraphs"]
+    main_body, obs_body = prose.split_observations(node.body)
+    main_segs = {sha256_bytes(t.encode()) for t in prose.segment_texts(main_body)}
+    obs_segs = {sha256_bytes(t.encode()) for t in prose.segment_texts(obs_body)}
+    para_set = set(paras)
+    if not (para_set <= (main_segs | obs_segs)):
+        return {"status": "missing_paragraphs", "kept_main": [], "dropped_obs": []}
+    if para_set <= main_segs:
+        return {"status": "ready_main_prose", "kept_main": sorted(para_set), "dropped_obs": []}
+    # 본문·관측 귀속은 원 쓰기 결과의 전체 파일 해시가 지금 디스크와 일치할 때만 확정한다(#491).
+    if sha256_bytes(data) != target.get("hash"):
+        return {"status": "uncertain_keep_legacy", "kept_main": [], "dropped_obs": []}
+    kept_main = sorted(h for h in para_set if h in main_segs)
+    dropped_obs = sorted(h for h in para_set if h not in main_segs and h in obs_segs)
+    status = "ready_main_prose" if kept_main else "ready_obs_only"
+    return {"status": status, "kept_main": kept_main, "dropped_obs": dropped_obs}
+
+
+def classify_legacy_job(vault: Vault, job: dict) -> dict:
+    """구형 영수증의 `main_prose` 전환 가능성을 보수적으로 판정한다(읽기 전용, #491 Step 1)."""
+    key = job.get("key") if isinstance(job, dict) else None
+    target = job.get("target") if isinstance(job, dict) else None
+    if not isinstance(target, dict) or not target.get("path") or not target.get("id"):
+        return {"key": key, "status": "missing_or_mismatch"}
+    if target.get("paragraphs_scope"):
+        return {"key": key, "node_id": target["id"], "status": "already_scoped"}
+    if "paragraphs" not in target:
+        return {"key": key, "node_id": target["id"], "status": "whole_file_legacy"}
+    if not isinstance(target["paragraphs"], list) or not target["paragraphs"]:
+        return {"key": key, "node_id": target["id"], "status": "empty_invalid"}
+    p = nodefile.exact_rel_exists(vault, target["path"])
+    if p is None:
+        return {"key": key, "node_id": target["id"], "status": "missing_or_mismatch"}
+    try:
+        data = p.read_bytes()
+        node = contract.parse_bytes(p, data)
+    except (OSError, ValueError):
+        return {"key": key, "node_id": target["id"], "status": "missing_or_mismatch"}
+    if node.id != target["id"]:
+        return {"key": key, "node_id": target["id"], "status": "missing_or_mismatch"}
+    return {"key": key, "node_id": target["id"], **_partition_legacy_target(target, data, node)}
+
+
+def dry_run_legacy_paragraphs(vault: Vault) -> dict:
+    """저장소의 모든 로컬 증류 저널에 대해 구형 `paragraphs` 전환 가능성을 읽기 전용 집계한다(#491)."""
+    counts: dict[str, int] = {}
+    items: list[dict] = []
+    for _path, job in iter_jobs(vault):
+        res = classify_legacy_job(vault, job)
+        counts[res["status"]] = counts.get(res["status"], 0) + 1
+        items.append(res)
+    return {"total": len(items), "counts": counts, "items": items}

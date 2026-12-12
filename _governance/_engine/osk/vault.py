@@ -76,3 +76,7 @@ class Vault:
     @property
     def roots(self) -> Path:                # 외부 루트 선언 (Mechanism §1 6항)
         return self.ledger / "roots.jsonl"
+
+    @property
+    def provenance(self) -> Path:           # 영수증 출처 원장 (#491)
+        return self.ledger / "provenance.jsonl"

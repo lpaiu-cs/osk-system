@@ -8,7 +8,8 @@ import contextlib, hashlib, json, os, re, unicodedata, uuid
 from pathlib import Path
 from .core import (posix_rel, atomic_write, fsync_dir, mkdirs_durable, resolve_in_root, ledger_append,
                    causal_maxima, mutation_lock, rid_key, canon_rel, local_lock_path, sha256_bytes)
-from . import (approvals, contract, distillation_store, graph, nodefile, rechecks, region_tree, signatures)
+from . import (approvals, contract, distillation_store, graph, nodefile, provenance, rechecks, region_tree,
+               signatures)
 from .vault import Vault
 
 
@@ -1052,6 +1053,23 @@ def _is_mechanical_revert_body(vault: Vault, root_real: Path,
     return rewritten == post_body
 
 
+def _revoke_reverted_provenance(vault: Vault, reg: str) -> int:
+    """보호영역 반려로 원상 복구된 노드의 추적 출처 이벤트를 append-only로 취소한다(#491)."""
+    revoked = 0
+    for _path, job in distillation_store.iter_jobs(vault):
+        eid = job.get("provenance_event_id")
+        target = job.get("target")
+        if not (isinstance(eid, str) and eid and isinstance(target, dict) and target.get("id")):
+            continue
+        tpath = str(target.get("path") or "")
+        if not (tpath == reg or tpath.startswith(reg + "/")):
+            continue
+        if not distillation_store.target_matches_disk(vault, target):
+            if provenance.record_revoked(vault, eid, target["id"], reason="revert"):
+                revoked += 1
+    return revoked
+
+
 def _post_revert_renames(vault: Vault, region_dir: Path, reg: str, revert_ctx: dict | None) -> None:
     """보호영역 반려로 되돌려진 개명에 맞춰 재검토 승계와 로컬 증류 영수증을 정합화한다(#442)."""
     if revert_ctx is not None:
@@ -1074,6 +1092,8 @@ def _post_revert_renames(vault: Vault, region_dir: Path, reg: str, revert_ctx: d
         if mechanical:
             rechecks.carry_mechanical_edits(vault, idx, mechanical)
         distillation_store.restore_on_revert(vault, mechanical=mechanical)
+        _revoke_reverted_provenance(vault, reg)
         _clear_revert_journal(vault, reg)
         return
     distillation_store.restore_on_revert(vault)
+    _revoke_reverted_provenance(vault, reg)

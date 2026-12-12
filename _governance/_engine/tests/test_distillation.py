@@ -728,8 +728,225 @@ def _child():
                 self.assertNotIn("review_summary", fixed)
                 self.assertEqual(D.status(VAULT, self.key)["status"], "complete")
 
+        class Step1ProvenanceFoundation(unittest.TestCase):
+            """#491 Step 1: prose 분리, 복수 좌표·2칸 읽기 파서, 추적 원장, 구형 판정기, read_cited(node)."""
 
-        suite = unittest.defaultTestLoader.loadTestsFromTestCase(Recovery)
+            def test_prose_split_observations_edge_cases(self):
+                from osk import prose, rechecks
+                self.assertIs(rechecks.evidence_span, prose.evidence_span)
+                body = "주장 본문.\n\n# 관측\n\n- 2026-11-09 · `a#1` · 지지 — ok\n"
+                main, obs = prose.split_observations(body)
+                self.assertEqual(main.strip(), "주장 본문.")
+                self.assertTrue(obs.startswith("# 관측"))
+                self.assertEqual(prose.main_prose(body), "주장 본문.")
+                # 코드 펜스 안의 `# 관측`은 관측 절이 아니다
+                fenced = "주장.\n\n```markdown\n# 관측\n\n- fake\n```\n"
+                self.assertIsNone(prose.evidence_span(fenced))
+                self.assertEqual(prose.split_observations(fenced), (fenced, ""))
+                # 앞선 `# 관측` 뒤에 다른 최상위 절이 있고 끝에 진짜 `# 관측`이 있으면 끝 절만 분리
+                dup = "주장.\n\n# 관측\n\n옛 줄\n\n## 후속\n\n남는 절.\n\n# 관측\n\n- 2026-11-09 · `a#1` · 지지 — 끝\n"
+                m2, o2 = prose.split_observations(dup)
+                self.assertIn("## 후속", m2)
+                self.assertTrue(o2.startswith("# 관측\n\n- 2026-11-09"))
+                # `# 관측` 뒤에 다른 `# 절`이 오면 관측 절이 아니다
+                trailing = "주장.\n\n# 관측\n\n- x\n\n# 다른절\n\n끝\n"
+                self.assertIsNone(prose.evidence_span(trailing))
+                # 본문 맨 앞 `# 관측`은 노드 제목이지 관측 절이 아니다
+                title_only = "# 관측\n\n관측이라는 개념의 설명."
+                self.assertIsNone(prose.evidence_span(title_only))
+
+            def test_multi_round_coord_and_dual_read_parser(self):
+                from osk import evidence, raw
+                self.assertEqual(raw.parse_round_coord("c38d8ef2#12,45–47,88"),
+                                 ("c38d8ef2", [(12, 12), (45, 47), (88, 88)]))
+                self.assertEqual(raw.parse_round_coord("c38d8ef2#12,45-47,88"),
+                                 ("c38d8ef2", [(12, 12), (45, 47), (88, 88)]))
+                self.assertEqual(raw.format_round_coord("c38d8ef2", [88, 46, 12, 45, 47, 12]),
+                                 "c38d8ef2#12,45–47,88")
+                # 역순, 0, 초대형 DoS 범위, 항목 상한 초과는 None으로 거부
+                for bad in ("c38d8ef2#5–2", "c38d8ef2#0", "c38d8ef2#1–999999999999",
+                            "c38d8ef2#" + ",".join(str(i) for i in range(1, 66))):
+                    self.assertIsNone(raw.parse_round_coord(bad), bad)
+                # 범위 내 결번·없는 라운드는 무음 누락 없이 None 반환
+                self.assertIsNone(raw.expand_round_coord("c38d8ef2#1–3", {1, 3}))
+                self.assertIsNone(raw.expand_round_coord("c38d8ef2#1,99", {1, 2, 3}))
+                self.assertEqual(raw.expand_round_coord("c38d8ef2#1,3–4", {1, 2, 3, 4}),
+                                 ("c38d8ef2", [1, 3, 4]))
+                # 실제 기록에서 복수 라운드 read_round 및 없는 라운드 거부 확인
+                rec_name = "claude-491multi" + "a" * 24
+                r1 = raw.append_rounds(VAULT, "repo/491", rec_name, [
+                    ("질문 1", "답변 1"), ("질문 2", "답변 2"), ("질문 3", "답변 3")])
+                short = raw.Records(VAULT).short(rec_name)
+                got = raw.read_round(VAULT, f"{short}#1,3", max_chars=4000, view="full")
+                self.assertTrue(got["ok"])
+                self.assertEqual(got["indices"], [1, 3])
+                self.assertEqual([x["index"] for x in got["rounds"]], [1, 3])
+                with self.assertRaises(write.WriteError):
+                    raw.read_round(VAULT, f"{short}#1,99", max_chars=4000, view="full")
+                with self.assertRaises(write.WriteError):
+                    raw.read_round(VAULT, f"{short}#1–999999999999", max_chars=4000, view="full")
+                # 2칸·3칸 읽기 호환 파서 vs 현행 공식 3칸 정책 분리
+                mixed = (
+                    "주장.\n\n# 관측\n\n"
+                    f"- 2026-11-09 · `{short}#1,3` · 지지 — 구형 3칸\n"
+                    f"- 2026-11-10 · `{short}#2` — 신형 2칸\n"
+                )
+                self.assertEqual(len(evidence.lines(mixed)), 1)
+                self.assertEqual(len(evidence.malformed(mixed)), 1)  # Step 1에서는 공식 정책 유지
+                compat = evidence.parse_lines(mixed)
+                self.assertEqual(len(compat), 2)
+                self.assertEqual((compat[0].group(1), compat[0].group(2), compat[0].group(3), compat[0].group(4)),
+                                 ("2026-11-09", f"{short}#1,3", "지지", "구형 3칸"))
+                self.assertEqual((compat[1].group(1), compat[1].group(2), compat[1].group(3), compat[1].group(4)),
+                                 ("2026-11-10", f"{short}#2", None, "신형 2칸"))
+                self.assertEqual(len(evidence.cited_rounds(VAULT, mixed, compat=True)), 3)
+                self.assertEqual(len(evidence.cited_rounds(VAULT, mixed, compat=False)), 2)
+
+            def test_provenance_ledger_crash_union_conflict_and_revert(self):
+                from osk import approval_acts, approvals, cli, provenance, region_tree, validate
+                src = write.create_node(VAULT, "ProvSrc491", "src", "source claim 491",
+                                        "fable-5", space="00_Scope/W1")
+                key = "prov-491-crash-test"
+                spec = {"key": key, "sources": [src["id"]], "hub": "W1"}
+                # 1) 노드·허브 저장 후 provenance append 실패 시 ACK 차단(pending), resume으로 복구
+                with mock.patch.object(provenance, "record_distilled", side_effect=OSError("disk full")):
+                    failed = D.create_node(VAULT, spec, title="ProvCrash491", summary="crash",
+                                           body="claim saved before ledger", drafter="fable-5",
+                                           space="00_Scope/W1")
+                self.assertEqual(failed["distillation"]["status"], "pending")
+                self.assertEqual(failed["distillation"]["preservation"]["status"], "complete")
+                self.assertEqual(D.status(VAULT, key)["status"], "pending")
+                resumed = D.resume(VAULT, key)
+                self.assertEqual(resumed["distillation"]["status"], "complete")
+                self.assertEqual(D.status(VAULT, key)["status"], "complete")
+                # 최소 스키마 검증: 기기 로컬 필드 미포함
+                rows = provenance.read_rows(VAULT)
+                mine = [r for r in rows if r.get("node_id") == failed["id"]]
+                self.assertEqual(len(mine), 1)
+                self.assertFalse({"path", "native", "native_user", "binding", "paragraphs"} & set(mine[0]))
+                # 2) 동일 페이로드 중복(merge=union)은 검증 통과 및 논리 중복 제거
+                eid = mine[0]["event_id"]
+                core.ledger_append(VAULT.provenance, {
+                    "version": 1, "event_id": eid, "kind": "distilled",
+                    "node_id": failed["id"], "sources": mine[0]["sources"],
+                })
+                self.assertEqual(provenance.schema_errors(provenance.read_rows(VAULT)), [])
+                self.assertEqual(len(provenance.index_events(provenance.read_rows(VAULT))[failed["id"]]), 1)
+                # 3) 보호영역 revert 시 append-only 취소 이벤트 기록 및 재사용 거부
+                approval_acts.protect(VAULT, "00_Scope/W1", "test revert revocation")
+                rev_key = "prov-491-revert-test"
+                rev_out = D.create_node(VAULT, {"key": rev_key, "sources": [src["id"]], "hub": "W1"},
+                                        title="ProvRevert491", summary="rev",
+                                        body="will be reverted", drafter="fable-5", space="00_Scope/W1")
+                self.assertEqual(rev_out["distillation"]["status"], "complete")
+                rev_job = D._load(VAULT, rev_key)
+                rev_eid = rev_job["provenance_event_id"]
+                self.assertTrue(provenance.has_active_event(VAULT, rev_eid, rev_out["id"], rev_job["sources"]))
+                base = approvals.approved_hash(VAULT, "00_Scope/W1")
+                work = region_tree.working_tree_hash(VAULT, "00_Scope/W1")
+                approval_acts.revert(VAULT, "00_Scope/W1", base, work, "revert test")
+                self.assertFalse(provenance.has_active_event(VAULT, rev_eid, rev_out["id"], rev_job["sources"]))
+                idx_ev = provenance.index_events(provenance.read_rows(VAULT))[rev_out["id"]]
+                self.assertEqual(idx_ev[0]["status"], "revoked")
+                with self.assertRaises(write.WriteError):
+                    provenance.record_distilled(VAULT, rev_key, rev_out["id"], rev_job["sources"], event_id=rev_eid)
+                approval_acts.unprotect(VAULT, "00_Scope/W1", "cleanup")
+                # 4) 같은 event_id에 다른 출처 충돌 시 거부 및 schema_errors 적발
+                bad_rows = provenance.read_rows(VAULT) + [{
+                    "version": 1, "event_id": eid, "kind": "distilled",
+                    "node_id": failed["id"], "sources": [{"ref": "other", "hash": "sha256:00"}],
+                }]
+                self.assertTrue(any("event_id 충돌" in e for e in provenance.schema_errors(bad_rows)))
+                with self.assertRaises(write.WriteError):
+                    provenance.record_distilled(VAULT, key, failed["id"],
+                                                [{"ref": "other", "hash": "sha256:00"}], event_id=eid)
+
+            def test_legacy_receipt_classifier_conservative_dry_run(self):
+                from osk import distillation_store as ds, raw
+                rec = raw.append_rounds(VAULT, "repo/491leg", "claude-491leg" + "b" * 24, [("q", "a")])
+                coord = raw.coordinate(VAULT, rec["path"], 1)
+                obs_line = f"- 2026-11-09 · `{coord}` · 지지 — observed"
+                out = D.create_node(VAULT, {"key": "leg-491-main", "sources": [rec["round_refs"][0]], "hub": "W1"},
+                                    title="Leg491Main", summary="leg",
+                                    body=f"Original claim.\n\n# 관측\n\n{obs_line}\n",
+                                    drafter="fable-5", space="00_Scope/W1")
+                job = ds.load(VAULT, "leg-491-main")
+                # 원 파일 해시 일치: main과 obs 귀속이 정확히 분리된다
+                c1 = ds.classify_legacy_job(VAULT, job)
+                self.assertEqual(c1["status"], "ready_main_prose")
+                self.assertEqual(c1["kept_main"], [core.sha256_bytes(b"Original claim.")])
+                self.assertTrue(c1["dropped_obs"])
+                # 본문 문단을 지우고 같은 문구를 관측 절에만 남긴 변조: 오인증 금지 → uncertain_keep_legacy
+                target = VAULT.root / out["path"]
+                raw_txt = target.read_text(encoding="utf-8")
+                target.write_text(
+                    raw_txt.replace("Original claim.", "Different body.", 1) + "\nOriginal claim.\n",
+                    encoding="utf-8")
+                c2 = ds.classify_legacy_job(VAULT, job)
+                self.assertEqual(c2["status"], "uncertain_keep_legacy")
+                # 전체 파일 구형 및 빈 paragraphs는 obs_only로 자동 해석 금지
+                self.assertEqual(ds.classify_legacy_job(VAULT, {**job, "target": {
+                    k: v for k, v in job["target"].items() if k != "paragraphs"}})["status"], "whole_file_legacy")
+                self.assertEqual(ds.classify_legacy_job(VAULT, {**job, "target": {
+                    **job["target"], "paragraphs": []}})["status"], "empty_invalid")
+                # dry-run은 읽기 전용으로 저널을 고치지 않는다
+                before_job = ds.load(VAULT, "leg-491-main")
+                summary = ds.dry_run_legacy_paragraphs(VAULT)
+                self.assertGreaterEqual(summary["total"], 1)
+                self.assertEqual(ds.load(VAULT, "leg-491-main"), before_job)
+
+            def test_read_cited_node_sources_pagination_and_exclusions(self):
+                import json
+                import mcp_server as m
+                from osk import provenance, provenance_query, raw
+                pairs = [(f"질문 {i}", f"답변 {i}") for i in range(1, 13)]
+                rec = raw.append_rounds(VAULT, "repo/491q", "claude-491q" + "c" * 24, pairs)
+                short = raw.Records(VAULT).short("claude-491q" + "c" * 24)
+                obs_lines = [f"- 2026-11-09 · `{short}#1,3–4` · 지지 — multi"]
+                obs_lines += [f"- 2026-11-09 · `{short}#{i}` — two col" for i in range(5, 13)]
+                # 2칸 줄은 Step 1 쓰기 정책상 거부되므로 일단 3칸으로 증류 생성 뒤, 2칸 읽기 호환은 파일에 보강
+                n = D.create_node(
+                    VAULT, {"key": "query-491-node", "sources": [rec["round_refs"][0], rec["round_refs"][2]], "hub": "W1"},
+                    title="Query491Node", summary="q",
+                    body=f"본문.\n\n# 관측\n\n- 2026-11-09 · `{short}#1,3–4` · 지지 — multi\n",
+                    drafter="fable-5", space="00_Scope/W1")
+                p = VAULT.root / n["path"]
+                p.write_text(p.read_text(encoding="utf-8") + "\n".join(obs_lines[1:]) + "\n", encoding="utf-8")
+                # 동일 ref에 서로 다른 hash가 있는 보조 원장 이벤트는 합치지 않고 분리 유지
+                provenance.record_distilled(VAULT, "query-491-diffhash", n["id"],
+                                            [{"ref": rec["round_refs"][0], "hash": "sha256:deadbeef"}])
+                # 상호 배타 인자 거부
+                self.assertFalse(m.read_cited(node="Query491Node", ref=f"{short}#1")["ok"])
+                self.assertFalse(m.read_cited(cursor="0")["ok"])
+                # 페이지네이션: 작은 max_chars로 끝까지 순회 시 중복·누락 0
+                collected, cursor = [], None
+                pages = 0
+                while True:
+                    res = m.read_cited(node=n["id"], max_chars=500, cursor=cursor)
+                    self.assertTrue(res["ok"], res)
+                    self.assertLessEqual(len(json.dumps(res, ensure_ascii=False)), 500)
+                    collected.extend(res["sources"])
+                    pages += 1
+                    if not res["truncated"]:
+                        self.assertNotIn("next_cursor", res)
+                        break
+                    cursor = res["next_cursor"]
+                    self.assertLess(pages, 30)
+                self.assertGreater(pages, 1)
+                self.assertEqual(len(collected), res["total"])
+                # round 1은 observation+provenance+local_journal로 합쳐지고, 다른 hash 항목은 별도 유지
+                r1_rows = [s for s in collected if s["ref"] == rec["round_refs"][0]]
+                self.assertEqual(len(r1_rows), 2)
+                self.assertTrue(any({"observation", "provenance", "local_journal"} <= set(s["origin"]) for s in r1_rows))
+                self.assertTrue(any(s.get("hash") == "sha256:deadbeef" and s["origin"] == ["provenance"] for s in r1_rows))
+                # 잘못된 cursor 거부
+                self.assertFalse(m.read_cited(node=n["id"], cursor="not-a-number")["ok"])
+                self.assertFalse(m.read_cited(node=n["id"], cursor="9999")["ok"])
+
+        suite = unittest.TestSuite([
+            unittest.defaultTestLoader.loadTestsFromTestCase(Recovery),
+            unittest.defaultTestLoader.loadTestsFromTestCase(Step1ProvenanceFoundation),
+        ])
         result = unittest.TextTestRunner(verbosity=2).run(suite)
         return result.wasSuccessful()
 

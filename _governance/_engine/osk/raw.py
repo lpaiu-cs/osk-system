@@ -770,9 +770,70 @@ def round_hash(stored: str) -> str:
 
 # 라운드 좌표 — `<기록>#N`, 이어진 라운드는 `<기록>#N–M`
 ROUND = re.compile(r"^(?P<record>[^#\s][^#]*)#(?P<first>\d+)(?:[–-](?P<last>\d+))?$")
+# 복수 라운드 좌표 — `<기록>#12,45–47,88` (단일·연속·비연속 목록 공용 파서, #491)
+ROUND_SPEC = re.compile(r"^(?P<record>[^#\s][^#]*)#(?P<spec>\d+(?:[–-]\d+)?(?:,\d+(?:[–-]\d+)?)*)$")
+_ROUND_ITEM = re.compile(r"^(?P<first>\d+)(?:[–-](?P<last>\d+))?$")
+MAX_ROUND_SPEC_ITEMS = 64
+MAX_ROUND_NUMBER = 999_999_999
 # 해시 이름의 기록 — `<하네스>-<16진 32자>`
 HASHED = re.compile(r"^(?P<harness>.+)-(?P<hex>[0-9a-f]{32})$")
 PREFIX = re.compile(r"^[0-9a-f]{8,32}$")
+
+
+def parse_round_coord(coord: str) -> tuple[str, list[tuple[int, int]]] | None:
+    """`<기록>#12,45–47,88` 공용 파서(#491).
+    역순(`b < a`), 0, 9자리 초과 숫자, 항목 상한 초과는 None으로 거부한다."""
+    m = ROUND_SPEC.match(coord)
+    if m is None:
+        return None
+    parts = m["spec"].split(",")
+    if len(parts) > MAX_ROUND_SPEC_ITEMS:
+        return None
+    ranges: list[tuple[int, int]] = []
+    for part in parts:
+        im = _ROUND_ITEM.match(part)
+        if im is None or len(im["first"]) > 9 or (im["last"] and len(im["last"]) > 9):
+            return None
+        first, last = int(im["first"]), int(im["last"] or im["first"])
+        if first < 1 or last < first or last > MAX_ROUND_NUMBER:
+            return None
+        ranges.append((first, last))
+    return m["record"], ranges
+
+
+def expand_round_coord(coord: str, have) -> tuple[str, list[int]] | None:
+    """좌표가 가리키는 모든 라운드가 `have`에 실재할 때만 `(기록, 정렬된 고유 번호 목록)`을 돌려준다.
+    범위 내 결번·없는 라운드·초대형 범위(`#1–999999999999`)는 전개 전에 거부한다."""
+    parsed = parse_round_coord(coord)
+    if parsed is None or not have:
+        return None
+    record, ranges = parsed
+    nums: set[int] = set()
+    for first, last in ranges:
+        if first not in have or last not in have or last - first + 1 > len(have):
+            return None
+        for n in range(first, last + 1):
+            if n not in have:
+                return None
+            nums.add(n)
+    return record, sorted(nums)
+
+
+def format_round_coord(record: str, numbers) -> str:
+    """라운드 번호 집합을 `<기록>#12,45–47,88` 정본 좌표로 접는다(오름차순·중복 제거·인접 범위화)."""
+    ordered = sorted({int(n) for n in numbers if int(n) >= 1})
+    if not ordered:
+        raise ValueError("라운드 번호가 비어 있다")
+    runs: list[str] = []
+    start = prev = ordered[0]
+    for n in ordered[1:]:
+        if n == prev + 1:
+            prev = n
+        else:
+            runs.append(str(start) if start == prev else f"{start}–{prev}")
+            start = prev = n
+    runs.append(str(start) if start == prev else f"{start}–{prev}")
+    return f"{record}#{','.join(runs)}"
 
 
 class Records:
@@ -938,6 +999,46 @@ def _read_one_round(vault: Vault, p: Path, rel: str, stored: str, index: int, bu
             "text": chunk[:budget] if cut else chunk}
 
 
+def _resolve_read_target(ref: str) -> tuple[str, int | None, str | None]:
+    """`ref` → `(기록 경로/이름, 단건 index 또는 None, 복수 라운드 bare 좌표 또는 None)`."""
+    bare = ref.strip()
+    if bare.startswith("[[") and bare.endswith("]]"):
+        bare = bare[2:-2].strip()
+    parsed = parse_round_coord(bare)
+    if parsed is not None:
+        record, ranges = parsed
+        if len(ranges) == 1 and ranges[0][0] == ranges[0][1]:
+            return record, ranges[0][0], None
+        return record, None, bare
+    if ROUND_SPEC.match(bare):
+        raise WriteError("거꾸로 되거나 잘못된 라운드 범위",
+                         [f"`{ref}` — 라운드 번호는 1 이상 오름차순(예: #12, #45–47, #12,45–47,88)으로 쓴다"])
+    path, index = parse_ref(ref)
+    return path, index, None
+
+
+def _read_multi_rounds(vault: Vault, p: Path, rel: str, text: str, spans: dict, ref: str, bare: str,
+                       max_chars: int, view: str, query: str | None, sides: tuple[int, int] | None,
+                       records: Records) -> dict:
+    expanded = expand_round_coord(bare, spans)
+    if expanded is None:
+        raise WriteError("없는 라운드",
+                         [f"`{rel}`에 요청한 라운드(`{ref}`)가 다 있지 않다. "
+                          f"있는 라운드: {sorted(spans) if spans else '없음'}"])
+    got = expanded[1]
+    if len(got) == 1:
+        n = got[0]
+        return _read_one_round(vault, p, rel, text[spans[n][0]:spans[n][1]], n,
+                               max_chars, view, query, sides, records)
+    if max_chars // len(got) < 200:
+        raise WriteError("회상 예산보다 넓은 범위",
+                         [f"`{ref}` — 라운드 {len(got)}개에 max_chars {max_chars}: 라운드마다 "
+                          "200자가 든다. 범위를 나누거나 max_chars를 키운다"])
+    return {"ok": True, "path": rel, "range": [got[0], got[-1]], "indices": got,
+            "rounds": [_read_one_round(vault, p, rel, text[spans[n][0]:spans[n][1]], n,
+                                       max_chars // len(got), view, query, sides, records) for n in got]}
+
+
 def read_round(vault: Vault, ref: str, max_chars: int = 20000, view: str = "full",
                query: str | None = None, *, sides: tuple[int, int] | None = None) -> dict:
     """좌표 하나를 연다. `index`가 없으면 그 기록의 **목차**를 낸다 — 전문을
@@ -947,17 +1048,8 @@ def read_round(vault: Vault, ref: str, max_chars: int = 20000, view: str = "full
     되돌린다") — 기록에 남은 `\\## 3`은 원래 대화의 `## 3`이었다."""
     if view not in {"review", "full"}:
         raise ValueError("view must be review or full")
-    # 근거 줄의 좌표(Mechanism §8 9항·§9 8항) — 줄인 해시·옛 기록 이름, 이어진 라운드 `#N–M`
-    bare = ref.strip()[2:-2].strip() if ref.strip().startswith("[[") and ref.strip().endswith("]]") else ref.strip()
-    m = ROUND.match(bare)
-    span = None
-    if m and m["last"] and m["last"] != m["first"]:
-        span = int(m["first"]), int(m["last"])
-        if span[1] < span[0]:
-            raise WriteError("거꾸로 된 라운드 범위", [f"`{ref}` — 이어진 라운드는 #N–M(N<M)으로 쓴다"])
-        path, index = m["record"], None
-    else:
-        path, index = parse_ref(ref)
+    # 근거 줄의 좌표(Mechanism §8 9항·§9 8항) — 줄인 해시·옛 기록 이름, 복수 라운드 `#12,45–47,88`
+    path, index, multi = _resolve_read_target(ref)
     if query is not None and (view != "review" or index is None):
         raise ValueError("query requires view=review and an exact #N round")
     records = Records(vault)
@@ -966,20 +1058,8 @@ def read_round(vault: Vault, ref: str, max_chars: int = 20000, view: str = "full
     rel = posix_rel(p, vault.root)
     spans = round_spans(text)
 
-    if span:
-        # 범위는 기록을 한 번 읽어 있는 라운드만 펴고, 예산을 라운드마다 나눈다 — 라운드마다
-        # 200자를 못 주는 범위는 받지 않는다. 그래서 응답이 max_chars를 넘지 않는다.
-        got = [n for n in sorted(spans) if span[0] <= n <= span[1]]
-        if len(got) != span[1] - span[0] + 1:
-            raise WriteError("없는 라운드", [f"`{rel}`에 라운드 {span[0]}–{span[1]}이(가) 다 있지 않다. "
-                                                f"있는 라운드: {sorted(spans) if spans else '없음'}"])
-        if max_chars // len(got) < 200:
-            raise WriteError("회상 예산보다 넓은 범위",
-                                   [f"`{ref}` — 라운드 {len(got)}개에 max_chars {max_chars}: 라운드마다 "
-                                    "200자가 든다. 범위를 나누거나 max_chars를 키운다"])
-        return {"ok": True, "path": rel, "range": list(span),
-                "rounds": [_read_one_round(vault, p, rel, text[spans[n][0]:spans[n][1]], n,
-                                           max_chars // len(got), view, query, sides, records) for n in got]}
+    if multi is not None:
+        return _read_multi_rounds(vault, p, rel, text, spans, ref, multi, max_chars, view, query, sides, records)
     if index is None:
         # 목차의 `chars`는 **회상했을 때 오는 길이**다. 파일 위 원시 span 길이를
         # 내면 escape와 꼬리 개행만큼 어긋나, 예산을 재려고 목차를 본 호출자가
