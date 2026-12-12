@@ -2670,4 +2670,12 @@ class RecheckCases:
             m3, c3 = doctor.migrate(VAULT)
             assert c3 == 0 and m3['ok'] and 'held' not in m3, m3
             assert f'- 2026-10-20 · `{ca}` — 2col date held by inflight' in contract.parse(dp).body
+            # PR #526 Round 3 regression: when no local distillation jobs exist, migration_holds()
+            # must short-circuit via next(iter_jobs(...), None) and never re-run predecessor plans!
+            from unittest import mock
+            with (mock.patch.object(em, 'plan', side_effect=AssertionError('plan called')),
+                  mock.patch.object(em, 'heading_plan', side_effect=AssertionError('heading_plan called')),
+                  mock.patch.object(em, 'date_plan', side_effect=AssertionError('date_plan called')),
+                  mock.patch.object(em, 'dedup_plan', side_effect=AssertionError('dedup_plan called'))):
+                assert em.migration_holds(VAULT) == []
         """)

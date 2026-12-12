@@ -1023,7 +1023,7 @@ def migration_holds(vault: Vault) -> list[dict]:
     필수 3칸 이행 보류 전체와, 미완료 증류 작업 때문에 선행 이행(`v5.4`·`heading`·`date`·`dedup`)에서
     일시 보류된 노드를 경로 기준으로 중복 없이 모은다."""
     holds = two_col_holds(vault)
-    if not distillation_store.iter_jobs(vault):
+    if next(distillation_store.iter_jobs(vault), None) is None:
         return holds
     seen = {h["path"] for h in holds}
     predecessors = (
