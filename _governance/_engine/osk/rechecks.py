@@ -334,14 +334,19 @@ def read_ledger(vault: Vault) -> tuple[list[dict], bool]:
     return recs, not ledger_damage(recs, ledger_path(vault))
 
 
+def _history_git(vault: Vault, *args: str) -> subprocess.CompletedProcess:
+    # Windows에서 git이 MCP 서버가 읽는 입력 파이프를 물려받으면 overview가 멈출 수 있다.
+    return subprocess.run(
+        ["git", "-c", "core.quotepath=false", "-C", str(vault.root), *args],
+        stdin=subprocess.DEVNULL, capture_output=True, timeout=20,
+        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+
+
 def _recent_versions(vault: Vault, rel: str, limit: int = 10) -> list[bytes]:
     """개명이나 같은 초 커밋으로 `_versions`에 잡히지 않은 최근 커밋 판을 최대 `limit`개 읽는다."""
-    out, quiet = [], 0x08000000 if os.name == "nt" else 0
+    out = []
     try:
-        r = subprocess.run(
-            ["git", "-c", "core.quotepath=false", "-C", str(vault.root),
-             "log", f"-n{limit}", "--follow", "--name-status", "--format=COMMIT:%H", "--", rel],
-            capture_output=True, timeout=20, creationflags=quiet)
+        r = _history_git(vault, "log", f"-n{limit}", "--follow", "--name-status", "--format=COMMIT:%H", "--", rel)
         if r.returncode != 0:
             return out
         cur_sha = None
@@ -350,9 +355,7 @@ def _recent_versions(vault: Vault, rel: str, limit: int = 10) -> list[bytes]:
                 cur_sha = line[7:].strip()
             elif line.strip() and cur_sha:
                 path = line.split("\t")[-1].strip()
-                b = subprocess.run(
-                    ["git", "-c", "core.quotepath=false", "-C", str(vault.root), "show", f"{cur_sha}:{path}"],
-                    capture_output=True, timeout=20, creationflags=quiet)
+                b = _history_git(vault, "show", f"{cur_sha}:{path}")
                 if b.returncode == 0:
                     out.append(b.stdout)
                 cur_sha = None
@@ -652,15 +655,13 @@ def _row(node: str, node_state: str, key: str, target_state: str, result: str,
 def _versions(vault: Vault, rel: str, at: str) -> list[bytes]:
     """`at` 바로 앞과 바로 뒤에 그 경로를 바꾼 커밋의 판. 이력이 없으면 빈 목록.
     정기 실행은 Windows에서 창 없이(`pythonw`) 돈다 — 콘솔 프로그램인 git에 창을 만들지 않는다."""
-    out, quiet = [], 0x08000000 if os.name == "nt" else 0
+    out = []
     for args in (("-1", f"--before={at}"), ("--reverse", f"--after={at}")):
         try:
-            r = subprocess.run(["git", "-C", str(vault.root), "log", *args, "--format=%H", "--", rel],
-                               capture_output=True, timeout=20, creationflags=quiet)
+            r = _history_git(vault, "log", *args, "--format=%H", "--", rel)
             sha = r.stdout.decode("ascii", "replace").split()[:1] if r.returncode == 0 else []
             if sha:
-                b = subprocess.run(["git", "-C", str(vault.root), "show", f"{sha[0]}:./{rel}"],
-                                   capture_output=True, timeout=20, creationflags=quiet)
+                b = _history_git(vault, "show", f"{sha[0]}:./{rel}")
                 if b.returncode == 0:
                     out.append(b.stdout)
         except (OSError, subprocess.SubprocessError):
