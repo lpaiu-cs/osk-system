@@ -789,8 +789,13 @@ class OrganizationTests(unittest.TestCase):
                 f"- 2026-11-10 · `{c_short}#1` — 같은 결론\\n"
                 f"- 2026-11-10 · `{c_short}#9` — 다른 결론 A\\n"
                 f"- 2026-11-10 · `{c_short}#10` — 다른 결론 B\\n"
+                f"- 2026-11-10 · `{c_short}#13` — 패턴 'a  b'\\n"
+                f"- 2026-11-10 · `{c_short}#14` — 패턴 'a b'\\n"
+                f"- 2026-11-10 · `{c_short}#15` — 패턴 'a\\tb'\\n"
                 "- 2026-11-10 · `https://example.com/spec` — 외부 스펙\\n"
                 "- 2026-11-10 · `https://example.com/spec` — 외부 스펙\\n"
+                "- 2026-11-10 · `https://example.com/ws` — 공백  두칸\\n"
+                "- 2026-11-10 · `https://example.com/ws` — 공백 두칸\\n"
             )
             r = write.create_node(VAULT, "NormNode", "norm", raw_obs, "gpt-6-astra", space="00_Scope/W1")
             assert r["ok"] and r.get("observation_normalized"), r
@@ -799,7 +804,12 @@ class OrganizationTests(unittest.TestCase):
             assert f"- 2026-11-10 · `{c_short}#1–5,8` — 같은 결론" in saved, saved
             assert f"- 2026-11-10 · `{c_short}#9` — 다른 결론 A" in saved, saved
             assert f"- 2026-11-10 · `{c_short}#10` — 다른 결론 B" in saved, saved
+            # Internal spaces/tabs distinguish observation texts and must NEVER be collapsed into one line.
+            assert f"- 2026-11-10 · `{c_short}#13` — 패턴 'a  b'" in saved, saved
+            assert f"- 2026-11-10 · `{c_short}#14` — 패턴 'a b'" in saved, saved
+            assert f"- 2026-11-10 · `{c_short}#15` — 패턴 'a\\tb'" in saved, saved
             assert saved.count("https://example.com/spec") == 1, saved
+            assert saved.count("https://example.com/ws") == 2, saved
             # Adjacent rounds with DIFFERENT text (#9 and #10) emit non-blocking obs_unmerged signal.
             assert "observation_advice" in r and "obs_unmerged" in r["observation_advice"]["signals"], r
             assert r["observation_advice"]["unmerged_pairs"] >= 1, r["observation_advice"]

@@ -327,7 +327,7 @@ def _has_continuation(raw_lines: list[str], idx: int) -> bool:
 
 def _try_merge_round(out: list[str], round_slots: dict[tuple, list], changes: list[dict],
                      day: str, record: str, rec_key, nums: list[int], coord: str, text: str, cr: str) -> None:
-    rkey = (day, rec_key, " ".join(text.split()))
+    rkey = (day, rec_key, text)
     slot = round_slots.get(rkey)
     if slot is not None:
         merged_nums = sorted(slot[2] | set(nums))
@@ -384,7 +384,7 @@ def normalize_observations(vault: Vault, body: str, records: raw.Records | None 
         day, coord, text = m.group(1), m.group(2), m.group(3)
         expanded = _expand_bounded_coord(coord) if kind(coord) == "round" else None
         if expanded is None:
-            ekey = (day, coord, " ".join(text.split()))
+            ekey = (day, coord, text)
             if _is_dedup_nonround(coord, idx) and ekey in seen_exact:
                 changes.append({"kind": "dedup", "coordinate": coord})
             else:
