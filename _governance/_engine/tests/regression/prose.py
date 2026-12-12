@@ -73,7 +73,7 @@ def test_portable_title():
 def test_posix_rel_is_os_independent():
     """`posix_rel`이 항상 슬래시 표기를 내는지 **실행 OS와 무관하게** 고정한다.
 
-    pin·DENY 회귀는 실제 파일시스템을 쓰므로 Windows에서만 이 결함을 잡는다 —
+    보호영역·DENY 회귀는 실제 파일시스템을 쓰므로 Windows에서만 이 결함을 잡는다 —
     POSIX에서는 수정 전 코드도 슬래시를 내서 회귀가 처음부터 없었던 것처럼
     통과한다. 그래서 여기서는 Pure*Path로 두 표기를 직접 만들어 불변식 자체를
     못박는다. 이 시험은 파일시스템을 건드리지 않는다."""
@@ -88,8 +88,8 @@ def test_posix_rel_is_os_independent():
     # 이 결함의 소비자 두 곳과 같은 형태로, 규칙 문자열 대조가 성립하는지
     d = core.posix_rel(PureWindowsPath('C:\\v\\_governance\\_engine\\osk\\x.py'), PureWindowsPath('C:\\v\\_governance'))
     check("DENY 조각이 걸린다", "_engine/" in d, d)
-    pin = core.posix_rel(PureWindowsPath('C:\\v\\00_Scope\\W2'), PureWindowsPath('C:\\v')) + "/"
-    check("pin 대상 표기와 일치한다", pin == "00_Scope/W2/", pin)
+    region = core.posix_rel(PureWindowsPath('C:\\v\\00_Scope\\W2'), PureWindowsPath('C:\\v'))
+    check("보호영역 경로 표기와 일치한다", region == "00_Scope/W2", region)
 
 
 # ── 23. 옵시디언 태그 방어 (Mechanism §8 7항) ───────────────────────────────

@@ -229,8 +229,11 @@ The body is Markdown, as Obsidian reads it.
   and valid in validators, while new writes block adding or modifying legacy
   3-column lines. When the node reads the observation
   in its own terms, the same line carries that reading (Constitution Article 9 3).
-  A section opened by the pre-v5.6 heading `## 근거` reads the same, and
-  `osk doctor --migrate` renames it. A `# 관측` with nothing before it is the
+  The pre-v5.6 heading `## 근거` opens no section: the engine does not read
+  lines under it, the validator names it under `옛 형식`, and
+  `osk doctor --migrate` renames it. A write that adds that heading is refused,
+  and so is one that appends a `# 관측` section after a section it still opens —
+  the old lines would drop out of both the evidence and the migration. A `# 관측` with nothing before it is the
   title of a node named 관측, not the section. The coordinate is written as code rather than a link and has
   one of four forms. A cited round is the record hash shortened to its first 8
   hex characters (longer when two records share them) and the round number,
@@ -284,10 +287,10 @@ Mechanism §8 2). Non-node evidence is a line in the evidence section instead
   round (`"_cited/.records/<record>.txt#N"`, or an older coordinate under a
   scope's `_cited/` or `_raw/` or under `00_Person/_cited/`, also as a wikilink
   or with a `.md` record path; section 6.1) or another non-node file
-  (`"[[_sources/plan.pdf]]"`). The engine still reads them and a write may
-  remove them, but no write adds one. The validator rule `evidence-section`
-  reports them until they move to the evidence section;
-  `osk evidence migrate` moves them as 2-column observation lines.
+  (`"[[_sources/plan.pdf]]"`). They are an old format: the engine does not read
+  them as evidence, and a write may remove them, but no write adds one. The
+  validator's `옛 형식` check reports each node that holds one, whatever rule is
+  activated, and `osk doctor --migrate` moves them as 2-column observation lines.
 
 `conflicts` is a case marker (Mechanism §8 2; Bylaws §9 4). Its target is
 either `"[[CASE-<year>-<n>]]"`, an open (`docketed`) case that lists the node as
@@ -414,11 +417,10 @@ Every `*.jsonl` file under `00_Scope/Workbench/_ledger/` is a ledger
 | `approvals.jsonl` | `protect`, `approve`, `revert`, `unprotect` | `region` | CLI (user); updater | §3 |
 | `routing.jsonl` | `bind`, `alias` | `session` | first writes; session hooks | §6-2 6 |
 | `moves.jsonl` | `move` | none (section 4.4) | node and cluster moves | §1 3 |
-| `case/candidates.jsonl` | `candidate`, `dismiss` | `basis` | MCP `record_candidate` (`candidate` only) | §4 1–2 |
+| `case/candidates.jsonl` | `candidate`, `dismiss`, `docket` | `basis` | MCP `record_candidate` (`candidate`); CLI `osk case` (`dismiss`, `docket`) | §4 1–2, 6 |
 | `evictions.jsonl` | `evict`, `settle` | `of` names the evict | scope-memory writes (`evict`); node writes, `osk tidy settle`, growth runner (`settle`) | §9-2 12 |
 | `update.jsonl` | `begin`, `apply`, `remove`, `skip`, `done`, `rollback` | `path` | updater | §1-2 7 |
 | `validators.jsonl` | `activate`, `deactivate` | `rule` | hook worker (`activate` of a rule without records); `osk validators` (user) | §6-1 |
-| `pins.jsonl` | `pin`, `unpin` | `target` | not appended by the engine | §6 |
 | `growth.jsonl` | `plan`, `review`, `run`, `eviction_review`, `recheck_review` | `key` (reviews) | growth runner | none |
 | `rechecks.jsonl` | `complete` | (`node`, `target`) | node writes; session start | §4-1 |
 | `workspaces.jsonl` | `rule` | none | `workspaces.add` (an installing agent) | §6-2 6 |
@@ -427,6 +429,7 @@ Every `*.jsonl` file under `00_Scope/Workbench/_ledger/` is a ledger
 | `provenance.jsonl` | `distilled`, `covered`, `revoked` | `event_id` | distillation, `covered_by`, `revert` | §8 10 |
 | `migration/events.jsonl` | `archive`, `move`, `transform`, `hold`, `drop` | none | not appended by the engine | §5 |
 | `signatures.jsonl` | preserved records | none | never appended | §3 9 |
+| `pins.jsonl` | preserved `pin`, `unpin` records | none | never appended | §6 |
 
 The validator checks every ledger in the table for valid JSON and for the
 presence, format and uniqueness of rids. Optional fields below are marked
@@ -560,15 +563,18 @@ bounded by `moves_seen` (section 4.2), as one chain:
 
 | Field | Value |
 |---|---|
-| `kind` | `candidate`, or `dismiss` (appended by the user) |
+| `kind` | `candidate` (appended by `record_candidate`), or `dismiss` / `docket` (appended by `osk case`) |
 | `basis` | `sha256:` of the UTF-8 string `v1\|<type>\|<id>@<file hash>,…`, one entry per party, sorted |
 | `basis_version` | `1` |
 | `type` | `contradiction`, `duplication`, `competition` or `delegation-overlap` |
 | `nodes` | the party ids, sorted |
 | `reason` | opt. text |
+| `case_no` | `docket` only: the case number given |
 
 A record with the same `basis` and `basis_version` already in the ledger
-suppresses a repeat. When a party's file changes, its hash, and so the basis,
+suppresses a repeat. Each basis has at most one candidate and one
+disposition (`dismiss` or `docket`). The ledger is the record of the
+disposition; the case file and the party markers apply it. When a party's file changes, its hash, and so the basis,
 changes too (Mechanism §4 2).
 
 Case files are `case/CASE-<year>-<n>.md` (Mechanism §4 4). A case file starts
@@ -579,6 +585,14 @@ fields are `case_no` (equal to the file name), `status` (`docketed` or
 `수정`, `존치`, or null), `verdict_at`, `applied` and `schema_version`. A case
 file that contains `pre_sign` keeps it. Links inside a case file are for
 display only (Mechanism §4 5).
+
+`osk case docket` writes new case files with `schema_version: 2` and no
+`pre_sign`, lists and nulls in JSON flow style, and a body with the parties as
+links, the basis and the course of review. `osk case adjudicate` closes the
+header, adds `- <time> 판결: <verdict>` and a `## 판결` section with the
+judgment text, then applies the verdict to the parties: `기각` and `수정`
+remove the case marker, `존치` replaces it with links to the other parties
+(Mechanism §4 6).
 
 ### 4.6 Evictions
 
@@ -607,11 +621,11 @@ pressure of its size limit (Mechanism §9-2 12):
   checks a rule without records once a day and activates it when it has no
   violations (reason `위반 0 — 자동 활성화`); after that only the user changes
   it.
-- **`pins.jsonl`** (Mechanism §6): `kind` (`pin` or `unpin`), `target` (a
-  vault-relative cluster path or a node id), opt. `reason`. Before moving nodes
-  or clusters, the engine treats a target that has records as pinned unless its
-  single causal maximum is `unpin`; an unreadable or damaged ledger counts as
-  pinned. The engine does not append to this ledger.
+- **`pins.jsonl`** (Mechanism §6): the preserved record of the retired pin.
+  Its rows have `kind` (`pin` or `unpin`), `target` (a vault-relative cluster
+  path or a node id) and opt. `reason`. Nothing appends to it and no decision
+  reads it: moves and renames ignore it, damaged or not. To keep a cluster's
+  placement and name under your approval, protect it (Bylaws §3 4, §6).
 
 ### 4.8 Update journal
 
@@ -731,7 +745,7 @@ maximum among `review` records with that key.
 
 The engine reads these for the integrity checks of section 4.1. It appends to
 `migration/events.jsonl` only while a bulk migration runs (`osk doctor
---migrate`, or `osk evidence migrate --apply`), and never to `signatures.jsonl`.
+--migrate`, `osk doctor --repair`), and never to `signatures.jsonl`.
 
 - **`migration/events.jsonl`** (Mechanism §5 2): `kind`, `source`, `dest`
   (path or null), `before`, `after` (hash or null), `rule`, opt. `note`. A
@@ -841,14 +855,19 @@ enters a record only when the MCP tool `cite_round` cites that turn
   to is a judgement about its nodes, not about the record.
 - **Legacy locations.** Records that engines before v5.2 wrote under
   `00_Scope/<scope>/_cited/`, `00_Scope/<scope>/_raw/` (in the same two layouts
-  or as `00_Scope/<scope>/_raw/<record>.md`) and `00_Person/_cited/` read as
-  cited records of the same name. A record with the same name in a legacy
-  location stays the canonical record and takes new citations; a new record is
-  created at the root. Nothing is moved automatically; moving legacy records to
-  the root is a separate change set. The engine renames a `.md` record, bytes unchanged, to
-  its `.txt` path when a citation next appends to it, and
-  `osk raw migrate --apply` renames all of them. When both forms exist, the
-  engine refuses to choose. The validator reports `.md` records.
+  or as `00_Scope/<scope>/_raw/<record>.md`) and `00_Person/_cited/`, and any
+  `.md` record, are an old format. The engine neither reads nor appends to them,
+  and it refuses a citation whose record name exists only there — a second root
+  record would give the old coordinates two meanings. The validator's
+  `옛 형식` check names each such file, and `osk doctor --migrate` moves them,
+  bytes unchanged, to `_cited/.records/` (Mechanism §5 4, §9 5). When one name
+  has several copies, only one is the record — the root copy, or failing that
+  the copy in the first old place — and the others stay where they are and are
+  reported as `기록 충돌`; nothing is overwritten or merged. A coordinate written
+  with an old-place or `.md` path names the root record of the same name
+  (Mechanism §8 9), except while a copy still sits at that old place, or a
+  root `.md` copy sits beside the `.txt` record of the same name: then it
+  resolves to nothing, because the copy may be a different record.
 - **Names.** The engine names a conversation's record
   `<harness>-<32 hex digits>`, derived from the harness and the conversation
   ID. Record names follow the title rules of section 3; two names that match

@@ -260,7 +260,7 @@ def _inherited_rounds(vault: Vault, s: dict, rounds: list, dialogue_v1: dict | N
         return _fork_parent_turns(s, rounds, dialogue_v1)
     if s["harness"] != "claude":
         return rounds
-    path = raw.locate_record(vault, s["record"])        # 루트 `_cited/` 또는 옛 자리 — 착지와 무관하다
+    path = raw.locate_record(vault, s["record"])        # 루트 `_cited/` — 착지와 무관하다
     inherited = (raw.inherited_prefix(path) if path else None) or s.get("inherited")
     if not inherited and (path and path.exists() or s["rounds"]):
         return rounds  # A conversation already tracking its own turns keeps them.

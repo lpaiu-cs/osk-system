@@ -15,9 +15,9 @@ def node_spaces(vault: Vault) -> tuple[str, str, str]:
     return (vault.domain, vault.person, vault.scope)
 
 
-# 인용 기록 구획(헌법 4조 3항). 새 기록은 루트 `_cited/`에 쓰고(`('raw', None)`), scope
-# 아래의 옛 `_cited/`·`_raw/`와 Person의 `_cited/`도 같은 이름의 인용 기록으로
-# 읽는다(Mechanism §9 5항).
+# 인용 기록 구획(헌법 4조 3항). 기록은 루트 `_cited/`에 둔다(`('raw', None)`). scope 아래의
+# 옛 `_cited/`·`_raw/`와 Person의 `_cited/`도 기록 구획으로 가른다 — 노드 자리가 아니고 쓰기
+# 통로가 닿지 않는다. 엔진은 그 기록을 읽지 않으며 `osk doctor --migrate`가 루트로 옮긴다(Mechanism §9 5항).
 RECORD_DIRS = ("_cited", "_raw")
 
 

@@ -94,15 +94,23 @@ SECTION_AT_END = ("관측 절은 노드 끝에 하나만 둔다(헌법 제8조 6
 # 쓰기가 새로 들이지 않는 관측 절 위반 — 본문만 고치면 풀리는 것이다. 해석되지 않는 좌표(`reference`)는
 # 여기 없다: 미결 참조는 저장 실패로 바꾸지 않고 응답과 검토에 보고한다(Mechanism §9-4 1항). 날짜(`date`)는
 # 쓰기가 인용한 턴의 날짜로 맞춰 적는다(`evidence.sync_round_dates`).
+OLD_HEADING = ("관측 절의 제목은 `# 관측`이다 — `## 근거`는 옛 제목이라 엔진이 관측 절로 읽지 않는다. 관측은 노드 끝 "
+               "`# 관측` 절에 적고, 산문 절이면 다른 제목을 쓴다. 옛 제목으로 열린 절이 남은 노드에는 `# 관측` 절을 "
+               "덧붙이지 않는다 — 옛 줄들이 근거에서 빠진다. `osk doctor --migrate`로 먼저 옮긴다")
 GUARDED = {"section": SECTION_AT_END, "form": EVIDENCE_FORMAT, "node": ""}
+# 옛 형식의 제목은 관측 절 규칙의 위반이 아니다(`validate.COVER`) — 규칙의 활성과 무관하게 따로 막는다
+_HOW = {**GUARDED, evidence.OLD_HEAD_KIND: OLD_HEADING}
 
 
 def _added_legacy_3col(body: str, previous_body: str | None) -> list[str]:
-    """이번 쓰기가 새로 더하거나 수정한 구형 3칸(`· 지지|조건|반례`) 관측 줄 — 즉시 차단 대상(#491)."""
-    after = evidence.legacy_3col_lines(body)
+    """이번 쓰기가 새로 더하거나 수정한 구형 3칸(`· 지지|조건|반례`) 관측 줄 — 즉시 차단 대상(#491). 옛 제목
+    `## 근거`로 열린 절의 줄도 같은 셈에 넣는다(`MIGRATION_HEADS`) — 이미 있던 줄은 제목만 `# 관측`으로 고쳐도
+    새 줄이 아니고, 옛 절에 새로 적는 3칸 줄은 제목 이행 뒤 관측 줄이 된다."""
+    heads = rechecks.MIGRATION_HEADS
+    after = evidence.legacy_3col_lines(body, heads)
     if not after:
         return []
-    added = Counter(after) - Counter(evidence.legacy_3col_lines(previous_body or ""))
+    added = Counter(after) - Counter(evidence.legacy_3col_lines(previous_body or "", heads))
     out = []
     for line in after:
         if added[line] > 0:
@@ -115,9 +123,12 @@ def new_violations(vault: Vault, body: str, previous_body: str | None, idx,
                    *, allow_legacy_3col: bool = False) -> list[str]:
     """이번 쓰기가 더하거나 고친 관측 절 위반 — 검증기와 같은 판정으로 잰다(`evidence.violations`). 이미
     있던 것은 막지 않는다 — 남이 만든 위반 때문에 내 쓰기가 막히면 안 된다(설계 D10). 그것은 응답이 알린다.
-    구형 3칸 줄도 기존 노드에 그대로 남은 것은 허용하되 신규 추가·수정은 즉시 차단한다(#491)."""
+    구형 3칸 줄도 기존 노드에 그대로 남은 것은 허용하되 신규 추가·수정은 즉시 차단한다(#491).
+    옛 제목 `## 근거`도 같은 셈으로 막는다(`evidence.old_heads`) — 쓰기가 받은 것을 검증기가 옛 형식으로
+    세거나, 옛 절의 줄을 이행이 옮기지 못하게 가리는 쓰기다."""
     def found(text):
-        return [v for v in evidence.violations(vault, text, idx) if v.kind in GUARDED]
+        return ([v for v in evidence.violations(vault, text, idx) if v.kind in GUARDED]
+                + evidence.old_heads(text))
     after = found(body)
     errs, how = [], []
     if after:
@@ -127,8 +138,8 @@ def new_violations(vault: Vault, body: str, previous_body: str | None, idx,
             if added[v.key] > 0:
                 added[v.key] -= 1
                 errs.append(v.text)
-                if GUARDED[v.kind] and GUARDED[v.kind] not in how:
-                    how.append(GUARDED[v.kind])
+                if _HOW[v.kind] and _HOW[v.kind] not in how:
+                    how.append(_HOW[v.kind])
     legacy_errs = [] if allow_legacy_3col else _added_legacy_3col(body, previous_body)
     if legacy_errs:
         errs.extend(legacy_errs)
