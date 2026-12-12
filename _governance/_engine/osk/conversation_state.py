@@ -106,7 +106,7 @@ def receipt_current(s: dict, refs, repair: dict | None, proof: dict) -> bool:
         return True
     cited = set(refs) & {source.get("native") for source in proof["sources"]}
     replaced = {r["ref"] for r in s["rounds"] if r["ref"] in cited
-                and (r.get("reverted_reviewed") or r.get("prior_hashes"))}
+                and (r.get("reverted_reviewed") or r.get("prior_hashes") or "reinserted_at" in r)}
     if not replaced:
         return True
     key = proof["key"].partition(":")[0]

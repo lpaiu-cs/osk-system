@@ -559,13 +559,22 @@ def _track_rounds(harness: str, conversation_id: str, reviewed: int, rounds: lis
     """Build updated tracked entries, recording unreviewed hash updates and reviewed
     Antigravity turns extended by an async wakeup (#425)."""
     tracked, changed, resumed = [], [], []
+    reused = set(parsed.get("reverted", ())) if harness == "antigravity" else set()
     for i, r in enumerate(rounds):
         hashes = turn_hashes(r, parsed.get("dialogue_v1"))
         entry = prior.get(conversation_state.round_identity(harness, r["id"]))
-        if entry and raw.is_native(entry["ref"]) and entry["hash"] not in hashes:
+        if entry is None:
+            ref = raw.native_ref(harness, conversation_id, conversation_state.turn_key(harness, r["id"]))
+            entry = {"id": r["id"], "ref": ref, "completion": r["completion"], "hash": hashes[0],
+                     **({"cut": r["cut"]} if r.get("cut") else {})}
+            if r["id"] in reused:
+                # Moving an unreviewed step drops its old entry. The new occurrence
+                # still needs a distinct snapshot even if the same branch is replayed.
+                entry["reinserted_at"] = r["end_line"]
+        elif raw.is_native(entry["ref"]) and entry["hash"] not in hashes:
             # A write can finish before the ACK. Even an unreviewed A → B → A
             # must not recreate the first A's snapshot and its request key.
-            if harness == "antigravity" and r["id"] in parsed.get("reverted", ()):
+            if r["id"] in reused:
                 entry = {**entry, "prior_hashes": [*entry.get("prior_hashes", []), entry["hash"]]}
             if i >= reviewed:
                 entry = {**entry, "id": r["id"], "completion": r["completion"], "hash": hashes[0]}
@@ -573,9 +582,7 @@ def _track_rounds(harness: str, conversation_id: str, reviewed: int, rounds: lis
             elif harness == "antigravity":
                 entry = {**entry, "id": r["id"], "completion": r["completion"], "hash": hashes[0]}
                 resumed.append(entry)
-        tracked.append(entry or {
-            "id": r["id"], "ref": raw.native_ref(harness, conversation_id, conversation_state.turn_key(harness, r["id"])),
-            "completion": r["completion"], "hash": hashes[0], **({"cut": r["cut"]} if r.get("cut") else {})})
+        tracked.append(entry)
     return tracked, changed, resumed
 
 
