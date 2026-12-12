@@ -124,23 +124,26 @@ def _revocation(event_id: str, node_id: str, reason: str = "revert") -> dict:
             "node_id": node_id, "revokes": event_id, "reason": reason}
 
 
-def _restored_targets(vault: Vault, path: Path) -> dict[str, str]:
-    """복원 확인 표시를 쓰기 직전에 멈췄다면 당시 승인 기록과 복원할 tree를 대조한다."""
+def _revert_plan(vault: Vault, path: Path, retry_region: str | None = None) -> dict | None:
+    """표시 직전 중단은 복원 전·후 두 상태만 자동 판정한다. 중간 상태는 같은 반려만 이어받는다."""
     try:
         plan = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:  # 조회와 복구 완료가 경합했다.
-        return {}
-    if not plan["restored"]:
-        reg = plan["region"]
-        head = approvals.region_record(vault, reg)
-        if not head or head["rid"] != plan["prior"]:
-            return {}
-        tree = region_tree.working_tree_hash(vault, reg)
-        if tree is None:
-            raise ValueError(f"반려 복원 상태를 확인할 수 없다: {reg}")
-        if tree != plan["target_tree"]:
-            return {}
-    return plan["targets"]
+        return None
+    if plan["restored"]:
+        return plan
+    reg = plan["region"]
+    head = approvals.region_record(vault, reg)
+    if not head or head["rid"] != plan["prior"]:
+        raise ValueError(f"반려 중 승인 기록이 바뀌었다 — 복구 계획을 보존했다: {reg}")
+    tree = region_tree.working_tree_hash(vault, reg)
+    if tree == plan["target_tree"]:
+        plan["restored"] = True
+    elif tree is not None and tree == plan.get("before_tree"):
+        return None
+    elif retry_region != reg:
+        raise ValueError(f"반려 복원 여부가 불확실하다 — 외부 변경을 백업하고 차이를 검토한 뒤 다시 반려하라: {reg}")
+    return plan
 
 
 def _missing_revocations(rows: list[dict], targets: dict[str, str]):
@@ -156,10 +159,10 @@ def _missing_revocations(rows: list[dict], targets: dict[str, str]):
 def read_rows(vault: Vault) -> list[dict]:
     """조회는 대장을 쓰지 않는다. 미완료 반려가 있을 때만 취소될 출처를 겹쳐 읽는다."""
     path = revert_plan_path(vault)
-    targets = _restored_targets(vault, path) if path.exists() else None
+    plan = _revert_plan(vault, path) if path.exists() else None
     rows = ledger_read(vault.provenance)
-    if targets:
-        rows.extend(_revocation(eid, nid) for eid, nid in _missing_revocations(rows, targets))
+    if plan:
+        rows.extend(_revocation(eid, nid) for eid, nid in _missing_revocations(rows, plan["targets"]))
     return rows
 
 
@@ -170,15 +173,18 @@ def apply_revocations(vault: Vault, targets: dict[str, str]) -> None:
             raise ValueError(f"반려한 출처를 취소하지 못했다: {eid}")
 
 
-def finish_revert(vault: Vault) -> None:
-    """다음 변경 전에 중단된 취소를 마친다. 복원 전 중단된 계획은 효력이 없다."""
+def finish_revert(vault: Vault, *, retry_region: str | None = None) -> dict[str, str]:
+    """잠금 안에서 중단된 취소를 마친다. 재반려가 이어받을 대상은 새 계획이 저장될 때까지 둔다."""
     path = revert_plan_path(vault)
     if not path.exists():
-        return
-    targets = _restored_targets(vault, path)
-    if targets:
-        apply_revocations(vault, targets)
+        return {}
+    plan = _revert_plan(vault, path, retry_region)
+    if plan:
+        if not plan["restored"]:
+            return plan["targets"]
+        apply_revocations(vault, plan["targets"])
     path.unlink(missing_ok=True)
+    return {}
 
 
 def schema_errors(rows: list[dict]) -> list[str]:

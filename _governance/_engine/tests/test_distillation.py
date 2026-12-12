@@ -2267,6 +2267,62 @@ def _child():
                     self.assertEqual(provenance.event_index(disk)["by_eid"][later]["status"], "active")
                     acts.unprotect(reopened, reg)
 
+            def test_revert_before_marker_then_another_file_changes(self):
+                import sync_daemon
+                from osk import approval_acts as acts, approvals, node_moves, provenance, region_tree
+
+                reg = "00_Scope/W1"
+                for change in ("move", "rename", "external"):
+                    with self.subTest(change=change), tempfile.TemporaryDirectory() as root:
+                        v = Vault.open(root)
+                        validate.make_mini_vault(v, root)
+                        dest = "00_Scope/W2"
+                        (v.root / dest).mkdir()
+                        write.create_node(v, "W2", "hub", "Destination.", "fable-5", space=dest)
+                        other = write.create_node(v, "Other", "test", "Other text.", "fable-5", space=reg)
+                        base = acts.protect(v, reg)["accepted"]
+                        added = write.create_node(v, "Discard", "test", "Discard me.", "fable-5", space=reg)
+                        # 복원 후 사라진 노드다. 재반려 때 현재 파일만 보면 취소 대상을 잃는다.
+                        eid = provenance.record_distilled(v, change, added["id"], [{"ref": "src", "hash": "h"}])
+                        work = region_tree.working_tree_hash(v, reg)
+                        with mock.patch.object(acts, "_record_revert", side_effect=Crash), self.assertRaises(Crash):
+                            acts.revert(v, reg, base, work)
+
+                        v = Vault.open(root)
+                        plan = provenance.revert_plan_path(v)
+                        self.assertFalse((v.root / added["path"]).exists())
+                        if change == "external":
+                            path = v.root / other["path"]
+                            path.write_bytes(path.read_bytes() + b"External edit.\n")
+                            work = region_tree.working_tree_hash(v, reg)
+                            before = plan.read_bytes()
+                            with self.assertRaisesRegex(ValueError, reg):
+                                acts.approve(v, reg, base, work)
+                            with mock.patch.object(sync_daemon, "_once_locked") as sync, self.assertRaisesRegex(ValueError, reg):
+                                sync_daemon._apply(v.root)
+                            sync.assert_not_called()
+                            self.assertEqual(plan.read_bytes(), before)
+                            self.assertEqual(approvals.region_record(v, reg)["kind"], "protect")
+                            # 재시도까지 중단돼도 지금의 외부 편집을 복원 전 상태로 오인하지 않는다.
+                            with mock.patch.object(acts, "_apply_tree", side_effect=Crash), self.assertRaises(Crash):
+                                acts.revert(v, reg, base, work)
+                            with self.assertRaisesRegex(ValueError, reg):
+                                provenance.read_rows(v)
+                            self.assertEqual(len(core.ledger_read(v.provenance)), 1)
+                            acts.revert(v, reg, base, work)
+                        else:
+                            if change == "move":
+                                node_moves.move_node(v, other["id"], dest)
+                            else:
+                                node_moves.rename_node(v, "Other", "Renamed")
+                            self.assertFalse(plan.exists())
+                            acts.approve(v, reg, base, region_tree.working_tree_hash(v, reg))
+                            with mock.patch.object(sync_daemon, "_once_locked", return_value=("ok", None)):
+                                self.assertEqual(sync_daemon._apply(v.root), ("ok", None))
+                        self.assertFalse(plan.exists())
+                        rows = core.ledger_read(v.provenance)
+                        self.assertEqual([r.get("revokes") for r in rows if r["kind"] == "revoked"], [eid])
+
             def test_revert_idle_path_skips_approval_history(self):
                 from osk import approvals, provenance
                 with mock.patch.object(approvals, "records", side_effect=AssertionError("unexpected approval scan")):

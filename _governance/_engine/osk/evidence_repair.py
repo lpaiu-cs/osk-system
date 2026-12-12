@@ -43,7 +43,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from . import (approvals, contract, core, distillation_store, evidence, evidence_migration as em, graph,
-               harness as adapters, node_checks, prose, raw, rechecks, roots)
+               harness as adapters, node_checks, nodefile, prose, raw, rechecks, roots)
 from .core import posix_rel, sha256_bytes
 from .vault import Vault
 
@@ -596,7 +596,7 @@ def _carry_receipts(vault: Vault, it: dict, after: str) -> None:
 def apply(vault: Vault, expect=None, demote: bool = False) -> dict:
     """계획대로 고친다. 전수 목록과 노드마다의 이행 기록을 먼저 남기고 쓴다(Mechanism §5 1·3항). 본문이
     바뀐 노드의 재검토·증류 기록을 새 상태로 이어 적는다. `expect`는 확인받은 대상이다(`targets`)."""
-    with core.mutation_lock(vault):
+    with nodefile.mutation(vault):
         items = plan(vault, demote)
         todo = [it for it in items if it["new"] is not None]
         _confirmed(targets(items), expect)

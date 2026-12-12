@@ -275,7 +275,7 @@ def dismiss(vault: Vault, ref: str, reason: str = "") -> dict:
 
 def docket(vault: Vault, ref: str) -> dict:
     """입건 (헌법 제12조 4·5항) — 사건번호를 주고 사건 기록을 만들고 당사자에 표지를 단다."""
-    with mutation_lock(vault):
+    with nodefile.mutation(vault):
         recs = ledger_read(vault.candidates)
         slot = _find(recs, ref)
         cand, disp = slot["candidate"], slot["disposition"]
@@ -341,7 +341,7 @@ def adjudicate(vault: Vault, case_no: str, verdict: str, text: str = "") -> dict
     판결문에 적고 표지를 뗀다. 같은 판결을 다시 부르면 적용만 마저 한다. 입건 뒤에 지워진 당사자는
     건너뛰고 남은 당사자에게 적용한다 — 중복 사건은 한쪽을 지우는 것이 흔한 수정이다."""
     _verdict_errors(verdict, text)
-    with mutation_lock(vault):
+    with nodefile.mutation(vault):
         path, head, body, orig = _open_case(vault, case_no, verdict)
         gone: list[str] = []
         parties = _party_paths(vault, graph.Index(vault), head.get("parties") or [], gone)

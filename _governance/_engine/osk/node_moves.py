@@ -9,7 +9,7 @@ import os
 import re
 import unicodedata
 from pathlib import Path
-from .core import (ID_RE, local_lock_path, mutation_lock, now_kst, posix_rel, resolve_in_root,
+from .core import (ID_RE, local_lock_path, now_kst, posix_rel, resolve_in_root,
                    sha256_bytes, sha256_file)
 from . import (approvals, cluster_gate, contract, distillation, distillation_store, evidence, graph,
                hub_wiring, node_checks, nodefile, provenance, rechecks, scope_memory, placement)
@@ -178,7 +178,7 @@ def move_nodes(vault: Vault, names: list[str], dest_space: str, *, _seen: dict |
     이동은 바이트 불변이라 되돌리기가 다시 옮기는 일이다)."""
     if not names:
         raise WriteError("옮길 노드가 없다")
-    with mutation_lock(vault):
+    with nodefile.mutation(vault):
         idx = graph.Index(vault)                     # 이 이동이 쓰는 색인은 하나다
         nodefile.require_complete(idx)
         dest_dir = resolve_in_root(vault, dest_space)
@@ -615,7 +615,7 @@ def move_cluster(vault: Vault, name: str, dest_parent: str | None = None,
       `approvals.record_move`와 전 노드의 `[[옛 허브명]]` 역참조 치환·재검토 승계를 수행한다(결정 3-A)."""
     if dest_parent is None and new_name is None:
         raise WriteError("dest_parent 또는 new_name 중 하나 이상을 지정하라 — 아무것도 변경하지 않았다")
-    with mutation_lock(vault):
+    with nodefile.mutation(vault):
         idx = graph.Index(vault)
         nodefile.require_complete(idx)
         resumed, idx = _recover_rename_journal(vault, idx, name, new_name, _seen, for_cluster=True,
@@ -665,7 +665,7 @@ def discard_transit(vault: Vault, title: str, confirm: str | None = None) -> dic
     사용자에게 확인받은 그 해시로 다시 부를 때만 지운다 — 확인한 뒤 바뀐 판은 지우지
     않는다. 새 대장은 두지 않는다. 지우기 전 판은 이 기기에 사본으로 남긴다 — 동기화
     전의 판은 vault git 이력에 없을 수 있다."""
-    with mutation_lock(vault):
+    with nodefile.mutation(vault):
         idx = graph.Index(vault)
         if not idx.complete:
             raise ValueError("vault를 전부 관측하지 못했다 — 폐기하지 않았다: "
@@ -1400,7 +1400,7 @@ def rename_node(vault: Vault, old_title: str, new_title: str, *, _seen: dict | N
     - 역참조만 치환된 다른 노드의 `updated`는 건드리지 않고, 직전 완료 재검토 기록을 `이어받음` 승계한다.
     - 허브·통치·미완료 증류(당사자·역참조 전체)·보호경계 불일치·이름 충돌은 쓰기 전에 거부한다.
     - 파일 교체·역참조·승계 전체 계획을 저널에 선기록해 어느 단계에서 중단돼도 재시도로 수렴한다."""
-    with mutation_lock(vault):
+    with nodefile.mutation(vault):
         idx = graph.Index(vault)
         nodefile.require_complete(idx)
         resumed, idx = _recover_rename_journal(vault, idx, old_title, new_title, _seen)

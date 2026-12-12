@@ -462,12 +462,18 @@ Before restoring files, a revert with affected provenance saves the rejected
 After verifying the restored tree, it appends the `revoked` events, writes
 the `revert` row last, then removes the file. Both ledgers sync as usual.
 
-If interrupted, readers treat the planned events as revoked once restoration
-is confirmed. A missing confirmation requires a match with the planned tree
-and original approval head. The next node edit, approval, revert or sync
-appends only missing cancellations under the mutation lock. The sync daemon
-finishes recovery before committing the restored files. Recovery never
-writes an approval record on behalf of the user.
+After interruption, readers reflect confirmed cancellations without writing.
+If the completion marker is missing, compare the original approval head and
+the working tree with the saved hashes. A match with the restored tree confirms
+the cancellations. A match with the pre-revert tree leaves the events intact.
+Node changes (including moves and renames), approval and sync finish confirmed
+cancellations under the mutation lock before proceeding.
+
+If neither tree matches, keep the plan and stop provenance reads, node changes,
+approval and sync. Back up any intervening edits, review the current changes
+and retry `revert` for the same region. The retry carries forward the original
+targets, even across another interruption. A changed approval head requires
+reconciliation first. Recovery never creates an approval record.
 
 - **State** (Mechanism §3 5): the single causal maximum for a `region` decides
   it. After `protect` or `approve` the approved snapshot is `accepted`; after

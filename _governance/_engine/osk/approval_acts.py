@@ -7,7 +7,7 @@ from __future__ import annotations
 import contextlib, hashlib, json, os, re, unicodedata, uuid
 from pathlib import Path
 from .core import (posix_rel, atomic_write, fsync_dir, mkdirs_durable, resolve_in_root, ledger_append,
-                   causal_maxima, mutation_lock, rid_key, canon_rel, local_lock_path, sha256_bytes)
+                   causal_maxima, ledger_read, mutation_lock, rid_key, canon_rel, local_lock_path, sha256_bytes)
 from . import (approvals, contract, distillation_store, graph, nodefile, placement, prose, provenance, raw, rechecks,
                region_tree, signatures)
 from .vault import Vault
@@ -501,7 +501,7 @@ def revert(vault: Vault, region: str, base: str, expect_work: str, reason: str =
 
         unmoves = _plan_revert_unmoves(vault, d, reg, base, table, recs)  # 이동 복원 계획(무변)
         staged = _stage_tree(vault, d, table, unmoves)     # 준비 — 아직 아무것도 건드리지 않았다
-        plan = _plan_provenance_revert(vault, d, reg, recs, table, unmoves, staged)
+        plan = _plan_provenance_revert(vault, d, reg, recs, table, unmoves, staged, discarded)
         # 준비를 마치고 **첫 쓰기 직전에** 두 전제를 다시 본다. 복원은 파괴적이므로
         # 전제는 기록의 정직성만이 아니라 파일을 건드리기 전에 유효해야 한다 —
         # 사후 검사는 기록만 막을 뿐 파괴는 이미 끝난 뒤다.
@@ -1173,11 +1173,11 @@ def _covered_survives_fn(vault: Vault, staged: list[tuple[Path, bytes]]):
 
 def _plan_provenance_revert(vault: Vault, region_dir: Path, reg: str, pre_recs: list[dict],
                             table: dict[str, str], unmoves: list[tuple[Path, Path]],
-                            staged: list[tuple[Path, bytes]]) -> dict | None:
+                            staged: list[tuple[Path, bytes]], discarded: str) -> dict | None:
     """이동의 최종 위치와 복원될 본문으로 취소할 이벤트를 첫 쓰기 전에 정한다."""
-    provenance.finish_revert(vault)
-    rows = provenance.read_rows(vault)
-    if not rows:
+    pending = provenance.finish_revert(vault, retry_region=reg)
+    rows = ledger_read(vault.provenance)
+    if not rows and not pending:
         return None
     accepted_heads, accepted_rids = approvals.accepted_provenance_state(vault, reg, pre_recs)
     idx = graph.Index(vault)
@@ -1187,9 +1187,12 @@ def _plan_provenance_revert(vault: Vault, region_dir: Path, reg: str, pre_recs: 
         rows, reg, accepted_heads, outside, _region_node_ids(vault, region_dir, unmoves),
         accepted_region_rids=accepted_rids,
         covered_survives=_covered_survives_fn(vault, staged))
+    targets.update(pending)
     if not targets:
         return None
     return {"targets": targets, "region": reg, "prior": approvals.region_record(vault, reg, pre_recs)["rid"],
+            # 재시도도 중단될 수 있다. 부분 복원된 tree를 미실행의 증거로 쓰지 않는다.
+            "before_tree": None if pending else discarded,
             "target_tree": sha256_bytes(region_tree.manifest_blob(sorted(table.items()))), "restored": False}
 
 
