@@ -1,5 +1,6 @@
 """Update consent is a one-use checkpoint bound to the actual changeset."""
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -21,6 +22,137 @@ class UpdateReviewTests(unittest.TestCase):
                 mock.patch('builtins.input', side_effect=AssertionError('interactive prompt')):
             release.main(['--version', 'v9.21.0', '--apply'])
         run.assert_called_once_with(Vault.open(), 'v9.21.0', True)
+
+    def test_one_approval_covers_the_final_release_and_its_major_entry(self):
+        import json
+        from types import SimpleNamespace
+        from unittest import mock
+        sys.path.insert(0, str(ENGINE))
+        from osk import core, epoch, publish, update, update_route, update_source, update_state, worker_preflight as wp
+        from osk.vault import Vault
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            vault = Vault.open(root / "vault")
+            # Keep the fixture small while letting the installed entry updater run in a real child process.
+            engine = vault.root / "_governance/_engine"
+            shutil.copytree(ENGINE / "osk", engine / "osk", ignore=shutil.ignore_patterns("__pycache__"))
+            tags = ("v6.2.8", "v7.0.0", "v7.2.3")
+            for tag in tags:
+                tree = root / tag
+                manifest = tree / "_governance/_engine/scripts/publish-manifest.txt"
+                manifest.parent.mkdir(parents=True)
+                manifest.write_text("MAP _governance/ -> _governance/\n")
+                payload = tree / "_governance/version.txt"
+                payload.write_text(tag)
+                updater = tree / "_governance/_engine/osk/update.py"
+                updater.parent.mkdir()
+                updater.write_bytes((ENGINE / "osk/update.py").read_bytes() + f"\n# {tag}\n".encode())
+                files = {p.relative_to(tree).as_posix(): core.sha256_file(p) for p in (manifest, payload, updater)}
+                for name in (["through-entry.md", "only-at-entry.md"] if tag == tags[1] else
+                             ["through-entry.md"] if tag == tags[2] else []):
+                    doc = tree / "_governance" / name
+                    doc.write_text(name)
+                    files[doc.relative_to(tree).as_posix()] = core.sha256_file(doc)
+                if tag == tags[1]:
+                    workflow = tree / ".github/workflows/ci.yml"
+                    workflow.parent.mkdir(parents=True)
+                    workflow.write_text("name: ci")
+                    files[".github/workflows/ci.yml"] = core.sha256_file(workflow)
+                (tree / "release.json").write_text(json.dumps({"version": tag, "files": files}))
+            with (mock.patch.object(update_source, "tag_exists", side_effect=lambda url, tag: tag in tags),
+                  mock.patch.object(update_source, "latest_release_tag", return_value=tags[-1]),
+                  mock.patch.object(update_source, "fetch_git", side_effect=lambda url, tag, dest: root / tag)):
+                (engine / "osk/update.py").write_bytes(
+                    (root / tags[0] / "_governance/_engine/osk/update.py").read_bytes())
+                (vault.root / update_state.ATTESTATION).write_bytes((root / tags[0] / "release.json").read_bytes())
+                with mock.patch.object(update_route, "_installed_step", side_effect=AssertionError("unapproved engine")):
+                    fresh = update.run(vault, adopt=True)
+                self.assertEqual((fresh["current"], fresh["via"], fresh["version"]), (None, [tags[1]], tags[2]))
+                self.assertTrue(update.run(vault, ref=tags[0], apply=True)["approval_required"])
+                self.assertTrue(update.run(vault, ref=tags[0], apply=True)["applied"])
+                # This evidence passes re-audit even at the entry release. Only the final engine may lift the block.
+                args = SimpleNamespace(source=None, to=None, bundle=None, apply=True, adopt=False)
+                output = ".osk/run/one"
+                log = vault.root / output / "stdout.txt"
+                log.parent.mkdir(parents=True)
+                log.write_bytes(b'{"type":"result"}\n')
+
+                def block():
+                    return wp.record_containment_breach(vault, "claude", tags[0], ["old"], "blocked",
+                                                        output, evidence=core.sha256_file(log))
+
+                entry = block()
+                with mock.patch.object(subprocess, "run", side_effect=AssertionError("unapproved process")):
+                    first = update._run_measured(vault, args)
+                self.assertEqual((first["current"], first["via"], first["version"]), (tags[0], [tags[1]], tags[2]))
+                self.assertTrue(first["approval_required"])
+                self.assertEqual(wp.containment_breach(vault, "claude"), entry)
+                self.assertIn("_governance/through-entry.md", first["add"])
+                self.assertNotIn("_governance/only-at-entry.md", first["add"] + first["remove"])
+                self.assertEqual(update_state.current_version(vault), tags[0])
+                # A change to the destination, with the same entry tag, invalidates consent before any hop.
+                final = root / tags[-1]
+                file = final / "_governance/version.txt"
+                file.write_text("final amended")
+                att = json.loads((final / "release.json").read_text())
+                att["files"]["_governance/version.txt"] = core.sha256_file(file)
+                (final / "release.json").write_text(json.dumps(att))
+                # The instance archive omits upstream workflows. It must never shadow a full offline bundle.
+                offline = root / "offline"
+                final = shutil.copytree(final, offline / tags[-1])
+                via = root / tags[1]
+                archive = offline / f"osk-system-{tags[1]}.tar.gz"
+                publish.build_archive(vault, archive, root=via, require_attestation=True,
+                                      manifest=via / "_governance/_engine/scripts/publish-manifest.txt")
+                with self.assertRaisesRegex(update_state.UpdateError, "ci.yml"):
+                    update.run(vault, bundle=str(archive))
+                with self.assertRaisesRegex(update_state.UpdateError, "v7.0.0.tar.gz"):
+                    update.run(vault, bundle=str(final))
+                shutil.make_archive(str(offline / tags[1]), "gztar", root_dir=via)
+                with mock.patch.object(subprocess, "run", side_effect=AssertionError("unapproved bundle code")):
+                    revised = update.run(vault, bundle=str(final), apply=True)
+                self.assertTrue(revised["approval_required"])
+                self.assertNotEqual(revised["review_id"], first["review_id"])
+                self.assertEqual(update_state.current_version(vault), tags[0])
+                args.bundle = str(final)
+                with (mock.patch.object(update_route, "_installed_step", wraps=update_route._installed_step) as worker,
+                      mock.patch.object(wp, "clear_containment_breach", wraps=wp.clear_containment_breach) as clear):
+                    result = update._run_measured(vault, args)
+                    self.assertTrue(worker.called)
+                    self.assertTrue(all(call.args[0].root == vault.root for call in worker.call_args_list))
+                    clear.assert_called_once_with(vault, "claude", entry["at"], clean_evidence=entry["evidence"],
+                                                  clean_output=output, installed_rev=epoch.measure_at(engine))
+                self.assertEqual(result["health"]["containment_cleared"], ["claude"])
+                self.assertIsNone(wp.containment_breach(vault, "claude"))
+                self.assertTrue(result["applied"])
+                self.assertEqual([s["version"] for s in result["steps"]], list(tags[1:]))
+                self.assertEqual(update_state.current_version(vault), tags[-1])
+                self.assertEqual((vault.root / "_governance/version.txt").read_text(), "final amended")
+                # An interrupted final hop leaves a bootable, committed entry release.
+                self.assertTrue(update.run(vault, ref=tags[0], apply=True)["approval_required"])
+                self.assertTrue(update.run(vault, ref=tags[0], apply=True)["applied"])
+                args.bundle = None
+                entry = block()
+                self.assertTrue(update._run_measured(vault, args)["approval_required"])
+                installed_step = update_route._installed_step
+
+                def interrupt(v, tree, ticket):
+                    if v.root == vault.root and ticket:
+                        raise update_state.UpdateError("injected interruption")
+                    return installed_step(v, tree, ticket)
+
+                with mock.patch.object(update_route, "_installed_step", side_effect=interrupt):
+                    with self.assertRaisesRegex(update_state.UpdateError, "v7.0.0.*injected interruption"):
+                        update._run_measured(vault, args)
+                self.assertEqual(update_state.current_version(vault), tags[1])
+                self.assertEqual(wp.containment_breach(vault, "claude"), entry)
+                self.assertIsNone(update.confirmed(vault))
+                self.assertTrue(update.run(vault, apply=True)["approval_required"])
+                self.assertTrue(update.run(vault, apply=True)["applied"])
+                self.assertEqual(update_state.current_version(vault), tags[-1])
+                self.assertEqual(list(update_source.release_path("v5.9.0", "v8.3.1")),
+                                 ["v6.0.0", "v7.0.0", "v8.0.0", "v8.3.1"])
 
     def test_checkpoint_and_governance_acceptance(self):
         with tempfile.TemporaryDirectory() as td:

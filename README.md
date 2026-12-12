@@ -38,10 +38,13 @@
 ---
 
 > **Status: developer public beta.** The maintainer uses it daily on Windows 11.
-> CI runs the test suite on Windows and Linux, and on macOS as a non-blocking
-> job; daily use on macOS is not yet verified. Your vault is a Git repository:
-> keep it pushed to your own private remote, or otherwise backed up, before every
-> update. See the [known limitations](#known-limitations).
+> Releases must pass CI on Windows, Linux, and macOS. The macOS job was
+> non-blocking in v6.2.8.
+> On one Apple silicon Mac, we checked setup, MCP, Codex hook capture, local
+> sync, diagnostics and an upgrade to v6.2.8. See the [macOS results and
+> limits](docs/OPERATING.md#macos-verification) for the versions and tests.
+> Back up your vault before every update, for example by pushing it to your
+> own private Git remote. See the [known limitations](#known-limitations).
 
 **Set it up with your agent.** Paste this line into Claude Code, Codex, Kiro or Antigravity:
 
@@ -198,15 +201,22 @@ try the [decision-change walkthrough](docs/GETTING-STARTED.md#try-a-decision-cha
 v4: it lists the placements v4 no longer reads and how to move them.
 
 **To install by hand**, you need Python 3.11 or newer and Git. Start from a
-release tag rather than `main` (newer tags are on the
+release's instance archive (no upstream `.github/` workflows or commit history;
+newer tags are on the
 [releases page](https://github.com/lpaiu-cs/osk-system/releases)):
 
 ```bash
-git clone --branch v6.2.7 https://github.com/lpaiu-cs/osk-system.git my-osk-vault
+mkdir my-osk-vault
+curl -fsSL https://github.com/lpaiu-cs/osk-system/releases/download/v6.3.0/osk-system-v6.3.0.tar.gz | tar -xz -C my-osk-vault
 cd my-osk-vault
-git switch -c main
+git init -b main && git add -A && git commit -m "chore: initialize osk-system v6.3.0"
 python _governance/_engine/scripts/setup.py --interactive
 ```
+
+On Windows PowerShell, download `osk-system-v6.3.0.zip` with `Invoke-WebRequest`
+and `Expand-Archive`, then run the same `git init` and
+`py -3.12 _governance/_engine/scripts/setup.py --interactive`
+([Getting started Step 1](docs/GETTING-STARTED.md#step-1-create-your-vault)).
 
 Use `python3` if `python` is missing, or `py -3.12` on Windows. The setup tool
 creates `.venv`, installs the dependencies and records the release baseline, so

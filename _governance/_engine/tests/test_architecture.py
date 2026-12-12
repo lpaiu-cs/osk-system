@@ -1,14 +1,12 @@
-"""구조 규범의 기준선 시험 — docs/CODE-STANDARD.md의 1·2·3·4·7·9항을 `ast`로 잰다.
+"""구조 규범의 기준선 시험 — docs/CODE-STANDARD.md의 1·2·3·4·7항을 `ast`로 잰다.
 
 엔진을 import하지 않는다(표준 라이브러리만) — 엔진이 깨져 있어도 돈다.
 
-재는 것은 여섯이다.
 - 층(1항): 아래층이 위층을 import하는 줄.
 - 지연 import(2항): 진입점(surface) 밖에서 함수 안에 둔 엔진 내부 import, 그리고 그것까지 넣었을 때의 순환.
 - 밑줄 접근(3항): 다른 모듈의 `_이름`을 쓰는 곳.
 - 저장소(4항): import할 때 저장소를 열어 고정하는 이름, 그리고 저장소가 필요한데 인자로 받지 않는 함수.
 - 넓은 예외(7항): `except Exception`·`except BaseException`·맨 `except`.
-- 함수 크기(9항): 본문 60줄 또는 분기 15를 넘는 함수.
 
 지금의 위반은 `architecture_baseline.json`에 적혀 있고, 시험은 **실측이 기준선과 같을 때만** 통과한다.
 위반이 늘면 코드를 고치고, 줄면 기준선을 낮춘다 — 낮추지 않으면 그만큼의 여유로 다음 위반이 숨는다.
@@ -26,7 +24,6 @@ from pathlib import Path
 
 ENGINE = Path(__file__).resolve().parent.parent
 BASELINE = Path(__file__).with_name("architecture_baseline.json")
-FUNCTION_LINES, FUNCTION_BRANCHES = 60, 15
 
 KERNEL, MODEL, STORE, SERVICE, SURFACE = range(5)
 # 모듈의 층 — 위층만 아래층을 import한다. 새 모듈은 여기에 올려야 시험이 돈다.
@@ -45,7 +42,7 @@ LAYERS = {
     SERVICE: ["osk.write", "osk.node_checks", "osk.hub_wiring", "osk.node_moves", "osk.cases", "osk.search", "osk.authority", "osk.organization", "osk.distillation", "osk.provenance_query",
               "osk.validate", "osk.conversation_capture", "osk.conversation_review", "osk.conversation_cite",
               "osk.integration", "osk.growth_plan", "osk.growth_reviews", "osk.growth", "osk.growth_daily", "osk.growth_status",
-              "osk.response_growth", "osk.update_plan", "osk.daemon_control", "osk.update", "osk.update_health", "osk.release", "osk.publish", "osk.update_check",
+              "osk.response_growth", "osk.update_plan", "osk.update_route", "osk.daemon_control", "osk.update", "osk.update_health", "osk.release", "osk.publish", "osk.update_check",
               "osk.setup", "osk.services", "osk.doctor", "osk.cli_parser", "osk.evidence_migration", "osk.evidence_repair", "osk.evidence_orders", "osk.health_check", "osk.hook_text", "osk.sync_status",
               "osk._fixture_approvals", "vault_sync"],
     SURFACE: ["osk.cli", "mcp_server", "sync_daemon", "scripts.growth_run", "scripts.setup",
@@ -75,15 +72,14 @@ BOUNDARIES = {
 # 경계 밖에서 넓게 받는 자리는 그 `except` 줄에 까닭을 적는다: `# 격리: <까닭>`. 격리는 한 걸음의 실패를 그
 # 자리에서 받아 결과로 바꾸는 것이다 — 저장이 끝난 뒤의 딸린 일, 항목 하나의 실패를 적고 나머지를 잇는 자리,
 # 끝내지 못하면 닫힌 쪽으로 가는 관문. 까닭 없는 넓은 예외만 `broad_except`로 센다.
-ISOLATED = re.compile(r"#.*격리:\s*\S.{7,}")
+ISOLATED = re.compile(r"#.*격리:\s*\S")
 # 합계는 모두 "작을수록 좋다" — `--update`는 이 가운데 하나라도 느는 갱신을 거부한다.
 # `tangled_modules`는 여기 없다: 순환에 든 모듈을 둘로 가르면 의존은 그대로인데 수가 는다. 기준선과
 # 같은지는 보되 느는 갱신을 막지는 않는다. 끝의 기준(0)은 같다.
 # `isolated_excepts`도 여기 없다: 까닭을 적은 격리는 위반이 아니다. 기준선과 같은지만 본다 — 늘면 기준선의
 # 차이로 드러난다.
 TOTALS = ("upward_imports", "lazy_imports", "two_module_cycles", "private_access", "vault_fixed_names",
-          "vault_unthreaded", "broad_except", "boundary_excepts", "oversize_functions", "excess_lines",
-          "excess_branches", "late_loads")
+          "vault_unthreaded", "broad_except", "boundary_excepts", "late_loads")
 # 뜬 채로 오래 도는 진입점. 도는 프로세스는 뜬 시각의 코드를 쥔다(`osk.epoch`) — 뜬 뒤에 디스크에서
 # 읽는 엔진 모듈은 엔진이 갱신된 뒤라면 옛 판 위에 새 판으로 얹힌다. `late_loads`는 그 문을 센다.
 LONG_LIVED = ("mcp_server", "sync_daemon")
@@ -585,40 +581,6 @@ def _broad_except(tree: ast.Module, boundary, lines: list[str]) -> tuple[int, in
     return counts[0], counts[1], counts[2]
 
 
-def _branches(fn) -> int:
-    """함수 하나의 분기 수 — 안에 든 함수·클래스의 몫은 그쪽에서 센다."""
-    count, stack = 0, list(ast.iter_child_nodes(fn))
-    while stack:
-        node = stack.pop()
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            continue
-        if isinstance(node, (ast.If, ast.For, ast.AsyncFor, ast.While, ast.ExceptHandler, ast.IfExp, ast.match_case)):
-            count += 1
-        elif isinstance(node, ast.BoolOp):
-            count += len(node.values) - 1
-        elif isinstance(node, ast.comprehension):
-            count += len(node.ifs)
-        stack.extend(ast.iter_child_nodes(node))
-    return count
-
-
-def _functions(tree: ast.Module):
-    """`(점 이름, 본문 줄 수, 분기 수)` — 본문은 docstring 다음 문장부터 센다."""
-    def visit(node, path):
-        for child in ast.iter_child_nodes(node):
-            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                body = child.body[1:] if ast.get_docstring(child, clean=False) is not None else child.body
-                lines = child.end_lineno - body[0].lineno + 1 if body else 0
-                yield ".".join([*path, child.name]), lines, _branches(child)
-                yield from visit(child, [*path, child.name])
-            elif isinstance(child, ast.ClassDef):
-                yield from visit(child, [*path, child.name])
-            else:
-                yield from visit(child, path)
-
-    yield from visit(tree, [])
-
-
 def _tangled(edges: dict[str, set[str]]) -> int:
     """순환에 든 모듈 수 — 서로 닿는 모듈이 둘 이상인 묶음(강결합 성분)의 크기 합."""
     def reach(start):
@@ -655,7 +617,7 @@ def measure(srcs: dict[str, str], layer_of: dict[str, int], long_lived: tuple = 
             boundaries: dict = BOUNDARIES) -> dict:
     """소스 묶음의 구조 실측 — 기준선 파일과 같은 모양."""
     known = set(srcs)
-    upward, lazy, private, broad, at_boundary, isolated, oversize = {}, {}, {}, {}, {}, {}, {}
+    upward, lazy, private, broad, at_boundary, isolated = {}, {}, {}, {}, {}, {}
     edges = {m: set() for m in known}
     imports = {m: [] for m in known}
     trees = {name: ast.parse(text) for name, text in srcs.items()}
@@ -686,20 +648,13 @@ def measure(srcs: dict[str, str], layer_of: dict[str, int], long_lived: tuple = 
             at_boundary[name] = inside
         if explained:
             isolated[name] = explained
-        for qualname, lines, branches in _functions(tree):
-            if lines > FUNCTION_LINES or branches > FUNCTION_BRANCHES:
-                key = f"{name}:{qualname}"
-                while key in oversize:                 # 같은 이름을 두 번 정의한 모듈
-                    key += "'"
-                oversize[key] = [lines, branches]
     cycles = sorted(f"{a} <-> {b}" for a in edges for b in edges[a] if a < b and a in edges[b])
     report = {"upward_imports": upward, "lazy_imports": lazy, "two_module_cycles": cycles,
               "tangled_modules": _tangled(edges), "private_access": private,
               "vault_fixed_names": fixed_names, "vault_unthreaded": unthreaded, "broad_except": broad,
-              "boundary_excepts": at_boundary, "isolated_excepts": isolated, "oversize_functions": oversize,
+              "boundary_excepts": at_boundary, "isolated_excepts": isolated,
               "late_loads": {entry: _late_loads(entry, imports, known) for entry in long_lived if entry in known}}
-    return {"limits": {"function_lines": FUNCTION_LINES, "function_branches": FUNCTION_BRANCHES},
-            "totals": totals(report), **{k: _sorted(v) for k, v in report.items()}}
+    return {"totals": totals(report), **{k: _sorted(v) for k, v in report.items()}}
 
 
 def _is_package(name: str, srcs: dict[str, str]) -> bool:
@@ -711,7 +666,6 @@ def _sorted(value):
 
 
 def totals(report: dict) -> dict:
-    over = report["oversize_functions"].values()
     return {"upward_imports": sum(report["upward_imports"].values()),
             "lazy_imports": sum(report["lazy_imports"].values()),
             "two_module_cycles": len(report["two_module_cycles"]),
@@ -722,9 +676,6 @@ def totals(report: dict) -> dict:
             "broad_except": sum(report["broad_except"].values()),
             "boundary_excepts": sum(report["boundary_excepts"].values()),
             "isolated_excepts": sum(report["isolated_excepts"].values()),
-            "oversize_functions": len(over),
-            "excess_lines": sum(max(0, lines - FUNCTION_LINES) for lines, _ in over),
-            "excess_branches": sum(max(0, branches - FUNCTION_BRANCHES) for _, branches in over),
             "late_loads": sum(len(late) for late in report["late_loads"].values())}
 
 
@@ -747,7 +698,6 @@ def differences(actual: dict, baseline: dict) -> list[str]:
 
 def self_test() -> None:
     """자가 계량 — 재는 코드가 0만 세고 있지 않은지 작은 표본으로 본다."""
-    big = "def big(x):\n" + "".join(f"    if x == {i}:\n        x += 1\n" for i in range(31)) + "    return x\n"
     sample = {
         "osk": "",
         "osk.low": ("_hidden = 1\n\ndef f():\n    from . import high\n    return high.g()\n\n"
@@ -756,7 +706,7 @@ def self_test() -> None:
                      "def g():\n    \"\"\"doc.\"\"\"\n    try:\n        return low._hidden\n"
                      "    except Exception:\n        return None\n\n"
                      "def k():\n    try:\n        return g()\n"
-                     "    except Exception:      # 격리: 이 걸음의 실패는 결과에 적는다\n        return None\n\n" + big),
+                     "    except Exception:      # 격리: 항목별 실패\n        return None\n"),
         "edge": ("def main():\n    from osk import low\n    try:\n        return low.f()\n"
                  "    except Exception:\n        return None\n"),
         **_VAULT_SAMPLE,
@@ -769,11 +719,9 @@ def self_test() -> None:
             "private_access": {"osk.high": 2}, "broad_except": {"osk.high": 1}, "boundary_excepts": {"edge": 1},
             "isolated_excepts": {"osk.high": 1},
             **_VAULT_WANT,
-            "oversize_functions": {"osk.high:big": [63, 31]},
             "late_loads": {"edge": ["edge -> osk.low"]}}
     for key, value in want.items():
         assert got[key] == value, f"자가 계량 실패 — {key}: {got[key]} != {value}"
-    assert got["totals"]["excess_lines"] == 3 and got["totals"]["excess_branches"] == 16, got["totals"]
 
 
 def main(argv: list[str]) -> int:

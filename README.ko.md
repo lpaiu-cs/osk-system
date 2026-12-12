@@ -36,10 +36,12 @@
 
 ---
 
-> **상태: 개발자 공개 베타.** 관리자가 Windows 11에서 매일 쓰고 있다. CI는
-> Windows와 Linux에서 테스트 수트를 돌리고, macOS에서는 결과가 병합을 막지 않는
-> 작업으로 돌린다 — macOS에서의 일상 사용은 아직 검증하지 않았다. vault는 Git
-> 저장소다 — 갱신하기 전에 자신의 비공개 원격에 push해 두거나 따로 백업한다.
+> **상태: 개발자 공개 베타.** 관리자가 Windows 11에서 매일 쓰고 있다.
+> 릴리스 발행 전 Windows·Linux·macOS에서 CI를 모두 통과해야 한다.
+> v6.2.8에서 macOS 결과는 참고용이었다.
+> Apple Silicon Mac 한 대에서 설치, MCP 연결, Codex 훅의 대화 포착, 로컬 동기화,
+> 진단과 v6.2.8 갱신을 확인했다. [macOS 검증 결과와 한계](docs/OPERATING.md#macos-verification)에
+> 시험한 환경과 범위를 적었다. 갱신하기 전에 자신의 비공개 Git 원격에 push하거나 따로 백업한다.
 > [알려진 한계](#알려진-한계)를 먼저 본다.
 
 **에이전트로 설치하기.** Claude Code·Codex·Kiro·Antigravity에 이 한 줄을 붙여 넣는다:
@@ -173,15 +175,21 @@ https://raw.githubusercontent.com/lpaiu-cs/osk-system/main/docs/OPERATE-AGENT.md
 **v3 vault를 갱신한다면** v4를 적용하기 전에 [판 올리기](docs/UPGRADING.ko.md)를 읽는다.
 v4가 더는 읽지 않는 배치와 옮기는 법이 있다.
 
-**직접 설치한다면** Python 3.11 이상과 Git을 준비한다. `main`이 아니라 릴리스 태그에서
-시작한다(새 태그는 [릴리스 페이지](https://github.com/lpaiu-cs/osk-system/releases)에 있다):
+**직접 설치한다면** Python 3.11 이상과 Git을 준비한다. 정본을 clone하지 않고 정식 릴리스의
+인스턴스 아카이브(`.github/`·개발 이력 제외)로 시작한다(최신 태그는
+[릴리스 페이지](https://github.com/lpaiu-cs/osk-system/releases)에 있다):
 
 ```bash
-git clone --branch v6.2.7 https://github.com/lpaiu-cs/osk-system.git my-osk-vault
+mkdir my-osk-vault
+curl -fsSL https://github.com/lpaiu-cs/osk-system/releases/download/v6.3.0/osk-system-v6.3.0.tar.gz | tar -xz -C my-osk-vault
 cd my-osk-vault
-git switch -c main
+git init -b main && git add -A && git commit -m "chore: initialize osk-system v6.3.0"
 python _governance/_engine/scripts/setup.py --interactive
 ```
+
+Windows PowerShell에서는 `osk-system-v6.3.0.zip`을 내려받아 `Expand-Archive`로 푼 뒤 같은
+`git init`과 `py -3.12 _governance/_engine/scripts/setup.py --interactive`를 실행한다
+([시작 안내서 1단계](docs/GETTING-STARTED.ko.md#1단계-vault-만들기)).
 
 `python`이 없으면 `python3`를, Windows에서는 `py -3.12`를 쓴다. 설치 도구는 `.venv`를 만들어
 의존성을 설치하고 릴리스 기준선을 기록한다 — 그래야 이후 갱신이 릴리스 파일과 직접 고친

@@ -70,7 +70,7 @@ def _integration(vault: Vault, states: list[dict]) -> dict:
             'capture_recovery': view['capture_recovery'],
             'last_route': view['response_growth_route'],
             'last_fork_result': view['response_growth'].get('last_result'),
-            'round_endings': dict(Counter(r.get('completion', 'unknown') for r in state['rounds'])),
+            'round_endings': dict(Counter(r.get('completion', 'unknown') for r in conversation_state.live_rounds(state))),
         })
     totals = {key: sum(item[key] for item in items) for key in (
         'captured_rounds', 'unreviewed_rounds', 'repair_jobs', 'repair_rounds', 'review_pending_rounds',

@@ -68,6 +68,17 @@ v6.3.0 retires the stance column (`지지` / `조건` / `반례`) in `# 관측` 
   6. Review protected-region changesets and run `osk approve`.
   7. Verify a clean vault with `osk doctor --vault` and `osk validate`.
 
+- **Rewound conversations (#512, #495).** A rewind keeps the review history of completed
+  reviews. `integration status` reports those removed turns as `reverted_reviewed`.
+  A new answer gets its own review. To verify a new installation, start a new conversation
+  and follow [the first-turn check](INSTALL-AGENT.md#8-check-the-connection).
+- **Blocked background reviews (#513).** On each device upgraded with the v6.2 updater
+  or through sync, check `doctor`. If it reports a false positive, review the
+  `doctor --repair` plan before approving it. Starting with the v6.3 updater, an approved
+  update can lift a block on that device after the final engine finds no violation and
+  the original output still matches its recorded SHA-256. Missing or changed evidence
+  keeps the block in place.
+
 - **Pin is retired (#455). Governance documents changed.** Bylaws §3 paragraphs 1, 4 and 5,
   Mechanism §1 3, §6, §6-2 2–3 and §9-4 3, and Workbench contract 2.3. To fix a cluster, protect
   it with the CLI's `protect` command: changes inside it stay a pending changeset until you
@@ -254,6 +265,31 @@ reason was the review's timeout.
   and within its day budget.
 
 Nothing to migrate. Restart host sessions after updating.
+
+### v6.2.8
+
+Fixes the false-positive secret scan on approved engine copies and stops upstream CI from
+running in personal vaults (#496, #497, #498, #499, #500, #501).
+
+- **No false positives on `secrets.py` or its approved copies (#496, #497, #498).** Built-in
+  fixture tokens in `_governance/_engine/osk/secrets.py` are now assembled by concatenation so
+  the source itself produces zero hits. Historical approved copies of `secrets.py` from releases
+  v2.1.0–v6.2.7 left under `_ledger/approved/objects/` are exempted only when both the path and
+  the exact SHA-256 hash match one of the 7 released revisions.
+- **Safety net and cleanup guidance for existing cloned vaults (#499).** Personal vaults created
+  with `git clone` may still carry `.github/workflows/ci.yml`, which triggers upstream CI on
+  every push. Upstream `ci.yml` now guards `push` runs to `lpaiu-cs/osk-system`. While an
+  unguarded legacy `ci.yml` remains in a personal vault, the sync daemon attaches `[skip ci]`
+  automatically to stop unexpected Actions usage, and `setup.py doctor`, `setup.py --sync`, the
+  session-start hook, and `osk.update` reports surface a removal notice.
+- **Instance release archives for new installs (#500, #501).** Starting with v6.2.8, each GitHub
+  Release attaches `osk-system-v6.2.8.tar.gz` and `.zip` without upstream `.github/` workflows
+  or commit history. New-install guides now initialize from those archives instead of cloning.
+
+Nothing to migrate. Restart host sessions after updating. If your existing vault was cloned from
+the canonical repository and still has `.github/workflows/ci.yml`, remove it with
+`git rm .github/workflows/ci.yml && git commit -m "chore: remove upstream osk CI workflow"` (the
+sync daemon stops attaching `[skip ci]` as soon as the legacy workflow is gone).
 
 ## From v6.0 to v6.1
 

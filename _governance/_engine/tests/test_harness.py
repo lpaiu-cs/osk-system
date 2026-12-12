@@ -828,6 +828,22 @@ assert not doctor.told(VAULT, said)['ok']
 assert status()['state'] != 'active'
 assert A.applied(VAULT, name)
 assert not A.called(VAULT, name, key, A.split(token)[1])
+# A reviewed turn survives a rewind in the history used for activation checks.
+# It cannot prove capture of the first prompt after hooks were enabled.
+sys.path.insert(0, str(tested_hooks))
+import claude_session_start as start
+sid = 'rewound'
+path = conversation_state.state_path(VAULT, name, sid)
+chat = conversation_state.load_state(VAULT, path, name, sid)
+chat.update(session=key, reviewed_count=1, rounds=[
+    {'id':'old', 'ref':'old', 'hash':'fake', 'completion':'completed', 'reverted_reviewed':True}])
+conversation_state.save_state(path, chat)
+code, _ = A.challenge(key)
+A.started(VAULT, name, sid, key, code, snap)
+with mock.patch.object(conversation_capture, 'hook_source', return_value=(name, sid, None)):
+    start._process_event(VAULT, {'prompt':'osk 활성화 확인'}, key, False)
+assert not A.called(VAULT, name, key, code), 'a rewound chat is not a new conversation'
+assert A.applied(VAULT, name)
 # Diagnostics never consume a call or make the server unusable on malformed local telemetry.
 runs.amend(VAULT, name, lambda state: state.update(chats={'bad': {'at':1, 'start':'oops'}}))
 assert M.overview(key)['activation']['state'] == 'mcp_only'
