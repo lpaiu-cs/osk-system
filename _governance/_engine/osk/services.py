@@ -24,6 +24,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from . import core
@@ -34,6 +35,7 @@ KINDS = ("growth", "sync")
 LEGACY = {"growth": {"osk-domain-growth"},
           "sync": {"osk-sync-daemon", "com.example.ltm-vault-daemon", "ltm-vault-daemon"}}
 GROWTH_ARGS = ("--daily",)
+SCHEDULE_TIME = re.compile(r"(?:[01]\d|2[0-3]):[0-5]\d")
 # 정기 실행 하루의 상한 — 엔진이 지키는 벽시계 예산(1.5시간)에, 마지막 묶음(최대 900초)과 그
 # 앞뒤 포착·계획의 여유 30분을 더한다(#175). 예산을 넘기면 엔진이 새 묶음을 띄우지 않는다.
 GROWTH_MINUTES = 90 + 30
@@ -286,6 +288,27 @@ class Launchd(Backend):
     def ident(self, kind: str) -> str:
         return f"com.osk-system.{kind}.{tag(self.vault)}"
 
+    def plist(self, kind: str) -> Path:
+        return self.folder() / f"{self.ident(kind)}.plist"
+
+    def last_due(self, at: str, now: datetime | None = None) -> float | None:
+        """기기 현지 시각으로 가장 최근에 지난 예정. 처음 등록·교체한 시각보다 앞서면 보충하지 않는다."""
+        if not SCHEDULE_TIME.fullmatch(at):
+            raise ValueError("--due expects HH:MM (00:00–23:59)")
+        now = now or datetime.now()
+        hour, minute = map(int, at.split(":"))
+        slot = now.replace(hour=hour, minute=minute, second=0, microsecond=0, fold=0)
+        if slot.timestamp() > now.timestamp():
+            # 어제의 같은 시각은 일광 절약 시간 전환일이면 24시간 전과 다르다.
+            slot -= timedelta(days=1)
+        since = slot.timestamp()
+        try:
+            if self.plist("growth").stat().st_mtime > since:
+                return None
+        except FileNotFoundError:
+            pass  # 등록 없이 --due를 직접 부른 경우는 하루 기록만 본다.
+        return since
+
     def _domain(self) -> str:
         return f"gui/{os.getuid() if hasattr(os, 'getuid') else 0}"
 
@@ -319,12 +342,14 @@ class Launchd(Backend):
             data.update(RunAtLoad=True, KeepAlive=True)
         else:
             hour, minute = job["at"].split(":")
+            data["RunAtLoad"] = True
+            data["ProgramArguments"] += ["--due", job["at"]]
             data["StartCalendarInterval"] = {"Hour": int(hour), "Minute": int(minute)}
         return data
 
     def install(self, kind: str, job: dict, stamp: str) -> dict:
         data = self.definition(kind, job)
-        file = self.folder() / f"{data['Label']}.plist"
+        file = self.plist(kind)
         file.parent.mkdir(parents=True, exist_ok=True)
         core.atomic_write(file, plistlib.dumps(data))
         self._call(["launchctl", "bootout", f"{self._domain()}/{data['Label']}"], check=False)
@@ -437,8 +462,11 @@ def backend(vault: Vault, run=None) -> Backend | None:
     return Systemd(vault, run) if shutil.which("systemctl") else None
 
 
-def display(job: dict) -> str:
-    return core.shell_join([job["python"], *job["args"]])
+def display(manager: Backend, kind: str, job: dict) -> str:
+    """확인할 계획에도 launchd가 더하는 --due와 시각을 그대로 보인다."""
+    args = (manager.definition(kind, job)["ProgramArguments"] if isinstance(manager, Launchd)
+            else [job["python"], *job["args"]])
+    return core.shell_join(args)
 
 
 def plan(vault: Vault, manager: Backend | None, kind: str, job: dict | None, uninstall: bool) -> dict:
@@ -472,7 +500,7 @@ def plan(vault: Vault, manager: Backend | None, kind: str, job: dict | None, uni
     if mine and out["action"] != "keep":
         out["remove"] = [r["id"] for r in mine]
     if job and not uninstall:
-        out["command"] = display(job) + (f" — 매일 {job['at']}" if job.get("at") else " — 로그온할 때")
+        out["command"] = display(manager, kind, job) + (f" — 매일 {job['at']}" if job.get("at") else " — 로그온할 때")
     return out
 
 

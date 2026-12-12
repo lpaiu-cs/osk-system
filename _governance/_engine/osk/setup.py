@@ -29,7 +29,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -49,7 +48,6 @@ TICKET = "osk-setup-confirmation.json"
 CONFIRM_WITHIN = 3600
 CHANGES = ("add", "replace", "remove")
 AT = "09:00"                      # 정기 실행의 기본 시각
-_AT = re.compile(r"(?:[01]\d|2[0-3]):[0-5]\d")
 _NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 INSTRUCTION = ("여기서 멈추고 사용자에게 이 계획을 설명한 뒤 명시적 확인을 받는다 — 기준선과 "
                "통치 구획 보호, 호스트별 MCP·훅 변경, fork CLI와 고른 기능(정기 실행의 명령과 "
@@ -296,7 +294,7 @@ def _schedule(vault: Vault, manager, harness: str | None, at: str, uninstall: bo
     if uninstall:
         out["task"] = services.plan(vault, manager, "growth", None, True)
         return out
-    if not _AT.fullmatch(at):
+    if not services.SCHEDULE_TIME.fullmatch(at):
         return {**out, "error": f"시각은 24시간제 HH:MM이다 — {at!r}"}
     if file.is_file():
         try:
