@@ -177,7 +177,7 @@ def _sync_update_body(vault: Vault, n, name: str, body: str | None, old_text: st
         body = _anchored_body(n, name, old_text, new_text)
     if body is None:
         return None, []
-    return evidence.sync_round_dates(vault, body, previous_body=n.body)
+    return evidence.sync_round_dates(vault, norm_newlines(body), previous_body=n.body)
 
 
 def _clean_summary(summary, raw_summary: bool = False):
@@ -295,7 +295,7 @@ def _collect_create_validation(
     vault: Vault, title: str, summary: str, body: str, drafter: str,
     session: str | None, space: str | None, edges: dict | None, settle: str | None, idx, *,
     _identity=None, _legacy_raw=False, _raw_summary=False, _raw_drafter=False,
-    _extra_errs: list[str] | None = None, _pre_check=None,
+    _extra_errs: list[str] | None = None, _pre_check=None, _allow_legacy_3col: bool = False,
 ) -> tuple[str | None, Path | None, Path, tuple | None, dict, str, list[dict], bytes, list[str], str | None]:
     errs: list[str] = list(_extra_errs or ())
     primary: str | None = None
@@ -312,10 +312,11 @@ def _collect_create_validation(
         vault, title, title_errs, session, space, idx)
     errs.extend(dest_errs)
     primary = primary or dest_primary
-    synced_body, date_adjusted = evidence.sync_round_dates(vault, body)
+    synced_body, date_adjusted = evidence.sync_round_dates(vault, norm_newlines(body))
     meta = _build_create_meta(vault, summary, drafter, edges, idx, _identity=_identity,
                               _legacy_raw=_legacy_raw, _raw_summary=_raw_summary, _raw_drafter=_raw_drafter)
-    data, render_errs = node_checks.validate_render(vault, check_path, meta, synced_body, idx)
+    data, render_errs = node_checks.validate_render(
+        vault, check_path, meta, synced_body, idx, _allow_legacy_3col=_allow_legacy_3col)
     errs.extend(render_errs)
     if _pre_check is not None:
         errs.extend(_pre_check(check_path, data, dir_valid=dir_valid, stem_valid=not title_errs))
@@ -349,7 +350,8 @@ def create_node_locked(vault: Vault, title: str, summary: str, body: str, drafte
                 session: str | None = None, space: str | None = None,
                 edges: dict | None = None, settle: str | None = None, *, _before_write=None,
                 _identity=None, _legacy_raw=False, _raw_summary=False, _raw_drafter=False,
-                _idx=None, _extra_errs: list[str] | None = None, _pre_check=None) -> dict:
+                _idx=None, _extra_errs: list[str] | None = None, _pre_check=None,
+                _allow_legacy_3col: bool = False) -> dict:
     """노드 생성. id·시각은 **서버 전속**이고 author는 `agent` 고정이다(D5).
     space가 없으면 세션 라우팅으로 착지를 정하고, 라우팅이 없으면 space를
     요구한 뒤 성공 시 그 scope로 세션을 확정한다. 위반은 첫 오류에서 멈추지 않고 일괄 반환한다(#455)."""
@@ -358,7 +360,8 @@ def create_node_locked(vault: Vault, title: str, summary: str, body: str, drafte
     dest, dest_dir, path, kind, meta, body, date_adjusted, data, errs, primary = _collect_create_validation(
         vault, title, summary, body, drafter, session, space, edges, settle, idx,
         _identity=_identity, _legacy_raw=_legacy_raw, _raw_summary=_raw_summary,
-        _raw_drafter=_raw_drafter, _extra_errs=_extra_errs, _pre_check=_pre_check)
+        _raw_drafter=_raw_drafter, _extra_errs=_extra_errs, _pre_check=_pre_check,
+        _allow_legacy_3col=_allow_legacy_3col)
     if errs:
         raise WriteError(primary or "계약·위상 위반 — 쓰지 않았다", errs)
     recreated = False
@@ -369,7 +372,8 @@ def create_node_locked(vault: Vault, title: str, summary: str, body: str, drafte
         path, kind, post_errs = _check_cluster_entry(vault, dest, dest_dir, title, idx)
         if post_errs:
             raise WriteError(post_errs[0] if len(post_errs) == 1 else "계약·위상 위반 — 쓰지 않았다", post_errs)
-        data, render_errs = node_checks.validate_render(vault, path, meta, body, idx)
+        data, render_errs = node_checks.validate_render(
+            vault, path, meta, body, idx, _allow_legacy_3col=_allow_legacy_3col)
         if render_errs:
             raise WriteError("계약·위상 위반 — 쓰지 않았다", render_errs)
 
@@ -780,9 +784,10 @@ def _finalize_update_meta(
 def _validate_update_bytes(
     vault: Vault, path: Path, n: contract.Node, idx, val_meta: dict, new_body: str,
     settle: str | None, _pre_check, errs: list[str], primary: str | None,
-    *, body_valid: bool = True,
+    *, body_valid: bool = True, _allow_legacy_3col: bool = False,
 ) -> tuple[bytes, str | None]:
-    data, render_errs = node_checks.validate_render(vault, path, val_meta, new_body, idx, n.body)
+    data, render_errs = node_checks.validate_render(
+        vault, path, val_meta, new_body, idx, n.body, _allow_legacy_3col=_allow_legacy_3col)
     errs.extend(render_errs)
     if _pre_check is not None:
         errs.extend(_pre_check(path, data, body_valid=body_valid))
@@ -824,7 +829,8 @@ def update_node_locked(vault: Vault, name: str, body: str | None = None,
                 new_text: str | None = None, settle: str | None = None,
                 rechecked: list | None = None, *, _before_write=None,
                 _stamp=None, _legacy_raw=False, _raw_summary=False, _seen=None, _idx=None,
-                _extra_errs: list[str] | None = None, _pre_check=None) -> dict:
+                _extra_errs: list[str] | None = None, _pre_check=None,
+                _allow_legacy_3col: bool = False) -> dict:
     """본문·summary·엣지 수정. 엣지는 **델타**이며 위반은 첫 오류에서 멈추지 않고 일괄 반환한다(#455)."""
     idx, path, n, orig_bytes, orig_hash, old_text, new_text, has_arg_errs, errs, primary, extra = _prepare_update_checks(
         vault, name, body, expect_hash, add_edges, remove_edges, old_text, new_text, settle, _idx, _extra_errs)
@@ -843,7 +849,8 @@ def update_node_locked(vault: Vault, name: str, body: str | None = None,
     if not only_conflicts:
         meta["updated"] = val_meta["updated"] = _stamp or now_kst()
     data, primary = _validate_update_bytes(
-        vault, path, n, idx, val_meta, new_body, settle, _pre_check, errs, primary, body_valid=body_valid)
+        vault, path, n, idx, val_meta, new_body, settle, _pre_check, errs, primary,
+        body_valid=body_valid, _allow_legacy_3col=_allow_legacy_3col)
     if errs:
         raise WriteError(primary or "계약·위상 위반 — 쓰지 않았다", list(dict.fromkeys(errs)), **extra)
     rc_before, rc_pre, rc_prior, rc_again, rc_note = _commit_update_bytes(

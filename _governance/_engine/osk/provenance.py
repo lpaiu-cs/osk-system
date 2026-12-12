@@ -436,3 +436,18 @@ def revoke_for_revert(vault: Vault, region: str, accepted_prov_heads: set[str],
                 if record_revoked(vault, ev["event_id"], nid, reason="revert"):
                     revoked += 1
     return revoked
+
+
+def active_raw_refs_by_node(vault: Vault) -> dict[str, list[str]]:
+    """활성 출처 원장 이벤트가 기록한 노드별 원료 라운드 출처 ref 목록(참조 위상·이동 검사 공용, #491)."""
+    by_node = index_events(read_rows(vault))
+    out: dict[str, list[str]] = {}
+    for nid, events in by_node.items():
+        refs = sorted({
+            s["ref"] for ev in events if ev.get("status") == "active"
+            for s in (ev.get("sources") or ())
+            if isinstance(s, dict) and isinstance(s.get("ref"), str) and "#" in s["ref"]
+        })
+        if refs:
+            out[nid] = refs
+    return out

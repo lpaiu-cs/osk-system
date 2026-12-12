@@ -116,21 +116,19 @@ def covered_searchable(body: str) -> str:
 
 
 def covered_match_count(body: str, quote: str) -> int:
-    """`covered_searchable(body)`에서 `quote`가 공백 관용 일치로 매칭되는 위치 수."""
+    """`covered_searchable(body)`에서 `quote`가 공백 관용 일치로 매칭되는 고유 시작 위치 수."""
     hay = covered_searchable(body)
     q = unicodedata.normalize("NFC", norm_newlines(quote)).strip()
     if not q or "\x00" in q:
         return 0
-    best = 0
+    starts: set[int] = set()
     for cand in dict.fromkeys((q, space_numeric_tags(q))):
         tokens = cand.split()
         if not tokens:
             continue
         pat = r"\s+".join(re.escape(tok) for tok in tokens)
-        hits = sum(1 for _ in re.finditer(f"(?={pat})", hay))
-        if hits > best:
-            best = hits
-    return best
+        starts.update(m.start() for m in re.finditer(f"(?={pat})", hay))
+    return len(starts)
 
 
 def validate_covered_by(body: str, covered_by: str) -> tuple[str | None, str | None]:

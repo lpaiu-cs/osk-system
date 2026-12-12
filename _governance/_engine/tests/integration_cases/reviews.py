@@ -158,11 +158,18 @@ class ReviewCases:
         after = conversation_review.review_status(VAULT, "claude", self.sid, st["through"])
         self.assertEqual(after["status"], "complete")
         self.assertNotIn("structure", after)
-        # Dropping the source is reported, still without reopening the conversation's review.
+        # Step 2b: raw provenance lives in _ledger/provenance.jsonl, so dropping ## 근거 keeps structure intact;
+        # revoking the provenance event reports a structural break without reopening the conversation's review.
+        from osk import provenance
         write.update_node(VAULT, created["id"], body="Changed after review.", expect_hash=changed["new_hash"])
+        kept = conversation_review.review_status(VAULT, "claude", self.sid, st["through"])
+        self.assertEqual(kept["status"], "complete")
+        self.assertNotIn("structure", kept)
+        eid = D._load(VAULT, spec["key"])["provenance_event_id"]
+        provenance.record_revoked(VAULT, eid, created["id"], reason="test-revoke")
         broken = conversation_review.review_status(VAULT, "claude", self.sid, st["through"])
         self.assertEqual(broken["status"], "complete")
-        self.assertEqual(broken["structure"], [{"key": spec["key"], "reason": "target no longer cites its source"}])
+        self.assertEqual(broken["structure"], [{"key": spec["key"], "reason": "provenance record missing or revoked"}])
         self.assertFalse(conversation_capture.status(VAULT, "claude", self.sid)["pending"])
 
 

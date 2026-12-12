@@ -106,7 +106,7 @@ UPGRADE_CARRY = """
     record = VAULT.root / ('_cited/.records/claude-c38d8ef2' + '0' * 24 + '.txt')
     record.parent.mkdir(parents=True, exist_ok=True)
     record.write_text(raw.round_block(1, 'independent observation', 'observed'), encoding='utf-8')
-    evidence = chr(10).join(['', '', '# 관측', '', '- 2026-10-05 · `c38d8ef2#1` · 지지 — an observation'])
+    evidence = chr(10).join(['', '', '# 관측', '', '- 2026-10-05 · `c38d8ef2#1` — an observation'])
     # B also cites D, listed first: every carried row of B says its version was made by a recheck
     for title, body, basis in (('B', 'B relies on A.', ['D', 'A']), ('C', 'C relies on B.', ['B'])):
         assert write.create_node(VAULT, title, title, body + evidence, 'gpt-6-astra', space='00_Scope/W1',
@@ -167,7 +167,7 @@ UPGRADE_NO_PAIR = """
     record = VAULT.root / ('_cited/.records/claude-c38d8ef2' + '0' * 24 + '.txt')
     record.parent.mkdir(parents=True, exist_ok=True)
     record.write_text(raw.round_block(1, 'independent observation', 'observed'), encoding='utf-8')
-    evidence = chr(10).join(['', '', '# 관측', '', '- 2026-10-05 · `c38d8ef2#1` · 지지 — an observation'])
+    evidence = chr(10).join(['', '', '# 관측', '', '- 2026-10-05 · `c38d8ef2#1` — an observation'])
     for title, body, basis in (('B', 'B relies on A.', 'A'), ('C', 'C relies on B.', 'B')):
         assert write.create_node(VAULT, title, title, body + evidence, 'gpt-6-astra', space='00_Scope/W1',
                                  edges={'derived-from': basis})['ok']

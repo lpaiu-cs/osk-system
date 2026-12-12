@@ -12,7 +12,7 @@ from pathlib import Path
 from .core import (ID_RE, local_lock_path, mutation_lock, now_kst, posix_rel, resolve_in_root,
                    sha256_bytes, sha256_file)
 from . import (approvals, cluster_gate, contract, distillation, distillation_store, evidence, graph,
-               hub_wiring, node_checks, nodefile, rechecks, scope_memory, placement)
+               hub_wiring, node_checks, nodefile, provenance, rechecks, scope_memory, placement)
 from .errors import WriteError
 from .naming import Listing, name_collision, portable_name_key, title_errors
 from .vault import Vault
@@ -134,7 +134,22 @@ def _move_topology(vault: Vault, plans, stale, idx) -> list[str]:
             if errs and not node_checks.topology_of(vault, idx, k0, p.stem, t, pred, n.id):
                 # 쓰기용 꼬리("옮기는 중이면 먼저 옮기고…")는 여기서 거꾸로 읽힌다
                 out += [e.split(" — ", 1)[0] for e in errs]
+    out += _move_provenance_errors(vault, moved, after)
     return list(dict.fromkeys(out))   # Link와 derived-from이 같은 줄을 낸다
+
+
+def _move_provenance_errors(vault: Vault, moved: dict, after: dict) -> list[str]:
+    """출처 원장에 활성 원료 라운드를 가진 노드의 Domain 이동을 차단한다(헌법 제8조 3항, #491)."""
+    to_domain = [(src, n) for src, n in moved.items()
+                 if after.get(src, (None,))[0] == "domain" and placement.space_of(vault, src)[0] != "domain"]
+    if not to_domain:
+        return []
+    try:
+        prov_raw = provenance.active_raw_refs_by_node(vault)
+    except (OSError, ValueError) as e:
+        raise WriteError(f"출처 원장을 읽을 수 없어 Domain 이동을 진행하지 않았다: {e}") from e
+    return [f"Domain의 인용 기록 직접 참조(출처 원장): {src.stem} → {ref}"
+            for src, n in to_domain for ref in prov_raw.get(n.id, ())]
 
 
 def move_node(vault: Vault, name: str, dest_space: str, *, _seen: dict | None = None) -> dict:

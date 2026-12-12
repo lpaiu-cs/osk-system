@@ -1,11 +1,11 @@
-"""osk.evidence_migration — 비노드 `derived-from`을 근거 절의 `지지` 줄로 옮긴다(v5.4 이행).
+"""osk.evidence_migration — 비노드 `derived-from`을 관측 절의 2칸 줄로 옮긴다(v5.4 이행, #491 2칸 형식).
 
 구현 근거: 헌법 제8조 5·6항·제14조 8~10항, 시행령 §1 4·5항, Mechanism §5(이행 기록)·§8 9항(줄).
 
-엣지마다 판정하지 않는다. 입장은 모두 `지지`이고, 줄의 날짜와 보인 것은 이미 있는 것을 기계로
-옮긴다 — 인용 라운드는 그 라운드가 기록에 들어온 커밋의 날과 인용 때 적은 요지(없으면 시스템 알림을
-걷은 사용자 발화의 앞부분, 사용자 차례가 알림뿐이면 응답의 앞부분), 파일·URL은 그 항목을 처음 단
-커밋의 날과 파일 이름·주소의 끝부분이다.
+엣지마다 판정하지 않는다. 줄의 날짜와 보인 것은 이미 있는 것을 기계로 2칸 공식 형식
+(`- 날짜 · `좌표` — 보인 것`)으로 옮긴다 — 인용 라운드는 그 라운드가 기록에 들어온 커밋의 날과 인용 때
+적은 요지(없으면 시스템 알림을 걷은 사용자 발화의 앞부분, 사용자 차례가 알림뿐이면 응답의 앞부분),
+파일·URL은 그 항목을 처음 단 커밋의 날과 파일 이름·주소의 끝부분이다.
 근거 줄이 이미 그 좌표를 덮으면 frontmatter 항목만 지운다. 줄을 만들 수 없는 항목은 보류로
 frontmatter에 남는다.
 
@@ -22,8 +22,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import (approvals, contract, conversation_capture, core, distillation, evidence, graph, nodefile, prose,
-               raw, raw_view, rechecks, placement)
+from . import (approvals, contract, conversation_capture, core, distillation, distillation_store, evidence,
+               graph, nodefile, prose, raw, raw_view, rechecks, placement)
 from .core import posix_rel, sha256_bytes
 from .vault import Vault
 
@@ -32,7 +32,7 @@ def events_path(vault: Vault) -> Path:
     return vault.ledger / "migration" / "events.jsonl"
 
 
-RULE = "비노드 derived-from을 근거 절의 지지 줄로 (v5.4 — 헌법 제8조 5·6항)"
+RULE = "비노드 derived-from을 관측 절 줄로 (v5.4 — 헌법 제8조 5·6항)"
 
 
 WIDTH = 50                                  # 보인 것 — 50자 안팎
@@ -240,7 +240,7 @@ def plan(vault: Vault) -> dict:
                 day, text = seen[it["record"]].get(it["index"], (None, ""))
             else:
                 day, text = _entry_day(vault, path, _bare(it["entry"])), _clip(_name(it["coord"], it["kind"]))
-            line = f"- {day} · `{it['coord']}` · 지지 — {text}"
+            line = f"- {day} · `{it['coord']}` — {text}"
             if not day:
                 it.update(action="hold", reason="날짜를 정할 수 없다 — git 기록에 없다")
             elif not text:
@@ -258,13 +258,12 @@ def plan(vault: Vault) -> dict:
 def _manifest(p: dict, day: str) -> str:
     """착수 때의 전수 목록(Mechanism §5 3항) — 노드마다 원래 항목과 그 처리."""
     c = p["counts"]
-    out = [f"# 근거 절 이행 — {day}", "",
-           "비노드 `derived-from`을 노드 끝 근거 절의 `지지` 줄로 옮긴 기록이다(헌법 제8조 5·6항·제14조 8·9항,",
+    out = [f"# 관측 절 이행 — {day}", "",
+           "비노드 `derived-from`을 노드 끝 관측 절의 2칸 줄로 옮긴 기록이다(헌법 제8조 5·6항·제14조 8·9항,",
            f"Mechanism §5). 노드마다의 변경은 `events.jsonl`에 규칙 `{RULE}`로 남는다.", "",
            "## 규칙", "",
-           "- 근거 줄이 이미 그 좌표를 덮으면 frontmatter 항목만 지운다(덮임).",
-           "- 아니면 `- 날짜 · `좌표` · 지지 — 보인 것` 줄을 노드 끝 근거 절에 잇는다. 입장은 모두 `지지`이며 "
-           "엣지마다 판정하지 않는다.",
+           "- 관측 줄이 이미 그 좌표를 덮으면 frontmatter 항목만 지운다(덮임).",
+           "- 아니면 `- 날짜 · `좌표` — 보인 것` 줄을 노드 끝 관측 절에 잇는다. 엣지마다 별도 입장을 판정하지 않는다.",
            "- 날짜: 인용 라운드는 그 라운드가 기록에 들어온 커밋의 날, 파일·URL은 그 항목을 처음 단 커밋의 날.",
            "- 보인 것: 인용 때 적은 요지, 없으면 시스템 알림을 걷은 사용자 발화의 앞부분(50자), 사용자 차례가 "
            "알림뿐이면 응답의 앞부분. 파일은 이름(과 제목), URL은 주소의 끝부분. 새로 쓰거나 요약하지 않는다.",
@@ -378,8 +377,9 @@ def heading_plan(vault: Vault) -> list[dict]:
         line_end = span[0] + m.end()
         new_body = body[:span[0]] + "# " + rechecks.OBSERVATION + m.group(1) + body[line_end:]
         new = data[:off] + new_body.encode("utf-8")
-        item = {"path": posix_rel(path, vault.root), "before": sha256_bytes(data), "new": new}
-        moved = sorted(h for h in cited.get(idx.node(path).id, ())
+        node_id = idx.node(path).id
+        item = {"path": posix_rel(path, vault.root), "id": node_id, "before": sha256_bytes(data), "new": new}
+        moved = sorted(h for h in cited.get(node_id, ())
                        if rechecks.heading_range(data, h) != rechecks.heading_range(new, h))
         if ((_span(new_body) or (None,))[0] != span[0]
                 or rechecks.state(new) != rechecks.state(data, HEADS)):
@@ -416,10 +416,14 @@ def heading_apply(vault: Vault, expect=None) -> dict:
             path = vault.root / it["path"]
             if sha256_bytes(path.read_bytes()) != it["before"]:
                 raise RuntimeError(f"계획 뒤에 바뀐 노드 — 멈췄다: {it['path']}")
+            after_hash = sha256_bytes(it["new"])
             core.ledger_append(events_path(vault), {"kind": "transform", "source": it["path"], "dest": it["path"],
-                                        "before": it["before"], "after": sha256_bytes(it["new"]),
+                                        "before": it["before"], "after": after_hash,
                                         "rule": HEADING_RULE})
             core.atomic_write(path, it["new"])
+            distillation_store.carry_units(
+                vault, it["id"], it["before"], after_hash,
+                [(rechecks.EVIDENCE, [rechecks.OBSERVATION])], obs_only=True)
         close = ["## 결과", "", f"- 쓴 노드 {len(todo)}개 · 보류 {len(holds)}",
                  "- 보호영역: " + (", ".join(regions) + " — 사용자 승인(`osk approve`)이 필요하다"
                                   if regions else "없음"), "", "### 보류", "", *(holds or ["없음"]), ""]
@@ -536,7 +540,7 @@ def _rewrite_node_dates(vault: Vault, path: Path, node_id: str, data: bytes, off
     for raw_line in raw_lines[1:]:
         cr = "\r" if raw_line.endswith("\r") else ""
         line = raw_line[:-1] if cr else raw_line
-        m = evidence.LINE.match(line)
+        m = evidence.PARSE_LINE.match(line)
         if m and evidence.kind(m.group(2)) == "round":
             day, coord = m.group(1), m.group(2)
             dates = _line_resolved_dates(coord, records, resolved)
@@ -669,7 +673,7 @@ def _fork_dup_actions(raw_lines: list[str], records: raw.Records) -> list[dict]:
     groups: dict[tuple, list[tuple[int, str, str, str, str, str, str]]] = defaultdict(list)
     for i in range(1, len(raw_lines)):
         line = raw_lines[i].rstrip("\r")
-        m = evidence.LINE.match(line)
+        m = evidence.PARSE_LINE.match(line)
         if not (m and evidence.kind(m.group(2)) == "round"):
             continue
         rm = raw.ROUND.match(m.group(2))
@@ -769,7 +773,8 @@ def _dedup_manifest_lines(day: str, todo: list[dict], holds: list[str]) -> list[
         head.append(f"### `{it['path']}`")
         for a in it["actions"]:
             tag = "동일 줄 제거" if a["action"] == "drop" else "좌표 통일"
-            head.append(f"- {tag} `{a['old_coordinate']}`→`{a['kept_coordinate']}` ({a['stance']}): {a['old_line']}")
+            stance_note = f" ({a['stance']})" if a.get("stance") else ""
+            head.append(f"- {tag} `{a['old_coordinate']}`→`{a['kept_coordinate']}`{stance_note}: {a['old_line']}")
     head.extend(h.replace("` — ", "` → 보류 — ", 1) for h in holds)
     head.append("")
     return head
