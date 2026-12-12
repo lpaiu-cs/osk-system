@@ -67,7 +67,7 @@ def main() -> None:
         # once as the input hook does — a new conversation's missing file is no failure.
         standing = seen["capture_error"] if seen["capture_recovery"]["state"] != "awaiting_input" else None
         if standing and conversation_state.notice_once(vault, harness, sid, standing):
-            raise ValueError(standing)
+            _notice(host, f"[osk capture diagnostic - {standing}; user work may continue, capture remains pending.]")
     except Exception as exc:
         _notice(host, f"[osk capture diagnostic - {type(exc).__name__}: {exc}; "
                       "user work may continue, capture remains pending.]")

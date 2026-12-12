@@ -180,6 +180,19 @@ def _cut_before(c: dict, native_path: str | None, message: str) -> bool:
     return False
 
 
+def _copy_start(vault: Vault, c: dict) -> tuple[str | None, float | None]:
+    """파일에 남아 있는 되돌린 턴은 사본의 첫 턴이 아니다."""
+    current = conversation_state.live_rounds(c)
+    if not current:
+        return None, None
+    try:
+        path = conversation_capture.locate_transcript(vault, c["harness"], c["conversation_id"],
+                                                      c.get("capture_path") or c.get("transcript_path"))
+    except (OSError, ValueError, KeyError):
+        return None, None
+    return path, conversation_capture.turn_at(c, path, refs=[current[0]["ref"]])
+
+
 def _fork_rewound(vault: Vault, s: dict, copies: list) -> dict | None:
     """사본으로 되감은 턴(#235). Claude 앱은 메시지로 되감으면 그 메시지 바로 앞에서 사본을 만들어 거기서
     잇는다 — 원래 대화에는 버린 턴이 남는다. 어느 사본도 이어받지 않은 원래 대화의 끝 턴들은, 갈래 다음
@@ -187,24 +200,21 @@ def _fork_rewound(vault: Vault, s: dict, copies: list) -> dict | None:
     조용해졌으면 버린 갈래다. 흔적 없이 턴 경계에서 가른 사본은 시각만으로 되감기와 가를 수 없어 판단에
     쓰지 않는다. 검토하지 않은 것만 돌려준다. 원래 대화가 다시 이어지면 이 판단은 서지 않는다
     (`_capture_apply`가 되살린다)."""
-    ids = [r["id"] for r in s["rounds"]]
+    indices = [i for i, r in enumerate(s["rounds"]) if not r.get("reverted_reviewed")]
+    ids = [s["rounds"][i]["id"] for i in indices]
     kept = [ids.index(branch) for _, branch in copies if branch in ids]
     if not kept or s.get("repair_pending"):
         return None
-    start = max(max(kept) + 1, s["reviewed_count"])
+    start = max(indices[max(kept)] + 1, s["reviewed_count"])
     native = conversation_capture.ended_source(vault, s)
-    if start >= len(ids) or not native:
+    if start >= len(s["rounds"]) or not native:
         return None
     last = conversation_capture.turn_at(s, native, refs=[s["rounds"][-1]["ref"]])
     for c, branch in copies:
         cut = ids.index(branch) + 1 if branch in ids else len(ids)
         if cut >= len(ids):
             continue
-        try:
-            own = conversation_capture.locate_transcript(vault, c["harness"], c["conversation_id"], c.get("capture_path") or c.get("transcript_path"))
-        except (OSError, ValueError, KeyError):
-            continue
-        born = conversation_capture.turn_at(c, own, refs=[c["rounds"][0]["ref"]])
+        own, born = _copy_start(vault, c)
         if (last is not None and born is not None and born > last
                 and _cut_before(c, own, ids[cut].split(":", 1)[0])):
             return {"start": start, "copy": c["conversation_id"], "born": born}
@@ -262,6 +272,8 @@ def _cursor_reviewed_claude(vault: Vault, c: dict, root: str,
     repairs = {ref for item in (c.get("repair_pending") or {}).values() for ref in item.get("refs", [])}
     skip = repairs | conversation_state.deduped_refs(c)
     for r in (c.get("rounds") or [])[:rc]:
+        if r.get("reverted_reviewed"):
+            continue
         ref, h = r.get("ref"), r.get("hash")
         uid = conversation_state.turn_key("claude", r.get("id", ""))
         if isinstance(ref, str) and raw.is_native(ref) and ref not in skip and h and raw.UUID_RE.fullmatch(uid):
@@ -393,7 +405,7 @@ def catchup(vault: Vault, limit: int = 20, *, max_rounds: int = conversation_sta
             "awaiting_native": awaiting_native, **({"deduped_turns": deduped_turns} if deduped_turns else {})}
 
 
-def _select_repair(s: dict, p, st: dict, max_rounds: int, tokens: list | None = None) -> None:
+def _select_repair(s: dict, st: dict, max_rounds: int, tokens: list | None = None) -> None:
     """정정으로 다시 열린 검토 가운데 가장 이른 것을 이번 범위로 삼는다."""
     pool = s["repair_pending"] if tokens is None else tokens
     token = min(pool, key=lambda t: (s["snapshots"][t]["count"], t))
@@ -414,7 +426,6 @@ def _select_repair(s: dict, p, st: dict, max_rounds: int, tokens: list | None = 
         s["snapshots"][token]["repair_parts"] = parts
         del s["repair_pending"][token]
         token = parts[0]
-        conversation_state.save_state(p, s)
     st["through"] = token
     st["pending_refs"] = s["repair_pending"][token]["refs"]
     st["remaining_rounds"] = (len(s["rounds"]) - s["reviewed_count"]
@@ -449,13 +460,13 @@ def _range_end(s: dict, max_rounds: int, offline: bool, ended, deduped: set[str]
     return i, picked
 
 
-def _select_range(vault: Vault, s: dict, p, st: dict, max_rounds: int, offline: bool) -> None:
+def _select_range(vault: Vault, s: dict, st: dict, max_rounds: int, offline: bool) -> None:
     """이번 검토가 볼 범위를 고르고 그 snapshot을 상태에 적는다 — `through`·`pending_refs`·`remaining_rounds`."""
     ended = conversation_capture.ended_source(vault, s) if offline else None
     deduped = conversation_state.deduped_refs(s)
     repairs = _eligible_repairs(s, offline, ended)
     if repairs:
-        _select_repair(s, p, st, max_rounds, repairs)
+        _select_repair(s, st, max_rounds, repairs)
         return
     count, picked = _range_end(s, max_rounds, offline, ended, deduped)
     if picked > 0:
@@ -465,7 +476,6 @@ def _select_range(vault: Vault, s: dict, p, st: dict, max_rounds: int, offline: 
         # prompt counter does not claim newer unreviewed prompts as done.
         s["snapshots"].setdefault(token, {"count": count, "prompt_count": min(
             s["prompt_count"], s["reviewed_prompt_count"] + picked)})
-        conversation_state.save_state(p, s)
         st["through"] = token
         st["pending_refs"] = [r["ref"] for r in s["rounds"][s["reviewed_count"]:count] if r["ref"] not in deduped]
         st["remaining_rounds"] = sum(1 for r in s["rounds"][count:] if r["ref"] not in deduped)
@@ -532,6 +542,29 @@ def _capture_notes(st: dict, s: dict, harness: str, conversation_id: str, offlin
     return text
 
 
+def _rewind_notes(s: dict, st: dict) -> str:
+    """검토한 턴의 되돌림은 철회가 아니다. 관련 영수증의 좌표만 다음 검토에 알린다."""
+    affected = set(s.get("rewind_refs", ()))
+    if not affected or not st["pending_refs"] or st.get("repair") and not st["repair"].get("resumed"):
+        return ""
+    prior = {}
+    for review in reversed(s["reviews"]):
+        if not affected.intersection(review["refs"]):
+            continue
+        for receipt in review["receipts"]:
+            target = receipt.get("target", {}).get("id")
+            for src in receipt.get("sources", ()):
+                if target and (src.get("native") in affected or src["ref"] in affected):
+                    prior.setdefault((target, src["ref"]), None)
+        if len(prior) >= conversation_state.MAX_REVIEW_ROUNDS:
+            break
+    items = [{"node": node, "citation": ref} for node, ref in list(prior)[:conversation_state.MAX_REVIEW_ROUNDS]]
+    note = ("이미 검토한 턴이 되돌려졌다. 되돌림만으로 기존 기억을 철회하지 않는다. "
+            "관련 기억과 인용을 새 턴과 비교해 유지·보완·정정을 판단한다. 이전 인용만으로 새 검토를 닫지 않는다.")
+    st["rewind_context"] = {"instruction": note, "prior_evidence": items}
+    return note + " " + json.dumps(items, ensure_ascii=False) + "\n"
+
+
 def _repair_notes(st: dict) -> str:
     """정정으로 다시 열린 검토라면 무엇이 정정됐고 무엇을 다시 봐야 하는가."""
     text = ""
@@ -580,15 +613,16 @@ def _distillation_notes(vault: Vault, harness: str, conversation_id: str, s: dic
         discovered = distillation.discover(vault, st["pending_refs"], since=since)
     except (ValueError, OSError, write.WriteError) as exc:
         discovered = {"proofs": [], "errors": [{"reason": str(exc)}], "truncated": False, "scanned": 0}
-    st["previous_distillations"] = discovered["proofs"]
+    st["previous_distillations"] = [p for p in discovered["proofs"]
+                                    if conversation_state.receipt_current(s, st["pending_refs"], st.get("repair"), p)]
     st["proof_discovery"] = {k: discovered[k] for k in ("errors", "truncated", "scanned")}
-    if discovered["proofs"]:
+    if st["previous_distillations"]:
         text += ("기존 저장 증거가 있다. complete이면 본문을 다시 쓰지 말고 기존 key를 "
                  "preserved ACK의 targets에 재사용하라. 허브 연결만 pending이면 "
                  "update_node(name=proof.target.id, distill={resume:proof.key})를 부른 뒤 "
                  "같은 key로 ACK하라. body/summary/edges/anchors/settle/expect_hash는 보내지 않는다. "
                  "아래 증거의 실제 내용이 이번 검토 범위에 맞는지 먼저 확인하라.\n"
-                 + json.dumps(discovered["proofs"], ensure_ascii=False) + "\n")
+                 + json.dumps(st["previous_distillations"], ensure_ascii=False) + "\n")
     if discovered["errors"] or discovered["truncated"]:
         text += ("기존 증류 증거 조회가 불완전하다 — 이미 인용된 턴의 영수증을 다 보지 못했다. "
                  "그 턴의 노드를 새로 만들기 전에 search로 기존 노드를 확인하고, 확인할 수 없을 때만 "
@@ -743,14 +777,17 @@ def prompt(vault: Vault, harness: str, conversation_id: str, *, include_organiza
     with conversation_state.state_lock(vault, harness, conversation_id) as p:
         s = conversation_state.load_state(vault, p, harness, conversation_id)
         st = conversation_capture.current_view(vault, s, p)
-        _select_range(vault, s, p, st, max_rounds, offline)
+        _select_range(vault, s, st, max_rounds, offline)
         st["raw_review"] = _raw_review(vault, s, st["pending_refs"])
+        rewind = _rewind_notes(s, st)
+        if rewind and st["through"] not in s.get("rewind_shown", ()):
+            s.setdefault("rewind_shown", []).append(st["through"])
+        if st["pending_refs"]:
+            conversation_state.save_state(p, s)
     # One snapshot identity for ordinary hooks and dedicated workers alike.
     # A later snapshot must not collide with an immutable distillation request.
-    st["key"] = "scope-review-" + st["through"].removeprefix("sha256:") if st["pending_refs"] else None
-    if st.get("repair"):
-        st["key"] += f"-repair-{st['repair']['review_count']}"
-    text = _capture_notes(st, s, harness, conversation_id, offline) + _repair_notes(st)
+    st["key"] = conversation_state.review_key(st["through"], st.get("repair")) if st["pending_refs"] else None
+    text = _capture_notes(st, s, harness, conversation_id, offline) + _repair_notes(st) + rewind
     scopes = _review_scopes(vault, s, st)
     jobs = []
     try:

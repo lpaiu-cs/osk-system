@@ -326,7 +326,9 @@ def scope_tried(rows: list[dict], now: datetime | None = None):
         except (KeyError, TypeError, ValueError):
             return False
 
-    seen = Counter((j.get("harness"), j.get("conversation_id"), j.get("reviewed_rounds"),
+    # The queue tracks the original cursor position, including past reviews.
+    seen = Counter((j.get("harness"), j.get("conversation_id"),
+                    (j.get("reviewed_rounds") or 0) + j.get("reverted_reviewed", 0),
                     tuple(sorted(j.get("repair_pending") or {})))
                    for r in rows if r.get("kind") == "plan" and counted(r) for j in r.get("scope_jobs", []))
     return lambda s: seen[(s["harness"], s["conversation_id"], s["reviewed_count"],

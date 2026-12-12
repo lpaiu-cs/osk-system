@@ -87,6 +87,50 @@ def _source_matches_review(vault: Vault, sources: list[dict], refs: set[str], wo
     return False
 
 
+def _preserved_receipt(vault: Vault, s: dict, key: str, refs: set[str], words: dict, repair: dict | None) -> dict:
+    receipt = distillation.status_locked(vault, key)
+    sources = receipt.get("sources", [])
+    # Each refusal says which condition failed and what the target cites (#219).
+    if receipt.get("status") != "complete":
+        raise ValueError(f"target {key} has no complete body/source/hub receipt: "
+                         f"{receipt.get('reason') or receipt.get('status')}")
+    if not conversation_state.receipt_current(s, refs, repair, receipt):
+        raise ValueError("target belongs to a previous answer or lacks this step's review key; "
+                         "use the current review key and a stable target suffix")
+    if not _source_matches_review(vault, sources, refs, words):
+        covered = {raw.canonical_ref(vault, ref) for ref in refs}
+        short = conversation_state.short_ids(s)
+        changed = [short(r["native"]) for r in sources if r.get("native") in covered]
+        if changed:
+            raise ValueError(f"target {key} cites {', '.join(changed)} of this review, but the "
+                             "turn's words changed after it was cited; cite the turn again and "
+                             "distill from the new citation")
+        cited = [short(r["native"]) if r.get("native") else r["ref"] for r in sources]
+        raise ValueError(f"target {key} cites no turn of this review ({conversation_state.range_text(s, refs)}); "
+                         f"it cites {', '.join(cited) or 'nothing'}. A later turn's distillation "
+                         "belongs to that turn's review: judge this range on its own")
+    target_path = core.resolve_in_root(vault, receipt.get("target", {}).get("path", ""))
+    kind = placement.space_of(vault, target_path)[0] if target_path is not None else None
+    if kind not in ("scope", "person"):
+        raise ValueError("preserved integration target must be a durable Scope or Person node")
+    return receipt
+
+
+def _advance_review(s: dict, through: str, snap: dict) -> None:
+    s["reviewed_count"] = max(s["reviewed_count"], snap["count"])
+    s["reviewed_prompt_count"] = max(s["reviewed_prompt_count"], snap["prompt_count"])
+    s.get("repair_pending", {}).pop(through, None)
+    if through in s.get("rewind_shown", ()):
+        s.pop("rewind_refs", None)
+        s.pop("rewind_shown")
+    conversation_state.advance_deduped(s)
+    if s["reviewed_count"] == len(s["rounds"]) and not s.get("repair_pending"):
+        # Every tracked turn is reviewed, whoever reviewed it (Mechanism §9-3 1항).
+        s["reviewed_prompt_count"] = s["prompt_count"]
+        if s.get("response_growth"):
+            s["response_growth"]["attempted_count"] = s["response_growth"]["count"]
+
+
 def acknowledge(vault: Vault, harness: str, conversation_id: str, through: str,
                 outcome: str, reason: str, targets: list | None = None,
                 primary_scope: str | None = None) -> dict:
@@ -113,7 +157,7 @@ def acknowledge(vault: Vault, harness: str, conversation_id: str, through: str,
         if outcome != "deferred" and (not repair or repair.get("resumed")):
             # A reopened stored-round review rereads its corrected record; a native async-resume
             # repair still verifies the current transcript words, and a deferral closes nothing.
-            words = _verify_native(vault, s, [r for r in s["rounds"] if r["ref"] in refs])
+            words = _verify_native(vault, s, [r for r in conversation_state.live_rounds(s) if r["ref"] in refs])
         receipts = []
         if outcome == "preserved":
             if not isinstance(targets, list) or not targets:
@@ -121,29 +165,7 @@ def acknowledge(vault: Vault, harness: str, conversation_id: str, through: str,
             for target in targets:
                 if not isinstance(target, dict) or not isinstance(target.get("key"), str):
                     raise ValueError("preserved target must name a distillation key")
-                receipt = distillation.status_locked(vault, target["key"])
-                sources = receipt.get("sources", [])
-                # Each refusal says which condition failed and what the target cites (#219).
-                if receipt.get("status") != "complete":
-                    raise ValueError(f"target {target['key']} has no complete body/source/hub receipt: "
-                                     f"{receipt.get('reason') or receipt.get('status')}")
-                if not _source_matches_review(vault, sources, refs, words):
-                    covered = {raw.canonical_ref(vault, ref) for ref in refs}
-                    short = conversation_state.short_ids(s)
-                    changed = [short(r["native"]) for r in sources if r.get("native") in covered]
-                    if changed:
-                        raise ValueError(f"target {target['key']} cites {', '.join(changed)} of this review, but the "
-                                         "turn's words changed after it was cited; cite the turn again and "
-                                         "distill from the new citation")
-                    cited = [short(r["native"]) if r.get("native") else r["ref"] for r in sources]
-                    raise ValueError(f"target {target['key']} cites no turn of this review ({conversation_state.range_text(s, refs)}); "
-                                     f"it cites {', '.join(cited) or 'nothing'}. A later turn's distillation "
-                                     "belongs to that turn's review: judge this range on its own")
-                target_path = core.resolve_in_root(vault, receipt.get("target", {}).get("path", ""))
-                kind = placement.space_of(vault, target_path)[0] if target_path is not None else None
-                if kind not in ("scope", "person"):
-                    raise ValueError("preserved integration target must be a durable Scope or Person node")
-                receipts.append(receipt)
+                receipts.append(_preserved_receipt(vault, s, target["key"], refs, words, repair))
         elif outcome == "summary":
             # 일회성 작업 폴더의 대화는 그 키의 결속이 아니라 대화에 고정한 착지의 기억을 본다
             # 대화에 고정한 착지가 있으면 그 scope의 기억이다 — 프로젝트의 주된 scope와 다를 수 있다
@@ -158,16 +180,7 @@ def acknowledge(vault: Vault, harness: str, conversation_id: str, through: str,
                   "mechanical_preservation": outcome == "preserved", "semantic_verified": False}
         s["reviews"].append(review)
         if outcome != "deferred":
-            s["reviewed_count"] = max(s["reviewed_count"], snap["count"])
-            s["reviewed_prompt_count"] = max(s["reviewed_prompt_count"], snap["prompt_count"])
-            s.get("repair_pending", {}).pop(through, None)
-            conversation_state.advance_deduped(s)
-            if s["reviewed_count"] == len(s["rounds"]) and not s.get("repair_pending"):
-                # Every tracked turn is reviewed, whoever reviewed it: the conversation's
-                # user-turn and Stop counts start over (Mechanism §9-3 1항).
-                s["reviewed_prompt_count"] = s["prompt_count"]
-                if s.get("response_growth"):
-                    s["response_growth"]["attempted_count"] = s["response_growth"]["count"]
+            _advance_review(s, through, snap)
         if primary_scope is not None and write.bindings(vault, s["session"])["primary"] != primary_scope:
             # 검토 저장 **앞에** 적는다 — 대장 쓰기가 실패하면 검토도 남지 않아 같은 through로
             # 재시도할 수 있다. 지정이 먼저 서고 저장이 실패해도 재시도는 같은 판정이라 건너뛴다.
