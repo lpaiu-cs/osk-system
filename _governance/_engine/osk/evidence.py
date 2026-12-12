@@ -66,11 +66,6 @@ def lines(text: str, heads=rechecks.SECTION_HEADS) -> list[re.Match]:
     return [m for _, m in scan(text, heads) if m]
 
 
-def parse_lines(text: str) -> list[re.Match]:
-    """노드 끝 관측 절에서 구형 3칸·신형 2칸 모두 읽어 매치로 돌려준다(#491 읽기 호환)."""
-    return [m for _, m in scan(text, compat=True) if m]
-
-
 def legacy_3col_lines(text: str, heads=rechecks.SECTION_HEADS) -> list[str]:
     """노드 끝 관측 절에 적힌 구형 3칸(`· 지지|조건|반례`) 줄 목록 — 신규 쓰기 차단에 쓴다(#491)."""
     return [line for line, m in scan(text, heads) if m and m.group(3) is not None]
@@ -84,11 +79,6 @@ def malformed(text: str) -> list[str]:
 def coordinates(text: str, heads=rechecks.SECTION_HEADS) -> list[str]:
     """관측 절 줄의 좌표(신형 2칸·구형 3칸 읽기 호환)."""
     return [m[2] for m in lines(text, heads)]
-
-
-def parse_coordinates(text: str) -> list[str]:
-    """관측 절 줄의 좌표(구형 3칸·신형 2칸 읽기 호환)."""
-    return [m[2] for m in parse_lines(text)]
 
 
 def cited_rounds(vault: Vault, text: str, records: raw.Records | None = None,
@@ -172,12 +162,12 @@ def check(vault: Vault, coord: str, idx: "graph.Index | None" = None, records: r
     return None
 
 
-def _stray_heads(text: str, span: tuple[int, int] | None, heads=rechecks.SECTION_HEADS) -> list[int]:
+def _stray_heads(text: str, start: int | None, heads=rechecks.SECTION_HEADS) -> list[int]:
     """관측 절이 아닌 자리의 절 제목(`heads`) — 그 아래 줄들은 관측이 아니게 된다. 본문 맨 앞의
     `# 관측`은 노드 제목이다(`rechecks.evidence_span`) — 세지 않는다."""
     pats = [(n, re.compile(r"^ {0,3}" + "#" * n + r"[ \t]+" + title + r"[ \t#]*$")) for n, title in heads]
     return [o for o, line, c, code, _ in contract.md_lines(text)
-            if not code and c == line.rstrip("\r").expandtabs(4) and (span is None or o != span[0])
+            if not code and c == line.rstrip("\r").expandtabs(4) and o != start
             and any(p.match(c) and (n > 1 or text[:o].strip()) for n, p in pats)]
 
 
@@ -190,7 +180,7 @@ def violations(vault: Vault, text: str, idx: "graph.Index | None" = None, record
     # 잘못 놓인 절마다 하나다. 노드당 하나로 줄이면 이미 그런 절이 있는 노드에 하나를 더하는 쓰기가 새 위반으로
     # 보이지 않는다 — 끝의 관측 절 뒤에 절을 붙여 그 절까지 근거에서 빼는 쓰기가 그렇다. 정체는 제목 행이다.
     out = [Violation("section", NOT_AT_END, NOT_AT_END + ": " + text[o:].split("\n", 1)[0].strip())
-           for o in _stray_heads(text, span, heads)]
+           for o in _stray_heads(text, span[0] if span else None, heads)]
     if span is None:
         return out
     records = records or raw.Records(vault)
@@ -208,7 +198,16 @@ def violations(vault: Vault, text: str, idx: "graph.Index | None" = None, record
 
 OLD_HEAD = "옛 관측 절 제목 `## 근거`"
 OLD_HEAD_KIND = "old-heading"       # `KINDS`에 없다 — 관측 절 규칙의 위반이 아니라 옛 형식이다
-_OLD_HEAD_LINE = re.compile(r"^ {0,3}##[ \t]+" + rechecks.EVIDENCE + r"[ \t#]*\r?$", re.M)
+_OLD_HEADS = frozenset({(2, rechecks.EVIDENCE)})
+_OLD_HEAD_LINE = re.compile(r"^ {0,3}##[ \t]+" + rechecks.EVIDENCE + r"[ \t#]*(?=\r?$)", re.M)
+
+
+def old_heading(text: str) -> re.Match | None:
+    """노드 끝 절을 여는 옛 제목 행만 찾는다. 줄바꿈은 원래 바이트로 남긴다."""
+    if not _OLD_HEAD_LINE.search(text):
+        return None
+    span = rechecks.evidence_span(text, _OLD_HEADS)
+    return _OLD_HEAD_LINE.match(text, span[0]) if span else None
 
 
 def old_heads(text: str) -> list[Violation]:
@@ -217,14 +216,14 @@ def old_heads(text: str) -> list[Violation]:
     노드 끝 절을 여는 것(`끝`)과 그 밖(`앞`)을 정체로 가른다 — 옛 절 뒤에 `# 관측`을 붙이는 쓰기는 같은
     제목 행을 `끝`에서 `앞`으로 옮기고, 그러면 그 절의 줄들은 근거에서도 제목 이행의 대상에서도 빠진다.
     `violations`와 따로 둔다 — 이미 남은 옛 절은 검증기가 옛 형식으로 알린다(`old_formats`)."""
-    if not _OLD_HEAD_LINE.search(text):      # 거의 모든 본문이다
+    if "##" not in text or rechecks.EVIDENCE not in text:
         return []
-    span = rechecks.evidence_span(text, rechecks.MIGRATION_HEADS)
+    heading = old_heading(text)
     out = []
-    if span is not None and span != rechecks.evidence_span(text):
+    if heading:
         out.append(Violation(OLD_HEAD_KIND, OLD_HEAD + " — 노드 끝 절을 연다", OLD_HEAD + ": 끝"))
     out += [Violation(OLD_HEAD_KIND, OLD_HEAD + " — 노드 끝 절이 아닌 자리에 있다", OLD_HEAD + ": 앞")
-            for _ in _stray_heads(text, span, frozenset({(2, rechecks.EVIDENCE)}))]
+            for _ in _stray_heads(text, heading.start() if heading else None, _OLD_HEADS)]
     return out
 
 

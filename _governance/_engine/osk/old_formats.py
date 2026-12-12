@@ -13,9 +13,7 @@
 """
 from __future__ import annotations
 
-import re
-
-from . import evidence, graph, placement, raw, rechecks
+from . import evidence, graph, placement, raw
 from .core import posix_rel
 from .vault import Vault
 
@@ -24,7 +22,6 @@ LABEL = {"records": "옛 자리나 `.md` 저장본의 인용 기록 (v5.2)",
          "headings": "관측 절을 여는 옛 제목 `## 근거` (v5.6)",
          "derived": "`derived-from`에 남은 비노드 대상 (v5.4)"}
 FIX = "`osk doctor --migrate`로 옮긴다 — 엔진은 옛 형식을 읽지 않는다"
-_OLD_HEAD = re.compile(r"^ {0,3}##[ \t]+" + rechecks.EVIDENCE + r"[ \t#]*\r?$", re.M)
 
 
 def derived(value, idx: "graph.Index | None" = None) -> list[str]:
@@ -46,15 +43,6 @@ def derived(value, idx: "graph.Index | None" = None) -> list[str]:
     return out
 
 
-def old_heading(body: str) -> bool:
-    """노드 끝 관측 절이 옛 제목 `## 근거`로 열리는가 — 제목 이행(`evidence_migration.heading_plan`)이 바꿀
-    그 제목이다. 지금 엔진에게 그 절은 관측 절이 아니다."""
-    if not _OLD_HEAD.search(body):
-        return False
-    span = rechecks.evidence_span(body, rechecks.MIGRATION_HEADS)
-    return span is not None and span != rechecks.evidence_span(body)
-
-
 def scan(vault: Vault, idx: "graph.Index | None" = None) -> dict[str, list[str]]:
     """남은 옛 형식 — 종류(`KINDS`)마다 루트 상대 경로의 목록. 통치 구획의 노드는 관측 절 검사의 대상이
     아니므로 보지 않는다. 읽히지 않는 노드는 노드 계약의 검사가 알린다."""
@@ -69,7 +57,7 @@ def scan(vault: Vault, idx: "graph.Index | None" = None) -> dict[str, list[str]]
         except (OSError, ValueError):
             continue
         rel = posix_rel(path, vault.root)
-        if old_heading(n.body):
+        if evidence.old_heading(n.body):
             found["headings"].append(rel)
         if derived(n.meta.get("derived-from"), idx):
             found["derived"].append(rel)

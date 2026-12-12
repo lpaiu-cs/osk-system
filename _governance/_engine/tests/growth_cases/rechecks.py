@@ -300,9 +300,9 @@ class RecheckCases:
             # was measured then — up to the heading line
             from osk import old_formats, rechecks
             assert rechecks.evidence_span(longer) is None and evidence.lines(longer) == []
-            assert validate.evidence_errors(VAULT, longer, idx, records) == [] and old_formats.old_heading(longer)
+            assert validate.evidence_errors(VAULT, longer, idx, records) == [] and evidence.old_heading(longer)
             observed = longer.replace('## 근거', '# 관측')
-            assert evidence.coordinates(observed) == ['c38d8ef20#1–2'] and not old_formats.old_heading(observed)
+            assert evidence.coordinates(observed) == ['c38d8ef20#1–2'] and not evidence.old_heading(observed)
             assert validate.evidence_errors(VAULT, observed, idx, records) == []
             assert validate.evidence_errors(VAULT, observed + chr(10) + '## 이력' + chr(10)) == ['관측 절이 노드 끝에 있지 않다']
             assert rechecks.evidence_span('x' + chr(10) + '## 관측' + chr(10) + '- a') is None
@@ -320,7 +320,7 @@ class RecheckCases:
             # older lines stay body text; the migration, which reads the old heading, sees it stranded (#311 review)
             stranded = longer + chr(10) + chr(10) + '# 관측' + chr(10) + chr(10) + '- 2026-11-09 · `c38d8ef20#1` · 지지 — new'
             assert validate.evidence_errors(VAULT, stranded, idx, records) == []
-            assert evidence.coordinates(stranded) == ['c38d8ef20#1'] and not old_formats.old_heading(stranded)
+            assert evidence.coordinates(stranded) == ['c38d8ef20#1'] and not evidence.old_heading(stranded)
             assert [v.text for v in evidence.violations(VAULT, stranded, idx, records, heads=rechecks.MIGRATION_HEADS)] == [
                 '관측 절이 노드 끝에 있지 않다']
             # the write surface takes in neither form: a new trailing `## 근거` would fail the validator at once, and
@@ -552,6 +552,12 @@ class RecheckCases:
             manifest = (VAULT.root / done['manifest']).read_text(encoding='utf-8')
             assert '## 결과' in manifest and '보류 — 없는 라운드' in manifest, manifest
             assert em.plan(VAULT)['counts'] == {'line': 0, 'covered': 0, 'hold': 3}, 'a rerun moved something again'
+            from unittest.mock import patch
+            from osk import doctor
+            with patch.object(em, 'plan', wraps=em.plan) as read:
+                held = [it for it in doctor._vault(VAULT) if it['check'] == '옛 형식 보류']
+                read.assert_called_once_with(VAULT)
+            assert len(held) == 3, held
         """)
 
     def test_doctor_reports_and_applies_the_remaining_migrations(self):
@@ -574,6 +580,8 @@ class RecheckCases:
             old_node('Y', '주장 Y.' + chr(10) + chr(10) + '## 근거' + chr(10) + chr(10) + line)
             node('D', body='D reads [[Y#근거]].')
             paths = {t: VAULT.root / '00_Scope/W1' / (t + '.md') for t in ('L', 'T', 'O', 'Tab', 'X', 'Y')}
+            tab = paths['Tab']
+            tab.write_bytes(tab.read_bytes().replace(b'\\r\\n', b'\\n').replace(b'\\n', b'\\r\\n'))
             before = {t: p.read_bytes() for t, p in paths.items()}
             # the engine reads none of these sections; the old-format check names each node that keeps the heading
             from osk import evidence, old_formats
@@ -623,7 +631,10 @@ class RecheckCases:
             assert sorted(e['source'] for e in core.ledger_read(em.events_path(VAULT))
                           if e.get('rule') == em.HEADING_RULE) == ['00_Scope/W1/L.md', '00_Scope/W1/Tab.md']
             # what the migration held stays an old format the engine does not read: doctor names each with its reason
-            after = doctor._vault(VAULT)
+            from unittest.mock import patch
+            with patch.object(em, 'heading_plan', wraps=em.heading_plan) as read:
+                after = doctor._vault(VAULT)
+                read.assert_called_once_with(VAULT)
             assert all(i['level'] == 'ok' for i in after if i['check'] != '옛 형식 보류'), after
             assert sorted(i['detail'].split(' — ')[0] for i in after if i['check'] == '옛 형식 보류') == [
                 '00_Scope/W1/T.md', '00_Scope/W1/X.md', '00_Scope/W1/Y.md'], after

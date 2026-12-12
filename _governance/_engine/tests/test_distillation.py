@@ -760,6 +760,17 @@ def _child():
                 title_only = "# 관측\n\n관측이라는 개념의 설명."
                 self.assertIsNone(prose.evidence_span(title_only))
 
+            def test_remaining_derived_round_is_read_only_for_v1(self):
+                from types import SimpleNamespace
+                from osk import distillation_store as store, graph
+                rec = raw.append_rounds(VAULT, "repo/legacy", "old-derived", [("question", "answer")])
+                ref = rec["round_refs"][0]
+                n = SimpleNamespace(meta={"derived-from": [f"[[{ref}]]"]}, body="Claim.")
+                idx = graph.Index(VAULT)
+                with mock.patch.object(raw, "read_exact", side_effect=AssertionError("unexpected record read")):
+                    self.assertEqual(store.cited_sources(VAULT, n, idx), set())
+                self.assertEqual(store.cited_sources(VAULT, n, idx, legacy=True), {raw.canonical_ref(VAULT, ref)})
+
             def test_multi_round_coord_and_dual_read_parser(self):
                 from osk import evidence, raw
                 self.assertEqual(raw.parse_round_coord("c38d8ef2#12,45–47,88"),
@@ -796,11 +807,10 @@ def _child():
                     f"- 2026-11-09 · `{short}#1,3` · 지지 — 구형 3칸\n"
                     f"- 2026-11-10 · `{short}#2` — 신형 2칸\n"
                 )
-                self.assertEqual(len(evidence.lines(mixed)), 2)
                 self.assertEqual(len(evidence.malformed(mixed)), 0)
                 self.assertEqual(len([m for _, m in evidence.scan(mixed, compat=False) if m]), 1)
                 self.assertEqual(len(evidence.legacy_3col_lines(mixed)), 1)
-                compat = evidence.parse_lines(mixed)
+                compat = evidence.lines(mixed)
                 self.assertEqual(len(compat), 2)
                 self.assertEqual((compat[0].group(1), compat[0].group(2), compat[0].group(3), compat[0].group(4)),
                                  ("2026-11-09", f"{short}#1,3", "지지", "구형 3칸"))

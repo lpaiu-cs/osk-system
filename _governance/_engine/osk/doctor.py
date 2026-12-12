@@ -29,8 +29,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import (contract, core, evictions, evidence_migration as em, evidence_orders as eo, evidence_repair as er,
-               growth_daily, growth_ledger, health_check, native_cli, node_checks, old_formats,
-               placement, raw,
+               growth_daily, growth_ledger, health_check, native_cli, node_checks, placement, raw,
                rechecks, response_growth, scope_memory, search_vectors, validate, conversation_capture,
                worker_preflight)
 from . import harness as adapters
@@ -375,75 +374,69 @@ def _host(vault: Vault, adapter, records: dict) -> dict:
     return {**head, "in_use": True, "items": items}
 
 
-# 옛 형식 셋의 이행(Mechanism §5 4항) — 엔진은 그 형식을 읽지 않는다. 이름 → 옛 형식 검사의 종류(`old_formats`)
+# 옛 형식 셋의 이행(Mechanism §5 4항)
 V54, V52, V56 = ("비노드 derived-from → 관측 줄 (v5.4)", "옛 자리의 인용 기록 → 루트 `_cited/` (v5.2)",
                  "관측 절 제목 `## 근거` → `# 관측` (v5.6)")
-OLD_KINDS = {V54: "derived", V52: "records", V56: "headings"}
 HELD_FIX = ("이행이 옮기지 못한 옛 형식이다 — 엔진은 읽지 않는다. 노드를 읽고 까닭대로 손으로 고친다(관측 절에 "
             "줄을 적거나 항목을 지우고, 제목을 바꾼다)")
 
 
 def _migrations(vault: Vault) -> list[tuple[str, object, object]]:
-    """호환성·일괄 이행 — (이름, 옮길 대상, 적용). 체제가 바뀌어 옛 표기·자리를 옮겨야 하면 여기에 더한다
+    """호환성·일괄 이행 — (이름, 계획, 적용). 체제가 바뀌어 옛 표기·자리를 옮겨야 하면 여기에 더한다
     (2026-11-09 사용자 결정): 점검은 `osk doctor`가 읽기만 하고, 적용은 `osk doctor --migrate` 하나가 확인을
     받은 뒤 이 순서로 한다. 대상은 옮길 것의 정체(자리·해시) 목록이고 확인은 그 목록에 묶인다. 근거 절
     이행이 기록 이관보다 먼저다 — 라운드 날짜를 기록의 지금 경로에 대한 git blame으로 정하므로, 먼저
     옮긴 기록은 거기서 추적되지 않아 그 항목이 보류된다. 앞 이행이 만든 표기는 뒤 이행이 받는다."""
-    return [(V54,
-             lambda: [[n["path"], n["before"]] for n in em.plan(vault)["nodes"] if n["new"]],
+    return [(V54, lambda: em.plan(vault)["nodes"],
              lambda targets: em.apply(vault, expect=targets)),
-            (V52,
-             lambda: [[m["from"], m["hash"]] for m in raw.consolidate(vault)["files"]],
+            (V52, lambda: raw.consolidate(vault)["files"],
              lambda targets: raw.consolidate(vault, apply=True, expect=targets)),
-            (V56,
-             lambda: [[it["path"], it["before"]] for it in em.heading_plan(vault) if it["new"] is not None],
+            (V56, lambda: em.heading_plan(vault),
              lambda targets: em.heading_apply(vault, expect=targets)),
-            ("관측 줄 날짜를 원본 턴의 날로 맞춤 (v6.2)",
-             lambda: [[it["path"], it["before"]] for it in em.date_plan(vault) if it["new"] is not None],
+            ("관측 줄 날짜를 원본 턴의 날로 맞춤 (v6.2)", lambda: em.date_plan(vault),
              lambda targets: em.date_apply(vault, expect=targets)),
-            ("포크 사본 중복 관측 줄 묶기 (v6.2)",
-             lambda: [[it["path"], it["before"]] for it in em.dedup_plan(vault) if it["new"] is not None],
+            ("포크 사본 중복 관측 줄 묶기 (v6.2)", lambda: em.dedup_plan(vault),
              lambda targets: em.dedup_apply(vault, expect=targets))]
 
 
 MIGRATE_FIX = "`osk doctor --migrate`로 옮긴다 — 첫 실행은 계획만 보이고, 확인 뒤 1시간 안의 같은 실행이 적용한다"
 
 
-def _due(vault: Vault) -> list[tuple[str, int | str]]:
-    """이행마다 (이름, 옮길 대상의 수) — 세지 못한 이행은 수 대신 그 까닭이다."""
-    out = []
-    for name, targets, _apply in _migrations(vault):
+def _targets(name: str, rows: list[dict]) -> list[list[str]]:
+    if name == V52:
+        return [[m["from"], m["hash"]] for m in rows]
+    return [[n["path"], n["before"]] for n in rows if n["new"] is not None]
+
+
+def _due(vault: Vault) -> tuple[list[tuple[str, int | str]], list[tuple[str, str]]]:
+    """한 계획에서 이행 대상 수와 남은 보류 사유를 함께 읽는다. 기록 충돌은 `_vault_items`가 알린다."""
+    due, held = [], []
+    for name, plan, _apply in _migrations(vault):
         try:
-            out.append((name, len(targets())))
+            rows = plan()
+            count = len(_targets(name, rows))
+            if not count and name == V54:
+                held += [(n["path"], f"`{it['entry']}` — {it['reason']}") for n in rows
+                         for it in n["items"] if it["action"] == "hold"]
+            if not count and name == V56:
+                held += [(n["path"], n["reason"]) for n in rows]
+            due.append((name, count))
         except Exception as exc:      # 격리: 진단 항목 하나의 판독 실패가 나머지 진단을 막지 않는다
-            out.append((name, f"{type(exc).__name__}: {exc}"))
-    return out
-
-
-def _held(vault: Vault, kinds: set[str]) -> list[tuple[str, str]]:
-    """이행이 보류해 남은 옛 형식 — (자리, 까닭). 옛 자리의 기록은 `기록 충돌`이 따로 알린다(`_vault_items`)."""
-    out = []
-    if "derived" in kinds:
-        out += [(n["path"], f"`{it['entry']}` — {it['reason']}") for n in em.plan(vault)["nodes"]
-                for it in n["items"] if it["action"] == "hold"]
-    if "headings" in kinds:
-        out += [(it["path"], it["reason"]) for it in em.heading_plan(vault) if it["new"] is None]
-    return out
+            due.append((name, f"{type(exc).__name__}: {exc}"))
+    return due, held
 
 
 def _vault(vault: Vault) -> list[dict]:
-    """남은 이행마다 옮길 대상의 수. 옮길 것이 없는데 옛 형식이 남았으면(`old_formats`) 이행이 보류한 것이다 —
-    자리와 까닭을 함께 알린다. 그것은 엔진이 읽지 않으므로 손으로 고칠 때까지 남는다."""
-    items, due = [], _due(vault)
+    """옮길 대상이 더 없으면 남은 옛 형식의 자리와 보류 사유를 알린다."""
+    due, held = _due(vault)
+    items = []
     for name, n in due:
         if isinstance(n, str):
             items.append(_item("info", name, f"판독 실패 — {n}"))
         else:
             items.append(_item("warn", name, f"옮길 대상 {n}개", MIGRATE_FIX) if n
                          else _item("ok", name, "옮길 것이 없다"))
-    left = old_formats.counts(old_formats.scan(vault))
-    stuck = {OLD_KINDS[name] for name, n in due if n == 0 and name in OLD_KINDS and left[OLD_KINDS[name]]}
-    items += [_item("warn", "옛 형식 보류", f"{path} — {why}", HELD_FIX) for path, why in _held(vault, stuck)]
+    items += [_item("warn", "옛 형식 보류", f"{path} — {why}", HELD_FIX) for path, why in held]
     return items
 
 
@@ -485,7 +478,7 @@ def migrate(vault: Vault) -> tuple[dict, int]:
     개수만으로는 다른 대상으로 바뀐 계획을 가르지 못한다. 적용 전에 옛 정의로 적은 재검토 기록을 지금
     정의로 이어 적는다 — 그러지 않으면 바이트가 바뀐 노드의 기록이 옛 정의로 맞지 않아 그 쌍이 후보가 된다."""
     plan = {"root": str(vault.root),
-            "migrations": [[name, found] for name, targets, _ in _migrations(vault) if (found := targets())]}
+            "migrations": [[name, found] for name, read, _ in _migrations(vault) if (found := _targets(name, read()))]}
     if not plan["migrations"]:
         return {"ok": True, "applied": []}, 0
     review_id = core.sha256_bytes(json.dumps(plan, ensure_ascii=False, sort_keys=True).encode())
@@ -496,7 +489,7 @@ def migrate(vault: Vault) -> tuple[dict, int]:
     confirmed = dict(plan["migrations"])
     after: dict[str, str] = {}   # 이 실행의 앞선 이행이 쓴 노드 → 결과 해시. 뒤 이행은 그것을 예상값으로 받는다
     done = []
-    for name, _targets, apply in _migrations(vault):
+    for name, _read, apply in _migrations(vault):
         if name in confirmed:
             result = apply([[p, after.get(p, h)] for p, h in confirmed[name]])
             after.update(result.pop("after", {}))
@@ -897,7 +890,7 @@ def health(vault: Vault, read_tools, migrations: bool = True) -> dict:
     for f in rep["fail"]:
         for name, errs in f.items():      # 한 검사가 결과를 둘로 내도 등록부의 한 이름 아래 모인다
             failures.setdefault(name, []).extend(errs)
-    due = _due(vault) if migrations else []
+    due, _ = _due(vault) if migrations else ([], [])
     # 세지 못한 이행은 수가 아니라 까닭이다 — 수와 섞어 실으면 받는 쪽의 합산이 죽는다
     return {"verdict": rep["verdict"], "failures": failures,
             "migrations": {name: n for name, n in due if isinstance(n, int) and n},

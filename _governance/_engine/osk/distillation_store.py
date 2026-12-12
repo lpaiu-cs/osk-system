@@ -337,14 +337,16 @@ def cited_sources(vault: Vault, node, idx, *, legacy: bool = False,
     영수증만 준다 — 그 작업은 인용 라운드를 `derived-from`에 위키 표기로 다는 것으로 끝났다."""
     out = evidence.cited_rounds(vault, node.body, records)
     for ref in contract.stored_edges(node.meta.get("derived-from")):
+        # resolve_source는 #이 있는 대상을 라운드로만 해석한다. 제외할 원문을 열지 않는다.
+        if not legacy and "#" in ref:
+            continue
         try:
             source = resolve_source(vault, ref, idx, records=records)
         except (WriteError, OSError, ValueError, TypeError):
             # An unrelated pre-existing citation need not be a valid new
             # distillation input. Only the requested evidence is certified.
             continue
-        if legacy or source.get("id"):
-            out.add(source["ref"])
+        out.add(source["ref"])
     return out
 
 
