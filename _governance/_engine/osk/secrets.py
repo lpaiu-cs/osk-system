@@ -58,8 +58,11 @@ def boundary_hits(prefix: str, suffix: str) -> list[str]:
 
 
 # ── fixture (Mechanism §9 2항 — 활성화 요건) ──────────────────────────
+# 모든 양성 fixture는 문자열 조합으로 쓴다 — 완성 리터럴이 소스에 남으면
+# `_governance` 보호영역 승인 사본(`_ledger/approved/objects/<2>/<62>`)이
+# 자기 비밀값 필터에 걸려 릴리스·CI를 막는다(#496·#497).
 POSITIVE = {
-    "pem-private-key": "-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----",
+    "pem-private-key": "-----BEGIN " + "RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----",
     "aws-access-key": "key=" + "AKIA" + "IOSFODNN7EXAMPLE",
     "aws-secret-access-key": '{"aws_secret_access_key": "' + "wJalrXUtnFEMI/K7MDENG/bPxRfiCY" + 'EXAMPLEKEY"}',
     "github-token": "ghp_" + "a" * 36,
@@ -72,7 +75,7 @@ POSITIVE = {
     "google-api-key": "AIza" + "a" * 35,
     "huggingface-token": "hf_" + "a" * 34,
     "npm-token": "npm_" + "a" * 36,
-    "bearer-header": "Authorization: Bearer abc.def-ghi",
+    "bearer-header": "Authorization: " + "Bearer abc.def-ghi",
 }
 # 비ASCII가 **직결된** 양성 — Mechanism §9 2항이 요구하는 사례다. 구판 fixture는
 # 전부 ASCII 문맥이라 `\b`의 미탐을 통과시켰고, 그래서 그 결함이 조문·코드
@@ -85,7 +88,7 @@ POSITIVE_ATTACHED = {
     "gitlab-pat": "토큰 glpat-" + "a" * 20 + "을 넣었다",
     "openai-style-key": "sk-ant-api03-" + "x" * 24 + "가 새었다",
     "stripe-live-key": "키 rk_live_" + "a" * 24 + "로 호출했다",
-    "slack-token": "xoxb-1234567890-abc와 함께",
+    "slack-token": "xoxb-" + "1234567890-abc와 함께",
     "slack-app-token": "앱 토큰 xapp-1-" + "A0123456789" + "-abc와 연결",
     "google-api-key": "AIza" + "b" * 35 + "로 불렀다",
     "huggingface-token": "토큰 hf_" + "a" * 34 + "를 줬다",

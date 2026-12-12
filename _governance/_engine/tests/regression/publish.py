@@ -2,12 +2,13 @@
 
 러너(`tests/test_regression.py`)가 정해진 순서로 돌린다. 따로 돌리는 파일이 아니다."""
 from __future__ import annotations
-import json, os, shutil, subprocess, sys, tempfile
+import hashlib, json, os, shutil, subprocess, sys, tempfile
 from pathlib import Path
+import tarfile, zipfile
 from unittest import mock
 
 from regression.support import check, ENGINE, node_text, ROOT, skip, VAULT, _vault_at
-from osk import cli, core, validate, publish  # noqa: E402
+from osk import approval_acts, cli, core, publish, region_tree, release, secrets, validate  # noqa: E402
 
 
 # ── 14aa. 발행 절차 v2 — 매니페스트·가드 (모두 fail-closed) ─────────────
@@ -57,6 +58,166 @@ def test_publish_manifest():
         empty.write_text("# 주석뿐\n", encoding="utf-8")
         check("MAP 없는 매니페스트 거부",
               raises(lambda: publish.parse_manifest(empty)))
+
+
+def test_publish_instance_archive():
+    """인스턴스 배포 아카이브는 `.github/`·대장을 빼고 필수 골격·증빙만 안전하게 담는다."""
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        src = tmp / "canonical"
+        (src / "_governance/_engine/scripts").mkdir(parents=True)
+        shutil.copytree(ENGINE / "osk", src / "_governance/_engine/osk",
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        (src / "_governance/Doc.md").write_text(node_text("260802-arcc-0001", "아카이브 통치 문서"),
+                                                encoding="utf-8")
+        (src / "_governance/_ledger").mkdir()
+        (src / "_governance/_ledger/private.jsonl").write_text("{}\n", encoding="utf-8")
+        (src / "docs").mkdir()
+        (src / "docs/GUIDE.md").write_text("# guide\n", encoding="utf-8")
+        (src / "osk-cli.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+        (src / ".gitignore").write_text(".venv/\n.osk/\n", encoding="utf-8")
+        (src / "LICENSE").write_text("MIT\n", encoding="utf-8")
+        (src / ".github/workflows").mkdir(parents=True)
+        (src / ".github/workflows/ci.yml").write_text("name: ci\n", encoding="utf-8")
+        (src / ".github/workflows/release.yml").write_text("name: release\n", encoding="utf-8")
+        man = src / "_governance/_engine/scripts/publish-manifest.txt"
+        man.write_text(
+            "MAP  _governance/ -> _governance/\n"
+            "MAP  docs/ -> docs/\n"
+            "MAP  osk-cli.sh -> osk-cli.sh\n"
+            "KEEP .github/workflows/ci.yml\n"
+            "KEEP .github/workflows/release.yml\n"
+            "KEEP .gitignore\n"
+            "KEEP LICENSE\n"
+            "KEEP release.json\n"
+            "DENY _ledger/\n"
+            "DENY __pycache__/\n"
+            "SKEL 00_Scope/\n"
+            "SKEL 00_Domain/\n"
+            "SKEL 00_Person/\n",
+            encoding="utf-8",
+        )
+        def _write_attestation():
+            files = {}
+            for p in sorted(src.rglob("*")):
+                if p.is_file() and p.name != "release.json" and "_ledger" not in p.parts:
+                    rel = p.relative_to(src).as_posix()
+                    files[rel] = "sha256:" + hashlib.sha256(p.read_bytes()).hexdigest()
+            (src / "release.json").write_text(
+                json.dumps({"version": "v9.9.9", "files": files}), encoding="utf-8")
+        _write_attestation()
+        v = _vault_at(src)
+        out_dir = tmp / "out"
+        out_dir.mkdir()
+        tgz = out_dir / "osk-system-v9.9.9.tar.gz"
+        zpath = out_dir / "osk-system-v9.9.9.zip"
+        # 옆에 미리 있던 <dest>.tmp 파일이 아카이브 생성으로 덮이거나 지워지지 않아야 한다.
+        sibling_t = out_dir / (tgz.name + ".tmp")
+        sibling_z = out_dir / (zpath.name + ".tmp")
+        sibling_t.write_bytes(b"keep-sibling-tar-tmp")
+        sibling_z.write_bytes(b"keep-sibling-zip-tmp")
+        rep_t = publish.build_archive(v, tgz, manifest=man, require_attestation=True)
+        rep_z = publish.build_archive(v, zpath, manifest=man, require_attestation=True)
+        check("인스턴스 아카이브(.tar.gz·.zip) 생성 성공",
+              rep_t["ok"] and rep_z["ok"] and tgz.is_file() and zpath.is_file(), (rep_t, rep_z))
+        check("아카이브 생성이 옆의 기존 .tmp 파일을 덮어쓰거나 지우지 않는다",
+              sibling_t.read_bytes() == b"keep-sibling-tar-tmp"
+              and sibling_z.read_bytes() == b"keep-sibling-zip-tmp")
+        with tarfile.open(tgz, "r:gz") as tf:
+            t_names = sorted(tf.getnames())
+            sh_mode = tf.getmember("osk-cli.sh").mode
+        with zipfile.ZipFile(zpath) as zf:
+            z_names = sorted(zf.namelist())
+        check("tar.gz와 zip의 항목 목록이 같다", t_names == z_names, (len(t_names), len(z_names)))
+        check("인스턴스 아카이브에 .github/와 _ledger/가 전혀 들어가지 않는다",
+              not any(n.startswith(".github/") or "_ledger/" in n for n in t_names), t_names)
+        check("인스턴스 필수 파일(.gitignore·LICENSE·release.json·골격)이 담긴다",
+              {".gitignore", "LICENSE", "release.json", "00_Scope/.gitkeep",
+               "00_Domain/.gitkeep", "00_Person/.gitkeep", "osk-cli.sh"} <= set(t_names), t_names)
+        check("osk-cli.sh는 실행 권한(0755)으로 담긴다", sh_mode == 0o755, oct(sh_mode))
+
+        # 압축을 푼 폴더가 그대로 유효한 vault로 검증을 통과한다.
+        extracted = tmp / "fresh-vault"
+        extracted.mkdir()
+        with tarfile.open(tgz, "r:gz") as tf:
+            if sys.version_info >= (3, 12):
+                tf.extractall(extracted, filter="data")
+            else:
+                tf.extractall(extracted)
+        vrep = validate.run(_vault_at(extracted), cli.published_tools)
+        check("아카이브 해제 직후 검증기가 PASS한다", vrep["verdict"] == "PASS", vrep["fail"])
+
+        # 실패 경계: .github/ MAP, 비밀값, release.json 누락·불일치·미등재 파일, 미지원 확장자 모두 fail-closed
+        bad_man = tmp / "bad-github.txt"
+        bad_man.write_text("MAP .github/ -> .github/\n", encoding="utf-8")
+        def _err(fn):
+            try:
+                fn()
+                return None
+            except publish.PublishError as exc:
+                return str(exc)
+        e_gh = _err(lambda: publish.build_archive(v, tmp / "bad-gh.zip", manifest=bad_man))
+        check("매니페스트에 .github/가 들어와도 인스턴스 아카이브는 거부한다",
+              e_gh is not None and ".github/" in e_gh and not (tmp / "bad-gh.zip").exists(), e_gh)
+        (src / "docs/leak.txt").write_text('token = "ghp_' + "A" * 36 + '"\n', encoding="utf-8")
+        e_sec = _err(lambda: publish.build_archive(v, tmp / "bad-sec.zip", manifest=man))
+        check("비밀값이 있으면 아카이브를 쓰지 않고 거부한다",
+              e_sec is not None and "비밀값" in e_sec and not (tmp / "bad-sec.zip").exists(), e_sec)
+        (src / "docs/leak.txt").unlink()
+        # 증빙과 다른 바이트 및 증빙에 없는 미등재 파일 모두 차단한다.
+        (src / "docs/GUIDE.md").write_text("# modified without updating release.json\n", encoding="utf-8")
+        e_drift = _err(lambda: publish.build_archive(v, tmp / "bad-drift.zip", manifest=man,
+                                                     require_attestation=True))
+        check("require_attestation 시 증빙과 바이트가 다른 파일을 거부한다",
+              e_drift is not None and "docs/GUIDE.md" in e_drift and not (tmp / "bad-drift.zip").exists(),
+              e_drift)
+        (src / "docs/GUIDE.md").write_text("# guide\n", encoding="utf-8")
+        (src / "docs/unattested.md").write_text("# extra\n", encoding="utf-8")
+        e_extra = _err(lambda: publish.build_archive(v, tmp / "bad-extra.zip", manifest=man,
+                                                     require_attestation=True))
+        check("require_attestation 시 증빙에 없는 미등재 파일을 거부한다",
+              e_extra is not None and "docs/unattested.md" in e_extra and not (tmp / "bad-extra.zip").exists(),
+              e_extra)
+        (src / "docs/unattested.md").unlink()
+        (src / "release.json").unlink()
+        e_att = _err(lambda: publish.build_archive(v, tmp / "bad-att.zip", manifest=man,
+                                                   require_attestation=True))
+        check("require_attestation 시 release.json 누락을 거부한다",
+              e_att is not None and "release.json" in e_att, e_att)
+        e_ext = _err(lambda: publish.build_archive(v, tmp / "bad.rar", manifest=man))
+        check("미지원 아카이브 확장자를 거부한다",
+              e_ext is not None and "지원하지 않는" in e_ext, e_ext)
+
+        # 스냅샷 바이트 묶임: 가드 검사 직후 원본 파일이 바뀌어도 아카이브에는 검사한 바이트만 담긴다.
+        guide = src / "docs/GUIDE.md"
+        checked_bytes = b"# checked snapshot guide\n"
+        mutated_bytes = ('# mutated after check\ntoken = "ghp_' + "A" * 36 + '"\n').encode("utf-8")
+        guide.write_bytes(checked_bytes)
+        _write_attestation()
+        real_guard_secrets = publish.guard_secrets
+        def mutate_after_guard(items):
+            errs = real_guard_secrets(items)
+            guide.write_bytes(mutated_bytes)
+            return errs
+        race_tgz = tmp / "out" / "race.tar.gz"
+        with mock.patch.object(publish, "guard_secrets", side_effect=mutate_after_guard):
+            publish.build_archive(v, race_tgz, manifest=man, require_attestation=True)
+        with tarfile.open(race_tgz, "r:gz") as tf:
+            archived_guide = tf.extractfile("docs/GUIDE.md").read()
+        check("아카이브 생성 도중 원본이 바뀌어도 검사한 스냅샷 바이트만 담긴다",
+              guide.read_bytes() == mutated_bytes and archived_guide == checked_bytes,
+              archived_guide)
+        guide.write_bytes(checked_bytes)
+
+        # 리파스/심볼릭 링크 차단: 스냅샷 생성 시 리파스 경로를 만나면 fail-closed로 거부한다.
+        reparse_zip = tmp / "out" / "reparse.zip"
+        real_is_reparse = publish.placement.is_reparse
+        def fake_reparse(entry):
+            return entry.name == "GUIDE.md" or real_is_reparse(entry)
+        with mock.patch.object(publish.placement, "is_reparse", side_effect=fake_reparse):
+            e_rep = _err(lambda: publish.build_archive(v, reparse_zip, manifest=man))
+        check("리파스·심볼릭 링크 경로가 있으면 아카이브를 쓰지 않고 거부한다",
+              e_rep is not None and "리파스" in e_rep and not reparse_zip.exists(), e_rep)
 
 
 def test_publish_guards():
@@ -540,3 +701,151 @@ def test_publish_preserves_mapped_dot_directories():
                                    check=True, capture_output=True).stdout
             check("MAP된 점 디렉터리도 비밀값 가드를 우회하지 못한다",
                   error is not None and "비밀값" in error and before == after)
+
+
+def test_guard_secrets_approved_fixtures():
+    """승인 대장의 정식 secrets.py 사본은 허용하고 변조·우회는 모두 차단한다(#496·#497)."""
+    src = ENGINE / "osk" / "secrets.py"
+    current_bytes = src.read_bytes()
+    current_hex = hashlib.sha256(current_bytes).hexdigest()
+    current_approved = (
+        f"00_Scope/Workbench/_ledger/approved/objects/{current_hex[:2]}/{current_hex[2:]}"
+    )
+
+    def _approved_dst(hexd: str, scope: str = "00_Scope") -> str:
+        return f"{scope}/Workbench/_ledger/approved/objects/{hexd[:2]}/{hexd[2:]}"
+
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        cur_copy = tmp / "current-secrets-copy"
+        cur_copy.write_bytes(current_bytes)
+        check("현재 secrets.py 원본과 내용 주소 승인 사본은 통과한다 (#496·#497)",
+              publish.guard_secrets([
+                  (src, "_governance/_engine/osk/secrets.py"),
+                  (cur_copy, current_approved),
+              ]) == [])
+
+        # 합성 구버전 정식 fixture로 7개 경계를 git 태그 유무와 무관하게 고정한다.
+        legacy_bytes = ("# legacy fixture\nkey=AKIA" + "IOSFODNN7EXAMPLE\n").encode("utf-8")
+        legacy_hex = hashlib.sha256(legacy_bytes).hexdigest()
+        legacy_file = tmp / "legacy-fixture"
+        legacy_file.write_bytes(legacy_bytes)
+        tampered_file = tmp / "tampered-fixture"
+        tampered_file.write_bytes(legacy_bytes + b" ")
+        arbitrary_bytes = ("token=AKIA" + "IOSFODNN7EXAMPLE\nother=1\n").encode("utf-8")
+        arbitrary_hex = hashlib.sha256(arbitrary_bytes).hexdigest()
+        arbitrary_file = tmp / "arbitrary-token"
+        arbitrary_file.write_bytes(arbitrary_bytes)
+        missing_file = tmp / "missing-fixture"
+
+        patched = publish.KNOWN_SECRETS_FIXTURE_SHA256 | {legacy_hex}
+        with mock.patch.object(publish, "KNOWN_SECRETS_FIXTURE_SHA256", patched):
+            check("구 정식 fixture 승인 사본 허용 — 00_Scope·= Scope (#497)",
+                  publish.guard_secrets([
+                      (legacy_file, _approved_dst(legacy_hex, "00_Scope")),
+                      (legacy_file, _approved_dst(legacy_hex, "= Scope")),
+                  ]) == [])
+            check("구 정식 fixture 원본 경로 허용 (#497)",
+                  publish.guard_secrets([
+                      (legacy_file, "_governance/_engine/osk/secrets.py"),
+                  ]) == [])
+            tampered_errs = publish.guard_secrets([
+                (tampered_file, _approved_dst(legacy_hex)),
+            ])
+            check("내용 주소만 유지하고 바이트를 바꾼 사본은 차단한다 (#497)",
+                  len(tampered_errs) == 1 and "비밀값 패턴" in tampered_errs[0],
+                  tampered_errs)
+            doc_errs = publish.guard_secrets([
+                (legacy_file, "docs/copied.md"),
+                (legacy_file, f"00_Scope/W1/_ledger/approved/objects/{legacy_hex[:2]}/{legacy_hex[2:]}"),
+            ])
+            check("같은 fixture라도 일반 문서나 Workbench 밖 경로는 차단한다 (#497)",
+                  len(doc_errs) == 2 and all("비밀값 패턴" in e for e in doc_errs),
+                  doc_errs)
+            arb_errs = publish.guard_secrets([
+                (arbitrary_file, _approved_dst(arbitrary_hex)),
+            ])
+            check("임의 토큰이 든 승인 객체는 해시가 맞아도 차단한다 (#497)",
+                  len(arb_errs) == 1 and "비밀값 패턴" in arb_errs[0], arb_errs)
+            other_errs = publish.guard_secrets([
+                (legacy_file, "other/osk/secrets.py"),
+                (arbitrary_file, "other/osk/secrets.py"),
+                (arbitrary_file, "_governance/_engine/osk/secrets.py"),
+            ])
+            check("other/osk/secrets.py와 미검증 토큰이 든 secrets.py를 차단한다 (#497)",
+                  len(other_errs) == 3 and all("비밀값 패턴" in e for e in other_errs),
+                  other_errs)
+            miss_errs = publish.guard_secrets([
+                (missing_file, "_governance/_engine/osk/secrets.py"),
+                (missing_file, _approved_dst(legacy_hex)),
+            ])
+            check("fixture 판독 실패 시 오류를 유지한다 (#497)",
+                  len(miss_errs) == 2 and all("판독 실패" in e for e in miss_errs),
+                  miss_errs)
+
+        # 실제 정본 태그(v5.1.0·v6.2.7)가 있는 저장소에서는 실제 바이트로도 검증한다.
+        repo_root = ENGINE.parent.parent
+        for tag in ("v5.1.0", "v6.2.7"):
+            r = subprocess.run(
+                ["git", "-C", str(repo_root), "show", f"{tag}:_governance/_engine/osk/secrets.py"],
+                capture_output=True,
+            )
+            if r.returncode != 0:
+                continue
+            tag_bytes = r.stdout
+            tag_hex = hashlib.sha256(tag_bytes).hexdigest()
+            tag_file = tmp / f"secrets-{tag}.py"
+            tag_file.write_bytes(tag_bytes)
+            _, raw_hits = secrets.filter_text(tag_bytes.decode("utf-8", errors="ignore"))
+            check(f"전제: 정식 {tag} secrets.py는 자기 필터에 걸린다 (#497)",
+                  bool(raw_hits), raw_hits)
+            check(f"정식 {tag} secrets.py 승인 사본은 허용된다 (#496·#497)",
+                  publish.guard_secrets([
+                      (tag_file, _approved_dst(tag_hex, "00_Scope")),
+                      (tag_file, _approved_dst(tag_hex, "= Scope")),
+                  ]) == [])
+            check(f"정식 {tag} secrets.py라도 일반 문서·other/osk 경로는 차단된다 (#497)",
+                  len(publish.guard_secrets([
+                      (tag_file, "docs/leaked-fixture.md"),
+                      (tag_file, "other/osk/secrets.py"),
+                  ])) == 2)
+
+        # #496 E2E: _governance 보호영역 승인 직후 커밋된 저장소에서 release 전제가 통과한다.
+        rel_repo = tmp / "protected-release"
+        (rel_repo / "_governance/_engine/scripts").mkdir(parents=True)
+        shutil.copytree(ENGINE / "osk", rel_repo / "_governance/_engine/osk",
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        (rel_repo / "_governance/records").mkdir()
+        (rel_repo / "_governance/PubRelDoc.md").write_text(
+            node_text("260802-prlg-0001", "릴리스 보호 시험 문서", "1조."),
+            encoding="utf-8",
+        )
+        (rel_repo / "00_Scope/Workbench").mkdir(parents=True)
+        (rel_repo / "00_Domain").mkdir()
+        (rel_repo / "00_Person").mkdir()
+        rv = _vault_at(rel_repo)
+        approval_acts.protect(rv, "_governance", "보호영역 승인 직후 릴리스 시험")
+        # v6.2.7 정식 secrets.py가 있으면 과거 승인 사본이 대장에 남은 상태도 함께 본다.
+        v627 = subprocess.run(
+            ["git", "-C", str(repo_root), "show", "v6.2.7:_governance/_engine/osk/secrets.py"],
+            capture_output=True,
+        )
+        if v627.returncode == 0:
+            region_tree.store_put(rv, v627.stdout)
+        for args in (
+            ("init", "-q", "-b", "main"),
+            ("config", "core.autocrlf", "false"),
+            ("config", "core.eol", "lf"),
+            ("config", "user.email", "t@t"),
+            ("config", "user.name", "t"),
+            ("add", "-A"),
+            ("commit", "-qm", "protect governance"),
+        ):
+            subprocess.run(["git", "-C", str(rel_repo), *args], check=True, capture_output=True)
+        head = subprocess.run(
+            ["git", "-C", str(rel_repo), "rev-parse", "HEAD"],
+            check=True, capture_output=True, text=True,
+        ).stdout.strip()
+        rel_errs = release.guards(rel_repo, head)
+        check("보호영역 승인 직후 release 전제가 통과한다 (#496)",
+              rel_errs == [], rel_errs)
