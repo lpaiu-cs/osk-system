@@ -35,7 +35,7 @@ from pathlib import Path
 
 from .core import (ID_RE, TargetChangedError, ledger_append, ledger_read, mutation_lock, new_node_id, now_kst,
                    posix_rel, resolve_in_root, sha256_bytes, sha256_file)
-from . import (approvals, cluster_gate, contract, evictions, evidence, graph, node_checks, nodefile, prose, raw, rechecks,
+from . import (approvals, case_state, cluster_gate, contract, evictions, evidence, graph, node_checks, nodefile, prose, raw, rechecks,
                workspaces, placement)
 from .contract import as_list, stored_edges
 from .errors import WriteError
@@ -959,10 +959,10 @@ def record_candidate(vault: Vault, type: str, nodes: list[str], reason: str = ""
                 " 충돌은 성립하지 않는다")
         basis = _basis(type, parties)
         recs = ledger_read(vault.candidates)
-        same = [r for r in recs if r.get("basis") == basis and r.get("basis_version") == 1]
-        if same:
-            # 처분(각하·입건)이 있으면 그것을 알린다 — 후보만 알리면 각하된 근거를 다시 묻게 된다
-            r = next((x for x in same if x.get("kind") in ("dismiss", "docket")), same[0])
+        slot = case_state.by_basis(recs).get(basis)
+        if slot and slot["conflict"]:
+            raise WriteError(case_state.conflict_message(slot))
+        if slot and (r := slot["disposition"] or slot["candidate"]):
             return {"ok": True, "deduped": True, "rid": r.get("rid"),
                     "kind": r.get("kind"), "basis": basis,
                     **({"case_no": r["case_no"]} if r.get("case_no") else {}),

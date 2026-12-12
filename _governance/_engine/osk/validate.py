@@ -17,7 +17,7 @@ from typing import NamedTuple
 
 from .core import (CASE_RE, RID_RE, ID_RE, ledger_read, ledger_append, ledger_damage, ledger_anchor_index,
                    resolve_one)
-from . import (contract, graph, signatures, approvals, authority, secrets, evictions, raw, core, evidence,
+from . import (case_state, contract, graph, signatures, approvals, authority, secrets, evictions, raw, core, evidence,
                provenance, roots, placement, topology, cli_parser, old_formats)
 from .errors import LedgerDamage
 from .vault import Vault
@@ -279,6 +279,17 @@ def _case_headers(s: _Suite) -> None:
     s.ok(f"사건 파일 헤더 ({len(cases)}건)", errs)
 
 
+def _case_dispositions(s: _Suite) -> None:
+    recs = next((rs for p, rs in s.ledgers if p == s.vault.candidates), None)
+    if recs is None:
+        return s.skip("사건 처분", "후보 대장 판독 실패 — 검사 불성립")
+    conflicts, incomplete = case_state.problems(s.idx, case_state.by_basis(recs), graph.load_cases(s.vault))
+    errs = [c["reason"] for c in conflicts]
+    for item in incomplete:
+        errs.append(f"{item['case_no']}: {item['reason']} — {item.get('command', 'osk case list')}")
+    s.ok("사건 처분", errs)
+
+
 def _recorded_secrets(s: _Suite) -> list[str]:
     """13. 비밀값 미기록 (Mechanism §9 1·4항).
     보고에는 경로와 패턴 이름만 싣는다 — 비밀값 자체는 절대 싣지 않는다.
@@ -420,6 +431,7 @@ CHECKS = (
     ("퇴출 기록부 스키마", _eviction_schema),
     ("출처 원장 스키마", _provenance_schema),
     ("사건 파일 헤더", _case_headers),
+    ("사건 처분", _case_dispositions),
     ("인용 기록·_scope_memory 비밀값 미기록", _recorded_secrets),
     # 14. 정합성 검사 — 충돌 후보 (헌법 12조 1·2항). 기계 판정이 가능한 유형만 검출해 **보고**한다.
     #     상정·각하는 검증기의 일이 아니므로 대장에 자동으로 기록하지 않는다(헌법 12조 3항 · 시행령 §11 3항).

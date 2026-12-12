@@ -183,7 +183,7 @@ def _roots(sub) -> None:
 def _case(sub) -> None:
     p = sub.add_parser("case", help="사건부 — 충돌 후보의 각하·입건과 판결 (헌법 제12조)")
     cs = p.add_subparsers(dest="case_cmd", required=True)
-    cs.add_parser("list", help="심의를 기다리는 충돌 후보와 열린 사건")
+    cs.add_parser("list", help="심의 대기 후보와 열린 사건, 처분 충돌과 적용 재개 명령")
     q = cs.add_parser("dismiss", help="충돌 후보 각하")
     q.add_argument("rid", help="후보의 rid 또는 그 유일한 앞부분")
     q.add_argument("--reason", default="")

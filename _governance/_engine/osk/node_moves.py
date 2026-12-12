@@ -102,19 +102,17 @@ def _move_topology(vault: Vault, plans, stale, idx) -> list[str]:
 
     gone = {Path(os.path.realpath(src)) for src in after}
 
-    class _After:                     # `node_checks.topology_of`가 색인에 묻는 것은 해석뿐이다
-        @staticmethod
-        def resolve(name):
-            r = idx.resolve(name)
-            if r[0] != "node":
-                return r
-            if "/" in name:
-                # 경로형은 옛 자리를 가리킨다 — 이동 뒤에는 끊긴 참조(경고)다.
-                # 옛 소속으로 판정하면 함께 옮기는 두 노드 사이의 경로형 Link가
-                # scope 간 위반으로 오판돼 이동이 거부됐다.
-                p = resolve_in_root(vault, name)
-                return ("dangling",) if p is not None and {p, p.with_suffix(".md")} & gone else r
-            return ("node", new_kind[name]) if name in new_kind else r
+    def resolve_after(name):
+        r = idx.resolve(name)
+        if r[0] != "node":
+            return r
+        if "/" in name:
+            # 경로형은 옛 자리를 가리킨다 — 이동 뒤에는 끊긴 참조(경고)다.
+            # 옛 소속으로 판정하면 함께 옮기는 두 노드 사이의 경로형 Link가
+            # scope 간 위반으로 오판돼 이동이 거부됐다.
+            p = resolve_in_root(vault, name)
+            return ("dangling",) if p is not None and {p, p.with_suffix(".md")} & gone else r
+        return ("node", new_kind[name]) if name in new_kind else r
 
     hub_keep = {h["hub"]: set(h["remove"]) for h in stale if "remove" in h}
     out = []
@@ -130,8 +128,8 @@ def _move_topology(vault: Vault, plans, stale, idx) -> list[str]:
         for t, pred in refs:
             if pred is None and contract.target_stem(t) in hub_keep.get(p.stem, ()):
                 continue
-            errs = node_checks.topology_of(vault, _After, k1, p.stem, t, pred, n.id)
-            if errs and not node_checks.topology_of(vault, idx, k0, p.stem, t, pred, n.id):
+            errs = node_checks.topology_of(vault, idx, k1, n, t, pred, resolve=resolve_after)
+            if errs and not node_checks.topology_of(vault, idx, k0, n, t, pred):
                 # 쓰기용 꼬리("옮기는 중이면 먼저 옮기고…")는 여기서 거꾸로 읽힌다
                 out += [e.split(" — ", 1)[0] for e in errs]
     out += _move_provenance_errors(vault, moved, after)

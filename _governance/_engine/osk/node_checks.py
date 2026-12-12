@@ -195,15 +195,16 @@ def node_errors(vault: Vault, path: Path, node, body: str, idx) -> list[str]:
     kind = placement.space_of(vault, path)
     for pred in contract.PREDICATES:
         for t in node.edges(pred):
-            errs += topology_of(vault, idx, kind, path.stem, t, pred, node.id)
+            errs += topology_of(vault, idx, kind, node, t, pred)
     for t in node.wikilinks():
-        errs += topology_of(vault, idx, kind, path.stem, t, None, node.id)
+        errs += topology_of(vault, idx, kind, node, t, None)
     for t in evidence.coordinates(body):
-        errs += topology_of(vault, idx, kind, path.stem, t, rechecks.EVIDENCE, node.id)
+        errs += topology_of(vault, idx, kind, node, t, rechecks.EVIDENCE)
     return errs
 
 
-def topology_of(vault: Vault, idx, kind, stem, name, pred, node_id=None) -> list[str]:
+def topology_of(vault: Vault, idx, kind, node, name, pred, *, resolve=None) -> list[str]:
+    stem = node.path.stem
     if pred == rechecks.EVIDENCE:
         # 근거 절의 좌표도 참조다(헌법 제8조 2·3항). 인용 기록은 모양으로 가린다 — 줄인 좌표는
         # 경로가 아니라 색인이 해석하지 못한다. vault의 비노드 파일은 Link와 같은 규칙을 지나고,
@@ -215,18 +216,10 @@ def topology_of(vault: Vault, idx, kind, stem, name, pred, node_id=None) -> list
         if k != "path":
             return []
         name = name.split("#", 1)[0].strip()
+    r = (resolve or idx.resolve)(name)
     if pred == "conflicts":
-        # 사건 표지는 참조 위상의 예외다(헌법 8조). 표면에서는 열린 사건에
-        # 당사자로서 다는 것만 허용한다 — 전역 topology_check와 같은 의미론.
-        case = graph.load_cases(vault).get(name)
-        if not case:
-            return [f"실재하지 않는 사건 참조: {stem} → {name}"]
-        if str(case.get("status")) != "docketed":
-            return [f"열린 사건이 아니다: {stem} → {name} ({case.get('status')})"]
-        if node_id not in [str(x) for x in (case.get("parties") or [])]:
-            return [f"그 사건의 당사자가 아니다: {stem} → {name} (헌법 12조 5항)"]
-        return []
-    r = idx.resolve(name)
+        # 새 표지는 check_edges가 제한한다. 저장된 표지는 판결로 치환한 상대 당사자일 수도 있다.
+        return topology.conflicts_errors(idx, stem, node, name, r, graph.load_cases(vault))
     if r[0] in ("external", "dangling"):
         # 대상이 아직 없어도 **경로가 소속을 말한다.** 헌법 8조 3항의 금지는
         # 파일의 실재를 조건으로 걸지 않는데, 구판은 dangling을 먼저 걸러

@@ -100,7 +100,7 @@ def _domain_provenance_errors(vault: Vault, idx: graph.Index) -> list[str]:
 def conflicts_errors(idx: graph.Index, stem: str, n, name: str, r: tuple, cases: dict) -> list[str]:
     """`conflicts` 표지 하나의 적격 — 참조 위상의 예외(헌법 8조 3항)는 열린(docketed) 사건의
     당사자이거나, 존치가 판결된 사건으로 결속된 상호 치환뿐이다(헌법 12조 5항, 시행령 §9 4항).
-    전역 검사와 판결의 적용(`cases`)이 같은 판정을 쓴다."""
+    전역 검사와 노드 쓰기·이동, 판결의 적용(`cases`)이 같은 판정을 쓴다."""
     if r[0] == "nonnode" and r[1][0] == "ledger":
         return _case_ref_errors(stem, n, name, cases)
     if r[0] == "node":
@@ -121,9 +121,10 @@ def _case_ref_errors(stem: str, n, name: str, cases: dict) -> list[str]:
 def _coexist_errors(idx: graph.Index, stem: str, n, name: str, cases: dict) -> list[str]:
     """노드를 참조하는 표지 — 상호 치환이고, 둘을 당사자로 한 존치 판결이 실재해야 한다.
     판결은 사용자가 내린다 — 미종결 사건에 verdict를 선기입해 결속을 얻을 수 없다."""
-    tp = idx.nodes.get(name)
-    back = idx.node(tp[0]).edges("conflicts") if tp else []
-    pair = {n.id, idx.node(tp[0]).id if tp else None}
+    matches, _ = idx.lookup_name(name)
+    other = idx.node(matches[0][0]) if len(matches) == 1 else None
+    back = other.edges("conflicts") if other else []
+    pair = {n.id, other.id if other else None}
     bound = any(str(c.get("status")) == "adjudicated" and str(c.get("verdict")) == "존치"
                 and pair <= {str(x) for x in (c.get("parties") or [])}
                 for c in cases.values())

@@ -371,6 +371,10 @@ def test_conflicts_semantics():
               any("regr-cm3" in e and "존치 사건=False" in e for e in errs))
         check("편방향은 사건이 있어도 부적격",
               any("regr-cm5" in e and "상호=False" in e for e in errs))
+        for stem in ("regr-cm3", "regr-cm5"):
+            edited = _w(write.update_node, VAULT, stem, summary="수정한 요약")
+            check(f"존치 결속이 깨진 표지는 갱신 때도 거부한다({stem})",
+                  not edited["ok"] and any("존치 결속" in e for e in edited["violations"]), edited)
     finally:
         for p in paths:
             p.unlink(missing_ok=True)
@@ -640,6 +644,45 @@ def test_conflicts_open_case_path():
 
 
 # ── 14k. 사건부 절차 — 각하·입건·판결의 적용 (헌법 12조 3~6항, 시행령 §9 4항) ──
+def _check_concurrent_decisions(candidate, no):
+    """같은 후보를 본 두 기기의 처분. 두 행의 파일 순서는 판정에 관여하지 않는다."""
+    from osk import cases
+    path = VAULT.candidates
+    original = path.read_bytes()
+    records = core.ledger_read(path)
+    docket = records.pop()
+    assert docket["kind"] == "docket" and docket["case_no"] == no
+    dismiss = {**docket, "kind": "dismiss", "rid": core._next_rid(docket["rid"])}
+    del dismiss["case_no"]
+    first = None
+    try:
+        for order in ([dismiss, docket], [docket, dismiss]):
+            path.write_text("".join(json.dumps(r) + "\n" for r in records + order), encoding="utf-8")
+            view = cases.listing(VAULT)
+            first = first or view
+            check("합쳐진 각하와 입건은 순서와 무관하게 미확정",
+                  first == view and len(view["conflicts"]) == 1 and not view["incomplete"]
+                  and {d["kind"] for d in view["conflicts"][0]["dispositions"]} == {"dismiss", "docket"}
+                  and no not in [c["case_no"] for c in view["open_cases"]], view)
+            # 입건 표지로 노드 해시가 달라졌으므로 동기화 전 기기가 본 원래 근거를 재현한다.
+            with mock.patch.object(write, "_basis", return_value=candidate["basis"]):
+                again = _w(write.record_candidate, VAULT, "competition", ["regr-case-a", "regr-case-b"], "")
+            check("처분 충돌은 검증·재상정·각하·입건 재개·판결에서 같은 판정이다",
+                  validate.run(VAULT, cli.published_tools)["fail_counts"].get("사건 처분") == 1
+                  and not again["ok"]
+                  and not _w(cases.dismiss, VAULT, candidate["rid"])["ok"]
+                  and not _w(cases.docket, VAULT, candidate["rid"])["ok"]
+                  and not _w(cases.adjudicate, VAULT, no, "기각")["ok"]
+                  and core.ledger_read(path) == records + order)
+        core.ledger_append(path, {"kind": "candidate", "basis_version": 1, "basis": "other"})
+        check("다른 근거의 병합만으로 처분이 확정되지 않는다", bool(cases.listing(VAULT)["conflicts"]))
+        core.ledger_append(path, {k: v for k, v in docket.items() if k not in ("rid", "parents", "at")})
+        check("공통 후속 처분은 다른 근거를 거친 인과도 이어받는다",
+              not cases.listing(VAULT)["conflicts"] and cases.docket(VAULT, candidate["rid"])["resumed"])
+    finally:
+        path.write_bytes(original)
+
+
 def test_case_procedure():
     from osk import cases, contract
     VAULT.candidates.write_text("", encoding="utf-8")
@@ -686,9 +729,32 @@ def test_case_procedure():
         check("각하에는 사건번호도 표지도 없다", not marks(a) and not marks(c))
 
         # 입건 — 사건번호·사건 기록·당사자 표지, updated 보존
+        def recovery_for(case_no):
+            return [(item["rid"], item["command"]) for item in cases.listing(VAULT)["incomplete"]
+                    if item["case_no"] == case_no]
+
         ua = updated(a)
-        dk = cases.docket(VAULT, r1["rid"][:12])
-        no = dk["case_no"]
+        with mock.patch.object(cases, "atomic_create", side_effect=cases.CaseError("사건 기록 생성 중단")):
+            stopped = _w(cases.docket, VAULT, r1["rid"][:12])
+        records = core.ledger_read(VAULT.candidates)
+        no, = (r["case_no"] for r in records if r["kind"] == "docket" and r["basis"] == r1["basis"])
+        command = f"osk case docket {r1['rid']}"
+        check("입건 처분만 남으면 원 후보 rid로 재개할 명령을 보인다",
+              not stopped["ok"] and no not in graph.load_cases(VAULT) and cases.pending_count(VAULT) == 1
+              and recovery_for(no) == [(r1["rid"], command)], stopped)
+        failures = validate.run(VAULT, cli.published_tools)["fail"]
+        check("검증기도 중단된 입건의 복구 명령을 보인다", any(command in str(f) for f in failures), failures)
+
+        with mock.patch.object(write, "update_node_locked", wraps=write.update_node_locked,
+                               side_effect=[mock.DEFAULT, write.WriteError("둘째 표지 부착 중단")]):
+            half = _w(cases.docket, VAULT, r1["rid"])
+        check("당사자 한쪽에만 표지를 단 입건도 같은 명령으로 재개한다",
+              not half["ok"] and sorted([marks(a), marks(b)]) == [[], [no]]
+              and recovery_for(no) == [(r1["rid"], command)], half)
+        dk = cases.docket(VAULT, r1["rid"])
+        check("입건을 재개하면 남은 표지만 달고 복구 목록에서 빠진다",
+              dk.get("resumed") and dk["case_no"] == no and dk["marked"] == 1
+              and core.ledger_read(VAULT.candidates) == records and not recovery_for(no), dk)
         head = graph.load_cases(VAULT).get(no) or {}
         check("입건은 사건번호를 주고 사건 기록을 만든다(헌법 12조 4항)",
               dk["ok"] and head.get("status") == "docketed"
@@ -707,6 +773,8 @@ def test_case_procedure():
         rep = validate.run(VAULT, cli.published_tools)
         check("입건 상태는 전역 검증기의 위반이 아니다",
               not any("regr-case" in str(f) or no in str(f) for f in rep["fail"]), rep["fail"])
+
+        _check_concurrent_decisions(r1, no)
 
         # 판결 — 존치: 사건 표지를 상대 당사자로 상호 치환
         check("미정의 출구는 거부", not _w(cases.adjudicate, VAULT, no, "보류")["ok"])
@@ -727,6 +795,19 @@ def test_case_procedure():
         check("판결은 바꾸지 않는다", not _w(cases.adjudicate, VAULT, no, "기각")["ok"])
         check("같은 판결을 다시 부르면 적용만 마저 한다",
               cases.adjudicate(VAULT, no, "존치").get("resumed"))
+
+        edited = _w(write.update_node, VAULT, a.stem, old_text="본문", new_text="판결 뒤 보완한 본문")
+        check("존치 당사자의 본문을 고쳐도 상호 표지는 남는다",
+              edited["ok"] and "판결 뒤 보완한 본문" in contract.parse(a).body
+              and marks(a) == [b.stem] and marks(b) == [a.stem], edited)
+        direct = _w(write.update_node, VAULT, a.stem, add_edges={"conflicts": b.stem})
+        check("존치 상대라도 노드 간 표지를 직접 달 수 없다",
+              not direct["ok"] and any("열린 사건 번호" in e for e in direct["violations"]), direct)
+        candidate = write.record_candidate(VAULT, "contradiction", [a.stem, b.stem], "수정한 주장이 충돌한다")
+        followup = _w(cases.docket, VAULT, candidate["rid"])
+        check("후속 입건은 존치 상호 표지와 새 사건번호를 함께 둔다",
+              followup["ok"] and set(marks(a)) == {b.stem, followup["case_no"]}
+              and set(marks(b)) == {a.stem, followup["case_no"]}, followup)
 
         # 판결 — 기각: 사건 표지를 뗀다. 입건과 판결도 CLI가 확인 없이 실행한다
         dk2, kj = {}, {}
@@ -754,7 +835,11 @@ def test_case_procedure():
         check("당사자가 하나만 남으면 존치는 성립하지 않는다",
               not keep["ok"] and marks(e) == [no3]
               and (graph.load_cases(VAULT).get(no3) or {}).get("status") == "docketed", keep)
-        gj = _w(cases.adjudicate, VAULT, no3, "수정", "regr-case-f를 지웠다")
+        with mock.patch.object(cases, "_mark", side_effect=cases.CaseError("표지 제거 중단")):
+            stopped = _w(cases.adjudicate, VAULT, no3, "수정", "regr-case-f를 지웠다")
+        check("중단된 수정 판결은 기존 판결문을 유지하고 표지만 다시 적용한다",
+              not stopped["ok"] and recovery_for(no3) == [(r4["rid"], f"osk case adjudicate {no3} 수정")])
+        gj = _w(cases.adjudicate, VAULT, no3, "수정")
         head = graph.load_cases(VAULT).get(no3) or {}
         check("사라진 당사자는 건너뛰고 남은 당사자의 표지를 떼며 사건을 닫는다",
               gj.get("ok") and gj.get("gone") == ["260802-zzzz-rcf1"] and not marks(e)
@@ -801,7 +886,10 @@ def test_case_procedure():
         check("존치 치환은 판독 뒤의 외부 저장을 덮지 않고 멈춘다",
               saved and stopped is not None and all(line in p_.read_text(encoding="utf-8") for p_ in (m, n))
               and marks(m) == [no5] and marks(n) == [no5], (stopped, marks(m), marks(n)))
+        check("판결문을 쓴 뒤 치환 전에 멈추면 같은 존치 판결의 재개를 안내한다",
+              recovery_for(no5) == [(r6["rid"], f"osk case adjudicate {no5} 존치")])
         rj = cases.adjudicate(VAULT, no5, "존치")
+        check("존치 치환을 마치면 복구 목록에서 빠진다", not recovery_for(no5))
         check("멈춘 존치는 같은 판결로 마저 적용되고 외부 저장은 남는다",
               rj.get("resumed") and marks(m) == ["regr-case-n"] and marks(n) == ["regr-case-m"]
               and all(line in p_.read_text(encoding="utf-8") for p_ in (m, n)), (rj, marks(m), marks(n)))
@@ -825,7 +913,11 @@ def test_case_procedure():
         check("존치의 원상 복구는 치환 뒤 바깥에서 고쳐진 당사자를 덮지 않는다",
               not half["ok"] and len(first) == 1 and first[0].stem in half["violations"][-1]
               and all(line in p_.read_text(encoding="utf-8") for p_ in (p, q)), (half, first))
+        check("한쪽만 치환된 존치도 같은 판결의 재개를 안내한다",
+              sum(no6 in marks(p_) for p_ in (p, q)) == 1
+              and recovery_for(no6) == [(r7["rid"], f"osk case adjudicate {no6} 존치")])
         rj2 = cases.adjudicate(VAULT, no6, "존치")
+        check("남은 당사자까지 치환하면 복구 목록에서 빠진다", not recovery_for(no6))
         check("원상 복구를 건너뛴 존치도 같은 판결로 마저 적용된다",
               rj2.get("resumed") and marks(p) == ["regr-case-q"] and marks(q) == ["regr-case-p"]
               and all(line in p_.read_text(encoding="utf-8") for p_ in (p, q)), (rj2, marks(p), marks(q)))
