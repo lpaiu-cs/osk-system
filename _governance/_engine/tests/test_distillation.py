@@ -213,7 +213,7 @@ def _child():
                         journal = D._job_path(VAULT, self.key).read_bytes()
                         job = D._load(VAULT, self.key)
                         self.assertEqual(job["target"]["hash"], core.sha256_bytes(reserved[0]))
-                        raw.migrate(VAULT, apply=True)
+                        raw.consolidate(VAULT, apply=True)
                         evidence = source.read_bytes()
                         source.write_bytes(evidence.replace(b"observed evidence", b"changed evidence"))
                         failed = D._execute(VAULT, operation, self.spec, request)
@@ -238,7 +238,7 @@ def _child():
             def test_new_raw_journal_retries_with_its_evidence_line(self):
                 record = raw.append_rounds(VAULT, self.name, self.name + "-raw", [{"user": "q", "agent": "a"}], "00_Scope/W1")
                 self.spec["sources"] = [record["round_refs"][0]]
-                self.args["body"] += ("\n\n## 근거\n\n- 2026-10-31 · `"
+                self.args["body"] += ("\n\n# 관측\n\n- 2026-10-31 · `"
                                       + raw.coordinate(VAULT, record["path"], 1) + "` — q")
                 atomic = nodefile.write_file
                 target = VAULT.root / "00_Scope/W1" / (self.args["title"] + ".md")
@@ -467,7 +467,7 @@ def _child():
                 self.spec["sources"] = [record["round_refs"][0]]
                 line = "- 2026-10-31 · `{}` — first observation"
                 first, second = (raw.coordinate(VAULT, record["path"], n) for n in (1, 2))
-                self.args["body"] += "\n\n## 근거\n\n" + line.format(first)
+                self.args["body"] += "\n\n# 관측\n\n" + line.format(first)
                 out = self.create()
                 self.assertEqual(out["distillation"]["status"], "complete")
                 node = contract.parse(VAULT.root / out["path"])
@@ -2876,11 +2876,13 @@ def _child():
                 self.assertIn(f"- 2026-11-10 · `{c1}` — 반례: 반례 첫줄 반례 둘째줄", repaired)
 
                 # 4) P2-4: heading_apply(## 근거 → # 관측)가 미ACK 구형 저널과 하위 출처 해시를 보존한다
-                h_node = write.create_node(
-                    VAULT, "R2HeadingCarry", "hc",
-                    f"제목 이행 주장.\n\n## 근거\n\n- 2026-11-10 · `{c1}` — 구형 제목 관측\n",
-                    "fable-5", space="00_Scope/W1")
+                h_node = write.create_node(VAULT, "R2HeadingCarry", "hc", "제목 이행 주장.", "fable-5",
+                                           space="00_Scope/W1")
                 hp = VAULT.root / h_node["path"]
+                # 쓰기는 옛 제목의 절을 새로 받지 않는다(#455) — 옛 엔진이 남긴 것처럼 디스크에 둔다
+                hp.write_bytes(nodefile.render(
+                    contract.parse(hp).meta,
+                    f"제목 이행 주장.\n\n## 근거\n\n- 2026-11-10 · `{c1}` — 구형 제목 관측\n"))
                 h_before = core.sha256_file(hp)
                 hub_rec = D._hub(VAULT, "W1", graph.Index(VAULT))
                 s1 = D._source(VAULT, r1, graph.Index(VAULT))
@@ -2899,7 +2901,8 @@ def _child():
                     title="R2HeadingDown", summary="hd", body="R2HeadingCarry에 의존하는 하위 노드.",
                     drafter="fable-5", space="00_Scope/W1")
                 self.assertEqual(down["distillation"]["status"], "complete", down)
-                self.assertEqual(D.status(VAULT, "r2-heading-legacy-j")["status"], "complete")
+                # 옛 제목의 절은 읽히지 않는다(#455) — 출처 라운드가 그 절에만 인용된 작업은 제목 이행 전에는 미완이다
+                self.assertEqual(D.status(VAULT, "r2-heading-legacy-j")["status"], "pending")
                 em.heading_apply(VAULT)
                 self.assertIn("# 관측", contract.parse(hp).body)
                 self.assertEqual(D.status(VAULT, "r2-heading-legacy-j")["status"], "complete")

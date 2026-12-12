@@ -116,8 +116,8 @@ still forget the hub link. The user decided:
   does not, the conversation review crowds it out.
 - Existing Domains use `organization plan --scope '00_Domain/<name>'` (a vault
   that kept a legacy Domain root uses that root's name, such as `Domain/<name>`);
-  this does not create a Domain, authorize Person analysis or override pinned
-  placement.
+  this does not create a Domain, authorize Person analysis or approve changes
+  inside a protected region.
 - Only a configured `OpenAI/Codex/bin/<16-hex>/codex.exe` installation is eligible
   for sibling discovery. Forks require the exact native source version and the
   existing ChatGPT authentication/permission gates. Daily runs select the newest

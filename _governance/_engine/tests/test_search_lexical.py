@@ -1012,9 +1012,12 @@ def test_observation_section_excluded_from_bm25_vectors_and_v3_upgrade():
 
         s = search.Searcher(vault)
         assert s._lexical is not None
-        for noise_q in ("obsonlytoken", "벼락소나기", "a1b2c3d4",
-                        "legacyobstoken", "뭉게구름", "deadbeef", "밤하늘달빛"):
+        for noise_q in ("obsonlytoken", "벼락소나기", "a1b2c3d4", "밤하늘달빛"):
             assert s.work_search(noise_q, 10) == [], (noise_q, s.work_search(noise_q, 10))
+        # The pre-v5.6 `## 근거` heading opens no observation section (#455): while a note is left in that
+        # old format its lines are body text and stay indexed; `osk doctor --migrate` renames the heading.
+        for legacy_q in ("legacyobstoken", "뭉게구름", "deadbeef"):
+            assert [h["title"] for h in s.work_search(legacy_q, 10)] == ["ObsLegacy"], legacy_q
         assert [h["title"] for h in s.work_search("titleobsbody", 5)] == ["TitleObs"]
         assert [h["title"] for h in s.work_search("무지개다리", 5)] == ["TitleObs"]
         assert [h["title"] for h in s.work_search("fencedtoken", 5)] == ["FencedObs"]
@@ -1044,7 +1047,7 @@ def test_observation_section_excluded_from_bm25_vectors_and_v3_upgrade():
         assert vec_from_lex == vec_from_disk
         by_title = {title: text for title, _h, text in vec_from_disk}
         assert "obsonlytoken" not in by_title["ObsNew"] and "핵심 정책 주장 본문." in by_title["ObsNew"]
-        assert "legacyobstoken" not in by_title["ObsLegacy"] and "구형 정책 주장 본문." in by_title["ObsLegacy"]
+        assert "legacyobstoken" in by_title["ObsLegacy"] and "구형 정책 주장 본문." in by_title["ObsLegacy"]
 
         # Upgrade from sealed schema_version='3' (with stale observation tokens) auto-rebuilds to SCHEMA_VERSION='4'.
         past_ns = time.time_ns() - 60_000_000_000

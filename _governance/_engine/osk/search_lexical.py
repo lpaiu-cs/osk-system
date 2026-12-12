@@ -109,7 +109,8 @@ def stamp(updated) -> float | None:
 
 
 def index_body(body: str) -> str:
-    """어휘 검색 색인 본문 — 끝 관측 절(`# 관측` · 이행 전 `## 근거`)을 뺀 주장 본문(#491)."""
+    """어휘 검색 색인 본문 — 끝 관측 절(`# 관측`)을 뺀 주장 본문(#491). 이행 전 제목
+    `## 근거`의 절은 관측 절이 아니다 — 옛 형식으로 남은 동안에는 본문으로 색인된다(Mechanism §4-1 1항)."""
     return prose.split_observations(body)[0]
 
 

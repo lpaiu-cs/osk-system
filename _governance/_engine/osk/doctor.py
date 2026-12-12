@@ -29,7 +29,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import (contract, core, evictions, evidence_migration as em, evidence_orders as eo, evidence_repair as er,
-               growth_daily, growth_ledger, health_check, native_cli, node_checks,
+               growth_daily, growth_ledger, health_check, native_cli, node_checks, old_formats,
                placement, raw,
                rechecks, response_growth, scope_memory, search_vectors, validate, conversation_capture,
                worker_preflight)
@@ -375,19 +375,27 @@ def _host(vault: Vault, adapter, records: dict) -> dict:
     return {**head, "in_use": True, "items": items}
 
 
+# 옛 형식 셋의 이행(Mechanism §5 4항) — 엔진은 그 형식을 읽지 않는다. 이름 → 옛 형식 검사의 종류(`old_formats`)
+V54, V52, V56 = ("비노드 derived-from → 관측 줄 (v5.4)", "옛 자리의 인용 기록 → 루트 `_cited/` (v5.2)",
+                 "관측 절 제목 `## 근거` → `# 관측` (v5.6)")
+OLD_KINDS = {V54: "derived", V52: "records", V56: "headings"}
+HELD_FIX = ("이행이 옮기지 못한 옛 형식이다 — 엔진은 읽지 않는다. 노드를 읽고 까닭대로 손으로 고친다(관측 절에 "
+            "줄을 적거나 항목을 지우고, 제목을 바꾼다)")
+
+
 def _migrations(vault: Vault) -> list[tuple[str, object, object]]:
     """호환성·일괄 이행 — (이름, 옮길 대상, 적용). 체제가 바뀌어 옛 표기·자리를 옮겨야 하면 여기에 더한다
     (2026-11-09 사용자 결정): 점검은 `osk doctor`가 읽기만 하고, 적용은 `osk doctor --migrate` 하나가 확인을
     받은 뒤 이 순서로 한다. 대상은 옮길 것의 정체(자리·해시) 목록이고 확인은 그 목록에 묶인다. 근거 절
     이행이 기록 이관보다 먼저다 — 라운드 날짜를 기록의 지금 경로에 대한 git blame으로 정하므로, 먼저
     옮긴 기록은 거기서 추적되지 않아 그 항목이 보류된다. 앞 이행이 만든 표기는 뒤 이행이 받는다."""
-    return [("비노드 derived-from → 관측 줄 (v5.4)",
+    return [(V54,
              lambda: [[n["path"], n["before"]] for n in em.plan(vault)["nodes"] if n["new"]],
              lambda targets: em.apply(vault, expect=targets)),
-            ("옛 자리의 인용 기록 → 루트 `_cited/` (v5.2)",
+            (V52,
              lambda: [[m["from"], m["hash"]] for m in raw.consolidate(vault)["files"]],
              lambda targets: raw.consolidate(vault, apply=True, expect=targets)),
-            ("관측 절 제목 `## 근거` → `# 관측` (v5.6)",
+            (V56,
              lambda: [[it["path"], it["before"]] for it in em.heading_plan(vault) if it["new"] is not None],
              lambda targets: em.heading_apply(vault, expect=targets)),
             ("관측 줄 날짜를 원본 턴의 날로 맞춤 (v6.2)",
@@ -412,14 +420,30 @@ def _due(vault: Vault) -> list[tuple[str, int | str]]:
     return out
 
 
+def _held(vault: Vault, kinds: set[str]) -> list[tuple[str, str]]:
+    """이행이 보류해 남은 옛 형식 — (자리, 까닭). 옛 자리의 기록은 `기록 충돌`이 따로 알린다(`_vault_items`)."""
+    out = []
+    if "derived" in kinds:
+        out += [(n["path"], f"`{it['entry']}` — {it['reason']}") for n in em.plan(vault)["nodes"]
+                for it in n["items"] if it["action"] == "hold"]
+    if "headings" in kinds:
+        out += [(it["path"], it["reason"]) for it in em.heading_plan(vault) if it["new"] is None]
+    return out
+
+
 def _vault(vault: Vault) -> list[dict]:
-    items = []
-    for name, n in _due(vault):
+    """남은 이행마다 옮길 대상의 수. 옮길 것이 없는데 옛 형식이 남았으면(`old_formats`) 이행이 보류한 것이다 —
+    자리와 까닭을 함께 알린다. 그것은 엔진이 읽지 않으므로 손으로 고칠 때까지 남는다."""
+    items, due = [], _due(vault)
+    for name, n in due:
         if isinstance(n, str):
             items.append(_item("info", name, f"판독 실패 — {n}"))
         else:
             items.append(_item("warn", name, f"옮길 대상 {n}개", MIGRATE_FIX) if n
                          else _item("ok", name, "옮길 것이 없다"))
+    left = old_formats.counts(old_formats.scan(vault))
+    stuck = {OLD_KINDS[name] for name, n in due if n == 0 and name in OLD_KINDS and left[OLD_KINDS[name]]}
+    items += [_item("warn", "옛 형식 보류", f"{path} — {why}", HELD_FIX) for path, why in _held(vault, stuck)]
     return items
 
 
@@ -640,7 +664,8 @@ def text(rep: dict) -> str:
 # 정기 검토가 닫지 못하고 남긴 일(잔재), 대화 검토 적체. 읽기만 한다 — 이전은 `--migrate`(위)가 하고,
 # 판단이 드는 나머지는 고칠 자리를 알린다.
 _EDIT = "노드를 read_node로 읽고 update_node로 고친다"
-_FIX = {"근거 절": "아래 `관측 절 수리` 항목의 길을 따른다 — `osk doctor --repair`가 먼저다"}   # 검사 이름 → 고치는 길
+_FIX = {"근거 절": "아래 `관측 절 수리` 항목의 길을 따른다 — `osk doctor --repair`가 먼저다",   # 검사 이름 → 고치는 길
+        "옛 형식": MIGRATE_FIX}
 
 
 def _first(errs: list, n: int = 3, total: int | None = None) -> str:

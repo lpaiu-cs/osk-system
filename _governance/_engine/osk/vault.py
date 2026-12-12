@@ -58,7 +58,7 @@ class Vault:
         return self.ledger / "case" / "candidates.jsonl"
 
     @property
-    def pins(self) -> Path:
+    def pins(self) -> Path:                 # 폐지된 pin의 보존 기록 (Mechanism §6) — 판정에 쓰지 않는다
         return self.ledger / "pins.jsonl"
 
     @property

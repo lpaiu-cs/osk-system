@@ -92,7 +92,7 @@ def doc_preview(summary, body: str) -> str:
     """Embedding input preview shared by `VectorIndex` and the persistent lexical index.
 
     Uses `summary` when present; otherwise falls back to the claim prose before any trailing
-    observation section (`# 관측` / legacy `## 근거`, #491)."""
+    observation section (`# 관측`, #491)."""
     s = str(summary or "").strip()
     return (s or prose.split_observations(body)[0].strip())[:500]
 

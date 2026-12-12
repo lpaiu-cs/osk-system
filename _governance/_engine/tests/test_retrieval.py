@@ -46,7 +46,9 @@ def search_checks():
         'Long exact title', 'LONG EXACT TITLE'}
     assert not s.work_search('Hidden') and not s.work_search('Rules')
     assert not s.work_search('absentword')
-    assert not s.work_search('obsexcludedonly') and not s.work_search('legacyobsexcluded')
+    assert not s.work_search('obsexcludedonly')
+    # the pre-v5.6 `## 근거` heading opens no section (#455): until it is migrated its lines are body text
+    assert s.work_search('legacyobsexcluded', 1)[0]['title'] == 'LegacyObs'
     assert s.work_search('obstitlekept', 1)[0]['title'] == 'ObsTitle'
     # Non-title queries retain the original BM25 order and score, including zero IDF.
     for query in ('title filler', 'independent', 'punctuation'):
@@ -360,9 +362,13 @@ def centrality_checks():
     assert depend['A'] == 0 and depend['C'] == 0, depend
     assert all(v >= 0 for v in explain.values()) and all(v >= 0 for v in depend.values())
     assert sum(depend.values()) == sum(explain.values()), (explain, depend)
-    # Adding, editing, deleting # 관측 (and legacy ## 근거) lines leaves E and D invariant
-    for variant in (lead, obs_edit, obs_add.replace('# 관측', '## 근거')):
+    # Adding, editing, deleting # 관측 lines leaves E and D invariant
+    for variant in (lead, obs_edit):
         assert run(variant) == (explain, depend), variant
+    # the pre-v5.6 `## 근거` heading opens no observation section — only `osk doctor --migrate` reads it
+    # (#455) — so its new Link to C counts as a claim link (the one to B is already counted)
+    legacy_e, legacy_d = run(obs_add.replace('# 관측', '## 근거'))
+    assert legacy_e['A'] == explain['A'] + 1 and legacy_d['C'] == depend['C'] + 1, (legacy_e, legacy_d)
 
 
 def read_checks():

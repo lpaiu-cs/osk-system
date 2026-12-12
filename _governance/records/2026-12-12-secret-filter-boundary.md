@@ -40,5 +40,5 @@ Mechanism §9 1항·4항 개정의 근거 기록이다. 대상 이슈는 #322이
    - `validate`·`doctor`: 규범 동치·fixture·무결성·`_scope_memory/` 위반은 FAIL로 유지하고, 과거 `_cited/`·`_raw/` 파일의 적중은 `warnings["cited_secrets"]` 보안 감사 경고(경로·패턴명만 보고, 비밀값 원문 미출력)로 분리해 `doctor --vault`에 노출한다.
 2. **고신뢰 패턴만 선별 확장하고, 오탐 위험이 큰 JWT는 자동 치환에서 제외한다.**
    - 추가·확장: `github-pat`(`github_pat_`), `gitlab-pat`(`glpat-`), `stripe-live-key`(`sk_live_`·`rk_live_`), `slack-token` 확장(`xoxe-`), `slack-app-token`(`xapp-`), `huggingface-token`(`hf_` + 34자 영문), `npm-token`(`npm_` + 36자 영숫자), `aws-secret-access-key`(키 할당 문맥 + 40자 base64).
-   - 제외: 일반 JWT(`eyJ...`)는 만료 토큰·문서 예시 오탐으로 `_cited/` 원문 증거를 훼손할 위험이 커 자동 치환 대상에서 뺀다(`Authorization: Bearer ...` 문맥은 기존 `bearer-header`가 처리한다).
+   - 제외: 일반 JWT(`eyJ...`)는 만료 토큰·문서 예시 오탐으로 `_cited/` 원문 증거를 훼손할 위험이 커 자동 치환 대상에서 뺀다(`Authorization: Bearer <토큰>` 문맥은 기존 `bearer-header`가 처리한다).
 3. **비포함 경계**: 일반 지식 노드 본문은 현행대로 필터 밖을 유지하며, 과거 `_cited/`의 소급 치환 마이그레이션은 도입하지 않는다.
