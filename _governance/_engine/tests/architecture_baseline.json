@@ -14,9 +14,9 @@
   "broad_except": 0,
   "boundary_excepts": 43,
   "isolated_excepts": 44,
-  "oversize_functions": 93,
+  "oversize_functions": 92,
   "excess_lines": 639,
-  "excess_branches": 743,
+  "excess_branches": 739,
   "late_loads": 0
  },
  "upward_imports": {},
@@ -345,10 +345,6 @@
   "osk.setup:text": [
    48,
    27
-  ],
-  "osk.topology:reference_review": [
-   40,
-   19
   ],
   "osk.topology:topology_check": [
    93,
