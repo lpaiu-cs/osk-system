@@ -186,13 +186,25 @@ You may come here from a notice. The engine runs the validators by itself
 once a day, in the hooks' background worker, and keeps the result on this
 device. When that result is a failure, the session start carries `[osk 점검 —
 검증 실패 …]` with the count per check and the time it was measured, and
-`overview` has a `health` field. The user sees a screen notice when the failure
-is new or has changed, not at every session. On a host with no screen notice
+`overview` has a `health` field. The screen notice shows the last check time
+in KST and the failure counts. Work can continue. Run
+`doctor --vault` for a fresh result. The notice appears when a check first
+fails or its failure count changes. On a host with no screen notice
 the line asks you to tell the user; tell them, then run the `doctor --told …`
 command the line carries, or it asks again at every session. Do not start a
 repair on the notice alone: do it when the user asks. `doctor --vault` records what it
 measures, so once the vault is sound and you run it, the notice is gone from
 the next session on.
+
+After a successful write, check `reference_review.validation` if present.
+It counts unresolved observation lines on that note, split into `new` and
+`existing`. With the rule active, `fail_count` tells you how many of those
+lines count against the full check. If the engine cannot read the rule
+settings, `active` and `fail_count` are both `null`. Check each item's `problem`
+and verify the source. For a file outside the vault, use a registered,
+mounted root's `alias:relative/path` or a URL you checked. OSK treats
+`owner/repo@sha:path` as a local path. For a conversation, use the exact
+`coordinate` from `cite_round`.
 
 The command changes nothing in the vault and takes a few seconds more than the
 connection check. It looks at the notes themselves, in three groups, and ends

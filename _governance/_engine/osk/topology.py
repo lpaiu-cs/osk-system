@@ -3,6 +3,7 @@
 참조 위상의 검사(`topology_check`), 노드 하나와 전체의 참조 보고(`reference_review`·`reference_report`),
 중심성(`centrality`). 색인(`graph.Index`)으로 참조를 풀고, 근거 줄과 인용 기록과 재검토 기록을 함께 읽는다."""
 from __future__ import annotations
+from collections import Counter
 import re
 from .core import ID_RE
 from . import contract, evidence, graph, placement, provenance, raw, rechecks
@@ -197,16 +198,26 @@ def reference_review(vault: Vault, node: contract.Node, idx: graph.Index,
             if kind == "dangling":
                 item["candidates"] = difflib.get_close_matches(target, idx.names, n=3, cutoff=0.65)
             out.append(item)
+    out.extend(_evidence_review(vault, node, idx, previous, records))
+    return out
+
+
+def _evidence_review(vault: Vault, node: contract.Node, idx: graph.Index,
+                     previous: contract.Node | None, records) -> list[dict]:
+    """검증기는 저장된 줄마다 센다. 같은 좌표를 다시 쓴 줄도 이전 개수를 넘으면 신규다."""
     coords = evidence.coordinates(node.body)
-    if coords:
-        before = set(evidence.coordinates(previous.body)) if previous else set()
-        records = records or raw.Records(vault)
-        for coord in coords:
-            problem = evidence.check(vault, coord, idx, records)
-            if problem and not problem.startswith(evidence.NODE_LINE):
-                out.append({"id": node.id, "relation": "근거", "ref": coord,
-                            "resolution": "unresolved", "issue": "evidence_unresolved",
-                            "problem": problem, "new": coord not in before})
+    if not coords:
+        return []
+    before = Counter(evidence.coordinates(previous.body)) if previous else Counter()
+    records = records or raw.Records(vault)
+    out = []
+    for coord in coords:
+        problem = evidence.check(vault, coord, idx, records)
+        if problem and not problem.startswith(evidence.NODE_LINE):
+            out.append({"id": node.id, "relation": "근거", "ref": coord,
+                        "resolution": "unresolved", "issue": "evidence_unresolved",
+                        "problem": problem, "new": before[coord] <= 0})
+            before[coord] -= 1
     return out
 
 

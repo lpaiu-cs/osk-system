@@ -132,8 +132,9 @@ def session_notice(vault: Vault, screen: bool = True) -> tuple[str, str, dict | 
     parts, when = _said(state)
     total = sum(state["failures"].values())
     news = state.get("told") != state["failures"]
-    user = (f"osk-system 점검: 기억 저장소의 검증이 실패했다 — {parts}. 기억은 그대로 쓸 수 있다. 고치려면 "
-            "에이전트에게 \"osk 정리해 줘\"라고 요청한다.") if news else ""
+    user = (f"osk-system 점검: 지난 저장소 점검({when} KST)에서 검증 실패 — {parts}. "
+            "현재 작업은 계속할 수 있다. 최신 상태는 `doctor --vault`로 확인한다. "
+            "고치려면 에이전트에게 \"osk 정리해 줘\"라고 요청한다.") if news else ""
     told = ("" if not news else " 사용자 화면에 같은 알림을 띄웠다." if screen
             else f" 이 호스트에는 사용자 화면 알림이 없다 — 사용자에게 한 줄로 전한다: {user} 전했으면 "
                  f"`{core.cli_command(vault, 'doctor', '--told', token(state['failures']))}`로 기록한다 — "
