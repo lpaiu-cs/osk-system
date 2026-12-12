@@ -25,17 +25,18 @@ class UpdateReviewTests(unittest.TestCase):
 
     def test_one_approval_covers_the_final_release_and_its_major_entry(self):
         import json
+        from types import SimpleNamespace
         from unittest import mock
         sys.path.insert(0, str(ENGINE))
-        from osk import core, update, update_route, update_source, update_state
+        from osk import core, epoch, update, update_route, update_source, update_state, worker_preflight as wp
         from osk.vault import Vault
 
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             vault = Vault.open(root / "vault")
             # Keep the fixture small while letting the installed entry updater run in a real child process.
-            shutil.copytree(ENGINE / "osk", vault.root / "_governance/_engine/osk",
-                            ignore=shutil.ignore_patterns("__pycache__"))
+            engine = vault.root / "_governance/_engine"
+            shutil.copytree(ENGINE / "osk", engine / "osk", ignore=shutil.ignore_patterns("__pycache__"))
             tags = ("v6.2.8", "v7.0.0", "v7.2.3")
             for tag in tags:
                 tree = root / tag
@@ -57,7 +58,7 @@ class UpdateReviewTests(unittest.TestCase):
             with (mock.patch.object(update_source, "tag_exists", side_effect=lambda url, tag: tag in tags),
                   mock.patch.object(update_source, "latest_release_tag", return_value=tags[-1]),
                   mock.patch.object(update_source, "fetch_git", side_effect=lambda url, tag, dest: root / tag)):
-                (vault.root / "_governance/_engine/osk/update.py").write_bytes(
+                (engine / "osk/update.py").write_bytes(
                     (root / tags[0] / "_governance/_engine/osk/update.py").read_bytes())
                 (vault.root / update_state.ATTESTATION).write_bytes((root / tags[0] / "release.json").read_bytes())
                 with mock.patch.object(update_route, "_installed_step", side_effect=AssertionError("unapproved engine")):
@@ -65,10 +66,23 @@ class UpdateReviewTests(unittest.TestCase):
                 self.assertEqual((fresh["current"], fresh["via"], fresh["version"]), (None, [tags[1]], tags[2]))
                 self.assertTrue(update.run(vault, ref=tags[0], apply=True)["approval_required"])
                 self.assertTrue(update.run(vault, ref=tags[0], apply=True)["applied"])
+                # This evidence passes re-audit even at the entry release. Only the final engine may lift the block.
+                args = SimpleNamespace(source=None, to=None, bundle=None, apply=True, adopt=False)
+                output = ".osk/run/one"
+                log = vault.root / output / "stdout.txt"
+                log.parent.mkdir(parents=True)
+                log.write_bytes(b'{"type":"result"}\n')
+
+                def block():
+                    return wp.record_containment_breach(vault, "claude", tags[0], ["old"], "blocked",
+                                                        output, evidence=core.sha256_file(log))
+
+                entry = block()
                 with mock.patch.object(subprocess, "run", side_effect=AssertionError("unapproved process")):
-                    first = update.run(vault, apply=True)
+                    first = update._run_measured(vault, args)
                 self.assertEqual((first["current"], first["via"], first["version"]), (tags[0], [tags[1]], tags[2]))
                 self.assertTrue(first["approval_required"])
+                self.assertEqual(wp.containment_breach(vault, "claude"), entry)
                 self.assertIn("_governance/through-entry.md", first["add"])
                 self.assertNotIn("_governance/only-at-entry.md", first["add"] + first["remove"])
                 self.assertEqual(update_state.current_version(vault), tags[0])
@@ -84,10 +98,16 @@ class UpdateReviewTests(unittest.TestCase):
                 self.assertTrue(revised["approval_required"])
                 self.assertNotEqual(revised["review_id"], first["review_id"])
                 self.assertEqual(update_state.current_version(vault), tags[0])
-                with mock.patch.object(update_route, "_installed_step", wraps=update_route._installed_step) as worker:
-                    result = update.run(vault, bundle=str(final), apply=True)
+                args.bundle = str(final)
+                with (mock.patch.object(update_route, "_installed_step", wraps=update_route._installed_step) as worker,
+                      mock.patch.object(wp, "clear_containment_breach", wraps=wp.clear_containment_breach) as clear):
+                    result = update._run_measured(vault, args)
                     self.assertTrue(worker.called)
                     self.assertTrue(all(call.args[0].root == vault.root for call in worker.call_args_list))
+                    clear.assert_called_once_with(vault, "claude", entry["at"], clean_evidence=entry["evidence"],
+                                                  clean_output=output, installed_rev=epoch.measure_at(engine))
+                self.assertEqual(result["health"]["containment_cleared"], ["claude"])
+                self.assertIsNone(wp.containment_breach(vault, "claude"))
                 self.assertTrue(result["applied"])
                 self.assertEqual([s["version"] for s in result["steps"]], list(tags[1:]))
                 self.assertEqual(update_state.current_version(vault), tags[-1])
@@ -95,7 +115,9 @@ class UpdateReviewTests(unittest.TestCase):
                 # An interrupted final hop leaves a bootable, committed entry release.
                 self.assertTrue(update.run(vault, ref=tags[0], apply=True)["approval_required"])
                 self.assertTrue(update.run(vault, ref=tags[0], apply=True)["applied"])
-                self.assertTrue(update.run(vault, apply=True)["approval_required"])
+                args.bundle = None
+                entry = block()
+                self.assertTrue(update._run_measured(vault, args)["approval_required"])
                 installed_step = update_route._installed_step
 
                 def interrupt(v, tree, ticket):
@@ -105,8 +127,9 @@ class UpdateReviewTests(unittest.TestCase):
 
                 with mock.patch.object(update_route, "_installed_step", side_effect=interrupt):
                     with self.assertRaisesRegex(update_state.UpdateError, "v7.0.0.*injected interruption"):
-                        update.run(vault, apply=True)
+                        update._run_measured(vault, args)
                 self.assertEqual(update_state.current_version(vault), tags[1])
+                self.assertEqual(wp.containment_breach(vault, "claude"), entry)
                 self.assertIsNone(update.confirmed(vault))
                 self.assertTrue(update.run(vault, apply=True)["approval_required"])
                 self.assertTrue(update.run(vault, apply=True)["applied"])
