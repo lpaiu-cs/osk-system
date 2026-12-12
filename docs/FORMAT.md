@@ -454,14 +454,17 @@ of `provenance.jsonl` at approval time (after flushing any already-approved
 pending local distillations); a later `revert` uses it to decide which
 unapproved provenance events to append as `revoked` (Mechanism §8 10).
 
-When a revert cancels provenance, the `revert` row carries
-`provenance_revocations`, a map from each rejected `event_id` to its `node_id`.
-The local revert journal saves the same map before file restoration. If the
-process stops before the row is written, recovery requires a completed
-restoration or a match with the planned tree and the original approval head.
-Readers immediately treat those events as revoked without writing either
-ledger. The next approval or revert appends only missing cancellations under
-the mutation lock. Later events on the same node keep their own status.
+Before restoring files, a revert with affected provenance saves the rejected
+`event_id` and `node_id` pairs in one local recovery file per working tree.
+After verifying the restored tree, it appends the `revoked` events, writes
+the `revert` row last, then removes the file. Both ledgers sync as usual.
+
+If interrupted, readers treat the planned events as revoked once restoration
+is confirmed. A missing confirmation requires a match with the planned tree
+and original approval head. The next node edit, approval, revert or sync
+appends only missing cancellations under the mutation lock. The sync daemon
+finishes recovery before committing the restored files. Recovery never
+writes an approval record on behalf of the user.
 
 - **State** (Mechanism §3 5): the single causal maximum for a `region` decides
   it. After `protect` or `approve` the approved snapshot is `accepted`; after

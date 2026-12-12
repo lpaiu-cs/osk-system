@@ -14,14 +14,13 @@
 """
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import json
 import os
 from pathlib import Path
 
 from . import approvals, region_tree
-from .core import effective_parents, heads, ledger_append, ledger_read, local_lock_path
+from .core import effective_parents, heads, ledger_append, ledger_read, mutation_lock_path
 from .errors import WriteError
 from .vault import Vault
 
@@ -114,10 +113,10 @@ def _row_signature(row: dict) -> tuple | None:
     return ("distilled", nid, norm, heads, acc)
 
 
-def revert_journal_path(vault: Vault, reg: str) -> Path:
-    root = os.path.normcase(os.path.realpath(vault.root))
-    key = hashlib.sha256(f"{root}\0{reg}".encode()).hexdigest()[:16]
-    return local_lock_path(f"osk-revert-{key}.json", vault.root)
+def revert_plan_path(vault: Vault) -> Path:
+    """변경 잠금 안에서는 한 번에 한 반려만 진행된다. git 공용 디렉터리에서도 작업본별로 구분한다."""
+    key = hashlib.sha256(os.path.normcase(str(vault.root)).encode()).hexdigest()[:16]
+    return mutation_lock_path(vault).with_name(f"osk-revoke-{key}.json")
 
 
 def _revocation(event_id: str, node_id: str, reason: str = "revert") -> dict:
@@ -125,76 +124,61 @@ def _revocation(event_id: str, node_id: str, reason: str = "revert") -> dict:
             "node_id": node_id, "revokes": event_id, "reason": reason}
 
 
-def _restored_plans(vault: Vault, recs: list[dict]):
-    """복원 완료 직후 반려 행을 쓰기 전에 끊겨도 복구한다. 준비만 한 계획은 제외한다."""
-    for reg in {r["region"] for r in recs if isinstance(r.get("region"), str)}:
-        path = revert_journal_path(vault, reg)
-        try:
-            plan = json.loads(path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            continue
-        if plan.get("version") != 1 or plan.get("region") != reg or not plan.get("provenance_revocations"):
-            continue
-        if not plan.get("restored"):
-            head = approvals.region_record(vault, reg, recs)
-            if not head or head.get("rid") != plan["prior"]:
-                continue
-            if region_tree.working_tree_hash(vault, reg) != plan["target_tree"]:
-                continue
-        yield path, plan
+def _restored_targets(vault: Vault, path: Path) -> dict[str, str]:
+    """복원 확인 표시를 쓰기 직전에 멈췄다면 당시 승인 기록과 복원할 tree를 대조한다."""
+    try:
+        plan = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:  # 조회와 복구 완료가 경합했다.
+        return {}
+    if not plan["restored"]:
+        reg = plan["region"]
+        head = approvals.region_record(vault, reg)
+        if not head or head["rid"] != plan["prior"]:
+            return {}
+        tree = region_tree.working_tree_hash(vault, reg)
+        if tree is None:
+            raise ValueError(f"반려 복원 상태를 확인할 수 없다: {reg}")
+        if tree != plan["target_tree"]:
+            return {}
+    return plan["targets"]
 
 
-def _pending_revocations(vault: Vault, rows: list[dict]) -> tuple[dict[str, str], list[Path]]:
-    """기기 간에는 반려 행, 기록 전에는 로컬 계획에 확정한 ID만 재생한다."""
-    if not rows:
-        return {}, []
-    recs = approvals.records(vault)
-    targets, done = {}, []
-    for rec in recs:
-        if rec.get("kind") == "revert":
-            ids = rec.get("provenance_revocations", {})
-            if not isinstance(ids, dict):
-                raise ValueError("반려 기록의 provenance_revocations 형식 위반")
-            targets.update(ids)
-    for path, plan in _restored_plans(vault, recs):
-        targets.update(plan["provenance_revocations"])
-        if "renames" not in plan:  # 이동 저널은 역참조·영수증 복원까지 마친 호출자가 지운다.
-            done.append(path)
-    if not targets:
-        return {}, done
-    # 이미 끝난 반려 때문에 모든 출처와 본문 인용을 다시 해석하지 않는다.
-    relevant = [r for r in rows if r.get("kind") == "revoked" or
-                (isinstance(r.get("event_id"), str) and r["event_id"] in targets)]
-    events, _, revoked = _scan_events(relevant)
-    return {eid: ev["node_id"] for eid, ev in events.items()
-            if eid not in revoked and ev["node_id"] == targets[eid]}, done
+def _missing_revocations(rows: list[dict], targets: dict[str, str]):
+    events, _, revoked = _scan_events(rows)
+    for eid, nid in targets.items():
+        if eid in revoked:
+            continue
+        if events.get(eid, {}).get("node_id") != nid:
+            raise ValueError(f"반려할 출처를 확인할 수 없다: {eid}")
+        yield eid, nid
 
 
 def read_rows(vault: Vault) -> list[dict]:
-    """조회는 쓰지 않는다. 미완료 취소도 즉시 반영하고 실제 원장 기록은 변경 잠금 안에서 마친다."""
+    """조회는 대장을 쓰지 않는다. 미완료 반려가 있을 때만 취소될 출처를 겹쳐 읽는다."""
+    path = revert_plan_path(vault)
+    targets = _restored_targets(vault, path) if path.exists() else None
     rows = ledger_read(vault.provenance)
-    pending, _ = _pending_revocations(vault, rows)
-    rows.extend(_revocation(eid, nid) for eid, nid in pending.items())
+    if targets:
+        rows.extend(_revocation(eid, nid) for eid, nid in _missing_revocations(rows, targets))
     return rows
 
 
-def finish_reverts(vault: Vault) -> list[dict]:
-    """호출자가 변경 잠금을 쥔다. 취소 기록 실패는 뒤따르는 승인·반려를 중단시킨다."""
-    rows = ledger_read(vault.provenance)
-    pending, done = _pending_revocations(vault, rows)
-    for eid, nid in pending.items():
+def apply_revocations(vault: Vault, targets: dict[str, str]) -> None:
+    """변경 잠금 안에서 반려 당시 확정한 출처 중 아직 취소되지 않은 것만 기록한다."""
+    for eid, nid in _missing_revocations(ledger_read(vault.provenance), targets):
         if not record_revoked(vault, eid, nid):
             raise ValueError(f"반려한 출처를 취소하지 못했다: {eid}")
-    for path in done:
-        with contextlib.suppress(OSError):
-            path.unlink()
-    return ledger_read(vault.provenance) if pending else rows
 
 
-def finish_before_edit(vault: Vault, path: Path) -> None:
-    """복원 직후 완료 표시 전에 끊긴 반려는 다음 편집으로 tree가 달라지기 전에 확정한다."""
-    if any(revert_journal_path(vault, p.as_posix()).exists() for p in path.relative_to(vault.root).parents):
-        finish_reverts(vault)
+def finish_revert(vault: Vault) -> None:
+    """다음 변경 전에 중단된 취소를 마친다. 복원 전 중단된 계획은 효력이 없다."""
+    path = revert_plan_path(vault)
+    if not path.exists():
+        return
+    targets = _restored_targets(vault, path)
+    if targets:
+        apply_revocations(vault, targets)
+    path.unlink(missing_ok=True)
 
 
 def schema_errors(rows: list[dict]) -> list[str]:
@@ -460,7 +444,8 @@ def record_revoked(vault: Vault, event_id: str, node_id: str, reason: str = "rev
 
 def boundary(vault: Vault) -> list[str]:
     """변경 잠금 안에서 미완료 취소를 마친 뒤 protect·approve의 provenance_seen을 정한다."""
-    return heads(finish_reverts(vault))
+    finish_revert(vault)
+    return heads(ledger_read(vault.provenance))
 
 
 def accepted_event_ids(rows: list[dict], seen_heads: set[str]) -> set[str]:

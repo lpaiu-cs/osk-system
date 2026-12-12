@@ -2171,7 +2171,7 @@ def _child():
                 def work():
                     return region_tree.working_tree_hash(VAULT, reg)
 
-                for phase in ("before_marker", "before_record", "after_record", "partial"):
+                for phase in ("before_record", "before_marker", "before_cancel", "partial", "after_record"):
                     sid = "revert-" + phase
                     transcript = self._make_claude_transcript(sid, 1)
                     st = conversation_capture.capture(VAULT, "claude", sid, str(transcript), "test/revert")
@@ -2198,21 +2198,29 @@ def _child():
                         D.record_covered(VAULT, {"key": sid + "-covered", "sources": [src],
                                                 "covered_by": "This unapproved decision"}, name=nid)
                         second = D.status(VAULT, sid + "-covered")["provenance_event_id"]
-                    original = provenance.record_revoked
+                    hook = {"before_marker": (acts, "_record_revert"),
+                            "before_record": (acts, "ledger_append"),
+                            "after_record": (acts, "ledger_append")}.get(phase, (provenance, "record_revoked"))
+                    original = getattr(*hook)
+
                     def interrupt(*args, **kwargs):
-                        if phase == "partial":
+                        if phase in ("partial", "after_record"):
                             original(*args, **kwargs)
                         raise Crash()
-                    hook = {"before_marker": (acts, "_record_revert"),
-                            "before_record": (acts, "ledger_append")}.get(phase, (provenance, "record_revoked"))
+
                     with mock.patch.object(*hook, side_effect=interrupt), self.assertRaises(Crash):
                         acts.revert(VAULT, reg, base, work())
                     self.assertEqual(work(), base)
                     head = approvals.region_record(VAULT, reg)
-                    self.assertEqual(head["kind"], "protect" if phase.startswith("before") else "revert")
-                    journal = acts._revert_journal_path(VAULT, reg)
+                    self.assertEqual(head["kind"], "revert" if phase == "after_record" else "protect")
+                    rejected_ids = {eid, second} if phase == "partial" else {eid}
+                    disk = core.ledger_read(VAULT.provenance)
+                    self.assertEqual(sum(r.get("revokes") in rejected_ids for r in disk),
+                                     int(phase in ("before_record", "after_record", "partial")))
+                    journal = provenance.revert_plan_path(VAULT)
+                    self.assertTrue(journal.exists())
                     if phase == "after_record":
-                        journal.unlink()  # 다른 기기에는 동기화된 반려 행만 있다.
+                        journal.unlink()  # 다른 기기에는 동기화된 두 대장만 있다.
                     reopened = Vault.open()
                     disk_before = reopened.provenance.read_bytes()
                     self.assertIn("revoked", D.structure(reopened, receipt) or "", phase)
@@ -2221,24 +2229,52 @@ def _child():
                     rs = conversation_review.review_status(reopened, "claude", sid, st["through"])
                     self.assertTrue(rs.get("structure"), rs)
                     self.assertEqual(reopened.provenance.read_bytes(), disk_before)
+                    if phase == "partial":
+                        import sync_daemon
+                        with mock.patch.object(sync_daemon, "_once_locked", return_value=("ok", None)) as sync:
+                            with mock.patch.object(provenance, "record_revoked", side_effect=OSError("disk full")):
+                                with self.assertRaises(OSError):
+                                    sync_daemon._apply(reopened.root)
+                            sync.assert_not_called()
+                            self.assertEqual(sync_daemon._apply(reopened.root), ("ok", None))
+                        disk = core.ledger_read(reopened.provenance)
+                        self.assertEqual(sum(r.get("revokes") in rejected_ids for r in disk), 2)
+                        self.assertFalse(journal.exists())
+                    if phase == "before_cancel":
+                        # 외부 편집으로 새 차이가 생겨도, 취소가 실패하는 동안은 승인·재반려를 막는다.
+                        path.write_bytes(path.read_bytes().replace(b"Approved text.", b"Unrelated external edit."))
+                        self.assertNotEqual(work(), base)
+                        with mock.patch.object(provenance, "record_revoked", side_effect=OSError("disk full")):
+                            with self.assertRaises(OSError):
+                                acts.approve(reopened, reg, base, work())
+                            with self.assertRaises(OSError):
+                                acts.revert(reopened, reg, base, work())
+                        self.assertEqual(approvals.region_record(reopened, reg), head)
+                        self.assertTrue(journal.exists())
+                        acts.revert(reopened, reg, base, work())
+                        self.assertFalse(journal.exists())
                     followup = sid + "-later"
                     D.update_node(reopened, {"key": followup, "sources": [src], "hub": "W1"}, name=nid,
                                   body="A separate later edit.", expect_hash=core.sha256_file(path))
                     later = D.status(reopened, followup)["provenance_event_id"]
-                    if phase == "after_record":
-                        with mock.patch.object(provenance, "record_revoked", side_effect=OSError("disk full")), \
-                                self.assertRaises(OSError):
-                            acts.approve(reopened, reg, base, work())
-                        self.assertEqual(approvals.region_record(reopened, reg), head)
-                    accepted = acts.approve(reopened, reg, base, work())["accepted"]
                     self.assertFalse(journal.exists())
+                    accepted = acts.approve(reopened, reg, base, work())["accepted"]
                     write.update_node(reopened, nid, body="Another change.", expect_hash=core.sha256_file(path))
                     acts.revert(reopened, reg, accepted, work())
                     disk = core.ledger_read(reopened.provenance)
-                    for rejected in ([eid, second] if phase == "partial" else [eid]):
+                    for rejected in rejected_ids:
                         self.assertEqual(sum(r.get("revokes") == rejected for r in disk), 1)
                     self.assertEqual(provenance.event_index(disk)["by_eid"][later]["status"], "active")
                     acts.unprotect(reopened, reg)
+
+            def test_revert_idle_path_skips_approval_history(self):
+                from osk import approvals, provenance
+                with mock.patch.object(approvals, "records", side_effect=AssertionError("unexpected approval scan")):
+                    with mock.patch.object(provenance, "ledger_read", return_value=[{"event_id": "existing"}]) as read:
+                        self.assertEqual(provenance.read_rows(VAULT), [{"event_id": "existing"}])
+                        read.assert_called_once_with(VAULT.provenance)
+                    with mock.patch.object(provenance, "ledger_read", side_effect=AssertionError("unexpected read")):
+                        provenance.finish_revert(VAULT)
 
             def test_step2a_covered_conversation_review_discover_ack_and_reopen(self):
                 from osk import conversation_capture, conversation_cite, conversation_review
