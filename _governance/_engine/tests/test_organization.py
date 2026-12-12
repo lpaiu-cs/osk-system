@@ -374,6 +374,36 @@ class OrganizationTests(unittest.TestCase):
                              creationflags=0x08000000 if os.name=="nt" else 0)
             self.assertEqual(r.returncode,0,r.stdout+r.stderr)
 
+    def test_missing_round_does_not_hide_a_valid_observation_source(self):
+        self.case(r"""
+            from osk import provenance_query, raw
+            rec = raw.append_rounds(VAULT, "repo/obs", "claude-12345678" + "0" * 24, [("q", "a")],
+                                    cited={"harness": "claude", "conversation": "obs", "turn": "turn-1",
+                                           "turn_date": "2026-12-12", "user_by": "engine",
+                                           "user_sha256": core.sha256_bytes(b"q")})
+            first = raw.coordinate(VAULT, rec["path"], 1)
+            missing = raw.coordinate(VAULT, rec["path"], 3)
+            def line(coord):
+                return f"- 2026-12-12 · `{coord}` — same observation"
+
+            # A plain write leaves no distillation ledger or journal to supply the source.
+            saved = node("Observed", "Claim.\n\n# 관측\n\n" + line(first))
+            initial, = provenance_query.node_sources(VAULT, saved["id"])["sources"]
+            assert initial["status"] == "active" and initial["ref"] == rec["round_refs"][0], initial
+            assert initial["origin"] == ["observation"] and initial["coordinate"] == first, initial
+
+            both = line(first) + "\n" + line(missing)
+            edit = write.update_node(VAULT, "Observed", old_text=line(first), new_text=both)
+            assert edit["ok"], edit
+            body = contract.parse(VAULT.root / saved["path"]).body
+            sources = provenance_query.node_sources(VAULT, saved["id"])["sources"]
+            assert initial in sources, (body, sources)
+            assert len(sources) == 2 and any(s["ref"] == missing and s["status"] == "unresolved"
+                                             and s["origin"] == ["observation"] for s in sources), sources
+            assert both in body, body
+            assert [i["ref"] for i in edit["reference_review"]["items"]] == [missing], edit
+        """)
+
     def test_unresolved_observations_report_validation_impact_and_recover(self):
         self.case("""
             import tempfile
@@ -391,35 +421,36 @@ class OrganizationTests(unittest.TestCase):
             result = node("Example", body + chr(10).join(map(line, refs)))
             review = result["reference_review"]
             assert result["ok"] and review["status"] == "pending"
-            # Adjacent rounds with identical observations share one stored line.
+            # Neither round resolves. Each must retain its own coordinate and validation failure.
             assert review["validation"] == {"rule": "evidence-section", "active": True,
-                                             "new": 4, "existing": 0, "fail_count": 4}, review
+                                             "new": 5, "existing": 0, "fail_count": 5}, review
+            assert {r["ref"] for r in review["items"]} == set(refs), review
             assert "전체 검증" in review["instruction"] and "FAIL" in review["instruction"]
             assert all(r["problem"] and "hint" not in r for r in review["items"])
             assert all(s in review["instruction"] for s in ("별칭", "URL", "owner/repo@sha:path", "cite_round"))
             report = validate.run(VAULT, [])
-            assert report["verdict"] == "FAIL" and report["fail_counts"] == {"근거 절": 4}
-            assert doctor._repair_counts(VAULT) == {"mechanical": 0, "unsourced": 4}
+            assert report["verdict"] == "FAIL" and report["fail_counts"] == {"근거 절": 5}
+            assert doctor._repair_counts(VAULT) == {"mechanical": 0, "unsourced": 5}
             assert doctor.vault(VAULT, [])[1] == 1
             agent, user, _ = health_check.session_notice(VAULT)
             screen = harness.get("codex").hook_output("start", agent, user)["systemMessage"]
             assert "지난 저장소 점검" in screen and health_check.surface(VAULT)["measured"] in screen
-            assert "근거 절 4건" in screen and "KST" in screen, screen
+            assert "근거 절 5건" in screen and "KST" in screen, screen
             assert "계속" in screen and "doctor --vault" in screen
             assert not any(x in screen for x in ["Example", "example.csv", "deadbeef", "demo.txt", "sample"])
 
             # Reusing a coordinate in a different observation adds a failure even though the path is old.
             edit = write.update_node(VAULT, "Example", summary="Updated summary")
             existing = edit["reference_review"]["validation"]
-            assert edit["ok"] and existing["new"] == 0 and existing["existing"] == 4, edit
+            assert edit["ok"] and existing["new"] == 0 and existing["existing"] == 5, edit
             path = VAULT.root / result["path"]
             def replace(text):
                 return write.update_node(VAULT, "Example", body=text, expect_hash=core.sha256_file(path))
             more = replace(contract.parse(path).body.rstrip() + chr(10) + line(refs[0], "different observation"))
             impact = more["reference_review"]["validation"]
-            assert impact == dict(existing, new=1, fail_count=5), impact
+            assert impact == dict(existing, new=1, fail_count=6), impact
             assert sum(r["new"] for r in more["reference_review"]["items"]) == 1
-            assert validate.run(VAULT, [])["fail_counts"] == {"근거 절": 5}
+            assert validate.run(VAULT, [])["fail_counts"] == {"근거 절": 6}
             record = raw.append_rounds(VAULT, "repo/example", "claude-example" + "5" * 24, [("q", "a")])
             coord = raw.coordinate(VAULT, record["path"], 1)
             with tempfile.TemporaryDirectory(dir=VAULT.root.parent) as project:

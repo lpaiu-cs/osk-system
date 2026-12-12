@@ -386,7 +386,7 @@ def normalize_observations(vault: Vault, body: str, records: raw.Records | None 
     """쓰기 시점 결정론적 관측 절 정규화(#491 Step 5):
     1. 공식 2칸 라운드 좌표의 오름차순·중복 제거·인접 범위화(`#12,13,14 → #12–14`, `-` → `–`).
     2. 유효 비노드 2칸 줄의 완전 중복 제거(노드 좌표 위반 줄은 건드리지 않고 검증기에 넘긴다).
-    3. 같은 `(날짜, 기록, 내용)`의 2칸 라운드 줄 자동 병합(내용이 다른 줄은 병합 금지).
+    3. 같은 `(날짜, 기록, 내용)`의 2칸 라운드 줄 중 모든 라운드가 실재하는 줄끼리만 자동 병합.
     구형 3칸 줄과 손상·연속 줄, 관측 절을 건드리지 않은 편집은 그대로 보존한다."""
     span = rechecks.evidence_span(body)
     if span is None:
@@ -418,7 +418,11 @@ def normalize_observations(vault: Vault, body: str, records: raw.Records | None 
             continue
         record, nums = expanded
         records = records or raw.Records(vault)
-        _try_merge_round(out, round_slots, changes, day, record, _record_key(records, record), nums, coord, text, cr)
+        # 목록 중 한 라운드라도 없으면 출처 조회가 좌표 전체를 건너뛴다.
+        if check(vault, coord, records=records) is not None:
+            out.append(raw_line)
+            continue
+        _try_merge_round(out, round_slots, changes, day, record, records.file(record), nums, coord, text, cr)
     return (head + "\n".join(out), changes) if changes else (body, [])
 
 
