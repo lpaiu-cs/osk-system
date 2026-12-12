@@ -36,10 +36,11 @@
 
 ---
 
-> **상태: 개발자 공개 베타.** 관리자가 Windows 11에서 매일 쓰고 있다. CI는
-> Windows와 Linux에서 테스트 수트를 돌리고, macOS에서는 결과가 병합을 막지 않는
-> 작업으로 돌린다 — macOS에서의 일상 사용은 아직 검증하지 않았다. vault는 Git
-> 저장소다 — 갱신하기 전에 자신의 비공개 원격에 push해 두거나 따로 백업한다.
+> **상태: 개발자 공개 베타.** 관리자가 Windows 11에서 매일 쓰고 있다.
+> 릴리스 CI는 Windows, Linux, macOS에서 돈다. v6.2.8에서 macOS 결과는 참고용이었다.
+> Apple Silicon Mac 한 대에서 설치, MCP 연결, Codex 훅의 대화 포착, 로컬 동기화,
+> 진단과 v6.2.8 갱신을 확인했다. [macOS 검증 결과와 한계](docs/OPERATING.md#macos-verification)에
+> 시험한 환경과 범위를 적었다. 갱신하기 전에 자신의 비공개 Git 원격에 push하거나 따로 백업한다.
 > [알려진 한계](#알려진-한계)를 먼저 본다.
 
 **에이전트로 설치하기.** Claude Code·Codex·Kiro·Antigravity에 이 한 줄을 붙여 넣는다:

@@ -2,6 +2,36 @@
 
 This is the concise English operational reference for running, checking, and troubleshooting an `osk-system` vault. For step-by-step first-time setup see [GETTING-STARTED.md](GETTING-STARTED.md); for the full Korean operator manual see [SETUP.md](SETUP.md); for the 1-page governance summary see [GOVERNANCE-SUMMARY.md](GOVERNANCE-SUMMARY.md).
 
+## macOS verification
+
+On December 12, 2026, we checked one Apple silicon Mac running macOS 26.5
+with case-insensitive APFS and Python 3.12.4. The existing v6.2.7 installation
+provided the daily-use observations. Installation, file changes and upgrades
+ran in disposable vaults.
+
+| Check | What we observed |
+|---|---|
+| Existing installation | Codex and Claude Code had run all three hooks. A session start was followed by an MCP `overview` call for the same project. The sync LaunchAgent was running and its latest cycle succeeded. |
+| Connection diagnostics | `doctor` reported zero failures and seven warnings on the existing installation. Three concerned unobserved Kiro hooks, two concerned newer host versions, one concerned Claude background review login and one concerned a pending date migration. |
+| Fresh v6.2.8 installation | Setup registered Codex in a temporary home. A second plan found no changes. A client connected over stdio, listed 13 tools and called `overview` and `search`. |
+| Capture and diagnostics | We invoked the installed SessionStart, UserPromptSubmit and Stop commands with a synthetic Codex conversation. The background worker captured one completed turn without error. All 22 vault checks passed. The fresh profile still required user trust for the hooks in Codex. |
+| APFS and local sync | The daemon committed creation, atomic replacement and deletion of a Korean filename. NFC and NFD spellings resolved to the same file. A second daemon could not acquire the lock. A separate FSEvents observer saw renames and removal. The daemon itself polls Git. |
+| Upgrade from v6.2.7 to v6.2.8 | The upgrade suite passed 35/35 checks with `00_Scope` and 37/37 with `= Scope`. A repeat update applied zero files in both layouts. |
+
+These checks cover one Mac. They do not establish long-term reliability on other
+Macs, Intel or case-sensitive volumes. The isolated sync test had no remote.
+Kiro had registrations but no observed hook runs. On a new Codex install, trust
+the hooks in `/hooks`, open a session and run `doctor` to check delivery.
+
+To repeat the upgrade checks, use a development checkout of `v6.2.8` with
+both release tags and dependencies installed. The suite creates temporary
+repositories and uses synthetic records.
+
+```sh
+OSK_MATRIX_CELLS='v6.2.7/00_,v6.2.7/=' OSK_MATRIX_CANDIDATE=v6.2.8 \
+  .venv/bin/python _governance/_engine/tests/test_upgrade_matrix.py
+```
+
 ## 1. Vault layout at a glance
 
 ```text

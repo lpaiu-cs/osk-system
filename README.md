@@ -38,10 +38,12 @@
 ---
 
 > **Status: developer public beta.** The maintainer uses it daily on Windows 11.
-> CI runs the test suite on Windows and Linux, and on macOS as a non-blocking
-> job; daily use on macOS is not yet verified. Your vault is a Git repository:
-> keep it pushed to your own private remote, or otherwise backed up, before every
-> update. See the [known limitations](#known-limitations).
+> Release CI covers Windows, Linux and macOS. The macOS job was non-blocking in v6.2.8.
+> On one Apple silicon Mac, we checked setup, MCP, Codex hook capture, local
+> sync, diagnostics and an upgrade to v6.2.8. See the [macOS results and
+> limits](docs/OPERATING.md#macos-verification) for the versions and tests.
+> Back up your vault before every update, for example by pushing it to your
+> own private Git remote. See the [known limitations](#known-limitations).
 
 **Set it up with your agent.** Paste this line into Claude Code, Codex, Kiro or Antigravity:
 
