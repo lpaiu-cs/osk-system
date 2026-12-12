@@ -37,9 +37,10 @@ from pathlib import Path
 
 from .core import ledger_append, ledger_damage, ledger_read, sha256_file, sha256_bytes, posix_rel, local_lock_path
 from .core import fsync_dir as _fsync_dir, mkdirs_durable as _mkdirs_durable
-from . import (approvals, daemon_control, update_check, update_health, update_plan, update_source, update_state,
+from . import (approvals, daemon_control, epoch, update_check, update_health, update_plan, update_source, update_state,
                update_txn, approval_acts, region_tree, worker_preflight)
 from .errors import LedgerDamage
+from .harness.base import engine_dir
 from .vault import Vault
 
 
@@ -86,6 +87,8 @@ def run(vault: Vault, source: str | None = None, ref: str | None = None,
                                         # 복구는 유효하다**. 손상 자체는 아래
                                         # 정상 경로의 엄격 판독이 보고한다.
         rep = _run_locked(vault, source, ref, bundle, True, adopt, reviewed)
+        if rep.get("applied"):
+            rep["engine_rev"] = epoch.measure_at(engine_dir(vault))
         if recovered:
             rep["recovered"] = recovered
     if daemon:
@@ -454,18 +457,19 @@ def _run_locked(vault: Vault, source: str | None, ref: str | None, bundle: str |
         return out
 
 
-def _clear_rechecked(vault: Vault, after: dict) -> list[str]:
+def _clear_rechecked(vault: Vault, after: dict, applied_rev: str | None) -> list[str]:
     """적용을 마친 뒤 새 엔진이 확인한 차단만 해제한다. 옛 판으로 도구 감사를 되풀이하지 않고
-    기기 잠금 안에서 차단 시각·실행 경로·원본 바이트가 재판정과 같은지 확인한다."""
+    기기 잠금 안에서 엔진 판·차단 시각·실행 경로·원본 바이트가 재판정과 같은지 확인한다."""
     cleared = []
-    if "error" in after:
+    if ("error" in after or not applied_rev or applied_rev == epoch.UNKNOWN
+            or after.get("containment_epoch") != applied_rev):
         return cleared
     for row in after.get("containment", []):
         if row["basis"] != "clean":
             continue
         try:
             if worker_preflight.clear_containment_breach(vault, row["harness"], row["at"],
-                    clean_evidence=row["evidence"], clean_output=row["output"]):
+                    clean_evidence=row["evidence"], clean_output=row["output"], installed_rev=applied_rev):
                 cleared.append(row["harness"])
         except (OSError, ValueError):  # 해제하지 못한 호스트는 점검 보고에 남겨 다시 확인하게 한다.
             continue
@@ -487,7 +491,8 @@ def _run_measured(vault: Vault, a) -> dict:
         after = update_health.measure(vault)
         if "error" not in before and update_health.stamp(vault) != notes:
             before = {"error": update_health.MOVED}
-        rep["health"] = update_health.compare(before, after, cleared=_clear_rechecked(vault, after))
+        cleared = _clear_rechecked(vault, after, rep.get("engine_rev"))
+        rep["health"] = update_health.compare(before, after, cleared=cleared)
     return rep
 
 

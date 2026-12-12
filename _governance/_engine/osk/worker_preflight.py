@@ -15,7 +15,7 @@ import subprocess
 import sys
 import threading
 import time
-from . import containment, core, conversation_state, native_cli
+from . import containment, core, conversation_state, epoch, native_cli
 from .containment import containment_breach, containment_path
 from . import harness as adapters
 from .harness import base
@@ -481,14 +481,19 @@ def containment_status(vault: Vault) -> list[dict]:
     return out
 
 
-def _unchanged(vault: Vault, harness: str, entry: dict, digest: str | None, output: str | None) -> bool:
+def _unchanged(vault: Vault, harness: str, entry: dict, digest: str | None,
+               output: str | None, installed_rev: str | None) -> bool:
+    # doctor --repair는 현재 프로세스, 갱신은 대상 저장소에서 새로 띄운 프로세스가 재판정했다.
+    root, rev = ((epoch.ENGINE_ROOT, epoch.loaded()) if installed_rev is None
+                 else (base.engine_dir(vault), installed_rev))
     return bool(harness in ('claude', 'antigravity') and entry.get('reason') and output and digest
                 and entry.get('output') == output and entry.get('evidence') == digest
-                and _evidence(vault, output) == digest)
+                and _evidence(vault, output) == digest and rev != epoch.UNKNOWN and epoch.measure_at(root) == rev)
 
 
 def clear_containment_breach(vault: Vault, harness: str, at: float, *, expected: dict | None = None,
-                             clean_evidence: str | None = None, clean_output: str | None = None) -> bool:
+                             clean_evidence: str | None = None, clean_output: str | None = None,
+                             installed_rev: str | None = None) -> bool:
     """Remove `harness`'s breach if it is still the one recorded at `at` — a breach recorded since stays."""
     path = containment_path(vault)
     with core.device_lock(vault):
@@ -502,7 +507,7 @@ def clear_containment_breach(vault: Vault, harness: str, at: float, *, expected:
         if expected is not None and entry != expected:
             return False
         if clean_evidence is not None or clean_output is not None:
-            if not _unchanged(vault, harness, entry, clean_evidence, clean_output):
+            if not _unchanged(vault, harness, entry, clean_evidence, clean_output, installed_rev):
                 return False
         del data[harness]
         if data:

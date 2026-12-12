@@ -28,7 +28,7 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
-from . import (approvals, contract, core, evictions, evidence_migration as em, evidence_orders as eo, evidence_repair as er,
+from . import (approvals, contract, core, epoch, evictions, evidence_migration as em, evidence_orders as eo, evidence_repair as er,
                growth_daily, growth_ledger, health_check, notices, native_cli, node_checks, placement, raw,
                rechecks, response_growth, scope_memory, search_vectors, validate, conversation_capture,
                worker_preflight)
@@ -976,7 +976,7 @@ def health(vault: Vault, read_tools, migrations: bool = True) -> dict:
     return {"verdict": rep["verdict"], "failures": failures,
             "migrations": {name: n for name, n in due if isinstance(n, int) and n},
             "migrations_unread": {name: n for name, n in due if isinstance(n, str)},
-            **({"containment": blocked} if blocked else {}),
+            **({"containment": blocked, "containment_epoch": epoch.loaded()} if blocked else {}),
             **({"repairs": _repair_counts(vault)} if migrations else {})}
 
 

@@ -180,7 +180,7 @@ finally:
 import contextlib, io, json, time
 from types import SimpleNamespace
 from unittest import mock
-from osk import cli, core, doctor, update, update_health, validate
+from osk import cli, core, doctor, epoch, update, update_health, validate
 from osk.vault import Vault
 VAULT = Vault.open()
 VAULT.root.mkdir(parents=True, exist_ok=True)
@@ -459,6 +459,7 @@ code, rep = command()
 assert code == 2 and rep['approval_required'] and 'health' not in rep, rep
 code, rep = command()
 assert not code and rep['applied'], rep
+assert rep['engine_rev'] == epoch.measure_at(VAULT.root / '_governance/_engine') != epoch.UNKNOWN
 h = rep['health']
 assert '설치된 엔진이 없다' in h['before']['error'] and h['unsplit'] == {'가': 2}, h
 assert h['after'] == {'verdict': 'FAIL', 'failures': 2} and 'introduced' not in h, h
@@ -486,7 +487,7 @@ assert h['resolved'] == 1 and h['migrations'] == {'이행': 2}, h
 import json
 from types import SimpleNamespace
 from unittest import mock
-from osk import cli, core, doctor, update, update_health, worker_preflight as wp
+from osk import cli, core, doctor, epoch, update, update_health, worker_preflight as wp
 from osk.vault import Vault
 vault = Vault.open()
 output = '.osk/run/one'
@@ -499,19 +500,26 @@ status = wp.containment_path(vault)
 recorded = status.read_bytes()
 row = {'harness': 'claude', 'basis': 'clean', 'output': output, 'at': entry['at'], 'evidence': entry['evidence']}
 assert 'containment' not in doctor.health(vault, cli.published_tools, migrations=False)
-actual, = doctor.health(vault, cli.published_tools)['containment']
+health = doctor.health(vault, cli.published_tools)
+actual, = health['containment']
 assert row.items() <= actual.items(), actual
 assert status.read_bytes() == recorded
 
 # Health from an installed engine crosses a process boundary. Even a seemingly clean verdict
 # from a failing process, or one without an unambiguous identity, must never authorize a write.
-(vault.root / '_governance/_engine/osk').mkdir(parents=True)
+engine = vault.root / '_governance/_engine'
+(engine / 'osk').mkdir(parents=True)
+rules = engine / 'osk/rules.py'
+rules.write_text('version = 1')
+with mock.patch.object(epoch, 'ENGINE_ROOT', engine):
+    installed = epoch.on_disk()
+assert installed != epoch.loaded()  # the updater can run from a separate checkout
 old = {'verdict': 'PASS', 'failures': {}, 'migrations': {}}
 def measure(payload, code=0):
     proc = SimpleNamespace(returncode=code, stdout=json.dumps(payload).encode())
     with mock.patch.object(update_health.subprocess, 'run', return_value=proc):
         return update_health.measure(vault)
-clean = {**old, 'containment': [row]}
+clean = {**old, 'containment': [row], 'containment_epoch': installed}
 assert measure(old) == old and measure(clean) == clean
 assert 'error' in measure(clean, 1)
 for bad in (None, {}, [None], [row, row], [{**row, 'at': True}], [{**row, 'at': None}],
@@ -523,9 +531,9 @@ assert seen['containment'] == [row] and 'containment_cleared' not in seen and 'd
 assert 'containment' not in update_health.compare(clean, old)  # no carry-over from the old engine
 
 args = SimpleNamespace(source=None, to=None, bundle=None, apply=True, adopt=False)
-def applied(before, after, accepted=True):
+def applied(before, after, accepted=True, revision=installed):
     with mock.patch.object(update, 'confirmed', return_value='rid'), \
-            mock.patch.object(update, 'run', return_value={'applied': accepted}), \
+            mock.patch.object(update, 'run', return_value={'applied': accepted, 'engine_rev': revision}), \
             mock.patch.object(update_health, 'measure', side_effect=[before, after]):
         return update._run_measured(vault, args)
 assert 'health' not in applied(clean, clean, accepted=False)
@@ -537,6 +545,26 @@ for basis in ('legacy', 'changed', 'missing', 'breach'):
     h = applied({'error': 'old engine'}, measure(after))['health']
     assert h['unsplit'] == {'test': 1} and h['instruction'].startswith(update_health.UNSPLIT), h
     assert h['containment'] == [block] and h['containment_cleared'] == [] and basis in h['instruction'], h
+assert status.read_bytes() == recorded
+
+# Swap the engine after the child reports clean but before the device lock is granted.
+from contextlib import contextmanager
+lock = core.device_lock
+@contextmanager
+def sync_between_checks(v):
+    with lock(v):
+        rules.write_text('version = 2')
+        yield
+with mock.patch.object(core, 'device_lock', sync_between_checks):
+    assert applied(old, clean)['health']['containment_cleared'] == []
+assert status.read_bytes() == recorded
+rules.unlink()
+assert applied(old, clean)['health']['containment_cleared'] == []
+rules.write_text('version = 1')
+assert health['containment_epoch'] == epoch.loaded()
+assert applied(old, clean, revision='b' * 12)['health']['containment_cleared'] == []
+for reported in ({}, {'containment_epoch': epoch.UNKNOWN}, {'containment_epoch': 'a' * 12}):
+    assert applied(old, {**old, **reported, 'containment': [row]})['health']['containment_cleared'] == []
 assert status.read_bytes() == recorded
 
 # Same time and identical bytes at a different path are insufficient. So are different bytes
