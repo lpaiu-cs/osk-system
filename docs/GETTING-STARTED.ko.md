@@ -4,7 +4,7 @@
 
 Claude Code나 Codex는 쓰고 있지만 osk-system은 처음 설정하는 사람을 위한 따라하기
 안내서다. 빈 폴더에서 출발해 검증까지 마친 설정으로 끝난다. 마지막에는 에이전트가
-첫 기억을 쓰고, 그것을 다시 찾아 읽어 낸다. v6.2.8 릴리스 기준이다.
+첫 기억을 쓰고, 그것을 다시 찾아 읽어 낸다. v6.3.0 릴리스 기준이다.
 
 먼저 예제 보관함에서 [환불 기한을 바꾸고 어떤 고객 답변을 다시 봐야 하는지](#결정-변경-따라하기) 확인해 볼 수 있다.
 
@@ -139,7 +139,7 @@ scope 기억으로 남기고, 그 노드에 필요한 턴만 인용한다.
 **예제 보관함 준비.** Git, Python 3.11 이상, 로그인한 Claude Code CLI가 필요하다. 평소 쓰는 프로젝트 바깥 폴더에서 실행한다.
 
 ```sh
-git clone --depth 1 --branch v6.2.8 https://github.com/lpaiu-cs/osk-system.git osk-demo
+git clone --depth 1 --branch v6.3.0 https://github.com/lpaiu-cs/osk-system.git osk-demo
 cd osk-demo
 ```
 
@@ -205,7 +205,7 @@ claude --setting-sources project --strict-mcp-config --mcp-config demo-mcp.json
 `main` 브랜치를 clone하지 않고, 정식 릴리스의 **인스턴스 배포 아카이브**로 시작한다.
 정본의 개발 커밋 이력과 정본 전용 `.github/`(CI·릴리스 워크플로)가 개인 vault로
 따라가지 않으며, 갱신기가 비교하는 정확한 릴리스 파일과 `release.json`만 깔끔하게
-담긴다. `v6.2.8`은 적힌 그대로 쓰면 된다.
+담긴다. `v6.3.0`은 적힌 그대로 쓰면 된다.
 [릴리스 페이지](https://github.com/lpaiu-cs/osk-system/releases)의 최신 태그를 써도
 되지만, 그때는 2단계에서도 같은 태그를 쓴다.
 
@@ -215,23 +215,23 @@ macOS/Linux:
 
 ```bash
 mkdir my-osk-vault
-curl -fsSL https://github.com/lpaiu-cs/osk-system/releases/download/v6.2.8/osk-system-v6.2.8.tar.gz | tar -xz -C my-osk-vault
+curl -fsSL https://github.com/lpaiu-cs/osk-system/releases/download/v6.3.0/osk-system-v6.3.0.tar.gz | tar -xz -C my-osk-vault
 cd my-osk-vault
 git init -b main
 git add -A
-git commit -m "chore: initialize osk-system v6.2.8"
+git commit -m "chore: initialize osk-system v6.3.0"
 ```
 
 Windows (PowerShell):
 
 ```powershell
-Invoke-WebRequest https://github.com/lpaiu-cs/osk-system/releases/download/v6.2.8/osk-system-v6.2.8.zip -OutFile osk.zip
+Invoke-WebRequest https://github.com/lpaiu-cs/osk-system/releases/download/v6.3.0/osk-system-v6.3.0.zip -OutFile osk.zip
 Expand-Archive osk.zip -DestinationPath my-osk-vault
 Remove-Item osk.zip
 cd my-osk-vault
 git init -b main
 git add -A
-git commit -m "chore: initialize osk-system v6.2.8"
+git commit -m "chore: initialize osk-system v6.3.0"
 ```
 
 개인 원격 저장소가 있다면 연결하고 push한다. 아직 개인 원격이 없다면 이 두 줄은 건너뛴다.
@@ -293,13 +293,13 @@ $env:PYTHONPATH = "_governance\_engine"
 macOS/Linux:
 
 ```bash
-.venv/bin/python -m osk.update --to v6.2.8 --apply
+.venv/bin/python -m osk.update --to v6.3.0 --apply
 ```
 
 Windows (PowerShell):
 
 ```powershell
-.venv\Scripts\python.exe -m osk.update --to v6.2.8 --apply
+.venv\Scripts\python.exe -m osk.update --to v6.3.0 --apply
 ```
 
 첫 실행은 어떤 파일도 바꾸지 않는다. 계획을 출력한 뒤 종료코드 2와
@@ -340,7 +340,7 @@ git push
 ```
 
 **확인:** `.venv/bin/python -m osk.update`의 `current`가 선택한 버전을 가리킨다
-(위 예제에서는 `v6.2.8`).
+(위 예제에서는 `v6.3.0`).
 Windows에서는 `.venv\Scripts\python.exe -m osk.update`를 쓴다. `git status`는
 깨끗하다. `osk.cli status`가 `"protected_regions": {"_governance": "clean"}`을
 보여 준다.
@@ -495,10 +495,8 @@ codex mcp add osk-system -- <vault>/.venv/Scripts/python.exe <vault>/_governance
 Codex는 새로 추가되거나 바뀐 훅 정의를 사용자가 신뢰하기 전까지 건너뛴다. Codex를
 시작해 `/hooks`를 열고, osk 항목을 하나씩 확인해 신뢰한 뒤 새 세션을 시작한다.
 
-**확인:** 3b의 손 실행 시험이 저장소의 프로젝트 키를 출력한다. Codex도 시험 방법은
-같다. `codex features list`에서 `hooks`가 `true`로 보인다(Codex 0.154의
-기본값이다). 새 세션에서 에이전트에게 *"osk 훅이 알려 준 프로젝트 키가 뭐야?"* 하고
-물으면 저장소 이름으로 답해야 한다.
+`codex features list`에서 `hooks`가 `true`인지 확인한다. Codex에서도 3b처럼
+훅을 손으로 실행하면 저장소의 프로젝트 키를 볼 수 있다.
 
 **두 호스트를 한 번에 확인:** 각 호스트에서 새 세션을 한 번 연 뒤, `PYTHONPATH`를
 설정한 채(2단계) vault 루트에서 `doctor`를 실행한다: `.venv/bin/python -m osk.cli doctor`,
@@ -509,10 +507,20 @@ Code에서는 새 세션을, Codex에서는 `/hooks`의 신뢰를 요구한다. 
 
 ## 5단계: 첫 세션
 
-Claude Code나 Codex를 vault가 아니라 `~/code/my-app` 같은 **프로젝트 저장소
-안에서** 연다. 폴더 이름이 프로젝트 키가 되므로 예시는 `my-app`을 쓴다. 자기 저장소
-이름으로 바꿔 읽는다. 처음에는 하네스가 osk 도구마다 허용할지 물을 수 있는데,
-허용한다.
+`~/code/my-app` 같은 **프로젝트 저장소 안에서 새 대화**를 연다. 아래 예시는
+폴더 이름인 `my-app`을 프로젝트 키로 쓴다. 자기 저장소 이름으로 바꿔 읽는다.
+
+**자동 포착 확인.** 첫 메시지로 **osk 활성화 확인**을 보낸다. 에이전트가 시작 훅에서
+받은 일회용 값으로 `overview`를 호출한다. 도구 사용 허가를 요청하면 허용한다.
+답변이 끝나면 vault 루트에서 다음 명령을 실행한다.
+
+```bash
+python _governance/_engine/scripts/setup.py doctor --harness codex --verify
+```
+
+앱에 따라 `codex` 자리에 `claude`, `kiro`, `antigravity`를 쓴다. 종료 코드가 0이면
+같은 대화에서 세 훅이 모두 실행되고 에이전트가 MCP를 호출했으며 OSK가 완료된
+첫 턴을 포착했다는 뜻이다. 포착 대기 중이면 잠시 뒤 같은 명령을 다시 실행한다.
 
 아래 예시 프롬프트는 영어로 적었다. 6번의 터미널 확인이 영어 검색어 `test suite`로
 노드를 찾기 때문이다. 한국어로 요청해도 되며, 그때는 4번과 6번의 검색어를 노드에
@@ -704,9 +712,8 @@ Kiro도 세 훅과 대화 전사를 쓴다. 구독 fork는 없어서, 대화 검
 **Kb. 훅을 등록한다.** `~/.kiro/hooks/osk-system.json`에 SessionStart·
 UserPromptSubmit·Stop 훅 세 개를 둔다. 명령은 3b와 같은 스크립트를 부른다.
 
-**확인:** Kiro는 **신뢰한 작업 폴더에서만** 훅을 돌린다. 폴더를 열 때 신뢰할지 물으면
-허락한다. 그다음 새 채팅에서 에이전트에게 osk 훅이 알려 준 프로젝트 키를 묻는다. 저장소
-이름으로 답해야 한다. `doctor --harness kiro`로도 확인한다.
+Kiro는 **신뢰한 작업 폴더에서만** 훅을 돌린다. 프로젝트 폴더를 신뢰한 뒤
+[5단계](#5단계-첫-세션)에서 `--harness kiro`로 자동 포착을 확인한다.
 
 ## 선택: Antigravity 연결
 
@@ -726,8 +733,7 @@ SessionStart·PreInvocation·Stop 훅 세 개를 둔다. 명령은 3b와 같은 
 Windows에서는 명령을 따옴표 없이 쓰므로 Python과 vault 경로에 공백과 `&` 같은 cmd
 특수문자가 없어야 한다.
 
-**확인:** 새 대화에서 에이전트에게 osk 훅이 알려 준 프로젝트 키를 묻는다. 저장소 이름으로
-답해야 한다. `doctor --harness antigravity`로도 확인한다.
+[5단계](#5단계-첫-세션)에서 `--harness antigravity`로 자동 포착을 확인한다.
 
 ## 선택: Obsidian으로 vault 둘러보기
 
