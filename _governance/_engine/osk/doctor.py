@@ -723,8 +723,7 @@ def _checked(vault: Vault, read_tools) -> dict:
     읽으므로, 고친 뒤 `doctor --vault`를 돌리면 알림이 그 자리에서 사라진다."""
     started = time.time()       # 결과는 재기 시작한 시각으로 가린다 — 늦게 끝난 옛 점검이 이것을 덮지 않는다
     rep = validate.run(vault, read_tools)
-    health_check.record(vault, rep["verdict"], rep["fail_counts"], started,
-                        evidence_counts=rep.get("evidence_failure_counts"))
+    health_check.record(vault, rep["verdict"], rep["fail_counts"], started)
     return rep
 
 
@@ -876,7 +875,6 @@ def health(vault: Vault, read_tools, migrations: bool = True) -> dict:
     due = _due(vault) if migrations else []
     # 세지 못한 이행은 수가 아니라 까닭이다 — 수와 섞어 실으면 받는 쪽의 합산이 죽는다
     return {"verdict": rep["verdict"], "failures": failures,
-            **({"evidence_failure_counts": rep["evidence_failure_counts"]} if rep.get("evidence_failure_counts") else {}),
             "migrations": {name: n for name, n in due if isinstance(n, int) and n},
             "migrations_unread": {name: n for name, n in due if isinstance(n, str)},
             **({"repairs": _repair_counts(vault)} if migrations else {})}

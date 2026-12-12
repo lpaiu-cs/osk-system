@@ -42,7 +42,6 @@ class Violation(NamedTuple):
     kind: str
     text: str
     key: str
-    coordinate_kind: str | None = None  # 참조 오류의 집계용. 오류 문구에서 경로나 기록을 다시 파싱하지 않는다.
 
 
 def scan(text: str, *, compat: bool = True) -> list[tuple[str, re.Match | None]]:
@@ -198,8 +197,7 @@ def violations(vault: Vault, text: str, idx: "graph.Index | None" = None, record
             continue
         problem = check(vault, m.group(2), idx, records, external)
         if problem:
-            out.append(Violation("node" if problem.startswith(NODE_LINE) else "reference",
-                                 problem, problem, kind(m[2])))
+            out.append(Violation("node" if problem.startswith(NODE_LINE) else "reference", problem, problem))
         elif late := check_date(vault, m.group(1), m.group(2), records):
             out.append(Violation("date", late, late))
     return out

@@ -978,7 +978,7 @@ CLI가 모두 없다)는 건너뛴다.
     가리키는 줄(`node`, 노드 근거는 `derived-from`이다), `derived-from`의 비노드 대상(`leftover`).
   - 고쳐 적는다 — 인용한 턴의 날짜와 다른 날짜(`date`).
   - 받고 보고한다 — 해석되지 않는 좌표(`reference`). 미결 참조는 저장 실패로 바꾸지 않는다(Mechanism §9-4
-    1항). 응답의 `reference_review.items`에서 `evidence_unresolved` 항목의 `problem`과 `hint`를 확인한다.
+    1항). 응답의 `reference_review`에서 항목별 원인(`items[].problem`)과 공통 안내(`instruction`)를 확인한다.
     `reference_review.validation`은 이 노드에 저장된 미해결 관측 줄을 신규(`new`)와 기존(`existing`)으로
     나눈다. 같은 좌표도 별도 줄에 남으면 각각 세고, 합쳐진 라운드는 한 줄로 센다. `evidence-section`이
     활성 상태면 두 수의 합이 전체 검증 실패에 포함된다(`fail_count`). 비활성 상태면 보고만 하고
@@ -1861,8 +1861,7 @@ python3 _governance/_engine/scripts/recover.py --apply
   점검이 하루를 넘겼으면 이 vault에 설치된 엔진의 `doctor --health checks`를 따로 띄워 잰다(노트 2,600여
   개에 9초쯤). 결과를 받지 못하면 남기지 않고 한 시간 뒤에 다시 잰다. `doctor --vault`도 제가 잰 결과를
   남긴다 — 고친 뒤 이 점검을 돌리면 알림이 다음 세션을 기다리지 않고 사라진다.
-- **기록.** verdict와 실패한 검사마다의 건수, 잰 시각. 근거 절 실패는 파일 경로·인용 기록·형식·기타로 나눠
-  건수만 함께 기록한다. 기기 로컬(Git 디렉터리의 `osk-health-<키>.json`)이며
+- **기록.** verdict와 실패한 검사마다의 건수, 잰 시각. 기기 로컬(Git 디렉터리의 `osk-health-<키>.json`)이며
   작업 트리마다 따로이고 동기화되지 않는다. 고쳐 쓰는 곳은 `osk.health_check`뿐이고 읽고 고쳐 쓰는 동안 잠금을
   쥔다. 결과는 재기 시작한 시각으로 가린다 — 하루 한 번의 점검이 도는 사이 `doctor --vault`가 새 결과를
   남겼으면, 먼저 시작해 늦게 끝난 결과는 버린다. 사용자에게 알렸다는 기록은 실제로 전한 실패를 적는다.

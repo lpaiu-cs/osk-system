@@ -395,19 +395,16 @@ class OrganizationTests(unittest.TestCase):
             assert review["validation"] == {"rule": "evidence-section", "active": True,
                                              "new": 4, "existing": 0, "fail_count": 4}, review
             assert "전체 검증" in review["instruction"] and "FAIL" in review["instruction"]
-            hints = {r["ref"]: r["hint"] for r in review["items"] if r["issue"] == "evidence_unresolved"}
-            assert "별칭" in hints[refs[0]] and "URL" in hints[refs[2]], hints
-            assert "축약" in hints[refs[1]] and "파일 경로" in hints[refs[1]], hints
-            assert "cite_round" in hints["deadbeef#5–6"] and "coordinate" in hints["deadbeef#5–6"], hints
+            assert all(r["problem"] and "hint" not in r for r in review["items"])
+            assert all(s in review["instruction"] for s in ("별칭", "URL", "owner/repo@sha:path", "cite_round"))
             report = validate.run(VAULT, [])
             assert report["verdict"] == "FAIL" and report["fail_counts"] == {"근거 절": 4}
-            assert report["evidence_failure_counts"] == {"file": 3, "record": 1}
             assert doctor._repair_counts(VAULT) == {"mechanical": 0, "unsourced": 4}
             assert doctor.vault(VAULT, [])[1] == 1
             agent, user, _ = health_check.session_notice(VAULT)
             screen = harness.get("codex").hook_output("start", agent, user)["systemMessage"]
             assert "지난 저장소 점검" in screen and health_check.surface(VAULT)["measured"] in screen
-            assert "근거 절 4건" in screen and "파일 경로 3건" in screen and "인용 기록 1건" in screen, screen
+            assert "근거 절 4건" in screen and "KST" in screen, screen
             assert "계속" in screen and "doctor --vault" in screen
             assert not any(x in screen for x in ["Example", "example.csv", "deadbeef", "demo.txt", "sample"])
 
@@ -452,7 +449,7 @@ class OrganizationTests(unittest.TestCase):
                                              "new": 1, "existing": 0, "fail_count": 0}, review
             assert "보고만" in review["instruction"] and "FAIL" not in review["instruction"]
             report = validate.run(VAULT, [])
-            assert report["verdict"] == "PASS" and not report.get("evidence_failure_counts"), report
+            assert report["verdict"] == "PASS", report
             assert "validation" not in node("LinkOnly", "Claim [[missing link]]")["reference_review"]
         """)
 
@@ -473,37 +470,6 @@ class OrganizationTests(unittest.TestCase):
                 review = result["reference_review"]
                 assert review["validation"]["active"] is None and review["validation"]["fail_count"] is None
                 assert "확인할 수 없다" in review["instruction"], review
-        """)
-
-    def test_daily_evidence_notice_preserves_counts_without_source_text(self):
-        self.case("""
-            from unittest.mock import patch
-            from osk import doctor, health_check, update_health
-            validate.auto_activate(VAULT)
-            result = node("PrivateTitle")
-            # An older note can also have malformed lines. Simulate one outside the write gate.
-            p = VAULT.root / result["path"]
-            lines = [f"- 2026-12-12 · `private/path{i}` — sensitive" for i in range(21)]
-            p.write_bytes(p.read_bytes() + chr(10).join(["", "# 관측", "", *lines, "bad text", ""]).encode())
-            report = validate.run(VAULT, [])
-            assert len(next(f["근거 절"] for f in report["fail"] if "근거 절" in f)) == 20
-            assert report["evidence_failure_counts"] == {"file": 21, "format": 1}, report
-            daily = doctor.health(VAULT, [], migrations=False)
-            with patch.object(update_health, "measure", return_value=daily):
-                assert health_check.refresh(VAULT, now=1000)
-            agent, user, news = health_check.session_notice(VAULT)
-            assert news == {"근거 절": 22} and "파일 경로 21건" in user and "형식 1건" in user, user
-            assert "01-01 09:16 KST" in user, user
-            relay, _, _ = health_check.session_notice(VAULT, screen=False)
-            assert user in relay
-            cache = health_check._path(VAULT).read_text(encoding="utf-8")
-            for secret in ("PrivateTitle", "private/path", "sensitive", "bad text"):
-                assert secret not in user and secret not in agent and secret not in cache
-            # An old engine gives totals only. A mismatched breakdown must not leak into the next notice.
-            for counts in (None, {"file": 21}, {"private/path": 22}, {"file": "sensitive"}):
-                health_check.record(VAULT, "FAIL", news, evidence_counts=counts)
-                user = health_check.session_notice(VAULT)[1]
-                assert "근거 절 22건" in user and "파일 경로" not in user and "private/path" not in user, user
         """)
 
     def test_reference_roles_survive_restart_and_only_individual_links_can_be_retained(self):

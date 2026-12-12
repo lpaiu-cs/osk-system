@@ -38,7 +38,6 @@ from .vault import Vault
 
 EVERY = 24 * 3600       # 하루 한 번 잰다 — 검증은 노드 2천여 개에 9초다
 RETRY = 3600            # 재러 갔다가 결과를 남기지 못한 점검을 다시 재기까지
-EVIDENCE_LABELS = {"file": "파일 경로", "record": "인용 기록", "format": "형식", "other": "기타"}
 
 
 def _path(vault: Vault) -> Path:
@@ -61,16 +60,7 @@ def _write(vault: Vault, state: dict) -> None:
     core.atomic_write(_path(vault), json.dumps(state, ensure_ascii=False).encode("utf-8"))
 
 
-def _evidence_counts(raw, total: int) -> dict[str, int]:
-    """다른 판의 결과일 수 있다. 정해진 종류의 건수만 받고 합이 다르면 전체 건수만 알린다."""
-    if not isinstance(raw, dict):
-        return {}
-    counts = {k: raw[k] for k in EVIDENCE_LABELS if type(raw.get(k)) is int and raw[k] > 0}
-    return counts if sum(counts.values()) == total else {}
-
-
-def record(vault: Vault, verdict: str, failures: dict[str, int], started: float | None = None, *,
-           evidence_counts: dict | None = None) -> bool:
+def record(vault: Vault, verdict: str, failures: dict[str, int], started: float | None = None) -> bool:
     """점검을 잰 쪽이 결과를 남긴다 — 검증기의 verdict와 실패한 검사마다의 건수. `started`는 그 점검을 재기
     시작한 시각이다. 더 늦게 시작한 점검의 결과가 이미 남아 있으면 남기지 않고 False다 — 먼저 시작해 늦게
     끝난 결과가 새 결과를 덮지 않는다. 사용자에게 무엇을 알렸는지(`told`)는 실패가 이어지는 동안 그대로
@@ -82,7 +72,6 @@ def record(vault: Vault, verdict: str, failures: dict[str, int], started: float 
             return False
         kept = {k: v for k, v in state.items() if not (k == "told" and verdict == "PASS")}
         _write(vault, {**kept, "at": started, "verdict": verdict,
-                       "evidence_counts": _evidence_counts(evidence_counts, failures.get("근거 절", 0)),
                        "failures": {name: n for name, n in sorted(failures.items()) if n}})
     return True
 
@@ -109,8 +98,7 @@ def refresh(vault: Vault, now: float | None = None) -> bool:
     rep = update_health.measure(vault, migrations=False)        # 십여 초 — 잠금 밖에서 잰다
     if "error" in rep:
         return False
-    return record(vault, rep["verdict"], {name: len(errs) for name, errs in rep["failures"].items()}, now,
-                  evidence_counts=rep.get("evidence_failure_counts"))
+    return record(vault, rep["verdict"], {name: len(errs) for name, errs in rep["failures"].items()}, now)
 
 
 def _failing(vault: Vault) -> dict | None:
@@ -122,10 +110,7 @@ def _failing(vault: Vault) -> dict | None:
 
 def _said(state: dict) -> tuple[str, str]:
     """(실패의 요약, 잰 때) — `근거 절 33건, 노드 계약 2건` · `12-06 09:10`."""
-    counts = _evidence_counts(state.get("evidence_counts"), state["failures"].get("근거 절", 0))
-    detail = ", ".join(f"{EVIDENCE_LABELS[k]} {n}건" for k, n in counts.items())
-    parts = ", ".join(f"{name} {n}건" + (f"({detail})" if name == "근거 절" and detail else "")
-                      for name, n in state["failures"].items())
+    parts = ", ".join(f"{name} {n}건" for name, n in state["failures"].items())
     when = datetime.fromtimestamp(state["at"], core.KST).strftime("%m-%d %H:%M")
     return parts, when
 
@@ -148,7 +133,7 @@ def session_notice(vault: Vault, screen: bool = True) -> tuple[str, str, dict | 
     total = sum(state["failures"].values())
     news = state.get("told") != state["failures"]
     user = (f"osk-system 점검: 지난 저장소 점검({when} KST)에서 검증 실패 — {parts}. "
-            "기억을 사용하며 현재 작업을 계속할 수 있다. 최신 상태는 `doctor --vault`로 확인한다. "
+            "현재 작업은 계속할 수 있다. 최신 상태는 `doctor --vault`로 확인한다. "
             "고치려면 에이전트에게 \"osk 정리해 줘\"라고 요청한다.") if news else ""
     told = ("" if not news else " 사용자 화면에 같은 알림을 띄웠다." if screen
             else f" 이 호스트에는 사용자 화면 알림이 없다 — 사용자에게 한 줄로 전한다: {user} 전했으면 "

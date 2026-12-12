@@ -187,8 +187,7 @@ once a day, in the hooks' background worker, and keeps the result on this
 device. When that result is a failure, the session start carries `[osk 점검 —
 검증 실패 …]` with the count per check and the time it was measured, and
 `overview` has a `health` field. The screen notice shows the last check time
-in KST and the failure counts. It can break down observation failures by
-file path, cited record, format and other issues. Work can continue. Run
+in KST and the failure counts. Work can continue. Run
 `doctor --vault` for a fresh result. The notice appears when a check first
 fails or its failure count changes. On a host with no screen notice
 the line asks you to tell the user; tell them, then run the `doctor --told …`
@@ -201,8 +200,8 @@ After a successful write, check `reference_review.validation` if present.
 It counts unresolved observation lines on that note, split into `new` and
 `existing`. With the rule active, `fail_count` tells you how many of those
 lines count against the full check. If the engine cannot read the rule
-settings, `active` and `fail_count` are both `null`. Follow each item's `hint` and verify the
-source before changing it. For a file outside the vault, use a registered,
+settings, `active` and `fail_count` are both `null`. Check each item's `problem`
+and verify the source. For a file outside the vault, use a registered,
 mounted root's `alias:relative/path` or a URL you checked. OSK treats
 `owner/repo@sha:path` as a local path. For a conversation, use the exact
 `coordinate` from `cite_round`.
