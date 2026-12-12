@@ -43,10 +43,15 @@ gh() {
     "release create "*|"release upload "*)
       if [ -n "${SAVE_ASSETS:-}" ]; then
         mkdir -p "$SAVE_ASSETS"
+        prev=""
         for arg in "$@"; do
+          if [ "$prev" = "--notes-file" ] && [ -n "${SAVE_NOTES:-}" ]; then
+            cp "$arg" "$SAVE_NOTES"
+          fi
           case "$arg" in
             *.tar.gz|*.zip) cp "$arg" "$SAVE_ASSETS/" ;;
           esac
+          prev="$arg"
         done
       fi
       case "$*" in
@@ -108,17 +113,21 @@ class ReleaseWorkflowTests(unittest.TestCase):
                         release_lookup_failure='0',
                         release_failure='0', upload_failure='0', edit_failure='0',
                         main_sha=SHA, main_failure='0',
+                        server_url='https://github.com',
                         checkout_att_bytes: bytes | None = None,
                         existing_release: dict | str | None = None):
         with tempfile.TemporaryDirectory(prefix='osk-release-workflow-') as td:
             path = Path(td)
             checkout = path / 'checkout'
             assets = path / 'assets'
+            notes_out = path / 'notes.md'
             att_bytes = self._stage_checkout(checkout, version, checkout_att_bytes)
             script, calls = path / 'publish.sh', path / 'calls.txt'
             script.write_text(STUB + self.step['run'], encoding='utf-8', newline='\n')
             env = dict(os.environ, TAG=tag, COMMIT=SHA, REPO='fixture/repo',
+                       SERVER_URL=server_url,
                        CALLS=calls.as_posix(), SAVE_ASSETS=assets.as_posix(),
+                       SAVE_NOTES=notes_out.as_posix(),
                        EXISTING=existing, REF_FAILURE=ref_failure,
                        RELEASE_LOOKUP_FAILURE=release_lookup_failure,
                        RELEASE_FAILURE=release_failure, UPLOAD_FAILURE=upload_failure,
@@ -143,6 +152,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
                     elif arc.name.endswith('.zip'):
                         with zipfile.ZipFile(arc) as zf:
                             members[arc.name] = sorted(zf.namelist())
+            self.last_notes = notes_out.read_text(encoding='utf-8') if notes_out.exists() else ''
             return proc, calls.read_text(encoding='utf-8').splitlines() if calls.exists() else [], members
 
     def test_full_checks_precede_publication_of_the_same_commit(self):
@@ -154,8 +164,12 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertEqual(inputs['upgrade-matrix'], 'full')
         self.assertEqual(inputs['release-candidate'], '${{ inputs.version }}=${{ github.sha }}')
         self.assertEqual(self.step['env']['COMMIT'], '${{ github.sha }}')
+        self.assertEqual(self.step['env']['SERVER_URL'], '${{ github.server_url }}')
         proc, calls, members = self.run_publication()
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn('[docs/SETUP.md](https://github.com/fixture/repo/blob/v4.0.0/docs/SETUP.md)', self.last_notes)
+        self.assertIn('[docs/UPGRADING.md](https://github.com/fixture/repo/blob/v4.0.0/docs/UPGRADING.md)', self.last_notes)
+        self.assertNotIn('../blob/', self.last_notes)
         self.assertTrue(any('release.json?ref=' + SHA in call for call in calls))
         create_call = next(c for c in calls if c.startswith('release create v4.0.0 '))
         self.assertIn('--draft', create_call)
@@ -271,6 +285,15 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertEqual(sum(call.startswith('release create ') for call in calls), 1)
         self.assertFalse(any(call.startswith('release edit ') for call in calls), calls)
+
+    def test_release_notes_doc_links_normalize_server_url(self):
+        proc, _, _ = self.run_publication(server_url='https://github.example.com/')
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn('[docs/SETUP.md](https://github.example.com/fixture/repo/blob/v4.0.0/docs/SETUP.md)',
+                      self.last_notes)
+        self.assertIn('[docs/UPGRADING.md](https://github.example.com/fixture/repo/blob/v4.0.0/docs/UPGRADING.md)',
+                      self.last_notes)
+        self.assertNotIn('//fixture/repo', self.last_notes)
 
 
 @unittest.skipUnless(CI_WORKFLOW.exists(), 'canonical ci workflow required')

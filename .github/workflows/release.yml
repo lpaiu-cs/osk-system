@@ -52,6 +52,7 @@ jobs:
           TAG: ${{ inputs.version }}
           COMMIT: ${{ github.sha }}
           REPO: ${{ github.repository }}
+          SERVER_URL: ${{ github.server_url }}
         run: |
           set -euo pipefail
 
@@ -124,6 +125,9 @@ jobs:
           notes=$(gh api -X POST "repos/$REPO/releases/generate-notes" \
                     -f tag_name="$TAG" -f target_commitish="$COMMIT" --jq '.body')
 
+          repo_url="${SERVER_URL:-https://github.com}"
+          repo_url="${repo_url%/}/$REPO"
+
           {
             printf '비준증빙 `release.json` — 파일 %s건의 내용 해시로 이 판본을 고정한다.\n' "$num"
             printf '인스턴스는 증빙과 전수 대조한 것만 적용한다.\n\n'
@@ -133,8 +137,8 @@ jobs:
             printf '```bash\n'
             printf 'PYTHONPATH=_governance/_engine .venv/bin/python -m osk.update --apply --to %s\n' "$TAG"
             printf '```\n\n'
-            printf '설치·운용은 [docs/SETUP.md](../blob/%s/docs/SETUP.md)에 있다.\n\n' "$TAG"
-            printf '메이저 판을 올릴 때는 [docs/UPGRADING.md](../blob/%s/docs/UPGRADING.md)를 먼저 읽는다.\n\n' "$TAG"
+            printf '설치·운용은 [docs/SETUP.md](%s/blob/%s/docs/SETUP.md)에 있다.\n\n' "$repo_url" "$TAG"
+            printf '메이저 판을 올릴 때는 [docs/UPGRADING.md](%s/blob/%s/docs/UPGRADING.md)를 먼저 읽는다.\n\n' "$repo_url" "$TAG"
             printf -- '---\n\n%s\n' "$notes"
           } > "$work/notes.md"
 
