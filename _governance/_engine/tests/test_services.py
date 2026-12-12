@@ -53,6 +53,83 @@ class ServicesTests(unittest.TestCase):
         result = _run(body, **kw)
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
 
+    def test_doctor_distinguishes_missing_sync_status_from_an_unused_daemon(self):
+        self.check_case(r'''
+from unittest import mock
+from osk import daemon_control, doctor, sync_status
+from osk.harness import base
+assert doctor.engine_dir is base.engine_dir and doctor.venv_python is base.venv_python
+mine = {'name': 'my-job', 'tokens': sync['args']}
+other = {'name': 'osk-sync-daemon', 'tokens': ['/another-vault/_governance/_engine/sync_daemon.py']}
+unrelated = {'name': 'my-job', 'tokens': growth['args']}
+def daemon():
+    return [it for it in doctor._engine(VAULT, {'runs': {}}) if it['check'] == '동기화 데몬']
+with mock.patch.object(services, 'backend') as manager, \
+        mock.patch.object(daemon_control, 'daemon_pids') as pids, \
+        mock.patch.object(doctor.update_check, 'report', return_value={}):
+    entries = manager.return_value.entries
+    entries.return_value, pids.return_value = [other, unrelated], []
+    assert daemon() == []
+    entries.return_value = [other, mine]
+    item, = daemon()
+    assert item['level'] == 'warn' and '서비스 등록' in item['detail'] and '마지막 동기화 확인 불가' in item['detail'], item
+    pids.side_effect = subprocess.TimeoutExpired('ps', 1)
+    item, = daemon()
+    assert item['level'] == 'warn' and '프로세스 조회 실패' in item['detail'], item
+    pids.side_effect, pids.return_value = None, [123]
+    entries.side_effect = PermissionError('cannot list services')
+    item, = daemon()
+    assert item['level'] == 'warn' and '실행 중인 프로세스' in item['detail'] and '등록 조회 실패' in item['detail'], item
+    manager.return_value = None
+    item, = daemon()
+    assert item['level'] == 'warn' and '실행 중인 프로세스' in item['detail'], item
+    assert not list(root.iterdir()) and sync_status.last(root) is None
+    # A status file suffices; neither OS probe should run on this path.
+    pids.reset_mock()
+    manager.reset_mock()
+    sync_status.record(root, 'ok')
+    try:
+        item, = daemon()
+        assert item['level'] == 'ok', item
+        manager.assert_not_called()
+        pids.assert_not_called()
+    finally:
+        sync_status.lock_path(root, sync_status.STATUS).unlink(missing_ok=True)
+''')
+
+    def test_disabled_registrations_keep_their_identity_and_active_entries_keep_their_shape(self):
+        self.check_case(r'''
+from osk import harness
+def write(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(data if isinstance(data, str) else json.dumps(data), encoding='utf-8')
+os.environ.update(CODEX_HOME=str(home / 'codex'), CLAUDE_CONFIG_DIR=str(home / 'claude'))
+codex, claude = harness.get('codex'), harness.get('claude')
+hook, config = codex.hook_files()
+write(hook, {'hooks': {'Stop': [{'hooks': [{'command': 'stop'}]}]}})
+write(config, '[features]\nhooks = false\n[mcp_servers.osk-system]\ncommand = "python"\nenabled = false\n')
+servers, hooks, errors = codex.registrations()
+assert not errors and servers[0]['disabled'] and hooks[0]['disabled'] and hooks[0]['file'] == hook
+write(config, '[features]\nhooks = true\n[mcp_servers.osk-system]\ncommand = "python"\nenabled = true\n')
+servers, hooks, errors = codex.registrations()
+assert not errors and 'disabled' not in servers[0] and 'disabled' not in hooks[0]
+write(claude.mcp_files()[0], {'mcpServers': {'osk-system': {'command': 'python', 'disabled': True}}})
+data = {'disableAllHooks': True, 'hooks': {'Stop': [{'hooks': [{'command': 'one'}, {'command': 'two', 'disabled': True}]}]}}
+write(claude.hook_files()[0], data)
+servers, hooks, errors = claude.registrations()
+assert not errors and servers[0]['disabled'] and [h['disabled'] for h in hooks] == [True, True]
+write(claude.hook_files()[0], {**data, 'disableAllHooks': False})
+_, hooks, _ = claude.registrations()
+assert 'disabled' not in hooks[0] and hooks[1]['disabled'] and hooks[1]['index'] == 1
+agy = harness.get('antigravity')
+write(agy.hook_files()[0], {'my-hook': {'enabled': False, agy.events['stop']: [{'command': 'stop'}]}})
+assert agy.registrations()[1][0]['disabled']
+kiro = harness.get('kiro')
+write(kiro.hook_files()[0], {'hooks': [{'trigger': kiro.events['stop'], 'disabled': True,
+                                       'action': {'type': 'command', 'command': 'stop'}}]})
+assert kiro.registrations()[1][0]['disabled']
+''')
+
     def test_launchd_agents_are_this_vaults_and_replace_the_example(self):
         self.check_case(r'''
 m = services.Launchd(VAULT, run)

@@ -65,7 +65,8 @@ class Claude(Adapter):
         return None
 
     def mcp_argv(self, python, server):
-        return ["claude", "mcp", "add", "--scope", "user", MCP_NAME, "--", str(python), str(server)]
+        return ["claude", "mcp", "add", "--scope", "user", MCP_NAME, "--", str(python), str(server),
+                "--harness", self.name]
 
     def mcp_remove_argv(self):
         return ["claude", "mcp", "remove", "--scope", "user", MCP_NAME]

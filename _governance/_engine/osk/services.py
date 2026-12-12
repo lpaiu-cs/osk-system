@@ -50,15 +50,13 @@ def tag(vault: Vault) -> str:
 
 
 def script(vault: Vault, kind: str) -> Path:
-    from .doctor import engine_dir
-    engine = engine_dir(vault)
+    engine = base.engine_dir(vault)
     return engine / "scripts" / "growth_run.py" if kind == "growth" else engine / "sync_daemon.py"
 
 
 def interpreter(vault: Vault) -> Path:
     """등록이 부를 Python — Windows는 창을 띄우지 않는 `pythonw.exe`다."""
-    from .doctor import venv_python
-    python = venv_python(vault)
+    python = base.venv_python(vault)
     quiet = python.with_name("pythonw.exe")
     return quiet if os.name == "nt" and quiet.is_file() else python
 

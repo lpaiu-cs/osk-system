@@ -93,6 +93,8 @@ def _doctor(sub) -> None:
                                       "전달, 판본, fork, 남은 이행 (읽기 전용)")
     p.add_argument("--harness", choices=adapters.NAMES, default=None, help="기본: 모두")
     p.add_argument("--json", action="store_true")
+    p.add_argument("--verify", action="store_true",
+                   help="--harness로 고른 호스트가 새 대화 한 턴의 훅·MCP·포착을 확인해야 성공한다")
     p.add_argument("--vault", action="store_true",
                    help="연결 대신 vault 내용 점검 — 남은 이행, 검증기 위반, 정기 검토의 잔재, 대화 검토 적체")
     p.add_argument("--migrate", action="store_true",

@@ -14,7 +14,7 @@ def main() -> None:
         from claude_session_start import worker_silence
         worker_silence()
         return
-    from claude_session_start import (_budget, capture_block, emit_context, first_call, is_subagent,
+    from claude_session_start import (_budget, activation_notice, capture_blocks, emit_context, first_call, is_subagent,
                                       normalize, note_run, open_vault, project_cwd, session_key)
     try:
         env = json.load(sys.stdin)
@@ -38,10 +38,22 @@ def main() -> None:
             return
         if not first_call(vault, "input", env, host):
             return
-        body = capture_block(vault, env, key, budget=_budget(env, host))
+        from osk import notices
+        from osk.hook_text import assemble, Block
+        found = capture_blocks(vault, env, key)
+        if found is None:
+            return
+        blocks, ident = found
+        text, shown, receipt = activation_notice(vault, host, ident)
+        if text:
+            blocks.insert(0, Block("activation", text))
+        body, _ = assemble(blocks, _budget(env, host), session=key)
+        if body or shown:
+            emit_context("input", body, shown, host)
+            if receipt:
+                notices.mark(vault, receipt)
     except Exception as exc:
         body = f"[osk hook diagnostic - {type(exc).__name__}: {exc}; user work may continue.]"
-    if body:
         emit_context("input", body, host=host)
 
 

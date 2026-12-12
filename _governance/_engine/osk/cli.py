@@ -247,6 +247,10 @@ def _fork_cmd(vault: Vault, a) -> None:
     sys.stdout.buffer.flush()
 
 
+def _connection_only(a) -> bool:
+    return bool(a.harness and not any((a.health, a.vault, a.told, a.migrate, a.repair)))
+
+
 def _doctor_cmd(vault: Vault, a) -> None:
     """`osk doctor` — 이 기기의 하네스 연결과 vault의 남은 이행을 **읽기만** 하며 점검한다. 실패
     항목이 있으면 종료코드 1이다(경고는 0). `--vault`는 vault의 내용(남은 이행·형식·잔재·적체)을 본다.
@@ -255,6 +259,8 @@ def _doctor_cmd(vault: Vault, a) -> None:
     같은 두 걸음으로 고친다(`evidence_repair`). `--health`는 갱신이 앞뒤를 견주려고 읽는 상태(위반 전수·남은
     이행·수리할 것)를 JSON으로 내고 언제나 0으로 끝난다."""
     from . import doctor
+    if a.verify and not _connection_only(a):
+        _refuse(["doctor --verify는 --harness <이름>과 함께 연결 점검에만 쓴다"])
     if a.health:
         return _emit(doctor.health(vault, published_tools, migrations=a.health == "full"))
     if a.told:
@@ -274,7 +280,7 @@ def _doctor_cmd(vault: Vault, a) -> None:
         if code:
             sys.exit(code)
         return
-    rep = doctor.report(vault, a.harness)
+    rep = doctor.report(vault, a.harness, verify=a.verify)
     if a.json:
         _emit(rep)
     else:

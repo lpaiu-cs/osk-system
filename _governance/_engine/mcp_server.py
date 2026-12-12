@@ -18,8 +18,11 @@ import functools
 import inspect
 import re
 import sys
+import time
 from pathlib import Path
 from typing import Annotated, Literal, TypeAlias
+
+_STARTED_AT = time.time()
 
 from pydantic import AliasChoices, BeforeValidator, Field, WithJsonSchema
 from pydantic.json_schema import SkipJsonSchema
@@ -34,7 +37,7 @@ from mcp.server.fastmcp import FastMCP  # noqa: E402
 from osk import (cases, containment, contract, distillation, epoch, graph, health_check, organization, prose, provenance_query,  # noqa: E402
                  raw, rechecks, update_check, validate, write, cluster_gate, node_checks, node_moves, nodefile,
                  conversation_cite, placement)
-from osk.harness import runs as hook_runs  # noqa: E402
+from osk.harness import NAMES, activation, runs as hook_runs  # noqa: E402
 # 도구명이 모듈명을 가린다 — search와 같은 이유로 별칭 import.
 from osk import scope_memory as scope_memory_mod  # noqa: E402
 from osk import search as search_mod  # noqa: E402
@@ -506,6 +509,9 @@ def _case_candidates() -> dict:
     return {"case_candidates": n} if n else {}
 
 
+_HOST = None
+
+
 def _notices(vault) -> dict:
     """훅 없이도 알 수 있는 기기 상태만 읽는다."""
     return {k: value for k, value in (("containment", containment.surface(vault)),
@@ -517,6 +523,7 @@ def overview(session: str | None = None, include: list[HookSection] | None = Non
     """구조 조망. 첫 쓰기 전 1회(단순 조회는 search부터). clusters=허브 군집 경로(create_node.space),
     open_cases=conflicts 사건 번호, broken=파손 파일. session 지정 시 bindings·session_scope 반환.
     include=훅 `[osk 접음]` 블록→included."""
+    session, check = activation.split(session)
     idx = _idx()
     out = {
         "clusters": cluster_gate.cluster_names(_vault()),
@@ -552,8 +559,7 @@ def overview(session: str | None = None, include: list[HookSection] | None = Non
     out.update(_notices(_vault()))
     if session:
         try:
-            # 세션 시작 훅이 이 호출을 안내한다 — 그 뒤에 불렸으면 훅 문맥이 모델에
-            # 닿았다고 `doctor`가 짐작한다(기기 로컬 기록, osk.harness.runs).
+            # 이전 판의 진단용 통계다. 같은 대화의 전달은 확인용 호출만 증명한다.
             hook_runs.record_overview(_vault(), session)
         except Exception:
             pass
@@ -572,6 +578,7 @@ def overview(session: str | None = None, include: list[HookSection] | None = Non
         out.update(_overview_moc(out["session_scope"], idx))
         if include:
             out["included"] = _hook_sections(session, include)
+    out.update(activation.surface(_vault(), _HOST, _STARTED_AT, session, check))
     return out
 
 
@@ -756,4 +763,10 @@ _apply_prune()
 
 if __name__ == "__main__":
     _vault()      # 열 수 없는 저장소(같은 공간의 폴더가 둘)에서는 뜨지 않는다 — 떠서 도구마다 실패하지 않는다
+    if sys.argv[1:] == ["--tools-only"]:
+        _HOST = "tools-only"
+    elif sys.argv[1:2] == ["--harness"]:
+        if len(sys.argv) != 3 or sys.argv[2] not in NAMES:
+            sys.exit("unknown --harness")
+        _HOST = sys.argv[2]
     mcp.run()

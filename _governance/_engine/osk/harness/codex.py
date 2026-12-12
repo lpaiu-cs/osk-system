@@ -81,7 +81,7 @@ class Codex(Adapter):
         return version if isinstance(version, str) and re.fullmatch(_SEMVER, version) else None
 
     def mcp_argv(self, python, server):
-        return ["codex", "mcp", "add", MCP_NAME, "--", str(python), str(server)]
+        return ["codex", "mcp", "add", MCP_NAME, "--", str(python), str(server), "--harness", self.name]
 
     def mcp_remove_argv(self):
         return ["codex", "mcp", "remove", MCP_NAME]

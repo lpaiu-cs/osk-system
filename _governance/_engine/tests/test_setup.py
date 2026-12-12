@@ -54,7 +54,7 @@ from osk import core, harness, services, update, validate, daemon_control, updat
 from osk.vault import Vault
 VAULT = Vault.open()
 from osk import setup as S
-from osk.harness import base
+from osk.harness import base, runs
 root = VAULT.root
 validate.make_mini_vault(VAULT, root)
 subprocess.run(['git', 'init', '-q', '-b', 'main', str(root)], check=True, capture_output=True)
@@ -206,6 +206,10 @@ assert code == 2 and rep['approval_required'] and rep['instruction'], rep
 assert settings.read_bytes() == original and not calls()
 rep, code = S.run(VAULT, apply=True)
 assert code == 0 and rep['ok'] and rep['applied'], rep
+assert '설정 적용됨' in rep['note'] and '첫 대화 1턴 확인 대기' in S.text(rep), rep
+assert '“osk 활성화 확인”' in S.text(rep) and 'setup.py doctor --harness claude --verify' in S.text(rep)
+assert '처음 쓸 때' in S.text(rep) and 'setup.py doctor --harness codex --verify' in S.text(rep)
+applied = {host: runs.evidence(VAULT, host)['since'] for host in ('claude', 'codex')}
 kept = read(settings)
 assert kept['theme'] == 'dark' and kept['hooks']['PreToolUse'] == others['hooks']['PreToolUse'], kept
 assert others['hooks']['SessionStart'][0] in kept['hooks']['SessionStart'], kept['hooks']['SessionStart']
@@ -219,18 +223,22 @@ assert codex_hooks['SessionStart'][0]['hooks'][0]['statusMessage'].startswith('o
 assert codex_hooks['SessionStart'][0]['matcher'] == 'startup|resume|clear|compact', codex_hooks
 added = [c for c in calls() if c[1:3] == ['mcp', 'add']]
 assert [c[0] for c in added] == ['claude', 'codex'], calls()
-assert added[0][-2:] == [vpy.as_posix(), server.as_posix()] and '--scope' in added[0], added
+assert all(c[-4:] == [vpy.as_posix(), server.as_posix(), '--harness', c[0]] for c in added), added
+assert '--scope' in added[0], added
 # What setup wrote is what doctor reads as this vault's registration.
 for name in ('claude', 'codex'):
     servers, hooks, errors = harness.get(name).registrations()
     assert not errors and [s['name'] for s in servers] == ['osk-system'], (name, servers, errors)
     assert base.mentions(servers[0]['tokens'], server), servers
+    assert servers[0]['tokens'][-2:] == ['--harness', name], servers
     for event, script in base.SCRIPTS.items():
         assert sum(base.mentions(h['tokens'], hooks_dir / script) for h in hooks) == 1, (name, event)
 # Running again finds nothing to do: no confirmation, no backup, no CLI call.
 before = (len(calls()), sorted(p.name for p in claude_home.iterdir()))
 rep, code = S.run(VAULT, apply=True)
 assert code == 0 and not rep['changes'] and rep['applied'] is False, rep
+assert '이미 이어져 있다' not in rep['note'] and '활성화' in rep['note'] and '/hooks' in S.text(rep), rep
+assert all(runs.evidence(VAULT, host)['since'] == t for host, t in applied.items())
 assert all(v == 'keep' for h in rep['hosts'] for v in h['hooks']['events'].values()), rep
 assert (len(calls()), sorted(p.name for p in claude_home.iterdir())) == before
 # A stale entry of this vault is replaced, not duplicated.
@@ -246,6 +254,8 @@ S.run(VAULT, apply=True)
 rep, code = S.run(VAULT, apply=True)
 assert code == 0 and rep['ok'], rep
 assert len(osk_entries(read(settings), 'start')) == 1 and '/old/python' not in settings.read_text(encoding='utf-8')
+assert runs.evidence(VAULT, 'claude')['since'] > applied['claude']
+assert runs.evidence(VAULT, 'codex')['since'] == applied['codex']
 # An osk entry that changed after the request needs a new confirmation.
 S.run(VAULT, apply=True, uninstall=True)
 data = read(settings)
@@ -278,6 +288,50 @@ for name in ('claude', 'codex'):
     assert not harness.get(name).registrations()[0], name
 ''')
 
+    def test_legacy_cli_labels_do_not_reset_user_policy(self):
+        self.check_case(r'''
+fake_clis()
+baseline()
+path = claude_home / '.claude.json'
+def put(**policy):
+    path.write_text(json.dumps({'mcpServers': {'osk-system': {
+        'command': vpy.as_posix(), 'args': [server.as_posix()], **policy}}}), encoding='utf-8')
+put()
+p = S.plan(VAULT, ['claude'])
+assert p['hosts'][0]['mcp']['action'] == 'replace'
+# A policy set while the user reviews the migration must not be erased by remove/add.
+put(env={'TOKEN': 'do-not-print'})
+before = path.read_bytes()
+res = S._apply(VAULT, p)
+assert not res['ok'] and not calls() and path.read_bytes() == before, res
+assert not runs.evidence(VAULT, 'claude'), res
+rep, code = S.run(VAULT, apply=True, only=['claude'])
+assert code == 0 and not rep['applied'] and not calls() and path.read_bytes() == before, rep
+assert '--harness' in rep['hosts'][0]['mcp']['manual_edit'] and 'do-not-print' not in str(rep), rep
+put()
+assert S.run(VAULT, apply=True, only=['claude'])[1] == 2
+rep, code = S.run(VAULT, apply=True, only=['claude'])
+assert code == 0 and read(path)['mcpServers']['osk-system']['args'] == [server.as_posix(), '--harness', 'claude']
+since = runs.evidence(VAULT, 'claude')['since']
+# A change to the optional review setting and uninstall don't claim fresh user wiring.
+for flags in ({'fork': False}, {'uninstall': True}):
+    rep = S._apply(VAULT, S.plan(VAULT, ['claude'], **flags))
+    assert rep['ok'] and 'note' not in rep and runs.evidence(VAULT, 'claude')['since'] == since, rep
+''')
+
+    def test_interactive_selects_the_first_host_and_reports_verification(self):
+        self.check_case(r'''
+fake_clis()
+baseline()
+with mock.patch.object(sys.stdin, 'isatty', return_value=True), \
+     mock.patch('builtins.input', side_effect=['codex', '', 'n', 'y']), mock.patch('builtins.print') as shown:
+    assert S.main(['--interactive']) == 0
+out = str(shown.call_args_list)
+assert 'setup.py doctor --harness codex --verify' in out and '첫 대화 1턴 확인 대기' in out, out
+assert runs.evidence(VAULT, 'codex')['since'] and not runs.evidence(VAULT, 'claude')
+assert {c[0] for c in calls()} == {'codex'}, calls()
+''')
+
     def test_without_a_cli_the_mcp_step_is_left_to_the_user(self):
         self.check_case(r'''
 baseline()
@@ -286,6 +340,7 @@ rep, code = S.run(VAULT, only=['codex'])
 mcp = rep['hosts'][0]['mcp']
 assert code == 0 and mcp['action'] == 'add' and 'run' not in mcp, mcp
 assert mcp['manual'].startswith('codex mcp add osk-system -- '), mcp
+assert mcp['manual'].endswith('--harness codex'), mcp
 assert any(mcp['manual'] in step for step in rep['human']), rep['human']
 S.run(VAULT, apply=True, only=['codex'])
 rep, code = S.run(VAULT, apply=True, only=['codex'])
@@ -311,7 +366,7 @@ with mock.patch.object(S, 'venv_python', lambda vault: odd):
     assert code == 0 and rep['ok'], rep
     added = [c for c in calls() if c[1:3] == ['mcp', 'add']]
     assert [c[0] for c in added] == ['claude', 'codex'], calls()
-    assert all(c[-2:] == [odd.as_posix(), server.as_posix()] for c in added), added
+    assert all(c[-4:] == [odd.as_posix(), server.as_posix(), '--harness', c[0]] for c in added), added
     rep, _ = S.run(VAULT, only=['claude', 'codex'])
     assert [h['mcp']['action'] for h in rep['hosts']] == ['keep', 'keep'], rep['hosts']
 if os.name == 'nt':
@@ -337,7 +392,8 @@ if os.name == 'nt':
                         '-Command', manual], capture_output=True, text=True, timeout=120)
     assert r.returncode == 0 and calls()[-2:] == [
         ['claude', 'mcp', 'remove', '--scope', 'user', 'osk-system'],
-        ['claude', 'mcp', 'add', '--scope', 'user', 'osk-system', '--', moved.as_posix(), server.as_posix()]], \
+        ['claude', 'mcp', 'add', '--scope', 'user', 'osk-system', '--', moved.as_posix(), server.as_posix(),
+         '--harness', 'claude']], \
         (manual, r.stdout, r.stderr, calls()[-2:])
 ''')
 
@@ -787,7 +843,8 @@ rep, code = S.run(VAULT, apply=True, only=['kiro'])
 assert code == 0 and rep['ok'], rep
 data = read(mcp_json)
 assert data['note'] == 'kept' and data['mcpServers']['other'] == other, data
-assert data['mcpServers']['osk-system'] == {'command': vpy.as_posix(), 'args': [server.as_posix()]}, data
+args = [server.as_posix(), '--harness', 'kiro']
+assert data['mcpServers']['osk-system'] == {'command': vpy.as_posix(), 'args': args}, data
 assert any(b.startswith(str(mcp_json) + '.osk-backup-') for b in rep['backups']), rep['backups']
 written = read(mine)
 assert written['version'] == 'v1', written
@@ -826,7 +883,7 @@ steps = {s['step']: s for s in res['steps']}
 assert not res['ok'] and '다시 계획' in steps['kiro mcp']['error'] and mcp_json.read_bytes() == before, res
 S.run(VAULT, apply=True, only=['kiro'])
 rep, code = S.run(VAULT, apply=True, only=['kiro'])
-assert code == 0 and read(mcp_json)['mcpServers']['osk-system']['args'] == [server.as_posix()], read(mcp_json)
+assert code == 0 and read(mcp_json)['mcpServers']['osk-system']['args'] == args, read(mcp_json)
 # A path update does not lift the user's policy on the entry (PR #108 review). This vault's
 # entry run by another Python keeps every field but its command, including a restriction
 # added while the plan waited for confirmation.
@@ -842,7 +899,7 @@ mcp_json.write_text(json.dumps(data), encoding='utf-8')
 res = S._apply(VAULT, p)
 assert res['ok'], res
 assert read(mcp_json)['mcpServers']['osk-system'] == {
-    'command': vpy.as_posix(), 'args': [server.as_posix()], 'env': {'A': '1'},
+    'command': vpy.as_posix(), 'args': args, 'env': {'A': '1'},
     **policy, 'disabledTools': ['append_raw', 'create_node']}, read(mcp_json)
 # Another vault's entry keeps only the policy: its environment points at that vault.
 data = read(mcp_json)
@@ -852,7 +909,7 @@ mcp_json.write_text(json.dumps(data), encoding='utf-8')
 S.run(VAULT, apply=True, only=['kiro'])
 rep, code = S.run(VAULT, apply=True, only=['kiro'])
 assert code == 0 and read(mcp_json)['mcpServers']['osk-system'] == {
-    'command': vpy.as_posix(), 'args': [server.as_posix()], **policy}, (rep, read(mcp_json))
+    'command': vpy.as_posix(), 'args': args, **policy}, (rep, read(mcp_json))
 # A hook the user added to osk's file stays, even one Kiro cannot read; osk's own entries are
 # replaced, not doubled.
 added = {'name': 'mine too', 'trigger': 'Stop', 'action': {'type': 'command', 'command': 'echo hi'}}
@@ -907,7 +964,7 @@ S.run(VAULT, apply=True, only=['antigravity'])
 rep, code = S.run(VAULT, apply=True, only=['antigravity'])
 assert code == 0 and rep['ok'], rep
 assert read(mcp_json) == {'mcpServers': {'other': other, 'osk-system': {
-    'command': vpy.as_posix(), 'args': [server.as_posix()]}}}, read(mcp_json)
+    'command': vpy.as_posix(), 'args': [server.as_posix(), '--harness', 'antigravity']}}}, read(mcp_json)
 written = read(hooks_json)
 assert (written['lint'], written['quiet']) == (lint, quiet), written
 mine = written['osk-system']

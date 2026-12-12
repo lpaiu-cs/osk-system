@@ -218,7 +218,11 @@ checks each connection.
 [Getting started](docs/GETTING-STARTED.md#step-2-install-the-engine-and-record-the-release-baseline)
 shows the same steps one command at a time.
 
-- **Another MCP client:** copy [.mcp.json.example](.mcp.json.example) and replace
+- **Automatic capture.** After registration, send **osk 활성화 확인** as the
+  first message of a new conversation. After the answer, run
+  `python _governance/_engine/scripts/setup.py doctor --harness codex --verify`.
+  Replace `codex` with `claude`, `kiro` or `antigravity` as appropriate.
+- **Tools only in another MCP client.** Copy [.mcp.json.example](.mcp.json.example) and replace
   `<REPO>` with the vault's absolute path (on Windows the interpreter is
   `.venv/Scripts/python.exe`). The [setup guide](docs/SETUP.md) covers
   client-specific registration, hooks and Windows commands. The detailed

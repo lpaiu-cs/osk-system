@@ -262,16 +262,21 @@ scope나 Person 아래에 두지 않는다(헌법 4조 3항). 구판이 scope �
 보호영역 권위와 pin은 **표면에 영구히 노출하지 않는다**(Mechanism §6-2 2항).
 지정·해제·승인·반려의 발의는 사용자 전속이므로 아래 CLI에만 있다.
 
+**도구만 사용**하려면 `.mcp.json.example`의 `<REPO>`를 바꿔 연결한다.
+**자동 포착까지 확인**하려면 해당 앱의 MCP 등록에 `--harness`와 앱 이름을 넣고 훅 세 개도 등록한다.
+새 대화 첫 입력으로 **osk 활성화 확인**을 보내고, 답변이 끝난 뒤 아래 [연결 점검](#연결-점검-doctor)을 따른다.
+
 Claude Code에 user scope로 등록:
 
 ```bash
-claude mcp add --scope user osk-system -- <REPO>/.venv/bin/python <REPO>/_governance/_engine/mcp_server.py
+claude mcp add --scope user osk-system -- <REPO>/.venv/bin/python <REPO>/_governance/_engine/mcp_server.py --harness claude
 ```
 
 JSON 설정 파일을 직접 쓰는 클라이언트(Antigravity의
-`~/.gemini/config/mcp_config.json` 등)는 `.mcp.json.example`을 그대로 베끼고
-`<REPO>`만 바꾼다. Codex는 TOML(`~/.codex/config.toml`)을 읽으므로 JSON을 베끼지
-않고 `codex mcp add osk-system -- <REPO>/.venv/bin/python <REPO>/_governance/_engine/mcp_server.py`로
+`~/.gemini/config/mcp_config.json` 등)는 `.mcp.json.example`에서
+`<REPO>`를 바꾼다. 자동 포착을 확인하려면 `"--tools-only"`도
+`"--harness", "antigravity"` 또는 `"--harness", "kiro"`로 바꾼다. Codex는 TOML(`~/.codex/config.toml`)을 읽으므로 JSON을 베끼지
+않고 `codex mcp add osk-system -- <REPO>/.venv/bin/python <REPO>/_governance/_engine/mcp_server.py --harness codex`로
 등록한다. 전송은 stdio다.
 
 Windows에서는 두 경로의 실행 파일 부분이 `.venv\Scripts\python.exe`가 되고,
@@ -713,7 +718,7 @@ Kiro는 B 등급이다 — 시작·입력·종료 훅과 대화 전사는 있고
 `~/.kiro/settings/mcp.json`:
 
 ```json
-{"mcpServers": {"osk-system": {"command": "<PYTHON>", "args": ["<ENGINE>/mcp_server.py"]}}}
+{"mcpServers": {"osk-system": {"command": "<PYTHON>", "args": ["<ENGINE>/mcp_server.py", "--harness", "kiro"]}}}
 ```
 
 `~/.kiro/hooks/osk-system.json`:
@@ -763,7 +768,7 @@ Antigravity(2.0 앱)는 **B 등급**이다 — 시작·입력·종료 훅과 대
 `~/.gemini/config/mcp_config.json`:
 
 ```json
-{"mcpServers": {"osk-system": {"command": "<PYTHON>", "args": ["<ENGINE>/mcp_server.py"]}}}
+{"mcpServers": {"osk-system": {"command": "<PYTHON>", "args": ["<ENGINE>/mcp_server.py", "--harness", "antigravity"]}}}
 ```
 
 `~/.gemini/config/hooks.json`:
@@ -840,8 +845,21 @@ Antigravity(2.0 앱)는 **B 등급**이다 — 시작·입력·종료 훅과 대
 내고, `--harness`는 호스트 하나로 좁힌다. 설정이 osk를 띄우지 못하는 경우(Python
 3.11 미만, `mcp` 패키지 없음, 등록 명령의 Python 없음, 등록한 MCP Python이 서버를
 띄우지 못함)만 실패이며 종료코드 1이다.
-등록하지 않은 기능은 경고다. 이 기기에서 흔적이 없는 호스트(설정 폴더·실행 기록·PATH의
-CLI가 모두 없다)는 건너뛴다.
+맨 위의 앱별 활성화 상태를 먼저 본다. 사용하지 않는 앱은 정보로만 보인다.
+
+처음 쓸 앱을 계획 전에 정해 계획과 적용에 같은 `--harness`를 준다.
+등록과 신뢰를 마치고 새 대화에서 위 확인 요청에 대한 첫 답변이 끝나면 다음처럼 검증한다.
+`codex` 대신 `claude`, `kiro`, `antigravity`도 쓸 수 있다.
+
+```bash
+python _governance/_engine/scripts/setup.py doctor --harness codex --verify
+```
+
+`--verify`는 같은 대화의 시작·입력·종료 훅, MCP 실호출, 완료된 첫 턴 포착을 모두 확인해야 성공한다.
+비동기 포착 중에는 잠시 기다렸다가 다시 실행한다. 도구만 연결됨(`mcp_only`), 훅만 연결됨(`hooks_only`),
+일부 누락(`partial`), 신뢰 필요 또는 비활성화(`untrusted`), 확인 대기(`pending`)에서는 1로 끝난다.
+기본 점검은 기존 종료코드를 유지한다. 시작·입력에서 반쪽 활성화를 알리면 화면이 없는 앱에서는
+안내문을 사용자에게 전한 뒤에만 지정된 `doctor --told` 명령을 실행한다.
 
 - **등록.** MCP 서버와 세 훅이 이 vault의 엔진 사본(`<vault>/_governance/_engine`)을
   부르는지 본다 — 훅과 서버는 자기 파일 자리로 vault를 찾으므로 다른 자리의 엔진을
@@ -860,10 +878,9 @@ CLI가 모두 없다)는 건너뛴다.
   키·그 훅을 돌린 Python 경로·시각뿐이다. 등록됐는데 기록이 없으면 Claude Code에는
   새 세션을, Codex에는 `/hooks`의 신뢰를, Kiro에는 작업 폴더 신뢰와 새 채팅을, Antigravity에는
   새 대화를 안내한다.
-  Codex는 `config.toml`의
-  `[hooks.state]`에 지금 등록의 신뢰 기록이 있는지 먼저 본다. 실행 기록은
-  호스트·사건별이라 옛 등록의 실행일 수 있으므로, 신뢰 기록이 없으면 실행 기록이
-  있어도 경고한다(신뢰 기록이 있으면 정의가 바뀌었는지는 실행 기록이 말한다). 문서의 자리 밖(프로젝트 설정·플러그인)에 등록한 훅도 실행 기록으로 드러나고,
+  Codex는 가능하면 `hooks/list`에서 현재 해시와 신뢰·활성 여부를 대조한다.
+  CLI를 조회할 수 없으면 등록 파일의 신뢰 기록을 검사하고, 확인용 대화에서 실행 증거를 요구한다.
+  문서의 자리 밖(프로젝트 설정·플러그인)에 등록한 훅도 실행 기록으로 드러나고,
   입력을 읽지 못해 호스트를 알아보지 못한 실행은 엔진 항목에 따로 보인다. 기록은 이
   판의 훅이 처음 불린 때부터 쌓인다.
 - **중복.** 같은 사건이 두 자리에 등록되면 호스트는 훅을 같은 입력으로 두 번 띄운다.
@@ -876,9 +893,10 @@ CLI가 모두 없다)는 건너뛴다.
   호출이 있었으면 경고한다. SessionStart는 묶음의 matcher가 고르는 시작 원인(`startup`·
   `resume`·`clear`·`compact`)이 겹칠 때만 함께 걸린다 — `startup` 묶음과 `resume` 묶음에
   따로 둔 등록은 중복이 아니다.
-- **전달.** 세션 시작 훅은 `overview(session=…)` 호출을 안내한다. 그 프로젝트 키의
-  `overview`가 세션 시작 뒤에 불렸으면 훅 문맥이 모델에 닿았다고 본다. 짐작이지
-  증명이 아니다 — 기록이 없으면 새 세션에서 프로젝트 키를 물어 확인하라고 안내한다.
+- **전달.** 첫 대화 확인에만 시작 문맥의 일회용 값을 붙여 `overview`를 호출한다.
+  서버는 등록 인자의 앱 이름과 대화별 확인값을 대조하고 본래 프로젝트 키로 조회한다.
+  기기 로컬 실행 기록에는 앱과 대화 ID, 키, 시각, 확인값과 포착 위치만 남긴다.
+  프로젝트 키만 같은 다른 대화나 작업자 호출로는 확인되지 않는다.
 - **판본.** 관측한 판본과 출처를 참고 정보로 표시한다. Codex와 Antigravity는 판본이 기록된
   가장 최근 훅 실행을 본다. Codex는 기록이 없으면 설정된 fork CLI의 판본을 조회하고,
   조회할 수 없으면 최근 대화의 생성 판본을 표시한다.

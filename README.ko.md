@@ -190,7 +190,10 @@ python _governance/_engine/scripts/setup.py --interactive
 `python _governance/_engine/scripts/setup.py doctor`로 연결을 점검한다. 같은 과정을 한
 명령씩 따라가려면 [시작 안내서 2단계](docs/GETTING-STARTED.ko.md#2단계-엔진-설치와-릴리스-기준선-기록)를 본다.
 
-- **다른 MCP 클라이언트:** [.mcp.json.example](.mcp.json.example)을 복사해 `<REPO>`를 vault의
+- **자동 포착 확인.** 등록한 앱의 새 대화 첫 입력으로 **osk 활성화 확인**을 보낸다.
+  답변이 끝난 뒤 `python _governance/_engine/scripts/setup.py doctor --harness codex --verify`를 실행한다.
+  앱에 따라 `codex` 자리에 `claude`, `kiro`, `antigravity`를 쓴다.
+- **다른 MCP 클라이언트에서 도구만 사용.** [.mcp.json.example](.mcp.json.example)을 복사해 `<REPO>`를 vault의
   절대경로로 바꾼다(Windows의 인터프리터는 `.venv/Scripts/python.exe`). 클라이언트별 등록·훅
   설정과 Windows 명령은 [설치·운용 가이드](docs/SETUP.md)를 따른다.
 - **Obsidian:** `my-osk-vault` 폴더를 보관함으로 연다.

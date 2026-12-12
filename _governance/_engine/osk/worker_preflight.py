@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -17,6 +18,7 @@ import time
 from . import containment, core, conversation_state, native_cli
 from .containment import containment_breach, containment_path
 from . import harness as adapters
+from .harness import base
 from .vault import Vault
 
 
@@ -207,31 +209,73 @@ def _codex_hook_args() -> list[str]:
     return ['-c', 'features.hooks=true', '-c', 'hooks=' + _toml_value(CODEX_FORK_HOOKS)]
 
 
+def _codex_hooks(argv: list, cwd: str, env: dict, timeout: float = 5) -> list[dict] | None:
+    """Read one cwd's hooks/list before closing stdin. None means no usable reply, [] means hooks off."""
+    with subprocess.Popen(argv, cwd=cwd, env=env, shell=False, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, text=True, encoding='utf-8', creationflags=NO_WINDOW) as proc:
+        timer = threading.Timer(timeout, proc.kill)
+        timer.start()
+        try:
+            proc.stdin.write(''.join(json.dumps(m) + '\n' for m in (
+                {'method': 'initialize', 'id': 0, 'params': {'clientInfo': {'name': 'osk', 'version': '0'}}},
+                {'method': 'initialized'}, {'method': 'hooks/list', 'id': 1, 'params': {'cwds': [cwd]}})))
+            proc.stdin.flush()
+            reply = next((m for m in map(json.loads, proc.stdout) if isinstance(m, dict) and m.get('id') == 1), {})
+        except (OSError, ValueError, RecursionError):
+            return None
+        finally:
+            timer.cancel()
+            proc.kill()
+    result = reply.get('result')
+    data = result.get('data') if isinstance(result, dict) else None
+    if not isinstance(data, list) or len(data) != 1 or not isinstance(data[0], dict):
+        return None
+    item = data[0]
+    if item.get('errors') or base.fold(str(item.get('cwd', cwd))) != base.fold(cwd):
+        return None
+    hooks = item.get('hooks')
+    return hooks if isinstance(hooks, list) and all(isinstance(h, dict) for h in hooks) else None
+
+
 def _codex_hook_ready(argv: list, cwd: str, env: dict, timeout: float = 5) -> bool:
-    """Whether native `app-server` hooks/list (`argv`) finds the fork's deny hook enabled and trusted.
-    An active profile's features, a managed hooks-only policy or a changed Codex hash drops it
-    silently, and read-only does not bound other MCP servers or app connectors (#85). No inference;
-    app-server leaves at stdin EOF before answering, so the reply is read first."""
-    proc = subprocess.Popen(argv, cwd=cwd, env=env, shell=False, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                            stderr=subprocess.DEVNULL, text=True, encoding='utf-8', creationflags=NO_WINDOW)
-    timer = threading.Timer(timeout, proc.kill)
-    timer.start()
-    try:
-        proc.stdin.write(''.join(json.dumps(m) + '\n' for m in (
-            {'method': 'initialize', 'id': 0, 'params': {'clientInfo': {'name': 'osk', 'version': '0'}}},
-            {'method': 'initialized'}, {'method': 'hooks/list', 'id': 1, 'params': {'cwds': [cwd]}})))
-        proc.stdin.flush()
-        reply = next((m for m in map(json.loads, proc.stdout) if m.get('id') == 1), {})
-    except (OSError, ValueError):
-        reply = {}
-    finally:
-        timer.cancel()
-        proc.kill()
-        proc.wait()
+    """The fork's deny hook must be enabled and trusted even under profile and managed policies."""
     (key, state), = CODEX_FORK_HOOKS['state'].items()
     return any(h.get('key') == key and h.get('enabled') is True and h.get('trustStatus') == 'trusted'
                and h.get('currentHash') == state['trusted_hash']
-               for e in (reply.get('result') or {}).get('data') or [] for h in e.get('hooks') or [])
+               for h in _codex_hooks(argv, cwd, env, timeout) or [])
+
+
+def _codex_trusted(hook: dict, reported: dict, trusted: dict) -> bool:
+    """Check this exact registration, including the group and the index within the group."""
+    snake = re.sub(r'(?<!^)(?=[A-Z])', '_', hook['event']).lower()
+    key = base.fold(f"{hook['file']}:{snake}:{hook['group']}:{hook['index']}")
+    row = reported.get(key, {})
+    return (row.get('enabled') is True and row.get('trustStatus') == 'trusted'
+            and isinstance(row.get('currentHash'), str) and bool(row['currentHash'])
+            and row['currentHash'] == trusted.get(key))
+
+
+def codex_hook_trust(vault: Vault, hooks: list[dict]) -> dict[str, bool]:
+    """Doctor only. Ask without fork overrides. A successful empty listing means disabled registrations.
+    An absent or incompatible CLI leaves the static checks in force. Each event may have split matchers."""
+    if not hooks:
+        return {}
+    try:
+        cli = shutil.which('codex') or native_cli.codex_ancestor()
+        if not cli:
+            return {}
+        rows = _codex_hooks([cli, 'app-server'], str(vault.root), dict(os.environ))
+        config = codex_config(os.environ).get('hooks')
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return {}
+    if rows is None:
+        return {}
+    states = config.get('state') if isinstance(config, dict) else None
+    trusted = {base.fold(k): v.get('trusted_hash') for k, v in states.items()
+               if isinstance(v, dict)} if isinstance(states, dict) else {}
+    reported = {base.fold(h['key']): h for h in rows if isinstance(h.get('key'), str)}
+    return {name: all(_codex_trusted(h, reported, trusted) for h in hooks if h['event'] == name)
+            for name in {h['event'] for h in hooks}}
 
 
 def codex_config(env: dict) -> dict:

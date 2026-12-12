@@ -56,10 +56,12 @@ def main() -> None:
         if not first_call(vault, "stop", env, host):
             return
         try:
+            from osk.harness import activation
+            harness, sid, _ = conversation_capture.hook_source(vault, env)
+            activation.stopped(vault, harness, sid, key)
             if response_growth.launch(vault, env, key):
                 return
             response_growth.defer(vault, env, key, probe_due=False)
-            harness, sid, _ = conversation_capture.hook_source(vault, env)
             seen = conversation_capture.status(vault, harness, sid)
         except conversation_capture.SubagentEvent:
             return  # The root conversation's own Stop owns its state.

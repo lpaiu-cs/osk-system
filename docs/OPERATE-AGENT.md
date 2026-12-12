@@ -166,6 +166,11 @@ When the update refuses or breaks:
 python _governance/_engine/scripts/setup.py doctor
 ```
 
+Read the activation summary first. To verify an installation, use
+[the first conversation check](INSTALL-AGENT.md#8-check-the-connection).
+The default command keeps its usual exit codes. With `--harness HOST --verify`,
+an incomplete first turn also returns a nonzero exit code.
+
 It is read-only. For each host it shows whether the MCP server and the three
 hooks point at this vault, when each hook last ran on this device, whether the
 session-start text reached the agent, the host version, and the fork setup. It

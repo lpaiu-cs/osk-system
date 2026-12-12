@@ -5,7 +5,7 @@
  },
  "totals": {
   "upward_imports": 0,
-  "lazy_imports": 20,
+  "lazy_imports": 16,
   "two_module_cycles": 0,
   "tangled_modules": 0,
   "private_access": 0,
@@ -14,21 +14,19 @@
   "broad_except": 0,
   "boundary_excepts": 43,
   "isolated_excepts": 44,
-  "oversize_functions": 92,
-  "excess_lines": 605,
-  "excess_branches": 721,
+  "oversize_functions": 91,
+  "excess_lines": 598,
+  "excess_branches": 709,
   "late_loads": 0
  },
  "upward_imports": {},
  "lazy_imports": {
   "osk.cluster_gate": 1,
-  "osk.doctor": 2,
   "osk.evidence": 1,
   "osk.growth": 1,
   "osk.node_moves": 1,
   "osk.raw": 1,
   "osk.response_growth": 2,
-  "osk.services": 2,
   "osk.setup": 1,
   "osk.transcripts": 1,
   "osk.validate": 4,
@@ -94,6 +92,10 @@
    80,
    34
   ],
+  "osk.cli:_doctor_cmd": [
+   30,
+   16
+  ],
   "osk.cli:_growth_cmd": [
    41,
    18
@@ -137,10 +139,6 @@
   "osk.distillation:discover": [
    51,
    23
-  ],
-  "osk.doctor:_engine": [
-   43,
-   18
   ],
   "osk.doctor:_hook": [
    53,
@@ -314,10 +312,6 @@
    30,
    19
   ],
-  "osk.setup:_apply": [
-   59,
-   20
-  ],
   "osk.setup:_apply_extras": [
    42,
    26
@@ -327,8 +321,8 @@
    30
   ],
   "osk.setup:_mcp": [
-   56,
-   30
+   43,
+   25
   ],
   "osk.setup:_schedule": [
    66,
@@ -343,8 +337,8 @@
    28
   ],
   "osk.setup:text": [
-   48,
-   27
+   49,
+   28
   ],
   "osk.topology:topology_check": [
    61,
@@ -403,8 +397,8 @@
    20
   ],
   "scripts.hooks.claude_session_start:capture_blocks": [
-   82,
-   34
+   75,
+   33
   ],
   "scripts.osk_turn_ledger:attribute_costs": [
    31,
