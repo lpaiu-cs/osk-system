@@ -9,8 +9,10 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 
 from . import contract
+from .core import sha256_bytes
 
 # 옵시디언 태그 방어 (Mechanism §8 7항). `#1227` 같은 순수 숫자 참조는
 # 옵시디언 태그가 아니지만(태그는 비숫자 문자 1개 이상 필요), 조사·가운뎃점이
@@ -91,6 +93,65 @@ def split_observations(body: str) -> tuple[str, str]:
 def main_prose(body: str) -> str:
     """끝 관측 절을 뺀 정규화 주장 본문 — `norm_body`와 같은 정규화를 적용한다."""
     return norm_body(split_observations(body)[0])
+
+
+def main_prose_digest(body: str) -> str:
+    """끝 관측 절을 뺀 정규화 주장 본문(`main_prose`)의 결정적 SHA-256 해시(#491)."""
+    return sha256_bytes(main_prose(body).encode("utf-8"))
+
+
+COVERED_MIN_CHARS = 10
+COVERED_MAX_CHARS = 200
+_COVERED_DECOR_RE = re.compile(r"[\s*_~`#>\-|\[\]()\"'.,:;!?·—–/\\]+")
+
+
+def covered_searchable(body: str) -> str:
+    """`covered_by` 대조용 `main_prose` 텍스트 — 코드 블록(펜스·들여쓰기 코드)과 제목 행을 분리자로
+    치환한다(#491). 일반 문장 안의 인라인 코드(경로·식별자·플래그)는 서술의 일부로 남긴다."""
+    mp = unicodedata.normalize("NFC", main_prose(body))
+    out = []
+    for _off, line, content, code, _cont in contract.md_lines(mp):
+        out.append("\x00" if code or _ATX.match(content) else line.rstrip("\r"))
+    return "\n".join(out)
+
+
+def covered_match_count(body: str, quote: str) -> int:
+    """`covered_searchable(body)`에서 `quote`가 공백 관용 일치로 매칭되는 위치 수."""
+    hay = covered_searchable(body)
+    q = unicodedata.normalize("NFC", norm_newlines(quote)).strip()
+    if not q or "\x00" in q:
+        return 0
+    best = 0
+    for cand in dict.fromkeys((q, space_numeric_tags(q))):
+        tokens = cand.split()
+        if not tokens:
+            continue
+        pat = r"\s+".join(re.escape(tok) for tok in tokens)
+        hits = sum(1 for _ in re.finditer(f"(?={pat})", hay))
+        if hits > best:
+            best = hits
+    return best
+
+
+def validate_covered_by(body: str, covered_by: str) -> tuple[str | None, str | None]:
+    """`covered_by` 구절 검증 — 성공 시 `(정규화 구절, None)`, 실패 시 `(None, 오류 문구)`(#491)."""
+    if not isinstance(covered_by, str):
+        return None, "covered_by는 비어 있지 않은 문자열이어야 한다"
+    q = unicodedata.normalize("NFC", norm_newlines(covered_by)).strip()
+    if not q or "\x00" in q or len(q) > COVERED_MAX_CHARS:
+        return None, f"covered_by는 1..{COVERED_MAX_CHARS}자여야 한다"
+    substantive = "".join(
+        ch for ch in _COVERED_DECOR_RE.sub("", q)
+        if unicodedata.category(ch) not in ("Cf", "Cc", "Zs"))
+    if len(substantive) < COVERED_MIN_CHARS:
+        return None, f"covered_by는 공백·장식을 제외한 실질 문자 {COVERED_MIN_CHARS}자 이상이어야 한다"
+    hits = covered_match_count(body, q)
+    if hits == 0:
+        return None, ("covered_by 구절이 현재 노드 본문(main_prose)에 없다 — "
+                      "본문에 실존하는 유일 구절을 인용하거나 본문을 개정하라")
+    if hits > 1:
+        return None, "covered_by 구절이 본문에 여러 번 나온다 — 유일하게 구분되도록 더 길게 인용하라"
+    return q, None
 
 
 def is_item(line: str) -> bool:

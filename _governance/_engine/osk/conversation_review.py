@@ -6,8 +6,8 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
-from . import (conversation_capture, conversation_state, core, distillation, graph, placement, raw, scope_memory,
-               transcripts, write)
+from . import (conversation_capture, conversation_state, core, distillation, graph, placement, provenance, raw,
+               scope_memory, transcripts, write)
 from .vault import Vault
 
 
@@ -198,8 +198,9 @@ def _review_state_locked(vault: Vault, s: dict, through: str) -> dict:
     out = {**result, "status": "complete", "review": last, "semantic_verified": False}
     if last["outcome"] == "preserved":
         idx, records = graph.Index(vault), raw.Records(vault)
+        prov_index = provenance.event_index(provenance.read_rows(vault))
         broken = [{"key": r["key"], "reason": why} for r in last["receipts"]
-                  if (why := distillation.structure(vault, r, idx, records))]
+                  if (why := distillation.structure(vault, r, idx, records, prov_index=prov_index))]
         if broken:
             out["structure"] = broken
     return out

@@ -147,7 +147,7 @@ def _is_valid_aux_receipt(record: dict, node_id: str,
         return eid in active_eids and eid not in excluded_eids
     key = record.get("key")
     if isinstance(key, str) and key:
-        if provenance.event_id_for("distilled", key, node_id) in excluded_eids:
+        if any(provenance.event_id_for(k, key, node_id) in excluded_eids for k in ("distilled", "covered")):
             return False
     return True
 

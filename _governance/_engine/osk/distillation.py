@@ -24,54 +24,11 @@ _TARGETS = ("scope", "domain", "person")
 _job_path = distillation_store.job_path
 _load = distillation_store.load
 _save = distillation_store.save
-
-
-def _unwrap(ref: str) -> str:
-    if not isinstance(ref, str) or not ref.strip():
-        raise write.WriteError("distill source must be a nonempty reference")
-    ref = ref.strip()
-    return ref[2:-2].strip() if ref.startswith("[[") and ref.endswith("]]") else ref
-
-
-def _source(vault: Vault, ref: str, idx, records: raw.Records | None = None) -> dict:
-    value = _unwrap(ref)
-    if raw.is_native(value):
-        raise write.WriteError(
-            "native:... 원시 턴은 먼저 cite_round로 인용한 뒤 반환된 round_ref를 넣어라")
-    if "#" in value:
-        path, number = raw.parse_ref(value)
-        if number is None:
-            raise write.WriteError(
-                "raw source requires an exact numeric round anchor (예: _cited/<기록>.md#1 또는 3cb03a1b#1)")
-        # cite_round의 짧은 coordinate(예: 3cb03a1b#1)도 유일하면 자동 해소한다(#455).
-        p = (records or raw.Records(vault)).file(path) if "/" not in path else raw.raw_file(vault, path)
-        text = raw.read_exact(p)
-        raw.next_index(text)  # duplicate/damaged rounds are not resolvable evidence
-        span = raw.round_spans(text).get(number)
-        if span is None:
-            raise write.WriteError(
-                "source round does not exist — cite_round의 round_ref 또는 read_cited 목차로 번호를 확인하라")
-        # Trailing round separators are not evidence; later append must not
-        # invalidate the unchanged round. Hash the full stored round, untruncated.
-        source = {"ref": raw.canonical_ref(vault, f"{posix_rel(p, vault.root)}#{number}"),
-                  "path": posix_rel(p, vault.root), "hash": raw.round_hash(text[span[0]:span[1]])}
-        native = raw.cited_native(text[span[0]:span[1]])
-        if native:
-            source["native"] = native  # The cited original turn binds review receipts,
-            words = raw.cited_header(text[span[0]:span[1]]).get("user_sha256")
-            if words:
-                source["native_user"] = words  # with the words it cited.
-        return source
-    p = nodefile.live_locate(vault, value, idx)
-    if p is None or not p.is_file() or placement.space_of(vault, p)[0] not in ("scope", "domain"):
-        raise write.WriteError(
-            "source must resolve to a Scope/Domain node or exact raw round — "
-            "기존 노드 제목·id를 확인하거나 대화 턴이면 cite_round로 먼저 인용하라")
-    node = contract.parse(p)
-    if not prose.norm_body(node.body):
-        raise write.WriteError("source node has no retained body")
-    return {"ref": node.id, "path": posix_rel(p, vault.root), "hash": sha256_file(p),
-            "id": node.id, "name": p.stem}
+_unwrap = distillation_store.unwrap_ref
+_source = distillation_store.resolve_source
+_cites = distillation_store.cited_sources
+_source_claude_key = distillation_store.source_claude_key
+_node_claude_keys = distillation_store.node_claude_keys
 
 
 def _sources_collect(vault: Vault, items, idx) -> tuple[list[dict], list[str]]:
@@ -183,15 +140,39 @@ def _check_sources(vault: Vault, job: dict, idx) -> None:
             raise write.WriteError("source changed or crossed its top-level cluster; pending")
 
 
-def _segments(body: str, headings: bool = True) -> list[str]:
+def _segments(body: str, headings: bool = True, *, main_only: bool = False) -> list[str]:
     """보존 확인의 단위 해시."""
-    return [sha256_bytes(t.encode()) for t in prose.segment_texts(body, headings)]
+    src = prose.main_prose(body) if main_only else body
+    return [sha256_bytes(t.encode()) for t in prose.segment_texts(src, headings)]
 
 
-def _added_segments(old_body: str, new_body: str, headings: bool = True) -> list[str]:
+def _added_segments(old_body: str, new_body: str, headings: bool = True, *, main_only: bool = False) -> list[str]:
     """이 쓰기가 더하거나 바꾼 단위 — 영수증이 결속하는 것은 이것뿐이다."""
-    before = set(_segments(old_body, headings))
-    return sorted({s for s in _segments(new_body, headings) if s not in before})
+    before = set(_segments(old_body, headings, main_only=main_only))
+    return sorted({s for s in _segments(new_body, headings, main_only=main_only) if s not in before})
+
+
+def _check_target_binding(p: Path, body: str, target: dict) -> None:
+    if target.get("covered_by"):
+        _q, err = prose.validate_covered_by(body, target["covered_by"])
+        if err:
+            raise write.WriteError(f"covered_by no longer valid: {err}; pending")
+        return
+    if target.get("paragraphs_scope") == "main_prose":
+        if target.get("paragraphs"):
+            if not set(target["paragraphs"]) <= set(_segments(body, main_only=True)):
+                raise write.WriteError("distilled paragraphs changed; pending")
+            return
+        if target.get("main_prose_hash"):
+            if prose.main_prose_digest(body) != target["main_prose_hash"]:
+                raise write.WriteError("distilled main_prose changed; pending")
+            return
+        raise write.WriteError("target binding incomplete; pending")
+    if target.get("paragraphs"):
+        if not set(target["paragraphs"]) <= set(_segments(body)):
+            raise write.WriteError("distilled paragraphs changed; pending")
+    elif sha256_file(p) != target["hash"]:
+        raise write.WriteError("target bytes changed; pending")
 
 
 def _retained_target(vault: Vault, target: dict, idx) -> Path:
@@ -204,35 +185,15 @@ def _retained_target(vault: Vault, target: dict, idx) -> Path:
     body = contract.parse(p).body
     if not prose.norm_body(body):
         raise write.WriteError("target bytes changed; pending")
-    if target.get("paragraphs"):
-        # 증류한 단위가 그대로 남아 있으면 보존이다 — 같은 노드의 무관한 편집은 깨지 않는다.
-        if not set(target["paragraphs"]) <= set(_segments(body)):
-            raise write.WriteError("distilled paragraphs changed; pending")
-    elif sha256_file(p) != target["hash"]:
-        raise write.WriteError("target bytes changed; pending")
+    _check_target_binding(p, body, target)
     return p
-
-
-def _cites(vault: Vault, node, idx, *, legacy: bool = False) -> set[str]:
-    """노드가 다는 출처 — `derived-from`의 노드와 근거 절 줄이 가리키는 인용 라운드(헌법 제8조
-    5·6항). `derived-from`에 남은 인용 라운드는 옛 형식이라 세지 않는다. `legacy`는 v1 작업의
-    영수증만 준다 — 그 작업은 인용 라운드를 `derived-from`에 위키 표기로 다는 것으로 끝났다."""
-    out = evidence.cited_rounds(vault, node.body)
-    for ref in contract.stored_edges(node.meta.get("derived-from")):
-        try:
-            source = _source(vault, ref, idx)
-        except (write.WriteError, OSError, ValueError, TypeError):
-            # An unrelated pre-existing citation need not be a valid new
-            # distillation input. Only the requested evidence is certified.
-            continue
-        if legacy or source.get("id"):
-            out.add(source["ref"])
-    return out
 
 
 def _receipt(job: dict, reason: str | None = None) -> dict:
     out = {"key": job["key"], "status": "pending" if reason else "complete",
            "sources": job["sources"], "target": job["target"], "hub": job["hub"]}
+    if job.get("kind") == "covered":
+        out["kind"] = "covered"
     for field in ("provenance_event_id", "provenance_sources",
                   "provenance_region_heads", "provenance_accepted_regions"):
         if job.get(field):
@@ -242,46 +203,19 @@ def _receipt(job: dict, reason: str | None = None) -> dict:
     return out
 
 
-def _source_claude_key(source: dict) -> tuple[str, str, str] | None:
-    native = source.get("native") or ""
-    usha = source.get("native_user")
-    if not (native.startswith("native:claude:") and isinstance(usha, str) and usha):
-        return None
-    parts = native.split(":", 3)
-    return ("claude", parts[3], usha) if len(parts) == 4 and raw.UUID_RE.fullmatch(parts[3]) else None
-
-
-def _node_claude_keys(vault: Vault, node, records: raw.Records) -> set[tuple[str, str, str]]:
-    """노드 관측 절이 인용한 Claude UUID 턴 `(harness, turn_uuid, user_sha256)` 집합(#442)."""
-    keys = set()
-    for ref in evidence.cited_rounds(vault, node.body, records):
-        path_s, idx_num = raw.parse_ref(ref)
-        if idx_num is None:
-            continue
-        try:
-            key = records.claude_turn_key(records.raw_file(path_s), idx_num)
-        except (write.WriteError, OSError, ValueError):
-            continue
-        if key:
-            keys.add(key)
-    return keys
-
-
 def _sources_cited(vault: Vault, sources: list[dict], node, idx,
                    records: raw.Records | None = None, *, use_edge_key: bool = False, legacy: bool = False) -> bool:
     """`sources` 전부가 `node`에 인용돼 있는가 — 정확한 기록 좌표가 기본이며, 포크 중복 이행으로
     다른 기록의 같은 Claude `(UUID, user_sha256)` 줄로 합쳐진 경우에도 동일 턴으로 인정한다(#442).
-    `derived-from`은 노드만 센다 — `legacy`는 `_cites`의 것이다."""
+    `derived-from`은 노드만 센다 — `legacy`는 `distillation_store.cited_sources`의 것이다."""
+    if not use_edge_key:
+        return distillation_store.sources_cited_in_node(vault, sources, node, idx, records, legacy=legacy)
     records = raw.Records(vault) if records is None else records
-    if use_edge_key:
-        kept = {write.edge_key(vault, ref, idx, records)
-                for ref in (*(r for r in contract.stored_edges(node.meta.get("derived-from"))
-                              if not placement.is_record_ref(r)),
-                            *evidence.cited_rounds(vault, node.body, records))}
-        missing = [s for s in sources if write.edge_key(vault, s["ref"], idx, records) not in kept]
-    else:
-        kept = _cites(vault, node, idx, legacy=legacy)
-        missing = [s for s in sources if raw.canonical_ref(vault, s["ref"]) not in kept]
+    kept = {write.edge_key(vault, ref, idx, records)
+            for ref in (*(r for r in contract.stored_edges(node.meta.get("derived-from"))
+                          if not placement.is_record_ref(r)),
+                        *evidence.cited_rounds(vault, node.body, records))}
+    missing = [s for s in sources if write.edge_key(vault, s["ref"], idx, records) not in kept]
     if not missing:
         return True
     keys = _node_claude_keys(vault, node, records)
@@ -289,13 +223,7 @@ def _sources_cited(vault: Vault, sources: list[dict], node, idx,
 
 
 def _approved_blob_matches(vault: Vault, job: dict, entry_rel: str, blob: bytes, idx) -> bool:
-    if not distillation_store.target_matches_bytes(job["target"], Path(entry_rel), blob):
-        return False
-    try:
-        approved_node = contract.parse_bytes(Path(entry_rel), blob)
-    except ValueError:
-        return False
-    return _sources_cited(vault, job["sources"], approved_node, idx)
+    return distillation_store.approved_blob_matches(vault, job, entry_rel, blob, idx)
 
 
 def _approved_region_matches_target(vault: Vault, region: str, job: dict,
@@ -342,12 +270,19 @@ def _approved_target_regions(vault: Vault, job: dict, idx=None) -> dict[str, str
 
 
 def _ensure_provenance(vault: Vault, job: dict, idx=None) -> None:
-    """신규 증류(Step 1)의 출처 이벤트를 Git 추적 원장에 멱등 기록한다."""
+    """증류·재확인(`covered`) 출처 이벤트를 Git 추적 원장에 멱등 기록한다."""
     eid = job.get("provenance_event_id")
     if not isinstance(eid, str) or not eid:
         return
-    srcs = job.get("provenance_sources") or job["sources"]
+    srcs = _expected_prov_sources(vault, job)
     heads = job.get("provenance_region_heads")
+    if job.get("kind") == "covered":
+        cb = job["target"]["covered_by"]
+        if not provenance.has_active_event(vault, eid, job["target"]["id"], srcs,
+                                           kind="covered", covered_by=cb, region_heads=heads):
+            provenance.record_covered(vault, job["key"], job["target"]["id"], srcs, cb,
+                                      event_id=eid, region_heads=heads)
+        return
     acc = job.get("provenance_accepted_regions")
     if provenance.has_active_event(vault, eid, job["target"]["id"], srcs,
                                    region_heads=heads, accepted_regions=acc):
@@ -361,26 +296,82 @@ def _ensure_provenance(vault: Vault, job: dict, idx=None) -> None:
                                 event_id=eid, region_heads=heads, accepted_regions=acc)
 
 
-def _check_provenance(vault: Vault, job: dict) -> None:
-    eid = job.get("provenance_event_id")
+def _canon_prov_ref(vault: Vault, ref: str, is_node: bool = False) -> str:
+    if is_node or "#" not in ref:
+        return ref.strip()
+    try:
+        return raw.canonical_ref(vault, _unwrap(ref))
+    except (write.WriteError, ValueError):
+        return ref.strip()
+
+
+def _expected_prov_sources(vault: Vault, job: dict) -> list[dict]:
     srcs = job.get("provenance_sources") or job["sources"]
+    if job.get("provenance_sources"):
+        raw_req = {(_canon_prov_ref(vault, s["ref"]), s["hash"]) for s in job["sources"] if not s.get("id")}
+        prov_pairs = {(_canon_prov_ref(vault, s["ref"]), s["hash"]) for s in srcs if isinstance(s, dict)}
+        if not raw_req <= prov_pairs or len(srcs) != len(job["sources"]):
+            raise write.WriteError("provenance sources mismatch; pending")
+    return srcs
+
+
+def _provenance_args(vault: Vault, job: dict) -> tuple[str, str | None, list[dict], str | None, dict | None, dict | None]:
+    kind = "covered" if job.get("kind") == "covered" else "distilled"
+    covered_by = (job.get("target") or {}).get("covered_by") if kind == "covered" else None
+    eid = job.get("provenance_event_id")
+    return (kind, eid if isinstance(eid, str) and eid else None,
+            _expected_prov_sources(vault, job), covered_by,
+            job.get("provenance_region_heads"), job.get("provenance_accepted_regions"))
+
+
+def _check_provenance_not_blocked(vault: Vault, job: dict) -> None:
+    kind, eid, srcs, covered_by, heads, acc = _provenance_args(vault, job)
+    if not eid:
+        return
+    st = provenance.event_state(
+        vault, eid, job["target"]["id"], srcs, kind=kind,
+        covered_by=covered_by, region_heads=heads, accepted_regions=acc)
+    if st == "revoked":
+        raise write.WriteError("provenance event was revoked; use a new distill.key")
+    if st == "conflict":
+        raise write.WriteError(f"provenance event_id conflict: {eid}")
+
+
+def _check_provenance(vault: Vault, job: dict) -> None:
+    kind, eid, srcs, covered_by, heads, acc = _provenance_args(vault, job)
     target_id = job["target"]["id"]
-    heads = job.get("provenance_region_heads")
-    acc = job.get("provenance_accepted_regions")
-    if isinstance(eid, str) and eid:
-        if not provenance.has_active_event(vault, eid, target_id, srcs,
-                                           region_heads=heads, accepted_regions=acc):
+    if eid:
+        if not provenance.has_active_event(vault, eid, target_id, srcs, kind=kind,
+                                           covered_by=covered_by, region_heads=heads, accepted_regions=acc):
             raise write.WriteError("provenance record missing or revoked; pending")
         return
+    if kind == "covered":
+        raise write.WriteError("covered provenance_event_id missing; pending")
     key = job.get("key")
     if not isinstance(key, str) or not key:
         return
-    derived = provenance.event_id_for("distilled", key, target_id)
+    derived = provenance.event_id_for(kind, key, target_id)
     rows = provenance.read_rows(vault)
     if any(r.get("event_id") == derived for r in rows):
-        if not provenance.has_active_event(vault, derived, target_id, srcs,
-                                           region_heads=heads, accepted_regions=acc, rows=rows):
+        if not provenance.has_active_event(vault, derived, target_id, srcs, kind=kind,
+                                           covered_by=covered_by, region_heads=heads,
+                                           accepted_regions=acc, rows=rows):
             raise write.WriteError("provenance record missing or revoked; pending")
+
+
+_uses_ledger_raw_proof = distillation_store.uses_ledger_raw_proof
+
+
+def _verify_citations(vault: Vault, job: dict, node, idx) -> None:
+    if job.get("kind") == "covered":
+        return
+    if _uses_ledger_raw_proof(job):
+        node_srcs = [s for s in job["sources"] if s.get("id")]
+        if node_srcs and not _sources_cited(vault, node_srcs, node, idx):
+            raise write.WriteError("target provenance is incomplete; pending")
+        return
+    if not _sources_cited(vault, job["sources"], node, idx, legacy=job.get("version") == 1):
+        raise write.WriteError("target provenance is incomplete; pending")
 
 
 def _verify(vault: Vault, job: dict, idx=None, *, require_provenance: bool = True) -> dict:
@@ -389,13 +380,15 @@ def _verify(vault: Vault, job: dict, idx=None, *, require_provenance: bool = Tru
         idx = graph.Index(vault) if idx is None else idx
         nodefile.require_complete(idx)
         _check_sources(vault, job, idx)
-        target, hub = job["target"], job["hub"]
-        p = _retained_target(vault, target, idx)
-        node = contract.parse(p)
-        if not _sources_cited(vault, job["sources"], node, idx, legacy=job.get("version") == 1):
-            raise write.WriteError("target provenance is incomplete; pending")
+        p = _retained_target(vault, job["target"], idx)
+        _verify_citations(vault, job, contract.parse(p), idx)
         retained = True
-        placed = write.node_placement(vault, p, idx, selected=job)
+        try:
+            placed = write.node_placement(vault, p, idx, selected=job)
+        except write.WriteError as exc:
+            if job.get("kind") == "covered":
+                raise write.WriteError(f"covered placement incomplete: {exc}") from exc
+            raise
         if require_provenance:
             _check_provenance(vault, job)
         receipt = _receipt(job)
@@ -413,7 +406,7 @@ def _brief(receipt: dict) -> dict:
     """쓰기 응답에 싣는 영수증. 출처·대상·허브는 호출자가 방금 보낸 것의 되울림이라 빼고,
     끝난 단계는 상태만 남긴다. 끝나지 않은 단계는 남은 일을 알아야 하니 그대로 싣는다.
     온전한 영수증은 저널에 있고 `status`·`resume`이 그것을 읽는다."""
-    out = {k: receipt[k] for k in ("key", "status", "reason") if k in receipt}
+    out = {k: receipt[k] for k in ("key", "kind", "status", "reason") if k in receipt}
     for part in ("preservation", "placement"):
         if part in receipt:
             done = receipt[part].get("status") == "complete"
@@ -421,13 +414,37 @@ def _brief(receipt: dict) -> dict:
     return out
 
 
-def structure(vault: Vault, receipt: dict, idx=None, records=None) -> str | None:
+def _structure_provenance(vault: Vault, receipt: dict, node, idx, records, prov_index: dict | None) -> str | None:
+    target = receipt["target"]
+    if not _uses_ledger_raw_proof(receipt):
+        if not _sources_cited(vault, receipt["sources"], node, idx, records, use_edge_key=True):
+            return "target no longer cites its source"
+        return None
+    kind = "covered" if receipt.get("kind") == "covered" else "distilled"
+    covered_by = target.get("covered_by") if kind == "covered" else None
+    if kind == "covered":
+        if prose.validate_covered_by(node.body, covered_by or "")[1] is not None:
+            return "covered_by no longer uniquely matches target main_prose"
+    else:
+        node_srcs = [s for s in receipt["sources"] if s.get("id")]
+        if node_srcs and not _sources_cited(vault, node_srcs, node, idx, records, use_edge_key=True):
+            return "target no longer cites its source"
+    eid = receipt.get("provenance_event_id")
+    if not isinstance(eid, str) or not eid:
+        return "provenance record missing or revoked"
+    srcs = _expected_prov_sources(vault, receipt)
+    pidx = provenance.event_index(provenance.read_rows(vault)) if prov_index is None else prov_index
+    if not provenance.matches_active_event(pidx, eid, target["id"], srcs, kind=kind, covered_by=covered_by):
+        return "provenance record missing or revoked"
+    return None
+
+
+def structure(vault: Vault, receipt: dict, idx=None, records=None, *, prov_index: dict | None = None) -> str | None:
     """ACK 뒤의 구조 신호 — 대상이 남았는가, 같은 최상위 군집에 있는가, 출처를 아직
-    다는가(노드는 `derived-from`, 인용 라운드는 근거 절의 줄).
+    다는가(노드는 `derived-from`, 구형은 근거 절 줄, Step 2 증류·`covered`는 원장 활성 이벤트).
     문단·허브·출처 해시는 ACK 때 확인했고 다시 보지 않는다.
     걸리면 그 이유를 돌려줄 뿐 검토를 다시 열지 않는다.
-    영수증을 여럿 보는 읽기는 `idx`와 함께 `raw.Records` 하나를 건넨다 — 영수증마다 같은
-    기록 자리를 다시 찾지 않게."""
+    영수증을 여럿 보는 읽기는 `idx`·`raw.Records`·`prov_index`를 한 번만 만들어 건넨다."""
     try:
         idx = graph.Index(vault) if idx is None else idx
         target = receipt["target"]
@@ -438,11 +455,9 @@ def structure(vault: Vault, receipt: dict, idx=None, records=None) -> str | None
             return "target left its top-level cluster"
         node = contract.parse(p)
         records = raw.Records(vault) if records is None else records
-        if not _sources_cited(vault, receipt["sources"], node, idx, records, use_edge_key=True):
-            return "target no longer cites its source"
+        return _structure_provenance(vault, receipt, node, idx, records, prov_index)
     except (write.WriteError, OSError, ValueError, KeyError, TypeError) as e:
         return str(e)
-    return None
 
 
 def verify_receipt_locked(vault: Vault, receipt: dict, idx=None) -> dict:
@@ -611,8 +626,13 @@ def _wire_hub(vault: Vault, job: dict) -> dict:
     proof = _verify(vault, job, idx, require_provenance=False)
     if proof.get("preservation", {}).get("status") != "complete":
         raise write.WriteError(proof.get("reason", "retained knowledge is not verified"))
-    p = _retained_target(vault, job["target"], idx)
-    write.node_placement(vault, p, idx, repair=True, selected=job)
+    _check_provenance_not_blocked(vault, job)
+    if job.get("kind") == "covered":
+        if proof.get("placement", {}).get("status") != "complete":
+            raise write.WriteError(proof.get("reason", "covered placement incomplete"))
+    else:
+        p = _retained_target(vault, job["target"], idx)
+        write.node_placement(vault, p, idx, repair=True, selected=job)
     _ensure_provenance(vault, job, idx)
     return _verify(vault, job)
 
@@ -975,6 +995,10 @@ def _job_in_flight(vault: Vault, job: dict, idx) -> str | None:
     if receipt["status"] == "complete":
         return None
     if receipt.get("preservation", {}).get("status") == "complete":
+        try:
+            _check_provenance_not_blocked(vault, job)
+        except write.WriteError:
+            return None
         return receipt.get("reason") or "hub wiring pending"
     p = resolve_in_root(vault, target["path"])
     current = sha256_file(p) if p and p.is_file() else None
@@ -1016,6 +1040,84 @@ def pending_for_nodes(vault: Vault, node_ids: set[str], idx) -> list[dict]:
 def pending_for_node(vault: Vault, node_id: str, idx) -> list[dict]:
     """`node_id`가 대상 또는 출처로 걸려 있는 미완료(진행 중) 증류 작업 목록(#442)."""
     return pending_for_nodes(vault, {node_id} if node_id else set(), idx)
+
+
+def _validate_covered_request(vault: Vault, distill: dict, name, other_kwargs: dict) -> str:
+    if not isinstance(name, str) or not name.strip():
+        raise write.WriteError("covered requires target node name")
+    if any(v is not None for k, v in other_kwargs.items() if k != "_seen"):
+        raise write.WriteError("covered accepts only name and distill={key, sources, covered_by}; no mutations")
+    if not isinstance(distill, dict) or set(distill) != {"key", "sources", "covered_by"}:
+        raise write.WriteError("covered distill requires exact keys: key, sources, covered_by")
+    key = distill["key"]
+    _job_path(vault, key)
+    return key
+
+
+def _build_covered_job(vault: Vault, key: str, binding: str, distill: dict, name: str, idx) -> tuple[dict, Path]:
+    sources = _sources(vault, distill["sources"], idx)
+    if any(s.get("id") for s in sources):
+        raise write.WriteError("covered accepts exact raw round sources only")
+    p = nodefile.live_locate(vault, name, idx)
+    if p is None or not p.is_file():
+        raise write.WriteError("distillation target does not exist")
+    if placement.space_of(vault, p)[0] not in _TARGETS:
+        raise write.WriteError("distillation target must be a Scope/Domain/Person node")
+    if placement.is_hub(p):
+        raise write.WriteError("covered target cannot be a hub")
+    node = contract.parse(p)
+    norm_cb, cb_err = prose.validate_covered_by(node.body, distill["covered_by"])
+    if cb_err:
+        raise write.WriteError(cb_err)
+    hp = placement.hub_file(p.parent)
+    if hp is None:
+        raise write.WriteError(f"대상 노드 `{p.stem}`의 군집에 기존 허브가 없다")
+    hub = _hub_record(vault, hp, idx)
+    write.node_placement(vault, p, idx, repair=False)
+    h, rel = sha256_file(p), posix_rel(p, vault.root)
+    target = {"name": p.stem, "id": node.id, "path": rel, "before_hash": h, "hash": h,
+              "covered_by": norm_cb}
+    job = {"version": 2, "kind": "covered", "key": key, "binding": binding,
+           "sources": sources, "hub": hub, "target": target,
+           "provenance_event_id": provenance.event_id_for("covered", key, node.id),
+           "provenance_sources": provenance.canonical_sources(sources)}
+    region_heads = approvals.binding_region_heads(vault, rel, node.id)
+    if region_heads:
+        job["provenance_region_heads"] = region_heads
+    return job, p
+
+
+def record_covered(vault: Vault, distill: dict, name: str, **other_kwargs) -> dict:
+    """기존 노드 본문이 원료 라운드의 결정을 이미 품고 있음을 0바이트 수정으로 원장 기록한다(#491)."""
+    key = _validate_covered_request(vault, distill, name, other_kwargs)
+    binding = sha256_bytes(json.dumps(
+        ["covered", distill, {"name": name}], ensure_ascii=False, sort_keys=True).encode())
+    with mutation_lock(vault):
+        job = _load(vault, key)
+        if job and job.get("binding") != binding:
+            raise write.WriteError("distill.key is already bound to a different request")
+        idx = graph.Index(vault)
+        nodefile.require_complete(idx)
+        resumed = job is not None
+        if job is None:
+            job, p = _build_covered_job(vault, key, binding, distill, name, idx)
+            _check_provenance_not_blocked(vault, job)
+            _save(vault, job)
+        else:
+            p = _retained_target(vault, job["target"], idx)
+        try:
+            receipt = _wire_hub(vault, job)
+        except (write.WriteError, OSError, ValueError) as exc:
+            receipt = _verify(vault, job)
+            if receipt["status"] != "complete":
+                receipt["reason"] = str(exc)
+        complete = receipt["status"] == "complete"
+        out = {"ok": complete, "covered": complete,
+               "name": p.stem, "id": job["target"]["id"], "path": posix_rel(p, vault.root),
+               "new_hash": sha256_file(p), "distillation": _brief(receipt)}
+        if resumed:
+            out["resumed"] = True
+        return out
 
 
 def create_node(vault: Vault, distill: dict, **kwargs) -> dict:
