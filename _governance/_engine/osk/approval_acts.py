@@ -8,7 +8,7 @@ import contextlib, hashlib, json, os, re, unicodedata, uuid
 from pathlib import Path
 from .core import (posix_rel, atomic_write, fsync_dir, mkdirs_durable, resolve_in_root, ledger_append,
                    causal_maxima, mutation_lock, rid_key, canon_rel, local_lock_path, sha256_bytes)
-from . import (approvals, contract, distillation_store, graph, nodefile, prose, provenance, rechecks,
+from . import (approvals, contract, distillation_store, graph, nodefile, prose, provenance, raw, rechecks,
                region_tree, signatures)
 from .vault import Vault
 
@@ -1078,35 +1078,26 @@ def _outside_region_node_ids(idx: graph.Index, region_real: Path) -> set[str]:
     return out
 
 
-def _blob_cites_node_sources(vault: Vault, job: dict, entry_rel: str, blob: bytes, idx: graph.Index) -> bool:
-    node_srcs = {s["ref"] for s in job.get("sources") or () if isinstance(s, dict) and s.get("id")}
-    if not node_srcs:
-        return True
-    try:
-        node = contract.parse_bytes(Path(entry_rel), blob)
-    except ValueError:
-        return False
-    cited: set[str] = set()
-    for ref in node.edges("derived-from"):
-        p = nodefile.live_locate(vault, ref, idx)
-        if p is not None and p.is_file():
-            cited.add(idx.node(p).id)
-    return node_srcs <= cited
-
-
-def _find_approved_target_blob(vault: Vault, table: dict[str, str], target: dict) -> tuple[str, bytes] | None:
-    rel = target.get("path")
+def _approved_blob_for_job(vault: Vault, table: dict[str, str], job: dict,
+                           idx_box: list, rec_box: list) -> bool:
+    rel = job["target"].get("path")
     order = ([rel] if isinstance(rel, str) and rel in table else []) + [
         k for k in table if k != rel and k.endswith(".md")]
     for entry_rel in order:
         blob = region_tree.store_get(vault, table[entry_rel])
-        if blob is not None and distillation_store.target_matches_bytes(target, Path(entry_rel), blob):
-            return entry_rel, blob
-    return None
+        if blob is None or not distillation_store.target_matches_bytes(job["target"], Path(entry_rel), blob):
+            continue
+        if not idx_box:
+            idx_box.append(graph.Index(vault))
+        if not rec_box:
+            rec_box.append(raw.Records(vault))
+        if distillation_store.approved_blob_matches(vault, job, entry_rel, blob, idx_box[0], rec_box[0]):
+            return True
+    return False
 
 
 def _flush_one_pending(vault: Vault, reg: str, table: dict[str, str],
-                       rows: list[dict], job: dict, idx_box: list) -> str | None:
+                       rows: list[dict], job: dict, idx_box: list, rec_box: list) -> str | None:
     if job.get("kind") == "covered":
         return None
     eid, target = job.get("provenance_event_id"), job.get("target")
@@ -1117,17 +1108,13 @@ def _flush_one_pending(vault: Vault, reg: str, table: dict[str, str],
     tpath = str(target.get("path") or "")
     if not (reg in (job.get("provenance_region_heads") or {}) or tpath == reg or tpath.startswith(reg + "/")):
         return None
-    hit = _find_approved_target_blob(vault, table, target)
-    if hit is None:
-        return None
-    if not idx_box:
-        idx_box.append(graph.Index(vault))
-    if not _blob_cites_node_sources(vault, job, hit[0], hit[1], idx_box[0]):
+    if not _approved_blob_for_job(vault, table, job, idx_box, rec_box):
         return None
     srcs = job.get("provenance_sources") or job["sources"]
     return provenance.record_distilled(
         vault, job["key"], target["id"], srcs,
-        event_id=eid, region_heads=job.get("provenance_region_heads"))
+        event_id=eid, region_heads=job.get("provenance_region_heads"),
+        accepted_regions=job.get("provenance_accepted_regions"))
 
 
 def _flush_and_provenance_boundary(vault: Vault, reg: str, accepted: str) -> list[str]:
@@ -1137,8 +1124,9 @@ def _flush_and_provenance_boundary(vault: Vault, reg: str, accepted: str) -> lis
     rows = provenance.read_rows(vault)
     flushed: set[str] = set()
     idx_box: list = []
+    rec_box: list = []
     for _jpath, job in distillation_store.iter_jobs(vault):
-        eid = _flush_one_pending(vault, reg, table, rows, job, idx_box)
+        eid = _flush_one_pending(vault, reg, table, rows, job, idx_box, rec_box)
         if eid:
             flushed.add(eid)
     b = provenance.boundary(vault)

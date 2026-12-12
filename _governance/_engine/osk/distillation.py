@@ -308,14 +308,7 @@ def _sources_cited(vault: Vault, sources: list[dict], node, idx,
 
 
 def _approved_blob_matches(vault: Vault, job: dict, entry_rel: str, blob: bytes, idx) -> bool:
-    if not distillation_store.target_matches_bytes(job["target"], Path(entry_rel), blob):
-        return False
-    try:
-        approved_node = contract.parse_bytes(Path(entry_rel), blob)
-    except ValueError:
-        return False
-    srcs = [s for s in job["sources"] if s.get("id")] if _uses_ledger_raw_proof(job) else job["sources"]
-    return not srcs or _sources_cited(vault, srcs, approved_node, idx)
+    return distillation_store.approved_blob_matches(vault, job, entry_rel, blob, idx)
 
 
 def _approved_region_matches_target(vault: Vault, region: str, job: dict,
@@ -451,12 +444,7 @@ def _check_provenance(vault: Vault, job: dict) -> None:
             raise write.WriteError("provenance record missing or revoked; pending")
 
 
-def _uses_ledger_raw_proof(record: dict) -> bool:
-    """원료 라운드 출처 증명을 원장 이벤트로 수행하는 Step 2 영수증인가."""
-    if record.get("kind") == "covered":
-        return True
-    target = record.get("target") or {}
-    return target.get("paragraphs_scope") == "main_prose" and bool(record.get("provenance_event_id"))
+_uses_ledger_raw_proof = distillation_store.uses_ledger_raw_proof
 
 
 def _verify_citations(vault: Vault, job: dict, node, idx) -> None:

@@ -924,6 +924,7 @@ def _child():
                 finally:
                     if approvals.is_protected(VAULT, "00_Scope/W1"):
                         approval_acts.unprotect(VAULT, "00_Scope/W1", "cleanup")
+
                 # 4) 같은 event_id에 다른 출처 충돌 시 거부 및 schema_errors 적발
                 bad_rows = provenance.read_rows(VAULT) + [{
                     "version": 1, "event_id": eid, "kind": "distilled",
@@ -999,6 +1000,7 @@ def _child():
                 finally:
                     if approvals.is_protected(VAULT, "00_Scope/W1"):
                         approval_acts.unprotect(VAULT, "00_Scope/W1", "cleanup")
+
 
             def test_provenance_revert_cross_device_and_preserves_approved_history(self):
                 import mcp_server as m
@@ -1082,6 +1084,7 @@ def _child():
                     if approvals.is_protected(VAULT, "00_Scope/W1"):
                         approval_acts.unprotect(VAULT, "00_Scope/W1", "cleanup")
 
+
             def test_provenance_concurrent_two_device_approve_merge_revert(self):
                 """두 기기가 같은 승인본 P에서 독립 변경 후 A가 Q를 승인하고, 병합 뒤 B의 미승인 증류를 반려하는 회귀시험."""
                 import json
@@ -1149,6 +1152,7 @@ def _child():
                 finally:
                     if approvals.is_protected(VAULT, "00_Scope/W1"):
                         approval_acts.unprotect(VAULT, "00_Scope/W1", "cleanup")
+
 
             def test_growth_review_and_verify_receipt_block_revoked_and_conflicted_provenance(self):
                 """성장 기록부와 verify_receipt가 취소·충돌 출처를 재활성화·우회하지 않고 구형 호환은 유지하는지 검증."""
@@ -1768,6 +1772,96 @@ def _child():
                     if approvals.is_protected(VAULT, "00_Scope/W1"):
                         approval_acts.unprotect(VAULT, "00_Scope/W1", "cleanup")
 
+
+            def test_step2a_pre_approve_flush_enforces_legacy_raw_citation_and_accepted_regions(self):
+                """PR #516 R1 회귀시험: (1) Step 1·구형 저널은 관측 인용이 삭제되면 flush 금지,
+                (2) 저널에 확정된 provenance_accepted_regions는 승인 전 flush에도 그대로 전달해 conflict를 막는다."""
+                from osk import (approval_acts, approvals, distillation_store as ds,
+                                 graph, provenance, region_tree)
+                rec = raw.append_rounds(VAULT, "repo/s2a-r1", "claude-s2a-r1" + "6" * 24,
+                                        [("q1", "a1"), ("q2", "a2")])
+                coord1 = raw.coordinate(VAULT, rec["path"], 1)
+                obs1 = f"- 2026-11-10 · `{coord1}` · 지지 — existing obs"
+                # 1) 기존 관측 줄이 이미 있는 노드에서 주장 문단만 추가하는 Step 1 증류 → 원장 실패 →
+                #    관측 줄만 삭제한 상태로 approve 시, 문단 결속은 통과해도 원료 라운드 인용이 없으므로 flush 금지!
+                n1 = write.create_node(
+                    VAULT, "S2aR1LegacyCite", "lc",
+                    f"기존 문단.\n\n# 관측\n\n{obs1}\n",
+                    "fable-5", space="00_Scope/W1")
+                n1p = VAULT.root / n1["path"]
+                approval_acts.protect(VAULT, "00_Scope/W1", "r1 flush checks")
+                try:
+                    k_leg = "s2a-r1-legacy-obs-removed"
+                    with mock.patch.object(provenance, "record_distilled", side_effect=OSError("disk full")):
+                        fail_leg = D.update_node(
+                            VAULT, {"key": k_leg, "sources": [rec["round_refs"][0]], "hub": "W1"},
+                            name=n1["id"],
+                            body=f"기존 문단.\n\n새 주장 문단.\n\n# 관측\n\n{obs1}\n",
+                            expect_hash=core.sha256_file(n1p))
+                    self.assertEqual(fail_leg["distillation"]["status"], "pending")
+                    j_leg = ds.load(VAULT, k_leg)
+                    eid_leg = j_leg["provenance_event_id"]
+                    # 새 주장 문단만 남기고 관측 줄을 삭제한 채 승인
+                    write.update_node(VAULT, n1["id"], body="기존 문단.\n\n새 주장 문단.",
+                                      expect_hash=core.sha256_file(n1p))
+                    self.assertTrue(ds.target_matches_bytes(j_leg["target"], n1p, n1p.read_bytes()))
+                    q_leg = approval_acts.approve(
+                        VAULT, "00_Scope/W1", approvals.approved_hash(VAULT, "00_Scope/W1"),
+                        region_tree.working_tree_hash(VAULT, "00_Scope/W1"), "approve without obs cite")
+                    rows_after_leg = provenance.read_rows(VAULT)
+                    self.assertEqual(provenance.event_state_for_id(rows_after_leg, eid_leg), "absent")
+                    self.assertNotIn(eid_leg, provenance.accepted_event_ids(
+                        rows_after_leg, set(q_leg.get("provenance_seen") or ())))
+
+                    # 2) 저널에 provenance_accepted_regions가 저장된 직후 원장 append 실패 →
+                    #    같은 영역의 후속 승인(Q2)에서 flush가 accepted_regions를 보존해 conflict 없이 복구된다
+                    t2 = write.create_node(VAULT, "S2aR1AccReg", "ar", "accepted_regions 보존 검증 본문.",
+                                           "fable-5", space="00_Scope/W1")
+                    t2p = VAULT.root / t2["path"]
+                    hub_p = VAULT.root / "00_Scope/W1/W1.md"
+                    s2 = D._source(VAULT, rec["round_refs"][1], graph.Index(VAULT))
+                    k_acc = "s2a-r1-accepted-regions-flush"
+                    eid_acc = provenance.event_id_for("distilled", k_acc, t2["id"])
+                    j_acc = {
+                        "version": 2, "key": k_acc, "binding": "b-" + k_acc, "sources": [s2],
+                        "hub": {"name": "W1", "id": contract.parse(hub_p).id,
+                                "path": "00_Scope/W1/W1.md", "hash": core.sha256_file(hub_p)},
+                        "target": {"name": "S2aR1AccReg", "id": t2["id"], "path": t2["path"],
+                                   "before_hash": None, "hash": core.sha256_file(t2p),
+                                   "paragraphs_scope": "main_prose",
+                                   "paragraphs": [core.sha256_bytes("accepted_regions 보존 검증 본문.".encode())]},
+                        "provenance_event_id": eid_acc,
+                        "provenance_sources": provenance.canonical_sources([s2]),
+                        "provenance_region_heads": approvals.binding_region_heads(VAULT, t2["path"], t2["id"]),
+                    }
+                    # 다른 기기 승인 Q1 (로컬 저널 부재)
+                    q1 = approval_acts.approve(
+                        VAULT, "00_Scope/W1", approvals.approved_hash(VAULT, "00_Scope/W1"),
+                        region_tree.working_tree_hash(VAULT, "00_Scope/W1"), "remote Q1")
+                    ds.save(VAULT, j_acc)
+                    # resume 중 _ensure_provenance가 accepted_regions를 저널에 저장한 직후 record_distilled가 실패
+                    with mock.patch.object(provenance, "record_distilled", side_effect=OSError("disk full")):
+                        res_fail = D.resume(VAULT, k_acc)
+                    self.assertEqual(res_fail["distillation"]["status"], "pending")
+                    j_saved = ds.load(VAULT, k_acc)
+                    self.assertEqual((j_saved.get("provenance_accepted_regions") or {}).get("00_Scope/W1"), q1["rid"])
+                    # 복구 후 같은 영역에 다른 변경을 승인(Q2) → flush가 accepted_regions 포함 페이로드로 기록
+                    write.create_node(VAULT, "S2aR1Other", "or1", "other edit",
+                                      "fable-5", space="00_Scope/W1")
+                    q2 = approval_acts.approve(
+                        VAULT, "00_Scope/W1", approvals.approved_hash(VAULT, "00_Scope/W1"),
+                        region_tree.working_tree_hash(VAULT, "00_Scope/W1"), "local Q2 flush")
+                    rows_q2 = provenance.read_rows(VAULT)
+                    self.assertIn(eid_acc, provenance.accepted_event_ids(rows_q2, set(q2.get("provenance_seen") or ())))
+                    # 후속 resume/status가 conflict 없이 complete로 수렴
+                    res_ok = D.resume(VAULT, k_acc)
+                    self.assertEqual(res_ok["distillation"]["status"], "complete")
+                    self.assertEqual(D.status(VAULT, k_acc)["status"], "complete")
+                    self.assertEqual(provenance.schema_errors(provenance.read_rows(VAULT)), [])
+                finally:
+                    if approvals.is_protected(VAULT, "00_Scope/W1"):
+                        approval_acts.unprotect(VAULT, "00_Scope/W1", "cleanup")
+
             def test_step2a_record_covered_validation_idempotency_and_37_rounds_zero_bloat(self):
                 import mcp_server as m
                 from osk import distillation_store as ds, provenance
@@ -1778,6 +1872,7 @@ def _child():
                 body = (
                     "## 고유한 제목 전용 문구입니다\n\n"
                     "이 결정은 보호영역 승인 시\n출처 원장을 먼저 기록한다.\n\n"
+                    "승인 직전 미완료 출처는 `_ledger/provenance.jsonl`에 먼저 기록한다.\n\n"
                     "> 인용 블록 안의 고유한 정책 문장입니다.\n\n"
                     "이슈 #491은 2칸 관측 문법으로 전환한다.\n\n"
                     "중복 문장이 두 번 이상 등장합니다.\n\n"
@@ -1845,6 +1940,11 @@ def _child():
                             "covered_by": "이슈 #491은 2칸 관측 문법으로 전환한다."},
                     name=target["id"])
                 self.assertTrue(ok3["ok"] and ok3["covered"], ok3)
+                ok4 = D.record_covered(
+                    VAULT, {"key": "s2a-cov-ok4", "sources": [rec["round_refs"][4]],
+                            "covered_by": "승인 직전 미완료 출처는 `_ledger/provenance.jsonl`에 먼저 기록한다."},
+                    name=target["id"])
+                self.assertTrue(ok4["ok"] and ok4["covered"], ok4)
                 # 0바이트 수정 보증
                 self.assertEqual(tp.read_bytes(), before_target)
                 self.assertEqual(hub_p.read_bytes(), before_hub)
@@ -1994,6 +2094,7 @@ def _child():
                 finally:
                     if approvals.is_protected(VAULT, "00_Scope/W1"):
                         approval_acts.unprotect(VAULT, "00_Scope/W1", "cleanup")
+
 
             def test_step2a_covered_conversation_review_discover_ack_and_reopen(self):
                 from osk import conversation_capture, conversation_cite, conversation_review

@@ -11,7 +11,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from . import contract, nodefile, prose
+from . import contract, evidence, nodefile, prose, raw
 from .core import local_lock_path, mutation_lock, sha256_bytes, sha256_file
 from .errors import WriteError
 from .vault import Vault
@@ -271,6 +271,89 @@ def target_matches_bytes(target, path: Path, data: bytes) -> bool:
         segs = {sha256_bytes(t.encode()) for t in prose.segment_texts(node.body)}
         return set(target["paragraphs"]) <= segs
     return sha256_bytes(data) == target.get("hash")
+
+
+def uses_ledger_raw_proof(record: dict) -> bool:
+    """원료 라운드 출처 증명을 원장 이벤트로 수행하는 Step 2 영수증인가."""
+    if record.get("kind") == "covered":
+        return True
+    target = record.get("target") or {}
+    return target.get("paragraphs_scope") == "main_prose" and bool(record.get("provenance_event_id"))
+
+
+def _unwrap_ref(ref: str) -> str:
+    s = ref.strip()
+    if s.startswith("[[") and s.endswith("]]"):
+        s = s[2:-2].strip()
+    return s.split("|", 1)[0].strip()
+
+
+def _cited_in_node(vault: Vault, node, idx, records: raw.Records) -> set[str]:
+    out = evidence.cited_rounds(vault, node.body, records)
+    for raw_ref in contract.stored_edges(node.meta.get("derived-from")):
+        val = _unwrap_ref(str(raw_ref))
+        if not val:
+            continue
+        if "#" in val:
+            try:
+                out.add(raw.canonical_ref(vault, val, records))
+            except (WriteError, OSError, ValueError):
+                continue
+        else:
+            p = nodefile.live_locate(vault, val, idx)
+            if p is not None and p.is_file():
+                out.add(idx.node(p).id)
+    return out
+
+
+def _source_claude_key(source: dict) -> tuple[str, str, str] | None:
+    native = source.get("native") or ""
+    usha = source.get("native_user")
+    if not (native.startswith("native:claude:") and isinstance(usha, str) and usha):
+        return None
+    parts = native.split(":", 3)
+    return ("claude", parts[3], usha) if len(parts) == 4 and raw.UUID_RE.fullmatch(parts[3]) else None
+
+
+def _node_claude_keys(vault: Vault, node, records: raw.Records) -> set[tuple[str, str, str]]:
+    keys: set[tuple[str, str, str]] = set()
+    for ref in evidence.cited_rounds(vault, node.body, records):
+        path_s, idx_num = raw.parse_ref(ref)
+        if idx_num is None:
+            continue
+        try:
+            key = records.claude_turn_key(records.raw_file(path_s), idx_num)
+        except (WriteError, OSError, ValueError):
+            continue
+        if key:
+            keys.add(key)
+    return keys
+
+
+def sources_cited_in_node(vault: Vault, sources: list[dict], node, idx,
+                          records: raw.Records | None = None) -> bool:
+    """`sources` 전부가 `node`에 인용돼 있는가(노드 `derived-from` + 관측 절 라운드 + Claude 포크 동일 턴)."""
+    recs = raw.Records(vault) if records is None else records
+    kept = _cited_in_node(vault, node, idx, recs)
+    missing = [s for s in sources
+               if (s["ref"] if s.get("id") else raw.canonical_ref(vault, _unwrap_ref(s["ref"]), recs)) not in kept]
+    if not missing:
+        return True
+    keys = _node_claude_keys(vault, node, recs)
+    return all((k := _source_claude_key(s)) is not None and k in keys for s in missing)
+
+
+def approved_blob_matches(vault: Vault, job: dict, entry_rel: str, blob: bytes, idx,
+                          records: raw.Records | None = None) -> bool:
+    """승인본 blob이 증류 저널의 내용 결속과 필수 출처 인용을 모두 충족하는가(Step 1·Step 2 공통 판정)."""
+    if not target_matches_bytes(job["target"], Path(entry_rel), blob):
+        return False
+    try:
+        approved_node = contract.parse_bytes(Path(entry_rel), blob)
+    except ValueError:
+        return False
+    srcs = [s for s in job["sources"] if s.get("id")] if uses_ledger_raw_proof(job) else job["sources"]
+    return not srcs or sources_cited_in_node(vault, srcs, approved_node, idx, records)
 
 
 def target_matches_disk(vault: Vault, target) -> bool:

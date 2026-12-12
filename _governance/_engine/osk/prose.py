@@ -104,7 +104,8 @@ _COVERED_DECOR_RE = re.compile(r"[\s*_~`#>\-|\[\]()\"'.,:;!?·—–/\\]+")
 
 
 def covered_searchable(body: str) -> str:
-    """`covered_by` 대조용 `main_prose` 텍스트 — 코드 구획과 제목 행을 분리자로 치환한다(#491)."""
+    """`covered_by` 대조용 `main_prose` 텍스트 — 코드 블록(펜스·들여쓰기 코드)과 제목 행을 분리자로
+    치환한다(#491). 일반 문장 안의 인라인 코드(경로·식별자·플래그)는 서술의 일부로 남긴다."""
     mp = unicodedata.normalize("NFC", main_prose(body))
     out = []
     for _off, line, content, code, _cont in contract.md_lines(mp):
