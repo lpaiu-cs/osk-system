@@ -7,7 +7,7 @@ import os, re, tempfile
 from collections import Counter
 from pathlib import Path
 from .core import ID_RE, CASE_RE, now_kst, sha256_file
-from . import contract, evidence, graph, nodefile, prose, raw, rechecks, placement, topology
+from . import contract, evidence, graph, nodefile, prose, raw, rechecks, placement, topology, validate
 from .errors import WriteError
 from .vault import Vault
 
@@ -411,6 +411,51 @@ def title_date_feedback(vault: Vault, title: str, body: str, today: str) -> dict
     )}
 
 
+def _evidence_hint(coord: str) -> str:
+    kind = evidence.kind(coord)
+    if kind == "round":
+        return "인용 기록의 동기화 상태를 확인한다. 다시 인용할 때는 cite_round가 반환한 coordinate를 쓴다."
+    external = "외부 파일은 등록해 이 기기에 연결한 루트의 `별칭:상대경로` 또는 확인한 URL을 쓴다."
+    if re.match(r"^[^/:@\s]+/[^/@:\s]+@[^/:\s]+:.+", coord):
+        return "Git 저장소 축약 표기는 기억 저장소 안의 파일 경로로 해석된다. " + external
+    if kind == "external":
+        return "별칭과 그 루트 아래의 파일 경로를 확인한다. " + external
+    if kind == "path":
+        return "내부 파일은 기억 저장소 기준 상대경로를 확인한다. " + external
+    return "대화는 cite_round가 반환한 coordinate를 쓴다. " + external
+
+
+def _pending_references(vault: Vault, refs: list[dict]) -> dict:
+    """저장한 노드의 미해결 관측만 센다. 일반 링크 경고는 전체 검증의 실패 수에 들지 않는다."""
+    review = {"status": "pending", "items": refs}
+    pending = [r for r in refs if r["issue"] == "evidence_unresolved"]
+    impact = ""
+    if pending:
+        for item in pending:
+            item["hint"] = _evidence_hint(item["ref"])
+        added = sum(r["new"] for r in pending)
+        existing = len(pending) - added
+        try:
+            active = validate.validator_active(vault, "evidence-section", strict=True)
+        except (OSError, ValueError, TypeError):  # 저장은 끝났다. 대장 판독·행 해석 실패는 영향만 미확정이다.
+            active = failures = None
+            effect = "검증 설정을 읽지 못해 전체 검증에 미치는 영향을 확인할 수 없다."
+        else:
+            failures = len(pending) if active else 0
+            effect = ("전체 검증에서 근거 절 실패(FAIL)로 집계된다." if active else
+                      "근거 절 규칙이 비활성이라 전체 검증에서 보고만 한다.")
+        review["validation"] = {"rule": "evidence-section", "active": active,
+                                "new": added, "existing": existing, "fail_count": failures}
+        impact = f"이 노드에 미해결 관측 출처가 {len(pending)}건 있다(신규 {added}건, 기존 {existing}건). {effect} "
+    review["instruction"] = (
+        f"내용은 저장됐다. 참조 검토는 미결이다. {impact}노드 근거는 search/read_node의 정확한 제목으로 "
+        "derived-from에, 비노드 근거는 관측 절의 좌표로 적는다 — 인용 라운드는 coordinate, "
+        "vault 원료는 루트 기준 경로, 외부 루트는 별칭 좌표, 그 밖은 확인한 URL이다. "
+        "원료는 지식 노드나 허브가 아니다. 빈 가짜 노드를 만들지 말라. "
+        "organization plan --scope <scope>가 다음 검토로 이어받는다.")
+    return review
+
+
 def reference_feedback(vault: Vault, path, meta, body, idx, previous=None) -> dict:
     node = contract.Node(path=path, meta=meta, body=body)
     refs = topology.reference_review(vault, node, idx, previous)
@@ -419,13 +464,7 @@ def reference_feedback(vault: Vault, path, meta, body, idx, previous=None) -> di
     if bad := evidence.malformed(body):      # 이미 있던 위반 — 새 위반은 validate_render가 거부했다
         out["malformed_evidence"] = bad
     if refs:
-        out["reference_review"] = {
-            "status": "pending", "items": refs,
-            "instruction": "내용은 저장됐다. 참조 검토는 미결이다. 노드 근거는 search/read_node의 정확한 제목으로 "
-                           "derived-from에, 비노드 근거는 관측 절의 좌표로 적는다 — 인용 라운드는 coordinate, "
-                           "vault 원료는 루트 기준 경로, 외부 루트는 별칭 좌표, 그 밖은 확인한 URL이다. "
-                           "원료는 지식 노드나 허브가 아니다. 빈 가짜 노드를 만들지 말라. "
-                           "organization plan --scope <scope>가 다음 검토로 이어받는다."}
+        out["reference_review"] = _pending_references(vault, refs)
     today = (str(meta.get("created") or "")[:10] or now_kst()[:10]) if previous is None else now_kst()[:10]
     return {**out, **size_feedback(path, body), **observation_signals(vault, path, body),
             **hub_summary_feedback(path, str(meta.get("summary", ""))),

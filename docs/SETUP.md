@@ -978,7 +978,12 @@ CLI가 모두 없다)는 건너뛴다.
     가리키는 줄(`node`, 노드 근거는 `derived-from`이다), `derived-from`의 비노드 대상(`leftover`).
   - 고쳐 적는다 — 인용한 턴의 날짜와 다른 날짜(`date`).
   - 받고 보고한다 — 해석되지 않는 좌표(`reference`). 미결 참조는 저장 실패로 바꾸지 않는다(Mechanism §9-4
-    1항). 응답의 `reference_review`와 검토, 수리 지시서가 잇는다.
+    1항). 응답의 `reference_review.items`에서 `evidence_unresolved` 항목의 `problem`과 `hint`를 확인한다.
+    `reference_review.validation`은 이 노드에 저장된 미해결 관측 줄을 신규(`new`)와 기존(`existing`)으로
+    나눈다. 같은 좌표도 별도 줄에 남으면 각각 세고, 합쳐진 라운드는 한 줄로 센다. `evidence-section`이
+    활성 상태면 두 수의 합이 전체 검증 실패에 포함된다(`fail_count`). 비활성 상태면 보고만 하고
+    `fail_count`는 0이다. 이 수는 해당 노드의 미해결 관측 출처만 나타낸다. 검증 설정을 읽지 못하면
+    `active`와 `fail_count`는 `null`이며 저장 결과는 그대로 유지한다.
 
   켜지는 규칙(`cluster-overview`·`evidence-section`)의 위반 종류마다 이 셋 가운데 무엇인지와 이미 있는 위반을
   고치는 길이 `validate.COVER`에 한 행씩 있다. 규칙이 켜지면 위반은 verdict를 FAIL로 만들므로, 새 위반을 막는
@@ -1856,13 +1861,15 @@ python3 _governance/_engine/scripts/recover.py --apply
   점검이 하루를 넘겼으면 이 vault에 설치된 엔진의 `doctor --health checks`를 따로 띄워 잰다(노트 2,600여
   개에 9초쯤). 결과를 받지 못하면 남기지 않고 한 시간 뒤에 다시 잰다. `doctor --vault`도 제가 잰 결과를
   남긴다 — 고친 뒤 이 점검을 돌리면 알림이 다음 세션을 기다리지 않고 사라진다.
-- **기록.** verdict와 실패한 검사마다의 건수, 잰 시각. 기기 로컬(Git 디렉터리의 `osk-health-<키>.json`)이며
+- **기록.** verdict와 실패한 검사마다의 건수, 잰 시각. 근거 절 실패는 파일 경로·인용 기록·형식·기타로 나눠
+  건수만 함께 기록한다. 기기 로컬(Git 디렉터리의 `osk-health-<키>.json`)이며
   작업 트리마다 따로이고 동기화되지 않는다. 고쳐 쓰는 곳은 `osk.health_check`뿐이고 읽고 고쳐 쓰는 동안 잠금을
   쥔다. 결과는 재기 시작한 시각으로 가린다 — 하루 한 번의 점검이 도는 사이 `doctor --vault`가 새 결과를
   남겼으면, 먼저 시작해 늦게 끝난 결과는 버린다. 사용자에게 알렸다는 기록은 실제로 전한 실패를 적는다.
 - **알림.** 지난 점검이 실패였으면 세션 시작 훅이 에이전트 문맥에 `[osk 점검 — 검증 실패 N건: …]`를
   싣는다 — 검사마다의 건수, 잰 시각, 고치는 절(OPERATE-AGENT의 Check the vault). 실패가 있는 동안
-  세션마다 싣는다. 사용자 화면(`systemMessage`)에는 실패의 내용이 지난번 알린 것과 다를 때만 띄운다 — 당장
+  세션마다 싣는다. 사용자 화면(`systemMessage`)에는 지난 저장소 점검 시각(KST)과 건수, 작업을 계속할 수
+  있다는 안내와 최신 상태를 확인하는 방법(`doctor --vault`)을 표시한다. 검사별 실패 건수가 바뀔 때만 띄운다 — 당장
   고칠 수 없는 실패를 세션마다 사람에게 되풀이하지 않는다. 사용자 화면만의 자리가 없는 Kiro·Antigravity
   에서는 그때 에이전트가 사용자에게 한 줄로 전하게 한다. 문맥에 지시가 실린 것은 사용자가 들은 것이 아니므로,
   그런 호스트에서는 에이전트가 전한 뒤 알림에 실린 `doctor --told <표>`로 적어야 지시가 멈춘다(새 릴리스

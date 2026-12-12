@@ -11,6 +11,7 @@
 from __future__ import annotations
 import ast
 import hashlib, json, re
+from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
 from typing import NamedTuple
@@ -344,7 +345,8 @@ def _cluster_overview(s: _Suite) -> None:
 def _evidence_section(s: _Suite) -> None:
     """17. 노드 끝 근거 절 (헌법 9조 2항 · 시행령 §7 2항 · Mechanism §6-1 4항)."""
     external = roots.Roots(s.vault)
-    ev = evidence_section_report(s.vault, s.idx, external, s.records)
+    counts = Counter()
+    ev = evidence_section_report(s.vault, s.idx, external, s.records, counts=counts)
     # `derived-from`에 남은 비노드는 이행 전 노드마다 걸리므로 노드 수로만 싣는다 — 줄의
     # 위반이 그 수백 줄에 묻히지 않게 한다. verdict 산입(활성화 뒤)은 둘 다 센다.
     left = [n for n, es in ev.items() if any(e.startswith(LEFTOVER) for e in es)]
@@ -356,6 +358,8 @@ def _evidence_section(s: _Suite) -> None:
     s.rep["evidence_section_held"] = external.held
     active = validator_active(s.vault, "evidence-section")
     s.rep["evidence_section_active"] = active
+    if active and counts:
+        s.rep["evidence_failure_counts"] = dict(counts)
     s.gated("근거 절", [f"{n}: {e}" for n, es in sorted(ev.items()) for e in es], active)
 
 
@@ -417,19 +421,31 @@ def run(vault: Vault, read_tools, full: bool = False) -> dict:
 LEFTOVER = "derived-from에 비노드 대상"
 
 
+def _evidence_category(v: evidence.Violation) -> str:
+    if v.kind == "reference":
+        return {"round": "record", "path": "file", "external": "file"}.get(v.coordinate_kind, "other")
+    return "format" if v.kind in ("section", "form") else "other"
+
+
 def evidence_errors(vault: Vault, text: str, derived, idx: "graph.Index | None" = None, records=None,
-                    external=None) -> list[str]:
+                    external=None, *, counts: Counter | None = None) -> list[str]:
     """노드 끝 관측 절의 줄마다 형식과 좌표의 해석, 그리고 `derived-from`에 남은 비노드
     대상(Mechanism §6-1 4항). `text`는 본문, `derived`는 frontmatter의 `derived-from` 값이다.
     절의 판정은 쓰기 검사와 같은 것이다(`evidence.violations`)."""
-    errs = [v.text for v in evidence.violations(vault, text, idx, records, external)]
+    violations = evidence.violations(vault, text, idx, records, external)
+    errs = [v.text for v in violations]
     left = evidence.leftovers(derived, idx)
     if left:
         errs.append(f"{LEFTOVER} {len(left)}개가 남아 있다 — 관측 절로 옮긴다")
+    if counts is not None:  # 점검 알림용 집계도 목록을 20건에서 자르기 전에 같은 판정으로 센다.
+        counts.update(_evidence_category(v) for v in violations)
+        if left:
+            counts["other"] += 1
     return errs
 
 
-def evidence_section_report(vault: Vault, idx: "graph.Index", external=None, records=None) -> dict:
+def evidence_section_report(vault: Vault, idx: "graph.Index", external=None, records=None, *,
+                            counts: Counter | None = None) -> dict:
     """노드별 근거 절 위반(Mechanism §6-1 4항). 위반이 없는 노드는 싣지 않는다. 보류된 외부
     루트는 위반이 아니므로 여기 없고 `external.held`에 모인다."""
     records = records or raw.Records(vault)
@@ -441,19 +457,22 @@ def evidence_section_report(vault: Vault, idx: "graph.Index", external=None, rec
             n = idx.node(path)
         except (OSError, ValueError):
             continue
-        errs = evidence_errors(vault, n.body, n.meta.get("derived-from"), idx, records, external)
+        errs = evidence_errors(vault, n.body, n.meta.get("derived-from"), idx, records, external, counts=counts)
         if errs:
             out[name] = errs
     return out
 
 
-def validator_active(vault: Vault, rule: str) -> bool:
+def validator_active(vault: Vault, rule: str, *, strict: bool = False) -> bool:
     """검증기 규칙의 활성 여부 (Mechanism §6-1). 규칙별 인과 극대가 현재
     상태이고, 대장이 없거나 미확정(분기)이면 비활성이다 — fail-open이 아니라
-    보고-전용으로 남는 쪽이 안전하다(시행령 §11 2항: 집행은 활성화 뒤에만)."""
+    보고-전용으로 남는 쪽이 안전하다(시행령 §11 2항: 집행은 활성화 뒤에만).
+    쓰기 응답은 `strict=True`로 대장 판독 실패와 비활성을 구분한다."""
     try:
         recs = ledger_read(vault.validators)
     except (OSError, LedgerDamage):
+        if strict:
+            raise
         return False
     r = resolve_one(recs, rule, "rule")
     return bool(r and r.get("kind") == "activate")
