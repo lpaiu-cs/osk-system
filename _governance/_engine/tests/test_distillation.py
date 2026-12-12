@@ -18,7 +18,7 @@ ENGINE = Path(__file__).resolve().parent.parent
 
 def test_distillation():
     result = subprocess.run([sys.executable, "-B", str(Path(__file__).resolve()), "--child"],
-                            capture_output=True, text=True, timeout=120,
+                            capture_output=True, text=True, timeout=240 if os.name == "nt" else 120,
                             stdin=subprocess.DEVNULL)
     assert result.returncode == 0, result.stdout + result.stderr
 
