@@ -573,7 +573,7 @@ def _process_event(vault, env, key, startup):
     # Stop 경로의 검토도 입력 시계는 잃지 않는다. 실제로 센 뒤에만 전달 증거를 남긴다.
     captured = conversation_capture.tick(vault, harness, sid)
     prompt = str(env.get("prompt", ""))
-    requested = activation.CHECK_PROMPT.casefold() in prompt.casefold() or "osk 활성화 확인" in prompt
+    requested = activation.CHECK_PROMPT.casefold() in prompt.casefold() or activation.LEGACY_CHECK_PROMPT in prompt
     # 활성화 검증은 되돌린 검토 완료 턴도 보존한 원래 목록의 위치를 읽는다.
     baseline = captured["captured_rounds"] + captured["reverted_reviewed"]
     activation.prompted(vault, harness, sid, key, baseline, captured["prompt_count"], requested)

@@ -305,6 +305,64 @@ finally:
             self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
 
 
+    def test_health_formats_round_trip_without_changing_the_subject(self):
+        sys.path.insert(0, str(ENGINE))
+        from osk import health_keys
+
+        for check, (old, new) in health_keys._CHECKS.items():
+            rules = {**health_keys._RULES.get(check, {}), **health_keys._RULES['*']}
+            for rule, (ko, en) in rules.items():
+                with self.subTest(check=check, rule=rule):
+                    args = tuple(f'value {i}' for i in range(ko.count('{}')))
+                    key = (check, rule, args)
+                    self.assertEqual(health_keys.identity(old, ko.format(*args)), key)
+                    self.assertEqual(health_keys.identity(new, en.format(*args)), key)
+                    wire = health_keys.wire({'failures': {new: [en.format(*args)]}})
+                    self.assertEqual(wire['failures'], {old: [ko.format(*args)]})
+
+    def test_health_matches_translated_violations_by_rule_and_arguments(self):
+        sys.path.insert(0, str(ENGINE))
+        from osk import health_keys, update_health, validate
+
+        def health(failures):
+            return {'verdict': 'FAIL', 'failures': failures, 'migrations': {}}
+
+        self.assertEqual(set(health_keys.CHECK_NAMES.values()), {name for name, _ in validate.CHECKS})
+        old = health({
+            '노드 계약': ['A: 필수 필드 누락: summary', 'A: 필수 필드 누락: author',
+                      'B: 파싱 실패 W1/B.md: frontmatter 없음: W1/B.md'],
+            '근거 절': ['A: 없는 파일: docs/없는 파일.md'] * 2,
+            '참조 위상': ['모호 참조(동명 노드 중복): A → B'],
+        })
+        new = health({
+            'Node contract': ['A: Missing required field: summary', 'A: Missing required field: author',
+                              'B: parse failed — W1/B.md: Missing frontmatter: W1/B.md'],
+            'Evidence section': ['A: File not found: docs/없는 파일.md'] * 2,
+            'Reference topology': ['Ambiguous reference (duplicate node name): A → B'],
+        })
+        # An already running v6.2 updater still compares the old JSON field literally.
+        wire = health_keys.wire(new)
+        self.assertEqual(wire['failures'], old['failures'])
+        self.assertEqual(wire['failures_en'], new['failures'])
+        result = update_health.compare(old, new)
+        self.assertEqual(result['introduced'], {})
+        self.assertEqual(result['resolved'], 0)
+        self.assertEqual(result['preexisting'], {'Node contract': 3, 'Evidence section': 2, 'Reference topology': 1})
+
+        # Same check, different subject or field. Keep duplicates, examples and unknown errors exact.
+        new['failures']['Node contract'][:2] = ['B: Missing required field: summary', 'A: Missing required field: id']
+        new['failures']['Evidence section'].append('A: File not found: docs/없는 파일.md')
+        old['failures']['새 검사'] = ['unmapped 1']
+        new['failures']['새 검사'] = ['unmapped 2']
+        result = update_health.compare(old, new)
+        self.assertEqual(result['resolved'], 3)
+        self.assertEqual(result['preexisting'], {'Node contract': 1, 'Evidence section': 2, 'Reference topology': 1})
+        self.assertEqual(result['introduced'], {
+            'Node contract': {'count': 2, 'examples': new['failures']['Node contract'][:2]},
+            'Evidence section': {'count': 1, 'examples': ['A: File not found: docs/없는 파일.md']},
+            '새 검사': {'count': 1, 'examples': ['unmapped 2']},
+        })
+
     def test_apply_reports_vault_health_before_and_after(self):
         """An applied update says which validator failures it brought and which were already there."""
         with tempfile.TemporaryDirectory() as td:
@@ -553,8 +611,14 @@ engine_files(installed, {'verdict': 'FAIL', 'failures': {'가': ['a: x']}, 'migr
 seen = update_health.measure(OTHER)
 assert seen['failures'] == {'가': ['a: x']} and seen['argv'] == ['doctor', '--health', 'full'], seen
 assert update_health.measure(OTHER, migrations=False)['argv'] == ['doctor', '--health', 'checks']
+from osk import health_keys
+english = {'Node contract': ['n: Missing required field: summary']}
+engine_files(installed, health_keys.wire({'verdict': 'FAIL', 'failures': english, 'migrations': {}}))
+assert update_health.measure(OTHER)['failures'] == english
 # What another version's engine prints is checked before it is compared.
 for bad in ({'verdict': 'FAIL', 'failures': {'가': ['a']}, 'migrations': {'이행': 'PermissionError: x'}},
+            {'verdict': 'FAIL', 'failures': {}, 'failures_en': {'x': 'bad'}, 'migrations': {}},
+            {'verdict': 'FAIL', 'failures': {'가': 'a'}, 'failures_en': {}, 'migrations': {}},
             {'verdict': 'FAIL', 'failures': {'가': 'a'}, 'migrations': {}},
             {'verdict': 'FAIL', 'failures': {}}, ['not', 'a', 'report']):
     engine_files(installed, bad)

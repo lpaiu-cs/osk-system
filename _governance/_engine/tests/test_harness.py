@@ -1271,7 +1271,7 @@ for name, prompt in (('kiro', 'Verify OSK activation'), ('antigravity', 'osk 활
     if name == 'antigravity':
         started = json.loads(started)['injectSteps'][0]['systemMessage']['systemMessage']
     check = re.search(r'overview\(session="(proj#osk-check-[a-f0-9]{24})"\)', started)
-    assert check, started
+    assert check and f'“{prompt}”' in started, started
     hook('input', **({'prompt': prompt} if name == 'kiro' else {'lastUserInput': prompt, 'invocationNum': 0}))
     flag, label = host.registrations()[0][0]['tokens'][-2:]
     assert (flag, label) == ('--harness', name)

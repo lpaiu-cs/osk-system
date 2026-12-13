@@ -33,7 +33,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import conversation_state, core, evidence, update_health
+from . import conversation_state, core, evidence, health_keys, update_health
 from .vault import Vault
 
 EVERY = 24 * 3600       # 하루 한 번 잰다 — 검증은 노드 2천여 개에 9초다
@@ -109,20 +109,9 @@ def _failing(vault: Vault) -> dict | None:
 
 
 # Keep stored names intact for the --told token, including reports written before the update.
-_CHECK_NAMES = {
-    "구형 3칸 관측 줄": evidence.LEGACY_3COL_CHECK,
-    "근거 절": "Evidence section",
-    "옛 형식": "Legacy formats",
-    "노드 계약": "Node contract",
-    "참조 위상": "Reference topology",
-    "출처 원장 스키마": "Provenance ledger schema",
-    "사건 처분": "Case disposition",
-}
-
-
 def _said(state: dict) -> tuple[str, str]:
     """(실패의 요약, 잰 때) — `Evidence section: 33, Node contract: 2` · `12-06 09:10`."""
-    parts = ", ".join(f"{_CHECK_NAMES.get(name, name)}: {n}" for name, n in state["failures"].items())
+    parts = ", ".join(f"{health_keys.CHECK_NAMES.get(name, name)}: {n}" for name, n in state["failures"].items())
     when = datetime.fromtimestamp(state["at"], core.KST).strftime("%m-%d %H:%M")
     return parts, when
 
@@ -134,7 +123,7 @@ def token(failures: dict) -> str:
 
 def _fix_hint(failures: dict, *, compact: bool = False) -> str:
     """실패 항목에 맞는 우선 조치 안내 — 구형 3칸 이행 잔재에 `--repair`를 오안내하지 않는다(#491 Step 4)."""
-    names = {_CHECK_NAMES.get(name, name) for name in failures}
+    names = {health_keys.CHECK_NAMES.get(name, name) for name in failures}
     has_legacy = evidence.LEGACY_3COL_CHECK in names
     has_evidence = "Evidence section" in names
     if has_legacy and not has_evidence:

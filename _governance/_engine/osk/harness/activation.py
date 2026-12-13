@@ -17,6 +17,7 @@ from ..vault import Vault
 from . import base, runs
 
 CHECK_PROMPT = "Verify OSK activation"
+LEGACY_CHECK_PROMPT = "osk 활성화 확인"
 _EVENTS = {"start": "Start", "input": "Input", "stop": "Stop", "capture": "Capture", "mcp": "MCP"}
 _PROOF = re.compile(r"(.+)#osk-check-([a-f0-9]{24})")
 
@@ -70,7 +71,8 @@ def _event(vault: Vault, host: str, sid: str, key: str, change) -> None:
 def challenge(key: str) -> tuple[str, str]:
     code = secrets.token_hex(12)
     check = json.dumps(f"{key}#osk-check-{code}", ensure_ascii=False)
-    return code, (f"[osk installation check] If the first message is “{CHECK_PROMPT}”, call "
+    return code, (f"[osk installation check] If the first message contains “{CHECK_PROMPT}” (case-insensitive) "
+                  f"or “{LEGACY_CHECK_PROMPT}”, call "
                   f"`overview(session={check})` once. Use this check value only for that call.")
 
 

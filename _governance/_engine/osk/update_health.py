@@ -30,7 +30,7 @@ import subprocess
 import sys
 from collections import Counter
 
-from . import contract, core, evidence, placement, roots
+from . import contract, core, evidence, health_keys, placement, roots
 from .vault import Vault
 
 # 노드 2천6백 개인 vault에서 검증이 8초, 남은 이행을 세는 데 17초다(2026-12-06 실측). 훨씬 큰 vault도
@@ -103,7 +103,13 @@ def measure(vault: Vault, migrations: bool = True) -> dict:
         return {"error": (said[-1] if said else "Could not read the check output")[:300]}
     if r.returncode:
         return {"error": f"The check command failed (exit code {r.returncode})"}
-    return rep if _well_formed(rep) else {"error": "Unexpected check output format"}
+    if _well_formed(rep):
+        if "failures_en" not in rep:
+            return rep
+        rep["failures"] = rep.pop("failures_en")
+        if _well_formed(rep):
+            return rep
+    return {"error": "Unexpected check output format"}
 
 
 def _watched(vault: Vault):
@@ -171,15 +177,21 @@ def stamp(vault: Vault) -> str:
     return hashlib.sha256(json.dumps(sorted(rows)).encode()).hexdigest()
 
 
-def _violations(health: dict) -> Counter:
-    """(검사, 위반 문구)의 수 — 같은 문구가 두 번 나오는 위반(한 노드의 같은 줄 둘)도 따로 센다."""
-    return Counter((check, str(e)) for check, errs in health["failures"].items() for e in errs)
+def _violations(health: dict, display: dict) -> Counter:
+    """Count duplicates by stable rule and subject, retaining the current wording for the report."""
+    counts = Counter()
+    for check, errors in health["failures"].items():
+        for error in errors:
+            key = health_keys.identity(check, str(error))
+            counts[key] += 1
+            display[key] = (check, str(error))
+    return counts
 
 
-def _by_check(found: Counter) -> dict[str, int]:
-    out: dict[str, int] = {}
-    for (check, _), n in found.items():
-        out[check] = out.get(check, 0) + n
+def _by_check(found: Counter, display: dict) -> dict[str, int]:
+    out = Counter()
+    for key, n in found.items():
+        out[display[key][0]] += n
     return dict(sorted(out.items()))
 
 
@@ -221,7 +233,8 @@ def _checks(before: dict, after: dict) -> dict:
     """노트 검증과 남은 이행·수리만 견준다. 노트가 바뀌어도 기기별 차단의 재판정은 따로 보인다."""
     if "error" in after:
         return {"error": after["error"], "instruction": UNCHECKED}
-    now = _violations(after)
+    display = {}
+    now = _violations(after, display)
     due, unread, repairs = after["migrations"], after.get("migrations_unread") or {}, _repairs(after)
     out = {"after": {"verdict": after["verdict"], "failures": sum(now.values())},
            "migrations": due, **({"migrations_unread": unread} if unread else {}),
@@ -230,18 +243,19 @@ def _checks(before: dict, after: dict) -> dict:
         # 앞을 못 쟀으면 가르지 않는다 — 전부를 새로 생긴 것으로도, 전부터 있던 것으로도 말하지 않는다
         # 가르지 못한 위반이 있는데 "걸린 것이 없다"고 덧붙이지 않는다 — 할 일이 있을 때만 그 일을 잇는다
         said = [UNSPLIT if now else "", _instruction(0, 0, due, unread, repairs)]
-        return {**out, "before": {"error": before["error"]}, "unsplit": _by_check(now),
+        return {**out, "before": {"error": before["error"]}, "unsplit": _by_check(now, display),
                 "instruction": " ".join(filter(None, said)) or CLEAR}
-    was = _violations(before)
+    was = _violations(before, {})
     introduced, resolved, kept = now - was, was - now, now & was
     examples: dict[str, list[str]] = {}
-    for check, e in introduced:
+    for key in introduced:
+        check, e = display[key]
         if len(examples.setdefault(check, [])) < EXAMPLES:
             examples[check].append(e)
     return {"before": {"verdict": before["verdict"], "failures": sum(was.values())}, **out,
             "introduced": {check: {"count": n, "examples": examples[check]}
-                           for check, n in _by_check(introduced).items()},
-            "preexisting": _by_check(kept),
+                           for check, n in _by_check(introduced, display).items()},
+            "preexisting": _by_check(kept, display),
             "resolved": sum(resolved.values()),
             "instruction": _instruction(sum(introduced.values()), sum(kept.values()), due, unread,
                                         repairs) or CLEAR}

@@ -272,7 +272,8 @@ def _doctor_cmd(vault: Vault, a) -> None:
     if a.verify and not _connection_only(a):
         _refuse(["Use doctor --verify only for connection checks with --harness <name>."])
     if a.health:
-        return _emit(doctor.health(vault, published_tools, migrations=a.health == "full"))
+        from . import health_keys
+        return _emit(health_keys.wire(doctor.health(vault, published_tools, migrations=a.health == "full")))
     if a.told:
         return _emit(doctor.told(vault, a.told))
     if a.migrate or a.vault or a.repair:
