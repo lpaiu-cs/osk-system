@@ -286,8 +286,8 @@ Ask what the user will use osk for first.
 
 Then ask the user to open a new session of the host inside that folder and to
 tell the agent there what the topic is. That agent creates the scope by writing
-its hub node; the first write is refused once (`아직 없는 군집이라 … 새 군집을
-만든다`) and succeeds when the same request is sent again within an hour.
+its hub node; the first write is refused once (`does not exist yet. … will create
+a new cluster`) and succeeds when the same request is sent again within an hour.
 [Getting started, step 5](GETTING-STARTED.md#step-5-your-first-session) walks
 through it.
 

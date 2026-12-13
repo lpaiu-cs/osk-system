@@ -199,7 +199,7 @@ class IntegrationRecoveryTests(unittest.TestCase):
             assert view['repair_pending'][through]['reason'] == 'A secret was removed from round 1.', view
             assert set(view['pending_refs']) == set(refs), view
             job = own_jobs(it.list_pending(VAULT))[0]
-            assert job['through'] == through and '복구 대기' in job['prompt'], job
+            assert job['through'] == through and 'reopened this previously reviewed snapshot for repair' in job['prompt'], job
             again = conversation_review.acknowledge(VAULT, 'claude', sid, through, 'no_value', 'The corrected round is still a one-off check.')
             assert not again['pending'] and again['repair_pending'] == {}, again
             assert conversation_review.review_status(VAULT, 'claude', sid, through)['status'] == 'complete'

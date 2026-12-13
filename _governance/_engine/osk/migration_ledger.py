@@ -153,6 +153,6 @@ def apply(vault: Vault, expect: list) -> dict:
         for row in todo:
             _move(vault, row)
         held = len(rows) - len(todo)
-        head.extend(["", "## 결과", "", f"- 옮긴 장부 {len(todo)}개 · 보류 {held}개", ""])
+        head.extend(["", "## Results", "", f"- 옮긴 장부 {len(todo)}개 · 보류 {held}개", ""])
         core.atomic_write(manifest, "\n".join(head).encode())
         return {"ok": True, "count": len(todo), "holds": held, "manifest": core.posix_rel(manifest, vault.root)}

@@ -56,7 +56,7 @@ def parse_manifest(path: Path) -> dict:
         if kind == "MAP":
             src, arrow, dst = rest.partition("->")
             if not arrow:
-                raise PublishError(f"매니페스트 {path}:{i} — MAP에 '->'가 없다")
+                raise PublishError(f"Manifest {path}:{i} — MAP entry has no '->'")
             maps.append((src.strip(), dst.strip()))
         elif kind == "DENY":
             deny.append(rest)
@@ -65,9 +65,9 @@ def parse_manifest(path: Path) -> dict:
         elif kind == "KEEP":
             keep.append(rest)
         else:
-            raise PublishError(f"매니페스트 {path}:{i} — 미정의 지시어 {kind!r}")
+            raise PublishError(f"Manifest {path}:{i} — unknown directive {kind!r}")
     if not maps:
-        raise PublishError("매니페스트에 MAP이 없다 — 발행할 것이 없다")
+        raise PublishError("No MAP entries in the manifest — nothing to publish")
     return {"map": maps, "deny": deny, "skel": skel, "keep": keep}
 
 
@@ -85,10 +85,10 @@ def collect(vault: Vault, man: dict, root: Path | None = None) -> list[tuple[Pat
     for src, dst in man["map"]:
         s = root / src.rstrip("/")
         if not s.resolve().is_relative_to(root.resolve()):
-            raise PublishError(f"MAP 출처가 vault 밖이다: {src}")
+            raise PublishError(f"MAP source is outside the vault: {src}")
         if src.endswith("/"):
             if not s.is_dir():
-                raise PublishError(f"MAP 출처가 디렉터리가 아니다: {src}")
+                raise PublishError(f"MAP source is not a directory: {src}")
             for p in sorted(s.rglob("*")):
                 if not p.is_file():
                     continue
@@ -98,7 +98,7 @@ def collect(vault: Vault, man: dict, root: Path | None = None) -> list[tuple[Pat
                 out.append((p, dst.rstrip("/") + "/" + rel))
         else:
             if not s.is_file():
-                raise PublishError(f"MAP 출처가 파일이 아니다: {src}")
+                raise PublishError(f"MAP source is not a file: {src}")
             if not denied_by(src, man["deny"]):
                 out.append((s, dst))
     return out
@@ -122,7 +122,7 @@ def guard_knowledge(items: list[tuple[Path, str]]) -> list[str]:
         except OSError:
             continue
         if head.startswith("---\n"):
-            errs.append(f"노드형 파일이 발행 대상에 있다: {dst}")
+            errs.append(f"A file selected for publication looks like a node: {dst}")
     return errs
 
 
@@ -167,11 +167,11 @@ def guard_secrets(items: list[tuple[Path, str]]) -> list[str]:
         try:
             raw = src.read_bytes()
         except OSError as e:
-            errs.append(f"{dst}: 판독 실패 {e}")
+            errs.append(f"{dst}: read failed: {e}")
             continue
         _, hits = secrets.filter_text(raw.decode("utf-8", errors="ignore"))
         if hits and not _is_exempt_secrets_fixture(dst, raw):
-            errs.append(f"{dst}: 비밀값 패턴 {sorted(set(hits))}")
+            errs.append(f"{dst}: matched secret patterns: {sorted(set(hits))}")
     return errs
 
 
@@ -185,7 +185,7 @@ def validate_at(root: Path) -> list[str]:
     fixture_approval_lifecycle와 같은 선례.)"""
     engine = root / "_governance" / "_engine"
     if not (engine / "osk").is_dir():
-        return [f"스냅샷에 엔진이 없다 — 검증 불성립: {engine}"]
+        return [f"Cannot validate the snapshot — engine missing at {engine}"]
     code = ("import json; from osk import cli, validate; from osk.vault import Vault; "
             "r = validate.run(Vault.open(), cli.published_tools); "
             "print(json.dumps({'v': r['verdict'], "
@@ -194,12 +194,12 @@ def validate_at(root: Path) -> list[str]:
     r = subprocess.run([sys.executable, "-c", code], capture_output=True,
                        text=True, env=env, cwd=engine, timeout=120)
     if not r.stdout.strip():
-        return [f"검증기 실행 실패: {r.stderr.strip()[-300:]}"]
+        return [f"Failed to run the validator: {r.stderr.strip()[-300:]}"]
     try:
         rep = json.loads(r.stdout.strip().splitlines()[-1])
     except (ValueError, RecursionError):      # 자식의 마지막 줄이 JSON으로 해석되지 않는다
-        return [f"검증기 출력 파싱 실패: {r.stdout[-200:]!r}"]
-    return [] if rep["v"] == "PASS" else [f"검증기 {rep['v']}: {'; '.join(rep['f'])}"]
+        return [f"Could not parse validator output: {r.stdout[-200:]!r}"]
+    return [] if rep["v"] == "PASS" else [f"Validator {rep['v']}: {'; '.join(rep['f'])}"]
 
 
 def guard_vault(root: Path) -> list[str]:
@@ -207,7 +207,7 @@ def guard_vault(root: Path) -> list[str]:
     try:
         return validate_at(root)
     except Exception as e:      # 격리: 검증을 끝내지 못하면 발행하지 않는다 — 어떤 실패든 거부로 바꾼다
-        return [f"검증기 실행 실패: {e}"]
+        return [f"Failed to run the validator: {e}"]
 
 
 # ── 빌드·비교 ────────────────────────────────────────────────────────────
@@ -228,7 +228,8 @@ def _snapshot_ignored(vault: Vault, directory: str, names: list[str], mapped_roo
     with os.scandir(root) as entries:
         for entry in entries:
             if entry.name not in ignored and placement.is_reparse(entry):
-                raise PublishError(f"발행 스냅샷은 리파스 경로를 복사하지 않는다: {entry.path}")
+                raise PublishError("Cannot copy a path containing a reparse point into the publication "
+                                   f"snapshot: {entry.path}")
     return ignored
 
 
@@ -289,13 +290,13 @@ def run(vault: Vault, public: Path, apply: bool = False, push: bool = False,
         message: str | None = None, manifest: Path | None = None) -> dict:
     """기본은 보고다. `apply`가 있어야 공개 트리에 쓰고, `push`가 있어야 올린다."""
     if not (public / ".git").exists():
-        raise PublishError(f"공개 저장소가 아니다: {public}")
+        raise PublishError(f"Not a public repository: {public}")
     man = parse_manifest(manifest or manifest_path(vault))
     mapped_roots = set()
     for src, _dst in man["map"]:
         source = (vault.root / src.rstrip("/")).resolve()
         if not source.is_relative_to(vault.root.resolve()):
-            raise PublishError(f"MAP 출처가 vault 밖이다: {src}")
+            raise PublishError(f"MAP source is outside the vault: {src}")
         parts = source.relative_to(vault.root.resolve()).parts
         mapped_roots.add(parts[0] if parts else "")  # vault 전체 MAP도 보존한다.
     # ponytail: 발행마다 검증 대상 전체를 복사한다. 복사 비용이 병목으로
@@ -316,10 +317,10 @@ def run(vault: Vault, public: Path, apply: bool = False, push: bool = False,
                                 copy_function=lambda src, dst: dst if Path(dst).exists()
                                 else shutil.copy2(src, dst))
         except OSError as e:
-            raise PublishError(f"발행 스냅샷 생성 실패 — 아무것도 쓰지 않았다: {e}") from e
+            raise PublishError(f"Failed to create the publication snapshot — nothing was written: {e}") from e
         errs = guard_knowledge(items) + guard_secrets(items) + guard_vault(snap)
         if errs:
-            raise PublishError("발행 가드 위반 — 아무것도 쓰지 않았다:\n  "
+            raise PublishError("Pre-publication checks failed — nothing was written:\n  "
                                + "\n  ".join(errs))
         p = plan(public, man, items)
         if not apply:
@@ -348,12 +349,12 @@ def run(vault: Vault, public: Path, apply: bool = False, push: bool = False,
     if stray:
         subprocess.run(["git", "-C", str(public), "reset", "-q"], timeout=60)
         raise PublishError(
-            "매니페스트 밖 파일이 스테이지됐다 — 발행하지 않았다: " + str(stray[:10]))
+            "Publication aborted — staged files outside the manifest: " + str(stray[:10]))
     if not staged:
         return {"ok": True, "applied": True, "committed": False,
-                "note": "변경 없음", "files": len(items), **p}
+                "note": "No changes", "files": len(items), **p}
     subprocess.run(["git", "-C", str(public), "commit", "-q", "-m",
-                    message or "governance: 발행 갱신"], check=True, timeout=60)
+                    message or "governance: update published files"], check=True, timeout=60)
     out = {"ok": True, "applied": True, "committed": True,
            "files": len(items), **p}
     if push:
@@ -470,7 +471,7 @@ def _mapped_roots(src_root: Path, man: dict, extra: tuple[str, ...] = ()) -> set
     for src, _dst in man["map"]:
         source = (src_root / src.rstrip("/")).resolve()
         if not source.is_relative_to(src_root):
-            raise PublishError(f"MAP 출처가 vault 밖이다: {src}")
+            raise PublishError(f"MAP source is outside the vault: {src}")
         parts = source.relative_to(src_root).parts
         mapped.add(parts[0] if parts else "")
     return mapped
@@ -518,14 +519,14 @@ def main(argv=None):
         prog="osk-publish",
         description="공개 미러 발행 또는 인스턴스 배포 아카이브 생성")
     ap.add_argument("--public", default=os.environ.get("OSK_PUBLIC_ROOT"),
-                    help="공개 저장소 경로 (또는 OSK_PUBLIC_ROOT)")
+                    help="Public repository path (or OSK_PUBLIC_ROOT)")
     ap.add_argument("--archive", help="인스턴스 배포 아카이브(.tar.gz 또는 .zip) 생성 경로")
     ap.add_argument("--require-attestation", action="store_true",
                     help="아카이브에 release.json이 반드시 있어야 한다")
     ap.add_argument("--apply", action="store_true")
     ap.add_argument("--push", action="store_true")
     ap.add_argument("-m", "--message")
-    ap.add_argument("--manifest", help="기본: _engine/scripts/publish-manifest.txt")
+    ap.add_argument("--manifest", help="Default: _engine/scripts/publish-manifest.txt")
     a = ap.parse_args(argv)
     man = Path(a.manifest) if a.manifest else None
     if a.archive:
@@ -533,17 +534,17 @@ def main(argv=None):
             rep = build_archive(vault, Path(a.archive).resolve(), manifest=man,
                                 require_attestation=a.require_attestation)
         except PublishError as e:
-            sys.exit(f"[중단] {e}")
+            sys.exit(f"[Aborted] {e}")
         print(json.dumps(rep, ensure_ascii=False, indent=2))
         return
     if not a.public:
-        sys.exit("공개 저장소 경로(--public / OSK_PUBLIC_ROOT) 또는 --archive가 필요하다")
+        sys.exit("Specify a public repository path (--public or OSK_PUBLIC_ROOT) or --archive")
     if a.push and not sys.stdin.isatty():
-        sys.exit("발행은 바깥으로 나가는 행위다 — 대화형 단말에서만 push한다")
+        sys.exit("Publishing sends files outside this device — you can push only from an interactive terminal")
     try:
         rep = run(vault, Path(a.public).resolve(), a.apply, a.push, a.message, man)
     except PublishError as e:
-        sys.exit(f"[중단] {e}")
+        sys.exit(f"[Aborted] {e}")
     print(json.dumps(rep, ensure_ascii=False, indent=2))
 
 

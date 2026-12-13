@@ -228,12 +228,12 @@ def hub_tree(vault: Vault, base: Path, idx=None) -> str:
         except (OSError, ValueError):
             summary = ""
         lines.append("  " * len(d.relative_to(base).parts)
-                     + f"- {core.posix_rel(d, vault.root)} · 직속 노드 {len(members[d]) - 1} — {summary}")
+                     + f"- {core.posix_rel(d, vault.root)} · direct node count: {len(members[d]) - 1} — {summary}")
     shown, size = [], 0
     for line in lines:
         # ponytail: 실측 최대 허브 9개·852자다. 넘치면 깊은 순서를 따라 자르고 남은 수만 알린다.
         if size + len(line) > HUB_TREE_CAP:
-            shown.append(f"… 허브 {len(lines) - len(shown)}개 더")
+            shown.append(f"… {len(lines) - len(shown)} more hubs")
             break
         shown.append(line)
         size += len(line) + 1
@@ -370,8 +370,8 @@ def scope_moc(vault: Vault, scope: str | None, idx=None, *, budget: int = MOC_BU
         return ""
     domain_lines = _render_moc_section(domain_entries, expand=False, base_depth=1)
     if not scope_entries:
-        return _cap_moc([(f"[osk 지도 — {vault.domain}]", domain_lines)], budget)
-    scope_header = f"[osk 지도 — {vault.scope}/{scope}]"
+        return _cap_moc([(f"[osk map — {vault.domain}]", domain_lines)], budget)
+    scope_header = f"[osk map — {vault.scope}/{scope}]"
     domain_sec = (f"[{vault.domain}]", domain_lines)
     expanded = _join_moc([(scope_header, _render_moc_section(scope_entries, expand=True)), domain_sec])
     if len(expanded) <= budget:
@@ -618,75 +618,99 @@ def readout(jobs: list[dict]) -> list[dict]:
 
 def guidance(*, cli: bool = True) -> str:
     """The whole rule text — growth prompts (`cli=False`) and `plan` (`cli=True`) carry it; hooks carry `HOOK_GUIDANCE`."""
-    return ("저장 완료와 참조·조직 완료는 다르다. 아래 선택된 군집의 요약·크기·참조 목록을 먼저 보고 "
-            "이번 작업의 판정 대상은 review_units의 최대 3개 구간(각 4000자 이하)이다. read_node(name=id, view=view)로 읽는다. "
-            "반환된 view_hash가 그 구간의 expect_view_hash와 다르면 새 plan에서 범위를 확인한 뒤 읽는다"
-            "(unit 속 sha256은 구간 내용 키라 비교 대상이 아니다). "
-            "구간은 긴 노드(organization_advice)의 것이며 군집 전체의 검토가 아니다. 조건이나 출처가 구간 밖이면 필요한 근거 구간만 표적 조회한다. "
-            "이전 deferred의 질문과 필요한 근거부터 이어서 확인한다. 예산 안에 판단하지 못하면 checked에 넣지 말고 "
-            "필요한 절과 질문을 deferred에 남긴다. 긴 본문 전문을 반복해서 읽지 않는다. "
-            "previous_deferral.snapshot_changed가 참이면 이전 판단을 현재 완료로 간주하지 말고 대상 ID의 현행 내용을 확인한다. "
+    return ("Saving content and completing the reference and organization review are separate steps. First "
+            "inspect the summaries, sizes, and reference lists for the selected clusters below. Review only "
+            "the segments in review_units (up to 3 segments of at most 4000 characters each). Read each "
+            "with read_node(name=id, view=view). If the returned view_hash differs from the segment's "
+            "expect_view_hash, verify the range in a new plan before reading it again. The sha256 in unit "
+            "identifies the segment's content. Do not compare it with view_hash. The segments cover parts "
+            "of long nodes (organization_advice). You are not reviewing the entire cluster. If a condition "
+            "or source falls outside the segment, retrieve only the segment containing the evidence you "
+            "need. Start with the questions and evidence requested in the previous deferred entry. If you "
+            "cannot reach a decision within budget, leave that segment out of checked and put the sections "
+            "and questions you still need in deferred. Avoid repeatedly reading long bodies in full. If "
+            "previous_deferral.snapshot_changed is true, check the current content of the target ID before "
+            "deciding. The earlier judgment no longer counts toward completion. "
             + node_checks.CLAIM_GUIDANCE +
-            "허브의 분화(시행령 §3 7항)는 이 검토가 맡는다 — hub_tree가 그 scope의 허브와 허브마다 직속 노드 "
-            "수를 보인다. 분화 시에는 현재 구조 유지·기존 입구 통합·분화 중 본문에 맞는 선택을 하며 "
-            "수량만으로 분화하지 않는다. "
-            "organization_advice가 있으면 실행 일지 누적과 허브의 본문 중복을 점검한다. "
-            "observation_advice(obs_dense·obs_unmerged·umbrella_bloat)가 있으면 출처 원장이 전체 이력을 "
-            "보존하므로 핵심 관측만 복수 좌표로 압축하고, 비대한 우산 노드는 독립 주제로 분할한다. "
-            "허브는 현재 탐색 지도이며 단계별 보고서가 아니다. 결론·적용 조건·출처를 유지하고 "
-            "기존 결론을 고치되 매번 진행 기록을 덧붙이지 않는다. 레포의 실행 상세는 레포 문서를 인용한다. "
-            "예산 안에 판단하지 못한 내용은 삭제하거나 완료라 하지 말고, 다음 노드 ID·절·질문을 deferred에 남긴다. "
-            "같은 최상위 군집 내부의 배치는 수행하고 변경을 보고한다. 보호영역·최상위 경계는 유지한다. "
-            "오래 쓸 결론은 노드, 전사·레포 문서는 원료다. 원료 Markdown을 지식 노드나 허브로 승격하지 말라. "
-            "외부 레포 문서는 확인한 URL로, vault 원료는 루트 기준 경로와 정확한 라운드로 인용한다. "
-            "미해석 PE는 실제 근거로 수리하고, 탐색 질문 Link는 개별 사유로 유지할 수 있다. "
-            "분화 시 실제 하위 군집·허브·구성원을 만들고 hub_links 양쪽을 반영한다. "
-            "허브를 만들거나 고칠 때 summary(80자 이내)에는 '하위 군집'·'군집 개요' 같은 상투어 대신 "
-            "하위 노드들이 다루는 구체적 주제어를 적는다. "
-            "중단 시 같은 ID의 현재 위치부터 확인해 남은 작업을 이어라. "
-            "missing_ids가 실린 작업은 완료를 받지 않는다 — 판정한 구간은 deferred로 낸다. "
-            + ("완료 전에 organization plan --scope <scope> --preview로 최신 snapshot을 읽고, " if cli else "")
-            + "검토한 각 구간의 주장·적용 조건·분화 또는 유지 이유를 checked=[{unit,reason}]에 남긴다. "
-            "checked는 선택한 구간의 현행 본문에 결속된다. 계획 뒤 고치거나 만든 노드의 구간은 review 때 "
-            "넘김으로 기록돼 12시간 동안 계획에 오지 않는다(coverage.handoff) — 자기 정정은 다른 검토자가 본다. "
-            "coverage.remaining이 이번 checked 수보다 크면 전체 완료가 아니므로 deferred로 부분 진척을 저장한다. "
-            "유지할 탐색 질문 Link는 intentional=[{id,relation:Link,ref,reason}]에 남긴다. "
-            + ("처음 선택한 key와 최신 after=snapshot, scope, outcome=complete|deferred, reason, checked, "
-               "intentional을 organization review의 JSON stdin으로 낸다. "
+            "This review also handles hub splits (Bylaws §3(7)). hub_tree lists the hubs in the scope and "
+            "the number of nodes directly under each hub. Use the content to decide whether to keep the "
+            "current structure, consolidate existing entry points, or split a hub. Never split on node "
+            "count alone. If organization_advice is present, check for a buildup of run logs and for "
+            "content duplicated in the hub body. If observation_advice flags obs_dense, obs_unmerged or "
+            "umbrella_bloat, consolidate key observations using multiple coordinates and split sprawling "
+            "nodes into independent topics. The provenance ledger retains the full history. Keep the hub "
+            "useful for navigating the current structure. Avoid turning it into a step-by-step report. "
+            "Preserve conclusions, the conditions under which they apply, and their sources. Revise "
+            "existing conclusions in place without appending a progress log each time. Cite the "
+            "repository's documentation for instructions on running its code. If you cannot resolve "
+            "something within budget, leave it intact and pending. Put the next node ID, section, and "
+            "question in deferred. Move nodes as needed within the same top-level cluster and report the "
+            "changes. Respect protected regions, and top-level boundaries. Store lasting conclusions in "
+            "nodes. Treat transcripts and repository documents as source material. Never promote raw "
+            "Markdown to a knowledge node or hub. Cite external repository documents by verified URL and "
+            "raw material in the vault by root-relative path and exact round. Use actual evidence to repair "
+            "unresolved PE entries. You may keep a Link that represents an exploratory question if you give "
+            "a reason for that specific Link. When splitting a hub, create the subcluster, its hub, and its "
+            "members, then update both sides of hub_links. When creating or editing a hub, use summary (up "
+            "to 80 characters) to name specific topics the child nodes cover. Avoid generic phrases such as 'subcluster' "
+            "or 'cluster overview'. If interrupted, first locate the same node by ID, then resume the "
+            "remaining work. A job with missing_ids cannot be marked complete. Submit the segments you "
+            "assessed as deferred. "
+            + ("Before marking a job complete, run organization plan --scope <scope> --preview to read the "
+               "latest snapshot. " if cli else "")
+            + ("For each reviewed segment, record its claim, the conditions under which it applies, and "
+               "the reason for splitting or keeping it in checked=[{unit,reason}]. Each checked entry is "
+               "bound to the current text of its selected segment. At review time, segments of nodes "
+               "created or edited since the plan are handed off to another reviewer and excluded from "
+               "plans for 12 hours (coverage.handoff). This lets another reviewer check your corrections. "
+               "If coverage.remaining exceeds the number of checked entries in this review, save your "
+               "partial progress as deferred. List exploratory question Links to keep in "
+               "intentional=[{id,relation:Link,ref,reason}]. ")
+            + ("Send the originally selected key, the latest after=snapshot, scope, "
+               "outcome=complete|deferred, reason, checked, and intentional to organization review as JSON "
+               "on stdin. "
                if cli else "")
-            + "정돈이 불필요하면 현재 구조가 맞는 이유를 기록하고, 미완료면 deferred로 남긴다.")
+            + ("If no tidying is needed, record why the current structure fits. If work remains, leave the "
+               "review deferred."))
 
 
 def prompt(vault: Vault, jobs: list[dict], *, inventory: bool = True) -> str:
     if not jobs:
         return ""
-    head = "\n[osk 참조·조직 검토]\n" + guidance(cli=inventory) + "\n"
+    head = "\n[osk reference and organization review]\n" + guidance(cli=inventory) + "\n"
     if inventory:
-        return (head + "실행 명령 접두부: " + core.cli_command(vault, "organization") + "\n"
+        return (head + "Execution command prefix: " + core.cli_command(vault, "organization") + "\n"
                 + json.dumps(readout(jobs), ensure_ascii=False))
-    return head + "목록은 아래 organization_jobs에 있다.\n"
+    return head + "The list is in organization_jobs below.\n"
 
 
 # 훅에 싣는 몫 — 착수와 완료의 조건, 판정이 결속되는 값. 나머지 규칙과 군집·노드 목록은
 # 작업 직전에 `plan`이 준다(2026-09-27 독립 검토: 규칙은 문서가 아니라 쓰는 순간에).
 HOOK_GUIDANCE = (
-    "저장 완료와 참조·조직 완료는 다르다. 이번 대상은 아래 review_units의 구간뿐이다(긴 노드의 구간이며 군집 전체가 아니다). "
-    "`read_node(name=id, view=view)`로 읽고 주장·적용 조건이 현행과 맞는지 판정한다. 돌려받은 view_hash가 "
-    "그 구간의 expect_view_hash와 다르면(unit 속 sha256은 구간 내용 키라 비교하지 않는다) 선택 뒤 본문이 "
-    "바뀐 것이니 새 plan으로 범위를 다시 확인한 뒤 읽는다. "
-    "previous_deferral.snapshot_changed가 참이면 이전 판단을 이어받지 말고 "
-    "현행을 확인한다. 틀린 곳은 그 자리에서 고치되 정정 전후의 판단과 출처를 보존하고, 고친 구간은 다음 "
-    "검토로 넘긴다. 판단하지 못한 내용은 지우거나 완료라 하지 않는다. 보호영역·최상위 경계를 유지하고 "
-    "원료를 노드·허브로 승격하지 않는다. 허브의 분화(시행령 §3 7항)는 이 검토가 맡는다 — hub_tree가 그 "
-    "scope의 허브와 허브마다 직속 노드 수를 보인다. 분화 시에는 현재 구조 유지·기존 입구 통합·분화 중 본문에 "
-    "맞는 선택을 하며 수량만으로 분화하지 않는다. 허브를 만들거나 고칠 때 summary에는 상투어 대신 하위 주제어를 적는다. 제출 전에 접두부 + `plan --scope <scope> --preview`로 최신 "
-    "snapshot을 읽어 after에 넣는다. coverage.remaining이 checked 수보다 크면 outcome=deferred로 내고 "
-    "reason에 다음 대상(노드 ID·절·질문)을 남긴다. 접두부 + `review`에 JSON stdin으로 "
-    "{key, after, scope, outcome: complete|deferred, reason, checked: [{unit, reason}], "
-    "intentional: [{id, relation: Link, ref, reason}]}을 낸다. 중단되면 같은 key로 plan부터 다시 읽어 "
-    "잇는다. 전체 규칙은 plan 응답의 guidance에 있다.")
-_FLAGGED = (" references·issues가 있으면 실제 근거로 수리하고, 탐색 질문 Link만 개별 사유와 함께 "
-            "intentional에 남긴다. PE 미해석은 이 예외로 닫지 않는다.")
+    "Saving content and completing the reference and organization review are separate steps. Review only "
+    "the segments listed in review_units below. They cover parts of long nodes, not whole clusters. Read "
+    "them with `read_node(name=id, view=view)` and determine whether their claims and conditions of "
+    "applicability are still valid. If the returned view_hash differs from the segment's expect_view_hash, "
+    "the body has changed since selection. Check the segment's bounds in a fresh plan before reading it "
+    "again. The unit's sha256 identifies the segment content and is not the hash to compare. If "
+    "previous_deferral.snapshot_changed is true, check the current content without carrying over the "
+    "earlier judgment. Correct errors in place, preserve the judgments and sources from before and after "
+    "the correction, and leave the edited segment for the next review. Do not delete or mark complete "
+    "anything you could not assess. Preserve protected regions, and top-level boundaries. Do not promote "
+    "raw material to nodes or hubs. This review also handles hub splits (Bylaws §3(7)). hub_tree lists the "
+    "hubs for the selected scope and the number of nodes directly under each hub. Use the content to decide "
+    "whether to keep the current structure, consolidate existing entry points, or split the hub. A node "
+    "count alone is insufficient grounds for a split. When creating or editing a hub, use specific subtopic "
+    "terms in its summary instead of boilerplate. Before submitting, read the latest snapshot with prefix + `plan "
+    "--scope <scope> --preview` and put it in after. If coverage.remaining exceeds the number of checked "
+    "entries, submit outcome=deferred and record the next target (node ID, section, and question) in "
+    "reason. Send {key, after, scope, outcome: complete|deferred, reason, checked: [{unit, reason}], "
+    "intentional: [{id, relation: Link, ref, reason}]} as JSON on stdin to prefix + `review`. If "
+    "interrupted, resume by reading the plan again with the same key. The full rules are in the plan "
+    "response's guidance.")
+_FLAGGED = (" Use actual evidence to resolve any problems listed in references or issues. In intentional, "
+            "keep only Link entries for exploratory questions and give each its own reason. This exception "
+            "cannot resolve an outstanding PE entry.")
 _LIST_CAP = 10
 HUB_TREE_CAP = 3000
 
@@ -762,13 +786,15 @@ def bindings_prompt(vault: Vault, project: str | None = None) -> str:
     items = bindings_audit(vault, project)
     if not items:
         return ""
-    head = " · ".join(f"{i['project']} {len(i['scopes'])}개 결속({', '.join(i['flags'])})" for i in items)
-    return (f"[osk 프로젝트 결속 검토 — {head}]\n"
-            "결속이 셋을 넘거나 늘어났거나 주된 scope가 없거나 없는 scope에 결속된 프로젝트다(시행령 §3 10항). "
-            "없는 scope(`missing_scope`)는 해제한다. 각 프로젝트에 대해 "
-            "유지·노드 이동 뒤 해제·scope 분리 제안(사용자 허락)·주된 scope 지정 중 하나로 판정한다. 주된 "
-            "scope는 그 프로젝트 자체의 활동이 속한 scope로 확인됐을 때만 지정한다. 판정은 접두부 + `review`의 "
-            "bindings([{project, scope, action: keep|unbind|primary, reason}])에 싣거나 `routing` 명령으로 적는다.\n"
+    head = " · ".join(f"{i['project']} · scope bindings: {len(i['scopes'])} ({', '.join(i['flags'])})" for i in items)
+    return (f"[osk project binding review — {head}]\nEach project listed here has more than three bindings, "
+            "has gained bindings, lacks a primary scope, or is bound to a missing scope (Bylaws §3(10)). "
+            "Remove bindings to missing scopes (`missing_scope`). For each project, choose whether to keep "
+            "the binding, move the nodes and then unbind, propose a scope split with the user's permission, "
+            "or set a primary scope. Set the primary scope only after confirming that the project's own "
+            "activity belongs there. Submit decisions in bindings([{project, scope, action: "
+            "keep|unbind|primary, reason}]) via prefix + `review`, or record them with the `routing` "
+            "command.\n"
             + json.dumps(items, ensure_ascii=False))
 
 
@@ -816,15 +842,15 @@ def hook_prompt(vault: Vault, jobs: list[dict], shown_tree: str = "") -> str:
     블록이 이미 실은 허브 트리다 — 같은 트리는 한 번만 싣는다(#275)."""
     if not jobs:
         return ""
-    head = " · ".join(f"scope {j['scope']} 남은 구간 {j['coverage']['remaining']}/{j['coverage']['total']}"
+    head = " · ".join(f"scope {j['scope']} ({j['coverage']['remaining']}/{j['coverage']['total']} segments left)"
                       for j in jobs)
     flagged = any(j.get("references") or j.get("issues") for j in jobs)
     readouts = [hook_readout(j) for j in jobs]
     for r in readouts:
         if shown_tree and r.get("hub_tree") == shown_tree:
-            r["hub_tree"] = "위 대화 검토의 허브 트리와 같다"
-    return (f"[osk 참조·조직 검토 — {head}]\n" + HOOK_GUIDANCE + (_FLAGGED if flagged else "") + "\n"
-            + "실행 명령 접두부: " + core.cli_command(vault, "organization") + "\n"
+            r["hub_tree"] = "Same as the hub tree in the conversation review above"
+    return (f"[osk reference and organization review — {head}]\n" + HOOK_GUIDANCE + (_FLAGGED if flagged else "") + "\n"
+            + "Execution command prefix: " + core.cli_command(vault, "organization") + "\n"
             + json.dumps(readouts, ensure_ascii=False))
 
 

@@ -135,7 +135,7 @@ derived-from: ["[[Source node]]"]
 
 Body in Markdown, with links such as [[Another node]].
 
-# 관측
+# Observations
 
 - 2026-08-02 · `3f9c2a7e#2` — what the cited round showed
 ```
@@ -215,28 +215,32 @@ The body is Markdown, as Obsidian reads it.
   extend an Obsidian tag follows directly: a letter, `_`, `-`, `/` or `·`. So
   `#1227은` is written `#1227 은`. Code regions and cited records are left
   unchanged.
-- **Delegation clause** (Mechanism §7): a standing delegation node, kept in
-  `00_Person/Delegation/`, has a `## 위임` section with four list items:
-  `- 대상:` (the delegated act), `- 범위:` (its boundary), `- 조건:` (conditions)
-  and `- 종료:` (end condition). `조건` and `종료` read `없음` when there are
-  none, and a full-width colon also reads. A clause with a missing section or
-  item grants nothing.
-- **Observation section**: a claim node may end with a `# 관측` section that
-  lists its key human-readable non-node evidence — observations — one list item per piece:
-  `- <date> · <coordinate> — <what it showed>` (Constitution
-  Article 8 6, Bylaws §1 5, Mechanism §8 9). Legacy 3-column lines
-  (`- <date> · <coordinate> · 지지|조건|반례 — <what it showed>`) remain readable
+- **Delegation clause** (Mechanism §7). A standing delegation node in
+  `00_Person/Delegation/` uses a `## Delegation` section with four list items.
+  `- Action:` names the delegated act. `- Boundary:` specifies where it applies.
+  `- Conditions:` and `- End condition:` take `None` when none apply.
+  The Korean form uses `## 위임` with `대상`, `범위`, `조건`, `종료`, and `없음`.
+  Use one complete set of labels per clause. Both colon widths are accepted.
+  A missing section or field grants nothing.
+- **Observation section**. A claim node may end with `# Observations` or
+  `# 관측`. Both headings identify the same section. Keep the existing
+  heading when editing a node. Write one item per observation in the form
+  ``- <date> · `<coordinate>` — <what it showed>`` (Constitution
+  Article 8 6, Bylaws §1 5, Mechanism §8 9). Legacy three-column lines
+  with a stance (`지지`, `조건`, `반례` or `supports`, `conditional`, `counterexample`)
+  between the coordinate and the dash remain readable
   but fail validation under `구형 3칸 관측 줄` in v6.3, even when the
   `evidence-section` rule is inactive. New writes cannot add or modify
   these lines. Use `osk doctor --migrate` to convert them to two columns.
   When the node reads the observation
   in its own terms, the same line carries that reading (Constitution Article 9 3).
-  The pre-v5.6 heading `## 근거` opens no section: the engine does not read
-  lines under it, the validator names it under `옛 형식`, and
-  `osk doctor --migrate` renames it. A write that adds that heading is refused,
-  and so is one that appends a `# 관측` section after a section it still opens —
-  the old lines would drop out of both the evidence and the migration. A `# 관측` with nothing before it is the
-  title of a node named 관측, not the section. The coordinate is written as code rather than a link and has
+  The legacy headings `## 근거` and `## Evidence` open no section. The validator
+  reports them under `옛 형식`. `osk doctor --migrate` promotes them to
+  `# 관측` and `# Observations`, respectively. The engine rejects writes that
+  introduce a legacy heading or append a new section after a legacy observation
+  section. Otherwise, the old lines would drop out of both evidence and migration.
+  A first-line `# Observations` or `# 관측` is the node title.
+  Write the coordinate as inline code. It takes
   one of four forms. A cited round is the record hash shortened to its first 8
   hex characters (longer when two records share them) and the round number,
   such as `42cf0fc0#1`; consecutive or multiple rounds from the same record that make one point share a line
@@ -247,7 +251,7 @@ The body is Markdown, as Obsidian reads it.
   page is its URL.
   Full distillation and reconfirmation provenance is persisted in `_ledger/provenance.jsonl`
   (Mechanism §8 10) and queried via `read_cited(node=...)`, so distillation no longer
-  forces a `# 관측` line for every cited round; reconfirming a claim an existing node
+  forces an observation line for every cited round; reconfirming a claim an existing node
   already holds uses `update_node(distill={key, sources, covered_by})` with zero `.md`
   diff. A Domain node cites no round here either (Constitution Article 8 3),
   and a coordinate that does not resolve is reported with the write and in
@@ -620,7 +624,8 @@ links, the basis and the course of review. `osk case adjudicate` closes the
 header, adds `- <time> 판결: <verdict>` and a `## 판결` section with the
 judgment text, then applies the verdict to the parties: `기각` and `수정`
 remove the case marker, `존치` replaces it with links to the other parties
-(Mechanism §4 6).
+(Mechanism §4 6). The command also accepts `dismissed`, `revise`, and
+`"both stand"`, respectively. The case file retains the Korean verdict codes.
 
 ### 4.6 Evictions
 
@@ -749,8 +754,8 @@ maximum among `review` records with that key.
   `recheck_unmatched`, and the rest of the call still applies. These read states
   only bind a check: a partial read still gives no `hash` for `expect_hash`. When an engine write changes a node's body, every
   other pair of that node that was complete before is appended again with the
-  new `node_state`, as `unchanged` with reason `이어받음`. A ledger without records
-  receives one `bound` record with reason `기준선` for every tracked pair that has
+  new `node_state`, as `unchanged` with reason `carried forward` (formerly `이어받음`). A ledger without records
+  receives one `bound` record with reason `baseline` (formerly `기준선`) for every tracked pair that has
   a state, at the first session start, node write or growth run. A ledger that
   cannot be read or is damaged records nothing; its pairs stay candidates and
   node writes proceed.
@@ -893,7 +898,7 @@ enters a record only when the MCP tool `cite_round` cites that turn
   bytes unchanged, to `_cited/.records/` (Mechanism §5 4, §9 5). When one name
   has several copies, only one is the record — the root copy, or failing that
   the copy in the first old place — and the others stay where they are and are
-  reported as `기록 충돌`; nothing is overwritten or merged. A coordinate written
+  reported as `Record conflict`; nothing is overwritten or merged. A coordinate written
   with an old-place or `.md` path names the root record of the same name
   (Mechanism §8 9), except while a copy still sits at that old place, or a
   root `.md` copy sits beside the `.txt` record of the same name: then it

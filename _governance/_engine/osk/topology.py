@@ -29,7 +29,8 @@ def topology_check(vault: Vault, idx: graph.Index) -> list[str]:
             if tclass == "evidence":
                 k = evidence.kind(name)
                 if k == "round" and kind[0] == "domain":
-                    errs.append(f"Domain의 인용 기록 직접 참조(근거 절): {stem} → {name}")
+                    errs.append("A Domain node directly references a cited record in its evidence section: "
+                                f"{stem} → {name}")
                 if k != "path":
                     continue
                 name = name.split("#", 1)[0].strip()
@@ -46,13 +47,12 @@ def topology_check(vault: Vault, idx: graph.Index) -> list[str]:
                 # 키로 접어 여기 밖에서는 구별되지도 않는다. 제목은 전역에서
                 # 유일하므로 경로가 필요하지 않다.
                 errs.append(
-                    f"derived-from 노드 대상에 경로 표기는 쓰지 않는다: "
-                    f"{stem} → {name} (제목을 쓰라)")
+                    f"Use the node title instead of a path in derived-from: {stem} → {name}")
                 continue
             if r[0] in ("external", "dangling"):
                 continue  # 외부·미해석 — 소속 제한 없음 (dangling은 경고로 별도 보고)
             if r[0] == "ambiguous":
-                errs.append(f"모호 참조(동명 노드 중복): {stem} → {name}")
+                errs.append(f"Ambiguous reference (duplicate node name): {stem} → {name}")
                 continue
             tkind = r[1]
             # 작업 상태 참조 금지는 **소속과 무관하다** — Workbench 계약 4.2의
@@ -60,11 +60,10 @@ def topology_check(vault: Vault, idx: graph.Index) -> list[str]:
             # 있어 Domain·Person 노드의 작업 상태 참조를 보고하지 않았다
             # (쓰기 통로 `node_checks.topology_of`도 같은 자리에서 함께 고쳤다).
             if tkind[0] == "workbench":
-                errs.append(f"작업 상태는 근거로 쓰지 않는다: {stem} → {name} "
-                            f"(Workbench 계약 4.2)")
+                errs.append(f"Do not use work in progress as evidence: {stem} → {name} (Workbench Contract 4.2)")
                 continue
             if kind[0] == "domain" and tkind[0] == "raw":
-                errs.append(f"Domain의 인용 기록 직접 참조: {stem} → {name}")
+                errs.append(f"Direct reference from Domain to a citation record: {stem} → {name}")
                 continue
             if kind[0] == "scope":
                 # 비노드(인용 기록·원자료·대장)에는 소속 제약이 없다(헌법 8조 3항, 2026-10-13 개정).
@@ -75,8 +74,7 @@ def topology_check(vault: Vault, idx: graph.Index) -> list[str]:
                                     "sources", "governance", "ledger")
                 )
                 if not ok:
-                    errs.append(f"scope 간 직접 참조: [{kind[1]}] {stem} → "
-                                f"{name} {tkind}")
+                    errs.append(f"Direct reference across scopes: [{kind[1]}] {stem} → {name} {tkind}")
     return errs + _domain_provenance_errors(vault, idx)
 
 
@@ -105,16 +103,16 @@ def conflicts_errors(idx: graph.Index, stem: str, n, name: str, r: tuple, cases:
         return _case_ref_errors(stem, n, name, cases)
     if r[0] == "node":
         return _coexist_errors(idx, stem, n, name, cases)
-    return [f"conflicts 대상 부적격: {stem} → {name} ({r[0]})"]
+    return [f"Ineligible conflicts target: {stem} → {name} ({r[0]})"]
 
 
 def _case_ref_errors(stem: str, n, name: str, cases: dict) -> list[str]:
     """사건을 참조하는 표지 — 열린 사건의 **당사자 노드**뿐이다(헌법 12조 5항)."""
     case = cases.get(name) or {}
     if str(case.get("case_no")) != name or str(case.get("status")) != "docketed":
-        return [f"conflicts 대상 부적격(열린 사건 아님): {stem} → {name}"]
+        return [f"Ineligible conflicts target (not an open case): {stem} → {name}"]
     if n.id not in [str(x) for x in (case.get("parties") or [])]:
-        return [f"conflicts 대상 부적격(사건의 당사자 아님): {stem} → {name}"]
+        return [f"Ineligible conflicts target (the source node is not a party to the case): {stem} → {name}"]
     return []
 
 
@@ -130,7 +128,8 @@ def _coexist_errors(idx: graph.Index, stem: str, n, name: str, cases: dict) -> l
                 for c in cases.values())
     if stem in back and bound:
         return []  # 존치 상호 치환 + 실재 존치 사건 결속
-    return [f"conflicts 존치 결속 실패: {stem} → {name} (상호={stem in back}, 존치 사건={bound})"]
+    return [(f"Invalid conflicts link for a \"both stand\" verdict: {stem} → {name} (reciprocal={stem in back}, "
+             f"\"both stand\" case={bound})")]
 
 
 def dangling_refs(vault: Vault, idx: graph.Index) -> list[str]:
@@ -215,7 +214,7 @@ def _evidence_review(vault: Vault, node: contract.Node, idx: graph.Index,
     for coord in coords:
         problem = evidence.check(vault, coord, idx, records)
         if problem and not problem.startswith(evidence.NODE_LINE):
-            out.append({"id": node.id, "relation": "근거", "ref": coord,
+            out.append({"id": node.id, "relation": "evidence", "ref": coord,
                         "resolution": "unresolved", "issue": "evidence_unresolved",
                         "problem": problem, "new": before[coord] <= 0})
             before[coord] -= 1

@@ -187,7 +187,7 @@ before = approvals.ledger_path(VAULT).read_bytes()
 with mock.patch('osk.sync_status.lock_path', side_effect=AssertionError('daemon touched')):
     first = run(apply=True, adopt=True)
 assert first['approval_required'] and not first['ok']
-assert '명시적 재승인' in first['instruction'] and '재시작' in first['instruction']
+assert 'explicit approval again' in first['instruction'] and 'restarted' in first['instruction']
 assert (root / '_governance/Policy.md').read_text() == 'old'
 assert approvals.ledger_path(VAULT).read_bytes() == before
 assert not update_txn.txn_manifest(VAULT).exists()
@@ -232,7 +232,7 @@ def fail_after_accept(*args, **kw):
     raise OSError('injected failure after approval')
 with mock.patch.object(approval_acts, 'approve_locked', side_effect=fail_after_accept):
     try: run(apply=True)
-    except update_state.UpdateError as e: assert '원상복구' in str(e)
+    except update_state.UpdateError as e: assert 'rolled back' in str(e)
     else: raise AssertionError('expected rollback')
 assert approvals.ledger_path(VAULT).read_bytes() == old_ledger
 assert (root / '_governance/Policy.md').read_bytes() == old_policy
@@ -290,7 +290,7 @@ try:
         with daemon_control.daemon_stopped(VAULT, {}):
             raise AssertionError('entered without the singleton')
     except update_state.UpdateError as e:
-        assert '프로세스를 찾지 못했다' in str(e), e
+        assert 'no sync_daemon.py process was found' in str(e), e
     finally:
         unlock(holder)
         holder.close()
@@ -329,8 +329,8 @@ capped = {'pass': [], 'fail': [{'근거 절': errs[:20]}], 'fail_counts': {'근�
           'verdict': 'FAIL'}
 with mock.patch.object(validate, 'run', return_value=capped):
     items = doctor.vault(VAULT, cli.published_tools)[0]['items']
-shown = next(i for i in items if i['check'] == '검증 근거 절')['detail']
-assert shown == '25건 — n0: bad / n1: bad / n2: bad 외 22건', shown
+shown = next(i for i in items if i['check'] == 'Validation: 근거 절')['detail']
+assert shown == 'Errors: 25 — n0: bad / n1: bad / n2: bad and 22 more', shown
 
 # The stamp moves with what decides a verdict and an update never writes: notes, cited records in
 # the root and in the old places, and the validator activations. Other ledgers leave it alone.
@@ -401,16 +401,16 @@ roots.unmount(VAULT, 'lab')
 # The full report is keyed by the registry name, and a failure that stayed is not split into
 # "resolved" and "introduced" when the count in the name moves.
 registry = {name for name, _ in validate.CHECKS}
-assert any(name.startswith('노드 계약 (') for f in validate.run(VAULT, cli.published_tools)['fail'] for name in f)
+assert any(name.startswith('Node contract (') for f in validate.run(VAULT, cli.published_tools)['fail'] for name in f)
 first = doctor.health(VAULT, cli.published_tools, migrations=False)
 assert set(first) == {'verdict', 'failures', 'migrations', 'migrations_unread'}, first
-assert '노드 계약' in first['failures'] and set(first['failures']) <= registry, first
+assert 'Node contract' in first['failures'] and set(first['failures']) <= registry, first
 assert first['migrations'] == {} and first['migrations_unread'] == {}, first
 (cluster / 'm.md').write_text('another broken note')
 second = doctor.health(VAULT, cli.published_tools, migrations=False)
 moved = update_health.compare(first, second)
-assert moved['resolved'] == 0 and moved['preexisting']['노드 계약'] == len(first['failures']['노드 계약']), moved
-assert moved['introduced']['노드 계약']['count'] >= 1, moved
+assert moved['resolved'] == 0 and moved['preexisting']['Node contract'] == len(first['failures']['Node contract']), moved
+assert moved['introduced']['Node contract']['count'] >= 1, moved
 for leftover in ('n.md', 'm.md', 'side.jsonl'):
     (cluster / leftover).unlink()
 cluster.rmdir()
@@ -773,7 +773,7 @@ def fail_after_protect(*a, **kw):
     raise OSError('injected failure after protect')
 with mock.patch.object(approval_acts, 'protect', side_effect=fail_after_protect):
     try: run()
-    except update_state.UpdateError as e: assert '원상복구' in str(e), e
+    except update_state.UpdateError as e: assert 'rolled back' in str(e), e
     else: raise AssertionError('expected rollback')
 assert not approvals.ledger_path(VAULT).exists() and approvals.state(VAULT, '_governance') == 'unprotected'
 assert update_state.current_version(VAULT) == 'v9.41.0'

@@ -11,7 +11,7 @@ from .vault import Vault
 
 def _resolve_bare_conversation(vault: Vault, sid: str) -> tuple[str, str]:
     if not sid or not re.fullmatch(r"[A-Za-z0-9_.-]{1,160}", sid):
-        raise WriteError("conversation must be <harness>/<conversation ID> (예: claude/abc123)")
+        raise WriteError("conversation must be <harness>/<conversation ID> (e.g., claude/abc123)")
     hits = conversation_state.find_by_id(vault, sid)
     if not hits:
         for h in adapters.NAMES:
@@ -25,11 +25,12 @@ def _resolve_bare_conversation(vault: Vault, sid: str) -> tuple[str, str]:
         return hits[0], sid
     if len(hits) > 1:
         raise WriteError(
-            f"대화 ID `{sid}`가 여러 harness에 있어 특정할 수 없다 — `<harness>/{sid}` 형식으로 지정하라",
-            [f"후보: {', '.join(f'{h}/{sid}' for h in sorted(hits))}"])
+            f"Multiple harnesses have a conversation with ID `{sid}`. Specify `<harness>/{sid}` to identify "
+            "the one you mean.",
+            [f"Candidates: {', '.join((f'{h}/{sid}' for h in sorted(hits)))}"])
     raise WriteError(
-        f"conversation must be <harness>/<conversation ID> — 로컬에서 `{sid}`에 일치하는 대화를 찾지 못했다 "
-        f"(예: claude/{sid})")
+        f"No local conversation matches `{sid}`. Set conversation to <harness>/<conversation ID> (e.g., "
+        f"claude/{sid}).")
 
 
 def _conversation(vault: Vault, value: str) -> tuple[str, str]:
@@ -196,7 +197,7 @@ def _observation_line(out: dict, fallback_date: str | None = None) -> str:
     """`# 관측` 절에 바로 복사해 넣을 수 있는 1줄 양식(#455).
     원본 `turn_date`와 최초 인용 `cited_date`가 모두 없는 구버전 기록은 날짜 미상 자리를 표시한다."""
     day = out.get("turn_date") or fallback_date or "<YYYY-MM-DD>"
-    return f"- {day} · `{out['coordinate']}` — <보인 것>"
+    return f"- {day} · `{out['coordinate']}` — <what the turn showed>"
 
 
 def _cite(vault: Vault, p: Path, s: dict, harness: str, sid: str, quote, turn, note, session, space, user) -> dict:

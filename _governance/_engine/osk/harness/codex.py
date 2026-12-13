@@ -23,11 +23,11 @@ class Codex(Adapter):
     cli = "codex"
     fork = True
     guide = "4b"
-    reload = ("Codex는 새로 추가하거나 바뀐 훅을 `/hooks`에서 신뢰하기 전까지 건너뛴다 — "
-              "신뢰한 뒤 새 세션을 연다")
+    reload = ("Codex skips newly added or modified hooks until you trust them in `/hooks` — open a new "
+              "session after trusting them")
     status = {"start": "osk: loading scope memory", "input": "osk: checking review cadence",
               "stop": "osk: capturing the finished round"}
-    trust = "Codex에서 `/hooks`를 열어 osk 훅 세 개를 검토하고 신뢰한다"
+    trust = "Open `/hooks` in Codex, then review and trust the three osk hooks"
     login = "login"
     # 훅은 세션의 셸로 돈다 — Windows에서는 PowerShell(`-NoProfile -Command`)이다
     # (2026-09-27 0.154.0·0.158.0-alpha.2에서 실측).

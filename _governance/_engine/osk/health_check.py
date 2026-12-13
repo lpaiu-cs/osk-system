@@ -123,7 +123,7 @@ def token(failures: dict) -> str:
 def _fix_hint(failures: dict, *, compact: bool = False) -> str:
     """실패 항목에 맞는 우선 조치 안내 — 구형 3칸 이행 잔재에 `--repair`를 오안내하지 않는다(#491 Step 4)."""
     has_legacy = evidence.LEGACY_3COL_CHECK in failures
-    has_evidence = "근거 절" in failures
+    has_evidence = "Evidence section" in failures or "근거 절" in failures
     if has_legacy and not has_evidence:
         return ("`doctor --vault`로 보고 `doctor --migrate`로 이행한다." if compact
                 else "`doctor --vault`로 지금 상태를 보고, 구형 3칸 관측 줄은 `doctor --migrate`로 이행한다.")

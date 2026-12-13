@@ -262,11 +262,11 @@ def main():
         plan = raw.consolidate(VAULT)
         assert plan["count"] == len(before) and not plan["applied"], plan
         assert [c["path"] for c in plan["conflicts"]] == ["00_Scope/W1/_raw/.records/new.txt"], plan
-        records = "옛 자리의 인용 기록 → 루트 `_cited/` (v5.2)"
+        records = "Citation records in the old location → `_cited/` at the vault root (v5.2)"
         rep, code = doctor.vault(VAULT, cli.published_tools)
         checks = {i["check"]: i for i in rep["items"]}
-        assert checks[records]["level"] == "warn" and "기록 충돌" in checks, rep["items"]
-        assert checks["검증 옛 형식"]["level"] == "fail" and "doctor --migrate" in checks["검증 옛 형식"]["fix"], checks
+        assert checks[records]["level"] == "warn" and "Record conflict" in checks, rep["items"]
+        assert checks["Validation: 옛 형식"]["level"] == "fail" and "doctor --migrate" in checks["Validation: 옛 형식"]["fix"], checks
         rep, code = doctor.migrate(VAULT)
         assert code == 2 and rep["approval_required"], rep
         assert dict(rep["plan"]["migrations"]) == {records: [[m["from"], m["hash"]] for m in plan["files"]]}, rep
@@ -288,7 +288,7 @@ def main():
         assert rep["applied"][0]["manifest"].endswith(".txt"), rep
         listing = (root / rep["applied"][0]["manifest"]).read_text(encoding="utf-8")
         assert all(f"`{m['from']}` → `{m['to']}`" in listing for m in plan["files"]), listing
-        assert "## 결과" in listing and "→ 보류 — " in listing, listing
+        assert "## Results" in listing and "→ Deferred — " in listing, listing
         assert {i["check"]: i["level"] for i in doctor.vault(VAULT, cli.published_tools)[0]["items"]}[records] == "ok"
         assert [p for p in base.rglob("*") if p.is_file()] == [shadow]
         assert old_formats.scan(VAULT)["records"] == ["00_Scope/W1/_raw/.records/new.txt"]   # 보류한 사본은 남아 알린다
@@ -306,8 +306,8 @@ def main():
             raise AssertionError("a coordinate naming a held old-place copy resolved")
         except write.WriteError as e:
             assert "옛 형식의 기록이 남아 있다: 00_Scope/W1/_raw/.records/new.txt" in e.violations[0], e.violations
-        assert evidence.check(VAULT, held_ref) == f"없는 기록: {held_ref}"
-        assert evidence.check(VAULT, held_ref, records=raw.Records(VAULT)) == f"없는 기록: {held_ref}"
+        assert evidence.check(VAULT, held_ref) == f"Record not found: {held_ref}"
+        assert evidence.check(VAULT, held_ref, records=raw.Records(VAULT)) == f"Record not found: {held_ref}"
         assert raw.canonical_ref(VAULT, held_ref) not in (first["round_ref"], raw.canonical_ref(VAULT, first["round_ref"]))
         assert raw.read_round(VAULT, "00_Scope/W1/_cited/new.md#1")["text"] == rooted
         assert target.read_bytes() == saved and D.verify_receipt(VAULT, historic)["status"] == "complete"

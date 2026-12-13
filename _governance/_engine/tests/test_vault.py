@@ -59,7 +59,7 @@ def writes() -> None:
                 file = records.file("same-record")
                 assert vault.root in file.parents and records.rounds(file) == have, (file, records.rounds(file))
             assert evidence.check(va, "same-record#2") is None
-            assert evidence.check(vb, "same-record#2") == "없는 라운드: same-record#2"   # 첫 저장소에만 있다
+            assert evidence.check(vb, "same-record#2") == "Round not found: same-record#2"   # 첫 저장소에만 있다
             # 저장소마다 접어 두는 값 둘 — 한 저장소에서 정한 것이 다른 저장소에 닿지 않는다.
             # 시각의 눈금은 그 저장소가 놓인 볼륨의 것이다.
             graph._racy_margin_cache[va.root] = 123_456_789

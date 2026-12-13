@@ -63,7 +63,7 @@ mine = {'name': 'my-job', 'tokens': sync['args']}
 other = {'name': 'osk-sync-daemon', 'tokens': ['/another-vault/_governance/_engine/sync_daemon.py']}
 unrelated = {'name': 'my-job', 'tokens': growth['args']}
 def daemon():
-    return [it for it in doctor._engine(VAULT, {'runs': {}}) if it['check'] == '동기화 데몬']
+    return [it for it in doctor._engine(VAULT, {'runs': {}}) if it['check'] == 'Sync Daemon']
 with mock.patch.object(services, 'backend') as manager, \
         mock.patch.object(daemon_control, 'daemon_pids') as pids, \
         mock.patch.object(doctor.update_check, 'report', return_value={}):
@@ -307,7 +307,7 @@ m.store['\\' + m.ident('sync')]['priority'] = 5
 p = services.plan(VAULT, m, 'growth', None, True)
 m.store['\\osk-domain-growth'] = dict(m.store['\\' + m.ident('growth')], name='osk-domain-growth')
 result = services.apply(VAULT, m, 'growth', None, p, True, '20260927-090002')
-assert not result['ok'] and '바뀌었다' in result['error'], result
+assert not result['ok'] and 'changed after confirmation' in result['error'], result
 assert '\\' + m.ident('growth') in m.store
 ''')
 

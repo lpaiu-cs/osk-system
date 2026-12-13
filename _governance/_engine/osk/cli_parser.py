@@ -4,39 +4,39 @@
 대조하므로(`validate.cli_commands`) 명령의 실행보다 아래에 둔다."""
 from __future__ import annotations
 import argparse
-from . import evictions
+from . import case_state, evictions
 from . import harness as adapters
 
 
 # `osk <이름> …`의 인자를 **파싱하지 않고 그대로** 넘기는 위임 명령.
-DELEGATED = {"update": "정본 릴리스로 갱신 (osk.update로 위임)",
-             "release": "[정본 전용] 정식 릴리스 선언 (osk.release로 위임)"}
+DELEGATED = {"update": "Update to an upstream release (delegates to osk.update)",
+             "release": "[Upstream only] Declare an official release (delegates to osk.release)"}
 
 
 # 하위 명령을 가진 명령은 제 함수에 문법을 둔다. 받는 것은 `osk`의 하위 명령 자리(`sub`)다.
 
 def _integration(sub) -> None:
-    p = sub.add_parser("integration", help="대화별 포착·통합 대기 (scope 공유 기억과 별개)")
+    p = sub.add_parser("integration", help="Manage capture and pending integration for each conversation, separately from shared scope memory")
     ins = p.add_subparsers(dest="integration_cmd", required=True)
     for name in ("list", "catchup"):
         q = ins.add_parser(name)
         q.add_argument("--limit", type=int, default=20)
     for name in ("capture", "status", "prompt", "review", "reopen"):
-        q = ins.add_parser(name, help="저장·인용 라운드를 정정한 쪽이 그 라운드를 읽은 검토를 다시 연다"
+        q = ins.add_parser(name, help="If you correct a stored or cited round, reopen every review that read it"
                            if name == "reopen" else None)
         q.add_argument("--harness", choices=adapters.NAMES, required=True)
-        q.add_argument("--conversation", required=True, help="실제 하네스 대화 ID")
+        q.add_argument("--conversation", required=True, help="Conversation ID assigned by the harness")
         if name == "capture":
             q.add_argument("--transcript", required=True)
-            q.add_argument("--session", required=True, help="프로젝트 키 — 훅이 작업 폴더에서 정한다(대화 ID가 아니다)")
+            q.add_argument("--session", required=True, help="Project key — determined by the hook from the working folder (not the conversation ID)")
             q.add_argument("--space", default=None)
         if name == "reopen":
-            q.add_argument("--ref", action="append", required=True, help="정정한 저장·인용 라운드 좌표(반복 가능)")
-            q.add_argument("--reason", required=True, help="정정 사유")
+            q.add_argument("--ref", action="append", required=True, help="Coordinate of a stored or cited round you corrected (repeatable)")
+            q.add_argument("--reason", required=True, help="Reason for correction")
 
 
 def _organization(sub) -> None:
-    p = sub.add_parser("organization", help="Scope 참조·허브 정돈의 선택과 검증")
+    p = sub.add_parser("organization", help="Select and validate tasks for tidying Scope references and hubs")
     osub = p.add_subparsers(dest="organization_cmd", required=True)
     q = osub.add_parser("plan")
     q.add_argument("--scope", required=True)
@@ -45,62 +45,69 @@ def _organization(sub) -> None:
 
 
 def _growth(sub) -> None:
-    p = sub.add_parser("growth", help="Scope→Domain 비교·검토·한정 실행")
+    p = sub.add_parser("growth", help="Compare, review, and run a limited set of tasks from Scope to Domain")
     gs = p.add_subparsers(dest="growth_cmd", required=True)
-    q = gs.add_parser("status", help="읽기 전용 성장 상태·기간별 증거 — 검토·복구·모델 실행 없음")
-    q.add_argument("--since", help="이력 시작 ISO 시각(시간대 필수, 포함)")
-    q.add_argument("--until", help="이력 끝 ISO 시각(시간대 필수, 제외; 기본 현재)")
-    q.add_argument("--preflight", action="store_true", help="기존 fork doctor로 CLI·구독 인증도 조회(추론 없음)")
+    q = gs.add_parser("status", help="Read-only growth status and evidence by time range — no review, recovery, or model execution")
+    q.add_argument("--since", help="Start of the history range, inclusive (ISO timestamp, time zone required)")
+    q.add_argument("--until", help="End of the history range, exclusive (ISO timestamp, time zone required, default: now)")
+    q.add_argument("--preflight", action="store_true", help="Also use fork doctor to check the CLI and subscription authentication (no inference)")
     for name in ("plan", "prompt", "run"):
         q = gs.add_parser(name)
         q.add_argument("--limit", type=int, default=3)
         if name == "run":
             q.add_argument("--command-file", required=True, action="append",
-                           help="에이전트 argv 배열 JSON 파일 — --daily는 공급자마다 하나(Codex, 대신 돌 Claude)")
+                           help=("JSON file containing the agent's argv array — with --daily, provide one "
+                                 "file per provider (Codex and the Claude fallback)"))
             q.add_argument("--timeout", type=int, default=600)
             q.add_argument("--daily", action="store_true",
-                           help="하루 정기 실행: 주간 한도 조정, 묶음 실행, 묶음마다 한도 조회(--limit·--timeout 무시)")
+                           help=("Run daily in batches, adjusting for weekly limits and checking the limits "
+                                 "for each batch (ignores --limit and --timeout)"))
             q.add_argument("--due", metavar="HH:MM",
                            help="--daily와 함께: 최근 예정 뒤로 정기 실행이 끝난 적이 없을 때만 실행(macOS 로그인 보충)")
             q.add_argument("--backlog", action="store_true",
-                           help="--daily와 함께: 대화 검토 적체를 일괄로 — 하루 한도·벽시계 예산 없이 Scope 묶음만, "
-                                "대기열이 빌 때까지(공급자는 주간 사용률 0.9에서 쉰다)")
-            q.add_argument("--check", action="store_true", help="실행 파일만 확인; 모델·포착·대장 쓰기 없음")
+                           help=("With --daily, process the conversation review backlog in Scope batches "
+                                 "only, until the queue is empty. No daily cap or wall-clock time limit "
+                                 "applies. Each provider pauses when its weekly usage reaches 0.9 of its "
+                                 "quota."))
+            q.add_argument("--check", action="store_true", help="Check only the executable (no model run, capture, or ledger write)")
             q.add_argument("--invocation", choices=("manual", "user_request", "scheduled", "unknown"),
-                           default="unknown", help="명시한 기동 원인; 생략하면 추정하지 않는다")
+                           default="unknown", help="Specify what triggered the run (no inference if omitted)")
     q = gs.add_parser("review")
     q.add_argument("key")
     q.add_argument("outcome", choices=("preserved", "no_value", "deferred"))
     q.add_argument("--target", default=None)
     q.add_argument("--reason", required=True)
-    q.add_argument("--manifest", required=True, help="실행 전에 고정한 plan rid")
-    q = gs.add_parser("checkpoint", help="완료한 개별 작업의 명시적 검토를 즉시 기록")
-    q.add_argument("--file", required=True, help="UTF-8 osk_reviews JSON 파일")
+    q.add_argument("--manifest", required=True, help="Plan rid pinned before execution")
+    q = gs.add_parser("checkpoint", help="Immediately record an explicit review for each completed task")
+    q.add_argument("--file", required=True, help="UTF-8 osk_reviews JSON file")
 
 
 def _fork(sub) -> None:
-    p = sub.add_parser("fork", help="구독 fork 준비 점검과 봉쇄 해제")
+    p = sub.add_parser("fork", help="Check subscription fork readiness and lift blocks")
     fs = p.add_subparsers(dest="fork_cmd", required=True)
-    q = fs.add_parser("doctor", help="route()의 판정과 근거 — 상태·설정을 쓰지 않는다")
-    q.add_argument("--harness", choices=adapters.fork_names(), default=None, help="기본: 모두")
-    q.add_argument("--session", default=None, help="실제 하네스 대화 ID")
-    q.add_argument("--transcript", default=None, help="전사 경로 (기본: 훅과 같은 방식으로 찾는다)")
+    q = fs.add_parser("doctor", help="Show the route() decision and rationale without changing state or configuration")
+    q.add_argument("--harness", choices=adapters.fork_names(), default=None, help="Default: all")
+    q.add_argument("--session", default=None, help="Conversation ID assigned by the harness")
+    q.add_argument("--transcript", default=None, help="Transcript path (default: use the same lookup method as the hook)")
     q.add_argument("--json", action="store_true")
     q = fs.add_parser("unseal", help="실행 증거를 확인할 수 없는 봉쇄를 사용자가 대화형 단말에서 직접 해제")
     q.add_argument("--harness", choices=adapters.fork_names(), required=True)
 
 
 def _doctor(sub) -> None:
-    p = sub.add_parser("doctor", help="이 기기의 하네스 연결과 vault 이행 점검 — MCP·훅 등록, 훅 실행, "
-                                      "전달, 판본, fork, 남은 이행 (읽기 전용)")
-    p.add_argument("--harness", choices=adapters.NAMES, default=None, help="기본: 모두")
+    p = sub.add_parser("doctor", help=("Check the harness connection on this device and the vault migration status — MCP and hook "
+                                       "registration, hook execution, delivery, version, fork, and pending migrations (read-only)"))
+    p.add_argument("--harness", choices=adapters.NAMES, default=None, help="Default: all")
     p.add_argument("--json", action="store_true")
     p.add_argument("--verify", action="store_true",
                    help="--harness로 고른 호스트가 새 대화 한 턴의 훅·MCP·포착을 확인해야 성공한다")
     p.add_argument("--vault", action="store_true",
-                   help="연결 대신 vault 내용 점검 — 남은 이행, 검증기 위반, 정기 검토의 잔재, 대화 검토 적체")
+                   help=("Check vault contents instead of the harness connection — pending migrations, "
+                         "validator violations, unfinished work from periodic reviews, and the conversation "
+                         "review backlog"))
     p.add_argument("--migrate", action="store_true",
-                   help="남은 이행을 계획하고(종료코드 2), 확인된 다음 실행에서 순서대로 적용해 이행 기록을 남긴다")
+                   help=("Plan remaining migrations (exit code 2) and, on the next confirmed run, apply them "
+                         "sequentially and write a migration record"))
     p.add_argument("--repair", nargs="?", const="mechanical", choices=("mechanical", "unsourced"),
                    help="관측 절의 위반을 기계로 고친다 — 계획(종료코드 2) 뒤 확인된 다음 실행이 적용한다. `unsourced`는 "
                         "기계로 고칠 수 없는 줄까지 본문의 `## 출처 미확인 관측` 절로 내린다")
@@ -114,69 +121,71 @@ def _doctor(sub) -> None:
 
 def _sm(sub) -> None:
     # `wm`도 기계 경로다 — SessionStart 훅이 `show`를 불러 전문을 주입한다.
-    p = sub.add_parser("sm", help="scope 기억 (훅 경로)")
+    p = sub.add_parser("sm", help="Manage scope memory for hooks")
     ws = p.add_subparsers(dest="sm_cmd", required=True)
-    q = ws.add_parser("show", help="전문 출력 — 훅이 그대로 문맥에 주입한다")
-    q.add_argument("--session", required=True, help="프로젝트 키(훅이 작업 폴더에서 정한다)")
+    q = ws.add_parser("show", help="Print the full text — the hook inserts it verbatim into the context")
+    q.add_argument("--session", required=True, help="Project key (set by the hook from the working folder)")
     q.add_argument("--space", default=None)
-    q.add_argument("--json", action="store_true", help="상태 전체를 JSON으로")
-    q = ws.add_parser("write", help="전체 치환 — 본문은 stdin")
-    q.add_argument("--session", required=True, help="프로젝트 키(훅이 작업 폴더에서 정한다)")
+    q.add_argument("--json", action="store_true", help="Print the entire state as JSON")
+    q = ws.add_parser("write", help="Replace the entire body with text from stdin")
+    q.add_argument("--session", required=True, help="Project key (set by the hook from the working folder)")
     q.add_argument("--expect-hash", dest="expect_hash", default=None)
     q.add_argument("--space", default=None)
 
 
 def _routing(sub) -> None:
-    p = sub.add_parser("routing", help="프로젝트 결속 — 결속 집합과 주된 scope (Mechanism §6-2 6항)")
+    p = sub.add_parser("routing", help="Manage project bindings — the set of bound scopes and the primary scope (Mechanism §6-2(6))")
     rt = p.add_subparsers(dest="routing_cmd", required=True)
-    q = rt.add_parser("show", help="프로젝트의 결속 집합·주된 scope — 생략하면 검토 대상 전부")
-    q.add_argument("--project", default=None, help="프로젝트 키(훅이 작업 폴더에서 정한 값)")
-    for name, helptext in (("bind", "결속에 scope를 더한다 — 주된 scope는 정하지 않는다"),
-                           ("unbind", "결속에서 scope를 뺀다"),
-                           ("primary", "[사용자 전속] 주된 scope 지정 — 그 프로젝트 자체의 활동이 속한 scope")):
+    q = rt.add_parser("show", help=("Show a project's bound scopes and primary scope — omit the project to list all projects due for "
+                                    "review"))
+    q.add_argument("--project", default=None, help="Project key (set by the hook from the working folder)")
+    for name, helptext in (("bind", "Add a scope to the binding without setting a primary scope"),
+                           ("unbind", "Remove a scope from the binding"),
+                           ("primary", "[user-only] Set the primary scope for the project's own activity")):
         q = rt.add_parser(name, help=helptext)
-        q.add_argument("--project", required=True, help="프로젝트 키")
-        q.add_argument("--scope", required=True, help="scope 이름")
+        q.add_argument("--project", required=True, help="Project key")
+        q.add_argument("--scope", required=True, help="Name of the scope")
         q.add_argument("--reason", default="")
-    q = rt.add_parser("keep", help="결속 검토의 유지 판정 — 지금 결속을 지난 검토로 적는다")
-    q.add_argument("--project", required=True, help="프로젝트 키")
+    q = rt.add_parser("keep", help="Keep the current binding and record it as the most recently reviewed binding")
+    q.add_argument("--project", required=True, help="Project key")
     q.add_argument("--reason", required=True)
 
 
 def _tidy(sub) -> None:
     # `tidy`도 기계 경로다 — 훅이 지시한 처분을 에이전트가 `settle`로 적는다.
-    p = sub.add_parser("tidy", help="정돈 — 미처분 퇴출 항목 (Mechanism §9-3)")
+    p = sub.add_parser("tidy", help="Tidy — evicted items pending disposition (Mechanism §9-3)")
     ts = p.add_subparsers(dest="tidy_cmd", required=True)
-    q = ts.add_parser("list", help="scope별 미처분 evict 목록과 현황")
+    q = ts.add_parser("list", help="List pending evict entries and their status by scope")
     q.add_argument("--scope", default=None)
-    q = ts.add_parser("prompt", help="전용 정돈 세션의 프롬프트 — 새 세션에 붙여 넣는다")
-    q.add_argument("--scope", default=None, help="기본: 가장 오래 밀린 scope")
-    q = ts.add_parser("settle", help="처분 기록 — 노드로 증류·기존 노드에 통합·폐기")
-    q.add_argument("of", help="대상 evict의 rid")
+    q = ts.add_parser("prompt", help="Generate a prompt for a dedicated tidy session — paste it into a new session")
+    q.add_argument("--scope", default=None, help="Default: the scope with the oldest pending item")
+    q = ts.add_parser("settle", help="Record a disposition — distill the item into a node, merge it into an existing node, or discard it")
+    q.add_argument("of", help="rid of the evict entry to settle")
     q.add_argument("outcome", choices=evictions.OUTCOMES)
     q.add_argument("--target", action="append", default=None,
-                   help="노드 제목 (폐기면 없음, 여럿이면 되풀이)")
-    q.add_argument("--reason", default=None, help="처분의 판단 이유")
-    q = ts.add_parser("discard", help="경유 노드 폐기 — 유입 참조가 없을 때, 사용자 확인 뒤")
-    q.add_argument("title", help="Workbench 경유 노드 제목")
-    q.add_argument("--confirm", default=None, help="확인받은 판의 해시 (없으면 계획만 낸다)")
+                   help="Node title (omit when discarding, repeat for multiple nodes)")
+    q.add_argument("--reason", default=None, help="Rationale for the disposition")
+    q = ts.add_parser("discard", help="Discard a transit node only after the user confirms and only if it has no incoming references")
+    q.add_argument("title", help="Title of the Workbench transit node")
+    q.add_argument("--confirm", default=None, help="Hash of the confirmed revision (omit to print the plan without applying it)")
 
 
 def _roots(sub) -> None:
-    p = sub.add_parser("roots", help="외부 루트 — 선언은 모든 기기에, 위치는 이 기기에 (Mechanism §1 6항)")
+    p = sub.add_parser("roots", help=("Manage external roots — declarations apply to all devices, paths only to this device (Mechanism "
+                                      "§1(6))"))
     ro = p.add_subparsers(dest="roots_cmd", required=True)
-    ro.add_parser("show", help="별칭마다 선언 상태와 이 기기의 위치")
-    q = ro.add_parser("declare", help="[사용자 전속] 별칭 선언 — 다시 선언하면 설명·원본을 고친다")
+    ro.add_parser("show", help="Show each alias's declaration status and path on this device")
+    q = ro.add_parser("declare", help="[user-only] Declare an alias — declaring it again updates its description and source")
     q.add_argument("alias")
-    q.add_argument("--note", required=True, help="설명")
-    q.add_argument("--origin", default=None, help="공유 원본의 주소")
-    q = ro.add_parser("retire", help="[사용자 전속] 별칭 해제")
+    q.add_argument("--note", required=True, help="Description")
+    q.add_argument("--origin", default=None, help="Address of the shared source")
+    q = ro.add_parser("retire", help="[user-only] Retire an alias")
     q.add_argument("alias")
-    q.add_argument("--note", default="", help="해제 이유")
-    q = ro.add_parser("mount", help="[사용자 전속] 이 기기의 위치")
+    q.add_argument("--note", default="", help="Reason for retiring the alias")
+    q = ro.add_parser("mount", help="[user-only] Set the path on this device")
     q.add_argument("alias")
     q.add_argument("path")
-    q = ro.add_parser("unmount", help="[사용자 전속] 이 기기의 위치를 지운다")
+    q = ro.add_parser("unmount", help="[user-only] Remove the path on this device")
     q.add_argument("alias")
 
 
@@ -191,16 +200,14 @@ def _case(sub) -> None:
     q.add_argument("rid", help="후보의 rid 또는 그 유일한 앞부분")
     q = cs.add_parser("adjudicate", help="사건 판결 — 기각·수정·존치를 당사자에 적용")
     q.add_argument("case_no", help="CASE-<연도>-<일련>")
-    q.add_argument("verdict", choices=("기각", "수정", "존치"))
+    q.add_argument("verdict", choices=(*case_state.VERDICT_ALIASES, *case_state.VERDICT_ALIASES.values()))
     q.add_argument("--text", default="", help="판결문 — 수정 판결은 무엇을 고쳤는지 적는다")
 
 
-_HELP_EPILOG = """명령 계층:
-  일상 핵심:      doctor, status, search, view, search-index, validate, rechecks, rename, update
-  보호·통치:      protect, unprotect, approve, revert, case, validators, roots, routing, check
-  작업·자동화:    tidy, growth, organization, integration, fork, sm
-  이행·유지보수:  doctor --migrate, store-reconcile, release
-"""
+_HELP_EPILOG = ("Command tiers:\n  Everyday commands:        doctor, status, search, view, search-index, validate, "
+                "rechecks, rename, update\n  Protection & governance:  protect, unprotect, approve, revert, case, "
+                "validators, roots, routing, check\n  Workflow & automation:    tidy, growth, organization, "
+                "integration, fork, sm\n  Migration & maintenance:  doctor --migrate, store-reconcile, release\n")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -217,19 +224,20 @@ def build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("validate", help="검증기 수트 전체 실행")
-    sub.add_parser("status", help="체계 현황")
-    sub.add_parser("rechecks", help="근거 재검토 후보 전체 (시행령 §7 2항)")
-    p = sub.add_parser("search", help="작업 검색")
+    sub.add_parser("validate", help="Run the full validator suite")
+    sub.add_parser("status", help="System status")
+    sub.add_parser("rechecks", help="All evidence recheck candidates (Bylaws §7(2))")
+    p = sub.add_parser("search", help="Find knowledge for the current task")
     p.add_argument("query"); p.add_argument("-k", type=int, default=8)
-    p = sub.add_parser("view", help="열람 검색")
+    p = sub.add_parser("view", help="Find knowledge to show the user")
     p.add_argument("query"); p.add_argument("-k", type=int, default=8)
-    sub.add_parser("search-index", help="로컬 bge-m3 검색 색인을 준비하거나 갱신")
-    p = sub.add_parser("check", help="권한 사전 검사")
+    sub.add_parser("search-index", help="Prepare or update the local bge-m3 search index")
+    p = sub.add_parser("check", help="Check authority before acting")
     p.add_argument("action")
-    p = sub.add_parser("rename", help="노드 개명 — 같은 군집 안에서 제목·파일명을 바꾸고 들어오는 링크를 자동 갱신")
-    p.add_argument("old_title", help="기존 노드 제목 또는 동명 충돌 시 id")
-    p.add_argument("new_title", help="새 노드 제목")
+    p = sub.add_parser("rename", help=("Rename a node — change its title and filename within the same cluster and automatically update "
+                                       "incoming links"))
+    p.add_argument("old_title", help="Existing node title, or id if multiple nodes have the same title")
+    p.add_argument("new_title", help="New node title")
     _integration(sub)
     _organization(sub)
     _growth(sub)
@@ -241,25 +249,26 @@ def build_parser() -> argparse.ArgumentParser:
     _tidy(sub)
 
     p = sub.add_parser("validators",
-                       help="검증기 활성화 현황, 해제·재활성화는 [사용자 전속] (Mechanism §6-1)")
+                       help=("Show validator activation status — deactivation and reactivation are "
+                             "[user-only] (Mechanism §6-1)"))
     p.add_argument("--activate", metavar="RULE")
     p.add_argument("--deactivate", metavar="RULE")
     p.add_argument("--reason", default="")
     _roots(sub)
-    p = sub.add_parser("protect", help="[사용자 전속] 보호영역 지정")
+    p = sub.add_parser("protect", help="[user-only] Protect a region")
     p.add_argument("region"); p.add_argument("--reason", default="")
-    p = sub.add_parser("unprotect", help="[사용자 전속] 보호영역 해제")
+    p = sub.add_parser("unprotect", help="[user-only] Unprotect a region")
     p.add_argument("region"); p.add_argument("--reason", default="")
-    p = sub.add_parser("approve", help="[사용자 전속] 변경집합 승인")
+    p = sub.add_parser("approve", help="[user-only] Approve a changeset")
     p.add_argument("region"); p.add_argument("--reason", default="")
-    p = sub.add_parser("revert", help="[사용자 전속] 변경집합 반려(원상 복원)")
+    p = sub.add_parser("revert", help="[user-only] Revert a changeset (restore the original state)")
     p.add_argument("region"); p.add_argument("--reason", default="")
     p.add_argument("--recover", action="store_true", help="반려 중 승인 기록이 달라진 경우 출처 취소만 재검토")
     _case(sub)
     p = sub.add_parser("store-reconcile",
-                       help="내용 주소 저장소를 파일 이름 기준으로 판독·이행")
+                       help="Inspect and migrate the content-addressed store by filename")
     p.add_argument("--apply", action="store_true",
-                   help="판독만 하지 않고 색인·작업 트리를 실제로 맞춘다")
+                   help="Apply the fixes needed to reconcile the index and working tree")
     for name, helptext in DELEGATED.items():     # `osk --help` 목록에만 쓰인다
         sub.add_parser(name, help=helptext)      # — 실제 파싱은 위에서 지났다
     return ap

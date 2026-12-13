@@ -30,18 +30,19 @@ def ledger_path(vault: Vault) -> Path:
 RULES = (
     {"kind": "rule", "harness": "codex", "os": "nt", "version": "0.171.0-alpha.13.2",
      "root": "~/Documents/Codex", "shape": r"\d{4}-\d{2}-\d{2}(?:/(?:task(?:-\d+)?/)?[^/]+|-[^/]+)",
-     "note": "Codex 데스크톱의 대화 폴더 — 이 폴더에서 돈 Claude Code 세션도 같다"},
+     "note": "Codex Desktop conversation folder — the same rule applies to Claude Code sessions run here"},
     {"kind": "rule", "harness": "claude", "os": "nt", "version": "2.1.281",
      "root": "%APPDATA%/Claude/scratch-workspaces",
      "shape": r"[0-9a-f-]{36}/[0-9a-f-]{36}/scratch-\d{4}-\d{2}-\d{2}-[0-9a-f]{6}",
-     "note": "Claude 데스크톱의 scratch 작업 공간"},
+     "note": "Claude Desktop scratch workspace"},
     {"kind": "rule", "harness": "claude", "os": "nt", "version": "2.1.308",
      "root": "%LOCALAPPDATA%/Claude-Data/claude_pzs8sxrjxfjjc/scratch-workspaces",
      "shape": r"[0-9a-f-]{36}/[0-9a-f-]{36}/scratch-\d{4}-\d{2}-\d{2}-[0-9a-f]{6}",
-     "note": "Claude 데스크톱 3.16부터의 scratch 작업 공간 — Store 설치의 데이터가 Claude-Data로 옮겨졌다"},
+     "note": "Scratch workspace for Claude Desktop 3.16 and later — data for Store installations moved to "
+             "Claude-Data"},
     {"kind": "rule", "harness": "antigravity", "os": "nt", "version": "2.36.0",
      "root": "~/.gemini/antigravity/playground", "shape": r"[a-z]+(?:-[a-z]+)+",
-     "note": "Antigravity의 playground"},
+     "note": "Antigravity playground"},
 )
 
 
@@ -105,11 +106,13 @@ def judge(vault: Vault, harness: str, cwd: str | None, version: str | None = Non
             return None             # Git 저장소의 키는 저장소 동일성으로 구별된다
         out = {"one_off": True, "harness": name, "root": rule["root"], "cwd": str(path), "version": version}
         if not fits:
-            out["warning"] = (f"`{rule['root']}` 아래의 규칙에 없는 모양({rel.as_posix()})이다 — 결속하지 "
-                              "않았다. 일회성 작업 폴더의 규칙을 다시 확인한다(SETUP의 일회성 작업 폴더)")
+            out["warning"] = (f"The path {rel.as_posix()} under `{rule['root']}` does not match the "
+                              "expected pattern — no binding was created. Recheck the rules for one-off "
+                              "working folders (SETUP: one-off working folders).")
         elif version and harness == name and _line(version) != _line(confirmed):
-            out["warning"] = (f"{harness} {version}은 규칙을 확인한 판본({confirmed})과 다르다 — "
-                              "일회성 작업 폴더의 규칙을 다시 확인한다(SETUP의 일회성 작업 폴더)")
+            out["warning"] = (f"{harness} {version} differs from the version used to verify the rules ("
+                              f"{confirmed}) — recheck the rules for one-off working folders (SETUP: "
+                              "one-off working folders).")
         return out
     return None
 

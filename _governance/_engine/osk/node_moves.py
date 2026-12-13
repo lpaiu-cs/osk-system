@@ -29,7 +29,7 @@ def _plan_move(vault: Vault, name: str, dest_dir: Path, dest_space: str, idx):
     if path is None or not path.is_file():
         # 결과를 함께 말한다 — "전부 아니면 전무"를 문안으로만 약속하면 받는
         # 쪽이 못 믿고 확인 질의를 한 번 더 한다(표면 감사 실측).
-        raise WriteError(f"노드 없음: {name} — 아무것도 옮기지 않았다")
+        raise WriteError(f"Node not found: {name} — nothing was moved")
     cluster_gate.reject_governance(placement.space_of(vault, path))
     # 허브 노드는 이름이 군집에 결박한다 (시행령 §3 6항) — 밖으로 나가면
     # 군집이 허브를 잃고, 도착지에는 남의 군집 이름을 단 노드가 앉는다.
@@ -37,21 +37,21 @@ def _plan_move(vault: Vault, name: str, dest_dir: Path, dest_space: str, idx):
     # 허브만 옮기는 일이 아니라 폴더째 옮기는 일이므로 `move_cluster`가 맡는다.
     if placement.is_hub(path):
         raise WriteError(
-            "허브 노드는 군집 밖으로 이동할 수 없다 — 옮기지 않았다",
-            [f"`{name}`은 `= …/{path.parent.name}` 군집의 동명 허브 노드다"
-             f"(시행령 §3 6항). 군집째 옮기려면 `move_cluster`를 쓴다"])
+            "A hub node must stay in its cluster — nothing was moved",
+            [f"`{name}` is the hub of the cluster with the same name, `= …/{path.parent.name}` (Bylaws "
+             "§3(6)). Use `move_cluster` to move the entire cluster."])
     target = dest_dir / path.name
     dst_kind = placement.space_of(vault, target)   # 소속은 노드 파일 경로로 판정한다
     cluster_gate.require_node_cluster(dst_kind, dest_space)
     clash = name_collision(dest_dir, path.stem)
     if clash is not None:
         raise WriteError(
-            f"목적지에 이미 있는 이름이다: {clash} — 대소문자나 유니코드 "
-            f"정규화만 달라도 NTFS·APFS에서 같은 경로가 된다")
+            f"Name already exists at the destination: {clash} — names differing only in case or Unicode "
+            "normalization resolve to the same path on NTFS and APFS")
     try:
         n = contract.parse(path)
     except (OSError, ValueError) as e:
-        raise WriteError(f"파손된 노드다 — 수동 확인이 먼저다: {name} ({e})")
+        raise WriteError(f"Corrupt node — inspect it manually before proceeding: {name} ({e})")
     return path, target, n
 
 
@@ -63,8 +63,8 @@ def _apply_move(vault: Vault, path: Path, target: Path, n, idx) -> None:
     # `foo.md`를 rename하면 `os.replace`가 조용히 덮는다.
     if target.exists():
         raise WriteError(
-            f"목적지가 이미 차 있다: {posix_rel(target, vault.root)} — 덮지 않았다 "
-            f"(대소문자·정규화만 다른 이름이 같은 경로가 되는 파일시스템이다)")
+            f"Destination already occupied: {posix_rel(target, vault.root)} — nothing was overwritten. This "
+            "filesystem treats names that differ only in case or Unicode normalization as the same path")
     # 이동을 이동으로 기록한다(시행령 §6 4항) — 기록이 없으면 반려가 이동을
     # 추가+삭제로 보아 노드를 지우거나 복제한다. 실패한 이동의 잔행은
     # 무해하므로(그 자리에 그 id가 없으면 안 쓰인다) 이동 **전에** 적는다.
@@ -175,27 +175,26 @@ def move_nodes(vault: Vault, names: list[str], dest_space: str, *, _seen: dict |
     이미 옮긴 것을 되돌리지 않고 그대로 보고한다(자료는 어느 쪽에도 남아 있고,
     이동은 바이트 불변이라 되돌리기가 다시 옮기는 일이다)."""
     if not names:
-        raise WriteError("옮길 노드가 없다")
+        raise WriteError("No nodes to move")
     with nodefile.mutation(vault):
         idx = graph.Index(vault)                     # 이 이동이 쓰는 색인은 하나다
         nodefile.require_complete(idx)
         dest_dir = resolve_in_root(vault, dest_space)
         if dest_dir is None or not dest_dir.is_dir():
-            dest_dir = cluster_gate.new_cluster_gate(vault, dest_space, dest_dir, "이 이동이")
+            dest_dir = cluster_gate.new_cluster_gate(vault, dest_space, dest_dir, "This move")
         seen, seen_keys, plans = set(), {}, []
         for name in names:
             plan = _plan_move(vault, name, dest_dir, dest_space, idx)
             src = plan[0]
             if src in seen:
-                raise WriteError(f"같은 노드를 두 번 옮길 수 없다: {name}")
+                raise WriteError(f"Cannot move the same node twice: {name}")
             seen.add(src)
             key = portable_name_key(src.stem)
             if key in seen_keys:
                 raise WriteError(
-                    f"한 번에 옮길 수 없는 이름 충돌이다: {seen_keys[key]} / "
-                    f"{src.stem} — 대소문자나 유니코드 정규화만 다른 이름은 "
-                    f"NTFS·APFS에서 같은 경로가 되어 한쪽이 덮인다. 아무것도 "
-                    f"옮기지 않았다")
+                    f"Cannot move these nodes together because their names collide: {seen_keys[key]} / "
+                    f"{src.stem} — names that differ only in case or Unicode normalization resolve to the "
+                    "same path on NTFS and APFS, so one file would overwrite the other. Nothing was moved")
             seen_keys[key] = src.stem
             plans.append(plan)
         srcs = {p.parent for p, _t, _n in plans}
@@ -206,12 +205,12 @@ def move_nodes(vault: Vault, names: list[str], dest_space: str, *, _seen: dict |
         bad = _move_topology(vault, plans, stale, idx)
         if bad:
             raise WriteError(
-                "옮기면 참조 위상이 깨진다 — 아무것도 옮기지 않았다", bad + [
-                    "소속은 경로가 정하므로(헌법 8조 3항) 이 참조들은 이동 뒤 "
-                    "위반이 되고, 그 노드들의 무관한 다음 쓰기까지 거부된다. "
-                    "옮기기 전에 걷어내라(`update_node`의 `remove_edges`·"
-                    "`old_text`). 함께 가야 할 노드면 같은 `names`에 넣는다. "
-                    "scope를 넘어 공유할 지식이면 domain 노드로 증류해 경유한다"])
+                "This move would break reference topology — nothing was moved", bad + [
+                    "A node's path determines its membership (Constitution Art. 8(3)). After this move, "
+                    "these references would violate the rules and block even unrelated writes to the "
+                    "affected nodes. Remove the references first using `remove_edges` or `old_text` in `update_node`. "
+                    "List nodes that must move together in the same `names` argument. To share knowledge "
+                    "across scopes, distill it into a Domain node and reference that node."])
         dtop = dest_dir.relative_to(vault.root).parts[:2]
         crossed = sorted(p.stem for p, _t, _n in plans
                          if p.relative_to(vault.root).parts[:2] != dtop)
@@ -227,8 +226,10 @@ def move_nodes(vault: Vault, names: list[str], dest_space: str, *, _seen: dict |
                         "dest": posix_rel(dest_dir, vault.root), "hub_links": stale,
                         "move_key": move_key, "reason": str(exc),
                         "remaining": [q.stem for q, t, _n in plans if q.is_file()],
-                        "instruction": "일부 이동 뒤 중단됐다. ID·현재 위치·hash를 읽고 remaining만 재개하라. "
-                                       "허브 배선까지 organization 검토의 미결로 유지한다."}
+                        "instruction": "The move stopped partway through. Read each node's ID, current "
+                                       "location, and hash, then resume only the moves listed in remaining. "
+                                       "Keep the move open in the organization review until the hub links "
+                                       "are in place."}
             out.append({"name": path.stem, "id": n.id,
                         "path": posix_rel(target, vault.root), "new_hash": before,
                         "moved_from": posix_rel(path, vault.root),
@@ -241,9 +242,10 @@ def move_nodes(vault: Vault, names: list[str], dest_space: str, *, _seen: dict |
         if crossed:
             r["crossed_scope"] = {
                 "nodes": crossed,
-                "why": "최상위 군집을 건넜다 — 출발지 허브의 단독 목록은 자동 제거했으나 "
-                       "남은 참조가 있으면 scope 간 직접 참조가 되어 검증기가 막는다"
-                       "(헌법 8조 3항). `hub_links`의 남은 `remove`·`add`를 정리하라"}
+                "why": "The move crossed a top-level cluster boundary. Standalone list entries in the "
+                       "source hub were removed automatically. Any remaining references become direct "
+                       "cross-scope references that the validator blocks (Constitution Art. 8(3)). Address "
+                       "the remaining `remove` and `add` entries in `hub_links`."}
         return r
 
 
@@ -251,8 +253,9 @@ def _locate_cluster_hub(vault: Vault, name: str, idx) -> tuple[Path, contract.No
     path, n, dup_rem = _locate_for_rename(vault, name, idx, tool_name="move_cluster", arg_name="name")
     if not placement.is_hub(path):
         raise WriteError(
-            f"군집이 아니다: {name} — 군집의 허브(폴더와 동명인 노드)만 "
-            f"군집째 이동·개명할 수 있다. 일반 노드 이동은 `move_nodes`, 개명은 `rename_node`를 쓴다")
+            f"Not a cluster: {name} — to move or rename an entire cluster, specify its hub (the node with "
+            "the same name as the folder). Use `move_nodes` to move ordinary nodes and `rename_node` to "
+            "rename them")
     return path, n, dup_rem
 
 
@@ -265,9 +268,10 @@ def _reject_protected_region_root(vault: Vault, sdir: Path) -> None:
            and approvals.state(vault, reg, recs) != "unprotected"]
     if hit:
         raise WriteError(
-            f"보호영역 루트 자체(또는 내부 보호영역)는 move_cluster로 이동·개명할 수 없다: {hit}",
-            ["보호영역 지정은 경로에 결속된다(시행령 §6). 먼저 CLI에서 보호를 해제(`osk unprotect`)한 뒤 "
-             "이동·개명하고 새 경로에 다시 지정하라."])
+            "Cannot use move_cluster to move or rename the root of a protected region or a protected region "
+            f"nested within the cluster: {hit}",
+            ["Protection is bound to the region's path (Bylaws §6). First unprotect the region in the CLI "
+             "with `osk unprotect`, then move or rename it and protect its new path."])
 
 
 def _check_cluster_source(vault: Vault, src: Path) -> Path:
@@ -276,9 +280,10 @@ def _check_cluster_source(vault: Vault, src: Path) -> Path:
     srel = sdir.relative_to(vault.root).parts
     if len(srel) <= 2:
         raise WriteError(
-            f"최상위 군집은 move_cluster로 이동·개명할 수 없다: {posix_rel(sdir, vault.root)}",
-            ["최상위 군집(scope·domain·facet 루트)의 이동·개명은 프로젝트 결속·scope 기억에 영향이 있어 "
-             "표면 도구가 수행하지 않는다 — 사용자에게 제안하라(시행령 §3 1항)."])
+            f"Cannot move or rename a top-level cluster with move_cluster: {posix_rel(sdir, vault.root)}",
+            ["Moving or renaming a top-level cluster (the root of a scope, domain, or Facet) affects "
+             "project bindings and scope memory. OSK tools cannot make this change. Propose it to the user "
+             "(Bylaws §3(1))."])
     _reject_protected_region_root(vault, sdir)
     return sdir
 
@@ -289,21 +294,22 @@ def _resolve_cluster_dest_parent(vault: Vault, sdir: Path, dest_parent: str | No
     ddir = resolve_in_root(vault, dest_parent)
     if ddir is None or not ddir.is_dir():
         raise WriteError(
-            f"목적지 군집이 없다: {dest_parent} — 재편은 이미 있는 군집 "
-            f"안으로만 한다(먼저 그 군집을 만든다)")
+            f"Destination cluster not found: {dest_parent} — you can move a cluster only into an existing "
+            "cluster. Create the destination cluster first")
     cluster_gate.reject_governance(placement.space_of(vault, ddir / "x.md"))
     srel, drel = sdir.relative_to(vault.root).parts, ddir.relative_to(vault.root).parts
     if srel[:2] != drel[:2]:
         raise WriteError(
-            f"최상위 군집을 건널 수 없다: {posix_rel(sdir, vault.root)} → {dest_parent}",
-            ["그 안 노드 전부의 소속이 한꺼번에 바뀌어 기존 참조가 무더기로 "
-             "위반이 된다(헌법 8조 3항). scope 사이의 지식 이동은 재편이 "
-             "아니라 **증류**다 — domain 노드로 증류하여 경유한다"])
+            f"Cannot cross a top-level cluster boundary: {posix_rel(sdir, vault.root)} → {dest_parent}",
+            ["This move would change the membership of every node in the cluster at once, invalidating many "
+             "existing references (Constitution Art. 8(3)). Sharing knowledge across scopes requires "
+             "**distillation**. Distill it into a Domain node and reference that node instead of "
+             "reorganizing the cluster."])
     if sdir in ddir.parents or sdir == ddir:
-        raise WriteError(f"자기 안으로 옮길 수 없다: {posix_rel(sdir, vault.root)} → {dest_parent}")
+        raise WriteError(f"Cannot move a cluster into itself: {posix_rel(sdir, vault.root)} → {dest_parent}")
     if not placement.hub_file(ddir) and ddir.parent.resolve() not in {
             (vault.root / s).resolve() for s in placement.node_spaces(vault)}:
-        raise WriteError(f"허브 없는 군집 안으로는 옮길 수 없다: {dest_parent}")
+        raise WriteError(f"Cannot move into a cluster without a hub: {dest_parent}")
     return ddir, not graph.same_file(ddir, sdir.parent)
 
 
@@ -324,27 +330,28 @@ def _dir_entry_collision(directory: Path, wanted_name: str, *, skip_name: str | 
 def _check_cluster_rename_name(vault: Vault, src: Path, hub_node: contract.Node,
                                sdir: Path, target_name: str, idx) -> None:
     if not isinstance(target_name, str):
-        raise WriteError("군집 새 이름은 문자열이어야 한다 — 변경하지 않았다")
+        raise WriteError("New cluster name must be a string — no changes made")
     errs = title_errors(target_name)
     if len(target_name) > 120:
-        errs.append(f"제목이 120자를 넘는다: {len(target_name)}자")
+        errs.append(f"Title exceeds the 120-character limit: {len(target_name)} characters")
     if errs:
-        raise WriteError("계약 위반 — 변경하지 않았다", errs)
+        raise WriteError("Contract violation — no changes made", errs)
     extra = [k for k in hub_node.meta if k not in contract.ORDER and k not in contract.PREDICATES]
     if extra:
-        raise WriteError(f"계약 밖 필드가 있는 허브다 — 표면으로 개명할 수 없다: {extra}",
-                         [f"계약 외 필드: {k}" for k in extra])
+        raise WriteError("The OSK interface cannot rename this hub because the contract does not define "
+                         f"these fields: {extra}",
+                         [f"Field not defined in the contract: {k}" for k in extra])
     pkey = portable_name_key(target_name)
     for stem in idx.names:
         if stem == target_name or portable_name_key(stem) == pkey:
             if any(not graph.same_file(p, src) for p in idx.candidates(stem)):
                 raise WriteError(
-                    f"이미 있는 이름(또는 이식성 키 충돌)이다: {stem} — "
-                    f"대소문자나 유니코드 정규화만 다른 이름도 NTFS·APFS에서 충돌하므로 변경하지 않았다")
+                    f"Name already in use or portability key collision: {stem} — nothing was changed. Names "
+                    "that differ only in case or Unicode normalization also collide on NTFS and APFS")
     clash = _other_dir_collision(sdir, target_name, src.name) or _dir_entry_collision(
         sdir, f"{target_name}.md", skip_name=src.name)
     if clash is not None:
-        raise WriteError(f"군집 폴더 안에 이미 있는 이름이다: {clash} — 변경하지 않았다")
+        raise WriteError(f"Name already exists in the cluster folder: {clash} — no changes made")
 
 
 def _check_cluster_target(vault: Vault, src: Path, hub_node: contract.Node, sdir: Path,
@@ -359,8 +366,9 @@ def _check_cluster_target(vault: Vault, src: Path, hub_node: contract.Node, sdir
     clash = _dir_entry_collision(ddir, target_name, skip_name=skip)
     if clash is not None or (moving_parent and target_dir.exists()):
         raise WriteError(
-            f"목적지에 같은 이름의 군집(또는 항목)이 이미 있다: "
-            f"{posix_rel(ddir / (clash or target_name), vault.root)} — 하위 군집 이름은 전역에서 유일하다")
+            "A cluster or another entry with this name already exists at the destination: "
+            f"{posix_rel(ddir / (clash or target_name), vault.root)} — subcluster names must be globally "
+            "unique")
     case_only_dir = (not moving_parent and target_name != sdir.name
                      and portable_name_key(target_name) == portable_name_key(sdir.name))
     case_only_hub = renaming and portable_name_key(target_name) == portable_name_key(src.stem)
@@ -376,9 +384,11 @@ def _check_cluster_protected_boundary(vault: Vault, src: Path, ddir: Path,
         return
     if src_regions and dst_regions:
         raise WriteError(
-            "서로 다른 보호영역 사이에서 군집 이동과 개명을 동시에 수행할 수 없다 — 변경하지 않았다",
-            [f"출발 보호영역={sorted(src_regions)}, 도착 보호영역={sorted(dst_regions)}",
-             "이동과 개명을 나누어 수행하거나 보호 경계를 맞춘 뒤 다시 시도하라."])
+            "Cannot rename a cluster while moving it between protected regions — no changes made",
+            [f"Source protected regions: {sorted(src_regions)}, destination protected regions: "
+             f"{sorted(dst_regions)}",
+             "Move and rename the cluster in separate steps, or make sure the source and destination have "
+             "the same protected region boundaries and try again."])
     mismatched = []
     for entry in planned_backlinks:
         p = resolve_in_root(vault, entry.get("pre_path") or entry["path"])
@@ -389,9 +399,11 @@ def _check_cluster_protected_boundary(vault: Vault, src: Path, ddir: Path,
             mismatched.append((entry["name"], entry.get("pre_path") or entry["path"], sorted(b_regions)))
     if mismatched:
         raise WriteError(
-            "보호영역 경계를 넘는 역참조가 있어 군집 이동+개명을 수행하지 않았다",
-            [f"`{nm}` ({rel}): 역참조 보호영역={b_regs}" for nm, rel, b_regs in mismatched]
-            + ["이동과 개명을 나누어 수행하거나 해당 보호영역의 참조를 먼저 정리하라."])
+            "The cluster was neither moved nor renamed because incoming references cross a protected region "
+            "boundary",
+            [f"`{nm}` ({rel}): protected regions containing the incoming reference: {b_regs}" for nm, rel, b_regs in mismatched]
+            + ["Move and rename the cluster in separate steps, or fix the references in the affected "
+               "protected region first."])
 
 
 def _strip_md_ext(rel: str) -> str:
@@ -598,7 +610,7 @@ def _cluster_inside(idx, sdir: Path) -> list[tuple[Path, tuple]]:
         raise WriteError(str(exc)) from None
     dup_in = [nid for p, _k in inside if (nid := idx.node(p).id) and nid in idx.dup_ids]
     if dup_in:
-        raise WriteError("군집 안에 중복 id 노드가 있어 이동·개명하지 않았다",
+        raise WriteError("A node in the cluster has a duplicate ID — the cluster was neither moved nor renamed",
                          [f"{nid}: {idx.dup_ids[nid]}" for nid in sorted(set(dup_in))])
     return inside
 
@@ -612,7 +624,7 @@ def move_cluster(vault: Vault, name: str, dest_parent: str | None = None,
     - 개명(`new_name`)이 포함되면 폴더와 동명 허브 파일을 원자적으로 개명하고, 하위 전체 노드의
       `approvals.record_move`와 전 노드의 `[[옛 허브명]]` 역참조 치환·재검토 승계를 수행한다(결정 3-A)."""
     if dest_parent is None and new_name is None:
-        raise WriteError("dest_parent 또는 new_name 중 하나 이상을 지정하라 — 아무것도 변경하지 않았다")
+        raise WriteError("Specify dest_parent, new_name, or both — nothing was changed")
     with nodefile.mutation(vault):
         idx = graph.Index(vault)
         nodefile.require_complete(idx)
@@ -627,7 +639,7 @@ def move_cluster(vault: Vault, name: str, dest_parent: str | None = None,
         renaming = new_name is not None and new_name != sdir.name
         if not moving_parent and not renaming:
             if dest_parent is not None and new_name is None:
-                raise WriteError(f"이미 그 자리다: {posix_rel(sdir, vault.root)}")
+                raise WriteError(f"Already at that location: {posix_rel(sdir, vault.root)}")
             inside = _cluster_inside(idx, sdir)
             return {"ok": True, "no_change": True, "cluster": sdir.name, "name": src.stem,
                     "id": hub_node.id, "path": posix_rel(sdir, vault.root),
@@ -666,12 +678,12 @@ def discard_transit(vault: Vault, title: str, confirm: str | None = None) -> dic
     with nodefile.mutation(vault):
         idx = graph.Index(vault)
         if not idx.complete:
-            raise ValueError("vault를 전부 관측하지 못했다 — 폐기하지 않았다: "
+            raise ValueError("Could not inspect the entire vault — nothing was discarded: "
                              + "; ".join(idx.scan_errors[:3]))
         hit = idx.locate(title)
         if not hit or hit[1][0] != "workbench-transit":
-            raise ValueError(f"`{title}`는 Workbench 경유 노드가 아니다 — 폐기는 경유 노드의 "
-                             f"출구다(Workbench 계약 §3)")
+            raise ValueError(f"`{title}` is not a Workbench transit node — only transit nodes can be "
+                             "discarded (Workbench Contract §3)")
         path = hit[0]
         # 입력이 id·경로여도 실제 제목과 id로 찾는다 — 참조와 기억은 그 둘로 적힌다
         name, nid = path.stem, idx.node(path).id
@@ -694,19 +706,21 @@ def discard_transit(vault: Vault, title: str, confirm: str | None = None) -> dic
                                for k in (name, nid)))
         where = []
         if inbound:
-            where.append("노드 " + ", ".join(sorted(inbound)))
+            where.append("node " + ", ".join(sorted(inbound)))
         if memory:
-            where.append("scope 기억 " + ", ".join(memory))
+            where.append("scope memory " + ", ".join(memory))
         if where:
-            raise ValueError("폐기하지 않았다 — 이 노드를 가리키는 곳을 먼저 재배선·정정하라: "
+            raise ValueError("Node not discarded — first redirect or correct these references to it: "
                              + "; ".join(where))
         plan = {"title": name, "id": nid, "path": posix_rel(path, vault.root), "hash": sha256_file(path)}
         if confirm is None:
             return {"ok": False, "plan": plan, "next": (
-                "사용자에게 확인받은 뒤 같은 명령에 --confirm <hash>를 붙여 다시 실행한다. "
-                "지운 판은 이 기기의 사본(응답의 copy)이나, 동기화된 판이면 vault git 이력에서 되살린다")}
+                "Get confirmation from the user, then rerun the same command with --confirm <hash>. To "
+                "recover a deleted version, use the local copy identified by the copy field in the "
+                "response. If the version was synced, you can also restore it from the vault's Git history.")}
         if confirm != plan["hash"]:
-            raise ValueError("확인한 판과 지금 판이 다르다 — 폐기하지 않았다. 다시 확인받아라")
+            raise ValueError("The current version differs from the one the user confirmed — nothing was "
+                             "discarded. Ask the user to confirm again.")
         # 사본 이름은 확인받은 판의 해시다 — frontmatter의 id는 검증 전 값이라 경로 문자가
         # 들어 있으면 vault 밖을 가리키고, 같은 id의 다른 판(다른 worktree, 다시 만든 노드)은
         # 앞 사본을 덮는다(#138 리뷰 P1).
@@ -775,12 +789,15 @@ def _check_protected_boundary(vault: Vault, path: Path, planned_backlinks: list[
         if b_regions and b_regions != target_regions:
             mismatched.append((entry["name"], rel, sorted(b_regions)))
     if mismatched:
-        t_label = ", ".join(sorted(target_regions)) if target_regions else "비보호"
+        t_label = ", ".join(sorted(target_regions)) if target_regions else "unprotected"
         raise WriteError(
-            "보호영역 경계를 넘는 역참조가 있어 개명하지 않았다 — 영역별 반려 시 참조 정합성이 깨진다",
-            [f"`{name}` ({rel}): 역참조 보호영역={b_regs}, 개명 대상 보호영역={t_label}"
+            "Incoming references cross a protected-region boundary, so the node was not renamed. Reverting "
+            "one region independently would break referential integrity.",
+            [f"`{name}` ({rel}): protected regions containing the incoming reference: {b_regs}, protected "
+             f"regions containing the rename target: {t_label}"
              for name, rel, b_regs in mismatched]
-            + ["개명 대상과 역참조의 보호 경계를 맞추거나, 해당 보호영역의 참조를 먼저 정리한 뒤 다시 개명하라."])
+            + ["Make sure the rename target and its incoming references belong to the same protected "
+               "regions, or fix the references in the affected region first. Then retry the rename."])
 
 
 def _locate_for_rename(vault: Vault, old_title: str, idx, *,
@@ -791,33 +808,33 @@ def _locate_for_rename(vault: Vault, old_title: str, idx, *,
         details = []
         for p in sorted(hits):
             try:
-                nid = idx.node(p).id or "(id 없음)"
+                nid = idx.node(p).id or "(no id)"
             except (OSError, ValueError):
-                nid = "(판독 실패)"
+                nid = "(unreadable)"
             details.append(f"{posix_rel(p, vault.root)} (id: {nid})")
         raise WriteError(
-            f"같은 이름의 노드가 {len(hits)}개다 — 어느 것인지 정해지지 않아 개명하지 않았다",
-            details + [f"대상 노드의 제목 대신 `{arg_name}` 자리에 해당 노드의 `id`를 넣어 "
-                       f"`{tool_name}`를 다시 호출하라."])
+            f"Found {len(hits)} nodes with the same name — nothing was renamed because the target is ambiguous",
+            details + [f"Retry `{tool_name}` by passing the target node's `id` as `{arg_name}` instead of "
+                       "its title."])
     if not hits and re.match(ID_RE, str(old_title).strip()):
         nid = str(old_title).strip()
         if nid in idx.dup_ids:
             paths = sorted(idx.dup_ids[nid])
-            raise WriteError(f"같은 id의 노드가 {len(paths)}개다 — 개명하지 않았다: {paths}",
+            raise WriteError(f"Found {len(paths)} nodes with the same ID — nothing was renamed: {paths}",
                              [graph.DUP_ID_ADVICE])
         hit = idx.by_id.get(nid)
         hits = [hit[0]] if hit else []
     if not hits or not hits[0].is_file():
-        raise WriteError(f"노드 없음: {old_title} — 개명하지 않았다")
+        raise WriteError(f"Node not found: {old_title} — nothing was renamed")
     path = hits[0]
     twins = idx.id_twins(path)
     if twins:
-        raise WriteError(f"같은 id의 노드가 {len(twins)}개다 — 개명하지 않았다: {twins}",
+        raise WriteError(f"Found {len(twins)} nodes with the same ID — nothing was renamed: {twins}",
                          [graph.DUP_ID_ADVICE])
     try:
         n = contract.parse(path)
     except (OSError, ValueError) as e:
-        raise WriteError(f"파손된 노드다 — 수동 확인이 먼저다: {old_title} ({e})")
+        raise WriteError(f"Corrupt node — inspect it manually before proceeding: {old_title} ({e})")
     dup_stem_remaining = any(not graph.same_file(p, path) for p in idx.candidates(path.stem))
     return path, n, dup_stem_remaining
 
@@ -829,30 +846,33 @@ def _check_rename_source(vault: Vault, path: Path, n: contract.Node, idx) -> Non
         depth = len(path.parent.relative_to(vault.root).parts)
         if depth <= 2:
             raise WriteError(
-                "허브 노드는 `rename_node`로 단독 개명할 수 없다 — 개명하지 않았다",
-                [f"`{path.stem}`은 최상위 군집 `{rel_dir}`의 동명 허브 노드다(시행령 §3 6항).",
-                 "최상위 군집(scope·domain·facet)의 개명은 프로젝트 결속·scope 기억에 영향이 있어 "
-                 "`rename_node`·`move_cluster`로 수행하지 않는다 — 사용자에게 제안하라(시행령 §3 1항)."])
+                "Cannot rename a hub node on its own with `rename_node` — nothing was renamed",
+                [f"`{path.stem}` is the hub of the top-level cluster `{rel_dir}` and shares its name "
+                 "(Bylaws §3(6)).",
+                 "Renaming a top-level cluster (a scope, domain, or Facet) affects project bindings and "
+                 "scope memory. Neither `rename_node` nor `move_cluster` can rename it. Propose the change "
+                 "to the user (Bylaws §3(1))."])
         raise WriteError(
-            "허브 노드는 `rename_node`로 단독 개명할 수 없다 — 개명하지 않았다",
-            [f"`{path.stem}`은 `{rel_dir}` 하위 군집의 동명 허브 노드다(시행령 §3 6항). "
-             f"허브만 개명하면 군집 폴더명과 어긋난다.",
-             "하위 군집·허브 개명은 `move_cluster(name=..., new_name=...)`를 이용하라 — "
-             "폴더와 허브 파일·역참조를 함께 개명한다."])
+            "Cannot rename a hub node on its own with `rename_node` — nothing was renamed",
+            [f"`{path.stem}` is the hub of the subcluster `{rel_dir}` and shares its name (Bylaws §3(6)). "
+             "Renaming only the hub would leave it with a different name from the cluster folder.",
+             "Use `move_cluster(name=..., new_name=...)` to rename a subcluster and its hub — it renames "
+             "both the folder and the hub file and updates all incoming references in the same operation."])
     extra = [k for k in n.meta if k not in contract.ORDER and k not in contract.PREDICATES]
     if extra:
         raise WriteError(
-            f"계약 밖 필드가 있는 노드다 — 표면으로 개명할 수 없다: {extra}",
-            [f"계약 외 필드: {k}" for k in extra])
+            f"The OSK interface cannot rename this node because the contract does not define these fields: {extra}",
+            [f"Field not defined in the contract: {k}" for k in extra])
 
 
 def _check_pending_distillations(vault: Vault, node_ids: set[str], idx) -> None:
     pending = distillation.pending_for_nodes(vault, node_ids, idx)
     if pending:
         raise WriteError(
-            "미완료 증류 작업이 걸린 노드가 개명 범위에 있다 — 증류를 마친 뒤 개명하라",
-            [f"작업 `{p['key']}` (노드 `{p['node']}`, {p['role']}): {p['reason']} — "
-             f"`update_node`에 `distill={{resume: '{p['key']}'}}` 또는 원래 요청 재시도로 완료하라"
+            "A node affected by this rename has a pending distillation job — finish the distillation before "
+            "renaming",
+            [f"Job `{p['key']}` (node `{p['node']}`, {p['role']}): {p['reason']} — complete it by passing `distill={{resume: '"
+             f"{p['key']}'}}` to `update_node` or by retrying the original request"
              for p in pending])
 
 
@@ -873,26 +893,27 @@ def _other_dir_collision(dest_dir: Path, new_title: str, self_name: str) -> str 
 
 def _check_rename_target(vault: Vault, path: Path, new_title: str, idx) -> tuple[Path, bool]:
     if not isinstance(new_title, str):
-        raise WriteError("제목은 문자열이어야 한다 — 개명하지 않았다")
+        raise WriteError("Title must be a string — nothing was renamed")
     errs = title_errors(new_title)
     if len(new_title) > 120:
-        errs.append(f"제목이 120자를 넘는다: {len(new_title)}자")
+        errs.append(f"Title exceeds the 120-character limit: {len(new_title)} characters")
     if errs:
-        raise WriteError("계약 위반 — 개명하지 않았다", errs)
+        raise WriteError("Contract violation — nothing was renamed", errs)
     dst = path.parent / f"{new_title}.md"
     if placement.is_hub(dst) or portable_name_key(new_title) == portable_name_key(path.parent.name):
         raise WriteError(
-            f"군집 폴더와 같은 이름으로는 개명할 수 없다: {new_title} — 허브 자리와 겹친다")
+            f"Cannot give the node the same name as its cluster folder: {new_title} — that name is reserved "
+            "for the hub")
     pkey = portable_name_key(new_title)
     for stem in idx.names:
         if stem == new_title or portable_name_key(stem) == pkey:
             if any(not graph.same_file(p, path) for p in idx.candidates(stem)):
                 raise WriteError(
-                    f"이미 있는 이름(또는 이식성 키 충돌)이다: {stem} — "
-                    f"대소문자나 유니코드 정규화만 다른 이름도 NTFS·APFS에서 충돌하므로 개명하지 않았다")
+                    f"Name already in use or portability key collision: {stem} — nothing was renamed. Names "
+                    "that differ only in case or Unicode normalization also collide on NTFS and APFS")
     clash = _other_dir_collision(path.parent, new_title, path.name)
     if clash is not None or (dst.exists() and not graph.same_file(path, dst)):
-        raise WriteError(f"같은 군집에 이미 있는 이름이다: {clash or dst.name} — 개명하지 않았다")
+        raise WriteError(f"Name already in use in this cluster: {clash or dst.name} — nothing was renamed")
     case_only = pkey == portable_name_key(path.stem)
     return dst, case_only
 
@@ -937,10 +958,10 @@ def _prepare_target_bytes(vault: Vault, path: Path, dst: Path, n: contract.Node,
     try:
         parsed = contract.parse_bytes(dst, data)
     except ValueError as e:
-        raise WriteError(f"개명 직렬화 실패 — 개명하지 않았다: {e}")
+        raise WriteError(f"Could not serialize the node for renaming — nothing was renamed: {e}")
     errs = contract.validate(parsed)
     if errs:
-        raise WriteError("계약 위반 — 개명하지 않았다", errs)
+        raise WriteError("Contract violation — nothing was renamed", errs)
     return data
 
 
@@ -1194,15 +1215,17 @@ def _reconcile_case_tmp(tmp_p: Path, dst_path: Path, dst_exact: Path | None,
     tmp_h = sha256_file(tmp_p)
     if tmp_h not in (old_h, new_h):
         raise WriteError(
-            "개명 복구 충돌 — 임시 파일 내용이 저널과 달라 덮어쓰지 않았다(저널·파일 보존)",
-            [f"임시 파일: {tmp_p.name} (현재={tmp_h})"])
+            "Rename recovery conflict — the temporary file does not match the contents recorded in the "
+            "journal. Nothing was overwritten (journal and files preserved)",
+            [f"Temporary file: {tmp_p.name} (current={tmp_h})"])
     if os.path.lexists(dst_path):
         if dst_exact is not None and _file_node_id(dst_exact) == nid and sha256_file(dst_exact) == new_h:
             tmp_p.unlink(missing_ok=True)
             return "rebuilt"
         raise WriteError(
-            "개명 복구 충돌 — 목적지 자리에 예상 밖 파일이 있어 덮어쓰지 않았다(저널·파일 보존)",
-            [f"목적지: {dst_path.name}", f"임시 파일: {tmp_p.name}"])
+            "Rename recovery conflict — an unexpected file at the destination was left intact (journal and "
+            "files preserved)",
+            [f"Destination: {dst_path.name}", f"Temporary file: {tmp_p.name}"])
     new_text = target_info.get("new_text")
     if new_text and tmp_h != new_h:
         nodefile.write_file(tmp_p, new_text.encode("utf-8"))
@@ -1214,8 +1237,9 @@ def _reconcile_dup_old(old_p: Path, dst_p: Path, target_info: dict) -> str:
     old_h, new_h = target_info.get("old_hash"), target_info.get("new_hash")
     if sha256_file(old_p) != old_h or sha256_file(dst_p) != new_h:
         raise WriteError(
-            "개명 복구 충돌 — 중단 사이 구·신 파일 내용이 저널과 달라 삭제하지 않았다(저널·파일 보존)",
-            [f"구 파일: {old_p.name}", f"신 파일: {dst_p.name}"])
+            "Rename recovery conflict — the old or new file has changed since the interruption and no "
+            "longer matches the journal. Nothing was deleted (journal and files preserved)",
+            [f"Old file: {old_p.name}", f"New file: {dst_p.name}"])
     old_p.unlink()
     return "rebuilt"
 
@@ -1230,7 +1254,9 @@ def _reconcile_rename_target(vault: Vault, plan: dict) -> str:
     target_info = plan.get("target") or {}
     if plan.get("case_only") and tmp_exact is not None:
         if _file_node_id(tmp_exact) != nid or dst_path is None:
-            raise WriteError("개명 복구 충돌 — 임시 파일 식별자가 저널과 다르다(저널·파일 보존)")
+            raise WriteError("Rename recovery conflict — the temporary file's node ID differs from the one "
+                             "in the journal, or the destination path cannot be resolved (journal and files "
+                             "preserved)")
         return _reconcile_case_tmp(tmp_exact, dst_path, dst_exact, nid, target_info)
     has_old, has_dst = _file_node_id(old_exact) == nid, _file_node_id(dst_exact) == nid
     if not plan.get("case_only") and has_old and has_dst and old_exact is not None and dst_exact is not None:
@@ -1243,23 +1269,27 @@ def _finish_cluster_hub_swap(vault: Vault, old_exact: Path, dst_path: Path,
                              plan: dict, target_info: dict) -> str:
     old_h, new_text = target_info.get("old_hash"), target_info.get("new_text")
     if not new_text or not old_h:
-        raise WriteError("군집 개명 복구 충돌 — 저널에 허브 원문·새 본문 정보가 없다(저널·파일 보존)")
+        raise WriteError("Cluster rename recovery conflict — the journal is missing the original hub's hash "
+                         "or the new body text (journal and files preserved)")
     cur_h = sha256_file(old_exact)
     if cur_h != old_h:
         raise WriteError(
-            "군집 개명 복구 충돌 — 중단 사이 구 허브 내용이 바뀌어 덮어쓰지 않았다(저널·파일 보존)",
-            [f"구 허브: {old_exact.name} (현재={cur_h})"])
+            "Cluster rename recovery conflict — the old hub changed after the interruption, so it was not "
+            "overwritten (journal and files preserved)",
+            [f"Old hub: {old_exact.name} (current={cur_h})"])
     case_only = bool(plan.get("case_only"))
     if os.path.lexists(dst_path) and not (case_only and graph.same_file(old_exact, dst_path)):
         raise WriteError(
-            "군집 개명 복구 충돌 — 목적지 자리에 예상 밖 파일이 있어 덮어쓰지 않았다(저널·파일 보존)",
-            [f"목적지: {dst_path.name}", f"구 허브: {old_exact.name}"])
+            "Cluster rename recovery conflict — an unexpected file at the destination was left intact "
+            "(journal and files preserved)",
+            [f"Destination: {dst_path.name}", f"Old hub: {old_exact.name}"])
     tmp_rel = plan.get("tmp_path") or ""
     tmp_p = nodefile.exact_rel_path(vault, tmp_rel) if tmp_rel else None
     if case_only and tmp_p is not None and os.path.lexists(tmp_p):
         raise WriteError(
-            "군집 개명 복구 충돌 — 임시 파일 자리에 예상 밖 파일이 있어 덮어쓰지 않았다(저널·파일 보존)",
-            [f"임시 파일: {tmp_p.name}"])
+            "Cluster rename recovery conflict — an unexpected file at the temporary file path was left "
+            "intact (journal and files preserved)",
+            [f"Temporary file: {tmp_p.name}"])
     _swap_target_file(old_exact, dst_path, new_text.encode("utf-8"), case_only, tmp=tmp_p)
     return "rebuilt"
 
@@ -1274,7 +1304,9 @@ def _reconcile_cluster_case_tmp(vault: Vault, plan: dict, dst_path: Path | None,
         return None
     nid = plan.get("node_id", "")
     if _file_node_id(tmp_exact) != nid or dst_path is None:
-        raise WriteError("군집 개명 복구 충돌 — 임시 허브 식별자가 저널과 다르다(저널·파일 보존)")
+        raise WriteError("Cluster rename recovery conflict — the temporary hub's node ID differs from the "
+                         "one in the journal, or the destination path cannot be resolved (journal and files "
+                         "preserved)")
     return _reconcile_case_tmp(tmp_exact, dst_path, dst_exact, nid, plan.get("target") or {})
 
 
@@ -1290,17 +1322,20 @@ def _reconcile_cluster_hub_in_target(vault: Vault, plan: dict) -> str:
         return case_res
     has_old, has_dst = _file_node_id(old_exact) == nid, _file_node_id(dst_exact) == nid
     if old_exact is not None and not has_old:
-        raise WriteError("군집 개명 복구 충돌 — 구 허브 자리에 다른 식별자 파일이 있다(저널·파일 보존)")
+        raise WriteError("Cluster rename recovery conflict — a file with a different identifier exists at "
+                         "the old hub path (journal and files preserved)")
     if has_old and has_dst:
         if graph.same_file(old_exact, dst_exact):
             return "ready"
         return _reconcile_dup_old(old_exact, dst_exact, plan.get("target") or {})
     if has_old:
         if dst_path is None:
-            raise WriteError("군집 개명 복구 충돌 — 목적지 경로를 해석할 수 없다(저널·파일 보존)")
+            raise WriteError("Cluster rename recovery conflict — cannot resolve the destination path "
+                             "(journal and files preserved)")
         return _finish_cluster_hub_swap(vault, old_exact, dst_path, plan, plan.get("target") or {})
     if not has_dst and dst_exact is not None:
-        raise WriteError("군집 개명 복구 충돌 — 목적지 자리에 다른 식별자 파일이 있다(저널·파일 보존)")
+        raise WriteError("Cluster rename recovery conflict — a file with a different identifier exists at "
+                         "the destination (journal and files preserved)")
     return "ready" if has_dst else "not_started"
 
 
@@ -1323,7 +1358,9 @@ def _reconcile_cluster_rename(vault: Vault, plan: dict) -> str:
         sdir_exact = nodefile.exact_rel_dir_exists(vault, sdir_rel) if sdir_rel else None
         if (target_dir_path is None or os.path.lexists(target_dir_path) or sdir_exact is not None
                 or not _tmp_dir_matches_hub(tmp_dir_exact, plan)):
-            raise WriteError("군집 개명 복구 충돌 — 임시·목적지 폴더 상태가 저널과 달라 중단했다(저널·파일 보존)")
+            raise WriteError("Cluster rename recovery conflict — recovery stopped because the temporary and "
+                             "destination folders do not match the state recorded in the journal (journal "
+                             "and files preserved)")
         os.replace(tmp_dir_exact, target_dir_path)
         target_dir_exact = target_dir_path
         rebuilt_dir = True

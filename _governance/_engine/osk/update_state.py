@@ -108,7 +108,7 @@ def load_config(vault: Vault) -> dict:
         try:
             return json.loads(config_path(vault).read_text(encoding="utf-8"))
         except (OSError, ValueError) as e:
-            raise UpdateError(f"로컬 설정 판독 실패 {config_path(vault)}: {e}")
+            raise UpdateError(f"Failed to read local configuration {config_path(vault)}: {e}")
     return {"upstream": {"source": "git", "url": DEFAULT_UPSTREAM, "pin": None}}
 
 

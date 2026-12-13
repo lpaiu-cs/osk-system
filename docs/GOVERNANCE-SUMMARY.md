@@ -9,7 +9,7 @@
 | Document | Role |
 |---|---|
 | [`_governance/Constitution.md`](../_governance/Constitution.md) | Core principles: user ownership, Spaces, nodes, reference topology, evidence, delegation, protected regions, conflict cases, and amendment rules |
-| [`_governance/Bylaws.md`](../_governance/Bylaws.md) | Operational contracts: required frontmatter fields, `# 관측` observation lines, cluster/hub hierarchy, and failure-as-hold rules |
+| [`_governance/Bylaws.md`](../_governance/Bylaws.md) | Operational contracts: required frontmatter fields, `# Observations` / `# 관측` observation lines, cluster/hub hierarchy, and failure-as-hold rules |
 | [`_governance/Mechanism.md`](../_governance/Mechanism.md) | Mechanical specs: file naming, IDs, KST timestamps, append-only ledgers, the 13 MCP tools, link syntax, recheck propagation, and secret filtering |
 | [`_governance/Workbench-Contract.md`](../_governance/Workbench-Contract.md) | Operational Workbench scope (`_ledger/`, `_scope_memory/`, `transit/`), kept separate from citable long-term knowledge |
 
@@ -23,13 +23,13 @@
    - Every cluster folder begins with a same-named **hub node** that links downward so every member node is reachable from its top-level hub.
 3. **Separated evidence: nodes vs. observations.**
    - Node-to-node derivation goes in frontmatter `derived-from: [[Node Title]]`.
-   - Non-node evidence (cited conversation rounds, local files, registered external roots, URLs) goes in a trailing `# 관측` (observation) section:
+   - Non-node evidence (cited conversation rounds, local files, registered external roots, URLs) goes in a trailing `# Observations` section (also accepted as `# 관측`):
      ```markdown
-     # 관측
+     # Observations
 
      - 2026-12-03 · `3cb03a1b#1` — What this turn or source showed
      ```
-     Full round provenance is tracked in `_ledger/provenance.jsonl` (queryable via `read_cited(node=...)`), so `# 관측` only needs human-readable highlights; reconfirming an existing claim uses `update_node(distill={key, sources, covered_by})` with zero `.md` changes.
+     Full round provenance is tracked in `_ledger/provenance.jsonl` (queryable via `read_cited(node=...)`), so the observation section only needs human-readable highlights; reconfirming an existing claim uses `update_node(distill={key, sources, covered_by})` with zero `.md` changes.
 4. **Search & rechecks.**
    - Search covers all knowledge Spaces (excluding `_governance/` and `Workbench/transit/`), ranking BM25 relevance multiplied by bounded recency, dependency centrality `D(v)`, and session scope locality (plus opt-in local `bge-m3` semantic RRF).
    - Editing an upstream source marks downstream `derived-from` dependents as **recheck candidates** (`rechecks`), surfaced in `overview` and closed via `update_node(rechecked=...)`.

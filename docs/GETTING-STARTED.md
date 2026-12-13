@@ -28,9 +28,9 @@ operator reference (in Korean).
   `python -m osk.cli …` and `python -m osk.update …`. On Windows, typing `osk`
   opens the On-Screen Keyboard. Where SETUP.md writes `osk validate`, read it as
   `python -m osk.cli validate`.
-- **Korean messages.** Most engine and hook messages are in Korean; fork-check
-  reasons and some diagnostics are in English. This guide quotes the parts you
-  will see and explains what they mean.
+- **Message language.** The engine uses English for tool descriptions,
+  common hook messages and command output. Some diagnostics and setup
+  instructions still appear in Korean. Existing Korean notes remain readable.
 
 ## What you get
 
@@ -210,7 +210,7 @@ claude --setting-sources project --strict-mcp-config --mcp-config demo-mcp.json
 
    > Use the OSK overview to show me which note needs review and why. Read the two notes and tell me exactly what the customer would be promised today.
 
-   In `rechecks.items`, look for `node` = `Refund reply`, `target` = `[[Refund window]]`, and `why` = `근거가 바뀌었다` (“the source changed”). The reply still promises 30 days, 16 more than the current policy allows. You can inspect both Markdown files under `00_Scope/refund-demo/`.
+   In `rechecks.items`, look for `node` = `Refund reply`, `target` = `[[Refund window]]`, and `why` = `Evidence changed`. The reply still promises 30 days, 16 more than the current policy allows. You can inspect both Markdown files under `00_Scope/refund-demo/`.
 
    To see the same finding directly, run `sh osk-cli.sh rechecks` in the demo folder (PowerShell: `.\osk-cli.cmd rechecks`).
 
@@ -279,7 +279,7 @@ device: Claude Code, Codex, Kiro and Antigravity.
 Before it writes, it shows the plan and asks you to confirm. It backs up every
 configuration file it changes and touches only this vault's osk entries (see
 the [setup tool](SETUP.md#설치-도구-setup)). Then do the steps it lists under
-"할 일", such as trusting the hooks in Codex, and continue at
+"Next step", such as trusting the hooks in Codex, and continue at
 [Step 5](#step-5-your-first-session). The wizard configures background reviews
 for supported hosts and asks about the optional daily review and Git sync.
 Run it with `--no-fork` to keep reviews inside the session. The manual steps
@@ -326,7 +326,7 @@ Windows (PowerShell):
 ```
 
 The first run changes none of your files. It prints the plan, then exits with
-code 2 and `"approval_required": true`. It also shows `"ok": false` and a Korean
+code 2 and `"approval_required": true`. It also shows `"ok": false` and an
 `instruction` that tells an agent to stop and ask you. Both are expected. On a
 fresh clone, the plan lists every framework file under `rebaseline`. Their
 content already matches, so only the baseline is recorded. Review the plan, then
@@ -451,7 +451,7 @@ cd ~/code/my-app
 echo '{"session_id":"hook-test"}' | <vault>/.venv/bin/python <vault>/_governance/_engine/scripts/hooks/claude_session_start.py
 ```
 
-The output is one JSON line containing `[osk 세션 시작 — session=\"my-app\"]`:
+The output is one JSON line containing `[osk session start — session=\"my-app\"]`:
 session start, with the key `my-app`. For this made-up session ID it also ends
 with a `native harness/transcript unavailable` diagnostic, which is expected.
 Then start a **new** Claude Code session, because hooks load at startup. `/hooks`
@@ -556,17 +556,14 @@ pending, wait briefly and run the command again.
 session-start text begins like this:
 
 ```text
-[osk 세션 시작 — session="my-app" · conversation="claude/<conversation ID>"]
-이 세션에서 노드를 처음 쓰기 전에 `overview(session="my-app")`를 한 번 불러 … 아직 scope 결속이 없다. 착지를 추측하지 말고 …
+[osk session start — session="my-app" · conversation="claude/<conversation ID>"]
+Call `overview(session="my-app")` once before you write your first node in this session … No scope binding yet. Do not guess the destination …
 ```
 
-In English: *"Session start, key `my-app`. Call `overview` once before you first
-write a node. There is no scope binding yet, so don't guess where to write;
-confirm the project first."*
 `conversation` names this conversation (`codex/…` in Codex); the agent passes it
 to `cite_round` when it cites a turn.
 
-Without fork reviews, it also says `[osk 검토 경고 — subscription fork CLI is not
+Without fork reviews, it also says `[osk review warning — subscription fork CLI is not
 configured. …]`. That means reviews happen in this session at your 9th and 15th
 message, which is normal.
 
@@ -598,18 +595,16 @@ fork reviews.
    writes a new node, so that it finds similar notes in other scopes first. On
    a new vault the search returns nothing; that is expected. If the agent skips
    it, `create_node` is refused with a message that starts
-   `새 노드를 세우기 전에 그 주제로 search를 먼저 불러` ("call `search` on the topic
-   before you write a new node"); the agent searches and sends the request again.
+   `Call search on this topic before creating a node`; the agent searches and sends the request again.
 
    After the search, the first attempt is still refused on purpose, with this
    message:
 
-   > `00_Scope/my-app`는 아직 없는 군집이라 … 새 군집을 만든다
+   > `00_Scope/my-app` does not exist yet. … will create a new cluster
 
-   It means: *"This creates a new top-level cluster. Check that the rules allow
-   it, then send the same request again within one hour."* Opening the scope this
-   session belongs to by writing its first node is allowed (Bylaws §3 9), so the
-   agent sends the same request again. If it asks you instead, reply:
+   The rules allow the first node to open this project's scope (Bylaws §3 9).
+   The agent checks the destination and sends the same request again within
+   one hour. If it asks you for confirmation, reply as follows.
 
    ```text
    Yes, create it. Send the same request again.
@@ -677,8 +672,8 @@ fork reviews.
 Commit the new files with `git add -A` and `git commit`, or let the sync daemon
 do it. If you saved a line in item 5, the next session in `my-app` starts with
 that scope memory. The injected block begins with
-`[osk scope 기억 — 00_Scope/my-app · N/1500자 · 여유 M자]`: N characters used
-out of 1,500, and M characters still free (`여유`).
+`[osk scope memory — 00_Scope/my-app · N/1500 characters · M free]`: N characters used
+out of 1,500, and M characters still free.
 
 ### What "bound scope" means
 
@@ -698,24 +693,24 @@ out of 1,500, and M characters still free (`여유`).
   Several repositories can share one scope: give the first write from each one
   the same `space`.
 - Never use a conversation ID as the key. A UUID-shaped key is refused with
-  `1회용 대화 id` ("one-time conversation ID"), because the next conversation
+  `one-off conversation ID`, because the next conversation
   could never find that memory again.
 
 ### Hook messages you will see
 
 | Starts with | Meaning |
 |---|---|
-| `[osk 세션 시작 — session="…" · conversation="…"]` | Session start. Shows the session key and this conversation's `<harness>/<ID>`, the value `cite_round` takes, and asks the agent to call `overview`. `아직 scope 결속이 없다` means "not bound yet". |
-| `[osk scope 기억 — 00_Scope/… · N/1500자 · 여유 M자]` | The scope memory: characters used out of 1,500, characters free, then its hash and full text. |
-| `[osk 검토 경고 — <reason>. …]` | Background fork reviews are not running, for the reason given. Reviews happen in this session at user turns 9 and 15. Normal if you have not set up fork reviews. |
-| `[osk 대화 검토 — …]` | Fork reviews are on: one runs after every 9 successful final answers. |
-| `[osk 케이던스 — user 턴 N]` | A review is due. At turn 9 the agent reviews along with its next tool call. At turn 15 it may spend a whole turn on the review. |
-| `[osk 포착 대기 — <error>. …]` | Tracking this conversation's turns is stuck. The wait and the count are kept, and turns 9 and 15 carry the review text as usual. If it continues, see `capture_blocked` in the CLI `status`. |
-| `[osk 대화별 통합 대기 — …]` | This conversation's review queue, with instructions for the agent. |
-| `[osk 참조·조직 검토]` | Work to tidy links and hubs among this scope's nodes. |
-| `[osk 정돈 — …]`, `[osk 정돈이 밀렸다 — …]` | Evicted scope-memory lines waiting to be settled. `밀렸다` means overdue: older than 14 days. |
-| `[osk scope 복구 대기 — …]` | The scope memory hit its limit. The agent should prune entries or move them into nodes. |
-| `[osk 새 릴리스 — vX.Y.Z · 이 vault vA.B.C]` | A newer release is out. The same notice appears on your screen as a warning at every session start until the agent records that it has taken it in; the agent does that by itself, and the record reaches your other devices by sync. Ask the agent to update ([Keeping up to date](#keeping-up-to-date)); nothing is applied until you approve the changeset. |
+| `[osk session start — session="…" · conversation="…"]` | Session start. Shows the session key and this conversation's `<harness>/<ID>`, the value `cite_round` takes, and asks the agent to call `overview`. `No scope binding yet` means "not bound yet". |
+| `[osk scope memory — 00_Scope/… · N/1500 characters · M free]` | The scope memory: characters used out of 1,500, characters free, then its hash and full text. |
+| `[osk review warning — <reason>. …]` | Background fork reviews are not running, for the reason given. Reviews happen in this session at user turns 9 and 15. Normal if you have not set up fork reviews. |
+| `[osk conversation review — …]` | Fork reviews are on: one runs after every 9 successful final answers. |
+| `[osk review cadence — user turn N]` | A review is due. At turn 9 the agent reviews along with its next tool call. At turn 15 it may spend a whole turn on the review. |
+| `[osk capture pending — <error>. …]` | Tracking this conversation's turns is stuck. The wait and the count are kept, and turns 9 and 15 carry the review text as usual. If it continues, see `capture_blocked` in the CLI `status`. |
+| `[osk conversation integration pending — …]` | This conversation's review queue, with instructions for the agent. |
+| `[osk reference and organization review]` | Work to tidy links and hubs among this scope's nodes. |
+| `[osk tidy — …]`, `[osk tidy work overdue — …]` | Evicted scope-memory lines waiting to be settled. An item is overdue after 14 days. |
+| `[osk scope memory recovery pending — …]` | The scope memory hit its limit. The agent should prune entries or move them into nodes. |
+| `[osk new release — vX.Y.Z · this vault vA.B.C]` | A newer release is out. The same notice appears on your screen as a warning at every session start until the agent records that it has taken it in; the agent does that by itself, and the record reaches your other devices by sync. Ask the agent to update ([Keeping up to date](#keeping-up-to-date)); nothing is applied until you approve the changeset. |
 | `[osk 점검 — 검증 실패 N건: …]` | The engine checks the vault once a day, and the last check found notes that fail a validator. Your memory still works. You see the same notice on your screen when the failure is new or has changed. To fix it, ask the agent: "osk 정리해 줘". |
 | Anything containing `진단` or `diagnostic` | A hook step failed. Your work continues, and nothing was marked done. See [Troubleshooting](#troubleshooting). |
 
@@ -850,7 +845,7 @@ $env:SYNC_ENABLED = "1"
 
 **Check:** it prints `ok`. If the vault had uncommitted changes, your remote now
 has a commit named `sync: <date> <time> (daemon)`. Without the variable, the
-daemon exits with `sync 비활성 — SYNC_ENABLED=1 …`.
+daemon exits with `Sync disabled — SYNC_ENABLED=1 …`.
 
 To keep the daemon running in the background:
 
@@ -907,7 +902,7 @@ To keep the daemon running in the background:
   ```
 
   - Keep `1&&` together. A space before `&&` becomes part of the value, and
-    the daemon exits with `sync 비활성`.
+    the daemon exits with `Sync disabled`.
   - `start ""` lets `cmd.exe` exit at once, so a console window only flashes
     when the task starts. `pythonw.exe` opens no window.
   - `-AllowStartIfOnBatteries` lets the task start on a laptop that runs on
@@ -1074,7 +1069,7 @@ You do not need to watch the releases page. Once a day, the session-start hook
 and the MCP `overview` ask the canonical repository for its release tags
 (`git ls-remote`; nothing from your vault is sent). When a newer release exists,
 Claude Code and Codex show a warning such as
-`osk-system 새 릴리스 v5.4.0 (이 vault는 v5.3.0) — …`, ending with the link to
+`New osk-system release v5.4.0 (this vault is on v5.3.0) — …`, ending with the link to
 that release's notes, at every session start until the agent records that it
 has taken the notice in. The agent does that by itself (`osk.update --ack`),
 and the record reaches your other devices by sync. Tell your agent **"osk 업데이트해 줘"** ("update osk"), and it goes through the
@@ -1131,7 +1126,7 @@ After an update:
 
 - **Restart** every Claude Code and Codex session that uses osk. Do this after
   every applied update, so that each MCP server loads the new engine. Until
-  then, writes are refused with `적재판 … ≠ 디스크판` ("loaded engine ≠ engine
+  then, writes are refused with `Loaded version … ≠ version on disk` ("loaded engine ≠ engine
   on disk").
 - **Reinstall the requirements** if `_governance/_engine/requirements.txt` is in
   the update list. Run the `pip install` line from Step 2 again.
@@ -1167,34 +1162,34 @@ library.
 | Windows: `ZoneInfoNotFoundError` for `Asia/Seoul` | The venv lacks the `tzdata` package. Reinstall the requirements into it. |
 | `claude mcp list` shows no *Connected*, or Codex cannot start the server | The registered command must use the vault's `.venv` Python (`.venv/Scripts/python.exe` on Windows). Run the same command in a terminal to see the error. A healthy server prints nothing and waits for a client; press Ctrl+C to stop it. |
 | No osk text at session start | Claude Code loads hooks only at startup, so open a new session and check `/hooks`. In Codex, trust the entries in `/hooks`. In both, registering MCP does not install the hooks, and each hook command must use the vault's `.venv` Python. Run the hand test from Step 3b. `doctor` shows which hook is registered but never ran on this device. |
-| Hook text repeats `scope 결속이 없다` | This repository's key is not bound yet. Create or choose its scope (Step 5, item 2). |
+| Hook text repeats `No scope binding` | This repository's key is not bound yet. Create or choose its scope (Step 5, item 2). |
 
 **Write refusals your agent may report**
 
 | Text in the refusal | Meaning and fix |
 |---|---|
-| `아직 없는 군집이라 … 새 군집을 만든다` | A new top-level cluster needs one confirmation. The agent sends the same request again within an hour when it opens the scope its session belongs to, or when a scheduled run forms a domain. Any other new top-level cluster, such as a scope opened by moving nodes, needs your consent first. |
-| `착지가 정해지지 않았다 — space를 지정하라` | The session is not bound, and the write gave no `space`. Pass `space="00_Scope/<name>"` together with `session` once. |
-| `에 결속돼 있다` | The session is bound to a different scope. Leave out `space`, or write knowledge that spans projects to `00_Domain/`. |
-| `1회용 대화 id` | A conversation UUID was used as the session key. Use the key that the hook printed. |
-| `군집이 비어 있다` | A new cluster must start with its hub, named after the folder. Create the hub first. |
-| `drafter는 하네스명이 아니라 모델명` | `drafter` must be the model's own name in lowercase, not `claude` or `codex`, and without a `provider:` prefix. |
-| `summary` with `한도 80` or `한 줄`, or *at most 80 characters* | A summary is one line of at most 80 characters, without `[[`. |
-| `앵커 편집` or `expect_hash` | Replacing a whole body needs the `hash` from `read_node`. For a small change, use `old_text`/`new_text`. |
-| `적재판 … ≠ 디스크판` | The engine changed on disk after the MCP server started, through an update or a pull. Restart the session, then send the request again. |
+| `does not exist yet. … will create a new cluster` | A new top-level cluster needs one confirmation. The agent sends the same request again within an hour when it opens the scope its session belongs to, or when a scheduled run forms a domain. Any other new top-level cluster, such as a scope opened by moving nodes, needs your consent first. |
+| `Destination not set — specify space` | The session is not bound, and the write gave no `space`. Pass `space="00_Scope/<name>"` together with `session` once. |
+| `is bound to` | The session is bound to a different scope. Leave out `space`, or write knowledge that spans projects to `00_Domain/`. |
+| `one-off conversation ID` | A conversation UUID was used as the session key. Use the key that the hook printed. |
+| `The … cluster is empty` | A new cluster must start with its hub, named after the folder. Create the hub first. |
+| `drafter must be a model name, not a harness name` | `drafter` must be the model's own name in lowercase, not `claude` or `codex`, and without a `provider:` prefix. |
+| `summary` with `limit 80` or `one line`, or *at most 80 characters* | A summary is one line of at most 80 characters, without `[[`. |
+| `anchored edit` or `expect_hash` | Replacing a whole body needs the `hash` from `read_node`. For a small change, use `old_text`/`new_text`. |
+| `Loaded version … ≠ version on disk` | The engine changed on disk after the MCP server started, through an update or a pull. Restart the session, then send the request again. |
 
 **Updates and sync**
 
 | Symptom | Fix |
 |---|---|
 | `osk.update --apply` exits with code 2 | This is expected: that run only shows the changeset. Review it and run the same command again within an hour. |
-| `[중단] 엔진 파일에 로컬 수정이 있다 …` | Engine files differ from the recorded baseline, or there is no baseline at all. See the note after this table. |
-| `동기화 데몬 잠금이 잡혀 있는데 … 프로세스를 찾지 못했다` | A daemon is running, but it was started with a relative path, so the updater cannot find it. Stop it, start it again with the absolute path, and rerun the update. |
-| Daemon exits with `sync 비활성 — SYNC_ENABLED=1 …` | Set `SYNC_ENABLED=1` in the daemon's environment. For a Windows task, use the `cmd.exe` action from [the sync section](#optional-sync-the-vault-with-git). |
+| `[Aborted] Engine files have local edits …` | Engine files differ from the recorded baseline, or there is no baseline at all. See the note after this table. |
+| `The sync daemon lock is held, but no … process was found for this vault` | A daemon is running, but it was started with a relative path, so the updater cannot find it. Stop it, start it again with the absolute path, and rerun the update. |
+| Daemon exits with `Sync disabled — SYNC_ENABLED=1 …` | Set `SYNC_ENABLED=1` in the daemon's environment. For a Windows task, use the `cmd.exe` action from [the sync section](#optional-sync-the-vault-with-git). |
 | Daemon refuses to sync, reporting another branch or no `main` | The daemon syncs only `main`, and it will not move edits you have not committed on another branch. Commit your work, then `git switch main`. |
 | `<file>.upstream-<version>` files appear after an update | You had edited those documents, so the new version was saved beside yours. Merge the changes by hand, then delete the extra file. |
 
-About the `엔진 파일에 로컬 수정이 있다` error ("engine files have local edits"):
+About the `Engine files have local edits` error:
 
 - **The clone never recorded a baseline** because Step 2 was skipped or the
   clone came from `main`. Run `.venv/bin/python -m osk.update --apply --adopt`

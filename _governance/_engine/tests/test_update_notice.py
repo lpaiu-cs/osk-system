@@ -82,8 +82,8 @@ assert update_check.ensure_fresh(VAULT) is None, 'a fresh check was started agai
 command = core.cli_command(VAULT, 'update', '--to', 'v4.10.0', '--apply')
 ack = core.cli_command(VAULT, 'update', '--ack', 'v4.10.0')
 agent, user = update_check.session_notice(VAULT)
-assert 'v4.10.0' in user and 'v4.0.0' in user and 'osk 업데이트해 줘' in user, user
-assert agent.startswith('[osk 새 릴리스 — v4.10.0 · 이 vault v4.0.0]'), agent
+assert 'v4.10.0' in user and 'v4.0.0' in user and 'update osk' in user, user
+assert agent.startswith('[osk new release — v4.10.0 · this vault v4.0.0]'), agent
 assert command in agent and ack in agent, agent
 assert update_check.session_notice(VAULT) == (agent, user), 'the next session hears it again'
 seen = update_check.surface(VAULT)
@@ -131,10 +131,10 @@ assert update_check.session_notice(VAULT) == ('', '')
 seen = update_check.surface(VAULT)
 assert seen['acked'] is True and 'notify' not in seen and command in seen['how'], seen
 assert update_check.report(VAULT)['acked'] is True
-assert '대장 JSON 무결' in validate.run(VAULT, cli.published_tools)['pass']
+assert 'Ledger JSON integrity' in validate.run(VAULT, cli.published_tools)['pass']
 # A newer release is not covered by the ack of an older one.
 cached(latest='v4.12.0')
-assert update_check.session_notice(VAULT)[0].startswith('[osk 새 릴리스 — v4.12.0'), 'newer release'
+assert update_check.session_notice(VAULT)[0].startswith('[osk new release — v4.12.0'), 'newer release'
 cached()
 # Another device updated and the synced journal arrived: nothing is left to announce.
 done('v4.10.0', '1')
@@ -157,8 +157,8 @@ for url in ('https://github.com/o/r.git', 'git@github.com:o/r.git', 'https://git
     configure(url=url)
     cached(url=url)
     agent, user = update_check.session_notice(VAULT)
-    assert user.endswith(' 릴리스 노트: ' + link), (url, user)
-    assert link in agent and '이행 안내' in agent and 'OPERATE-AGENT.md' in agent, (url, agent)
+    assert user.endswith(' Release notes: ' + link), (url, user)
+    assert link in agent and 'upgrade guide' in agent and 'OPERATE-AGENT.md' in agent, (url, agent)
     assert update_check.surface(VAULT)['notes'] == link, url
 ''')
 
@@ -321,18 +321,18 @@ def start(session='hook-release'):
     return json.loads(r.stdout.decode('utf-8'))
 first = start()
 text = first['hookSpecificOutput']['additionalContext']
-assert text.startswith('[osk 세션 시작'), text[:200]
-assert text.index('[osk 새 릴리스 — v4.10.0 · 이 vault v4.0.0]') > 0, text
+assert text.startswith('[osk session start'), text[:200]
+assert text.index('[osk new release — v4.10.0 · this vault v4.0.0]') > 0, text
 assert 'v4.10.0' in first['systemMessage'], first
-assert 'osk 업데이트해 줘' in first['systemMessage'], first
+assert 'update osk' in first['systemMessage'], first
 assert core.cli_command(VAULT, 'update', '--ack', 'v4.10.0') in text, text
 second = start('hook-release-later')      # the next session: no ack yet, so it comes again
 assert 'v4.10.0' in second['systemMessage'], second
-assert '[osk 새 릴리스' in second['hookSpecificOutput']['additionalContext'], second
+assert '[osk new release' in second['hookSpecificOutput']['additionalContext'], second
 update_check.ack(VAULT, 'v4.10.0')
 third = start('hook-release-acked')
 assert 'systemMessage' not in third, third
-assert '[osk 새 릴리스' not in third['hookSpecificOutput']['additionalContext'], third
+assert '[osk new release' not in third['hookSpecificOutput']['additionalContext'], third
 ''')
 
     def test_session_start_tells_a_failing_vault_check_and_the_user_hears_it_once(self):
@@ -381,13 +381,13 @@ def header(session):
     assert old in text and scope_memory.read(VAULT, 'W1')['text'] == old
     return text.split(old, 1)[0].splitlines()
 
-assert 'OSK 설치판(갱신 저널 기준): 확인 불가' in header('no-history')
+assert 'Installed OSK version (from the update journal): Unknown' in header('no-history')
 done('v4.0.0', '0')
-assert 'OSK 설치판(갱신 저널 기준): v4.0.0' in header('installed')
+assert 'Installed OSK version (from the update journal): v4.0.0' in header('installed')
 done('v4.1.0', '1')
-assert 'OSK 설치판(갱신 저널 기준): v4.1.0' in header('updated')
+assert 'Installed OSK version (from the update journal): v4.1.0' in header('updated')
 update_state.journal_path(VAULT).write_text('{damaged\n', encoding='utf-8')
-assert 'OSK 설치판(갱신 저널 기준): 확인 불가' in header('unreadable')
+assert 'Installed OSK version (from the update journal): Unknown' in header('unreadable')
 ''')
 
     def test_session_start_and_doctor_tell_a_sync_daemon_that_stopped(self):
@@ -405,18 +405,18 @@ def start(session):
     assert r.returncode == 0, r.stderr
     return json.loads(r.stdout.decode('utf-8'))
 quiet = start('sync-none')                # a device without the daemon hears nothing
-assert '[osk 동기화' not in quiet['hookSpecificOutput']['additionalContext'], quiet
-assert not any(i['check'] == '동기화 데몬' for i in doctor._engine(VAULT, {'runs': {}}))
+assert '[osk sync has stalled' not in quiet['hookSpecificOutput']['additionalContext'], quiet
+assert not any(i['check'] == 'Sync Daemon' for i in doctor._engine(VAULT, {'runs': {}}))
 sync_daemon._record(root, '전송 보류 — setup이 확인해 적은 전송 대상이 없다(로컬 커밋만)')
 told = start('sync-held')
 text = told['hookSpecificOutput']['additionalContext']
-assert '[osk 동기화 멈춤 — 전송 보류' in text and str(root / 'docs' / 'OPERATE-AGENT.md') in text, text
-assert '동기화가 멈췄다' in told['systemMessage'] and 'osk 점검해 줘' in told['systemMessage'], told
-item = {i['check']: i for i in doctor._engine(VAULT, {'runs': {}})}['동기화 데몬']
+assert '[osk sync has stalled — 전송 보류' in text and str(root / 'docs' / 'OPERATE-AGENT.md') in text, text
+assert 'sync has stalled' in told['systemMessage'] and 'check osk' in told['systemMessage'], told
+item = {i['check']: i for i in doctor._engine(VAULT, {'runs': {}})}['Sync Daemon']
 assert item['level'] == 'warn' and 'setup.py --apply --sync' in item['fix'], item
 sync_daemon._record(root, 'ok')
-assert '[osk 동기화' not in start('sync-ok')['hookSpecificOutput']['additionalContext']
-assert {i['check']: i for i in doctor._engine(VAULT, {'runs': {}})}['동기화 데몬']['level'] == 'ok'
+assert '[osk sync has stalled' not in start('sync-ok')['hookSpecificOutput']['additionalContext']
+assert {i['check']: i for i in doctor._engine(VAULT, {'runs': {}})}['Sync Daemon']['level'] == 'ok'
 ''')
 
     def test_a_host_without_a_user_screen_relays_the_notice_through_the_agent(self):
@@ -438,11 +438,11 @@ def start(sid):
 first = start('a1')
 assert 'systemMessage' not in first, first
 text = first['injectSteps'][0]['systemMessage']['systemMessage']
-line = text[text.index('[osk 새 릴리스 — v4.10.0 · 이 vault v4.0.0]'):]
-assert '사용자에게 한 줄로 전한다' in line and 'osk 업데이트해 줘' in line, line
-assert '전했으면 ' + core.cli_command(VAULT, 'update', '--ack', 'v4.10.0') in line.replace('`', ''), line
+line = text[text.index('[osk new release — v4.10.0 · this vault v4.0.0]'):]
+assert 'pass this on in one line' in line and 'update osk' in line, line
+assert 'once you have relayed it to the user, run ' + core.cli_command(VAULT, 'update', '--ack', 'v4.10.0') in line.replace('`', ''), line
 second = start('a2')      # shown, but not acked: the next conversation hears it again
-assert '[osk 새 릴리스' in second['injectSteps'][0]['systemMessage']['systemMessage'], second
+assert '[osk new release' in second['injectSteps'][0]['systemMessage']['systemMessage'], second
 ''')
 
     def test_the_ack_is_kept_on_this_device_and_reaches_the_others_by_sync(self):
@@ -469,7 +469,7 @@ assert update_check.session_notice(VAULT) == ('', '')
 core.local_lock_path(update_check.ACK, VAULT.root).unlink()
 with update_check.acks_path(VAULT).open('a', encoding='utf-8') as f:
     f.write('{"kind": "ack", "vers\n')
-assert update_check.session_notice(VAULT)[0].startswith('[osk 새 릴리스 — v4.12.0'), 'damaged ledger'
+assert update_check.session_notice(VAULT)[0].startswith('[osk new release — v4.12.0'), 'damaged ledger'
 assert any('release.jsonl' in str(f) for f in validate.run(VAULT, cli.published_tools)['fail']), 'the validator reads it'
 r = subprocess.run([sys.executable, '-m', 'osk.update', '--ack', 'v4.12.0'], capture_output=True,
                    text=True, encoding='utf-8')

@@ -41,7 +41,7 @@ class HookBudgetTests(unittest.TestCase):
                         on_shown=lambda: shown.append('tidy'))]
         text, folded = assemble(blocks, 10_000, session='k')
         self.assertEqual((folded, shown), (set(), ['memory', 'tidy']))
-        self.assertNotIn('[osk 접음', text)
+        self.assertNotIn('[osk folded', text)
         shown.clear()
         text, folded = assemble(blocks, 700, session='k')
         self.assertLessEqual(len(text), 700)
@@ -50,14 +50,14 @@ class HookBudgetTests(unittest.TestCase):
         self.assertTrue(text.startswith('[osk 정돈이 밀렸다'))
         self.assertIn('M' * 300, text)
         self.assertNotIn('T' * 10, text)
-        self.assertTrue(text.endswith('[osk 접음 — 훅 한도 700자 안에 싣지 못한 것: 조직 검토 · 정돈. '
-                                      '읽는 곳: `overview(session="k", include=["organization", "tidy"])`]'), text)
+        self.assertTrue(text.endswith('[osk folded — items that exceeded the 700-character hook limit: 조직 검토 · 정돈. '
+                                      'Read via: `overview(session="k", include=["organization", "tidy"])`]'), text)
 
     def test_unfoldable_blocks_alone_are_cut_at_a_line(self):
         from osk.hook_text import Block, assemble
         text, _ = assemble([Block('lead', 'line\n' * 100)], 120)
         self.assertLessEqual(len(text), 120)
-        self.assertTrue(text.endswith('\n[osk 생략 — 훅 한도]'), text)
+        self.assertTrue(text.endswith('\n[osk omitted — hook limit]'), text)
 
     def test_start_keeps_its_warning_when_organization_cannot_be_read(self):
         base_tests.GrowthTests().check_case('''
@@ -72,8 +72,8 @@ class HookBudgetTests(unittest.TestCase):
                     patch.object(conversation_capture,'hook_capture',return_value=idle), \\
                     patch.object(hook,'_organization_jobs',side_effect=ValueError('damaged organization state')):
                 start = hook.capture_block(VAULT, env,'own',startup=True)
-            assert '검토 경고' in start and '참조·조직 검토 판독 진단' in start, start
-            assert 'damaged organization state' in start and '포착·통합 진단' not in start, start
+            assert 'review warning' in start and 'could not read the reference and organization review' in start, start
+            assert 'damaged organization state' in start and 'capture and integration diagnostic' not in start, start
         ''')
 
     def test_fallback_review_leaves_organization_to_a_live_daily_run(self):
@@ -103,9 +103,9 @@ class HookBudgetTests(unittest.TestCase):
                 start = hook.capture_block(VAULT, env,'own',startup=True)
                 rg.after_hook(VAULT, env)
                 seen = {n: hook.capture_block(VAULT, env,'own') for n in range(1,10)}
-            assert '검토 경고' in start and '[osk 케이던스' in seen[9], (start, seen[9])
+            assert 'review warning' in start and '[osk review cadence' in seen[9], (start, seen[9])
             for text in (start, seen[9]):
-                assert ('참조·조직 검토' in text) is not DAILY, text
+                assert ('reference and organization review' in text) is not DAILY, text
             '''.replace('DAILY', repr(daily)))
 
     def test_hosts_declare_their_limit(self):
@@ -138,18 +138,18 @@ class HookBudgetTests(unittest.TestCase):
                     seen[n] = hook.capture_block(VAULT, env,'own')
             assert 'first memory sentinel' in seen[9], seen[9]
             assert 'first memory sentinel' not in seen[15] and 'scope_memory(session="own")' in seen[15], seen[15]
-            assert '출처·허브를 완성한다' in seen[15], 'the one line keeps the node-first guidance'
+            assert 'references and hub links' in seen[15], 'the one line keeps the node-first guidance'
             assert 'second memory sentinel' in seen[24], 'a changed hash carries the whole text again'
             # Kiro's limit folds whole blocks; the review itself is pulled by command.
             with patch.object(worker_preflight,'preflight',side_effect=ValueError('subscription login required')):
                 while conversation_capture.status(VAULT, 'claude','own')['prompt_count'] < 29:
                     conversation_capture.tick(VAULT, 'claude','own')
                 small = hook.capture_block(VAULT, env,'own',budget=2800)
-            assert len(small) <= 2800 and '[osk 케이던스 — user 턴 30]' in small, small
+            assert len(small) <= 2800 and '[osk review cadence — user turn 30]' in small, small
             # The one line can fold too (Kiro, 2026-09-27): the folded line still names it and where to read it.
             from osk.hook_text import assemble
             line = hook._memory(VAULT, scope_memory, 'own', ('claude','own'), gate=True, keep=85)
-            assert '이 대화에 앞서 실은 전문과' in line.text and line.label.startswith('scope 기억'), line
+            assert 'The full text is unchanged from earlier in this conversation' in line.text and line.label.startswith('scope memory'), line
             folded, gone = assemble([line], 200, session='own')
             assert gone == {'memory'} and 'scope_memory(session="own")' in folded, folded
         ''')
@@ -177,7 +177,7 @@ class HookBudgetTests(unittest.TestCase):
             assert 'space="00_Scope/W1"' in seen[9], seen[9]          # 전문 블록의 수정 안내도 space를 명시한다
             assert 'bound memory sentinel' not in seen[15], seen[15]
             assert 'scope_memory(session="own", space="00_Scope/W1")' in seen[15], seen[15]
-            assert '주된 scope 없음' in seen[9], seen[9]
+            assert 'no primary scope' in seen[9], seen[9]
         ''')
 
 

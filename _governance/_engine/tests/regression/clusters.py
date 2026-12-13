@@ -24,7 +24,7 @@ def test_cluster_overview():
             space="00_Scope/OVW")
     check("신설 2차는 첫-노드 규칙 거부", r2.get("ok") is False, r2)
     v = " ".join(r2.get("violations", []))
-    check("거부가 허브 노드를 지목", "허브 노드" in v and "OVW" in v, v)
+    check("거부가 허브 노드를 지목", "hub node" in v and "OVW" in v, v)
     check("거부는 노드를 남기지 않는다",
           not (ROOT / "00_Scope/OVW/허브 아닌 첫 노드.md").exists())
     # 허브가 갈래 머리들을 **미리** 참조한다 — 아직 없는 대상은 dangling
@@ -90,20 +90,20 @@ def test_cluster_overview():
     r7 = _w(node_moves.move_node, VAULT, "OVW", "00_Scope/W1")
     check("허브 노드 이동 거부", r7.get("ok") is False, r7)
     check("이동 거부가 결박을 설명",
-          "허브 노드" in " ".join(r7.get("violations", [])), r7)
+          "hub of the cluster" in " ".join(r7.get("violations", [])), r7)
 
     # 활성화 게이트 — 기본 비활성(보고만), 활성화 후 verdict 산입, 해제 원복
     check("기본 비활성", validate.validator_active(VAULT, "cluster-overview") is False)
     rep = validate.run(VAULT, cli.published_tools)
     check("비활성이면 verdict 불산입(그 이유의 fail 없음)",
-          not any("군집 허브 노드" in f for d in rep["fail"] for f in d), rep["fail"])
+          not any("Cluster hub nodes" in f for d in rep["fail"] for f in d), rep["fail"])
     check("보고는 언제나 실린다", "00_Scope/OVW" in rep.get("cluster_overview", {}))
     core.ledger_append(VAULT.validators,
                        {"kind": "activate", "rule": "cluster-overview"})
     check("활성 판정", validate.validator_active(VAULT, "cluster-overview") is True)
     rep2 = validate.run(VAULT, cli.published_tools)
     check("활성이면 위반이 verdict에 산입", rep2["verdict"] == "FAIL"
-          and any("군집 허브 노드" in f for d in rep2["fail"] for f in d), rep2["verdict"])
+          and any("Cluster hub nodes" in f for d in rep2["fail"] for f in d), rep2["verdict"])
     core.ledger_append(VAULT.validators,
                        {"kind": "deactivate", "rule": "cluster-overview"})
     check("해제 원복", validate.validator_active(VAULT, "cluster-overview") is False)
@@ -121,8 +121,8 @@ def test_new_cluster_two_phase():
            space="00_Scope/W2P")
     check("새 군집 1차는 거부", r.get("ok") is False, r)
     v = " ".join(r.get("violations", []))
-    check("거부가 신설임을 알린다", "새 군집" in v, v)
-    check("거부가 재시도 절차를 알려준다", "그대로 다시" in v, v)
+    check("거부가 신설임을 알린다", "new cluster" in v, v)
+    check("거부가 재시도 절차를 알려준다", "resend the exact same request" in v, v)
     check("1차 거부는 디렉토리를 만들지 않는다",
           not (ROOT / "00_Scope/W2P").is_dir())
     # 재시도는 관문을 지나되, 빈 군집의 첫 노드는 허브가어야 한다(§3 6항) —
@@ -131,7 +131,7 @@ def test_new_cluster_two_phase():
             space="00_Scope/W2P")
     check("재시도는 관문을 지나 첫-노드 규칙에 닿는다",
           r2.get("ok") is False
-          and "허브 노드" in " ".join(r2["violations"]), r2)
+          and "hub node" in " ".join(r2["violations"]), r2)
     check("관문 통과로 군집 디렉토리는 만들어졌다",
           (ROOT / "00_Scope/W2P").is_dir())
     r2b = _w(write.create_node, VAULT, "W2P", "W2P 허브", "[[이상 신설 시험]]",
@@ -152,7 +152,7 @@ def test_new_cluster_two_phase():
             space="00_Scope/W2P/sub")
     check("하위 군집도 첫 노드는 허브여야 한다",
           r6.get("ok") is False
-          and "허브 노드" in " ".join(r6["violations"]), r6)
+          and "hub node" in " ".join(r6["violations"]), r6)
     r6b = _w(write.create_node, VAULT, "sub", "하위 허브", "본문", "fable-5",
              space="00_Scope/W2P/sub")
     check("하위 군집 신설은 2단계 관문 없이 한 번에",
@@ -163,11 +163,11 @@ def test_new_cluster_two_phase():
              space="00_Scope/W2P/없는군집/더깊이")
     check("허브 없는 폴더 안으로는 분화할 수 없다",
           r6c.get("ok") is False
-          and "허브가 있는 군집 안" in " ".join(r6c["violations"]), r6c)
+          and "inside a cluster that has a hub" in " ".join(r6c["violations"]), r6c)
     r7 = _w(write.create_node, VAULT, "예약명 군집", "s", "본문", "fable-5",
             space="00_Scope/COM1")
     check("군집 이름도 이식성 규칙을 받는다",
-          r7.get("ok") is False and "예약 장치명" in " ".join(r7["violations"]), r7)
+          r7.get("ok") is False and "reserves this device name" in " ".join(r7["violations"]), r7)
     check("부적격 신설은 디렉토리를 남기지 않는다",
           not (ROOT / "00_Scope/COM1").is_dir())
     # 만료 — 잊힌 표식이 뒷날의 다른 요청을 무확인 통과시키지 않는다
@@ -431,10 +431,10 @@ def test_move_nodes_and_cluster():
         bad2 = _w(node_moves.move_cluster, VAULT, "regr-mv2", "00_Person/Module")
         check("최상위 군집을 건널 수 없다",
               bad2.get("ok") is False
-              and any("증류" in v for v in bad2.get("violations", [])), bad2)
+              and any("distill" in v for v in bad2.get("violations", [])), bad2)
         bad3 = _w(node_moves.move_cluster, VAULT, "regr-mv-a", "00_Scope/W1/regr-mv")
         check("허브가 아니면 군집째 옮길 수 없다",
-              bad3.get("ok") is False and "군집이 아니다" in str(bad3), bad3)
+              bad3.get("ok") is False and "Not a cluster" in str(bad3), bad3)
 
         # 노드는 scope를 건널 수 있다 — 막지 않고 **알린다.** 침묵하면
         # 호출자가 ok:true를 받고 검증기 FAIL로 알게 된다(표면 감사 실측).
@@ -505,11 +505,11 @@ def test_move_topology_refused():
         check("아무것도 옮기지 않았다", (w1 / "regr-mt1.md").is_file())
         r2 = _w(node_moves.move_nodes, VAULT, ["regr-mt3"], "00_Domain/regr-MD")
         check("인용 기록 근거를 단 노드는 Domain으로 못 간다",
-              r2.get("ok") is False and "Domain의 인용 기록" in str(r2)
+              r2.get("ok") is False and "Direct reference from Domain to a citation record" in str(r2)
               and (w1 / "regr-mt3.md").is_file(), r2)
         r8 = _w(node_moves.move_nodes, VAULT, ["regr-mt8"], "00_Domain/regr-MD")
         check("근거 절에 인용 라운드를 단 노드도 Domain으로 못 간다",
-              r8.get("ok") is False and "(근거 절)" in str(r8)
+              r8.get("ok") is False and "in the evidence section" in str(r8)
               and (w1 / "regr-mt8.md").is_file(), r8)
         r3 = _w(node_moves.move_nodes, VAULT, ["regr-mt1", "regr-mt2"], "00_Scope/regr-MT")
         check("서로 잇는 노드는 함께 옮기면 된다", r3.get("ok"), r3)

@@ -693,7 +693,7 @@ def _child():
                 self.args["body"] += "\n\n# 관측\n\n- 2026-11-09 · 사용자 대화 · 지지 — not a coordinate"
                 with self.assertRaises(write.WriteError) as caught:
                     self.create()
-                self.assertTrue(any(v.startswith("형식이 다른 관측 줄") for v in caught.exception.violations),
+                self.assertTrue(any(v.startswith("Malformed observation line") for v in caught.exception.violations),
                                 caught.exception.violations)
                 self.assertFalse((VAULT.root / "00_Scope/W1" / (self.args["title"] + ".md")).exists())
 
@@ -718,7 +718,7 @@ def _child():
                 self.assertEqual(out["distillation"]["status"], "complete")
                 self.assertIn("review_summary", out)
                 self.assertEqual(out["review_summary"]["summary"], "수동 승인 뒤 적용")
-                self.assertIn("distill 없이", out["review_summary"]["note"])
+                self.assertIn("omit distill", out["review_summary"]["note"])
                 # Reusing the same distill key for the summary follow-up is refused.
                 with self.assertRaises(write.WriteError) as caught:
                     D.update_node(
@@ -2484,7 +2484,7 @@ def _child():
                             VAULT, f"S2bBlock3Col_{stance}", "block",
                             f"본문.\n\n# 관측\n\n- 2026-11-10 · `{c1}` · {stance} — 차단 대상\n",
                             "fable-5", space="00_Scope/W1")
-                    self.assertTrue(any("구형 3칸 관측 줄" in v for v in caught.exception.violations),
+                    self.assertTrue(any("legacy three-column observation line" in v for v in caught.exception.violations),
                                     caught.exception.violations)
                     self.assertIn(node_checks.EVIDENCE_FORMAT, caught.exception.violations)
                     self.assertFalse((VAULT.root / f"00_Scope/W1/S2bBlock3Col_{stance}.md").exists())
@@ -2521,11 +2521,11 @@ def _child():
                 # 기존 3칸과 동일한 3칸 줄을 하나 더 복사 추가하거나, 기존 3칸을 3칸으로 수정하면 차단
                 with self.assertRaises(write.WriteError) as dup3:
                     write.update_node(VAULT, base["id"], old_text=leg1, new_text=f"{leg1}\n{leg1}")
-                self.assertTrue(any("구형 3칸 관측 줄" in v for v in dup3.exception.violations))
+                self.assertTrue(any("legacy three-column observation line" in v for v in dup3.exception.violations))
                 with self.assertRaises(write.WriteError) as mod3:
                     write.update_node(VAULT, base["id"], old_text=leg1,
                                       new_text=f"- 2026-11-10 · `{c1}` · 조건 — 수정된 3칸")
-                self.assertTrue(any("구형 3칸 관측 줄" in v for v in mod3.exception.violations))
+                self.assertTrue(any("legacy three-column observation line" in v for v in mod3.exception.violations))
                 # 기존 3칸을 2칸으로 전환하거나 삭제하는 수정은 통과
                 u3 = write.update_node(VAULT, base["id"], old_text=leg1,
                                        new_text=f"- 2026-11-10 · `{c1}` — 2칸으로 전환")
@@ -2758,7 +2758,7 @@ def _child():
                 self.assertEqual(ledger_only["distillation"]["status"], "complete", ledger_only)
                 with self.assertRaises(write.WriteError) as mv_err:
                     node_moves.move_nodes(VAULT, [ledger_only["id"]], dom_space)
-                self.assertTrue(any("Domain의 인용 기록 직접 참조" in v for v in mv_err.exception.violations),
+                self.assertTrue(any("Domain의 인용 기록 직접 참조(출처 원장)" in v for v in mv_err.exception.violations),
                                 mv_err.exception.violations)
                 # 3) P1-1: topology_check 가 Domain 노드의 활성 원료 provenance 를 전역 위반으로 잡는다
                 s_r2 = D._source(VAULT, r2, graph.Index(VAULT))
@@ -2783,14 +2783,14 @@ def _child():
                         VAULT, "CrBypass3Col", "cr",
                         f"주장.\r\r# 관측\r\r- 2026-11-10 · `{c1}` · 지지 — CR 우회 시도",
                         "fable-5", space="00_Scope/W1")
-                self.assertTrue(any("구형 3칸 관측 줄" in v for v in cr_3col.exception.violations),
+                self.assertTrue(any("legacy three-column observation line" in v for v in cr_3col.exception.violations),
                                 cr_3col.exception.violations)
                 with self.assertRaises(write.WriteError) as cr_dom:
                     write.create_node(
                         VAULT, "CrBypassDom", "cr dom",
                         f"주장.\r\r# 관측\r\r- 2026-11-10 · `{c1}` — CR Domain 우회",
                         "fable-5", space=dom_space)
-                self.assertTrue(any("Domain의 인용 기록 직접 참조" in v for v in cr_dom.exception.violations),
+                self.assertTrue(any("Direct reference from Domain to a citation record" in v for v in cr_dom.exception.violations),
                                 cr_dom.exception.violations)
                 # CR 단독 개행에서도 update_node 의 날짜 자동 정렬(sync_round_dates)이 정상 동작한다
                 sid = "r2-cr-date-sync"

@@ -58,11 +58,11 @@ _HEADING = re.compile(r"^ {0,3}#{1,6}(?:\s|$)")
 _HEADING_MARKS = re.compile(r"^ {0,3}#{1,6}(?:\s+|$)|\s+#+\s*$")   # 여는 표식과 닫는 `#`열
 _ATX = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*$")
 EVIDENCE = "근거"   # 관측 절의 참조 표지이자 이행 전 제목 `## 근거`
-OBSERVATION = "관측"
-# 관측 절을 여는 제목(단계, 이름) — `# 관측` 하나다(Mechanism §4-1 1항)
-SECTION_HEADS = frozenset({(1, OBSERVATION)})
+OBSERVATION = "Observations"
+# 같은 끝 절의 두 표기다. 기존 한국어 노드의 절 경계와 바이트는 바꾸지 않는다.
+SECTION_HEADS = frozenset({(1, OBSERVATION), (1, "관측")})
 # 이행(`osk doctor --migrate`)만 읽는 제목 — v5.6 전의 `## 근거`도 관측 절을 연다(Mechanism §5 4항)
-MIGRATION_HEADS = SECTION_HEADS | {(2, EVIDENCE)}
+MIGRATION_HEADS = SECTION_HEADS | {(2, EVIDENCE), (2, "Evidence")}
 
 
 def evidence_span(text: str, heads=SECTION_HEADS) -> tuple[int, int] | None:

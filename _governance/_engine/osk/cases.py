@@ -24,7 +24,7 @@ from .errors import WriteError
 from .signatures import parse_case
 from .vault import Vault
 
-VERDICTS = ("기각", "수정", "존치")
+VERDICTS = tuple(case_state.VERDICT_ALIASES.values())
 SCHEMA_VERSION = 2          # `pre_sign` 없는 새 형식 (Mechanism §4 4항)
 HEADER_ORDER = ("case_no", "status", "parties", "docketed_at", "verdict", "verdict_at",
                 "applied", "schema_version")
@@ -350,6 +350,7 @@ def adjudicate(vault: Vault, case_no: str, verdict: str, text: str = "") -> dict
     판결문에 적고 표지를 뗀다. 같은 판결을 다시 부르면 적용만 마저 한다. 입건 뒤에 지워진 당사자는
     건너뛰고 남은 당사자에게 적용한다 — 중복 사건은 한쪽을 지우는 것이 흔한 수정이다."""
     with nodefile.mutation(vault):
+        verdict = case_state.VERDICT_ALIASES.get(verdict, verdict)
         path, head, body, orig = _open_case(vault, case_no, verdict)
         for slot in case_state.by_basis(_records(vault)).values():
             if any(r.get("case_no") == case_no for r in slot["conflict"]):

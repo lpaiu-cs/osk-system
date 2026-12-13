@@ -165,10 +165,10 @@ def _recheck_history(rows: list[dict], since: datetime | None, until: datetime) 
         kind, result, reason = row.get('kind'), row.get('result'), row.get('reason')
         if kind == 'claim':
             label = f'claim_{result}' if result in ('unchanged', 'changed') else 'unknown'
-        elif reason == rechecks.CARRIED:      # 이어 적은 기록 — 옛 정의의 `updated`를 이은 것도 여기다
+        elif reason in (rechecks.CARRIED, "이어받음"):      # 이어 적은 기록 — 옛 정의의 `updated`를 이은 것도 여기다
             label = 'carried'
         elif result == 'bound':
-            label = 'baseline' if reason == rechecks.BASELINE else 'binding'
+            label = 'baseline' if reason in (rechecks.BASELINE, "기준선") else 'binding'
         elif result == 'unchanged':
             label = 'explicit_unchanged'
         elif result == 'updated':

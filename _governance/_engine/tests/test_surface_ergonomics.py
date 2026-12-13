@@ -5,7 +5,7 @@
 - 공통 2: distill.hub 생략(대상 군집 허브 기본 적용)·전체 경로 말단 추출, distill.sources[i] 핀포인트 교정 안내
 - 공통 3: 전 13도구 SkipJsonSchema session 수용, update_node/move_cluster id 별칭,
   move_nodes.names 단일 문자열 배열 변환, summary 앞뒤 공백·개행 strip 및 80자 초과 현재 글자 수 보고,
-  create_node 독스트링 첫머리 `생성(선 search 필수).`
+  create_node 독스트링 첫머리 `Run search first.`
 - 공통 4: read_node(view=본문 인용) 공백·줄바꿈 정규화 탐색 + 원문 바이트 반환, 다중 일치 미리보기, 불일치 outline 동봉
 - 결정 1: read_cited 유효 단건 좌표(native:..., #N) + through 관용 무시(ignored=["through"]),
   view=None→review, 모호 조합 양방향 거부, 독스트링 첫 줄 명시, 범위 분기 query/max_chars 처리
@@ -352,16 +352,16 @@ def test_common3_zero_byte_defenses_and_summary() -> None:
     c_v85 = c_model.model_validate({"title": "Sum85", "summary": f"  {s85}\n", "body": "본문", "drafter": "fable-5"})
     c_res85 = mcp_server.create_node(title="Sum85", summary=c_v85.summary, body="본문", drafter="fable-5", space="00_Scope/W1")
     check("80자 초과 summary 거부 메시지에 현재 글자 수(85자) 포함",
-          c_res85.get("ok") is False and any("85자" in v and "80" in v for v in c_res85["violations"]), c_res85)
+          c_res85.get("ok") is False and any("85 characters" in v and "80" in v for v in c_res85["violations"]), c_res85)
 
     u_v83 = u_model.model_validate({"name": "Sum80", "summary": "  " + "다" * 83 + "\n"})
     u_res83 = mcp_server.update_node(name="Sum80", summary=u_v83.summary)
     check("update_node 80자 초과 summary 거부 메시지에도 현재 글자 수(83자) 포함",
-          u_res83.get("ok") is False and any("83자" in v and "80" in v for v in u_res83["violations"]), u_res83)
+          u_res83.get("ok") is False and any("83 characters" in v and "80" in v for v in u_res83["violations"]), u_res83)
 
     # 4) create_node 독스트링 첫머리 확인
-    check("create_node 독스트링 첫머리에 `생성(선 search 필수).` 명시",
-          pub["create_node"]["description"].startswith("생성(선 search 필수)."),
+    check("create_node 독스트링 첫머리에 `Run search first.` 명시",
+          pub["create_node"]["description"].startswith("Run search first."),
           pub["create_node"]["description"][:40])
 
 
@@ -420,7 +420,7 @@ def test_decision1_read_cited_ref_through_and_range() -> None:
     pub = {t["name"]: t for t in mcp_server.published_tools()}
     first_line = pub["read_cited"]["description"].splitlines()[0]
     check("read_cited 독스트링 첫 줄에 `ref=단건, conversation+through=검토 범위` 명시",
-          "ref=단건, conversation+through=검토 범위" in first_line, first_line)
+          "ref=path#N" in first_line and "Range: conversation+through" in first_line, first_line)
 
     # 2) 유효 단건 좌표(native:..., round_ref #N, 짧은 coordinate #N) + through 동시 전달 관용 처리
     r_nat = mcp_server.read_cited(ref=native_ref, through=through)
@@ -463,7 +463,7 @@ def test_decision1_read_cited_ref_through_and_range() -> None:
         res = mcp_server.read_cited(**kw)
         msg = "\n".join(res.get("violations", []))
         check(f"모호 조합 양방향 거부 ({label})",
-              res.get("ok") is False and "단건 회상은 ref만" in msg and "검토 범위 회상은 conversation과 through만" in msg,
+              res.get("ok") is False and "To recall one item, pass ref without through" in msg and "For a review range, pass conversation and through without ref" in msg,
               res)
 
     # 5) 범위 분기 view=full 거부 및 query·max_chars 경계값(200·399·400·500) 처리
@@ -534,7 +534,7 @@ def test_issue455_normalization_batch_errors_and_cli_help() -> None:
     r_har = mcp_server.create_node(
         title=v_har.title, summary=v_har.summary, body=v_har.body, drafter=v_har.drafter, space="00_Scope/W1")
     check("대문자 하네스명(Claude)은 정규화 후에도 하네스명 거부 유지",
-          r_har.get("ok") is False and any("하네스명" in v for v in r_har.get("violations", [])), r_har)
+          r_har.get("ok") is False and any("harness name" in v for v in r_har.get("violations", [])), r_har)
 
     # 2) cite_round observation_line template + distill.sources short coordinate auto-resolution
     cited = mcp_server.cite_round(conversation="claude/talk-bare-01", quote="첫 질문 알파")
@@ -562,8 +562,8 @@ def test_issue455_normalization_batch_errors_and_cli_help() -> None:
     check("create_node+distill 다중 위반을 1회 호출에 일괄 반환(파일·저널 미생성)",
           r_batch.get("ok") is False
           and "sources[0]" in bv and "sources[1]" in bv
-          and "하네스명" in bv and "90자" in bv
-          and "형식이 다른 관측 줄" in bv and "derived-from은 노드만" in bv
+          and "harness name" in bv and "90 characters" in bv
+          and "Malformed observation line" in bv and "derived-from accepts only nodes" in bv
           and not (ROOT / "00_Scope/W1/BatchCreateFail.md").exists()
           and distillation._load(VAULT, "k-batch-455") is None, r_batch)
 
@@ -576,8 +576,8 @@ def test_issue455_normalization_batch_errors_and_cli_help() -> None:
     ubv = "\n".join(r_ubatch.get("violations", []))
     check("update_node 다중 위반을 1회 호출에 일괄 반환",
           r_ubatch.get("ok") is False
-          and "hash" in ubv and "88자" in ubv
-          and "형식이 다른 관측 줄" in ubv and "derived-from은 노드만" in ubv, r_ubatch)
+          and "hash" in ubv and "88 characters" in ubv
+          and "Malformed observation line" in ubv and "derived-from accepts only nodes" in ubv, r_ubatch)
 
     # 5) Guidance clarity, CLI --help layering, and strict doctor overview semantics
     check("MCP 도구 설명 명확화(read_node / search / observation_line)",
@@ -586,7 +586,7 @@ def test_issue455_normalization_batch_errors_and_cli_help() -> None:
           and "observation_line" in pub["cite_round"]["description"])
     help_txt = cli_parser.build_parser().format_help()
     check("osk --help 4계층 안내 포함 및 54개 하위 명령 확인(#513: fork unseal 추가)",
-          all(lbl in help_txt for lbl in ("일상 핵심", "보호·통치", "작업·자동화", "이행·유지보수"))
+          all(lbl in help_txt for lbl in ("Everyday commands", "Protection & governance", "Workflow & automation", "Migration & maintenance"))
           and len(validate.cli_commands()[1]) == 54 and "fork unseal" in validate.cli_commands()[1])
     # search(session=...) must NOT record overview delivery for doctor
     sess_key = "read-only-no-ov-455"
@@ -737,7 +737,7 @@ def test_p0_refused_side_effects_and_create_overwrite_guard() -> None:
             r_mid = mcp_server._guard(
                 write.create_node, v, "NotMidHub", "중간 출현", "본문", "fable-5", space="00_Scope/MidAppear")
         check("검사 도중 디렉터리 출현 시에도 _check_cluster_entry가 kind·허브 규칙을 확정",
-              r_mid.get("ok") is False and any("허브 노드" in m for m in r_mid.get("violations", [])), r_mid)
+              r_mid.get("ok") is False and any("hub node" in m for m in r_mid.get("violations", [])), r_mid)
 
         # 4d) R3 Item ⑤: existing sub-cluster vanishes after validation and is recreated by new_cluster_gate ->
         #     hub rule MUST still reject a non-hub first node even though `kind` was already set!
@@ -753,7 +753,7 @@ def test_p0_refused_side_effects_and_create_overwrite_guard() -> None:
             r_van = mcp_server._guard(
                 write.create_node, v, "ChildOfVanished", "재생성 우회 방어", "본문", "fable-5", space="00_Scope/W1/VanishSub")
         check("군집이 중간에 사라져 관문이 재생성해도 첫 노드 허브 규칙이 우회되지 않음",
-              r_van.get("ok") is False and any("허브 노드" in m for m in r_van.get("violations", [])), r_van)
+              r_van.get("ok") is False and any("hub node" in m for m in r_van.get("violations", [])), r_van)
 
         # 4e) R4 Item 2: Existing sub-cluster vanishes AFTER create_node_locked passes cluster check
         #     (during _baseline) -> atomic_create(create_parents=False) MUST NOT silently recreate parent dir!
@@ -791,7 +791,7 @@ def test_p0_refused_side_effects_and_create_overwrite_guard() -> None:
                 space="00_Scope/W1/SwapEmpty")
         check("검사 뒤 _baseline 중 군집이 빈 디렉터리로 교체돼도 일반 노드가 첫 노드로 설치되지 않음",
               r_swap.get("ok") is False
-              and any("허브 노드" in m for m in r_swap.get("violations", []))
+              and any("hub node" in m for m in r_swap.get("violations", []))
               and not (swap_dir / "ChildInSwappedEmpty.md").exists(), r_swap)
 
         # 5) P0-3 & R3 Item ③: External file appears concurrently; atomic_create without hard links fails cleanly before touching path!
@@ -978,7 +978,7 @@ def test_p1_mcp_dispatch_edge_validations_and_stability() -> None:
         "drafter": "Codex", "space": "00_Scope/W1",
     }))
     check("실제 MCP dispatch에서 대문자 하네스명(Codex) 거부",
-          r_disp_har.get("ok") is False and any("하네스명" in v for v in r_disp_har.get("violations", [])), r_disp_har)
+          r_disp_har.get("ok") is False and any("harness name" in v for v in r_disp_har.get("violations", [])), r_disp_har)
 
     non_str_rejected = False
     try:
@@ -1007,7 +1007,7 @@ def test_p1_mcp_dispatch_edge_validations_and_stability() -> None:
     )
     ev = "\n".join(r_ext.get("violations", []))
     check("extra_keys가 있어도 긴 summary·관측 줄 위반이 fail-all에서 누락되지 않음",
-          r_ext.get("ok") is False and "계약 외 필드" in ev and "90자" in ev and "형식이 다른 관측 줄" in ev, r_ext)
+          r_ext.get("ok") is False and "Field not defined in the contract" in ev and "90 characters" in ev and "Malformed observation line" in ev, r_ext)
     extra_p.unlink()  # keep main vault validator clean
 
     # Medium #13a: hub literally named "placeholder" + invalid title="" produces no bogus hub-self violation
@@ -1061,7 +1061,7 @@ def test_p1_mcp_dispatch_edge_validations_and_stability() -> None:
         title="AmbCoordNode", summary="모호 좌표", body="본문", drafter="fable-5",
         space="00_Scope/W1", distill={"key": "k-p1-amb", "sources": ["abcdef12#1"]})
     check("모호한 짧은 좌표(abcdef12#1)는 sources[0] 오류로 거부",
-          r_amb.get("ok") is False and any("sources[0]" in v and "맞는 기록 2개" in v for v in r_amb.get("violations", [])), r_amb)
+          r_amb.get("ok") is False and any("sources[0]" in v and "2 records match" in v for v in r_amb.get("violations", [])), r_amb)
     amb_a.unlink()
     amb_b.unlink()
 

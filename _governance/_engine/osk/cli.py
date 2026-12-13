@@ -24,10 +24,10 @@ def _confirm(prompt: str) -> None:
     묻지 않고 중단한다 — 파이프·리다이렉션으로 무인 승인이 성립하지 않게
     한다. 우회 플래그는 두지 않는다(fail-closed)."""
     if not sys.stdin.isatty():
-        sys.exit("중단 — 지정·해제·승인·반려는 대화형 단말에서 사용자가 직접 "
-                 "확인해야 한다 (헌법 10조 1~2항)")
+        sys.exit("Aborted — protect, unprotect, approve, and revert must be confirmed directly by the user "
+                 "in an interactive terminal (Constitution Art. 10(1–2))")
     if input(prompt).lower() != "y":
-        sys.exit("중단")
+        sys.exit("Aborted")
 
 
 def _print_changeset(vault: Vault, region: str, *, record: dict | None = None,
@@ -36,35 +36,35 @@ def _print_changeset(vault: Vault, region: str, *, record: dict | None = None,
     검토가 아니므로 무엇이 생기고 사라지고 바뀌는지를 파일 단위로 낸다."""
     cs = approvals.changeset(vault, region, record=record, expect_work=expect_work)
     if cs is None:
-        raise ValueError("차이를 판정할 수 없다 — 승인본을 복구한 뒤 다시 검토하라")
+        raise ValueError("Cannot determine the diff — restore the approved snapshot and review again")
     moved = {m["to"] for m in cs.get("moves", [])}\
         | {m["from"] for m in cs.get("moves", [])}
-    for label, key in (("추가", "added"), ("삭제", "removed"), ("수정", "modified")):
+    for label, key in (("Added", "added"), ("Removed", "removed"), ("Modified", "modified")):
         rows = [r for r in cs[key] if r not in moved]
         if not rows:
             continue
-        print(f"  {label} {len(rows)}건")
+        print(f"  {label}: {len(rows)}")
         for r in rows:
             print(f"    {r}")
     for m in cs.get("moves", []):
-        print(f"  이동  {m['from']} → {m['to']}")
+        print(f"  Moved  {m['from']} → {m['to']}")
     eol = cs.get("eol_only") or []
     if eol:
-        print(f"  그중 {len(eol)}건은 **줄바꿈만** 다릅니다 — 내용은 그대로입니다"
-              f"(EOL 고정 이행). `git diff`가 빈 출력인 이유가 이것입니다.")
+        print(f"  In {len(eol)} of these files, **only the line endings** changed. The migration "
+              "standardized line endings without changing the content, so `git diff` shows no changes.")
         for r in eol:
             print(f"    ~ {r}")
     legacy = cs.get("legacy_excluded") or []
     if legacy:
-        print(f"  개정 전 승인본 — 제외 구획 항목 {len(legacy)}건이 승인본에만 "
-              f"남아 있습니다(§3 4항): {', '.join(legacy[:3])}")
-        print("  이 승인으로 새 형상의 승인본이 서고, 그 항목은 이후 변경집합에 "
-              "들지 않습니다.")
+        print("  Approved snapshot from before the revision — entries from excluded regions remain only in "
+              f"this snapshot ({len(legacy)} total, §3(4)): {', '.join(legacy[:3])}")
+        print("  Approving this changeset creates an approved snapshot with the new layout. Future "
+              "changesets will omit those entries.")
     # 파생 표시(`legacy_excluded`·`eol_only`)는 "차이 없음" 판정에 세지 않는다 —
     # 앞의 것은 승인본 쪽 사정이고, 뒤의 것은 `modified`의 부분집합이다.
     if not any(v for k, v in cs.items()
                if k not in ("legacy_excluded", "eol_only")):
-        print("  (파일 단위 차이 없음)")
+        print("  (no file-level differences)")
 
 
 def _emit(obj) -> None:
@@ -88,15 +88,15 @@ def _raw_stdin():
     인코딩을 타면 기록이 그 기기의 코드페이지에 인질이 되는데, 인용 기록은
     append-only라 나중에 고칠 수도 없다."""
     if sys.stdin.isatty():
-        sys.exit('stdin으로 JSON 봉투를 넘겨라 (훅·파이프). 형식: '
-                 '{"rounds": [{"user": "…", "agent": "…"}, …]}')
+        sys.exit("Pass a JSON envelope to stdin through a hook or pipe. Format: {\"rounds\": [{\"user\": "
+                 "\"…\", \"agent\": \"…\"}, …]}")
     data = sys.stdin.buffer.read()
     if not data.strip():
-        sys.exit("빈 stdin — 이을 라운드가 없다")
+        sys.exit("Empty stdin — no rounds to append")
     try:
         return json.loads(data.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as e:
-        sys.exit(f"stdin 판독 실패 — {type(e).__name__}: {e}")
+        sys.exit(f"Failed to read from stdin — {type(e).__name__}: {e}")
 
 
 def _rename_cmd(vault: Vault, a) -> None:
@@ -359,7 +359,7 @@ def _routing_cmd(vault: Vault, a) -> None:
         if a.routing_cmd == "primary":
             # 사용자 전속 — 대화형 단말의 확인을 거친다(헌법 10조 1~2항). 검토의 결정 묶음은 이 길이
             # 아니라 `integration review`·`organization review`의 실행기가 적용한다.
-            _confirm(f"`{a.project}`의 주된 scope를 `{a.scope}`로 지정합니까? [y/N] ")
+            _confirm(f"Set `{a.scope}` as the primary scope for `{a.project}`? [y/N] ")
         if a.routing_cmd == "keep":
             # 조직 검토 작업이 없는 프로젝트의 유지 판정이 닿는 길이다. 조직 검토가 신호가 있는 scope만
             # 고르므로, 결속만 검토할 프로젝트에는 판정을 실을 작업이 없다.
@@ -372,19 +372,20 @@ def _routing_cmd(vault: Vault, a) -> None:
             current = write.bindings(vault, a.project)
             if a.routing_cmd == "bind":
                 if a.scope in current["scopes"]:
-                    _emit({"ok": True, "project": a.project, **current, "note": "이미 결속에 있다"})
+                    _emit({"ok": True, "project": a.project, **current, "note": "Already bound"})
                     return
                 if a.scope not in placement.scope_names(vault):
-                    raise write.WriteError("없는 scope — 결속하지 않았다",
-                                           [f"`{a.scope}`는 scope가 아니다. 가능한 space: {placement.space_list(vault)}"])
-                row = write.bind_session(vault, a.project, a.scope, a.reason or "CLI 결속 추가", primary=False)
+                    raise write.WriteError("No such scope — binding unchanged",
+                                           [f"`{a.scope}` is not a scope. Valid values for space: "
+                                            f"{placement.space_list(vault)}"])
+                row = write.bind_session(vault, a.project, a.scope, a.reason or "Binding added via CLI", primary=False)
             elif a.routing_cmd == "unbind":
                 if a.scope not in current["scopes"]:
-                    raise write.WriteError("결속에 없는 scope — 해제하지 않았다",
-                                           [f"`{a.project}`의 결속: {current['scopes']}"])
-                row = write.unbind_session(vault, a.project, a.scope, a.reason or "CLI 결속 해제")
+                    raise write.WriteError("This scope is not in the binding — nothing removed",
+                                           [f"Binding for `{a.project}`: {current['scopes']}"])
+                row = write.unbind_session(vault, a.project, a.scope, a.reason or "Binding removed via CLI")
             else:
-                row = write.set_primary(vault, a.project, a.scope, a.reason or "사용자 지정")
+                row = write.set_primary(vault, a.project, a.scope, a.reason or "Set by the user")
         _emit({"ok": True, "rid": row.get("rid"), "project": a.project, **write.bindings(vault, a.project)})
     except (write.WriteError, StaleEngineError, ValueError, OSError) as e:
         _refuse(getattr(e, "violations", [str(e)]))
@@ -400,16 +401,16 @@ def _roots_cmd(vault: Vault, a) -> None:
             _emit(roots.show(vault))
             return
         if a.roots_cmd == "declare":
-            _confirm(f"외부 루트 `{a.alias}`를 선언합니까? 선언은 모든 기기로 갑니다 [y/N] ")
+            _confirm(f"Declare external root `{a.alias}`? Declaration goes to all devices [y/N] ")
             out = {"rid": roots.declare(vault, a.alias, a.note, a.origin)["rid"]}
         elif a.roots_cmd == "retire":
-            _confirm(f"외부 루트 `{a.alias}`를 해제합니까? 그 루트를 향한 근거 줄은 끊김이 됩니다 [y/N] ")
+            _confirm(f"Retire external root `{a.alias}`? Evidence lines pointing to that root will be broken [y/N] ")
             out = {"rid": roots.retire(vault, a.alias, a.note)["rid"]}
         elif a.roots_cmd == "mount":
-            _confirm(f"이 기기에서 `{a.alias}`의 위치를 {a.path}로 둡니까? [y/N] ")
+            _confirm(f"Set this device's path for `{a.alias}` to {a.path}? [y/N] ")
             out = {"location": roots.mount(vault, a.alias, a.path)}
         else:
-            _confirm(f"이 기기에서 `{a.alias}`의 위치를 지웁니까? [y/N] ")
+            _confirm(f"Remove this device's path for `{a.alias}`? [y/N] ")
             roots.unmount(vault, a.alias)
             out = {}
         _emit({"ok": True, **out, **roots.show(vault)})
@@ -447,18 +448,18 @@ def _tidy_cmd(vault: Vault, a) -> None:
                 out["records"] = [{"rid": r["rid"], "target": r.get("target")} for r in recs]
             _emit(out)
     except ValueError as e:
-        sys.exit(f"[중단] {e}")
+        sys.exit(f"[Aborted] {e}")
 
 
 def _stdin_text() -> str:
     """본문은 **바이트로 읽어 UTF-8로 푼다** — 콘솔 인코딩을 타면 그 기기에서
     쓴 작업 기억만 다른 바이트가 되고, 상한도 해시도 어긋난다."""
     if sys.stdin.isatty():
-        sys.exit("본문을 stdin으로 넘겨라 (훅·파이프).")
+        sys.exit("Pass the body to stdin through a hook or pipe.")
     try:
         return sys.stdin.buffer.read().decode("utf-8")
     except UnicodeDecodeError as e:
-        sys.exit(f"stdin 판독 실패 — {e}")
+        sys.exit(f"Failed to read from stdin — {e}")
 
 
 def published_tools() -> list[dict]:
@@ -487,26 +488,26 @@ def _validators_cmd(vault: Vault, a) -> None:
     rule = a.activate or a.deactivate
     if rule:
         if a.activate and a.deactivate:
-            sys.exit("중단 — --activate와 --deactivate는 함께 줄 수 없다")
+            sys.exit("Aborted — --activate and --deactivate cannot be used together")
         if rule not in known:
-            sys.exit(f"모르는 규칙: {rule} — 가능한 규칙: {', '.join(known)}")
+            sys.exit(f"Unknown rule: {rule} — available rules: {', '.join(known)}")
         kind = "activate" if a.activate else "deactivate"
-        cur = "활성" if validate.validator_active(vault, rule) else "비활성"
-        print(f"규칙 {rule}: 현재 {cur}")
+        cur = "Active" if validate.validator_active(vault, rule) else "Inactive"
+        print(f"Rule {rule}: currently {cur}")
         if kind == "activate":
-            _confirm(f"{rule}을(를) 활성화하면 위반이 검증기 verdict에 "
-                     f"산입됩니다(시행령 §11 2항). 활성화합니까? [y/N] ")
+            _confirm(f"Activating {rule} includes violations in the validator verdict (Bylaws §11(2)). "
+                     "Activate? [y/N] ")
         else:
-            _confirm(f"{rule}을(를) 해제하면 같은 검사가 보고 전용으로 돌아가고, "
-                     f"다시 켤 때까지 자동으로 켜지지 않습니다. 해제합니까? [y/N] ")
+            _confirm(f"Deactivating {rule} returns the same check to report-only mode, and it will not "
+                     "reactivate automatically until you turn it back on. Deactivate this rule? [y/N] ")
         from .core import ledger_append
         rec = ledger_append(vault.validators, {
             "kind": kind, "rule": rule, "reason": a.reason})
-        print("기록 등재:", rec["rid"])
+        print("Entry recorded:", rec["rid"])
     else:
         for r in known:
             print(f"{r}: "
-                  f"{'활성' if validate.validator_active(vault, r) else '비활성'}")
+                  f"{'Active' if validate.validator_active(vault, r) else 'Inactive'}")
 
 
 def _status_cmd(vault: Vault, a) -> None:
@@ -588,16 +589,16 @@ def _case_cmd(vault: Vault, a) -> None:
 
 def _protect_cmd(vault: Vault, a) -> None:
     st = approvals.state(vault, a.region)
-    print(f"보호영역 지정: {a.region}\n현재 상태: {st}")
-    _confirm("지정 시점의 작업본이 초기 승인본이 됩니다. 지정합니까? [y/N] ")
+    print(f"Protect region: {a.region}\nCurrent status: {st}")
+    _confirm("The working copy at this point will become the initial approved snapshot. Protect this region? [y/N] ")
     rec = approval_acts.protect(vault, a.region, a.reason)
-    print("지정 등재:", rec["rid"], "| 승인본:", rec["accepted"])
+    print("Protection recorded:", rec["rid"], "| Approved snapshot:", rec["accepted"])
 
 
 def _unprotect_cmd(vault: Vault, a) -> None:
-    _confirm(f"{a.region} 보호를 해제합니까? (clean 상태에서만) [y/N] ")
+    _confirm(f"Unprotect {a.region}? (Only in clean state) [y/N] ")
     rec = approval_acts.unprotect(vault, a.region, a.reason)
-    print("해제 등재:", rec["rid"])
+    print("Removal of protection recorded:", rec["rid"])
 
 
 def _approve_cmd(vault: Vault, a) -> None:
@@ -608,35 +609,37 @@ def _approve_cmd(vault: Vault, a) -> None:
         forks = approvals.divergence(vault, a.region)
         work = region_tree.working_tree_hash(vault, a.region)
         if not forks or work is None:
-            raise ValueError("갈래 또는 작업본을 판정할 수 없다 — 봉합하지 않았다")
-        print(f"영역이 stale입니다 — 승인 기록이 {len(forks)}갈래로 갈렸습니다.")
+            raise ValueError("Cannot identify the approval branches or determine the state of the working "
+                             "copy — no branches joined")
+        print(f"The region is stale — its approval history has split into {len(forks)} branches.")
         for f in forks:
-            print(f"  갈래 {f.get('rid')} {f.get('kind')} "
-                  f"base={f.get('base')} accepted={f.get('accepted')} at={f.get('at')}")
+            print(f"  Approval branch {f.get('rid')} {f.get('kind')} base={f.get('base')} accepted="
+                  f"{f.get('accepted')} at={f.get('at')}")
             if f.get("kind") == "unprotect":
-                print("  보호 해제 갈래 — 해제 직전 승인본과 현재 작업본의 차이:")
+                print("  Branch where protection was removed — diff between the last approved snapshot "
+                      "before removal and the current working copy:")
             _print_changeset(vault, a.region, record=f, expect_work=work)
-        print(f"현재 작업본: {work}")
-        _confirm("이 작업본을 새 승인본으로 삼아 갈래를 봉합합니까? [y/N] ")
+        print(f"Current working copy: {work}")
+        _confirm("Accept this working copy as the new approved snapshot and join the approval branches? [y/N] ")
         # 검토한 갈래 집합을 프롬프트 **전에** 고정해 넘긴다 — 프롬프트
         # 사이 동기화로 새 갈래가 오면 봉합이 거부된다(본 적 없는 갈래를
         # 함께 봉합하지 않는다).
         rec = approval_acts.approve(vault, a.region, None, expect_work=work,
-                                reason=a.reason or "분기 봉합",
+                                reason=a.reason or "Join approval branches",
                                 seal_heads=[f["rid"] for f in forks])
-        print("봉합 승인 등재:", rec["rid"], "| 새 승인본:", rec["accepted"])
+        print("Approval recorded for joining the branches:", rec["rid"], "| New approved snapshot:", rec["accepted"])
         return
     if st != "pending":
-        sys.exit(f"승인할 변경집합이 없다 — 상태: {st}")
+        sys.exit(f"No changeset to approve — status: {st}")
     # 양측 CAS의 두 예상값을 확인 프롬프트 **전에** 고정한다 — 프롬프트
     # 사이에 작업본이 바뀌면 approve가 거부한다(검토한 것만 승인).
     base = approvals.approved_hash(vault, a.region)
     work = region_tree.working_tree_hash(vault, a.region)
-    print(f"승인 대상: {a.region}\n승인본→작업본: {base} → {work}")
+    print(f"Approval target: {a.region}\nApproved snapshot → working copy: {base} → {work}")
     _print_changeset(vault, a.region, expect_work=work)
-    _confirm("검토한 이 변경집합을 승인본으로 받아들입니까? [y/N] ")
+    _confirm("Accept this changeset as the approved snapshot? [y/N] ")
     rec = approval_acts.approve(vault, a.region, base, expect_work=work, reason=a.reason)
-    print("승인 등재:", rec["rid"], "| 새 승인본:", rec["accepted"])
+    print("Approval recorded:", rec["rid"], "| New approved snapshot:", rec["accepted"])
 
 
 def _recover_revert_cmd(vault: Vault, region: str) -> None:
@@ -648,7 +651,7 @@ def _recover_revert_cmd(vault: Vault, region: str) -> None:
         print(f"승인 기록 {branch['rid']} {branch['kind']} {branch.get('accepted') or branch.get('base')}")
         _print_changeset(vault, region, record=branch, expect_work=review["work"])
     for eid, nid in plan["targets"].items():
-        print(f"  {'취소' if eid in review['targets'] else '변경 없음'}  {eid}  노드 {nid}")
+        print(f"  {'취소' if eid in review['targets'] else 'No changes'}  {eid}  노드 {nid}")
         for source in review["events"].get(eid, {}).get("sources", []):
             print(f"    {source['ref']!r}  {source['hash']!r}")
     _confirm("파일과 승인 기록은 그대로 두고 위 출처 처리를 확정해 반려 복구를 끝냅니까? [y/N] ")
@@ -661,18 +664,18 @@ def _revert_cmd(vault: Vault, a) -> None:
         return _recover_revert_cmd(vault, a.region)
     st = approvals.state(vault, a.region)
     if st != "pending":
-        sys.exit(f"반려할 변경집합이 없다 — 상태: {st}")
+        sys.exit(f"No changeset to revert — status: {st}")
     # 반려도 파괴적이므로 승인과 **같은 결속**을 쓴다 — 버릴 변경집합
     # (승인본→작업본)을 프롬프트 **전에** 고정한다. 프롬프트 사이에
     # 에이전트가 더 쓴 변경이 '사용자가 승인한 반려'에 묶여 사라지지 않게.
     base = approvals.approved_hash(vault, a.region)
     work = region_tree.working_tree_hash(vault, a.region)
-    print(f"반려 대상: {a.region} — 작업본을 승인본으로 원상 복원합니다")
-    print(f"버릴 변경집합(작업본→승인본): {work} → {base}")
+    print(f"Revert target: {a.region} — the working copy will be restored to the approved snapshot")
+    print(f"Changeset to discard (working copy → approved snapshot): {work} → {base}")
     _print_changeset(vault, a.region, expect_work=work)
-    _confirm("에이전트의 변경을 버리고 승인본으로 되돌립니까? [y/N] ")
+    _confirm("Discard the agent's changes and revert to the approved snapshot? [y/N] ")
     rec = approval_acts.revert(vault, a.region, base, expect_work=work, reason=a.reason)
-    print("반려 등재:", rec["rid"], "| 복원 승인본:", rec["base"])
+    print("Revert recorded:", rec["rid"], "| Reverted to approved snapshot:", rec["base"])
 
 
 def _store_reconcile_cmd(vault: Vault, a) -> None:
@@ -696,19 +699,18 @@ def _store_reconcile_cmd(vault: Vault, a) -> None:
 
     res = region_tree.reconcile_store(vault,
         _index_bytes, _apply if a.apply else None)
-    print(f"객체 {res['checked']}건 판독 — 색인을 고칠 것 {len(res['stage'])}, "
-          f"작업 트리를 고칠 것 {len(res['restore'])}, "
-          f"판정 불능 {len(res['broken'])}")
+    print(f"Objects checked: {res['checked']} — index repairs: {len(res['stage'])}, working tree repairs: "
+          f"{len(res['restore'])}, undetermined: {len(res['broken'])}")
     for rel in res["broken"][:20]:
-        print("  판정 불능(양쪽 다 이름과 다름):", rel)
+        print("  Undetermined (neither copy matches the digest in the filename):", rel)
     if not res["ok"]:
-        sys.exit("중단 — 어느 쪽도 이름의 digest와 맞지 않는 객체가 있다. "
-                 "추측으로 고르지 않았고 아무것도 바꾸지 않았다. 그 객체를 "
-                 "참조하는 승인본은 해제 후 재지정이 회복 경로다.")
+        sys.exit("Aborted — for at least one object, neither copy matches the digest in the filename. There "
+                 "was no reliable way to choose a copy, so nothing was changed. To recover an approved "
+                 "snapshot that references such an object, unprotect the region and then protect it again.")
     if not a.apply:
-        print("판독만 했다 — 이행하려면 --apply")
+        print("Inspection only — rerun with --apply to make changes")
     elif res["stage"] or res["restore"]:
-        print("이행했다. 색인 변경은 이어지는 commit에 담긴다.")
+        print("Migration complete. The next commit will include the index changes.")
 
 
 # 명령마다 하는 일. `update`·`release`는 여기 없다 — 파서 앞에서 위임된다(`cli_parser.DELEGATED`).

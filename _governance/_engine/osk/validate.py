@@ -27,7 +27,7 @@ from .vault import Vault
 CASE_HEADER = ("case_no", "status", "parties", "docketed_at",
                "verdict", "verdict_at", "applied", "schema_version")
 CASE_STATUS = ("docketed", "adjudicated")
-CASE_VERDICT = ("기각", "수정", "존치")
+CASE_VERDICT = tuple(case_state.VERDICT_ALIASES.values())
 
 
 class _Suite:
@@ -62,7 +62,7 @@ class _Suite:
         """언제나 검사해 보고하고, verdict 산입은 활성화 뒤에만 한다(시행령 §11 2항·3항) — 활성화 순간
         무엇이 FAIL이 될지 사용자가 미리 본다."""
         if errs and not active:
-            self.skip(name, f"비활성 — 보고만 (위반 {len(errs)}건)")
+            self.skip(name, f"Inactive — report-only (violations: {len(errs)})")
         else:
             self.ok(name, errs)
 
@@ -74,23 +74,23 @@ def _nodes(s: _Suite) -> None:
     """1. 노드 계약 (시행령 §1 · Mechanism §2) — 색인이 못 읽은 파일도 오류다."""
     idx = s.idx
     broken = getattr(idx, "broken", None) or {}
-    errs = [f"{stem}: 파싱 실패 {why}" for stem, why in sorted(broken.items())]
+    errs = [f"{stem}: parse failed — {why}" for stem, why in sorted(broken.items())]
     ids = {}
     for stem, (p, kind) in idx.nodes.items():
         try:
             n = idx.node(p)
         except (OSError, ValueError) as e:
-            errs.append(f"{stem}: 파싱 실패 {e}")
+            errs.append(f"{stem}: parse failed — {e}")
             continue
         for e in contract.validate(n):
             errs.append(f"{stem}: {e}")
         if n.id in ids:
             other, q = ids[n.id]
-            link = (" — 같은 파일로 가는 링크다: 링크를 지워 한 자리만 남긴다"
+            link = (" — both paths point to the same file. Remove the link so only one path remains"
                     if graph.same_file(p, q) else "")
-            errs.append(f"id 중복 {n.id}: {stem} & {other}{link}")
+            errs.append(f"Duplicate ID {n.id}: {stem} & {other}{link}")
         ids[n.id] = (stem, p)
-    s.ok(f"노드 계약 ({len(idx.nodes) + len(broken)}개)", errs)
+    s.ok(f"Node contract ({len(idx.nodes) + len(broken)} checked)", errs)
 
 
 def _reference_warnings(s: _Suite) -> None:
@@ -100,7 +100,7 @@ def _reference_warnings(s: _Suite) -> None:
         s.rep["warnings"] = topology.reference_report(s.vault, s.idx, s.records)
     except Exception as e:      # 격리: 경고의 산출이 깨져도 검증은 잇는다 — 실패가 아니라 보류로 적는다
         s.rep["warnings"] = {"dangling_refs": [], "duplicate_edges": []}
-        s.skip("미해석 참조 경고", f"산출 실패: {e}")
+        s.skip("Unresolved reference warnings", f"Failed to generate the report: {e}")
 
 
 def _rechecks(s: _Suite) -> None:
@@ -111,7 +111,7 @@ def _rechecks(s: _Suite) -> None:
         if rc:
             s.rep["warnings"]["rechecks"] = rc
     except Exception as e:      # 격리: 표시의 산출이 깨져도 검증은 잇는다 — 실패가 아니라 보류로 적는다
-        s.skip("근거 재검토 후보", f"산출 실패: {e}")
+        s.skip("Evidence recheck candidates", f"Failed to generate the report: {e}")
 
 
 def _approvals(s: _Suite) -> None:
@@ -132,7 +132,7 @@ def _approvals(s: _Suite) -> None:
                 s.rep["warnings"]["governance_unprotected"] = gw
         except Exception as e:      # 격리: 현황의 판정이 무엇으로 깨지든 이 기록부의 오류로 적는다
             errs.append(str(e))
-    s.ok(f"승인 기록부 ({len(s.arecs)}행)", errs)
+    s.ok(f"Approval ledger (rows: {len(s.arecs)})", errs)
 
 
 def _ledgers(s: _Suite) -> list[str]:
@@ -157,9 +157,9 @@ def _ledger_structure(s: _Suite) -> None:
     dmg = []
     for p, rs in s.ledgers:
         dmg += ledger_damage(rs, p.name)
-    s.ok(f"대장 rid 유일·형식 ({len(s.ledgers)}개 대장)", dmg)
+    s.ok(f"Ledger rid uniqueness and format (ledgers: {len(s.ledgers)})", dmg)
     if not s.appr_ok:
-        s.skip("승인 대장 rid 유일·형식", "승인 대장 판독 실패 — 검사 불성립")
+        s.skip("rid uniqueness and format in the approval ledger", "Could not read the approval ledger — check skipped")
 
 
 def _delegations(s: _Suite) -> list[str]:
@@ -169,10 +169,11 @@ def _delegations(s: _Suite) -> list[str]:
         dels = authority.enumerate_delegations(s.vault)
         for d in dels:
             if not d["effective"]:
-                errs.append(f"{d['title']}: 절={d['valid_clause']} 승인본={d['approved']}")
+                errs.append(f"{d['title']}: valid delegation clause={d['valid_clause']}, matches approved "
+                            f"snapshot={d['approved']}")
         s.rep["delegations"] = len(dels)
     except Exception as e:      # 격리: 위임의 열거가 무엇으로 깨지든 이 검사의 오류로 적는다
-        errs.append(f"위임 검사 실패: {e}")
+        errs.append(f"Delegation check failed: {e}")
     return errs
 
 
@@ -180,14 +181,14 @@ def _secret_patterns(s: _Suite) -> list[str] | None:
     """8b. 구현이 §9 1항의 표를 그대로 담는가 (§9 2항). 표를 못 읽으면 검사가 성립하지 않으므로
     생략한다 — 표면 계약(§6-2)과 같은 규율이다."""
     if declared_secret_patterns(s.vault) is None:
-        return s.skip("비밀값 패턴 동치", "Mechanism §9 1항 패턴 표 부재 — 검사 불성립")
+        return s.skip("Secret pattern equivalence", "Pattern table missing from Mechanism §9(1) — check skipped")
     return secret_pattern_drift(s.vault)
 
 
 def _approval_integrity(s: _Suite) -> list[str] | None:
     """10. 승인 기록부 정합성 (인과 극대 유일·승인본 해석 — 시행령 §6 7항)."""
     if not s.appr_ok:
-        return s.skip("승인 기록부 정합", "승인 대장 판독 실패 — 판정 보류")
+        return s.skip("Approval ledger integrity", "Could not read the approval ledger — verdict deferred")
     return approvals.integrity(s.vault)
 
 
@@ -195,10 +196,10 @@ def _row_errors(r: dict) -> list[str]:
     """승인 기록부 한 행의 기록 동일성·필수 필드 — 전 구간에 건다."""
     errs = []
     if not re.match(RID_RE, str(r.get("rid"))):
-        errs.append(f"rid 형식 위반 {r.get('rid')}")
-    errs += [f"필수 필드 누락 {k}" for k in ("kind", "region", "at") if k not in r]
+        errs.append(f"Invalid rid format: {r.get('rid')}")
+    errs += [f"Missing required field: {k}" for k in ("kind", "region", "at") if k not in r]
     if r.get("kind") not in approvals.KINDS:
-        errs.append(f"미정의 kind {r.get('kind')}")
+        errs.append(f"Unknown kind: {r.get('kind')}")
     return errs
 
 
@@ -206,13 +207,13 @@ def _parent_errors(r: dict, first: bool, known: set) -> list[str]:
     """승인 기록부 한 행의 parents 계약 — 앵커 이후에만 건다. 빈 parents는 파일 첫 기록만 허용한다."""
     parents = r.get("parents")
     if not isinstance(parents, list) or (not parents and not first):
-        return ["parents 부재"]
+        return ["parents must be a list and may be empty only on the first row"]
     errs = []
     for pp in parents:
         if not isinstance(pp, str):
-            errs.append(f"parents 원소가 문자열이 아님 {pp!r}")
+            errs.append(f"Each item in parents must be a string: {pp!r}")
         elif pp not in known:
-            errs.append(f"미지의 parent {pp}")
+            errs.append(f"Unknown parent: {pp}")
     return errs
 
 
@@ -220,18 +221,19 @@ def _approval_schema(s: _Suite) -> None:
     """11. 대장 스키마 — 기록 동일성·필수 필드는 **전 구간**, parents 계약만 앵커(첫 parents 기록) 이후.
     유산 구간을 무검증으로 두면 앵커 위에 끼운 위조 행이 검증을 통째로 우회한다. 대상은 승인 기록부다."""
     if not s.appr_ok:
-        return s.skip("승인 대장 스키마", "승인 대장 판독 실패 — 검사 불성립")
+        return s.skip("Approval ledger schema", "Could not read the approval ledger — check skipped")
     arecs, errs, known = s.arecs, [], set()
     anchor = ledger_anchor_index(arecs)
     for i, r in enumerate(arecs):
         found = _row_errors(r)
         if anchor is not None and i >= anchor:
             found += _parent_errors(r, i == 0, known)
-        errs += [f"행{i+1}: {e}" for e in found]
+        errs += [f"Row {i+1}: {e}" for e in found]
         if isinstance(r.get("rid"), str):
             known.add(r["rid"])
     after = 0 if anchor is None else len(arecs) - anchor
-    s.ok(f"승인 대장 스키마(전 {len(arecs)}행 · parents는 앵커 이후 {after}행)", errs)
+    s.ok(f"Approval ledger schema (total rows: {len(arecs)} · rows checked for parents starting at the "
+         f"anchor: {after})", errs)
 
 
 def _eviction_schema(s: _Suite) -> None:
@@ -239,8 +241,8 @@ def _eviction_schema(s: _Suite) -> None:
     참조를 더한다. 판독 실패는 5번이 이미 보고했다."""
     erecs = next((rs for p, rs in s.ledgers if p == s.vault.evictions), None)
     if erecs is None:
-        return s.skip("퇴출 기록부 스키마", "퇴출 기록부 판독 실패 — 검사 불성립")
-    s.ok(f"퇴출 기록부 스키마({len(erecs)}행)", evictions.schema_errors(erecs))
+        return s.skip("Eviction ledger schema", "Could not read the eviction ledger — check skipped")
+    s.ok(f"Eviction ledger schema (rows: {len(erecs)})", evictions.schema_errors(erecs))
 
 
 def _provenance_schema(s: _Suite) -> None:
@@ -259,24 +261,24 @@ def _case_headers(s: _Suite) -> None:
     cases = sorted(cdir.glob("CASE-*.md")) if cdir.is_dir() else []
     for f in cases:
         if not re.match(CASE_RE, f.stem):
-            errs.append(f"{f.name}: 사건 번호 형식 위반")
+            errs.append(f"{f.name}: Invalid case number format")
         c = signatures.parse_case(f)
         if c is None:
-            errs.append(f"{f.name}: 헤더 파싱 실패")
+            errs.append(f"{f.name}: Failed to parse header")
             continue
         for k in CASE_HEADER:
             if k not in c:
-                errs.append(f"{f.name}: 필수 필드 누락 {k}")
+                errs.append(f"{f.name}: Missing required field: {k}")
         if str(c.get("case_no")) != f.stem:
-            errs.append(f"{f.name}: case_no≠파일명 ({c.get('case_no')})")
+            errs.append(f"{f.name}: case_no does not match the filename ({c.get('case_no')})")
         if str(c.get("status")) not in CASE_STATUS:
-            errs.append(f"{f.name}: 미정의 status {c.get('status')}")
+            errs.append(f"{f.name}: Unknown status: {c.get('status')}")
         v = c.get("verdict")
         if v is not None and v != "" and str(v) not in CASE_VERDICT:
-            errs.append(f"{f.name}: 미정의 verdict {v}")
+            errs.append(f"{f.name}: Unknown verdict: {v}")
         if "parties" in c and not isinstance(c["parties"], list):
-            errs.append(f"{f.name}: parties가 목록이 아님")
-    s.ok(f"사건 파일 헤더 ({len(cases)}건)", errs)
+            errs.append(f"{f.name}: parties is not a list")
+    s.ok(f"Case file headers ({len(cases)})", errs)
 
 
 def _case_dispositions(s: _Suite) -> None:
@@ -315,7 +317,7 @@ def _recorded_secrets(s: _Suite) -> list[str]:
                 try:
                     text = p.read_text(encoding="utf-8", errors="ignore")
                 except OSError as e:
-                    errs.append(f"{p.relative_to(vault.root)}: 판독 실패 {e}")
+                    errs.append(f"{p.relative_to(vault.root)}: Failed to read file — {e}")
                     continue
                 _, hits = secrets.filter_text(text)
                 if hits:
@@ -329,7 +331,7 @@ def _surface_contract(s: _Suite) -> list[str] | None:
     """15. 외부 표면 (Mechanism §6-2). 규범이 선언한 도구 목록이 정본이고, 구현이 그와 동치인지 +
     권위 대장에 손대지 않는지를 대조한다."""
     if declared_tools(s.vault) is None:
-        return s.skip("외부 표면 계약", "Mechanism §6-2 도구 목록 부재 — 검사 불성립")
+        return s.skip("External interface contract", "Tool list missing from Mechanism §6-2 — check skipped")
     return surface_violations(s.vault)
 
 
@@ -349,7 +351,7 @@ def _cluster_overview(s: _Suite) -> None:
     s.rep["cluster_overview"] = co
     active = validator_active(s.vault, "cluster-overview")
     s.rep["cluster_overview_active"] = active
-    s.gated("군집 허브 노드", _cluster_overview_errors(co), active)
+    s.gated("Cluster hub nodes", _cluster_overview_errors(co), active)
 
 
 def _old_formats(s: _Suite) -> list[str]:
@@ -372,7 +374,7 @@ def _evidence_section(s: _Suite) -> None:
     s.rep["evidence_section_held"] = external.held
     active = validator_active(s.vault, "evidence-section")
     s.rep["evidence_section_active"] = active
-    s.gated("근거 절", [f"{n}: {e}" for n, es in sorted(ev.items()) for e in es], active)
+    s.gated("Evidence section", [f"{n}: {e}" for n, es in sorted(ev.items()) for e in es], active)
 
 
 LEGACY_3COL_CHECK = evidence.LEGACY_3COL_CHECK
@@ -412,38 +414,38 @@ def _legacy_3col(s: _Suite) -> None:
 # 검사의 등록부 — `(이름, 검사)`. 이름은 검사가 위반 목록을 돌려줄 때의 보고 이름이고, 검사가 예외를 올렸을 때
 # 그 실패를 적는 이름이다. 검사를 더하는 일은 여기에 한 줄을 더하는 일이다.
 CHECKS = (
-    ("노드 계약", _nodes),
-    ("공간 배치·`_` 규칙", lambda s: placement.layout_violations(s.vault)),              # 2. 배치 (Mechanism §1)
-    ("raw 저장 경계", lambda s: raw.storage_violations(s.vault)),
+    ("Node contract", _nodes),
+    ("Space layout and `_` rule", lambda s: placement.layout_violations(s.vault)),              # 2. 배치 (Mechanism §1)
+    ("raw storage boundary", lambda s: raw.storage_violations(s.vault)),
     ("옛 형식", _old_formats),
-    ("참조 위상", lambda s: topology.topology_check(s.vault, s.idx)),                    # 3. 헌법 8조 3항
-    ("동명 노드 중복", lambda s: [f"{stem}: {v}" for stem, v in s.idx.dup_stems.items()]),
-    ("미해석 참조 경고", _reference_warnings),
-    ("근거 재검토 후보", _rechecks),
-    ("승인 기록부", _approvals),
-    ("대장 JSON 무결", _ledgers),
-    ("대장 rid 유일·형식", _ledger_structure),
-    ("위임 3요건", _delegations),
-    ("비밀값 필터 양성/음성", lambda s: secrets.self_test()),                            # 8. Mechanism §9 2항
-    ("비밀값 패턴이 규범과 동치", _secret_patterns),
-    ("승인 기록부 정합(stale·승인본 해석)", _approval_integrity),
-    ("승인 대장 스키마", _approval_schema),
-    ("퇴출 기록부 스키마", _eviction_schema),
+    ("Reference topology", lambda s: topology.topology_check(s.vault, s.idx)),                    # 3. 헌법 8조 3항
+    ("Duplicate node names", lambda s: [f"{stem}: {v}" for stem, v in s.idx.dup_stems.items()]),
+    ("Unresolved reference warnings", _reference_warnings),
+    ("Evidence recheck candidates", _rechecks),
+    ("Approval ledger", _approvals),
+    ("Ledger JSON integrity", _ledgers),
+    ("Ledger rid uniqueness and format", _ledger_structure),
+    ("Three delegation requirements", _delegations),
+    ("Positive and negative tests for the secret filter", lambda s: secrets.self_test()),                            # 8. Mechanism §9 2항
+    ("Secret patterns match the specification", _secret_patterns),
+    ("Approval ledger integrity (stale regions and approved snapshot resolution)", _approval_integrity),
+    ("Approval ledger schema", _approval_schema),
+    ("Eviction ledger schema", _eviction_schema),
     ("출처 원장 스키마", _provenance_schema),
-    ("사건 파일 헤더", _case_headers),
+    ("Case file headers", _case_headers),
     ("사건 처분", _case_dispositions),
-    ("인용 기록·_scope_memory 비밀값 미기록", _recorded_secrets),
+    ("No secrets recorded in citation records or _scope_memory", _recorded_secrets),
     # 14. 정합성 검사 — 충돌 후보 (헌법 12조 1·2항). 기계 판정이 가능한 유형만 검출해 **보고**한다.
     #     상정·각하는 검증기의 일이 아니므로 대장에 자동으로 기록하지 않는다(헌법 12조 3항 · 시행령 §11 3항).
-    ("정합성 검사(충돌 후보 없음)", lambda s: conflict_candidates(s.idx)),
-    ("외부 표면 계약(도구 목록·권위 비노출)", _surface_contract),
-    ("표면 린트(스키마 건전·가르침)", _surface_lint),
+    ("Consistency check (no conflict candidates)", lambda s: conflict_candidates(s.idx)),
+    ("External interface contract (tool list and prohibition on exposing authority operations)", _surface_contract),
+    ("Interface lint (schema validity and usage guidance)", _surface_lint),
     # 15b. 운용 안내문(docs/SETUP.md) ↔ 규범·파서. 문서 표류는 조용하다 — 검증기가 문서를 보지 않으면
     #      감사로만 드러나고, 그 사이 새 세션이 안내문을 먼저 읽고 시작한다(감사 2026-09-02: 도구 수·이름·
     #      CLI 표). 인스턴스에 `docs/`가 없으면 빈 목록이라 자연히 통과한다.
-    ("운용 안내문 대조(도구 목록·CLI 표)", lambda s: setup_doc_drift(s.vault)),
-    ("군집 허브 노드", _cluster_overview),
-    ("근거 절", _evidence_section),
+    ("Setup guide cross-check (tool list and CLI table)", lambda s: setup_doc_drift(s.vault)),
+    ("Cluster hub nodes", _cluster_overview),
+    ("Evidence section", _evidence_section),
     (LEGACY_3COL_CHECK, _legacy_3col),
 )
 
@@ -462,7 +464,7 @@ def run(vault: Vault, read_tools, full: bool = False) -> dict:
             if errs is not None:
                 s.ok(name, errs)
         except Exception as e:
-            s.ok(name, [f"검사 자체 실패: {e}"])
+            s.ok(name, [f"Check execution failed: {e}"])
     s.rep["verdict"] = "PASS" if not s.rep["fail"] else "FAIL"
     return s.rep
 
@@ -538,7 +540,7 @@ COVER = {
         "date": Cover("fix", "`osk doctor --migrate`"),
     },
 }
-AUTO_REASON = "위반 0 — 자동 활성화"
+AUTO_REASON = "0 violations — rule activated automatically"
 AUTO_EVERY = 24 * 3600      # 근거 절 검사는 노드 2천여 개에 8초 — 하루 한 번만 잰다
 
 
@@ -568,7 +570,7 @@ def auto_activate(vault: Vault, idx=None, *, now: float | None = None) -> list[s
         try:
             # 재는 사이 생긴 기록 — 사용자의 해제도 — 은 대장 잠금 안에서 보고 물러선다
             ledger_append(vault.validators, {"kind": "activate", "rule": r, "reason": AUTO_REASON},
-                          expect=lambda recs, r=r: any(x.get("rule") == r for x in recs) and "기록이 생겼다")
+                          expect=lambda recs, r=r: any(x.get("rule") == r for x in recs) and "A record was added during the check")
             on.append(r)
         except ValueError:
             pass
@@ -580,12 +582,12 @@ def _cluster_overview_errors(co: dict) -> list[str]:
     errs = []
     for c, st in sorted(co.items()):
         if not st["overview"]:
-            errs.append(f"{c}: 동명 허브 노드 없음")
+            errs.append(f"{c}: No hub node shares the cluster's name")
             continue
         if st.get("hubless"):
-            errs.append(f"{c}: 허브 없는 하위 군집 {len(st['hubless'])}개 — {', '.join(st['hubless'][:3])}")
+            errs.append(f"{c}: Subclusters without a hub ({len(st['hubless'])}) — {', '.join(st['hubless'][:3])}")
         if st["unreachable"]:
-            errs.append(f"{c}: 허브 미도달 {st['unreachable']}개")
+            errs.append(f"{c}: Nodes unreachable from the hub: {st['unreachable']}")
     return errs
 
 
@@ -746,7 +748,7 @@ def surface_lint(vault: Vault, read_tools) -> list[str]:
     try:
         tools = [SimpleNamespace(**tool) for tool in read_tools()]
     except Exception as e:      # 격리: 표면이 건넨 읽는 함수는 무엇이든 낼 수 있다 — 그 실패는 이 검사의 실패다
-        return [f"표면 판독 실패: {e}"]
+        return [f"Failed to read the published tool definitions: {e}"]
     blob = _json.dumps([{"name": t.name, "description": t.description,
                          "inputSchema": t.inputSchema} for t in tools],
                        ensure_ascii=False)
@@ -760,19 +762,18 @@ def surface_lint(vault: Vault, read_tools) -> list[str]:
         "schema": sum(len(_json.dumps(t.inputSchema, ensure_ascii=False))
                       for t in tools)}
     if len(blob) > SCHEMA_BUDGET:
-        errs.append(f"상주 스키마 예산 초과: {len(blob)}자 > {SCHEMA_BUDGET}")
+        errs.append(f"Resident schema budget exceeded: {len(blob)} characters > {SCHEMA_BUDGET}")
     for t in tools:
         s = t.inputSchema or {}
         props = s.get("properties") or {}
         req = set(s.get("required") or [])
         # ⓐ required ⊆ properties — 순진한 title 가지치기가 만든 자기모순의 고정
         if not req <= set(props):
-            errs.append(f"{t.name}: required가 properties를 벗어난다: "
-                        f"{sorted(req - set(props))}")
+            errs.append(f"{t.name}: required lists keys missing from properties: {sorted(req - set(props))}")
         # ⓑ pydantic 자동 title 주석 부재 (상주 예산의 낭비)
         for k, v in props.items():
             if isinstance(v, dict) and "title" in v:
-                errs.append(f"{t.name}.{k}: 자동 생성 title 주석 잔존")
+                errs.append(f"{t.name}.{k}: Auto-generated title annotation remains")
         # ⓒ 필수 인자는 설명이나 스키마 제약에 등장해야 한다 — 침묵 필수 금지
         for k in sorted(req):
             v = props.get(k) or {}
@@ -780,7 +781,8 @@ def surface_lint(vault: Vault, read_tools) -> list[str]:
                               ("enum", "pattern", "minimum", "maximum",
                                "minLength", "maxLength", "minItems"))
             if k not in (t.description or "") and not constrained:
-                errs.append(f"{t.name}.{k}: 필수인데 설명에도 스키마 제약에도 없다")
+                errs.append(f"{t.name}.{k}: Required argument has no schema constraints and is missing from "
+                            "the tool description")
     # ⓒ-2 **등록부 대 선언 목록** — `surface_violations`의 AST 검사는 `@mcp.tool()`
     #    데코레이터만 보므로 `mcp.add_tool(fn, name=…)`으로 등재한 도구를 놓친다
     #    (FastMCP에 실재하는 API다). 여기는 이미 **런타임 등록부**를 읽고 있으니
@@ -790,9 +792,9 @@ def surface_lint(vault: Vault, read_tools) -> list[str]:
     if declared is not None:      # 정본 부재는 `surface_violations`가 이미 보고한다
         reg_names = {t.name for t in tools}
         for extra in sorted(reg_names - set(declared)):
-            errs.append(f"선언되지 않은 도구가 등록부에 있다: {extra}")
+            errs.append(f"Undeclared tool in the registry: {extra}")
         for missing in sorted(set(declared) - reg_names):
-            errs.append(f"선언된 도구가 등록부에 없다: {missing}")
+            errs.append(f"Declared tool missing from the registry: {missing}")
     # ⓓ search 결과 필드 계약 — `updated`는 실어야 하고(시기 필터), 서명
     #    폐지로 `signed`는 표면에서 사라져야 한다(그 필드로 권한 추정 금지)
     names = {t.name for t in tools}
@@ -801,18 +803,18 @@ def surface_lint(vault: Vault, read_tools) -> list[str]:
             import osk.search as _s
             src = (Path(_s.__file__).read_text(encoding="utf-8"))
             if '"updated"' not in src:
-                errs.append('search 결과 계약 누락: "updated"')
+                errs.append("The search result contract is missing \"updated\"")
             if 'r["signed"]' in src or '"signed":' in src:
-                errs.append('search 결과에 폐지된 signed 필드 잔존')
+                errs.append("The retired signed field still appears in search results")
         except Exception as e:      # 격리: 검증기는 죽지 않는다 — 이 대조의 실패는 오류로 적는다
-            errs.append(f"search 계약 판독 실패: {e}")
+            errs.append(f"Failed to read the search result contract: {e}")
     # ⓔ 군집 거부가 유효 목록을 싣는가
     try:
         import osk.cluster_gate as _g
         if "cluster_names(vault)" not in Path(_g.__file__).read_text(encoding="utf-8"):
-            errs.append("군집 거부 문구가 유효 목록을 싣지 않는다")
+            errs.append("Cluster rejection message does not include the list of valid clusters")
     except Exception as e:      # 격리: 검증기는 죽지 않는다 — 이 대조의 실패는 오류로 적는다
-        errs.append(f"거부 문구 판독 실패: {e}")
+        errs.append(f"Failed to read the cluster rejection message: {e}")
     # ⓕ 설명에 박힌 수치는 낡는다 — working_memory 설명의 상한 수치는 계수
     #    (wm.LIMIT)와 같아야 한다. 계수를 개정하면 이 검사가 설명의 낡음을 잡는다.
     if "scope_memory" in names:
@@ -820,9 +822,10 @@ def surface_lint(vault: Vault, read_tools) -> list[str]:
             import osk.scope_memory as _sm
             wmt = next(t for t in tools if t.name == "scope_memory")
             if str(_sm.LIMIT) not in (wmt.description or ""):
-                errs.append(f"scope_memory 설명의 상한 수치가 계수({_sm.LIMIT}자)와 다르다")
+                errs.append("The limit in the scope_memory description differs from the constant ("
+                            f"{_sm.LIMIT} characters)")
         except Exception as e:      # 격리: 검증기는 죽지 않는다 — 이 대조의 실패는 오류로 적는다
-            errs.append(f"상한 수치 대조 실패: {e}")
+            errs.append(f"Failed to compare the character limits: {e}")
     return errs
 
 
@@ -894,17 +897,16 @@ def secret_pattern_drift(vault: Vault) -> list[str]:
     """구현(`secrets.PATTERNS`)과 조문(§9 1항 표)의 차이 — 빈 목록이면 동치."""
     declared = declared_secret_patterns(vault)
     if declared is None:
-        return ["Mechanism §9 1항의 패턴 표를 읽지 못했다 — 필터의 정본 부재"]
+        return ["Could not read the pattern table in Mechanism §9(1) — no canonical source for the filter"]
     errs = []
     for name in sorted(set(declared) - set(secrets.PATTERNS)):
-        errs.append(f"규범에 선언된 패턴이 구현에 없다: {name}")
+        errs.append(f"Pattern declared in the specification is missing from the implementation: {name}")
     for name in sorted(set(secrets.PATTERNS) - set(declared)):
-        errs.append(f"선언되지 않은 패턴이 구현에 있다: {name}")
+        errs.append(f"Undeclared pattern found in the implementation: {name}")
     for name in sorted(set(declared) & set(secrets.PATTERNS)):
         if declared[name] != secrets.PATTERNS[name]:
-            errs.append(f"패턴이 규범과 다르다: {name}\n"
-                        f"    규범: {declared[name]}\n"
-                        f"    구현: {secrets.PATTERNS[name]}")
+            errs.append(f"Pattern differs from the specification: {name}\n    Specification: "
+                        f"{declared[name]}\n    Implementation: {secrets.PATTERNS[name]}")
     return errs
 
 
@@ -983,13 +985,13 @@ def setup_doc_drift(vault: Vault) -> list[str]:
         blob = m.group(1) if m else ""
         named = set(_re.findall(r"`([a-z_]+)`", blob))
         if not named:
-            errs.append("안내문에서 도구 목록 문단을 찾지 못했다 — 검사 불성립")
+            errs.append("Could not find the paragraph listing the tools in the setup guide — cannot run the check")
         else:
             for missing in sorted(set(declared) - named):
                 errs.append(
-                    f"안내문의 도구 목록에 없다: {missing} (Mechanism §6-2 7항)")
+                    f"Tool missing from the setup guide's list: {missing} (Mechanism §6-2(7))")
             for stale in sorted(named - set(declared)):
-                errs.append(f"안내문이 규범에 없는 도구를 적는다: {stale}")
+                errs.append(f"The setup guide lists a tool that is missing from the specification: {stale}")
         # ⓑ 개수 표기 — "도구는 열둘이며" 같은 문장이 목록과 함께 늙는다.
         #    문단을 못 찾았으면 위에서 이미 말했다 — 같은 사실로 두 번 울지 않는다.
         at = m.start() if m else None
@@ -1001,7 +1003,8 @@ def setup_doc_drift(vault: Vault) -> list[str]:
         if (at is not None and want
                 and not (want in head or f"{n}종" in head
                          or f"{n}개" in head)):
-            errs.append(f"안내문의 도구 수 표기가 규범과 다르다 — 선언 {n}종")
+            errs.append("The tool count in the setup guide differs from the specification, which declares "
+                        f"{n} tools")
 
     # ⓒ CLI 표 — 사용자가 칠 수 있는 명령이 실제 파서와 **양방향으로** 같아야
     #    한다. 빠진 것만 보면 반대쪽 표류를 놓친다: 파서에서 명령을 없앴는데
@@ -1015,14 +1018,14 @@ def setup_doc_drift(vault: Vault) -> list[str]:
     try:
         allc, leaves = cli_commands()
     except Exception as e:      # 격리: 파서가 서지 않으면 이 검사는 성립하지 않는다 — 까닭을 오류로 적는다
-        errs.append(f"CLI 명령을 파서에서 만들지 못했다 — 검사 불성립: {e}")
+        errs.append(f"Could not get the CLI command list from the parser — cannot run the check: {e}")
         allc, leaves = set(), set()
     if leaves:
         tbl = _re.search(r"^\| 명령 \| 하는 일 \|$(.*?)\n[ \t]*\n", text,
                          _re.M | _re.S)
         if not tbl:
-            errs.append("안내문에서 CLI 표를 찾지 못했다 — 검사 불성립"
-                        "(표 머리글은 `| 명령 | 하는 일 |`이어야 한다)")
+            errs.append("Could not find the CLI table in the setup guide — cannot run the check (the table "
+                        "header must be `| 명령 | 하는 일 |`)")
         else:
             doc: set[str] = set()
             for row in tbl.group(1).splitlines():
@@ -1036,9 +1039,9 @@ def setup_doc_drift(vault: Vault) -> list[str]:
                 # 명령이 아닌 것이 명령으로 잡혀 거짓 경보가 난다.
                 doc |= set(_re.findall(r"`([a-z][a-z-]*(?: [a-z]+)?)`", head))
             for missing in sorted(leaves - doc):
-                errs.append(f"안내문의 CLI 표에 없는 명령이다: {missing}")
+                errs.append(f"Command missing from the CLI table in the setup guide: {missing}")
             for stale in sorted(doc - allc):
-                errs.append(f"안내문의 CLI 표에 없어진 명령이 남아 있다: {stale}")
+                errs.append(f"Removed command still listed in the CLI table in the setup guide: {stale}")
     return errs
 
 
@@ -1073,7 +1076,7 @@ def surface_violations(vault: Vault, engine_dir=None) -> list[str]:
     errs = []
     declared = declared_tools(vault)
     if declared is None:
-        return ["Mechanism §6-2의 도구 목록을 읽지 못했다 — 표면의 정본 부재"]
+        return ["Could not read the tool list in Mechanism §6-2 — no canonical source for the external interface"]
     base = _Path(engine_dir) if engine_dir else _Path(__file__).resolve().parent.parent
     src = base / "mcp_server.py"
     trees = {}
@@ -1082,7 +1085,7 @@ def surface_violations(vault: Vault, engine_dir=None) -> list[str]:
         try:
             trees[rel] = ast.parse(f.read_text(encoding="utf-8"), filename=str(f))
         except (OSError, SyntaxError) as e:
-            return [f"표면 판독 실패: {rel} — {e}"]
+            return [f"Failed to read the interface module: {rel} — {e}"]
     tree = trees["mcp_server.py"]
 
     def _is_tool(fn):
@@ -1095,9 +1098,9 @@ def surface_violations(vault: Vault, engine_dir=None) -> list[str]:
                   if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
                   and _is_tool(n))
     for extra in sorted(set(impl) - set(declared)):
-        errs.append(f"선언되지 않은 도구가 표면에 있다: {extra}")
+        errs.append(f"The external interface exposes an undeclared tool: {extra}")
     for missing in sorted(set(declared) - set(impl)):
-        errs.append(f"선언된 도구가 구현에 없다: {missing}")
+        errs.append(f"Declared tool missing from the implementation: {missing}")
 
     for rel, t in trees.items():
         approvals = _approvals_ledger_names(t)
@@ -1106,11 +1109,11 @@ def surface_violations(vault: Vault, engine_dir=None) -> list[str]:
                 continue
             name = getattr(n.func, "attr", None) or getattr(n.func, "id", None)
             if name in FORBIDDEN_CALLS:
-                errs.append(f"표면이 권위 심벌을 호출한다: {rel}:{n.lineno} {name}")
+                errs.append(f"The external interface calls a forbidden authority symbol: {rel}:{n.lineno} {name}")
             if name == "ledger_append" and n.args:
                 tgt = _authority_ledger(n.args[0], approvals)
                 if tgt:
-                    errs.append(f"표면이 권위 대장에 기록한다: {rel}:{n.lineno} {tgt}")
+                    errs.append(f"The external interface writes to an authority ledger: {rel}:{n.lineno} {tgt}")
     return errs
 
 
@@ -1172,11 +1175,11 @@ def fixture_approval_lifecycle(vault: Vault, tmp_root) -> list[str]:
     r = _sp.run([_sys.executable, str(script)], capture_output=True,
                 stdin=_sp.DEVNULL, text=True, env=env, timeout=120)
     if r.returncode != 0:
-        return [f"fixture 프로세스 실패: {r.stderr.strip()[-400:]}"]
+        return [f"Fixture process failed: {r.stderr.strip()[-400:]}"]
     try:
         return _json.loads(r.stdout.strip().splitlines()[-1])
     except (ValueError, IndexError, RecursionError):      # 출력이 없거나 JSON으로 해석되지 않는다
-        return [f"fixture 출력 파싱 실패: {r.stdout[-200:]!r}"]
+        return [f"Failed to parse the fixture output: {r.stdout[-200:]!r}"]
 
 
 def main(read_tools):

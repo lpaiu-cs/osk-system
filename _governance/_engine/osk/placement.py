@@ -202,7 +202,7 @@ def scan(root: Path, prefix: tuple, errors: list | None = None):
     # 시작 Space도 자식 디렉터리와 같은 봉쇄를 거친다.
     if is_reparse(root):
         if errors is not None:
-            errors.append(f"열거 불가: 리파스 포인트인 시작 구획 — {root}")
+            errors.append(f"Cannot list entries — the starting directory is a reparse point: {root}")
         return
     stack = [(root, prefix)]
     while stack:
@@ -216,7 +216,7 @@ def scan(root: Path, prefix: tuple, errors: list | None = None):
             # 유일성을 말할 수 없으므로, 그 사실을 위로 올려 쓰기가 거부하게
             # 한다(시행령 §11 — 실패는 보류·보고).
             if errors is not None:
-                errors.append(f"열거 불가: {d} — {ex}")
+                errors.append(f"Cannot list entries in {d}: {ex}")
             continue
         for e in entries:
             try:
@@ -227,7 +227,7 @@ def scan(root: Path, prefix: tuple, errors: list | None = None):
                     yield e, pref + (e.name,)
             except OSError as ex:
                 if errors is not None:
-                    errors.append(f"항목 판독 불가: {d} — {ex}")
+                    errors.append(f"Cannot read entry: {d} — {ex}")
                 continue
 
 
@@ -284,7 +284,8 @@ def layout_violations(vault: Vault) -> list[str]:
         if is_node_home(k):
             continue
         if p.read_text(encoding="utf-8", errors="ignore").startswith("---\n"):
-            errs.append(f"비노드 구획에 노드형 파일: {p.relative_to(vault.root)} ({k[0]})")
+            errs.append("File that looks like a node in an area reserved for non-node files: "
+                        f"{p.relative_to(vault.root)} ({k[0]})")
     return errs
 
 

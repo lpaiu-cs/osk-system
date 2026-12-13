@@ -83,9 +83,9 @@ def next_index(text: str) -> int:
     seen = rounds(text)
     if seen != sorted(set(seen)) or (seen and seen[0] != 1):
         raise WriteError(
-            "기록 손상 — 라운드 index가 1부터 단조 증가하지 않는다",
-            [f"index 열: {seen} — 중복·역행·시작번호는 계약 위반이므로 "
-             f"이어 쓰지 않는다 (시행령 §2 7항)"])
+            "Corrupt record — round indices must start at 1 and increase strictly",
+            [f"Index sequence: {seen} — duplicate or decreasing indices and invalid starting indices "
+             "violate the contract. Nothing was appended (Bylaws §2(7))"])
     return (seen[-1] + 1) if seen else 1
 
 
@@ -153,10 +153,11 @@ def _record_pair(vault: Vault, path: Path | str, listing=naming.Listing) -> tupl
     읽은 것을 건넨다 — 좌표마다 같은 디렉터리를 통째로 다시 훑지 않게."""
     p = resolve_in_root(vault, path)
     if p is None or placement.space_of(vault, p)[0] != "raw":
-        raise WriteError("vault 밖 또는 인용 기록 구획(`_cited/`·`_raw/`) 밖 경로 — 기록을 열지 않았다")
+        raise WriteError("Record not opened — the path is outside the vault or the citation record area "
+                         "(`_cited/`, `_raw/`)")
     requested = Path(path) if Path(path).is_absolute() else vault.root / path
     if requested.absolute() != p:
-        raise WriteError("raw 저장 경로의 심볼릭 링크·우회 경로는 허용하지 않는다")
+        raise WriteError("Raw storage paths cannot contain symbolic links or take an indirect route to the file")
     if p.parent.name == ".records" and p.suffix.lower() == ".txt":
         d, stem = p.parent.parent, p.stem
     elif p.parent.parent.name == ".records" and p.name == "record.txt":
@@ -164,14 +165,14 @@ def _record_pair(vault: Vault, path: Path | str, listing=naming.Listing) -> tupl
     elif p.suffix.lower() == ".md" or not p.suffix:
         d, stem = p.parent, p.stem if p.suffix else p.name
     else:
-        raise WriteError("지원하지 않는 raw 기록 경로")
+        raise WriteError("Unsupported raw record path")
     old_name = listing(d).collision(stem, unique=True)
     old = d / (old_name or f"{stem}.md")
     new_dir = d / ".records"
     new_name = listing(new_dir).collision(old.stem, ".txt", unique=True)
     long_name = listing(new_dir).collision(old.stem, None, unique=True)
     if new_name and long_name:
-        raise WriteError("raw 파일·디렉터리 별칭이 함께 있다 — 정본을 고를 수 없다")
+        raise WriteError("Both a raw file alias and a directory alias exist — cannot determine the canonical copy")
     if long_name or (not new_name and len((old.stem + ".txt").encode("utf-8")) > naming.MAX_FILENAME_BYTES):
         # A legacy 252-byte stem fits .md, but not .txt. Keep its whole name
         # as a directory component, avoiding a lossy rename or alias registry.
@@ -182,7 +183,7 @@ def _record_pair(vault: Vault, path: Path | str, listing=naming.Listing) -> tupl
     for candidate in (old, new):
         resolved = resolve_in_root(vault, candidate)
         if resolved is None or resolved != candidate or placement.space_of(vault, resolved) != placement.space_of(vault, p):
-            raise WriteError("raw 별칭이 저장 구획을 벗어났다")
+            raise WriteError("The raw alias resolves outside its storage area")
     return old, new
 
 
@@ -195,7 +196,8 @@ def _legacy_file(vault: Vault, path: Path | str, listing=naming.Listing) -> Path
     """이관만 읽는 저장본 — `.md`가 있으면 그것, 없으면 `.txt`. 둘이 함께 있으면 정본을 고르지 않는다."""
     old, new = _record_pair(vault, path, listing)
     if old.exists() and new.exists():
-        raise WriteError("raw 구·신 저장본이 함께 있다 — 덮어쓰거나 임의로 합치지 않았다")
+        raise WriteError("Both legacy and current copies of the raw record exist — neither was overwritten, "
+                         "and the copies were not merged")
     return old if old.exists() else new
 
 
@@ -210,15 +212,17 @@ def write_raw(vault: Vault, path: Path | str, text: str) -> tuple[Path, list[str
     반환은 (기록한 경로, 신규 구간에서 적중한 패턴 목록)."""
     p = resolve_in_root(vault, path)
     if p is None:
-        raise ValueError(f"vault 밖 경로 — 인용 기록 거부: {path}")
+        raise ValueError(f"Cannot write the citation record outside the vault: {path}")
     kind = placement.space_of(vault, p)
     if kind[0] != "raw":
-        raise ValueError(f"인용 기록 구획(`_cited/`·`_raw/`) 밖 경로 — 이 통로로 기록할 수 없다: {p}")
+        raise ValueError("Cannot write through this channel outside the citation record area (`_cited/`, `_raw/`): "
+                         f"{p}")
     if kind != ("raw", None):
         raise ValueError(f"옛 자리 — 인용 기록은 루트 `{CITED}/.records/`에만 쓴다: {p}")
     old, new = _record_pair(vault, p)
     if p != new:
-        raise ValueError("raw 쓰기는 숨김 .records의 정본 .txt 경로에만 허용한다")
+        raise ValueError("Raw records can be written only to canonical .txt paths under the hidden .records "
+                         "directory")
     if old.exists():
         raise ValueError(f"옛 `.md` 저장본이 있다 — `osk doctor --migrate`로 옮긴 뒤 잇는다: {old}")
     # 바이트로 쓴다 — 라운드 범위·상태 해시가 "정규화하지 않은 UTF-8 바이트"로
@@ -233,8 +237,8 @@ def write_raw(vault: Vault, path: Path | str, text: str) -> tuple[Path, list[str
         # 있어도 새 라운드의 append를 막지 않는다.
         if not raw_bytes.startswith(prior):
             raise ValueError(
-                f"append 아님 — 기존 {len(prior)}바이트가 접두부로 보존되지 "
-                f"않았다. 인용 기록은 불변이며 append만 허용한다: {p}")
+                f"Not an append — the first {len(prior)} bytes must match the existing record exactly. "
+                f"Citation records are immutable and append-only: {p}")
         try:
             prior_text = prior.decode("utf-8")
             suffix_text = raw_bytes[len(prior):].decode("utf-8")
@@ -254,7 +258,8 @@ def write_raw(vault: Vault, path: Path | str, text: str) -> tuple[Path, list[str
     return p, hits
 
 
-CONSOLIDATE_RULE = "옛 자리의 인용 기록 → 루트 `_cited/.records/` (v5.2 — Mechanism §9 5항)"
+CONSOLIDATE_RULE = ("Move citation records from legacy locations to `_cited/.records/` at the vault root (v5.2 — Mechanism "
+                    "§9(5))")
 
 
 def consolidate(vault: Vault, *, apply: bool = False, expect: list | None = None) -> dict:
@@ -282,24 +287,25 @@ def consolidate(vault: Vault, *, apply: bool = False, expect: list | None = None
             key = naming.portable_name_key(name)
             if dst.exists() or key in seen:
                 other = posix_rel(dst, vault.root) if dst.exists() else seen[key]
-                conflicts.append({"path": posix_rel(src, vault.root), "reason": f"같은 이름의 기록이 {other}에 있다"})
+                conflicts.append({"path": posix_rel(src, vault.root), "reason": f"A record with the same name already exists in {other}"})
                 continue
             seen[key] = posix_rel(src, vault.root)
             moves.append({"from": seen[key], "to": posix_rel(dst, vault.root),
                           "hash": sha256_file(src), "bytes": src.stat().st_size})
         if expect is not None and [[m["from"], m["hash"]] for m in moves] != expect:
-            raise WriteError("확인받은 이관 계획과 지금의 계획이 다르다 — 옮기지 않았다")
+            raise WriteError("The migration plan has changed since confirmation — nothing was moved")
         manifest = None
         if apply and moves:
             from .core import atomic_write, ledger_append, now_kst
             events = ml.events_path(vault)
             day = now_kst()[:10]
             manifest = ml.fresh(vault, f"cited-records-{day}")
-            holds = [f"- `{c['path']}` → 보류 — {c['reason']}" for c in conflicts]
-            head = [f"# 인용 기록 이관 — {day}", "",
-                    f"옛 자리의 인용 기록을 루트 `{CITED}/.records/`로 옮긴다. 규칙 `{CONSOLIDATE_RULE}`. 바이트와",
-                    "라운드 번호는 그대로이고, 노드는 고치지 않는다.", "",
-                    f"## 대상 — 기록 {len(moves)}개 · 보류 {len(conflicts)}", "",
+            holds = [f"- `{c['path']}` → Deferred — {c['reason']}" for c in conflicts]
+            head = [f"# Citation record migration — {day}", "",
+                    f"This migration moves citation records from legacy locations to `{CITED}/.records/` at "
+                    f"the vault root. Rule `{CONSOLIDATE_RULE}` preserves the original bytes and",
+                    "round numbers and leaves nodes unchanged.", "",
+                    f"## Targets — records: {len(moves)} · deferred: {len(conflicts)}", "",
                     *(f"- `{m['from']}` → `{m['to']}` (`{m['hash']}`)" for m in moves), *holds, ""]
             manifest.parent.mkdir(parents=True, exist_ok=True)
             atomic_write(manifest, "\n".join(head).encode("utf-8"))
@@ -307,16 +313,16 @@ def consolidate(vault: Vault, *, apply: bool = False, expect: list | None = None
             for m in moves:
                 src, dst = vault.root / m["from"], vault.root / m["to"]
                 if dst.exists():
-                    raise WriteError(f"이관 대상이 이미 있다 — 덮지 않았다: {m['to']}")
+                    raise WriteError(f"Migration destination already exists — nothing was overwritten: {m['to']}")
                 ledger_append(events, {"kind": "move", "source": m["from"], "dest": m["to"], "before": m["hash"],
                                        "after": m["hash"], "rule": CONSOLIDATE_RULE})
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 src.rename(dst)
                 if sha256_file(dst) != m["hash"]:
-                    raise WriteError(f"이관 후 해시 불일치 — 성공으로 처리하지 않았다: {m['to']}")
+                    raise WriteError(f"Migration failed — the hashes did not match after the move: {m['to']}")
             if manifest:
-                close = ["## 결과", "", f"- 옮긴 기록 {len(moves)}개 · 보류 {len(conflicts)}", "", "### 보류", "",
-                         *(holds or ["없음"]), ""]
+                close = ["## Results", "", f"- Records moved: {len(moves)} · deferred: {len(conflicts)}", "", "### Deferred", "",
+                         *(holds or ["None"]), ""]
                 atomic_write(manifest, ("\n".join(head) + "\n" + "\n".join(close)).encode("utf-8"))
             for d in legacy_dirs(vault):     # 비운 옛 자리 — 다른 파일이 남은 디렉터리는 그대로 둔다
                 for sub in [*sorted((p for p in d.rglob("*") if p.is_dir()), reverse=True), d]:
@@ -412,11 +418,11 @@ def _reject_replay(prior: str, spans: dict, blocks: list) -> None:
         return
     last = sorted(spans)[-n:]
     raise WriteError(
-        "재시도로 보이는 중복 — 쓰지 않았다",
-        [f"직전 라운드 {last}의 내용과 바이트가 같다. 응답을 못 받아 다시 "
-         f"보내는 것이라면 이미 기록됐다 — `read_cited`로 목차를 보고 마지막 "
-         f"index를 확인하라. 정말 같은 대화가 다시 오간 것이면 그 사실이 "
-         f"드러나게 라운드를 고쳐 보낸다."])
+        "Possible duplicate from a retry — nothing was written",
+        [f"The content is identical, byte for byte, to the previous round ({last}). If you retried because "
+         "you received no response, the round was already recorded. Use `read_cited` to check the outline "
+         "and verify the last index. If the same exchange really did occur again, revise the round to make "
+         "that clear and resend it."])
 
 
 _CODEX_V2 = "<!-- osk-capture: codex-user-items-v2 -->"
@@ -629,24 +635,24 @@ def append_rounds(vault: Vault, session: str | None, record: str, pairs: list,
     if cited is not None and len(pairs) != 1:
         raise ValueError("a citation appends exactly one round")
     if not pairs:
-        raise WriteError("빈 배치 — 쓰지 않았다", ["이을 라운드가 없다"])
+        raise WriteError("Empty batch — nothing was written", ["No rounds to append"])
     norm = []
     for i, r in enumerate(pairs):
         u = r.get("user") if isinstance(r, dict) else (r[0] if r else "")
         a = r.get("agent") if isinstance(r, dict) else (r[1] if len(r) > 1 else "")
         if not (u or "").strip() or not (a or "").strip() and cited is None:
             raise WriteError(
-                "라운드는 user 발화와 그 응답을 함께 담는다",
-                [f"{i + 1}번째 라운드의 user·agent 중 빈 쪽이 있다 — 한 라운드는 "
-                 f"user 발화와 그에 속한 에이전트 응답의 쌍이다 (시행령 §2 7항)"])
+                "A round must contain both a user utterance and the agent's response to it",
+                [f"Round {i + 1} has an empty user or agent field — each round pairs a user utterance with "
+                 "its corresponding agent response (Bylaws §2(7))"])
         norm.append((u, a or ""))
     errs = naming.title_errors(record)      # 기록 이름이 곧 파일명이다
     if errs:
-        raise WriteError("기록 이름 부적격 — 쓰지 않았다", errs)
+        raise WriteError("Invalid record name — nothing was written", errs)
     # 프로젝트 키의 형식은 쓰기 전에 본다 — 대화 id를 키 자리에 넣은 호출을 돌려보낸다.
     errs = routing.ephemeral_session_errors(session)
     if errs:
-        raise WriteError("프로젝트 키 부적격 — 쓰지 않았다", errs)
+        raise WriteError("Invalid project key — nothing was written", errs)
 
     with mutation_lock(vault):
         p = record_path(vault, None, record)
@@ -721,13 +727,13 @@ def raw_file(vault: Vault, path: str, listing=naming.Listing, *, legacy: bool = 
     `legacy`는 이관만 준다(`locate_record`)."""
     p = resolve_in_root(vault, path)
     if p is None:
-        raise WriteError("vault 밖 경로 — 읽지 않았다", [f"경로: {path}"])
+        raise WriteError("Path outside the vault — nothing was read", [f"Path: {path}"])
     if placement.space_of(vault, p)[0] != "raw":
         raise WriteError(
-            "인용 기록 구획(`_cited/`·`_raw/`) 밖 경로 — 이 도구로 읽지 않는다",
-            [f"`{path}`는 세션 기록이 아니다. 노드는 `read_node`로 읽는다"])
+            "This tool cannot read paths outside the citation record area (`_cited/`, `_raw/`)",
+            [f"`{path}` is not a session record. Read nodes with `read_node`"])
     if not legacy and (held := _held(vault, p, listing)) is not None:
-        raise WriteError("없는 기록", [
+        raise WriteError("Record not found", [
             f"옛 형식의 기록이 남아 있다: {posix_rel(held, vault.root)} — 엔진은 옛 자리와 `.md` 저장본을 읽지 "
             f"않고, 이 표기를 루트의 같은 이름 기록으로 풀지도 않는다(다른 기록일 수 있다). `osk doctor --migrate`로 "
             f"옮긴 뒤 해석된다 — 이관이 보류한 사본이면 `osk doctor`의 `기록 충돌`을 먼저 푼다"])
@@ -736,7 +742,7 @@ def raw_file(vault: Vault, path: str, listing=naming.Listing, *, legacy: bool = 
         # 이식성 기준으로 같은 이름의 기록 — 이관은 옛 자리의 표기로 루트의 기록도 찾는다
         found = locate_record(vault, _record_pair(vault, p, listing)[0].stem, listing, legacy=legacy)
         if found is None:
-            raise WriteError("없는 기록", [f"그런 세션 기록이 없다: {path}"])
+            raise WriteError("Record not found", [f"No such session record: {path}"])
         return found
     return p
 
@@ -943,12 +949,12 @@ class Records:
             else:
                 names = self.find(record)
                 if len(names) != 1:
-                    raise WriteError("없는 기록" if not names else "모호한 좌표",
-                                           [f"`{record}`에 맞는 기록 {len(names)}개"
+                    raise WriteError("Record not found" if not names else "Ambiguous coordinate",
+                                           [f"{len(names)} records match `{record}`"
                                             + (f": {names[:3]}" if names else "")])
                 found = locate_record(self.vault, names[0], self.listing, legacy=self.legacy)
                 if found is None:
-                    raise WriteError("없는 기록", [f"`{record}`"])
+                    raise WriteError("Record not found", [f"`{record}`"])
                 self._files[record] = found
         return self._files[record]
 
@@ -1033,7 +1039,7 @@ def _resolve_read_target(ref: str) -> tuple[str, int | None, str | None]:
             return record, ranges[0][0], None
         return record, None, bare
     if ROUND_SPEC.match(bare):
-        raise WriteError("거꾸로 되거나 잘못된 라운드 범위",
+        raise WriteError("Reversed or invalid round range",
                          [f"`{ref}` — 라운드 번호는 1 이상 오름차순(예: #12, #45–47, #12,45–47,88)으로 쓴다"])
     path, index = parse_ref(ref)
     return path, index, None
@@ -1044,18 +1050,18 @@ def _read_multi_rounds(vault: Vault, p: Path, rel: str, text: str, spans: dict, 
                        records: Records) -> dict:
     expanded = expand_round_coord(bare, spans)
     if expanded is None:
-        raise WriteError("없는 라운드",
-                         [f"`{rel}`에 요청한 라운드(`{ref}`)가 다 있지 않다. "
-                          f"있는 라운드: {sorted(spans) if spans else '없음'}"])
+        raise WriteError("Round not found",
+                         [f"`{rel}` does not contain all the requested rounds (`{ref}`). Available rounds: "
+                          f"{sorted(spans) if spans else 'None'}"])
     got = expanded[1]
     if len(got) == 1:
         n = got[0]
         return _read_one_round(vault, p, rel, text[spans[n][0]:spans[n][1]], n,
                                max_chars, view, query, sides, records)
     if max_chars // len(got) < 200:
-        raise WriteError("회상 예산보다 넓은 범위",
-                         [f"`{ref}` — 라운드 {len(got)}개에 max_chars {max_chars}: 라운드마다 "
-                          "200자가 든다. 범위를 나누거나 max_chars를 키운다"])
+        raise WriteError("Requested range exceeds the recall budget",
+                         [f"`{ref}` — {len(got)} rounds will not fit within max_chars={max_chars}. Allow at "
+                          "least 200 characters per round. Split the range or increase max_chars"])
     return {"ok": True, "path": rel, "range": [got[0], got[-1]], "indices": got,
             "rounds": [_read_one_round(vault, p, rel, text[spans[n][0]:spans[n][1]], n,
                                        max_chars // len(got), view, query, sides, records) for n in got]}
@@ -1093,9 +1099,8 @@ def read_round(vault: Vault, ref: str, max_chars: int = 20000, view: str = "full
                           for i, (s, e) in sorted(spans.items())]}
     if index not in spans:
         raise WriteError(
-            "없는 라운드",
-            [f"`{rel}`에 라운드 {index}이(가) 없다. 있는 라운드: "
-             f"{sorted(spans) if spans else '없음'}"])
+            "Round not found",
+            [f"Round {index} was not found in `{rel}`. Available rounds: {sorted(spans) if spans else 'None'}"])
     return _read_one_round(vault, p, rel, text[spans[index][0]:spans[index][1]], index,
                            max_chars, view, query, sides, records)
 

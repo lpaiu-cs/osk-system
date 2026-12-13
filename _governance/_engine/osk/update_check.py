@@ -99,20 +99,21 @@ def newer(latest, cur) -> bool:
 def off_reason(vault: Vault) -> str | None:
     """자동 확인·알림을 하지 않는 이유 — 하면 None."""
     if os.environ.get("OSK_UPDATE_CHECK") == "0":
-        return "환경 OSK_UPDATE_CHECK=0"
+        return "Environment variable OSK_UPDATE_CHECK=0"
     try:
         cfg = update_state.load_config(vault)
     except update_state.UpdateError as e:
         return str(e)
     if cfg.get("update_check") is False:
-        return ".osk/config.json의 update_check가 false다"
+        return "update_check is false in .osk/config.json"
     up = cfg.get("upstream", {})
     if up.get("source", "git") != "git":
-        return "갱신 출처가 git이 아니다 — bundle은 오프라인 반입이다"
+        return "Update source is not git — bundle is an offline import"
     if up.get("pin"):
-        return f"판본을 {up['pin']}에 고정했다(pin)"
+        return f"Version is pinned to {up['pin']}"
     if current(vault) is None:
-        return "갱신 저널에서 판본을 정할 수 없다 — 릴리스 기준선이 없거나 저널이 갈라졌다"
+        return ("Cannot determine the version from the update journal — the release baseline is missing or the "
+                "journal has diverged")
     return None
 
 
@@ -205,9 +206,9 @@ def ack(vault: Vault, version: str) -> dict:
     대장에. 대장에 못 적으면 이 기기의 알림만 멈추고 `synced`가 거짓이다."""
     avail = available(vault)
     if not avail:
-        raise update_state.UpdateError("알리는 새 릴리스가 없다 — 받았다고 기록할 것이 없다")
+        raise update_state.UpdateError("No new release notice is active — nothing to acknowledge")
     if version != avail["latest"]:
-        raise update_state.UpdateError(f"지금 알리는 새 릴리스는 {avail['latest']}다 — {version}이 아니다")
+        raise update_state.UpdateError(f"The active release notice is for {avail['latest']} — not {version}")
     _write(vault, ACK, {"version": version, "at": time.time()})
     out = {"acked": version, "synced": True}
     try:
@@ -219,9 +220,9 @@ def ack(vault: Vault, version: str) -> dict:
 
 
 def _ack_how(vault: Vault, latest: str, when: str) -> str:
-    return (f"이 알림은 받았다는 기록이 남을 때까지 세션 시작마다 다시 실린다 — {when} "
-            f"`{core.cli_command(vault, 'update', '--ack', latest)}`로 기록한다. 기록은 동기화로 다른 "
-            f"기기의 알림도 멈추며, 갱신이 아니다.")
+    return (f"This notice appears at every session start until you acknowledge it — {when}, run `"
+            f"{core.cli_command(vault, 'update', '--ack', latest)}` to record receipt. Once synced, the "
+            "acknowledgment also stops the notice on other devices. It does not apply the update.")
 
 
 def notes_url(vault: Vault, version: str) -> str | None:
@@ -236,16 +237,17 @@ def notes_url(vault: Vault, version: str) -> str | None:
 
 def _how(vault: Vault, latest: str) -> str:
     notes = notes_url(vault, latest)
-    read = (f"먼저 릴리스 노트({notes})와 해당 판의 이행 안내(`docs/UPGRADING.md`)를 읽는다 — "
-            f"마이너 판에도 갱신 뒤 할 일이 실릴 수 있다. " if notes else "")
-    return (f"갱신은 사용자가 요청할 때만 한다. {read}이 vault를 여러 기기에서 쓰면 갱신은 한 "
-            f"기기에서만 한다 — 다른 기기가 이미 갱신했으면 동기화 뒤 이 알림이 사라지고, "
-            f"이 기기에서는 서버·데몬 재시작과 requirements.txt가 바뀌었을 때의 pip 재실행만 "
-            f"한다. 요청을 받으면 "
-            f"`{core.cli_command(vault, 'update', '--to', latest, '--apply')}`를 실행한다. 첫 "
-            f"실행은 변경집합만 내고 종료코드 2로 멈추니, 출력의 instruction대로 설명하고 "
-            f"재승인을 받는다. 절차와 뒷정리(세션 재시작·requirements·커밋·다른 기기)는 이 vault의 "
-            f"`{vault.root / 'docs' / 'OPERATE-AGENT.md'}`의 Update 절을 따른다.")
+    read = (f"First, read the release notes ({notes}) and the upgrade guide for that release "
+            "(`docs/UPGRADING.md`) — even minor releases can include post-update steps. " if notes else "")
+    return (f"Update only at the user's request. {read}If this vault is used on multiple devices, update it "
+            "on just one. If another device has already updated the vault, this notice will disappear after "
+            "sync. In that case, restart the server and daemon on this device and rerun pip only if "
+            "requirements.txt changed. No other steps are needed here. When the user requests an update on "
+            f"this device, run `{core.cli_command(vault, 'update', '--to', latest, '--apply')}`. The first "
+            "run only shows the changeset and exits with code 2. Follow the instruction in the output to "
+            "explain the changes and get the user's approval again. For the procedure and follow-up steps "
+            "(session restart, requirements, commit, and other devices), see the Update section in this "
+            f"vault's `{vault.root / 'docs' / 'OPERATE-AGENT.md'}`.")
 
 
 def session_notice(vault: Vault, screen: bool = True) -> tuple[str, str]:
@@ -260,15 +262,16 @@ def session_notice(vault: Vault, screen: bool = True) -> tuple[str, str]:
         return "", ""
     latest, cur = avail["latest"], avail["current"]
     notes = notes_url(vault, latest)
-    user = (f"osk-system 새 릴리스 {latest} (이 vault는 {cur}) — 적용하려면 에이전트에게 "
-            f"\"osk 업데이트해 줘\"라고 요청한다." + (f" 릴리스 노트: {notes}" if notes else ""))
+    user = (f"New osk-system release {latest} (this vault is on {cur}) — to apply it, ask your agent to "
+            "\"update osk\"." + (f" Release notes: {notes}" if notes else ""))
     if not screen:
-        return (f"[osk 새 릴리스 — {latest} · 이 vault {cur}] 이 호스트에는 사용자 화면 알림이 "
-                f"없다 — 사용자에게 한 줄로 전한다: {user} 갱신은 먼저 권하거나 실행하지 않는다. "
-                + _how(vault, latest) + " " + _ack_how(vault, latest, "사용자에게 전했으면")), ""
-    agent = (f"[osk 새 릴리스 — {latest} · 이 vault {cur}] 사용자 화면에 같은 알림을 "
-             f"띄웠다. 갱신은 먼저 권하거나 실행하지 않는다. " + _how(vault, latest) + " "
-             + _ack_how(vault, latest, "받았으면"))
+        return (f"[osk new release — {latest} · this vault {cur}] This host does not show notices to the "
+                f"user — pass this on in one line: {user} Do not suggest or start an update unless the user "
+                "asks. "
+                + _how(vault, latest) + " " + _ack_how(vault, latest, "once you have relayed it to the user")), ""
+    agent = (f"[osk new release — {latest} · this vault {cur}] The same notice was displayed on the user's "
+             "screen. Do not suggest or start an update unless the user asks. " + _how(vault, latest) + " "
+             + _ack_how(vault, latest, "once you have received it"))
     return agent, user
 
 
@@ -285,8 +288,8 @@ def surface(vault: Vault) -> dict | None:
         out["acked"] = True
     # 성장 워커(정기 실행·fork)의 조회는 사용자에게 닿지 않는다 — 전하라고 하지 않는다.
     elif os.environ.get("OSK_GROWTH_WORKER") != "1":
-        out["notify"] = ("받았다는 기록이 없다 — 사용자에게 한 줄로 알리고 "
-                         f"`{core.cli_command(vault, 'update', '--ack', latest)}`로 기록한다")
+        out["notify"] = ("No acknowledgment on record — notify the user in one line, then run `"
+                         f"{core.cli_command(vault, 'update', '--ack', latest)}` to record receipt")
     return out
 
 

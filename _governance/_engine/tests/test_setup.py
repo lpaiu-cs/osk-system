@@ -377,7 +377,7 @@ if os.name == 'nt':
         with mock.patch.object(S, 'venv_python', lambda vault: Path(bad)):
             rep, code = S.run(VAULT, apply=True, only=['claude'])
         assert code == 1 and rep['applied'] is False, rep
-        assert any('배치 파일' in e and '--harness' in e for e in rep['errors']), rep['errors']
+        assert any('batch file' in e and '--harness' in e for e in rep['errors']), rep['errors']
     assert state() == before
     # Without a CLI on PATH the step is left to the user. PowerShell hands a `.cmd` CLI `C:/R&D/...`
     # unquoted, and npm's `.ps1`, which it prefers when scripts may run, `--%` as an argument (PR #116
@@ -431,7 +431,7 @@ with mock.patch.object(S.update, 'run', fake_run):
     with mock.patch.object(S, '_record_baseline', drifting):
         rep, code = S.run(VAULT, apply=True, only=['claude'])
     step = rep['steps'][0]
-    assert code == 1 and step['step'] == 'baseline' and not step['ok'] and '바뀌었다' in step['error'], rep
+    assert code == 1 and step['step'] == 'baseline' and not step['ok'] and 'changed after confirmation' in step['error'], rep
     assert not applied and update_state.current_version(VAULT) is None and not ticket.exists(), (applied, ticket)
     # Planned and confirmed again, that plan is applied, through one call to the updater.
     rep, _ = S.run(VAULT, only=['claude'])
@@ -477,8 +477,8 @@ settings.write_text(json.dumps({'hooks': {'SessionStart': [start]}}), encoding='
 before, ran = settings.read_bytes(), len(calls())
 res = S._apply(VAULT, p)
 steps = {s['step']: s for s in res['steps']}
-assert not res['ok'] and '다시 계획' in steps['claude hooks']['error'], res
-assert '다시 계획' in steps['claude mcp']['error'] and len(calls()) == ran, (res, calls()[ran:])
+assert not res['ok'] and 'Re-plan setup' in steps['claude hooks']['error'], res
+assert 'Re-plan setup' in steps['claude mcp']['error'] and len(calls()) == ran, (res, calls()[ran:])
 assert settings.read_bytes() == before
 ''')
 
@@ -511,7 +511,7 @@ third = '/third/_governance/_engine/mcp_server.py'
 ran = len(calls())
 res = S._apply(VAULT, p)
 steps = {s['step']: s for s in res['steps']}
-assert not res['ok'] and '다시 계획' in steps['claude mcp']['error'] and len(calls()) == ran, (res, calls()[ran:])
+assert not res['ok'] and 'Re-plan setup' in steps['claude mcp']['error'] and len(calls()) == ran, (res, calls()[ran:])
 assert read(claude_home / '.claude.json')['mcpServers']['osk-system']['args'] == [third]
 ''')
 
@@ -622,7 +622,7 @@ assert not rep['ok'] and 'HH:MM' in rep['errors'][0], rep
 # setup writes no daily command for Codex; the user's own command file is used as it is.
 command_file.unlink()
 rep, code = S.run(VAULT, apply=True, schedule='codex')
-assert code == 1 and not rep['ok'] and '만들지 않는다' in rep['errors'][0] and not command_file.exists(), rep
+assert code == 1 and not rep['ok'] and 'does not create' in rep['errors'][0] and not command_file.exists(), rep
 import shutil
 command_file.write_text(json.dumps([shutil.which('codex'), 'exec', '-']), encoding='utf-8')
 rep, _ = S.run(VAULT, schedule='codex')
@@ -633,7 +633,7 @@ spare_file = root / '.osk' / 'growth-command-claude.json'
 spare = rep['schedule']['claude_command']
 assert spare['action'] == 'add' and harness.get('claude').subscription_only(spare['argv']), spare
 assert rep['schedule']['command_files'] == [str(command_file), str(spare_file)], rep['schedule']
-assert 'Claude 워커' in S.text(rep), S.text(rep)
+assert 'Fallback Claude worker when Codex runs out of quota' in S.text(rep), S.text(rep)
 rep, code = S.run(VAULT, apply=True, schedule='codex')
 assert code == 2, rep
 rep, code = S.run(VAULT, apply=True, schedule='codex')
@@ -659,17 +659,17 @@ git('-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-qm', 'vau
 # The daemon commits on its own, so the repository must be able to name a committer.
 git('config', 'user.useConfigOnly', 'true')
 rep, _ = S.run(VAULT, sync=True)
-assert not rep['ok'] and '작성자' in rep['errors'][0], rep
+assert not rep['ok'] and 'commit author' in rep['errors'][0], rep
 git('config', 'user.name', 't')
 git('config', 'user.email', 't@example.com')
 # No origin: the daemon is registered to commit only, and the human steps say so.
 rep, _ = S.run(VAULT, sync=True)
 assert rep['ok'] and rep['sync']['origin'] is None and rep['sync']['task']['action'] == 'add', rep
 assert rep['sync']['targets']['action'] == 'record', rep['sync']
-assert any('커밋만' in s for s in rep['human']), rep['human']
+assert any('only commits locally' in s for s in rep['human']), rep['human']
 git('remote', 'add', 'origin', 'git@github.com:LPAIU-CS/osk-system.git')
 rep, _ = S.run(VAULT, sync=True)
-assert not rep['ok'] and '정본' in rep['errors'][0], rep
+assert not rep['ok'] and 'public upstream repository' in rep['errors'][0], rep
 bare = root.parent / 'private.git'
 git('remote', 'set-url', 'origin', str(bare))
 rep, _ = S.run(VAULT, sync=True)
@@ -682,7 +682,7 @@ with mock.patch.object(S, '_write_targets', return_value={'step': 'sync 전송 �
 assert code == 1 and f'osk-sync-{services.tag(VAULT)}' not in Fake.rows, rep
 rep, code = S.run(VAULT, apply=True, sync=True)
 assert code == 2 and rep['sync']['task']['action'] == 'add' and rep['sync']['origin'] == str(bare), rep
-assert any('비공개' in s for s in rep['human']), rep['human']
+assert any('private repo' in s for s in rep['human']), rep['human']
 rep, code = S.run(VAULT, apply=True, sync=True)
 assert code == 0 and rep['ok'] and f'osk-sync-{services.tag(VAULT)}' in Fake.rows, rep
 targets = root / '.osk' / 'sync-targets.json'
@@ -694,7 +694,7 @@ subprocess.run(['git', 'init', '-q', '--bare', str(other)], check=True, capture_
 git('remote', 'set-url', 'origin', str(other))
 rep, code = S.run(VAULT, apply=True, sync=True)
 assert code == 2 and rep['sync']['task']['action'] == 'keep' and rep['sync']['targets']['action'] == 'record', rep['sync']
-assert any('sync-targets' in s for s in rep['human']) and any('비공개' in s for s in rep['human']), rep['human']
+assert any('sync-targets' in s for s in rep['human']) and any('private repo' in s for s in rep['human']), rep['human']
 rep, code = S.run(VAULT, apply=True, sync=True)
 assert code == 0 and json.loads(targets.read_text(encoding='utf-8'))['origin'] == str(other), rep
 # Uninstalling one feature leaves the hosts and the other features.
@@ -726,8 +726,8 @@ config_file.write_text(json.dumps({'claude': str(py)}), encoding='utf-8')
 (root / '.osk' / 'growth-command.json').write_text('["x"]', encoding='utf-8')
 result = S._apply(VAULT, p)
 steps = {s['step']: s for s in result['steps']}
-assert not result['ok'] and '바뀌었다' in steps['fork CLI']['error'], result
-assert '생겼다' in steps['growth command']['error'] and not Fake.rows, result
+assert not result['ok'] and 'changed after confirmation' in steps['fork CLI']['error'], result
+assert 'was created after' in steps['growth command']['error'] and not Fake.rows, result
 assert read(config_file) == {'claude': str(py)}
 ''')
 
@@ -749,7 +749,7 @@ git('remote', 'add', 'origin', str(private))
 # The fetch URL is private, but pushes go to the public canonical repository.
 git('config', 'remote.origin.pushurl', 'https://github.com/lpaiu-cs/osk-system.git')
 rep, code = S.run(VAULT, apply=True, sync=True)
-assert code == 1 and '정본' in rep['errors'][0] and not Fake.rows, rep
+assert code == 1 and 'public upstream repository' in rep['errors'][0] and not Fake.rows, rep
 # Every push target is shown and confirmed; a target added afterwards needs a new confirmation.
 git('config', 'remote.origin.pushurl', str(private))
 rep, code = S.run(VAULT, apply=True, sync=True)
@@ -779,7 +779,7 @@ rep, code = S.run(VAULT, apply=True, uninstall=True)
 assert code == 0 and rep['ok'] and not osk_entries(read(claude_home / 'settings.json'), 'start'), rep
 # Registering a feature still needs one.
 rep, _ = S.run(VAULT, schedule='claude')
-assert not rep['ok'] and '서비스 관리자' in rep['errors'][0], rep
+assert not rep['ok'] and 'service manager' in rep['errors'][0], rep
 ''')
 
     def test_a_path_the_hook_shell_would_split_is_quoted_or_refused_before_writing(self):
@@ -837,7 +837,7 @@ k = rep['hosts'][0]
 assert (k['mcp']['action'], k['mcp']['file']) == ('add', str(mcp_json)), k
 assert k['hooks']['file'] == str(mine) and set(k['hooks']['events'].values()) == {'add'}, k
 assert 'content' not in k['mcp'] and 'content' not in k['hooks'], 'the plan shows no file bodies'
-assert rep['changes'] and any('신뢰' in s for s in rep['human']), rep['human']
+assert rep['changes'] and any('trust' in s for s in rep['human']), rep['human']
 S.run(VAULT, apply=True, only=['kiro'])
 rep, code = S.run(VAULT, apply=True, only=['kiro'])
 assert code == 0 and rep['ok'], rep
@@ -880,7 +880,7 @@ mcp_json.write_text(json.dumps(data), encoding='utf-8')
 before = mcp_json.read_bytes()
 res = S._apply(VAULT, p)
 steps = {s['step']: s for s in res['steps']}
-assert not res['ok'] and '다시 계획' in steps['kiro mcp']['error'] and mcp_json.read_bytes() == before, res
+assert not res['ok'] and 'Re-plan setup' in steps['kiro mcp']['error'] and mcp_json.read_bytes() == before, res
 S.run(VAULT, apply=True, only=['kiro'])
 rep, code = S.run(VAULT, apply=True, only=['kiro'])
 assert code == 0 and read(mcp_json)['mcpServers']['osk-system']['args'] == args, read(mcp_json)

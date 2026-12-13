@@ -50,11 +50,12 @@ CONFIRM_WITHIN = 3600
 CHANGES = ("add", "replace", "remove")
 AT = "09:00"                      # 정기 실행의 기본 시각
 _NO_WINDOW = 0x08000000 if os.name == "nt" else 0
-INSTRUCTION = ("여기서 멈추고 사용자에게 이 계획을 설명한 뒤 명시적 확인을 받는다 — 기준선과 "
-               "통치 구획 보호, 호스트별 MCP·훅 변경, fork CLI와 고른 기능(정기 실행의 명령과 "
-               "시각·동기화 데몬의 origin), 백업 자리, 사용자가 할 일(human). 확인 "
-               "전에는 다시 실행하지 않는다. 확인 뒤 같은 명령을 1시간 안에 한 번 다시 실행하면 "
-               "적용한다. 계획이 그 사이 달라지면 새 확인을 요구한다.")
+INSTRUCTION = ("Stop here. Explain the plan to the user and get explicit confirmation. Cover the baseline, "
+               "protection of the governance region, MCP and hook changes for each host, the fork CLI, the "
+               "selected features (scheduled run command and time, sync daemon origin), the backup "
+               "location, and what the user needs to do (human). Do not rerun the command before "
+               "confirmation. Run the same command once more within an hour of confirmation to apply the "
+               "plan. If the plan changes in the meantime, ask for confirmation again.")
 
 
 class SetupError(Exception):
@@ -90,7 +91,7 @@ def _read_json(path: Path) -> dict:
         return {}
     data = json.loads(path.read_text(encoding="utf-8-sig"))
     if not isinstance(data, dict):
-        raise SetupError(f"{path}: JSON 객체가 아니다")
+        raise SetupError(f"{path}: Not a JSON object")
     return data
 
 
@@ -105,7 +106,7 @@ def _hooks(vault: Vault, adapter, uninstall: bool) -> dict:
         data = _read_json(path)
         table = adapter.hook_table(data)
         if not isinstance(table, dict):
-            raise SetupError(f"{path}: `hooks`가 {adapter.title}의 훅 형식이 아니다")
+            raise SetupError(f"{path}: `hooks` is not in the {adapter.title} hook format")
         _servers, registered, _errors = adapter.registrations()
     except (OSError, ValueError, SetupError) as e:
         return {"file": str(path), "error": f"{type(e).__name__}: {e}", "events": {}, "changed": False}
@@ -127,12 +128,12 @@ def _hooks(vault: Vault, adapter, uninstall: bool) -> dict:
             other = next((o for h in rest if isinstance(h, dict)
                           for o in [base.refers(base.command_tokens(h), script.name)] if o), None)
             if other:
-                notes.add(f"{name}: 다른 vault의 osk 훅이 함께 돈다({other}) — 손대지 않는다")
+                notes.add(f"{name}: Another vault's osk hooks also run here ({other}) — leaving them untouched")
         for h in registered:
             if h["event"] == name and base.fold(str(h["file"])) != base.fold(str(path)) \
                     and base.mentions(h["tokens"], script):
-                notes.add(f"{name}: {h['file']}에도 이 vault의 훅이 등록돼 있다 — 한 곳으로 줄인다"
-                          "(osk는 같은 호출을 한 번만 처리한다)")
+                notes.add(f"{name}: Hooks for this vault are also registered in {h['file']} — consolidate "
+                          "them in one place (osk processes the same call only once)")
         try:
             desired = adapter.hook_group(event, _command(vault, adapter, event))
         except ValueError as e:
@@ -183,7 +184,7 @@ def _mcp(vault: Vault, adapter, uninstall: bool) -> dict:
     elsewhere = sorted({str(s["file"]) for s in servers
                         if s["name"] == base.MCP_NAME and base.fold(str(s["file"])) not in ours})
     if elsewhere:
-        out["notes"] = [f"{f}에도 {base.MCP_NAME} 등록이 있다 — setup은 CLI가 고치는 파일만 다룬다"
+        out["notes"] = [f"{base.MCP_NAME} is also registered in {f} — setup only manages files edited by the CLI"
                         for f in elsewhere]
     if uninstall:
         out["action"], runs = ("remove", [adapter.mcp_remove_argv()]) if mine else ("absent", [])
@@ -234,9 +235,10 @@ def _mcp_cli(adapter, target: Path, runs: list, out: dict, python: Path, server:
             for argv in runs:
                 _invocation(cli, argv)
         except ValueError as e:
-            return {"action": "error", "error": f"PATH의 {adapter.cli}가 배치 파일({cli})이라 Windows가 "
-                                                f"cmd로 돌린다 — {e}. vault를 그 글자가 없는 경로로 옮기거나, "
-                                                "이 호스트를 빼려면 --harness로 고른다"}
+            return {"action": "error", "error": (
+                f"{adapter.cli} on PATH is a batch file ({cli}), so Windows runs it through cmd — {e}. Move "
+                "the vault to a path without those characters, or select hosts with --harness to exclude "
+                "this one")}
         out["run"] = runs
     return out
 
@@ -299,8 +301,8 @@ def _fork(vault: Vault, targets: list, uninstall: bool, enabled: bool | None = N
     out["entries"] = {a.name: entry for a in targets if a.fork
                       if (entry := _fork_entry(a, current, uninstall, enabled)) is not None}
     if not uninstall and out["entries"] and _synced(vault, path):
-        out["notes"] = [f"{path}이 Git에서 빠지지 않는다 — 이 기기의 CLI 경로가 다른 기기로 "
-                        "간다. `.gitignore`에 `.osk/`를 둔다"]
+        out["notes"] = [f"{path} is not ignored by Git — this device's CLI path will carry over to other "
+                        "devices. Add `.osk/` to `.gitignore`"]
     return out
 
 
@@ -314,25 +316,24 @@ def _schedule(vault: Vault, manager, harness: str | None, at: str, uninstall: bo
         out["task"] = services.plan(vault, manager, "growth", None, True)
         return out
     if not services.SCHEDULE_TIME.fullmatch(at):
-        return {**out, "error": f"시각은 24시간제 HH:MM이다 — {at!r}"}
+        return {**out, "error": f"Time must be in 24-hour format HH:MM — {at!r}"}
     if file.is_file():
         try:
             argv = json.loads(file.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError) as e:
-            return {**out, "error": f"명령 파일을 읽지 못했다 — {e}"}
+            return {**out, "error": f"Could not read the command file — {e}"}
         out["command"] = {"action": "keep", "argv": argv}
     else:
         if not harness:
-            return {**out, "error": "정기 실행에 쓸 하네스를 고른다 — 예: `--schedule claude`"}
+            return {**out, "error": "Select the harness for scheduled execution — e.g., `--schedule claude`"}
         adapter = adapters.get(harness)
         cli = _native_cli(adapter)
         if not cli:
-            return {**out, "error": f"{adapter.title} CLI를 찾지 못했다 — 설치한 뒤 다시 실행한다"}
+            return {**out, "error": f"Could not find the {adapter.title} CLI — install it and run again"}
         argv = adapter.growth_argv(cli, venv_python(vault).as_posix(), _server(vault).as_posix(), vault.root.as_posix())
         if not argv:
-            return {**out, "error": f"{adapter.title}의 정기 실행 명령은 setup이 만들지 않는다 — 명령 "
-                                    "파일을 직접 만든 뒤 다시 실행한다(SETUP 'Scope에서 Domain으로 "
-                                    "정기 재검토')"}
+            return {**out, "error": (f"setup does not create a scheduled run command for {adapter.title} — create the command "
+                                     "file yourself and run setup again (SETUP: 'Periodic re-review from Scope to Domain')")}
         out["command"] = {"action": "add", "argv": argv, "harness": harness}
     files = [file]
     # Codex가 소진인 날은 Claude 워커가 대신 돈다(#175) — 그 명령도 공급자별 파일로 둔다. 주 명령이
@@ -359,18 +360,18 @@ def _schedule(vault: Vault, manager, harness: str | None, at: str, uninstall: bo
         if checked["ok"]:
             continue
         if path == file:
-            return {**out, "error": "명령을 쓸 수 없다 — " + "; ".join(checked["violations"])}
+            return {**out, "error": "Cannot use the command — " + "; ".join(checked["violations"])}
         # 대신 돌 워커가 없으면 소진일에 쉴 뿐이다 — 정기 실행 자체는 막지 않는다.
         files.remove(path)
         out.pop("claude_command")
-        notes.append(f"Codex 소진일의 Claude 워커를 쓸 수 없어 빼고 등록한다 — " + "; ".join(checked["violations"]))
+        notes.append("Claude fallback unavailable when Codex quota is exhausted. Registering without it — " + "; ".join(checked["violations"]))
     out["command_files"] = [str(f) for f in files]
     out["task"] = services.plan(vault, manager, "growth", services.job(vault, "growth", command_files=files, at=at), False)
     if out["task"].get("action") == "add" and growth_ledger.daily_status(vault)["ran"]:
-        notes.append("최근 3일 안에 정기 실행이 돌았다 — 다른 기기에 등록돼 있으면 한 곳에만 둔다"
-                     "(결과는 대장으로 모든 기기가 나눈다)")
+        notes.append("A scheduled run occurred within the last 3 days — if it is registered on another "
+                     "device, keep it in one place (results are shared across all devices via the ledger)")
     if out["command"]["action"] == "add" and _synced(vault, file):
-        notes.append(f"{file}이 Git에서 빠지지 않는다 — `.gitignore`에 `.osk/`를 둔다")
+        notes.append(f"{file} is not ignored by Git — add `.osk/` to `.gitignore`")
     if notes:
         out["notes"] = notes
     return out
@@ -388,29 +389,29 @@ def _sync_checks(vault: Vault) -> tuple[str | None, list[str], list[str]]:
     try:
         top = git("rev-parse", "--show-toplevel")
         if top.returncode or base.fold(top.stdout.strip()) != base.fold(str(vault.root)):
-            return None, [], ["vault가 Git 저장소의 루트가 아니다 — 데몬은 저장소 루트에서만 돈다"]
+            return None, [], ["Vault is not the root of the Git repository — the daemon only runs at the repository root"]
         url = git("remote", "get-url", "origin").stdout.strip() or None
         pushes = [u.strip() for u in git("remote", "get-url", "--push", "--all", "origin").stdout.splitlines()
                   if u.strip()] if url else []
         main = git("rev-parse", "--verify", "--quiet", "refs/heads/main").returncode == 0
-        errors = [] if main else ["로컬 `main` 브랜치가 없다 — 데몬은 `main`만 동기화한다"]
+        errors = [] if main else ["No local `main` branch — the daemon syncs only `main`"]
         if git("var", "GIT_COMMITTER_IDENT").returncode != 0:      # 데몬의 커밋이 쓰는 바로 그 판정
-            errors.append("커밋할 작성자 정보가 없다 — `git config --global user.name`·`user.email`을 "
-                          "둔다(INSTALL-AGENT 1단계). 데몬은 작성자 없이 커밋하지 못한다")
+            errors.append("No commit author configured — set `git config --global user.name` and `user.email` "
+                          "(INSTALL-AGENT step 1). The daemon cannot commit without an author.")
         public = [u for u in dict.fromkeys([url, *pushes]) if u and update_state.is_canonical(u)]
         if public:
-            errors.append("origin의 fetch·push 대상에 공개 정본 저장소가 있다(" + ", ".join(public)
-                          + ") — 개인 저장소만 둔다")
+            errors.append("origin's fetch/push targets include the public upstream repository (" + ", ".join(public)
+                          + ") — keep only a private repository")
         elif url and main:
             code, out, err = update_source.git_unattended(
                 ["-C", str(vault.root), "push", "--dry-run", "--porcelain", "origin", "main"], timeout=90)
             # 원격이 앞서 있으면 거절(`[rejected]`)되지만 인증은 통과했다 — 데몬은 먼저 rebase한다.
             if code and "[rejected]" not in out:
-                errors.append("묻지 않고 push하지 못했다 — 자격 증명 도우미·토큰·ssh-agent를 갖춘다: "
+                errors.append("Could not push without prompting — set up a credential helper, token, or ssh-agent: "
                               + (err or out).strip()[-200:])
         return url, pushes, errors
     except (OSError, subprocess.SubprocessError) as e:
-        return None, [], [f"git을 실행하지 못했다 — {e}"]
+        return None, [], [f"Failed to execute git — {e}"]
 
 
 def _sync(vault: Vault, manager, uninstall: bool) -> dict:
@@ -444,9 +445,10 @@ def _release(vault: Vault) -> str:
     try:
         version = json.loads((vault.root / update_state.ATTESTATION).read_text(encoding="utf-8"))["version"]
     except (OSError, ValueError, KeyError, TypeError) as e:
-        raise SetupError(f"{update_state.ATTESTATION}에서 판을 읽지 못했다 — 릴리스 태그를 clone했는가: {e}")
+        raise SetupError(f"Failed to read release version from {update_state.ATTESTATION}: {e} — did you "
+                         "clone a release tag?")
     if not update_source.semver(version):
-        raise SetupError(f"{update_state.ATTESTATION}의 판이 정식 릴리스가 아니다: {version!r}")
+        raise SetupError(f"Version in {update_state.ATTESTATION} is not an official release: {version!r}")
     return version
 
 
@@ -457,7 +459,7 @@ def _baseline(vault: Vault, uninstall: bool) -> dict | None:
     try:
         current = update_state.current_version(vault)
     except (OSError, ValueError) as e:
-        return {"state": "error", "error": f"갱신 저널을 읽지 못했다: {e}"}
+        return {"state": "error", "error": f"Could not read update journal: {e}"}
     if current:
         return {"state": "recorded", "current": current}
     try:
@@ -477,18 +479,19 @@ def _human(vault: Vault, items: list[dict], baseline: dict | None, uninstall: bo
     for item in items:
         adapter, mcp, hooks = adapters.get(item["harness"]), item["mcp"], item["hooks"]
         if mcp.get("manual"):
-            steps.append(f"{adapter.title}: `{mcp['manual']}`를 실행한다 — `{adapter.cli}` CLI가 PATH에 없다")
+            steps.append(f"{adapter.title}: Run `{mcp['manual']}` — the `{adapter.cli}` CLI is not in PATH")
         if mcp.get("manual_edit"):
             steps.append(mcp["manual_edit"])
         if adapter.trust and not uninstall:
             steps.append(adapter.trust)
         if uninstall and (hooks.get("changed") or mcp.get("action") in CHANGES):
-            steps.append(f"{adapter.title}의 세션을 새로 연다 — 훅과 MCP는 세션을 시작할 때 읽힌다")
+            steps.append(f"Start a new {adapter.title} session — hooks and MCP are loaded at session start")
     if not items and not uninstall:
-        steps.append(f"이 기기에서 {'·'.join(a.title for a in adapters.ADAPTERS)}의 흔적(설정 폴더·"
-                     "PATH의 CLI)을 찾지 못했다 — 설치한 뒤 다시 실행하거나 --harness로 고른다")
+        steps.append(f"Could not find any trace of {'·'.join(a.title for a in adapters.ADAPTERS)} on this "
+                     "device (config folder or CLI in PATH) — install one and re-run, or select one with "
+                     "--harness")
     if baseline and baseline.get("state") == "record":
-        steps.append("기준선 기록(`00_Scope/Workbench/_ledger/update.jsonl`)을 커밋한다")
+        steps.append("Commit the baseline record (`00_Scope/Workbench/_ledger/update.jsonl`)")
     if not uninstall:
         steps += _extras_human(vault, extras)
     if not uninstall and items:
@@ -506,11 +509,11 @@ def _fork_human(fork: dict) -> list[str]:
     for name, e in fork.get("entries", {}).items():
         adapter = adapters.get(name)
         if e["action"] == "manual":
-            steps.append(f"{adapter.title} fork: 네이티브 CLI를 찾지 못했다 — `{fork['file']}`에 "
-                         f"`{name}` CLI의 절대 경로를 적는다(시작 안내서 '백그라운드 fork 검토')")
+            steps.append(f"{adapter.title} fork: native CLI not found — enter the absolute path to the `"
+                         f"{name}` CLI in `{fork['file']}` (Getting Started guide, 'Background fork review')")
         elif e["action"] in ("add", "replace") and e["path"] is not None:
-            steps.append(f"{adapter.title} fork: `{e['path']} {adapter.login}`로 구독 로그인하고 "
-                         f"`osk.cli fork doctor --harness {name}`로 확인한다")
+            steps.append(f"{adapter.title} fork: run `{e['path']} {adapter.login}` to sign in with your "
+                         f"subscription, then verify the setup with `osk.cli fork doctor --harness {name}`")
     return steps
 
 
@@ -519,29 +522,31 @@ def _extras_human(vault: Vault, extras: dict) -> list[str]:
     s = extras.get("schedule") or {}
     if s.get("command", {}).get("harness"):
         adapter = adapters.get(s["command"]["harness"])
-        steps.append(f"정기 실행은 {adapter.title}의 구독 로그인으로 돈다 — "
-                     f"`{s['command']['argv'][0]} {adapter.login}`")
+        steps.append(f"Scheduled runs use your {adapter.title} subscription — sign in with `"
+                     f"{s['command']['argv'][0]} {adapter.login}`")
     if s.get("task", {}).get("action") in ("add", "replace"):
-        steps.append("정기 실행을 한 번 직접 돌려 결과를 확인한다: `" + core.shell_join(
+        steps.append("Manually trigger the scheduled run once to check the result: `" + core.shell_join(
             [str(venv_python(vault)), str(services.script(vault, "growth")), "--command-file", s["command_file"],
              "--limit", "1"]) + "`")
     y = extras.get("sync") or {}
     recording = (y.get("targets") or {}).get("action") == "record"
     if y.get("task", {}).get("action") in ("add", "replace") or recording:
         if y.get("origin"):
-            steps.append("origin의 push 대상(" + ", ".join(y.get("push") or [y["origin"]])
-                         + ")이 모두 비공개 저장소인지 확인한다 — 데몬은 vault 전체를 커밋해 그곳에 올린다. "
-                         "주소만으로는 공개 여부를 알 수 없다: 저장소 설정에서 본다")
+            steps.append("Verify that origin's push targets (" + ", ".join(y.get("push") or [y["origin"]])
+                         + (") are all private repositories — the daemon commits the entire vault and "
+                            "pushes it to each target. Check the repository settings, since the URL alone "
+                            "does not tell you whether a repository is private."))
         else:
-            steps.append("원격이 없어 데몬은 커밋만 한다 — 이 기기 밖에는 사본이 없다. 비공개 저장소를 "
-                         "origin으로 더한 뒤 `setup.py --apply --sync`를 다시 돌려 확인하면 push한다"
-                         "(docs/OPERATE-AGENT.md)")
+            steps.append("No remote is configured, so the daemon only commits locally. There is no copy "
+                         "outside this device. To enable pushes, add a private repository as origin and "
+                         "rerun `setup.py --apply --sync` to verify it (docs/OPERATE-AGENT.md).")
     if recording:
-        steps.append("데몬은 지금 확인한 fetch·push 대상으로만 보낸다(`.osk/sync-targets.json`) — origin이나 "
-                     "push 대상을 바꾸면 `setup.py --apply --sync`를 다시 돌려 확인한다")
+        steps.append("The daemon syncs only with the fetch/push targets you just confirmed "
+                     "(`.osk/sync-targets.json`). If you change origin or the push targets, rerun `setup.py "
+                     "--apply --sync` to confirm the new targets.")
     if any((extras.get(k) or {}).get("task", {}).get("backend") == "systemd"
            and extras[k]["task"].get("action") in ("add", "replace") for k in ("schedule", "sync")):
-        steps.append("로그아웃한 뒤에도 돌게 하려면 `loginctl enable-linger $USER`를 실행한다")
+        steps.append("To keep it running after logout, run `loginctl enable-linger $USER`")
     return steps
 
 
@@ -556,7 +561,7 @@ def _extras_changes(extras: dict) -> bool:
 
 
 def _extras_errors(extras: dict) -> list[str]:
-    names = {"fork": "fork", "schedule": "정기 실행", "sync": "동기화 데몬"}
+    names = {"fork": "fork", "schedule": "Scheduled run", "sync": "Sync Daemon"}
     return [f"{names[k]}: {e}" for k, part in extras.items()
             for e in (part.get("error"), part.get("task", {}).get("error")) if e]
 
@@ -588,7 +593,7 @@ def plan(vault: Vault, only: list[str] | None = None, uninstall: bool = False, *
     errors = [f"{i['title']} {part}: {i[part]['error']}" for i in items for part in ("mcp", "hooks")
               if i[part].get("error")] + _extras_errors(extras)
     if baseline and baseline.get("state") == "error":
-        errors.append(f"기준선: {baseline['error']}")
+        errors.append(f"Baseline: {baseline['error']}")
     # 확인 대상은 osk 조치다 — 설정 파일의 다른 내용은 쓰기 직전에 최신으로 다시 읽으므로
     # (`_write`) 그것이 바뀌었다고 다시 확인받을 일은 없다.
     identity = {"root": str(vault.root), "python": str(venv_python(vault)), "uninstall": uninstall,
@@ -634,8 +639,8 @@ def _record_baseline(vault: Vault, b: dict) -> dict:
         return {"ok": False, "error": str(e)}
     if rep.get("approval_required"):
         update.withdraw(vault)
-        return {"ok": False, "error": "기준선 계획이 확인 뒤 바뀌었다 — 적용하지 않았다. "
-                                      "setup을 다시 계획해 확인받는다"}
+        return {"ok": False, "error": ("The baseline plan changed after confirmation — it was not applied. Re-plan setup and get "
+                                       "confirmation again")}
     return {"ok": bool(rep.get("ok")), "current": update_state.current_version(vault),
             "governance_protected": rep.get("governance_protected")}
 
@@ -653,8 +658,9 @@ def _write(step: dict, path: Path, replan, keys: tuple, approved: dict, stamp: s
         if fresh.get("error"):
             return {**step, "ok": False, "error": fresh["error"]}
         if [fresh.get(k) for k in keys] != [approved.get(k) for k in keys]:
-            return {**step, "ok": False, "error": "확인 뒤 osk 항목이 바뀌었다 — 쓰지 않았다. "
-                                                  "setup을 다시 계획해 확인받는다"}
+            return {**step, "ok": False, "error": (
+                "The osk entries changed after confirmation — no changes were written. Re-plan setup and "
+                "get confirmation again")}
         if "content" not in fresh:
             return {**step, "ok": True, key: fresh[key]}
         if (path.read_bytes() if path.is_file() else None) != before:
@@ -667,7 +673,7 @@ def _write(step: dict, path: Path, replan, keys: tuple, approved: dict, stamp: s
             core.atomic_write(path, (json.dumps(fresh["content"], ensure_ascii=False, indent=2)
                                      + "\n").encode("utf-8"))
         return {**step, "ok": True, key: fresh[key], **({"backup": backup} if backup else {})}
-    return {**step, "ok": False, "error": "쓰는 동안 설정 파일이 계속 바뀌었다 — 쓰지 않았다"}
+    return {**step, "ok": False, "error": "The configuration file kept changing during write attempts — no changes were written"}
 
 
 def _write_hooks(vault: Vault, adapter, approved: dict, uninstall: bool, stamp: str) -> dict:
@@ -688,7 +694,8 @@ def _apply_mcp_cli(vault: Vault, adapter, mcp: dict, uninstall: bool, stamp: str
     now = _mcp(vault, adapter, uninstall)
     if any(now.get(k) != mcp.get(k) for k in ("action", "run", "replaces")):
         return [{"step": f"{adapter.name} mcp", "ok": False,
-                 "error": "확인 뒤 MCP 등록이 바뀌었다 — 실행하지 않았다. setup을 다시 계획해 확인받는다"}], []
+                 "error": "The MCP registration changed after confirmation — the command was not run. "
+                          "Re-plan setup and get confirmation again"}], []
     backups = [b for f in mcp["files"] for b in [_backup(Path(f), stamp)] if b]
     cli = shutil.which(adapter.cli)
     done = []
@@ -765,8 +772,9 @@ def _write_fork(vault: Vault, approved: dict, uninstall: bool, stamp: str) -> di
     with core.device_lock(vault):
         now = _fork(vault, [adapters.get(n) for n in approved["entries"]], uninstall, approved["enabled"])
         if now.get("error") or now["entries"] != approved["entries"]:
-            return {**step, "ok": False, "error": "확인 뒤 fork 설정이 바뀌었다 — 쓰지 않았다. "
-                                                  "setup을 다시 계획해 확인받는다"}
+            return {**step, "ok": False, "error": (
+                "The fork configuration changed after confirmation — no changes were written. Re-plan setup "
+                "and get confirmation again")}
         data = _read_json(path)
         for name, e in approved["entries"].items():
             if e["action"] in ("add", "replace"):
@@ -788,8 +796,9 @@ def _write_command(vault: Vault, file: str, argv: list[str]) -> dict:
     step = {"step": "growth command", "file": str(path)}
     with core.device_lock(vault):
         if path.exists():
-            return {**step, "ok": False, "error": "확인 뒤 명령 파일이 생겼다 — 덮지 않았다. "
-                                                  "setup을 다시 계획해 확인받는다"}
+            return {**step, "ok": False, "error": (
+                "The command file was created after confirmation — it was not overwritten. Re-plan setup "
+                "and get confirmation again")}
         path.parent.mkdir(parents=True, exist_ok=True)
         core.atomic_write(path, (json.dumps(argv, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
     return {**step, "ok": True}
@@ -802,8 +811,8 @@ def _stop_daemon(vault: Vault) -> list[int]:
     pids = daemon_control.daemon_pids(vault)
     if pids:
         with open(daemon_control.sync_lock_path(vault), "w") as lock:
-            daemon_control.lock_within(lock, 120, "작업 트리 변경 잠금이 2분 넘게 풀리지 않는다 — "
-                                           "잠시 후 다시 실행한다")
+            daemon_control.lock_within(lock, 120, "Working tree modification lock has not cleared after more "
+                                                  "than 2 minutes — retry shortly")
             try:
                 daemon_control.kill_processes(pids)
             finally:
@@ -814,7 +823,7 @@ def _stop_daemon(vault: Vault) -> list[int]:
 def _write_targets(vault: Vault, part: dict, uninstall: bool) -> dict:
     """데몬이 보낼 대상을 적는다 — 확인한 계획의 origin·push 대상 그대로. 해제면 지운다."""
     path = vault.root / vault_sync.TARGETS
-    step = {"step": "sync 전송 대상", "file": str(path)}
+    step = {"step": "remote sync targets", "file": str(path)}
     try:
         with core.device_lock(vault):
             if uninstall:
@@ -913,25 +922,25 @@ def text(rep: dict) -> str:
     lines = []
     b = rep.get("baseline")
     if b:
-        lines.append({"recorded": f"기준선: 기록돼 있다({b.get('current')})",
-                      "record": f"기준선: {b.get('version')}을 적는다 — 관리 파일 {b.get('files')}개, "
-                                f"통치 구획 보호 {b.get('governance')}",
-                      "error": f"기준선: 계획하지 못했다 — {b.get('error')}"}[b["state"]])
+        lines.append({"recorded": f"Baseline: already recorded ({b.get('current')})",
+                      "record": f"Baseline: record {b.get('version')} — managed files: {b.get('files')} · "
+                                f"governance region protection: {b.get('governance')}",
+                      "error": f"Baseline: could not create the plan — {b.get('error')}"}[b["state"]])
     for h in rep.get("hosts", []):
         mcp, hooks = h["mcp"], h["hooks"]
         lines.append(f"{h['title']}: MCP {mcp.get('action')}"
                      + (f" {mcp['file']}" if adapters.get(h["harness"]).mcp_direct and mcp.get("file") else "")
                      + (f" ({mcp['error']})" if mcp.get("error") else ""))
         if hooks.get("file"):
-            lines.append(f"  훅 {hooks['file']}: " + ", ".join(f"{k} {v}" for k, v in hooks["events"].items())
+            lines.append(f"  Hooks in {hooks['file']}: " + ", ".join(f"{k} {v}" for k, v in hooks["events"].items())
                          + (f" ({hooks['error']})" if hooks.get("error") else ""))
-        lines += [f"  참고: {n}" for n in hooks.get("notes", [])]
+        lines += [f"  Note: {n}" for n in hooks.get("notes", [])]
     fork = rep.get("fork")
     if fork:
         lines.append(f"fork CLI {fork['file']}: " + (", ".join(
             f"{n} {e['action']}" + (f" ({e['path']})" if e.get("path") else "")
-            for n, e in fork.get("entries", {}).items()) or "대상 없음"))
-    for key, title in (("schedule", "정기 실행"), ("sync", "동기화 데몬")):
+            for n, e in fork.get("entries", {}).items()) or "No targets"))
+    for key, title in (("schedule", "Scheduled run"), ("sync", "Sync Daemon")):
         part = rep.get(key)
         if not part:
             continue
@@ -939,25 +948,26 @@ def text(rep: dict) -> str:
         lines.append(f"{title}: {task.get('action', '-')}" + (f" {task['id']}" if task.get("id") else "")
                      + (f" — {task['command']}" if task.get("command") else ""))
         if part.get("command"):
-            lines.append(f"  명령 파일 {part['command_file']}: {part['command']['action']} — "
+            lines.append(f"  Command file {part['command_file']}: {part['command']['action']} — "
                          + core.shell_join(part["command"]["argv"]))
         if part.get("claude_command"):
             spare = part["claude_command"]
-            lines.append(f"  Codex 소진일의 Claude 워커 {spare['file']}: {spare['action']}"
+            lines.append(f"  Fallback Claude worker when Codex runs out of quota ({spare['file']}): "
+                         f"{spare['action']}"
                          + (" — " + core.shell_join(spare["argv"]) if spare.get("argv") else ""))
         if part.get("origin"):
             lines.append(f"  origin: {part['origin']} — push: {', '.join(part.get('push') or [])}")
-        lines += [f"  걷는다: {i}" for i in task.get("remove", [])]
+        lines += [f"  Remove: {i}" for i in task.get("remove", [])]
     for part in (rep.get("fork"), rep.get("schedule"), rep.get("sync")):
         for n in (part or {}).get("notes", []) + (part or {}).get("task", {}).get("notes", []):
-            lines.append(f"참고: {n}")
+            lines.append(f"Note: {n}")
     for step in rep.get("steps", []):
-        lines.append(f"{'완료' if step['ok'] else '실패'}: {step['step']}"
+        lines.append(f"{'Completed' if step['ok'] else 'Failed'}: {step['step']}"
                      + (f" — {step.get('error') or step.get('output')}" if not step["ok"] else ""))
-    lines += [f"백업: {b}" for b in rep.get("backups", [])]
+    lines += [f"Backup: {b}" for b in rep.get("backups", [])]
     lines.extend([rep["note"]] if rep.get("note") else [])
-    lines += [f"할 일: {s}" for s in rep.get("human", [])]
-    lines += [f"오류: {e}" for e in rep.get("errors", [])]
+    lines += [f"Next step: {s}" for s in rep.get("human", [])]
+    lines += [f"Error: {e}" for e in rep.get("errors", [])]
     return "\n".join(lines)
 
 
@@ -976,22 +986,23 @@ def _pick_hosts() -> list[str]:
 def _interactive(vault: Vault, uninstall: bool, only: list[str] | None, choices: dict) -> int:
     """마법사 — 고를 기능을 묻고, 계획을 보여 주고, 단말에서 확인받아 적용한다(선택 경로)."""
     if not sys.stdin.isatty():
-        sys.exit("중단 — --interactive는 대화형 단말에서 쓴다. 에이전트는 --apply 두 단계를 쓴다")
+        sys.exit("Aborted — --interactive requires an interactive terminal. Agents must use the two-step "
+                 "--apply procedure")
     if not uninstall and not only:
         only = _pick_hosts()
     if not uninstall and choices["schedule"] is None and not choices["sync"]:
         yes = lambda q: input(q).strip().lower() == "y"
-        pick = input("매일 한 번 도는 정기 실행을 등록할까요? 쓸 하네스(claude·codex)를 적거나 "
-                     "Enter로 건너뜁니다: ").strip().lower()
+        pick = input("Register a daily review run? Enter the harness to use (claude or codex), or press "
+                     "Enter to skip: ").strip().lower()
         choices["schedule"] = pick if pick in adapters.fork_names() else None
-        choices["sync"] = yes("Git 동기화 데몬을 등록할까요? origin이 개인 저장소여야 합니다 [y/N] ")
+        choices["sync"] = yes("Register the Git sync daemon? origin must be a private repository [y/N] ")
     p = plan(vault, only, uninstall, **choices)
     print(text(report(p)))
     if not p["ok"] or not p["changes"]:
-        print(_unchanged(p) if p["ok"] else "계획에 오류가 있어 적용하지 않는다.")
+        print(_unchanged(p) if p["ok"] else "The plan contains errors and will not be applied.")
         return 0 if p["ok"] else 1
-    if input("이 계획을 적용합니까? [y/N] ").strip().lower() != "y":
-        print("중단")
+    if input("Apply this plan? [y/N] ").strip().lower() != "y":
+        print("Aborted")
         return 1
     result = _apply(vault, p)
     print(text(result))
@@ -1000,33 +1011,36 @@ def _interactive(vault: Vault, uninstall: bool, only: list[str] | None, choices:
 
 def main(argv: list[str] | None = None) -> int:
     vault = Vault.open()
-    ap = argparse.ArgumentParser(prog="setup", description="osk를 이 기기의 하네스에 잇는다")
+    ap = argparse.ArgumentParser(prog="setup", description="Connect osk to harnesses on this device")
     ap.add_argument("--apply", action="store_true",
-                    help="계획을 적용한다 — 첫 호출은 확인을 요청하고 멈춘다")
-    ap.add_argument("--uninstall", action="store_true", help="이 vault의 osk 등록만 걷어 낸다")
+                    help="Apply the plan — the first run asks for confirmation and stops")
+    ap.add_argument("--uninstall", action="store_true", help="Remove only the osk registrations for this vault")
     ap.add_argument("--harness", action="append", choices=adapters.NAMES,
-                    help="이 호스트만 잇는다(여러 번 쓸 수 있다)")
+                    help="Connect only the specified host (repeat this option to select multiple hosts)")
     ap.add_argument("--interactive", action="store_true",
-                    help="계획을 보여 주고 단말에서 확인받아 적용한다")
+                    help="Show the plan, ask for confirmation in the terminal, then apply it")
     fork_flags = ap.add_mutually_exclusive_group()
     fork_flags.add_argument("--fork", action="store_true", default=None,
-                            help="백그라운드 검토를 다시 켠다. 해제 시에는 fork 설정만 걷는다")
+                            help=("Re-enable background review. With --uninstall, remove only the fork "
+                                  "configuration."))
     fork_flags.add_argument("--no-fork", dest="fork", action="store_false",
-                            help="백그라운드 검토를 끄고 세션 안에서 검토한다")
+                            help="Disable background review and use in-session review instead.")
     ap.add_argument("--schedule", nargs="?", const="", metavar="HARNESS",
-                    help="매일 도는 정기 실행을 등록한다 — 명령 파일이 없으면 그 하네스로 만든다")
-    ap.add_argument("--at", default=AT, help=f"정기 실행 시각(24시간제 HH:MM, 기본 {AT})")
+                    help=("Register a daily scheduled run. If the command file is missing, create it for the "
+                          "selected harness."))
+    ap.add_argument("--at", default=AT, help=f"Scheduled run time (24-hour HH:MM, default: {AT})")
     ap.add_argument("--sync", action="store_true",
-                    help="Git 동기화 데몬을 상시 서비스로 등록한다(origin이 개인 저장소여야 한다)")
+                    help=("Register the Git sync daemon as a persistent service (origin must be a private "
+                          "repository)"))
     a = ap.parse_args(argv)
     if a.uninstall and a.fork is False:
-        ap.error("--uninstall과 --no-fork는 함께 쓰지 않는다")
+        ap.error("--uninstall and --no-fork cannot be used together")
     if a.schedule and a.schedule not in adapters.fork_names():
-        ap.error(f"--schedule은 {', '.join(adapters.fork_names())} 중 하나다")
+        ap.error(f"--schedule must be one of {', '.join(adapters.fork_names())}")
     choices = {"fork": a.fork, "schedule": a.schedule, "at": a.at, "sync": a.sync}
     if a.interactive:
         if a.apply:
-            ap.error("--interactive와 --apply는 함께 쓰지 않는다")
+            ap.error("--interactive and --apply cannot be used together")
         return _interactive(vault, a.uninstall, a.harness, choices)
     out, code = run(vault, apply=a.apply, uninstall=a.uninstall, only=a.harness, **choices)
     sys.stdout.buffer.write((json.dumps(out, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))

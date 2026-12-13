@@ -34,9 +34,9 @@ def requested_tag(url: str, pin: str | None) -> str:
             raise update_state.UpdateError("정본에 정식 릴리스 태그(vX.Y.Z)가 없다")
         return latest
     if not semver(pin):
-        raise update_state.UpdateError(f"명시 ref/pin은 vX.Y.Z 태그여야 한다: {pin}")
+        raise update_state.UpdateError(f"An explicit ref or pin must be a vX.Y.Z tag: {pin}")
     if not tag_exists(url, pin):
-        raise update_state.UpdateError(f"정본에 그 릴리스 태그가 없다: {pin}")
+        raise update_state.UpdateError(f"Release tag not found in the upstream repository: {pin}")
     return pin
 
 
@@ -66,7 +66,7 @@ def latest_release_tag(url: str, *, timeout: float = 60,
         r = subprocess.run(["git", *query], capture_output=True, text=True, timeout=timeout)
         code, stdout, stderr = r.returncode, r.stdout, r.stderr
     if code != 0:
-        raise update_state.UpdateError(f"정본 태그 조회 실패({url}): {stderr.strip()[-200:]}")
+        raise update_state.UpdateError(f"Upstream tag lookup failed ({url}): {stderr.strip()[-200:]}")
     best = None
     for line in stdout.splitlines():
         name = line.rsplit("refs/tags/", 1)[-1].strip()
@@ -111,8 +111,7 @@ def fetch_git(url: str, tag: str, dest: Path) -> Path:
         r = subprocess.run(["git", *a], capture_output=True, text=True,
                            timeout=300, **k)
         if r.returncode != 0:
-            raise update_state.UpdateError(f"정본 fetch 실패({url} {tag}): "
-                              f"{r.stderr.strip()[-300:]}")
+            raise update_state.UpdateError(f"Upstream fetch failed ({url} {tag}): {r.stderr.strip()[-300:]}")
         return r
     _g("init", "-q", str(d))
     # 체크아웃 바이트를 **인스턴스의 git 설정에서 떼어 낸다.** 증빙의 해시는
@@ -148,23 +147,24 @@ def fetch_bundle(src: str, dest: Path) -> Path:
         inner = [d for d in out.iterdir() if d.is_dir()]
         return inner[0] if len(inner) == 1 and not any(
             f.is_file() for f in out.iterdir()) else out
-    raise update_state.UpdateError(f"bundle이 아니다(디렉터리·tar만): {src}")
+    raise update_state.UpdateError(f"Invalid bundle: {src} — expected a directory or tar archive")
 
 
 # ── 비준증빙 대조 ────────────────────────────────────────────────────────
 def load_release(tree: Path) -> dict:
     ap = tree / update_state.ATTESTATION
     if not ap.exists():
-        raise update_state.UpdateError("정본 릴리스가 아니다 — 비준증빙(release.json)이 없다"
-                          " (시행령 §10 6항)")
+        raise update_state.UpdateError("Not an upstream release — ratification attestation (release.json) "
+                                       "is missing (Bylaws §10(6))")
     try:
         rel = json.loads(ap.read_text(encoding="utf-8"))
     except ValueError as e:
-        raise update_state.UpdateError(f"비준증빙 판독 실패: {e}")
+        raise update_state.UpdateError(f"Failed to read the ratification attestation: {e}")
     if not isinstance(rel.get("files"), dict) or not rel.get("version"):
-        raise update_state.UpdateError("비준증빙 형식 위반 — version·files가 필요하다")
+        raise update_state.UpdateError("Invalid ratification attestation format — version and files are required")
     if not re.match(update_state.VERSION_RE, str(rel["version"])):
-        raise update_state.UpdateError(f"비준증빙 version 형식 위반(vX.Y.Z): {rel['version']}")
+        raise update_state.UpdateError("Invalid ratification attestation version format (expected vX.Y.Z): "
+                                       f"{rel['version']}")
     return rel
 
 
@@ -179,9 +179,9 @@ def verify_attestation(tree: Path, rel: dict) -> list[str]:
     for p, h in sorted(rel["files"].items()):
         f = resolve_within(tree, p)
         if f is None:
-            errs.append(f"증빙 경로가 트리 밖으로 벗어난다(경로 봉쇄 실패): {p}")
+            errs.append(f"Attestation path resolves outside the tree (path confinement check failed): {p}")
         elif not f.is_file():
-            errs.append(f"증빙의 파일이 없다: {p}")
+            errs.append(f"File listed in the attestation is missing: {p}")
         elif sha256_file(f) != h:
-            errs.append(f"해시 불일치: {p}")
+            errs.append(f"Hash mismatch: {p}")
     return errs

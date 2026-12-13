@@ -138,7 +138,7 @@ class Backend:
         r = self._run(argv)
         out, err = _text(r.stdout), _text(r.stderr)
         if check and r.returncode:
-            raise OSError(f"{' '.join(argv[:3])} 실패({r.returncode}): {(err or out).strip()[-300:]}")
+            raise OSError(f"{' '.join(argv[:3])} failed (exit {r.returncode}): {(err or out).strip()[-300:]}")
         return out
 
 
@@ -473,21 +473,21 @@ def plan(vault: Vault, manager: Backend | None, kind: str, job: dict | None, uni
     if manager is None:
         # 등록할 수 없다는 뜻이지 걷을 것이 있다는 뜻이 아니다 — 해제는 다른 등록의 해제를 막지 않는다.
         if uninstall:
-            return {"action": "absent", "notes": ["이 기기에서 서비스 관리자를 찾지 못했다 — "
-                                                  "걷을 운영체제 등록이 없다"]}
-        return {"action": "error", "error": "이 기기의 서비스 관리자(작업 스케줄러·launchd·"
-                                            "systemd)를 찾지 못했다 — SETUP의 수동 절차를 따른다"}
+            return {"action": "absent", "notes": ["No service manager found on this device — there is no OS registration to remove"]}
+        return {"action": "error", "error": (
+            "Could not find a service manager on this device (Task Scheduler, launchd, systemd) — follow "
+            "the manual steps in SETUP")}
     out: dict = {"backend": manager.name, "id": manager.ident(kind)}
     try:
         rows = manager.entries()
     except (OSError, ValueError, subprocess.SubprocessError) as e:
-        return {**out, "action": "error", "error": f"등록을 읽지 못했다: {e}"}
+        return {**out, "action": "error", "error": f"Failed to read registration: {e}"}
     mine = [r for r in rows if owns(vault, kind, r["name"], r["tokens"])]
     inside = base.fold(str(vault.root)) + "/"
     others = [r["id"] for r in rows if not any(owns(vault, k, r["name"], r["tokens"]) for k in KINDS)
               and any(base.fold(t).startswith(inside) for t in r["tokens"])]
     if others:
-        out["notes"] = [f"{i}: 이 vault를 부르는 다른 등록이 있다 — 건드리지 않는다" for i in others]
+        out["notes"] = [f"{i}: Another registration targets this vault — leaving it untouched" for i in others]
     if uninstall:
         out["action"] = "remove" if mine else "absent"
     elif (len(mine) == 1 and mine[0]["name"] == manager.ident(kind)
@@ -498,7 +498,7 @@ def plan(vault: Vault, manager: Backend | None, kind: str, job: dict | None, uni
     if mine and out["action"] != "keep":
         out["remove"] = [r["id"] for r in mine]
     if job and not uninstall:
-        out["command"] = display(manager, kind, job) + (f" — 매일 {job['at']}" if job.get("at") else " — 로그온할 때")
+        out["command"] = display(manager, kind, job) + (f" — daily at {job['at']}" if job.get("at") else " — at login")
     return out
 
 
@@ -508,8 +508,9 @@ def apply(vault: Vault, manager: Backend, kind: str, job: dict | None, approved:
     step = {"step": f"{kind} ({manager.name})"}
     now = plan(vault, manager, kind, job, uninstall)
     if (now.get("action"), now.get("remove")) != (approved.get("action"), approved.get("remove")):
-        return {**step, "ok": False, "error": "확인 뒤 등록이 바뀌었다 — 하지 않았다. "
-                                              "setup을 다시 계획해 확인받는다"}
+        return {**step, "ok": False, "error": (
+            "Registration changed after confirmation — no changes were applied. Re-plan setup and get "
+            "confirmation again")}
     done, backups_ = [], []
     rows = {r["id"]: r for r in manager.entries()}
     for ident in now.get("remove", []):

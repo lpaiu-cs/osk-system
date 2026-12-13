@@ -445,7 +445,7 @@ def _unit_map(old_body: str, new_body: str, actions: list[dict]) -> dict[str, li
             continue
         if unit in rewritten:
             out[unit] = rewritten[unit]
-        elif title and unit == rechecks.OBSERVATION:
+        elif title and (1, unit) in rechecks.SECTION_HEADS:
             out[unit] = [title]
         else:
             return None
@@ -482,7 +482,7 @@ def _unsafe(ctx: _Ctx, path: Path, node_id: str, old: bytes, new: bytes, grew: b
     moved = sorted(h for h in ctx.cited.get(node_id, ())
                    if rechecks.heading_range(old, h) != rechecks.heading_range(new, h))
     if moved:       # 제목 이행과 같은 규칙이다 — 확인을 받아도, 재검토 기록을 이어 적어도 끊긴 참조는 돌아오지 않는다
-        return ("제목으로 참조된다(" + ", ".join(f"`#{h}`" for h in moved)
+        return ("Referenced by heading (" + ", ".join(f"`#{h}`" for h in moved)
                 + ") — 고치면 그 범위가 달라진다(인용은 재검토 후보가 되고, 링크는 가리키던 곳을 잃는다)")
     return None
 
@@ -601,7 +601,7 @@ def apply(vault: Vault, expect=None, demote: bool = False) -> dict:
             path = vault.root / it["path"]
             old = path.read_bytes()
             if sha256_bytes(old) != it["before"]:
-                raise RuntimeError(f"계획 뒤에 바뀐 노드 — 멈췄다: {it['path']}")
+                raise RuntimeError(f"Migration stopped — the node changed after the plan was created: {it['path']}")
             after = sha256_bytes(it["new"])
             done = Counter(a["action"] for a in it["actions"])
             core.ledger_append(em.events_path(vault), {
@@ -613,9 +613,9 @@ def apply(vault: Vault, expect=None, demote: bool = False) -> dict:
             rewritten[it["id"]] = (old, it["new"])
         carried = rechecks.carry_mechanical_edits(vault, graph.Index(vault), rewritten)
         regions = sorted({r for it in todo for r in approvals.containing_regions(vault, it["path"])})
-        close = ["## 결과", "", f"- 쓴 노드 {len(todo)}개 · 이어 적은 재검토 기록 {carried}행",
-                 "- 보호영역: " + (", ".join(regions) + " — 사용자 승인(`osk approve`)이 필요하다"
-                                  if regions else "없음"), ""]
+        close = ["## Results", "", f"- 쓴 노드 {len(todo)}개 · 이어 적은 재검토 기록 {carried}행",
+                 "- Protected regions: " + (", ".join(regions) + " — user approval (`osk approve`) is required"
+                                  if regions else "None"), ""]
         core.atomic_write(manifest, ("\n".join(head) + "\n" + "\n".join(close)).encode("utf-8"))
     return {"ok": True, **counts(items), "rechecks_carried": carried, "protected_regions": regions,
             "manifest": posix_rel(manifest, vault.root),

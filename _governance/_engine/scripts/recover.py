@@ -1,19 +1,21 @@
 #!/usr/bin/env python3
-"""갱신 트랜잭션 복구 부트스트랩 — 엔진과 **독립**이다.
+"""Bootstrap script for recovering update transactions — **independent** of the engine.
 
-근거: Mechanism §1-2 7항(미완료 트랜잭션은 pre-image로 복구한다).
+Basis: Mechanism §1-2(7) (restore incomplete transactions from their pre-update state).
 
-왜 별도 스크립트인가: 갱신은 엔진 자신(`osk/*.py`)을 교체한다. 그 도중에
-프로세스가 죽으면 엔진이 반쯤 교체된 상태가 되어 `osk.update`의 import 자체가
-깨질 수 있고, 그러면 정작 복구 코드에 도달할 수 없다. 이 파일은 표준 라이브러리만
-쓰고 osk 패키지를 import하지 않으므로 그 상황에서도 돈다.
+Why a separate script? An update replaces the engine itself (`osk/*.py`). If the
+process stops midway, only some engine files may have been replaced. Importing
+`osk.update` may then fail before recovery can start. This script uses only
+the standard library and does not import the osk package, so it can still run
+even when the engine cannot load.
 
-사용:
+Usage:
     python3 _governance/_engine/scripts/recover.py [--root <vault>] [--apply]
 
-기본은 **보고**다. `--apply`가 있어야 되돌린다. 트랜잭션이 커밋된 뒤(저널에
-`done(txn)`) 남은 표식은 파일을 건드리지 않고 표식만 정리한다(roll-forward).
-복구 자료(백업)가 없거나 손상됐으면 아무것도 지우지 않고 중단한다(fail-closed).
+The default is **report-only**. Use `--apply` to roll back. If the transaction
+has already committed (`done(txn)` in the journal), recovery clears only the
+remaining markers and leaves the updated files intact (roll-forward). If the
+backup is missing or corrupted, recovery stops without deleting anything (fail-closed).
 """
 from __future__ import annotations
 import argparse, errno, hashlib, json, os, shutil, stat, subprocess, sys, tempfile
@@ -158,7 +160,7 @@ def _rmtree_checked(d: Path) -> None:
     if d.exists():
         shutil.rmtree(d, ignore_errors=True)
     if d.exists():
-        raise RuntimeError(f"트랜잭션 영역 정리 실패 — 수동 개입 필요: {d}")
+        raise RuntimeError(f"Could not clean up the transaction directory — manual intervention required: {d}")
     _fsync_dir(d.parent)
 
 
@@ -235,7 +237,7 @@ def _journal_done(root: Path, txn: str) -> bool:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="osk-recover", description=__doc__)
-    ap.add_argument("--root", help="vault 루트 (기본: 이 스크립트에서 3단계 위)")
+    ap.add_argument("--root", help="Path to the vault root (default: three levels above the directory containing this script)")
     ap.add_argument("--apply", action="store_true")
     a = ap.parse_args(argv)
     root = Path(a.root).resolve() if a.root else\
@@ -247,12 +249,12 @@ def main(argv=None) -> int:
     # 되살린 환경에서도 데몬이 half-applied를 커밋하지 못하게 한다.
     try:
         with _exclusive(_lock_path(root, "osk-sync.lock"),
-                        "동기화 데몬이 실행 중이다 — 복구 전에 데몬을 멈춘다"),\
+                        "The sync daemon is running — stop it before starting recovery"),\
                 _exclusive(_lock_path(root, "osk-mutation.lock"),
-                           "다른 갱신·복구가 진행 중이다 — 잠시 후 다시 실행한다"):
+                           "Another update or recovery is in progress — retry shortly"):
             return _recover(root)
     except RuntimeError as e:
-        print(f"[중단] {e}", file=sys.stderr)
+        print(f"[Aborted] {e}", file=sys.stderr)
         return 2
 
 
@@ -272,7 +274,8 @@ def _recover(root: Path, report_only: bool = False) -> int:
         man = json.loads(manifest.read_text(encoding="utf-8"))
         txn, entries = man["txn"], man["entries"]
     except (OSError, ValueError, KeyError) as e:
-        print(f"[중단] manifest 손상 — 수동 개입 필요(보존: {txn_dir}): {e}",
+        print("[Aborted] Transaction manifest corrupted — manual intervention required (transaction data "
+              f"preserved at {txn_dir}): {e}",
               file=sys.stderr)
         return 2
 
@@ -281,8 +284,8 @@ def _recover(root: Path, report_only: bool = False) -> int:
     for e in entries:
         cp = _canon_rel(root, str(e.get("rel", "")))
         if cp is None:
-            print(f"[중단] 복구 경로가 봉쇄·정체성 검증 실패 — 수동 개입 "
-                  f"필요(보존: {txn_dir}): {e.get('rel')}", file=sys.stderr)
+            print("[Aborted] Recovery path failed the confinement or identity check — manual intervention "
+                  f"required (transaction data preserved at {txn_dir}): {e.get('rel')}", file=sys.stderr)
             return 2
         plan.append((cp, bool(e.get("existed")), str(e.get("backup")),
                      e.get("hash"), e.get("mode")))
@@ -305,8 +308,8 @@ def _recover(root: Path, report_only: bool = False) -> int:
     for cp, existed, key, h, _m in plan:  # 사전 검증 후 되돌린다(fail-closed)
         bp = txn_dir / "backup" / key
         if existed and (not bp.is_file() or (h and _sha256(bp) != h)):
-            print(f"[중단] 백업 부재·손상 — 복구 불가, 수동 개입 필요"
-                  f"(보존: {txn_dir}): {cp}", file=sys.stderr)
+            print("[Aborted] Backup missing or corrupted — cannot recover. Manual intervention required "
+                  f"(transaction data preserved at {txn_dir}): {cp}", file=sys.stderr)
             return 2
     for cp, existed, key, _h, mode in plan:
         p = root / cp
@@ -320,15 +323,15 @@ def _recover(root: Path, report_only: bool = False) -> int:
                 p.unlink(missing_ok=True)
                 _fsync_dir(p.parent)  # 삭제 엔트리 내구화
         except OSError as e:
-            print(f"[중단] 복구 실패 — 백업 보존({txn_dir}): {cp} {e}",
+            print(f"[Aborted] Recovery failed — backup preserved at {txn_dir}: {cp} {e}",
                   file=sys.stderr)
             return 2
     # 이 트랜잭션이 만든 디렉터리 중 **비어 있는 것만** 깊은 순서로 되돌린다
     for rel in sorted(man.get("dirs") or [], key=lambda s: -str(s).count("/")):
         cp = _canon_rel(root, str(rel))
         if cp is None:
-            print(f"[중단] 복구 대상 디렉터리가 봉쇄·정체성 검증 실패 — 수동 "
-                  f"개입 필요(보존: {txn_dir}): {rel}", file=sys.stderr)
+            print("[Aborted] Recovery target directory failed the confinement or identity check — manual "
+                  f"intervention required (transaction data preserved at {txn_dir}): {rel}", file=sys.stderr)
             return 2
         d = root / cp
         try:
@@ -337,7 +340,7 @@ def _recover(root: Path, report_only: bool = False) -> int:
             # 허용: 이미 없음(ENOENT) · 사용자 파일로 비어 있지 않음(ENOTEMPTY)
             if ex.errno in (errno.ENOENT, errno.ENOTEMPTY, errno.EEXIST):
                 continue
-            print(f"[중단] 디렉터리 복구 실패 — 백업 보존({txn_dir}): {cp} {ex}",
+            print(f"[Aborted] Directory recovery failed — backup preserved at {txn_dir}: {cp} {ex}",
                   file=sys.stderr)
             return 2
         _fsync_dir(d.parent)

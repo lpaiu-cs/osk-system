@@ -19,18 +19,22 @@ from .vault import Vault
 def unlanded(vault: Vault) -> str:
     """소속 scope가 없는 대화의 검토가 소속을 정하는 순서(시행령 §3 9항 · Mechanism §9-4 3항)."""
     return (
-        "이 대화는 아직 소속 scope가 없다(시행령 §3 9항). 먼저 남길 것이 있는지 판정한다. 남길 것이 없으면 "
-        "소속을 정하지 않고 no_value로 닫는다 — 닫음은 이번 범위에만 미치고, 대화가 이어지면 이어진 턴을 "
-        "다시 판정한다. 남길 것이 있으면 다음 순서로 소속을 정한다. ① 그 활동의 scope가 있으면 그 scope다 — "
-        "같은 활동의 다른 이름, 같은 저장소와 그 포크, 기존 scope의 활동 범위 안의 작업이 든다 — 다른 활동의 "
-        "저장소를 모듈로 품은 프로젝트에서 그 모듈을 고친 작업은 그 모듈의 활동의 scope다. "
-        "② 없고 고유한 작업 대상(저장소·연구 과제 등)을 가진, 이어지는 활동이면 그 정본 이름으로 scope를 "
-        "새로 연다. ③ 둘 다 아니면 scope를 열지 않는다 — Person에 둘 것만 Person Space에 두고, 그 근거 "
-        "라운드는 cite_round로 인용한다(인용 기록은 루트 `_cited/` 한 자리라 착지가 필요 없다). Person에 쓰기 전에 그 facet의 율령 노드"
-        "(`<facet>-law`)를 먼저 읽고, 활성인 율령이 없으면 쓰지 않는다 — 대화 안에서는 율령 작성을 사용자에게 "
-        "제안하고, 정기 실행은 deferred로 남긴다(시행령 §4 8항). "
-        f"①·②의 노드는 create_node(space=\"{vault.scope}/<이름>\")로 그 scope에 쓴다 — 성공한 쓰기가 그 scope를 "
-        "이 프로젝트의 결속에 더한다. 그 scope를 overview로 보고 허브 트리에서 노드의 자리를 정한다.\n")
+        "This conversation has no assigned scope yet (Bylaws §3(9)). First decide whether anything is worth "
+        "keeping. If nothing is, close this review with no_value and leave the scope unassigned. This "
+        "closes only the current review range. If the conversation continues, assess the new turns "
+        "separately. If there is something to keep, assign a scope in this order. ① Use the activity's "
+        "existing scope, even if the activity goes by another name. This covers the same repository and its "
+        "forks, as well as any work that falls within that scope. If a project includes another activity's "
+        "repository as a module, changes to that module belong to the other activity's scope. ② If the "
+        "activity has no scope but is ongoing and has a distinct focus, such as a repository or research "
+        "project, create a scope under its canonical name. ③ Otherwise, do not create a scope. Write to "
+        "Person Space only if the information belongs there, and cite the supporting rounds with "
+        "cite_round. All citations go in `_cited/` at the root, so they need no destination. Before writing "
+        "to Person Space, read the law node for that Facet (`<facet>-law`). If no law is active, do not "
+        "write. In a conversation, ask the user whether to draft a law. In a scheduled run, mark the review "
+        f"as deferred (Bylaws §4(8)). For ① and ②, use create_node(space=\"{vault.scope}/<name>\") to write "
+        "nodes to the chosen scope. A successful write adds that scope to this project's bindings. Use "
+        "overview to inspect the scope and choose the node's place in the hub tree.\n")
 
 
 def _known_pending(vault: Vault, limit: int | None, tried=None) -> tuple[list, int, list, list]:
@@ -502,43 +506,51 @@ def _raw_review(vault: Vault, s: dict, pending_refs: list) -> dict:
 
 def _capture_notes(st: dict, s: dict, harness: str, conversation_id: str, offline: bool) -> str:
     """지시문의 머리 — 이 대화의 포착과 원본이 어떤 상태인가. 범위를 자리로 말할 수 있으면 `st["range"]`에 적는다."""
-    text = (f"[osk 대화별 통합 대기 — {harness}/{conversation_id}]\n"
-            f"공유 scope 기억 session={json.dumps(st['session'], ensure_ascii=False)}와 "
-            "이 대화의 검토 상태는 별개다. 공유 기억이 비어 있어도 검토한다.\n")
+    text = (f"[osk conversation integration pending — {harness}/{conversation_id}]\n"
+            f"The scope memory shared under session={json.dumps(st['session'], ensure_ascii=False)} is "
+            "independent of this conversation's review status. Review the conversation even if the shared "
+            "memory is empty.\n")
     if st["capture_error"]:
-        text += f"포착 진단: {st['capture_error']} — 미완료로 남았다. 본 작업은 계속할 수 있다.\n"
+        text += (f"Capture diagnostic: {st['capture_error']} — capture remains incomplete. You can continue the "
+                 "main task.\n")
     if st["capture_recovery"]["next_action"]:
-        text += f"포착 재개: {st['capture_recovery']['next_action']}\n"
+        text += f"Resume capture: {st['capture_recovery']['next_action']}\n"
     if st["raw_review"]["state"] == "native" and not offline:
         # The range by position and short ID: the reviewer's latest turn is usually past it (#219).
         # A Stop fork gets it as a field; its packet drops this text (#226).
         st["range"] = conversation_state.range_text(s, st["pending_refs"])
-        text += (f"이번 검토 범위는 이 대화의 {st['range']}다. 원문은 vault에 "
-                 "옮기지 않았다(시행령 §2 2항). 범위 밖의 턴은 이 검토의 근거가 되지 못한다 — 그 턴은 "
-                 "자기 차례의 검토에서 다룬다.\n")
+        text += (f"Review range for this conversation: {st['range']}. The source text has not been copied "
+                 "into the vault (Bylaws §2(2)). Use only turns within this range as evidence. Handle all "
+                 "other turns in their own reviews.\n")
     elif st["raw_review"]["state"] == "verified":
-        text += ("이번 검토 범위의 저장된 raw 좌표·해시는 일치한다. 원본 포착의 미완료와 구분해 "
-                 "이 범위만 검토할 수 있다. 원본 소실을 no_value의 사유로 쓰거나 미포착 꼬리를 ACK하지 않는다.\n")
+        text += ("The coordinates and hashes of the stored raw records match for this review range. You can "
+                 "review just this range even though source capture is incomplete. Do not use source loss "
+                 "to justify no_value or ACK the uncaptured end of the conversation.\n")
     elif st["raw_review"]["state"] == "unavailable":
-        text += ("저장된 raw 검증 실패로 이번 범위의 증류·ACK를 보류한다. 원본 좌표·해시를 복구한 뒤 "
-                 f"다시 검토한다: {st['raw_review']['error']}\n")
+        text += ("Defer distillation and ACK for this range because the stored raw records failed "
+                 "verification. Restore the original coordinates and hashes, then review the range again: "
+                 f"{st['raw_review']['error']}\n")
     if st["failed_rounds"] or st["interrupted_rounds"]:
-        text += (f"원문에 실패 종료 {st['failed_rounds']}·종료 기록 없이 다음 턴으로 넘어간 부분 기록 "
-                 f"{st['interrupted_rounds']}건이 포함된다. 관측 보존이며 작업 성공을 뜻하지 않는다.\n")
+        text += (f"The source contains turns that ended in failure ({st['failed_rounds']}) and partial "
+                 f"records where the next turn began without a completion record ({st['interrupted_rounds']}). "
+                 "These records preserve observations and do not establish that the work succeeded.\n")
     if st["harness"] == "codex":
-        text += ("native_trigger는 goal·heartbeat·다른 대화에서 전달된 메시지 또는 실패·중단 뒤 입력 없는 턴이다. 앞 입력은 문맥으로만 "
-                 "보존하며 같은 의도의 재개라고 확정하지 않는다. 새 사용자 발화로 해석하지 말고, "
-                 "명시 지시 증류와 자율 성장의 증거를 구분하라.\n")
+        text += ("A native_trigger indicates a goal, a heartbeat, a message from another conversation, or a "
+                 "turn with no input after a failure or interruption. Earlier input provides context only. "
+                 "Do not assume that the same request has resumed or interpret the trigger as a new user "
+                 "utterance. Keep the distillation of explicit instructions separate from evidence of "
+                 "autonomous growth.\n")
     if st["inherited_rounds"] and st["harness"] == "codex":
-        text += (f"fork 부모 대화의 과거 {st['inherited_rounds']}턴은 부모의 몫이다 — 이 대화의 검토 대상이 "
-                 "아니고, 부모의 검토 대기도 그대로 남는다. 부모가 이 기기에서 추적되지 않으면 그 턴은 부모 "
-                 "대화를 capture해 그쪽에서 검토한다.\n")
+        text += (f"Turns inherited from the parent conversation: {st['inherited_rounds']}. Review them in "
+                 "the parent conversation only. Leave the parent's pending review intact. If this device is "
+                 "not tracking the parent conversation, capture it and review those turns there.\n")
     elif st["inherited_rounds"]:
-        text += (f"같은 scope의 부모 대화가 이미 추적한 과거 {st['inherited_rounds']}라운드는 이 대화의 "
-                 "검토 대상이 아니다. 부모의 미검토 대기는 그대로 남는다.\n")
+        text += ("Exclude the earlier rounds already tracked by the parent conversation in the same scope ("
+                 f"{st['inherited_rounds']} in total). Leave the parent's pending review intact.\n")
     if (st.get("coverage") or {}).get("ancestor_pending_tails"):
-        text += ("fork 부모의 선언된 history 범위에 미완료 꼬리가 있다. 자식의 종료로 부모 턴을 "
-                 "완료하거나 ACK하지 않는다. 부모 원본·검토 대기를 별도로 확인한다.\n")
+        text += ("The declared history range of the fork's parent ends with unfinished turns. Do not mark "
+                 "parent turns complete or ACK them just because the child conversation ended. Check the "
+                 "parent's source transcript and pending review separately.\n")
     return text
 
 
@@ -569,17 +581,17 @@ def _repair_notes(st: dict) -> str:
     """정정으로 다시 열린 검토라면 무엇이 정정됐고 무엇을 다시 봐야 하는가."""
     text = ""
     if st.get("repair"):
-        text += ("이 snapshot은 이미 검토했지만, 그 뒤 저장 라운드가 정정되어 다시 열렸다(복구 대기). "
-                 "새 대화의 완료 커서는 되감지 않았다. 정정된 라운드를 다시 읽고, 이전 증류가 정정 전 "
-                 "내용에 기댔다면 현재 노드를 재검토해 별도 증류 key로 새 증거를 만든다. "
-                 "같은 through로 명시적으로 재ACK하라. "
-                 f"정정 사유: {st['repair']['reason']}\n")
+        text += ("A correction to stored rounds reopened this previously reviewed snapshot for repair. The "
+                 "completion cursor for the new conversation has not moved back. Reread the corrected "
+                 "rounds. If an earlier distillation relied on the original content, recheck the current "
+                 "nodes and create new evidence under a separate distillation key. Explicitly ACK again "
+                 f"with the same through value. Reason for correction: {st['repair']['reason']}\n")
         if st["repair"].get("corrected"):
             # A corrected cited round is not among the review's refs; name it to be read.
-            text += ("정정된 라운드(`read_cited`로 정정본을 읽는다): "
+            text += ("Corrected rounds (read the revised versions with `read_cited`): "
                      + ", ".join(st["repair"]["corrected"]) + "\n")
         if st["repair"].get("targets"):
-            text += ("그 라운드를 출처로 쓴 노드(정정본에 비추어 다시 판단한다): "
+            text += ("Nodes that used those rounds as sources (reassess these nodes against the corrected rounds): "
                      + ", ".join(t.get("name") or t["id"] for t in st["repair"]["targets"]) + "\n")
     return text
 
@@ -617,24 +629,26 @@ def _distillation_notes(vault: Vault, harness: str, conversation_id: str, s: dic
                                     if conversation_state.receipt_current(s, st["pending_refs"], st.get("repair"), p)]
     st["proof_discovery"] = {k: discovered[k] for k in ("errors", "truncated", "scanned")}
     if st["previous_distillations"]:
-        text += ("기존 저장 증거가 있다. complete이면 본문을 다시 쓰지 말고 기존 key를 "
-                 "preserved ACK의 targets에 재사용하라. 허브 연결만 pending이면 "
-                 "update_node(name=proof.target.id, distill={resume:proof.key})를 부른 뒤 "
-                 "같은 key로 ACK하라. body/summary/edges/anchors/settle/expect_hash는 보내지 않는다. "
-                 "아래 증거의 실제 내용이 이번 검토 범위에 맞는지 먼저 확인하라.\n"
+        text += ("Proof of an earlier save is available. First check that the content in the proof below "
+                 "matches this review range. If the status is complete, reuse the existing key in targets "
+                 "for the preserved ACK without rewriting the body. If only the hub link is pending, call "
+                 "update_node(name=proof.target.id, distill={resume:proof.key}), then ACK with the same "
+                 "key. Do not send body/summary/edges/anchors/settle/expect_hash.\n"
                  + json.dumps(st["previous_distillations"], ensure_ascii=False) + "\n")
     if discovered["errors"] or discovered["truncated"]:
-        text += ("기존 증류 증거 조회가 불완전하다 — 이미 인용된 턴의 영수증을 다 보지 못했다. "
-                 "그 턴의 노드를 새로 만들기 전에 search로 기존 노드를 확인하고, 확인할 수 없을 때만 "
-                 "deferred로 남겨라. 진단: "
+        text += ("The search for earlier distillation proofs was incomplete. Some receipts for previously "
+                 "cited turns could not be read. Before creating a node for one of those turns, use search "
+                 "to check whether a node already exists. Use deferred only if you cannot verify this. "
+                 "Diagnostic: "
                  + json.dumps(st["proof_discovery"], ensure_ascii=False) + "\n")
-    text += (f"이번 검토 snapshot의 작업 키: {st['key']}\n"
-             f"새 증류의 distill.key는 `{st['key']}:<대상별 고정 접미사>`로 정하라. "
-             "기존 노드 ID 또는 새 노드 제목의 고정 slug를 접미사로 쓴다. key는 한 요청에 "
-             "결속되므로 그 요청의 재시도와 resume에만 그대로 재사용하고, 같은 대상에 다른 "
-             "내용을 더 증류하면 접미사 뒤에 -2·-3을 붙인다. 여러 대상에 같은 key를 쓰지 않는다. "
-             "새 snapshot은 새 작업 키를 쓴다. ACK만 유실됐다면 위 complete 증거의 "
-             "기존 key를 targets에 재사용하며, 같은 본문을 새 key로 다시 쓰지 않는다.\n")
+    text += (f"Work key for this review snapshot: {st['key']}\n"
+             f"For each new distillation, set distill.key to `{st['key']}:<fixed per-target suffix>`. Use "
+             "the existing node ID or a stable slug of the new node's title as the suffix. Each key "
+             "identifies one request. Reuse it unchanged only to retry or resume that request. For "
+             "additional content on the same target, append -2, -3, and so on to the suffix. Never share a "
+             "key across targets. Each new snapshot gets a new work key. If only the ACK was lost, reuse "
+             "the key from the complete proof above in targets. Do not rewrite the same body under a new "
+             "key.\n")
     return text
 
 
@@ -643,30 +657,33 @@ def _binding_notes(vault: Vault, s: dict, st: dict) -> str:
     text = ""
     workspace = s.get("workspace") or {}
     if workspace.get("warning"):
-        text += f"작업 폴더 판별: {workspace['warning']}\n"
+        text += f"Working folder detection: {workspace['warning']}\n"
     if workspace.get("one_off"):
-        text += ("이 대화의 작업 폴더는 일회성 작업 폴더라 프로젝트 키를 결속하지 않는다(Mechanism §6-2 6항) — "
-                 "쓰기 도구에 session을 주지 말고, 노드를 쓸 때마다 space를 준다.\n")
+        text += ("This conversation uses a one-off working folder, so no project key is bound (Mechanism "
+                 "§6-2(6)). Omit session from write tool calls and specify space every time you write a "
+                 "node.\n")
     elif st.get("session"):
         # 한 프로젝트가 여러 scope의 활동을 품는다(시행령 §3 10항) — 결속과 주된 scope를 알려 착지를 고르게 한다
         b = write.bindings(vault, st["session"])
         if b["scopes"]:
-            text += (f"이 프로젝트의 결속: {', '.join(b['scopes'])}"
-                     + (f" · 주된 scope {b['primary']}" if b["primary"] else
-                        " · 주된 scope 없음 — 노드를 쓸 때마다 space를 준다")
-                     + ". 다른 scope의 활동이면 create_node의 space에 그 scope를 준다(결속에 더해진다). "
-                       "이 프로젝트 자체의 활동이 속한 scope를 확인했으면 review의 primary_scope로 지정한다.\n")
+            text += (f"Binding for this project: {', '.join(b['scopes'])}"
+                     + (f" · primary scope {b['primary']}" if b["primary"] else
+                        " · no primary scope — specify space every time you write a node")
+                     + (". For work in another scope, set the space argument of create_node to that scope. "
+                        "This adds it to the project's bindings. Once you know which scope the project's "
+                        "own activity belongs to, set primary_scope in review to that scope.\n"))
     return text
 
 
 # 시행령 §3 8항(2026-11-10 사용자 결정, #273 질문 3): 대화 검토는 결속 scope의 허브 트리만 싣는다. 다른
 # scope와 Domain의 주장은 주제 검색으로만 에이전트 앞에 놓이므로, 새 노드를 쓰기 전의 검색을 지시로 강제한다.
 _SEARCH_FIRST = (
-    "노드를 새로 쓰기 전에 반드시 그 주제로 search를 먼저 불러 비슷한 기존 노드를 찾는다 — 결과에는 이 "
-    "scope 밖의 다른 scope와 Domain 노드도 든다(시행령 §3 8항). 같은 scope·Person에 주장이 같은 노드가 있으면 "
-    "갱신하고(Domain 노드는 원료 라운드 직접 증류 불가 — Scope에 두고 derived-from), 새 노드가 "
-    "찾은 노드의 주장에 실제로 기대면 derived-from으로 건다. 주제만 겹치면 걸지 않는다. search를 한 번도 "
-    "부르지 않은 세션의 create_node는 거부된다(Mechanism §6-2 10항). "
+    "Before creating a node, always call search on the topic to find similar nodes. Results include nodes "
+    "from other scopes and Domain (Bylaws §3(8)). If a node in the same scope or in Person makes the same "
+    "claim, update it. Domain nodes cannot distill raw rounds directly. Store the claim in Scope and cite "
+    "it via derived-from. If the new node relies on a claim in a node you found, add a derived-from link to "
+    "that node. A shared topic alone does not warrant a link. The engine rejects create_node if you have "
+    "never called search in this session (Mechanism §6-2(10)). "
 )
 
 
@@ -686,28 +703,29 @@ def _landing_notes(vault: Vault, s: dict, st: dict, scope: str | None) -> str:
     if tree:
         # Mechanism §9-4 3항(2026-10-06 개정): 대화 검토는 노드의 분할과 자리를 정하고, 허브의 분화는
         # 조직 검토가 맡는다. 자리의 정의는 시행령 §3 8항 그대로다.
-        text += ("노드의 분할과 자리는 이 검토가 정한다. 자리는 최상위 허브에서 그 주제를 덮는 하위 허브로 내려가 "
-                 "더 내려갈 곳이 없는 허브이며, 그 허브의 기존 갈래에 잇거나 없으면 새 갈래를 연다(시행령 §3 8항). "
-                 "create_node의 space에는 그 군집 경로를, distill.hub에는 그 허브의 이름(경로의 마지막 마디)을 쓴다. "
-                 "허브의 분화는 조직 검토가 맡으므로 하위 군집을 열지 않는다. 분화가 필요해 보이면 그 제안을 reason에 "
-                 "남긴다. 이 scope의 허브 트리:\n" + tree + "\n")
+        text += ("During this review, decide how to split and place nodes. Start at the top-level hub and "
+                 "follow the hub tree down to the deepest hub that covers the topic. Link the node to an "
+                 "existing branch of that hub, or start a branch if none exists (Bylaws §3(8)). Set the "
+                 "space argument of create_node to the cluster path and distill.hub to the hub name (the "
+                 "last segment of the path). Leave hub subdivision to the organization review. Do not "
+                 "create subclusters here. If a hub needs to split, propose the change in reason. Hub tree "
+                 "for this scope:\n" + tree + "\n")
     return text
 
 
 # #491 Step 2b: 출처 원장(_ledger/provenance.jsonl) 기반 증명, covered_by 0바이트 재확인, 2칸 관측 문법.
 _OBSERVATION_RULES = (
-    "검토하는 턴이 현행 노드보다 오래됐을 수 있다. 옛 사실은 날짜를 붙인 이력으로만 더하고, "
-    "현행 주장을 옛 내용으로 바꾸거나 약화·재배열하지 않는다. 선후가 불분명하면 보류한다. "
-    "distill.sources의 원료 라운드 출처는 출처 원장(`_ledger/provenance.jsonl`)이 자동 보존하므로 "
-    "모든 라운드마다 `# 관측` 줄을 달지 않아도 된다(derived-from은 노드만 받는다). "
-    "기존 노드가 이미 품고 있는 결정을 본문 변경 없이 재확인만 할 때는 노드를 고쳐 쓰지 말고 "
-    "`update_node(name=..., distill={key, sources, covered_by})`에 본문(`main_prose`)의 유일 구절(10..200자)을 "
-    "넘겨 0바이트로 기록한다. 사람이 읽을 핵심 관측을 노드 끝 `# 관측` 절에 남길 때는 2칸 형식 "
-    "`- 날짜 · `좌표` — 그 턴이 보인 것(50자 안팎)`으로 적는다(구형 3칸 `지지|조건|반례` 금지). "
-    "노드 끝에 관측 절(`# 관측`)이 이미 있으면 새로 열지 않고 거기에 잇고, "
-    "그 턴을 노드의 말로 해석했으면 해석을 같은 줄에 적는다. "
-    "좌표는 링크가 아니라 코드 글자로, 회상·인용 결과의 coordinate를 쓴다(`42cf0fc0#1`, "
-    "`42cf0fc0#41–42`, `42cf0fc0#12,45–47,88`). "
+    "The turn under review may predate the current node. Add older facts only as dated history. Never use "
+    "them to replace, weaken, or reorder current claims. If the sequence is unclear, defer. The provenance "
+    "ledger (`_ledger/provenance.jsonl`) automatically records raw rounds in distill.sources. You do not "
+    "need a `# Observations` line for every round. derived-from accepts only nodes. To reaffirm a decision "
+    "already in the body without rewriting it, call `update_node(name=..., distill={key, sources, "
+    "covered_by})` with a unique 10..200 character excerpt from main_prose. This records the decision "
+    "without changing the body. For key observations, use the two-column format ``- date · `coordinate` — "
+    "what the turn showed (about 50 characters)`` at the end of the node. Do not include the legacy "
+    "supports|conditional|counterexample column. Append to the existing `# Observations` section if "
+    "present. Include any interpretation in the same line. Use the coordinate returned by recall or "
+    "citation as inline code, never a link (`42cf0fc0#1`, `42cf0fc0#41–42`, `42cf0fc0#12,45–47,88`). "
 )
 
 
@@ -717,29 +735,35 @@ def _turn_notes(st: dict, stored: list, offline: bool, harness: str, conversatio
     turns = len(st["pending_refs"]) - len(stored)
     if turns and offline and st.get("repair") and not st["repair"].get("resumed"):
         # Only stored and cited rounds are corrected; the original turns in the range were not.
-        text += (f"원본 턴 {turns}개는 정정되지 않았으니 원문을 다시 읽지 않는다 — 정정된 라운드만 "
-                 "새로 판단한다.\n")
+        text += (f"The original turns ({turns} in total) are unchanged. Do not reread them. Reassess only "
+                 "the corrected rounds.\n")
     elif turns and offline:
         # The conversation ended before its own review: read only these turns from this
         # device's transcript, earlier context only on demand (Mechanism §9-4 3항). MCP
         # reads them; a sandboxed worker cannot run the CLI.
-        text += (f"원본 턴 {turns}개는 검토 시점 전에 끝난 대화의 미검토 턴이다. 각 턴을 "
-                 "read_cited(ref=<그 원본 턴>)로 이 기기의 원본 전사에서 그 턴만 읽는다. "
-                 "턴마다 선별본(≤6000자)과 바로 앞 턴의 `previous`가 온다. 앞선 맥락은 판단에 꼭 필요할 때만 "
-                 "`previous`로 한 턴씩 거슬러 읽고, 대화 전체를 읽지 않는다. 노드로 옮길 지식이 나온 턴만 "
-                 f"cite_round(conversation=\"{harness}/{conversation_id}\", turn=<턴 ID>)로 인용하고, 받은 "
-                 "round_ref를 distill.sources로 써 출처 원장과 허브 Link를 완성한다(기존 본문 재확인은 covered_by).\n")
+        text += (f"The conversation ended before review. Original turns still awaiting review: {turns}. For "
+                 "each one, use read_cited(ref=<original turn>) to read just that turn from the transcript "
+                 "on this device. The response contains an excerpt (≤6000 characters) and a `previous` "
+                 "reference to the preceding turn. Follow `previous` one turn at a time only if earlier "
+                 "context is essential. Do not read the whole conversation. Use cite_round(conversation=\""
+                 f"{harness}/{conversation_id}\", turn=<turn ID>) only for turns containing knowledge to "
+                 "preserve in a node. Use the returned round_ref in distill.sources to complete the "
+                 "provenance ledger and the hub Link. Use covered_by to reaffirm existing text.\n")
     elif turns:
         # The reviewer usually holds these turns, but not after a compaction: one call reads
         # the range (#219). Citing is the only vault write of dialogue, and only for evidence a
         # node needs (Mechanism §9 9항).
-        text += (f"원본 턴 {turns}개 중 이 대화 문맥에 남은 턴은 다시 읽지 않고 현재 scope_memory와 함께 "
-                 "후보를 찾는다. 압축 등으로 문맥에 없는 턴이 있으면 "
-                 f"read_cited(conversation=\"{harness}/{conversation_id}\", through=아래 through)로 "
-                 "이 범위만 한 번에 읽는다(턴마다 발화·응답 각 ≤1500자). 노드로 옮길 지식이 나온 범위 안 "
-                 f"턴만 cite_round(conversation=\"{harness}/{conversation_id}\", quote=그 턴 사용자 발화의 "
-                 "짧은 일부 또는 turn=read_cited가 준 short)로 인용하고, 받은 "
-                 "round_ref를 distill.sources로 써 출처 원장과 허브 Link를 완성한다(기존 본문 재확인은 covered_by). 범위 안에 남길 지식이 없으면 no_value로 닫는다.\n")
+        text += (f"Original turns in this range: {turns}. Use the turns still in context together with the "
+                 "current scope_memory to identify candidates. Do not reread those turns. If compaction or "
+                 "another cause removed any turns from context, read just this range in one call to "
+                 f"read_cited(conversation=\"{harness}/{conversation_id}\", through=<the through below>). "
+                 "For each turn, the user utterance and the response are each limited to 1500 characters. "
+                 "Cite only turns in this range that contain knowledge to preserve in a node. Use "
+                 f"cite_round(conversation=\"{harness}/{conversation_id}\", quote=<short excerpt of that "
+                 "turn's user utterance> or turn=<short returned by read_cited>). Use the returned "
+                 "round_ref in distill.sources to complete the provenance ledger and the hub Link. Use "
+                 "covered_by to reaffirm existing text. If nothing in this range is worth keeping, close it "
+                 "with no_value.\n")
     return text
 
 
@@ -747,13 +771,16 @@ def _stored_notes(stored: list) -> str:
     """저장된 기록을 읽는 법과 그 좌표들."""
     text = ""
     if stored:
-        text += ("저장된 기록은 현재 scope_memory와 함께 read_cited(view=review) 선별본으로 본다. "
-                 "보존할 주장이나 모순을 확인할 때만 query로 필요한 원료 근거를 좁혀 읽고, 원본 hash를 "
-                 "출처에 쓴다. 선별본 생략은 무가치의 증거가 아니다. 원래 세션도 선의로 일했다 — "
-                 "대화가 진술한 도구 결과는 그 세션의 보고로 받아 진술된 만큼 쓰고, 도구 원문이 "
-                 "안 보인다는 이유로 보류하지 않는다. 진술되지 않은 것은 지어내지 않는다. "
-                 "max_chars 증가·기록 전량 이어읽기·전사 전체 shell 출력으로 우회하지 않는다. "
-                 "선택한 기록 출처와 허브 Link를 distill로 완성한다.\n" + "\n".join(stored) + "\n")
+        text += ("Review the excerpts returned by read_cited(view=review) alongside the current "
+                 "scope_memory. Use query only to verify a claim worth preserving or to check a "
+                 "contradiction. Retrieve just the raw evidence you need. Record the original hash with the "
+                 "source. An omission from an excerpt tells you nothing about the value of the omitted "
+                 "material. Assume the original session acted in good faith. Treat tool results described "
+                 "in the conversation as that session's report. Use only what it reported, without "
+                 "inventing details. Do not defer merely because the raw tool output is unavailable. Do not "
+                 "circumvent these limits by increasing max_chars, reading the entire record in sequence, "
+                 "or printing the full transcript in a shell. Use distill to complete the source record and "
+                 "hub Link for each selected record.\n" + "\n".join(stored) + "\n")
     return text
 
 
@@ -761,14 +788,17 @@ def _ack_notes(vault: Vault, harness: str, conversation_id: str, st: dict) -> st
     """판정을 적어 내는 명령과 그 꼴."""
     command = core.cli_command(vault, "integration", "review", "--harness", harness,
                                "--conversation", conversation_id)
-    text = "남길 지식이 없는 라운드까지 노드에 억지로 넣지 않는다.\n"
-    text += (f"실행 명령({ 'PowerShell' if os.name == 'nt' else 'shell' }):\n{command}\n위 명령에 UTF-8 JSON을 stdin으로 전달하라: "
+    text = "If a round has no knowledge worth keeping, do not force it into a node.\n"
+    text += (f"Command ({'PowerShell' if os.name == 'nt' else 'shell'}):\n"
+             f"{command}\nPass UTF-8 JSON to the command above via stdin: "
              + json.dumps({"through": st["through"], "outcome": "preserved|summary|no_value|deferred",
-                           "reason": "검토 범위와 선택/생략 이유", "targets": [{"key": "완료한 distill key"}]}, ensure_ascii=False)
-             + "\npreserved는 실제 노드·출처·허브 완료 영수증을 확인한다. summary는 현재 공유 기억의 "
-             "정확한 발췌를 targets=[{text:...}]로 제출하며 노드 보존 성공으로 세지 않는다. "
-             "no_value도 사유를 남기고, deferred는 대기를 유지한다. 기억 hash 변화만으로 완료되지 않는다. "
-             "기계 검사는 저장·배선만 확인하며 의미 타당성은 원문과 따로 대조한다.")
+                           "reason": "review range and why items were selected or omitted", "targets": [{"key": "key of a completed distill request"}]}, ensure_ascii=False)
+             + ("\nFor preserved, the engine verifies receipts confirming that the node, source, and hub "
+                "link are complete. For summary, submit an exact excerpt from current shared memory as "
+                "targets=[{text:...}]. This does not count as preserving a node. Give a reason even for "
+                "no_value. A deferred review stays pending. A change to the memory hash alone does not "
+                "complete the review. Automated checks verify only that the content was saved and linked. "
+                "Check its meaning separately against the source text."))
     return text
 
 
@@ -798,17 +828,19 @@ def prompt(vault: Vault, harness: str, conversation_id: str, *, include_organiza
             jobs = (organization.pending(vault, scopes, limit=1, record=True)
                     if scopes and include_organization else [])
     except (OSError, ValueError, write.WriteError) as exc:
-        text += f"참조·조직 검토는 대기 중이다: {exc}. 아래 대화 통합은 계속한다.\n"
+        text += (f"Reference and organization review is pending: {exc}. Continue with the conversation "
+                 "integration below.\n")
     st["organization_jobs"] = jobs
     organization_text = organization.prompt(vault, jobs)
     if not organization_in_text:
         organization_text = ""  # the hook budgets organization_jobs as its own block (`osk.hook_text`)
     if not st["pending_refs"]:
-        return {**st, "text": text + "검토할 완료 라운드가 아직 없다. 종료 꼬리는 같은 대화 재개 또는 명시 capture로 따라잡는다." + organization_text}
+        return {**st, "text": text + ("No completed rounds are ready for review yet. To capture the final turns, resume the same "
+                                      "conversation or run capture explicitly.") + organization_text}
     text += _distillation_notes(vault, harness, conversation_id, s, st)
     stored = [ref for ref in st["pending_refs"] if not raw.is_native(ref)]
     text += (_binding_notes(vault, s, st) + _SEARCH_FIRST + node_checks.CLAIM_GUIDANCE
-             + "오래 쓸 지식만 Scope 노드로 옮긴다. ")
+             + "Move only durable knowledge to Scope nodes. ")
     # 허브 트리의 scope — 고정한 착지, 없으면 주된 scope
     text += _landing_notes(vault, s, st, scopes[0] if scopes else None)
     text += (_OBSERVATION_RULES + _turn_notes(st, stored, offline, harness, conversation_id) + _stored_notes(stored)

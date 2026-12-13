@@ -58,7 +58,7 @@ def test_raw_append():
         raw.write_raw(VAULT, p, "과거를 지운 새 내용")
         check("접두부 훼손을 거부한다", False, "거부하지 않았다")
     except ValueError as e:
-        check("접두부 훼손을 거부한다", "append 아님" in str(e), e)
+        check("접두부 훼손을 거부한다", "Not an append" in str(e), e)
     check("거부는 파일을 건드리지 않는다", p.read_bytes() == before)
 
     # 손상된 index 열 위에는 이어 쓰지 않는다 (Mechanism §9 6항)
@@ -118,9 +118,9 @@ def test_external_roots():
           and not any(roots.split(c) for c in ("C:/x", "c:x", "https://e.com/a", "native:claude:a:b",
                                                "docs:/x")))
     for bad in ("d", "Docs", "http", "a_b"):
-        refused(f"쓸 수 없는 별칭: {bad}", roots.declare, VAULT, bad, "n", says="쓸 수 없는 별칭")
+        refused(f"쓸 수 없는 별칭: {bad}", roots.declare, VAULT, bad, "n", says="Invalid alias")
 
-    check("선언 전 — 끊김", problem("docs:notes/a.md") == "선언되지 않은 별칭: docs:notes/a.md"
+    check("선언 전 — 끊김", problem("docs:notes/a.md") == "Undeclared alias: docs:notes/a.md"
           and graph.Index(VAULT).resolve("docs:notes/a.md") == ("dangling",))
     with mock.patch.object(core, "mutation_lock", wraps=core.mutation_lock) as lock:
         roots.declare(VAULT, "docs", "외부 문서", "https://example.com/docs.git")
@@ -136,12 +136,12 @@ def test_external_roots():
     held = roots.Roots(VAULT)
     check("선언됐지만 이 기기에 없으면 보류 — 루트마다 한 번",
           problem("docs:notes/a.md", held) is None and problem("docs:x.md", held) is None
-          and held.held == {"docs": "이 기기에 위치가 없다"}, held.held)
+          and held.held == {"docs": "No path mapping on this device"}, held.held)
 
-    refused("vault 안의 위치", roots.mount, VAULT, "docs", str(ROOT / "00_Scope"), says="vault 안에 있거나")
-    refused("vault를 품는 위치", roots.mount, VAULT, "docs", str(ROOT.parent), says="vault 안에 있거나")
+    refused("vault 안의 위치", roots.mount, VAULT, "docs", str(ROOT / "00_Scope"), says="inside the vault or contains it")
+    refused("vault를 품는 위치", roots.mount, VAULT, "docs", str(ROOT.parent), says="inside the vault or contains it")
     refused("선언되지 않은 별칭에는 위치를 두지 않는다", roots.mount, VAULT, "other", str(ext),
-            says="선언되지 않은 별칭")
+            says="Undeclared alias")
     roots.mount(VAULT, "docs", str(ext))
     check("위치는 이 기기의 설정에", roots.locations(VAULT) == {"docs": os.path.abspath(ext)},
           roots.locations(VAULT))
@@ -149,24 +149,24 @@ def test_external_roots():
     here = roots.Roots(VAULT)
     check("있는 파일과 제목", problem("docs:notes/a.md#결론", here) is None,
           problem("docs:notes/a.md#결론", here))
-    check("없는 제목", problem("docs:notes/a.md#없다", here) == "없는 제목: docs:notes/a.md#없다")
-    check("없는 파일", problem("docs:notes/b.md", here) == "없는 파일: docs:notes/b.md")
+    check("없는 제목", problem("docs:notes/a.md#없다", here) == "Section heading not found: docs:notes/a.md#없다")
+    check("없는 파일", problem("docs:notes/b.md", here) == "File not found: docs:notes/b.md")
     check("루트 밖으로 나가는 경로",
-          problem("docs:../outside.md", here) == "루트 안으로 해석되지 않는 경로: docs:../outside.md")
+          problem("docs:../outside.md", here) == "Path does not resolve within the root: docs:../outside.md")
     try:
         os.symlink(ext / "notes", ext / "link", target_is_directory=True)
     except (OSError, NotImplementedError) as e:
         skip("위치 아래의 symlink 거부", f"symlink를 만들 수 없다: {e}")
     else:
         check("위치 아래의 symlink 거부",
-              problem("docs:link/a.md", here) == "루트 안으로 해석되지 않는 경로: docs:link/a.md")
+              problem("docs:link/a.md", here) == "Path does not resolve within the root: docs:link/a.md")
     check("있는 루트는 보류가 아니다", here.held == {}, here.held)
 
     moved = ext.with_name("ext-moved")
     ext.rename(moved)
     gone = roots.Roots(VAULT)
     check("위치가 사라지면 보류", problem("docs:notes/a.md", gone) is None
-          and gone.held.get("docs", "").startswith("이 기기에 없는 위치"), gone.held)
+          and gone.held.get("docs", "").startswith("Location not found on this device"), gone.held)
     moved.rename(ext)
 
     with mock.patch("sys.stdin", io.StringIO()):
@@ -175,24 +175,24 @@ def test_external_roots():
             check("단말 없는 해제는 중단된다", False)
         except SystemExit as e:
             check("단말 없는 해제는 중단된다",
-                  "중단" in str(e.code) and roots.alias_problem("docs", roots.declarations(VAULT)) is None,
+                  "Aborted" in str(e.code) and roots.alias_problem("docs", roots.declarations(VAULT)) is None,
                   e.code)
     with mock.patch.object(core, "mutation_lock", wraps=core.mutation_lock) as lock:
         roots.retire(VAULT, "docs", "옮김")
     check("해제는 확인과 기록을 한 작업 트리 잠금 안에서 한다", lock.call_count == 1, lock.call_count)
-    check("해제한 별칭은 끊김", problem("docs:notes/a.md") == "해제된 별칭: docs:notes/a.md"
+    check("해제한 별칭은 끊김", problem("docs:notes/a.md") == "Retired alias: docs:notes/a.md"
           and graph.Index(VAULT).resolve("docs:notes/a.md") == ("dangling",))
     # 공유 색인(MCP)은 대장이 바뀌면 지문이 달라져 비노드 갱신을 부른다 — 선언도 그때 다시 읽는다
     check("색인은 갱신 전까지 선언을 다시 읽지 않는다", seen.resolve("docs:notes/a.md") == ("external",))
     seen.refresh_nonnode()
     check("비노드 갱신이 선언을 다시 읽는다", seen.resolve("docs:notes/a.md") == ("dangling",))
-    refused("해제한 별칭은 다시 해제하지 않는다", roots.retire, VAULT, "docs", says="선언된 별칭이 아니다")
+    refused("해제한 별칭은 다시 해제하지 않는다", roots.retire, VAULT, "docs", says="Undeclared alias")
     check("조회는 선언 상태와 이 기기의 위치를 함께 낸다",
           [(r["alias"], r["declaration"], r["note"], r.get("here")) for r in roots.show(VAULT)["roots"]]
-          == [("docs", "해제된 별칭", "옮김", "있음")], roots.show(VAULT))
+          == [("docs", "Retired alias", "옮김", "Present")], roots.show(VAULT))
     roots.unmount(VAULT, "docs")
     check("위치를 지운다", roots.locations(VAULT) == {})
-    refused("없는 위치는 지우지 않는다", roots.unmount, VAULT, "docs", says="위치가 없는")
+    refused("없는 위치는 지우지 않는다", roots.unmount, VAULT, "docs", says="has no path mapping")
     roots.config_path(VAULT).unlink()
 
 
@@ -223,7 +223,7 @@ def test_non_node_evidence_is_an_evidence_line():
             r = _w(write.create_node, VAULT, "regr-evid-bad", "s", "본문", "fable-5", space=sp,
                    edges={"derived-from": bad})
             check(f"derived-from은 비노드를 받지 않는다: {bad}",
-                  not r.get("ok") and "derived-from은 노드만" in str(r), r)
+                  not r.get("ok") and "derived-from accepts only nodes" in str(r), r)
         spec_noobs = {"key": "regr-evid-noobs", "sources": [ref], "hub": "W1"}
         r = _w(D.create_node, VAULT, spec_noobs, title="regr-evid-noobs", summary="s", body="주장.",
                drafter="fable-5", space=sp)
@@ -245,7 +245,7 @@ def test_non_node_evidence_is_an_evidence_line():
         items = (r.get("reference_review") or {}).get("items", [])
         check("해석되지 않는 근거 좌표는 쓰기 응답이 보고한다",
               r.get("ok") and [(i["relation"], i["issue"]) for i in items]
-              == [("근거", "evidence_unresolved")] and "없는 라운드" in items[0]["problem"], r)
+              == [("evidence", "evidence_unresolved")] and "Round not found" in items[0]["problem"], r)
         # 이행 전의 옛 비노드 대상은 읽히고, 뺄 수 있다
         legacy.write_text(node_text("260802-zzzz-evd1", body="옛 주장",
                                     extra=f'derived-from: "{ref}"\n'), encoding="utf-8")
@@ -258,7 +258,7 @@ def test_non_node_evidence_is_an_evidence_line():
         r = _w(write.create_node, VAULT, "regr-evd-claim", "s", "주장.\n\n# 관측\n\n" + line, "fable-5",
                space="00_Domain/regr-EvD")
         check("Domain 노드의 근거 줄은 인용 라운드를 가리키지 않는다",
-              not r.get("ok") and "Domain의 인용 기록 직접 참조(근거 절)" in str(r), r)
+              not r.get("ok") and "Direct reference from Domain to a citation record in the evidence section" in str(r), r)
         (dom / "regr-evd-hand.md").write_text(node_text("260802-zzzz-evd3",
                                                         body="주장.\n\n# 관측\n\n" + line), encoding="utf-8")
         check("손으로 쓴 Domain 근거 줄은 전역 위상 검사가 잡는다",
@@ -368,7 +368,7 @@ def test_raw_read():
 
 # ── 18d. 형식이 어긋난 `space`를 조용히 버리지 않는다 (감사 적발) ───────────
 def test_raw_space_misdiagnosis():
-    """결속이 **있는데도** 형식이 틀린 `space` 하나 때문에 "결속이 없다"고
+    """결속이 **있는데도** 형식이 틀린 `space` 하나 때문에 "has no scope binding"고
     답하던 오진의 고정. 틀린 원인을 지목하는 거부는 거부하지 않느니만 못하다 —
     받는 쪽은 멀쩡한 프로젝트 키를 바꿔가며 헤맨다(코드를 보지 않은 감사에서 실측).
     자리는 scope 기억이다 — 인용 기록은 루트 한 자리라 착지 판정이 없다(v5.2)."""
@@ -384,16 +384,16 @@ def test_raw_space_misdiagnosis():
     r = _w(sm.replace, VAULT, S, "- 엔트리2", ok.get("hash"), "WRawSp")   # 맨 이름
     v = " ".join(r.get("violations", []))
     check("형식 오류를 space 자신의 문제로 지목한다",
-          r.get("ok") is False and "space 표기가 아니다" in v, r)
-    check("결속이 있는데 '결속이 없다'고 하지 않는다", "결속이 없다" not in v, r)
+          r.get("ok") is False and "not a valid value for space" in v, r)
+    check("결속이 있는데 'has no scope binding'고 하지 않는다", "has no scope binding" not in v, r)
 
     # 진짜 미결속·없는 scope의 진단은 그대로여야 한다 (오진을 반대로 만들지 않기)
     r2 = _w(sm.replace, VAULT, "repo/regr-unbound-2", "- x", None)
     check("진짜 미결속은 결속을 지목한다",
-          "결속이 없다" in " ".join(r2.get("violations", [])), r2)
+          "has no scope binding" in " ".join(r2.get("violations", [])), r2)
     r3 = _w(sm.replace, VAULT, S, "- x", ok.get("hash"), "00_Scope/없는스코프")
     check("없는 scope는 scope를 지목한다",
-          "scope가 아니다" in " ".join(r3.get("violations", [])), r3)
+          "not a scope" in " ".join(r3.get("violations", [])), r3)
     check("결속만으로도 계속 이어진다",
           _w(sm.replace, VAULT, S, "- 엔트리3", ok.get("hash")).get("ok"))
 

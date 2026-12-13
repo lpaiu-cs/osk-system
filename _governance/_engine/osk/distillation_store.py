@@ -293,12 +293,12 @@ def resolve_source(vault: Vault, ref: str, idx, records: raw.Records | None = No
     value = unwrap_ref(ref)
     if raw.is_native(value):
         raise WriteError(
-            "native:... 원시 턴은 먼저 cite_round로 인용한 뒤 반환된 round_ref를 넣어라")
+            "For a native:... turn, call cite_round first, then pass the round_ref it returns.")
     if "#" in value:
         path, number = raw.parse_ref(value)
         if number is None:
             raise WriteError(
-                "raw source requires an exact numeric round anchor (예: _cited/<기록>.md#1 또는 3cb03a1b#1)")
+                "raw source requires an exact numeric round anchor (e.g., _cited/<record>.md#1 or 3cb03a1b#1)")
         # cite_round의 짧은 coordinate(예: 3cb03a1b#1)도 유일하면 자동 해소한다(#455).
         p = (records or raw.Records(vault)).file(path) if "/" not in path else raw.raw_file(vault, path)
         text = raw.read_exact(p)
@@ -306,7 +306,8 @@ def resolve_source(vault: Vault, ref: str, idx, records: raw.Records | None = No
         span = raw.round_spans(text).get(number)
         if span is None:
             raise WriteError(
-                "source round does not exist — cite_round의 round_ref 또는 read_cited 목차로 번호를 확인하라")
+                "Source round not found. Check the number in the round_ref returned by cite_round or in the "
+                "table of contents from read_cited.")
         # Trailing round separators are not evidence; later append must not
         # invalidate the unchanged round. Hash the full stored round, untruncated.
         source = {"ref": raw.canonical_ref(vault, f"{posix_rel(p, vault.root)}#{number}"),
@@ -321,8 +322,8 @@ def resolve_source(vault: Vault, ref: str, idx, records: raw.Records | None = No
     p = nodefile.live_locate(vault, value, idx)
     if p is None or not p.is_file() or placement.space_of(vault, p)[0] not in ("scope", "domain"):
         raise WriteError(
-            "source must resolve to a Scope/Domain node or exact raw round — "
-            "기존 노드 제목·id를 확인하거나 대화 턴이면 cite_round로 먼저 인용하라")
+            "source must identify a Scope or Domain node or a specific raw round. Check the node title or "
+            "ID. For a conversation turn, call cite_round first.")
     node = contract.parse(p)
     if not prose.norm_body(node.body):
         raise WriteError("source node has no retained body")

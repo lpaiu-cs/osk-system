@@ -52,7 +52,7 @@ def is_git_repo(vault_root, timeout=10) -> bool:
     if r.returncode != 0:
         if "not a git repository" in r.stderr:
             return False
-        raise RuntimeError(f"git 저장소 판독 실패: {r.stderr.strip()[-600:]}")
+        raise RuntimeError(f"Failed to check the Git repository: {r.stderr.strip()[-600:]}")
     top = r.stdout.strip()
     return bool(top) and os.path.realpath(top) == os.path.realpath(str(vault_root))
 
@@ -70,7 +70,7 @@ def remote_targets(vault_root, timeout=10):
         return None, []
     r = run_git(vault_root, ["remote", "get-url", "--push", "--all", "origin"], timeout)
     if r.returncode != 0:
-        raise RuntimeError(f"git remote 판독 실패: {r.stderr.strip()[-600:]}")
+        raise RuntimeError(f"Failed to read the Git remote configuration: {r.stderr.strip()[-600:]}")
     return url, [u.strip() for u in r.stdout.splitlines() if u.strip()]
 
 
@@ -98,7 +98,7 @@ def origin_url(vault_root, timeout=10):
     if r.returncode != 0:
         if "no such remote" in r.stderr.lower():
             return None
-        raise RuntimeError(f"git remote 판독 실패: {r.stderr.strip()[-600:]}")
+        raise RuntimeError(f"Failed to read the Git remote configuration: {r.stderr.strip()[-600:]}")
     return r.stdout.strip() or None
 
 
@@ -117,7 +117,7 @@ def current_branch(vault_root, timeout=10):
     """현재 브랜치명. detached HEAD면 None."""
     r = run_git(vault_root, ["symbolic-ref", "--quiet", "--short", "HEAD"], timeout)
     if r.returncode not in (0, 1):       # 1만 정상 detached HEAD다
-        raise RuntimeError(f"git branch 판독 실패: {r.stderr.strip()[-600:]}")
+        raise RuntimeError(f"Failed to determine the current Git branch: {r.stderr.strip()[-600:]}")
     return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else None
 
 
@@ -128,7 +128,7 @@ def _tracked_dirty(vault_root, timeout):
     누군가 그 브랜치에서 진행 중인 작업일 수 있어 옮기면 안 된다."""
     r = run_git(vault_root, ["status", "--porcelain", "-z"], timeout)
     if r.returncode != 0:
-        raise RuntimeError(f"git status 실패: {r.stderr.strip()[-600:]}")
+        raise RuntimeError(f"git status failed: {r.stderr.strip()[-600:]}")
     return any(e[:2] != "??" for e in r.stdout.split("\0") if e.strip())
 
 
@@ -143,26 +143,27 @@ def ensure_branch(vault_root, branch=SYNC_BRANCH, timeout=30):
     try:
         pending = _in_progress(vault_root, timeout)
         if pending:
-            return (False, "error", f"{pending} 진행 중 — 동기화하지 않는다(수동 개입 필요)")
+            return (False, "error", f"Sync skipped — pending Git operation or conflict: {pending} (manual "
+                                    "intervention required)")
         cur = current_branch(vault_root, timeout)
         if cur == branch:
             return (False, "ok", "")
         where = f"'{cur}'" if cur else "detached HEAD"
         if _tracked_dirty(vault_root, timeout):
             return (False, "error",
-                    f"{where}에 있고 추적 파일이 수정돼 있다 — {branch}로 전환하지 "
-                    f"않았다. 진행 중인 작업일 수 있어 옮기지 않으며, 동기화 대상은 "
-                    f"{branch} 고정이므로 이 상태로는 동기화하지 않는다")
+                    f"Current checkout: {where}. Tracked files have local changes, so the daemon did not "
+                    f"switch to {branch}. These changes may be work in progress and will be left in place. "
+                    f"Sync skipped because the daemon syncs only {branch}.")
         v = run_git(vault_root, ["rev-parse", "--verify", "--quiet", branch], timeout)
         if v.returncode != 0:
-            return (False, "error", f"로컬에 {branch} 브랜치가 없다 — 동기화하지 않았다")
+            return (False, "error", f"No local {branch} branch — sync skipped")
         c = run_git(vault_root, ["checkout", branch], timeout)
         if c.returncode != 0:
             return (False, "error",
-                    f"{branch} 전환 실패: " + (c.stdout + c.stderr).strip()[-600:])
-        return (True, "ok", f"{where} → {branch} 전환")
+                    f"Failed to switch to branch {branch}: " + (c.stdout + c.stderr).strip()[-600:])
+        return (True, "ok", f"Switched branches: {where} → {branch}")
     except subprocess.TimeoutExpired:
-        return (False, "error", f"git branch 확인 timeout ({timeout}s)")
+        return (False, "error", f"Git branch check timed out after {timeout}s")
     except Exception as e:  # noqa: BLE001 — 격리: 동기화의 한 걸음 — 어떤 실패든 오류로 돌려주고 다음 주기가 다시 한다
         return (False, "error", repr(e))
 
@@ -172,15 +173,15 @@ def _in_progress(vault_root, timeout):
     충돌을 이미 stage했어도 작업 표식이 남아 있으면 데몬이 대신 완료하지 않는다."""
     r = run_git(vault_root, ["rev-parse", "--absolute-git-dir"], timeout)
     if r.returncode != 0 or not r.stdout.strip():
-        raise RuntimeError(f"git 작업 상태 판독 실패: {r.stderr.strip()[-600:]}")
+        raise RuntimeError(f"Failed to check for Git operations in progress: {r.stderr.strip()[-600:]}")
     for name in ("rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD",
                  "REVERT_HEAD", "sequencer", "BISECT_START"):
         if os.path.exists(os.path.join(r.stdout.strip(), name)):
             return name
     r = run_git(vault_root, ["ls-files", "--unmerged", "-z"], timeout)
     if r.returncode != 0:
-        raise RuntimeError(f"git 미병합 index 판독 실패: {r.stderr.strip()[-600:]}")
-    return "미병합 index" if r.stdout else None
+        raise RuntimeError(f"Failed to check the Git index for unmerged entries: {r.stderr.strip()[-600:]}")
+    return "Unmerged entries in the index" if r.stdout else None
 
 
 def _in_rebase(vault_root, timeout) -> bool:
@@ -195,7 +196,7 @@ def commit_local(vault_root, message, timeout=60):
         pending = _in_progress(vault_root, timeout)
         if pending:
             return (False, "error",
-                    f"{pending} 진행 중 — 커밋하지 않는다(수동 개입 필요)")
+                    f"Commit skipped — pending Git operation or conflict: {pending} (manual intervention required)")
         added = run_git(vault_root, ["add", "-A"], timeout)
         if added.returncode != 0:
             return (False, "error", (added.stdout + added.stderr).strip()[-600:])
@@ -231,7 +232,7 @@ def _resolve_graph_scale(vault_root, timeout):
     def unique_object(pairs):
         obj = dict(pairs)
         if len(obj) != len(pairs):
-            raise ValueError("중복 JSON 키")
+            raise ValueError("Duplicate JSON key")
         return obj
 
     settings = []
@@ -296,7 +297,7 @@ def fetch_snapshot(vault_root, timeout=60):
                 refs = [run_git(vault_root, ["show-ref", "--verify", "--quiet", name], timeout)
                         for name in (tracking, f"refs/heads/{SYNC_BRANCH}")]
                 if any(x.returncode not in (0, 1) for x in refs) or all(x.returncode == 0 for x in refs):
-                    raise RuntimeError(f"fork point 확인 실패: {r.stderr.strip()[-600:]}")
+                    raise RuntimeError(f"Failed to determine the fork point: {r.stderr.strip()[-600:]}")
             r = run_git(vault_root, ["fetch", "--no-write-fetch-head", "origin",
                                   f"refs/heads/{SYNC_BRANCH}:{ref}"], timeout)
             if r.returncode:
@@ -315,7 +316,7 @@ def fetch_snapshot(vault_root, timeout=60):
     finally:
         r = run_git(vault_root, ["update-ref", "-d", ref], timeout)
         if r.returncode:
-            raise RuntimeError(f"fetch 임시 ref 정리 실패: {r.stderr.strip()[-600:]}")
+            raise RuntimeError(f"Failed to remove the temporary fetch ref: {r.stderr.strip()[-600:]}")
 
 
 def pull(vault_root, timeout=60):
@@ -330,32 +331,33 @@ def rebase_snapshot(vault_root, snapshot, timeout=60):
         if fork_point:
             r = run_git(vault_root, ["merge-base", "--is-ancestor", fork_point, "HEAD"], timeout)
             if r.returncode:
-                return False, "error", "fetch 중 로컬 이력이 바뀌어 분기점을 적용할 수 없다"
+                return False, "error", "Local history changed during the fetch — cannot use the recorded fork point"
             r = run_git(vault_root, ["merge-base", "--is-ancestor", fork_point, commit], timeout)
             if r.returncode == 1:
                 # The remote discarded old upstream commits: replay only ours.
                 upstream = fork_point
             elif r.returncode:
-                return False, "error", f"원격 분기점 확인 실패: {r.stderr.strip()[-600:]}"
+                return False, "error", f"Failed to verify the fork point against remote history: {r.stderr.strip()[-600:]}"
         else:
             # An expired/missing reflog cannot distinguish local work from
             # discarded upstream commits. Only an unambiguous fast-forward is safe.
             r = run_git(vault_root, ["merge-base", "--is-ancestor", "HEAD", commit], timeout)
             if r.returncode:
-                return False, "error", "분기점을 확인할 수 없어 이력 재적용을 보류한다(수동 개입 필요)"
+                return False, "error", "Cannot determine the fork point — rebase deferred (manual intervention required)"
     except (OSError, subprocess.TimeoutExpired) as e:
-        return False, "error", f"분기점 확인 실패: {e}"
+        return False, "error", f"Failed to check the fork point: {e}"
     try:
         local = _snapshot_local_state(vault_root, commit, upstream, timeout)
     except (OSError, UnicodeError, RuntimeError, subprocess.TimeoutExpired) as e:
-        return False, "error", f".osk/ 확인 실패 — 이력 재적용을 보류한다: {e}"
+        return False, "error", f"Could not check .osk/ — rebase deferred: {e}"
     changed, status, detail = _rebase(vault_root, ["rebase", "--onto", commit, upstream], timeout)
     kept, failed = _restore_local_state(vault_root, local)
     if failed:
-        return changed, "error", ("rebase가 바꾼 이 기기의 .osk/ 파일을 되돌리지 못했다: "
+        return changed, "error", ("Could not restore the local copies of .osk/ files changed by the rebase: "
                                   + "; ".join(failed))[-600:]
     if kept and status == "ok":
-        detail = "; ".join(filter(None, (detail, f"rebase가 바꾼 .osk/ 파일 {kept}개를 이 기기의 것으로 되돌림")))
+        detail = "; ".join(filter(None, (detail, "Restored local copies of .osk/ files changed by the rebase ("
+                                                 f"{kept} total)")))
     return changed, status, detail
 
 
@@ -410,7 +412,8 @@ def _restore_local_state(vault_root, files):
         path = os.path.join(str(vault_root), p)
         try:
             if os.path.realpath(os.path.dirname(path)) != parent:
-                raise OSError("상위 디렉터리가 rebase 전과 다른 곳을 가리킨다 — 따라가지 않았다")
+                raise OSError("The parent directory points to a different location than it did before the "
+                              "rebase — the new path was not followed")
             now = _read(path)
             if now == data:
                 continue
@@ -435,7 +438,8 @@ def _rebase(vault_root, command, timeout):
     try:
         pending = _in_progress(vault_root, timeout)
         if pending:
-            return (False, "error", f"{pending} 진행 중 — pull하지 않는다(수동 개입 필요)")
+            return (False, "error", f"Pull skipped — pending Git operation or conflict: {pending} (manual "
+                                    "intervention required)")
         before = head_commit(vault_root, timeout)
         r = run_git(vault_root, command, timeout)
         resolved = {}               # 같은 커밋에서 멈추면 다시 고르지 않는다.
@@ -460,7 +464,8 @@ def _rebase(vault_root, command, timeout):
                 ab = run_git(vault_root, ["rebase", "--abort"], timeout)
                 if ab.returncode != 0 or _in_rebase(vault_root, timeout):
                     return (False, "error",
-                            ("rebase --abort 실패 — 저장소가 충돌 상태다(수동 개입 필요): "
+                            ("rebase --abort failed — the repository is in a conflicted state (manual "
+                             "intervention required): "
                              + (ab.stdout + ab.stderr).strip())[-600:])
                 # 뒤쪽 hint가 파일명을 밀어내지 않게 실제 충돌 진단을 따로 남긴다.
                 conflicts = "\n".join(line for line in out.splitlines()
@@ -470,8 +475,10 @@ def _rebase(vault_root, command, timeout):
         after = head_commit(vault_root, timeout)
         kinds = list(resolved.values())
         detail = "; ".join(text for kind, text in (
-            ("graph", f".obsidian/graph.json 배율 충돌 {kinds.count('graph')}개 자동 해결 — 로컬 값 보존"),
-            ("local", f".osk/ 충돌 {kinds.count('local')}개 자동 해결 — 추적만 풀고 이 기기의 파일 보존"),
+            ("graph", f".obsidian/graph.json: scale conflicts resolved automatically: {kinds.count('graph')} "
+                      "— local values preserved"),
+            ("local", f".osk/: conflicts resolved automatically: {kinds.count('local')} — affected files "
+                      "untracked, local copies preserved"),
         ) if kind in kinds)
         return (before != after, "ok", detail)
     except subprocess.TimeoutExpired:

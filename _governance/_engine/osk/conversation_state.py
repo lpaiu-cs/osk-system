@@ -258,12 +258,12 @@ def range_text(s: dict, refs) -> str:
         # A correction may reopen a historical receipt after the turn left the conversation.
         return f"과거 검토의 턴 {len(refs)}개(되돌린 턴 포함)"
     refs = sorted(refs, key=lambda ref: at.get(ref, 0))
-    pos, short, total = [at[ref] for ref in refs], short_ids(s), f"전체 {len(live)}턴"
+    pos, short, total = [at[ref] for ref in refs], short_ids(s), f"total turns: {len(live)}"
     if len(refs) == 1:
-        return f"{pos[0]}번째 턴 1개(`{short(refs[0])}`, {total})"
+        return f"1 turn at position {pos[0]} (`{short(refs[0])}`, {total})"
     if pos == list(range(pos[0], pos[0] + len(pos))):
-        return f"{pos[0]}–{pos[-1]}번째 턴 {len(refs)}개(`{short(refs[0])}` … `{short(refs[-1])}`, {total})"
-    return f"{'·'.join(map(str, pos))}번째 턴 {len(refs)}개({total})"
+        return f"{len(refs)} turns spanning {pos[0]}–{pos[-1]} (`{short(refs[0])}` … `{short(refs[-1])}`, {total})"
+    return f"{len(refs)} turns at positions {'·'.join(map(str, pos))} ({total})"
 
 
 def deduped_refs(s: dict) -> set[str]:

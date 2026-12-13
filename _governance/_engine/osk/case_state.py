@@ -4,6 +4,9 @@ from __future__ import annotations
 import re
 from . import contract, core, graph
 
+# The case ledger keeps the original verdict vocabulary across CLI languages.
+VERDICT_ALIASES = {"dismissed": "기각", "revise": "수정", "both stand": "존치"}
+
 
 def _disposition(row: dict) -> bool:
     return row.get("basis_version") == 1 and row.get("kind") in ("dismiss", "docket")
@@ -92,7 +95,7 @@ def _incomplete(idx, no, cand, head):
             or set(map(str, parties)) != set(map(str, cand.get("nodes") or []))):
         return {"reason": "사건 번호 또는 당사자가 입건 기록과 다름"}
     closed = head.get("status") == "adjudicated"
-    if closed and head.get("verdict") not in ("기각", "수정", "존치"):
+    if closed and head.get("verdict") not in VERDICT_ALIASES.values():
         return {"reason": "판결 확인 필요"}
     if not closed and head.get("status") != "docketed":
         return {"reason": "사건 상태 확인 필요"}

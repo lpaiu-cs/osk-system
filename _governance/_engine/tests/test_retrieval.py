@@ -242,7 +242,7 @@ def semantic_checks():
         assert vectors.status(vault)["state"] == "unprepared"
         from osk import cli, doctor
         rep, _code = doctor.vault(vault, cli.published_tools)
-        assert any(i["check"] == "의미 색인" and i["level"] == "info" for i in rep["items"]), rep["items"]
+        assert any(i["check"] == "Semantic index" and i["level"] == "info" for i in rep["items"]), rep["items"]
     lexical = list("abcdefghijklmn")
     result = vectors.combine(lexical, list("xyzmdcba"), 50)
     assert result[:3] == lexical[:3] and result[:8] == vectors.combine(lexical, list("xyzmdcba"), 8)

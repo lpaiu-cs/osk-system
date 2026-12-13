@@ -47,7 +47,7 @@ class Antigravity(Adapter):
     fork_cli = "agy"
     fork_min_version = "1.5.13"     # 봉쇄 플래그가 있는 가장 낮은 agy — 상한은 두지 않는다(v6.2.5)
     guide = "Ab"            # 안내서 '선택: Antigravity 연결'
-    reload = "Antigravity는 훅을 턴마다 다시 읽는다 — 새 대화에서 확인한다"
+    reload = "Antigravity reloads hooks every turn — check in a new conversation"
     events = {"start": "SessionStart", "input": "PreInvocation", "stop": "Stop"}
     sources: dict = {}      # 세 사건 모두 matcher가 없다
     matchers: dict = {}
@@ -122,9 +122,10 @@ class Antigravity(Adapter):
         except ValueError:
             line = None
         if os.name == "nt" and line != " ".join(argv):
-            raise ValueError("Antigravity는 Windows에서 훅 명령을 인용 없이 cmd로 돌린다 — 인터프리터와 "
-                             "vault 경로에 공백과 cmd 특수문자(& | < > ^ % ! ( ) , ; =)가 없어야 한다. "
-                             "다른 호스트만 이으려면 --harness로 고른다")
+            raise ValueError("On Windows, Antigravity runs hook commands through cmd without quoting — the "
+                             "interpreter and vault paths must not contain spaces or cmd special characters "
+                             "(& | < > ^ % ! ( ) , ; =). To connect only other hosts, select them with "
+                             "--harness")
         return line
 
     def mcp_files(self):

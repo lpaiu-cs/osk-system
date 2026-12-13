@@ -420,7 +420,7 @@ class GrowthStatusTests(unittest.TestCase):
             # doctor --vault reports ledger sizes and read timings.
             core.ledger_append(growth_ledger.ledger_path(VAULT), {'kind': 'plan', **lean_plan})
             items = doctor._vault_items(VAULT, cli.published_tools)
-            stats = next((i for i in items if i['check'] == '대장 크기'), None)
+            stats = next((i for i in items if i['check'] == 'Ledger size'), None)
             assert stats and stats['level'] == 'info' and 'growth.jsonl' in stats['detail'], stats
             # Concurrent completion of Domain B while applying Domain A must not be overwritten
             # by a deferred review in the same batch (PR #429 review).

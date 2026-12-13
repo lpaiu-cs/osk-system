@@ -149,19 +149,20 @@ def _unwired(vault: Vault, path: Path, idx) -> list[dict]:
 def _title_unique_errors(dest_dir: Path | None, title: str, idx) -> list[str]:
     """전역 유일성과 이식성 키 충돌 검사 — 위반 문구 목록을 돌려준다."""
     if title in idx.names:
-        return [f"같은 이름의 노드가 이미 있다: {title} — 생성하면 중복 후보가 된다"]
+        return [(f"A node with this name already exists: {title} — a new node would be flagged as a possible "
+                 "duplicate")]
     pkey = portable_name_key(title)
     gclash = next((s for s in idx.names if portable_name_key(s) == pkey), None)
     if gclash is not None:
-        return [f"이식성 기준으로 같은 이름의 노드가 이미 있다: {gclash} — "
-                f"대소문자나 유니코드 정규화만 다른 이름은 NTFS·APFS에서 같은 "
-                f"경로가 된다. 한 군집으로 모이면 한쪽이 덮인다"]
+        return [(f"An existing node has the same name under the portability rules: {gclash} — names that differ "
+                 "only in case or Unicode normalization resolve to the same path on NTFS and APFS. If both nodes "
+                 "end up in the same cluster, one file will overwrite the other")]
     if dest_dir is not None and dest_dir.is_dir():
         clash = name_collision(dest_dir, title)
         if clash is not None:
-            return [f"같은 군집에 이미 있는 이름이다: {clash} — 대소문자나 유니코드 "
-                    f"정규화만 다른 이름은 NTFS·APFS에서 **같은 경로**가 되어 그 기기의 "
-                    f"체크아웃에서 충돌한다(한쪽만 남는다)"]
+            return [(f"Name already in use in this cluster: {clash} — names that differ only in case or Unicode "
+                     "normalization resolve to **the same path** on NTFS and APFS. The files would conflict on "
+                     "checkout, and only one would remain")]
     return []
 
 
@@ -214,15 +215,16 @@ def _apply_summary(meta: dict, summary, raw_summary: bool = False) -> tuple[bool
 
 def _missing_dest_msg(vault: Vault, session: str | None) -> str:
     bound_set = bindings(vault, session)["scopes"]
-    tail = ("이 세션은 일회성 작업 폴더라 결속하지 않는다 — 쓸 때마다 space를 준다"
+    tail = ("This session uses a one-off working folder, so no binding is created. Specify space on every write"
             if workspaces.is_one_off(vault, session) else
-            (f"이 프로젝트의 결속은 {', '.join(bound_set)}이지만 주된 scope가 없다 — "
-             f"쓸 때마다 space를 준다. 주된 scope의 지정은 대화 검토나 사용자가 한다"
+            (f"This project is bound to {', '.join(bound_set)} but has no primary scope. Specify space on "
+             "every write. The user or the conversation review process can set the primary scope"
              if bound_set else
-             "session(훅이 준 프로젝트 키)도 함께 주면 그 scope가 결속에 더해진다. "
-             "주된 scope는 대화 검토의 소속 판정이나 사용자가 지정한다"))
-    return (f"착지가 정해지지 않았다 — space를 지정하라. "
-            f"지금 쓸 수 있는 군집: {', '.join(cluster_gate.cluster_names(vault)) or '없음'}. {tail}")
+             "If you also pass session (the project key supplied by the hook), the binding will include "
+             "that scope. The user can set the primary scope, or it can be set during scope assignment in a "
+             "conversation review"))
+    return ("Destination not set — specify space. Available clusters: "
+            f"{', '.join(cluster_gate.cluster_names(vault)) or 'None'}. {tail}")
 
 
 def _has_md_file(dest_dir: Path) -> bool:
@@ -237,10 +239,10 @@ def _has_md_file(dest_dir: Path) -> bool:
 
 
 def _empty_cluster_err(dest_dir: Path) -> str:
-    return (f"`{dest_dir.name}` 군집이 비어 있다. 먼저 군집과 동명의 "
-            f"허브 노드 `{dest_dir.name}`을(를) 만들어 이 군집이 무엇인지 "
-            f"서술하고(summary에는 '하위 군집' 같은 상투어 대신 하위 주제어를 적는다), 그 다음 이 노드를 만들어 허브에서 닿게 하라 "
-            f"(헌법 3조 8항 · 시행령 §3 6항)")
+    return (f"The `{dest_dir.name}` cluster is empty. First create a hub node named `{dest_dir.name}` and "
+            "describe what the cluster covers. Use specific subtopics in its summary instead of a generic "
+            "label like 'subcluster'. Then create this node and make it reachable from the hub "
+            "(Constitution Art. 3(8) · Bylaws §3(6))")
 
 
 def _check_cluster_entry(vault: Vault, dest: str, dest_dir: Path, title: str, idx) -> tuple[Path, tuple, list[str]]:
@@ -338,7 +340,7 @@ def _collect_create_validation(
     if _pre_check is not None:
         errs.extend(_pre_check(check_path, data, dir_valid=dir_valid, stem_valid=not title_errs))
     if settle is not None and not norm_body(contract.parse_bytes(check_path, data).body):
-        msg = "보존할 본문이 없다 — 쓰지도 처분하지도 않았다"
+        msg = "No body to preserve — nothing was written and no disposition was recorded"
         primary = primary or msg
         errs.append(msg)
     return dest, dest_dir, check_path, kind, meta, synced_body, date_adjusted, obs_norm, data, list(dict.fromkeys(errs)), primary
@@ -347,18 +349,21 @@ def _collect_create_validation(
 def _create_node_bytes(vault: Vault, path: Path, data: bytes) -> None:
     """생성 전용 쓰기 — 기존 파일을 덮지 않고, 사라지거나 빈 디렉터리로 바뀐 군집도 쓰기 직전에 다시 확인한다."""
     if not path.parent.is_dir():
-        raise WriteError(f"군집 디렉터리가 사라졌다 — 쓰지 않았다: {posix_rel(path.parent, vault.root)}")
+        raise WriteError("The cluster directory is gone — nothing was written: "
+                         f"{posix_rel(path.parent, vault.root)}")
     if path.stem != path.parent.name and "Workbench" not in path.parent.parts and not _has_md_file(path.parent):
         raise WriteError(_empty_cluster_err(path.parent))
     if path.exists():
-        raise WriteError(f"같은 경로에 이미 파일이 생겼다 — 쓰지 않았다: {posix_rel(path, vault.root)}")
+        raise WriteError(f"A file was created at the same path — nothing was written: {posix_rel(path, vault.root)}")
     if nodefile.write_file is nodefile.atomic_write:
         try:
             nodefile.atomic_create(path, data, create_parents=False)
         except FileExistsError as exc:
-            raise WriteError(f"같은 경로에 이미 파일이 생겼다 — 쓰지 않았다: {posix_rel(path, vault.root)}") from exc
+            raise WriteError("A file was created at the same path — nothing was written: "
+                             f"{posix_rel(path, vault.root)}") from exc
         except FileNotFoundError as exc:
-            raise WriteError(f"군집 디렉터리가 사라졌다 — 쓰지 않았다: {posix_rel(path.parent, vault.root)}") from exc
+            raise WriteError("The cluster directory is gone — nothing was written: "
+                             f"{posix_rel(path.parent, vault.root)}") from exc
     else:
         nodefile.write_file(path, data)
 
@@ -380,19 +385,19 @@ def create_node_locked(vault: Vault, title: str, summary: str, body: str, drafte
         _raw_drafter=_raw_drafter, _extra_errs=_extra_errs, _pre_check=_pre_check,
         _allow_legacy_3col=_allow_legacy_3col)
     if errs:
-        raise WriteError(primary or "계약·위상 위반 — 쓰지 않았다", errs)
+        raise WriteError(primary or "Contract or reference topology violation — nothing was written", errs)
     recreated = False
     if dest_dir is None or not dest_dir.is_dir():
-        dest_dir = cluster_gate.new_cluster_gate(vault, dest, dest_dir, "이 쓰기가")
+        dest_dir = cluster_gate.new_cluster_gate(vault, dest, dest_dir, "This write")
         recreated = True
     if kind is None or recreated:
         path, kind, post_errs = _check_cluster_entry(vault, dest, dest_dir, title, idx)
         if post_errs:
-            raise WriteError(post_errs[0] if len(post_errs) == 1 else "계약·위상 위반 — 쓰지 않았다", post_errs)
+            raise WriteError(post_errs[0] if len(post_errs) == 1 else "Contract or reference topology violation — nothing was written", post_errs)
         data, render_errs = node_checks.validate_render(
             vault, path, meta, body, idx, _allow_legacy_3col=_allow_legacy_3col)
         if render_errs:
-            raise WriteError("계약·위상 위반 — 쓰지 않았다", render_errs)
+            raise WriteError("Contract or reference topology violation — nothing was written", render_errs)
 
     if _before_write is not None:
         _before_write(path, data)
@@ -527,21 +532,25 @@ def _anchor_arg_errors(body: str | None, old_text: str | None, new_text: str | N
     errs: list[str] = []
     primary: str | None = None
     if (old_text is None) != (new_text is None):
-        primary = "앵커 편집은 `old_text`와 `new_text`를 함께 받는다 — 쓰지 않았다"
-        errs.append("지울 때는 `new_text`에 빈 문자열을 준다. 한쪽만으로는 무엇을 무엇으로 바꾸는지 정해지지 않는다.")
+        primary = "An anchored edit requires both `old_text` and `new_text` — nothing was written"
+        errs.append("To delete text, pass an empty string as `new_text`. Both arguments are needed to "
+                    "identify the original text and its replacement.")
         return None, None, errs, primary
     if old_text is not None:
         if body is not None:
-            primary = primary or "`body`와 앵커 편집은 함께 쓸 수 없다 — 쓰지 않았다"
-            errs.append("`body`는 전문 치환이고 앵커는 부분 편집이다. 둘을 함께 주면 어느 쪽이 이겼는지 응답으로 구분되지 않는다. 하나만 보내라.")
+            primary = primary or "`body` cannot be combined with an anchored edit — nothing was written"
+            errs.append("`body` replaces the entire body. An anchored edit changes only the selected "
+                        "passage. If you send both, the response cannot tell you which took effect. Choose "
+                        "one method per request.")
         old_text = norm_newlines(old_text)
         new_text = norm_newlines(new_text or "")
         if not old_text:
-            primary = primary or "`old_text`가 비어 있다 — 쓰지 않았다"
-            errs.append("빈 앵커는 본문의 모든 자리에 맞으므로 고칠 자리를 가리키지 못한다. 바꿀 대목을 그대로 넣어라.")
+            primary = primary or "`old_text` is empty — nothing was written"
+            errs.append("An empty anchor matches every position in the body, so it cannot pinpoint where to "
+                        "edit. Pass the exact passage to be replaced.")
         elif old_text == new_text:
-            primary = primary or "`old_text`와 `new_text`가 같다 — 쓰지 않았다"
-            errs.append("바뀌는 것이 없다. 고칠 내용을 `new_text`에 담아라.")
+            primary = primary or "`old_text` and `new_text` are identical — nothing was written"
+            errs.append("Nothing would change. Put the updated text in `new_text`.")
     return old_text, new_text, errs, primary
 
 
@@ -573,7 +582,7 @@ def _locate_update_node(
     except WriteError as e:
         raise WriteError(primary or str(e), list(dict.fromkeys(errs + e.violations)), **e.extra) from e
     if path is None or not path.is_file():
-        msg = f"노드 없음: {name}"
+        msg = f"Node not found: {name}"
         raise WriteError(primary or msg, list(dict.fromkeys(errs + [msg])))
     try:
         cluster_gate.reject_governance(placement.space_of(vault, path))
@@ -583,7 +592,7 @@ def _locate_update_node(
         orig_bytes = path.read_bytes()
         n = contract.parse_bytes(path, orig_bytes)
     except (OSError, ValueError) as e:
-        msg = f"파손된 노드다 — 수동 확인이 먼저다: {name} ({e})"
+        msg = f"Corrupt node — inspect it manually before proceeding: {name} ({e})"
         raise WriteError(primary or msg, list(dict.fromkeys(errs + [msg]))) from e
     return path, n, orig_bytes, sha256_bytes(orig_bytes)
 
@@ -658,7 +667,8 @@ def _recheck_claims(vault: Vault, idx, path: Path, n, rechecked, *, pre_bytes: b
         else:
             rc_stray.append(str(ref))
     rc_note = {"recheck_unmatched": {"targets": rc_stray, "why": (
-        "이 노드의 derived-from에 상태를 잴 수 있는 근거로 없다 — 닫을 쌍이 없다")}} if rc_stray else {}
+        "These targets do not match any entries in this node's derived-from whose state can be checked. "
+        "There are no matching recheck pairs to close")}} if rc_stray else {}
     return rc_before, rc_pre, rc_prior, rc_again, rc_note
 
 
@@ -677,16 +687,15 @@ def _anchored_body(n, name: str, old_text: str, new_text: str) -> str:
         hits, windows = nodefile.anchor_windows(n.body, spaced)
     if hits != 1:
         raise WriteError(
-            ("앵커가 본문에 없다 — 쓰지 않았다" if hits == 0 else
-             f"앵커가 본문에 {hits}곳 맞는다 — 쓰지 않았다"),
-            ([f"`old_text`가 `{name}`의 본문에 나오지 않는다. 노드가 "
-              f"그 사이 바뀌었을 수 있다 — `read_node`로 지금 본문을 "
-              f"보고 그대로 복사해 넣어라. 공백·줄바꿈까지 일치해야 한다. "
-              f"큰 노드는 `read_node(view=고칠 문장)`이 그 자리를 앞뒤 문단째 준다."]
+            ("Anchor not found in the body — nothing was written" if hits == 0 else
+             f"Anchor matches {hits} locations in the body — nothing was written"),
+            ([f"`old_text` does not appear in the body of `{name}`. The node may have changed since you "
+              "read it. Use `read_node` to read the current body and copy the passage exactly, including "
+              "whitespace and line breaks. For large nodes, `read_node(view=<text to edit>)` returns the "
+              "passage and its surrounding paragraphs."]
              if hits == 0 else
-             [f"어느 자리를 고칠지 정해지지 않는다. 앞뒤 줄을 함께 "
-              f"넣어 앵커를 **유일하게** 만들어라. 맞는 자리의 앞뒤 문단은 "
-              f"`views`를 `read_node(view=…)`로 읽는다."]),
+             ["The edit location is ambiguous. Include the lines before and after the target to make the "
+              "anchor **unique**. To read the paragraphs around each match, pass its entry from `views` to `read_node(view=…)`."]),
             **({"views": [f"{a}:{b}" for a, b in windows]} if hits else {}))
     body = n.body.replace(old_text, new_text, 1)
     return body
@@ -774,8 +783,9 @@ def _strip_extra_meta(meta: dict, errs: list[str], primary: str | None) -> tuple
     extra_keys = [k for k in meta if k not in contract.ORDER and k not in contract.PREDICATES]
     if not extra_keys:
         return meta, primary
-    primary = primary or f"계약 밖 필드가 있는 노드다 — 표면으로 고칠 수 없다: {extra_keys}"
-    errs.extend(f"계약 외 필드: {k}" for k in extra_keys)
+    primary = primary or ("The OSK interface cannot edit this node because the contract does not define these fields: "
+                          f"{extra_keys}")
+    errs.extend(f"Field not defined in the contract: {k}" for k in extra_keys)
     return {k: v for k, v in meta.items() if k in contract.ORDER or k in contract.PREDICATES}, primary
 
 
@@ -812,8 +822,11 @@ def _validate_update_bytes(
     if settle is not None:
         saved_body = norm_body(contract.parse_bytes(path, data).body)
         if not saved_body or saved_body == norm_body(n.body):
-            primary = primary or "보존할 본문이 없거나 변경되지 않았다 — 쓰지도 처분하지도 않았다"
-            errs.append("settle은 이 호출이 보존한 evict의 rid다. 이미 노드에 보존된 내용이면 본문을 확인한 뒤 CLI tidy settle로 기록하라.")
+            primary = primary or ("No body to preserve, or the body is unchanged — nothing was written and no disposition was "
+                                  "recorded")
+            errs.append("Set settle to the rid of the evict record whose content this call preserves. If "
+                        "the node already contains that content, verify it in the body, then record the "
+                        "disposition with the tidy settle CLI command.")
     return data, primary
 
 
@@ -871,7 +884,7 @@ def update_node_locked(vault: Vault, name: str, body: str | None = None,
         vault, path, n, idx, val_meta, new_body, settle, _pre_check, errs, primary,
         body_valid=body_valid, _allow_legacy_3col=_allow_legacy_3col)
     if errs:
-        raise WriteError(primary or "계약·위상 위반 — 쓰지 않았다", list(dict.fromkeys(errs)), **extra)
+        raise WriteError(primary or "Contract or reference topology violation — nothing was written", list(dict.fromkeys(errs)), **extra)
     rc_before, rc_pre, rc_prior, rc_again, rc_note = _commit_update_bytes(
         vault, idx, path, n, orig_bytes, orig_hash, rechecked, data, _before_write)
     out = {"ok": True, "name": name, "path": posix_rel(path, vault.root),
@@ -914,7 +927,8 @@ def _body_feedback(node: contract.Node, saved: str, old_text: str | None, summar
         if before != after and not set(prose.segment_texts(before)).issubset(prose.segment_texts(after)):
             out["review_summary"] = {
                 "summary": node.meta["summary"],
-                "note": "검색에 표시되는 요약이다. 바뀐 결정과 다르면 new_hash를 expect_hash로 주어 summary를 갱신하라.",
+                "note": "This summary appears in search results. If it no longer matches the revised "
+                        "decision, update the summary field by passing new_hash as expect_hash.",
             }
     return out
 
@@ -925,7 +939,7 @@ def _dropped(old_body: str, new_body: str) -> list[str]:
     많으면 앞의 10개를 300자까지만 싣고 나머지는 개수로 알린다."""
     gone = [t for t in prose.segment_texts(old_body) if t not in new_body]
     shown = [t if len(t) <= 300 else t[:299] + "…" for t in gone[:10]]
-    return shown + ([f"… 외 {len(gone) - 10}개"] if len(gone) > 10 else [])
+    return shown + ([f"… and {len(gone) - 10} more"] if len(gone) > 10 else [])
 
 
 def record_candidate(vault: Vault, type: str, nodes: list[str], reason: str = "") -> dict:
@@ -934,7 +948,7 @@ def record_candidate(vault: Vault, type: str, nodes: list[str], reason: str = ""
     12조 3항의 각하 억제가 여기서 함께 닫힌다. 각하는 `osk case dismiss`가 한다."""
     with mutation_lock(vault):
         if type not in CANDIDATE_TYPES:
-            raise WriteError(f"미정의 충돌 유형: {type} (Mechanism §4 3항)")
+            raise WriteError(f"Unknown conflict type: {type} (Mechanism §4(3))")
         idx = graph.Index(vault)
         nodefile.require_complete(idx)
         parties = []
@@ -945,18 +959,17 @@ def record_candidate(vault: Vault, type: str, nodes: list[str], reason: str = ""
             # 박제했다. id 핸들도 여기서 함께 해석된다.
             p = nodefile.live_locate(vault, nm, idx)
             if p is None or not p.is_file():
-                raise WriteError(f"당사자 노드 없음: {nm} — 근거가 성립하지 않는다")
+                raise WriteError(f"Party node not found: {nm} — cannot compute the basis key")
             try:
                 parties.append((idx.node(p).id, sha256_file(p)))
             except (OSError, ValueError) as e:
-                raise WriteError(f"당사자 판독 실패: {nm} ({e})")
+                raise WriteError(f"Failed to read the party node: {nm} ({e})")
         # 같은 노드를 제목과 id로 두 번 줘도 근거 키는 하나여야 한다 — 안 그러면
         # 같은 쌍의 후보가 다른 `basis`로 두 번 앉아 중복 억제가 빗나간다.
         parties = sorted(set(parties))
         if len({i for i, _ in parties}) < 2:
             raise WriteError(
-                "충돌은 **서로 다른** 둘 이상의 당사자를 요한다 — 자기 자신과의"
-                " 충돌은 성립하지 않는다")
+                "A conflict requires at least two **distinct** parties — a party cannot conflict with itself")
         basis = _basis(type, parties)
         recs = ledger_read(vault.candidates)
         slot = case_state.by_basis(recs).get(basis)
@@ -966,12 +979,12 @@ def record_candidate(vault: Vault, type: str, nodes: list[str], reason: str = ""
             return {"ok": True, "deduped": True, "rid": r.get("rid"),
                     "kind": r.get("kind"), "basis": basis,
                     **({"case_no": r["case_no"]} if r.get("case_no") else {}),
-                    "note": "같은 근거의 기록이 이미 있다 (헌법 12조 2·3항)"}
+                    "note": "A record with the same basis key already exists (Constitution Art. 12(2–3))"}
         rec = ledger_append(vault.candidates, {
             "kind": "candidate", "basis": basis, "basis_version": 1,
             "type": type, "nodes": [i for i, _ in parties], "reason": reason})
         return {"ok": True, "deduped": False, "rid": rec["rid"],
-                "basis": basis, "note": "사용자 심의 대상으로 상정됐다"}
+                "basis": basis, "note": "Submitted to the user for deliberation"}
 
 
 def _basis(type: str, parties: list[tuple[str, str]]) -> str:

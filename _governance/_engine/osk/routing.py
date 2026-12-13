@@ -36,9 +36,9 @@ def ephemeral_session_errors(session: str | None) -> list[str]:
     있어(create_node) 거기서 막으면 부분 성공이 된다."""
     if not session or not EPHEMERAL_SESSION_RE.match(session.strip()):
         return []
-    return [f"`{session}`은 1회용 대화 id다 — 프로젝트 키가 아니다. 키는 훅이 작업 "
-            f"폴더에서 정한 값(`open-hwp`·`rhwp` 꼴)이며, 대화 id를 결속하면 아무도 그 "
-            f"키로 다시 오지 않아 대장에 죽은 행만 남는다."]
+    return [(f"`{session}` is a one-off conversation ID. Use a project key such as `open-hwp` or `rhwp`, which "
+             "the hook derives from the working folder. Binding a conversation ID leaves an unused entry in the "
+             "ledger because no future session will reuse that key.")]
 
 
 def routing_errors(vault: Vault, session: str | None) -> list[str]:
@@ -57,13 +57,12 @@ def routing_errors(vault: Vault, session: str | None) -> list[str]:
     try:
         recs = ledger_read(vault.routing)
     except (OSError, LedgerDamage) as e:
-        return [f"세션 라우팅 대장을 읽지 못했다: {e} — 이 상태에서 쓰면 결속만 "
-                f"실패하고 파일은 남는다. Mechanism §3 8항의 수동 복구가 먼저다"]
+        return [(f"Could not read the session routing ledger: {e} — writing now would save the file even though "
+                 "binding would fail. First follow the manual recovery procedure in Mechanism §3(8).")]
     dmg = ledger_damage(recs, vault.routing)
     if dmg:
-        return ["세션 라우팅 대장이 손상됐다: " + "; ".join(dmg[:3])
-                + " — 손상 위에 이력을 더 쌓지 않는다(Mechanism §3 2항). "
-                  "수동 복구가 먼저다"]
+        return ["Session routing ledger corrupted: " + "; ".join(dmg[:3])
+                + " — do not append to a corrupted ledger (Mechanism §3(2)). Recover it manually first."]
     return []
 
 
@@ -173,7 +172,7 @@ def bind_session(vault: Vault, session: str, scope: str, reason: str = "", *,
     session = (session or "").strip()
     return ledger_append(vault.routing, {
         "kind": "bind", "session": canonical_session(vault, session) or session,
-        "scope": scope, "primary": bool(primary), "reason": reason or "최초 작업에서 확정"})
+        "scope": scope, "primary": bool(primary), "reason": reason or "Binding confirmed during the first operation"})
 
 
 def unbind_session(vault: Vault, session: str, scope: str, reason: str = "") -> dict:
@@ -181,7 +180,7 @@ def unbind_session(vault: Vault, session: str, scope: str, reason: str = "") -> 
     session = (session or "").strip()
     return ledger_append(vault.routing, {
         "kind": "unbind", "session": canonical_session(vault, session) or session,
-        "scope": scope, "reason": reason or "결속 해제"})
+        "scope": scope, "reason": reason or "Binding removed"})
 
 
 def set_primary(vault: Vault, session: str, scope: str, reason: str = "") -> dict:
@@ -189,9 +188,9 @@ def set_primary(vault: Vault, session: str, scope: str, reason: str = "") -> dic
     (대화 검토의 소속 판정이 결정 묶음으로 내어 실행기가 적용하거나 사용자가 한다 —
     Mechanism §6-2 6항). 지정은 결속도 겸한다."""
     if scope not in placement.scope_names(vault):
-        raise WriteError("없는 scope — 지정하지 않았다",
-                         [f"`{scope}`는 scope가 아니다. 가능한 space: {placement.space_list(vault)}"])
-    return bind_session(vault, session, scope, reason or "주된 scope 지정", primary=True)
+        raise WriteError("No such scope — primary scope not set",
+                         [f"`{scope}` is not a scope. Valid values for space: {placement.space_list(vault)}"])
+    return bind_session(vault, session, scope, reason or "Set primary scope", primary=True)
 
 
 def bind_after_write(vault: Vault, result: dict, session: str, scope: str, reason: str = "") -> bool:
@@ -207,19 +206,19 @@ def bind_after_write(vault: Vault, result: dict, session: str, scope: str, reaso
     if workspaces.is_one_off(vault, session):
         result["binding"] = {
             "state": "not_bound", "scope": scope,
-            "note": "일회성 작업 폴더의 키라 결속하지 않았다 — 다음 쓰기에도 space를 준다"}
+            "note": "No binding created for a one-off working folder key — specify space again on the next write"}
         return False
     if scope in bindings(vault, session)["scopes"]:
         return False                            # 이미 결속에 있다 — 새 결속이 아니다
     try:
-        bind_session(vault, session, scope, reason or "착지를 명시한 쓰기가 결속에 더함", primary=False)
+        bind_session(vault, session, scope, reason or "The write specified a destination, so that scope was added to the binding", primary=False)
         return True
     except Exception as e:      # 격리: 쓴 것은 저장됐다 — 결속의 실패를 쓰기의 실패로 만들지 않는다
         result["binding"] = {
             "state": "unconfirmed", "scope": scope, "error": f"{type(e).__name__}: {e}",
-            "note": (f"쓴 것은 저장됐다 — 다시 보내지 마라. 프로젝트 결속은 확인하지 "
-                     f"못했다: 다음 쓰기에 같은 session과 space `{vault.scope}/{scope}`를 "
-                     f"함께 주면 결속에 더해진다.")}
+            "note": ("The write succeeded. Do not resend it. The project binding could not be confirmed. On "
+                     f"the next write, pass the same session and set space to `{vault.scope}/{scope}` to "
+                     "add the scope to the binding.")}
         return False
 
 
@@ -228,7 +227,7 @@ def alias_session(vault: Vault, alt: str, canonical: str, reason: str = "") -> d
     노출하지 않는다 — 이름의 정본을 정하는 것은 사용자의 일이다."""
     return ledger_append(vault.routing, {
         "kind": "alias", "session": alt, "canonical": canonical,
-        "reason": reason or "개명 이력"})
+        "reason": reason or "Rename history"})
 
 
 def _repo_owner(recs: list[dict], key: str) -> dict | None:
@@ -280,7 +279,7 @@ def _repo_claim(vault: Vault, recs: list[dict], name: str, repo: list[str]) -> t
         # 소유 행은 결속을 되풀이할 뿐 주된 scope를 바꾸지 않는다 — 극대의 표시를 그대로 잇는다
         return out, {"kind": "bind", "session": key, "scope": scopes.pop(),
                      "primary": all(r.get("primary", True) for r in maxima),
-                     "repo": repo, "reason": "저장소 동일성 기록"}
+                     "repo": repo, "reason": "Repository identity record"}
     return out, None
 
 
@@ -300,7 +299,7 @@ def repo_session(vault: Vault, name: str, repo: list[str]) -> str:
     if row:
         def same(recs):
             k, r = _repo_claim(vault, recs, name, repo)
-            return None if k == key and r and r["scope"] == row["scope"] else "소유 판정이 바뀌었다"
+            return None if k == key and r and r["scope"] == row["scope"] else "The project key ownership decision changed"
         try:
             with mutation_lock(vault):
                 ledger_append(vault.routing, row, expect=same)
@@ -338,12 +337,13 @@ def resolve_landing(vault: Vault, session: str, space: str | None,
     scope = placement.scope_of_space(vault, space)
     if not scope:
         raise WriteError(
-            "space 표기 아님 — 쓰지 않았다",
-            [f"`{space}`는 space 표기가 아니다 — `{vault.scope}/<이름>` **두 마디**로 "
-             f"준다. `overview`의 `clusters`에는 `{vault.person}/…`이나 더 깊은 경로도 "
-             f"섞여 있으니 그대로 옮기지 마라. 가능한 space: {placement.space_list(vault)}"])
+            "Invalid space format — nothing written",
+            [f"`{space}` is not a valid value for space. Specify **two segments** in the form `{vault.scope}"
+             f"/<name>`. The `clusters` list returned by `overview` can also include `{vault.person}/…` and "
+             "deeper paths. Do not copy those values as-is. Valid values for space: "
+             f"{placement.space_list(vault)}"])
     if scope not in placement.scope_names(vault):
         raise WriteError(
-            "없는 scope — 쓰지 않았다",
-            [f"`{space}`는 scope가 아니다. 가능한 space: {placement.space_list(vault)}"])
+            "No such scope — nothing written",
+            [f"`{space}` is not a scope. Valid values for space: {placement.space_list(vault)}"])
     return scope, bound

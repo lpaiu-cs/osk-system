@@ -603,7 +603,7 @@ class DailyTests(unittest.TestCase):
             today = date.today()
             days(((today - timedelta(days=1)).isoformat(), 'limited', 0), (today.isoformat(), 'unavailable', 0))
             text = hook._daily_note(VAULT)
-            assert f'{today - timedelta(days=1):%m-%d}~{today:%m-%d}, 2일 동안' in text and '쓸 수 있는 워커가 없음' in text, text
+            assert f'{today - timedelta(days=1):%m-%d}~{today:%m-%d}. Consecutive days without a batch: 2' in text and 'no workers available' in text, text
             days((today.isoformat(), 'complete', 3))
             assert hook._daily_note(VAULT) == ''
         """)
@@ -899,8 +899,8 @@ class DailyTests(unittest.TestCase):
             assert (b['conversations'], b['turns'], b['batches']) == (5, 16, 3), b
             assert b['unit_tokens'] == growth_daily.SCOPE_UNIT_COST and b['tokens'] == 3 * b['unit_tokens'], b
             from osk import cli, doctor
-            item = next(i for i in doctor._vault_items(VAULT, cli.published_tools) if i['check'] == '대화 검토 적체')
-            assert '묶음 약 3개' in item['detail'] and '450,000 토큰' in item['detail'], item
+            item = next(i for i in doctor._vault_items(VAULT, cli.published_tools) if i['check'] == 'Conversation review backlog')
+            assert 'estimated Scope batches: 3' in item['detail'] and 'estimated tokens: 450,000' in item['detail'], item
             assert '--backlog' in item['fix'] and '0.9' in item['fix'], item
         """)
 

@@ -26,8 +26,8 @@ def test_ephemeral_session_key():
            session=U, space="00_Scope/W1")
     check("create_node가 UUID 세션을 거부", r.get("ok") is False, r)
     v = " ".join(r.get("violations", []))
-    check("거부가 1회용 id임을 지목", "1회용 대화 id" in v, v)
-    check("거부가 대안을 알려준다", "작업 폴더에서 정한" in v, v)
+    check("거부가 1회용 id임을 지목", "one-off conversation ID" in v, v)
+    check("거부가 대안을 알려준다", "derives from the working folder" in v, v)
     check("거부는 노드를 남기지 않는다",
           not (ROOT / "00_Scope/W1/1회용 키 시험.md").exists())
 
@@ -39,7 +39,7 @@ def test_ephemeral_session_key():
             space="00_Scope/W1")
     check("인용 기록 쓰기도 거부", rr.get("ok") is False, rr)
     check("raw 거부는 원인을 프로젝트 키로 지목",
-          "1회용 대화 id" in " ".join(rr.get("violations", [])), rr)
+          "one-off conversation ID" in " ".join(rr.get("violations", [])), rr)
 
     rs = _w(sm.replace, VAULT, U, "- 엔트리", None, "00_Scope/W1")
     check("scope_memory도 거부", rs.get("ok") is False, rs)

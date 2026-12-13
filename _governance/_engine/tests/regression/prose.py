@@ -127,7 +127,7 @@ def test_obsidian_tag_defense():
             space="00_Scope/W1")
     check("제목 # 거부 유지", r3.get("ok") is False, r3)
     v = " ".join(r3.get("violations", []))
-    check("거부가 원인을 지목", "링크로 가리킬 수" in v, v)
+    check("거부가 원인을 지목", "Link parser" in v, v)
     check("거부가 대체 표기를 처방하지 않는다", "PR-1" not in v, v)
 
 
@@ -453,7 +453,7 @@ def test_parse_guards():
     # 죽인다**(파이썬 예외가 아니라 종료코드 127). 로더에 닿기 전에 막는다.
     deep = parse(HEAD + "summary: " + "[" * 3000 + "]" * 3000, "deep")
     check("깊은 중첩은 로더에 닿기 전에 거부된다 — 프로세스가 살아 있다",
-          deep is not None and "깊이" in deep, deep)
+          deep is not None and "too deep" in deep, deep)
     check("거부가 상한을 밝힌다", deep and str(contract._MAX_FM_DEPTH) in deep, deep)
     check("실 vault 최대 깊이(3)는 통과",
           parse(HEAD + "summary: " + "[" * 3 + "]" * 3, "d3") is None)
@@ -469,7 +469,7 @@ def test_parse_guards():
                       ("들여쓰기", HEAD + "a:\n" + " " * 30000 + "b: 1")):
         refused = parse(fm, "block")
         check(f"깊이 겹친 블록은 로더에 닿기 전에 거부된다 — {label}",
-              refused is not None and "줄 머리" in refused and str(contract._MAX_FM_LEAD) in refused, (refused or "")[:120])
+              refused is not None and "leading characters" in refused and str(contract._MAX_FM_LEAD) in refused, (refused or "")[:120])
     check("목록을 든 평범한 frontmatter는 통과", parse(HEAD + "edges:\n  - a\n  - b:\n      - c", "list") is None)
     check("줄 머리의 상한까지는 로더가 읽는다",
           parse(HEAD + "edges:\n" + "- " * (contract._MAX_FM_LEAD // 2) + "x", "lead") is None)
