@@ -127,7 +127,7 @@ vault 밖에서 쓰는 파일은 아래뿐이다(Mechanism §1-2 8항). 설정 �
 |---|---|---|---|
 | Claude Code | MCP 서버 | `~/.claude.json`(설정 폴더를 옮겼으면 그 안의 `.claude.json`) | `claude mcp add --scope user osk-system` |
 | Claude Code | 훅 세 개 | `~/.claude/settings.json` | `hooks`에 병합 |
-| Codex | MCP 서버 | `~/.codex/config.toml` | `codex mcp add osk-system` |
+| Codex | MCP 서버 | `~/.codex/config.toml` | 새 등록은 `codex mcp add osk-system`, 이 vault의 기존 등록 변경은 `manual_edit` 안내 |
 | Codex | 훅 세 개 | `~/.codex/hooks.json` | `hooks`에 병합 |
 | Kiro | MCP 서버 | `~/.kiro/settings/mcp.json` | `mcpServers`에 병합 — 등록 CLI가 없다 |
 | Kiro | 훅 세 개 | `~/.kiro/hooks/osk-system.json` | osk의 훅 파일 — 사용자 항목은 남기고, 비면 지운다 |
@@ -144,6 +144,9 @@ vault 밖에서 쓰는 파일은 아래뿐이다(Mechanism §1-2 8항). 설정 �
 - MCP 등록이 이 vault의 것인지는 호스트 CLI가 고치는 파일의 등록으로만 가린다 —
   Claude Code는 설정 폴더를 옮겼으면 그 안의 `.claude.json`이다. 다른 파일의 등록은
   `notes`로 알리고 건드리지 않는다. 확인한 명령이 실행 직전에도 같은지 다시 본다.
+  Codex에 이미 등록한 이 vault의 MCP 서버를 고쳐야 하면 `manual_edit`로 안내한다.
+  Codex가 저장 직전에도 권한을 바꿀 수 있어 설치 도구는 이 등록을 교체하지 않는다.
+  앱 이름만 빠졌다면 기존 권한을 유지하고 `args` 끝에 `"--harness", "codex"`를 추가한 뒤 Codex를 재시작한다.
   Kiro·Antigravity는 등록 CLI가 없어 MCP 설정 파일에 직접 쓴다 — 훅 파일처럼 쓰기 직전의 최신 파일에
   osk 서버 항목만 병합하고, 확인한 조치와 그것이 바꿀 남의 등록이 그대로일 때만 쓴다.
   항목을 바꿀 때 사용자가 건 정책(`disabled`·`disabledTools`·`autoApprove`·`timeout` 등)은
@@ -677,7 +680,7 @@ Codex의 MCP 등록과 훅 등록은 별개다. `~/.codex/hooks.json`에 다음�
 {
   "hooks": {
     "SessionStart": [{
-      "matcher": "startup|resume|clear|compact",
+      "matcher": "startup|resume|clear|compact|fork",
       "hooks": [{
         "type": "command",
         "command": "<PYTHON> <ENGINE>/scripts/hooks/claude_session_start.py",
@@ -716,8 +719,17 @@ SessionStart는 노드를 처음 쓰기 전의 `overview` 호출과 프로젝트
 안내하고 결속된 scope 전부의 기억을 싣는다(주된 scope 먼저). 결속이나 주된 scope가 없으면
 착지를 추측하지 말고 확인하라고 지시한다.
 
+Codex는 사이드 챗과 일반 분기 대화를 `fork`로 시작한다. 설치 도구는 신규 등록에
+위와 같이 한 묶음을 쓴다. 기존 기본 등록에서 `fork`만 빠졌다면 신뢰한 정의와 순서를
+보존하고 같은 명령의 `"matcher": "fork"` 묶음을 `SessionStart` 목록 끝에 추가한다.
+`hooks.json`과 `config.toml`의 등록을 합쳐 판단한다. 두 파일에 나뉘어 있어도 같은
+원인을 다시 등록하지 않는다. `fork`만 있으면 일반 대화에 빠진 원인만 추가한다.
+기존 훅의 실행 경로나 제한 시간을 복구할 때는 묶음과 훅의 순번을 유지한다. 중복을 없애려면
+다른 등록의 순번이나 실행 조건까지 바꿔야 하는 경우에는 해당 사건의 등록을 그대로 두고
+`manual_edit`에 파일과 묶음·훅 번호를 표시한다.
 Codex는 새로 추가하거나 바뀐 훅 정의를 사용자가 신뢰하기 전까지 건너뛴다.
-CLI의 `/hooks`에서 각 정의를 확인하고 신뢰한 뒤 새 세션에서 주입을 확인한다.
+`/hooks`에서 설치 보고가 지정한 항목의 명령을 확인하고 신뢰한 뒤 새 세션에서 주입을 확인한다.
+기존 기본 등록에 `fork`만 더했다면 `SessionStart (fork)`만 검토한다.
 설정 파일 존재만으로 실제 실행을 판정하지 않는다. 큰 출력은 기본 문맥 상한에서
 파일로 넘겨질 수 있으므로 주입 메시지의 저장 경로가 보이면 그 전문도 확인한다.
 계약과 설정 형식은 [Codex Hooks 문서](https://learn.chatgpt.com/docs/hooks)를 따른다.
@@ -866,7 +878,8 @@ Antigravity(2.0 앱)는 **B 등급**이다 — 시작·입력·종료 훅과 대
 맨 위의 앱별 활성화 상태를 먼저 본다. 사용하지 않는 앱은 정보로만 보인다.
 
 처음 쓸 앱을 계획 전에 정해 계획과 적용에 같은 `--harness`를 준다.
-등록과 신뢰를 마치고 새 대화에서 위 확인 요청에 대한 첫 답변이 끝나면 다음처럼 검증한다.
+등록과 신뢰를 마치고 새 대화에서 첫 메시지로 **Verify OSK activation**을 보낸다.
+첫 답변이 끝나면 다음처럼 검증한다.
 `codex` 대신 `claude`, `kiro`, `antigravity`도 쓸 수 있다.
 
 ```bash
@@ -875,7 +888,8 @@ python _governance/_engine/scripts/setup.py doctor --harness codex --verify
 
 `--verify`는 같은 대화의 시작·입력·종료 훅, MCP 실호출, 완료된 첫 턴 포착을 모두 확인해야 성공한다.
 비동기 포착 중에는 잠시 기다렸다가 다시 실행한다. 도구만 연결됨(`mcp_only`), 훅만 연결됨(`hooks_only`),
-일부 누락(`partial`), 신뢰 필요 또는 비활성화(`untrusted`), 확인 대기(`pending`)에서는 1로 끝난다.
+등록·실행 누락이나 비활성화(`partial`), 미신뢰 또는 신뢰한 정의와의 불일치(`untrusted`),
+확인 대기(`pending`)에서는 1로 끝난다.
 기본 점검은 기존 종료코드를 유지한다. 시작·입력에서 반쪽 활성화를 알리면 화면이 없는 앱에서는
 안내문을 사용자에게 전한 뒤에만 지정된 `doctor --told` 명령을 실행한다.
 
@@ -892,15 +906,22 @@ python _governance/_engine/scripts/setup.py doctor --harness codex --verify
   터미널에 붙일 명령은 PowerShell·POSIX 규칙으로, 훅 설정에 넣을 한 줄은 setup과 같이
   그 호스트가 훅을 돌리는 셸의 규칙으로('설치 도구'의 하네스).
 - **실행.** 세 훅은 불릴 때마다 호스트·사건별 마지막 시각을 이 기기에 남긴다(Git
-  디렉터리의 `osk-hook-runs.json`, 동기화되지 않는다). 적는 것은 호스트 이름·세션
-  키·그 훅을 돌린 Python 경로·시각뿐이다. 등록됐는데 기록이 없으면 Claude Code에는
-  새 세션을, Codex에는 `/hooks`의 신뢰를, Kiro에는 작업 폴더 신뢰와 새 채팅을, Antigravity에는
-  새 대화를 안내한다.
-  Codex는 가능하면 `hooks/list`에서 현재 해시와 신뢰·활성 여부를 대조한다.
+  디렉터리의 `osk-hook-runs.json`, 동기화되지 않는다). 대화별로 시작 훅 진입·완료 시각과
+  설정에서 확인한 제한 시간을 구분한다. 완료 기록 없이 첫 입력이 제한 시간 근처에 오면
+  `Possible timeout`으로 표시한다. 실제 종료 원인은 호스트 로그로 확인한다.
+  Codex에서는 같은 `turn_id`의 추가 입력에 종료 훅을 하나만 기다리고 첫 입력의 확인 코드와 MCP 검증 결과를 유지한다.
+  `[osk partially active]`는 해당 대화에서만 알린다. `Hook history`에는 보관 중인 대화에서
+  아직 해소되지 않은 누락 건수와 마지막 관측 시각을 표시한다. 새 대화에서 검증이 끝나도
+  앞선 대화의 기록은 남는다.
+  Codex는 가능하면 `hooks/list`에서 등록 위치와 matcher별로 현재 해시와 신뢰·활성 여부를 대조한다.
+  특정 항목의 신뢰 상태만 확인되지 않으면 `pending`으로 남긴다. 해당 항목을 `/hooks`에서 확인한다.
   CLI를 조회할 수 없으면 등록 파일의 신뢰 기록을 검사하고, 확인용 대화에서 실행 증거를 요구한다.
   문서의 자리 밖(프로젝트 설정·플러그인)에 등록한 훅도 실행 기록으로 드러나고,
   입력을 읽지 못해 호스트를 알아보지 못한 실행은 엔진 항목에 따로 보인다. 기록은 이
   판의 훅이 처음 불린 때부터 쌓인다.
+- **MCP 호출 확인.** `MCP attribution`이 뜨면 도구 호출을 앱과 연결할 수 없는 상태다.
+  서버 실행 인자에서 `mcp_server.py` 다음에 `--harness codex`처럼 해당 앱을 지정한다.
+  기존 도구 권한은 보존하고 인자를 바꿨으면 앱을 재시작한 뒤 새 대화에서 검증한다.
 - **중복.** 같은 사건이 두 자리에 등록되면 호스트는 훅을 같은 입력으로 두 번 띄운다.
   osk는 두 번째 호출을 한 번 처리한 것으로 보고 아무것도 내지 않는다 — 문맥을 두 번
   싣거나 검토 계수를 두 번 올리거나 검토 fork를 두 번 띄우지 않는다. 같은 호출은 호스트·
@@ -909,11 +930,13 @@ python _governance/_engine/scripts/setup.py doctor --harness codex --verify
   기록은 Git 디렉터리의 `osk-hook-claims.json`이며, 판정하지 못하면 처리한다. doctor는
   문서의 자리에서 같은 호출에 함께 걸리는 등록이 둘 이상이거나, 지난 7일 안에 중복
   호출이 있었으면 경고한다. SessionStart는 묶음의 matcher가 고르는 시작 원인(`startup`·
-  `resume`·`clear`·`compact`)이 겹칠 때만 함께 걸린다 — `startup` 묶음과 `resume` 묶음에
+  `resume`·`clear`·`compact`, Codex의 `fork`)이 겹칠 때만 함께 걸린다 — `startup` 묶음과 `resume` 묶음에
   따로 둔 등록은 중복이 아니다.
 - **전달.** 첫 대화 확인에만 시작 문맥의 일회용 값을 붙여 `overview`를 호출한다.
   서버는 등록 인자의 앱 이름과 대화별 확인값을 대조하고 본래 프로젝트 키로 조회한다.
-  기기 로컬 실행 기록에는 앱과 대화 ID, 키, 시각, 확인값과 포착 위치만 남긴다.
+  기기 로컬 실행 기록에는 앱과 대화 ID, 키, 시각, 확인값과 포착 위치를 남긴다.
+  Codex에서 응답 중 추가 입력이 오면 같은 `turn_id`에 대해 종료 훅을 한 번만 기다린다.
+  이 판정에 쓰는 턴 ID는 종료 훅이 오면 지운다. 개별 입력은 계속 센다.
   프로젝트 키만 같은 다른 대화나 작업자 호출로는 확인되지 않는다.
 - **판본.** 관측한 판본과 출처를 참고 정보로 표시한다. Codex와 Antigravity는 판본이 기록된
   가장 최근 훅 실행을 본다. Codex는 기록이 없으면 설정된 fork CLI의 판본을 조회하고,

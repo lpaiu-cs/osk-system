@@ -176,6 +176,20 @@ def _all_hooks_disabled(host: str, data: dict) -> bool:
     return host == "codex" and isinstance(features, dict) and features.get("hooks") is False
 
 
+def hook_issue(hook: dict, live: dict | None = None) -> str | None:
+    """실시간 판정이 없으면 등록 당시 확인한 사실만 쓴다. 설정을 읽지 못한 것과 기록 부재를 구분한다."""
+    if hook.get("disabled"):
+        return "disabled"
+    if "trust_key" not in hook:
+        return None
+    if live:
+        status = live.get(hook["trust_key"], "unknown")
+        return None if status == "trusted" else status
+    if "trusted_hash" not in hook:
+        return "unknown"
+    return None if hook["trusted_hash"] else "no_record"
+
+
 def read_config(file: Path) -> dict | None:
     """설정 파일(JSON 또는 TOML) — 없으면 None. 읽지 못하면 올린다(호출자가 보인다)."""
     if not file.is_file():
@@ -235,6 +249,18 @@ class Adapter:
         except re.error:
             return frozenset(s for s in domain if s == matcher)
         return frozenset(s for s in domain if pattern.fullmatch(s))
+
+    def hook_coverage(self, event: str, hooks: list[dict]) -> tuple[list[str], list[str]]:
+        """이 vault의 모든 등록 파일을 합쳐 (빠진 원인, 겹친 원인)을 반환한다.
+        꺼진 항목도 자리를 차지한다. 다시 켜면 두 번 실행될 등록을 추가하지 않는다."""
+        seen, overlap = set(), set()
+        for hook in hooks:
+            if hook["event"] == self.events[event]:
+                causes = self.fires_on(event, hook.get("matcher"))
+                overlap.update(seen & causes)
+                seen.update(causes)
+        missing = [s for s in self.sources.get(event, ("*",)) if s not in seen]
+        return missing, sorted(overlap)
 
     # ── 판별 ──────────────────────────────────────────────────────────────
     def home(self) -> Path:
@@ -378,15 +404,17 @@ class Adapter:
         group = {"hooks": [entry]}
         return {"matcher": self.matchers[event], **group} if event in self.matchers else group
 
-    def trusted(self, file: Path, event: str, group: int, index: int) -> bool | None:
-        """호스트가 그 훅을 신뢰했다고 기록했는가 — 신뢰 관문이 없거나 알 수 없으면 None."""
-        return None
+    def attach_trust(self, configs: dict, hooks: list[dict]) -> None:
+        """신뢰 관문이 있는 호스트는 등록을 읽은 시점의 신뢰 기록을 붙인다."""
 
-    def registrations(self) -> tuple[list[dict], list[dict], list[str]]:
+    def registrations(self, *, loaded: dict[Path, dict] | None = None) -> tuple[list[dict], list[dict], list[str]]:
         """(MCP 등록, 훅 등록, 읽지 못한 파일) — 명시적으로 꺼진 등록은 disabled로 표시한다."""
-        servers, hooks, errors, configs = [], [], [], {}
+        # 설치 도구가 편집할 파일은 그 사본에서 항목의 위치까지 읽어야 한다.
+        servers, hooks, errors, configs = [], [], [], dict(loaded or {})
         mcp_files, hook_files = self.mcp_files(), self.hook_files()
         for file in dict.fromkeys([*mcp_files, *hook_files]):
+            if file in configs:
+                continue
             try:
                 configs[file] = read_config(file) or {}
             except (OSError, ValueError) as exc:
@@ -407,4 +435,5 @@ class Adapter:
                 hooks.append({"file": file, "event": event, "group": g, "index": i,
                               "matcher": group.get("matcher"), "tokens": command_tokens(entry),
                               "timeout": entry.get("timeout"), **({"disabled": True} if disabled else {})})
+        self.attach_trust(configs, hooks)
         return servers, hooks, errors

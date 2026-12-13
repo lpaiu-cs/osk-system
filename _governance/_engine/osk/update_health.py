@@ -264,6 +264,13 @@ def _checks(before: dict, after: dict) -> dict:
 def compare(before: dict, after: dict, *, cleared: list[str] | None = None) -> dict:
     """갱신 보고의 `health` — 새 엔진의 재판정과 그 뒤 실제로 해제한 호스트를 구별한다."""
     out = _checks(before, after)
+    codex = after.get("codex_setup")
+    if ("error" not in out and isinstance(codex, list) and codex
+            and all(isinstance(s, str) for s in codex)):
+        out["codex_setup"] = codex
+        action = ("Check the Codex entries in codex_setup with `setup.py doctor --harness codex`. "
+                  "Review the setup plan for missing registrations. The update left app settings unchanged.")
+        out["instruction"] = action if out["instruction"] == CLEAR else out["instruction"] + " " + action
     if "error" in out or not (rows := after.get("containment")):
         return out
     out["containment"] = rows

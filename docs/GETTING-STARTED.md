@@ -379,13 +379,13 @@ Skip this step if you only use Codex.
 macOS/Linux:
 
 ```bash
-claude mcp add --scope user osk-system -- <vault>/.venv/bin/python <vault>/_governance/_engine/mcp_server.py
+claude mcp add --scope user osk-system -- <vault>/.venv/bin/python <vault>/_governance/_engine/mcp_server.py --harness claude
 ```
 
 Windows (PowerShell):
 
 ```powershell
-claude mcp add --scope user osk-system -- <vault>/.venv/Scripts/python.exe <vault>/_governance/_engine/mcp_server.py
+claude mcp add --scope user osk-system -- <vault>/.venv/Scripts/python.exe <vault>/_governance/_engine/mcp_server.py --harness claude
 ```
 
 **Check:** `claude mcp list` shows `osk-system: … - ✔ Connected`.
@@ -466,13 +466,13 @@ Skip this step if you only use Claude Code.
 macOS/Linux:
 
 ```bash
-codex mcp add osk-system -- <vault>/.venv/bin/python <vault>/_governance/_engine/mcp_server.py
+codex mcp add osk-system -- <vault>/.venv/bin/python <vault>/_governance/_engine/mcp_server.py --harness codex
 ```
 
 Windows (PowerShell):
 
 ```powershell
-codex mcp add osk-system -- <vault>/.venv/Scripts/python.exe <vault>/_governance/_engine/mcp_server.py
+codex mcp add osk-system -- <vault>/.venv/Scripts/python.exe <vault>/_governance/_engine/mcp_server.py --harness codex
 ```
 
 This adds an `[mcp_servers.osk-system]` table with `command` and `args` to
@@ -490,7 +490,7 @@ again.
 {
   "hooks": {
     "SessionStart": [{
-      "matcher": "startup|resume|clear|compact",
+      "matcher": "startup|resume|clear|compact|fork",
       "hooks": [{
         "type": "command",
         "command": "<vault>/.venv/bin/python <vault>/_governance/_engine/scripts/hooks/claude_session_start.py",
@@ -518,8 +518,16 @@ again.
 }
 ```
 
-Codex skips new or changed hook definitions until you trust them. Start Codex,
-open `/hooks`, review each osk entry and trust it, then start a new session.
+Codex uses `fork` for side chats and other forks. Check both `hooks.json`
+and the `[hooks]` table in `config.toml`. If your existing osk
+`SessionStart` groups omit `fork`, leave them in place and append one group
+with the same command and `"matcher": "fork"`. This preserves trust in the existing groups.
+Skip this step if either file already covers `fork`. If only `fork` is registered,
+run setup to add the missing sources for regular chats.
+Codex skips new or changed hook definitions until you trust them. Open
+`/hooks`, check the commands for the entries listed by setup and trust them
+if correct. If setup added only `SessionStart (fork)`, review just that entry.
+Open a new conversation to verify the change.
 
 Run `codex features list` and check that `hooks` is `true`. The manual test in
 Step 3b also prints your repository's session key for Codex.
@@ -530,8 +538,11 @@ run `doctor` from the vault root with `PYTHONPATH` set (Step 2):
 `.venv\Scripts\python.exe -m osk.cli doctor`. For Claude Code and Codex it shows
 whether MCP and the three hooks point at this vault, when each hook last ran on
 this device, and whether the agent called `overview` after the session started.
-A hook that is registered but never ran needs a new session (Claude Code) or
-trust in `/hooks` (Codex). `doctor` only reads.
+In Codex, check the specific event and matcher named by `doctor`. A missing
+run record alone cannot establish whether the hook was trusted. If you see
+`MCP attribution`, keep your tool permissions and check that the server
+arguments end with `mcp_server.py --harness codex`. Restart Codex after editing
+the arguments. The read-only check in Step 5 verifies the full connection.
 
 ## Step 5: Your first session
 
@@ -712,6 +723,7 @@ out of 1,500, and M characters still free.
 | `[osk scope memory recovery pending — …]` | The scope memory hit its limit. The agent should prune entries or move them into nodes. |
 | `[osk new release — vX.Y.Z · this vault vA.B.C]` | A newer release is out. The same notice appears on your screen as a warning at every session start until the agent records that it has taken it in; the agent does that by itself, and the record reaches your other devices by sync. Ask the agent to update ([Keeping up to date](#keeping-up-to-date)); nothing is applied until you approve the changeset. |
 | `[osk check — validation failures: N · …]` | The engine checks the vault once a day, and the last check found notes that fail a validator. Your memory still works. You see the same notice on your screen when the failure is new or has changed. To fix it, ask your agent to “Clean up OSK”. |
+| `[osk partially active]` | OSK found a gap in this chat. Ask “Check OSK” to check the affected hook or MCP registration. `Possible timeout` means input arrived near the configured limit and the hook has no completion record. |
 | Anything containing `diagnostic` | A hook step failed. Your work continues, and nothing was marked done. See [Troubleshooting](#troubleshooting). |
 
 ## Everyday commands
@@ -1161,7 +1173,7 @@ library.
 | `No module named 'mcp.server.fastmcp'` | You are using a different Python, or mcp 2.x is installed. Use the vault's `.venv` Python and reinstall `_governance/_engine/requirements.txt`, which pins `mcp<2`. |
 | Windows: `ZoneInfoNotFoundError` for `Asia/Seoul` | The venv lacks the `tzdata` package. Reinstall the requirements into it. |
 | `claude mcp list` shows no *Connected*, or Codex cannot start the server | The registered command must use the vault's `.venv` Python (`.venv/Scripts/python.exe` on Windows). Run the same command in a terminal to see the error. A healthy server prints nothing and waits for a client; press Ctrl+C to stop it. |
-| No osk text at session start | Claude Code loads hooks only at startup, so open a new session and check `/hooks`. In Codex, trust the entries in `/hooks`. In both, registering MCP does not install the hooks, and each hook command must use the vault's `.venv` Python. Run the hand test from Step 3b. `doctor` shows which hook is registered but never ran on this device. |
+| No osk text at session start | Claude Code loads hooks only at startup, so open a new session and check `/hooks`. In Codex, check the affected entry in `/hooks` and make sure `SessionStart` covers `fork` for side chats. In both, registering MCP does not install the hooks, and each hook command must use the vault's `.venv` Python. Run the hand test from Step 3b. `doctor` shows which hook is registered but never ran on this device. |
 | Hook text repeats `No scope binding` | This repository's key is not bound yet. Create or choose its scope (Step 5, item 2). |
 
 **Write refusals your agent may report**

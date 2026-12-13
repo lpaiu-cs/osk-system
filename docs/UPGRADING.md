@@ -7,6 +7,26 @@ listed below. Routine updates are covered in
 [Getting started, Keeping up to date](GETTING-STARTED.md#keeping-up-to-date)
 and in [SETUP](SETUP.md) (Korean).
 
+## Codex side chats
+
+After updating the engine, check each device that uses Codex. An older
+updater may omit the `codex_setup` section of the health report.
+
+```sh
+python _governance/_engine/scripts/setup.py doctor --harness codex
+```
+
+If `SessionStart` skips side chats, run
+`python _governance/_engine/scripts/setup.py --harness codex --apply` to see
+the plan. For the previous default setup, the only hook addition is
+`SessionStart (fork)`. Check the whole plan before confirming it. In Codex
+open `/hooks`, inspect the command for the added entry, and trust it if correct.
+For `MCP attribution`, setup leaves this vault's existing server registration
+in place. Follow `manual_edit` in the plan. If only the host name is missing,
+append `"--harness", "codex"` to the server's `args` array in `config.toml`.
+Keep your tool permissions and restart Codex after changing the arguments.
+Then [verify activation in a new conversation](GETTING-STARTED.md#step-5-your-first-session).
+
 ## macOS daily schedule
 
 If you already schedule daily reviews on this Mac, the engine update leaves

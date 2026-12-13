@@ -414,9 +414,11 @@ class GrowthStatusTests(unittest.TestCase):
             spec = importlib.util.spec_from_file_location('hook_start_319', hook_path)
             hook = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(hook)
-            with patch.object(growth_ledger, 'ledger_records', wraps=growth_ledger.ledger_records) as reads:
+            with patch.object(growth_ledger, 'ledger_records', wraps=growth_ledger.ledger_records) as reads, \
+                    patch.object(rechecks, 'classify', wraps=rechecks.classify) as scans:
                 hook._recheck_note(VAULT, rechecks)
             assert reads.call_count == 1, reads.call_count
+            assert scans.call_count == 1, scans.call_count
             # doctor --vault reports ledger sizes and read timings.
             core.ledger_append(growth_ledger.ledger_path(VAULT), {'kind': 'plan', **lean_plan})
             items = doctor._vault_items(VAULT, cli.published_tools)

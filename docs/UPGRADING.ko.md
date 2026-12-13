@@ -5,6 +5,24 @@
 메이저 판이 바뀌는 릴리스나 아래에 적은 릴리스를 적용하기 전에 읽는다. 평소의 갱신은
 [시작 안내서의 최신 상태 유지](GETTING-STARTED.ko.md#최신-릴리스로-갱신하기)와 [SETUP](SETUP.md)에 있다.
 
+## Codex 사이드 챗
+
+엔진을 갱신한 뒤 Codex를 쓰는 기기마다 아래 명령을 실행한다. 이전 판의 갱신 도구가
+작성한 보고서에는 `codex_setup`이 빠질 수 있다.
+
+```sh
+python _governance/_engine/scripts/setup.py doctor --harness codex
+```
+
+`SessionStart`가 사이드 챗을 건너뛴다면
+`python _governance/_engine/scripts/setup.py --harness codex --apply`로 계획을 본다.
+이전 기본 등록이라면 훅은 `SessionStart (fork)`만 추가된다. 다른 변경도 확인한 뒤
+계획을 승인한다. Codex의 `/hooks`에서 추가한 항목의 명령이 맞는지 확인하고 신뢰한다.
+`MCP attribution`이 표시되면 설치 계획의 `manual_edit` 안내를 따른다. 설치 도구는 이 vault의
+기존 서버 등록을 그대로 둔다. 앱 이름만 빠졌다면 도구 권한은 유지하고 `config.toml`의
+해당 서버 `args` 배열 끝에 `"--harness", "codex"`를 추가한 뒤 Codex를 재시작한다.
+이후 [새 대화에서 활성화를 검증한다](GETTING-STARTED.ko.md#5단계-첫-세션).
+
 ## macOS 정기 실행
 
 이 Mac에 정기 실행을 이미 등록했다면 엔진을 올려도 기존 LaunchAgent는 그대로 남는다.
