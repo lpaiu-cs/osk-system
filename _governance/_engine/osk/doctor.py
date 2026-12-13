@@ -209,6 +209,30 @@ def _mcp(vault: Vault, adapter, servers: list[dict]) -> list[dict]:
     return [_item("warn", "MCP", f"The MCP server for this vault is not registered ({files})", fix)]
 
 
+def _hook_label(hook: dict) -> str:
+    name, matcher = hook["event"], hook.get("matcher")
+    entry = f"{name} · matcher {json.dumps(matcher, ensure_ascii=False)}" if matcher else name
+    if matcher == "fork":
+        entry += " (side chats and forks)"
+    return entry
+
+
+def _codex_hook_issue(hook: dict, status: str) -> dict:
+    name, entry = hook["event"], _hook_label(hook)
+    where = f"{Path(hook['file']).name} · group {hook['group'] + 1}, hook {hook['index'] + 1}"
+    if status == "disabled":
+        why, fix = "Disabled", f"Open /hooks and enable the osk {entry} entry."
+    elif status == "missing":
+        why, fix = "Not listed by Codex", f"Check that hooks are enabled and look for osk {entry} in /hooks."
+    elif status in ("untrusted", "modified", "mismatch", "no_record"):
+        why = {"untrusted": "Not trusted", "modified": "Definition changed",
+               "mismatch": "Trust record does not match", "no_record": "No trust record"}[status]
+        fix = f"Open /hooks and review the osk {entry} entry. Trust it if the command is correct."
+    else:
+        why, fix = "Trust status unknown", f"Check the osk {entry} entry in /hooks."
+    return _item("warn", f"Hook {name}", f"{why} · {entry} · {where}", fix)
+
+
 def _hook(vault: Vault, adapter, event: str, hooks: list[dict], run: dict | None) -> dict:
     name = adapter.events[event]
     script = engine_dir(vault) / "scripts" / "hooks" / adapters.SCRIPTS[event]
@@ -226,8 +250,7 @@ def _hook(vault: Vault, adapter, event: str, hooks: list[dict], run: dict | None
         where = f"Registered ({h['file']})"
         # 등록이 여럿이어도 matcher의 원인이 서로 배타적이면(SessionStart의 startup·resume)
         # 한 호출에 하나만 돈다 — 함께 불리는 원인이 있을 때만 중복이다.
-        fires = [adapter.fires_on(event, m.get("matcher")) for m in mine]
-        shared = sorted({s for k, a in enumerate(fires) for b in fires[k + 1:] for s in a & b})
+        missing, shared = adapter.hook_coverage(event, mine)
         if len(mine) > 1:
             places = ", ".join(sorted({str(m["file"]) for m in mine}))
             if not shared:
@@ -236,25 +259,26 @@ def _hook(vault: Vault, adapter, event: str, hooks: list[dict], run: dict | None
                 where = f"{len(mine)} registrations for the same event ({places})"
                 if shared != ["*"]:
                     where += f" — the hook fires more than once on {'·'.join(shared)}"
-        if not _runnable(h["tokens"][0]):
-            return _item("fail", f"Hook {name}", f"{where} · Cannot find the Python executable specified in "
-                                              f"the command: {h['tokens'][0]}", fix)
-        # 신뢰는 지금 등록의 것이고, 실행 기록은 호스트·사건별이라 옛 등록의 실행도 남는다.
-        # 그래서 신뢰부터 본다 — 지난 실행이 지금 등록의 미신뢰를 가리지 않게.
-        if adapter.trusted(h["file"], name, h["group"], h["index"]) is False:
-            detail = (f"{where} · No trust record for the current registration · {ran} — a previous run "
-                      "does not prove that this registration is trusted"
-                      if run else f"{where} · No trust record and no record of this hook running on this device")
-            return _item("warn", f"Hook {name}", detail, adapter.reload)
+        for entry in mine:
+            if not _runnable(entry["tokens"][0]):
+                return _item("fail", f"Hook {name}", f"{_hook_label(entry)} · Cannot find the Python executable "
+                             f"{entry['tokens'][0]} ({entry['file']})", fix)
+        if any(entry.get("disabled") for entry in mine):
+            return _item("warn", f"Hook {name}", f"{where} · This registration is disabled.", adapter.reload)
         if shared:
             return _item("warn", f"Hook {name}", f"{where} · {ran}" if run else where, _ONE)
-        limit = h.get("timeout")
-        if isinstance(limit, (int, float)) and limit < base.HOOK_TIMEOUT:
-            setup = core.shell_join([str(venv_python(vault)), str(engine_dir(vault) / "scripts" / "setup.py"), "--interactive"])
-            return _item("warn", f"Hook {name}", f"{where} · The timeout is {limit}s — setup uses "
-                                              f"{base.HOOK_TIMEOUT}s. Under heavy load, the hook may time "
-                                              "out before it finishes", f"Run `{setup}` to replace this registration with the single "
-                                                  "entry that setup normally creates")
+        if adapter.name == "codex" and missing:
+            detail = ("Side chats and forks skip this hook" if missing == ["fork"] else
+                      f"SessionStart skips {'|'.join(missing)}")
+            return _item("warn", f"Hook {name}", f"{where} · {detail}",
+                         "Review `setup.py --harness codex` for missing registrations. Check new entries in /hooks.")
+        for entry in mine:
+            limit = entry.get("timeout")
+            if type(limit) in (int, float) and limit < base.HOOK_TIMEOUT:
+                setup = core.shell_join([str(venv_python(vault)), str(engine_dir(vault) / "scripts" / "setup.py"), "--interactive"])
+                return _item("warn", f"Hook {name}", f"{_hook_label(entry)} · The timeout is {limit}s. Under heavy "
+                             f"load, the hook may time out before it finishes ({entry['file']}).",
+                             f"Review `{setup}` or adjust the timeout for this entry. Setup uses {base.HOOK_TIMEOUT}s.")
         if run:
             return _item("ok", f"Hook {name}", f"{where} · {ran}")
         # 실행 기록은 기록을 남기는 판의 훅이 처음 불린 때부터 쌓인다.
@@ -277,6 +301,7 @@ def _delivery(start: dict | None, status: dict) -> dict | None:
     if isinstance(start, dict) and start.get("session"):
         return _item("info", "Delivery", f"session={start['session']} · The project key alone cannot "
                                          "confirm delivery.",
+                     None if status.get("mcp_attributed") is False else
                      f"Start a new conversation and send “{activation.CHECK_PROMPT}” as the first message.")
     return None
 
@@ -400,23 +425,59 @@ def _activation_item(adapter, status: dict, verify: bool) -> dict:
         detail = "Settings applied · Awaiting first-turn verification · " + detail
     if state == "unused" and not verify:
         return _item("info", "Activation", "App not connected to this vault")
-    fix = (f"Check registration with setup.py --harness {adapter.name}. {adapter.reload}. "
-           f"Send “{activation.CHECK_PROMPT}” first in a new conversation, then run "
+    fix = (f"Send “{activation.CHECK_PROMPT}” first in a new conversation, then run "
            f"doctor --harness {adapter.name} --verify.")
-    if state == "pending" and all(v for k, v in status["checks"].items() if k != "capture"):
+    if state == "untrusted":
+        fix = f"Review the affected entries under {adapter.title} below."
+    elif state in {"unused", "hooks_only", "mcp_only"}:
+        fix = f"Review the connection plan with setup.py --harness {adapter.name}."
+    elif status.get("mcp_attributed") is False:
+        fix = f"Check the MCP launch arguments under {adapter.title} below before verifying again."
+    elif state == "partial":
+        fix = "Check the hook details and recent history below. " + fix
+    elif state == "pending" and status.get("trust_unknown"):
+        fix = "Check the affected hook in /hooks, then repeat verification."
+    elif state == "pending" and all(v for k, v in status["checks"].items() if k != "capture"):
         fix = ("Wait briefly for asynchronous capture to finish and repeat the command. If the issue persists, "
                "run doctor --vault.")
     defect = state in {"untrusted", "mcp_only", "hooks_only", "partial"}
     return _item("fail" if verify and defect else "warn", "Activation", detail, fix)
 
 
+def _hook_history(status: dict) -> list[dict]:
+    """Report retained observations separately from the current registration and activation test."""
+    history = status.get("history") or {}
+    items = []
+    duration = history.get("last_start_seconds")
+    if duration is not None:
+        items.append(_item("info", "SessionStart timing", f"Last completed run took {duration:.2f} s"))
+    if history.get("missing_start") or history.get("missing_stop") or history.get("incomplete_start"):
+        summary = (f"Chats with no recorded Start: {history['missing_start']} · "
+                   f"Missing Stop: {history['missing_stop']} · "
+                   f"Start without a completion record: {history['incomplete_start']}")
+        if history.get("possible_timeout"):
+            summary += f" · Possible timeouts: {history['possible_timeout']}"
+        if history.get("latest_gap_at"):
+            summary += f" · Last observed {_kst(history['latest_gap_at'])}"
+        items.append(_item("info", "Hook history", summary))
+    return items
+
+
 def _hook_items(vault: Vault, adapter, hooks, ours, trust, ran) -> list[dict]:
     items = []
+    if adapter.name == "codex" and ours and not trust:
+        items.append(_item("info", "Codex hook trust", "Live trust status unknown. Only local settings could be checked.",
+                           "Open /hooks in Codex to check the current status of the osk entries."))
     for event, name in adapter.events.items():
-        if trust.get(name) is False or any(h.get("disabled") for h in ours if h["event"] == name):
-            items.append(_item("warn", f"Hook {name}", "The current registration is disabled or its trust record does not match.", adapter.reload))
-        else:
-            items.append(_hook(vault, adapter, event, hooks, ran.get(event)))
+        item = _hook(vault, adapter, event, hooks, ran.get(event))
+        if adapter.name != "codex":
+            items.append(item)
+            continue
+        affected = [_codex_hook_issue(h, reason) for h in ours if h["event"] == name
+                    and (reason := base.hook_issue(h, trust))]
+        if not affected or item["level"] == "fail":
+            items.append(item)
+        items.extend(affected)
     return items
 
 
@@ -448,6 +509,12 @@ def _host(vault: Vault, adapter, records: dict, verify: bool = False) -> dict:
                                f"it once (last duplicate: {_kst(at)})",
                                _ONE + (". If the config file lists only one registration, check project "
                                        "settings, plugins, and other sources")))
+    items += _hook_history(status)
+    if status.get("mcp_attributed") is False:
+        items.append(_item("warn", "MCP attribution",
+                           f"The server is registered, but OSK cannot verify calls from {adapter.title}.",
+                           f"Use `--harness {adapter.name}` after mcp_server.py in the server arguments. "
+                           f"Keep existing permissions and restart {adapter.title}."))
     delivery = _delivery(ran.get("start"), status)
     if delivery:
         items.append(delivery)
@@ -876,8 +943,8 @@ def told(vault: Vault, said: str) -> dict:
     """`doctor --told <표>` — 점검 실패 알림을 에이전트가 사용자에게 전했다고 적는다(`health_check`)."""
     if said.startswith("activation:"):
         name = said.split(":")[1]
-        current = activation.warning(vault, name)[0] if name in adapters.NAMES else None
-        return {"ok": said == current and notices.mark(vault, said)}
+        return {"ok": name in adapters.NAMES and activation.current_warning(vault, name, said)
+                and notices.mark(vault, said)}
     if said.startswith("containment:"):
         current, _ = notices.blocked(worker_preflight.containment_status(vault))
         return {"ok": said == current and notices.mark(vault, said)}
@@ -1025,6 +1092,41 @@ def vault(vault: Vault, read_tools) -> tuple[dict, int]:
     return rep, 0 if rep["ok"] else 1
 
 
+def _codex_setup(vault: Vault) -> list[str]:
+    """Check this device after an engine update without launching Codex or changing settings."""
+    adapter = adapters.get("codex")
+    servers, hooks, errors = adapter.registrations()
+    mine, ours = activation.wiring(vault, adapter, servers, hooks)
+    if errors:
+        return ["Configuration unreadable"]
+    if not ours and (not mine or all("--tools-only" in s["tokens"] for s in mine)):
+        return []
+    gaps = []
+    for event, name in adapter.events.items():
+        entries = [h for h in ours if h["event"] == name]
+        if not entries:
+            gaps.append(f"{name} missing")
+            continue
+        missing, duplicate = adapter.hook_coverage(event, entries)
+        if missing:
+            gaps.append(f"{name} ({'|'.join(missing)}) missing")
+        if duplicate:
+            gaps.append(f"{name} registered more than once for {'|'.join(duplicate)}")
+        for h in entries:
+            label = f"{name} (fork)" if h.get("matcher") == "fork" else name
+            issue = base.hook_issue(h)
+            if issue == "disabled":
+                gaps.append(f"{label} disabled")
+            elif issue == "no_record":
+                gaps.append(f"{label} has no local trust record")
+    attributed = activation.mcp_attribution(mine, adapter.name)
+    if attributed is None:
+        gaps.append("MCP disabled" if mine else "MCP missing")
+    elif not attributed:
+        gaps.append("MCP attribution unverified")
+    return list(dict.fromkeys(gaps))
+
+
 def health(vault: Vault, read_tools, migrations: bool = True) -> dict:
     """갱신 앞뒤를 견줄 vault 상태 — 검증기 위반의 전수와 남은 이행의 수. 읽기만 한다.
 
@@ -1041,10 +1143,12 @@ def health(vault: Vault, read_tools, migrations: bool = True) -> dict:
             failures.setdefault(name, []).extend(errs)
     due = _due(vault)[0] if migrations else []
     blocked = worker_preflight.containment_status(vault) if migrations else []
+    codex = _codex_setup(vault) if migrations else []
     # 세지 못한 이행은 수가 아니라 까닭이다 — 수와 섞어 실으면 받는 쪽의 합산이 죽는다
     return {"verdict": rep["verdict"], "failures": failures,
             "migrations": {name: n for name, n in due if isinstance(n, int) and n},
             "migrations_unread": {name: n for name, n in due if isinstance(n, str)},
+            **({"codex_setup": codex} if codex else {}),
             **({"containment": blocked, "containment_epoch": epoch.loaded()} if blocked else {}),
             **({"repairs": _repair_counts(vault)} if migrations else {})}
 

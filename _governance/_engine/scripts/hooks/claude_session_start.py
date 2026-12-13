@@ -576,7 +576,8 @@ def _process_event(vault, env, key, startup):
     requested = activation.CHECK_PROMPT.casefold() in prompt.casefold() or activation.LEGACY_CHECK_PROMPT in prompt
     # 활성화 검증은 되돌린 검토 완료 턴도 보존한 원래 목록의 위치를 읽는다.
     baseline = captured["captured_rounds"] + captured["reverted_reviewed"]
-    activation.prompted(vault, harness, sid, key, baseline, captured["prompt_count"], requested)
+    activation.prompted(vault, harness, sid, key, baseline, captured["prompt_count"], requested,
+                        turn_id=env.get("turn_id"))
     return captured
 
 
@@ -745,22 +746,13 @@ def _recheck_note(vault, rechecks) -> str:
         rows = growth_ledger.ledger_records(vault)
         status = growth_ledger.daily_status(vault, rows=rows)
         daily = status["active"]
-        claim_fn = getattr(rechecks, "claim_candidates", None)
-        claim_code = getattr(claim_fn, "__code__", None)
-        claim_kw = ({"growth_rows": rows}
-                    if claim_code and "growth_rows" in claim_code.co_varnames[:claim_code.co_argcount + claim_code.co_kwonlyargcount]
-                    else {})
-        claim_jobs, claim_pending = claim_fn(vault, **claim_kw) if claim_fn else ([], False)
+        # 두 목록은 같은 전수 판독에서 나온다. 시작 훅의 제한 시간 안에 한 번만 읽는다.
+        items, claim_jobs, pending = rechecks.classify(vault, growth_rows=rows)
         if daily and not claim_jobs and not any(r.get("kind") == "recheck_review" for r in rows):
             return ""
-        fn = rechecks.candidates
-        code = getattr(fn, "__code__", None)
-        kw = ({"growth_rows": rows}
-              if code and "growth_rows" in code.co_varnames[:code.co_argcount + code.co_kwonlyargcount] else {})
-        items, pending = fn(vault, **kw)
     except Exception as exc:
         return f"[osk could not read evidence recheck data — {type(exc).__name__}: {exc}]"
-    if pending or claim_pending:
+    if pending:
         return ""
     return _format_recheck_notes(items, claim_jobs, daily, status)
 
@@ -919,16 +911,17 @@ def activation_notice(vault, host, ident, snapshot=None):
     if not ident:
         return "", "", ""
     adapter = host or harness.get(ident[0])
-    return notices.render(vault, adapter.screen, *activation.warning(vault, adapter.name, snapshot))
+    return notices.render(vault, adapter.screen, *activation.warning(vault, adapter.name, snapshot, sid=ident[1]))
 
 
-def _emit_start(vault, blocks, shown, env, host, ident, key):
+def _emit_start(vault, blocks, shown, env, host, ident, key, snapshot=None):
     from osk import notices
     from osk.harness import activation
     from osk.hook_text import Block, assemble
     receipts = []
     slot = next(i + 1 for i, b in enumerate(blocks) if b.name == "bootstrap")
-    snapshot = activation.registration(vault, ident[0]) if ident else {}
+    if snapshot is None:
+        snapshot = activation.registration(vault, ident[0]) if ident else {}
     for name, (text, screen, receipt) in (("containment", _containment_notice(vault, host)),
                                           ("activation", activation_notice(vault, host, ident, snapshot))):
         if text:
@@ -951,6 +944,7 @@ def _emit_start(vault, blocks, shown, env, host, ident, key):
 
 
 def main() -> None:
+    started_at = time.time()
     if os.environ.get("OSK_GROWTH_WORKER") == "1":
         worker_silence()
         return  # maintenance evidence belongs to its run, not a new integration queue
@@ -969,11 +963,17 @@ def main() -> None:
         vault = open_subagent_free_vault(env)
         if vault is None:
             return
-        from osk import core, write, rechecks
+        from osk import core, harness, write, rechecks
+        from osk.harness import activation
         key = session_key(vault, project_cwd(env))
         host = note_run(vault, "start", env, key)
         if not first_call(vault, "start", env, host):
             return
+        sid = harness.session_id(env)
+        snapshot = None
+        if host and sid:
+            snapshot = activation.registration(vault, host.name, env.get("source"))
+            activation.entered(vault, host.name, sid, key, started_at, snapshot)
         try:
             with core.mutation_lock(vault):
                 rechecks.ensure_baseline(vault, carry=True)
@@ -988,7 +988,7 @@ def main() -> None:
         except Exception:
             bindings = {"scopes": [], "primary": None, "undetermined": False}
         blocks, shown = _start_blocks(vault, env, key, host, ident, captured, bindings)
-        _emit_start(vault, blocks, shown, env, host, ident, key)
+        _emit_start(vault, blocks, shown, env, host, ident, key, snapshot)
     except Exception as exc:
         emit_context("start", f"[osk session start diagnostic — {type(exc).__name__}: {exc}. Continue the "
                               "main task.]",

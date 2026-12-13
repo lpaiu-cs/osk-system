@@ -29,10 +29,12 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import time
+import tomllib
 from datetime import datetime
 from pathlib import Path
 
@@ -95,6 +97,41 @@ def _read_json(path: Path) -> dict:
     return data
 
 
+def _hook_change(adapter, event: str, groups: list, entries: list, local: set, desired: dict | None) -> tuple[str, list]:
+    """기존 등록은 모든 파일에서 확인하고, 편집할 파일 안의 위치(local)만 바꾼다."""
+    if desired is None:
+        action = "remove" if local else "absent"
+    elif adapter.name == "codex" and entries:
+        if any(h.get("disabled") for h in entries):
+            return "keep", groups
+        missing, overlap = adapter.hook_coverage(event, entries)
+        expected = base.command_tokens(desired["hooks"][0])
+        current = all(h["tokens"] == expected and type(h.get("timeout")) in (int, float)
+                      and h["timeout"] >= base.HOOK_TIMEOUT for h in entries)
+        # config.toml의 항목은 이 파일에서 교체할 수 없다. 신뢰한 기존 묶음의 위치도 유지한다.
+        if len(entries) > len(local) or (current and not overlap):
+            if missing and event == "start":
+                return "add", [*groups, {**desired, "matcher": "|".join(missing)}]
+            return "keep", groups
+        action = "replace"
+    elif len(local) == 1 and desired in groups:
+        return "keep", groups
+    else:
+        action = "replace" if local else "add"
+    kept = []
+    for g, group in enumerate(groups):
+        hooks = group.get("hooks") if isinstance(group, dict) else None
+        if not isinstance(hooks, list) or not hooks:
+            kept.append(group)
+            continue
+        rest = [h for i, h in enumerate(hooks) if (g, i) not in local]
+        if rest:
+            kept.append(group if len(rest) == len(hooks) else {**group, "hooks": rest})
+    if desired is not None:
+        kept.append(desired)
+    return action, kept
+
+
 def _hooks(vault: Vault, adapter, uninstall: bool) -> dict:
     """훅 설정 파일 하나의 변경 — 사건별 조치(`keep`·`add`·`replace`·`remove`·`absent`)와,
     바뀔 때의 새 내용(`content`, 보고에는 싣지 않는다)."""
@@ -107,45 +144,40 @@ def _hooks(vault: Vault, adapter, uninstall: bool) -> dict:
         table = adapter.hook_table(data)
         if not isinstance(table, dict):
             raise SetupError(f"{path}: `hooks` is not in the {adapter.title} hook format")
-        _servers, registered, _errors = adapter.registrations()
+        servers, registered, errors = adapter.registrations(loaded={path: data})
+        if adapter.name == "codex" and errors and not uninstall:
+            raise SetupError("Cannot check all hook registrations. " + "; ".join(errors))
+        _, ours = activation.wiring(vault, adapter, servers, registered)
     except (OSError, ValueError, SetupError) as e:
         return {"file": str(path), "error": f"{type(e).__name__}: {e}", "events": {}, "changed": False}
-    new, events, notes = dict(table), {}, set()
+    new, events, notes, review = dict(table), {}, set(), []
     for event, name in adapter.events.items():
-        script = _script(vault, event)
         groups = table.get(name) if isinstance(table.get(name), list) else []
-        kept, mine = [], 0
-        for group in groups:
-            entries = group.get("hooks") if isinstance(group, dict) else None
-            if not isinstance(entries, list) or not entries:
-                kept.append(group)
-                continue
-            rest = [h for h in entries
-                    if not (isinstance(h, dict) and base.mentions(base.command_tokens(h), script))]
-            mine += len(entries) - len(rest)
-            if rest:
-                kept.append(group if len(rest) == len(entries) else {**group, "hooks": rest})
-            other = next((o for h in rest if isinstance(h, dict)
-                          for o in [base.refers(base.command_tokens(h), script.name)] if o), None)
-            if other:
-                notes.add(f"{name}: Another vault's osk hooks also run here ({other}) — leaving them untouched")
+        matching = [h for h in ours if h["event"] == name]
+        local = {(h["group"], h["index"]) for h in matching if h["file"] == path}
+        for h in matching:
+            if h["file"] != path:
+                notes.add(f"{name} in {h['file']} will stay in place.")
         for h in registered:
-            if h["event"] == name and base.fold(str(h["file"])) != base.fold(str(path)) \
-                    and base.mentions(h["tokens"], script):
-                notes.add(f"{name}: Hooks for this vault are also registered in {h['file']} — consolidate "
-                          "them in one place (osk processes the same call only once)")
+            if h["event"] == name and h not in matching and (other := base.refers(h["tokens"], base.SCRIPTS[event])):
+                notes.add(f"{name}: Another vault's osk hooks also run here ({other}) — leaving them untouched")
         try:
-            desired = adapter.hook_group(event, _command(vault, adapter, event))
+            desired = None if uninstall else adapter.hook_group(event, _command(vault, adapter, event))
         except ValueError as e:
-            if not uninstall:
-                return {"file": str(path), "error": f"{type(e).__name__}: {e}", "events": {}, "changed": False}
-            desired = None
-        if uninstall:
-            action, result = ("remove" if mine else "absent"), kept
-        elif mine == 1 and desired in groups:
-            action, result = "keep", groups
-        else:
-            action, result = ("replace" if mine else "add"), kept + [desired]
+            return {"file": str(path), "error": f"{type(e).__name__}: {e}", "events": {}, "changed": False}
+        action, result = _hook_change(adapter, event, groups, matching, local, desired)
+        if adapter.name == "codex" and not uninstall:
+            if action in CHANGES:
+                added = result[-1].get("matcher") if action == "add" and matching else None
+                review.append(f"{name} ({added})" if added else name)
+            if action != "replace":
+                for h in matching:
+                    issue = base.hook_issue(h)
+                    label = f"{name} (fork)" if h.get("matcher") == "fork" else name
+                    if issue == "disabled":
+                        notes.add(f"Disabled {label} registration left unchanged. Check it with `setup.py doctor --harness codex`.")
+                    elif issue == "no_record":
+                        notes.add(f"No trust record for {label}. Check it with `setup.py doctor --harness codex`.")
         events[name] = action
         if result:
             new[name] = result
@@ -155,6 +187,8 @@ def _hooks(vault: Vault, adapter, uninstall: bool) -> dict:
            "changed": any(a in CHANGES for a in events.values())}
     if notes:
         out["notes"] = sorted(notes)
+    if review:
+        out["review"] = review
     if out["changed"]:
         out["content"] = adapter.hook_content(data, new)
     return out
@@ -211,11 +245,34 @@ def _mcp(vault: Vault, adapter, uninstall: bool) -> dict:
     return _mcp_cli(adapter, target, runs, out, python, server, bool(mine))
 
 
+def _codex_label(target: Path, python: Path, server: Path) -> str | None:
+    """Only extend a plain legacy args line. Verify the entire parsed TOML before offering the change."""
+    try:
+        text = target.read_bytes().decode("utf-8")
+        expected = tomllib.loads(text)
+        entry = expected["mcp_servers"][base.MCP_NAME]
+        if (entry.get("enabled") is False or entry.get("disabled") is True
+                or base.fold(entry["command"]) != base.fold(python.as_posix())
+                or entry.get("args") != [server.as_posix()]):
+            return None
+        arg = re.escape(json.dumps(server.as_posix(), ensure_ascii=False))
+        pattern = rf'(?m)^([ \t]*args[ \t]*=[ \t]*\[[ \t]*{arg})(?=[ \t]*\])'
+        updated, count = re.subn(pattern, r'\1, "--harness", "codex"', text)
+        entry["args"] += ["--harness", "codex"]
+        if count == 1 and tomllib.loads(updated) == expected:
+            return updated
+    except (KeyError, TypeError, ValueError, AttributeError):
+        pass
+    return None
+
+
 def _mcp_cli(adapter, target: Path, runs: list, out: dict, python: Path, server: Path, mine: bool) -> dict:
     if out["action"] == "replace" and mine:
         # CLI의 remove/add는 이 항목에 둔 제한·사용자 환경까지 지운다. 예전 등록에
         # 호스트 이름만 붙이려다 도구를 다시 켜거나 접근 정책을 잃어서는 안 된다.
         try:
+            if adapter.name == "codex" and (updated := _codex_label(target, python, server)) is not None:
+                return {**out, "content": updated, "label_only": True}
             table = adapter.mcp_servers(base.read_config(target) or {})
             entry = table.get(base.MCP_NAME) if isinstance(table, dict) else None
         except (OSError, ValueError) as e:
@@ -483,8 +540,10 @@ def _human(vault: Vault, items: list[dict], baseline: dict | None, uninstall: bo
             steps.append(f"{adapter.title}: Run `{mcp['manual']}` — the `{adapter.cli}` CLI is not in PATH")
         if mcp.get("manual_edit"):
             steps.append(mcp["manual_edit"])
-        if adapter.trust and not uninstall:
-            steps.append(adapter.trust)
+        if mcp.get("label_only"):
+            steps.append("Restart Codex to load the added `--harness codex` arguments. Existing tool permissions stay in place.")
+        if adapter.trust and not uninstall and (adapter.name != "codex" or hooks.get("review")):
+            steps.append(adapter.trust.format(events=", ".join(hooks.get("review", []))))
         if uninstall and (hooks.get("changed") or mcp.get("action") in CHANGES):
             steps.append(f"Start a new {adapter.title} session — hooks and MCP are loaded at session start")
     if not items and not uninstall:
@@ -668,26 +727,39 @@ def _write(step: dict, path: Path, replan, keys: tuple, approved: dict, stamp: s
         if (path.read_bytes() if path.is_file() else None) != before:
             continue
         backup = _backup(path, stamp)
-        if fresh["content"] is None:
-            path.unlink(missing_ok=True)
-        else:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            core.atomic_write(path, (json.dumps(fresh["content"], ensure_ascii=False, indent=2)
-                                     + "\n").encode("utf-8"))
-        return {**step, "ok": True, key: fresh[key], **({"backup": backup} if backup else {})}
+        result = {**step, **({"backup": backup} if backup else {})}
+        content = fresh["content"]
+        try:
+            if content is None:
+                if not path.is_file() or path.read_bytes() != before:
+                    raise core.TargetChangedError
+                path.unlink()
+            else:
+                if not fresh.get("label_only"):
+                    content = json.dumps(content, ensure_ascii=False, indent=2) + "\n"
+                data = content.encode("utf-8")
+                if before is None:
+                    core.atomic_create(path, data)
+                else:
+                    core.atomic_write(path, data, expect_hash=core.sha256_bytes(before))
+        except (core.TargetChangedError, FileExistsError):
+            return {**result, "ok": False, "error": (
+                "The configuration changed before saving. This file was left untouched. "
+                "Re-plan setup and review the latest settings.")}
+        return {**result, "ok": True, key: fresh[key]}
     return {**step, "ok": False, "error": "The configuration file kept changing during write attempts — no changes were written"}
 
 
 def _write_hooks(vault: Vault, adapter, approved: dict, uninstall: bool, stamp: str) -> dict:
     return _write({"step": f"{adapter.name} hooks", "file": approved["file"]}, Path(approved["file"]),
-                  lambda: _hooks(vault, adapter, uninstall), ("events",), approved, stamp)
+                  lambda: _hooks(vault, adapter, uninstall), ("events", "review"), approved, stamp)
 
 
 def _write_mcp(vault: Vault, adapter, approved: dict, uninstall: bool, stamp: str) -> dict:
-    """등록 CLI가 없는 호스트의 MCP 설정 파일에 osk 서버 항목만 병합한다. 확인한 조치와
+    """MCP 설정 파일에 osk 서버 항목만 병합한다. 확인한 조치와
     그것이 바꿀 남의 등록(`replaces`)이 그대로일 때만 쓴다."""
     return _write({"step": f"{adapter.name} mcp", "file": approved["file"]}, Path(approved["file"]),
-                  lambda: _mcp(vault, adapter, uninstall), ("action", "replaces"), approved, stamp)
+                  lambda: _mcp(vault, adapter, uninstall), ("action", "replaces", "label_only"), approved, stamp)
 
 
 def _apply_mcp_cli(vault: Vault, adapter, mcp: dict, uninstall: bool, stamp: str) -> tuple[list, list]:
@@ -932,7 +1004,8 @@ def text(rep: dict) -> str:
                       "error": f"Baseline: could not create the plan — {b.get('error')}"}[b["state"]])
     for h in rep.get("hosts", []):
         mcp, hooks = h["mcp"], h["hooks"]
-        lines.append(f"{h['title']}: MCP {mcp.get('action')}"
+        action = "add `--harness codex` to args only" if mcp.get("label_only") else mcp.get("action")
+        lines.append(f"{h['title']}: MCP {action}"
                      + (f" {mcp['file']}" if adapters.get(h["harness"]).mcp_direct and mcp.get("file") else "")
                      + (f" ({mcp['error']})" if mcp.get("error") else ""))
         if hooks.get("file"):

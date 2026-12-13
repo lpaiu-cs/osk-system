@@ -211,10 +211,10 @@ joined with forward slashes.
 
 ## 7. Hand over the human steps
 
-Tell the user each line of `human`, for example trusting the three osk hooks in
-Codex with `/hooks`, trusting the workspace folder in Kiro, and starting a new
-session in each host. Commit the
-recorded baseline:
+Tell the user each line of `human`. For Codex, ask them to check the commands
+in `/hooks` for the listed entries only. An upgrade may add just
+`SessionStart (fork)`. For Kiro, explain the workspace trust prompt.
+Start a new session in each host. Commit the recorded baseline.
 
 ```bash
 git add -A
@@ -243,9 +243,10 @@ python _governance/_engine/scripts/setup.py doctor --harness HOST --verify
 
 Exit 0 confirms that the same conversation received the startup context,
 processed real input, called MCP, fired Stop and captured a completed turn.
-A pending check can be repeated. For a missing event, follow the fix line,
-including Codex `/hooks` trust or Kiro folder trust, then retry in a new
-conversation. A tools-only connection can still serve ordinary MCP calls.
+Repeat the check if capture is still pending. Follow the fix for the named
+event and matcher. For `MCP attribution`, preserve existing permissions, check
+the server's `--harness HOST` arguments and restart the app after a change.
+A tools-only connection can still serve ordinary MCP calls.
 
 ## 9. Help with the first session
 

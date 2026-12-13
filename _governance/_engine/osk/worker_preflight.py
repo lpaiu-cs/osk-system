@@ -245,37 +245,37 @@ def _codex_hook_ready(argv: list, cwd: str, env: dict, timeout: float = 5) -> bo
                for h in _codex_hooks(argv, cwd, env, timeout) or [])
 
 
-def _codex_trusted(hook: dict, reported: dict, trusted: dict) -> bool:
-    """Check this exact registration, including the group and the index within the group."""
-    snake = re.sub(r'(?<!^)(?=[A-Z])', '_', hook['event']).lower()
-    key = base.fold(f"{hook['file']}:{snake}:{hook['group']}:{hook['index']}")
-    row = reported.get(key, {})
-    return (row.get('enabled') is True and row.get('trustStatus') == 'trusted'
-            and isinstance(row.get('currentHash'), str) and bool(row['currentHash'])
-            and row['currentHash'] == trusted.get(key))
+def _codex_hook_status(hook: dict, reported: dict) -> str:
+    """Check the exact registration. A missing entry does not establish why Codex skipped it."""
+    row = reported.get(hook['trust_key'])
+    if hook.get('disabled') or (row is not None and row.get('enabled') is False):
+        return 'disabled'
+    if row is None:
+        return 'missing'
+    status, current = row.get('trustStatus'), row.get('currentHash')
+    if status in ('untrusted', 'modified'):
+        return status
+    if row.get('enabled') is not True or status != 'trusted' or not isinstance(current, str) or not current:
+        return 'unknown'
+    return base.hook_issue(hook) or ('trusted' if current == hook['trusted_hash'] else 'mismatch')
 
 
-def codex_hook_trust(vault: Vault, hooks: list[dict]) -> dict[str, bool]:
-    """Doctor only. Ask without fork overrides. A successful empty listing means disabled registrations.
-    An absent or incompatible CLI leaves the static checks in force. Each event may have split matchers."""
+def codex_hook_trust(vault: Vault, hooks: list[dict]) -> dict[str, str]:
+    """One verdict per registration. An absent or incompatible CLI leaves the static checks in force."""
     if not hooks:
         return {}
     try:
-        cli = shutil.which('codex') or native_cli.codex_ancestor()
+        # Desktop can ship a different hooks/list implementation than the CLI on PATH.
+        cli = native_cli.codex_ancestor() or shutil.which('codex')
         if not cli:
             return {}
         rows = _codex_hooks([cli, 'app-server'], str(vault.root), dict(os.environ))
-        config = codex_config(os.environ).get('hooks')
     except (OSError, ValueError, subprocess.SubprocessError):
         return {}
     if rows is None:
         return {}
-    states = config.get('state') if isinstance(config, dict) else None
-    trusted = {base.fold(k): v.get('trusted_hash') for k, v in states.items()
-               if isinstance(v, dict)} if isinstance(states, dict) else {}
     reported = {base.fold(h['key']): h for h in rows if isinstance(h.get('key'), str)}
-    return {name: all(_codex_trusted(h, reported, trusted) for h in hooks if h['event'] == name)
-            for name in {h['event'] for h in hooks}}
+    return {h['trust_key']: _codex_hook_status(h, reported) for h in hooks}
 
 
 def codex_config(env: dict) -> dict:

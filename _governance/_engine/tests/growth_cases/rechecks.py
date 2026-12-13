@@ -6,6 +6,26 @@ from growth_cases.support import UPGRADE_CARRY, UPGRADE_NO_PAIR
 
 
 class RecheckCases:
+    def test_recheck_scans_read_raw_bodies_only_for_tracked_pairs(self):
+        self.check_case("""
+            from unittest.mock import patch
+            from osk import rechecks
+            node('Unrelated')
+            node('A')
+            assert write.create_node(VAULT, 'B', 'B', 'B relies on A.', 'gpt-6-astra', space='00_Scope/W1',
+                                     edges={'derived-from': 'A'})['ok']
+            with patch.object(rechecks, '_read_bytes', wraps=rechecks._read_bytes) as reads:
+                with core.mutation_lock(VAULT):
+                    rechecks.ensure_baseline(VAULT, carry=True)
+                stems = {c.args[0].stem for c in reads.call_args_list}
+                assert {'A', 'B'} <= stems and 'Unrelated' not in stems, stems
+                write.update_node(VAULT, 'A', old_text='A reusable observation', new_text='A revised observation')
+                reads.reset_mock()
+                items, _, _ = rechecks.classify(VAULT)
+                assert [i['node'] for i in items] == ['B'], items
+                assert not any(c.args[0].stem == 'Unrelated' for c in reads.call_args_list)
+        """)
+
     def test_recheck_jobs_queue_in_daily_runs_and_fork_scope(self):
         self.check_case("""
             node('A')
@@ -115,8 +135,8 @@ class RecheckCases:
             import claude_session_start as hook
             class Rechecks:
                 @staticmethod
-                def candidates(vault):
-                    return [{'node': 'B', 'target': '[[A]]'}], False
+                def classify(vault, *, growth_rows):
+                    return [{'node': 'B', 'target': '[[A]]'}], [], False
             ran = {'ran': True, 'active': False,
                    'last': {'at': '2026-10-09T09:00:02+09:00', 'state': 'incomplete'}}
             with patch.object(growth_ledger, 'daily_status', return_value=ran):

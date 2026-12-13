@@ -263,14 +263,19 @@ def _citing(idx, cache: dict):
             continue
         try:
             n = idx.node(path)
-            data = _read_bytes(path)
         except (OSError, ValueError):
             continue
         if n.id in idx.dup_ids:
             continue
         ps = pairs(idx, n.meta, cache)
-        if ps:
-            yield name, n.id, state(data), ps, kind
+        if not ps:
+            continue
+        # 계약 색인의 본문은 줄바꿈이 정규화되어 있다. 해시가 필요한 노드만 원문을 다시 연다.
+        try:
+            data = _read_bytes(path)
+        except (OSError, ValueError):
+            continue
+        yield name, n.id, state(data), ps, kind
 
 
 def _latest(records: list[dict], node: str | None = None) -> dict[tuple, list[dict]]:
@@ -476,7 +481,7 @@ def _route_pair(idx, damaged: bool, claims: tuple, lc: dict, item: dict, maxima:
     ready.append(item)
 
 
-def _classify(vault: Vault, idx=None, *, growth_rows: list[dict] | None = None) -> tuple[list[dict], list[dict], bool]:
+def classify(vault: Vault, idx=None, *, growth_rows: list[dict] | None = None) -> tuple[list[dict], list[dict], bool]:
     """`(즉시 재검토 후보, 논지 판정 대기 작업, 기준선 대기)`."""
     idx = idx or graph.Index(vault)
     recs, ok = read_ledger(vault)
@@ -502,13 +507,13 @@ def _classify(vault: Vault, idx=None, *, growth_rows: list[dict] | None = None) 
 
 def candidates(vault: Vault, idx=None, *, growth_rows: list[dict] | None = None) -> tuple[list[dict], bool]:
     """(재검토 후보, 기준선 대기). 읽기만 한다. 논지 판정 대기 쌍은 제외한다(시행령 §7 2항)."""
-    ready, _claims, baseline = _classify(vault, idx, growth_rows=growth_rows)
+    ready, _claims, baseline = classify(vault, idx, growth_rows=growth_rows)
     return ready, baseline
 
 
 def claim_candidates(vault: Vault, idx=None, *, growth_rows: list[dict] | None = None) -> tuple[list[dict], bool]:
     """(논지 판정 대기 작업 목록, 기준선 대기). 읽기만 한다."""
-    _ready, claim_jobs, baseline = _classify(vault, idx, growth_rows=growth_rows)
+    _ready, claim_jobs, baseline = classify(vault, idx, growth_rows=growth_rows)
     return claim_jobs, baseline
 
 
@@ -587,7 +592,7 @@ def _mark_reports(vault: Vault, items: list[dict], idx, cache: dict,
 
 def report(vault: Vault, idx=None, limit: int = 5) -> dict:
     """표면·검증기가 싣는 요약. 후보와 논지 판정 대기가 모두 없으면 빈 dict."""
-    items, claim_jobs, pending = _classify(vault, idx)
+    items, claim_jobs, pending = classify(vault, idx)
     if not items and not claim_jobs:
         return {}
     if pending:

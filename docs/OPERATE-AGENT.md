@@ -135,6 +135,9 @@ reinstall the requirements if `requirements.txt` changed.
      the reason: show it to the user.
    - `preexisting`: failures that were there before. The update did not cause
      them: say so, and handle them as in Check the vault.
+   - `codex_setup` lists local Codex registrations to check. Follow
+     [the side chat upgrade steps](UPGRADING.md#codex-side-chats) on each
+     device using Codex, including when an older updater omits this field.
    - `containment` lists the blocked hosts and the new engine’s verdicts.
      Tell the user which hosts appear in `containment_cleared`. Only an
      unchanged log that passes the new audit qualifies for automatic recovery
@@ -184,7 +187,12 @@ what does not, and the `→` fix line of each failing or warning item.
 
 | Finding | Meaning and fix |
 |---|---|
-| A hook is registered but never ran | The host loads hooks at startup. Claude Code: open a new session. Codex: trust the three osk hooks with `/hooks`. Kiro: trust the workspace folder and open a new chat. Antigravity: open a new conversation. |
+| A hook is registered but never ran | Open a new conversation. In Codex, use `/hooks` to check the exact event and matcher named by `doctor`. In Kiro, check workspace trust. |
+| Side chats miss startup memory | Check that exactly one osk `SessionStart` group across `hooks.json` and `config.toml` covers `fork`. Setup can append a missing group. Review only the added entry in `/hooks`. |
+| `Trust status unknown` | Check the named entry in `/hooks`. An unknown status alone does not mean the user needs to grant trust again. |
+| `SessionStart began but completion is unconfirmed` | The hook recorded entry. Compare the input delay with the configured limit. `Possible timeout` is an estimate. Check the host log for the actual failure. |
+| `Hook history` | Counts reflect gaps in retained conversations. A previous chat can still appear here after a new activation check passes. |
+| `MCP attribution` | Calls may work without being linked to the host. Check `--harness HOST` in the server arguments, preserve permissions and restart after an edit. |
 | No osk text at session start | Same as above. Registering the MCP server alone does not install the hooks; `setup.py --apply` registers both. |
 | Fork items warn with a reason after `foreground —` | Background reviews fall back to in-session reviews at turns 9 and 15, which is normal without a fork setup. The reasons and fixes are in [Troubleshooting](GETTING-STARTED.md#troubleshooting). |
 | `Sync Daemon` warns, or a session starts with `[osk sync has stalled — …]` | The sync daemon has stopped sending this vault anywhere. For `Remote sync paused` (formerly `전송 보류`), run `setup.py --apply --sync` (two steps); it checks and records the current origin and push targets, and the daemon sends again on its next round. For `The daemon has not run since …`, start the daemon's registration again (Update, step 5). For `Sync has been failing since …`, show the last result to the user. A pull conflict needs a person. |
@@ -367,6 +375,7 @@ people ask about most:
 
 | Starts with | Say |
 |---|---|
+| `[osk partially active]` | Explain what the affected chat may be missing. Run `doctor` for that host, and give the fix for the named entry. |
 | `[osk review warning — …]` | Background reviews are not set up, so the conversation is reviewed inside the session at the 9th and 15th message. Normal. |
 | `[osk review cadence — user turn N]` | A review is due now; the agent does it, the user does nothing. |
 | `[osk new release — …]` | A newer version exists. Nothing changes until the user asks for the update. The notice returns at every session start until you run the `--ack` command it carries (on a host without a screen notice, after telling the user); you run it yourself, without asking. |

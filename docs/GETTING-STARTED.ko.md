@@ -354,13 +354,13 @@ Codex만 쓴다면 이 단계는 건너뛴다.
 macOS/Linux:
 
 ```bash
-claude mcp add --scope user osk-system -- <vault>/.venv/bin/python <vault>/_governance/_engine/mcp_server.py
+claude mcp add --scope user osk-system -- <vault>/.venv/bin/python <vault>/_governance/_engine/mcp_server.py --harness claude
 ```
 
 Windows (PowerShell):
 
 ```powershell
-claude mcp add --scope user osk-system -- <vault>/.venv/Scripts/python.exe <vault>/_governance/_engine/mcp_server.py
+claude mcp add --scope user osk-system -- <vault>/.venv/Scripts/python.exe <vault>/_governance/_engine/mcp_server.py --harness claude
 ```
 
 **확인:** `claude mcp list`에 `osk-system: … - ✔ Connected`가 보인다.
@@ -440,13 +440,13 @@ Claude Code만 쓴다면 이 단계는 건너뛴다.
 macOS/Linux:
 
 ```bash
-codex mcp add osk-system -- <vault>/.venv/bin/python <vault>/_governance/_engine/mcp_server.py
+codex mcp add osk-system -- <vault>/.venv/bin/python <vault>/_governance/_engine/mcp_server.py --harness codex
 ```
 
 Windows (PowerShell):
 
 ```powershell
-codex mcp add osk-system -- <vault>/.venv/Scripts/python.exe <vault>/_governance/_engine/mcp_server.py
+codex mcp add osk-system -- <vault>/.venv/Scripts/python.exe <vault>/_governance/_engine/mcp_server.py --harness codex
 ```
 
 이 명령은 `~/.codex/config.toml`에 `command`와 `args`를 담은
@@ -464,7 +464,7 @@ codex mcp add osk-system -- <vault>/.venv/Scripts/python.exe <vault>/_governance
 {
   "hooks": {
     "SessionStart": [{
-      "matcher": "startup|resume|clear|compact",
+      "matcher": "startup|resume|clear|compact|fork",
       "hooks": [{
         "type": "command",
         "command": "<vault>/.venv/bin/python <vault>/_governance/_engine/scripts/hooks/claude_session_start.py",
@@ -492,8 +492,14 @@ codex mcp add osk-system -- <vault>/.venv/Scripts/python.exe <vault>/_governance
 }
 ```
 
+Codex는 사이드 챗과 일반 분기 대화를 `fork`로 시작한다. `hooks.json`과 `config.toml`의
+`[hooks]` 표를 함께 확인한다. 기존 osk 등록에 `fork`가
+빠졌다면 기존 묶음은 그대로 두고 같은 명령에 `"matcher": "fork"`를 지정한 묶음을
+`SessionStart` 목록 끝에 하나만 추가한다. 어느 한 파일에라도 `fork`가 있으면 이 단계는 건너뛴다.
+`fork`만 등록돼 있으면 설치 도구로 일반 대화에 필요한 원인만 추가한다.
 Codex는 새로 추가되거나 바뀐 훅 정의를 사용자가 신뢰하기 전까지 건너뛴다. Codex를
-시작해 `/hooks`를 열고, osk 항목을 하나씩 확인해 신뢰한 뒤 새 세션을 시작한다.
+시작해 `/hooks`에서 설치 도구가 나열한 항목의 명령을 확인하고 신뢰한다.
+`SessionStart (fork)`만 추가됐다면 해당 항목만 검토한다. 새 대화에서 변경 사항을 확인한다.
 
 `codex features list`에서 `hooks`가 `true`인지 확인한다. Codex에서도 3b처럼
 훅을 손으로 실행하면 저장소의 프로젝트 키를 볼 수 있다.
@@ -502,15 +508,17 @@ Codex는 새로 추가되거나 바뀐 훅 정의를 사용자가 신뢰하기 �
 설정한 채(2단계) vault 루트에서 `doctor`를 실행한다: `.venv/bin/python -m osk.cli doctor`,
 Windows는 `.venv\Scripts\python.exe -m osk.cli doctor`. Claude Code와 Codex마다 MCP와
 세 훅이 이 vault를 가리키는지, 훅마다 이 기기에서 마지막으로 불린 시각, 세션 시작 뒤
-에이전트가 `overview`를 불렀는지를 보인다. 등록됐는데 한 번도 불리지 않은 훅은 Claude
-Code에서는 새 세션을, Codex에서는 `/hooks`의 신뢰를 요구한다. `doctor`는 읽기만 한다.
+에이전트가 `overview`를 불렀는지를 보인다. Codex에서는 `doctor`가 지정한 이벤트와
+matcher를 확인한다. 실행 기록만으로 신뢰 여부를 판단할 수는 없다. `MCP attribution`이
+나오면 도구 권한은 그대로 두고 서버 인자가 `mcp_server.py --harness codex`로 끝나는지
+확인한다. 인자를 수정했다면 Codex 재시작 후 5단계에서 연결을 확인한다. `doctor`는 읽기만 한다.
 
 ## 5단계: 첫 세션
 
 `~/code/my-app` 같은 **프로젝트 저장소 안에서 새 대화**를 연다. 아래 예시는
 폴더 이름인 `my-app`을 프로젝트 키로 쓴다. 자기 저장소 이름으로 바꿔 읽는다.
 
-**자동 포착 확인.** 첫 메시지로 **osk 활성화 확인**을 보낸다. 에이전트가 시작 훅에서
+**자동 포착 확인.** 첫 메시지로 **Verify OSK activation**을 보낸다. 에이전트가 시작 훅에서
 받은 일회용 값으로 `overview`를 호출한다. 도구 사용 허가를 요청하면 허용한다.
 답변이 끝나면 vault 루트에서 다음 명령을 실행한다.
 
@@ -678,6 +686,7 @@ scope가 결속되기 전에도 이 대화의 턴은 추적된다 — 추적은 
 | `[osk scope 복구 대기 — …]` | scope 기억이 상한에 닿았다. 에이전트가 항목을 정리하거나 노드로 옮겨야 한다. |
 | `[osk 새 릴리스 — vX.Y.Z · 이 vault vA.B.C]` | 새 릴리스가 나왔다. 같은 알림이 사용자 화면에도 경고로 뜨며, 에이전트가 받았다고 기록할 때까지 세션 시작마다 뜬다. 기록은 에이전트가 스스로 하고, 동기화로 다른 기기에도 닿는다. 에이전트에게 갱신을 요청한다([최신 릴리스로 갱신하기](#최신-릴리스로-갱신하기)). 변경집합을 승인하기 전에는 아무것도 적용되지 않는다. |
 | `[osk 점검 — 검증 실패 N건: …]` | 엔진이 하루 한 번 vault를 점검하는데, 지난 점검에서 검증을 통과하지 못한 노트가 나왔다. 기억은 그대로 쓸 수 있다. 실패가 새로 생기거나 달라졌을 때 같은 알림이 사용자 화면에도 뜬다. 고치려면 에이전트에게 "osk 정리해 줘"라고 요청한다. |
+| `[osk partially active]` | 이 대화에서 일부 실행 기록이나 등록이 빠졌다. “Check OSK”를 요청하면 해당 훅과 MCP를 점검한다. `Possible timeout`은 완료 기록 없이 설정된 제한 시간 근처에 입력을 받았다는 뜻이다. |
 | `진단`이나 `diagnostic`이 든 문구 | 훅의 한 단계가 실패했다. 작업은 계속되며, 무엇도 완료로 처리되지 않았다. [문제 해결](#문제-해결)을 본다. |
 
 ## 자주 쓰는 명령
@@ -1099,7 +1108,7 @@ Windows (PowerShell):
 | `No module named 'mcp.server.fastmcp'` | 다른 Python을 쓰고 있거나 mcp 2.x가 설치돼 있다. vault의 `.venv` Python을 쓰고, `mcp<2`로 묶인 `_governance/_engine/requirements.txt`를 다시 설치한다. |
 | Windows: `Asia/Seoul`에 대한 `ZoneInfoNotFoundError` | venv에 `tzdata` 패키지가 없다. 의존성을 그 venv에 다시 설치한다. |
 | `claude mcp list`에 *Connected*가 없거나, Codex가 서버를 시작하지 못한다 | 등록한 명령이 vault의 `.venv` Python(Windows는 `.venv/Scripts/python.exe`)을 써야 한다. 같은 명령을 터미널에서 직접 실행해 오류를 본다. 정상 서버는 아무것도 출력하지 않고 클라이언트를 기다린다. Ctrl+C로 멈춘다. |
-| 세션 시작에 osk 문구가 없다 | Claude Code는 시작할 때만 훅을 읽으므로 새 세션을 열고 `/hooks`를 확인한다. Codex에서는 `/hooks`에서 항목을 신뢰한다. 두 하네스 모두 MCP 등록만으로는 훅이 설치되지 않으며, 훅 명령마다 vault의 `.venv` Python을 써야 한다. 3b의 손 실행 시험을 돌려 본다. `doctor`는 등록됐지만 이 기기에서 한 번도 불리지 않은 훅을 가려 준다. |
+| 세션 시작에 osk 문구가 없다 | Claude Code는 시작할 때만 훅을 읽으므로 새 세션을 열고 `/hooks`를 확인한다. Codex에서는 `/hooks`에서 해당 항목을 확인하고 사이드 챗이면 `SessionStart`가 `fork`도 포함하는지 본다. 두 하네스 모두 MCP 등록만으로는 훅이 설치되지 않으며, 훅 명령마다 vault의 `.venv` Python을 써야 한다. 3b의 손 실행 시험을 돌려 본다. `doctor`는 등록됐지만 이 기기에서 한 번도 불리지 않은 훅을 가려 준다. |
 | 훅 문구에 `scope 결속이 없다`가 되풀이된다 | 이 저장소의 키가 아직 결속되지 않았다. scope를 만들거나 고른다(5단계 2번). |
 
 **에이전트가 전하는 쓰기 거부**
