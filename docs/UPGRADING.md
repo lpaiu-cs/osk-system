@@ -21,9 +21,10 @@ If `SessionStart` skips side chats, run
 the plan. For the previous default setup, the only hook addition is
 `SessionStart (fork)`. Check the whole plan before confirming it. In Codex
 open `/hooks`, inspect the command for the added entry, and trust it if correct.
-For `MCP attribution`, setup can add `--harness codex` to a standard
-single-line argument list while preserving permissions. If the plan lists
-`manual_edit`, follow its instructions. Restart Codex after changing the arguments.
+For `MCP attribution`, setup leaves this vault's existing server registration
+in place. Follow `manual_edit` in the plan. If only the host name is missing,
+append `"--harness", "codex"` to the server's `args` array in `config.toml`.
+Keep your tool permissions and restart Codex after changing the arguments.
 Then [verify activation in a new conversation](GETTING-STARTED.md#step-5-your-first-session).
 
 ## macOS daily schedule

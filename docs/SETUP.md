@@ -127,7 +127,7 @@ vault 밖에서 쓰는 파일은 아래뿐이다(Mechanism §1-2 8항). 설정 �
 |---|---|---|---|
 | Claude Code | MCP 서버 | `~/.claude.json`(설정 폴더를 옮겼으면 그 안의 `.claude.json`) | `claude mcp add --scope user osk-system` |
 | Claude Code | 훅 세 개 | `~/.claude/settings.json` | `hooks`에 병합 |
-| Codex | MCP 서버 | `~/.codex/config.toml` | `codex mcp add osk-system` 또는 기존 인자에 `--harness codex`만 추가 |
+| Codex | MCP 서버 | `~/.codex/config.toml` | 새 등록은 `codex mcp add osk-system`, 이 vault의 기존 등록 변경은 `manual_edit` 안내 |
 | Codex | 훅 세 개 | `~/.codex/hooks.json` | `hooks`에 병합 |
 | Kiro | MCP 서버 | `~/.kiro/settings/mcp.json` | `mcpServers`에 병합 — 등록 CLI가 없다 |
 | Kiro | 훅 세 개 | `~/.kiro/hooks/osk-system.json` | osk의 훅 파일 — 사용자 항목은 남기고, 비면 지운다 |
@@ -144,10 +144,9 @@ vault 밖에서 쓰는 파일은 아래뿐이다(Mechanism §1-2 8항). 설정 �
 - MCP 등록이 이 vault의 것인지는 호스트 CLI가 고치는 파일의 등록으로만 가린다 —
   Claude Code는 설정 폴더를 옮겼으면 그 안의 `.claude.json`이다. 다른 파일의 등록은
   `notes`로 알리고 건드리지 않는다. 확인한 명령이 실행 직전에도 같은지 다시 본다.
-  Codex에 이 vault의 Python과 서버가 등록돼 있고 한 줄짜리 기본 `args`에 앱 이름만
-  빠졌으면 `--harness codex`를 덧붙인다. 변경 전후의 TOML 전체를 비교해 다른 설정이
-  그대로일 때만 계획에 싣는다. 도구 권한 등 사용자 설정이 있고 안전하게 병합할 수 없으면
-  자동 교체하지 않고 `manual_edit`로 안내한다.
+  Codex에 이미 등록한 이 vault의 MCP 서버를 고쳐야 하면 `manual_edit`로 안내한다.
+  Codex가 저장 직전에도 권한을 바꿀 수 있어 설치 도구는 이 등록을 교체하지 않는다.
+  앱 이름만 빠졌다면 기존 권한을 유지하고 `args` 끝에 `"--harness", "codex"`를 추가한 뒤 Codex를 재시작한다.
   Kiro·Antigravity는 등록 CLI가 없어 MCP 설정 파일에 직접 쓴다 — 훅 파일처럼 쓰기 직전의 최신 파일에
   osk 서버 항목만 병합하고, 확인한 조치와 그것이 바꿀 남의 등록이 그대로일 때만 쓴다.
   항목을 바꿀 때 사용자가 건 정책(`disabled`·`disabledTools`·`autoApprove`·`timeout` 등)은
