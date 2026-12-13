@@ -413,7 +413,9 @@ text = told['hookSpecificOutput']['additionalContext']
 assert '[osk sync has stalled — 전송 보류' in text and str(root / 'docs' / 'OPERATE-AGENT.md') in text, text
 assert 'sync has stalled' in told['systemMessage'] and 'check osk' in told['systemMessage'], told
 item = {i['check']: i for i in doctor._engine(VAULT, {'runs': {}})}['Sync Daemon']
-assert item['level'] == 'warn' and 'setup.py --apply --sync' in item['fix'], item
+assert item['level'] == 'warn' and 'setup.py --sync' in item['fix'], item
+assert 'sync.targets_id' in item['fix'] and '--sync-targets' in item['fix'], item
+assert 'setup.py --apply --sync' not in item['fix'], item
 sync_daemon._record(root, 'ok')
 assert '[osk sync has stalled' not in start('sync-ok')['hookSpecificOutput']['additionalContext']
 assert {i['check']: i for i in doctor._engine(VAULT, {'runs': {}})}['Sync Daemon']['level'] == 'ok'
