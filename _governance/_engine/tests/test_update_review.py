@@ -320,6 +320,38 @@ finally:
                     wire = health_keys.wire({'failures': {new: [en.format(*args)]}})
                     self.assertEqual(wire['failures'], {old: [ko.format(*args)]})
 
+    def test_health_normalizes_each_broken_file_with_the_same_stem(self):
+        sys.path.insert(0, str(ENGINE))
+        from osk import cli, doctor, health_keys, update_health, validate
+        from osk.vault import Vault
+
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = Vault.open(Path(tmp))
+            validate.make_mini_vault(vault, vault.root)
+            a = vault.root / vault.scope / 'A; notes' / 'X.md'
+            b = vault.root / vault.scope / 'B' / 'X.md'
+            for path, text in ((a, 'no header'), (b, '---\nno end')):
+                path.parent.mkdir()
+                path.write_text(text, encoding='utf-8')
+
+            current = doctor.health(vault, cli.published_tools, migrations=False)
+            message, = current['failures']['Node contract']
+            old = (f'X: 파싱 실패 {a.relative_to(vault.root)}: frontmatter 없음: {a}; '
+                   f'{b.relative_to(vault.root)}: frontmatter 미종결: {b}')
+            before = {**current, 'failures': {'노드 계약': [old]}}
+            self.assertEqual(health_keys.identity('노드 계약', old), health_keys.identity('Node contract', message))
+            self.assertEqual(health_keys.wire(current)['failures'], before['failures'])
+            same = update_health.compare(before, current)
+            self.assertEqual(same['preexisting'], {'Node contract': 1})
+            self.assertEqual(same['introduced'], {})
+            self.assertEqual(same['resolved'], 0)
+
+            b.write_text('also missing', encoding='utf-8')
+            changed = update_health.compare(before, doctor.health(vault, cli.published_tools, migrations=False))
+            self.assertEqual(changed['introduced']['Node contract']['count'], 1)
+            self.assertEqual(changed['resolved'], 1)
+            self.assertEqual(changed['preexisting'], {})
+
     def test_health_matches_translated_violations_by_rule_and_arguments(self):
         sys.path.insert(0, str(ENGINE))
         from osk import health_keys, update_health, validate

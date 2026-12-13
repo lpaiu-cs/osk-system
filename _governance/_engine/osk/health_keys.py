@@ -6,6 +6,10 @@ Unknown diagnostics compare verbatim. Never translate arbitrary substrings of us
 """
 from __future__ import annotations
 
+import re
+
+from . import layout
+
 # Permanent check ID -> (legacy label, current label).
 _CHECKS = {
     "node": ('노드 계약', 'Node contract'),
@@ -331,17 +335,44 @@ def _arguments(template: str, message: str) -> tuple | None:
     return (*args, tail)
 
 
-def identity(check: str, message: str) -> tuple:
-    label = _LABELS.get(check)
-    if label is None:
-        return None, check, (message,)
-    code, lang = label
+# Index.broken joins failures for a single stem. A bare "; " can also be part of a path.
+_ROOTS = ["_governance", *(p + k for p in layout.PREFIXES for k in layout.KINDS)]
+_NEXT_PATH = re.compile(r"; (?=(?:" + "|".join(map(re.escape, _ROOTS)) + r")[/\\])")
+
+
+def _single(code: str, lang: int, message: str) -> tuple:
     for group in (_RULES.get(code, {}), _RULES["*"]):
         for rule, formats in group.items():
             args = _arguments(formats[lang], message)
             if args is not None:
                 return code, rule, args
     return code, None, (message,)
+
+
+def identity(check: str, message: str) -> tuple:
+    label = _LABELS.get(check)
+    if label is None:
+        return None, check, (message,)
+    code, lang = label
+    if code == "node" and "; " in message:
+        parse = _RULES["node"]["parse"][lang]
+        parsed = _arguments(parse, message)
+        if parsed:
+            stem, detail = parsed
+            parts = _NEXT_PATH.split(detail)
+            if len(parts) > 1:
+                entries = tuple(_single(code, lang, parse.format(stem, p)) for p in parts)
+                return code, "parse_group", (stem, entries)
+    return _single(code, lang, message)
+
+
+def _legacy(code, rule, args) -> str:
+    if rule == "parse_group":
+        stem, entries = args
+        prefix = _RULES["node"]["parse"][0].format(stem, "")
+        return prefix + "; ".join(_legacy(*entry).removeprefix(prefix) for entry in entries)
+    formats = _RULES.get(code, {}).get(rule) or _RULES["*"][rule]
+    return formats[0].format(*args)
 
 
 def wire(report: dict) -> dict:
@@ -352,8 +383,7 @@ def wire(report: dict) -> dict:
             code, rule, args = identity(check, str(error))
             label = _CHECKS[code][0] if code else check
             if code and rule:
-                formats = _RULES.get(code, {}).get(rule) or _RULES["*"][rule]
-                error = formats[0].format(*args)
+                error = _legacy(code, rule, args)
             legacy.setdefault(label, []).append(error)
     if legacy == report["failures"]:
         return report
