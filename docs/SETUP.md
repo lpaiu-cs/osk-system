@@ -154,7 +154,7 @@ python _governance/_engine/scripts/setup.py --harness HOST --hooks-only --apply 
     확인한 fetch·push 대상은 적용 때 `.osk/sync-targets.json`에 적는다(`targets`) — 데몬은 그
     대상으로만 보내므로, origin이나 push 대상을 바꾸면 작업 등록이 `keep`이어도 다시 확인할
     변경이다. 기록에 실패하면 데몬을 등록하지 않고, 해제는 데몬을 걷은 뒤에 기록을 지운다.
-- **해제.** `--uninstall`만 주면 이 vault의 osk 등록을 다 걷는다 — fork 설정의 항목, 정기
+- **해제.** `--uninstall`만 주면 이 vault의 osk 등록 전체를 제거하는 계획이 나온다. fork 설정의 항목, 정기
   실행 작업, 동기화 데몬(Windows는 떠 있는 데몬도 멈춘다)까지다. 명령 파일은 남긴다.
   기능 플래그를 함께 주면 그 기능만, `--harness`를 주면 그 호스트의 것만 걷는다.
 

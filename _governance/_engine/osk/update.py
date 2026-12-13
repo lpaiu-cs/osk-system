@@ -78,20 +78,23 @@ def run(vault: Vault, source: str | None = None, ref: str | None = None,
     if not apply:
         return _attach_workflow_warning(vault, _run_locked(vault, source, ref, bundle, False, adopt, direct=True))
     reviewed = None
-    # Only the exceptional path consumes a ticket. Never issue or borrow one for setup.
+    # Consume the exception ticket before fetching again. Even a failed fetch
+    # takes the one retry. Setup never issues, borrows or discards such a ticket.
     if not update_txn.txn_manifest(vault).exists():
-        preview = _run_locked(vault, source, ref, bundle, False, adopt, direct=True)
-        reviewed = preview["review_id"]
         with daemon_control.exclusive(local_lock_path("osk-update-review.lock", vault.root),
                         "Another update check is underway — retry shortly"):
+            prior = None
+            if baseline_review_id is None:
+                prior = confirmed(vault)
+                withdraw(vault)
+            preview = _run_locked(vault, source, ref, bundle, False, adopt, direct=True)
+            reviewed = preview["review_id"]
             if baseline_review_id is not None:
                 if (preview["current"] or preview["version"] != ref or preview["approval_reasons"]
                         or baseline_review_id != reviewed):
                     raise update_state.UpdateError("Baseline changed or requires separate update review. Rerun setup.")
-            elif preview["approval_reasons"] and confirmed(vault) != reviewed:
+            elif preview["approval_reasons"] and prior != reviewed:
                 return _attach_workflow_warning(vault, _request_approval(vault, preview))
-            if baseline_review_id is None:
-                withdraw(vault)
         if before_apply is not None:
             before_apply()
     elif baseline_review_id is not None:
@@ -167,6 +170,8 @@ def withdraw(vault: Vault) -> None:
 def _request_approval(vault: Vault, report: dict) -> dict:
     """A workflow checkpoint, not proof of a human utterance or a security boundary."""
     confirm(vault, report["review_id"])
+    local = any(hop["governance"].get("base") and (hop["governance"].get("unattested")
+                or hop["governance"]["state"] == "pending") for hop in report.get("steps", [report]))
     return dict(report, ok=False, approval_required=True, instruction=(
         "Stop here. Explain to the user what this update changes and why the harness must be restarted, "
         "then ask for explicit approval again. Prior approval of the implementation or release does not "
@@ -176,7 +181,9 @@ def _request_approval(vault: Vault, report: dict) -> dict:
         "ask for confirmation again. Tell the user that the update also rechecks blocked background reviews "
         "on this device. A block is lifted automatically only if the same recorded run log passes the new "
         "checks. After the update, restart the MCP server in every connected harness."
-        + _PROTECT_NOTE.get(report.get("governance", {}).get("protect"), "")))
+        + _PROTECT_NOTE.get(report.get("governance", {}).get("protect"), "")
+        + (" Explain existing_changes and unattested paths at each step. Acceptance includes the entire "
+           "resulting governance region, including retained local changes." if local else "")))
 
 
 # 통치 구획 지정 여부는 확인 대상의 일부다 — 사용자가 무엇에 답하는지 알게 한다.
@@ -508,7 +515,9 @@ def _step(vault, tree, self_tag, current, apply, adopt, reviewed, *, origin=None
     out["layout"] = vault.space_roots
     if origin:
         _policy(out, origin, installed, adopt)
-    out["review_id"] = _review_id(vault, out, _dests, side_write, ad_write, skel, adopt)
+    # Files kept for manual reconciliation are also part of the reviewed local content.
+    checked = _dests | set(p["remove_conflict"]) | set(side_held) | set(side_kept) | set(ad_kept)
+    out["review_id"] = _review_id(vault, out, checked, side_write, ad_write, skel, adopt)
     if not apply:
         if update_txn.txn_manifest(vault).is_file():
             out["pending_txn"] = True

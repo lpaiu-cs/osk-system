@@ -11,6 +11,62 @@ ENGINE = Path(__file__).resolve().parents[1]
 
 
 class UpdateReviewTests(unittest.TestCase):
+    def test_retained_document_and_sidecar_content_are_bound_to_review(self):
+        import json
+        sys.path.insert(0, str(ENGINE))
+        from osk import core, update
+        from osk.vault import Vault
+        with tempfile.TemporaryDirectory() as td:
+            vault = Vault.open(Path(td) / "vault")
+            bundle = Path(td) / "bundle"
+            manifest = bundle / "_governance/_engine/scripts/publish-manifest.txt"
+            manifest.parent.mkdir(parents=True)
+            manifest.write_text("MAP _governance/ -> _governance/\nMAP docs/ -> docs/\n")
+            (bundle / "docs").mkdir()
+            incoming = bundle / "docs/guide.md"
+            def plan(version):
+                files = {p.relative_to(bundle).as_posix(): core.sha256_file(p)
+                         for p in (manifest, incoming) if p.exists()}
+                (bundle / "release.json").write_text(json.dumps({"version": version, "files": files}))
+                return update.run(vault, bundle=str(bundle), apply=True)
+            incoming.write_text("one")
+            self.assertTrue(plan("v6.3.0")["approval_required"])
+            self.assertTrue(plan("v6.3.0")["applied"])
+            local = vault.root / "docs/guide.md"
+            local.write_text("local")
+            incoming.write_text("two")
+            held = local.with_name("guide.md.upstream-v6.3.1")
+            held.write_text("merge in progress")
+            first = plan("v6.3.1")
+            self.assertIn("sidecar_held", first["approval_reasons"])
+            held.write_text("more work")
+            self.assertTrue(plan("v6.3.1")["approval_required"])
+            incoming.unlink()
+            removed = plan("v6.3.2")
+            self.assertIn("remove_conflict", removed["approval_reasons"])
+            local.write_text("edited while waiting")
+            self.assertTrue(plan("v6.3.2")["approval_required"])
+            self.assertEqual(local.read_text(), "edited while waiting")
+
+    def test_old_entry_omitting_unattested_still_checks_the_full_released_tree(self):
+        from unittest import mock
+        sys.path.insert(0, str(ENGINE))
+        from osk import update_route, update_state
+        steps = [("a", "v7.0.0"), ("b", "v7.1.0")]
+        released = {"state": "unprotected", "base": None, "protect": "released", "after": "exact"}
+        expected = [{"version": "v7.0.0"}, {"version": "v7.1.0",
+                    "governance": {**released, "unattested": ["local.md"]}}]
+        def first(*args, **kw):
+            return {"review_id": "a", "version": "v7.0.0", **({"applied": True} if args[4] else {})}
+        def older(v, tree, ticket):
+            return {"review_id": "b", "version": "v7.1.0", "governance": dict(released),
+                    **({"applied": True} if ticket else {})}
+        with mock.patch.object(update_route, "_installed_step", side_effect=older):
+            update_route._walk(None, steps, "v6.3.0", False, first, expected)
+            released["after"] = "different"
+            with self.assertRaisesRegex(update_state.UpdateError, "changeset"):
+                update_route._walk(None, steps, "v6.3.0", False, first, expected)
+
     def test_official_release_checks_every_file_and_measures_the_first_apply(self):
         import json
         from types import SimpleNamespace
@@ -329,6 +385,13 @@ ticket = core.local_lock_path('osk-update-confirmation.json', VAULT.root)
 ticket.write_text(json.dumps({'review_id': fourth['review_id'], 'at': time.time()-3601}))
 assert run(apply=True)['approval_required']
 ticket.write_text('[]')
+assert run(apply=True)['approval_required']
+# Failed verification must consume the retry before the source becomes available again.
+with mock.patch.object(update_source, 'fetch_bundle', side_effect=update_state.UpdateError('offline')):
+    try: run(apply=True)
+    except update_state.UpdateError: pass
+    else: raise AssertionError('expected unavailable source')
+assert update.confirmed(VAULT) is None
 assert run(apply=True)['approval_required']
 # Consent is consumed even on an apply-lock failure.
 with mock.patch('osk.sync_status.lock_path', side_effect=update_state.UpdateError('daemon busy')):

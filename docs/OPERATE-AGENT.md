@@ -491,7 +491,7 @@ people ask about most:
 
 ## Turn a feature on or off
 
-The same two-step command as the install, with the feature's flag. Hosts that
+Use the setup command with the feature's flag. Hosts that
 are already connected come out as `keep`.
 
 - On: `setup.py --apply --fork`, `--schedule claude [--at HH:MM]`, or `--sync`.

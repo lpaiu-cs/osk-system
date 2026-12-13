@@ -110,7 +110,8 @@ def _daemon_items(vault: Vault) -> list[dict]:
         return [_item("warn" if trouble else "ok", "Sync Daemon",
                       trouble or f"Last cycle {_kst(rec['at'])} — {rec.get('status')}",
                       "Follow “Check the connection” in the agent guide docs/OPERATE-AGENT.md. If remote "
-                      "sync is paused, run `setup.py --apply --sync` in two steps. If the daemon is not "
+                      "sync is paused, review all destinations with `setup.py --sync` before approving "
+                      "the displayed sync.targets_id with --sync-targets. If the daemon is not "
                       "running, restart its registered service." if trouble else None)]
     traces, errors = [], []
     try:

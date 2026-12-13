@@ -120,7 +120,8 @@ def _walk(vault, steps, current, adopt, first_step, expected=None):
             # Require the identical approved base, complete before/after hashes and
             # all other fields. The parent already checked every file in the rehearsal.
             gov, prior = plan["governance"], expected[n]["governance"]
-            if "unattested" not in gov and "unattested" in prior and prior.get("base"):
+            if ("unattested" not in gov and "unattested" in prior
+                    and (prior.get("base") or prior.get("protect") == "released")):
                 gov["unattested"] = prior["unattested"]
         if plan["version"] != tag or (expected is not None and plan != expected[n]):
             raise update_state.UpdateError(f"Stopping because the changeset for {tag} differs from the "
