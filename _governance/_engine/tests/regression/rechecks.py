@@ -33,6 +33,17 @@ def test_observation_languages():
                 check(f"{head} as title or fenced code is prose",
                       not evidence.coordinates(section)
                       and not evidence.coordinates(claim + "```" + newline + section + "```" + newline))
+        for head in ("# Observations", "## Evidence"):
+            for tail in ("", "Ordinary prose", "Ordinary prose" + newline + line):
+                section = head + newline + tail
+                body = claim + section
+                data = before + section.encode()
+                check(f"{head} alone does not hide prose or change the recheck boundary",
+                      prose.main_prose(body) == prose.norm_body(body)
+                      and rechecks.state(data) == rechecks.state(data, prose.MIGRATION_HEADS)
+                      == core.sha256_bytes(body.encode())
+                      and rechecks.state(data) != rechecks.state(data + b" edited")
+                      and not evidence.old_heading(body))
     for stance in ("지지", "조건", "반례", "supports", "conditional", "counterexample"):
         old = line.replace(" — ", f" · {stance} — ")
         body = f"Claim\n\n# Observations\n{old}\n"

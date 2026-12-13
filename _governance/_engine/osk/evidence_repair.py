@@ -63,7 +63,6 @@ ACTIONS = ("merge", "lift", "normalize", "demote")
 LABEL = {"merge": "Merge observation sections", "lift": "Move link lines to the body", "normalize": "Correct lines",
          "demote": "Move to Unverified observations", "hold": "Deferred"}
 
-_ATX = re.compile(r"^ {0,3}(#{1,2})(?:[ \t]+(.*?))?[ \t]*$")
 _LINK_LINE = re.compile(r"^- \[\[[^\[\]]+\]\][ \t]*$")
 _LOOSE_HEAD = re.compile(r"^- (\d{4}-\d{2}-\d{2}) · (.+)$")
 _STANCE_TAIL = re.compile(r"^(.+) · ([^\s`]+)$")
@@ -82,16 +81,6 @@ class _Ctx(NamedTuple):
     records: raw.Records
     external: roots.Roots
     cited: dict            # 노드 id → 다른 노드가 제목으로 가리킨 제목들(`em.cited_headings`)
-
-
-def _headings(body: str) -> list[tuple[int, int, str]]:
-    """컨테이너 밖 `#`·`##` 제목의 (자리, 수준, 글) — 관측 절의 경계를 정하는 제목이다(`rechecks.evidence_span`)."""
-    out = []
-    for off, line, content, code, _cont in contract.md_lines(body):
-        m = None if code or content != line.rstrip("\r").expandtabs(4) else _ATX.match(content)
-        if m:
-            out.append((off, len(m.group(1)), re.sub(r"(?:^|[ \t]+)#+$", "", m.group(2) or "").strip()))
-    return out
 
 
 def _section(body: str) -> tuple[str, str, list[str]] | None:
@@ -156,15 +145,8 @@ def _rebuild(head: str, section: list[str]) -> str:
 
 def _stray_sections(body: str) -> list[tuple[int, int]]:
     """끝이 아닌 자리의 관측 절 — (제목 행의 자리, 다음 `#`·`##` 제목의 자리)."""
-    heads, span = _headings(body), rechecks.evidence_span(body)
-    out = []
-    for i, (off, level, title) in enumerate(heads):
-        if (level, title) not in rechecks.SECTION_HEADS or (span is not None and off == span[0]):
-            continue
-        if level == 1 and not body[:off].strip():      # 본문 맨 앞의 `# 관측`은 노드 제목이다
-            continue
-        out.append((off, heads[i + 1][0] if i + 1 < len(heads) else len(body)))
-    return out
+    return [(off, end) for off, end, _, mixed in prose.observation_sections(body, rechecks.SECTION_HEADS)
+            if end < len(body) and not mixed]
 
 
 def _into_section(body: str, lines: list[str]) -> str:
@@ -392,7 +374,7 @@ def _rest(ctx: _Ctx, body: str) -> list[dict]:
 
 def _unsourced(head: str, groups: list[list[str]]) -> str:
     """본문 끝의 출처 미확인 절(두 언어)에 단위들을 잇는다. 없으면 영어로 연다."""
-    heads = _headings(head)
+    heads = prose.section_headings(head)
     head = head.rstrip("\n")
     if heads and heads[-1][1:] in ((2, UNSOURCED), (2, "출처 미확인 관측")):
         return head + "\n" + "\n".join(_spaced(groups, head.rsplit("\n", 1)[-1]))

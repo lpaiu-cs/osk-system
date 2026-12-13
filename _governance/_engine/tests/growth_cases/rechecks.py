@@ -643,6 +643,27 @@ class RecheckCases:
             assert len(list(em.events_path(VAULT).parent.glob('observation-heading-*.txt'))) == 1
         """)
 
+    def test_ordinary_english_headings_are_not_migrated_or_repaired(self):
+        self.check_case("""
+            from osk import evidence, evidence_migration as em, evidence_repair as er
+            line = '- 2026-12-03 · `https://example.com/` — result'
+            for head in ('# Observations', '## Evidence'):
+                title = head.split()[-1]
+                ordinary = chr(10).join(['Claim', '', head, 'Notes in prose.'])
+                mixed = ordinary + chr(10) + line
+                old_node(title, ordinary)
+                old_node(title + 'Mixed', mixed)
+                assert not evidence.violations(VAULT, ordinary)
+                assert not evidence.old_heads(ordinary)
+                assert not evidence.violations(VAULT, ordinary + chr(10) + '# Conclusion')
+                assert not er._stray_sections(ordinary + chr(10) + '# Conclusion')
+                assert 'manually' in evidence.violations(VAULT, mixed)[0].text
+            assert not em.heading_plan(VAULT)
+            for demote in (False, True):
+                plans = er.plan(VAULT, demote=demote)
+                assert len(plans) == 2 and all(not p['new'] and p['remaining'] for p in plans), plans
+        """)
+
     def test_english_legacy_heading_preserves_claim_and_existing_korean_section(self):
         self.check_case("""
             from osk import evidence_migration as em, rechecks

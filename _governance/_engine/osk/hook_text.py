@@ -70,14 +70,19 @@ def assemble(blocks: list[Block], budget: int | None, *,
             folded.append(b)
             text = render()
         if len(text) > budget:
-            # 필수 안내도 길어질 수 있다. 첫 줄이 남는 한 접은 항목의 조회 경로도 보존한다.
-            marker = "\n[osk omitted — hook limit]"
-            if folded:
-                prefix, _, notice = text.rpartition(SEP)
-                if len(prefix.partition("\n")[0]) + len(marker + SEP + notice) <= budget:
-                    text, marker = prefix, marker + SEP + notice
-            cut = text.rfind("\n", 0, max(0, budget - len(marker) + 1))
-            return text[:max(cut, 0)] + marker[:budget], {b.name for b in folded}
+            # Optional notices must never displace mandatory instructions.
+            text = SEP.join(b.text for b in live)
+            if len(text) > budget:
+                marker = "\n[osk omitted — hook limit]"
+                cut = text.rfind("\n", 0, max(0, budget - len(marker) + 1))
+                return text[:max(cut, 0)] + marker[:budget], {b.name for b in folded}
+            pulls = _pulls(sorted(folded, key=lambda b: place[id(b)]), session)
+            compact = "[osk folded" + (": " + " · ".join(pulls) if pulls else "") + "]"
+            for notice in (compact, "[osk folded]"):
+                suffix = (SEP if text else "") + notice
+                if len(text) + len(suffix) <= budget:
+                    text += suffix
+                    break
     for b in live:
         if b.on_shown:
             try:

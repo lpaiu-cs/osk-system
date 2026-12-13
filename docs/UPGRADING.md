@@ -48,6 +48,10 @@ device.
 
 v6.3.0 retires the stance column (`지지` / `조건` / `반례`) in `# 관측` sections in favor of the official 2-column format (`- YYYY-MM-DD · \`coordinate\` — note`) backed by a Git-tracked provenance ledger (`_ledger/provenance.jsonl`, #491). Governance documents changed (`Constitution Art. 8 §6 & Art. 9 §2`, `Bylaws §1 paras 4–5, §7 paras 1–2, §11 para 2`, and `Mechanism §5 paras 3–4, §6-1 paras 4–5, §8 paras 6, 8, 9`); approve the governance region update when applying the release.
 
+- **English headings (#465).** Runtime guidance is now in English. Keep existing Korean headings.
+  A final `# Observations` or legacy `## Evidence` section counts as observations only when it has
+  at least one row and every nonblank line uses the two- or three-column format. Ordinary prose
+  stays searchable. If a section mixes prose and observations, separate them manually before migration.
 - **Mandatory immediate validation for legacy 3-column observation lines (`구형 3칸 관측 줄`, #491 Step 4).** Regardless of whether `evidence-section` is activated, v6.3 validators immediately fail on remaining legacy 3-column observation lines to enforce one-shot migration via `osk doctor --migrate`. Valid 3-column lines are never touched by `doctor --repair`.
 - **Lossless 1:1 rewrite and `.txt` migration manifest.** The 6th migration (`구형 3칸 관측 줄 → 2칸 공식 형식 (v6.3)`) rewrites `· 지지 — X` → `— X`, `· 조건 — X` → `— 조건: X`, and `· 반례 — X` → `— 반례: X` (skipping duplicate prefixes), while keeping `updated`, `rechecks.state`, heading-range rechecks, and completed local distillation receipts intact. Its manifest is written to `_ledger/migration/observation-2col-YYYY-MM-DD.txt` (plain `.txt` to avoid Obsidian search/graph noise) and lists migrated `반례` lines dated after the node's `created` date under `## 사후 반례 참고` without adding any section to knowledge notes.
 - **Migration and repair manifests (#525).** All new manifests in `_ledger/migration/` use `.txt`.

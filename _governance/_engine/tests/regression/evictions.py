@@ -449,11 +449,11 @@ def test_evictions():
     # 접지 않고, 접은 정돈은 건수와 overview include 한 줄로 남는다.
     real_budget = hook._budget
     try:
-        hook._budget = lambda env, host=None: 1200
+        hook._budget = lambda env, host=None: 2_800
         small = hook_run()
     finally:
         hook._budget = real_budget
-    check("한도: 예산 안에 싣는다", len(small) <= 1200, len(small))
+    check("한도: 예산 안에 싣는다", len(small) <= 2_800, len(small))
     check("한도: 밀림 경고는 접지 않고 맨 앞", small.startswith("[osk tidy work overdue"), small[:80])
     check("한도: 정돈은 블록째 접고 건수·조회 경로를 남긴다",
           "[osk tidy —" not in small and "[osk folded" in small and "evictions: 8 (oldest" in small

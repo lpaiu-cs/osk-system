@@ -53,6 +53,26 @@ class HookBudgetTests(unittest.TestCase):
         self.assertTrue(text.endswith('[osk folded — items that exceeded the 700-character hook limit: 조직 검토 · 정돈. '
                                       'Read via: `overview(session="k", include=["organization", "tidy"])`]'), text)
 
+    def test_fold_notice_only_uses_space_left_by_mandatory_blocks(self):
+        from osk.hook_text import Block, assemble
+        shown = []
+        mandatory = "session\n" + "rule\n" * 520 + "sync warning"
+        blocks = [Block("bootstrap", mandatory, on_shown=lambda: shown.append("bootstrap")),
+                  Block("optional", "x" * 3000, 50, label="x" * 300, pull="overview:tidy")]
+        for limit in (2800, len(mandatory) + 16, len(mandatory)):
+            with self.subTest(limit=limit):
+                shown.clear()
+                text, folded = assemble(blocks, limit, session="k")
+                self.assertEqual(folded, {"optional"})
+                self.assertEqual(shown, ["bootstrap"])
+                self.assertTrue(text.startswith(mandatory))
+                self.assertLessEqual(len(text), limit)
+                self.assertEqual("[osk folded" in text, limit > len(mandatory))
+                self.assertEqual('overview(session="k", include=["tidy"])' in text, limit == 2800)
+        prefix = assemble(blocks[:1], 300)[0]
+        self.assertEqual(assemble(blocks, 300)[0], prefix)
+        self.assertTrue(prefix.endswith("[osk omitted — hook limit]"))
+
     def test_unfoldable_blocks_alone_are_cut_at_a_line(self):
         from osk.hook_text import Block, assemble
         text, _ = assemble([Block('lead', 'line\n' * 100)], 120)
