@@ -330,21 +330,19 @@ def _manifest(p: dict, day: str) -> str:
 
 
 def _confirmed(planned: list[tuple[str, str]], expect) -> None:
-    """잠금 안에서 다시 세운 계획의 (경로, 원본 해시)가 모두 확인받은 대상(`osk doctor --migrate`의
-    `[[경로, 해시], …]`)에 있어야 쓴다 — 확인받지 않은 노드도, 확인 뒤 바뀐 노드도 아무것도 쓰기 전에 새
-    확인을 받는다. 같은 실행의 앞선 이행이 쓴 노드는 doctor가 그 결과 해시를 예상값으로 넘긴다. 대상이
+    """잠금 안에서 다시 세운 계획의 (경로, 원본 해시)가 모두 처음 정한 대상(`osk doctor --migrate`의
+    `[[경로, 해시], …]`)에 있어야 쓴다. 대상 밖의 노드가 추가되거나 해시가 달라지면 중단한다. 같은 실행의 앞선 이행이 쓴 노드는 doctor가 그 결과 해시를 예상값으로 넘긴다. 대상이
     줄어든 것(이미 옮겨졌거나 보류로 바뀐 것)은 받는다."""
     ok = {tuple(e) for e in expect} if expect is not None else None
     extra = sorted(p for p, h in planned if (p, h) not in ok) if ok is not None else []
     if extra:
-        raise RuntimeError("The migration plan includes nodes that were never confirmed or have changed "
-                           "since confirmation — nothing was written. Run `osk doctor --migrate` to confirm "
-                           "the new plan: " + ", ".join(extra))
+        raise RuntimeError("Migration targets changed during this run. Preview again with "
+                           "`osk doctor --migrate --plan`. Check these nodes: " + ", ".join(extra))
 
 
 def apply(vault: Vault, expect=None) -> dict:
     """계획대로 옮긴다. 전수 목록을 먼저 적고, 노드마다 이행 기록을 남긴 뒤 쓴다(Mechanism §5 1·3항).
-    끝나면 전수 목록을 결과와 보류로 닫는다. 동기화와 쓰기는 같은 잠금을 기다린다. `expect`는 확인받은
+    끝나면 전수 목록을 결과와 보류로 닫는다. 동기화와 쓰기는 같은 잠금을 기다린다. `expect`는 처음 정한
     대상이다(`_confirmed`)."""
     with nodefile.mutation(vault):
         p = plan(vault)
@@ -443,7 +441,7 @@ def heading_plan(vault: Vault) -> list[dict]:
 
 def heading_apply(vault: Vault, expect=None) -> dict:
     """제목을 바꾼다. 전수 목록을 먼저 적고, 노드마다 이행 기록을 남긴 뒤 쓴다(Mechanism §5 1·3항).
-    `expect`는 확인받은 대상이다(`_confirmed`)."""
+    `expect`는 처음 정한 대상이다(`_confirmed`)."""
     with nodefile.mutation(vault):
         items = heading_plan(vault)
         _confirmed([(it["path"], it["before"]) for it in items if it["new"] is not None], expect)

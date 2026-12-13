@@ -241,11 +241,12 @@ def _how(vault: Vault, latest: str) -> str:
             "(`docs/UPGRADING.md`) — even minor releases can include post-update steps. " if notes else "")
     return (f"Update only at the user's request. {read}If this vault is used on multiple devices, update it "
             "on just one. If another device has already updated the vault, this notice will disappear after "
-            "sync. In that case, restart the server and daemon on this device and rerun pip only if "
-            "requirements.txt changed. No other steps are needed here. When the user requests an update on "
-            f"this device, run `{core.cli_command(vault, 'update', '--to', latest, '--apply')}`. The first "
-            "run only shows the changeset and exits with code 2. Follow the instruction in the output to "
-            "explain the changes and get the user's approval again. For the procedure and follow-up steps "
+            "sync. In that case, check this device’s environment before restarting the server and daemon. "
+            "When the user requests an update on "
+            f"this device, run `{core.cli_command(vault, 'update', '--to', latest, '--apply')}`. "
+            "This can apply immediately. Omit --apply for a preview. If the report requests approval "
+            "(exit 2), explain the changes and get the user's explicit approval before retrying. "
+            "For the procedure and follow-up steps "
             "(session restart, requirements, commit, and other devices), see the Update section in this "
             f"vault's `{vault.root / 'docs' / 'OPERATE-AGENT.md'}`.")
 

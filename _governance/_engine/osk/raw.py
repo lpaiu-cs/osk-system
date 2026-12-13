@@ -19,6 +19,7 @@
 from __future__ import annotations
 import contextlib
 import json
+import os
 import re
 from pathlib import Path
 
@@ -272,7 +273,7 @@ def consolidate(vault: Vault, *, apply: bool = False, expect: list | None = None
 
     `.md`·`.txt` 저장본이 함께 있거나 같은 이름이 루트나 앞선 옛 자리에도 있으면 그 사본은 옮기지
     않고 `conflicts`로 낸다 — 덮거나 합치지 않는다. 옮기는 사본은 `locate_record(legacy=True)`가 고르는
-    바로 그것이라(같은 순서로 훑는다) 이관 전후에 좌표가 가리키는 기록이 같다. `expect`는 확인받은
+    바로 그것이라(같은 순서로 훑는다) 이관 전후에 좌표가 가리키는 기록이 같다. `expect`는 이 호출이 정한
     `[[from, hash], …]`이며, 잠금 안에서 다시 세운 계획이 그와 다르면 아무것도 옮기지 않는다. 계획만
     세울 때는 잠그지 않는다 — `osk doctor`는 읽기만 하고 잠금 파일도 만들지 않는다. 옮길 때는 이행
     기록에 전수 목록을 먼저 적고, 기록마다 옮기기 전에 이행 판정을 남긴 뒤, 결과와 보류로 목록을 닫는다
@@ -296,7 +297,7 @@ def consolidate(vault: Vault, *, apply: bool = False, expect: list | None = None
             moves.append({"from": seen[key], "to": posix_rel(dst, vault.root),
                           "hash": sha256_file(src), "bytes": src.stat().st_size})
         if expect is not None and [[m["from"], m["hash"]] for m in moves] != expect:
-            raise WriteError("The migration plan has changed since confirmation — nothing was moved")
+            raise WriteError("The migration plan changed during this run — nothing was moved")
         manifest = None
         if apply and moves:
             from .core import atomic_write, ledger_append, now_kst
@@ -319,8 +320,19 @@ def consolidate(vault: Vault, *, apply: bool = False, expect: list | None = None
                     raise WriteError(f"Migration destination already exists — nothing was overwritten: {m['to']}")
                 ledger_append(events, {"kind": "move", "source": m["from"], "dest": m["to"], "before": m["hash"],
                                        "after": m["hash"], "rule": CONSOLIDATE_RULE})
+                # An editor may have saved the source or created a destination while the audit was written.
+                if _legacy_file(vault, src) != src or sha256_file(src) != m["hash"]:
+                    raise WriteError(f"Record changed after logging the move — {m['from']}")
+                if _record_file(vault, dst) != dst or dst.exists():
+                    raise WriteError(f"Migration destination changed — {m['to']}")
                 dst.parent.mkdir(parents=True, exist_ok=True)
-                src.rename(dst)
+                if os.name == "nt":
+                    src.rename(dst)  # Windows refuses an existing destination.
+                else:
+                    os.link(src, dst)
+                    if not src.samefile(dst) or sha256_file(dst) != m["hash"]:
+                        raise WriteError(f"Record changed during migration. The original was kept: {m['from']}")
+                    src.unlink()
                 if sha256_file(dst) != m["hash"]:
                     raise WriteError(f"Migration failed — the hashes did not match after the move: {m['to']}")
             if manifest:

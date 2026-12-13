@@ -125,6 +125,7 @@ RELEASES = {
     "v6.2.6": "7b97f01df2972d71f50a962166ffa9c4822a694f",
     "v6.2.7": "9cb7cfe01de8e2e6c791a5656a0451ed1b0f08e9",
     "v6.2.8": "54e736632953dc5afdf3af04c1f96ce16a53e51d",
+    "v6.3.0": "c310aa74e2731b0d5c8775f6921b909164cf4534",
 }
 LAYOUTS = {"=": "= ", "00_": "00_"}
 LEGACY_INSTALL = "v3.20.0"
@@ -545,21 +546,21 @@ def _snapshot(vault: Path) -> dict[str, bytes]:
     return out
 
 
-def _gate(vault: Path) -> bool:
-    """Does this vault's updater stop at a confirmation checkpoint on the first --apply?"""
-    return "approval_required" in (vault / "_governance/_engine/osk/update.py").read_text(
-        encoding="utf-8")
+def _gate(attempt: dict) -> bool:
+    """Only a real changeset checkpoint can simulate a user-approved second call."""
+    rep = attempt["report"]
+    return (attempt["exit"] == 2 and rep.get("approval_required") is True
+            and not rep.get("applied") and bool(rep.get("review_id")))
 
 
-def _apply(vault: Path, tag: str, gated: bool, *flags) -> list[dict]:
-    """One `osk.update --to <tag> --apply`, repeated once when it stops for the
-    user's confirmation (the user confirms in between)."""
+def _apply(vault: Path, tag: str, *flags) -> list[dict]:
+    """Legacy direct apply, unconditional review, or review only for exceptional plans."""
     runs = []
-    for _ in range(2 if gated else 1):
+    for _ in range(2):
         r = _py(vault, "-m", "osk.update", "--to", tag, "--apply", *flags)
         runs.append({"exit": r.returncode, "report": _json_tail(r.stdout) or {},
                      "stderr": r.stderr.strip()[-2000:]})
-        if r.returncode != 2:
+        if not _gate(runs[-1]):
             break
     return runs
 
@@ -569,20 +570,29 @@ def _update(vault: Path, tag: str, steps: list) -> dict:
     two-step gate where the updater has one, and --adopt when the updater itself
     says the vault has no baseline yet. After an adopt, SETUP tells the user to
     review the `.local-<version>` sidecars and delete them."""
-    gated = _gate(vault)
-    runs = _apply(vault, tag, gated)
+    runs = _apply(vault, tag)
     adopt = runs[-1]["exit"] == 1 and "--adopt" in runs[-1]["stderr"]
     if adopt:
-        runs += _apply(vault, tag, gated, "--adopt")
+        runs += _apply(vault, tag, "--adopt")
     codes = [x["exit"] for x in runs]
+    first = runs[int(adopt)]
+    gated = _gate(first)
+    policy = first["report"].get("apply_policy")
+    if policy == "verified-release":
+        # The matrix uses a local mirror. A clean HTTPS update has no reasons.
+        reasons = first["report"].get("approval_reasons")
+        if not isinstance(reasons, list) or gated != bool(reasons):
+            raise CellFailure(f"update to {tag}: approval disagrees with the reported reasons: {reasons}")
+    else:
+        policy = "checkpoint" if gated else "legacy"
     want = [1] * adopt + ([2, 0] if gated else [0])
     rep = runs[-1]["report"]
-    steps.append({"update": tag, "gated": gated, "adopt": adopt, "exits": codes})
+    steps.append({"update": tag, "policy": policy, "gated": gated, "adopt": adopt, "exits": codes})
     if codes != want or not rep.get("applied"):
         raise CellFailure(f"update to {tag}: exits {codes} (expected {want}); "
                           f"{runs[-1]['stderr'] or json.dumps(rep, ensure_ascii=False)[:1500]}")
-    if gated and not runs[adopt]["report"].get("approval_required"):
-        raise CellFailure(f"update to {tag}: the first --apply did not stop for confirmation")
+    if gated and rep.get("review_id") != first["report"]["review_id"]:
+        raise CellFailure(f"update to {tag}: the accepted changeset differs from the review")
     if adopt:
         for side in rep.get("sidecars") or []:
             if side.endswith(f".local-{tag}"):
@@ -631,11 +641,17 @@ def _migrate_old_formats(vault: Path, check, facts: dict) -> None:
           counts.get(label) == sum(old.values()) == len(named), counts)
     _git("add", "-f", "--", *named, cwd=vault)
     _git("commit", "-q", "-m", "matrix: what S left, as its sync would have kept it", "--", *named, cwd=vault)
-    runs = [_py(vault, "-m", "osk.cli", "doctor", "--migrate") for _ in range(2)]
+    help_text = _py(vault, "-m", "osk.cli", "doctor", "--help")
+    explicit = "--plan" in help_text.stdout
+    args = ("-m", "osk.cli", "doctor", "--migrate")
+    preview = _py(vault, *args, *(["--plan"] if explicit else []))
+    if preview.returncode != (0 if explicit else 2):
+        raise CellFailure(f"doctor migration preview failed: {preview.stdout[-600:]} {preview.stderr[-600:]}")
+    runs = [preview, _py(vault, *args)]
     exits = [r.returncode for r in runs]
     facts["migrate"] = {"exits": exits, "applied": [a.get("migration") for a in
                                                     (_json_tail(runs[-1].stdout) or {}).get("applied") or []]}
-    check("old formats: doctor --migrate plans, then applies once confirmed", exits == [2, 0],
+    check("old formats: doctor --migrate plans, then applies once confirmed", exits == [0 if explicit else 2, 0],
           {"exits": exits, "out": (runs[-1].stdout[-800:] + runs[-1].stderr[-800:]).strip()})
     left = _validate(vault).get("old_formats") or {}
     check("old formats: none left after the migration", not any(left.values()), left)

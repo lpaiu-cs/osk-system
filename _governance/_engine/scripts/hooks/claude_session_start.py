@@ -1015,5 +1015,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    from osk import env_boot
+    env_boot.dispatch()
     main()
     finish()

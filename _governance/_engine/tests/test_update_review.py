@@ -1,4 +1,4 @@
-"""Update consent is a one-use checkpoint bound to the actual changeset."""
+"""Direct release acceptance and one-use checkpoints for exceptional changesets."""
 import os
 import shutil
 from pathlib import Path
@@ -11,6 +11,116 @@ ENGINE = Path(__file__).resolve().parents[1]
 
 
 class UpdateReviewTests(unittest.TestCase):
+    def test_official_release_checks_every_file_and_measures_the_first_apply(self):
+        import json
+        from types import SimpleNamespace
+        from unittest import mock
+        sys.path.insert(0, str(ENGINE))
+        from osk import approvals, approval_acts, core, update, update_env, update_health, update_source, update_state
+        from osk.vault import Vault
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            vault = Vault.open(root / "vault")
+            (vault.root / ".git").mkdir(parents=True)
+            tags = ["v6.3.0", "v6.3.1", "v6.3.2"]
+            for tag in tags:
+                tree = root / tag
+                manifest = tree / "_governance/_engine/scripts/publish-manifest.txt"
+                manifest.parent.mkdir(parents=True)
+                manifest.write_text("MAP _governance/ -> _governance/\n")
+                policy = tree / "_governance/Policy.md"
+                policy.write_text(tag)
+                files = {p.relative_to(tree).as_posix(): core.sha256_file(p) for p in (manifest, policy)}
+                (tree / "release.json").write_text(json.dumps({"version": tag, "files": files}))
+            args = SimpleNamespace(to=tags[0], apply=True, source=None, bundle=None, adopt=False)
+            installed = vault.root / "_governance/Policy.md"
+            observed = []
+
+            def measure(v, migrations=True):
+                observed.append((migrations, update_state.current_version(v)))
+                return {"verdict": "PASS", "failures": {}, "migrations": {}}
+
+            with (mock.patch.object(update_source, "tag_exists", return_value=True),
+                  mock.patch.object(update_source, "fetch_git", side_effect=lambda url, tag, dest: root / tag),
+                  mock.patch.object(update_health, "measure", side_effect=measure)):
+                self.assertTrue(update_source.official(update_state.DEFAULT_UPSTREAM))
+                for url in ("file:///tmp/osk", "https://other.invalid/lpaiu-cs/osk-system.git",
+                            "http://github.com/lpaiu-cs/osk-system.git", update_state.DEFAULT_UPSTREAM + "/other"):
+                    self.assertFalse(update_source.official(url))
+                plan = update.run(vault, ref=tags[0])
+                self.assertEqual(plan["approval_reasons"], [])
+                self.assertEqual(plan["governance"]["protect"], "establish")
+                with self.assertRaisesRegex(update_state.UpdateError, "Baseline"):
+                    update.run(vault, ref=tags[0], apply=True, baseline_review_id="a different plan")
+                self.assertFalse(installed.exists())
+                result = update._run_measured(vault, args)
+                self.assertEqual(observed, [(False, None), (True, tags[0])])
+                self.assertEqual(result["governance_protected"], "established")
+                self.assertEqual(result["health"]["instruction"], update_health.CLEAR)
+                self.assertIsNone(update.confirmed(vault))
+                args.to = tags[1]
+                self.assertTrue(update._run_measured(vault, args)["governance_accepted"])
+                self.assertEqual(observed[-2:], [(False, tags[0]), (True, tags[1])])
+                self.assertEqual(installed.read_text(), tags[1])
+                self.assertIn("downgrade", update.run(vault, ref=tags[0])["approval_reasons"])
+                self.assertIn("unverified_source", update.run(vault, bundle=str(root / tags[1]))["approval_reasons"])
+                args.to = tags[2]
+                pointer = vault.root / update_env.POINTER
+                pointer.parent.mkdir(exist_ok=True)
+                previous = b'{"generation":"previous"}'
+                pointer.write_bytes(previous)
+                def fail_switch(v, prepared):
+                    pointer.write_bytes(b'{"generation":"new"}')
+                    raise OSError("interrupted after switch")
+                ledger = approvals.ledger_path(vault).read_bytes()
+                with (mock.patch.object(update_env, "prepare", return_value={"generation": "new"}),
+                      mock.patch.object(update_env, "activate", side_effect=fail_switch),
+                      self.assertRaisesRegex(update_state.UpdateError, "rolled back")):
+                    update.run(vault, ref=args.to, apply=True)
+                self.assertEqual(pointer.read_bytes(), previous)
+                self.assertEqual(installed.read_text(), tags[1])
+                self.assertEqual(approvals.ledger_path(vault).read_bytes(), ledger)
+                self.assertEqual(update_state.current_version(vault), tags[1])
+                pointer.unlink()
+                other = vault.root / "_governance/local-only.md"
+                # Change between the initial check and the locked check.
+                changed = update.run(vault, ref=args.to, apply=True, before_apply=lambda: other.write_text("local"))
+                self.assertTrue(changed["approval_required"])
+                self.assertIn("pending", changed["approval_reasons"])
+                self.assertEqual(installed.read_text(), tags[1])
+                self.assertEqual(approvals.state(vault, "_governance"), "pending")
+                # Reproduce a protected and clean but unattested file.
+                approval_acts.approve(vault, "_governance", changed["governance"]["base"],
+                                      changed["governance"]["before"])
+                self.assertEqual(approvals.state(vault, "_governance"), "clean")
+                with mock.patch.object(update_env, "prepare", side_effect=AssertionError("unreviewed install")):
+                    held = update._run_measured(vault, args)
+                self.assertEqual(held["approval_reasons"], ["unattested"])
+                self.assertIn("_governance/local-only.md", held["governance"]["unattested"])
+                self.assertEqual(len(observed), 4)
+                self.assertEqual(installed.read_text(), tags[1])
+                approval_acts.unprotect(vault, "_governance")
+                other.unlink()
+                released = update.run(vault, ref=tags[2], apply=True)
+                self.assertEqual(released["approval_reasons"], ["released"])
+                self.assertTrue(released["approval_required"])
+                approvals.ledger_path(vault).write_text('{"kind":"protect"}\n')
+                with self.assertRaisesRegex(update_state.UpdateError, "approval ledger"):
+                    update.run(vault, ref=args.to, apply=True)
+                self.assertEqual(installed.read_text(), tags[1])
+
+    def test_exception_at_a_single_intermediate_release_requires_review(self):
+        sys.path.insert(0, str(ENGINE))
+        from osk import update
+        for field, value, reason in (("state", "pending", "pending"), ("unattested", ["extra"], "unattested")):
+            plans = [{"version": tag, "governance": {"state": "clean"}} for tag in
+                     ("v6.0.0", "v7.0.0", "v7.1.0")]
+            plans[1]["governance"][field] = value
+            out = {"steps": plans}
+            update._policy(out, {"kind": "official"}, "v5.0.0", False)
+            self.assertEqual(out["approval_reasons"], [reason])
+
     def test_release_entrypoint_accepts_noninteractive_apply(self):
         sys.path.insert(0, str(ENGINE))
         from osk import release
@@ -565,7 +675,7 @@ for reason in ('old engine', update_health.MOVED):
     assert update_health.CLEAR not in after_only['instruction'], after_only
 assert update_health.AFTER_ONLY in half_read['instruction'], half_read
 
-# A live confirmation ticket is what makes an `--apply` able to write.
+# A live confirmation ticket permits a single retry of an exceptional plan.
 ticket = core.local_lock_path(update.CONFIRMATION, VAULT.root)
 assert update.confirmed(VAULT) is None
 update.confirm(VAULT, 'rid')
@@ -589,7 +699,10 @@ with mock.patch.object(update_health, 'measure', side_effect=measure), \
     run.return_value = {'approval_required': True}
     rep = update._run_measured(VAULT, args)             # no ticket: this run only plans
     assert calls == [] and 'health' not in rep, (calls, rep)
-    update.confirm(VAULT, 'rid')
+    def eligible(*a, **kw):
+        kw['before_apply']()
+        return run.return_value
+    run.side_effect = eligible
     marks[:], sides[:] = ['s'], [B]
     rep = update._run_measured(VAULT, args)             # confirmed, but the plan changed under the lock
     assert calls == [False] and 'health' not in rep and not marks, (calls, rep)
@@ -605,6 +718,7 @@ with mock.patch.object(update_health, 'measure', side_effect=measure), \
     rep = update._run_measured(VAULT, args)             # the first reason is the one reported
     assert rep['health']['before'] == {'error': 'old engine'}, rep
     calls.clear()
+    run.side_effect = None
     args.apply, marks[:], run.return_value = False, [], {'applied': True}
     assert 'health' not in update._run_measured(VAULT, args) and calls == []    # a report-only run never measures
 # With the real stamp: the notes stay as they are, and a cited record or a validator activation
@@ -612,6 +726,7 @@ with mock.patch.object(update_health, 'measure', side_effect=measure), \
 args.apply = True
 for arriving in (records / 'claude-1111.txt', VAULT.validators):
     def applying(*a, **k):
+        k['before_apply']()
         arriving.write_text('synced from another device')
         return {'applied': True}
     with mock.patch.object(update_health, 'measure', side_effect=[B, A]), \
@@ -620,8 +735,11 @@ for arriving in (records / 'claude-1111.txt', VAULT.validators):
     assert h['before'] == {'error': update_health.MOVED} and h['unsplit'] == {'근거 절': 4, '새 검사': 1}, h
     assert 'introduced' not in h and 'resolved' not in h and 'preexisting' not in h, h
     arriving.unlink()
+def apply_without_edits(*a, **kw):
+    kw['before_apply']()
+    return {'applied': True}
 with mock.patch.object(update_health, 'measure', side_effect=[B, A]), \
-        mock.patch.object(update, 'run', return_value={'applied': True}):
+        mock.patch.object(update, 'run', side_effect=apply_without_edits):
     assert 'introduced' in update._run_measured(VAULT, args)['health']      # nothing arrived: split as usual
 # A device setting that cannot be read does not stop the update. The stamp cannot say that the two
 # checks saw the same thing, so the update is applied and its failures are left unsplit.
@@ -630,7 +748,7 @@ config.parent.mkdir(exist_ok=True)
 config.write_text('{not json', encoding='utf-8')
 assert update_health.stamp(VAULT) != update_health.stamp(VAULT)
 with mock.patch.object(update_health, 'measure', side_effect=[B, A]), \
-        mock.patch.object(update, 'run', return_value={'applied': True}) as ran:
+        mock.patch.object(update, 'run', side_effect=apply_without_edits) as ran:
     h = update._run_measured(VAULT, args)['health']
 assert ran.called and h['before'] == {'error': update_health.MOVED}, h
 assert h['unsplit'] == {'근거 절': 4, '새 검사': 1} and 'introduced' not in h, h
@@ -780,8 +898,10 @@ assert 'containment' not in update_health.compare(clean, old)  # no carry-over f
 
 args = SimpleNamespace(source=None, to=None, bundle=None, apply=True, adopt=False)
 def applied(before, after, accepted=True, revision=installed):
-    with mock.patch.object(update, 'confirmed', return_value='rid'), \
-            mock.patch.object(update, 'run', return_value={'applied': accepted, 'engine_rev': revision}), \
+    def eligible(*a, **kw):
+        kw['before_apply']()
+        return {'applied': accepted, 'engine_rev': revision}
+    with mock.patch.object(update, 'run', side_effect=eligible), \
             mock.patch.object(update_health, 'measure', side_effect=[before, after]):
         return update._run_measured(vault, args)
 assert 'health' not in applied(clean, clean, accepted=False)

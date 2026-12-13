@@ -7,6 +7,21 @@ listed below. Routine updates are covered in
 [Getting started, Keeping up to date](GETTING-STARTED.md#keeping-up-to-date)
 and in [SETUP](SETUP.md) (Korean).
 
+## Check the installed command before applying changes
+
+For a preview, omit `--apply` from setup and update. The new installer can
+apply immediately. An update report with `apply_policy: verified-release`
+and empty `approval_reasons` means one apply command is sufficient.
+For doctor, check `doctor --help` and use `--migrate --plan` or
+`--repair --plan` when available. Without `--plan` these commands can
+change files immediately. Use `--repair unsourced` only when explicitly requested.
+On v6.3.0 the first apply still requests confirmation. Follow the installed
+engine's report and never retry an approval request without consent.
+
+The new updater stages changed dependencies locally. On the first upgrade
+from an older updater, and on devices that only pulled files, use the new
+setup script to check the environment. Keep the registered `.venv` in place.
+
 ## Codex side chats
 
 After updating the engine, check each device that uses Codex. An older
@@ -17,9 +32,9 @@ python _governance/_engine/scripts/setup.py doctor --harness codex
 ```
 
 If `SessionStart` skips side chats, run
-`python _governance/_engine/scripts/setup.py --harness codex --apply` to see
+`python _governance/_engine/scripts/setup.py --harness codex` to see
 the plan. For the previous default setup, the only hook addition is
-`SessionStart (fork)`. Check the whole plan before confirming it. In Codex
+`SessionStart (fork)`. Review the whole plan, then add `--apply` with consent. In Codex
 open `/hooks`, inspect the command for the added entry, and trust it if correct.
 For `MCP attribution`, setup leaves this vault's existing server registration
 in place. Follow `manual_edit` in the plan. If only the host name is missing,
@@ -35,11 +50,11 @@ register the schedule again once after updating. Keep the existing
 `.osk/growth-command.json` and substitute your usual local time for `09:00`.
 
 ```sh
-.venv/bin/python _governance/_engine/scripts/setup.py --schedule --at 09:00 --apply
+.venv/bin/python _governance/_engine/scripts/setup.py --schedule --at 09:00
 ```
 
 Check the plan, including any other changes. The old calendar-only job shows
-`replace`. After confirmation, repeat the same command within an hour.
+`replace`. After confirmation, add `--apply`.
 An active job with the new definition shows `keep`. The new schedule starts
 at registration and skips earlier dates. If you schedule reviews on another
 device, leave this Mac unscheduled.
@@ -87,7 +102,7 @@ v6.3.0 retires the stance column (`지지` / `조건` / `반례`) in `# 관측` 
   1. Upgrade the engine to v6.3 on all write devices and restart host sessions.
   2. Check that no in-flight distillation jobs remain on any write device.
   3. Run `osk doctor --vault` to inspect pending migrations and validation status.
-  4. Run `osk doctor --migrate` to preview the plan (exit code `2`), then confirm and re-run within one hour.
+  4. Preview with `osk doctor --migrate --plan` on newer versions. On v6.3.0 use `osk doctor --migrate` for the preview (exit 2). With consent run `osk doctor --migrate`.
   5. If any node is held due to wrapped multi-line 3-column items or malformed lines, run `osk doctor --repair` first and then re-run `osk doctor --migrate`.
   6. Review protected-region changesets and run `osk approve`.
   7. Verify a clean vault with `osk doctor --vault` and `osk validate`.

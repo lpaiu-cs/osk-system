@@ -249,8 +249,8 @@ def main():
         reject(raw.read_round, VAULT, "../../outside.md#1")
         assert not list(base.rglob("*.md")) and not list(base.rglob("*.MD")) and not list(base.rglob("*.txt"))
 
-        # `doctor --migrate` gathers old-place records into the root `_cited/` (Mechanism §9 5항): it plans
-        # first, moves only on the confirmed second call, and keeps bytes and old-place coordinates. A copy
+        # `doctor --migrate` gathers old-place records into the root `_cited/` (Mechanism §9 5항): it applies
+        # in one call and keeps bytes and old-place coordinates. A copy
         # shadowed by a root record is reported, never moved.
         before = {}
         for name in ("alpha", "beta"):
@@ -268,16 +268,16 @@ def main():
         assert checks[records]["level"] == "warn" and "Record conflict" in checks, rep["items"]
         legacy = checks["Validation: Legacy formats"]
         assert legacy["level"] == "fail" and "doctor --migrate" in legacy["fix"], checks
-        rep, code = doctor.migrate(VAULT)
-        assert code == 2 and rep["approval_required"], rep
+        rep, code = doctor.migrate(VAULT, plan_only=True)
+        assert code == 0 and rep["ok"] and "approval_required" not in rep, rep
         assert dict(rep["plan"]["migrations"]) == {records: [[m["from"], m["hash"]] for m in plan["files"]]}, rep
-        assert rep["plan"]["root"] == str(root)            # worktree끼리 확인표 자리를 함께 써도 계획이 갈린다
+        assert rep["plan"]["root"] == str(root)            # worktree마다 계획은 별개다
         assert {p: p.read_bytes() for p in base.rglob("*") if p.is_file()} == frozen   # 계획은 옮기지 않는다
         changed = base / ".records" / "alpha.txt"
-        put(changed, frozen[changed] + b"\n")       # 보인 뒤에 바뀐 기록은 다시 확인받는다
-        assert doctor.migrate(VAULT)[1] == 2 and changed.exists()
+        put(changed, frozen[changed] + b"\n")       # 다른 해시는 다른 계획이다
+        changed_plan, code = doctor.migrate(VAULT, plan_only=True)
+        assert code == 0 and changed_plan["review_id"] != rep["review_id"] and changed.exists()
         put(changed, frozen[changed])
-        assert doctor.migrate(VAULT)[1] == 2
         rep, code = doctor.migrate(VAULT)
         assert code == 0 and [(a["migration"], a["count"]) for a in rep["applied"]] == [(records, len(before))], rep
         # Mechanism §5: each move is in the migration ledger before it runs, and the manifest opens with every

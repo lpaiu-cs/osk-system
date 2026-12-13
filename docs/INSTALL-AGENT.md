@@ -10,9 +10,9 @@ order. Where a step requires a decision, wait for the user’s answer.
 - Never push the vault to the public repository.
 - Do not edit harness configuration by hand. `setup.py` does it, backs up each
   file first, and touches only this vault's osk entries.
-- `setup.py --apply` stops once with `"approval_required": true` and exit code 2.
-  Explain the plan and wait for the user's explicit yes before you run the same
-  command again. Never re-run it on your own.
+- `setup.py --apply` installs the requested configuration in one run. Before
+  applying it, explain which apps will change. If an older release returns
+  `"approval_required": true` and exit code 2, follow step 6.
 - Everything after the install — updates, connection checks, optional features,
   a backup remote, removal — is in [OPERATE-AGENT](OPERATE-AGENT.md).
 
@@ -53,7 +53,7 @@ interpreter you installed in every command below (`py -3.12` on Windows,
 
 - **App.** Substitute `claude`, `codex`, `kiro` or `antigravity` for HOST.
   Ask only if the choice is unclear. For several requested apps, repeat
-  `--harness` for them in both installation commands and verify each separately.
+  `--harness` for them in each setup command and verify each separately.
 - **Location.** Suggest `C:/osk/vault` on Windows or `~/osk-vault` elsewhere.
   Before downloading, check that the full path has no spaces or shell special
   characters, the destination is new, and its parent is writable and outside
@@ -134,59 +134,62 @@ git log -1 --oneline
 
 Leave `origin` unset by default. Only if the user explicitly chose remote
 storage, confirm the destination is their own empty private repository before
-`git remote add origin <private-url>` and `git push -u origin main`.
+`git remote add origin <private-url>`. Inspect `git remote get-url origin` and
+`git remote get-url --push --all origin`. Only run `git push -u origin main`
+when the user has approved every actual private destination.
 
 ## 4. Plan the installation
 
-Run the following command from the vault root with the Python from step 1.
-Add `--sync` only if chosen in step 2. Include only other requested options.
-Setup enables subscription-based background reviews by default for Claude
-Code, interactive Codex CLI and Antigravity
-(`agy` CLI). Pass `--no-fork` in both steps if the user prefers in-session review.
+Use the vault root and the Python from step 1. Replace `HOST` with the
+selected app. Background review is on by default for Claude Code, interactive
+Codex CLI and Antigravity (`agy` CLI). Keep the same options throughout,
+including `--no-fork` if the user chose in-session review.
+
+For an optional preview, run the command without `--apply`.
+
+```bash
+python _governance/_engine/scripts/setup.py --harness HOST
+```
+
+On a fresh install the preview may only report a missing `.venv`. Step 5
+prepares it. Explain that setup records the release baseline, backs up
+changed settings next to the original files and registers OSK's MCP server
+and three hooks in each selected app. Add `--sync` only for an explicitly
+chosen local commit service with no remote. For remote sync use step 6.
+
+## 5. Install the selected apps
+
+Run once with the chosen options.
 
 ```bash
 python _governance/_engine/scripts/setup.py --harness HOST --apply
 ```
 
-The initial run prepares `.venv`. Pip writes to standard error. Standard
-output is a JSON report. Exit code 2 with `"approval_required": true` means
-the plan is ready and app registrations have yet to change.
+Pip writes to standard error. Read the JSON on standard output. Proceed on
+exit code 0 with `ok: true`. Summarize `steps`, `backups` and `human`.
+An unchanged configuration still needs the first conversation check in
+step 8. If baseline review is required, review the [update plan](OPERATE-AGENT.md)
+for the downloaded tag separately. Resolve errors before continuing.
 
-## 5. Show the plan and ask for confirmation
+## 6. Handle older releases and optional remote sync
 
-Summarize the report for the user:
-
-- `baseline`: the release version it records and whether `_governance` gets
-  protected (`governance`).
-- For each entry in `hosts`: the MCP `action`, and the hook `events` with the
-  file they go into. Mention every `notes` line.
-- That each changed file is copied next to itself as
-  `<name>.osk-backup-<time>` first.
-- For the chosen features:
-  - `fork`: the CLI each host's fork will run (`entries`).
-  - `schedule`: the daily command (`command.argv`), the time (`at`), and what
-    happens to the OS task (`task`).
-  - `sync`: the `origin`, every `push` target the daemon will push to (all must
-    be private), and the OS service (`task`). An `origin` of `null` means the
-    daemon will only commit.
-  - An OS registration that `task.remove` lists is this vault's older one; it is
-    replaced. Its definition is kept first in `~/.osk-system/backups/`.
-- The `human` steps the user will have to do.
-
-Ask the user to confirm. If `errors` is present, show it and stop.
-
-## 6. Apply
-
-After the user says yes, run the same command, with the same flags, within an
-hour:
+- **Older setup such as v6.3.0.** On exit 2 with `approval_required: true`,
+  show the baseline and governance protection, each app's MCP and hook
+  changes, selected features, backups, notes and manual steps. Wait for
+  explicit confirmation. Repeat the same command within an hour. A changed
+  plan needs fresh confirmation. Use this procedure for older sync plans too.
+- **Remote sync.** Only if requested, run the preview below and review
+  `sync.origin` and **every** address in `sync.push` with the user. Verify
+  that every destination is their private repository. Authentication alone
+  cannot establish privacy. On versions with `sync.targets_id`, use the
+  second command only after consent. Replace `ID` with that exact value.
+  A changed target requires another review. If the user chose local
+  commits only, stop on any remote address.
 
 ```bash
-python _governance/_engine/scripts/setup.py --harness HOST --apply
+python _governance/_engine/scripts/setup.py --harness HOST --sync
+python _governance/_engine/scripts/setup.py --harness HOST --sync --sync-targets ID --apply
 ```
-
-The report lists `steps`, `backups` and `human`. An applied or unchanged
-configuration still needs the first conversation check in step 8. If it asks for
-approval again, the plan changed in between: show the new plan and ask again.
 
 Explain the applicable `human` steps. For Codex, have the user check the
 listed commands in `/hooks`. For Kiro, explain the trust prompt when opening

@@ -185,18 +185,14 @@ def _fix_hint(failures: dict, *, compact: bool = False) -> str:
     has_legacy = evidence.LEGACY_3COL_CHECK in names
     has_evidence = "Evidence section" in names
     if has_legacy and not has_evidence:
-        return ("Check with `doctor --vault`, then migrate with `doctor --migrate`." if compact
-                else ("Check the current state with `doctor --vault`, then migrate legacy three-column "
-                      "observation lines with `doctor --migrate`."))
-    if has_legacy and has_evidence:
-        return ("Check with `doctor --vault`. Use `doctor --migrate` for three-column lines and `doctor "
-                "--repair` for damaged lines."
-                if compact else ("Check the current state with `doctor --vault`. Migrate legacy three-column observation "
-                                 "lines with `doctor --migrate` and fix damaged observation sections (the `Evidence "
-                                 "section` check) with `doctor --repair`."))
-    return ("Check with `doctor --vault`, then fix with `doctor --repair`." if compact
-            else ("Check the current state with `doctor --vault`. For observation section violations (the `Evidence "
-                  "section` check), start with `doctor --repair`."))
+        preview = "Preview migration of three-column lines with `doctor --migrate --plan`."
+    elif has_legacy:
+        preview = ("Preview migration with `doctor --migrate --plan` and observation section repairs "
+                   "with `doctor --repair --plan`.")
+    else:
+        preview = "For observation section issues, preview with `doctor --repair --plan`."
+    return ("Check with `doctor --vault`. " + preview +
+            ("" if compact else " Omitting `--plan` applies changes immediately."))
 
 
 def session_notice(vault: Vault, screen: bool = True) -> tuple[str, str, dict | None]:

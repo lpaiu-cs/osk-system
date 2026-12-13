@@ -1,4 +1,4 @@
-"""이행·수리 장부의 경로와 기존 Markdown 장부의 승인된 확장자 이관(Mechanism §5)."""
+"""이행·수리 장부의 경로와 기존 Markdown 장부의 확장자 이관(Mechanism §5)."""
 from __future__ import annotations
 
 import os
@@ -121,9 +121,11 @@ def _move(vault: Vault, row: dict) -> None:
     src, dst = vault.root / row["path"], vault.root / row["new"]
     digest = row["before"]
     if not core.canon_rel(vault.root, row["path"]) or core.sha256_file(src) != digest:
-        raise WriteError(f"Ledger changed after confirmation — {src.name}")
+        raise WriteError(f"Ledger changed during migration — {src.name}")
     core.ledger_append(events_path(vault), {"kind": "move", "source": row["path"], "dest": row["new"],
                                            "before": digest, "after": digest, "rule": TITLE})
+    if not core.canon_rel(vault.root, row["path"]) or core.sha256_file(src) != digest:
+        raise WriteError(f"Ledger changed after logging the move — {src.name}")
     # rename은 POSIX에서 대상을 덮는다. 링크 직후 중단됐다면 같은 파일인지 확인하고 마저 옮긴다.
     try:
         os.link(src, dst)
@@ -142,7 +144,7 @@ def apply(vault: Vault, expect: list) -> dict:
         rows = plan(vault)
         todo = [r for r in rows if r["new"]]
         if [[r["path"], r["before"]] for r in todo] != expect:
-            raise WriteError("The ledger migration plan changed after confirmation. Nothing was moved")
+            raise WriteError("The ledger migration plan changed during this run. Nothing was moved")
         day = core.now_kst()[:10]
         manifest = fresh(vault, f"migration-ledgers-{day}")
         head = [f"# {TITLE} — {day}", "", "## Targets", ""]

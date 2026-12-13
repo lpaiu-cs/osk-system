@@ -20,6 +20,10 @@ from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+if __name__ == "__main__":
+    from osk import env_boot
+    env_boot.dispatch()
+
 import vault_sync  # noqa: E402
 from osk import core, epoch, provenance, raw, update_state  # noqa: E402
 from osk._portalock import lock_exclusive, unlock  # noqa: E402

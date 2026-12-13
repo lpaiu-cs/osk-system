@@ -1374,13 +1374,16 @@ class ForkCases:
                 assert b['tools'] == ['read_file'], b
                 item = doctor._breach(VAULT, harness.get('antigravity'))
                 assert item['level'] == 'warn' and clean in item['detail'] and item['fix'] == doctor.BREACH_CLEAR, item
-                # `doctor --repair` clears it in its two steps: the plan first, the same run within an hour applies.
-                plan, code = doctor.repair(VAULT)
-                assert code == 2 and plan['approval_required'] and plan['containment'][0]['harness'] == 'antigravity', plan
+                # Only an explicit mechanical apply can lift this record.
+                plan, code = doctor.repair(VAULT, plan_only=True)
+                assert code == 0 and plan['ok'] and plan['containment'][0]['harness'] == 'antigravity', plan
                 assert worker_preflight.containment_breach(VAULT, 'antigravity') is not None
-                assert clean in (VAULT.root / plan['plan_file']).read_text(encoding='utf-8')
+                assert any(clean in line for line in plan['details']) and not doctor.repair_plan_path(VAULT).exists()
+                assert doctor.repair(VAULT, demote=True)[1] == 0
+                assert worker_preflight.containment_breach(VAULT, 'antigravity') is not None
                 done, code = doctor.repair(VAULT)
                 assert code == 0 and done['containment_cleared'] == ['antigravity'], done
+                assert clean in (VAULT.root / done['plan_file']).read_text(encoding='utf-8')
                 assert worker_preflight.containment_breach(VAULT, 'antigravity') is None
                 assert not worker_preflight.containment_path(VAULT).exists()
 

@@ -1,4 +1,4 @@
-"""#525 — 기존 이행·수리 장부의 승인, 이동 기록과 보류를 임시 저장소에서 검증한다."""
+"""#525 — 기존 이행·수리 장부의 미리 보기, 이동 기록과 보류를 임시 저장소에서 검증한다."""
 import textwrap
 import unittest
 
@@ -25,7 +25,104 @@ def rel(path):
 
 
 class MigrationLedgerTests(unittest.TestCase):
-    def test_confirmed_moves_preserve_bytes_and_audit_once(self):
+    def test_doctor_commands_preview_without_writes_and_apply_once(self):
+        run_case(r"""
+            import contextlib, io
+            from unittest.mock import patch
+
+            def command(*args):
+                with patch.object(cli, '_emit') as emit, contextlib.redirect_stderr(io.StringIO()):
+                    try:
+                        cli.main(['doctor', *args])
+                    except SystemExit as exc:
+                        return exc.code, emit.call_args.args[0] if emit.called else None
+                    return 0, emit.call_args.args[0]
+
+            def files():
+                return {p: p.read_bytes() for p in VAULT.root.rglob('*') if p.is_file()}
+
+            source = ledger('evidence-repair', '관측 절 수리')
+            old_node('Damage', 'A claim.\n\n# 관측\n\n- [[W1]]\n- unverifiable text\n')
+            note = VAULT.root / '00_Scope/W1/Damage.md'
+            old_plan, old_orders = doctor.repair_plan_path(VAULT), doctor.repair_orders_path(VAULT)
+            old_plan.parent.mkdir(parents=True, exist_ok=True)
+            for p in (old_plan, old_orders):
+                p.write_bytes(b'earlier report')
+            tickets = [core.local_lock_path(n, VAULT.root) for n in
+                       ('osk-doctor-confirmation.json', 'osk-doctor-repair-confirmation.json')]
+            for ticket in tickets:
+                ticket.write_bytes(b'ignored legacy ticket')
+            before = files()
+            for opts in [('--migrate',), ('--repair',), ('--repair', 'unsourced')]:
+                rc, view = command(*opts, '--json', '--plan')
+                assert rc == 0 and view['ok'] and not view['applied'] and 'approval_required' not in view, view
+                assert files() == before, opts
+            assert view['mode'] == 'unsourced' and view['counts']['demote'] == 1, view
+            for opts in [('--plan',), ('--told', 'notice', '--plan'), ('--vault', '--migrate'),
+                         ('--repair', '--vault'), ('--migrate', '--repair', 'unsourced'),
+                         ('--health', '--migrate'), ('--repair', '--told', 'notice'),
+                         ('--harness', 'claude', '--repair'), ('--migrate', '--verify'),
+                         ('--repair', '--repair', 'unsourced'), ('--mig',), ('--rep',)]:
+                rc, output = command(*opts)
+                assert rc in (1, 2) and not (output or {}).get('approval_required'), (opts, rc, output)
+                assert files() == before, opts
+
+            rc, migrated = command('--migrate')
+            assert rc == 0 and migrated['applied'] and not source.exists(), migrated
+            assert source.with_suffix('.txt').is_file() and note.read_bytes() == before[note]
+            rc, repaired = command('--repair')
+            assert rc == 0 and repaired['mode'] == 'mechanical' and repaired['applied']['lift'] == 1, repaired
+            assert 'Unverified observations' not in contract.parse(note).body
+            assert repaired['counts']['demote'] == 0 and repaired['counts']['remaining'] == 1, repaired
+            assert repaired['plan_file'] == rel(old_plan) and repaired['work_order']['file'] == rel(old_orders)
+            assert old_plan.read_bytes() != before[old_plan] and old_orders.read_bytes() != before[old_orders]
+            rc, moved = command('--repair', 'unsourced')
+            assert rc == 0 and moved['applied']['demote'] == 1 and not old_orders.exists(), moved
+            assert '## Unverified observations' in contract.parse(note).body
+            assert 'unverifiable text' in contract.parse(note).body
+            assert len(core.ledger_read(events)) == 3
+            assert all(ticket.read_bytes() == b'ignored legacy ticket' for ticket in tickets)
+            assert command('--migrate') == (0, {'ok': True, 'applied': []})
+            assert command('--repair')[1]['applied'] is None
+            assert len(core.ledger_read(events)) == 3
+        """)
+
+    def test_a_saved_source_or_new_destination_after_the_audit_stops_a_move(self):
+        for what in ('ledger', 'record', 'destination'):
+            with self.subTest(what=what):
+                run_case(r"""
+                    from unittest import TestCase, mock
+                    from osk import raw
+                    from osk.errors import WriteError
+                    if 'SCENARIO' == 'ledger':
+                        src = ledger('evidence-repair', '관측 절 수리')
+                        dst = src.with_suffix('.txt')
+                    else:
+                        src = VAULT.root / '00_Scope/W1/_raw/.records/race.txt'
+                        src.parent.mkdir(parents=True, exist_ok=True)
+                        src.write_bytes(raw.round_block(1, 'ask', 'response').encode())
+                        dst = VAULT.root / '_cited/.records/race.txt'
+                    original = src.read_bytes()
+                    append = core.ledger_append
+                    def interrupt(ledger, row, *args, **kwargs):
+                        result = append(ledger, row, *args, **kwargs)
+                        if ledger == events and row.get('kind') == 'move':
+                            if 'SCENARIO' == 'destination':
+                                dst.parent.mkdir(parents=True, exist_ok=True)
+                                dst.write_bytes(b'other record')
+                            else:
+                                src.write_bytes(original + b'edit')
+                        return result
+                    with mock.patch.object(core, 'ledger_append', interrupt), TestCase().assertRaises(WriteError):
+                        doctor.migrate(VAULT)
+                    assert core.ledger_read(events)[-1]['before'] == core.sha256_bytes(original)
+                    if 'SCENARIO' == 'destination':
+                        assert dst.read_bytes() == b'other record' and src.read_bytes() == original
+                    else:
+                        assert not dst.exists() and src.read_bytes() == original + b'edit'
+                """.replace('SCENARIO', what))
+
+    def test_single_run_moves_preserve_bytes_and_audit_once(self):
         run_case(r"""
             files = [ledger('evidence-section', '근거 절 이행'),
                      ledger('evidence-section', '관측 절 이행', '-2'),
@@ -37,8 +134,8 @@ class MigrationLedgerTests(unittest.TestCase):
             untouched = [ledger('notes', '관측 절 이행'), ledger('evidence-section', '개인 메모', '-3')]
             before = {p: p.read_bytes() for p in files + untouched}
             targets = {rel(p): core.sha256_file(p) for p in files}
-            first, code = doctor.migrate(VAULT)
-            assert code == 2 and first['approval_required'], first
+            first, code = doctor.migrate(VAULT, plan_only=True)
+            assert code == 0 and first['ok'] and 'approval_required' not in first, first
             (name, entries), = first['plan']['migrations']
             assert name == ml.TITLE and dict(entries) == targets, first
             assert all(p.read_bytes() == data for p, data in before.items())
@@ -58,19 +155,19 @@ class MigrationLedgerTests(unittest.TestCase):
             assert core.ledger_read(events) == audit
         """)
 
-    def test_changed_bytes_require_fresh_approval(self):
+    def test_changed_bytes_invalidate_the_planned_move(self):
         run_case(r"""
             from unittest import TestCase
             from osk.errors import WriteError
             path = ledger('evidence-repair', '관측 절 수리')
-            first, code = doctor.migrate(VAULT)
-            assert code == 2, first
+            first, code = doctor.migrate(VAULT, plan_only=True)
+            assert code == 0, first
             changed = path.read_bytes().replace(b'\r\n', b'\n')
             path.write_bytes(changed)
             with TestCase().assertRaises(WriteError):
                 ml.apply(VAULT, expect=dict(first['plan']['migrations'])[ml.TITLE])
-            again, code = doctor.migrate(VAULT)
-            assert code == 2 and again['review_id'] != first['review_id'], again
+            again, code = doctor.migrate(VAULT, plan_only=True)
+            assert code == 0 and again['review_id'] != first['review_id'], again
             assert path.read_bytes() == changed and not events.exists() and not list(events.parent.glob('*.txt'))
             assert doctor.migrate(VAULT)[1] == 0
             assert path.with_suffix('.txt').read_bytes() == changed
@@ -86,8 +183,8 @@ class MigrationLedgerTests(unittest.TestCase):
             git('init', '-q')
             src = ledger('evidence-repair', '관측 절 수리')
             git('add', '--', rel(src))
-            report, code = doctor.migrate(VAULT)
-            assert code == 2, report
+            report, code = doctor.migrate(VAULT, plan_only=True)
+            assert code == 0, report
             ignore = VAULT.root / '.gitignore'
             ignore.write_text('*.txt')
             with TestCase().assertRaises(WriteError):
@@ -108,7 +205,6 @@ class MigrationLedgerTests(unittest.TestCase):
             assert ml.fresh(VAULT, src.stem).name == src.stem + '-3.txt'
             original = src.read_bytes()
             os.link(src, dst)  # interrupted immediately before unlink
-            assert doctor.migrate(VAULT)[1] == 2
             assert doctor.migrate(VAULT)[1] == 0
             assert not src.exists() and dst.read_bytes() == original and next_file.read_bytes() == b'new'
         """)
