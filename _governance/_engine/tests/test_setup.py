@@ -363,6 +363,48 @@ config.write_bytes(external + b'enabled=false\n')
 assert not S._hooks(VAULT, codex, False)['changed']
 ''')
 
+    def test_codex_repairs_multiple_hooks_without_moving_trust_keys(self):
+        self.check_case(r'''
+codex = harness.get('codex')
+path, config = codex.hook_files()
+data = S._hooks(VAULT, codex, False)['content']
+hook = data['hooks']['SessionStart'][0]['hooks'][0]
+stale = {**hook, 'timeout': 1}
+neighbor = {'type':'command', 'command':'echo other'}
+groups = data['hooks']['SessionStart'] = [
+    {'matcher':'startup', 'hooks':[stale]},
+    {'matcher':'clear|compact', 'hooks':[stale]},
+    {'matcher':'resume', 'hooks':[hook]}]
+path.write_text(json.dumps(data), encoding='utf8')
+key = json.dumps(str(path) + ':session_start:2:0')
+external = ('[[hooks.SessionStart]]\nmatcher="fork"\n[[hooks.SessionStart.hooks]]\n'
+            f'type="command"\ncommand={json.dumps(hook["command"])}\ntimeout=30\n'
+            f'[hooks.state.{key}]\ntrusted_hash="fixture"\n').encode()
+config.write_bytes(external)
+def resume():
+    return next(h for h in codex.registrations()[1] if h['matcher'] == 'resume')
+before = resume()
+repair = S._hooks(VAULT, codex, False)
+assert S._write_hooks(VAULT, codex, repair, False, 'test')['ok']
+assert resume() == before and before['trusted_hash'] == 'fixture', (before, resume())
+assert repair['review'] == ['SessionStart (startup)', 'SessionStart (clear|compact)'], repair
+assert read(path)['hooks']['SessionStart'] == [{**g, 'hooks':[hook]} for g in groups]
+assert config.read_bytes() == external and not S._hooks(VAULT, codex, False)['changed']
+# An unrelated command can share the group if its matcher does not change.
+groups[0]['hooks'].append(neighbor)
+path.write_text(json.dumps(data), encoding='utf8')
+repair = S._hooks(VAULT, codex, False)
+assert repair['content']['hooks']['SessionStart'][0]['hooks'] == [hook, neighbor]
+# Narrowing this shared matcher would also change when the other command runs.
+groups[0]['matcher'] = 'startup|fork'
+path.write_text(json.dumps(data), encoding='utf8')
+plan = S.plan(VAULT, ['codex'])
+report = plan['hosts'][0]['hooks']
+assert not report['changed'] and 'review' not in report, report
+assert any('manually' in s and 'SessionStart' in s and 'group 1' in s for s in plan['human']), plan['human']
+assert read(path) == data and config.read_bytes() == external
+''')
+
     def test_codex_upgrade_preserves_trusted_start_groups_and_adds_only_fork(self):
         self.check_case(r'''
 # Preserve the exact groups and positions already trusted on a pre-fork installation.

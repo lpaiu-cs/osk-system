@@ -95,36 +95,60 @@ def _read_json(path: Path) -> dict:
     return data
 
 
-def _hook_change(adapter, event: str, groups: list, entries: list, path: Path,
-                 desired: dict | None) -> tuple[str, list, str | None]:
-    """등록은 모든 파일에서 확인하고, 편집할 파일의 조치·새 묶음·검토할 matcher를 반환한다."""
+def _codex_hook_change(adapter, event: str, groups: list, entries: list, path: Path,
+                       desired: dict) -> tuple[str, list, list]:
+    """신뢰 키는 파일·사건·묶음·순번을 포함하므로 기존 훅은 제자리에서만 고친다."""
+    if any(h.get("disabled") for h in entries):
+        return "keep", groups, []
+    expected = base.command_tokens(desired["hooks"][0])
+
+    def stale(h):
+        limit = h.get("timeout")
+        return h["tokens"] != expected or type(limit) not in (int, float) or limit < base.HOOK_TIMEOUT
+
     local = [h for h in entries if h["file"] == path]
-    matcher = None
+    remaining, overlap = adapter.hook_coverage(event, [h for h in entries if h["file"] != path])
+    if overlap:
+        return "manual_edit", groups, []
+    result, review = list(groups), []
+    # 외부 설정과 정상인 로컬 훅이 담당하는 시작 원인을 먼저 배정한다.
+    for h in sorted(local, key=stale):
+        g, i = h["group"], h["index"]
+        group = groups[g]
+        causes = adapter.fires_on(event, h.get("matcher"))
+        selected = [s for s in remaining if s in causes]
+        remaining = [s for s in remaining if s not in causes]
+        narrow = len(selected) < len(causes)
+        if not selected or (narrow and len(group["hooks"]) > 1):
+            return "manual_edit", groups, []
+        replace = stale(h)
+        if not narrow and not replace:
+            continue
+        result[g] = dict(group)
+        if replace:
+            result[g]["hooks"] = list(group["hooks"])
+            result[g]["hooks"][i] = desired["hooks"][0]
+        if narrow:
+            result[g]["matcher"] = "|".join(selected)
+        review.append(result[g].get("matcher"))
+    action = "replace" if review else "add" if remaining else "keep"
+    if remaining:
+        matcher = "|".join(remaining)
+        result.append({**desired, "matcher": matcher})
+        review.append(matcher)
+    return action, result, review
+
+
+def _hook_change(adapter, event: str, groups: list, entries: list, path: Path,
+                 desired: dict | None) -> tuple[str, list, list]:
+    """등록은 모든 파일에서 확인하고, 편집할 파일의 조치·새 묶음·검토할 matcher를 반환한다."""
+    if desired is not None and adapter.name == "codex" and entries:
+        return _codex_hook_change(adapter, event, groups, entries, path, desired)
+    local = [h for h in entries if h["file"] == path]
     if desired is None:
         action = "remove" if local else "absent"
-    elif adapter.name == "codex" and entries:
-        if any(h.get("disabled") for h in entries):
-            return "keep", groups, None
-        expected = base.command_tokens(desired["hooks"][0])
-        stale = [h for h in local if not (h["tokens"] == expected and type(h.get("timeout")) in (int, float)
-                                         and h["timeout"] >= base.HOOK_TIMEOUT)]
-        # config.toml과 정상인 로컬 등록이 이미 담당하는 원인은 교체할 훅에 넣지 않는다.
-        missing, overlap = adapter.hook_coverage(event, [h for h in entries if h not in stale])
-        if len(entries) > len(local) or (not stale and not overlap):
-            if event != "start" or not missing:
-                return "keep", groups, None
-            matcher = "|".join(missing)
-            desired = {**desired, "matcher": matcher}
-            if not stale:
-                return "add", [*groups, desired], matcher
-            # Codex 신뢰 기록은 묶음의 위치에도 묶인다.
-            g = stale[0]["group"]
-            if len(stale) == 1 and len(groups[g]["hooks"]) == 1:
-                return "replace", [*groups[:g], desired, *groups[g + 1:]], matcher
-            local = stale
-        action = "replace"
     elif len(local) == 1 and desired in groups:
-        return "keep", groups, None
+        return "keep", groups, []
     else:
         action = "replace" if local else "add"
     positions = {(h["group"], h["index"]) for h in local}
@@ -139,11 +163,11 @@ def _hook_change(adapter, event: str, groups: list, entries: list, path: Path,
             kept.append(group if len(rest) == len(hooks) else {**group, "hooks": rest})
     if desired is not None:
         kept.append(desired)
-    return action, kept, matcher
+    return action, kept, []
 
 
 def _hooks(vault: Vault, adapter, uninstall: bool) -> dict:
-    """훅 설정 파일 하나의 변경 — 사건별 조치(`keep`·`add`·`replace`·`remove`·`absent`)와,
+    """훅 설정 파일 하나의 변경 — 사건별 조치(`keep`·`add`·`replace`·`remove`·`absent`·`manual_edit`)와,
     바뀔 때의 새 내용(`content`, 보고에는 싣지 않는다)."""
     files = adapter.hook_files()
     if not files:
@@ -160,7 +184,7 @@ def _hooks(vault: Vault, adapter, uninstall: bool) -> dict:
         _, ours = activation.wiring(vault, adapter, servers, registered)
     except (OSError, ValueError, SetupError) as e:
         return {"file": str(path), "error": f"{type(e).__name__}: {e}", "events": {}, "changed": False}
-    new, events, notes, review = dict(table), {}, set(), []
+    new, events, notes, review, manual = dict(table), {}, set(), [], []
     for event, name in adapter.events.items():
         groups = table.get(name) if isinstance(table.get(name), list) else []
         matching = [h for h in ours if h["event"] == name]
@@ -174,10 +198,14 @@ def _hooks(vault: Vault, adapter, uninstall: bool) -> dict:
             desired = None if uninstall else adapter.hook_group(event, _command(vault, adapter, event))
         except ValueError as e:
             return {"file": str(path), "error": f"{type(e).__name__}: {e}", "events": {}, "changed": False}
-        action, result, matcher = _hook_change(adapter, event, groups, matching, path, desired)
+        action, result, matchers = _hook_change(adapter, event, groups, matching, path, desired)
         if adapter.name == "codex" and not uninstall:
             if action in CHANGES:
-                review.append(f"{name} ({matcher})" if matcher else name)
+                review.extend(f"{name} ({m})" if m else name for m in matchers or [None])
+            if action == "manual_edit":
+                where = ", ".join(f"{h['file'].name} group {h['group'] + 1}, hook {h['index'] + 1}" for h in matching)
+                manual.append(f"Edit {name} manually ({where}). Check overlapping or invalid matchers and "
+                              "keep one osk hook per source. Review affected entries in /hooks.")
             if action != "replace":
                 for h in matching:
                     issue = base.hook_issue(h)
@@ -197,6 +225,8 @@ def _hooks(vault: Vault, adapter, uninstall: bool) -> dict:
         out["notes"] = sorted(notes)
     if review:
         out["review"] = review
+    if manual:
+        out["manual_edit"] = manual
     if out["changed"]:
         out["content"] = adapter.hook_content(data, new)
     return out
@@ -527,6 +557,7 @@ def _human(vault: Vault, items: list[dict], baseline: dict | None, uninstall: bo
             steps.append(f"{adapter.title}: Run `{mcp['manual']}` — the `{adapter.cli}` CLI is not in PATH")
         if mcp.get("manual_edit"):
             steps.append(mcp["manual_edit"])
+        steps.extend(hooks.get("manual_edit", []))
         if adapter.trust and not uninstall and (adapter.name != "codex" or hooks.get("review")):
             steps.append(adapter.trust.format(events=", ".join(hooks.get("review", []))))
         if uninstall and (hooks.get("changed") or mcp.get("action") in CHANGES):
