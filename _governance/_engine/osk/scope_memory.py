@@ -84,18 +84,20 @@ def _pending_clear(vault: Vault, key: str) -> None:
 
 
 RECOVERY_NOTE = (
-    "글자 몇 개를 줄이는 재시도를 반복하지 말고, 현재 저장본에서 엔트리 단위로 "
-    "자리를 만들어라. 끝난 작업 상태·중복은 정리하고, 남길 지식은 `search`로 "
-    "같은 주장·적용 조건의 기존 노드를 찾아 `update_node`로 먼저 보존하라. "
-    "같은 프로젝트·절차라는 이유로 독립 주장을 계속 덧붙이지 않는다. 맞는 노드가 없을 때만 "
-    "`create_node`로 세우고 허브에 건다. **근거가 있으면** 배선한다 — 기존 노드에서 "
-    "온 것이면 그 `id`, 이 대화에서 처음 알게 됐고 나중에 다툴 만한 주장이면 "
-    "`cite_round`로 그 턴만 인용해 그 `coordinate`로 관측 절에 줄을 단다. 원료 없이 처음 적는 "
-    "것이면 근거는 비우고 본문에 언제·어디서인지를 남긴다. scope 기억은 근거가 "
-    "아닌 경유지다. 보존한 뒤 scope에는 요약만 남기고 빼기·넣기를 한 "
-    "`edits`에 실어라. 보존할 값이 없는 항목을 억지로 노드로 만들지 않는다. "
-    "지금 못 하면 본 작업을 계속해도 되며, 복구 대기는 다음 훅에 남는다. "
-    "거부된 새 초안은 저장되지 않았다 — 이 표식은 그 초안의 보관함이 아니다.")
+    "Make room in the saved copy by removing whole entries. Avoid repeated retries that trim just a few "
+    "characters. Clear out duplicates and status notes for completed tasks. For knowledge worth keeping, "
+    "first use `search` to find a node with the same claim and conditions. If you find one, preserve the "
+    "knowledge there with `update_node`. Do not keep appending independent claims just because they concern "
+    "the same project or procedure. Use `create_node` only if no node matches, then link the new node to "
+    "the hub. **If you have evidence**, link it. For knowledge from an existing node, use its `id`. For a "
+    "potentially disputable claim first learned in this conversation, use `cite_round` to cite only the "
+    "relevant turn and add a line with its `coordinate` to the observation section. If this is the first "
+    "record and you have no source material, leave the evidence blank and describe in the body when and "
+    "where you learned it. Scope memory holds information temporarily and cannot serve as evidence. After "
+    "preserving the knowledge, leave only a summary in scope memory. Include removals and additions in a "
+    "single `edits` list. Do not create nodes for items that are not worth keeping. If you cannot do this "
+    "now, you may continue the main task. The next hook will show that recovery is still pending. The "
+    "rejected draft was never saved. The recovery marker does not contain it.")
 
 
 def recovery(vault: Vault, session: str) -> dict | None:
@@ -121,7 +123,7 @@ def recovery(vault: Vault, session: str) -> dict | None:
     else:
         record = json.loads(raw)
         if not isinstance(record, dict) or record.get("session") != key:
-            raise ValueError("scope 복구 표식의 세션이 다르다")
+            raise ValueError("The scope memory recovery marker belongs to a different session")
     scope = record.get("scope") or routing.resolve_session(vault, key)
     bound = routing.resolve_session(vault, key)
     return {"session": key, "scope": scope, "since": record["since"],
@@ -150,25 +152,24 @@ def recovery_block(vault: Vault, session: str) -> str:
     row = recovery(vault, session)
     if not row:
         return ""
-    head = (f"[osk scope 복구 대기 — {row['scope'] or '착지 확인 필요'} · "
-            f"session={json.dumps(session, ensure_ascii=False)} · "
-            f"관측 {row['since']}]\n")
+    head = (f"[osk scope memory recovery pending — {row['scope'] or 'destination needs confirmation'} · "
+            f"session={json.dumps(session, ensure_ascii=False)} · observed {row['since']}]\n")
     if row["binding_changed"]:
-        return head + "실패 당시와 지금의 scope 결속이 다르다. 기존 복구 대기를 다른 scope에 적용하지 말고 사용자에게 알려라."
+        return head + ("The scope binding has changed since the failure. Notify the user and do not apply the pending "
+                       "recovery to another scope.")
     return head + session_note(vault, session, row["scope"]) + "\n" + RECOVERY_NOTE
 
-_CONFINE = ("scope 기억은 scope당 하나이므로 한 세션의 것을 다른 scope로 "
-            "번지게 하지 않는다 —")
+_CONFINE = ("Each scope has its own shared memory. Do not copy a session's content into another scope —")
 
 # 이 문장이 응답에 늘 실린다. 호출자의 기본 성향은 "지우면 안 된다"라서, 퇴출이
 # 정상임을 말해 주지 않으면 쌓기만 하고 상한이 압력이 아니라 벽이 된다.
 # 원료가 있는 증류에는 근거를 잇는다(헌법 9조 1항). 처음 작성하는 지식까지
 # 가짜 원료를 만들지는 않는다. 대화의 기계 포착은 별도 훅의 일이며, 현행
 # 헌법 4조 3항의 포착 범위를 이 주석이나 scope 기억 응답으로 축소하지 않는다.
-EVICTION_NOTE = ("엔트리는 자리를 다툰다. 자리값 못하는 것은 지우는 것이 정상이다. 남길 지식은 "
-                 "기존 노드 갱신을 우선해 보존한 뒤 scope에 요약만 남긴다. "
-                 "**근거가 있으면** 배선한다. 글자 몇 개를 줄이는 재시도를 "
-                 "반복하지 말고 엔트리 단위로 자리를 만든다.")
+EVICTION_NOTE = ("Entries compete for space. It is normal to remove entries that are no longer worth the "
+                 "space. Preserve lasting knowledge by updating existing nodes first, then leave only a "
+                 "summary in scope memory. **If you have evidence**, link it. Make room by removing whole "
+                 "entries. Avoid repeated retries that trim just a few characters.")
 
 
 def _runs_key(vault: Vault, session: str) -> str:
@@ -222,10 +223,11 @@ def session_note(vault: Vault, session: str, scope: str | None) -> str:
     수정 안내에도 `space`를 명시한다 — 빠지면 `edits`가 주된 scope의 기억을 고친다(#191 리뷰)."""
     arg = f"`session={json.dumps(session, ensure_ascii=False)}`"
     if session and scope and routing.resolve_session(vault, session) != scope:
-        return (f"`scope_memory`의 {arg}에 `space=\"{vault.scope}/{scope}\"`를 함께 준다 — 이 scope는 그 "
-                f"프로젝트의 주된 scope가 아니라 space 없는 읽기·`edits`는 다른 기억에 간다.")
-    return (f"`scope_memory`의 {arg}를 그대로 쓴다. "
-            f"`{vault.scope}/{scope}`는 저장 위치이며 session 키를 대신하지 않는다.")
+        return (f"When calling `scope_memory`, pass `space=\"{vault.scope}/{scope}\"` along with {arg}. "
+                "This scope is not the project's primary scope, so omitting `space` would direct reads and `edits` "
+                "to a different scope's memory.")
+    return (f"Use {arg} as-is with `scope_memory`. `{vault.scope}/{scope}` is the storage location, not a "
+            "substitute for the session key.")
 
 
 def _state(vault: Vault, session: str, scope: str, text: str, *, full: bool = True, **extra) -> dict:
@@ -270,14 +272,14 @@ def _landing(vault: Vault, session: str, space: str | None) -> tuple[str, str | 
         raise
     if not scope:
         raise WriteError(
-            "착지 미정 — 아무것도 하지 않았다",
-            [f"세션 `{session}`의 scope 결속이 없다. `space`를 주면 그 자리의 "
-             f"scope 기억을 쓴다. 가능한 space: {placement.space_list(vault)}"])
+            "Destination scope not set — no action taken",
+            [f"Session `{session}` has no scope binding. Pass `space` to use the scope memory at that "
+             f"location. Valid values for space: {placement.space_list(vault)}"])
     if scope not in placement.scope_names(vault):
         raise WriteError(
-            "결속이 가리키는 scope가 없다 — 아무것도 하지 않았다",
-            [f"세션 `{session}`은 `{vault.scope}/{scope}`에 결속돼 있으나 그 scope가 "
-             f"없다. 가능한 space: {placement.space_list(vault)}"])
+            "Bound scope does not exist — no action taken",
+            [f"Session `{session}` is bound to `{vault.scope}/{scope}`, but that scope does not exist. "
+             f"Valid values for space: {placement.space_list(vault)}"])
     return scope, bound
 
 
@@ -302,29 +304,29 @@ def _check_shape(text: str | None, edits: list | None) -> None:
     # 형태 검사는 잠금 **밖**에서 — 틀린 요청이 잠금을 잡을 이유가 없다.
     if (text is None) == (edits is None):
         raise WriteError(
-            "`text`(전체 치환)와 `edits`(앵커 일괄) 중 하나만 — 쓰지 않았다",
-            ["둘 다 없으면 쓸 것이 없고, 둘 다 있으면 어느 쪽이 이겼는지 응답으로 "
-             "구분되지 않는다. 읽기는 둘 다 없이 부른다."])
+            "Provide exactly one of `text` (full replacement) or `edits` (a batch of anchored edits) — "
+            "nothing written",
+            ["Without either argument, there is nothing to write. If you pass both, the response cannot "
+             "tell you which took precedence. For a read, omit both."])
     if edits is not None:
         if not isinstance(edits, list) or not edits:
             raise WriteError(
-                "`edits`가 비어 있다 — 쓰지 않았다",
-                ["`[{old_text, new_text}, …]` 목록을 보내라. 지울 때는 `new_text`에 "
-                 "빈 문자열을 준다."])
+                "`edits` is empty — nothing written",
+                ["Provide a `[{old_text, new_text}, …]` list. To delete, set `new_text` to an empty string."])
         for i, e in enumerate(edits, 1):
             if not isinstance(e, dict) or "old_text" not in e or "new_text" not in e:
                 raise WriteError(
-                    f"`edits[{i}]`의 형태가 틀렸다 — 쓰지 않았다",
-                    ["각 항목은 `{old_text, new_text}`다. 한쪽만으로는 무엇을 "
-                     "무엇으로 바꾸는지 정해지지 않는다."])
+                    f"Invalid format for `edits[{i}]` — nothing written",
+                    ["Each item must have the form `{old_text, new_text}`. Both fields are needed to "
+                     "identify the original text and its replacement."])
             if not all(isinstance(e[k], str) for k in ("old_text", "new_text")):
                 # 문자열이 아니면 아래 `count`·`replace`가 원시 `TypeError`를
                 # 내고, 그 예외 문구가 그대로 위반 목록에 실려 호출자는 무엇을
                 # 고쳐야 할지 모른다. 계약 위반은 계약의 말로 낸다.
                 raise WriteError(
-                    f"`edits[{i}]`의 값이 문자열이 아니다 — 쓰지 않았다",
-                    ["`old_text`·`new_text`는 본문의 조각(문자열)이다. 지울 "
-                     "때는 `new_text`에 빈 문자열을 준다."])
+                    f"Non-string value in `edits[{i}]` — nothing written",
+                    ["`old_text` and `new_text` must be strings representing portions of the body. To "
+                     "delete text, set `new_text` to an empty string."])
             # 앵커는 저장본과 **같은 정본 형태**로 맞춘다 — 저장본은 NFC인데
             # (§9-2 9항) 앵커만 NFD로 오면(macOS 유래) 눈에 같은 글자가 맞지
             # 않아 "앵커가 없다"가 된다.
@@ -332,13 +334,13 @@ def _check_shape(text: str | None, edits: list | None) -> None:
             e["new_text"] = unicodedata.normalize("NFC", e["new_text"])
             if not e["old_text"]:
                 raise WriteError(
-                    f"`edits[{i}]`의 앵커가 비어 있다 — 쓰지 않았다",
-                    ["빈 앵커는 모든 자리에 맞아 고칠 자리를 가리키지 못한다. "
-                     "바꿀 대목을 그대로 넣어라."])
+                    f"`edits[{i}]` has an empty anchor — nothing written",
+                    ["An empty anchor matches every position and cannot pinpoint where to edit. Provide the "
+                     "exact text you want to replace."])
             if e["old_text"] == e["new_text"]:
                 raise WriteError(
-                    f"`edits[{i}]`는 바뀌는 것이 없다 — 쓰지 않았다",
-                    ["`old_text`와 `new_text`가 같다."])
+                    f"`edits[{i}]` is a no-op — nothing written",
+                    ["`old_text` and `new_text` are identical."])
 
 
 def _check_seen(vault: Vault, session: str, scope: str, cur: str, expect_hash: str | None,
@@ -346,15 +348,15 @@ def _check_seen(vault: Vault, session: str, scope: str, cur: str, expect_hash: s
     """보지 않은 상태를 덮지 않는다 — 전체 치환은 읽은 판의 해시를 대야 하고, 댄 해시는 지금 판과 같아야 한다."""
     if cur and expect_hash is None and edits is None:
         raise WriteError(
-            "expect_hash 없음 — 쓰지 않았다",
-            ["기존 내용이 있다. 지금 상태를 읽고 그 `hash`를 `expect_hash`로 "
-             "함께 보내라 — 보지 않은 상태를 덮지 않기 위해서다."],
+            "expect_hash missing — nothing written",
+            ["Content already exists. Read the current state and pass its `hash` as `expect_hash` — this "
+             "prevents overwriting state you have not seen."],
             **_state(vault, session, scope, cur))
     if expect_hash is not None and expect_hash != sha256_bytes(cur.encode("utf-8")):
         raise WriteError(
-            "상태가 어긋났다 — 쓰지 않았다",
-            ["`expect_hash`가 현재 상태와 다르다. 다른 기기의 통합이 "
-             "들어왔을 수 있다 — 아래 전문 위에서 다시 통합하라."],
+            "State mismatch — nothing written",
+            ["`expect_hash` does not match the current state. Another device may have integrated changes. "
+             "Repeat the integration using the full text below."],
             **_state(vault, session, scope, cur))
 
 
@@ -368,8 +370,8 @@ def _edited(vault: Vault, session: str, scope: str, cur: str, edits: list) -> st
     # 맞으면 어디를 고칠지 호출자가 정한 바가 없다.
     if not cur:
         raise WriteError(
-            "기억이 비어 있다 — 쓰지 않았다",
-            ["`edits`는 기존 본문을 고친다. 첫 쓰기는 `text`로 하라."],
+            "Empty memory — nothing written",
+            ["`edits` only updates an existing body. Pass `text` for the first write."],
             **_state(vault, session, scope, cur))
     work = cur
     for i, e in enumerate(edits, 1):
@@ -379,14 +381,14 @@ def _edited(vault: Vault, session: str, scope: str, cur: str, edits: list) -> st
             e["old_text"], n = spaced, work.count(spaced)
         if n != 1:
             raise WriteError(
-                (f"`edits[{i}]` 앵커가 없다 — 쓰지 않았다" if n == 0 else
-                 f"`edits[{i}]` 앵커가 {n}곳 맞는다 — 쓰지 않았다"),
-                ([f"`old_text`가 지금 저장본에 나오지 않는다. 저장본이 그 "
-                  f"사이 바뀌었을 수 있다 — 아래 전문에서 그대로 복사해 "
-                  f"넣어라. 공백·줄바꿈까지 일치해야 한다."]
+                (f"`edits[{i}]` anchor not found — nothing written" if n == 0 else
+                 f"The anchor in `edits[{i}]` matches {n} locations — nothing written"),
+                (["`old_text` is missing from the saved copy, which may have changed since you read it. "
+                  "Copy the exact passage from the full text below, including all whitespace and line "
+                  "breaks."]
                  if n == 0 else
-                 ["어느 자리를 고칠지 정해지지 않는다. 앞뒤 줄을 함께 "
-                  "넣어 앵커를 **유일하게** 만들어라."]),
+                 ["It is unclear which occurrence to edit. Add context lines above and below so the anchor "
+                  "is **unique**."]),
                 **_state(vault, session, scope, cur))
         work = work.replace(e["old_text"], e["new_text"], 1)
     return work
@@ -403,29 +405,29 @@ def _refuse_overflow(vault: Vault, session: str, scope: str, cur: str, body: str
     # 상반된 두 지시가 한 응답에 실렸다 — 거두는 것이 조문이다.
     stop = runs >= OVERFLOW_STOP
     retry = ("" if stop else
-             ("빼는 연산과 넣는 연산을 **한 `edits`에** 실어 다시 보내라 — "
-              "상한은 순결과에만 걸린다." if edits is not None else
-              "그 뒤 남은 것으로 다시 보내라. 넘칠 때마다 전문을 다시 보내지 "
-              "말고 `edits`로 빼고 넣어라 — 한 호출로 끝난다."))
-    v = [f"{len(body)}자로 상한 {LIMIT}자를 {len(body) - LIMIT}자 "
-         f"넘는다. 복구할 키는 `session={json.dumps(session, ensure_ascii=False)}`, "
-         f"저장 위치는 `{vault.scope}/{scope}`다."]
+             ("Resubmit the removals and insertions together **in one `edits` list**. The limit applies "
+              "only to the final length." if edits is not None else
+              "Then resubmit what remains. Use `edits` to remove and insert text in one call instead of "
+              "resending the entire body each time it exceeds the limit."))
+    v = [f"The draft is {len(body)} characters long, exceeding the {LIMIT}-character limit by "
+         f"{len(body) - LIMIT} characters. Recovery key: `session={json.dumps(session, ensure_ascii=False)}`. "
+         f"Storage path: `{vault.scope}/{scope}`."]
     if not stop:
         v.append(RECOVERY_NOTE + " " + retry)
     if stop:
         # 재시도 지시를 거둔다(§9-2 4항) — 실패한 기억 갱신이 본 작업을
         # 막아서는 안 된다. 기억은 그대로이니 신호를 소비하는 것이 아니라
         # 미루는 것이다.
-        v.append(f"연속 {runs}회째 거부다 — 이번 통합은 **접고** 본 작업으로 "
-                 f"돌아가라. 다시 보내지 마라. 기억은 그대로다. 미완료 통합은 "
-                 f"복구 대기로 남겨 다음 세션 시작·케이던스 훅이 다시 싣는다.")
+        v.append(f"Consecutive refusals: {runs}. **Set this integration aside** and return to the main "
+                 "task. Do not resubmit. Memory is unchanged. The unfinished integration remains pending "
+                 "for recovery. The next session start or cadence hook will flag it again.")
     # 이미 덜어 낸 것과 아직 못 쓴 초안의 보존 범위를 구분한다.
-    v.append("잘라 낸 것은 사라지지 않는다 — 이 거부 뒤 내용을 바꾸는 첫 성공한 쓰기가 "
-             "덜어 낸 줄은 퇴출 기록부에 남고, 다음 세션 시작이 처분을 "
-             "싣는다(§9-2 12항·§9-3). 아직 안 지운 저장본은 복구 대상으로 "
-             "남는다. 거부된 새 초안은 저장되지 않았다.")
+    v.append("Removed lines are not lost. After this refusal, the first successful write that changes the "
+             "content records any lines it removes in the eviction ledger. The next session start will list "
+             "them for disposition (§9-2(12), §9-3). The saved copy remains available for recovery until "
+             "you remove it. The rejected draft was never saved.")
     raise WriteError(
-        "상한 초과 — 쓰지 않았다", v,
+        "Over limit — nothing written", v,
         # 상한 초과에는 전문을 싣지 않는다(§9-2 5항). 이 거부는 **디스크를
         # 바꾸지 않았고**, 호출자가 다듬을 것은 저장본이 아니라 방금 보낸
         # 자기 초안이다. 해시 불일치와 다른 점이 그것이다 — 거기서는 다른
@@ -456,10 +458,9 @@ def _evicted(vault: Vault, session: str, scope: str, cur: str, body: str, key: s
             ev = evictions.record_evict(vault, scope, key, removed)
         except ValueError as e:
             raise WriteError(
-                "퇴출 기록부에 적지 못했다 — 쓰지 않았다",
-                [f"퇴출 기록부에 적지 못했다 — {e}. 상한에 밀려 잘라 낸 것은 "
-                 f"기록 없이 사라질 수 없다(§9-2 12항) — 대장을 복구한 뒤 "
-                 f"다시 보내라. 저장본은 그대로다."],
+                "Could not write to the eviction ledger — nothing written",
+                [f"Could not write to the eviction ledger — {e}. Content removed to meet the limit must be "
+                 "recorded (§9-2(12)). Restore the ledger, then resubmit. The saved copy is unchanged."],
                 **_state(vault, session, scope, cur, full=False)) from None
     return removed, ev
 
@@ -486,14 +487,14 @@ def _written_notes(vault: Vault, session: str, cur: str, body: str, hits: list, 
     # 그 위에 얹힌다.
     if hits:
         extra["filtered_note"] = (
-            "비밀값이 치환됐다 — 저장본이 보낸 것과 다르다. 다음 통합 전에 "
-            "`text` 없이 한 번 읽어 저장본 위에서 이어라.")
+            "A secret was redacted, so the saved copy differs from what you sent. Before the next "
+            "integration, read the saved copy once without `text` and continue from that version.")
     if cur and len(body) * 2 < len(cur):
         extra["replaced_text"] = cur
         extra["note"] = (
-            f"이 쓰기로 {len(cur) - len(body)}자가 사라졌다. 의도한 정리라면 "
-            f"그대로 두고, 실수였으면 `replaced_text`를 그대로 다시 보내라 — "
-            f"직전 상태는 여기 말고 어디에도 남지 않는다.")
+            f"This write reduced the character count by {len(cur) - len(body)}. If the cleanup was "
+            "intentional, leave it as is. If it was a mistake, resend `replaced_text` verbatim — this "
+            "response is the only place the previous state remains.")
     return extra
 
 
@@ -524,7 +525,7 @@ def replace(vault: Vault, session: str, text: str | None = None,
     _check_shape(text, edits)
     errs = routing.ephemeral_session_errors(session)
     if errs:
-        raise WriteError("프로젝트 키 부적격 — 쓰지 않았다", errs)
+        raise WriteError("Invalid project key — nothing was written", errs)
     with mutation_lock(vault):
         scope, bound = _landing(vault, session, space)
         p = sm_path(vault, scope)
@@ -547,10 +548,10 @@ def replace(vault: Vault, session: str, text: str | None = None,
             # `---`로 시작하면 색인이 frontmatter로 읽어 이 파일을 노드형으로
             # 본다 — 표면 도구 하나가 vault를 검증기 FAIL 상태로 만든다.
             raise WriteError(
-                "`---`로 시작할 수 없다 — 쓰지 않았다",
-                ["scope 기억은 노드가 아니므로 frontmatter를 두지 않는다"
-                 "(Mechanism §9-2 1항). 선두의 `---`는 색인이 frontmatter로 "
-                 "읽어 검증기를 깨뜨린다 — 다른 줄로 시작하라."],
+                "Leading `---` is not allowed — nothing written",
+                ["Scope memory is not a node and must have no frontmatter (Mechanism §9-2(1)). The index "
+                 "treats a leading `---` as frontmatter, causing validation to fail. Start with a different "
+                 "line."],
                 **_state(vault, session, scope, cur))
 
         if len(body) > LIMIT:
@@ -564,7 +565,7 @@ def replace(vault: Vault, session: str, text: str | None = None,
         # 호출자가 방금 쓴 것에 닿지 못하는 상태가 된다(부분 성공 금지).
         # 집합에 없는 scope만 더하고 주된 scope는 정하지 않는다(Mechanism §6-2 6항). 일회성 작업 폴더는 결속하지 않는다.
         if not workspaces.is_one_off(vault, session) and scope not in routing.bindings(vault, session)["scopes"]:
-            routing.bind_session(vault, session, scope, "scope 기억 쓰기가 결속에 더함", primary=False)
+            routing.bind_session(vault, session, scope, "A scope memory write added this scope to the binding", primary=False)
         p.parent.mkdir(parents=True, exist_ok=True)
         nodefile.write_file(p, (body + chr(10)).encode("utf-8") if body else b"")
         _OVERFLOW_RUNS.pop(key, None)       # 성공이 연속 계수를 지운다

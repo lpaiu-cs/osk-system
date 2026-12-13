@@ -240,15 +240,15 @@ with mock.patch.dict(os.environ, CODEX_VERSION='invalid'):
     assert runs._runtime_version('codex') is None
 with mock.patch.object(conversation_capture, 'recent_transcript', return_value=str(created)):
     ran = {'start': {'version': '0.162.0', 'at': stop['at']-1}, 'stop': stop}
-    assert doctor._version(VAULT, codex, None, ran)['detail'] == '최근 훅 실행 0.174.0-alpha.17'
+    assert doctor._version(VAULT, codex, None, ran)['detail'] == 'Last hook execution 0.174.0-alpha.17'
     with mock.patch.object(doctor.response_growth, 'configured', return_value=py), \
          mock.patch.object(doctor.native_cli, 'resolve', return_value=py) as resolve, \
          mock.patch.object(doctor.native_cli, 'codex_version', return_value='0.175.0') as probe:
-        assert doctor._version(VAULT, codex, None, {})['detail'] == '설정된 fork CLI 0.175.0'
+        assert doctor._version(VAULT, codex, None, {})['detail'] == 'Configured fork CLI 0.175.0'
         resolve.assert_called_once_with(py)
         probe.assert_called_once_with(py)
         resolve.side_effect = ValueError('missing CLI')
-        assert doctor._version(VAULT, codex, None, {})['detail'] == '최근 대화 생성 0.154.0'
+        assert doctor._version(VAULT, codex, None, {})['detail'] == 'Most recent conversation started 0.154.0'
 ''')
 
     def test_claude_finds_the_desktop_cli_in_either_layout(self):
@@ -336,9 +336,9 @@ r = subprocess.run([py, str(tested_hooks / 'claude_session_start.py')],
                    env=os.environ, cwd=str(proj))
 assert r.returncode == 0, r.stderr
 out = json.loads(r.stdout.decode('utf-8'))['hookSpecificOutput']['additionalContext']
-assert out.startswith('[osk 세션 시작'), out
+assert out.startswith('[osk session start'), out
 assert 'shared project memory survives corrupt zst' in out, out
-assert 'osk 세션 시작 진단' not in out, out
+assert 'osk session start diagnostic' not in out, out
 ''')
 
     def test_hooks_record_runs_and_keep_their_output(self):
@@ -356,7 +356,7 @@ payload = {'session_id': 'c1', 'transcript_path': str(claude_t), 'cwd': str(proj
            'hook_event_name': 'SessionStart', 'source': 'startup'}
 out = hook('claude_session_start.py', payload)
 assert out['hookSpecificOutput']['hookEventName'] == 'SessionStart', out
-assert out['hookSpecificOutput']['additionalContext'].startswith('[osk 세션 시작'), out
+assert out['hookSpecificOutput']['additionalContext'].startswith('[osk session start'), out
 start = runs.read(VAULT)['runs']['claude/start']
 assert start['session'] == 'proj' and start['python'] == py and time.time() - start['at'] < 120, start
 out = hook('claude_prompt_submit.py', {**payload, 'hook_event_name': 'UserPromptSubmit', 'prompt': 'q'})
@@ -377,15 +377,15 @@ job = {'scope': 'W1', 'key': 'k1', 'snapshot': 's1', 'coverage': {'remaining': 3
        'hub_tree': '- = Scope/W1 · 직속 노드 1',
        'review_units': [{'unit': 'u1', 'id': 'i1', 'name': 'n', 'view': '0:9', 'chars': 9, 'expect_view_hash': 'v'}]}
 whole = start._organization(VAULT, [job], 60, ('claude', 'c1'), shown_tree=job['hub_tree'])
-assert '[osk 참조·조직 검토 —' in whole.text and job['hub_tree'] not in whole.text, whole.text
+assert '[osk reference and organization review —' in whole.text and job['hub_tree'] not in whole.text, whole.text
 whole.on_shown()
 again = start._organization(VAULT, [job], 60, ('claude', 'c1'))
-assert '변화 없음' in again.text and 'review_units' not in again.text, again.text
-assert '변화 없음' not in start._organization(VAULT, [{**job, 'snapshot': 's2'}], 60, ('claude', 'c1')).text
+assert 'The full text is unchanged' in again.text and 'review_units' not in again.text, again.text
+assert 'The full text is unchanged' not in start._organization(VAULT, [{**job, 'snapshot': 's2'}], 60, ('claude', 'c1')).text
 # the scope's snapshot stays, but a target outside it went away: the new reference error comes whole
 dangling = [{'id': 'i1', 'relation': 'Link', 'ref': 'gone', 'resolution': 'dangling'}]
-assert '변화 없음' not in start._organization(VAULT, [{**job, 'references': dangling}], 60, ('claude', 'c1')).text
-assert '변화 없음' not in start._organization(VAULT, [job], 60, ('claude', 'c1'), startup=True).text
+assert 'The full text is unchanged' not in start._organization(VAULT, [{**job, 'references': dangling}], 60, ('claude', 'c1')).text
+assert 'The full text is unchanged' not in start._organization(VAULT, [job], 60, ('claude', 'c1'), startup=True).text
 out = hook('capture_stop.py', {**payload, 'hook_event_name': 'Stop'})
 assert out is None or set(out) == {'systemMessage'}, out
 rollout = rows(root.parent / 'rollout-x1.jsonl', {'type': 'session_meta', 'payload': {'id': 'x1'}})
@@ -395,7 +395,7 @@ recorded = runs.read(VAULT)['runs']
 assert {'claude/start', 'claude/input', 'claude/stop', 'codex/start'} <= set(recorded), recorded
 # Unreadable input still starts the session; the run is kept under an unknown host.
 out = hook('claude_session_start.py', raw=b'{broken')
-assert '훅 입력 판독 진단' in out['hookSpecificOutput']['additionalContext'], out
+assert 'could not read hook input' in out['hookSpecificOutput']['additionalContext'], out
 assert runs.read(VAULT)['runs']['unknown/start']['session'] is None
 out = hook('claude_prompt_submit.py', raw=b'{broken')
 assert 'diagnostic' in out['hookSpecificOutput']['additionalContext'], out
@@ -485,36 +485,36 @@ code, text, err = doctor('--json')
 rep = json.loads(text)
 assert code == 1 and rep['ok'] is False and rep['counts']['fail'] == 1, (code, rep['counts'], err)
 engine_checks = {i['check']: i for i in rep['engine']}
-assert engine_checks['Python']['level'] == 'ok' and engine_checks['mcp 패키지']['level'] == 'ok', rep['engine']
-unknown = engine_checks['알 수 없는 호스트']
+assert engine_checks['Python']['level'] == 'ok' and engine_checks['mcp package']['level'] == 'ok', rep['engine']
+unknown = engine_checks['Unknown host']
 assert unknown['level'] == 'info' and 'input' in unknown['detail'], unknown
 c = items(rep, 'claude')
 assert c['MCP']['level'] == 'ok' and 'osk-system' in c['MCP']['detail'], c['MCP']
-assert c['훅 SessionStart']['level'] == 'ok' and '마지막 실행' in c['훅 SessionStart']['detail'], c
+assert c['Hook SessionStart']['level'] == 'ok' and 'Last run' in c['Hook SessionStart']['detail'], c
 # Claude Code has no trust gate: a registered hook that never ran only needs a new session.
-assert c['훅 UserPromptSubmit']['level'] == 'warn', c['훅 UserPromptSubmit']
-assert '신뢰' not in c['훅 UserPromptSubmit']['detail'], c['훅 UserPromptSubmit']
-assert c['훅 UserPromptSubmit']['fix'] == harness.get('claude').reload, c['훅 UserPromptSubmit']
-assert c['훅 Stop']['level'] == 'warn' and '/elsewhere/' in c['훅 Stop']['detail'], c['훅 Stop']
-assert c['전달']['level'] == 'info' and 'session=proj' in c['전달']['detail'], c['전달']
-assert c['판본']['level'] == 'info' and '최근 대화 2.1.999' in c['판본']['detail'], c['판본']
+assert c['Hook UserPromptSubmit']['level'] == 'warn', c['Hook UserPromptSubmit']
+assert 'trust' not in c['Hook UserPromptSubmit']['detail'], c['Hook UserPromptSubmit']
+assert c['Hook UserPromptSubmit']['fix'] == harness.get('claude').reload, c['Hook UserPromptSubmit']
+assert c['Hook Stop']['level'] == 'warn' and '/elsewhere/' in c['Hook Stop']['detail'], c['Hook Stop']
+assert c['Delivery']['level'] == 'info' and 'session=proj' in c['Delivery']['detail'], c['Delivery']
+assert c['Version']['level'] == 'info' and 'Recent conversation 2.1.999' in c['Version']['detail'], c['Version']
 assert c['fork']['level'] == 'info', c['fork']
 x = items(rep, 'codex')
 assert x['MCP']['level'] == 'fail' and str(gone) in x['MCP']['detail'], x['MCP']
 assert 'codex mcp add osk-system' in x['MCP']['fix'], x['MCP']
-assert x['훅 SessionStart']['level'] == 'warn' and '신뢰' not in x['훅 SessionStart']['detail'], x
-assert x['훅 UserPromptSubmit']['level'] == 'warn' and '신뢰 기록도' in x['훅 UserPromptSubmit']['detail'], x
-assert x['훅 Stop']['level'] == 'warn' and '등록되지 않았다' in x['훅 Stop']['detail'], x['훅 Stop']
-assert '전달' not in x, 'Codex never started a session here'
-assert x['판본']['level'] == 'info' and '알 수 없다' in x['판본']['detail'], x['판본']
+assert x['Hook SessionStart']['level'] == 'warn' and 'trust' not in x['Hook SessionStart']['detail'], x
+assert x['Hook UserPromptSubmit']['level'] == 'warn' and 'No trust record' in x['Hook UserPromptSubmit']['detail'], x
+assert x['Hook Stop']['level'] == 'warn' and 'Not registered' in x['Hook Stop']['detail'], x['Hook Stop']
+assert 'Delivery' not in x, 'Codex never started a session here'
+assert x['Version']['level'] == 'info' and 'Unknown' in x['Version']['detail'], x['Version']
 # With the registered Python back, nothing fails; warnings do not change the exit code.
 codex_config(py)
 code, text, err = doctor()
-assert code == 0 and 'Claude Code' in text and 'Codex' in text and '판정: 실패 0' in text, (code, text, err)
+assert code == 0 and 'Claude Code' in text and 'Codex' in text and 'Verdict: Failed 0' in text, (code, text, err)
 code, text, err = doctor('--harness', 'codex', '--json')
 assert code == 0 and [h['harness'] for h in json.loads(text)['hosts']] == ['codex'], text
 code, text, err = doctor('--harness', 'codex', '--verify')
-assert code == 1 and '활성화 검증 미통과' in text and '/hooks' in text, (code, text, err)
+assert code == 1 and 'Activation check failed' in text and '/hooks' in text, (code, text, err)
 # A host without a trace on this device is skipped, not warned about.
 (bin_dir / ('codex.cmd' if os.name == 'nt' else 'codex')).unlink()
 # PATH is only the fake bin: a real Codex install on the test machine must not count as a trace.
@@ -553,7 +553,7 @@ runs.record_run(VAULT, 'codex', 'input', 'proj')
 def hook_item():
     return doctor._hook(VAULT, codex, 'input', codex.registrations()[1], runs.read(VAULT)['runs'].get('codex/input'))
 item = hook_item()
-assert item['level'] == 'warn' and '신뢰 기록이 없다' in item['detail'], item
+assert item['level'] == 'warn' and 'No trust record' in item['detail'], item
 key = json.dumps(str(codex_home / 'hooks.json') + ':user_prompt_submit:0:0')
 (codex_home / 'config.toml').write_text(f'[hooks.state.{key}]\ntrusted_hash = "sha256:{"0" * 64}"\n',
                                          encoding='utf-8')
@@ -562,7 +562,7 @@ assert hook_item()['level'] == 'ok', hook_item()
 rows(codex_home / 'hooks.json', {'hooks': {'UserPromptSubmit': [{'hooks': [
     {'type': 'command', 'command': base.hook_line([py, hooks_dir / 'claude_prompt_submit.py']), 'timeout': 10}]}]}})
 item = hook_item()
-assert item['level'] == 'warn' and '10초' in item['detail'] and 'setup.py' in item['fix'], item
+assert item['level'] == 'warn' and '10s' in item['detail'] and 'setup.py' in item['fix'], item
 # Paths with spaces survive the shell that will read the command.
 spaced = ['C:/My Vault/.venv/python.exe' if os.name == 'nt' else '/My Vault/.venv/bin/python',
           'C:/My Vault/_governance/_engine/mcp_server.py' if os.name == 'nt' else '/My Vault/_engine/mcp_server.py']
@@ -697,18 +697,18 @@ rows(claude_home / 'settings.json', {'hooks': {'SessionStart': [
     {'hooks': [{'type': 'command', 'command': f'"{py}" "{script}"'}]},
     {'hooks': [{'type': 'command', 'command': py, 'args': [str(script)]}]}]}})
 checks = {i['check']: i for i in doctor.report(VAULT, 'claude')['hosts'][0]['items']}
-assert checks['훅 SessionStart']['level'] == 'warn', checks['훅 SessionStart']
-assert '2곳' in checks['훅 SessionStart']['detail'] and checks['훅 SessionStart']['fix'] == doctor._ONE
-assert checks['중복 호출 SessionStart']['level'] == 'warn', checks
+assert checks['Hook SessionStart']['level'] == 'warn', checks['Hook SessionStart']
+assert '2 registrations' in checks['Hook SessionStart']['detail'] and checks['Hook SessionStart']['fix'] == doctor._ONE
+assert checks['Duplicate SessionStart calls']['level'] == 'warn', checks
 # Matchers with no start cause in common run one group per start: not a duplicate (PR #105 review).
 def start_groups(*matchers):
     rows(claude_home / 'settings.json', {'hooks': {'SessionStart': [
         {'matcher': m, 'hooks': [{'type': 'command', 'command': f'"{py}" "{script}"'}]} for m in matchers]}})
-    return {i['check']: i for i in doctor.report(VAULT, 'claude')['hosts'][0]['items']}['훅 SessionStart']
+    return {i['check']: i for i in doctor.report(VAULT, 'claude')['hosts'][0]['items']}['Hook SessionStart']
 item = start_groups('startup', 'resume|clear|compact')
-assert item['level'] == 'ok' and '겹치지 않는다' in item['detail'], item
+assert item['level'] == 'ok' and 'do not overlap' in item['detail'], item
 item = start_groups('startup|resume', 'resume')
-assert item['level'] == 'warn' and '— resume에 함께 불린다' in item['detail'], item
+assert item['level'] == 'warn' and '— the hook fires more than once on resume' in item['detail'], item
 codex = harness.get('codex')
 assert codex.fires_on('input', 'anything') == frozenset({'*'}), 'events without causes always run'
 assert codex.fires_on('start', '*') == codex.fires_on('start', None) == frozenset(codex.sources['start'])
@@ -787,7 +787,7 @@ assert not status()['checks']['mcp'] and not status()['checks']['stop']
 assert A.applied(VAULT, name)
 assert status()['state'] == 'pending' and not any(status()['checks'].values())
 token = begin('missing-stop', wiring={**snap, 'events':['start','input']})
-assert '종료' in A.warning(VAULT, name)[1]
+assert 'Stop' in A.warning(VAULT, name)[1]
 M.overview(token)
 assert status(hooks[:-1])['state'] == 'partial'
 with mock.patch.object(host, 'registrations', return_value=(servers,hooks,[])), \
@@ -796,23 +796,23 @@ with mock.patch.object(host, 'registrations', return_value=(servers,hooks,[])), 
      mock.patch.object(doctor, '_probe', return_value=None):
     report = doctor.report(VAULT, name, verify=True)
     shown = doctor.text(report)
-    assert not report['ok'] and '/hooks' in shown and '시작·입력 확인 · 종료 미확인' in shown, shown
+    assert not report['ok'] and '/hooks' in shown and 'Start·Input verified · Stop unverified' in shown, shown
     assert report['hosts'][0]['activation']['state'] == 'untrusted'
     assert report['hosts'][0]['summary']['level'] == 'fail' and report['counts']['fail'] >= 1
     assert doctor.report(VAULT, name)['hosts'][0]['summary']['level'] == 'warn'
-    assert '활성화 검증 미통과' in shown
+    assert 'Activation check failed' in shown
     # A trust change does not run setup. Keep both gaps visible, but let a fresh check pass.
     A.prompted(VAULT, name, 'no-start', key, 0, 1, True)
     A.stopped(VAULT, name, 'no-start', key)
     previous = A.warning(VAULT, name)
-    assert '시작' in previous[1] and '종료' in previous[1]
+    assert 'Start' in previous[1] and 'Stop' in previous[1]
     with mock.patch.object(worker_preflight, 'codex_hook_trust', return_value=trust):
         M.overview(begin('recovered'))
         A.stopped(VAULT, name, 'recovered', key)
         assert not doctor.report(VAULT, name, verify=True)['ok'], 'capture is still pending'
         capture('recovered')
         verified = doctor.report(VAULT, name, verify=True)
-        assert verified['ok'] and '활성화 확인 완료' in doctor.text(verified), verified
+        assert verified['ok'] and 'Activation verified' in doctor.text(verified), verified
         assert previous == A.warning(VAULT, name), 'verification must not consume the other chats’ warnings'
         assert M.overview(key)['activation']['state'] == 'partial'
         A.prompted(VAULT, name, 'no-start', key, 1, 2, False)
@@ -820,7 +820,7 @@ with mock.patch.object(host, 'registrations', return_value=(servers,hooks,[])), 
     assert not doctor.report(VAULT, name, verify=True)['ok'], 'a new trust failure must still count'
 A.prompted(VAULT, name, 'missing-stop', key, 0, 2, False)
 said, why = A.warning(VAULT, name)
-assert '종료' in why and said.startswith('activation:codex:')
+assert 'Stop' in why and said.startswith('activation:codex:')
 assert notices.render(VAULT, False, said, why)[0] and not notices.render(VAULT, False, said, why)[1]
 assert doctor.told(VAULT, said)['ok'] and not notices.render(VAULT, False, said, why)[0]
 A.stopped(VAULT, name, 'missing-stop', key)
@@ -876,7 +876,7 @@ A.started(VAULT, name, 'a', key, 'token', snap)
 A.prompted(VAULT, name, 'a', key, 0, 1, False)
 assert A.warning(VAULT, name, {**snap, 'events': ['start', 'input']}) == ('', ''), 'another chat lent its wiring'
 A.prompted(VAULT, name, 'a', key, 0, 2, False)
-old = still_missing('종료', 'b')
+old = still_missing('Stop', 'b')
 A.stopped(VAULT, name, 'a', key)
 assert A.warning(VAULT, name) == ('', '') and not doctor.told(VAULT, old)['ok']
 A.prompted(VAULT, name, 'a', key, 1, 3, False)
@@ -884,13 +884,13 @@ A.prompted(VAULT, name, 'a', key, 1, 4, False)
 assert A.warning(VAULT, name)[0] != old, 'a new missed Stop needs its own receipt'
 A.stopped(VAULT, name, 'a', key)
 A.prompted(VAULT, name, 'c', key, 0, 1, False)
-still_missing('시작', 'd')
+still_missing('Start', 'd')
 A.started(VAULT, name, 'c', key, 'token', snap)
 assert A.warning(VAULT, name) == ('', '')
 # One outstanding input is enough when this chat also has no Stop registration or execution.
 A.started(VAULT, name, 'e', key, 'token', {**snap, 'events': ['start', 'input']})
 A.prompted(VAULT, name, 'e', key, 0, 1, False)
-still_missing('종료', 'f')
+still_missing('Stop', 'f')
 ''')
 
     def test_activation_keeps_latest_verification_outside_recent_chats(self):
@@ -994,10 +994,10 @@ def hook(name, payload, **extra):
 given = {'session_id': sid, 'cwd': str(proj)}
 # Kiro puts the start and input hooks' stdout into the context as it is — plain text, not JSON.
 out = hook('claude_session_start.py', {**given, 'hook_event_name': 'SessionStart'})
-assert out.startswith(f'[osk 세션 시작 — session="proj" · conversation="kiro/{sid}"]'), out
+assert out.startswith(f'[osk session start — session="proj" · conversation="kiro/{sid}"]'), out
 assert 'Kiro has no subscription fork' in out, out
 # The guide by its vault path — this session runs in a project folder, not in the vault.
-assert str(root / 'docs' / 'OPERATE-AGENT.md') in out and '풀어서' in out, out
+assert str(root / 'docs' / 'OPERATE-AGENT.md') in out and 'in plain language' in out, out
 out = hook('claude_prompt_submit.py', {**given, 'hook_event_name': 'UserPromptSubmit', 'prompt': '두 번째'})
 assert not out.lstrip().startswith('{'), out
 # Kiro shows the stop hook's output nowhere: it prints nothing. Its worker (#192 — the suite runs
@@ -1047,8 +1047,8 @@ fake_cli('kiro', '1.1.70')
 rep = doctor.report(VAULT, 'kiro')
 got = {i['check']: i for i in rep['hosts'][0]['items']}
 assert got['MCP']['level'] == 'ok', got
-assert all(got[f'훅 {n}']['level'] == 'ok' for n in ('SessionStart', 'UserPromptSubmit', 'Stop')), got
-assert got['판본']['level'] == 'info' and '1.1.70' in got['판본']['detail'], got
+assert all(got[f'Hook {n}']['level'] == 'ok' for n in ('SessionStart', 'UserPromptSubmit', 'Stop')), got
+assert got['Version']['level'] == 'info' and '1.1.70' in got['Version']['detail'], got
 assert 'fork' not in got, got
 ''')
 
@@ -1101,7 +1101,7 @@ given = {'conversationId': sid, 'workspacePaths': [str(proj)], 'transcriptPath':
 # The start hook injects the context as a step; the session key comes from the workspace.
 out = json.loads(hook('claude_session_start.py', given))
 text = out['injectSteps'][0]['systemMessage']['systemMessage']
-assert text.startswith(f'[osk 세션 시작 — session="proj" · conversation="antigravity/{sid}"]'), text
+assert text.startswith(f'[osk session start — session="proj" · conversation="antigravity/{sid}"]'), text
 assert 'subscription fork CLI is not configured' in text, text
 # PreInvocation runs before every model call: only the first after an input is osk's input.
 before = conversation_capture.status(VAULT, 'antigravity', sid)['prompt_count']
@@ -1154,8 +1154,8 @@ rows(hooks_home / 'mcp_config.json', ag.mcp_write({}, py, str(server)))
 rep = doctor.report(VAULT, 'antigravity')
 got = {i['check']: i for i in rep['hosts'][0]['items']}
 assert got['MCP']['level'] == 'ok', got
-assert all(got[f'훅 {n}']['level'] == 'ok' for n in ('SessionStart', 'PreInvocation', 'Stop')), got
-assert got['판본']['level'] == 'info', got
+assert all(got[f'Hook {n}']['level'] == 'ok' for n in ('SessionStart', 'PreInvocation', 'Stop')), got
+assert got['Version']['level'] == 'info', got
 assert got['fork']['level'] == 'info', got
 # #432: normalize maps lastUserInput -> prompt, ambient_session reads ANTIGRAVITY_CONVERSATION_ID,
 # and ANTIGRAVITY_LS_VERSION is recorded in runs for doctor version checks.
@@ -1166,7 +1166,7 @@ with mock.patch.dict(os.environ, {'ANTIGRAVITY_CONVERSATION_ID': sid}):
 assert hook('claude_session_start.py', {**given, 'conversationId': 'ag-ver-1'},
             ANTIGRAVITY_CONVERSATION_ID='ag-ver-1', ANTIGRAVITY_LS_VERSION='hub-2.99.0')
 ver_rep = {i['check']: i for i in doctor.report(VAULT, 'antigravity')['hosts'][0]['items']}
-assert ver_rep['판본']['level'] == 'info' and '2.99.0' in ver_rep['판본']['detail'], ver_rep['판본']
+assert ver_rep['Version']['level'] == 'info' and '2.99.0' in ver_rep['Version']['detail'], ver_rep['Version']
 # #431: PreInvocation(invocationNum=0) after PLANNER_RESPONSE / SYSTEM_MESSAGE(SYSTEM) is an async wakeup.
 before_wake = conversation_capture.status(VAULT, 'antigravity', sid)['prompt_count']
 wake_tx = rows(transcript.with_name('wake.jsonl').parent / 'transcript_full.jsonl',
@@ -1232,8 +1232,7 @@ proj.mkdir()
 fake_cli('kiro', '1.1.70')
 os.environ.pop('ANTIGRAVITY_LS_ADDRESS', None)
 mock.patch.object(doctor, '_daemon_items', return_value=[]).start()
-prompt = 'osk 활성화 확인'
-for name in ('kiro', 'antigravity'):
+for name, prompt in (('kiro', 'Verify OSK activation'), ('antigravity', 'osk 활성화 확인')):
     host = harness.get(name)
     assert not host.screen
     table = {host.events[e]: [host.hook_group(e, base.hook_line([py, hooks_dir / script]))]
@@ -1272,12 +1271,13 @@ for name in ('kiro', 'antigravity'):
     if name == 'antigravity':
         started = json.loads(started)['injectSteps'][0]['systemMessage']['systemMessage']
     check = re.search(r'overview\(session="(proj#osk-check-[a-f0-9]{24})"\)', started)
-    assert check, started
+    assert check and f'“{prompt}”' in started, started
     hook('input', **({'prompt': prompt} if name == 'kiro' else {'lastUserInput': prompt, 'invocationNum': 0}))
     flag, label = host.registrations()[0][0]['tokens'][-2:]
     assert (flag, label) == ('--harness', name)
     with mock.patch.object(M, '_HOST', label):
-        assert M.overview(session=check[1])['activation']['state'] == 'pending'
+        pending = M.overview(session=check[1])['activation']
+        assert pending['state'] == 'pending' and f'doctor --harness {name} --verify' in pending['how'], pending
     rows(transcript, *user, *answer)
     assert hook('stop') == ('' if name == 'kiro' else '{}')
     # The hook returned before its worker ran. No delivery message or doctor --told is involved.
@@ -1287,7 +1287,7 @@ for name in ('kiro', 'antigravity'):
         'start': True, 'input': True, 'stop': True, 'mcp': True, 'capture': False}, pending
     response_growth.after_hook(VAULT, {**host.normalize(given), 'harness': name, 'session': 'proj'})
     report = doctor.report(VAULT, name, verify=True)
-    assert report['ok'] and '활성화 확인 완료' in doctor.text(report), report
+    assert report['ok'] and 'Activation verified' in doctor.text(report), report
     assert doctor.report(VAULT, name, verify=True)['ok'], 'checking a second time consumed the evidence'
 ''')
 
@@ -1315,7 +1315,7 @@ claude_t = claude_home / 'projects' / 'p' / 'moc1.jsonl'
 out = hook('claude_session_start.py', {'session_id': 'moc1', 'transcript_path': str(claude_t),
                                        'cwd': str(proj), 'hook_event_name': 'SessionStart', 'source': 'startup'})
 ctx = out['hookSpecificOutput']['additionalContext']
-assert f'[osk 지도 — {VAULT.scope}/W1]' in ctx, ctx
+assert f'[osk map — {VAULT.scope}/W1]' in ctx, ctx
 assert '[hub · 3 nodes] "W1" — W1의 훅·검색·기억 경계 허브' in ctx, ctx
 assert '  - Alpha rule' in ctx, ctx
 assert f'[{VAULT.domain}]' in ctx and '[hub · 0 nodes] "Tech"' in ctx, ctx
@@ -1330,17 +1330,17 @@ assert mem_b.keep > moc_b.keep and 75 <= moc_b.keep <= 85, (mem_b.keep, moc_b.ke
 tight_budget = len(boot_b.text) + len(mem_b.text) + len(moc_b.text) - 20
 assembled, folded = assemble(blocks, tight_budget, session='moc-proj')
 assert 'moc' in folded and 'memory' not in folded, folded
-assert '지식 지도(MOC)' in assembled and 'overview(session="moc-proj")' in assembled, assembled
+assert 'Knowledge map (MOC)' in assembled and 'overview(session="moc-proj")' in assembled, assembled
 # Deduplication: folding MOC alongside multiple overview:organization blocks emits one overview(...) call.
 from osk.hook_text import Block
 dedup_text, dedup_folded = assemble([
     boot_b,
-    Block('moc', 'X' * 500, 78, label='지식 지도(MOC)', pull='overview:'),
+    Block('moc', 'X' * 500, 78, label='Knowledge map (MOC)', pull='overview:'),
     Block('bindings', 'Y' * 500, 65, label='결속', pull='overview:organization'),
     Block('org', 'Z' * 500, 60, label='조직', pull='overview:organization'),
 ], len(boot_b.text) + 250, session='moc-proj')
 assert dedup_folded == {'moc', 'bindings', 'org'}, dedup_folded
-dedup_footer = dedup_text.split('[osk 접음', 1)[1]
+dedup_footer = dedup_text.split('[osk folded', 1)[1]
 assert dedup_footer.count('overview(') == 1 and 'include=["organization"]' in dedup_footer, dedup_text
 # P2 regression: calling the pull target `overview(session=...)` actually restores the exact folded MOC
 # for both bound and unbound sessions (expanded nodes + Domain top-level hubs).

@@ -57,8 +57,8 @@ def live_locate(vault: Vault, name: str, idx) -> Path | None:
         hits = [hit[0]] if hit else []
     if len(hits) > 1:
         raise WriteError(
-            f"같은 이름의 노드가 {len(hits)}개다 — 어느 것인지 정해지지 않아 "
-            f"고치지 않았다: {[posix_rel(h, vault.root) for h in hits]}")
+            f"{len(hits)} nodes share the same name — the target is ambiguous, so nothing was modified: "
+            f"{[posix_rel(h, vault.root) for h in hits]}")
     # 이름으로 잡은 노드도 id가 겹쳤으면 고르지 않는다. 사본은 제목이 달라
     # (`Alpha`·`Alpha restored`) 위의 동명 거부를 비켜 가고, 각자 이름으로
     # 고쳐져 조용히 갈라졌다 — id 핸들만 거부하던 구판(2026-09-24 재현).
@@ -69,8 +69,7 @@ def live_locate(vault: Vault, name: str, idx) -> Path | None:
 
 
 def _refuse_dup_id(paths: list[str]):
-    msg = (f"같은 id의 노드가 {len(paths)}개다 — 어느 것인지 정해지지 않아 "
-           f"고치지 않았다: {paths}")
+    msg = (f"{len(paths)} nodes share the same ID — the target is ambiguous, so nothing was modified: {paths}")
     raise WriteError(msg, [msg, graph.DUP_ID_ADVICE])
 
 
@@ -113,7 +112,9 @@ def outline_view(body: str) -> dict:
         end = headings[i + 1]["start"] if i + 1 < len(headings) else len(body)
         heading["view"] = f"{heading['start']}:{end}"
     return {"headings": headings[:40], "outline_truncated": len(headings) > 40,
-            "range_help": "0:body_chars 범위를 최대 4000자씩 반환. next_view로 계속 읽고 view_hash가 바뀌면 목차부터 재확인."}
+            "range_help": "Returns up to 4000 characters at a time from the range 0:body_chars. Use "
+                          "next_view to keep reading. If view_hash changes, check the outline again before "
+                          "continuing."}
 
 
 def _expand_spans(spans: list[tuple[int, int]], ranges: list[tuple[int, int]],
@@ -223,11 +224,10 @@ def require_complete(idx) -> None:
     if idx.complete:
         return
     raise WriteError(
-        "vault를 전부 관측하지 못했다 — 쓰지 않았다",
+        "Could not inspect the entire vault — nothing was written",
         idx.scan_errors + [
-            "이름과 id의 유일성은 전체를 봐야 말할 수 있다. 못 읽은 자리가 "
-            "있으면 그 안의 이름을 못 본 채 '없다'고 판정하게 된다. 권한·잠금을 "
-            "확인하고 다시 보내라."])
+            "Verifying that names and IDs are unique requires reading the entire vault. An unreadable "
+            "section could hide an existing name. Check permissions and locks, then resubmit the request."])
 
 
 def exact_rel_path(vault: Vault, rel: str) -> Path | None:

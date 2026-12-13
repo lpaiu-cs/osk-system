@@ -129,7 +129,7 @@ class LandingCases:
         self.assertTrue(st["ok"], st)
         self.assertEqual((st["captured_rounds"], st["space"]), (2, None))
         self.assertIsNone(write.resolve_session(VAULT, key))       # tracking writes nothing and binds nothing
-        self.assertIn("시행령 §3 9항", it.prompt(VAULT, "claude", self.sid, include_organization=False)["text"])
+        self.assertIn("Bylaws §3(9)", it.prompt(VAULT, "claude", self.sid, include_organization=False)["text"])
         # Citing needs no landing: the record is the one root `_cited/` (Constitution art. 4 §3).
         cited = conversation_cite.cite(VAULT, f"claude/{self.sid}", quote="question 1")
         self.assertTrue(cited["round_ref"].startswith("_cited/.records/"), cited)
@@ -146,10 +146,10 @@ class LandingCases:
         self.assertTrue(made["ok"], made)
         self.assertEqual((made["bound_scope"], write.bindings(VAULT, key)["scopes"], write.resolve_session(VAULT, key)),
                          ("Capture", ["Capture"], None))
-        with self.assertRaisesRegex(write.WriteError, "주된 scope가 없다"):
+        with self.assertRaisesRegex(write.WriteError, "has no primary scope"):
             write.create_node(VAULT, self.sid + " node 2", "summary", "body", "gpt-6-astra", session=key)
         review = it.prompt(VAULT, "claude", self.sid, include_organization=False)
-        self.assertIn("주된 scope 없음", review["text"])
+        self.assertIn("no primary scope", review["text"])
         # 결속 지정이 실패하면 검토도 남지 않는다 — 같은 through로 재시도한다(#191 리뷰 P2)
         from unittest import mock as _mock
         with _mock.patch.object(write, "set_primary", side_effect=OSError("ledger refused")):
@@ -201,14 +201,14 @@ class LandingCases:
         self.addCleanup(workspaces._here.clear)
         workspaces.enter(VAULT, str(root / f"2026-10-11/{key}"))
         self.assertIsNone(write.resolve_session(VAULT, key))
-        with self.assertRaisesRegex(write.WriteError, "일회성 작업 폴더"):
+        with self.assertRaisesRegex(write.WriteError, "one-off working folder"):
             write.create_node(VAULT, self.sid + " node", "summary", "body", "gpt-6-astra", session=key)
         workspaces.enter(VAULT, str(TMP.name))
         self.assertEqual(write.resolve_session(VAULT, key), "Capture")
         odd = talk(self.sid + "-odd", "artifacts/x")
         self.assertTrue(odd["workspace"]["one_off"])
-        self.assertIn("규칙에 없는 모양", odd["workspace"]["warning"])
-        self.assertIn("판본", talk(self.sid + "-newer", f"2026-10-13/{key}", "9.9.9")["workspace"]["warning"])
+        self.assertIn("does not match the expected pattern", odd["workspace"]["warning"])
+        self.assertIn("version", talk(self.sid + "-newer", f"2026-10-13/{key}", "9.9.9")["workspace"]["warning"])
         self.assertNotIn("warning", talk(self.sid + "-patch", f"2026-10-13/{key}-p", "2.1.295")["workspace"])
         workspaces.add(VAULT, "claude", str(root), r"\d{4}-\d{2}-\d{2}/[^/]+", "9.9.0", "re-checked")
         self.assertNotIn("warning", talk(self.sid + "-rechecked", f"2026-10-13/{key}-r", "9.9.9")["workspace"])

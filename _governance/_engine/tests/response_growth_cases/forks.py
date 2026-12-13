@@ -247,18 +247,18 @@ class ForkCases:
             with patch.object(rg.subprocess, 'run', side_effect=AssertionError('CLI asked')):
                 assert rg.probe(VAULT, env) == {'mode':'off','reason':rg.OFF}
                 start = hook.capture_block(VAULT, env, 'own', startup=True)
-                assert '대화 검토 꺼짐' in start and '검토 경고' not in start, start
+                assert 'conversation review off' in start and 'review warning' not in start, start
                 pending = conversation_capture.status(VAULT, 'codex','own')['pending_refs']
                 for n in range(1, 16):
                     text = hook.capture_block(VAULT, env, 'own') or ''
-                    assert '케이던스' not in text and '검토 경고' not in text, (n, text)
+                    assert 'review cadence' not in text and 'review warning' not in text, (n, text)
                     assert not rg.launch(VAULT, env, 'own')
                 state = conversation_capture.status(VAULT, 'codex','own')
                 assert state['pending_refs'] == pending and state['reviewed_rounds'] == 0, state
                 assert state['response_growth_route']['mode'] == 'off', state
                 assert rg.process_stop(VAULT, env)['state'] == 'disabled'
             item = doctor._fork(VAULT, adapters.get('codex'))
-            assert item['level'] == 'info' and '껐다' in item['detail'], item
+            assert item['level'] == 'info' and 'off' in item['detail'], item
             assert setup._fork(VAULT, [adapters.get('codex')], False)['entries']['codex'] == {'action':'keep','path':False}
             for bad in (True, 0, '', ' '):
                 rg.config_path(VAULT).write_text(json.dumps({'codex': bad}))
@@ -303,11 +303,11 @@ class ForkCases:
             with patch.object(rg.subprocess,'run',side_effect=inspect):
                 rg.probe(VAULT, env)
                 start = hook.capture_block(VAULT, env,'own',startup=True)
-                assert 'Git worktree' in start and '검토 경고' in start, start
+                assert 'Git worktree' in start and 'review warning' in start, start
                 pending = conversation_capture.status(VAULT, 'codex','own')['pending_refs']
                 for n in range(1,16):
                     text = hook.capture_block(VAULT, env,'own')
-                    assert ('[osk 케이던스' in text) == (n in {9,15}), (n,text)
+                    assert ('[osk review cadence' in text) == (n in {9,15}), (n,text)
                     assert not rg.launch(VAULT, env,'own')
                 state = conversation_capture.status(VAULT, 'codex','own')
                 assert state['pending_refs'] == pending and state['reviewed_rounds'] == 0
@@ -453,16 +453,16 @@ class ForkCases:
                     patch.object(rg.subprocess,'Popen',side_effect=AssertionError('unavailable fork launched')):
                 rg.probe(VAULT, env)
                 start = hook.capture_block(VAULT, env,'own',startup=True)
-                assert '검토 경고' in start and 'subscription login required' in start, start
+                assert 'review warning' in start and 'subscription login required' in start, start
                 rg.after_hook(VAULT, env)   # the hooks' worker captures (#192)
                 assert conversation_capture.status(VAULT, 'claude','own')['prompt_count'] == 0
                 original = conversation_capture.status(VAULT, 'claude','own')['pending_refs']
                 cue = 'cite_round(conversation="claude/own"'
                 for n in range(1,16):
                     text = hook.capture_block(VAULT, env,'own')
-                    assert ('[osk 케이던스' in text) == (n in {9,15}), (n,text)
+                    assert ('[osk review cadence' in text) == (n in {9,15}), (n,text)
                     if n in {9,15}:
-                        assert '검토 경고' in text and cue in text, text
+                        assert 'review warning' in text and cue in text, text
                     assert not rg.launch(VAULT, env,'own')
                 before = conversation_capture.status(VAULT, 'claude','own')
                 assert before['prompt_count'] == 15 and before['reviewed_rounds'] == 0, before
@@ -478,11 +478,11 @@ class ForkCases:
             with patch.object(worker_preflight,'preflight',side_effect=ValueError('login expired')):
                 rg.probe(VAULT, env)
                 text = hook.capture_block(VAULT, env,'own')
-                assert 'user 턴 17' in text and cue in text and '단독 턴' in text, text
+                assert 'user turn 17' in text and cue in text and 'separate turn' in text, text
                 assert conversation_capture.status(VAULT, 'claude','own')['reviewed_rounds'] == 0
             rg.config_path(VAULT).write_text('{broken')
             text = hook.capture_block(VAULT, env,'own',startup=True)
-            assert '검토 경고' in text and 'UserPromptSubmit' in text
+            assert 'review warning' in text and 'UserPromptSubmit' in text
             assert not rg.launch(VAULT, env,'own'), 'bad configuration prevented capture fallback'
         ''')
 
@@ -521,7 +521,7 @@ class ForkCases:
                 assert rg.route(VAULT, env)['changed'] is False, 'the reason must be stable between turns'
                 assert not rg.launch(VAULT, env, 'own'), 'a failing fork was launched again'
                 text = hook.capture_block(VAULT, env, 'own', startup=True)
-                assert '검토 경고' in text and 'did not finish' in text, text
+                assert 'review warning' in text and 'did not finish' in text, text
                 # A day after the last failure the fork is tried again; a finished review clears the run.
                 with patch.object(rg.time, 'time', return_value=rg.time.time() + rg.RETRY_AFTER + 1):
                     assert rg.route(VAULT, env)['mode'] == 'background'
@@ -569,11 +569,11 @@ class ForkCases:
                 assert 'failed' not in conversation_capture.status(VAULT, 'claude', 'own')['response_growth']
                 assert rg.route(VAULT, env)['mode'] == 'background'
                 # Nor does its conversation hear that a review waits (#228: org deferral alone made
-                # the hook say "백그라운드 검토 대기 — incomplete").
-                assert '검토 대기' not in hook.capture_block(VAULT, env, 'own', startup=True)
+                # the hook say "background review pending — incomplete").
+                assert 'review pending' not in hook.capture_block(VAULT, env, 'own', startup=True)
                 # A fork that left its own conversation's review unfinished still counts.
                 stop(5, run('pending'))
-                assert '백그라운드 검토 대기 — incomplete' in hook.capture_block(VAULT, env, 'own', startup=True)
+                assert 'background review pending — incomplete' in hook.capture_block(VAULT, env, 'own', startup=True)
                 stop(6, run('pending', returncode=1,
                             final_reviews={'state': 'not_applied', 'errors': ['worker did not exit successfully']}))
                 route = rg.route(VAULT, env)

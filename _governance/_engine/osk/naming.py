@@ -52,40 +52,39 @@ def title_errors(title: str) -> list[str]:
     파일은 `foo .md`가 된다."""
     t = title or ""
     if not t.strip():
-        return ["부적격 제목: 비어 있다"]
+        return ["Invalid title: empty"]
     errs = []
     if t != t.strip():
-        errs.append("제목 앞뒤에 공백을 둘 수 없다 — 그대로 파일명이 되는데 "
-                    "Windows는 후행 공백을 조용히 잘라낸다")
+        errs.append("Titles cannot start or end with whitespace — the title becomes the filename, and "
+                    "Windows silently trims trailing spaces")
     bad = sorted({c for c in t if c in _BAD_TITLE_CHARS})
     if bad:
         errs.append(
-            f"제목에 쓸 수 없는 문자: {' '.join(bad)} — 제목이 곧 파일명이라 "
-            f"Windows에서 만들 수 없고, 그 기기의 체크아웃 전체를 막는다 "
-            f"(`/`는 `·`로, `:`는 `_`로 바꿔 쓴다)")
+            f"Invalid characters in title: {' '.join(bad)} — titles are used directly as filenames, so "
+            "Windows cannot create this file and the entire checkout on that device will fail (use `·` for `/` "
+            "and `_` for `:`)")
     breaking = sorted({c for c in t if c in _LINK_BREAKING_CHARS})
     if breaking:
         errs.append(
-            f"제목에 쓸 수 없는 문자: {' '.join(breaking)} — 파일명으로는 되지만 "
-            f"본문 Link 파서가 `[[제목#헤딩]]`·`[[제목|별칭]]` 문법 때문에 여기서 "
-            f"대상명을 자른다. 이 제목으로 만든 노드는 아무도 링크로 가리킬 수 "
-            f"없다")
+            f"Invalid characters in title: {' '.join(breaking)} — these characters are valid in filenames, "
+            "but the body Link parser treats them as delimiters in `[[title#heading]]` and `[[title|alias]]`. "
+            "It stops reading the target name there, so no link can point to a node with this title")
     if any(ord(c) < 32 or c in "\x85\u2028\u2029" for c in t):
-        errs.append("제목에 제어문자·줄 구분 문자를 쓸 수 없다")
+        errs.append("Control characters and line separators are not allowed in titles")
     if t.startswith("."):
-        errs.append(f"제목은 `.`으로 시작할 수 없다: {title!r}")
+        errs.append(f"Titles cannot start with `.`: {title!r}")
     if t.endswith((".", " ")):
-        errs.append("제목은 `.`이나 공백으로 끝낼 수 없다 — Windows가 잘라낸다")
+        errs.append("Titles cannot end with `.` or a space — Windows trims trailing dots and spaces")
     # Windows의 DOS 장치명 판정은 장치명 뒤의 **공백을 무시**하고 그다음 `.`을 본다
     # — `COM1 .foo`도 장치명으로 해석된다(실측: 그 이름은 git add가 실패한다).
     if t.split(".", 1)[0].rstrip(" ").upper() in _WIN_RESERVED:
-        errs.append(f"Windows 예약 장치명은 파일명이 될 수 없다: {t}")
+        errs.append(f"Windows reserves this device name, so it cannot be used as a filename: {t}")
     n = len(f"{t}.md".encode("utf-8"))
     if n > MAX_FILENAME_BYTES:
         errs.append(
-            f"제목이 너무 길다 — `.md`를 포함한 UTF-8 파일명이 {n}바이트로 "
-            f"{MAX_FILENAME_BYTES}바이트를 넘는다. ext4는 파일명을 **바이트**로 "
-            f"제한하므로 Linux 기기에서 만들 수 없다(한글은 글자당 3바이트다)")
+            f"Title too long — the UTF-8 filename, including `.md`, is {n} bytes long (limit: "
+            f"{MAX_FILENAME_BYTES} bytes). ext4 measures filename length in **bytes**, so Linux devices "
+            "cannot create this file (each Hangul character takes 3 bytes)")
     return errs
 
 
@@ -140,7 +139,8 @@ class Listing:
                     keys.setdefault(portable_name_key(PurePath(name).stem), []).append(name)
         hits = keys.get(portable_name_key(stem), [])
         if unique and len(hits) > 1:
-            raise WriteError(f"이식성 이름 충돌 — 정본을 고를 수 없다: {self.dest_dir / stem}")
+            raise WriteError("Names collide across filesystems — cannot determine which entry is canonical: "
+                             f"{self.dest_dir / stem}")
         return hits[0] if hits else None
 
 

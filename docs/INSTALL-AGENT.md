@@ -230,7 +230,7 @@ Before switching sessions, give the user these two steps and the vault
 path. Installation is complete for HOST only after the check succeeds.
 
 1. Open a **new** conversation in the chosen project. Send
-   **osk 활성화 확인** as the first message. The agent should call the
+   **Verify OSK activation** as the first message. The agent should call the
    verification form of `overview` exactly as the start hook shows it and
    give a one-line answer. The one-time value is only for this call. If
    missing, check the three hook registrations and host trust.
@@ -286,8 +286,8 @@ Ask what the user will use osk for first.
 
 Then ask the user to open a new session of the host inside that folder and to
 tell the agent there what the topic is. That agent creates the scope by writing
-its hub node; the first write is refused once (`아직 없는 군집이라 … 새 군집을
-만든다`) and succeeds when the same request is sent again within an hour.
+its hub node; the first write is refused once (`does not exist yet. … will create
+a new cluster`) and succeeds when the same request is sent again within an hour.
 [Getting started, step 5](GETTING-STARTED.md#step-5-your-first-session) walks
 through it.
 

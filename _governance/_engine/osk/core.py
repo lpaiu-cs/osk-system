@@ -135,25 +135,22 @@ def _fence() -> None:
         loaded = epoch.loaded()
         if loaded == epoch.UNKNOWN:
             raise epoch.EpochError(
-                "이 프로세스는 시작할 때 자기 판을 잡지 못했다 — 낡았는지 "
-                "판정할 수 없다")
+                "This process could not record its version at startup, so it cannot tell whether it is stale")
         disk = epoch.on_disk()
     except epoch.EpochError as e:
         raise StaleEngineError(
-            "엔진 판을 확인하지 못했다 — 쓰지 않았다",
+            "Could not verify the engine version — nothing was written",
             [str(e),
-             "엔진 파일을 읽을 수 있는지 확인한 뒤 이 서버를 재기동하고 같은 "
-             "요청을 그대로 다시 보내라. 판을 모르는 채로 쓰는 것이 이 관문이 "
-             "막으려는 일이므로, 모름은 통과가 아니라 거부다."]) from e
+             "Make sure the engine files are readable, restart this server, and resend the request "
+             "unchanged. This check blocks writes whenever the engine version is unknown."]) from e
     if loaded == disk:
         return
     raise StaleEngineError(
-        "이 프로세스는 낡은 엔진으로 돌고 있다 — 쓰지 않았다",
-        [f"적재판 {loaded} ≠ 디스크판 {disk}. 이 프로세스가 뜬 뒤 엔진이 "
-         f"교체됐다(갱신 또는 다른 기기의 변경을 받은 pull). 이 서버를 "
-         f"재기동한 뒤 같은 요청을 그대로 다시 보내라 — 낡은 코드가 쓰면 "
-         f"폐지된 규칙을 단 노드가 조용히 태어나고, 어느 프로세스가 그랬는지 "
-         f"소급 확인이 불가능하다."])
+        "This process is running a stale engine — nothing was written",
+        [f"Loaded version {loaded} ≠ version on disk {disk}. The engine was replaced after this process "
+         "started, either by an update or by a pull that brought in changes from another device. Restart "
+         "this server, then resend the request unchanged. Stale code can silently create nodes under "
+         "retired rules, leaving no way to identify which process created them."])
 
 
 class mutation_lock:
@@ -589,16 +586,17 @@ def _parse_lines(text: str, path: Path) -> list[dict]:
         # `ValueError`이고, 깊이 겹친 행은 `RecursionError`다.
         except (ValueError, RecursionError) as e:
             raise LedgerDamage(
-                f"대장 손상(부분 행) {path}:{i+1} — 수동 복구 절차 필요") from e
+                f"Corrupt ledger at {path}:{i+1} (incomplete or unparseable line) — manual recovery required") from e
         if not isinstance(rec, dict):
             raise LedgerDamage(
-                f"대장 손상(기록이 아닌 행) {path}:{i+1} — 수동 복구 절차 필요")
+                f"Corrupt ledger at {path}:{i+1} (line is not a record) — manual recovery required")
         out.append(rec)
     return out
 
 
 def _not_utf8(path: Path, e: UnicodeDecodeError) -> LedgerDamage:
-    return LedgerDamage(f"대장 손상(UTF-8이 아닌 바이트 {e.start}) {path} — 수동 복구 절차 필요")
+    return LedgerDamage(f"Corrupt ledger (invalid UTF-8 at byte offset {e.start}) in {path} — manual "
+                        "recovery required")
 
 
 def ledger_read(path: Path) -> list[dict]:
@@ -629,17 +627,17 @@ def ledger_damage(records: list[dict], path: Path | str = "") -> list[str]:
     정규화로 흡수하면 안 되는(해소를 새 기록에 맡길 수 없는) 이상이며,
     Mechanism §3 8항의 수동 복구 대상이다. 빈 목록이면 건전."""
     out, seen = [], {}
-    where = f"{path}:" if path else "행"
+    where = f"{path}:" if path else "line "
     for i, r in enumerate(records):
         rid = r.get("rid")
         if rid is None:
-            out.append(f"{where}{i+1} rid 부재 (node={r.get('node')})")
+            out.append(f"{where}{i+1}: missing rid (node={r.get('node')})")
             continue
         if not re.match(RID_RE, str(rid)):
-            out.append(f"{where}{i+1} rid 형식 위반: {rid}")
+            out.append(f"{where}{i+1}: invalid rid format: {rid}")
             continue
         if rid in seen:
-            out.append(f"{where}{i+1} rid 중복: {rid} (앞선 행 {seen[rid]+1})")
+            out.append(f"{where}{i+1}: duplicate rid: {rid} (previously seen on line {seen[rid]+1})")
         seen[rid] = i
     return out
 
@@ -805,7 +803,7 @@ def ledger_extend(path: Path, new: list[dict], expect=None) -> list[dict]:
             dmg = ledger_damage(records, path)
             if dmg:
                 raise LedgerDamage(
-                    f"대장 손상 — 수동 복구 절차 필요 (Mechanism §3 8항): "
+                    "Corrupt ledger — manual recovery required (Mechanism §3(8)): "
                     + "; ".join(dmg[:5]))
             if expect is not None:
                 why = expect(records)

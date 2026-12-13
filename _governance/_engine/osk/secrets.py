@@ -134,18 +134,18 @@ def self_test() -> list[str]:
     # 없어서 `\b`의 미탐이 오래 살아남았다).
     for name, pat in PATTERNS.items():
         if name not in POSITIVE:
-            errs.append(f"양성 fixture 미등재: {name} (§9 2항)")
+            errs.append(f"Missing positive test fixture: {name} (§9(2))")
         if "(?![A-Za-z0-9_" in pat and name not in POSITIVE_ATTACHED:
-            errs.append(f"직결 양성 fixture 미등재: {name} (§9 2항)")
-    for label, table in (("양성", POSITIVE), ("직결 양성", POSITIVE_ATTACHED)):
+            errs.append(f"Missing positive test fixture with adjacent non-ASCII text: {name} (§9(2))")
+    for label, table in (("Positive sample", POSITIVE), ("Positive sample with adjacent non-ASCII text", POSITIVE_ATTACHED)):
         for name, sample in table.items():
             out, hits = filter_text(sample)
             if name not in hits:
-                errs.append(f"{label} 미탐: {name}")
+                errs.append(f"{label} not detected: {name}")
             if sample == out:
-                errs.append(f"{label} 무치환: {name}")
+                errs.append(f"{label} not redacted: {name}")
     for sample in NEGATIVE:
         out, hits = filter_text(sample)
         if hits:
-            errs.append(f"음성 오탐: {sample!r} → {hits}")
+            errs.append(f"False positive on negative sample: {sample!r} → {hits}")
     return errs

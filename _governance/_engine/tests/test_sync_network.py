@@ -148,7 +148,7 @@ def run():
             return result
 
         with patch.object(vs, 'run_git', switch):
-            assert '브랜치 고정 실패' in sync.once(root)
+            assert 'Could not ensure the required branch was checked out' in sync.once(root)
         assert git('branch', '--show-current') == 'side'
         assert (root / 'note.txt').read_text() == 'user work'
         git('checkout', '--', 'note.txt')
@@ -188,7 +188,7 @@ def run():
             return original(at, args, timeout, **kwargs)
 
         with patch.object(vs, 'run_git', offline):
-            assert 'pull 실패' in sync.once(root)
+            assert 'Pull failed' in sync.once(root)
         assert git('show', 'HEAD:offline.txt') == 'saved locally'
         assert git('rev-parse', 'main', at=bare) == remote_head
         assert not git('for-each-ref', 'refs/osk-sync/')
@@ -234,12 +234,12 @@ def run():
 
             if case == 'local-moved':
                 with patch.object(vs, 'run_git', move_local):
-                    assert 'pull 실패' in sync.once(root)
+                    assert 'Pull failed' in sync.once(root)
                 assert git('rev-parse', 'main', at=bare) == new
                 assert (root / 'other.txt').read_text() == 'independent local history'
             elif case in ('expired-reflog', 'first-contact'):
                 for _ in range(2):
-                    assert '분기점' in sync.once(root), case
+                    assert 'fork point' in sync.once(root), case
                     assert git('rev-parse', 'HEAD') == local
                     assert git('rev-parse', 'main', at=bare) == new
             else:
@@ -282,7 +282,7 @@ def run():
             expected = destination.read_bytes()
             if offline_first:
                 with patch.object(vs, 'run_git', offline):
-                    assert 'pull 실패' in sync.once(root)
+                    assert 'Pull failed' in sync.once(root)
             else:
                 git('add', '-A')
                 git('commit', '-qm', 'migrate local raw')
@@ -532,7 +532,7 @@ def untrack_ahead_remote():
                     "setup's write during the rebase was undone"
             else:
                 status = sync.once(root)
-            assert status.startswith('pull 충돌') if case == 'conflict' else status == 'ok', (case, status)
+            assert status.startswith('Pull conflict') if case == 'conflict' else status == 'ok', (case, status)
             assert config.is_file() and not config.is_symlink() and config.read_text() == mine, \
                 (case, config.is_file() and config.read_text())
             assert outside.read_text() == 'outside the vault', 'a link from the remote was followed out of the vault'
@@ -572,12 +572,12 @@ def local_only():
         git('add', '-A')
         git('commit', '-qm', 'base')
         (root / 'note.txt').write_text('edited')
-        assert sync.once(root) == 'ok (로컬 커밋만 — 원격 없음)'
+        assert sync.once(root) == 'ok (local commits only — no remote)'
         assert sync.last(root)['status'].startswith('ok') and sync.trouble(root) is None
         assert git('status', '--porcelain') == '' and git('rev-list', '--count', 'HEAD') == '2'
         git('remote', 'add', 'upstream', 'https://example.invalid/not-origin.git')
         (root / 'note.txt').write_text('again')
-        assert sync.once(root) == 'ok (로컬 커밋만 — 원격 없음)', 'a remote that is not origin counted as one'
+        assert sync.once(root) == 'ok (local commits only — no remote)', 'a remote that is not origin counted as one'
         touched = []
 
         def instrument(at, args, timeout, **kwargs):
@@ -595,7 +595,7 @@ def local_only():
         git('remote', 'add', 'origin', 'git@github.com:LPAIU-CS/osk-system.git')   # the public canonical
         (root / 'note.txt').write_text('never sent')
         status = tick(4)
-        assert '공개 정본' in status and touched == [], (status, touched)
+        assert 'public upstream repository' in status and touched == [], (status, touched)
         # setup recorded "no transfer" on this device: a remote added afterwards is not used until
         # setup has checked it, however private it looks.
         bare = Path(td) / 'private.git'
@@ -606,11 +606,11 @@ def local_only():
         targets.write_text(json.dumps({'origin': None, 'push': []}), encoding='utf-8')
         (root / 'note.txt').write_text('still local')
         status = tick(5)
-        assert '전송 보류' in status and 'setup' in status and touched == [], (status, touched)
+        assert 'Remote sync paused' in status and 'setup' in status and touched == [], (status, touched)
         # A hold is told at once: it lasts until someone runs setup, and the daemon only logs it.
         assert sync.trouble(root) == status, sync.last(root)
         rec = sync.last(root)
-        assert sync.trouble(root, now=rec['at'] + sync.STALE + 1).startswith('데몬이'), 'a daemon that stopped is told'
+        assert sync.trouble(root, now=rec['at'] + sync.STALE + 1).startswith('The daemon has not run since'), 'a daemon that stopped is told'
         # A live daemon rewrites its record every round, so a long failure shows as an old `since` with a
         # fresh `at`. Move `since` back instead of jumping the clock, which would read as a stopped daemon.
         def backdate(seconds):
@@ -625,7 +625,7 @@ def local_only():
         sync._record(root, 'locked')
         assert sync.last(root)['since'] == first and sync.trouble(root) is None
         backdate(sync.STALE + 1)
-        assert '동기화하지 못했다' in sync.trouble(root)
+        assert 'Sync has been failing since' in sync.trouble(root)
         # A lock or an unfinished update that never clears is a stop too (#266 review): it starts the
         # count right after a good round, and a good round clears it.
         for held in ('locked', 'pending-txn'):
@@ -645,17 +645,17 @@ def local_only():
         targets.unlink()
         (root / 'note.txt').write_text('no record')
         status = tick(7)
-        assert '전송 보류' in status and touched == [], (status, touched)
+        assert 'Remote sync paused' in status and touched == [], (status, touched)
         targets.write_text(json.dumps({'origin': str(bare), 'push': [str(bare)]}), encoding='utf-8')
         # A push URL that differs from the recorded one is not used either, and the public canonical never.
         git('config', 'remote.origin.pushurl', 'https://github.com/lpaiu-cs/osk-system.git')
         (root / 'note.txt').write_text('never')
         status = tick(8)
-        assert '공개 정본' in status and touched == [], (status, touched)
+        assert 'public upstream repository' in status and touched == [], (status, touched)
         git('config', 'remote.origin.pushurl', str(Path(td) / 'elsewhere.git'))
         (root / 'note.txt').write_text('nor this')
         status = tick(9)
-        assert '전송 보류' in status and touched == [], (status, touched)
+        assert 'Remote sync paused' in status and touched == [], (status, touched)
     print('local-only vault: PASS (no origin, non-origin remote, public canonical, unconfirmed and changed targets)')
 
 
@@ -685,13 +685,13 @@ def daemon_skip_ci_boundary():
 
         # 1) Clean vault and custom-workflow-only vault never get [skip ci].
         (root / 'note.txt').write_text('no-workflows')
-        assert sync.once(root) == 'ok (로컬 커밋만 — 원격 없음)'
+        assert sync.once(root) == 'ok (local commits only — no remote)'
         assert '[skip ci]' not in git('log', '-1', '--pretty=%s')
 
         wf_dir = root / '.github' / 'workflows'
         wf_dir.mkdir(parents=True)
         (wf_dir / 'backup.yml').write_text('name: my-backup\nrun: echo ok\n', encoding='utf-8')
-        assert sync.once(root) == 'ok (로컬 커밋만 — 원격 없음)'
+        assert sync.once(root) == 'ok (local commits only — no remote)'
         assert '[skip ci]' not in git('log', '-1', '--pretty=%s')
 
         # 2) Already-guarded canonical ci.yml does not need [skip ci].
@@ -701,17 +701,17 @@ def daemon_skip_ci_boundary():
             "run: python _governance/_engine/tests/test_regression.py\n",
             encoding='utf-8',
         )
-        assert sync.once(root) == 'ok (로컬 커밋만 — 원격 없음)'
+        assert sync.once(root) == 'ok (local commits only — no remote)'
         assert '[skip ci]' not in git('log', '-1', '--pretty=%s')
 
         # 3) Unguarded legacy canonical ci.yml triggers [skip ci] immediately to block charges.
         ci_yml.write_text('name: ci\nrun: python _governance/_engine/tests/test_regression.py\n', encoding='utf-8')
-        assert sync.once(root) == 'ok (로컬 커밋만 — 원격 없음)'
+        assert sync.once(root) == 'ok (local commits only — no remote)'
         assert '[skip ci]' in git('log', '-1', '--pretty=%s')
 
         # 4) Removing legacy canonical ci.yml restores normal CI triggering for custom workflows.
         ci_yml.unlink()
-        assert sync.once(root) == 'ok (로컬 커밋만 — 원격 없음)'
+        assert sync.once(root) == 'ok (local commits only — no remote)'
         assert '[skip ci]' not in git('log', '-1', '--pretty=%s')
     print('daemon [skip ci] boundary: PASS (clean, custom-only, guarded ci, legacy ci, after removal)')
 

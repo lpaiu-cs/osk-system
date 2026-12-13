@@ -78,7 +78,7 @@ class CopyCases:
         self.assertEqual(old["status"], "complete")
         prompt = it.prompt(VAULT, "claude", self.sid, include_organization=False)
         self.assertEqual(prompt["rewind_context"]["prior_evidence"], [{"node": node["id"], "citation": cite}])
-        self.assertIn("2번째 턴", prompt["range"])
+        self.assertIn("1 turn at position 2", prompt["range"])
         with self.assertRaisesRegex(ValueError, "cites no turn"):
             conversation_review.acknowledge(VAULT, "claude", self.sid, prompt["through"],
                                              "preserved", "old proof", [{"key": self.sid}])
@@ -656,7 +656,7 @@ class CopyCases:
             self.assertEqual((captured["captured_rounds"], captured["inherited_rounds"]), (1, 1))
             self.assertEqual(captured["reviewed_rounds"], 0)
             self.assertNotIn(original["pending_refs"][0], captured["pending_refs"])
-            self.assertIn("과거 1라운드", it.prompt(VAULT, "claude", child)["text"])
+            self.assertIn("earlier rounds already tracked by the parent conversation in the same scope (1 in total)", it.prompt(VAULT, "claude", child)["text"])
             self.assertEqual(conversation_capture.capture(VAULT, "claude", child, str(self.path), "capture-tests")["appended"], 0)
             conversation_state.state_path(VAULT, "claude", child).unlink()
             rebuilt = conversation_capture.capture(VAULT, "claude", child, str(self.path), "capture-tests")

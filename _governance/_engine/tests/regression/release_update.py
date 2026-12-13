@@ -31,7 +31,7 @@ def test_release_and_update():
             # 증빙 해시는 git object에서 뜨고(`release.tree_hashes`) 갱신의 대조는
             # 작업 트리 바이트로 한다. 전역·시스템 `core.autocrlf`가 켜진
             # 기기(Git for Windows 설치 기본값이 `true`다)에서는 그 둘이 갈려
-            # **전 텍스트 파일이 "해시 불일치"**가 되고, 이 시나리오는 첫 단계에서
+            # **전 텍스트 파일이 "Hash mismatch"**가 되고, 이 시나리오는 첫 단계에서
             # 예외로 죽는다. 러너는 예외를 FAIL 한 줄로 접으므로 그 뒤의 검사
             # 101개가 **한 번도 실행되지 않았다** — 트랜잭션·롤백·복구·사이드카·
             # 드리프트·바닥 불변·데몬 tick 거부 전부가 그 안에 있다.
@@ -96,7 +96,7 @@ def test_release_and_update():
                 except (release.ReleaseError, update_state.UpdateError) as e:
                     return str(e)
             check("중복 버전은 선언 전에 거부(버전 불변)",
-                  "이미 선언된 버전" in (uerr(lambda: release.run(VAULT,
+                  "Version already declared" in (uerr(lambda: release.run(VAULT,
                       "v9.0.0", apply=True, root=can)) or ""))
 
             # 보고 모드 — 아무것도 쓰지 않는다. KEEP은 정본 저장소 전용.
@@ -238,11 +238,11 @@ def test_release_and_update():
                                                                  encoding="utf-8")
             e = uerr(lambda: confirmed_update(source="bundle", bundle=str(can),
                                         apply=True))
-            check("엔진 로컬 수정은 갱신 전체 중단", e is not None and "엔진" in e, e)
+            check("엔진 로컬 수정은 갱신 전체 중단", e is not None and "Engine" in e, e)
             e2 = uerr(lambda: confirmed_update(source="bundle", bundle=str(can),
                                          apply=True, adopt=True))
             check("관리 중 인스턴스에서 adopt는 거부(최초 편입 전용)",
-                  e2 is not None and "최초 편입" in e2, e2)
+                  e2 is not None and "initial enrollment" in e2, e2)
             # 사용자가 로컬 수정을 정리(정본 내용으로 복원) → 이후 갱신 정상
             (ROOT / "_governance/_engine/eng_upd.py").write_text("X = 1\n",
                                                                  encoding="utf-8")
@@ -272,7 +272,7 @@ def test_release_and_update():
             # 비준증빙 위반 — 변조·부재는 중단. 증빙 밖 미추적 파일은 허용.
             (can / "docs/UPD-SETUP.md").write_text("# 변조\n", encoding="utf-8")
             e = uerr(lambda: confirmed_update(source="bundle", bundle=str(can)))
-            check("해시 불일치는 중단", e is not None and "해시 불일치" in e, e)
+            check("해시 불일치는 중단", e is not None and "Hash mismatch" in e, e)
             (can / "docs/UPD-SETUP.md").write_text("# 설치\n", encoding="utf-8")
             # 증빙 밖(미추적) 파일은 적용되지 않으므로 갱신을 막지 않는다 —
             # 적용은 오직 증빙이 모는 파일만 하고 그 하나하나가 해시 검증된다
@@ -426,7 +426,7 @@ def test_release_and_update():
             _rel("v9.1.0")
             (can / "release.json.bak").write_text("변조\n", encoding="utf-8")
             check("release.json.bak 수정은 clean-tree에서 면제되지 않는다",
-                  "깨끗하지 않다" in (uerr(lambda: release.run(VAULT,
+                  "Working tree is not clean" in (uerr(lambda: release.run(VAULT,
                       "v9.1.1", apply=True, root=can)) or ""))
             git(can, "checkout", "-q", "--", "release.json.bak")
 
@@ -469,7 +469,7 @@ def test_release_and_update():
                   "_governance/x/_ledger/x.jsonl" not in ev_dests, ev_dests)
             check("SKEL의 바닥 파고들기·루트 탈출은 허용 밖",
                   ev_skel == []
-                  and sum("SKEL 허용 밖" in s for s in ev_skipped) == 2,
+                  and sum("path not allowed" in s for s in ev_skipped) == 2,
                   (ev_skel, ev_skipped))
             check("_allowed_skel: 빈 Space 루트만 허용",
                   update_plan._allowed_skel(VAULT, "00_Scope") is not None
@@ -487,7 +487,7 @@ def test_release_and_update():
             esc = {"version": "v1.0.0",
                    "files": {"_governance/../../payload": "sha256:00"}}
             check("증빙 경로 탈출은 대조 단계에서 중단",
-                  any("트리 밖" in e for e in update_source.verify_attestation(can, esc)),
+                  any("outside the" in e for e in update_source.verify_attestation(can, esc)),
                   update_source.verify_attestation(can, esc))
 
             # ROOT 내부 symlink alias는 경로 정체성 훼손으로 거부 — 다른 파일로
@@ -540,7 +540,7 @@ def test_release_and_update():
                 update_txn.write_atomic = real_wa
             j_after = uj0.read_text(encoding="utf-8") if uj0.exists() else ""
             check("적용 중 실패는 UpdateError로 중단",
-                  et is not None and "원상복구" in et, et)
+                  et is not None and "rolled back" in et, et)
             check("실패한 트랜잭션은 파일을 남기지 않는다(A·B 부재)",
                   not (ROOT / "_governance/A.md").exists()
                   and not (ROOT / "_governance/B.md").exists())
@@ -580,7 +580,7 @@ def test_release_and_update():
             ec = uerr(lambda: update_txn.txn_recover(VAULT, [{"kind": "begin",
                                                     "txn": "txnCCC"}]))
             check("백업 손상은 fail-closed로 중단하고 txn 영역을 보존",
-                  ec is not None and "손상" in ec and update_txn.txn_manifest(VAULT).is_file(),
+                  ec is not None and "corrupted" in ec and update_txn.txn_manifest(VAULT).is_file(),
                   ec)
             update_txn.txn_clear(VAULT)
             victim.write_bytes(orig_v)
@@ -666,7 +666,7 @@ def test_release_and_update():
             tags_r = subprocess.run(["git", "-C", str(can), "tag", "-l", "v9.5.0"],
                                     capture_output=True, text=True).stdout.strip()
             check("증빙≠커밋 트리면 태그 전에 중단한다",
-                  ebad is not None and "커밋 트리가 증빙과 다르다" in ebad, ebad)
+                  ebad is not None and "commit tree differs from the attestation" in ebad, ebad)
             check("중단 시 커밋·태그가 남지 않는다",
                   post_head_r == pre_head_r and not tags_r,
                   (post_head_r == pre_head_r, tags_r))
@@ -714,7 +714,7 @@ def test_release_and_update():
             enm = uerr(lambda: update_plan.apply_set(VAULT, _noman,
                                                 update_source.load_release(_noman)))
             check("증빙에 없는 매니페스트는 적용 범위로 쓰지 않는다",
-                  enm is not None and "비준증빙에 없다" in enm, enm)
+                  enm is not None and "missing from the ratification attestation" in enm, enm)
 
             # 실행 비트가 붙은 파일은 릴리스에서 거부 — 증빙이 mode를 안 싣는다 (P2)
             _exe = can / "runme.sh"
@@ -731,7 +731,7 @@ def test_release_and_update():
                            capture_output=True)
             eexe = uerr(lambda: release.tree_hashes(can))
             check("100755(실행 비트)도 릴리스에서 거부",
-                  eexe is not None and "지원하지 않는" in eexe, eexe)
+                  eexe is not None and "Unsupported" in eexe, eexe)
             subprocess.run(["git", "-C", str(can), "rm", "-q", "-f", "runme.sh"],
                            capture_output=True)
             subprocess.run(["git", "-C", str(can), "commit", "-qm", "drop exe"],
@@ -745,7 +745,7 @@ def test_release_and_update():
                            capture_output=True)
             esym = uerr(lambda: release.tree_hashes(can))
             check("symlink 등 비정규 mode는 릴리스에서 거부",
-                  esym is not None and "지원하지 않는" in esym, esym)
+                  esym is not None and "Unsupported" in esym, esym)
             subprocess.run(["git", "-C", str(can), "rm", "-q", "--cached",
                             "linky"], capture_output=True)
             (can / "linky").unlink()
@@ -772,7 +772,7 @@ def test_release_and_update():
                 edf = uerr(lambda: update_txn.txn_recover(VAULT,
                     [{"kind": "begin", "txn": "txnDF"}]))
                 check("디렉터리 복구의 권한 오류는 fail-closed",
-                      edf is not None and "디렉터리 복구 실패" in edf, edf)
+                      edf is not None and "Directory recovery failed" in edf, edf)
             finally:
                 Path.rmdir = _saved_rmdir
                 update_txn.txn_clear(VAULT)
@@ -1040,7 +1040,7 @@ def test_release_and_update():
                 shutil.rmtree = lambda *a, **k: None   # 정리가 안 되는 상황
                 ecl = uerr(lambda: update_txn.txn_clear(VAULT))
                 check("트랜잭션 정리 실패는 fail-closed",
-                      ecl is not None and "정리 실패" in ecl, ecl)
+                      ecl is not None and "Could not clean up the transaction directory" in ecl, ecl)
             finally:
                 shutil.rmtree = _saved
                 update_txn.txn_clear(VAULT)
@@ -1090,7 +1090,7 @@ def test_release_and_update():
                 eds = uerr(lambda: confirmed_update(source="bundle", bundle=str(can),
                                               apply=True))
                 check("데몬 실행 중 갱신은 거부",
-                      eds is not None and "데몬" in eds, eds)
+                      eds is not None and "daemon" in eds, eds)
             finally:
                 _portalock.unlock(_sing); _sing.close()
 
@@ -1119,7 +1119,7 @@ def test_release_and_update():
             (badrel / "release.json").write_text(
                 json.dumps({"version": "v2.2", "files": {}}), encoding="utf-8")
             check("load_release: 느슨한 version은 증빙 판독에서 거부",
-                  "version 형식" in (uerr(
+                  "Invalid ratification attestation version" in (uerr(
                       lambda: update_source.load_release(badrel)) or ""))
 
             # ROOT 내부 `..` 재진입도 거부 — floor 판정 우회 차단 (P1)

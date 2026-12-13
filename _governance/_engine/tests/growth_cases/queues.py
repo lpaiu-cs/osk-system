@@ -508,15 +508,15 @@ class QueueCases:
             assert conversation_capture.capture(VAULT, 'claude','tree',str(path),'tree-project',space='00_Scope/W1')['ok']
             job = integration.prompt(VAULT, 'claude','tree')
             tree = organization.hub_tree(VAULT, organization.scope_path(VAULT, 'W1'))
-            assert job['hub_tree'] == tree and tree.startswith('- 00_Scope/W1 · 직속 노드 '), job['hub_tree']
-            assert '이 scope의 허브 트리:' in job['text'] and tree in job['text']
-            assert '하위 군집을 열지 않는다' in job['text']
+            assert job['hub_tree'] == tree and tree.startswith('- 00_Scope/W1 · direct node count: '), job['hub_tree']
+            assert 'Hub tree for this scope:' in job['text'] and tree in job['text']
+            assert 'Do not create subclusters here' in job['text']
             # Bylaws §3 8 (#273 question 3): other scopes' and Domain claims reach the review only by search.
-            assert '노드를 새로 쓰기 전에 반드시 그 주제로 search' in job['text']
+            assert 'Before creating a node, always call search on the topic' in job['text']
             reading = growth._reading_plan({'scope_jobs': [job], 'organization_jobs': []})
             assert reading['scope_jobs'][0]['hub_tree'] == tree
             # The packet drops the hook text, so the range reaches a Stop fork as a field (#226).
-            assert job['range'] == '1번째 턴 1개(`u1`, 전체 1턴)', job.get('range')
+            assert job['range'] == '1 turn at position 1 (`u1`, total turns: 1)', job.get('range')
             assert reading['scope_jobs'][0]['range'] == job['range']
             assert 'hub_tree' in growth.prompt(VAULT)
         """)

@@ -250,14 +250,14 @@ class OrganizationTests(unittest.TestCase):
             prior = short['previous_deferral']
             assert prior['snapshot_changed'] and prior['reason'].endswith('section Limits.'), prior
             text = organization.hook_prompt(VAULT, [job])
-            assert text.startswith('[osk 참조·조직 검토 — scope W1') and organization.HOOK_GUIDANCE in text
+            assert text.startswith('[osk reference and organization review — scope W1') and organization.HOOK_GUIDANCE in text
             assert json.loads(text.rsplit(chr(10), 1)[1]) == [short]
-            assert 'references·issues' not in text
+            assert 'references or issues' not in text
             # Filled lists stay, bounded; the whole rule text is where the work begins.
             job['references'] = [{'ref': str(i)} for i in range(12)]
             short = organization.hook_readout(job)
             assert len(short['references']) == 10 and short['references_total'] == 12, short
-            assert 'references·issues' in organization.hook_prompt(VAULT, [job])
+            assert 'references or issues' in organization.hook_prompt(VAULT, [job])
             got = {}
             cli._emit = got.update
             cli.main(['organization', 'plan', '--scope', 'W1', '--preview'])
@@ -302,7 +302,7 @@ class OrganizationTests(unittest.TestCase):
             # 긴 노드를 고칠 때마다 붙는 안내다 — 짧게 두고 자세한 기준은 검토 지시문이 싣는다.
             # 길이가 삭제의 근거가 아니라는 말은 남는다
             assert len(a['organization_advice']['instruction']) <= 100, a
-            assert '삭제의 근거가 아니다' in a['organization_advice']['instruction'], a
+            assert 'no reason to delete content' in a['organization_advice']['instruction'], a
             p = VAULT.root / a['path']
             assert contract.parse(p).body.strip() == text.strip()
             current = organization.snapshot(VAULT, 'W1')
@@ -312,7 +312,7 @@ class OrganizationTests(unittest.TestCase):
             changed = write.update_node(VAULT, 'Large', body='Qualified conclusion with its evidence retained.',
                                         expect_hash=core.sha256_file(p))
             assert 'organization_advice' not in changed
-            assert '최대 3개' in organization.prompt(VAULT, [current])
+            assert 'up to 3' in organization.prompt(VAULT, [current])
         """)
 
     def test_long_paragraph_is_cut_at_a_sentence_end(self):
@@ -425,18 +425,18 @@ class OrganizationTests(unittest.TestCase):
             assert review["validation"] == {"rule": "evidence-section", "active": True,
                                              "new": 5, "existing": 0, "fail_count": 5}, review
             assert {r["ref"] for r in review["items"]} == set(refs), review
-            assert "전체 검증" in review["instruction"] and "FAIL" in review["instruction"]
+            assert "Full validation" in review["instruction"] and "FAIL" in review["instruction"]
             assert all(r["problem"] and "hint" not in r for r in review["items"])
-            assert all(s in review["instruction"] for s in ("별칭", "URL", "owner/repo@sha:path", "cite_round"))
+            assert all(s in review["instruction"] for s in ("alias:relative/path", "URL", "owner/repo@sha:path", "cite_round"))
             report = validate.run(VAULT, [])
-            assert report["verdict"] == "FAIL" and report["fail_counts"] == {"근거 절": 5}
+            assert report["verdict"] == "FAIL" and report["fail_counts"] == {"Evidence section": 5}
             assert doctor._repair_counts(VAULT) == {"mechanical": 0, "unsourced": 5}
             assert doctor.vault(VAULT, [])[1] == 1
             agent, user, _ = health_check.session_notice(VAULT)
             screen = harness.get("codex").hook_output("start", agent, user)["systemMessage"]
-            assert "지난 저장소 점검" in screen and health_check.surface(VAULT)["measured"] in screen
-            assert "근거 절 5건" in screen and "KST" in screen, screen
-            assert "계속" in screen and "doctor --vault" in screen
+            assert "last vault check" in screen and health_check.surface(VAULT)["measured"] in screen
+            assert "Evidence section: 5" in screen and "KST" in screen, screen
+            assert "continue your work" in screen and "doctor --vault" in screen
             assert not any(x in screen for x in ["Example", "example.csv", "deadbeef", "demo.txt", "sample"])
 
             # Reusing a coordinate in a different observation adds a failure even though the path is old.
@@ -450,7 +450,7 @@ class OrganizationTests(unittest.TestCase):
             impact = more["reference_review"]["validation"]
             assert impact == dict(existing, new=1, fail_count=6), impact
             assert sum(r["new"] for r in more["reference_review"]["items"]) == 1
-            assert validate.run(VAULT, [])["fail_counts"] == {"근거 절": 6}
+            assert validate.run(VAULT, [])["fail_counts"] == {"Evidence section": 6}
             record = raw.append_rounds(VAULT, "repo/example", "claude-example" + "5" * 24, [("q", "a")])
             coord = raw.coordinate(VAULT, record["path"], 1)
             with tempfile.TemporaryDirectory(dir=VAULT.root.parent) as project:
@@ -478,7 +478,7 @@ class OrganizationTests(unittest.TestCase):
             review = node("Inactive", body)["reference_review"]
             assert review["validation"] == {"rule": "evidence-section", "active": False,
                                              "new": 1, "existing": 0, "fail_count": 0}, review
-            assert "보고만" in review["instruction"] and "FAIL" not in review["instruction"]
+            assert "only reports" in review["instruction"] and "FAIL" not in review["instruction"]
             report = validate.run(VAULT, [])
             assert report["verdict"] == "PASS", report
             assert "validation" not in node("LinkOnly", "Claim [[missing link]]")["reference_review"]
@@ -500,7 +500,7 @@ class OrganizationTests(unittest.TestCase):
                 assert result["ok"] and contract.parse(VAULT.root / result["path"]).meta["summary"] == summary, result
                 review = result["reference_review"]
                 assert review["validation"]["active"] is None and review["validation"]["fail_count"] is None
-                assert "확인할 수 없다" in review["instruction"], review
+                assert "effect on full validation is unknown" in review["instruction"], review
         """)
 
     def test_reference_roles_survive_restart_and_only_individual_links_can_be_retained(self):
@@ -594,12 +594,12 @@ class OrganizationTests(unittest.TestCase):
             wire("Branch","C")
             tree = organization.hub_tree(VAULT, organization.scope_path(VAULT, "W1"))
             lines = tree.splitlines()
-            assert lines[0].startswith("- 00_Scope/W1 · 직속 노드 "), lines
-            assert lines[1] == "  - 00_Scope/W1/Branch · 직속 노드 1 — Branch entry", lines
+            assert lines[0].startswith("- 00_Scope/W1 · direct node count: "), lines
+            assert lines[1] == "  - 00_Scope/W1/Branch · direct node count: 1 — Branch entry", lines
             job = organization.plan(VAULT, "W1")
             assert job["hub_tree"] == tree, job.get("hub_tree")
             assert organization.hook_readout(job)["hub_tree"] == tree
-            rule = "허브의 분화(시행령 §3 7항)는 이 검토가 맡는다"
+            rule = "This review also handles hub splits (Bylaws §3(7))"
             assert rule in organization.guidance() and rule in organization.HOOK_GUIDANCE
         """)
 
@@ -615,7 +615,7 @@ class OrganizationTests(unittest.TestCase):
             (branch / "Branch.md").rename(branch / "Branch.MD")
             assert "Branch.MD" in [p.name for p in branch.iterdir()]
             tree = organization.hub_tree(VAULT, organization.scope_path(VAULT, "W1"), graph.Index(VAULT))
-            assert "  - 00_Scope/W1/Branch · 직속 노드 1 — Branch entry" in tree.splitlines(), tree
+            assert "  - 00_Scope/W1/Branch · direct node count: 1 — Branch entry" in tree.splitlines(), tree
         """)
 
     def test_a_node_without_its_hub_link_is_found_and_holds_completion(self):
@@ -824,7 +824,7 @@ class OrganizationTests(unittest.TestCase):
 
             small = organization.scope_moc(VAULT, "W1", budget=1200)
             lines = small.splitlines()
-            assert lines[0] == f"[osk 지도 — {VAULT.scope}/W1]", lines
+            assert lines[0] == f"[osk map — {VAULT.scope}/W1]", lines
             assert '[hub · 1 node, 1 subhub] "W1" — W1의 검색·훅·검증 설계 허브' in lines, lines
             assert "  - Alpha" in lines, lines
             assert '  [hub · 1 node] "Branch" — Branch의 환경·설정·장애 대응 기록' in lines, lines
@@ -832,7 +832,7 @@ class OrganizationTests(unittest.TestCase):
             assert f"[{VAULT.domain}]" in lines, lines
             assert '[hub · 1 node, 1 subhub] "Core" — 공통 설계 원칙과 테스트 계약' in lines, lines
             assert not any("CoreNote" in ln or '"Sub"' in ln for ln in lines), lines
-            for forbidden in ("read_node", "search", "확인하라", "목차:", "호출"):
+            for forbidden in ("read_node", "search", "check the", "Contents:", "call"):
                 assert forbidden not in small, (forbidden, small)
 
             # Overflow forces pure hub tree across the entire Scope (no partial folder expansion).
@@ -854,7 +854,7 @@ class OrganizationTests(unittest.TestCase):
 
             # Unbound session still renders Domain top-level hubs.
             unbound = organization.scope_moc(VAULT, None, budget=1200)
-            assert unbound.startswith(f"[osk 지도 — {VAULT.domain}]"), unbound
+            assert unbound.startswith(f"[osk map — {VAULT.domain}]"), unbound
             assert '[hub · 1 node, 1 subhub] "Core"' in unbound, unbound
 
             # P3 regression: broken/frontmatter-less Markdown files (both ordinary and hub)
@@ -879,14 +879,14 @@ class OrganizationTests(unittest.TestCase):
                                    "Hub body", "gpt-6-astra", space="00_Scope/W1/Branch")
             assert r1["ok"] and "hub_summary_note" in r1, r1
             rep1, _ = doctor.vault(VAULT, cli.published_tools)
-            assert any(i["check"] == "허브 요약" and "Branch" in i["detail"] for i in rep1["items"]), rep1["items"]
+            assert any(i["check"] == "Hub summaries" and "Branch" in i["detail"] for i in rep1["items"]), rep1["items"]
             r2 = write.update_node(VAULT, "Branch", summary="Branch 군집 개요")
             assert r2["ok"] and "hub_summary_note" in r2, r2
             r3 = write.update_node(VAULT, "Branch", summary="Branch의 훅·검색·인증 설정 기록")
             assert r3["ok"] and "hub_summary_note" not in r3, r3
             write.update_node(VAULT, "W1", summary="W1의 검색·훅·검증 핵심 허브")
             rep2, _ = doctor.vault(VAULT, cli.published_tools)
-            assert not any(i["check"] == "허브 요약" for i in rep2["items"]), rep2["items"]
+            assert not any(i["check"] == "Hub summaries" for i in rep2["items"]), rep2["items"]
             # Restore boilerplate + create >20 ordinary nodes to verify organization can still complete.
             r4 = write.update_node(VAULT, "Branch", summary="Branch의 주제별 기록으로 이어지는 하위 군집")
             assert r4["ok"] and "hub_summary_note" in r4, r4
@@ -896,7 +896,7 @@ class OrganizationTests(unittest.TestCase):
                                             "gpt-6-astra", space="00_Scope/W1/Branch")
                 assert ord_res["ok"] and "hub_summary_note" not in ord_res, ord_res
             assert organization.plan(VAULT, "W1")["status"] == "complete"
-            assert "상투어 대신" in organization.guidance() and "상투어 대신" in organization.HOOK_GUIDANCE
+            assert "Avoid generic phrases" in organization.guidance() and "instead of boilerplate" in organization.HOOK_GUIDANCE
         """)
 
     def test_step5_obs_normalize_soft_signals_and_organization_linkage(self):

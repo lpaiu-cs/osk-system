@@ -106,7 +106,7 @@ def txn_clear(vault: Vault) -> None:
         shutil.rmtree(txn_dir(vault), ignore_errors=True)
     if txn_dir(vault).exists() or txn_manifest(vault).exists():
         raise update_state.UpdateError(
-            f"트랜잭션 영역 정리 실패 — 수동 개입 필요(권한·파일시스템 확인): "
+            "Could not clean up the transaction directory — check permissions and the file system manually: "
             f"{txn_dir(vault)}")
     _fsync_dir(txn_dir(vault).parent if txn_dir(vault).parent.exists() else vault.root)
 
@@ -176,11 +176,12 @@ def _txn_pending(vault: Vault) -> dict | None:
         man = json.loads(txn_manifest(vault).read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
         raise update_state.UpdateError(
-            f"트랜잭션 manifest 손상 — 자동 복구 불가, 수동 개입 필요: {e} "
-            f"(백업은 {txn_dir(vault)} 에 보존했다)")
+            "The transaction manifest is corrupted — automatic recovery is unavailable. Manual intervention "
+            f"required: {e} (backup preserved at {txn_dir(vault)})")
     if not isinstance(man.get("entries"), list) or not man.get("txn"):
         raise update_state.UpdateError(
-            f"트랜잭션 manifest 형식 위반 — 수동 개입 필요 (보존: {txn_dir(vault)})")
+            "Invalid transaction manifest format — manual intervention required (transaction data preserved "
+            f"at {txn_dir(vault)})")
     return man
 
 
@@ -207,17 +208,18 @@ def txn_recover(vault: Vault, recs: list[dict]) -> str | None:
         cp = canon_rel(vault.root, str(rel)) if rel else None
         if cp is None:
             raise update_state.UpdateError(
-                f"복구 경로가 봉쇄·정체성 검증에 실패했다 — 중단(보존: {txn_dir(vault)}): {rel}")
+                "Recovery aborted — path failed the confinement or identity check (transaction data "
+                f"preserved at {txn_dir(vault)}): {rel}")
         p = vault.root / cp
         try:
             if e.get("existed"):
                 bp = txn_backup(vault) / str(e.get("backup"))
                 if not bp.is_file():
                     raise update_state.UpdateError(
-                        f"백업이 없다 — 복구 불가, 수동 개입 필요: {rel}")
+                        f"Backup missing — recovery is impossible without it. Manual intervention required: {rel}")
                 if e.get("hash") and sha256_file(bp) != e["hash"]:
                     raise update_state.UpdateError(
-                        f"백업이 손상됐다 — 복구 불가, 수동 개입 필요: {rel}")
+                        f"Backup corrupted — cannot recover from this backup. Manual intervention required: {rel}")
                 write_atomic(p, bp.read_bytes())
                 # 삭제됐던 파일은 대상이 없어 write_atomic이 기본 권한을 쓴다 —
                 # pre-image의 권한을 명시 복원해야 복구가 완전해진다.
@@ -229,7 +231,7 @@ def txn_recover(vault: Vault, recs: list[dict]) -> str | None:
                 _fsync_dir(p.parent)
         except OSError as ex:
             raise update_state.UpdateError(
-                f"복구 실패 — 중단(백업 보존: {txn_dir(vault)}): {rel} {ex}")
+                f"Recovery failed — aborted (backup preserved at {txn_dir(vault)}): {rel} {ex}")
     # 파일을 되돌린 뒤, 이 트랜잭션이 만든 디렉터리 중 **비어 있는 것만** 깊은
     # 순서로 제거한다 — SKEL은 디렉터리 존재 자체가 적용 결과라 잔재로 남으면
     # 'pre-image로 복구'가 성립하지 않는다. 비어 있지 않으면(사용자 파일 등) 둔다.
@@ -237,8 +239,8 @@ def txn_recover(vault: Vault, recs: list[dict]) -> str | None:
         cp = canon_rel(vault.root, str(rel))
         if cp is None:
             raise update_state.UpdateError(                   # 경로 정체성이 바뀌었다 — 중단
-                f"복구 대상 디렉터리가 봉쇄·정체성 검증에 실패했다 "
-                f"— 중단(보존: {txn_dir(vault)}): {rel}")
+                "Recovery aborted — target directory failed the confinement or identity check (transaction "
+                f"data preserved at {txn_dir(vault)}): {rel}")
         d = vault.root / cp
         try:
             d.rmdir()
@@ -249,7 +251,7 @@ def txn_recover(vault: Vault, recs: list[dict]) -> str | None:
             if ex.errno in (errno.ENOENT, errno.ENOTEMPTY, errno.EEXIST):
                 continue
             raise update_state.UpdateError(
-                f"디렉터리 복구 실패 — 중단(백업 보존: {txn_dir(vault)}): {cp} {ex}")
+                f"Directory recovery failed — aborted (backup preserved at {txn_dir(vault)}): {cp} {ex}")
         _fsync_dir(d.parent)
     txn_clear(vault)
     return "rollback"

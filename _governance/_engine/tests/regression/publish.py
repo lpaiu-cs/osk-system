@@ -162,7 +162,7 @@ def test_publish_instance_archive():
         (src / "docs/leak.txt").write_text('token = "ghp_' + "A" * 36 + '"\n', encoding="utf-8")
         e_sec = _err(lambda: publish.build_archive(v, tmp / "bad-sec.zip", manifest=man))
         check("비밀값이 있으면 아카이브를 쓰지 않고 거부한다",
-              e_sec is not None and "비밀값" in e_sec and not (tmp / "bad-sec.zip").exists(), e_sec)
+              e_sec is not None and "secret" in e_sec and not (tmp / "bad-sec.zip").exists(), e_sec)
         (src / "docs/leak.txt").unlink()
         # 증빙과 다른 바이트 및 증빙에 없는 미등재 파일 모두 차단한다.
         (src / "docs/GUIDE.md").write_text("# modified without updating release.json\n", encoding="utf-8")
@@ -186,7 +186,7 @@ def test_publish_instance_archive():
               e_att is not None and "release.json" in e_att, e_att)
         e_ext = _err(lambda: publish.build_archive(v, tmp / "bad.rar", manifest=man))
         check("미지원 아카이브 확장자를 거부한다",
-              e_ext is not None and "지원하지 않는" in e_ext, e_ext)
+              e_ext is not None and "Unsupported archive format" in e_ext, e_ext)
 
         # 스냅샷 바이트 묶임: 가드 검사 직후 원본 파일이 바뀌어도 아카이브에는 검사한 바이트만 담긴다.
         guide = src / "docs/GUIDE.md"
@@ -217,7 +217,7 @@ def test_publish_instance_archive():
         with mock.patch.object(publish.placement, "is_reparse", side_effect=fake_reparse):
             e_rep = _err(lambda: publish.build_archive(v, reparse_zip, manifest=man))
         check("리파스·심볼릭 링크 경로가 있으면 아카이브를 쓰지 않고 거부한다",
-              e_rep is not None and "리파스" in e_rep and not reparse_zip.exists(), e_rep)
+              e_rep is not None and "reparse point" in e_rep and not reparse_zip.exists(), e_rep)
 
 
 def test_publish_guards():
@@ -264,7 +264,7 @@ def test_publish_guards():
             try:
                 i2 = publish.collect(VAULT, publish.parse_manifest(man2))
                 check("Space의 노드형 파일은 차단",
-                      any("노드형" in e for e in publish.guard_knowledge(i2)),
+                      any("looks like a node" in e for e in publish.guard_knowledge(i2)),
                       publish.guard_knowledge(i2))
             finally:
                 leak.unlink(missing_ok=True)
@@ -272,7 +272,7 @@ def test_publish_guards():
             # 비밀값
             rec.write_text('token = "ghp_' + "A" * 36 + '"\n', encoding="utf-8")
             se = publish.guard_secrets(items)
-            check("비밀값이 들어 있으면 차단", any("비밀값" in e for e in se), se)
+            check("비밀값이 들어 있으면 차단", any("secret" in e for e in se), se)
             check("보고에 비밀값 자체는 싣지 않는다",
                   not any("ghp_" in e for e in se))
             rec.write_text(node_text("260802-pppp-0010", "발행 시험 사료"),
@@ -478,7 +478,7 @@ def test_fresh_install_protects_governance():
         check("새 설치: 첫 --apply는 통치 구획 지정을 확인 대상으로 보인다",
               c1 == 2 and r1.get("approval_required")
               and r1.get("governance", {}).get("protect") == "establish"
-              and "보호영역으로 지정" in r1.get("instruction", ""), brief(c1, r1))
+              and "protect the governance region" in r1.get("instruction", ""), brief(c1, r1))
         check("새 설치: 확인한 재시도가 적용과 함께 통치 구획을 지정한다",
               c2 == 0 and r2.get("applied")
               and r2.get("governance_protected") == "established", brief(c2, r2))
@@ -619,7 +619,7 @@ def test_publish_validator_uses_snapshot():
                     ["git", "-C", str(pub), "rev-parse", "HEAD"],
                     check=True, capture_output=True).stdout
                 check(f"{label}: snapshot의 계약 위반으로 발행을 거부한다",
-                      refused is not None and "노드 계약" in refused, refused)
+                      refused is not None and "Node contract" in refused, refused)
                 check(f"{label}: 거부 전 공개 파일이나 커밋을 바꾸지 않는다",
                       before == after and not (pub / "_governance/race.md").exists())
     finally:
@@ -700,7 +700,7 @@ def test_publish_preserves_mapped_dot_directories():
             after = subprocess.run(["git", "-C", str(pub), "rev-parse", "HEAD"],
                                    check=True, capture_output=True).stdout
             check("MAP된 점 디렉터리도 비밀값 가드를 우회하지 못한다",
-                  error is not None and "비밀값" in error and before == after)
+                  error is not None and "secret" in error and before == after)
 
 
 def test_guard_secrets_approved_fixtures():
@@ -753,34 +753,34 @@ def test_guard_secrets_approved_fixtures():
                 (tampered_file, _approved_dst(legacy_hex)),
             ])
             check("내용 주소만 유지하고 바이트를 바꾼 사본은 차단한다 (#497)",
-                  len(tampered_errs) == 1 and "비밀값 패턴" in tampered_errs[0],
+                  len(tampered_errs) == 1 and "secret patterns" in tampered_errs[0],
                   tampered_errs)
             doc_errs = publish.guard_secrets([
                 (legacy_file, "docs/copied.md"),
                 (legacy_file, f"00_Scope/W1/_ledger/approved/objects/{legacy_hex[:2]}/{legacy_hex[2:]}"),
             ])
             check("같은 fixture라도 일반 문서나 Workbench 밖 경로는 차단한다 (#497)",
-                  len(doc_errs) == 2 and all("비밀값 패턴" in e for e in doc_errs),
+                  len(doc_errs) == 2 and all("secret patterns" in e for e in doc_errs),
                   doc_errs)
             arb_errs = publish.guard_secrets([
                 (arbitrary_file, _approved_dst(arbitrary_hex)),
             ])
             check("임의 토큰이 든 승인 객체는 해시가 맞아도 차단한다 (#497)",
-                  len(arb_errs) == 1 and "비밀값 패턴" in arb_errs[0], arb_errs)
+                  len(arb_errs) == 1 and "secret patterns" in arb_errs[0], arb_errs)
             other_errs = publish.guard_secrets([
                 (legacy_file, "other/osk/secrets.py"),
                 (arbitrary_file, "other/osk/secrets.py"),
                 (arbitrary_file, "_governance/_engine/osk/secrets.py"),
             ])
             check("other/osk/secrets.py와 미검증 토큰이 든 secrets.py를 차단한다 (#497)",
-                  len(other_errs) == 3 and all("비밀값 패턴" in e for e in other_errs),
+                  len(other_errs) == 3 and all("secret patterns" in e for e in other_errs),
                   other_errs)
             miss_errs = publish.guard_secrets([
                 (missing_file, "_governance/_engine/osk/secrets.py"),
                 (missing_file, _approved_dst(legacy_hex)),
             ])
             check("fixture 판독 실패 시 오류를 유지한다 (#497)",
-                  len(miss_errs) == 2 and all("판독 실패" in e for e in miss_errs),
+                  len(miss_errs) == 2 and all("read failed" in e for e in miss_errs),
                   miss_errs)
 
         # 실제 정본 태그(v5.1.0·v6.2.7)가 있는 저장소에서는 실제 바이트로도 검증한다.

@@ -186,8 +186,8 @@ def test_evictions():
     big = [{"old_text": "# 머리", "new_text": "# 머리\n- 정 " + "가" * 1600}]
     r = _w(wm.replace, VAULT, S, edits=big)
     check("상한 초과 거부", r.get("ok") is False, r)
-    check("거부문이 '사라지지 않는다'를 말한다 — (2)는 지금의 의무가 아니다",
-          "사라지지 않는다" in " ".join(r["violations"]), r)
+    check("거부문이 'Removed lines are not lost'를 말한다 — (2)는 지금의 의무가 아니다",
+          "Removed lines are not lost" in " ".join(r["violations"]), r)
     _w(wm.read, VAULT, S)
     r = _w(wm.replace, VAULT, S, edits=[{"old_text": "- 갑 첫 줄\n", "new_text": ""},
                                  {"old_text": "# 머리", "new_text": "# 머리\n- 정 " + "가" * 100}])
@@ -232,7 +232,7 @@ def test_evictions():
     before = _w(wm.read, VAULT, S)["text"]
     r = _w(wm.replace, VAULT, S, edits=[{"old_text": "\n- 정 새로", "new_text": ""}])
     check("손상된 대장 위에서는 잘라도 쓰지 않는다",
-          r.get("ok") is False and "퇴출 기록부" in " ".join(r["violations"]), r)
+          r.get("ok") is False and "eviction ledger" in " ".join(r["violations"]), r)
     check("파일이 그대로다", _w(wm.read, VAULT, S)["text"] == before)
     VAULT.evictions.write_bytes(backup)
     r = _w(wm.replace, VAULT, S, edits=[{"old_text": "\n- 정 새로", "new_text": ""}])
@@ -346,7 +346,7 @@ def test_evictions():
             ev.settle(VAULT, live, "node", "W1")
             blind_ok = False
         except ValueError as e:
-            blind_ok = "관측하지 못했다" in str(e)
+            blind_ok = "Could not inspect the entire vault" in str(e)
         check("불완전 관측에서는 settle을 적지 않는다", blind_ok)
         check("불완전 관측 거부는 아무것도 처분하지 않았다", len(ev.unsettled(VAULT, "WEvi")) == n_seen)
     finally:
@@ -378,7 +378,7 @@ def test_evictions():
         return [x if isinstance(x, str) else list(x)[0] for x in lst]
     rep = validate.run(VAULT, cli.published_tools)
     check("퇴출 기록부 스키마가 통과에 있다",
-          any("퇴출 기록부 스키마" in n for n in names(rep["pass"])), names(rep["fail"]))
+          any("Eviction ledger schema" in n for n in names(rep["pass"])), names(rep["fail"]))
     backup = VAULT.evictions.read_bytes()
     b0, b1, b2 = (core._make_rid(now_ms + 1000, i) for i in range(3))
     bad_rows = [
@@ -393,30 +393,30 @@ def test_evictions():
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
     rep = validate.run(VAULT, cli.published_tools)
     seg = next((list(f.values())[0] for f in rep["fail"]
-                if "퇴출 기록부 스키마" in list(f)[0]), None)
+                if "Eviction ledger schema" in list(f)[0]), None)
     check("스키마 세그먼트가 위반을 적발", seg is not None, names(rep["fail"]))
     if seg:
         joined = " | ".join(seg)
-        for want in ("미지의 evict", "미정의 outcome", "target은 폐기에는 없고",
-                     "필수 필드 누락 session"):
+        for want in ("unknown evict entry", "undefined outcome", "target must be omitted for discarded",
+                     "missing required field session"):
             check(f"스키마 적발: {want}", want in joined, joined)
     VAULT.evictions.write_bytes(backup)
 
     # 훅 문안 — K개·밀림 경고·경유 노드·출구. 미처분은 옛 20·19·18 + 갑·정가·
     # 재시작·엑스·손편집 = 8
     transit = ROOT / "00_Scope/Workbench/transit/regr-evi-transit.md"
-    transit.write_text(node_text("260903-zzzz-evtr", "경유 노드"), encoding="utf-8")
+    transit.write_text(node_text("260903-zzzz-evtr", "transit nodes"), encoding="utf-8")
     banner, block = ev.hook_block(VAULT, "WEvi", "PY", "ENG", now_ms)
-    check("밀림 경고가 있다", banner.startswith("[osk 정돈이 밀렸다") and "20일" in banner, banner)
+    check("밀림 경고가 있다", banner.startswith("[osk tidy work overdue") and "20d" in banner, banner)
     check("오래된 것부터 K=3건만", block.count("\n- `") == 3 and "- 옛 조각 20" in block
           and "- 옛 조각 18" in block and "- 옛 조각 17" not in block, block)
-    check("나머지 건수를 알린다", "외 5건" in block, block)
+    check("나머지 건수를 알린다", "and 5 more" in block, block)
     check("경유 노드를 싣는다", "[[regr-evi-transit]]" in block, block)
     check("settle 명령·출구·벽 아님", "tidy settle" in block and "PYTHONPATH=ENG PY" in block
-          and "벽이 아니다" in block and "00_Scope/WEvi" in block, block)
+          and "may skip this step" in block and "00_Scope/WEvi" in block, block)
     # 경유 노드의 출구는 넷이다 — 착지만 말하면 내용을 옮겨 둔 노드를 다시 착지시킨다(10-04)
     check("경유 노드의 네 출구와 폐기 명령을 싣는다",
-          "출구 넷" in block and "tidy discard" in block and "git 이력" in block, block)
+          "four outcomes" in block and "tidy discard" in block and "Git history" in block, block)
 
     # 훅 실행 — 경고가 맨 앞, 기억, 정돈 블록 순. 결속은 위 첫 쓰기가 세웠고,
     # git 밖의 cwd는 디렉터리 이름으로 접히므로 이름이 곧 세션 키다.
@@ -441,28 +441,28 @@ def test_evictions():
 
     out = hook_run()
     mem = _w(wm.read, VAULT, S)["text"].strip()
-    check("훅: 밀림 경고가 맨 앞", out.startswith("[osk 정돈이 밀렸다"), out[:80])
+    check("훅: 밀림 경고가 맨 앞", out.startswith("[osk tidy work overdue"), out[:80])
     check("훅: 기억 전문이 있다", mem and mem in out, out[:200])
-    check("훅: 정돈 블록이 기억 뒤에", out.index("[osk scope 기억") < out.index("[osk 정돈 —"), out[:200])
+    check("훅: 정돈 블록이 기억 뒤에", out.index("[osk scope memory") < out.index("[osk tidy —"), out[:200])
     check("훅: 처분 명령에 실제 인터프리터", sys.executable in out and "tidy settle" in out, out[-300:])
     # 호스트 한도(Kiro 3천 자·Claude Code 1만 자) — 넘치면 블록째 접는다(§9-3 1항). 밀림 경고는
     # 접지 않고, 접은 정돈은 건수와 overview include 한 줄로 남는다.
     real_budget = hook._budget
     try:
-        hook._budget = lambda env, host=None: 1200
+        hook._budget = lambda env, host=None: 2_800
         small = hook_run()
     finally:
         hook._budget = real_budget
-    check("한도: 예산 안에 싣는다", len(small) <= 1200, len(small))
-    check("한도: 밀림 경고는 접지 않고 맨 앞", small.startswith("[osk 정돈이 밀렸다"), small[:80])
+    check("한도: 예산 안에 싣는다", len(small) <= 2_800, len(small))
+    check("한도: 밀림 경고는 접지 않고 맨 앞", small.startswith("[osk tidy work overdue"), small[:80])
     check("한도: 정돈은 블록째 접고 건수·조회 경로를 남긴다",
-          "[osk 정돈 —" not in small and "[osk 접음" in small and "퇴출 8건(가장 오래된" in small
-          and "경유 노드" in small and '"tidy"' in small and f'overview(session="{S}"' in small, small[-500:])
+          "[osk tidy —" not in small and "[osk folded" in small and "evictions: 8 (oldest" in small
+          and "transit nodes" in small and '"tidy"' in small and f'overview(session="{S}"' in small, small[-500:])
     r = _w(wm.replace, VAULT, S, "", _w(wm.read, VAULT, S)["hash"])
     check("비움", r.get("ok"), r)
     out2 = hook_run()
     check("훅: 기억이 비어도 정돈을 싣는다",
-          "[osk 정돈 —" in out2 and "[osk scope 기억" not in out2, out2[:120])
+          "[osk tidy —" in out2 and "[osk scope memory" not in out2, out2[:120])
 
     # CLI — list · prompt · settle · status
     def run(argv):
@@ -484,13 +484,13 @@ def test_evictions():
           and o["status"]["WEvi"]["unsettled"] == 8, o.get("status"))
     _, p = run(["tidy", "prompt"])
     # 전용 세션은 키를 흉내 내지 않고 착지를 명시한다(Mechanism §9-3 3항)
-    check("tidy prompt: 전용 세션·착지 명시·전 항목", "전용 정돈 세션" in p
+    check("tidy prompt: 전용 세션·착지 명시·전 항목", "dedicated tidy session" in p
           and 'space="00_Scope/WEvi"' in p and f'session="{S}"' not in p
           and p.count("\n- `") == 8, p[:200])
     _, p2 = run(["tidy", "prompt", "--scope", "NoSuch"])
-    check("tidy prompt: 없는 scope는 있는 scope를 알린다", "WEvi" in p2 and "없다" in p2, p2)
+    check("tidy prompt: 없는 scope는 있는 scope를 알린다", "WEvi" in p2 and "has no pending items" in p2, p2)
     o, _ = run(["tidy", "settle", "no-such-rid", "discarded"])
-    check("tidy settle: 없는 evict는 중단", str(o.get("exit", "")).startswith("[중단]"), o)
+    check("tidy settle: 없는 evict는 중단", str(o.get("exit", "")).startswith("[Aborted]"), o)
     target = ev.unsettled(VAULT, "WEvi")[0]["rid"]
     o, _ = run(["tidy", "settle", target, "discarded"])
     check("tidy settle: 처분 등재", o.get("ok") and re.match(core.RID_RE, str(o.get("rid")))
@@ -518,7 +518,7 @@ def test_evictions():
     third = ev.unsettled(VAULT, "WEvi")[0]["rid"]
     o, _ = run(["tidy", "settle", third, "merged", "--target", "W1", "--target", "regr-없는-노드"])
     check("tidy settle: 대상 하나라도 없으면 아무것도 적지 않는다",
-          str(o.get("exit", "")).startswith("[중단]")
+          str(o.get("exit", "")).startswith("[Aborted]")
           and not [r for r in core.ledger_read(VAULT.evictions)
                    if r.get("kind") == "settle" and r.get("of") == third], o)
 
@@ -528,12 +528,12 @@ def test_evictions():
     check("퇴출 0에도 경유 정돈 프롬프트", "[[regr-evi-transit]]" in ev.tidy_prompt(VAULT, None, "PY", "ENG"))
     out3 = hook_run()
     check("훅: 퇴출 0에도 경유를 싣고 밀림 경고는 없다",
-          "[[regr-evi-transit]]" in out3 and "[osk 정돈이 밀렸다" not in out3, out3[:120])
+          "[[regr-evi-transit]]" in out3 and "[osk tidy work overdue" not in out3, out3[:120])
     check("status는 미처분 없는 scope를 싣지 않는다", ev.status(VAULT) == {}, ev.status(VAULT))
 
     # 폐기 — 경유 노드만, 들어오는 참조·scope 기억 언급이 없을 때, 확인받은 판만 지운다
     o, _ = run(["tidy", "discard", "W1"])
-    check("tidy discard: 경유 노드가 아니면 중단", str(o.get("exit", "")).startswith("[중단]")
+    check("tidy discard: 경유 노드가 아니면 중단", str(o.get("exit", "")).startswith("[Aborted]")
           and (ROOT / "00_Scope/W1/W1.md").exists(), o)
     ref = _w(write.create_node, VAULT, "regr-evi-cites-transit", "s", "[[regr-evi-transit]]를 본다.",
              "fable-5", space="00_Scope/W1")
@@ -568,7 +568,7 @@ def test_evictions():
           and transit.exists(), o)
     o, _ = run(["tidy", "discard", "regr-evi-transit", "--confirm", "sha256:" + "0" * 64])
     check("tidy discard: 확인한 판이 아니면 중단",
-          str(o.get("exit", "")).startswith("[중단]") and transit.exists(), o)
+          str(o.get("exit", "")).startswith("[Aborted]") and transit.exists(), o)
     before = transit.read_bytes()
     o, _ = run(["tidy", "discard", "260903-zzzz-evtr", "--confirm", plan.get("hash", "")])
     copy = Path(o["copy"]) if o.get("copy") else None
@@ -602,5 +602,5 @@ def test_evictions():
             c.unlink(missing_ok=True)
 
     transit.unlink(missing_ok=True)
-    check("두 큐가 비어야 정돈할 것이 없다", "정돈할 것이 없다" in ev.tidy_prompt(VAULT, None, "PY", "ENG"))
+    check("두 큐가 비어야 정돈할 것이 없다", "nothing to tidy" in ev.tidy_prompt(VAULT, None, "PY", "ENG"))
     shutil.rmtree(cwd.parent, ignore_errors=True)

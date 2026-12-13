@@ -42,8 +42,8 @@ def _sources_collect(vault: Vault, items, idx) -> tuple[list[dict], list[str]]:
     for i, item in enumerate(items):
         if isinstance(item, dict):
             if set(item) != {"ref", "hash"} or not isinstance(item["hash"], str):
-                errs.append(f"sources[{i}]: source snapshot requires exactly ref and hash "
-                            "(인용 라운드는 해시 없이 round_ref 문자열만 넣어도 된다)")
+                errs.append(f"sources[{i}]: a source snapshot must contain exactly two fields, ref and "
+                            "hash. For a cited round, you can pass the round_ref string alone.")
                 continue
             ref, expected = item["ref"], item["hash"]
         else:
@@ -114,8 +114,8 @@ def _default_hub(vault: Vault, operation: str, request: dict, idx) -> dict:
         hp = placement.hub_file(d) if d is not None and d.is_dir() else None
         if hp is None:
             raise write.WriteError(
-                "distill.hub를 생략하려면 대상 군집(space)에 기존 허브가 있어야 한다 — "
-                "space를 지정하거나 distill.hub에 기존 허브 이름을 넣어라")
+                "You can omit distill.hub only if the target cluster (space) already has a hub. Set space "
+                "or specify an existing hub by name in distill.hub.")
         return _hub_record(vault, hp, idx)
     target_path = nodefile.live_locate(vault, request["name"], idx)
     if target_path is None or not target_path.is_file():
@@ -123,7 +123,8 @@ def _default_hub(vault: Vault, operation: str, request: dict, idx) -> dict:
     hp = placement.hub_file(target_path.parent)
     if hp is None:
         raise write.WriteError(
-            f"대상 노드 `{target_path.stem}`의 군집에 기존 허브가 없다 — distill.hub에 기존 허브 이름을 넣어라")
+            f"The cluster containing `{target_path.stem}` has no hub. Set distill.hub to the name of an "
+            "existing hub.")
     return _hub_record(vault, hp, idx)
 
 
@@ -724,8 +725,8 @@ def _update_body_change_errors(old_body: str, new_body: str, *, legacy_replay: b
     if _only_obs_remains(old_body, new_body):
         return ["distillation has no retained body after validation"]
     if _canon_main_prose(new_body) == _canon_main_prose(old_body):
-        return ["distillation requires a changed main_prose "
-                "(본문 변경 없는 재확인은 distill={key, sources, covered_by}를 쓰라)"]
+        return [("Distillation requires a changed main_prose. To reaffirm unchanged text, use distill={key, "
+                 "sources, covered_by}.")]
     return []
 
 
@@ -988,9 +989,11 @@ def _distill_review_summary(result: dict, job: dict | None) -> None:
         return
     keeps_summary = bool(job and (job["target"].get("paragraphs") or job["target"].get("main_prose_hash")))
     note = (
-        "검색에 표시되는 요약이다. 바뀐 결정과 다르면 distill 없이 new_hash를 expect_hash로 주어 summary를 갱신하라."
+        "This summary appears in search results. If it no longer reflects the decision, update summary with "
+        "new_hash as expect_hash and omit distill."
         if keeps_summary else
-        "검색에 표시되는 요약이다. 이 증류는 본문 전체 해시에 묶여 있으므로 ACK 뒤 distill 없이 summary를 갱신하라."
+        "This summary appears in search results. This distillation is tied to the hash of the entire body. "
+        "After ACK, update summary without passing distill."
     )
     result["review_summary"] = {**result["review_summary"], "note": note}
 
@@ -1138,7 +1141,7 @@ def _build_covered_job(vault: Vault, key: str, binding: str, distill: dict, name
         raise write.WriteError(cb_err)
     hp = placement.hub_file(p.parent)
     if hp is None:
-        raise write.WriteError(f"대상 노드 `{p.stem}`의 군집에 기존 허브가 없다")
+        raise write.WriteError(f"No existing hub in the target node's cluster: `{p.stem}`")
     hub = _hub_record(vault, hp, idx)
     write.node_placement(vault, p, idx, repair=False)
     h, rel = sha256_file(p), posix_rel(p, vault.root)

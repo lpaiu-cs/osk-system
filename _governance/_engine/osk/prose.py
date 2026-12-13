@@ -57,31 +57,61 @@ _ITEM = re.compile(r"^ {0,3}(?:[-*+]|\d+[.)])\s")
 _HEADING = re.compile(r"^ {0,3}#{1,6}(?:\s|$)")
 _HEADING_MARKS = re.compile(r"^ {0,3}#{1,6}(?:\s+|$)|\s+#+\s*$")   # 여는 표식과 닫는 `#`열
 _ATX = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*$")
+STANCE_ALIASES = {"supports": "지지", "conditional": "조건", "counterexample": "반례"}
+STANCES = tuple(STANCE_ALIASES.values())                            # 구형 3칸 관측 줄의 입장 낱말(읽기 호환용)
+_STANCE = "(" + "|".join((*STANCES, *STANCE_ALIASES)) + ")"
+LEGACY_3COL = re.compile(r"^- (\d{4}-\d{2}-\d{2}) · `([^`]+)` · " + _STANCE + r" — (\S.*)$")
+# 읽기 호환 파서 — 신형 2칸과 구형 3칸을 모두 읽는다.
+# 그룹 번호(1=날짜, 2=좌표, 3=구형 입장 또는 None, 4=내용).
+PARSE_LINE = re.compile(r"^- (\d{4}-\d{2}-\d{2}) · `([^`]+)`(?: · " + _STANCE + r")? — (\S.*)$")
+
 EVIDENCE = "근거"   # 관측 절의 참조 표지이자 이행 전 제목 `## 근거`
-OBSERVATION = "관측"
-# 관측 절을 여는 제목(단계, 이름) — `# 관측` 하나다(Mechanism §4-1 1항)
-SECTION_HEADS = frozenset({(1, OBSERVATION)})
+OBSERVATION = "Observations"
+# 같은 끝 절의 두 표기다. 기존 한국어 노드의 절 경계와 바이트는 바꾸지 않는다.
+SECTION_HEADS = frozenset({(1, OBSERVATION), (1, "관측")})
 # 이행(`osk doctor --migrate`)만 읽는 제목 — v5.6 전의 `## 근거`도 관측 절을 연다(Mechanism §5 4항)
-MIGRATION_HEADS = SECTION_HEADS | {(2, EVIDENCE)}
+MIGRATION_HEADS = SECTION_HEADS | {(2, EVIDENCE), (2, "Evidence")}
+
+
+def section_headings(text: str) -> list[tuple[int, int, str]]:
+    """Positions, levels and names of top-level Markdown headings outside code and containers."""
+    out = []
+    for off, line, content, code, _cont in contract.md_lines(text):
+        top = not code and content == line.rstrip("\r").expandtabs(4)
+        h = _ATX.match(content) if top else None
+        if h and len(h.group(1)) <= 2:
+            title = re.sub(r"(?:^|[ \t]+)#+$", "", h.group(2) or "").strip()
+            out.append((off, len(h.group(1)), title))
+    return out
+
+
+def observation_sections(text: str, heads=MIGRATION_HEADS):
+    """Yield (start, end, heading, ambiguous) for observation sections and mixed English sections.
+
+    Before v6.3 the English headings were ordinary Markdown. A heading alone cannot
+    remove prose from search or the recheck hash. Only a nonempty set of observation
+    rows identifies an English section. Mixed content stays in prose for manual review.
+    """
+    headings = section_headings(text)
+    for i, (off, level, title) in enumerate(headings):
+        if (level, title) not in heads or (level == 1 and not text[:off].strip()):
+            continue  # An initial H1 is the node title.
+        end = headings[i + 1][0] if i + 1 < len(headings) else len(text)
+        mixed = False
+        if title in (OBSERVATION, "Evidence"):
+            rows = [s.rstrip("\r") for s in text[off:end].split("\n")[1:] if s.strip()]
+            if not any(re.match(r"^- \d{4}-\d{2}-\d{2} · ", s) for s in rows):
+                continue
+            mixed = not all(PARSE_LINE.fullmatch(s) for s in rows)
+        yield off, end, (level, title), mixed
 
 
 def evidence_span(text: str, heads=SECTION_HEADS) -> tuple[int, int] | None:
-    """노드 끝의 관측 절(Mechanism §4-1 1항) — `# 관측` 제목 행부터 본문 끝까지의 문자 범위. 그 뒤에
-    `#`·`##` 제목이 있으면 관측 절이 아니다. 노드 자신의 제목만 센다 — 코드 구획의 `#` 행과 인용·목록
-    안의 제목은 아니다. `heads`는 절을 여는 제목이다 — 이행만 `MIGRATION_HEADS`를 준다."""
-    last = None
-    for off, line, content, code, _cont in contract.md_lines(text):
-        top = not code and content == line.rstrip("\r").expandtabs(4)   # 컨테이너 밖의 행
-        h = _ATX.match(content) if top else None
-        if h and len(h.group(1)) <= 2:
-            last = (off, len(h.group(1)), re.sub(r"(?:^|[ \t]+)#+$", "", h.group(2) or "").strip())
-    if not last or last[1:] not in heads:
-        return None
-    # 앞에 아무것도 없는 `# 관측`은 노드 `관측`의 제목 행이지 관측 절이 아니다 — 절로 읽으면 주장
-    # 전체가 관련 상태에서 빠져 재검토가 전파되지 않는다(#310 리뷰).
-    if last[1] == 1 and not text[:last[0]].strip():
-        return None
-    return (last[0], len(text))
+    """Only the final, unambiguous section can be excluded from the claim."""
+    for off, end, _, mixed in observation_sections(text, heads):
+        if end == len(text) and not mixed:
+            return off, end
+    return None
 
 
 def split_observations(body: str) -> tuple[str, str]:
@@ -134,21 +164,22 @@ def covered_match_count(body: str, quote: str) -> int:
 def validate_covered_by(body: str, covered_by: str) -> tuple[str | None, str | None]:
     """`covered_by` 구절 검증 — 성공 시 `(정규화 구절, None)`, 실패 시 `(None, 오류 문구)`(#491)."""
     if not isinstance(covered_by, str):
-        return None, "covered_by는 비어 있지 않은 문자열이어야 한다"
+        return None, "covered_by must be a nonempty string"
     q = unicodedata.normalize("NFC", norm_newlines(covered_by)).strip()
     if not q or "\x00" in q or len(q) > COVERED_MAX_CHARS:
-        return None, f"covered_by는 1..{COVERED_MAX_CHARS}자여야 한다"
+        return None, f"covered_by must be 1–{COVERED_MAX_CHARS} characters long"
     substantive = "".join(
         ch for ch in _COVERED_DECOR_RE.sub("", q)
         if unicodedata.category(ch) not in ("Cf", "Cc", "Zs"))
     if len(substantive) < COVERED_MIN_CHARS:
-        return None, f"covered_by는 공백·장식을 제외한 실질 문자 {COVERED_MIN_CHARS}자 이상이어야 한다"
+        return None, (f"covered_by must contain at least {COVERED_MIN_CHARS} meaningful characters, excluding "
+                      "whitespace and decoration")
     hits = covered_match_count(body, q)
     if hits == 0:
-        return None, ("covered_by 구절이 현재 노드 본문(main_prose)에 없다 — "
-                      "본문에 실존하는 유일 구절을 인용하거나 본문을 개정하라")
+        return None, ("The covered_by passage is missing from the current node body (main_prose). Quote a "
+                      "passage that appears exactly once in the body or revise the body")
     if hits > 1:
-        return None, "covered_by 구절이 본문에 여러 번 나온다 — 유일하게 구분되도록 더 길게 인용하라"
+        return None, "The covered_by passage appears more than once in the body. Quote a longer, unique passage"
     return q, None
 
 

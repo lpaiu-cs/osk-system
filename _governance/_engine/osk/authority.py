@@ -28,18 +28,20 @@ def delegation_region(vault: Vault) -> str:
     return delegation_facet(vault).relative_to(vault.root).as_posix()
 
 
-CLAUSE_KEYS = ("대상", "범위", "조건", "종료")
+CLAUSE_KEYS = ("Action", "Boundary", "Conditions", "End condition")
+_KOREAN_KEYS = ("대상", "범위", "조건", "종료")
 
 
 def parse_clause(body: str) -> dict | None:
-    """`## 위임` 절의 4항목. 형식 미충족이면 None — 권한의 근거가 되지 않는다."""
-    m = re.search(r"^## 위임\s*$(.*?)(?=^#{1,2} |\Z)", body, re.M | re.S)
+    """위임 절을 영어 키로 읽는다. 한 절의 제목과 네 필드는 같은 언어여야 한다."""
+    m = re.search(r"^## (위임|Delegation)\s*$(.*?)(?=^#{1,2} |\Z)", body, re.M | re.S)
     if not m:
         return None
     out = {}
-    for key in CLAUSE_KEYS:
-        km = re.search(rf"^- {key}\s*[::]\s*(.+?)(?=^- |\Z)", m.group(1), re.M | re.S)
-        if not km:
+    keys = _KOREAN_KEYS if m.group(1) == "위임" else CLAUSE_KEYS
+    for key, label in zip(CLAUSE_KEYS, keys):
+        km = re.search(rf"^- {label}[ \t]*[:：][ \t]*(.+?)(?=^- |\Z)", m.group(2), re.M | re.S)
+        if not km or not km.group(1).strip():
             return None
         out[key] = km.group(1).strip()
     return out
@@ -103,7 +105,7 @@ def enumerate_delegations(vault: Vault) -> list[dict]:
         rel = str(p.relative_to(vault.root))
         if not p.is_file():                # 승인본에는 있으나 작업본에서 사라짐
             out.append({"path": rel, "node": None, "title": p.stem,
-                        "clause": None, "broken": "작업본에 없음",
+                        "clause": None, "broken": "Missing from the working copy",
                         "valid_clause": False, "approved": False,
                         "effective": False})
             continue
@@ -139,10 +141,12 @@ def evaluate(delegation: dict, action: str) -> tuple[str, str]:
     불명을 비적용으로 대체하지 않는 것이 이 함수의 요점이다(헌법 7조 9항).
     문자열 일치는 사용자가 원문을 읽을 때의 안내일 뿐 평가값이 아니다."""
     if not delegation["valid_clause"]:
-        return "비적용", "위임 절 형식 미충족 — 권한의 근거가 아니다"
+        return "not applicable", "The Delegation section has an invalid format and cannot grant authority."
     if not delegation["approved"]:
-        return "비적용", "위임 Facet 승인본에 반영되지 않음 — 위임 미성립"
-    return "불명", "적용 봉투(범위·조건·종료)의 기계 평가 미구현"
+        return "not applicable", ("The approved snapshot of the Delegation Facet does not contain this version of the delegation, "
+                       "so it is not in effect.")
+    return "undetermined", ("Automatic evaluation of the applicability envelope (boundary, conditions, end condition) is not "
+                  "yet implemented.")
 
 
 def check(vault: Vault, action: str) -> dict:
@@ -159,11 +163,11 @@ def check(vault: Vault, action: str) -> dict:
         evaluated.append({"title": d["title"], "node": d["node"],
                           "evaluation": verdict, "reason": why,
                           "clause": d["clause"]})
-    unknown = [e for e in evaluated if e["evaluation"] == "불명"]
-    applied = [e for e in evaluated if e["evaluation"] == "적용"]
+    unknown = [e for e in evaluated if e["evaluation"] == "undetermined"]
+    applied = [e for e in evaluated if e["evaluation"] == "applicable"]
     hints = [e["title"] for e in evaluated
-             if e["evaluation"] == "불명" and action and e["clause"]
-             and (action in e["clause"]["대상"] or e["clause"]["대상"] in action)]
+             if e["evaluation"] == "undetermined" and action and e["clause"]
+             and (action in e["clause"]["Action"] or e["clause"]["Action"] in action)]
     return {
         "action": action,
         "verdict": "hold" if (unknown or not applied) else "proceed",
@@ -171,8 +175,8 @@ def check(vault: Vault, action: str) -> dict:
         "unknown": [e["title"] for e in unknown],
         "candidates": hints,      # 불명 중 대상 문자열이 스치는 것 — 안내용
         "delegations": [d["title"] for d in dels],
-        "note": "봉투 평가기 구현 전까지 성립한 위임은 전부 불명이므로 이 검사는 "
-                "proceed를 내지 않는다. 행동의 근거는 사용자의 현재 직접 지시"
-                "(헌법 7조 3항) 또는 위임 절 원문을 읽고 범위·조건을 확인한 "
-                "사용자 판단뿐이다.",
+        "note": "Until the applicability envelope can be evaluated automatically, the result for every "
+                "valid delegation is undetermined. This check therefore never returns proceed. Act only on "
+                "the user’s current direct instruction (Constitution Art. 7(3)) or on the user’s decision "
+                "after reading the original Delegation section and confirming its boundary and conditions.",
     }

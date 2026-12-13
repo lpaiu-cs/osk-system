@@ -42,8 +42,8 @@ def fold_line(folded: list[Block], budget: int, session: str | None = None) -> s
         return ""
     labels = [b.label or b.name for b in folded]
     pulls = _pulls(folded, session)
-    return (f"[osk 접음 — 훅 한도 {budget:,}자 안에 싣지 못한 것: " + " · ".join(labels)
-            + (". 읽는 곳: " + " · ".join(pulls) if pulls else "") + "]")
+    return (f"[osk folded — items that exceeded the {budget:,}-character hook limit: " + " · ".join(labels)
+            + (". Read via: " + " · ".join(pulls) if pulls else "") + "]")
 
 
 def assemble(blocks: list[Block], budget: int | None, *,
@@ -70,9 +70,19 @@ def assemble(blocks: list[Block], budget: int | None, *,
             folded.append(b)
             text = render()
         if len(text) > budget:
-            # ponytail: 접지 않는 블록만으로 한도를 넘는 경우의 안전판 — 실측 최대는 1천 자 남짓.
-            cut = text.rfind("\n", 0, budget - 24)
-            return text[:max(cut, 0)] + "\n[osk 생략 — 훅 한도]", {b.name for b in folded}
+            # Optional notices must never displace mandatory instructions.
+            text = SEP.join(b.text for b in live)
+            if len(text) > budget:
+                marker = "\n[osk omitted — hook limit]"
+                cut = text.rfind("\n", 0, max(0, budget - len(marker) + 1))
+                return text[:max(cut, 0)] + marker[:budget], {b.name for b in folded}
+            pulls = _pulls(sorted(folded, key=lambda b: place[id(b)]), session)
+            compact = "[osk folded" + (": " + " · ".join(pulls) if pulls else "") + "]"
+            for notice in (compact, "[osk folded]"):
+                suffix = (SEP if text else "") + notice
+                if len(text) + len(suffix) <= budget:
+                    text += suffix
+                    break
     for b in live:
         if b.on_shown:
             try:

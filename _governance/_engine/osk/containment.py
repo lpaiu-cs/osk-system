@@ -40,5 +40,5 @@ def surface(vault: Vault) -> dict | None:
         return None
     blocked = list(entries(vault))
     if blocked:
-        return {"blocked": blocked, "how": "보안 차단으로 백그라운드 검토 중단. doctor의 fork 봉쇄 항목을 확인한다."}
+        return {"blocked": blocked, "how": "A security block stopped background reviews. Check fork containment in doctor."}
     return None

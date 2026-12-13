@@ -53,12 +53,12 @@ def trouble(root: Path, now: float | None = None) -> str | None:
         return None
     now = time.time() if now is None else now
     if now - rec["at"] > STALE:
-        return f"데몬이 {_when(rec['at'])} 뒤로 돌지 않았다"
+        return f"The daemon has not run since {_when(rec['at'])}"
     status, since = str(rec.get("status", "")), rec.get("since")
-    if status.startswith("전송 보류"):
+    if status.startswith(("Remote sync paused", "전송 보류")):
         return status
     if isinstance(since, (int, float)) and now - since > STALE:
-        return f"{_when(since)}부터 동기화하지 못했다 — 마지막 결과: {status}"
+        return f"Sync has been failing since {_when(since)} — last result: {status}"
     return None
 
 

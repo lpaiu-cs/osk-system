@@ -15,23 +15,22 @@ from collections import Counter
 from typing import NamedTuple
 
 from .core import posix_rel
-from . import contract, graph, placement, raw, rechecks, roots
+from . import contract, graph, placement, prose, raw, rechecks, roots
 from .vault import Vault
 
-STANCES = ("지지", "조건", "반례")                            # 구형 3칸 관측 줄의 입장 낱말(읽기 호환용)
+STANCE_ALIASES = prose.STANCE_ALIASES
+STANCES = prose.STANCES
 # 공식 2칸 관측 줄 — `- YYYY-MM-DD · `좌표` — 내용` (헌법 제8조 6항 · 시행령 §1 5항 · Mechanism §8 9항)
 LINE_2COL = re.compile(r"^- (\d{4}-\d{2}-\d{2}) · `([^`]+)` — (\S.*)$")
 # 구형 3칸 관측 줄 — 읽기·이행·반려 호환용으로 해석하되, 신규 쓰기는 차단하고 v6.3 검증기는 즉시 FAIL로 잡는다(#491).
-LEGACY_3COL = re.compile(r"^- (\d{4}-\d{2}-\d{2}) · `([^`]+)` · (지지|조건|반례) — (\S.*)$")
-LEGACY_3COL_CHECK = "구형 3칸 관측 줄"
+LEGACY_3COL = prose.LEGACY_3COL
+LEGACY_3COL_CHECK = "Legacy three-column observation lines"
 LINE = LINE_2COL
-# 읽기 호환 파서 — 신형 2칸과 구형 3칸을 모두 읽는다.
-# 그룹 번호(1=날짜, 2=좌표, 3=구형 입장 또는 None, 4=내용).
-PARSE_LINE = re.compile(r"^- (\d{4}-\d{2}-\d{2}) · `([^`]+)`(?: · (지지|조건|반례))? — (\S.*)$")
+PARSE_LINE = prose.PARSE_LINE
 URL = re.compile(r"^https?://\S+$")
 # 해석은 되지만 자리가 틀린 줄 — 미해석 참조가 아니다
-NODE_LINE = "노드를 가리키는 근거 줄"
-NOT_AT_END = "관측 절이 노드 끝에 있지 않다"
+NODE_LINE = "Evidence line pointing to a node"
+NOT_AT_END = "Observation section is not at the end of the node"
 
 
 KINDS = ("section", "form", "node", "reference", "date")      # 관측 절 위반의 종류 — `violations`가 내는 전부다
@@ -75,7 +74,7 @@ def legacy_3col_lines(text: str, heads=rechecks.SECTION_HEADS) -> list[str]:
 def to_two_col_text(stance: str | None, text: str) -> str:
     """구형 입장 낱말을 2칸 내용 평문으로 옮긴다(#491). `지지`는 떼고, 그 밖은 이미
     `<낱말>:`로 시작하지 않을 때만 `<낱말>: ` 접두를 붙인다."""
-    if stance and stance != "지지" and not text.startswith(f"{stance}:"):
+    if stance and stance not in ("지지", "supports") and not text.startswith(f"{stance}:"):
         return f"{stance}: {text}"
     return text
 
@@ -147,48 +146,39 @@ def check(vault: Vault, coord: str, idx: "graph.Index | None" = None, records: r
         try:
             p = (external or roots.Roots(vault)).file(alias, rel.strip())
             if p and heading.strip() and rechecks.heading_range(p.read_bytes(), heading.strip()) is None:
-                return f"없는 제목: {coord}"
+                return f"Section heading not found: {coord}"
         except (OSError, ValueError) as e:
             return f"{e}: {coord}"
         return None
     if k == "round":
         parsed = raw.parse_round_coord(coord)
         if parsed is None:
-            return (f"없는 라운드: {coord}" if raw.ROUND_SPEC.match(coord)
-                    else f"라운드가 없는 기록 좌표: {coord}")
+            return (f"Round not found: {coord}" if raw.ROUND_SPEC.match(coord)
+                    else f"Missing round number in record coordinate: {coord}")
         records = records or raw.Records(vault)
         try:
             p = records.file(parsed[0])
             have = records.rounds(p)
         except (OSError, ValueError) as e:     # WriteError는 ValueError다
-            return (f"모호한 좌표: {coord} — 기록 여럿에 걸린다" if e.args[:1] == ("모호한 좌표",)
-                    else f"없는 기록: {coord}")
+            return (f"Ambiguous coordinate: {coord} matches multiple records" if e.args[:1] == ("Ambiguous coordinate",)
+                    else f"Record not found: {coord}")
         if raw.expand_round_coord(coord, have) is None:
-            return f"없는 라운드: {coord}"
+            return f"Round not found: {coord}"
         return None
     target = coord.split("#", 1)[0].strip()
     found = (idx or graph.Index(vault)).resolve(target)[0]
     if found == "node":
-        return f"{NODE_LINE}: {coord} — 노드 근거는 derived-from으로 옮긴다"
+        return f"{NODE_LINE}: {coord} — move the node reference to derived-from"
     if k == "name":
-        return f"알 수 없는 좌표: {coord}"
+        return f"Unknown coordinate: {coord}"
     from .core import resolve_in_root
     p = resolve_in_root(vault, target)
     if found != "nonnode" or p is None or not p.is_file():     # 색인은 디렉터리도 비노드로 본다
-        return f"없는 파일: {coord}"
+        return f"File not found: {coord}"
     heading = coord.partition("#")[2].strip()
     if heading and rechecks.heading_range(p.read_bytes(), heading) is None:
-        return f"없는 제목: {coord}"
+        return f"Section heading not found: {coord}"
     return None
-
-
-def _stray_heads(text: str, start: int | None, heads=rechecks.SECTION_HEADS) -> list[int]:
-    """관측 절이 아닌 자리의 절 제목(`heads`) — 그 아래 줄들은 관측이 아니게 된다. 본문 맨 앞의
-    `# 관측`은 노드 제목이다(`rechecks.evidence_span`) — 세지 않는다."""
-    pats = [(n, re.compile(r"^ {0,3}" + "#" * n + r"[ \t]+" + title + r"[ \t#]*$")) for n, title in heads]
-    return [o for o, line, c, code, _ in contract.md_lines(text)
-            if not code and c == line.rstrip("\r").expandtabs(4) and o != start
-            and any(p.match(c) and (n > 1 or text[:o].strip()) for n, p in pats)]
 
 
 def violations(vault: Vault, text: str, idx: "graph.Index | None" = None, records: raw.Records | None = None,
@@ -196,17 +186,26 @@ def violations(vault: Vault, text: str, idx: "graph.Index | None" = None, record
     """본문의 관측 절이 어기는 것(Mechanism §6-1 4항) — 절의 자리, 줄의 꼴, 좌표의 해석, 날짜. 검증기와
     쓰기 검사와 수리가 이 판정 하나를 쓴다: 판정이 갈리면 쓰기가 받은 것을 검증기가 실패로 센다.
     `heads`는 절을 여는 제목이다(`scan`) — 이행만 옛 제목을 준다."""
-    span = rechecks.evidence_span(text, heads)
-    # 잘못 놓인 절마다 하나다. 노드당 하나로 줄이면 이미 그런 절이 있는 노드에 하나를 더하는 쓰기가 새 위반으로
-    # 보이지 않는다 — 끝의 관측 절 뒤에 절을 붙여 그 절까지 근거에서 빼는 쓰기가 그렇다. 정체는 제목 행이다.
-    out = [Violation("section", NOT_AT_END, NOT_AT_END + ": " + text[o:].split("\n", 1)[0].strip())
-           for o in _stray_heads(text, span[0] if span else None, heads)]
+    out = []
+    span = None
+    for off, end, heading, mixed in prose.observation_sections(text):
+        if mixed:
+            name = "#" * heading[0] + " " + heading[1]
+            reason = (f"Review `{name}` manually. Rename the heading for prose or separate the "
+                      "observation rows from the prose. The section remains part of the claim.")
+            out.append(Violation("form", reason, reason))
+        elif heading in heads:
+            if end == len(text):
+                span = (off, end)
+            else:
+                key = NOT_AT_END + ": " + text[off:].split("\n", 1)[0].strip()
+                out.append(Violation("section", NOT_AT_END, key))
     if span is None:
         return out
     records = records or raw.Records(vault)
     for line, m in scan(text, heads):
         if not m:
-            out.append(Violation("form", f"형식이 다른 관측 줄: {line[:60]}", line))
+            out.append(Violation("form", f"Malformed observation line: {line[:60]}", line))
             continue
         problem = check(vault, m.group(2), idx, records, external)
         if problem:
@@ -216,10 +215,10 @@ def violations(vault: Vault, text: str, idx: "graph.Index | None" = None, record
     return out
 
 
-OLD_HEAD = "옛 관측 절 제목 `## 근거`"
+OLD_HEAD = "Legacy observation heading (## 근거 or ## Evidence)"
 OLD_HEAD_KIND = "old-heading"       # `KINDS`에 없다 — 관측 절 규칙의 위반이 아니라 옛 형식이다
-_OLD_HEADS = frozenset({(2, rechecks.EVIDENCE)})
-_OLD_HEAD_LINE = re.compile(r"^ {0,3}##[ \t]+" + rechecks.EVIDENCE + r"[ \t#]*(?=\r?$)", re.M)
+_OLD_HEADS = rechecks.MIGRATION_HEADS - rechecks.SECTION_HEADS
+_OLD_HEAD_LINE = re.compile(r"^ {0,3}##[ \t]+(근거|Evidence)[ \t#]*(?=\r?$)", re.M)
 
 
 def old_heading(text: str) -> re.Match | None:
@@ -236,14 +235,14 @@ def old_heads(text: str) -> list[Violation]:
     노드 끝 절을 여는 것(`끝`)과 그 밖(`앞`)을 정체로 가른다 — 옛 절 뒤에 `# 관측`을 붙이는 쓰기는 같은
     제목 행을 `끝`에서 `앞`으로 옮기고, 그러면 그 절의 줄들은 근거에서도 제목 이행의 대상에서도 빠진다.
     `violations`와 따로 둔다 — 이미 남은 옛 절은 검증기가 옛 형식으로 알린다(`old_formats`)."""
-    if "##" not in text or rechecks.EVIDENCE not in text:
+    if "##" not in text or not any(title in text for _, title in _OLD_HEADS):
         return []
     heading = old_heading(text)
     out = []
     if heading:
-        out.append(Violation(OLD_HEAD_KIND, OLD_HEAD + " — 노드 끝 절을 연다", OLD_HEAD + ": 끝"))
-    out += [Violation(OLD_HEAD_KIND, OLD_HEAD + " — 노드 끝 절이 아닌 자리에 있다", OLD_HEAD + ": 앞")
-            for _ in _stray_heads(text, heading.start() if heading else None, _OLD_HEADS)]
+        out.append(Violation(OLD_HEAD_KIND, OLD_HEAD + " opens a section at the end of the node", OLD_HEAD + ": end"))
+    out += [Violation(OLD_HEAD_KIND, OLD_HEAD + " occurs before the end of the node", OLD_HEAD + ": earlier")
+            for _, end, _, mixed in prose.observation_sections(text, _OLD_HEADS) if not mixed and end < len(text)]
     return out
 
 
@@ -286,7 +285,7 @@ def check_date(vault: Vault, day: str, coord: str, records: raw.Records | None =
     if lo <= day <= hi:
         return None
     want = lo if lo == hi else f"{lo}..{hi}"
-    return f"관측 날짜 불일치: `{coord}`는 {want} 턴인데 {day}로 적혀 있다"
+    return f"Observation date mismatch: the turn at `{coord}` is dated {want} but was recorded as {day}"
 
 
 def sync_round_dates(vault: Vault, body: str, records: raw.Records | None = None, *,

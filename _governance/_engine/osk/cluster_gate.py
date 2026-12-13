@@ -28,16 +28,17 @@ def require_node_cluster(kind: tuple, dest: str) -> None:
     reject_governance(kind)
     if not placement.is_node_home(kind) or not _is_cluster(kind):
         raise WriteError(
-            f"노드를 둘 수 없는 구획이다: {dest} {kind} — 노드는 군집 안에 둔다. "
-            f"Space 루트 직속과 `_`·`.` 접두 구획은 노드 자리가 아니다 "
-            f"(Mechanism §1 4항)")
+            f"Cannot place a node here: {dest} {kind} — nodes belong inside clusters. Do not place nodes "
+            "directly under the Space root or in directories whose names start with `_` or `.` (Mechanism "
+            "§1(4))")
 
 
 def reject_governance(kind: tuple) -> None:
     if kind[:1] == GOVERNANCE:
         raise WriteError(
-            "통치 구획은 표면 쓰기 대상이 아니다 — 통치 문서의 개정은 정본 "
-            "저장소에서 하고 갱신으로 도달한다 (헌법 3조 6항·시행령 §10 1항)")
+            "This interface cannot write to the governance region — revise governance documents in the "
+            "upstream repository and apply the changes through an update (Constitution Art. 3(6), Bylaws "
+            "§10(1))")
 
 
 def cluster_names(vault: Vault) -> list[str]:
@@ -114,10 +115,10 @@ def _write_ack(vault: Vault, d: dict) -> None:
 def validate_new_cluster(vault: Vault, dest: str, dest_dir: Path | None) -> tuple[bool, list[str], str | None]:
     """신설 군집 경로의 순수 사전 검사 — ACK나 디렉터리를 건드리지 않고 `(top_level, errs, primary)`를 낸다."""
     if dest_dir is None:
-        msg = f"군집 경로가 vault를 벗어난다: {dest}"
+        msg = f"Cluster path resolves outside the vault: {dest}"
         return False, [msg], msg
     if dest_dir.exists() and not dest_dir.is_dir():
-        msg = f"군집 경로에 이미 일반 파일이 있다: {dest}"
+        msg = f"A regular file already exists at the cluster path: {dest}"
         return False, [msg], msg
     parent = dest_dir.parent.resolve()
     space_roots = {(vault.root / vault.scope).resolve(), (vault.root / vault.domain).resolve(),
@@ -126,10 +127,10 @@ def validate_new_cluster(vault: Vault, dest: str, dest_dir: Path | None) -> tupl
     errs: list[str] = []
     primary: str | None = None
     if not top_level and not placement.hub_file(parent):
-        msg = (f"선언되지 않은 군집이다: {dest}. 신설은 Space 루트 바로 아래이거나 "
-               f"**허브가 있는 군집 안**이어야 한다(Mechanism §1 2항 · 시행령 §3 7항). "
-               f"`{parent.name}`에 먼저 동명 허브 노드를 만들면 그 안에 분화할 수 "
-               f"있다. 지금 쓸 수 있는 군집: {', '.join(cluster_names(vault)) or '없음'}")
+        msg = (f"Undeclared cluster: {dest}. Create new clusters directly under the Space root or **inside "
+               "a cluster that has a hub** (Mechanism §1(2), Bylaws §3(7)). To create a subcluster in `"
+               f"{parent.name}`, first create a hub node there with the same name as the parent cluster. "
+               f"Available clusters: {', '.join(cluster_names(vault)) or 'None'}")
         primary = msg
         errs.append(msg)
     try:
@@ -139,7 +140,7 @@ def validate_new_cluster(vault: Vault, dest: str, dest_dir: Path | None) -> tupl
         errs.extend(e.violations)
     name_errs = title_errors(dest_dir.name)
     if name_errs:
-        primary = primary or "군집 이름 부적격 — 이름이 곧 디렉토리명이다"
+        primary = primary or "Invalid cluster name — the name is used directly as the directory name"
         errs.extend(name_errs)
     return top_level, list(dict.fromkeys(errs)), primary
 
@@ -179,11 +180,11 @@ def new_cluster_gate(vault: Vault, dest: str, dest_dir: Path | None, doing: str)
     pending[key] = now
     _write_ack(vault, pending)
     raise WriteError(
-        "새 군집 신설 — 1차 확인 거부 (쓰지 않았다)",
-        [f"`{dest}`는 아직 없는 군집이라 {doing} **새 군집을 만든다**. "
-         f"그 신설이 시행령이 맡긴 것인지 확인한 뒤 **같은 요청을 그대로 다시** "
-         f"보내라(1시간 안의 재시도는 통과한다) — 노드를 써서 세션의 소속 scope를 "
-         f"여는 것은 시행령 §3 9항, 주기 처리가 domain을 여는 것은 §3 1항을 따른다. "
-         f"노드를 옮겨 scope를 여는 것과 그 밖의 최상위 군집 신설은 사용자의 허락을 "
-         f"확인한 뒤 다시 보낸다(Mechanism §6-2 3항). 기존 군집을 쓰려던 것이면 "
-         f"여기서 골라라: {', '.join(cluster_names(vault)) or '없음'}"])
+        "Creating a new cluster requires confirmation — initial request declined (nothing written)",
+        [f"`{dest}` does not exist yet. {doing} will **create a new cluster**. Check whether the Bylaws "
+         "authorize you to create it, then **resend the exact same request** (a retry within 1 hour passes "
+         "this check). Bylaws §3(9) covers creating the session's own scope by writing a node, and §3(1) "
+         "covers creating a domain during periodic processing. To create a scope by moving a node or to "
+         "create any other top-level cluster, confirm the user's permission before resending (Mechanism "
+         "§6-2(3)). If you meant to use an existing cluster, choose one here: "
+         f"{', '.join(cluster_names(vault)) or 'None'}"])

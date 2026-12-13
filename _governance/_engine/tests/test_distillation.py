@@ -693,7 +693,7 @@ def _child():
                 self.args["body"] += "\n\n# 관측\n\n- 2026-11-09 · 사용자 대화 · 지지 — not a coordinate"
                 with self.assertRaises(write.WriteError) as caught:
                     self.create()
-                self.assertTrue(any(v.startswith("형식이 다른 관측 줄") for v in caught.exception.violations),
+                self.assertTrue(any(v.startswith("Malformed observation line") for v in caught.exception.violations),
                                 caught.exception.violations)
                 self.assertFalse((VAULT.root / "00_Scope/W1" / (self.args["title"] + ".md")).exists())
 
@@ -718,7 +718,7 @@ def _child():
                 self.assertEqual(out["distillation"]["status"], "complete")
                 self.assertIn("review_summary", out)
                 self.assertEqual(out["review_summary"]["summary"], "수동 승인 뒤 적용")
-                self.assertIn("distill 없이", out["review_summary"]["note"])
+                self.assertIn("omit distill", out["review_summary"]["note"])
                 # Reusing the same distill key for the summary follow-up is refused.
                 with self.assertRaises(write.WriteError) as caught:
                     D.update_node(
@@ -947,7 +947,7 @@ def _child():
                     "version": 1, "event_id": eid, "kind": "distilled",
                     "node_id": failed["id"], "sources": [{"ref": "other", "hash": "sha256:00"}],
                 }]
-                self.assertTrue(any("event_id 충돌" in e for e in provenance.schema_errors(bad_rows)))
+                self.assertTrue(any("event_id conflict" in e for e in provenance.schema_errors(bad_rows)))
                 with self.assertRaises(write.WriteError):
                     provenance.record_distilled(VAULT, key, failed["id"],
                                                 [{"ref": "other", "hash": "sha256:00"}], event_id=eid)
@@ -1389,7 +1389,7 @@ def _child():
                     res = m.read_cited(node=nid)
                     self.assertTrue(res["ok"], res)
                     self.assertEqual([c["event_id"] for c in res.get("conflicts") or ()], [eid])
-                    self.assertTrue(any("event_id 충돌" in w for w in res.get("warnings") or ()))
+                    self.assertTrue(any("event_id conflict" in w for w in res.get("warnings") or ()))
                     # 충돌한 이벤트는 원장·로컬 저널 어느 경로로도 정상 active 출처로 반환되면 안 된다
                     self.assertEqual(res["sources"], [])
                 finally:
@@ -1401,7 +1401,7 @@ def _child():
                 too_small = m.read_cited(node=nid, max_chars=200)
                 self.assertFalse(too_small["ok"], too_small)
                 msg = "; ".join(too_small.get("violations") or ())
-                m_min = re.search(r"최소 (\d+) 이상", msg)
+                m_min = re.search(r"Set it to at least (\d+)", msg)
                 self.assertIsNotNone(m_min, msg)
                 needed = int(m_min.group(1))
                 self.assertGreater(needed, 200)
@@ -1416,7 +1416,7 @@ def _child():
                 empty_small = m.read_cited(node=empty_node["id"], max_chars=200)
                 self.assertFalse(empty_small["ok"], empty_small)
                 msg_empty = "; ".join(empty_small.get("violations") or ())
-                m_empty = re.search(r"최소 (\d+) 이상", msg_empty)
+                m_empty = re.search(r"Set it to at least (\d+)", msg_empty)
                 self.assertIsNotNone(m_empty, msg_empty)
                 empty_needed = int(m_empty.group(1))
                 self.assertGreater(empty_needed, 200)
@@ -2362,7 +2362,7 @@ def _child():
                             other = dict(remote, rid=core._next_rid(remote["rid"]), provenance_seen=[])
                             with path.open("a", encoding="utf-8") as f:
                                 f.write(json.dumps(other) + "\n")
-                            with self.assertRaisesRegex(ValueError, "다시 검토"):
+                            with self.assertRaisesRegex(ValueError, "Review again"):
                                 provenance.recover_revert(v, reg, one)
                         branches = approvals.divergence(v, reg)
                         self.assertEqual(len(branches), 2 if fork else 1)
@@ -2484,7 +2484,7 @@ def _child():
                             VAULT, f"S2bBlock3Col_{stance}", "block",
                             f"본문.\n\n# 관측\n\n- 2026-11-10 · `{c1}` · {stance} — 차단 대상\n",
                             "fable-5", space="00_Scope/W1")
-                    self.assertTrue(any("구형 3칸 관측 줄" in v for v in caught.exception.violations),
+                    self.assertTrue(any("legacy three-column observation line" in v for v in caught.exception.violations),
                                     caught.exception.violations)
                     self.assertIn(node_checks.EVIDENCE_FORMAT, caught.exception.violations)
                     self.assertFalse((VAULT.root / f"00_Scope/W1/S2bBlock3Col_{stance}.md").exists())
@@ -2509,8 +2509,8 @@ def _child():
                 self.assertGreaterEqual(leg_rep.get("lines", 0), 2)
                 self.assertEqual(validate.evidence_errors(VAULT, contract.parse(p).body, []), [])
                 self.assertNotIn("S2bLegacy3ColHost", rep.get("evidence_section") or {})
-                self.assertFalse(any("근거 절" in d or "노드 계약" in d for d in rep.get("fail") or ()),
-                                 rep.get("fail"))
+                self.assertFalse(any(name == "Evidence section" or name.startswith("Node contract (")
+                                     for group in rep["fail"] for name in group), rep["fail"])
                 # 무관한 본문 수정 통과
                 u1 = write.update_node(VAULT, base["id"], old_text="초기 본문.", new_text="개정된 본문.")
                 self.assertTrue(u1["ok"], u1)
@@ -2521,11 +2521,11 @@ def _child():
                 # 기존 3칸과 동일한 3칸 줄을 하나 더 복사 추가하거나, 기존 3칸을 3칸으로 수정하면 차단
                 with self.assertRaises(write.WriteError) as dup3:
                     write.update_node(VAULT, base["id"], old_text=leg1, new_text=f"{leg1}\n{leg1}")
-                self.assertTrue(any("구형 3칸 관측 줄" in v for v in dup3.exception.violations))
+                self.assertTrue(any("legacy three-column observation line" in v for v in dup3.exception.violations))
                 with self.assertRaises(write.WriteError) as mod3:
                     write.update_node(VAULT, base["id"], old_text=leg1,
                                       new_text=f"- 2026-11-10 · `{c1}` · 조건 — 수정된 3칸")
-                self.assertTrue(any("구형 3칸 관측 줄" in v for v in mod3.exception.violations))
+                self.assertTrue(any("legacy three-column observation line" in v for v in mod3.exception.violations))
                 # 기존 3칸을 2칸으로 전환하거나 삭제하는 수정은 통과
                 u3 = write.update_node(VAULT, base["id"], old_text=leg1,
                                        new_text=f"- 2026-11-10 · `{c1}` — 2칸으로 전환")
@@ -2730,19 +2730,19 @@ def _child():
                         VAULT, {"key": "r2-dom-raw-create", "sources": [r1], "hub": "DomR2"},
                         title="DomR2RawCreate", summary="bad", body="Domain raw 금지.",
                         drafter="fable-5", space=dom_space)
-                self.assertTrue(any("Domain 노드는 인용 기록" in v for v in d_create.exception.violations))
+                self.assertTrue(any("Domain nodes cannot directly distill or reaffirm citation records" in v for v in d_create.exception.violations))
                 with self.assertRaises(write.WriteError) as d_mixed:
                     D.update_node(
                         VAULT, {"key": "r2-dom-mixed-upd", "sources": [scope_src["id"], r1], "hub": "DomR2"},
                         name=dom_node["id"], body="기존 Domain 결정 문장이 여기에 있습니다.\n\n혼합 시도.",
                         expect_hash=core.sha256_file(VAULT.root / dom_node["path"]))
-                self.assertTrue(any("Domain 노드는 인용 기록" in v for v in d_mixed.exception.violations))
+                self.assertTrue(any("Domain nodes cannot directly distill or reaffirm citation records" in v for v in d_mixed.exception.violations))
                 with self.assertRaises(write.WriteError) as d_cov:
                     D.record_covered(
                         VAULT, {"key": "r2-dom-raw-cov", "sources": [r1],
                                 "covered_by": "기존 Domain 결정 문장이 여기에 있습니다."},
                         name=dom_node["id"])
-                self.assertIn("Domain 노드는 인용 기록", str(d_cov.exception))
+                self.assertIn("Domain nodes cannot directly distill or reaffirm citation records", str(d_cov.exception))
                 self.assertEqual(len(provenance.read_rows(VAULT)), before_rows)
                 # Scope 노드만 출처로 삼는 Domain 증류는 정상 허용
                 d_ok = D.create_node(
@@ -2758,13 +2758,13 @@ def _child():
                 self.assertEqual(ledger_only["distillation"]["status"], "complete", ledger_only)
                 with self.assertRaises(write.WriteError) as mv_err:
                     node_moves.move_nodes(VAULT, [ledger_only["id"]], dom_space)
-                self.assertTrue(any("Domain의 인용 기록 직접 참조" in v for v in mv_err.exception.violations),
+                self.assertTrue(any("Direct reference from Domain to a citation record (provenance ledger)" in v for v in mv_err.exception.violations),
                                 mv_err.exception.violations)
                 # 3) P1-1: topology_check 가 Domain 노드의 활성 원료 provenance 를 전역 위반으로 잡는다
                 s_r2 = D._source(VAULT, r2, graph.Index(VAULT))
                 bad_eid = provenance.record_distilled(VAULT, "r2-manual-dom-prov", dom_node["id"], [s_r2])
                 topo_errs = topology.topology_check(VAULT, graph.Index(VAULT))
-                self.assertTrue(any("Domain의 인용 기록 직접 참조(출처 원장)" in e and "DomR2Existing" in e
+                self.assertTrue(any("Direct reference from Domain to a citation record (provenance ledger)" in e and "DomR2Existing" in e
                                     for e in topo_errs), topo_errs)
                 # 승인본 blob 매칭도 Domain+raw 를 거부한다
                 self.assertFalse(ds.approved_blob_matches(
@@ -2783,14 +2783,14 @@ def _child():
                         VAULT, "CrBypass3Col", "cr",
                         f"주장.\r\r# 관측\r\r- 2026-11-10 · `{c1}` · 지지 — CR 우회 시도",
                         "fable-5", space="00_Scope/W1")
-                self.assertTrue(any("구형 3칸 관측 줄" in v for v in cr_3col.exception.violations),
+                self.assertTrue(any("legacy three-column observation line" in v for v in cr_3col.exception.violations),
                                 cr_3col.exception.violations)
                 with self.assertRaises(write.WriteError) as cr_dom:
                     write.create_node(
                         VAULT, "CrBypassDom", "cr dom",
                         f"주장.\r\r# 관측\r\r- 2026-11-10 · `{c1}` — CR Domain 우회",
                         "fable-5", space=dom_space)
-                self.assertTrue(any("Domain의 인용 기록 직접 참조" in v for v in cr_dom.exception.violations),
+                self.assertTrue(any("Direct reference from Domain to a citation record" in v for v in cr_dom.exception.violations),
                                 cr_dom.exception.violations)
                 # CR 단독 개행에서도 update_node 의 날짜 자동 정렬(sync_round_dates)이 정상 동작한다
                 sid = "r2-cr-date-sync"

@@ -78,8 +78,7 @@ def engine_files(root: Path | None = None) -> list[Path]:
             if f.endswith(".py"):
                 out.append(Path(dirpath) / f)
     if not out:
-        raise OSError(f"엔진 `.py`를 하나도 찾지 못했다: {root} — "
-                      f"판을 잴 수 없다")
+        raise OSError(f"No engine `.py` files found in {root} — cannot determine the engine version")
     return sorted(out, key=lambda p: p.relative_to(root).as_posix())
 
 
@@ -126,7 +125,7 @@ def on_disk() -> str:
     d = _measure()
     if d == UNKNOWN:
         raise EpochError(
-            f"엔진 파일을 읽지 못해 디스크의 판을 잴 수 없다: {ENGINE_ROOT}")
+            f"Cannot determine the engine version on disk — failed to read the engine files in {ENGINE_ROOT}")
     return d
 
 
@@ -134,6 +133,5 @@ def stale() -> bool:
     """이 프로세스가 낡았는가 — 적재판과 디스크판이 다른가."""
     if _LOADED == UNKNOWN:
         raise EpochError(
-            "이 프로세스는 시작할 때 자기 판을 잡지 못했다 — 낡았는지 판정할 "
-            "수 없다")
+            "This process could not record its version at startup, so it cannot tell whether it is stale")
     return _LOADED != on_disk()

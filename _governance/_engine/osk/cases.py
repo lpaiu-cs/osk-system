@@ -24,7 +24,7 @@ from .errors import WriteError
 from .signatures import parse_case
 from .vault import Vault
 
-VERDICTS = ("기각", "수정", "존치")
+VERDICTS = tuple(case_state.VERDICT_ALIASES.values())
 SCHEMA_VERSION = 2          # `pre_sign` 없는 새 형식 (Mechanism §4 4항)
 HEADER_ORDER = ("case_no", "status", "parties", "docketed_at", "verdict", "verdict_at",
                 "applied", "schema_version")
@@ -41,7 +41,7 @@ def _records(vault: Vault) -> list[dict]:
     # 재개는 ledger_append의 구조 검사를 거치지 않는다.
     damage = ledger_damage(recs, vault.candidates)
     if damage:
-        raise CaseError("후보 대장 손상 — 처분하지 않는다", damage)
+        raise CaseError("Corrupt candidate ledger — no disposition recorded.", damage)
     return recs
 
 
@@ -50,12 +50,12 @@ def _disposed(basis: str, case_no: str | None = None):
     들어온 사이의 경합을 닫는다)."""
     def check(recs: list[dict]) -> str | None:
         if case_no and any(r.get("kind") == "docket" and r.get("case_no") == case_no for r in recs):
-            return f"이미 배정된 사건번호 {case_no} — 다시 입건한다"
+            return f"Case number {case_no} is already assigned. Docket the case again."
         slot = case_state.by_basis(recs).get(basis, {})
         if slot.get("conflict"):
             return case_state.conflict_message(slot)
         d = slot.get("disposition")
-        return f"이미 처분된 후보다 — {d.get('kind')} {d.get('rid')}" if d else None
+        return f"Candidate already has a disposition: {d.get('kind')} {d.get('rid')}" if d else None
     return check
 
 
@@ -63,13 +63,13 @@ def _find(recs: list[dict], ref: str) -> dict:
     """후보 기록의 `rid` 또는 그 유일한 앞부분으로 후보를 찾는다."""
     ref = (ref or "").strip()
     if len(ref) < 4:
-        raise CaseError(f"후보를 가리킬 rid가 너무 짧다: {ref!r} — `osk case list`의 rid를 쓴다")
+        raise CaseError(f"rid too short to identify a candidate: {ref!r}. Use the rid from `osk case list`.")
     hits = {r["basis"] for r in recs if r.get("basis_version") == 1 and r.get("basis")
             and r.get("kind") == "candidate" and str(r.get("rid", "")).startswith(ref)}
     if not hits:
-        raise CaseError(f"그런 충돌 후보가 없다: {ref} — `osk case list`로 확인한다")
+        raise CaseError(f"No conflict candidate found for {ref}. Check `osk case list`.")
     if len(hits) > 1:
-        raise CaseError(f"rid 앞부분 {ref}가 후보 {len(hits)}건에 맞는다 — 더 길게 준다")
+        raise CaseError(f"rid prefix {ref} matches {len(hits)} candidates. Use a longer prefix.")
     slot = case_state.by_basis(recs)[hits.pop()]
     if slot["conflict"]:
         raise CaseError(case_state.conflict_message(slot))
@@ -136,7 +136,7 @@ def _split_case(path: Path) -> tuple[dict, str, str]:
     data = path.read_bytes()
     head = parse_case(path)
     if head is None:
-        raise CaseError(f"사건 기록의 머리를 읽지 못했다: {path.name} — 고치지 않았다")
+        raise CaseError(f"Could not read the case header in {path.name}. No changes made.")
     # 머리와 같은 줄바꿈으로 가른다 — `parse_case`는 `read_text`로 CRLF를 접어 읽는다. 접지 않으면 CRLF로
     # 저장된 사건 기록에는 `\n\n`이 없어 본문이 비고, 판결이 근거와 심의 경과를 지운다
     text = data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
@@ -157,11 +157,12 @@ def _new_case_text(case_no: str, cand: dict, disp: dict, titles: list[str]) -> s
     head = {"case_no": case_no, "status": "docketed", "parties": list(cand.get("nodes") or []),
             "docketed_at": disp.get("at"), "verdict": None, "verdict_at": None, "applied": None,
             "schema_version": SCHEMA_VERSION}
-    reason = cand.get("reason") or "(없음)"
-    return (_header_text(head) + "\n\n"
-            f"# {case_no}\n\n## 당사자\n\n" + "".join(f"- [[{t}]]\n" for t in titles)
-            + f"\n## 근거\n\n- 유형: {cand.get('type')}\n- 후보: {cand.get('rid')} ({cand.get('at')})\n"
-            f"- 사유: {reason}\n\n## 심의 경과\n\n- {disp.get('at')} 입건\n")
+    reason = cand.get("reason") or "(None)"
+    return (_header_text(head) + f"\n\n# {case_no}\n\n## Parties\n\n" + "".join(f"- [[{t}]]\n" for t in titles)
+            + (f"\n## Evidence\n\n- Type: {cand.get('type')}\n"
+               f"- Candidate: {cand.get('rid')} ({cand.get('at')})\n"
+               f"- Reason: {reason}\n\n## Deliberation history\n\n"
+               f"- {disp.get('at')} Docketed\n"))
 
 
 # ── 당사자 표지 ─────────────────────────────────────────────────────────
@@ -181,7 +182,7 @@ def _party_paths(vault: Vault, idx, ids, gone: list | None = None) -> dict[str, 
         else:
             missing.append(i)
     if missing:
-        raise CaseError(f"당사자 노드를 찾지 못했다(삭제·모호): {missing} — 쓰지 않았다")
+        raise CaseError(f"Party nodes missing or ambiguous: {missing}. Nothing written.")
     return out
 
 
@@ -241,7 +242,8 @@ def _swap(vault: Vault, ids: dict[str, Path], case_no: str) -> list[str]:
             for t in node.edges("conflicts"):
                 errs += topology.conflicts_errors(idx, path.stem, node, t, idx.resolve(t), cases)
         if errs:
-            raise CaseError("존치 치환 뒤 위상 검사가 실패했다 — 당사자 노드를 원상으로 돌렸다", errs)
+            raise CaseError("The topology check failed after applying “both stand”. The party nodes were "
+                            "restored.", errs)
     except Exception as exc:
         kept = []
         for path, before, mine in reversed(written):
@@ -251,9 +253,10 @@ def _swap(vault: Vault, ids: dict[str, Path], case_no: str) -> list[str]:
                 kept.append(path.stem)
         if kept:
             raise CaseError(
-                "존치 치환을 마치지 못했다 — 치환한 뒤 바깥에서 고쳐진 당사자는 원상으로 돌리지 않았다",
-                [f"{exc}", f"치환된 채로 둔 당사자: {', '.join(kept)} — 덮으면 그 편집을 잃는다. 같은 판결을 "
-                           f"다시 부르면 남은 당사자를 마저 치환한다"]) from exc
+                "Could not finish applying “both stand”. Party nodes edited externally after substitution "
+                "were left unchanged.",
+                [f"{exc}", f"Substitutions kept for {', '.join(kept)}. Rolling them back would erase later "
+                           "edits. Reapply the same verdict to finish the remaining parties."]) from exc
         raise
     return [i for i, *_ in plan]
 
@@ -267,13 +270,14 @@ def dismiss(vault: Vault, ref: str, reason: str = "") -> dict:
         slot = _find(recs, ref)
         cand, disp = slot["candidate"], slot["disposition"]
         if disp is not None:
-            raise CaseError(f"이미 처분된 후보다 — {disp.get('kind')} {disp.get('rid')}"
+            raise CaseError(f"Candidate already has a disposition: {disp.get('kind')} {disp.get('rid')}"
                             + (f" ({disp.get('case_no')})" if disp.get("case_no") else ""))
         rec = ledger_append(vault.candidates, {
             "kind": "dismiss", "basis": cand["basis"], "basis_version": 1, "type": cand.get("type"),
             "nodes": list(cand.get("nodes") or []), "reason": reason}, expect=_disposed(cand["basis"]))
         return {"ok": True, "dismissed": cand.get("rid"), "rid": rec["rid"],
-                "note": "각하했다 — 사건이 아니며 같은 근거로는 다시 상정되지 않는다"}
+                "note": "Candidate dismissed before docketing. No case was opened, and the same basis key "
+                        "will not trigger another submission."}
 
 
 def docket(vault: Vault, ref: str) -> dict:
@@ -283,7 +287,7 @@ def docket(vault: Vault, ref: str) -> dict:
         slot = _find(recs, ref)
         cand, disp = slot["candidate"], slot["disposition"]
         if disp is not None and disp.get("kind") == "dismiss":
-            raise CaseError(f"각하된 후보는 입건하지 않는다 — {disp.get('rid')}")
+            raise CaseError(f"Cannot docket a dismissed candidate: {disp.get('rid')}")
         idx = graph.Index(vault)
         parties = _party_paths(vault, idx, cand.get("nodes") or [])
         resumed = disp is not None
@@ -295,13 +299,13 @@ def docket(vault: Vault, ref: str) -> dict:
                 expect=_disposed(cand["basis"], number))
         case_no = str(disp.get("case_no"))
         if not re.match(CASE_RE, case_no):
-            raise CaseError(f"입건 기록의 사건번호가 형식에 맞지 않는다: {case_no}")
+            raise CaseError(f"Invalid case number in docket entry: {case_no}")
         path = _case_path(vault, case_no)
         if path.exists():
             head = parse_case(path) or {}
             if (head.get("case_no") != case_no or head.get("status") != "docketed"
                     or set(head.get("parties") or []) != set(parties)):
-                raise CaseError(f"입건을 재개할 수 없다 — {case_no}의 상태와 당사자를 확인한다")
+                raise CaseError(f"Cannot resume docketing. Check the status and parties for {case_no}.")
         else:
             text = _new_case_text(case_no, cand, disp, [p.stem for p in parties.values()])
             atomic_create(path, text.encode("utf-8"))
@@ -309,27 +313,29 @@ def docket(vault: Vault, ref: str) -> dict:
         return {"ok": True, "case_no": case_no, "path": str(path.relative_to(vault.root).as_posix()),
                 "parties": [p.stem for p in parties.values()], "marked": len(marked),
                 **({"resumed": True} if resumed else {}),
-                "note": "입건했다 — 심의 뒤 `osk case adjudicate`로 판결한다"}
+                "note": "Case docketed. After deliberation, run `osk case adjudicate` to record the verdict."}
 
 
 def _verdict_errors(verdict: str, text: str, resumed: bool) -> None:
     if verdict not in VERDICTS:
-        raise CaseError(f"판결 출구는 기각·수정·존치다: {verdict}")
+        raise CaseError(f"Unknown verdict: {verdict}. Choose dismissed, revise or \"both stand\".")
     if not resumed and verdict == "수정" and not text.strip():
-        raise CaseError("수정 판결은 무엇을 고쳤는지 판결문(--text)에 적는다 — 판례가 된다")
+        raise CaseError("For a revise verdict, describe what changed with --text. The verdict will serve as "
+                        "precedent.")
 
 
 def _open_case(vault: Vault, case_no: str, verdict: str) -> tuple[Path, dict, str, str]:
     """판결할 사건 — (자리, 머리, 본문, 원 해시). 다른 출구로 이미 판결된 사건은 거부한다."""
     path = _case_path(vault, case_no)
     if not re.match(CASE_RE, case_no) or not path.is_file():
-        raise CaseError(f"그런 사건이 없다: {case_no}")
+        raise CaseError(f"Case not found: {case_no}")
     head, body, orig = _split_case(path)
     status, prior = str(head.get("status")), head.get("verdict")
     if status not in ("docketed", "adjudicated"):
-        raise CaseError(f"사건 상태를 알 수 없다: {status}")
+        raise CaseError(f"Unknown case status: {status}")
     if status == "adjudicated" and str(prior) != verdict:
-        raise CaseError(f"이미 {prior}(으)로 판결된 사건이다 — 판결은 바꾸지 않는다")
+        label = case_state.VERDICT_LABELS.get(str(prior), prior)
+        raise CaseError(f"This case already has a verdict of {label}. The verdict cannot be changed.")
     return path, head, body, orig
 
 
@@ -337,8 +343,9 @@ def _close(path: Path, head: dict, body: str, orig: str, verdict: str, text: str
     """사건 머리를 닫고 심의 경과와 판결문을 본문 끝에 잇는다(시행령 §9 3항)."""
     at = now_iso()
     head.update(status="adjudicated", verdict=verdict, verdict_at=at,
-                applied=(f"conflicts 상호 치환: {names}" if verdict == "존치" else f"conflicts 제거: {names}"))
-    tail = body.rstrip("\n") + f"\n- {at} 판결: {verdict}\n\n## 판결\n\n{verdict}"
+                applied=(f"Replaced conflicts with reciprocal links: {names}" if verdict == "존치" else f"Removed conflicts: {names}"))
+    label = case_state.VERDICT_LABELS[verdict]
+    tail = body.rstrip("\n") + f"\n- {at} Verdict: {label}\n\n## Verdict\n\n{label}"
     tail += f" — {text.strip()}\n" if text.strip() else "\n"
     atomic_write(path, (_header_text(head) + "\n\n" + tail).encode("utf-8"), expect_hash=orig)
 
@@ -350,6 +357,7 @@ def adjudicate(vault: Vault, case_no: str, verdict: str, text: str = "") -> dict
     판결문에 적고 표지를 뗀다. 같은 판결을 다시 부르면 적용만 마저 한다. 입건 뒤에 지워진 당사자는
     건너뛰고 남은 당사자에게 적용한다 — 중복 사건은 한쪽을 지우는 것이 흔한 수정이다."""
     with nodefile.mutation(vault):
+        verdict = case_state.VERDICT_ALIASES.get(verdict, verdict)
         path, head, body, orig = _open_case(vault, case_no, verdict)
         for slot in case_state.by_basis(_records(vault)).values():
             if any(r.get("case_no") == case_no for r in slot["conflict"]):
@@ -359,15 +367,15 @@ def adjudicate(vault: Vault, case_no: str, verdict: str, text: str = "") -> dict
         gone: list[str] = []
         parties = _party_paths(vault, graph.Index(vault), head.get("parties") or [], gone)
         if verdict == "존치" and len(parties) < 2:
-            raise CaseError("존치는 둘 이상의 당사자 사이에서만 성립한다"
-                            + (f" — 사라진 당사자: {gone}. 기각이나 수정으로 닫는다" if gone else ""))
+            raise CaseError("The “both stand” verdict requires at least two parties"
+                            + (f" — missing parties: {gone}. Close with dismissed or revise." if gone else ""))
         if not resumed:
-            names = ", ".join(p.stem for p in parties.values()) or "(남은 당사자 없음)"
+            names = ", ".join(p.stem for p in parties.values()) or "(No remaining parties)"
             _close(path, head, body, orig, verdict, text,
-                   names + (f" · 사라진 당사자: {', '.join(gone)}" if gone else ""))
+                   names + (f" · Missing parties: {', '.join(gone)}" if gone else ""))
         changed = (_swap(vault, parties, case_no) if verdict == "존치"
                    else _mark(vault, parties, case_no, attach=False))
         return {"ok": True, "case_no": case_no, "verdict": verdict,
                 "parties": [p.stem for p in parties.values()], "changed": len(changed),
                 **({"gone": gone} if gone else {}), **({"resumed": True} if resumed else {}),
-                "note": "판결을 적용했다 — 사건 기록은 판례로 남는다"}
+                "note": "Verdict applied. The case file is retained as precedent."}

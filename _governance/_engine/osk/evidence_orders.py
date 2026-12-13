@@ -23,47 +23,62 @@ from datetime import date
 from . import conversation_cite, evidence_migration as em, evidence_repair as er, roots, secrets
 from .vault import Vault
 
-ORDER = ("outside", "conversation", "record", "date", "rewrite", "section", "held")      # 지시서에 싣는 순서
-TITLE = {"outside": "어디에도 없는 경로", "conversation": "대화를 이름으로 댄 줄", "record": "vault에 없는 인용 기록",
-         "date": "날짜가 어긋난 줄", "rewrite": "꼴이나 좌표가 다른 줄", "section": "노드 가운데 남은 관측 절",
-         "held": "수리가 쓰지 않은 노드"}
-FORM = "- YYYY-MM-DD · `좌표` — 보인 것"
-HOW = (f"줄마다 출처를 찾아 관측 절에 형식대로 다시 적는다 — `{FORM}`. 한 줄씩 "
-       "`update_node(name=<노드 제목>, old_text=<아래의 줄 그대로>, new_text=<고친 줄>)`로 바꾼다. 노드 제목은 "
-       "경로의 파일 이름이다. 출처는 찾는 것이지 만드는 것이 아니다 — 줄이 적은 것을 실제로 보인 출처가 없으면 "
-       "그 줄은 그대로 둔다.")
-LAST = ("다 돌고도 남은 줄은 사용자에게 알린 뒤 `osk doctor --repair unsourced`로 내린다(글은 본문의 "
-        "`## 출처 미확인 관측` 절에 남고 근거에서만 빠진다).")
+ORDER = ("outside", "conversation", "record", "date", "rewrite", "section", "mixed", "held")      # 지시서에 싣는 순서
+TITLE = {"outside": "Paths not found", "conversation": "Lines that name a conversation", "record": "Citation records missing from the vault",
+         "date": "Lines with mismatched dates", "rewrite": "Lines with format or coordinate errors", "section": "Observation sections left in the middle of a node",
+         "mixed": "English headings that need a decision", "held": "Nodes left unchanged by repair"}
+FORM = "- YYYY-MM-DD · `coordinate` — what it showed"
+HOW = (f"Find the source for each line and rewrite it in the observation section using this format: ``{FORM}``. "
+       "Replace one line at a time with `update_node(name=<node title>, old_text=<exact line below>, "
+       "new_text=<corrected line>)`. The node title is the file name in the path. Never invent a source. "
+       "Leave the line unchanged if no source actually shows what it says.")
+LAST = ("Tell the user which lines remain after checking them all, then move those lines out of evidence "
+        "with `osk doctor --repair unsourced`. The text stays in the body under `## Unverified "
+        "observations` and no longer counts as evidence.")
 TODO = {
-    "outside": ("좌표 칸의 경로가 vault에도 이 기기에 놓인 외부 루트에도 없다. vault 안에서 옮겨진 파일이면 지금의 "
-                "경로로 줄을 고친다. 외부 저장소의 파일이면 사용자에게 그 저장소가 이 기기의 어디에 있는지 묻는다 — "
-                "사용자가 `osk roots declare <별칭> --note <설명>`과 `osk roots mount <별칭> <위치>`로 올리면(둘 다 "
-                "사용자의 명령이다) 다음 `osk doctor --repair`가 별칭 좌표로 바로잡는다. 웹에 있는 문서면 열어서 "
-                "확인한 URL을 좌표로 적는다."),
-    "conversation": ("줄이 대화를 이름으로 댔다. 대화는 인용해야 근거가 된다. (1) 아래 후보 턴을 "
-                     "`read_cited(ref=<native:…>)`로 읽어, 줄이 적은 것을 실제로 보인 턴을 고른다. (2) "
-                     "`cite_round(conversation=<대화>, turn=<턴 ID>)`로 인용한다 — 후보에 없으면 그 턴의 사용자 발화 "
-                     "일부를 `quote`로 준다(응답이 끝나지 않은 마지막 턴은 읽히지 않아 후보에 싣지 않는다). (3) 응답의 "
-                     "`observation_line`을 양식으로, 그 `coordinate`와 날짜로 줄을 "
-                     "고친다. 줄이 적은 것을 보인 턴이 없으면 인용하지 않는다. 원본이 이 기기에 없는 대화는 그 대화를 "
-                     "한 기기에서 `osk doctor --repair`를 다시 실행한다. 원본을 읽지 못한 대화는 그 까닭이 인용도 "
-                     "막는다 — 까닭을 사용자에게 알린다."),
-    "record": ("좌표가 가리키는 인용 기록이나 라운드가 vault에 없다. 다른 기기에서 인용하고 아직 동기화되지 않았으면 "
-               "동기화한 뒤 다시 잰다. 어디에도 없으면 그 좌표는 되살릴 수 없다 — 어느 대화의 어느 턴이었는지 알면 "
-               "`cite_round`로 다시 인용해 받은 `coordinate`로 줄을 고치고, 모르면 그대로 둔다."),
-    "date": ("줄의 날짜가 인용한 턴의 날짜와 다르다. `osk doctor --migrate`의 날짜 맞춤이 고친다. 그 뒤에도 남으면 "
-             "까닭에 적힌 날짜로 줄을 고친다."),
-    "rewrite": ("꼴이 다르거나 좌표가 해석되지 않는다. 까닭을 읽고 줄을 형식대로 다시 적는다. 좌표는 넷 가운데 "
-                "하나다 — 대화의 턴은 `cite_round`가 주는 `coordinate`, vault의 파일은 루트 기준 경로, 외부 저장소의 "
-                "파일은 별칭 좌표(`<별칭>:<경로>`), 그 밖(PR·이슈·커밋·웹 문서)은 열어서 확인한 URL. 노드를 "
-                "가리키는 줄은 관측 절에서 지우고 그 노드의 제목을 `derived-from`에 단다(`add_edges`). 대화를 "
-                "가리키면서 어느 대화인지 적지 않은 줄은, 그 대화를 알 때만(지금의 대화이거나 사용자가 알려 주면) "
-                "`cite_round`로 인용한다."),
-    "section": ("노드 끝이 아닌 자리에 관측 절이 남았다. 줄이 아닌 글이 섞여 있거나 노드가 보류돼 기계가 합치지 "
-                "않았다. 노드를 읽고, 관측인 줄은 끝의 관측 절로 옮기고 남은 글의 제목은 다른 이름으로 바꾼다."),
-    "held": ("수리가 이 노드를 쓰지 않았다 — 쓰면 다른 노드가 가리킨 제목, 증류의 보존 단위, 서 있던 근거 줄 가운데 "
-             "하나가 상한다. 까닭을 읽고 노드를 직접 정리한다. 가리킨 제목의 범위를 바꾸면 그 인용은 재검토 후보가 "
-             "된다."),
+    "outside": ("The path in the coordinate is missing from both the vault and the external roots mounted "
+                "on this device. If the file moved within the vault, update the line with its current path. "
+                "For a file in an external repository, ask the user where that repository is on this "
+                "device. Only the user may run `osk roots declare <alias> --note <description>` and `osk "
+                "roots mount <alias> <location>`. Once they do, the next `osk doctor --repair` will convert "
+                "the path to an alias coordinate. For a web document, open it and use the verified URL as "
+                "the coordinate."),
+    "conversation": ("The line names a conversation. Cite a turn before using it as evidence. (1) Read the "
+                     "candidate turns below with `read_cited(ref=<native:…>)` and select a turn that "
+                     "actually shows what the line says. (2) Cite it with `cite_round(conversation=<conversation>, "
+                     "turn=<turn ID>)`. If the turn is missing from the list, supply part of the user’s "
+                     "message as `quote`. An unfinished final turn cannot be read and is omitted. (3) Use "
+                     "the returned `observation_line` as a template and correct the line with its `coordinate` "
+                     "and date. Do not cite a turn if none supports the line. If the original conversation "
+                     "is missing here, rerun `osk doctor --repair` on the device where it took place. If "
+                     "the original is unreadable, tell the user why. The same issue prevents citation."),
+    "record": ("The citation record or round at this coordinate is missing from the vault. If the citation "
+               "was made on another device and has yet to sync, sync and check again. If the record is "
+               "missing everywhere, the coordinate cannot be recovered. If you know the conversation and "
+               "turn, cite it again with `cite_round` and update the line with the returned `coordinate`. "
+               "Otherwise, leave the line unchanged."),
+    "date": ("The date on the line differs from the date of the cited turn. Run `osk doctor --migrate` to "
+             "align the dates. If the mismatch persists, use the date in the explanation to correct the "
+             "line."),
+    "rewrite": ("The line has an unexpected format or its coordinate cannot be resolved. Read the "
+                "explanation and rewrite the line in the required format. Use one of four coordinates. For "
+                "a conversation turn, use the `coordinate` from `cite_round`. For a vault file, use a path "
+                "relative to the vault root. For a file in an external repository, use an alias coordinate "
+                "(`<alias>:<path>`). For anything else (PR, issue, commit or web document), open it and "
+                "verify the URL. If a line points to a node, remove it from the observation section and add "
+                "the node title to `derived-from` with `add_edges`. If the line refers to an unnamed "
+                "conversation, use `cite_round` only when you know which one it was (the current "
+                "conversation or one the user identifies)."),
+    "section": ("An observation section remains before the end of the node. Automatic merging was skipped "
+                "because the section includes other text or the node is on hold. Read the node, move "
+                "observation lines to the final observation section and rename the heading over the "
+                "remaining text."),
+    "mixed": ("Ask the user which lines are observations. If this section is ordinary prose, rename its "
+              "heading. Otherwise, keep prose in the body and move only confirmed observation rows to "
+              "the final `# Observations` or `# 관측` section. Rerun `osk doctor --repair` to check the result."),
+    "held": ("Repair skipped this node to protect a heading another node references, a unit preserved "
+             "during distillation or a valid evidence line. Read the explanation and fix the node manually. "
+             "Changing the extent of a referenced section makes the citation a candidate for recheck."),
 }
 NEAR = 1        # 줄의 날짜 앞뒤로 후보에 드는 날 수 — 줄을 적은 날과 턴의 날은 자정을 사이에 두고 하루 어긋나곤 한다
 SHOWN = 30      # 한 줄에 싣는 후보 턴의 상한
@@ -136,40 +151,42 @@ def kinds(found: list[dict]) -> dict[str, int]:
 def _found(order: dict, listed: set) -> list[str]:
     """대화를 댄 줄 아래에 적는 것 — 원본이 있는지와 후보 턴. 같은 대화의 같은 후보는 한 번만 싣는다
     (`listed`) — 한 대화를 댄 줄이 여럿이면 후보가 줄마다 되풀이된다."""
-    name = f"대화 `{order['conversation']}`"
+    name = f"Conversation `{order['conversation']}`"
     if order.get("unread"):
-        return [f"  - {name} — 원본을 읽지 못했다: {order['unread']}"]
+        return [f"  - {name} — Could not read the original: {order['unread']}"]
     if not order["on_device"]:
-        return [f"  - {name} — 원본이 이 기기에 없다"]
+        return [f"  - {name} — The original is missing from this device"]
     shown = order["candidates"]
     if order["exact"]:
-        head = "줄이 댄 턴이 원본에 있다"
+        head = "The original contains the turn named in the line"
     elif shown:
-        head = (f"사용자가 말한 턴 {order['turns']}개 가운데 줄의 날짜 앞뒤 {NEAR}일의 것 {len(shown) + order['more']}개"
-                + (f"(앞의 {len(shown)}개만 싣는다)" if order["more"] else ""))
+        head = (f"{len(shown) + order['more']} of {order['turns']} turns with user messages fall within "
+                f"{NEAR} days of the line date"
+                + (f"(showing the first {len(shown)} only)" if order["more"] else ""))
     else:
-        head = (f"사용자가 말한 턴 {order['turns']}개 가운데 줄의 날짜 앞뒤 {NEAR}일의 것이 없다 — 사용자 발화의 "
-                "일부를 알면 `quote`로 찾는다")
+        head = (f"None of the {order['turns']} turns with user messages falls within {NEAR} days of the "
+                "line date. If you know part of the user’s message, search with `quote`")
     key = (order["conversation"], tuple(c["ref"] for c in shown))
     if shown and key in listed:
-        return [f"  - {name} — 원본이 이 기기에 있다. {head}. 후보는 위의 같은 대화 줄에 실은 것과 같다"]
+        return [(f"  - {name} — The original is on this device. {head}. See the same candidates above for this "
+                 "conversation")]
     listed.add(key)
-    return [f"  - {name} — 원본이 이 기기에 있다. {head}"] + [
-        f"    - `{c['ref']}` · {c['turn_date'] or '날짜 모름'} · {c['user'] or '(하네스의 알림뿐인 턴)'}" for c in shown]
+    return [f"  - {name} — The original is on this device. {head}"] + [
+        f"    - `{c['ref']}` · {c['turn_date'] or 'date unknown'} · {c['user'] or '(harness notifications only)'}" for c in shown]
 
 
 def _order_lines(order: dict, listed: set) -> list[str]:
     if order["kind"] == "held":
-        return [f"- 쓰지 않은 까닭: {order['problem']}"] + ([f"  - 하려던 수리: {order['line']}"] if order["line"] else [])
-    if order["kind"] == "section":
-        return [f"- 절 제목 `{order['line']}`", f"  - 까닭: {order['problem']}"]
+        return [f"- Reason for skipping the write: {order['problem']}"] + ([f"  - Planned repair: {order['line']}"] if order["line"] else [])
+    if order["kind"] in ("section", "mixed"):
+        return [f"- Section heading `{order['line']}`", f"  - Reason: {order['problem']}"]
     # 줄은 적힌 그대로 싣는다 — `update_node`의 `old_text`로 쓰인다. 목록 항목이 아닌 글은 항목 아래에 둔다.
     rows = order["line"].split("\n")
     if not rows[0].startswith("- "):
-        rows = ["- (목록 항목이 아닌 글)", *(f"  {row}" for row in rows)]
-    out = rows + [f"  - 까닭: {order['problem']}"]
+        rows = ["- (text outside a list item)", *(f"  {row}" for row in rows)]
+    out = rows + [f"  - Reason: {order['problem']}"]
     if order.get("paths"):
-        out.append("  - 없는 경로: " + ", ".join(f"`{p}`" for p in order["paths"]))
+        out.append("  - Missing path: " + ", ".join(f"`{p}`" for p in order["paths"]))
     return out + (_found(order, listed) if order["kind"] == "conversation" else [])
 
 
@@ -183,15 +200,21 @@ def lines(vault: Vault, found: list[dict], day: str, demote: bool = False) -> li
     """지시서의 글 — 종류마다 할 일을 한 번 적고, 그 아래 노드마다 줄과 까닭을 싣는다. `demote`는 출처 미확인
     줄까지 내린 뒤의 상태를 잰 것인가다 — 그때 남는 것은 출처를 찾는 일이 아니다."""
     n, listed = kinds(found), set()
-    after = "`osk doctor --repair unsourced`가 출처 미확인 줄을 내리고도" if demote else "`osk doctor --repair`가 기계로 고치고도"
-    out = [f"# 관측 절 수리 지시서 — {day}", "",
-           f"{after} 남는 것 {len(found)}개다. " + HOW + ("" if demote else " " + LAST), "",
-           "이 파일은 이 기기에서 잰 것이다 — 줄을 고친 뒤에는 `osk doctor --repair`를 다시 실행해 새로 받는다.", ""]
+    after = "after `osk doctor --repair unsourced` moved unverified lines out of evidence" if demote else "after automatic fixes by `osk doctor --repair`"
+    how = ""
+    if set(n) - {"mixed"}:
+        how = " " + HOW + ("" if demote else " " + LAST)
+        if "mixed" in n:
+            how += " The source checks above do not apply to mixed sections. Review those with the user."
+    out = [f"# Observation section repair instructions — {day}", "",
+           f"Items remaining {after}: {len(found)}." + how, "",
+           "These results are specific to this device. Rerun `osk doctor --repair` after correcting the "
+           "lines to regenerate this file.", ""]
     for kind in n:
-        out += [f"## {TITLE[kind]} — {n[kind]}개", "", TODO[kind], ""]
+        out += [f"## {TITLE[kind]} — count: {n[kind]}", "", TODO[kind], ""]
         if kind == "outside" and (idle := _unmounted(vault)):
-            out += ["선언됐지만 이 기기에 놓이지 않은 외부 루트: " + ", ".join(f"`{a}`" for a in idle)
-                    + " — 사용자가 `osk roots mount`로 놓으면 그 저장소의 경로가 풀린다.", ""]
+            out += ["External roots declared but not mounted on this device: " + ", ".join(f"`{a}`" for a in idle)
+                    + " — Once the user runs `osk roots mount`, paths in that repository will resolve.", ""]
         path = None
         for order in (o for o in found if o["kind"] == kind):
             if order["path"] != path:

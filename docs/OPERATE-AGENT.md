@@ -66,7 +66,7 @@ There is no `osk` command. On Windows, `osk` opens the On-Screen Keyboard. The
 session-start text and the new-release notice already carry a one-line form of
 these commands with the vault's paths filled in; that line works as it is.
 
-## Update ("osk 업데이트해 줘")
+## Update ("Update OSK")
 
 Update only when the user asks. Several devices sharing one vault update on
 **one** device; on the others, `git pull`, restart the host sessions, and
@@ -115,7 +115,7 @@ reinstall the requirements if `requirements.txt` changed.
    registration's name. `setup.py --apply --sync` does not restart an existing
    registration: it reports `keep`.
 6. **Afterwards**, tell the user to restart every host session that uses osk:
-   until then, writes are refused with `적재판 … ≠ 디스크판` (the running
+   until then, writes are refused with `Loaded version … ≠ version on disk` (the running
    server still has the old engine). If `_governance/_engine/requirements.txt`
    was in the changeset, reinstall:
    `.venv/bin/python -m pip install -r _governance/_engine/requirements.txt`
@@ -158,13 +158,13 @@ When the update refuses or breaks:
 
 | Message or situation | What it means and what to do |
 |---|---|
-| `[중단] 엔진 파일에 로컬 수정이 있다 …` | Engine files differ from the recorded baseline, or there is no baseline. An install that was never applied (`setup.py --apply` run once or not at all) has none: finish the install with its two runs, which record the baseline. A vault cloned from `main` or adopted by hand: run `osk.update --apply --adopt` with the same two steps; it keeps each replaced file as `<file>.local-<version>`. If someone edited engine files, undo the edits. Never force. |
+| `[Aborted] Engine files have local edits …` | Engine files differ from the recorded baseline, or there is no baseline. An install that was never applied (`setup.py --apply` run once or not at all) has none: finish the install with its two runs, which record the baseline. A vault cloned from `main` or adopted by hand: run `osk.update --apply --adopt` with the same two steps; it keeps each replaced file as `<file>.local-<version>`. If someone edited engine files, undo the edits. Never force. |
 | The update was interrupted | The next `--apply` recovers first. If `osk.update` itself no longer starts, run `python3 _governance/_engine/scripts/recover.py --apply` (`py -3` on Windows); it needs only the standard library. |
-| `동기화 데몬 잠금이 잡혀 있는데 … 프로세스를 찾지 못했다` | A daemon runs that was started with a relative path. Stop it, start it with the absolute path of `sync_daemon.py` (or `setup.py --apply --sync`), and run the update again. |
+| `The sync daemon lock is held, but no … process was found for this vault` | A daemon runs that was started with a relative path. Stop it, start it with the absolute path of `sync_daemon.py` (or `setup.py --apply --sync`), and run the update again. |
 | `<file>.upstream-<version>` files remain | The user had edited those documents. Merge by hand with the user, then delete the extra file. |
 | `validate` or `doctor --vault` fails after the update | Read `health` in the apply report (step 7). Failures under `preexisting` were there before the update. Failures under `introduced` come from the new version's checks, and its upgrade notes say what to do. |
 
-## Check the connection ("osk 점검해 줘", "is osk working?")
+## Check the connection ("Check OSK", "Is OSK working?")
 
 ```bash
 python _governance/_engine/scripts/setup.py doctor
@@ -178,7 +178,7 @@ an incomplete first turn also returns a nonzero exit code.
 It is read-only. For each host it shows whether the MCP server and the three
 hooks point at this vault, when each hook last ran on this device, whether the
 session-start text reached the agent, the host version, and the fork setup. It
-ends with a verdict line (`실패` fail, `경고` warn, `정보` info, `정상` ok) and
+ends with a verdict line (`Failed`, `Warning`, `Info`, `OK`) and
 exits with 1 only when something cannot work. Report in plain words what works,
 what does not, and the `→` fix line of each failing or warning item.
 
@@ -187,11 +187,11 @@ what does not, and the `→` fix line of each failing or warning item.
 | A hook is registered but never ran | The host loads hooks at startup. Claude Code: open a new session. Codex: trust the three osk hooks with `/hooks`. Kiro: trust the workspace folder and open a new chat. Antigravity: open a new conversation. |
 | No osk text at session start | Same as above. Registering the MCP server alone does not install the hooks; `setup.py --apply` registers both. |
 | Fork items warn with a reason after `foreground —` | Background reviews fall back to in-session reviews at turns 9 and 15, which is normal without a fork setup. The reasons and fixes are in [Troubleshooting](GETTING-STARTED.md#troubleshooting). |
-| `동기화 데몬` warns, or a session starts with `[osk 동기화 멈춤 — …]` | The sync daemon has stopped sending this vault anywhere. `전송 보류`: run `setup.py --apply --sync` (two steps); it checks and records the current origin and push targets, and the daemon sends again on its next round. `데몬이 … 뒤로 돌지 않았다`: start the daemon's registration again (Update, step 5). Any other result that lasted a day: show it to the user; a pull conflict needs a person. |
-| `fork 봉쇄` warns | A background review once called a tool outside the osk MCP, and since then every conversation of that host is reviewed in the session. The line says when and which tools, and how the current engine judges that run's `stdout.txt` again. When it says the run is not a breach now, `doctor --repair` clears the record in its two steps (`containment` in its plan): explain the plan and wait for the yes. When the current engine still finds a breach, show the user the run and report it as an engine defect. A record from v6.2.6 or older carries no hash of its evidence, so repair never clears it: the line shows how the old and the current rules judge its run, and the `→` line asks you to go through the flagged calls in that `stdout.txt` with the user. When that record's run, or any run, is not on this device, or its evidence changed, turning the fork back on is the user's own security decision: give them the command `fork unseal --harness <name>` to run in their own interactive terminal. Never run it for them. |
-| `capture_blocked` in `osk.cli status`, `포착 막힘` in `doctor --vault` | Tracking a conversation's turns is stuck. `kinds` counts the conversations of each kind, and `doctor --vault` gives one line a kind: how many have ended, the turns their transcripts hold that no cursor tracks (counted from the transcripts by turn ID, so a lower bound: a copy that holds a turn differently from its parent has that turn counted as tracked, and captures it as its own once its capture goes on; a conversation whose transcript is gone or does not read is reported as not counted, with the inputs the hooks counted as a lower bound), and whether the transcripts are still on this device. A conversation still running is reviewed in the session at turns 9 and 15; one that has ended is reviewed only after its capture goes on. Turns not captured exist only in the transcript: nothing is lost while it remains, and they cannot be recovered once the host deletes it. A kind marked refused repeats on every retry and is not fixed one conversation at a time: show the kinds and counts to the user and report them as an engine defect. |
+| `Sync Daemon` warns, or a session starts with `[osk sync has stalled — …]` | The sync daemon has stopped sending this vault anywhere. For `Remote sync paused` (formerly `전송 보류`), run `setup.py --apply --sync` (two steps); it checks and records the current origin and push targets, and the daemon sends again on its next round. For `The daemon has not run since …`, start the daemon's registration again (Update, step 5). For `Sync has been failing since …`, show the last result to the user. A pull conflict needs a person. |
+| `Fork containment` warns | A background review once called a tool outside the osk MCP, and since then every conversation of that host is reviewed in the session. The line says when and which tools, and how the current engine judges that run's `stdout.txt` again. When it says the run is not a breach now, `doctor --repair` clears the record in its two steps (`containment` in its plan): explain the plan and wait for the yes. When the current engine still finds a breach, show the user the run and report it as an engine defect. A record from v6.2.6 or older carries no hash of its evidence, so repair never clears it: the line shows how the old and the current rules judge its run, and the `→` line asks you to go through the flagged calls in that `stdout.txt` with the user. When that record's run, or any run, is not on this device, or its evidence changed, turning the fork back on is the user's own security decision: give them the command `fork unseal --harness <name>` to run in their own interactive terminal. Never run it for them. |
+| `capture_blocked` in `osk.cli status`, `Capture blocked` in `doctor --vault` | Tracking a conversation's turns is stuck. `kinds` counts the conversations of each kind, and `doctor --vault` gives one line a kind: how many have ended, the turns their transcripts hold that no cursor tracks (counted from the transcripts by turn ID, so a lower bound: a copy that holds a turn differently from its parent has that turn counted as tracked, and captures it as its own once its capture goes on; a conversation whose transcript is gone or does not read is reported as not counted, with the inputs the hooks counted as a lower bound), and whether the transcripts are still on this device. A conversation still running is reviewed in the session at turns 9 and 15; one that has ended is reviewed only after its capture goes on. Turns not captured exist only in the transcript: nothing is lost while it remains, and they cannot be recovered once the host deletes it. A kind marked refused repeats on every retry and is not fixed one conversation at a time: show the kinds and counts to the user and report them as an engine defect. |
 
-## Check the vault ("osk 정리해 줘", "is my memory sound?")
+## Check the vault ("Clean up OSK", "Is my memory sound?")
 
 ```bash
 python _governance/_engine/scripts/setup.py doctor --vault
@@ -199,8 +199,8 @@ python _governance/_engine/scripts/setup.py doctor --vault
 
 You may come here from a notice. The engine runs the validators by itself
 once a day, in the hooks' background worker, and keeps the result on this
-device. When that result is a failure, the session start carries `[osk 점검 —
-검증 실패 …]` with the count per check and the time it was measured, and
+device. When that result is a failure, the session start carries `[osk check —
+validation failures: …]` with the count per check and the time it was measured, and
 `overview` has a `health` field. The screen notice shows the last check time
 in KST and the failure counts. Work can continue. Run
 `doctor --vault` for a fresh result. The notice appears when a check first
@@ -228,7 +228,7 @@ with the same verdict line:
 - **Migrations still due.** Three are old formats the engine no longer reads at
   all — non-node `derived-from` entries, cited records in the old places
   (`_cited/` or `_raw/` under a scope or `00_Person/`) or stored as `.md`, and the
-  old `## 근거` heading — so the validator also fails on each one (`검증 옛 형식`)
+  old `## 근거` or `## Evidence` heading — so the validator also fails on each one (`Validation: Legacy formats`)
   until it moves. Two are v6.2 corrections: observation-line dates still recorded
   as review dates instead of original turn dates, and fork-copy duplicate
   observation lines pointing to different records of the same turn.
@@ -237,24 +237,24 @@ with the same verdict line:
   The seventh moves older migration and repair manifests to `.txt`.
   Run `doctor --migrate` for all seven.
 - **Format and hygiene problems** the validators and vault checks find
-  (`검증 …`, `허브 요약`, `의미 색인`, `대장 크기`), such as an evidence line
+  (`Validation: …`, `Hub summaries`, `Semantic index`, `Ledger size`), such as an evidence line
   in the wrong shape, a boilerplate hub summary, or a stale/broken local
   semantic index (`osk search-index`). Read the node and fix it with
-  `update_node` (or run `osk search-index` for the vector index). A `검증 …`
+  `update_node` (or run `osk search-index` for the vector index). A `Validation: …`
   line gives the full count and shows the first three; `osk.cli validate`
   lists up to twenty per check, with the full counts in `fail_counts`. For
-  `검증 구형 3칸 관측 줄`, run `doctor --migrate`, below; for `검증 근거 절`
+  `Validation: Legacy three-column observation lines`, run `doctor --migrate`, below; for `Validation: Evidence section`
   (damaged or unresolved observation lines), start with `doctor --repair`.
 - **Leftovers** the scheduled review did not finish: recheck candidates,
   stuck captures, a scope memory waiting for recovery, tidy work, and protected
   folders with pending changes. Each line says who does what; pending changes
   are the user's to approve or revert.
 
-`doctor --repair` fixes what `검증 근거 절` reports, as far as a machine can.
-In the same two steps it also clears a fork containment record (`fork 봉쇄`)
+`doctor --repair` fixes what `Validation: Evidence section` reports, as far as a machine can.
+In the same two steps it also clears a fork containment record (`Fork containment`)
 when the current engine judges the very stdout it was recorded on clean
 (`containment` in the report); a stdout that changed or is gone keeps it.
-The `관측 절 수리` line of `doctor --vault` says how much that is. It is two
+The `Observation section repair` line of `doctor --vault` says how much that is. It is two
 steps, like the update: the first run prints the counts, writes every line's
 before and after to `plan_file` (`.osk/evidence-repair-plan.md`), and exits
 with code 2. Explain the plan, wait for the yes, then run the same command
@@ -262,7 +262,7 @@ again within an hour. It deletes no text, keeps `updated`, logs each note in
 `_ledger/migration/`, and carries the recheck records over, so no recheck
 candidates appear. It does three things:
 
-- An observation section (`# 관측`) left in the middle of a note is merged
+- An observation section (`# Observations` or `# 관측`) left in the middle of a note is merged
   into the one at the end. A section that holds prose, not lines, is held for
   a person.
 - A link line (`- [[title]]`) inside the observation section moves up into the
@@ -308,7 +308,8 @@ order, and removes the file when nothing is left.
 
 Tell the user which lines are still there and why. After their yes, `doctor
 --repair unsourced` (the same two steps) moves those lines out of the
-observation section into a body section, `## 출처 미확인 관측`. The words
+observation section into a body section, `## Unverified observations`. An existing trailing
+`## 출처 미확인 관측` section is reused. The words
 stay; they stop counting as evidence. It leaves the kinds `date`, `section`
 and `held`, which are not about a missing source.
 
@@ -319,18 +320,18 @@ changes differ:
 
 - Records move byte for byte into the root `_cited/`. This edits no note:
   old coordinates in notes keep working. A record whose name also exists in
-  another place is reported as `기록 충돌` and left where it is: decide with
+  another place is reported as `Record conflict` and left where it is: decide with
   the user which copy is the real one.
 - Notes with non-node `derived-from` entries are edited: each entry leaves the
   frontmatter and becomes a 2-column line
-  in the note's observation section (`# 관측`), `updated` changes, and the
+  in the note's observation section (`# Observations` or `# 관측`), `updated` changes, and the
   migration is logged in `_ledger/migration/`. Entries that cannot become a
   line stay, with the reason in the result.
-- The old `## 근거` heading becomes `# 관측`. Only the heading line changes;
+- The old `## 근거` and `## Evidence` headings become `# 관측` and `# Observations`, respectively. Only the heading line changes;
   `updated` and the related state stay, so no recheck candidates appear. A
   note whose body opens with `## 근거`, or whose heading range another note
   cites or links, is held and keeps the old heading. The engine does not read
-  a held section as observations; the validator keeps naming it under `옛 형식`
+  a held section as observations; the validator keeps naming it under `Legacy formats`
   until you fix it by hand.
 - Observation dates from past reviews are aligned to the original turn date
   (KST) where the cited turn's timestamp is on this device; `updated`, related
@@ -345,7 +346,7 @@ changes differ:
   `rechecks.state`, heading-range recheck records, and completed local
   distillation receipts are preserved. The manifest is written as plain text
   (`_ledger/migration/observation-2col-YYYY-MM-DD.txt`, avoiding Obsidian
-  Markdown noise) and includes a `## 사후 반례 참고` section listing migrated
+  Markdown noise) and includes a `## Later counterexamples` section listing migrated
   `반례` lines dated after the node's `created` date. Notes with in-flight
   distillations or multi-line wrapped 3-column items are held and surfaced in
   both `doctor --vault` and `doctor --migrate` until resolved; protected-region
@@ -359,21 +360,21 @@ changes differ:
 
 ## Messages the user asks about
 
-The hook text is addressed to the agent, in Korean. When the user sees one and
+The hook text is addressed to the agent. When the user sees one and
 asks, explain it rather than quoting it. The full table is in
 [Getting started](GETTING-STARTED.md#hook-messages-you-will-see); the ones
 people ask about most:
 
 | Starts with | Say |
 |---|---|
-| `[osk 검토 경고 — …]` | Background reviews are not set up, so the conversation is reviewed inside the session at the 9th and 15th message. Normal. |
-| `[osk 케이던스 — user 턴 N]` | A review is due now; the agent does it, the user does nothing. |
-| `[osk 새 릴리스 — …]` | A newer version exists. Nothing changes until the user asks for the update. The notice returns at every session start until you run the `--ack` command it carries (on a host without a screen notice, after telling the user); you run it yourself, without asking. |
-| `[osk 동기화 멈춤 — …]` | Backups have stopped leaving this device, for the reason given. Ask whether to fix it now ([Check the connection](#check-the-connection-osk-점검해-줘-is-osk-working)). |
-| `[osk 점검 — 검증 실패 …]` | The daily check found notes that fail the validators; the memory still works. The count per check is in the notice. Ask whether to fix it now ([Check the vault](#check-the-vault-osk-정리해-줘-is-my-memory-sound)). |
-| Anything with `진단` or `diagnostic` | A hook step failed. The work continues and nothing was marked done; run `doctor`. |
-| `에 결속돼 있다` (in a refusal) | This folder's memory belongs to another project; the note goes there, or into `00_Domain/` if it is useful beyond one project. |
-| `아직 없는 군집이라 …` (in a refusal) | Creating a new top-level group needs one confirmation; sending the same request again within an hour creates it. |
+| `[osk review warning — …]` | Background reviews are not set up, so the conversation is reviewed inside the session at the 9th and 15th message. Normal. |
+| `[osk review cadence — user turn N]` | A review is due now; the agent does it, the user does nothing. |
+| `[osk new release — …]` | A newer version exists. Nothing changes until the user asks for the update. The notice returns at every session start until you run the `--ack` command it carries (on a host without a screen notice, after telling the user); you run it yourself, without asking. |
+| `[osk sync has stalled — …]` | Backups have stopped leaving this device, for the reason given. Ask whether to fix it now ([Check the connection](#check-the-connection-check-osk-is-osk-working)). |
+| `[osk check — validation failures: …]` | The daily check found notes that fail the validators; the memory still works. The count per check is in the notice. Ask whether to fix it now ([Check the vault](#check-the-vault-clean-up-osk-is-my-memory-sound)). |
+| Anything with `diagnostic` | A hook step failed. The work continues and nothing was marked done; run `doctor`. |
+| `is bound to` (in a refusal) | This folder's memory belongs to another project; the note goes there, or into `00_Domain/` if it is useful beyond one project. |
+| `does not exist yet. …` (in a refusal) | Creating a new top-level group needs one confirmation; sending the same request again within an hour creates it. |
 
 ## Turn a feature on or off
 

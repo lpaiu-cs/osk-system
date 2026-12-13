@@ -187,7 +187,7 @@ before = approvals.ledger_path(VAULT).read_bytes()
 with mock.patch('osk.sync_status.lock_path', side_effect=AssertionError('daemon touched')):
     first = run(apply=True, adopt=True)
 assert first['approval_required'] and not first['ok']
-assert '명시적 재승인' in first['instruction'] and '재시작' in first['instruction']
+assert 'explicit approval again' in first['instruction'] and 'restarted' in first['instruction']
 assert (root / '_governance/Policy.md').read_text() == 'old'
 assert approvals.ledger_path(VAULT).read_bytes() == before
 assert not update_txn.txn_manifest(VAULT).exists()
@@ -232,7 +232,7 @@ def fail_after_accept(*args, **kw):
     raise OSError('injected failure after approval')
 with mock.patch.object(approval_acts, 'approve_locked', side_effect=fail_after_accept):
     try: run(apply=True)
-    except update_state.UpdateError as e: assert '원상복구' in str(e)
+    except update_state.UpdateError as e: assert 'rolled back' in str(e)
     else: raise AssertionError('expected rollback')
 assert approvals.ledger_path(VAULT).read_bytes() == old_ledger
 assert (root / '_governance/Policy.md').read_bytes() == old_policy
@@ -290,7 +290,7 @@ try:
         with daemon_control.daemon_stopped(VAULT, {}):
             raise AssertionError('entered without the singleton')
     except update_state.UpdateError as e:
-        assert '프로세스를 찾지 못했다' in str(e), e
+        assert 'no sync_daemon.py process was found' in str(e), e
     finally:
         unlock(holder)
         holder.close()
@@ -304,6 +304,96 @@ finally:
                                     capture_output=True, text=True, encoding='utf-8', timeout=180)
             self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
 
+
+    def test_health_formats_round_trip_without_changing_the_subject(self):
+        sys.path.insert(0, str(ENGINE))
+        from osk import health_keys
+
+        for check, (old, new) in health_keys._CHECKS.items():
+            rules = {**health_keys._RULES.get(check, {}), **health_keys._RULES['*']}
+            for rule, (ko, en) in rules.items():
+                with self.subTest(check=check, rule=rule):
+                    args = tuple(f'value {i}' for i in range(ko.count('{}')))
+                    key = (check, rule, args)
+                    self.assertEqual(health_keys.identity(old, ko.format(*args)), key)
+                    self.assertEqual(health_keys.identity(new, en.format(*args)), key)
+                    wire = health_keys.wire({'failures': {new: [en.format(*args)]}})
+                    self.assertEqual(wire['failures'], {old: [ko.format(*args)]})
+
+    def test_health_normalizes_each_broken_file_with_the_same_stem(self):
+        sys.path.insert(0, str(ENGINE))
+        from osk import cli, doctor, health_keys, update_health, validate
+        from osk.vault import Vault
+
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = Vault.open(Path(tmp))
+            validate.make_mini_vault(vault, vault.root)
+            a = vault.root / vault.scope / 'A; notes' / 'X.md'
+            b = vault.root / vault.scope / 'B' / 'X.md'
+            for path, text in ((a, 'no header'), (b, '---\nno end')):
+                path.parent.mkdir()
+                path.write_text(text, encoding='utf-8')
+
+            current = doctor.health(vault, cli.published_tools, migrations=False)
+            message, = current['failures']['Node contract']
+            old = (f'X: 파싱 실패 {a.relative_to(vault.root)}: frontmatter 없음: {a}; '
+                   f'{b.relative_to(vault.root)}: frontmatter 미종결: {b}')
+            before = {**current, 'failures': {'노드 계약': [old]}}
+            self.assertEqual(health_keys.identity('노드 계약', old), health_keys.identity('Node contract', message))
+            self.assertEqual(health_keys.wire(current)['failures'], before['failures'])
+            same = update_health.compare(before, current)
+            self.assertEqual(same['preexisting'], {'Node contract': 1})
+            self.assertEqual(same['introduced'], {})
+            self.assertEqual(same['resolved'], 0)
+
+            b.write_text('also missing', encoding='utf-8')
+            changed = update_health.compare(before, doctor.health(vault, cli.published_tools, migrations=False))
+            self.assertEqual(changed['introduced']['Node contract']['count'], 1)
+            self.assertEqual(changed['resolved'], 1)
+            self.assertEqual(changed['preexisting'], {})
+
+    def test_health_matches_translated_violations_by_rule_and_arguments(self):
+        sys.path.insert(0, str(ENGINE))
+        from osk import health_keys, update_health, validate
+
+        def health(failures):
+            return {'verdict': 'FAIL', 'failures': failures, 'migrations': {}}
+
+        self.assertEqual(set(health_keys.CHECK_NAMES.values()), {name for name, _ in validate.CHECKS})
+        old = health({
+            '노드 계약': ['A: 필수 필드 누락: summary', 'A: 필수 필드 누락: author',
+                      'B: 파싱 실패 W1/B.md: frontmatter 없음: W1/B.md'],
+            '근거 절': ['A: 없는 파일: docs/없는 파일.md'] * 2,
+            '참조 위상': ['모호 참조(동명 노드 중복): A → B'],
+        })
+        new = health({
+            'Node contract': ['A: Missing required field: summary', 'A: Missing required field: author',
+                              'B: parse failed — W1/B.md: Missing frontmatter: W1/B.md'],
+            'Evidence section': ['A: File not found: docs/없는 파일.md'] * 2,
+            'Reference topology': ['Ambiguous reference (duplicate node name): A → B'],
+        })
+        # An already running v6.2 updater still compares the old JSON field literally.
+        wire = health_keys.wire(new)
+        self.assertEqual(wire['failures'], old['failures'])
+        self.assertEqual(wire['failures_en'], new['failures'])
+        result = update_health.compare(old, new)
+        self.assertEqual(result['introduced'], {})
+        self.assertEqual(result['resolved'], 0)
+        self.assertEqual(result['preexisting'], {'Node contract': 3, 'Evidence section': 2, 'Reference topology': 1})
+
+        # Same check, different subject or field. Keep duplicates, examples and unknown errors exact.
+        new['failures']['Node contract'][:2] = ['B: Missing required field: summary', 'A: Missing required field: id']
+        new['failures']['Evidence section'].append('A: File not found: docs/없는 파일.md')
+        old['failures']['새 검사'] = ['unmapped 1']
+        new['failures']['새 검사'] = ['unmapped 2']
+        result = update_health.compare(old, new)
+        self.assertEqual(result['resolved'], 3)
+        self.assertEqual(result['preexisting'], {'Node contract': 1, 'Evidence section': 2, 'Reference topology': 1})
+        self.assertEqual(result['introduced'], {
+            'Node contract': {'count': 2, 'examples': new['failures']['Node contract'][:2]},
+            'Evidence section': {'count': 1, 'examples': ['A: File not found: docs/없는 파일.md']},
+            '새 검사': {'count': 1, 'examples': ['unmapped 2']},
+        })
 
     def test_apply_reports_vault_health_before_and_after(self):
         """An applied update says which validator failures it brought and which were already there."""
@@ -329,8 +419,8 @@ capped = {'pass': [], 'fail': [{'근거 절': errs[:20]}], 'fail_counts': {'근�
           'verdict': 'FAIL'}
 with mock.patch.object(validate, 'run', return_value=capped):
     items = doctor.vault(VAULT, cli.published_tools)[0]['items']
-shown = next(i for i in items if i['check'] == '검증 근거 절')['detail']
-assert shown == '25건 — n0: bad / n1: bad / n2: bad 외 22건', shown
+shown = next(i for i in items if i['check'] == 'Validation: 근거 절')['detail']
+assert shown == 'Errors: 25 — n0: bad / n1: bad / n2: bad and 22 more', shown
 
 # The stamp moves with what decides a verdict and an update never writes: notes, cited records in
 # the root and in the old places, and the validator activations. Other ledgers leave it alone.
@@ -401,16 +491,16 @@ roots.unmount(VAULT, 'lab')
 # The full report is keyed by the registry name, and a failure that stayed is not split into
 # "resolved" and "introduced" when the count in the name moves.
 registry = {name for name, _ in validate.CHECKS}
-assert any(name.startswith('노드 계약 (') for f in validate.run(VAULT, cli.published_tools)['fail'] for name in f)
+assert any(name.startswith('Node contract (') for f in validate.run(VAULT, cli.published_tools)['fail'] for name in f)
 first = doctor.health(VAULT, cli.published_tools, migrations=False)
 assert set(first) == {'verdict', 'failures', 'migrations', 'migrations_unread'}, first
-assert '노드 계약' in first['failures'] and set(first['failures']) <= registry, first
+assert 'Node contract' in first['failures'] and set(first['failures']) <= registry, first
 assert first['migrations'] == {} and first['migrations_unread'] == {}, first
 (cluster / 'm.md').write_text('another broken note')
 second = doctor.health(VAULT, cli.published_tools, migrations=False)
 moved = update_health.compare(first, second)
-assert moved['resolved'] == 0 and moved['preexisting']['노드 계약'] == len(first['failures']['노드 계약']), moved
-assert moved['introduced']['노드 계약']['count'] >= 1, moved
+assert moved['resolved'] == 0 and moved['preexisting']['Node contract'] == len(first['failures']['Node contract']), moved
+assert moved['introduced']['Node contract']['count'] >= 1, moved
 for leftover in ('n.md', 'm.md', 'side.jsonl'):
     (cluster / leftover).unlink()
 cluster.rmdir()
@@ -431,7 +521,7 @@ mixed = update_health.compare(PASS, {**PASS, 'migrations': counted['migrations']
                                      'migrations_unread': counted['migrations_unread']})
 assert mixed['migrations'] == {'센 이행': 3}, mixed
 assert mixed['migrations_unread'] == {'못 센 이행': 'PermissionError: denied'}, mixed
-assert '1종 3건' in mixed['instruction'] and 'migrations_unread' in mixed['instruction'], mixed
+assert 'Pending migrations by type: 1. Total items: 3' in mixed['instruction'] and 'migrations_unread' in mixed['instruction'], mixed
 half_read = update_health.compare({'error': 'old engine'}, {**PASS, 'migrations_unread': {'못 센 이행': 'x'}})
 assert half_read['migrations_unread'] == {'못 센 이행': 'x'} and 'migrations_unread' in half_read['instruction']
 
@@ -451,17 +541,17 @@ many = update_health.compare({**B, 'failures': {}}, {**B, 'failures': {'근거 �
 assert many['introduced'] == {'근거 절': {'count': 9, 'examples': ['n0', 'n1', 'n2']}}, many
 clean = update_health.compare(PASS, PASS)
 assert clean['introduced'] == {} and clean['preexisting'] == {} and clean['resolved'] == 0, clean
-assert clean['instruction'] == '갱신 앞뒤 점검에 걸린 것이 없다.', clean
+assert clean['instruction'] == 'The checks found no issues before or after the update.', clean
 same = update_health.compare(B, B)
 assert same['introduced'] == {} and 'introduced' not in same['instruction'], same
-assert '이번 갱신 때문이 아니다' in same['instruction'], same
+assert 'The update did not cause them' in same['instruction'], same
 # A side that could not be measured is said so, never guessed.
 assert update_health.compare(B, {'error': 'boom'}) == {'error': 'boom', 'instruction': update_health.UNCHECKED}
 half = update_health.compare({'error': 'old engine'}, A)
 assert half['before'] == {'error': 'old engine'} and half['unsplit'] == {'근거 절': 4, '새 검사': 1}, half
 assert 'introduced' not in half and 'preexisting' not in half and half['migrations'] == {'이행': 4}, half
 assert half['instruction'].startswith(update_health.UNSPLIT) and 'doctor --migrate' in half['instruction'], half
-assert update_health.compare({'error': 'old engine'}, PASS)['instruction'] == '갱신 앞뒤 점검에 걸린 것이 없다.'
+assert update_health.compare({'error': 'old engine'}, PASS)['instruction'] == 'The checks found no issues before or after the update.'
 
 # A live confirmation ticket is what makes an `--apply` able to write.
 ticket = core.local_lock_path(update.CONFIRMATION, VAULT.root)
@@ -547,18 +637,24 @@ def engine_files(home, health):
         '    health["argv"] = sys.argv[1:]\n'
         'sys.stdout.buffer.write(json.dumps(health).encode())\n', encoding='utf-8')
 OTHER = Vault.open(VAULT.root.parent / 'other')
-assert '설치된 엔진이 없다' in update_health.measure(OTHER)['error']
+assert 'No engine is installed' in update_health.measure(OTHER)['error']
 installed = OTHER.root / '_governance/_engine'
 engine_files(installed, {'verdict': 'FAIL', 'failures': {'가': ['a: x']}, 'migrations': {'이행': 2}})
 seen = update_health.measure(OTHER)
 assert seen['failures'] == {'가': ['a: x']} and seen['argv'] == ['doctor', '--health', 'full'], seen
 assert update_health.measure(OTHER, migrations=False)['argv'] == ['doctor', '--health', 'checks']
+from osk import health_keys
+english = {'Node contract': ['n: Missing required field: summary']}
+engine_files(installed, health_keys.wire({'verdict': 'FAIL', 'failures': english, 'migrations': {}}))
+assert update_health.measure(OTHER)['failures'] == english
 # What another version's engine prints is checked before it is compared.
 for bad in ({'verdict': 'FAIL', 'failures': {'가': ['a']}, 'migrations': {'이행': 'PermissionError: x'}},
+            {'verdict': 'FAIL', 'failures': {}, 'failures_en': {'x': 'bad'}, 'migrations': {}},
+            {'verdict': 'FAIL', 'failures': {'가': 'a'}, 'failures_en': {}, 'migrations': {}},
             {'verdict': 'FAIL', 'failures': {'가': 'a'}, 'migrations': {}},
             {'verdict': 'FAIL', 'failures': {}}, ['not', 'a', 'report']):
     engine_files(installed, bad)
-    assert update_health.measure(OTHER) == {'error': '점검 출력의 꼴이 다르다'}, bad
+    assert update_health.measure(OTHER) == {'error': 'Unexpected check output format'}, bad
 # An engine from before this check answers with its usage; the last line is the reason.
 (installed / 'osk/cli.py').write_text(
     'import sys\nsys.exit("usage: osk ...\\nosk: error: unrecognized arguments: --health full")\n')
@@ -593,7 +689,7 @@ code, rep = command()
 assert not code and rep['applied'], rep
 assert rep['engine_rev'] == epoch.measure_at(VAULT.root / '_governance/_engine') != epoch.UNKNOWN
 h = rep['health']
-assert '설치된 엔진이 없다' in h['before']['error'] and h['unsplit'] == {'가': 2}, h
+assert 'No engine is installed' in h['before']['error'] and h['unsplit'] == {'가': 2}, h
 assert h['after'] == {'verdict': 'FAIL', 'failures': 2} and 'introduced' not in h, h
 # Next version: "before" is what the installed engine saw, "after" what the new one sees.
 release('v9.52.0', NEW)
@@ -723,7 +819,7 @@ mixed = {**clean, 'containment': [row, {'harness': 'antigravity', 'at': held['at
                                       'evidence': None, 'output': None}]}
 h = applied({'error': 'before unavailable'}, measure(mixed))['health']
 assert h['containment'] == mixed['containment'] and h['containment_cleared'] == ['claude'], h
-assert '해제했다' in h['instruction'] and 'antigravity(legacy)' in h['instruction'], h
+assert 'Background review unblocked' in h['instruction'] and 'antigravity(legacy)' in h['instruction'], h
 assert update_health.CLEAR not in h['instruction'] and json.loads(status.read_bytes()) == {'antigravity': held}
 '''
             result = subprocess.run([sys.executable, '-c', script],
@@ -773,7 +869,7 @@ def fail_after_protect(*a, **kw):
     raise OSError('injected failure after protect')
 with mock.patch.object(approval_acts, 'protect', side_effect=fail_after_protect):
     try: run()
-    except update_state.UpdateError as e: assert '원상복구' in str(e), e
+    except update_state.UpdateError as e: assert 'rolled back' in str(e), e
     else: raise AssertionError('expected rollback')
 assert not approvals.ledger_path(VAULT).exists() and approvals.state(VAULT, '_governance') == 'unprotected'
 assert update_state.current_version(VAULT) == 'v9.41.0'

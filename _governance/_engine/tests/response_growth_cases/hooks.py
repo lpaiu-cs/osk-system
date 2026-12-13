@@ -113,17 +113,17 @@ class HookCases:
             with patch.object(worker_preflight,'preflight',side_effect=ValueError('subscription login required')), \\
                     patch.object(conversation_capture,'_inherited_rounds',side_effect=stuck):
                 rg.probe(VAULT, env)
-                assert '검토 경고' in hook.capture_block(VAULT, env,'own',startup=True)
+                assert 'review warning' in hook.capture_block(VAULT, env,'own',startup=True)
                 rg.after_hook(VAULT, env)   # the hooks' worker captures (#192)
                 for n in range(1,16):
                     text = hook.capture_block(VAULT, env,'own')
                     if n in {9,15}:
-                        assert '[osk 케이던스' in text and '포착 진단' in text, (n,text)
+                        assert '[osk review cadence' in text and 'Capture diagnostic' in text, (n,text)
                         # The review turn still carries memory: the text once, then its hash line.
                         assert ('shared memory sentinel' in text) == (n == 9), (n,text)
                         assert n == 9 or 'scope_memory(session="own")' in text, text
                     elif n == 1:
-                        assert text.startswith('[osk 포착 대기 — ValueError: copied native round ID'), (n,text)
+                        assert text.startswith('[osk capture pending — ValueError: copied native round ID'), (n,text)
                         assert '\\n' not in text and 'shared memory sentinel' not in text, (n,text)
                     else:
                         # The same wait is said once; `integration status` keeps it (#192).
@@ -192,7 +192,7 @@ class HookCases:
                 assert not worker.called, 'nothing new, yet a worker was started'
                 turn(2)
                 submit(4)
-            assert not started and not read and '진단' not in quiet, (started, read, quiet)
+            assert not started and not read and 'diagnostic' not in quiet, (started, read, quiet)
             assert worker.call_count == 1 and json.loads(worker.call_args.kwargs['stdin'])['defer']
             assert conversation_capture.status(VAULT, 'claude','own')['prompt_count'] == 4
         ''')
@@ -263,7 +263,7 @@ class HookCases:
                 begun, jobs = run(start, 'SessionStart', 2)    # resumed with a turn not yet captured
                 turn(3)
                 ended, more = run(stop, 'Stop', 3)
-            assert not started and not read and '진단' not in begun and not ended, (started, read, begun, ended)
+            assert not started and not read and 'diagnostic' not in begun and not ended, (started, read, begun, ended)
             assert [j['defer'] for j in jobs + more] == [True, True], (jobs, more)
             # A worker that finds another one running waits its turn: Stop's turn is not dropped.
             with conversation_state.state_path(VAULT, 'claude','own').with_suffix('.defer.lock').open('a+b') as busy:

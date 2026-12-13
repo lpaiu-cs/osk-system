@@ -171,11 +171,11 @@ def governance_warning(vault: Vault, recs: list[dict] | None = None) -> str | No
     if (not (vault.root / "_governance").is_dir() or is_protected(vault, "_governance", recs)
             or state(vault, "_governance", recs) != "unprotected"):
         return None
-    return ("통치 구획(_governance)이 보호영역이 아니다 — 통치 문서를 고쳐도 "
-            "변경집합으로 드러나지 않는다. 지정 이력이 없으면 갱신의 확인 적용"
-            "(지금 판과 같은 태그의 재적용 포함)이 비준증빙과 같은 내용으로 "
-            "지정하고, 그 밖에는 사용자가 대화형 단말에서 "
-            "`osk protect _governance`로 지정한다")
+    return ("The governance region (_governance) is unprotected. Edits to governance documents will not "
+            "appear in a changeset. If the region has never been protected, confirming and applying an "
+            "update protects it with the content specified by the ratification attestation. This also "
+            "applies when you reapply the tag for the current version. Otherwise, the user must run `osk "
+            "protect _governance` in an interactive terminal to protect the region.")
 
 
 def containing_regions(vault: Vault, path: Path | str) -> list[str]:
@@ -433,7 +433,7 @@ def changeset(vault: Vault, region: str, *, record: dict | None = None,
     cur = {rel: sha256_file(p) for rel, p in files.items()}
     if expect_work is not None and sha256_bytes(region_tree.manifest_blob(
             [[rel, cur[rel]] for rel in sorted(cur)])) != expect_work:
-        raise ValueError("변경집합을 읽는 사이 작업본이 바뀌었다 — 다시 검토하라")
+        raise ValueError("The working copy changed while the changeset was being read — review the changeset again")
     cs = {
         "added": sorted(set(cur) - set(table)),
         "removed": sorted(set(table) - set(cur)),
@@ -459,7 +459,7 @@ def changeset(vault: Vault, region: str, *, record: dict | None = None,
         except OSError:
             continue
         if expect_work is not None and sha256_bytes(now) != cur[rel]:
-            raise ValueError("변경집합을 읽는 사이 파일이 바뀌었다 — 다시 검토하라")
+            raise ValueError("A file changed while the changeset was being read — review the changeset again")
         if _fold_eol(blob) == _fold_eol(now):
             eol_only.append(rel)
     if eol_only:
@@ -564,24 +564,24 @@ def integrity(vault: Vault) -> list[str]:
     try:
         recs = records(vault)
     except (OSError, LedgerDamage) as e:
-        return [f"승인 기록부 판독 실패: {e}"]
+        return [f"Failed to read the approval ledger: {e}"]
     for i, r in enumerate(recs):
         if r.get("kind") not in KINDS:
-            errs.append(f"행{i+1}: 미정의 kind {r.get('kind')}")
+            errs.append(f"Row {i+1}: unknown kind {r.get('kind')}")
         if not r.get("region"):
-            errs.append(f"행{i+1}: region 부재")
+            errs.append(f"Row {i+1}: missing region")
     for region in sorted({r.get("region") for r in recs if r.get("region")}, key=str):   # 보고의 순서를 고정한다
         st = state(vault, region, recs)
         if st == "stale":
-            errs.append(f"영역 stale(인과 극대 비유일) — 사용자 봉합 필요: {region}")
+            errs.append("Region is stale (no unique causally maximal record) — the user must join the "
+                        f"approval branches: {region}")
             continue
         if is_protected(vault, region, recs):
             tree = approved_hash(vault, region, recs)
             table = region_tree.tree_table_for_region(vault, region, tree) if tree else None
             if table is None:
                 errs.append(
-                    f"승인본 manifest 해석 불가(부재·영역 불일치): "
-                    f"{region} ({tree})")
+                    f"The approved snapshot manifest is missing or refers to a different region: {region} ({tree})")
                 continue
             # manifest가 가리키는 **모든 blob의 실재**를 확인한다 — manifest만
             # 해석되고 그것이 가리키는 blob이 없으면 승인본이 clean으로 보여도
@@ -589,5 +589,6 @@ def integrity(vault: Vault) -> list[str]:
             missing = [rel for rel, h in table.items() if region_tree.store_get(vault, h) is None]
             if missing:
                 errs.append(
-                    f"승인본 blob 부재(복원 불가): {region} — {sorted(missing)[:5]}")
+                    f"Cannot restore the approved snapshot — missing blobs for these files: {region} — "
+                    f"{sorted(missing)[:5]}")
     return errs

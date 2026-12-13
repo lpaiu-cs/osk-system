@@ -75,30 +75,30 @@ def apply_set(vault: Vault, tree: Path, rel: dict):
     # 지배해서는 안 된다 — 반드시 증빙에 있고 이미 해시 검증된 것이어야 한다.
     if man_rel not in rel["files"]:
         raise update_state.UpdateError(
-            f"발행 매니페스트가 비준증빙에 없다 — 적용 범위를 신뢰할 수 없다: "
-            f"{man_rel}")
+            "The publish manifest is missing from the ratification attestation — the set of files to apply "
+            f"cannot be trusted: {man_rel}")
     man_path = tree / man_rel
     if not man_path.exists():
-        raise update_state.UpdateError("릴리스에 발행 매니페스트가 없다 — 적용 범위 불명")
+        raise update_state.UpdateError("The release has no publish manifest — the set of files to apply is unknown")
     man = publish.parse_manifest(man_path)
     keep = set(man["keep"])
     targets, skipped = [], []
     for ap in sorted(rel["files"]):
         if ap in keep or ap == update_state.ATTESTATION:
-            skipped.append(f"{ap} (정본 저장소 전용)")
+            skipped.append(f"{ap} (upstream repository only)")
             continue
         if publish.denied_by(ap, man["deny"]):
             skipped.append(f"{ap} (DENY)")
             continue
         dest = _map_dest(ap, man)
         if dest is None:
-            skipped.append(f"{ap} (매니페스트 밖)")
+            skipped.append(f"{ap} (outside the manifest)")
             continue
         # dest는 신뢰 밖 입력에서 파생된다 — canonical 경로로 봉쇄한 뒤 그
         # canonical에 floor를 건다(정규화 전 문자열 판정 우회 차단, P1).
         cdest = canon_rel(vault.root, dest)
         if cdest is None or _floor(cdest):
-            skipped.append(f"{dest} (바닥·경로 봉쇄 — 쓰지 않는다)")
+            skipped.append(f"{dest} (writes blocked to protect instance data or keep paths within the vault)")
             continue
         targets.append((ap, cdest))
     # SKEL은 허용 골격(루트 봉쇄된 빈 Space 루트)만 통과시킨다
@@ -106,7 +106,7 @@ def apply_set(vault: Vault, tree: Path, rel: dict):
     for s in man["skel"]:
         d = _allowed_skel(vault, s.rstrip("/"))
         if d is None:
-            skipped.append(f"{s} (SKEL 허용 밖 — 쓰지 않는다)")
+            skipped.append(f"{s} (writes blocked — path not allowed for SKEL)")
         else:
             skel.append(d)
     return targets, skel, skipped

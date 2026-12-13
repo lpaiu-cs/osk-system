@@ -806,10 +806,10 @@ class RuntimeCases:
                 route = rg.route(VAULT, env)
                 assert route['mode'] == 'off' and route['changed'] and not route['probe_due'], route
                 start = hook.capture_block(VAULT, env, 'own', startup=True)
-                assert '대화 검토 꺼짐' in start and '검토 경고' not in start, start
+                assert 'conversation review off' in start and 'review warning' not in start, start
                 for n in range(1, 16):
                     text = hook.capture_block(VAULT, env, 'own') or ''
-                    assert '케이던스' not in text and '검토 경고' not in text, (n, text)
+                    assert 'review cadence' not in text and 'review warning' not in text, (n, text)
                     assert not rg.launch(VAULT, env, 'own')
                 assert conversation_capture.status(VAULT, 'codex','own')['response_growth_route']['mode'] == 'off'
                 # A CLI conversation of the same host keeps its in-session review.

@@ -121,11 +121,11 @@ class RecheckCases:
                    'last': {'at': '2026-10-09T09:00:02+09:00', 'state': 'incomplete'}}
             with patch.object(growth_ledger, 'daily_status', return_value=ran):
                 text = hook._recheck_note(VAULT, Rechecks)
-            assert '최신 정기 실행(' in text and '다 끝내지 못해' in text, text
-            assert '돌지 않아' not in text and 'SETUP' not in text, text
+            assert 'latest scheduled run (' in text and 'rechecks unfinished' in text, text
+            assert 'no scheduled run' not in text and 'SETUP' not in text, text
             with patch.object(growth_ledger, 'daily_status', return_value={'ran': False, 'active': False, 'last': None}):
                 text = hook._recheck_note(VAULT, Rechecks)
-            assert '돌지 않아' in text and 'SETUP' in text, text
+            assert 'no scheduled run' in text and 'SETUP' in text, text
         """)
 
     def test_recheck_escalation_holds_a_second_correction_for_the_user(self):
@@ -239,7 +239,7 @@ class RecheckCases:
             assert rechecks.ensure_baseline(VAULT) == 0, 'a node write would scan every pair'
             assert rechecks.ensure_baseline(VAULT, carry=True) == 1
             row = core.ledger_read(rechecks.ledger_path(VAULT))[-1]
-            assert row['reason'] == '이어받음' and row['target_state'] == rechecks.state(data), row
+            assert row['reason'] == 'carried forward' and row['target_state'] == rechecks.state(data), row
             write.update_node(VAULT, 'A', old_text='— second', new_text='— second, again')
             assert not rechecks.candidates(VAULT, graph.Index(VAULT))[0], 'the carried record did not hold'
             write.update_node(VAULT, 'A', old_text='A claim.', new_text='A revised claim.')
@@ -285,14 +285,14 @@ class RecheckCases:
             text = chr(10).join(['x', '', '# 관측', ''] + lines)
             idx = graph.Index(VAULT)
             errs = validate.evidence_errors(VAULT, text, idx)
-            assert errs == ['없는 라운드: c38d8ef2#3', '없는 제목: _sources/r.md#없다', '없는 파일: _sources/d',
-                            '노드를 가리키는 근거 줄: N — 노드 근거는 derived-from으로 옮긴다',
-                            '선언되지 않은 별칭: brain:wiki/x.md',
-                            '형식이 다른 관측 줄: - 10-05 · c38d8ef2#1 · 지지 — form'], errs
+            assert errs == ['Round not found: c38d8ef2#3', 'Section heading not found: _sources/r.md#없다', 'File not found: _sources/d',
+                            'Evidence line pointing to a node: N — move the node reference to derived-from',
+                            'Undeclared alias: brain:wiki/x.md',
+                            'Malformed observation line: - 10-05 · c38d8ef2#1 · 지지 — form'], errs
             # a shortened hash two records share is ambiguous; a longer prefix tells them apart
             raw.append_rounds(VAULT, 'repo/ev', 'codex-c38d8ef2' + '1' * 24, [{'user': 'q', 'agent': 'a'}], '00_Scope/W1')
             records = raw.Records(VAULT)
-            assert validate.evidence_errors(VAULT, text, idx, records)[0].startswith('모호한 좌표: c38d8ef2#1–2')
+            assert validate.evidence_errors(VAULT, text, idx, records)[0].startswith('Ambiguous coordinate: c38d8ef2#1–2')
             assert records.short(claude) == 'c38d8ef20', records.short(claude)
             longer = chr(10).join(['x', '', '## 근거', '', '- 2026-10-05 · `c38d8ef20#1–2` · 지지 — longer'])
             # the pre-v5.6 `## 근거` opens no section (Mechanism §4-1 1, #455): its lines are body text the engine
@@ -304,7 +304,7 @@ class RecheckCases:
             observed = longer.replace('## 근거', '# 관측')
             assert evidence.coordinates(observed) == ['c38d8ef20#1–2'] and not evidence.old_heading(observed)
             assert validate.evidence_errors(VAULT, observed, idx, records) == []
-            assert validate.evidence_errors(VAULT, observed + chr(10) + '## 이력' + chr(10)) == ['관측 절이 노드 끝에 있지 않다']
+            assert validate.evidence_errors(VAULT, observed + chr(10) + '## 이력' + chr(10)) == ['Observation section is not at the end of the node']
             assert rechecks.evidence_span('x' + chr(10) + '## 관측' + chr(10) + '- a') is None
             assert rechecks.evidence_span('x' + chr(10) + '# 근거' + chr(10) + '- a') is None
             fm = '---' + chr(10) + 'id: x' + chr(10) + '---' + chr(10)
@@ -322,14 +322,14 @@ class RecheckCases:
             assert validate.evidence_errors(VAULT, stranded, idx, records) == []
             assert evidence.coordinates(stranded) == ['c38d8ef20#1'] and not evidence.old_heading(stranded)
             assert [v.text for v in evidence.violations(VAULT, stranded, idx, records, heads=rechecks.MIGRATION_HEADS)] == [
-                '관측 절이 노드 끝에 있지 않다']
+                'Observation section is not at the end of the node']
             # the write surface takes in neither form: a new trailing `## 근거` would fail the validator at once, and
             # a `# 관측` appended after an old section turns its lines into body text the migration no longer finds.
             # An old section that is already there does not block other edits, and renaming the heading by hand is
             # an ordinary write (#455 audit)
             from osk import node_checks, write
-            assert [v.key for v in evidence.old_heads(longer)] == [evidence.OLD_HEAD + ': 끝']
-            assert [v.key for v in evidence.old_heads(stranded)] == [evidence.OLD_HEAD + ': 앞']
+            assert [v.key for v in evidence.old_heads(longer)] == [evidence.OLD_HEAD + ': end']
+            assert [v.key for v in evidence.old_heads(stranded)] == [evidence.OLD_HEAD + ': earlier']
             assert evidence.old_heads(observed) == [] and evidence.old_heads('x' + chr(10) + '### 근거') == []
             assert node_checks.new_violations(VAULT, longer, None, idx)[0].startswith(evidence.OLD_HEAD)
             assert node_checks.new_violations(VAULT, stranded, longer, idx)[0].startswith(evidence.OLD_HEAD)
@@ -352,14 +352,14 @@ class RecheckCases:
             assert validate.evidence_errors(VAULT, 'x', idx) == []
             assert old_formats.derived(['N', first['round_refs'][0]], idx) == [first['round_refs'][0]]
             moved = chr(10).join(['x', '', '# 관측', '', '- a', '', '## 이력', '', 'y'])
-            assert validate.evidence_errors(VAULT, moved) == ['관측 절이 노드 끝에 있지 않다']
+            assert validate.evidence_errors(VAULT, moved) == ['Observation section is not at the end of the node']
             # any list marker is a list item
             starred = chr(10).join(['x', '', '# 관측', '', '* 2026-10-05 · `c38d8ef20#1` · 지지 — star'])
-            assert validate.evidence_errors(VAULT, starred)[0].startswith('형식이 다른 관측 줄: * 2026'), 'a * item was skipped'
+            assert validate.evidence_errors(VAULT, starred)[0].startswith('Malformed observation line: * 2026'), 'a * item was skipped'
             nested = chr(10).join(['x', '', '# 관측', '', '- 2026-10-05 · `c38d8ef20#1` · 지지 — fine',
                                    '    * 2026-10-05 · `c38d8ef20#1` · 지지 — nested', 'a paragraph'])
             errs = validate.evidence_errors(VAULT, nested)
-            assert [e.split(':')[0] for e in errs] == ['형식이 다른 관측 줄'] * 2, errs
+            assert [e.split(':')[0] for e in errs] == ['Malformed observation line'] * 2, errs
             quoted = chr(10).join(['x', '', '> # 관측', '>', '> - a'])
             assert validate.evidence_errors(VAULT, quoted) == [], 'a quoted heading was read as the section'
             node('A', body=chr(10).join(['A claim.', '', '# 관측', '', '- 2026-10-05 · `deadbeef#2` — none',
@@ -367,7 +367,7 @@ class RecheckCases:
                                          '- 2026-10-05 · `brain:wiki/x.md` — held']))
             # B was written before v5.4 with a round in derived-from; writes no longer add one
             from unittest import mock
-            assert 'derived-from은 노드만' in str(node_checks.check_edges(VAULT, {'derived-from': first['round_refs'][0]}, idx))
+            assert 'derived-from accepts only nodes' in str(node_checks.check_edges(VAULT, {'derived-from': first['round_refs'][0]}, idx))
             with mock.patch.object(node_checks, 'check_edges', return_value=[]):
                 assert write.create_node(VAULT, 'B', 'B', 'B claim.', 'gpt-6-astra', space='00_Scope/W1',
                                          edges={'derived-from': first['round_refs'][0]})['ok']
@@ -378,15 +378,15 @@ class RecheckCases:
             # a non-node left in derived-from is an old format: counted by node, and a failure whatever is activated
             assert list(rep['evidence_section']) == ['A'] and rep['evidence_section_leftovers'] == 1, rep['evidence_section']
             assert rep['old_formats'] == {'records': 0, 'headings': 0, 'derived': 1}, rep['old_formats']
-            assert [e for d in rep['fail'] for e in d.get('옛 형식', [])] == [
+            assert [e for d in rep['fail'] for e in d.get('Legacy formats', [])] == [
                 '00_Scope/W1/B.md: ' + old_formats.LABEL['derived'] + ' — ' + old_formats.FIX], rep['fail']
             # a declared root that is not on this device is held, not a violation (Mechanism §6-1 4)
-            assert rep['evidence_section']['A'] == ['없는 기록: deadbeef#2'], rep['evidence_section']
-            assert rep['evidence_section_held'] == {'brain': '이 기기에 위치가 없다'}, rep['evidence_section_held']
+            assert rep['evidence_section']['A'] == ['Record not found: deadbeef#2'], rep['evidence_section']
+            assert rep['evidence_section_held'] == {'brain': 'No path mapping on this device'}, rep['evidence_section_held']
             assert not rep['evidence_section_active']
-            assert not any('근거 절' in f for d in rep['fail'] for f in d), rep['fail']
+            assert not any('Evidence section' in f for d in rep['fail'] for f in d), rep['fail']
             core.ledger_append(VAULT.validators, {'kind': 'activate', 'rule': 'evidence-section'})
-            assert any('근거 절' in f for d in validate.run(VAULT, cli.published_tools)['fail'] for f in d), 'an active rule did not count'
+            assert any('Evidence section' in f for d in validate.run(VAULT, cli.published_tools)['fail'] for f in d), 'an active rule did not count'
         """)
 
     def test_a_clean_rule_without_records_turns_itself_on_once_a_day(self):
@@ -523,8 +523,8 @@ class RecheckCases:
             holds = [it for n in seen['nodes'] for it in n['items'] if it['action'] == 'hold']
             assert (sum(1 for n in seen['nodes'] if n['new']), seen['counts']) == (
                 2, {'line': 6, 'covered': 1, 'hold': 3}), seen['counts']
-            assert sorted(h['reason'].split(':')[0] for h in holds) == [
-                '근거 절을 본문을 바꾸지 않고 노드 끝에 달 수 없다', '날짜를 정할 수 없다 — git 기록에 없다', '없는 라운드'], holds
+            assert sorted(h['reason'].split(':')[0] for h in holds) == sorted([
+                'Cannot append an evidence section to the node without changing its existing body', 'Cannot determine the date — no matching entry in Git history', 'Round not found']), holds
             assert not em.events_path(VAULT).exists()
             done = em.apply(VAULT)
             assert (done['nodes'], done['line'], done['covered'], done['hold']) == (2, 6, 1, 3), done
@@ -536,7 +536,7 @@ class RecheckCases:
             # in the frontmatter, not the earlier body mention
             first = '- 2026-01-01 · `c38d8ef2#1` — ' + ('첫 질문입니다 ' * 9)[:50].rstrip() + '…'
             lines = na.body.rstrip(chr(10)).split(chr(10))
-            assert lines[-7:-4] == ['주장 A. 출처는 ' + url, '# 관측', ''] and lines[-4] == first, lines
+            assert lines[-7:-4] == ['주장 A. 출처는 ' + url, '# Observations', ''] and lines[-4] == first, lines
             assert lines[-3] == '- 2026-01-01 · `c38d8ef2#3` — 인용 요지 #272 의 결정', lines
             assert lines[-2:] == ['- 2026-02-01 · `_sources/r.md` — r.md',
                                   '- 2026-02-01 · `' + url + '` — page.md'], lines
@@ -550,12 +550,12 @@ class RecheckCases:
             assert [(e['source'], e['after']) for e in events] == [
                 (p.relative_to(VAULT.root).as_posix(), core.sha256_file(p)) for p in (a, b)], events
             manifest = (VAULT.root / done['manifest']).read_text(encoding='utf-8')
-            assert '## 결과' in manifest and '보류 — 없는 라운드' in manifest, manifest
+            assert '## Results' in manifest and 'Deferred — Round not found' in manifest, manifest
             assert em.plan(VAULT)['counts'] == {'line': 0, 'covered': 0, 'hold': 3}, 'a rerun moved something again'
             from unittest.mock import patch
             from osk import doctor
             with patch.object(em, 'plan', wraps=em.plan) as read:
-                held = [it for it in doctor._vault(VAULT) if it['check'] == '옛 형식 보류']
+                held = [it for it in doctor._vault(VAULT) if it['check'] == 'Deferred legacy formats']
                 read.assert_called_once_with(VAULT)
             assert len(held) == 3, held
         """)
@@ -589,7 +589,7 @@ class RecheckCases:
             assert old_formats.scan(VAULT)['headings'] == ['00_Scope/W1/' + t + '.md' for t in ('L', 'T', 'Tab', 'X', 'Y')]
             vault = {i['check']: i for i in doctor._vault(VAULT)}
             heading = next(i for k, i in vault.items() if '# 관측' in k)
-            assert heading['level'] == 'warn' and '2개' in heading['detail'] and '--migrate' in heading['fix'], vault
+            assert heading['level'] == 'warn' and 'Items to migrate: 2' in heading['detail'] and '--migrate' in heading['fix'], vault
             assert all(p.read_bytes() == before[t] for t, p in paths.items()), 'the report wrote'
             # The first run only plans and asks for the user's yes; nothing moves yet.
             plan, code = doctor.migrate(VAULT)
@@ -626,8 +626,8 @@ class RecheckCases:
             assert all(paths[t].read_bytes() == before[t] for t in ('T', 'O', 'X', 'Y'))
             assert not rechecks.candidates(VAULT, graph.Index(VAULT))[0], 'the migration made recheck candidates'
             manifest = (VAULT.root / done['applied'][0]['manifest']).read_text(encoding='utf-8')
-            assert '`00_Scope/W1/X.md` → 보류 — 제목으로 참조된다(`#X`)' in manifest, manifest
-            assert '`00_Scope/W1/Y.md` → 보류 — 제목으로 참조된다(`#근거`)' in manifest, manifest
+            assert '`00_Scope/W1/X.md` → Deferred — Referenced by heading (`#X`)' in manifest, manifest
+            assert '`00_Scope/W1/Y.md` → Deferred — Referenced by heading (`#근거`)' in manifest, manifest
             assert sorted(e['source'] for e in core.ledger_read(em.events_path(VAULT))
                           if e.get('rule') == em.HEADING_RULE) == ['00_Scope/W1/L.md', '00_Scope/W1/Tab.md']
             # what the migration held stays an old format the engine does not read: doctor names each with its reason
@@ -635,12 +635,62 @@ class RecheckCases:
             with patch.object(em, 'heading_plan', wraps=em.heading_plan) as read:
                 after = doctor._vault(VAULT)
                 read.assert_called_once_with(VAULT)
-            assert all(i['level'] == 'ok' for i in after if i['check'] != '옛 형식 보류'), after
-            assert sorted(i['detail'].split(' — ')[0] for i in after if i['check'] == '옛 형식 보류') == [
+            assert all(i['level'] == 'ok' for i in after if i['check'] != 'Deferred legacy formats'), after
+            assert sorted(i['detail'].split(' — ')[0] for i in after if i['check'] == 'Deferred legacy formats') == [
                 '00_Scope/W1/T.md', '00_Scope/W1/X.md', '00_Scope/W1/Y.md'], after
             # nothing left: a rerun applies nothing and opens no empty manifest
             assert doctor.migrate(VAULT) == ({'ok': True, 'applied': []}, 0)
             assert len(list(em.events_path(VAULT).parent.glob('observation-heading-*.txt'))) == 1
+        """)
+
+    def test_ordinary_english_headings_are_not_migrated_or_repaired(self):
+        self.check_case("""
+            from osk import doctor, evidence, evidence_migration as em, evidence_repair as er
+            line = '- 2026-12-03 · `https://example.com/` — result'
+            for head in ('# Observations', '## Evidence'):
+                title = head.split()[-1]
+                ordinary = chr(10).join(['Claim', '', head, 'Notes in prose.'])
+                mixed = ordinary + chr(10) + line
+                old_node(title, ordinary)
+                old_node(title + 'Mixed', mixed)
+                assert not evidence.violations(VAULT, ordinary)
+                assert not evidence.old_heads(ordinary)
+                assert not evidence.violations(VAULT, ordinary + chr(10) + '# Conclusion')
+                assert not er._stray_sections(ordinary + chr(10) + '# Conclusion')
+                assert 'manually' in evidence.violations(VAULT, mixed)[0].text
+            assert not em.heading_plan(VAULT)
+            for demote in (False, True):
+                plans = er.plan(VAULT, demote=demote)
+                assert len(plans) == 2 and all(not p['new'] and p['remaining'] for p in plans), plans
+                assert all([r['kind'] for r in p['rest']] == ['mixed'] for p in plans), plans
+                report, code = doctor.repair(VAULT, demote=demote)
+                assert code == 0 and report['applied'] is None, report
+                assert report['work_order']['kinds'] == {'mixed': 2}, report
+                assert 'ask the user' in report['remaining_instruction'], report
+                orders = (VAULT.root / report['work_order']['file']).read_text(encoding='utf-8')
+                for head in ('# Observations', '## Evidence'):
+                    assert head in orders and head.split()[-1] + 'Mixed.md' in orders, orders
+                assert 'Ask the user' in orders and 'rewrite it in the observation section' not in orders, orders
+        """)
+
+    def test_english_legacy_heading_preserves_claim_and_existing_korean_section(self):
+        self.check_case("""
+            from osk import evidence_migration as em, rechecks
+            line = '- 2026-12-03 · `https://example.com/` — result'
+            old_node('English', chr(10).join(['Claim', '', '## Evidence', '', line]))
+            old_node('Korean', chr(10).join(['주장', '', '# 관측', '', line]))
+            folder = VAULT.root / '00_Scope/W1'
+            target, existing = folder / 'English.md', folder / 'Korean.md'
+            before, untouched = target.read_bytes(), existing.read_bytes()
+            plan = em.heading_plan(VAULT)
+            assert len(plan) == 1 and plan[0]['id'] == contract.parse(target).id, plan
+            assert target.read_bytes() == before
+            result = em.heading_apply(VAULT)
+            assert result['nodes'] == 1 and existing.read_bytes() == untouched, result
+            after = target.read_bytes()
+            assert after == before.replace(b'## Evidence', b'# Observations')
+            assert rechecks.state(after) == rechecks.state(before, rechecks.MIGRATION_HEADS)
+            assert not em.heading_plan(VAULT)
         """)
 
     def test_doctor_migrates_evidence_before_moving_old_place_records(self):
@@ -665,8 +715,8 @@ class RecheckCases:
             n = contract.parse(a)
             a.write_bytes(nodefile.render({**n.meta, 'derived-from': ['00_Scope/W1/_raw/.records/' + name + '.txt#1']}, n.body))
             git('add', '-A'); git('commit', '-qm', 'seed')
-            v54, v52 = '비노드 derived-from → 관측 줄 (v5.4)', '옛 자리의 인용 기록 → 루트 `_cited/` (v5.2)'
-            v56 = '관측 절 제목 `## 근거` → `# 관측` (v5.6)'
+            v54, v52 = 'Non-node derived-from → observation line (v5.4)', 'Citation records in the old location → `_cited/` at the vault root (v5.2)'
+            v56 = 'Observation heading: `## 근거` → `# 관측` (v5.6)'
             plan, code = doctor.migrate(VAULT)
             assert code == 2 and [m[0] for m in plan['plan']['migrations']] == [v54, v52, v56], plan
             # A plan that changed after it was shown asks again: a second old-place record turned up.
@@ -724,7 +774,7 @@ class RecheckCases:
             node('A')
             worker = growth.prompt(VAULT, growth_plan.plan(VAULT, 3))
             assert 'never replace, weaken or reorder a current claim' in worker
-            assert '`# 관측` section' in worker and 'covered_by' in worker and '42cf0fc0#1' in worker
+            assert '`# Observations` section' in worker and 'covered_by' in worker and '42cf0fc0#1' in worker
             path = VAULT.root / 'held.jsonl'
             rows = [{'type':'user','sessionId':'held','uuid':'u1','message':{'role':'user','content':'question'}},
                     {'type':'assistant','sessionId':'held','uuid':'a1','message':{'role':'assistant','id':'m1',
@@ -732,8 +782,8 @@ class RecheckCases:
             path.write_text(''.join(json.dumps(r) + '\\n' for r in rows), encoding='utf-8')
             assert conversation_capture.capture(VAULT, 'claude','held',str(path),'held-project',space='00_Scope/W1')['ok']
             own = integration.prompt(VAULT, 'claude','held')['text']
-            assert '현행 주장을 옛 내용으로 바꾸거나 약화·재배열하지 않는다' in own
-            assert '`# 관측` 절' in own and 'covered_by' in own and '`42cf0fc0#1`' in own
+            assert 'replace, weaken, or reorder current claims' in own
+            assert '`# Observations` section' in own and 'covered_by' in own and '`42cf0fc0#1`' in own
         """)
 
     def test_engine_aligns_observation_dates_checks_validator_and_doctor_migrates(self):
@@ -809,12 +859,12 @@ class RecheckCases:
             # 4. Validator catches hand-edited date drift (single and range).
             bad_single = body_u.replace(f'- 2026-10-15 · `{coord1}`', f'- 2026-11-30 · `{coord1}`')
             errs_s = validate.evidence_errors(VAULT, bad_single)
-            assert any('관측 날짜 불일치' in e and '2026-10-15' in e and '2026-11-30' in e for e in errs_s), errs_s
+            assert any('Observation date mismatch' in e and '2026-10-15' in e and '2026-11-30' in e for e in errs_s), errs_s
             ok_range = body_u.replace(f'- 2026-10-16 · `{rng}`', f'- 2026-10-15 · `{rng}`')
             assert validate.evidence_errors(VAULT, ok_range) == []
             bad_range = body_u.replace(f'- 2026-10-16 · `{rng}`', f'- 2026-11-30 · `{rng}`')
             errs_r = validate.evidence_errors(VAULT, bad_range)
-            assert any('관측 날짜 불일치' in e and '2026-10-15..2026-10-16' in e for e in errs_r), errs_r
+            assert any('Observation date mismatch' in e and '2026-10-15..2026-10-16' in e for e in errs_r), errs_r
 
             # 5. Historical pre-Stage-2 cited rounds (no turn_date in header): doctor fixes when
             # local transcript exists, leaves lines without a transcript untouched, and creates no rechecks.
@@ -852,8 +902,8 @@ class RecheckCases:
             assert validate.evidence_errors(VAULT, contract.parse(lp).body) == []
 
             vault_items = {i['check']: i for i in doctor._vault(VAULT)}
-            date_item = next(i for k, i in vault_items.items() if '관측 줄 날짜' in k)
-            assert date_item['level'] == 'warn' and '1개' in date_item['detail'], vault_items
+            date_item = next(i for k, i in vault_items.items() if 'observation line dates' in k)
+            assert date_item['level'] == 'warn' and 'Items to migrate: 1' in date_item['detail'], vault_items
             assert lp.read_bytes() == before_bytes, 'doctor._vault mutated a node'
 
             plan, code = doctor.migrate(VAULT)
@@ -1147,12 +1197,12 @@ class RecheckCases:
 
             # doctor report warns; 2-step migrate applies cleanly.
             rep = doctor.report(VAULT)
-            warn = [i for i in rep['vault'] if '포크 사본 중복 관측 줄 묶기' in i['check']]
+            warn = [i for i in rep['vault'] if 'Merge duplicate observation lines from fork copies' in i['check']]
             assert warn and warn[0]['level'] == 'warn', rep['vault']
             assert doctor.migrate(VAULT)[1] == 2
             done, code = doctor.migrate(VAULT)
             assert code == 0, done
-            applied = [a for a in done['applied'] if '포크 사본 중복 관측 줄 묶기' in a['migration']]
+            applied = [a for a in done['applied'] if 'Merge duplicate observation lines from fork copies' in a['migration']]
             assert (len(applied) == 1 and applied[0]['nodes'] == 1
                     and applied[0]['dropped'] == 1 and applied[0]['unified'] == 2), applied
             assert (VAULT.root / applied[0]['manifest']).is_file()
@@ -1313,7 +1363,7 @@ class RecheckCases:
             assert D.status(VAULT, 'repair-units')['status'] == 'complete'
 
             assert len(errors('RepairMerge')) == 1 and len(errors('RepairLift')) == 1, errors('RepairLift')
-            assert len(errors('RepairNormalize')) == 6 and errors('RepairHold') == ['관측 절이 노드 끝에 있지 않다']
+            assert len(errors('RepairNormalize')) == 6 and errors('RepairHold') == ['Observation section is not at the end of the node']
             assert len(errors('RepairHeading')) == 1 and len(errors('RepairReceipt')) == 1
             assert len(errors('RepairUnits')) == 3 and len(errors('RepairOld')) == 1 and len(errors('RepairCited')) == 1
 
@@ -1322,8 +1372,8 @@ class RecheckCases:
             frozen = {t: path(t).read_bytes() for t in titles}
             updated = {t: contract.parse(path(t)).meta['updated'] for t in titles}
             vault_items = {i['check']: i for i in doctor.vault(VAULT, cli.published_tools)[0]['items']}
-            assert vault_items['관측 절 수리']['level'] == 'warn' and '--repair' in vault_items['관측 절 수리']['fix']
-            assert '--repair' in vault_items['검증 근거 절']['fix'], vault_items['검증 근거 절']
+            assert vault_items['Observation section repair']['level'] == 'warn' and '--repair' in vault_items['Observation section repair']['fix']
+            assert '--repair' in vault_items['Validation: Evidence section']['fix'], vault_items['Validation: Evidence section']
             seen = doctor.health(VAULT, cli.published_tools)['repairs']
             assert seen == {'mechanical': 8, 'unsourced': 8}, seen
             assert 'repairs' not in doctor.health(VAULT, cli.published_tools, migrations=False)
@@ -1358,14 +1408,14 @@ class RecheckCases:
                                                   'held': 1}, rep['work_order']
             assert 'unsourced' in rep['remaining_instruction'] and 'work_order.file' in rep['remaining_instruction']
             orders = (VAULT.root / rep['work_order']['file']).read_text(encoding='utf-8')
-            assert 'roots declare' in orders and '쓰지 않은 까닭: 제목으로 참조된다(`#관측`)' in orders, orders
-            assert '하려던 수리: 관측 절 합치기 1' in orders and '- 절 제목 `# 관측`' in orders, orders
-            assert f'{moves}\\n  - 까닭: 형식이 다른 관측 줄\\n' in orders, orders       # a unit of two rows, as it stands
+            assert 'roots declare' in orders and 'Reason for skipping the write: Referenced by heading (`#관측`)' in orders, orders
+            assert 'Planned repair: Merge observation sections 1' in orders and '- Section heading `# 관측`' in orders, orders
+            assert f'{moves}\\n  - Reason: Malformed observation line\\n' in orders, orders       # a unit of two rows, as it stands
             listing = (VAULT.root / rep['plan_file']).read_text(encoding='utf-8')
             assert f'  - → - {DAY} · `lab:notes/report.md` — external (레포 §3)' in listing, listing
-            assert f'- 관측 절 합치기: # 관측\\n  - → - {DAY} · `{c1}` · 반례 — early\\n' in listing, listing
-            assert '보류: # 관측' in listing and '남는 위반: 없는 기록: deadbeef#1' in listing, listing
-            assert 'RepairCited.md` — 쓰지 않는다: 제목으로 참조된다(`#관측`)' in listing, listing
+            assert f'- Merge observation sections: # 관측\\n  - → - {DAY} · `{c1}` · 반례 — early\\n' in listing, listing
+            assert 'Deferred: # 관측' in listing and 'Remaining violation: Record not found: deadbeef#1' in listing, listing
+            assert 'RepairCited.md` — Write skipped: Referenced by heading (`#관측`)' in listing, listing
             assert {t: path(t).read_bytes() for t in titles} == frozen       # a plan writes no note
             # A confirmation covers one mode: asking for the other plan replaces it.
             assert doctor.repair(VAULT, demote=True)[1] == 2 and doctor.repair(VAULT)[1] == 2
@@ -1427,13 +1477,13 @@ class RecheckCases:
             repair_path = VAULT.root / done['applied']['manifest']
             assert repair_path.suffix == '.txt', repair_path
             manifest = repair_path.read_text(encoding='utf-8')
-            assert '## 결과' in manifest and '줄 바로잡기 5' in manifest, manifest
-            assert f'- 줄 바로잡기: - {DAY} · `{c1}` · 지지 — head\\n    continued detail\\n  - → {folded}\\n' in manifest
+            assert '## Results' in manifest and 'Correct lines 5' in manifest, manifest
+            assert f'- Correct lines: - {DAY} · `{c1}` · 지지 — head\\n    continued detail\\n  - → {folded}\\n' in manifest
 
             # Nothing mechanical is left: the command says so and writes nothing.
             again, code = doctor.repair(VAULT)
             assert code == 0 and again['applied'] is None and again['counts']['remaining'] == 8, again
-            item = {i['check']: i for i in doctor.vault(VAULT, cli.published_tools)[0]['items']}['관측 절 수리']
+            item = {i['check']: i for i in doctor.vault(VAULT, cli.published_tools)[0]['items']}['Observation section repair']
             assert item['level'] == 'info' and 'unsourced' in item['fix'], item
 
             # `unsourced` moves what no machine can source into the body, unit by unit. The words stay.
@@ -1448,6 +1498,10 @@ class RecheckCases:
             assert repair_path.read_text(encoding='utf-8') == manifest
             assert done['work_order']['kinds'] == {'section': 2, 'held': 1}, done['work_order']
             opened = 'Claim.\\n\\n## ' + er.UNSOURCED + '\\n\\n' + er.UNSOURCED_NOTE + '\\n\\n'
+            assert er.UNSOURCED == 'Unverified observations'
+            # A second repair must extend the old Korean section without creating a new heading.
+            legacy = 'Claim.\\n\\n## 출처 미확인 관측\\n\\n- old'
+            assert er._unsourced(legacy, [['- next']]) == legacy + '\\n- next'
             demoted = body('RepairNormalize')
             assert demoted == (opened + f'- {DAY} · 사용자 대화 · 지지 — no coordinate\\n'
                                f'- {DAY} · `deadbeef#1` · 지지 — lost record\\n'
@@ -1476,8 +1530,8 @@ class RecheckCases:
             # What is left is what a person has to settle, and the validator agrees.
             left = doctor.health(VAULT, cli.published_tools)
             assert left['repairs'] == {'mechanical': 0, 'unsourced': 2}, left
-            assert left['failures']['근거 절'] == ['RepairCited: 관측 절이 노드 끝에 있지 않다',
-                                                 'RepairHold: 관측 절이 노드 끝에 있지 않다'], left
+            assert left['failures']['Evidence section'] == ['RepairCited: Observation section is not at the end of the node',
+                                                 'RepairHold: Observation section is not at the end of the node'], left
             assert D.status(VAULT, 'repair-receipt')['status'] == 'complete'
 
             # The update report passes the count on and names the command.
@@ -1570,11 +1624,11 @@ class RecheckCases:
             unread = {x['line']: x for x in blocked}[named]
             assert unread['on_device'] is None and unread['unread'] == 'two files for this ID', unread
             shown = chr(10).join(eo.lines(VAULT, blocked, '2026-10-21'))
-            assert '원본을 읽지 못했다: two files for this ID' in shown and '원본이 이 기기에 없다' not in shown, shown
+            assert 'Could not read the original: two files for this ID' in shown and 'The original is missing from this device' not in shown, shown
             # A line that names the turn has that turn alone. A conversation that is not here says so.
             assert by_line[exact]['exact'] and [c['ref'] for c in by_line[exact]['candidates']] == [ref('u1')]
             assert by_line[absent] == {'path': '00_Scope/W1/OrdersTalk.md', 'line': absent, 'kind': 'conversation',
-                                       'problem': '없는 파일: claude/gone-conversation-9',
+                                       'problem': 'File not found: claude/gone-conversation-9',
                                        'conversation': 'claude/gone-conversation-9', 'on_device': False}, by_line[absent]
             assert by_line[undated]['on_device'] and by_line[undated]['candidates'] == [], by_line[undated]
             # Every candidate can be read. The open last turn, which a citation accepts and a read does not,
@@ -1600,14 +1654,14 @@ class RecheckCases:
             text = doctor.repair_orders_path(VAULT).read_text(encoding='utf-8')
             for kind in rep['work_order']['kinds']:
                 assert text.count(eo.TODO[kind]) == 1, kind
-            assert '`osk doctor --repair`가 기계로 고치고도 남는 것 10개다' in text and eo.LAST in text, text
+            assert 'Items remaining after automatic fixes by `osk doctor --repair`: 10' in text and eo.LAST in text, text
             assert all(line + chr(10) in text for line in (named, exact, absent, undated, again, outside, late)), text
             assert '`' + ref('u2') + '` · 2026-10-16 · keep the cache and drop the retry' in text, text
             # Two lines name the same conversation and day: the candidates are listed once.
-            assert text.count('`' + ref('u2') + '`') == 1 and text.count('위의 같은 대화 줄에 실은 것과 같다') == 1, text
-            assert 'claude/gone-conversation-9` — 원본이 이 기기에 없다' in text and '없는 경로: `lost/place.md`' in text
-            assert '놓이지 않은 외부 루트: `lab`' in text, text
-            item = {i['check']: i for i in doctor.vault(VAULT, cli.published_tools)[0]['items']}['관측 절 수리']
+            assert text.count('`' + ref('u2') + '`') == 1 and text.count('See the same candidates above for this conversation') == 1, text
+            assert 'claude/gone-conversation-9` — The original is missing from this device' in text and 'Missing path: `lost/place.md`' in text
+            assert 'not mounted on this device: `lab`' in text, text
+            item = {i['check']: i for i in doctor.vault(VAULT, cli.published_tools)[0]['items']}['Observation section repair']
             assert item['level'] == 'info' and 'evidence-repair-orders.md' in item['fix'], item
 
             # Following an order with the values it gives: read the candidate, cite it, rewrite the line.
@@ -1627,7 +1681,7 @@ class RecheckCases:
             assert code == 0 and done['applied']['demote'] == 8 and done['work_order']['kinds'] == {'date': 1}, done
             text = doctor.repair_orders_path(VAULT).read_text(encoding='utf-8')
             assert late + chr(10) in text and '--migrate' in text and named not in text, text
-            assert 'unsourced`가 출처 미확인 줄을 내리고도 남는 것 1개다' in text and eo.LAST not in text, text
+            assert 'unsourced` moved unverified lines out of evidence: 1' in text and eo.LAST not in text, text
             assert write.update_node(VAULT, 'OrdersRest', old_text=late,
                                      new_text=f"- 2026-10-20 · `{cited['coordinate']}` — wrong day")['ok']
             clean, code = doctor.repair(VAULT)
@@ -1690,7 +1744,7 @@ class RecheckCases:
             assert path('FenceFold').read_bytes() == folding and path('FenceMerge').read_bytes() == merging
             assert done['work_order']['kinds'] == {'rewrite': 4, 'section': 1, 'held': 3}, done['work_order']
             text = doctor.repair_orders_path(VAULT).read_text(encoding='utf-8')
-            assert '쓰지 않은 까닭: ' + er.LOST in text and '~~~python' in text, text
+            assert 'Reason for skipping the write: ' + er.LOST in text and '~~~python' in text, text
             # A closed block moves whole, the line without a source goes with it, and the good line stands.
             assert fit('FenceShut') == [good], contract.parse(path('FenceShut')).body
             moved = contract.parse(path('FenceShut')).body
@@ -1712,7 +1766,7 @@ class RecheckCases:
             lay('DomainLine', '260801-zzzz-d1n1', f'Claim.\\n\\n# 관측\\n\\n- {DAY} · 기록 `{c1}` · 지지 — cited\\n')
             cited = {it['path'].rsplit('/', 1)[-1]: it for it in er.plan(VAULT)}['DomainLine.md']
             assert [a['action'] for a in cited['actions']] == ['normalize'] and cited['new'] is None, cited
-            assert 'Domain의 인용 기록 직접 참조' in cited['reason'], cited
+            assert 'Direct reference from Domain to a citation record' in cited['reason'], cited
             # Nor into a line that takes Workbench working state as evidence, which no note may do.
             state = VAULT.root / VAULT.scope / 'Workbench' / 'state-notes.txt'
             state.write_text('working state', encoding='utf-8')
@@ -1720,7 +1774,7 @@ class RecheckCases:
             make('StateLine', f'Claim.\\n\\n# 관측\\n\\n- {DAY} · 메모 `{rel}` · 지지 — noted\\n')
             working = {it['path'].rsplit('/', 1)[-1]: it for it in er.plan(VAULT)}['StateLine.md']
             assert [a['action'] for a in working['actions']] == ['normalize'] and working['new'] is None, working
-            assert '작업 상태는 근거로 쓰지 않는다' in working['reason'], working
+            assert 'Do not use working state as evidence' in working['reason'], working
         """)
 
     def test_every_rule_that_can_be_turned_on_keeps_new_violations_out_and_names_a_repair(self):
@@ -1800,7 +1854,7 @@ class RecheckCases:
             assert node_checks.SECTION_AT_END in seen['evidence-section', 'section']['violations']
             assert node_checks.EVIDENCE_FORMAT in seen['evidence-section', 'form']['violations']
             assert any('derived-from' in v for v in seen['evidence-section', 'node']['violations'])
-            assert '허브' in ' '.join(seen['cluster-overview', 'hub']['violations'])
+            assert 'hub' in ' '.join(seen['cluster-overview', 'hub']['violations'])
             assert f'- {DAY} · `{c1}` — 조건: wrong day' in body('CoverBase'), body('CoverBase')
             assert 'CoverNew' in contract.parse(path('W1')).body
             # A new note is held to the same: two observation sections are not written.
@@ -1861,10 +1915,10 @@ class RecheckCases:
                 assert health_check.refresh(VAULT, now=1000.0 + DAY - 1) is False and measured.call_count == 1
                 assert health_check.refresh(VAULT, now=1000.0 + DAY) is True and measured.call_count == 2
             agent, user, news = health_check.session_notice(VAULT)
-            assert agent.startswith('[osk 점검 — 검증 실패 3건: 근거 절 2건, 노드 계약 1건 · '), agent
+            assert agent.startswith('[osk check — validation failures: 3 · Evidence section: 2, Node contract: 1 · '), agent
             assert news == {'근거 절': 2, '노드 계약': 1}, news           # what the user is being told
-            assert 'doctor --repair' in agent and '사용자 화면에 같은 알림을 띄웠다' in agent, agent
-            assert user.startswith('osk-system 점검: ') and '근거 절 2건' in user and 'osk 정리해 줘' in user, user
+            assert 'doctor --repair' in agent and 'The same notice was shown to the user' in agent, agent
+            assert user.startswith('osk-system check: ') and 'Evidence section: 2' in user and 'Clean up OSK' in user, user
             assert health_check.surface(VAULT)['failures'] == {'근거 절': 2, '노드 계약': 1}
             # A growth worker's overview reaches no user and repairs nothing: it is not told.
             with mock.patch.dict('os.environ', {'OSK_GROWTH_WORKER': '1'}):
@@ -1874,12 +1928,12 @@ class RecheckCases:
             health_check.mark_told(VAULT, news)
             again, quiet, nothing = health_check.session_notice(VAULT)
             assert quiet == '' and nothing is None, (quiet, nothing)
-            assert again.startswith('[osk 점검 — 검증 실패 3건') and '띄웠다' not in again, again
+            assert again.startswith('[osk check — validation failures: 3') and 'was shown' not in again, again
             # A failure that changed is news. A host with no screen has the agent pass it on.
             with mock.patch.object(update_health, 'measure', return_value={**failing, 'failures': {'근거 절': ['A: x']}}):
                 assert health_check.refresh(VAULT, now=1000.0 + 3 * DAY) is True
             relay, none, passed_on = health_check.session_notice(VAULT, screen=False)
-            assert none == '' and '사용자에게 한 줄로 전한다: osk-system 점검' in relay and '근거 절 1건' in relay, relay
+            assert none == '' and 'Tell the user in one line: osk-system check' in relay and 'Evidence section: 1' in relay, relay
             assert passed_on == {'근거 절': 1}, passed_on
             # Reaching the agent's context is not reaching the user. On such a host the instruction stays
             # until the agent records, with the command the notice carries, that it told the user.
@@ -1902,8 +1956,8 @@ class RecheckCases:
                                   capture_output=True, text=True, encoding='utf-8')
             assert json.loads(done.stdout)['ok'] is True, done.stdout + done.stderr
             heard, _, nothing_new = health_check.session_notice(VAULT, screen=False)
-            assert nothing_new is None and '사용자에게 한 줄로 전한다' not in heard, heard
-            assert heard.startswith('[osk 점검 — 검증 실패 1건'), heard         # the agent still hears it
+            assert nothing_new is None and 'Tell the user in one line' not in heard, heard
+            assert heard.startswith('[osk check — validation failures: 1'), heard         # the agent still hears it
             # A measure that brought nothing back changes nothing, and is tried again in an hour, not before.
             with mock.patch.object(update_health, 'measure', return_value={'error': 'no engine'}) as failed:
                 assert health_check.refresh(VAULT, now=1000.0 + 5 * DAY) is False and failed.call_count == 1
@@ -1954,12 +2008,12 @@ class RecheckCases:
             bad = 'Claim.\\n\\n# 관측\\n\\n- 2026-11-09 · 사용자 대화 · 지지 — no coordinate\\n'
             path.write_bytes(data[:contract.body_offset(data)] + bad.encode('utf-8'))
             assert doctor.vault(VAULT, cli.published_tools)[1] == 1
-            assert health_check.surface(VAULT)['failures'].get('근거 절') == 1, health_check.surface(VAULT)
-            assert '근거 절 1건' in health_check.session_notice(VAULT)[0]
+            assert health_check.surface(VAULT)['failures'].get('Evidence section') == 1, health_check.surface(VAULT)
+            assert 'Evidence section: 1' in health_check.session_notice(VAULT)[0]
             # Fixed, and checked again: the notice is gone at once, not a day later.
             path.write_bytes(data)
             doctor.vault(VAULT, cli.published_tools)
-            assert '근거 절' not in (health_check.surface(VAULT) or {'failures': {}})['failures']
+            assert 'Evidence section' not in (health_check.surface(VAULT) or {'failures': {}})['failures']
 
             # The hooks' worker is what asks for the daily measure.
             conversation_state.state_path(VAULT, 'claude', 's').parent.mkdir(parents=True, exist_ok=True)
@@ -2006,7 +2060,7 @@ class RecheckCases:
             sys.path.insert(0, str(Path(growth.__file__).resolve().parents[1] / 'scripts/hooks'))
             import claude_session_start as hook
             note = hook._recheck_note(VAULT, rechecks)
-            assert '논지 판정 대기 대상 1건(쌍 2개)' in note, note
+            assert 'awaiting claim assessment: 1 (pairs: 2)' in note, note
             # Stop fork must NOT pick up claim jobs or unjudged citing pairs.
             planned_fork = {'candidates': [], 'scope_jobs': [], 'organization_jobs': []}
             write.bind_session(VAULT, 'proj-fork', 'W1')
@@ -2291,7 +2345,7 @@ class RecheckCases:
             sys.path.insert(0, str(Path(growth.__file__).resolve().parents[1] / 'scripts/hooks'))
             import claude_session_start as hook
             note = hook._recheck_note(VAULT, rechecks)
-            assert '사용자 검토 대기 1건' in note and '논지 판정 대기 대상 1건(쌍 1개)' in note, note
+            assert 'awaiting user review: 1' in note and 'awaiting claim assessment: 1 (pairs: 1)' in note, note
             # Even after C is cleared by an unchanged claim, B's escalated review stays visible until closed.
             rechecks.record_claim(VAULT, claims[0]['target_key'], claims[0]['from_states'], claims[0]['target_state'],
                                   'unchanged', 'Only C was judged unchanged.')
@@ -2327,7 +2381,7 @@ class RecheckCases:
             rep0 = validate.run(VAULT, cli.published_tools)
             assert rep0['verdict'] == 'FAIL' and not rep0['evidence_section_active'], rep0
             assert any(validate.LEGACY_3COL_CHECK in d for d in rep0['fail']), rep0['fail']
-            assert not any('근거 절' in d for d in rep0['fail']), rep0['fail']
+            assert not any('Evidence section' in d for d in rep0['fail']), rep0['fail']
             assert rep0['evidence_section'] == {}, rep0['evidence_section']
             assert rep0['evidence_section_legacy_3col'] == {'nodes': 1, 'lines': 1, 'fix': 'osk doctor --migrate'}
 
@@ -2342,7 +2396,7 @@ class RecheckCases:
             rep_on = validate.run(VAULT, cli.published_tools)
             assert rep_on['verdict'] == 'FAIL' and rep_on['evidence_section_active'], rep_on
             assert any(validate.LEGACY_3COL_CHECK in d for d in rep_on['fail']), rep_on['fail']
-            assert not any('근거 절' in d for d in rep_on['fail']), rep_on['fail']
+            assert not any('Evidence section' in d for d in rep_on['fail']), rep_on['fail']
 
             # 4) doctor --repair and --repair unsourced NEVER hijack valid 3-col lines.
             before_bytes = p.read_bytes()
@@ -2356,10 +2410,10 @@ class RecheckCases:
             vrep, vcode = doctor.vault(VAULT, cli.published_tools)
             assert vcode == 1
             chk = {i['check']: i for i in vrep['items']}
-            assert chk[f'검증 {validate.LEGACY_3COL_CHECK}']['level'] == 'fail'
-            assert '--migrate' in chk[f'검증 {validate.LEGACY_3COL_CHECK}']['fix']
-            assert '--repair' not in chk[f'검증 {validate.LEGACY_3COL_CHECK}']['fix']
-            assert '관측 절 수리' not in chk
+            assert chk[f'Validation: {validate.LEGACY_3COL_CHECK}']['level'] == 'fail'
+            assert '--migrate' in chk[f'Validation: {validate.LEGACY_3COL_CHECK}']['fix']
+            assert '--repair' not in chk[f'Validation: {validate.LEGACY_3COL_CHECK}']['fix']
+            assert 'Observation section repair' not in chk
 
             agent, user, news = health_check.session_notice(VAULT)
             assert 'doctor --migrate' in agent and 'doctor --repair' not in agent, agent
@@ -2367,6 +2421,9 @@ class RecheckCases:
             surf = health_check.surface(VAULT)
             assert 'doctor --migrate' in surf['how'] and 'doctor --repair' not in surf['how'], surf
 
+            # A previous engine may already have recorded this failure under its Korean label.
+            legacy_hint = health_check._fix_hint({'구형 3칸 관측 줄': 1})
+            assert 'doctor --migrate' in legacy_hint and 'doctor --repair' not in legacy_hint
             # Mixed failures (both 근거 절 and 구형 3칸 관측 줄) mention both --migrate and --repair.
             health_check.record(VAULT, 'FAIL', {validate.LEGACY_3COL_CHECK: 1, '근거 절': 2}, started=9999999999.0)
             mix_agent, _, _ = health_check.session_notice(VAULT)
@@ -2379,7 +2436,7 @@ class RecheckCases:
             after_h = doctor.health(VAULT, cli.published_tools)
             diff = update_health.compare(clean_before, after_h)
             assert validate.LEGACY_3COL_CHECK in diff['introduced'], diff
-            assert any('구형 3칸 관측 줄' in k for k in diff['migrations']), diff
+            assert any('Legacy three-column observation lines' in k for k in diff['migrations']), diff
         """)
 
     def test_observation_migration_and_repair_preserve_external_edits_after_logging(self):
@@ -2425,7 +2482,7 @@ class RecheckCases:
                     assert ds.load(VAULT, 'race') == receipt
                     pattern = 'evidence-repair-*.txt' if repairing else 'observation-2col-*.txt'
                     interrupted, = events.parent.glob(pattern)
-                    assert '## 결과' not in interrupted.read_text(encoding='utf-8')
+                    assert '## Results' not in interrupted.read_text(encoding='utf-8')
                     assert core.ledger_read(events)[-1]['before'] == original
 
                     # The intent remains in the ledger. Only a newly confirmed plan may finish.
@@ -2440,15 +2497,15 @@ class RecheckCases:
                     event = core.ledger_read(events)[-1]
                     assert event['before'] == core.sha256_bytes(edited) and event['after'] == core.sha256_file(path)
                     completed, = set(events.parent.glob(pattern)) - {interrupted}
-                    assert '## 결과' in completed.read_text(encoding='utf-8')
-                    assert '## 결과' not in interrupted.read_text(encoding='utf-8')
+                    assert '## Results' in completed.read_text(encoding='utf-8')
+                    assert '## Results' not in interrupted.read_text(encoding='utf-8')
                     assert not run(VAULT)[0]['applied']
                 """.replace('doctor.ACTION', 'doctor.' + action))
 
     def test_step4_two_col_migration_lossless_txt_manifest_posthoc_and_chain(self):
         # #491 Step 4 (A2 + A3 + A4): 6th migration runs after heading -> date -> dedup,
         # performs lossless 1:1 rewrite preserving CRLF/no-EOF-newline/spacing/updated/rechecks,
-        # writes a .txt manifest with ## 사후 반례 참고 (never modifying knowledge nodes with extra sections),
+        # writes a .txt manifest with ## Later counterexamples (never modifying knowledge nodes with extra sections),
         # carries completed local distillation receipts (without running upgrade_legacy_paragraphs),
         # carries heading-range rechecks, and is completely idempotent on re-run.
         self.check_case("""
@@ -2549,12 +2606,12 @@ class RecheckCases:
             plan, code = doctor.migrate(VAULT)
             assert code == 2 and plan['approval_required'], plan
             names = [m[0] for m in plan['plan']['migrations']]
-            assert names[-1] == '구형 3칸 관측 줄 → 2칸 공식 형식 (v6.3)', names
-            assert names.index('포크 사본 중복 관측 줄 묶기 (v6.2)') < names.index('구형 3칸 관측 줄 → 2칸 공식 형식 (v6.3)'), names
+            assert names[-1] == 'Legacy three-column observation lines → standard two-column format (v6.3)', names
+            assert names.index('Merge duplicate observation lines from fork copies (v6.2)') < names.index('Legacy three-column observation lines → standard two-column format (v6.3)'), names
 
             done, code = doctor.migrate(VAULT)
             assert code == 0 and done['ok'], done
-            two_col_res = [a for a in done['applied'] if '구형 3칸 관측 줄' in a['migration']][0]
+            two_col_res = [a for a in done['applied'] if 'Legacy three-column observation lines' in a['migration']][0]
             assert two_col_res['nodes'] == 2 and two_col_res['lines'] == 8 and two_col_res['holds'] == 0, two_col_res
             assert two_col_res['posthoc_counterexamples'] == 2, two_col_res
             manifests = [VAULT.root / item['manifest'] for item in done['applied']]
@@ -2573,7 +2630,7 @@ class RecheckCases:
             assert f'- 2026-11-20 · `{cc}` — 반례: posthoc failure case\\r\\n' in after_hp_text
             assert f'- 2026-11-20 · `{cc}` — 반례: already prefixed posthoc\\r\\n' in after_hp_text
             assert f'- 2026-10-15 · `{ca}` — existing  2col  line' in after_hp_text
-            assert '사후 반례 참고' not in after_hp_text
+            assert 'Later counterexamples' not in after_hp_text
             assert contract.parse(hp).meta['updated'] == before_host_updated
             assert rechecks.state(after_hp) == before_host_state
 
@@ -2585,11 +2642,11 @@ class RecheckCases:
             assert contract.parse(cp).meta['updated'] == before_chain_updated
             assert rechecks.state(after_cp) == before_chain_state
 
-            # Verify .txt manifest contents (stance breakdown + ## 사후 반례 참고 with ONLY post-hoc lines).
+            # Verify .txt manifest contents (stance breakdown + ## Later counterexamples with ONLY post-hoc lines).
             mtxt = (VAULT.root / two_col_res['manifest']).read_text(encoding='utf-8')
-            assert '## 사후 반례 참고' in mtxt
+            assert '## Later counterexamples' in mtxt
             assert 'posthoc failure case' in mtxt and 'already prefixed posthoc' in mtxt
-            assert 'same day counter' not in mtxt.split('## 사후 반례 참고', 1)[1]
+            assert 'same day counter' not in mtxt.split('## Later counterexamples', 1)[1]
 
             # Verify events.jsonl logged TWO_COL_RULE.
             ev_rows = [e for e in core.ledger_read(em.events_path(VAULT)) if e.get('rule') == em.TWO_COL_RULE]
@@ -2655,12 +2712,12 @@ class RecheckCases:
             # Hold-only state: doctor --vault warns about holds, and doctor --migrate exits 1 with held list!
             vrep, vcode = doctor.vault(VAULT, cli.published_tools)
             assert vcode == 1
-            hold_items = [i for i in vrep['items'] if i['check'] == '이행 보류']
-            assert len(hold_items) == 1 and hold_items[0]['level'] == 'warn' and '2개' in hold_items[0]['detail'], vrep['items']
+            hold_items = [i for i in vrep['items'] if i['check'] == 'Deferred migrations']
+            assert len(hold_items) == 1 and hold_items[0]['level'] == 'warn' and 'Items: 2' in hold_items[0]['detail'], vrep['items']
             mrep, mcode = doctor.migrate(VAULT)
             assert mcode == 1 and not mrep['ok'] and len(mrep['held']) == 2, mrep
             reasons = {h['path']: h['reason'] for h in mrep['held']}
-            assert '미완료 증류 작업' in reasons[n_pend['path']], reasons
+            assert 'Pending distillation job' in reasons[n_pend['path']], reasons
             assert 'doctor --repair' in reasons[n_wrap['path']], reasons
 
             # Repair fixes wrapped 3-col into clean 2-col; clearing in-flight job unblocks Pending3Col.
@@ -2743,7 +2800,7 @@ class RecheckCases:
             # Verify ALL predecessor plans (heading/date/dedup) AND two_col_plan hold PendingAllPreds!
             for fn in (em.heading_plan, em.date_plan, em.dedup_plan, em.two_col_plan):
                 hits = [it for it in fn(VAULT) if it['path'] == n_pend['path']]
-                assert len(hits) == 1 and hits[0]['new'] is None and '미완료 증류 작업' in hits[0]['reason'], (fn.__name__, hits)
+                assert len(hits) == 1 and hits[0]['new'] is None and 'Pending distillation job' in hits[0]['reason'], (fn.__name__, hits)
 
             # 2) Separate clean 2-col node needing date migration while PendingAllPreds remains held.
             n_clean = write.create_node(VAULT, 'CleanDateOnly', 'clean date', 'Clean claim.', 'gpt-6-astra', space='00_Scope/W1')
@@ -2761,14 +2818,14 @@ class RecheckCases:
                 heading.assert_called_once_with(VAULT)
                 two_col.assert_called_once_with(VAULT)
             assert pcode == 2 and plan['approval_required'], plan
-            assert [m[0] for m in plan['plan']['migrations']] == ['관측 줄 날짜를 원본 턴의 날로 맞춤 (v6.2)'], plan
+            assert [m[0] for m in plan['plan']['migrations']] == ['Match observation line dates to the dates of the original turns (v6.2)'], plan
             assert len(plan.get('held') or []) == 1 and plan['held'][0]['path'] == n_pend['path'], plan
 
             # Step 2 apply runs date migration on CleanDateOnly, leaves PendingAllPreds byte-identical,
             # and STILL returns ok=False, code=1 with remaining held 3-col node (validate is still FAIL!).
             done, dcode = doctor.migrate(VAULT)
             assert dcode == 1 and not done['ok'], done
-            assert [a['migration'] for a in done['applied']] == ['관측 줄 날짜를 원본 턴의 날로 맞춤 (v6.2)'], done
+            assert [a['migration'] for a in done['applied']] == ['Match observation line dates to the dates of the original turns (v6.2)'], done
             assert len(done.get('held') or []) == 1 and done['held'][0]['path'] == n_pend['path'], done
             assert f'- 2026-10-20 · `{ca}` — date fix needed' in contract.parse(cp).body
             assert pp.read_bytes() == pp_before_bytes, 'predecessor migration mutated in-flight distillation node!'
@@ -2799,12 +2856,12 @@ class RecheckCases:
                 'hub': None,
             })
             v2, _ = doctor.vault(VAULT, cli.published_tools)
-            h_items = [i for i in v2['items'] if i['check'] == '이행 보류']
+            h_items = [i for i in v2['items'] if i['check'] == 'Deferred migrations']
             assert len(h_items) == 1 and h_items[0]['level'] == 'warn' and n_2col_hold['path'] in h_items[0]['detail'], v2['items']
             m2, c2 = doctor.migrate(VAULT)
             assert c2 == 1 and not m2['ok'] and m2['applied'] == [], m2
             assert len(m2['held']) == 1 and m2['held'][0]['path'] == n_2col_hold['path'], m2
-            assert m2['held'][0]['migration'] == '관측 줄 날짜를 원본 턴의 날로 맞춤 (v6.2)', m2
+            assert m2['held'][0]['migration'] == 'Match observation line dates to the dates of the original turns (v6.2)', m2
             assert dp.read_bytes() == dp_before
             # Clearing the in-flight distillation unblocks date migration cleanly.
             ds.job_path(VAULT, 'inflight-r2-date-only').unlink()

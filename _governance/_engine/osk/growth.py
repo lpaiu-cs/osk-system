@@ -165,7 +165,7 @@ _TURNS_ENDED = (
 )
 _REVIEW_RULES = (
     "Cite only a turn a node needs as evidence with cite_round(conversation, turn or quote), "
-    "using its round_ref as a distill source (and its coordinate if adding a key `# 관측` line). "
+    "using its round_ref as a distill source (and its coordinate if adding a key `# Observations` line). "
     "For stored rounds read current scope_memory and read_cited(view=review) to select claims. "
     "Follow scope_recovery instructions when present; preserve durable entries before making room. "
     "Resume a previous_deferral where it stopped rather than repeating its whole read; if it "
@@ -200,16 +200,16 @@ _REVIEW_RULES = (
     # #491 Step 2b: 원료 출처는 출처 원장(_ledger/provenance.jsonl)이 자동 보존하고,
     # 본문 변경 없는 단순 재확인은 covered_by 0바이트 경로를 쓰며, 핵심 관측만 2칸 형식으로 적는다.
     "Full round provenance for distill.sources is persisted in `_ledger/provenance.jsonl` "
-    "(derived-from takes nodes only), so you do not need to add a `# 관측` line for every "
+    "(derived-from takes nodes only), so you do not need to add a `# Observations` line for every "
     "cited round. When a round only reconfirms a claim an existing node already holds with no "
     "body edit needed, do not rewrite the node or add observation bloat — call "
     "`update_node(name=..., distill={key, sources, covered_by})` with a unique 10..200-char "
     "quote from `main_prose` (zero-byte .md change). When recording a key human-readable "
-    "observation in the trailing `# 관측` section, use the 2-column form "
+    "observation in the trailing `# Observations` section, use the 2-column form "
     "`- <round date> · `<coordinate>` — <what the round showed, about 50 characters>` (never "
-    "legacy 3-column `지지|조건|반례`). The coordinate, written as code in backticks rather than "
+    "legacy 3-column `supports|conditional|counterexample`). The coordinate, written as code in backticks rather than "
     "a link, is what cite_round or read_cited returns (such as `42cf0fc0#1`, `42cf0fc0#41–42`, "
-    "or `42cf0fc0#12,45–47,88`). If the node already ends with `# 관측`, "
+    "or `42cf0fc0#12,45–47,88`). If the node already ends with `# Observations`, "
     "append there rather than opening a second section; put any node-specific reading on the "
     "same line. "
     "Use each Scope job's key plus a stable target suffix for distill.key. A key is bound to "

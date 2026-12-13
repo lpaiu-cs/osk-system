@@ -238,9 +238,10 @@ def _guard(fn, *a, **kw) -> dict:
 # 전부라는 착각을 깬다 — 이 세션(서버 프로세스)에서 search를 한 번도 부르지 않았으면 새 노드를 세우지 않는다.
 # ponytail: 세션당 한 번이며 그 주제의 검색인지는 가리지 않는다. 노드마다 강제하려면 성공한 생성에서 소비한다.
 _searched = False
-SEARCH_FIRST = ("새 노드를 세우기 전에 그 주제로 search를 먼저 불러 다른 scope와 Domain까지 비슷한 기존 노드를 "
-                "찾는다(시행령 §3 8항) — 이 세션에서 아직 search를 부르지 않았다. 주장이 같은 노드가 있으면 "
-                "update_node로 갱신하고, 그 주장에 기대면 derived-from으로 건다.")
+SEARCH_FIRST = ("Call search on this topic before creating a node. Look for similar nodes in other scopes "
+                "and in Domain as well (Bylaws §3(8)). You haven’t called search in this session yet. If an "
+                "existing node makes the same claim, use update_node. If you build on its claim, add a "
+                "derived-from link to it.")
 
 
 # ── 읽기 ─────────────────────────────────────────────────────────────────
@@ -248,7 +249,7 @@ SEARCH_FIRST = ("새 노드를 세우기 전에 그 주제로 search를 먼저 �
 @mcp.tool()
 def search(query: str, k: Annotated[int, Field(ge=1, le=50)] = 8,
            session: str | None = None) -> list[dict]:
-    """query로 전 Space 검색(인용·Workbench 제외). summary=1줄 요약, title=name(옛 주장 가능). 규칙 적용·판단·인용 전 read_node 필수."""
+    """Search all Spaces by query, excluding cited records and Workbench. One-line summary. title=name (may be stale). Use read_node before applying rules, deciding or citing."""
     # `session`의 결속 scope가 순위 자질이 된다(시행령 §8 3항 locality). 쓰는 법은 세션 시작
     # 문구가 가르치므로 설명에는 싣지 않는다(상주 예산, validate.SCHEMA_BUDGET).
     global _searched
@@ -263,20 +264,19 @@ def search(query: str, k: Annotated[int, Field(ge=1, le=50)] = 8,
 @mcp.tool()
 def read_node(name: Annotated[str, Field(validation_alias=AliasChoices("name", "id"))],
               view: str | None = None, session: SkipJsonSchema[str | None] = None) -> dict:
-    """`name`의 전문·`hash`(재작성 `expect_hash`). `view`는 `outline`(목차),
-    `시작:끝`(본문 0기반 문자, 끝 제외) 또는 본문 인용(앞뒤 문단째, 그대로 `old_text`).
-    부분 열람은 전문 쓰기용 해시를 주지 않는다."""
+    """name→full text + hash for expect_hash. Partial view (no hash): outline, start:end (0-based, end
+    excluded) or quote with context for old_text."""
     if view is not None and (not isinstance(view, str) or not view):
-        return {"error": "view는 outline, 시작:끝(0기반 본문 문자, 끝 제외) 또는 본문 인용이다"}
+        return {"error": ("Set view to outline, start:end (zero-based character offsets in the body, excluding end), or a "
+                          "quote from the body")}
     idx = _idx()
     # 동명 노드는 **고르지 않는다** — id 갈래(아래)와 같은 규율이다. 구판은
     # 이름 갈래에만 이 방어가 없어, 쓰기 통로가 "어느 것인지 정해지지 않는다"고
     # 거부하는 상황에서 읽기는 조용히 한쪽을 돌려줬다(Mechanism §2 1항).
     matches, failures = idx.lookup_name(name)
     if len(matches) > 1:
-        return {"error": f"같은 이름의 노드가 {len(matches)}개다 "
-                         f"— 어느 것인지 정해지지 않는다: "
-                         f"{[str(p.relative_to(_vault().root)) for p, _k in matches]} (먼저 고쳐라)"}
+        return {"error": (f"{len(matches)} nodes share this name: "
+                          f"{[str(p.relative_to(_vault().root)) for p, _k in matches]}. Resolve the ambiguity first.")}
     hit = matches[0] if matches else None
     if not hit:
         # 쓰기 응답은 id를 돌려준다 — 그것을 핸들로 잡은 호출자에게
@@ -303,8 +303,8 @@ def read_node(name: Annotated[str, Field(validation_alias=AliasChoices("name", "
         return _dup_id_error(twins)
     if not hit:
         why = "; ".join(failures)
-        return {"error": f"파싱 실패 — 수동 확인 필요: {why}" if why
-                else f"노드 없음: {name}"}
+        return {"error": f"Parsing failed — manual check required: {why}" if why
+                else f"Node not found: {name}"}
     # 바이트를 **한 번** 읽고, 그 바이트에서 본문과 해시를 함께 만든다.
     #
     # 구판은 본문을 캐시된 `Node`에서, 해시는 디스크에서 새로 재어 붙였다.
@@ -317,7 +317,7 @@ def read_node(name: Annotated[str, Field(validation_alias=AliasChoices("name", "
         raw = hit[0].read_bytes()
         n = contract.parse_bytes(hit[0], raw)
     except (OSError, ValueError) as e:
-        return {"error": f"파싱 실패 — 수동 확인 필요: {name} ({e})"}
+        return {"error": f"Parsing failed — manual check required: {name} ({e})"}
     # 경로는 POSIX 표기로 낸다 — 도구마다 구분자가 갈리면 ref를 손으로
     # 조립하는 호출자가 혼선을 겪는다(감사 지적). 규칙·ref 표기도 전부 슬래시다.
     # `name`을 **먼저** 낸다. 구판은 `id`만 돌려줘서, 읽은 뒤 그 노드를 근거로
@@ -360,8 +360,7 @@ _SEEN: dict[str, str] = {}
 
 
 def _dup_id_error(paths: list[str]) -> dict:
-    return {"error": f"같은 id의 노드가 {len(paths)}개다 — 어느 것인지 정해지지 "
-                     f"않는다: {paths}. {graph.DUP_ID_ADVICE}"}
+    return {"error": f"{len(paths)} nodes share this ID: {paths}. {graph.DUP_ID_ADVICE}"}
 
 
 def _preview_excerpt(text: str, limit: int = 120) -> str:
@@ -379,7 +378,7 @@ def _node_view(body: str, view: str) -> dict:
     if re.fullmatch(r"[0-9]{1,10}:[0-9]{1,10}", view):
         start, requested_end = map(int, view.split(":"))
         if not 0 <= start < requested_end or start >= len(body):
-            return {"error": "범위를 벗어났다 — 0 <= 시작 < 끝, 시작 < body_chars"}
+            return {"error": "Out of range — 0 <= start < end, start < body_chars"}
         end = min(requested_end, len(body), start + 4000)
         return {"body": body[start:end], "start": start, "end": end,
                 "next_view": f"{end}:{requested_end}" if end < min(requested_end, len(body)) else None}
@@ -388,15 +387,18 @@ def _node_view(body: str, view: str) -> dict:
     if hits == 0 and (spaced := prose.space_numeric_tags(view)) != view:
         hits, windows, normalized = nodefile.anchor_windows_tolerant(body, spaced)
     if hits == 0:
-        return {"error": "인용이 본문에 없다 — 아래 outline의 view 범위로 읽거나 본문 문구를 다시 확인하라",
+        return {"error": ("Quote not found in the body. Use a view range from the outline below or check the wording of "
+                          "your quote."),
                 "views": [], "outline": _outline_view(body)}
     if hits > 1:
-        return {"error": f"인용이 본문에 {hits}곳 맞는다 — 더 길게 인용하거나 matches의 view 범위로 읽어라",
+        return {"error": (f"The quote matches {hits} passages in the body. Use a longer quote or a view range from "
+                          "matches."),
                 "views": [f"{a}:{b}" for a, b in windows],
                 "matches": [{"view": f"{a}:{b}", "preview": _preview_excerpt(body[a:b])} for a, b in windows]}
     start, end = windows[0]
     res: dict = {"body": body[start:end], "start": start, "end": end,
-                 "anchor": "body가 유일 앵커다 — 그대로 old_text로, 고친 판을 new_text로 보낸다"}
+                 "anchor": "The text in body is a unique anchor. Pass it unchanged as old_text and your "
+                           "revision as new_text."}
     if normalized:
         res["normalized_match"] = True
     return res
@@ -424,10 +426,11 @@ def _read_cited_node(node: str | None, cursor: str | None, ref: str | None,
                      conversation: str | None, through: str | None, query: str | None,
                      max_chars: int) -> dict:
     if not (isinstance(node, str) and node.strip()):
-        return {"ok": False, "violations": ["cursor는 node와 함께 지정하라"]}
+        return {"ok": False, "violations": ["Pass cursor with node."]}
     if any(v is not None for v in (ref, conversation, through, query)):
         return {"ok": False, "violations": [
-            "노드 출처 조회(node)는 ref·conversation·through·query와 함께 지정할 수 없다(max_chars·cursor 선택)"]}
+            "For a node's sources, use node with optional max_chars and cursor. Omit ref, conversation, "
+            "through and query."]}
     return _guard(provenance_query.node_sources, _vault(), node, max_chars, cursor)
 
 
@@ -435,10 +438,12 @@ def _read_cited_range(conversation: str | None, through: str | None, ref: str | 
                       view: str, query: str | None, max_chars: int) -> dict:
     if not (through and conversation) or ref:
         return {"ok": False, "violations": [
-            "단건 회상은 ref만(through 제외), 검토 범위 회상은 conversation과 through만(ref 제외, view=review, query·max_chars 선택) 지정하라"]}
+            "To recall one item, pass ref without through. For a review range, pass conversation and "
+            "through without ref. Use view=review for a range. You can also specify query and max_chars."]}
     if view != "review":
         return {"ok": False, "violations": [
-            "검토 범위 회상(conversation+through)은 view=review만 지원한다(query·max_chars 선택) — 단건 전문(full)은 ref만 지정하라"]}
+            "To recall a review range (conversation + through), use view=review. You can also set query and "
+            "max_chars. For the full text of one item, use ref with view=full."]}
     return _guard(conversation_cite.read_review, _vault(), conversation, through, query, max_chars)
 
 
@@ -457,8 +462,9 @@ def read_cited(ref: str | None = None,
                conversation: str | None = None, through: str | None = None,
                node: str | None = None, cursor: str | None = None,
                session: SkipJsonSchema[str | None] = None) -> dict:
-    """인용 회상(ref=단건, conversation+through=검토 범위, node=노드 출처·cursor): ref=경로#N·관측 좌표(번호 없으면 목차)·원본 턴 native:…(previous=앞 턴).
-    무인자=기록 목록. 기본 review(선별 ≤6000자, query=AND 검색), full=포렌식. 생략≠무가치. 전량 이어읽기 금지. hash=원본 출처."""
+    """ref=path#N, coordinate (no N: TOC) or native:… (previous=prior turn). Range: conversation+through.
+    Sources: node[,cursor]. No args: list. review: excerpts ≤6000 chars, query=AND. full=forensics. Gaps
+    may matter. Never read every page. hash=source."""
     if node is not None or cursor is not None:
         return _read_cited_node(node, cursor, ref, conversation, through, query, max_chars)
     view = "review" if view is None else view
@@ -520,9 +526,8 @@ def _notices(vault) -> dict:
 
 @mcp.tool()
 def overview(session: str | None = None, include: list[HookSection] | None = None) -> dict:
-    """구조 조망. 첫 쓰기 전 1회(단순 조회는 search부터). clusters=허브 군집 경로(create_node.space),
-    open_cases=conflicts 사건 번호, broken=파손 파일. session 지정 시 bindings·session_scope 반환.
-    include=훅 `[osk 접음]` 블록→included."""
+    """Call once before writing. Lookups: search first. clusters=create_node.space paths, open_cases=case
+    IDs, broken=bad files. session→bindings/session_scope. include: [osk folded]→included."""
     session, check = activation.split(session)
     idx = _idx()
     out = {
@@ -602,7 +607,7 @@ def published_tools() -> list[dict]:
 
 @mcp.tool()
 def run_validators(session: SkipJsonSchema[str | None] = None) -> dict:
-    """전역 검증(중복 id·위상·대장 손상·파싱 실패). 보고만 하며 수정하지 않는다."""
+    """Check IDs, topology, ledger and parsing. Read-only."""
     return validate.run(_vault(), published_tools)
 
 
@@ -613,12 +618,11 @@ def create_node(title: Title, summary: Summary, body: str, drafter: Drafter,
                 session: str | None = None, space: str | None = None,
                 edges: Edges | None = None, settle: str | None = None,
                 distill: dict | None = None) -> dict:
-    """생성(선 search 필수). 전역 유일 `title`=파일명=`name`, `body`=본문 전문. `drafter`=모델명(하네스명 금지).
-    `space`=군집 경로(`00_Scope/W1`, 모르면 `overview`). `session`=훅 프로젝트 키(대화 id 금지);
-    `space` 생략 시 주된 scope, 다른 scope는 결속 추가(`bound_scope` 보고).
-    `edges`: `derived-from`=근거 노드 제목(비노드는 `# 관측` 줄, 원료 증류는 원장 기록), `conflicts`=열린 사건(`CASE-2026-1`).
-    `settle`=보존한 evict rid(`settlement` 보고).
-    증류: `distill={key,sources,hub?}`(허브 생략 시 대상 군집). `distillation.status=complete`까지 같은 요청 재시도."""
+    """Run search first. Unique title=filename=name, body=full text, drafter=model, never harness.
+    space=cluster path (00_Scope/W1, see overview), default primary scope. Other scopes add bindings.
+    session=hook project key, never chat ID. derived-from=node titles (other sources: # Observations,
+    distilled rounds: ledger), conflicts=open case ID. settle=kept evict rid. distill={key,sources,hub?}.
+    Retry unchanged until distillation.status=complete."""
     if not _searched:
         return {"ok": False, "violations": [SEARCH_FIRST]}
     if distill is not None:
@@ -641,10 +645,10 @@ def update_node(name: Annotated[str, Field(validation_alias=AliasChoices("name",
                 rechecked: list[str] | None = None,
                 distill: dict | None = None,
                 session: SkipJsonSchema[str | None] = None) -> dict:
-    """name의 주장·조건을 정정한다. 결정 변경은 summary에, 이유는 본문에 반영한다. 독립 주장은 분화한다.
-    old_text→new_text는 유일 앵커 치환(해시 불요). 전문 body는 expect_hash 필수. 엣지는 선-읽기 없는 델타.
-    dangling=대상 없는 링크. settle=보존한 evict rid(`settlement`).
-    distill은 create_node와 같다. 연결 재개: `{resume:키}`. 원료 무수정 재확인(변경 인자 금지·기존 허브): `{key,sources,covered_by}`(실질 10..200자 유일 구절)."""
+    """Revise claims for name. Decisions→summary, reasons→body. Split independent claims. Unique
+    old_text→new_text: no hash. Full body: expect_hash. Edge deltas: no read. settle, distill as in
+    create_node. Resume: {resume:key}. Reaffirm: {key,sources,covered_by} (unique 10..200 chars in body,
+    existing hub, no edits)."""
     if distill is not None:
         # 주지 않은 `rechecked`는 싣지 않는다 — 요청 결속이 이 인자 이전의 작업과 같게 남는다
         extra = {} if rechecked is None else {"rechecked": rechecked}
@@ -663,10 +667,8 @@ def rename_node(
     new_title: Annotated[Title, Field(validation_alias=AliasChoices("new_title", "title", "new_name"))],
     session: SkipJsonSchema[str | None] = None,
 ) -> dict:
-    """`old_title` 노드의 제목·파일명을 `new_title`로 바꾼다(해시 불필요, 같은 군집 유지).
-    내용·요약 정정은 `update_node`만 쓰며 이 도구는 개명이 필요할 때만 쓴다.
-    허브 거부(하위 군집·허브 개명은 `move_cluster`, 최상위는 사용자 제안). 비통치 역참조·허브 링크는 자동 갱신.
-    동명 충돌 시 거부 응답의 id를 `old_title`에 넣어 특정한다."""
+    """Rename node and file: old_title→new_title. No hash. Edits: update_node. Hubs: move_cluster, ask user
+    at top level. Updates non-governance backlinks and hub links. Ambiguous? Use ID as old_title."""
     return _guard(node_moves.rename_node, _vault(), old_title, new_title, _seen=_SEEN)
 
 
@@ -674,8 +676,9 @@ def rename_node(
 def move_nodes(names: Annotated[list[str], BeforeValidator(_coerce_names)],
                dest_space: str,
                session: SkipJsonSchema[str | None] = None) -> dict:
-    """군집 재배정 — 중단 시 남은 것 복구. `names`=노드 제목 목록(단일 허용), `dest_space`=`create_node.space`.
-    허브 거부(`move_cluster`). 출발 단독 목록(`- [[노드]]`)은 자동 제거, 설명 줄과 도착 허브(목차·본문)는 `hub_links`로 반환. `crossed_scope` 우선 확인."""
+    """Move names (title/list) to dest_space (create_node.space). Auto-recovers. Hubs: move_cluster. Removes
+    standalone source bullets. hub_links=descriptive lines and target hub outline/body. Check
+    crossed_scope first."""
     return _guard(node_moves.move_nodes, _vault(), _coerce_names(names), dest_space, _seen=_SEEN)
 
 
@@ -686,8 +689,8 @@ def move_cluster(
     new_name: Annotated[Title | None, Field(validation_alias=AliasChoices("new_name", "title"))] = None,
     session: SkipJsonSchema[str | None] = None,
 ) -> dict:
-    """하위 군집 폴더·허브 이동/개명 — `name`=군집(=허브) 이름/id, `dest_parent`=새 부모, `new_name`=새 이름(택1 이상).
-    최상위 거부. 개명 시 폴더·허브·역참조 동시 갱신. 이동 시 `hub_links`는 `move_nodes`와 같다."""
+    """Move/rename subcluster and hub by name or ID. Set dest_parent and/or new_name. Top level excluded.
+    Renames update backlinks. Moves: hub_links as in move_nodes."""
     return _guard(node_moves.move_cluster, _vault(), name, dest_parent, new_name, _seen=_SEEN)
 
 
@@ -696,9 +699,7 @@ def record_candidate(type: CandidateType,
                      nodes: Annotated[list[str], Field(min_length=2)],
                      reason: str = "",
                      session: SkipJsonSchema[str | None] = None) -> dict:
-    """충돌 후보 상정 — 사용자 심의를 요청한다. 같은 근거가 이미 있으면 기존
-    기록을 돌려주므로 재호출이 안전하다. `nodes`는 서로 다른 둘 이상의 노드
-    이름이다."""
+    """Submit a conflict for user deliberation. nodes=2+ distinct names. Same basis key→existing record."""
     return _guard(write.record_candidate, _vault(), type, nodes, reason)
 
 
@@ -706,9 +707,7 @@ def record_candidate(type: CandidateType,
 def cite_round(conversation: str, quote: str | None = None, turn: str | int | None = None,
                note: str | None = None, user: str | None = None,
                session: SkipJsonSchema[str | None] = None) -> dict:
-    """근거 원본 턴 1건을 남긴다. conversation=훅 <하네스>/<대화 ID>.
-    quote(발화 일부)·turn(ID, -1=최신)으로 지정(전문 전송 금지). note=요지, user=원본 없을 때만.
-    coordinate=좌표, observation_line=관측 줄 양식."""
+    """Cite one turn. conversation=hook <harness>/<ID>. Send quote (excerpt) or turn (ID, -1 latest), never full text. note=gist, user only if source missing. Returns coordinate and observation_line template."""
     return _guard(conversation_cite.cite, _vault(), conversation, quote, turn, note, user=user)
 
 
@@ -717,13 +716,7 @@ def scope_memory(session: str, text: str | None = None,
                  expect_hash: str | None = None,
                  space: str | None = None,
                  edits: list[dict] | None = None) -> dict:
-    """scope 기억 — 그 scope에서 지금 살아 있는 **배울 점**. 모든 세션과
-    기기가 **같은 것을 본다** — 이 세션에만 유효한 작업 상태는 적지 않는다.
-    아무것도 없이 부르면 읽는다. 쓰기는 **`edits`가 기본** —
-    `[{old_text,new_text},…]`, 앵커는 본문에 정확히 한 번, 전부 아니면 전무,
-    상한은 순결과에만, 해시 불요. `text`는 전체 치환이라 `expect_hash` 필수.
-    `session`은 `create_node`와 같은 값, `space`는 `00_Scope/<이름>` **두 마디**만.
-    상한 1500자."""
+    """Scope memory: shared lessons, no session state. No args: read. Prefer edits=[{old_text,new_text},…] (unique anchors, atomic, no hash). Final limit: 1500 chars. Full text needs expect_hash. session as in create_node. space=00_Scope/<name> only."""
     if text is None and edits is None:
         return _guard(scope_memory_mod.read, _vault(), session, space)
     return _guard(scope_memory_mod.replace, _vault(), session, text, expect_hash, space,
@@ -738,21 +731,19 @@ def _apply_prune() -> None:
     적용된다 — 기동에서 죽는다(fail-closed)."""
     tools = getattr(getattr(mcp, "_tool_manager", None), "_tools", None)
     if not isinstance(tools, dict) or not tools:
-        raise RuntimeError("FastMCP 도구 목록(_tool_manager._tools)을 찾지 못했다 — "
-                           "미지 인자 거부를 걸 수 없어 기동하지 않는다. "
-                           "requirements.txt의 mcp 판을 확인하라")
+        raise RuntimeError("Cannot start: the FastMCP tool list (_tool_manager._tools) is missing, so "
+                           "unknown arguments cannot be rejected. Check the mcp version in requirements.txt.")
     for name, tool in tools.items():
         model = getattr(getattr(tool, "fn_metadata", None), "arg_model", None)
         if model is None or not isinstance(getattr(tool, "parameters", None), dict):
-            raise RuntimeError(f"도구 `{name}`의 인자 모델을 찾지 못했다 — 미지 인자 "
-                               f"거부를 걸 수 없어 기동하지 않는다")
+            raise RuntimeError(f"Cannot start: the argument model for tool `{name}` is missing, so unknown "
+                               "arguments cannot be rejected.")
         # FastMCP otherwise drops misspelled edits while applying valid fields.
         model.model_config["extra"] = "forbid"
         model.model_rebuild(force=True)
         tool.parameters = _dedupe_edges_defs(_prune_titles(model.model_json_schema(by_alias=True)))
         if tool.parameters.get("additionalProperties") is not False:
-            raise RuntimeError(f"도구 `{name}`에 미지 인자 거부가 걸리지 않았다 — "
-                               f"기동하지 않는다")
+            raise RuntimeError(f"Cannot start: tool `{name}` does not reject unknown arguments.")
         # 설명은 docstring이다 — 이어지는 줄의 들여쓰기 공백도 상주 예산을 쓴다(#170: 38줄 × 4칸).
         # 3.13부터는 컴파일러가 같은 일을 하므로, 걷어 두면 예산을 판마다 같게 잰다.
         tool.description = inspect.cleandoc(tool.description or "")

@@ -4,6 +4,10 @@ from __future__ import annotations
 import re
 from . import contract, core, graph
 
+# The case ledger keeps the original verdict vocabulary across CLI languages.
+VERDICT_ALIASES = {"dismissed": "기각", "revise": "수정", "both stand": "존치"}
+VERDICT_LABELS = {value: label for label, value in VERDICT_ALIASES.items()}
+
 
 def _disposition(row: dict) -> bool:
     return row.get("basis_version") == 1 and row.get("kind") in ("dismiss", "docket")
@@ -51,8 +55,8 @@ def by_basis(recs: list[dict]) -> dict[str, dict]:
 def conflict_message(slot: dict) -> str:
     decisions = ", ".join(f"{r['kind']} {r.get('rid')} {r.get('case_no', '')}".strip()
                           for r in slot["conflict"])
-    cause = f"사건번호 충돌 {slot['collision']}" if slot.get("collision") else "처분 미확정"
-    return f"후보 {(slot['candidate'] or {}).get('rid')}의 {cause} — {decisions}. 대장의 갈래를 확인한다"
+    cause = f"Case number conflict: {slot['collision']}" if slot.get("collision") else "Disposition unresolved"
+    return f"Candidate {(slot['candidate'] or {}).get('rid')}: {cause} — {decisions}. Check the ledger branches."
 
 
 def problems(idx: graph.Index, slots: dict, headers: dict) -> tuple[list[dict], list[dict]]:
@@ -81,25 +85,25 @@ def problems(idx: graph.Index, slots: dict, headers: dict) -> tuple[list[dict], 
 def _incomplete(idx, no, cand, head):
     rid = str(cand.get("rid"))
     if not re.fullmatch(core.CASE_RE, no) or not re.fullmatch(core.RID_RE, rid):
-        return {"reason": "입건 기록의 사건번호 또는 후보 확인 필요"}
+        return {"reason": "Check the case number or candidate in the docket entry."}
     docket = f"osk case docket {rid}"
     if head is None:
         if (idx.vault.ledger / "case" / f"{no}.md").exists():
-            return {"reason": "사건 기록 판독 불가"}
-        return {"reason": "사건 기록 생성 미완료", "command": docket}
+            return {"reason": "Cannot read the case file"}
+        return {"reason": "Case file creation incomplete", "command": docket}
     parties = head.get("parties")
     if (head.get("case_no") != no or not isinstance(parties, list)
             or set(map(str, parties)) != set(map(str, cand.get("nodes") or []))):
-        return {"reason": "사건 번호 또는 당사자가 입건 기록과 다름"}
+        return {"reason": "The case number or parties differ from the docket entry."}
     closed = head.get("status") == "adjudicated"
-    if closed and head.get("verdict") not in ("기각", "수정", "존치"):
-        return {"reason": "판결 확인 필요"}
+    if closed and head.get("verdict") not in VERDICT_ALIASES.values():
+        return {"reason": "Verify the verdict"}
     if not closed and head.get("status") != "docketed":
-        return {"reason": "사건 상태 확인 필요"}
+        return {"reason": "Verify the case status"}
     missing = False
     for party in map(str, parties):
         if party in idx.dup_ids:
-            return {"reason": "당사자 ID 중복"}
+            return {"reason": "Duplicate party ID"}
         hit = idx.by_id.get(party)
         if not hit:  # 입건 뒤 당사자가 지워지는 것은 정상적인 수정 판결의 일부일 수 있다.
             continue
@@ -108,6 +112,8 @@ def _incomplete(idx, no, cand, head):
             missing = True
     if missing:
         if closed:
-            return {"reason": "판결 표지 적용 미완료", "command": f"osk case adjudicate {no} {head['verdict']}"}
-        return {"reason": "입건 표지 미완료", "command": docket}
+            label = VERDICT_LABELS[head["verdict"]]
+            arg = f'"{label}"' if " " in label else label
+            return {"reason": "Verdict markers not fully applied", "command": f"osk case adjudicate {no} {arg}"}
+        return {"reason": "Docket markers incomplete", "command": docket}
     return None
