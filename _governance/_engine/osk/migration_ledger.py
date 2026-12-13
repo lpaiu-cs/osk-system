@@ -11,7 +11,7 @@ from . import core, placement
 from .errors import WriteError
 from .vault import Vault
 
-TITLE = "이행·수리 장부 .md → .txt (v6.3)"
+TITLE = "Migration and repair ledgers .md → .txt (v6.3)"
 _TITLES = {
     "evidence-section": ("근거 절 이행", "관측 절 이행"),
     "observation-heading": ("관측 절 제목 이행",),
@@ -26,7 +26,7 @@ _STEM = re.compile(r"(" + "|".join(_TITLES) + r")-([0-9]{4}-[0-9]{2}-[0-9]{2})(?
 def events_path(vault: Vault) -> Path:
     path = vault.ledger / "migration" / "events.jsonl"
     if not core.canon_rel(vault.root, core.posix_rel(path, vault.root)):
-        raise WriteError("이행 대장 경로에 링크가 있어 중단했다")
+        raise WriteError("Stopped because the migration ledger path contains a link")
     return path
 
 
@@ -39,9 +39,9 @@ def _ignored(vault: Vault, paths: list[str]) -> set[str]:
                               input=("\0".join(paths) + "\0").encode(), capture_output=True, timeout=30,
                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except (OSError, subprocess.SubprocessError) as exc:
-        raise WriteError("장부의 Git 무시 여부를 확인하지 못했다") from exc
+        raise WriteError("Could not check whether Git ignores the ledger") from exc
     if proc.returncode not in (0, 1):
-        raise WriteError("장부의 Git 무시 여부를 확인하지 못했다")
+        raise WriteError("Could not check whether Git ignores the ledger")
     return set(proc.stdout.decode().split("\0")) - {""}
 
 
@@ -55,7 +55,7 @@ def fresh(vault: Vault, stem: str) -> Path:
         name = f"{stem}-{k}"
     dest = folder / f"{name}.txt"
     if _ignored(vault, [core.posix_rel(dest, vault.root)]):
-        raise WriteError(f"Git이 이행 장부를 무시한다 — 무시 설정을 확인한다: {dest.name}")
+        raise WriteError(f"Git ignores the migration ledger. Check the ignore rules: {dest.name}")
     return dest
 
 
@@ -66,7 +66,7 @@ def _references(vault: Vault) -> dict[str, str]:
         for match in _STEM.finditer(path.read_text(encoding="utf-8").casefold()):
             refs.setdefault(match[0], core.posix_rel(path, vault.root))
     if errors:
-        raise WriteError("노드를 모두 읽지 못해 장부 참조를 확인할 수 없다")
+        raise WriteError("Could not check ledger references because some nodes could not be read")
     return refs
 
 
@@ -88,7 +88,7 @@ def _legacy(vault: Vault, path: Path, match: re.Match) -> dict | None:
         return None
     reason = ""
     if conflict or not re.search(r"^## 결과\r?\n(?:\r?\n)*- \S", text, re.MULTILINE):
-        reason = "결과 요약이 없거나 충돌 표시가 남은 장부"
+        reason = "Ledger with no result summary or unresolved conflict markers"
     return {"path": rel, "before": core.sha256_bytes(data), "new": rel[:-3] + ".txt", "reason": reason}
 
 
@@ -107,11 +107,11 @@ def plan(vault: Vault) -> list[dict]:
     for row in rows:
         src, dst = vault.root / row["path"], vault.root / row["new"]
         if row["new"] in ignored:
-            row["reason"] = "Git이 대상 장부를 무시한다 — 무시 설정을 확인한다"
+            row["reason"] = "Git ignores the target ledger. Check the ignore rules"
         elif src.stem in refs:
-            row["reason"] = f"장부를 참조하는 노드가 있다 — {refs[src.stem]}"
+            row["reason"] = f"Nodes reference this ledger — {refs[src.stem]}"
         elif dst.name in taken and not (core.canon_rel(vault.root, row["new"]) and dst.exists() and src.samefile(dst)):
-            row["reason"] = f"같은 이름의 대상이 이미 있다 — {dst.name}"
+            row["reason"] = f"A target with the same name already exists — {dst.name}"
         if row["reason"]:
             row["new"] = None
     return rows
@@ -121,7 +121,7 @@ def _move(vault: Vault, row: dict) -> None:
     src, dst = vault.root / row["path"], vault.root / row["new"]
     digest = row["before"]
     if not core.canon_rel(vault.root, row["path"]) or core.sha256_file(src) != digest:
-        raise WriteError(f"확인 뒤 바뀐 장부 — {src.name}")
+        raise WriteError(f"Ledger changed after confirmation — {src.name}")
     core.ledger_append(events_path(vault), {"kind": "move", "source": row["path"], "dest": row["new"],
                                            "before": digest, "after": digest, "rule": TITLE})
     # rename은 POSIX에서 대상을 덮는다. 링크 직후 중단됐다면 같은 파일인지 확인하고 마저 옮긴다.
@@ -132,7 +132,7 @@ def _move(vault: Vault, row: dict) -> None:
             raise
     core.fsync_dir(dst.parent)
     if not src.samefile(dst) or core.sha256_file(dst) != digest:
-        raise WriteError(f"이관 중 바뀐 장부 — 원본을 지우지 않았다: {src.name}")
+        raise WriteError(f"Ledger changed during migration. The original was kept: {src.name}")
     src.unlink()
     core.fsync_dir(src.parent)
 
@@ -142,17 +142,17 @@ def apply(vault: Vault, expect: list) -> dict:
         rows = plan(vault)
         todo = [r for r in rows if r["new"]]
         if [[r["path"], r["before"]] for r in todo] != expect:
-            raise WriteError("확인받은 장부 이관 계획과 달라졌다 — 옮기지 않았다")
+            raise WriteError("The ledger migration plan changed after confirmation. Nothing was moved")
         day = core.now_kst()[:10]
         manifest = fresh(vault, f"migration-ledgers-{day}")
-        head = [f"# {TITLE} — {day}", "", "## 대상", ""]
+        head = [f"# {TITLE} — {day}", "", "## Targets", ""]
         for r in rows:
-            dest = r["new"] or f"보류 — {r['reason']}"
+            dest = r["new"] or f"Deferred — {r['reason']}"
             head.append(f"- {r['path']} → {dest} ({r['before']})")
         core.atomic_create(manifest, "\n".join(head).encode())
         for row in todo:
             _move(vault, row)
         held = len(rows) - len(todo)
-        head.extend(["", "## 결과", "", f"- 옮긴 장부 {len(todo)}개 · 보류 {held}개", ""])
+        head.extend(["", "## Results", "", f"- Migrated {len(todo)} ledgers · deferred {held}", ""])
         core.atomic_write(manifest, "\n".join(head).encode())
         return {"ok": True, "count": len(todo), "holds": held, "manifest": core.posix_rel(manifest, vault.root)}

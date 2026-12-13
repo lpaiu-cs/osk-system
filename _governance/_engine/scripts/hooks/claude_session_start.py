@@ -341,11 +341,12 @@ def _memory_line(vault, st: dict, key: str, space: str | None = None) -> str:
     전문은 호출자가 저장본을 모를 때 싣는다). 해시가 바뀌면 다시 전문이다. `space`는 주된
     scope 밖의 결속 scope일 때 준다 — 읽는 호출도 그 space를 함께 준다."""
     arg = json.dumps(key, ensure_ascii=False) + (f", space={json.dumps(space, ensure_ascii=False)}" if space else "")
-    return (f"[osk scope 기억 — {vault.scope}/{st['scope']} · {st['chars']}/{st['limit']}자 · "
-            f"여유 {st['limit'] - st['chars']}자 · hash {st['hash'][:19]}…] 이 대화에 앞서 실은 전문과 "
-            f"같다. 요약을 고치기 전에 `scope_memory(session={arg})`로 현재 저장본을 읽는다. 대화 검토 시에는 "
-            "자기 대화의 raw와 공유 기억을 함께 검토하고, 오래 쓸 지식은 search로 찾은 기존 Scope 노드 "
-            "갱신을 우선해 출처·허브를 완성한다. 남길 것이 없으면 사유를 남긴다.")
+    return (f"[osk scope memory — {vault.scope}/{st['scope']} · {st['chars']}/{st['limit']} characters · "
+            f"{st['limit'] - st['chars']} free · hash {st['hash'][:19]}…] The full text is unchanged from "
+            "earlier in this conversation. Before editing the summary, read the current saved copy with `scope_memory(session="
+            f"{arg})`. Review this conversation's raw record alongside the shared memory. To preserve "
+            "lasting knowledge, first look for existing Scope nodes with search. Prefer updating those "
+            "nodes. Complete the source references and hub links. If nothing is worth keeping, record why.")
 
 
 def _memory_block(vault, scope_memory, key: str, st: dict | None = None) -> str:
@@ -360,18 +361,16 @@ def _memory_block(vault, scope_memory, key: str, st: dict | None = None) -> str:
     # 프로젝트 키도 싣는다. 도구의 `session`은 이 값이어야 하는데 훅만 알고
     # 호출자는 몰라서 매번 지어냈고, 그 결속은 append-only로 영구히 쌓였다.
     return (
-        f"[osk scope 기억 — {vault.scope}/{st['scope']} · "
-        f"{st['chars']}/{st['limit']}자 · 여유 {st['limit'] - st['chars']}자]\n"
-        f"모든 세션·기기가 공유하는 기억이다 — 세션 한정 상태를 적지 말 것.\n"
-        f"{st['session_note']}\n"
-        f"대화 검토 시에는 자기 대화와 현재 공유 기억을 함께 검토하라. "
-        f"오래 쓸 지식은 search로 찾은 기존 Scope 노드 갱신을 우선하고 출처·허브를 "
-        f"완성한다. 요약에 머물 내용은 그 다음 scope 기억에 반영하고, 남길 것이 "
-        f"없으면 사유를 남긴다. 요약 수정은 `edits`로 "
-        f"`[{{old_text, new_text}}, …]`를 **다음 도구 호출에 함께** 실어라. "
-        f"앵커는 아래 전문에서 그대로 복사하고(공백·줄바꿈까지, 마지막 줄엔 "
-        f"개행이 없다) 해시는 필요 없다. 전문을 통째로 갈 때만 `text`와 "
-        f"아래 `hash`를 쓴다.\n"
+        f"[osk scope memory — {vault.scope}/{st['scope']} · {st['chars']}/{st['limit']} characters · "
+        f"{st['limit'] - st['chars']} free]\nThis memory is shared across all sessions and devices. Do not "
+        f"record session-specific state.\n{st['session_note']}\n"
+        "Review this conversation alongside the current shared memory. To preserve lasting knowledge, first "
+        "look for existing Scope nodes with search. Prefer updating those nodes. Complete the source "
+        "references and hub links. Then update scope memory with anything that belongs in the summary. If "
+        "nothing is worth keeping, record why. To edit the summary, pass `[{old_text, new_text}, …]` in `edits` "
+        "**with your next tool call**. Copy the anchors exactly from the full text below, including spaces "
+        "and line breaks. The last line has no trailing newline. Anchored edits do not require a hash. Use `text` "
+        "and the `hash` below only when replacing the full text.\n"
         f"hash: {st['hash']}\n---\n{text}")
 
 
@@ -380,7 +379,7 @@ def _bootstrap(vault, key: str, *, bound: bool, ident: tuple | None = None, work
     from osk import update_check, update_state
     installed = update_check.current(vault)
     if not isinstance(installed, str) or not re.fullmatch(update_state.VERSION_RE, installed):
-        installed = "확인 불가"
+        installed = "Unknown"
     arg = json.dumps(key, ensure_ascii=False)
     workspace = workspace or {}
     bindings = bindings or {}
@@ -389,37 +388,43 @@ def _bootstrap(vault, key: str, *, bound: bool, ident: tuple | None = None, work
     conversation = (f" · conversation={json.dumps(ident[0] + '/' + ident[1], ensure_ascii=False)}"
                     if ident else "")
     if bound:
-        landing_note = "아래 scope 기억을 통합의 출발점으로 삼는다."
+        landing_note = "Use the scope memory below as the starting point for integration."
         if others:
             # 한 프로젝트가 여러 scope의 활동을 품는다(시행령 §3 10항) — 기본 착지는 주된 scope다
-            landing_note += (f" 이 프로젝트의 결속은 주된 scope {bindings['primary']}와 {', '.join(others)}다 — "
-                             "다른 scope의 활동은 create_node의 space에 그 scope를 준다.")
+            landing_note += (f" This project's primary scope is {bindings['primary']}. It is also bound to "
+                             f"{', '.join(others)}. For work in another scope, set the space argument of "
+                             "create_node to that scope.")
     elif others:
-        landing_note = (f"이 프로젝트의 결속은 {', '.join(others)}이지만 주된 scope가 없다"
-                        + ("(결속이 갈려 미확정)" if bindings.get("undetermined") else "")
-                        + " — 노드를 쓸 때마다 space를 준다. 이 프로젝트 자체의 활동이 속한 scope는 대화 "
-                          "검토의 소속 판정(review의 primary_scope)이나 사용자(`routing primary`)가 지정한다.")
+        landing_note = (f"This project is bound to {', '.join(others)} but has no primary scope"
+                        + (" (undetermined because the bindings conflict)" if bindings.get("undetermined") else "")
+                        + (" — specify space every time you write a node. The scope assignment for this "
+                           "project's own activity comes from either conversation review (primary_scope in "
+                           "review) or the user (`routing primary`)."))
     else:
-        landing_note = ("아직 scope 결속이 없다. 착지를 추측하지 말고 overview의 군집에서 해당 프로젝트를 "
-                        "확인한 뒤 scope_memory를 읽어라.")
+        landing_note = ("No scope binding yet. Do not guess the destination. Find the project in the "
+                        "clusters returned by overview, then read scope_memory.")
     guide = vault.root / "docs" / "OPERATE-AGENT.md"     # 세션은 vault 밖 작업 폴더에서 돈다 — 절대 경로로
-    return (f"[osk 세션 시작 — session={arg}{conversation}]\n"
-            f"OSK 설치판(갱신 저널 기준): {installed}\n"
-            f"이 세션에서 노드를 처음 쓰기 전에 `overview(session={arg})`를 한 번 불러 군집·허브 트리(`hub_tree`)·열린 사건·근거 "
-            "재검토 후보를 확인하라. 새 노드는 허브 트리에서 주제를 덮는 가장 깊은 군집에 둔다(시행령 §3 8항). "
-            f"기억을 묻는 질문에는 `search(session={arg})`를 먼저 쓴다. 노드를 새로 쓰기 전에도 그 주제로 먼저 "
-            "search해 다른 scope와 Domain까지 비슷한 기존 노드를 찾고, 그 주장에 기대면 참조를 건다. "
-            "단순 조회는 overview 없이 search부터 시작하고, 규칙·형식 적용이나 판단 전에는 요약만 믿지 말고 read_node로 본문을 확인한다. "
+    return (f"[osk session start — session={arg}{conversation}]\n"
+            f"Installed OSK version (from the update journal): {installed}\n"
+            f"Call `overview(session={arg})` once before you write your first node in this session to check "
+            "the clusters, the hub tree (`hub_tree`), open cases, and evidence recheck candidates. Place "
+            "each new node in the deepest cluster in the hub tree that covers its topic (Bylaws §3(8)). For "
+            f"questions about memory, start with `search(session={arg})`. Before creating a node, use "
+            "search to find similar nodes on the same topic, including those in other scopes and Domain. "
+            "Add a reference to any node whose claim you rely on. For simple lookups, skip overview and "
+            "start with search. Before applying a rule or format or making a judgment, use read_node to "
+            "check the body. The summary alone is insufficient. "
             + landing_note
-            + (" 이 작업 폴더는 일회성 작업 폴더라 프로젝트 키를 결속하지 않고 그 키에 선 결속도 따르지 "
-               "않는다(Mechanism §6-2 6항) — 쓰기 도구에 session을 주지 말고, 노드를 쓸 때 space를 "
-               "명시한다. 그 착지는 이 대화에만 적용된다." if workspace.get("one_off") else "")
-            + (f" 이 대화는 `{landing}`에 착지해 있다 — 쓸 때 space에 그 경로를 준다."
+            + (" This is a one-off working folder. OSK neither binds its project key nor uses any existing "
+               "bindings for that key (Mechanism §6-2(6)). Omit session from write tool calls and specify "
+               "space every time you write a node. That destination applies only to this conversation." if workspace.get("one_off") else "")
+            + (f" The destination for this conversation is `{landing}`. Pass that path as space when writing."
                if landing and not bound else "")
-            + (f" 작업 폴더 판별: {workspace['warning']}" if workspace.get("warning") else "")
+            + (f" Working folder detection: {workspace['warning']}" if workspace.get("warning") else "")
             # 사용자는 개발자가 아닐 수 있다 — osk의 말은 풀어서, 운용 요청은 에이전트용 안내대로.
-            + " 사용자에게 말할 때 osk의 말(scope·결속·군집·허브·보호영역)은 풀어서 쓴다. "
-              f"갱신·점검·기능·제거 요청은 `{guide}`를 따른다.")
+            + (" When speaking to the user, explain osk terms (scope, binding, cluster, hub, protected "
+               f"region) in plain language. Follow `{guide}` for requests about updates, checks, features, "
+               "or removal."))
 
 
 def _budget(env: dict, host=None) -> int | None:
@@ -436,8 +441,8 @@ def _conversation(vault, st: dict, keep: int):
     command = core.cli_command(vault, "integration", "prompt", "--harness", st["harness"],
                                "--conversation", st["conversation_id"])
     return Block("conversation", st["text"], keep,
-                 label=f"대화 검토 대기 {n}라운드 — 이 턴에 검토한다" if n else "대화 검토 상태",
-                 pull=f"`{command}`의 text")
+                 label=f"Rounds awaiting conversation review: {n} — review them this turn" if n else "Conversation review status",
+                 pull=f"the text field returned by `{command}`")
 
 
 def _organization(vault, jobs: list, keep: int, ident=None, *, startup: bool = False, shown_tree: str = ""):
@@ -448,12 +453,14 @@ def _organization(vault, jobs: list, keep: int, ident=None, *, startup: bool = F
     if not jobs:
         return Block("organization", "")
     j = jobs[0]
-    label = f"조직 검토 scope {j['scope']} 남은 구간 {j['coverage']['remaining']}/{j['coverage']['total']}"
+    label = (f"organization review for scope {j['scope']} ({j['coverage']['remaining']}/{j['coverage']['total']} "
+             "segments remaining)")
     mark = organization.hook_mark(jobs)
     if ident and not startup and conversation_state.shown_before(vault, *ident, "organization", mark):
         command = core.cli_command(vault, "organization", "plan", "--scope", j["scope"])
-        return Block("organization", f"[osk 참조·조직 검토 대기 — 변화 없음, {label}. 이 대화에 실은 전문과 같다 — "
-                                     f"`{command}`로 다시 읽는다]", keep, label=label, pull="overview:organization")
+        return Block("organization", f"[osk reference and organization review pending — {label}. The full "
+                                     "text is unchanged since it appeared earlier in this conversation. Run `"
+                                     f"{command}` to read it again.]", keep, label=label, pull="overview:organization")
     return Block("organization", organization.hook_prompt(vault, jobs, shown_tree), keep, label=label,
                  pull="overview:organization",
                  on_shown=(lambda: conversation_state.note_shown(vault, *ident, "organization", mark)) if ident else None)
@@ -492,9 +499,10 @@ def _bindings_block(vault, key: str):
     from osk.hook_text import Block
     try:
         return Block("bindings", organization.bindings_prompt(vault, key), 65,
-                     label="프로젝트 결속 검토", pull="overview:organization")
+                     label="Project binding review", pull="overview:organization")
     except Exception as exc:
-        return Block("bindings", f"[osk 결속 검토 판독 진단 — {type(exc).__name__}: {exc}. 본 작업은 계속한다.]")
+        return Block("bindings", f"[osk could not read the binding review — {type(exc).__name__}: {exc}. "
+                                 "Continue the main task.]")
 
 
 def _start_organization(vault, key: str, ident=None):
@@ -502,14 +510,14 @@ def _start_organization(vault, key: str, ident=None):
     try:
         return _organization(vault, _organization_jobs(vault, key), 60, ident, startup=True)
     except Exception as exc:    # 조직 검토를 못 골라도 시작의 경고·나머지는 싣는다
-        return Block("organization", f"[osk 참조·조직 검토 판독 진단 — {type(exc).__name__}: {exc}. "
-                                     "본 작업은 계속한다.]")
+        return Block("organization", "[osk could not read the reference and organization review — "
+                                     f"{type(exc).__name__}: {exc}. Continue the main task.]")
 
 
 def _recovery(vault, scope_memory, key: str):
     from osk.hook_text import Block
     return Block("recovery", scope_memory.recovery_block(vault, key), 90,
-                 label="scope 복구 대기", pull="overview:recovery")
+                 label="Pending scope recovery", pull="overview:recovery")
 
 
 def _memory(vault, scope_memory, key: str, ident, *, gate: bool, keep: int, space: str | None = None):
@@ -528,8 +536,8 @@ def _memory(vault, scope_memory, key: str, ident, *, gate: bool, keep: int, spac
     pull = f"`scope_memory({arg})`"
     seen_as = st["scope"] if space else None     # 주된 scope 밖의 결속 scope는 제 해시를 따로 기억한다
     if gate and ident and conversation_state.memory_seen(vault, *ident, st["hash"], seen_as):
-        return Block(name, _memory_line(vault, st, key, space), keep, label="scope 기억(이 대화에 실은 전문과 같다)", pull=pull)
-    return Block(name, full, keep, label=f"scope 기억 전문 {st['scope']}(여유 {st['limit'] - st['chars']}자)", pull=pull,
+        return Block(name, _memory_line(vault, st, key, space), keep, label="scope memory (identical to the full text included in this conversation)", pull=pull)
+    return Block(name, full, keep, label=f"full scope memory for {st['scope']} ({st['limit'] - st['chars']} characters free)", pull=pull,
                  on_shown=(lambda: conversation_state.note_memory(vault, *ident, st["hash"], seen_as)) if ident else None)
 
 
@@ -543,7 +551,8 @@ def _bound_memories(vault, scope_memory, key: str, ident, bindings: dict, *, kee
         try:
             out.append(_memory(vault, scope_memory, key, ident, gate=gate, keep=keep, space=f"{vault.scope}/{sc}"))
         except Exception as exc:
-            out.append(Block(f"memory:{sc}", f"[osk 공유 기억 판독 진단 — {sc}: {type(exc).__name__}: {exc}]"))
+            out.append(Block(f"memory:{sc}", f"[osk could not read shared memory — {sc}: "
+                                             f"{type(exc).__name__}: {exc}]"))
     return out
 
 
@@ -563,7 +572,8 @@ def _process_event(vault, env, key, startup):
     harness, sid, _ = conversation_capture.hook_source(vault, env)
     # Stop 경로의 검토도 입력 시계는 잃지 않는다. 실제로 센 뒤에만 전달 증거를 남긴다.
     captured = conversation_capture.tick(vault, harness, sid)
-    requested = "osk 활성화 확인" in str(env.get("prompt", ""))
+    prompt = str(env.get("prompt", ""))
+    requested = activation.CHECK_PROMPT.casefold() in prompt.casefold() or activation.LEGACY_CHECK_PROMPT in prompt
     # 활성화 검증은 되돌린 검토 완료 턴도 보존한 원래 목록의 위치를 읽는다.
     baseline = captured["captured_rounds"] + captured["reverted_reviewed"]
     activation.prompted(vault, harness, sid, key, baseline, captured["prompt_count"], requested)
@@ -599,18 +609,24 @@ def capture_blocks(vault, env: dict, key: str, *, startup: bool = False):
                         and not r.get('reviewed') and r.get('state') not in {'running', 'unavailable'}]
             error = standing or '; '.join(r.get('error') or r['state'] for r in failures)
             if _once(vault, ident, error, captured, startup):
-                return [Block("route", f"[osk 백그라운드 검토 대기 — {error}; 본 작업은 계속한다. 완료로 처리하지 않았다.]")], ident
+                return [Block("route", f"[osk background review pending — {error}. The review was not "
+                                       "marked complete. Continue the main task.]")], ident
             if selected['mode'] == 'off':
                 # 끈 하네스: fork도 세션 안 9·15턴 검토도 없다. 포착과 대기는 그대로다.
-                return [Block("route", f"[osk 대화 검토 꺼짐 — {selected['reason']}. 이 대화는 끝난 뒤 "
-                                       "정기 성장 실행이 통합한다.]" if startup or selected['changed'] else "")], ident
+                return [Block("route", f"[osk conversation review off — {selected['reason']}. The scheduled "
+                                       "growth run will integrate this conversation after it ends.]" if startup or selected['changed'] else "")], ident
             if selected['changed'] and not startup:
-                return [Block("route", "[osk 검토 경로 복구 — 구독 CLI를 확인했다. 기존 계수·검토 대기를 유지하고 최종 답변 Stop 기준 실행으로 돌아간다.]")], ident
-            return [Block("route", "[osk 대화 검토 — 최종 답변 Stop 9회마다 원대화와 같은 하네스·모델의 "
-                                   "구독 fork가 자기 대화를 검토한다. 실행 결과는 integration status에서 확인한다.]"
+                return [Block("route", "[osk review path recovered — subscription CLI verified. Reviews are "
+                                       "again triggered by Stop events after final answers. Existing "
+                                       "counters and pending reviews are unchanged.]")], ident
+            return [Block("route", "[osk conversation review — after every 9 Stop events for final answers, "
+                                   "a fork running on your subscription reviews the original conversation "
+                                   "using the same harness and model. Check the results in integration "
+                                   "status.]"
                           if startup else "")], ident
-        warning = Block("warning", f"[osk 검토 경고 — {selected['reason']}. 별도 fork 대신 이 세션에서 "
-                                   "UserPromptSubmit 기준 9·15턴 통합을 수행한다. 검토 대기와 계수는 유지한다.]")
+        warning = Block("warning", f"[osk review warning — {selected['reason']}. Integration will run in "
+                                   "this session at turns 9 and 15, counted by UserPromptSubmit, without a "
+                                   "separate fork. Pending reviews and counters are unchanged.]")
         if startup:
             if not captured["pending"]:
                 return [warning, _start_organization(vault, key, ident)], ident
@@ -621,22 +637,26 @@ def capture_blocks(vault, env: dict, key: str, *, startup: bool = False):
         if not cadence["due"] and not overdue_switch:
             # A stuck capture has no raw to review: one line once, not the whole review
             # every turn. The wait and the count stay (§9-3 1항).
-            blocked = (f"[osk 포착 대기 — {standing}. 이 대화의 검토 대기와 계수는 "
-                       "유지하고 9·15턴에는 상태와 함께 싣는다. 본 작업은 계속한다; 완료로 처리하지 "
-                       "않았다. 처음 보면 사용자에게 한 번 알린다.]"
+            blocked = (f"[osk capture pending — {standing}. The pending review and counter for this "
+                       "conversation are preserved and shown with the status at turns 9 and 15. Capture has "
+                       "not been marked complete. Continue the main task. Notify the user only the first "
+                       "time you see this message.]"
                        if _once(vault, ident, standing or "", captured, startup) else "")
             return [warning if selected['changed'] else Block("warning", ""), Block("blocked", blocked)], ident
-        lead = Block("lead", f"[osk 케이던스 — user 턴 {cadence['unreviewed_prompts']}] "
-                     + ("이번엔 단독 턴이어도 된다. " if cadence["hard"] or
+        lead = Block("lead", f"[osk review cadence — user turn {cadence['unreviewed_prompts']}] "
+                     + ("You may use a separate turn for this review. " if cadence["hard"] or
                         overdue_switch and cadence['unreviewed_prompts'] >= conversation_capture.HARD else
-                        "다음 도구 호출에 함께 실어 검토하라 — 검토만을 위한 턴을 따로 쓰지 마라. "))
+                        "Include the review in your next tool call. Do not use a separate turn just for the "
+                        "review. "))
         st = _review_prompt(vault, harness, sid)
         blocks = [warning, lead, _conversation(vault, st, 95),
                   _organization(vault, st["organization_jobs"], 60, ident, shown_tree=st.get("hub_tree", ""))]
     except conversation_capture.SubagentEvent:
         return None  # Not this subagent's conversation: no capture, route or root review text.
     except Exception as exc:
-        blocks = [Block("diagnostic", f"[osk 포착·통합 진단 — {type(exc).__name__}: {exc}. 본 작업은 계속한다; 대기를 완료로 처리하지 않았다.]")]
+        blocks = [Block("diagnostic", f"[osk capture and integration diagnostic — {type(exc).__name__}: "
+                                      f"{exc}. Continue the main task. Pending work was not marked "
+                                      "complete.]")]
     # Native capture failures must not hide an independently readable scope's
     # recovery instructions. SessionStart already emits shared memory below.
     if not startup:
@@ -651,7 +671,7 @@ def capture_blocks(vault, env: dict, key: str, *, startup: bool = False):
             # 주된 scope가 아닌 결속 scope의 기억도 — 주된 scope 다음에, 한도 안에서(§9-3 1항)
             blocks += _bound_memories(vault, scope_memory, key, ident, bindings, gate=True, keep=75)
         except Exception as exc:
-            blocks.append(Block("memory", f"[osk 공유 기억 판독 진단 — {type(exc).__name__}: {exc}]"))
+            blocks.append(Block("memory", f"[osk could not read shared memory — {type(exc).__name__}: {exc}]"))
     return blocks, ident
 
 
@@ -665,9 +685,9 @@ def capture_block(vault, env: dict, key: str, *, startup: bool = False, budget: 
     return text
 
 
-IDLE_STATES = {"limited": "공급자 한도 소진, 대신 돌 워커도 없음", "rest": "공급자가 주간 사용률 0.9에 닿아 쉼",
-               "unavailable": "쓸 수 있는 워커가 없음", "busy": "다른 실행이 잠금을 쥠",
-               "worker_fault": "작업자 이상", "missing": "실행 기록이 없음 — 정기 실행이 시작되지 않았다"}
+IDLE_STATES = {"limited": "provider quota exhausted and no fallback worker available", "rest": "provider paused when weekly usage reached 0.9 of its quota (90%)",
+               "unavailable": "no workers available", "busy": "another run holds the lock",
+               "worker_fault": "worker error", "missing": "no run history — the scheduled run has not started"}
 
 
 def _daily_note(vault) -> str:
@@ -677,40 +697,42 @@ def _daily_note(vault) -> str:
         from osk import growth_daily
         idle = growth_daily.idle(vault)
     except Exception as exc:
-        return f"[osk 정기 실행 판독 진단 — {type(exc).__name__}: {exc}]"
+        return f"[osk could not read the scheduled run status — {type(exc).__name__}: {exc}]"
     if not idle:
         return ""
     span = idle["last"][5:] if idle["days"] == 1 else f"{idle['first'][5:]}~{idle['last'][5:]}"
     why = IDLE_STATES.get(idle["state"], idle["state"])
-    return (f"[osk 정기 실행 — {span}, {idle['days']}일 동안 묶음을 하나도 돌지 못했다(마지막 까닭: {why}). "
-            "대화 검토와 재검토가 쌓인다. `osk growth status`로 확인한다. 본 작업은 계속한다.]")
+    return (f"[osk scheduled run — {span}. Consecutive days without a batch: {idle['days']} (latest reason: "
+            f"{why}). Conversation reviews and rechecks are accumulating. Run `osk growth status` to check. "
+            "Continue the main task.]")
 
 
 def _format_recheck_notes(items: list, claim_jobs: list, daily: bool, status: dict) -> str:
     held = sum("escalated" in i for i in items)
     notes = []
     if held:
-        notes.append(f"[osk 근거 재검토 — 사용자 검토 대기 {held}건. 재검토로 고친 수정이 그 "
-                     "노드를 인용한 노드들까지 고치게 만든다. overview의 rechecks.escalated에서 "
-                     "수정안을 보고 정한다.]")
+        notes.append(f"[osk evidence recheck — awaiting user review: {held}. Correcting a node during a "
+                     "recheck would also require changes to the nodes that cite it. Check the "
+                     "rechecks.escalated field of the overview response and decide how to handle the "
+                     "proposed revisions.]")
     if claim_jobs:
         claim_pairs = sum(j.get("pair_count", 0) for j in claim_jobs)
-        notes.append(f"[osk 근거 재검토 — 논지 판정 대기 대상 {len(claim_jobs)}건(쌍 {claim_pairs}개). "
-                     "다음 정기 실행이 주장이 바뀌었는지 먼저 판정한 뒤 필요한 쌍만 재검토한다. "
-                     "본 작업은 계속한다.]")
+        notes.append(f"[osk evidence rechecks — awaiting claim assessment: {len(claim_jobs)} (pairs: "
+                     f"{claim_pairs}). The next scheduled run will first determine whether the claims "
+                     "changed and recheck only the affected pairs. Continue the main task.]")
     if not daily and len(items) > held and status["ran"]:
         # 돌았지만 그날 재검토를 맡지 못했다 — 재검토 묶음이 차례를 받지 못했거나, 고른 재검토를
         # 판정하지 못했다(#301). '돌지 않았다'고 쓰면 매일 도는 실행을 다시 켜라는 안내가 된다.
         from datetime import datetime
         at = datetime.fromisoformat(status["last"]["at"]).astimezone().strftime("%m-%d %H:%M")
-        notes.append(f"[osk 근거 재검토 — 후보 {len(items) - held}건. 최신 정기 실행({at})이 그날 재검토 "
-                     "작업을 다 끝내지 못해 대화 검토(fork)가 이 scope의 후보를 함께 맡는다. 본 "
-                     "작업은 계속한다.]")
+        notes.append(f"[osk evidence recheck — candidates: {len(items) - held}. The latest scheduled run ("
+                     f"{at}) left some of that day's rechecks unfinished. The conversation review fork will "
+                     "also handle the candidates in this scope. Continue the main task.]")
     elif not daily and len(items) > held:
-        notes.append(f"[osk 근거 재검토 — 후보 {len(items) - held}건. 정기 실행이 최근 3일 안에 "
-                     "돌지 않아 대화 검토(fork)가 이 scope의 후보를 맡는다. Domain의 후보는 정기 "
-                     "실행이 맡으니 SETUP의 'Scope에서 Domain으로 정기 재검토'로 켠다. 본 작업은 "
-                     "계속한다.]")
+        notes.append(f"[osk evidence recheck — candidates: {len(items) - held}. There has been no scheduled "
+                     "run in the last 3 days, so the conversation review fork will handle the candidates in "
+                     "this scope. Domain candidates require a scheduled run. To enable it, follow 'Periodic "
+                     "re-review from Scope to Domain' in SETUP. Continue the main task.]")
     return "\n".join(notes)
 
 
@@ -737,7 +759,7 @@ def _recheck_note(vault, rechecks) -> str:
               if code and "growth_rows" in code.co_varnames[:code.co_argcount + code.co_kwonlyargcount] else {})
         items, pending = fn(vault, **kw)
     except Exception as exc:
-        return f"[osk 근거 재검토 판독 진단 — {type(exc).__name__}: {exc}]"
+        return f"[osk could not read evidence recheck data — {type(exc).__name__}: {exc}]"
     if pending or claim_pending:
         return ""
     return _format_recheck_notes(items, claim_jobs, daily, status)
@@ -752,7 +774,7 @@ def _release_notice(vault, host=None) -> tuple[str, str]:
         update_check.ensure_fresh(vault)
         return update_check.session_notice(vault, screen=host is None or host.screen)
     except Exception as exc:
-        return f"[osk 릴리스 확인 진단 — {type(exc).__name__}: {exc}; 본 작업은 계속한다.]", ""
+        return f"[osk release check diagnostic — {type(exc).__name__}: {exc}. Continue the main task.]", ""
 
 
 def _health_notice(vault, host=None) -> tuple[str, str]:
@@ -769,7 +791,7 @@ def _health_notice(vault, host=None) -> tuple[str, str]:
             health_check.mark_told(vault, news)
         return agent, user
     except (OSError, ValueError, KeyError, TypeError) as exc:
-        return f"[osk 점검 판독 진단 — {type(exc).__name__}: {exc}; 본 작업은 계속한다.]", ""
+        return f"[osk check result diagnostic — {type(exc).__name__}: {exc}. Continue the main task.]", ""
 
 
 def _containment_notice(vault, host):
@@ -785,17 +807,17 @@ def _sync_notice(vault, host=None) -> tuple[str, str]:
         import sync_daemon
         trouble = sync_daemon.trouble(vault.root)
     except Exception as exc:
-        return f"[osk 동기화 판독 진단 — {type(exc).__name__}: {exc}; 본 작업은 계속한다.]", ""
+        return f"[osk could not read sync status — {type(exc).__name__}: {exc}. Continue the main task.]", ""
     if not trouble:
         return "", ""
-    user = (f"osk-system 동기화가 멈췄다 — {trouble}. 이 vault의 변경이 이 기기 밖으로 가지 않는다. "
-            "에이전트에게 \"osk 점검해 줘\"라고 요청한다.")
-    how = (f"고치는 법은 `{vault.root / 'docs' / 'OPERATE-AGENT.md'}`의 Check the connection 절이다. "
-           "사용자가 요청할 때만 고친다.")
+    user = (f"osk-system sync has stalled — {trouble}. Changes in this vault are not leaving this device. "
+            "Ask your agent to \"check osk\".")
+    how = ("For repair instructions, see \"Check the connection\" in `"
+           f"{vault.root / 'docs' / 'OPERATE-AGENT.md'}`. Make repairs only at the user's request.")
     if host is None or host.screen:
-        return f"[osk 동기화 멈춤 — {trouble}] 사용자 화면에 같은 알림을 띄웠다. {how}", user
-    return (f"[osk 동기화 멈춤 — {trouble}] 이 호스트에는 사용자 화면 알림이 없다 — 사용자에게 한 줄로 "
-            f"전한다: {user} {how}"), ""
+        return f"[osk sync has stalled — {trouble}] The same notice was displayed on the user's screen. {how}", user
+    return (f"[osk sync has stalled — {trouble}] This host does not show notices to the user — pass this on "
+            f"in one line: {user} {how}"), ""
 
 
 def _case_notice(vault) -> str:
@@ -804,11 +826,12 @@ def _case_notice(vault) -> str:
         from osk import cases
         n = cases.pending_count(vault)
     except (OSError, ValueError) as exc:
-        return f"[osk 사건부 판독 진단 — {type(exc).__name__}: {exc}; 본 작업은 계속한다.]"
+        return f"[osk case ledger diagnostic — {type(exc).__name__}: {exc}. Continue the main task.]"
     if not n:
         return ""
-    return (f"[osk 충돌 심의 요청 — 처분을 기다리는 충돌 후보 {n}건] 사용자에게 한 줄로 전한다. 후보는 "
-            "`osk case list`로 보고, 각하·입건·판결은 `osk case dismiss|docket|adjudicate`로 한다.")
+    return (f"[osk conflict deliberation requested — candidates awaiting disposition: {n}] Tell the user in "
+            "one line. List candidates with `osk case list`. To dismiss, docket or adjudicate, use `osk "
+            "case dismiss|docket|adjudicate`.")
 
 
 def _workflow_notice(vault, host=None) -> tuple[str, str]:
@@ -820,16 +843,15 @@ def _workflow_notice(vault, host=None) -> tuple[str, str]:
             return "", ""
         fix = update_state.canonical_workflow_fix(leftover)
     except (OSError, ValueError, KeyError, TypeError) as exc:
-        return f"[osk 정본 워크플로 판독 진단 — {type(exc).__name__}: {exc}; 본 작업은 계속한다.]", ""
+        return f"[osk upstream workflow diagnostic — {type(exc).__name__}: {exc}. Continue the main task.]", ""
     files = ", ".join(leftover)
-    user = (f"개인 vault에 정본 GitHub Actions 워크플로({files})가 남아 있다 — "
-            "main에 push할 때마다 정본 CI가 돌 수 있다. "
-            f"{fix}")
+    user = (f"Upstream GitHub Actions workflows ({files}) remain in the private vault. Upstream CI may run "
+            f"on every push to main. {fix}")
     if host is None or host.screen:
-        return (f"[osk 정본 워크플로 잔존 — {files}] 사용자 화면에 같은 알림을 띄웠다. "
-                f"{fix} 사용자가 요청할 때만 실행한다."), user
-    return (f"[osk 정본 워크플로 잔존 — {files}] 이 호스트에는 사용자 화면 알림이 없다 — "
-            f"사용자에게 한 줄로 전한다: {user} 사용자가 요청할 때만 실행한다."), ""
+        return (f"[osk upstream workflows still present — {files}] The same notice was shown to the user. "
+                f"{fix} Act only at the user’s request."), user
+    return (f"[osk upstream workflows still present — {files}] This host cannot show an on-screen notice. "
+            f"Tell the user in one line: {user} Act only at the user’s request."), ""
 
 
 def _moc_block(vault, scope: str | None, key: str):
@@ -840,24 +862,24 @@ def _moc_block(vault, scope: str | None, key: str):
     try:
         text = organization.scope_moc(vault, scope)
     except (OSError, ValueError) as exc:
-        return Block("moc", f"[osk 지도 판독 진단 — {type(exc).__name__}: {exc}]")
-    return Block("moc", text, 78, label="지식 지도(MOC)", pull="overview:")
+        return Block("moc", f"[osk could not read the knowledge map — {type(exc).__name__}: {exc}]")
+    return Block("moc", text, 78, label="Knowledge map (MOC)", pull="overview:")
 
 
 def _start_blocks(vault, env: dict, key: str, host, ident, captured: list, bindings: dict) -> list:
     from osk import scope_memory, evictions, rechecks
     from osk.hook_text import Block
-    recheck = Block("recheck", _recheck_note(vault, rechecks), 50, label="근거 재검토 안내(overview의 rechecks)")
-    idle = Block("idle", _daily_note(vault), 45, label="정기 실행 공백 안내(`osk growth status`)")
+    recheck = Block("recheck", _recheck_note(vault, rechecks), 50, label="Evidence recheck notice (rechecks in overview)")
+    idle = Block("idle", _daily_note(vault), 45, label="Notice of a gap in scheduled runs (`osk growth status`)")
     notice, shown = _release_notice(vault, host)
-    notice = Block("notice", notice, 40, label="새 릴리스 알림(overview의 update)")
+    notice = Block("notice", notice, 40, label="New release notification (update in overview)")
     sync_text, sync_shown = _sync_notice(vault, host)
     sync = Block("sync", sync_text)
     wf_text, wf_shown = _workflow_notice(vault, host)
     wf = Block("workflows", wf_text)
     health_text, health_shown = _health_notice(vault, host)
-    health = Block("health", health_text, 40, label="vault 점검 알림(overview의 health)")
-    case = Block("case", _case_notice(vault), 40, label="충돌 심의 요청(overview의 case_candidates)")
+    health = Block("health", health_text, 40, label="Vault check notice (health in overview)")
+    case = Block("case", _case_notice(vault), 40, label="Conflict deliberation request (case_candidates in overview)")
     notices = [sync, wf, notice, health, case]  # 두 갈래가 같은 알림을 싣는다
     screen = "\n".join(s for s in (shown, sync_shown, wf_shown, health_shown) if s)
     scope = bindings["primary"]
@@ -871,7 +893,8 @@ def _start_blocks(vault, env: dict, key: str, host, ident, captured: list, bindi
     try:
         recovery = _recovery(vault, scope_memory, key)
     except Exception:
-        recovery = Block("recovery", "[osk scope 복구 표식을 읽지 못했다 — CLI status로 확인하라]")
+        recovery = Block("recovery", "[osk could not read the scope memory recovery marker — check with the "
+                                     "status command in the CLI]")
     moc = _moc_block(vault, scope, key)
     others = _bound_memories(vault, scope_memory, key, ident, bindings, keep=75)
     if not scope:
@@ -879,14 +902,14 @@ def _start_blocks(vault, env: dict, key: str, host, ident, captured: list, bindi
     try:
         mem = _memory(vault, scope_memory, key, ident, gate=False, keep=95)
     except Exception as exc:
-        mem = Block("memory", f"[osk 공유 기억 판독 진단 — {type(exc).__name__}: {exc}]")
+        mem = Block("memory", f"[osk could not read shared memory — {type(exc).__name__}: {exc}]")
     banner, tidy = Block("banner", ""), Block("tidy", "")
     try:
         parts = evictions.hook_parts(vault, scope, sys.executable, str(ENGINE))
         banner = Block("banner", parts["banner"])
         tidy = Block("tidy", parts["block"], 80, label=parts["label"], pull="overview:tidy")
     except Exception as exc:
-        tidy = Block("tidy", f"[osk 정돈 판독 진단 — {type(exc).__name__}: {exc}]")
+        tidy = Block("tidy", f"[osk could not read tidy data — {type(exc).__name__}: {exc}]")
     return [banner, bootstrap, *notices, idle, recheck, recovery, mem, moc, *others, *captured, tidy, _bindings_block(vault, key)], screen
 
 
@@ -915,7 +938,7 @@ def _emit_start(vault, blocks, shown, env, host, ident, key):
             receipts.append(receipt)
     if ident:
         code, prompt = activation.challenge(key)
-        blocks.insert(slot, Block("verify", prompt, 99, label="설치 확인"))
+        blocks.insert(slot, Block("verify", prompt, 99, label="Installation check"))
     out, folded = assemble(blocks, _budget(env, host), session=key)
     if not out:
         return
@@ -937,7 +960,8 @@ def main() -> None:
             raise ValueError("hook input must be a JSON object")
     except Exception as exc:
         note_run(None, "start", None, None)
-        emit_context("start", f"[osk 훅 입력 판독 진단 — {type(exc).__name__}: {exc}; 본 작업은 계속한다.]")
+        emit_context("start", f"[osk could not read hook input — {type(exc).__name__}: {exc}. Continue the "
+                              "main task.]")
         return
     env = normalize(env)
     host = None
@@ -966,7 +990,8 @@ def main() -> None:
         blocks, shown = _start_blocks(vault, env, key, host, ident, captured, bindings)
         _emit_start(vault, blocks, shown, env, host, ident, key)
     except Exception as exc:
-        emit_context("start", f"[osk 세션 시작 진단 — {type(exc).__name__}: {exc}; 본 작업은 계속한다.]",
+        emit_context("start", f"[osk session start diagnostic — {type(exc).__name__}: {exc}. Continue the "
+                              "main task.]",
                      host=host)
 
 

@@ -30,17 +30,19 @@ def ledger_path(vault: Vault) -> Path:
     return vault.ledger / "rechecks.jsonl"
 
 
-BASELINE = "기준선"
-CARRIED = "이어받음"
+BASELINE = "baseline"
+CARRIED = "carried forward"
 CLAIM_DIFF_LIMIT = 6000
-CLOSE = ("근거와 노드를 read_node로 읽는다(전문이나 필요한 범위). 노드가 맞으면 update_node(name, "
-         "rechecked=[target])로 점검을 적는다(unchanged). 고쳐야 하면 그 수정이 next의 "
-         "노드들까지 고치게 만들지 않을 때만 같은 호출로 고친다(updated). 그런 수정이거나 cascade가 "
-         "참이면 고치지 않고 수정안을 사용자에게 올린다. 관측 줄은 바꾸지 않고, 설명하지 못하는 관측은 "
-         "본문이나 관측 절에 한계·예외로 남기며, 다시 해석해도 관측 쪽에서 되돌아오는 참조를 걸지 않는다. 읽은 뒤 어느 "
-         "쪽 본문이 바뀌었으면 완료가 적히지 않는다(recheck_unread)")
+CLOSE = ("Use read_node to read the evidence and the node, in full or in the relevant range. If the claim "
+         "still holds, record the check with update_node(name, rechecked=[target]) (unchanged). If a "
+         "correction is needed, make it in the same call (updated) only if no nodes in next would need "
+         "changes. If they would, or if cascade is true, leave the node as is and show the user the "
+         "proposed correction. Keep observation lines intact. Retain unexplained observations as "
+         "limitations or exceptions in the body or observation section. Even if you reinterpret an "
+         "observation, never add a link from it back to the node. If either body changes after you read it, "
+         "the check will not be marked complete (recheck_unread).")
 _ATX = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*$")
-_ALREADY = "재검토 대장에 이미 기록이 있다"
+_ALREADY = "An entry already exists in the recheck ledger"
 EVIDENCE = prose.EVIDENCE
 OBSERVATION = prose.OBSERVATION
 SECTION_HEADS = prose.SECTION_HEADS
@@ -305,17 +307,17 @@ def _verdict(maxima: list[dict], node_state: str, target_state: str | None) -> s
     """완료면 None, 후보면 그 까닭. 극대가 여럿이어도 상태가 같으면 하나로 본다
     (두 기기가 같은 점검을 따로 적은 경우)."""
     if target_state is None:
-        return "근거를 해석할 수 없다"
+        return "Cannot resolve the evidence reference"
     if not maxima:
-        return "기록 없음"
+        return "No record"
     states = {(m.get("node_state"), m.get("target_state")) for m in maxima}
     if len(states) > 1:
-        return "기록이 갈라졌다"
+        return "Conflicting recheck records"
     ns, ts = next(iter(states))
     if ts != target_state:
-        return "근거가 바뀌었다"
+        return "Evidence changed"
     if ns != node_state:
-        return "노드가 바뀌었다"
+        return "Node changed"
     return None
 
 
@@ -448,8 +450,8 @@ def _raw_pair(idx, damaged: bool, latest: dict, revised: set, cited: dict, fh: d
               row: tuple, key: str, ts: str | None, ref: str) -> tuple[dict, list[dict]] | None:
     name, nid, ns, _ps, kind = row
     maxima = latest.get((nid, key), [])
-    why = "대장을 믿을 수 없다" if damaged and ts is not None else _verdict(maxima, ns, ts)
-    if why in ("근거가 바뀌었다", "노드가 바뀌었다") and _carried(maxima, idx, nid, ns, key, ts, lc):
+    why = "Recheck ledger is unreliable" if damaged and ts is not None else _verdict(maxima, ns, ts)
+    if why in ("Evidence changed", "Node changed") and _carried(maxima, idx, nid, ns, key, ts, lc):
         return None
     if not why:
         return None
@@ -463,7 +465,7 @@ def _raw_pair(idx, damaged: bool, latest: dict, revised: set, cited: dict, fh: d
 def _route_pair(idx, damaged: bool, claims: tuple, lc: dict, item: dict, maxima: list[dict],
                 ready: list, pending: dict) -> None:
     # 이미 현재 두 상태에 결속된 사용자 검토 대기(`escalated`)는 논지 판정으로 숨기지 않는다.
-    if "escalated" not in item and not damaged and item["why"] == "근거가 바뀌었다":
+    if "escalated" not in item and not damaged and item["why"] == "Evidence changed":
         verdict, rts = _pair_claim(maxima, claims, idx, item["id"], item["node_state"],
                                    item["key"], item["target_state"], lc)
         if verdict == "unchanged":
@@ -590,7 +592,8 @@ def report(vault: Vault, idx=None, limit: int = 5) -> dict:
         return {}
     if pending:
         return {"baseline_pending": len(items) + sum(j["pair_count"] for j in claim_jobs),
-                "note": "재검토 기록이 없다 — 다음 쓰기나 세션 시작이 지금 근거를 기준선으로 적는다"}
+                "note": "No recheck record — the next write or session start will save the current evidence "
+                        "as the baseline"}
     mine = [i for i in items if "escalated" not in i]
     out: dict = {"count": len(mine), "close": CLOSE,
                  "items": [{k: i[k] for k in ("node", "target", "why", "cascade", "next")} for i in mine[:limit]]}
@@ -676,7 +679,7 @@ def _diff(old: bytes, new: bytes, limit: int = 3000) -> str | None:
     except UnicodeDecodeError:
         return None
     text = "\n".join(difflib.unified_diff(a, b, "checked", "now", n=2, lineterm=""))
-    return text if len(text) <= limit else text[:limit] + "\n… (잘림)"
+    return text if len(text) <= limit else text[:limit] + "\n… (truncated)"
 
 
 def change(vault: Vault, nid: str, key: str, ref: str, idx) -> dict:
@@ -690,9 +693,9 @@ def change(vault: Vault, nid: str, key: str, ref: str, idx) -> dict:
     hit = idx.locate(parsed[0]) if parsed and parsed[0] else None
     now = target(ref, idx)
     if now and now[1] is None:
-        return {"note": "근거의 제목을 해석할 수 없다 — 없거나 둘 이상이다"}
+        return {"note": "Cannot resolve the section heading in the evidence. It is missing or appears more than once."}
     if not maxima or node is None or hit is None:
-        return {"note": "점검 기록이 없다 — 근거와 노드의 전문을 읽는다"}
+        return {"note": "No previous check found. Read the evidence and the node in full."}
     m, heading = maxima[-1], parsed[1]
     if now and now[1] != m.get("target_state"):
         side, path, want, body = "target", hit[0], m.get("target_state"), placement.is_node_home(hit[1])
@@ -710,7 +713,7 @@ def change(vault: Vault, nid: str, key: str, ref: str, idx) -> dict:
             diff = None if new is None else _diff(old, new)
             if diff is not None:
                 return {"side": side, "diff": diff}
-    return {"side": side, "note": "점검 때의 판을 이력에서 찾지 못했다 — 전문을 읽는다"}
+    return {"side": side, "note": "The version used for the last check is missing from the history. Read the full text."}
 
 
 def ensure_baseline(vault: Vault, idx=None, *, carry: bool = False) -> int:
@@ -836,8 +839,8 @@ def after_write(vault: Vault, idx, path: Path, meta: dict, *, before=frozenset()
     if not ps:
         return {}
     if ledger_path(vault).exists() and not read_ledger(vault)[1]:
-        return {"recheck_error": "재검토 대장을 읽을 수 없거나 손상됐다 — 완료를 적지 않았다"
-                                 "(쌍은 후보로 남고 검증기가 대장을 보고한다)"}
+        return {"recheck_error": ("The recheck ledger is unreadable or corrupt. The check was not marked complete. The pair "
+                                  "remains a candidate, and the validator will report the ledger issue.")}
     ns = state(path.read_bytes())
     changed = changed and (pre is None or ns != pre)
     rows, closed, unread = [], [], []
@@ -856,12 +859,13 @@ def after_write(vault: Vault, idx, path: Path, meta: dict, *, before=frozenset()
         elif changed and key in prior:
             rows.append(_row(meta["id"], ns, key, _carry_ts(prior, key, ts), "unchanged", CARRIED))
     out = {"recheck_unread": {"targets": unread, "why": (
-        "노드나 근거의 본문이 read_node로 읽은 판(비노드 근거는 정기 실행 작업이 보여 준 판)과 "
-        "달라 완료를 적지 않았다 — 지금 판을 읽고 rechecked에 다시 적어라")}} if unread else {}
+        "The node or its evidence has changed since you read it with read_node. For non-node evidence, the "
+        "comparison uses the version shown during the scheduled run. The check was not marked complete. "
+        "Read the current version and resubmit the target in rechecked.")}} if unread else {}
     try:
         ledger_extend(ledger_path(vault), rows)
     except Exception as e:      # 격리: 쓰기는 끝났다 — 완료를 못 적으면 후보로 남는다
-        return {**out, "recheck_error": f"재검토 완료를 기록하지 못했다 — 후보로 남는다: {e}"}
+        return {**out, "recheck_error": f"Could not mark the recheck complete. The pair remains a candidate: {e}"}
     return {**out, "rechecked": closed} if closed else out
 
 

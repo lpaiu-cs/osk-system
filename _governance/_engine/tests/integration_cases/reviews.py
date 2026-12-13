@@ -19,7 +19,7 @@ class ReviewCases:
         for _ in range(8):
             self.assertFalse(conversation_capture.tick(VAULT, "claude", self.sid)["due"])
         self.assertTrue(conversation_capture.tick(VAULT, "claude", self.sid)["due"])
-        self.assertIn("공유 기억이 비어 있어도", it.prompt(VAULT, "claude", self.sid)["text"])
+        self.assertIn("even if the shared memory is empty", it.prompt(VAULT, "claude", self.sid)["text"])
         cur = scope_memory.read(VAULT, "capture-tests")
         scope_memory.replace(VAULT, "other-writer", "other session writes shared memory", cur["hash"], "00_Scope/Capture")
         resumed = conversation_capture.hook_capture(VAULT, {"harness": "claude", "session_id": self.sid, "transcript_path": str(self.path)}, "capture-tests")
@@ -238,7 +238,7 @@ class ReviewCases:
         proof = next(p for p in retry["previous_distillations"] if p["key"] == spec["key"])
         self.assertEqual(proof["status"], "complete")
         self.assertIn(spec["key"], retry["text"])
-        self.assertIn("대상별 고정 접미사", retry["text"])
+        self.assertIn("fixed per-target suffix", retry["text"])
         self.transcript(claude_round(self.sid, 1) + claude_round(self.sid, 2))
         conversation_capture.capture(VAULT, "claude", self.sid, str(self.path), self.sid)
         later = it.prompt(VAULT, "claude", self.sid)
@@ -331,7 +331,7 @@ class ReviewCases:
         own = conversation_capture.capture(VAULT, "claude", self.sid, str(self.path), self.sid, "00_Scope/W1")
         self.assertEqual(D.discover(VAULT, own["pending_refs"], scan_limit=1),
                          {"proofs": [], "errors": [], "scanned": 0, "truncated": False})
-        self.assertNotIn("조회가 불완전", it.prompt(VAULT, "claude", self.sid)["text"])
+        self.assertNotIn("search for earlier distillation proofs was incomplete", it.prompt(VAULT, "claude", self.sid)["text"])
         # A cited turn of unknown time (these rows carry no timestamp) may have a proof among
         # the older receipts: the count-bounded scan says so.
         conversation_cite.cite(VAULT, f"claude/{self.sid}", turn="-1")
@@ -357,7 +357,7 @@ class ReviewCases:
         conversation_cite.cite(VAULT, f"claude/{self.sid}", turn="-1")
         st = it.prompt(VAULT, "claude", self.sid)
         self.assertEqual(st["proof_discovery"], {"errors": [], "truncated": False, "scanned": 0})
-        self.assertNotIn("조회가 불완전", st["text"])
+        self.assertNotIn("search for earlier distillation proofs was incomplete", st["text"])
         # A receipt written after the turn is still read.
         os.utime(receipt, (at + 60, at + 60))
         self.assertEqual(it.prompt(VAULT, "claude", self.sid)["proof_discovery"]["scanned"], 1)
@@ -406,7 +406,7 @@ class ReviewCases:
         prompt = it.prompt(VAULT, "claude", self.sid)
         self.assertEqual(prompt["previous_distillations"], [])
         self.assertTrue(prompt["proof_discovery"]["errors"])
-        self.assertIn("조회가 불완전", prompt["text"])
+        self.assertIn("search for earlier distillation proofs was incomplete", prompt["text"])
         self.assertTrue(prompt["pending"])
 
     def test_a_review_behind_names_its_range_reads_it_once_and_refuses_a_later_turn_by_name(self):
@@ -424,7 +424,7 @@ class ReviewCases:
         conversation_capture.capture(VAULT, "claude", self.sid, str(self.path), self.sid, "00_Scope/W1")
         conversation = f"claude/{self.sid}"
         st = it.prompt(VAULT, "claude", self.sid, include_organization=False, max_rounds=2)
-        self.assertIn("1–2번째 턴 2개(`aaaaaaaa-1` … `aaaaaaaa-2`, 전체 4턴)", st["text"])
+        self.assertIn("2 turns spanning 1–2 (`aaaaaaaa-1` … `aaaaaaaa-2`, total turns: 4)", st["text"])
         self.assertIn(f'read_cited(conversation="{conversation}", through=', st["text"])
         read = mcp_server.read_cited(conversation=conversation, through=st["through"])
         self.assertTrue(read["ok"], read)
@@ -442,14 +442,14 @@ class ReviewCases:
                       summary="a later turn", body=evidenced("Knowledge from the latest turn.", late["round_ref"]),
                       drafter="test-model",
                       space="00_Scope/W1")
-        with self.assertRaisesRegex(ValueError, r"cites no turn of this review \(1–2번째 턴 2개.*it cites aaaaaaaa-4"):
+        with self.assertRaisesRegex(ValueError, r"cites no turn of this review \(2 turns spanning 1–2.*it cites aaaaaaaa-4"):
             conversation_review.acknowledge(VAULT, "claude", self.sid, st["through"], "preserved", "Late.", [{"key": key}])
         with self.assertRaisesRegex(ValueError, "no complete body/source/hub receipt: unknown job"):
             conversation_review.acknowledge(VAULT, "claude", self.sid, st["through"], "preserved", "Lost.", [{"key": self.sid + "-missing"}])
         # The range closes on its own; the later distillation waits for its own turn's review.
         conversation_review.acknowledge(VAULT, "claude", self.sid, st["through"], "no_value", "fixture questions only")
         rest = it.prompt(VAULT, "claude", self.sid, include_organization=False)
-        self.assertIn("3–4번째 턴 2개", rest["text"])
+        self.assertIn("2 turns spanning 3–4", rest["text"])
         ack = conversation_review.acknowledge(VAULT, "claude", self.sid, rest["through"], "preserved", "Later turn kept.", [{"key": key}])
         self.assertFalse(ack["pending"])
 
@@ -620,7 +620,7 @@ class ReviewCases:
         self.assertEqual(again["pending_refs"], [raw.native_ref("claude", self.sid, "user-2")])
         job = it.prompt(VAULT, "claude", self.sid, include_organization=False)
         self.assertNotEqual(job["through"], st["through"])
-        self.assertIn("시행령 §3 9항", job["text"])
+        self.assertIn("Bylaws §3(9)", job["text"])
 
     def test_catchup_tracks_every_waiting_conversation_before_it_selects(self):
         # Capturing costs no model. It used to stop once the job budget filled, so a conversation

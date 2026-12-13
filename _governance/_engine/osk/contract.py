@@ -297,7 +297,7 @@ def _no_dup_keys(loader, node, deep=False):
         key = loader.construct_object(k, deep=deep)
         if key in out:
             raise yaml.constructor.ConstructorError(
-                None, None, f"frontmatter 중복 키: {key}", k.start_mark)
+                None, None, f"Duplicate key in frontmatter: {key}", k.start_mark)
         out[key] = loader.construct_object(v, deep=deep)
     return out
 
@@ -331,10 +331,10 @@ def _nesting_error(text: str) -> str | None:
     """YAML 로더에 넘기기 전의 깊이 관문 — 너무 깊으면 무엇이 얼마나 넘는지, 아니면 None."""
     depth = _flow_depth(text)
     if depth > _MAX_FM_DEPTH:
-        return f"깊이 {depth}(상한 {_MAX_FM_DEPTH})"
+        return f"depth {depth} (max {_MAX_FM_DEPTH})"
     lead = _DEEP_LEAD.search(text)
     if lead:
-        return f"줄 머리 {len(lead.group(1))}칸(상한 {_MAX_FM_LEAD})"
+        return f"{len(lead.group(1))} leading characters (whitespace or YAML block indicators, max {_MAX_FM_LEAD})"
     return None
 
 
@@ -388,14 +388,14 @@ def parse_bytes(path: Path | str, data: bytes) -> Node:
     p = Path(path)
     t = data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
     if not t.startswith("---\n"):
-        raise ValueError(f"frontmatter 없음: {p}")
+        raise ValueError(f"Missing frontmatter: {p}")
     end = t.find("\n---\n", 4)
     if end < 0:
-        raise ValueError(f"frontmatter 미종결: {p}")
+        raise ValueError(f"Unterminated frontmatter: {p}")
     fm_text = t[4:end]
     too_deep = _nesting_error(fm_text)
     if too_deep:
-        raise ValueError(f"frontmatter 중첩이 너무 깊다: {p} — {too_deep}. 노드 frontmatter는 평평하다")
+        raise ValueError(f"Frontmatter nesting is too deep: {p} — {too_deep}. Node frontmatter must be flat.")
     # 파서를 바꾸면서 **거부되던 것이 통과하게** 두면 최적화가 아니라 계약의
     # 완화다. C 로더는 평문 스칼라 안의 탭(`summary: a<TAB>b`, `a:<TAB>b`)을
     # 통과시키는데 순수 로더는 ScannerError로 거부한다(실측). 그 입력만 순수
@@ -411,9 +411,9 @@ def parse_bytes(path: Path | str, data: bytes) -> Node:
     try:
         meta = yaml.load(fm_text, Loader=loader) or {}
     except Exception as e:      # 격리: 로더가 무엇을 내든 해석되지 않는 노드다 — 받는 쪽은 ValueError만 받는다
-        raise ValueError(f"frontmatter 파싱 실패: {p} — {e}") from e
+        raise ValueError(f"Failed to parse frontmatter: {p} — {e}") from e
     if not isinstance(meta, dict):
-        raise ValueError(f"frontmatter가 매핑이 아님: {p}")
+        raise ValueError(f"Frontmatter is not a mapping: {p}")
     keys = [ln.split(":")[0] for ln in fm_text.split("\n")
             if ln and not ln.startswith((" ", "-", "#"))]
     return Node(path=p, meta=meta, body=t[end + 5:], fm_keys=keys)
@@ -433,47 +433,48 @@ def validate(node: Node) -> list[str]:
     m = node.meta
     for k in REQUIRED:
         if k not in m:
-            errs.append(f"필수 필드 누락: {k}")
+            errs.append(f"Missing required field: {k}")
     if errs:
         return errs
     if node.fm_keys[:6] != ORDER:
-        errs.append(f"필드 순서 위반: {node.fm_keys[:6]}")
+        errs.append(f"Fields are out of order: {node.fm_keys[:6]}")
     for k in node.fm_keys[6:]:
         if k not in PREDICATES:
-            errs.append(f"계약 외 필드: {k}")
+            errs.append(f"Field not defined in the contract: {k}")
     if not re.match(ID_RE, str(m["id"])):
-        errs.append(f"id 형식 위반: {m['id']}")
+        errs.append(f"Invalid id format: {m['id']}")
     for k in ("created", "updated"):
         # 식은 자릿수만 본다 — `2026-02-30`·`99:99`도 통과한다. 실재하는
         # 시각인지는 달력으로 판정한다.
         if not re.match(TS_RE, str(m[k])) or not _real_ts(str(m[k])):
-            errs.append(f"{k} 시각 형식 위반: {m[k]}")
+            errs.append(f"Invalid timestamp format in {k}: {m[k]}")
     ca = str(m["created"])
     if str(m["id"])[:6] != ca[2:4] + ca[5:7] + ca[8:10]:
-        errs.append(f"id·created 시간 정합 위반: {m['id']} vs {ca[:10]}")
+        errs.append(f"Date mismatch between id and created: {m['id']} vs {ca[:10]}")
     s = m.get("summary")
     if s is None or not str(s).strip():
-        errs.append("summary 부재·공백 (내용을 한 줄로 축약해야 한다)")
+        errs.append("summary is missing or blank — summarize the content in one line")
     else:
         s = str(s)
         if len(s) > 80:
-            errs.append(f"summary {len(s)}자 (한도 80)")
+            errs.append(f"summary is {len(s)} characters long (limit 80)")
         if "[[" in s:
-            errs.append("summary에 Link·Predicate Edge 금지")
+            errs.append("summary must not contain a Link or Predicate Edge")
         if "\n" in s:
-            errs.append("summary는 물리적 한 줄이어야 한다")
+            errs.append("summary must be a single physical line")
     if m["author"] not in AUTHORS:
-        errs.append(f"author는 user 또는 agent: {m['author']!r} (Mechanism §2 4항)")
+        errs.append(f"author must be user or agent: {m['author']!r} (Mechanism §2(4))")
     dr = m["drafter"]
     if isinstance(dr, list):
-        errs.append("drafter는 대표 기초자 하나(단수)")
+        errs.append("drafter must identify exactly one lead drafter")
     elif isinstance(dr, str) and ":" in dr:
-        errs.append(f"drafter는 접두 없는 모델명: {dr} (Mechanism §2 4항)")
+        errs.append(f"drafter must be a model name without a prefix: {dr} (Mechanism §2(4))")
     elif dr in ("claude", "codex", "claude-code", "gemini-cli"):
-        errs.append(f"drafter는 하네스명이 아니라 모델명: {dr}")
+        errs.append(f"drafter must be a model name, not a harness name: {dr}")
     elif not isinstance(dr, str) or not re.fullmatch(DRAFTER_RE, dr):
-        errs.append(f"drafter 형식 위반: {dr!r} — 소문자로 시작하는 소문자·숫자·"
-                    f"`.`·`-` 40자 이내의 모델명, 또는 user·agent (Mechanism §2 4항)")
+        errs.append(f"Invalid drafter format: {dr!r} — use user, agent, or a model name of up to 40 "
+                    "characters. A model name must start with a lowercase letter and contain only lowercase "
+                    "letters, digits, `.`, and `-` (Mechanism §2(4))")
     stem = node.path.stem
     sid = str(m["id"])
     for pred in PREDICATES:
@@ -481,9 +482,9 @@ def validate(node: Node) -> list[str]:
             ts = t.strip().rstrip("/").split("/")[-1]
             ts = ts[:-3] if ts.endswith(".md") else ts
             if ts == stem or t == sid:   # id형·경로형 어느 표기든 자기 참조 적발
-                errs.append(f"{pred}가 자기 자신을 가리킨다")  # 근거·충돌은 남과의 관계다
+                errs.append(f"{pred} points to itself")  # 근거·충돌은 남과의 관계다
     if node.fm_keys and len(node.fm_keys) != len(set(node.fm_keys)):
-        errs.append(f"frontmatter 중복 필드: {node.fm_keys}")
+        errs.append(f"Duplicate field in frontmatter: {node.fm_keys}")
     return errs
 
 

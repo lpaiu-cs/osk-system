@@ -30,7 +30,7 @@ import subprocess
 import sys
 from collections import Counter
 
-from . import contract, core, evidence, placement, roots
+from . import contract, core, evidence, health_keys, placement, roots
 from .vault import Vault
 
 # 노드 2천6백 개인 vault에서 검증이 8초, 남은 이행을 세는 데 17초다(2026-12-06 실측). 훨씬 큰 vault도
@@ -39,12 +39,13 @@ TIMEOUT = 180
 EXAMPLES = 3
 _NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
-UNCHECKED = ("갱신은 적용됐다. 앞뒤 점검은 받지 못했다 — `osk doctor --vault`를 직접 돌려 실패 항목을 본다. "
-             "거기 나온 것이 이번 갱신 때문인지는 이 보고로 가를 수 없다.")
-UNSPLIT = ("위반을 갱신 전후로 가르지 못했다(unsplit) — 까닭은 `before.error`에 있다. `osk doctor --vault`로 "
-           "지금 상태를 본다.")
-CLEAR = "갱신 앞뒤 점검에 걸린 것이 없다."
-MOVED = "점검하는 사이에 노트나 인용 기록, 검증기 활성화 기록이 바뀌었다 — 앞뒤의 점검이 같은 것을 보지 않았다"
+UNCHECKED = ("The update was applied, but the before-and-after checks are unavailable. Run `osk doctor "
+             "--vault` to see current failures. This report cannot determine whether the update caused them.")
+UNSPLIT = ("Could not separate violations by whether they predate the update (unsplit). See `before.error` "
+           "for the reason. Run `osk doctor --vault` to check the current state.")
+CLEAR = "The checks found no issues before or after the update."
+MOVED = ("Notes, citation records or validator activation records changed between checks. The checks examined "
+         "different states")
 
 
 def _judgment(row) -> bool:
@@ -88,7 +89,7 @@ def measure(vault: Vault, migrations: bool = True) -> dict:
     새 프로세스여야 한다. 적용 뒤에는 디스크의 엔진이 새 판인데 이 프로세스에는 옛 판의 모듈이 올라 있다."""
     engine = vault.root / "_governance" / "_engine"
     if not (engine / "osk").is_dir():
-        return {"error": f"이 vault에 설치된 엔진이 없다: {engine}"}
+        return {"error": f"No engine is installed in this vault: {engine}"}
     env = {**os.environ, "OSK_VAULT_ROOT": str(vault.root), "PYTHONPATH": str(engine)}
     try:
         r = subprocess.run([sys.executable, "-m", "osk.cli", "doctor", "--health", "full" if migrations else "checks"],
@@ -99,10 +100,16 @@ def measure(vault: Vault, migrations: bool = True) -> dict:
         rep = json.loads(r.stdout.decode("utf-8"))
     except (ValueError, RecursionError):      # 옛 판에는 `--health`가 없다 — 사용법 뒤 마지막 줄이 그 오류다
         said = r.stderr.decode("utf-8", "replace").strip().splitlines()
-        return {"error": (said[-1] if said else "점검 출력을 읽지 못했다")[:300]}
+        return {"error": (said[-1] if said else "Could not read the check output")[:300]}
     if r.returncode:
-        return {"error": f"점검 명령이 실패했다(종료 코드 {r.returncode})"}
-    return rep if _well_formed(rep) else {"error": "점검 출력의 꼴이 다르다"}
+        return {"error": f"The check command failed (exit code {r.returncode})"}
+    if _well_formed(rep):
+        if "failures_en" not in rep:
+            return rep
+        rep["failures"] = rep.pop("failures_en")
+        if _well_formed(rep):
+            return rep
+    return {"error": "Unexpected check output format"}
 
 
 def _watched(vault: Vault):
@@ -170,15 +177,21 @@ def stamp(vault: Vault) -> str:
     return hashlib.sha256(json.dumps(sorted(rows)).encode()).hexdigest()
 
 
-def _violations(health: dict) -> Counter:
-    """(검사, 위반 문구)의 수 — 같은 문구가 두 번 나오는 위반(한 노드의 같은 줄 둘)도 따로 센다."""
-    return Counter((check, str(e)) for check, errs in health["failures"].items() for e in errs)
+def _violations(health: dict, display: dict) -> Counter:
+    """Count duplicates by stable rule and subject, retaining the current wording for the report."""
+    counts = Counter()
+    for check, errors in health["failures"].items():
+        for error in errors:
+            key = health_keys.identity(check, str(error))
+            counts[key] += 1
+            display[key] = (check, str(error))
+    return counts
 
 
-def _by_check(found: Counter) -> dict[str, int]:
-    out: dict[str, int] = {}
-    for (check, _), n in found.items():
-        out[check] = out.get(check, 0) + n
+def _by_check(found: Counter, display: dict) -> dict[str, int]:
+    out = Counter()
+    for key, n in found.items():
+        out[display[key][0]] += n
     return dict(sorted(out.items()))
 
 
@@ -186,20 +199,25 @@ def _instruction(introduced: int, preexisting: int, migrations: dict, unread: di
                  repairs: dict | None = None) -> str:
     said = []
     if introduced:
-        said.append(f"새 판의 검사가 새로 잡은 위반이 {introduced}건이다(introduced) — 갱신은 노트를 바꾸지 "
-                    "않으므로 검사가 달라진 것이다. 이 판의 UPGRADING 절에서 그 검사의 이행을 찾아 따르고, "
-                    "사용자에게 갱신 뒤 새로 생긴 일이라고 알린다.")
+        said.append(f"Violations newly detected by this version: {introduced} (introduced). The update "
+                    "leaves notes unchanged, so the difference comes from the checks. Follow the migration "
+                    "instructions for the affected check in this version’s UPGRADING section. Tell the user "
+                    "that these findings first appeared after the update.")
     if migrations:
-        said.append(f"남은 이행이 {len(migrations)}종 {sum(migrations.values())}건이다(migrations) — "
-                    "`osk doctor --migrate`가 계획을 보이고, 사용자 확인 뒤의 같은 실행이 적용한다.")
+        said.append(f"Pending migrations by type: {len(migrations)}. Total items: {sum(migrations.values())} "
+                    "(migrations). Run `osk doctor --migrate` to see the plan. Repeat the command after the "
+                    "user confirms to apply it.")
     if unread:
-        said.append(f"이행 {len(unread)}종은 대상을 세지 못했다(migrations_unread) — 까닭을 사용자에게 보인다.")
+        said.append(f"Migration types with unknown target counts: {len(unread)} (migrations_unread). Show "
+                    "the user why.")
     if preexisting:
-        said.append(f"갱신 전부터 있던 위반이 {preexisting}건이다(preexisting) — 이번 갱신 때문이 아니다. "
-                    "`osk doctor --vault`가 항목마다 고칠 자리를 알린다. 사용자에게 갱신과 무관하다고 알린다.")
+        said.append(f"Violations present before the update: {preexisting} (preexisting). The update did not "
+                    "cause them. Run `osk doctor --vault` to locate each issue and tell the user these "
+                    "findings are unrelated to the update.")
     if (repairs or {}).get("mechanical"):
-        said.append(f"관측 절에 기계로 고칠 것이 {repairs['mechanical']}건이다(repairs) — `osk doctor --repair`가 "
-                    "계획을 보이고, 사용자 확인 뒤의 같은 실행이 고친다.")
+        said.append(f"Observation section issues that can be repaired automatically: {repairs['mechanical']} "
+                    "(repairs). Run `osk doctor --repair` to see the plan. Repeat the command after the "
+                    "user confirms to apply the repairs.")
     return " ".join(said)
 
 
@@ -215,7 +233,8 @@ def _checks(before: dict, after: dict) -> dict:
     """노트 검증과 남은 이행·수리만 견준다. 노트가 바뀌어도 기기별 차단의 재판정은 따로 보인다."""
     if "error" in after:
         return {"error": after["error"], "instruction": UNCHECKED}
-    now = _violations(after)
+    display = {}
+    now = _violations(after, display)
     due, unread, repairs = after["migrations"], after.get("migrations_unread") or {}, _repairs(after)
     out = {"after": {"verdict": after["verdict"], "failures": sum(now.values())},
            "migrations": due, **({"migrations_unread": unread} if unread else {}),
@@ -224,18 +243,19 @@ def _checks(before: dict, after: dict) -> dict:
         # 앞을 못 쟀으면 가르지 않는다 — 전부를 새로 생긴 것으로도, 전부터 있던 것으로도 말하지 않는다
         # 가르지 못한 위반이 있는데 "걸린 것이 없다"고 덧붙이지 않는다 — 할 일이 있을 때만 그 일을 잇는다
         said = [UNSPLIT if now else "", _instruction(0, 0, due, unread, repairs)]
-        return {**out, "before": {"error": before["error"]}, "unsplit": _by_check(now),
+        return {**out, "before": {"error": before["error"]}, "unsplit": _by_check(now, display),
                 "instruction": " ".join(filter(None, said)) or CLEAR}
-    was = _violations(before)
+    was = _violations(before, {})
     introduced, resolved, kept = now - was, was - now, now & was
     examples: dict[str, list[str]] = {}
-    for check, e in introduced:
+    for key in introduced:
+        check, e = display[key]
         if len(examples.setdefault(check, [])) < EXAMPLES:
             examples[check].append(e)
     return {"before": {"verdict": before["verdict"], "failures": sum(was.values())}, **out,
             "introduced": {check: {"count": n, "examples": examples[check]}
-                           for check, n in _by_check(introduced).items()},
-            "preexisting": _by_check(kept),
+                           for check, n in _by_check(introduced, display).items()},
+            "preexisting": _by_check(kept, display),
             "resolved": sum(resolved.values()),
             "instruction": _instruction(sum(introduced.values()), sum(kept.values()), due, unread,
                                         repairs) or CLEAR}
@@ -251,14 +271,16 @@ def compare(before: dict, after: dict, *, cleared: list[str] | None = None) -> d
     if cleared is not None:
         out["containment_cleared"] = cleared
     if cleared:
-        said.append(f"{', '.join(cleared)} 백그라운드 검토 차단을 해제했다. 같은 실행 기록이 새 판의 검사를 통과했다.")
+        said.append(f"Background review unblocked for {', '.join(cleared)}. The same run record passed the "
+                    "new version’s checks.")
     clean = [r["harness"] for r in rows if r["basis"] == "clean" and r["harness"] not in (cleared or [])]
     if clean:
-        said.append(f"{', '.join(clean)} 실행은 새 판의 검사를 통과했으나 차단을 해제하지 않았다. "
-                    "`osk doctor --vault`로 다시 확인하고 해제 가능하면 `osk doctor --repair`로 계획을 본다.")
+        said.append(f"Runs for {', '.join(clean)} passed this version’s checks, but the block remains. "
+                    "Recheck with `osk doctor --vault`. If the block can be lifted, view the plan with `osk "
+                    "doctor --repair`.")
     blocked = [f"{r['harness']}({r['basis']})" for r in rows if r["basis"] != "clean"]
     if blocked:
-        said.append(f"{', '.join(blocked)} 백그라운드 검토 차단은 갱신으로 풀리지 않았다. "
-                    "`osk doctor --vault`로 사유를 확인하고 사용자에게 알린다.")
+        said.append(f"The update did not unblock background review for {', '.join(blocked)}. Check the "
+                    "reason with `osk doctor --vault` and tell the user.")
     out["instruction"] = " ".join(said)
     return out

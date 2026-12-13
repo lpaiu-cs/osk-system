@@ -58,11 +58,11 @@ _HEADING = re.compile(r"^ {0,3}#{1,6}(?:\s|$)")
 _HEADING_MARKS = re.compile(r"^ {0,3}#{1,6}(?:\s+|$)|\s+#+\s*$")   # 여는 표식과 닫는 `#`열
 _ATX = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*$")
 EVIDENCE = "근거"   # 관측 절의 참조 표지이자 이행 전 제목 `## 근거`
-OBSERVATION = "관측"
-# 관측 절을 여는 제목(단계, 이름) — `# 관측` 하나다(Mechanism §4-1 1항)
-SECTION_HEADS = frozenset({(1, OBSERVATION)})
+OBSERVATION = "Observations"
+# 같은 끝 절의 두 표기다. 기존 한국어 노드의 절 경계와 바이트는 바꾸지 않는다.
+SECTION_HEADS = frozenset({(1, OBSERVATION), (1, "관측")})
 # 이행(`osk doctor --migrate`)만 읽는 제목 — v5.6 전의 `## 근거`도 관측 절을 연다(Mechanism §5 4항)
-MIGRATION_HEADS = SECTION_HEADS | {(2, EVIDENCE)}
+MIGRATION_HEADS = SECTION_HEADS | {(2, EVIDENCE), (2, "Evidence")}
 
 
 def evidence_span(text: str, heads=SECTION_HEADS) -> tuple[int, int] | None:
@@ -134,21 +134,22 @@ def covered_match_count(body: str, quote: str) -> int:
 def validate_covered_by(body: str, covered_by: str) -> tuple[str | None, str | None]:
     """`covered_by` 구절 검증 — 성공 시 `(정규화 구절, None)`, 실패 시 `(None, 오류 문구)`(#491)."""
     if not isinstance(covered_by, str):
-        return None, "covered_by는 비어 있지 않은 문자열이어야 한다"
+        return None, "covered_by must be a nonempty string"
     q = unicodedata.normalize("NFC", norm_newlines(covered_by)).strip()
     if not q or "\x00" in q or len(q) > COVERED_MAX_CHARS:
-        return None, f"covered_by는 1..{COVERED_MAX_CHARS}자여야 한다"
+        return None, f"covered_by must be 1–{COVERED_MAX_CHARS} characters long"
     substantive = "".join(
         ch for ch in _COVERED_DECOR_RE.sub("", q)
         if unicodedata.category(ch) not in ("Cf", "Cc", "Zs"))
     if len(substantive) < COVERED_MIN_CHARS:
-        return None, f"covered_by는 공백·장식을 제외한 실질 문자 {COVERED_MIN_CHARS}자 이상이어야 한다"
+        return None, (f"covered_by must contain at least {COVERED_MIN_CHARS} meaningful characters, excluding "
+                      "whitespace and decoration")
     hits = covered_match_count(body, q)
     if hits == 0:
-        return None, ("covered_by 구절이 현재 노드 본문(main_prose)에 없다 — "
-                      "본문에 실존하는 유일 구절을 인용하거나 본문을 개정하라")
+        return None, ("The covered_by passage is missing from the current node body (main_prose). Quote a "
+                      "passage that appears exactly once in the body or revise the body")
     if hits > 1:
-        return None, "covered_by 구절이 본문에 여러 번 나온다 — 유일하게 구분되도록 더 길게 인용하라"
+        return None, "The covered_by passage appears more than once in the body. Quote a longer, unique passage"
     return q, None
 
 

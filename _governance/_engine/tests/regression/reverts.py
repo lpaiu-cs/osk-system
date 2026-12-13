@@ -407,7 +407,7 @@ def test_region_replaced_by_file_is_pending():
         except ValueError as e:
             msg = str(e)
         check("거부 사유가 치울 객체를 가리킨다(인자 탓이 아니라)",
-              "치우면" in msg, msg)
+              "remove it" in msg, msg)
     finally:
         if regdir.is_file():
             regdir.unlink()

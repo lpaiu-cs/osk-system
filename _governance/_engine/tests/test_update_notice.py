@@ -82,8 +82,8 @@ assert update_check.ensure_fresh(VAULT) is None, 'a fresh check was started agai
 command = core.cli_command(VAULT, 'update', '--to', 'v4.10.0', '--apply')
 ack = core.cli_command(VAULT, 'update', '--ack', 'v4.10.0')
 agent, user = update_check.session_notice(VAULT)
-assert 'v4.10.0' in user and 'v4.0.0' in user and 'osk 업데이트해 줘' in user, user
-assert agent.startswith('[osk 새 릴리스 — v4.10.0 · 이 vault v4.0.0]'), agent
+assert 'v4.10.0' in user and 'v4.0.0' in user and 'update osk' in user, user
+assert agent.startswith('[osk new release — v4.10.0 · this vault v4.0.0]'), agent
 assert command in agent and ack in agent, agent
 assert update_check.session_notice(VAULT) == (agent, user), 'the next session hears it again'
 seen = update_check.surface(VAULT)
@@ -131,10 +131,10 @@ assert update_check.session_notice(VAULT) == ('', '')
 seen = update_check.surface(VAULT)
 assert seen['acked'] is True and 'notify' not in seen and command in seen['how'], seen
 assert update_check.report(VAULT)['acked'] is True
-assert '대장 JSON 무결' in validate.run(VAULT, cli.published_tools)['pass']
+assert 'Ledger JSON integrity' in validate.run(VAULT, cli.published_tools)['pass']
 # A newer release is not covered by the ack of an older one.
 cached(latest='v4.12.0')
-assert update_check.session_notice(VAULT)[0].startswith('[osk 새 릴리스 — v4.12.0'), 'newer release'
+assert update_check.session_notice(VAULT)[0].startswith('[osk new release — v4.12.0'), 'newer release'
 cached()
 # Another device updated and the synced journal arrived: nothing is left to announce.
 done('v4.10.0', '1')
@@ -157,8 +157,8 @@ for url in ('https://github.com/o/r.git', 'git@github.com:o/r.git', 'https://git
     configure(url=url)
     cached(url=url)
     agent, user = update_check.session_notice(VAULT)
-    assert user.endswith(' 릴리스 노트: ' + link), (url, user)
-    assert link in agent and '이행 안내' in agent and 'OPERATE-AGENT.md' in agent, (url, agent)
+    assert user.endswith(' Release notes: ' + link), (url, user)
+    assert link in agent and 'upgrade guide' in agent and 'OPERATE-AGENT.md' in agent, (url, agent)
     assert update_check.surface(VAULT)['notes'] == link, url
 ''')
 
@@ -321,18 +321,18 @@ def start(session='hook-release'):
     return json.loads(r.stdout.decode('utf-8'))
 first = start()
 text = first['hookSpecificOutput']['additionalContext']
-assert text.startswith('[osk 세션 시작'), text[:200]
-assert text.index('[osk 새 릴리스 — v4.10.0 · 이 vault v4.0.0]') > 0, text
+assert text.startswith('[osk session start'), text[:200]
+assert text.index('[osk new release — v4.10.0 · this vault v4.0.0]') > 0, text
 assert 'v4.10.0' in first['systemMessage'], first
-assert 'osk 업데이트해 줘' in first['systemMessage'], first
+assert 'update osk' in first['systemMessage'], first
 assert core.cli_command(VAULT, 'update', '--ack', 'v4.10.0') in text, text
 second = start('hook-release-later')      # the next session: no ack yet, so it comes again
 assert 'v4.10.0' in second['systemMessage'], second
-assert '[osk 새 릴리스' in second['hookSpecificOutput']['additionalContext'], second
+assert '[osk new release' in second['hookSpecificOutput']['additionalContext'], second
 update_check.ack(VAULT, 'v4.10.0')
 third = start('hook-release-acked')
 assert 'systemMessage' not in third, third
-assert '[osk 새 릴리스' not in third['hookSpecificOutput']['additionalContext'], third
+assert '[osk new release' not in third['hookSpecificOutput']['additionalContext'], third
 ''')
 
     def test_session_start_tells_a_failing_vault_check_and_the_user_hears_it_once(self):
@@ -353,14 +353,14 @@ def start(session):
     return json.loads(r.stdout.decode('utf-8'))
 first = start('hook-health')
 text = first['hookSpecificOutput']['additionalContext']
-assert '[osk 점검 — 검증 실패 33건: 근거 절 33건' in text, text
-assert 'osk-system 점검' in first['systemMessage'] and '근거 절 33건' in first['systemMessage'], first
+assert '[osk check — validation failures: 33 · Evidence section: 33' in text, text
+assert 'osk-system check' in first['systemMessage'] and 'Evidence section: 33' in first['systemMessage'], first
 second = start('hook-health-later')       # the agent hears it again; the user was told once
-assert '[osk 점검 — 검증 실패 33건' in second['hookSpecificOutput']['additionalContext'], second
-assert 'osk-system 점검' not in second.get('systemMessage', ''), second
+assert '[osk check — validation failures: 33' in second['hookSpecificOutput']['additionalContext'], second
+assert 'osk-system check' not in second.get('systemMessage', ''), second
 health_check.record(VAULT, 'PASS', {})
 third = start('hook-health-sound')
-assert '[osk 점검' not in third['hookSpecificOutput']['additionalContext'], third
+assert '[osk check' not in third['hookSpecificOutput']['additionalContext'], third
 ''')
 
     def test_start_separates_the_installed_version_from_historical_memory(self):
@@ -381,13 +381,13 @@ def header(session):
     assert old in text and scope_memory.read(VAULT, 'W1')['text'] == old
     return text.split(old, 1)[0].splitlines()
 
-assert 'OSK 설치판(갱신 저널 기준): 확인 불가' in header('no-history')
+assert 'Installed OSK version (from the update journal): Unknown' in header('no-history')
 done('v4.0.0', '0')
-assert 'OSK 설치판(갱신 저널 기준): v4.0.0' in header('installed')
+assert 'Installed OSK version (from the update journal): v4.0.0' in header('installed')
 done('v4.1.0', '1')
-assert 'OSK 설치판(갱신 저널 기준): v4.1.0' in header('updated')
+assert 'Installed OSK version (from the update journal): v4.1.0' in header('updated')
 update_state.journal_path(VAULT).write_text('{damaged\n', encoding='utf-8')
-assert 'OSK 설치판(갱신 저널 기준): 확인 불가' in header('unreadable')
+assert 'Installed OSK version (from the update journal): Unknown' in header('unreadable')
 ''')
 
     def test_session_start_and_doctor_tell_a_sync_daemon_that_stopped(self):
@@ -405,18 +405,18 @@ def start(session):
     assert r.returncode == 0, r.stderr
     return json.loads(r.stdout.decode('utf-8'))
 quiet = start('sync-none')                # a device without the daemon hears nothing
-assert '[osk 동기화' not in quiet['hookSpecificOutput']['additionalContext'], quiet
-assert not any(i['check'] == '동기화 데몬' for i in doctor._engine(VAULT, {'runs': {}}))
+assert '[osk sync has stalled' not in quiet['hookSpecificOutput']['additionalContext'], quiet
+assert not any(i['check'] == 'Sync Daemon' for i in doctor._engine(VAULT, {'runs': {}}))
 sync_daemon._record(root, '전송 보류 — setup이 확인해 적은 전송 대상이 없다(로컬 커밋만)')
 told = start('sync-held')
 text = told['hookSpecificOutput']['additionalContext']
-assert '[osk 동기화 멈춤 — 전송 보류' in text and str(root / 'docs' / 'OPERATE-AGENT.md') in text, text
-assert '동기화가 멈췄다' in told['systemMessage'] and 'osk 점검해 줘' in told['systemMessage'], told
-item = {i['check']: i for i in doctor._engine(VAULT, {'runs': {}})}['동기화 데몬']
+assert '[osk sync has stalled — 전송 보류' in text and str(root / 'docs' / 'OPERATE-AGENT.md') in text, text
+assert 'sync has stalled' in told['systemMessage'] and 'check osk' in told['systemMessage'], told
+item = {i['check']: i for i in doctor._engine(VAULT, {'runs': {}})}['Sync Daemon']
 assert item['level'] == 'warn' and 'setup.py --apply --sync' in item['fix'], item
 sync_daemon._record(root, 'ok')
-assert '[osk 동기화' not in start('sync-ok')['hookSpecificOutput']['additionalContext']
-assert {i['check']: i for i in doctor._engine(VAULT, {'runs': {}})}['동기화 데몬']['level'] == 'ok'
+assert '[osk sync has stalled' not in start('sync-ok')['hookSpecificOutput']['additionalContext']
+assert {i['check']: i for i in doctor._engine(VAULT, {'runs': {}})}['Sync Daemon']['level'] == 'ok'
 ''')
 
     def test_a_host_without_a_user_screen_relays_the_notice_through_the_agent(self):
@@ -438,11 +438,11 @@ def start(sid):
 first = start('a1')
 assert 'systemMessage' not in first, first
 text = first['injectSteps'][0]['systemMessage']['systemMessage']
-line = text[text.index('[osk 새 릴리스 — v4.10.0 · 이 vault v4.0.0]'):]
-assert '사용자에게 한 줄로 전한다' in line and 'osk 업데이트해 줘' in line, line
-assert '전했으면 ' + core.cli_command(VAULT, 'update', '--ack', 'v4.10.0') in line.replace('`', ''), line
+line = text[text.index('[osk new release — v4.10.0 · this vault v4.0.0]'):]
+assert 'pass this on in one line' in line and 'update osk' in line, line
+assert 'once you have relayed it to the user, run ' + core.cli_command(VAULT, 'update', '--ack', 'v4.10.0') in line.replace('`', ''), line
 second = start('a2')      # shown, but not acked: the next conversation hears it again
-assert '[osk 새 릴리스' in second['injectSteps'][0]['systemMessage']['systemMessage'], second
+assert '[osk new release' in second['injectSteps'][0]['systemMessage']['systemMessage'], second
 ''')
 
     def test_the_ack_is_kept_on_this_device_and_reaches_the_others_by_sync(self):
@@ -469,7 +469,7 @@ assert update_check.session_notice(VAULT) == ('', '')
 core.local_lock_path(update_check.ACK, VAULT.root).unlink()
 with update_check.acks_path(VAULT).open('a', encoding='utf-8') as f:
     f.write('{"kind": "ack", "vers\n')
-assert update_check.session_notice(VAULT)[0].startswith('[osk 새 릴리스 — v4.12.0'), 'damaged ledger'
+assert update_check.session_notice(VAULT)[0].startswith('[osk new release — v4.12.0'), 'damaged ledger'
 assert any('release.jsonl' in str(f) for f in validate.run(VAULT, cli.published_tools)['fail']), 'the validator reads it'
 r = subprocess.run([sys.executable, '-m', 'osk.update', '--ack', 'v4.12.0'], capture_output=True,
                    text=True, encoding='utf-8')
@@ -520,25 +520,25 @@ def call():
             mock.patch('osk.response_growth.defer'):
         start.main()
     return json.loads(emitted.call_args.args[0]).get('systemMessage', '')
-assert '보안 차단' in call()
-assert '보안 차단' not in call()
+assert 'security block' in call()
+assert 'security block' not in call()
 # Same bytes with an engine whose new audit accepts them, as on a second device.
 with mock.patch.object(w, 'audit_fork', return_value={'ok': True, 'violations': []}):
     text, user, ack = start._containment_notice(VAULT, harness.get('codex'))
     assert 'doctor --repair' in user and not text and ack.startswith('containment:'), (text, user, ack)
     for host in ('kiro', 'antigravity'):
         agent, screen, silent = start._containment_notice(VAULT, harness.get(host))
-        assert ack in agent and '사용자에게 한 줄' in agent and not screen and not silent
+        assert ack in agent and 'Tell the user in one line' in agent and not screen and not silent
         kept, _ = hook_text.assemble([hook_text.Block("containment", agent), hook_text.Block("body", "x"*3000, 95)], 2800)
         assert ack in kept
     assert doctor.told(VAULT, ack)['ok']
     assert start._containment_notice(VAULT, None) == ('', '', '')
     assert w.containment_breach(VAULT, 'claude') == entry
 assert not doctor.told(VAULT, ack)['ok']
-assert '보안 차단' in call()
-assert '보안 차단' not in call()
+assert 'security block' in call()
+assert 'security block' not in call()
 w.record_containment_breach(VAULT, 'claude', None, ['bad'], 'r', output='old', evidence=w.audit_run('claude', log)[1])
-assert '보안 차단' in call()
+assert 'security block' in call()
 assert w.containment_status(VAULT)[0]['basis'] == 'breach'
 log.write_text('{}')
 assert w.containment_status(VAULT)[0]['basis'] == 'changed'
@@ -552,7 +552,7 @@ assert w.containment_status(VAULT)[0]['basis'] == 'changed'
 log.write_bytes(b'[' * 3000)
 assert w.containment_status(VAULT)[0]['basis'] == 'missing'
 assert w.audit_run('claude', log)[1] is None
-assert '보안 차단' in call()
+assert 'security block' in call()
 log.write_text('{}')
 log.unlink()
 assert w.containment_status(VAULT)[0]['basis'] == 'missing'
@@ -585,14 +585,14 @@ ci_yml.write_text('name: ci\nrun: python _governance/_engine/tests/test_regressi
 rel_yml.write_text('name: release\nuses: ./.github/workflows/ci.yml\nfile: release.json\n', encoding='utf-8')
 # Without update history (e.g. canonical checkout), doctor stays quiet.
 assert doctor.canonical_workflows(VAULT) == []
-assert not any(i['check'] == '정본 워크플로' for i in doctor._engine(VAULT, {'runs': {}}))
+assert not any(i['check'] == 'Upstream workflows' for i in doctor._engine(VAULT, {'runs': {}}))
 # Once this vault has update history (personal instance), only push-triggered ci.yml is flagged (never workflow_dispatch release.yml).
 done('v6.2.7', '0')
 assert doctor.canonical_workflows(VAULT) == ['.github/workflows/ci.yml']
-item = {i['check']: i for i in doctor._engine(VAULT, {'runs': {}})}['정본 워크플로']
+item = {i['check']: i for i in doctor._engine(VAULT, {'runs': {}})}['Upstream workflows']
 assert item['level'] == 'warn', item
 assert 'git rm .github/workflows/ci.yml`' in item['fix'], item
-assert 'release.yml' not in item['fix'] and 'git rm -r' not in item['fix'] and '확인한 뒤' in item['fix'], item
+assert 'release.yml' not in item['fix'] and 'git rm -r' not in item['fix'] and 'Check for local edits first' in item['fix'], item
 # Already-guarded canonical ci.yml does not run on personal push and stays quiet.
 ci_yml.write_text(
     "name: ci\nif: github.event_name != 'push' || github.repository == 'lpaiu-cs/osk-system'\n"
@@ -610,7 +610,7 @@ subprocess.run(['git', '-C', str(root), 'remote', 'set-url', 'origin', 'https://
 backup_yml = wf_dir / 'backup.yml'
 backup_yml.write_text('name: my-backup\nrun: echo backup\n', encoding='utf-8')
 assert doctor.canonical_workflows(VAULT) == ['.github/workflows/ci.yml']
-item = {i['check']: i for i in doctor._engine(VAULT, {'runs': {}})}['정본 워크플로']
+item = {i['check']: i for i in doctor._engine(VAULT, {'runs': {}})}['Upstream workflows']
 assert 'git rm .github/workflows/ci.yml`' in item['fix'], item
 assert 'backup.yml' not in item['fix'] and 'git rm -r' not in item['fix'], item
 # setup._sync surfaces the same targeted note when canonical and custom workflows coexist.
@@ -631,7 +631,7 @@ update_state.journal_path(VAULT).unlink()
 done('v6.2.7', '0')
 ci_yml.write_text('name: my-notes-check\nrun: echo ok\n', encoding='utf-8')
 assert doctor.canonical_workflows(VAULT) == []
-assert not any(i['check'] == '정본 워크플로' for i in doctor._engine(VAULT, {'runs': {}}))
+assert not any(i['check'] == 'Upstream workflows' for i in doctor._engine(VAULT, {'runs': {}}))
 ''')
 
     def test_session_start_hook_warns_about_canonical_workflows_on_screen_and_headless_hosts(self):
@@ -667,21 +667,21 @@ def start_agy(sid):
 c_out = start_claude('wf-claude-1')
 ctx = c_out['hookSpecificOutput']['additionalContext']
 sys_msg = c_out.get('systemMessage', '')
-assert '[osk 정본 워크플로 잔존 — .github/workflows/ci.yml]' in ctx, ctx
+assert '[osk upstream workflows still present — .github/workflows/ci.yml]' in ctx, ctx
 assert 'git rm .github/workflows/ci.yml`' in ctx and 'backup.yml' not in ctx and 'git rm -r' not in ctx, ctx
-assert '정본 GitHub Actions 워크플로(.github/workflows/ci.yml)' in sys_msg and 'git rm .github/workflows/ci.yml`' in sys_msg, sys_msg
+assert 'Upstream GitHub Actions workflows (.github/workflows/ci.yml)' in sys_msg and 'git rm .github/workflows/ci.yml`' in sys_msg, sys_msg
 
 a_out = start_agy('wf-agy-1')
 assert 'systemMessage' not in a_out, a_out
 a_msg = a_out['injectSteps'][0]['systemMessage']['systemMessage']
-assert '[osk 정본 워크플로 잔존 — .github/workflows/ci.yml]' in a_msg, a_msg
-assert '사용자에게 한 줄로 전한다' in a_msg and 'git rm .github/workflows/ci.yml`' in a_msg and 'backup.yml' not in a_msg, a_msg
+assert '[osk upstream workflows still present — .github/workflows/ci.yml]' in a_msg, a_msg
+assert 'Tell the user in one line' in a_msg and 'git rm .github/workflows/ci.yml`' in a_msg and 'backup.yml' not in a_msg, a_msg
 
 ci_yml.unlink()
 (wf_dir / 'release.yml').write_text('name: release\nuses: ./.github/workflows/ci.yml\nfile: release.json\n', encoding='utf-8')
 quiet_c = start_claude('wf-claude-2')
-assert '[osk 정본 워크플로 잔존' not in quiet_c['hookSpecificOutput']['additionalContext'], quiet_c
-assert '정본 GitHub Actions 워크플로' not in quiet_c.get('systemMessage', ''), quiet_c
+assert '[osk upstream workflows still present' not in quiet_c['hookSpecificOutput']['additionalContext'], quiet_c
+assert 'Upstream GitHub Actions workflows' not in quiet_c.get('systemMessage', ''), quiet_c
 ''')
 
     def test_update_report_warns_when_canonical_workflows_remain(self):
@@ -719,13 +719,13 @@ assert 'backup.yml' not in preview['canonical_workflows']['fix'] and 'git rm -r'
 ask = update.run(VAULT, source='bundle', bundle=str(bundle), apply=True)
 assert ask.get('approval_required') is True, ask
 assert ask['canonical_workflows']['files'] == ['.github/workflows/ci.yml'], ask
-assert '정본 워크플로(.github/workflows/ci.yml)' in ask['instruction'], ask['instruction']
+assert 'Upstream workflows (.github/workflows/ci.yml)' in ask['instruction'], ask['instruction']
 assert 'git rm .github/workflows/ci.yml`' in ask['instruction'], ask['instruction']
 
 applied = update.run(VAULT, source='bundle', bundle=str(bundle), apply=True)
 assert applied.get('applied') is True, applied
 assert applied['canonical_workflows']['files'] == ['.github/workflows/ci.yml'], applied
-assert '정본 워크플로(.github/workflows/ci.yml)' in applied['note'], applied['note']
+assert 'upstream workflows still present (.github/workflows/ci.yml)' in applied['note'], applied['note']
 assert 'git rm .github/workflows/ci.yml`' in applied['note'], applied['note']
 
 ci_yml.unlink()

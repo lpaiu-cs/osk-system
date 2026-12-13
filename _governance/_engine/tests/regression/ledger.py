@@ -221,7 +221,7 @@ def test_structural_damage():
     for bad, label in (
         [{"kind": "sign", "node": "n-d", "path": "p", "hash": "h"}, "rid 부재"],
         [{"rid": "260802-114u-w9vj", "kind": "sign", "node": "n-d",
-          "path": "p", "hash": "h"}, "rid 형식 위반"],
+          "path": "p", "hash": "h"}, "Invalid rid format"],
     ):
         wipe_sig()
         raw_append(bad)
@@ -239,7 +239,7 @@ def test_structural_damage():
         raw_append({"rid": dup, "kind": "sign", "node": node_id,
                     "path": "p", "hash": "h", "at": core.now_iso()})
     recs = core.ledger_read(VAULT.signatures)
-    check("중복 rid 표면화", any("중복" in d for d in core.ledger_damage(recs)))
+    check("중복 rid 표면화", any("duplicate rid" in d for d in core.ledger_damage(recs)))
     check("중복 rid 연루 노드 전부 fail-closed",
           {"n-e", "n-f"} <= core.damaged_nodes(recs))
 
@@ -359,22 +359,22 @@ def test_conflicts_semantics():
         check("열린(docketed) 사건 참조는 적격",
               not any("regr-ca" in e for e in errs), [e for e in errs if "regr-ca" in e])
         check("종결(adjudicated) 사건 참조는 부적격",
-              any("regr-cb" in e and "부적격" in e for e in errs), errs)
+              any("regr-cb" in e and "Ineligible conflicts target" in e for e in errs), errs)
         check("비당사자의 열린 사건 참조는 부적격(헌법 12조 5항)",
-              any("regr-cd" in e and "당사자" in e for e in errs), errs)
+              any("regr-cd" in e and "not a party" in e for e in errs), errs)
         check("사건 아닌 대장 파일(evictions)은 부적격",
               any("regr-cc" in e for e in errs))
         check("존치 상호+실재 존치 사건 결속은 적격",
               not any("regr-cm1" in e or "regr-cm2 →" in e for e in errs),
               [e for e in errs if "regr-cm1" in e])
         check("사건 없는 상호 존치는 부적격",
-              any("regr-cm3" in e and "존치 사건=False" in e for e in errs))
+              any("regr-cm3" in e and "\"both stand\" case=False" in e for e in errs))
         check("편방향은 사건이 있어도 부적격",
-              any("regr-cm5" in e and "상호=False" in e for e in errs))
+              any("regr-cm5" in e and "reciprocal=False" in e for e in errs))
         for stem in ("regr-cm3", "regr-cm5"):
             edited = _w(write.update_node, VAULT, stem, summary="수정한 요약")
             check(f"존치 결속이 깨진 표지는 갱신 때도 거부한다({stem})",
-                  not edited["ok"] and any("존치 결속" in e for e in edited["violations"]), edited)
+                  not edited["ok"] and any("Invalid conflicts link" in e for e in edited["violations"]), edited)
     finally:
         for p in paths:
             p.unlink(missing_ok=True)
@@ -392,7 +392,7 @@ def test_ledger_corruption_resilience():
             rep = validate.run(VAULT, cli.published_tools)
             check("손상 대장에도 검증기 생존", True)
             check("손상은 FAIL로 보고", rep["verdict"] == "FAIL"
-                  and any("승인 기록부" in list(f)[0] for f in rep["fail"]))
+                  and any("Approval ledger" in list(f)[0] for f in rep["fail"]))
         except Exception as e:
             check("손상 대장에도 검증기 생존", False, repr(e))
     finally:
@@ -440,7 +440,7 @@ def test_ledger_line_boundaries():
             core.ledger_append(p, {"kind": "c"})
             check("찢긴 꼬리 뒤 append는 거부된다", False)
         except ValueError as e:
-            check("찢긴 꼬리 뒤 append는 거부된다", "부분 행" in str(e), e)
+            check("찢긴 꼬리 뒤 append는 거부된다", "incomplete or unparseable line" in str(e), e)
         check("거부된 append는 찢긴 꼬리를 묻지 않는다", p.read_bytes() == torn)
     finally:
         p.unlink(missing_ok=True)
@@ -566,11 +566,11 @@ def test_ledger_schema_segment():
             "".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
         rep = validate.run(VAULT, cli.published_tools)
         seg = next((list(f.values())[0] for f in rep["fail"]
-                    if "승인 대장 스키마" in list(f)[0]), None)
+                    if "Approval ledger schema" in list(f)[0]), None)
         check("승인 대장 스키마 세그먼트가 위반을 적발", seg is not None, rep["fail"])
         if seg:
             joined = " | ".join(seg)
-            for want in ("parents 부재", "rid 형식 위반", "미지의 parent", "필수 필드 누락"):
+            for want in ("parents must be a list", "Invalid rid format", "Unknown parent", "Missing required field"):
                 check(f"스키마 적발: {want}", want in joined, joined)
     finally:
         if backup is not None:
@@ -617,7 +617,7 @@ def test_ledger_row_shape():
 
 # ── 14j. 헌법 12조 5항 이행 — 열린 사건 conflicts는 표면에서 달린다 ──────
 def test_conflicts_open_case_path():
-    r = _w(write.create_node, VAULT, "regr-cparty", "당사자", "본문", "fable-5",
+    r = _w(write.create_node, VAULT, "regr-cparty", "not a party", "본문", "fable-5",
            space="00_Scope/W1")
     check("전제: 당사자 노드", r["ok"], r)
     nid = r["id"]
@@ -668,7 +668,7 @@ def _check_concurrent_decisions(candidate, no):
             with mock.patch.object(write, "_basis", return_value=candidate["basis"]):
                 again = _w(write.record_candidate, VAULT, "competition", ["regr-case-a", "regr-case-b"], "")
             check("처분 충돌은 검증·재상정·각하·입건 재개·판결에서 같은 판정이다",
-                  validate.run(VAULT, cli.published_tools)["fail_counts"].get("사건 처분") == 1
+                  validate.run(VAULT, cli.published_tools)["fail_counts"].get("Case disposition") == 1
                   and not again["ok"]
                   and not _w(cases.dismiss, VAULT, candidate["rid"])["ok"]
                   and not _w(cases.docket, VAULT, candidate["rid"])["ok"]
@@ -703,7 +703,7 @@ def _check_case_number_collision(candidate, no):
               and not view["incomplete"], view)
         failures = validate.run(VAULT, cli.published_tools)["fail"]
         check("검증과 입건·판결은 번호 충돌을 보고하고 기존 사건과 대장을 유지한다",
-              any(no in str(f) and "사건번호 충돌" in str(f) for f in failures)
+              any(no in str(f) and "Case number conflict" in str(f) for f in failures)
               and all(not _w(cases.docket, VAULT, r["rid"])["ok"] for r in (candidate, other))
               and not _w(cases.adjudicate, VAULT, no, "기각")["ok"]
               and case.read_bytes() == saved and path.read_bytes() == snapshot, failures)
@@ -813,7 +813,7 @@ def test_case_procedure():
         # 판결 — 존치: 사건 표지를 상대 당사자로 상호 치환
         check("미정의 출구는 거부", not _w(cases.adjudicate, VAULT, no, "보류")["ok"])
         check("수정 판결은 판결문을 요구한다", not _w(cases.adjudicate, VAULT, no, "수정")["ok"])
-        aj = cases.adjudicate(VAULT, no, "존치", "둘 다 유지한다")
+        aj = cases.adjudicate(VAULT, no, "both stand", "둘 다 유지한다")
         head = graph.load_cases(VAULT).get(no) or {}
         check("판결은 사건 머리를 닫는다(시행령 §9 3항)",
               aj["ok"] and head.get("status") == "adjudicated" and head.get("verdict") == "존치"
@@ -836,7 +836,7 @@ def test_case_procedure():
               and marks(a) == [b.stem] and marks(b) == [a.stem], edited)
         direct = _w(write.update_node, VAULT, a.stem, add_edges={"conflicts": b.stem})
         check("존치 상대라도 노드 간 표지를 직접 달 수 없다",
-              not direct["ok"] and any("열린 사건 번호" in e for e in direct["violations"]), direct)
+              not direct["ok"] and any("open case numbers" in e for e in direct["violations"]), direct)
         candidate = write.record_candidate(VAULT, "contradiction", [a.stem, b.stem], "수정한 주장이 충돌한다")
         followup = _w(cases.docket, VAULT, candidate["rid"])
         check("후속 입건은 존치 상호 표지와 새 사건번호를 함께 둔다",
@@ -872,7 +872,7 @@ def test_case_procedure():
         with mock.patch.object(cases, "_mark", side_effect=cases.CaseError("표지 제거 중단")):
             stopped = _w(cases.adjudicate, VAULT, no3, "수정", "regr-case-f를 지웠다")
         check("중단된 수정 판결은 기존 판결문을 유지하고 표지만 다시 적용한다",
-              not stopped["ok"] and recovery_for(no3) == [(r4["rid"], f"osk case adjudicate {no3} 수정")])
+              not stopped["ok"] and recovery_for(no3) == [(r4["rid"], f"osk case adjudicate {no3} revise")])
         gj = _w(cases.adjudicate, VAULT, no3, "수정")
         head = graph.load_cases(VAULT).get(no3) or {}
         check("사라진 당사자는 건너뛰고 남은 당사자의 표지를 떼며 사건을 닫는다",
@@ -895,7 +895,7 @@ def test_case_procedure():
         cj = _w(cases.adjudicate, VAULT, no4, "기각", "근거 없음")
         kept = cp.read_text(encoding="utf-8")
         check("CRLF 사건 기록의 판결은 근거와 심의 경과를 보존한다",
-              cj.get("ok") and all(s in kept for s in ("## 당사자", "## 근거", "사용자가 적은 경과", "## 판결"))
+              cj.get("ok") and all(s in kept for s in ("## Parties", "## Evidence", "사용자가 적은 경과", "## Verdict\n\ndismissed"))
               and (graph.load_cases(VAULT).get(no4) or {}).get("status") == "adjudicated", (cj, kept))
 
         # 존치 치환은 읽은 바이트 하나로 판독하고 CAS한다 — 판독과 쓰기 사이에 편집기가 저장한 것을 덮지 않는다
@@ -921,7 +921,7 @@ def test_case_procedure():
               saved and stopped is not None and all(line in p_.read_text(encoding="utf-8") for p_ in (m, n))
               and marks(m) == [no5] and marks(n) == [no5], (stopped, marks(m), marks(n)))
         check("판결문을 쓴 뒤 치환 전에 멈추면 같은 존치 판결의 재개를 안내한다",
-              recovery_for(no5) == [(r6["rid"], f"osk case adjudicate {no5} 존치")])
+              recovery_for(no5) == [(r6["rid"], f'osk case adjudicate {no5} "both stand"')])
         rj = cases.adjudicate(VAULT, no5, "존치")
         check("존치 치환을 마치면 복구 목록에서 빠진다", not recovery_for(no5))
         check("멈춘 존치는 같은 판결로 마저 적용되고 외부 저장은 남는다",
@@ -949,7 +949,7 @@ def test_case_procedure():
               and all(line in p_.read_text(encoding="utf-8") for p_ in (p, q)), (half, first))
         check("한쪽만 치환된 존치도 같은 판결의 재개를 안내한다",
               sum(no6 in marks(p_) for p_ in (p, q)) == 1
-              and recovery_for(no6) == [(r7["rid"], f"osk case adjudicate {no6} 존치")])
+              and recovery_for(no6) == [(r7["rid"], f'osk case adjudicate {no6} "both stand"')])
         rj2 = cases.adjudicate(VAULT, no6, "존치")
         check("남은 당사자까지 치환하면 복구 목록에서 빠진다", not recovery_for(no6))
         check("원상 복구를 건너뛴 존치도 같은 판결로 마저 적용된다",
@@ -979,7 +979,7 @@ def test_conflict_candidates():
         rep = validate.run(VAULT, cli.published_tools)
         check("충돌 후보는 검증기 FAIL로 사용자 심의 요청",
               rep["verdict"] == "FAIL"
-              and any("정합성 검사" in list(f)[0] for f in rep["fail"]))
+              and any("Consistency check" in list(f)[0] for f in rep["fail"]))
         before = len(core.ledger_read(VAULT.candidates))
         validate.run(VAULT, cli.published_tools)
         check("검증기는 후보를 대장에 자동 기록하지 않는다(자동 집행 없음)",
@@ -1054,16 +1054,16 @@ def test_ledger_damage_is_a_kind():
                             ("깊이 겹친 행", nested.encode("ascii")), ("UTF-8이 아닌 바이트", b'{"a": "\xff"}\n'),
                             # 해석기는 자릿수 상한을 넘는 정수에 `JSONDecodeError`가 아닌 `ValueError`를 낸다
                             ("자릿수 상한을 넘는 정수", b'{"n": ' + b"9" * 5000 + b"}\n"),
-                            ("rid 형식 위반", b'{"rid": "not-a-rid"}\n')):
+                            ("Invalid rid format", b'{"rid": "not-a-rid"}\n')):
             ledger.write_bytes(data)
-            structural = label == "rid 형식 위반"       # 행은 읽히고, 잇는 자리에서 손상으로 막힌다
+            structural = label == "Invalid rid format"       # 행은 읽히고, 잇는 자리에서 손상으로 막힌다
             try:
                 core.ledger_read(ledger)
                 read_as = None
             except LedgerDamage as e:
                 read_as = e
             check(f"읽기 — {label}", (read_as is None) == structural
-                  and (structural or "수동 복구" in str(read_as)), read_as)
+                  and (structural or "manual recovery" in str(read_as)), read_as)
             try:
                 core.ledger_append(ledger, {"kind": "x"})
                 appended = "appended"

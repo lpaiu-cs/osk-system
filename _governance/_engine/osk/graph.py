@@ -338,7 +338,7 @@ class Index:
             if directory in p.parents:
                 if p in self._failed:
                     rel = p.relative_to(self.vault.root).as_posix()
-                    raise ValueError(f"군집 안 노드 판독 실패: {rel} ({self._failed[p]})")
+                    raise ValueError(f"Failed to read a node in the cluster: {rel} ({self._failed[p]})")
                 out.append((p, k))
         return out
 
@@ -642,9 +642,10 @@ def same_file(a: Path, b: Path) -> bool:
 
 # 동 id 거부의 다음 행동 — 읽기·쓰기·후보 상정이 같은 말을 한다.
 DUP_ID_ADVICE = (
-    "id가 겹친 사본은 복제·백업 복원·동기화 충돌에서 온다(표면은 id를 겹쳐 "
-    "만들지 않는다). 같은 파일로 가는 파일 링크도 한 노드를 두 자리에 두는 중복 "
-    "소속이다. 충돌 후보(`record_candidate`)가 아니라 동일성 사고라 표면으로 "
-    "고치지 않는다 — 링크면 링크를 지워 한 자리만 남기고, 사본이면 사용자가 두 "
-    "파일을 비교해 남길 쪽을 정하고 다른 쪽의 고유한 내용을 옮긴 뒤 그 파일을 "
-    "vault 밖으로 치운다. 그때까지 둘 다 이름으로도 id로도 읽거나 고치지 않는다")
+    "File copies, backup restores, and sync conflicts can all produce duplicate IDs. The OSK interface "
+    "never creates duplicate IDs. A file link can also put the same node in two locations. This is a node "
+    "identity problem that the OSK interface cannot resolve. Do not use `record_candidate` to report it as "
+    "a potential conflict. If a link is responsible, remove the link so the node has only one location. If "
+    "there are two copies, the user must compare them, choose one to keep, transfer any unique content from "
+    "the other copy, and move that other copy out of the vault. Until then, neither copy can be read or "
+    "edited by name or ID")

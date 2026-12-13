@@ -68,7 +68,7 @@ def _no_dup_mapping(loader, node):
     for k, _v in node.value:
         key = loader.construct_object(k)
         if key in keys:
-            raise yaml.YAMLError(f"중복 키: {key}")
+            raise yaml.YAMLError(f"Duplicate key: {key}")
         keys.add(key)
     return loader.construct_mapping(node)
 

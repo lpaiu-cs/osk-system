@@ -89,7 +89,8 @@ def _line(argv: list[str], shell: str) -> str:
     안에서도 그 셸이 푸는 글자가 든 인자는 올린다."""
     for a in argv:
         if live := sorted(set(a) & set(_LIVE[shell])):
-            raise ValueError(f"{shell} 셸이 쌍따옴표 안에서도 푸는 글자({' '.join(live)})가 든 인자다: {a}")
+            raise ValueError(f"Argument contains characters ({' '.join(live)}) that the {shell} shell "
+                             f"expands even inside double quotes: {a}")
     words = [a if re.fullmatch(_BARE[shell], a) else f'"{a}"' for a in argv]
     line = " ".join(words)
     return f"& {line}" if shell == "powershell" and words[:1] != argv[:1] else line
@@ -105,8 +106,8 @@ def hook_line(argv, shell: str = "cmd") -> str:
     try:
         return _line(argv, shell)
     except ValueError as e:
-        raise ValueError(f"훅 명령에 쓸 수 없는 경로다 — {e}. vault를 그 글자가 없는 경로로 옮기거나, "
-                         "이 호스트를 빼려면 setup의 --harness로 고른다") from None
+        raise ValueError(f"Path cannot be used in a hook command — {e}. Move the vault to a path without "
+                         "those characters, or select hosts with --harness in setup to exclude this one") from None
 
 
 def mentions(tokens: list[str], target: Path) -> bool:

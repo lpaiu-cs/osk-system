@@ -47,7 +47,7 @@ class MigrationLedgerTests(unittest.TestCase):
             done, code = doctor.migrate(VAULT)
             assert code == 0 and done['ok'], done
             manifest = VAULT.root / done['applied'][0]['manifest']
-            assert manifest.suffix == '.txt' and '## 결과' in manifest.read_text(encoding='utf-8')
+            assert manifest.suffix == '.txt' and '## Results' in manifest.read_text(encoding='utf-8')
             assert all(not p.exists() and p.with_suffix('.txt').read_bytes() == before[p] for p in files)
             assert all(p.read_bytes() == before[p] and not p.with_suffix('.txt').exists() for p in untouched)
             audit = core.ledger_read(events)

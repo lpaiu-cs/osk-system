@@ -19,6 +19,15 @@ def test_approval_lifecycle():
 
 # ── 13. 권한 검사는 봉투 평가기 전까지 절대 proceed를 내지 않는다 ────────
 def test_authority_hold():
+    ko = "## 위임\n- 대상: export\n- 범위： docs\n- 조건: manual\n- 종료: Friday\n"
+    en = "## Delegation\n- Action: export\n- Boundary: docs\n- Conditions: manual\n- End condition: Friday\n"
+    clause = {"Action": "export", "Boundary": "docs", "Conditions": "manual", "End condition": "Friday"}
+    check("두 언어의 위임 절이 같은 네 필드로 읽힌다",
+          authority.parse_clause(ko) == authority.parse_clause(en) == clause)
+    for invalid in (en.replace("Boundary", "Scope"), en.replace("Boundary", "범위"),
+                    en.replace("export", ""), ko.replace("- 조건: manual\n", "")):
+        check("잘못된 위임 절은 권한을 부여하지 않는다", authority.parse_clause(invalid) is None, invalid)
+
     for action in ("노드 이동", "서명", "아무 문자열"):
         v = authority.check(VAULT, action)
         check(f"authority.check({action!r}) = hold", v["verdict"] == "hold",
@@ -148,7 +157,7 @@ def test_approval_baseline_blobs_present():
         some_h = next(iter(table.values()))
         region_tree._obj_path(VAULT, some_h).unlink()
         check("integrity가 blob 부재(복원 불가)를 적발",
-              any("복원 불가" in e for e in A.integrity(VAULT)), A.integrity(VAULT))
+              any("Cannot restore the approved snapshot" in e for e in A.integrity(VAULT)), A.integrity(VAULT))
         f.write_text("변경", encoding="utf-8")            # pending
         check("blob 부재 승인본으로의 revert는 사전검증에서 거부",
               _raises(lambda: approval_acts.revert(VAULT, "00_Scope/W2", A.approved_hash(VAULT, "00_Scope/W2"),
@@ -182,7 +191,7 @@ def test_store_content_verified():
         check("변조된 blob은 _store_get에서 부재로(내용 검증)",
               region_tree.store_get(VAULT, h) is None)
         check("integrity가 손상 blob을 적발",
-              any("복원 불가" in e for e in A.integrity(VAULT)), A.integrity(VAULT))
+              any("Cannot restore the approved snapshot" in e for e in A.integrity(VAULT)), A.integrity(VAULT))
         f.write_text("변경", encoding="utf-8")            # pending
         check("손상 blob 승인본으로의 revert는 사전검증에서 거부",
               _raises(lambda: approval_acts.revert(VAULT, "00_Scope/W2", A.approved_hash(VAULT, "00_Scope/W2"),
@@ -649,7 +658,7 @@ def test_stale_changeset_before_confirmation():
               prompted == 1 and called == 0 and error == "declined"
               and all(row["rid"] in text for row in forks)
               and text.count(f"{reg}/new-24.txt") == 3
-              and "보호 해제 갈래" in text
+              and "Branch where protection was removed" in text
               and f"{reg}/before.md → {reg}/after.md" in text)
         check("검토 거절은 승인 기록을 만들지 않는다", A.ledger_path(VAULT).read_bytes() == ledger)
 
@@ -658,11 +667,11 @@ def test_stale_changeset_before_confirmation():
                                None if h == tree_b else read_table(vault, r, h)):
             _, error, prompted, called = preview()
         check("어느 갈래든 승인본 미해석이면 확인 전에 중단한다",
-              error and "승인본" in error and prompted == called == 0)
+              error and "approved snapshot" in error and prompted == called == 0)
         with mock.patch.object(region_tree, "working_tree_hash", return_value=core.sha256_bytes(b"old")):
             _, error, prompted, called = preview()
         check("표시한 차이는 검토 대상으로 고정한 작업본에 결속된다",
-              error and "작업본이 바뀌었다" in error and prompted == called == 0)
+              error and "working copy changed" in error and prompted == called == 0)
         with mock.patch.object(region_tree, "region_files", side_effect=PermissionError("unreadable")):
             _, error, prompted, called = preview()
         check("작업본 판독 실패를 빈 변경집합으로 승인하지 않는다",
@@ -673,7 +682,7 @@ def test_stale_changeset_before_confirmation():
 
         _, error, prompted, called = preview(changed_after_preview)
         check("확인 중 편집도 기존 작업본 CAS가 봉합을 거부한다",
-              prompted == called == 1 and error and "작업본" in error
+              prompted == called == 1 and error and "working copy" in error
               and A.ledger_path(VAULT).read_bytes() == ledger)
     finally:
         rmtree_force(directory)
@@ -926,7 +935,7 @@ def test_baseline_bound_to_region():
             "kind": "approve", "region": reg, "base": good,
             "accepted": evil, "reason": "영역 밖 항목 혼입(시험)"})
         check("integrity가 영역 불일치를 적발",
-              any("영역 불일치" in e and reg in e for e in A.integrity(VAULT)), A.integrity(VAULT))
+              any("different region" in e and reg in e for e in A.integrity(VAULT)), A.integrity(VAULT))
         check("위임 성립이 부정된다(fail-closed)",
               A.file_in_region_baseline(VAULT, reg, dnode) is False)
         eff = {d["title"]: d["effective"] for d in authority.enumerate_delegations(VAULT)}
@@ -980,7 +989,7 @@ def test_index_node_not_delegation():
               all(d["title"] != "Delegation" for d in dels), dels)
         rep = validate.run(VAULT, cli.published_tools)
         check("허브 노드가 위임 3요건을 깨뜨리지 않는다",
-              not any("위임 3요건" in k for d in rep["fail"] for k in d),
+              not any("Three delegation requirements" in d for d in rep["fail"]),
               rep["fail"])
     finally:
         if made:

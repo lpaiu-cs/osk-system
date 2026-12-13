@@ -21,7 +21,7 @@ ran in disposable vaults.
 These checks cover one Mac. They do not establish long-term reliability on other
 Macs, Intel or case-sensitive volumes. The isolated sync test had no remote.
 Kiro had registrations but no observed hook runs. On a new Codex install, trust
-the hooks in `/hooks`. Send **osk 활성화 확인** as the first message in a new
+the hooks in `/hooks`. Send **Verify OSK activation** as the first message in a new
 conversation. After the reply finishes, run
 `python _governance/_engine/scripts/setup.py doctor --harness codex --verify` to
 check all three hooks, the MCP call and capture of that first turn.
@@ -86,7 +86,7 @@ Run commands from the vault root using the vault's `.venv` Python (`PYTHONPATH=_
 
 ### Workflow, automation & one-time migrations
 - **Workflow / automation:** `tidy` (settle evicted scope memory lines), `growth` (periodic Scope -> Domain review), `organization` (hub/reference cleanup), `integration` (conversation review queue), `fork doctor` (background fork readiness), `sm` (scope memory CLI).
-- **One-time migrations:** `doctor --migrate` (old formats: non-node `derived-from`, old-place and `.md` cited records, the `## 근거` heading), `store-reconcile`.
+- **One-time migrations:** `doctor --migrate` (old formats: non-node `derived-from`, old-place and `.md` cited records, the `## 근거` and `## Evidence` headings), `store-reconcile`.
 
 Run `python -m osk.cli --help` to see all layers and subcommands.
 
@@ -104,16 +104,16 @@ Run `python -m osk.cli --help` to see all layers and subcommands.
   - `drafter` is automatically trimmed and lowercased (e.g., `"GPT-5"` -> `"gpt-5"`); harness names like `"claude"` or `"codex"` are still rejected.
   - `distill.sources` accepts either full `round_ref` paths or unambiguous short `cite_round` coordinates (e.g., `"3cb03a1b#1"`).
   - Write validation collects all contract, topology, observation-line, and distillation violations in a single response (`violations`) so callers can fix everything in one retry.
-- **Cite & session state:** `cite_round` (returns `round_ref`, `coordinate`, and a copy-ready `observation_line` for `# 관측`), `scope_memory`, `record_candidate`.
+- **Cite & session state:** `cite_round` (returns `round_ref`, `coordinate`, and a copy-ready `observation_line` for `# Observations` or `# 관측`), `scope_memory`, `record_candidate`.
   - `record_candidate` only raises a conflict candidate. Dismissing, docketing and adjudicating go through the `osk case` command (`dismiss`, `docket`, `adjudicate`), which asks for no confirmation, so run it when the user asks; when candidates are waiting, `overview` returns `case_candidates` and the session-start hook says so — relay it to the user.
 
 ## 5. Troubleshooting
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| `doctor` reports `전달 미확인` (delivery unconfirmed) | No session has called `overview(session=...)` yet since the last `SessionStart` hook ran | Normal for pure read-only sessions; trigger one write session or call `overview(session="<project>")` to verify hook delivery |
+| `doctor` cannot confirm delivery | The project key alone does not confirm that the agent received the hook | Send **Verify OSK activation** in a new conversation and follow the verification steps in [Getting started](GETTING-STARTED.md) |
 | `StaleEngineError` on MCP write | The vault's engine was updated on disk while a long-lived MCP server process was still running | Restart the host / MCP server so it reloads the updated engine |
-| `create_node` rejected with `violations` | One or more contract/distillation rules failed (all violations are returned together) | Fix every listed violation in one retry; copy `observation_line` from `cite_round` for `# 관측` entries |
+| `create_node` rejected with `violations` | One or more contract/distillation rules failed (all violations are returned together) | Fix every listed violation in one retry; copy `observation_line` from `cite_round` for `# Observations` entries |
 | `search-index` or semantic search falls back to lexical | Ollama is offline, `bge-m3` is missing, or the model digest changed | Start Ollama, ensure `bge-m3` is pulled, and re-run `python -m osk.cli search-index` |
 | Corrupt local cache in `.osk/` | Power loss or interrupted write in `.osk/*.sqlite3` | Lexical cache auto-rebuilds on next `search`; for vectors re-run `osk.cli search-index` (or delete `.osk/search-*.sqlite3`) |
 | `validate` reports broken files or duplicate IDs | Manual edit created invalid YAML frontmatter or copied a node file | Fix the file's frontmatter or remove the duplicate copy after comparing contents; never edit ledgers under `_ledger/` |

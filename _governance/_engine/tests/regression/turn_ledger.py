@@ -398,7 +398,7 @@ def test_turn_ledger():
         summary = tl.summarize(full, 0, max(m["ts"] for m in full["msgs"].values()) + 1, None)
         check("노드 쓰기 동반을 자율 증류 성공률로 발표하지 않는다",
               summary["scope_memory"].get("autonomy") == "not_measured"
-              and "자율" in tl.render(summary))
+              and "autonomy" in tl.render(summary))
         # 구판 거부 뒤에 처음 나온 정본 키도 진행 중 에피소드에 반영한다.
         boundary = []
         call("late-success-reject", "late-success-old", ok=False)

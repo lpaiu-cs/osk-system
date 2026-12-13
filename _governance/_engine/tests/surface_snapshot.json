@@ -8,7 +8,7 @@
   "options": [],
   "commands": {
    "approve": {
-    "help": "[사용자 전속] 변경집합 승인",
+    "help": "[user-only] Approve a changeset",
     "options": [
      {
       "flags": [
@@ -29,11 +29,11 @@
     "commands": {}
    },
    "case": {
-    "help": "사건부 — 충돌 후보의 각하·입건과 판결 (헌법 제12조)",
+    "help": "Case ledger — dismiss or docket conflict candidates and issue verdicts (Constitution Art. 12)",
     "options": [],
     "commands": {
      "adjudicate": {
-      "help": "사건 판결 — 기각·수정·존치를 당사자에 적용",
+      "help": "Adjudicate a case and apply the verdict to the parties (dismissed, revise or \"both stand\").",
       "options": [
        {
         "flags": [
@@ -41,7 +41,7 @@
         ],
         "action": "_StoreAction",
         "required": true,
-        "help": "CASE-<연도>-<일련>"
+        "help": "CASE-<year>-<sequence>"
        },
        {
         "flags": [
@@ -50,6 +50,9 @@
         "action": "_StoreAction",
         "required": true,
         "choices": [
+         "both stand",
+         "dismissed",
+         "revise",
          "기각",
          "수정",
          "존치"
@@ -62,13 +65,13 @@
         "action": "_StoreAction",
         "required": false,
         "default": "",
-        "help": "판결문 — 수정 판결은 무엇을 고쳤는지 적는다"
+        "help": "Verdict text. For revise, describe what changed."
        }
       ],
       "commands": {}
      },
      "dismiss": {
-      "help": "충돌 후보 각하",
+      "help": "Dismiss a conflict candidate",
       "options": [
        {
         "flags": [
@@ -76,7 +79,7 @@
         ],
         "action": "_StoreAction",
         "required": true,
-        "help": "후보의 rid 또는 그 유일한 앞부분"
+        "help": "Candidate rid or unique prefix"
        },
        {
         "flags": [
@@ -90,7 +93,7 @@
       "commands": {}
      },
      "docket": {
-      "help": "충돌 후보 입건 — 사건번호·사건 기록·당사자 표지",
+      "help": "Docket a conflict candidate, assign a case number, create the case file and mark the parties.",
       "options": [
        {
         "flags": [
@@ -98,20 +101,20 @@
         ],
         "action": "_StoreAction",
         "required": true,
-        "help": "후보의 rid 또는 그 유일한 앞부분"
+        "help": "Candidate rid or unique prefix"
        }
       ],
       "commands": {}
      },
      "list": {
-      "help": "심의 대기 후보와 열린 사건, 처분 충돌과 적용 재개 명령",
+      "help": "List candidates awaiting deliberation, open cases, conflicting dispositions and commands to resume application.",
       "options": [],
       "commands": {}
      }
     }
    },
    "check": {
-    "help": "권한 사전 검사",
+    "help": "Check authority before acting",
     "options": [
      {
       "flags": [
@@ -124,7 +127,7 @@
     "commands": {}
    },
    "doctor": {
-    "help": "이 기기의 하네스 연결과 vault 이행 점검 — MCP·훅 등록, 훅 실행, 전달, 판본, fork, 남은 이행 (읽기 전용)",
+    "help": "Check the harness connection on this device and the vault migration status — MCP and hook registration, hook execution, delivery, version, fork, and pending migrations (read-only)",
     "options": [
      {
       "flags": [
@@ -138,7 +141,7 @@
        "codex",
        "kiro"
       ],
-      "help": "기본: 모두"
+      "help": "Default: all"
      },
      {
       "flags": [
@@ -157,7 +160,7 @@
       "nargs": 0,
       "required": false,
       "default": false,
-      "help": "--harness로 고른 호스트가 새 대화 한 턴의 훅·MCP·포착을 확인해야 성공한다"
+      "help": "Succeed only if the host selected by --harness verifies hooks, MCP and capture for one turn in a new conversation."
      },
      {
       "flags": [
@@ -167,7 +170,7 @@
       "nargs": 0,
       "required": false,
       "default": false,
-      "help": "연결 대신 vault 내용 점검 — 남은 이행, 검증기 위반, 정기 검토의 잔재, 대화 검토 적체"
+      "help": "Check vault contents instead of the harness connection — pending migrations, validator violations, unfinished work from periodic reviews, and the conversation review backlog"
      },
      {
       "flags": [
@@ -177,7 +180,7 @@
       "nargs": 0,
       "required": false,
       "default": false,
-      "help": "남은 이행을 계획하고(종료코드 2), 확인된 다음 실행에서 순서대로 적용해 이행 기록을 남긴다"
+      "help": "Plan remaining migrations (exit code 2) and, on the next confirmed run, apply them sequentially and write a migration record"
      },
      {
       "flags": [
@@ -190,7 +193,7 @@
        "mechanical",
        "unsourced"
       ],
-      "help": "관측 절의 위반을 기계로 고친다 — 계획(종료코드 2) 뒤 확인된 다음 실행이 적용한다. `unsourced`는 기계로 고칠 수 없는 줄까지 본문의 `## 출처 미확인 관측` 절로 내린다"
+      "help": "Repair observation section violations automatically. The first run shows a plan (exit 2). Confirm and rerun to apply. `unsourced` also moves lines that cannot be repaired to `## Unverified observations` in the body."
      },
      {
       "flags": [
@@ -198,7 +201,7 @@
       ],
       "action": "_StoreAction",
       "required": false,
-      "help": "점검 실패 알림을 사용자에게 전했다고 적는다 — 사용자 화면이 없는 호스트에서 알림에 실린 표를 그대로 준다. 적기 전에는 세션마다 전하라는 지시가 실린다"
+      "help": "Record delivery of a failed check notice. On hosts without a user display, pass the exact token from the notice. Each session prompts you until delivery is recorded."
      },
      {
       "flags": [
@@ -211,17 +214,17 @@
        "checks",
        "full"
       ],
-      "help": "갱신 앞뒤를 견줄 상태를 JSON으로 — 검증기 위반 전수와 남은 이행의 수(`osk.update`가 부른다). `checks`는 이행을 세지 않는다"
+      "help": "Report all validator violations and remaining migration counts as JSON for before-and-after checks by `osk.update`. `checks` skips migration counts."
      }
     ],
     "commands": {}
    },
    "fork": {
-    "help": "구독 fork 준비 점검과 봉쇄 해제",
+    "help": "Check subscription fork readiness and lift blocks",
     "options": [],
     "commands": {
      "doctor": {
-      "help": "route()의 판정과 근거 — 상태·설정을 쓰지 않는다",
+      "help": "Show the route() decision and rationale without changing state or configuration",
       "options": [
        {
         "flags": [
@@ -234,7 +237,7 @@
          "claude",
          "codex"
         ],
-        "help": "기본: 모두"
+        "help": "Default: all"
        },
        {
         "flags": [
@@ -242,7 +245,7 @@
         ],
         "action": "_StoreAction",
         "required": false,
-        "help": "실제 하네스 대화 ID"
+        "help": "Conversation ID assigned by the harness"
        },
        {
         "flags": [
@@ -250,7 +253,7 @@
         ],
         "action": "_StoreAction",
         "required": false,
-        "help": "전사 경로 (기본: 훅과 같은 방식으로 찾는다)"
+        "help": "Transcript path (default: use the same lookup method as the hook)"
        },
        {
         "flags": [
@@ -265,7 +268,7 @@
       "commands": {}
      },
      "unseal": {
-      "help": "실행 증거를 확인할 수 없는 봉쇄를 사용자가 대화형 단말에서 직접 해제",
+      "help": "Let the user lift containment in an interactive terminal when run evidence cannot be verified.",
       "options": [
        {
         "flags": [
@@ -285,11 +288,11 @@
     }
    },
    "growth": {
-    "help": "Scope→Domain 비교·검토·한정 실행",
+    "help": "Compare, review, and run a limited set of tasks from Scope to Domain",
     "options": [],
     "commands": {
      "checkpoint": {
-      "help": "완료한 개별 작업의 명시적 검토를 즉시 기록",
+      "help": "Immediately record an explicit review for each completed task",
       "options": [
        {
         "flags": [
@@ -297,7 +300,7 @@
         ],
         "action": "_StoreAction",
         "required": true,
-        "help": "UTF-8 osk_reviews JSON 파일"
+        "help": "UTF-8 osk_reviews JSON file"
        }
       ],
       "commands": {}
@@ -371,7 +374,7 @@
         ],
         "action": "_StoreAction",
         "required": true,
-        "help": "실행 전에 고정한 plan rid"
+        "help": "Plan rid pinned before execution"
        }
       ],
       "commands": {}
@@ -393,7 +396,7 @@
         ],
         "action": "_AppendAction",
         "required": true,
-        "help": "에이전트 argv 배열 JSON 파일 — --daily는 공급자마다 하나(Codex, 대신 돌 Claude)"
+        "help": "JSON file containing the agent's argv array — with --daily, provide one file per provider (Codex and the Claude fallback)"
        },
        {
         "flags": [
@@ -412,7 +415,7 @@
         "nargs": 0,
         "required": false,
         "default": false,
-        "help": "하루 정기 실행: 주간 한도 조정, 묶음 실행, 묶음마다 한도 조회(--limit·--timeout 무시)"
+        "help": "Run daily in batches, adjusting for weekly limits and checking the limits for each batch (ignores --limit and --timeout)"
        },
        {
         "flags": [
@@ -420,7 +423,7 @@
         ],
         "action": "_StoreAction",
         "required": false,
-        "help": "--daily와 함께: 최근 예정 뒤로 정기 실행이 끝난 적이 없을 때만 실행(macOS 로그인 보충)"
+        "help": "With --daily, run only if no scheduled run has completed since the last scheduled time (macOS login catch-up)."
        },
        {
         "flags": [
@@ -430,7 +433,7 @@
         "nargs": 0,
         "required": false,
         "default": false,
-        "help": "--daily와 함께: 대화 검토 적체를 일괄로 — 하루 한도·벽시계 예산 없이 Scope 묶음만, 대기열이 빌 때까지(공급자는 주간 사용률 0.9에서 쉰다)"
+        "help": "With --daily, process the conversation review backlog in Scope batches only, until the queue is empty. No daily cap or wall-clock time limit applies. Each provider pauses when its weekly usage reaches 0.9 of its quota."
        },
        {
         "flags": [
@@ -440,7 +443,7 @@
         "nargs": 0,
         "required": false,
         "default": false,
-        "help": "실행 파일만 확인; 모델·포착·대장 쓰기 없음"
+        "help": "Check only the executable (no model run, capture, or ledger write)"
        },
        {
         "flags": [
@@ -455,13 +458,13 @@
          "unknown",
          "user_request"
         ],
-        "help": "명시한 기동 원인; 생략하면 추정하지 않는다"
+        "help": "Specify what triggered the run (no inference if omitted)"
        }
       ],
       "commands": {}
      },
      "status": {
-      "help": "읽기 전용 성장 상태·기간별 증거 — 검토·복구·모델 실행 없음",
+      "help": "Read-only growth status and evidence by time range — no review, recovery, or model execution",
       "options": [
        {
         "flags": [
@@ -469,7 +472,7 @@
         ],
         "action": "_StoreAction",
         "required": false,
-        "help": "이력 시작 ISO 시각(시간대 필수, 포함)"
+        "help": "Start of the history range, inclusive (ISO timestamp, time zone required)"
        },
        {
         "flags": [
@@ -477,7 +480,7 @@
         ],
         "action": "_StoreAction",
         "required": false,
-        "help": "이력 끝 ISO 시각(시간대 필수, 제외; 기본 현재)"
+        "help": "End of the history range, exclusive (ISO timestamp, time zone required, default: now)"
        },
        {
         "flags": [
@@ -487,7 +490,7 @@
         "nargs": 0,
         "required": false,
         "default": false,
-        "help": "기존 fork doctor로 CLI·구독 인증도 조회(추론 없음)"
+        "help": "Also use fork doctor to check the CLI and subscription authentication (no inference)"
        }
       ],
       "commands": {}
@@ -495,7 +498,7 @@
     }
    },
    "integration": {
-    "help": "대화별 포착·통합 대기 (scope 공유 기억과 별개)",
+    "help": "Manage capture and pending integration for each conversation, separately from shared scope memory",
     "options": [],
     "commands": {
      "capture": {
@@ -519,7 +522,7 @@
         ],
         "action": "_StoreAction",
         "required": true,
-        "help": "실제 하네스 대화 ID"
+        "help": "Conversation ID assigned by the harness"
        },
        {
         "flags": [
@@ -534,7 +537,7 @@
         ],
         "action": "_StoreAction",
         "required": true,
-        "help": "프로젝트 키 — 훅이 작업 폴더에서 정한다(대화 ID가 아니다)"
+        "help": "Project key — determined by the hook from the working folder (not the conversation ID)"
        },
        {
         "flags": [
@@ -595,13 +598,13 @@
         ],
         "action": "_StoreAction",
         "required": true,
-        "help": "실제 하네스 대화 ID"
+        "help": "Conversation ID assigned by the harness"
        }
       ],
       "commands": {}
      },
      "reopen": {
-      "help": "저장·인용 라운드를 정정한 쪽이 그 라운드를 읽은 검토를 다시 연다",
+      "help": "If you correct a stored or cited round, reopen every review that read it",
       "options": [
        {
         "flags": [
@@ -622,7 +625,7 @@
         ],
         "action": "_StoreAction",
         "required": true,
-        "help": "실제 하네스 대화 ID"
+        "help": "Conversation ID assigned by the harness"
        },
        {
         "flags": [
@@ -630,7 +633,7 @@
         ],
         "action": "_AppendAction",
         "required": true,
-        "help": "정정한 저장·인용 라운드 좌표(반복 가능)"
+        "help": "Coordinate of a stored or cited round you corrected (repeatable)"
        },
        {
         "flags": [
@@ -638,7 +641,7 @@
         ],
         "action": "_StoreAction",
         "required": true,
-        "help": "정정 사유"
+        "help": "Reason for correction"
        }
       ],
       "commands": {}
@@ -664,7 +667,7 @@
         ],
         "action": "_StoreAction",
         "required": true,
-        "help": "실제 하네스 대화 ID"
+        "help": "Conversation ID assigned by the harness"
        }
       ],
       "commands": {}
@@ -690,7 +693,7 @@
         ],
         "action": "_StoreAction",
         "required": true,
-        "help": "실제 하네스 대화 ID"
+        "help": "Conversation ID assigned by the harness"
        }
       ],
       "commands": {}
@@ -698,7 +701,7 @@
     }
    },
    "organization": {
-    "help": "Scope 참조·허브 정돈의 선택과 검증",
+    "help": "Select and validate tasks for tidying Scope references and hubs",
     "options": [],
     "commands": {
      "plan": {
@@ -729,7 +732,7 @@
     }
    },
    "protect": {
-    "help": "[사용자 전속] 보호영역 지정",
+    "help": "[user-only] Protect a region",
     "options": [
      {
       "flags": [
@@ -750,17 +753,17 @@
     "commands": {}
    },
    "rechecks": {
-    "help": "근거 재검토 후보 전체 (시행령 §7 2항)",
+    "help": "All evidence recheck candidates (Bylaws §7(2))",
     "options": [],
     "commands": {}
    },
    "release": {
-    "help": "[정본 전용] 정식 릴리스 선언 (osk.release로 위임)",
+    "help": "[Upstream only] Declare an official release (delegates to osk.release)",
     "options": [],
     "commands": {}
    },
    "rename": {
-    "help": "노드 개명 — 같은 군집 안에서 제목·파일명을 바꾸고 들어오는 링크를 자동 갱신",
+    "help": "Rename a node — change its title and filename within the same cluster and automatically update incoming links",
     "options": [
      {
       "flags": [
@@ -768,7 +771,7 @@
       ],
       "action": "_StoreAction",
       "required": true,
-      "help": "기존 노드 제목 또는 동명 충돌 시 id"
+      "help": "Existing node title, or id if multiple nodes have the same title"
      },
      {
       "flags": [
@@ -776,13 +779,13 @@
       ],
       "action": "_StoreAction",
       "required": true,
-      "help": "새 노드 제목"
+      "help": "New node title"
      }
     ],
     "commands": {}
    },
    "revert": {
-    "help": "[사용자 전속] 변경집합 반려(원상 복원)",
+    "help": "[user-only] Revert a changeset (restore the original state)",
     "options": [
      {
       "flags": [
@@ -807,17 +810,17 @@
       "nargs": 0,
       "required": false,
       "default": false,
-      "help": "반려 중 승인 기록이 달라진 경우 출처 취소만 재검토"
+      "help": "Review only provenance revocations if approval records changed during a revert."
      }
     ],
     "commands": {}
    },
    "roots": {
-    "help": "외부 루트 — 선언은 모든 기기에, 위치는 이 기기에 (Mechanism §1 6항)",
+    "help": "Manage external roots — declarations apply to all devices, paths only to this device (Mechanism §1(6))",
     "options": [],
     "commands": {
      "declare": {
-      "help": "[사용자 전속] 별칭 선언 — 다시 선언하면 설명·원본을 고친다",
+      "help": "[user-only] Declare an alias — declaring it again updates its description and source",
       "options": [
        {
         "flags": [
@@ -832,7 +835,7 @@
         ],
         "action": "_StoreAction",
         "required": true,
-        "help": "설명"
+        "help": "Description"
        },
        {
         "flags": [
@@ -840,13 +843,13 @@
         ],
         "action": "_StoreAction",
         "required": false,
-        "help": "공유 원본의 주소"
+        "help": "Address of the shared source"
        }
       ],
       "commands": {}
      },
      "mount": {
-      "help": "[사용자 전속] 이 기기의 위치",
+      "help": "[user-only] Set the path on this device",
       "options": [
        {
         "flags": [
@@ -866,7 +869,7 @@
       "commands": {}
      },
      "retire": {
-      "help": "[사용자 전속] 별칭 해제",
+      "help": "[user-only] Retire an alias",
       "options": [
        {
         "flags": [
@@ -882,18 +885,18 @@
         "action": "_StoreAction",
         "required": false,
         "default": "",
-        "help": "해제 이유"
+        "help": "Reason for retiring the alias"
        }
       ],
       "commands": {}
      },
      "show": {
-      "help": "별칭마다 선언 상태와 이 기기의 위치",
+      "help": "Show each alias's declaration status and path on this device",
       "options": [],
       "commands": {}
      },
      "unmount": {
-      "help": "[사용자 전속] 이 기기의 위치를 지운다",
+      "help": "[user-only] Remove the path on this device",
       "options": [
        {
         "flags": [
@@ -908,11 +911,11 @@
     }
    },
    "routing": {
-    "help": "프로젝트 결속 — 결속 집합과 주된 scope (Mechanism §6-2 6항)",
+    "help": "Manage project bindings — the set of bound scopes and the primary scope (Mechanism §6-2(6))",
     "options": [],
     "commands": {
      "bind": {
-      "help": "결속에 scope를 더한다 — 주된 scope는 정하지 않는다",
+      "help": "Add a scope to the binding without setting a primary scope",
       "options": [
        {
         "flags": [
@@ -920,7 +923,7 @@
         ],
         "action": "_StoreAction",
         "required": true,
-        "help": "프로젝트 키"
+        "help": "Project key"
        },
        {
         "flags": [
@@ -928,7 +931,7 @@
         ],
         "action": "_StoreAction",
         "required": true,
-        "help": "scope 이름"
+        "help": "Name of the scope"
        },
        {
         "flags": [
@@ -942,7 +945,7 @@
       "commands": {}
      },
      "keep": {
-      "help": "결속 검토의 유지 판정 — 지금 결속을 지난 검토로 적는다",
+      "help": "Keep the current binding and record it as the most recently reviewed binding",
       "options": [
        {
         "flags": [
@@ -950,7 +953,7 @@
         ],
         "action": "_StoreAction",
         "required": true,
-        "help": "프로젝트 키"
+        "help": "Project key"
        },
        {
         "flags": [
@@ -963,7 +966,7 @@
       "commands": {}
      },
      "primary": {
-      "help": "[사용자 전속] 주된 scope 지정 — 그 프로젝트 자체의 활동이 속한 scope",
+      "help": "[user-only] Set the primary scope for the project's own activity",
       "options": [
        {
         "flags": [
@@ -971,7 +974,7 @@
         ],
         "action": "_StoreAction",
         "required": true,
-        "help": "프로젝트 키"
+        "help": "Project key"
        },
        {
         "flags": [
@@ -979,7 +982,7 @@
         ],
         "action": "_StoreAction",
         "required": true,
-        "help": "scope 이름"
+        "help": "Name of the scope"
        },
        {
         "flags": [
@@ -993,7 +996,7 @@
       "commands": {}
      },
      "show": {
-      "help": "프로젝트의 결속 집합·주된 scope — 생략하면 검토 대상 전부",
+      "help": "Show a project's bound scopes and primary scope — omit the project to list all projects due for review",
       "options": [
        {
         "flags": [
@@ -1001,13 +1004,13 @@
         ],
         "action": "_StoreAction",
         "required": false,
-        "help": "프로젝트 키(훅이 작업 폴더에서 정한 값)"
+        "help": "Project key (set by the hook from the working folder)"
        }
       ],
       "commands": {}
      },
      "unbind": {
-      "help": "결속에서 scope를 뺀다",
+      "help": "Remove a scope from the binding",
       "options": [
        {
         "flags": [
@@ -1015,7 +1018,7 @@
         ],
         "action": "_StoreAction",
         "required": true,
-        "help": "프로젝트 키"
+        "help": "Project key"
        },
        {
         "flags": [
@@ -1023,7 +1026,7 @@
         ],
         "action": "_StoreAction",
         "required": true,
-        "help": "scope 이름"
+        "help": "Name of the scope"
        },
        {
         "flags": [
@@ -1039,7 +1042,7 @@
     }
    },
    "search": {
-    "help": "작업 검색",
+    "help": "Find knowledge for the current task",
     "options": [
      {
       "flags": [
@@ -1061,16 +1064,16 @@
     "commands": {}
    },
    "search-index": {
-    "help": "로컬 bge-m3 검색 색인을 준비하거나 갱신",
+    "help": "Prepare or update the local bge-m3 search index",
     "options": [],
     "commands": {}
    },
    "sm": {
-    "help": "scope 기억 (훅 경로)",
+    "help": "Manage scope memory for hooks",
     "options": [],
     "commands": {
      "show": {
-      "help": "전문 출력 — 훅이 그대로 문맥에 주입한다",
+      "help": "Print the full text — the hook inserts it verbatim into the context",
       "options": [
        {
         "flags": [
@@ -1078,7 +1081,7 @@
         ],
         "action": "_StoreAction",
         "required": true,
-        "help": "프로젝트 키(훅이 작업 폴더에서 정한다)"
+        "help": "Project key (set by the hook from the working folder)"
        },
        {
         "flags": [
@@ -1095,13 +1098,13 @@
         "nargs": 0,
         "required": false,
         "default": false,
-        "help": "상태 전체를 JSON으로"
+        "help": "Print the entire state as JSON"
        }
       ],
       "commands": {}
      },
      "write": {
-      "help": "전체 치환 — 본문은 stdin",
+      "help": "Replace the entire body with text from stdin",
       "options": [
        {
         "flags": [
@@ -1109,7 +1112,7 @@
         ],
         "action": "_StoreAction",
         "required": true,
-        "help": "프로젝트 키(훅이 작업 폴더에서 정한다)"
+        "help": "Project key (set by the hook from the working folder)"
        },
        {
         "flags": [
@@ -1131,12 +1134,12 @@
     }
    },
    "status": {
-    "help": "체계 현황",
+    "help": "System status",
     "options": [],
     "commands": {}
    },
    "store-reconcile": {
-    "help": "내용 주소 저장소를 파일 이름 기준으로 판독·이행",
+    "help": "Inspect and migrate the content-addressed store by filename",
     "options": [
      {
       "flags": [
@@ -1146,17 +1149,17 @@
       "nargs": 0,
       "required": false,
       "default": false,
-      "help": "판독만 하지 않고 색인·작업 트리를 실제로 맞춘다"
+      "help": "Apply the fixes needed to reconcile the index and working tree"
      }
     ],
     "commands": {}
    },
    "tidy": {
-    "help": "정돈 — 미처분 퇴출 항목 (Mechanism §9-3)",
+    "help": "Tidy — evicted items pending disposition (Mechanism §9-3)",
     "options": [],
     "commands": {
      "discard": {
-      "help": "경유 노드 폐기 — 유입 참조가 없을 때, 사용자 확인 뒤",
+      "help": "Discard a transit node only after the user confirms and only if it has no incoming references",
       "options": [
        {
         "flags": [
@@ -1164,7 +1167,7 @@
         ],
         "action": "_StoreAction",
         "required": true,
-        "help": "Workbench 경유 노드 제목"
+        "help": "Title of the Workbench transit node"
        },
        {
         "flags": [
@@ -1172,13 +1175,13 @@
         ],
         "action": "_StoreAction",
         "required": false,
-        "help": "확인받은 판의 해시 (없으면 계획만 낸다)"
+        "help": "Hash of the confirmed revision (omit to print the plan without applying it)"
        }
       ],
       "commands": {}
      },
      "list": {
-      "help": "scope별 미처분 evict 목록과 현황",
+      "help": "List pending evict entries and their status by scope",
       "options": [
        {
         "flags": [
@@ -1191,7 +1194,7 @@
       "commands": {}
      },
      "prompt": {
-      "help": "전용 정돈 세션의 프롬프트 — 새 세션에 붙여 넣는다",
+      "help": "Generate a prompt for a dedicated tidy session — paste it into a new session",
       "options": [
        {
         "flags": [
@@ -1199,13 +1202,13 @@
         ],
         "action": "_StoreAction",
         "required": false,
-        "help": "기본: 가장 오래 밀린 scope"
+        "help": "Default: the scope with the oldest pending item"
        }
       ],
       "commands": {}
      },
      "settle": {
-      "help": "처분 기록 — 노드로 증류·기존 노드에 통합·폐기",
+      "help": "Record a disposition — distill the item into a node, merge it into an existing node, or discard it",
       "options": [
        {
         "flags": [
@@ -1213,7 +1216,7 @@
         ],
         "action": "_StoreAction",
         "required": true,
-        "help": "대상 evict의 rid"
+        "help": "rid of the evict entry to settle"
        },
        {
         "flags": [
@@ -1233,7 +1236,7 @@
         ],
         "action": "_AppendAction",
         "required": false,
-        "help": "노드 제목 (폐기면 없음, 여럿이면 되풀이)"
+        "help": "Node title (omit when discarding, repeat for multiple nodes)"
        },
        {
         "flags": [
@@ -1241,7 +1244,7 @@
         ],
         "action": "_StoreAction",
         "required": false,
-        "help": "처분의 판단 이유"
+        "help": "Rationale for the disposition"
        }
       ],
       "commands": {}
@@ -1249,7 +1252,7 @@
     }
    },
    "unprotect": {
-    "help": "[사용자 전속] 보호영역 해제",
+    "help": "[user-only] Unprotect a region",
     "options": [
      {
       "flags": [
@@ -1270,17 +1273,17 @@
     "commands": {}
    },
    "update": {
-    "help": "정본 릴리스로 갱신 (osk.update로 위임)",
+    "help": "Update to an upstream release (delegates to osk.update)",
     "options": [],
     "commands": {}
    },
    "validate": {
-    "help": "검증기 수트 전체 실행",
+    "help": "Run the full validator suite",
     "options": [],
     "commands": {}
    },
    "validators": {
-    "help": "검증기 활성화 현황, 해제·재활성화는 [사용자 전속] (Mechanism §6-1)",
+    "help": "Show validator activation status — deactivation and reactivation are [user-only] (Mechanism §6-1)",
     "options": [
      {
       "flags": [
@@ -1308,7 +1311,7 @@
     "commands": {}
    },
    "view": {
-    "help": "열람 검색",
+    "help": "Find knowledge to show the user",
     "options": [
      {
       "flags": [
@@ -1333,7 +1336,7 @@
  },
  "mcp_tools": {
   "search": {
-   "description": "query로 전 Space 검색(인용·Workbench 제외). summary=1줄 요약, title=name(옛 주장 가능). 규칙 적용·판단·인용 전 read_node 필수.",
+   "description": "Search all Spaces by query, excluding cited records and Workbench. One-line summary. title=name (may be stale). Use read_node before applying rules, deciding or citing.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -1360,7 +1363,7 @@
    }
   },
   "read_node": {
-   "description": "`name`의 전문·`hash`(재작성 `expect_hash`). `view`는 `outline`(목차),\n`시작:끝`(본문 0기반 문자, 끝 제외) 또는 본문 인용(앞뒤 문단째, 그대로 `old_text`).\n부분 열람은 전문 쓰기용 해시를 주지 않는다.",
+   "description": "name→full text + hash for expect_hash. Partial view (no hash): outline, start:end (0-based, end\nexcluded) or quote with context for old_text.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -1381,7 +1384,7 @@
    }
   },
   "read_cited": {
-   "description": "인용 회상(ref=단건, conversation+through=검토 범위, node=노드 출처·cursor): ref=경로#N·관측 좌표(번호 없으면 목차)·원본 턴 native:…(previous=앞 턴).\n무인자=기록 목록. 기본 review(선별 ≤6000자, query=AND 검색), full=포렌식. 생략≠무가치. 전량 이어읽기 금지. hash=원본 출처.",
+   "description": "ref=path#N, coordinate (no N: TOC) or native:… (previous=prior turn). Range: conversation+through.\nSources: node[,cursor]. No args: list. review: excerpts ≤6000 chars, query=AND. full=forensics. Gaps\nmay matter. Never read every page. hash=source.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -1447,7 +1450,7 @@
    }
   },
   "overview": {
-   "description": "구조 조망. 첫 쓰기 전 1회(단순 조회는 search부터). clusters=허브 군집 경로(create_node.space),\nopen_cases=conflicts 사건 번호, broken=파손 파일. session 지정 시 bindings·session_scope 반환.\ninclude=훅 `[osk 접음]` 블록→included.",
+   "description": "Call once before writing. Lookups: search first. clusters=create_node.space paths, open_cases=case\nIDs, broken=bad files. session→bindings/session_scope. include: [osk folded]→included.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -1476,7 +1479,7 @@
    }
   },
   "run_validators": {
-   "description": "전역 검증(중복 id·위상·대장 손상·파싱 실패). 보고만 하며 수정하지 않는다.",
+   "description": "Check IDs, topology, ledger and parsing. Read-only.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {},
@@ -1484,7 +1487,7 @@
    }
   },
   "create_node": {
-   "description": "생성(선 search 필수). 전역 유일 `title`=파일명=`name`, `body`=본문 전문. `drafter`=모델명(하네스명 금지).\n`space`=군집 경로(`00_Scope/W1`, 모르면 `overview`). `session`=훅 프로젝트 키(대화 id 금지);\n`space` 생략 시 주된 scope, 다른 scope는 결속 추가(`bound_scope` 보고).\n`edges`: `derived-from`=근거 노드 제목(비노드는 `# 관측` 줄, 원료 증류는 원장 기록), `conflicts`=열린 사건(`CASE-2026-1`).\n`settle`=보존한 evict rid(`settlement` 보고).\n증류: `distill={key,sources,hub?}`(허브 생략 시 대상 군집). `distillation.status=complete`까지 같은 요청 재시도.",
+   "description": "Run search first. Unique title=filename=name, body=full text, drafter=model, never harness.\nspace=cluster path (00_Scope/W1, see overview), default primary scope. Other scopes add bindings.\nsession=hook project key, never chat ID. derived-from=node titles (other sources: # Observations,\ndistilled rounds: ledger), conflicts=open case ID. settle=kept evict rid. distill={key,sources,hub?}.\nRetry unchanged until distillation.status=complete.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -1566,7 +1569,7 @@
    }
   },
   "update_node": {
-   "description": "name의 주장·조건을 정정한다. 결정 변경은 summary에, 이유는 본문에 반영한다. 독립 주장은 분화한다.\nold_text→new_text는 유일 앵커 치환(해시 불요). 전문 body는 expect_hash 필수. 엣지는 선-읽기 없는 델타.\ndangling=대상 없는 링크. settle=보존한 evict rid(`settlement`).\ndistill은 create_node와 같다. 연결 재개: `{resume:키}`. 원료 무수정 재확인(변경 인자 금지·기존 허브): `{key,sources,covered_by}`(실질 10..200자 유일 구절).",
+   "description": "Revise claims for name. Decisions→summary, reasons→body. Split independent claims. Unique\nold_text→new_text: no hash. Full body: expect_hash. Edge deltas: no read. settle, distill as in\ncreate_node. Resume: {resume:key}. Reaffirm: {key,sources,covered_by} (unique 10..200 chars in body,\nexisting hub, no edits).",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -1668,7 +1671,7 @@
    }
   },
   "rename_node": {
-   "description": "`old_title` 노드의 제목·파일명을 `new_title`로 바꾼다(해시 불필요, 같은 군집 유지).\n내용·요약 정정은 `update_node`만 쓰며 이 도구는 개명이 필요할 때만 쓴다.\n허브 거부(하위 군집·허브 개명은 `move_cluster`, 최상위는 사용자 제안). 비통치 역참조·허브 링크는 자동 갱신.\n동명 충돌 시 거부 응답의 id를 `old_title`에 넣어 특정한다.",
+   "description": "Rename node and file: old_title→new_title. No hash. Edits: update_node. Hubs: move_cluster, ask user\nat top level. Updates non-governance backlinks and hub links. Ambiguous? Use ID as old_title.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -1689,7 +1692,7 @@
    }
   },
   "move_nodes": {
-   "description": "군집 재배정 — 중단 시 남은 것 복구. `names`=노드 제목 목록(단일 허용), `dest_space`=`create_node.space`.\n허브 거부(`move_cluster`). 출발 단독 목록(`- [[노드]]`)은 자동 제거, 설명 줄과 도착 허브(목차·본문)는 `hub_links`로 반환. `crossed_scope` 우선 확인.",
+   "description": "Move names (title/list) to dest_space (create_node.space). Auto-recovers. Hubs: move_cluster. Removes\nstandalone source bullets. hub_links=descriptive lines and target hub outline/body. Check\ncrossed_scope first.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -1711,7 +1714,7 @@
    }
   },
   "move_cluster": {
-   "description": "하위 군집 폴더·허브 이동/개명 — `name`=군집(=허브) 이름/id, `dest_parent`=새 부모, `new_name`=새 이름(택1 이상).\n최상위 거부. 개명 시 폴더·허브·역참조 동시 갱신. 이동 시 `hub_links`는 `move_nodes`와 같다.",
+   "description": "Move/rename subcluster and hub by name or ID. Set dest_parent and/or new_name. Top level excluded.\nRenames update backlinks. Moves: hub_links as in move_nodes.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -1740,7 +1743,7 @@
    }
   },
   "record_candidate": {
-   "description": "충돌 후보 상정 — 사용자 심의를 요청한다. 같은 근거가 이미 있으면 기존\n기록을 돌려주므로 재호출이 안전하다. `nodes`는 서로 다른 둘 이상의 노드\n이름이다.",
+   "description": "Submit a conflict for user deliberation. nodes=2+ distinct names. Same basis key→existing record.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -1773,7 +1776,7 @@
    }
   },
   "cite_round": {
-   "description": "근거 원본 턴 1건을 남긴다. conversation=훅 <하네스>/<대화 ID>.\nquote(발화 일부)·turn(ID, -1=최신)으로 지정(전문 전송 금지). note=요지, user=원본 없을 때만.\ncoordinate=좌표, observation_line=관측 줄 양식.",
+   "description": "Cite one turn. conversation=hook <harness>/<ID>. Send quote (excerpt) or turn (ID, -1 latest), never full text. note=gist, user only if source missing. Returns coordinate and observation_line template.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -1813,7 +1816,7 @@
    }
   },
   "scope_memory": {
-   "description": "scope 기억 — 그 scope에서 지금 살아 있는 **배울 점**. 모든 세션과\n기기가 **같은 것을 본다** — 이 세션에만 유효한 작업 상태는 적지 않는다.\n아무것도 없이 부르면 읽는다. 쓰기는 **`edits`가 기본** —\n`[{old_text,new_text},…]`, 앵커는 본문에 정확히 한 번, 전부 아니면 전무,\n상한은 순결과에만, 해시 불요. `text`는 전체 치환이라 `expect_hash` 필수.\n`session`은 `create_node`와 같은 값, `space`는 `00_Scope/<이름>` **두 마디**만.\n상한 1500자.",
+   "description": "Scope memory: shared lessons, no session state. No args: read. Prefer edits=[{old_text,new_text},…] (unique anchors, atomic, no hash). Final limit: 1500 chars. Full text needs expect_hash. session as in create_node. space=00_Scope/<name> only.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {

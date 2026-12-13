@@ -92,7 +92,7 @@ class CodexForkTests(unittest.TestCase):
         self.assertEqual((found["captured_rounds"], found["inherited_rounds"], found["reviewed_rounds"]), (1, 2, 0))
         self.assertEqual(found["pending_refs"], [raw.native_ref("codex", self.child, "c1")])
         self.assertEqual(parent_state.read_bytes(), before_state)
-        self.assertIn("fork 부모 대화의 과거 2턴은 부모의 몫이다", self.guidance())
+        self.assertIn("Turns inherited from the parent conversation: 2", self.guidance())
         # A lost child cursor tracks the same turns again, still without the parent's.
         conversation_state.state_path(VAULT, "codex", self.child).unlink()
         restored = conversation_capture.capture(VAULT, "codex", self.child, str(child), "forks")
@@ -111,7 +111,7 @@ class CodexForkTests(unittest.TestCase):
         # The parent is not tracked here; its turn is still the parent's, not the child's.
         self.assertEqual((found["captured_rounds"], found["inherited_rounds"]), (1, 1))
         self.assertEqual(conversation_capture.capture(VAULT, "codex", self.child, None, "forks")["appended"], 0)
-        self.assertIn("부모 대화를 capture해 그쪽에서 검토한다", self.guidance())
+        self.assertIn("capture it and review those turns there", self.guidance())
         # Cited or read through the child, the turn still names its parent.
         cited = conversation_cite.cite(VAULT, "codex/" + self.child, quote="question p1")
         _, header = raw.find_cited(VAULT.root / cited["path"], raw.native_ref("codex", self.parent, "p1"))
@@ -188,7 +188,7 @@ class CodexForkTests(unittest.TestCase):
         self.assertEqual(parsed["coverage"]["ancestor_pending_tails"], 1)
         found = conversation_capture.capture(VAULT, "codex", self.child, str(child), "forks")
         self.assertEqual((found["ok"], found["captured_rounds"], found["inherited_rounds"]), (True, 1, 0))
-        self.assertIn("fork 부모의 선언된 history 범위에 미완료 꼬리가 있다", self.guidance())
+        self.assertIn("The declared history range of the fork's parent ends with unfinished turns", self.guidance())
 
     def test_parent_tracked_in_another_scope_keeps_its_turns(self):
         parent, child = self.fork()
@@ -233,7 +233,7 @@ class CodexForkTests(unittest.TestCase):
         captured = conversation_capture.capture(VAULT, "codex", self.child, str(child), "forks")
         self.assertTrue(captured["ok"], captured)
         self.assertEqual((captured["captured_rounds"], captured["inherited_rounds"]), (1, 1))
-        self.assertIn("다른 대화에서 전달된 메시지", self.guidance())
+        self.assertIn("a message from another conversation", self.guidance())
         # A regular tool result or a result for another turn cannot become input.
         for change in ({"call_id": "ordinary-call"},
                        {"internal_chat_message_metadata_passthrough": {"turn_id": "foreign"}}):
@@ -443,7 +443,7 @@ class CompressedRolloutTests(unittest.TestCase):
         path.write_text(json.dumps(s, ensure_ascii=False, sort_keys=True), encoding="utf-8")
         advice = conversation_capture.status(VAULT, "codex", self.parent)["capture_recovery"]
         self.assertEqual((advice["state"], advice["phase"], advice["basis"]), ("retryable", "source", "source_lookup"))
-        self.assertIn("Codex 압축본 포함", advice["next_action"])
+        self.assertIn("includes compressed Codex transcripts", advice["next_action"])
         # The fingerprint did not change, yet the error is retried and cleared.
         [due] = it._known_pending(VAULT, None)[0]
         self.assertEqual(due["conversation_id"], self.parent)
@@ -458,7 +458,7 @@ class CompressedRolloutTests(unittest.TestCase):
         path.write_text(json.dumps(s, ensure_ascii=False, sort_keys=True), encoding="utf-8")
         advice = conversation_capture.status(VAULT, "codex", self.parent)["capture_recovery"]
         self.assertEqual(advice["state"], "action_required")
-        self.assertIn("Codex 압축본(`.jsonl.zst`)으로도 없다", advice["next_action"])
+        self.assertIn("or as a Codex-compressed file (`.jsonl.zst`)", advice["next_action"])
 
     def test_an_unchanged_source_with_another_error_is_not_read_again(self):
         plain = self.page(self.parent, self.parent, turn(self.parent, "p1"))
@@ -533,7 +533,7 @@ class RevertedTurnTests(unittest.TestCase):
         self.assertEqual(conversation_review.review_status(VAULT, "codex", self.parent, second["through"])["status"], "complete")
         self.assertNotEqual(second["through"], found["through"])
         job = it.prompt(VAULT, "codex", self.parent, include_organization=False)
-        self.assertIn("2번째 턴", job["range"])
+        self.assertIn("1 turn at position 2", job["range"])
         self.assertIn("rewind_context", job)
         shown = conversation_cite.read_review(VAULT, "codex/" + self.parent, job["through"])
         self.assertEqual([t["turn"] for t in shown["turns"]], ["t2b"])

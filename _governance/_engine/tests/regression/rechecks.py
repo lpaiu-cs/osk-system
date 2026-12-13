@@ -10,6 +10,38 @@ from regression.support import _age_all, check, node_text, _raises, rmtree_force
 from osk import core, graph, contract, write, node_moves, placement  # noqa: E402
 
 
+def test_observation_languages():
+    """Reading either spelling must leave the original prose bytes in the recheck hash."""
+    from osk import evidence, prose, rechecks
+
+    line = "- 2026-12-03 · `https://example.org` — 관측값"
+    for newline in ("\n", "\r\n"):
+        claim = newline.join(["# Claim", "근거가 있는 주장  ", ""])
+        before = ("---" + newline + "kind: node" + newline + "---" + newline + claim).encode()
+        for head in ("# 관측", "# Observations", "## 근거", "## Evidence"):
+            section = head + newline + line + newline
+            body = claim + section
+            data = before + section.encode()
+            active = head.startswith("# ")
+            check(f"{head} is active only at the expected level",
+                  evidence.coordinates(body) == (["https://example.org"] if active else []))
+            check(f"{head} preserves the exact claim bytes during migration",
+                  rechecks.state(data, prose.MIGRATION_HEADS) == core.sha256_bytes(claim.encode()))
+            check(f"{head} changes the ordinary hash only for a legacy heading",
+                  (rechecks.state(data) == rechecks.state(before)) == active)
+            if active:
+                check(f"{head} as title or fenced code is prose",
+                      not evidence.coordinates(section)
+                      and not evidence.coordinates(claim + "```" + newline + section + "```" + newline))
+    for stance in ("지지", "조건", "반례", "supports", "conditional", "counterexample"):
+        old = line.replace(" — ", f" · {stance} — ")
+        body = f"Claim\n\n# Observations\n{old}\n"
+        check(f"Read but never author three-column lines ({stance})",
+              evidence.legacy_3col_lines(body) == [old] and evidence.scan(body, compat=False) == [(old, None)])
+        expected = line if stance in ("지지", "supports") else line.replace(" — ", f" — {stance}: ")
+        check(f"Migration retains the meaning of {stance}", evidence.convert_legacy_3col(old)[0] == expected)
+
+
 def test_rechecks():
     """근거의 상태가 바뀌면 참조 노드가 재검토 후보가 되고, 점검 완료는 기록된다
     (시행령 §7 2·3항 · Mechanism §4-1 · §8 4항).
@@ -74,7 +106,7 @@ def test_rechecks():
         check("참조 노드의 요약만 바뀌면 완료가 그대로이고 새로 적지 않는다",
               not why("regr-rc-R") and len(core.ledger_read(led)) == rows0)
         _w(write.update_node, VAULT, "regr-rc-S", old_text="근거.", new_text="근거를 고쳤다.")
-        check("근거의 본문이 바뀌면 후보다", why("regr-rc-R") == {"근거가 바뀌었다"})
+        check("근거의 본문이 바뀌면 후보다", why("regr-rc-R") == {"Evidence changed"})
         idof = lambda title: graph.Index(VAULT).node(W / f"{title}.md").id
         seen3 = {idof("regr-rc-R"): st(W / "regr-rc-R.md"), idof("regr-rc-S"): st(W / "regr-rc-S.md")}
         _w(write.update_node, VAULT, "regr-rc-S", summary="읽은 뒤 요약만 바뀐다")
@@ -85,11 +117,11 @@ def test_rechecks():
               and last("regr-rc-R").get("result") == "unchanged", r)
 
         _w(write.update_node, VAULT, "regr-rc-T", old_text="1판", new_text="2판")
-        check("근거가 바뀌면 후보다", why("regr-rc-N") == {"근거가 바뀌었다"})
+        check("근거가 바뀌면 후보다", why("regr-rc-N") == {"Evidence changed"})
         r = _w(write.update_node, VAULT, "regr-rc-N", add_edges={"derived-from": "regr-rc-T"})
         check("근거를 add_edges로 다시 넣기만 해서는 닫히지 않는다",
               r.get("no_change") and "rechecked" not in r
-              and why("regr-rc-N") == {"근거가 바뀌었다"}, r)
+              and why("regr-rc-N") == {"Evidence changed"}, r)
         check("rechecked를 주지 않은 수정은 닫을 쌍이 없다는 알림을 싣지 않는다", "recheck_unmatched" not in r, r)
         r = _w(write.update_node, VAULT, "regr-rc-N", rechecked=["regr-rc-T", "regr-rc-S", "regr-rc-없음"])
         check("바꿀 것 없이 rechecked에 적으면 unchanged로 닫히고, 근거가 아닌 항목은 비춘다",
@@ -112,7 +144,7 @@ def test_rechecks():
         p = W / "regr-rc-N.md"
         p.write_bytes(p.read_bytes() + "밖에서 더한 줄.\n".encode())
         _age_all()
-        check("엔진 밖에서 노드가 바뀌면 후보다", why("regr-rc-N") == {"노드가 바뀌었다"})
+        check("엔진 밖에서 노드가 바뀌면 후보다", why("regr-rc-N") == {"Node changed"})
 
         # 제목 범위 근거 — 노드의 절이다. 엔진 밖의 바이트 편집으로 절을 바꾼다.
         hsrc = W / "regr-rc-Src.md"
@@ -128,7 +160,7 @@ def test_rechecks():
         check("다른 절이 바뀌어도 그 절의 근거는 완료다", not why("regr-rc-H", ref))
         hsrc.write_bytes(hsrc.read_bytes().replace("가.".encode(), "라.".encode()))
         _age_all()
-        check("그 절이 바뀌면 후보다", why("regr-rc-H", ref) == {"근거가 바뀌었다"})
+        check("그 절이 바뀌면 후보다", why("regr-rc-H", ref) == {"Evidence changed"})
         data = hsrc.read_bytes()
         check("코드 속 `##`는 제목이 아니다",
               rechecks.heading_range(data, "코드 속") is None
@@ -158,7 +190,7 @@ def test_rechecks():
         hsrc.write_bytes(hsrc.read_bytes().replace("## A\n".encode(), "## A2\n".encode()))
         _age_all()
         check("제목이 사라진 근거는 해석 불능 후보로 남는다",
-              why("regr-rc-H", ref) == {"근거를 해석할 수 없다"})
+              why("regr-rc-H", ref) == {"Cannot resolve the evidence reference"})
         from osk import growth_plan
         hid = graph.Index(VAULT).node(W / "regr-rc-H.md").id
         job = {"id": hid, "target_key": graph.Index(VAULT).node(hsrc).id + "#A", "target": ref}
@@ -207,7 +239,7 @@ def test_rechecks():
         _w(write.update_node, VAULT, "regr-rc-T", old_text="4판", new_text="5판")    # 읽은 뒤 바뀐다
         r = _w(write.update_node, VAULT, "regr-rc-N", rechecked=["regr-rc-T"], _seen=seen)
         check("읽은 뒤 근거가 바뀌었으면 완료를 적지 않는다",
-              r.get("recheck_unread") and why("regr-rc-N") == {"근거가 바뀌었다"}, r)
+              r.get("recheck_unread") and why("regr-rc-N") == {"Evidence changed"}, r)
         seen[t_id] = st(t)
         r = _w(write.update_node, VAULT, "regr-rc-N", rechecked=["regr-rc-T"],
                _seen={**seen, n_id: "sha256:0"})
@@ -249,7 +281,7 @@ def test_rechecks():
         _w(write.update_node, VAULT, "regr-rc-T", old_text="7판", new_text="8판")
         r = _w(write.update_node, VAULT, "regr-rc-N", rechecked=["regr-rc-T"], _seen=moved)
         check("읽은 뒤 옮겨지고 바뀐 근거는 완료를 적지 않는다",
-              r.get("recheck_unread") and why("regr-rc-N") == {"근거가 바뀌었다"}, r)
+              r.get("recheck_unread") and why("regr-rc-N") == {"Evidence changed"}, r)
         _w(node_moves.move_nodes, VAULT, ["regr-rc-T"], "00_Scope/W1")
 
         # 이행 전 derived-from에 남은 비노드 근거는 재지 않는다 — 바뀌어도 후보가 아니고,
@@ -269,7 +301,7 @@ def test_rechecks():
         r = _w(write.update_node, VAULT, "regr-rc-N", old_text="또 고친 주장.", new_text="다시 고친 주장.")
         check("찢긴 대장 행이 있어도 노드를 고칠 수 있다",
               r.get("ok") and r.get("recheck_error"), r)
-        check("그동안 쌍은 완료로 보지 않는다", why("regr-rc-N") == {"대장을 믿을 수 없다"})
+        check("그동안 쌍은 완료로 보지 않는다", why("regr-rc-N") == {"Recheck ledger is unreliable"})
         led.write_bytes(good)
 
         # 기준선: 기록이 없는 대장에서 첫 쓰기는 기존 쌍을 먼저 적는다
@@ -350,7 +382,7 @@ def test_overview_rechecks_cache():
         check("전제: 잠긴 근거의 쌍은 요약에서 빠진다", not got, got)
         got = mine()
         check("잠금이 풀리면 지문이 같아도 다시 잰다",
-              got == {("regr-ovc-N", "근거가 바뀌었다")}, got)
+              got == {("regr-ovc-N", "Evidence changed")}, got)
         n = len(calls)
         mine()
         check("그대로인 vault에서는 재검토 요약을 다시 재지 않는다", len(calls) == n, len(calls) - n)
@@ -361,7 +393,7 @@ def test_overview_rechecks_cache():
         p = W / "regr-ovc-N.md"
         p.write_bytes(p.read_bytes() + "밖에서 더한 줄.\n".encode())
         _age_all()
-        check("노드 본문이 바뀌면 다시 잰다", mine() == {("regr-ovc-N", "노드가 바뀌었다")}, mine())
+        check("노드 본문이 바뀌면 다시 잰다", mine() == {("regr-ovc-N", "Node changed")}, mine())
     finally:
         rechecks.report = real
         hub.write_bytes(hub_before)
@@ -505,11 +537,11 @@ def test_read_cache_dependencies():
             check("제목 조회는 전수 파싱 없이 본문·바이트 해시를 낸다",
                   result.get("body", "").strip() == "originalcachetoken"
                   and result.get("hash") == core.sha256_file(p))
-            check("없는 제목도 전수 파싱하지 않는다", "노드 없음" in M.read_node("cache-missing")["error"])
-            check("파손 제목을 전수 파싱 없이 보고한다", "파싱 실패" in M.read_node(bad.stem)["error"])
+            check("없는 제목도 전수 파싱하지 않는다", "Node not found" in M.read_node("cache-missing")["error"])
+            check("파손 제목을 전수 파싱 없이 보고한다", "Parsing failed" in M.read_node(bad.stem)["error"])
             twin.write_bytes(p.read_bytes())
             _age_all()
-            check("제목 후보 중복은 계속 거부한다", "같은 이름" in M.read_node(p.stem)["error"])
+            check("제목 후보 중복은 계속 거부한다", "share this name" in M.read_node(p.stem)["error"])
             twin.write_text("---\nbroken: [\n---\n", encoding="utf-8")
             _age_all()
             check("파손된 동명 후보는 정상 후보의 소유권을 가리지 않는다",
@@ -627,7 +659,7 @@ def test_reparse_cache_membership():
             # 저장 방식의 변용을 허용하지 않으므로 사본과 같이 거부한다(Mechanism §2 1항).
             rr = M.read_node(alias.stem)
             check("실제 파일 링크는 중복 소속으로 거부하고 링크를 지우라고 한다",
-                  "error" in rr and "링크를 지워" in rr["error"], rr)
+                  "error" in rr and "remove the link" in rr["error"], rr)
             alias.unlink()
             alias.symlink_to(evidence)
             check("실제 파일 링크도 비노드 전환 뒤 노드 후보에서 제거한다",

@@ -18,10 +18,10 @@ from .core import posix_rel
 from .vault import Vault
 
 KINDS = ("records", "headings", "derived")
-LABEL = {"records": "옛 자리나 `.md` 저장본의 인용 기록 (v5.2)",
-         "headings": "관측 절을 여는 옛 제목 `## 근거` (v5.6)",
-         "derived": "`derived-from`에 남은 비노드 대상 (v5.4)"}
-FIX = "`osk doctor --migrate`로 옮긴다 — 엔진은 옛 형식을 읽지 않는다"
+LABEL = {"records": "Citation records in legacy locations or stored as `.md` (v5.2)",
+         "headings": "Legacy observation section headings `## 근거` or `## Evidence` (v5.6)",
+         "derived": "Non-node targets in `derived-from` (v5.4)"}
+FIX = "Migrate with `osk doctor --migrate`. The engine does not read legacy formats"
 
 
 def derived(value, idx: "graph.Index | None" = None) -> list[str]:

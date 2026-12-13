@@ -624,9 +624,11 @@ def _migrate_old_formats(vault: Path, check, facts: dict) -> None:
     old = facts["old_formats"] = v.get("old_formats")
     if not old or not any(old.values()):
         return
-    named = [str(m).split(": ", 1)[0] for f in v.get("fail") or [] for m in f.get("옛 형식", [])]
+    counts = v.get("fail_counts") or {}
+    label = "Legacy formats" if "Legacy formats" in counts else "옛 형식"
+    named = [str(m).split(": ", 1)[0] for f in v.get("fail") or [] for m in f.get(label, [])]
     check("old formats: the validator names each one it counts",
-          (v.get("fail_counts") or {}).get("옛 형식") == sum(old.values()) == len(named), v.get("fail_counts"))
+          counts.get(label) == sum(old.values()) == len(named), counts)
     _git("add", "-f", "--", *named, cwd=vault)
     _git("commit", "-q", "-m", "matrix: what S left, as its sync would have kept it", "--", *named, cwd=vault)
     runs = [_py(vault, "-m", "osk.cli", "doctor", "--migrate") for _ in range(2)]
@@ -882,7 +884,8 @@ def run_cell(up: Upstream, cand: str, work: Path, start: str, layout: str) -> di
         facts["hook"] = ctx[:200]
         check("hooks: SessionStart keeps the session key", f'session="{KEY}"' in ctx, ctx[:500])
         check("hooks: SessionStart injects the bound scope memory",
-              "keep vaults working after updates." in ctx and "아직 scope 결속이 없다" not in ctx,
+              "keep vaults working after updates." in ctx
+              and "No scope binding yet." not in ctx and "아직 scope 결속이 없다" not in ctx,
               ctx[:800])
         check("hooks: capture continues without diagnostics", not conv.said, conv.said)
         check("hooks: the candidate's worker captures S's conversation on",

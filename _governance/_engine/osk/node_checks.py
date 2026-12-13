@@ -18,8 +18,8 @@ def open_cases(vault: Vault) -> list[str]:
                   if str(c.get("status")) == "docketed")
 
 
-WORKBENCH_STATE = ("Workbench의 작업 상태(scope 기억 포함)는 근거 또는 권위의 출처로 참조하지 "
-                   "않는다(Workbench 계약 4.2). 근거는 그 지식이 나온 곳이다.")
+WORKBENCH_STATE = ("Do not cite the working state in Workbench (including scope memory) as evidence or as a "
+                   "source of authority (Workbench Contract 4.2). Cite the original source of the knowledge.")
 
 
 def check_edges(vault: Vault, edges: dict | None, idx, *, adding: bool = True) -> list[str]:
@@ -36,13 +36,11 @@ def check_edges(vault: Vault, edges: dict | None, idx, *, adding: bool = True) -
     errs = []
     for pred, targets in (edges or {}).items():
         if pred not in contract.PREDICATES:
-            errs.append(f"계약 외 술어: {pred} "
-                        f"(쓸 수 있는 것: {', '.join(contract.PREDICATES)})")
+            errs.append(f"Predicate not defined in the contract: {pred} (allowed: {', '.join(contract.PREDICATES)})")
             continue
         for t in (targets if isinstance(targets, list) else [targets]):
             if not isinstance(t, str) or not t.strip():
-                errs.append(f"엣지 대상은 비어 있지 않은 문자열이어야 한다: "
-                            f"{pred} → {t!r}")
+                errs.append(f"Edge target must be a non-empty string: {pred} → {t!r}")
                 continue
             if pred == "derived-from" and not re.match(ID_RE, t.strip()):
                 # 노드 근거는 **제목 위키링크**로 단다(Mechanism §8 2항).
@@ -60,43 +58,46 @@ def check_edges(vault: Vault, edges: dict | None, idx, *, adding: bool = True) -
                 found = idx.resolve(target.split("#", 1)[0].strip())
                 if "/" in inner and idx.resolve(inner)[0] == "node":
                     errs.append(
-                        f"derived-from의 노드 근거에 경로 표기는 쓰지 않는다: {t} — "
-                        f"경로는 이동에 끊어진다. 그 노드의 **제목**을 쓰라")
+                        f"Do not refer to a node by path in derived-from: {t} — the reference breaks if the "
+                        "node moves. Use the node's **title**.")
                 elif adding and found[0] == "nonnode" and found[1][0] == "workbench":
                     # 근거 절로 옮겨도 안 된다 — 진단은 계약 4.2가 맡는다
-                    errs.append(f"작업 상태는 근거로 쓰지 않는다: {t} — {WORKBENCH_STATE}")
+                    errs.append(f"Do not use working state as evidence: {t} — {WORKBENCH_STATE}")
                 elif adding and found[0] != "node" and (
                         found[0] in ("nonnode", "external") or evidence.kind(target) != "name"):
                     # 인용 기록·라운드 좌표·URL·별칭 좌표·경로는 모양으로, 이름은 해석으로 가른다
                     errs.append(
-                        f"derived-from은 노드만 받는다: {t} — 비노드 근거는 노드 끝 `# 관측` 절에 "
-                        f"`- 날짜 · `좌표` — 보인 것` 한 줄로 적는다(헌법 제8조 5·6항). "
-                        f"인용 라운드의 좌표는 cite_round·read_cited가 주는 coordinate다")
+                        f"derived-from accepts only nodes: {t} — record evidence from other sources on a "
+                        "single line in the `# Observations` section at the end of the node: ``- date · `coordinate` "
+                        "— what the turn showed`` (Constitution Art. 8(5–6)). For a cited round, use the "
+                        "coordinate returned by cite_round or read_cited")
                 continue
             if pred == "conflicts" and not re.match(CASE_RE, t.strip()):
                 # 존치 상호 치환은 표면으로 만들 수 없다(닭-달걀) — 에이전트가 달 수
                 # 있는 conflicts는 열린 사건 참조뿐이다 (설계 rev.3 §5)
                 opened = open_cases(vault)
                 errs.append(
-                    f"conflicts는 열린 사건 번호(CASE-<연도>-<일련>)만 표면에서 달 수 "
-                    f"있다: {t} — 지금 열린 사건: "
-                    f"{', '.join(opened) if opened else '없음'} "
-                    f"(노드 간 존치 상호 치환은 판결 적용 절차의 일이다)")
+                    "The OSK interface accepts only open case numbers (CASE-<year>-<sequence>) in "
+                    f"conflicts: {t} — open cases: {', '.join(opened) if opened else 'None'} (reciprocal "
+                    "node references replace the case number when a \"both stand\" ruling is applied)")
     return errs
 
 
-EVIDENCE_FORMAT = ("관측 줄의 꼴은 `- YYYY-MM-DD · `좌표` — 내용`이다(시행령 §1 5항). "
-                   "구형 3칸(`· 지지|조건|반례`)은 새로 쓸 수 없다. 대화 근거의 좌표는 cite_round가 돌려준 coordinate를 쓴다")
+EVIDENCE_FORMAT = ("Observation line format: ``- YYYY-MM-DD · `coordinate` — text`` (Bylaws §1(5)). Do not "
+                   "write legacy three-column lines (supports|conditional|counterexample). For conversation "
+                   "evidence, use the coordinate returned by cite_round")
 
 
-SECTION_AT_END = ("관측 절은 노드 끝에 하나만 둔다(헌법 제8조 6항) — 새 줄은 끝의 `# 관측` 절에 더하고, 다른 절은 "
-                  "그 앞에 둔다. 관측 절 뒤에 절을 두면 그 줄들은 근거로 읽히지 않는다")
+SECTION_AT_END = ("Use a single observation section at the end of the node (Constitution Art. 8(6)). Append "
+                  "new lines to the final `# Observations` section. Place all other sections before it. The "
+                  "engine will not read these lines as evidence if another section follows.")
 # 쓰기가 새로 들이지 않는 관측 절 위반 — 본문만 고치면 풀리는 것이다. 해석되지 않는 좌표(`reference`)는
 # 여기 없다: 미결 참조는 저장 실패로 바꾸지 않고 응답과 검토에 보고한다(Mechanism §9-4 1항). 날짜(`date`)는
 # 쓰기가 인용한 턴의 날짜로 맞춰 적는다(`evidence.sync_round_dates`).
-OLD_HEADING = ("관측 절의 제목은 `# 관측`이다 — `## 근거`는 옛 제목이라 엔진이 관측 절로 읽지 않는다. 관측은 노드 끝 "
-               "`# 관측` 절에 적고, 산문 절이면 다른 제목을 쓴다. 옛 제목으로 열린 절이 남은 노드에는 `# 관측` 절을 "
-               "덧붙이지 않는다 — 옛 줄들이 근거에서 빠진다. `osk doctor --migrate`로 먼저 옮긴다")
+OLD_HEADING = ("Use `# Observations` at the end of the node. Legacy `## 근거` and `## Evidence` headings are "
+               "only read during migration. For prose, use a different heading. If a legacy section "
+               "remains, run `osk doctor --migrate` before appending an observation section or its lines "
+               "will be lost from the evidence.")
 GUARDED = {"section": SECTION_AT_END, "form": EVIDENCE_FORMAT, "node": ""}
 # 옛 형식의 제목은 관측 절 규칙의 위반이 아니다(`validate.COVER`) — 규칙의 활성과 무관하게 따로 막는다
 _HOW = {**GUARDED, evidence.OLD_HEAD_KIND: OLD_HEADING}
@@ -115,7 +116,7 @@ def _added_legacy_3col(body: str, previous_body: str | None) -> list[str]:
     for line in after:
         if added[line] > 0:
             added[line] -= 1
-            out.append(f"구형 3칸 관측 줄은 새로 쓸 수 없다: {line[:60]}")
+            out.append(f"Cannot write a legacy three-column observation line: {line[:60]}")
     return out
 
 
@@ -162,7 +163,7 @@ def validate_render(vault: Vault, path: Path, meta: dict, body: str,
         try:
             back = contract.parse(Path(tmp))
         except (OSError, ValueError) as e:
-            return data, [f"직렬화 왕복 실패 — 쓰지 않았다: {e}"]
+            return data, [f"Serialization round-trip failed — nothing was written: {e}"]
         # 되읽은 노드에 **목적지 경로**를 씌운다 — contract.validate가 stem을 보므로
         # 임시 파일명을 그대로 두면 stem에 걸린 규칙이 통째로 무력화된다(7차 계열)
         back = contract.Node(path=path, meta=back.meta, body=back.body,
@@ -182,7 +183,7 @@ def validate_render(vault: Vault, path: Path, meta: dict, body: str,
             out[k] = str(v)
         return out
     if _norm(back.meta) != _norm(meta):
-        return data, [f"직렬화 왕복 불일치 — 쓰지 않았다: {sorted(back.meta)} vs {sorted(meta)}"]
+        return data, [f"Serialization round-trip mismatch — nothing was written: {sorted(back.meta)} vs {sorted(meta)}"]
     return data, (node_errors(vault, path, back, back.body, idx)
                   + new_violations(vault, back.body, previous_body, idx, allow_legacy_3col=_allow_legacy_3col))
 
@@ -211,8 +212,9 @@ def topology_of(vault: Vault, idx, kind, node, name, pred, *, resolve=None) -> l
         # URL·외부 루트는 vault 밖이다.
         k = evidence.kind(name)
         if k == "round":
-            return ([f"Domain의 인용 기록 직접 참조(근거 절): {stem} → {name} — 근거는 노드로 "
-                     f"증류해 derived-from으로 참조한다(헌법 8조 3항)"] if kind[0] == "domain" else [])
+            return ([f"Direct reference from Domain to a citation record in the evidence section: {stem} → "
+                     f"{name} — distill the evidence into a node and reference that node via derived-from "
+                     "(Constitution Art. 8(3))"] if kind[0] == "domain" else [])
         if k != "path":
             return []
         name = name.split("#", 1)[0].strip()
@@ -226,21 +228,21 @@ def topology_of(vault: Vault, idx, kind, node, name, pred, *, resolve=None) -> l
         # "없는 `_raw` 라운드"를 Domain 노드에 다는 것이 통과했다(그 파일이
         # 생기는 순간 검증기 FAIL이 된다).
         if r[0] == "dangling" and kind[0] == "domain" and placement.is_record_ref(str(name)):
-            return [f"Domain의 인용 기록 직접 참조: {stem} → {name} — 대상이 아직 "
-                    f"없어도 그 자리는 인용 기록 구획이다. 근거는 노드로 증류해 "
-                    f"참조한다(헌법 8조 3항)"]
+            return [(f"Direct reference from Domain to a citation record: {stem} → {name} — this location is "
+                     "reserved for citation records even if the target does not yet exist. Distill the evidence "
+                     "into a node and reference that node (Constitution Art. 8(3))")]
         return []                       # dangling은 경고이지 위반이 아니다
     if r[0] == "ambiguous":
-        return [f"모호 참조(같은 이름 또는 같은 id의 노드가 여럿): {stem} → {name}"]
+        return [f"Ambiguous reference (multiple nodes share the same name or ID): {stem} → {name}"]
     tkind = r[1]
     # 작업 상태는 **소속과 무관하게** 근거가 되지 못한다 — Workbench 계약 4.2의
     # 주어에는 소속 제한이 없다("Workbench의 작업 상태(비노드)는 근거 또는
     # 권위의 출처로 참조하지 않는다"). 구판은 이 검사가 아래 `scope` 갈래 **안**에
     # 있어 Domain·Person 노드가 작업 상태·scope 기억을 근거로 걸 수 있었다.
     if tkind[0] == "workbench":
-        return [f"작업 상태는 근거로 쓰지 않는다: {stem} → {name} — {WORKBENCH_STATE}"]
+        return [f"Do not use working state as evidence: {stem} → {name} — {WORKBENCH_STATE}"]
     if kind[0] == "domain" and tkind[0] == "raw":
-        return [f"Domain의 인용 기록 직접 참조: {stem} → {name}"]
+        return [f"Direct reference from Domain to a citation record: {stem} → {name}"]
     if kind[0] == "scope":
         # 비노드(인용 기록·원자료·대장)에는 소속 제약이 없다(헌법 8조 3항, 2026-10-13 개정).
         # 대장은 Workbench 아래에 있어도 작업 상태가 아니라 비노드 제도 기록이다(Workbench 계약 2.3)
@@ -252,10 +254,9 @@ def topology_of(vault: Vault, idx, kind, node, name, pred, *, resolve=None) -> l
             # 무엇을 하라는 말이 없으면 받는 쪽이 scope를 바꿔 보다 두 번
             # 거부당한다(표면 감사 실측). 옮기는 중이면 순서가 답이다 —
             # 노드를 먼저 옮기고 그 다음에 잇는다. 아니면 domain 경유다.
-            return [f"scope 간 직접 참조: [{kind[1]}] {stem} → {name} {tkind} — "
-                    f"옮기는 중이면 노드를 먼저 옮기고 그 다음에 이어라. "
-                    f"scope를 넘어 공유할 지식이면 domain 노드로 증류해 경유한다"
-                    f"(헌법 8조 3항)"]
+            return [(f"Direct reference between scopes: [{kind[1]}] {stem} → {name} {tkind} — if you are moving "
+                     "a node, finish the move before linking to it. To share knowledge across scopes, distill it "
+                     "into a Domain node and reference that node (Constitution Art. 8(3))")]
     return []
 
 
@@ -269,10 +270,13 @@ def dangling_of(vault: Vault, path: Path, meta: dict, body: str, idx) -> list[st
 
 
 CLAIM_GUIDANCE = (
-    "기존 노드 갱신은 같은 주장과 적용 조건을 정정할 때 우선한다. 같은 프로젝트·절차의 다음 단계라는 "
-    "이유만으로 한 노드에 합치지 않는다. 독립적으로 검증·재사용할 결론은 기존 또는 새 노드에 보존한다. "
-    "노드의 분할은 대상에 결론·조건·근거를 먼저 보존하고 쓰기 응답으로 저장을 확인한 뒤 허브 양쪽을 연결하고, 마지막에 원문의 "
-    "해당 구간만 짧은 결론과 링크로 접는다. 사실과 변경 이유를 보존하되 중복 문단을 영구히 쌓지 않는다. "
+    "When correcting a claim and the conditions under which it applies, prefer updating the existing node. "
+    "Do not merge material into one node just because it covers the next step in the same project or "
+    "procedure. Preserve conclusions that can be verified or reused independently in an existing or new "
+    "node. To split a node, first save the conclusion, conditions, and evidence in the destination node. "
+    "Verify the save in the write response, then update the hub links on both sides. Finally, replace only "
+    "the corresponding passage in the original node with a short conclusion and a link. Keep the facts and "
+    "the reasons for the change without letting duplicate paragraphs accumulate. "
 )
 
 
@@ -309,8 +313,9 @@ def observation_signals(vault: Vault, path: Path, body: str, records: raw.Record
     advice: dict = {
         "signals": signals, "obs_lines": obs_lines, "main_prose_chars": main_chars,
         "instruction": (
-            "관측 절 정리·분할 신호다(하드 상한 없음, 전체 이력은 출처 원장이 보존). "
-            "인접·중복 관측은 복수 좌표로 압축하고, 비대한 주장은 독립 노드로 분할한다."
+            "Consider consolidating or splitting the observation section. There is no hard limit. The "
+            "provenance ledger preserves the full history. Combine adjacent or duplicate observations using "
+            "multiple coordinates and split oversized claims into independent nodes."
         ),
     }
     if unmerged > 0:
@@ -329,8 +334,7 @@ def size_feedback(path, body: str) -> dict:
         # 짧게만 싣는다. 이 안내는 긴 노드를 고칠 때마다 응답에 붙어 대화에 쌓이고, 주장을 가르는
         # 자세한 기준(`CLAIM_GUIDANCE`)은 정리 검토와 대화 검토의 지시문에 이미 실린다. "삭제의 근거가
         # 아니다"는 남긴다 — 길다는 말만 들으면 지식을 덜어 내는 쪽으로 읽힐 수 있다.
-        "instruction": "본문이 길다 — 길이는 삭제의 근거가 아니다. 목차(view=outline)와 필요한 절만 읽고, "
-                       "진행 일지를 덧붙이지 말고 독립 주장은 별도 노드로 증류한다."}}
+        "instruction": "Length alone is no reason to delete content. Use view=outline. Split claims. Omit progress logs."}}
 
 
 def edge_report(node) -> dict:
@@ -379,8 +383,9 @@ def hub_summary_feedback(path: Path, summary: str) -> dict:
         if residual:
             return {}
     return {"hub_summary_note": (
-        "허브 summary가 비어 있거나 동어반복·상투어다 — 세션 시작 지도(MOC)에 그대로 표시되므로 "
-        "하위 노드들이 다루는 구체적 주제어(80자 이내)를 적어라."
+        "The hub summary is blank, repetitive, or generic. It appears verbatim on the knowledge map (MOC) "
+        "at the start of each session. Use specific keywords for the topics covered by the child nodes (80 "
+        "characters or fewer)."
     )}
 
 
@@ -410,8 +415,8 @@ def title_date_feedback(vault: Vault, title: str, body: str, today: str) -> dict
     if latest >= today:
         return {}
     return {"title_date_note": (
-        f"제목에 실행일({today})이 들어 있으나 인용한 라운드는 모두 그 이전({latest})이다 — "
-        "원본 대화의 날짜를 뜻한 제목이라면 확인하라."
+        f"The title includes the run date ({today}), but even the latest cited round is earlier ({latest}). "
+        "Check the date in the title if it is meant to be the date of the original conversation."
     )}
 
 
@@ -427,21 +432,23 @@ def _pending_references(vault: Vault, refs: list[dict]) -> dict:
             active = validate.validator_active(vault, "evidence-section", strict=True)
         except (OSError, ValueError, TypeError):  # 저장은 끝났다. 대장 판독·행 해석 실패는 영향만 미확정이다.
             active = failures = None
-            effect = "검증 설정을 읽지 못해 전체 검증에 미치는 영향을 확인할 수 없다."
+            effect = "Could not read the validation settings, so the effect on full validation is unknown."
         else:
             failures = len(pending) if active else 0
-            effect = ("전체 검증에서 근거 절 실패(FAIL)로 집계된다." if active else
-                      "근거 절 규칙이 비활성이라 전체 검증에서 보고만 한다.")
+            effect = ("Full validation counts this as an evidence section failure (FAIL)." if active else
+                      "Full validation only reports this because the evidence section rule is inactive.")
         review["validation"] = {"rule": "evidence-section", "active": active,
                                 "new": added, "existing": existing, "fail_count": failures}
-        impact = (f"미해결 관측 출처 {len(pending)}건(신규 {added}건, 기존 {existing}건). {effect} "
-                  "Git 축약 표기(owner/repo@sha:path)는 내부 파일 경로로 해석된다. ")
+        impact = (f"Unresolved observation sources: {len(pending)} (new: {added}, existing: {existing}). "
+                  f"{effect} Git shorthand (owner/repo@sha:path) is interpreted as an internal file path. ")
     review["instruction"] = (
-        f"내용은 저장됐다. 참조 검토는 미결이다. {impact}노드 근거는 search/read_node의 정확한 제목으로 "
-        "derived-from에, 비노드 근거는 관측 절에 적는다. 대화는 cite_round의 coordinate, "
-        "내부 파일은 루트 기준 경로, 외부 파일은 연결한 별칭:상대경로 또는 확인한 URL을 쓴다. "
-        "원료는 지식 노드나 허브가 아니다. 빈 가짜 노드를 만들지 말라. "
-        "organization plan --scope <scope>가 다음 검토로 이어받는다.")
+        f"Content saved. Reference review is still pending. {impact}For evidence from a node, enter its "
+        "exact title from search or read_node in derived-from. For other sources, add a coordinate to the "
+        "observation section. Use the coordinate from cite_round for conversations, a path relative to the "
+        "vault root for source material in the vault, alias:relative/path for external files, and a "
+        "verified URL for anything else. Source material is neither a knowledge node nor a hub. Do not "
+        "create empty placeholder nodes. organization plan --scope <scope> carries the pending references "
+        "forward to the next review.")
     return review
 
 
@@ -483,13 +490,12 @@ def cas(path: Path, expect_hash: str | None, body_given: bool, *, current_hash: 
         # 부분 편집이면 해시가 아예 필요 없다. 전문을 통째로 갈아야 하는 경우는
         # 읽는 것이 옳고, 그때의 `read_node`는 "해시만 알려고" 부르는 것이 아니다.
         raise WriteError(
-            "본문 전체 치환에는 읽은 상태의 해시(expect_hash)가 필요하다 — "
-            "쓰지 않았다",
-            ["고칠 자리가 정해져 있으면 `old_text`/`new_text` 앵커 편집을 쓰라 "
-             "— 해시가 필요 없다. `read_node(view=고칠 문장)`이 그 자리를 앞뒤 문단째 "
-             "주고, 그 `body`가 곧 `old_text`다. 전문을 통째로 갈아야 하면 `read_node`로 지금 "
-             "본문을 읽고 그 응답의 `hash`를 그대로 넣어라."])
+            "Replacing the entire body requires the hash of the state you read (expect_hash) — nothing was written",
+            ["If you know which passage to change, use an anchored edit with `old_text` and `new_text`. No "
+             "hash is required. `read_node(view=<text to edit>)` returns the passage and its surrounding "
+             "paragraphs. Use the returned `body` as `old_text`. To replace the entire body, read it with `read_node` "
+             "and pass the returned `hash` unchanged."])
     actual = current_hash if current_hash is not None else sha256_file(path)
     if expect_hash and actual != expect_hash:
         raise WriteError(
-            "그 사이 노드가 변경됐다 — 다시 읽고 재시도하라 (CAS 불일치)")
+            "The node has changed since you read it — read it again and retry (CAS mismatch)")

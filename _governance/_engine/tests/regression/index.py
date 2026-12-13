@@ -109,7 +109,7 @@ def test_incomplete_scan_refuses_writes():
                 r = call()
                 check(f"불완전 관측에서 {label} 거부", r.get("ok") is False, r)
                 check(f"{label} 거부가 못 읽은 자리를 지목한다",
-                      any("열거 불가" in v for v in r.get("violations", [])), r)
+                      any("Cannot list entries" in v for v in r.get("violations", [])), r)
             # 읽기도 불완전 관측을 **접어 두지 않는다** — 키로 붙잡으면 그
             # 자리가 다시 읽히게 된 뒤에도 낡은 그림을 계속 쓴다.
             import mcp_server as M
@@ -216,7 +216,7 @@ def test_duplicate_id_refused():
 
         r1 = _w(write.update_node, VAULT, nid, body="바뀐 본문")
         check("쓰기는 거부한다", r1.get("ok") is False, r1)
-        check("거부가 중복을 지목한다", "같은 id" in str(r1), r1)
+        check("거부가 중복을 지목한다", "same ID" in str(r1), r1)
 
         # 세 번째 해석 경로도 고르지 않는다. 지금 생산 호출자는 없지만
         # 동점 규칙이 갈린 채로 두면 다음 호출자가 함정을 다시 연다.
@@ -282,8 +282,8 @@ def test_duplicate_id_by_name_refused():
                 check(f"이름 읽기는 사본을 내주지 않는다: {h}",
                       "error" in rr and str(want) in rr["error"], rr)
                 check(f"읽기 거부가 갈 길을 준다: {h}",
-                      "동일성 사고" in rr.get("error", "")
-                      and "vault 밖" in rr.get("error", ""), rr)
+                      "identity problem" in rr.get("error", "")
+                      and "out of the vault" in rr.get("error", ""), rr)
             r1 = _w(write.update_node, VAULT, "regr-dupn", old_text="ORIGINAL", new_text="X")
             check("이름 쓰기는 거부한다(전수 판독 없이)",
                   r1.get("ok") is False and str(want) in str(r1), r1)
@@ -295,7 +295,7 @@ def test_duplicate_id_by_name_refused():
                 ["regr-dupn", "regr-dupn restored"], "사본")
         check("후보 상정은 동일성 사고로 거부하고 해소 길을 준다",
               rc.get("ok") is False
-              and any("동일성 사고" in v for v in rc.get("violations", [])), rc)
+              and any("identity problem" in v for v in rc.get("violations", [])), rc)
         check("어느 쪽도 바뀌지 않았다", (p.read_bytes(), twin.read_bytes()) == before)
 
         # 손으로 id에 따옴표를 친 사본도 같은 id다 — 판정은 계약 파서가 한다
@@ -360,14 +360,14 @@ def test_same_file_link_is_duplicate():
         for h in ("regr-link", "regr-link alias"):
             rr = M.read_node(h)
             check(f"링크 이름 읽기도 거부한다: {h}",
-                  "error" in rr and "동일성 사고" in rr["error"], rr)
+                  "error" in rr and "identity problem" in rr["error"], rr)
         r1 = _w(write.update_node, VAULT, "regr-link", summary="고침")
         check("링크가 걸린 노드는 이름 쓰기를 거부한다", r1.get("ok") is False, r1)
-        check("거부가 링크를 지우라고 알린다", "링크를 지워" in str(r1), r1)
+        check("거부가 링크를 지우라고 알린다", "remove the link" in str(r1), r1)
         check("바이트는 그대로다", p.read_bytes() == before)
         fails = str(validate.run(VAULT, cli.published_tools)["fail"])
         check("검증기가 링크를 id 중복으로 보고하고 지우라고 알린다",
-              "id 중복" in fails and "같은 파일로 가는 링크" in fails, fails[:600])
+              "Duplicate ID" in fails and "both paths point to the same file" in fails, fails[:600])
         alias.unlink()
         _age_all()
         check("링크를 지우면 이름 읽기 복구", "error" not in M.read_node("regr-link"))
@@ -395,7 +395,7 @@ def test_scan_confinement_and_case():
         check("다른 군집에 같은 이름을 만들지 못한다 — 전역 유일이 선다",
               r.get("ok") is False, r)
         check("거부가 동명임을 밝힌다",
-              any("이미 있다" in v for v in r.get("violations", [])), r)
+              any("already exists" in v for v in r.get("violations", [])), r)
         (ROOT / "00_Scope/W2/regr-Case.md").unlink(missing_ok=True)
     finally:
         up.unlink(missing_ok=True)
@@ -909,7 +909,7 @@ def test_engine_epoch_fence():
             r = call()
             check(f"낡은 프로세스의 {name} 거부", r.get("ok") is False, r)
             check(f"{name} 거부가 재기동을 지시한다",
-                  any("재기동" in v for v in r.get("violations", [])), r)
+                  any("Restart this server" in v for v in r.get("violations", [])), r)
         vio = surfaces["create_node"]()["violations"]
         check("거부는 적재판과 디스크판을 함께 보인다",
               any("0000deadbeef" in v and epoch.on_disk() in v for v in vio), vio)

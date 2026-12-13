@@ -24,7 +24,7 @@ def protect(vault: Vault, region: str, reason: str = "", *, expect_work: str | N
     with (contextlib.nullcontext() if _locked else mutation_lock(vault)):
         d = resolve_in_root(vault, region)
         if d is None or not d.is_dir():
-            raise ValueError(f"영역이 vault 안의 디렉터리가 아니다: {region}")
+            raise ValueError(f"Region is not a directory inside the vault: {region}")
         reg = posix_rel(d, Path(os.path.realpath(vault.root)))
         # **성립할 수 없는 영역을 받지 않는다.** `region_tree.SKIP_DIRS`는 영역 **안**의
         # 하위 디렉터리에만 걸리고 루트 자신에는 걸리지 않아, 대장 구획을 영역으로
@@ -35,20 +35,20 @@ def protect(vault: Vault, region: str, reason: str = "", *, expect_work: str | N
         # 못하고 changeset이 해석되지 않는다.
         if reg == "." or set(Path(reg).parts) & region_tree.SKIP_DIRS:
             raise ValueError(
-                f"영역이 될 수 없는 구획이다: {reg} — 대장·저장소 살림살이 구획"
-                f"({', '.join(sorted(region_tree.SKIP_DIRS))})과 vault 루트는 승인본이 "
-                f"자기 자신을 담게 되어 판정이 성립하지 않는다")
+                f"Cannot protect this directory: {reg} — protecting the vault root or a directory reserved "
+                f"for ledgers or repository maintenance ({', '.join(sorted(region_tree.SKIP_DIRS))}) would "
+                "make the approved snapshot include itself, invalidating the check")
         recs = approvals.records(vault)
         if approvals.state(vault, reg, recs) == "stale":
             # is_protected는 stale에서 False라 이중지정 거부를 통과한다 — 분기
             # 영역을 검토 없이 재봉인하지 않도록 stale을 먼저 막는다.
-            raise ValueError(f"stale 영역이다 — 인과 분기 해소가 먼저다: {reg}")
+            raise ValueError(f"Region is stale — resolve causal divergence first: {reg}")
         if approvals.is_protected(vault, reg, recs):
-            raise ValueError(f"이미 보호 중인 영역이다: {reg}")
+            raise ValueError(f"Region already protected: {reg}")
         accepted = region_tree.store_tree(vault, d)
         if expect_work is not None and accepted != expect_work:
             raise ValueError(
-                "확인한 작업본이 그 사이 바뀌었다 — 지정하지 않았다 (작업본 측 CAS)")
+                "The working copy changed after confirmation — protection was not enabled (working-copy CAS)")
         return ledger_append(approvals.ledger_path(vault), {
             "kind": "protect", "region": reg, "base": None,
             "accepted": accepted, "moves_seen": approvals.moves_boundary(vault),
@@ -65,7 +65,7 @@ def protect(vault: Vault, region: str, reason: str = "", *, expect_work: str | N
             # (반려처럼 파괴적인 조작에만 작업본 결속을 건다).
             expect=lambda recs2: (
                 None if approvals.state(vault, reg, recs2) == "unprotected" else
-                f"그 사이 상태가 바뀌었다(다른 기기 기록 유입) — "
+                "The state changed when records arrived from another device — "
                 f"{approvals.state(vault, reg, recs2)}: {reg}"))
 
 
@@ -100,31 +100,34 @@ def approve_locked(vault: Vault, region: str, base: str, expect_work: str,
     """Shared CAS; updater already owns the mutation lock across its transaction."""
     d = resolve_in_root(vault, region)
     if d is None or not d.is_dir():
-        raise ValueError(f"영역이 vault 안의 디렉터리가 아니다: {region}")
+        raise ValueError(f"Region is not a directory inside the vault: {region}")
     reg = posix_rel(d, Path(os.path.realpath(vault.root)))
     recs = approvals.records(vault)
     st = approvals.state(vault, reg, recs)
     if st == "unprotected":
-        raise ValueError(f"보호 중이 아니다: {reg}")
+        raise ValueError(f"Not protected: {reg}")
     sealing = (st == "stale")
     if expect_work is None or (base is None) != sealing\
             or (seal_heads is not None) != sealing or (sealing and not seal_heads):
         raise ValueError(
-            "stale 영역의 봉합 승인은 base 없이(None), 검토한 갈래 집합"
-            f"(seal_heads)과 함께 한다 — 현행 승인본이 유일하지 않다: {reg}"
+            "To join the approval branches of a stale region, use base=None and pass the reviewed branch "
+            f"heads in seal_heads — there is no single current approved snapshot: {reg}"
             if sealing else
-            "base·expect_work(검토한 승인본·작업본)는 필수다 — 양측 CAS를 "
-            "건너뛸 수 없다 (base=None·seal_heads는 stale 봉합에서만)")
+            "Both base (the approved snapshot you reviewed) and expect_work (the working copy you reviewed) "
+            "are required — neither CAS check can be skipped (use base=None with seal_heads only to join "
+            "the approval branches of a stale region)")
     if sealing:
         now_heads = {r["rid"] for r in causal_maxima(recs, reg, None, "region")}
         if now_heads != set(seal_heads):
             raise ValueError(
-                "갈래가 그 사이 바뀌었다(다른 기기 기록 유입) — 갈래를 다시 "
-                f"보고 봉합하라: 검토={sorted(seal_heads)} 현행={sorted(now_heads)}")
+                "The approval branches changed when records arrived from another device — review the "
+                f"branches again before joining them: reviewed={sorted(seal_heads)} current="
+                f"{sorted(now_heads)}")
     cur = approvals.approved_hash(vault, reg, recs)
     if not sealing and cur != base:
         raise ValueError(
-            f"검토가 전제한 승인본이 현행이 아니다 (승인본 측 CAS): 전제={base} 현행={cur}")
+            "The approved snapshot used for the review is no longer current (approved-snapshot CAS): "
+            f"expected={base} current={cur}")
     # 작업본을 **한 번** 읽어 박제하고, 그 **같은** tree를 작업본 측 CAS에
     # 쓴다 — 검사한 상태와 박제한 상태가 언제나 동일해야 검토하지 않은 변경이
     # 끼어들 창(TOCTOU)이 없다. 별도 판독으로 검사하고 또 다른 판독을 박제하면
@@ -132,9 +135,9 @@ def approve_locked(vault: Vault, region: str, base: str, expect_work: str,
     accepted = region_tree.store_tree(vault, d)         # 승인 시점 작업본을 박제·해시(단일 판독)
     if accepted != expect_work:
         raise ValueError(
-            "검토한 작업본이 그 사이 바뀌었다 — 다시 검토하라 (작업본 측 CAS)")
+            "The working copy has changed since the review — review it again (working-copy CAS)")
     if not sealing and accepted == cur:
-        raise ValueError("변경집합이 없다 — 승인할 pending 차이가 없다")
+        raise ValueError("No changeset — no pending diff to approve")
     # 승인본 측 CAS를 **대장 잠금 안에서 다시** 본다 — 위 검사와 append 사이에
     # 영역 전수 판독(`region_tree.store_tree`)이 있어 창이 길다. 그 사이 다른 기기의 승인이
     # 동기화로 들어오면, 못 본 채 붙은 이 행이 그 기록의 인과 자식이 되어
@@ -148,8 +151,8 @@ def approve_locked(vault: Vault, region: str, base: str, expect_work: str,
                                                       "region")}
                      == set(seal_heads) if sealing
                      else approvals.approved_hash(vault, reg, recs2) == base) else
-            "승인본이 그 사이 바뀌었다(다른 기기 기록 유입) — 다시 검토하라"
-            f" (승인본 측 CAS): 전제={base} 현행={approvals.approved_hash(vault, reg, recs2)}"))
+            "The approved snapshot changed when records arrived from another device — review it again "
+            f"(approved-snapshot CAS): expected={base} current={approvals.approved_hash(vault, reg, recs2)}"))
 
 
 def _exact(vault: Vault, rel: str, names: dict | None = None) -> Path:
@@ -177,9 +180,9 @@ def _exact(vault: Vault, rel: str, names: dict | None = None) -> Path:
         q = q / part
     if c is None:
         raise ValueError(
-            f"반려할 경로가 그 이름 그대로의 자리가 아니다(대소문자·정규화만 바뀐 이름·"
-            f"정션/링크 너머·vault 밖) — 아무것도 건드리지 않았다. 승인된 이름으로 "
-            f"되돌리거나 링크를 치우거나, 지금 상태를 승인하라: {rel}")
+            "Cannot revert this path as specified — its case or normalization differs, it crosses a "
+            "junction or link, or it lies outside the vault. No changes were made. Restore the approved "
+            f"name, remove the link, or approve the current state: {rel}")
     return Path(os.path.realpath(vault.root)) / c
 
 
@@ -206,13 +209,12 @@ def _resolve_unmove_pair(vault: Vault, at: str, origin: str, targets: set) -> tu
     if case_cand is not None and at != origin:
         if str(case_cand) in targets:
             raise ValueError(
-                f"이동 원위치가 이미 차 있다 — 그 자리를 치우면 반려가 이동을 되돌린다: {origin}")
+                f"The original path is already occupied — clear it so the revert can undo the move: {origin}")
         return src, case_cand
     dst = _exact(vault, origin)
     if dst.exists() or str(dst) in targets:
         raise ValueError(
-            f"이동 원위치가 이미 차 있다 — 그 자리를 치우면 반려가 이동을 "
-            f"되돌린다: {origin}")
+            f"The original path is already occupied — clear it so the revert can undo the move: {origin}")
     return src, dst
 
 
@@ -262,7 +264,8 @@ def _run_one_dir_swap(vault: Vault, swap: dict, region_real: Path) -> None:
         if (want_path is None or os.path.lexists(want_path) or cur_exact is not None
                 or not Path(os.path.realpath(tmp_exact)).is_relative_to(region_real)):
             raise ValueError(
-                "반려 복구 충돌 — 목적지 폴더 자리에 예상 밖 항목이 있어 덮어쓰지 않았다(저널·임시 폴더 보존)")
+                "Revert recovery conflict — an unexpected entry at the destination folder path was left "
+                "intact (journal and temporary folder preserved)")
         os.replace(tmp_exact, want_path)
         fsync_dir(want_path.parent)
         return
@@ -270,10 +273,12 @@ def _run_one_dir_swap(vault: Vault, swap: dict, region_real: Path) -> None:
         return
     if want_exact is not None and not graph.same_file(cur_exact, want_exact):
         raise ValueError(
-            "반려 복구 충돌 — 목적지 폴더 자리에 예상 밖 항목이 있어 덮어쓰지 않았다(저널·폴더 보존)")
+            "Revert recovery conflict — an unexpected entry at the destination folder path was left intact "
+            "(journal and folder preserved)")
     if tmp_path is None or want_path is None or os.path.lexists(tmp_path):
         raise ValueError(
-            "반려 복구 충돌 — 임시 폴더 자리에 예상 밖 항목이 있어 덮어쓰지 않았다(저널·폴더 보존)")
+            "Revert recovery conflict — an unexpected entry at the temporary folder path was left intact "
+            "(journal and folder preserved)")
     os.replace(cur_exact, tmp_path)
     fsync_dir(tmp_path.parent)
     os.replace(tmp_path, want_path)
@@ -440,32 +445,36 @@ def revert(vault: Vault, region: str, base: str, expect_work: str, reason: str =
     with mutation_lock(vault):   # 엔진이 내는 변경을 직렬화
         d = resolve_in_root(vault, region)
         if d is None:
-            raise ValueError(f"영역이 vault 안의 경로가 아니다: {region}")
+            raise ValueError(f"Region is not a path inside the vault: {region}")
         if d.exists() and not d.is_dir():
             # 경로 진단이 인자 검사보다 **먼저**다 — 이 상태에서는 작업본을 판정할
             # 수 없어 호출부가 expect_work=None을 넘기게 되는데, 그때 인자 탓으로
             # 보고하면 사용자가 실제 원인(치울 객체)을 못 본다.
             raise ValueError(
-                f"영역 경로에 디렉터리가 아닌 것이 있다 — 그것을 치우면(rm) 반려가 "
-                f"승인본을 복원한다. 엔진은 승인본 밖 객체를 대신 지우지 않는다: {region}")
+                "An item at the region path is not a directory — remove it (rm) so the revert can restore "
+                "the approved snapshot. The engine will not delete items outside the approved snapshot for "
+                f"you: {region}")
         if base is None or expect_work is None:
             raise ValueError(
-                "base·expect_work(검토한 승인본·작업본)는 필수다 — 반려는 파괴적이다")
+                "Both base (the approved snapshot you reviewed) and expect_work (the working copy you "
+                "reviewed) are required — revert is destructive")
         reg = posix_rel(d, Path(os.path.realpath(vault.root)))
         recs = approvals.records(vault)
         st = approvals.state(vault, reg, recs)
         if st == "stale":
-            raise ValueError(f"stale 영역이다 — 인과 분기 해소가 먼저다: {reg}")
+            raise ValueError(f"Region is stale — resolve causal divergence first: {reg}")
         if st == "unprotected":
-            raise ValueError(f"보호 중이 아니다: {reg}")
+            raise ValueError(f"Not protected: {reg}")
         cur = approvals.approved_hash(vault, reg, recs)
         if cur != base:
             raise ValueError(
-                f"검토가 전제한 승인본이 현행이 아니다 (승인본 측): 전제={base} 현행={cur}")
+                "Approved snapshot check failed — the snapshot used for the review is no longer current: "
+                f"expected={base} current={cur}")
         table = region_tree.tree_table_for_region(vault, reg, base)
         if table is None:
             raise ValueError(
-                f"승인본 manifest를 해석하지 못했다(부재·영역 불일치) — 복원 불가: {base}")
+                "Cannot restore the approved snapshot — its manifest is missing or refers to a different "
+                f"region: {base}")
         # 개정 전 형상의 승인본이면 **파괴 전에** 멈춘다(§3 4항). 제외 구획
         # 항목은 위에서 걸러졌으므로 복원이 그 자리를 덮지는 않지만, 그 승인본은
         # 새 규칙의 작업본 tree와 결코 같아질 수 없어 마지막 확인에서 어차피
@@ -490,14 +499,14 @@ def revert(vault: Vault, region: str, base: str, expect_work: str, reason: str =
         lost = sorted((live & set(stored)) - set(table))
         if lost:
             raise ValueError(
-                "복원 계획이 승인본에 든 현재 파일을 지운다 — 제외 판정과 작업본 "
-                "스캔이 어긋났다(반려하지 않았다): "
-                + ", ".join(lost[:5]) + (" 외" if len(lost) > 5 else ""))
+                "Revert aborted — the exclusion check and the working copy scan disagree. The restore plan "
+                "would delete existing files listed in the approved snapshot: "
+                + ", ".join(lost[:5]) + (" and others" if len(lost) > 5 else ""))
         discarded = region_tree.working_tree_hash(vault, reg)    # 복원 **전** — 실제로 버려지는 상태(감사)
         if discarded != expect_work:
             raise ValueError(
-                "버릴 변경집합이 검토한 것과 다르다 — 다시 검토하라 (작업본 측): "
-                f"검토={expect_work} 현재={discarded}")
+                "Working copy check failed — the changeset to discard differs from the one you reviewed. "
+                f"Review it again: reviewed={expect_work} current={discarded}")
 
         unmoves = _plan_revert_unmoves(vault, d, reg, base, table, recs)  # 이동 복원 계획(무변)
         staged = _stage_tree(vault, d, table, unmoves)     # 준비 — 아직 아무것도 건드리지 않았다
@@ -506,12 +515,12 @@ def revert(vault: Vault, region: str, base: str, expect_work: str, reason: str =
         # 전제는 기록의 정직성만이 아니라 파일을 건드리기 전에 유효해야 한다 —
         # 사후 검사는 기록만 막을 뿐 파괴는 이미 끝난 뒤다.
         if approvals.approved_hash(vault, reg) != base:
-            raise ValueError(f"승인본이 그 사이 바뀌었다(다른 기기 기록 유입) — "
-                             f"작업본을 건드리지 않았다: {reg}")
+            raise ValueError("The approved snapshot changed when records arrived from another device — the "
+                             f"working copy was left untouched: {reg}")
         work = region_tree.working_tree_hash(vault, reg)
         if work != expect_work:
-            raise ValueError("버릴 변경집합이 그 사이 바뀌었다 — 다시 검토하라 "
-                             f"(작업본 측): 검토={expect_work} 현재={work}")
+            raise ValueError("Working copy check failed — the changeset to discard has changed since the "
+                             f"review. Review it again: reviewed={expect_work} current={work}")
         # 여기부터 파괴적이다. 이동의 원상 복원이 먼저다 — 안으로 온 노드는
         # 삭제 순회가 보기 전에 원위치로 나가고, 밖으로 간 노드는 승인본 내용
         # 쓰기가 덮기 전에 제자리로 돌아온다(순서가 뒤면 밖의 내용이 승인본을
@@ -534,7 +543,7 @@ def revert(vault: Vault, region: str, base: str, expect_work: str, reason: str =
                 record_base = rederived
         if now != record_base:
             raise ValueError(
-                "복원이 승인본과 일치하지 않는다 — revert를 기록하지 않았다(fail-closed)")
+                "Restored state does not match the approved snapshot — revert was not recorded (fail-closed)")
         row = _record_revert(vault, reg, base, record_base, discarded, reason, plan)
         _post_revert_renames(vault, reg, revert_ctx)
         return row
@@ -543,7 +552,7 @@ def revert(vault: Vault, region: str, base: str, expect_work: str, reason: str =
 def _record_revert(vault: Vault, reg: str, base: str, record_base: str, discarded: str,
                    reason: str, plan: dict | None) -> dict:
     """출처 취소까지 내구화한 뒤에만 동기화되는 반려 기록을 남긴다."""
-    changed = f"승인본이 그 사이 바뀌었다(다른 기기 기록 유입) — 다시 보라: {reg}"
+    changed = f"The approved snapshot changed when records arrived from another device — check it again: {reg}"
     if plan:
         if (approvals.region_record(vault, reg) or {}).get("rid") != plan["prior"]:
             raise ValueError(changed)
@@ -570,12 +579,12 @@ def unprotect(vault: Vault, region: str, reason: str = "") -> dict:
         recs = approvals.records(vault)
         st = approvals.state(vault, reg, recs)
         if st == "stale":
-            raise ValueError(f"stale 영역이다 — 인과 분기 해소가 먼저다: {reg}")
+            raise ValueError(f"Region is stale — resolve causal divergence first: {reg}")
         if st == "unprotected":
-            raise ValueError(f"보호 중이 아니다: {reg}")
+            raise ValueError(f"Not protected: {reg}")
         if st == "pending":
             raise ValueError(
-                "미처리 변경집합이 있다 — 해제 전에 승인 또는 반려로 처분하라 (시행령 §6 5항)")
+                "A changeset is pending — approve or revert it before unprotecting the region (Bylaws §6(5))")
         provenance.finish_revert(vault)
         base = approvals.approved_hash(vault, reg, recs)
         return ledger_append(approvals.ledger_path(vault), {
@@ -584,8 +593,8 @@ def unprotect(vault: Vault, region: str, reason: str = "") -> dict:
             expect=lambda recs2: (            # 유입된 승인을 해제로 덮지 않는다
                 None if (approvals.state(vault, reg, recs2) == "clean"
                          and approvals.approved_hash(vault, reg, recs2) == base) else
-                "그 사이 승인 기록이 바뀌었다(다른 기기 기록 유입) — 해제 전에 "
-                f"다시 보라: {reg}"))
+                "The approval record changed when records arrived from another device — check it again "
+                f"before unprotecting the region: {reg}"))
 
 
 def _stage_path(vault: Vault, rel: str, names: dict, case_homes: dict[str, Path],
@@ -627,17 +636,17 @@ def _stage_tree(vault: Vault, region_dir: Path, table: dict[str, str],
         # 반영 도중 mkdir·replace가 실패해 앞선 파일만 덮인 **부분 복원**이 된다.
         if p.is_dir():
             raise ValueError(
-                f"복원 대상 자리에 디렉터리가 있다 — 구조를 먼저 바로잡으라: {rel}")
+                f"A directory occupies the restore path — fix the directory structure first: {rel}")
         for anc in p.parents:
             if anc == region_real:
                 break
             if anc.exists() and not anc.is_dir():
                 raise ValueError(
-                    f"복원 경로의 부모가 디렉터리가 아니다 — 구조를 먼저 "
-                    f"바로잡으라: {rel} ({posix_rel(anc, Path(os.path.realpath(vault.root)))})")
+                    "An ancestor of the restore path is not a directory — fix the directory structure "
+                    f"first: {rel} ({posix_rel(anc, Path(os.path.realpath(vault.root)))})")
         data = region_tree.store_get(vault, h)
         if data is None:
-            raise ValueError(f"승인본 blob 부재 — 복원 불가: {rel} {h}")
+            raise ValueError(f"Cannot restore the file — a blob is missing from the approved snapshot: {rel} {h}")
         staged.append((p, data))
     return staged
 
@@ -665,7 +674,7 @@ def _apply_tree(vault: Vault, region_dir: Path, table: dict[str, str],
                 pass                      # 이미 없음 — 정상
             except OSError as e:
                 raise ValueError(
-                    f"승인본 밖 파일 삭제 실패 — 복원 미완료: {rel} ({e})") from e
+                    f"Restore incomplete — failed to delete a file outside the approved snapshot: {rel} ({e})") from e
             fsync_dir(p.parent)           # 삭제 엔트리 내구화
 
 
@@ -755,7 +764,7 @@ def _collect_outside_for_one(vault: Vault, idx, region_real: Path, root_real: Pa
                 raw_before = p.read_bytes()
             except OSError as e:
                 raise ValueError(
-                    f"반려 전 영역 밖 역참조 판독 실패 — 반려하지 않았다: "
+                    "Revert aborted — could not read a back-reference outside the region: "
                     f"{posix_rel(p, vault.root)} ({e})") from e
         try:
             node = contract.parse_bytes(p, raw_before)
@@ -952,8 +961,9 @@ def _verify_outside_boundary(vault: Vault, p: Path, alt_path: str | None,
         other = set(approvals.containing_regions(vault, cand)) - region_regs
         if other:
             raise ValueError(
-                f"반려 저널 재개 중단 — 영역 밖 역참조가 다른 보호영역에 속함(저널 보존): "
-                f"{posix_rel(cand, vault.root)} ({', '.join(sorted(other))})")
+                "Aborted while resuming the revert journal — a back-reference outside the region belongs to "
+                f"another protected region (journal preserved): {posix_rel(cand, vault.root)} ("
+                f"{', '.join(sorted(other))})")
 
 
 def _reconcile_outside_entry(vault: Vault, entry: dict,
@@ -969,7 +979,7 @@ def _reconcile_outside_entry(vault: Vault, entry: dict,
         cur_bytes = p.read_bytes()
     except OSError as e:
         raise ValueError(
-            f"반려 전 영역 밖 역참조 판독 실패 — 반려하지 않았다: {entry['path']} ({e})") from e
+            f"Revert aborted — could not read a back-reference outside the region: {entry['path']} ({e})") from e
     old_b, new_b = entry["old_text"].encode("utf-8"), entry["new_text"].encode("utf-8")
     cur_h, expected_id = sha256_bytes(cur_bytes), entry.get("id") or ""
     if cur_h == entry["new_hash"]:
@@ -979,13 +989,14 @@ def _reconcile_outside_entry(vault: Vault, entry: dict,
     except ValueError as e:
         if expected_id:
             raise ValueError(
-                f"반려 저널 재개 중단 — 영역 밖 역참조 노드 판독 불가(저널 보존): "
-                f"{posix_rel(p, vault.root)} ({e})") from e
+                "Aborted while resuming the revert journal — cannot read the back-reference node outside "
+                f"the region (journal preserved): {posix_rel(p, vault.root)} ({e})") from e
         return None, b"", b"", "", False
     if expected_id and cur_node.id != expected_id:
         raise ValueError(
-            f"반려 저널 재개 중단 — 영역 밖 역참조 노드 동일성 불일치(저널 보존): "
-            f"{posix_rel(p, vault.root)} (기대={expected_id}, 현재={cur_node.id})")
+            "Aborted while resuming the revert journal — the back-reference node outside the region has a "
+            f"different ID (journal preserved): {posix_rel(p, vault.root)} (expected={expected_id}, current="
+            f"{cur_node.id})")
     if cur_h == entry["old_hash"]:
         return p, old_b, new_b, expected_id or cur_node.id, True
     live = _live_reverse_outside(vault, p, cur_bytes, renames, path_moves)
@@ -1019,7 +1030,7 @@ def _apply_outside_journal(vault: Vault, d: Path, ctx: dict, reg: str, *,
                     _rollback_outside_reverts(written)
                     _clear_revert_journal(vault, reg)
                 raise ValueError(
-                    f"반려 전 영역 밖 역참조 원복 실패 — 반려하지 않았다: "
+                    "Revert aborted — could not restore a back-reference outside the region: "
                     f"{posix_rel(p, vault.root)} ({e})") from e
             written.append((p, orig_b))
         if nid:
@@ -1148,7 +1159,7 @@ def _flush_and_provenance_boundary(vault: Vault, reg: str, accepted: str) -> lis
             flushed.add(eid)
     b = provenance.boundary(vault)
     if flushed and not (flushed <= provenance.accepted_event_ids(provenance.read_rows(vault), set(b))):
-        raise ValueError("승인 직전 출처 원장 경계 반영 확인 실패 — 승인하지 않았다")
+        raise ValueError("Could not verify the provenance ledger boundary before approval. Nothing was approved.")
     return b
 
 

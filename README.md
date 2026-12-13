@@ -101,7 +101,7 @@ hooks prompt it.
    which it holds in context, together with the shared memory and distills what
    will last into nodes. It cites only the turns a node needs as evidence: the
    engine copies your words from the transcript into `_cited/`, and the node's
-   `# 관측` (observation) section points to that round. A conversation that ends before its
+   `# Observations` (or `# 관측`) section points to that round. A conversation that ends before its
    review is picked up later by the batch growth run, which reads only its
    unreviewed turns from the transcript on this device.
 3. **Connect and organize.** A node about the same claim is updated, not
@@ -228,7 +228,7 @@ checks each connection.
 [Getting started](docs/GETTING-STARTED.md#step-2-install-the-engine-and-record-the-release-baseline)
 shows the same steps one command at a time.
 
-- **Automatic capture.** After registration, send **osk 활성화 확인** as the
+- **Automatic capture.** After registration, send **Verify OSK activation** as the
   first message of a new conversation. After the answer, run
   `python _governance/_engine/scripts/setup.py doctor --harness codex --verify`.
   Replace `codex` with `claude`, `kiro` or `antigravity` as appropriate.

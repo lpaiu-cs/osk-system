@@ -50,9 +50,10 @@ LIMIT_FLOOR, LIMIT_BEFORE = 6, 3         # L의 하한, 첫 조정 전의 L(기�
 KEEP_WITHIN = 3                          # 새 L과 지금 L의 차가 이보다 작으면 그대로 둔다
 # Scope 묶음 단가의 첫 추정(작업당 12만~15만)의 위쪽 — 적체 추정에 쓴다. 실측이 있으면 그것을 쓴다.
 SCOPE_UNIT_COST = 150_000
-BACKLOG_COMMAND = ("`osk growth run --daily --backlog --command-file .osk/growth-command.json`(Claude 워커가 "
-                   "있으면 `--command-file .osk/growth-command-claude.json`을 더한다)로 일괄로 돈다 — 하루 한도 "
-                   "없이 대기열이 빌 때까지 Scope 묶음만 돌고, 공급자는 주간 사용률 0.9에서 쉰다")
+BACKLOG_COMMAND = ("Run `osk growth run --daily --backlog --command-file .osk/growth-command.json` (append `--command-file .osk/growth-command-claude.json` "
+                   "if a Claude worker is available). This processes only Scope batches, with no daily cap, "
+                   "until the queue is empty. Each provider pauses when its weekly usage reaches 0.9 of its "
+                   "quota")
 DAYS = Path(".osk/growth/days.jsonl")    # 하루 실행의 멈춘 까닭과 묶음 수 — 기기 소유(Mechanism §9-4 5항)
 
 

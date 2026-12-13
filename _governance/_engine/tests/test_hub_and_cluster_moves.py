@@ -408,7 +408,7 @@ def test_decision3a_case_only_and_protected_revert() -> None:
     except WriteError as e:
         err_root = e
     check("보호영역 루트 자체는 move_cluster 개명·이동 거부",
-          err_root is not None and "보호영역 루트" in str(err_root)
+          err_root is not None and "root of a protected region" in str(err_root)
           and (_TMP / "00_Scope/W1/ProtSub/ProtSub.md").is_file(), err_root)
     approval_acts.unprotect(VAULT, "00_Scope/W1/ProtSub", "정리")
 
@@ -428,13 +428,13 @@ def test_decision3a_refusals_and_dup_stem_and_crash_recovery() -> None:
     check("dest_parent·new_name 둘 다 생략 시 거부", e_none is not None, e_none)
 
     e_top = _expect_err(lambda: node_moves.move_cluster(VAULT, "W1", new_name="W1Renamed"))
-    check("최상위 Scope 군집 개명 거부", e_top is not None and "최상위" in str(e_top), e_top)
+    check("최상위 Scope 군집 개명 거부", e_top is not None and "top-level" in str(e_top), e_top)
 
     e_top_d = _expect_err(lambda: node_moves.move_cluster(VAULT, "D1", new_name="D1Renamed"))
-    check("최상위 Domain 군집 개명 거부", e_top_d is not None and "최상위" in str(e_top_d), e_top_d)
+    check("최상위 Domain 군집 개명 거부", e_top_d is not None and "top-level" in str(e_top_d), e_top_d)
 
     e_top_p = _expect_err(lambda: node_moves.move_cluster(VAULT, "P1", new_name="P1Renamed"))
-    check("최상위 Person 군집 개명 거부", e_top_p is not None and "최상위" in str(e_top_p), e_top_p)
+    check("최상위 Person 군집 개명 거부", e_top_p is not None and "top-level" in str(e_top_p), e_top_p)
 
     e_ord = _expect_err(lambda: node_moves.move_cluster(VAULT, "RenRef", new_name="RenRef2"))
     check("일반 노드는 move_cluster 거부 및 rename_node 안내",
@@ -453,7 +453,7 @@ def test_decision3a_refusals_and_dup_stem_and_crash_recovery() -> None:
           e_rn_sub)
     e_rn_top = _expect_err(lambda: node_moves.rename_node(VAULT, "W1", "W1New"))
     check("rename_node 최상위 허브 거부 시 사용자 제안 안내 유지",
-          e_rn_top is not None and "사용자에게 제안" in "\n".join(e_rn_top.violations), e_rn_top)
+          e_rn_top is not None and "Propose the change to the user" in "\n".join(e_rn_top.violations), e_rn_top)
 
     # 2) 미완료 증류가 하위 자식에 걸려 있으면 move_cluster 개명 거부(실제 허브 배선 실패 유도)
     from osk import nodefile as _nf
@@ -476,7 +476,7 @@ def test_decision3a_refusals_and_dup_stem_and_crash_recovery() -> None:
     try:
         e_pend = _expect_err(lambda: node_moves.move_cluster(VAULT, "ProtSub", new_name="ProtSubPend"))
         check("하위 자식에 미완료 증류 있으면 move_cluster 개명 거부",
-              e_pend is not None and "미완료 증류" in str(e_pend), e_pend)
+              e_pend is not None and "pending distillation" in str(e_pend), e_pend)
     finally:
         distillation.resume(VAULT, "prb-pending-child", name="ProtOrphan")
 
@@ -555,7 +555,7 @@ def test_r1_cluster_crash_recovery_conflict_guards() -> None:
     old_in_new.write_text(edited_txt, encoding="utf-8")
     e_edit = _expect_err(lambda: node_moves.move_cluster(VAULT, "CrEdit", new_name="CrEditNew"))
     check("R1a 구 허브 내용 변조 시 복구 거부 및 저널·편집본 보존",
-          e_edit is not None and "바뀌어 덮어쓰지 않았다" in str(e_edit)
+          e_edit is not None and "changed after the interruption, so it was not overwritten" in str(e_edit)
           and node_moves._rename_journal_path(VAULT).is_file()
           and old_in_new.read_text(encoding="utf-8") == edited_txt
           and not (_TMP / "00_Scope/W1/CrEditNew/CrEditNew.md").exists(), e_edit)
@@ -577,7 +577,7 @@ def test_r1_cluster_crash_recovery_conflict_guards() -> None:
     rogue_dst.write_text(rogue_txt, encoding="utf-8")
     e_occ = _expect_err(lambda: node_moves.move_cluster(VAULT, "CrOcc", new_name="CrOccNew"))
     check("R1b 목적지 점유 시 복구 거부 및 양쪽 파일·저널 보존",
-          e_occ is not None and "예상 밖 파일" in str(e_occ)
+          e_occ is not None and "unexpected file" in str(e_occ)
           and node_moves._rename_journal_path(VAULT).is_file()
           and (_TMP / "00_Scope/W1/CrOccNew/CrOcc.md").is_file()
           and rogue_dst.read_text(encoding="utf-8") == rogue_txt, e_occ)
@@ -764,7 +764,7 @@ def test_r3_case_only_revert_dir_swap_journal_crash_recovery() -> None:
     except ValueError as e:
         conflict_err = e
     check("R3 복구 목적지 폴더 점유 시 fail-closed 거부 및 임시 폴더·저널·충돌 폴더 보존",
-          conflict_err is not None and "반려 복구 충돌" in str(conflict_err)
+          conflict_err is not None and "Revert recovery conflict" in str(conflict_err)
           and moved_tmp.is_dir() and (rogue_dir / "rogue.txt").is_file() and jpath.is_file(),
           conflict_err)
     (rogue_dir / "rogue.txt").unlink()
@@ -817,7 +817,7 @@ def test_r4_cluster_rename_rewrites_child_path_refs_and_reverts() -> None:
     # 비보호 군집 개명이 보호영역 안의 자식 경로형 참조를 건드리려 하면 거부
     e_pb = _expect_err(lambda: node_moves.move_cluster(VAULT, "UnprotSubP", new_name="UnprotSubP2"))
     check("R4a 비보호 군집 개명 시 보호영역 내 하위 노드 경로형 역참조 경계 차단",
-          e_pb is not None and "보호영역" in str(e_pb), e_pb)
+          e_pb is not None and "protected-region" in str(e_pb), e_pb)
 
     ext_updated_before = contract.parse(ext_p).meta["updated"]
     rechecks.after_write(VAULT, graph.Index(VAULT), ext_p, contract.parse(ext_p).meta)
@@ -1142,7 +1142,7 @@ def test_r11_revert_journal_replay_revalidates_protection_and_identity() -> None
     except ValueError as exc:
         b_err = exc
     check("R11-3 저널 재개 시 새 보호영역 B 경계 감지 → 쓰기 전 전면 중단·외부1/B 무변·저널 보존",
-          b_err is not None and "다른 보호영역" in str(b_err)
+          b_err is not None and "another protected region" in str(b_err)
           and "[[R11TargetNew]]" in contract.parse(ext1_p).body
           and "[[R11TargetNew]]" in contract.parse(extb_p).body
           and approvals.state(VAULT, reg_b) == "clean"
@@ -1174,7 +1174,7 @@ def test_r11_revert_journal_replay_revalidates_protection_and_identity() -> None
     except ValueError as exc:
         id_err = exc
     check("R11-5 저널 재개 시 외부 역참조 id 불일치 감지 → 쓰기 전 전면 중단·외부B 무변·저널 보존",
-          rn2.get("ok") is True and id_err is not None and "노드 동일성 불일치" in str(id_err)
+          rn2.get("ok") is True and id_err is not None and "has a different ID" in str(id_err)
           and contract.parse(ext1_p).id == "261001-r11x-9999"
           and "[[R11TargetId]]" in contract.parse(extb_p).body
           and approvals.state(VAULT, reg_a) == "pending"

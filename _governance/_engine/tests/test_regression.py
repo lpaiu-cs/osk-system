@@ -104,7 +104,8 @@ from regression.index import (
     test_scan_confinement_and_case, test_traversal_deterministic
 )
 from regression.rechecks import (
-    test_overview_rechecks_cache, test_read_cache_dependencies, test_rechecks, test_reparse_cache_membership,
+    test_observation_languages, test_overview_rechecks_cache, test_read_cache_dependencies,
+    test_rechecks, test_reparse_cache_membership,
     test_review_empty_memory_and_incomplete_region, test_review_root_reparse_and_lazy_search
 )
 from regression.audits import (
@@ -218,7 +219,7 @@ if __name__ == "__main__":
                test_move_nodes_and_cluster,
                test_duplicate_id_refused,
                test_duplicate_id_by_name_refused, test_same_file_link_is_duplicate,
-               test_format_alignment, test_rechecks, test_overview_rechecks_cache,
+               test_format_alignment, test_observation_languages, test_rechecks, test_overview_rechecks_cache,
                test_move_topology_refused,
                test_parse_guards, test_scan_confinement_and_case,
                test_node_place_rule, test_upgrading_underscore_scope,

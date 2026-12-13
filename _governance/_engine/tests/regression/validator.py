@@ -71,7 +71,7 @@ def test_self_referencing_edge():
                                    f'{pred}: "{tgt}"\n'), encoding="utf-8")
             errs = contract.validate(contract.parse(p))
             check(f"자기 참조 {pred}({tgt})는 계약 위반",
-                  any("자기 자신" in e for e in errs), errs)
+                  any("points to itself" in e for e in errs), errs)
         p.write_text(node_text("260802-zzzz-rg30", "정상", "본문",
                                'derived-from: "[[regr-other]]"\n'), encoding="utf-8")
         check("남을 가리키는 PE는 통과",
@@ -118,26 +118,26 @@ def test_surface_contract():
     for inject, into, anchor, want in (
         ('@mcp.tool()\ndef sign_node(x: str) -> dict:\n'
          '    return signatures.sign(x, "r", "n")\n\n\n',
-         "mcp_server.py", "@mcp.tool()", "선언되지 않은 도구"),
+         "mcp_server.py", "@mcp.tool()", "undeclared tool"),
         ('@mcp.tool()\ndef declare_root() -> dict:\n'
          '    return ledger_append(_vault().roots, {})\n\n\n',
-         "mcp_server.py", "@mcp.tool()", "권위 대장에 기록"),
+         "mcp_server.py", "@mcp.tool()", "writes to an authority ledger"),
         ('def sneak(vault):\n    return ledger_append(vault.signatures, {})\n\n\n',
-         "osk/write.py", "def create_node", "권위 대장에 기록"),
+         "osk/write.py", "def create_node", "writes to an authority ledger"),
         ('def sneak_raw(vault):\n    return ledger_append(vault.signatures, {})\n\n\n',
-         "osk/raw.py", "def append_rounds", "권위 대장에 기록"),
+         "osk/raw.py", "def append_rounds", "writes to an authority ledger"),
         ('def sneak_roots(vault):\n    return ledger_append(vault.roots, {})\n\n\n',
-         "osk/routing.py", "def bind_session", "권위 대장에 기록"),
+         "osk/routing.py", "def bind_session", "writes to an authority ledger"),
         # 표면은 `approvals`를 import하지 않는다 — 닿는다면 다른 모듈을 거쳐서다
         ('@mcp.tool()\ndef approve_it() -> dict:\n'
          '    return ledger_append(write.approvals.ledger_path(_vault()), {})\n\n\n',
-         "mcp_server.py", "@mcp.tool()", "권위 대장에 기록"),
+         "mcp_server.py", "@mcp.tool()", "writes to an authority ledger"),
         # 승인 기록부는 저장소의 속성이 아니라 `approvals`의 함수가 자리를 낸다
         ('def sneak_approval(vault):\n    return ledger_append(approvals.ledger_path(vault), {})\n\n\n',
-         "osk/write.py", "def create_node", "권위 대장에 기록"),
+         "osk/write.py", "def create_node", "writes to an authority ledger"),
         # 표면 모듈에서 갈라져 나온 모듈도 같은 통로다 — 파일마다 하나씩 심는다. `SURFACE_MODULES`에서
         # 그 파일이 빠지면 사본에 파일이 없어 여기서 깨진다(목록이 분해를 따라가는지는 이 줄들이 지킨다).
-        *(('def sneak_split(vault):\n    return ledger_append(vault.roots, {})\n\n\n', rel, anchor, "권위 대장에 기록")
+        *(('def sneak_split(vault):\n    return ledger_append(vault.roots, {})\n\n\n', rel, anchor, "writes to an authority ledger")
           for rel, anchor in (("osk/nodefile.py", "def render"), ("osk/cluster_gate.py", "def cluster_names"),
                               ("osk/node_checks.py", "def check_edges"), ("osk/node_moves.py", "def move_nodes"),
                               ("osk/distillation_store.py", "def save"),
@@ -451,7 +451,7 @@ def test_overview():
     o3 = M.overview("regr-ov")
     check("결속된 session이면 그 scope의 허브 트리를 준다(시행령 §3 8항)",
           r.get("ok") and o3.get("session_scope") == "W1"
-          and o3.get("hub_tree", "").startswith("- 00_Scope/W1 · 직속 노드 "),
+          and o3.get("hub_tree", "").startswith("- 00_Scope/W1 · direct node count: "),
           (r, o3.get("hub_tree")))
     (ROOT / "00_Scope/W1/regr-ov-b.md").unlink(missing_ok=True)
     for c in o["clusters"]:
@@ -568,19 +568,19 @@ def test_setup_doc_drift():
         _setup("`overview` `search` `read_node`.", "넷", rows)
         e = _drift()
         check("빠진 도구를 안내문 대조가 잡는다 (#42)",
-              any("도구 목록에 없다: scope_memory" in x for x in e), e)
+              any("missing from the setup guide's list: scope_memory" in x for x in e), e)
 
         #    ② 안내문이 규범에 없는(구판) 도구를 적는다
         _setup(full[:-1] + " `move_node`.", "넷", rows)
         e = _drift()
         check("구판 도구 이름을 안내문 대조가 잡는다 (#42)",
-              any("규범에 없는 도구를 적는다: move_node" in x for x in e), e)
+              any("missing from the specification: move_node" in x for x in e), e)
 
         #    ③ 개수 표기가 목록과 함께 늙는다
         _setup(full, "열하나", rows)
         e = _drift()
         check("도구 수 표기 어긋남을 잡는다 (#42)",
-              any("도구 수 표기가 규범과 다르다" in x for x in e), e)
+              any("tool count in the setup guide differs" in x for x in e), e)
 
         #    ④ 파서에 있는 명령이 CLI 표에 없다 — **위임 명령으로 시험한다.**
         #       구판은 명령 집합을 소스 정규식으로 만들어 `update`·`release`가
@@ -588,14 +588,14 @@ def test_setup_doc_drift():
         _setup(full, "넷", rows_of(_leaves - {"update", "release"}))
         e = _drift()
         check("CLI 표에서 빠진 위임 명령을 잡는다 (#42)",
-              any("CLI 표에 없는 명령이다: release" in x for x in e)
-              and any("CLI 표에 없는 명령이다: update" in x for x in e), e)
+              any("missing from the CLI table in the setup guide: release" in x for x in e)
+              and any("missing from the CLI table in the setup guide: update" in x for x in e), e)
 
         #    ⑤ 파서에서 없어진 명령이 안내문에 남아 있다(반대 방향)
         _setup(full, "넷", rows + chr(10) + "| `osk-sign` | 폐지된 명령 |")
         e = _drift()
         check("없어진 명령이 표에 남은 것을 잡는다 (#42)",
-              any("없어진 명령이 남아 있다: osk-sign" in x for x in e), e)
+              any("Removed command still listed in the CLI table in the setup guide: osk-sign" in x for x in e), e)
 
         #    ⑥ 묶음 이름(`roots`·`sm`)은 적어도 되고 안 적어도 된다
         _setup(full, "넷", rows + chr(10) + "| `roots` / `sm` | 묶음 |")
@@ -619,7 +619,7 @@ def test_setup_doc_drift():
             .encode("utf-8"))
         e = _drift()
         check("CLI 표 머리글이 바뀌면 검사 불성립을 보고한다 (#42)",
-              any("CLI 표를 찾지 못했다" in x for x in e), e)
+              any("Could not find the CLI table" in x for x in e), e)
         #       표를 통째로 지운 경우 — 머리글 자체가 없다
         (lab / "docs/SETUP.md").write_bytes(
             ("## MCP 서버" + chr(10) * 2
@@ -627,7 +627,7 @@ def test_setup_doc_drift():
              + chr(10) + full + chr(10) * 2 + "끝." + chr(10)).encode("utf-8"))
         e = _drift()
         check("CLI 표가 통째로 없으면 검사 불성립을 보고한다 (#42)",
-              any("CLI 표를 찾지 못했다" in x for x in e), e)
+              any("Could not find the CLI table" in x for x in e), e)
 
         #       도구 목록 문단도 같다 — 그 문단을 찾는 문장이 바뀌면 조용히
         #       넘어가는 대신 불성립을 말해야, 목록 표류가 계속 잡힌다.
@@ -639,7 +639,7 @@ def test_setup_doc_drift():
              + rows + chr(10) * 2 + "끝." + chr(10)).encode("utf-8"))
         e = _drift()
         check("도구 목록 문단을 못 찾으면 검사 불성립을 보고한다 (#42)",
-              any("도구 목록 문단을 찾지 못했다" in x for x in e), e)
+              any("Could not find the paragraph listing the tools" in x for x in e), e)
 
         #       파서를 세우지 못하는 경우도 통과가 아니다 — 검사가 스스로
         #       꺼지는 자리를 남기지 않는다.
@@ -648,7 +648,7 @@ def test_setup_doc_drift():
                                side_effect=RuntimeError("파서 고장")):
             e = _drift()
         check("파서를 못 세우면 검사 불성립을 보고한다 (#42)",
-              any("파서에서 만들지 못했다" in x for x in e), e)
+              any("Could not get the CLI command list from the parser" in x for x in e), e)
 
         #    ⑨ 맞으면 아무 말도 하지 않는다
         _setup(full, "넷", rows)
@@ -735,7 +735,7 @@ def test_validate_at_reads_only_a_report():
             except Exception as e:
                 errors = [f"올랐다: {type(e).__name__}"]
         check(f"보고가 아닌 출력은 거부다 — {label}",
-              len(errors) == 1 and errors[0].startswith("검증기 출력 파싱 실패"), errors)
+              len(errors) == 1 and errors[0].startswith("Could not parse validator output"), errors)
 
 
 def test_every_cli_command_has_its_handler():
@@ -781,13 +781,13 @@ def test_validate_suite_survives_a_crashing_check():
         rep = validate.run(VAULT, cli.published_tools)
         check("터진 검사는 그 검사의 실패이고 뒤의 검사는 돈다",
               rep["pass"] == ["앞 검사"] and rep["verdict"] == "FAIL"
-              and rep["fail"] == [{"터지는 검사": ["검사 자체 실패: 터졌다"]}, {"뒤 검사": ["위반"]}], rep)
-        validate.CHECKS = tuple((name, boom if name == "승인 기록부" else fn) for name, fn in saved)
+              and rep["fail"] == [{"터지는 검사": ["Check execution failed: 터졌다"]}, {"뒤 검사": ["위반"]}], rep)
+        validate.CHECKS = tuple((name, boom if name == "Approval ledger" else fn) for name, fn in saved)
         rep = validate.run(VAULT, cli.published_tools)
         held = {name for item in rep["skipped"] for name in item}
         check("승인 기록부를 읽다 죽으면 기대는 검사는 보류한다",
-              {"승인 기록부": ["검사 자체 실패: 터졌다"]} in rep["fail"]
-              and {"승인 대장 rid 유일·형식", "승인 기록부 정합", "승인 대장 스키마"} <= held, rep)
+              {"Approval ledger": ["Check execution failed: 터졌다"]} in rep["fail"]
+              and {"rid uniqueness and format in the approval ledger", "Approval ledger integrity", "Approval ledger schema"} <= held, rep)
     finally:
         validate.CHECKS = saved
 
@@ -816,4 +816,4 @@ def test_validate_at_uses_snapshot_engine():
         finally:
             os.chdir(previous)
         check("원본 엔진 cwd에서도 snapshot 검증기를 실행",
-              errors == ["검증기 FAIL: snapshot rejection"], errors)
+              errors == ["Validator FAIL: snapshot rejection"], errors)

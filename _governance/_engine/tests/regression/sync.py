@@ -62,7 +62,7 @@ def test_sync():
         r = subprocess.run([sys.executable, str(ENGINE / "sync_daemon.py"), "--once"],
                            capture_output=True, text=True, env=env, timeout=60)
         check("SYNC_ENABLED 부재 → 기동 거부(기본 꺼짐, 템플릿 계약)",
-              r.returncode != 0 and "비활성" in (r.stderr + r.stdout), r)
+              r.returncode != 0 and "Sync disabled" in (r.stderr + r.stdout), r)
         env["SYNC_ENABLED"] = "1"
         r = subprocess.run([sys.executable, str(ENGINE / "sync_daemon.py"), "--once"],
                            capture_output=True, text=True, env=env, timeout=60)
@@ -120,7 +120,7 @@ def test_sync():
         (B / "f.txt").write_text("conflict-local\n")
         st2 = sync_daemon.once(B)
         check("충돌은 삼키지 않고 표면화",
-              "충돌" in st2 or "rejected" in st2 or "실패" in st2, st2)
+              "conflict" in st2 or "rejected" in st2 or "failed" in st2, st2)
 
 
 def test_sync_graph_scale():
@@ -259,7 +259,7 @@ def test_sync_graph_scale():
                 check(f"graph {name}: 자동 해결을 로그로 알린다", path in log.getvalue())
                 check(f"graph {name}: 다음 주기도 정상", sync_daemon.once(repo) == "ok")
             else:
-                check(f"graph {name}: 수동 충돌로 보고", "pull 충돌" in status, status)
+                check(f"graph {name}: 수동 충돌로 보고", "Pull conflict" in status, status)
                 expected_path = "충돌 노트.md" if name == "later-note" else path
                 check(f"graph {name}: hint에 밀려 파일명이 사라지지 않는다",
                       expected_path in status, status)
@@ -320,7 +320,7 @@ def test_sync_pins_main():
                                 capture_output=True, text=True).stdout.strip()
         st2 = sync_daemon.once(R)
         check("더러운 비-main에서는 동기화를 거부한다",
-              "브랜치 고정 실패" in st2, st2)
+              "Could not ensure the required branch was checked out" in st2, st2)
         check("거부 시 HEAD를 옮기지 않는다",
               vault_sync.current_branch(R) == "side", vault_sync.current_branch(R))
         check("거부 시 사용자의 미커밋 작업이 그대로 남는다",
@@ -436,7 +436,7 @@ def test_sync_pending_git_operations():
             before = (git("rev-parse", "HEAD"), git("ls-files", "--stage"),
                       (repo / "note.md").read_bytes())
             check(f"{operation}: 충돌 전제", bool(git("ls-files", "--unmerged")))
-            check(f"{operation}: 데몬이 거부", "실패" in sync_daemon.once(repo))
+            check(f"{operation}: 데몬이 거부", "pending Git operation" in sync_daemon.once(repo))
             for call in (lambda: vault_sync.commit_local(repo, "must refuse"),
                          lambda: vault_sync.commit_push(repo, "must refuse"),
                          lambda: vault_sync.pull(repo)):
@@ -497,7 +497,7 @@ def test_sync_git_unknown_is_not_absent():
     """git이 답하지 못한 것(timeout·실패)을 "저장소 아님"·"원격 없음"으로 접지 않고,
     낮은 등급으로 뜬 데몬도 git은 보통 등급으로 띄운다. 2026-10-12 실측: 예약 작업
     우선순위 7(BELOW_NORMAL)의 데몬이 CPU 포화에서 굶어 `rev-parse` 10초 timeout이
-    수주간 "git 저장소 아님"으로, `remote` timeout이 "원격 없음"으로 기록됐다."""
+    수주간 "Not a Git repository root"으로, `remote` timeout이 "원격 없음"으로 기록됐다."""
     import sync_daemon, vault_sync
     temp = Path(tempfile.mkdtemp(prefix="osk-sync-unknown-"))
     repo, plain = temp / "repo", temp / "plain"
@@ -507,7 +507,7 @@ def test_sync_git_unknown_is_not_absent():
         vault_sync.run_git(repo, ["init", "-q", "-b", "main"], 30)
         vault_sync.run_git(repo, ["remote", "add", "origin", str(temp / "origin.git")], 30)
         check("저장소가 아닌 자리는 그대로 '저장소 아님'",
-              sync_daemon.once(plain) == "git 저장소 아님")
+              sync_daemon.once(plain) == "Not a Git repository root")
         real = vault_sync.run_git
         for verb, fault in (("rev-parse", "timeout"), ("rev-parse", "error"),
                             ("remote", "timeout"), ("remote", "error")):

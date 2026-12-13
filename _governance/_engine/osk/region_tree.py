@@ -102,7 +102,7 @@ def _obj_path(vault: Vault, digest: str) -> Path:
     형식을 진입점에서 강제한다 — 손상된 대장에서 온 쓰레기 값이 경로 계산에
     섞이지 않고 그 자리에서 거부된다(fail-closed)."""
     if not (isinstance(digest, str) and _DIGEST_RE.match(digest)):
-        raise ValueError(f"부적격 digest — 저장소 접근 거부: {digest!r}")
+        raise ValueError(f"Invalid digest — access to the object store was denied: {digest!r}")
     hexd = digest.split(":", 1)[1]
     return store_dir(vault) / hexd[:2] / hexd[2:]
 

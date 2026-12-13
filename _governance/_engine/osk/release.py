@@ -35,7 +35,7 @@ def tracked_files(root: Path) -> list[str]:
     """git 추적 파일 전수 — `-z`로 읽는다(비ASCII 경로, publish와 동일 이유)."""
     r = _git(root, "ls-files", "-z")
     if r.returncode != 0:
-        raise ReleaseError(f"git ls-files 실패: {r.stderr.strip()}")
+        raise ReleaseError(f"git ls-files failed: {r.stderr.strip()}")
     return sorted(x for x in r.stdout.split("\0") if x.strip())
 
 
@@ -59,7 +59,7 @@ def tree_hashes(root: Path, ref: str = "HEAD") -> dict[str, str]:
                        capture_output=True, timeout=300)
     if r.returncode != 0:
         raise ReleaseError(
-            f"git ls-tree 실패({ref}): {r.stderr.decode('utf-8', 'ignore')[-300:]}")
+            f"git ls-tree failed ({ref}): {r.stderr.decode('utf-8', 'ignore')[-300:]}")
     entries = []
     for rec in r.stdout.split(b"\0"):
         if not rec.strip():
@@ -69,8 +69,8 @@ def tree_hashes(root: Path, ref: str = "HEAD") -> dict[str, str]:
         p = path.decode("utf-8", "surrogateescape")
         if typ != "blob" or mode not in BLOB_MODES:
             raise ReleaseError(
-                f"릴리스가 지원하지 않는 항목이다(mode={mode} type={typ}): {p} "
-                f"— symlink·submodule은 증빙 계약 밖이므로 선언하지 않는다")
+                f"Unsupported release entry (mode={mode} type={typ}): {p} — cannot declare the release "
+                "because the attestation contract does not cover symlinks or submodules")
         entries.append((oid, p))
     if not entries:
         return {}
@@ -80,14 +80,14 @@ def tree_hashes(root: Path, ref: str = "HEAD") -> dict[str, str]:
                        capture_output=True, timeout=300)
     if b.returncode != 0:
         raise ReleaseError(
-            f"git cat-file 실패: {b.stderr.decode('utf-8', 'ignore')[-300:]}")
+            f"git cat-file failed: {b.stderr.decode('utf-8', 'ignore')[-300:]}")
     out: dict[str, str] = {}
     buf, pos = b.stdout, 0
     for oid, p in entries:
         nl = buf.index(b"\n", pos)
         head = buf[pos:nl].decode().split()
         if len(head) != 3 or head[1] != "blob":
-            raise ReleaseError(f"cat-file 응답 형식 위반: {head} ({p})")
+            raise ReleaseError(f"Invalid cat-file response format: {head} ({p})")
         size = int(head[2])
         start = nl + 1
         out[p] = "sha256:" + hashlib.sha256(buf[start:start + size]).hexdigest()
@@ -123,7 +123,7 @@ def guards(root: Path, base: str) -> list[str]:
     # 사용자가 보고 선언한 것과 실제로 증빙되는 것이 일치한다.
     dirty = [e for e in r.stdout.split("\0") if e.strip()]
     if dirty:
-        errs.append(f"작업 트리가 깨끗하지 않다 — 증빙은 커밋과 일치해야 한다: "
+        errs.append("Working tree is not clean — the attestation must match the commit: "
                     f"{[d[3:] for d in dirty[:5]]}")
         return errs                     # 스냅샷 검사 전에 이미 전제가 깨졌다
     with tempfile.TemporaryDirectory(prefix="osk-rel-") as td:
@@ -131,7 +131,7 @@ def guards(root: Path, base: str) -> list[str]:
         w = _git(root, "worktree", "add", "--detach", "-q", str(snap), base,
                  timeout=300)
         if w.returncode != 0:
-            return [f"릴리스 스냅샷 생성 실패: {w.stderr.strip()[-300:]}"]
+            return [f"Failed to create the release snapshot: {w.stderr.strip()[-300:]}"]
         try:
             items = [(snap / rel, rel) for rel in tracked_files(snap)]
             errs += publish.guard_secrets(items)
@@ -146,25 +146,25 @@ def run(vault: Vault, version: str, apply: bool = False, root: Path | None = Non
     # 정확히 vX.Y.Z만 — updater의 자동 탐색(같은 정규식)이 인정하는 형식이어야
     # 릴리스가 영영 후보에서 누락되지 않고, git이 거부하는 태그도 원천 차단된다.
     if not re.match(VERSION_RE, version):
-        raise ReleaseError(f"버전은 정확히 vX.Y.Z 형식이어야 한다: {version}")
+        raise ReleaseError(f"Version must match the format vX.Y.Z exactly: {version}")
     r = _git(root, "tag", "-l", version)
     if r.stdout.strip():
-        raise ReleaseError(f"이미 선언된 버전이다 — 버전은 불변이다: {version}")
+        raise ReleaseError(f"Version already declared — versions are immutable: {version}")
     # 선언 전체가 **하나의 (브랜치, 커밋) identity**를 기준으로 돈다 — 전제
     # 검사·증빙·커밋·설치·태그가 모두 여기에 묶인다. 브랜치를 나중에 읽으면
     # 그 사이 외부가 `git switch` 했을 때 **다른 브랜치에 릴리스가 설치**된다.
     branch = _git(root, "symbolic-ref", "--quiet", "--short", "HEAD").stdout.strip()
     if not branch:
-        raise ReleaseError("detached HEAD에서는 선언하지 않는다 — 브랜치가 필요하다")
+        raise ReleaseError("Cannot declare a release with a detached HEAD — a branch is required")
     base = _git(root, "rev-parse", "HEAD").stdout.strip()
     if not base:
-        raise ReleaseError("HEAD를 읽지 못했다 — 커밋이 없는 저장소인가")
+        raise ReleaseError("Could not read HEAD — does the repository have any commits?")
     bref = _git(root, "rev-parse", f"refs/heads/{branch}").stdout.strip()
     if bref != base:
-        raise ReleaseError(f"브랜치 {branch}가 HEAD와 어긋난다 — 선언하지 않는다")
+        raise ReleaseError(f"Branch {branch} does not match HEAD — cannot declare the release")
     errs = guards(root, base)
     if errs:
-        raise ReleaseError("릴리스 전제 위반 — 선언하지 않았다:\n  "
+        raise ReleaseError("Release requirements not met — no release declared:\n  "
                            + "\n  ".join(errs))
     att = build_attestation(root, version, base)
     prev = None
@@ -201,7 +201,7 @@ def run(vault: Vault, version: str, apply: bool = False, root: Path | None = Non
                                "--stdin"], input=att_bytes,
                               capture_output=True, timeout=120)
         if blob.returncode != 0:
-            raise ReleaseError(f"증빙 blob 생성 실패: {blob.stderr.decode()[-200:]}")
+            raise ReleaseError(f"Failed to create the attestation blob: {blob.stderr.decode()[-200:]}")
         blob_sha = blob.stdout.decode().strip()
         with tempfile.TemporaryDirectory(prefix="osk-idx-") as td:
             env = dict(os.environ, GIT_INDEX_FILE=str(Path(td) / "index"))
@@ -212,28 +212,29 @@ def run(vault: Vault, version: str, apply: bool = False, root: Path | None = Non
                                       env=env, timeout=timeout)
             r = _g("read-tree", base)
             if r.returncode != 0:
-                raise ReleaseError(f"read-tree 실패: {r.stderr.strip()[-200:]}")
+                raise ReleaseError(f"read-tree failed: {r.stderr.strip()[-200:]}")
             r = _g("update-index", "--add", "--cacheinfo",
                    f"100644,{blob_sha},{ATTESTATION}")
             if r.returncode != 0:
-                raise ReleaseError(f"update-index 실패: {r.stderr.strip()[-200:]}")
+                raise ReleaseError(f"update-index failed: {r.stderr.strip()[-200:]}")
             r = _g("write-tree")
             if r.returncode != 0:
-                raise ReleaseError(f"write-tree 실패: {r.stderr.strip()[-200:]}")
+                raise ReleaseError(f"write-tree failed: {r.stderr.strip()[-200:]}")
             tree_sha = r.stdout.strip()
         r = _git(root, "commit-tree", tree_sha, "-p", base,
-                 "-m", f"release: {version} — 비준증빙")
+                 "-m", f"release: {version} — ratification attestation")
         if r.returncode != 0:
-            raise ReleaseError(f"commit-tree 실패: {r.stderr.strip()[-200:]}")
+            raise ReleaseError(f"commit-tree failed: {r.stderr.strip()[-200:]}")
         new = r.stdout.strip()
         # **태그 전 전수 재대조** — 우리가 만든 커밋이지만, 구성 실수·object 이상을
         # 잡기 위해 커밋된 증빙 bytes와 트리를 다시 대조한다(기준은 커밋 안의 증빙).
         committed_att = _git_show_bytes(root, f"{new}:{ATTESTATION}")
         if committed_att is None:
-            raise ReleaseError("증빙이 릴리스 커밋에 담기지 않았다")
+            raise ReleaseError("The release commit does not include the attestation")
         if json.loads(committed_att.decode("utf-8")) != att:
             raise ReleaseError(
-                "커밋된 증빙이 선언한 증빙과 다르다 — 선언 중단(증빙 변조?)")
+                "The committed attestation differs from the declared one — release declaration aborted "
+                "(possible tampering)")
         committed_tree = tree_hashes(root, new)
         committed_tree.pop(ATTESTATION, None)
         want = json.loads(committed_att.decode("utf-8"))["files"]
@@ -241,20 +242,20 @@ def run(vault: Vault, version: str, apply: bool = False, root: Path | None = Non
             diff = sorted(set(committed_tree) ^ set(want)) or [
                 k for k in want if committed_tree.get(k) != want[k]]
             raise ReleaseError(
-                f"커밋 트리가 증빙과 다르다 — 선언 중단(외부 수정 유입?): "
-                f"{diff[:5]}")
+                "The commit tree differs from the attestation — release declaration aborted (possible "
+                f"external changes): {diff[:5]}")
         # 설치 직전 HEAD가 여전히 선언을 시작한 그 브랜치인지 확인한다 —
         # 그 사이 외부가 `git switch` 했으면 다른 브랜치에 설치될 수 있다.
         now = _git(root, "symbolic-ref", "--quiet", "--short", "HEAD").stdout.strip()
         if now != branch:
             raise ReleaseError(
-                f"선언 도중 브랜치가 바뀌었다({branch} → {now or 'detached'}) — 중단")
+                f"Branch changed during declaration ({branch} → {now or 'detached'}) — aborted")
         # 브랜치 설치는 **CAS**다 — 그 사이 남이 커밋했으면 실패하고 아무것도
         # 남지 않는다(남의 커밋을 덮지도, 떨어뜨리지도 않는다).
         r = _git(root, "update-ref", f"refs/heads/{branch}", new, base)
         if r.returncode != 0:
             raise ReleaseError(
-                f"브랜치 갱신(CAS) 실패 — 그 사이 다른 커밋이 들어왔다: "
+                "Branch update (CAS) failed — another commit was added during the release declaration: "
                 f"{r.stderr.strip()[-200:]}")
         installed = True
         # 태그도 **CAS**로 만든다: 빈 old-value는 "그 ref가 없을 때만"이다.
@@ -263,22 +264,22 @@ def run(vault: Vault, version: str, apply: bool = False, root: Path | None = Non
         r = _git(root, "update-ref", f"refs/tags/{version}", new, "")
         if r.returncode != 0:
             raise ReleaseError(
-                f"태그 생성(CAS) 실패 — 그 사이 같은 이름이 생겼다: "
-                f"{r.stderr.strip()[-200:]}")
+                "Tag creation (CAS) failed — a tag with this name was created during the release "
+                f"declaration: {r.stderr.strip()[-200:]}")
         tagged = True
     except (subprocess.SubprocessError, ReleaseError, OSError, ValueError) as e:
         why = []
         if tagged:                      # 우리가 만든 태그일 때만 지운다(CAS)
             rt = _git(root, "update-ref", "-d", f"refs/tags/{version}", new)
             if rt.returncode != 0:
-                why.append(f"태그 되돌리기 실패: {rt.stderr.strip()[-160:]}")
+                why.append(f"Failed to remove the newly created tag: {rt.stderr.strip()[-160:]}")
         if installed:                   # 설치까지 갔으면 CAS로 되돌린다
             rb = _git(root, "update-ref", f"refs/heads/{branch}", base, new)
             if rb.returncode != 0:
-                why.append(f"브랜치 되돌리기 실패: {rb.stderr.strip()[-160:]}")
-        state = ("선언 전으로 원상복구했다" if not why
-                 else f"**원상복구하지 못했다 — 수동 확인 필요**({'; '.join(why)})")
-        raise ReleaseError(f"릴리스 선언 실패 — {state}: {e}")
+                why.append(f"Failed to restore the previous branch tip: {rb.stderr.strip()[-160:]}")
+        state = ("restored the state before the release declaration" if not why
+                 else f"**rollback failed — manual check required** ({'; '.join(why)})")
+        raise ReleaseError(f"Release declaration failed — {state}: {e}")
     out.update(applied=True, tagged=version, commit=new)
     # 작업 트리·색인은 **건드리지 않는다.** 릴리스는 커밋과 태그로 이미 원자적으로
     # 성립했고, 그 뒤의 자동 동기화는 "확인 → 쓰기" 사이의 창을 없앨 수단이 없다
@@ -286,8 +287,8 @@ def run(vault: Vault, version: str, apply: bool = False, root: Path | None = Non
     # 확인을 아무리 앞당겨도 그 사이 `git switch`나 외부 수정이 끼어들면 우리가
     # 그것을 덮게 되므로, **강제할 수 없는 보장을 강제한 척하지 않고** 맞추는 일은
     # 사용자에게 남긴다(명령을 보고에 싣는다).
-    out["worktree_sync"] = ("미수행 — 릴리스는 커밋·태그로 성립했다. 작업 트리를 "
-                            f"맞추려면: git checkout {version} -- {ATTESTATION}")
+    out["worktree_sync"] = ("Working tree sync skipped — the release commit and tag are in place. To sync "
+                            f"the working tree, run git checkout {version} -- {ATTESTATION}")
     return out
 
 
@@ -295,14 +296,15 @@ def main(argv=None):
     vault = Vault.open()
     ap = argparse.ArgumentParser(
         prog="osk-release",
-        description="정식 릴리스 선언 — 기본은 보고, 선언은 --apply (비대화형 지원)")
+        description=("Declare an official release — report only by default. Use --apply to declare the release, "
+                     "including in non-interactive mode."))
     ap.add_argument("--version", required=True, help="vX.Y.Z")
     ap.add_argument("--apply", action="store_true")
     a = ap.parse_args(argv)
     try:
         rep = run(vault, a.version, a.apply)
     except ReleaseError as e:
-        sys.exit(f"[중단] {e}")
+        sys.exit(f"[Aborted] {e}")
     print(json.dumps(rep, ensure_ascii=False, indent=2))
 
 

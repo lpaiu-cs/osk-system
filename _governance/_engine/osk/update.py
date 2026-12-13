@@ -53,14 +53,15 @@ def _attach_workflow_warning(vault: Vault, rep: dict) -> dict:
     files = ", ".join(leftover)
     rep["canonical_workflows"] = {
         "files": leftover,
-        "warning": f"정본의 GitHub Actions 워크플로({files})가 개인 vault에 남아 있다 — main에 push할 때마다 정본 CI가 돌 수 있다",
+        "warning": f"Upstream GitHub Actions workflows ({files}) remain in the private vault. Upstream CI "
+                   "may run on every push to main",
         "fix": fix,
     }
     if rep.get("applied") and isinstance(rep.get("note"), str):
-        rep["note"] = rep["note"] + f" · 정본 워크플로({files}) 잔존: {fix}"
+        rep["note"] = rep["note"] + f" · upstream workflows still present ({files}): {fix}"
     elif rep.get("approval_required") and isinstance(rep.get("instruction"), str):
         rep["instruction"] = (rep["instruction"]
-                              + f" 이 vault에 정본 워크플로({files})가 남아 있다 — {fix} 이것도 함께 알린다.")
+                              + f" Upstream workflows ({files}) remain in this vault. {fix} Report this as well.")
     return rep
 
 
@@ -78,7 +79,7 @@ def run(vault: Vault, source: str | None = None, ref: str | None = None,
     if not update_txn.txn_manifest(vault).exists():
         preview = _run_locked(vault, source, ref, bundle, False, adopt)
         with daemon_control.exclusive(local_lock_path("osk-update-review.lock", vault.root),
-                        "다른 업데이트 확인이 진행 중이다 — 잠시 후 재시도한다"):
+                        "Another update check is underway — retry shortly"):
             if confirmed(vault) != preview["review_id"]:
                 return _attach_workflow_warning(vault, _request_approval(vault, preview))
             # One retry only; even a failed apply needs fresh consent.
@@ -92,7 +93,7 @@ def run(vault: Vault, source: str | None = None, ref: str | None = None,
     daemon: dict = {}
     with daemon_control.daemon_stopped(vault, daemon),\
             daemon_control.exclusive(daemon_control.sync_lock_path(vault),
-                       "다른 갱신이 vault를 잠갔다 — 잠시 후 다시 실행한다"):
+                       "Another update has locked the vault — retry shortly"):
         # 복구는 어떤 상태 판정보다 먼저다(잠금 안에서). 저널은 **관대하게**
         # 읽는다 — 크래시가 append 도중이면 부분 행이 남는데, 엄격 판독으로
         # 여기서 실패하면 정작 복구에 도달하지 못한다.
@@ -101,7 +102,7 @@ def run(vault: Vault, source: str | None = None, ref: str | None = None,
             try:
                 ledger_append(update_state.journal_path(vault),
                               {"kind": "rollback",
-                               "why": "미완료 트랜잭션 크래시 복구"})
+                               "why": "Crash recovery for an incomplete transaction"})
             except Exception:      # 격리: 저널에 못 적어도 파일 복구는 유효하다(아래)
                 pass                    # 저널이 손상돼 기록을 못 남겨도 **파일
                                         # 복구는 유효하다**. 손상 자체는 아래
@@ -149,26 +150,27 @@ def _request_approval(vault: Vault, report: dict) -> dict:
     """A workflow checkpoint, not proof of a human utterance or a security boundary."""
     confirm(vault, report["review_id"])
     return dict(report, ok=False, approval_required=True, instruction=(
-        "여기서 멈추고 사용자에게 이번 업데이트 변경사항과 하네스 재시작 필요성을 "
-        "설명한 뒤 명시적 재승인을 요청하라. 기존 구현·릴리스 승인으로 대신하지 마라. "
-        "사용자 재승인을 받기 전에는 자동 재시도하지 마라. 재승인 후 같은 명령을 "
-        "1시간 안에 한 번 재시도하면 적용한다 — 이 vault의 동기화 데몬은 적용 단계가 "
-        "멈추고 끝나면 다시 띄운다. 릴리스·로컬 변경집합이 달라지거나 적용이 실패하면 "
-        "새 확인을 요구한다. 적용 후 이 기기의 백그라운드 검토 차단도 점검한다. "
-        "기록 당시와 같은 실행 로그가 새 판의 검사를 통과한 차단만 자동 해제한다고 사용자에게 알린다. "
-        "적용 후 모든 연결 하네스의 MCP 서버를 재시작해야 한다."
+        "Stop here. Explain to the user what this update changes and why the harness must be restarted, "
+        "then ask for explicit approval again. Prior approval of the implementation or release does not "
+        "cover this update. Do not retry automatically until the user approves. To apply the update, run "
+        "the same command once more within an hour of approval. The update stops this vault's sync daemon "
+        "and restarts it when finished. If the release or local changeset changes, or if the update fails, "
+        "ask for confirmation again. Tell the user that the update also rechecks blocked background reviews "
+        "on this device. A block is lifted automatically only if the same recorded run log passes the new "
+        "checks. After the update, restart the MCP server in every connected harness."
         + _PROTECT_NOTE.get(report.get("governance", {}).get("protect"), "")))
 
 
 # 통치 구획 지정 여부는 확인 대상의 일부다 — 사용자가 무엇에 답하는지 알게 한다.
 _PROTECT_NOTE = {
-    "establish": " 이 적용은 통치 구획(_governance)을 비준증빙 내용 그대로 "
-                 "보호영역으로 지정한다 — 이후 통치 문서의 로컬 수정은 pending으로 "
-                 "드러난다. 이것도 함께 알린다.",
-    "withheld": " 통치 구획에 비준증빙과 다른 로컬 내용(governance.unattested)이 "
-                "있거나 승인 기록부가 손상돼 보호영역으로 지정하지 않는다 — 사용자가 "
-                "차이를 검토한 뒤(손상은 수동 복구가 먼저다) 대화형 단말에서 "
-                "`osk protect _governance`로 지정할 수 있다고 함께 알린다.",
+    "establish": " Also tell the user that this update will protect the governance region (_governance) "
+                 "with its contents exactly as specified in the ratification attestation. Subsequent local "
+                 "edits to governance documents will appear as pending.",
+    "withheld": " Also tell the user that this update will leave the governance region unprotected because "
+                "local content differs from the ratification attestation (governance.unattested) or the "
+                "approval ledger is damaged. If the ledger is damaged, restore it manually first. After "
+                "reviewing the differences, the user can run `osk protect _governance` in an interactive "
+                "terminal to protect the region.",
 }
 
 
@@ -178,7 +180,8 @@ def _governance_review(vault: Vault, tree: Path, p: dict, side_write: list, ad_w
     recs = approvals.records(vault)
     state = approvals.state(vault, "_governance", recs)
     if state == "stale":
-        raise update_state.UpdateError("통치 구획 승인본이 stale이다 — 사용자 검토로 먼저 해소한다")
+        raise update_state.UpdateError("The approved snapshot of the governance region is stale — the user "
+                                       "must review and resolve this first")
     files = {rel: sha256_file(path) for rel, path in
              region_tree.region_files(vault, vault.root / "_governance")}
     before = sha256_bytes(region_tree.manifest_blob(sorted(files.items())))
@@ -221,19 +224,20 @@ def _release_steps(vault, cfg, source, ref, bundle, directory):
     installed = current
     if installed is None:
         if update_state.has_history(vault):
-            raise update_state.UpdateError("갱신 이력에서 현재 버전을 결정할 수 없다 — 저널을 확인한다")
+            raise update_state.UpdateError("Could not determine the current version from the update "
+                                           "history. Check the update journal")
         if (vault.root / update_state.ATTESTATION).is_file():
             installed = update_source.load_release(vault.root)["version"]
     if source == "bundle":
         if not bundle:
-            raise update_state.UpdateError("bundle 출처에는 --from <경로>가 필요하다")
+            raise update_state.UpdateError("The bundle source requires --from <path>")
         final = update_source.fetch_bundle(bundle, directory)
         target = update_source.load_release(final)["version"]
     elif source == "git":
         url = cfg.get("url", update_state.DEFAULT_UPSTREAM)
         target = update_source.requested_tag(url, ref or cfg.get("pin"))
     else:
-        raise update_state.UpdateError(f"미정의 출처: {source} (git·bundle)")
+        raise update_state.UpdateError(f"Unknown source: {source} (expected git or bundle)")
     steps = []
     for tag in update_source.release_path(installed, target):
         dest = directory / tag
@@ -249,8 +253,8 @@ def _release_steps(vault, cfg, source, ref, bundle, directory):
             entry = next((p for p in choices if p.exists()), None)
             if entry is None:
                 raise update_state.UpdateError(
-                    f"{target} 갱신에 필요한 전체 정본 꾸러미({tag}/ 또는 {tag}.tar.gz)를 {parent}에 함께 둔다. "
-                    f"osk-system-{tag}.tar.gz는 신규 설치용이다.")
+                    f"To update to {target}, put the complete upstream package ({tag}/ or {tag}.tar.gz) in "
+                    f"{parent}. osk-system-{tag}.tar.gz is for new installations.")
             tree = update_source.fetch_bundle(str(entry), dest)
         steps.append((tree, tag))
     return current, steps
@@ -261,11 +265,11 @@ def _attested(vault: Vault, tree: Path, self_tag: str | None) -> tuple:
     rel = update_source.load_release(tree)
     if self_tag is not None and rel["version"] != self_tag:
         raise update_state.UpdateError(
-            f"요청 태그와 증빙 version이 다르다 — 태그 {self_tag} 의 "
-            f"release.json은 {rel['version']} 이다(태그 위조·오지정 차단)")
+            f"The requested tag does not match the attestation version — release.json for tag {self_tag} "
+            f"lists {rel['version']} (update blocked to prevent use of a forged or incorrect tag)")
     errs = update_source.verify_attestation(tree, rel)
     if errs:
-        raise update_state.UpdateError("비준증빙 대조 실패 — 아무것도 쓰지 않았다:\n  "
+        raise update_state.UpdateError("Ratification attestation check failed — nothing was written:\n  "
                           + "\n  ".join(errs[:10]))
     # **버전 불변성**: 같은 version이 다른 릴리스 identity로 오면 거부한다.
     # 태그 이름과 증빙의 version만 맞춰서는, 원격에서 태그를 다른 커밋으로
@@ -276,9 +280,9 @@ def _attested(vault: Vault, tree: Path, self_tag: str | None) -> tuple:
         if (r.get("kind") == "done" and r.get("version") == rel["version"]
                 and r.get("attest") and r["attest"] != attest_id):
             raise update_state.UpdateError(
-                f"같은 버전인데 릴리스 identity가 다르다 — 중단"
-                f"(태그 force-move·위조 의심): {rel['version']}\n"
-                f"  적용된 증빙: {r['attest']}\n  받은 증빙: {attest_id}")
+                f"Update aborted — release identity changed for version {rel['version']} (the tag may have "
+                f"been forcibly moved or forged)\n  Applied attestation: {r['attest']}\n  Received "
+                f"attestation: {attest_id}")
     return rel, attest_id
 
 
@@ -307,11 +311,11 @@ def _require_journal(vault: Vault) -> None:
     try:
         _dmg = ledger_damage(ledger_read(update_state.journal_path(vault)), update_state.journal_path(vault))
     except (OSError, LedgerDamage) as e:
-        raise update_state.UpdateError(f"갱신 저널을 읽지 못했다 — 아무것도 쓰지 않았다: {e}")
+        raise update_state.UpdateError(f"Could not read the update journal — nothing was written: {e}")
     if _dmg:
         raise update_state.UpdateError(
-            "갱신 저널이 손상됐다 — 아무것도 쓰지 않았다 "
-            "(Mechanism §3 8항의 수동 복구가 먼저다):\n  "
+            "Update journal is corrupted — nothing was written (complete the manual recovery procedure in "
+            "Mechanism §3(8) first):\n  "
             + "\n  ".join(_dmg[:5]))
 
 
@@ -337,11 +341,11 @@ def _journal_done(vault: Vault, txn: str, v: str, p: dict, applied: list, remove
     for _src, dest in p["conflict"]:
         ledger_append(update_state.journal_path(vault), {
             "kind": "skip", "txn": txn, "version": v, "skipped_path": dest,
-            "why": "로컬 수정 — upstream 사본을 옆에 두었다"})
+            "why": "Modified locally — saved the upstream copy alongside the local file"})
     for path in p["remove_conflict"]:
         ledger_append(update_state.journal_path(vault), {
             "kind": "skip", "txn": txn, "version": v, "skipped_path": path,
-            "why": "upstream 삭제됐으나 로컬 수정 — 보존한다"})
+            "why": "Removed upstream but modified locally — kept the local file"})
     ledger_append(update_state.journal_path(vault), {
         "kind": "done", "txn": txn, "version": v, "attest": attest_id,
         "applied": len(applied), "removed": len(removed),
@@ -356,8 +360,8 @@ def _run_locked(vault: Vault, source: str | None, ref: str | None, bundle: str |
     # 정상 관리 인스턴스에서 로컬 수정(엔진 포함)을 아무 때나 덮는 force가 된다.
     if adopt and update_state.has_history(vault):
         raise update_state.UpdateError(
-            "이미 갱신 관리 이력이 있다 — adopt는 최초 편입에만 허용된다. "
-            "로컬 수정은 정본에서 고치거나 로컬 사본을 정리한 뒤 갱신한다")
+            "This instance already has a managed update history — adopt is only for initial enrollment. "
+            "Make your changes upstream or reconcile the local copy before updating.")
     with tempfile.TemporaryDirectory() as td:
         current, steps = _release_steps(vault, cfg, source, ref, bundle, Path(td))
         if len(steps) == 1:
@@ -378,7 +382,7 @@ def _run_locked(vault: Vault, source: str | None, ref: str | None, bundle: str |
             withdraw(vault)
             installed = update_state.current_version(vault)
             raise update_state.UpdateError(
-                f"{report['version']} 갱신 중단 (현재 기록된 판: {installed}): {error}") from error
+                f"Update to {report['version']} stopped (currently recorded version: {installed}): {error}") from error
 
 
 def _step(vault, tree, self_tag, current, apply, adopt, reviewed):
@@ -396,9 +400,9 @@ def _step(vault, tree, self_tag, current, apply, adopt, reviewed):
            "skipped": len(skipped)}
     if p["engine_drift"]:
         raise update_state.UpdateError(
-            "엔진 파일에 로컬 수정이 있다 — 갱신 전체를 중단한다. 엔진을 "
-            "고치는 자리는 정본이다(Mechanism §1-2 6항). 기존 인스턴스의 "
-            "최초 편입이면 --adopt로 현재 릴리스를 기준선 삼는다:\n  "
+            "Engine files have local edits — aborting the entire update. Make engine changes in the public "
+            "upstream repository (Mechanism §1-2(6)). When enrolling an existing instance for the first "
+            "time, use --adopt to set the current release as its baseline:\n  "
             + "\n  ".join(p["engine_drift"][:10]))
     # (잠금·미완료 트랜잭션 복구는 run()이 이미 끝냈다 — 여기는 잠금 안이다.)
     v = rel["version"]
@@ -415,16 +419,16 @@ def _step(vault, tree, self_tag, current, apply, adopt, reviewed):
     out["adopt_blocked"] = ad_blocked
     if ad_blocked:
         raise update_state.UpdateError(
-            "adopt가 덮을 자리의 사이드카가 이미 있고 내용이 다르다 — "
-            "아무것도 쓰지 않았다. 진행하면 지금 파일의 로컬 수정이 어디에도 "
-            "남지 않는다(성공 뒤 pre-image도 지워진다). 그 사이드카를 확인해 "
-            "필요한 것을 챙긴 뒤 옮기거나 지우고 다시 실행하라:\n  "
+            "A sidecar with different contents already exists where adopt would write — nothing was "
+            "written. Proceeding would lose the current file's local changes because the pre-update backup "
+            "is deleted on success. Check the sidecar and save anything you need, then move or delete the "
+            "sidecar and try again:\n  "
             + (chr(10) + "  ").join(ad_blocked[:10]))
     side_collide = side_collide + ad_collide
     if side_collide:
         raise update_state.UpdateError(
-            "사이드카 경로가 정식 관리 파일과 겹친다 — 갱신을 중단한다"
-            "(관리 파일을 되덮게 된다):\n  " + "\n  ".join(side_collide[:10]))
+            "The sidecar path collides with a managed file — aborting the update because it would overwrite "
+            "that file:\n  " + "\n  ".join(side_collide[:10]))
     governance = _governance_review(vault, tree, p, side_write, ad_write, targets, rel)
     out["governance"] = governance
     out["restart_required"] = True
@@ -490,7 +494,7 @@ def _step(vault, tree, self_tag, current, apply, adopt, reviewed):
         ledger_append(update_state.journal_path(vault),
                       {"kind": "rollback", "txn": txn, "version": v,
                        "why": str(e)[:200]})
-        raise update_state.UpdateError(f"갱신 적용 중 실패 — 원상복구했다: {e}")
+        raise update_state.UpdateError(f"Could not apply the update — all changes were rolled back: {e}")
 
     _journal_done(vault, txn, v, p, applied, removed, sidecars, attest_id)
     # 커밋 기록의 **디렉터리 엔트리**까지 내구화한 뒤에만 표식을 지운다 —
@@ -503,8 +507,8 @@ def _step(vault, tree, self_tag, current, apply, adopt, reviewed):
                governance_accepted=bool(accept_governance),
                governance_protected=("established" if establish
                                      else governance.get("protect")),
-               note="엔진이 갱신되었으면 실행 중인 MCP 서버를 재시작한다 — "
-                    "이 기기의 동기화 데몬은 갱신이 멈췄다 다시 띄운다(daemon)")
+               note=("If the engine was updated, restart all running MCP servers. The update automatically "
+                     "stops and restarts this device's sync daemon (daemon)."))
     return out
 
 
@@ -551,37 +555,38 @@ def main(argv=None):
     vault = Vault.open()
     ap = argparse.ArgumentParser(
         prog="osk-update",
-        description="정본 릴리스로 갱신 — 기본은 보고, 쓰기는 --apply")
+        description="Update to an upstream release — report only by default. Use --apply to write changes.")
     ap.add_argument("--apply", action="store_true")
-    ap.add_argument("--to", help="버전 태그 pin (기본: 설정의 pin 또는 최신 릴리스 태그)")
-    ap.add_argument("--from", dest="bundle", help="오프라인 갱신용 전체 정본 디렉터리 또는 tar (신규 설치용 아카이브 제외)")
+    ap.add_argument("--to", help="Version tag to pin (default: the configured pin or the latest release tag)")
+    ap.add_argument("--from", dest="bundle", help="Full upstream directory or tar archive for offline updates (exclude the new-install archive)")
     ap.add_argument("--source", choices=("git", "bundle"))
     ap.add_argument("--adopt", action="store_true",
-                    help="기존 인스턴스의 최초 편입 — 현재 릴리스를 기준선 삼는다")
+                    help=("Enroll an existing instance for the first time and use the current release as its "
+                          "baseline"))
     ap.add_argument("--check", action="store_true",
-                    help="정본의 최신 릴리스 태그만 묻는다 — 받지도 적용하지도 않는다")
+                    help="Check the latest upstream release tag without downloading or applying the release")
     ap.add_argument("--ack", metavar="VERSION",
-                    help="알리는 새 릴리스를 에이전트가 받았다고 기록한다 — 기록 전까지 세션 시작마다 "
-                         "다시 알린다. 갱신하지 않는다")
+                    help=("Record that the agent received the new release notice. The notice appears at every "
+                          "session start until acknowledged. This option does not apply the update."))
     a = ap.parse_args(argv)
     if a.ack:
         if a.check or a.apply or a.adopt or a.to or a.bundle or a.source:
-            sys.exit("[중단] --ack는 다른 선택지와 함께 쓰지 않는다 — 받음만 기록한다")
+            sys.exit("[Aborted] --ack cannot be combined with other options — it only records acknowledgment")
         try:
             rep = update_check.ack(vault, a.ack)
         except update_state.UpdateError as e:
-            sys.exit(f"[중단] {e}")
+            sys.exit(f"[Aborted] {e}")
         print(json.dumps(rep, ensure_ascii=False, indent=2))
         if not rep["synced"]:
             raise SystemExit(1)
         return
     if a.check:
         if a.apply or a.adopt or a.to or a.bundle or a.source:
-            sys.exit("[중단] --check는 다른 선택지와 함께 쓰지 않는다 — 태그만 묻는다")
+            sys.exit("[Aborted] --check cannot be combined with other options — it only queries the tag")
         try:
             rep = update_check.check(vault)
         except update_state.UpdateError as e:
-            sys.exit(f"[중단] {e}")
+            sys.exit(f"[Aborted] {e}")
         print(json.dumps(rep, ensure_ascii=False, indent=2))
         if rep.get("error"):
             raise SystemExit(1)
@@ -589,7 +594,7 @@ def main(argv=None):
     try:
         rep = _run_measured(vault, a)
     except update_state.UpdateError as e:
-        sys.exit(f"[중단] {e}")
+        sys.exit(f"[Aborted] {e}")
     print(json.dumps(rep, ensure_ascii=False, indent=2))
     if rep.get("approval_required"):
         raise SystemExit(2)

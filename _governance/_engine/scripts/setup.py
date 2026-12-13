@@ -49,19 +49,19 @@ def ready(py: Path) -> bool:
 def prepare(root: Path, py: Path) -> None:
     """`.venv`를 만들고(없으면) 의존성을 설치한다 — CI가 검증한 판(constraints.txt)으로."""
     if not py.is_file():
-        print(f"osk: {root / '.venv'}를 만든다", file=sys.stderr)
+        print(f"osk: creating {root / '.venv'}", file=sys.stderr)
         venv.EnvBuilder(with_pip=True).create(root / ".venv")
     cmd = [str(py), "-m", "pip", "install", "-r", str(ENGINE / "requirements.txt")]
     if (ENGINE / "constraints.txt").is_file():
         cmd += ["-c", str(ENGINE / "constraints.txt")]
-    print("osk: 의존성을 설치한다", file=sys.stderr)
+    print("osk: installing dependencies", file=sys.stderr)
     if subprocess.run(cmd, stdout=sys.stderr, stdin=subprocess.DEVNULL).returncode != 0 or not ready(py):
-        sys.exit(f"osk: 의존성을 갖추지 못했다 — 위 pip 출력을 보고 `{' '.join(cmd)}`를 다시 실행한다")
+        sys.exit(f"osk: failed to install dependencies — check the pip output above and re-run `{' '.join(cmd)}`")
 
 
 def main() -> int:
     if sys.version_info < (3, 11):
-        sys.exit("osk에는 Python 3.11 이상이 필요하다 — 3.11 이상의 python으로 다시 실행한다")
+        sys.exit("osk requires Python 3.11 or later — rerun this script with a compatible interpreter")
     args = sys.argv[1:]
     root = vault_root()
     py = venv_python(root)
@@ -69,7 +69,7 @@ def main() -> int:
         if not {"--apply", "--interactive"} & set(args):
             state = "incomplete" if py.is_file() else "missing"
             out = {"ok": False, "venv": str(root / ".venv"), "state": state,
-                   "next": "--apply로 부르면 .venv를 만들고 의존성을 설치한 뒤 계획을 보인다"}
+                   "next": "Run with --apply to create .venv, install dependencies, and show the plan"}
             sys.stdout.buffer.write((json.dumps(out, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
             return 0
         prepare(root, py)

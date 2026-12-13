@@ -32,7 +32,7 @@ def _failure_phase(s: dict) -> tuple[str, str]:
         return phase, "recorded_phase"
     error = s["capture_error"]
     for found, words in (
-            ("landing", ("착지", "프로젝트 키", "프로젝트 키", "scope changed", "project changed", "scope is invalid")),
+            ("landing", ("착지", "프로젝트 키", "destination", "project key", "scope changed", "project changed", "scope is invalid")),
             ("replay", ("prefix", "접두부", "저장된 기록보다 짧다")),
             ("read", ("identity", "session_meta", "sessionId", "history_base")),
             ("source", ("FileNotFoundError", "native transcript path unavailable"))):
@@ -45,8 +45,9 @@ def _capture_recovery(vault: Vault, s: dict) -> dict:
     """Advice only; it never relaxes capture identity or acknowledges stored raw."""
     if s.get("source_lost"):
         return {"state": "closed", "phase": "source_lost", "basis": "source_lookup",
-                "next_action": "원본이 다시 나타나면 같은 대화를 capture해 이어 간다. 검토하지 못한 원본 턴은 "
-                               "`source_lost.refs`에 남아 있다."}
+                "next_action": "If the source becomes available again, capture the same conversation to "
+                               "resume. `source_lost.refs` retains references to the original turns that "
+                               "could not be reviewed."}
     if s.get("capture_error"):
         phase, basis = _failure_phase(s)
         if phase == "source":
@@ -62,28 +63,40 @@ def _capture_recovery(vault: Vault, s: dict) -> dict:
                 basis = "source_lookup"
                 if available:
                     return {"state": "retryable", "phase": phase, "basis": basis,
-                            "next_action": "같은 ID의 원본 후보(Codex 압축본 포함)를 찾았다. 현재 엔진으로 capture하여 신원·접두부를 다시 검증한다."}
+                            "next_action": "Found a possible source with the same ID (the search includes "
+                                           "compressed Codex transcripts). Capture the conversation with "
+                                           "the current engine to verify its identity and source prefix "
+                                           "again."}
                 if missing and not (s["rounds"] or s["prompt_count"] or s.get("native_fingerprint")):
                     phase = "awaiting_native"
         if refused(s, phase):
             return _refusal_advice(s, phase, basis)
         actions = {
-            "awaiting_native": "같은 대화의 원본이 생성된 뒤 다시 capture한다.",
-            "landing": "기존 대화의 scope를 유지하며 명시적인 프로젝트 키와 착지를 확인한다.",
-            "source": "이 기기에 같은 대화 ID의 원본이 평문으로도 Codex 압축본(`.jsonl.zst`)으로도 없다. 원본을 복구하거나 올바른 전사 경로를 명시한다.",
-            "dependency": "원본은 있으나 Codex 압축본(`.jsonl.zst`)을 풀 `zstandard`가 이 vault의 .venv에 없다. `_governance/_engine/requirements.txt`를 다시 설치한 뒤 같은 대화를 capture한다.",
-            "read": "원본을 끝까지 읽지 못했다(쓰이는 중이었거나 읽기 실패) — 같은 대화를 다시 capture한다.",
-            "replay": "추적 중인 턴 순서와 원본 접두부(이어받은 부모 턴 포함)를 확인한다. 기존 좌표나 검토 커서를 초기화하지 않는다.",
+            "awaiting_native": "Capture the same conversation again once its source has been created.",
+            "landing": "Keep the conversation's existing scope and verify the specified project key and "
+                       "destination.",
+            "source": "No source for this conversation ID exists on this device, either in plain text or as "
+                      "a Codex-compressed file (`.jsonl.zst`). Restore the source or specify the correct "
+                      "transcript path.",
+            "dependency": "The source exists, but this vault's .venv lacks `zstandard`, which is needed to "
+                          "decompress the Codex file (`.jsonl.zst`). Reinstall the dependencies listed in `_governance/_engine/requirements.txt`, "
+                          "then capture the same conversation.",
+            "read": "Could not read the entire source. It may still be updating or the read failed. Capture "
+                    "the same conversation again.",
+            "replay": "Verify the tracked turn order and the source prefix (including inherited parent "
+                      "turns). Do not reset existing coordinates or the review cursor.",
         }
         return {"state": "awaiting_input" if phase == "awaiting_native" else "action_required",
                 "phase": phase, "basis": basis, "next_action": actions.get(
-                    phase, "원본 경로·대화 신원·착지를 확인하고 같은 대화를 다시 capture한다.")}
+                    phase, "Verify the source path, conversation identity, and destination, then capture "
+                           "the same conversation again.")}
     if s.get("capture_pending"):
         return {"state": "pending", "phase": "tail", "basis": "saved_cursor",
-                "next_action": "종료 기록을 확인한 뒤 같은 대화를 다시 capture한다. 열린 꼬리를 완료로 처리하지 않는다."}
+                "next_action": "Check the closing record, then capture the same conversation again. Do not "
+                               "mark any open turns at the end of the conversation as complete."}
     if not (s.get("native_fingerprint") or s["rounds"]):
         return {"state": "awaiting_input", "phase": "unobserved", "basis": "saved_cursor",
-                "next_action": "같은 대화의 원본이 생성된 뒤 다시 capture한다."}
+                "next_action": "Capture the same conversation again once its source has been created."}
     return {"state": "ready", "phase": "complete", "basis": "saved_cursor", "next_action": None}
 
 
@@ -106,11 +119,12 @@ def _refusal_advice(s: dict, phase: str, basis: str) -> dict:
     mark = s.get("capture_refused")
     if not (isinstance(mark, dict) and mark.get("engine") == epoch.loaded() != epoch.UNKNOWN):
         return {"state": "retryable", "phase": phase, "basis": basis,
-                "next_action": "다른 판의 엔진이 거부한 포착이다. 지금 엔진으로 같은 대화를 다시 capture한다 — 하루 묶음이 한다."}
+                "next_action": "A different engine version rejected capture. The daily batch will retry the "
+                               "same conversation with the current engine."}
     return {"state": "refused", "phase": phase, "basis": basis,
-            "next_action": "같은 원본은 다시 capture해도 같은 자리에서 거부된다 — 대화가 이어져 원본이 바뀌거나 "
-                           "엔진이 고쳐져야 풀린다. 대화마다 손으로 되살리지 않는다: `doctor --vault`의 포착 막힘을 "
-                           "사용자에게 보인다. 기존 좌표나 검토 커서를 초기화하지 않는다."}
+            "next_action": "The same source will fail at the same point until the conversation changes or "
+                           "the engine is fixed. Show the user Capture blocked in `doctor --vault`. Do not "
+                           "recover conversations individually or reset coordinates or review cursors."}
 
 
 def state_view(vault: Vault, s: dict) -> dict:

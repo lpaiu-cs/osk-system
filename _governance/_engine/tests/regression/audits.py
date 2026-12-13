@@ -37,7 +37,7 @@ def test_audit_fixes_2026_09_02():
                "fable-5", space="00_Scope/W1/AudY")
         check("대소문자만 다른 이름은 전역에서도 거부된다 (#25)",
               not r.get("ok")
-              and any("이식성" in v for v in r.get("violations", [])), r)
+              and any("portability rules" in v for v in r.get("violations", [])), r)
 
         #    표면이 못 만드는 상태는 외부 기원으로만 온다(파일 복제·병합) —
         #    그 상태에서 이동이 덮지 않는지가 이 결함의 핵심이다.
@@ -148,7 +148,7 @@ def test_audit_fixes_2026_09_02():
         mine.append(dnode)
         errs = topology.topology_check(VAULT, graph.Index(VAULT))
         check("Domain의 작업 상태 참조를 검증기가 잡는다 (#36)",
-              any("작업 상태는 근거로 쓰지 않는다" in e and "audit-dom" in e
+              any("Do not use work in progress as evidence" in e and "audit-dom" in e
                   for e in errs), [e for e in errs if "audit-dom" in e])
         dnode.unlink()
 
@@ -168,7 +168,7 @@ def test_audit_fixes_2026_09_02():
             import mcp_server as _srv
             rr = _srv.read_node("audit-dup")
             check("읽기 표면도 동명 노드를 고르지 않는다 (#35)",
-                  "error" in rr and "정해지지 않는다" in rr["error"], rr)
+                  "error" in rr and "share this name" in rr["error"], rr)
         except Exception as e:                       # 표면 판독 불가는 별도 결함
             check("읽기 표면도 동명 노드를 고르지 않는다 (#35)", False, repr(e))
         for sub in ("AudX", "AudY"):
@@ -218,13 +218,13 @@ def test_audit_fixes_2026_09_02():
                            rd.get("hash") if not seen else seen[-1].get("hash")))
         last = " ".join(seen[-1].get("violations", []))
         check("3회째 거부가 재시도를 지시하지 않는다 (#34)",
-              "다시 보내지 마라" in last and "다시 보내라" not in last, last)
-        check("3회째 거부가 접으라고 말한다 (#34)", "접고" in last, last)
+              "Do not resubmit" in last and "Then resubmit" not in last, last)
+        check("3회째 거부가 접으라고 말한다 (#34)", "Set this integration aside" in last, last)
         #    읽기가 연속을 끊는다
         _w(SM.read, VAULT, "audit-raw-sess")
         again = _w(SM.replace, VAULT, "audit-raw-sess", big, rd.get("hash"))
         check("읽기 뒤의 거부는 다시 1회째다 (#34)",
-              "다시 보내지 마라" not in " ".join(again.get("violations", [])),
+              "Do not resubmit" not in " ".join(again.get("violations", [])),
               again)
 
         # ⑭ 손상된 대장 위에서는 쓰지 않는다 (#30·#31)
@@ -799,7 +799,7 @@ def test_secret_filter_boundary_322():
         except ValueError as e:
             err_pem = str(e)
         check("경계에 걸친 PEM 패턴 append는 거부된다 (#322)",
-              err_pem is not None and "경계" in err_pem and "pem-private-key" in err_pem, err_pem)
+              err_pem is not None and "boundary" in err_pem and "pem-private-key" in err_pem, err_pem)
         check("PEM 경계 거부 시 기존 파일은 손대지 않는다 (#322)",
               pem_path.read_bytes() == pem_before)
 
@@ -812,7 +812,7 @@ def test_secret_filter_boundary_322():
         except ValueError as e:
             err_split = str(e)
         check("경계에 걸친 분할 토큰 append는 거부된다 (#322)",
-              err_split is not None and "경계" in err_split and "aws-access-key" in err_split, err_split)
+              err_split is not None and "boundary" in err_split and "aws-access-key" in err_split, err_split)
         check("분할 토큰 경계 거부 시 기존 파일은 손대지 않는다 (#322)",
               split_path.read_bytes() == split_before)
 
@@ -826,7 +826,7 @@ def test_secret_filter_boundary_322():
               and all(gh_pat not in w for w in cited_warns), cited_warns)
 
         doc_rep, doc_code = doctor.vault(VAULT, cli.published_tools)
-        doc_items = [i for i in doc_rep["items"] if i.get("check") == "인용 기록 비밀값 감사"]
+        doc_items = [i for i in doc_rep["items"] if i.get("check") == "Citation record secret audit"]
         check("doctor --vault가 과거 인용 기록 비밀값 감사를 warn으로 노출하고 원문을 싣지 않는다 (#322)",
               doc_code == 0 and len(doc_items) == 1 and doc_items[0]["level"] == "warn"
               and "github-pat" in doc_items[0]["detail"]
@@ -838,7 +838,7 @@ def test_secret_filter_boundary_322():
         rep_sm = validate.run(VAULT, cli.published_tools)
         check("활성 `_scope_memory/` 비밀값 적중은 기존 검증 항목 식별자로 FAIL을 유지한다 (#322)",
               rep_sm["verdict"] == "FAIL"
-              and any("인용 기록·_scope_memory 비밀값 미기록" in f for f in rep_sm["fail"])
+              and any("No secrets recorded in citation records or _scope_memory" in f for f in rep_sm["fail"])
               and gh_pat not in json.dumps(rep_sm, ensure_ascii=False), rep_sm["fail"])
 
         # ⑤ 공개 반출(`publish.guard_secrets`)은 신규 패턴 적중 시 차단하고 원문을 노출하지 않는다

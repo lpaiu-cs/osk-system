@@ -205,18 +205,20 @@ def _source_refs(args: dict) -> list[str]:
 def _is_wrong_hash_kind(args: dict, text: str) -> bool:
     if "hash does not match the cited round" in text:
         return True
-    if "원시 턴은 먼저 cite_round" in text:
+    if "원시 턴은 먼저 cite_round" in text or "For a native:... turn, call cite_round first" in text:
         return True
     refs = _source_refs(args)
     if "source changed since selection" in text and any("#" in r or "_cited" in r or "_raw" in r for r in refs):
         return True
-    if "source must resolve to a Scope/Domain node or exact raw round" in text and any(raw.is_native(r) for r in refs):
+    if ("source must resolve to a Scope/Domain node or exact raw round" in text
+            or "source must identify a Scope or Domain node or a specific raw round" in text
+            ) and any(raw.is_native(r) for r in refs):
         return True
     return False
 
 
 def _cite_refusal_bucket(text: str) -> str:
-    if "user·agent 중 빈 쪽" in text or "no user words" in text:
+    if any(fragment in text for fragment in ("user·agent 중 빈 쪽", "no user words", "empty user or agent field")):
         return "no_user_words"
     if "turns match; narrow" in text:
         return "ambiguous_turn"

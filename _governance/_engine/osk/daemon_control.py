@@ -115,7 +115,7 @@ def _start_daemon(vault: Vault) -> dict:
             "$t.TaskPath + $t.TaskName }".replace("__P__", path)).strip()
         if not task:
             return {"restarted": False,
-                    "note": "이 vault의 데몬을 띄우는 예약 작업이 없다 — 데몬을 직접 띄운다"}
+                    "note": "No scheduled task found to start this vault's daemon — starting the daemon directly"}
         via = f"scheduled task {task}"
     deadline = time.monotonic() + DAEMON_RESTART_WAIT
     while time.monotonic() < deadline:
@@ -123,7 +123,7 @@ def _start_daemon(vault: Vault) -> dict:
             return {"restarted": True, "via": via}
         time.sleep(2)
     return {"restarted": False, "via": via,
-            "note": f"{DAEMON_RESTART_WAIT}초 안에 데몬이 돌아오지 않았다 — 데몬을 직접 띄운다"}
+            "note": f"The daemon did not restart within {DAEMON_RESTART_WAIT} seconds — starting it directly"}
 
 
 @contextmanager
@@ -144,17 +144,16 @@ def daemon_stopped(vault: Vault, info: dict):
             pids = daemon_pids(vault)
             if not pids:
                 raise update_state.UpdateError(
-                    "동기화 데몬 잠금이 잡혀 있는데 이 vault의 sync_daemon.py 프로세스를 "
-                    "찾지 못했다 — 데몬을 멈춘 뒤 다시 실행한다")
+                    "The sync daemon lock is held, but no sync_daemon.py process was found for this vault — "
+                    "stop the daemon and try again")
             m = open(sync_lock_path(vault), "w")
             try:
-                lock_within(m, 120, "작업 트리 변경 잠금이 2분 넘게 풀리지 않는다 — "
-                                     "잠시 후 다시 실행한다")
+                lock_within(m, 120, "Working tree modification lock has not cleared after more than 2 "
+                                    "minutes — retry shortly")
                 try:
                     kill_processes(pids)
                     info["stopped"] = pids
-                    lock_within(f, 30, "데몬을 멈췄는데 싱글턴 잠금이 풀리지 않는다 — "
-                                        "다시 실행한다")
+                    lock_within(f, 30, "The daemon stopped, but the singleton lock is still held — try again")
                     held = True
                 finally:
                     unlock(m)

@@ -38,7 +38,7 @@ def test_scope_memory():
     check("성공이 낸 해시가 저장물과 맞는다 — 연쇄가 산다",
           r["hash"] == _w(wm.read, VAULT, S)["hash"], r)
     check("읽기는 전문을 낸다", "text" in _w(wm.read, VAULT, S))
-    check("퇴출 원칙이 성공 응답에도 실린다", "지우는 것이 정상" in r["eviction"])
+    check("퇴출 원칙이 성공 응답에도 실린다", "normal to remove entries" in r["eviction"])
     # 첫 쓰기는 결속에 더한다 — 주된 scope는 지정이 세운다(v5.2)
     check("첫 쓰기가 결속에 더한다", "WWm" in write.bindings(VAULT, S)["scopes"])
     check("이후에는 space 없이 읽힌다", _w(wm.read, VAULT, S).get("ok") is True)
@@ -72,9 +72,9 @@ def test_scope_memory():
     check("거부가 낸 해시로 곧장 이어 쓸 수 있다 — 재읽기 불필요",
           r3["hash"] == _w(wm.read, VAULT, S)["hash"], r3)
     check("안내가 끝난 상태의 정리와 보존할 지식을 구분한다",
-          "끝난 작업 상태·중복은 정리" in v and "남길 지식" in v, v)
-    check("안내가 기존 노드 갱신을 먼저 말한다", "update_node" in v and "먼저 보존" in v, v)
-    check("안내가 배선을 요구한다", "배선" in v, v)
+          "Clear out duplicates and status notes for completed tasks" in v and "knowledge worth keeping" in v, v)
+    check("안내가 기존 노드 갱신을 먼저 말한다", "update_node" in v and "preserve the knowledge there" in v, v)
+    check("안내가 배선을 요구한다", "link the new node to the hub" in v, v)
     check("안내가 착지 scope를 알린다", "00_Scope/WWm" in v, v)
 
     # 비밀값 필터의 새 적용 지점 — 작업 기억은 vault 안이고 에이전트가 쓴다
@@ -87,7 +87,7 @@ def test_scope_memory():
     # 상주 스키마엔 못 적으니, 치환이 실제로 난 때만 응답이 알려야 한다 —
     # 안 알리면 호출자의 기억과 저장본이 갈린 채 다음 통합이 그 위에 얹힌다.
     check("치환되면 다시 읽으라고 알린다",
-          "읽어" in r4.get("filtered_note", ""), r4)
+          "read the saved copy" in r4.get("filtered_note", ""), r4)
     # 치환이 없으면 붙지 않는다 — 모든 응답에 실으면 소음이고 예산이다.
     # 여기서 새로 쓰지 않는다: 쓰기를 끼우면 아래가 쥔 `r4["hash"]`가 낡는다.
     check("치환이 없으면 안 붙는다", "filtered_note" not in r2, sorted(r2))
@@ -105,8 +105,8 @@ def test_scope_memory():
     r5 = _w(wm.replace, VAULT, S, "", r4["hash"])
     check("전부 비울 수 있다", r5.get("ok") and r5["chars"] == 0, r5)
     check("비우면 사라진 전문이 온다", r5.get("replaced_text") == before, r5)
-    check("사라진 양을 알린다", "사라졌다" in r5.get("note", ""), r5)
-    check("되돌리는 법을 알린다", "그대로 다시 보내라" in r5.get("note", ""), r5)
+    check("사라진 양을 알린다", "reduced the character count" in r5.get("note", ""), r5)
+    check("되돌리는 법을 알린다", "resend `replaced_text` verbatim" in r5.get("note", ""), r5)
     back = _w(wm.replace, VAULT, S, r5["replaced_text"], r5["hash"])
     check("돌려준 전문으로 복원된다",
           back.get("ok") and _w(wm.read, VAULT, S)["text"] == before, back)
@@ -142,16 +142,16 @@ def test_scope_memory():
     # 근거를 **무조건** 요구하면 승격마다 대화를 raw에 남기게 되고, 승격은
     # 10턴마다 압박이 걸리므로 결국 전량 포착으로 우회 복귀한다. 규범도 그렇게
     # 읽히지 않는다 — 의무는 증류에 붙고 증류에는 원료가 전제된다(헌법 9조 1항).
-    check("근거를 조건부로 요구한다", "근거가 있으면" in ov, ov)
+    check("근거를 조건부로 요구한다", "If you have evidence" in ov, ov)
     check("원료가 없을 때 무엇을 할지 알려준다",
-          "원료 없이" in ov and "본문에" in ov, ov)
+          "have no source material" in ov and "in the body" in ov, ov)
     check("기존 노드의 id를 첫 선택지로 든다", "`id`" in ov, ov)
-    check("raw는 다툴 만한 주장일 때로 한정한다", "다툴 만한" in ov, ov)
+    check("raw는 다툴 만한 주장일 때로 한정한다", "potentially disputable" in ov, ov)
     # 감사 실증: 이 안내가 없어 감사자가 검색 없이 새 노드를 만들었고, 사후
     # 검색에서 인접 주제의 기존 노드를 발견했다 — 중복 금지(헌법 3조 7항).
     check("승격 전에 기존 노드 탐색을 지시한다", "`search`" in ov, ov)
     check("작업 기억을 근거로 오인하지 않게 한다",
-          "경유지" in ov and "가리킬 수 없다" not in ov, ov)
+          "holds information temporarily" in ov and "cannot serve as evidence" in ov, ov)
 
     # 결속 밖 scope의 기억 쓰기는 통과하고 결속에 더한다 (v5.2 — 시행령 §3 10항)
     xs = _w(wm.replace, VAULT, S, "- x", None, "00_Scope/WWmB")
@@ -173,7 +173,7 @@ def test_scope_memory():
 
 # ── 19a. 작업 상태를 근거로 걸면 계약 4.2로 진단한다 ──────────────────────
 def test_workbench_state_not_evidence():
-    """작업 기억을 `derived-from`으로 걸면 "scope 간 직접 참조"로 진단되던 것을
+    """작업 기억을 `derived-from`으로 걸면 "Direct reference between scopes"로 진단되던 것을
     바로잡는다. 그것은 위상 문제가 아니다 — 어느 scope에서 걸어도 계약이
     금지한다(Workbench 계약 4.2). 위상으로 진단하면 받는 쪽은 scope를 바꿔
     보려 하고, 그 길은 없다. 감사가 잡은 `space` 오진과 같은 계열이다."""
@@ -190,8 +190,8 @@ def test_workbench_state_not_evidence():
     v = " ".join(r.get("violations", []))
     check("작업 상태 근거는 거부", r.get("ok") is False, r)
     check("위상이 아니라 계약 4.2로 진단한다",
-          "작업 상태는 근거로 쓰지 않는다" in v and "scope 간 직접 참조" not in v, v)
-    check("근거가 무엇인지 함께 말한다", "그 지식이 나온 곳" in v, v)
+          "Do not use working state as evidence" in v and "Direct reference between scopes" not in v, v)
+    check("근거가 무엇인지 함께 말한다", "original source of the knowledge" in v, v)
 
 
 # ── 19b. 작업 기억 훅 경로 — `show`는 전문 그대로 낸다 ──────────────────────
@@ -210,7 +210,7 @@ def test_scope_memory_edits():
 
     # 빈 기억에 edits는 갈 데가 없다 — 첫 쓰기는 text
     r = _w(wm.replace, VAULT, S, edits=[{"old_text": "x", "new_text": "y"}], space="00_Scope/WWmE")
-    check("빈 기억에 edits는 거부", not r.get("ok") and "첫 쓰기" in " ".join(r["violations"]), r)
+    check("빈 기억에 edits는 거부", not r.get("ok") and "first write" in " ".join(r["violations"]), r)
     r = _w(wm.replace, VAULT, S, "# 머리\n- 첫째 줄\n- 둘째 줄\n- 셋째 줄\n", None, "00_Scope/WWmE")
     check("text로 첫 쓰기", r.get("ok"), r)
     write.set_primary(VAULT, S, "WWmE", "시험 지정")
@@ -226,12 +226,12 @@ def test_scope_memory_edits():
 
     # 유일성
     r = _w(wm.replace, VAULT, S, edits=[{"old_text": "줄", "new_text": "행"}])
-    check("여러 곳이면 거부", not r.get("ok") and "유일하게" in " ".join(r["violations"]), r)
+    check("여러 곳이면 거부", not r.get("ok") and "unique" in " ".join(r["violations"]), r)
     check("여러 곳 거부는 파일을 안 건드린다", wm._read(p).count("줄") == 3)
     r = _w(wm.replace, VAULT, S, edits=[{"old_text": "- 없는 줄\n", "new_text": ""}])
-    check("없으면 거부", not r.get("ok") and "나오지 않는다" in " ".join(r["violations"]), r)
+    check("없으면 거부", not r.get("ok") and "missing from the saved copy" in " ".join(r["violations"]), r)
     check("앵커 불일치 거부는 전문을 싣는다(5항)", r.get("text", "").startswith("# 머리"), sorted(r))
-    check("거부문이 전문에서 복사하라고 가리킨다", "복사" in " ".join(r["violations"]), r)
+    check("거부문이 전문에서 복사하라고 가리킨다", "Copy the exact passage" in " ".join(r["violations"]), r)
 
     # 전부 아니면 전무 — 첫 항목은 맞고 둘째가 틀리면 첫 항목도 안 쓴다
     before = wm._read(p)
@@ -265,18 +265,18 @@ def test_scope_memory_edits():
     r = _w(wm.replace, VAULT, S, edits=[{"old_text": "# 머리\n", "new_text": "# 머리\n- D " + "라" * 300 + "\n"}])
     check("순결과 초과는 거부", not r.get("ok") and r.get("rejected_chars", 0) > wm.LIMIT, r)
     check("상한 초과 거부는 전문을 안 싣는다(5항)", "text" not in r, sorted(r))
-    check("재시도 안내가 한 edits로 빼고 넣으라 한다", "한 `edits`에" in " ".join(r["violations"]), r)
+    check("재시도 안내가 한 edits로 빼고 넣으라 한다", "in one `edits`" in " ".join(r["violations"]), r)
 
-    # 연속 거부 계수 — 3회째에 "접고" 가 실리고, 성공이 지운다
+    # 연속 거부 계수 — 3회째에 "Set this integration aside" 가 실리고, 성공이 지운다
     add_big = [{"old_text": "# 머리\n", "new_text": "# 머리\n- E " + "마" * 300 + "\n"}]
     r2 = _w(wm.replace, VAULT, S, edits=add_big)
     r3 = _w(wm.replace, VAULT, S, edits=add_big)
-    check("2회째엔 아직 접으라 하지 않는다", "접고" not in " ".join(r2["violations"]), r2)
-    check("3회째에 접으라 한다", "접고" in " ".join(r3["violations"]) and "3회째" in " ".join(r3["violations"]), r3)
+    check("2회째엔 아직 접으라 하지 않는다", "Set this integration aside" not in " ".join(r2["violations"]), r2)
+    check("3회째에 접으라 한다", "Set this integration aside" in " ".join(r3["violations"]) and "Consecutive refusals: 3" in " ".join(r3["violations"]), r3)
     r = _w(wm.replace, VAULT, S, edits=[{"old_text": "- C " + "다" * 600 + "\n", "new_text": ""}])
     check("자리를 만들면 통과", r.get("ok"), r)
     r = _w(wm.replace, VAULT, S, edits=[{"old_text": "# 머리\n", "new_text": "# 머리\n- F " + "바" * 900 + "\n"}])
-    check("성공이 계수를 지운다 — 다음 초과는 1회째", not r.get("ok") and "접고" not in " ".join(r["violations"]), r)
+    check("성공이 계수를 지운다 — 다음 초과는 1회째", not r.get("ok") and "Set this integration aside" not in " ".join(r["violations"]), r)
 
     # 기존 부속 계약이 edits에도 산다
     r = _w(wm.replace, VAULT, S, edits=[{"old_text": "# 머리\n", "new_text": "# 머리\n- 토큰 ghp_" + "a" * 36 + "\n"}])
@@ -319,9 +319,9 @@ def test_cadence_hook():
 
         outs = [turn() for _ in range(9)]
         check("미설정은 처음 경고하고 2~8턴은 조용하며 9턴에 검토",
-              "검토 경고" in outs[0] and "[osk 케이던스" not in outs[0]
-              and not any(outs[1:8]) and "함께 실어" in outs[8], outs)
-        check("원문 부재를 증류 완료로 가장하지 않는다", "아직 없다" in outs[8], outs[8])
+              "review warning" in outs[0] and "[osk review cadence" not in outs[0]
+              and not any(outs[1:8]) and "Include the review in your next tool call" in outs[8], outs)
+        check("원문 부재를 증류 완료로 가장하지 않는다", "No completed rounds are ready for review yet" in outs[8], outs[8])
         for _ in range(3):
             turn()
         before = conversation_capture.status(VAULT, "codex", sid)["prompt_count"]
@@ -331,7 +331,7 @@ def test_cadence_hook():
         wm.replace(VAULT, cwd.name, "- 다른 작성자가 보존한 지식", prior["hash"])
         outs = [turn() for _ in range(3)]
         check("다른 작성자의 공유 기억 갱신은 내 15턴 검토를 닫지 않는다",
-              not any(outs[:2]) and "단독 턴이어도" in outs[2] and "다른 작성자" in outs[2], outs)
+              not any(outs[:2]) and "may use a separate turn" in outs[2] and "다른 작성자" in outs[2], outs)
         check("15턴 뒤 매 턴 재촉하지 않는다", turn() == "")
         check("내 대화의 계수는 공유 hash와 별개", conversation_capture.status(VAULT, "codex", sid)["prompt_count"] == 16)
         wm.replace(VAULT, cwd.name, prior["text"], wm.read(VAULT, cwd.name)["hash"])
@@ -361,8 +361,8 @@ def test_scope_recovery_handoff():
         check("재거부로 관측 시점이 늦춰지지 않는다", rejected["recovery"]["since"] == first)
         check("거부는 scope 이름 대신 호출한 세션 키를 이어 준다",
               rejected.get("session") == S and f'session="{S}"' in rejected.get("session_note", "")
-              and "저장 위치" in rejected.get("session_note", ""), rejected)
-    check("3회째에는 현재 재시도를 접는다", "접고" in " ".join(rejected["violations"]))
+              and "storage location" in rejected.get("session_note", ""), rejected)
+    check("3회째에는 현재 재시도를 접는다", "Set this integration aside" in " ".join(rejected["violations"]))
     check("초안은 표식에 보관하지 않는다", "거부된 새 초안" not in wm._pending_path(VAULT, S).read_text(encoding="utf-8"))
     check("실패만으로 evict가 생기지 않는다", len(ev.records(VAULT)) == before)
     check("읽기에 복구 대기가 보인다", _w(wm.read, VAULT, S).get("recovery", {}).get("session") == S)
@@ -404,22 +404,24 @@ def test_scope_recovery_handoff():
         payload.pop("transcript_path")
         out = run_hook("claude_session_start.py")
         check("결속 없는 세션도 JSON으로 시작 안내를 주입한다",
-              out.startswith("[osk 세션 시작") and "아직 scope 결속이 없다" in out)
+              out.startswith("[osk session start") and "No scope binding yet" in out)
         payload["cwd"] = str(cwd)
         payload.update(session_id=sid, transcript_path=str(native))
         out = run_hook("claude_session_start.py")
-        check("새 세션은 evict 없이도 복구를 싣는다", "[osk scope 복구 대기" in out, out[:300])
-        check("복구는 현재 저장본과 기존 노드 우선 행동을 싣는다", cur in out and "update_node" in out and "엔트리 단위" in out)
+        check("새 세션은 evict 없이도 복구를 싣는다", "[osk scope memory recovery pending" in out, out[:300])
+        check("복구는 현재 저장본과 기존 노드 우선 행동을 싣는다", cur in out and "update_node" in out and "whole entries" in out)
         check("세션 시작은 노드를 처음 쓰기 전의 overview를 안내한다",
-              f'이 세션에서 노드를 처음 쓰기 전에 `overview(session="{S}")`를 한 번 불러 군집·허브 트리(`hub_tree`)·'
-              '열린 사건·근거 재검토 후보를 확인하라. 새 노드는 허브 트리에서 주제를 덮는 가장 깊은 군집에 둔다'
-              f'(시행령 §3 8항). 기억을 묻는 질문에는 `search(session="{S}")`를 먼저 쓴다. 노드를 새로 쓰기 전에도 '
-              '그 주제로 먼저 search해 다른 scope와 Domain까지 비슷한 기존 노드를 찾고, 그 주장에 기대면 참조를 건다.'
+          f'Call `overview(session="{S}")` once before you write your first node in this session to check '
+          'the clusters, the hub tree (`hub_tree`), open cases, and evidence recheck candidates. Place '
+          'each new node in the deepest cluster in the hub tree that covers its topic (Bylaws §3(8)). For '
+          f'questions about memory, start with `search(session="{S}")`. Before creating a node, use '
+          'search to find similar nodes on the same topic, including those in other scopes and Domain. '
+          'Add a reference to any node whose claim you rely on.'
               in out, out[:600])
         check("세션 시작은 허브 트리와 자리 규칙을 안내한다",
-              "hub_tree" in out and "시행령 §3 8항" in out, out[:600])
+              "hub_tree" in out and "Bylaws §3(8)" in out, out[:600])
         check("세션 시작은 scope를 세션 키로 바꾸지 않게 안내한다",
-              f'session="{S}"' in out and "저장 위치" in out and "대신하지 않는다" in out)
+              f'session="{S}"' in out and "storage location" in out and "not a substitute for the session key" in out)
         check("훅은 표식을 소비하지 않는다", wm.recovery(VAULT, S) is not None)
         payload["hook_event_name"] = "UserPromptSubmit"
         payload["prompt"] = "계속"
@@ -429,9 +431,9 @@ def test_scope_recovery_handoff():
                 conversation_capture.tick(VAULT, "codex", sid)
             out = run_hook("claude_prompt_submit.py")
             check(f"{count + 1}턴은 새 요약 추가 대신 복구를 싣는다",
-                   "[osk scope 복구 대기" in out and "이 세션에서 배운 것을" not in out and cur in out)
+                   "[osk scope memory recovery pending" in out and "what you learned in this session" not in out and cur in out)
             check("케이던스도 같은 세션 키의 복구를 안내한다",
-                  f'session="{S}"' in out and "대신하지 않는다" in out)
+                  f'session="{S}"' in out and "not a substitute for the session key" in out)
         check("15턴 뒤 매 턴 재촉하지 않는다", run_hook("claude_prompt_submit.py") == "")
 
         native.write_text("malformed native transcript\n", encoding="utf-8")
@@ -439,8 +441,8 @@ def test_scope_recovery_handoff():
         env.pop("OSK_HARNESS", None)
         out = run_hook("claude_prompt_submit.py")
         check("전사 판독 실패도 scope 복구와 세션 키를 숨기지 않는다",
-              "포착·통합 진단" in out and "[osk scope 복구 대기" in out
-              and cur in out and f'session="{S}"' in out and "대신하지 않는다" in out)
+              "capture and integration diagnostic" in out and "[osk scope memory recovery pending" in out
+              and cur in out and f'session="{S}"' in out and "not a substitute for the session key" in out)
 
         same = _w(wm.replace, VAULT, S, cur, r["hash"])
         check("동일 전문의 성공은 대기를 소비하지 않는다", same.get("ok") and same.get("recovery"), same)
@@ -455,7 +457,7 @@ def test_scope_recovery_handoff():
         wm._pending_path(VAULT, S).write_text(S, encoding="utf-8")
         check("구판 표식 판독과 시점 한계 표시", wm.recovery(VAULT, S)["legacy"])
         out = run_hook("claude_session_start.py")
-        check("구판 표식도 새 훅에 보인다", "[osk scope 복구 대기" in out)
+        check("구판 표식도 새 훅에 보인다", "[osk scope memory recovery pending" in out)
         status = subprocess.run([sys.executable, "-m", "osk.cli", "status"],
                                 env=env, capture_output=True, timeout=30)
         parsed = json.loads(status.stdout)
@@ -473,7 +475,7 @@ def test_scope_recovery_handoff():
         check("실제 정리는 changed true", done.get("changed") is True, done)
         check("실제로 덜어 낸 저장본만 evict", ev.records(VAULT)[-1]["text"] == "- 끝난 상태 " + "나" * 700)
         out = run_hook("claude_session_start.py")
-        check("성공 뒤 복구는 사라지고 정돈이 나타난다", "[osk scope 복구 대기" not in out and done["evicted"] in out)
+        check("성공 뒤 복구는 사라지고 정돈이 나타난다", "[osk scope memory recovery pending" not in out and done["evicted"] in out)
     finally:
         for suffix in ("count", "hash"):
             (Path(tempfile.gettempdir()) / "osk-cadence" / f"{sid}.{suffix}").unlink(missing_ok=True)
@@ -523,7 +525,7 @@ def test_scope_memory_cli():
     # 주된 scope 지정은 사용자 전속이다 — 단말 확인 없이는 중단한다(헌법 10조 1~2항 · #191 리뷰 3차)
     out, _ = run(["routing", "primary", "--project", S, "--scope", "WWmCli"], stdin="")   # 비단말 stdin
     check("routing primary는 단말 확인 없이 중단한다",
-          str(out.get("exit", "")).startswith("중단") and write.resolve_session(VAULT, S) is None, out)
+          str(out.get("exit", "")).startswith("Aborted") and write.resolve_session(VAULT, S) is None, out)
     with mock.patch.object(cli, "_confirm", lambda prompt: None):
         out, _ = run(["routing", "primary", "--project", S, "--scope", "WWmCli"])
     check("CLI로 주된 scope를 지정한다",

@@ -32,7 +32,7 @@ def test_topology_rejects_wiki_node_derived_from():
                        encoding="utf-8")
         errs = topology.topology_check(VAULT, graph.Index(VAULT))
         check("경로 표기의 노드 근거를 위반으로 잡는다",
-              any("경로 표기는 쓰지 않는다" in e and "regr-topo-bad" in e
+              any("instead of a path" in e and "regr-topo-bad" in e
                   for e in errs), errs)
         bad.write_text(node_text("260802-zzzz-tbad", "id 근거", "본문",
                                  "derived-from: 260802-zzzz-topo\n"),
@@ -67,7 +67,7 @@ def test_write_contract():
     bad = _w(write.create_node, VAULT, "regr-w4", "s", "b", "fable-5",
              space="00_Scope/W1", edges={"conflicts": "regr-w1"})
     check("노드 간 conflicts는 표면에서 거부(닭-달걀)",
-          not bad["ok"] and any("열린 사건" in v for v in bad["violations"]), bad)
+          not bad["ok"] and any("open case numbers" in v for v in bad["violations"]), bad)
     check("거부하면 파일을 만들지 않는다(부분 성공 없음)",
           not (ROOT / "00_Scope/W1/regr-w4.md").exists())
 
@@ -200,7 +200,7 @@ def test_anchor_edit():
            old_text="같은 말이 두 번 나온다.", new_text="바꿈")
     check("앵커가 여러 곳이면 거부", not r.get("ok"), r)
     check("거부가 유일하게 만들라고 가리킨다",
-          "유일" in " ".join(r.get("violations", [])), r)
+          "ambiguous" in " ".join(r.get("violations", [])), r)
     check("맞는 자리마다 앞뒤 문단의 범위를 준다(#273)",
           len(r.get("views", [])) == 2 and "같은 말이" in contract.parse(p).body[
               int(r["views"][1].split(":")[0]):int(r["views"][1].split(":")[1])], r)
@@ -300,7 +300,7 @@ def test_full_body_dropped():
                expect_hash=core.sha256_file(p))
         d = r.get("dropped") or []
         check("많으면 앞의 10개와 남은 개수만 싣는다",
-              len(d) == 11 and d[-1] == "… 외 2개", d[-1:])
+              len(d) == 11 and d[-1] == "… and 2 more", d[-1:])
         check("긴 단위는 300자에서 자른다",
               all(len(t) == 300 and t.endswith("…") for t in d[:10]), [len(t) for t in d])
     finally:
@@ -565,7 +565,7 @@ def test_edge_target_normalization():
              edges={"derived-from": "00_Scope/W1/regr-norm-t"})
     check("노드 근거의 경로 표기는 거부", not bad["ok"], bad)
     check("거부 사유가 제목을 요구한다",
-          any("경로 표기는 쓰지 않는다" in v for v in bad.get("violations", [])), bad)
+          any("by path" in v for v in bad.get("violations", [])), bad)
     (ROOT / "00_Scope/W1/regr-norm-x.md").unlink(missing_ok=True)
 
     ok0 = _w(write.create_node, VAULT, "regr-norm-n", "제목형 근거", "본문", "fable-5",
@@ -583,7 +583,7 @@ def test_edge_target_normalization():
     r2 = _w(write.update_node, VAULT, "regr-norm",
             add_edges={"derived-from": "[[= Governance/없는문서]]"})
     check("비노드 근거는 derived-from이 받지 않고 관측 절로 보낸다(헌법 제8조 5·6항)",
-          not r2["ok"] and "# 관측" in " ".join(r2.get("violations", [])), r2)
+          not r2["ok"] and "# Observations" in " ".join(r2.get("violations", [])), r2)
     r3 = _w(write.update_node, VAULT, "regr-norm", remove_edges={"derived-from": tid})
     check("id 제거가 유효하다",
           r3["ok"] and tid not in (r3["edges"]["derived-from"] or []), r3)
@@ -631,7 +631,7 @@ def test_evidence_line_format_on_write():
             r = _w(write.create_node, VAULT, f"regr-evfmt-c{i}", "형식", f"본문\n\n# 관측\n\n{bad}\n",
                    "fable-5", space="00_Scope/W1")
             check(f"만들기: 형식이 다른 관측 줄을 거부한다 ({i})",
-                  not r["ok"] and f"형식이 다른 관측 줄: {bad[:60]}" in r["violations"]
+                  not r["ok"] and f"Malformed observation line: {bad[:60]}" in r["violations"]
                   and any("cite_round" in v for v in r["violations"]), r)
             check(f"만들기 거부는 파일을 만들지 않는다 ({i})", not (ROOT / f"00_Scope/W1/regr-evfmt-c{i}.md").exists())
         r = _w(write.create_node, VAULT, "regr-evfmt", "형식", f"본문\n\n# 관측\n\n{ok_line}\n",
@@ -640,12 +640,12 @@ def test_evidence_line_format_on_write():
         before = p.read_bytes()
         r = _w(write.update_node, VAULT, "regr-evfmt", old_text=ok_line, new_text=f"{ok_line}\n{bads[0]}")
         check("고치기: 앵커 치환으로 더한 틀린 줄을 거부한다",
-              not r["ok"] and any(v.startswith("형식이 다른 관측 줄") for v in r["violations"]), r)
+              not r["ok"] and any(v.startswith("Malformed observation line") for v in r["violations"]), r)
         body = contract.parse(p).body
         r = _w(write.update_node, VAULT, "regr-evfmt", body=body.replace(ok_line, bads[2]),
                expect_hash=core.sha256_file(p))
         check("고치기: 전문으로 바꾼 틀린 줄을 거부한다",
-              not r["ok"] and any(v.startswith("형식이 다른 관측 줄") for v in r["violations"]), r)
+              not r["ok"] and any(v.startswith("Malformed observation line") for v in r["violations"]), r)
         check("고치기 거부는 파일을 건드리지 않는다", p.read_bytes() == before)
         p.write_bytes(before.replace(ok_line.encode(), f"{ok_line}\n{bads[1]}".encode()))   # 표면 밖의 위반
         r = _w(write.update_node, VAULT, "regr-evfmt", old_text="본문", new_text="고친 본문")
@@ -653,7 +653,7 @@ def test_evidence_line_format_on_write():
               r["ok"] and r.get("malformed_evidence") == [bads[1]], r)
         r = _w(write.update_node, VAULT, "regr-evfmt", old_text=bads[1], new_text=f"{bads[1]}\n{bads[1]}")
         check("이미 있던 틀린 줄과 같은 줄을 하나 더 더하면 거부한다",
-              not r["ok"] and r["violations"].count(f"형식이 다른 관측 줄: {bads[1][:60]}") == 1, r)
+              not r["ok"] and r["violations"].count(f"Malformed observation line: {bads[1][:60]}") == 1, r)
         fixed = "- 2026-11-07 · `https://example.com/pr/12` — 고친 줄"
         r = _w(write.update_node, VAULT, "regr-evfmt", old_text=bads[1], new_text=fixed)
         check("틀린 줄을 바르게 고치면 받고 목록이 빈다", r["ok"] and "malformed_evidence" not in r, r)
@@ -706,7 +706,7 @@ def test_project_bindings():
     check("주된 scope는 아직 없다", b["primary"] is None and write.resolve_session(VAULT, P) is None, b)
     r = _w(write.create_node, VAULT, "regr-pb-2", "기본 착지", "본문", "fable-5", session=P)
     check("주된 scope 없이는 space를 요구한다",
-          not r.get("ok") and "주된 scope가 없다" in " ".join(r.get("violations", [])), r)
+          not r.get("ok") and "has no primary scope" in " ".join(r.get("violations", [])), r)
     # ② 결속 밖 scope도 거부하지 않고 집합에 더한다
     r = _w(write.create_node, VAULT, "regr-pb-3", "다른 scope", "본문", "fable-5", session=P, space="00_Scope/WBindB")
     check("결속 밖 scope 쓰기는 통과하고 결속에 더한다", r.get("ok") and r.get("bound_scope") == "WBindB", r)
@@ -746,7 +746,7 @@ def test_project_bindings():
     check("검토 판정이 주된 scope를 지정한다", bool(applied) and write.resolve_session(VAULT, P) == "WBindB", applied)
     check("지정 뒤에는 주된 scope 없음 표지가 사라진다",
           "no_primary" not in {f for a in organization.bindings_audit(VAULT, P) for f in a["flags"]})
-    check("결속 검토 문구는 판정 넷을 말한다", "주된 scope 지정" in organization.bindings_prompt(VAULT, P))
+    check("결속 검토 문구는 판정 넷을 말한다", "set a primary scope" in organization.bindings_prompt(VAULT, P))
     # ⑥-2 없는 scope(개명·삭제)에 결속된 프로젝트는 검토에 오르고, 그 해제는 받는다
     M = "repo/regr-missing"
     write.set_primary(VAULT, M, "WBindC", "시험 지정")
@@ -826,7 +826,7 @@ def test_validate_uses_destination_path():
            edges={"derived-from": "regr-selfref-w"})
     check("자기 참조 derived-from을 쓰기 통로가 거부한다", not r["ok"], r)
     check("거부 사유가 계약 문언 그대로",
-          any("자기 자신" in v for v in r["violations"]), r)
+          any("points to itself" in v for v in r["violations"]), r)
     check("거부했으므로 파일이 없다",
           not (ROOT / "00_Scope/W1/regr-selfref-w.md").exists())
 
@@ -849,7 +849,7 @@ def test_dup_stem_write_refused():
             r = _w(call)
             check(f"{label}는 동명 중복을 거부", not r["ok"], r)
             check(f"{label} 거부 사유가 중복임을 밝힌다",
-                  any("같은 이름" in v for v in r["violations"]), r)
+                  any("same name" in v for v in r["violations"]), r)
         check("거부했으므로 두 파일 모두 그대로",
               "A 본문" in a.read_text(encoding="utf-8")
               and "B 본문" in b.read_text(encoding="utf-8"))
@@ -889,7 +889,7 @@ def test_refusal_teaches_address():
     r2 = _w(write.create_node, VAULT, "regr-addr", "주소", "본문", "fable-5",
             space="00_Scope/W1", edges={"conflicts": "아무거나"})
     check("conflicts 거부가 형식과 열린 사건을 알린다",
-          not r2["ok"] and any("CASE-" in v and "열린 사건" in v
+          not r2["ok"] and any("CASE-" in v and "open case numbers" in v
                                for v in r2["violations"]), r2)
     (ROOT / "00_Scope/W1/regr-addr.md").unlink(missing_ok=True)
 

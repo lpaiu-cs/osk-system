@@ -48,10 +48,10 @@ def declarations(vault: Vault) -> dict[str, dict | None]:
 def alias_problem(alias: str, decl: dict[str, dict | None]) -> str | None:
     """선언된 별칭이면 None — 아니면 보고할 문구."""
     if alias not in decl:
-        return "선언되지 않은 별칭"
+        return "Undeclared alias"
     if decl[alias] is None:
-        return "선언이 갈린 별칭"
-    return None if decl[alias].get("kind") == "declare" else "해제된 별칭"
+        return "Conflicting alias declarations"
+    return None if decl[alias].get("kind") == "declare" else "Retired alias"
 
 
 def locations(vault: Vault) -> dict[str, str]:
@@ -60,7 +60,7 @@ def locations(vault: Vault) -> dict[str, str]:
         return {}
     data = json.loads(config_path(vault).read_text(encoding="utf-8-sig"))
     if not isinstance(data, dict) or not all(isinstance(v, str) for v in data.values()):
-        raise ValueError(f"{config_path(vault)}: {{별칭: 절대 경로}} 객체가 아니다")
+        raise ValueError(f"{config_path(vault)}: Expected an object of the form {{alias: absolute path}}")
     return data
 
 
@@ -68,12 +68,12 @@ def location_problem(vault: Vault, where: str) -> str | None:
     """위치로 쓸 수 있으면 None — 아니면 그 사유. vault 안에 있거나 vault를 품는 위치는 받지 않는다."""
     p = Path(where)
     if not p.is_absolute():
-        return f"절대 경로가 아니다: {where}"
+        return f"Not an absolute path: {where}"
     if not p.is_dir():
-        return f"이 기기에 없는 위치: {where}"
+        return f"Location not found on this device: {where}"
     real, root = Path(os.path.realpath(p)), Path(os.path.realpath(vault.root))
     if real.is_relative_to(root) or root.is_relative_to(real):
-        return f"vault 안에 있거나 vault를 품는 위치: {where}"
+        return f"The path is inside the vault or contains it: {where}"
     return None
 
 
@@ -94,16 +94,16 @@ class Roots:
         if problem:
             raise ValueError(problem)
         where = self.places.get(alias)
-        why = "이 기기에 위치가 없다" if where is None else location_problem(self.vault, where)
+        why = "No path mapping on this device" if where is None else location_problem(self.vault, where)
         if why:
             self.held.setdefault(alias, why)
             return None
         canon = core.canon_rel(Path(where), rel)
         if canon is None:
-            raise ValueError("루트 안으로 해석되지 않는 경로")
+            raise ValueError("Path does not resolve within the root")
         p = Path(os.path.realpath(where)) / canon
         if not p.is_file():
-            raise ValueError("없는 파일")
+            raise ValueError("File not found")
         return p
 
 
@@ -112,8 +112,8 @@ class Roots:
 def declare(vault: Vault, alias: str, note: str, origin: str | None = None) -> dict:
     """별칭 선언 — 다시 선언하면 설명·원본을 고친다. 로컬에만 있는 루트도 선언한다(시행령 §2 8항)."""
     if not NAME.fullmatch(alias) or alias in RESERVED:
-        raise ValueError(f"쓸 수 없는 별칭: {alias!r} — 두 글자 이상의 [a-z][a-z0-9-]*이며 "
-                         "http·https·native는 쓰지 않는다")
+        raise ValueError(f"Invalid alias: {alias!r} — use at least 2 characters and match [a-z][a-z0-9-]*. "
+                         "The names http, https, and native are reserved")
     with core.mutation_lock(vault):       # 대장도 작업 트리다 — 데몬의 rebase와 겹치지 않게 적는다
         return core.ledger_append(vault.roots, {"kind": "declare", "alias": alias, "note": note,
                                           **({"origin": origin} if origin else {})})
@@ -122,8 +122,8 @@ def declare(vault: Vault, alias: str, note: str, origin: str | None = None) -> d
 def retire(vault: Vault, alias: str, note: str = "") -> dict:
     """별칭 해제 — 그 루트를 향한 근거 줄은 끊김이 된다. 선언이 갈린 별칭도 해제로 닫는다."""
     with core.mutation_lock(vault):       # 확인과 기록 사이에 동기화가 끼어들지 않게 한 잠금 안에서
-        if alias_problem(alias, declarations(vault)) in ("선언되지 않은 별칭", "해제된 별칭"):
-            raise ValueError(f"선언된 별칭이 아니다: {alias}")
+        if alias_problem(alias, declarations(vault)) in ("Undeclared alias", "Retired alias"):
+            raise ValueError(f"Undeclared alias: {alias}")
         return core.ledger_append(vault.roots, {"kind": "retire", "alias": alias, "note": note})
 
 
@@ -132,7 +132,7 @@ def mount(vault: Vault, alias: str, where: str) -> str:
     where = os.path.abspath(where)
     problem = alias_problem(alias, declarations(vault)) or location_problem(vault, where)
     if problem:
-        raise ValueError(f"{problem} — `{alias}`의 위치를 두지 않았다")
+        raise ValueError(f"{problem} — path mapping for `{alias}` was not set")
     with core.device_lock(vault):         # 데몬의 rebase·`.osk/` 되돌리기와 겹치지 않게 읽고 쓴다
         _save(vault, {**locations(vault), alias: where})
     return where
@@ -143,7 +143,7 @@ def unmount(vault: Vault, alias: str) -> None:
     with core.device_lock(vault):
         places = locations(vault)
         if places.pop(alias, None) is None:
-            raise ValueError(f"이 기기에 위치가 없는 별칭: {alias}")
+            raise ValueError(f"Alias has no path mapping on this device: {alias}")
         _save(vault, places)
 
 
@@ -156,9 +156,9 @@ def show(vault: Vault) -> dict:
     decl, places = declarations(vault), locations(vault)
     rows = []
     for alias in sorted({*decl, *places}):
-        row = {"alias": alias, "declaration": alias_problem(alias, decl) or "선언됨"}
+        row = {"alias": alias, "declaration": alias_problem(alias, decl) or "Declared"}
         row.update((k, v) for k, v in (decl.get(alias) or {}).items() if k in ("origin", "note", "at"))
         if alias in places:
-            row.update(location=places[alias], here=location_problem(vault, places[alias]) or "있음")
+            row.update(location=places[alias], here=location_problem(vault, places[alias]) or "Present")
         rows.append(row)
     return {"roots": rows}

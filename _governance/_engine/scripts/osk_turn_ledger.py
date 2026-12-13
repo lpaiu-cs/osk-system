@@ -80,7 +80,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 PREFIX = "mcp__osk-system__"
-OVERFLOW_RE = re.compile(r"(\d+)자로 상한 (\d+)자를 (\d+)자 넘는다")
+OVERFLOW_RE = re.compile(r"(\d+) characters long, exceeding the (\d+)-character limit by (\d+) characters")
+LEGACY_OVERFLOW_RE = re.compile(r"(\d+)자로 상한 (\d+)자를 (\d+)자 넘는다")
 OK_RE = re.compile(r'"ok"\s*:\s*(true|false)')
 CHARS_RE = re.compile(r'"chars"\s*:\s*(\d+)')
 GATE = (1.0, 3.0)          # chars/token — 이 밖이면 델타가 오염된 것으로 보고 뺀다
@@ -228,7 +229,7 @@ def read_corpus(projects: Path, exclude: list[str]) -> dict:
                             continue
                         txt = _text_of(blk.get("content"))
                         okm = OK_RE.search(txt)
-                        ov = OVERFLOW_RE.search(txt)
+                        ov = OVERFLOW_RE.search(txt) or LEGACY_OVERFLOW_RE.search(txt)
                         chm = CHARS_RE.search(txt)
                         results[tid] = {"text_len": len(txt),
                                         "ok": (okm.group(1) == "true") if okm else None,
@@ -611,51 +612,65 @@ def summarize(full: dict, since: float, until: float, ledger: Path | None) -> di
 def render(s: dict) -> str:
     L = []
     w = s["window"]
-    L.append(f"osk 턴 계기 — {w[0]} ~ {w[1]} · 파일 {s['files']} · 대화 {s['conversations']} · 호출 {s['calls']}")
-    L.append(f"실패 {s['failures']} ({(s['failure_rate'] or 0)*100:.1f}%) · 실패 직후 같은 도구 재호출 {s['retry_after_fail']}"
-             f" · 토큰 합 {s['tokens_total']:,} (실패분 {s['tokens_failed']:,})"
-             f" — 합은 발화(osk만 있는 메시지, 메시지당 한 번) + 게이트 통과 페이로드"
-             f"; 혼합 메시지라 발화를 못 준 호출 {s['speech_unattributed_calls']}")
+    L.append(f"osk turn metrics — {w[0]} to {w[1]} · files: {s['files']} · conversations: "
+             f"{s['conversations']} · calls: {s['calls']}")
+    L.append(f"Failures: {s['failures']} ({(s['failure_rate'] or 0)*100:.1f}%) · immediate retries of the "
+             f"same tool after failure: {s['retry_after_fail']} · total tokens: {s['tokens_total']:,} "
+             f"(including {s['tokens_failed']:,} from failed calls) — the total includes utterance tokens "
+             "(once per osk-only message) and payload tokens that passed the gate. Calls with no utterance "
+             "tokens attributed because the message mixed osk and other tools: "
+             f"{s['speech_unattributed_calls']}")
     L.append("")
-    L.append(f"{'도구':<18}{'호출':>6}{'실패':>6}{'발화tok/호출':>13}{'페이로드tok':>11}{'게이트':>7}{'chars/tok':>12}{'단독률':>8}")
+    L.append(f"{'Tool':<18}{'Calls':>6}{'Failed':>8}{'Utterance tok/call':>20}"
+             f"{'Payload tokens':>16}{'Gate':>7}{'chars/tok':>12}{'Solo rate':>11}")
     for name, t in s["tools"].items():
         cpt = f"{t['chars_per_token'][0]}~{t['chars_per_token'][1]}" if t["chars_per_token"] else "-"
-        L.append(f"{name:<18}{t['calls']:>6}{t['fail']:>6}{(t['out_share_mean'] or 0):>13.0f}"
-                 f"{(t['payload_tokens_mean'] or 0):>11.0f}{t['gate_pass']:>7}{cpt:>12}{(t['alone_rate'] or 0):>8.2f}")
+        L.append(f"{name:<18}{t['calls']:>6}{t['fail']:>8}{(t['out_share_mean'] or 0):>20.0f}"
+                 f"{(t['payload_tokens_mean'] or 0):>16.0f}{t['gate_pass']:>7}{cpt:>12}{(t['alone_rate'] or 0):>11.2f}")
     m = s["scope_memory"]
     L.append("")
-    L.append("scope 기억")
-    L.append(f"  호출 {m['calls']} · 통합 단독률 {(m['alone_rate'] or 0)*100:.0f}%")
-    L.append(f"  상한 초과 거부 {m['overflow_rejections']} · {m['overflow_tokens']:,}tok"
-             f" (비용의 {(m['overflow_share_of_cost'] or 0)*100:.1f}%)"
-             f" · 초과폭 p25/p50/p75 {m['over_p25']}/{m['over_p50']}/{m['over_p75']} · ≤100자 {(m['over_le100_share'] or 0)*100:.0f}%")
-    rate = f"{m['distill_rate']*100:.1f}%" if m['distill_rate'] is not None else "미산정"
-    L.append(f"  에피소드 {m['episodes']}: 노드 쓰기 미동반 {m['episodes_trim']} · 동반 {m['episodes_distill']}"
-             f" · 미해결 {m['episodes_unresolved']} → 종결 중 노드 쓰기 동반율 {rate}")
-    L.append(f"  동일 OSK session·scope의 실제 변경 쓰기로 종결 · 변경 미확인 성공 {m['unverified_writes']}")
-    L.append("  내용 보존·사용자 명시 지시·훅 자율 활용 여부는 별도 판독 — 이 계기는 자율성을 재지 않는다.")
-    L.append(f"  2회 이상 거부 {m['multi_rejection_episodes']} (그중 노드 쓰기 동반 {m['multi_rejection_with_distill']}"
-             f", search 호출 {m['multi_rejection_with_search']})")
-    L.append(f"  노드 쓰기 미동반 초안→성공본 순감소 {m['trimmed_chars_total']:,}자"
-             f" (에피소드 중앙값 {m['trimmed_chars_median']}; evict 분량과 다른 지표)")
+    L.append("scope memory")
+    L.append(f"  Calls: {m['calls']} · overall solo rate: {(m['alone_rate'] or 0)*100:.0f}%")
+    L.append(f"  Rejections for exceeding the limit: {m['overflow_rejections']} · {m['overflow_tokens']:,} "
+             f"tokens ({(m['overflow_share_of_cost'] or 0)*100:.1f}% of cost) · characters over the limit "
+             f"(p25/p50/p75): {m['over_p25']}/{m['over_p50']}/{m['over_p75']} · ≤100 characters over: "
+             f"{(m['over_le100_share'] or 0)*100:.0f}%")
+    rate = f"{m['distill_rate']*100:.1f}%" if m['distill_rate'] is not None else "Not calculated"
+    L.append(f"  Episodes: {m['episodes']} · without a node write: {m['episodes_trim']} · with a node "
+             f"write: {m['episodes_distill']} · unresolved: {m['episodes_unresolved']} → share of resolved "
+             f"episodes with a node write: {rate}")
+    L.append("  An episode ends when a write changes data in the same OSK session and scope · successful "
+             f"writes with no confirmed change: {m['unverified_writes']}")
+    L.append("  These metrics do not measure autonomy. Review separately whether content was preserved, the "
+             "user gave explicit instructions, or the agent used hooks on its own.")
+    L.append(f"  Episodes with ≥2 rejections: {m['multi_rejection_episodes']} (with a node write: "
+             f"{m['multi_rejection_with_distill']}, with a search call: {m['multi_rejection_with_search']})")
+    L.append("  Net reduction from draft to successful write in episodes without a node write: "
+             f"{m['trimmed_chars_total']:,} characters (median per episode: {m['trimmed_chars_median']}, "
+             "measured separately from evict volume)")
     e = s["evictions"]
     L.append("")
     if e is None:
-        L.append("퇴출 기록부: 없음 (§9-2 12항 — 엔진이 붙으면 여기 실린다)")
+        L.append("Eviction ledger: none (§9-2(12) — ledger data will appear here once the engine is connected)")
     else:
-        L.append(f"퇴출 기록부(창 끝 기준): evict {e['evict']} · 처분 {e['settled']} ({(e['settle_rate'] or 0)*100:.0f}%)"
-                 f" · 미처분 {e['open']} · 가장 오래된 {e['oldest_days'] and round(e['oldest_days'],1)}일 · 나이 중앙값 {e['age_p50_days'] and round(e['age_p50_days'],1)}일")
+        L.append(f"Eviction ledger at the end of the reporting period: evict {e['evict']} · with a "
+                 f"disposition: {e['settled']} ({(e['settle_rate'] or 0)*100:.0f}%) · awaiting disposition: "
+                 f"{e['open']} · oldest: {e['oldest_days'] and round(e['oldest_days'],1)}d · median age: "
+                 f"{e['age_p50_days'] and round(e['age_p50_days'],1)}d")
     return "\n".join(L)
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description="osk 턴 계기 — 트랜스크립트에서 표면 비용·효용 집계(본문은 싣지 않는다)")
+    ap = argparse.ArgumentParser(description=(
+        "osk turn metrics — summarize the cost and utility of osk tools from transcripts without including "
+        "the transcript text"))
     ap.add_argument("--projects", default=str(Path.home() / ".claude" / "projects"))
-    ap.add_argument("--since", help="YYYY-MM-DD (UTC, 포함)")
-    ap.add_argument("--until", help="YYYY-MM-DD (UTC, 포함) — 파생 상태는 이 시점 자료만으로 계산한다")
+    ap.add_argument("--since", help="YYYY-MM-DD (UTC, inclusive)")
+    ap.add_argument("--until", help="YYYY-MM-DD (UTC, inclusive) — derived state is computed using only data up to this point")
     ap.add_argument("--exclude-project", action="append", default=[],
-                    help="프로젝트 디렉터리 이름에 이 문자열이 들면 제외 — 감사 세션의 자기 오염을 뺄 때")
-    ap.add_argument("--ledger", help="_ledger/evictions.jsonl 경로 (있으면 §9-3 지표)")
+                    help=("Exclude sessions whose project directory name contains this string to keep the "
+                          "audit from counting its own activity"))
+    ap.add_argument("--ledger", help="Path to _ledger/evictions.jsonl (enables §9-3 metrics when present)")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
     since = _ts(a.since + "T00:00:00Z") if a.since else 0.0

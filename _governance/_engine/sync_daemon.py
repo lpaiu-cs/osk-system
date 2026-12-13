@@ -41,7 +41,7 @@ def once(root: Path) -> str:
     try:
         status = _once(root)
     except Exception as e:
-        _record(root, f"실패 — {type(e).__name__}: {e}")
+        _record(root, f"Failed — {type(e).__name__}: {e}")
         raise
     _record(root, status)
     return status
@@ -54,21 +54,23 @@ def _once(root: Path) -> str:
     operations under the mutation lock after every fetch, including a retry.
     """
     if not vault_sync.is_git_repo(root):
-        return "git 저장소 아님"
+        return "Not a Git repository root"
     url, pushes = vault_sync.remote_targets(root)
     if not url:
         status, _head = _apply(root)
-        return "ok (로컬 커밋만 — 원격 없음)" if status == "ok" else status
+        return "ok (local commits only — no remote)" if status == "ok" else status
     # 전송 경계의 보호 — 등록 뒤에 origin이나 push 대상이 바뀌어도 여기서 막는다. 공개 정본은 어디에
     # 있든 안 되고, 그 밖의 대상은 setup이 확인해 적은 것(`vault_sync.TARGETS`)과 같아야 한다.
     if any(update_state.is_canonical(u) for u in [url, *pushes]):
         status, _head = _apply(root)
-        return ("전송 보류 — origin의 fetch·push 대상에 공개 정본이 있다(로컬 커밋만)"
+        return ("Remote sync paused — origin's fetch/push targets include the public upstream repository "
+                "(local commits only)"
                 if status == "ok" else status)
     if not vault_sync.targets_match(vault_sync.approved_targets(root), url, pushes):
         status, _head = _apply(root)
-        return ("전송 보류 — setup이 확인해 적은 전송 대상(.osk/sync-targets.json)이 없거나 지금의 origin과 "
-                "다르다(로컬 커밋만; `setup.py --apply --sync`로 확인한다)" if status == "ok" else status)
+        return ("Remote sync paused — the remote targets confirmed during setup (.osk/sync-targets.json) "
+                "are missing or differ from the current origin (local commits only; verify with `setup.py "
+                "--apply --sync`)" if status == "ok" else status)
     for _attempt in range(2):
         with vault_sync.fetch_snapshot(root) as (fetched, st, detail):
             # Even when offline, retain the existing local-commit behavior.
@@ -76,13 +78,13 @@ def _once(root: Path) -> str:
             if status != "ok":
                 return status
             if st != "ok":
-                return f"pull 실패: {st} {detail}"
+                return f"Pull failed: {st} {detail}"
         _ok, st, detail = vault_sync.push_snapshot(root, head)
         if st == "ok":
             return "ok"
         if st != "rejected":
-            return f"push 실패: {st} {detail}"
-    return f"push 실패: {st} {detail}"
+            return f"Push failed: {st} {detail}"
+    return f"Push failed: {st} {detail}"
 
 
 def _apply(root: Path, fetched: tuple[str, str | None] | None = None) -> tuple[str, str | None]:
@@ -101,7 +103,7 @@ def _apply(root: Path, fetched: tuple[str, str | None] | None = None) -> tuple[s
         vault = Vault.open(root)
         if provenance.revert_plan_path(vault).exists():
             if epoch.stale():
-                return "반려 복구 대기 — 동기화 데몬을 재시작하라", None
+                return "Revert recovery pending. Restart the sync daemon", None
             provenance.finish_revert(vault)
         return _once_locked(root, fetched)
     finally:
@@ -177,7 +179,7 @@ def _once_locked(root: Path, fetched: tuple[str, str | None] | None) -> tuple[st
     # 브랜치를 checkout해 둔 사이에 그 브랜치가 정본인 양 커밋·push된다.
     switched, st, detail = vault_sync.ensure_branch(root)
     if st != "ok":
-        return f"브랜치 고정 실패 — 동기화하지 않았다: {detail}", None
+        return f"Could not ensure the required branch was checked out — sync skipped: {detail}", None
     if switched:
         print(f"sync: {detail}", file=sys.stderr)
     try:
@@ -194,23 +196,23 @@ def _once_locked(root: Path, fetched: tuple[str, str | None] | None) -> tuple[st
     try:
         _keep_local(root)
     except OSError as e:
-        print(f"sync: .osk/를 로컬로 두지 못했다 — {e}", file=sys.stderr)
+        print(f"sync: could not keep .osk/ local to this device — {e}", file=sys.stderr)
     msg = _commit_message(root)
     ok, st, detail = vault_sync.commit_local(root, msg)
     if st != "ok":
-        return f"commit 실패: {st} {detail}", None
+        return f"Commit failed: {st} {detail}", None
     if not fetched:
         return "ok", None
     _changed, st, detail = vault_sync.rebase_snapshot(root, fetched)
     if st == "conflict":
-        return f"pull 충돌 — 수동 개입 필요: {detail}", None
+        return f"Pull conflict — manual intervention required: {detail}", None
     if st != "ok":
-        return f"pull 실패: {st} {detail}", None
+        return f"Pull failed: {st} {detail}", None
     if detail:
         print(f"sync: {detail}", file=sys.stderr)
     head = vault_sync.head_commit(root, 10)
     if not head:
-        return "push 실패: 커밋 SHA를 확인할 수 없다", None
+        return "Push failed: cannot determine the commit SHA", None
     try:
         errors = _raw_boundary(root, head, base=fetched[0])
         if errors:
@@ -247,25 +249,26 @@ def main():
     try:
         _normal_priority()
     except Exception as e:      # 못 올려도 동기화는 돈다 — 굶을 때 느릴 뿐이다.
-        print(f"우선순위 조정 실패(받은 등급으로 계속): {e}", file=sys.stderr)
+        print(f"Failed to adjust process priority (continuing with inherited priority): {e}", file=sys.stderr)
     ap = argparse.ArgumentParser()
-    ap.add_argument("--interval", type=int, default=900, help="초 (기본 15분)")
+    ap.add_argument("--interval", type=int, default=900, help="seconds (default: 15 minutes)")
     ap.add_argument("--once", action="store_true")
     a = ap.parse_args()
     if os.environ.get("SYNC_ENABLED", "").lower() not in ("1", "true", "yes"):
-        sys.exit("sync 비활성 — SYNC_ENABLED=1 로 명시 활성화 (템플릿 계약: 키가 없으면 동기화하지 않는다)")
+        sys.exit("Sync disabled — set SYNC_ENABLED=1 to enable it explicitly (the template requires sync to "
+                 "stay off if the key is missing)")
     lock = open(_lock_path(root), "w")
     try:
         lock_exclusive(lock, blocking=False)
     except OSError:
-        sys.exit("이미 실행 중인 sync_daemon이 있다 (singleton lock)")
+        sys.exit("sync_daemon is already running (singleton lock)")
     signal.signal(signal.SIGTERM, _on_signal)
     signal.signal(signal.SIGINT, _on_signal)
     if a.once:
         try:
             print(once(root))
         except Exception as e:  # 루프와 같이 git이 답하지 못한 것을 traceback 없이 알린다.
-            sys.exit(f"sync 실패: {e}")
+            sys.exit(f"Sync failed: {e}")
         return
     # 데몬은 pull로 **엔진 자신을 받아온다** — 그 순간 자기가 낡는다. 이 자리는
     # 알리기만 하고 멈추지 않는다: 데몬이 하는 일은 git 전송이지 노드 쓰기가
@@ -278,22 +281,21 @@ def main():
         try:
             st = once(root)
             if not st.startswith("ok"):      # "ok (로컬 커밋만 — 원격 없음)"은 정상이다
-                print(f"sync 상태: {st}", file=sys.stderr)
+                print(f"Sync status: {st}", file=sys.stderr)
         except Exception as e:
-            print(f"sync 실패(다음 주기 재시도): {e}", file=sys.stderr)
+            print(f"Sync failed (will retry on the next cycle): {e}", file=sys.stderr)
         try:
             if epoch.stale():
                 disk = epoch.on_disk()
                 if disk != told_epoch:
                     told_epoch = disk
-                    print(f"엔진이 교체됐다 — 이 데몬은 적재판 "
-                          f"{epoch.loaded()}로 계속 돌고, 쓰기 표면은 이미 "
-                          f"거부한다. 다음 재기동에 디스크판 {disk}을(를) "
-                          f"집는다", file=sys.stderr)
+                    print(f"The engine was replaced — this daemon is still running version {epoch.loaded()}, "
+                          "but the write interface is already rejecting writes. On restart, the daemon will "
+                          f"load version {disk} from disk.", file=sys.stderr)
             else:
                 told_epoch = None
         except epoch.EpochError as e:
-            print(f"엔진 판 확인 불가: {e}", file=sys.stderr)
+            print(f"Engine version check failed: {e}", file=sys.stderr)
         for _ in range(a.interval):
             if _stop:
                 break

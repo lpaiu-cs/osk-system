@@ -33,7 +33,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import conversation_state, core, evidence, update_health
+from . import conversation_state, core, evidence, health_keys, update_health
 from .vault import Vault
 
 EVERY = 24 * 3600       # 하루 한 번 잰다 — 검증은 노드 2천여 개에 9초다
@@ -108,9 +108,10 @@ def _failing(vault: Vault) -> dict | None:
     return state if ok else None
 
 
+# Keep stored names intact for the --told token, including reports written before the update.
 def _said(state: dict) -> tuple[str, str]:
-    """(실패의 요약, 잰 때) — `근거 절 33건, 노드 계약 2건` · `12-06 09:10`."""
-    parts = ", ".join(f"{name} {n}건" for name, n in state["failures"].items())
+    """(실패의 요약, 잰 때) — `Evidence section: 33, Node contract: 2` · `12-06 09:10`."""
+    parts = ", ".join(f"{health_keys.CHECK_NAMES.get(name, name)}: {n}" for name, n in state["failures"].items())
     when = datetime.fromtimestamp(state["at"], core.KST).strftime("%m-%d %H:%M")
     return parts, when
 
@@ -122,17 +123,22 @@ def token(failures: dict) -> str:
 
 def _fix_hint(failures: dict, *, compact: bool = False) -> str:
     """실패 항목에 맞는 우선 조치 안내 — 구형 3칸 이행 잔재에 `--repair`를 오안내하지 않는다(#491 Step 4)."""
-    has_legacy = evidence.LEGACY_3COL_CHECK in failures
-    has_evidence = "근거 절" in failures
+    names = {health_keys.CHECK_NAMES.get(name, name) for name in failures}
+    has_legacy = evidence.LEGACY_3COL_CHECK in names
+    has_evidence = "Evidence section" in names
     if has_legacy and not has_evidence:
-        return ("`doctor --vault`로 보고 `doctor --migrate`로 이행한다." if compact
-                else "`doctor --vault`로 지금 상태를 보고, 구형 3칸 관측 줄은 `doctor --migrate`로 이행한다.")
+        return ("Check with `doctor --vault`, then migrate with `doctor --migrate`." if compact
+                else ("Check the current state with `doctor --vault`, then migrate legacy three-column "
+                      "observation lines with `doctor --migrate`."))
     if has_legacy and has_evidence:
-        return ("`doctor --vault`로 보고 `doctor --migrate`(3칸 이행)와 `doctor --repair`(손상 줄 수리)로 고친다."
-                if compact else "`doctor --vault`로 지금 상태를 보고, 구형 3칸 관측 줄은 `doctor --migrate`로 "
-                "이행하고 손상된 관측 절(`근거 절`) 위반은 `doctor --repair`로 고친다.")
-    return ("`doctor --vault`로 보고 `doctor --repair`로 고친다." if compact
-            else "`doctor --vault`로 지금 상태를 보고, 관측 절(`근거 절`) 위반은 `doctor --repair`가 먼저다.")
+        return ("Check with `doctor --vault`. Use `doctor --migrate` for three-column lines and `doctor "
+                "--repair` for damaged lines."
+                if compact else ("Check the current state with `doctor --vault`. Migrate legacy three-column observation "
+                                 "lines with `doctor --migrate` and fix damaged observation sections (the `Evidence "
+                                 "section` check) with `doctor --repair`."))
+    return ("Check with `doctor --vault`, then fix with `doctor --repair`." if compact
+            else ("Check the current state with `doctor --vault`. For observation section violations (the `Evidence "
+                  "section` check), start with `doctor --repair`."))
 
 
 def session_notice(vault: Vault, screen: bool = True) -> tuple[str, str, dict | None]:
@@ -147,17 +153,18 @@ def session_notice(vault: Vault, screen: bool = True) -> tuple[str, str, dict | 
     parts, when = _said(state)
     total = sum(state["failures"].values())
     news = state.get("told") != state["failures"]
-    user = (f"osk-system 점검: 지난 저장소 점검({when} KST)에서 검증 실패 — {parts}. "
-            "현재 작업은 계속할 수 있다. 최신 상태는 `doctor --vault`로 확인한다. "
-            "고치려면 에이전트에게 \"osk 정리해 줘\"라고 요청한다.") if news else ""
-    told = ("" if not news else " 사용자 화면에 같은 알림을 띄웠다." if screen
-            else f" 이 호스트에는 사용자 화면 알림이 없다 — 사용자에게 한 줄로 전한다: {user} 전했으면 "
-                 f"`{core.cli_command(vault, 'doctor', '--told', token(state['failures']))}`로 기록한다 — "
-                 "기록할 때까지 이 지시가 세션마다 실린다.")
-    agent = (f"[osk 점검 — 검증 실패 {total}건: {parts} · {when}에 잼]{told} 고치는 법은 "
-             f"`{vault.root / 'docs' / 'OPERATE-AGENT.md'}`의 Check the vault 절이다 — "
-             f"{_fix_hint(state['failures'])} 사용자가 요청할 때만 고친다. "
-             "본 작업은 계속한다.")
+    user = (f"osk-system check: Validation failed in the last vault check ({when} KST) — {parts}. You can "
+            "continue your work. Run `doctor --vault` for the latest status. To request repairs, ask your "
+            "agent to “Clean up OSK”.") if news else ""
+    told = ("" if not news else " The same notice was shown to the user." if screen
+            else (f" This host cannot show an on-screen notice. Tell the user in one line: {user} After "
+                  "telling the user, record delivery with `"
+                  f"{core.cli_command(vault, 'doctor', '--told', token(state['failures']))}`. This "
+                  "instruction appears in every session until delivery is recorded."))
+    agent = (f"[osk check — validation failures: {total} · {parts} · checked at {when}]{told} See “Check "
+             f"the vault” in `{vault.root / 'docs' / 'OPERATE-AGENT.md'}` for repair instructions. "
+             f"{_fix_hint(state['failures'])} Only make repairs at the user’s request. Continue the main "
+             "task.")
     return agent, (user if screen else ""), (dict(state["failures"]) if news else None)
 
 
@@ -177,8 +184,8 @@ def acknowledge(vault: Vault, said: str) -> dict:
     그 알림에 실린 표다. 지금의 실패가 그 알림의 것이 아니면 적지 않는다 — 새 결과는 다음 세션이 알린다."""
     state = _failing(vault)
     if state is None or token(state["failures"]) != said:
-        return {"ok": False, "reason": "지금의 점검 결과는 그 알림의 것이 아니다 — 적지 않았다. 새 결과는 다음 "
-                                       "세션 시작이 알린다."}
+        return {"ok": False, "reason": ("The current check differs from the notice. Nothing was recorded. The next session will report "
+                                        "the new result at startup.")}
     mark_told(vault, state["failures"])
     return {"ok": True, "told": state["failures"]}
 
@@ -191,5 +198,5 @@ def surface(vault: Vault) -> dict | None:
     if state is None:
         return None
     return {"verdict": "FAIL", "failures": state["failures"], "measured": _said(state)[1],
-            "how": f"docs/OPERATE-AGENT.md의 Check the vault 절 — {_fix_hint(state['failures'], compact=True)} "
-                   "사용자가 요청할 때만 고친다."}
+            "how": "See “Check the vault” in docs/OPERATE-AGENT.md. "
+                   f"{_fix_hint(state['failures'], compact=True)} Only make repairs at the user’s request."}
