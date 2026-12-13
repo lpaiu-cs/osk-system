@@ -989,7 +989,7 @@ def test_index_node_not_delegation():
               all(d["title"] != "Delegation" for d in dels), dels)
         rep = validate.run(VAULT, cli.published_tools)
         check("허브 노드가 위임 3요건을 깨뜨리지 않는다",
-              not any("위임 3요건" in k for d in rep["fail"] for k in d),
+              not any("Three delegation requirements" in d for d in rep["fail"]),
               rep["fail"])
     finally:
         if made:

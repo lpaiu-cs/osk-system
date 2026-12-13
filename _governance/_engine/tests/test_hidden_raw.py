@@ -102,7 +102,7 @@ def main():
             assert raw.consolidate(VAULT)["count"] == 1
         rep = validate.run(VAULT, cli.published_tools)
         failed = {name: errs for f in rep["fail"] for name, errs in f.items()}
-        assert rep["old_formats"]["records"] == 1 and "doctor --migrate" in failed["옛 형식"][0], rep
+        assert rep["old_formats"]["records"] == 1 and "doctor --migrate" in failed["Legacy formats"][0], rep
 
         # CRLF, Unicode, escaped headings and markers survive a byte-exact move into the root.
         assert raw.consolidate(VAULT)["count"] == 1 and old.read_bytes() == original
@@ -139,7 +139,7 @@ def main():
             raw.read_round(VAULT, "_cited/rootmd.md#1")
             raise AssertionError("a `.md` spelling resolved to the `.txt` record beside a held `.md` copy")
         except write.WriteError as e:
-            assert "옛 형식의 기록이 남아 있다: _cited/rootmd.md" in e.violations[0], e.violations
+            assert "A legacy record remains at _cited/rootmd.md" in e.violations[0], e.violations
         assert raw.canonical_ref(VAULT, "_cited/rootmd.md#1") != raw.canonical_ref(VAULT, "_cited/.records/rootmd.txt#1")
         assert raw.read_round(VAULT, "_cited/.records/rootmd.txt#2")["index"] == 2
         assert [c["path"] for c in raw.consolidate(VAULT)["conflicts"]] == ["_cited/rootmd.md"]
@@ -266,7 +266,8 @@ def main():
         rep, code = doctor.vault(VAULT, cli.published_tools)
         checks = {i["check"]: i for i in rep["items"]}
         assert checks[records]["level"] == "warn" and "Record conflict" in checks, rep["items"]
-        assert checks["Validation: 옛 형식"]["level"] == "fail" and "doctor --migrate" in checks["Validation: 옛 형식"]["fix"], checks
+        legacy = checks["Validation: Legacy formats"]
+        assert legacy["level"] == "fail" and "doctor --migrate" in legacy["fix"], checks
         rep, code = doctor.migrate(VAULT)
         assert code == 2 and rep["approval_required"], rep
         assert dict(rep["plan"]["migrations"]) == {records: [[m["from"], m["hash"]] for m in plan["files"]]}, rep
@@ -305,7 +306,7 @@ def main():
             raw.read_round(VAULT, held_ref)
             raise AssertionError("a coordinate naming a held old-place copy resolved")
         except write.WriteError as e:
-            assert "옛 형식의 기록이 남아 있다: 00_Scope/W1/_raw/.records/new.txt" in e.violations[0], e.violations
+            assert "A legacy record remains at 00_Scope/W1/_raw/.records/new.txt" in e.violations[0], e.violations
         assert evidence.check(VAULT, held_ref) == f"Record not found: {held_ref}"
         assert evidence.check(VAULT, held_ref, records=raw.Records(VAULT)) == f"Record not found: {held_ref}"
         assert raw.canonical_ref(VAULT, held_ref) not in (first["round_ref"], raw.canonical_ref(VAULT, first["round_ref"]))

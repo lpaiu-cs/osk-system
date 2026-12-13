@@ -2509,8 +2509,8 @@ def _child():
                 self.assertGreaterEqual(leg_rep.get("lines", 0), 2)
                 self.assertEqual(validate.evidence_errors(VAULT, contract.parse(p).body, []), [])
                 self.assertNotIn("S2bLegacy3ColHost", rep.get("evidence_section") or {})
-                self.assertFalse(any("근거 절" in d or "노드 계약" in d for d in rep.get("fail") or ()),
-                                 rep.get("fail"))
+                self.assertFalse(any(name == "Evidence section" or name.startswith("Node contract (")
+                                     for group in rep["fail"] for name in group), rep["fail"])
                 # 무관한 본문 수정 통과
                 u1 = write.update_node(VAULT, base["id"], old_text="초기 본문.", new_text="개정된 본문.")
                 self.assertTrue(u1["ok"], u1)

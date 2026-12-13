@@ -72,17 +72,17 @@ with mock.patch.object(services, 'backend') as manager, \
     assert daemon() == []
     entries.return_value = [other, mine]
     item, = daemon()
-    assert item['level'] == 'warn' and '서비스 등록' in item['detail'] and '마지막 동기화 확인 불가' in item['detail'], item
+    assert item['level'] == 'warn' and 'Service registration' in item['detail'] and 'Last sync unknown' in item['detail'], item
     pids.side_effect = subprocess.TimeoutExpired('ps', 1)
     item, = daemon()
-    assert item['level'] == 'warn' and '프로세스 조회 실패' in item['detail'], item
+    assert item['level'] == 'warn' and 'Process lookup failed' in item['detail'], item
     pids.side_effect, pids.return_value = None, [123]
     entries.side_effect = PermissionError('cannot list services')
     item, = daemon()
-    assert item['level'] == 'warn' and '실행 중인 프로세스' in item['detail'] and '등록 조회 실패' in item['detail'], item
+    assert item['level'] == 'warn' and 'Running process' in item['detail'] and 'Service lookup failed' in item['detail'], item
     manager.return_value = None
     item, = daemon()
-    assert item['level'] == 'warn' and '실행 중인 프로세스' in item['detail'], item
+    assert item['level'] == 'warn' and 'Running process' in item['detail'], item
     assert not list(root.iterdir()) and sync_status.last(root) is None
     # A status file suffices; neither OS probe should run on this path.
     pids.reset_mock()
