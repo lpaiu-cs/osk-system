@@ -18,9 +18,9 @@ python _governance/_engine/scripts/setup.py doctor --harness codex
 `python _governance/_engine/scripts/setup.py --harness codex --apply`로 계획을 본다.
 이전 기본 등록이라면 훅은 `SessionStart (fork)`만 추가된다. 다른 변경도 확인한 뒤
 계획을 승인한다. Codex의 `/hooks`에서 추가한 항목의 명령이 맞는지 확인하고 신뢰한다.
-`MCP attribution`이 표시될 때 기존 인자가 표준 한 줄 형식이면 설치 도구가 도구 권한을
-유지하면서 `--harness codex`만 추가한다. 계획에 `manual_edit`가 있으면 그 안내를 따른다.
-인자를 수정했으면 Codex를 재시작한다.
+`MCP attribution`이 표시되면 설치 계획의 `manual_edit` 안내를 따른다. 설치 도구는 이 vault의
+기존 서버 등록을 그대로 둔다. 앱 이름만 빠졌다면 도구 권한은 유지하고 `config.toml`의
+해당 서버 `args` 배열 끝에 `"--harness", "codex"`를 추가한 뒤 Codex를 재시작한다.
 이후 [새 대화에서 활성화를 검증한다](GETTING-STARTED.ko.md#5단계-첫-세션).
 
 ## macOS 정기 실행

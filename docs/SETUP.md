@@ -135,7 +135,7 @@ vault 밖에서 쓰는 파일은 아래뿐이다(Mechanism §1-2 8항). 설정 �
 |---|---|---|---|
 | Claude Code | MCP 서버 | `~/.claude.json`(설정 폴더를 옮겼으면 그 안의 `.claude.json`) | `claude mcp add --scope user osk-system` |
 | Claude Code | 훅 세 개 | `~/.claude/settings.json` | `hooks`에 병합 |
-| Codex | MCP 서버 | `~/.codex/config.toml` | `codex mcp add osk-system` 또는 기존 인자에 `--harness codex`만 추가 |
+| Codex | MCP 서버 | `~/.codex/config.toml` | 새 등록은 `codex mcp add osk-system`, 이 vault의 기존 등록 변경은 `manual_edit` 안내 |
 | Codex | 훅 세 개 | `~/.codex/hooks.json` | `hooks`에 병합 |
 | Kiro | MCP 서버 | `~/.kiro/settings/mcp.json` | `mcpServers`에 병합 — 등록 CLI가 없다 |
 | Kiro | 훅 세 개 | `~/.kiro/hooks/osk-system.json` | osk의 훅 파일 — 사용자 항목은 남기고, 비면 지운다 |
@@ -152,10 +152,9 @@ vault 밖에서 쓰는 파일은 아래뿐이다(Mechanism §1-2 8항). 설정 �
 - MCP 등록이 이 vault의 것인지는 호스트 CLI가 고치는 파일의 등록으로만 가린다 —
   Claude Code는 설정 폴더를 옮겼으면 그 안의 `.claude.json`이다. 다른 파일의 등록은
   `notes`로 알리고 건드리지 않는다. 확인한 명령이 실행 직전에도 같은지 다시 본다.
-  Codex에 이 vault의 Python과 서버가 등록돼 있고 한 줄짜리 기본 `args`에 앱 이름만
-  빠졌으면 `--harness codex`를 덧붙인다. 변경 전후의 TOML 전체를 비교해 다른 설정이
-  그대로일 때만 계획에 싣는다. 도구 권한 등 사용자 설정이 있고 안전하게 병합할 수 없으면
-  자동 교체하지 않고 `manual_edit`로 안내한다.
+  Codex에 이미 등록한 이 vault의 MCP 서버를 고쳐야 하면 `manual_edit`로 안내한다.
+  Codex가 저장 직전에도 권한을 바꿀 수 있어 설치 도구는 이 등록을 교체하지 않는다.
+  앱 이름만 빠졌다면 기존 권한을 유지하고 `args` 끝에 `"--harness", "codex"`를 추가한 뒤 Codex를 재시작한다.
   Kiro·Antigravity는 등록 CLI가 없어 MCP 설정 파일에 직접 쓴다 — 훅 파일처럼 쓰기 직전의 최신 파일에
   osk 서버 항목만 병합하고, 확인한 조치와 그것이 바꿀 남의 등록이 그대로일 때만 쓴다.
   항목을 바꿀 때 사용자가 건 정책(`disabled`·`disabledTools`·`autoApprove`·`timeout` 등)은
@@ -733,6 +732,9 @@ Codex는 사이드 챗과 일반 분기 대화를 `fork`로 시작한다. 설치
 보존하고 같은 명령의 `"matcher": "fork"` 묶음을 `SessionStart` 목록 끝에 추가한다.
 `hooks.json`과 `config.toml`의 등록을 합쳐 판단한다. 두 파일에 나뉘어 있어도 같은
 원인을 다시 등록하지 않는다. `fork`만 있으면 일반 대화에 빠진 원인만 추가한다.
+기존 훅의 실행 경로나 제한 시간을 복구할 때는 묶음과 훅의 순번을 유지한다. 중복을 없애려면
+다른 등록의 순번이나 실행 조건까지 바꿔야 하는 경우에는 해당 사건의 등록을 그대로 두고
+`manual_edit`에 파일과 묶음·훅 번호를 표시한다.
 Codex는 새로 추가하거나 바뀐 훅 정의를 사용자가 신뢰하기 전까지 건너뛴다.
 `/hooks`에서 설치 보고가 지정한 항목의 명령을 확인하고 신뢰한 뒤 새 세션에서 주입을 확인한다.
 기존 기본 등록에 `fork`만 더했다면 `SessionStart (fork)`만 검토한다.

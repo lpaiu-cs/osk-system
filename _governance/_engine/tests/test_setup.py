@@ -331,6 +331,81 @@ config.write_text('[',encoding='utf8')
 assert 'error' in S._hooks(VAULT, codex, False)
 ''')
 
+    def test_codex_split_registration_repairs_only_stale_local_start(self):
+        self.check_case(r'''
+codex = harness.get('codex')
+path, config = codex.hook_files()
+data = S._hooks(VAULT, codex, False)['content']
+group = data['hooks']['SessionStart'][0]
+group['matcher'] = 'startup|resume|clear|compact'
+command = group['hooks'][0]['command']
+group['hooks'][0]['command'] = command.replace(vpy.as_posix(), (root / 'gone' / 'python').as_posix())
+path.write_text(json.dumps(data), encoding='utf8')
+external = ('[[hooks.SessionStart]]\nmatcher="fork"\n[[hooks.SessionStart.hooks]]\n'
+            f'type="command"\ncommand={json.dumps(command)}\ntimeout=30\n').encode()
+config.write_bytes(external)
+repair = S._hooks(VAULT, codex, False)
+assert repair['events']['SessionStart'] == 'replace', repair
+assert repair['review'] == ['SessionStart (startup|resume|clear|compact)'], repair
+assert S._write_hooks(VAULT, codex, repair, False, 'test')['ok']
+group['hooks'][0]['command'] = command
+assert read(path) == data and config.read_bytes() == external
+again = S._hooks(VAULT, codex, False)
+assert not again['changed'] and 'review' not in again, again
+# A trusted local group after the broken one must keep both its matcher and its position.
+resume = {**group, 'matcher': 'resume'}
+stale = {**group, 'hooks': [{**group['hooks'][0], 'timeout': 1}]}
+data['hooks']['SessionStart'] = [stale, resume]
+path.write_text(json.dumps(data), encoding='utf8')
+repair = S._hooks(VAULT, codex, False)
+assert repair['review'] == ['SessionStart (startup|clear|compact)'], repair
+assert repair['content']['hooks']['SessionStart'] == [{**group, 'matcher': 'startup|clear|compact'}, resume]
+config.write_bytes(external + b'enabled=false\n')
+assert not S._hooks(VAULT, codex, False)['changed']
+''')
+
+    def test_codex_repairs_multiple_hooks_without_moving_trust_keys(self):
+        self.check_case(r'''
+codex = harness.get('codex')
+path, config = codex.hook_files()
+data = S._hooks(VAULT, codex, False)['content']
+hook = data['hooks']['SessionStart'][0]['hooks'][0]
+stale = {**hook, 'timeout': 1}
+neighbor = {'type':'command', 'command':'echo other'}
+groups = data['hooks']['SessionStart'] = [
+    {'matcher':'startup', 'hooks':[stale]},
+    {'matcher':'clear|compact', 'hooks':[stale]},
+    {'matcher':'resume', 'hooks':[hook]}]
+path.write_text(json.dumps(data), encoding='utf8')
+key = json.dumps(str(path) + ':session_start:2:0')
+external = ('[[hooks.SessionStart]]\nmatcher="fork"\n[[hooks.SessionStart.hooks]]\n'
+            f'type="command"\ncommand={json.dumps(hook["command"])}\ntimeout=30\n'
+            f'[hooks.state.{key}]\ntrusted_hash="fixture"\n').encode()
+config.write_bytes(external)
+def resume():
+    return next(h for h in codex.registrations()[1] if h['matcher'] == 'resume')
+before = resume()
+repair = S._hooks(VAULT, codex, False)
+assert S._write_hooks(VAULT, codex, repair, False, 'test')['ok']
+assert resume() == before and before['trusted_hash'] == 'fixture', (before, resume())
+assert repair['review'] == ['SessionStart (startup)', 'SessionStart (clear|compact)'], repair
+assert read(path)['hooks']['SessionStart'] == [{**g, 'hooks':[hook]} for g in groups]
+assert config.read_bytes() == external and not S._hooks(VAULT, codex, False)['changed']
+# An unrelated command can share the group if its matcher does not change.
+groups[0]['hooks'].append(neighbor)
+path.write_text(json.dumps(data), encoding='utf8')
+repair = S._hooks(VAULT, codex, False)
+assert repair['content']['hooks']['SessionStart'][0]['hooks'] == [hook, neighbor]
+# Narrowing this shared matcher would also change when the other command runs.
+groups[0]['matcher'] = 'startup|fork'
+path.write_text(json.dumps(data), encoding='utf8')
+plan = S.plan(VAULT, ['codex'])
+report = plan['hosts'][0]['hooks']
+assert not report['changed'] and 'review' not in report, report
+assert any('manually' in s and 'SessionStart' in s and 'group 1' in s for s in plan['human']), plan['human']
+assert read(path) == data and config.read_bytes() == external
+''')
+
     def test_codex_upgrade_preserves_trusted_start_groups_and_adds_only_fork(self):
         self.check_case(r'''
 # Preserve the exact groups and positions already trusted on a pre-fork installation.
@@ -384,61 +459,46 @@ for change in ('stale', 'overlap'):
     path.write_text(json.dumps(plan['content']), encoding='utf-8')
 ''')
 
-    def test_codex_adds_only_the_missing_host_argument_and_retains_tool_policy(self):
+    def test_codex_legacy_mcp_requires_manual_edit_even_before_a_policy_is_added(self):
         self.check_case(r'''
 fake_clis()
 baseline()
 codex = harness.get('codex')
 path = codex_home / 'config.toml'
-hooked = S._hooks(VAULT, codex, False)['content']
-(codex_home / 'hooks.json').write_text(json.dumps(hooked), encoding='utf8')
 args = f'args = ["{server.as_posix()}"]'
-original = ('# keep this comment\r\n[mcp_servers.osk-system]\r\n'
-            f'command = "{vpy.as_posix()}"\r\n{args} # keep\r\n'
-            '[mcp_servers.osk-system.tools.overview]\r\napproval_mode = "prompt"\r\n'
-            '[other]\r\nvalue = "do-not-print"\r\n')
-path.write_bytes(original.encode())
-plan = S.plan(VAULT, ['codex'])
-public = S.report(plan)
-assert public['hosts'][0]['mcp']['label_only'] and 'do-not-print' not in str(public)
-assert 'args only' in S.text(public) and '--harness codex' in S.text(public)
-# An intervening change to the target must not fall back to replacing the server.
-changed = original.replace(args, 'args = ["something-else"]')
-path.write_bytes(changed.encode())
-drift = S._write_mcp(VAULT,codex,plan['hosts'][0]['mcp'],False,'test')
-assert not drift['ok'] and path.read_bytes() == changed.encode() and not calls()
-# Preserve policy edits made while reviewing. Comments, CRLF and unrelated settings survive byte-for-byte.
-latest = original.replace('prompt', 'approve')
-path.write_bytes(latest.encode())
-result = S._apply(VAULT,plan)
-assert result['ok'] and not calls() and 'do-not-print' not in str(result), result
-assert Path(result['backups'][0]).read_bytes() == latest.encode()
-assert path.read_bytes() == latest.replace(args, args[:-1]+', "--harness", "codex"]').encode()
-assert S._mcp(VAULT,codex,False)['action'] == 'keep'
-for custom in (original.replace(args, 'enabled = false\r\n'+args),
-               original.replace(args, args.replace(' = [',' = [\r\n')),
-               original + '[mcp_servers.other]\r\n' + args + '\r\n'):
-    path.write_bytes(custom.encode())
-    action = S._mcp(VAULT,codex,False)
+original = (f'[mcp_servers.osk-system]\ncommand = "{vpy.as_posix()}"\n{args} # keep\n')
+policy = '[mcp_servers.osk-system.tools.overview]\napproval_mode = "approve"\n'
+latest = (original + policy.replace('approve', 'prompt') + '[other]\nvalue = "do-not-print"\n').encode()
+for before in (original + policy, original):
+    path.write_bytes(before.encode())
+    plan = S.plan(VAULT, ['codex'])
+    action = plan['hosts'][0]['mcp']
     assert 'manual_edit' in action and 'content' not in action and 'run' not in action, action
+    assert '--harness' in action['manual_edit'] and 'restart Codex' in action['manual_edit']
+    assert 'manual edit required' in S.text(S.report(plan))
+    # A policy can change after the last check. Setup must never replace this file or remove the server.
+    path.write_bytes(latest)
+    with mock.patch.object(S, '_write_mcp', side_effect=AssertionError('unexpected MCP write')):
+        result = S._apply(VAULT, plan)
+    assert result['ok'] and not calls() and path.read_bytes() == latest, result
+    assert not S._hooks(VAULT, codex, False)['changed']
+    assert 'do-not-print' not in str(S.report(S.plan(VAULT, ['codex'])))
+path.write_bytes(latest.replace(args.encode(), (args[:-1] + ', "--harness", "codex"]').encode()))
+assert S._mcp(VAULT, codex, False)['action'] == 'keep'
 ''')
 
     def test_mcp_write_preserves_policy_changes_after_backup(self):
         self.check_case(r'''
 fake_clis()
-original = (f'[mcp_servers.osk-system]\ncommand = "{vpy.as_posix()}"\n'
-            f'args = ["{server.as_posix()}"]\n').encode()
-policy = b'\n[mcp_servers.osk-system.tools.overview]\napproval_mode = "prompt"\n'
-other = b'{"mcpServers":{"other":{"command":"node","disabled":true}}}'
+latest = b'{"mcpServers":{"other":{"command":"node","disabled":true}}}'
 backup = S._backup
 def edit_after_backup(path, stamp):
     saved = backup(path, stamp)
     path.write_bytes(latest)
     return saved
 
-for name, before, latest in [('codex', original, original + policy),
-                             ('kiro', b'{}', other), ('kiro', None, other)]:
-    host = harness.get(name)
+host = harness.get('kiro')
+for before in (b'{}', None):
     path = host.mcp_target()
     path.parent.mkdir(parents=True, exist_ok=True)
     if before is None:
@@ -448,7 +508,7 @@ for name, before, latest in [('codex', original, original + policy),
     approved = S._mcp(VAULT, host, False)
     with mock.patch.object(S, '_backup', side_effect=edit_after_backup):
         result = S._write_mcp(VAULT, host, approved, False, 'race')
-    assert path.read_bytes() == latest and not calls(), (name, result)
+    assert path.read_bytes() == latest and not calls(), result
     assert not result['ok'] and 'Re-plan setup' in result['error'], result
     if before is not None:
         assert Path(result['backup']).read_bytes() == before
