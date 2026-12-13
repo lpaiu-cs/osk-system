@@ -36,7 +36,7 @@
 
 ---
 
-> **面向开发者的公开测试版** — 我每天都在 Windows 11 上使用 OSK。正式发布前，必须通过 Windows、Linux 和 macOS 三个平台的 CI 测试。详见 [macOS 验证范围与结果](docs/OPERATING.md#macos-verification)。笔记库本身是一个 Git 仓库，更新前请先备份到自己的私有远程仓库。[使用须知](#使用须知)
+**1. 选择你使用的应用。** 默认在本机创建笔记库，无需 GitHub 账号。
 
 | 应用 | OSK 能自动跟踪对话吗？ |
 |---|---|
@@ -45,13 +45,15 @@
 | Gemini 网页版和移动版、Gemini Tasks、ChatGPT 网页版和移动版、Claude 普通聊天 | 不支持自动跟踪。 |
 | 仅连接 MCP 工具的应用 | 可以让智能体搜索或保存笔记，系统不会自动跟踪对话。 |
 
-**一句话安装** — 把下面这句话发到支持的应用里。智能体会先列出安装计划，等你确认后再执行。
+**2. 把下面这句话发到支持的应用里。** 智能体会先检查设备环境，再列出安装计划，等你确认。
 
 ```text
-请阅读 https://raw.githubusercontent.com/lpaiu-cs/osk-system/main/docs/INSTALL-AGENT.md 并在这台设备上安装 osk-system。
+请阅读 https://raw.githubusercontent.com/lpaiu-cs/osk-system/main/docs/INSTALL-AGENT.md 并在本机安装 osk-system。只修改相应文件夹的 Git 设置，只有在我明确要求时才启用同步。
 ```
 
-设置完成后，打开项目文件夹，新建对话并发送第一条消息 **Verify OSK activation**。即使搜索能用，自动捕获也可能没有开启。[30 秒自查（英文）](docs/GETTING-STARTED.md#30-second-check)
+如果想手动安装，请下载[官方 v6.3.0 安装包（ZIP）](https://github.com/lpaiu-cs/osk-system/releases/download/v6.3.0/osk-system-v6.3.0.zip)，然后按[第一步（英文）](docs/GETTING-STARTED.md#step-1-create-your-vault)操作。GitHub 的 **Code → Download ZIP** 提供的是开发用源码。
+
+**3. 打开第一个项目文件夹。** 新建对话，第一条消息发送 **Verify OSK activation**。[检查连接（英文）](docs/INSTALL-AGENT.md#8-check-the-connection)后，在同一次对话中试着说“记住这个决定，给我看看保存的笔记”。[30 秒自查（英文）](docs/GETTING-STARTED.md#30-second-check)
 
 ## 为什么要做 OSK
 
@@ -172,6 +174,9 @@ derived-from: "[[订单数据备份时间]]"
 
 ## 使用须知
 
+> **公开测试版** — 我每天都在 Windows 11 上使用 OSK。正式发布前，必须通过 Windows、Linux 和 macOS 三个平台的 CI 测试。详见 [macOS 验证范围与结果](docs/OPERATING.md#macos-verification)。
+
+- **备份** — 如果丢失设备，本地笔记库和 Git 历史记录可能一起丢失。更新前请在其他地方保留一份副本。[Git 同步（英文）](docs/GETTING-STARTED.md#optional-sync-the-vault-with-git)是可选的。跨设备同步需要私有远程仓库。
 - **对话回顾** — 自动捕获需要钩子，后台回顾会消耗订阅额度。智能体只记录它认为以后还会用到的内容。[回顾方式和运行条件](docs/response-growth.md)
 - **复核范围** — OSK 会追踪作为依据的笔记正文的变化。服务器的实际配置有没有变化，还需要另行核实。
 - **同步** — 引用的对话也可能随笔记一起同步。请勿在笔记中写入密钥等敏感信息，并使用自己的私有 Git 仓库。

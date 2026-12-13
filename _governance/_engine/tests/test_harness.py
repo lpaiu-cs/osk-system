@@ -1637,7 +1637,7 @@ assert f'[{VAULT.domain}]' in ctx and '[hub · 0 nodes] "Tech"' in ctx, ctx
 # Tight budget (Kiro-like): primary scope_memory (keep=95) stays while MOC (keep=78) folds whole.
 sys.path.insert(0, str(tested_hooks))
 import claude_session_start as start
-blocks, _ = start._start_blocks(VAULT, {}, 'moc-proj', None, None, [], write.bindings(VAULT, 'moc-proj'))
+blocks, _, _ = start._start_blocks(VAULT, {}, 'moc-proj', None, None, [], write.bindings(VAULT, 'moc-proj'))
 moc_b = next(b for b in blocks if b.name == 'moc')
 mem_b = next(b for b in blocks if b.name == 'memory')
 boot_b = next(b for b in blocks if b.name == 'bootstrap')

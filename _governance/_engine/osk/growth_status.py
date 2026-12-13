@@ -39,16 +39,7 @@ def _window(rows: list[dict], since: datetime | None, until: datetime) -> dict:
 
 
 def conversation_states(vault: Vault) -> list[dict]:
-    probe = conversation_state.state_path(vault, 'claude', 'inventory')
-    prefix = '-'.join(probe.name.split('-')[:3]) + '-'
-    states = []
-    # glob can suppress directory access errors and report a false empty inventory.
-    for path in sorted(p for p in probe.parent.iterdir() if p.match(prefix + '*.json')):
-        data = json.loads(path.read_text(encoding='utf-8'))
-        if path != conversation_state.state_path(vault, data['harness'], data['conversation_id']):
-            raise ValueError(f'integration state filename identity mismatch: {path.name}')
-        states.append(conversation_state.validate_state(vault, data, data['harness'], data['conversation_id']))
-    return states
+    return conversation_state.inventory(vault)
 
 
 def _integration(vault: Vault, states: list[dict]) -> dict:

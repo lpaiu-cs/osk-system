@@ -293,11 +293,41 @@ class LandingCases:
         (root / "2026-10-14" / "repo" / ".git").mkdir(parents=True)
         self.assertFalse(talk(self.sid + "-repo", "2026-10-14/repo")["workspace"]["one_off"])
 
+    def test_posix_one_off_defaults_require_both_the_exact_root_and_a_generated_shape(self):
+        from osk import workspaces
+        account, org = str(uuid.uuid4()), str(uuid.uuid4())
+        for platform, support, ids in (("darwin", "Library/Application Support", account),
+                                       ("linux", ".config", f"{account}/{org}")):
+            home = Path(TMP.name) / platform
+            with self.subTest(platform=platform), mock.patch.object(sys, "platform", platform), \
+                    mock.patch.dict(os.environ, {"HOME": str(home), "USERPROFILE": str(home)}):
+                codex = home / "Documents/Codex"
+                claude = home / support / "Claude/scratch-workspaces"
+                ag = home / ".gemini/antigravity/playground"
+                chat = codex / "2026-12-14/task-2"
+                scratch = f"{ids}/scratch-2026-12-14-1f0e92"
+                for harness, path in (("codex", chat / "sub"), ("codex", codex / "2026-12-14-test-prompt"),
+                                      ("codex", codex / "2026-12-14/test-prompt"), ("claude", claude / scratch),
+                                      ("antigravity", ag / "ecliptic-belt")):
+                    got = workspaces.judge(VAULT, harness, str(path), "9.9.9") or {}
+                    self.assertEqual((got.get("one_off"), got.get("harness")), (True, harness), path)
+                    self.assertNotIn("warning", got)  # No locally verified version to compare.
+                for path in (codex, codex / "my-project", codex / "2026-12-14", codex / "2026-12-14/Notes",
+                             codex / "2026-14-99/task", home / "Codex/2026-12-14/task",
+                             home / "scratch-workspaces" / scratch, claude / "my-project",
+                             claude / "scratch-2026-12-14-1f0e92", ag / "notes", home / "playground/ecliptic-belt"):
+                    self.assertIsNone(workspaces.judge(VAULT, "", str(path)), path)
+                (chat / ".git").mkdir(parents=True)
+                self.assertIsNone(workspaces.judge(VAULT, "", str(chat / "sub")))
+                ag.mkdir(parents=True)
+                (ag / ".git").write_text("gitdir: elsewhere", encoding="ascii")
+                self.assertIsNone(workspaces.judge(VAULT, "", str(ag / "ecliptic-belt")))
+
     def test_the_engine_rules_know_both_claude_scratch_roots(self):
         # Claude desktop 3.16 (CLI 2.1.308) moved the Store install's scratch workspaces from
         # %APPDATA%/Claude into %LOCALAPPDATA%/Claude-Data/claude_<package>.
         if os.name != "nt":
-            self.skipTest("the engine's Claude rules are Windows paths")
+            self.skipTest("the Store-specific Claude rule is a Windows path")
         from osk import workspaces
         tail = "/" + "/".join([str(uuid.uuid4()), str(uuid.uuid4()), "scratch-2026-10-27-269921"])
         with tempfile.TemporaryDirectory() as roaming, tempfile.TemporaryDirectory() as local, \

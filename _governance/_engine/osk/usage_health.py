@@ -1,0 +1,173 @@
+"""Read-only diagnostics for doctor and the existing daily check. Cache counts, never chat text."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+from collections import Counter
+from pathlib import Path
+
+from . import conversation_capture, conversation_state, daemon_control, raw, sync_status
+from .harness.base import engine_dir, venv_python
+from .vault import Vault
+
+DAY = 86400
+_FAILED = (OSError, ValueError, TypeError, AttributeError, KeyError, IndexError, RecursionError, subprocess.SubprocessError)
+_HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+def _growth(vault: Vault, now: float) -> dict:
+    """All retained cursors on this device, grouped by app. The queue is a current snapshot.
+
+    A review is an acknowledged decision, not a CLI exit. A receipt may cover a
+    previous decision, or be shared by several reviews. Count its write once per app.
+    """
+    apps, writes = {}, {}
+    for s in conversation_state.inventory(vault):
+        if s.get("excluded"):
+            continue
+        name = s["harness"]
+        view = conversation_capture.state_view(vault, s)
+        if not (s["prompt_count"] or s["rounds"] or s["reviews"] or s["capture_error"]):
+            continue
+        counts = apps.setdefault(name, Counter())
+        counts["conversations"] += 1
+        counts["inputs"] += s["prompt_count"]
+        counts["projectless"] += bool((s.get("workspace") or {}).get("no_project"))
+        counts["captured_turns"] += view["captured_rounds"]
+        counts["blocked"] += view["capture_recovery"]["state"] in ("action_required", "refused")
+        counts["lost_turns"] += len((s.get("source_lost") or {}).get("refs", []))
+        refs = view["pending_refs"]
+        source = refs and conversation_capture.ended_source(vault, s)
+        eligible = sum(1 for r in refs if source or not raw.is_native(r))
+        counts["pending_turns"] += len(refs)
+        counts["eligible_turns"] += eligible
+        counts["eligible_chats"] += bool(eligible)
+        if source and now - Path(source).stat().st_mtime >= 7 * DAY:
+            counts["idle_week"] += 1
+        failed = (s.get("response_growth") or {}).get("failed") or {}
+        counts["repeated_failures"] += bool(refs and failed.get("count", 0) >= 2)
+        counts["reviews"] += len(s["reviews"])
+        counts["reviewed_chats"] += bool(s["reviews"])
+        for r in s["reviews"]:
+            outcome = r["outcome"]
+            if outcome not in ("no_value", "deferred", "summary", "preserved"):
+                raise ValueError("unknown review outcome")
+            counts[outcome] += 1
+            if outcome == "preserved":
+                if not r.get("receipts"):
+                    counts["unknown_writes"] += 1
+                for rec in r.get("receipts", []):
+                    if rec.get("kind") == "covered":
+                        counts["already_covered"] += 1
+                    elif rec.get("key") and rec.get("status") == "complete" and "before_hash" in rec.get("target", {}):
+                        # Distillation records the old bytes before the write.
+                        # A null before_hash means that no target existed.
+                        if rec["key"] not in writes.setdefault(name, set()):
+                            writes[name].add(rec["key"])
+                            counts["created" if rec["target"]["before_hash"] is None else "updated"] += 1
+                    else:
+                        counts["unknown_writes"] += 1
+    for name, counts in apps.items():
+        counts["create_or_update"] = len(writes.get(name, ()))
+        for field in ("no_value", "deferred", "summary", "preserved", "already_covered", "unknown_writes",
+                      "idle_week", "created", "updated"):
+            counts.setdefault(field, 0)
+    return {"state": "observed" if apps else "unobserved", "apps": apps,
+            "basis": "All retained conversations on this device. Eligible turns are pending now. "
+                     "Reviews are recorded decisions. Writes are distinct completed receipt keys per app."}
+
+
+def _git(vault: Vault, *args: str) -> bytes:
+    # A hook may inherit another repository's worktree, index or object directory.
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")
+           or k.upper() in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM")}
+    result = subprocess.run(["git", "--no-optional-locks", *args], cwd=vault.root, env=env,
+                            capture_output=True, stdin=subprocess.DEVNULL, timeout=10,
+                            creationflags=_HIDDEN)
+    if args[0] == "rev-parse" and result.returncode == 1:
+        return b""  # Unborn branch
+    result.check_returncode()
+    return result.stdout
+
+
+def _backup(vault: Vault, now: float, previous: dict) -> dict:
+    if not (vault.root / ".git").exists():
+        return {"state": "no_repository"}
+    origin = b"origin" in _git(vault, "remote").splitlines()
+    dirty = bool(_git(vault, "status", "--porcelain=v1", "-z", "--untracked-files=normal"))
+    head = _git(vault, "rev-parse", "--quiet", "--verify", "HEAD").strip().decode("ascii")
+    rec = sync_status.last(vault.root) or {}
+    info = {"state": "observed", "origin": origin, "has_commit": bool(head), "dirty": dirty,
+            "last_push": rec.get("last_push"), "sync_failing_since": rec.get("since"),
+            "external_copy": "unverified"}
+    if not origin and dirty:
+        if sync_status.lock_path(vault.root).exists() and daemon_control.daemon_pids(vault, checked=True):
+            info["local_commits"] = "running"
+        else:
+            since = previous.get("dirty_since") if previous.get("head") == head else None
+            info.update(local_commits="off", head=head,
+                        dirty_since=since if type(since) in (int, float) and 0 <= since <= now else now)
+    return info
+
+
+def _environment(vault: Vault) -> dict:
+    if not (engine_dir(vault) / "requirements.txt").is_file():
+        return {"state": "unobserved"}
+    python = venv_python(vault)
+    if not python.is_file():
+        return {"state": "missing_venv"}
+    # Probe the vault interpreter even when the caller runs in another environment.
+    code = ("import importlib.util as u,json,sys\n"
+            "mods=['mcp','pydantic','yaml','rank_bm25','numpy','zstandard']\n"
+            "if sys.platform=='win32': mods.append('tzdata')\n"
+            "print(json.dumps([m for m in mods if u.find_spec(m) is None]))")
+    result = subprocess.run([str(python), "-I", "-B", "-c", code], check=True, timeout=15,
+                            capture_output=True, stdin=subprocess.DEVNULL, creationflags=_HIDDEN)
+    return {"state": "observed", "missing": json.loads(result.stdout)}
+
+
+def _sidecars(vault: Vault) -> dict:
+    def fail(exc):
+        raise exc
+    count = 0
+    for _, dirs, files in os.walk(vault.root, onerror=fail):
+        dirs[:] = [d for d in dirs if d not in (".git", ".venv", "__pycache__", "node_modules")]
+        count += sum(bool(re.search(r"\.(?:upstream|local)-v\d+\.\d+\.\d+(?:[.-].*)?$", f)) for f in files)
+    return {"state": "observed", "files": count}
+
+
+def collect(vault: Vault, now: float, previous: dict, migrations: dict, unread: dict) -> dict:
+    """An unavailable measurement is distinct from zero. Nothing here repairs or sends data."""
+    out = {"at": now, "migrations": {"pending": sum(migrations.values()), "unread": len(unread)}}
+    for name, read in (("growth", lambda: _growth(vault, now)),
+                       ("backup", lambda: _backup(vault, now, previous.get("backup") or {})),
+                       ("environment", lambda: _environment(vault)),
+                       ("conflicts", lambda: _sidecars(vault))):
+        try:
+            out[name] = read()
+        except _FAILED as exc:
+            out[name] = {"state": "unknown", "error": type(exc).__name__}
+    alerts = {}
+    def flag(label, count, priority="attention"):
+        if count:
+            alerts[label] = {"count": count, "priority": priority}
+    env = out["environment"]
+    flag("Missing vault environment", int(env["state"] == "missing_venv"), "urgent")
+    flag("Missing dependencies", len(env.get("missing", [])), "urgent")
+    apps = out["growth"].get("apps", {})
+    flag("Blocked capture", sum(a["blocked"] for a in apps.values()), "urgent")
+    flag("Repeated review failures", sum(a["repeated_failures"] for a in apps.values()))
+    flag("Unreviewed chats idle for a week", sum(a["idle_week"] for a in apps.values()))
+    backup = out["backup"]
+    if "dirty_since" in backup and now - backup["dirty_since"] >= DAY:
+        flag("Uncommitted changes without automatic backup", 1)
+    flag("Update files to reconcile", out["conflicts"].get("files"))
+    flag("Pending migrations", out["migrations"]["pending"])
+    flag("Unread migration plans", len(unread))
+    for section in ("growth", "backup", "environment", "conflicts"):
+        if out[section]["state"] == "unknown":
+            flag(f"Could not check {section}", 1)
+    out["alerts"] = alerts
+    return out

@@ -85,7 +85,7 @@ def normalize(env: dict) -> dict:
         return env
 
 
-def emit_context(event: str, text: str, system_message: str = "", host=None) -> None:
+def emit_context(event: str, text: str, system_message: str = "", host=None) -> bool:
     """문맥 주입 — `event`는 osk의 사건(`start`·`input`)이고 형식은 호스트 어댑터가
     정한다(`osk.harness`). 호스트를 모르면 두 A 호스트가 함께 받는 JSON 계약으로 낸다
     — `[osk …]` 평문은 Codex에서 JSON으로 오인된다. `system_message`는 모델 문맥이
@@ -101,6 +101,7 @@ def emit_context(event: str, text: str, system_message: str = "", host=None) -> 
         if system_message:
             output["systemMessage"] = system_message
     emit_raw(output if isinstance(output, str) else json.dumps(output, ensure_ascii=False))
+    return bool(system_message and isinstance(output, dict) and output.get("systemMessage") == system_message)
 
 
 def open_vault():
@@ -783,21 +784,15 @@ def _release_notice(vault, host=None) -> tuple[str, str]:
         return f"[osk release check diagnostic — {type(exc).__name__}: {exc}. Continue the main task.]", ""
 
 
-def _health_notice(vault, host=None) -> tuple[str, str]:
-    """(에이전트 문맥, 사용자 화면) — 지난 vault 점검이 실패였을 때만(`osk.health_check`). 재지 않는다: 훅의
-    분리 작업이 하루 한 번 재고 `doctor --vault`가 다시 남긴 결과를 읽을 뿐이다. 사용자에게는 실패의 내용이
-    바뀐 때에만 알린다. 사용자 화면에 띄웠으면 그것이 전한 것이므로 여기서 적는다. 화면이 없는 호스트에서는
-    적지 않는다 — 문맥에 실린 것은 에이전트가 받은 것이지 사용자가 들은 것이 아니고, 에이전트가 전한 뒤
-    알림에 실린 명령으로 적는다."""
+def _health_notice(vault, host=None) -> tuple[str, str, dict | None]:
+    """Prepare only. The screen receipt belongs to the exact notice flushed by _emit_start."""
     try:
         from osk import health_check
         screen = host is None or host.screen
         agent, user, news = health_check.session_notice(vault, screen=screen)
-        if news is not None and screen:
-            health_check.mark_told(vault, news)
-        return agent, user
+        return agent, user, news if screen and user else None
     except (OSError, ValueError, KeyError, TypeError) as exc:
-        return f"[osk check result diagnostic — {type(exc).__name__}: {exc}. Continue the main task.]", ""
+        return f"[osk check result diagnostic — {type(exc).__name__}: {exc}. Continue the main task.]", "", None
 
 
 def _containment_notice(vault, host):
@@ -872,7 +867,7 @@ def _moc_block(vault, scope: str | None, key: str):
     return Block("moc", text, 78, label="Knowledge map (MOC)", pull="overview:")
 
 
-def _start_blocks(vault, env: dict, key: str, host, ident, captured: list, bindings: dict, seen=None) -> list:
+def _start_blocks(vault, env: dict, key: str, host, ident, captured: list, bindings: dict, seen=None) -> tuple:
     from osk import scope_memory, evictions, rechecks
     from osk.hook_text import Block
     recheck = Block("recheck", _recheck_note(vault, rechecks), 50, label="Evidence recheck notice (rechecks in overview)")
@@ -883,11 +878,11 @@ def _start_blocks(vault, env: dict, key: str, host, ident, captured: list, bindi
     sync = Block("sync", sync_text)
     wf_text, wf_shown = _workflow_notice(vault, host)
     wf = Block("workflows", wf_text)
-    health_text, health_shown = _health_notice(vault, host)
-    health = Block("health", health_text, 40, label="Vault check notice (health in overview)")
+    health_text, health_shown, health_receipt = _health_notice(vault, host)
+    health = Block("health", health_text, 85, label="Vault check notice (health in overview)")
     case = Block("case", _case_notice(vault), 40, label="Conflict deliberation request (case_candidates in overview)")
-    notices = [sync, wf, notice, health, case]  # 두 갈래가 같은 알림을 싣는다
-    screen = "\n".join(s for s in (shown, sync_shown, wf_shown, health_shown) if s)
+    notices = [health, sync, wf, case, notice]
+    screen = "\n".join(s for s in (health_shown, sync_shown, wf_shown, shown) if s)
     scope = bindings["primary"]
     seen = seen or {}
     bootstrap = Block("bootstrap", _bootstrap(vault, key, bound=bool(scope), ident=ident, workspace=seen.get("workspace"),
@@ -900,7 +895,7 @@ def _start_blocks(vault, env: dict, key: str, host, ident, captured: list, bindi
     moc = _moc_block(vault, scope, key)
     others = _bound_memories(vault, scope_memory, key, ident, bindings, keep=75)
     if not scope:
-        return [bootstrap, *notices, idle, recheck, recovery, moc, *others, *captured, _bindings_block(vault, key)], screen
+        return [bootstrap, *notices, idle, recheck, recovery, moc, *others, *captured, _bindings_block(vault, key)], screen, health_receipt
     try:
         mem = _memory(vault, scope_memory, key, ident, gate=False, keep=95)
     except Exception as exc:
@@ -912,7 +907,7 @@ def _start_blocks(vault, env: dict, key: str, host, ident, captured: list, bindi
         tidy = Block("tidy", parts["block"], 80, label=parts["label"], pull="overview:tidy")
     except Exception as exc:
         tidy = Block("tidy", f"[osk could not read tidy data — {type(exc).__name__}: {exc}]")
-    return [banner, bootstrap, *notices, idle, recheck, recovery, mem, moc, *others, *captured, tidy, _bindings_block(vault, key)], screen
+    return [banner, bootstrap, *notices, idle, recheck, recovery, mem, moc, *others, *captured, tidy, _bindings_block(vault, key)], screen, health_receipt
 
 
 def activation_notice(vault, host, ident, snapshot=None):
@@ -924,8 +919,8 @@ def activation_notice(vault, host, ident, snapshot=None):
     return notices.render(vault, adapter.screen, *activation.warning(vault, adapter.name, snapshot, sid=ident[1]))
 
 
-def _emit_start(vault, blocks, shown, env, host, ident, key, snapshot=None):
-    from osk import notices
+def _emit_start(vault, blocks, shown, env, host, ident, key, snapshot=None, health_receipt=None):
+    from osk import notices, health_check
     from osk.harness import activation
     from osk.hook_text import Block, assemble
     receipts = []
@@ -945,12 +940,18 @@ def _emit_start(vault, blocks, shown, env, host, ident, key, snapshot=None):
     out, folded = assemble(blocks, _budget(env, host), session=key)
     if not out:
         return
-    emit_context("start", out, shown, host)
+    delivered = emit_context("start", out, shown, host)
     if ident:
         issued = code if "verify" not in folded and prompt in out else ""
         activation.started(vault, *ident, key, issued, snapshot)
-    for receipt in receipts:
-        notices.mark(vault, receipt)
+    if delivered:
+        for receipt in receipts:
+            notices.mark(vault, receipt)
+        if health_receipt:
+            try:
+                health_check.mark_told(vault, health_receipt)
+            except (OSError, ValueError, TimeoutError):
+                pass  # Already flushed. Retry the notification next session.
 
 
 def main() -> None:
@@ -1005,8 +1006,8 @@ def main() -> None:
             bindings = write.bindings(vault, key)
         except Exception:
             bindings = {"scopes": [], "primary": None, "undetermined": False}
-        blocks, shown = _start_blocks(vault, env, key, host, ident, captured, bindings, seen)
-        _emit_start(vault, blocks, shown, env, host, ident, key, snapshot)
+        blocks, shown, health_receipt = _start_blocks(vault, env, key, host, ident, captured, bindings, seen)
+        _emit_start(vault, blocks, shown, env, host, ident, key, snapshot, health_receipt)
     except Exception as exc:
         emit_context("start", f"[osk session start diagnostic — {type(exc).__name__}: {exc}. Continue the "
                               "main task.]",

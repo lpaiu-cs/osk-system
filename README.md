@@ -36,7 +36,7 @@
 
 ---
 
-> **Public beta for developers** — I use OSK daily on Windows 11. Releases must pass CI on Windows, Linux, and macOS. See [what we tested on macOS](docs/OPERATING.md#macos-verification). Your vault is a Git repository. Back it up to a private remote before updating. [Things to know](#things-to-know)
+**1. Choose your app.** Your vault starts on this device. You don't need a GitHub account.
 
 | App | Does OSK track conversations automatically? |
 |---|---|
@@ -45,13 +45,15 @@
 | Gemini web and mobile apps, Gemini Tasks, ChatGPT web and mobile apps, regular Claude chats | Automatic capture is unsupported. |
 | Apps connected through MCP tools alone | You can ask the agent to search or save a note. Conversations are not tracked automatically. |
 
-**Install with one prompt** — Paste this line into a supported app. Your agent will show you the plan and ask for confirmation before installing.
+**2. Paste one line into a supported app.** The agent checks your computer and shows the plan for you to approve.
 
 ```text
-Read https://raw.githubusercontent.com/lpaiu-cs/osk-system/main/docs/INSTALL-AGENT.md and install osk-system on this device.
+Read https://raw.githubusercontent.com/lpaiu-cs/osk-system/main/docs/INSTALL-AGENT.md and install osk-system locally. Keep Git settings local and leave sync off unless I request it.
 ```
 
-Open a project folder and start a new chat with **Verify OSK activation**. Search can work even when automatic capture is off. [30-second check](docs/GETTING-STARTED.md#30-second-check)
+Prefer manual setup? Download the [official v6.3.0 installation ZIP](https://github.com/lpaiu-cs/osk-system/releases/download/v6.3.0/osk-system-v6.3.0.zip) and follow [Step 1](docs/GETTING-STARTED.md#step-1-create-your-vault). GitHub’s **Code → Download ZIP** contains the source tree.
+
+**3. Open your first project folder.** Send **Verify OSK activation** as the first message in a new chat. After the [connection check](docs/INSTALL-AGENT.md#8-check-the-connection), ask the agent in that chat to remember a decision and show you the note. [30-second check](docs/GETTING-STARTED.md#30-second-check)
 
 ## Why I built OSK
 
@@ -172,6 +174,9 @@ OSK requires Python 3.11 or later and Git. Search uses a local BM25 index by def
 
 ## Things to know
 
+> **Public beta** — I use OSK daily on Windows 11. Releases must pass CI on Windows, Linux, and macOS. See [what we tested on macOS](docs/OPERATING.md#macos-verification).
+
+- **Backups** — A local vault and its Git history can both be lost with the device. Keep a separate copy before updating. [Git sync](docs/GETTING-STARTED.md#optional-sync-the-vault-with-git) is optional. To sync across devices, use a private remote.
 - **Conversation review** — Automatic capture requires hooks. Background reviews count against your subscription usage. The agent saves only what it expects to reuse. [Review requirements](docs/response-growth.md)
 - **What triggers a review** — OSK tracks changes to notes linked as sources. You still need to check whether the server configuration has actually changed.
 - **Sync** — Cited messages can sync along with notes. Keep secrets out of notes and use your own private Git repository.

@@ -1,7 +1,7 @@
 # Installing osk-system — instructions for an agent
 
 The user asked you to install osk-system on this device. Follow the steps in
-order. Where a step says to ask, ask and wait; do not guess the user's answer.
+order. Where a step requires a decision, wait for the user’s answer.
 
 - Speak to the user in the user's language, in plain words. The user may not
   be a developer: say what each step does for them, and do not pass osk's own
@@ -18,16 +18,27 @@ order. Where a step says to ask, ask and wait; do not guess the user's answer.
 
 ## 1. Check what the device has
 
-- Python 3.11 or newer: `python3 --version`, or `py -3.11 --version` on Windows.
-- Git, with `user.name` and `user.email` set (`git config --global --get user.name`).
+- Check for Python 3.11 or newer with `python3 --version` on macOS/Linux or
+  `py -3 --version` on Windows. Also check `python --version` if needed.
+- Git (`git --version`). The default local install needs no GitHub account,
+  private remote, real name or email address. Check commit settings in each
+  new repository after `git init`. Never change global Git settings.
 - Identify the app that will capture conversations. OSK supports Claude Code
   (CLI or the desktop Code tab), Codex (CLI or Desktop), Kiro IDE and
   Antigravity. A Gemini model or a `~/.gemini` folder alone cannot identify
   Antigravity. Gemini web and mobile apps, Gemini Tasks, ChatGPT web and mobile
   apps, and regular Claude chats have no OSK capture hooks.
 
-If Python or Git is missing, offer to install it, and install it only after the
-user says yes:
+Check installed apps and CLI paths before asking. Use the user's selected app
+or a clearly identified current app. An installed CLI alone cannot tell you
+where the user chats. For Claude Code or Codex, check subscription login with
+`claude auth status` or `codex login status` when available. For Antigravity,
+check `agy --version`. Report only readiness. Leave sign-in to the user and
+keep account details out of the report. If the current app lacks capture
+hooks, explain which apps support them.
+
+If Python or Git is missing, offer to install the missing program. Proceed
+only with permission.
 
 | Missing | Windows | macOS | Debian or Ubuntu |
 |---|---|---|---|
@@ -38,73 +49,47 @@ A shell that was open before the install does not see the new program. Use the
 interpreter you installed in every command below (`py -3.12` on Windows,
 `python3.12` from Homebrew or the PPA), or open a new shell.
 
-If the Git identity is missing, ask the user for the name and e-mail that will
-sign their vault's commits, and say what that means: the e-mail becomes part of
-every commit, and `--global` makes this the identity of every Git repository on
-this device, which is the normal setup for a user who has none yet. A GitHub
-user who would rather not show their address can give the noreply address from
-GitHub's e-mail settings. A user who wants the identity for osk only gets it
-with `--local` instead, run inside the vault in step 3 right after `git init`
-(before the first commit) and inside each folder of step 9.
+## 2. Choose defaults and confirm only what is missing
 
-```bash
-git config --global user.name "<name>"
-git config --global user.email "<email>"
-```
-
-If the user is in an unsupported app, explain where they can open their
-project and verify capture. Do not register another app on a guess.
-
-## 2. Ask the user
-
-- **Which host to use first.** Pick `claude`, `codex`, `kiro` or `antigravity`
-  before planning. Substitute it for HOST throughout. If the user wants
-  several, repeat `--harness` for them in both installation commands and
-  verify each one when the user first uses it.
-
-- **Where** to create the vault. Suggest a short path without spaces or shell
-  special characters (quotes, `& % ! $ ( ) ; ,`): `C:/osk/vault` on Windows,
-  `~/osk-vault` elsewhere. On Windows the home folder often carries a user name
-  with a space, and hook commands are plain command lines; Antigravity on
-  Windows cannot run a quoted path at all. The folder must not exist yet.
-- **Which private Git repository** will hold it. It should be empty and private,
-  because the vault stores conversation records and personal notes. The user may
-  have none yet; the vault then stays local. Say in plain words what that means:
-  there is no copy anywhere else, so the user backs the folder up themselves
-  until a remote is added ([how](OPERATE-AGENT.md#add-a-private-remote-later)).
-- **Which optional features** to turn on. Include a flag in steps 4 and 6 for
-  each feature the user chooses:
-  - A daily review run (`--schedule claude`, optionally `--at 07:30`): once a day,
-    on the user's Claude subscription, the run reviews what the sessions left and
-    compares the Scope notes for Domain knowledge. Register it on one device only.
-    `setup.py` writes the command for Claude only; a Codex user who already has
-    `.osk/growth-command.json` can use `--schedule` with it, and then gets the Claude
-    worker that runs the day Codex is out of usage and credits.
-  - Git sync (`--sync`): a background daemon commits the vault every 15 minutes
-    and, with the private repository, pushes it. Without a remote it only
-    commits, which gives the user a history to go back to on this device;
-    pushing needs the private repository and a push that does not ask for a
-    password.
+- **App.** Substitute `claude`, `codex`, `kiro` or `antigravity` for HOST.
+  Ask only if the choice is unclear. For several requested apps, repeat
+  `--harness` for them in both installation commands and verify each separately.
+- **Location.** Suggest `C:/osk/vault` on Windows or `~/osk-vault` elsewhere.
+  Before downloading, check that the full path has no spaces or shell special
+  characters, the destination is new, and its parent is writable and outside
+  other repositories. Create the parent folder first if needed.
+  If OSK is already registered, identify its vault before creating another.
+- **Storage.** Explain that the default keeps the vault on this device. If
+  the device fails, the user can lose both notes and local history. Recommend
+  a separate backup. Leave `--sync` off unless the user opts in. With no
+  remote it saves local commits every 15 minutes. For multiple devices, the
+  user can [connect a private remote](OPERATE-AGENT.md#add-a-private-remote-later).
+  Mention that cited messages can travel with the notes. Ask for a private
+  URL only if the user chooses remote storage.
+- **Review.** Keep the default background review settings. For optional
+  features the user requests, follow [Turn a feature on or off](OPERATE-AGENT.md#turn-a-feature-on-or-off).
+  Leave periodic runs off by default.
 
 ## 3. Download the newest release archive
 
-Start from the release's **instance archive** (`osk-system-<tag>.tar.gz` or
-`.zip`), not `main` and not a raw git clone: the archive carries the exact
-release files and `release.json` without upstream commit history or
-canonical-only `.github/` workflows. Find the newest `vX.Y.Z` tag of the
-canonical repository:
+Use the **installation archive** named `osk-system-<tag>.tar.gz` or
+`osk-system-<tag>.zip` in the release assets. GitHub's **Code → Download ZIP**
+and **Source code** links contain the development tree. The installation
+archive includes `release.json` and omits the upstream history and `.github/`.
+Find the newest stable tag of the canonical repository.
 
 ```bash
 python -c "import re,subprocess;t=subprocess.run(['git','ls-remote','--tags','--refs','https://github.com/lpaiu-cs/osk-system.git'],capture_output=True,text=True,check=True).stdout;print(max(re.findall(r'refs/tags/(v\d+\.\d+\.\d+)$',t,re.M),key=lambda v:tuple(map(int,v[1:].split('.')))))"
 ```
 
-Then download and extract that release's archive into `<folder>` from step 2,
-and initialize a fresh Git repository on `main`:
+Use a new directory for `<folder>` and a fresh download location. Stop on
+any error. Extract the archive and initialize a local Git repository on
+`main`.
 
 macOS/Linux:
 
 ```bash
-mkdir -p <folder>
+mkdir <folder>
 curl -fsSL https://github.com/lpaiu-cs/osk-system/releases/download/<tag>/osk-system-<tag>.tar.gz | tar -xz -C <folder>
 cd <folder>
 git init -b main
@@ -120,46 +105,52 @@ cd <folder>
 git init -b main
 ```
 
-If the user chose a repository-local Git identity in step 1 instead of
-`--global`, configure it now — before creating the first commit — so the
-initial commit succeeds without a global identity and records the chosen name
-and e-mail:
+Check that `release.json` names the selected tag and `.github/` is absent.
+If the archive includes the helper below, run it here before the first
+commit. It fills missing author settings for this vault only. Explain
+that the name and email appear in commit history.
 
 ```bash
-git config --local user.name "<name>"
-git config --local user.email "<email>"
+python _governance/_engine/scripts/first_project.py --vault-identity --apply
 ```
 
-Then create the initial commit:
+**Manual fallback for v6.3.0.** The [v6.3.0 installation ZIP](https://github.com/lpaiu-cs/osk-system/releases/download/v6.3.0/osk-system-v6.3.0.zip)
+predates the helper. Check `git config --get user.name` and
+`git config --get user.email` inside each new repository. For each missing
+value, run its corresponding line only. Preserve any existing name or email.
+
+```bash
+git config --local user.name "OSK User"
+git config --local user.email "osk@users.invalid"
+```
+
+Create the first local commit and check that it succeeded.
 
 ```bash
 git add -A
-git commit -m "chore: initialize osk-system <tag>"
+git commit -m "Initialize osk-system <tag>"
+git log -1 --oneline
 ```
 
-If an older release tag predates instance archives, fall back to
-`git clone --branch <tag> https://github.com/lpaiu-cs/osk-system.git <folder>`,
-switch to `main`, remove `.github/` (`git rm -rf .github` and commit), and
-remove or replace the upstream `origin` before pushing.
-
-With a private repository: `git remote add origin <private-url>` and
-`git push -u origin main`. Without one, leave no `origin` configured.
+Leave `origin` unset by default. Only if the user explicitly chose remote
+storage, confirm the destination is their own empty private repository before
+`git remote add origin <private-url>` and `git push -u origin main`.
 
 ## 4. Plan the installation
 
-From the vault root, with the Python from step 1, adding the flags of the
-features the user chose in step 2. Setup enables subscription-based background
-reviews by default for Claude Code, interactive Codex CLI and Antigravity
+Run the following command from the vault root with the Python from step 1.
+Add `--sync` only if chosen in step 2. Include only other requested options.
+Setup enables subscription-based background reviews by default for Claude
+Code, interactive Codex CLI and Antigravity
 (`agy` CLI). Pass `--no-fork` in both steps if the user prefers in-session review.
 
 ```bash
-python _governance/_engine/scripts/setup.py --harness HOST --apply [--no-fork] [--schedule claude] [--sync]
+python _governance/_engine/scripts/setup.py --harness HOST --apply
 ```
 
-The first run creates `.venv` and installs the dependencies. This takes a
-while; pip writes to standard error. Standard output is one JSON report. It
-exits with code 2 and `"approval_required": true`: nothing outside the vault
-has changed yet.
+The initial run prepares `.venv`. Pip writes to standard error. Standard
+output is a JSON report. Exit code 2 with `"approval_required": true` means
+the plan is ready and app registrations have yet to change.
 
 ## 5. Show the plan and ask for confirmation
 
@@ -190,42 +181,61 @@ After the user says yes, run the same command, with the same flags, within an
 hour:
 
 ```bash
-python _governance/_engine/scripts/setup.py --harness HOST --apply [--no-fork] [--schedule claude] [--sync]
+python _governance/_engine/scripts/setup.py --harness HOST --apply
 ```
 
 The report lists `steps`, `backups` and `human`. An applied or unchanged
 configuration still needs the first conversation check in step 8. If it asks for
 approval again, the plan changed in between: show the new plan and ask again.
 
-Then check the one-off workspaces. Some harnesses open each conversation or
-task in a new folder that they create, such as Codex desktop's dated chat
-folders. osk does not bind the session key of such a folder. The engine has
-rules for the harnesses in [SETUP](SETUP.md#일회성-작업-폴더) (Korean), checked
-on Windows. For a harness the user works in that has no rule on this OS, find
-the folder it creates under its root, and add a rule from the vault root:
-
-```bash
-PYTHONPATH=_governance/_engine .venv/bin/python -c "from osk import workspaces; from osk.vault import Vault; print(workspaces.add(Vault.open(), '<harness>', '<root folder>', r'<regex of the path under the root>', '<harness version>', '<note>'))"
-```
-
-On Windows, use `.venv\Scripts\python.exe`. The root may use `~` and
-environment variables. The regex matches the start of the path under the root,
-joined with forward slashes.
-
-## 7. Hand over the human steps
-
-Tell the user each line of `human`. For Codex, ask them to check the commands
-in `/hooks` for the listed entries only. An upgrade may add just
-`SessionStart (fork)`. For Kiro, explain the workspace trust prompt.
-Start a new session in each host. Commit the recorded baseline.
+Explain the applicable `human` steps. For Codex, have the user check the
+listed commands in `/hooks`. For Kiro, explain the trust prompt when opening
+the project folder. Commit the release baseline in the vault.
 
 ```bash
 git add -A
 git commit -m "Record osk release baseline"
-git push
 ```
 
-Skip `git push` if the vault has no remote.
+Push only to the private remote the user chose, if any.
+
+## 7. Prepare the first project folder
+
+Keep the vault and project paths distinct. Avoid home, Desktop, Documents,
+Downloads, drive roots and temporary chat folders as the project itself.
+In Antigravity open just one folder. On releases with built-in [one-off
+workspace rules](SETUP.md#일회성-작업-폴더), use them as supplied. If the app
+creates a folder layout the installed release does not recognize, use a
+dedicated project folder. For projectless chats [specify a destination](OPERATE-AGENT.md#project-folders)
+on each write.
+
+If the user has a dedicated project folder, keep it as is and skip to
+step 8. Otherwise use the user's topic or ask for one, such as “Study”.
+Suggest a new folder under an existing writable parent, outside the vault
+and other Git repositories. Show the absolute path. Keep shell syntax and
+path separators out of the topic name.
+Use the vault's helper when present. Run from the vault root and substitute
+the chosen absolute path for the example. Omit `--apply` for a preview.
+
+```bash
+python _governance/_engine/scripts/first_project.py --project "$HOME/Study" --apply
+```
+
+Check `ok` and `commit`. On a name conflict, choose another name with the
+user. If creation failed after making a directory, inspect it first. Keep
+existing folders intact. Only use this next procedure for a release without
+the helper, including v6.3.0.
+
+1. Check the folder does not exist and the name is free. From the vault,
+   use `sh osk-cli.sh routing show --project Study` or
+   `.\osk-cli.cmd routing show --project Study` in PowerShell. If the key
+   is bound or uncertain, use a different name.
+2. Run `mkdir "$HOME/Study"`, then `cd "$HOME/Study"` and `git init -b main`,
+   one at a time. Stop on any error.
+3. Repeat the local Git identity check from step 3 in **this folder**.
+   The vault's local settings stay in the vault. Run
+   `git commit --allow-empty -m "Start Study"` and check `git log -1 --oneline`.
+   Return to the vault root for the verification command.
 
 ## 8. Check the connection
 
@@ -239,8 +249,9 @@ path. Installation is complete for HOST only after the check succeeds.
    only for this call. If the value or confirmation is missing, check the
    three hook registrations and host trust. An older successful check cannot
    confirm this installation.
-2. After that answer ends, run the following from the vault root in the
-   original session or terminal. Allow time for asynchronous capture.
+2. After that answer ends, run the following from the vault root. The
+   agent in that same chat can run it on the next turn. Allow time for
+   asynchronous capture.
 
 ```bash
 python _governance/_engine/scripts/setup.py doctor --harness HOST --verify
@@ -252,8 +263,10 @@ processed real input, called MCP, fired Stop and captured a completed turn.
 If capture is pending, wait briefly and repeat the command. Follow the fix for the named
 event and matcher. For `MCP attribution`, preserve existing permissions, check
 the server's `--harness HOST` arguments and restart the app after a change.
-If any hooks are missing, [restore missing hooks](OPERATE-AGENT.md#restore-missing-hooks)
-with consent. Leave trust decisions to the user. Then verify in a new chat.
+If hooks are missing, [restore missing hooks](OPERATE-AGENT.md#restore-missing-hooks)
+with consent on versions that support `--hooks-only`. For v6.3.0, preview
+regular setup for that app and follow steps 4 to 6. Leave trust decisions
+to the user. Then verify in a new chat.
 If tools work but capture is unverified, say so and give the next step.
 
 After success, name the verified app and explain when it reviews a conversation.
@@ -265,48 +278,19 @@ captures turns but needs a separately configured periodic run to review ended
 chats. A review may produce no note. For an immediate save, the user can ask
 the agent to remember a decision and show the note.
 
-## 9. Help with the first session
+## 9. Save and find the first memory
 
-Open one dedicated project folder to reuse that project's memory. OSK skips
-project bindings for one-off folders, home, Desktop, Documents, Downloads,
-drive roots, `~/.gemini/config`, and Antigravity chats with no single workspace.
-In those chats, [specify a destination](OPERATE-AGENT.md#project-folders)
-for each write.
+Continue in the same verified chat. Suggest a real preference or decision
+the user wants to keep. For example, the user might say “Remember that my
+study sessions start at 7. Find the note and show it to me.”
 
-Ask what the user will use osk for first.
-
-- A developer opens the host in a project repository, as usual.
-- A user without project repositories gets one folder per topic. Create it
-  with the user, with a first commit so that the folder has a Git identity of
-  its own and no other folder of the same name shares its memory:
-
-  macOS/Linux:
-
-  ```bash
-  mkdir -p ~/work/<topic>
-  cd ~/work/<topic>
-  git init -b main
-  git commit --allow-empty -m "Start <topic>"
-  ```
-
-  Windows (PowerShell; it has no `&&`, so one command per line):
-
-  ```powershell
-  mkdir C:/work/<topic>
-  cd C:/work/<topic>
-  git init -b main
-  git commit --allow-empty -m "Start <topic>"
-  ```
-
-  Check that each command succeeded before the next; `git log` must show the
-  one commit.
-
-Then ask the user to open a new session of the host inside that folder and to
-tell the agent there what the topic is. That agent creates the scope by writing
-its hub node; the first write is refused once (`does not exist yet. … will create
-a new cluster`) and succeeds when the same request is sent again within an hour.
-[Getting started, step 5](GETTING-STARTED.md#step-5-your-first-session) walks
-through it.
+Check `overview`, search for related notes and use the hook's project key.
+Update a matching note if possible. For a new topic, specify its `space`
+and create the hub first. If the tool reports that the new cluster needs
+confirmation, verify the destination and repeat the same request within
+one hour. Search for the saved decision, read the note back and show the
+user where it is stored. [Step 5](GETTING-STARTED.md#step-5-your-first-session)
+walks through this.
 
 ## Later
 

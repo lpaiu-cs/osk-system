@@ -48,28 +48,31 @@ def _daemon_script(vault: Vault) -> Path:
     return vault.root / "_governance" / "_engine" / "sync_daemon.py"
 
 
-def _powershell(script: str) -> str:
+def _powershell(script: str, *, checked: bool = False) -> str:
     """인용 규칙을 거치지 않도록 EncodedCommand로 넘기고 UTF-8로 받는다."""
+    if checked:
+        script = "$ErrorActionPreference = 'Stop'\n" + script
     code = "[Console]::OutputEncoding = [Text.Encoding]::UTF8\n" + script
     r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand",
                         base64.b64encode(code.encode("utf-16-le")).decode()],
-                       capture_output=True, timeout=120)
+                       capture_output=True, timeout=10 if checked else 120, check=checked,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return r.stdout.decode("utf-8", "replace")
 
 
-def daemon_pids(vault: Vault) -> list[int]:
+def daemon_pids(vault: Vault, *, checked: bool = False) -> list[int]:
     """이 vault의 `sync_daemon.py`를 **절대 경로로** 실행 중인 프로세스들.
     예약 작업·launchd·systemd 예시가 모두 절대 경로로 띄운다. Windows의 venv
     pythonw는 실제 인터프리터를 자식으로 띄우므로 둘 다 걸린다."""
     target = str(_daemon_script(vault))
     if os.name == "nt":
         rows = _powershell("Get-CimInstance Win32_Process -Filter \"Name LIKE 'python%'\" | "
-                           "ForEach-Object { \"$($_.ProcessId)`t$($_.CommandLine)\" }")
+                           "ForEach-Object { \"$($_.ProcessId)`t$($_.CommandLine)\" }", checked=checked)
         fold = lambda s: s.replace("/", "\\").lower()
         pairs = [line.partition("\t")[::2] for line in rows.splitlines()]
     else:
         rows = subprocess.run(["ps", "-eo", "pid=,args="], capture_output=True,
-                              text=True, timeout=60).stdout
+                              text=True, timeout=10 if checked else 60, check=checked).stdout
         fold = lambda s: s
         pairs = [line.strip().partition(" ")[::2] for line in rows.splitlines()]
     return [int(pid) for pid, cmd in pairs

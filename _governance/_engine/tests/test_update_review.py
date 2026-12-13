@@ -87,6 +87,7 @@ class UpdateReviewTests(unittest.TestCase):
                     first = update._run_measured(vault, args)
                 self.assertEqual((first["current"], first["via"], first["version"]), (tags[0], [tags[1]], tags[2]))
                 self.assertTrue(first["approval_required"])
+                self.assertNotIn("post_update", first)
                 self.assertEqual(wp.containment_breach(vault, "claude"), entry)
                 self.assertIn("_governance/through-entry.md", first["add"])
                 self.assertNotIn("_governance/only-at-entry.md", first["add"] + first["remove"])
@@ -124,6 +125,8 @@ class UpdateReviewTests(unittest.TestCase):
                     clear.assert_called_once_with(vault, "claude", entry["at"], clean_evidence=entry["evidence"],
                                                   clean_output=output, installed_rev=epoch.measure_at(engine))
                 self.assertEqual(result["health"]["containment_cleared"], ["claude"])
+                self.assertTrue(result["post_update"]["offer_usage_check"])
+                self.assertTrue(all("post_update" not in step for step in result["steps"]))
                 self.assertIsNone(wp.containment_breach(vault, "claude"))
                 self.assertTrue(result["applied"])
                 self.assertEqual([s["version"] for s in result["steps"]], list(tags[1:]))
@@ -542,6 +545,9 @@ assert many['introduced'] == {'근거 절': {'count': 9, 'examples': ['n0', 'n1'
 clean = update_health.compare(PASS, PASS)
 assert clean['introduced'] == {} and clean['preexisting'] == {} and clean['resolved'] == 0, clean
 assert clean['instruction'] == 'The checks found no issues before or after the update.', clean
+resolved = update_health.compare(B, PASS)
+assert resolved['resolved'] == 3 and 'no longer' in resolved['instruction'], resolved
+assert update_health.CLEAR not in resolved['instruction'], resolved
 same = update_health.compare(B, B)
 assert same['introduced'] == {} and 'introduced' not in same['instruction'], same
 assert 'The update did not cause them' in same['instruction'], same
@@ -551,7 +557,13 @@ half = update_health.compare({'error': 'old engine'}, A)
 assert half['before'] == {'error': 'old engine'} and half['unsplit'] == {'근거 절': 4, '새 검사': 1}, half
 assert 'introduced' not in half and 'preexisting' not in half and half['migrations'] == {'이행': 4}, half
 assert half['instruction'].startswith(update_health.UNSPLIT) and 'doctor --migrate' in half['instruction'], half
-assert update_health.compare({'error': 'old engine'}, PASS)['instruction'] == 'The checks found no issues before or after the update.'
+for reason in ('old engine', update_health.MOVED):
+    after_only = update_health.compare({'error': reason}, PASS)
+    assert after_only['before'] == {'error': reason} and after_only['unsplit'] == {}, after_only
+    assert after_only['after'] == {'verdict':'PASS', 'failures':0}, after_only
+    assert 'comparison is unavailable' in after_only['instruction'] and 'before.error' in after_only['instruction']
+    assert update_health.CLEAR not in after_only['instruction'], after_only
+assert update_health.AFTER_ONLY in half_read['instruction'], half_read
 
 # A live confirmation ticket is what makes an `--apply` able to write.
 ticket = core.local_lock_path(update.CONFIRMATION, VAULT.root)
@@ -675,7 +687,9 @@ def release(version, health):
     (bundle / 'release.json').write_text(json.dumps({'version': version, 'files': files}))
 def command():
     out, code = io.StringIO(), 0
-    with contextlib.redirect_stdout(out):
+    with contextlib.redirect_stdout(out), mock.patch('builtins.input', side_effect=AssertionError('prompt')), \
+            mock.patch.object(doctor, 'vault', side_effect=AssertionError('usage check without consent')), \
+            mock.patch.object(doctor, 'report', side_effect=AssertionError('connection check without consent')):
         try:
             update.main(['--from', str(bundle), '--apply'])
         except SystemExit as e:
@@ -684,23 +698,29 @@ def command():
 # First install: the vault has no engine yet, so there is no "before" and nothing is split.
 release('v9.51.0', OLD)
 code, rep = command()
-assert code == 2 and rep['approval_required'] and 'health' not in rep, rep
+assert code == 2 and rep['approval_required'] and 'health' not in rep and 'post_update' not in rep, rep
 code, rep = command()
-assert not code and rep['applied'], rep
+assert not code and rep['applied'] and 'post_update' not in rep, rep
 assert rep['engine_rev'] == epoch.measure_at(VAULT.root / '_governance/_engine') != epoch.UNKNOWN
 h = rep['health']
 assert 'No engine is installed' in h['before']['error'] and h['unsplit'] == {'가': 2}, h
 assert h['after'] == {'verdict': 'FAIL', 'failures': 2} and 'introduced' not in h, h
 # Next version: "before" is what the installed engine saw, "after" what the new one sees.
 release('v9.52.0', NEW)
-assert command()[0] == 2
+code, rep = command()
+assert code == 2 and 'post_update' not in rep, rep
 code, rep = command()
 assert not code and rep['applied'], rep
+assert rep['post_update']['offer_usage_check'] is True and '?' in rep['post_update']['question'], rep
 h = rep['health']
 assert set(h) == {'before', 'after', 'introduced', 'preexisting', 'resolved', 'migrations', 'instruction'}, h
 assert h['before'] == {'verdict': 'FAIL', 'failures': 2} and h['after'] == {'verdict': 'FAIL', 'failures': 2}, h
 assert h['introduced'] == {'가': {'count': 1, 'examples': ['new: z']}} and h['preexisting'] == {'가': 1}, h
 assert h['resolved'] == 1 and h['migrations'] == {'이행': 2}, h
+# Reapplying the same version records no new usage-check invitation.
+assert command()[0] == 2
+code, rep = command()
+assert not code and rep['applied'] and rep['current'] == rep['version'] and 'post_update' not in rep, rep
 """
             result = subprocess.run([sys.executable, '-c', script],
                                     env=dict(os.environ, OSK_VAULT_ROOT=str(Path(td) / 'vault'),

@@ -38,7 +38,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import (core, services, update, response_growth, sync_status, growth_ledger, worker_process, daemon_control,
-               update_source, update_state, worker_usage)
+               update_source, update_state, worker_preflight, worker_usage)
 from . import harness as adapters
 from .harness import activation, base
 from .harness.base import engine_dir, venv_python
@@ -550,7 +550,8 @@ def _baseline(vault: Vault, uninstall: bool) -> dict | None:
             "governance": (rep.get("governance") or {}).get("protect")}
 
 
-def _human(vault: Vault, items: list[dict], baseline: dict | None, uninstall: bool, extras: dict) -> list[str]:
+def _human(vault: Vault, items: list[dict], baseline: dict | None, uninstall: bool, extras: dict,
+           *, check_login: bool = False) -> list[str]:
     steps = []
     for item in items:
         adapter, mcp, hooks = adapters.get(item["harness"]), item["mcp"], item["hooks"]
@@ -570,6 +571,7 @@ def _human(vault: Vault, items: list[dict], baseline: dict | None, uninstall: bo
     if baseline and baseline.get("state") == "record":
         steps.append("Commit the baseline record (`00_Scope/Workbench/_ledger/update.jsonl`)")
     if not uninstall:
+        steps += _fork_human(extras.get("fork") or {}, check_login=check_login)
         steps += _extras_human(vault, extras)
     if not uninstall and items:
         first, *others = items
@@ -583,7 +585,28 @@ def _human(vault: Vault, items: list[dict], baseline: dict | None, uninstall: bo
     return steps
 
 
-def _fork_human(fork: dict) -> list[str]:
+def _fork_signed_in(name: str, cli: str) -> bool:
+    """After approval only. Use the fork's local status checks and discard account details."""
+    if name not in ("claude", "codex") or not Path(cli).is_absolute():
+        return False
+    args = ["login", "status"] if name == "codex" else ["auth", "status"]
+    try:
+        r = subprocess.run(_invocation(cli, [cli, *args]), env=worker_preflight.subscription_env(),
+                           stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8",
+                           timeout=2, creationflags=_NO_WINDOW)
+        if r.returncode:
+            return False
+        if name == "codex":
+            return "Logged in using ChatGPT" in r.stdout + r.stderr
+        auth = json.loads(r.stdout)
+        return (isinstance(auth, dict) and auth.get("loggedIn") is True
+                and auth.get("authMethod") == "claude.ai"
+                and str(auth.get("subscriptionType")).lower() in {"pro", "max", "team", "enterprise"})
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+
+
+def _fork_human(fork: dict, *, check_login: bool = False) -> list[str]:
     steps = []
     for name, e in fork.get("entries", {}).items():
         adapter = adapters.get(name)
@@ -591,13 +614,17 @@ def _fork_human(fork: dict) -> list[str]:
             steps.append(f"{adapter.title} fork: native CLI not found — enter the absolute path to the `"
                          f"{name}` CLI in `{fork['file']}` (Getting Started guide, 'Background fork review')")
         elif e["action"] in ("add", "replace") and e["path"] is not None:
-            steps.append(f"{adapter.title} fork: run `{e['path']} {adapter.login}` to sign in with your "
-                         f"subscription, then verify the setup with `osk.cli fork doctor --harness {name}`")
+            login = ""
+            if not (check_login and _fork_signed_in(name, e["path"])):
+                cmd = core.shell_join([e["path"], *adapter.login.split()]) if adapter.login else ""
+                login = "Sign in only if needed" + (f" with `{cmd}`. " if cmd else ". ")
+            launcher = r".\osk-cli.cmd" if os.name == "nt" else "sh osk-cli.sh"
+            steps.append(f"{adapter.title} fork: {login}Verify with `{launcher} fork doctor --harness {name}`.")
     return steps
 
 
 def _extras_human(vault: Vault, extras: dict) -> list[str]:
-    steps = _fork_human(extras.get("fork") or {})
+    steps = []
     s = extras.get("schedule") or {}
     if s.get("command", {}).get("harness"):
         adapter = adapters.get(s["command"]["harness"])
@@ -850,8 +877,10 @@ def _apply(vault: Vault, p: dict) -> dict:
     for result in _apply_extras(vault, p, stamp):
         backups += result.pop("backups", [])
         done.append(result)
-    return {"ok": all(s["ok"] for s in done), "applied": True, "uninstall": p["uninstall"], "steps": done,
-            "backups": backups, "human": p["human"],
+    ok = all(s["ok"] for s in done)
+    human = _human(vault, p["hosts"], p["baseline"], p["uninstall"], p, check_login=True) if ok else p["human"]
+    return {"ok": ok, "applied": True, "uninstall": p["uninstall"], "steps": done,
+            "backups": backups, "human": human,
             **({"note": f"{', '.join(pending)} settings applied · awaiting verification of the first turn "
                         "in a new conversation"} if pending else {})}
 
