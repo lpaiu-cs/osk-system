@@ -4,12 +4,20 @@
 
 Claude Code나 Codex는 쓰고 있지만 osk-system은 처음 설정하는 사람을 위한 따라하기
 안내서다. 빈 폴더에서 출발해 검증까지 마친 설정으로 끝난다. 마지막에는 에이전트가
-첫 기억을 쓰고, 그것을 다시 찾아 읽어 낸다. v6.3.0 릴리스 기준이다.
+첫 기억을 쓰고, 그것을 다시 찾아 읽어 낸다. 설치 예시는 v6.3.0을 쓴다.
+누락된 훅만 복구하는 기능과 범용 폴더 보호는 v6.3.0 이후에 추가됐다.
+이전 버전에서는 전용 작업 폴더를 열고 일반 설치 계획을 확인한다.
 
 먼저 예제 보관함에서 [환불 기한을 바꾸고 어떤 고객 답변을 다시 봐야 하는지](#결정-변경-따라하기) 확인해 볼 수 있다.
 
 단계마다 더 자세한 내용은 운용 참고서인 [SETUP.md](SETUP.md)로 이어지는 링크를
 따라가면 된다.
+
+## 30초 자가 점검
+
+1. **앱을 확인한다.** Claude Code(CLI·데스크톱 Code 탭), Codex(CLI·Desktop), Kiro IDE, Antigravity를 지원한다. Gemini 웹·모바일 앱과 Gemini Tasks, ChatGPT 웹·모바일 앱, Claude 일반 채팅은 OSK가 자동으로 추적하지 못한다.
+2. **연결을 확인한다.** 프로젝트 폴더 하나를 열고 새 대화의 첫 메시지로 **Verify OSK activation**을 보낸다. 답변이 끝나면 [다섯 단계가 모두 작동하는지](#5단계-첫-세션) 확인한다. 검색이 돼도 추적은 꺼져 있을 수 있다. 빠진 단계가 있으면 에이전트에게 “OSK 점검해 줘”라고 요청한다.
+3. **검토 시점을 확인한다.** 포착은 끝난 대화 턴을 추적한다. 무엇을 남길지는 [검토](#5분-개념-정리) 때 정한다. 지금 남길 결정은 “이걸 기억하고 저장한 노트를 보여 줘”라고 요청한다.
 
 ## 시작하기 전에
 
@@ -26,8 +34,7 @@ Claude Code나 Codex는 쓰고 있지만 osk-system은 처음 설정하는 사�
   `python -m osk.cli …`, `python -m osk.update …`. Windows에서 `osk`를 치면 화상
   키보드가 뜬다. SETUP.md에 `osk validate`라고 적힌 곳은
   `python -m osk.cli validate`로 읽는다.
-- **화면 문구.** 엔진과 훅의 메시지는 대부분 한국어이고, fork 점검 사유와 일부
-  진단은 영어로 나온다. 이 안내서는 화면에 나오는 문구를 그대로 인용한다.
+- **화면 문구.** 도구 설명, 훅 메시지와 명령 출력은 주로 영어다. 아래 예시 일부는 뜻을 한국어로 풀어 썼다.
 
 ## 얻게 되는 것
 
@@ -66,15 +73,20 @@ v3.21 이전에 만든 vault는 옛 이름(`= Scope` 등)을 그대로 쓰고 �
 
 **scope와 프로젝트 키.** 프로젝트마다 `00_Scope/my-app/` 같은 scope가 하나씩 생긴다.
 
-- 훅은 모든 세션에 그 세션이 도는 저장소의 이름을 붙인다. `~/code/my-app`에서라면
+- 훅은 저장소 이름을 프로젝트 키로 쓴다. `~/code/my-app`에서라면
   *프로젝트 키*는 `my-app`이다.
 - Git 워크트리는 본 저장소의 이름을 받는다. Git 밖의 폴더는 자기 폴더 이름을 쓴다.
   대화 중에 하위 폴더로 옮겨도 대화를 시작한 폴더의 키를 그대로 쓴다. 그 아래의 다른
   저장소나 서브모듈로 들어가면 그 저장소의 키를 쓴다.
 - 무관한 다른 저장소가 이미 그 이름을 소유했으면 훅은 `my-app-<뿌리 커밋 앞 8자>`를
   준다. 소유자는 그 결속을 처음 쓴 저장소이며, 그 뿌리 커밋이 결속과 함께 기록된다.
-- 처음 성공한 쓰기가 그 키를 scope 하나에 영구히 결속한다. 그 뒤로 그 저장소의
-  모든 세션은 어느 기기에서든 그 scope에 착지한다.
+- 프로젝트 키와 함께 쓰면 해당 scope가 프로젝트에 연결된다.
+  기본 저장 위치는 [주된 scope](#결속된-scope란)가 정한다.
+- 일회성 작업 폴더와 홈·바탕 화면·문서·다운로드·드라이브 루트·`~/.gemini/config`
+  자체에서는 프로젝트를 연결하지 않는다. Antigravity에서 작업 폴더를 열지 않았거나
+  여러 개 연 경우도 같다. 프로젝트별로 묶으려면 전용 하위 폴더를 연다. 이 상태에서도
+  쓸 때마다 저장 위치(`space`)를 지정해 노트를 남길 수 있다. `create_node`에는
+  `session`을 생략한다.
 
 **노드, 군집, 허브.** *노드*는 엔진이 검증하는 짧은 머리말(frontmatter)이 달린
 Markdown 파일 하나다. 머리말에는 다음이 들어간다.
@@ -113,10 +125,13 @@ Markdown 파일 하나다. 머리말에는 다음이 들어간다.
 **검토.** 검토는 에이전트의 문맥에 이미 있는 대화의 새 턴을 살펴 중요한 것을 노드나
 scope 기억으로 남기고, 그 노드에 필요한 턴만 인용한다.
 
-- 기본값에서는 사용자의 9번째와 15번째 메시지에서 훅이 에이전트에게 이 세션 안에서
-  검토하라고 요청한다.
-- *fork 검토*를 켜면 성공한 최종 답변 9회마다 백그라운드 fork가 검토를 맡는다. 같은
-  하네스와 모델을 사용자의 구독으로 쓴다.
+- 설치 도구는 Claude Code·대화형 Codex CLI·Antigravity의 백그라운드 검토를
+  기본으로 켠다. CLI가 준비되면 **한 대화에서 성공한 최종 답변 9회마다** 검토한다.
+  짧은 대화 여러 개를 합산하지 않는다.
+- Kiro 등 세션 안에서 검토하는 앱은 사용자 입력 9회째에 검토를 요청하고,
+  미검토분이 남으면 15회째에 다시 알린다.
+- Codex Desktop은 대화를 포착하되 검토는 별도로 설정한 정기 실행이 대화 종료 후 맡는다.
+  어느 앱에서든 검토 후 남길 내용이 없으면 새 노트가 생기지 않는다.
 
 **대장.** 운영 scope인 `00_Scope/Workbench/`는 엔진의 append-only 대장을
 `_ledger/*.jsonl`에 둔다. scope 결속, 승인, 갱신, 퇴출이 여기에 기록된다. scope
@@ -159,7 +174,7 @@ py -3 -m venv .venv
   "mcpServers": {
     "osk-demo": {
       "command": ".venv/bin/python",
-      "args": ["_governance/_engine/mcp_server.py"],
+      "args": ["_governance/_engine/mcp_server.py", "--tools-only"],
       "env": {"OSK_VAULT_ROOT": "."}
     }
   }
@@ -526,9 +541,14 @@ matcher를 확인한다. 실행 기록만으로 신뢰 여부를 판단할 수�
 python _governance/_engine/scripts/setup.py doctor --harness codex --verify
 ```
 
-앱에 따라 `codex` 자리에 `claude`, `kiro`, `antigravity`를 쓴다. 종료 코드가 0이면
+앱에 따라 `codex` 자리에 `claude`, `kiro`, `antigravity`를 쓴다.
+**새 대화에서 “MCP verified”를 확인하고 명령의 종료 코드가 0이면**
 같은 대화에서 세 훅이 모두 실행되고 에이전트가 MCP를 호출했으며 OSK가 완료된
 첫 턴을 포착했다는 뜻이다. 포착 대기 중이면 잠시 뒤 같은 명령을 다시 실행한다.
+
+빠진 단계가 있으면 “OSK 점검해 줘”라고 요청한다. 사용자가 동의하면 에이전트가
+[선택한 앱의 누락된 훅만 복구](OPERATE-AGENT.md#restore-missing-hooks)할 수 있다.
+앱에서 신뢰 여부를 물으면 직접 확인한 뒤 새 대화에서 다시 검증한다.
 
 아래 예시 프롬프트는 영어로 적었다. 6번의 터미널 확인이 영어 검색어 `test suite`로
 노드를 찾기 때문이다. 한국어로 요청해도 되며, 그때는 4번과 6번의 검색어를 노드에
@@ -546,14 +566,12 @@ python _governance/_engine/scripts/setup.py doctor --harness codex --verify
 없으니 쓸 곳을 짐작하지 말고 프로젝트부터 확인하라는 지시다. `conversation`은 이 대화의 이름이다
 (Codex에서는 `codex/…`). 에이전트가 턴을 인용할 때 `cite_round`에 이 값을 넘긴다.
 
-fork 검토를 켜지 않았다면
-`[osk 검토 경고 — subscription fork CLI is not configured. …]`도 함께 나온다.
-검토가 이 세션 안에서 9번째와 15번째 메시지에 이뤄진다는 뜻이며, 정상이다.
+`[osk review warning …]`이 뜨면 현재 대화 안에서 검토하는 이유를 읽어 본다.
+Codex Desktop은 [검토 시점](#5분-개념-정리)이 다르다.
 
 scope가 결속되기 전에도 이 대화의 턴은 추적된다 — 추적은 vault에 아무것도 쓰지 않는다.
 남길 것이 나오면 대화 검토가 소속 scope를 정하고(시행령 §3 9항), 그 대화의 첫 인용이 착지를
-고정한다. 아래 2번에서 scope를 만들면 그 뒤로는 이 저장소의 쓰기가 그 scope에 착지한다.
-검토 경고는 fork 검토를 설정할 때까지 남는다.
+고정한다. 주된 scope가 정해지기 전에는 쓸 때마다 `space`를 지정한다.
 
 1. **둘러보기.** 프롬프트:
 
@@ -596,12 +614,11 @@ scope가 결속되기 전에도 이 대화의 턴은 추적된다 — 추적은 
 3. **기록하기.** 프롬프트:
 
    ```text
-   Record in osk, as its own node in this project's scope, that the test suite runs with `make test`.
+   Record in osk, as its own node in 00_Scope/my-app, that the test suite runs with `make test`.
    ```
 
-   이제 에이전트는 `space`를 생략할 수 있다. 노드가 어디에 착지할지는 결속이
-   정한다. 엔진은 같은 쓰기에서 그 노드를 허브에 건다 — 허브 본문 끝에
-   `- [[제목]]` 줄을 더한다.
+   주된 scope를 정할 때까지 `space="00_Scope/my-app"`을 지정한다. 엔진은
+   허브 본문 끝에 `- [[제목]]` 줄을 더해 새 노드를 연결한다.
 
    **확인:** 결과에 `"ok": true`와 `"placed": ["my-app"]`이 보인다. 이번에는
    `bound_scope`가 `null`이다 — 새로 생긴 결속만 알려 주는 필드이기 때문이다.
@@ -619,7 +636,7 @@ scope가 결속되기 전에도 이 대화의 턴은 추적된다 — 추적은 
 5. **scope 기억에 배울 점 남기기**(선택). 프롬프트:
 
    ```text
-   Add one line to this project's osk scope memory: "Tests run with make test."
+   Add one line to the osk scope memory for 00_Scope/my-app: "Tests run with make test."
    ```
 
    **확인:** 결과에 `"ok": true`와 `"limit": 1500`이 보인다.
@@ -631,7 +648,7 @@ scope가 결속되기 전에도 이 대화의 턴은 추적된다 — 추적은 
    ```bash
    ls 00_Scope/my-app
    .venv/bin/python -m osk.cli search "test suite"
-   .venv/bin/python -m osk.cli sm show --session my-app
+   .venv/bin/python -m osk.cli sm show --session my-app --space 00_Scope/my-app
    ```
 
    Windows (PowerShell):
@@ -639,7 +656,7 @@ scope가 결속되기 전에도 이 대화의 턴은 추적된다 — 추적은 
    ```powershell
    Get-ChildItem 00_Scope\my-app
    .venv\Scripts\python.exe -m osk.cli search "test suite"
-   .venv\Scripts\python.exe -m osk.cli sm show --session my-app
+   .venv\Scripts\python.exe -m osk.cli sm show --session my-app --space 00_Scope/my-app
    ```
 
    **확인:** 폴더에 허브와 새 노드가 보이고, 에이전트가 턴을 한 번이라도
@@ -729,9 +746,9 @@ Kiro는 **신뢰한 작업 폴더에서만** 훅을 돌린다. 프로젝트 폴�
 Antigravity(2.0 앱)도 세 훅과 대화 전사를 쓴다. `agy` CLI를 연결하지 않으면 Kiro처럼
 세션 안에서 9·15턴으로 검토하며, v6.2부터 `.osk/response-growth.json`에 `agy` CLI를
 등록하면 Stop 9회마다 원본 모델과 동일한 모델로 격리된 새 세션 백그라운드 대화 검토를
-수행한다(KV 캐시 승계 없음; `agy`는 선택 사항이며 미설정·조건 미충족 시 9·15턴 인-세션으로
-fallback). 2단계의 `setup`은 이 기기에 Antigravity(`~/.gemini/config` 폴더)가 있으면
-Antigravity도 잇는다. 손으로 할 때는 아래 두 단계다. 파일 내용은 [SETUP](SETUP.md)의
+수행한다. KV 캐시를 승계하지 않으며 실행 조건이 맞지 않으면 세션 안에서 검토한다.
+`~/.gemini/config` 폴더만으로 사용 앱을 알 수 없다. Antigravity 앱을 쓸 때
+`setup`에서 `--harness antigravity`를 고른다. 손으로 할 때는 아래 두 단계다. 파일 내용은 [SETUP](SETUP.md)의
 'Antigravity에 잇는다'에 있다.
 
 **Aa. MCP 서버를 등록한다.** `~/.gemini/config/mcp_config.json`의 `mcpServers`에
@@ -891,12 +908,12 @@ $env:SYNC_ENABLED = "1"
 
 ## 백그라운드 fork 검토
 
-fork 검토가 없으면 검토는 세션 안에서 9턴과 15턴에 이뤄진다. fork 검토를 켜면
+Claude Code와 대화형 Codex CLI에서 백그라운드 검토를 켜면
 Stop 훅이 성공한 최종 답변 9회마다 대화의 숨은 일회성 *fork*를 띄운다. fork는 원래
 대화의 하네스, 모델, 작업 폴더, 권한 모드를 그대로 이어받는다. 아직 검토하지 않은
 턴을 최대 9개 검토하고, 지식은 MCP로 쓴다. 실행에는 **구독** 로그인만 쓴다.
 CLI를 찾지 못하거나 로그인·판본·격리 검사에 실패하면 경고와 함께 세션 안 검토로
-전환한다. Kiro도 세션 안에서 검토한다.
+전환한다. Kiro도 세션 안에서 검토한다. Codex Desktop은 두 방식을 모두 건너뛴다.
 
 설치 도구는 Claude Code·Codex·Antigravity에 대해 1번을 기본으로 한다. 세션 안에서
 검토하려면 `--no-fork`를 붙이고, 다시 켜려면 `setup.py --apply --fork`를 실행한다.
@@ -1116,7 +1133,7 @@ Windows (PowerShell):
 | 거부 문구 | 뜻과 해결 |
 |---|---|
 | `아직 없는 군집이라 … 새 군집을 만든다` | 새 최상위 군집에는 한 번의 확인이 필요하다. 세션의 소속 scope를 열거나 정기 실행이 domain을 만들 때는 에이전트가 한 시간 안에 같은 요청을 다시 보낸다. 노드를 옮겨 scope를 여는 것 등 그 밖의 최상위 군집은 먼저 사용자의 허락을 받는다. |
-| `착지가 정해지지 않았다 — space를 지정하라` | 세션이 결속되지 않았는데 쓰기에 `space`가 없다. 한 번은 `session`과 함께 `space="00_Scope/<이름>"`을 넘긴다. |
+| `Destination not set — specify space` | 기본 저장 위치가 없다. 쓸 때마다 `space="00_Scope/<이름>"`을 지정한다. |
 | `에 결속돼 있다` | 세션이 다른 scope에 결속돼 있다. `space`를 빼거나, 여러 프로젝트에 걸친 지식이라면 `00_Domain/`에 쓴다. |
 | `1회용 대화 id` | 대화 UUID를 프로젝트 키로 썼다. 훅이 출력한 키를 쓴다. |
 | `군집이 비어 있다` | 새 군집은 폴더 이름과 같은 허브로 시작해야 한다. 허브부터 만든다. |

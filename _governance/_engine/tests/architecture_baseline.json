@@ -8,8 +8,8 @@
   "vault_fixed_names": 0,
   "vault_unthreaded": 0,
   "broad_except": 0,
-  "boundary_excepts": 43,
-  "isolated_excepts": 44,
+  "boundary_excepts": 42,
+  "isolated_excepts": 45,
   "late_loads": 0
  },
  "upward_imports": {},
@@ -37,10 +37,11 @@
   "osk.validate": 1,
   "scripts.hooks.capture_stop": 3,
   "scripts.hooks.claude_prompt_submit": 2,
-  "scripts.hooks.claude_session_start": 25,
+  "scripts.hooks.claude_session_start": 24,
   "sync_daemon": 3
  },
  "isolated_excepts": {
+  "mcp_server": 1,
   "osk.contract": 1,
   "osk.conversation_capture": 4,
   "osk.distillation": 2,

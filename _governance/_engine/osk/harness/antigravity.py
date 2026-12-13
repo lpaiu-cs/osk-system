@@ -24,7 +24,7 @@ import os
 import sqlite3
 import urllib.error
 import urllib.request
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from .base import HOOK_TIMEOUT, MCP_NAME, Adapter, command_tokens, hook_line, mentions
 
@@ -58,6 +58,11 @@ class Antigravity(Adapter):
     def home(self) -> Path:
         return Path.home() / ".gemini" / "config"
 
+    def detected(self) -> bool:
+        # The .gemini/config directory alone is not evidence of this app.
+        return (any(p.is_file() for p in self.hook_files() + self.mcp_files())
+                or any((self.home().parent / app).is_dir() for app in ("antigravity", "antigravity-ide")))
+
     def ambient_session(self):
         return os.environ.get("ANTIGRAVITY_CONVERSATION_ID")
 
@@ -66,9 +71,13 @@ class Antigravity(Adapter):
             return env
         out = dict(env)
         out.setdefault("session_id", env["conversationId"])
+        # cwd can be the hook's configuration directory. An empty or ambiguous
+        # workspace list is never permission to use that folder as a project.
         paths = env.get("workspacePaths")
-        if isinstance(paths, list) and paths and "cwd" not in out:
-            out["cwd"] = paths[0]
+        if "workspacePaths" in env:
+            path = paths[0] if isinstance(paths, list) and len(paths) == 1 else None
+            out["cwd"] = (path if isinstance(path, str) and "\0" not in path
+                          and (Path(path).is_absolute() or PureWindowsPath(path).is_absolute()) else None)
         if env.get("transcriptPath") and "transcript_path" not in out:
             out["transcript_path"] = env["transcriptPath"]
         if isinstance(env.get("lastUserInput"), str) and "prompt" not in out:

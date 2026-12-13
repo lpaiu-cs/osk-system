@@ -9,6 +9,7 @@
 vault 루트에서:
     python _governance/_engine/scripts/setup.py                 계획을 본다
     python _governance/_engine/scripts/setup.py --apply         확인을 요청한다 → 확인 뒤 한 번 더
+    python _governance/_engine/scripts/setup.py --harness HOST --hooks-only --apply   누락된 훅만 바로 더한다
     python _governance/_engine/scripts/setup.py --interactive   단말에서 확인받아 적용한다
     python _governance/_engine/scripts/setup.py --uninstall --apply
     python _governance/_engine/scripts/setup.py doctor          연결을 점검한다(읽기만)
@@ -66,12 +67,14 @@ def main() -> int:
     root = vault_root()
     py = venv_python(root)
     if not ready(py):
-        if not {"--apply", "--interactive"} & set(args):
+        hooks_only = "--hooks-only" in args
+        if hooks_only or not {"--apply", "--interactive"} & set(args):
             state = "incomplete" if py.is_file() else "missing"
             out = {"ok": False, "venv": str(root / ".venv"), "state": state,
-                   "next": "Run with --apply to create .venv, install dependencies, and show the plan"}
+                   "next": ("Repair the vault's .venv before adding hooks. Run regular setup separately."
+                            if hooks_only else "Run with --apply to create .venv, install dependencies, and show the plan")}
             sys.stdout.buffer.write((json.dumps(out, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
-            return 0
+            return 1 if hooks_only else 0
         prepare(root, py)
     env = {**os.environ, "OSK_VAULT_ROOT": str(root), "PYTHONPATH": str(ENGINE), "PYTHONUTF8": "1"}
     module = ["osk.cli", "doctor", *args[1:]] if args[:1] == ["doctor"] else ["osk.setup", *args]

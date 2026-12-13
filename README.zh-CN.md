@@ -38,11 +38,20 @@
 
 > **面向开发者的公开测试版** — 我每天都在 Windows 11 上使用 OSK。正式发布前，必须通过 Windows、Linux 和 macOS 三个平台的 CI 测试。详见 [macOS 验证范围与结果](docs/OPERATING.md#macos-verification)。笔记库本身是一个 Git 仓库，更新前请先备份到自己的私有远程仓库。[使用须知](#使用须知)
 
-**一句话安装** — 把下面这句话发给 Claude Code、Codex、Kiro 或 Antigravity。智能体会先列出安装计划，等你确认后再执行。
+| 应用 | OSK 能自动跟踪对话吗？ |
+|---|---|
+| Antigravity、Claude Code（CLI 或桌面版的 Code 标签页）、交互式 Codex CLI、Kiro IDE | 在各应用内设置并验证钩子后即可跟踪。 |
+| Codex Desktop | 可以通过钩子跟踪。要在对话结束后回顾，还需单独设置定期运行。 |
+| Gemini 网页版和移动版、Gemini Tasks、ChatGPT 网页版和移动版、Claude 普通聊天 | 不支持自动跟踪。 |
+| 仅连接 MCP 工具的应用 | 可以让智能体搜索或保存笔记，系统不会自动跟踪对话。 |
+
+**一句话安装** — 把下面这句话发到支持的应用里。智能体会先列出安装计划，等你确认后再执行。
 
 ```text
 请阅读 https://raw.githubusercontent.com/lpaiu-cs/osk-system/main/docs/INSTALL-AGENT.md 并在这台设备上安装 osk-system。
 ```
+
+设置完成后，打开项目文件夹，新建对话并发送第一条消息 **Verify OSK activation**。即使搜索能用，自动捕获也可能没有开启。[30 秒自查（英文）](docs/GETTING-STARTED.md#30-second-check)
 
 ## 为什么要做 OSK
 
@@ -147,6 +156,8 @@ derived-from: "[[订单数据备份时间]]"
 [入门指南（英文）](docs/GETTING-STARTED.md) · [安装与设置（韩文）](docs/SETUP.md) · [让智能体检查配置（英文）](docs/OPERATE-AGENT.md) · [升级指南（英文）](docs/UPGRADING.md) · [文件格式（英文）](docs/FORMAT.md)
 
 ## 支持的智能体与技术栈
+
+每次对话单独计数，几次短对话中的答复不会合并凑成 9 次。回顾后如果没有值得保留的内容，就不会生成新笔记。
 
 | 使用环境 | 对话回顾方式 |
 |---|---|

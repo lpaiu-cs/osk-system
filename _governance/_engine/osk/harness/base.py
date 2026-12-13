@@ -10,6 +10,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 from pathlib import Path
 from .. import core
 from ..vault import Vault
@@ -168,7 +169,7 @@ def _disabled(entry) -> bool:
     return isinstance(entry, dict) and (entry.get("disabled") is True or entry.get("enabled") is False)
 
 
-def _all_hooks_disabled(host: str, data: dict) -> bool:
+def all_hooks_disabled(host: str, data: dict) -> bool:
     """Codex의 config.toml에서 훅을 끄면 hooks.json에 따로 둔 등록도 모두 꺼진다."""
     if host == "claude":
         return data.get("disableAllHooks") is True
@@ -265,6 +266,10 @@ class Adapter:
     # ── 판별 ──────────────────────────────────────────────────────────────
     def home(self) -> Path:
         raise NotImplementedError
+
+    def detected(self) -> bool:
+        """Evidence for offering this app during automatic setup."""
+        return self.home().is_dir() or bool(self.cli and shutil.which(self.cli))
 
     def ambient_session(self) -> str | None:
         """훅 입력 밖(환경)에서 아는 자기 대화 ID."""
@@ -425,7 +430,7 @@ class Adapter:
                 if isinstance(entry, dict):
                     servers.append({"file": file, "name": name, "tokens": command_tokens(entry),
                                     **({"disabled": True} if _disabled(entry) else {})})
-        off = any(_all_hooks_disabled(self.name, configs.get(file, {})) for file in hook_files)
+        off = any(all_hooks_disabled(self.name, configs.get(file, {})) for file in hook_files)
         for file in hook_files:
             data = configs.get(file, {})
             for event, g, i, entry, group in _groups(self.hook_table(data)):

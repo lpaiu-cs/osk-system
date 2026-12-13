@@ -208,6 +208,7 @@ rep, code = S.run(VAULT, apply=True)
 assert code == 0 and rep['ok'] and rep['applied'], rep
 assert 'settings applied' in rep['note'] and 'awaiting verification of the first turn' in S.text(rep), rep
 assert '“Verify OSK activation”' in S.text(rep) and 'setup.py doctor --harness claude --verify' in S.text(rep)
+assert 'MCP verified' in S.text(rep) and 'both checks succeed' in S.text(rep)
 assert 'When you first use' in S.text(rep) and 'setup.py doctor --harness codex --verify' in S.text(rep)
 applied = {host: runs.evidence(VAULT, host)['since'] for host in ('claude', 'codex')}
 kept = read(settings)
@@ -691,6 +692,8 @@ def run_boot(*args):
 code, out, err = run_boot()
 rep = json.loads(out)
 assert code == 0 and rep['state'] == 'missing' and not (root / '.venv').exists(), (out, err)
+code, out, err = run_boot('--harness', 'claude', '--hooks-only', '--apply')
+assert code == 1 and json.loads(out)['state'] == 'missing' and not (root / '.venv').exists(), (out, err)
 # A venv that can import the server's packages is used as it is.
 venv.EnvBuilder(system_site_packages=True, with_pip=False).create(root / '.venv')
 if sys.prefix != sys.base_prefix:
@@ -704,6 +707,207 @@ rep = json.loads(out)
 assert code == 0 and rep['python'] == str(vpy) and rep['root'] == str(root), (out, err)
 code, out, err = run_boot('doctor', '--json')
 assert code == 0 and 'hosts' in json.loads(out), (out, err)
+code, out, err = run_boot('--harness', 'claude', '--hooks-only')
+assert code == 0 and json.loads(out)['changes'] and not (claude_home / 'settings.json').exists(), (out, err)
+code, out, err = run_boot('--harness', 'claude', '--hooks-only', '--apply')
+assert code == 0 and json.loads(out)['applied'] and (claude_home / 'settings.json').is_file(), (out, err)
+''')
+
+    def test_hooks_only_preserves_other_files_trust_custom_hooks_and_fork_opt_out(self):
+        self.check_case(r'''
+fake_clis()
+fork = root / '.osk' / 'response-growth.json'
+fork.parent.mkdir(exist_ok=True)
+fork.write_bytes(b'{"codex":null, "claude":false}')
+ticket = core.local_lock_path(S.TICKET, root)
+ticket.write_bytes(b'pending other plan')
+config = codex_home / 'config.toml'
+codex = harness.get('codex')
+config.write_text(f"""
+[mcp_servers.osk-system]
+command = {json.dumps(vpy.as_posix())}
+args = [{json.dumps(server.as_posix())}, "--harness", "codex"]
+[hooks.state."existing"]
+trusted_hash = "untouched"
+[[hooks.SessionStart]]
+matcher = "startup"
+[[hooks.SessionStart.hooks]]
+type = "command"
+command = {json.dumps(S._command(VAULT, codex, 'start'))}
+""", encoding='utf-8')
+path = codex_home / 'hooks.json'
+group = codex.hook_group('input', S._command(VAULT, codex, 'input'))
+group['hooks'][0].update(timeout=90, statusMessage='keep my message')
+other = {'hooks': [{'type': 'command', 'command': 'echo unrelated'}]}
+settings = {'hooks': {'UserPromptSubmit': [group], 'Stop': [other]}, 'misc': 'not-for-output'}
+path.write_text(json.dumps(settings), encoding='utf-8')
+before = {p: p.read_bytes() for p in (fork, ticket, config, path)}
+args = dict(only=['codex'], hooks_only=True)
+rep, code = S.run(VAULT, **args)
+assert code == 0 and rep['changes'] and not rep['applied'] and 'not-for-output' not in str(rep), rep
+assert rep['hosts'][0]['hooks']['events'] == {'SessionStart':'keep','UserPromptSubmit':'keep','Stop':'add'}, rep
+assert 'fork' in S.text(rep) and 'Existing matchers are unchanged' in S.text(rep), rep
+assert all(p.read_bytes() == b for p,b in before.items()) and not runs.evidence(VAULT, 'codex')
+rep, code = S.run(VAULT, apply=True, **args)
+assert code == 0 and rep['applied'] and not rep.get('approval_required') and '/hooks' in S.text(rep), rep
+assert 'doctor --harness codex --verify' in S.text(rep) and 'not-for-output' not in str(rep), rep
+assert [Path(f).read_bytes() for f in rep['backups']] == [before.pop(path)]
+now = read(path)
+assert now['hooks']['Stop'].pop() == codex.hook_group('stop', S._command(VAULT, codex, 'stop'))
+assert now == settings, now
+assert all(p.read_bytes() == b for p,b in before.items()) and not calls()
+assert not (claude_home / 'settings.json').exists() and not update_state.journal_path(VAULT).exists()
+since = runs.evidence(VAULT, 'codex')['since']
+rep, code = S.run(VAULT, apply=True, **args)
+assert code == 0 and not rep['applied'] and not rep['changes'] and not rep['backups'], rep
+assert runs.evidence(VAULT, 'codex')['since'] == since
+''')
+
+    def test_hooks_only_keeps_kiro_order_and_antigravity_sections(self):
+        self.check_case(r'''
+for host in ['kiro', 'antigravity']:
+    adapter = harness.get(host)
+    path = adapter.hook_files()[0]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if host == 'kiro':
+        old = [{'name': str(i), 'trigger': t, 'action': {'type': 'command', 'command': 'echo x'}}
+               for i,t in enumerate(['Stop', 'SessionStart', 'Stop'])]
+        settings = {'version':'v1', 'hooks': old}
+        elsewhere = path.with_name('custom.json')
+        elsewhere.write_text(json.dumps({'version':'v1', 'hooks': adapter.hook_group(
+            'stop', S._command(VAULT, adapter, 'stop'))['hooks']}), encoding='utf-8')
+        original = elsewhere.read_bytes()
+    else:
+        settings = {'other': {'enabled':False, 'tags':['keep']}, 'osk-system': {'enabled':True, 'other':[]}}
+    path.write_text(json.dumps(settings), encoding='utf-8')
+    rep, code = S.run(VAULT, only=[host], hooks_only=True, apply=True)
+    assert code == 0 and rep['applied'], rep
+    updated = read(path)
+    if host == 'kiro':
+        assert updated['hooks'][:3] == old and len(updated['hooks']) == 5 and elsewhere.read_bytes() == original
+    else:
+        assert updated['other'] == settings['other'] and updated['osk-system']['other'] == []
+    assert not adapter.mcp_target().exists()
+    assert len([h for h in adapter.registrations()[1] if any(
+        base.mentions(h['tokens'], hooks_dir / name) for name in base.SCRIPTS.values())]) == 3
+    assert not S.run(VAULT, only=[host], hooks_only=True, apply=True)[0]['applied']
+''')
+
+    def test_hooks_only_refuses_conflicts_and_disabled_settings_without_writes(self):
+        self.check_case(r'''
+claude = harness.get('claude')
+path = claude.hook_files()[0]
+def reject(host):
+    rep, code = S.run(VAULT, only=[host], hooks_only=True, apply=True)
+    assert code == 1 and rep['errors'] and not rep['applied'] and not rep['backups'], rep
+    assert not runs.evidence(VAULT, host)
+start = claude.hook_group('start', S._command(VAULT, claude, 'start'))
+foreign = claude.hook_group('start', 'python /other/_governance/_engine/scripts/hooks/claude_session_start.py')
+for data in [{'disableAllHooks':True}, {'hooks': {'Stop': {}}}, {'hooks': {'Stop':[{'hooks':[None]}]}},
+             {'hooks': {'SessionStart': [foreign]}}, {'hooks': {'SessionStart': [start, start]}},
+             {'hooks': {'SessionStart': [{**start, 'enabled':False}]}}]:
+    path.write_text(json.dumps(data), encoding='utf-8')
+    before = path.read_bytes()
+    reject('claude')
+    assert path.read_bytes() == before
+path.write_bytes(b'{"hooks": {}, "hooks": {}}')
+reject('claude')
+path.unlink()
+claude.mcp_target().write_bytes(b'{"mcpServers":{"osk-system":{"command":"/another/vault"}}}')
+reject('claude')
+claude.mcp_target().write_text(json.dumps({'mcpServers':{'osk-system':{
+    'command':vpy.as_posix(), 'args':[server.as_posix(), '--harness=codex']}}}), encoding='utf-8')
+reject('claude')
+assert not path.exists()
+for config in (b'[features]\nhooks = false', b'broken = '):
+    (codex_home / 'config.toml').write_bytes(config)
+    reject('codex')
+    assert not (codex_home / 'hooks.json').exists()
+agy = harness.get('antigravity').hook_files()[0]
+agy.parent.mkdir(parents=True)
+agy.write_bytes(b'{"osk-system":{"enabled":false}}')
+reject('antigravity')
+assert not list(home.rglob('*.osk-backup-*'))
+''')
+
+    def test_hooks_only_respects_concurrent_edits_and_rejects_combined_options(self):
+        self.check_case(r'''
+path = claude_home / 'settings.json'
+args = dict(only=['claude'], hooks_only=True, apply=True)
+for flags in [dict(only=[]), dict(only=['claude','codex']), dict(uninstall=True), dict(fork=True),
+              dict(fork=False), dict(schedule='codex'), dict(sync=True), dict(at='18:00')]:
+    rep, code = S.run(VAULT, **{**args, **flags})
+    assert code == 1 and not rep['applied'], rep
+for option in (['--interactive'], ['--at', '09:00']):
+    try:
+        S.main(['--hooks-only', '--harness','claude', *option])
+        assert False
+    except SystemExit as e:
+        assert e.code == 2
+assert not path.exists()
+for operation in ['atomic_create', 'atomic_write']:
+    real = getattr(core, operation)
+    def race(file, data, **kwargs):
+        assert file == path
+        file.write_bytes(b'{"disableAllHooks":true}')
+        real(file, data, **kwargs)
+    if operation == 'atomic_write':
+        path.write_bytes(b'{}')
+    with mock.patch.object(core, operation, race):
+        rep, code = S.run(VAULT, **args)
+    assert code == 1 and not rep['applied'] and path.read_bytes() == b'{"disableAllHooks":true}', rep
+    assert not runs.evidence(VAULT, 'claude')
+''')
+
+    def test_hooks_only_respects_tools_only_and_reviews_partial_startup_matchers(self):
+        self.check_case(r'''
+config = codex_home / 'config.toml'
+path = codex_home / 'hooks.json'
+args = dict(only=['codex'], hooks_only=True)
+for tail, text in [(['--tools-only'], '--tools-only'), (['--harness=codex'], 'two separate arguments'),
+                   (['--harness','claude'], 'two separate arguments')]:
+    original = (f'[mcp_servers.osk-system]\ncommand = {json.dumps(vpy.as_posix())}\n'
+                f'args = {json.dumps([server.as_posix(), *tail])}\n').encode()
+    config.write_bytes(original)
+    for apply in [False, True]:
+        rep, code = S.run(VAULT, apply=apply, **args)
+        assert code == 1 and text in rep['errors'][0] and not rep['applied'], rep
+        assert not path.exists() and config.read_bytes() == original
+config.unlink()
+codex = harness.get('codex')
+group = codex.hook_group('start', S._command(VAULT, codex, 'start'))
+existing = {'hooks':{'SessionStart':[{**group,'matcher':'resume'}]}}
+path.write_text(json.dumps(existing), encoding='utf-8')
+rep, code = S.run(VAULT, apply=True, **args)
+assert code == 1 and 'startup' in rep['errors'][0] and not rep['backups'], rep
+assert read(path) == existing and not runs.evidence(VAULT, 'codex')
+# Together the two custom groups include startup. Neither matcher may be widened or replaced.
+existing['hooks']['SessionStart'].append({**group,'matcher':'startup'})
+path.write_text(json.dumps(existing), encoding='utf-8')
+rep, code = S.run(VAULT, apply=True, **args)
+assert code == 0 and rep['applied'] and read(path)['hooks']['SessionStart'] == existing['hooks']['SessionStart']
+''')
+
+    def test_hooks_only_checks_recent_project_hooks_before_registering_globally(self):
+        self.check_case(r'''
+from osk.harness import activation as A
+path = claude_home / 'settings.json'
+args = dict(only=['claude'], hooks_only=True, apply=True)
+A.started(VAULT, 'claude', 'chat', 'proj', 'token', {'known':True, 'events':['start']})
+A.prompted(VAULT, 'claude', 'chat', 'proj', 0, 1, False)
+before = runs.evidence(VAULT, 'claude')
+rep, code = S.run(VAULT, **args)
+assert code == 1 and not rep['applied'] and not path.exists(), rep
+assert 'UserPromptSubmit' in rep['errors'][0] and 'SessionStart' not in rep['errors'][0], rep
+assert runs.evidence(VAULT, 'claude') == before
+with mock.patch.object(time, 'time', return_value=time.time() + 90000):
+    rep, code = S.run(VAULT, **args)
+    assert code == 0 and rep['applied'], rep
+# Removing an app-wide hook must not make a prior run look like a project registration.
+path.unlink()
+A.started(VAULT, 'claude', 'next', 'proj', 'token', {'known':True, 'events':['start']})
+rep, code = S.run(VAULT, **args)
+assert code == 0 and rep['applied'], rep
 ''')
 
     def test_fork_opt_out_persists_and_uses_foreground_review(self):
@@ -1113,6 +1317,8 @@ fake_clis()
 baseline()
 config = home / '.gemini' / 'config'
 config.mkdir(parents=True)
+assert 'antigravity' not in [a.name for a in S.hosts()]
+assert [a.name for a in S.hosts(['antigravity'])] == ['antigravity']
 mcp_json, hooks_json = config / 'mcp_config.json', config / 'hooks.json'
 other = {'command': 'node', 'args': ['other.js']}
 mcp_json.write_text(json.dumps({'mcpServers': {'other': other}}), encoding='utf-8')

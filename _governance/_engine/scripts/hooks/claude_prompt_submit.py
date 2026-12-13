@@ -15,7 +15,7 @@ def main() -> None:
         worker_silence()
         return
     from claude_session_start import (_budget, activation_notice, capture_blocks, emit_context, first_call, is_subagent,
-                                      normalize, note_run, open_vault, project_cwd, session_key)
+                                      hook_key, normalize, note_run, open_vault)
     try:
         env = json.load(sys.stdin)
         if not isinstance(env, dict):
@@ -30,7 +30,7 @@ def main() -> None:
         vault = open_vault()
         if is_subagent(env):
             return
-        key = session_key(vault, project_cwd(env))
+        key = hook_key(vault, env)
         host = note_run(vault, "input", env, key)
         # A host may call its input event more than once per user turn (Antigravity's
         # PreInvocation fires before every model call); only the first is osk's input.

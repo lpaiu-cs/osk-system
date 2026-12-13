@@ -161,6 +161,84 @@ class LandingCases:
         self.assertEqual(write.resolve_session(VAULT, key), "Capture")
         self.assertTrue(write.create_node(VAULT, self.sid + " node 2", "summary", "body", "gpt-6-astra", session=key)["ok"])
 
+    def test_no_project_handles_are_isolated_even_if_hook_and_mcp_cwds_differ(self):
+        from osk import harness, workspaces
+        from scripts.hooks import claude_session_start as hook
+        self.addCleanup(workspaces._here.clear)
+        home = Path(TMP.name) / self.sid
+        cfg, dedicated = home / ".gemini/config", home / "Documents/config"
+        other = home / "relocated"
+        for folder in (cfg, dedicated, other):
+            folder.mkdir(parents=True)
+        write.bind_session(VAULT, "config", "Capture", "a different project of the same name")
+        before = VAULT.routing.read_bytes()
+        given = {"harness": "antigravity", "conversationId": self.sid, "cwd": str(cfg),
+                 "transcriptPath": str(self.path)}
+
+        def key_for(paths, **extra):
+            return hook.hook_key(VAULT, harness.normalize({**given, "workspacePaths": paths, **extra}))
+
+        with mock.patch.object(Path, "home", return_value=home), \
+                mock.patch.object(workspaces, "_redirected_folders", return_value=[other]):
+            key = key_for([])
+            self.assertTrue(workspaces.unbound(key))
+            self.assertNotEqual(key, key_for([], conversationId=self.sid + "-other"))
+            for paths in (None, [], [None], [""], [" "], ["relative"], [str(dedicated), str(other)],
+                          [str(cfg)], [str(home)], [str(other)], [home.anchor],
+                          *([str(home / p)] for p in ("Desktop", "Documents", "Downloads"))):
+                self.assertEqual(key_for(paths), key, paths)
+            self.assertEqual(key_for([], cwd=str(dedicated)), key)
+            self.assertEqual(hook.hook_key(VAULT, harness.normalize(given)), key)
+            self.assertEqual(hook.hook_key(VAULT, harness.normalize({k: v for k, v in given.items()
+                                                                   if k != "cwd"})), key)
+            self.assertEqual(key_for([str(dedicated)]), "config")
+            self.assertEqual(write.resolve_session(VAULT, "config"), "Capture")
+            # A repository at a generic root does not make that root a project.
+            (cfg / ".git").mkdir()
+            self.assertEqual(key_for([str(cfg)]), key)
+            st = conversation_capture.hook_land(VAULT, harness.normalize({**given, "workspacePaths": []}), key)
+            self.addCleanup(conversation_state.state_path(VAULT, "antigravity", self.sid).unlink, missing_ok=True)
+            self.assertTrue(st["workspace"]["no_project"], st)
+            self.assertIsNone(st["space"])
+
+        # The MCP process knows only the handle supplied to the model.
+        workspaces.enter(VAULT, str(dedicated))
+        self.assertIsNone(write.resolve_session(VAULT, key))
+        with self.assertRaises(write.WriteError):
+            write.bind_session(VAULT, key, "W1")
+        with self.assertRaises(write.WriteError):
+            write.alias_session(VAULT, "config", key)
+        with self.assertRaises(write.WriteError):
+            write.unbind_session(VAULT, key, "W1")
+        with self.assertRaisesRegex(write.WriteError, "one-off working folder"):
+            write.create_node(VAULT, self.sid + " node", "summary", "body", "gpt-6-astra", session=key)
+        space = "00_Scope/W1"
+        node = write.create_node(VAULT, self.sid + " node", "summary", "body", "gpt-6-astra",
+                                 session=key, space=space)
+        self.assertEqual(node["binding"]["state"], "not_bound")
+        memory = scope_memory.read(VAULT, key, space=space)
+        edited = scope_memory.replace(VAULT, key, "- one chat", memory["hash"], space)
+        self.assertTrue(edited["ok"], edited)
+        scope_memory.replace(VAULT, key, memory["text"], edited["hash"], space)
+        self.assertEqual(VAULT.routing.read_bytes(), before)
+
+    def test_no_project_capture_survives_detached_worker_and_resumed_chat(self):
+        from osk import workspaces
+        self.forget(self.sid)
+        home = Path(TMP.name) / self.sid
+        home.mkdir()
+        self.transcript([{**r, "cwd": str(home)} for r in claude_round(self.sid, 1)])
+        write.bind_session(VAULT, home.name, "Capture")
+        before = VAULT.routing.read_bytes()
+        with mock.patch.object(Path, "home", return_value=home):
+            st = conversation_capture.capture(VAULT, "claude", self.sid, str(self.path), home.name)
+        self.assertTrue(st["ok"], st)
+        self.assertIsNone(st["space"])
+        self.assertTrue(workspaces.unbound(st["session"]))
+        again = conversation_capture.capture(VAULT, "claude", self.sid, None, home.name, "00_Scope/W1")
+        self.assertEqual((again["space"], again["session"]), ("00_Scope/W1", st["session"]))
+        self.assertEqual(VAULT.routing.read_bytes(), before)
+
     def test_a_one_off_workspace_key_is_neither_bound_nor_followed(self):
         from osk import workspaces
         root = Path(TMP.name) / f"{self.sid}-root"

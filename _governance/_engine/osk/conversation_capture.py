@@ -449,8 +449,15 @@ def _land(vault: Vault, s: dict, transcript_path: str | None, session: str, spac
     key, landing and first transcript path in `s`, reading at most the transcript's head.
     Returns the path to look for; a refused landing raises ValueError."""
     # 일회성 작업 폴더의 대화는 그 키에 선 결속을 따르지 않는다 — 착지는 대화에 고정한 것뿐이다
+    if workspaces.unbound(session):
+        s["workspace"] = workspaces.no_project()
     follow = not _workspace(vault, s, (str(Path(transcript_path).resolve()) if transcript_path else None)
                             or s.get("capture_path") or s["transcript_path"], cwd)
+    if (s.get("workspace") or {}).get("no_project"):
+        # Derive this from the conversation, even for a detached worker or a
+        # resumed chat with an old fallback key. Never adopt another chat's key.
+        session = workspaces.unbound_key(s["harness"] + "/" + s["conversation_id"])
+        s["session"] = session
     pinned = s["space"]
     if pinned:
         scope = raw.scope_of_space(vault, pinned)

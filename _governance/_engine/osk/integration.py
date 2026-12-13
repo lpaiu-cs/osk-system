@@ -659,7 +659,10 @@ def _binding_notes(vault: Vault, s: dict, st: dict) -> str:
     workspace = s.get("workspace") or {}
     if workspace.get("warning"):
         text += f"Working folder detection: {workspace['warning']}\n"
-    if workspace.get("one_off"):
+    if workspace.get("no_project"):
+        text += ("No project binding applies. Specify space for each write. Omit session for create_node. "
+                 "For scope_memory use this conversation's session and space.\n")
+    elif workspace.get("one_off"):
         text += ("This conversation uses a one-off working folder, so no project key is bound (Mechanism "
                  "§6-2(6)). Omit session from write tool calls and specify space every time you write a "
                  "node.\n")

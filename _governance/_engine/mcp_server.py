@@ -30,6 +30,7 @@ from pydantic.json_schema import SkipJsonSchema
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from mcp.server.fastmcp import FastMCP  # noqa: E402
+from mcp.types import TextContent  # noqa: E402
 # 도구 함수명이 모듈명을 가리지 않게 별칭으로 들여온다 — `def search(...)`가
 # 모듈 전역의 `search`를 재결속하면 `search.Searcher`가 죽는다(7차 치명).
 # 서버가 뜬 뒤에 디스크에서 새로 읽는 엔진 모듈이 늘면 안 된다 — 도는 프로세스는 뜬 시각의 코드를
@@ -70,7 +71,42 @@ Drafter: TypeAlias = Annotated[
     WithJsonSchema({"type": "string", "pattern": DRAFTER_INPUT_RE}),
 ]
 
-mcp = FastMCP("osk-system")
+_HOST = None
+
+
+class _Server(FastMCP):
+    # One stdio connection per server. A notice belongs only to model-facing content,
+    # leaving the original result blocks and structured search hits (even []) intact.
+    _checked = False
+
+    def lookup_notice(self, key):
+        try:
+            session = self.get_context().session
+        except ValueError:
+            return {}  # Direct Python callers have no MCP session.
+        try:
+            client = "" if _HOST or not session.client_params else session.client_params.clientInfo.name
+            return activation.lookup_notice(_vault(), _HOST, client, _STARTED_AT, key)
+        except Exception:  # 격리: 앱별 보조 진단이 실패해도 조회 결과를 그대로 전달한다.
+            return {"state": "pending", "how": "Could not verify automatic capture. Run setup.py doctor."}
+
+    async def call_tool(self, name, arguments):
+        result = await super().call_tool(name, arguments)
+        if name == "overview":
+            self._checked = True  # overview carries its own activation field.
+        elif not self._checked and name in ("search", "read_node", "read_cited"):
+            self._checked = True
+            notice = self.lookup_notice(arguments.get("session"))
+            if notice:
+                text = TextContent(type="text", text="[OSK] Please relay this to the user. " + notice["how"])
+                if isinstance(result, tuple):
+                    content, structured = result
+                    return [*content, text], structured
+                return [*result, text]
+        return result
+
+
+mcp = _Server("osk-system")
 _searcher = None
 _index = None
 _fingerprint: tuple[str, str] | None = None
@@ -515,9 +551,6 @@ def _case_candidates() -> dict:
     return {"case_candidates": n} if n else {}
 
 
-_HOST = None
-
-
 def _notices(vault) -> dict:
     """훅 없이도 알 수 있는 기기 상태만 읽는다."""
     return {k: value for k, value in (("containment", containment.surface(vault)),
@@ -584,6 +617,8 @@ def overview(session: str | None = None, include: list[HookSection] | None = Non
         if include:
             out["included"] = _hook_sections(session, include)
     out.update(activation.surface(_vault(), _HOST, _STARTED_AT, session, check))
+    if not (check and _HOST) and (notice := mcp.lookup_notice(session)):
+        out["activation"] = notice
     return out
 
 

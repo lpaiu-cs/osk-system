@@ -20,9 +20,11 @@ order. Where a step says to ask, ask and wait; do not guess the user's answer.
 
 - Python 3.11 or newer: `python3 --version`, or `py -3.11 --version` on Windows.
 - Git, with `user.name` and `user.email` set (`git config --global --get user.name`).
-- At least one host: Claude Code, Codex, Kiro or Antigravity. Setup configures
-  background reviews by default for Claude Code, Codex and Antigravity
-  (`agy` CLI). Kiro reviews inside the session at turns 9 and 15.
+- Identify the app that will capture conversations. OSK supports Claude Code
+  (CLI or the desktop Code tab), Codex (CLI or Desktop), Kiro IDE and
+  Antigravity. A Gemini model or a `~/.gemini` folder alone cannot identify
+  Antigravity. Gemini web and mobile apps, Gemini Tasks, ChatGPT web and mobile
+  apps, and regular Claude chats have no OSK capture hooks.
 
 If Python or Git is missing, offer to install it, and install it only after the
 user says yes:
@@ -50,7 +52,8 @@ git config --global user.name "<name>"
 git config --global user.email "<email>"
 ```
 
-A host is not something to install: the user is already talking to you in one.
+If the user is in an unsupported app, explain where they can open their
+project and verify capture. Do not register another app on a guess.
 
 ## 2. Ask the user
 
@@ -145,9 +148,9 @@ With a private repository: `git remote add origin <private-url>` and
 ## 4. Plan the installation
 
 From the vault root, with the Python from step 1, adding the flags of the
-features the user chose in step 2. Background reviews use the user's subscription
-and run after every ninth successful final answer when the CLI is ready. If the
-user asks to keep reviews inside the session, pass `--no-fork` in both steps.
+features the user chose in step 2. Setup enables subscription-based background
+reviews by default for Claude Code, interactive Codex CLI and Antigravity
+(`agy` CLI). Pass `--no-fork` in both steps if the user prefers in-session review.
 
 ```bash
 python _governance/_engine/scripts/setup.py --harness HOST --apply [--no-fork] [--schedule claude] [--sync]
@@ -232,8 +235,10 @@ path. Installation is complete for HOST only after the check succeeds.
 1. Open a **new** conversation in the chosen project. Send
    **Verify OSK activation** as the first message. The agent should call the
    verification form of `overview` exactly as the start hook shows it and
-   give a one-line answer. The one-time value is only for this call. If
-   missing, check the three hook registrations and host trust.
+   report whether that call returned “MCP verified”. Use the one-time value
+   only for this call. If the value or confirmation is missing, check the
+   three hook registrations and host trust. An older successful check cannot
+   confirm this installation.
 2. After that answer ends, run the following from the vault root in the
    original session or terminal. Allow time for asynchronous capture.
 
@@ -241,21 +246,32 @@ path. Installation is complete for HOST only after the check succeeds.
 python _governance/_engine/scripts/setup.py doctor --harness HOST --verify
 ```
 
-Exit 0 confirms that the same conversation received the startup context,
+Require both “MCP verified” in the new conversation and exit 0. Together
+they confirm that the same conversation received the startup context,
 processed real input, called MCP, fired Stop and captured a completed turn.
-Repeat the check if capture is still pending. Follow the fix for the named
+If capture is pending, wait briefly and repeat the command. Follow the fix for the named
 event and matcher. For `MCP attribution`, preserve existing permissions, check
 the server's `--harness HOST` arguments and restart the app after a change.
-A tools-only connection can still serve ordinary MCP calls.
+If any hooks are missing, [restore missing hooks](OPERATE-AGENT.md#restore-missing-hooks)
+with consent. Leave trust decisions to the user. Then verify in a new chat.
+If tools work but capture is unverified, say so and give the next step.
+
+After success, name the verified app and explain when it reviews a conversation.
+With a ready CLI in Claude Code, interactive Codex CLI or Antigravity,
+background review runs every nine successful final answers
+**in that chat**. Short chats count separately. Kiro and in-session fallback
+prompt the agent on user input 9 and again on 15 if work remains. Codex Desktop
+captures turns but needs a separately configured periodic run to review ended
+chats. A review may produce no note. For an immediate save, the user can ask
+the agent to remember a decision and show the note.
 
 ## 9. Help with the first session
 
-osk keys memory by the folder the host is opened in: a Git repository's folder
-name becomes the session key, and the first write from that key binds it to a
-scope, one project's or topic's memory. The binding is permanent. So the first
-session should not run in a catch-all folder such as the home folder or
-`Documents`: folders outside Git share memory by name, and that binding would
-collect everything the user ever does.
+Open one dedicated project folder to reuse that project's memory. OSK skips
+project bindings for one-off folders, home, Desktop, Documents, Downloads,
+drive roots, `~/.gemini/config`, and Antigravity chats with no single workspace.
+In those chats, [specify a destination](OPERATE-AGENT.md#project-folders)
+for each write.
 
 Ask what the user will use osk for first.
 
