@@ -654,8 +654,11 @@ def _work_order(vault: Vault, items: list[dict], demote: bool) -> dict:
         path.unlink(missing_ok=True)
         return {}
     core.atomic_write(path, "\n".join(eo.lines(vault, found, core.now_kst()[:10], demote)).encode("utf-8"))
-    return {"work_order": {"file": core.posix_rel(path, vault.root), "kinds": eo.kinds(found)},
-            "remaining_instruction": REPAIR_ORDERS}
+    kinds = eo.kinds(found)
+    instruction = ("Follow `work_order.file` and ask the user to distinguish prose from observation rows."
+                   if set(kinds) == {"mixed"} else REPAIR_ORDERS)
+    return {"work_order": {"file": core.posix_rel(path, vault.root), "kinds": kinds},
+            "remaining_instruction": instruction}
 
 
 def _repair_report(vault: Vault, items: list[dict], demote: bool) -> dict:

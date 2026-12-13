@@ -357,8 +357,14 @@ def _kind(ctx: _Ctx, line: str, one_row: bool) -> dict:
 def _rest(ctx: _Ctx, body: str) -> list[dict]:
     """이 본문에 남는 위반마다 글(`line`)·까닭(`problem`)·기다리는 것(`kind`). 검증기가 세는 것을 증류의
     단위로 묶은 것이다 — 여러 행인 단위는 하나로, 가운데 남은 관측 절은 절마다 하나로 싣는다."""
-    out = [{"kind": "section", "line": body[off:end].split("\n", 1)[0].rstrip("\r"), "problem": em.NOT_AT_END}
-           for off, end in _stray_sections(body)]
+    out = []
+    for off, end, heading, mixed in prose.observation_sections(body):
+        line = body[off:end].split("\n", 1)[0].rstrip("\r")
+        if mixed:
+            out.append({"kind": "mixed", "line": line,
+                        "problem": "Possible observation rows and prose share this section. It remains in the claim."})
+        elif end < len(body) and heading in rechecks.SECTION_HEADS:
+            out.append({"kind": "section", "line": line, "problem": em.NOT_AT_END})
     parts = _section(body)
     for group in _groups(parts[2]) if parts else []:
         line = " ".join(row.strip() for row in group)

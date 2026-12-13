@@ -645,7 +645,7 @@ class RecheckCases:
 
     def test_ordinary_english_headings_are_not_migrated_or_repaired(self):
         self.check_case("""
-            from osk import evidence, evidence_migration as em, evidence_repair as er
+            from osk import doctor, evidence, evidence_migration as em, evidence_repair as er
             line = '- 2026-12-03 · `https://example.com/` — result'
             for head in ('# Observations', '## Evidence'):
                 title = head.split()[-1]
@@ -662,6 +662,15 @@ class RecheckCases:
             for demote in (False, True):
                 plans = er.plan(VAULT, demote=demote)
                 assert len(plans) == 2 and all(not p['new'] and p['remaining'] for p in plans), plans
+                assert all([r['kind'] for r in p['rest']] == ['mixed'] for p in plans), plans
+                report, code = doctor.repair(VAULT, demote=demote)
+                assert code == 0 and report['applied'] is None, report
+                assert report['work_order']['kinds'] == {'mixed': 2}, report
+                assert 'ask the user' in report['remaining_instruction'], report
+                orders = (VAULT.root / report['work_order']['file']).read_text(encoding='utf-8')
+                for head in ('# Observations', '## Evidence'):
+                    assert head in orders and head.split()[-1] + 'Mixed.md' in orders, orders
+                assert 'Ask the user' in orders and 'rewrite it in the observation section' not in orders, orders
         """)
 
     def test_english_legacy_heading_preserves_claim_and_existing_korean_section(self):

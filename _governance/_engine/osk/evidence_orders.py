@@ -23,10 +23,10 @@ from datetime import date
 from . import conversation_cite, evidence_migration as em, evidence_repair as er, roots, secrets
 from .vault import Vault
 
-ORDER = ("outside", "conversation", "record", "date", "rewrite", "section", "held")      # 지시서에 싣는 순서
+ORDER = ("outside", "conversation", "record", "date", "rewrite", "section", "mixed", "held")      # 지시서에 싣는 순서
 TITLE = {"outside": "Paths not found", "conversation": "Lines that name a conversation", "record": "Citation records missing from the vault",
          "date": "Lines with mismatched dates", "rewrite": "Lines with format or coordinate errors", "section": "Observation sections left in the middle of a node",
-         "held": "Nodes left unchanged by repair"}
+         "mixed": "English headings that need a decision", "held": "Nodes left unchanged by repair"}
 FORM = "- YYYY-MM-DD · `coordinate` — what it showed"
 HOW = (f"Find the source for each line and rewrite it in the observation section using this format: ``{FORM}``. "
        "Replace one line at a time with `update_node(name=<node title>, old_text=<exact line below>, "
@@ -73,6 +73,9 @@ TODO = {
                 "because the section includes other text or the node is on hold. Read the node, move "
                 "observation lines to the final observation section and rename the heading over the "
                 "remaining text."),
+    "mixed": ("Ask the user which lines are observations. If this section is ordinary prose, rename its "
+              "heading. Otherwise, keep prose in the body and move only confirmed observation rows to "
+              "the final `# Observations` or `# 관측` section. Rerun `osk doctor --repair` to check the result."),
     "held": ("Repair skipped this node to protect a heading another node references, a unit preserved "
              "during distillation or a valid evidence line. Read the explanation and fix the node manually. "
              "Changing the extent of a referenced section makes the citation a candidate for recheck."),
@@ -175,7 +178,7 @@ def _found(order: dict, listed: set) -> list[str]:
 def _order_lines(order: dict, listed: set) -> list[str]:
     if order["kind"] == "held":
         return [f"- Reason for skipping the write: {order['problem']}"] + ([f"  - Planned repair: {order['line']}"] if order["line"] else [])
-    if order["kind"] == "section":
+    if order["kind"] in ("section", "mixed"):
         return [f"- Section heading `{order['line']}`", f"  - Reason: {order['problem']}"]
     # 줄은 적힌 그대로 싣는다 — `update_node`의 `old_text`로 쓰인다. 목록 항목이 아닌 글은 항목 아래에 둔다.
     rows = order["line"].split("\n")
@@ -198,8 +201,13 @@ def lines(vault: Vault, found: list[dict], day: str, demote: bool = False) -> li
     줄까지 내린 뒤의 상태를 잰 것인가다 — 그때 남는 것은 출처를 찾는 일이 아니다."""
     n, listed = kinds(found), set()
     after = "after `osk doctor --repair unsourced` moved unverified lines out of evidence" if demote else "after automatic fixes by `osk doctor --repair`"
+    how = ""
+    if set(n) - {"mixed"}:
+        how = " " + HOW + ("" if demote else " " + LAST)
+        if "mixed" in n:
+            how += " The source checks above do not apply to mixed sections. Review those with the user."
     out = [f"# Observation section repair instructions — {day}", "",
-           f"Items remaining {after}: {len(found)}. " + HOW + ("" if demote else " " + LAST), "",
+           f"Items remaining {after}: {len(found)}." + how, "",
            "These results are specific to this device. Rerun `osk doctor --repair` after correcting the "
            "lines to regenerate this file.", ""]
     for kind in n:
