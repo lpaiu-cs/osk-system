@@ -25,7 +25,7 @@ LINE_2COL = re.compile(r"^- (\d{4}-\d{2}-\d{2}) · `([^`]+)` — (\S.*)$")
 # 구형 3칸 관측 줄 — 읽기·이행·반려 호환용으로 해석하되, 신규 쓰기는 차단하고 v6.3 검증기는 즉시 FAIL로 잡는다(#491).
 _STANCE = "(" + "|".join((*STANCES, *STANCE_ALIASES)) + ")"
 LEGACY_3COL = re.compile(r"^- (\d{4}-\d{2}-\d{2}) · `([^`]+)` · " + _STANCE + r" — (\S.*)$")
-LEGACY_3COL_CHECK = "구형 3칸 관측 줄"
+LEGACY_3COL_CHECK = "Legacy three-column observation lines"
 LINE = LINE_2COL
 # 읽기 호환 파서 — 신형 2칸과 구형 3칸을 모두 읽는다.
 # 그룹 번호(1=날짜, 2=좌표, 3=구형 입장 또는 None, 4=내용).
@@ -243,8 +243,8 @@ def old_heads(text: str) -> list[Violation]:
     heading = old_heading(text)
     out = []
     if heading:
-        out.append(Violation(OLD_HEAD_KIND, OLD_HEAD + " opens a section at the end of the node", OLD_HEAD + ": 끝"))
-    out += [Violation(OLD_HEAD_KIND, OLD_HEAD + " occurs before the end of the node", OLD_HEAD + ": 앞")
+        out.append(Violation(OLD_HEAD_KIND, OLD_HEAD + " opens a section at the end of the node", OLD_HEAD + ": end"))
+    out += [Violation(OLD_HEAD_KIND, OLD_HEAD + " occurs before the end of the node", OLD_HEAD + ": earlier")
             for _ in _stray_heads(text, heading.start() if heading else None, _OLD_HEADS)]
     return out
 

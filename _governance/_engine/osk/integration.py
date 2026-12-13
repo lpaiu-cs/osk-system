@@ -571,8 +571,9 @@ def _rewind_notes(s: dict, st: dict) -> str:
         if len(prior) >= conversation_state.MAX_REVIEW_ROUNDS:
             break
     items = [{"node": node, "citation": ref} for node, ref in list(prior)[:conversation_state.MAX_REVIEW_ROUNDS]]
-    note = ("이미 검토한 턴이 되돌려졌다. 되돌림만으로 기존 기억을 철회하지 않는다. "
-            "관련 기억과 인용을 새 턴과 비교해 유지·보완·정정을 판단한다. 이전 인용만으로 새 검토를 닫지 않는다.")
+    note = ("A previously reviewed turn was reverted. Reverting it alone does not retract existing "
+            "memories. Compare related memories and citations with the new turn to decide what to keep, "
+            "supplement or correct. Do not close the new review based solely on earlier citations.")
     st["rewind_context"] = {"instruction": note, "prior_evidence": items}
     return note + " " + json.dumps(items, ensure_ascii=False) + "\n"
 

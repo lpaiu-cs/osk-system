@@ -53,14 +53,15 @@ def _attach_workflow_warning(vault: Vault, rep: dict) -> dict:
     files = ", ".join(leftover)
     rep["canonical_workflows"] = {
         "files": leftover,
-        "warning": f"정본의 GitHub Actions 워크플로({files})가 개인 vault에 남아 있다 — main에 push할 때마다 정본 CI가 돌 수 있다",
+        "warning": f"Upstream GitHub Actions workflows ({files}) remain in the private vault. Upstream CI "
+                   "may run on every push to main",
         "fix": fix,
     }
     if rep.get("applied") and isinstance(rep.get("note"), str):
-        rep["note"] = rep["note"] + f" · 정본 워크플로({files}) 잔존: {fix}"
+        rep["note"] = rep["note"] + f" · upstream workflows still present ({files}): {fix}"
     elif rep.get("approval_required") and isinstance(rep.get("instruction"), str):
         rep["instruction"] = (rep["instruction"]
-                              + f" 이 vault에 정본 워크플로({files})가 남아 있다 — {fix} 이것도 함께 알린다.")
+                              + f" Upstream workflows ({files}) remain in this vault. {fix} Report this as well.")
     return rep
 
 
@@ -223,7 +224,8 @@ def _release_steps(vault, cfg, source, ref, bundle, directory):
     installed = current
     if installed is None:
         if update_state.has_history(vault):
-            raise update_state.UpdateError("갱신 이력에서 현재 버전을 결정할 수 없다 — 저널을 확인한다")
+            raise update_state.UpdateError("Could not determine the current version from the update "
+                                           "history. Check the update journal")
         if (vault.root / update_state.ATTESTATION).is_file():
             installed = update_source.load_release(vault.root)["version"]
     if source == "bundle":
@@ -251,8 +253,8 @@ def _release_steps(vault, cfg, source, ref, bundle, directory):
             entry = next((p for p in choices if p.exists()), None)
             if entry is None:
                 raise update_state.UpdateError(
-                    f"{target} 갱신에 필요한 전체 정본 꾸러미({tag}/ 또는 {tag}.tar.gz)를 {parent}에 함께 둔다. "
-                    f"osk-system-{tag}.tar.gz는 신규 설치용이다.")
+                    f"To update to {target}, put the complete upstream package ({tag}/ or {tag}.tar.gz) in "
+                    f"{parent}. osk-system-{tag}.tar.gz is for new installations.")
             tree = update_source.fetch_bundle(str(entry), dest)
         steps.append((tree, tag))
     return current, steps
@@ -380,7 +382,7 @@ def _run_locked(vault: Vault, source: str | None, ref: str | None, bundle: str |
             withdraw(vault)
             installed = update_state.current_version(vault)
             raise update_state.UpdateError(
-                f"{report['version']} 갱신 중단 (현재 기록된 판: {installed}): {error}") from error
+                f"Update to {report['version']} stopped (currently recorded version: {installed}): {error}") from error
 
 
 def _step(vault, tree, self_tag, current, apply, adopt, reviewed):
@@ -556,7 +558,7 @@ def main(argv=None):
         description="Update to an upstream release — report only by default. Use --apply to write changes.")
     ap.add_argument("--apply", action="store_true")
     ap.add_argument("--to", help="Version tag to pin (default: the configured pin or the latest release tag)")
-    ap.add_argument("--from", dest="bundle", help="오프라인 갱신용 전체 정본 디렉터리 또는 tar (신규 설치용 아카이브 제외)")
+    ap.add_argument("--from", dest="bundle", help="Full upstream directory or tar archive for offline updates (exclude the new-install archive)")
     ap.add_argument("--source", choices=("git", "bundle"))
     ap.add_argument("--adopt", action="store_true",
                     help=("Enroll an existing instance for the first time and use the current release as its "

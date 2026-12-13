@@ -16,7 +16,8 @@ from .. import conversation_state, harness, notices
 from ..vault import Vault
 from . import base, runs
 
-_EVENTS = {"start": "시작", "input": "입력", "stop": "종료", "capture": "포착", "mcp": "MCP"}
+CHECK_PROMPT = "Verify OSK activation"
+_EVENTS = {"start": "Start", "input": "Input", "stop": "Stop", "capture": "Capture", "mcp": "MCP"}
 _PROOF = re.compile(r"(.+)#osk-check-([a-f0-9]{24})")
 
 
@@ -69,8 +70,8 @@ def _event(vault: Vault, host: str, sid: str, key: str, change) -> None:
 def challenge(key: str) -> tuple[str, str]:
     code = secrets.token_hex(12)
     check = json.dumps(f"{key}#osk-check-{code}", ensure_ascii=False)
-    return code, ('[osk 설치 확인] 첫 입력이 “osk 활성화 확인”이면 '
-                  f'`overview(session={check})`를 한 번 호출한다. 이 확인용 값은 다른 곳에 쓰지 않는다.')
+    return code, (f"[osk installation check] If the first message is “{CHECK_PROMPT}”, call "
+                  f"`overview(session={check})` once. Use this check value only for that call.")
 
 
 def started(vault: Vault, host: str, sid: str, key: str, code: str, snapshot: dict) -> None:
@@ -222,17 +223,17 @@ def _classification(state: dict, row: dict, registered: set, has_mcp: bool, untr
 
 def _detail(checks: dict, status: str) -> str:
     if status == "active":
-        return "활성화 확인 완료"
+        return "Activation verified"
     parts = []
-    for ok, label in ((True, " 확인"), (False, " 미확인")):
+    for ok, label in ((True, " verified"), (False, " unverified")):
         events = "·".join(_EVENTS[k] for k in base.SCRIPTS if checks[k] == ok)
         if events:
             parts.append(events + label)
-    parts.extend(_EVENTS[k] + (" 확인" if checks[k] else " 미확인") for k in ("capture", "mcp"))
+    parts.extend(_EVENTS[k] + (" verified" if checks[k] else " unverified") for k in ("capture", "mcp"))
     if status == "partial":
-        parts.append("최근 훅 실행이나 현재 등록이 불완전하다")
+        parts.append("Recent hook execution or current registration is incomplete")
     if status == "pending":
-        parts.insert(0, "확인 대기")
+        parts.insert(0, "Awaiting verification")
     return " · ".join(parts)
 
 
@@ -266,33 +267,35 @@ def warning(vault: Vault, host: str, snapshot: dict | None = None) -> tuple[str,
         snapshot = latest.get("wiring") or {}
     why = []
     if missing_stop:
-        why.append("입력이 이어졌지만 종료 훅이 오지 않았다")
+        why.append("Another input arrived without a Stop hook")
     if missing_start:
-        why.append("시작 훅 없이 입력이 처리됐다")
+        why.append("Input was processed without a Start hook")
     if snapshot.get("known") and (snapshot.get("events") or state.get("since")) and not snapshot.get("mcp"):
-        why.append("MCP 도구 등록을 찾지 못했다")
+        why.append("MCP tool registration not found")
     if not why:
         return "", ""
     token = notices.token("activation:" + host, (state.get("since"), missing_stop, missing_start, why))
-    return token, f"[osk 반쪽 활성화] {adapter.title}에서 {', '.join(why)}. “osk 점검해 줘”로 확인한다."
+    return token, f"[osk partially active] {adapter.title} — {', '.join(why)}. Ask “Check OSK” to investigate."
 
 
 def surface(vault: Vault, host: str | None, started_at: float, key: str | None, code: str | None) -> dict:
     if os.environ.get("OSK_GROWTH_WORKER") == "1" or not host:
         return {}
     if host == "tools-only":
-        return {"activation": {"state": "mcp_only", "how": "도구 전용 등록이다. 자동 포착은 앱별 훅을 설치하고 검증한다."}}
+        return {"activation": {"state": "mcp_only", "how": "Only tools are registered. For automatic capture, install and verify the hooks for each app."}}
     verified = called(vault, host, key, code)
     state = runs.evidence(vault, host)
     chats = _chats(state)
     recent = [c for c in chats.values() if not key or c.get("key") == key]
     fresh = any(c.get("start") and max(c["start"], c.get("last_input", 0)) >= started_at for c in recent)
     if verified:
-        return {"activation": {"state": "pending", "how": "MCP 확인. 답변이 끝나면 doctor --verify로 포착을 확인한다."}}
+        return {"activation": {"state": "pending",
+                               "how": f"MCP verified. After the response ends, run doctor --harness {host} "
+                                      "--verify to check capture."}}
     if code:
-        return {"activation": {"state": "partial", "how": "확인용 호출이 이 앱의 첫 입력과 일치하지 않는다. 새 대화에서 다시 확인한다."}}
+        return {"activation": {"state": "partial", "how": "The verification call does not match this app’s first input. Try again in a new conversation."}}
     partial = any(_gaps(state))
     if not fresh or partial:
         status = "partial" if partial else "pending" if recent else "mcp_only"
-        return {"activation": {"state": status, "how": f"시작·입력·종료와 포착을 doctor --harness {host} --verify로 확인한다."}}
+        return {"activation": {"state": status, "how": f"Verify Start, Input, Stop and Capture with doctor --harness {host} --verify."}}
     return {}

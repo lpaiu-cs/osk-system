@@ -668,7 +668,7 @@ def _check_concurrent_decisions(candidate, no):
             with mock.patch.object(write, "_basis", return_value=candidate["basis"]):
                 again = _w(write.record_candidate, VAULT, "competition", ["regr-case-a", "regr-case-b"], "")
             check("처분 충돌은 검증·재상정·각하·입건 재개·판결에서 같은 판정이다",
-                  validate.run(VAULT, cli.published_tools)["fail_counts"].get("사건 처분") == 1
+                  validate.run(VAULT, cli.published_tools)["fail_counts"].get("Case disposition") == 1
                   and not again["ok"]
                   and not _w(cases.dismiss, VAULT, candidate["rid"])["ok"]
                   and not _w(cases.docket, VAULT, candidate["rid"])["ok"]
@@ -703,7 +703,7 @@ def _check_case_number_collision(candidate, no):
               and not view["incomplete"], view)
         failures = validate.run(VAULT, cli.published_tools)["fail"]
         check("검증과 입건·판결은 번호 충돌을 보고하고 기존 사건과 대장을 유지한다",
-              any(no in str(f) and "사건번호 충돌" in str(f) for f in failures)
+              any(no in str(f) and "Case number conflict" in str(f) for f in failures)
               and all(not _w(cases.docket, VAULT, r["rid"])["ok"] for r in (candidate, other))
               and not _w(cases.adjudicate, VAULT, no, "기각")["ok"]
               and case.read_bytes() == saved and path.read_bytes() == snapshot, failures)
@@ -872,7 +872,7 @@ def test_case_procedure():
         with mock.patch.object(cases, "_mark", side_effect=cases.CaseError("표지 제거 중단")):
             stopped = _w(cases.adjudicate, VAULT, no3, "수정", "regr-case-f를 지웠다")
         check("중단된 수정 판결은 기존 판결문을 유지하고 표지만 다시 적용한다",
-              not stopped["ok"] and recovery_for(no3) == [(r4["rid"], f"osk case adjudicate {no3} 수정")])
+              not stopped["ok"] and recovery_for(no3) == [(r4["rid"], f"osk case adjudicate {no3} revise")])
         gj = _w(cases.adjudicate, VAULT, no3, "수정")
         head = graph.load_cases(VAULT).get(no3) or {}
         check("사라진 당사자는 건너뛰고 남은 당사자의 표지를 떼며 사건을 닫는다",
@@ -895,7 +895,7 @@ def test_case_procedure():
         cj = _w(cases.adjudicate, VAULT, no4, "기각", "근거 없음")
         kept = cp.read_text(encoding="utf-8")
         check("CRLF 사건 기록의 판결은 근거와 심의 경과를 보존한다",
-              cj.get("ok") and all(s in kept for s in ("## 당사자", "## 근거", "사용자가 적은 경과", "## 판결"))
+              cj.get("ok") and all(s in kept for s in ("## Parties", "## Evidence", "사용자가 적은 경과", "## Verdict\n\ndismissed"))
               and (graph.load_cases(VAULT).get(no4) or {}).get("status") == "adjudicated", (cj, kept))
 
         # 존치 치환은 읽은 바이트 하나로 판독하고 CAS한다 — 판독과 쓰기 사이에 편집기가 저장한 것을 덮지 않는다
@@ -921,7 +921,7 @@ def test_case_procedure():
               saved and stopped is not None and all(line in p_.read_text(encoding="utf-8") for p_ in (m, n))
               and marks(m) == [no5] and marks(n) == [no5], (stopped, marks(m), marks(n)))
         check("판결문을 쓴 뒤 치환 전에 멈추면 같은 존치 판결의 재개를 안내한다",
-              recovery_for(no5) == [(r6["rid"], f"osk case adjudicate {no5} 존치")])
+              recovery_for(no5) == [(r6["rid"], f'osk case adjudicate {no5} "both stand"')])
         rj = cases.adjudicate(VAULT, no5, "존치")
         check("존치 치환을 마치면 복구 목록에서 빠진다", not recovery_for(no5))
         check("멈춘 존치는 같은 판결로 마저 적용되고 외부 저장은 남는다",
@@ -949,7 +949,7 @@ def test_case_procedure():
               and all(line in p_.read_text(encoding="utf-8") for p_ in (p, q)), (half, first))
         check("한쪽만 치환된 존치도 같은 판결의 재개를 안내한다",
               sum(no6 in marks(p_) for p_ in (p, q)) == 1
-              and recovery_for(no6) == [(r7["rid"], f"osk case adjudicate {no6} 존치")])
+              and recovery_for(no6) == [(r7["rid"], f'osk case adjudicate {no6} "both stand"')])
         rj2 = cases.adjudicate(VAULT, no6, "존치")
         check("남은 당사자까지 치환하면 복구 목록에서 빠진다", not recovery_for(no6))
         check("원상 복구를 건너뛴 존치도 같은 판결로 마저 적용된다",

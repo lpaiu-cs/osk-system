@@ -249,8 +249,8 @@ def _provenance_schema(s: _Suite) -> None:
     """11c. 영수증 출처 원장 스키마 및 논리 이벤트 충돌 검사(#491)."""
     precs = next((rs for p, rs in s.ledgers if p == s.vault.provenance), None)
     if precs is None:
-        return s.skip("출처 원장 스키마", "출처 원장 판독 실패 — 검사 불성립")
-    s.ok(f"출처 원장 스키마({len(precs)}행)", provenance.schema_errors(precs))
+        return s.skip("Provenance ledger schema", "Could not read the provenance ledger. The check could not run")
+    s.ok(f"Provenance ledger schema ({len(precs)} rows)", provenance.schema_errors(precs))
 
 
 def _case_headers(s: _Suite) -> None:
@@ -284,12 +284,12 @@ def _case_headers(s: _Suite) -> None:
 def _case_dispositions(s: _Suite) -> None:
     recs = next((rs for p, rs in s.ledgers if p == s.vault.candidates), None)
     if recs is None:
-        return s.skip("사건 처분", "후보 대장 판독 실패 — 검사 불성립")
+        return s.skip("Case disposition", "Could not read the candidate ledger. The check could not run")
     conflicts, incomplete = case_state.problems(s.idx, case_state.by_basis(recs), graph.load_cases(s.vault))
     errs = [c["reason"] for c in conflicts]
     for item in incomplete:
         errs.append(f"{item['case_no']}: {item['reason']} — {item.get('command', 'osk case list')}")
-    s.ok("사건 처분", errs)
+    s.ok("Case disposition", errs)
 
 
 def _recorded_secrets(s: _Suite) -> list[str]:
@@ -378,7 +378,7 @@ def _evidence_section(s: _Suite) -> None:
 
 
 LEGACY_3COL_CHECK = evidence.LEGACY_3COL_CHECK
-LEGACY_3COL_ERR = "구형 3칸 관측 줄이 남아 있다 — `osk doctor --migrate`로 2칸 형식으로 옮긴다"
+LEGACY_3COL_ERR = "Legacy three-column observation lines remain. Run `osk doctor --migrate` to convert them to two columns"
 
 
 def legacy_3col_report(idx: "graph.Index") -> dict[str, int]:
@@ -417,7 +417,7 @@ CHECKS = (
     ("Node contract", _nodes),
     ("Space layout and `_` rule", lambda s: placement.layout_violations(s.vault)),              # 2. 배치 (Mechanism §1)
     ("raw storage boundary", lambda s: raw.storage_violations(s.vault)),
-    ("옛 형식", _old_formats),
+    ("Legacy formats", _old_formats),
     ("Reference topology", lambda s: topology.topology_check(s.vault, s.idx)),                    # 3. 헌법 8조 3항
     ("Duplicate node names", lambda s: [f"{stem}: {v}" for stem, v in s.idx.dup_stems.items()]),
     ("Unresolved reference warnings", _reference_warnings),
@@ -431,9 +431,9 @@ CHECKS = (
     ("Approval ledger integrity (stale regions and approved snapshot resolution)", _approval_integrity),
     ("Approval ledger schema", _approval_schema),
     ("Eviction ledger schema", _eviction_schema),
-    ("출처 원장 스키마", _provenance_schema),
+    ("Provenance ledger schema", _provenance_schema),
     ("Case file headers", _case_headers),
-    ("사건 처분", _case_dispositions),
+    ("Case disposition", _case_dispositions),
     ("No secrets recorded in citation records or _scope_memory", _recorded_secrets),
     # 14. 정합성 검사 — 충돌 후보 (헌법 12조 1·2항). 기계 판정이 가능한 유형만 검출해 **보고**한다.
     #     상정·각하는 검증기의 일이 아니므로 대장에 자동으로 기록하지 않는다(헌법 12조 3항 · 시행령 §11 3항).
@@ -529,14 +529,14 @@ class Cover(NamedTuple):
 # 허브 본문에서 Link를 지우는 쓰기는 막지 않는다 — 군집을 다시 짜는 중간 상태이고, 조직 검토가 잇는다.
 COVER = {
     "cluster-overview": {
-        "hub": Cover("reject", "조직 검토(`organization plan --scope <scope>`)"),
-        "unreachable": Cover("fix", "조직 검토(`organization plan --scope <scope>`)"),
+        "hub": Cover("reject", "Organization review (`organization plan --scope <scope>`)"),
+        "unreachable": Cover("fix", "Organization review (`organization plan --scope <scope>`)"),
     },
     "evidence-section": {
         "section": Cover("reject", "`osk doctor --repair`"),
         "form": Cover("reject", "`osk doctor --repair`"),
-        "node": Cover("reject", "`osk doctor --repair`의 수리 지시서"),
-        "reference": Cover("save", "`osk doctor --repair`의 수리 지시서", "Mechanism §9-4 1항"),
+        "node": Cover("reject", "Repair instructions from `osk doctor --repair`"),
+        "reference": Cover("save", "Repair instructions from `osk doctor --repair`", "Mechanism §9-4(1)"),
         "date": Cover("fix", "`osk doctor --migrate`"),
     },
 }

@@ -426,10 +426,11 @@ def _read_cited_node(node: str | None, cursor: str | None, ref: str | None,
                      conversation: str | None, through: str | None, query: str | None,
                      max_chars: int) -> dict:
     if not (isinstance(node, str) and node.strip()):
-        return {"ok": False, "violations": ["cursor는 node와 함께 지정하라"]}
+        return {"ok": False, "violations": ["Pass cursor with node."]}
     if any(v is not None for v in (ref, conversation, through, query)):
         return {"ok": False, "violations": [
-            "노드 출처 조회(node)는 ref·conversation·through·query와 함께 지정할 수 없다(max_chars·cursor 선택)"]}
+            "For a node's sources, use node with optional max_chars and cursor. Omit ref, conversation, "
+            "through and query."]}
     return _guard(provenance_query.node_sources, _vault(), node, max_chars, cursor)
 
 

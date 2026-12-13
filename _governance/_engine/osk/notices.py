@@ -45,7 +45,7 @@ def render(vault: Vault, screen: bool, said: str, message: str) -> tuple[str, st
     if screen:
         return "", message, said
     cmd = core.cli_command(vault, "doctor", "--told", said)
-    return f"{message} 사용자에게 한 줄로 전한다. 전한 뒤에만 `{cmd}`로 기록한다.", "", ""
+    return f"{message} Tell the user in one line. Record delivery with `{cmd}` only after telling them.", "", ""
 
 
 def blocked(items: list[dict]) -> tuple[str, str]:
@@ -54,7 +54,8 @@ def blocked(items: list[dict]) -> tuple[str, str]:
         return "", ""
     names = ", ".join(i["harness"] for i in items)
     clean = ", ".join(i["harness"] for i in items if i["basis"] == "clean")
-    fix = f" {clean}은 같은 원본이 재검사를 통과해 doctor --repair로 풀 수 있다." if clean else ""
+    fix = (f" For {clean}, the same original evidence passed recheck. Containment can be lifted with doctor "
+           "--repair.") if clean else ""
     return token("containment", identity), (
-        f"[osk 보안 차단] {names}의 백그라운드 검토가 멈춰 대화 안에서 검토한다.{fix} "
-        '확인하려면 "osk 점검해 줘"라고 요청한다.')
+        f"[osk security block] Background review stopped for {names}. Use in-session review.{fix} Ask "
+        "“Check OSK” for details.")

@@ -134,21 +134,22 @@ def covered_match_count(body: str, quote: str) -> int:
 def validate_covered_by(body: str, covered_by: str) -> tuple[str | None, str | None]:
     """`covered_by` 구절 검증 — 성공 시 `(정규화 구절, None)`, 실패 시 `(None, 오류 문구)`(#491)."""
     if not isinstance(covered_by, str):
-        return None, "covered_by는 비어 있지 않은 문자열이어야 한다"
+        return None, "covered_by must be a nonempty string"
     q = unicodedata.normalize("NFC", norm_newlines(covered_by)).strip()
     if not q or "\x00" in q or len(q) > COVERED_MAX_CHARS:
-        return None, f"covered_by는 1..{COVERED_MAX_CHARS}자여야 한다"
+        return None, f"covered_by must be 1–{COVERED_MAX_CHARS} characters long"
     substantive = "".join(
         ch for ch in _COVERED_DECOR_RE.sub("", q)
         if unicodedata.category(ch) not in ("Cf", "Cc", "Zs"))
     if len(substantive) < COVERED_MIN_CHARS:
-        return None, f"covered_by는 공백·장식을 제외한 실질 문자 {COVERED_MIN_CHARS}자 이상이어야 한다"
+        return None, (f"covered_by must contain at least {COVERED_MIN_CHARS} meaningful characters, excluding "
+                      "whitespace and decoration")
     hits = covered_match_count(body, q)
     if hits == 0:
-        return None, ("covered_by 구절이 현재 노드 본문(main_prose)에 없다 — "
-                      "본문에 실존하는 유일 구절을 인용하거나 본문을 개정하라")
+        return None, ("The covered_by passage is missing from the current node body (main_prose). Quote a "
+                      "passage that appears exactly once in the body or revise the body")
     if hits > 1:
-        return None, "covered_by 구절이 본문에 여러 번 나온다 — 유일하게 구분되도록 더 길게 인용하라"
+        return None, "The covered_by passage appears more than once in the body. Quote a longer, unique passage"
     return q, None
 
 

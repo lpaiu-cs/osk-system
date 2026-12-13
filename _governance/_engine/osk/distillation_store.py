@@ -390,8 +390,9 @@ def sources_cited_in_node(vault: Vault, sources: list[dict], node, idx,
     return all((k := source_claude_key(s)) is not None and k in keys for s in missing)
 
 
-DOMAIN_RAW_ERR = ("Domain 노드는 인용 기록(원료 라운드)을 직접 증류·재확인할 수 없다 — "
-                  "Scope 노드로 증류한 뒤 derived-from으로 참조하라(헌법 제8조 3항)")
+DOMAIN_RAW_ERR = ("Domain nodes cannot directly distill or reaffirm citation records (raw rounds). Distill "
+                  "them into Scope nodes first, then reference those nodes via derived-from (Constitution "
+                  "Art. 8(3)).")
 
 
 def has_domain_raw_violation(vault: Vault, target_path: Path, sources: list[dict]) -> bool:

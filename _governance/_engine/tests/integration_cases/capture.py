@@ -586,16 +586,16 @@ class CaptureCases:
                           "unseen": 0, "held": 7, "turns": 4, "uncounted": 2, "prompts": 7}, row)
         item = next(i for i in doctor._blocked_items([row]))
         self.assertEqual(item["level"], "warn")
-        self.assertIn("대화 4건(끝난 대화 3건 · 어느 커서도 추적하지 않는 턴 4개 이상(턴 ID로 센 하한) — 전사의 턴 7개 중 · 2건은 턴을 세지 못했다"
-                      "(원본이 없거나 읽히지 않는다 — 훅이 센 미검토 사용자 입력만 7회 이상) · 원본 없음 1건)", item["detail"])
-        self.assertIn("같은 원본은 다시 읽어도 같은 자리에서 거부된다", item["fix"])
-        self.assertIn("원본 전사 3건이 이 기기에 남아 있어", item["fix"])
-        self.assertIn("1건은 원본 전사가 이 기기에 없다", item["fix"])
-        self.assertNotIn("잃은 것은 없다", item["fix"])
+        self.assertIn("Conversations: 4 (ended: 3 · Untracked turns across all cursors: at least 4 of 7 transcript turns by turn ID · "
+                      "Conversations with missing or unreadable transcripts: 2. Turn count unknown. Unreviewed inputs counted by hooks: at least 7. · Missing sources: 1)", item["detail"])
+        self.assertIn("The same source will be rejected at the same point", item["fix"])
+        self.assertIn("Conversations with transcripts still on this device: 3", item["fix"])
+        self.assertIn("Conversations with no transcript on this device: 1", item["fix"])
+        self.assertNotIn("Nothing was lost", item["fix"])
         stuck = growth_daily.backlog(VAULT, [row])["blocked"]
         self.assertEqual(stuck, {"conversations": 4, "turns": 4, "uncounted": 2, "prompts": 7})
         line = doctor._backlog_items(VAULT, [row])[0]["detail"]
-        self.assertIn("포착이 막힌 대화 4개의 추적되지 않은 턴 4개 이상(턴 ID로 센 하한)은 이 수에 들지 않았다 — 2건은 턴을 세지 못했다", line)
+        self.assertIn("Excludes at least 4 untracked turns in 4 conversations with blocked capture (lower bound by turn ID) — Conversations with missing or unreadable transcripts: 2", line)
 
         # A lookup that fails is not a transcript that is gone: two files for one ID, or no
         # leave to read one, say nothing of whether the turns can still be had.
@@ -615,9 +615,9 @@ class CaptureCases:
             unseen = next(k for k in conversation_capture.blocked_kinds(VAULT) if k["kind"] == kind)
         self.assertEqual((unseen["missing"], unseen["unseen"], unseen["ended"], unseen["uncounted"]), (1, 2, 1, 4), unseen)
         told = doctor._blocked_items([unseen])[0]
-        self.assertIn("원본 없음 1건 · 원본 확인 못함 2건", told["detail"])
-        self.assertIn("원본 전사 1건이 이 기기에 남아 있어", told["fix"])
-        self.assertIn("2건은 원본 전사가 있는지 알아내지 못했다", told["fix"])
+        self.assertIn("Missing sources: 1 · Unverified sources: 2", told["detail"])
+        self.assertIn("Conversations with transcripts still on this device: 1", told["fix"])
+        self.assertIn("Transcripts of unknown availability: 2", told["fix"])
 
         # A step number is one conversation's own: another Antigravity conversation tracking
         # steps 0 and 10 does not make this one's step 10 tracked.
@@ -648,7 +648,7 @@ class CaptureCases:
                 transcripts.read(str(self.path.with_suffix(f".{grown[-5:]}.jsonl")), "claude", grown)
             survived = next(k for k in conversation_capture.blocked_kinds(VAULT) if k["kind"] == kind)
         self.assertEqual((survived["conversations"], survived["unseen"], survived["uncounted"]), (4, 0, 3), survived)
-        self.assertIn("3건은 턴을 세지 못했다", doctor._blocked_items([survived])[0]["detail"])
+        self.assertIn("Conversations with missing or unreadable transcripts: 3", doctor._blocked_items([survived])[0]["detail"])
         # Words queued while a turn ran, with an `origin` that is not an object, are not the user's.
         odd = Path(TMP.name) / "odd-origin.jsonl"
         odd.write_text(json.dumps({"type": "attachment", "timestamp": "2026-12-07T00:00:00Z", "attachment": {

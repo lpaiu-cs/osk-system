@@ -21,7 +21,7 @@ ran in disposable vaults.
 These checks cover one Mac. They do not establish long-term reliability on other
 Macs, Intel or case-sensitive volumes. The isolated sync test had no remote.
 Kiro had registrations but no observed hook runs. On a new Codex install, trust
-the hooks in `/hooks`. Send **osk 활성화 확인** as the first message in a new
+the hooks in `/hooks`. Send **Verify OSK activation** as the first message in a new
 conversation. After the reply finishes, run
 `python _governance/_engine/scripts/setup.py doctor --harness codex --verify` to
 check all three hooks, the MCP call and capture of that first turn.
@@ -111,7 +111,7 @@ Run `python -m osk.cli --help` to see all layers and subcommands.
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| `doctor` cannot confirm delivery | The project key alone does not confirm that the agent received the hook | Send **osk 활성화 확인** in a new conversation and follow the verification steps in [Getting started](GETTING-STARTED.md) |
+| `doctor` cannot confirm delivery | The project key alone does not confirm that the agent received the hook | Send **Verify OSK activation** in a new conversation and follow the verification steps in [Getting started](GETTING-STARTED.md) |
 | `StaleEngineError` on MCP write | The vault's engine was updated on disk while a long-lived MCP server process was still running | Restart the host / MCP server so it reloads the updated engine |
 | `create_node` rejected with `violations` | One or more contract/distillation rules failed (all violations are returned together) | Fix every listed violation in one retry; copy `observation_line` from `cite_round` for `# Observations` entries |
 | `search-index` or semantic search falls back to lexical | Ollama is offline, `bge-m3` is missing, or the model digest changed | Start Ollama, ensure `bge-m3` is pulled, and re-run `python -m osk.cli search-index` |

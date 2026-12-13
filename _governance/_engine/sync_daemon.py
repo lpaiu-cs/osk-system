@@ -103,7 +103,7 @@ def _apply(root: Path, fetched: tuple[str, str | None] | None = None) -> tuple[s
         vault = Vault.open(root)
         if provenance.revert_plan_path(vault).exists():
             if epoch.stale():
-                return "반려 복구 대기 — 동기화 데몬을 재시작하라", None
+                return "Revert recovery pending. Restart the sync daemon", None
             provenance.finish_revert(vault)
         return _once_locked(root, fetched)
     finally:

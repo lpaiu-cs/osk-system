@@ -99,8 +99,8 @@ def canonical_workflows(vault: Vault, *, require_history: bool = True) -> list[s
 def canonical_workflow_fix(leftover: list[str]) -> str:
     """검출된 정본 워크플로 경로만 제거하도록 안내 문구를 만든다."""
     targets = " ".join(leftover)
-    return (f"정본 전용 설비이며 osk.update 대상이 아니다. 직접 수정한 내용이 없는지 확인한 뒤 "
-            f"`git rm {targets}` 후 커밋해 제거한다")
+    return ("These files are for the upstream repository only and are outside osk.update. Check for local "
+            f"edits first, then run `git rm {targets}` and commit the removal")
 
 
 def load_config(vault: Vault) -> dict:

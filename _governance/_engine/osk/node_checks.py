@@ -313,8 +313,9 @@ def observation_signals(vault: Vault, path: Path, body: str, records: raw.Record
     advice: dict = {
         "signals": signals, "obs_lines": obs_lines, "main_prose_chars": main_chars,
         "instruction": (
-            "관측 절 정리·분할 신호다(하드 상한 없음, 전체 이력은 출처 원장이 보존). "
-            "인접·중복 관측은 복수 좌표로 압축하고, 비대한 주장은 독립 노드로 분할한다."
+            "Consider consolidating or splitting the observation section. There is no hard limit. The "
+            "provenance ledger preserves the full history. Combine adjacent or duplicate observations using "
+            "multiple coordinates and split oversized claims into independent nodes."
         ),
     }
     if unmerged > 0:
@@ -431,15 +432,15 @@ def _pending_references(vault: Vault, refs: list[dict]) -> dict:
             active = validate.validator_active(vault, "evidence-section", strict=True)
         except (OSError, ValueError, TypeError):  # 저장은 끝났다. 대장 판독·행 해석 실패는 영향만 미확정이다.
             active = failures = None
-            effect = "검증 설정을 읽지 못해 전체 검증에 미치는 영향을 확인할 수 없다."
+            effect = "Could not read the validation settings, so the effect on full validation is unknown."
         else:
             failures = len(pending) if active else 0
-            effect = ("전체 검증에서 근거 절 실패(FAIL)로 집계된다." if active else
-                      "근거 절 규칙이 비활성이라 전체 검증에서 보고만 한다.")
+            effect = ("Full validation counts this as an evidence section failure (FAIL)." if active else
+                      "Full validation only reports this because the evidence section rule is inactive.")
         review["validation"] = {"rule": "evidence-section", "active": active,
                                 "new": added, "existing": existing, "fail_count": failures}
-        impact = (f"미해결 관측 출처 {len(pending)}건(신규 {added}건, 기존 {existing}건). {effect} "
-                  "Git 축약 표기(owner/repo@sha:path)는 내부 파일 경로로 해석된다. ")
+        impact = (f"Unresolved observation sources: {len(pending)} (new: {added}, existing: {existing}). "
+                  f"{effect} Git shorthand (owner/repo@sha:path) is interpreted as an internal file path. ")
     review["instruction"] = (
         f"Content saved. Reference review is still pending. {impact}For evidence from a node, enter its "
         "exact title from search or read_node in derived-from. For other sources, add a coordinate to the "

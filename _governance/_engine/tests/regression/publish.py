@@ -186,7 +186,7 @@ def test_publish_instance_archive():
               e_att is not None and "release.json" in e_att, e_att)
         e_ext = _err(lambda: publish.build_archive(v, tmp / "bad.rar", manifest=man))
         check("미지원 아카이브 확장자를 거부한다",
-              e_ext is not None and "지원하지 않는" in e_ext, e_ext)
+              e_ext is not None and "Unsupported archive format" in e_ext, e_ext)
 
         # 스냅샷 바이트 묶임: 가드 검사 직후 원본 파일이 바뀌어도 아카이브에는 검사한 바이트만 담긴다.
         guide = src / "docs/GUIDE.md"

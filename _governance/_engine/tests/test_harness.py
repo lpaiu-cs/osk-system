@@ -244,7 +244,7 @@ with mock.patch.object(conversation_capture, 'recent_transcript', return_value=s
     with mock.patch.object(doctor.response_growth, 'configured', return_value=py), \
          mock.patch.object(doctor.native_cli, 'resolve', return_value=py) as resolve, \
          mock.patch.object(doctor.native_cli, 'codex_version', return_value='0.175.0') as probe:
-        assert doctor._version(VAULT, codex, None, {})['detail'] == '설정된 fork CLI 0.175.0'
+        assert doctor._version(VAULT, codex, None, {})['detail'] == 'Configured fork CLI 0.175.0'
         resolve.assert_called_once_with(py)
         probe.assert_called_once_with(py)
         resolve.side_effect = ValueError('missing CLI')
@@ -506,7 +506,7 @@ assert x['Hook SessionStart']['level'] == 'warn' and 'trust' not in x['Hook Sess
 assert x['Hook UserPromptSubmit']['level'] == 'warn' and 'No trust record' in x['Hook UserPromptSubmit']['detail'], x
 assert x['Hook Stop']['level'] == 'warn' and 'Not registered' in x['Hook Stop']['detail'], x['Hook Stop']
 assert 'Delivery' not in x, 'Codex never started a session here'
-assert x['Version']['level'] == 'info' and '알 수 없다' in x['Version']['detail'], x['Version']
+assert x['Version']['level'] == 'info' and 'Unknown' in x['Version']['detail'], x['Version']
 # With the registered Python back, nothing fails; warnings do not change the exit code.
 codex_config(py)
 code, text, err = doctor()
@@ -514,7 +514,7 @@ assert code == 0 and 'Claude Code' in text and 'Codex' in text and 'Verdict: Fai
 code, text, err = doctor('--harness', 'codex', '--json')
 assert code == 0 and [h['harness'] for h in json.loads(text)['hosts']] == ['codex'], text
 code, text, err = doctor('--harness', 'codex', '--verify')
-assert code == 1 and '활성화 검증 미통과' in text and '/hooks' in text, (code, text, err)
+assert code == 1 and 'Activation check failed' in text and '/hooks' in text, (code, text, err)
 # A host without a trace on this device is skipped, not warned about.
 (bin_dir / ('codex.cmd' if os.name == 'nt' else 'codex')).unlink()
 # PATH is only the fake bin: a real Codex install on the test machine must not count as a trace.
@@ -787,7 +787,7 @@ assert not status()['checks']['mcp'] and not status()['checks']['stop']
 assert A.applied(VAULT, name)
 assert status()['state'] == 'pending' and not any(status()['checks'].values())
 token = begin('missing-stop', wiring={**snap, 'events':['start','input']})
-assert '종료' in A.warning(VAULT, name)[1]
+assert 'Stop' in A.warning(VAULT, name)[1]
 M.overview(token)
 assert status(hooks[:-1])['state'] == 'partial'
 with mock.patch.object(host, 'registrations', return_value=(servers,hooks,[])), \
@@ -796,23 +796,23 @@ with mock.patch.object(host, 'registrations', return_value=(servers,hooks,[])), 
      mock.patch.object(doctor, '_probe', return_value=None):
     report = doctor.report(VAULT, name, verify=True)
     shown = doctor.text(report)
-    assert not report['ok'] and '/hooks' in shown and '시작·입력 확인 · 종료 미확인' in shown, shown
+    assert not report['ok'] and '/hooks' in shown and 'Start·Input verified · Stop unverified' in shown, shown
     assert report['hosts'][0]['activation']['state'] == 'untrusted'
     assert report['hosts'][0]['summary']['level'] == 'fail' and report['counts']['fail'] >= 1
     assert doctor.report(VAULT, name)['hosts'][0]['summary']['level'] == 'warn'
-    assert '활성화 검증 미통과' in shown
+    assert 'Activation check failed' in shown
     # A trust change does not run setup. Keep both gaps visible, but let a fresh check pass.
     A.prompted(VAULT, name, 'no-start', key, 0, 1, True)
     A.stopped(VAULT, name, 'no-start', key)
     previous = A.warning(VAULT, name)
-    assert '시작' in previous[1] and '종료' in previous[1]
+    assert 'Start' in previous[1] and 'Stop' in previous[1]
     with mock.patch.object(worker_preflight, 'codex_hook_trust', return_value=trust):
         M.overview(begin('recovered'))
         A.stopped(VAULT, name, 'recovered', key)
         assert not doctor.report(VAULT, name, verify=True)['ok'], 'capture is still pending'
         capture('recovered')
         verified = doctor.report(VAULT, name, verify=True)
-        assert verified['ok'] and '활성화 확인 완료' in doctor.text(verified), verified
+        assert verified['ok'] and 'Activation verified' in doctor.text(verified), verified
         assert previous == A.warning(VAULT, name), 'verification must not consume the other chats’ warnings'
         assert M.overview(key)['activation']['state'] == 'partial'
         A.prompted(VAULT, name, 'no-start', key, 1, 2, False)
@@ -820,7 +820,7 @@ with mock.patch.object(host, 'registrations', return_value=(servers,hooks,[])), 
     assert not doctor.report(VAULT, name, verify=True)['ok'], 'a new trust failure must still count'
 A.prompted(VAULT, name, 'missing-stop', key, 0, 2, False)
 said, why = A.warning(VAULT, name)
-assert '종료' in why and said.startswith('activation:codex:')
+assert 'Stop' in why and said.startswith('activation:codex:')
 assert notices.render(VAULT, False, said, why)[0] and not notices.render(VAULT, False, said, why)[1]
 assert doctor.told(VAULT, said)['ok'] and not notices.render(VAULT, False, said, why)[0]
 A.stopped(VAULT, name, 'missing-stop', key)
@@ -876,7 +876,7 @@ A.started(VAULT, name, 'a', key, 'token', snap)
 A.prompted(VAULT, name, 'a', key, 0, 1, False)
 assert A.warning(VAULT, name, {**snap, 'events': ['start', 'input']}) == ('', ''), 'another chat lent its wiring'
 A.prompted(VAULT, name, 'a', key, 0, 2, False)
-old = still_missing('종료', 'b')
+old = still_missing('Stop', 'b')
 A.stopped(VAULT, name, 'a', key)
 assert A.warning(VAULT, name) == ('', '') and not doctor.told(VAULT, old)['ok']
 A.prompted(VAULT, name, 'a', key, 1, 3, False)
@@ -884,13 +884,13 @@ A.prompted(VAULT, name, 'a', key, 1, 4, False)
 assert A.warning(VAULT, name)[0] != old, 'a new missed Stop needs its own receipt'
 A.stopped(VAULT, name, 'a', key)
 A.prompted(VAULT, name, 'c', key, 0, 1, False)
-still_missing('시작', 'd')
+still_missing('Start', 'd')
 A.started(VAULT, name, 'c', key, 'token', snap)
 assert A.warning(VAULT, name) == ('', '')
 # One outstanding input is enough when this chat also has no Stop registration or execution.
 A.started(VAULT, name, 'e', key, 'token', {**snap, 'events': ['start', 'input']})
 A.prompted(VAULT, name, 'e', key, 0, 1, False)
-still_missing('종료', 'f')
+still_missing('Stop', 'f')
 ''')
 
     def test_activation_keeps_latest_verification_outside_recent_chats(self):
@@ -1232,8 +1232,7 @@ proj.mkdir()
 fake_cli('kiro', '1.1.70')
 os.environ.pop('ANTIGRAVITY_LS_ADDRESS', None)
 mock.patch.object(doctor, '_daemon_items', return_value=[]).start()
-prompt = 'osk 활성화 확인'
-for name in ('kiro', 'antigravity'):
+for name, prompt in (('kiro', 'Verify OSK activation'), ('antigravity', 'osk 활성화 확인')):
     host = harness.get(name)
     assert not host.screen
     table = {host.events[e]: [host.hook_group(e, base.hook_line([py, hooks_dir / script]))]
@@ -1277,7 +1276,8 @@ for name in ('kiro', 'antigravity'):
     flag, label = host.registrations()[0][0]['tokens'][-2:]
     assert (flag, label) == ('--harness', name)
     with mock.patch.object(M, '_HOST', label):
-        assert M.overview(session=check[1])['activation']['state'] == 'pending'
+        pending = M.overview(session=check[1])['activation']
+        assert pending['state'] == 'pending' and f'doctor --harness {name} --verify' in pending['how'], pending
     rows(transcript, *user, *answer)
     assert hook('stop') == ('' if name == 'kiro' else '{}')
     # The hook returned before its worker ran. No delivery message or doctor --told is involved.
@@ -1287,7 +1287,7 @@ for name in ('kiro', 'antigravity'):
         'start': True, 'input': True, 'stop': True, 'mcp': True, 'capture': False}, pending
     response_growth.after_hook(VAULT, {**host.normalize(given), 'harness': name, 'session': 'proj'})
     report = doctor.report(VAULT, name, verify=True)
-    assert report['ok'] and '활성화 확인 완료' in doctor.text(report), report
+    assert report['ok'] and 'Activation verified' in doctor.text(report), report
     assert doctor.report(VAULT, name, verify=True)['ok'], 'checking a second time consumed the evidence'
 ''')
 

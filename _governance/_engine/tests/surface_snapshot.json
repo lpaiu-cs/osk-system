@@ -29,11 +29,11 @@
     "commands": {}
    },
    "case": {
-    "help": "사건부 — 충돌 후보의 각하·입건과 판결 (헌법 제12조)",
+    "help": "Case ledger — dismiss or docket conflict candidates and issue verdicts (Constitution Art. 12)",
     "options": [],
     "commands": {
      "adjudicate": {
-      "help": "사건 판결 — 기각·수정·존치를 당사자에 적용",
+      "help": "Adjudicate a case and apply the verdict to the parties (dismissed, revise or \"both stand\").",
       "options": [
        {
         "flags": [
@@ -41,7 +41,7 @@
         ],
         "action": "_StoreAction",
         "required": true,
-        "help": "CASE-<연도>-<일련>"
+        "help": "CASE-<year>-<sequence>"
        },
        {
         "flags": [
@@ -65,13 +65,13 @@
         "action": "_StoreAction",
         "required": false,
         "default": "",
-        "help": "판결문 — 수정 판결은 무엇을 고쳤는지 적는다"
+        "help": "Verdict text. For revise, describe what changed."
        }
       ],
       "commands": {}
      },
      "dismiss": {
-      "help": "충돌 후보 각하",
+      "help": "Dismiss a conflict candidate",
       "options": [
        {
         "flags": [
@@ -79,7 +79,7 @@
         ],
         "action": "_StoreAction",
         "required": true,
-        "help": "후보의 rid 또는 그 유일한 앞부분"
+        "help": "Candidate rid or unique prefix"
        },
        {
         "flags": [
@@ -93,7 +93,7 @@
       "commands": {}
      },
      "docket": {
-      "help": "충돌 후보 입건 — 사건번호·사건 기록·당사자 표지",
+      "help": "Docket a conflict candidate, assign a case number, create the case file and mark the parties.",
       "options": [
        {
         "flags": [
@@ -101,13 +101,13 @@
         ],
         "action": "_StoreAction",
         "required": true,
-        "help": "후보의 rid 또는 그 유일한 앞부분"
+        "help": "Candidate rid or unique prefix"
        }
       ],
       "commands": {}
      },
      "list": {
-      "help": "심의 대기 후보와 열린 사건, 처분 충돌과 적용 재개 명령",
+      "help": "List candidates awaiting deliberation, open cases, conflicting dispositions and commands to resume application.",
       "options": [],
       "commands": {}
      }
@@ -160,7 +160,7 @@
       "nargs": 0,
       "required": false,
       "default": false,
-      "help": "--harness로 고른 호스트가 새 대화 한 턴의 훅·MCP·포착을 확인해야 성공한다"
+      "help": "Succeed only if the host selected by --harness verifies hooks, MCP and capture for one turn in a new conversation."
      },
      {
       "flags": [
@@ -193,7 +193,7 @@
        "mechanical",
        "unsourced"
       ],
-      "help": "관측 절의 위반을 기계로 고친다 — 계획(종료코드 2) 뒤 확인된 다음 실행이 적용한다. `unsourced`는 기계로 고칠 수 없는 줄까지 본문의 `## 출처 미확인 관측` 절로 내린다"
+      "help": "Repair observation section violations automatically. The first run shows a plan (exit 2). Confirm and rerun to apply. `unsourced` also moves lines that cannot be repaired to `## Unverified observations` in the body."
      },
      {
       "flags": [
@@ -201,7 +201,7 @@
       ],
       "action": "_StoreAction",
       "required": false,
-      "help": "점검 실패 알림을 사용자에게 전했다고 적는다 — 사용자 화면이 없는 호스트에서 알림에 실린 표를 그대로 준다. 적기 전에는 세션마다 전하라는 지시가 실린다"
+      "help": "Record delivery of a failed check notice. On hosts without a user display, pass the exact token from the notice. Each session prompts you until delivery is recorded."
      },
      {
       "flags": [
@@ -214,7 +214,7 @@
        "checks",
        "full"
       ],
-      "help": "갱신 앞뒤를 견줄 상태를 JSON으로 — 검증기 위반 전수와 남은 이행의 수(`osk.update`가 부른다). `checks`는 이행을 세지 않는다"
+      "help": "Report all validator violations and remaining migration counts as JSON for before-and-after checks by `osk.update`. `checks` skips migration counts."
      }
     ],
     "commands": {}
@@ -268,7 +268,7 @@
       "commands": {}
      },
      "unseal": {
-      "help": "실행 증거를 확인할 수 없는 봉쇄를 사용자가 대화형 단말에서 직접 해제",
+      "help": "Let the user lift containment in an interactive terminal when run evidence cannot be verified.",
       "options": [
        {
         "flags": [
@@ -423,7 +423,7 @@
         ],
         "action": "_StoreAction",
         "required": false,
-        "help": "--daily와 함께: 최근 예정 뒤로 정기 실행이 끝난 적이 없을 때만 실행(macOS 로그인 보충)"
+        "help": "With --daily, run only if no scheduled run has completed since the last scheduled time (macOS login catch-up)."
        },
        {
         "flags": [
@@ -810,7 +810,7 @@
       "nargs": 0,
       "required": false,
       "default": false,
-      "help": "반려 중 승인 기록이 달라진 경우 출처 취소만 재검토"
+      "help": "Review only provenance revocations if approval records changed during a revert."
      }
     ],
     "commands": {}

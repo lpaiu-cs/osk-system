@@ -1159,7 +1159,7 @@ def _flush_and_provenance_boundary(vault: Vault, reg: str, accepted: str) -> lis
             flushed.add(eid)
     b = provenance.boundary(vault)
     if flushed and not (flushed <= provenance.accepted_event_ids(provenance.read_rows(vault), set(b))):
-        raise ValueError("승인 직전 출처 원장 경계 반영 확인 실패 — 승인하지 않았다")
+        raise ValueError("Could not verify the provenance ledger boundary before approval. Nothing was approved.")
     return b
 
 

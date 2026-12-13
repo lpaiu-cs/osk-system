@@ -539,7 +539,7 @@ Open a **new conversation inside a project repository**, such as
 `~/code/my-app`. The examples use the folder name `my-app` as the session key.
 Substitute your own project name.
 
-**Verify automatic capture.** Send **osk 활성화 확인** as the first message.
+**Verify automatic capture.** Send **Verify OSK activation** as the first message.
 The agent should call `overview` with the one-time value from the start hook.
 Allow the tool if prompted. Once the reply ends, run this from the vault root.
 
@@ -711,8 +711,8 @@ out of 1,500, and M characters still free.
 | `[osk tidy — …]`, `[osk tidy work overdue — …]` | Evicted scope-memory lines waiting to be settled. An item is overdue after 14 days. |
 | `[osk scope memory recovery pending — …]` | The scope memory hit its limit. The agent should prune entries or move them into nodes. |
 | `[osk new release — vX.Y.Z · this vault vA.B.C]` | A newer release is out. The same notice appears on your screen as a warning at every session start until the agent records that it has taken it in; the agent does that by itself, and the record reaches your other devices by sync. Ask the agent to update ([Keeping up to date](#keeping-up-to-date)); nothing is applied until you approve the changeset. |
-| `[osk 점검 — 검증 실패 N건: …]` | The engine checks the vault once a day, and the last check found notes that fail a validator. Your memory still works. You see the same notice on your screen when the failure is new or has changed. To fix it, ask the agent: "osk 정리해 줘". |
-| Anything containing `진단` or `diagnostic` | A hook step failed. Your work continues, and nothing was marked done. See [Troubleshooting](#troubleshooting). |
+| `[osk check — validation failures: N · …]` | The engine checks the vault once a day, and the last check found notes that fail a validator. Your memory still works. You see the same notice on your screen when the failure is new or has changed. To fix it, ask your agent to “Clean up OSK”. |
+| Anything containing `diagnostic` | A hook step failed. Your work continues, and nothing was marked done. See [Troubleshooting](#troubleshooting). |
 
 ## Everyday commands
 
@@ -1072,7 +1072,7 @@ Claude Code and Codex show a warning such as
 `New osk-system release v5.4.0 (this vault is on v5.3.0) — …`, ending with the link to
 that release's notes, at every session start until the agent records that it
 has taken the notice in. The agent does that by itself (`osk.update --ack`),
-and the record reaches your other devices by sync. Tell your agent **"osk 업데이트해 줘"** ("update osk"), and it goes through the
+and the record reaches your other devices by sync. Tell your agent **“Update OSK”**, and it goes through the
 steps below with you: it shows the changeset and waits for your approval.
 [OPERATE-AGENT](OPERATE-AGENT.md) is the agent's own guide for this, and for
 checks, features and removal. The

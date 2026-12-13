@@ -63,7 +63,8 @@ def _growth(sub) -> None:
                            help=("Run daily in batches, adjusting for weekly limits and checking the limits "
                                  "for each batch (ignores --limit and --timeout)"))
             q.add_argument("--due", metavar="HH:MM",
-                           help="--daily와 함께: 최근 예정 뒤로 정기 실행이 끝난 적이 없을 때만 실행(macOS 로그인 보충)")
+                           help=("With --daily, run only if no scheduled run has completed since the last "
+                                 "scheduled time (macOS login catch-up)."))
             q.add_argument("--backlog", action="store_true",
                            help=("With --daily, process the conversation review backlog in Scope batches "
                                  "only, until the queue is empty. No daily cap or wall-clock time limit "
@@ -90,7 +91,7 @@ def _fork(sub) -> None:
     q.add_argument("--session", default=None, help="Conversation ID assigned by the harness")
     q.add_argument("--transcript", default=None, help="Transcript path (default: use the same lookup method as the hook)")
     q.add_argument("--json", action="store_true")
-    q = fs.add_parser("unseal", help="실행 증거를 확인할 수 없는 봉쇄를 사용자가 대화형 단말에서 직접 해제")
+    q = fs.add_parser("unseal", help="Let the user lift containment in an interactive terminal when run evidence cannot be verified.")
     q.add_argument("--harness", choices=adapters.fork_names(), required=True)
 
 
@@ -100,7 +101,8 @@ def _doctor(sub) -> None:
     p.add_argument("--harness", choices=adapters.NAMES, default=None, help="Default: all")
     p.add_argument("--json", action="store_true")
     p.add_argument("--verify", action="store_true",
-                   help="--harness로 고른 호스트가 새 대화 한 턴의 훅·MCP·포착을 확인해야 성공한다")
+                   help=("Succeed only if the host selected by --harness verifies hooks, MCP and capture for "
+                         "one turn in a new conversation."))
     p.add_argument("--vault", action="store_true",
                    help=("Check vault contents instead of the harness connection — pending migrations, "
                          "validator violations, unfinished work from periodic reviews, and the conversation "
@@ -109,14 +111,15 @@ def _doctor(sub) -> None:
                    help=("Plan remaining migrations (exit code 2) and, on the next confirmed run, apply them "
                          "sequentially and write a migration record"))
     p.add_argument("--repair", nargs="?", const="mechanical", choices=("mechanical", "unsourced"),
-                   help="관측 절의 위반을 기계로 고친다 — 계획(종료코드 2) 뒤 확인된 다음 실행이 적용한다. `unsourced`는 "
-                        "기계로 고칠 수 없는 줄까지 본문의 `## 출처 미확인 관측` 절로 내린다")
-    p.add_argument("--told", metavar="표", default=None,
-                   help="점검 실패 알림을 사용자에게 전했다고 적는다 — 사용자 화면이 없는 호스트에서 알림에 실린 "
-                        "표를 그대로 준다. 적기 전에는 세션마다 전하라는 지시가 실린다")
+                   help=("Repair observation section violations automatically. The first run shows a plan "
+                         "(exit 2). Confirm and rerun to apply. `unsourced` also moves lines that cannot be "
+                         "repaired to `## Unverified observations` in the body."))
+    p.add_argument("--told", metavar="TOKEN", default=None,
+                   help=("Record delivery of a failed check notice. On hosts without a user display, pass the "
+                         "exact token from the notice. Each session prompts you until delivery is recorded."))
     p.add_argument("--health", nargs="?", const="full", choices=("full", "checks"),
-                   help="갱신 앞뒤를 견줄 상태를 JSON으로 — 검증기 위반 전수와 남은 이행의 수(`osk.update`가 "
-                        "부른다). `checks`는 이행을 세지 않는다")
+                   help=("Report all validator violations and remaining migration counts as JSON for "
+                         "before-and-after checks by `osk.update`. `checks` skips migration counts."))
 
 
 def _sm(sub) -> None:
@@ -190,18 +193,20 @@ def _roots(sub) -> None:
 
 
 def _case(sub) -> None:
-    p = sub.add_parser("case", help="사건부 — 충돌 후보의 각하·입건과 판결 (헌법 제12조)")
+    p = sub.add_parser("case", help="Case ledger — dismiss or docket conflict candidates and issue verdicts (Constitution Art. 12)")
     cs = p.add_subparsers(dest="case_cmd", required=True)
-    cs.add_parser("list", help="심의 대기 후보와 열린 사건, 처분 충돌과 적용 재개 명령")
-    q = cs.add_parser("dismiss", help="충돌 후보 각하")
-    q.add_argument("rid", help="후보의 rid 또는 그 유일한 앞부분")
+    cs.add_parser("list", help=("List candidates awaiting deliberation, open cases, conflicting dispositions and commands to resume "
+                                "application."))
+    q = cs.add_parser("dismiss", help="Dismiss a conflict candidate")
+    q.add_argument("rid", help="Candidate rid or unique prefix")
     q.add_argument("--reason", default="")
-    q = cs.add_parser("docket", help="충돌 후보 입건 — 사건번호·사건 기록·당사자 표지")
-    q.add_argument("rid", help="후보의 rid 또는 그 유일한 앞부분")
-    q = cs.add_parser("adjudicate", help="사건 판결 — 기각·수정·존치를 당사자에 적용")
-    q.add_argument("case_no", help="CASE-<연도>-<일련>")
-    q.add_argument("verdict", choices=(*case_state.VERDICT_ALIASES, *case_state.VERDICT_ALIASES.values()))
-    q.add_argument("--text", default="", help="판결문 — 수정 판결은 무엇을 고쳤는지 적는다")
+    q = cs.add_parser("docket", help="Docket a conflict candidate, assign a case number, create the case file and mark the parties.")
+    q.add_argument("rid", help="Candidate rid or unique prefix")
+    q = cs.add_parser("adjudicate", help="Adjudicate a case and apply the verdict to the parties (dismissed, revise or \"both stand\").")
+    q.add_argument("case_no", help="CASE-<year>-<sequence>")
+    q.add_argument("verdict", metavar='{dismissed,revise,"both stand"}',
+                   choices=(*case_state.VERDICT_ALIASES, *case_state.VERDICT_ALIASES.values()))
+    q.add_argument("--text", default="", help="Verdict text. For revise, describe what changed.")
 
 
 _HELP_EPILOG = ("Command tiers:\n  Everyday commands:        doctor, status, search, view, search-index, validate, "
@@ -263,7 +268,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("region"); p.add_argument("--reason", default="")
     p = sub.add_parser("revert", help="[user-only] Revert a changeset (restore the original state)")
     p.add_argument("region"); p.add_argument("--reason", default="")
-    p.add_argument("--recover", action="store_true", help="반려 중 승인 기록이 달라진 경우 출처 취소만 재검토")
+    p.add_argument("--recover", action="store_true", help="Review only provenance revocations if approval records changed during a revert.")
     _case(sub)
     p = sub.add_parser("store-reconcile",
                        help="Inspect and migrate the content-addressed store by filename")

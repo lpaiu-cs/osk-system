@@ -799,7 +799,7 @@ def test_secret_filter_boundary_322():
         except ValueError as e:
             err_pem = str(e)
         check("경계에 걸친 PEM 패턴 append는 거부된다 (#322)",
-              err_pem is not None and "경계" in err_pem and "pem-private-key" in err_pem, err_pem)
+              err_pem is not None and "boundary" in err_pem and "pem-private-key" in err_pem, err_pem)
         check("PEM 경계 거부 시 기존 파일은 손대지 않는다 (#322)",
               pem_path.read_bytes() == pem_before)
 
@@ -812,7 +812,7 @@ def test_secret_filter_boundary_322():
         except ValueError as e:
             err_split = str(e)
         check("경계에 걸친 분할 토큰 append는 거부된다 (#322)",
-              err_split is not None and "경계" in err_split and "aws-access-key" in err_split, err_split)
+              err_split is not None and "boundary" in err_split and "aws-access-key" in err_split, err_split)
         check("분할 토큰 경계 거부 시 기존 파일은 손대지 않는다 (#322)",
               split_path.read_bytes() == split_before)
 
@@ -826,7 +826,7 @@ def test_secret_filter_boundary_322():
               and all(gh_pat not in w for w in cited_warns), cited_warns)
 
         doc_rep, doc_code = doctor.vault(VAULT, cli.published_tools)
-        doc_items = [i for i in doc_rep["items"] if i.get("check") == "인용 기록 비밀값 감사"]
+        doc_items = [i for i in doc_rep["items"] if i.get("check") == "Citation record secret audit"]
         check("doctor --vault가 과거 인용 기록 비밀값 감사를 warn으로 노출하고 원문을 싣지 않는다 (#322)",
               doc_code == 0 and len(doc_items) == 1 and doc_items[0]["level"] == "warn"
               and "github-pat" in doc_items[0]["detail"]

@@ -230,7 +230,7 @@ Before switching sessions, give the user these two steps and the vault
 path. Installation is complete for HOST only after the check succeeds.
 
 1. Open a **new** conversation in the chosen project. Send
-   **osk 활성화 확인** as the first message. The agent should call the
+   **Verify OSK activation** as the first message. The agent should call the
    verification form of `overview` exactly as the start hook shows it and
    give a one-line answer. The one-time value is only for this call. If
    missing, check the three hook registrations and host trust.

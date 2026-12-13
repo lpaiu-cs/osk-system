@@ -91,7 +91,7 @@ def _domain_provenance_errors(vault: Vault, idx: graph.Index) -> list[str]:
         if kind[0] != "domain":
             continue
         for ref in prov_raw.get(idx.node(p).id, ()):
-            errs.append(f"Domain의 인용 기록 직접 참조(출처 원장): {stem} → {ref}")
+            errs.append(f"Direct reference from Domain to a citation record (provenance ledger): {stem} → {ref}")
     return errs
 
 

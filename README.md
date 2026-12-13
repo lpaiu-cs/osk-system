@@ -228,7 +228,7 @@ checks each connection.
 [Getting started](docs/GETTING-STARTED.md#step-2-install-the-engine-and-record-the-release-baseline)
 shows the same steps one command at a time.
 
-- **Automatic capture.** After registration, send **osk 활성화 확인** as the
+- **Automatic capture.** After registration, send **Verify OSK activation** as the
   first message of a new conversation. After the answer, run
   `python _governance/_engine/scripts/setup.py doctor --harness codex --verify`.
   Replace `codex` with `claude`, `kiro` or `antigravity` as appropriate.

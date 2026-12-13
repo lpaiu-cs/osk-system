@@ -18,7 +18,7 @@ def _copy(src: Path, dest: Path) -> None:
     # A preview must never follow a junction or symlink back into the live instance.
     entry = src.lstat()
     if stat.S_ISLNK(entry.st_mode) or getattr(entry, "st_file_attributes", 0) & 0x400:
-        raise update_state.UpdateError(f"갱신 계획용 사본에 링크를 복사할 수 없다: {src}")
+        raise update_state.UpdateError(f"Cannot copy a link into the directory used to plan the update: {src}")
     if src.is_dir():
         dest.mkdir(parents=True, exist_ok=True)
         for child in src.iterdir():
@@ -48,7 +48,8 @@ def _preview_vault(vault: Vault, steps, dest: Path) -> Vault:
         src = vault.root / name
         if src.exists():
             if dest.is_relative_to(src):
-                raise update_state.UpdateError("갱신 임시 폴더를 프레임워크 폴더 밖에 둔다")
+                raise update_state.UpdateError("Place the temporary update directory outside the framework "
+                                               "directory")
             _copy(src, dest / name)
     for name in vault.space_roots.values():
         if (vault.root / name).is_dir():
@@ -79,14 +80,14 @@ print(json.dumps(report, ensure_ascii=True))
 def _installed_step(vault, tree, reviewed):
     engine = vault.root / "_governance/_engine"
     if not (engine / "osk/update.py").is_file():
-        raise update_state.UpdateError(f"경유판 업데이터가 없다: {engine}")
+        raise update_state.UpdateError(f"Updater missing from the intermediate version: {engine}")
     args = dict(source="bundle", ref=None, bundle=str(tree), apply=reviewed is not None,
                 adopt=False, reviewed=reviewed)
     env = dict(os.environ, OSK_VAULT_ROOT=str(vault.root), PYTHONPATH=str(engine), PYTHONUTF8="1")
     result = subprocess.run([sys.executable, "-B", "-s", "-c", _WORKER], cwd=engine, env=env,
                             input=json.dumps(args), capture_output=True, text=True, encoding="utf-8")
     if result.returncode:
-        raise update_state.UpdateError(f"경유판에서 갱신 실패: {result.stderr.strip()[-1600:]}")
+        raise update_state.UpdateError(f"Update failed at an intermediate version: {result.stderr.strip()[-1600:]}")
     return json.loads(result.stdout)
 
 
@@ -115,11 +116,12 @@ def _walk(vault, steps, current, adopt, first_step, expected=None):
         plan = step(None)
         ticket = plan.pop("review_id")
         if plan["version"] != tag or (expected is not None and plan != expected[n]):
-            raise update_state.UpdateError(f"{tag} 변경집합이 승인한 경로와 달라 중단한다")
+            raise update_state.UpdateError(f"Stopping because the changeset for {tag} differs from the "
+                                           "approved update path")
         plans.append(plan)
         result = step(ticket)
         if not result.get("applied") or result["version"] != tag:
-            raise update_state.UpdateError(f"{tag} 적용 중 계획이 달라졌다 — 갱신을 다시 확인한다")
+            raise update_state.UpdateError(f"The plan changed while applying {tag}. Review the update again")
         results.append(result)
     return plans, results
 
@@ -129,7 +131,7 @@ def _net_changes(vault, shadow, plans):
     paths = {p for plan in plans for key in changes for p in plan[key]}
     for p in sorted(paths):
         if canon_rel(vault.root, p) != p:
-            raise update_state.UpdateError(f"갱신 경로가 사본과 다르다: {p}")
+            raise update_state.UpdateError(f"Update path differs from the planning copy: {p}")
         old, new = vault.root / p, shadow.root / p
         if new.is_file() and not old.is_file():
             changes["add"].append(p)
@@ -152,7 +154,7 @@ def preview(vault, steps, current, adopt, directory, first_step):
     report["governance"] = dict(plans[0]["governance"], after=plans[-1]["governance"]["after"])
     paths = _path_set(plans)
     if any(canon_rel(vault.root, path) != path for path in paths):
-        raise update_state.UpdateError("갱신할 경로가 계획용 사본과 다르다")
+        raise update_state.UpdateError("The paths to update differ from those in the planning copy")
     return report, paths
 
 

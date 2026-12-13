@@ -947,7 +947,7 @@ def _child():
                     "version": 1, "event_id": eid, "kind": "distilled",
                     "node_id": failed["id"], "sources": [{"ref": "other", "hash": "sha256:00"}],
                 }]
-                self.assertTrue(any("event_id 충돌" in e for e in provenance.schema_errors(bad_rows)))
+                self.assertTrue(any("event_id conflict" in e for e in provenance.schema_errors(bad_rows)))
                 with self.assertRaises(write.WriteError):
                     provenance.record_distilled(VAULT, key, failed["id"],
                                                 [{"ref": "other", "hash": "sha256:00"}], event_id=eid)
@@ -1389,7 +1389,7 @@ def _child():
                     res = m.read_cited(node=nid)
                     self.assertTrue(res["ok"], res)
                     self.assertEqual([c["event_id"] for c in res.get("conflicts") or ()], [eid])
-                    self.assertTrue(any("event_id 충돌" in w for w in res.get("warnings") or ()))
+                    self.assertTrue(any("event_id conflict" in w for w in res.get("warnings") or ()))
                     # 충돌한 이벤트는 원장·로컬 저널 어느 경로로도 정상 active 출처로 반환되면 안 된다
                     self.assertEqual(res["sources"], [])
                 finally:
@@ -1401,7 +1401,7 @@ def _child():
                 too_small = m.read_cited(node=nid, max_chars=200)
                 self.assertFalse(too_small["ok"], too_small)
                 msg = "; ".join(too_small.get("violations") or ())
-                m_min = re.search(r"최소 (\d+) 이상", msg)
+                m_min = re.search(r"Set it to at least (\d+)", msg)
                 self.assertIsNotNone(m_min, msg)
                 needed = int(m_min.group(1))
                 self.assertGreater(needed, 200)
@@ -1416,7 +1416,7 @@ def _child():
                 empty_small = m.read_cited(node=empty_node["id"], max_chars=200)
                 self.assertFalse(empty_small["ok"], empty_small)
                 msg_empty = "; ".join(empty_small.get("violations") or ())
-                m_empty = re.search(r"최소 (\d+) 이상", msg_empty)
+                m_empty = re.search(r"Set it to at least (\d+)", msg_empty)
                 self.assertIsNotNone(m_empty, msg_empty)
                 empty_needed = int(m_empty.group(1))
                 self.assertGreater(empty_needed, 200)
@@ -2362,7 +2362,7 @@ def _child():
                             other = dict(remote, rid=core._next_rid(remote["rid"]), provenance_seen=[])
                             with path.open("a", encoding="utf-8") as f:
                                 f.write(json.dumps(other) + "\n")
-                            with self.assertRaisesRegex(ValueError, "다시 검토"):
+                            with self.assertRaisesRegex(ValueError, "Review again"):
                                 provenance.recover_revert(v, reg, one)
                         branches = approvals.divergence(v, reg)
                         self.assertEqual(len(branches), 2 if fork else 1)
@@ -2730,19 +2730,19 @@ def _child():
                         VAULT, {"key": "r2-dom-raw-create", "sources": [r1], "hub": "DomR2"},
                         title="DomR2RawCreate", summary="bad", body="Domain raw 금지.",
                         drafter="fable-5", space=dom_space)
-                self.assertTrue(any("Domain 노드는 인용 기록" in v for v in d_create.exception.violations))
+                self.assertTrue(any("Domain nodes cannot directly distill or reaffirm citation records" in v for v in d_create.exception.violations))
                 with self.assertRaises(write.WriteError) as d_mixed:
                     D.update_node(
                         VAULT, {"key": "r2-dom-mixed-upd", "sources": [scope_src["id"], r1], "hub": "DomR2"},
                         name=dom_node["id"], body="기존 Domain 결정 문장이 여기에 있습니다.\n\n혼합 시도.",
                         expect_hash=core.sha256_file(VAULT.root / dom_node["path"]))
-                self.assertTrue(any("Domain 노드는 인용 기록" in v for v in d_mixed.exception.violations))
+                self.assertTrue(any("Domain nodes cannot directly distill or reaffirm citation records" in v for v in d_mixed.exception.violations))
                 with self.assertRaises(write.WriteError) as d_cov:
                     D.record_covered(
                         VAULT, {"key": "r2-dom-raw-cov", "sources": [r1],
                                 "covered_by": "기존 Domain 결정 문장이 여기에 있습니다."},
                         name=dom_node["id"])
-                self.assertIn("Domain 노드는 인용 기록", str(d_cov.exception))
+                self.assertIn("Domain nodes cannot directly distill or reaffirm citation records", str(d_cov.exception))
                 self.assertEqual(len(provenance.read_rows(VAULT)), before_rows)
                 # Scope 노드만 출처로 삼는 Domain 증류는 정상 허용
                 d_ok = D.create_node(
@@ -2758,13 +2758,13 @@ def _child():
                 self.assertEqual(ledger_only["distillation"]["status"], "complete", ledger_only)
                 with self.assertRaises(write.WriteError) as mv_err:
                     node_moves.move_nodes(VAULT, [ledger_only["id"]], dom_space)
-                self.assertTrue(any("Domain의 인용 기록 직접 참조(출처 원장)" in v for v in mv_err.exception.violations),
+                self.assertTrue(any("Direct reference from Domain to a citation record (provenance ledger)" in v for v in mv_err.exception.violations),
                                 mv_err.exception.violations)
                 # 3) P1-1: topology_check 가 Domain 노드의 활성 원료 provenance 를 전역 위반으로 잡는다
                 s_r2 = D._source(VAULT, r2, graph.Index(VAULT))
                 bad_eid = provenance.record_distilled(VAULT, "r2-manual-dom-prov", dom_node["id"], [s_r2])
                 topo_errs = topology.topology_check(VAULT, graph.Index(VAULT))
-                self.assertTrue(any("Domain의 인용 기록 직접 참조(출처 원장)" in e and "DomR2Existing" in e
+                self.assertTrue(any("Direct reference from Domain to a citation record (provenance ledger)" in e and "DomR2Existing" in e
                                     for e in topo_errs), topo_errs)
                 # 승인본 blob 매칭도 Domain+raw 를 거부한다
                 self.assertFalse(ds.approved_blob_matches(

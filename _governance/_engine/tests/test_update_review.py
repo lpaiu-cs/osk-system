@@ -431,7 +431,7 @@ mixed = update_health.compare(PASS, {**PASS, 'migrations': counted['migrations']
                                      'migrations_unread': counted['migrations_unread']})
 assert mixed['migrations'] == {'센 이행': 3}, mixed
 assert mixed['migrations_unread'] == {'못 센 이행': 'PermissionError: denied'}, mixed
-assert '1종 3건' in mixed['instruction'] and 'migrations_unread' in mixed['instruction'], mixed
+assert 'Pending migrations by type: 1. Total items: 3' in mixed['instruction'] and 'migrations_unread' in mixed['instruction'], mixed
 half_read = update_health.compare({'error': 'old engine'}, {**PASS, 'migrations_unread': {'못 센 이행': 'x'}})
 assert half_read['migrations_unread'] == {'못 센 이행': 'x'} and 'migrations_unread' in half_read['instruction']
 
@@ -451,17 +451,17 @@ many = update_health.compare({**B, 'failures': {}}, {**B, 'failures': {'근거 �
 assert many['introduced'] == {'근거 절': {'count': 9, 'examples': ['n0', 'n1', 'n2']}}, many
 clean = update_health.compare(PASS, PASS)
 assert clean['introduced'] == {} and clean['preexisting'] == {} and clean['resolved'] == 0, clean
-assert clean['instruction'] == '갱신 앞뒤 점검에 걸린 것이 없다.', clean
+assert clean['instruction'] == 'The checks found no issues before or after the update.', clean
 same = update_health.compare(B, B)
 assert same['introduced'] == {} and 'introduced' not in same['instruction'], same
-assert '이번 갱신 때문이 아니다' in same['instruction'], same
+assert 'The update did not cause them' in same['instruction'], same
 # A side that could not be measured is said so, never guessed.
 assert update_health.compare(B, {'error': 'boom'}) == {'error': 'boom', 'instruction': update_health.UNCHECKED}
 half = update_health.compare({'error': 'old engine'}, A)
 assert half['before'] == {'error': 'old engine'} and half['unsplit'] == {'근거 절': 4, '새 검사': 1}, half
 assert 'introduced' not in half and 'preexisting' not in half and half['migrations'] == {'이행': 4}, half
 assert half['instruction'].startswith(update_health.UNSPLIT) and 'doctor --migrate' in half['instruction'], half
-assert update_health.compare({'error': 'old engine'}, PASS)['instruction'] == '갱신 앞뒤 점검에 걸린 것이 없다.'
+assert update_health.compare({'error': 'old engine'}, PASS)['instruction'] == 'The checks found no issues before or after the update.'
 
 # A live confirmation ticket is what makes an `--apply` able to write.
 ticket = core.local_lock_path(update.CONFIRMATION, VAULT.root)
@@ -547,7 +547,7 @@ def engine_files(home, health):
         '    health["argv"] = sys.argv[1:]\n'
         'sys.stdout.buffer.write(json.dumps(health).encode())\n', encoding='utf-8')
 OTHER = Vault.open(VAULT.root.parent / 'other')
-assert '설치된 엔진이 없다' in update_health.measure(OTHER)['error']
+assert 'No engine is installed' in update_health.measure(OTHER)['error']
 installed = OTHER.root / '_governance/_engine'
 engine_files(installed, {'verdict': 'FAIL', 'failures': {'가': ['a: x']}, 'migrations': {'이행': 2}})
 seen = update_health.measure(OTHER)
@@ -558,7 +558,7 @@ for bad in ({'verdict': 'FAIL', 'failures': {'가': ['a']}, 'migrations': {'이�
             {'verdict': 'FAIL', 'failures': {'가': 'a'}, 'migrations': {}},
             {'verdict': 'FAIL', 'failures': {}}, ['not', 'a', 'report']):
     engine_files(installed, bad)
-    assert update_health.measure(OTHER) == {'error': '점검 출력의 꼴이 다르다'}, bad
+    assert update_health.measure(OTHER) == {'error': 'Unexpected check output format'}, bad
 # An engine from before this check answers with its usage; the last line is the reason.
 (installed / 'osk/cli.py').write_text(
     'import sys\nsys.exit("usage: osk ...\\nosk: error: unrecognized arguments: --health full")\n')
@@ -593,7 +593,7 @@ code, rep = command()
 assert not code and rep['applied'], rep
 assert rep['engine_rev'] == epoch.measure_at(VAULT.root / '_governance/_engine') != epoch.UNKNOWN
 h = rep['health']
-assert '설치된 엔진이 없다' in h['before']['error'] and h['unsplit'] == {'가': 2}, h
+assert 'No engine is installed' in h['before']['error'] and h['unsplit'] == {'가': 2}, h
 assert h['after'] == {'verdict': 'FAIL', 'failures': 2} and 'introduced' not in h, h
 # Next version: "before" is what the installed engine saw, "after" what the new one sees.
 release('v9.52.0', NEW)
@@ -723,7 +723,7 @@ mixed = {**clean, 'containment': [row, {'harness': 'antigravity', 'at': held['at
                                       'evidence': None, 'output': None}]}
 h = applied({'error': 'before unavailable'}, measure(mixed))['health']
 assert h['containment'] == mixed['containment'] and h['containment_cleared'] == ['claude'], h
-assert '해제했다' in h['instruction'] and 'antigravity(legacy)' in h['instruction'], h
+assert 'Background review unblocked' in h['instruction'] and 'antigravity(legacy)' in h['instruction'], h
 assert update_health.CLEAR not in h['instruction'] and json.loads(status.read_bytes()) == {'antigravity': held}
 '''
             result = subprocess.run([sys.executable, '-c', script],

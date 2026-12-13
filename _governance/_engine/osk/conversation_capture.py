@@ -81,7 +81,8 @@ def _capture_recovery(vault: Vault, s: dict) -> dict:
             "dependency": "The source exists, but this vault's .venv lacks `zstandard`, which is needed to "
                           "decompress the Codex file (`.jsonl.zst`). Reinstall the dependencies listed in `_governance/_engine/requirements.txt`, "
                           "then capture the same conversation.",
-            "read": "원본을 끝까지 읽지 못했다(쓰이는 중이었거나 읽기 실패) — 같은 대화를 다시 capture한다.",
+            "read": "Could not read the entire source. It may still be updating or the read failed. Capture "
+                    "the same conversation again.",
             "replay": "Verify the tracked turn order and the source prefix (including inherited parent "
                       "turns). Do not reset existing coordinates or the review cursor.",
         }
@@ -118,11 +119,12 @@ def _refusal_advice(s: dict, phase: str, basis: str) -> dict:
     mark = s.get("capture_refused")
     if not (isinstance(mark, dict) and mark.get("engine") == epoch.loaded() != epoch.UNKNOWN):
         return {"state": "retryable", "phase": phase, "basis": basis,
-                "next_action": "다른 판의 엔진이 거부한 포착이다. 지금 엔진으로 같은 대화를 다시 capture한다 — 하루 묶음이 한다."}
+                "next_action": "A different engine version rejected capture. The daily batch will retry the "
+                               "same conversation with the current engine."}
     return {"state": "refused", "phase": phase, "basis": basis,
-            "next_action": "같은 원본은 다시 capture해도 같은 자리에서 거부된다 — 대화가 이어져 원본이 바뀌거나 "
-                           "엔진이 고쳐져야 풀린다. 대화마다 손으로 되살리지 않는다: `doctor --vault`의 포착 막힘을 "
-                           "사용자에게 보인다. 기존 좌표나 검토 커서를 초기화하지 않는다."}
+            "next_action": "The same source will fail at the same point until the conversation changes or "
+                           "the engine is fixed. Show the user Capture blocked in `doctor --vault`. Do not "
+                           "recover conversations individually or reset coordinates or review cursors."}
 
 
 def state_view(vault: Vault, s: dict) -> dict:

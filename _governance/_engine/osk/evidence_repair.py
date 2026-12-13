@@ -48,18 +48,20 @@ from . import (approvals, contract, core, distillation_store, evidence, evidence
 from .core import posix_rel, sha256_bytes
 from .vault import Vault
 
-RULE = "관측 절 수리 (헌법 제8조 6항 · 시행령 §1 5항)"
-UNSOURCED = "출처 미확인 관측"
-UNSOURCED_NOTE = ("관측 절에 있었으나 출처를 확인할 수 없어 옮긴 줄이다. 출처를 찾으면 관측 절에 형식대로 "
-                  "다시 적고 여기서 지운다.")
-STRAY_PROSE = "끝이 아닌 자리의 관측 절에 줄이 아닌 글이 있다 — 어디까지가 관측인지 사람이 가른다"
-MALFORMED = "형식이 다른 관측 줄"
-SPLIT = "수리가 증류의 보존 단위를 가른다 — 무엇이 이었는지 기계가 말할 수 없다"
-LOST = ("수리하면 근거로 서던 줄이 관측 절에서 빠진다 — 옮기는 글이 절의 경계를 바꾼다(닫히지 않은 코드 구획 "
-        "등). 그 글을 먼저 손으로 정리한다")
+RULE = "Observation section repair (Constitution Art. 8(6) · Bylaws §1(5))"
+UNSOURCED = "Unverified observations"
+UNSOURCED_NOTE = ("These lines were moved from the observation section because their sources could not be "
+                  "verified. Once you find a source, rewrite the line in the required format there and "
+                  "remove it here.")
+STRAY_PROSE = "A non-final observation section contains other text. A person must identify the observation lines."
+MALFORMED = "Malformed observation line"
+SPLIT = ("Repair would split a unit preserved during distillation. The original grouping cannot be inferred "
+         "automatically.")
+LOST = ("Repair would remove a valid evidence line from the observation section. The moved text changes the "
+        "section boundaries (for example, an unclosed code block). Fix that text manually first.")
 ACTIONS = ("merge", "lift", "normalize", "demote")
-LABEL = {"merge": "관측 절 합치기", "lift": "링크 줄을 본문으로", "normalize": "줄 바로잡기",
-         "demote": "출처 미확인으로 내리기", "hold": "보류"}
+LABEL = {"merge": "Merge observation sections", "lift": "Move link lines to the body", "normalize": "Correct lines",
+         "demote": "Move to Unverified observations", "hold": "Deferred"}
 
 _ATX = re.compile(r"^ {0,3}(#{1,2})(?:[ \t]+(.*?))?[ \t]*$")
 _LINK_LINE = re.compile(r"^- \[\[[^\[\]]+\]\][ \t]*$")
@@ -389,10 +391,10 @@ def _rest(ctx: _Ctx, body: str) -> list[dict]:
 
 
 def _unsourced(head: str, groups: list[list[str]]) -> str:
-    """본문 끝의 `## 출처 미확인 관측` 절에 단위들을 잇는다 — 없으면 연다."""
+    """본문 끝의 출처 미확인 절(두 언어)에 단위들을 잇는다. 없으면 영어로 연다."""
     heads = _headings(head)
     head = head.rstrip("\n")
-    if heads and heads[-1][1:] == (2, UNSOURCED):
+    if heads and heads[-1][1:] in ((2, UNSOURCED), (2, "출처 미확인 관측")):
         return head + "\n" + "\n".join(_spaced(groups, head.rsplit("\n", 1)[-1]))
     return head + f"\n\n## {UNSOURCED}\n\n{UNSOURCED_NOTE}\n\n" + "\n".join(_spaced(groups, ""))
 
@@ -469,21 +471,22 @@ def _lost(old_body: str, new_body: str, actions: list[dict]) -> bool:
 def _unsafe(ctx: _Ctx, path: Path, node_id: str, old: bytes, new: bytes, grew: bool) -> str | None:
     """고친 바이트를 쓰면 안 되는 까닭 — 없으면 None."""
     if grew:
-        return "수리한 뒤 위반이 늘어난다"
+        return "Repair would increase the violation count"
     def errors(data: bytes) -> set:      # 쓰기 경로가 노드 하나에 하는 판정 — 계약과 나가는 참조의 위상
         node = contract.parse_bytes(path, data)
         return set(node_checks.node_errors(ctx.vault, path, node, node.body, ctx.idx))
     try:
         broke = errors(new) - errors(old)
     except ValueError as e:
-        return f"수리한 본문이 노드로 읽히지 않는다: {e}"
+        return f"The repaired body cannot be parsed as a node: {e}"
     if broke:       # 줄을 바로 적으면 그 좌표가 참조로 서고, 그 참조가 다른 규칙을 어길 수 있다(Domain의 인용 기록 등)
-        return f"수리한 노드가 계약이나 참조 위상을 어긴다: {sorted(broke)[0]}"
+        return f"The repaired node violates a contract or reference topology rule: {sorted(broke)[0]}"
     moved = sorted(h for h in ctx.cited.get(node_id, ())
                    if rechecks.heading_range(old, h) != rechecks.heading_range(new, h))
     if moved:       # 제목 이행과 같은 규칙이다 — 확인을 받아도, 재검토 기록을 이어 적어도 끊긴 참조는 돌아오지 않는다
         return ("Referenced by heading (" + ", ".join(f"`#{h}`" for h in moved)
-                + ") — 고치면 그 범위가 달라진다(인용은 재검토 후보가 되고, 링크는 가리키던 곳을 잃는다)")
+                + (") — Repair would change the section boundaries (citations would need rechecking and "
+                   "links would lose their targets)"))
     return None
 
 
@@ -548,19 +551,19 @@ def manifest_lines(items: list[dict], day: str) -> list[str]:
     """전수 목록 — 노드마다 고칠 단위의 전후, 보류, 남는 위반. 계획을 보일 때와 적용할 때 같은 글이다.
     여러 행인 단위는 행마다 들여 적는다."""
     c = counts(items)
-    head = [f"# 관측 절 수리 — {day}", "",
-            f"규칙 `{RULE}`. 글은 버리지 않는다 — 줄을 옮기거나 좌표 칸을 바로 적을 뿐이다. frontmatter와 "
-            "수정시간은 그대로다.", "",
-            f"## 대상 — 노드 {c['nodes']}개 · " + " · ".join(f"{LABEL[a]} {c[a]}" for a in ACTIONS)
-            + f" · 보류 {c['hold']} · 남는 위반 {c['remaining']}건", ""]
+    head = [f"# Observation section repair — {day}", "",
+            f"Rule `{RULE}`. All text is preserved. Only line placement and the coordinate field may "
+            "change. Frontmatter and modification time stay unchanged.", "",
+            f"## Targets — nodes: {c['nodes']} · " + " · ".join(f"{LABEL[a]} {c[a]}" for a in ACTIONS)
+            + f" · deferred: {c['hold']} · violations left: {c['remaining']}", ""]
     for it in items:
-        head.append(f"### `{it['path']}`" + (f" — 쓰지 않는다: {it['reason']}" if it.get("reason") else ""))
+        head.append(f"### `{it['path']}`" + (f" — Write skipped: {it['reason']}" if it.get("reason") else ""))
         for a in it["actions"]:
             first, *more = a["old"].split("\n")
             head.append(f"- {LABEL[a['action']]}: {first}" + (f" — {a['reason']}" if a.get("reason") else ""))
             head.extend(f"  {line}" for line in more)
             head.extend(f"  - → {new}" for new in a.get("new", []))
-        head.extend(f"- 남는 위반: {e}" for e in it["remaining"])
+        head.extend(f"- Remaining violation: {e}" for e in it["remaining"])
         head.append("")
     return head
 
@@ -573,8 +576,9 @@ def _confirmed(planned: list[list[str]], expect) -> None:
     ok = {tuple(e) for e in expect}
     extra = sorted(t[0] for t in planned if tuple(t) not in ok)
     if extra:
-        raise RuntimeError("확인받지 않았거나 확인 뒤 바뀐 노드가 수리 계획에 들었다 — 쓰지 않았다. "
-                           "`osk doctor --repair`로 새 확인을 받는다: " + ", ".join(extra))
+        raise RuntimeError("The repair plan includes nodes that were never confirmed or changed after "
+                           "confirmation. Nothing was written. Run `osk doctor --repair` for a new "
+                           "confirmation: " + ", ".join(extra))
 
 
 def _carry_receipts(vault: Vault, it: dict, after: str) -> None:
@@ -613,7 +617,7 @@ def apply(vault: Vault, expect=None, demote: bool = False) -> dict:
             rewritten[it["id"]] = (old, it["new"])
         carried = rechecks.carry_mechanical_edits(vault, graph.Index(vault), rewritten)
         regions = sorted({r for it in todo for r in approvals.containing_regions(vault, it["path"])})
-        close = ["## Results", "", f"- 쓴 노드 {len(todo)}개 · 이어 적은 재검토 기록 {carried}행",
+        close = ["## Results", "", f"- Nodes written: {len(todo)} · recheck records appended: {carried}",
                  "- Protected regions: " + (", ".join(regions) + " — user approval (`osk approve`) is required"
                                   if regions else "None"), ""]
         core.atomic_write(manifest, ("\n".join(head) + "\n" + "\n".join(close)).encode("utf-8"))

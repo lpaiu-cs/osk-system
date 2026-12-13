@@ -135,14 +135,16 @@ def _revert_plan(vault: Vault, path: Path, retry_region: str | None = None) -> d
     reg = plan["region"]
     head = approvals.region_record(vault, reg)
     if not head or head["rid"] != plan["prior"]:
-        raise ValueError(f'반려 중 승인 기록이 바뀌었다 — 복구 계획을 보존했다. osk revert "{reg}" --recover 명령으로 검토하라')
+        raise ValueError("The approval record changed during the revert. The recovery plan was preserved. "
+                         f"Review it with osk revert \"{reg}\" --recover")
     tree = region_tree.working_tree_hash(vault, reg)
     if tree == plan["target_tree"]:
         plan["restored"] = True
     elif tree is not None and tree == plan.get("before_tree"):
         return None
     elif retry_region != reg:
-        raise ValueError(f"반려 복원 여부가 불확실하다 — 외부 변경을 백업하고 차이를 검토한 뒤 다시 반려하라: {reg}")
+        raise ValueError("Revert restoration is uncertain. Back up external changes, review the diff and "
+                         f"retry the revert: {reg}")
     return plan
 
 
@@ -152,7 +154,7 @@ def _missing_revocations(rows: list[dict], targets: dict[str, str]):
         if eid in revoked:
             continue
         if events.get(eid, {}).get("node_id") != nid:
-            raise ValueError(f"반려할 출처를 확인할 수 없다: {eid}")
+            raise ValueError(f"Could not verify the source to revert: {eid}")
         yield eid, nid
 
 
@@ -170,7 +172,7 @@ def apply_revocations(vault: Vault, targets: dict[str, str]) -> None:
     """변경 잠금 안에서 반려 당시 확정한 출처 중 아직 취소되지 않은 것만 기록한다."""
     for eid, nid in _missing_revocations(ledger_read(vault.provenance), targets):
         if not record_revoked(vault, eid, nid):
-            raise ValueError(f"반려한 출처를 취소하지 못했다: {eid}")
+            raise ValueError(f"Could not cancel the reverted source: {eid}")
 
 
 def finish_revert(vault: Vault, *, retry_region: str | None = None) -> dict[str, str]:
@@ -191,22 +193,22 @@ def recovery_review(vault: Vault, region: str) -> dict:
     """승인 계보가 달라진 미확정 반려만 사용자가 다시 판단한다. 일반 조회·동기화는 이 길을 쓰지 않는다."""
     path = revert_plan_path(vault)
     if not path.is_file():
-        raise ValueError("중단된 반려가 없다")
+        raise ValueError("No interrupted revert")
     plan = json.loads(path.read_text(encoding="utf-8"))
     if plan["region"] != region or plan["restored"]:
-        raise ValueError("이 영역의 미확정 반려가 아니다")
+        raise ValueError("This is not a pending revert for this region")
     recs = approvals.records(vault)
     branches = approvals.divergence(vault, region, recs)
     work = region_tree.working_tree_hash(vault, region)
     if not branches or approvals.ledger_is_damaged(vault, recs) or work is None:
-        raise ValueError("승인 기록 또는 작업본을 확인할 수 없다 — 복구 계획을 보존했다")
+        raise ValueError("Could not verify the approval record or working copy. The recovery plan was preserved")
     rids = [r["rid"] for r in branches]
     if rids == [plan["prior"]]:
-        raise ValueError("반려 당시의 승인 기록이 그대로다 — --recover 없이 반려하라")
+        raise ValueError("The approval record is unchanged since the revert. Revert without --recover")
     seen, accepted = approvals.provenance_ancestry(region, recs, rids)
     rows = ledger_read(vault.provenance)
     if not seen.issubset({r.get("rid") for r in rows}):
-        raise ValueError("승인된 출처 기록이 빠져 있다 — 복구 계획을 보존했다")
+        raise ValueError("The approved source record is missing. The recovery plan was preserved")
     protected = accepted_event_ids(rows, seen)
     events = event_index(rows)["by_eid"]
     targets = {eid: nid for eid, nid in _missing_revocations(rows, plan["targets"])
@@ -220,7 +222,8 @@ def recover_revert(vault: Vault, region: str, reviewed: dict) -> None:
     """사용자가 확인한 취소만 기록한다. 파일 복원과 봉합 승인은 별개로 남긴다."""
     with mutation_lock(vault):
         if recovery_review(vault, region) != reviewed:
-            raise ValueError("검토한 반려 계획·승인 기록·작업본·출처가 달라졌다 — 다시 검토하라")
+            raise ValueError("The reviewed revert plan, approval record, working copy or source changed. "
+                             "Review again")
         if reviewed["targets"]:
             apply_revocations(vault, reviewed["targets"])
         revert_plan_path(vault).unlink()
@@ -232,17 +235,17 @@ def schema_errors(rows: list[dict]) -> list[str]:
     seen: dict[str, tuple] = {}
     for i, r in enumerate(rows, 1):
         if r.get("version") != 1:
-            errs.append(f"행{i}: 지원하지 않는 version {r.get('version')!r}")
+            errs.append(f"Line {i}: unsupported version {r.get('version')!r}")
         eid = r.get("event_id")
         if not isinstance(eid, str) or not eid.strip():
-            errs.append(f"행{i}: event_id 부재")
+            errs.append(f"Line {i}: missing event_id")
             continue
         sig = _row_signature(r)
         if sig is None:
-            errs.append(f"행{i}: 필수 필드 위반(kind={r.get('kind')!r})")
+            errs.append(f"Line {i}: required field violation (kind={r.get('kind')!r})")
             continue
         if eid in seen and seen[eid] != sig:
-            errs.append(f"행{i}: event_id 충돌 {eid} — 같은 논리 이벤트에 서로 다른 페이로드")
+            errs.append(f"Line {i}: event_id conflict {eid} — different payloads for the same logical event")
         else:
             seen[eid] = sig
     return errs
@@ -270,7 +273,7 @@ def _build_event(eid: str, r: dict, sig: tuple) -> dict:
 def _conflict_entry(eid: str, prev_row: dict | None, row: dict) -> dict:
     nids = {nid.strip() for x in (prev_row, row) if isinstance(x, dict)
             and isinstance((nid := x.get("node_id")), str) and nid.strip()}
-    return {"event_id": eid, "node_ids": nids, "reason": "event_id 페이로드 충돌"}
+    return {"event_id": eid, "node_ids": nids, "reason": "event_id payload conflict"}
 
 
 def _scan_events(rows: list[dict]) -> tuple[dict[str, dict], dict[str, dict], set[str]]:

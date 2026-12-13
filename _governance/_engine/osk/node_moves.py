@@ -145,8 +145,8 @@ def _move_provenance_errors(vault: Vault, moved: dict, after: dict) -> list[str]
     try:
         prov_raw = provenance.active_raw_refs_by_node(vault)
     except (OSError, ValueError) as e:
-        raise WriteError(f"출처 원장을 읽을 수 없어 Domain 이동을 진행하지 않았다: {e}") from e
-    return [f"Domain의 인용 기록 직접 참조(출처 원장): {src.stem} → {ref}"
+        raise WriteError(f"Could not read the provenance ledger. The Domain move did not proceed: {e}") from e
+    return [f"Direct reference from Domain to a citation record (provenance ledger): {src.stem} → {ref}"
             for src, n in to_domain for ref in prov_raw.get(n.id, ())]
 
 

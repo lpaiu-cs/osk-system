@@ -110,18 +110,18 @@ def _daemon_items(vault: Vault) -> list[dict]:
     try:
         manager = services.backend(vault)
         if manager and any(services.owns(vault, "sync", r["name"], r["tokens"]) for r in manager.entries()):
-            traces.append("서비스 등록")
+            traces.append("Service registration")
     except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError) as exc:
-        errors.append(f"서비스 등록 조회 실패({type(exc).__name__})")
+        errors.append(f"Service lookup failed ({type(exc).__name__})")
     try:
         if daemon_control.daemon_pids(vault):
-            traces.append("실행 중인 프로세스")
+            traces.append("Running process")
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
-        errors.append(f"프로세스 조회 실패({type(exc).__name__})")
+        errors.append(f"Process lookup failed ({type(exc).__name__})")
     if traces:
-        detail = f"데몬 흔적 있음({', '.join(traces)}) · 마지막 동기화 확인 불가"
+        detail = f"Daemon traces found ({', '.join(traces)}). Last sync unknown."
         return [_item("warn", "Sync Daemon", " · ".join([detail, *errors]),
-                      "이 저장소의 데몬이 실행 중인지와 로그를 확인한다. 마지막 주기 기록이 남으면 다시 점검한다.")]
+                      "Check this vault's daemon and logs. Recheck after the next cycle is recorded.")]
     return [_item("info", "Sync Daemon", " · ".join(errors))] if errors else []
 
 
@@ -130,9 +130,9 @@ def _workflow_items(vault: Vault) -> list[dict]:
     if not leftover:
         return []
     return [_item(
-        "warn", "정본 워크플로",
-        f"정본의 GitHub Actions 워크플로({', '.join(leftover)})가 개인 vault에 남아 있다 — "
-        "main에 push할 때마다 정본 CI가 돌 수 있다",
+        "warn", "Upstream workflows",
+        f"Upstream GitHub Actions workflows ({', '.join(leftover)}) remain in this private vault. Each push "
+        "to main may run upstream CI.",
         canonical_workflow_fix(leftover),
     )]
 
@@ -187,7 +187,7 @@ def _mcp(vault: Vault, adapter, servers: list[dict]) -> list[dict]:
         for s in mine:
             where, prefix = f"{s['name']} ({s['file']})", base.before(s["tokens"], server)
             if s.get("disabled"):
-                out.append(_item("warn", "MCP", f"{where} · 등록은 있으나 비활성화됐다", "호스트에서 MCP 등록을 확인한다"))
+                out.append(_item("warn", "MCP", f"{where} · Registered but disabled", "Check MCP registration in the host."))
             elif not _runnable(s["tokens"][0]):
                 out.append(_item("fail", "MCP", f"Python executable for {s['name']} not found: "
                                                 f"{s['tokens'][0]} ({s['file']})",
@@ -272,10 +272,12 @@ def _hook(vault: Vault, adapter, event: str, hooks: list[dict], run: dict | None
 
 def _delivery(start: dict | None, status: dict) -> dict | None:
     if status["checks"]["mcp"]:
-        return _item("ok", "Delivery", "첫 입력 처리 후 같은 대화의 확인용 overview가 불렸다")
+        return _item("ok", "Delivery", "Verification overview called in the same conversation after the "
+                                       "first input.")
     if isinstance(start, dict) and start.get("session"):
-        return _item("info", "Delivery", f"session={start['session']} · 프로젝트 키만으로는 전달 여부를 알 수 없다",
-                     '새 대화 첫 입력으로 "osk 활성화 확인"을 요청한다')
+        return _item("info", "Delivery", f"session={start['session']} · The project key alone cannot "
+                                         "confirm delivery.",
+                     f"Start a new conversation and send “{activation.CHECK_PROMPT}” as the first message.")
     return None
 
 
@@ -292,7 +294,7 @@ def _version(vault: Vault, adapter, cli: str | None, ran: dict | None = None) ->
                 executable = native_cli.resolve(configured)
                 version = native_cli.codex_version(executable)
                 if version:
-                    return _item("info", "Version", f"설정된 fork CLI {version}")
+                    return _item("info", "Version", f"Configured fork CLI {version}")
         except (OSError, ValueError):
             pass
     try:
@@ -313,19 +315,20 @@ def _version(vault: Vault, adapter, cli: str | None, ran: dict | None = None) ->
                 return _item("info", "Version", f"PATH CLI {version}")
         except (OSError, subprocess.TimeoutExpired):
             pass
-    return _item("info", "Version", "알 수 없다")
+    return _item("info", "Version", "Unknown")
 
 
-BREACH_CLEAR = ("`osk doctor --repair`가 이 기록을 지운다 — 첫 실행은 계획만 보이고, 확인 뒤 1시간 안의 같은 실행이 "
-                "적용한다. 지운 뒤 각 대화는 10분 안에 백그라운드 검토로 돌아온다")
-BREACH_STAYS = ("그 실행의 `stdout.txt`에서 허용 밖 도구가 왜 불렸는지 보고 엔진을 고친다 — 고친 엔진에서 "
-                "`osk doctor --repair`가 다시 판정한다")
-_BREACH_UNJUDGED = {"missing": "그 실행을 이 기기에서 찾지 못해 다시 판정할 수 없다",
-                    "changed": "그 실행의 stdout이 위반을 적을 때의 것이라고 확인되지 않는다 — 남은 것에서 위반을 "
-                               "찾지 못한 것은 위반이 오판이었다는 증거가 아니다"}
-BREACH_MANUAL = ("다시 켜려면 사용자가 직접 터미널에서 `fork unseal --harness <이름>`으로 판정과 원본 경로를 "
-                 "확인하고 결정한다. 에이전트가 대신 실행하지 않는다")
-BREACH_LEGACY = "그 실행의 stdout.txt에서 걸린 호출을 사용자와 함께 살펴본다. " + BREACH_MANUAL
+BREACH_CLEAR = ("`osk doctor --repair` clears this record. The first run shows a plan. Confirm and rerun "
+                "within one hour to apply. Each conversation resumes background reviews within 10 minutes "
+                "of removal.")
+BREACH_STAYS = ("Check the run's `stdout.txt` for the reason a disallowed tool was called. Fix the engine, "
+                "then reassess with `osk doctor --repair`.")
+_BREACH_UNJUDGED = {"missing": "Cannot reassess because the run is missing from this device.",
+                    "changed": "The run's stdout cannot be verified against the original audit. Finding no "
+                               "violation in the remaining output does not prove a false positive."}
+BREACH_MANUAL = ("To resume, the user must run `fork unseal --harness <name>` in a terminal, review the "
+                 "finding and source path, and decide. The agent must never run it on their behalf.")
+BREACH_LEGACY = "Inspect the flagged call in stdout.txt together with the user. " + BREACH_MANUAL
 
 
 def _breach(vault: Vault, adapter) -> dict | None:
@@ -340,21 +343,27 @@ def _breach(vault: Vault, adapter) -> dict | None:
         if not b:
             return None
     except (OSError, ValueError) as exc:
-        return _item("warn", "fork 봉쇄", f"봉쇄 위반 기록이 있어 모든 대화를 세션 안에서 검토한다 — 다시 판정하지 못했다: {exc}")
-    head = (f"{_kst(b['at']) if b['at'] is not None else '때를 모르는'} 봉쇄 위반 기록"
-            f"({', '.join(b['tools']) or '도구 없음'}) 뒤로 모든 대화를 세션 안에서 검토한다")
+        return _item("warn", "Fork containment", "A containment violation moved all conversation reviews into the "
+                                        f"session. Reassessment failed: {exc}")
+    head = ("Since the containment violation recorded at "
+            f"{_kst(b['at']) if b['at'] is not None else 'an unknown time'} ({', '.join(b['tools']) or 'No tools'}), "
+            "all conversations use in-session review.")
     if b["clear"]:
-        return _item("warn", "fork 봉쇄", f"{head} — 지금 엔진으로 그 실행({b['output']})을 다시 보면 위반이 아니다",
+        return _item("warn", "Fork containment", f"{head} — The current engine finds no violation when rechecking "
+                                        f"this run ({b['output']}).",
                      BREACH_CLEAR)
     if b["basis"] == "legacy":
-        then = (f"그때의 규칙으로는 {', '.join(b['tools'])}가 다시 나오고 지금 엔진으로는 위반이 아니다" if b["reproduced"]
-                else "그때의 규칙으로도 기록된 위반이 다시 나오지 않는다 — 그 stdout은 감사 때와 다르다")
-        return _item("warn", "fork 봉쇄", f"{head} — 실행을 적지 않던 v6.2.6 이전 기록이라 그 실행({b['output']})의 "
-                     f"stdout이 감사 때 그대로인지 확인할 수 없다. {then}", BREACH_LEGACY)
+        then = (f"The original rules flag {', '.join(b['tools'])} again. The current engine finds no "
+                "violation." if b["reproduced"]
+                else ("Even the original rules cannot reproduce the recorded violation. This stdout differs "
+                      "from the audited output."))
+        return _item("warn", "Fork containment", f"{head} — This record is from v6.2.6 or earlier and lacks the "
+                                        f"evidence needed to verify that stdout for {b['output']} matches "
+                                        f"the original audit. {then}", BREACH_LEGACY)
     if b["basis"] == "breach":
-        return _item("warn", "fork 봉쇄", f"{head} — 지금 엔진으로도 위반이다: "
-                     f"{', '.join(b['violations'])} ({b['output']})", BREACH_STAYS)
-    return _item("warn", "fork 봉쇄", f"{head} — {_BREACH_UNJUDGED[b['basis']]} ({b['output'] or b['reason']})",
+        return _item("warn", "Fork containment", f"{head} — The current engine also confirms a violation: "
+                                        f"{', '.join(b['violations'])} ({b['output']})", BREACH_STAYS)
+    return _item("warn", "Fork containment", f"{head} — {_BREACH_UNJUDGED[b['basis']]} ({b['output'] or b['reason']})",
                  BREACH_MANUAL)
 
 
@@ -386,24 +395,26 @@ def _activation_item(adapter, status: dict, verify: bool) -> dict:
     state = status["state"]
     detail = f"{state} · {status['detail']}"
     if state == "active":
-        return _item("ok", "활성화", detail)
+        return _item("ok", "Activation", detail)
     if status["applied"] and not status["used"] and not any(status["checks"].values()):
-        detail = "설정 적용됨 · 첫 대화 1턴 확인 대기 · " + detail
+        detail = "Settings applied · Awaiting first-turn verification · " + detail
     if state == "unused" and not verify:
-        return _item("info", "활성화", "이 저장소를 연결하지 않은 앱")
-    fix = (f"setup.py --harness {adapter.name}로 등록을 확인한다. {adapter.reload}. "
-           f'새 대화 첫 입력으로 "osk 활성화 확인"을 요청한 뒤 doctor --harness {adapter.name} --verify로 확인한다')
+        return _item("info", "Activation", "App not connected to this vault")
+    fix = (f"Check registration with setup.py --harness {adapter.name}. {adapter.reload}. "
+           f"Send “{activation.CHECK_PROMPT}” first in a new conversation, then run "
+           f"doctor --harness {adapter.name} --verify.")
     if state == "pending" and all(v for k, v in status["checks"].items() if k != "capture"):
-        fix = "비동기 포착이 끝나도록 잠시 기다렸다가 같은 명령을 다시 실행한다. 계속되면 doctor --vault로 점검한다"
+        fix = ("Wait briefly for asynchronous capture to finish and repeat the command. If the issue persists, "
+               "run doctor --vault.")
     defect = state in {"untrusted", "mcp_only", "hooks_only", "partial"}
-    return _item("fail" if verify and defect else "warn", "활성화", detail, fix)
+    return _item("fail" if verify and defect else "warn", "Activation", detail, fix)
 
 
 def _hook_items(vault: Vault, adapter, hooks, ours, trust, ran) -> list[dict]:
     items = []
     for event, name in adapter.events.items():
         if trust.get(name) is False or any(h.get("disabled") for h in ours if h["event"] == name):
-            items.append(_item("warn", f"Hook {name}", "현재 등록이 비활성화됐거나 신뢰가 일치하지 않는다", adapter.reload))
+            items.append(_item("warn", f"Hook {name}", "The current registration is disabled or its trust record does not match.", adapter.reload))
         else:
             items.append(_hook(vault, adapter, event, hooks, ran.get(event)))
     return items
@@ -424,7 +435,7 @@ def _host(vault: Vault, adapter, records: dict, verify: bool = False) -> dict:
     blocked = adapter.fork and worker_preflight.containment_breach(vault, adapter.name)
     if not (mine or ours or ran or errors or status["used"] or blocked):
         return {**head, "in_use": False,
-                "items": [_item("info", "Installation", "이 저장소에 연결한 기록이 없다")]}
+                "items": [_item("info", "Installation", "No record of a connection to this vault")]}
     items = [_item("warn", "Config read", e) for e in errors]
     items += _mcp(vault, adapter, servers)
     items += _hook_items(vault, adapter, hooks, ours, trust, ran)
@@ -450,8 +461,8 @@ def _host(vault: Vault, adapter, records: dict, verify: bool = False) -> dict:
 V54, V52, V56 = ("Non-node derived-from → observation line (v5.4)", "Citation records in the old location → `_cited/` at the "
                                                    "vault root (v5.2)",
                  "Observation heading: `## 근거` → `# 관측` (v5.6)")
-HELD_FIX = ("이행이 옮기지 못한 옛 형식이다 — 엔진은 읽지 않는다. 노드를 읽고 까닭대로 손으로 고친다(관측 절에 "
-            "줄을 적거나 항목을 지우고, 제목을 바꾼다)")
+HELD_FIX = ("Legacy format left unmigrated. The engine cannot read it. Review the node and fix the reported "
+            "issue manually by adding observation lines, removing entries or renaming the heading.")
 
 
 def _migrations(vault: Vault) -> list[tuple[str, object, object]]:
@@ -511,8 +522,8 @@ def _migration_hold_items(holds: list[dict]) -> list[dict]:
     if not holds:
         return []
     detail = _first([f"{h['path']}({h['reason']})" for h in holds], 2)
-    return [_item("warn", "이행 보류", f"{len(holds)}개 — {detail}",
-                  "보류 사유를 먼저 해소한 뒤 `osk doctor --migrate`를 다시 실행한다")]
+    return [_item("warn", "Deferred migrations", f"Items: {len(holds)} — {detail}",
+                  "Resolve the reasons for deferral, then rerun `osk doctor --migrate`.")]
 
 
 def _vault(vault: Vault) -> list[dict]:
@@ -521,11 +532,11 @@ def _vault(vault: Vault) -> list[dict]:
     items = []
     for name, n in due:
         if isinstance(n, str):
-            items.append(_item("info", name, f"판독 실패 — {n}"))
+            items.append(_item("info", name, f"Read failed — {n}"))
         else:
             items.append(_item("warn", name, f"Items to migrate: {n}", MIGRATE_FIX) if n
                          else _item("ok", name, "Nothing to migrate"))
-    items += [_item("warn", "옛 형식 보류", f"{path} — {why}", HELD_FIX) for path, why in old_holds]
+    items += [_item("warn", "Deferred legacy formats", f"{path} — {why}", HELD_FIX) for path, why in old_holds]
     return items + _migration_hold_items(blocked)
 
 
@@ -567,8 +578,8 @@ def _plan_protected_regions(vault: Vault, migrations: list) -> list[str]:
 
 def _held_migrate_result(applied: list, holds: list[dict]) -> tuple[dict, int]:
     return {"ok": False, "applied": applied, "held": holds,
-            "instruction": "이행 보류 항목이 남아 있다 — 보류 사유를 먼저 해소한 뒤 "
-                           "`osk doctor --migrate`를 다시 실행한다"}, 1
+            "instruction": "Some migrations remain deferred. Resolve the reported issues, then rerun `osk "
+                           "doctor --migrate`."}, 1
 
 
 def migrate(vault: Vault) -> tuple[dict, int]:
@@ -608,18 +619,21 @@ def migrate(vault: Vault) -> tuple[dict, int]:
 
 
 REPAIR_TICKET = "osk-doctor-repair-confirmation.json"
-REPAIR_FIX = ("`osk doctor --repair`가 기계로 고칠 수 있는 것을 고친다 — 첫 실행은 계획만 보이고, 확인 뒤 1시간 안의 "
-              "같은 실행이 적용한다")
-REPAIR_REST = ("남는 줄은 출처를 찾아 관측 절에 형식대로 다시 적는다 — `osk doctor --repair`가 줄마다 할 일을 "
-               "지시서(`.osk/evidence-repair-orders.md`)로 낸다. 찾지 못한 줄은 `osk doctor --repair unsourced`가 "
-               "본문의 `## 출처 미확인 관측` 절로 옮긴다 — 글은 남고 근거에서만 빠진다")
-REPAIR_ORDERS = ("남는 것마다 할 일은 지시서(`work_order.file`)에 있다 — 종류(`work_order.kinds`)마다 길이 다르고, "
-                 "대화를 댄 줄에는 인용할 후보 턴이 실려 있다. 지시서대로 출처를 찾아 줄을 고친 뒤 이 명령을 다시 "
-                 "실행한다. 출처를 찾지 못한 줄은 사용자에게 알린 뒤 `osk doctor --repair unsourced`로 내린다 — 글은 "
-                 "본문의 `## 출처 미확인 관측` 절에 남고 근거에서만 빠진다.")
-REPAIR_INSTRUCTION = ("여기서 멈추고 사용자에게 고칠 노드와 줄, 지울 fork 봉쇄 기록(`containment`)을 설명한 뒤 명시적 "
-                      "확인을 받는다 — 줄마다의 전후는 `plan_file`에 있다. 확인 뒤 같은 명령을 1시간 안에 한 번 다시 "
-                      "실행하면 적용한다. 계획이 그 사이 달라지면 새 확인을 요구한다.")
+REPAIR_FIX = ("Run `osk doctor --repair` for automatic repairs. The first run shows a plan. Confirm and "
+              "repeat within one hour to apply.")
+REPAIR_REST = ("Find sources for the remaining lines and rewrite them in the observation section using the "
+               "required format. `osk doctor --repair` lists each task in `.osk/evidence-repair-orders.md`. "
+               "For lines with no verifiable source, `osk doctor --repair unsourced` moves the text to `## "
+               "Unverified observations` in the body and removes it from evidence only.")
+REPAIR_ORDERS = ("Follow the instructions in `work_order.file` for each remaining item. Steps vary by `work_order.kinds`. "
+                 "Conversation references include candidate turns to cite. Find the sources, fix the lines "
+                 "and rerun this command. Tell the user about lines with no verifiable source before "
+                 "running `osk doctor --repair unsourced`. Their text stays in `## Unverified observations` "
+                 "in the body and no longer counts as evidence.")
+REPAIR_INSTRUCTION = ("Stop here. Explain which nodes and lines will be fixed and which fork containment "
+                      "records (`containment`) will be removed. Obtain explicit confirmation. See `plan_file` "
+                      "for each line before and after repair. Repeat the same command once within one hour "
+                      "of confirmation to apply. A changed plan requires fresh confirmation.")
 
 
 def repair_plan_path(vault: Vault) -> Path:
@@ -661,10 +675,11 @@ def _containment_clears(vault: Vault) -> list[dict]:
 def _containment_lines(clears: list[dict]) -> list[str]:
     if not clears:
         return []
-    return ["## fork 봉쇄 기록 — 지운다", "",
-            "지금 엔진의 감사로 그 실행의 `stdout.txt`를 다시 보면 위반이 아니다. 지우면 그 하네스의 대화가 다시 "
-            "백그라운드에서 검토된다.", "",
-            *(f"- {c['harness']} — {_kst(c['at'])} 기록({', '.join(c['tools']) or '도구 없음'}), 실행 `{c['output']}`"
+    return ["## Fork containment records to remove", "",
+            "The current engine found no violation in the run's `stdout.txt`. Removing this record resumes "
+            "background reviews for the harness.", "",
+            *(f"- {c['harness']} — recorded {_kst(c['at'])} ({', '.join(c['tools']) or 'No tools'}), run `"
+              f"{c['output']}`"
               for c in clears), ""]
 
 
@@ -715,8 +730,8 @@ def _repair_items(vault: Vault) -> list[dict]:
     fixable = sum(c[a] for a in er.ACTIONS)
     if not (fixable or c["remaining"]):
         return []
-    return [_item("warn" if fixable else "info", "관측 절 수리",
-                  f"기계로 고칠 것 {fixable}건(노드 {c['nodes']}개) · 그 뒤에도 남는 위반 {c['remaining']}건",
+    return [_item("warn" if fixable else "info", "Observation section repair",
+                  f"Automatic fixes: {fixable} · Nodes: {c['nodes']} · Remaining violations: {c['remaining']}",
                   REPAIR_FIX if fixable else REPAIR_REST)]
 
 
@@ -747,14 +762,14 @@ def _verdict(c: dict) -> str:
 
 def text(rep: dict) -> str:
     lines = [f"osk doctor — {rep['root']}"]
-    _section(lines, "활성화", [{**h["summary"], "check": h["title"]} for h in rep["hosts"]])
+    _section(lines, "Activation", [{**h["summary"], "check": h["title"]} for h in rep["hosts"]])
     _section(lines, "Engine", rep["engine"])
     _section(lines, "vault migration", rep["vault"])
     for h in rep["hosts"]:
         _section(lines, h["title"], h["items"])
     lines.append(_verdict(rep["counts"]))
     if rep["verify"] and not rep["ok"]:
-        lines.append("활성화 검증 미통과")
+        lines.append("Activation check failed")
     return "\n".join(lines) + "\n"
 
 
@@ -763,8 +778,8 @@ def text(rep: dict) -> str:
 # 정기 검토가 닫지 못하고 남긴 일(잔재), 대화 검토 적체. 읽기만 한다 — 이전은 `--migrate`(위)가 하고,
 # 판단이 드는 나머지는 고칠 자리를 알린다.
 _EDIT = "Read the node with read_node and fix it with update_node"
-_FIX = {"Evidence section": "아래 `관측 절 수리` 항목의 길을 따른다 — `osk doctor --repair`가 먼저다",   # 검사 이름 → 고치는 길
-        "옛 형식": MIGRATE_FIX, validate.LEGACY_3COL_CHECK: MIGRATE_FIX}
+_FIX = {"Evidence section": "See `Observation section repair` below. Run `osk doctor --repair` first.",   # 검사 이름 → 고치는 길
+        "Legacy formats": MIGRATE_FIX, validate.LEGACY_3COL_CHECK: MIGRATE_FIX}
 
 
 def _first(errs: list, n: int = 3, total: int | None = None) -> str:
@@ -867,25 +882,27 @@ def told(vault: Vault, said: str) -> dict:
 
 
 # 엔진이 다 읽고 거부한 포착은 사용자도 에이전트도 그 대화에서 풀 수 없다 — 엔진이 고쳐져야 한다
-_BLOCKED_FIX = {"refused": "같은 원본은 다시 읽어도 같은 자리에서 거부된다 — 대화마다 손으로 되살리지 않는다. 종류와 "
-                           "건수를 사용자에게 보이고 엔진 결함으로 보고한다"}
+_BLOCKED_FIX = {"refused": "The same source will be rejected at the same point on every retry. Do not "
+                           "recover conversations individually. Show the user the types and counts and "
+                           "report an engine defect."}
 
 
 def _uncounted(k: dict) -> str:
     """세지 못한 대화를 작은 수로 대신하지 않는다 — 훅이 센 입력은 그 대화들의 하한으로만 적는다."""
-    return (f"{k['uncounted']}건은 턴을 세지 못했다(원본이 없거나 읽히지 않는다 — 훅이 센 미검토 사용자 입력만 "
-            f"{k['prompts']}회 이상)" if k["uncounted"] else "")
+    return (f"Conversations with missing or unreadable transcripts: {k['uncounted']}. "
+            f"Turn count unknown. Unreviewed inputs counted by hooks: at least {k['prompts']}." if k["uncounted"] else "")
 
 
 def _sources(k: dict) -> list[str]:
     """원본 전사에 대해 본 것만 말한다 — 남아 있음을 본 건, 없음을 본 건, 알아내지 못한 건."""
     held = k["conversations"] - k["missing"] - k["unseen"]
-    return [f"원본 전사 {held}건이 이 기기에 남아 있어 그 턴은 아직 잃지 않았다 — 하네스가 오래된 전사를 지우기 전에 "
-            "풀려야 한다" if held else "",
-            f"{k['missing']}건은 원본 전사가 이 기기에 없다 — 포착하지 못한 턴은 여기서 되찾지 못한다"
+    return [(f"Conversations with transcripts still on this device: {held}. Their turns are intact. "
+             "Resolve the issue before the harness removes old transcripts.") if held else "",
+            f"Conversations with no transcript on this device: {k['missing']}. Uncaptured "
+            "turns cannot be recovered here."
             if k["missing"] else "",
-            f"{k['unseen']}건은 원본 전사가 있는지 알아내지 못했다(같은 ID의 후보가 여럿이거나 읽지 못했다) — 없다는 "
-            "뜻이 아니다" if k["unseen"] else ""]
+            f"Transcripts of unknown availability: {k['unseen']}. Multiple matches for an ID "
+            "or a read failure may be responsible. Their absence is unconfirmed." if k["unseen"] else ""]
 
 
 def _blocked_items(kinds: list[dict]) -> list[dict]:
@@ -896,14 +913,16 @@ def _blocked_items(kinds: list[dict]) -> list[dict]:
     것이 없다는 말은 원본 전사가 이 기기에 남아 있음을 본 종류에만 한다."""
     items = []
     for k in kinds:
-        ended = (f"끝난 대화 {k['ended']}건은 세션 안 검토(9·15턴)가 다시 오지 않는다 — 풀려야 정기 실행이 검토한다"
+        ended = (f"Completed conversations: {k['ended']}. In-session reviews at turns 9 and 15 will not "
+                 "recur. A scheduled run can review them once capture resumes."
                  if k["ended"] else "")
         items.append(_item(
             "warn", "Capture blocked",
-            f"{k['kind']} — {'·'.join(k['harnesses'])} 대화 {k['conversations']}건(끝난 대화 {k['ended']}건 · "
-            f"어느 커서도 추적하지 않는 턴 {k['turns']}개 이상(턴 ID로 센 하한) — 전사의 턴 {k['held']}개 중"
-            + "".join(f" · {part}" for part in (_uncounted(k), f"원본 없음 {k['missing']}건" if k["missing"] else "",
-                                                f"원본 확인 못함 {k['unseen']}건" if k["unseen"] else "") if part)
+            f"{k['kind']} — {'·'.join(k['harnesses'])} · Conversations: {k['conversations']} (ended: "
+            f"{k['ended']} · Untracked turns across all cursors: at least {k['turns']} of {k['held']} "
+            "transcript turns by turn ID"
+            + "".join(f" · {part}" for part in (_uncounted(k), f"Missing sources: {k['missing']}" if k["missing"] else "",
+                                                f"Unverified sources: {k['unseen']}" if k["unseen"] else "") if part)
             + ")",
             _BLOCKED_FIX.get(k["state"], k["next_action"])
             + "".join(f" · {part}" for part in (ended, *_sources(k)) if part)))
@@ -917,8 +936,8 @@ def _backlog_items(vault: Vault, stuck: list[dict]) -> list[dict]:
     except (OSError, ValueError, KeyError, TypeError) as exc:
         return [_item("info", "Conversation review backlog", f"Could not count the backlog — {type(exc).__name__}: {exc}")]
     out = b["blocked"]
-    outside = (f" · 포착이 막힌 대화 {out['conversations']}개의 추적되지 않은 턴 {out['turns']}개 이상(턴 ID로 센 하한)은 "
-               "이 수에 들지 않았다"
+    outside = (f" · Excludes at least {out['turns']} untracked turns in {out['conversations']} "
+               "conversations with blocked capture (lower bound by turn ID)"
                + (f" — {_uncounted(out)}" if out["uncounted"] else "") if out["conversations"] else "")
     if b["conversations"]:
         unit = (f"average measured over the last {b['measured_batches']} Scope batches" if b["measured_batches"]
@@ -928,7 +947,7 @@ def _backlog_items(vault: Vault, stuck: list[dict]) -> list[dict]:
                       f"Scope batches: {b['batches']} · estimated tokens: {b['tokens']:,} ("
                       f"{b['unit_tokens']:,} per batch, {unit}){outside}",
                       growth_daily.BACKLOG_COMMAND)]
-    return [_item("info", "Conversation review backlog", "검토할 수 있는 끝난 대화는 없다" + outside)] if outside else []
+    return [_item("info", "Conversation review backlog", "No completed conversations available for review" + outside)] if outside else []
 
 
 def _cited_secret_items(warnings: dict) -> list[dict]:
@@ -937,9 +956,10 @@ def _cited_secret_items(warnings: dict) -> list[dict]:
     if not hits:
         return []
     return [_item(
-        "warn", "인용 기록 비밀값 감사",
-        f"과거 인용 기록 {len(hits)}개 파일에서 패턴 적중 — {_first(hits, 2)}",
-        "해당 자격증명이 아직 유효하면 즉시 폐기·회전한다 — 인용 기록은 불변이므로 원문을 임의로 고치지 않는다")]
+        "warn", "Citation record secret audit",
+        f"Secret patterns matched in {len(hits)} historical citation files — {_first(hits, 2)}",
+        "Immediately revoke and rotate any credentials that are still valid. Citation records are "
+        "immutable. Do not edit the originals directly.")]
 
 
 def _vault_items(vault: Vault, read_tools) -> list[dict]:

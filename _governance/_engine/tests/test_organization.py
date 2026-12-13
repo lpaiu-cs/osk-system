@@ -425,7 +425,7 @@ class OrganizationTests(unittest.TestCase):
             assert review["validation"] == {"rule": "evidence-section", "active": True,
                                              "new": 5, "existing": 0, "fail_count": 5}, review
             assert {r["ref"] for r in review["items"]} == set(refs), review
-            assert "전체 검증" in review["instruction"] and "FAIL" in review["instruction"]
+            assert "Full validation" in review["instruction"] and "FAIL" in review["instruction"]
             assert all(r["problem"] and "hint" not in r for r in review["items"])
             assert all(s in review["instruction"] for s in ("alias:relative/path", "URL", "owner/repo@sha:path", "cite_round"))
             report = validate.run(VAULT, [])
@@ -434,9 +434,9 @@ class OrganizationTests(unittest.TestCase):
             assert doctor.vault(VAULT, [])[1] == 1
             agent, user, _ = health_check.session_notice(VAULT)
             screen = harness.get("codex").hook_output("start", agent, user)["systemMessage"]
-            assert "지난 저장소 점검" in screen and health_check.surface(VAULT)["measured"] in screen
-            assert "Evidence section 5건" in screen and "KST" in screen, screen
-            assert "계속" in screen and "doctor --vault" in screen
+            assert "last vault check" in screen and health_check.surface(VAULT)["measured"] in screen
+            assert "Evidence section: 5" in screen and "KST" in screen, screen
+            assert "continue your work" in screen and "doctor --vault" in screen
             assert not any(x in screen for x in ["Example", "example.csv", "deadbeef", "demo.txt", "sample"])
 
             # Reusing a coordinate in a different observation adds a failure even though the path is old.
@@ -478,7 +478,7 @@ class OrganizationTests(unittest.TestCase):
             review = node("Inactive", body)["reference_review"]
             assert review["validation"] == {"rule": "evidence-section", "active": False,
                                              "new": 1, "existing": 0, "fail_count": 0}, review
-            assert "보고만" in review["instruction"] and "FAIL" not in review["instruction"]
+            assert "only reports" in review["instruction"] and "FAIL" not in review["instruction"]
             report = validate.run(VAULT, [])
             assert report["verdict"] == "PASS", report
             assert "validation" not in node("LinkOnly", "Claim [[missing link]]")["reference_review"]
@@ -500,7 +500,7 @@ class OrganizationTests(unittest.TestCase):
                 assert result["ok"] and contract.parse(VAULT.root / result["path"]).meta["summary"] == summary, result
                 review = result["reference_review"]
                 assert review["validation"]["active"] is None and review["validation"]["fail_count"] is None
-                assert "확인할 수 없다" in review["instruction"], review
+                assert "effect on full validation is unknown" in review["instruction"], review
         """)
 
     def test_reference_roles_survive_restart_and_only_individual_links_can_be_retained(self):

@@ -141,9 +141,11 @@ def record_path(vault: Vault, scope: str | None, record: str) -> Path:
     좌표가 다른 라운드를 가리키게 된다(Mechanism §9 5항). `scope`는 호환 인자이며 자리를 정하지 않는다."""
     p = _record_file(vault, vault.root / CITED / f"{record}.md")
     if not p.exists() and (held := locate_record(vault, record, legacy=True)) is not None:
-        raise WriteError("옛 형식의 기록 — 쓰지 않았다",
-                         [f"같은 이름의 기록이 `{posix_rel(held, vault.root)}`에 있다. 엔진은 옛 자리와 `.md` "
-                          f"저장본을 읽지 않는다 — `osk doctor --migrate`로 루트 `{CITED}/.records/`에 옮긴 뒤 잇는다"])
+        raise WriteError("Legacy record format. Nothing was written",
+                         [f"A record with the same name exists at `{posix_rel(held, vault.root)}`. The "
+                          "engine does not read legacy locations or `.md` copies. Run `osk doctor "
+                          f"--migrate` to move the record to `{CITED}/.records/` at the vault root before "
+                          "appending"])
     return p
 
 
@@ -218,13 +220,14 @@ def write_raw(vault: Vault, path: Path | str, text: str) -> tuple[Path, list[str
         raise ValueError("Cannot write through this channel outside the citation record area (`_cited/`, `_raw/`): "
                          f"{p}")
     if kind != ("raw", None):
-        raise ValueError(f"옛 자리 — 인용 기록은 루트 `{CITED}/.records/`에만 쓴다: {p}")
+        raise ValueError(f"Legacy location. Citation records can only be written to `{CITED}/.records/` at "
+                         f"the vault root: {p}")
     old, new = _record_pair(vault, p)
     if p != new:
         raise ValueError("Raw records can be written only to canonical .txt paths under the hidden .records "
                          "directory")
     if old.exists():
-        raise ValueError(f"옛 `.md` 저장본이 있다 — `osk doctor --migrate`로 옮긴 뒤 잇는다: {old}")
+        raise ValueError(f"A legacy `.md` copy exists. Run `osk doctor --migrate` before appending: {old}")
     # 바이트로 쓴다 — 라운드 범위·상태 해시가 "정규화하지 않은 UTF-8 바이트"로
     # 정의돼 있으므로(Mechanism §8 3~4항), 텍스트 모드의 개행 변환이 끼면
     # Windows에서 쓴 기록만 해시가 달라진다.
@@ -243,13 +246,13 @@ def write_raw(vault: Vault, path: Path | str, text: str) -> tuple[Path, list[str
             prior_text = prior.decode("utf-8")
             suffix_text = raw_bytes[len(prior):].decode("utf-8")
         except UnicodeDecodeError as e:
-            raise ValueError(f"인용 기록 UTF-8 경계 손상 — append 거부: {p}") from e
+            raise ValueError(f"Damaged UTF-8 boundary in the citation record. Append refused: {p}") from e
         filtered_suffix, hits = secrets.filter_text(suffix_text)
         cross = secrets.boundary_hits(prior_text, filtered_suffix)
         if cross:
             raise ValueError(
-                f"경계에 걸친 비밀값 패턴({', '.join(sorted(set(cross)))}) — "
-                f"기존 바이트를 고칠 수 없어 append를 거부한다: {p}")
+                f"A secret pattern ({', '.join(sorted(set(cross)))}) spans the boundary. Append refused "
+                f"because existing bytes cannot be modified: {p}")
         data = prior + filtered_suffix.encode("utf-8")
     else:
         filtered, hits = secrets.filter_text(text)
@@ -734,9 +737,10 @@ def raw_file(vault: Vault, path: str, listing=naming.Listing, *, legacy: bool = 
             [f"`{path}` is not a session record. Read nodes with `read_node`"])
     if not legacy and (held := _held(vault, p, listing)) is not None:
         raise WriteError("Record not found", [
-            f"옛 형식의 기록이 남아 있다: {posix_rel(held, vault.root)} — 엔진은 옛 자리와 `.md` 저장본을 읽지 "
-            f"않고, 이 표기를 루트의 같은 이름 기록으로 풀지도 않는다(다른 기록일 수 있다). `osk doctor --migrate`로 "
-            f"옮긴 뒤 해석된다 — 이관이 보류한 사본이면 `osk doctor`의 `기록 충돌`을 먼저 푼다"])
+            f"A legacy record remains at {posix_rel(held, vault.root)}. The engine reads neither legacy "
+            "locations nor `.md` copies. It will not resolve this reference to a record with the same name "
+            "at the root because it could be a different record. Run `osk doctor --migrate` to resolve the "
+            "reference. If migration put this copy on hold, resolve `Record conflict` in `osk doctor` first"])
     p = _legacy_file(vault, p, listing) if legacy else _record_file(vault, _at_root(vault, p), listing)
     if not p.is_file():
         # 이식성 기준으로 같은 이름의 기록 — 이관은 옛 자리의 표기로 루트의 기록도 찾는다
@@ -852,7 +856,7 @@ def format_round_coord(record: str, numbers) -> str:
     """라운드 번호 집합을 `<기록>#12,45–47,88` 정본 좌표로 접는다(오름차순·중복 제거·인접 범위화)."""
     ordered = sorted({int(n) for n in numbers if int(n) >= 1})
     if not ordered:
-        raise ValueError("라운드 번호가 비어 있다")
+        raise ValueError("Missing round number")
     runs: list[str] = []
     start = prev = ordered[0]
     for n in ordered[1:]:
@@ -1040,7 +1044,8 @@ def _resolve_read_target(ref: str) -> tuple[str, int | None, str | None]:
         return record, None, bare
     if ROUND_SPEC.match(bare):
         raise WriteError("Reversed or invalid round range",
-                         [f"`{ref}` — 라운드 번호는 1 이상 오름차순(예: #12, #45–47, #12,45–47,88)으로 쓴다"])
+                         [f"`{ref}` — List round numbers in ascending order, starting at 1 or higher (e.g. "
+                          "#12, #45–47, #12,45–47,88)"])
     path, index = parse_ref(ref)
     return path, index, None
 

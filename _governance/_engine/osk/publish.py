@@ -379,11 +379,11 @@ def collect_instance(vault: Vault, man: dict, root: Path | None = None,
         if p.is_file() and name not in have:
             items.append((p, name))
         elif name == "release.json" and require_attestation and name not in have:
-            raise PublishError("인스턴스 아카이브에 비준증빙(release.json)이 없다")
+            raise PublishError("The instance archive is missing the ratification attestation (release.json)")
     items.sort(key=lambda x: x[1])
     bad = [dst for _, dst in items if dst == ".github" or dst.startswith(".github/")]
     if bad:
-        raise PublishError(f"인스턴스 아카이브는 정본 전용 경로(.github/)를 담지 않는다: {bad[:5]}")
+        raise PublishError(f"The instance archive must exclude upstream-only paths (.github/): {bad[:5]}")
     return items
 
 
@@ -405,14 +405,14 @@ def _verify_archive_attestation(items: list[tuple[Path, str]],
     by_rel = {rel: data for rel, data, _ in entries}
     att_raw = by_rel.get("release.json")
     if att_raw is None:
-        raise PublishError("인스턴스 아카이브에 비준증빙(release.json)이 없다")
+        raise PublishError("The instance archive is missing the ratification attestation (release.json)")
     try:
         att = json.loads(att_raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError) as e:
-        raise PublishError(f"비준증빙(release.json) 파싱 실패: {e}") from e
+        raise PublishError(f"Could not parse the ratification attestation (release.json): {e}") from e
     files = att.get("files") if isinstance(att, dict) else None
     if not isinstance(files, dict):
-        raise PublishError("비준증빙(release.json)에 files 표가 없다")
+        raise PublishError("The ratification attestation (release.json) has no files table")
     bad = []
     for _src, rel in items:
         if rel == "release.json":
@@ -421,7 +421,7 @@ def _verify_archive_attestation(items: list[tuple[Path, str]],
         if files.get(rel) != actual:
             bad.append(rel)
     if bad:
-        raise PublishError(f"비준증빙과 일치하지 않는 파일이 인스턴스 아카이브에 있다: {bad[:5]}")
+        raise PublishError(f"Files in the instance archive do not match the ratification attestation: {bad[:5]}")
 
 
 def _write_tar_gz(dest: Path, entries: list[tuple[str, bytes, int]]) -> None:
@@ -487,7 +487,7 @@ def build_archive(vault: Vault, dest: Path, *, root: Path | None = None,
     man = parse_manifest(manifest or manifest_path(vault))
     name = dest.name.lower()
     if not (name.endswith((".tar.gz", ".tgz")) or name.endswith(".zip")):
-        raise PublishError(f"지원하지 않는 아카이브 형식이다(.tar.gz 또는 .zip 필요): {dest.name}")
+        raise PublishError(f"Unsupported archive format for {dest.name}. Use .tar.gz or .zip")
     mapped_roots = _mapped_roots(src_root, man, INSTANCE_ROOT_FILES)
     snap_vault = Vault(src_root, vault.scope, vault.domain, vault.person)
     with tempfile.TemporaryDirectory(prefix="osk-archive-") as td:
@@ -497,10 +497,10 @@ def build_archive(vault: Vault, dest: Path, *, root: Path | None = None,
                             ignore=lambda d, ns: _snapshot_ignored(snap_vault, d, ns, mapped_roots))
             items = collect_instance(vault, man, snap, require_attestation=require_attestation)
         except OSError as e:
-            raise PublishError(f"인스턴스 아카이브 스냅샷 생성 실패 — 아무것도 쓰지 않았다: {e}") from e
+            raise PublishError(f"Could not create the instance archive snapshot. Nothing was written: {e}") from e
         errs = guard_knowledge(items) + guard_secrets(items)
         if errs:
-            raise PublishError("인스턴스 아카이브 가드 위반 — 아무것도 쓰지 않았다:\n  "
+            raise PublishError("Instance archive safeguard failed. Nothing was written:\n  "
                                + "\n  ".join(errs))
         entries = _archive_entries(items, man["skel"])
         if require_attestation:
@@ -517,12 +517,12 @@ def main(argv=None):
     vault = Vault.open()
     ap = argparse.ArgumentParser(
         prog="osk-publish",
-        description="공개 미러 발행 또는 인스턴스 배포 아카이브 생성")
+        description="Publish the public mirror or create an instance distribution archive")
     ap.add_argument("--public", default=os.environ.get("OSK_PUBLIC_ROOT"),
                     help="Public repository path (or OSK_PUBLIC_ROOT)")
-    ap.add_argument("--archive", help="인스턴스 배포 아카이브(.tar.gz 또는 .zip) 생성 경로")
+    ap.add_argument("--archive", help="Output path for the instance distribution archive (.tar.gz or .zip)")
     ap.add_argument("--require-attestation", action="store_true",
-                    help="아카이브에 release.json이 반드시 있어야 한다")
+                    help="The archive must contain release.json")
     ap.add_argument("--apply", action="store_true")
     ap.add_argument("--push", action="store_true")
     ap.add_argument("-m", "--message")

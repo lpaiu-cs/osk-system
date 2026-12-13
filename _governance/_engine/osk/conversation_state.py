@@ -256,7 +256,7 @@ def range_text(s: dict, refs) -> str:
     at = {r["ref"]: i + 1 for i, r in enumerate(live)}
     if any(ref not in at for ref in refs):
         # A correction may reopen a historical receipt after the turn left the conversation.
-        return f"과거 검토의 턴 {len(refs)}개(되돌린 턴 포함)"
+        return f"{len(refs)} turns from an earlier review (including rewound turns)"
     refs = sorted(refs, key=lambda ref: at.get(ref, 0))
     pos, short, total = [at[ref] for ref in refs], short_ids(s), f"total turns: {len(live)}"
     if len(refs) == 1:

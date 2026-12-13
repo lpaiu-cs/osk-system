@@ -206,9 +206,9 @@ assert code == 2 and rep['approval_required'] and rep['instruction'], rep
 assert settings.read_bytes() == original and not calls()
 rep, code = S.run(VAULT, apply=True)
 assert code == 0 and rep['ok'] and rep['applied'], rep
-assert '설정 적용됨' in rep['note'] and '첫 대화 1턴 확인 대기' in S.text(rep), rep
-assert '“osk 활성화 확인”' in S.text(rep) and 'setup.py doctor --harness claude --verify' in S.text(rep)
-assert '처음 쓸 때' in S.text(rep) and 'setup.py doctor --harness codex --verify' in S.text(rep)
+assert 'settings applied' in rep['note'] and 'awaiting verification of the first turn' in S.text(rep), rep
+assert '“Verify OSK activation”' in S.text(rep) and 'setup.py doctor --harness claude --verify' in S.text(rep)
+assert 'When you first use' in S.text(rep) and 'setup.py doctor --harness codex --verify' in S.text(rep)
 applied = {host: runs.evidence(VAULT, host)['since'] for host in ('claude', 'codex')}
 kept = read(settings)
 assert kept['theme'] == 'dark' and kept['hooks']['PreToolUse'] == others['hooks']['PreToolUse'], kept
@@ -237,7 +237,7 @@ for name in ('claude', 'codex'):
 before = (len(calls()), sorted(p.name for p in claude_home.iterdir()))
 rep, code = S.run(VAULT, apply=True)
 assert code == 0 and not rep['changes'] and rep['applied'] is False, rep
-assert '이미 이어져 있다' not in rep['note'] and '활성화' in rep['note'] and '/hooks' in S.text(rep), rep
+assert 'already connected' not in rep['note'] and 'Verify activation' in rep['note'] and '/hooks' in S.text(rep), rep
 assert all(runs.evidence(VAULT, host)['since'] == t for host, t in applied.items())
 assert all(v == 'keep' for h in rep['hosts'] for v in h['hooks']['events'].values()), rep
 assert (len(calls()), sorted(p.name for p in claude_home.iterdir())) == before
@@ -327,7 +327,7 @@ with mock.patch.object(sys.stdin, 'isatty', return_value=True), \
      mock.patch('builtins.input', side_effect=['codex', '', 'n', 'y']), mock.patch('builtins.print') as shown:
     assert S.main(['--interactive']) == 0
 out = str(shown.call_args_list)
-assert 'setup.py doctor --harness codex --verify' in out and '첫 대화 1턴 확인 대기' in out, out
+assert 'setup.py doctor --harness codex --verify' in out and 'awaiting verification of the first turn' in out, out
 assert runs.evidence(VAULT, 'codex')['since'] and not runs.evidence(VAULT, 'claude')
 assert {c[0] for c in calls()} == {'codex'}, calls()
 ''')

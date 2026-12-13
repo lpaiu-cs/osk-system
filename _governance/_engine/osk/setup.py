@@ -222,8 +222,9 @@ def _mcp_cli(adapter, target: Path, runs: list, out: dict, python: Path, server:
             return {"action": "error", "error": f"{type(e).__name__}: {e}"}
         if not isinstance(entry, dict) or entry.get("env") or set(entry) - {"type", "command", "args", "env"}:
             args = json.dumps([server.as_posix(), "--harness", adapter.name], ensure_ascii=False)
-            out["manual_edit"] = (f"`{target}`의 `{base.MCP_NAME}`에 사용자 설정이 있어 재등록하지 않는다. "
-                                  f"기존 정책을 유지하고 command를 `{python.as_posix()}`, args를 `{args}`로 맞춘다")
+            out["manual_edit"] = (f"`{target}` has custom settings for `{base.MCP_NAME}`, so registration "
+                                  "will be left unchanged. Keep the existing policy and set command to `"
+                                  f"{python.as_posix()}` and args to `{args}`")
             return out
     if runs:
         out["files"] = [str(target)] if target and target.is_file() else []
@@ -435,7 +436,7 @@ def _sync(vault: Vault, manager, uninstall: bool) -> dict:
     leftover = canonical_workflows(vault)
     if leftover:
         out["notes"] = [
-            f"정본 전용 워크플로({', '.join(leftover)})가 남아 있다 — main에 push할 때마다 정본 CI가 돌 수 있다. "
+            f"Upstream-only workflows ({', '.join(leftover)}) remain. Upstream CI may run on every push to main. "
             + canonical_workflow_fix(leftover)
         ]
     return out
@@ -496,11 +497,12 @@ def _human(vault: Vault, items: list[dict], baseline: dict | None, uninstall: bo
         steps += _extras_human(vault, extras)
     if not uninstall and items:
         first, *others = items
-        steps.append(f"{first['title']}에서 새 대화를 열고 “osk 활성화 확인”을 요청한다. 시작 훅이 안내한 "
-                     f"확인용 overview를 호출해 첫 답변이 끝난 뒤 "
-                     f"`setup.py doctor --harness {first['harness']} --verify`로 확인한다")
-        steps += [f"{h['title']}도 처음 쓸 때 같은 확인을 거쳐 "
-                  f"`setup.py doctor --harness {h['harness']} --verify`를 실행한다" for h in others]
+        steps.append(f"Open a new conversation in {first['title']} and send “{activation.CHECK_PROMPT}” as the "
+                     "first message. Make the verification call to overview as directed by the Start hook. "
+                     f"After the first response finishes, run `setup.py doctor --harness {first['harness']} "
+                     "--verify`")
+        steps += [f"When you first use {h['title']}, repeat the same check and run `setup.py doctor "
+                  f"--harness {h['harness']} --verify`" for h in others]
     return steps
 
 
@@ -720,8 +722,9 @@ def _activation_step(vault: Vault, name: str) -> dict:
         saved = activation.applied(vault, name)
     except (OSError, ValueError):
         saved = False
-    return {"step": f"{name} 적용 시각", "ok": saved,
-            **({} if saved else {"error": "설정을 썼지만 검증 기준을 남기지 못했다. 새 대화에서 다시 확인한다"})}
+    return {"step": f"Time {name} was applied", "ok": saved,
+            **({} if saved else {"error": "Settings were written, but the verification baseline could not "
+                                          "be saved. Verify again in a new conversation"})}
 
 
 def _apply(vault: Vault, p: dict) -> dict:
@@ -761,7 +764,8 @@ def _apply(vault: Vault, p: dict) -> dict:
         done.append(result)
     return {"ok": all(s["ok"] for s in done), "applied": True, "uninstall": p["uninstall"], "steps": done,
             "backups": backups, "human": p["human"],
-            **({"note": f"{', '.join(pending)} 설정 적용됨 · 첫 대화 1턴 확인 대기"} if pending else {})}
+            **({"note": f"{', '.join(pending)} settings applied · awaiting verification of the first turn "
+                        "in a new conversation"} if pending else {})}
 
 
 def _write_fork(vault: Vault, approved: dict, uninstall: bool, stamp: str) -> dict:
@@ -913,8 +917,8 @@ def run(vault: Vault, *, apply: bool = False, uninstall: bool = False, only: lis
 
 def _unchanged(p: dict) -> str:
     if p["uninstall"] or not p["hosts"]:
-        return "자동으로 변경할 설정이 없다"
-    return "자동으로 변경할 설정이 없다. 활성화 여부는 새 대화에서 첫 답변을 마친 뒤 확인한다"
+        return "No settings to change automatically"
+    return "No settings to change automatically. Verify activation after the first response in a new conversation"
 
 
 def text(rep: dict) -> str:
@@ -975,11 +979,11 @@ def _pick_hosts() -> list[str]:
     pool = [a.name for a in hosts()]
     if len(pool) < 2:
         return pool
-    selected = input(f"먼저 쓸 호스트를 고릅니다({', '.join(pool)}). 여러 개는 쉼표로 구분하고 "
-                     "모두 등록하려면 Enter를 누릅니다. ").strip().lower()
+    selected = input(f"Choose the hosts to use first ({', '.join(pool)}). Separate multiple names with "
+                     "commas or press Enter to register all hosts. ").strip().lower()
     only = [name.strip() for name in selected.split(",")] if selected else pool
     if not set(only) <= set(pool):
-        sys.exit("위 목록에서 고른 호스트 이름을 입력한다")
+        sys.exit("Enter host names from the list above")
     return only
 
 

@@ -725,8 +725,8 @@ def _update_body_change_errors(old_body: str, new_body: str, *, legacy_replay: b
     if _only_obs_remains(old_body, new_body):
         return ["distillation has no retained body after validation"]
     if _canon_main_prose(new_body) == _canon_main_prose(old_body):
-        return ["distillation requires a changed main_prose "
-                "(본문 변경 없는 재확인은 distill={key, sources, covered_by}를 쓰라)"]
+        return [("Distillation requires a changed main_prose. To reaffirm unchanged text, use distill={key, "
+                 "sources, covered_by}.")]
     return []
 
 
@@ -1141,7 +1141,7 @@ def _build_covered_job(vault: Vault, key: str, binding: str, distill: dict, name
         raise write.WriteError(cb_err)
     hp = placement.hub_file(p.parent)
     if hp is None:
-        raise write.WriteError(f"대상 노드 `{p.stem}`의 군집에 기존 허브가 없다")
+        raise write.WriteError(f"No existing hub in the target node's cluster: `{p.stem}`")
     hub = _hub_record(vault, hp, idx)
     write.node_placement(vault, p, idx, repair=False)
     h, rel = sha256_file(p), posix_rel(p, vault.root)

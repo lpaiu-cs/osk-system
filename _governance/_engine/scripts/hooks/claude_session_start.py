@@ -572,7 +572,8 @@ def _process_event(vault, env, key, startup):
     harness, sid, _ = conversation_capture.hook_source(vault, env)
     # Stop 경로의 검토도 입력 시계는 잃지 않는다. 실제로 센 뒤에만 전달 증거를 남긴다.
     captured = conversation_capture.tick(vault, harness, sid)
-    requested = "osk 활성화 확인" in str(env.get("prompt", ""))
+    prompt = str(env.get("prompt", ""))
+    requested = activation.CHECK_PROMPT.casefold() in prompt.casefold() or "osk 활성화 확인" in prompt
     # 활성화 검증은 되돌린 검토 완료 턴도 보존한 원래 목록의 위치를 읽는다.
     baseline = captured["captured_rounds"] + captured["reverted_reviewed"]
     activation.prompted(vault, harness, sid, key, baseline, captured["prompt_count"], requested)
@@ -716,9 +717,9 @@ def _format_recheck_notes(items: list, claim_jobs: list, daily: bool, status: di
                      "proposed revisions.]")
     if claim_jobs:
         claim_pairs = sum(j.get("pair_count", 0) for j in claim_jobs)
-        notes.append(f"[osk 근거 재검토 — 논지 판정 대기 대상 {len(claim_jobs)}건(쌍 {claim_pairs}개). "
-                     "다음 정기 실행이 주장이 바뀌었는지 먼저 판정한 뒤 필요한 쌍만 재검토한다. "
-                     "본 작업은 계속한다.]")
+        notes.append(f"[osk evidence rechecks — awaiting claim assessment: {len(claim_jobs)} (pairs: "
+                     f"{claim_pairs}). The next scheduled run will first determine whether the claims "
+                     "changed and recheck only the affected pairs. Continue the main task.]")
     if not daily and len(items) > held and status["ran"]:
         # 돌았지만 그날 재검토를 맡지 못했다 — 재검토 묶음이 차례를 받지 못했거나, 고른 재검토를
         # 판정하지 못했다(#301). '돌지 않았다'고 쓰면 매일 도는 실행을 다시 켜라는 안내가 된다.
@@ -790,7 +791,7 @@ def _health_notice(vault, host=None) -> tuple[str, str]:
             health_check.mark_told(vault, news)
         return agent, user
     except (OSError, ValueError, KeyError, TypeError) as exc:
-        return f"[osk 점검 판독 진단 — {type(exc).__name__}: {exc}; 본 작업은 계속한다.]", ""
+        return f"[osk check result diagnostic — {type(exc).__name__}: {exc}. Continue the main task.]", ""
 
 
 def _containment_notice(vault, host):
@@ -825,11 +826,12 @@ def _case_notice(vault) -> str:
         from osk import cases
         n = cases.pending_count(vault)
     except (OSError, ValueError) as exc:
-        return f"[osk 사건부 판독 진단 — {type(exc).__name__}: {exc}; 본 작업은 계속한다.]"
+        return f"[osk case ledger diagnostic — {type(exc).__name__}: {exc}. Continue the main task.]"
     if not n:
         return ""
-    return (f"[osk 충돌 심의 요청 — 처분을 기다리는 충돌 후보 {n}건] 사용자에게 한 줄로 전한다. 후보는 "
-            "`osk case list`로 보고, 각하·입건·판결은 `osk case dismiss|docket|adjudicate`로 한다.")
+    return (f"[osk conflict deliberation requested — candidates awaiting disposition: {n}] Tell the user in "
+            "one line. List candidates with `osk case list`. To dismiss, docket or adjudicate, use `osk "
+            "case dismiss|docket|adjudicate`.")
 
 
 def _workflow_notice(vault, host=None) -> tuple[str, str]:
@@ -841,16 +843,15 @@ def _workflow_notice(vault, host=None) -> tuple[str, str]:
             return "", ""
         fix = update_state.canonical_workflow_fix(leftover)
     except (OSError, ValueError, KeyError, TypeError) as exc:
-        return f"[osk 정본 워크플로 판독 진단 — {type(exc).__name__}: {exc}; 본 작업은 계속한다.]", ""
+        return f"[osk upstream workflow diagnostic — {type(exc).__name__}: {exc}. Continue the main task.]", ""
     files = ", ".join(leftover)
-    user = (f"개인 vault에 정본 GitHub Actions 워크플로({files})가 남아 있다 — "
-            "main에 push할 때마다 정본 CI가 돌 수 있다. "
-            f"{fix}")
+    user = (f"Upstream GitHub Actions workflows ({files}) remain in the private vault. Upstream CI may run "
+            f"on every push to main. {fix}")
     if host is None or host.screen:
-        return (f"[osk 정본 워크플로 잔존 — {files}] 사용자 화면에 같은 알림을 띄웠다. "
-                f"{fix} 사용자가 요청할 때만 실행한다."), user
-    return (f"[osk 정본 워크플로 잔존 — {files}] 이 호스트에는 사용자 화면 알림이 없다 — "
-            f"사용자에게 한 줄로 전한다: {user} 사용자가 요청할 때만 실행한다."), ""
+        return (f"[osk upstream workflows still present — {files}] The same notice was shown to the user. "
+                f"{fix} Act only at the user’s request."), user
+    return (f"[osk upstream workflows still present — {files}] This host cannot show an on-screen notice. "
+            f"Tell the user in one line: {user} Act only at the user’s request."), ""
 
 
 def _moc_block(vault, scope: str | None, key: str):
@@ -877,8 +878,8 @@ def _start_blocks(vault, env: dict, key: str, host, ident, captured: list, bindi
     wf_text, wf_shown = _workflow_notice(vault, host)
     wf = Block("workflows", wf_text)
     health_text, health_shown = _health_notice(vault, host)
-    health = Block("health", health_text, 40, label="vault 점검 알림(overview의 health)")
-    case = Block("case", _case_notice(vault), 40, label="충돌 심의 요청(overview의 case_candidates)")
+    health = Block("health", health_text, 40, label="Vault check notice (health in overview)")
+    case = Block("case", _case_notice(vault), 40, label="Conflict deliberation request (case_candidates in overview)")
     notices = [sync, wf, notice, health, case]  # 두 갈래가 같은 알림을 싣는다
     screen = "\n".join(s for s in (shown, sync_shown, wf_shown, health_shown) if s)
     scope = bindings["primary"]
@@ -937,7 +938,7 @@ def _emit_start(vault, blocks, shown, env, host, ident, key):
             receipts.append(receipt)
     if ident:
         code, prompt = activation.challenge(key)
-        blocks.insert(slot, Block("verify", prompt, 99, label="설치 확인"))
+        blocks.insert(slot, Block("verify", prompt, 99, label="Installation check"))
     out, folded = assemble(blocks, _budget(env, host), session=key)
     if not out:
         return

@@ -31,7 +31,7 @@ def requested_tag(url: str, pin: str | None) -> str:
     if pin is None:
         latest = latest_release_tag(url)
         if latest is None:
-            raise update_state.UpdateError("정본에 정식 릴리스 태그(vX.Y.Z)가 없다")
+            raise update_state.UpdateError("The upstream repository has no release tag in the form vX.Y.Z")
         return latest
     if not semver(pin):
         raise update_state.UpdateError(f"An explicit ref or pin must be a vX.Y.Z tag: {pin}")
