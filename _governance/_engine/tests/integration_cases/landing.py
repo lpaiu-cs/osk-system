@@ -196,6 +196,8 @@ class LandingCases:
             # A repository at a generic root does not make that root a project.
             (cfg / ".git").mkdir()
             self.assertEqual(key_for([str(cfg)]), key)
+            # The MCP process may run in .gemini/config while the project is Documents/config.
+            self.assertEqual(write.resolve_session(VAULT, "config"), "Capture")
             st = conversation_capture.hook_land(VAULT, harness.normalize({**given, "workspacePaths": []}), key)
             self.addCleanup(conversation_state.state_path(VAULT, "antigravity", self.sid).unlink, missing_ok=True)
             self.assertTrue(st["workspace"]["no_project"], st)

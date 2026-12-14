@@ -196,7 +196,9 @@ def enter(vault: Vault, cwd: str | None) -> dict | None:
     """이 프로세스가 선 작업 폴더를 판별해 둔다 — 훅은 그 대화의 작업 폴더로 부른다. 부르지 않은
     프로세스(MCP 서버 등)는 처음 물을 때 자기 작업 폴더로 정한다."""
     found = judge(vault, "", cwd) if cwd else None
-    _here[vault] = (Path(_clean_path(cwd)).name if cwd else "", found)
+    # A generic MCP cwd cannot hide a real project with the same basename.
+    name = Path(_clean_path(cwd)).name if cwd and not (found or {}).get("no_project") else ""
+    _here[vault] = (name, found)
     return found
 
 
