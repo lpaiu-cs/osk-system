@@ -290,13 +290,21 @@ class HookCases:
             # The worker's failure lands after its Stop: the next Stop says it once, as the input hook does.
             native.write_text(native.read_text(encoding='utf-8').replace('"u1"', '"u0"'), encoding='utf-8')
             rg.after_hook(VAULT, more[0])
-            from osk import display
+            from osk import display, harness
+            with patch.object(start, 'note_run', return_value=harness.get('kiro')):
+                assert not run(stop, 'Stop', 5)[0]  # No screen. Leave the warning available.
+            for n, language in enumerate(('ko', 'en', 'auto'), 6):
+                display.configure(VAULT, language=language)
+                with patch.object(rg, 'launch', return_value=language == 'ko'):
+                    said, repeated = [run(stop, 'Stop', i)[0] for i in (n, n+10)]
+                expected = '이 대화 추적을 점검해 줘' if language == 'ko' else 'Check OSK tracking in this chat'
+                assert expected in json.loads(said)['systemMessage'] and not repeated, (language, said, repeated)
+                assert 'ValueError:' not in said and 'prefix changed' not in said, said
+                conversation_state.notice_once(VAULT, 'claude', 'own', '', settled=True)
             display.configure(VAULT, language='ko')
-            assert not run(stop, 'Stop', 5)[0]  # Keep the warning for the next input.
-            display.configure(VAULT, language='en')
-            said = [run(stop, 'Stop', n)[0] for n in (6, 7)]
-            assert 'Check OSK tracking in this chat' in said[0] and 'prefix changed' not in said[0] and not said[1], said
-            assert 'ValueError:' not in said[0], said
+            with patch.object(conversation_capture, 'status', side_effect=ValueError('private diagnostic')):
+                warning, jobs = run(stop, 'Stop', 20)
+            assert jobs and '답변 저장을 확인할 수 없습니다' in warning and 'private diagnostic' not in warning, (warning, jobs)
         ''')
 
     def test_input_hook_imports_no_yaml_or_tz_data(self):

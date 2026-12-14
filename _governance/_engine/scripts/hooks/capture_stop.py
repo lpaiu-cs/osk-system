@@ -37,6 +37,7 @@ def main() -> None:
         worker_silence()
         return
     host = None
+    korean = False
     try:
         from claude_session_start import first_call, hook_key, is_subagent, normalize, note_run, open_vault
         try:
@@ -48,6 +49,7 @@ def main() -> None:
             raise
         from osk import response_growth, conversation_capture, conversation_state, display, notices
         vault = open_vault()
+        korean = display.preferences(vault).get("language") == "ko"
         env = normalize(env)
         if is_subagent(env):
             return
@@ -56,24 +58,27 @@ def main() -> None:
         if not first_call(vault, "stop", env, host):
             return
         try:
-            from osk.harness import activation
+            from osk.harness import activation, get
             harness, sid, _ = conversation_capture.hook_source(vault, env)
+            host = host or get(harness)
             activation.stopped(vault, harness, sid, key)
-            if response_growth.launch(vault, env, key):
-                return
-            response_growth.defer(vault, env, key, probe_due=False)
-            seen = conversation_capture.status(vault, harness, sid)
+            # Read the previous failure before a retry clears it. A diagnostic must not block that retry.
+            try:
+                seen = conversation_capture.status(vault, harness, sid) if host.screen else None
+            finally:
+                if not response_growth.launch(vault, env, key):
+                    response_growth.defer(vault, env, key, probe_due=False)
         except conversation_capture.SubagentEvent:
             return  # The root conversation's own Stop owns its state.
-        # The worker's result lands after this hook: say the last capture's standing failure,
-        # once as the input hook does — a new conversation's missing file is no failure.
-        standing = seen["capture_error"] if seen["capture_recovery"]["state"] != "awaiting_input" else None
-        # Without a direct display, leave notice_once for the next input hook.
-        if (standing and display.direct(display.preferences(vault).get("language"), host)
-                and conversation_state.notice_once(vault, harness, sid, standing)):
-            _notice(host, notices.CAPTURE)
+        # Stop may be the last event. Only screenless hosts need the next input to relay it.
+        if not seen or seen["capture_recovery"]["state"] == "awaiting_input":
+            return
+        standing = seen["capture_error"]
+        if standing and conversation_state.notice_once(vault, harness, sid, standing):
+            _notice(host, notices.CAPTURE_KO if korean else notices.CAPTURE)
     except Exception:
-        _notice(host, "- [OSK warning] Reply tracking could not be confirmed. Ask “Check OSK tracking in this chat”.")
+        _notice(host, "- [OSK 경고] 답변 저장을 확인할 수 없습니다. “이 대화 추적을 점검해 줘”라고 요청하세요." if korean else
+                "- [OSK warning] Reply tracking could not be confirmed. Ask “Check OSK tracking in this chat”.")
 
 
 if __name__ == "__main__":

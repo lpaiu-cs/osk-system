@@ -14,6 +14,7 @@ WARNING = "- [OSK warning] "
 INFO = "- [OSK info] "
 REVIEW = "- [OSK review] "
 CAPTURE = WARNING + "Some replies in this chat may be missing. You can continue. Ask “Check OSK tracking in this chat”."
+CAPTURE_KO = "- [OSK 경고] 이 대화의 일부 답변이 저장되지 않았을 수 있습니다. 대화를 지우지 말고 “이 대화 추적을 점검해 줘”라고 요청하세요."
 
 
 def relay(items: list[str], language: str | None) -> str:
