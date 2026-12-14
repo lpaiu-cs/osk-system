@@ -156,6 +156,24 @@ class GrowthStatusTests(unittest.TestCase):
             assert b['alerts']['Missing dependencies']['priority'] == 'urgent'
         ''')
 
+    def test_sidecars_ignore_linked_directories_outside_the_vault(self):
+        self.check_case('''
+            from osk import usage_health
+            import subprocess
+            root, outside = VAULT.root / 'vault', VAULT.root / 'outside'
+            (root / 'docs').mkdir(parents=True)
+            outside.mkdir()
+            (root / 'docs' / 'inside.md.local-v1.2.3').touch()
+            (outside / 'outside.md.upstream-v1.2.3').touch()
+            link = root / 'docs' / 'linked'
+            if os.name == 'nt':
+                subprocess.run(['cmd', '/c', 'mklink', '/J', str(link), str(outside)], check=True, capture_output=True)
+            else:
+                link.symlink_to(outside, target_is_directory=True)
+            result = usage_health._sidecars(Vault.open(root))
+            assert result == {'state':'observed', 'files':1}, result
+        ''')
+
     def test_doctor_reports_the_vault_interpreter_and_handles_broken_history(self):
         self.check_case('''
             from osk import cli, doctor, health_check as H, usage_health as U

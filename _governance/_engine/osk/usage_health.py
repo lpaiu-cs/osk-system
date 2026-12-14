@@ -8,7 +8,7 @@ import subprocess
 from collections import Counter
 from pathlib import Path
 
-from . import conversation_capture, daemon_control, env_boot, sync_status
+from . import conversation_capture, daemon_control, env_boot, placement, sync_status
 from .harness.base import engine_dir, venv_python
 from .vault import Vault
 
@@ -135,8 +135,9 @@ def _sidecars(vault: Vault) -> dict:
     def fail(exc):
         raise exc
     count = 0
-    for _, dirs, files in os.walk(vault.root, onerror=fail):
-        dirs[:] = [d for d in dirs if d not in (".git", ".venv", "__pycache__", "node_modules")]
+    for folder, dirs, files in os.walk(vault.root, onerror=fail):
+        dirs[:] = [d for d in dirs if d not in (".git", ".venv", "__pycache__", "node_modules")
+                   and not placement.is_reparse(Path(folder) / d)]
         count += sum(bool(re.search(r"\.(?:upstream|local)-v\d+\.\d+\.\d+\Z", f)) for f in files)
     return {"state": "observed", "files": count}
 
