@@ -172,7 +172,7 @@ def _scope_unit(rows: list[dict]) -> tuple[int, int]:
     return (round(sum(got) / len(got)) if got else SCOPE_UNIT_COST), len(got)
 
 
-def backlog(vault: Vault, blocked: list | None = None) -> dict:
+def backlog(vault: Vault, blocked: list | None = None, *, queue=None) -> dict:
     """대화 검토 적체(#306) — 정기 실행이 지금 검토할 수 있는 대화와 턴(끝난 대화의 원본 턴과 저장
     라운드), 같은 scope의 작은 꼬리를 9턴까지 묶는 Scope 묶음 수의 추정(남는 꼬리를 큰 것부터 채운다),
     예상 토큰(Scope 묶음 단가 × 묶음 수). 포착이 막힌 대화의 턴은 커서에 없어 이 수에 들지 않는다 —
@@ -183,10 +183,9 @@ def backlog(vault: Vault, blocked: list | None = None) -> dict:
     unit, measured = _scope_unit(growth_ledger.ledger_records(vault))
     scopes: dict = {}
     conversations = turns = 0
-    for s in growth_status.conversation_states(vault):
-        refs = conversation_capture.state_view(vault, s)["pending_refs"]
-        ended = bool(refs) and conversation_capture.ended_source(vault, s)
-        n = sum(1 for ref in refs if ended or not raw.is_native(ref))
+    if queue is None:
+        queue = [(s, n) for s, _, _, n in conversation_capture.review_queue(vault)]
+    for s, n in queue:
         if n:
             conversations, turns = conversations + 1, turns + n
             scopes.setdefault(conversation_review.review_scope(vault, s), []).append(n)
@@ -201,7 +200,7 @@ def backlog(vault: Vault, blocked: list | None = None) -> dict:
             else:
                 bins[room] += tail
         batches += len(bins)
-    stuck = conversation_capture.blocked_kinds(vault) if blocked is None else blocked
+    stuck = conversation_capture.blocked_kinds(vault, states=[s for s, _ in queue]) if blocked is None else blocked
     return {"conversations": conversations, "turns": turns, "batches": batches, "unit_tokens": unit,
             "measured_batches": measured, "tokens": batches * unit,
             "blocked": {key: sum(k[key] for k in stuck) for key in ("conversations", "turns", "uncounted", "prompts")}}

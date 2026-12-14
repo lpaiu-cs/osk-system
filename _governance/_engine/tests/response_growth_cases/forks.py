@@ -182,9 +182,9 @@ class ForkCases:
             missing = write([user(), final('m1')])
             self.assertIsNone(missing['permission_mode'])
             env = {'CLAUDE_CONFIG_DIR': folder}
+            login = {'loggedIn': True, 'authMethod': 'claude.ai', 'subscriptionType': 'max'}
             def inspect(argv, **kwargs):
-                text = ('2.1.280' if argv[1:] == ['--version'] else
-                        json.dumps({'loggedIn': True, 'authMethod': 'claude.ai', 'subscriptionType': 'max'}))
+                text = '2.1.280' if argv[1:] == ['--version'] else json.dumps(login)
                 return subprocess.CompletedProcess(argv, 0, text, '')
             with patch.object(rg.subprocess, 'run', side_effect=inspect) as call:
                 for mode in ('acceptEdits', 'auto', 'bypassPermissions', 'default', 'manual', 'dontAsk', 'plan'):
@@ -208,6 +208,9 @@ class ForkCases:
                         gate(missing)
                 # Before the first final there is no mode to copy yet; routing still checks the CLI.
                 self.assertEqual(worker_preflight.preflight(VAULT, {**missing, 'finals': []}, str(exe), env, require_version=False), str(exe))
+                login['loggedIn'] = 'false'
+                with self.assertRaisesRegex(ValueError, 'subscription login'):
+                    worker_preflight.preflight(VAULT, source, str(exe), env)
             self.assertTrue(all(c.args[0][1:] in (['--version'], ['auth', 'status']) for c in call.call_args_list))
             # A mode change between the checked source and the fork never forks. The file is the
             # checked source again, so the mode is the only difference (the control below forks).

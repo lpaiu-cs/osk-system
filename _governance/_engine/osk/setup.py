@@ -594,14 +594,7 @@ def _fork_signed_in(name: str, cli: str) -> bool:
         r = subprocess.run(_invocation(cli, [cli, *args]), env=worker_preflight.subscription_env(),
                            stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8",
                            timeout=2, creationflags=_NO_WINDOW)
-        if r.returncode:
-            return False
-        if name == "codex":
-            return "Logged in using ChatGPT" in r.stdout + r.stderr
-        auth = json.loads(r.stdout)
-        return (isinstance(auth, dict) and auth.get("loggedIn") is True
-                and auth.get("authMethod") == "claude.ai"
-                and str(auth.get("subscriptionType")).lower() in {"pro", "max", "team", "enterprise"})
+        return worker_preflight.subscription_login(name, r)
     except (OSError, ValueError, subprocess.SubprocessError):
         return False
 

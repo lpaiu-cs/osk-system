@@ -96,6 +96,27 @@ class GrowthStatusTests(unittest.TestCase):
             assert 'Could not check growth' in unknown['alerts']
         ''')
 
+    def test_doctor_uses_one_queue_and_keeps_legacy_turns_out_of_app_activity(self):
+        self.check_case('''
+            from osk import cli, doctor, health_check
+            p = conversation_state.state_path(VAULT, 'codex', 'old-exec')
+            s = conversation_state.load_state(VAULT, p, 'codex', 'old-exec')
+            s.update(excluded='codex_exec', prompt_count=1,
+                     rounds=[dict(id='1', ref='stored#1', completion='complete')])
+            conversation_state.save_state(p, s)
+            with patch.object(conversation_state, 'inventory', wraps=conversation_state.inventory) as inventory, \\
+                 patch.object(conversation_state, 'cursors', side_effect=AssertionError('reopened cursors')), \\
+                 patch.object(conversation_capture, 'ended_source', return_value=None) as ended:
+                rep, _ = doctor.vault(VAULT, cli.published_tools)
+            assert inventory.call_count == ended.call_count == 1
+            growth = rep['usage']['growth']
+            assert not growth['apps'] and growth['legacy_eligible_turns'] == 1, growth
+            lines = doctor.vault_text(rep)
+            assert 'No activity recorded' not in lines and '1 stored turn' in lines, lines
+            assert 'Completed conversations: 1 · turns: 1' in lines
+            assert 'old-exec' not in health_check._path(VAULT).read_text(encoding='utf-8')
+        ''')
+
     def test_usage_distinguishes_restore_points_dependencies_and_migrations(self):
         self.check_case('''
             from osk import usage_health as U, sync_status, doctor
@@ -123,7 +144,8 @@ class GrowthStatusTests(unittest.TestCase):
             sync_status.record(VAULT.root, 'ok')
             pushed = sync_status.last(VAULT.root)['at']
             sync_status.record(VAULT.root, 'Push failed')
-            for n in ('a.md.local-v6.3.1', 'b.py.upstream-v7.0.0', 'other.local-note'):
+            for n in ('a.md.local-v6.3.1', 'b.py.upstream-v7.0.0', 'other.local-note',
+                      'study.local-v1.2.3.md', 'README.upstream-v6.3.0.bak', 'draft.local-v1.2.3-rc'):
                 (VAULT.root / n).touch()
             with patch.object(U, '_environment', return_value={'state':'observed','missing':['zstandard']}):
                 b = U.collect(VAULT, now + U.DAY, a, {'older':3}, {'newer':'unreadable'})

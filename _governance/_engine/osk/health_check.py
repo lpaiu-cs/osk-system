@@ -128,8 +128,8 @@ def refresh(vault: Vault, now: float | None = None) -> bool:
                   now, usage=usage)
 
 
-def collect(vault: Vault, now: float, migrations: dict, unread: dict) -> dict:
-    return usage_health.collect(vault, now, _read(vault).get("usage") or {}, migrations, unread)
+def collect(vault: Vault, now: float, migrations: dict, unread: dict, *, queue=None) -> dict:
+    return usage_health.collect(vault, now, _read(vault).get("usage") or {}, migrations, unread, queue=queue)
 
 
 def status(vault: Vault, now: float | None = None) -> dict:

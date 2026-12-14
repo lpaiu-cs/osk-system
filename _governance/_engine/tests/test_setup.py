@@ -1111,7 +1111,8 @@ assert [c for c in calls() if c[1] != 'mcp'] == [['claude', 'auth', 'status'], [
 cli = (bin_dir / 'example').as_posix()
 fork = {'entries': {'claude': {'action': 'replace', 'path': cli}}}
 with mock.patch.object(S.subprocess, 'run') as query:
-    for case in ('[]', 'unreadable', '{"loggedIn":true,"authMethod":"api_key"}'):
+    for case in ('[]', 'unreadable', '{"loggedIn":true,"authMethod":"api_key"}',
+                 '{"loggedIn":"false","authMethod":"claude.ai","subscriptionType":"pro"}'):
         query.return_value = subprocess.CompletedProcess([], 0, case, 'do-not-print')
         assert 'Sign in only if needed' in S._fork_human(fork, check_login=True)[0]
     with mock.patch.dict(os.environ, OPENAI_API_KEY='do-not-print'):

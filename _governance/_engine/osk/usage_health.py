@@ -8,7 +8,7 @@ import subprocess
 from collections import Counter
 from pathlib import Path
 
-from . import conversation_capture, conversation_state, daemon_control, raw, sync_status
+from . import conversation_capture, daemon_control, sync_status
 from .harness.base import engine_dir, venv_python
 from .vault import Vault
 
@@ -17,18 +17,20 @@ _FAILED = (OSError, ValueError, TypeError, AttributeError, KeyError, IndexError,
 _HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
-def _growth(vault: Vault, now: float) -> dict:
+def _growth(vault: Vault, now: float, queue=None) -> dict:
     """All retained cursors on this device, grouped by app. The queue is a current snapshot.
 
     A review is an acknowledged decision, not a CLI exit. A receipt may cover a
     previous decision, or be shared by several reviews. Count its write once per app.
     """
-    apps, writes = {}, {}
-    for s in conversation_state.inventory(vault):
+    apps, writes, legacy = {}, {}, 0
+    for s, view, source, eligible in conversation_capture.review_queue(vault):
+        if queue is not None:
+            queue.append((s, eligible))
         if s.get("excluded"):
+            legacy += eligible
             continue
         name = s["harness"]
-        view = conversation_capture.state_view(vault, s)
         if not (s["prompt_count"] or s["rounds"] or s["reviews"] or s["capture_error"]):
             continue
         counts = apps.setdefault(name, Counter())
@@ -39,8 +41,6 @@ def _growth(vault: Vault, now: float) -> dict:
         counts["blocked"] += view["capture_recovery"]["state"] in ("action_required", "refused")
         counts["lost_turns"] += len((s.get("source_lost") or {}).get("refs", []))
         refs = view["pending_refs"]
-        source = refs and conversation_capture.ended_source(vault, s)
-        eligible = sum(1 for r in refs if source or not raw.is_native(r))
         counts["pending_turns"] += len(refs)
         counts["eligible_turns"] += eligible
         counts["eligible_chats"] += bool(eligible)
@@ -74,7 +74,8 @@ def _growth(vault: Vault, now: float) -> dict:
         for field in ("no_value", "deferred", "summary", "preserved", "already_covered", "unknown_writes",
                       "idle_week", "created", "updated"):
             counts.setdefault(field, 0)
-    return {"state": "observed" if apps else "unobserved", "apps": apps,
+    return {"state": "observed" if apps or legacy else "unobserved", "apps": apps,
+            "legacy_eligible_turns": legacy,
             "basis": "All retained conversations on this device. Eligible turns are pending now. "
                      "Reviews are recorded decisions. Writes are distinct completed receipt keys per app."}
 
@@ -134,14 +135,14 @@ def _sidecars(vault: Vault) -> dict:
     count = 0
     for _, dirs, files in os.walk(vault.root, onerror=fail):
         dirs[:] = [d for d in dirs if d not in (".git", ".venv", "__pycache__", "node_modules")]
-        count += sum(bool(re.search(r"\.(?:upstream|local)-v\d+\.\d+\.\d+(?:[.-].*)?$", f)) for f in files)
+        count += sum(bool(re.search(r"\.(?:upstream|local)-v\d+\.\d+\.\d+\Z", f)) for f in files)
     return {"state": "observed", "files": count}
 
 
-def collect(vault: Vault, now: float, previous: dict, migrations: dict, unread: dict) -> dict:
+def collect(vault: Vault, now: float, previous: dict, migrations: dict, unread: dict, *, queue=None) -> dict:
     """An unavailable measurement is distinct from zero. Nothing here repairs or sends data."""
     out = {"at": now, "migrations": {"pending": sum(migrations.values()), "unread": len(unread)}}
-    for name, read in (("growth", lambda: _growth(vault, now)),
+    for name, read in (("growth", lambda: _growth(vault, now, queue)),
                        ("backup", lambda: _backup(vault, now, previous.get("backup") or {})),
                        ("environment", lambda: _environment(vault)),
                        ("conflicts", lambda: _sidecars(vault))):
