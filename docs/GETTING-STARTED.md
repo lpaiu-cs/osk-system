@@ -1208,19 +1208,24 @@ What the apply step handles for you:
 
 After an update:
 
-- **Restart** every Claude Code and Codex session that uses osk. Do this after
-  every applied update, so that each MCP server loads the new engine. Until
-  then, writes are refused with `Loaded version … ≠ version on disk` ("loaded engine ≠ engine
-  on disk").
 - **Check dependencies.** New updaters prepare and test a separate environment
   when needed and keep the previous one. The report shows `environment_updated`
   after a switch. An older updater such as v6.3.0 cannot do this on the first
   upgrade. Check dependencies after that upgrade. If they changed or imports
   fail, close running OSK sessions and run setup from the updated vault with
   the same app and feature options as in Step 2.
+- **Check the connection.** If the report says `worker_reload: pending`,
+  keep your session open. The next MCP request loads the updated engine.
+  Ask the agent to call `overview` and check for a higher `worker_generation`,
+  `worker_reload: reloaded` and `engine_stale: false`. With `not_needed`,
+  no reload is necessary.
+- **When to reconnect.** Reconnect the OSK MCP server once in each app if
+  the previous server lacked this feature or the update reports
+  `restart_required: true` (for example, after a protocol change).
+  If dependency setup failed, fix it and finish the update before reconnecting.
 - **Commit** the updated files, or let the daemon do it.
 - **On other devices** that share this vault, pull the files, check the local
-  dependencies with setup and restart your sessions. Run the update itself
+  dependencies with setup and check the connection as above. Run the update itself
   on only one device.
 
 **Check:** `osk.update --to vX.Y.Z` without `--apply` now reports the same
@@ -1265,7 +1270,9 @@ library.
 | `drafter must be a model name, not a harness name` | `drafter` must be the model's own name in lowercase, not `claude` or `codex`, and without a `provider:` prefix. |
 | `summary` with `limit 80` or `one line`, or *at most 80 characters* | A summary is one line of at most 80 characters, without `[[`. |
 | `anchored edit` or `expect_hash` | Replacing a whole body needs the `hash` from `read_node`. For a small change, use `old_text`/`new_text`. |
-| `Loaded version … ≠ version on disk` | The engine changed on disk after the MCP server started, through an update or a pull. Restart the session, then send the request again. |
+| `Loaded version … ≠ version on disk` | After the update or pull finishes, ask the agent to check `overview`. Reconnect the OSK MCP server if the engine stays stale. |
+| `schema_not_refreshed` | The tool definition changed and the request did not run. Refresh `tools/list` or reconnect, then check the new arguments and defaults before sending a new request. |
+| `worker_lost` | A write may have finished before the connection failed. Check the vault before repeating it. Never retry automatically. |
 
 **Updates and sync**
 

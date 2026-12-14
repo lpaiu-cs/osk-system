@@ -34,6 +34,18 @@ verification, the tools switch environments and keep the original `.venv`
 and registered launch paths. Both `doctor` and `--hooks-only` can still use
 the old environment without reinstalling if the required imports work.
 
+## Check the MCP connection after upgrading
+
+Reconnect the OSK MCP server once in each app when coming from an engine
+without worker reload support or if `restart_required: true` signals a
+protocol mismatch. Fix dependency failures and complete the upgrade before
+reconnecting. For `worker_reload: pending`, keep the connection open and call
+`overview`. Look for a higher `worker_generation`, `worker_reload: reloaded`
+and `engine_stale: false`. With `schema_not_refreshed`, the call did not run.
+Refresh `tools/list` or reconnect. Check the new arguments and defaults
+before sending a new request. After `worker_lost`, check the vault before
+repeating a write. Never retry automatically.
+
 ## Codex side chats
 
 After updating the engine, check each device that uses Codex. An older

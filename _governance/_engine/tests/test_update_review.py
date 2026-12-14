@@ -11,6 +11,89 @@ ENGINE = Path(__file__).resolve().parents[1]
 
 
 class UpdateReviewTests(unittest.TestCase):
+    def test_restart_report_only_for_applied_endpoints_without_executing_proxy(self):
+        import json
+        from unittest import mock
+        sys.path.insert(0, str(ENGINE))
+        from osk import core, update, update_env, update_source
+        from osk.vault import Vault
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            vault = Vault.open(root / "vault")
+            (vault.root / ".git").mkdir(parents=True)
+            payload = {"scripts/publish-manifest.txt": "MAP _governance/ -> _governance/\n",
+                       "mcp_server.py": "# old server"}
+
+            def check(index, reload_state, reason=None):
+                tag = f"v6.4.{index}"
+                release = root / tag
+                files = {}
+                for name, text in payload.items():
+                    target = release / "_governance/_engine" / name
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_text(text)
+                    files[target.relative_to(release).as_posix()] = core.sha256_file(target)
+                (release / "release.json").write_text(json.dumps({"version": tag, "files": files}))
+                preview = update.run(vault, ref=tag)
+                self.assertNotIn("restart_required", preview)
+                self.assertNotIn("worker_reload", preview)
+                report = update.run(vault, ref=tag, apply=True, review_id=preview["review_id"])
+                self.assertTrue(report["applied"])
+                self.assertEqual(report["review_id"], preview["review_id"])
+                self.assertEqual(report["worker_reload"], reload_state)
+                self.assertIs(report["restart_required"], reason is not None)
+                self.assertEqual(report.get("restart_reason"), reason)
+
+            with (mock.patch.object(update_source, "tag_exists", return_value=True),
+                  mock.patch.object(update_source, "fetch_git", side_effect=lambda url, tag, dest: root / tag)):
+                check(0, "restart_required", "proxy_not_installed")
+                payload["mcp_proxy.py"] = "PROXY_PROTOCOL = 1\nraise AssertionError()"
+                payload["mcp_server.py"] = "# now using the proxy"
+                check(1, "restart_required", "proxy_not_installed")
+                payload["mcp_proxy.py"] += "\n# compatible patch"
+                check(2, "pending")
+                payload["scripts/hooks/start.py"] = "# hook"
+                check(3, "pending")
+                payload["osk/example.py"] = "# engine"
+                check(4, "pending")
+                payload["guide.md"] = "Guide"
+                payload["tests/test_example.py"] = "# test"
+                check(5, "not_needed")
+                with (mock.patch.object(update_env, "prepare", return_value={"generation": "new"}),
+                      mock.patch.object(update_env, "activate") as activate):
+                    check(6, "pending")
+                    activate.assert_called_once()
+                payload["mcp_proxy.py"] = "PROXY_PROTOCOL = 2"
+                check(7, "restart_required", "proxy_protocol_changed")
+                payload["mcp_proxy.py"] = "PROXY_PROTOCOL = True"
+                check(8, "restart_required", "proxy_protocol_unknown")
+                del payload["mcp_proxy.py"]
+                check(9, "restart_required", "proxy_removed")
+
+    def test_intermediate_engine_preserves_dependency_failure_across_processes(self):
+        sys.path.insert(0, str(ENGINE))
+        from osk import update_env, update_route, update_state
+        from osk.vault import Vault
+
+        with tempfile.TemporaryDirectory() as td:
+            vault = Vault.open(Path(td) / "vault")
+            package = vault.root / "_governance/_engine/osk"
+            package.mkdir(parents=True)
+            (package / "__init__.py").touch()
+            child = package / "update.py"
+            child.write_text("def _run_locked(**args):\n"
+                             "    error = RuntimeError('installation failed')\n"
+                             "    error.restart_reason = 'dependency_update_failed'\n"
+                             "    raise error\n")
+            with self.assertRaisesRegex(update_env.DependencyError, "installation failed"):
+                update_route._installed_step(vault, Path(td), "approved")
+            # An older engine can return an ordinary update failure with no restart metadata.
+            child.write_text("def _run_locked(**args):\n    raise RuntimeError('journal damaged')\n")
+            with self.assertRaisesRegex(update_state.UpdateError, "journal damaged") as failed:
+                update_route._installed_step(vault, Path(td), "approved")
+            self.assertNotIsInstance(failed.exception, update_env.DependencyError)
+
     def test_latest_and_configured_pin_require_review_before_apply(self):
         import json
         from unittest import mock
@@ -228,8 +311,20 @@ class UpdateReviewTests(unittest.TestCase):
                 ledger = approvals.ledger_path(vault).read_bytes()
                 with (mock.patch.object(update_env, "prepare", return_value={"generation": "new"}),
                       mock.patch.object(update_env, "activate", side_effect=fail_switch),
-                      self.assertRaisesRegex(update_state.UpdateError, "rolled back")):
+                      self.assertRaisesRegex(update_env.DependencyError, "rolled back")):
                     update.run(vault, ref=args.to, apply=True)
+                with (mock.patch.object(update_env, "prepare", side_effect=update_state.UpdateError("pip failed")),
+                      mock.patch.object(Vault, "open", return_value=vault),
+                      mock.patch.object(update_health, "measure", return_value={}),
+                      mock.patch("builtins.print") as output, self.assertRaises(SystemExit) as stopped):
+                    update.main(["--to", args.to, "--apply"])
+                self.assertEqual(stopped.exception.code, 1)
+                failure = json.loads(output.call_args.args[0])
+                self.assertFalse(failure["applied"])
+                self.assertTrue(failure["restart_required"])
+                self.assertEqual(failure["restart_reason"], "dependency_update_failed")
+                self.assertEqual(failure["error"], "pip failed")
+                self.assertNotIn("post_update", failure)
                 self.assertEqual(pointer.read_bytes(), previous)
                 self.assertEqual(installed.read_text(), tags[1])
                 self.assertEqual(approvals.ledger_path(vault).read_bytes(), ledger)
@@ -350,6 +445,8 @@ class UpdateReviewTests(unittest.TestCase):
                 self.assertEqual((first["current"], first["via"], first["version"]), (tags[0], [tags[1]], tags[2]))
                 self.assertTrue(first["approval_required"])
                 self.assertNotIn("post_update", first)
+                self.assertNotIn("restart_required", first)
+                self.assertTrue(all("restart_required" not in step for step in first["steps"]))
                 self.assertEqual(wp.containment_breach(vault, "claude"), entry)
                 self.assertIn("_governance/through-entry.md", first["add"])
                 self.assertNotIn("_governance/only-at-entry.md", first["add"] + first["remove"])
@@ -389,6 +486,8 @@ class UpdateReviewTests(unittest.TestCase):
                 self.assertEqual(result["health"]["containment_cleared"], ["claude"])
                 self.assertTrue(result["post_update"]["offer_usage_check"])
                 self.assertTrue(all("post_update" not in step for step in result["steps"]))
+                self.assertEqual(result["restart_reason"], "proxy_not_installed")
+                self.assertTrue(all("restart_required" not in step and "note" not in step for step in result["steps"]))
                 self.assertIsNone(wp.containment_breach(vault, "claude"))
                 self.assertTrue(result["applied"])
                 self.assertEqual([s["version"] for s in result["steps"]], list(tags[1:]))

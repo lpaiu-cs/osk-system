@@ -112,7 +112,7 @@ Run `python -m osk.cli --help` to see all layers and subcommands.
 | Symptom | Cause | Fix |
 |---|---|---|
 | `doctor` cannot confirm delivery | The project key alone does not confirm that the agent received the hook | Send **Verify OSK activation** in a new conversation and follow the verification steps in [Getting started](GETTING-STARTED.md) |
-| `StaleEngineError` on MCP write | The vault's engine was updated on disk while a long-lived MCP server process was still running | Restart the host / MCP server so it reloads the updated engine |
+| `StaleEngineError` on MCP write | The loaded engine differs from the one on disk | Check `overview` after the update finishes. If the engine stays stale, reconnect the OSK MCP server. |
 | `create_node` rejected with `violations` | One or more contract/distillation rules failed (all violations are returned together) | Fix every listed violation in one retry; copy `observation_line` from `cite_round` for `# Observations` entries |
 | `search-index` or semantic search falls back to lexical | Ollama is offline, `bge-m3` is missing, or the model digest changed | Start Ollama, ensure `bge-m3` is pulled, and re-run `python -m osk.cli search-index` |
 | Corrupt local cache in `.osk/` | Power loss or interrupted write in `.osk/*.sqlite3` | Lexical cache auto-rebuilds on next `search`; for vectors re-run `osk.cli search-index` (or delete `.osk/search-*.sqlite3`) |
@@ -133,5 +133,8 @@ using the exact tag you reviewed. A verified official release can apply
 immediately. Omitting `--to` requires confirmation even with a configured
 `pin`. If the updater reports `approval_required: true` (exit 2), review
 the plan and repeat the same command once within an hour only if you agree.
-The v6.3.0 updater always asks. Restart the AI host to load the new engine.
+The v6.3.0 updater always asks. Reconnect the OSK MCP server once when
+upgrading from an engine without worker reload support. For
+`worker_reload: pending`, call `overview` on the existing connection and
+check for `worker_reload: reloaded` and `engine_stale: false`.
 See [UPGRADING.md](UPGRADING.md) for version-specific migration notes.

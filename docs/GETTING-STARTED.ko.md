@@ -1137,17 +1137,21 @@ Windows (PowerShell):
 
 갱신 뒤에는:
 
-- osk를 쓰는 Claude Code·Codex 세션을 모두 **재시작**한다. 갱신을 적용할 때마다
-  해야 MCP 서버가 새 엔진을 읽는다. 재시작 전까지 쓰기는 `Loaded version … ≠ version on disk`으로
-  거부된다. 메모리에 올라간 엔진과 디스크의 엔진이 다르다는 뜻이다.
 - **의존성을 점검한다.** 새 갱신기는 필요하면 별도 실행 환경을 만들어 시험한 뒤
   전환하고 직전 환경을 보존한다. 전환한 경우 보고에 `environment_updated`가 보인다.
   v6.3.0 등 구형 갱신기로 처음 새 판을 받을 때는 이 기능을 쓸 수 없으므로 갱신 후
   의존성을 확인한다. 의존성이 바뀌었거나 모듈 로딩에 실패하면 OSK 세션을 닫고
   갱신된 보관함에서 2단계와 같은 앱·기능 옵션으로 설치 도구를 실행한다.
+- **연결을 확인한다.** 보고에 `worker_reload: pending`이 보이면 세션을 유지한다.
+  다음 MCP 요청에서 새 엔진을 불러온다. 에이전트에게 `overview`를 호출해
+  `worker_generation`이 증가했고 `worker_reload: reloaded`, `engine_stale: false`가
+  표시되는지 확인해 달라고 한다. `not_needed`면 새로 불러올 필요가 없다.
+- **다시 연결할 때.** 이 기능이 없는 구판에서 처음 갱신했거나 프로토콜 변경 등으로
+  `restart_required: true`가 표시되면 앱마다 OSK MCP 서버를 한 번 다시 연결한다.
+  의존성 준비에 실패했다면 문제를 해결하고 갱신을 마친 뒤 다시 연결한다.
 - 갱신된 파일을 **커밋**하거나 데몬에 맡긴다.
 - 갱신은 한 기기에서만 한다. **다른 기기**에서는 파일을 받아 오고 설치 도구로
-  그 기기의 의존성을 점검한 뒤 세션을 재시작한다.
+  그 기기의 의존성을 점검한 뒤 위와 같이 연결을 확인한다.
 
 **확인:** `--apply` 없이 실행한 `osk.update --to vX.Y.Z`가 `current`와 `version`에 같은 값을
 보고한다. 갱신을 적용한 실행의 보고에는 `health`가 실린다. 갱신 앞뒤에 vault를
@@ -1188,7 +1192,9 @@ Windows (PowerShell):
 | `drafter must be a model name, not a harness name` | `drafter`에는 `claude`나 `codex`가 아니라 모델 자신의 이름을 소문자로, `provider:` 접두사 없이 쓴다. |
 | `summary`와 함께 `limit 80`이나 `one line`, 또는 *at most 80 characters* | 요약은 80자 이내의 한 줄이며 `[[`를 넣을 수 없다. |
 | `anchored edit` 또는 `expect_hash` | 본문 전체를 바꾸려면 `read_node`의 `hash`가 필요하다. 작은 수정은 `old_text`/`new_text`로 한다. |
-| `Loaded version … ≠ version on disk` | MCP 서버가 시작된 뒤 갱신이나 pull로 디스크의 엔진이 바뀌었다. 세션을 재시작한 뒤 요청을 다시 보낸다. |
+| `Loaded version … ≠ version on disk` | 갱신이나 pull이 끝난 뒤 에이전트에게 `overview` 확인을 요청한다. 여전히 구판이면 OSK MCP 서버를 다시 연결한다. |
+| `schema_not_refreshed` | 도구 정의가 바뀌어 요청을 실행하지 않았다. `tools/list`로 목록을 갱신하거나 서버를 다시 연결한 뒤 새 인자와 기본값을 확인하고 다시 요청한다. |
+| `worker_lost` | 응답이 끊기기 전에 쓰기가 끝났을 수 있다. 자동 재시도하지 말고 먼저 보관함을 확인한다. |
 
 **갱신과 동기화**
 

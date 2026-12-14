@@ -71,7 +71,13 @@ args = json.load(sys.stdin)
 if 'vault' in inspect.signature(update._run_locked).parameters:
     from osk.vault import Vault
     args['vault'] = Vault.open()
-report = update._run_locked(**args)
+try:
+    report = update._run_locked(**args)
+except RuntimeError as exc:
+    # A published entry engine may predate structured dependency errors.
+    if not getattr(exc, "restart_reason", None):
+        raise
+    report = {"error": str(exc), "restart_reason": exc.restart_reason}
 print(json.dumps(report, ensure_ascii=True))
 """
 
@@ -87,7 +93,10 @@ def _installed_step(vault, tree, reviewed):
                             input=json.dumps(args), capture_output=True, text=True, encoding="utf-8")
     if result.returncode:
         raise update_state.UpdateError(f"Update failed at an intermediate version: {result.stderr.strip()[-1600:]}")
-    return json.loads(result.stdout)
+    report = json.loads(result.stdout)
+    if report.get("restart_reason") == update_env.DependencyError.restart_reason:
+        raise update_env.DependencyError(report["error"])
+    return report
 
 
 def _path_set(reports):
