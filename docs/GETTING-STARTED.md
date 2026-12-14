@@ -783,7 +783,8 @@ out of 1,500, and M characters still free.
 | `[osk scope memory recovery pending — …]` | The scope memory hit its limit. The agent should prune entries or move them into nodes. |
 | `[OSK info]` about a release | A newer release is available. Ask for the changes before [updating](#keeping-up-to-date). |
 | `[OSK warning]` about the last check | OSK found issues during its last check. You can continue working. To request repairs, ask “Clean up OSK”. |
-| `[OSK warning]` about an app | OSK could not confirm part of this chat was tracked or that memory loaded. Ask “Show OSK app status” for the current result and actions. |
+| Warning about missing replies | Keep the original chat and ask “Check OSK tracking in this chat”. |
+| App connection warning | Ask “Show OSK app status” to see which apps are connected and what to do next. |
 | Anything containing `diagnostic` | A hook step failed. Your work continues, and nothing was marked done. See [Troubleshooting](#troubleshooting). |
 
 ## Everyday commands

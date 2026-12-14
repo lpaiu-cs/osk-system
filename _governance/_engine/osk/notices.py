@@ -13,7 +13,7 @@ _CHAT_RECEIPTS = 64  # Bound per-app deduplication without retaining chat IDs.
 WARNING = "- [OSK warning] "
 INFO = "- [OSK info] "
 REVIEW = "- [OSK review] "
-CAPTURE = WARNING + "Some replies in this chat may be missing. You can continue. Ask “Show OSK app status”."
+CAPTURE = WARNING + "Some replies in this chat may be missing. You can continue. Ask “Check OSK tracking in this chat”."
 
 
 def relay(items: list[str], language: str | None) -> str:

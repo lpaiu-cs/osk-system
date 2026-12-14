@@ -73,7 +73,7 @@ def main() -> None:
                 and conversation_state.notice_once(vault, harness, sid, standing)):
             _notice(host, notices.CAPTURE)
     except Exception:
-        _notice(host, "- [OSK warning] Reply tracking could not be confirmed. Ask “Show OSK app status”.")
+        _notice(host, "- [OSK warning] Reply tracking could not be confirmed. Ask “Check OSK tracking in this chat”.")
 
 
 if __name__ == "__main__":

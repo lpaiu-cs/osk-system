@@ -408,6 +408,7 @@ out = hook('claude_prompt_submit.py', raw=b'{broken')
 assert 'diagnostic' in out['hookSpecificOutput']['additionalContext'], out
 out = hook('capture_stop.py', raw=b'{broken')
 assert set(out) == {'systemMessage'} and 'Reply tracking' in out['systemMessage'], out
+assert 'Check OSK tracking in this chat' in out['systemMessage'], out
 assert 'JSON' not in out['systemMessage']
 assert {'unknown/input', 'unknown/stop'} <= set(runs.read(VAULT)['runs'])
 # A fork worker's own hooks neither answer nor record.
@@ -1201,6 +1202,25 @@ for turn in ('second', None):
         assert not A.called(VAULT, name, key, code)
         assert not A.evidence(VAULT, name, runs.evidence(VAULT, name)).get('mcp')
         assert 'Stop' in A.warning(VAULT, name)[1]
+''')
+
+    def test_codex_folder_tip_waits_for_identity_when_one_app_is_muted(self):
+        self.check_case(r'''
+from osk import display
+ident = ('codex', 'new')
+path = conversation_state.state_path(VAULT, *ident)
+state = conversation_state.load_state(VAULT, path, *ident)
+native = root.parent / 'new.jsonl'
+state['transcript_path'] = str(native)
+conversation_state.save_state(path, state)
+other = display.configure(VAULT, app='kiro', folder_tip='off')
+assert display.folder_hint(VAULT, ident, other)
+tips = display.configure(VAULT, app='codex-desktop', folder_tip='off')
+assert not display.folder_hint(VAULT, ident, tips), 'the first turn has no transcript yet'
+rows(native, {'type':'session_meta', 'payload':{'id':'new', 'source':'cli', 'originator':'codex_cli_rs'}})
+assert display.folder_hint(VAULT, ident, tips)
+rows(native, {'type':'session_meta', 'payload':{'id':'new', 'source':'vscode', 'originator':'Codex Desktop'}})
+assert not display.folder_hint(VAULT, ident, tips)
 ''')
 
     def test_codex_apps_require_their_own_activation_proof(self):

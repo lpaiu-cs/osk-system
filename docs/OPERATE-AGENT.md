@@ -1,7 +1,7 @@
 # Operating osk-system — instructions for an agent
 
 **Quick check.** For “Check OSK”, “OSK 점검해 줘”, “Show OSK app status”
-or a check after an app warning, use the folder containing this guide's
+or a check after an app connection warning, use the folder containing this guide's
 `docs` directory. Run just the [app status](#app-status) command and stop there.
 
 ```sh
@@ -17,6 +17,7 @@ If the user names a specific problem, check only that problem.
 
 | Specific request | What to report |
 |---|---|
+| Check OSK tracking in this chat, 이 대화 추적을 점검해 줘 | Check [this chat's tracking](#check-tracking-in-this-chat). A connected app can still miss replies. |
 | Check OSK backup | Use the sync finding in [connection diagnostics](#check-the-connection). Say whether changes leave this device and what the user needs to decide. |
 | Check OSK workflows | Check the upstream workflow finding. Explain what could run and ask before removing anything. |
 | Check OSK background review | Check the affected app's fork and any security block. Give the applicable next step. Never unblock it on a status request. |
@@ -277,6 +278,20 @@ name, an installed CLI or a shared Codex registration alone is insufficient.
 - To add an app at the user's request, use the [installer](INSTALL-AGENT.md#4-plan-the-installation)
   with the selected app. Uninstalling `--harness codex` removes the shared
   registration for both Codex apps. Explain that before removal.
+
+## Check tracking in this chat
+
+For a warning about missing replies, take HOST and ID from the affected
+chat's `conversation="HOST/ID"` at session start. Use the
+[vault launcher](#finding-the-vault-and-the-commands) with
+`integration status --harness HOST --conversation ID`. Read the JSON even
+on exit 1. Use `capture_error` and `capture_recovery.state`. Only `ready`
+confirms the last capture. A pending turn or a chat awaiting input is
+unconfirmed. If blocked, ask the user to keep the original chat.
+Do not reset or repair it on a check.
+
+If the chat cannot be identified, check `Capture blocked` in `doctor --vault`.
+Those counts cover the whole vault. Say that this chat is unverified.
 
 ## Display settings
 
@@ -609,7 +624,8 @@ people ask about most:
 
 | Starts with | Say |
 |---|---|
-| `[osk partially active]` or an app warning | Show [App status](#app-status). Use detailed diagnostics if the user asks to investigate a specific fault. |
+| A warning about missing replies | [Check tracking in this chat](#check-tracking-in-this-chat) when asked. |
+| `[osk partially active]` or an app connection warning | Show [App status](#app-status). Use detailed diagnostics if the user asks to investigate a specific fault. |
 | `[osk review warning — …]` | Background reviews are not set up, so the conversation is reviewed inside the session at the 9th and 15th message. Normal. |
 | `[osk review cadence — user turn N]` | A review is due now; the agent does it, the user does nothing. |
 | `[osk new release — …]` | A newer version exists. Preview the changes on request and wait for approval before applying. Run the supplied `--ack` command after direct display or after relaying the notice. This records delivery only. |

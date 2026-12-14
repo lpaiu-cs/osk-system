@@ -5,7 +5,7 @@ import json
 import time
 
 from . import conversation_state, core, workspaces
-from .harness import activation
+from .harness import activation, codex
 from .vault import Vault
 
 FILE = ".osk/display.json"
@@ -74,7 +74,10 @@ def show_tip(data: dict, app: str | None) -> bool:
 def folder_hint(vault: Vault, ident: tuple | None, data: dict) -> bool:
     if not ident or not data.get("tips"):
         return True
-    return show_tip(data, _app(vault, *ident))
+    app = _app(vault, *ident)
+    if app is None:  # Codex may not have written the transcript header yet.
+        return all(show_tip(data, name) for name in codex.APPS)
+    return show_tip(data, app)
 
 
 def direct(language: str | None, host) -> bool:
