@@ -286,19 +286,22 @@ def _shown(url) -> str | None:
     return re.sub(r'//[^/?#]*@', '//', str(url)).split('?')[0].split('#')[0] if url else None
 
 
-def _doctor_auth(harness: str, cli: str, folder: str | None, env: dict):
-    """A summary only: status output can name an account, organization or API key."""
+def _doctor_auth(harness: str, cli: str, folder: str | None, env: dict) -> tuple[str | dict, str | None]:
+    """Return a summary and the sign-in issue. Raw output can name an account, organization or API key."""
     if harness == 'antigravity':
         r = worker_preflight.cli_query(cli, ['--version'], folder, env)
-        return f'Antigravity CLI ({r.stdout.strip()})' if r.returncode == 0 else f'agy error (exit {r.returncode})'
+        summary = f'Antigravity CLI ({r.stdout.strip()})' if r.returncode == 0 else f'agy error (exit {r.returncode})'
+        return summary, None
+    args = ['login', 'status'] if harness == 'codex' else ['auth', 'status']
+    r = worker_preflight.cli_query(cli, args, folder, env)
+    issue = worker_preflight.subscription_issue(harness, r)
     if harness == 'codex':
-        r = worker_preflight.cli_query(cli, ['login', 'status'], folder, env)
-        return ('ChatGPT' if 'Logged in using ChatGPT' in r.stdout + r.stderr
-                else f'not a ChatGPT login (exit {r.returncode})')
-    r = worker_preflight.cli_query(cli, ['auth', 'status'], folder, env)
+        return ('ChatGPT' if not issue else f'not a ChatGPT login (exit {r.returncode})'), issue
     status = json.loads(r.stdout or '{}')  # Shown even on a nonzero exit; preflight still refuses it.
+    if not isinstance(status, dict):
+        raise ValueError('Claude login status is not an object')
     return {'exit': r.returncode, **{k: status.get(k) for k in (
-        'loggedIn', 'authMethod', 'apiProvider', 'subscriptionType')}}
+        'loggedIn', 'authMethod', 'apiProvider', 'subscriptionType')}}, issue
 
 
 def _doctor_endpoint(harness: str, env: dict) -> dict:
@@ -357,7 +360,11 @@ def doctor(vault: Vault, harness: str, sid: str | None = None, transcript: str |
     cli = executable and fact('cli', lambda: native_cli.resolve(executable, version=expected, env=env))
     if cli and Path(cli).is_absolute() and Path(cli).is_file():
         fact('cli_version', lambda: worker_preflight.cli_query(cli, ['--version'], folder, env).stdout.strip())
-        fact('auth', lambda: _doctor_auth(harness, cli, folder, env))
+        if auth := fact('auth', lambda: _doctor_auth(harness, cli, folder, env)):
+            report['auth'], issue = auth
+            # The user may have signed in between preflight and the local status query.
+            if issue == report['verdict'].get('issue') == 'login':
+                report['login_command'] = core.shell_join([cli, *adapters.get(harness).login.split()])
     config, layers = {}, {}
     if harness == 'codex':
         try:

@@ -243,14 +243,47 @@ name, an installed CLI or a shared Codex registration alone is insufficient.
 - Keep the headline, one line for **every** app in order, and all required
   and strongly recommended actions together. Keep text readable in a plain
   terminal. Omit internal logs and separate review columns.
-- Preserve each fork warning in place of “Connected”. Recommend CLI sign-in
-  only when requested by the report. The user signs in. Keep account details
+- Preserve each fork warning in place of “Connected”. Recommend [CLI sign-in
+  help](#cli-sign-in-help) only when the report calls for it. Keep account details
   private. Never enable features, repair settings or start reviews on a status
   request. A missing feature on an older version calls for the
   [connection check](#check-the-connection).
 - To add an app at the user's request, use the [installer](INSTALL-AGENT.md#4-plan-the-installation)
   with the selected app. Uninstalling `--harness codex` removes the shared
   registration for both Codex apps. Explain that before removal.
+
+## CLI sign-in help
+
+For “CLI 로그인 도와줘” or “Help me sign in to the CLI”, handle the checks
+yourself. The user signs in privately. For “로그인했어” or “I'm signed in”,
+go straight to the recheck in step 4.
+
+1. Refresh [app status](#app-status) with `doctor --apps ko --json` (omit
+   `ko` for English). Find rows where `recommended` is `login`. Respect
+   the apps the user named. If the target is unclear, use a sole candidate
+   or ask which of several they want. If none qualify, show the current
+   report and stop. Never enable a disabled feature or change app settings.
+2. For each target, run `fork doctor --harness HOST --json` with the
+   [vault launcher](#finding-the-vault-and-the-commands). Use `claude` for
+   Claude Code and `codex` for `codex-cli`. Codex Desktop has no such step.
+   Read the single report in the array. Use its `login_command` only when
+   `verdict.issue` is still `login`. If absent, recheck instead of guessing
+   a command from PATH. The desktop app can use a different CLI.
+3. If the host supports a separate, private user terminal, open sign-in
+   there for the user. Otherwise give them the exact line to paste into
+   **PowerShell** on Windows (Start → PowerShell) or **Terminal** on macOS/Linux,
+   outside the app. Never capture the login exchange. Have them choose their
+   Claude.ai subscription for Claude Code or ChatGPT for Codex CLI and finish
+   in the provider's window. Ask them to reply only “로그인했어” or “I'm signed in”. Never ask
+   for a link, code, password, screenshot or terminal output.
+4. Run the same `fork doctor` again for the target and refresh the **full**
+   app report from step 1. If the previous exchange is unavailable, check
+   the app list first and clarify the target if needed. Show the report's
+   `text`. Confirm background review only when `verdict.mode` is `background`
+   and the app has no remaining fork warning or recommendation. A successful
+   exit alone is insufficient. Keep any pending permissions or new-chat
+   checks visible. If the user cancels or another check is pending, leave
+   settings alone and avoid a sign-in loop.
 
 ## Check the connection
 

@@ -342,7 +342,7 @@ class ForkIssue(ValueError):
         self.issue = issue
 
 
-def _subscription_issue(harness: str, result: subprocess.CompletedProcess) -> str | None:
+def subscription_issue(harness: str, result: subprocess.CompletedProcess) -> str | None:
     """Only an explicit signed-out status warrants asking the user to sign in."""
     if harness == 'codex':
         status = (result.stdout + result.stderr).strip()
@@ -371,7 +371,7 @@ def _subscription_issue(harness: str, result: subprocess.CompletedProcess) -> st
 
 def subscription_login(harness: str, result: subprocess.CompletedProcess) -> bool:
     """Use the same subscription check for setup hints and the final preflight."""
-    return _subscription_issue(harness, result) is None
+    return subscription_issue(harness, result) is None
 
 
 def git_worktree(cwd: str, env: dict, timeout: float = 5) -> bool:
@@ -840,7 +840,7 @@ def preflight(vault: Vault, source: dict, executable: str, env: dict, *, require
             raise ValueError('Codex selects a non-first-party endpoint or policy the fork cannot pin ('
                              + ', '.join(unpinned) + '); no inference started')
         auth = cli_query(executable, ['login', 'status'], cwd, env, timeout)
-        if issue := _subscription_issue(harness, auth):
+        if issue := subscription_issue(harness, auth):
             raise ForkIssue(issue, 'ChatGPT subscription login is required; no API fallback')
         if not git_worktree(cwd, env, timeout) and not codex_trusted(cwd, config):
             raise ValueError('source directory is not a Git worktree or trusted Codex project; use in-session review')
@@ -869,6 +869,6 @@ def preflight(vault: Vault, source: dict, executable: str, env: dict, *, require
                                'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY')):
         raise ValueError('Claude environment selects an unverified provider')
     auth = cli_query(executable, ['auth', 'status'], cwd, env, timeout)
-    if issue := _subscription_issue(harness, auth):
+    if issue := subscription_issue(harness, auth):
         raise ForkIssue(issue, 'confirmed Claude subscription login is required; no API fallback')
     return executable

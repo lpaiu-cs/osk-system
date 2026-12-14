@@ -25,7 +25,10 @@ operator reference (in Korean).
 
 Ask **“Is OSK working?”** for the same list of apps and remaining steps shown after installation.
 **Fork not connected** means tracking works while background review is unavailable.
-Sign in yourself if prompted. For an older release such as v6.3.0 without this list,
+If sign-in is recommended, ask **“Help me sign in to the CLI.”** Sign in
+privately, then say **“I'm signed in”** so the agent can check again.
+Keep passwords and verification codes out of chat.
+For an older release such as v6.3.0 without this list,
 ask the agent to check each app.
 
 ## Before you start
@@ -1015,7 +1018,8 @@ Kiro also reviews inside the session. Codex Desktop skips both routes.
 Setup does item 1 by default for Claude Code, Codex and Antigravity. To keep
 reviews inside the session, run setup with `--no-fork`. To re-enable background
 reviews later, run `setup.py --apply --fork`. Use `--harness` to limit the change
-to one host. Items 2 and 3, signing in and checking, are yours.
+to one host. For Claude Code and Codex CLI, ask “Help me sign in to the CLI”
+to have the agent prepare the command in step 2 and run step 3 after you sign in.
 
 1. **Tell osk which CLI to use.** Create `<vault>/.osk/response-growth.json`.
    Everything under `.osk/` stays on this device: Git ignores it. The file may

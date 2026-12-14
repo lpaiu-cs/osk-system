@@ -4,6 +4,7 @@
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -48,6 +49,49 @@ class RuntimeCases:
                 (Path(folder) / 'settings.json').write_text(broken, encoding='utf-8')
                 with patch.object(worker_preflight, 'cli_query', return_value=version):
                     self.assertEqual(check('claude', {'claude': sys.executable}), 'unknown')
+
+    def test_fork_doctor_login_command_and_recheck(self):
+        result = subprocess.CompletedProcess
+        version = result([], 0, '1.2.3', '')
+        with tempfile.TemporaryDirectory() as folder, patch.object(rg, 'containment_breach', return_value=None), \
+                patch.object(worker_preflight, 'subscription_env', return_value={
+                    'CLAUDE_CONFIG_DIR': folder, 'CODEX_HOME': folder}), \
+                patch.object(worker_preflight, 'git_worktree', return_value=True), \
+                patch.object(worker_preflight, '_codex_hook_ready', return_value=True):
+            cli = Path(folder) / "A user's CLI" / 'tool'
+            cli.parent.mkdir()
+            cli.touch(mode=0o700)
+            for host, login, out, ready in (
+                ('claude', ['auth', 'login'], result([], 1, '{"loggedIn":false}', ''),
+                 result([], 0, '{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"pro",'
+                               '"email":"private@example.com"}', '')),
+                ('codex', ['login'], result([], 1, '', 'Not logged in'),
+                 result([], 0, '', 'Logged in using ChatGPT')),
+            ):
+                def diagnose(before, after):
+                    with patch.object(worker_preflight, 'cli_query',
+                                      side_effect=[version, before, version, after]) as query:
+                        report = rg.doctor(VAULT, host)
+                    for call in query.call_args_list:
+                        self.assertEqual(call.args[0], str(cli))
+                        self.assertIn(call.args[1], (['--version'], ['auth', 'status'], ['login', 'status']))
+                    self.assertNotIn('private@example.com', json.dumps(report))
+                    return report
+
+                with self.subTest(host=host), patch.object(rg, 'settings', return_value={host: str(cli)}):
+                    report = diagnose(out, out)
+                    self.assertEqual(report['verdict']['issue'], 'login')
+                    if os.name == 'nt':
+                        self.assertEqual(report['login_command'],
+                                         "& '" + str(cli).replace("'", "''") + "' " + ' '.join(login))
+                    else:
+                        self.assertEqual(shlex.split(report['login_command']), [str(cli), *login])
+                    for latest in (ready, result([], 1, '[]', ''), subprocess.TimeoutExpired('status', 5)):
+                        self.assertNotIn('login_command', diagnose(out, latest))
+                    self.assertNotIn('login_command', diagnose(result([], 1, '', ''), out))
+                    checked = diagnose(ready, ready)
+                    self.assertEqual(checked['verdict']['mode'], 'background')
+                    self.assertNotIn('login_command', checked)
 
     def test_resumed_codex_uses_only_its_own_runtime_version(self):
         with tempfile.TemporaryDirectory() as folder:

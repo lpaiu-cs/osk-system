@@ -31,10 +31,10 @@ order. Where a step requires a decision, wait for the user’s answer.
 
 Check installed apps and CLI paths before asking. Use the user's selected app
 or a clearly identified current app. An installed CLI alone cannot tell you
-where the user chats. For Claude Code or interactive Codex CLI, check subscription login with
-`claude auth status` or `codex login status` when available. For Antigravity,
-check `agy --version`. Report only readiness. Leave sign-in to the user and
-keep account details out of the report. If the current app lacks capture
+where the user chats. For Claude Code or interactive Codex CLI, use the
+post-install app report to check the CLI that OSK actually selected. For
+Antigravity, check `agy --version`. Report only readiness. Leave sign-in to
+the user and keep account details out of the report. If the current app lacks capture
 hooks, explain which apps support them.
 
 If Python or Git is missing, offer to install the missing program. Proceed
@@ -206,7 +206,8 @@ python _governance/_engine/scripts/setup.py --harness HOST --sync
 python _governance/_engine/scripts/setup.py --harness HOST --sync --sync-targets ID --apply
 ```
 
-Use the app report's recommendations for CLI sign-in. Explain the remaining
+If the user asks for [CLI sign-in help](OPERATE-AGENT.md#cli-sign-in-help),
+guide them through sign-in and recheck the result. Explain the remaining
 applicable `human` steps. For Codex, have the user check the
 listed commands in `/hooks`. For Kiro, explain the trust prompt when opening
 the project folder. Commit the release baseline in the vault.

@@ -146,7 +146,8 @@ python _governance/_engine/scripts/setup.py --harness HOST --hooks-only --apply 
 - **백그라운드 대화 검토.** Claude Code·Codex·Antigravity에서 기본으로 CLI를 찾아
   `.osk/response-growth.json`에 적는다. Windows 데스크톱 앱의 CLI가 있으면 가장 새로
   설치된 것을, 없으면 PATH의 CLI를 쓴다. 이미 설정한 유효한 경로는 유지한다.
-  구독 로그인과 `fork doctor`는 사람이 한다(`human`). CLI가 없거나 준비 검사에 실패하면
+  구독 로그인은 사용자가 직접 한다. [CLI 로그인 도움](OPERATE-AGENT.md#cli-sign-in-help)을
+  요청하면 에이전트가 로그인 뒤 `fork doctor`로 확인한다. CLI가 없거나 준비 검사에 실패하면
   경고와 함께 9·15턴 세션 안 검토로 전환한다. Kiro는 세션 안에서 검토한다.
   Codex Desktop은 두 검토 방식을 모두 건너뛴다. 자세한 조건은 [대화별 검토 훅](#대화별-검토-훅-최종-답변-stop-9회)을 본다.
   `--no-fork`는 선택한 호스트의 세션 안 검토를 유지하고, `--fork`는 백그라운드 검토를 다시 켠다.
@@ -578,6 +579,9 @@ Windows Codex 앱은 `OpenAI/Codex/bin/<16자리 해시>/codex.exe`가 실제 �
 요약(계정·토큰 제외), 엔드포인트(Codex 최상위 주소는 fork에서 고정값으로 대체,
 `OPENAI_BASE_URL`은 제거, 고정을 덮는 설정은 층별 경로와 함께 거부; Claude `ANTHROPIC_BASE_URL`
 처리), 작업 폴더의 Git·신뢰 여부를 보여준다. 상태·설정 파일은 쓰지 않는다.
+Claude Code와 Codex CLI에서 두 검사 모두 로그아웃으로 확인되면 실제 선택한 실행 파일로
+만든 `login_command`를 제공한다. 사용자가 로그인한 뒤 `fork doctor`의 `verdict.mode`가
+`background`인지 확인하고 `doctor --apps ko`로 전체 앱의 연결과 추적 상태를 다시 본다.
 `--session`을 생략하면 현재 폴더의 새 대화 기준이다. Codex 재개 대화의 현재 앱 판본은
 그 대화의 훅 안에서만 알 수 있으므로, 밖에서 실행한 doctor는 전사 판본으로 판정한다.
 
