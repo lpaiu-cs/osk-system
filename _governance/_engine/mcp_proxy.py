@@ -72,7 +72,7 @@ def _admission(vault):
         try:
             if vault.update_manifest.exists():
                 raise Busy("unfinished_update")
-            yield path
+            yield path, epoch.metadata()
         finally:
             unlock_rw(stream)
 
@@ -172,6 +172,12 @@ class Connection:
             # Pings exercise this connection and must not race its initial catalog query.
             self.replies.append({"jsonrpc": "2.0", "id": key, "result": {}})
         else:
+            self._enqueue(request)
+
+    def _enqueue(self, request):
+        if self.needs_list and request["method"] == "tools/call":
+            self._reject(request, "schema_not_refreshed", restart=True)
+        else:
             self.waiting.append(request)
 
     def _exchange(self, worker, packet, deadline):
@@ -212,10 +218,9 @@ class Connection:
         return hashlib.sha256(encoded.encode()).digest()
 
     def _replace(self):
-        with _admission(self.vault) as mutation:
+        with _admission(self.vault) as stamp:
             if epoch.proxy_protocol(ROOT) != PROXY_PROTOCOL:
                 raise Restart("proxy_protocol_changed")
-            stamp = epoch.metadata()
             revision = epoch.on_disk()
             command = _command(self.args)
 
@@ -239,21 +244,20 @@ class Connection:
                 schema = self._tools(child, deadline)
 
             with _admission(self.vault) as current:
-                if (current != mutation or stamp != epoch.metadata() or revision != epoch.on_disk()
-                        or command != _command(self.args)):
+                if current != stamp or revision != epoch.on_disk() or command != _command(self.args):
                     raise Busy("update_in_progress")
                 if self.contract is not None and self.contract != contract:
                     raise Restart("negotiation_changed")
                 previous = self.worker
                 self.worker = child
-                self.mutation = mutation
                 self.stamp = stamp
                 self.session["generation"] = generation
                 self.contract = contract
         except Restart:
             # A concurrent install can interrupt imports before the worker even replies.
-            if self.vault.update_manifest.exists() or stamp != epoch.metadata():
-                raise Busy("update_in_progress")
+            with _admission(self.vault) as current:
+                if current != stamp:
+                    raise Busy("update_in_progress")
             raise
         finally:
             if self.worker is not child:
@@ -264,6 +268,9 @@ class Connection:
             self.schema = schema
             self.needs_list = True
             self.replies.append({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
+            # A call received during negotiation still targets the previous catalog.
+            for _ in range(len(self.waiting)):
+                self._enqueue(self.waiting.popleft())
         return reply
 
     def _reply(self, frame):
@@ -322,14 +329,14 @@ class Connection:
         if not self.initialized:
             self._reject(request, "initialization_incomplete")
             return
-        # Never queue an old call behind a pending list response during another update.
         call = method == "tools/call"
-        if not (call and self.needs_list) and (
-                self.vault.update_manifest.exists() or self.stamp != epoch.metadata()
-                or self.mutation != core.local_lock_path("osk-mutation.lock", self.vault.root)):
-            if self.pending or self.outbound:
-                raise Busy("draining")
-            self._replace()
+        if not (call and self.needs_list):
+            with _admission(self.vault) as current:
+                changed = self.stamp != current
+            if changed:
+                if self.pending or self.outbound:
+                    raise Busy("draining")
+                self._replace()
         if self.cancelled:
             self._reject(request, "cancelled")
             return

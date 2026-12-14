@@ -232,11 +232,13 @@ class ProxyTests(unittest.TestCase):
                   "return _guard(write.create_node, _vault(), prefix + title,")
         args = dict(title="Demo", summary="sample", body="one", space="00_Scope/W1", drafter="agent")
         self.send("tools/call", dict(name="create_node", arguments=args), "old")
+        self.send("tools/call", dict(name="create_node", arguments=args), "queued")
         self.assertEqual(self.receive()["method"], "notifications/tools/list_changed")
         self.send("tools/list", {}, "refresh")
-        rejected = self.receive()
-        self.assertEqual(rejected["id"], "old")
-        self.assertEqual(rejected["error"]["data"]["restart_reason"], "schema_not_refreshed")
+        rejected = [self.receive(), self.receive()]
+        self.assertEqual({r["id"] for r in rejected}, {"old", "queued"})
+        for reply in rejected:
+            self.assertEqual(reply["error"]["data"]["restart_reason"], "schema_not_refreshed")
         self.assertEqual(self.receive()["id"], "refresh")
         self.assertFalse(list(self.root.rglob("*Demo.md")))
         self.assertEqual(self.call("create_node", **args)["name"], "New-Demo")
@@ -251,6 +253,43 @@ class ProxyTests(unittest.TestCase):
         self.vault.update_manifest.touch()
         conn._dispatch({"method": "tools/call", "id": "old"})
         self.assertEqual(conn.replies.popleft()["error"]["data"]["restart_reason"], "schema_not_refreshed")
+
+    def test_calls_behind_a_blocked_list_are_rejected_before_refresh(self):
+        from mcp_proxy import Busy, Connection
+
+        conn = Connection(self.vault, [], time.time())
+        conn.contract = conn.initialized = True
+        conn.worker = mock.Mock()
+        conn.stamp = None
+        conn.pending["first"] = "tools/list"
+        conn.needs_list = True
+        conn._client({"jsonrpc": "2.0", "id": "next", "method": "tools/list"})
+        with self.assertRaises(Busy):
+            conn._dispatch(conn.waiting[0])
+        conn._client({"jsonrpc": "2.0", "id": "old", "method": "tools/call"})
+        conn._reply({"rpc": {"id": "first", "result": {"tools": []}}})
+        self.assertEqual([r["id"] for r in conn.waiting], ["next"])
+        self.assertEqual(conn.replies[0]["id"], "old")
+        self.assertIn("schema_not_refreshed", conn.replies[0]["error"]["message"])
+        conn.worker.send.assert_not_called()
+
+    def test_metadata_waits_for_writes_and_reports_persistent_errors(self):
+        from mcp_proxy import Busy, Connection, epoch
+
+        conn = Connection(self.vault, [], time.time())
+        conn.contract = conn.initialized = True
+        conn.worker = mock.Mock()
+        conn.stamp = core.mutation_lock_path(self.vault), epoch.metadata()
+        request = {"method": "tools/list", "id": "list"}
+        with mock.patch.object(epoch, "metadata", side_effect=FileNotFoundError) as scan:
+            with core.device_lock(self.vault), self.assertRaises(Busy):
+                conn._dispatch(request)
+            scan.assert_not_called()
+            with self.assertRaises(FileNotFoundError):
+                conn._dispatch(request)
+        conn.worker.send.assert_not_called()
+        conn._dispatch(request)
+        conn.worker.send.assert_called_once_with(request)
 
     def test_worker_bypasses_same_size_same_second_engine_bytecode(self):
         module = self.engine / "osk/epoch.py"
