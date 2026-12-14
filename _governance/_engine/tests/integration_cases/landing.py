@@ -224,6 +224,47 @@ class LandingCases:
         scope_memory.replace(VAULT, key, memory["text"], edited["hash"], space)
         self.assertEqual(VAULT.routing.read_bytes(), before)
 
+    def test_no_project_transition_drops_only_the_previous_binding_landing(self):
+        from osk import workspaces
+        write.bind_session(VAULT, "config", "Capture")
+        before = VAULT.routing.read_bytes()
+        primary, other = "00_Scope/Capture", "00_Scope/W1"
+        for case, selected, expected in (("legacy-auto", None, None), ("legacy-other", other, other),
+                                         ("legacy-one-off", primary, primary),
+                                         ("auto", None, None), ("explicit", primary, primary)):
+            with self.subTest(case=case):
+                sid = self.sid + case
+                path = conversation_state.state_path(VAULT, "antigravity", sid)
+                self.addCleanup(path.unlink, missing_ok=True)
+                env = {"harness": "antigravity", "session_id": sid, "transcript_path": str(self.path)}
+                first = conversation_capture.hook_land(VAULT, {**env, "space": selected}, "config")
+                self.assertEqual(first["space"], selected or primary)
+                if case.startswith("legacy"):
+                    state = conversation_state.load_state(VAULT, path, "antigravity", sid)
+                    state.pop("space_from_binding", None)
+                    state["workspace"] = {"one_off": case == "legacy-one-off"}
+                    conversation_state.save_state(path, state)
+                handle = workspaces.unbound_key("antigravity/" + sid)
+                resumed = conversation_capture.hook_land(VAULT, env, handle)
+                self.assertEqual((resumed["session"], resumed["space"]), (handle, expected))
+                chosen = conversation_capture.hook_land(VAULT, {**env, "space": primary}, handle)
+                self.assertEqual(chosen["space"], primary)
+                self.assertEqual(conversation_capture.hook_land(VAULT, env, handle)["space"], primary)
+        self.assertEqual(VAULT.routing.read_bytes(), before)
+
+    def test_catchup_does_not_turn_an_automatic_landing_into_an_explicit_choice(self):
+        from osk import workspaces
+        self.forget(self.sid)
+        self.transcript(claude_round(self.sid, 1, finished=False))
+        self.assertEqual(self.capture()["space"], "00_Scope/Capture")
+        self.transcript(claude_round(self.sid, 1))
+        self.assertTrue(any(c["conversation_id"] == self.sid and c["appended"] for c in it.capture_known(VAULT)["captures"]))
+        handle = workspaces.unbound_key("claude/" + self.sid)
+        resumed = conversation_capture.capture(VAULT, "claude", self.sid, None, handle)
+        self.assertIsNone(resumed["space"])
+        review = it.prompt(VAULT, "claude", self.sid, include_organization=False)
+        self.assertFalse(review["hub_tree"])
+
     def test_no_project_capture_survives_detached_worker_and_resumed_chat(self):
         from osk import workspaces
         self.forget(self.sid)
