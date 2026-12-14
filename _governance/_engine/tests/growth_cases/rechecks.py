@@ -1931,7 +1931,7 @@ class RecheckCases:
                        'migrations': {}, 'migrations_unread': {}}
             with mock.patch.object(update_health, 'measure', return_value=failing) as measured:
                 assert health_check.refresh(VAULT, now=1000.0) is True
-                assert measured.call_args.kwargs == {'migrations': False}, measured.call_args
+                assert measured.call_args.kwargs == {'migrations': True}, measured.call_args
                 assert health_check.refresh(VAULT, now=1000.0 + DAY - 1) is False and measured.call_count == 1
                 assert health_check.refresh(VAULT, now=1000.0 + DAY) is True and measured.call_count == 2
             agent, user, news = health_check.session_notice(VAULT)
@@ -1964,7 +1964,7 @@ class RecheckCases:
                 'osk_session_start', Path(validate.__file__).resolve().parents[1] / 'scripts/hooks/claude_session_start.py')
             hook = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(hook)
-            assert hook._health_notice(VAULT, SimpleNamespace(screen=False)) == (relay, '')
+            assert hook._health_notice(VAULT, SimpleNamespace(screen=False)) == (relay, '', None)
             assert health_check.session_notice(VAULT, screen=False)[2] == passed_on, 'the hook marked it told'
             said = health_check.token(passed_on)
             assert core.cli_command(VAULT, 'doctor', '--told', said) in relay, relay
@@ -2437,7 +2437,8 @@ class RecheckCases:
 
             agent, user, news = health_check.session_notice(VAULT)
             assert 'doctor --migrate' in agent and 'doctor --repair' not in agent, agent
-            assert news == {validate.LEGACY_3COL_CHECK: 1}, news
+            assert news == {validate.LEGACY_3COL_CHECK: 1, 'usage/Pending migrations': 1}, news
+            assert vrep['usage']['migrations'] == {'pending': 1, 'unread': 0}, vrep['usage']
             surf = health_check.surface(VAULT)
             assert 'doctor --migrate' in surf['how'] and 'doctor --repair' not in surf['how'], surf
 

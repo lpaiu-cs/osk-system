@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import sys
 from functools import lru_cache
 from pathlib import Path
 
@@ -47,8 +48,7 @@ def ledger_path(vault: Vault) -> Path:
     return vault.ledger / "workspaces.jsonl"
 
 
-# 운영 기기(Windows)에서 확인한 규칙이다(2026-10-11, #179; Claude-Data는 2026-10-29). 다른 OS의 경로와
-# 규칙이 없는 하네스는 설치하는 에이전트가 같은 형식으로 대장에 더한다(SETUP의 일회성 작업 폴더).
+# 운영 기기(Windows)에서 확인한 규칙이다(2026-10-11, #179; Claude-Data는 2026-10-29).
 RULES = (
     {"kind": "rule", "harness": "codex", "os": "nt", "version": "0.171.0-alpha.13.2",
      "root": "~/Documents/Codex", "shape": r"\d{4}-\d{2}-\d{2}(?:/(?:task(?:-\d+)?/)?[^/]+|-[^/]+)",
@@ -68,6 +68,31 @@ RULES = (
 )
 
 
+# Reported paths, not locally verified builds. These roots can also contain
+# ordinary projects. Only the generated shapes count until verified locally.
+_DATE = r"[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])"
+_SLUG = r"(?:task(?:-[0-9]+)?|[a-z0-9]+(?:-[a-z0-9]+)+)"
+_UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+
+
+def _defaults(platform: str) -> tuple:
+    if platform not in ("darwin", "linux"):
+        return RULES
+    claude = "~/Library/Application Support" if platform == "darwin" else "~/.config"
+    return (
+        {"kind": "rule", "harness": "codex", "shape_only": True,
+         "root": "~/Documents/Codex", "shape": rf"{_DATE}[-/]{_SLUG}",
+         "note": "macOS reports openai/codex#54180 and #39678. Linux layout is inferred."},
+        {"kind": "rule", "harness": "claude", "shape_only": True,
+         "root": f"{claude}/Claude/scratch-workspaces",
+         "shape": rf"(?:{_UUID}/){{1,2}}scratch-{_DATE}-[0-9a-f]{{6}}",
+         "note": "Claude scratch folders reported in anthropics/claude-code#105076 and #98285."},
+        {"kind": "rule", "harness": "antigravity", "shape_only": True,
+         "root": "~/.gemini/antigravity/playground", "shape": r"[a-z]+(?:-[a-z]+)+",
+         "note": "Antigravity playground reported in Google AI Developers Forum topics 129311 and 111708."},
+    )
+
+
 def rules(vault: Vault) -> list[dict]:
     """이 기기의 OS에 맞는 규칙. 대장의 규칙(나중 것부터)이 엔진 규칙보다 먼저다 — 같은 뿌리를 다시
     확인해 더한 규칙이 앞선다. 대장을 읽지 못하면 엔진 규칙만 쓴다."""
@@ -75,7 +100,7 @@ def rules(vault: Vault) -> list[dict]:
         extra = [r for r in core.ledger_read(ledger_path(vault)) if r.get("kind") == "rule"]
     except (OSError, ValueError):
         extra = []
-    return [r for r in (*reversed(extra), *RULES) if r.get("os") in (None, os.name)]
+    return [r for r in (*reversed(extra), *_defaults(sys.platform)) if r.get("os") in (None, os.name)]
 
 
 def _clean_path(text: str) -> str:
@@ -142,6 +167,7 @@ def _general_folders(home: Path) -> set[Path]:
 def judge(vault: Vault, harness: str, cwd: str | None, version: str | None = None) -> dict | None:
     """작업 폴더가 어느 규칙의 뿌리 아래면 그 판정, 아니면 None. 뿌리 아래에서 규칙에 없는 모양이나
     규칙을 확인한 판본과 주·부 번호가 다른 하네스 판본은 일회성으로 둔 채 `warning`으로 알린다.
+    실측 전인 추정 규칙은 모양이 맞을 때만 적용하고 판본을 비교하지 않는다.
     동기화된 규칙이 깨졌으면 그 규칙만 건너뛴다."""
     if not cwd:
         return None
@@ -159,16 +185,16 @@ def judge(vault: Vault, harness: str, cwd: str | None, version: str | None = Non
             name, confirmed = str(rule["harness"]), rule.get("version")
         except (ValueError, KeyError, TypeError, re.error):
             continue
-        if rel is None or not rel.parts:
+        if rel is None or not rel.parts or (rule.get("shape_only") and not fits):
             continue
-        if any((p / ".git").exists() for p in [path, *path.parents][:len(rel.parts)]):
+        if any((p / ".git").exists() for p in (path, *path.parents)):
             return None             # Git 저장소의 키는 저장소 동일성으로 구별된다
         out = {"one_off": True, "harness": name, "root": rule["root"], "cwd": str(path), "version": version}
         if not fits:
             out["warning"] = (f"The path {rel.as_posix()} under `{rule['root']}` does not match the "
                               "expected pattern — no binding was created. Recheck the rules for one-off "
                               "working folders (SETUP: one-off working folders).")
-        elif version and harness == name and _line(version) != _line(confirmed):
+        elif confirmed and version and harness == name and _line(version) != _line(confirmed):
             out["warning"] = (f"{harness} {version} differs from the version used to verify the rules ("
                               f"{confirmed}) — recheck the rules for one-off working folders (SETUP: "
                               "one-off working folders).")

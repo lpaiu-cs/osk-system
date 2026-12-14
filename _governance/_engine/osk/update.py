@@ -114,6 +114,14 @@ def run(vault: Vault, source: str | None = None, ref: str | None = None,
             rep["recovered"] = recovered
     if daemon:
         rep["daemon"] = daemon
+    # Keep the offer outside the reviewed plan and every intermediate release.
+    # A first installation or baseline has no previously recorded version.
+    if rep.get("ok") and rep.get("applied") and rep.get("current") and rep["current"] != rep["version"]:
+        rep["post_update"] = {
+            "offer_usage_check": True,
+            "question": ("Would you like me to check automatic capture and how many conversations are "
+                         "waiting for review? I’ll leave your notes unchanged and won’t start any reviews."),
+        }
     return _attach_workflow_warning(vault, rep)
 
 

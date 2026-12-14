@@ -39,10 +39,13 @@ TIMEOUT = 180
 EXAMPLES = 3
 _NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
-UNCHECKED = ("The update was applied, but the before-and-after checks are unavailable. Run `osk doctor "
-             "--vault` to see current failures. This report cannot determine whether the update caused them.")
+UNCHECKED = ("The update was applied, but the before-and-after checks are unavailable. This report cannot "
+             "determine whether the update caused any failures. With the user's consent, run "
+             "`osk doctor --vault` to see current failures.")
 UNSPLIT = ("Could not separate violations by whether they predate the update (unsplit). See `before.error` "
-           "for the reason. Run `osk doctor --vault` to check the current state.")
+           "for the reason. With the user's consent, run `osk doctor --vault` to check the current state.")
+AFTER_ONLY = ("The post-update check reported no validation failures. A comparison is unavailable. "
+              "See `before.error` for the reason.")
 CLEAR = "The checks found no issues before or after the update."
 MOVED = ("Notes, citation records or validator activation records changed between checks. The checks examined "
          "different states")
@@ -212,8 +215,7 @@ def _instruction(introduced: int, preexisting: int, migrations: dict, unread: di
                     "the user why.")
     if preexisting:
         said.append(f"Violations present before the update: {preexisting} (preexisting). The update did not "
-                    "cause them. Run `osk doctor --vault` to locate each issue and tell the user these "
-                    "findings are unrelated to the update.")
+                    "cause them. With the user's consent, run `osk doctor --vault` to locate each issue.")
     if (repairs or {}).get("mechanical"):
         said.append(f"Observation section issues that can be repaired automatically: {repairs['mechanical']} "
                     "(repairs). Run `osk doctor --repair` to see the plan. Repeat the command after the "
@@ -241,10 +243,9 @@ def _checks(before: dict, after: dict) -> dict:
            **({"repairs": repairs} if repairs else {})}
     if "error" in before:
         # 앞을 못 쟀으면 가르지 않는다 — 전부를 새로 생긴 것으로도, 전부터 있던 것으로도 말하지 않는다
-        # 가르지 못한 위반이 있는데 "걸린 것이 없다"고 덧붙이지 않는다 — 할 일이 있을 때만 그 일을 잇는다
-        said = [UNSPLIT if now else "", _instruction(0, 0, due, unread, repairs)]
+        said = [UNSPLIT if now else AFTER_ONLY, _instruction(0, 0, due, unread, repairs)]
         return {**out, "before": {"error": before["error"]}, "unsplit": _by_check(now, display),
-                "instruction": " ".join(filter(None, said)) or CLEAR}
+                "instruction": " ".join(filter(None, said))}
     was = _violations(before, {})
     introduced, resolved, kept = now - was, was - now, now & was
     examples: dict[str, list[str]] = {}
@@ -252,13 +253,15 @@ def _checks(before: dict, after: dict) -> dict:
         check, e = display[key]
         if len(examples.setdefault(check, [])) < EXAMPLES:
             examples[check].append(e)
+    instruction = _instruction(sum(introduced.values()), sum(kept.values()), due, unread, repairs)
+    if resolved and not instruction:
+        instruction = "The post-update check no longer reports the previous validation failures."
     return {"before": {"verdict": before["verdict"], "failures": sum(was.values())}, **out,
             "introduced": {check: {"count": n, "examples": examples[check]}
                            for check, n in _by_check(introduced, display).items()},
             "preexisting": _by_check(kept, display),
             "resolved": sum(resolved.values()),
-            "instruction": _instruction(sum(introduced.values()), sum(kept.values()), due, unread,
-                                        repairs) or CLEAR}
+            "instruction": instruction or CLEAR}
 
 
 def compare(before: dict, after: dict, *, cleared: list[str] | None = None) -> dict:

@@ -121,7 +121,8 @@ reinstall the requirements if `requirements.txt` changed.
    `.venv/bin/python -m pip install -r _governance/_engine/requirements.txt`
    (`.venv\Scripts\python.exe` on Windows). Then commit (`git add -A`,
    `git commit -m "Update osk-system to <version>"`) and push if there is a
-   remote. **Check:** verify `current` equals the requested final tag.
+   remote. Confirm that the final report has `applied: true` and its `version`
+   matches the requested tag. In this report `current` is the previous version.
 7. **Read `health` in the apply report.** The apply checks the vault just
    before and just after it writes, each time with the engine installed in
    the vault at that moment, and compares the two. An update never edits
@@ -148,14 +149,41 @@ reinstall the requirements if `requirements.txt` changed.
      what stays after it (`unsourced`); present only when there is something.
      Offer the repair; it is two steps too.
 
-   The `instruction` field says the same for this report. When the report has
-   no `health` (the engine you updated from did not measure), or `health` has
-   `error` or `unsplit` (one side could not be measured, or notes, cited
-   records or a file that a note cites changed between the two checks), run
-   `doctor --vault` yourself;
-   what it shows cannot be attributed to the update or cleared of it. The two
-   checks add about half a minute to the apply on a vault of 2,600 notes, and
-   more on a larger one: give the command that time.
+   If `health` is absent or contains `error`, a comparison is unavailable.
+   If `health.before.error` is present, report the after-check on its own.
+   The earlier measurement failed or the records changed between checks.
+   Even an empty `unsplit` only tells you the later check found no validation
+   failures. The two checks add about half a minute on a vault of 2,600 notes.
+   Allow more time for larger vaults.
+
+8. **Offer an optional check once.** When the final report has
+   `post_update.offer_usage_check` set to `true`, ask `post_update.question`
+   in the user's language. The updater leaves this question to the agent.
+   Skip it for a preview, a baseline, the same version, an intermediate
+   release or a failed update.
+
+   The engine that started the update produces the report. If that engine
+   predates this field, use the question below only for a successful final
+   apply with a known previous version different from the requested tag.
+
+   > Would you like me to check automatic capture and how many conversations
+   > are waiting for review? I’ll leave your notes unchanged and won’t start
+   > any reviews.
+
+   Only if the user agrees, run both from the vault root.
+
+   ```bash
+   python _governance/_engine/scripts/setup.py doctor --json
+   python _governance/_engine/scripts/setup.py doctor --vault --json
+   ```
+
+   Read each JSON report even if the command exits with code 1. Summarize
+   automatic capture by app, conversations waiting for review, blocked
+   captures, pending migrations and broken references in a short table.
+   Label unavailable counts as unknown. Keep blocked captures separate
+   from conversations ready for review. The vault check refreshes local
+   diagnostics. Ask separately before running reviews, applying repairs or
+   migrations, or changing settings.
 
 When the update refuses or breaks:
 

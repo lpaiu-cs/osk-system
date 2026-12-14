@@ -593,9 +593,9 @@ def _migration_hold_items(holds: list[dict]) -> list[dict]:
                   "Resolve the reasons for deferral, then rerun `osk doctor --migrate`.")]
 
 
-def _vault(vault: Vault) -> list[dict]:
+def _vault(vault: Vault, plans=None) -> list[dict]:
     """옮길 대상이 더 없으면 남은 옛 형식의 자리와 보류 사유를 알린다."""
-    due, old_holds, blocked = _due(vault)
+    due, old_holds, blocked = plans if plans is not None else _due(vault)
     items = []
     for name, n in due:
         if isinstance(n, str):
@@ -809,13 +809,18 @@ def report(vault: Vault, only: str | None = None, *, verify: bool = False) -> di
     """호스트별 점검 결과. `only`는 하네스 이름 하나로 좁힌다."""
     records = {**runs.read(vault), "duplicates": runs.duplicates(vault)}
     engine = _engine(vault, records)
+    measured = health_check.status(vault)
+    phase = measured["state"]
+    if phase != "current":
+        engine.append(_item("warn" if phase == "failed" else "info", "Last vault check", phase,
+                            "Run doctor --vault for a fresh check." if phase != "running" else None))
     content = _vault(vault)
     hosts = [_host(vault, a, records, verify) for a in adapters.ADAPTERS if only in (None, a.name)]
     items = engine + content + [i for h in hosts for i in [h["summary"], *h["items"]]]
     counts = {level: sum(i["level"] == level for i in items) for level in LEVELS}
     confirmed = bool(hosts) and all(h["activation"]["state"] == "active" for h in hosts)
     return {"ok": not counts["fail"] and (not verify or confirmed), "root": str(vault.root), "counts": counts,
-            "engine": engine, "vault": content, "hosts": hosts, "verify": verify}
+            "engine": engine, "vault": content, "hosts": hosts, "verify": verify, "measurement": measured}
 
 
 def _section(lines: list, title: str, items: list) -> None:
@@ -930,13 +935,18 @@ def _hub_summaries(vault: Vault) -> list[dict]:
                   "summary with specific topic keywords (80 characters max).")]
 
 
-def _checked(vault: Vault, read_tools) -> dict:
+def _checked(vault: Vault, read_tools) -> tuple:
     """검증을 돌리고 그 결과를 이 기기에 남긴다(`health_check.record`). 세션 시작의 점검 알림이 그 기록을
     읽으므로, 고친 뒤 `doctor --vault`를 돌리면 알림이 그 자리에서 사라진다."""
     started = time.time()       # 결과는 재기 시작한 시각으로 가린다 — 늦게 끝난 옛 점검이 이것을 덮지 않는다
     rep = validate.run(vault, read_tools)
-    health_check.record(vault, rep["verdict"], rep["fail_counts"], started)
-    return rep
+    plans = _due(vault)
+    queue = []  # Keep cursors for the detailed report only. Never cache them in the health record.
+    usage = health_check.collect(vault, started,
+                                 {k: n for k, n in plans[0] if isinstance(n, int)},
+                                 {k: n for k, n in plans[0] if isinstance(n, str)}, queue=queue)
+    health_check.record(vault, rep["verdict"], rep["fail_counts"], started, usage=usage)
+    return rep, plans, usage, queue
 
 
 def told(vault: Vault, said: str) -> dict:
@@ -999,10 +1009,10 @@ def _blocked_items(kinds: list[dict]) -> list[dict]:
     return items
 
 
-def _backlog_items(vault: Vault, stuck: list[dict]) -> list[dict]:
+def _backlog_items(vault: Vault, stuck: list[dict], queue=None) -> list[dict]:
     """대화 검토 적체 — 정기 실행이 지금 검토할 수 있는 것과, 포착이 막혀 그 수에 들지 못한 것."""
     try:
-        b = growth_daily.backlog(vault, stuck)
+        b = growth_daily.backlog(vault, stuck, queue=queue)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         return [_item("info", "Conversation review backlog", f"Could not count the backlog — {type(exc).__name__}: {exc}")]
     out = b["blocked"]
@@ -1032,10 +1042,55 @@ def _cited_secret_items(warnings: dict) -> list[dict]:
         "immutable. Do not edit the originals directly.")]
 
 
-def _vault_items(vault: Vault, read_tools) -> list[dict]:
+def _usage_items(usage: dict) -> list[dict]:
+    items = []
+    growth = usage["growth"]
+    for name, a in sorted(growth.get("apps", {}).items()):
+        writes = f"{a['created']} created, {a['updated']} updated"
+        if a["unknown_writes"]:
+            writes += f", {a['unknown_writes']} unverified"
+        items.append(_item("info", f"Conversation history ({name})",
+                           f"On this device, {a['conversations']} chats with {a['inputs']} inputs · "
+                           f"{a['captured_turns']} tracked turns · {a['eligible_turns']} turns ready for review · "
+                           f"{a['reviews']} review decisions · {a['preserved']} preserved, {a['summary']} summaries, "
+                           f"{a['no_value']} with nothing to save, {a['deferred']} deferred · "
+                           f"note writes: {writes}"))
+        if a["projectless"]:
+            items.append(_item("info", f"Project folders ({name})", f"Chats without a project: {a['projectless']}",
+                               "Open a dedicated folder to group future chats."))
+    if legacy := growth.get("legacy_eligible_turns"):
+        items.append(_item("info", "Older stored turns",
+                           f"The backlog includes {legacy} stored {'turn' if legacy == 1 else 'turns'} "
+                           "from runs excluded from app activity."))
+    if growth["state"] == "unobserved":
+        items.append(_item("info", "Conversation history", "No activity recorded on this device."))
+    b = usage["backup"]
+    if b["state"] == "observed":
+        push = _kst(b["last_push"]) if b.get("last_push") else "unconfirmed"
+        items.append(_item("info", "Backup",
+                           f"Local commit: {'yes' if b['has_commit'] else 'none'} · "
+                           f"uncommitted changes: {'yes' if b['dirty'] else 'no'} · "
+                           f"origin: {'configured' if b['origin'] else 'none'} · last recorded push: {push}. "
+                           "A separate current copy cannot be verified."))
+        if b.get("sync_failing_since"):
+            items.append(_item("warn", "Sync", "Unsuccessful since " + _kst(b["sync_failing_since"])))
+    elif b["state"] == "no_repository":
+        items.append(_item("info", "Backup", "No local Git repository. External copies are unverified."))
+    for label, issue in usage["alerts"].items():
+        detail = str(issue["count"])
+        if label == "Missing dependencies":
+            detail = ", ".join(usage["environment"]["missing"])
+        if label not in ("Pending migrations", "Blocked capture"):  # detailed items already listed
+            items.append(_item("warn", label, detail))
+    return items
+
+
+def _vault_items(vault: Vault, read_tools, *, details: dict | None = None) -> list[dict]:
     """vault 내용 점검의 항목 — 남은 이행(`_vault`), 기록 충돌, 검증기, 잔재, 적체. vault는 읽기만 한다."""
-    rep = _checked(vault, read_tools)
-    items = _vault(vault)
+    rep, plans, usage, queue = _checked(vault, read_tools)
+    if details is not None:
+        details.update(usage)
+    items = _vault(vault, plans) + _usage_items(usage)
     for c in raw.consolidate(vault)["conflicts"]:
         items.append(_item("warn", "Record conflict", f"{c['path']} — {c['reason']}",
                            "Decide with the user which copy is canonical — the engine will not overwrite or "
@@ -1061,7 +1116,11 @@ def _vault_items(vault: Vault, read_tools) -> list[dict]:
                            "evidence. If they still agree, close the recheck with "
                            "update_node(rechecked=[target]). Ask the user to review any change that would "
                            "cascade or require editing the next node as well."))
-    items += _blocked_items(stuck := conversation_capture.blocked_kinds(vault))
+    # A partial inventory cannot establish either the queue size or the number blocked.
+    if usage["growth"]["state"] != "unknown":
+        stuck = conversation_capture.blocked_kinds(vault, states=[s for s, _ in queue])
+        items += _blocked_items(stuck)
+        items += _backlog_items(vault, stuck, queue)
     for r in scope_memory.recovery_status(vault):
         items.append(_item("warn", "Pending scope recovery", f"{r['session']} → "
                                                   f"{r['scope'] or 'Destination scope not set'} · since "
@@ -1072,7 +1131,6 @@ def _vault_items(vault: Vault, read_tools) -> list[dict]:
         items.append(_item("warn" if s["overdue"] else "info", "Tidy work pending",
                            f"{scope} — awaiting disposition: {s['unsettled']} · oldest: {s['oldest_days']}d",
                            f"Start a tidy session using the prompt from `osk.cli tidy prompt --scope {scope}`"))
-    items += _backlog_items(vault, stuck)
     for region, state in sorted((rep.get("protected_regions") or {}).items()):
         if state != "clean":
             items.append(_item("info", "Protected region", f"{region} — {state}",
@@ -1083,12 +1141,14 @@ def _vault_items(vault: Vault, read_tools) -> list[dict]:
 def vault(vault: Vault, read_tools) -> tuple[dict, int]:
     """(보고, 종료 코드) — vault는 읽기만 한다. 실패가 있으면 1이다. 남은 이행의 적용은 `migrate`가 한다.
     `read_tools`는 검증기에 건넬 표면의 도구 목록이다(`validate.run`)."""
-    items = _vault_items(vault, read_tools)
+    usage = {}
+    items = _vault_items(vault, read_tools, details=usage)
     for name in adapters.fork_names():
         if item := _breach(vault, adapters.get(name)):
             items.append({**item, "detail": f"{name} — {item['detail']}"})
     counts = {level: sum(i["level"] == level for i in items) for level in LEVELS}
-    rep = {"ok": not counts["fail"], "root": str(vault.root), "counts": counts, "items": items}
+    rep = {"ok": not counts["fail"], "root": str(vault.root), "counts": counts, "items": items,
+           "usage": usage}
     return rep, 0 if rep["ok"] else 1
 
 

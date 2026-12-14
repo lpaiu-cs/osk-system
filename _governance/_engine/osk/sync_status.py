@@ -68,9 +68,11 @@ def record(root: Path, status: str) -> None:
     prev = last(root) or {}
     now = time.time()
     since = None if status.startswith("ok") else (prev.get("since") or now)
+    # A local-only commit is a restore point, never confirmation of an external copy.
+    pushed = now if status == "ok" else prev.get("last_push")
     try:
         core.atomic_write(lock_path(root, STATUS),
-                          json.dumps({"at": now, "status": status, "since": since},
+                          json.dumps({"at": now, "status": status, "since": since, "last_push": pushed},
                                      ensure_ascii=False).encode("utf-8"))
     except OSError:
         pass        # 기록을 못 남겨도 동기화는 돈다 — 보이지 않을 뿐이다

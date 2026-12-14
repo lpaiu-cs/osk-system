@@ -2,12 +2,15 @@
 
 **English** · [한국어](GETTING-STARTED.ko.md)
 
-This tutorial is for people who use Claude Code or Codex but have never set up
-osk-system. It starts from an empty folder and ends with a verified setup. At the
-end, your agent writes its first memory, then finds it and reads it back.
-The install examples use v6.3.0. Hook-only repair and safeguards for general
-folders were introduced after that version. On older releases, use a dedicated
-project folder and preview regular setup to repair registrations.
+**You can start without a GitHub account.** Install Git and Python 3.11+
+on this device, then [create your local vault](#step-1-create-your-vault).
+Open your own project folder or make one for a topic. [Step 5](#step-5-your-first-session)
+checks the connection and shows how to save and find your first memory.
+
+The download examples use v6.3.0. It predates the first-project helper,
+hook-only repair and safeguards for general folders. Use the manual fallback
+below and open one dedicated project folder. To repair hooks on that
+version, preview regular setup.
 
 To try OSK in a disposable vault first, [follow a refund decision through to the customer reply it affects](#try-a-decision-change).
 
@@ -153,13 +156,13 @@ Never edit these files by hand.
 ## Prerequisites
 
 - **Python 3.11 or newer.** The installation steps use 3.12 in their examples.
-  If a command names 3.12, you can substitute your installed version.
-- **Git**, with `user.name` and `user.email` set so that commits work, and
-  credentials that can push to your private remote.
-- **Claude Code and/or Codex.** You can connect one or both.
-- **An empty private Git repository** for the vault, created without a README or
-  license. It is optional but recommended, because the vault will hold your
-  conversation records and personal notes.
+  Use your installed version. For a command starting with `python`, you may
+  need `python3` on macOS/Linux or `py -3.12` on Windows.
+- **Git** to keep history on this device. You can use a local alias for
+  your commits. No remote repository is required.
+- **A supported app.** This guide walks through Claude Code and Codex.
+  For [Kiro IDE](#optional-connect-kiro) or [Antigravity](#optional-connect-antigravity),
+  you can use the same setup wizard.
 
 ## Try a decision change
 
@@ -231,74 +234,70 @@ claude --setting-sources project --strict-mcp-config --mcp-config demo-mcp.json
 
 ## Step 1: Create your vault
 
-Start from the **instance release archive** rather than cloning the canonical
-repository. The archive contains only the exact release files and `release.json`
-without upstream commit history or canonical-only `.github/` workflows (so
-pushing your private vault never triggers upstream CI). `v6.3.0` works as
-written. You can use the newest tag from the
-[releases page](https://github.com/lpaiu-cs/osk-system/releases) instead, as
-long as you use the same tag again in Step 2.
+Use the [official v6.3.0 installation ZIP](https://github.com/lpaiu-cs/osk-system/releases/download/v6.3.0/osk-system-v6.3.0.zip).
+GitHub’s **Code → Download ZIP** and **Source code** links contain the
+development tree. You can use a newer `osk-system-<tag>.zip` from
+[Releases](https://github.com/lpaiu-cs/osk-system/releases) if you use the
+same tag in Step 2.
 
-Run these in the folder that will contain the vault, such as `C:/osk` on
-Windows (create it first).
+1. Extract the installation ZIP to a **new** folder, for example
+   `C:/osk/vault` on Windows or `~/osk-vault` on macOS and Linux.
+   Open a terminal there. Check that you see `release.json` and
+   `_governance/`. Run `git init -b main`.
+2. **Set a local author for the history.** If the archive includes
+   `_governance/_engine/scripts/first_project.py`, run the command below.
+   It fills in missing settings for this vault only.
 
-macOS/Linux:
+   ```bash
+   python _governance/_engine/scripts/first_project.py --vault-identity --apply
+   ```
 
-```bash
-mkdir my-osk-vault
-curl -fsSL https://github.com/lpaiu-cs/osk-system/releases/download/v6.3.0/osk-system-v6.3.0.tar.gz | tar -xz -C my-osk-vault
-cd my-osk-vault
-git init -b main
-git add -A
-git commit -m "chore: initialize osk-system v6.3.0"
-```
+   **For v6.3.0**, check `git config --get user.name` and
+   `git config --get user.email`. Run only the line for a missing value.
+   Commit history will show this name and address. Your global Git settings
+   stay as they are.
 
-Windows (PowerShell):
+   ```bash
+   git config --local user.name "OSK User"
+   git config --local user.email "osk@users.invalid"
+   ```
 
-```powershell
-Invoke-WebRequest https://github.com/lpaiu-cs/osk-system/releases/download/v6.3.0/osk-system-v6.3.0.zip -OutFile osk.zip
-Expand-Archive osk.zip -DestinationPath my-osk-vault
-Remove-Item osk.zip
-cd my-osk-vault
-git init -b main
-git add -A
-git commit -m "chore: initialize osk-system v6.3.0"
-```
+3. **Record the local starting point.** Stop if a command fails.
 
-If you have a private remote, connect it and push (skip these two lines if you
-have none yet):
+   ```bash
+   git add -A
+   git commit -m "Initialize osk-system v6.3.0"
+   git log -1 --oneline
+   ```
 
-```bash
-git remote add origin <your-private-remote-url>
-git push -u origin main
-```
-
-Never push your vault to the public repository.
-
-**Check:** `git status` says `On branch main` and there is no `.github/`
-folder. `git remote -v` shows your private URL, or nothing if you have not
-added a remote yet.
+**Check** that the last command shows a commit. `git remote -v` should
+print nothing on a local install. The notes and history are both on this
+device. Keep a backup elsewhere in case it fails. For multiple devices
+you can [add a private remote later](OPERATE-AGENT.md#add-a-private-remote-later).
+Never push your vault to the public OSK repository.
 
 ## Step 2: Install the engine and record the release baseline
 
-**Or let one command do Steps 2 to 4** (v4.1.0 or newer). From the vault root,
-with Python 3.11 or newer (`py -3.12` on Windows):
+**Use the wizard for Steps 2 to 4.** Run this in the vault root. Replace
+`codex` with `claude`, `kiro` or `antigravity` to choose another app.
 
 ```bash
-python _governance/_engine/scripts/setup.py --interactive
+python _governance/_engine/scripts/setup.py --harness codex --interactive
 ```
 
-It creates `.venv`, installs the dependencies, records the release baseline,
-and registers the MCP server and the three hooks for the hosts it finds on this
-device: Claude Code, Codex, Kiro and Antigravity.
-Before it writes, it shows the plan and asks you to confirm. It backs up every
-configuration file it changes and touches only this vault's osk entries (see
-the [setup tool](SETUP.md#설치-도구-setup)). Then do the steps it lists under
-"Next step", such as trusting the hooks in Codex, and continue at
-[Step 5](#step-5-your-first-session). The wizard configures background reviews
-for supported hosts and asks about the optional daily review and Git sync.
-Run it with `--no-fork` to keep reviews inside the session. The manual steps
-below do the same by hand.
+The wizard prepares `.venv` and installs the dependencies. Press Enter to
+skip each optional feature (daily review and Git sync). Background review
+is on by default for supported apps. Use `--no-fork` for in-session review.
+
+Check the plan before answering `y` at `Apply this plan?`. The wizard
+backs up each configuration file it changes, records the release baseline,
+and registers the MCP server and three hooks for your app. Follow the
+`Next step` instructions, including hook trust in Codex. Continue at
+[Step 5](#step-5-your-first-session) to open the first project folder
+and check the connection. See the [setup tool](SETUP.md#설치-도구-setup)
+for details.
+
+**Manual alternative.** If you used the wizard, skip to Step 5.
 
 macOS/Linux:
 
@@ -370,14 +369,12 @@ Windows (PowerShell):
 Confirm with `y` yourself in the terminal. This records the current files as the
 initial approved state.
 
-The baseline is written to `00_Scope/Workbench/_ledger/update.jsonl`. Commit it,
-or let the sync daemon do so later. Skip `git push` if you removed the remote in
-Step 1:
+Commit the baseline in `00_Scope/Workbench/_ledger/update.jsonl` locally.
+If you opted into automatic commits, the daemon can do this for you.
 
 ```bash
 git add -A
 git commit -m "Record osk release baseline"
-git push
 ```
 
 **Check:** `.venv/bin/python -m osk.update` reports the selected version as
@@ -561,9 +558,27 @@ the arguments. The read-only check in Step 5 verifies the full connection.
 
 ## Step 5: Your first session
 
-Open a **new conversation inside a project repository**, such as
-`~/code/my-app`. The examples use the folder name `my-app` as the session key.
-Substitute your own project name.
+**Prepare one project folder.** Already have one? Skip the folder creation
+commands and open a new chat in that folder. Otherwise pick a topic,
+such as `Study`, and make a **new** folder outside
+the vault and other repositories. If the helper is present, run it from
+the vault root. It checks for name conflicts, creates the new folder
+and makes its first local commit. Omit `--apply` for a preview.
+
+```bash
+python _governance/_engine/scripts/first_project.py --project "$HOME/Study" --apply
+```
+
+**For v6.3.0**, pick an unused folder name. From the vault check
+`sh osk-cli.sh routing show --project Study` (PowerShell
+`.\osk-cli.cmd routing show --project Study`). Choose a different name
+if any scopes are listed. Run `mkdir "$HOME/Study"`, `cd "$HOME/Study"`
+and `git init -b main` one at a time. Stop on any error. Repeat the
+[local author check](#step-1-create-your-vault) in this new repository.
+Run `git commit --allow-empty -m "Start Study"` and check `git log -1 --oneline`.
+
+Open **one new conversation in that folder**. The examples below use
+`my-app`. Substitute the key from your app's start hook, such as `Study`.
 
 **Verify automatic capture.** Send **Verify OSK activation** as the first message.
 The agent should call `overview` with the one-time value from the start hook.
@@ -583,11 +598,17 @@ If a step is missing, ask the agent to **Check OSK**. It can [restore missing
 hooks for one app](OPERATE-AGENT.md#restore-missing-hooks) with your consent.
 Review any trust prompts yourself, then repeat this check in a new chat.
 
+**Try your first memory.** In the same chat, give the agent one decision you
+want to keep. For example, “Remember that I start studying at 7 p.m. Find the
+note and show it to me.” Check that it reads the saved note back. The longer
+walkthrough below uses a software project as an example.
+
 **What the hook tells the agent.** In a repository with no binding yet, the
 session-start text begins like this:
 
 ```text
 [osk session start — session="my-app" · conversation="claude/<conversation ID>"]
+…
 Call `overview(session="my-app")` once before you write your first node in this session … No scope binding yet. Do not guess the destination …
 ```
 
@@ -761,7 +782,7 @@ which sets both for you: `sh osk-cli.sh validate` (Windows:
 | `integration list` | List review work for a run outside the conversation: the unreviewed turns of conversations that ended before their own review (read from this device's transcript), rounds an older release stored in `_raw/`, and reviews reopened after a stored round was corrected. A conversation still going on reviews its own turns. |
 | `protect <folder>`, `approve <folder>`, `revert <folder>` | Protect a folder, or accept or undo its pending changeset. These ask `[y/N]` and refuse to run without an interactive terminal. |
 | `fork doctor` | Check whether fork reviews can run. Read-only. |
-| `doctor` | Check how Claude Code, Codex, Kiro and Antigravity are connected on this device: MCP and hook registrations, when each hook last ran, whether the session-start text reached the agent, host versions and forks. Read-only; exits with 1 only when something cannot work. `doctor --vault` checks the notes instead: migrations still due, validator findings, work the scheduled review left, and the conversation-review backlog. `doctor --migrate` applies the due migrations after a second, confirmed run. |
+| `doctor` | Check how Claude Code, Codex, Kiro and Antigravity are connected on this device: MCP and hook registrations, when each hook last ran, whether the session-start text reached the agent, host versions and forks. Read-only; exits with 1 only when something cannot work. `doctor --vault` checks notes, pending migrations and the review backlog. Releases after v6.3.0 also report activity by app and signs of a backup on this device. You still need to verify any separate copy. `doctor --migrate` applies the due migrations after a second, confirmed run. |
 
 ## Optional: connect Kiro
 
@@ -833,20 +854,16 @@ Then, in Obsidian, choose *Open folder as vault* and pick `<vault>`.
 
 ## Optional: sync the vault with Git
 
-The sync daemon runs every 15 minutes by default. Each time, it:
+Sync is off by default. When enabled, the daemon commits changes on
+`main` every 15 minutes. With no remote, that gives you local history.
+It cannot recover a lost device.
 
-1. commits everything in the vault (`git add -A`) on `main`;
-2. rebases onto `origin main`;
-3. pushes.
+With a [private remote](OPERATE-AGENT.md#add-a-private-remote-later), the
+daemon also rebases onto `origin main` and pushes. This can transfer cited
+messages as well as notes. Only use your own private repository.
 
-It only ever syncs `main`, and it does nothing unless `SYNC_ENABLED=1` is set.
-Before you start it:
-
-- `origin` must be your private remote (Step 1), or absent. Without a remote the
-  daemon only commits: the vault keeps a history on this device and no copy
-  anywhere else.
-- Git must be able to push without prompting, through a credential helper,
-  token or ssh-agent.
+- For remote sync, Git must be able to push without prompting.
+- The daemon requires `SYNC_ENABLED=1`. The setup tool configures this.
 - Start the daemon with the **absolute path** of `sync_daemon.py`. `osk.update`
   finds and restarts the daemon by that path. It cannot find a daemon that was
   started with a relative path.
@@ -873,9 +890,10 @@ $env:SYNC_ENABLED = "1"
 .venv\Scripts\python.exe <vault>/_governance/_engine/sync_daemon.py --once
 ```
 
-**Check:** it prints `ok`. If the vault had uncommitted changes, your remote now
-has a commit named `sync: <date> <time> (daemon)`. Without the variable, the
-daemon exits with `Sync disabled — SYNC_ENABLED=1 …`.
+**Check:** it prints `ok`. If there were uncommitted changes, look for
+`sync: <date> <time> (daemon)` in the local history and, if connected,
+on the remote. Without the variable, the daemon exits with
+`Sync disabled — set SYNC_ENABLED=1 …`.
 
 To keep the daemon running in the background:
 
@@ -1199,7 +1217,7 @@ library.
 |---|---|
 | `does not exist yet. … will create a new cluster` | A new top-level cluster needs one confirmation. The agent sends the same request again within an hour when it opens the scope its session belongs to, or when a scheduled run forms a domain. Any other new top-level cluster, such as a scope opened by moving nodes, needs your consent first. |
 | `Destination not set — specify space` | There is no default destination. Pass `space="00_Scope/<name>"` on each write. |
-| `is bound to` | The session is bound to a different scope. Leave out `space`, or write knowledge that spans projects to `00_Domain/`. |
+| `is bound to … but has no primary scope` | The project has no default destination. Specify `space` on each write. |
 | `one-off conversation ID` | A conversation UUID was used as the session key. Use the key that the hook printed. |
 | `The … cluster is empty` | A new cluster must start with its hub, named after the folder. Create the hub first. |
 | `drafter must be a model name, not a harness name` | `drafter` must be the model's own name in lowercase, not `claude` or `codex`, and without a `provider:` prefix. |
@@ -1214,7 +1232,7 @@ library.
 | `osk.update --apply` exits with code 2 | This is expected: that run only shows the changeset. Review it and run the same command again within an hour. |
 | `[Aborted] Engine files have local edits …` | Engine files differ from the recorded baseline, or there is no baseline at all. See the note after this table. |
 | `The sync daemon lock is held, but no … process was found for this vault` | A daemon is running, but it was started with a relative path, so the updater cannot find it. Stop it, start it again with the absolute path, and rerun the update. |
-| Daemon exits with `Sync disabled — SYNC_ENABLED=1 …` | Set `SYNC_ENABLED=1` in the daemon's environment. For a Windows task, use the `cmd.exe` action from [the sync section](#optional-sync-the-vault-with-git). |
+| Daemon exits with `Sync disabled — set SYNC_ENABLED=1 …` | Set `SYNC_ENABLED=1` in the daemon's environment. For a Windows task, use the `cmd.exe` action from [the sync section](#optional-sync-the-vault-with-git). |
 | Daemon refuses to sync, reporting another branch or no `main` | The daemon syncs only `main`, and it will not move edits you have not committed on another branch. Commit your work, then `git switch main`. |
 | `<file>.upstream-<version>` files appear after an update | You had edited those documents, so the new version was saved beside yours. Merge the changes by hand, then delete the extra file. |
 

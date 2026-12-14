@@ -23,6 +23,13 @@ from pathlib import Path
 name, args = sys.argv[1], sys.argv[2:]
 with open(os.environ['OSK_TEST_LOG'], 'a', encoding='utf-8') as f:
     f.write(json.dumps([name, *args]) + '\n')
+if [name, *args] == ['claude', 'auth', 'status']:
+    print(json.dumps({'loggedIn': True, 'authMethod': 'claude.ai', 'subscriptionType': 'pro',
+                      'email': 'do-not-print'}))
+    sys.exit(0)
+if [name, *args] == ['codex', 'login', 'status']:
+    print('Logged in using ChatGPT', file=sys.stderr)
+    sys.exit(0)
 if name == 'claude':
     path = Path(os.environ['CLAUDE_CONFIG_DIR']) / '.claude.json'
     data = json.loads(path.read_text(encoding='utf-8')) if path.is_file() else {}
@@ -98,6 +105,30 @@ def baseline(version='v4.0.0'):
 '''
 
 
+FIRST_PROJECT = r'''
+home = home.resolve()  # macOS /var and Windows short paths may alias the test directory.
+helper = Path(S.__file__).resolve().parents[1] / 'scripts' / 'first_project.py'
+global_config = home / '.gitconfig'
+for key in list(os.environ):
+    if key.upper().startswith('GIT_'):
+        del os.environ[key]
+os.environ.update(GIT_CONFIG_GLOBAL=str(global_config), GIT_CONFIG_NOSYSTEM='1')
+
+def first(*args, success=True, **env):
+    # No site packages, no vault .venv and no initial commit.
+    r = subprocess.run([py, '-I', '-S', '-B', str(helper), *map(str, args)], cwd=home,
+                       env={**os.environ, **env}, capture_output=True, encoding='utf-8')
+    assert r.returncode == (0 if success else 1), (r.stdout, r.stderr)
+    answer = json.loads(r.stdout)
+    assert answer['ok'] == success, answer
+    return answer
+
+def git(folder, *args):
+    return subprocess.run(['git', *args], cwd=folder, capture_output=True, encoding='utf-8',
+                          check=True).stdout.strip()
+'''
+
+
 # The OS service manager, in memory: the same answers `osk.services` gets from a real one.
 FAKE_SERVICES = r'''
 class Fake(services.Backend):
@@ -152,6 +183,99 @@ class SetupTests(unittest.TestCase):
     def check_case(self, body: str) -> None:
         result = _run(SETUP + body)
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+
+    def test_first_identity_only_fills_missing_fields_in_the_vault(self):
+        self.check_case(FIRST_PROJECT + r'''
+defaults = {'user.name':'OSK User', 'user.email':'osk@users.invalid'}
+cfg = root / '.git' / 'config'
+before = cfg.read_bytes()
+assert first('--vault-identity')['local_defaults'] == defaults
+assert cfg.read_bytes() == before and not global_config.exists()
+assert first('--vault-identity', '--apply')['applied']
+for k, v in defaults.items():
+    assert git(root, 'config', '--local', '--get', k) == v
+assert not global_config.exists() and not git(root, 'branch', '--list')
+git(root, 'config', '--local', '--unset', 'user.name')
+git(root, 'config', '--local', 'user.email', 'chosen@example.invalid')
+global_config.write_text('[user]\n  name = Global Name\n', encoding='utf-8')
+original = global_config.read_bytes()
+before = cfg.read_bytes()
+assert not first('--vault-identity', '--apply')['applied']
+assert cfg.read_bytes() == before
+git(root, 'config', '--local', '--unset', 'user.email')
+assert first('--vault-identity', '--apply')['local_defaults'] == {'user.email':defaults['user.email']}
+assert git(root, 'config', '--get', 'user.name') == 'Global Name'
+assert global_config.read_bytes() == original
+inside = root / 'nested'
+(inside / VAULT.scope).mkdir(parents=True)
+before = cfg.read_bytes()
+first('--vault-identity', '--apply', success=False, OSK_VAULT_ROOT=str(inside))
+assert cfg.read_bytes() == before
+git(root, 'config', '--local', '--unset', 'user.email')
+global_config.write_text('[author]\n name = A\n email = a@example.invalid\n'
+                         '[committer]\n name = C\n email = c@example.invalid\n', encoding='utf-8')
+before = cfg.read_bytes()
+assert not first('--vault-identity', '--apply')['applied'] and cfg.read_bytes() == before
+other = home / 'another'
+git(root, 'init', '-q', '-b', 'main', str(other))
+global_config.unlink()
+other_cfg = other / '.git' / 'config'
+other_before = other_cfg.read_bytes()
+(cfg.parent / 'commondir').write_text(str(other_cfg.parent) + '\n', encoding='utf-8')
+first('--vault-identity', '--apply', success=False)
+assert cfg.read_bytes() == before and other_cfg.read_bytes() == other_before
+''')
+
+    def test_first_project_is_local_empty_and_has_its_own_root_commit(self):
+        self.check_case(FIRST_PROJECT + r'''
+folder = home / '공부'
+before = (root / '.git/config').read_bytes()
+plan = first('--project', folder)
+assert plan['project'] == folder.name and not plan['applied'] and not folder.exists()
+rep = first('--project', folder, '--apply', GIT_DIR=str(root / '.git'), GIT_WORK_TREE=str(root))
+assert rep['applied'] and rep['created'] and rep['commit'] == git(folder, 'rev-parse', 'HEAD')
+assert git(folder, 'branch', '--show-current') == 'main' and git(folder, 'rev-list', '--count', 'HEAD') == '1'
+assert git(folder, 'log', '-1', '--format=%an <%ae>') == 'OSK User <osk@users.invalid>'
+assert not git(folder, 'remote') and not git(folder, 'ls-tree', 'HEAD')
+assert not global_config.exists() and not VAULT.routing.exists()
+assert before == (root / '.git/config').read_bytes() and not git(root, 'branch', '--list')
+first('--project', folder, '--apply', success=False)
+assert rep['commit'] == git(folder, 'rev-parse', 'HEAD')
+global_config.write_text('[user]\n  name = Chosen\n  email = chosen@example.invalid\n', encoding='utf-8')
+second = home / 'other'
+assert first('--project', second, '--apply')['local_defaults'] == {}
+assert git(second, 'log', '-1', '--format=%an <%ae>') == 'Chosen <chosen@example.invalid>'
+assert 'user.' not in git(second, 'config', '--local', '--list')
+''')
+
+    def test_first_project_refuses_existing_git_unsafe_paths_and_routing_collisions(self):
+        self.check_case(FIRST_PROJECT + r'''
+existing = home / 'existing'
+existing.mkdir()
+marker = existing / 'keep'
+marker.write_bytes(b'unchanged')
+git(existing, 'init', '-q', '-b', 'main')
+for row in [dict(kind='bind', session='School', scope='W1'),
+            dict(kind='alias', session='old', canonical='renamed')]:
+    core.ledger_append(VAULT.routing, row)
+before = VAULT.routing.read_bytes()
+for folder in [root / 'inside', existing, existing / 'inside', home / 'missing' / 'topic',
+               home / 'School', home / 'school', home / 'old', home / 'renamed',
+               home / 'Desktop', home / '.hidden', home / 'bad&name', home / ('a' * 32),
+               home / 'dir' / '..' / 'escape', Path('relative')]:
+    first('--project', folder, '--apply', success=False)
+    assert folder == existing or not folder.exists(), folder
+assert not (home / 'missing').exists() and not (home / 'escape').exists()
+assert before == VAULT.routing.read_bytes() and marker.read_bytes() == b'unchanged'
+if os.name != 'nt':
+    link = home / 'link'
+    link.symlink_to(root, target_is_directory=True)
+    first('--project', link / 'redirect', '--apply', success=False)
+    assert not (root / 'redirect').exists()
+VAULT.routing.write_bytes(b'{broken')
+first('--project', home / 'new', '--apply', success=False)
+assert not (home / 'new').exists() and not global_config.exists()
+''')
 
     def test_the_launcher_runs_osk_cli_with_the_vaults_python_from_anywhere(self):
         """`osk-cli.cmd` / `osk-cli.sh` in the vault root: the vault's `.venv` Python, the engine on
@@ -480,7 +604,8 @@ for before in (original + policy, original):
     path.write_bytes(latest)
     with mock.patch.object(S, '_write_mcp', side_effect=AssertionError('unexpected MCP write')):
         result = S._apply(VAULT, plan)
-    assert result['ok'] and not calls() and path.read_bytes() == latest, result
+    assert result['ok'] and path.read_bytes() == latest, result
+    assert calls() == [['codex', 'login', 'status']], calls()
     assert not S._hooks(VAULT, codex, False)['changed']
     assert 'do-not-print' not in str(S.report(S.plan(VAULT, ['codex'])))
 path.write_bytes(latest.replace(args.encode(), (args[:-1] + ', "--harness", "codex"]').encode()))
@@ -975,6 +1100,42 @@ path.unlink()
 A.started(VAULT, 'claude', 'next', 'proj', 'token', {'known':True, 'events':['start']})
 rep, code = S.run(VAULT, **args)
 assert code == 0 and rep['applied'], rep
+''')
+
+    def test_fork_login_hints_only_check_approved_clis_and_discard_account_details(self):
+        self.check_case(r'''
+fake_clis()
+baseline()
+preview, code = S.run(VAULT)
+pending, code = S.run(VAULT, apply=True)
+assert code == 2 and preview['review_id'] == pending['review_id'] and not calls(), pending
+assert 'Sign in only if needed' in S.text(pending)
+applied, code = S.run(VAULT, apply=True)
+assert code == 0 and 'do-not-print' not in str(applied), applied
+assert 'Sign in' not in S.text(applied) and S.text(applied).count('fork doctor') == 2, applied
+assert [c for c in calls() if c[1] != 'mcp'] == [['claude', 'auth', 'status'], ['codex', 'login', 'status']]
+
+cli = (bin_dir / 'example').as_posix()
+fork = {'entries': {'claude': {'action': 'replace', 'path': cli}}}
+with mock.patch.object(S.subprocess, 'run') as query:
+    for case in ('[]', 'unreadable', '{"loggedIn":true,"authMethod":"api_key"}',
+                 '{"loggedIn":"false","authMethod":"claude.ai","subscriptionType":"pro"}'):
+        query.return_value = subprocess.CompletedProcess([], 0, case, 'do-not-print')
+        assert 'Sign in only if needed' in S._fork_human(fork, check_login=True)[0]
+    with mock.patch.dict(os.environ, OPENAI_API_KEY='do-not-print'):
+        query.return_value = subprocess.CompletedProcess([], 1, 'Logged in using ChatGPT', '')
+        assert not S._fork_signed_in('codex', cli)
+    kwargs = query.call_args.kwargs
+    assert kwargs['stdin'] == subprocess.DEVNULL and 0 < kwargs['timeout'] <= 2
+    assert 'OPENAI_API_KEY' not in kwargs['env']
+    query.side_effect = subprocess.TimeoutExpired('do-not-print', 2)
+    hints = S._fork_human(fork, check_login=True)
+    assert 'Sign in only if needed' in hints[0] and 'do-not-print' not in str(hints)
+    query.reset_mock()
+    assert not S._fork_signed_in('antigravity', cli)
+    assert not S._fork_human({'entries': {'claude': {'action':'keep', 'path':cli},
+                                         'codex': {'action':'replace', 'path':None}}}, check_login=True)
+    query.assert_not_called()
 ''')
 
     def test_fork_opt_out_persists_and_uses_foreground_review(self):

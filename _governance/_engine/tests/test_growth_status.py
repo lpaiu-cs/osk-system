@@ -46,6 +46,210 @@ class GrowthStatusTests(unittest.TestCase):
                                     encoding='utf-8', timeout=60)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_usage_separates_decisions_receipts_and_capture_errors(self):
+        self.check_case('''
+            from osk import usage_health as U, health_check as H, doctor
+            import time
+            def observe():
+                with patch.object(U, "_backup", return_value={"state":"no_repository"}):
+                    return U.collect(VAULT, time.time(), {}, {}, {})
+            assert observe()['growth']['state'] == 'unobserved'
+            for i in range(30):
+                cursor(f'chat-{i}', 1, 1, prompt_count=1,
+                       reviews=[dict(at=AT, outcome='no_value', reason='private text')])
+            data = observe()
+            a = data['growth']['apps']['claude']
+            assert (a['conversations'], a['inputs'], a['captured_turns'], a['reviews']) == (30, 30, 30, 30), a
+            assert a['eligible_turns'] == a['create_or_update'] == 0 and a['no_value'] == 30, a
+            assert 'private text' not in json.dumps(data) and not data['alerts'], data
+            H.record(VAULT, 'PASS', {}, usage=data)
+            assert H.session_notice(VAULT) == ('', '', None) and H.surface(VAULT) is None
+            assert '30 with nothing to save' in str(doctor._usage_items(data))
+            before = files()
+            assert observe()['growth'] == data['growth'] and before == files()
+            created = dict(key='A', status='complete', target={'before_hash': None})
+            updated = dict(key='B', status='complete', target={'before_hash': 'prior'})
+            covered = dict(key='C', status='complete', kind='covered')
+            cursor('write', 2, 2, reviews=[dict(outcome='preserved', receipts=[created, updated, covered]),
+                                           dict(outcome='preserved', receipts=[created])])
+            cursor('stalled', 3, 1, prompt_count=5, capture_pending=True, capture_error='read failed',
+                   capture_failure_phase='read', response_growth={'failed':{'count':2}},
+                   workspace={'no_project':True})
+            data = observe()
+            a = data['growth']['apps']['claude']
+            assert (a['created'], a['updated'], a['already_covered']) == (1, 1, 1), a
+            assert a['eligible_turns'] == 2 and a['blocked'] == a['projectless'] == 1, a
+            assert data['alerts']['Blocked capture']['priority'] == 'urgent'
+            assert data['alerts']['Repeated review failures']['priority'] == 'attention'
+            H.record(VAULT, 'PASS', {}, usage=data)
+            agent, user, news = H.session_notice(VAULT)
+            assert 'Blocked capture' in user and 'doctor --repair' not in agent
+            assert H.acknowledge(VAULT, H.token(news))['ok']
+            assert not H.session_notice(VAULT)[1]
+            cursor('refused', prompt_count=1, capture_error='ValueError: source rejected',
+                   capture_failure_phase='read', capture_refused={'engine':conversation_capture.epoch.loaded()})
+            assert observe()['alerts']['Blocked capture']['count'] == 2
+            bad, _ = cursor('bad')
+            bad.write_text('{', encoding='utf-8')
+            unknown = observe()
+            assert unknown['growth']['state'] == 'unknown' and 'apps' not in unknown['growth']
+            assert 'Could not check growth' in unknown['alerts']
+        ''')
+
+    def test_doctor_uses_one_queue_and_keeps_legacy_turns_out_of_app_activity(self):
+        self.check_case('''
+            from osk import cli, doctor, health_check
+            p = conversation_state.state_path(VAULT, 'codex', 'old-exec')
+            s = conversation_state.load_state(VAULT, p, 'codex', 'old-exec')
+            s.update(excluded='codex_exec', prompt_count=1,
+                     rounds=[dict(id='1', ref='stored#1', completion='complete')])
+            conversation_state.save_state(p, s)
+            with patch.object(conversation_state, 'inventory', wraps=conversation_state.inventory) as inventory, \\
+                 patch.object(conversation_state, 'cursors', side_effect=AssertionError('reopened cursors')), \\
+                 patch.object(conversation_capture, 'ended_source', return_value=None) as ended:
+                rep, _ = doctor.vault(VAULT, cli.published_tools)
+            assert inventory.call_count == ended.call_count == 1
+            growth = rep['usage']['growth']
+            assert not growth['apps'] and growth['legacy_eligible_turns'] == 1, growth
+            lines = doctor.vault_text(rep)
+            assert 'No activity recorded' not in lines and '1 stored turn' in lines, lines
+            assert 'Completed conversations: 1 · turns: 1' in lines
+            assert 'old-exec' not in health_check._path(VAULT).read_text(encoding='utf-8')
+        ''')
+
+    def test_usage_distinguishes_restore_points_dependencies_and_migrations(self):
+        self.check_case('''
+            from osk import usage_health as U, sync_status, doctor
+            import subprocess, time
+            subprocess.run(['git', 'init', '-q', '-b', 'main'], cwd=VAULT.root, check=True)
+            now = time.time()
+            (VAULT.root / 'topic.md').write_text('changed', encoding='utf-8')
+            sync_status.lock_path(VAULT.root).touch()
+            inherited = {**os.environ, 'GIT_DIR': str(VAULT.root / 'wrong-repository')}
+            with patch.object(U.daemon_control, 'daemon_pids', return_value=[]), patch.object(os, 'environ', inherited):
+                a = U.collect(VAULT, now, {}, {}, {})
+                assert not a['backup']['origin'] and a['backup']['dirty'], a
+                warning = 'Uncommitted changes without automatic backup'
+                assert warning not in a['alerts']
+                later = U.collect(VAULT, now + U.DAY, a, {}, {})
+                assert warning in later['alerts'], later
+                with patch.object(U.daemon_control, 'daemon_pids', return_value=[123]):
+                    assert warning not in U.collect(VAULT, now + U.DAY, a, {}, {})['alerts']
+                with patch.object(U.daemon_control, 'daemon_pids', side_effect=OSError):
+                    unknown = U.collect(VAULT, now + U.DAY, a, {}, {})
+                    assert warning not in unknown['alerts'] and unknown['backup']['state'] == 'unknown'
+            subprocess.run(['git','remote','add','origin','https://example.invalid/unused'], cwd=VAULT.root, check=True)
+            sync_status.record(VAULT.root, 'ok (local commits only — no remote)')
+            assert not sync_status.last(VAULT.root).get('last_push')
+            sync_status.record(VAULT.root, 'ok')
+            pushed = sync_status.last(VAULT.root)['at']
+            sync_status.record(VAULT.root, 'Push failed')
+            for n in ('a.md.local-v6.3.1', 'b.py.upstream-v7.0.0', 'other.local-note',
+                      'study.local-v1.2.3.md', 'README.upstream-v6.3.0.bak', 'draft.local-v1.2.3-rc'):
+                (VAULT.root / n).touch()
+            with patch.object(U, '_environment', return_value={'state':'observed','missing':['zstandard']}):
+                b = U.collect(VAULT, now + U.DAY, a, {'older':3}, {'newer':'unreadable'})
+            assert b['backup']['last_push'] == pushed and b['backup']['sync_failing_since']
+            assert warning not in b['alerts'] and b['backup']['external_copy'] == 'unverified'
+            assert b['conflicts']['files'] == 2 and b['migrations'] == {'pending':3, 'unread':1}
+            assert 'zstandard' in str(doctor._usage_items(b))
+            assert b['alerts']['Missing dependencies']['priority'] == 'urgent'
+        ''')
+
+    def test_sidecars_ignore_linked_directories_outside_the_vault(self):
+        self.check_case('''
+            from osk import usage_health
+            import subprocess
+            root, outside = VAULT.root / 'vault', VAULT.root / 'outside'
+            (root / 'docs').mkdir(parents=True)
+            outside.mkdir()
+            (root / 'docs' / 'inside.md.local-v1.2.3').touch()
+            (outside / 'outside.md.upstream-v1.2.3').touch()
+            link = root / 'docs' / 'linked'
+            if os.name == 'nt':
+                subprocess.run(['cmd', '/c', 'mklink', '/J', str(link), str(outside)], check=True, capture_output=True)
+            else:
+                link.symlink_to(outside, target_is_directory=True)
+            result = usage_health._sidecars(Vault.open(root))
+            assert result == {'state':'observed', 'files':1}, result
+        ''')
+
+    def test_doctor_reports_the_vault_interpreter_and_handles_broken_history(self):
+        self.check_case('''
+            from osk import cli, doctor, health_check as H, usage_health as U
+            import subprocess
+            subprocess.run(['git', 'init', '-q', '-b', 'main'], cwd=VAULT.root, check=True)
+            engine = U.engine_dir(VAULT)
+            engine.mkdir(parents=True, exist_ok=True)
+            (engine / 'requirements.txt').touch()
+            assert U._environment(VAULT)['state'] == 'missing_venv'
+            with patch.object(U, 'venv_python', return_value=Path(sys.executable)):
+                observed = U._environment(VAULT)
+                assert observed['state'] == 'observed' and isinstance(observed['missing'], list)
+            cursor('broken')[0].write_text('[]', encoding='utf-8')
+            report, _ = doctor.vault(VAULT, cli.published_tools)
+            usage = report['usage']
+            assert usage['growth']['state'] == 'unknown'
+            assert 'Missing vault environment' in usage['alerts']
+            assert H.surface(VAULT)['alerts'] == usage['alerts']
+            assert H.status(VAULT)['state'] == 'current'
+            assert 'Could not check growth' in json.dumps(report['items'])
+        ''')
+
+    def test_measurement_freshness_and_delivery_after_flush_only(self):
+        self.check_case('''
+            from osk import health_check as H, harness, update_health, hook_text
+            from scripts.hooks import claude_session_start as hook
+            from types import SimpleNamespace
+            import io
+            assert H.status(VAULT)['state'] == 'unmeasured'
+            for invalid in ({'usage':{'alerts':[{}]}}, {'usage':{'alerts':{'broken':{}}}},
+                            {'failures':{'bad':[]}}, {'at':1e99}):
+                H._path(VAULT).write_text(json.dumps(invalid), encoding='utf-8')
+                assert H.status(VAULT)['state'] == 'unmeasured'
+                assert H.surface(VAULT) is None and H.session_notice(VAULT) == ('', '', None)
+            with patch.object(update_health, 'measure', return_value={'error':'unavailable'}):
+                assert not H.refresh(VAULT, now=100)
+            assert H.status(VAULT, 101)['state'] == 'failed' and H.surface(VAULT)['measured'] is None
+            assert 'Latest check failed' in H.session_notice(VAULT)[0]
+            H.record(VAULT, 'PASS', {}, 105)
+            assert H.status(VAULT, 106)['state'] == 'current' and not H.surface(VAULT)
+            assert H.status(VAULT, 105 + H.EVERY)['state'] == 'stale'
+            H.record(VAULT, 'FAIL', {'Evidence section':1}, 106)
+            host = harness.get('claude')
+            agent, shown, receipt = hook._health_notice(VAULT, host)
+            def pending():
+                return H.session_notice(VAULT)[2]
+            assert pending() == receipt
+            def send(stream):
+                with patch.object(hook.sys, 'stdout', SimpleNamespace(buffer=stream)):
+                    hook._emit_start(VAULT, [hook_text.Block('bootstrap', agent)], shown, {}, host,
+                                     None, 'project', {}, receipt)
+            class Broken(io.BytesIO):
+                def flush(self):
+                    raise OSError('not delivered')
+            with patch.object(hook_text, 'assemble', return_value=('', set())):
+                send(io.BytesIO())
+            assert pending() == receipt
+            try:
+                send(Broken())
+            except OSError:
+                pass
+            else:
+                raise AssertionError('missing flush failure')
+            assert pending() == receipt
+            with patch.object(host, 'hook_output', return_value={'text':'agent only'}):
+                send(io.BytesIO())
+            assert pending() == receipt
+            H.record(VAULT, 'FAIL', {'Evidence section':2}, 107)
+            send(io.BytesIO())
+            assert pending() == {'Evidence section':2}, 'an old notice hid a new result'
+            agent, shown, receipt = hook._health_notice(VAULT, host)
+            stream = io.BytesIO()
+            send(stream)
+            assert json.loads(stream.getvalue())['systemMessage'] == shown and pending() is None
+        ''')
+
     def test_denominators_do_not_count_uncaptured_tails_or_repairs_twice(self):
         self.check_case('''
             cursor('a',4,2,capture_pending=True,capture_error='native source missing',

@@ -49,8 +49,8 @@ def main() -> None:
             blocks.insert(0, Block("activation", text))
         body, _ = assemble(blocks, _budget(env, host), session=key)
         if body or shown:
-            emit_context("input", body, shown, host)
-            if receipt:
+            delivered = emit_context("input", body, shown, host)
+            if delivered and receipt:
                 notices.mark(vault, receipt)
     except Exception as exc:
         body = f"[osk hook diagnostic - {type(exc).__name__}: {exc}; user work may continue.]"
