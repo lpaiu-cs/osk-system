@@ -41,6 +41,11 @@ class Vault:
         return cls(root, names["Scope"], names["Domain"], names["Person"])
 
     @property
+    def update_manifest(self) -> Path:
+        """An interrupted installation must be recovered before admitting writes."""
+        return self.root / ".osk" / "txn" / "manifest.json"
+
+    @property
     def space_roots(self) -> dict[str, str]:
         return {"Scope": self.scope, "Domain": self.domain, "Person": self.person}
 

@@ -237,45 +237,47 @@ def _codex_hooks(argv: list, cwd: str, env: dict, timeout: float = 5) -> list[di
     return hooks if isinstance(hooks, list) and all(isinstance(h, dict) for h in hooks) else None
 
 
-def _codex_hook_ready(argv: list, cwd: str, env: dict, timeout: float = 5) -> bool:
+def _codex_hook_ready(argv: list, cwd: str, env: dict, timeout: float = 5) -> bool | None:
     """The fork's deny hook must be enabled and trusted even under profile and managed policies."""
+    hooks = _codex_hooks(argv, cwd, env, timeout)
+    if hooks is None:
+        return None
     (key, state), = CODEX_FORK_HOOKS['state'].items()
     return any(h.get('key') == key and h.get('enabled') is True and h.get('trustStatus') == 'trusted'
-               and h.get('currentHash') == state['trusted_hash']
-               for h in _codex_hooks(argv, cwd, env, timeout) or [])
+               and h.get('currentHash') == state['trusted_hash'] for h in hooks)
 
 
-def _codex_trusted(hook: dict, reported: dict, trusted: dict) -> bool:
-    """Check this exact registration, including the group and the index within the group."""
-    snake = re.sub(r'(?<!^)(?=[A-Z])', '_', hook['event']).lower()
-    key = base.fold(f"{hook['file']}:{snake}:{hook['group']}:{hook['index']}")
-    row = reported.get(key, {})
-    return (row.get('enabled') is True and row.get('trustStatus') == 'trusted'
-            and isinstance(row.get('currentHash'), str) and bool(row['currentHash'])
-            and row['currentHash'] == trusted.get(key))
+def _codex_hook_status(hook: dict, reported: dict) -> str:
+    """Check the exact registration. A missing entry does not establish why Codex skipped it."""
+    row = reported.get(hook['trust_key'])
+    if hook.get('disabled') or (row is not None and row.get('enabled') is False):
+        return 'disabled'
+    if row is None:
+        return 'missing'
+    status, current = row.get('trustStatus'), row.get('currentHash')
+    if status in ('untrusted', 'modified'):
+        return status
+    if row.get('enabled') is not True or status != 'trusted' or not isinstance(current, str) or not current:
+        return 'unknown'
+    return base.hook_issue(hook) or ('trusted' if current == hook['trusted_hash'] else 'mismatch')
 
 
-def codex_hook_trust(vault: Vault, hooks: list[dict]) -> dict[str, bool]:
-    """Doctor only. Ask without fork overrides. A successful empty listing means disabled registrations.
-    An absent or incompatible CLI leaves the static checks in force. Each event may have split matchers."""
+def codex_hook_trust(vault: Vault, hooks: list[dict]) -> dict[str, str]:
+    """One verdict per registration. An absent or incompatible CLI leaves the static checks in force."""
     if not hooks:
         return {}
     try:
-        cli = shutil.which('codex') or native_cli.codex_ancestor()
+        # Desktop can ship a different hooks/list implementation than the CLI on PATH.
+        cli = native_cli.codex_ancestor() or shutil.which('codex')
         if not cli:
             return {}
         rows = _codex_hooks([cli, 'app-server'], str(vault.root), dict(os.environ))
-        config = codex_config(os.environ).get('hooks')
     except (OSError, ValueError, subprocess.SubprocessError):
         return {}
     if rows is None:
         return {}
-    states = config.get('state') if isinstance(config, dict) else None
-    trusted = {base.fold(k): v.get('trusted_hash') for k, v in states.items()
-               if isinstance(v, dict)} if isinstance(states, dict) else {}
     reported = {base.fold(h['key']): h for h in rows if isinstance(h.get('key'), str)}
-    return {name: all(_codex_trusted(h, reported, trusted) for h in hooks if h['event'] == name)
-            for name in {h['event'] for h in hooks}}
+    return {h['trust_key']: _codex_hook_status(h, reported) for h in hooks}
 
 
 def codex_config(env: dict) -> dict:
@@ -332,6 +334,44 @@ def cli_query(executable: str, args: list, cwd, env: dict, timeout: float = 5):
     """A local CLI status/version query; never a prompt."""
     return subprocess.run([executable, *args], cwd=cwd, env=env, shell=False, capture_output=True,
                           text=True, encoding='utf-8', timeout=timeout, creationflags=NO_WINDOW)
+
+
+class ForkIssue(ValueError):
+    def __init__(self, issue: str, message: str):
+        super().__init__(message)
+        self.issue = issue
+
+
+def subscription_issue(harness: str, result: subprocess.CompletedProcess) -> str | None:
+    """Only an explicit signed-out status warrants asking the user to sign in."""
+    if harness == 'codex':
+        status = (result.stdout + result.stderr).strip()
+        if not result.returncode and 'Logged in using ChatGPT' in status:
+            return None
+        if status == 'Not logged in':
+            return 'login'
+        return 'check' if status.startswith('Logged in using an API key') else 'unknown'
+    if harness != 'claude':
+        return 'unknown'
+    try:
+        status = json.loads(result.stdout)
+    except ValueError:
+        return 'unknown'
+    if not isinstance(status, dict):
+        return 'unknown'
+    if status.get('loggedIn') is False:
+        return 'login'
+    if result.returncode or status.get('loggedIn') is not True:
+        return 'unknown'
+    if (status.get('authMethod') == 'claude.ai'
+            and str(status.get('subscriptionType')).lower() in {'pro', 'max', 'team', 'enterprise'}):
+        return None
+    return 'check'
+
+
+def subscription_login(harness: str, result: subprocess.CompletedProcess) -> bool:
+    """Use the same subscription check for setup hints and the final preflight."""
+    return subscription_issue(harness, result) is None
 
 
 def git_worktree(cwd: str, env: dict, timeout: float = 5) -> bool:
@@ -775,8 +815,10 @@ def preflight(vault: Vault, source: dict, executable: str, env: dict, *, require
                 expected = runtime_version
     # Claude writes its running version on every row, so no runtime env is needed.
     executable = native_cli.resolve(executable, version=expected, env=env)
-    if not Path(executable).is_absolute() or not Path(executable).is_file():
-        raise ValueError('configure an existing absolute native CLI path')
+    path = Path(executable)
+    if not path.is_absolute() or not path.is_file():
+        issue = 'install' if path.is_absolute() and not path.exists() else 'configure'
+        raise ForkIssue(issue, 'configure an existing absolute native CLI path')
     cwd = source.get('cwd')
     if not cwd or not Path(cwd).is_dir():
         raise ValueError('source working directory is unavailable')
@@ -798,11 +840,14 @@ def preflight(vault: Vault, source: dict, executable: str, env: dict, *, require
             raise ValueError('Codex selects a non-first-party endpoint or policy the fork cannot pin ('
                              + ', '.join(unpinned) + '); no inference started')
         auth = cli_query(executable, ['login', 'status'], cwd, env, timeout)
-        if auth.returncode or 'Logged in using ChatGPT' not in auth.stdout + auth.stderr:
-            raise ValueError('ChatGPT subscription login is required; no API fallback')
+        if issue := subscription_issue(harness, auth):
+            raise ForkIssue(issue, 'ChatGPT subscription login is required; no API fallback')
         if not git_worktree(cwd, env, timeout) and not codex_trusted(cwd, config):
             raise ValueError('source directory is not a Git worktree or trusted Codex project; use in-session review')
-        if not _codex_hook_ready([executable, *_codex_hook_args(), 'app-server'], cwd, env, timeout):
+        ready = _codex_hook_ready([executable, *_codex_hook_args(), 'app-server'], cwd, env, timeout)
+        if ready is None:
+            raise ForkIssue('unknown', 'Codex fork deny hook check did not return a usable response')
+        if not ready:
             raise ValueError('Codex would not run the fork deny hook (hooks off, managed-only or untrusted); '
                              'use in-session review')
         return executable
@@ -814,6 +859,8 @@ def preflight(vault: Vault, source: dict, executable: str, env: dict, *, require
     for path in (base / 'settings.json', Path(cwd) / '.claude/settings.json', Path(cwd) / '.claude/settings.local.json'):
         if path.exists():
             settings = json.loads(path.read_text(encoding='utf-8'))
+            if not isinstance(settings, dict) or not isinstance(settings.get('env', {}), dict):
+                raise ForkIssue('unknown', 'Claude settings or env is not an object')
             if settings.get('apiKeyHelper') or any(k in settings.get('env', {}) for k in (
                     'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL',
                     'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY')):
@@ -822,8 +869,6 @@ def preflight(vault: Vault, source: dict, executable: str, env: dict, *, require
                                'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY')):
         raise ValueError('Claude environment selects an unverified provider')
     auth = cli_query(executable, ['auth', 'status'], cwd, env, timeout)
-    status = json.loads(auth.stdout) if auth.returncode == 0 else {}
-    if (status.get('authMethod') != 'claude.ai' or not status.get('loggedIn')
-            or str(status.get('subscriptionType')).lower() not in {'pro', 'max', 'team', 'enterprise'}):
-        raise ValueError('confirmed Claude subscription login is required; no API fallback')
+    if issue := subscription_issue(harness, auth):
+        raise ForkIssue(issue, 'confirmed Claude subscription login is required; no API fallback')
     return executable

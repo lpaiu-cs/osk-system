@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 
 
@@ -11,6 +12,14 @@ SEMVER = r'\d+\.\d+\.\d+(?:-[\w.]+)?'
 _MSIX_CODEX_RE = re.compile(r'openai\.codex_[^\\/:*?"<>|]+__([a-z0-9]+)', re.IGNORECASE)
 _MSIX_FAMILY_RE = re.compile(r'openai\.codex_([a-z0-9]+)', re.IGNORECASE)
 _MSIX_REG_KEY = r'Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages'
+
+
+def find(adapter) -> str | None:
+    """Use the same CLI discovery for setup and its follow-up check."""
+    found = max((p for p in adapter.cli_candidates() if p.is_file()),
+                key=lambda p: p.stat().st_mtime, default=None)
+    path = found or shutil.which(adapter.fork_cli or adapter.cli)
+    return Path(path).as_posix() if path else None
 
 
 def _legacy_codex(path: Path) -> bool:

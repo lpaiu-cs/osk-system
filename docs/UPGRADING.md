@@ -7,6 +7,77 @@ listed below. Routine updates are covered in
 [Getting started, Keeping up to date](GETTING-STARTED.md#keeping-up-to-date)
 and in [SETUP](SETUP.md) (Korean).
 
+## From v6.3 to v6.4
+
+v6.4.0 changes setup, app checks and updates. Keep your existing vault.
+Review the changes to the Bylaws and Mechanism covering project selection,
+update approval and connection handling. The Constitution is unchanged.
+
+After upgrading, reconnect OSK in each app and ask **“Is OSK working?”**
+In each app that needs a new chat check, send **“Verify OSK activation”**
+as the first message of a new chat. Ask **“Is OSK working?”** after the
+first reply. If sign-in is recommended, ask **“Help me sign in to the CLI”**.
+Sign in privately, then say **“I'm signed in”** for a fresh check.
+
+### Check the installed command before applying changes
+
+For a preview, omit `--apply` from setup and update. The new installer can
+apply immediately and record the baseline for the requested release.
+Review the exact version, intermediate releases and governance changes.
+Use `osk.update --to vX.Y.Z --apply` only for the version you reviewed and
+chose to install. A verified official release without exceptions can apply
+in one run. Omitting `--to` requires confirmation even with a configured
+`pin`. On exit 2 with `approval_required: true`, review the plan and repeat
+the same command once within an hour only with explicit consent.
+
+For doctor, check `doctor --help` and use `--migrate --plan` or
+`--repair --plan` when available. Without `--plan` these commands can
+change files immediately. Use `--repair unsourced` only when explicitly requested.
+On v6.3.0 the first apply still requests confirmation. Follow the installed
+engine's report and never retry an approval request without consent.
+
+The new updater stages changed dependencies locally. After using an older
+updater or pulling files from another device, check the environment with
+`python _governance/_engine/scripts/setup.py`. If the old environment has
+no install record (`osk-environment.json`), the first regular install or
+update with the new tools reinstalls dependencies once per device under
+`~/.osk/envs/`. This may require downloads and extra disk space. After
+verification, the tools switch environments and keep the original `.venv`
+and registered launch paths. Both `doctor` and `--hooks-only` can still use
+the old environment without reinstalling if the required imports work.
+
+### Check the MCP connection after upgrading
+
+Reconnect the OSK MCP server once in each app when coming from an engine
+without worker reload support or if `restart_required: true` signals a
+protocol mismatch. Fix dependency failures and complete the upgrade before
+reconnecting. For `worker_reload: pending`, keep the connection open and call
+`overview`. Look for a higher `worker_generation`, `worker_reload: reloaded`
+and `engine_stale: false`. With `schema_not_refreshed`, the call did not run.
+Refresh `tools/list` or reconnect. Check the new arguments and defaults
+before sending a new request. After `worker_lost`, check the vault before
+repeating a write. Never retry automatically.
+
+### Codex side chats
+
+After updating the engine, check each device that uses Codex. An older
+updater may omit the `codex_setup` section of the health report.
+
+```sh
+python _governance/_engine/scripts/setup.py doctor --harness codex
+```
+
+If `SessionStart` skips side chats, run
+`python _governance/_engine/scripts/setup.py --harness codex` to see
+the plan. For the previous default setup, the only hook addition is
+`SessionStart (fork)`. Review the whole plan, then add `--apply` with consent. In Codex
+open `/hooks`, inspect the command for the added entry, and trust it if correct.
+For `MCP attribution`, setup leaves this vault's existing server registration
+in place. Follow `manual_edit` in the plan. If only the host name is missing,
+append `"--harness", "codex"` to the server's `args` array in `config.toml`.
+Keep your tool permissions and restart Codex after changing the arguments.
+Then [verify activation in a new conversation](GETTING-STARTED.md#step-5-your-first-session).
+
 ## macOS daily schedule
 
 If you already schedule daily reviews on this Mac, the engine update leaves
@@ -15,11 +86,11 @@ register the schedule again once after updating. Keep the existing
 `.osk/growth-command.json` and substitute your usual local time for `09:00`.
 
 ```sh
-.venv/bin/python _governance/_engine/scripts/setup.py --schedule --at 09:00 --apply
+.venv/bin/python _governance/_engine/scripts/setup.py --schedule --at 09:00
 ```
 
 Check the plan, including any other changes. The old calendar-only job shows
-`replace`. After confirmation, repeat the same command within an hour.
+`replace`. After confirmation, add `--apply`.
 An active job with the new definition shows `keep`. The new schedule starts
 at registration and skips earlier dates. If you schedule reviews on another
 device, leave this Mac unscheduled.
@@ -67,7 +138,7 @@ v6.3.0 retires the stance column (`지지` / `조건` / `반례`) in `# 관측` 
   1. Upgrade the engine to v6.3 on all write devices and restart host sessions.
   2. Check that no in-flight distillation jobs remain on any write device.
   3. Run `osk doctor --vault` to inspect pending migrations and validation status.
-  4. Run `osk doctor --migrate` to preview the plan (exit code `2`), then confirm and re-run within one hour.
+  4. Preview with `osk doctor --migrate --plan` on newer versions. On v6.3.0 use `osk doctor --migrate` for the preview (exit 2). With consent run `osk doctor --migrate`.
   5. If any node is held due to wrapped multi-line 3-column items or malformed lines, run `osk doctor --repair` first and then re-run `osk doctor --migrate`.
   6. Review protected-region changesets and run `osk approve`.
   7. Verify a clean vault with `osk doctor --vault` and `osk validate`.

@@ -101,6 +101,11 @@ def tag_exists(url: str, tag: str) -> bool:
     return r.returncode == 0 and bool(r.stdout.strip())
 
 
+def official(url: str) -> bool:
+    """Only the designated HTTPS endpoint qualifies for an unattended release fetch."""
+    return url in (update_state.DEFAULT_UPSTREAM, update_state.DEFAULT_UPSTREAM.removesuffix(".git"))
+
+
 def fetch_git(url: str, tag: str, dest: Path) -> Path:
     """정본의 그 **태그가 가리키는 정확한 커밋**을 얕게 받는다. `clone --branch`는
     동명 브랜치(`refs/heads/<tag>`)를 대신 고를 수 있으므로 쓰지 않는다 —
@@ -122,7 +127,12 @@ def fetch_git(url: str, tag: str, dest: Path) -> Path:
     # 로컬 설정이 전역·시스템을 이기므로 여기서 못박으면 기기와 무관해진다.
     _g("-C", str(d), "config", "core.autocrlf", "false")
     _g("-C", str(d), "config", "core.eol", "lf")
-    _g("-C", str(d), "fetch", "-q", "--depth", "1", url,
+    if official(url):
+        # Never treat a global Git insteadOf rewrite as the requested release host.
+        if _g("-C", str(d), "ls-remote", "--get-url", url).stdout.strip() != url:
+            raise update_state.UpdateError("Git redirected the release URL. Use the actual source for review.")
+        _g("-C", str(d), "config", "http.followRedirects", "false")
+    _g("-C", str(d), "fetch", "-q", "--depth", "1", "--", url,
        f"refs/tags/{tag}")                        # FETCH_HEAD = 태그의 커밋
     _g("-C", str(d), "checkout", "-q", "--detach", "FETCH_HEAD")
     return d

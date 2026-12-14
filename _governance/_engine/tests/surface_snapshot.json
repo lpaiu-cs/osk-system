@@ -127,8 +127,56 @@
     "commands": {}
    },
    "doctor": {
-    "help": "Check the harness connection on this device and the vault migration status — MCP and hook registration, hook execution, delivery, version, fork, and pending migrations (read-only)",
+    "help": "Check connections and vault status. Use --plan to preview migrations or repairs.",
     "options": [
+     {
+      "flags": [
+       "--json"
+      ],
+      "action": "_StoreTrueAction",
+      "nargs": 0,
+      "required": false,
+      "default": false
+     },
+     {
+      "flags": [
+       "--current-app"
+      ],
+      "action": "_StoreAction",
+      "required": false,
+      "choices": [
+       "antigravity",
+       "claude",
+       "codex",
+       "codex-cli",
+       "codex-desktop",
+       "kiro"
+      ],
+      "help": "Mark the app hosting this chat in --apps. Does not change any verdict."
+     },
+     {
+      "flags": [
+       "--verify"
+      ],
+      "action": "_StoreTrueAction",
+      "nargs": 0,
+      "required": false,
+      "default": false,
+      "help": "Succeed only if the host selected by --harness verifies hooks, MCP and capture for one turn in a new conversation."
+     },
+     {
+      "flags": [
+       "--apps"
+      ],
+      "action": "_StoreAction",
+      "nargs": "?",
+      "required": false,
+      "choices": [
+       "en",
+       "ko"
+      ],
+      "help": "Show one connection and tracking status per app on this device."
+     },
      {
       "flags": [
        "--harness"
@@ -141,26 +189,7 @@
        "codex",
        "kiro"
       ],
-      "help": "Default: all"
-     },
-     {
-      "flags": [
-       "--json"
-      ],
-      "action": "_StoreTrueAction",
-      "nargs": 0,
-      "required": false,
-      "default": false
-     },
-     {
-      "flags": [
-       "--verify"
-      ],
-      "action": "_StoreTrueAction",
-      "nargs": 0,
-      "required": false,
-      "default": false,
-      "help": "Succeed only if the host selected by --harness verifies hooks, MCP and capture for one turn in a new conversation."
+      "help": "Check one app's connection. Default: all"
      },
      {
       "flags": [
@@ -180,20 +209,20 @@
       "nargs": 0,
       "required": false,
       "default": false,
-      "help": "Plan remaining migrations (exit code 2) and, on the next confirmed run, apply them sequentially and write a migration record"
+      "help": "Apply pending migrations now and log the changes."
      },
      {
       "flags": [
        "--repair"
       ],
-      "action": "_StoreAction",
+      "action": "_AppendAction",
       "nargs": "?",
       "required": false,
       "choices": [
        "mechanical",
        "unsourced"
       ],
-      "help": "Repair observation section violations automatically. The first run shows a plan (exit 2). Confirm and rerun to apply. `unsourced` also moves lines that cannot be repaired to `## Unverified observations` in the body."
+      "help": "Repair observation sections now. Mechanical repair also lifts reverified false containment alerts. Only unsourced moves unverifiable lines into the body and removes their status as evidence."
      },
      {
       "flags": [
@@ -215,9 +244,33 @@
        "full"
       ],
       "help": "Report all validator violations and remaining migration counts as JSON for before-and-after checks by `osk.update`. `checks` skips migration counts."
+     },
+     {
+      "flags": [
+       "--plan"
+      ],
+      "action": "_StoreTrueAction",
+      "nargs": 0,
+      "required": false,
+      "default": false,
+      "help": "Preview --migrate or --repair in JSON without writing any files."
      }
     ],
-    "commands": {}
+    "commands": {},
+    "exclusive": [
+     {
+      "required": false,
+      "dests": [
+       "apps",
+       "harness",
+       "vault",
+       "migrate",
+       "repair",
+       "told",
+       "health"
+      ]
+     }
+    ]
    },
    "fork": {
     "help": "Check subscription fork readiness and lift blocks",

@@ -60,7 +60,7 @@ below from the vault root. There are two command shapes:
 
 The vault root also has a launcher that does the second shape for you:
 `sh osk-cli.sh <command>` on macOS and Linux, `.\osk-cli.cmd <command>` on
-Windows; `update` goes through it too (`sh osk-cli.sh update --apply`).
+Windows. Preview an update with `sh osk-cli.sh update`.
 
 There is no `osk` command. On Windows, `osk` opens the On-Screen Keyboard. The
 session-start text and the new-release notice already carry a one-line form of
@@ -68,14 +68,15 @@ these commands with the vault's paths filled in; that line works as it is.
 
 ## Update ("Update OSK")
 
-Update only when the user asks. Several devices sharing one vault update on
-**one** device; on the others, `git pull`, restart the host sessions, and
-reinstall the requirements if `requirements.txt` changed.
+Update only at the user's request. Apply a shared vault update on one device.
+On other devices, pull the changes, check the local Python environment and
+verify each MCP connection as in step 6. Use the installed engine's help for
+the commands below. **An apply command may change files on its first run.**
 
-1. **Check.** Compare `current` with the requested release (by default the latest stable tag).
-   If equal, stop. Request the final tag. When crossing major versions, the report lists
-   the intermediate entry releases in `via` and the changes in `steps`. Summarize the final update,
-   including conflicts or other user-visible effects anywhere along the way, and request one approval.
+1. **Identify the release.** Preview with `osk.update` without `--apply`.
+   For a specific tag use `osk.update --to vX.Y.Z`. A configured `pin` may
+   select an older tag. For the latest release, check the upstream tag and
+   preview that exact version. Stop if its `version` equals `current`.
    For a client predating routing, use the engine from a verified routing-aware release checkout
    with `OSK_VAULT_ROOT` set to the existing vault.
 2. **Read the release notes** at
@@ -89,19 +90,33 @@ reinstall the requirements if `requirements.txt` changed.
    and do that step yourself after step 6. Ask first only where these
    instructions or the notes make the act the user's own (protecting a folder,
    approving or reverting its changes, turning a validator off).
-3. **Back up.** With a remote, commit and push, or let the sync daemon do it.
+3. **Review the exact version with the user.** Show the final tag, the
+   intermediate releases in `via` and their changes in `steps` when present.
+   Explain changes to the rules and engine in `_governance`, other additions,
+   replacements, removals, conflicts and any `approval_reasons`. If the user
+   only said “Update OSK” or “Install the latest release”, **stop here**.
+   Wait for the user to instruct you to apply the version they reviewed.
+   If they already gave that instruction for this plan, proceed.
+4. **Back up.** With a remote, commit and push, or let the sync daemon do it.
    Without one, say that there is no copy elsewhere and offer to copy the vault
    folder first.
-4. **Plan.** `osk.update --apply` (or `--to vX.Y.Z --apply` for a given
-   version). The first run changes nothing: it prints the changeset and exits
-   with code 2. Follow its `instruction` field, and explain the changeset in
-   plain words: files to `add`, `update` and `remove`, and `conflict`, the
-   documents the user edited, which are kept with the new version saved beside
-   them as `<file>.upstream-<version>`. The user's notes (`00_Scope/`,
-   `00_Domain/`, `00_Person/`) are never part of an update. Ask for the yes.
-5. **Apply.** Run the same command again within an hour. If it asks for
-   approval again, the release or the files changed in between: show the new
-   plan and ask again. The apply stops and restarts this vault's sync daemon by
+5. **Apply only the reviewed release** with `osk.update --to vX.Y.Z --apply`.
+   When applying a preview, append `--review-id <ID>` with that report's
+   `review_id` if `osk.update --help` lists the option. It requires both
+   `--to` and `--apply` and leaves exception handling unchanged.
+   If the ID no longer matches, preview again without `--apply` or
+   `--review-id`. Show the new plan and wait for a fresh instruction.
+
+   A verified official release with no exceptions can apply on the first run.
+   Omitting `--to` requires separate confirmation even with a configured `pin`.
+   A bundle, alternate source, downgrade, initial adoption, local governance
+   change or conflict also requires review. The v6.3.0 updater always asks.
+   On exit code 2 with `approval_required: true`, explain the changes, including
+   any retained local governance edits that acceptance would cover. Wait for
+   explicit approval, then repeat the same command once within an hour of
+   the report. For a changed plan, get fresh approval and use the newly
+   reviewed ID. Resolve ledger errors or local engine edits first.
+   The apply stops and restarts this vault's sync daemon by
    itself (`daemon` in the report). If `daemon.restarted` is false, read
    `daemon.note`: when it says there is no scheduled task or service for this
    vault, `setup.py --apply --sync` registers and starts one; when the
@@ -114,14 +129,28 @@ reinstall the requirements if `requirements.txt` changed.
    `journalctl --user -u osk-sync-<tag>.service`. `<tag>` is the suffix of the
    registration's name. `setup.py --apply --sync` does not restart an existing
    registration: it reports `keep`.
-6. **Afterwards**, tell the user to restart every host session that uses osk:
-   until then, writes are refused with `Loaded version … ≠ version on disk` (the running
-   server still has the old engine). If `_governance/_engine/requirements.txt`
-   was in the changeset, reinstall:
-   `.venv/bin/python -m pip install -r _governance/_engine/requirements.txt`
-   (`.venv\Scripts\python.exe` on Windows). Then commit (`git add -A`,
-   `git commit -m "Update osk-system to <version>"`) and push if there is a
-   remote. **Check:** verify `current` equals the requested final tag.
+6. **Verify the update and each MCP connection.** If `restart_reason` is
+   `dependency_update_failed`, stop, resolve the environment problem, review
+   and apply again, then reconnect. Check the final report for `applied: true`
+   and the requested `version`. Here `current` is the previous version.
+   On devices using an older updater or receiving files by pull, check
+   dependencies with the updated setup script first.
+
+   - `worker_reload: not_needed` requires no action. For `pending`, keep the
+     connection open. The next MCP request triggers the reload. Call
+     `overview` and verify that `worker_generation` advanced,
+     `worker_reload` is `reloaded` and `engine_stale` is `false`.
+   - Reconnect the OSK MCP server once when upgrading from a server without
+     worker reload support, or if `restart_required: true` reports a proxy
+     or protocol issue. A fresh connection can report `ready`.
+   - A tool change notification alone does not confirm discovery. For
+     `schema_not_refreshed`, the request did not run. Refresh `tools/list`
+     or reconnect and check the new arguments and defaults before sending
+     a new request. For `worker_lost`, inspect the vault before deciding
+     what remains to do. **Never automatically retry a write.**
+
+   Then commit (`git add -A`, `git commit -m "Update osk-system to <version>"`)
+   and push if there is a remote.
 7. **Read `health` in the apply report.** The apply checks the vault just
    before and just after it writes, each time with the engine installed in
    the vault at that moment, and compares the two. An update never edits
@@ -130,11 +159,14 @@ reinstall the requirements if `requirements.txt` changed.
      the step for them in that version's upgrade notes and do it, and tell the
      user that this is new with the version.
    - `migrations`: migrations that are due under the new version.
-     `doctor --migrate` handles them, in two steps (see Check the vault).
+     Preview with `doctor --migrate --plan` when supported (see Check the vault).
      `migrations_unread` lists any whose targets could not be counted, with
      the reason: show it to the user.
    - `preexisting`: failures that were there before. The update did not cause
      them: say so, and handle them as in Check the vault.
+   - `codex_setup` lists local Codex registrations to check. Follow
+     [the side chat upgrade steps](UPGRADING.md#codex-side-chats) on each
+     device using Codex, including when an older updater omits this field.
    - `containment` lists the blocked hosts and the new engine’s verdicts.
      Tell the user which hosts appear in `containment_cleared`. Only an
      unchanged log that passes the new audit qualifies for automatic recovery
@@ -143,34 +175,136 @@ reinstall the requirements if `requirements.txt` changed.
      updater may omit this report. The next session still shows the block.
    - `repairs`: what `doctor --repair` can fix by itself (`mechanical`) and
      what stays after it (`unsourced`); present only when there is something.
-     Offer the repair; it is two steps too.
+     Offer a repair. Use the preview command under Check the vault.
 
-   The `instruction` field says the same for this report. When the report has
-   no `health` (the engine you updated from did not measure), or `health` has
-   `error` or `unsplit` (one side could not be measured, or notes, cited
-   records or a file that a note cites changed between the two checks), run
-   `doctor --vault` yourself;
-   what it shows cannot be attributed to the update or cleared of it. The two
-   checks add about half a minute to the apply on a vault of 2,600 notes, and
-   more on a larger one: give the command that time.
+   If `health` is absent or contains `error`, a comparison is unavailable.
+   If `health.before.error` is present, report the after-check on its own.
+   The earlier measurement failed or the records changed between checks.
+   Even an empty `unsplit` only tells you the later check found no validation
+   failures. The two checks add about half a minute on a vault of 2,600 notes.
+   Allow more time for larger vaults.
+
+8. **Offer an optional check once.** When the final report has
+   `post_update.offer_usage_check` set to `true`, ask `post_update.question`
+   in the user's language. The updater leaves this question to the agent.
+   Skip it for a preview, a baseline, the same version, an intermediate
+   release or a failed update.
+
+   The engine that started the update produces the report. If that engine
+   predates this field, use the question below only for a successful final
+   apply with a known previous version different from the requested tag.
+
+   > Would you like me to check automatic capture and how many conversations
+   > are waiting for review? I’ll leave your notes unchanged and won’t start
+   > any reviews.
+
+   Only if the user agrees, run both from the vault root.
+
+   ```bash
+   python _governance/_engine/scripts/setup.py doctor --json
+   python _governance/_engine/scripts/setup.py doctor --vault --json
+   ```
+
+   Read each JSON report even if the command exits with code 1. Summarize
+   automatic capture by app, conversations waiting for review, blocked
+   captures, pending migrations and broken references in a short table.
+   Label unavailable counts as unknown. Keep blocked captures separate
+   from conversations ready for review. The vault check refreshes local
+   diagnostics. Ask separately before running reviews, applying repairs or
+   migrations, or changing settings.
 
 When the update refuses or breaks:
 
 | Message or situation | What it means and what to do |
 |---|---|
-| `[Aborted] Engine files have local edits …` | Engine files differ from the recorded baseline, or there is no baseline. An install that was never applied (`setup.py --apply` run once or not at all) has none: finish the install with its two runs, which record the baseline. A vault cloned from `main` or adopted by hand: run `osk.update --apply --adopt` with the same two steps; it keeps each replaced file as `<file>.local-<version>`. If someone edited engine files, undo the edits. Never force. |
+| `[Aborted] Engine files have local edits …` | Engine files differ from the recorded baseline, or there is no baseline. For an incomplete install, finish setup for the selected version first. For a vault cloned from `main` or adopted by hand, preview `osk.update --to vX.Y.Z --adopt`, explain that adoption replaces local files and saves each as `<file>.local-<version>`, then follow the update steps above with `--adopt`. Resolve local engine edits in an already managed vault first. Never force. |
 | The update was interrupted | The next `--apply` recovers first. If `osk.update` itself no longer starts, run `python3 _governance/_engine/scripts/recover.py --apply` (`py -3` on Windows); it needs only the standard library. |
 | `The sync daemon lock is held, but no … process was found for this vault` | A daemon runs that was started with a relative path. Stop it, start it with the absolute path of `sync_daemon.py` (or `setup.py --apply --sync`), and run the update again. |
 | `<file>.upstream-<version>` files remain | The user had edited those documents. Merge by hand with the user, then delete the extra file. |
 | `validate` or `doctor --vault` fails after the update | Read `health` in the apply report (step 7). Failures under `preexisting` were there before the update. Failures under `introduced` come from the new version's checks, and its upgrade notes say what to do. |
 
-## Check the connection ("Check OSK", "Is OSK working?")
+## App status
+
+For “Is OSK working?”, “Which apps are connected?”, “OSK 지금 잘 돼?”,
+“OSK 사용 현황 보여 줘” and similar requests, show the same concise report
+as after installation. Use the vault on this device. After a first-message
+activation check, also complete [the first turn check](INSTALL-AGENT.md#8-check-the-connection).
+
+```sh
+python _governance/_engine/scripts/setup.py doctor --apps
+```
+
+Use `--apps ko` for Korean. For other languages translate the English
+report without changing any verdict. Append `--current-app` with the
+known current app (`claude`, `codex-desktop`, `codex-cli`, `kiro` or
+`antigravity`) only when identified. This only labels the row. A model
+name, an installed CLI or a shared Codex registration alone is insufficient.
+
+- Keep the headline, one line for **every** app in order, and all required
+  and strongly recommended actions together. Keep text readable in a plain
+  terminal. Omit internal logs and separate review columns.
+- Preserve each fork warning in place of “Connected”. Recommend [CLI sign-in
+  help](#cli-sign-in-help) only when the report calls for it. Keep account details
+  private. Never enable features, repair settings or start reviews on a status
+  request. A missing feature on an older version calls for the
+  [connection check](#check-the-connection).
+- To add an app at the user's request, use the [installer](INSTALL-AGENT.md#4-plan-the-installation)
+  with the selected app. Uninstalling `--harness codex` removes the shared
+  registration for both Codex apps. Explain that before removal.
+
+## CLI sign-in help
+
+For “CLI 로그인 도와줘” or “Help me sign in to the CLI”, handle the checks
+yourself. The user signs in privately. For “로그인했어” or “I'm signed in”,
+go straight to the recheck in step 4.
+
+1. Refresh [app status](#app-status) with `doctor --apps ko --json` (omit
+   `ko` for English). Find rows where `recommended` is `login`. Respect
+   the apps the user named. If the target is unclear, use a sole candidate
+   or ask which of several they want. If none qualify, show the current
+   report and stop. Never enable a disabled feature or change app settings.
+2. For each target, run `fork doctor --harness HOST --json` with the
+   [vault launcher](#finding-the-vault-and-the-commands). Use `claude` for
+   Claude Code and `codex` for `codex-cli`. Codex Desktop has no such step.
+   Read the single report in the array. Use its `login_command` only when
+   `verdict.issue` is still `login`. If absent, recheck instead of guessing
+   a command from PATH. The desktop app can use a different CLI.
+3. If the host supports a separate, private user terminal, open sign-in
+   there for the user. Otherwise give them the exact line to paste into
+   **PowerShell** on Windows (Start → PowerShell) or **Terminal** on macOS/Linux,
+   outside the app. Never capture the login exchange. Have them choose their
+   Claude.ai subscription for Claude Code or ChatGPT for Codex CLI and finish
+   in the provider's window. Ask them to reply only “로그인했어” or “I'm signed in”. Never ask
+   for a link, code, password, screenshot or terminal output.
+4. Run the same `fork doctor` again for the target and refresh the **full**
+   app report from step 1. If the previous exchange is unavailable, check
+   the app list first and clarify the target if needed. Show the report's
+   `text`. Confirm background review only when `verdict.mode` is `background`
+   and the app has no remaining fork warning or recommendation. A successful
+   exit alone is insufficient. Keep any pending permissions or new-chat
+   checks visible. If the user cancels or another check is pending, leave
+   settings alone and avoid a sign-in loop.
+
+## Check the connection
+
+Use this for troubleshooting or an explicit request for a detailed check.
+For everyday questions about which apps work, use [App status](#app-status).
+
+First identify the app in which the user had the conversation. Claude Code
+(CLI or desktop Code tab), Codex (CLI or Desktop), Kiro IDE and Antigravity
+support capture. A Gemini model, a client name or a `~/.gemini` folder is
+insufficient evidence. Gemini Tasks run in Gemini Apps. OSK's own review jobs
+process locally captured turns and cannot import those tasks. Gemini web and
+mobile apps, ChatGPT web and mobile apps, and regular Claude chats have no OSK
+capture hooks. For those apps, explain the limit and skip hook repair.
 
 ```bash
 python _governance/_engine/scripts/setup.py doctor
 ```
 
-Read the activation summary first. To verify an installation, use
+Read the activation summary first. Relay any hook warning from `search` or
+`overview` in plain language. A successful search only verifies tool access.
+To verify an installation, use
 [the first conversation check](INSTALL-AGENT.md#8-check-the-connection).
 The default command keeps its usual exit codes. With `--harness HOST --verify`,
 an incomplete first turn also returns a nonzero exit code.
@@ -184,12 +318,52 @@ what does not, and the `→` fix line of each failing or warning item.
 
 | Finding | Meaning and fix |
 |---|---|
-| A hook is registered but never ran | The host loads hooks at startup. Claude Code: open a new session. Codex: trust the three osk hooks with `/hooks`. Kiro: trust the workspace folder and open a new chat. Antigravity: open a new conversation. |
-| No osk text at session start | Same as above. Registering the MCP server alone does not install the hooks; `setup.py --apply` registers both. |
+| A hook is registered but never ran | Open a new conversation. In Codex, use `/hooks` to check the exact event and matcher named by `doctor`. In Kiro, check workspace trust. |
+| Side chats miss startup memory | Check that exactly one osk `SessionStart` group across `hooks.json` and `config.toml` covers `fork`. Setup can append a missing group. Review only the added entry in `/hooks`. |
+| `Trust status unknown` | Check the named entry in `/hooks`. An unknown status alone does not mean the user needs to grant trust again. |
+| `SessionStart began but completion is unconfirmed` | The hook recorded entry. Compare the input delay with the configured limit. `Possible timeout` is an estimate. Check the host log for the actual failure. |
+| `Hook history` | Counts reflect gaps in retained conversations. A previous chat can still appear here after a new activation check passes. |
+| `MCP attribution` | Calls may work without being linked to the host. Check `--harness HOST` in the server arguments, preserve permissions and restart after an edit. |
+| Missing hook registrations | [Restore missing hooks](#restore-missing-hooks) for the selected app. |
+| No OSK text at session start | Check both MCP attribution and the three hooks. Review regular setup for the chosen app if its MCP arguments need correcting. |
 | Fork items warn with a reason after `foreground —` | Background reviews fall back to in-session reviews at turns 9 and 15, which is normal without a fork setup. The reasons and fixes are in [Troubleshooting](GETTING-STARTED.md#troubleshooting). |
-| `Sync Daemon` warns, or a session starts with `[osk sync has stalled — …]` | The sync daemon has stopped sending this vault anywhere. For `Remote sync paused` (formerly `전송 보류`), run `setup.py --apply --sync` (two steps); it checks and records the current origin and push targets, and the daemon sends again on its next round. For `The daemon has not run since …`, start the daemon's registration again (Update, step 5). For `Sync has been failing since …`, show the last result to the user. A pull conflict needs a person. |
-| `Fork containment` warns | A background review once called a tool outside the osk MCP, and since then every conversation of that host is reviewed in the session. The line says when and which tools, and how the current engine judges that run's `stdout.txt` again. When it says the run is not a breach now, `doctor --repair` clears the record in its two steps (`containment` in its plan): explain the plan and wait for the yes. When the current engine still finds a breach, show the user the run and report it as an engine defect. A record from v6.2.6 or older carries no hash of its evidence, so repair never clears it: the line shows how the old and the current rules judge its run, and the `→` line asks you to go through the flagged calls in that `stdout.txt` with the user. When that record's run, or any run, is not on this device, or its evidence changed, turning the fork back on is the user's own security decision: give them the command `fork unseal --harness <name>` to run in their own interactive terminal. Never run it for them. |
+| `Sync Daemon` warns, or a session starts with `[osk sync has stalled — …]` | The sync daemon has stopped sending this vault anywhere. For `Remote sync paused` (formerly `전송 보류`), review the actual destinations under Add a private remote later before resuming transfers. For `The daemon has not run since …`, start the daemon's registration again (Update, step 5). For `Sync has been failing since …`, show the last result to the user. A pull conflict needs a person. |
+| `Fork containment` warns | A background review once called a tool outside the osk MCP, and since then every conversation of that host is reviewed in the session. The line says when and which tools, and how the current engine judges that run's `stdout.txt` again. When it says the run is not a breach now, preview `containment` with `doctor --repair --plan` on supported versions and get consent before running `doctor --repair`. When the current engine still finds a breach, show the user the run and report it as an engine defect. A record from v6.2.6 or older carries no hash of its evidence, so repair never clears it: the line shows how the old and the current rules judge its run, and the `→` line asks you to go through the flagged calls in that `stdout.txt` with the user. When that record's run, or any run, is not on this device, or its evidence changed, turning the fork back on is the user's own security decision: give them the command `fork unseal --harness <name>` to run in their own interactive terminal. Never run it for them. |
 | `capture_blocked` in `osk.cli status`, `Capture blocked` in `doctor --vault` | Tracking a conversation's turns is stuck. `kinds` counts the conversations of each kind, and `doctor --vault` gives one line a kind: how many have ended, the turns their transcripts hold that no cursor tracks (counted from the transcripts by turn ID, so a lower bound: a copy that holds a turn differently from its parent has that turn counted as tracked, and captures it as its own once its capture goes on; a conversation whose transcript is gone or does not read is reported as not counted, with the inputs the hooks counted as a lower bound), and whether the transcripts are still on this device. A conversation still running is reviewed in the session at turns 9 and 15; one that has ended is reviewed only after its capture goes on. Turns not captured exist only in the transcript: nothing is lost while it remains, and they cannot be recovered once the host deletes it. A kind marked refused repeats on every retry and is not fixed one conversation at a time: show the kinds and counts to the user and report them as an engine defect. |
+
+### Restore missing hooks
+
+Use this only when the selected app lacks OSK hook registrations. Replace
+`HOST` with exactly one of `claude`, `codex`, `kiro` or `antigravity`. Explain
+which events are missing and ask whether to add them. For a preview, omit
+`--apply`. **After consent, run once** from the vault root.
+
+```bash
+python _governance/_engine/scripts/setup.py --harness HOST --hooks-only --apply
+```
+
+The command adds missing hooks immediately. It preserves MCP settings, other
+apps and the user's review preferences, including `--no-fork`. Report any
+conflict. If an event ran in the past 24 hours without a known app-wide
+registration, check project and plugin hooks before adding it globally.
+Existing matchers stay unchanged. For incomplete Codex startup coverage,
+review the regular setup plan to fill just the missing startup causes.
+If the installed version lacks `--hooks-only`, review a regular setup
+plan for that app with the user. Leave Claude Code's `disableAllHooks`, Codex's `features.hooks` and
+`/hooks` trust, and Kiro folder trust to the user. Repeat the [first conversation
+check](INSTALL-AGENT.md#8-check-the-connection) after changes. Require the new
+conversation's “MCP verified” response and a successful `--verify`.
+
+### Project folders
+
+For general folders and Antigravity without a single workspace,
+OSK skips both existing and new project bindings. Help the user open one
+dedicated folder to group future conversations. They can still save a note
+now. Confirm its destination and specify `space` on each write. Omit `session`
+on `create_node`. For `scope_memory`, use the exact `session` from the hook
+with the selected `space`. Never substitute the chat ID or guess a project key.
+For a host-created one-off workspace, follow the hook instructions and pass
+`space` without `session` on each `create_node` call.
 
 ## Check the vault ("Clean up OSK", "Is my memory sound?")
 
@@ -235,7 +409,7 @@ with the same verdict line:
   The sixth migration converts legacy 3-column observation lines
   (`· 지지|조건|반례`) to the 2-column format required by v6.3.
   The seventh moves older migration and repair manifests to `.txt`.
-  Run `doctor --migrate` for all seven.
+  The migration command covers all seven. Check the installed version below.
 - **Format and hygiene problems** the validators and vault checks find
   (`Validation: …`, `Hub summaries`, `Semantic index`, `Ledger size`), such as an evidence line
   in the wrong shape, a boilerplate hub summary, or a stale/broken local
@@ -243,24 +417,45 @@ with the same verdict line:
   `update_node` (or run `osk search-index` for the vector index). A `Validation: …`
   line gives the full count and shows the first three; `osk.cli validate`
   lists up to twenty per check, with the full counts in `fail_counts`. For
-  `Validation: Legacy three-column observation lines`, run `doctor --migrate`, below; for `Validation: Evidence section`
-  (damaged or unresolved observation lines), start with `doctor --repair`.
+  `Validation: Legacy three-column observation lines`, use migration. For
+  `Validation: Evidence section` (damaged or unresolved observation lines),
+  use mechanical repair.
 - **Leftovers** the scheduled review did not finish: recheck candidates,
   stuck captures, a scope memory waiting for recovery, tidy work, and protected
   folders with pending changes. Each line says who does what; pending changes
   are the user's to approve or revert.
 
-`doctor --repair` fixes what `Validation: Evidence section` reports, as far as a machine can.
-In the same two steps it also clears a fork containment record (`Fork containment`)
-when the current engine judges the very stdout it was recorded on clean
-(`containment` in the report); a stdout that changed or is gone keeps it.
-The `Observation section repair` line of `doctor --vault` says how much that is. It is two
-steps, like the update: the first run prints the counts, writes every line's
-before and after to `plan_file` (`.osk/evidence-repair-plan.md`), and exits
-with code 2. Explain the plan, wait for the yes, then run the same command
-again within an hour. It deletes no text, keeps `updated`, logs each note in
-`_ledger/migration/`, and carries the recheck records over, so no recheck
-candidates appear. It does three things:
+**Check the installed doctor before suggesting changes.** From the vault root run
+`python _governance/_engine/scripts/setup.py doctor --help`. If it lists
+`--plan`, use these commands for a preview. They return JSON and leave the
+vault, local plan and work order untouched.
+
+```bash
+python _governance/_engine/scripts/setup.py doctor --migrate --plan
+python _governance/_engine/scripts/setup.py doctor --repair --plan
+```
+
+**Omitting `--plan` applies changes immediately.** Only run the requested
+operation. A request to check the vault alone authorizes no repairs.
+The apply command builds a fresh plan, then checks its targets again under
+the write lock. A previous preview does not pin the work. Review the
+`applied` results, any `held` reasons and any pending protected changes.
+If targets changed during execution, check the remaining work before retrying.
+
+If help lacks `--plan`, use `doctor --vault` for inspection. The v6.3.0
+migration and repair commands can apply an earlier plan on a repeat run.
+When the user requests changes and a command returns exit 2 with
+`"approval_required": true`, explain the plan. After confirmation, repeat
+that command within one hour. If the plan changed, ask again.
+
+**Mechanical repair.** Check `counts`, `nodes`, `details` and `containment`
+in the preview. `doctor --repair` fixes observation sections and can also
+unblock background review when the current engine verifies the original run
+and finds no violation. Missing or changed evidence keeps the block in place.
+Check `containment_cleared` for the actual removals. The command saves the
+plan in `.osk/evidence-repair-plan.md` before making changes, logs each note
+in `_ledger/migration/`, keeps `updated` and carries forward recheck records.
+It handles three kinds of edits.
 
 - An observation section (`# Observations` or `# 관측`) left in the middle of a note is merged
   into the one at the end. A section that holds prose, not lines, is held for
@@ -283,12 +478,11 @@ would break up a list item and the rows under it in a way the engine cannot
 account for, or would take lines that stand as evidence out of the section
 (text that opens a code block and does not close it does that when it moves). Read that note and settle it with `update_node`.
 
-What is left needs a source, and finding it is your work. Every run of
-`doctor --repair` writes a work order for it: `work_order.file` in the report
-(`.osk/evidence-repair-orders.md`). It lists each line that is left, with the
-reason, under the kind of thing the line waits for; `work_order.kinds` has the
-counts. It describes the notes as they are after the machine repair. It stays
-on this device.
+**Remaining work.** Applying a repair writes `.osk/evidence-repair-orders.md`
+when work remains. `work_order.file` gives its path and `work_order.kinds`
+counts the remaining items by reason. Keep the file on this device. It may
+contain excerpts from conversations. If nothing remains, applying a repair
+removes the old file.
 
 | Kind | What the line waits for | What you do |
 |---|---|---|
@@ -303,20 +497,24 @@ on this device.
 Rewrite one line at a time: `update_node(name=<note title>, old_text=<the
 line as the work order shows it>, new_text=<the new line>)`. Do not invent a
 source. A line stays as it is unless you found a source that shows what it
-says. After your edits run `doctor --repair` again: it writes a new work
-order, and removes the file when nothing is left.
+says. On versions with `--plan`, check the remaining changes with
+`doctor --repair --plan`. Running `doctor --repair` applies current fixes
+and refreshes the work order.
 
-Tell the user which lines are still there and why. After their yes, `doctor
---repair unsourced` (the same two steps) moves those lines out of the
-observation section into a body section, `## Unverified observations`. An existing trailing
-`## 출처 미확인 관측` section is reused. The words
-stay; they stop counting as evidence. It leaves the kinds `date`, `section`
-and `held`, which are not about a missing source.
+**Unverifiable sources.** Tell the user which lines remain and why.
+Preview this separate action with `doctor --repair unsourced --plan` if
+supported. Only when the user wants these lines removed from evidence,
+run `doctor --repair unsourced`. It also performs mechanical edits to notes.
+It moves unverifiable text into `## Unverified observations`, reusing an
+existing trailing `## 출처 미확인 관측` section. The text remains in the body
+and stops counting as evidence. This mode leaves `date`, `section`, `mixed`
+and `held` items and does not unblock background review.
 
-`doctor --migrate` is two steps, like the update. The first run prints, for
-each migration, every record, note or manifest it would move or edit, and exits with code 2. Explain
-the plan, wait for the yes, then run the same command again within an hour. The
-changes differ:
+**Migrations.** With `--plan`, look for target paths and hashes in
+`plan.migrations`. Run `doctor --migrate` once to apply the pending work on a
+version supporting previews. Some files may move successfully while others
+remain deferred. If the command returns exit 1, check the applied changes
+and reasons for any holds. The audit files are under `_ledger/migration/`.
 
 - Records move byte for byte into the root `_cited/`. This edits no note:
   old coordinates in notes keep working. A record whose name also exists in
@@ -367,10 +565,11 @@ people ask about most:
 
 | Starts with | Say |
 |---|---|
+| `[osk partially active]` | Explain what the affected chat may be missing. Run `doctor` for that host, and give the fix for the named entry. |
 | `[osk review warning — …]` | Background reviews are not set up, so the conversation is reviewed inside the session at the 9th and 15th message. Normal. |
 | `[osk review cadence — user turn N]` | A review is due now; the agent does it, the user does nothing. |
-| `[osk new release — …]` | A newer version exists. Nothing changes until the user asks for the update. The notice returns at every session start until you run the `--ack` command it carries (on a host without a screen notice, after telling the user); you run it yourself, without asking. |
-| `[osk sync has stalled — …]` | Backups have stopped leaving this device, for the reason given. Ask whether to fix it now ([Check the connection](#check-the-connection-check-osk-is-osk-working)). |
+| `[osk new release — …]` | A newer version exists. Preview the changes on request and wait for the user to select the reviewed release before applying it. The notice returns at every session start until you run the `--ack` command it carries (on a host without a screen notice, after telling the user); you run it yourself, without asking. |
+| `[osk sync has stalled — …]` | Backups have stopped leaving this device, for the reason given. Ask whether to fix it now ([Check the connection](#check-the-connection)). |
 | `[osk check — validation failures: …]` | The daily check found notes that fail the validators; the memory still works. The count per check is in the notice. Ask whether to fix it now ([Check the vault](#check-the-vault-clean-up-osk-is-my-memory-sound)). |
 | Anything with `diagnostic` | A hook step failed. The work continues and nothing was marked done; run `doctor`. |
 | `is bound to` (in a refusal) | This folder's memory belongs to another project; the note goes there, or into `00_Domain/` if it is useful beyond one project. |
@@ -378,20 +577,22 @@ people ask about most:
 
 ## Turn a feature on or off
 
-The same two-step command as the install, with the feature's flag. Hosts that
-are already connected come out as `keep`.
+Use the setup command with the feature's flag. For installation or a
+settings change, include `--harness HOST` for each selected app. Omitting
+it can register other detected apps. For example, use
+`setup.py --harness claude --apply --no-fork` for Claude Code alone.
 
-- On: `setup.py --apply --fork`, `--schedule claude [--at HH:MM]`, or `--sync`.
-  Tell the user what each uses: forks and the daily run spend the user's
-  subscription; sync pushes only with a private remote and a push that asks
-  nothing, and without a remote it only commits.
-- To keep reviews inside the session, use `setup.py --apply --no-fork`.
-  Use `--harness` to change one host.
+- Use `--fork` for background review and `--no-fork` for in-session review.
+  Background reviews and daily runs (`--schedule claude [--at HH:MM]`) use
+  the user's subscription.
+- With no remote, `--sync` only commits locally. With a remote, follow
+  the [private destination checks](#add-a-private-remote-later) before applying.
 - To remove a daily run or sync service, use `setup.py --uninstall --<flag> --apply`,
   for example `--uninstall --sync --apply`.
 
-Each prints its plan first and applies on the confirmed second run, exactly as
-in the install.
+Omit `--apply` to preview. On the new installer, apply requested features
+once. Removing registrations retains its separate confirmation. Follow any
+explicit `approval_required` response on older versions too.
 
 ## Add a private remote later
 
@@ -400,22 +601,26 @@ A vault without a remote has no copy anywhere else. To add one:
 1. Ask the user to create an **empty, private** repository on their Git host,
    with no README or license. On GitHub: New repository, Private, nothing
    initialized. Ask for its HTTPS URL. Never use the public osk-system URL.
-2. From the vault root: `git remote add origin <url>` (or `git remote set-url
-   origin <url>` if a remote exists), then commit anything uncommitted
-   (`git add -A`, `git commit -m "osk vault"`) and `git push -u origin main`.
-3. The first push asks for the user's sign-in; the user enters it, not you. If
-   Git asks on every push, a credential helper is missing; see
-   [sync](GETTING-STARTED.md#optional-sync-the-vault-with-git).
+2. From the vault root, run `git remote add origin <url>` or, if the user
+   asked to replace an existing remote, `git remote set-url origin <url>`.
+   Check `git remote get-url origin` and `git remote get-url --push --all origin`.
+   A separate push URL or rewrite rule can send files elsewhere. Before
+   pushing, verify that every destination is private and approved by the user.
+3. Commit outstanding changes (`git add -A`, `git commit -m "osk vault"`),
+   then run `git push -u origin main`. The user handles any sign-in prompt.
+   For repeated prompts see [sync](GETTING-STARTED.md#optional-sync-the-vault-with-git).
 4. A daemon registered without a remote does not use a remote added later
    until setup has checked it: it transfers only to the fetch and push targets
-   that `setup.py --apply --sync` recorded (`.osk/sync-targets.json`), and to
-   the public osk-system repository never. So run `setup.py --apply --sync`
-   again (two steps, as above): it checks the push target and the credentials,
-   records them, and registers the daemon if there was none.
+   approved in `.osk/sync-targets.json`. Run `setup.py --harness HOST --sync` to see
+   `sync.origin`, every address in `sync.push` and `sync.targets_id`. Have
+   the user confirm that all destinations are intended and private. For new
+   destinations use `setup.py --harness HOST --apply --sync --sync-targets <sync.targets_id>`.
+   If the addresses change, stop and get approval for the new set. If the
+   installed setup lacks this option, use its two-step confirmation.
 
 ## Remove
 
-`setup.py --uninstall --apply`, confirmed the same way, removes only this
+`setup.py --uninstall --apply`, repeated only after approval, removes only this
 vault's osk entries from the hosts, the fork settings, the daily task and the
 sync daemon, and keeps backups of every file it changes. It does not delete the
 vault. Tell the user that the folder, with all their notes, is still there and

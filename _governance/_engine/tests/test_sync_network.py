@@ -440,7 +440,8 @@ from osk import core, setup
 from osk.vault import Vault
 VAULT = Vault.open()
 print('ready', flush=True)
-result = setup._write_targets(VAULT, {'origin': sys.argv[2], 'push': [sys.argv[2]]}, False)
+plan = {'origin': sys.argv[2], 'push': [sys.argv[2]], 'targets': {'action': 'record'}}
+result = setup._write_targets(VAULT, plan, False)
 assert result['ok'], result
 '''
 

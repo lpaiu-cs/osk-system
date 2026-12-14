@@ -11,6 +11,10 @@ import time
 from collections import Counter
 from contextlib import closing
 
+if __name__ == "__main__":
+    from . import env_boot
+    env_boot.dispatch()
+
 from . import (core, growth, health_check, integration, transcripts, native_cli, conversation_capture,
                conversation_state)
 from . import harness as adapters
@@ -72,25 +76,31 @@ PROBE_EVERY = 600
 PROBE_TIMEOUT = 30
 
 
-def configured(vault: Vault, harness: str) -> str | bool | None:
-    """The harness's fork CLI path; False when its review is turned off (`OFF`), None when unset."""
+def settings(vault: Vault) -> dict:
+    """A missing key needs setup, but an explicit null is the user's --no-fork choice."""
     if not config_path(vault).exists():
-        return None
-    settings = json.loads(config_path(vault).read_text(encoding='utf-8-sig'))
-    if not isinstance(settings, dict) or set(settings) - set(adapters.fork_names()):
+        return {}
+    entries = json.loads(config_path(vault).read_text(encoding='utf-8-sig'))
+    if not isinstance(entries, dict) or set(entries) - set(adapters.fork_names()):
         raise ValueError('response-growth.json must map harness names to native CLI paths')
-    executable = settings.get(harness)
+    return entries
+
+
+def _executable(entries: dict, harness: str) -> str | bool | None:
+    executable = entries.get(harness)
     if executable is not None and executable is not False and (
             not isinstance(executable, str) or not executable.strip()):
         raise ValueError('response growth CLI path must be a nonempty string, or false to turn the review off')
     return executable
 
 
-_DESKTOP_ORIGINATORS = ('Codex Desktop', 'codex_work_desktop')
+def configured(vault: Vault, harness: str) -> str | bool | None:
+    """The harness's fork CLI path; False when its review is turned off (`OFF`), None when unset."""
+    return _executable(settings(vault), harness)
 
 
 def _desktop(source: dict) -> bool:
-    return source.get('source') == 'vscode' and source.get('originator') in _DESKTOP_ORIGINATORS
+    return adapters.codex.app_from_meta(source) == 'codex-desktop'
 
 
 def initialize(vault: Vault, env: dict) -> dict | None:
@@ -118,6 +128,8 @@ def route(vault: Vault, env: dict) -> dict:
     asks the hook to start the worker (`defer`)."""
     harness, sid, path = conversation_capture.hook_source(vault, env)
     verdict = check(vault, harness, sid, path, env.get('cwd') or os.getcwd(), ask=False)
+    if verdict:
+        verdict.pop('issue', None)  # Diagnostics do not change the stored route or its notification.
     with conversation_state.state_lock(vault, harness, sid) as p:
         state = conversation_state.load_state(vault, p, harness, sid)
         asked = state.get('response_growth_probe')
@@ -154,6 +166,7 @@ def probe(vault: Vault, env: dict) -> dict:
         if configured(vault, harness):
             initialize(vault, env)
         verdict = check(vault, harness, sid, path, env.get('cwd') or os.getcwd(), timeout=PROBE_TIMEOUT)
+        verdict.pop('issue', None)
     except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
         verdict = {'mode': 'foreground', 'reason': str(exc)}
     return _remember(vault, harness, sid, verdict, unread=not (path and Path(path).exists()))
@@ -232,16 +245,21 @@ def check(vault: Vault, harness: str, sid: str | None, path: str | None, cwd: st
         if not adapters.get(harness).fork:
             # B-grade host: in-session review is its design, not a missing setting.
             return {'mode': 'foreground', 'reason': f'{adapters.get(harness).title} has no subscription fork'}
-        executable = configured(vault, harness)
+        entries = settings(vault)
+        executable = _executable(entries, harness)
         if executable is False:
-            return {'mode': 'off', 'reason': OFF}
+            return {'mode': 'off', 'reason': OFF, 'issue': 'disabled'}
         breach = containment_breach(vault, harness)
         if breach is not None:
-            return {'mode': 'foreground', 'reason': breach['reason']}
+            return {'mode': 'foreground', 'reason': breach['reason'], 'issue': 'check'}
+        missing = {'mode': 'foreground', 'reason': NOT_CONFIGURED,
+                   'issue': 'disabled' if harness in entries else 'configure'}
         if not executable and (not ask or harness != 'codex'):
             # Only a Codex transcript, which only the hooks' worker reads, names a Desktop source
             # (`probe`): until then a Codex host without its CLI reviews in-session.
-            return {'mode': 'foreground', 'reason': NOT_CONFIGURED, **({'probe': True} if harness == 'codex' else {})}
+            if harness == 'codex':
+                missing['probe'] = True
+            return missing
         if not ask:
             return None
         source = (profile(vault, path, harness, sid) if path and Path(path).exists() else
@@ -251,12 +269,16 @@ def check(vault: Vault, harness: str, sid: str | None, path: str | None, cwd: st
         if _desktop(source):
             return {'mode': 'off', 'reason': DESKTOP_OFF}
         if not executable:
-            return {'mode': 'foreground', 'reason': NOT_CONFIGURED}
+            return missing
         worker_preflight.preflight(vault, source, executable, {**worker_preflight.subscription_env(), **runtime_env(harness, sid)}, require_version=False,
                   timeout=timeout)
         return {'mode': 'background', 'reason': None}
-    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
-        return {'mode': 'foreground', 'reason': str(exc)}
+    except worker_preflight.ForkIssue as exc:
+        return {'mode': 'foreground', 'reason': str(exc), 'issue': exc.issue}
+    except (OSError, json.JSONDecodeError, UnicodeError, subprocess.TimeoutExpired) as exc:
+        return {'mode': 'foreground', 'reason': str(exc), 'issue': 'unknown'}
+    except ValueError as exc:
+        return {'mode': 'foreground', 'reason': str(exc), 'issue': 'check'}
 
 
 def _shown(url) -> str | None:
@@ -264,19 +286,22 @@ def _shown(url) -> str | None:
     return re.sub(r'//[^/?#]*@', '//', str(url)).split('?')[0].split('#')[0] if url else None
 
 
-def _doctor_auth(harness: str, cli: str, folder: str | None, env: dict):
-    """A summary only: status output can name an account, organization or API key."""
+def _doctor_auth(harness: str, cli: str, folder: str | None, env: dict) -> tuple[str | dict, str | None]:
+    """Return a summary and the sign-in issue. Raw output can name an account, organization or API key."""
     if harness == 'antigravity':
         r = worker_preflight.cli_query(cli, ['--version'], folder, env)
-        return f'Antigravity CLI ({r.stdout.strip()})' if r.returncode == 0 else f'agy error (exit {r.returncode})'
+        summary = f'Antigravity CLI ({r.stdout.strip()})' if r.returncode == 0 else f'agy error (exit {r.returncode})'
+        return summary, None
+    args = ['login', 'status'] if harness == 'codex' else ['auth', 'status']
+    r = worker_preflight.cli_query(cli, args, folder, env)
+    issue = worker_preflight.subscription_issue(harness, r)
     if harness == 'codex':
-        r = worker_preflight.cli_query(cli, ['login', 'status'], folder, env)
-        return ('ChatGPT' if 'Logged in using ChatGPT' in r.stdout + r.stderr
-                else f'not a ChatGPT login (exit {r.returncode})')
-    r = worker_preflight.cli_query(cli, ['auth', 'status'], folder, env)
+        return ('ChatGPT' if not issue else f'not a ChatGPT login (exit {r.returncode})'), issue
     status = json.loads(r.stdout or '{}')  # Shown even on a nonzero exit; preflight still refuses it.
+    if not isinstance(status, dict):
+        raise ValueError('Claude login status is not an object')
     return {'exit': r.returncode, **{k: status.get(k) for k in (
-        'loggedIn', 'authMethod', 'apiProvider', 'subscriptionType')}}
+        'loggedIn', 'authMethod', 'apiProvider', 'subscriptionType')}}, issue
 
 
 def _doctor_endpoint(harness: str, env: dict) -> dict:
@@ -335,7 +360,11 @@ def doctor(vault: Vault, harness: str, sid: str | None = None, transcript: str |
     cli = executable and fact('cli', lambda: native_cli.resolve(executable, version=expected, env=env))
     if cli and Path(cli).is_absolute() and Path(cli).is_file():
         fact('cli_version', lambda: worker_preflight.cli_query(cli, ['--version'], folder, env).stdout.strip())
-        fact('auth', lambda: _doctor_auth(harness, cli, folder, env))
+        if auth := fact('auth', lambda: _doctor_auth(harness, cli, folder, env)):
+            report['auth'], issue = auth
+            # The user may have signed in between preflight and the local status query.
+            if issue == report['verdict'].get('issue') == 'login':
+                report['login_command'] = core.shell_join([cli, *adapters.get(harness).login.split()])
     config, layers = {}, {}
     if harness == 'codex':
         try:

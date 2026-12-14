@@ -449,8 +449,25 @@ def _land(vault: Vault, s: dict, transcript_path: str | None, session: str, spac
     key, landing and first transcript path in `s`, reading at most the transcript's head.
     Returns the path to look for; a refused landing raises ValueError."""
     # 일회성 작업 폴더의 대화는 그 키에 선 결속을 따르지 않는다 — 착지는 대화에 고정한 것뿐이다
+    previous_project = None if one_off(s) else s["session"]
+    if workspaces.unbound(session):
+        s["workspace"] = workspaces.no_project()
     follow = not _workspace(vault, s, (str(Path(transcript_path).resolve()) if transcript_path else None)
                             or s.get("capture_path") or s["transcript_path"], cwd)
+    if (s.get("workspace") or {}).get("no_project"):
+        if s["space"] and previous_project:
+            automatic = s.get("space_from_binding")
+            if automatic is None:
+                # Legacy cursors lack provenance. Only infer the old project's exact primary.
+                old = write.resolve_session(vault, previous_project)
+                automatic = old and old == raw.scope_of_space(vault, s["space"])
+            if automatic:
+                s["space"] = _freeze_review_scopes(vault, s, s["space"], None)
+                s.pop("space_from_binding", None)
+        # Derive this from the conversation, even for a detached worker or a
+        # resumed chat with an old fallback key. Never adopt another chat's key.
+        session = workspaces.unbound_key(s["harness"] + "/" + s["conversation_id"])
+        s["session"] = session
     pinned = s["space"]
     if pinned:
         scope = raw.scope_of_space(vault, pinned)
@@ -475,6 +492,8 @@ def _land(vault: Vault, s: dict, transcript_path: str | None, session: str, spac
         raise ValueError("conversation scope changed; existing capture was not moved")
     s["session"] = session
     s["space"] = _freeze_review_scopes(vault, s, pinned, requested if space else (pinned or requested))
+    if space or (requested and not pinned):
+        s["space_from_binding"] = not space
     requested_path = (str(Path(transcript_path).resolve()) if transcript_path else
                       s.get("capture_path") or s["transcript_path"])
     if not s["transcript_path"]:
@@ -919,7 +938,7 @@ def _source(vault: Vault, s: dict) -> tuple[str | None, bool | None, float | Non
         return None, None, None
 
 
-def blocked_kinds(vault: Vault) -> list[dict]:
+def blocked_kinds(vault: Vault, *, states: list[dict] | None = None) -> list[dict]:
     """포착이 막힌 대화를 종류별로 모은다(§9-3 3항) — 건수가 많은 종류부터. 종류는 엔진이 찾은 것
     (`failure_kind`)과 그 대화들이 풀리는 길(`_capture_recovery`의 `state`)이다. 종류마다 대화 수, 끝난
     대화 수(`ended` — 세션 안 검토가 다시 오지 않는다), 원본이 이 기기에 없음을 본 수(`missing`),
@@ -931,9 +950,11 @@ def blocked_kinds(vault: Vault) -> list[dict]:
     `uncounted`로 따로 세고, 그 대화들에 대해서만 훅이 센 미검토 입력(`prompts`)을 하한으로 싣는다.
     포착하지 못한 턴은 원본 전사에만 있다: 원본이 남아 있는 동안은 잃은 것이 없고, 없으면 되찾지
     못한다. 읽기만 한다 — 막힌 대화의 전사를 하나씩 읽으므로 막힌 대화가 많으면 그만큼 걸린다."""
-    now, kinds, states = time.time(), {}, list(conversation_state.cursors(vault))
-    shared = {(s["harness"], key) for s, _saved in states for key in _tracked_turns(s) if raw.UUID_RE.fullmatch(key)}
-    for s, _saved in states:
+    now, kinds = time.time(), {}
+    if states is None:
+        states = [s for s, _saved in conversation_state.cursors(vault)]
+    shared = {(s["harness"], key) for s in states for key in _tracked_turns(s) if raw.UUID_RE.fullmatch(key)}
+    for s in states:
         if not s.get("capture_error"):
             continue
         advice = _capture_recovery(vault, s)
@@ -967,6 +988,16 @@ def ended_source(vault: Vault, s: dict) -> str | None:
     except (OSError, ValueError):
         pass
     return None
+
+
+def review_queue(vault: Vault):
+    """One read per cursor. Even excluded runs can have stored rounds from an earlier engine."""
+    for s in conversation_state.inventory(vault):
+        view = state_view(vault, s)
+        refs = view["pending_refs"]
+        source = ended_source(vault, s) if refs else None
+        eligible = sum(1 for ref in refs if source or not raw.is_native(ref))
+        yield s, view, source, eligible
 
 
 def _iso_epoch(value) -> float | None:

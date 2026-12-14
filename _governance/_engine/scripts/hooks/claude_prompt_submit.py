@@ -15,7 +15,7 @@ def main() -> None:
         worker_silence()
         return
     from claude_session_start import (_budget, activation_notice, capture_blocks, emit_context, first_call, is_subagent,
-                                      normalize, note_run, open_vault, project_cwd, session_key)
+                                      hook_key, normalize, note_run, open_vault)
     try:
         env = json.load(sys.stdin)
         if not isinstance(env, dict):
@@ -30,7 +30,7 @@ def main() -> None:
         vault = open_vault()
         if is_subagent(env):
             return
-        key = session_key(vault, project_cwd(env))
+        key = hook_key(vault, env)
         host = note_run(vault, "input", env, key)
         # A host may call its input event more than once per user turn (Antigravity's
         # PreInvocation fires before every model call); only the first is osk's input.
@@ -49,8 +49,8 @@ def main() -> None:
             blocks.insert(0, Block("activation", text))
         body, _ = assemble(blocks, _budget(env, host), session=key)
         if body or shown:
-            emit_context("input", body, shown, host)
-            if receipt:
+            delivered = emit_context("input", body, shown, host)
+            if delivered and receipt:
                 notices.mark(vault, receipt)
     except Exception as exc:
         body = f"[osk hook diagnostic - {type(exc).__name__}: {exc}; user work may continue.]"
@@ -58,6 +58,8 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    from osk import env_boot
+    env_boot.dispatch()
     main()
     from claude_session_start import finish
     finish()

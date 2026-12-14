@@ -8,8 +8,9 @@ from pathlib import Path
 
 from .. import native_cli
 from ..transcripts import open_native, rollouts
-from .base import MCP_NAME, Adapter, fold, read_config
+from .base import MCP_NAME, Adapter, fold
 
+APPS = ("codex-cli", "codex-desktop")
 _SEMVER = r"\d+\.\d+\.\d+(?:-[\w.]+)?"
 # `codex exec`의 인자 가운데 `codex exec resume`(0.130 도움말)에 그대로 옮기는 것 — 값을 받는 것과 받지 않는 것.
 _RESUME_VALUED = {"-c", "--config", "-m", "--model", "--enable", "--disable"}
@@ -17,17 +18,38 @@ _RESUME_FLAGS = {"--json", "--skip-git-repo-check", "--ignore-user-config", "--i
 _SANDBOXES = {"read-only", "workspace-write", "danger-full-access"}
 
 
+def app_from_meta(meta: dict) -> str | None:
+    if meta.get("source") == "vscode" and meta.get("originator") in ("Codex Desktop", "codex_work_desktop"):
+        return "codex-desktop"
+    if meta.get("source") == "cli" and meta.get("originator") == "codex_cli_rs":
+        return "codex-cli"
+    return None
+
+
+def session_meta(path, *, complete: bool = True) -> dict:
+    with open_native(path) as f:
+        first = next((line for line in f if line.strip()), b"")
+    if complete and not first.endswith(b"\n"):
+        return {}
+    row = json.loads(first)
+    meta = row.get("payload") if isinstance(row, dict) and row.get("type") == "session_meta" else None
+    return meta if isinstance(meta, dict) else {}
+
+
 class Codex(Adapter):
     name = "codex"
     title = "Codex"
     cli = "codex"
+    # Desktop의 사이드 챗도 독립된 대화 ID로 SessionStart(source="fork")를 받는다.
+    sources = {"start": (*Adapter.sources["start"], "fork")}
+    matchers = {"start": "|".join(sources["start"])}
     fork = True
     guide = "4b"
-    reload = ("Codex skips newly added or modified hooks until you trust them in `/hooks` — open a new "
-              "session after trusting them")
+    reload = "Open a new conversation. If the hook still does not run, check its status in `/hooks`."
     status = {"start": "osk: loading scope memory", "input": "osk: checking review cadence",
               "stop": "osk: capturing the finished round"}
-    trust = "Open `/hooks` in Codex, then review and trust the three osk hooks"
+    trust = ("In Codex, open `/hooks` and review the osk entries for {events}. "
+             "Trust them if the commands are correct.")
     login = "login"
     # 훅은 세션의 셸로 돈다 — Windows에서는 PowerShell(`-NoProfile -Command`)이다
     # (2026-09-27 0.154.0·0.158.0-alpha.2에서 실측).
@@ -56,11 +78,8 @@ class Codex(Adapter):
         return matches
 
     def subagent(self, path, sid):
-        with open_native(path) as f:
-            first = next((line for line in f if line.strip()), b"")
-        row = json.loads(first) if first.endswith(b"\n") else None
-        meta = row.get("payload") if isinstance(row, dict) and row.get("type") == "session_meta" else None
-        if isinstance(meta, dict) and meta.get("id") != sid and meta.get("session_id") == sid:
+        meta = session_meta(path)
+        if meta.get("id") != sid and meta.get("session_id") == sid:
             return "Codex subagent hook names its root conversation; no state changed"
         return None
 
@@ -70,14 +89,10 @@ class Codex(Adapter):
 
     def transcript_version(self, path):
         # `session_meta`는 대화를 만든 판이다 — 앱을 갱신한 뒤 이어 쓴 옛 대화는 옛 판으로 보인다.
-        with open_native(path) as f:
-            first = next((line for line in f if line.strip()), b"")
         try:
-            row = json.loads(first)
+            version = session_meta(path, complete=False).get("cli_version")
         except ValueError:
             return None
-        meta = row.get("payload") if isinstance(row, dict) and row.get("type") == "session_meta" else None
-        version = meta.get("cli_version") if isinstance(meta, dict) else None
         return version if isinstance(version, str) and re.fullmatch(_SEMVER, version) else None
 
     def mcp_argv(self, python, server):
@@ -129,22 +144,19 @@ class Codex(Adapter):
         legacy = list((local / "OpenAI" / "Codex" / "bin").glob("*/codex.exe"))
         return legacy + native_cli.msix_codex_candidates(local)
 
-    def trusted(self, file, event, group, index):
-        """신뢰 기록은 `config.toml`의 `[hooks.state."<파일>:<사건>:<묶음>:<순번>"]`에
-        `trusted_hash`로 남는다(2026-09-26 이 기기의 Codex에서 확인한 형식). 해시가 지금
-        정의와 맞는지는 알 수 없다 — 그것은 실행 기록이 말한다."""
-        try:
-            config = read_config(self.home() / "config.toml") or {}
-        except (OSError, ValueError):
-            return None
-        hooks = config.get("hooks")
-        state = hooks.get("state") if isinstance(hooks, dict) else None
-        if not isinstance(state, dict):
-            return False
-        snake = re.sub(r"(?<!^)(?=[A-Z])", "_", event).lower()
-        want = fold(f"{file}:{snake}:{group}:{index}")
-        return any(fold(key) == want and isinstance(value, dict) and value.get("trusted_hash")
-                   for key, value in state.items())
+    def attach_trust(self, configs, hooks):
+        """등록을 읽은 바로 그 config.toml을 쓴다. 현재 정의와의 대조는 doctor의 hooks/list가 맡는다."""
+        config = configs.get(self.home() / "config.toml")
+        section = config.get("hooks") if config is not None else None
+        states = section.get("state") if isinstance(section, dict) else None
+        hashes = {fold(k): v.get("trusted_hash") for k, v in states.items()
+                  if isinstance(v, dict)} if isinstance(states, dict) else {}
+        for hook in hooks:
+            snake = re.sub(r"(?<!^)(?=[A-Z])", "_", hook["event"]).lower()
+            key = fold(f"{hook['file']}:{snake}:{hook['group']}:{hook['index']}")
+            hook["trust_key"] = key
+            if config is not None:
+                hook["trusted_hash"] = hashes.get(key)
 
 
 ADAPTER = Codex()

@@ -30,6 +30,19 @@ def state_path(vault: Vault, harness: str, conversation_id: str) -> Path:
     return core.local_lock_path(f"osk-integration-{root_key}-{key}.json", vault.root).with_suffix(".json")
 
 
+def inventory(vault: Vault) -> list[dict]:
+    """Read this vault's local cursors. Never convert unreadable history to zero activity."""
+    probe = state_path(vault, "claude", "inventory")
+    prefix = "-".join(probe.name.split("-")[:3]) + "-"
+    states = []
+    for path in sorted(p for p in probe.parent.iterdir() if p.match(prefix + "*.json")):
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if path != state_path(vault, data["harness"], data["conversation_id"]):
+            raise ValueError(f"integration state filename identity mismatch: {path.name}")
+        states.append(validate_state(vault, data, data["harness"], data["conversation_id"]))
+    return states
+
+
 def state_lock(vault: Vault, harness: str, conversation_id: str):
     return locked_path(state_path(vault, harness, conversation_id))
 

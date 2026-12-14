@@ -33,7 +33,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import conversation_state, core, evidence, health_keys, update_health
+from . import conversation_state, core, evidence, health_keys, update_health, usage_health
 from .vault import Vault
 
 EVERY = 24 * 3600       # 하루 한 번 잰다 — 검증은 노드 2천여 개에 9초다
@@ -51,16 +51,33 @@ def _path(vault: Vault) -> Path:
 def _read(vault: Vault) -> dict:
     try:
         data = json.loads(_path(vault).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return {}
-    return data if isinstance(data, dict) else {}
+    # A broken device-local cache must not interrupt SessionStart or overview.
+    # Discard it so the next detached check can replace it, including old receipts.
+    if not isinstance(data, dict):
+        return {}
+    for key in ("at", "asked", "error_at"):
+        if key in data and (type(data[key]) not in (int, float) or not 0 <= data[key] < 253402214400):
+            return {}
+    failures, usage = data.get("failures", {}), data.get("usage", {})
+    if not isinstance(failures, dict) or not all(type(n) is int and n >= 0 for n in failures.values()):
+        return {}
+    if not isinstance(usage, dict) or not isinstance(usage.get("alerts", {}), dict):
+        return {}
+    for item in usage.get("alerts", {}).values():
+        if (not isinstance(item, dict) or item.get("priority") not in ("urgent", "attention")
+                or type(item.get("count")) is not int or item["count"] < 1):
+            return {}
+    return data
 
 
 def _write(vault: Vault, state: dict) -> None:
     core.atomic_write(_path(vault), json.dumps(state, ensure_ascii=False).encode("utf-8"))
 
 
-def record(vault: Vault, verdict: str, failures: dict[str, int], started: float | None = None) -> bool:
+def record(vault: Vault, verdict: str, failures: dict[str, int], started: float | None = None,
+           *, usage: dict | None = None) -> bool:
     """점검을 잰 쪽이 결과를 남긴다 — 검증기의 verdict와 실패한 검사마다의 건수. `started`는 그 점검을 재기
     시작한 시각이다. 더 늦게 시작한 점검의 결과가 이미 남아 있으면 남기지 않고 False다 — 먼저 시작해 늦게
     끝난 결과가 새 결과를 덮지 않는다. 사용자에게 무엇을 알렸는지(`told`)는 실패가 이어지는 동안 그대로
@@ -70,9 +87,13 @@ def record(vault: Vault, verdict: str, failures: dict[str, int], started: float 
         state = _read(vault)
         if isinstance(state.get("at"), (int, float)) and state["at"] > started:
             return False
-        kept = {k: v for k, v in state.items() if not (k == "told" and verdict == "PASS")}
-        _write(vault, {**kept, "at": started, "verdict": verdict,
-                       "failures": {name: n for name, n in sorted(failures.items()) if n}})
+        result = {**state, "at": started, "verdict": verdict, "usage": usage or {},
+                  "failures": {name: n for name, n in sorted(failures.items()) if n}}
+        if result.get("error_at", 0) <= started:
+            result.pop("error_at", None)
+        if not _issues(result):
+            result.pop("told", None)
+        _write(vault, result)
     return True
 
 
@@ -87,32 +108,69 @@ def due(state: dict, now: float | None = None) -> bool:
 
 def refresh(vault: Vault, now: float | None = None) -> bool:
     """지난 점검이 낡았으면 다시 재고 결과를 남긴다 — 훅의 분리 작업이 부른다. 쟀으면 True다. 재는 것은 이
-    vault에 설치된 엔진의 `doctor --health checks`다(`update_health.measure`) — 검증기는 표면의 도구 목록을
-    받아야 하고, 그것은 표면에서 시작한 프로세스만 안다. 받지 못한 점검은 남기지 않고 한 시간 뒤에 다시 잰다."""
+    vault에 설치된 엔진의 `doctor --health full`이다(`update_health.measure`) — 검증기는 표면의 도구 목록을
+    받아야 하고, 그것은 표면에서 시작한 프로세스만 안다. 실패한 시각은 남기고 한 시간 뒤에 다시 잰다."""
     now = time.time() if now is None else now
     with conversation_state.locked_path(_path(vault)):
         state = _read(vault)
         if not due(state, now):
             return False
         _write(vault, {**state, "asked": now})      # 먼저 적어 겹친 작업이 다시 재지 않게 한다
-    rep = update_health.measure(vault, migrations=False)        # 십여 초 — 잠금 밖에서 잰다
+    rep = update_health.measure(vault, migrations=True)         # 잠금 밖에서 이행까지 센다
     if "error" in rep:
+        with conversation_state.locked_path(_path(vault)):
+            latest = _read(vault)
+            if latest.get("asked") == now and latest.get("at", 0) < now:
+                _write(vault, {**latest, "error_at": now})
         return False
-    return record(vault, rep["verdict"], {name: len(errs) for name, errs in rep["failures"].items()}, now)
+    usage = collect(vault, now, rep["migrations"], rep.get("migrations_unread", {}))
+    return record(vault, rep["verdict"], {name: len(errs) for name, errs in rep["failures"].items()},
+                  now, usage=usage)
+
+
+def collect(vault: Vault, now: float, migrations: dict, unread: dict, *, queue=None) -> dict:
+    return usage_health.collect(vault, now, _read(vault).get("usage") or {}, migrations, unread, queue=queue)
+
+
+def status(vault: Vault, now: float | None = None) -> dict:
+    """Freshness of the device-local measurement, independent of validation verdict."""
+    return _status(_read(vault), time.time() if now is None else now)
+
+
+def _status(state: dict, now: float) -> dict:
+    at, asked = state.get("at"), state.get("asked")
+    if asked is not None and (at is None or asked > at):
+        phase = "running" if state.get("error_at") != asked and 0 <= now - asked < RETRY else "failed"
+    elif not isinstance(at, (int, float)):
+        phase = "unmeasured"
+    else:
+        phase = "current" if 0 <= now - at < EVERY else "stale"
+    return {"state": phase, "at": at, "verdict": state.get("verdict"), "failed_at": state.get("error_at")}
+
+
+def _issues(state: dict) -> dict:
+    # Keep legacy validator-only receipts identical. A change in either class of
+    # issue needs a new receipt. Health measurements contain no conversation text.
+    failures = state.get("failures") if state.get("verdict") == "FAIL" else {}
+    issues = dict(failures) if isinstance(failures, dict) else {}
+    for name, item in (state.get("usage") or {}).get("alerts", {}).items():
+        issues["usage/" + name] = item["count"]
+    if "error_at" in state:
+        issues["usage/Latest health check failed"] = 1
+    return issues
 
 
 def _failing(vault: Vault) -> dict | None:
     """알릴 실패 — 지난 점검이 실패였으면 그 기록, 아니면 None."""
     state = _read(vault)
-    ok = state.get("verdict") == "FAIL" and isinstance(state.get("failures"), dict) and state["failures"]
-    return state if ok else None
+    return state if _issues(state) else None
 
 
 # Keep stored names intact for the --told token, including reports written before the update.
 def _said(state: dict) -> tuple[str, str]:
     """(실패의 요약, 잰 때) — `Evidence section: 33, Node contract: 2` · `12-06 09:10`."""
-    parts = ", ".join(f"{health_keys.CHECK_NAMES.get(name, name)}: {n}" for name, n in state["failures"].items())
-    when = datetime.fromtimestamp(state["at"], core.KST).strftime("%m-%d %H:%M")
+    parts = ", ".join(f"{health_keys.CHECK_NAMES.get(name, name)}: {n}" for name, n in state.get("failures", {}).items())
+    when = datetime.fromtimestamp(state.get("at", state.get("error_at", 0)), core.KST).strftime("%m-%d %H:%M")
     return parts, when
 
 
@@ -127,18 +185,14 @@ def _fix_hint(failures: dict, *, compact: bool = False) -> str:
     has_legacy = evidence.LEGACY_3COL_CHECK in names
     has_evidence = "Evidence section" in names
     if has_legacy and not has_evidence:
-        return ("Check with `doctor --vault`, then migrate with `doctor --migrate`." if compact
-                else ("Check the current state with `doctor --vault`, then migrate legacy three-column "
-                      "observation lines with `doctor --migrate`."))
-    if has_legacy and has_evidence:
-        return ("Check with `doctor --vault`. Use `doctor --migrate` for three-column lines and `doctor "
-                "--repair` for damaged lines."
-                if compact else ("Check the current state with `doctor --vault`. Migrate legacy three-column observation "
-                                 "lines with `doctor --migrate` and fix damaged observation sections (the `Evidence "
-                                 "section` check) with `doctor --repair`."))
-    return ("Check with `doctor --vault`, then fix with `doctor --repair`." if compact
-            else ("Check the current state with `doctor --vault`. For observation section violations (the `Evidence "
-                  "section` check), start with `doctor --repair`."))
+        preview = "Preview migration of three-column lines with `doctor --migrate --plan`."
+    elif has_legacy:
+        preview = ("Preview migration with `doctor --migrate --plan` and observation section repairs "
+                   "with `doctor --repair --plan`.")
+    else:
+        preview = "For observation section issues, preview with `doctor --repair --plan`."
+    return ("Check with `doctor --vault`. " + preview +
+            ("" if compact else " Omitting `--plan` applies changes immediately."))
 
 
 def session_notice(vault: Vault, screen: bool = True) -> tuple[str, str, dict | None]:
@@ -151,21 +205,33 @@ def session_notice(vault: Vault, screen: bool = True) -> tuple[str, str, dict | 
     if state is None:
         return "", "", None
     parts, when = _said(state)
-    total = sum(state["failures"].values())
-    news = state.get("told") != state["failures"]
+    issues = _issues(state)
+    alerts = (state.get("usage") or {}).get("alerts", {})
+    extra = [f"{name} ({alert['count']})" for name, alert in
+             sorted(alerts.items(), key=lambda x: x[1]["priority"] != "urgent")]
+    if "error_at" in state:
+        extra.insert(0, "Latest check failed. Previous counts may be out of date")
+    operations = " · ".join(extra)
+    total = sum(state.get("failures", {}).values())
+    news = state.get("told") != issues
     user = (f"osk-system check: Validation failed in the last vault check ({when} KST) — {parts}. You can "
             "continue your work. Run `doctor --vault` for the latest status. To request repairs, ask your "
             "agent to “Clean up OSK”.") if news else ""
+    if operations and news:
+        user = f"OSK needs attention. {operations}. Run `doctor --vault` for details." + (" " + user if total else "")
     told = ("" if not news else " The same notice was shown to the user." if screen
             else (f" This host cannot show an on-screen notice. Tell the user in one line: {user} After "
                   "telling the user, record delivery with `"
-                  f"{core.cli_command(vault, 'doctor', '--told', token(state['failures']))}`. This "
+                  f"{core.cli_command(vault, 'doctor', '--told', token(issues))}`. This "
                   "instruction appears in every session until delivery is recorded."))
     agent = (f"[osk check — validation failures: {total} · {parts} · checked at {when}]{told} See “Check "
              f"the vault” in `{vault.root / 'docs' / 'OPERATE-AGENT.md'}` for repair instructions. "
-             f"{_fix_hint(state['failures'])} Only make repairs at the user’s request. Continue the main "
+             f"{_fix_hint(state.get('failures', {}))} Only make repairs at the user’s request. Continue the main "
              "task.")
-    return agent, (user if screen else ""), (dict(state["failures"]) if news else None)
+    if operations:
+        agent = (f"[osk check — {operations}] " + (agent if total else
+                 f"{told} Inspect with `doctor --vault`. Ask before making changes. Continue the main task."))
+    return agent, (user if screen else ""), (issues if news else None)
 
 
 def mark_told(vault: Vault, failures: dict) -> None:
@@ -175,7 +241,7 @@ def mark_told(vault: Vault, failures: dict) -> None:
     같은 것이어도 새 소식이다."""
     with conversation_state.locked_path(_path(vault)):
         state = _read(vault)
-        if state.get("verdict") == "FAIL" and state.get("told") != failures:
+        if failures and _issues(state) == failures and state.get("told") != failures:
             _write(vault, {**state, "told": failures})
 
 
@@ -183,11 +249,12 @@ def acknowledge(vault: Vault, said: str) -> dict:
     """에이전트가 사용자에게 전했다고 적는다(`doctor --told <표>`) — 화면이 없는 호스트의 길이다. `said`는
     그 알림에 실린 표다. 지금의 실패가 그 알림의 것이 아니면 적지 않는다 — 새 결과는 다음 세션이 알린다."""
     state = _failing(vault)
-    if state is None or token(state["failures"]) != said:
+    if state is None or token(_issues(state)) != said:
         return {"ok": False, "reason": ("The current check differs from the notice. Nothing was recorded. The next session will report "
                                         "the new result at startup.")}
-    mark_told(vault, state["failures"])
-    return {"ok": True, "told": state["failures"]}
+    issues = _issues(state)
+    mark_told(vault, issues)
+    return {"ok": True, "told": issues}
 
 
 def surface(vault: Vault) -> dict | None:
@@ -197,6 +264,9 @@ def surface(vault: Vault) -> dict | None:
     state = None if os.environ.get("OSK_GROWTH_WORKER") == "1" else _failing(vault)
     if state is None:
         return None
-    return {"verdict": "FAIL", "failures": state["failures"], "measured": _said(state)[1],
-            "how": "See “Check the vault” in docs/OPERATE-AGENT.md. "
-                   f"{_fix_hint(state['failures'], compact=True)} Only make repairs at the user’s request."}
+    failures = state.get("failures") or {}
+    hint = _fix_hint(failures, compact=True) if failures else "Check with `doctor --vault`."
+    return {"verdict": state.get("verdict"), "failures": failures,
+            "measured": _said(state)[1] if state.get("at") is not None else None,
+            "measurement": _status(state, time.time()), "alerts": state.get("usage", {}).get("alerts", {}),
+            "how": f"See “Check the vault” in docs/OPERATE-AGENT.md. {hint} Only make repairs at the user’s request."}

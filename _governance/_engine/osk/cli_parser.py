@@ -4,7 +4,7 @@
 대조하므로(`validate.cli_commands`) 명령의 실행보다 아래에 둔다."""
 from __future__ import annotations
 import argparse
-from . import case_state, evictions
+from . import app_selection, case_state, evictions
 from . import harness as adapters
 
 
@@ -96,30 +96,36 @@ def _fork(sub) -> None:
 
 
 def _doctor(sub) -> None:
-    p = sub.add_parser("doctor", help=("Check the harness connection on this device and the vault migration status — MCP and hook "
-                                       "registration, hook execution, delivery, version, fork, and pending migrations (read-only)"))
-    p.add_argument("--harness", choices=adapters.NAMES, default=None, help="Default: all")
+    p = sub.add_parser("doctor", allow_abbrev=False,
+                       help="Check connections and vault status. Use --plan to preview migrations or repairs.")
     p.add_argument("--json", action="store_true")
+    p.add_argument("--current-app", choices=app_selection.NAMES,
+                   help="Mark the app hosting this chat in --apps. Does not change any verdict.")
     p.add_argument("--verify", action="store_true",
                    help=("Succeed only if the host selected by --harness verifies hooks, MCP and capture for "
                          "one turn in a new conversation."))
-    p.add_argument("--vault", action="store_true",
-                   help=("Check vault contents instead of the harness connection — pending migrations, "
-                         "validator violations, unfinished work from periodic reviews, and the conversation "
-                         "review backlog"))
-    p.add_argument("--migrate", action="store_true",
-                   help=("Plan remaining migrations (exit code 2) and, on the next confirmed run, apply them "
-                         "sequentially and write a migration record"))
-    p.add_argument("--repair", nargs="?", const="mechanical", choices=("mechanical", "unsourced"),
-                   help=("Repair observation section violations automatically. The first run shows a plan "
-                         "(exit 2). Confirm and rerun to apply. `unsourced` also moves lines that cannot be "
-                         "repaired to `## Unverified observations` in the body."))
-    p.add_argument("--told", metavar="TOKEN", default=None,
-                   help=("Record delivery of a failed check notice. On hosts without a user display, pass the "
-                         "exact token from the notice. Each session prompts you until delivery is recorded."))
-    p.add_argument("--health", nargs="?", const="full", choices=("full", "checks"),
-                   help=("Report all validator violations and remaining migration counts as JSON for "
-                         "before-and-after checks by `osk.update`. `checks` skips migration counts."))
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--apps", nargs="?", const="en", choices=("en", "ko"),
+                      help="Show one connection and tracking status per app on this device.")
+    mode.add_argument("--harness", choices=adapters.NAMES, help="Check one app's connection. Default: all")
+    mode.add_argument("--vault", action="store_true",
+                      help=("Check vault contents instead of the harness connection — pending migrations, "
+                            "validator violations, unfinished work from periodic reviews, and the conversation "
+                            "review backlog"))
+    mode.add_argument("--migrate", action="store_true",
+                      help="Apply pending migrations now and log the changes.")
+    mode.add_argument("--repair", action="append", nargs="?", const="mechanical", choices=("mechanical", "unsourced"),
+                      help=("Repair observation sections now. Mechanical repair also lifts reverified false "
+                            "containment alerts. Only unsourced moves unverifiable lines into the body "
+                            "and removes their status as evidence."))
+    mode.add_argument("--told", metavar="TOKEN",
+                      help=("Record delivery of a failed check notice. On hosts without a user display, pass the "
+                            "exact token from the notice. Each session prompts you until delivery is recorded."))
+    mode.add_argument("--health", nargs="?", const="full", choices=("full", "checks"),
+                      help=("Report all validator violations and remaining migration counts as JSON for "
+                            "before-and-after checks by `osk.update`. `checks` skips migration counts."))
+    p.add_argument("--plan", action="store_true",
+                   help="Preview --migrate or --repair in JSON without writing any files.")
 
 
 def _sm(sub) -> None:

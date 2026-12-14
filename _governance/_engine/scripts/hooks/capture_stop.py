@@ -38,7 +38,7 @@ def main() -> None:
         return
     host = None
     try:
-        from claude_session_start import first_call, is_subagent, normalize, note_run, open_vault, project_cwd, session_key
+        from claude_session_start import first_call, hook_key, is_subagent, normalize, note_run, open_vault
         try:
             env = json.load(sys.stdin)
             if not isinstance(env, dict):
@@ -51,7 +51,7 @@ def main() -> None:
         env = normalize(env)
         if is_subagent(env):
             return
-        key = session_key(vault, project_cwd(env))
+        key = hook_key(vault, env)
         host = note_run(vault, "stop", env, key)
         if not first_call(vault, "stop", env, host):
             return
@@ -76,6 +76,8 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    from osk import env_boot
+    env_boot.dispatch()
     main()
     from claude_session_start import finish
     finish()
