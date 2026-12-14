@@ -4,7 +4,6 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-import platform
 import shutil
 import subprocess
 import sys
@@ -18,7 +17,10 @@ ENGINE = "_governance/_engine"
 SPECS = ("requirements.txt", "constraints.txt")
 PROBE = ("import sys,zoneinfo,mcp.server.fastmcp,pydantic,yaml,rank_bm25,numpy,zstandard\n"
          "if sys.version_info < (3, 11): sys.exit(1)\n"
-         "zoneinfo.ZoneInfo('Asia/Seoul')")
+         "zoneinfo.ZoneInfo('Asia/Seoul')\n")
+_RUNTIME = ("import json,platform,sys\n"
+            "print(json.dumps(dict(python=sys.version_info[:3], platform=sys.platform, "
+            "machine=platform.machine(), implementation=sys.implementation.name)))")
 _START = "import sys; sys.path.insert(0,sys.argv[1]); import osk.cli,mcp_server"
 _HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -36,31 +38,32 @@ def _specs(engine: Path) -> dict:
     return {name: core.sha256_file(engine / name) for name in SPECS}
 
 
-def _profile() -> dict:
-    return {"python": list(sys.version_info[:3]), "platform": sys.platform,
-            "machine": platform.machine(), "implementation": sys.implementation.name}
-
-
-def _run(py: Path, args: list, step: str, timeout: int = 90) -> None:
+def _run(py: Path, args: list, step: str, timeout: int = 90) -> bytes | None:
     # Do not let a pip target/prefix override redirect writes into the running environment.
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("PYTHON", "PIP_", "VIRTUAL_ENV"))}
     env["PIP_CONFIG_FILE"] = os.devnull
     try:
-        subprocess.run([str(py), "-I", "-B", *args], check=True, timeout=timeout, env=env,
-                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                       creationflags=_HIDDEN)
+        return subprocess.run([str(py), "-I", "-B", *args], check=True, timeout=timeout, env=env,
+                              stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=_HIDDEN,
+                              stdout=subprocess.PIPE if args[0] == "-c" else subprocess.DEVNULL).stdout
     except (OSError, subprocess.SubprocessError) as exc:
         raise update_state.UpdateError(
             f"OSK environment {step} failed ({type(exc).__name__}). The previous environment was kept.") from exc
 
 
-def ready(py: Path) -> bool:
+def _profile(py: Path, *, imports: bool = True) -> dict:
+    # System setup and the selected environment can use different versions of Python.
+    code = PROBE + _RUNTIME if imports else _RUNTIME
+    return json.loads(_run(py, ["-c", code], "imports" if imports else "runtime"))
+
+
+def ready(py: Path, runtime: dict | None = None) -> bool:
     if not py.is_file():
         return False
     try:
-        _run(py, ["-c", PROBE], "imports")
-        return True
-    except update_state.UpdateError:
+        actual = _profile(py)
+        return runtime is None or runtime == actual
+    except (ValueError, update_state.UpdateError):
         return False
 
 
@@ -93,11 +96,11 @@ def _build(folder: Path, engine: Path, generation: str | None) -> dict:
         _run(py, ["-m", "pip", "--disable-pip-version-check", "--no-input", "install",
                   "-r", str(engine / SPECS[0]), "-c", str(engine / SPECS[1])], "pip install", 600)
         _run(py, ["-m", "pip", "check"], "pip check")
-        _run(py, ["-c", PROBE], "imports")
+        runtime = _profile(py)
         _run(py, ["-c", _START, str(engine)], "MCP startup")
         if _specs(engine) != specs:
             raise update_state.UpdateError("The environment inputs changed while installing. Retry setup.")
-        entry = {"generation": generation, "specs": specs, "runtime": _profile()}
+        entry = {"generation": generation, "specs": specs, "runtime": runtime}
         update_txn.write_atomic(folder / env_boot.RECEIPT, json.dumps(entry).encode())
         return entry
     except (OSError, ValueError, update_state.UpdateError):
@@ -142,20 +145,18 @@ def prepare(vault: Vault, tree: Path) -> dict | None:
         raise update_state.UpdateError(f"Could not prepare the OSK environment: {exc}") from exc
 
 
-def compatible(vault: Vault, specs: dict | None = None) -> bool:
-    """A legacy .venv has no receipt. Compare its installed contract and probe its imports."""
+def compatible(vault: Vault, specs: dict | None = None, *, allow_legacy: bool = False) -> bool:
+    """An unrecorded .venv may run diagnostics and hooks. Establish its contract on the first install/update."""
     try:
-        specs = specs or _specs(vault.root / ENGINE)
         active = env_boot.active(vault.root)
-        initial = vault.root / ".venv" / env_boot.RECEIPT
-        if not active and initial.is_file():
+        if active is None:
+            initial = vault.root / ".venv" / env_boot.RECEIPT
+            if not initial.is_file():
+                return allow_legacy and ready(initial.parent / env_boot.PYTHON)
             active = json.loads(initial.read_bytes())
-        if active is not None:
-            if not isinstance(active, dict) or active.get("runtime") != _profile() or active.get("specs") != specs:
-                return False
-        elif _specs(vault.root / ENGINE) != specs:
-            return False
-        return ready(env_boot.selected(vault.root))
+        return (isinstance(active, dict) and isinstance(active.get("runtime"), dict)
+                and active.get("specs") == (specs or _specs(vault.root / ENGINE))
+                and ready(env_boot.selected(vault.root), active["runtime"]))
     except (OSError, ValueError):
         return False
 
@@ -163,8 +164,10 @@ def compatible(vault: Vault, specs: dict | None = None) -> bool:
 def activate(vault: Vault, prepared: dict) -> None:
     """The update transaction includes POINTER in its pre-image, alongside the engine files."""
     generation = prepared["generation"]
+    py = env_boot.location(vault.root, generation) / env_boot.PYTHON
     if (env_boot.receipt(vault.root, generation) != prepared
-            or _specs(vault.root / ENGINE) != prepared["specs"] or prepared["runtime"] != _profile()):
+            or _specs(vault.root / ENGINE) != prepared["specs"]
+            or prepared["runtime"] != _profile(py, imports=False)):
         raise ValueError("The staged OSK environment does not match the installed engine")
     update_txn.write_atomic(env_boot.pointer(vault.root), json.dumps({"generation": generation}).encode())
 

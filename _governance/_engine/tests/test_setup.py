@@ -773,7 +773,7 @@ local.write_bytes(manifest.read_bytes())
 att = archive.root / 'release.json'
 att.write_bytes(original)
 with (mock.patch.object(update_source, 'tag_exists', return_value=True),
-      mock.patch.object(update_source, 'fetch_git', return_value=upstream)):
+      mock.patch.object(update_source, 'fetch_git', return_value=upstream) as fetch):
     # Installation archives omit .github but retain its entry in release.json.
     plan = S._baseline(archive, False)
     assert plan['state'] == 'record' and plan['attestation'] == core.sha256_bytes(original), plan
@@ -794,9 +794,11 @@ with (mock.patch.object(update_source, 'tag_exists', return_value=True),
     with mock.patch.object(update_source, 'fetch_git', side_effect=changed_during_fetch):
         assert not S._record_baseline(archive, plan)['ok'] and not update_state.has_history(archive)
     att.write_bytes(original.replace(b'\n', b'\r\n'))
+    fetch.reset_mock()
     plan = S._baseline(archive, False)
     assert plan['state'] == 'record' and plan['attestation'] == core.sha256_bytes(original), plan
     result = S._record_baseline(archive, plan)
+    assert fetch.call_count == 2, fetch.call_count  # preview once, then verify under the update lock
     assert result['ok'] and update_state.current_version(archive) == 'v6.3.0', result
     assert core.ledger_read(update_state.journal_path(archive))[-1]['attest'] == core.sha256_bytes(original)
 ''')
@@ -949,12 +951,17 @@ if sys.prefix != sys.base_prefix:
 code, out, err = run_boot()
 rep = json.loads(out)
 assert code == 0 and rep['python'] == str(vpy) and rep['root'] == str(root), (out, err)
+# An installed legacy vault can still run doctor and hooks-only before normal setup stages a receipt.
+import shutil
+shutil.copytree(boot.parents[1], engine, dirs_exist_ok=True, ignore=shutil.ignore_patterns('tests', '__pycache__'))
+boot = engine / 'scripts/setup.py'
 code, out, err = run_boot('doctor', '--json')
 assert code == 0 and 'hosts' in json.loads(out), (out, err)
 code, out, err = run_boot('--harness', 'claude', '--hooks-only')
 assert code == 0 and json.loads(out)['changes'] and not (claude_home / 'settings.json').exists(), (out, err)
 code, out, err = run_boot('--harness', 'claude', '--hooks-only', '--apply')
 assert code == 0 and json.loads(out)['applied'] and (claude_home / 'settings.json').is_file(), (out, err)
+assert not (root / '.osk/active-env.json').exists()
 ''')
 
     def test_hooks_only_preserves_other_files_trust_custom_hooks_and_fork_opt_out(self):

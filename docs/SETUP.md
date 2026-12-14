@@ -65,13 +65,12 @@ Python 3.11 이상(명령 예시는 3.12 기준이니 설치한 판본으로 바
 python3.12 -m venv .venv && .venv/bin/pip install -r _governance/_engine/requirements.txt
 ```
 
-`mcp`는 major가 묶여 있다(`>=1.28,<2`). 외부 표면이 1.x의 `FastMCP`로 쓰였는데
-2.0이 그 모듈을 없앴다 — **`requirements.txt`를 갱신으로 받았으면 pip을 다시
-돌려야** 이미 만든 venv에 반영된다.
+`mcp`는 1.x의 `FastMCP`를 쓰므로 `>=1.28,<2`로 제한한다.
+위 명령은 수동 설치용이다. **설치 도구를 쓸 때는 환경 준비도 도구에 맡긴다.**
 
 `requirements.txt`는 허용 범위다. CI가 수트를 통과시킨 **정확한 판**은
-`_governance/_engine/constraints.txt`에 있다 — 선택 사항이며, 새 기기의 동작이
-CI와 다를 때 같은 판으로 맞춰 원인을 가르는 데 쓴다(CI는 늘 이것으로 설치한다):
+`_governance/_engine/constraints.txt`에 있다. 설치 도구와 갱신기는 두 파일을 함께 쓴다.
+수동 환경도 아래 명령으로 같은 판을 설치할 수 있다.
 
 ```bash
 .venv/bin/pip install -r _governance/_engine/requirements.txt -c _governance/_engine/constraints.txt
@@ -97,8 +96,14 @@ python _governance/_engine/scripts/setup.py --harness HOST --hooks-only --apply 
 
 - **준비.** 가상환경이 없으면 계획 조회에서는 준비가 필요하다고만 알린다. 일반 설치의
   `--apply`와 `--interactive`는 먼저 환경을 준비한다. 이미 있는 환경에서 필수 패키지가 빠졌거나
-  선택한 환경과 의존성 명세가 다르면 별도 환경에서 검사한 뒤 전환한다. 훅만 추가하거나
-  `doctor`를 호출할 때는 설치하지 않는다.
+  선택한 환경과 의존성 명세가 다르면 별도 환경에서 검사한 뒤 전환한다.
+  병행 설치된 시스템 Python 중 어느 것으로 명령을 실행해도 선택한 환경의 Python을 기준으로 검사한다.
+- **구형 환경.** 설치 기록(`osk-environment.json`)이 없는 `.venv`는 설치 당시의 명세를
+  확인할 수 없다. 새 도구로 처음 일반 설치나 갱신을 적용할 때 기기마다 한 번
+  `~/.osk/envs/` 아래에 의존성을 새로 설치한다. 패키지 다운로드와 추가 디스크 공간이
+  필요할 수 있다. 검사를 통과하면 `.osk/active-env.json`에 선택을 기록하고 기존 `.venv`와
+  앱에 등록된 실행 경로는 유지한다. `doctor`와 `--hooks-only`는 구형 환경에서도 필수 모듈을
+  불러올 수 있으면 그대로 실행하며 환경을 설치하지 않는다.
 - **기준선.** 사용자가 설치를 지시한 판본과 `release.json`의 판본이 일치하는지 확인한다.
   갱신 저널에 기록이 없으면 그 판본에 한해 `osk.update --to <판>`을 계획하고,
   설치본의 `release.json`과 정본 비준증빙이 일치하는지 대조한다.

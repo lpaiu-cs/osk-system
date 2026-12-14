@@ -551,7 +551,7 @@ def _migrations(vault: Vault) -> list[tuple[str, object, object]]:
     옮긴 기록은 거기서 추적되지 않아 그 항목이 보류된다. 앞 이행이 만든 표기는 뒤 이행이 받는다."""
     return [(V54, lambda: em.plan(vault)["nodes"],
              lambda targets: em.apply(vault, expect=targets)),
-            (V52, lambda: raw.consolidate(vault)["files"],
+            (V52, lambda: raw.consolidate(vault),
              lambda targets: raw.consolidate(vault, apply=True, expect=targets)),
             (V56, lambda: em.heading_plan(vault),
              lambda targets: em.heading_apply(vault, expect=targets)),
@@ -568,10 +568,12 @@ MIGRATE_FIX = ("Preview with `osk doctor --migrate --plan`. "
                "Run `osk doctor --migrate` to apply the current migrations immediately.")
 
 
-def _targets(name: str, rows: list[dict], holds: dict[str, dict]) -> list[list[str]]:
+def _targets(name: str, rows: list[dict] | dict, holds: dict[str, dict]) -> list[list[str]]:
     """같은 계획에서 확인할 대상과 필수 이행 보류를 함께 추린다."""
     if name == V52:
-        return [[m["from"], m["hash"]] for m in rows]
+        for item in rows["held"]:
+            holds[item["path"]] = {**item, "migration": name}
+        return [[m["from"], m["hash"]] for m in rows["files"]]
     em.collect_holds(holds, name, rows)
     return [[n["path"], n["before"]] for n in rows if n["new"] is not None]
 
@@ -661,7 +663,7 @@ def migrate(vault: Vault, *, plan_only: bool = False) -> tuple[dict, int]:
             result = apply([[p, after.get(p, h)] for p, h in targets[name]])
             after.update(result.pop("after", {}))
             done.append({"migration": name, **result})
-    remaining_holds = em.migration_holds(vault)
+    remaining_holds = em.migration_holds(vault) + [h for h in holds if h.get("migration") == V52]
     report, code = _held_migrate_result(done, remaining_holds) if remaining_holds else ({"ok": True, "applied": done}, 0)
     return {**report, "review_id": _review_id(plan)}, code
 

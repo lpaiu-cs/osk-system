@@ -30,18 +30,18 @@ def events_path(vault: Vault) -> Path:
     return path
 
 
-def _ignored(vault: Vault, paths: list[str]) -> set[str]:
+def ignored_targets(vault: Vault, paths: list[str]) -> set[str]:
     """무시되는 .txt로 옮기면 동기화 때 원본 삭제만 전파된다."""
-    if not (vault.root / ".git").exists():
+    if not paths or not (vault.root / ".git").exists():
         return set()
     try:
         proc = subprocess.run(["git", "check-ignore", "--stdin", "-z"], cwd=vault.root,
                               input=("\0".join(paths) + "\0").encode(), capture_output=True, timeout=30,
                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except (OSError, subprocess.SubprocessError) as exc:
-        raise WriteError("Could not check whether Git ignores the ledger") from exc
+        raise WriteError("Could not check whether Git ignores the migration targets") from exc
     if proc.returncode not in (0, 1):
-        raise WriteError("Could not check whether Git ignores the ledger")
+        raise WriteError("Could not check whether Git ignores the migration targets")
     return set(proc.stdout.decode().split("\0")) - {""}
 
 
@@ -54,7 +54,7 @@ def fresh(vault: Vault, stem: str) -> Path:
         k += 1
         name = f"{stem}-{k}"
     dest = folder / f"{name}.txt"
-    if _ignored(vault, [core.posix_rel(dest, vault.root)]):
+    if ignored_targets(vault, [core.posix_rel(dest, vault.root)]):
         raise WriteError(f"Git ignores the migration ledger. Check the ignore rules: {dest.name}")
     return dest
 
@@ -102,7 +102,7 @@ def plan(vault: Vault) -> list[dict]:
     if not rows:
         return []
     refs = _references(vault)
-    ignored = _ignored(vault, [r["new"] for r in rows])
+    ignored = ignored_targets(vault, [r["new"] for r in rows])
     taken = {p.name.casefold() for p in files}
     for row in rows:
         src, dst = vault.root / row["path"], vault.root / row["new"]
@@ -126,17 +126,27 @@ def _move(vault: Vault, row: dict) -> None:
                                            "before": digest, "after": digest, "rule": TITLE})
     if not core.canon_rel(vault.root, row["path"]) or core.sha256_file(src) != digest:
         raise WriteError(f"Ledger changed after logging the move — {src.name}")
-    # rename은 POSIX에서 대상을 덮는다. 링크 직후 중단됐다면 같은 파일인지 확인하고 마저 옮긴다.
-    try:
-        os.link(src, dst)
-    except FileExistsError:
-        if not core.canon_rel(vault.root, row["new"]) or not src.samefile(dst):
-            raise
-    core.fsync_dir(dst.parent)
-    if not src.samefile(dst) or core.sha256_file(dst) != digest:
-        raise WriteError(f"Ledger changed during migration. The original was kept: {src.name}")
-    src.unlink()
-    core.fsync_dir(src.parent)
+    move_file(vault, src, dst, digest)
+
+
+def move_file(vault: Vault, src: Path, dst: Path, digest: str) -> None:
+    """POSIX rename은 대상을 덮는다. 링크 직후 중단됐다면 같은 파일일 때만 마저 옮긴다."""
+    core.mkdirs_durable(dst.parent)
+    if os.name == "nt" and not dst.exists():
+        src.rename(dst)  # Windows refuses an existing destination and may lack hard links.
+    else:
+        try:
+            os.link(src, dst)
+        except FileExistsError:
+            if not core.canon_rel(vault.root, core.posix_rel(dst, vault.root)) or not src.samefile(dst):
+                raise WriteError(f"Migration destination changed — {dst.name}")
+        core.fsync_dir(dst.parent)
+        if not src.samefile(dst) or core.sha256_file(dst) != digest:
+            raise WriteError(f"File changed during migration. The original was kept: {src.name}")
+        src.unlink()
+        core.fsync_dir(src.parent)
+    if core.sha256_file(dst) != digest:
+        raise WriteError(f"Migration failed — the hashes did not match after the move: {dst.name}")
 
 
 def apply(vault: Vault, expect: list) -> dict:
