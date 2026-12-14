@@ -20,6 +20,10 @@ from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+if __name__ == "__main__":
+    from osk import env_boot
+    env_boot.dispatch()
+
 import vault_sync  # noqa: E402
 from osk import core, epoch, provenance, raw, update_state  # noqa: E402
 from osk._portalock import lock_exclusive, unlock  # noqa: E402
@@ -69,8 +73,8 @@ def _once(root: Path) -> str:
     if not vault_sync.targets_match(vault_sync.approved_targets(root), url, pushes):
         status, _head = _apply(root)
         return ("Remote sync paused — the remote targets confirmed during setup (.osk/sync-targets.json) "
-                "are missing or differ from the current origin (local commits only; verify with `setup.py "
-                "--apply --sync`)" if status == "ok" else status)
+                "are missing or differ from the current origin (local commits only). Review all destinations "
+                "with `setup.py --sync` before approving a new sync.targets_id." if status == "ok" else status)
     for _attempt in range(2):
         with vault_sync.fetch_snapshot(root) as (fetched, st, detail):
             # Even when offline, retain the existing local-commit behavior.

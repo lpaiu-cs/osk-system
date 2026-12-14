@@ -26,6 +26,10 @@ import subprocess
 import time
 from datetime import datetime
 
+if __name__ == "__main__":
+    from . import env_boot
+    env_boot.dispatch()
+
 from . import core, update_source, update_state
 from ._portalock import lock_exclusive, unlock
 from .vault import Vault
@@ -241,11 +245,15 @@ def _how(vault: Vault, latest: str) -> str:
             "(`docs/UPGRADING.md`) — even minor releases can include post-update steps. " if notes else "")
     return (f"Update only at the user's request. {read}If this vault is used on multiple devices, update it "
             "on just one. If another device has already updated the vault, this notice will disappear after "
-            "sync. In that case, restart the server and daemon on this device and rerun pip only if "
-            "requirements.txt changed. No other steps are needed here. When the user requests an update on "
-            f"this device, run `{core.cli_command(vault, 'update', '--to', latest, '--apply')}`. The first "
-            "run only shows the changeset and exits with code 2. Follow the instruction in the output to "
-            "explain the changes and get the user's approval again. For the procedure and follow-up steps "
+            "sync. In that case, check this device’s environment before restarting the server and daemon. "
+            "For a general update request, preview without --apply, show the version and changes "
+            "including governance and intermediate releases, and wait for the user's approval. "
+            f"Only if the user reviewed and requested {latest}, run "
+            f"`{core.cli_command(vault, 'update', '--to', latest, '--apply')}`. "
+            "This can apply immediately. When applying a preview, append --review-id with its review_id. "
+            "If the report requests approval "
+            "(exit 2), explain the changes and get the user's explicit approval before retrying. "
+            "For the procedure and follow-up steps "
             "(session restart, requirements, commit, and other devices), see the Update section in this "
             f"vault's `{vault.root / 'docs' / 'OPERATE-AGENT.md'}`.")
 
@@ -262,7 +270,7 @@ def session_notice(vault: Vault, screen: bool = True) -> tuple[str, str]:
         return "", ""
     latest, cur = avail["latest"], avail["current"]
     notes = notes_url(vault, latest)
-    user = (f"New osk-system release {latest} (this vault is on {cur}) — to apply it, ask your agent to "
+    user = (f"New osk-system release {latest} (this vault is on {cur}) — to review it, ask your agent to "
             "\"update osk\"." + (f" Release notes: {notes}" if notes else ""))
     if not screen:
         return (f"[osk new release — {latest} · this vault {cur}] This host does not show notices to the "

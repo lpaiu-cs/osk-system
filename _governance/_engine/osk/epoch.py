@@ -22,6 +22,7 @@
 
 적재판은 **import 시각에 한 번** 잡는다. 그 순간 인터프리터가 방금 읽은
 바이트이므로, 이 프로세스가 실제로 무엇을 실행하고 있는지에 가장 가깝다.
+의존성 명세와 활성 환경의 세대도 센다. 같은 코드로 패키지만 바뀌어도 옛 프로세스가 쓰지 않게 한다.
 다시 재지 않는다 — 다시 재면 디스크를 따라가 버려서 낡음이 사라진다.
 """
 from __future__ import annotations
@@ -29,6 +30,8 @@ from __future__ import annotations
 import hashlib
 import os
 from pathlib import Path
+
+from . import env_boot
 
 # `osk/epoch.py` → `osk/` → `_engine/`. ROOT(vault)와 무관하게 잡는다 —
 # 판은 엔진의 성질이지 저장소의 성질이 아니고, 수트가 vault를 임시 디렉토리로
@@ -94,6 +97,18 @@ def _digest(root: Path | None = None) -> str:
         h.update(b"\0")
         h.update(p.read_bytes())
         h.update(b"\0")
+    # Switching only the dependencies must also fence workers still using the previous generation.
+    if root.name == "_engine" and root.parent.name == "_governance":
+        for filename in ("requirements.txt", "constraints.txt"):
+            spec = root / filename
+            if spec.is_file():
+                h.update(filename.encode() + b"\0" + spec.read_bytes() + b"\0")
+        pointer = root.parent.parent / env_boot.POINTER
+        if pointer.exists():
+            try:
+                h.update(env_boot.pointer(root.parent.parent).read_bytes())
+            except ValueError as exc:
+                raise OSError("Unsafe environment selector") from exc
     return h.hexdigest()[:12]
 
 
@@ -111,6 +126,12 @@ def _measure() -> str:
 
 # import 시각의 판 — 이 프로세스의 신분이다.
 _LOADED = _measure()
+try:
+    # The selector may have switched after dispatch but before this import.
+    if env_boot.redirect(ENGINE_ROOT.parent.parent):
+        _LOADED = UNKNOWN
+except (OSError, ValueError):
+    _LOADED = UNKNOWN
 
 
 def loaded() -> str:

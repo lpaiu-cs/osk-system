@@ -289,13 +289,21 @@ The wizard prepares `.venv` and installs the dependencies. Press Enter to
 skip each optional feature (daily review and Git sync). Background review
 is on by default for supported apps. Use `--no-fork` for in-session review.
 
-Check the plan before answering `y` at `Apply this plan?`. The wizard
-backs up each configuration file it changes, records the release baseline,
-and registers the MCP server and three hooks for your app. Follow the
+Check that `release.json` names the version you chose to install. Review the
+plan before answering `y` at `Apply this plan?`. The wizard backs up changed
+configuration files, records the initial baseline for that version and
+registers the MCP server and three hooks for your app. Follow the
 `Next step` instructions, including hook trust in Codex. Continue at
 [Step 5](#step-5-your-first-session) to open the first project folder
 and check the connection. See the [setup tool](SETUP.md#설치-도구-setup)
 for details.
+
+For a direct install, replace `--interactive` with `--apply`. This installs
+immediately on newer versions. Omit both flags for a preview. Before the
+first install, a preview may only report a missing `.venv`. On older versions
+such as v6.3.0, if setup returns exit code 2 with `approval_required: true`,
+review the plan and repeat the same command within an hour if you agree.
+Uninstall still requires this confirmation.
 
 **Manual alternative.** If you used the wizard, skip to Step 5.
 
@@ -326,6 +334,9 @@ root. The MCP server and the hooks do not need it.
 Now record the release baseline. A fresh clone has no record of which release
 its files came from. Recording it lets future updates tell release files apart
 from local edits. The updater downloads the release from GitHub to compare.
+Check that this vault's `release.json` names the version you chose to install.
+Replace the example `v6.3.0` with that version. Omit `--apply` to review the
+changes, including the rules and engine in `_governance`.
 
 macOS/Linux:
 
@@ -339,13 +350,12 @@ Windows (PowerShell):
 .venv\Scripts\python.exe -m osk.update --to v6.3.0 --apply
 ```
 
-The first run changes none of your files. It prints the plan, then exits with
-code 2 and `"approval_required": true`. It also shows `"ok": false` and an
-`instruction` that tells an agent to stop and ask you. Both are expected. On a
-fresh clone, the plan lists every framework file under `rebaseline`. Their
-content already matches, so only the baseline is recorded. Review the plan, then
-run **the same command again**, within an hour, to apply it. Every `--apply`
-requires this confirmation (see [Keeping up to date](#keeping-up-to-date)).
+On a fresh copy, matching files appear under `rebaseline`. The updater records
+their version. A verified release with no review exceptions applies in one
+run on newer engines. If the updater returns exit code 2 and
+`"approval_required": true`, review the plan and repeat the same command
+within an hour only if you agree. This includes v6.3.0's updater.
+See [Keeping up to date](#keeping-up-to-date).
 
 The same update protects `_governance`. On a clean clone the plan shows
 `governance.protect` as `"establish"`, and the confirmed update reports
@@ -782,7 +792,19 @@ which sets both for you: `sh osk-cli.sh validate` (Windows:
 | `integration list` | List review work for a run outside the conversation: the unreviewed turns of conversations that ended before their own review (read from this device's transcript), rounds an older release stored in `_raw/`, and reviews reopened after a stored round was corrected. A conversation still going on reviews its own turns. |
 | `protect <folder>`, `approve <folder>`, `revert <folder>` | Protect a folder, or accept or undo its pending changeset. These ask `[y/N]` and refuse to run without an interactive terminal. |
 | `fork doctor` | Check whether fork reviews can run. Read-only. |
-| `doctor` | Check how Claude Code, Codex, Kiro and Antigravity are connected on this device: MCP and hook registrations, when each hook last ran, whether the session-start text reached the agent, host versions and forks. Read-only; exits with 1 only when something cannot work. `doctor --vault` checks notes, pending migrations and the review backlog. Releases after v6.3.0 also report activity by app and signs of a backup on this device. You still need to verify any separate copy. `doctor --migrate` applies the due migrations after a second, confirmed run. |
+| `doctor` | Check the app connection, hooks and recent activity. This is read-only. |
+| `doctor --vault` | Check notes, pending migrations and review work. The result is recorded on this device. Newer releases also report activity by app and signs of a backup. Verify a separate copy yourself. |
+| `doctor --migrate --plan` | Preview pending moves and format changes. |
+| `doctor --repair --plan` | Preview observation repairs and any background review blocks eligible for removal. |
+
+**Check `doctor --help` first.** If it lists `--plan`, omitting that flag
+**applies changes immediately**. Only `doctor --repair unsourced` moves lines
+without a verifiable source into the body, where they stop counting as evidence.
+Preview that choice with `doctor --repair unsourced --plan`.
+
+On v6.3.0 use `doctor --vault` for inspection. When you want to apply a change,
+follow the installed version’s instructions. If it asks for approval (exit 2),
+review the plan before repeating the command.
 
 ## Optional: connect Kiro
 
@@ -868,12 +890,17 @@ messages as well as notes. Only use your own private repository.
   finds and restarts the daemon by that path. It cannot find a daemon that was
   started with a relative path.
 
-**With v4.1.0 or newer, one command does it.**
-`python _governance/_engine/scripts/setup.py --apply --sync` checks the points
-above, then registers the daemon with this device's service manager (Task
-Scheduler, launchd or systemd) and starts it. It asks for confirmation the same
-way as in Step 2 (see the [setup tool](SETUP.md#설치-도구-setup)). The steps below
-do the same by hand.
+**Using the setup tool.** Keep the app options you chose in Step 2.
+Run `python _governance/_engine/scripts/setup.py --harness codex --sync`
+for a preview. With no remote, add `--apply` to register the local commit
+service. For remote sync, inspect `sync.origin` and **every** entry in
+`sync.push`. Make sure each repository is private and yours. For a new or
+changed remote, add `--apply --sync-targets ID`, replacing `ID` with the
+exact `sync.targets_id` you reviewed. If a target changes, check again.
+Older releases such as v6.3.0 omit this ID. Use `--sync --apply`, review
+all destinations and follow the confirmation prompt before rerunning it.
+The [setup tool](SETUP.md#설치-도구-setup) registers and starts the service.
+The steps below describe manual setup.
 
 Try one round first.
 
@@ -1100,8 +1127,8 @@ full design, see
 
 ## Keeping up to date
 
-Review and approve the update to the final version once. When crossing a major version,
-the updater installs its first stable release internally. For example, approving
+Choose the final version. When crossing a major version, the updater checks
+each step and installs its first stable release internally. For example, choosing
 `v6.1.4 → v7.2.3` installs `v7.0.0`, then its engine finishes the update to `v7.2.3`.
 Within one major the update is direct. Offline, use the complete release tree
 for both the entry and final releases. Preserve each tag's `release.json` and
@@ -1119,43 +1146,53 @@ Claude Code and Codex show a warning such as
 `New osk-system release v5.4.0 (this vault is on v5.3.0) — …`, ending with the link to
 that release's notes, at every session start until the agent records that it
 has taken the notice in. The agent does that by itself (`osk.update --ack`),
-and the record reaches your other devices by sync. Tell your agent **“Update OSK”**, and it goes through the
-steps below with you: it shows the changeset and waits for your approval.
+and the record reaches your other devices by sync. Tell your agent **“Update OSK”**
+to see the version and changes, including intermediate releases and the rules
+in `_governance`. After you review them, tell it which version to install.
 [OPERATE-AGENT](OPERATE-AGENT.md) is the agent's own guide for this, and for
 checks, features and removal. The
 check runs in the background, so the notice appears from the session after the
 check. To check right now, run `osk.update --check`, which only asks for the
 tags. To turn the checks off, add `"update_check": false` to `.osk/config.json`.
 
-Releases always come from the canonical repository, whatever your `origin` is.
+The updater uses the official HTTPS repository by default, independently of your
+vault's `origin`. A different source needs explicit review. In the second
+command below, replace `vX.Y.Z` with the exact tag you reviewed in the first.
 Run these from the vault root with `PYTHONPATH` set (Step 2). Before you move to
 a new major version, such as from v3 to v4, read [Upgrading](UPGRADING.md).
 
 macOS/Linux:
 
 ```bash
-.venv/bin/python -m osk.update            # report only: "version" (newest release) vs "current"
-.venv/bin/python -m osk.update --apply    # prints the changeset, changes nothing, exits 2
+.venv/bin/python -m osk.update                           # preview only
+.venv/bin/python -m osk.update --to vX.Y.Z --apply       # apply the reviewed release
 ```
 
 Windows (PowerShell):
 
 ```powershell
 .venv\Scripts\python.exe -m osk.update
-.venv\Scripts\python.exe -m osk.update --apply
+.venv\Scripts\python.exe -m osk.update --to vX.Y.Z --apply
 ```
 
-If `current` already equals `version`, you are up to date, so stop here.
-`--apply` would still ask for approval, with an empty changeset.
+The first command previews the release. If `current` already equals `version`,
+stop there. Review the changes before running the second command. If
+`osk.update --help` lists `--review-id`, you can add `--review-id <ID>` to
+the second command using the preview's `review_id`. It requires both `--to`
+and `--apply`. If the ID no longer matches, preview and review the new plan.
 
-Otherwise, the first `--apply` changes nothing; it only prints the changeset.
-The changeset shows the files to `add`, `update` and `remove`, and any
-documents you edited (`conflict`). The run then exits with code 2 and
-`"approval_required": true`.
-
-Read the changeset. If you agree with it, run **the same command again** within
-an hour: that run applies the update and exits 0. If the release or your files
-change in between, the updater asks for confirmation again.
+- With an explicit `--to` and no exceptions, a verified official release
+  can apply in one run, including its governance files. Check for exit code
+  0 and `ok: true`. Omitting `--to` requires confirmation even if a `pin`
+  selects the version in your settings.
+- If you see exit code 2 and `approval_required: true`, stop and review the
+  reasons and files. Examples include pending edits, conflicts, a custom
+  source, a downgrade and `--adopt`. Repeat the same command once within an
+  hour of the report only if you agree. A changed plan needs another review.
+  The updater already installed on this device controls the procedure.
+  For example, v6.3.0 still requires this confirmation when upgrading.
+- On errors, resolve the reported problem first. Repeating the command
+  cannot clear local engine edits or repair a damaged approval ledger.
 
 What the apply step handles for you:
 
@@ -1175,15 +1212,20 @@ After an update:
   every applied update, so that each MCP server loads the new engine. Until
   then, writes are refused with `Loaded version … ≠ version on disk` ("loaded engine ≠ engine
   on disk").
-- **Reinstall the requirements** if `_governance/_engine/requirements.txt` is in
-  the update list. Run the `pip install` line from Step 2 again.
+- **Check dependencies.** New updaters prepare and test a separate environment
+  when needed and keep the previous one. The report shows `environment_updated`
+  after a switch. An older updater such as v6.3.0 cannot do this on the first
+  upgrade. Check dependencies after that upgrade. If they changed or imports
+  fail, close running OSK sessions and run setup from the updated vault with
+  the same app and feature options as in Step 2.
 - **Commit** the updated files, or let the daemon do it.
-- **On other devices** that share this vault, do not run `osk.update`. Pull,
-  restart the sessions, and reinstall the requirements if they changed.
+- **On other devices** that share this vault, pull the files, check the local
+  dependencies with setup and restart your sessions. Run the update itself
+  on only one device.
 
-**Check:** `osk.update` without `--apply` now reports the same value for
-`current` and `version`. The report of the run that applied the update has a
-`health` section, which compares a check of the vault before and after.
+**Check:** `osk.update --to vX.Y.Z` without `--apply` now reports the same
+value for `current` and `version`. The apply report's `health` section
+compares a check of the vault before and after.
 Failures under `preexisting` were there before the update. Failures under
 `introduced` are ones only the new version's checks find, and that version's
 upgrade notes say what to do about them. `migrations` counts what
@@ -1229,7 +1271,7 @@ library.
 
 | Symptom | Fix |
 |---|---|
-| `osk.update --apply` exits with code 2 | This is expected: that run only shows the changeset. Review it and run the same command again within an hour. |
+| `osk.update --apply` exits with code 2 and `approval_required: true` | Review the selected version and changes. Only if you agree, repeat the same command once within an hour of the report. |
 | `[Aborted] Engine files have local edits …` | Engine files differ from the recorded baseline, or there is no baseline at all. See the note after this table. |
 | `The sync daemon lock is held, but no … process was found for this vault` | A daemon is running, but it was started with a relative path, so the updater cannot find it. Stop it, start it again with the absolute path, and rerun the update. |
 | Daemon exits with `Sync disabled — set SYNC_ENABLED=1 …` | Set `SYNC_ENABLED=1` in the daemon's environment. For a Windows task, use the `cmd.exe` action from [the sync section](#optional-sync-the-vault-with-git). |
@@ -1241,9 +1283,9 @@ About the `Engine files have local edits` error:
 - **The clone never recorded a baseline** because Step 2 was skipped or the
   clone came from `main`. Run `.venv/bin/python -m osk.update --apply --adopt`
   (Windows: `.venv\Scripts\python.exe -m osk.update --apply --adopt`), review
-  the changeset, then run the same command again. Each file it replaces is kept
-  as `<file>.local-<version>`; delete those copies if you never edited the
-  files.
+  the version and changes, then repeat the command once within an hour if
+  you agree. Each replaced file is kept as `<file>.local-<version>`. Delete
+  those copies if you never edited the files.
 - **You edited engine files yourself.** Undo the edits. Changes to the engine
   belong upstream.
 

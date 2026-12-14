@@ -32,7 +32,7 @@ HOW = (f"Find the source for each line and rewrite it in the observation section
        "Replace one line at a time with `update_node(name=<node title>, old_text=<exact line below>, "
        "new_text=<corrected line>)`. The node title is the file name in the path. Never invent a source. "
        "Leave the line unchanged if no source actually shows what it says.")
-LAST = ("Tell the user which lines remain after checking them all, then move those lines out of evidence "
+LAST = ("After checking the lines, ask the user before moving unverifiable lines out of evidence "
         "with `osk doctor --repair unsourced`. The text stays in the body under `## Unverified "
         "observations` and no longer counts as evidence.")
 TODO = {
@@ -75,7 +75,7 @@ TODO = {
                 "remaining text."),
     "mixed": ("Ask the user which lines are observations. If this section is ordinary prose, rename its "
               "heading. Otherwise, keep prose in the body and move only confirmed observation rows to "
-              "the final `# Observations` or `# 관측` section. Rerun `osk doctor --repair` to check the result."),
+              "the final `# Observations` or `# 관측` section. Run `osk doctor --repair --plan` to check the result."),
     "held": ("Repair skipped this node to protect a heading another node references, a unit preserved "
              "during distillation or a valid evidence line. Read the explanation and fix the node manually. "
              "Changing the extent of a referenced section makes the citation a candidate for recheck."),
@@ -208,8 +208,8 @@ def lines(vault: Vault, found: list[dict], day: str, demote: bool = False) -> li
             how += " The source checks above do not apply to mixed sections. Review those with the user."
     out = [f"# Observation section repair instructions — {day}", "",
            f"Items remaining {after}: {len(found)}." + how, "",
-           "These results are specific to this device. Rerun `osk doctor --repair` after correcting the "
-           "lines to regenerate this file.", ""]
+           "These results are specific to this device. Preview remaining work with `osk doctor --repair --plan`. "
+           "Running `osk doctor --repair` applies current fixes and refreshes this file.", ""]
     for kind in n:
         out += [f"## {TITLE[kind]} — count: {n[kind]}", "", TODO[kind], ""]
         if kind == "outside" and (idle := _unmounted(vault)):

@@ -20,10 +20,8 @@ vault 밖에는 사용자가 확인한 계획의 osk 등록 항목만 쓴다. �
 겹쳐 만들지 않는다. 설치 경로를 따로 기록하지 않고 지금 설정만 본다. 대상 파일은
 SETUP이 열거한다.
 
-확인은 `osk.update`와 같다. `--apply`의 첫 호출은 계획과 `approval_required`를 내고
-종료코드 2로 멈춘다. 사용자가 확인한 뒤 같은 명령을 1시간 안에 다시 부르면 계획이
-그대로일 때만 적용한다. 할 일이 없으면 확인 없이 끝난다. 한 앱의 누락된 훅만
-더하는 `--harness HOST --hooks-only`는 `--apply`를 주면 한 번에 적용한다.
+설치는 `--apply`로 한 번에 적용한다. 새 원격 전송은 계획의 fetch·push 주소를 모두
+확인해 `--sync-targets`로 지정해야 한다. 등록 해제만 남아 있는 확인표 절차를 쓴다.
 """
 from __future__ import annotations
 
@@ -36,6 +34,10 @@ import sys
 import time
 from datetime import datetime
 from pathlib import Path
+
+if __name__ == "__main__":
+    from . import env_boot
+    env_boot.dispatch()
 
 from . import (core, services, update, response_growth, sync_status, growth_ledger, worker_process, daemon_control,
                update_source, update_state, worker_preflight, worker_usage)
@@ -51,12 +53,8 @@ CONFIRM_WITHIN = 3600
 CHANGES = ("add", "replace", "remove")
 AT = "09:00"                      # 정기 실행의 기본 시각
 _NO_WINDOW = 0x08000000 if os.name == "nt" else 0
-INSTRUCTION = ("Stop here. Explain the plan to the user and get explicit confirmation. Cover the baseline, "
-               "protection of the governance region, MCP and hook changes for each host, the fork CLI, the "
-               "selected features (scheduled run command and time, sync daemon origin), the backup "
-               "location, and what the user needs to do (human). Do not rerun the command before "
-               "confirmation. Run the same command once more within an hour of confirmation to apply the "
-               "plan. If the plan changes in the meantime, ask for confirmation again.")
+INSTRUCTION = ("Explain which registrations and settings will be removed and get explicit confirmation. "
+               "Then repeat the same uninstall command within an hour. If the plan changes, ask again.")
 
 
 class SetupError(Exception):
@@ -466,27 +464,18 @@ def _sync_checks(vault: Vault) -> tuple[str | None, list[str], list[str]]:
         top = git("rev-parse", "--show-toplevel")
         if top.returncode or base.fold(top.stdout.strip()) != base.fold(str(vault.root)):
             return None, [], ["Vault is not the root of the Git repository — the daemon only runs at the repository root"]
-        url = git("remote", "get-url", "origin").stdout.strip() or None
-        pushes = [u.strip() for u in git("remote", "get-url", "--push", "--all", "origin").stdout.splitlines()
-                  if u.strip()] if url else []
+        url, pushes = vault_sync.remote_targets(vault.root)
         main = git("rev-parse", "--verify", "--quiet", "refs/heads/main").returncode == 0
         errors = [] if main else ["No local `main` branch — the daemon syncs only `main`"]
         if git("var", "GIT_COMMITTER_IDENT").returncode != 0:      # 데몬의 커밋이 쓰는 바로 그 판정
-            errors.append("No commit author configured — set `git config --global user.name` and `user.email` "
+            errors.append("No commit author configured — set `git config --local user.name` and `user.email` "
                           "(INSTALL-AGENT step 1). The daemon cannot commit without an author.")
         public = [u for u in dict.fromkeys([url, *pushes]) if u and update_state.is_canonical(u)]
         if public:
             errors.append("origin's fetch/push targets include the public upstream repository (" + ", ".join(public)
                           + ") — keep only a private repository")
-        elif url and main:
-            code, out, err = update_source.git_unattended(
-                ["-C", str(vault.root), "push", "--dry-run", "--porcelain", "origin", "main"], timeout=90)
-            # 원격이 앞서 있으면 거절(`[rejected]`)되지만 인증은 통과했다 — 데몬은 먼저 rebase한다.
-            if code and "[rejected]" not in out:
-                errors.append("Could not push without prompting — set up a credential helper, token, or ssh-agent: "
-                              + (err or out).strip()[-200:])
         return url, pushes, errors
-    except (OSError, subprocess.SubprocessError) as e:
+    except (OSError, RuntimeError, subprocess.SubprocessError) as e:
         return None, [], [f"Failed to execute git — {e}"]
 
 
@@ -505,7 +494,8 @@ def _sync(vault: Vault, manager, uninstall: bool) -> dict:
     if errors:
         return {"origin": url, "push": pushes, "error": "; ".join(errors)}
     same = vault_sync.targets_match(vault_sync.approved_targets(vault.root), url, pushes)
-    out = {"origin": url, "push": pushes,
+    identity = json.dumps([str(vault.root), url, sorted(pushes)], ensure_ascii=False).encode("utf-8")
+    out = {"origin": url, "push": pushes, "targets_id": core.sha256_bytes(identity),
            "targets": {"file": str(file), "action": "keep" if same else "record"},
            "task": services.plan(vault, manager, "sync", services.job(vault, "sync"), False)}
     leftover = canonical_workflows(vault)
@@ -517,15 +507,38 @@ def _sync(vault: Vault, manager, uninstall: bool) -> dict:
     return out
 
 
-def _release(vault: Vault) -> str:
+def _verify_sync(vault: Vault, part: dict, *, probe: bool = False) -> str | None:
+    """계획은 원격에 접속하지 않는다. 동의한 전송 대상에 대해서만 무인 push 가능 여부를 본다."""
     try:
-        version = json.loads((vault.root / update_state.ATTESTATION).read_text(encoding="utf-8"))["version"]
+        url, pushes = vault_sync.remote_targets(vault.root)
+        if (not vault_sync.targets_match(part, url, pushes)
+                or part["targets"]["action"] == "keep"
+                and not vault_sync.targets_match(vault_sync.approved_targets(vault.root), url, pushes)):
+            return "Sync targets changed. Review the current fetch and push destinations with --sync."
+        if probe and url:
+            code, out, err = update_source.git_unattended(
+                ["-C", str(vault.root), "push", "--dry-run", "--no-verify", "--porcelain", "origin", "main"],
+                timeout=90)
+            # A remote ahead of main may reject the push even though authentication succeeded.
+            if code and "[rejected]" not in out:
+                return "Could not push without prompting. Check access to each private repository. " + (err or out)[-200:]
+    except (OSError, RuntimeError, subprocess.SubprocessError) as e:
+        return f"Failed to verify sync targets: {e}"
+    return None
+
+
+def _release(vault: Vault) -> tuple[str, str]:
+    """The installation ZIP keeps the original release.json, even for omitted upstream files."""
+    try:
+        # release.py writes LF. Only undo a Windows checkout's CRLF conversion.
+        data = (vault.root / update_state.ATTESTATION).read_bytes().replace(b"\r\n", b"\n")
+        version = json.loads(data.decode("utf-8"))["version"]
     except (OSError, ValueError, KeyError, TypeError) as e:
         raise SetupError(f"Failed to read release version from {update_state.ATTESTATION}: {e} — did you "
                          "clone a release tag?")
     if not update_source.semver(version):
         raise SetupError(f"Version in {update_state.ATTESTATION} is not an official release: {version!r}")
-    return version
+    return version, core.sha256_bytes(data)
 
 
 def _baseline(vault: Vault, uninstall: bool) -> dict | None:
@@ -539,11 +552,21 @@ def _baseline(vault: Vault, uninstall: bool) -> dict | None:
     if current:
         return {"state": "recorded", "current": current}
     try:
-        version = _release(vault)
+        version, attestation = _release(vault)
         rep = update.run(vault, ref=version)
     except (SetupError, update_state.UpdateError, OSError) as e:
         return {"state": "error", "error": str(e)}
-    return {"state": "record", "version": version, "review_id": rep["review_id"],
+    reasons = rep.get("approval_reasons")
+    if not rep.get("ok") or not rep.get("review_id") or reasons != []:
+        return {"state": "error", "version": version, "approval_reasons": reasons,
+                "error": f"Review the update plan for {version} separately before setup. "
+                         + str(reasons or rep.get("error") or "Could not verify the release plan.")}
+    if (rep.get("version") != version or (rep.get("origin") or {}).get("kind") != "official"
+            or rep.get("attestation") != attestation):
+        return {"state": "error", "version": version,
+                "error": f"The installed release.json does not match the official release for {version}. "
+                         "Check the installation archive before running setup again."}
+    return {"state": "record", "version": version, "attestation": attestation, "review_id": rep["review_id"],
             "files": rep.get("files"), "rebaseline": len(rep.get("rebaseline") or []),
             "add": len(rep.get("add") or []), "update": len(rep.get("update") or []),
             "conflict": len(rep.get("conflict") or []),
@@ -638,11 +661,11 @@ def _extras_human(vault: Vault, extras: dict) -> list[str]:
         else:
             steps.append("No remote is configured, so the daemon only commits locally. There is no copy "
                          "outside this device. To enable pushes, add a private repository as origin and "
-                         "rerun `setup.py --apply --sync` to verify it (docs/OPERATE-AGENT.md).")
+                         "review the destinations with `setup.py --sync` (docs/OPERATE-AGENT.md).")
     if recording:
-        steps.append("The daemon syncs only with the fetch/push targets you just confirmed "
-                     "(`.osk/sync-targets.json`). If you change origin or the push targets, rerun `setup.py "
-                     "--apply --sync` to confirm the new targets.")
+        steps.append("The daemon uses the destinations in `.osk/sync-targets.json`. Review changes with "
+                     "`setup.py --sync`. After approving every destination, pass "
+                     "`--sync --sync-targets <sync.targets_id> --apply`.")
     if any((extras.get(k) or {}).get("task", {}).get("backend") == "systemd"
            and extras[k]["task"].get("action") in ("add", "replace") for k in ("schedule", "sync")):
         steps.append("To keep it running after logout, run `loginctl enable-linger $USER`")
@@ -725,22 +748,18 @@ def _backup(path: Path, stamp: str) -> str | None:
 
 
 def _record_baseline(vault: Vault, b: dict) -> dict:
-    """확인한 기준선 계획을 적용한다. 사용자가 확인한 이 setup 계획이 그 갱신 계획의
-    `review_id`를 담았으므로, 그것을 갱신의 확인표에 적고 적용을 한 번만 부른다. 갱신은
-    잠금 안에서 계획을 다시 세워 그 `review_id`일 때만 적용한다. 그 사이 계획이
-    바뀌었으면 적용하지 않고, 사용자에게 보이지 않은 새 계획의 확인표도 남기지 않는다."""
+    """갱신이 잠금 안에서 계획과 허용 여부를 다시 검증한다. 별도 갱신의 확인표는 건드리지 않는다."""
     version = b["version"]
     try:
-        update.confirm(vault, b["review_id"])
-        rep = update.run(vault, ref=version, apply=True)
-    except update_state.UpdateError as e:
-        update.withdraw(vault)
+        if _release(vault) != (version, b["attestation"]):
+            return {"ok": False, "error": "The installed release.json changed. Review setup again."}
+        rep = update.run(vault, ref=version, apply=True, baseline_review_id=b["review_id"])
+        current = update_state.current_version(vault)
+    except (OSError, ValueError, SetupError, update_state.UpdateError) as e:
         return {"ok": False, "error": str(e)}
-    if rep.get("approval_required"):
-        update.withdraw(vault)
-        return {"ok": False, "error": ("The baseline plan changed after confirmation — it was not applied. Re-plan setup and get "
-                                       "confirmation again")}
-    return {"ok": bool(rep.get("ok")), "current": update_state.current_version(vault),
+    if not rep.get("ok") or rep.get("approval_required") or current != version:
+        return {"ok": False, "error": rep.get("error") or "Could not verify the planned baseline. Review the update plan."}
+    return {"ok": True, "current": current,
             "governance_protected": rep.get("governance_protected")}
 
 
@@ -838,9 +857,15 @@ def _activation_step(vault: Vault, name: str) -> dict:
 def _apply(vault: Vault, p: dict) -> dict:
     stamp = datetime.now(core.KST).strftime("%Y%m%d-%H%M%S")
     done, backups, pending = [], [], []
+    if "sync" in p and not p["uninstall"]:
+        error = _verify_sync(vault, p["sync"], probe=True)
+        if error:
+            return {**report(p), "ok": False, "applied": False, "errors": [error]}
     if p["baseline"] and p["baseline"].get("state") == "record":
         result = _record_baseline(vault, p["baseline"])
         done.append({"step": "baseline", **result})
+        if not result["ok"]:
+            return {**report(p), "ok": False, "applied": False, "steps": done}
     for item in p["hosts"]:
         start = len(done)
         adapter, mcp, hooks = adapters.get(item["harness"]), item["mcp"], item["hooks"]
@@ -944,6 +969,9 @@ def _write_targets(vault: Vault, part: dict, uninstall: bool) -> dict:
                 path.unlink(missing_ok=True)
                 sync_status.lock_path(vault.root, sync_status.STATUS).unlink(missing_ok=True)
                 return {**step, "ok": True, "action": "remove"}
+            error = _verify_sync(vault, part)
+            if error:
+                return {**step, "ok": False, "error": error}
             path.parent.mkdir(parents=True, exist_ok=True)
             core.atomic_write(path, json.dumps(
                 {"origin": part["origin"], "push": part["push"], "at": time.strftime("%Y-%m-%dT%H:%M:%S%z")},
@@ -976,6 +1004,9 @@ def _apply_extras(vault: Vault, p: dict, stamp: str) -> list[dict]:
             if not all(w["ok"] for w in written):
                 continue
         targets = (part.get("targets") or {}).get("action") if kind == "sync" else None
+        if targets == "keep" and (error := _verify_sync(vault, part)):
+            out.append({"step": "remote sync targets", "ok": False, "error": error})
+            continue
         if targets == "record":
             written = _write_targets(vault, part, False)
             out.append(written)
@@ -1154,8 +1185,10 @@ def _hooks_only(vault: Vault, adapter, apply: bool) -> tuple[dict, int]:
 
 def run(vault: Vault, *, apply: bool = False, uninstall: bool = False, only: list[str] | None = None,
         fork: bool | None = None, schedule: str | None = None, at: str = AT,
-        sync: bool = False, hooks_only: bool = False) -> tuple[dict, int]:
-    """(보고, 종료코드). 계획은 0, 확인 요청은 2, 적용 실패는 1."""
+        sync: bool = False, hooks_only: bool = False, sync_targets: str | None = None) -> tuple[dict, int]:
+    """(보고, 종료코드). 계획은 0, 해제 확인 요청은 2, 적용 실패는 1."""
+    if sync_targets is not None and (not sync or uninstall or not apply):
+        return {"ok": False, "applied": False, "errors": ["Use --sync-targets only with --sync --apply."]}, 1
     if hooks_only:
         if not only or len(only) != 1 or uninstall or fork is not None or schedule is not None or sync or at != AT:
             return {"ok": False, "applied": False,
@@ -1166,21 +1199,35 @@ def run(vault: Vault, *, apply: bool = False, uninstall: bool = False, only: lis
         return report(p), 0
     if not p["ok"]:
         return {**report(p), "applied": False}, 1
+    if sync and not uninstall:
+        part = p["sync"]
+        new_remote = part["origin"] and part["targets"]["action"] == "record"
+        if (new_remote or sync_targets is not None) and sync_targets != part["targets_id"]:
+            return {**report(p), "ok": False, "applied": False,
+                    "errors": ["Sync destinations need your approval. Review sync.origin and every entry in "
+                               "sync.push. After verifying they are private, use --sync-targets with the "
+                               "exact sync.targets_id from the reviewed plan."]}, 1
     if not p["changes"]:
         return {**report(p), "applied": False, "note": _unchanged(p)}, 0
+    if uninstall and not _uninstall_confirmed(vault, p["review_id"]):
+        return {**report(p), "ok": False, "approval_required": True, "instruction": INSTRUCTION}, 2
+    result = _apply(vault, p)
+    return result, 0 if result["ok"] else 1
+
+
+def _uninstall_confirmed(vault: Vault, review_id: str) -> bool:
     ticket = core.local_lock_path(TICKET, vault.root)
     try:
         pending = json.loads(ticket.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         pending = {}
-    if (not isinstance(pending, dict) or pending.get("review_id") != p["review_id"]
+    if (not isinstance(pending, dict) or pending.get("review_id") != review_id
             or not isinstance(pending.get("at"), (int, float))
             or not 0 <= time.time() - pending["at"] < CONFIRM_WITHIN):
-        core.atomic_write(ticket, json.dumps({"review_id": p["review_id"], "at": time.time()}).encode())
-        return {**report(p), "ok": False, "approval_required": True, "instruction": INSTRUCTION}, 2
+        core.atomic_write(ticket, json.dumps({"review_id": review_id, "at": time.time()}).encode())
+        return False
     ticket.unlink(missing_ok=True)   # 한 번만 — 실패한 적용도 새 확인을 요구한다
-    result = _apply(vault, p)
-    return result, 0 if result["ok"] else 1
+    return True
 
 
 def _unchanged(p: dict) -> str:
@@ -1259,8 +1306,7 @@ def _pick_hosts() -> list[str]:
 def _interactive(vault: Vault, uninstall: bool, only: list[str] | None, choices: dict) -> int:
     """마법사 — 고를 기능을 묻고, 계획을 보여 주고, 단말에서 확인받아 적용한다(선택 경로)."""
     if not sys.stdin.isatty():
-        sys.exit("Aborted — --interactive requires an interactive terminal. Agents must use the two-step "
-                 "--apply procedure")
+        sys.exit("Aborted — --interactive requires an interactive terminal. Review the plan without --apply.")
     if not uninstall and not only:
         only = _pick_hosts()
     if not uninstall and choices["schedule"] is None and not choices["sync"]:
@@ -1284,9 +1330,10 @@ def _interactive(vault: Vault, uninstall: bool, only: list[str] | None, choices:
 
 def main(argv: list[str] | None = None) -> int:
     vault = Vault.open()
-    ap = argparse.ArgumentParser(prog="setup", description="Connect osk to harnesses on this device")
+    ap = argparse.ArgumentParser(prog="setup", description="Connect osk to harnesses on this device",
+                                  allow_abbrev=False)
     ap.add_argument("--apply", action="store_true",
-                    help="Apply the plan. Except for --hooks-only, the first run asks for confirmation.")
+                    help="Install immediately. Omit for a preview. Uninstall requires separate confirmation.")
     ap.add_argument("--hooks-only", action="store_true",
                     help="Add missing hooks for one --harness HOST. Use --apply to write them immediately.")
     ap.add_argument("--uninstall", action="store_true", help="Remove only the osk registrations for this vault")
@@ -1305,9 +1352,12 @@ def main(argv: list[str] | None = None) -> int:
                           "selected harness."))
     ap.add_argument("--at", help=f"Scheduled run time (24-hour HH:MM, default: {AT})")
     ap.add_argument("--sync", action="store_true",
-                    help=("Register the Git sync daemon as a persistent service (origin must be a private "
-                          "repository)"))
+                    help="Register the Git sync daemon for local commits or approved private destinations.")
+    ap.add_argument("--sync-targets", metavar="ID",
+                    help="Approve the reviewed sync.targets_id for --sync --apply. Required for new remotes.")
     a = ap.parse_args(argv)
+    if a.sync_targets is not None and (not a.sync or not a.apply or a.uninstall):
+        ap.error("--sync-targets requires --sync --apply and cannot be used with --uninstall")
     if a.hooks_only and (a.interactive or a.at is not None):
         ap.error("--hooks-only cannot be combined with --interactive or --at")
     if a.uninstall and a.fork is False:
@@ -1319,7 +1369,8 @@ def main(argv: list[str] | None = None) -> int:
         if a.apply:
             ap.error("--interactive and --apply cannot be used together")
         return _interactive(vault, a.uninstall, a.harness, choices)
-    out, code = run(vault, apply=a.apply, uninstall=a.uninstall, only=a.harness, hooks_only=a.hooks_only, **choices)
+    out, code = run(vault, apply=a.apply, uninstall=a.uninstall, only=a.harness, hooks_only=a.hooks_only,
+                    sync_targets=a.sync_targets, **choices)
     sys.stdout.buffer.write((json.dumps(out, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
     return code
 

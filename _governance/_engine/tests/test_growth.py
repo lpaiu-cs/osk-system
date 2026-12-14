@@ -16,7 +16,10 @@ from growth_cases.queues import QueueCases
 class GrowthTests(RecheckCases, PacketCases, WorkerCases, QueueCases, unittest.TestCase):
 
     def check_case(self, source):
-        with tempfile.TemporaryDirectory(prefix="osk-growth-test-") as directory:
+        with tempfile.TemporaryDirectory(prefix="osk-growth-test-") as sandbox:
+            # Some harness transcripts must live outside the mini-vault. Keep those siblings private to this case.
+            directory = os.path.join(sandbox, "vault")
+            os.mkdir(directory)
             env = dict(os.environ, OSK_VAULT_ROOT=directory, PYTHONPATH=str(ENGINE),
                        PYTHONDONTWRITEBYTECODE="1", TEMP=directory, TMP=directory, OSK_HOOK_WORKER="0")
             result = subprocess.run([sys.executable, "-B", "-c", BOOT + textwrap.dedent(source)],

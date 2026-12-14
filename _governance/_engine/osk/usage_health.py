@@ -8,7 +8,7 @@ import subprocess
 from collections import Counter
 from pathlib import Path
 
-from . import conversation_capture, daemon_control, placement, sync_status
+from . import conversation_capture, daemon_control, env_boot, placement, sync_status
 from .harness.base import engine_dir, venv_python
 from .vault import Vault
 
@@ -119,6 +119,8 @@ def _environment(vault: Vault) -> dict:
     python = venv_python(vault)
     if not python.is_file():
         return {"state": "missing_venv"}
+    if (vault.root / env_boot.POINTER).exists():
+        python = env_boot.selected(vault.root)
     # Probe the vault interpreter even when the caller runs in another environment.
     code = ("import importlib.util as u,json,sys\n"
             "mods=['mcp','pydantic','yaml','rank_bm25','numpy','zstandard']\n"

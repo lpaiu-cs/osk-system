@@ -27,10 +27,9 @@ import json
 import os
 import re
 import subprocess
-import sys
 from collections import Counter
 
-from . import contract, core, evidence, health_keys, placement, roots
+from . import contract, core, evidence, health_keys, placement, roots, update_env
 from .vault import Vault
 
 # 노드 2천6백 개인 vault에서 검증이 8초, 남은 이행을 세는 데 17초다(2026-12-06 실측). 훨씬 큰 vault도
@@ -95,7 +94,7 @@ def measure(vault: Vault, migrations: bool = True) -> dict:
         return {"error": f"No engine is installed in this vault: {engine}"}
     env = {**os.environ, "OSK_VAULT_ROOT": str(vault.root), "PYTHONPATH": str(engine)}
     try:
-        r = subprocess.run([sys.executable, "-m", "osk.cli", "doctor", "--health", "full" if migrations else "checks"],
+        r = subprocess.run([str(update_env.python(vault)), "-m", "osk.cli", "doctor", "--health", "full" if migrations else "checks"],
                            capture_output=True, env=env, cwd=engine, timeout=TIMEOUT, creationflags=_NO_WINDOW)
     except (OSError, subprocess.SubprocessError) as e:
         return {"error": f"{type(e).__name__}: {e}"[:300]}
@@ -208,8 +207,8 @@ def _instruction(introduced: int, preexisting: int, migrations: dict, unread: di
                     "that these findings first appeared after the update.")
     if migrations:
         said.append(f"Pending migrations by type: {len(migrations)}. Total items: {sum(migrations.values())} "
-                    "(migrations). Run `osk doctor --migrate` to see the plan. Repeat the command after the "
-                    "user confirms to apply it.")
+                    "(migrations). Preview with `osk doctor --migrate --plan`. If requested, apply once with "
+                    "`osk doctor --migrate`.")
     if unread:
         said.append(f"Migration types with unknown target counts: {len(unread)} (migrations_unread). Show "
                     "the user why.")
@@ -218,8 +217,8 @@ def _instruction(introduced: int, preexisting: int, migrations: dict, unread: di
                     "cause them. With the user's consent, run `osk doctor --vault` to locate each issue.")
     if (repairs or {}).get("mechanical"):
         said.append(f"Observation section issues that can be repaired automatically: {repairs['mechanical']} "
-                    "(repairs). Run `osk doctor --repair` to see the plan. Repeat the command after the "
-                    "user confirms to apply the repairs.")
+                    "(repairs). Preview with `osk doctor --repair --plan`. If requested, apply once with "
+                    "`osk doctor --repair`. This can also lift reverified false containment alerts.")
     return " ".join(said)
 
 
@@ -287,7 +286,7 @@ def compare(before: dict, after: dict, *, cleared: list[str] | None = None) -> d
     if clean:
         said.append(f"Runs for {', '.join(clean)} passed this version’s checks, but the block remains. "
                     "Recheck with `osk doctor --vault`. If the block can be lifted, view the plan with `osk "
-                    "doctor --repair`.")
+                    "doctor --repair --plan`.")
     blocked = [f"{r['harness']}({r['basis']})" for r in rows if r["basis"] != "clean"]
     if blocked:
         said.append(f"The update did not unblock background review for {', '.join(blocked)}. Check the "

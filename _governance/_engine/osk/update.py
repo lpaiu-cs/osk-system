@@ -3,8 +3,8 @@
 구현 근거: Mechanism §1-2(정본과 갱신), 시행령 §10 6항(인스턴스는 갱신으로
 정본 릴리스를 받아들이고, 비준증빙에 없는 것은 받지 않는다).
 
-기본 동작은 **보고**다. 첫 `--apply`는 변경집합을 제시하고 거부한다.
-사용자 명시 재승인 뒤 같은 변경집합의 재시도 한 번만 비대화형 적용한다.
+기본 동작은 **보고**다. 사용자가 변경을 검토하고 지정한 정식 판본만 한 번에 수용한다.
+예외는 변경집합을 먼저 제시하고 명시 재승인 뒤 같은 변경집합의 재시도 한 번만 허용한다.
 
 축의 분리 — 데이터 동기화 데몬은 인스턴스 자신의 원격만 다루고(vault_sync),
 갱신은 정본 저장소에서 프레임워크를 받는다. 두 축은 섞이지 않는다.
@@ -35,9 +35,13 @@ from __future__ import annotations
 import argparse, json, os, sys, tempfile, time
 from pathlib import Path
 
-from .core import ledger_append, ledger_damage, ledger_read, sha256_file, sha256_bytes, posix_rel, local_lock_path
+if __name__ == "__main__":
+    from . import env_boot
+    env_boot.dispatch()
+
+from .core import canon_rel, ledger_append, ledger_damage, ledger_read, sha256_file, sha256_bytes, posix_rel, local_lock_path
 from .core import fsync_dir as _fsync_dir, mkdirs_durable as _mkdirs_durable
-from . import (approvals, daemon_control, epoch, update_check, update_health, update_plan, update_route, update_source,
+from . import (approvals, daemon_control, epoch, update_check, update_env, update_health, update_plan, update_route, update_source,
                update_state, update_txn, approval_acts, region_tree, worker_preflight)
 from .errors import LedgerDamage
 from .harness.base import engine_dir
@@ -67,24 +71,44 @@ def _attach_workflow_warning(vault: Vault, rep: dict) -> dict:
 
 def run(vault: Vault, source: str | None = None, ref: str | None = None,
         bundle: str | None = None, apply: bool = False,
-        adopt: bool = False) -> dict:
-    """기본은 보고. `apply`면 **가장 먼저** mutation 잠금을 잡고 미완료 트랜잭션을
-    복구한 뒤에야 상태를 판정한다(Mechanism §1-2 7항) — 복구가 판정 뒤에 오면
-    half-applied 상태가 drift·adopt 거부로 오판되어 복구에 도달하지 못한다."""
+        adopt: bool = False, *, baseline_review_id: str | None = None,
+        review_id: str | None = None, before_apply=None) -> dict:
+    """Apply a reviewed release. Recover an unfinished transaction before judging the next plan."""
+    if review_id is not None and (not apply or not ref or baseline_review_id is not None):
+        raise update_state.UpdateError("--review-id requires --to and --apply on a regular update.")
+
+    def plan():
+        report = _run_locked(vault, source, ref, bundle, False, adopt, direct=True)
+        # A configured pin or the latest tag isn't a version selected by the user.
+        # Keep this invocation detail out of the ID so the same plan can be pinned
+        # with --to after a read-only preview, including across major versions.
+        if not ref and report["origin"]["kind"] == "official":
+            report["approval_reasons"].append("version_not_specified")
+        return report
+
     if not apply:
-        return _attach_workflow_warning(vault, _run_locked(vault, source, ref, bundle, False, adopt))
-    reviewed = None
-    # The first attempt must show the plan while the daemon and MCP can stay up.
-    # Crash recovery is different: restore the already-authorized pre-image first.
-    if not update_txn.txn_manifest(vault).exists():
-        preview = _run_locked(vault, source, ref, bundle, False, adopt)
+        return _attach_workflow_warning(vault, plan())
+    # Setup has already previewed this exact plan. Only the locked check remains.
+    reviewed = baseline_review_id
+    # Consume the exception ticket before fetching again. Even a failed fetch
+    # takes the one retry. Setup never issues, borrows or discards such a ticket.
+    if update_txn.txn_manifest(vault).exists():
+        if baseline_review_id is not None:
+            raise update_state.UpdateError("Recover the unfinished update before recording a setup baseline.")
+    elif baseline_review_id is None:
         with daemon_control.exclusive(local_lock_path("osk-update-review.lock", vault.root),
                         "Another update check is underway — retry shortly"):
-            if confirmed(vault) != preview["review_id"]:
-                return _attach_workflow_warning(vault, _request_approval(vault, preview))
-            # One retry only; even a failed apply needs fresh consent.
-            local_lock_path(CONFIRMATION, vault.root).unlink()
+            prior = confirmed(vault)
+            withdraw(vault)
+            preview = plan()
             reviewed = preview["review_id"]
+            if review_id is not None and review_id != reviewed:
+                raise update_state.UpdateError("The update differs from the reviewed plan. Preview without "
+                                               "--apply or --review-id and review the changes again.")
+            if preview["approval_reasons"] and prior != reviewed:
+                return _attach_workflow_warning(vault, _request_approval(vault, preview))
+    if reviewed is not None and before_apply is not None:
+        before_apply()
     # 잠금 순서는 데몬과 같다: **싱글턴 → mutation**. 싱글턴(osk-sync.lock)은
     # probe로 잠깐 잡았다 놓으면 그 틈에 구버전 데몬이 떠 버리므로(TOCTOU),
     # 갱신 **수명 내내 보유**한다 — 구·신 데몬 모두 이 잠금을 먼저 잡기 때문에
@@ -107,7 +131,8 @@ def run(vault: Vault, source: str | None = None, ref: str | None = None,
                 pass                    # 저널이 손상돼 기록을 못 남겨도 **파일
                                         # 복구는 유효하다**. 손상 자체는 아래
                                         # 정상 경로의 엄격 판독이 보고한다.
-        rep = _run_locked(vault, source, ref, bundle, True, adopt, reviewed)
+        rep = _run_locked(vault, source, ref, bundle, True, adopt, reviewed, direct=True,
+                          baseline=baseline_review_id is not None)
         if rep.get("applied"):
             rep["engine_rev"] = epoch.measure_at(engine_dir(vault))
         if recovered:
@@ -129,9 +154,7 @@ CONFIRMATION = "osk-update-confirmation.json"   # 기기 로컬 확인표 {revie
 
 
 def confirm(vault: Vault, review_id: str) -> None:
-    """이 갱신 계획이 확인됐다고 적는다 — 1시간 안의 다음 `--apply` 한 번이, 잠금 안에서
-    다시 세운 계획이 이 `review_id`일 때만 적용한다. 설치 도구(`osk.setup`)는 사용자가
-    확인한 자기 계획에 담긴 `review_id`를 여기 적고 적용을 한 번만 부른다."""
+    """예외 계획의 확인 지점. 1시간 안에 같은 변경집합을 한 번 재시도할 수 있다."""
     update_txn.write_atomic(local_lock_path(CONFIRMATION, vault.root), json.dumps(
         {"review_id": review_id, "at": time.time()}).encode())
 
@@ -157,16 +180,23 @@ def withdraw(vault: Vault) -> None:
 def _request_approval(vault: Vault, report: dict) -> dict:
     """A workflow checkpoint, not proof of a human utterance or a security boundary."""
     confirm(vault, report["review_id"])
+    local = any(hop["governance"].get("base") and (hop["governance"].get("unattested")
+                or hop["governance"]["state"] == "pending") for hop in report.get("steps", [report]))
     return dict(report, ok=False, approval_required=True, instruction=(
         "Stop here. Explain to the user what this update changes and why the harness must be restarted, "
         "then ask for explicit approval again. Prior approval of the implementation or release does not "
         "cover this update. Do not retry automatically until the user approves. To apply the update, run "
-        "the same command once more within an hour of approval. The update stops this vault's sync daemon "
+        "the same command once more within an hour of this report. If using --review-id, pass the ID "
+        "of the newly reviewed plan. The update stops this vault's sync daemon "
         "and restarts it when finished. If the release or local changeset changes, or if the update fails, "
         "ask for confirmation again. Tell the user that the update also rechecks blocked background reviews "
         "on this device. A block is lifted automatically only if the same recorded run log passes the new "
         "checks. After the update, restart the MCP server in every connected harness."
-        + _PROTECT_NOTE.get(report.get("governance", {}).get("protect"), "")))
+        + (" No version was specified. Review the selected version and all intermediate changes."
+           if "version_not_specified" in report["approval_reasons"] else "")
+        + _PROTECT_NOTE.get(report.get("governance", {}).get("protect"), "")
+        + (" Explain existing_changes and unattested paths at each step. Acceptance includes the entire "
+           "resulting governance region, including retained local changes." if local else "")))
 
 
 # 통치 구획 지정 여부는 확인 대상의 일부다 — 사용자가 무엇에 답하는지 알게 한다.
@@ -175,8 +205,7 @@ _PROTECT_NOTE = {
                  "with its contents exactly as specified in the ratification attestation. Subsequent local "
                  "edits to governance documents will appear as pending.",
     "withheld": " Also tell the user that this update will leave the governance region unprotected because "
-                "local content differs from the ratification attestation (governance.unattested) or the "
-                "approval ledger is damaged. If the ledger is damaged, restore it manually first. After "
+                "local content differs from the ratification attestation (governance.unattested). After "
                 "reviewing the differences, the user can run `osk protect _governance` in an interactive "
                 "terminal to protect the region.",
 }
@@ -185,7 +214,12 @@ _PROTECT_NOTE = {
 def _governance_review(vault: Vault, tree: Path, p: dict, side_write: list, ad_write: list,
                        targets: list, rel: dict) -> dict:
     """Hash the exact post-update region, including pre-existing local changes."""
-    recs = approvals.records(vault)
+    try:
+        recs = approvals.records(vault)
+    except (OSError, ValueError) as exc:
+        raise update_state.UpdateError(f"Could not read the approval ledger: {exc}") from exc
+    if approvals.ledger_is_damaged(vault, recs):
+        raise update_state.UpdateError("The approval ledger is damaged. Restore it before applying an update.")
     state = approvals.state(vault, "_governance", recs)
     if state == "stale":
         raise update_state.UpdateError("The approved snapshot of the governance region is stale — the user "
@@ -206,6 +240,14 @@ def _governance_review(vault: Vault, tree: Path, p: dict, side_write: list, ad_w
     out = {"state": state, "base": base, "before": before,
            "after": sha256_bytes(region_tree.manifest_blob(sorted(files.items()))),
            "existing_changes": prior if state == "pending" else None}
+    # Even a clean approved snapshot can include local-only files. Always check the
+    # entire resulting region against the release, including prior approvals.
+    attested = {dest: rel["files"][src] for src, dest in targets
+                if dest.startswith("_governance/")
+                and not region_tree.excluded_rel(dest, "_governance")}
+    diff = sorted(k for k in files.keys() | attested.keys() if files.get(k) != attested.get(k))
+    if diff:
+        out["unattested"] = diff[:20]
     if state != "unprotected":
         return out
     # 통치 구획은 상설 보호영역이다(헌법 10조 1항). 지정 이력이 없는 설치에서는
@@ -216,14 +258,7 @@ def _governance_review(vault: Vault, tree: Path, p: dict, side_write: list, ad_w
     if any(r.get("region") == "_governance" for r in recs):
         out["protect"] = "released"
         return out
-    attested = {dest: rel["files"][src] for src, dest in targets
-                if dest.startswith("_governance/")
-                and not region_tree.excluded_rel(dest, "_governance")}
-    diff = sorted(k for k in files.keys() | attested.keys()
-                  if files.get(k) != attested.get(k))
-    out["protect"] = "withheld" if diff or approvals.ledger_is_damaged(vault, recs) else "establish"
-    if diff:
-        out["unattested"] = diff[:20]
+    out["protect"] = "withheld" if diff else "establish"
     return out
 
 
@@ -265,7 +300,7 @@ def _release_steps(vault, cfg, source, ref, bundle, directory):
                     f"{parent}. osk-system-{tag}.tar.gz is for new installations.")
             tree = update_source.fetch_bundle(str(entry), dest)
         steps.append((tree, tag))
-    return current, steps
+    return current, installed, steps
 
 
 def _attested(vault: Vault, tree: Path, self_tag: str | None) -> tuple:
@@ -299,12 +334,17 @@ def _review_id(vault: Vault, out: dict, _dests: set, side_write: list, ad_write:
     """확인의 대상을 내용에 묶는 값 — 계획, 건드릴 자리의 지금 내용, 저널."""
     # Bind consent to content, not mtime or the version label. The second read
     # under the mutation lock catches changes during the confirmation window.
-    paths = sorted(_dests | {s for _, s in side_write + ad_write}
-                   | {posix_rel(d / ".gitkeep", vault.root) for d in skel})
+    checked = _dests | {s for _, s in side_write + ad_write} | {posix_rel(d / ".gitkeep", vault.root) for d in skel}
+    if out["current"] is None:
+        # The entry attestation can be KEEP (not deployed). It still identifies
+        # the release the user chose to install before there is a journal.
+        checked.add(update_state.ATTESTATION)
+    paths = sorted(checked)
     local = [(path, sha256_file(vault.root / path) if (vault.root / path).is_file()
               else "directory" if (vault.root / path).exists() else None) for path in paths]
     identity = {"root": str(vault.root), "plan": out, "local": local,
-                "adopt": adopt, "journal": update_txn.journal_lenient(vault)}
+                "adopt": adopt, "journal": update_txn.journal_lenient(vault),
+                "approvals": approvals.records(vault)}
     return sha256_bytes(json.dumps(
         identity, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode())
 
@@ -360,10 +400,44 @@ def _journal_done(vault: Vault, txn: str, v: str, p: dict, applied: list, remove
         "conflicts": len(sidecars)})
 
 
+def _policy(out: dict, origin: dict, installed: str | None, adopt: bool) -> None:
+    """Apply the same rules to each hop. Aggregate changes can hide an intermediate conflict."""
+    reasons = []
+    if origin["kind"] != "official":
+        reasons.append("unverified_source")
+    if adopt:
+        reasons.append("adopt")
+    for hop in out.get("steps", [out]):
+        gov = hop["governance"]
+        if installed and update_source.semver(hop["version"]) < update_source.semver(installed):
+            reasons.append("downgrade")
+        installed = hop["version"]
+        if gov["state"] != "clean" and gov.get("protect") != "establish":
+            reasons.append(gov.get("protect", gov["state"]))
+        if gov.get("unattested"):
+            reasons.append("unattested")
+        reasons.extend(k for k in ("conflict", "remove_conflict", "sidecar_held") if hop.get(k))
+    out.update(apply_policy="verified-release", origin=origin, approval_reasons=list(dict.fromkeys(reasons)))
+
+
+def _changed(vault, report, baseline):
+    if baseline:
+        raise update_state.UpdateError("The setup baseline changed under the update lock. Review setup again.")
+    report["approval_reasons"] = [*report.get("approval_reasons", []), "changeset_changed"]
+    return _request_approval(vault, report)
+
+
 def _run_locked(vault: Vault, source: str | None, ref: str | None, bundle: str | None,
-                apply: bool, adopt: bool, reviewed: str | None = None) -> dict:
+                apply: bool, adopt: bool, reviewed: str | None = None, *,
+                direct: bool = False, baseline: bool = False) -> dict:
+    # Published entry engines call this private function for a hop already checked
+    # by their parent. Keep their plan shape independent of the transport policy.
     cfg = update_state.load_config(vault).get("upstream", {})
     source = source or ("bundle" if bundle else cfg.get("source", "git"))
+    if source == "git" and bundle:
+        raise update_state.UpdateError("--source git cannot be combined with --from")
+    if not update_txn.txn_manifest(vault).exists():
+        _require_journal(vault)
     # adopt는 **최초 편입** 전용이다 — 이미 관리 이력이 있으면 거부한다. 안 그러면
     # 정상 관리 인스턴스에서 로컬 수정(엔진 포함)을 아무 때나 덮는 force가 된다.
     if adopt and update_state.has_history(vault):
@@ -371,19 +445,34 @@ def _run_locked(vault: Vault, source: str | None, ref: str | None, bundle: str |
             "This instance already has a managed update history — adopt is only for initial enrollment. "
             "Make your changes upstream or reconcile the local copy before updating.")
     with tempfile.TemporaryDirectory() as td:
-        current, steps = _release_steps(vault, cfg, source, ref, bundle, Path(td))
+        current, installed, steps = _release_steps(vault, cfg, source, ref, bundle, Path(td))
+        if installed and not update_source.semver(installed):
+            raise update_state.UpdateError("The installed version is invalid. Check the update journal.")
+        if ref and steps[-1][1] != ref:
+            raise update_state.UpdateError("The release does not match the requested version.")
+        if baseline and (current is not None or not ref or installed != ref or len(steps) != 1):
+            raise update_state.UpdateError("Baseline must match the initial installation. Rerun setup.")
+        origin = None
+        if direct:
+            location = (str(Path(bundle).expanduser().resolve()) if source == "bundle"
+                        else cfg.get("url", update_state.DEFAULT_UPSTREAM))
+            kind = "official" if source == "git" and update_source.official(location) else source
+            origin = {"kind": kind, "identity": sha256_bytes(location.encode())}
         if len(steps) == 1:
             tree, tag = steps[0]
-            return _step(vault, tree, tag, current, apply, adopt, reviewed)
+            return _step(vault, tree, tag, current, apply, adopt, reviewed, origin=origin,
+                         installed=installed, baseline=baseline)
         # Verify every snapshot before any intermediate engine can be loaded.
         for tree, tag in steps:
             _attested(vault, tree, tag)
         report, paths = update_route.preview(vault, steps, current, adopt, Path(td), _step)
+        if origin:
+            _policy(report, origin, installed, adopt)
         report["review_id"] = _review_id(vault, report, paths, [], [], [], adopt)
         if not apply:
             return report
         if reviewed != report["review_id"]:
-            return _request_approval(vault, report)
+            return _changed(vault, report, baseline)
         try:
             return update_route.apply(vault, steps, report, adopt, _step)
         except (OSError, ValueError, update_state.UpdateError) as error:
@@ -393,7 +482,8 @@ def _run_locked(vault: Vault, source: str | None, ref: str | None, bundle: str |
                 f"Update to {report['version']} stopped (currently recorded version: {installed}): {error}") from error
 
 
-def _step(vault, tree, self_tag, current, apply, adopt, reviewed):
+def _step(vault, tree, self_tag, current, apply, adopt, reviewed, *, origin=None,
+          installed=None, baseline=False, rehearsal=False):
     rel, attest_id = _attested(vault, tree, self_tag)
     targets, skel, skipped = update_plan.apply_set(vault, tree, rel)
     p = update_plan.plan(vault, tree, targets, adopt)
@@ -442,14 +532,25 @@ def _step(vault, tree, self_tag, current, apply, adopt, reviewed):
     out["restart_required"] = True
     out["attestation"] = attest_id
     out["layout"] = vault.space_roots
-    out["review_id"] = _review_id(vault, out, _dests, side_write, ad_write, skel, adopt)
+    if origin:
+        _policy(out, origin, installed, adopt)
+    # Files kept for manual reconciliation are also part of the reviewed local content.
+    checked = _dests | set(p["remove_conflict"]) | set(side_held) | set(side_kept) | set(ad_kept)
+    out["review_id"] = _review_id(vault, out, checked, side_write, ad_write, skel, adopt)
     if not apply:
         if update_txn.txn_manifest(vault).is_file():
             out["pending_txn"] = True
         return out
-    if reviewed != out["review_id"]:
-        return _request_approval(vault, out)
+    if reviewed != out["review_id"] or (baseline and out["approval_reasons"]):
+        return _changed(vault, out, baseline)
     _require_journal(vault)
+    prepared = None if rehearsal else update_env.prepare(vault, tree)
+    if prepared is not None:
+        # External editors need not honour our lock during a long pip install.
+        again = _step(vault, tree, self_tag, current, False, adopt, None,
+                      origin=origin, installed=installed, baseline=baseline)
+        if again["review_id"] != reviewed:
+            raise update_state.UpdateError("The changeset changed while preparing dependencies. Review the update again.")
     txn = os.urandom(8).hex()                # 파일과 저널을 묶는 트랜잭션 id
     # 이번에 건드릴 파일(canonical 상대)의 pre-image를 영속 백업하고 manifest를
     # 기록한 **뒤에만** target을 건드린다. 이후 크래시는 다음 실행이 판정한다:
@@ -463,6 +564,10 @@ def _step(vault, tree, self_tag, current, apply, adopt, reviewed):
     establish = governance.get("protect") == "establish"
     if accept_governance or establish:
         touch.append(posix_rel(approvals.ledger_path(vault), vault.root))
+    if prepared is not None:
+        if canon_rel(vault.root, update_env.POINTER) != update_env.POINTER:
+            raise update_state.UpdateError("The local environment pointer must stay inside the vault.")
+        touch.append(update_env.POINTER)
     update_txn.txn_begin(vault, txn, v, touch)
     ledger_append(update_state.journal_path(vault), {"kind": "begin", "txn": txn,
                                    "version": v, "adopt": bool(adopt)})
@@ -497,7 +602,10 @@ def _step(vault, tree, self_tag, current, apply, adopt, reviewed):
             approval_acts.protect(vault, "_governance",
                               f"osk.update {v}; user confirmation: {reviewed}",
                               expect_work=governance["after"], _locked=True)
-    except (OSError, ValueError) as e:
+        if prepared is not None:
+            update_env.activate(vault, prepared)
+            out["environment_updated"] = True
+    except (OSError, ValueError, update_state.UpdateError) as e:
         update_txn.txn_recover(vault, ledger_read(update_state.journal_path(vault)))   # done(txn) 없음 → rollback
         ledger_append(update_state.journal_path(vault),
                       {"kind": "rollback", "txn": txn, "version": v,
@@ -540,17 +648,17 @@ def _clear_rechecked(vault: Vault, after: dict, applied_rev: str | None) -> list
 
 
 def _run_measured(vault: Vault, a) -> dict:
-    """명령줄의 `run` — 적용까지 간 실행에는 앞뒤 점검의 대조(`health`)를 싣는다(`update_health`).
+    """Measure outside the locks, only after the plan qualifies for this apply attempt."""
+    notes = before = None
 
-    확인표가 살아 있으면 이번 실행이 적용까지 갈 수 있으므로 적용 앞의 상태를 먼저 잰다. 계획만 내는 첫
-    실행은 재지 않는다. 계획이 그 사이 바뀌어 다시 확인을 구하게 되면 잰 것은 버린다. 두 점검을 잠금 안에
-    두지 않고 그 사이에 노트와 기록이 바뀌었는지를 본다 — 잠금 안에서 재면 데몬이 그만큼 더 서 있다."""
-    if not (a.apply and confirmed(vault)):
-        return run(vault, a.source, a.to, a.bundle, a.apply, a.adopt)
-    notes = update_health.stamp(vault)
-    before = update_health.measure(vault, migrations=False)
-    rep = run(vault, a.source, a.to, a.bundle, a.apply, a.adopt)
-    if rep.get("applied"):
+    def measure_before():
+        nonlocal notes, before
+        notes = update_health.stamp(vault)
+        before = update_health.measure(vault, migrations=False)
+
+    rep = run(vault, a.source, a.to, a.bundle, a.apply, a.adopt, before_apply=measure_before,
+              review_id=getattr(a, "review_id", None))
+    if rep.get("applied") and before is not None:
         after = update_health.measure(vault)
         if "error" not in before and update_health.stamp(vault) != notes:
             before = {"error": update_health.MOVED}
@@ -564,8 +672,12 @@ def main(argv=None):
     ap = argparse.ArgumentParser(
         prog="osk-update",
         description="Update to an upstream release — report only by default. Use --apply to write changes.")
-    ap.add_argument("--apply", action="store_true")
+    ap.add_argument("--apply", action="store_true",
+                    help="Apply the reviewed official release named by --to. Without --to or for exceptions, "
+                         "stop for approval first (exit 2).")
     ap.add_argument("--to", help="Version tag to pin (default: the configured pin or the latest release tag)")
+    ap.add_argument("--review-id", help="With --to and --apply, require the exact review_id from a preview. "
+                    "Does not replace approval of exceptions.")
     ap.add_argument("--from", dest="bundle", help="Full upstream directory or tar archive for offline updates (exclude the new-install archive)")
     ap.add_argument("--source", choices=("git", "bundle"))
     ap.add_argument("--adopt", action="store_true",
@@ -577,6 +689,8 @@ def main(argv=None):
                     help=("Record that the agent received the new release notice. The notice appears at every "
                           "session start until acknowledged. This option does not apply the update."))
     a = ap.parse_args(argv)
+    if a.review_id is not None and (not a.apply or not a.to):
+        ap.error("--review-id requires --to and --apply")
     if a.ack:
         if a.check or a.apply or a.adopt or a.to or a.bundle or a.source:
             sys.exit("[Aborted] --ack cannot be combined with other options — it only records acknowledgment")

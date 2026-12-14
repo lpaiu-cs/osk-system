@@ -24,10 +24,13 @@ from typing import Annotated, Literal, TypeAlias
 
 _STARTED_AT = time.time()
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+if __name__ == "__main__":
+    from osk import env_boot
+    env_boot.dispatch()
+
 from pydantic import AliasChoices, BeforeValidator, Field, WithJsonSchema
 from pydantic.json_schema import SkipJsonSchema
-
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from mcp.server.fastmcp import FastMCP  # noqa: E402
 from mcp.types import TextContent  # noqa: E402

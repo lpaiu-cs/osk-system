@@ -32,7 +32,7 @@
 `evidence_orders`가 지시서로 낸다. 날짜만 어긋난 줄과 유효한 구형 3칸 줄은 수리 대상에서 제외하며
 `doctor --migrate`가 전담한다.
 
-쓰기는 이행과 같은 규율이다(`evidence_migration`): 잠금 안에서 계획을 다시 세워 확인받은 대상과 견주고,
+쓰기는 이행과 같은 규율이다(`evidence_migration`): 잠금 안에서 계획을 다시 세워 처음 정한 대상과 견주고,
 전수 목록과 대상별 전후를 `_ledger/migration/`에 먼저 남긴다. frontmatter와 수정시간은 그대로다. 본문이
 바뀐 노드의 재검토·증류 기록은 새 상태로 이어 적는다 — 주장은 그대로이므로 재검토 후보가 생기면 안 된다.
 """
@@ -530,7 +530,7 @@ def counts(items: list[dict]) -> dict:
 
 
 def targets(items: list[dict]) -> list[list[str]]:
-    """확인이 묶이는 대상 — 쓸 노드마다 [경로, 원본 해시, 고친 해시]. 좌표의 해석은 이 기기의 기록과 외부
+    """이 호출이 정한 대상 — 쓸 노드마다 [경로, 원본 해시, 고친 해시]. 좌표의 해석은 이 기기의 기록과 외부
     루트에 달렸으므로 보인 결과(고친 해시)까지 묶는다."""
     return [[it["path"], it["before"], sha256_bytes(it["new"])] for it in items if it["new"] is not None]
 
@@ -557,16 +557,15 @@ def manifest_lines(items: list[dict], day: str) -> list[str]:
 
 
 def _confirmed(planned: list[list[str]], expect) -> None:
-    """잠금 안에서 다시 세운 계획이 확인받은 대상(`targets`) 안에 있어야 쓴다 — 확인 뒤 노드나 좌표의
-    해석이 바뀌었으면 아무것도 쓰기 전에 새 확인을 받는다. 대상이 줄어든 것은 받는다."""
+    """잠금 안에서 계획을 다시 세운다. 노드나 좌표의 해석이 바뀌어 처음 계획에 없던
+    변경이 생기면 쓰기 전에 중단한다. 대상이 줄어든 것은 받는다."""
     if expect is None:
         return
     ok = {tuple(e) for e in expect}
     extra = sorted(t[0] for t in planned if tuple(t) not in ok)
     if extra:
-        raise RuntimeError("The repair plan includes nodes that were never confirmed or changed after "
-                           "confirmation. Nothing was written. Run `osk doctor --repair` for a new "
-                           "confirmation: " + ", ".join(extra))
+        raise RuntimeError("The repair plan changed during this run. "
+                           "Preview again with `osk doctor --repair --plan`. Check these nodes: " + ", ".join(extra))
 
 
 def _carry_receipts(vault: Vault, it: dict, after: str) -> None:
@@ -579,7 +578,7 @@ def _carry_receipts(vault: Vault, it: dict, after: str) -> None:
 
 def apply(vault: Vault, expect=None, demote: bool = False) -> dict:
     """계획대로 고친다. 전수 목록과 노드마다의 이행 기록을 먼저 남기고 쓴다(Mechanism §5 1·3항). 본문이
-    바뀐 노드의 재검토·증류 기록을 새 상태로 이어 적는다. `expect`는 확인받은 대상이다(`targets`)."""
+    바뀐 노드의 재검토·증류 기록을 새 상태로 이어 적는다. `expect`는 처음 정한 대상이다(`targets`)."""
     with nodefile.mutation(vault):
         items = plan(vault, demote)
         todo = [it for it in items if it["new"] is not None]
