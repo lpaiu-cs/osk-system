@@ -39,11 +39,12 @@ if __name__ == "__main__":
     from . import env_boot
     env_boot.dispatch()
 
-from . import (core, services, update, response_growth, sync_status, growth_ledger, worker_process, daemon_control,
-               update_source, update_state, worker_preflight, worker_usage)
-from . import harness as adapters
+from . import (app_selection, core, services, update, response_growth, sync_status, growth_ledger, worker_process,
+               daemon_control, update_source, update_state, worker_preflight, worker_usage)
+from . import app_status, doctor, harness as adapters
 from .harness import activation, base
 from .harness.base import engine_dir, venv_python
+from .native_cli import find as _native_cli
 from .update_state import canonical_workflow_fix, canonical_workflows
 import vault_sync
 from .vault import Vault
@@ -81,7 +82,7 @@ def hosts(only: list[str] | None = None) -> list:
     """이을 호스트 — 이름을 주면 그것만, 아니면 이 기기에서 쓰는 흔적(설정 폴더나
     PATH의 CLI)이 있는 호스트."""
     if only:
-        return [adapters.get(name) for name in dict.fromkeys(only)]
+        return [adapters.get(name) for name in dict.fromkeys(map(app_selection.host, only))]
     return [a for a in adapters.ADAPTERS if a.detected()]
 
 
@@ -324,15 +325,6 @@ def _invocation(cli: str, argv: list[str]) -> list[str] | str:
     if os.name == "nt" and Path(cli).suffix.lower() in (".bat", ".cmd"):
         return base.cmd_line(command)
     return command
-
-
-def _native_cli(adapter) -> str | None:
-    """fork·정기 실행이 부를 네이티브 CLI — 데스크톱 앱이 둔 CLI가 있으면 가장 새로 설치된
-    것이다(판이 바뀌면 `native_cli`가 같은 설치의 새 판을 따라간다). 없으면 PATH의 CLI."""
-    found = sorted((p for p in adapter.cli_candidates() if p.is_file()),
-                   key=lambda p: p.stat().st_mtime, reverse=True)
-    path = found[0] if found else shutil.which(adapter.fork_cli or adapter.cli)
-    return Path(path).as_posix() if path else None
 
 
 def _synced(vault: Vault, path: Path) -> bool:
@@ -695,12 +687,34 @@ def plan(vault: Vault, only: list[str] | None = None, uninstall: bool = False, *
     `--harness`로 호스트를 고른 해제는 그 호스트의 것(fork 설정 포함)만이다."""
     features = fork is True or schedule is not None or sync
     everything = uninstall and not features
+    targets = hosts(only) if everything or not uninstall else []
     items = [{"harness": a.name, "title": a.title, "mcp": _mcp(vault, a, uninstall),
-              "hooks": _hooks(vault, a, uninstall)} for a in (hosts(only) if everything or not uninstall else [])]
+              "hooks": _hooks(vault, a, uninstall)} for a in targets]
     baseline = _baseline(vault, uninstall)
     extras: dict = {}
+    errors = []
+    before = after = None
+    if everything or items:
+        if uninstall:
+            manual = {i["harness"] for i in items if i["mcp"].get("manual")}
+            selected = [name for name in (only or adapters.NAMES) if name not in manual]
+        else:
+            selected = only or [a.name for a in targets]
+        try:
+            before = app_selection.read(vault)
+            after = app_selection.updated(before or [], selected, uninstall)
+        except (OSError, ValueError) as e:
+            errors.append(f"App selection: {e}")
     if not uninstall or fork is True or everything:
-        pool = list(adapters.ADAPTERS) if uninstall and not only else hosts(only)
+        pool = targets
+        if uninstall:
+            pool = hosts(only) if only else list(adapters.ADAPTERS)
+        elif fork is None and after and "codex-desktop" in after and "codex-cli" not in after:
+            pool = [a for a in pool if a.name != "codex"]
+        if only:
+            # Desktop shares the Codex registration but never selects the CLI fork.
+            fork_hosts = {app_selection.host(app) for app in only if app != "codex-desktop"}
+            pool = [a for a in pool if a.name in fork_hosts]
         extras["fork"] = _fork(vault, pool, uninstall, fork)
     system = not only and everything
     manager = services.backend(vault) if schedule is not None or sync or system else None
@@ -712,10 +726,14 @@ def plan(vault: Vault, only: list[str] | None = None, uninstall: bool = False, *
                or any(i["hooks"].get("changed") or i["mcp"].get("run") or "content" in i["mcp"]
                       for i in items)
                or _extras_changes(extras))
-    errors = [f"{i['title']} {part}: {i[part]['error']}" for i in items for part in ("mcp", "hooks")
-              if i[part].get("error")] + _extras_errors(extras)
+    errors += [f"{i['title']} {part}: {i[part]['error']}" for i in items for part in ("mcp", "hooks")
+               if i[part].get("error")] + _extras_errors(extras)
     if baseline and baseline.get("state") == "error":
         errors.append(f"Baseline: {baseline['error']}")
+    # 구버전에서 등록을 없애면 빈 목록을 남겨 과거의 사용 기록이 앱을 다시 올리지 않게 한다.
+    if after is not None and before != after and (after or before or changes):
+        extras["apps"] = {"before": before, "after": after}
+        changes = True
     # 확인 대상은 osk 조치다 — 설정 파일의 다른 내용은 쓰기 직전에 최신으로 다시 읽으므로
     # (`_write`) 그것이 바뀌었다고 다시 확인받을 일은 없다.
     identity = {"root": str(vault.root), "python": str(venv_python(vault)), "uninstall": uninstall,
@@ -857,6 +875,7 @@ def _activation_step(vault: Vault, name: str) -> dict:
 def _apply(vault: Vault, p: dict) -> dict:
     stamp = datetime.now(core.KST).strftime("%Y%m%d-%H%M%S")
     done, backups, pending = [], [], []
+    failed_hosts = set()
     if "sync" in p and not p["uninstall"]:
         error = _verify_sync(vault, p["sync"], probe=True)
         if error:
@@ -889,12 +908,23 @@ def _apply(vault: Vault, p: dict) -> dict:
                           "error": f"{type(e).__name__}: {e}"}
             backups += [result.pop("backup")] if result.get("backup") else []
             done.append(result)
-        if not p["uninstall"] and len(done) > start and all(s["ok"] for s in done[start:]):
+        if not all(s["ok"] for s in done[start:]):
+            failed_hosts.add(adapter.name)
+        elif not p["uninstall"] and len(done) > start:
             done.append(_activation_step(vault, adapter.name))
             pending.append(adapter.title)
     for result in _apply_extras(vault, p, stamp):
         backups += result.pop("backups", [])
         done.append(result)
+    if "apps" in p:
+        before, after = p["apps"]["before"], p["apps"]["after"]
+        if p["uninstall"] and failed_hosts:
+            after = [app for app in before or [] if app in after or app_selection.host(app) in failed_hosts]
+        try:
+            app_selection.apply(vault, before, after)
+            done.append({"step": "App selection", "ok": True})
+        except (OSError, ValueError) as e:
+            done.append({"step": "App selection", "ok": False, "error": str(e)})
     ok = all(s["ok"] for s in done)
     human = _human(vault, p["hosts"], p["baseline"], p["uninstall"], p, check_login=True) if ok else p["human"]
     return {"ok": ok, "applied": True, "uninstall": p["uninstall"], "steps": done,
@@ -1193,7 +1223,7 @@ def run(vault: Vault, *, apply: bool = False, uninstall: bool = False, only: lis
         if not only or len(only) != 1 or uninstall or fork is not None or schedule is not None or sync or at != AT:
             return {"ok": False, "applied": False,
                     "errors": ["Use --hooks-only with exactly one --harness HOST and optionally --apply."]}, 1
-        return _hooks_only(vault, adapters.get(only[0]), apply)
+        return _hooks_only(vault, adapters.get(app_selection.host(only[0])), apply)
     p = plan(vault, only, uninstall, fork=fork, schedule=schedule, at=at, sync=sync)
     if not apply:
         return report(p), 0
@@ -1255,6 +1285,8 @@ def text(rep: dict) -> str:
             lines.append(f"  Hooks in {hooks['file']}: " + ", ".join(f"{k} {v}" for k, v in hooks["events"].items())
                          + (f" ({hooks['error']})" if hooks.get("error") else ""))
         lines += [f"  Note: {n}" for n in hooks.get("notes", [])]
+    if "apps" in rep:
+        lines.append("Apps on this device: " + (", ".join(rep["apps"]["after"]) or "none"))
     fork = rep.get("fork")
     if fork:
         lines.append(f"fork CLI {fork['file']}: " + (", ".join(
@@ -1293,12 +1325,13 @@ def text(rep: dict) -> str:
 
 def _pick_hosts() -> list[str]:
     pool = [a.name for a in hosts()]
-    if len(pool) < 2:
+    if len(pool) < 2 and "codex" not in pool:
         return pool
-    selected = input(f"Choose the hosts to use first ({', '.join(pool)}). Separate multiple names with "
+    hint = " For Codex, you can specify codex-desktop or codex-cli." if "codex" in pool else ""
+    selected = input(f"Choose the hosts to use first ({', '.join(pool)}).{hint} Separate multiple names with "
                      "commas or press Enter to register all hosts. ").strip().lower()
     only = [name.strip() for name in selected.split(",")] if selected else pool
-    if not set(only) <= set(pool):
+    if not set(map(app_selection.host, only)) <= set(pool):
         sys.exit("Enter host names from the list above")
     return only
 
@@ -1319,12 +1352,16 @@ def _interactive(vault: Vault, uninstall: bool, only: list[str] | None, choices:
     print(text(report(p)))
     if not p["ok"] or not p["changes"]:
         print(_unchanged(p) if p["ok"] else "The plan contains errors and will not be applied.")
+        if p["ok"] and not uninstall:
+            print(app_status.text(doctor.apps(vault)))
         return 0 if p["ok"] else 1
     if input("Apply this plan? [y/N] ").strip().lower() != "y":
         print("Aborted")
         return 1
     result = _apply(vault, p)
     print(text(result))
+    if not uninstall:
+        print(app_status.text(doctor.apps(vault)))
     return 0 if result["ok"] else 1
 
 
@@ -1337,8 +1374,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--hooks-only", action="store_true",
                     help="Add missing hooks for one --harness HOST. Use --apply to write them immediately.")
     ap.add_argument("--uninstall", action="store_true", help="Remove only the osk registrations for this vault")
-    ap.add_argument("--harness", action="append", choices=adapters.NAMES,
-                    help="Connect only the specified host (repeat this option to select multiple hosts)")
+    ap.add_argument("--harness", action="append", choices=app_selection.NAMES,
+                    help="Select apps for this device (repeatable). Codex CLI and Desktop share one "
+                         "registration. Use --harness codex to uninstall both.")
     ap.add_argument("--interactive", action="store_true",
                     help="Show the plan, ask for confirmation in the terminal, then apply it")
     fork_flags = ap.add_mutually_exclusive_group()
@@ -1371,6 +1409,9 @@ def main(argv: list[str] | None = None) -> int:
         return _interactive(vault, a.uninstall, a.harness, choices)
     out, code = run(vault, apply=a.apply, uninstall=a.uninstall, only=a.harness, hooks_only=a.hooks_only,
                     sync_targets=a.sync_targets, **choices)
+    if a.apply and not a.uninstall and not a.hooks_only and (out.get("applied") or out["ok"]):
+        status = doctor.apps(vault)
+        out["app_status"] = {**status, "text": app_status.text(status)}
     sys.stdout.buffer.write((json.dumps(out, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
     return code
 

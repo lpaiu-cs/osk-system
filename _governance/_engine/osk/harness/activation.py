@@ -79,9 +79,20 @@ def _event(vault: Vault, host: str, sid: str, key: str, change) -> None:
         chats[sid] = row
         if len(chats) > runs.KEEP:
             recent = sorted(chats, key=lambda k: chats[k]["at"])
-            latest, check = _latest(chats)
-            if check.get("attempt") or check.get("mcp"):
-                recent.remove(latest)  # 최근 설치 확인 한 건은 일반 대화 보존 한도 밖이다.
+            # 같은 Codex 설정을 쓰는 두 앱도 각각 최신 설치 확인을 남긴다.
+            apps = (None, *harness.codex.APPS) if host == "codex" else (None,)
+            checks = {k: c for k, c in chats.items() if c.get("attempt") or c.get("mcp")}
+            if host == "codex":
+                # 미분류 확인이 하나면 이미 보존된다. 둘 이상이 경쟁할 때만 늦게 온 전사를 확인한다.
+                missing = [k for k, c in checks.items() if not c.get("app")]
+                if len(missing) > 1:
+                    for k in missing:
+                        if app := codex_app(vault, k):
+                            checks[k]["app"] = app
+            for app in apps:
+                group = {k: c for k, c in checks.items() if c.get("app") == app}
+                if group:
+                    recent.remove(_latest(group)[0])
             for old in recent[:-runs.KEEP]:
                 del chats[old]
         state["chats"] = chats
@@ -112,7 +123,23 @@ def entered(vault: Vault, host: str, sid: str, key: str, started_at: float, snap
     _event(vault, host, sid, key, record)
 
 
+def codex_app(vault: Vault, sid: str) -> str | None:
+    """대화 자신의 첫 행으로만 구분한다. 부모 페이지와 CLI 설치 여부는 근거가 아니다."""
+    try:
+        cursor = conversation_state.state_path(vault, "codex", sid)
+        path = conversation_state.load_state(vault, cursor, "codex", sid).get("transcript_path")
+        if path:
+            meta = harness.codex.session_meta(path)
+            if meta.get("id") == sid:
+                return harness.codex.app_from_meta(meta)
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
+    return None
+
+
 def started(vault: Vault, host: str, sid: str, key: str, code: str, snapshot: dict) -> None:
+    app = codex_app(vault, sid) if host == "codex" else None
+
     def record(row, now):
         entry = row.get("start_entered") if not row.get("start_completed") else None
         if entry:
@@ -126,6 +153,8 @@ def started(vault: Vault, host: str, sid: str, key: str, code: str, snapshot: di
         attempt = row.get("attempt")
         row.clear()
         row.update(key=key, start=now, nonce=code, waiting=waiting, wiring=snapshot)
+        if app:
+            row["app"] = app
         if entry:
             row.update(start_entered=entry, start_completed=now)
         if waiting and waiting_turn:
@@ -422,9 +451,27 @@ def mcp_attribution(servers: list, name: str) -> bool | None:
     return any(s["tokens"][-2:] == ["--harness", name] for s in enabled) if enabled else None
 
 
-def assess(vault: Vault, adapter, servers: list, hooks: list, trust: dict) -> dict:
+def codex_apps(vault: Vault, adapter, servers: list, hooks: list, trust: dict) -> dict[str, dict]:
+    state = runs.evidence(vault, adapter.name)
+    groups = {}
+    for sid, row in _chats(state).items():
+        # 구버전 기록과 시작 당시 전사가 없었던 대화도 확인한다.
+        app = row.get("app") or codex_app(vault, sid)
+        if app in harness.codex.APPS:
+            groups.setdefault(app, {})[sid] = row
+    return {app: _assess(vault, adapter, servers, hooks, trust,
+                         {"since": state.get("since"), "chats": chats,
+                          "overview": any(c.get("mcp") for c in chats.values())})
+            for app, chats in groups.items()}
+
+
+def assess(vault: Vault, adapter, servers: list, hooks: list, trust: dict, *, registration_only: bool = False) -> dict:
+    state = {} if registration_only else runs.evidence(vault, adapter.name)
+    return _assess(vault, adapter, servers, hooks, trust, state)
+
+
+def _assess(vault: Vault, adapter, servers: list, hooks: list, trust: dict, state: dict) -> dict:
     name = adapter.name
-    state = runs.evidence(vault, name)
     row = evidence(vault, name, state)
     # Keep the last proof across ordinary conversations, but do not borrow it for
     # a newer Start whose input hook may never have run.

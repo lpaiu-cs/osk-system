@@ -33,7 +33,7 @@ from . import (approvals, contract, core, epoch, evictions, evidence_migration a
                growth_daily, growth_ledger, health_check, migration_ledger as ml, notices, native_cli, node_checks, placement, raw,
                rechecks, response_growth, scope_memory, search_vectors, validate, conversation_capture,
                worker_preflight)
-from . import daemon_control, env_boot, harness as adapters, services, sync_status, update_check
+from . import app_status, daemon_control, env_boot, harness as adapters, services, sync_status, update_check
 from .harness import activation, base, runs
 from .harness.base import engine_dir, venv_python
 from .update_state import canonical_workflow_fix, canonical_workflows
@@ -407,24 +407,29 @@ def _fork(vault: Vault, adapter) -> dict:
     try:
         executable = response_growth.configured(vault, adapter.name)
         if executable is False:
-            return _item("info", "fork", "Per-conversation review is off — no background fork review or "
-                                         "in-session review at turns 9 and 15. Scheduled runs integrate "
-                                         "completed conversations.")
+            return dict(_item("info", "fork", "Per-conversation review is off."), issue="disabled")
         if not executable:
-            return _item("info", "fork", "Background fork review is not configured to use your subscription "
-                                         "— reviews run in-session at turns 9 and 15",
+            # A present null is an explicit --no-fork. A missing key still needs setup.
+            issue = ("disabled" if adapter.name in response_growth.settings(vault)
+                     else "configure" if native_cli.find(adapter) else "install")
+            item = _item("info", "fork", "Background fork review is not configured to use your subscription "
+                                          "— reviews run in-session at turns 9 and 15",
                          "To enable it, set the CLI path in .osk/response-growth.json as described in the 'Per-conversation "
                          "review hook' section of SETUP")
+            return dict(item, issue=issue)
         if (breach := _breach(vault, adapter)) is not None:
-            return breach
+            return dict(breach, issue="check")
         verdict = response_growth.check(vault, adapter.name, None, None, os.getcwd())
+        issue = verdict.get("issue", "check")
+        if issue == "install" and native_cli.find(adapter):
+            issue = "configure"
     except (OSError, ValueError) as exc:
-        return _item("warn", "fork", f"Could not evaluate the configuration — {exc}")
+        return dict(_item("warn", "fork", f"Could not evaluate the configuration — {exc}"), issue="unknown")
     if verdict["mode"] == "background":
         return _item("ok", "fork", "Background fork review is ready to use your subscription — reviews run "
                                    "after every 9 Stop events for successful final answers")
-    return _item("warn", "fork", f"Using in-session review — {verdict.get('reason')}",
-                 f"Run `fork doctor --harness {adapter.name}` to see the evidence")
+    return dict(_item("warn", "fork", f"Using in-session review — {verdict.get('reason')}",
+                      f"Run `fork doctor --harness {adapter.name}` to see the evidence"), issue=issue)
 
 
 def _activation_item(adapter, status: dict, verify: bool) -> dict:
@@ -492,25 +497,37 @@ def _hook_items(vault: Vault, adapter, hooks, ours, trust, ran) -> list[dict]:
     return items
 
 
-def _host(vault: Vault, adapter, records: dict, verify: bool = False) -> dict:
+def _host(vault: Vault, adapter, records: dict, verify: bool = False, *, brief: bool = False) -> dict:
     head = {"harness": adapter.name, "title": adapter.title}
     prefix = adapter.name + "/"
     ran = {k[len(prefix):]: v for k, v in records["runs"].items()
            if k.startswith(prefix) and isinstance(v, dict)}
-    cli = shutil.which(adapter.cli)
     servers, hooks, errors = adapter.registrations()
     mine, ours = activation.wiring(vault, adapter, servers, hooks)
     trust = worker_preflight.codex_hook_trust(vault, ours) if adapter.name == "codex" else {}
     status = activation.assess(vault, adapter, mine, ours, trust)
-    summary = _activation_item(adapter, status, verify)
-    head.update(activation=status, summary=summary)
+    head.update(activation=status, registered=bool(mine or ours),
+                config_unreadable=bool(errors), seen=bool(ran or status["used"]))
+    if not brief:
+        head["summary"] = _activation_item(adapter, status, verify)
+    if adapter.name == "codex":
+        head["trust_needed"] = any(base.hook_issue(h, trust) == "no_record" for h in ours)
+        head["codex_apps"] = activation.codex_apps(vault, adapter, mine, ours, trust)
+        head["codex_registration"] = activation.assess(vault, adapter, mine, ours, trust, registration_only=True)
     blocked = adapter.fork and worker_preflight.containment_breach(vault, adapter.name)
     if not (mine or ours or ran or errors or status["used"] or blocked):
         return {**head, "in_use": False,
                 "items": [_item("info", "Installation", "No record of a connection to this vault")]}
-    items = [_item("warn", "Config read", e) for e in errors]
-    items += _mcp(vault, adapter, servers)
-    items += _hook_items(vault, adapter, hooks, ours, trust, ran)
+    mcp = _mcp(vault, adapter, servers)
+    hooks_check = _hook_items(vault, adapter, hooks, ours, trust, ran)
+    head["mcp_failed"] = any(i["level"] == "fail" for i in mcp)
+    head["hooks_failed"] = any(i["level"] == "fail" for i in hooks_check)
+    fork = _fork(vault, adapter) if adapter.fork else None
+    if fork:
+        head["fork_issue"] = fork.get("issue")
+    if brief:
+        return head
+    items = [_item("warn", "Config read", e) for e in errors] + mcp + hooks_check
     now = time.time()
     for event in adapters.SCRIPTS:
         at = records.get("duplicates", {}).get(prefix + event)
@@ -529,9 +546,9 @@ def _host(vault: Vault, adapter, records: dict, verify: bool = False) -> dict:
     delivery = _delivery(ran.get("start"), status)
     if delivery:
         items.append(delivery)
-    items.append(_version(vault, adapter, cli, ran))
-    if adapter.fork:
-        items.append(_fork(vault, adapter))
+    items.append(_version(vault, adapter, shutil.which(adapter.cli), ran))
+    if fork:
+        items.append(fork)
     return {**head, "in_use": True, "items": items}
 
 
@@ -782,6 +799,13 @@ def _repair_items(vault: Vault) -> list[dict]:
                   REPAIR_FIX if fixable else REPAIR_REST)]
 
 
+def apps(vault: Vault, current: str | None = None) -> dict:
+    """Only the connection checks. No vault checks, repairs or session-start side effects."""
+    records = runs.read(vault)
+    hosts = [_host(vault, a, records, brief=True) for a in adapters.ADAPTERS]
+    return app_status.build(vault, hosts, current)
+
+
 def report(vault: Vault, only: str | None = None, *, verify: bool = False) -> dict:
     """호스트별 점검 결과. `only`는 하네스 이름 하나로 좁힌다."""
     records = {**runs.read(vault), "duplicates": runs.duplicates(vault)}
@@ -797,7 +821,8 @@ def report(vault: Vault, only: str | None = None, *, verify: bool = False) -> di
     counts = {level: sum(i["level"] == level for i in items) for level in LEVELS}
     confirmed = bool(hosts) and all(h["activation"]["state"] == "active" for h in hosts)
     return {"ok": not counts["fail"] and (not verify or confirmed), "root": str(vault.root), "counts": counts,
-            "engine": engine, "vault": content, "hosts": hosts, "verify": verify, "measurement": measured}
+            "engine": engine, "vault": content, "hosts": hosts, "verify": verify, "measurement": measured,
+            **({"app_status": app_status.build(vault, hosts)} if only is None else {})}
 
 
 def _section(lines: list, title: str, items: list) -> None:

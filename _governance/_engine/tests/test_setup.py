@@ -669,6 +669,242 @@ for flags in ({'fork': False}, {'uninstall': True}):
     assert rep['ok'] and 'note' not in rep and runs.evidence(VAULT, 'claude')['since'] == since, rep
 ''')
 
+    def test_app_selection_tracks_apps_independently_of_their_shared_registration(self):
+        self.check_case(r'''
+from osk import app_selection as apps
+fake_clis()
+baseline()
+only = ['codex-desktop', 'claude', 'codex-desktop']
+plan, code = S.run(VAULT, only=only)
+assert [h['harness'] for h in plan['hosts']] == ['codex', 'claude']
+assert apps.read(VAULT) is None and 'codex' not in plan['fork']['entries'], plan
+result = subprocess.run([py, '-B', '-m', 'osk.setup', '--apply', '--harness', 'codex-desktop',
+                         '--harness', 'claude'], capture_output=True, encoding='utf-8', check=True)
+status = json.loads(result.stdout)['app_status']
+assert apps.read(VAULT) == only[:2] == [r['app'] for r in status['apps']], status
+assert not status['complete'] and 'Codex Desktop' in status['text'] and not status['apps'][0]['recommended'], status
+# This fixture has no Python in the vault. With Python available, the
+# remaining Codex step is to grant permission for the newly added hooks.
+with mock.patch.object(S.doctor, '_runnable', return_value=True), mock.patch.object(S.doctor, '_probe', return_value=None):
+    ready = S.doctor.apps(VAULT)
+    assert ready['apps'][0]['status'] == 'trust', ready
+since = runs.evidence(VAULT, 'codex')['since']
+rep, code = S.run(VAULT, only=['codex'], apply=True)
+assert code == 0 and not rep['applied'] and 'codex' not in rep['fork']['entries'], rep
+rep, code = S.run(VAULT, only=['codex-cli', 'codex-desktop'], apply=True)
+both = ['codex-desktop', 'claude', 'codex-cli']
+assert code == 0 and apps.read(VAULT) == both, rep
+assert len([c for c in calls() if c[:3] == ['codex', 'mcp', 'add']]) == 1
+assert runs.evidence(VAULT, 'codex')['since'] == since
+rep, code = S.run(VAULT, only=['codex'], apply=True)
+assert code == 0 and not rep['applied'] and apps.read(VAULT) == both, rep
+rep, code = S.run(VAULT, only=['codex-cli'], apply=True, uninstall=True)
+assert code == 1 and apps.read(VAULT) == both, rep
+rep, code = S.run(VAULT, only=['codex'], apply=True, uninstall=True)
+assert code == 2 and apps.read(VAULT) == both, rep
+rep, code = S.run(VAULT, only=['codex'], apply=True, uninstall=True)
+assert code == 0 and apps.read(VAULT) == ['claude'], rep
+rep, code = S.run(VAULT, only=['claude'], apply=True, uninstall=True)
+assert code == 2 and apps.read(VAULT) == ['claude'], rep
+rep, code = S.run(VAULT, only=['claude'], apply=True, uninstall=True)
+assert code == 0 and apps.read(VAULT) == [], rep
+''')
+
+    def test_desktop_selection_leaves_the_codex_cli_fork_untouched(self):
+        self.check_case(r'''
+from osk import response_growth
+fake_clis()
+baseline()
+cli, desktop = ['codex-cli'], ['codex-desktop']
+assert S.run(VAULT, only=cli, apply=True)[1] == 0
+path = response_growth.config_path(VAULT)
+configured = read(path)['codex']
+assert configured
+rep, code = S.run(VAULT, only=desktop, fork=False, apply=True)
+assert code == 0 and read(path)['codex'] == configured, rep
+assert S.run(VAULT, only=cli + desktop, fork=False, apply=True)[1] == 0
+assert read(path)['codex'] is None
+for options in ({}, {'fork':True}, {'fork':True, 'uninstall':True}):
+    plan = S.plan(VAULT, desktop, **options)
+    assert 'codex' not in plan['fork']['entries'], plan
+''')
+
+    def test_app_selection_keeps_only_failed_and_manual_uninstalls(self):
+        self.check_case(r'''
+from osk import app_selection as apps
+fake_clis()
+baseline()
+assert S.run(VAULT, only=['codex-cli','kiro','claude','codex-desktop'], apply=True)[1] == 0
+which = S.shutil.which
+with mock.patch.object(S.shutil, 'which', side_effect=lambda name: None if name=='claude' else which(name)):
+    plan = S.plan(VAULT, ['claude','codex','kiro'], uninstall=True)
+    assert plan['ok'] and plan['apps']['after'] == ['claude'], plan
+    with mock.patch.object(S, '_apply_mcp_cli', return_value=([{'step':'codex mcp', 'ok':False}], [])):
+        result = S._apply(VAULT, plan)
+    assert not result['ok'] and apps.read(VAULT) == ['codex-cli','claude','codex-desktop'], result
+assert S.run(VAULT, only=['claude'], apply=True)[1] == 0
+with mock.patch.object(S, '_write_fork', side_effect=OSError('fork file locked')):
+    result = S._apply(VAULT, S.plan(VAULT, ['claude','codex'], uninstall=True))
+assert not result['ok'] and 'fork file locked' in str(result['steps']) and apps.read(VAULT) == [], result
+''')
+
+    def test_app_selection_survives_failed_connections_and_protects_existing_choices(self):
+        self.check_case(r'''
+from osk import app_selection as apps
+fake_clis()
+baseline()
+with mock.patch.object(S, '_apply_mcp_cli', return_value=([{'step': 'codex mcp', 'ok': False}], [])):
+    rep, code = S.run(VAULT, only=['codex'], apply=True)
+assert code == 1 and apps.read(VAULT) == ['codex'], rep
+rep, code = S.run(VAULT, only=['codex-desktop'], apply=True)
+assert code == 0 and apps.read(VAULT) == ['codex-desktop'], rep
+rep, code = S.run(VAULT, only=['claude'], hooks_only=True, apply=True)
+assert code == 0 and apps.read(VAULT) == ['codex-desktop'], rep
+path = root / '.osk/apps.json'
+path.write_text('["unknown"]', encoding='utf-8')
+rep, code = S.run(VAULT, only=['claude'], apply=True)
+assert code == 1 and not rep['applied'] and read(path) == ['unknown'], rep
+''')
+
+    def test_app_status_after_install_and_cli_share_one_read_only_verdict(self):
+        self.check_case(r'''
+from osk import app_selection, app_status, cli, doctor
+from io import BytesIO
+baseline()
+fake_clis()
+def output(command, *args):
+    with mock.patch.object(sys, 'stdout') as out:
+        out.buffer = BytesIO()
+        assert not command(list(args))
+        return out.buffer.getvalue().decode()
+assert not doctor.apps(VAULT)['apps']   # CLI presence alone does not select an app.
+with mock.patch.object(doctor, '_runnable', return_value=True), mock.patch.object(doctor, '_probe', return_value=None):
+    args = ['--harness', 'kiro', '--harness', 'claude', '--no-fork']
+    assert 'app_status' not in json.loads(output(S.main, *args))
+    applied = json.loads(output(S.main, *args, '--apply'))
+    status = applied['app_status']
+    assert not status['complete'] and [r['app'] for r in status['apps']] == ['kiro','claude'], status
+    assert all(r['status']=='verify' for r in status['apps']), status
+    assert 'do-not-print' not in str(status)
+    before = {p:p.read_bytes() for p in (root/app_selection.FILE, claude_home/'settings.json')}
+    fresh = json.loads(output(cli.main, 'doctor', '--apps', '--json'))
+    assert status == fresh, (status, fresh)
+    assert status['text'] == output(cli.main, 'doctor', '--apps')
+    report = json.loads(output(cli.main, 'doctor', '--apps','ko','--current-app','kiro','--json'))
+    assert report['text'].count('이 대화') == 1 and report['text'].count('osk 활성화 확인') == 1, report
+    assert 'Kiro IDE (이 대화)' in report['text'] and '강력 권장' not in report['text']
+    assert report['needs_attention'] == 2
+    assert all(p.read_bytes()==original for p,original in before.items())
+    assert all(c[1:3] != ['auth','login'] for c in calls())
+    with mock.patch.object(doctor,'_engine',return_value=[]), mock.patch.object(doctor,'_vault',return_value=[]):
+        full = doctor.report(VAULT)
+        assert full['app_status'] == doctor.apps(VAULT)
+''')
+
+    def test_app_status_rechecks_login_after_a_completed_verification(self):
+        self.check_case(r'''
+from osk import conversation_state, doctor, worker_preflight
+from osk.harness import activation as A
+fake_clis()
+baseline()
+result, code = S.run(VAULT, only=['claude'], apply=True)
+assert code == 0, result
+sid = 'verified'
+path = conversation_state.state_path(VAULT, 'claude', sid)
+chat = conversation_state.load_state(VAULT, path, 'claude', sid)
+chat.update(session='proj', prompt_count=1, rounds=[{'completion':'completed'}])
+conversation_state.save_state(path, chat)
+A.started(VAULT, 'claude', sid, 'proj', 'code', {})
+A.prompted(VAULT, 'claude', sid, 'proj', 0, 1, True)
+assert A.called(VAULT, 'claude', 'proj', 'code')
+A.stopped(VAULT, 'claude', sid, 'proj')
+def check(auth):
+    version = subprocess.CompletedProcess([], 0, '2.1.3', '')
+    with mock.patch.object(doctor, '_runnable', return_value=True), mock.patch.object(doctor, '_probe', return_value=None), \
+         mock.patch.object(worker_preflight, 'subscription_env', return_value={'CLAUDE_CONFIG_DIR':str(claude_home)}), \
+         mock.patch.object(worker_preflight, 'cli_query', side_effect=[version, auth]):
+        return doctor.apps(VAULT)
+out = check(subprocess.CompletedProcess([], 1, '{"loggedIn":false}', ''))
+assert out['warnings'] == 1 and out['apps'][0]['recommended'] == 'login', out
+out = check(subprocess.CompletedProcess([], 1, 'unavailable', ''))
+assert out['apps'][0]['status'] == 'fork_unknown' and out['apps'][0]['recommended'] == 'check', out
+signed_in = '{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"pro"}'
+out = check(subprocess.CompletedProcess([], 0, signed_in, ''))
+assert out['complete'] and out['warnings'] == 0 and not out['apps'][0]['recommended'], out
+''')
+
+    def test_app_status_warns_instead_of_claiming_fork_is_ready(self):
+        self.check_case(r'''
+from osk import app_selection, app_status
+def host(name):
+    return dict(harness=name, registered=True, config_unreadable=False, seen=True, codex_registration={},
+                activation=dict(state='active', trust_unknown=False, mcp_attributed=True), fork_issue=None)
+claude, codex = host('claude'), host('codex')
+hosts = [claude, codex, host('kiro'), host('antigravity')]
+codex.update(codex_apps={'codex-desktop':codex['activation']}, fork_issue='login')
+claude['fork_issue']='login'
+selected = ['codex-desktop','claude','antigravity','kiro']
+app_selection.apply(VAULT, None, selected)
+def status():
+    return app_status.build(VAULT, hosts)
+out = status()
+assert [r['app'] for r in out['apps']] == selected
+assert (out['connected'],out['warnings'],out['needs_attention'],out['complete']) == (3,1,0,False)
+ko = app_status.text(out,'ko')
+assert 'Claude Code — [경고] fork 연결 안 됨' in ko and 'Claude Code — 연결됨' not in ko
+assert ko.count('로그인') == 1 and '강력 권장' in ko and '모두 연결됨' not in ko
+assert '기억 정리' not in ko and 'Kiro IDE — 연결됨' in ko and 'Codex Desktop — 연결됨' in ko
+assert 'All 4 apps connected' not in app_status.text(out)
+for issue,action in [('install','install'),('configure','configure'),('check','check'),('disabled',None)]:
+    claude['fork_issue']=issue
+    row = status()['apps'][1]
+    assert row['status']=='fork_disconnected' and row['recommended']==action, row
+claude['fork_issue']='unknown'
+assert status()['apps'][1]['status']=='fork_unknown'
+claude['fork_issue']=None
+assert status()['complete'] and '사용 앱 4개 모두 연결됨' in app_status.text(status(),'ko')
+assert len(status()['apps'])==4 and 'All 4 apps connected' in app_status.text(status())
+claude['fork_issue']='login'
+for state,expected in [('mcp_only','capture'),('partial','capture'),('hooks_only','connect'),
+                       ('unused','connect'),('untrusted','trust'),('pending','verify')]:
+    claude['activation']['state']=state
+    row=status()['apps'][1]
+    assert row['status']==expected and row['required']==expected and row['recommended']=='login', row
+    assert not status()['complete'] and status()['warnings']==0
+    assert '강력 권장' in app_status.text(status(),'ko') and '필수' in app_status.text(status(),'ko')
+claude['config_unreadable']=True
+assert status()['apps'][1]['status']=='unknown'
+''')
+
+    def test_app_status_does_not_borrow_the_other_codex_verification(self):
+        self.check_case(r'''
+from osk import app_selection, app_status
+active = dict(state='active', trust_unknown=False, mcp_attributed=True, checks={'mcp':True})
+host = dict(harness='codex', activation=active, codex_apps={}, codex_registration=dict(active, state='pending'), fork_issue='login',
+            registered=True, config_unreadable=False, seen=True)
+def status():
+    return app_status.build(VAULT,[host])
+assert status()['apps'][0]['status']=='unknown'
+host['codex_apps']={'codex-desktop':active}
+assert status()['apps'][0]['app']=='codex-desktop' and status()['complete']
+apps = ['codex-cli','codex-desktop']
+app_selection.apply(VAULT,None,apps)
+assert [r['status'] for r in status()['apps']]==['verify','connected']
+host['activation'] = dict(active, state='partial')
+assert status()['apps'][0]['status']=='verify', 'another app had a gap'
+host['codex_apps']['codex-cli']=active
+assert [r['status'] for r in status()['apps']]==['fork_disconnected','connected']
+app_selection.apply(VAULT,apps,['codex-desktop'])
+assert [r['status'] for r in status()['apps']]==['connected','fork_disconnected']
+host['fork_issue']=None
+assert status()['complete']
+app_selection.apply(VAULT,['codex-desktop'],[])
+host['registered']=False
+assert not status()['apps'] and not status()['complete']
+(root/app_selection.FILE).write_text('{',encoding='utf-8')
+assert not status()['complete'] and status()['list_unreadable']
+''')
+
     def test_interactive_selects_the_first_host_and_reports_verification(self):
         self.check_case(r'''
 fake_clis()
@@ -677,6 +913,7 @@ with mock.patch.object(sys.stdin, 'isatty', return_value=True), \
      mock.patch('builtins.input', side_effect=['codex', '', 'n', 'n']), mock.patch('builtins.print'):
     assert S.main(['--interactive']) == 1
 assert not calls() and not (codex_home / 'hooks.json').exists()
+assert S.app_selection.read(VAULT) is None
 with mock.patch.object(sys.stdin, 'isatty', return_value=True), \
      mock.patch('builtins.input', side_effect=['codex', '', 'n', 'y']), mock.patch('builtins.print') as shown:
     assert S.main(['--interactive']) == 0
@@ -684,6 +921,7 @@ out = str(shown.call_args_list)
 assert 'setup.py doctor --harness codex --verify' in out and 'awaiting verification of the first turn' in out, out
 assert runs.evidence(VAULT, 'codex')['since'] and not runs.evidence(VAULT, 'claude')
 assert {c[0] for c in calls()} == {'codex'}, calls()
+assert S.app_selection.read(VAULT) == ['codex']
 ''')
 
     def test_without_a_cli_the_mcp_step_is_left_to_the_user(self):
