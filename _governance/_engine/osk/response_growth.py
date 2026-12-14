@@ -76,25 +76,31 @@ PROBE_EVERY = 600
 PROBE_TIMEOUT = 30
 
 
-def configured(vault: Vault, harness: str) -> str | bool | None:
-    """The harness's fork CLI path; False when its review is turned off (`OFF`), None when unset."""
+def settings(vault: Vault) -> dict:
+    """A missing key needs setup, but an explicit null is the user's --no-fork choice."""
     if not config_path(vault).exists():
-        return None
-    settings = json.loads(config_path(vault).read_text(encoding='utf-8-sig'))
-    if not isinstance(settings, dict) or set(settings) - set(adapters.fork_names()):
+        return {}
+    entries = json.loads(config_path(vault).read_text(encoding='utf-8-sig'))
+    if not isinstance(entries, dict) or set(entries) - set(adapters.fork_names()):
         raise ValueError('response-growth.json must map harness names to native CLI paths')
-    executable = settings.get(harness)
+    return entries
+
+
+def _executable(entries: dict, harness: str) -> str | bool | None:
+    executable = entries.get(harness)
     if executable is not None and executable is not False and (
             not isinstance(executable, str) or not executable.strip()):
         raise ValueError('response growth CLI path must be a nonempty string, or false to turn the review off')
     return executable
 
 
-_DESKTOP_ORIGINATORS = ('Codex Desktop', 'codex_work_desktop')
+def configured(vault: Vault, harness: str) -> str | bool | None:
+    """The harness's fork CLI path; False when its review is turned off (`OFF`), None when unset."""
+    return _executable(settings(vault), harness)
 
 
 def _desktop(source: dict) -> bool:
-    return source.get('source') == 'vscode' and source.get('originator') in _DESKTOP_ORIGINATORS
+    return adapters.codex.app_from_meta(source) == 'codex-desktop'
 
 
 def initialize(vault: Vault, env: dict) -> dict | None:
@@ -122,6 +128,8 @@ def route(vault: Vault, env: dict) -> dict:
     asks the hook to start the worker (`defer`)."""
     harness, sid, path = conversation_capture.hook_source(vault, env)
     verdict = check(vault, harness, sid, path, env.get('cwd') or os.getcwd(), ask=False)
+    if verdict:
+        verdict.pop('issue', None)  # Diagnostics do not change the stored route or its notification.
     with conversation_state.state_lock(vault, harness, sid) as p:
         state = conversation_state.load_state(vault, p, harness, sid)
         asked = state.get('response_growth_probe')
@@ -158,6 +166,7 @@ def probe(vault: Vault, env: dict) -> dict:
         if configured(vault, harness):
             initialize(vault, env)
         verdict = check(vault, harness, sid, path, env.get('cwd') or os.getcwd(), timeout=PROBE_TIMEOUT)
+        verdict.pop('issue', None)
     except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
         verdict = {'mode': 'foreground', 'reason': str(exc)}
     return _remember(vault, harness, sid, verdict, unread=not (path and Path(path).exists()))
@@ -236,16 +245,21 @@ def check(vault: Vault, harness: str, sid: str | None, path: str | None, cwd: st
         if not adapters.get(harness).fork:
             # B-grade host: in-session review is its design, not a missing setting.
             return {'mode': 'foreground', 'reason': f'{adapters.get(harness).title} has no subscription fork'}
-        executable = configured(vault, harness)
+        entries = settings(vault)
+        executable = _executable(entries, harness)
         if executable is False:
-            return {'mode': 'off', 'reason': OFF}
+            return {'mode': 'off', 'reason': OFF, 'issue': 'disabled'}
         breach = containment_breach(vault, harness)
         if breach is not None:
-            return {'mode': 'foreground', 'reason': breach['reason']}
+            return {'mode': 'foreground', 'reason': breach['reason'], 'issue': 'check'}
+        missing = {'mode': 'foreground', 'reason': NOT_CONFIGURED,
+                   'issue': 'disabled' if harness in entries else 'configure'}
         if not executable and (not ask or harness != 'codex'):
             # Only a Codex transcript, which only the hooks' worker reads, names a Desktop source
             # (`probe`): until then a Codex host without its CLI reviews in-session.
-            return {'mode': 'foreground', 'reason': NOT_CONFIGURED, **({'probe': True} if harness == 'codex' else {})}
+            if harness == 'codex':
+                missing['probe'] = True
+            return missing
         if not ask:
             return None
         source = (profile(vault, path, harness, sid) if path and Path(path).exists() else
@@ -255,12 +269,16 @@ def check(vault: Vault, harness: str, sid: str | None, path: str | None, cwd: st
         if _desktop(source):
             return {'mode': 'off', 'reason': DESKTOP_OFF}
         if not executable:
-            return {'mode': 'foreground', 'reason': NOT_CONFIGURED}
+            return missing
         worker_preflight.preflight(vault, source, executable, {**worker_preflight.subscription_env(), **runtime_env(harness, sid)}, require_version=False,
                   timeout=timeout)
         return {'mode': 'background', 'reason': None}
-    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
-        return {'mode': 'foreground', 'reason': str(exc)}
+    except worker_preflight.ForkIssue as exc:
+        return {'mode': 'foreground', 'reason': str(exc), 'issue': exc.issue}
+    except (OSError, json.JSONDecodeError, UnicodeError, subprocess.TimeoutExpired) as exc:
+        return {'mode': 'foreground', 'reason': str(exc), 'issue': 'unknown'}
+    except ValueError as exc:
+        return {'mode': 'foreground', 'reason': str(exc), 'issue': 'check'}
 
 
 def _shown(url) -> str | None:

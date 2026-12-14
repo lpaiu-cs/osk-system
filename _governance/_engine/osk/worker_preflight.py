@@ -237,12 +237,14 @@ def _codex_hooks(argv: list, cwd: str, env: dict, timeout: float = 5) -> list[di
     return hooks if isinstance(hooks, list) and all(isinstance(h, dict) for h in hooks) else None
 
 
-def _codex_hook_ready(argv: list, cwd: str, env: dict, timeout: float = 5) -> bool:
+def _codex_hook_ready(argv: list, cwd: str, env: dict, timeout: float = 5) -> bool | None:
     """The fork's deny hook must be enabled and trusted even under profile and managed policies."""
+    hooks = _codex_hooks(argv, cwd, env, timeout)
+    if hooks is None:
+        return None
     (key, state), = CODEX_FORK_HOOKS['state'].items()
     return any(h.get('key') == key and h.get('enabled') is True and h.get('trustStatus') == 'trusted'
-               and h.get('currentHash') == state['trusted_hash']
-               for h in _codex_hooks(argv, cwd, env, timeout) or [])
+               and h.get('currentHash') == state['trusted_hash'] for h in hooks)
 
 
 def _codex_hook_status(hook: dict, reported: dict) -> str:
@@ -334,21 +336,42 @@ def cli_query(executable: str, args: list, cwd, env: dict, timeout: float = 5):
                           text=True, encoding='utf-8', timeout=timeout, creationflags=NO_WINDOW)
 
 
-def subscription_login(harness: str, result: subprocess.CompletedProcess) -> bool:
-    """Use the same subscription check for setup hints and the final preflight."""
-    if result.returncode:
-        return False
+class ForkIssue(ValueError):
+    def __init__(self, issue: str, message: str):
+        super().__init__(message)
+        self.issue = issue
+
+
+def _subscription_issue(harness: str, result: subprocess.CompletedProcess) -> str | None:
+    """Only an explicit signed-out status warrants asking the user to sign in."""
     if harness == 'codex':
-        return 'Logged in using ChatGPT' in result.stdout + result.stderr
+        status = (result.stdout + result.stderr).strip()
+        if not result.returncode and 'Logged in using ChatGPT' in status:
+            return None
+        if status == 'Not logged in':
+            return 'login'
+        return 'check' if status.startswith('Logged in using an API key') else 'unknown'
     if harness != 'claude':
-        return False
+        return 'unknown'
     try:
         status = json.loads(result.stdout)
     except ValueError:
-        return False
-    return (isinstance(status, dict) and status.get('loggedIn') is True
-            and status.get('authMethod') == 'claude.ai'
-            and str(status.get('subscriptionType')).lower() in {'pro', 'max', 'team', 'enterprise'})
+        return 'unknown'
+    if not isinstance(status, dict):
+        return 'unknown'
+    if status.get('loggedIn') is False:
+        return 'login'
+    if result.returncode or status.get('loggedIn') is not True:
+        return 'unknown'
+    if (status.get('authMethod') == 'claude.ai'
+            and str(status.get('subscriptionType')).lower() in {'pro', 'max', 'team', 'enterprise'}):
+        return None
+    return 'check'
+
+
+def subscription_login(harness: str, result: subprocess.CompletedProcess) -> bool:
+    """Use the same subscription check for setup hints and the final preflight."""
+    return _subscription_issue(harness, result) is None
 
 
 def git_worktree(cwd: str, env: dict, timeout: float = 5) -> bool:
@@ -792,8 +815,10 @@ def preflight(vault: Vault, source: dict, executable: str, env: dict, *, require
                 expected = runtime_version
     # Claude writes its running version on every row, so no runtime env is needed.
     executable = native_cli.resolve(executable, version=expected, env=env)
-    if not Path(executable).is_absolute() or not Path(executable).is_file():
-        raise ValueError('configure an existing absolute native CLI path')
+    path = Path(executable)
+    if not path.is_absolute() or not path.is_file():
+        issue = 'install' if path.is_absolute() and not path.exists() else 'configure'
+        raise ForkIssue(issue, 'configure an existing absolute native CLI path')
     cwd = source.get('cwd')
     if not cwd or not Path(cwd).is_dir():
         raise ValueError('source working directory is unavailable')
@@ -815,11 +840,14 @@ def preflight(vault: Vault, source: dict, executable: str, env: dict, *, require
             raise ValueError('Codex selects a non-first-party endpoint or policy the fork cannot pin ('
                              + ', '.join(unpinned) + '); no inference started')
         auth = cli_query(executable, ['login', 'status'], cwd, env, timeout)
-        if not subscription_login(harness, auth):
-            raise ValueError('ChatGPT subscription login is required; no API fallback')
+        if issue := _subscription_issue(harness, auth):
+            raise ForkIssue(issue, 'ChatGPT subscription login is required; no API fallback')
         if not git_worktree(cwd, env, timeout) and not codex_trusted(cwd, config):
             raise ValueError('source directory is not a Git worktree or trusted Codex project; use in-session review')
-        if not _codex_hook_ready([executable, *_codex_hook_args(), 'app-server'], cwd, env, timeout):
+        ready = _codex_hook_ready([executable, *_codex_hook_args(), 'app-server'], cwd, env, timeout)
+        if ready is None:
+            raise ForkIssue('unknown', 'Codex fork deny hook check did not return a usable response')
+        if not ready:
             raise ValueError('Codex would not run the fork deny hook (hooks off, managed-only or untrusted); '
                              'use in-session review')
         return executable
@@ -831,6 +859,8 @@ def preflight(vault: Vault, source: dict, executable: str, env: dict, *, require
     for path in (base / 'settings.json', Path(cwd) / '.claude/settings.json', Path(cwd) / '.claude/settings.local.json'):
         if path.exists():
             settings = json.loads(path.read_text(encoding='utf-8'))
+            if not isinstance(settings, dict) or not isinstance(settings.get('env', {}), dict):
+                raise ForkIssue('unknown', 'Claude settings or env is not an object')
             if settings.get('apiKeyHelper') or any(k in settings.get('env', {}) for k in (
                     'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL',
                     'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY')):
@@ -839,6 +869,6 @@ def preflight(vault: Vault, source: dict, executable: str, env: dict, *, require
                                'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY')):
         raise ValueError('Claude environment selects an unverified provider')
     auth = cli_query(executable, ['auth', 'status'], cwd, env, timeout)
-    if not subscription_login(harness, auth):
-        raise ValueError('confirmed Claude subscription login is required; no API fallback')
+    if issue := _subscription_issue(harness, auth):
+        raise ForkIssue(issue, 'confirmed Claude subscription login is required; no API fallback')
     return executable

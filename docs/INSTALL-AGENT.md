@@ -31,7 +31,7 @@ order. Where a step requires a decision, wait for the user’s answer.
 
 Check installed apps and CLI paths before asking. Use the user's selected app
 or a clearly identified current app. An installed CLI alone cannot tell you
-where the user chats. For Claude Code or Codex, check subscription login with
+where the user chats. For Claude Code or interactive Codex CLI, check subscription login with
 `claude auth status` or `codex login status` when available. For Antigravity,
 check `agy --version`. Report only readiness. Leave sign-in to the user and
 keep account details out of the report. If the current app lacks capture
@@ -51,9 +51,12 @@ interpreter you installed in every command below (`py -3.12` on Windows,
 
 ## 2. Choose defaults and confirm only what is missing
 
-- **App.** Substitute `claude`, `codex`, `kiro` or `antigravity` for HOST.
-  Ask only if the choice is unclear. For several requested apps, repeat
-  `--harness` for them in each setup command and verify each separately.
+- **Apps.** Use the apps the user wants on this device. Ask only if unclear.
+  For setup, substitute `claude`, `codex-desktop`, `codex-cli`, `kiro` or
+  `antigravity` for HOST. Repeat `--harness` in the user's order, including
+  both Codex apps if requested. They share a registration. Use `codex` for
+  MCP server arguments and `doctor --harness`, and on older installers
+  without these choices. Verify the two apps in separate chats.
 - **Location.** Suggest `C:/osk/vault` on Windows or `~/osk-vault` elsewhere.
   Before downloading, check that the full path has no spaces or shell special
   characters, the destination is new, and its parent is writable and outside
@@ -171,7 +174,14 @@ python _governance/_engine/scripts/setup.py --harness HOST --apply
 ```
 
 Pip writes to standard error. Read the JSON on standard output. Proceed on
-exit code 0 with `ok: true`. Summarize `steps`, `backups` and `human`.
+exit code 0 with `ok: true`. Immediately show the [app status](OPERATE-AGENT.md#app-status)
+from `app_status.text` in the user's language, including the entire app
+list and all remaining actions. For Korean, use `doctor --apps ko` for
+the standard wording. Keep any required app trust or manual
+steps from `human` alongside those actions. If the report is missing on
+an older installer, follow its `human` steps and check each selected app.
+If registration failed, keep that app visible. Report the installation
+outcome separately from the first chat check.
 An unchanged configuration still needs the first conversation check in
 step 8. If baseline review is required, review the [update plan](OPERATE-AGENT.md)
 for the downloaded tag separately. Resolve errors before continuing.
@@ -196,7 +206,8 @@ python _governance/_engine/scripts/setup.py --harness HOST --sync
 python _governance/_engine/scripts/setup.py --harness HOST --sync --sync-targets ID --apply
 ```
 
-Explain the applicable `human` steps. For Codex, have the user check the
+Use the app report's recommendations for CLI sign-in. Explain the remaining
+applicable `human` steps. For Codex, have the user check the
 listed commands in `/hooks`. For Kiro, explain the trust prompt when opening
 the project folder. Commit the release baseline in the vault.
 
@@ -251,15 +262,17 @@ Before switching sessions, give the user these two steps and the vault
 path. Installation is complete for HOST only after the check succeeds.
 
 1. Open a **new** conversation in the chosen project. Send
-   **Verify OSK activation** as the first message. The agent should call the
+   **Verify OSK activation** (Korean **osk 활성화 확인**) as the first message.
+   The agent should call the
    verification form of `overview` exactly as the start hook shows it and
    report whether that call returned “MCP verified”. Use the one-time value
    only for this call. If the value or confirmation is missing, check the
    three hook registrations and host trust. An older successful check cannot
    confirm this installation.
-2. After that answer ends, run the following from the vault root. The
-   agent in that same chat can run it on the next turn. Allow time for
-   asynchronous capture.
+2. After that answer ends, the user can ask **Is OSK working?** (Korean
+   **OSK 지금 잘 돼?**) in the same chat. The agent runs the following
+   from the vault root. Allow time for asynchronous capture. For either
+   Codex app use `codex` here, then check its own row in the app status.
 
 ```bash
 python _governance/_engine/scripts/setup.py doctor --harness HOST --verify
@@ -277,7 +290,10 @@ regular setup for that app and follow steps 4 to 6. Leave trust decisions
 to the user. Then verify in a new chat.
 If tools work but capture is unverified, say so and give the next step.
 
-After success, name the verified app and explain when it reviews a conversation.
+Show the [app status](OPERATE-AGENT.md#app-status) again. A successful
+shared Codex check cannot verify the other app. Keep the status report
+focused on connections and next steps. If asked about review timing,
+use the following guidance.
 With a ready CLI in Claude Code, interactive Codex CLI or Antigravity,
 background review runs every nine successful final answers
 **in that chat**. Short chats count separately. Kiro and in-session fallback

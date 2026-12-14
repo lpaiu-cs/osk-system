@@ -264,11 +264,21 @@ def _fork_cmd(vault: Vault, a) -> None:
 def _doctor_cmd(vault: Vault, a) -> None:
     """기본 명령은 연결을 점검한다. `--migrate`와 `--repair`는 즉시 적용하며
     둘 중 하나에 `--plan`을 더한 경우에만 해당 계획을 쓰기 없이 출력한다."""
-    from . import doctor
+    from . import app_status, doctor
+    if a.current_app and not a.apps:
+        _refuse(["Use --current-app only with --apps."])
     if a.verify and not a.harness:
         _refuse(["Use doctor --verify only for connection checks with --harness <name>."])
     if a.plan and not (a.migrate or a.repair):
         _refuse(["Use --plan with --migrate or --repair."])
+    if a.apps:
+        result = doctor.apps(vault, a.current_app)
+        rendered = app_status.text(result, a.apps)
+        if a.json:
+            _emit({**result, "text": rendered})
+        else:
+            sys.stdout.buffer.write(rendered.encode("utf-8"))
+        return
     if a.repair and len(a.repair) != 1:
         _refuse(["Choose one repair mode. Specify --repair only once."])
     if a.health:

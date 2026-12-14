@@ -23,6 +23,11 @@ operator reference (in Korean).
 2. **Check the connection.** Open one project folder. In a new chat, send **Verify OSK activation** first. After the reply, [verify all five steps](#step-5-your-first-session). Search alone only proves that the tools are connected. Ask the agent to **Check OSK** if any step is missing.
 3. **Check the timing.** Capture tracks completed turns. [Review](#concepts-in-five-minutes) decides what to save. To save a decision now, ask the agent to remember it and show you the note.
 
+Ask **“Is OSK working?”** for the same list of apps and remaining steps shown after installation.
+**Fork not connected** means tracking works while background review is unavailable.
+Sign in yourself if prompted. For an older release such as v6.3.0 without this list,
+ask the agent to check each app.
+
 ## Before you start
 
 - **`<vault>`** is the absolute path of your vault folder, such as

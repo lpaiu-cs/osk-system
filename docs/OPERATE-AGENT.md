@@ -223,7 +223,39 @@ When the update refuses or breaks:
 | `<file>.upstream-<version>` files remain | The user had edited those documents. Merge by hand with the user, then delete the extra file. |
 | `validate` or `doctor --vault` fails after the update | Read `health` in the apply report (step 7). Failures under `preexisting` were there before the update. Failures under `introduced` come from the new version's checks, and its upgrade notes say what to do. |
 
-## Check the connection ("Check OSK", "Is OSK working?")
+## App status
+
+For “Is OSK working?”, “Which apps are connected?”, “OSK 지금 잘 돼?”,
+“OSK 사용 현황 보여 줘” and similar requests, show the same concise report
+as after installation. Use the vault on this device. After a first-message
+activation check, also complete [the first turn check](INSTALL-AGENT.md#8-check-the-connection).
+
+```sh
+python _governance/_engine/scripts/setup.py doctor --apps
+```
+
+Use `--apps ko` for Korean. For other languages translate the English
+report without changing any verdict. Append `--current-app` with the
+known current app (`claude`, `codex-desktop`, `codex-cli`, `kiro` or
+`antigravity`) only when identified. This only labels the row. A model
+name, an installed CLI or a shared Codex registration alone is insufficient.
+
+- Keep the headline, one line for **every** app in order, and all required
+  and strongly recommended actions together. Keep text readable in a plain
+  terminal. Omit internal logs and separate review columns.
+- Preserve each fork warning in place of “Connected”. Recommend CLI sign-in
+  only when requested by the report. The user signs in. Keep account details
+  private. Never enable features, repair settings or start reviews on a status
+  request. A missing feature on an older version calls for the
+  [connection check](#check-the-connection).
+- To add an app at the user's request, use the [installer](INSTALL-AGENT.md#4-plan-the-installation)
+  with the selected app. Uninstalling `--harness codex` removes the shared
+  registration for both Codex apps. Explain that before removal.
+
+## Check the connection
+
+Use this for troubleshooting or an explicit request for a detailed check.
+For everyday questions about which apps work, use [App status](#app-status).
 
 First identify the app in which the user had the conversation. Claude Code
 (CLI or desktop Code tab), Codex (CLI or Desktop), Kiro IDE and Antigravity
@@ -504,7 +536,7 @@ people ask about most:
 | `[osk review warning — …]` | Background reviews are not set up, so the conversation is reviewed inside the session at the 9th and 15th message. Normal. |
 | `[osk review cadence — user turn N]` | A review is due now; the agent does it, the user does nothing. |
 | `[osk new release — …]` | A newer version exists. Preview the changes on request and wait for the user to select the reviewed release before applying it. The notice returns at every session start until you run the `--ack` command it carries (on a host without a screen notice, after telling the user); you run it yourself, without asking. |
-| `[osk sync has stalled — …]` | Backups have stopped leaving this device, for the reason given. Ask whether to fix it now ([Check the connection](#check-the-connection-check-osk-is-osk-working)). |
+| `[osk sync has stalled — …]` | Backups have stopped leaving this device, for the reason given. Ask whether to fix it now ([Check the connection](#check-the-connection)). |
 | `[osk check — validation failures: …]` | The daily check found notes that fail the validators; the memory still works. The count per check is in the notice. Ask whether to fix it now ([Check the vault](#check-the-vault-clean-up-osk-is-my-memory-sound)). |
 | Anything with `diagnostic` | A hook step failed. The work continues and nothing was marked done; run `doctor`. |
 | `is bound to` (in a refusal) | This folder's memory belongs to another project; the note goes there, or into `00_Domain/` if it is useful beyond one project. |

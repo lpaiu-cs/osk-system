@@ -4,7 +4,7 @@
 대조하므로(`validate.cli_commands`) 명령의 실행보다 아래에 둔다."""
 from __future__ import annotations
 import argparse
-from . import case_state, evictions
+from . import app_selection, case_state, evictions
 from . import harness as adapters
 
 
@@ -99,10 +99,14 @@ def _doctor(sub) -> None:
     p = sub.add_parser("doctor", allow_abbrev=False,
                        help="Check connections and vault status. Use --plan to preview migrations or repairs.")
     p.add_argument("--json", action="store_true")
+    p.add_argument("--current-app", choices=app_selection.NAMES,
+                   help="Mark the app hosting this chat in --apps. Does not change any verdict.")
     p.add_argument("--verify", action="store_true",
                    help=("Succeed only if the host selected by --harness verifies hooks, MCP and capture for "
                          "one turn in a new conversation."))
     mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--apps", nargs="?", const="en", choices=("en", "ko"),
+                      help="Show one connection and tracking status per app on this device.")
     mode.add_argument("--harness", choices=adapters.NAMES, help="Check one app's connection. Default: all")
     mode.add_argument("--vault", action="store_true",
                       help=("Check vault contents instead of the harness connection — pending migrations, "

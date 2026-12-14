@@ -10,11 +10,30 @@ from .. import native_cli
 from ..transcripts import open_native, rollouts
 from .base import MCP_NAME, Adapter, fold
 
+APPS = ("codex-cli", "codex-desktop")
 _SEMVER = r"\d+\.\d+\.\d+(?:-[\w.]+)?"
 # `codex exec`의 인자 가운데 `codex exec resume`(0.130 도움말)에 그대로 옮기는 것 — 값을 받는 것과 받지 않는 것.
 _RESUME_VALUED = {"-c", "--config", "-m", "--model", "--enable", "--disable"}
 _RESUME_FLAGS = {"--json", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules"}
 _SANDBOXES = {"read-only", "workspace-write", "danger-full-access"}
+
+
+def app_from_meta(meta: dict) -> str | None:
+    if meta.get("source") == "vscode" and meta.get("originator") in ("Codex Desktop", "codex_work_desktop"):
+        return "codex-desktop"
+    if meta.get("source") == "cli" and meta.get("originator") == "codex_cli_rs":
+        return "codex-cli"
+    return None
+
+
+def session_meta(path, *, complete: bool = True) -> dict:
+    with open_native(path) as f:
+        first = next((line for line in f if line.strip()), b"")
+    if complete and not first.endswith(b"\n"):
+        return {}
+    row = json.loads(first)
+    meta = row.get("payload") if isinstance(row, dict) and row.get("type") == "session_meta" else None
+    return meta if isinstance(meta, dict) else {}
 
 
 class Codex(Adapter):
@@ -59,11 +78,8 @@ class Codex(Adapter):
         return matches
 
     def subagent(self, path, sid):
-        with open_native(path) as f:
-            first = next((line for line in f if line.strip()), b"")
-        row = json.loads(first) if first.endswith(b"\n") else None
-        meta = row.get("payload") if isinstance(row, dict) and row.get("type") == "session_meta" else None
-        if isinstance(meta, dict) and meta.get("id") != sid and meta.get("session_id") == sid:
+        meta = session_meta(path)
+        if meta.get("id") != sid and meta.get("session_id") == sid:
             return "Codex subagent hook names its root conversation; no state changed"
         return None
 
@@ -73,14 +89,10 @@ class Codex(Adapter):
 
     def transcript_version(self, path):
         # `session_meta`는 대화를 만든 판이다 — 앱을 갱신한 뒤 이어 쓴 옛 대화는 옛 판으로 보인다.
-        with open_native(path) as f:
-            first = next((line for line in f if line.strip()), b"")
         try:
-            row = json.loads(first)
+            version = session_meta(path, complete=False).get("cli_version")
         except ValueError:
             return None
-        meta = row.get("payload") if isinstance(row, dict) and row.get("type") == "session_meta" else None
-        version = meta.get("cli_version") if isinstance(meta, dict) else None
         return version if isinstance(version, str) and re.fullmatch(_SEMVER, version) else None
 
     def mcp_argv(self, python, server):

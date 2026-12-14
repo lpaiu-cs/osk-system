@@ -110,6 +110,18 @@ python _governance/_engine/scripts/setup.py --harness HOST --hooks-only --apply 
   설치 도구가 이 계획의 `review_id`를 갱신기에 직접 건넨다. 갱신은 적용 직전 잠금 안에서도 같은
   계획인지 확인한다. 별도 검토 대상이거나 변경된 계획이면 설치를 중단한다. 예외 확인표를
   만들거나 대신 사용하지 않는다. 최초 보호 지정도 같은 갱신 안에서 처리한다.
+- **사용 앱 목록.** 일반 설치를 적용하면 선택한 앱을 이 보관함의 기기별 `.osk/apps.json`에
+  순서대로 기록한다. 앱 등록 실행이 실패해도 목록에 남긴다. 설치 계획만 보면 기록하지 않는다.
+  Codex를 쓴다면 `--harness codex-desktop` 또는 `--harness codex-cli`로 고른다. 둘 다 쓰면 두 옵션을
+  함께 준다. 설정은 공유하며 해제할 때는 `--uninstall --harness codex`로 둘 다 해제한다.
+  개별 앱의 첫 대화에서 연결을 검증한다. 기존 `--harness codex`와 호환된다.
+- **사용 현황.** 설치 결과의 `app_status`와 `python _governance/_engine/scripts/setup.py doctor --apps ko`는
+  같은 기준으로 앱마다 한 줄을 보여 준다. 영어는 `--apps`, 구조화된 출력은 `--apps --json`을 쓴다.
+  `--current-app claude`처럼 질문한 앱을 표시할 수 있다. 이 표시는 판정에 영향을 주지 않는다.
+  일반 `doctor --json`에도 전체 앱 요약이 포함된다. 앱별 첫 연결을 검증하는
+  `doctor --harness HOST --verify`의 종료 기준은 그대로다.
+  연결과 추적이 정상이어도 지원하는 fork가 준비되지 않으면 경고한다.
+  Codex Desktop과 Kiro IDE는 fork 대상에서 제외한다. 앱 구분이 불확실하면 확인을 요청한다.
 - **하네스.** 이 기기에서 흔적(설정 폴더나 PATH의 CLI)이 있는 호스트를 잇는다 — Claude
   Code·Codex, 백그라운드 `agy` 검토를 지원하는 Antigravity(KV 캐시 승계 없음), 그리고 구독
   fork가 없는 Kiro(아래 'Kiro에 잇는다'·'Antigravity에 잇는다').
