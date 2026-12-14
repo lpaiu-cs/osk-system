@@ -6,6 +6,26 @@ from growth_cases.support import UPGRADE_CARRY, UPGRADE_NO_PAIR
 
 
 class RecheckCases:
+    def test_recheck_scans_read_raw_bodies_only_for_tracked_pairs(self):
+        self.check_case("""
+            from unittest.mock import patch
+            from osk import rechecks
+            node('Unrelated')
+            node('A')
+            assert write.create_node(VAULT, 'B', 'B', 'B relies on A.', 'gpt-6-astra', space='00_Scope/W1',
+                                     edges={'derived-from': 'A'})['ok']
+            with patch.object(rechecks, '_read_bytes', wraps=rechecks._read_bytes) as reads:
+                with core.mutation_lock(VAULT):
+                    rechecks.ensure_baseline(VAULT, carry=True)
+                stems = {c.args[0].stem for c in reads.call_args_list}
+                assert {'A', 'B'} <= stems and 'Unrelated' not in stems, stems
+                write.update_node(VAULT, 'A', old_text='A reusable observation', new_text='A revised observation')
+                reads.reset_mock()
+                items, _, _ = rechecks.classify(VAULT)
+                assert [i['node'] for i in items] == ['B'], items
+                assert not any(c.args[0].stem == 'Unrelated' for c in reads.call_args_list)
+        """)
+
     def test_recheck_jobs_queue_in_daily_runs_and_fork_scope(self):
         self.check_case("""
             node('A')
@@ -115,8 +135,8 @@ class RecheckCases:
             import claude_session_start as hook
             class Rechecks:
                 @staticmethod
-                def candidates(vault):
-                    return [{'node': 'B', 'target': '[[A]]'}], False
+                def classify(vault, *, growth_rows):
+                    return [{'node': 'B', 'target': '[[A]]'}], [], False
             ran = {'ran': True, 'active': False,
                    'last': {'at': '2026-10-09T09:00:02+09:00', 'state': 'incomplete'}}
             with patch.object(growth_ledger, 'daily_status', return_value=ran):
@@ -562,7 +582,7 @@ class RecheckCases:
 
     def test_doctor_reports_and_applies_the_remaining_migrations(self):
         # 2026-11-09 user decision: compatibility and bulk migrations live in `osk doctor` — the report only
-        # reads, `--migrate` plans, then applies them in order once confirmed. v5.6 renames the `## 근거` heading to `# 관측` without
+        # reads, `--migrate` applies them in order. v5.6 renames the `## 근거` heading to `# 관측` without
         # touching the claim, the lines, the frontmatter or the related state. A body that opens with
         # `## 근거` would read `# 관측` as its own title, so it is held and keeps the legacy heading.
         self.check_case("""
@@ -591,27 +611,27 @@ class RecheckCases:
             heading = next(i for k, i in vault.items() if '# 관측' in k)
             assert heading['level'] == 'warn' and 'Items to migrate: 2' in heading['detail'] and '--migrate' in heading['fix'], vault
             assert all(p.read_bytes() == before[t] for t, p in paths.items()), 'the report wrote'
-            # The first run only plans and asks for the user's yes; nothing moves yet.
-            plan, code = doctor.migrate(VAULT)
-            assert code == 2 and plan['approval_required'] and [m[0] for m in plan['plan']['migrations']] == [
+            # An explicit preview reads the targets; nothing moves yet.
+            plan, code = doctor.migrate(VAULT, plan_only=True)
+            assert code == 0 and plan['ok'] and 'approval_required' not in plan and [m[0] for m in plan['plan']['migrations']] == [
                 heading['check']] and len(plan['plan']['migrations'][0][1]) == 2, plan
             assert all(p.read_bytes() == before[t] for t, p in paths.items()), 'the plan wrote'
-            # The apply re-plans under the lock; a node the user did not confirm stops it before any write (#313 review).
+            # The apply re-plans under the lock; an unplanned node stops it before any write (#313 review).
             only_l = [t for t in plan['plan']['migrations'][0][1] if t[0].endswith('/L.md')]
             try:
                 em.heading_apply(VAULT, expect=only_l)
             except RuntimeError as e:
                 assert 'Tab.md' in str(e), e
             else:
-                raise AssertionError('migrated a node that was not confirmed')
-            # A confirmed node that changed after the user's yes stops it too (#313 review, round 2).
+                raise AssertionError('migrated an unplanned node')
+            # A node changed after planning stops it too (#313 review, round 2).
             stale = [[p, 'sha256:0' if p.endswith('/L.md') else h] for p, h in plan['plan']['migrations'][0][1]]
             try:
                 em.heading_apply(VAULT, expect=stale)
             except RuntimeError as e:
                 assert 'L.md' in str(e) and 'Tab.md' not in str(e), e
             else:
-                raise AssertionError('migrated a node that changed after it was confirmed')
+                raise AssertionError('migrated a node that changed during the run')
             assert all(p.read_bytes() == before[t] for t, p in paths.items()), 'the refused apply wrote'
             assert not list(em.events_path(VAULT).parent.glob('observation-heading-*')), 'the refused apply opened a manifest'
             done, code = doctor.migrate(VAULT)
@@ -708,7 +728,7 @@ class RecheckCases:
             old.mkdir(parents=True)
             (old / (name + '.txt')).write_bytes(raw.round_block(1, '옛 자리의 질문', '답').encode())
             # A also keeps the legacy `## 근거` heading: the v5.4 lines land in it, then the v5.6 rename takes
-            # A at the hash v5.4 wrote — the confirmed hash carried forward, not a change after the yes.
+            # A at the hash v5.4 wrote — carry the previous migration's actual result forward.
             old_node('A', '주장 A.' + chr(10) + chr(10) + '## 근거' + chr(10) + chr(10)
                      + '- 2026-11-09 · `https://example.com/a` — page')
             a = VAULT.root / '00_Scope/W1/A.md'
@@ -717,12 +737,11 @@ class RecheckCases:
             git('add', '-A'); git('commit', '-qm', 'seed')
             v54, v52 = 'Non-node derived-from → observation line (v5.4)', 'Citation records in the old location → `_cited/` at the vault root (v5.2)'
             v56 = 'Observation heading: `## 근거` → `# 관측` (v5.6)'
-            plan, code = doctor.migrate(VAULT)
-            assert code == 2 and [m[0] for m in plan['plan']['migrations']] == [v54, v52, v56], plan
-            # A plan that changed after it was shown asks again: a second old-place record turned up.
+            plan, code = doctor.migrate(VAULT, plan_only=True)
+            assert code == 0 and [m[0] for m in plan['plan']['migrations']] == [v54, v52, v56], plan
+            # The apply plans afresh and picks up a second old-place record added after preview.
             other = 'claude-d48d8ef2' + '0' * 24
             (old / (other + '.txt')).write_bytes(raw.round_block(1, '또 다른 질문', '답').encode())
-            assert doctor.migrate(VAULT)[1] == 2
             rep, code = doctor.migrate(VAULT)
             applied = {a['migration']: a for a in rep['applied']}
             assert code == 0 and list(applied) == [v54, v52, v56], rep
@@ -906,8 +925,8 @@ class RecheckCases:
             assert date_item['level'] == 'warn' and 'Items to migrate: 1' in date_item['detail'], vault_items
             assert lp.read_bytes() == before_bytes, 'doctor._vault mutated a node'
 
-            plan, code = doctor.migrate(VAULT)
-            assert code == 2 and plan['approval_required'] and [m[0] for m in plan['plan']['migrations']] == [
+            plan, code = doctor.migrate(VAULT, plan_only=True)
+            assert code == 0 and plan['ok'] and 'approval_required' not in plan and [m[0] for m in plan['plan']['migrations']] == [
                 date_item['check']], plan
             done, code = doctor.migrate(VAULT)
             assert code == 0 and done['applied'][0]['nodes'] == 1 and done['applied'][0]['lines'] == 1, done
@@ -978,8 +997,8 @@ class RecheckCases:
             assert D.status(VAULT, 'mig-ack-job')['status'] == 'complete'
 
             # doctor --migrate fixes the observation date AND carries over the local distillation journal.
-            plan, code = doctor.migrate(VAULT)
-            assert code == 2, plan
+            plan, code = doctor.migrate(VAULT, plan_only=True)
+            assert code == 0, plan
             done, code = doctor.migrate(VAULT)
             assert code == 0 and done['applied'][0]['nodes'] == 1, done
             assert f'- 2026-09-20 · `{coord}` — finding X' in contract.parse(p_node).body
@@ -1063,7 +1082,6 @@ class RecheckCases:
             assert D.status(VAULT, 'stale-c')['status'] == 'pending'
 
             # Migrate fixes SourceA (and MigAckNode's hand-edited coord2) and carries over downstream-b's source hash.
-            assert doctor.migrate(VAULT)[1] == 2
             done_b, code_b = doctor.migrate(VAULT)
             assert code_b == 0, done_b
             assert f'- 2026-09-20 · `{coord}` — from A' in contract.parse(VAULT.root / '00_Scope/W1/SourceA.md').body
@@ -1118,7 +1136,6 @@ class RecheckCases:
                     f'- 2026-11-01 · `{c2}` — post-rewind\\n'
                     f'- 2026-11-01 · `{c3}` — ambiguous')
             assert write.create_node(VAULT, 'AgRewindNode', 'rewind', body, 'gpt-6-astra', space='00_Scope/W1')['ok']
-            assert doctor.migrate(VAULT)[1] == 2
             done, code = doctor.migrate(VAULT)
             assert code == 0 and done['applied'][0]['nodes'] == 1 and done['applied'][0]['lines'] == 2, done
             after = contract.parse(VAULT.root / '00_Scope/W1/AgRewindNode.md').body
@@ -1195,11 +1212,10 @@ class RecheckCases:
             before_updated = contract.parse(npath).meta['updated']
             before_state = rechecks.state(before_bytes)
 
-            # doctor report warns; 2-step migrate applies cleanly.
+            # doctor report warns and one migration command applies cleanly.
             rep = doctor.report(VAULT)
             warn = [i for i in rep['vault'] if 'Merge duplicate observation lines from fork copies' in i['check']]
             assert warn and warn[0]['level'] == 'warn', rep['vault']
-            assert doctor.migrate(VAULT)[1] == 2
             done, code = doctor.migrate(VAULT)
             assert code == 0, done
             applied = [a for a in done['applied'] if 'Merge duplicate observation lines from fork copies' in a['migration']]
@@ -1383,7 +1399,7 @@ class RecheckCases:
                 torn = {it['path'].rsplit('/', 1)[-1]: it for it in er.plan(VAULT, demote=True)}['RepairUnits.md']
             assert torn['new'] is None and torn['reason'] == er.SPLIT, torn
 
-            # A plan that could not be written for the user was not shown: the next run plans, it does not apply.
+            # Stop before any repair if the plan file cannot be saved.
             real_write = core.atomic_write
             def refuse(target, data, **kw):
                 if Path(target).name == doctor.repair_plan_path(VAULT).name:
@@ -1396,35 +1412,39 @@ class RecheckCases:
                     pass
                 else:
                     raise AssertionError('the plan file was not written, yet the run went on')
-            assert not core.local_lock_path(doctor.REPAIR_TICKET, VAULT.root).exists()
+            assert {t: path(t).read_bytes() for t in titles} == frozen
+            assert not doctor.repair_plan_path(VAULT).exists() and not doctor.repair_orders_path(VAULT).exists()
 
-            # The first run only plans: counts, every unit's before and after in a local file, exit code 2.
-            rep, code = doctor.repair(VAULT)
-            assert code == 2 and rep['approval_required'] and rep['mode'] == 'mechanical', rep
-            assert rep['counts'] == {'nodes': 6, 'merge': 2, 'lift': 1, 'normalize': 5, 'demote': 0, 'hold': 2,
-                                     'remaining': 8, 'remaining_nodes': 5, 'outside': 1}, rep['counts']
+            # Preview neither writes notes nor exposes candidate transcript excerpts in a work order.
+            preview, code = doctor.repair(VAULT, plan_only=True)
+            assert code == 0 and preview['ok'] and preview['mode'] == 'mechanical', preview
+            assert preview['counts'] == {'nodes': 6, 'merge': 2, 'lift': 1, 'normalize': 5, 'demote': 0, 'hold': 2,
+                                         'remaining': 8, 'remaining_nodes': 5, 'outside': 1}, preview['counts']
+            assert 'plan_file' not in preview and 'work_order' not in preview and 'approval_required' not in preview
+            other, code = doctor.repair(VAULT, demote=True, plan_only=True)
+            assert code == 0 and other['review_id'] != preview['review_id'] and other['counts']['demote']
+            assert {t: path(t).read_bytes() for t in titles} == frozen
+            assert not doctor.repair_plan_path(VAULT).exists() and not doctor.repair_orders_path(VAULT).exists()
+
+            # The invocation uses the current plan, never an earlier preview or the other mode.
+            rewrite('RepairLift', body('RepairLift') + chr(10))
+            done, code = doctor.repair(VAULT)
+            assert code == 0 and done['applied']['nodes'] == 6 and done['applied']['remaining'] == 8, done
+            assert done['review_id'] != preview['review_id'] and done['mode'] == 'mechanical'
             # What stays is handed over as a work order: one entry per unit, section and held note.
-            assert rep['work_order']['kinds'] == {'outside': 1, 'record': 1, 'rewrite': 3, 'section': 2,
-                                                  'held': 1}, rep['work_order']
-            assert 'unsourced' in rep['remaining_instruction'] and 'work_order.file' in rep['remaining_instruction']
-            orders = (VAULT.root / rep['work_order']['file']).read_text(encoding='utf-8')
+            assert done['work_order']['kinds'] == {'outside': 1, 'record': 1, 'rewrite': 3, 'section': 2,
+                                                  'held': 1}, done['work_order']
+            assert 'unsourced' in done['remaining_instruction'] and 'work_order.file' in done['remaining_instruction']
+            orders = (VAULT.root / done['work_order']['file']).read_text(encoding='utf-8')
             assert 'roots declare' in orders and 'Reason for skipping the write: Referenced by heading (`#관측`)' in orders, orders
             assert 'Planned repair: Merge observation sections 1' in orders and '- Section heading `# 관측`' in orders, orders
             assert f'{moves}\\n  - Reason: Malformed observation line\\n' in orders, orders       # a unit of two rows, as it stands
-            listing = (VAULT.root / rep['plan_file']).read_text(encoding='utf-8')
+            listing = (VAULT.root / done['plan_file']).read_text(encoding='utf-8')
             assert f'  - → - {DAY} · `lab:notes/report.md` — external (레포 §3)' in listing, listing
             assert f'- Merge observation sections: # 관측\\n  - → - {DAY} · `{c1}` · 반례 — early\\n' in listing, listing
             assert 'Deferred: # 관측' in listing and 'Remaining violation: Record not found: deadbeef#1' in listing, listing
             assert 'RepairCited.md` — Write skipped: Referenced by heading (`#관측`)' in listing, listing
-            assert {t: path(t).read_bytes() for t in titles} == frozen       # a plan writes no note
-            # A confirmation covers one mode: asking for the other plan replaces it.
-            assert doctor.repair(VAULT, demote=True)[1] == 2 and doctor.repair(VAULT)[1] == 2
-            assert {t: path(t).read_bytes() for t in titles} == frozen
-            # A note that changed after the plan was shown needs a new confirmation.
-            rewrite('RepairLift', body('RepairLift') + '\\n')
-            assert doctor.repair(VAULT)[1] == 2 and path('RepairMerge').read_bytes() == frozen['RepairMerge']
-            done, code = doctor.repair(VAULT)
-            assert code == 0 and done['applied']['nodes'] == 6 and done['applied']['remaining'] == 8, done
+            assert 'RepairLift.md' in listing and any('RepairLift.md' in line for line in preview['details'])
 
             assert body('RepairMerge') == (f'Claim.\\n\\n## 후속\\n\\nMore.\\n\\n# 관측\\n\\n- {DAY} · `{c1}` · 반례 — early\\n'
                                            f'- {DAY} · `{c1}` · 지지 — late\\n'), body('RepairMerge')
@@ -1487,8 +1507,8 @@ class RecheckCases:
             assert item['level'] == 'info' and 'unsourced' in item['fix'], item
 
             # `unsourced` moves what no machine can source into the body, unit by unit. The words stay.
-            rep, code = doctor.repair(VAULT, demote=True)
-            assert code == 2 and rep['mode'] == 'unsourced' and rep['counts']['demote'] == 5, rep
+            rep, code = doctor.repair(VAULT, demote=True, plan_only=True)
+            assert code == 0 and rep['mode'] == 'unsourced' and rep['counts']['demote'] == 5, rep
             assert doctor.repair(VAULT)[1] == 0                 # nothing mechanical is left, so this run wrote nothing
             assert len(errors('RepairNormalize')) == 3
             done, code = doctor.repair(VAULT, demote=True)
@@ -1522,7 +1542,7 @@ class RecheckCases:
             # A later run adds to the same section. A unit that is not a list item is set apart by a blank
             # row there, or it would read as a row of the item before it.
             rewrite('RepairNormalize', demoted + f'- {DAY} · 또 다른 대화 · 반례 — later\\n\\nA remark, not a line.\\n')
-            assert doctor.repair(VAULT, demote=True)[1] == 2 and doctor.repair(VAULT, demote=True)[1] == 0
+            assert doctor.repair(VAULT, demote=True)[1] == 0
             twice = body('RepairNormalize')
             assert twice.count('## ' + er.UNSOURCED) == 1 and twice.count(er.UNSOURCED_NOTE) == 1, twice
             assert (f'— elsewhere\\n- {DAY} · 또 다른 대화 · 반례 — later\\n\\nA remark, not a line.\\n\\n# 관측\\n'
@@ -1676,7 +1696,6 @@ class RecheckCases:
 
             # What stays without a source is moved out. A wrong date is not a missing source: it stays, with
             # its own order. With nothing left the old work order is removed.
-            assert doctor.repair(VAULT, demote=True)[1] == 2
             done, code = doctor.repair(VAULT, demote=True)
             assert code == 0 and done['applied']['demote'] == 8 and done['work_order']['kinds'] == {'date': 1}, done
             text = doctor.repair_orders_path(VAULT).read_text(encoding='utf-8')
@@ -1736,7 +1755,6 @@ class RecheckCases:
             merge = items['FenceMerge.md']
             assert [a['action'] for a in merge['actions']] == ['merge', 'demote'], merge
             assert merge['new'] is None and merge['reason'] == er.LOST, merge
-            assert doctor.repair(VAULT, demote=True)[1] == 2
             done, code = doctor.repair(VAULT, demote=True)
             assert code == 0 and done['applied']['nodes'] == 1 and done['applied']['hold'] == 3, done
             # The open fence stayed where it was, and so did the evidence line above it.
@@ -1750,7 +1768,7 @@ class RecheckCases:
             moved = contract.parse(path('FenceShut')).body
             assert moved.index(lost) < moved.index('~~~python\\nprint(1)\\n~~~') < moved.index('# 관측'), moved
             # Without the move the fold and the merge are safe, and the plain repair writes them.
-            assert doctor.repair(VAULT)[1] == 2 and doctor.repair(VAULT)[1] == 0
+            assert doctor.repair(VAULT)[1] == 0
             assert fit('FenceFold') == [f'- {DAY} · `{c1}` — fine more detail'], contract.parse(path('FenceFold')).body
             assert fit('FenceMerge') == [good], contract.parse(path('FenceMerge')).body
 
@@ -1911,7 +1929,7 @@ class RecheckCases:
                        'migrations': {}, 'migrations_unread': {}}
             with mock.patch.object(update_health, 'measure', return_value=failing) as measured:
                 assert health_check.refresh(VAULT, now=1000.0) is True
-                assert measured.call_args.kwargs == {'migrations': False}, measured.call_args
+                assert measured.call_args.kwargs == {'migrations': True}, measured.call_args
                 assert health_check.refresh(VAULT, now=1000.0 + DAY - 1) is False and measured.call_count == 1
                 assert health_check.refresh(VAULT, now=1000.0 + DAY) is True and measured.call_count == 2
             agent, user, news = health_check.session_notice(VAULT)
@@ -1944,7 +1962,7 @@ class RecheckCases:
                 'osk_session_start', Path(validate.__file__).resolve().parents[1] / 'scripts/hooks/claude_session_start.py')
             hook = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(hook)
-            assert hook._health_notice(VAULT, SimpleNamespace(screen=False)) == (relay, '')
+            assert hook._health_notice(VAULT, SimpleNamespace(screen=False)) == (relay, '', None)
             assert health_check.session_notice(VAULT, screen=False)[2] == passed_on, 'the hook marked it told'
             said = health_check.token(passed_on)
             assert core.cli_command(VAULT, 'doctor', '--told', said) in relay, relay
@@ -2417,7 +2435,8 @@ class RecheckCases:
 
             agent, user, news = health_check.session_notice(VAULT)
             assert 'doctor --migrate' in agent and 'doctor --repair' not in agent, agent
-            assert news == {validate.LEGACY_3COL_CHECK: 1}, news
+            assert news == {validate.LEGACY_3COL_CHECK: 1, 'usage/Pending migrations': 1}, news
+            assert vrep['usage']['migrations'] == {'pending': 1, 'unread': 0}, vrep['usage']
             surf = health_check.surface(VAULT)
             assert 'doctor --migrate' in surf['how'] and 'doctor --repair' not in surf['how'], surf
 
@@ -2473,8 +2492,8 @@ class RecheckCases:
                             path.write_bytes(edited)
                         return result
 
-                    first, code = run(VAULT)
-                    assert code == 2, first
+                    first, code = run(VAULT, plan_only=True)
+                    assert code == 0 and not first['applied'], first
                     with mock.patch.object(core, 'ledger_append', save_after_log):
                         with TestCase().assertRaises(core.TargetChangedError):
                             run(VAULT)
@@ -2485,9 +2504,9 @@ class RecheckCases:
                     assert '## Results' not in interrupted.read_text(encoding='utf-8')
                     assert core.ledger_read(events)[-1]['before'] == original
 
-                    # The intent remains in the ledger. Only a newly confirmed plan may finish.
-                    again, code = run(VAULT)
-                    assert code == 2 and again['review_id'] != first['review_id'], again
+                    # The intent remains in the ledger. A fresh run uses the edited bytes.
+                    again, code = run(VAULT, plan_only=True)
+                    assert code == 0 and again['review_id'] != first['review_id'], again
                     assert path.read_bytes() == edited
                     done, code = run(VAULT)
                     assert code == 0 and done['applied'], done
@@ -2602,9 +2621,9 @@ class RecheckCases:
             # Only migration interprets the pre-v5.6 heading as an observation section.
             before_chain_state = rechecks.state(cp.read_bytes(), rechecks.MIGRATION_HEADS)
 
-            # Run 2-step doctor.migrate (chaining heading -> date -> dedup -> two_col).
-            plan, code = doctor.migrate(VAULT)
-            assert code == 2 and plan['approval_required'], plan
+            # Preview and run doctor.migrate (chaining heading -> date -> dedup -> two_col).
+            plan, code = doctor.migrate(VAULT, plan_only=True)
+            assert code == 0 and plan['ok'] and 'approval_required' not in plan, plan
             names = [m[0] for m in plan['plan']['migrations']]
             assert names[-1] == 'Legacy three-column observation lines → standard two-column format (v6.3)', names
             assert names.index('Merge duplicate observation lines from fork copies (v6.2)') < names.index('Legacy three-column observation lines → standard two-column format (v6.3)'), names
@@ -2721,7 +2740,6 @@ class RecheckCases:
             assert 'doctor --repair' in reasons[n_wrap['path']], reasons
 
             # Repair fixes wrapped 3-col into clean 2-col; clearing in-flight job unblocks Pending3Col.
-            assert doctor.repair(VAULT)[1] == 2
             r_done, r_code = doctor.repair(VAULT)
             assert r_code == 0 and r_done['applied']['nodes'] == 1, r_done
             assert f'- 2026-11-10 · `{c1}` — 조건: first row second row' in contract.parse(wp).body
@@ -2730,8 +2748,8 @@ class RecheckCases:
             # Protected-region lifecycle: migrate -> revert -> FAIL -> re-migrate -> approve -> PASS!
             approval_acts.protect(VAULT, '00_Scope/W1', 'step4 revert check')
             try:
-                plan, pcode = doctor.migrate(VAULT)
-                assert pcode == 2 and plan.get('protected_regions') == ['00_Scope/W1'], plan
+                plan, pcode = doctor.migrate(VAULT, plan_only=True)
+                assert pcode == 0 and plan.get('protected_regions') == ['00_Scope/W1'], plan
                 done, dcode = doctor.migrate(VAULT)
                 assert dcode == 0 and done['applied'][0]['protected_regions'] == ['00_Scope/W1'], done
                 assert validate.run(VAULT, cli.published_tools)['verdict'] == 'PASS'
@@ -2744,7 +2762,6 @@ class RecheckCases:
                 assert rep_rev['verdict'] == 'FAIL' and any(validate.LEGACY_3COL_CHECK in d for d in rep_rev['fail']), rep_rev
 
                 # Re-migrate + approve makes 2-col the clean baseline!
-                assert doctor.migrate(VAULT)[1] == 2
                 assert doctor.migrate(VAULT)[1] == 0
                 approval_acts.approve(VAULT, '00_Scope/W1', approvals.approved_hash(VAULT, '00_Scope/W1'),
                                       region_tree.working_tree_hash(VAULT, '00_Scope/W1'), 'approve 2col migration')
@@ -2809,19 +2826,19 @@ class RecheckCases:
                 f'Clean claim.\\n\\n# 관측\\n\\n- 2026-11-25 · `{ca}` — date fix needed\\n'
             ).encode('utf-8'))
 
-            # Step 1 confirm shows date migration for CleanDateOnly AND held list for PendingAllPreds.
+            # The preview shows date migration for CleanDateOnly AND held list for PendingAllPreds.
             # Reporting holds must reuse the plans even when a distillation job exists.
             from unittest import mock
             with (mock.patch.object(em, 'heading_plan', wraps=em.heading_plan) as heading,
                   mock.patch.object(em, 'two_col_plan', wraps=em.two_col_plan) as two_col):
-                plan, pcode = doctor.migrate(VAULT)
+                plan, pcode = doctor.migrate(VAULT, plan_only=True)
                 heading.assert_called_once_with(VAULT)
                 two_col.assert_called_once_with(VAULT)
-            assert pcode == 2 and plan['approval_required'], plan
+            assert pcode == 0 and plan['ok'] and 'approval_required' not in plan, plan
             assert [m[0] for m in plan['plan']['migrations']] == ['Match observation line dates to the dates of the original turns (v6.2)'], plan
             assert len(plan.get('held') or []) == 1 and plan['held'][0]['path'] == n_pend['path'], plan
 
-            # Step 2 apply runs date migration on CleanDateOnly, leaves PendingAllPreds byte-identical,
+            # One command runs date migration on CleanDateOnly, leaves PendingAllPreds byte-identical,
             # and STILL returns ok=False, code=1 with remaining held 3-col node (validate is still FAIL!).
             done, dcode = doctor.migrate(VAULT)
             assert dcode == 1 and not done['ok'], done
@@ -2833,7 +2850,6 @@ class RecheckCases:
 
             # Once in-flight distillation clears, follow-up doctor.migrate completes everything and validate PASSES!
             ds.job_path(VAULT, 'inflight-r1-preds').unlink()
-            assert doctor.migrate(VAULT)[1] == 2
             final, fcode = doctor.migrate(VAULT)
             assert fcode == 0 and final['ok'] and 'held' not in final, final
             assert validate.run(VAULT, cli.published_tools)['verdict'] == 'PASS'
@@ -2865,7 +2881,6 @@ class RecheckCases:
             assert dp.read_bytes() == dp_before
             # Clearing the in-flight distillation unblocks date migration cleanly.
             ds.job_path(VAULT, 'inflight-r2-date-only').unlink()
-            assert doctor.migrate(VAULT)[1] == 2
             m3, c3 = doctor.migrate(VAULT)
             assert c3 == 0 and m3['ok'] and 'held' not in m3, m3
             assert f'- 2026-10-20 · `{ca}` — 2col date held by inflight' in contract.parse(dp).body

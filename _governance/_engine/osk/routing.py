@@ -52,7 +52,7 @@ def routing_errors(vault: Vault, session: str | None) -> list[str]:
 
     `ephemeral_session_errors`와 같은 자리에서 부른다 — 잠금 앞이든 안이든
     **첫 바이트를 쓰기 전**이면 된다."""
-    if not session:
+    if not session or workspaces.unbound(session):
         return []                       # 결속을 세울 일이 없다
     try:
         recs = ledger_read(vault.routing)
@@ -170,6 +170,8 @@ def bind_session(vault: Vault, session: str, scope: str, reason: str = "", *,
     # 다듬은 값으로 검사하므로, 여기서 원문을 쓰면 `" open-hwp"`가 `open-hwp`와
     # 다른 결속으로 앉아 다음 세션이 그 기억에 닿지 못한다.
     session = (session or "").strip()
+    if workspaces.unbound(session):
+        raise WriteError("No project selected", ["Open one dedicated project folder before binding a scope."])
     return ledger_append(vault.routing, {
         "kind": "bind", "session": canonical_session(vault, session) or session,
         "scope": scope, "primary": bool(primary), "reason": reason or "Binding confirmed during the first operation"})
@@ -178,6 +180,8 @@ def bind_session(vault: Vault, session: str, scope: str, reason: str = "", *,
 def unbind_session(vault: Vault, session: str, scope: str, reason: str = "") -> dict:
     """결속 해제 기록 — 집합에서 뺀다. 주된 scope였으면 주된 scope도 비운다."""
     session = (session or "").strip()
+    if workspaces.unbound(session):
+        raise WriteError("No project selected", ["This conversation has no binding to remove."])
     return ledger_append(vault.routing, {
         "kind": "unbind", "session": canonical_session(vault, session) or session,
         "scope": scope, "reason": reason or "Binding removed"})
@@ -225,6 +229,8 @@ def bind_after_write(vault: Vault, result: dict, session: str, scope: str, reaso
 def alias_session(vault: Vault, alt: str, canonical: str, reason: str = "") -> dict:
     """구 이름 → 정본 이름 별칭. 개명 이력을 대장에 남기는 일이며 MCP 표면에
     노출하지 않는다 — 이름의 정본을 정하는 것은 사용자의 일이다."""
+    if workspaces.unbound(alt) or workspaces.unbound(canonical):
+        raise WriteError("No project selected", ["A conversation without a project cannot be a project alias."])
     return ledger_append(vault.routing, {
         "kind": "alias", "session": alt, "canonical": canonical,
         "reason": reason or "Rename history"})

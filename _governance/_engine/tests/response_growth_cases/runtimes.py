@@ -706,14 +706,17 @@ class RuntimeCases:
                     rg.command(VAULT, source, executable, {})
 
     def test_codex_doctor_checks_user_hooks_without_fork_overrides(self):
-        from osk import harness
+        from osk import doctor, harness
         adapter = harness.get('codex')
         home = adapter.home()
         home.mkdir(parents=True, exist_ok=True)
         config, hooks_json = home / 'config.toml', home / 'hooks.json'
-        groups = {event: [adapter.hook_group(key, 'echo ' + key)] for key, event in adapter.events.items()}
-        groups['SessionStart'][0]['matcher'] = 'startup'
-        groups['SessionStart'].append({**groups['SessionStart'][0], 'matcher': 'resume'})
+        scripts = VAULT.root / '_governance' / '_engine' / 'scripts' / 'hooks'
+        groups = {event: [adapter.hook_group(key, adapter.hook_command(
+            [Path(sys.executable).as_posix(), (scripts / harness.SCRIPTS[key]).as_posix()]))]
+                  for key, event in adapter.events.items()}
+        groups['SessionStart'][0]['matcher'] = 'startup|resume|clear|compact'
+        groups['SessionStart'].append({**groups['SessionStart'][0], 'matcher': 'fork'})
         hooks_json.write_text(json.dumps({'hooks': groups}), encoding='utf-8')
         keys = [f'{hooks_json}:{suffix}' for suffix in ('session_start:0:0', 'session_start:1:0',
                                                          'user_prompt_submit:0:0', 'stop:0:0')]
@@ -724,24 +727,53 @@ class RuntimeCases:
         _, hooks, errors = adapter.registrations()
         self.assertFalse(errors)
         self.assertEqual(len(hooks), 4)
-        expected = {name: True for name in adapter.events.values()}
-        with patch.object(worker_preflight.shutil, 'which', return_value='codex'), \
+        expected = {h['trust_key']: 'trusted' for h in hooks}
+        with patch.object(worker_preflight.native_cli, 'codex_ancestor', return_value='desktop-codex') as ancestor, \
+                patch.object(worker_preflight.shutil, 'which', return_value='codex') as which, \
                 patch.object(worker_preflight, '_codex_hooks', return_value=rows) as query:
             self.assertEqual(worker_preflight.codex_hook_trust(VAULT, []), {})
             query.assert_not_called()
             self.assertEqual(worker_preflight.codex_hook_trust(VAULT, hooks), expected)
+            query.assert_called_once_with(['desktop-codex', 'app-server'], str(VAULT.root), dict(os.environ))
+            which.assert_not_called()
+            ancestor.return_value = None
+            query.reset_mock()
+            self.assertEqual(worker_preflight.codex_hook_trust(VAULT, hooks), expected)
+            which.assert_called_once_with('codex')
             query.assert_called_once_with(['codex', 'app-server'], str(VAULT.root), dict(os.environ))
-            for change in ({'enabled': False}, {'trustStatus': 'modified'}, {'trustStatus': 'untrusted'},
-                           {'currentHash': 'sha256:' + 'f' * 64}, {'key': 'some-other-file:stop:0:0'}):
-                with self.subTest(change=change):
-                    query.return_value = [*rows[:-1], {**rows[-1], **change}]
-                    self.assertEqual(worker_preflight.codex_hook_trust(VAULT, hooks), {**expected, 'Stop': False})
-            query.return_value = rows[1:]  # One trusted matcher cannot stand in for the missing one.
-            self.assertEqual(worker_preflight.codex_hook_trust(VAULT, hooks), {**expected, 'SessionStart': False})
-            query.return_value = []  # features.hooks=false
-            self.assertEqual(worker_preflight.codex_hook_trust(VAULT, hooks), dict.fromkeys(expected, False))
-            query.return_value = None  # unsupported or no reply
+            for change, reason, label in (({'enabled': False}, 'disabled', 'Disabled'),
+                                          ({'trustStatus': 'untrusted'}, 'untrusted', 'Not trusted'),
+                                          ({'trustStatus': 'modified'}, 'modified', 'Definition changed'),
+                                          ({'currentHash': 'sha256:' + 'a' * 64}, 'mismatch', 'does not match'),
+                                          ({'trustStatus': None}, 'unknown', 'unknown'),
+                                          ({'key': 'elsewhere'}, 'missing', 'Not listed')):
+                with self.subTest(fork=change):
+                    query.return_value = [rows[0], {**rows[1], **change}, *rows[2:]]
+                    trust = worker_preflight.codex_hook_trust(VAULT, hooks)
+                    self.assertEqual(trust, {**expected, hooks[1]['trust_key']: reason})
+                    items = doctor._hook_items(VAULT, adapter, hooks, hooks, trust, {})
+                    item, = [i for i in items if i['check'] == 'Hook SessionStart']
+                    self.assertIn(label, item['detail'])
+                    self.assertIn('group 2, hook 1', item['detail'])
+                    self.assertNotIn('startup', str(item))
+                    self.assertIn('/hooks', item['fix'])
+                    self.assertIn('fork', item['fix'])
+                    self.assertNotIn('sha256:', str(item))
+            query.return_value = [{**row, 'enabled': False} for row in rows]
+            self.assertEqual(worker_preflight.codex_hook_trust(VAULT, hooks), dict.fromkeys(expected, 'disabled'))
+            query.return_value = rows[1:]
+            self.assertEqual(worker_preflight.codex_hook_trust(VAULT, hooks),
+                             {**expected, hooks[0]['trust_key']: 'missing'})
+            query.return_value = []
+            self.assertEqual(worker_preflight.codex_hook_trust(VAULT, hooks), dict.fromkeys(expected, 'missing'))
+            query.return_value = None
             self.assertEqual(worker_preflight.codex_hook_trust(VAULT, hooks), {})
+            hooks[1]['trusted_hash'] = None
+            items = doctor._hook_items(VAULT, adapter, hooks, hooks, {}, {})
+            self.assertTrue(any('Live trust status unknown' in i['detail'] for i in items))
+            item, = [i for i in items if i['check'] == 'Hook SessionStart']
+            self.assertIn('No trust record', item['detail'])
+            self.assertIn('fork', item['fix'])
             for failure in (FileNotFoundError(), subprocess.TimeoutExpired('codex', 5)):
                 query.side_effect = failure
                 self.assertEqual(worker_preflight.codex_hook_trust(VAULT, hooks), {})

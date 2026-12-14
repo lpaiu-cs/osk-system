@@ -182,9 +182,9 @@ class ForkCases:
             missing = write([user(), final('m1')])
             self.assertIsNone(missing['permission_mode'])
             env = {'CLAUDE_CONFIG_DIR': folder}
+            login = {'loggedIn': True, 'authMethod': 'claude.ai', 'subscriptionType': 'max'}
             def inspect(argv, **kwargs):
-                text = ('2.1.280' if argv[1:] == ['--version'] else
-                        json.dumps({'loggedIn': True, 'authMethod': 'claude.ai', 'subscriptionType': 'max'}))
+                text = '2.1.280' if argv[1:] == ['--version'] else json.dumps(login)
                 return subprocess.CompletedProcess(argv, 0, text, '')
             with patch.object(rg.subprocess, 'run', side_effect=inspect) as call:
                 for mode in ('acceptEdits', 'auto', 'bypassPermissions', 'default', 'manual', 'dontAsk', 'plan'):
@@ -208,6 +208,9 @@ class ForkCases:
                         gate(missing)
                 # Before the first final there is no mode to copy yet; routing still checks the CLI.
                 self.assertEqual(worker_preflight.preflight(VAULT, {**missing, 'finals': []}, str(exe), env, require_version=False), str(exe))
+                login['loggedIn'] = 'false'
+                with self.assertRaisesRegex(ValueError, 'subscription login'):
+                    worker_preflight.preflight(VAULT, source, str(exe), env)
             self.assertTrue(all(c.args[0][1:] in (['--version'], ['auth', 'status']) for c in call.call_args_list))
             # A mode change between the checked source and the fork never forks. The file is the
             # checked source again, so the mode is the only difference (the control below forks).
@@ -1374,13 +1377,16 @@ class ForkCases:
                 assert b['tools'] == ['read_file'], b
                 item = doctor._breach(VAULT, harness.get('antigravity'))
                 assert item['level'] == 'warn' and clean in item['detail'] and item['fix'] == doctor.BREACH_CLEAR, item
-                # `doctor --repair` clears it in its two steps: the plan first, the same run within an hour applies.
-                plan, code = doctor.repair(VAULT)
-                assert code == 2 and plan['approval_required'] and plan['containment'][0]['harness'] == 'antigravity', plan
+                # Only an explicit mechanical apply can lift this record.
+                plan, code = doctor.repair(VAULT, plan_only=True)
+                assert code == 0 and plan['ok'] and plan['containment'][0]['harness'] == 'antigravity', plan
                 assert worker_preflight.containment_breach(VAULT, 'antigravity') is not None
-                assert clean in (VAULT.root / plan['plan_file']).read_text(encoding='utf-8')
+                assert any(clean in line for line in plan['details']) and not doctor.repair_plan_path(VAULT).exists()
+                assert doctor.repair(VAULT, demote=True)[1] == 0
+                assert worker_preflight.containment_breach(VAULT, 'antigravity') is not None
                 done, code = doctor.repair(VAULT)
                 assert code == 0 and done['containment_cleared'] == ['antigravity'], done
+                assert clean in (VAULT.root / done['plan_file']).read_text(encoding='utf-8')
                 assert worker_preflight.containment_breach(VAULT, 'antigravity') is None
                 assert not worker_preflight.containment_path(VAULT).exists()
 

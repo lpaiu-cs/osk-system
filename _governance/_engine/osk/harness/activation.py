@@ -6,11 +6,13 @@
 """
 from __future__ import annotations
 
+import functools
 import json
 import os
 import re
 import secrets
 import time
+from typing import NamedTuple
 
 from .. import conversation_state, harness, notices
 from ..vault import Vault
@@ -34,7 +36,8 @@ def _chats(state: dict) -> dict:
     chats = state.get("chats")
     if not isinstance(chats, dict):
         return {}
-    stamps = ("at", "start", "input", "stop", "last_input", "last_stop", "mcp", "attempt", "waiting")
+    stamps = ("at", "start", "input", "stop", "last_start", "last_input", "last_stop", "mcp", "attempt", "waiting",
+              "start_entered", "start_completed", "start_input", "start_timeout")
     return {sid: c for sid, c in chats.items() if isinstance(c, dict) and "at" in c
             and isinstance(c.get("wiring", {}), dict)
             and isinstance(c.get("wiring", {}).get("events", []), list)
@@ -45,6 +48,23 @@ def _chats(state: dict) -> dict:
 def _latest(chats: dict) -> tuple[str, dict]:
     # 먼저 시작한 확인의 MCP 응답이 늦게 와도 새 시도를 덮지 않는다.
     return max(chats.items(), key=lambda p: (p[1].get("attempt") or p[1].get("mcp", 0), p[1]["at"]))
+
+
+def _external_hooks(chats: dict, since: float) -> set[str]:
+    events = set()
+    for row in chats.values():
+        wiring = row.get("wiring", {})
+        known = wiring.get("events", []) if wiring.get("known") else ()
+        for event in base.SCRIPTS:
+            at = row.get("last_" + event) or row.get(event)
+            if event not in known and at and at >= since:
+                events.add(event)
+    return events
+
+
+def recent_external_hooks(vault: Vault, host: str, since: float) -> set[str]:
+    """Events seen without a matching user registration at startup. A project or plugin may run them."""
+    return _external_hooks(_chats(runs.evidence(vault, host)), since)
 
 
 def _event(vault: Vault, host: str, sid: str, key: str, change) -> None:
@@ -76,29 +96,68 @@ def challenge(key: str) -> tuple[str, str]:
                   f"`overview(session={check})` once. Use this check value only for that call.")
 
 
+def entered(vault: Vault, host: str, sid: str, key: str, started_at: float, snapshot: dict) -> None:
+    """전수 판독이 끝나기 전에 끊겨도 진입과 문맥 출력 완료를 구별할 수 있게 한다."""
+    try:
+        conversation_state.conversation_key(vault, host, sid)
+    except (OSError, ValueError):
+        return
+
+    def record(row, now):
+        row["start_entered"] = started_at
+        row["start_timeout"] = snapshot.get("timeout", 0)
+        row.pop("start_completed", None)
+        row.pop("start_input", None)
+        row.pop("nonce", None)
+    _event(vault, host, sid, key, record)
+
+
 def started(vault: Vault, host: str, sid: str, key: str, code: str, snapshot: dict) -> None:
     def record(row, now):
+        entry = row.get("start_entered") if not row.get("start_completed") else None
+        if entry:
+            row["start_completed"] = now
+            row.pop("start_input", None)
         waiting = row.get("waiting", 0)
+        waiting_turn = row.get("waiting_turn")
         if row.get("mcp") and row.get("stop"):
+            row["last_start"] = now
             return  # 재개한 대화의 확인 기록은 새 세션 시작이 덮지 않는다.
         attempt = row.get("attempt")
         row.clear()
         row.update(key=key, start=now, nonce=code, waiting=waiting, wiring=snapshot)
+        if entry:
+            row.update(start_entered=entry, start_completed=now)
+        if waiting and waiting_turn:
+            row["waiting_turn"] = waiting_turn
         if attempt:
             row["attempt"] = attempt
     _event(vault, host, sid, key, record)
 
 
-def prompted(vault: Vault, host: str, sid: str, key: str, count: int, turns: int, requested: bool) -> None:
+def prompted(vault: Vault, host: str, sid: str, key: str, count: int, turns: int, requested: bool,
+             *, turn_id: str | None = None) -> None:
+    # Codex는 응답 도중 추가 입력에도 같은 turn_id로 훅을 부르고 Stop은 한 번만 보낸다.
+    # 입력은 모두 세되 같은 턴의 추가 입력은 첫 턴 확인을 무효화하지 않는다.
+    turn = turn_id.strip() if host == "codex" and isinstance(turn_id, str) else ""
+
     def record(row, now):
-        row["waiting"] = row.get("waiting", 0) + 1
+        if row.get("start_entered") and not row.get("start_completed"):
+            row.setdefault("start_input", now)
+        same_turn = bool(turn) and row.get("waiting_turn") == turn
+        if not same_turn:
+            row["waiting"] = row.get("waiting", 0) + 1
+        if turn:
+            row["waiting_turn"] = turn
+        else:
+            row.pop("waiting_turn", None)
         if requested and turns == 1:
             row["attempt"] = now
         if "input" not in row:
             row.update(input=now, baseline=count)
             if turns != 1 or count != 0:
                 row.pop("nonce", None)
-        elif "stop" not in row:
+        elif not same_turn and "stop" not in row:
             row.pop("nonce", None)
             row.pop("mcp", None)
         row["last_input"] = now
@@ -108,6 +167,7 @@ def prompted(vault: Vault, host: str, sid: str, key: str, count: int, turns: int
 def stopped(vault: Vault, host: str, sid: str, key: str) -> None:
     def record(row, now):
         row.update(waiting=0, last_stop=now)
+        row.pop("waiting_turn", None)
         row.pop("nonce", None)
         if "input" in row:
             row.setdefault("stop", now)
@@ -176,14 +236,105 @@ def _registered(adapter, hooks: list) -> set:
     return {k for k, event in adapter.events.items() if any(h["event"] == event for h in hooks)}
 
 
-def registration(vault: Vault, host: str) -> dict:
+# A self-reported client name is a hint for the user. Never use it as proof of a hook
+# round trip, to pick a different app's settings or to issue a setup command.
+_CLIENT_HINTS = {"claude-code": "claude", "claude code": "claude", "codex": "codex",
+                 "codex-mcp-client": "codex", "kiro": "kiro", "kiro ide": "kiro",
+                 "antigravity": "antigravity", "antigravity ide": "antigravity"}
+
+
+@functools.lru_cache(maxsize=4)
+def _lookup_registration(vault: Vault, host: str, stamp: tuple) -> tuple[set, str]:
+    """Cache only the registration summary by file identity and modification time, never live evidence."""
+    adapter = harness.get(host)
+    servers, hooks, errors = adapter.registrations()
+    if errors:
+        raise ValueError("Could not read hook settings")
+    _, ours = wiring(vault, adapter, servers, hooks)
+    blocked = any(h.get("disabled") for h in ours)
+    if (not ours or blocked) and any(base.all_hooks_disabled(host, base.read_config(path) or {})
+                                     for path in adapter.hook_files()):
+        setting = "disableAllHooks" if host == "claude" else "features.hooks=false"
+        return set(), f"{adapter.title} hooks are disabled by {setting}."
+    return _registered(adapter, ours), f"{adapter.title} has disabled OSK hooks." if blocked else ""
+
+
+def _began(chat: dict) -> float:
+    return max(chat.get("start_entered", 0), chat.get("last_start", 0), chat.get("start", 0))
+
+
+def _activity(chat: dict) -> float:
+    # A delayed Stop from another chat must not make it the current one.
+    return max(_began(chat), chat.get("last_input", 0))
+
+
+def lookup_notice(vault: Vault, host: str | None, client: str | None, started_at: float, key: str | None) -> dict:
+    """Read-only connection check. Search must never count as an overview or verify a nonce."""
+    if host == "tools-only" or os.environ.get("OSK_GROWTH_WORKER") == "1":
+        return {}
+    if not host:
+        if client is None:
+            return {}
+        hint = _CLIENT_HINTS.get(client.strip().casefold())
+        action = (f"If using {harness.get(hint).title}, check its MCP registration for --harness {hint}."
+                  if hint else "Confirm the app before configuring --harness for a supported host.")
+        return {"state": "pending", "how": f"MCP connected. Automatic capture is unverified. {action}"}
+
+    chats = _chats(runs.evidence(vault, host))
+    recent = max((c for c in chats.values() if not key or c.get("key") == key), key=_activity, default={})
+    fresh = _activity(recent) >= started_at
+    unfinished = recent.get("start_entered") and not recent.get("start_completed")
+    gaps = unfinished or any(_gaps({"chats": {"current": recent}}))
+    if client is None:  # Direct Python calls have no MCP session or client settings to check.
+        partial = gaps and fresh
+        if fresh and recent.get("start") and not partial:
+            return {}
+        status = "partial" if partial else "pending" if recent else "mcp_only"
+        return {"state": status, "how": f"Verify Start, Input, Stop and Capture with doctor --harness {host} --verify."}
+
+    adapter = harness.get(host)
+    verify = f"Run doctor --harness {host} --verify."
+    try:
+        files = dict.fromkeys(adapter.hook_files() + adapter.mcp_files())
+        stamp = tuple((p, (st := p.stat()).st_mtime_ns, st.st_size, st.st_ino) for p in files if p.is_file())
+        registered, blocked = _lookup_registration(vault, host, stamp)
+    except (OSError, ValueError, TypeError, KeyError):
+        return {"state": "pending", "how": f"Could not check {adapter.title} hook settings. {verify}"}
+    if blocked:
+        return {"state": "untrusted", "how": f"{blocked} Ask the user to review the settings. {verify}"}
+    missing = base.SCRIPTS.keys() - registered
+    if missing and not missing.intersection(_external_hooks(chats, time.time() - 86400)):
+        names = ", ".join(_EVENTS[k] for k in base.SCRIPTS if k in missing)
+        return {"state": "partial" if registered else "mcp_only",
+                "how": f"MCP connected. No {names} hook registration found for this vault in "
+                       f"{adapter.title} settings. Ask before enabling automatic capture with "
+                       f"setup.py --harness {host} --hooks-only --apply. {verify}"}
+
+    if (recent.get("start") and recent.get("last_input", 0) >= max(started_at, recent.get("last_start", 0))
+            and all(recent.get("last_" + k) or recent.get(k) for k in missing)
+            and not gaps):
+        return {}
+    if missing:
+        return {"state": "pending", "how": f"{adapter.title} ran OSK hooks outside its user settings. "
+                f"Check for project or plugin hooks before adding any. {verify}"}
+    tip = {"codex": "Review hook trust in /hooks. ", "kiro": "Check workspace trust. "}.get(host, "")
+    return {"state": "partial" if fresh else "pending",
+            "how": f"{adapter.title} hooks are registered but automatic capture is unverified. {tip}{verify}"}
+
+
+def registration(vault: Vault, host: str, source: str | None = None) -> dict:
     """시작할 때 한 번만 읽는다. 입력마다 호스트의 설정 파일을 전부 열지 않는다."""
     adapter = harness.get(host)
     try:
         servers, hooks, errors = adapter.registrations()
         mine, ours = wiring(vault, adapter, servers, hooks)
-        return {"events": sorted(_registered(adapter, ours)), "known": not errors,
-                "mcp": any(not s.get("disabled") for s in mine)}
+        snapshot = {"events": sorted(_registered(adapter, ours)), "known": not errors,
+                    "mcp": any(not s.get("disabled") for s in mine)}
+        matching = [h.get("timeout") for h in ours if h["event"] == adapter.events["start"]
+                    and not h.get("disabled") and (not source or source in adapter.fires_on("start", h.get("matcher")))]
+        if len(matching) == 1 and type(matching[0]) in (int, float) and matching[0] > 0:
+            snapshot["timeout"] = matching[0]
+        return snapshot
     except (OSError, ValueError, TypeError, KeyError):
         return {}
 
@@ -194,7 +345,9 @@ def _gaps(state: dict, since: float = 0) -> tuple[dict, dict]:
     for sid, c in _chats(state).items():
         if c.get("last_input", c.get("input", 0)) < since:
             continue
-        if c.get("input") and not c.get("start"):
+        if c.get("start_input") and c.get("start_entered"):
+            missing_start[sid] = c["start_input"]
+        elif c.get("input") and not c.get("start") and not c.get("start_entered"):
             missing_start[sid] = c["input"]
         if not c.get("waiting"):
             continue
@@ -206,21 +359,45 @@ def _gaps(state: dict, since: float = 0) -> tuple[dict, dict]:
     return missing_stop, missing_start
 
 
-def _classification(state: dict, row: dict, registered: set, has_mcp: bool, untrusted: bool) -> str:
-    if untrusted:
+def _possible_timeout(row: dict) -> bool:
+    limit = row.get("start_timeout", 0)
+    # 한참 뒤의 첫 입력은 사용자가 기다린 시간과 구분할 수 없다.
+    elapsed = row.get("start_input", 0) - row.get("start_entered", 0)
+    return limit > 0 and abs(elapsed - limit) <= min(5, limit * 0.2)
+
+
+def _history(state: dict) -> dict:
+    chats = _chats(state)
+    stops, starts = _gaps(state)
+    incomplete = [chats[sid] for sid in starts if chats[sid].get("start_input")]
+    last = max(chats.values(), key=lambda c: c.get("start_completed", 0), default={})
+    duration = last.get("start_completed", 0) - last.get("start_entered", 0)
+    affected = starts.keys() | stops.keys()
+    return {"missing_start": len(starts) - len(incomplete), "missing_stop": len(stops),
+            "incomplete_start": len(incomplete),
+            "possible_timeout": sum(map(_possible_timeout, incomplete)),
+            "latest_gap_at": max((chats[sid].get("last_input", chats[sid]["at"]) for sid in affected), default=None),
+            "last_start_seconds": round(duration, 3) if last.get("start_entered") and duration >= 0 else None}
+
+
+def _classification(state: dict, row: dict, registered: set, has_mcp: bool, issues: set) -> str:
+    if issues & {"untrusted", "modified", "mismatch"}:
         return "untrusted"
+    if issues - {"unknown"}:
+        return "partial"
     if not has_mcp:
         return "hooks_only" if registered or row else "unused"
     if not row and (not registered or state.get("overview")):
         return "mcp_only"
     original = row.get("wiring", {}).get("events", [])
-    # 이전 대화의 경고는 남기되 새 설치 확인을 시작한 뒤 발생한 누락만 검증에 반영한다.
-    since = row.get("start", 0) if row.get("attempt") or row.get("mcp") else 0
-    if any(_gaps(state, since)) or set(original) - registered:
+    # 설치 확인 시에는 그 이후의 누락을, 일반 대화에서는 해당 대화의 누락만 본다.
+    gaps = (_gaps(state, row.get("start", 0)) if row.get("attempt") or row.get("mcp")
+            else _gaps({"chats": {"current": row}}))
+    if any(gaps) or set(original) - registered:
         return "partial"
     if any(k not in registered and not row.get(k) for k in base.SCRIPTS):
         return "partial"
-    return "active" if all(row.get(k) for k in _EVENTS) else "pending"
+    return "active" if not issues and all(row.get(k) for k in _EVENTS) else "pending"
 
 
 def _detail(checks: dict, status: str) -> str:
@@ -239,65 +416,170 @@ def _detail(checks: dict, status: str) -> str:
     return " · ".join(parts)
 
 
+def mcp_attribution(servers: list, name: str) -> bool | None:
+    """None means no enabled server. A legacy server may work without identifying its host."""
+    enabled = [s for s in servers if not s.get("disabled")]
+    return any(s["tokens"][-2:] == ["--harness", name] for s in enabled) if enabled else None
+
+
 def assess(vault: Vault, adapter, servers: list, hooks: list, trust: dict) -> dict:
     name = adapter.name
     state = runs.evidence(vault, name)
     row = evidence(vault, name, state)
+    # Keep the last proof across ordinary conversations, but do not borrow it for
+    # a newer Start whose input hook may never have run.
+    if row.get("capture") and row.get("mcp"):
+        latest = max(_chats(state).values(), key=_began)
+        start = _began(latest)
+        if start > row["stop"] and latest.get("last_input", 0) < start:
+            unfinished = latest.get("start_entered") and not latest.get("start_completed")
+            row = {"start": None if unfinished else start, "wiring": latest.get("wiring", {})}
     registered = _registered(adapter, hooks)
-    blocked = any(h.get("disabled") or trust.get(h["event"]) is False for h in hooks)
-    for h in hooks:
-        if h["event"] not in trust and adapter.trusted(h["file"], h["event"], h["group"], h["index"]) is False:
-            blocked = True
-    enabled = [s for s in servers if not s.get("disabled")]
-    status = _classification(state, row, registered, bool(enabled), blocked)
+    issues = {issue for h in hooks if (issue := base.hook_issue(h, trust))}
+    if name == "codex" and "start" in registered:
+        missing, duplicate = adapter.hook_coverage("start", hooks)
+        if missing or duplicate:
+            issues.add("coverage")
+    attributed = mcp_attribution(servers, name)
+    status = _classification(state, row, registered, attributed is not None, issues)
     checks = {k: bool(row.get(k)) for k in _EVENTS}
-    if enabled and not any(s["tokens"][-2:] == ["--harness", name] for s in enabled):
+    if row.get("start_input"):
+        checks["start"] = False
+    if attributed is False:
         checks["mcp"] = False
         if status in ("active", "pending"):
-            status = "partial"
-    return {"state": status, "checks": checks, "detail": _detail(checks, status),
+            wrong = any("--harness" in s["tokens"] or "--tools-only" in s["tokens"]
+                        for s in servers if not s.get("disabled"))
+            status = "partial" if wrong else "pending"
+    detail = _detail(checks, status)
+    if "unknown" in issues:
+        detail += " · Hook trust unverified"
+    return {"state": status, "checks": checks, "detail": detail, "trust_unknown": "unknown" in issues,
+            "history": _history(state), "mcp_attributed": attributed,
             "applied": state.get("since"), "used": bool(state.get("overview"))}
 
 
-def warning(vault: Vault, host: str, snapshot: dict | None = None) -> tuple[str, str]:
-    """훅에서는 실행 기록과 MCP 등록만 본다. 진단 명령이나 앱 서버는 띄우지 않는다."""
-    state = runs.evidence(vault, host)
-    adapter = harness.get(host)
-    missing_stop, missing_start = _gaps(state)
+def _codex_start_hint(vault: Vault, adapter) -> str:
+    """Only inspect local settings on missing Start. Input cannot prove the start source or live trust."""
+    fallback = "Check SessionStart in /hooks, including fork for side chats."
+    try:
+        servers, hooks, errors = adapter.registrations()
+        if errors:
+            return fallback
+        _, ours = wiring(vault, adapter, servers, hooks)
+        starts = [h for h in ours if h["event"] == adapter.events["start"]]
+        if not starts:
+            return "No SessionStart registration found for this vault. Check setup.py --harness codex."
+        missing, _ = adapter.hook_coverage("start", starts)
+        if missing == ["fork"]:
+            return "Side chats need a fork matcher. Review setup.py --harness codex to add it."
+        if missing:
+            return f"SessionStart skips {'|'.join(missing)}. Review setup.py --harness codex."
+        for h in starts:
+            side = h.get("matcher") == "fork"
+            label = "SessionStart (fork)" if side else "SessionStart"
+            issue = base.hook_issue(h)
+            if issue == "disabled":
+                return f"{label} is disabled. Check /hooks."
+            if issue == "no_record":
+                command = "the side chat command" if side else "the command"
+                return f"No local trust record for {label}. Review {command} in /hooks and trust it if correct."
+    except (OSError, KeyError, TypeError, ValueError):
+        pass
+    return fallback
+
+
+class _Warning(NamedTuple):
+    receipt: str
+    start: bool
+    stop: bool
+    no_stop_hook: bool
+    no_mcp: bool
+    row: dict
+
+
+def _warning(state: dict, host: str, sid: str | None, snapshot: dict | None = None) -> _Warning | None:
+    """같은 누락 구간의 전달 표는 문구나 이후의 설정 변경에 좌우되지 않는다."""
+    chats = _chats(state)
+    if sid is not None:
+        chats = {sid: chats.get(sid, {})}
+    stops, starts = _gaps({"chats": chats})
+    latest = max(chats.values(), key=lambda c: c.get("at", 0), default={})
     if snapshot is None:
-        latest = max(_chats(state).values(), key=lambda c: c["at"], default={})
         snapshot = latest.get("wiring") or {}
+    elif sid is not None:
+        starts = {}  # 지금 출력하는 시작 문맥에는 재개 전의 누락을 싣지 않는다.
+    known = snapshot.get("known")
+    events = snapshot.get("events", [])
+    no_mcp = bool(known and (events or state.get("since")) and not snapshot.get("mcp"))
+    if not (stops or starts or no_mcp):
+        return None
+    no_stop = bool(stops and sid is not None and known and "stop" not in events)
+    kind = "activation:" + host
+    if sid is not None:
+        # Stop 누락이 잠시 더해져도 이미 보인 Start 경고를 반복하지 않는다.
+        kind = notices.token(kind, (sid, bool(stops)))
+    receipt = notices.token(kind, (state.get("since"), stops, starts, no_stop, no_mcp))
+    return _Warning(receipt, bool(starts), bool(stops), no_stop, no_mcp, latest if sid is not None else {})
+
+
+def _warning_text(vault: Vault, host: str, issue: _Warning, scoped: bool) -> str:
+    adapter = harness.get(host)
     why = []
-    if missing_stop:
-        why.append("Another input arrived without a Stop hook")
-    if missing_start:
-        why.append("Input was processed without a Start hook")
-    if snapshot.get("known") and (snapshot.get("events") or state.get("since")) and not snapshot.get("mcp"):
-        why.append("MCP tool registration not found")
-    if not why:
+    if issue.no_stop_hook:
+        why.append(f"No Stop hook was registered at startup. Reply capture may be delayed. Check setup.py --harness {host}.")
+    elif issue.stop:
+        why.append("No Stop record for the previous turn. Its reply may still need to be captured.")
+    if issue.start:
+        row = issue.row
+        if row.get("start_input") and row.get("start_entered"):
+            why.append("SessionStart began but completion is unconfirmed.")
+            if _possible_timeout(row):
+                elapsed = row["start_input"] - row["start_entered"]
+                why.append(f"Possible timeout ({elapsed:.1f}s until input, {row['start_timeout']:g}s limit).")
+            why.append("Startup memory may be missing. Open a new chat to retry loading memory.")
+        else:
+            why.append("OSK received input without a SessionStart record. Startup memory may be missing.")
+            if scoped and host == "codex":
+                why.append(_codex_start_hint(vault, adapter))
+    if issue.no_mcp:
+        why.append("MCP tool registration not found. OSK tools may be unavailable.")
+    scope = " in this chat" if scoped else ""
+    return f"[osk partially active] {adapter.title}{scope} — {' '.join(why)} Ask “Check OSK” to diagnose it."
+
+
+def warning(vault: Vault, host: str, snapshot: dict | None = None, *, sid: str | None = None) -> tuple[str, str]:
+    issue = _warning(runs.evidence(vault, host), host, sid, snapshot)
+    if not issue or (sid is not None and notices.delivered(vault, issue.receipt)):
         return "", ""
-    token = notices.token("activation:" + host, (state.get("since"), missing_stop, missing_start, why))
-    return token, f"[osk partially active] {adapter.title} — {', '.join(why)}. Ask “Check OSK” to investigate."
+    return issue.receipt, _warning_text(vault, host, issue, sid is not None)
 
 
-def surface(vault: Vault, host: str | None, started_at: float, key: str | None, code: str | None) -> dict:
-    if os.environ.get("OSK_GROWTH_WORKER") == "1" or not host:
+def current_warning(vault: Vault, host: str, said: str) -> bool:
+    """대화별 표와 앱 단위 표 모두 현재 누락 구간만 확인한다. 문구와 설정은 다시 읽지 않는다."""
+    state = runs.evidence(vault, host)
+    kind = "activation:" + host
+    prefix = said.rpartition(":")[0]
+    if prefix == kind:
+        issue = _warning(state, host, None)
+    else:
+        sid = next((s for s in _chats(state) if any(notices.token(kind, (s, stop)) == prefix
+                                                  for stop in (False, True))), None)
+        issue = _warning(state, host, sid) if sid is not None else None
+    return bool(issue and issue.receipt == said)
+
+
+def surface(vault: Vault, host: str | None, started_at: float, key: str | None, code: str | None,
+            client: str | None = None) -> dict:
+    if os.environ.get("OSK_GROWTH_WORKER") == "1":
         return {}
     if host == "tools-only":
         return {"activation": {"state": "mcp_only", "how": "Only tools are registered. For automatic capture, install and verify the hooks for each app."}}
-    verified = called(vault, host, key, code)
-    state = runs.evidence(vault, host)
-    chats = _chats(state)
-    recent = [c for c in chats.values() if not key or c.get("key") == key]
-    fresh = any(c.get("start") and max(c["start"], c.get("last_input", 0)) >= started_at for c in recent)
-    if verified:
+    if host and called(vault, host, key, code):
         return {"activation": {"state": "pending",
                                "how": f"MCP verified. After the response ends, run doctor --harness {host} "
                                       "--verify to check capture."}}
-    if code:
+    if host and code:
         return {"activation": {"state": "partial", "how": "The verification call does not match this app’s first input. Try again in a new conversation."}}
-    partial = any(_gaps(state))
-    if not fresh or partial:
-        status = "partial" if partial else "pending" if recent else "mcp_only"
-        return {"activation": {"state": status, "how": f"Verify Start, Input, Stop and Capture with doctor --harness {host} --verify."}}
-    return {}
+    notice = lookup_notice(vault, host, client, started_at, key)
+    return {"activation": notice} if notice else {}

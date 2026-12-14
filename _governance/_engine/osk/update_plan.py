@@ -161,7 +161,12 @@ def plan(vault: Vault, tree: Path, targets: list, adopt: bool) -> dict:
         rp = vault.root / cp
         if not rp.exists():
             continue
-        (remove if sha256_file(rp) == h else remove_conflict).append(cp)
+        if sha256_file(rp) == h:
+            remove.append(cp)
+        elif cp.startswith(ENGINE_PREFIX):
+            engine_drift.append(cp)
+        else:
+            remove_conflict.append(cp)
     return {"add": add, "same": len(same), "rebaseline": rebaseline,
             "update": update, "conflict": conflict, "engine_drift": engine_drift,
             "adopted": adopted,

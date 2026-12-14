@@ -7,9 +7,8 @@ from pathlib import Path
 import shutil
 import stat
 import subprocess
-import sys
 
-from . import update_plan, update_source, update_state
+from . import update_env, update_plan, update_source, update_state
 from .core import canon_rel, ledger_read, sha256_file
 from .vault import Vault
 
@@ -72,7 +71,13 @@ args = json.load(sys.stdin)
 if 'vault' in inspect.signature(update._run_locked).parameters:
     from osk.vault import Vault
     args['vault'] = Vault.open()
-report = update._run_locked(**args)
+try:
+    report = update._run_locked(**args)
+except RuntimeError as exc:
+    # A published entry engine may predate structured dependency errors.
+    if not getattr(exc, "restart_reason", None):
+        raise
+    report = {"error": str(exc), "restart_reason": exc.restart_reason}
 print(json.dumps(report, ensure_ascii=True))
 """
 
@@ -84,11 +89,14 @@ def _installed_step(vault, tree, reviewed):
     args = dict(source="bundle", ref=None, bundle=str(tree), apply=reviewed is not None,
                 adopt=False, reviewed=reviewed)
     env = dict(os.environ, OSK_VAULT_ROOT=str(vault.root), PYTHONPATH=str(engine), PYTHONUTF8="1")
-    result = subprocess.run([sys.executable, "-B", "-s", "-c", _WORKER], cwd=engine, env=env,
+    result = subprocess.run([str(update_env.python(vault)), "-B", "-s", "-c", _WORKER], cwd=engine, env=env,
                             input=json.dumps(args), capture_output=True, text=True, encoding="utf-8")
     if result.returncode:
         raise update_state.UpdateError(f"Update failed at an intermediate version: {result.stderr.strip()[-1600:]}")
-    return json.loads(result.stdout)
+    report = json.loads(result.stdout)
+    if report.get("restart_reason") == update_env.DependencyError.restart_reason:
+        raise update_env.DependencyError(report["error"])
+    return report
 
 
 def _path_set(reports):
@@ -110,11 +118,20 @@ def _walk(vault, steps, current, adopt, first_step, expected=None):
             # Only the approved live update may execute an installed entry engine.
             if expected is None or n == 0:
                 prior = steps[n - 1][1] if n else current
-                return first_step(vault, tree, tag, prior, ticket is not None, adopt and n == 0, ticket)
+                return first_step(vault, tree, tag, prior, ticket is not None, adopt and n == 0, ticket,
+                                  rehearsal=expected is None)
             return _installed_step(vault, tree, ticket)
 
         plan = step(None)
         ticket = plan.pop("review_id")
+        if expected is not None and n:
+            # Older installed updaters omit this diagnostic for protected regions.
+            # Require the identical approved base, complete before/after hashes and
+            # all other fields. The parent already checked every file in the rehearsal.
+            gov, prior = plan["governance"], expected[n]["governance"]
+            if ("unattested" not in gov and "unattested" in prior
+                    and (prior.get("base") or prior.get("protect") == "released")):
+                gov["unattested"] = prior["unattested"]
         if plan["version"] != tag or (expected is not None and plan != expected[n]):
             raise update_state.UpdateError(f"Stopping because the changeset for {tag} differs from the "
                                            "approved update path")

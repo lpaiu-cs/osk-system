@@ -1057,7 +1057,8 @@ _NUM_KO = dict(enumerate(
 # cite_round의 통로이므로 같은 이유로 여기 든다.
 # `write`·`integration`에서 갈라져 나온 모듈도 같은 통로다 — 가를 때마다 이 목록이 따라가야 검사가
 # 눈멀지 않는다.
-SURFACE_MODULES = ("mcp_server.py", "osk/write.py", "osk/nodefile.py", "osk/cluster_gate.py",
+SURFACE_MODULES = ("mcp_server.py", "mcp_proxy.py", "mcp_process.py",
+                   "osk/write.py", "osk/nodefile.py", "osk/cluster_gate.py",
                    "osk/node_checks.py", "osk/node_moves.py", "osk/raw.py", "osk/integration.py",
                    "osk/conversation_state.py", "osk/conversation_capture.py", "osk/conversation_review.py",
                    "osk/conversation_cite.py", "osk/scope_memory.py", "osk/distillation.py",

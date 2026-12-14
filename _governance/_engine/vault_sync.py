@@ -71,7 +71,10 @@ def remote_targets(vault_root, timeout=10):
     r = run_git(vault_root, ["remote", "get-url", "--push", "--all", "origin"], timeout)
     if r.returncode != 0:
         raise RuntimeError(f"Failed to read the Git remote configuration: {r.stderr.strip()[-600:]}")
-    return url, [u.strip() for u in r.stdout.splitlines() if u.strip()]
+    pushes = r.stdout.splitlines()
+    if not pushes or any(not u or u != u.strip() for u in pushes):
+        raise RuntimeError("Could not identify every Git push destination for origin")
+    return url, pushes
 
 
 def approved_targets(vault_root):
@@ -87,8 +90,10 @@ def approved_targets(vault_root):
 def targets_match(approved, url, pushes) -> bool:
     """적힌 대상이 지금의 fetch 주소·push 대상과 같은가. 기록이 없으면(빈 dict) 원격이 없어도 다르다 —
     '보낼 곳 없음'도 setup이 적어야 하는 결정이다."""
-    return ("origin" in approved and approved.get("origin") == url
-            and sorted(approved.get("push") or []) == sorted(pushes))
+    saved = approved.get("push")
+    return ("origin" in approved and approved["origin"] == url
+            and isinstance(saved, list) and all(isinstance(u, str) for u in saved)
+            and sorted(saved) == sorted(pushes))
 
 
 def origin_url(vault_root, timeout=10):
@@ -99,7 +104,10 @@ def origin_url(vault_root, timeout=10):
         if "no such remote" in r.stderr.lower():
             return None
         raise RuntimeError(f"Failed to read the Git remote configuration: {r.stderr.strip()[-600:]}")
-    return r.stdout.strip() or None
+    lines = r.stdout.splitlines()
+    if len(lines) != 1 or not lines[0] or lines[0] != lines[0].strip():
+        raise RuntimeError("Could not identify the Git fetch destination for origin")
+    return lines[0]
 
 
 def head_commit(vault_root, timeout):

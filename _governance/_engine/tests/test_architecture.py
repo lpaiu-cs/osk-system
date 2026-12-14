@@ -29,7 +29,7 @@ KERNEL, MODEL, STORE, SERVICE, SURFACE = range(5)
 # 모듈의 층 — 위층만 아래층을 import한다. 새 모듈은 여기에 올려야 시험이 돈다.
 # 한 모듈에 책임이 섞인 것(`write`·`evidence`·`rechecks`)은 갈 곳이 아니라 지금 주로 하는 일로 배정했다.
 LAYERS = {
-    KERNEL: ["osk", "osk._portalock", "osk.epoch", "osk.layout", "osk.vault", "osk.core", "osk.errors"],
+    KERNEL: ["osk", "osk._portalock", "osk.epoch", "osk.env_boot", "osk.layout", "osk.vault", "osk.core", "osk.errors"],
     MODEL: ["osk.contract", "osk.naming", "osk.prose", "osk.secrets", "osk.raw_view"],
     STORE: ["osk.placement", "osk.case_state", "osk.migration_ledger", "osk.graph", "osk.topology", "osk.search_vectors", "osk.search_lexical", "osk.nodefile", "osk.cluster_gate", "osk.raw", "osk.evidence", "osk.old_formats", "osk.roots", "osk.workspaces", "osk.signatures", "osk.routing",
             "osk.region_tree", "osk.approvals", "osk.approval_acts", "osk.scope_memory", "osk.evictions", "osk.rechecks", "osk.transcripts",
@@ -44,8 +44,8 @@ LAYERS = {
               "osk.integration", "osk.growth_plan", "osk.growth_reviews", "osk.growth", "osk.growth_daily", "osk.growth_status",
               "osk.response_growth", "osk.update_plan", "osk.update_route", "osk.daemon_control", "osk.update", "osk.health_keys", "osk.update_health", "osk.release", "osk.publish", "osk.update_check",
               "osk.setup", "osk.services", "osk.doctor", "osk.cli_parser", "osk.evidence_migration", "osk.evidence_repair", "osk.evidence_orders", "osk.health_check", "osk.hook_text", "osk.sync_status",
-              "osk._fixture_approvals", "vault_sync"],
-    SURFACE: ["osk.cli", "mcp_server", "sync_daemon", "scripts.growth_run", "scripts.setup",
+              "osk._fixture_approvals", "osk.usage_health", "osk.update_env", "vault_sync"],
+    SURFACE: ["osk.cli", "mcp_server", "mcp_proxy", "mcp_process", "sync_daemon", "scripts.growth_run", "scripts.setup", "scripts.first_project",
               "scripts.recover", "scripts.osk_turn_ledger", "scripts.configure_obsidian_graph",
               "scripts.hooks.claude_session_start", "scripts.hooks.claude_prompt_submit",
               "scripts.hooks.capture_stop", "scripts.hooks.agy_fork_gate"],
@@ -82,7 +82,7 @@ TOTALS = ("upward_imports", "lazy_imports", "two_module_cycles", "private_access
           "vault_unthreaded", "broad_except", "boundary_excepts", "late_loads")
 # 뜬 채로 오래 도는 진입점. 도는 프로세스는 뜬 시각의 코드를 쥔다(`osk.epoch`) — 뜬 뒤에 디스크에서
 # 읽는 엔진 모듈은 엔진이 갱신된 뒤라면 옛 판 위에 새 판으로 얹힌다. `late_loads`는 그 문을 센다.
-LONG_LIVED = ("mcp_server", "sync_daemon")
+LONG_LIVED = ("mcp_server", "mcp_proxy", "mcp_process", "sync_daemon")
 
 
 def sources() -> dict[str, str]:

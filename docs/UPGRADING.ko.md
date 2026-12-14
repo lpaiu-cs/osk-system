@@ -5,6 +5,56 @@
 메이저 판이 바뀌는 릴리스나 아래에 적은 릴리스를 적용하기 전에 읽는다. 평소의 갱신은
 [시작 안내서의 최신 상태 유지](GETTING-STARTED.ko.md#최신-릴리스로-갱신하기)와 [SETUP](SETUP.md)에 있다.
 
+## 적용 전에 설치된 명령 확인
+
+설치와 갱신은 `--apply`를 빼면 계획만 본다. 새 설치 도구는 첫 적용에서 설정을 바꾸고
+설치를 지시한 판본의 초기 기준선을 기록할 수 있다. 갱신 전에는 최종 판본과 경유판,
+통치 구획의 변경을 검토한다. 검토하고 선택한 판본을 `osk.update --to vX.Y.Z --apply`로
+지정하면 예외가 없는 검증된 정식판은 한 번에 적용할 수 있다. `--to`를 생략하면 설정에
+`pin`이 있어도 확인을 요청한다. 종료코드 2와 `approval_required: true`가 나오면
+계획을 검토하고 명시적으로 동의한 뒤 한 시간 안에 같은 명령을 한 번만 반복한다.
+
+`doctor --help`에 `--plan`이 있으면 `--migrate --plan` 또는 `--repair --plan`으로 미리 본다.
+이 옵션을 빼면 바로 파일을 바꾼다. `--repair unsourced`는 별도 지시가 있을 때만 쓴다.
+v6.3.0에서 올라오는 첫 갱신에는 구판의 확인 절차가 적용된다. 확인을 요청하면 사용자 동의를 받은 뒤에만 재시도한다.
+
+새 갱신기는 의존성이 바뀌면 기기별 환경을 준비한다. 이전 갱신기로 처음 올라왔거나 다른 기기에서
+파일만 받았다면 `python _governance/_engine/scripts/setup.py`로 환경을 확인한다.
+설치 기록(`osk-environment.json`)이 없는 구형 환경은 새 도구로 일반 설치나 갱신을
+처음 적용할 때 기기마다 한 번 `~/.osk/envs/`에 의존성을 다시 설치한다. 다운로드와
+추가 디스크 공간이 필요할 수 있다. 검사가 끝나면 새 환경으로 전환하며 기존 `.venv`와
+앱에 등록한 실행 경로는 유지한다. `doctor`와 `--hooks-only`는 필수 모듈을 불러올 수 있는
+구형 환경에서도 재설치 없이 쓸 수 있다.
+
+## 갱신 후 MCP 연결 확인
+
+워커 교체를 지원하지 않는 구판에서 처음 올라오거나 프로토콜 불일치로
+`restart_required: true`가 표시되면 앱마다 OSK MCP 서버를 한 번 다시 연결한다.
+의존성 준비에 실패했다면 문제를 해결하고 갱신을 마친 뒤 다시 연결한다.
+`worker_reload: pending`이면 기존 연결에서 `overview`를 호출해 `worker_generation` 증가와
+`worker_reload: reloaded`, `engine_stale: false`를 확인한다. `schema_not_refreshed`면
+이전 요청은 실행되지 않았다. `tools/list`로 목록을 다시 받거나 재연결한 뒤
+바뀐 인자와 기본값을 확인하고 새로 요청한다. `worker_lost`면 쓰기를 자동 재시도하지 말고
+보관함을 먼저 확인한다.
+
+## Codex 사이드 챗
+
+엔진을 갱신한 뒤 Codex를 쓰는 기기마다 아래 명령을 실행한다. 이전 판의 갱신 도구가
+작성한 보고서에는 `codex_setup`이 빠질 수 있다.
+
+```sh
+python _governance/_engine/scripts/setup.py doctor --harness codex
+```
+
+`SessionStart`가 사이드 챗을 건너뛴다면
+`python _governance/_engine/scripts/setup.py --harness codex`로 계획을 본다.
+이전 기본 등록이라면 훅은 `SessionStart (fork)`만 추가된다. 다른 변경도 확인한 뒤
+사용자가 승인하면 `--apply`를 붙인다. Codex의 `/hooks`에서 추가한 항목의 명령이 맞는지 확인하고 신뢰한다.
+`MCP attribution`이 표시되면 설치 계획의 `manual_edit` 안내를 따른다. 설치 도구는 이 vault의
+기존 서버 등록을 그대로 둔다. 앱 이름만 빠졌다면 도구 권한은 유지하고 `config.toml`의
+해당 서버 `args` 배열 끝에 `"--harness", "codex"`를 추가한 뒤 Codex를 재시작한다.
+이후 [새 대화에서 활성화를 검증한다](GETTING-STARTED.ko.md#5단계-첫-세션).
+
 ## macOS 정기 실행
 
 이 Mac에 정기 실행을 이미 등록했다면 엔진을 올려도 기존 LaunchAgent는 그대로 남는다.
@@ -12,11 +62,11 @@
 기존 `.osk/growth-command.json`을 그대로 두고 `09:00`을 원래 쓰던 현지 시각으로 바꾼다.
 
 ```sh
-.venv/bin/python _governance/_engine/scripts/setup.py --schedule --at 09:00 --apply
+.venv/bin/python _governance/_engine/scripts/setup.py --schedule --at 09:00
 ```
 
 첫 호출의 계획에서 매일 정해진 시각에만 돌던 작업이 `replace`인지, 다른 변경은
-무엇인지 확인한다. 사용자가 승인하면 한 시간 안에 같은 명령을 다시 실행한다.
+무엇인지 확인한다. 사용자가 승인하면 `--apply`를 붙여 실행한다.
 새 정의로 이미 등록돼 활성 상태면 `keep`이다. 다시 등록하기 전의 예정은 보충하지 않는다.
 다른 기기에서 정기 실행을 돌리고 있다면 이 Mac에는 등록하지 않는다.
 
@@ -58,7 +108,7 @@ v6.3.0은 `# 관측` 절의 입장 칸(`지지`·`조건`·`반례`)을 폐지�
   1. 모든 쓰기 기기의 엔진을 v6.3으로 갱신하고 세션을 재시작한다.
   2. 각 기기에서 미완료 증류 작업이 남아 있지 않은지 확인한다.
   3. `osk doctor --vault`로 남은 이행과 검증 실패를 확인한다.
-  4. `osk doctor --migrate`로 계획을 확인(종료 코드 `2`)한 뒤, 사용자 확인 후 1시간 안에 같은 명령을 다시 실행한다.
+  4. 신판은 `osk doctor --migrate --plan`으로, v6.3.0은 `osk doctor --migrate`(종료 코드 2)로 미리 본다. 동의를 받으면 `osk doctor --migrate`로 적용한다.
   5. 연속 행 등 손상 줄 때문에 보류된 노드가 있으면 `osk doctor --repair`로 손상 줄을 먼저 고친 뒤 `osk doctor --migrate`를 다시 실행한다.
   6. 보호영역 변경집합이 생겼으면 내용을 검토한 뒤 `osk approve`로 승인한다.
   7. `osk doctor --vault`와 `osk validate`로 최종 통과를 확인한다.

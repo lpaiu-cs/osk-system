@@ -22,13 +22,17 @@
 
 적재판은 **import 시각에 한 번** 잡는다. 그 순간 인터프리터가 방금 읽은
 바이트이므로, 이 프로세스가 실제로 무엇을 실행하고 있는지에 가장 가깝다.
+의존성 명세와 활성 환경의 세대도 센다. 같은 코드로 패키지만 바뀌어도 옛 프로세스가 쓰지 않게 한다.
 다시 재지 않는다 — 다시 재면 디스크를 따라가 버려서 낡음이 사라진다.
 """
 from __future__ import annotations
 
+import ast
 import hashlib
 import os
 from pathlib import Path
+
+from . import env_boot
 
 # `osk/epoch.py` → `osk/` → `_engine/`. ROOT(vault)와 무관하게 잡는다 —
 # 판은 엔진의 성질이지 저장소의 성질이 아니고, 수트가 vault를 임시 디렉토리로
@@ -82,6 +86,44 @@ def engine_files(root: Path | None = None) -> list[Path]:
     return sorted(out, key=lambda p: p.relative_to(root).as_posix())
 
 
+def proxy_protocol(engine: Path) -> int | None:
+    """Read one positive literal marker without executing the proxy. Zero means absent, None unknown."""
+    try:
+        body = ast.parse((engine / "mcp_proxy.py").read_bytes()).body
+    except FileNotFoundError:
+        return 0
+    except (OSError, ValueError, SyntaxError, RecursionError):
+        return None
+    values = [node.value for node in body if isinstance(node, ast.Assign)
+              and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
+              and node.targets[0].id == "PROXY_PROTOCOL"]
+    if len(values) == 1 and isinstance(values[0], ast.Constant):
+        value = values[0].value
+        if type(value) is int and value > 0:
+            return value
+    return None
+
+
+def metadata() -> tuple:
+    """Cheap change hint for a resident stdio connection. Never authorizes a write."""
+    rows = []
+
+    def visit(folder):
+        with os.scandir(folder) as entries:
+            for item in entries:
+                if item.is_dir(follow_symlinks=False):
+                    if item.name not in _SKIP_DIRS:
+                        visit(item.path)
+                elif item.name.endswith(".py") or (folder == ENGINE_ROOT and item.name in
+                                                    ("requirements.txt", "constraints.txt")):
+                    info = item.stat()
+                    rows.append((item.path, info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_ino))
+
+    visit(ENGINE_ROOT)
+    pointer = env_boot.pointer(ENGINE_ROOT.parent.parent)
+    return tuple(sorted(rows)), pointer.read_bytes() if pointer.is_file() else None
+
+
 def _digest(root: Path | None = None) -> str:
     """파일 집합의 판. 경로를 내용과 함께 넣어야 **파일의 추가·삭제·개명**도
     판을 바꾼다 — 내용만 이으면 모듈 하나가 통째로 사라져도 같은 판이 된다.
@@ -94,6 +136,18 @@ def _digest(root: Path | None = None) -> str:
         h.update(b"\0")
         h.update(p.read_bytes())
         h.update(b"\0")
+    # Switching only the dependencies must also fence workers still using the previous generation.
+    if root.name == "_engine" and root.parent.name == "_governance":
+        for filename in ("requirements.txt", "constraints.txt"):
+            spec = root / filename
+            if spec.is_file():
+                h.update(filename.encode() + b"\0" + spec.read_bytes() + b"\0")
+        pointer = root.parent.parent / env_boot.POINTER
+        if pointer.exists():
+            try:
+                h.update(env_boot.pointer(root.parent.parent).read_bytes())
+            except ValueError as exc:
+                raise OSError("Unsafe environment selector") from exc
     return h.hexdigest()[:12]
 
 
@@ -111,6 +165,12 @@ def _measure() -> str:
 
 # import 시각의 판 — 이 프로세스의 신분이다.
 _LOADED = _measure()
+try:
+    # The selector may have switched after dispatch but before this import.
+    if env_boot.redirect(ENGINE_ROOT.parent.parent):
+        _LOADED = UNKNOWN
+except (OSError, ValueError):
+    _LOADED = UNKNOWN
 
 
 def loaded() -> str:

@@ -1,4 +1,4 @@
-"""Update consent is a one-use checkpoint bound to the actual changeset."""
+"""Direct release acceptance and one-use checkpoints for exceptional changesets."""
 import os
 import shutil
 from pathlib import Path
@@ -11,6 +11,363 @@ ENGINE = Path(__file__).resolve().parents[1]
 
 
 class UpdateReviewTests(unittest.TestCase):
+    def test_restart_report_only_for_applied_endpoints_without_executing_proxy(self):
+        import json
+        from unittest import mock
+        sys.path.insert(0, str(ENGINE))
+        from osk import core, update, update_env, update_source
+        from osk.vault import Vault
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            vault = Vault.open(root / "vault")
+            (vault.root / ".git").mkdir(parents=True)
+            payload = {"scripts/publish-manifest.txt": "MAP _governance/ -> _governance/\n",
+                       "mcp_server.py": "# old server"}
+
+            def check(index, reload_state, reason=None):
+                tag = f"v6.4.{index}"
+                release = root / tag
+                files = {}
+                for name, text in payload.items():
+                    target = release / "_governance/_engine" / name
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_text(text)
+                    files[target.relative_to(release).as_posix()] = core.sha256_file(target)
+                (release / "release.json").write_text(json.dumps({"version": tag, "files": files}))
+                preview = update.run(vault, ref=tag)
+                self.assertNotIn("restart_required", preview)
+                self.assertNotIn("worker_reload", preview)
+                report = update.run(vault, ref=tag, apply=True, review_id=preview["review_id"])
+                self.assertTrue(report["applied"])
+                self.assertEqual(report["review_id"], preview["review_id"])
+                self.assertEqual(report["worker_reload"], reload_state)
+                self.assertIs(report["restart_required"], reason is not None)
+                self.assertEqual(report.get("restart_reason"), reason)
+
+            with (mock.patch.object(update_source, "tag_exists", return_value=True),
+                  mock.patch.object(update_source, "fetch_git", side_effect=lambda url, tag, dest: root / tag)):
+                check(0, "restart_required", "proxy_not_installed")
+                payload["mcp_proxy.py"] = "PROXY_PROTOCOL = 1\nraise AssertionError()"
+                payload["mcp_server.py"] = "# now using the proxy"
+                check(1, "restart_required", "proxy_not_installed")
+                payload["mcp_proxy.py"] += "\n# compatible patch"
+                check(2, "pending")
+                payload["scripts/hooks/start.py"] = "# hook"
+                check(3, "pending")
+                payload["osk/example.py"] = "# engine"
+                check(4, "pending")
+                payload["guide.md"] = "Guide"
+                payload["tests/test_example.py"] = "# test"
+                check(5, "not_needed")
+                with (mock.patch.object(update_env, "prepare", return_value={"generation": "new"}),
+                      mock.patch.object(update_env, "activate") as activate):
+                    check(6, "pending")
+                    activate.assert_called_once()
+                payload["mcp_proxy.py"] = "PROXY_PROTOCOL = 2"
+                check(7, "restart_required", "proxy_protocol_changed")
+                payload["mcp_proxy.py"] = "PROXY_PROTOCOL = True"
+                check(8, "restart_required", "proxy_protocol_unknown")
+                del payload["mcp_proxy.py"]
+                check(9, "restart_required", "proxy_removed")
+
+    def test_intermediate_engine_preserves_dependency_failure_across_processes(self):
+        sys.path.insert(0, str(ENGINE))
+        from osk import update_env, update_route, update_state
+        from osk.vault import Vault
+
+        with tempfile.TemporaryDirectory() as td:
+            vault = Vault.open(Path(td) / "vault")
+            package = vault.root / "_governance/_engine/osk"
+            package.mkdir(parents=True)
+            (package / "__init__.py").touch()
+            child = package / "update.py"
+            child.write_text("def _run_locked(**args):\n"
+                             "    error = RuntimeError('installation failed')\n"
+                             "    error.restart_reason = 'dependency_update_failed'\n"
+                             "    raise error\n")
+            with self.assertRaisesRegex(update_env.DependencyError, "installation failed"):
+                update_route._installed_step(vault, Path(td), "approved")
+            # An older engine can return an ordinary update failure with no restart metadata.
+            child.write_text("def _run_locked(**args):\n    raise RuntimeError('journal damaged')\n")
+            with self.assertRaisesRegex(update_state.UpdateError, "journal damaged") as failed:
+                update_route._installed_step(vault, Path(td), "approved")
+            self.assertNotIsInstance(failed.exception, update_env.DependencyError)
+
+    def test_latest_and_configured_pin_require_review_before_apply(self):
+        import json
+        from unittest import mock
+        sys.path.insert(0, str(ENGINE))
+        from osk import core, update, update_source, update_state
+        from osk.vault import Vault
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            vault = Vault.open(root / "vault")
+            (vault.root / ".git").mkdir(parents=True)
+            tags = ["v6.3.0", "v6.3.1"]
+            for tag in tags:
+                release = root / tag
+                manifest = release / "_governance/_engine/scripts/publish-manifest.txt"
+                manifest.parent.mkdir(parents=True)
+                manifest.write_text("MAP _governance/ -> _governance/\n")
+                files = {manifest.relative_to(release).as_posix(): core.sha256_file(manifest)}
+                (release / "release.json").write_text(json.dumps({"version": tag, "files": files}))
+
+            with (mock.patch.object(update_source, "tag_exists", return_value=True),
+                  mock.patch.object(update_source, "latest_release_tag", return_value=tags[0]) as latest,
+                  mock.patch.object(update_source, "fetch_git", side_effect=lambda url, tag, dest: root / tag)):
+                preview = update.run(vault)
+                self.assertEqual(preview["approval_reasons"], ["version_not_specified"])
+                self.assertIsNone(update.confirmed(vault))
+                with mock.patch.object(update, "_run_measured") as measured:
+                    for flags in (["--apply"], ["--to", tags[0]], ["--ack", tags[0]], ["--check"]):
+                        with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
+                            update.main([*flags, "--review-id", preview["review_id"]])
+                    measured.assert_not_called()
+                with self.assertRaisesRegex(update_state.UpdateError, "--to"):
+                    update.run(vault, apply=True, review_id=preview["review_id"])
+                first = update.run(vault, apply=True)
+                self.assertTrue(first["approval_required"])
+                self.assertEqual(first["review_id"], preview["review_id"])
+                latest.return_value = tags[1]
+                changed = update.run(vault, apply=True)
+                self.assertTrue(changed["approval_required"])
+                self.assertNotEqual(changed["review_id"], first["review_id"])
+                self.assertIsNone(update_state.current_version(vault))
+                self.assertTrue(update.run(vault, apply=True)["applied"])
+                with mock.patch.object(update_state, "load_config", return_value={"upstream": {"pin": tags[1]}}):
+                    pinned = update.run(vault, apply=True)
+                self.assertEqual(pinned["approval_reasons"], ["version_not_specified"])
+                self.assertTrue(pinned["approval_required"])
+
+    def test_reviewed_plan_does_not_follow_replaced_release_or_installation(self):
+        import json
+        from unittest import mock
+        sys.path.insert(0, str(ENGINE))
+        from osk import core, update, update_source, update_state
+        from osk.vault import Vault
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            vault = Vault.open(root / "vault")
+            (vault.root / ".git").mkdir(parents=True)
+            tag = "v6.3.0"
+            release = root / tag
+            manifest = release / "_governance/_engine/scripts/publish-manifest.txt"
+            manifest.parent.mkdir(parents=True)
+            manifest.write_text("MAP _governance/ -> _governance/\n")
+            files = {manifest.relative_to(release).as_posix(): core.sha256_file(manifest)}
+            attest = release / "release.json"
+            data = json.dumps({"version": tag, "files": files})
+            attest.write_text(data)
+            with (mock.patch.object(update_source, "tag_exists", return_value=True),
+                  mock.patch.object(update_source, "latest_release_tag", return_value=tag),
+                  mock.patch.object(update_source, "fetch_git", return_value=release)):
+                preview = update.run(vault)
+                self.assertEqual(preview["review_id"], update.run(vault, ref=tag)["review_id"])
+                # Even the same tag and same files cannot silently acquire a different attestation.
+                attest.write_text(data + " ")
+                with self.assertRaisesRegex(update_state.UpdateError, "reviewed plan"):
+                    update.run(vault, ref=tag, apply=True, review_id=preview["review_id"])
+                self.assertIsNone(update.confirmed(vault))
+                self.assertIsNone(update_state.current_version(vault))
+                attest.write_text(data)
+                local = vault.root / "release.json"
+                local.write_text(data)
+                baseline = update.run(vault, ref=tag)
+                bundle = update.run(vault, ref=tag, bundle=str(release))
+                with self.assertRaisesRegex(update_state.UpdateError, "baseline changed"):
+                    update.run(vault, ref=tag, bundle=str(release), apply=True,
+                               baseline_review_id=bundle["review_id"])
+                self.assertIsNone(update.confirmed(vault))
+                with self.assertRaisesRegex(update_state.UpdateError, "baseline changed"):
+                    update.run(vault, ref=tag, apply=True, baseline_review_id=baseline["review_id"],
+                               before_apply=lambda: local.write_text(data + " "))
+                self.assertIsNone(update_state.current_version(vault))
+                local.unlink()
+                rep = update.run(vault, ref=tag, apply=True, review_id=preview["review_id"])
+                self.assertTrue(rep["applied"])
+                self.assertEqual(rep["review_id"], preview["review_id"])
+
+    def test_retained_document_and_sidecar_content_are_bound_to_review(self):
+        import json
+        sys.path.insert(0, str(ENGINE))
+        from osk import core, update
+        from osk.vault import Vault
+        with tempfile.TemporaryDirectory() as td:
+            vault = Vault.open(Path(td) / "vault")
+            bundle = Path(td) / "bundle"
+            manifest = bundle / "_governance/_engine/scripts/publish-manifest.txt"
+            manifest.parent.mkdir(parents=True)
+            manifest.write_text("MAP _governance/ -> _governance/\nMAP docs/ -> docs/\n")
+            (bundle / "docs").mkdir()
+            incoming = bundle / "docs/guide.md"
+            def plan(version):
+                files = {p.relative_to(bundle).as_posix(): core.sha256_file(p)
+                         for p in (manifest, incoming) if p.exists()}
+                (bundle / "release.json").write_text(json.dumps({"version": version, "files": files}))
+                return update.run(vault, bundle=str(bundle), apply=True)
+            incoming.write_text("one")
+            self.assertTrue(plan("v6.3.0")["approval_required"])
+            self.assertTrue(plan("v6.3.0")["applied"])
+            local = vault.root / "docs/guide.md"
+            local.write_text("local")
+            incoming.write_text("two")
+            held = local.with_name("guide.md.upstream-v6.3.1")
+            held.write_text("merge in progress")
+            first = plan("v6.3.1")
+            self.assertIn("sidecar_held", first["approval_reasons"])
+            held.write_text("more work")
+            self.assertTrue(plan("v6.3.1")["approval_required"])
+            incoming.unlink()
+            removed = plan("v6.3.2")
+            self.assertIn("remove_conflict", removed["approval_reasons"])
+            local.write_text("edited while waiting")
+            self.assertTrue(plan("v6.3.2")["approval_required"])
+            self.assertEqual(local.read_text(), "edited while waiting")
+
+    def test_old_entry_omitting_unattested_still_checks_the_full_released_tree(self):
+        from unittest import mock
+        sys.path.insert(0, str(ENGINE))
+        from osk import update_route, update_state
+        steps = [("a", "v7.0.0"), ("b", "v7.1.0")]
+        released = {"state": "unprotected", "base": None, "protect": "released", "after": "exact"}
+        expected = [{"version": "v7.0.0"}, {"version": "v7.1.0",
+                    "governance": {**released, "unattested": ["local.md"]}}]
+        def first(*args, **kw):
+            return {"review_id": "a", "version": "v7.0.0", **({"applied": True} if args[4] else {})}
+        def older(v, tree, ticket):
+            return {"review_id": "b", "version": "v7.1.0", "governance": dict(released),
+                    **({"applied": True} if ticket else {})}
+        with mock.patch.object(update_route, "_installed_step", side_effect=older):
+            update_route._walk(None, steps, "v6.3.0", False, first, expected)
+            released["after"] = "different"
+            with self.assertRaisesRegex(update_state.UpdateError, "changeset"):
+                update_route._walk(None, steps, "v6.3.0", False, first, expected)
+
+    def test_official_release_checks_every_file_and_measures_the_first_apply(self):
+        import json
+        from types import SimpleNamespace
+        from unittest import mock
+        sys.path.insert(0, str(ENGINE))
+        from osk import approvals, approval_acts, core, update, update_env, update_health, update_source, update_state
+        from osk.vault import Vault
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            vault = Vault.open(root / "vault")
+            (vault.root / ".git").mkdir(parents=True)
+            tags = ["v6.3.0", "v6.3.1", "v6.3.2"]
+            for tag in tags:
+                tree = root / tag
+                manifest = tree / "_governance/_engine/scripts/publish-manifest.txt"
+                manifest.parent.mkdir(parents=True)
+                manifest.write_text("MAP _governance/ -> _governance/\n")
+                policy = tree / "_governance/Policy.md"
+                policy.write_text(tag)
+                files = {p.relative_to(tree).as_posix(): core.sha256_file(p) for p in (manifest, policy)}
+                (tree / "release.json").write_text(json.dumps({"version": tag, "files": files}))
+            args = SimpleNamespace(to=tags[0], apply=True, source=None, bundle=None, adopt=False)
+            installed = vault.root / "_governance/Policy.md"
+            observed = []
+
+            def measure(v, migrations=True):
+                observed.append((migrations, update_state.current_version(v)))
+                return {"verdict": "PASS", "failures": {}, "migrations": {}}
+
+            with (mock.patch.object(update_source, "tag_exists", return_value=True),
+                  mock.patch.object(update_source, "fetch_git", side_effect=lambda url, tag, dest: root / tag),
+                  mock.patch.object(update_health, "measure", side_effect=measure)):
+                self.assertTrue(update_source.official(update_state.DEFAULT_UPSTREAM))
+                for url in ("file:///tmp/osk", "https://other.invalid/lpaiu-cs/osk-system.git",
+                            "http://github.com/lpaiu-cs/osk-system.git", update_state.DEFAULT_UPSTREAM + "/other"):
+                    self.assertFalse(update_source.official(url))
+                plan = update.run(vault, ref=tags[0])
+                self.assertEqual(plan["approval_reasons"], [])
+                self.assertEqual(plan["governance"]["protect"], "establish")
+                with self.assertRaisesRegex(update_state.UpdateError, "Baseline"):
+                    update.run(vault, ref=tags[0], apply=True, baseline_review_id="a different plan")
+                self.assertFalse(installed.exists())
+                result = update._run_measured(vault, args)
+                self.assertEqual(observed, [(False, None), (True, tags[0])])
+                self.assertEqual(result["governance_protected"], "established")
+                self.assertEqual(result["health"]["instruction"], update_health.CLEAR)
+                self.assertIsNone(update.confirmed(vault))
+                args.to = tags[1]
+                self.assertTrue(update._run_measured(vault, args)["governance_accepted"])
+                self.assertEqual(observed[-2:], [(False, tags[0]), (True, tags[1])])
+                self.assertEqual(installed.read_text(), tags[1])
+                self.assertIn("downgrade", update.run(vault, ref=tags[0])["approval_reasons"])
+                self.assertIn("unverified_source", update.run(vault, bundle=str(root / tags[1]))["approval_reasons"])
+                args.to = tags[2]
+                pointer = vault.root / update_env.POINTER
+                pointer.parent.mkdir(exist_ok=True)
+                previous = b'{"generation":"previous"}'
+                pointer.write_bytes(previous)
+                def fail_switch(v, prepared):
+                    pointer.write_bytes(b'{"generation":"new"}')
+                    raise OSError("interrupted after switch")
+                ledger = approvals.ledger_path(vault).read_bytes()
+                with (mock.patch.object(update_env, "prepare", return_value={"generation": "new"}),
+                      mock.patch.object(update_env, "activate", side_effect=fail_switch),
+                      self.assertRaisesRegex(update_env.DependencyError, "rolled back")):
+                    update.run(vault, ref=args.to, apply=True)
+                with (mock.patch.object(update_env, "prepare", side_effect=update_state.UpdateError("pip failed")),
+                      mock.patch.object(Vault, "open", return_value=vault),
+                      mock.patch.object(update_health, "measure", return_value={}),
+                      mock.patch("builtins.print") as output, self.assertRaises(SystemExit) as stopped):
+                    update.main(["--to", args.to, "--apply"])
+                self.assertEqual(stopped.exception.code, 1)
+                failure = json.loads(output.call_args.args[0])
+                self.assertFalse(failure["applied"])
+                self.assertTrue(failure["restart_required"])
+                self.assertEqual(failure["restart_reason"], "dependency_update_failed")
+                self.assertEqual(failure["error"], "pip failed")
+                self.assertNotIn("post_update", failure)
+                self.assertEqual(pointer.read_bytes(), previous)
+                self.assertEqual(installed.read_text(), tags[1])
+                self.assertEqual(approvals.ledger_path(vault).read_bytes(), ledger)
+                self.assertEqual(update_state.current_version(vault), tags[1])
+                pointer.unlink()
+                other = vault.root / "_governance/local-only.md"
+                # Change between the initial check and the locked check.
+                changed = update.run(vault, ref=args.to, apply=True, before_apply=lambda: other.write_text("local"))
+                self.assertTrue(changed["approval_required"])
+                self.assertIn("pending", changed["approval_reasons"])
+                self.assertEqual(installed.read_text(), tags[1])
+                self.assertEqual(approvals.state(vault, "_governance"), "pending")
+                # Reproduce a protected and clean but unattested file.
+                approval_acts.approve(vault, "_governance", changed["governance"]["base"],
+                                      changed["governance"]["before"])
+                self.assertEqual(approvals.state(vault, "_governance"), "clean")
+                with mock.patch.object(update_env, "prepare", side_effect=AssertionError("unreviewed install")):
+                    held = update._run_measured(vault, args)
+                self.assertEqual(held["approval_reasons"], ["unattested"])
+                self.assertIn("_governance/local-only.md", held["governance"]["unattested"])
+                self.assertEqual(len(observed), 4)
+                self.assertEqual(installed.read_text(), tags[1])
+                approval_acts.unprotect(vault, "_governance")
+                other.unlink()
+                released = update.run(vault, ref=tags[2], apply=True)
+                self.assertEqual(released["approval_reasons"], ["released"])
+                self.assertTrue(released["approval_required"])
+                approvals.ledger_path(vault).write_text('{"kind":"protect"}\n')
+                with self.assertRaisesRegex(update_state.UpdateError, "approval ledger"):
+                    update.run(vault, ref=args.to, apply=True)
+                self.assertEqual(installed.read_text(), tags[1])
+
+    def test_exception_at_a_single_intermediate_release_requires_review(self):
+        sys.path.insert(0, str(ENGINE))
+        from osk import update
+        for field, value, reason in (("state", "pending", "pending"), ("unattested", ["extra"], "unattested")):
+            plans = [{"version": tag, "governance": {"state": "clean"}} for tag in
+                     ("v6.0.0", "v7.0.0", "v7.1.0")]
+            plans[1]["governance"][field] = value
+            out = {"steps": plans}
+            update._policy(out, {"kind": "official"}, "v5.0.0", False)
+            self.assertEqual(out["approval_reasons"], [reason])
+
     def test_release_entrypoint_accepts_noninteractive_apply(self):
         sys.path.insert(0, str(ENGINE))
         from osk import release
@@ -87,6 +444,9 @@ class UpdateReviewTests(unittest.TestCase):
                     first = update._run_measured(vault, args)
                 self.assertEqual((first["current"], first["via"], first["version"]), (tags[0], [tags[1]], tags[2]))
                 self.assertTrue(first["approval_required"])
+                self.assertNotIn("post_update", first)
+                self.assertNotIn("restart_required", first)
+                self.assertTrue(all("restart_required" not in step for step in first["steps"]))
                 self.assertEqual(wp.containment_breach(vault, "claude"), entry)
                 self.assertIn("_governance/through-entry.md", first["add"])
                 self.assertNotIn("_governance/only-at-entry.md", first["add"] + first["remove"])
@@ -124,6 +484,10 @@ class UpdateReviewTests(unittest.TestCase):
                     clear.assert_called_once_with(vault, "claude", entry["at"], clean_evidence=entry["evidence"],
                                                   clean_output=output, installed_rev=epoch.measure_at(engine))
                 self.assertEqual(result["health"]["containment_cleared"], ["claude"])
+                self.assertTrue(result["post_update"]["offer_usage_check"])
+                self.assertTrue(all("post_update" not in step for step in result["steps"]))
+                self.assertEqual(result["restart_reason"], "proxy_not_installed")
+                self.assertTrue(all("restart_required" not in step and "note" not in step for step in result["steps"]))
                 self.assertIsNone(wp.containment_breach(vault, "claude"))
                 self.assertTrue(result["applied"])
                 self.assertEqual([s["version"] for s in result["steps"]], list(tags[1:]))
@@ -185,7 +549,7 @@ assert not core.local_lock_path('osk-update-confirmation.json', VAULT.root).exis
 before = approvals.ledger_path(VAULT).read_bytes()
 # First call does not acquire the daemon lock or write instance payloads.
 with mock.patch('osk.sync_status.lock_path', side_effect=AssertionError('daemon touched')):
-    first = run(apply=True, adopt=True)
+    first = run(ref='v9.21.0', apply=True, adopt=True, review_id=preview['review_id'])
 assert first['approval_required'] and not first['ok']
 assert 'explicit approval again' in first['instruction'] and 'restarted' in first['instruction']
 assert (root / '_governance/Policy.md').read_text() == 'old'
@@ -216,6 +580,13 @@ ticket = core.local_lock_path('osk-update-confirmation.json', VAULT.root)
 ticket.write_text(json.dumps({'review_id': fourth['review_id'], 'at': time.time()-3601}))
 assert run(apply=True)['approval_required']
 ticket.write_text('[]')
+assert run(apply=True)['approval_required']
+# Failed verification must consume the retry before the source becomes available again.
+with mock.patch.object(update_source, 'fetch_bundle', side_effect=update_state.UpdateError('offline')):
+    try: run(apply=True)
+    except update_state.UpdateError: pass
+    else: raise AssertionError('expected unavailable source')
+assert update.confirmed(VAULT) is None
 assert run(apply=True)['approval_required']
 # Consent is consumed even on an apply-lock failure.
 with mock.patch('osk.sync_status.lock_path', side_effect=update_state.UpdateError('daemon busy')):
@@ -542,6 +913,9 @@ assert many['introduced'] == {'근거 절': {'count': 9, 'examples': ['n0', 'n1'
 clean = update_health.compare(PASS, PASS)
 assert clean['introduced'] == {} and clean['preexisting'] == {} and clean['resolved'] == 0, clean
 assert clean['instruction'] == 'The checks found no issues before or after the update.', clean
+resolved = update_health.compare(B, PASS)
+assert resolved['resolved'] == 3 and 'no longer' in resolved['instruction'], resolved
+assert update_health.CLEAR not in resolved['instruction'], resolved
 same = update_health.compare(B, B)
 assert same['introduced'] == {} and 'introduced' not in same['instruction'], same
 assert 'The update did not cause them' in same['instruction'], same
@@ -551,9 +925,15 @@ half = update_health.compare({'error': 'old engine'}, A)
 assert half['before'] == {'error': 'old engine'} and half['unsplit'] == {'근거 절': 4, '새 검사': 1}, half
 assert 'introduced' not in half and 'preexisting' not in half and half['migrations'] == {'이행': 4}, half
 assert half['instruction'].startswith(update_health.UNSPLIT) and 'doctor --migrate' in half['instruction'], half
-assert update_health.compare({'error': 'old engine'}, PASS)['instruction'] == 'The checks found no issues before or after the update.'
+for reason in ('old engine', update_health.MOVED):
+    after_only = update_health.compare({'error': reason}, PASS)
+    assert after_only['before'] == {'error': reason} and after_only['unsplit'] == {}, after_only
+    assert after_only['after'] == {'verdict':'PASS', 'failures':0}, after_only
+    assert 'comparison is unavailable' in after_only['instruction'] and 'before.error' in after_only['instruction']
+    assert update_health.CLEAR not in after_only['instruction'], after_only
+assert update_health.AFTER_ONLY in half_read['instruction'], half_read
 
-# A live confirmation ticket is what makes an `--apply` able to write.
+# A live confirmation ticket permits a single retry of an exceptional plan.
 ticket = core.local_lock_path(update.CONFIRMATION, VAULT.root)
 assert update.confirmed(VAULT) is None
 update.confirm(VAULT, 'rid')
@@ -577,7 +957,10 @@ with mock.patch.object(update_health, 'measure', side_effect=measure), \
     run.return_value = {'approval_required': True}
     rep = update._run_measured(VAULT, args)             # no ticket: this run only plans
     assert calls == [] and 'health' not in rep, (calls, rep)
-    update.confirm(VAULT, 'rid')
+    def eligible(*a, **kw):
+        kw['before_apply']()
+        return run.return_value
+    run.side_effect = eligible
     marks[:], sides[:] = ['s'], [B]
     rep = update._run_measured(VAULT, args)             # confirmed, but the plan changed under the lock
     assert calls == [False] and 'health' not in rep and not marks, (calls, rep)
@@ -593,6 +976,7 @@ with mock.patch.object(update_health, 'measure', side_effect=measure), \
     rep = update._run_measured(VAULT, args)             # the first reason is the one reported
     assert rep['health']['before'] == {'error': 'old engine'}, rep
     calls.clear()
+    run.side_effect = None
     args.apply, marks[:], run.return_value = False, [], {'applied': True}
     assert 'health' not in update._run_measured(VAULT, args) and calls == []    # a report-only run never measures
 # With the real stamp: the notes stay as they are, and a cited record or a validator activation
@@ -600,6 +984,7 @@ with mock.patch.object(update_health, 'measure', side_effect=measure), \
 args.apply = True
 for arriving in (records / 'claude-1111.txt', VAULT.validators):
     def applying(*a, **k):
+        k['before_apply']()
         arriving.write_text('synced from another device')
         return {'applied': True}
     with mock.patch.object(update_health, 'measure', side_effect=[B, A]), \
@@ -608,8 +993,11 @@ for arriving in (records / 'claude-1111.txt', VAULT.validators):
     assert h['before'] == {'error': update_health.MOVED} and h['unsplit'] == {'근거 절': 4, '새 검사': 1}, h
     assert 'introduced' not in h and 'resolved' not in h and 'preexisting' not in h, h
     arriving.unlink()
+def apply_without_edits(*a, **kw):
+    kw['before_apply']()
+    return {'applied': True}
 with mock.patch.object(update_health, 'measure', side_effect=[B, A]), \
-        mock.patch.object(update, 'run', return_value={'applied': True}):
+        mock.patch.object(update, 'run', side_effect=apply_without_edits):
     assert 'introduced' in update._run_measured(VAULT, args)['health']      # nothing arrived: split as usual
 # A device setting that cannot be read does not stop the update. The stamp cannot say that the two
 # checks saw the same thing, so the update is applied and its failures are left unsplit.
@@ -618,7 +1006,7 @@ config.parent.mkdir(exist_ok=True)
 config.write_text('{not json', encoding='utf-8')
 assert update_health.stamp(VAULT) != update_health.stamp(VAULT)
 with mock.patch.object(update_health, 'measure', side_effect=[B, A]), \
-        mock.patch.object(update, 'run', return_value={'applied': True}) as ran:
+        mock.patch.object(update, 'run', side_effect=apply_without_edits) as ran:
     h = update._run_measured(VAULT, args)['health']
 assert ran.called and h['before'] == {'error': update_health.MOVED}, h
 assert h['unsplit'] == {'근거 절': 4, '새 검사': 1} and 'introduced' not in h, h
@@ -675,7 +1063,9 @@ def release(version, health):
     (bundle / 'release.json').write_text(json.dumps({'version': version, 'files': files}))
 def command():
     out, code = io.StringIO(), 0
-    with contextlib.redirect_stdout(out):
+    with contextlib.redirect_stdout(out), mock.patch('builtins.input', side_effect=AssertionError('prompt')), \
+            mock.patch.object(doctor, 'vault', side_effect=AssertionError('usage check without consent')), \
+            mock.patch.object(doctor, 'report', side_effect=AssertionError('connection check without consent')):
         try:
             update.main(['--from', str(bundle), '--apply'])
         except SystemExit as e:
@@ -684,23 +1074,29 @@ def command():
 # First install: the vault has no engine yet, so there is no "before" and nothing is split.
 release('v9.51.0', OLD)
 code, rep = command()
-assert code == 2 and rep['approval_required'] and 'health' not in rep, rep
+assert code == 2 and rep['approval_required'] and 'health' not in rep and 'post_update' not in rep, rep
 code, rep = command()
-assert not code and rep['applied'], rep
+assert not code and rep['applied'] and 'post_update' not in rep, rep
 assert rep['engine_rev'] == epoch.measure_at(VAULT.root / '_governance/_engine') != epoch.UNKNOWN
 h = rep['health']
 assert 'No engine is installed' in h['before']['error'] and h['unsplit'] == {'가': 2}, h
 assert h['after'] == {'verdict': 'FAIL', 'failures': 2} and 'introduced' not in h, h
 # Next version: "before" is what the installed engine saw, "after" what the new one sees.
 release('v9.52.0', NEW)
-assert command()[0] == 2
+code, rep = command()
+assert code == 2 and 'post_update' not in rep, rep
 code, rep = command()
 assert not code and rep['applied'], rep
+assert rep['post_update']['offer_usage_check'] is True and '?' in rep['post_update']['question'], rep
 h = rep['health']
 assert set(h) == {'before', 'after', 'introduced', 'preexisting', 'resolved', 'migrations', 'instruction'}, h
 assert h['before'] == {'verdict': 'FAIL', 'failures': 2} and h['after'] == {'verdict': 'FAIL', 'failures': 2}, h
 assert h['introduced'] == {'가': {'count': 1, 'examples': ['new: z']}} and h['preexisting'] == {'가': 1}, h
 assert h['resolved'] == 1 and h['migrations'] == {'이행': 2}, h
+# Reapplying the same version records no new usage-check invitation.
+assert command()[0] == 2
+code, rep = command()
+assert not code and rep['applied'] and rep['current'] == rep['version'] and 'post_update' not in rep, rep
 """
             result = subprocess.run([sys.executable, '-c', script],
                                     env=dict(os.environ, OSK_VAULT_ROOT=str(Path(td) / 'vault'),
@@ -760,8 +1156,10 @@ assert 'containment' not in update_health.compare(clean, old)  # no carry-over f
 
 args = SimpleNamespace(source=None, to=None, bundle=None, apply=True, adopt=False)
 def applied(before, after, accepted=True, revision=installed):
-    with mock.patch.object(update, 'confirmed', return_value='rid'), \
-            mock.patch.object(update, 'run', return_value={'applied': accepted, 'engine_rev': revision}), \
+    def eligible(*a, **kw):
+        kw['before_apply']()
+        return {'applied': accepted, 'engine_rev': revision}
+    with mock.patch.object(update, 'run', side_effect=eligible), \
             mock.patch.object(update_health, 'measure', side_effect=[before, after]):
         return update._run_measured(vault, args)
 assert 'health' not in applied(clean, clean, accepted=False)

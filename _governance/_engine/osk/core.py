@@ -33,7 +33,7 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
-from . import epoch
+from . import env_boot, epoch
 from .errors import LedgerDamage
 from .layout import adapt_path
 from .vault import Vault
@@ -176,6 +176,10 @@ class mutation_lock:
         self._f = open(path, "w")
         lock_exclusive(self._f)
         try:
+            # A worker may have been admitted before an installer crashed while
+            # holding this lock, even if no engine file has changed yet.
+            if self.vault.update_manifest.exists():
+                raise StaleEngineError("Recover the interrupted update first — nothing was written")
             _fence()
         except BaseException:
             # `__enter__`가 던지면 `with`는 `__exit__`를 부르지 않는다 —
@@ -418,7 +422,7 @@ def spawn_worker(vault: Vault, module: str, *, env: dict | None = None, stdin: b
     child_env = {**os.environ, "OSK_VAULT_ROOT": str(vault.root),
                  "PYTHONPATH": str(Path(__file__).resolve().parents[1]), **(env or {})}
     proc = subprocess.Popen(
-        [sys.executable, "-m", module],
+        [str(env_boot.redirect(vault.root) or sys.executable), "-m", module],
         stdin=subprocess.DEVNULL if stdin is None else subprocess.PIPE,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL if stderr is None else stderr,
@@ -454,7 +458,7 @@ def cli_command(vault: Vault, *args: str) -> str:
     code = (f"import os,runpy,sys;os.environ['OSK_VAULT_ROOT']={str(vault.root)!r};"
             f"sys.path.insert(0,{str(Path(__file__).resolve().parents[1])!r});"
             "runpy.run_module('osk.cli',run_name='__main__')")
-    return shell_join([sys.executable, "-c", code, *args])
+    return shell_join([env_boot.redirect(vault.root) or sys.executable, "-c", code, *args])
 
 
 def posix_rel(p: Path, relative_to: Path) -> str:

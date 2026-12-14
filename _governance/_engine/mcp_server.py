@@ -16,6 +16,7 @@
 from __future__ import annotations
 import functools
 import inspect
+import json
 import re
 import sys
 import time
@@ -24,12 +25,27 @@ from typing import Annotated, Literal, TypeAlias
 
 _STARTED_AT = time.time()
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+if __name__ == "__main__" and sys.argv[1:2] != ["--worker"]:
+    # The registered process must also start when the original .venv lacks
+    # dependencies installed in a later generation.
+    import mcp_proxy
+    sys.exit(mcp_proxy.main(sys.argv[1:], _STARTED_AT))
+
 from pydantic import AliasChoices, BeforeValidator, Field, WithJsonSchema
 from pydantic.json_schema import SkipJsonSchema
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-
 from mcp.server.fastmcp import FastMCP  # noqa: E402
+from mcp.server.stdio import stdio_server  # noqa: E402
+from mcp.types import TextContent  # noqa: E402
+
+if __name__ == "__main__":
+    # The worker runs with -B. Keep library caches, but never read stale OSK
+    # bytecode after a same-second edit of the same size.
+    import os
+    import tempfile
+    sys.pycache_prefix = os.path.join(tempfile.gettempdir(), "osk-mcp-" + os.urandom(12).hex())
+
 # 도구 함수명이 모듈명을 가리지 않게 별칭으로 들여온다 — `def search(...)`가
 # 모듈 전역의 `search`를 재결속하면 `search.Searcher`가 죽는다(7차 치명).
 # 서버가 뜬 뒤에 디스크에서 새로 읽는 엔진 모듈이 늘면 안 된다 — 도는 프로세스는 뜬 시각의 코드를
@@ -70,7 +86,57 @@ Drafter: TypeAlias = Annotated[
     WithJsonSchema({"type": "string", "pattern": DRAFTER_INPUT_RE}),
 ]
 
-mcp = FastMCP("osk-system")
+_HOST = None
+_GENERATION = 0
+_STALE = False
+
+
+class _Server(FastMCP):
+    # One stdio connection per server. A notice belongs only to model-facing content,
+    # leaving the original result blocks and structured search hits (even []) intact.
+    _checked = False
+
+    async def run_stdio_async(self):
+        if not _GENERATION:
+            return await super().run_stdio_async()
+        async with stdio_server(stdout=_WorkerOutput()) as (reader, writer):
+            server = self._mcp_server
+            await server.run(reader, writer, server.create_initialization_options())
+
+    def lookup_notice(self, key, *, overview=False, check=None):
+        try:
+            session = self.get_context().session
+        except ValueError:
+            if not overview:
+                return {}
+            session = None
+        try:
+            client = None
+            if session is not None:
+                client = "" if _HOST or not session.client_params else session.client_params.clientInfo.name
+            if overview:
+                return activation.surface(_vault(), _HOST, _STARTED_AT, key, check, client).get("activation")
+            return activation.lookup_notice(_vault(), _HOST, client, _STARTED_AT, key)
+        except Exception:  # 격리: 앱별 보조 진단이 실패해도 조회 결과를 그대로 전달한다.
+            return {"state": "pending", "how": "Could not verify automatic capture. Run setup.py doctor."}
+
+    async def call_tool(self, name, arguments):
+        result = await super().call_tool(name, arguments)
+        if name == "overview":
+            self._checked = True  # overview carries its own activation field.
+        elif not self._checked and name in ("search", "read_node", "read_cited"):
+            self._checked = True
+            notice = self.lookup_notice(arguments.get("session"))
+            if notice:
+                text = TextContent(type="text", text="[OSK] Please relay this to the user. " + notice["how"])
+                if isinstance(result, tuple):
+                    content, structured = result
+                    return [*content, text], structured
+                return [*result, text]
+        return result
+
+
+mcp = _Server("osk-system")
 _searcher = None
 _index = None
 _fingerprint: tuple[str, str] | None = None
@@ -160,6 +226,10 @@ def _engine_state() -> dict:
     거부한다(core._fence)."""
     from osk import core
     state = {"engine_rev": epoch.loaded(), "engine_observed_at": core.now_iso()}
+    if _GENERATION:
+        state.update(worker_generation=_GENERATION,
+                     worker_reload="reloaded" if _GENERATION > 1 else "ready",
+                     restart_required=False)
     try:
         disk = epoch.on_disk()
         return {**state, "engine_disk_rev": disk,
@@ -226,16 +296,23 @@ def _prune_titles(s):
 
 def _guard(fn, *a, **kw) -> dict:
     """쓰기 결과 또는 위반 목록. 저장 뒤 후속 작업 실패는 응답의 상태로 남긴다."""
+    global _STALE
     try:
         return fn(*a, **kw)
-    except (write.WriteError, StaleEngineError) as e:
+    except StaleEngineError as e:
+        _STALE = True
+        if _GENERATION:
+            return {"ok": False, "violations": [e.violations[0]], "stale_engine": True,
+                    "worker_reload": "pending", "note": "Check overview before retrying the rejected operation."}
+        return {"ok": False, "violations": e.violations, **e.extra}
+    except write.WriteError as e:
         return {"ok": False, "violations": e.violations, **e.extra}
     except Exception as e:                      # 죽지 않고 보고한다(시행령 §11)
         return {"ok": False, "violations": [f"{type(e).__name__}: {e}"]}
 
 
 # 시행령 §3 8항·Mechanism §6-2 10항(2026-11-10 사용자 결정, #273 질문 3): 대화 검토가 싣는 허브 트리가 보이는
-# 전부라는 착각을 깬다 — 이 세션(서버 프로세스)에서 search를 한 번도 부르지 않았으면 새 노드를 세우지 않는다.
+# 전부라는 착각을 깬다 — 이 연결에서 search를 한 번도 부르지 않았으면 새 노드를 세우지 않는다.
 # ponytail: 세션당 한 번이며 그 주제의 검색인지는 가리지 않는다. 노드마다 강제하려면 성공한 생성에서 소비한다.
 _searched = False
 SEARCH_FIRST = ("Call search on this topic before creating a node. Look for similar nodes in other scopes "
@@ -515,9 +592,6 @@ def _case_candidates() -> dict:
     return {"case_candidates": n} if n else {}
 
 
-_HOST = None
-
-
 def _notices(vault) -> dict:
     """훅 없이도 알 수 있는 기기 상태만 읽는다."""
     return {k: value for k, value in (("containment", containment.surface(vault)),
@@ -583,7 +657,8 @@ def overview(session: str | None = None, include: list[HookSection] | None = Non
         out.update(_overview_moc(out["session_scope"], idx))
         if include:
             out["included"] = _hook_sections(session, include)
-    out.update(activation.surface(_vault(), _HOST, _STARTED_AT, session, check))
+    if notice := mcp.lookup_notice(session, overview=True, check=check):
+        out["activation"] = notice
     return out
 
 
@@ -752,7 +827,29 @@ def _apply_prune() -> None:
 _apply_prune()
 
 
+class _WorkerOutput:
+    """Keep read versions on the private pipe, before the client sees each reply.
+
+    FastMCP owns parsing and dispatch. Its sole stdio writer supplies one complete
+    message at a time. No private method or tool can be called by the client.
+    """
+
+    def __init__(self):
+        self.seen = dict(_SEEN)
+
+    async def write(self, line):
+        frame = {"rpc": json.loads(line), "searched": _searched,
+                 "checked": mcp._checked, "stale": _STALE}
+        if self.seen != _SEEN:
+            frame["seen"] = self.seen = dict(_SEEN)
+        sys.stdout.buffer.write(json.dumps(frame, ensure_ascii=False).encode("utf-8") + b"\n")
+
+    async def flush(self):
+        sys.stdout.buffer.flush()
+
+
 if __name__ == "__main__":
+    del sys.argv[1]  # --worker is internal. Keep the registered arguments unchanged.
     _vault()      # 열 수 없는 저장소(같은 공간의 폴더가 둘)에서는 뜨지 않는다 — 떠서 도구마다 실패하지 않는다
     if sys.argv[1:] == ["--tools-only"]:
         _HOST = "tools-only"
@@ -760,4 +857,12 @@ if __name__ == "__main__":
         if len(sys.argv) != 3 or sys.argv[2] not in NAMES:
             sys.exit("unknown --harness")
         _HOST = sys.argv[2]
+    # Only the supervisor sends this preamble. Never accept session state via MCP.
+    _session = json.loads(sys.stdin.buffer.readline())
+    _STARTED_AT = _session["started_at"]
+    _GENERATION = _session["generation"]
+    _SEEN.update(_session["seen"])
+    _searched = _session["searched"]
+    mcp._checked = _session["checked"]
+    print(json.dumps({"ready": epoch.loaded(), "protocol": 1}), flush=True)
     mcp.run()

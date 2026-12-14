@@ -8,6 +8,10 @@ from __future__ import annotations
 import json, sys
 from pathlib import Path
 
+if __name__ == "__main__":
+    from . import env_boot
+    env_boot.dispatch()
+
 from .core import StaleEngineError
 from . import (graph, approvals, authority, scope_memory, validate, search, search_vectors,
                write, evictions, approval_acts, node_moves, region_tree, placement, provenance, services)
@@ -225,7 +229,7 @@ def _fork_unseal(vault: Vault, harness: str) -> None:
     report, digest = _unseal_review(vault, harness, entry)
     _emit(report)
     if report["basis"] == "clean":
-        raise ValueError("The current finding allows containment to be lifted. Run doctor --repair.")
+        raise ValueError("The current finding allows containment to be lifted. Preview with doctor --repair --plan.")
     if report["basis"] not in ("legacy", "changed", "missing"):
         raise ValueError("The current engine also confirms the violation. Containment remains in effect.")
     _confirm(f"Cannot verify the original evidence. Unblock background reviews for {harness} on this device? [y/N] ")
@@ -257,20 +261,16 @@ def _fork_cmd(vault: Vault, a) -> None:
     sys.stdout.buffer.flush()
 
 
-def _connection_only(a) -> bool:
-    return bool(a.harness and not any((a.health, a.vault, a.told, a.migrate, a.repair)))
-
-
 def _doctor_cmd(vault: Vault, a) -> None:
-    """`osk doctor` — 이 기기의 하네스 연결과 vault의 남은 이행을 **읽기만** 하며 점검한다. 실패
-    항목이 있으면 종료코드 1이다(경고는 0). `--vault`는 vault의 내용(남은 이행·형식·잔재·적체)을 본다.
-    `--migrate`는 남은 이행을 계획(종료코드 2)한 뒤, 확인된 다음 실행에서 적용한다 — 본문을 새로 쓰지
-    않는 기계적 변환이고 대상마다 전후를 이행 기록에 남긴다(Mechanism §5). `--repair`는 관측 절의 위반을
-    같은 두 걸음으로 고친다(`evidence_repair`). `--health`는 갱신이 앞뒤를 견주려고 읽는 상태(위반 전수·남은
-    이행·수리할 것)를 JSON으로 내고 언제나 0으로 끝난다."""
+    """기본 명령은 연결을 점검한다. `--migrate`와 `--repair`는 즉시 적용하며
+    둘 중 하나에 `--plan`을 더한 경우에만 해당 계획을 쓰기 없이 출력한다."""
     from . import doctor
-    if a.verify and not _connection_only(a):
+    if a.verify and not a.harness:
         _refuse(["Use doctor --verify only for connection checks with --harness <name>."])
+    if a.plan and not (a.migrate or a.repair):
+        _refuse(["Use --plan with --migrate or --repair."])
+    if a.repair and len(a.repair) != 1:
+        _refuse(["Choose one repair mode. Specify --repair only once."])
     if a.health:
         from . import health_keys
         return _emit(health_keys.wire(doctor.health(vault, published_tools, migrations=a.health == "full")))
@@ -278,8 +278,8 @@ def _doctor_cmd(vault: Vault, a) -> None:
         return _emit(doctor.told(vault, a.told))
     if a.migrate or a.vault or a.repair:
         try:
-            rep, code = (doctor.migrate(vault) if a.migrate
-                         else doctor.repair(vault, a.repair == "unsourced") if a.repair
+            rep, code = (doctor.migrate(vault, plan_only=a.plan) if a.migrate
+                         else doctor.repair(vault, a.repair == ["unsourced"], plan_only=a.plan) if a.repair
                          else doctor.vault(vault, published_tools))
         except (write.WriteError, StaleEngineError, ValueError, OSError, RuntimeError) as e:
             rep, code = {"ok": False, "violations": getattr(e, "violations", None) or [str(e)]}, 1

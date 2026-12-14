@@ -2,14 +2,24 @@
 
 [English](GETTING-STARTED.md) · **한국어**
 
-Claude Code나 Codex는 쓰고 있지만 osk-system은 처음 설정하는 사람을 위한 따라하기
-안내서다. 빈 폴더에서 출발해 검증까지 마친 설정으로 끝난다. 마지막에는 에이전트가
-첫 기억을 쓰고, 그것을 다시 찾아 읽어 낸다. v6.3.0 릴리스 기준이다.
+**GitHub 계정 없이 시작할 수 있다.** 이 기기에 Git과 Python 3.11 이상을 설치한 뒤
+[로컬 보관함을 만든다](#1단계-vault-만들기). 작업하던 프로젝트 폴더를 열거나 주제별로
+새 폴더를 만든다. [5단계](#5단계-첫-세션)에서 연결을 확인하고 첫 기억을 저장한 뒤 찾아본다.
+
+예시로 쓰는 v6.3.0에는 첫 작업 폴더 도우미, 누락된 훅만 복구하는 기능과 범용 폴더 보호가
+없다. 아래 수동 절차를 따르고 전용 작업 폴더 하나를 연다. 이 버전에서 훅을 복구할 때는
+일반 설치 계획을 확인한다.
 
 먼저 예제 보관함에서 [환불 기한을 바꾸고 어떤 고객 답변을 다시 봐야 하는지](#결정-변경-따라하기) 확인해 볼 수 있다.
 
 단계마다 더 자세한 내용은 운용 참고서인 [SETUP.md](SETUP.md)로 이어지는 링크를
 따라가면 된다.
+
+## 30초 자가 점검
+
+1. **앱을 확인한다.** Claude Code(CLI·데스크톱 Code 탭), Codex(CLI·Desktop), Kiro IDE, Antigravity를 지원한다. Gemini 웹·모바일 앱과 Gemini Tasks, ChatGPT 웹·모바일 앱, Claude 일반 채팅은 OSK가 자동으로 추적하지 못한다.
+2. **연결을 확인한다.** 프로젝트 폴더 하나를 열고 새 대화의 첫 메시지로 **Verify OSK activation**을 보낸다. 답변이 끝나면 [다섯 단계가 모두 작동하는지](#5단계-첫-세션) 확인한다. 검색이 돼도 추적은 꺼져 있을 수 있다. 빠진 단계가 있으면 에이전트에게 “OSK 점검해 줘”라고 요청한다.
+3. **검토 시점을 확인한다.** 포착은 끝난 대화 턴을 추적한다. 무엇을 남길지는 [검토](#5분-개념-정리) 때 정한다. 지금 남길 결정은 “이걸 기억하고 저장한 노트를 보여 줘”라고 요청한다.
 
 ## 시작하기 전에
 
@@ -26,8 +36,7 @@ Claude Code나 Codex는 쓰고 있지만 osk-system은 처음 설정하는 사�
   `python -m osk.cli …`, `python -m osk.update …`. Windows에서 `osk`를 치면 화상
   키보드가 뜬다. SETUP.md에 `osk validate`라고 적힌 곳은
   `python -m osk.cli validate`로 읽는다.
-- **화면 문구.** 엔진과 훅의 메시지는 대부분 한국어이고, fork 점검 사유와 일부
-  진단은 영어로 나온다. 이 안내서는 화면에 나오는 문구를 그대로 인용한다.
+- **화면 문구.** 도구 설명, 훅 메시지와 명령 출력은 주로 영어다. 아래 표는 영어 문구 옆에 뜻을 한국어로 덧붙였다.
 
 ## 얻게 되는 것
 
@@ -66,15 +75,20 @@ v3.21 이전에 만든 vault는 옛 이름(`= Scope` 등)을 그대로 쓰고 �
 
 **scope와 프로젝트 키.** 프로젝트마다 `00_Scope/my-app/` 같은 scope가 하나씩 생긴다.
 
-- 훅은 모든 세션에 그 세션이 도는 저장소의 이름을 붙인다. `~/code/my-app`에서라면
+- 훅은 저장소 이름을 프로젝트 키로 쓴다. `~/code/my-app`에서라면
   *프로젝트 키*는 `my-app`이다.
 - Git 워크트리는 본 저장소의 이름을 받는다. Git 밖의 폴더는 자기 폴더 이름을 쓴다.
   대화 중에 하위 폴더로 옮겨도 대화를 시작한 폴더의 키를 그대로 쓴다. 그 아래의 다른
   저장소나 서브모듈로 들어가면 그 저장소의 키를 쓴다.
 - 무관한 다른 저장소가 이미 그 이름을 소유했으면 훅은 `my-app-<뿌리 커밋 앞 8자>`를
   준다. 소유자는 그 결속을 처음 쓴 저장소이며, 그 뿌리 커밋이 결속과 함께 기록된다.
-- 처음 성공한 쓰기가 그 키를 scope 하나에 영구히 결속한다. 그 뒤로 그 저장소의
-  모든 세션은 어느 기기에서든 그 scope에 착지한다.
+- 프로젝트 키와 함께 쓰면 해당 scope가 프로젝트에 연결된다.
+  기본 저장 위치는 [주된 scope](#결속된-scope란)가 정한다.
+- 일회성 작업 폴더와 홈·바탕 화면·문서·다운로드·드라이브 루트·`~/.gemini/config`
+  자체에서는 프로젝트를 연결하지 않는다. Antigravity에서 작업 폴더를 열지 않았거나
+  여러 개 연 경우도 같다. 프로젝트별로 묶으려면 전용 하위 폴더를 연다. 이 상태에서도
+  쓸 때마다 저장 위치(`space`)를 지정해 노트를 남길 수 있다. `create_node`에는
+  `session`을 생략한다.
 
 **노드, 군집, 허브.** *노드*는 엔진이 검증하는 짧은 머리말(frontmatter)이 달린
 Markdown 파일 하나다. 머리말에는 다음이 들어간다.
@@ -113,10 +127,13 @@ Markdown 파일 하나다. 머리말에는 다음이 들어간다.
 **검토.** 검토는 에이전트의 문맥에 이미 있는 대화의 새 턴을 살펴 중요한 것을 노드나
 scope 기억으로 남기고, 그 노드에 필요한 턴만 인용한다.
 
-- 기본값에서는 사용자의 9번째와 15번째 메시지에서 훅이 에이전트에게 이 세션 안에서
-  검토하라고 요청한다.
-- *fork 검토*를 켜면 성공한 최종 답변 9회마다 백그라운드 fork가 검토를 맡는다. 같은
-  하네스와 모델을 사용자의 구독으로 쓴다.
+- 설치 도구는 Claude Code·대화형 Codex CLI·Antigravity의 백그라운드 검토를
+  기본으로 켠다. CLI가 준비되면 **한 대화에서 성공한 최종 답변 9회마다** 검토한다.
+  짧은 대화 여러 개를 합산하지 않는다.
+- Kiro 등 세션 안에서 검토하는 앱은 사용자 입력 9회째에 검토를 요청하고,
+  미검토분이 남으면 15회째에 다시 알린다.
+- Codex Desktop은 대화를 포착하되 검토는 별도로 설정한 정기 실행이 대화 종료 후 맡는다.
+  어느 앱에서든 검토 후 남길 내용이 없으면 새 노트가 생기지 않는다.
 
 **대장.** 운영 scope인 `00_Scope/Workbench/`는 엔진의 append-only 대장을
 `_ledger/*.jsonl`에 둔다. scope 결속, 승인, 갱신, 퇴출이 여기에 기록된다. scope
@@ -124,13 +141,12 @@ scope 기억으로 남기고, 그 노드에 필요한 턴만 인용한다.
 
 ## 준비물
 
-- **Python 3.11 이상.** 설치 절차의 예시는 3.12를 사용한다. 명령에 3.12가 명시돼 있으면
-  자신이 설치한 버전으로 바꿔 실행할 수 있다.
-- **Git.** 커밋할 수 있도록 `user.name`과 `user.email`을 설정해 두고, 개인 원격에
-  push할 수 있는 인증 정보도 갖춘다.
-- **Claude Code나 Codex.** 하나만 연결해도, 둘 다 연결해도 된다.
-- **vault용 빈 비공개 Git 저장소.** README나 라이선스 없이 만든다. 필수는 아니지만
-  권장한다 — vault에는 대화 기록과 개인 메모가 쌓이기 때문이다.
+- **Python 3.11 이상.** 예시의 3.12는 설치한 버전으로 바꿔 쓴다. `python`으로 시작하는
+  명령에서 필요하면 macOS/Linux는 `python3`, Windows는 `py -3.12`로 바꾼다.
+- **Git.** 이 기기에 변경 이력을 남길 때 쓴다. 작성자 이름은 별칭을 써도 된다.
+  원격 저장소는 선택 사항이다.
+- **지원 앱 한 가지.** 이 안내서는 Claude Code와 Codex를 예로 든다.
+  [Kiro IDE](#선택-kiro-연결)와 [Antigravity](#선택-antigravity-연결)도 같은 설치 마법사를 쓴다.
 
 ## 결정 변경 따라하기
 
@@ -159,7 +175,7 @@ py -3 -m venv .venv
   "mcpServers": {
     "osk-demo": {
       "command": ".venv/bin/python",
-      "args": ["_governance/_engine/mcp_server.py"],
+      "args": ["_governance/_engine/mcp_server.py", "--tools-only"],
       "env": {"OSK_VAULT_ROOT": "."}
     }
   }
@@ -196,71 +212,74 @@ claude --setting-sources project --strict-mcp-config --mcp-config demo-mcp.json
 
    > OSK 전체 현황에서 다시 볼 문서와 그 이유를 찾아 줘. 두 문서를 읽고 지금 고객에게 어떤 약속을 하게 되는지 짚어 줘.
 
-   `rechecks.items`에서 `node`는 `환불 안내 답변`, `target`은 `[[환불 기한]]`, `why`는 `근거가 바뀌었다`로 나온다. 고객에게는 현재 기한보다 16일 더 긴 환불을 약속하고 있다. 두 Markdown 파일은 `00_Scope/refund-demo/`에서 직접 열어 볼 수 있다.
+   `rechecks.items`에서 `node`는 `환불 안내 답변`, `target`은 `[[환불 기한]]`, `why`는 `Evidence changed`로 나온다. 고객에게는 현재 기한보다 16일 더 긴 환불을 약속하고 있다. 두 Markdown 파일은 `00_Scope/refund-demo/`에서 직접 열어 볼 수 있다.
 
    같은 결과를 직접 보려면 예제 폴더에서 `sh osk-cli.sh rechecks`를 실행한다. PowerShell에서는 `.\osk-cli.cmd rechecks`를 쓴다.
 
 ## 1단계: vault 만들기
 
-`main` 브랜치를 clone하지 않고, 정식 릴리스의 **인스턴스 배포 아카이브**로 시작한다.
-정본의 개발 커밋 이력과 정본 전용 `.github/`(CI·릴리스 워크플로)가 개인 vault로
-따라가지 않으며, 갱신기가 비교하는 정확한 릴리스 파일과 `release.json`만 깔끔하게
-담긴다. `v6.3.0`은 적힌 그대로 쓰면 된다.
-[릴리스 페이지](https://github.com/lpaiu-cs/osk-system/releases)의 최신 태그를 써도
-되지만, 그때는 2단계에서도 같은 태그를 쓴다.
+[공식 v6.3.0 설치용 ZIP](https://github.com/lpaiu-cs/osk-system/releases/download/v6.3.0/osk-system-v6.3.0.zip)을 받는다.
+GitHub의 **Code → Download ZIP**과 **Source code**는 개발용 소스 묶음이다.
+[릴리스 페이지](https://github.com/lpaiu-cs/osk-system/releases)에서 더 새 판의
+`osk-system-<태그>.zip`을 받았다면 2단계에서도 같은 태그를 쓴다.
 
-vault를 담을 폴더(Windows라면 `C:/osk` 등, 먼저 만들어 둔다)에서 실행한다.
+1. Windows는 `C:/osk/vault`, macOS와 Linux는 `~/osk-vault`처럼 **새 폴더**에
+   압축을 푼다. 이 폴더에서 터미널을 연다. `release.json`과 `_governance/`가 보이면
+   `git init -b main`을 실행한다.
+2. **변경 이력에 쓸 이름을 정한다.** 설치 파일에 `_governance/_engine/scripts/first_project.py`가
+   있으면 아래 명령으로 이 저장소에 빠진 값만 채운다.
 
-macOS/Linux:
+   ```bash
+   python _governance/_engine/scripts/first_project.py --vault-identity --apply
+   ```
 
-```bash
-mkdir my-osk-vault
-curl -fsSL https://github.com/lpaiu-cs/osk-system/releases/download/v6.3.0/osk-system-v6.3.0.tar.gz | tar -xz -C my-osk-vault
-cd my-osk-vault
-git init -b main
-git add -A
-git commit -m "chore: initialize osk-system v6.3.0"
-```
+   **v6.3.0**에서는 `git config --get user.name`과 `git config --get user.email`로
+   확인한 뒤 값이 없는 항목에 해당하는 줄만 실행한다. 이 이름과 주소가 커밋 이력에 남는다.
+   전역 Git 설정은 바뀌지 않는다.
 
-Windows (PowerShell):
+   ```bash
+   git config --local user.name "OSK User"
+   git config --local user.email "osk@users.invalid"
+   ```
 
-```powershell
-Invoke-WebRequest https://github.com/lpaiu-cs/osk-system/releases/download/v6.3.0/osk-system-v6.3.0.zip -OutFile osk.zip
-Expand-Archive osk.zip -DestinationPath my-osk-vault
-Remove-Item osk.zip
-cd my-osk-vault
-git init -b main
-git add -A
-git commit -m "chore: initialize osk-system v6.3.0"
-```
+3. **이 기기에 초기 상태를 기록한다.** 명령이 실패하면 멈춘다.
 
-개인 원격 저장소가 있다면 연결하고 push한다. 아직 개인 원격이 없다면 이 두 줄은 건너뛴다.
+   ```bash
+   git add -A
+   git commit -m "Initialize osk-system v6.3.0"
+   git log -1 --oneline
+   ```
 
-```bash
-git remote add origin <your-private-remote-url>
-git push -u origin main
-```
-
-vault를 공개 정본 저장소에 push하지 않는다.
-
-**확인:** `git status`가 `On branch main`을 보이고 `.github/` 폴더가 없다. `git remote -v`에는
-개인 원격 URL이 보이고, 아직 연결하지 않았다면 아무것도 나오지 않는다.
+마지막 명령에서 커밋 한 건이 보이고 로컬 설치에서는 `git remote -v`에 아무것도
+나오지 않는다. 기기가 고장 나면 노트와 변경 이력을 함께 잃을 수 있으니 별도 사본을 둔다.
+여러 기기에서 쓰려면 [비공개 원격 저장소를 나중에 연결](OPERATE-AGENT.md#add-a-private-remote-later)해도
+된다. 개인 보관함을 OSK 공개 저장소에 올리지 않는다.
 
 ## 2단계: 엔진 설치와 릴리스 기준선 기록
 
-**2~4단계를 명령 하나로 할 수도 있다**(v4.1.0 이상). vault 루트에서 Python 3.11
-이상으로(Windows는 `py -3.12`) 실행한다:
+**2~4단계를 마법사로 진행한다.** 보관함 루트에서 실행한다. 앱에 따라 `codex` 자리에
+`claude`, `kiro`, `antigravity`를 넣는다.
 
 ```bash
-python _governance/_engine/scripts/setup.py --interactive
+python _governance/_engine/scripts/setup.py --harness codex --interactive
 ```
 
-`.venv`를 만들어 의존성을 설치하고, 릴리스 기준선을 기록하고, 이 기기에서 찾은 호스트
-(Claude Code·Codex·Kiro·Antigravity)에 MCP 서버와 훅 세 개를 등록한다. 쓰기 전에 계획을 보여 주고 확인을 받는다. 바꾸는 설정 파일은
-모두 백업하고, 이 vault의 osk 항목만 건드린다([설치 도구](SETUP.md#설치-도구-setup)).
-그다음 "할 일"로 나열된 것(Codex의 훅 신뢰 등)을 하고 [5단계](#5단계-첫-세션)로 간다.
-마법사는 지원 호스트의 백그라운드 검토를 기본 구성하고 정기 실행과 Git 동기화를 켤지 묻는다.
-세션 안에서 검토하려면 `--no-fork`를 붙인다. 아래 수동 절차는 같은 일을 손으로 한다.
+마법사가 `.venv`를 만들고 의존성을 설치한다. 정기 실행과 Git 동기화는 선택 사항이다.
+두 질문에서 각각 Enter를 누르면 건너뛴다. 지원 앱의 백그라운드 검토는 기본으로 켠다.
+세션 안에서 검토하려면 `--no-fork`를 붙인다.
+
+설치하려는 판본과 `release.json`의 판본이 일치하는지 확인한다. 계획을 검토하고
+`Apply this plan?`에 `y`로 답하면 변경할 설정 파일을 백업하고, 그 판본의 초기 기준선을
+기록한 뒤 선택한 앱에 MCP 서버와 훅 세 개를 등록한다. `Next step`에 나온
+안내(Codex 훅 신뢰 등)를 따르고 [5단계](#5단계-첫-세션)에서 첫 작업 폴더를 열어
+연결을 확인한다. 자세한 내용은 [설치 도구](SETUP.md#설치-도구-setup) 절을 본다.
+
+바로 설치하려면 `--interactive` 대신 `--apply`를 쓴다. 두 옵션을 모두 빼면 계획만 본다.
+첫 설치 전에는 `.venv`가 없다는 안내만 나올 수 있다. v6.3.0 등 구버전에서 종료코드 2와
+`approval_required: true`가 나오면 계획을 읽고 동의할 때만 한 시간 안에 같은 명령을
+한 번 더 실행한다. 새 버전에서도 등록 해제는 이 확인 절차를 거친다.
+
+**수동 설치 방법.** 마법사를 썼다면 5단계로 건너뛴다.
 
 macOS/Linux:
 
@@ -289,6 +308,8 @@ $env:PYTHONPATH = "_governance\_engine"
 이제 릴리스 기준선을 기록한다. 갓 clone한 저장소에는 파일이 어느 릴리스에서 왔는지
 기록이 없다. 이것을 기록해 두어야 이후의 갱신이 릴리스 파일과 로컬 수정을 구별한다.
 갱신기는 대조하려고 GitHub에서 릴리스를 내려받는다.
+설치하려는 판본과 보관함 `release.json`의 판본이 같은지 확인하고 예시의 `v6.3.0`을
+그 판본으로 바꾼다. `--apply`를 빼면 통치 구획(`_governance`)을 포함한 변경을 미리 본다.
 
 macOS/Linux:
 
@@ -302,13 +323,11 @@ Windows (PowerShell):
 .venv\Scripts\python.exe -m osk.update --to v6.3.0 --apply
 ```
 
-첫 실행은 어떤 파일도 바꾸지 않는다. 계획을 출력한 뒤 종료코드 2와
-`"approval_required": true`로 끝난다. `"ok": false`와, 에이전트에게 멈추고
-사용자에게 물으라고 지시하는 한국어 `instruction`도 함께 나온다. 둘 다 예상된
-결과다. 갓 clone한 vault라면 계획의 `rebaseline`에 프레임워크 파일이 전부
-올라온다. 내용은 이미 같으니 기준선만 기록된다. 계획을 검토하고 한 시간 안에
-**같은 명령을 한 번 더** 실행하면 적용된다. `--apply`는 언제나 이 확인을
-거친다([최신 릴리스로 갱신하기](#최신-릴리스로-갱신하기) 참고).
+새 설치에서 릴리스와 내용이 같은 파일은 `rebaseline`에 올라가고 기준선만 기록된다.
+새 갱신기는 검토할 예외가 없는 정식 릴리스를 한 번에 적용한다. v6.3.0 갱신기 등에서
+종료코드 2와 `"approval_required": true`가 나오면 계획을 읽고 동의할 때만
+한 시간 안에 같은 명령을 한 번 더 실행한다.
+[최신 릴리스로 갱신하기](#최신-릴리스로-갱신하기)를 참고한다.
 
 같은 갱신이 `_governance`를 보호영역으로 지정한다. 깨끗한 clone의 계획에는
 `governance.protect`가 `"establish"`로 나오고, 확인한 적용은
@@ -330,13 +349,12 @@ Windows (PowerShell):
 
 터미널에서 직접 `y`로 확인한다. 현재 파일이 초기 승인본이 된다.
 
-기준선은 `00_Scope/Workbench/_ledger/update.jsonl`에 기록된다. 직접 커밋하거나,
-나중에 동기화 데몬에 맡긴다. 1단계에서 원격을 지웠다면 `git push`는 건너뛴다.
+기준선은 `00_Scope/Workbench/_ledger/update.jsonl`에 기록된다. 이 기기에 직접 커밋한다.
+자동 커밋을 선택했다면 데몬에 맡길 수 있다.
 
 ```bash
 git add -A
 git commit -m "Record osk release baseline"
-git push
 ```
 
 **확인:** `.venv/bin/python -m osk.update`의 `current`가 선택한 버전을 가리킨다
@@ -354,13 +372,13 @@ Codex만 쓴다면 이 단계는 건너뛴다.
 macOS/Linux:
 
 ```bash
-claude mcp add --scope user osk-system -- <vault>/.venv/bin/python <vault>/_governance/_engine/mcp_server.py
+claude mcp add --scope user osk-system -- <vault>/.venv/bin/python <vault>/_governance/_engine/mcp_server.py --harness claude
 ```
 
 Windows (PowerShell):
 
 ```powershell
-claude mcp add --scope user osk-system -- <vault>/.venv/Scripts/python.exe <vault>/_governance/_engine/mcp_server.py
+claude mcp add --scope user osk-system -- <vault>/.venv/Scripts/python.exe <vault>/_governance/_engine/mcp_server.py --harness claude
 ```
 
 **확인:** `claude mcp list`에 `osk-system: … - ✔ Connected`가 보인다.
@@ -425,7 +443,7 @@ cd ~/code/my-app
 echo '{"session_id":"hook-test"}' | <vault>/.venv/bin/python <vault>/_governance/_engine/scripts/hooks/claude_session_start.py
 ```
 
-출력은 `[osk 세션 시작 — session=\"my-app\"]`이 든 JSON 한 줄이다. 키 `my-app`으로
+출력은 `[osk session start — session=\"my-app\"]`이 든 JSON 한 줄이다. 키 `my-app`으로
 세션이 시작됐다는 뜻이다. 지어낸 세션 ID로 실행했으므로 끝에
 `native harness/transcript unavailable` 진단이 붙는데, 예상된 결과다. 그다음 Claude
 Code 세션을 **새로** 시작한다. 훅은 시작할 때만 읽히기 때문이다. `/hooks`에 osk
@@ -440,13 +458,13 @@ Claude Code만 쓴다면 이 단계는 건너뛴다.
 macOS/Linux:
 
 ```bash
-codex mcp add osk-system -- <vault>/.venv/bin/python <vault>/_governance/_engine/mcp_server.py
+codex mcp add osk-system -- <vault>/.venv/bin/python <vault>/_governance/_engine/mcp_server.py --harness codex
 ```
 
 Windows (PowerShell):
 
 ```powershell
-codex mcp add osk-system -- <vault>/.venv/Scripts/python.exe <vault>/_governance/_engine/mcp_server.py
+codex mcp add osk-system -- <vault>/.venv/Scripts/python.exe <vault>/_governance/_engine/mcp_server.py --harness codex
 ```
 
 이 명령은 `~/.codex/config.toml`에 `command`와 `args`를 담은
@@ -464,7 +482,7 @@ codex mcp add osk-system -- <vault>/.venv/Scripts/python.exe <vault>/_governance
 {
   "hooks": {
     "SessionStart": [{
-      "matcher": "startup|resume|clear|compact",
+      "matcher": "startup|resume|clear|compact|fork",
       "hooks": [{
         "type": "command",
         "command": "<vault>/.venv/bin/python <vault>/_governance/_engine/scripts/hooks/claude_session_start.py",
@@ -492,8 +510,14 @@ codex mcp add osk-system -- <vault>/.venv/Scripts/python.exe <vault>/_governance
 }
 ```
 
+Codex는 사이드 챗과 일반 분기 대화를 `fork`로 시작한다. `hooks.json`과 `config.toml`의
+`[hooks]` 표를 함께 확인한다. 기존 osk 등록에 `fork`가
+빠졌다면 기존 묶음은 그대로 두고 같은 명령에 `"matcher": "fork"`를 지정한 묶음을
+`SessionStart` 목록 끝에 하나만 추가한다. 어느 한 파일에라도 `fork`가 있으면 이 단계는 건너뛴다.
+`fork`만 등록돼 있으면 설치 도구로 일반 대화에 필요한 원인만 추가한다.
 Codex는 새로 추가되거나 바뀐 훅 정의를 사용자가 신뢰하기 전까지 건너뛴다. Codex를
-시작해 `/hooks`를 열고, osk 항목을 하나씩 확인해 신뢰한 뒤 새 세션을 시작한다.
+시작해 `/hooks`에서 설치 도구가 나열한 항목의 명령을 확인하고 신뢰한다.
+`SessionStart (fork)`만 추가됐다면 해당 항목만 검토한다. 새 대화에서 변경 사항을 확인한다.
 
 `codex features list`에서 `hooks`가 `true`인지 확인한다. Codex에서도 3b처럼
 훅을 손으로 실행하면 저장소의 프로젝트 키를 볼 수 있다.
@@ -502,15 +526,35 @@ Codex는 새로 추가되거나 바뀐 훅 정의를 사용자가 신뢰하기 �
 설정한 채(2단계) vault 루트에서 `doctor`를 실행한다: `.venv/bin/python -m osk.cli doctor`,
 Windows는 `.venv\Scripts\python.exe -m osk.cli doctor`. Claude Code와 Codex마다 MCP와
 세 훅이 이 vault를 가리키는지, 훅마다 이 기기에서 마지막으로 불린 시각, 세션 시작 뒤
-에이전트가 `overview`를 불렀는지를 보인다. 등록됐는데 한 번도 불리지 않은 훅은 Claude
-Code에서는 새 세션을, Codex에서는 `/hooks`의 신뢰를 요구한다. `doctor`는 읽기만 한다.
+에이전트가 `overview`를 불렀는지를 보인다. Codex에서는 `doctor`가 지정한 이벤트와
+matcher를 확인한다. 실행 기록만으로 신뢰 여부를 판단할 수는 없다. `MCP attribution`이
+나오면 도구 권한은 그대로 두고 서버 인자가 `mcp_server.py --harness codex`로 끝나는지
+확인한다. 인자를 수정했다면 Codex 재시작 후 5단계에서 연결을 확인한다. `doctor`는 읽기만 한다.
 
 ## 5단계: 첫 세션
 
-`~/code/my-app` 같은 **프로젝트 저장소 안에서 새 대화**를 연다. 아래 예시는
-폴더 이름인 `my-app`을 프로젝트 키로 쓴다. 자기 저장소 이름으로 바꿔 읽는다.
+**작업 폴더 하나를 준비한다.** 기존 프로젝트 폴더가 있다면 아래 폴더 생성 명령을
+건너뛰고 그 폴더에서 새 대화를 연다.
+없다면 `Study`처럼 주제 이름을 하나 정하고 보관함과 다른 저장소 바깥에 **새 폴더**를 만든다.
+설치 파일에 도우미가 있으면 보관함 루트에서 아래 명령을 실행한다. 도우미가 이름이
+겹치는지 확인하고 새 폴더와 첫 커밋을 만든다. `--apply`를 빼면 계획만 본다.
 
-**자동 포착 확인.** 첫 메시지로 **osk 활성화 확인**을 보낸다. 에이전트가 시작 훅에서
+```bash
+python _governance/_engine/scripts/first_project.py --project "$HOME/Study" --apply
+```
+
+**v6.3.0**에서는 쓰지 않는 폴더 이름을 고른다. 보관함에서
+`sh osk-cli.sh routing show --project Study`(PowerShell은
+`.\osk-cli.cmd routing show --project Study`)를 실행한다. 연결된 scope가 있으면
+다른 이름을 고른다. `mkdir "$HOME/Study"`, `cd "$HOME/Study"`, `git init -b main`을
+차례로 실행하고 오류가 나면 멈춘다. 이 폴더에서도 [1단계의 작성자 설정](#1단계-vault-만들기)을
+확인한다. `git commit --allow-empty -m "Start Study"`를 실행한 뒤 `git log -1 --oneline`으로
+첫 커밋을 확인한다.
+
+**해당 폴더에서 새 대화 하나를 연다.** 아래 예시의 `my-app`은 `Study` 등 시작 훅이
+알려주는 프로젝트 키로 바꿔 쓴다.
+
+**자동 포착 확인.** 첫 메시지로 **Verify OSK activation**을 보낸다. 에이전트가 시작 훅에서
 받은 일회용 값으로 `overview`를 호출한다. 도구 사용 허가를 요청하면 허용한다.
 답변이 끝나면 vault 루트에서 다음 명령을 실행한다.
 
@@ -518,9 +562,18 @@ Code에서는 새 세션을, Codex에서는 `/hooks`의 신뢰를 요구한다. 
 python _governance/_engine/scripts/setup.py doctor --harness codex --verify
 ```
 
-앱에 따라 `codex` 자리에 `claude`, `kiro`, `antigravity`를 쓴다. 종료 코드가 0이면
+앱에 따라 `codex` 자리에 `claude`, `kiro`, `antigravity`를 쓴다.
+**새 대화에서 “MCP verified”를 확인하고 명령의 종료 코드가 0이면**
 같은 대화에서 세 훅이 모두 실행되고 에이전트가 MCP를 호출했으며 OSK가 완료된
 첫 턴을 포착했다는 뜻이다. 포착 대기 중이면 잠시 뒤 같은 명령을 다시 실행한다.
+
+빠진 단계가 있으면 “OSK 점검해 줘”라고 요청한다. 사용자가 동의하면 에이전트가
+[선택한 앱의 누락된 훅만 복구](OPERATE-AGENT.md#restore-missing-hooks)할 수 있다.
+앱에서 신뢰 여부를 물으면 직접 확인한 뒤 새 대화에서 다시 검증한다.
+
+**첫 기억을 남겨 본다.** 검증한 대화에서 실제로 남기고 싶은 결정을 하나 말한다.
+예를 들면 “저녁 7시에 공부를 시작하기로 했어. 이 결정을 기억하고 저장한 노트를 찾아서 보여 줘.”
+에이전트가 저장한 노트를 다시 읽는지 확인한다. 아래는 소프트웨어 프로젝트를 예로 든 상세 절차다.
 
 아래 예시 프롬프트는 영어로 적었다. 6번의 터미널 확인이 영어 검색어 `test suite`로
 노드를 찾기 때문이다. 한국어로 요청해도 되며, 그때는 4번과 6번의 검색어를 노드에
@@ -530,22 +583,21 @@ python _governance/_engine/scripts/setup.py doctor --harness codex --verify
 이렇게 시작한다.
 
 ```text
-[osk 세션 시작 — session="my-app" · conversation="claude/<대화 ID>"]
-이 세션에서 노드를 처음 쓰기 전에 `overview(session="my-app")`를 한 번 불러 … 아직 scope 결속이 없다. 착지를 추측하지 말고 …
+[osk session start — session="my-app" · conversation="claude/<conversation ID>"]
+…
+Call `overview(session="my-app")` once before you write your first node in this session … No scope binding yet. Do not guess the destination …
 ```
 
 프로젝트 키가 `my-app`이니 노드를 처음 쓰기 전에 `overview`를 한 번 부르고, 아직 scope 결속이
 없으니 쓸 곳을 짐작하지 말고 프로젝트부터 확인하라는 지시다. `conversation`은 이 대화의 이름이다
 (Codex에서는 `codex/…`). 에이전트가 턴을 인용할 때 `cite_round`에 이 값을 넘긴다.
 
-fork 검토를 켜지 않았다면
-`[osk 검토 경고 — subscription fork CLI is not configured. …]`도 함께 나온다.
-검토가 이 세션 안에서 9번째와 15번째 메시지에 이뤄진다는 뜻이며, 정상이다.
+`[osk review warning …]`이 뜨면 현재 대화 안에서 검토하는 이유를 읽어 본다.
+Codex Desktop은 [검토 시점](#5분-개념-정리)이 다르다.
 
 scope가 결속되기 전에도 이 대화의 턴은 추적된다 — 추적은 vault에 아무것도 쓰지 않는다.
 남길 것이 나오면 대화 검토가 소속 scope를 정하고(시행령 §3 9항), 그 대화의 첫 인용이 착지를
-고정한다. 아래 2번에서 scope를 만들면 그 뒤로는 이 저장소의 쓰기가 그 scope에 착지한다.
-검토 경고는 fork 검토를 설정할 때까지 남는다.
+고정한다. 주된 scope가 정해지기 전에는 쓸 때마다 `space`를 지정한다.
 
 1. **둘러보기.** 프롬프트:
 
@@ -566,12 +618,13 @@ scope가 결속되기 전에도 이 대화의 턴은 추적된다 — 추적은 
 
    v5.6부터 에이전트는 한 세션에서 새 노드를 쓰기 전에 `search`를 한 번은 불러야 한다 — 다른
    scope의 비슷한 노드부터 찾게 하려는 것이다. 새 vault라면 검색 결과가 비어 있으며, 그것이
-   정상이다. 에이전트가 검색을 건너뛰면 `create_node`가 `새 노드를 세우기 전에 그 주제로 search를
-   먼저 불러`로 시작하는 메시지로 거부되고, 에이전트는 검색한 뒤 같은 요청을 다시 보낸다.
+   정상이다. 에이전트가 검색을 건너뛰면 `create_node`가 요청을 거절한다.
+   `Call search on this topic before creating a node`라는 메시지를 받으면 검색한 뒤
+   같은 요청을 다시 보낸다.
 
    검색한 뒤의 첫 시도도 일부러 거부되며, 이런 메시지가 나온다.
 
-   > `00_Scope/my-app`는 아직 없는 군집이라 … 새 군집을 만든다
+   > `00_Scope/my-app` does not exist yet. … will create a new cluster
 
    새 최상위 군집을 만드는 요청이니 그 신설이 규칙이 맡긴 것인지 확인한 뒤, 한 시간
    안에 같은 요청을 다시 보내라는 뜻이다. 노드를 써서 이 세션의 소속 scope를 여는 것은
@@ -588,12 +641,11 @@ scope가 결속되기 전에도 이 대화의 턴은 추적된다 — 추적은 
 3. **기록하기.** 프롬프트:
 
    ```text
-   Record in osk, as its own node in this project's scope, that the test suite runs with `make test`.
+   Record in osk, as its own node in 00_Scope/my-app, that the test suite runs with `make test`.
    ```
 
-   이제 에이전트는 `space`를 생략할 수 있다. 노드가 어디에 착지할지는 결속이
-   정한다. 엔진은 같은 쓰기에서 그 노드를 허브에 건다 — 허브 본문 끝에
-   `- [[제목]]` 줄을 더한다.
+   주된 scope를 정할 때까지 `space="00_Scope/my-app"`을 지정한다. 엔진은
+   허브 본문 끝에 `- [[제목]]` 줄을 더해 새 노드를 연결한다.
 
    **확인:** 결과에 `"ok": true`와 `"placed": ["my-app"]`이 보인다. 이번에는
    `bound_scope`가 `null`이다 — 새로 생긴 결속만 알려 주는 필드이기 때문이다.
@@ -611,7 +663,7 @@ scope가 결속되기 전에도 이 대화의 턴은 추적된다 — 추적은 
 5. **scope 기억에 배울 점 남기기**(선택). 프롬프트:
 
    ```text
-   Add one line to this project's osk scope memory: "Tests run with make test."
+   Add one line to the osk scope memory for 00_Scope/my-app: "Tests run with make test."
    ```
 
    **확인:** 결과에 `"ok": true`와 `"limit": 1500`이 보인다.
@@ -623,7 +675,7 @@ scope가 결속되기 전에도 이 대화의 턴은 추적된다 — 추적은 
    ```bash
    ls 00_Scope/my-app
    .venv/bin/python -m osk.cli search "test suite"
-   .venv/bin/python -m osk.cli sm show --session my-app
+   .venv/bin/python -m osk.cli sm show --session my-app --space 00_Scope/my-app
    ```
 
    Windows (PowerShell):
@@ -631,7 +683,7 @@ scope가 결속되기 전에도 이 대화의 턴은 추적된다 — 추적은 
    ```powershell
    Get-ChildItem 00_Scope\my-app
    .venv\Scripts\python.exe -m osk.cli search "test suite"
-   .venv\Scripts\python.exe -m osk.cli sm show --session my-app
+   .venv\Scripts\python.exe -m osk.cli sm show --session my-app --space 00_Scope/my-app
    ```
 
    **확인:** 폴더에 허브와 새 노드가 보이고, 에이전트가 턴을 한 번이라도
@@ -641,7 +693,7 @@ scope가 결속되기 전에도 이 대화의 턴은 추적된다 — 추적은 
 
 새 파일은 `git add -A`와 `git commit`으로 커밋하거나 동기화 데몬에 맡긴다.
 5번에서 한 줄을 남겼다면 `my-app`의 다음 세션은 그 scope 기억을 받고 시작한다.
-주입되는 블록은 `[osk scope 기억 — 00_Scope/my-app · N/1500자 · 여유 M자]`로
+주입되는 블록은 `[osk scope memory — 00_Scope/my-app · N/1500 characters · M free]`로
 시작한다. 1,500자 가운데 N자를 썼고 M자가 남았다는 뜻이다.
 
 ### 결속된 scope란
@@ -659,26 +711,27 @@ scope가 결속되기 전에도 이 대화의 턴은 추적된다 — 추적은 
 - 결속을 조정할 때는 `routing bind`·`routing unbind`·`routing primary`를 쓴다. 여러
   저장소가 scope 하나를 함께 쓸 수도 있다 — 저장소마다 첫 쓰기에 같은 `space`를
   주면 된다.
-- 대화 ID를 키로 쓰지 않는다. UUID 모양의 키는 `1회용 대화 id`라는 문구와 함께
+- 대화 ID를 키로 쓰지 않는다. UUID 모양의 키는 `one-off conversation ID`라는 문구와 함께
   거부된다. 다음 대화가 그 기억을 다시 찾을 길이 없기 때문이다.
 
 ### 자주 보게 될 훅 메시지
 
 | 시작 문구 | 뜻 |
 |---|---|
-| `[osk 세션 시작 — session="…" · conversation="…"]` | 세션 시작. 프로젝트 키와 이 대화의 `<하네스>/<ID>`(`cite_round`에 넘기는 값)를 보여 주고 에이전트에게 `overview`를 부르라고 한다. `아직 scope 결속이 없다`가 붙으면 아직 결속 전이다. |
-| `[osk scope 기억 — 00_Scope/… · N/1500자 · 여유 M자]` | scope 기억. 1,500자 중 쓴 글자 수와 남은 글자 수, 이어서 hash와 전문이 나온다. |
-| `[osk 검토 경고 — <이유>. …]` | 적힌 이유로 백그라운드 fork 검토가 돌지 않는다. 검토는 이 세션 안에서 user 턴 9와 15에 이뤄진다. fork 검토를 설정하지 않았다면 정상이다. |
-| `[osk 대화 검토 — …]` | fork 검토가 켜져 있다. 성공한 최종 답변 9회마다 한 번씩 돈다. |
-| `[osk 케이던스 — user 턴 N]` | 검토할 때가 됐다. 9턴에는 에이전트가 다음 도구 호출에 검토를 함께 싣는다. 15턴에는 한 턴을 통째로 검토에 써도 된다. |
-| `[osk 포착 대기 — <오류>. …]` | 이 대화의 턴 추적이 막혔다. 대기와 계수는 유지되고 9·15턴에는 평소대로 검토 문구가 실린다. 계속되면 CLI `status`의 `capture_blocked`를 본다. |
-| `[osk 대화별 통합 대기 — …]` | 이 대화의 검토 대기열과 에이전트에게 주는 지시. |
-| `[osk 참조·조직 검토]` | 이 scope 노드들의 링크와 허브를 정돈하는 작업. |
-| `[osk 정돈 — …]`, `[osk 정돈이 밀렸다 — …]` | 처분을 기다리는 퇴출된 scope 기억 줄. `밀렸다`는 가장 오래된 항목이 14일을 넘겼다는 뜻이다. |
-| `[osk scope 복구 대기 — …]` | scope 기억이 상한에 닿았다. 에이전트가 항목을 정리하거나 노드로 옮겨야 한다. |
-| `[osk 새 릴리스 — vX.Y.Z · 이 vault vA.B.C]` | 새 릴리스가 나왔다. 같은 알림이 사용자 화면에도 경고로 뜨며, 에이전트가 받았다고 기록할 때까지 세션 시작마다 뜬다. 기록은 에이전트가 스스로 하고, 동기화로 다른 기기에도 닿는다. 에이전트에게 갱신을 요청한다([최신 릴리스로 갱신하기](#최신-릴리스로-갱신하기)). 변경집합을 승인하기 전에는 아무것도 적용되지 않는다. |
-| `[osk 점검 — 검증 실패 N건: …]` | 엔진이 하루 한 번 vault를 점검하는데, 지난 점검에서 검증을 통과하지 못한 노트가 나왔다. 기억은 그대로 쓸 수 있다. 실패가 새로 생기거나 달라졌을 때 같은 알림이 사용자 화면에도 뜬다. 고치려면 에이전트에게 "osk 정리해 줘"라고 요청한다. |
-| `진단`이나 `diagnostic`이 든 문구 | 훅의 한 단계가 실패했다. 작업은 계속되며, 무엇도 완료로 처리되지 않았다. [문제 해결](#문제-해결)을 본다. |
+| `[osk session start — session="…" · conversation="…"]` | 세션 시작. 프로젝트 키와 이 대화의 `<하네스>/<ID>`(`cite_round`에 넘기는 값)를 보여 주고 에이전트에게 `overview`를 부르라고 한다. `No scope binding yet`이 붙으면 아직 결속 전이다. |
+| `[osk scope memory — 00_Scope/… · N/1500 characters · M free]` | scope 기억. 1,500자 중 쓴 글자 수와 남은 글자 수, 이어서 hash와 전문이 나온다. |
+| `[osk review warning — <reason>. …]` | 적힌 이유로 백그라운드 fork 검토가 돌지 않는다. 검토는 이 세션 안에서 user 턴 9와 15에 이뤄진다. fork 검토를 설정하지 않았다면 정상이다. |
+| `[osk conversation review — …]` | fork 검토가 켜져 있다. 성공한 최종 답변 9회마다 한 번씩 돈다. |
+| `[osk review cadence — user turn N]` | 검토할 때가 됐다. 9턴에는 에이전트가 다음 도구 호출에 검토를 함께 싣는다. 15턴에는 한 턴을 통째로 검토에 써도 된다. |
+| `[osk capture pending — <error>. …]` | 이 대화의 턴 추적이 막혔다. 대기와 계수는 유지되고 9·15턴에는 평소대로 검토 문구가 실린다. 계속되면 CLI `status`의 `capture_blocked`를 본다. |
+| `[osk conversation integration pending — …]` | 이 대화의 검토 대기열과 에이전트에게 주는 지시. |
+| `[osk reference and organization review]` | 이 scope 노드들의 링크와 허브를 정돈하는 작업. |
+| `[osk tidy — …]`, `[osk tidy work overdue — …]` | 처분을 기다리는 퇴출된 scope 기억 줄. `overdue`는 가장 오래된 항목이 14일을 넘겼다는 뜻이다. |
+| `[osk scope memory recovery pending — …]` | scope 기억이 상한에 닿았다. 에이전트가 항목을 정리하거나 노드로 옮겨야 한다. |
+| `[osk new release — vX.Y.Z · this vault vA.B.C]` | 새 릴리스가 나왔다. 같은 알림이 사용자 화면에도 경고로 뜨며, 에이전트가 받았다고 기록할 때까지 세션 시작마다 뜬다. 기록은 에이전트가 스스로 하고, 동기화로 다른 기기에도 닿는다. 에이전트에게 갱신을 요청한다([최신 릴리스로 갱신하기](#최신-릴리스로-갱신하기)). 변경집합을 승인하기 전에는 아무것도 적용되지 않는다. |
+| `[osk check — validation failures: N · …]` | 엔진이 하루 한 번 vault를 점검하는데, 지난 점검에서 검증을 통과하지 못한 노트가 나왔다. 기억은 그대로 쓸 수 있다. 실패가 새로 생기거나 달라졌을 때 같은 알림이 사용자 화면에도 뜬다. 고치려면 에이전트에게 "osk 정리해 줘"라고 요청한다. |
+| `[osk partially active]` | 이 대화에서 일부 실행 기록이나 등록이 빠졌다. “Check OSK”를 요청하면 해당 훅과 MCP를 점검한다. `Possible timeout`은 완료 기록 없이 설정된 제한 시간 근처에 입력을 받았다는 뜻이다. |
+| `diagnostic`이 든 문구 | 훅의 한 단계가 실패했다. 작업은 계속되며, 무엇도 완료로 처리되지 않았다. [문제 해결](#문제-해결)을 본다. |
 
 ## 자주 쓰는 명령
 
@@ -697,7 +750,18 @@ scope가 결속되기 전에도 이 대화의 턴은 추적된다 — 추적은 
 | `integration list` | 대화 밖의 일괄 실행이 맡을 검토를 나열한다: 검토 시점 전에 끝난 대화의 미검토 턴(이 기기의 원본 전사에서 읽는다), 이전 릴리스가 `_raw/`에 저장한 라운드, 저장 라운드 정정으로 다시 연 검토. 아직 이어지는 대화는 자기 턴을 스스로 검토한다. |
 | `protect <폴더>`, `approve <폴더>`, `revert <폴더>` | 폴더를 보호하거나, 대기 중인 변경집합을 승인하거나 반려한다. `[y/N]`으로 묻고, 대화형 단말이 아니면 실행을 거부한다. |
 | `fork doctor` | fork 검토가 돌 수 있는지 점검한다. 읽기 전용이다. |
-| `doctor` | 이 기기에서 Claude Code·Codex·Kiro·Antigravity가 어떻게 이어졌는지 점검한다: MCP·훅 등록, 훅마다 마지막으로 불린 시각, 세션 시작 문구가 에이전트에게 닿았는지, 호스트 판본, fork. 읽기 전용이며, 동작할 수 없는 설정이 있을 때만 종료코드 1이다. `doctor --vault`는 연결 대신 노드를 본다: 남은 이행, 검증기 위반, 정기 검토가 남긴 일, 대화 검토 적체. `doctor --migrate`는 확인받은 두 번째 실행에서 남은 이행을 옮긴다. |
+| `doctor` | 앱 연결과 훅 등록·실행 기록을 읽기만 한다. |
+| `doctor --vault` | 노트와 남은 이행·검토를 점검하고 결과를 이 기기에 기록한다. 새 판에서는 앱별 활동과 백업 흔적도 보여 준다. 다른 곳에 남긴 사본은 별도로 확인한다. |
+| `doctor --migrate --plan` | 옮길 자료와 바뀔 형식을 미리 본다. |
+| `doctor --repair --plan` | 고칠 관측 절과 해제할 백그라운드 검토 차단을 미리 본다. |
+
+**먼저 `doctor --help`에서 `--plan` 지원 여부를 확인한다.** 지원하는 판에서
+이행·수리 명령에 `--plan`을 빼면 **즉시 적용한다.** 출처를 확인할 수 없는 줄은
+`doctor --repair unsourced`를 명시할 때만 본문으로 옮겨 근거에서 제외한다.
+이 변경은 `doctor --repair unsourced --plan`으로 미리 본다.
+
+v6.3.0에서는 `doctor --vault`로 점검한다. 변경을 원하면 설치된 판의 안내를 따른다.
+승인을 요청하며 종료코드 2로 멈췄다면 먼저 계획을 검토한 뒤 같은 명령을 다시 실행한다.
 
 ## 선택: Kiro 연결
 
@@ -720,9 +784,9 @@ Kiro는 **신뢰한 작업 폴더에서만** 훅을 돌린다. 프로젝트 폴�
 Antigravity(2.0 앱)도 세 훅과 대화 전사를 쓴다. `agy` CLI를 연결하지 않으면 Kiro처럼
 세션 안에서 9·15턴으로 검토하며, v6.2부터 `.osk/response-growth.json`에 `agy` CLI를
 등록하면 Stop 9회마다 원본 모델과 동일한 모델로 격리된 새 세션 백그라운드 대화 검토를
-수행한다(KV 캐시 승계 없음; `agy`는 선택 사항이며 미설정·조건 미충족 시 9·15턴 인-세션으로
-fallback). 2단계의 `setup`은 이 기기에 Antigravity(`~/.gemini/config` 폴더)가 있으면
-Antigravity도 잇는다. 손으로 할 때는 아래 두 단계다. 파일 내용은 [SETUP](SETUP.md)의
+수행한다. KV 캐시를 승계하지 않으며 실행 조건이 맞지 않으면 세션 안에서 검토한다.
+`~/.gemini/config` 폴더만으로 사용 앱을 알 수 없다. Antigravity 앱을 쓸 때
+`setup`에서 `--harness antigravity`를 고른다. 손으로 할 때는 아래 두 단계다. 파일 내용은 [SETUP](SETUP.md)의
 'Antigravity에 잇는다'에 있다.
 
 **Aa. MCP 서버를 등록한다.** `~/.gemini/config/mcp_config.json`의 `mcpServers`에
@@ -765,26 +829,27 @@ Windows (PowerShell):
 
 ## 선택: Git으로 vault 동기화하기
 
-동기화 데몬은 기본적으로 15분마다 돈다. 돌 때마다 다음을 한다.
+동기화는 기본적으로 꺼져 있다. 켜면 데몬이 15분마다 `main`에 변경 사항을 커밋한다.
+원격 저장소가 없는 경우 이력도 이 기기에만 남으므로 기기를 잃으면 복구할 수 없다.
 
-1. `main`에서 vault 전체를 커밋한다(`git add -A`).
-2. `origin main` 위로 rebase한다.
-3. push한다.
+[비공개 원격 저장소](OPERATE-AGENT.md#add-a-private-remote-later)를 연결하면
+`origin main` 위로 rebase한 뒤 push한다. 노트와 함께 인용한 대화도 전송될 수 있으므로
+본인 소유의 비공개 저장소를 쓴다.
 
-데몬은 `main`만 동기화하며, `SYNC_ENABLED=1`이 설정되지 않으면 아무 일도 하지
-않는다. 시작하기 전에 다음을 갖춘다.
-
-- `origin`이 개인 원격이어야 한다(1단계). 없어도 된다 — 원격이 없으면 데몬은 커밋만
-  하므로, 이 기기에 이력은 남지만 다른 곳에 사본은 없다.
-- Git이 묻지 않고 push할 수 있어야 한다. credential helper, 토큰, ssh-agent 가운데
-  하나를 쓴다.
+- 원격 동기화를 선택했을 때만 Git이 묻지 않고 push할 수 있도록 설정한다.
+- 데몬이 쓰는 환경 변수 `SYNC_ENABLED=1`은 설치 도구가 설정한다.
 - 데몬은 `sync_daemon.py`의 **절대 경로**로 시작한다. `osk.update`는 그 경로로
   데몬을 찾아 다시 띄우므로, 상대 경로로 시작한 데몬은 찾지 못한다.
 
-**v4.1.0 이상에서는 명령 하나로 할 수 있다.**
-`python _governance/_engine/scripts/setup.py --apply --sync`가 위 전제를 확인하고, 이
-기기의 서비스 관리자(작업 스케줄러·launchd·systemd)에 데몬을 등록해 띄운다. 확인은
-2단계와 같다([설치 도구](SETUP.md#설치-도구-setup)). 아래는 같은 일을 손으로 하는 절차다.
+**설치 도구를 쓸 때**는 2단계의 앱 선택 옵션을 유지한다.
+`python _governance/_engine/scripts/setup.py --harness codex --sync`로 계획을 본다.
+원격이 없으면 `--apply`를 붙여 로컬 커밋 서비스를 등록한다. 원격을 쓸 때는
+`sync.origin`과 `sync.push`의 **모든 주소**가 자신의 비공개 저장소인지 확인한다.
+원격이 새로 생겼거나 바뀌었다면 `--apply --sync-targets ID`를 붙인다. `ID`에는 검토한
+`sync.targets_id` 값을 그대로 쓴다. 주소가 달라지면 다시 확인한다.
+이 값이 없는 v6.3.0 등 구버전은 `--sync --apply`로 대상 전체를 확인하고 동의할 때만
+같은 명령을 반복한다. [설치 도구](SETUP.md#설치-도구-setup)가 이 기기에 서비스를
+등록해 띄운다. 아래는 같은 일을 손으로 하는 절차다.
 
 먼저 한 번만 돌려 본다.
 
@@ -801,9 +866,9 @@ $env:SYNC_ENABLED = "1"
 .venv\Scripts\python.exe <vault>/_governance/_engine/sync_daemon.py --once
 ```
 
-**확인:** `ok`가 출력된다. vault에 커밋되지 않은 변경이 있었다면 원격에
-`sync: <날짜> <시각> (daemon)`이라는 커밋이 생긴다. 변수 없이 실행하면 데몬은
-`sync 비활성 — SYNC_ENABLED=1 …`을 내고 끝난다.
+**확인:** `ok`가 출력된다. 커밋되지 않은 변경이 있었다면 로컬 이력에서
+`sync: <날짜> <시각> (daemon)` 커밋을 볼 수 있다. 원격이 연결돼 있다면 그곳에도 남는다.
+변수 없이 실행하면 데몬은 `Sync disabled — set SYNC_ENABLED=1 …`을 내고 끝난다.
 
 데몬을 백그라운드에서 계속 돌리려면:
 
@@ -860,7 +925,7 @@ $env:SYNC_ENABLED = "1"
   ```
 
   - `1&&`는 붙여 쓴다. `&&` 앞에 공백이 있으면 그 공백까지 값이 되어 데몬이
-    `sync 비활성`을 내고 끝난다.
+    `Sync disabled`를 내고 끝난다.
   - `start ""` 덕분에 `cmd.exe`가 곧바로 끝나므로, 콘솔 창은 작업이 시작될 때
     잠깐 깜빡일 뿐이다. `pythonw.exe`는 창을 띄우지 않는다.
   - `-AllowStartIfOnBatteries`가 있어야 배터리로 도는 노트북에서도 작업이
@@ -882,12 +947,12 @@ $env:SYNC_ENABLED = "1"
 
 ## 백그라운드 fork 검토
 
-fork 검토가 없으면 검토는 세션 안에서 9턴과 15턴에 이뤄진다. fork 검토를 켜면
+Claude Code와 대화형 Codex CLI에서 백그라운드 검토를 켜면
 Stop 훅이 성공한 최종 답변 9회마다 대화의 숨은 일회성 *fork*를 띄운다. fork는 원래
 대화의 하네스, 모델, 작업 폴더, 권한 모드를 그대로 이어받는다. 아직 검토하지 않은
 턴을 최대 9개 검토하고, 지식은 MCP로 쓴다. 실행에는 **구독** 로그인만 쓴다.
 CLI를 찾지 못하거나 로그인·판본·격리 검사에 실패하면 경고와 함께 세션 안 검토로
-전환한다. Kiro도 세션 안에서 검토한다.
+전환한다. Kiro도 세션 안에서 검토한다. Codex Desktop은 두 방식을 모두 건너뛴다.
 
 설치 도구는 Claude Code·Codex·Antigravity에 대해 1번을 기본으로 한다. 세션 안에서
 검토하려면 `--no-fork`를 붙이고, 다시 켜려면 `setup.py --apply --fork`를 실행한다.
@@ -1002,8 +1067,8 @@ CLI를 찾지 못하거나 로그인·판본·격리 검사에 실패하면 경�
 
 ## 최신 릴리스로 갱신하기
 
-최종 버전까지의 변경을 보고 한 번 승인한다. 메이저를 건너면 업데이터가 내부적으로 각 메이저의 첫 정식판을 거친다.
-예를 들어 `v6.1.4`에서 `v7.2.3`을 승인하면 `v7.0.0`을 먼저 적용하고 그 엔진으로 `v7.2.3`까지 마친다.
+최종 버전을 고른다. 메이저를 건너면 갱신기가 각 단계를 검사하고 메이저마다 첫 정식판을 거친다.
+예를 들어 `v6.1.4`에서 `v7.2.3`을 선택하면 `v7.0.0`을 먼저 적용하고 그 엔진으로 `v7.2.3`까지 마친다.
 같은 메이저 안에서는 목적 버전으로 바로 간다. 오프라인 갱신에는 최종판과 경유판 모두 정식 태그의
 전체 파일이 필요하다. 각 판의 `release.json`과 거기에 적힌 파일의 경로·내용을 그대로 보존한다.
 최종 꾸러미 옆에 경유판 디렉터리(`v7.0.0/`)나 `v7.0.0.tar.gz`를 함께 둔다.
@@ -1016,42 +1081,48 @@ CLI를 찾지 못하거나 로그인·판본·격리 검사에 실패하면 경�
 새 릴리스가 있으면 Claude Code·Codex 화면에
 `osk-system 새 릴리스 v5.4.0 (이 vault는 v5.3.0) — …` 같은 경고가 에이전트가 받았다고
 기록할 때까지 세션 시작마다 뜬다. 경고 끝에 그 판의 릴리스 노트 주소가 붙는다. 기록은
-에이전트가 스스로 하고(`osk.update --ack`), 동기화로 다른 기기에도 닿는다. 에이전트에게 **"osk 업데이트해 줘"**라고 요청하면 에이전트가 아래 절차를 함께
-밟는다 — 변경집합을 보여 주고 사용자의 승인을 기다린다. 에이전트용 안내는
+에이전트가 스스로 하고(`osk.update --ack`), 동기화로 다른 기기에도 닿는다.
+에이전트에게 **“OSK 업데이트해 줘”**라고 하면 최종 판본과 경유판, 통치 구획(`_governance`)의
+변경을 먼저 보여 준다. 검토한 뒤 어느 판본을 적용할지 지시한다. 에이전트용 안내는
 [OPERATE-AGENT](OPERATE-AGENT.md)이고, 점검·기능·제거도 같은 문서다. 확인은 백그라운드에서 돌므로
 알림은 확인한 다음 세션부터 보인다. 지금 확인하려면 `osk.update --check`를 실행한다
 (태그만 묻는다). 확인을 끄려면 `.osk/config.json`에 `"update_check": false`를 둔다.
 
-릴리스는 `origin`이 어디를 가리키든 언제나 정본 저장소에서 받는다. `PYTHONPATH`를
-설정한 채(2단계) vault 루트에서 실행한다. v3에서 v4처럼 메이저 판을 올릴 때는 먼저
+갱신기는 보관함의 `origin`과 별개로 공식 HTTPS 저장소를 기본으로 쓴다.
+다른 출처는 별도 확인이 필요하다. 아래 둘째 명령의 `vX.Y.Z`는 첫 명령에서 검토한
+정확한 판본으로 바꾼다. `PYTHONPATH`를 설정한 채(2단계) vault 루트에서 실행한다.
+v3에서 v4처럼 메이저 판을 올릴 때는 먼저
 [판 올리기](UPGRADING.ko.md)를 읽는다.
 
 macOS/Linux:
 
 ```bash
-.venv/bin/python -m osk.update            # report only: "version" (newest release) vs "current"
-.venv/bin/python -m osk.update --apply    # prints the changeset, changes nothing, exits 2
+.venv/bin/python -m osk.update                          # 계획만 보기
+.venv/bin/python -m osk.update --to vX.Y.Z --apply      # 검토한 판 적용
 ```
 
 Windows (PowerShell):
 
 ```powershell
 .venv\Scripts\python.exe -m osk.update
-.venv\Scripts\python.exe -m osk.update --apply
+.venv\Scripts\python.exe -m osk.update --to vX.Y.Z --apply
 ```
 
-첫 줄은 보고만 한다 — `version`(최신 릴리스)과 `current`(지금 판본)를 나란히
-보여 준다. `current`가 이미 `version`과 같다면 최신 상태이니 여기서 멈춘다.
-그래도 `--apply`를 실행하면 빈 변경집합으로 승인을 요청한다.
+첫 줄은 계획만 보여 준다. `current`(지금 판본)가 이미 `version`(목표 판본)과
+같으면 여기서 멈춘다. 변경을 검토한 뒤 둘째 명령을 실행한다. `osk.update --help`에
+`--review-id`가 있으면 미리 본 보고의 `review_id`를 둘째 명령에 `--review-id <ID>`로
+덧붙일 수 있다. 이 옵션은 `--to`와 `--apply`가 모두 필요하다. ID가 다르면 새 계획을 검토한다.
 
-그렇지 않다면 첫 `--apply`는 아무것도 바꾸지 않고 변경집합만 출력한다.
-변경집합에는 추가(`add`)·갱신(`update`)·삭제(`remove`)할 파일과 사용자가 고친
-문서(`conflict`)가 나온다. 그러고는 종료코드 2와 `"approval_required": true`로
-끝난다.
-
-변경집합을 읽고 동의하면 한 시간 안에 **같은 명령을 한 번 더** 실행한다. 이 실행이
-갱신을 적용하고 0으로 끝난다. 그사이 릴리스나 파일이 바뀌면 갱신기가 다시 확인을
-요청한다.
+- 검토한 정본의 정식판을 `--to`로 지정하고 예외가 없으면 통치 문서까지 한 번에 적용한다.
+  종료코드 0과 `ok: true`를 확인한다. `--to`를 생략하면 설정에 `pin`으로 판본을
+  고정했어도 확인을 요청한다.
+- 종료코드 2와 `approval_required: true`가 나오면 멈추고 사유와 파일 목록을 읽는다.
+  미승인 수정, 충돌, 다른 출처, 이전 판으로 내리기, `--adopt` 등이 해당한다.
+  동의할 때만 보고 시점부터 한 시간 안에 같은 명령을 한 번 반복한다. 계획이 달라지면 다시 확인한다.
+  이 절차는 현재 기기에 설치된 갱신기가 결정하므로 v6.3.0에서 새 판으로 올릴 때도
+  기존 확인이 필요하다.
+- 오류가 나면 먼저 표시된 문제를 해결한다. 명령을 반복해도 엔진의 로컬 수정이나
+  손상된 승인 대장이 해결되지는 않는다.
 
 적용 단계가 알아서 처리하는 것:
 
@@ -1066,16 +1137,23 @@ Windows (PowerShell):
 
 갱신 뒤에는:
 
-- osk를 쓰는 Claude Code·Codex 세션을 모두 **재시작**한다. 갱신을 적용할 때마다
-  해야 MCP 서버가 새 엔진을 읽는다. 재시작 전까지 쓰기는 `적재판 … ≠ 디스크판`으로
-  거부된다. 메모리에 올라간 엔진과 디스크의 엔진이 다르다는 뜻이다.
-- 갱신 목록에 `_governance/_engine/requirements.txt`가 있으면 **의존성을 다시
-  설치한다.** 2단계의 `pip install` 줄을 다시 실행하면 된다.
+- **의존성을 점검한다.** 새 갱신기는 필요하면 별도 실행 환경을 만들어 시험한 뒤
+  전환하고 직전 환경을 보존한다. 전환한 경우 보고에 `environment_updated`가 보인다.
+  v6.3.0 등 구형 갱신기로 처음 새 판을 받을 때는 이 기능을 쓸 수 없으므로 갱신 후
+  의존성을 확인한다. 의존성이 바뀌었거나 모듈 로딩에 실패하면 OSK 세션을 닫고
+  갱신된 보관함에서 2단계와 같은 앱·기능 옵션으로 설치 도구를 실행한다.
+- **연결을 확인한다.** 보고에 `worker_reload: pending`이 보이면 세션을 유지한다.
+  다음 MCP 요청에서 새 엔진을 불러온다. 에이전트에게 `overview`를 호출해
+  `worker_generation`이 증가했고 `worker_reload: reloaded`, `engine_stale: false`가
+  표시되는지 확인해 달라고 한다. `not_needed`면 새로 불러올 필요가 없다.
+- **다시 연결할 때.** 이 기능이 없는 구판에서 처음 갱신했거나 프로토콜 변경 등으로
+  `restart_required: true`가 표시되면 앱마다 OSK MCP 서버를 한 번 다시 연결한다.
+  의존성 준비에 실패했다면 문제를 해결하고 갱신을 마친 뒤 다시 연결한다.
 - 갱신된 파일을 **커밋**하거나 데몬에 맡긴다.
-- 이 vault를 함께 쓰는 **다른 기기**에서는 `osk.update`를 실행하지 않는다. pull하고,
-  세션을 재시작하고, 의존성이 바뀌었으면 다시 설치한다.
+- 갱신은 한 기기에서만 한다. **다른 기기**에서는 파일을 받아 오고 설치 도구로
+  그 기기의 의존성을 점검한 뒤 위와 같이 연결을 확인한다.
 
-**확인:** `--apply` 없이 실행한 `osk.update`가 `current`와 `version`에 같은 값을
+**확인:** `--apply` 없이 실행한 `osk.update --to vX.Y.Z`가 `current`와 `version`에 같은 값을
 보고한다. 갱신을 적용한 실행의 보고에는 `health`가 실린다. 갱신 앞뒤에 vault를
 점검해 견준 결과다. `preexisting`의 위반은 갱신 전부터 있던 것이다. `introduced`의
 위반은 새 판의 검사만 잡는 것이고, 할 일은 그 판의 판 올리기 안내에 있다.
@@ -1099,31 +1177,33 @@ Windows (PowerShell):
 | `No module named 'mcp.server.fastmcp'` | 다른 Python을 쓰고 있거나 mcp 2.x가 설치돼 있다. vault의 `.venv` Python을 쓰고, `mcp<2`로 묶인 `_governance/_engine/requirements.txt`를 다시 설치한다. |
 | Windows: `Asia/Seoul`에 대한 `ZoneInfoNotFoundError` | venv에 `tzdata` 패키지가 없다. 의존성을 그 venv에 다시 설치한다. |
 | `claude mcp list`에 *Connected*가 없거나, Codex가 서버를 시작하지 못한다 | 등록한 명령이 vault의 `.venv` Python(Windows는 `.venv/Scripts/python.exe`)을 써야 한다. 같은 명령을 터미널에서 직접 실행해 오류를 본다. 정상 서버는 아무것도 출력하지 않고 클라이언트를 기다린다. Ctrl+C로 멈춘다. |
-| 세션 시작에 osk 문구가 없다 | Claude Code는 시작할 때만 훅을 읽으므로 새 세션을 열고 `/hooks`를 확인한다. Codex에서는 `/hooks`에서 항목을 신뢰한다. 두 하네스 모두 MCP 등록만으로는 훅이 설치되지 않으며, 훅 명령마다 vault의 `.venv` Python을 써야 한다. 3b의 손 실행 시험을 돌려 본다. `doctor`는 등록됐지만 이 기기에서 한 번도 불리지 않은 훅을 가려 준다. |
-| 훅 문구에 `scope 결속이 없다`가 되풀이된다 | 이 저장소의 키가 아직 결속되지 않았다. scope를 만들거나 고른다(5단계 2번). |
+| 세션 시작에 osk 문구가 없다 | Claude Code는 시작할 때만 훅을 읽으므로 새 세션을 열고 `/hooks`를 확인한다. Codex에서는 `/hooks`에서 해당 항목을 확인하고 사이드 챗이면 `SessionStart`가 `fork`도 포함하는지 본다. 두 하네스 모두 MCP 등록만으로는 훅이 설치되지 않으며, 훅 명령마다 vault의 `.venv` Python을 써야 한다. 3b의 손 실행 시험을 돌려 본다. `doctor`는 등록됐지만 이 기기에서 한 번도 불리지 않은 훅을 가려 준다. |
+| 훅 문구에 `No scope binding yet`이 되풀이된다 | 이 저장소의 키가 아직 결속되지 않았다. scope를 만들거나 고른다(5단계 2번). |
 
 **에이전트가 전하는 쓰기 거부**
 
 | 거부 문구 | 뜻과 해결 |
 |---|---|
-| `아직 없는 군집이라 … 새 군집을 만든다` | 새 최상위 군집에는 한 번의 확인이 필요하다. 세션의 소속 scope를 열거나 정기 실행이 domain을 만들 때는 에이전트가 한 시간 안에 같은 요청을 다시 보낸다. 노드를 옮겨 scope를 여는 것 등 그 밖의 최상위 군집은 먼저 사용자의 허락을 받는다. |
-| `착지가 정해지지 않았다 — space를 지정하라` | 세션이 결속되지 않았는데 쓰기에 `space`가 없다. 한 번은 `session`과 함께 `space="00_Scope/<이름>"`을 넘긴다. |
-| `에 결속돼 있다` | 세션이 다른 scope에 결속돼 있다. `space`를 빼거나, 여러 프로젝트에 걸친 지식이라면 `00_Domain/`에 쓴다. |
-| `1회용 대화 id` | 대화 UUID를 프로젝트 키로 썼다. 훅이 출력한 키를 쓴다. |
-| `군집이 비어 있다` | 새 군집은 폴더 이름과 같은 허브로 시작해야 한다. 허브부터 만든다. |
-| `drafter는 하네스명이 아니라 모델명` | `drafter`에는 `claude`나 `codex`가 아니라 모델 자신의 이름을 소문자로, `provider:` 접두사 없이 쓴다. |
-| `summary`와 함께 `한도 80`이나 `한 줄`, 또는 *at most 80 characters* | 요약은 80자 이내의 한 줄이며 `[[`를 넣을 수 없다. |
-| `앵커 편집` 또는 `expect_hash` | 본문 전체를 바꾸려면 `read_node`의 `hash`가 필요하다. 작은 수정은 `old_text`/`new_text`로 한다. |
-| `적재판 … ≠ 디스크판` | MCP 서버가 시작된 뒤 갱신이나 pull로 디스크의 엔진이 바뀌었다. 세션을 재시작한 뒤 요청을 다시 보낸다. |
+| `does not exist yet. … will create a new cluster` | 새 최상위 군집에는 한 번의 확인이 필요하다. 세션의 소속 scope를 열거나 정기 실행이 domain을 만들 때는 에이전트가 한 시간 안에 같은 요청을 다시 보낸다. 노드를 옮겨 scope를 여는 것 등 그 밖의 최상위 군집은 먼저 사용자의 허락을 받는다. |
+| `Destination not set — specify space` | 기본 저장 위치가 없다. 쓸 때마다 `space="00_Scope/<이름>"`을 지정한다. |
+| `is bound to … but has no primary scope` | 프로젝트에 기본 저장 위치가 없다. 쓸 때마다 `space`를 지정한다. |
+| `one-off conversation ID` | 대화 UUID를 프로젝트 키로 썼다. 훅이 출력한 키를 쓴다. |
+| `The … cluster is empty` | 새 군집은 폴더 이름과 같은 허브로 시작해야 한다. 허브부터 만든다. |
+| `drafter must be a model name, not a harness name` | `drafter`에는 `claude`나 `codex`가 아니라 모델 자신의 이름을 소문자로, `provider:` 접두사 없이 쓴다. |
+| `summary`와 함께 `limit 80`이나 `one line`, 또는 *at most 80 characters* | 요약은 80자 이내의 한 줄이며 `[[`를 넣을 수 없다. |
+| `anchored edit` 또는 `expect_hash` | 본문 전체를 바꾸려면 `read_node`의 `hash`가 필요하다. 작은 수정은 `old_text`/`new_text`로 한다. |
+| `Loaded version … ≠ version on disk` | 갱신이나 pull이 끝난 뒤 에이전트에게 `overview` 확인을 요청한다. 여전히 구판이면 OSK MCP 서버를 다시 연결한다. |
+| `schema_not_refreshed` | 도구 정의가 바뀌어 요청을 실행하지 않았다. `tools/list`로 목록을 갱신하거나 서버를 다시 연결한 뒤 새 인자와 기본값을 확인하고 다시 요청한다. |
+| `worker_lost` | 응답이 끊기기 전에 쓰기가 끝났을 수 있다. 자동 재시도하지 말고 먼저 보관함을 확인한다. |
 
 **갱신과 동기화**
 
 | 증상 | 해결 |
 |---|---|
-| `osk.update --apply`가 종료코드 2로 끝난다 | 예상된 동작이다. 그 실행은 변경집합을 보여 주기만 한다. 검토한 뒤 한 시간 안에 같은 명령을 다시 실행한다. |
-| `[중단] 엔진 파일에 로컬 수정이 있다 …` | 엔진 파일이 기록된 기준선과 다르거나, 기준선이 아예 없다. 표 아래 설명을 본다. |
-| `동기화 데몬 잠금이 잡혀 있는데 … 프로세스를 찾지 못했다` | 데몬이 돌고 있지만 상대 경로로 시작돼 갱신기가 찾지 못한다. 데몬을 멈추고 절대 경로로 다시 시작한 뒤 갱신을 다시 실행한다. |
-| 데몬이 `sync 비활성 — SYNC_ENABLED=1 …`로 끝난다 | 데몬의 환경에 `SYNC_ENABLED=1`을 설정한다. Windows 작업이라면 [동기화 절](#선택-git으로-vault-동기화하기)의 `cmd.exe` 동작을 쓴다. |
+| `osk.update --apply`가 종료코드 2와 `approval_required: true`를 보인다 | 선택된 판본과 변경을 검토한다. 동의할 때만 보고 시점부터 한 시간 안에 같은 명령을 한 번 더 실행한다. |
+| `[Aborted] Engine files have local edits …` | 엔진 파일이 기록된 기준선과 다르거나, 기준선이 아예 없다. 표 아래 설명을 본다. |
+| `The sync daemon lock is held, but no … process was found for this vault` | 데몬이 돌고 있지만 상대 경로로 시작돼 갱신기가 찾지 못한다. 데몬을 멈추고 절대 경로로 다시 시작한 뒤 갱신을 다시 실행한다. |
+| 데몬이 `Sync disabled — set SYNC_ENABLED=1 …`로 끝난다 | 데몬의 환경에 `SYNC_ENABLED=1`을 설정한다. Windows 작업이라면 [동기화 절](#선택-git으로-vault-동기화하기)의 `cmd.exe` 동작을 쓴다. |
 | 데몬이 다른 브랜치나 `main` 부재를 들어 동기화를 거부한다 | 데몬은 `main`만 동기화하며, 다른 브랜치에서 커밋하지 않은 수정을 옮기지 않는다. 작업을 커밋한 뒤 `git switch main`을 실행한다. |
 | 갱신 뒤 `<파일>.upstream-<버전>` 파일이 생겼다 | 그 문서를 고친 적이 있어서 새 판을 옆에 저장한 것이다. 변경을 손으로 병합한 뒤 여분 파일을 지운다. |
 
@@ -1131,8 +1211,8 @@ Windows (PowerShell):
 
 - **clone이 기준선을 기록한 적이 없다.** 2단계를 건너뛰었거나 `main`에서 clone한
   경우다. `.venv/bin/python -m osk.update --apply --adopt`(Windows:
-  `.venv\Scripts\python.exe -m osk.update --apply --adopt`)를 실행해 변경집합을
-  검토한 뒤, 같은 명령을 다시 실행한다. 교체되는 파일은 각각
+  `.venv\Scripts\python.exe -m osk.update --apply --adopt`)를 실행해 판본과 변경을
+  검토한다. 동의할 때만 한 시간 안에 같은 명령을 한 번 더 실행한다. 교체되는 파일은 각각
   `<파일>.local-<버전>`으로 남는다. 그 파일들을 고친 적이 없다면 사본은 지운다.
 - **엔진 파일을 직접 고쳤다.** 수정을 되돌린다. 엔진은 정본에서 고친다.
 

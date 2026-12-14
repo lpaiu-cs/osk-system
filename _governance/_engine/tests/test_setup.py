@@ -23,6 +23,13 @@ from pathlib import Path
 name, args = sys.argv[1], sys.argv[2:]
 with open(os.environ['OSK_TEST_LOG'], 'a', encoding='utf-8') as f:
     f.write(json.dumps([name, *args]) + '\n')
+if [name, *args] == ['claude', 'auth', 'status']:
+    print(json.dumps({'loggedIn': True, 'authMethod': 'claude.ai', 'subscriptionType': 'pro',
+                      'email': 'do-not-print'}))
+    sys.exit(0)
+if [name, *args] == ['codex', 'login', 'status']:
+    print('Logged in using ChatGPT', file=sys.stderr)
+    sys.exit(0)
 if name == 'claude':
     path = Path(os.environ['CLAUDE_CONFIG_DIR']) / '.claude.json'
     data = json.loads(path.read_text(encoding='utf-8')) if path.is_file() else {}
@@ -98,6 +105,30 @@ def baseline(version='v4.0.0'):
 '''
 
 
+FIRST_PROJECT = r'''
+home = home.resolve()  # macOS /var and Windows short paths may alias the test directory.
+helper = Path(S.__file__).resolve().parents[1] / 'scripts' / 'first_project.py'
+global_config = home / '.gitconfig'
+for key in list(os.environ):
+    if key.upper().startswith('GIT_'):
+        del os.environ[key]
+os.environ.update(GIT_CONFIG_GLOBAL=str(global_config), GIT_CONFIG_NOSYSTEM='1')
+
+def first(*args, success=True, **env):
+    # No site packages, no vault .venv and no initial commit.
+    r = subprocess.run([py, '-I', '-S', '-B', str(helper), *map(str, args)], cwd=home,
+                       env={**os.environ, **env}, capture_output=True, encoding='utf-8')
+    assert r.returncode == (0 if success else 1), (r.stdout, r.stderr)
+    answer = json.loads(r.stdout)
+    assert answer['ok'] == success, answer
+    return answer
+
+def git(folder, *args):
+    return subprocess.run(['git', *args], cwd=folder, capture_output=True, encoding='utf-8',
+                          check=True).stdout.strip()
+'''
+
+
 # The OS service manager, in memory: the same answers `osk.services` gets from a real one.
 FAKE_SERVICES = r'''
 class Fake(services.Backend):
@@ -118,6 +149,7 @@ class Fake(services.Backend):
         del self.rows[entry['id']]
         return {'id': entry['id'], 'removed': True, 'backup': str(home / 'backup')}
 mock.patch.object(S.services, 'backend', lambda vault, run=None: Fake(vault)).start()
+mock.patch.object(S, '_stop_daemon', return_value=[]).start()
 '''
 
 
@@ -153,6 +185,99 @@ class SetupTests(unittest.TestCase):
         result = _run(SETUP + body)
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
 
+    def test_first_identity_only_fills_missing_fields_in_the_vault(self):
+        self.check_case(FIRST_PROJECT + r'''
+defaults = {'user.name':'OSK User', 'user.email':'osk@users.invalid'}
+cfg = root / '.git' / 'config'
+before = cfg.read_bytes()
+assert first('--vault-identity')['local_defaults'] == defaults
+assert cfg.read_bytes() == before and not global_config.exists()
+assert first('--vault-identity', '--apply')['applied']
+for k, v in defaults.items():
+    assert git(root, 'config', '--local', '--get', k) == v
+assert not global_config.exists() and not git(root, 'branch', '--list')
+git(root, 'config', '--local', '--unset', 'user.name')
+git(root, 'config', '--local', 'user.email', 'chosen@example.invalid')
+global_config.write_text('[user]\n  name = Global Name\n', encoding='utf-8')
+original = global_config.read_bytes()
+before = cfg.read_bytes()
+assert not first('--vault-identity', '--apply')['applied']
+assert cfg.read_bytes() == before
+git(root, 'config', '--local', '--unset', 'user.email')
+assert first('--vault-identity', '--apply')['local_defaults'] == {'user.email':defaults['user.email']}
+assert git(root, 'config', '--get', 'user.name') == 'Global Name'
+assert global_config.read_bytes() == original
+inside = root / 'nested'
+(inside / VAULT.scope).mkdir(parents=True)
+before = cfg.read_bytes()
+first('--vault-identity', '--apply', success=False, OSK_VAULT_ROOT=str(inside))
+assert cfg.read_bytes() == before
+git(root, 'config', '--local', '--unset', 'user.email')
+global_config.write_text('[author]\n name = A\n email = a@example.invalid\n'
+                         '[committer]\n name = C\n email = c@example.invalid\n', encoding='utf-8')
+before = cfg.read_bytes()
+assert not first('--vault-identity', '--apply')['applied'] and cfg.read_bytes() == before
+other = home / 'another'
+git(root, 'init', '-q', '-b', 'main', str(other))
+global_config.unlink()
+other_cfg = other / '.git' / 'config'
+other_before = other_cfg.read_bytes()
+(cfg.parent / 'commondir').write_text(str(other_cfg.parent) + '\n', encoding='utf-8')
+first('--vault-identity', '--apply', success=False)
+assert cfg.read_bytes() == before and other_cfg.read_bytes() == other_before
+''')
+
+    def test_first_project_is_local_empty_and_has_its_own_root_commit(self):
+        self.check_case(FIRST_PROJECT + r'''
+folder = home / '공부'
+before = (root / '.git/config').read_bytes()
+plan = first('--project', folder)
+assert plan['project'] == folder.name and not plan['applied'] and not folder.exists()
+rep = first('--project', folder, '--apply', GIT_DIR=str(root / '.git'), GIT_WORK_TREE=str(root))
+assert rep['applied'] and rep['created'] and rep['commit'] == git(folder, 'rev-parse', 'HEAD')
+assert git(folder, 'branch', '--show-current') == 'main' and git(folder, 'rev-list', '--count', 'HEAD') == '1'
+assert git(folder, 'log', '-1', '--format=%an <%ae>') == 'OSK User <osk@users.invalid>'
+assert not git(folder, 'remote') and not git(folder, 'ls-tree', 'HEAD')
+assert not global_config.exists() and not VAULT.routing.exists()
+assert before == (root / '.git/config').read_bytes() and not git(root, 'branch', '--list')
+first('--project', folder, '--apply', success=False)
+assert rep['commit'] == git(folder, 'rev-parse', 'HEAD')
+global_config.write_text('[user]\n  name = Chosen\n  email = chosen@example.invalid\n', encoding='utf-8')
+second = home / 'other'
+assert first('--project', second, '--apply')['local_defaults'] == {}
+assert git(second, 'log', '-1', '--format=%an <%ae>') == 'Chosen <chosen@example.invalid>'
+assert 'user.' not in git(second, 'config', '--local', '--list')
+''')
+
+    def test_first_project_refuses_existing_git_unsafe_paths_and_routing_collisions(self):
+        self.check_case(FIRST_PROJECT + r'''
+existing = home / 'existing'
+existing.mkdir()
+marker = existing / 'keep'
+marker.write_bytes(b'unchanged')
+git(existing, 'init', '-q', '-b', 'main')
+for row in [dict(kind='bind', session='School', scope='W1'),
+            dict(kind='alias', session='old', canonical='renamed')]:
+    core.ledger_append(VAULT.routing, row)
+before = VAULT.routing.read_bytes()
+for folder in [root / 'inside', existing, existing / 'inside', home / 'missing' / 'topic',
+               home / 'School', home / 'school', home / 'old', home / 'renamed',
+               home / 'Desktop', home / '.hidden', home / 'bad&name', home / ('a' * 32),
+               home / 'dir' / '..' / 'escape', Path('relative')]:
+    first('--project', folder, '--apply', success=False)
+    assert folder == existing or not folder.exists(), folder
+assert not (home / 'missing').exists() and not (home / 'escape').exists()
+assert before == VAULT.routing.read_bytes() and marker.read_bytes() == b'unchanged'
+if os.name != 'nt':
+    link = home / 'link'
+    link.symlink_to(root, target_is_directory=True)
+    first('--project', link / 'redirect', '--apply', success=False)
+    assert not (root / 'redirect').exists()
+VAULT.routing.write_bytes(b'{broken')
+first('--project', home / 'new', '--apply', success=False)
+assert not (home / 'new').exists() and not global_config.exists()
+''')
+
     def test_the_launcher_runs_osk_cli_with_the_vaults_python_from_anywhere(self):
         """`osk-cli.cmd` / `osk-cli.sh` in the vault root: the vault's `.venv` Python, the engine on
         PYTHONPATH, the arguments as given, whatever the working directory. A stand-in `osk.cli`
@@ -179,7 +304,7 @@ class SetupTests(unittest.TestCase):
             self.assertEqual(Path(out['path']).resolve(), (root / '_governance' / '_engine').resolve(), out)
             self.assertEqual(out['argv'], ['search', 'two words', '--json'], out)
 
-    def test_confirmed_apply_touches_only_this_vaults_entries_and_is_idempotent(self):
+    def test_single_apply_touches_only_this_vaults_entries_and_is_idempotent(self):
         self.check_case(r'''
 fake_clis()
 baseline()
@@ -198,16 +323,17 @@ c, x = rep['hosts']
 assert (c['harness'], c['mcp']['action'], x['mcp']['action']) == ('claude', 'add', 'add'), rep
 assert set(c['hooks']['events'].values()) == {'add'} and 'content' not in c['hooks'], c
 assert any('/elsewhere/' in n for n in c['hooks']['notes']), c['hooks']
-assert harness.get('codex').trust in rep['human'], rep['human']
+assert any('/hooks' in step and 'SessionStart, UserPromptSubmit, Stop' in step for step in rep['human']), rep
 assert settings.read_bytes() == original and not calls() and not (codex_home / 'hooks.json').exists()
-# --apply asks first; the same command within the hour applies.
-rep, code = S.run(VAULT, apply=True)
-assert code == 2 and rep['approval_required'] and rep['instruction'], rep
-assert settings.read_bytes() == original and not calls()
+# A normal install never creates or consumes the uninstall ticket.
+ticket = core.local_lock_path(S.TICKET, root)
+assert not ticket.exists()
 rep, code = S.run(VAULT, apply=True)
 assert code == 0 and rep['ok'] and rep['applied'], rep
+assert not ticket.exists() and 'approval_required' not in rep
 assert 'settings applied' in rep['note'] and 'awaiting verification of the first turn' in S.text(rep), rep
 assert '“Verify OSK activation”' in S.text(rep) and 'setup.py doctor --harness claude --verify' in S.text(rep)
+assert 'MCP verified' in S.text(rep) and 'both checks succeed' in S.text(rep)
 assert 'When you first use' in S.text(rep) and 'setup.py doctor --harness codex --verify' in S.text(rep)
 applied = {host: runs.evidence(VAULT, host)['since'] for host in ('claude', 'codex')}
 kept = read(settings)
@@ -220,7 +346,10 @@ backups = [Path(b) for b in rep['backups']]
 assert [b.read_bytes() for b in backups if b.parent == claude_home] == [original], rep['backups']
 codex_hooks = read(codex_home / 'hooks.json')['hooks']
 assert codex_hooks['SessionStart'][0]['hooks'][0]['statusMessage'].startswith('osk:'), codex_hooks
-assert codex_hooks['SessionStart'][0]['matcher'] == 'startup|resume|clear|compact', codex_hooks
+matcher = codex_hooks['SessionStart'][0]['matcher']
+assert matcher == 'startup|resume|clear|compact|fork', codex_hooks
+assert 'fork' in harness.get('codex').fires_on('start', matcher)
+assert 'fork' not in harness.get('claude').fires_on('start', None)
 added = [c for c in calls() if c[1:3] == ['mcp', 'add']]
 assert [c[0] for c in added] == ['claude', 'codex'], calls()
 assert all(c[-4:] == [vpy.as_posix(), server.as_posix(), '--harness', c[0]] for c in added), added
@@ -237,7 +366,8 @@ for name in ('claude', 'codex'):
 before = (len(calls()), sorted(p.name for p in claude_home.iterdir()))
 rep, code = S.run(VAULT, apply=True)
 assert code == 0 and not rep['changes'] and rep['applied'] is False, rep
-assert 'already connected' not in rep['note'] and 'Verify activation' in rep['note'] and '/hooks' in S.text(rep), rep
+assert 'already connected' not in rep['note'] and 'Verify activation' in rep['note'], rep
+assert not any('/hooks' in step for step in rep['human']), rep
 assert all(runs.evidence(VAULT, host)['since'] == t for host, t in applied.items())
 assert all(v == 'keep' for h in rep['hosts'] for v in h['hooks']['events'].values()), rep
 assert (len(calls()), sorted(p.name for p in claude_home.iterdir())) == before
@@ -250,7 +380,6 @@ for group in data['hooks']['SessionStart']:
 settings.write_text(json.dumps(data), encoding='utf-8')
 rep, _ = S.run(VAULT)
 assert rep['hosts'][0]['hooks']['events']['SessionStart'] == 'replace', rep['hosts'][0]
-S.run(VAULT, apply=True)
 rep, code = S.run(VAULT, apply=True)
 assert code == 0 and rep['ok'], rep
 assert len(osk_entries(read(settings), 'start')) == 1 and '/old/python' not in settings.read_text(encoding='utf-8')
@@ -288,6 +417,228 @@ for name in ('claude', 'codex'):
     assert not harness.get(name).registrations()[0], name
 ''')
 
+    def test_codex_split_registration_plans_only_uncovered_sources(self):
+        self.check_case(r'''
+codex = harness.get('codex')
+path, config = codex.hook_files()
+data = S._hooks(VAULT, codex, False)['content']
+group = data['hooks']['SessionStart'][0]
+group['matcher'] = 'startup|resume|clear|compact'
+group['hooks'][0]['timeout'] = 60
+cmd = json.dumps(group['hooks'][0]['command'])
+path.write_text(json.dumps(data), encoding='utf8')
+def other(matcher):
+    config.write_text(f'[[hooks.SessionStart]]\nmatcher="{matcher}"\n[[hooks.SessionStart.hooks]]\n'
+                      f'type="command"\ncommand={cmd}\ntimeout=30\n', encoding='utf8')
+other('fork')
+saved = [p.read_bytes() for p in (path,config)]
+with mock.patch.object(base, 'read_config', wraps=base.read_config) as load:
+    plan = S._hooks(VAULT, codex, False)
+    load.assert_called_once_with(config)  # hooks.json is already open for the edit.
+assert not plan['changed'] and 'review' not in plan, plan
+assert [p.read_bytes() for p in (path,config)] == saved
+config.write_text('', encoding='utf8')
+add = S._hooks(VAULT, codex, False)
+assert add['review'] == ['SessionStart (fork)']
+assert add['content']['hooks']['SessionStart'][0] == group
+other('fork')
+assert not S._write_hooks(VAULT, codex, add, False, 'test')['ok']
+assert path.read_bytes() == saved[0]
+del data['hooks']['SessionStart']
+path.write_text(json.dumps(data), encoding='utf8')
+add = S._hooks(VAULT, codex, False)
+assert add['review'] == ['SessionStart (startup|resume|clear|compact)'], add
+assert add['content']['hooks']['SessionStart'][0]['matcher'] == group['matcher']
+path.write_text(json.dumps(add['content']), encoding='utf8')
+assert not S._hooks(VAULT, codex, False)['changed']
+config.write_text('[',encoding='utf8')
+assert 'error' in S._hooks(VAULT, codex, False)
+''')
+
+    def test_codex_split_registration_repairs_only_stale_local_start(self):
+        self.check_case(r'''
+codex = harness.get('codex')
+path, config = codex.hook_files()
+data = S._hooks(VAULT, codex, False)['content']
+group = data['hooks']['SessionStart'][0]
+group['matcher'] = 'startup|resume|clear|compact'
+command = group['hooks'][0]['command']
+group['hooks'][0]['command'] = command.replace(vpy.as_posix(), (root / 'gone' / 'python').as_posix())
+path.write_text(json.dumps(data), encoding='utf8')
+external = ('[[hooks.SessionStart]]\nmatcher="fork"\n[[hooks.SessionStart.hooks]]\n'
+            f'type="command"\ncommand={json.dumps(command)}\ntimeout=30\n').encode()
+config.write_bytes(external)
+repair = S._hooks(VAULT, codex, False)
+assert repair['events']['SessionStart'] == 'replace', repair
+assert repair['review'] == ['SessionStart (startup|resume|clear|compact)'], repair
+assert S._write_hooks(VAULT, codex, repair, False, 'test')['ok']
+group['hooks'][0]['command'] = command
+assert read(path) == data and config.read_bytes() == external
+again = S._hooks(VAULT, codex, False)
+assert not again['changed'] and 'review' not in again, again
+# A trusted local group after the broken one must keep both its matcher and its position.
+resume = {**group, 'matcher': 'resume'}
+stale = {**group, 'hooks': [{**group['hooks'][0], 'timeout': 1}]}
+data['hooks']['SessionStart'] = [stale, resume]
+path.write_text(json.dumps(data), encoding='utf8')
+repair = S._hooks(VAULT, codex, False)
+assert repair['review'] == ['SessionStart (startup|clear|compact)'], repair
+assert repair['content']['hooks']['SessionStart'] == [{**group, 'matcher': 'startup|clear|compact'}, resume]
+config.write_bytes(external + b'enabled=false\n')
+assert not S._hooks(VAULT, codex, False)['changed']
+''')
+
+    def test_codex_repairs_multiple_hooks_without_moving_trust_keys(self):
+        self.check_case(r'''
+codex = harness.get('codex')
+path, config = codex.hook_files()
+data = S._hooks(VAULT, codex, False)['content']
+hook = data['hooks']['SessionStart'][0]['hooks'][0]
+stale = {**hook, 'timeout': 1}
+neighbor = {'type':'command', 'command':'echo other'}
+groups = data['hooks']['SessionStart'] = [
+    {'matcher':'startup', 'hooks':[stale]},
+    {'matcher':'clear|compact', 'hooks':[stale]},
+    {'matcher':'resume', 'hooks':[hook]}]
+path.write_text(json.dumps(data), encoding='utf8')
+key = json.dumps(str(path) + ':session_start:2:0')
+external = ('[[hooks.SessionStart]]\nmatcher="fork"\n[[hooks.SessionStart.hooks]]\n'
+            f'type="command"\ncommand={json.dumps(hook["command"])}\ntimeout=30\n'
+            f'[hooks.state.{key}]\ntrusted_hash="fixture"\n').encode()
+config.write_bytes(external)
+def resume():
+    return next(h for h in codex.registrations()[1] if h['matcher'] == 'resume')
+before = resume()
+repair = S._hooks(VAULT, codex, False)
+assert S._write_hooks(VAULT, codex, repair, False, 'test')['ok']
+assert resume() == before and before['trusted_hash'] == 'fixture', (before, resume())
+assert repair['review'] == ['SessionStart (startup)', 'SessionStart (clear|compact)'], repair
+assert read(path)['hooks']['SessionStart'] == [{**g, 'hooks':[hook]} for g in groups]
+assert config.read_bytes() == external and not S._hooks(VAULT, codex, False)['changed']
+# An unrelated command can share the group if its matcher does not change.
+groups[0]['hooks'].append(neighbor)
+path.write_text(json.dumps(data), encoding='utf8')
+repair = S._hooks(VAULT, codex, False)
+assert repair['content']['hooks']['SessionStart'][0]['hooks'] == [hook, neighbor]
+# Narrowing this shared matcher would also change when the other command runs.
+groups[0]['matcher'] = 'startup|fork'
+path.write_text(json.dumps(data), encoding='utf8')
+plan = S.plan(VAULT, ['codex'])
+report = plan['hosts'][0]['hooks']
+assert not report['changed'] and 'review' not in report, report
+assert any('manually' in s and 'SessionStart' in s and 'group 1' in s for s in plan['human']), plan['human']
+assert read(path) == data and config.read_bytes() == external
+''')
+
+    def test_codex_upgrade_preserves_trusted_start_groups_and_adds_only_fork(self):
+        self.check_case(r'''
+# Preserve the exact groups and positions already trusted on a pre-fork installation.
+codex = harness.get('codex')
+path = codex_home / 'hooks.json'
+old = S._hooks(VAULT, codex, False)['content']
+old['hooks']['SessionStart'][0]['matcher'] = 'startup|resume|clear|compact'
+old['hooks']['SessionStart'].append({'hooks': [{'type':'command', 'command':'echo other'}]})
+path.write_text(json.dumps(old), encoding='utf-8')
+plan = S._hooks(VAULT, codex, False)
+assert plan['events'] == {'SessionStart':'add', 'UserPromptSubmit':'keep', 'Stop':'keep'}, plan
+assert plan['review'] == ['SessionStart (fork)']
+steps = S._human(VAULT, [{'harness':'codex', 'mcp':{}, 'hooks':plan, 'title':'Codex'}], None, False, {})
+assert any('/hooks' in step and 'SessionStart (fork)' in step and 'Stop' not in step for step in steps), steps
+groups = plan['content']['hooks']['SessionStart']
+assert groups[:-1] == old['hooks']['SessionStart'] and groups[-1] == {**groups[0], 'matcher':'fork'}
+path.write_text(json.dumps(plan['content']), encoding='utf-8')
+assert not S._hooks(VAULT, codex, False)['changed']
+assert 'review' not in S._hooks(VAULT, codex, False)
+assert any('No trust record for SessionStart (fork)' in n for n in S._hooks(VAULT, codex, False)['notes'])
+config = codex_home / 'config.toml'
+config.write_text(''.join(f'[hooks.state.{json.dumps(h["trust_key"])}]\ntrusted_hash="fixture"\n'
+                          for h in codex.registrations()[1]), encoding='utf8')
+assert not S._hooks(VAULT, codex, False).get('notes')
+assert S._hooks(VAULT, codex, True)['content']['hooks']['SessionStart'] == [groups[1]]
+shared = read(path)
+shared['hooks']['SessionStart'][0]['hooks'].insert(0, {'type':'command', 'command':'echo unrelated'})
+path.write_text(json.dumps(shared), encoding='utf-8')
+left = S._hooks(VAULT, codex, True)['content']['hooks']['SessionStart']
+assert left == [{'matcher':groups[0]['matcher'], 'hooks':[{'type':'command', 'command':'echo unrelated'}]}, groups[1]], left
+path.write_text(json.dumps(plan['content']), encoding='utf-8')
+# Do not reset a disabled group while updating another event in the same file.
+disabled = read(path)
+disabled['hooks']['SessionStart'][-1]['hooks'][0]['enabled'] = False
+del disabled['hooks']['Stop']
+path.write_text(json.dumps(disabled), encoding='utf-8')
+new = S._hooks(VAULT, codex, False)
+assert new['review'] == ['Stop'] and new['content']['hooks']['SessionStart'] == disabled['hooks']['SessionStart']
+assert any('Disabled SessionStart' in n for n in new['notes'])
+path.write_text(json.dumps(plan['content']), encoding='utf-8')
+# Stale or overlapping entries still need a replacement.
+for change in ('stale', 'overlap'):
+    bad = read(path)
+    last = bad['hooks']['SessionStart'][-1]
+    if change == 'stale':
+        last['hooks'][0]['timeout'] = 1
+    else:
+        last['matcher'] = 'fork|resume'
+    path.write_text(json.dumps(bad), encoding='utf-8')
+    assert S._hooks(VAULT, codex, False)['events']['SessionStart'] == 'replace'
+    path.write_text(json.dumps(plan['content']), encoding='utf-8')
+''')
+
+    def test_codex_legacy_mcp_requires_manual_edit_even_before_a_policy_is_added(self):
+        self.check_case(r'''
+fake_clis()
+baseline()
+codex = harness.get('codex')
+path = codex_home / 'config.toml'
+args = f'args = ["{server.as_posix()}"]'
+original = (f'[mcp_servers.osk-system]\ncommand = "{vpy.as_posix()}"\n{args} # keep\n')
+policy = '[mcp_servers.osk-system.tools.overview]\napproval_mode = "approve"\n'
+latest = (original + policy.replace('approve', 'prompt') + '[other]\nvalue = "do-not-print"\n').encode()
+for before in (original + policy, original):
+    path.write_bytes(before.encode())
+    plan = S.plan(VAULT, ['codex'])
+    action = plan['hosts'][0]['mcp']
+    assert 'manual_edit' in action and 'content' not in action and 'run' not in action, action
+    assert '--harness' in action['manual_edit'] and 'restart Codex' in action['manual_edit']
+    assert 'manual edit required' in S.text(S.report(plan))
+    # A policy can change after the last check. Setup must never replace this file or remove the server.
+    path.write_bytes(latest)
+    with mock.patch.object(S, '_write_mcp', side_effect=AssertionError('unexpected MCP write')):
+        result = S._apply(VAULT, plan)
+    assert result['ok'] and path.read_bytes() == latest, result
+    assert calls() == [['codex', 'login', 'status']], calls()
+    assert not S._hooks(VAULT, codex, False)['changed']
+    assert 'do-not-print' not in str(S.report(S.plan(VAULT, ['codex'])))
+path.write_bytes(latest.replace(args.encode(), (args[:-1] + ', "--harness", "codex"]').encode()))
+assert S._mcp(VAULT, codex, False)['action'] == 'keep'
+''')
+
+    def test_mcp_write_preserves_policy_changes_after_backup(self):
+        self.check_case(r'''
+fake_clis()
+latest = b'{"mcpServers":{"other":{"command":"node","disabled":true}}}'
+backup = S._backup
+def edit_after_backup(path, stamp):
+    saved = backup(path, stamp)
+    path.write_bytes(latest)
+    return saved
+
+host = harness.get('kiro')
+for before in (b'{}', None):
+    path = host.mcp_target()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if before is None:
+        path.unlink()
+    else:
+        path.write_bytes(before)
+    approved = S._mcp(VAULT, host, False)
+    with mock.patch.object(S, '_backup', side_effect=edit_after_backup):
+        result = S._write_mcp(VAULT, host, approved, False, 'race')
+    assert path.read_bytes() == latest and not calls(), result
+    assert not result['ok'] and 'Re-plan setup' in result['error'], result
+    if before is not None:
+        assert Path(result['backup']).read_bytes() == before
+''')
+
     def test_legacy_cli_labels_do_not_reset_user_policy(self):
         self.check_case(r'''
 fake_clis()
@@ -309,7 +660,6 @@ rep, code = S.run(VAULT, apply=True, only=['claude'])
 assert code == 0 and not rep['applied'] and not calls() and path.read_bytes() == before, rep
 assert '--harness' in rep['hosts'][0]['mcp']['manual_edit'] and 'do-not-print' not in str(rep), rep
 put()
-assert S.run(VAULT, apply=True, only=['claude'])[1] == 2
 rep, code = S.run(VAULT, apply=True, only=['claude'])
 assert code == 0 and read(path)['mcpServers']['osk-system']['args'] == [server.as_posix(), '--harness', 'claude']
 since = runs.evidence(VAULT, 'claude')['since']
@@ -323,6 +673,10 @@ for flags in ({'fork': False}, {'uninstall': True}):
         self.check_case(r'''
 fake_clis()
 baseline()
+with mock.patch.object(sys.stdin, 'isatty', return_value=True), \
+     mock.patch('builtins.input', side_effect=['codex', '', 'n', 'n']), mock.patch('builtins.print'):
+    assert S.main(['--interactive']) == 1
+assert not calls() and not (codex_home / 'hooks.json').exists()
 with mock.patch.object(sys.stdin, 'isatty', return_value=True), \
      mock.patch('builtins.input', side_effect=['codex', '', 'n', 'y']), mock.patch('builtins.print') as shown:
     assert S.main(['--interactive']) == 0
@@ -342,7 +696,6 @@ assert code == 0 and mcp['action'] == 'add' and 'run' not in mcp, mcp
 assert mcp['manual'].startswith('codex mcp add osk-system -- '), mcp
 assert mcp['manual'].endswith('--harness codex'), mcp
 assert any(mcp['manual'] in step for step in rep['human']), rep['human']
-S.run(VAULT, apply=True, only=['codex'])
 rep, code = S.run(VAULT, apply=True, only=['codex'])
 assert code == 0 and rep['ok'] and (codex_home / 'hooks.json').is_file() and not calls(), rep
 # Unreadable settings are reported and left alone.
@@ -361,7 +714,6 @@ baseline()
 # tries to run `D/osk/...`.
 odd = Path('C:/R&D/osk/.venv/Scripts/python.exe' if os.name == 'nt' else '/R&D/osk/.venv/bin/python')
 with mock.patch.object(S, 'venv_python', lambda vault: odd):
-    S.run(VAULT, apply=True, only=['claude', 'codex'])
     rep, code = S.run(VAULT, apply=True, only=['claude', 'codex'])
     assert code == 0 and rep['ok'], rep
     added = [c for c in calls() if c[1:3] == ['mcp', 'add']]
@@ -397,26 +749,80 @@ if os.name == 'nt':
         (manual, r.stdout, r.stderr, calls()[-2:])
 ''')
 
+    def test_baseline_requires_the_installed_attestation_even_when_a_tag_is_reused(self):
+        self.check_case(r'''
+fake_clis()
+upstream = root.parent / 'official'
+manifest = upstream / '_governance/_engine/scripts/publish-manifest.txt'
+manifest.parent.mkdir(parents=True)
+manifest.write_bytes(b'MAP _governance/ -> _governance/\n')
+omitted = upstream / '.github/NOTICE'
+omitted.parent.mkdir()
+omitted.write_bytes(b'original')
+def release():
+    files = {p.relative_to(upstream).as_posix(): core.sha256_file(p) for p in (manifest, omitted)}
+    data = (json.dumps({'version': 'v6.3.0', 'files': files}, indent=1) + '\n').encode()
+    (upstream / 'release.json').write_bytes(data)
+    return data
+original = release()
+archive = Vault.open(root.parent / 'installation')
+local = archive.root / manifest.relative_to(upstream)
+local.parent.mkdir(parents=True)
+local.write_bytes(manifest.read_bytes())
+(archive.root / '.git').mkdir()
+att = archive.root / 'release.json'
+att.write_bytes(original)
+with (mock.patch.object(update_source, 'tag_exists', return_value=True),
+      mock.patch.object(update_source, 'fetch_git', return_value=upstream) as fetch):
+    # Installation archives omit .github but retain its entry in release.json.
+    plan = S._baseline(archive, False)
+    assert plan['state'] == 'record' and plan['attestation'] == core.sha256_bytes(original), plan
+    omitted.write_bytes(b'other contents under the same tag')
+    other = release()
+    rep, code = S.run(archive, only=['claude'], apply=True)
+    assert code == 1 and 'release.json' in rep['baseline']['error'], rep
+    assert not update_state.has_history(archive) and not calls() and not (claude_home / 'settings.json').exists()
+    omitted.write_bytes(b'original')
+    release()
+    att.write_bytes(other)
+    assert not S._record_baseline(archive, plan)['ok'] and not update_state.has_history(archive)
+    # A change during the updater's re-fetch must also invalidate the reviewed plan.
+    att.write_bytes(original)
+    def changed_during_fetch(*args):
+        att.write_bytes(other)
+        return upstream
+    with mock.patch.object(update_source, 'fetch_git', side_effect=changed_during_fetch):
+        assert not S._record_baseline(archive, plan)['ok'] and not update_state.has_history(archive)
+    att.write_bytes(original.replace(b'\n', b'\r\n'))
+    fetch.reset_mock()
+    plan = S._baseline(archive, False)
+    assert plan['state'] == 'record' and plan['attestation'] == core.sha256_bytes(original), plan
+    result = S._record_baseline(archive, plan)
+    assert fetch.call_count == 2, fetch.call_count  # preview once, then verify under the update lock
+    assert result['ok'] and update_state.current_version(archive) == 'v6.3.0', result
+    assert core.ledger_read(update_state.journal_path(archive))[-1]['attest'] == core.sha256_bytes(original)
+''')
+
     def test_the_baseline_is_bound_to_the_update_plan(self):
         self.check_case(r'''
 fake_clis()
 (root / 'release.json').write_text(json.dumps({'version': 'v4.0.0', 'files': {}}), encoding='utf-8')
 ticket = core.local_lock_path(update.CONFIRMATION, VAULT.root)
+ticket.write_bytes(b'unrelated pending update')
 state, applied = {'id': 'r1'}, []
-def fake_run(vault, source=None, ref=None, bundle=None, apply=False, adopt=False):
+def fake_run(vault, source=None, ref=None, bundle=None, apply=False, adopt=False, baseline_review_id=None):
     # The updater's own gate: under its lock it plans again and applies only the confirmed plan.
     # A pending drift lands on the next call, whether a plan or that locked re-plan.
     if 'drift' in state:
         state['id'] = state.pop('drift')
-    plan = {'review_id': state['id'], 'files': 133, 'rebaseline': ['a'], 'add': [], 'update': [],
+    plan = {'ok': True, 'approval_reasons': state.get('reasons', []),
+            'version': ref, 'origin': {'kind': 'official'}, 'attestation': core.sha256_file(root / 'release.json'),
+            'review_id': state['id'], 'files': 133, 'rebaseline': ['a'], 'add': [], 'update': [],
             'conflict': [], 'governance': {'protect': 'establish'}}
     if not apply:
         return plan
-    pending = json.loads(ticket.read_text(encoding='utf-8')) if ticket.is_file() else {}
-    if pending.get('review_id') != plan['review_id']:
-        update.confirm(VAULT, plan['review_id'])
-        return {**plan, 'ok': False, 'approval_required': True}
-    ticket.unlink()
+    if baseline_review_id != plan['review_id']:
+        raise update_state.UpdateError('The plan changed after confirmation')
     applied.append(plan['review_id'])
     baseline()
     return {'ok': True, 'governance_protected': 'established'}
@@ -425,25 +831,30 @@ def drifting(vault, b):
     state['drift'] = 'r2'
     return record(vault, b)
 with mock.patch.object(S.update, 'run', fake_run):
-    # The release plan changes after the user confirmed this setup plan, before the baseline
-    # step (PR #106 review): nothing is applied and no confirmation of the unseen plan is left.
-    S.run(VAULT, apply=True, only=['claude'])
+    for reasons in (['pending'], ['unattested'], ['custom_source'], None):
+        state['reasons'] = reasons
+        rep, code = S.run(VAULT, apply=True, only=['claude'])
+        assert code == 1 and rep['baseline']['approval_reasons'] == reasons and not calls(), rep
+    state.pop('reasons')
+    # A changed release plan aborts the entire installation before touching host files.
     with mock.patch.object(S, '_record_baseline', drifting):
         rep, code = S.run(VAULT, apply=True, only=['claude'])
     step = rep['steps'][0]
     assert code == 1 and step['step'] == 'baseline' and not step['ok'] and 'changed after confirmation' in step['error'], rep
-    assert not applied and update_state.current_version(VAULT) is None and not ticket.exists(), (applied, ticket)
-    # Planned and confirmed again, that plan is applied, through one call to the updater.
+    assert not applied and update_state.current_version(VAULT) is None
+    assert not calls() and not (claude_home / 'settings.json').exists() and not rep['applied']
+    assert ticket.read_bytes() == b'unrelated pending update'
+    # A stable release plan is applied by one setup invocation.
     rep, _ = S.run(VAULT, only=['claude'])
     b = rep['baseline']
     assert (b['state'], b['version'], b['review_id'], b['governance']) == ('record', 'v4.0.0', 'r2', 'establish'), b
     assert any('update.jsonl' in step for step in rep['human']), rep['human']
-    S.run(VAULT, apply=True, only=['claude'])
     rep, code = S.run(VAULT, apply=True, only=['claude'])
     step = rep['steps'][0]
     assert code == 0 and step == {'step': 'baseline', 'ok': True, 'current': 'v4.0.0',
                                   'governance_protected': 'established'}, rep
     assert applied == ['r2'], applied
+    assert ticket.read_bytes() == b'unrelated pending update'
 # Once recorded, the baseline is not planned again.
 rep, _ = S.run(VAULT, only=['claude'])
 assert rep['baseline'] == {'state': 'recorded', 'current': 'v4.0.0'}, rep['baseline']
@@ -526,6 +937,9 @@ def run_boot(*args):
 code, out, err = run_boot()
 rep = json.loads(out)
 assert code == 0 and rep['state'] == 'missing' and not (root / '.venv').exists(), (out, err)
+assert 'install immediately' in rep['next'] and '--interactive' in rep['next'], rep
+code, out, err = run_boot('--harness', 'claude', '--hooks-only', '--apply')
+assert code == 1 and json.loads(out)['state'] == 'missing' and not (root / '.venv').exists(), (out, err)
 # A venv that can import the server's packages is used as it is.
 venv.EnvBuilder(system_site_packages=True, with_pip=False).create(root / '.venv')
 if sys.prefix != sys.base_prefix:
@@ -537,8 +951,256 @@ if sys.prefix != sys.base_prefix:
 code, out, err = run_boot()
 rep = json.loads(out)
 assert code == 0 and rep['python'] == str(vpy) and rep['root'] == str(root), (out, err)
+# An installed legacy vault can still run doctor and hooks-only before normal setup stages a receipt.
+import shutil
+shutil.copytree(boot.parents[1], engine, dirs_exist_ok=True, ignore=shutil.ignore_patterns('tests', '__pycache__'))
+boot = engine / 'scripts/setup.py'
 code, out, err = run_boot('doctor', '--json')
 assert code == 0 and 'hosts' in json.loads(out), (out, err)
+code, out, err = run_boot('--harness', 'claude', '--hooks-only')
+assert code == 0 and json.loads(out)['changes'] and not (claude_home / 'settings.json').exists(), (out, err)
+code, out, err = run_boot('--harness', 'claude', '--hooks-only', '--apply')
+assert code == 0 and json.loads(out)['applied'] and (claude_home / 'settings.json').is_file(), (out, err)
+assert not (root / '.osk/active-env.json').exists()
+''')
+
+    def test_hooks_only_preserves_other_files_trust_custom_hooks_and_fork_opt_out(self):
+        self.check_case(r'''
+fake_clis()
+fork = root / '.osk' / 'response-growth.json'
+fork.parent.mkdir(exist_ok=True)
+fork.write_bytes(b'{"codex":null, "claude":false}')
+ticket = core.local_lock_path(S.TICKET, root)
+ticket.write_bytes(b'pending other plan')
+config = codex_home / 'config.toml'
+codex = harness.get('codex')
+config.write_text(f"""
+[mcp_servers.osk-system]
+command = {json.dumps(vpy.as_posix())}
+args = [{json.dumps(server.as_posix())}, "--harness", "codex"]
+[hooks.state."existing"]
+trusted_hash = "untouched"
+[[hooks.SessionStart]]
+matcher = "startup"
+[[hooks.SessionStart.hooks]]
+type = "command"
+command = {json.dumps(S._command(VAULT, codex, 'start'))}
+""", encoding='utf-8')
+path = codex_home / 'hooks.json'
+group = codex.hook_group('input', S._command(VAULT, codex, 'input'))
+group['hooks'][0].update(timeout=90, statusMessage='keep my message')
+other = {'hooks': [{'type': 'command', 'command': 'echo unrelated'}]}
+settings = {'hooks': {'UserPromptSubmit': [group], 'Stop': [other]}, 'misc': 'not-for-output'}
+path.write_text(json.dumps(settings), encoding='utf-8')
+before = {p: p.read_bytes() for p in (fork, ticket, config, path)}
+args = dict(only=['codex'], hooks_only=True)
+with mock.patch.object(base, 'read_config', wraps=base.read_config) as read_config:
+    rep, code = S.run(VAULT, **args)
+assert [c.args[0] for c in read_config.call_args_list] == [config], read_config.call_args_list
+assert code == 0 and rep['changes'] and not rep['applied'] and 'not-for-output' not in str(rep), rep
+assert rep['hosts'][0]['hooks']['events'] == {'SessionStart':'keep','UserPromptSubmit':'keep','Stop':'add'}, rep
+assert 'fork' in S.text(rep) and 'Existing matchers are unchanged' in S.text(rep), rep
+assert all(p.read_bytes() == b for p,b in before.items()) and not runs.evidence(VAULT, 'codex')
+rep, code = S.run(VAULT, apply=True, **args)
+assert code == 0 and rep['applied'] and not rep.get('approval_required') and '/hooks' in S.text(rep), rep
+assert 'doctor --harness codex --verify' in S.text(rep) and 'not-for-output' not in str(rep), rep
+assert [Path(f).read_bytes() for f in rep['backups']] == [before.pop(path)]
+now = read(path)
+assert now['hooks']['Stop'].pop() == codex.hook_group('stop', S._command(VAULT, codex, 'stop'))
+assert now == settings, now
+assert all(p.read_bytes() == b for p,b in before.items()) and not calls()
+assert not (claude_home / 'settings.json').exists() and not update_state.journal_path(VAULT).exists()
+since = runs.evidence(VAULT, 'codex')['since']
+rep, code = S.run(VAULT, apply=True, **args)
+assert code == 0 and not rep['applied'] and not rep['changes'] and not rep['backups'], rep
+assert runs.evidence(VAULT, 'codex')['since'] == since
+''')
+
+    def test_hooks_only_keeps_kiro_order_and_antigravity_sections(self):
+        self.check_case(r'''
+for host in ['kiro', 'antigravity']:
+    adapter = harness.get(host)
+    path = adapter.hook_files()[0]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if host == 'kiro':
+        old = [{'name': str(i), 'trigger': t, 'action': {'type': 'command', 'command': 'echo x'}}
+               for i,t in enumerate(['Stop', 'SessionStart', 'Stop'])]
+        settings = {'version':'v1', 'hooks': old}
+        elsewhere = path.with_name('custom.json')
+        elsewhere.write_text(json.dumps({'version':'v1', 'hooks': adapter.hook_group(
+            'stop', S._command(VAULT, adapter, 'stop'))['hooks']}), encoding='utf-8')
+        original = elsewhere.read_bytes()
+    else:
+        settings = {'other': {'enabled':False, 'tags':['keep']}, 'osk-system': {'enabled':True, 'other':[]}}
+    path.write_text(json.dumps(settings), encoding='utf-8')
+    rep, code = S.run(VAULT, only=[host], hooks_only=True, apply=True)
+    assert code == 0 and rep['applied'], rep
+    updated = read(path)
+    if host == 'kiro':
+        assert updated['hooks'][:3] == old and len(updated['hooks']) == 5 and elsewhere.read_bytes() == original
+    else:
+        assert updated['other'] == settings['other'] and updated['osk-system']['other'] == []
+    assert not adapter.mcp_target().exists()
+    assert len([h for h in adapter.registrations()[1] if any(
+        base.mentions(h['tokens'], hooks_dir / name) for name in base.SCRIPTS.values())]) == 3
+    assert not S.run(VAULT, only=[host], hooks_only=True, apply=True)[0]['applied']
+''')
+
+    def test_hooks_only_refuses_conflicts_and_disabled_settings_without_writes(self):
+        self.check_case(r'''
+claude = harness.get('claude')
+path = claude.hook_files()[0]
+def reject(host):
+    rep, code = S.run(VAULT, only=[host], hooks_only=True, apply=True)
+    assert code == 1 and rep['errors'] and not rep['applied'] and not rep['backups'], rep
+    assert not runs.evidence(VAULT, host)
+start = claude.hook_group('start', S._command(VAULT, claude, 'start'))
+foreign = claude.hook_group('start', 'python /other/_governance/_engine/scripts/hooks/claude_session_start.py')
+for data in [{'disableAllHooks':True}, {'hooks': {'Stop': {}}}, {'hooks': {'Stop':[{'hooks':[None]}]}},
+             {'hooks': {'SessionStart': [foreign]}}, {'hooks': {'SessionStart': [start, start]}},
+             {'hooks': {'SessionStart': [{**start, 'enabled':False}]}}]:
+    path.write_text(json.dumps(data), encoding='utf-8')
+    before = path.read_bytes()
+    reject('claude')
+    assert path.read_bytes() == before
+path.write_bytes(b'{"hooks": {}, "hooks": {}}')
+reject('claude')
+path.unlink()
+claude.mcp_target().write_bytes(b'{"mcpServers":{"osk-system":{"command":"/another/vault"}}}')
+reject('claude')
+claude.mcp_target().write_text(json.dumps({'mcpServers':{'osk-system':{
+    'command':vpy.as_posix(), 'args':[server.as_posix(), '--harness=codex']}}}), encoding='utf-8')
+reject('claude')
+assert not path.exists()
+for config in (b'[features]\nhooks = false', b'broken = '):
+    (codex_home / 'config.toml').write_bytes(config)
+    reject('codex')
+    assert not (codex_home / 'hooks.json').exists()
+agy = harness.get('antigravity').hook_files()[0]
+agy.parent.mkdir(parents=True)
+agy.write_bytes(b'{"osk-system":{"enabled":false}}')
+reject('antigravity')
+assert not list(home.rglob('*.osk-backup-*'))
+''')
+
+    def test_hooks_only_respects_concurrent_edits_and_rejects_combined_options(self):
+        self.check_case(r'''
+path = claude_home / 'settings.json'
+args = dict(only=['claude'], hooks_only=True, apply=True)
+for flags in [dict(only=[]), dict(only=['claude','codex']), dict(uninstall=True), dict(fork=True),
+              dict(fork=False), dict(schedule='codex'), dict(sync=True), dict(at='18:00')]:
+    rep, code = S.run(VAULT, **{**args, **flags})
+    assert code == 1 and not rep['applied'], rep
+for option in (['--interactive'], ['--at', '09:00']):
+    try:
+        S.main(['--hooks-only', '--harness','claude', *option])
+        assert False
+    except SystemExit as e:
+        assert e.code == 2
+assert not path.exists()
+path.write_bytes(b'{}')
+with mock.patch.object(S, '_backup', return_value=None):
+    rep, code = S.run(VAULT, **args)
+assert code == 1 and not rep['applied'] and path.read_bytes() == b'{}', rep
+path.unlink()
+for operation in ['atomic_create', 'atomic_write']:
+    real = getattr(core, operation)
+    def race(file, data, **kwargs):
+        assert file == path
+        file.write_bytes(b'{"disableAllHooks":true}')
+        real(file, data, **kwargs)
+    if operation == 'atomic_write':
+        path.write_bytes(b'{}')
+    with mock.patch.object(core, operation, race):
+        rep, code = S.run(VAULT, **args)
+    assert code == 1 and not rep['applied'] and path.read_bytes() == b'{"disableAllHooks":true}', rep
+    assert not runs.evidence(VAULT, 'claude')
+''')
+
+    def test_hooks_only_respects_tools_only_and_reviews_partial_startup_matchers(self):
+        self.check_case(r'''
+config = codex_home / 'config.toml'
+path = codex_home / 'hooks.json'
+args = dict(only=['codex'], hooks_only=True)
+for tail, text in [(['--tools-only'], '--tools-only'), (['--harness=codex'], 'two separate arguments'),
+                   (['--harness','claude'], 'two separate arguments')]:
+    original = (f'[mcp_servers.osk-system]\ncommand = {json.dumps(vpy.as_posix())}\n'
+                f'args = {json.dumps([server.as_posix(), *tail])}\n').encode()
+    config.write_bytes(original)
+    for apply in [False, True]:
+        rep, code = S.run(VAULT, apply=apply, **args)
+        assert code == 1 and text in rep['errors'][0] and not rep['applied'], rep
+        assert not path.exists() and config.read_bytes() == original
+config.unlink()
+codex = harness.get('codex')
+group = codex.hook_group('start', S._command(VAULT, codex, 'start'))
+existing = {'hooks':{'SessionStart':[{**group,'matcher':'resume'}]}}
+path.write_text(json.dumps(existing), encoding='utf-8')
+rep, code = S.run(VAULT, apply=True, **args)
+assert code == 1 and 'startup' in rep['errors'][0] and not rep['backups'], rep
+assert read(path) == existing and not runs.evidence(VAULT, 'codex')
+# Together the two custom groups include startup. Neither matcher may be widened or replaced.
+existing['hooks']['SessionStart'].append({**group,'matcher':'startup'})
+path.write_text(json.dumps(existing), encoding='utf-8')
+rep, code = S.run(VAULT, apply=True, **args)
+assert code == 0 and rep['applied'] and read(path)['hooks']['SessionStart'] == existing['hooks']['SessionStart']
+''')
+
+    def test_hooks_only_checks_recent_project_hooks_before_registering_globally(self):
+        self.check_case(r'''
+from osk.harness import activation as A
+path = claude_home / 'settings.json'
+args = dict(only=['claude'], hooks_only=True, apply=True)
+A.started(VAULT, 'claude', 'chat', 'proj', 'token', {'known':True, 'events':['start']})
+A.prompted(VAULT, 'claude', 'chat', 'proj', 0, 1, False)
+before = runs.evidence(VAULT, 'claude')
+rep, code = S.run(VAULT, **args)
+assert code == 1 and not rep['applied'] and not path.exists(), rep
+assert 'UserPromptSubmit' in rep['errors'][0] and 'SessionStart' not in rep['errors'][0], rep
+assert runs.evidence(VAULT, 'claude') == before
+with mock.patch.object(time, 'time', return_value=time.time() + 90000):
+    rep, code = S.run(VAULT, **args)
+    assert code == 0 and rep['applied'], rep
+# Removing an app-wide hook must not make a prior run look like a project registration.
+path.unlink()
+A.started(VAULT, 'claude', 'next', 'proj', 'token', {'known':True, 'events':['start']})
+rep, code = S.run(VAULT, **args)
+assert code == 0 and rep['applied'], rep
+''')
+
+    def test_fork_login_hints_only_check_approved_clis_and_discard_account_details(self):
+        self.check_case(r'''
+fake_clis()
+baseline()
+preview, code = S.run(VAULT)
+assert code == 0 and preview['review_id'] and not calls(), preview
+assert 'Sign in only if needed' in S.text(preview)
+applied, code = S.run(VAULT, apply=True)
+assert code == 0 and 'do-not-print' not in str(applied), applied
+assert 'Sign in' not in S.text(applied) and S.text(applied).count('fork doctor') == 2, applied
+assert [c for c in calls() if c[1] != 'mcp'] == [['claude', 'auth', 'status'], ['codex', 'login', 'status']]
+
+cli = (bin_dir / 'example').as_posix()
+fork = {'entries': {'claude': {'action': 'replace', 'path': cli}}}
+with mock.patch.object(S.subprocess, 'run') as query:
+    for case in ('[]', 'unreadable', '{"loggedIn":true,"authMethod":"api_key"}',
+                 '{"loggedIn":"false","authMethod":"claude.ai","subscriptionType":"pro"}'):
+        query.return_value = subprocess.CompletedProcess([], 0, case, 'do-not-print')
+        assert 'Sign in only if needed' in S._fork_human(fork, check_login=True)[0]
+    with mock.patch.dict(os.environ, OPENAI_API_KEY='do-not-print'):
+        query.return_value = subprocess.CompletedProcess([], 1, 'Logged in using ChatGPT', '')
+        assert not S._fork_signed_in('codex', cli)
+    kwargs = query.call_args.kwargs
+    assert kwargs['stdin'] == subprocess.DEVNULL and 0 < kwargs['timeout'] <= 2
+    assert 'OPENAI_API_KEY' not in kwargs['env']
+    query.side_effect = subprocess.TimeoutExpired('do-not-print', 2)
+    hints = S._fork_human(fork, check_login=True)
+    assert 'Sign in only if needed' in hints[0] and 'do-not-print' not in str(hints)
+    query.reset_mock()
+    assert not S._fork_signed_in('antigravity', cli)
+    assert not S._fork_human({'entries': {'claude': {'action':'keep', 'path':cli},
+                                         'codex': {'action':'replace', 'path':None}}}, check_login=True)
+    query.assert_not_called()
 ''')
 
     def test_fork_opt_out_persists_and_uses_foreground_review(self):
@@ -559,14 +1221,12 @@ assert rep['fork']['entries']['antigravity']['action'] == 'add', rep
 
 flags = ('--apply', '--harness', 'claude')
 config_file = response_growth.config_path(VAULT)
-assert cli(*flags)[1] == 2 and not config_file.exists()
+assert not config_file.exists()
 assert cli(*flags)[1] == 0 and Path(read(config_file)['claude']).is_file()
-assert cli(*flags, '--no-fork')[1] == 2 and read(config_file)['claude']
 assert cli(*flags, '--no-fork')[1] == 0 and read(config_file) == {'claude': None}
 assert cli(*flags)[1] == 0 and read(config_file) == {'claude': None}
 assert response_growth.check(VAULT, 'claude', None, None, str(root), ask=False)['mode'] == 'foreground'
 assert response_growth.check(VAULT, 'kiro', None, None, str(root), ask=False)['mode'] == 'foreground'
-assert cli(*flags, '--fork')[1] == 2
 assert cli(*flags, '--fork')[1] == 0 and Path(read(config_file)['claude']).is_file()
 
 with mock.patch.object(S, '_native_cli', return_value=None):
@@ -574,13 +1234,13 @@ with mock.patch.object(S, '_native_cli', return_value=None):
     assert rep['ok'] and rep['fork']['entries']['codex']['action'] == 'manual', rep
 ''')
 
-    def test_chosen_features_go_through_the_same_confirmation(self):
+    def test_chosen_features_apply_once_except_for_remote_destinations_and_uninstall(self):
         self.check_case(FAKE_SERVICES + r'''
 fake_clis()
 baseline()
-# The default install writes fork paths only after confirmation.
-rep, code = S.run(VAULT, apply=True)
-assert code == 2 and {n: e['action'] for n, e in rep['fork']['entries'].items()} == \
+# A preview never writes the default fork configuration.
+rep, code = S.run(VAULT)
+assert code == 0 and {n: e['action'] for n, e in rep['fork']['entries'].items()} == \
     {'claude': 'add', 'codex': 'add'}, rep.get('fork')
 assert any('auth login' in s for s in rep['human']) and any('fork doctor' in s for s in rep['human']), rep['human']
 rep, code = S.run(VAULT, apply=True)
@@ -595,9 +1255,9 @@ rep, code = S.run(VAULT, apply=True)
 assert code == 0 and not rep['changes'] and rep['fork']['entries']['claude'] == {'action': 'keep', 'path': str(mine)}, rep
 assert 'schedule' not in rep and 'sync' not in rep, rep
 # Daily run: the command is this vault's MCP only, the subscription only, no other tool.
-rep, code = S.run(VAULT, apply=True, schedule='claude', at='07:30')
+rep, code = S.run(VAULT, schedule='claude', at='07:30')
 argv = rep['schedule']['command']['argv']
-assert code == 2 and rep['schedule']['command']['action'] == 'add', rep
+assert code == 0 and rep['schedule']['command']['action'] == 'add' and not Fake.rows, rep
 assert argv[1] == '-p' and argv[argv.index('--permission-mode') + 1] == 'dontAsk', argv
 assert argv[argv.index('--allowedTools') + 1] == 'mcp__osk-system' and '--strict-mcp-config' in argv, argv
 assert json.loads(argv[argv.index('--settings') + 1]) == {'forceLoginMethod': 'claudeai'}, argv
@@ -612,11 +1272,11 @@ command_file = root / '.osk' / 'growth-command.json'
 assert code == 0 and rep['ok'] and read(command_file) == argv, rep
 assert Fake.rows[f'osk-growth-{services.tag(VAULT)}']['definition']['at'] == '07:30'
 # A new time replaces the task and keeps the command file, which may carry the user's edits.
-rep, code = S.run(VAULT, apply=True, schedule='claude', at='08:00')
-assert code == 2 and rep['schedule']['command']['action'] == 'keep' and rep['schedule']['task']['action'] == 'replace', rep
-# The confirmation covers the chosen features: 08:00 was asked, 09:30 was not.
+rep, code = S.run(VAULT, schedule='claude', at='08:00')
+assert code == 0 and rep['schedule']['command']['action'] == 'keep' and rep['schedule']['task']['action'] == 'replace', rep
+# Only the requested time is applied.
 rep, code = S.run(VAULT, apply=True, schedule='claude', at='09:30')
-assert code == 2 and Fake.rows[f'osk-growth-{services.tag(VAULT)}']['definition']['at'] == '07:30', rep
+assert code == 0 and Fake.rows[f'osk-growth-{services.tag(VAULT)}']['definition']['at'] == '09:30', rep
 rep, _ = S.run(VAULT, schedule='claude', at='25:00')
 assert not rep['ok'] and 'HH:MM' in rep['errors'][0], rep
 # setup writes no daily command for Codex; the user's own command file is used as it is.
@@ -634,8 +1294,6 @@ spare = rep['schedule']['claude_command']
 assert spare['action'] == 'add' and harness.get('claude').subscription_only(spare['argv']), spare
 assert rep['schedule']['command_files'] == [str(command_file), str(spare_file)], rep['schedule']
 assert 'Fallback Claude worker when Codex runs out of quota' in S.text(rep), S.text(rep)
-rep, code = S.run(VAULT, apply=True, schedule='codex')
-assert code == 2, rep
 rep, code = S.run(VAULT, apply=True, schedule='codex')
 assert code == 0 and rep['ok'] and read(spare_file) == spare['argv'] and read(command_file)[1] == 'exec', rep
 assert Fake.rows[f'osk-growth-{services.tag(VAULT)}']['definition']['argv'][-5:] == [
@@ -667,35 +1325,47 @@ rep, _ = S.run(VAULT, sync=True)
 assert rep['ok'] and rep['sync']['origin'] is None and rep['sync']['task']['action'] == 'add', rep
 assert rep['sync']['targets']['action'] == 'record', rep['sync']
 assert any('only commits locally' in s for s in rep['human']), rep['human']
+local = rep['sync']['targets_id']
+rep, code = S.run(VAULT, sync=True, apply=True)
+assert code == 0 and rep['ok'] and f'osk-sync-{services.tag(VAULT)}' in Fake.rows, rep
+targets = root / '.osk' / 'sync-targets.json'
+assert read(targets)['origin'] is None and read(targets)['push'] == []
+Fake.rows.pop(f'osk-sync-{services.tag(VAULT)}')
 git('remote', 'add', 'origin', 'git@github.com:LPAIU-CS/osk-system.git')
 rep, _ = S.run(VAULT, sync=True)
 assert not rep['ok'] and 'public upstream repository' in rep['errors'][0], rep
 bare = root.parent / 'private.git'
 git('remote', 'set-url', 'origin', str(bare))
 rep, _ = S.run(VAULT, sync=True)
-assert not rep['ok'] and 'push' in rep['errors'][0], rep      # the remote is not there yet
+assert rep['ok'] and rep['sync']['origin'] == str(bare), rep  # planning does not touch the remote
+selected = rep['sync']['targets_id']
+assert selected != local
+rep, code = S.run(VAULT, sync=True, apply=True, sync_targets=selected)
+assert code == 1 and 'push' in rep['errors'][0] and read(targets)['origin'] is None, rep
 subprocess.run(['git', 'init', '-q', '--bare', str(bare)], check=True, capture_output=True)
 # The recorded targets are the precondition of the registration: if they cannot be written, no daemon.
-S.run(VAULT, apply=True, sync=True)
 with mock.patch.object(S, '_write_targets', return_value={'step': 'sync 전송 대상', 'ok': False, 'error': 'disk'}):
-    rep, code = S.run(VAULT, apply=True, sync=True)
+    rep, code = S.run(VAULT, apply=True, sync=True, sync_targets=selected)
 assert code == 1 and f'osk-sync-{services.tag(VAULT)}' not in Fake.rows, rep
-rep, code = S.run(VAULT, apply=True, sync=True)
-assert code == 2 and rep['sync']['task']['action'] == 'add' and rep['sync']['origin'] == str(bare), rep
+for chosen in (None, local, None):
+    rep, code = S.run(VAULT, apply=True, sync=True, sync_targets=chosen)
+    assert code == 1 and not rep['applied'] and read(targets)['origin'] is None, rep
+assert rep['sync']['task']['action'] == 'add' and rep['sync']['origin'] == str(bare), rep
 assert any('private repo' in s for s in rep['human']), rep['human']
-rep, code = S.run(VAULT, apply=True, sync=True)
+rep, code = S.run(VAULT, apply=True, sync=True, sync_targets=selected)
 assert code == 0 and rep['ok'] and f'osk-sync-{services.tag(VAULT)}' in Fake.rows, rep
-targets = root / '.osk' / 'sync-targets.json'
 assert json.loads(targets.read_text(encoding='utf-8'))['origin'] == str(bare), rep
+rep, code = S.run(VAULT, apply=True, sync=True)
+assert code == 0 and not rep['changes'], rep
 # The transfer targets are part of what was confirmed: a changed origin is a change to confirm
 # again, even though the task registration is kept, and the recorded file follows.
 other = root.parent / 'other.git'
 subprocess.run(['git', 'init', '-q', '--bare', str(other)], check=True, capture_output=True)
 git('remote', 'set-url', 'origin', str(other))
 rep, code = S.run(VAULT, apply=True, sync=True)
-assert code == 2 and rep['sync']['task']['action'] == 'keep' and rep['sync']['targets']['action'] == 'record', rep['sync']
+assert code == 1 and rep['sync']['task']['action'] == 'keep' and rep['sync']['targets']['action'] == 'record', rep['sync']
 assert any('sync-targets' in s for s in rep['human']) and any('private repo' in s for s in rep['human']), rep['human']
-rep, code = S.run(VAULT, apply=True, sync=True)
+rep, code = S.run(VAULT, apply=True, sync=True, sync_targets=rep['sync']['targets_id'])
 assert code == 0 and json.loads(targets.read_text(encoding='utf-8'))['origin'] == str(other), rep
 # Uninstalling one feature leaves the hosts and the other features.
 import sync_daemon
@@ -736,7 +1406,6 @@ assert read(config_file) == {'claude': str(py)}
 fake_clis()
 baseline()
 S.run(VAULT, apply=True)
-S.run(VAULT, apply=True)
 git = lambda *a: subprocess.run(['git', '-C', str(root), *a], check=True, capture_output=True)
 git('add', '-A')
 git('-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-qm', 'vault')
@@ -750,15 +1419,40 @@ git('remote', 'add', 'origin', str(private))
 git('config', 'remote.origin.pushurl', 'https://github.com/lpaiu-cs/osk-system.git')
 rep, code = S.run(VAULT, apply=True, sync=True)
 assert code == 1 and 'public upstream repository' in rep['errors'][0] and not Fake.rows, rep
-# Every push target is shown and confirmed; a target added afterwards needs a new confirmation.
+# Preview and unapproved calls never contact the remote. Repetition does not grant consent.
 git('config', 'remote.origin.pushurl', str(private))
-rep, code = S.run(VAULT, apply=True, sync=True)
-assert code == 2 and rep['sync']['push'] == [str(private)], rep
+with mock.patch.object(S.update_source, 'git_unattended', side_effect=AssertionError('network')):
+    for apply in (False, True, True):
+        rep, code = S.run(VAULT, apply=apply, sync=True)
+        assert code == int(apply) and rep['sync']['push'] == [str(private)], rep
+        assert not Fake.rows and not core.local_lock_path(S.TICKET, root).exists()
+selected = rep['sync']['targets_id']
 git('config', '--add', 'remote.origin.pushurl', str(second))
-rep, code = S.run(VAULT, apply=True, sync=True)
-assert code == 2 and rep['sync']['push'] == [str(private), str(second)] and not Fake.rows, rep
+rep, code = S.run(VAULT, apply=True, sync=True, sync_targets=selected)
+assert code == 1 and rep['sync']['push'] == [str(private), str(second)] and not Fake.rows, rep
 assert any(str(second) in s for s in rep['human']), rep['human']
-rep, code = S.run(VAULT, apply=True, sync=True)
+selected = rep['sync']['targets_id']
+# A change after the preview and terminal approval also prevents writing the new destinations.
+def changed(prompt):
+    git('remote', 'set-url', 'origin', str(second))
+    return 'y'
+with mock.patch.object(sys.stdin, 'isatty', return_value=True), mock.patch('builtins.input', side_effect=changed), \
+     mock.patch('builtins.print') as shown:
+    assert S.main(['--interactive', '--harness', 'claude', '--sync']) == 1
+    messages = ' '.join(c.args[0] for c in shown.call_args_list)
+    assert str(second) in messages and 'changed' in messages, messages
+assert not Fake.rows
+git('remote', 'set-url', 'origin', str(private))
+targets = root / '.osk' / 'sync-targets.json'
+def drift(*args, **kwargs):
+    git('config', '--unset-all', 'remote.origin.pushurl')
+    return 0, '', ''
+with mock.patch.object(S.update_source, 'git_unattended', side_effect=drift):
+    rep, code = S.run(VAULT, apply=True, sync=True, sync_targets=selected)
+    assert code == 1 and not Fake.rows and not targets.exists(), rep
+git('config', 'remote.origin.pushurl', str(private))
+git('config', '--add', 'remote.origin.pushurl', str(second))
+rep, code = S.run(VAULT, apply=True, sync=True, sync_targets=selected)
 assert code == 0 and rep['ok'] and f'osk-sync-{services.tag(VAULT)}' in Fake.rows, rep
 # The daemon will transfer to exactly the push targets that were shown and confirmed.
 assert json.loads((root / '.osk' / 'sync-targets.json').read_text(encoding='utf-8'))['push'] == [str(private), str(second)]
@@ -768,7 +1462,6 @@ assert json.loads((root / '.osk' / 'sync-targets.json').read_text(encoding='utf-
         self.check_case(r'''
 fake_clis()
 baseline()
-S.run(VAULT, apply=True)
 S.run(VAULT, apply=True)
 assert osk_entries(read(claude_home / 'settings.json'), 'start')
 mock.patch.object(S.services, 'backend', lambda vault, run=None: None).start()
@@ -792,7 +1485,6 @@ mock.patch.object(S, '_mcp', lambda vault, adapter, uninstall: {'action': 'keep'
 # and reads it back as osk's own — the next plan keeps everything.
 lab = Path('C:/R&D/osk/.venv/Scripts/python.exe')
 with mock.patch.object(S, 'venv_python', lambda vault: lab):
-    S.run(VAULT, apply=True)
     rep, code = S.run(VAULT, apply=True)
     assert code == 0 and rep['ok'], rep
     rep, _ = S.run(VAULT)
@@ -811,8 +1503,8 @@ if os.name == 'nt':
         assert code == 1 and not rep['applied'], rep
         assert [e for e in rep['errors'] if e.startswith('Kiro hooks:') and '100%' in e] == rep['errors'], rep
         assert S.plan(VAULT, ['kiro'], uninstall=True)['ok'], 'uninstall does not need a line it cannot write'
-        rep, code = S.run(VAULT, apply=True, only=['claude', 'codex'])
-        assert code == 2 and rep['approval_required'], 'the other hosts can still be connected'
+        rep, code = S.run(VAULT, only=['claude', 'codex'])
+        assert code == 0 and rep['ok'] and rep['changes'], 'the other hosts can still be connected'
     assert {p: p.read_bytes() for p in files} == files
 ''')
 
@@ -838,7 +1530,6 @@ assert (k['mcp']['action'], k['mcp']['file']) == ('add', str(mcp_json)), k
 assert k['hooks']['file'] == str(mine) and set(k['hooks']['events'].values()) == {'add'}, k
 assert 'content' not in k['mcp'] and 'content' not in k['hooks'], 'the plan shows no file bodies'
 assert rep['changes'] and any('trust' in s for s in rep['human']), rep['human']
-S.run(VAULT, apply=True, only=['kiro'])
 rep, code = S.run(VAULT, apply=True, only=['kiro'])
 assert code == 0 and rep['ok'], rep
 data = read(mcp_json)
@@ -864,7 +1555,6 @@ del data['mcpServers']['osk-system']
 mcp_json.write_text(json.dumps(data), encoding='utf-8')
 rep, _ = S.run(VAULT, only=['kiro'])
 assert rep['hosts'][0]['mcp']['action'] == 'add' and rep['changes'], rep
-S.run(VAULT, apply=True, only=['kiro'])
 rep, code = S.run(VAULT, apply=True, only=['kiro'])
 assert code == 0 and 'osk-system' in read(mcp_json)['mcpServers'], (rep, read(mcp_json))
 # Another vault's registration under the name is replaced only as confirmed: if it changed
@@ -881,7 +1571,6 @@ before = mcp_json.read_bytes()
 res = S._apply(VAULT, p)
 steps = {s['step']: s for s in res['steps']}
 assert not res['ok'] and 'Re-plan setup' in steps['kiro mcp']['error'] and mcp_json.read_bytes() == before, res
-S.run(VAULT, apply=True, only=['kiro'])
 rep, code = S.run(VAULT, apply=True, only=['kiro'])
 assert code == 0 and read(mcp_json)['mcpServers']['osk-system']['args'] == args, read(mcp_json)
 # A path update does not lift the user's policy on the entry (PR #108 review). This vault's
@@ -906,7 +1595,6 @@ data = read(mcp_json)
 data['mcpServers']['osk-system'] = {'command': py, 'args': ['/elsewhere/_governance/_engine/mcp_server.py'],
                                     'env': {'OSK_VAULT_ROOT': '/elsewhere'}, 'cwd': '/elsewhere', **policy}
 mcp_json.write_text(json.dumps(data), encoding='utf-8')
-S.run(VAULT, apply=True, only=['kiro'])
 rep, code = S.run(VAULT, apply=True, only=['kiro'])
 assert code == 0 and read(mcp_json)['mcpServers']['osk-system'] == {
     'command': vpy.as_posix(), 'args': args, **policy}, (rep, read(mcp_json))
@@ -921,7 +1609,6 @@ mine.write_text(json.dumps(drifted), encoding='utf-8')
 rep, _ = S.run(VAULT, only=['kiro'])
 assert rep['hosts'][0]['hooks']['events'] == {'SessionStart': 'replace', 'UserPromptSubmit': 'keep',
                                               'Stop': 'keep'}, rep['hosts'][0]
-S.run(VAULT, apply=True, only=['kiro'])
 rep, code = S.run(VAULT, apply=True, only=['kiro'])
 assert code == 0 and rep['ok'], rep
 now = read(mine)['hooks']
@@ -948,6 +1635,8 @@ fake_clis()
 baseline()
 config = home / '.gemini' / 'config'
 config.mkdir(parents=True)
+assert 'antigravity' not in [a.name for a in S.hosts()]
+assert [a.name for a in S.hosts(['antigravity'])] == ['antigravity']
 mcp_json, hooks_json = config / 'mcp_config.json', config / 'hooks.json'
 other = {'command': 'node', 'args': ['other.js']}
 mcp_json.write_text(json.dumps({'mcpServers': {'other': other}}), encoding='utf-8')
@@ -960,7 +1649,6 @@ a = rep['hosts'][0]
 assert (a['mcp']['action'], a['mcp']['file']) == ('add', str(mcp_json)), a
 assert a['hooks']['file'] == str(hooks_json) and a['hooks']['events'] == {
     'SessionStart': 'add', 'PreInvocation': 'add', 'Stop': 'add'}, a
-S.run(VAULT, apply=True, only=['antigravity'])
 rep, code = S.run(VAULT, apply=True, only=['antigravity'])
 assert code == 0 and rep['ok'], rep
 assert read(mcp_json) == {'mcpServers': {'other': other, 'osk-system': {

@@ -36,13 +36,24 @@
 
 ---
 
-> **개발자 공개 베타** — 관리자가 Windows 11에서 매일 쓰고 있습니다. 정식 릴리스는 Windows·Linux·macOS에서 모두 CI를 통과해야 합니다. [macOS 검증 범위와 결과](docs/OPERATING.md#macos-verification)도 확인할 수 있습니다. 보관함은 Git 저장소이므로 갱신 전 개인 비공개 원격 저장소에 백업해 두세요. ([사용 전에 알아둘 점](#사용-전에-알아둘-점))
+**1. 사용할 앱을 고르세요.** 기본 설치는 이 기기에 보관함을 만듭니다. GitHub 계정은 필요 없습니다.
 
-**한 줄로 설치하기** — Claude Code·Codex·Kiro·Antigravity에 아래 한 줄을 붙여 넣으면 에이전트가 계획을 보여주고 확인을 받은 뒤 설치합니다.
+| 사용 환경 | OSK가 대화를 자동으로 추적하나요? |
+|---|---|
+| Antigravity, Claude Code(CLI·데스크톱 Code 탭), 대화형 Codex CLI, Kiro IDE | 각 앱에서 훅을 설정하고 확인하면 추적합니다. |
+| Codex Desktop | 추적합니다. 대화가 끝난 뒤 검토하려면 정기 실행을 별도로 설정해야 합니다. |
+| Gemini 웹·모바일 앱과 Gemini Tasks, ChatGPT 웹·모바일 앱, Claude 일반 채팅 | 자동 추적을 지원하지 않습니다. |
+| MCP 도구만 연결한 앱 | 직접 요청한 검색·저장은 가능하지만 대화를 자동으로 추적하지 않습니다. |
+
+**2. 지원 앱에 아래 한 줄을 붙여 넣으세요.** 에이전트가 기기 환경을 확인하고 설치 계획을 보여 준 뒤 동의를 받습니다.
 
 ```text
-https://raw.githubusercontent.com/lpaiu-cs/osk-system/main/docs/INSTALL-AGENT.md 를 읽고 이 기기에 osk-system을 설치해 줘.
+https://raw.githubusercontent.com/lpaiu-cs/osk-system/main/docs/INSTALL-AGENT.md 를 읽고 이 기기에 osk-system을 설치해 줘. Git 설정은 해당 폴더에서만 바꾸고 동기화는 내가 요청할 때만 켜 줘.
 ```
+
+직접 설치하려면 [공식 v6.3.0 설치용 ZIP](https://github.com/lpaiu-cs/osk-system/releases/download/v6.3.0/osk-system-v6.3.0.zip)을 받아 [1단계](docs/GETTING-STARTED.ko.md#1단계-vault-만들기)를 따르세요. GitHub의 **Code → Download ZIP**은 개발용 소스 묶음입니다.
+
+**3. 첫 작업 폴더를 여세요.** 새 대화의 첫 메시지로 **Verify OSK activation**을 보내세요. [연결 확인](docs/INSTALL-AGENT.md#8-check-the-connection)이 끝나면 같은 대화에서 “이 결정을 기억하고 저장한 노트를 보여 줘”라고 요청해 보세요. [30초 자가 점검](docs/GETTING-STARTED.ko.md#30초-자가-점검)
 
 ## 왜 만들었나
 
@@ -149,6 +160,8 @@ derived-from: "[[주문 데이터 백업 시간]]"
 
 ## 지원 하네스와 기술 스택
 
+검토 시점을 정할 때는 한 대화 안의 답변이나 입력만 센다. 짧은 대화 여러 개를 합산하지 않는다. 검토를 마쳐도 남길 내용이 없으면 새 노트가 생기지 않는다.
+
 | 사용 환경 | 대화 검토 방식 |
 |---|---|
 | Claude Code · 대화형 Codex CLI | 구독 로그인 등 실행 조건을 충족하면 최종 답변 9회마다 백그라운드 fork로 검토한다. |
@@ -162,6 +175,9 @@ Claude Code, 대화형 Codex CLI, Antigravity에서 백그라운드 실행 조�
 
 ## 사용 전에 알아둘 점
 
+> **공개 베타** — 관리자가 Windows 11에서 매일 쓰고 있습니다. 정식 릴리스는 Windows·Linux·macOS에서 모두 CI를 통과해야 합니다. [macOS 검증 범위와 결과](docs/OPERATING.md#macos-verification)도 확인할 수 있습니다.
+
+- **백업** — 기기를 잃으면 보관함과 그 안의 Git 이력도 함께 잃을 수 있다. 갱신 전에 다른 곳에 사본을 보관한다. [Git 동기화](docs/GETTING-STARTED.ko.md#선택-git으로-vault-동기화하기)는 선택 사항이며 여러 기기에서 쓰려면 개인 비공개 원격 저장소가 필요하다.
 - **대화 검토** — 자동 포착에는 훅이 필요하고 백그라운드 검토에는 구독 사용량이 든다. 에이전트가 다시 쓸 만한 내용을 찾았을 때만 기록한다. [검토 방식과 실행 조건](docs/response-growth.md)
 - **재검토 범위** — OSK는 근거로 연결한 노트의 변경을 추적한다. 실제 서버 설정이 바뀌었는지는 별도로 확인해야 한다.
 - **동기화** — 인용한 대화도 동기화될 수 있다. 노트에 비밀값을 적지 말고 본인의 비공개 Git 저장소를 사용한다.

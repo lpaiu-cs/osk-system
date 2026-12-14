@@ -2,15 +2,26 @@
 
 **English** · [한국어](GETTING-STARTED.ko.md)
 
-This tutorial is for people who use Claude Code or Codex but have never set up
-osk-system. It starts from an empty folder and ends with a verified setup. At the
-end, your agent writes its first memory, then finds it and reads it back. Written
-for release v6.3.0.
+**You can start without a GitHub account.** Install Git and Python 3.11+
+on this device, then [create your local vault](#step-1-create-your-vault).
+Open your own project folder or make one for a topic. [Step 5](#step-5-your-first-session)
+checks the connection and shows how to save and find your first memory.
+
+The download examples use v6.3.0. It predates the first-project helper,
+hook-only repair and safeguards for general folders. Use the manual fallback
+below and open one dedicated project folder. To repair hooks on that
+version, preview regular setup.
 
 To try OSK in a disposable vault first, [follow a refund decision through to the customer reply it affects](#try-a-decision-change).
 
 For more detail on any step, follow the links to [SETUP.md](SETUP.md), the
 operator reference (in Korean).
+
+## 30-second check
+
+1. **Check the app.** Use Claude Code (CLI or desktop Code tab), Codex (CLI or Desktop), Kiro IDE or Antigravity. OSK cannot track chats in Gemini web or mobile apps, Gemini Tasks, ChatGPT web or mobile apps, or regular Claude chat.
+2. **Check the connection.** Open one project folder. In a new chat, send **Verify OSK activation** first. After the reply, [verify all five steps](#step-5-your-first-session). Search alone only proves that the tools are connected. Ask the agent to **Check OSK** if any step is missing.
+3. **Check the timing.** Capture tracks completed turns. [Review](#concepts-in-five-minutes) decides what to save. To save a decision now, ask the agent to remember it and show you the note.
 
 ## Before you start
 
@@ -71,7 +82,7 @@ That is supported; see [space-layout-migration.md](space-layout-migration.md).
 **Scopes and session keys.** Each project gets a scope, such as
 `00_Scope/my-app/`.
 
-- The hooks name every session after the repository it runs in. In
+- The hooks use the repository name as the project key. In
   `~/code/my-app`, the *session key* is `my-app`.
 - A Git worktree gets the name of its main repository. A folder outside Git gets
   its own folder name. Moving into a subfolder during a conversation keeps the
@@ -80,8 +91,13 @@ That is supported; see [space-layout-migration.md](space-layout-migration.md).
 - If another, unrelated repository already owns that name, the hook gives you
   `my-app-<first 8 hex of your root commit>` instead. The owner is the
   repository that first used the binding; its root commits are recorded with it.
-- Your first successful write binds the key to a scope, permanently. From then
-  on, every session in that repository lands in that scope, on any device.
+- A successful write with a project key adds the chosen scope to the project.
+  The [primary scope](#what-bound-scope-means) determines the default destination.
+- OSK skips project bindings in a one-off folder, in your home folder, Desktop,
+  Documents, Downloads, a drive root or `~/.gemini/config` itself, and when
+  Antigravity has no single workspace. Open a dedicated subfolder to group
+  memories by project. You can still save notes by naming a destination
+  (`space`) for each write. Omit `session` from `create_node` in these cases.
 
 **Nodes, clusters and hubs.** A *node* is one Markdown file with a small header
 that the engine validates. The header holds:
@@ -124,11 +140,13 @@ your disk.
 already has in context, and saves what matters as nodes or scope memory. It
 cites only the turns those nodes need.
 
-- By default, the hooks ask the agent to review in the session, at your 9th and
-  15th message.
-- With *fork reviews* turned on, a background fork runs the review after every
-  9 successful final answers. It uses the same harness and model, on your
-  subscription.
+- Setup enables background review by default for Claude Code, interactive
+  Codex CLI and Antigravity. With a ready CLI, a review runs every **9 successful
+  final answers in one conversation**. Short chats do not count toward each other.
+- Kiro and hosts using in-session review prompt the agent at your 9th message
+  and remind it at the 15th if work remains.
+- Codex Desktop can capture turns. It relies on a separately configured
+  periodic run to review ended conversations. A review may produce no new note.
 
 **Ledgers.** The operational scope, `00_Scope/Workbench/`, holds the engine's
 append-only ledgers in `_ledger/*.jsonl`. They record scope bindings, approvals,
@@ -138,13 +156,13 @@ Never edit these files by hand.
 ## Prerequisites
 
 - **Python 3.11 or newer.** The installation steps use 3.12 in their examples.
-  If a command names 3.12, you can substitute your installed version.
-- **Git**, with `user.name` and `user.email` set so that commits work, and
-  credentials that can push to your private remote.
-- **Claude Code and/or Codex.** You can connect one or both.
-- **An empty private Git repository** for the vault, created without a README or
-  license. It is optional but recommended, because the vault will hold your
-  conversation records and personal notes.
+  Use your installed version. For a command starting with `python`, you may
+  need `python3` on macOS/Linux or `py -3.12` on Windows.
+- **Git** to keep history on this device. You can use a local alias for
+  your commits. No remote repository is required.
+- **A supported app.** This guide walks through Claude Code and Codex.
+  For [Kiro IDE](#optional-connect-kiro) or [Antigravity](#optional-connect-antigravity),
+  you can use the same setup wizard.
 
 ## Try a decision change
 
@@ -173,7 +191,7 @@ Save the following as `demo-mcp.json` in `osk-demo`. On Windows use `.venv/Scrip
   "mcpServers": {
     "osk-demo": {
       "command": ".venv/bin/python",
-      "args": ["_governance/_engine/mcp_server.py"],
+      "args": ["_governance/_engine/mcp_server.py", "--tools-only"],
       "env": {"OSK_VAULT_ROOT": "."}
     }
   }
@@ -216,74 +234,78 @@ claude --setting-sources project --strict-mcp-config --mcp-config demo-mcp.json
 
 ## Step 1: Create your vault
 
-Start from the **instance release archive** rather than cloning the canonical
-repository. The archive contains only the exact release files and `release.json`
-without upstream commit history or canonical-only `.github/` workflows (so
-pushing your private vault never triggers upstream CI). `v6.3.0` works as
-written. You can use the newest tag from the
-[releases page](https://github.com/lpaiu-cs/osk-system/releases) instead, as
-long as you use the same tag again in Step 2.
+Use the [official v6.3.0 installation ZIP](https://github.com/lpaiu-cs/osk-system/releases/download/v6.3.0/osk-system-v6.3.0.zip).
+GitHub’s **Code → Download ZIP** and **Source code** links contain the
+development tree. You can use a newer `osk-system-<tag>.zip` from
+[Releases](https://github.com/lpaiu-cs/osk-system/releases) if you use the
+same tag in Step 2.
 
-Run these in the folder that will contain the vault, such as `C:/osk` on
-Windows (create it first).
+1. Extract the installation ZIP to a **new** folder, for example
+   `C:/osk/vault` on Windows or `~/osk-vault` on macOS and Linux.
+   Open a terminal there. Check that you see `release.json` and
+   `_governance/`. Run `git init -b main`.
+2. **Set a local author for the history.** If the archive includes
+   `_governance/_engine/scripts/first_project.py`, run the command below.
+   It fills in missing settings for this vault only.
 
-macOS/Linux:
+   ```bash
+   python _governance/_engine/scripts/first_project.py --vault-identity --apply
+   ```
 
-```bash
-mkdir my-osk-vault
-curl -fsSL https://github.com/lpaiu-cs/osk-system/releases/download/v6.3.0/osk-system-v6.3.0.tar.gz | tar -xz -C my-osk-vault
-cd my-osk-vault
-git init -b main
-git add -A
-git commit -m "chore: initialize osk-system v6.3.0"
-```
+   **For v6.3.0**, check `git config --get user.name` and
+   `git config --get user.email`. Run only the line for a missing value.
+   Commit history will show this name and address. Your global Git settings
+   stay as they are.
 
-Windows (PowerShell):
+   ```bash
+   git config --local user.name "OSK User"
+   git config --local user.email "osk@users.invalid"
+   ```
 
-```powershell
-Invoke-WebRequest https://github.com/lpaiu-cs/osk-system/releases/download/v6.3.0/osk-system-v6.3.0.zip -OutFile osk.zip
-Expand-Archive osk.zip -DestinationPath my-osk-vault
-Remove-Item osk.zip
-cd my-osk-vault
-git init -b main
-git add -A
-git commit -m "chore: initialize osk-system v6.3.0"
-```
+3. **Record the local starting point.** Stop if a command fails.
 
-If you have a private remote, connect it and push (skip these two lines if you
-have none yet):
+   ```bash
+   git add -A
+   git commit -m "Initialize osk-system v6.3.0"
+   git log -1 --oneline
+   ```
 
-```bash
-git remote add origin <your-private-remote-url>
-git push -u origin main
-```
-
-Never push your vault to the public repository.
-
-**Check:** `git status` says `On branch main` and there is no `.github/`
-folder. `git remote -v` shows your private URL, or nothing if you have not
-added a remote yet.
+**Check** that the last command shows a commit. `git remote -v` should
+print nothing on a local install. The notes and history are both on this
+device. Keep a backup elsewhere in case it fails. For multiple devices
+you can [add a private remote later](OPERATE-AGENT.md#add-a-private-remote-later).
+Never push your vault to the public OSK repository.
 
 ## Step 2: Install the engine and record the release baseline
 
-**Or let one command do Steps 2 to 4** (v4.1.0 or newer). From the vault root,
-with Python 3.11 or newer (`py -3.12` on Windows):
+**Use the wizard for Steps 2 to 4.** Run this in the vault root. Replace
+`codex` with `claude`, `kiro` or `antigravity` to choose another app.
 
 ```bash
-python _governance/_engine/scripts/setup.py --interactive
+python _governance/_engine/scripts/setup.py --harness codex --interactive
 ```
 
-It creates `.venv`, installs the dependencies, records the release baseline,
-and registers the MCP server and the three hooks for the hosts it finds on this
-device: Claude Code, Codex, Kiro and Antigravity.
-Before it writes, it shows the plan and asks you to confirm. It backs up every
-configuration file it changes and touches only this vault's osk entries (see
-the [setup tool](SETUP.md#설치-도구-setup)). Then do the steps it lists under
-"Next step", such as trusting the hooks in Codex, and continue at
-[Step 5](#step-5-your-first-session). The wizard configures background reviews
-for supported hosts and asks about the optional daily review and Git sync.
-Run it with `--no-fork` to keep reviews inside the session. The manual steps
-below do the same by hand.
+The wizard prepares `.venv` and installs the dependencies. Press Enter to
+skip each optional feature (daily review and Git sync). Background review
+is on by default for supported apps. Use `--no-fork` for in-session review.
+
+Check that `release.json` names the version you chose to install. Review the
+plan before answering `y` at `Apply this plan?`. The wizard backs up changed
+configuration files, records the initial baseline for that version and
+registers the MCP server and three hooks for your app. Follow the
+`Next step` instructions, including hook trust in Codex. Continue at
+[Step 5](#step-5-your-first-session) to open the first project folder
+and check the connection. See the [setup tool](SETUP.md#설치-도구-setup)
+for details.
+
+For a direct install, replace `--interactive` with `--apply`. This installs
+immediately on newer versions. Omit both flags for a preview. Before the
+first install, a preview may only report a missing `.venv`. On older versions
+such as v6.3.0, if setup returns exit code 2 with `approval_required: true`,
+review the plan and repeat the same command within an hour if you agree.
+Uninstall still requires this confirmation.
+
+**Manual alternative.** If you used the wizard, skip to Step 5.
 
 macOS/Linux:
 
@@ -312,6 +334,9 @@ root. The MCP server and the hooks do not need it.
 Now record the release baseline. A fresh clone has no record of which release
 its files came from. Recording it lets future updates tell release files apart
 from local edits. The updater downloads the release from GitHub to compare.
+Check that this vault's `release.json` names the version you chose to install.
+Replace the example `v6.3.0` with that version. Omit `--apply` to review the
+changes, including the rules and engine in `_governance`.
 
 macOS/Linux:
 
@@ -325,13 +350,12 @@ Windows (PowerShell):
 .venv\Scripts\python.exe -m osk.update --to v6.3.0 --apply
 ```
 
-The first run changes none of your files. It prints the plan, then exits with
-code 2 and `"approval_required": true`. It also shows `"ok": false` and an
-`instruction` that tells an agent to stop and ask you. Both are expected. On a
-fresh clone, the plan lists every framework file under `rebaseline`. Their
-content already matches, so only the baseline is recorded. Review the plan, then
-run **the same command again**, within an hour, to apply it. Every `--apply`
-requires this confirmation (see [Keeping up to date](#keeping-up-to-date)).
+On a fresh copy, matching files appear under `rebaseline`. The updater records
+their version. A verified release with no review exceptions applies in one
+run on newer engines. If the updater returns exit code 2 and
+`"approval_required": true`, review the plan and repeat the same command
+within an hour only if you agree. This includes v6.3.0's updater.
+See [Keeping up to date](#keeping-up-to-date).
 
 The same update protects `_governance`. On a clean clone the plan shows
 `governance.protect` as `"establish"`, and the confirmed update reports
@@ -355,14 +379,12 @@ Windows (PowerShell):
 Confirm with `y` yourself in the terminal. This records the current files as the
 initial approved state.
 
-The baseline is written to `00_Scope/Workbench/_ledger/update.jsonl`. Commit it,
-or let the sync daemon do so later. Skip `git push` if you removed the remote in
-Step 1:
+Commit the baseline in `00_Scope/Workbench/_ledger/update.jsonl` locally.
+If you opted into automatic commits, the daemon can do this for you.
 
 ```bash
 git add -A
 git commit -m "Record osk release baseline"
-git push
 ```
 
 **Check:** `.venv/bin/python -m osk.update` reports the selected version as
@@ -379,13 +401,13 @@ Skip this step if you only use Codex.
 macOS/Linux:
 
 ```bash
-claude mcp add --scope user osk-system -- <vault>/.venv/bin/python <vault>/_governance/_engine/mcp_server.py
+claude mcp add --scope user osk-system -- <vault>/.venv/bin/python <vault>/_governance/_engine/mcp_server.py --harness claude
 ```
 
 Windows (PowerShell):
 
 ```powershell
-claude mcp add --scope user osk-system -- <vault>/.venv/Scripts/python.exe <vault>/_governance/_engine/mcp_server.py
+claude mcp add --scope user osk-system -- <vault>/.venv/Scripts/python.exe <vault>/_governance/_engine/mcp_server.py --harness claude
 ```
 
 **Check:** `claude mcp list` shows `osk-system: … - ✔ Connected`.
@@ -466,13 +488,13 @@ Skip this step if you only use Claude Code.
 macOS/Linux:
 
 ```bash
-codex mcp add osk-system -- <vault>/.venv/bin/python <vault>/_governance/_engine/mcp_server.py
+codex mcp add osk-system -- <vault>/.venv/bin/python <vault>/_governance/_engine/mcp_server.py --harness codex
 ```
 
 Windows (PowerShell):
 
 ```powershell
-codex mcp add osk-system -- <vault>/.venv/Scripts/python.exe <vault>/_governance/_engine/mcp_server.py
+codex mcp add osk-system -- <vault>/.venv/Scripts/python.exe <vault>/_governance/_engine/mcp_server.py --harness codex
 ```
 
 This adds an `[mcp_servers.osk-system]` table with `command` and `args` to
@@ -490,7 +512,7 @@ again.
 {
   "hooks": {
     "SessionStart": [{
-      "matcher": "startup|resume|clear|compact",
+      "matcher": "startup|resume|clear|compact|fork",
       "hooks": [{
         "type": "command",
         "command": "<vault>/.venv/bin/python <vault>/_governance/_engine/scripts/hooks/claude_session_start.py",
@@ -518,8 +540,16 @@ again.
 }
 ```
 
-Codex skips new or changed hook definitions until you trust them. Start Codex,
-open `/hooks`, review each osk entry and trust it, then start a new session.
+Codex uses `fork` for side chats and other forks. Check both `hooks.json`
+and the `[hooks]` table in `config.toml`. If your existing osk
+`SessionStart` groups omit `fork`, leave them in place and append one group
+with the same command and `"matcher": "fork"`. This preserves trust in the existing groups.
+Skip this step if either file already covers `fork`. If only `fork` is registered,
+run setup to add the missing sources for regular chats.
+Codex skips new or changed hook definitions until you trust them. Open
+`/hooks`, check the commands for the entries listed by setup and trust them
+if correct. If setup added only `SessionStart (fork)`, review just that entry.
+Open a new conversation to verify the change.
 
 Run `codex features list` and check that `hooks` is `true`. The manual test in
 Step 3b also prints your repository's session key for Codex.
@@ -530,14 +560,35 @@ run `doctor` from the vault root with `PYTHONPATH` set (Step 2):
 `.venv\Scripts\python.exe -m osk.cli doctor`. For Claude Code and Codex it shows
 whether MCP and the three hooks point at this vault, when each hook last ran on
 this device, and whether the agent called `overview` after the session started.
-A hook that is registered but never ran needs a new session (Claude Code) or
-trust in `/hooks` (Codex). `doctor` only reads.
+In Codex, check the specific event and matcher named by `doctor`. A missing
+run record alone cannot establish whether the hook was trusted. If you see
+`MCP attribution`, keep your tool permissions and check that the server
+arguments end with `mcp_server.py --harness codex`. Restart Codex after editing
+the arguments. The read-only check in Step 5 verifies the full connection.
 
 ## Step 5: Your first session
 
-Open a **new conversation inside a project repository**, such as
-`~/code/my-app`. The examples use the folder name `my-app` as the session key.
-Substitute your own project name.
+**Prepare one project folder.** Already have one? Skip the folder creation
+commands and open a new chat in that folder. Otherwise pick a topic,
+such as `Study`, and make a **new** folder outside
+the vault and other repositories. If the helper is present, run it from
+the vault root. It checks for name conflicts, creates the new folder
+and makes its first local commit. Omit `--apply` for a preview.
+
+```bash
+python _governance/_engine/scripts/first_project.py --project "$HOME/Study" --apply
+```
+
+**For v6.3.0**, pick an unused folder name. From the vault check
+`sh osk-cli.sh routing show --project Study` (PowerShell
+`.\osk-cli.cmd routing show --project Study`). Choose a different name
+if any scopes are listed. Run `mkdir "$HOME/Study"`, `cd "$HOME/Study"`
+and `git init -b main` one at a time. Stop on any error. Repeat the
+[local author check](#step-1-create-your-vault) in this new repository.
+Run `git commit --allow-empty -m "Start Study"` and check `git log -1 --oneline`.
+
+Open **one new conversation in that folder**. The examples below use
+`my-app`. Substitute the key from your app's start hook, such as `Study`.
 
 **Verify automatic capture.** Send **Verify OSK activation** as the first message.
 The agent should call `overview` with the one-time value from the start hook.
@@ -548,31 +599,40 @@ python _governance/_engine/scripts/setup.py doctor --harness codex --verify
 ```
 
 Use `claude`, `kiro` or `antigravity` in place of `codex` for the other hosts.
-Exit code 0 confirms that all three hooks ran, the agent called MCP and OSK
+Check that the new conversation reported “MCP verified”. Together with
+exit code 0, this confirms that all three hooks ran, the agent called MCP and OSK
 captured the completed first turn in the same conversation. If capture is
 pending, wait briefly and run the command again.
+
+If a step is missing, ask the agent to **Check OSK**. It can [restore missing
+hooks for one app](OPERATE-AGENT.md#restore-missing-hooks) with your consent.
+Review any trust prompts yourself, then repeat this check in a new chat.
+
+**Try your first memory.** In the same chat, give the agent one decision you
+want to keep. For example, “Remember that I start studying at 7 p.m. Find the
+note and show it to me.” Check that it reads the saved note back. The longer
+walkthrough below uses a software project as an example.
 
 **What the hook tells the agent.** In a repository with no binding yet, the
 session-start text begins like this:
 
 ```text
 [osk session start — session="my-app" · conversation="claude/<conversation ID>"]
+…
 Call `overview(session="my-app")` once before you write your first node in this session … No scope binding yet. Do not guess the destination …
 ```
 
 `conversation` names this conversation (`codex/…` in Codex); the agent passes it
 to `cite_round` when it cites a turn.
 
-Without fork reviews, it also says `[osk review warning — subscription fork CLI is not
-configured. …]`. That means reviews happen in this session at your 9th and 15th
-message, which is normal.
+A `[osk review warning …]` explains why the agent will review in the
+current chat. Codex Desktop has its own [review timing](#concepts-in-five-minutes).
 
 This conversation's turns are tracked even before the scope is bound: tracking
 writes nothing to the vault. When something is worth keeping, the conversation's
 review decides which scope it belongs to (Bylaws §3 9), and the conversation's
-first citation fixes its landing. Once you create the scope in step 2 below,
-this repository's writes land in it. The review warning stays until you set up
-fork reviews.
+first citation fixes its landing. Keep specifying `space` until the project
+has a primary scope.
 
 1. **Look around.** Prompt:
 
@@ -616,12 +676,11 @@ fork reviews.
 3. **Record something.** Prompt:
 
    ```text
-   Record in osk, as its own node in this project's scope, that the test suite runs with `make test`.
+   Record in osk, as its own node in 00_Scope/my-app, that the test suite runs with `make test`.
    ```
 
-   The agent can now leave out `space`, because the binding decides where the
-   node lands. The engine links the node from the hub in the same write by
-   appending a `- [[title]]` line to the hub body.
+   Specify `space="00_Scope/my-app"` until a primary scope is set. The engine
+   links the new node by appending a `- [[title]]` line to the hub body.
 
    **Check:** the result shows `"ok": true` and `"placed": ["my-app"]`. This time
    `bound_scope` is `null`, because it only reports new bindings.
@@ -639,7 +698,7 @@ fork reviews.
 5. **Save a lesson in scope memory** (optional). Prompt:
 
    ```text
-   Add one line to this project's osk scope memory: "Tests run with make test."
+   Add one line to the osk scope memory for 00_Scope/my-app: "Tests run with make test."
    ```
 
    **Check:** the result shows `"ok": true` and `"limit": 1500`.
@@ -652,7 +711,7 @@ fork reviews.
    ```bash
    ls 00_Scope/my-app
    .venv/bin/python -m osk.cli search "test suite"
-   .venv/bin/python -m osk.cli sm show --session my-app
+   .venv/bin/python -m osk.cli sm show --session my-app --space 00_Scope/my-app
    ```
 
    Windows (PowerShell):
@@ -660,7 +719,7 @@ fork reviews.
    ```powershell
    Get-ChildItem 00_Scope\my-app
    .venv\Scripts\python.exe -m osk.cli search "test suite"
-   .venv\Scripts\python.exe -m osk.cli sm show --session my-app
+   .venv\Scripts\python.exe -m osk.cli sm show --session my-app --space 00_Scope/my-app
    ```
 
    **Check:** the folder lists the hub and the new node, and `_cited/` appears
@@ -712,6 +771,7 @@ out of 1,500, and M characters still free.
 | `[osk scope memory recovery pending — …]` | The scope memory hit its limit. The agent should prune entries or move them into nodes. |
 | `[osk new release — vX.Y.Z · this vault vA.B.C]` | A newer release is out. The same notice appears on your screen as a warning at every session start until the agent records that it has taken it in; the agent does that by itself, and the record reaches your other devices by sync. Ask the agent to update ([Keeping up to date](#keeping-up-to-date)); nothing is applied until you approve the changeset. |
 | `[osk check — validation failures: N · …]` | The engine checks the vault once a day, and the last check found notes that fail a validator. Your memory still works. You see the same notice on your screen when the failure is new or has changed. To fix it, ask your agent to “Clean up OSK”. |
+| `[osk partially active]` | OSK found a gap in this chat. Ask “Check OSK” to check the affected hook or MCP registration. `Possible timeout` means input arrived near the configured limit and the hook has no completion record. |
 | Anything containing `diagnostic` | A hook step failed. Your work continues, and nothing was marked done. See [Troubleshooting](#troubleshooting). |
 
 ## Everyday commands
@@ -732,7 +792,19 @@ which sets both for you: `sh osk-cli.sh validate` (Windows:
 | `integration list` | List review work for a run outside the conversation: the unreviewed turns of conversations that ended before their own review (read from this device's transcript), rounds an older release stored in `_raw/`, and reviews reopened after a stored round was corrected. A conversation still going on reviews its own turns. |
 | `protect <folder>`, `approve <folder>`, `revert <folder>` | Protect a folder, or accept or undo its pending changeset. These ask `[y/N]` and refuse to run without an interactive terminal. |
 | `fork doctor` | Check whether fork reviews can run. Read-only. |
-| `doctor` | Check how Claude Code, Codex, Kiro and Antigravity are connected on this device: MCP and hook registrations, when each hook last ran, whether the session-start text reached the agent, host versions and forks. Read-only; exits with 1 only when something cannot work. `doctor --vault` checks the notes instead: migrations still due, validator findings, work the scheduled review left, and the conversation-review backlog. `doctor --migrate` applies the due migrations after a second, confirmed run. |
+| `doctor` | Check the app connection, hooks and recent activity. This is read-only. |
+| `doctor --vault` | Check notes, pending migrations and review work. The result is recorded on this device. Newer releases also report activity by app and signs of a backup. Verify a separate copy yourself. |
+| `doctor --migrate --plan` | Preview pending moves and format changes. |
+| `doctor --repair --plan` | Preview observation repairs and any background review blocks eligible for removal. |
+
+**Check `doctor --help` first.** If it lists `--plan`, omitting that flag
+**applies changes immediately**. Only `doctor --repair unsourced` moves lines
+without a verifiable source into the body, where they stop counting as evidence.
+Preview that choice with `doctor --repair unsourced --plan`.
+
+On v6.3.0 use `doctor --vault` for inspection. When you want to apply a change,
+follow the installed version’s instructions. If it asks for approval (exit 2),
+review the plan before repeating the command.
 
 ## Optional: connect Kiro
 
@@ -758,8 +830,9 @@ Without `agy` CLI configured, conversation reviews run inside the session at tur
 like Kiro; starting in v6.2, configuring the optional `agy` CLI in `.osk/response-growth.json`
 runs isolated fresh-session background reviews every 9 Stop events using the exact source
 model (without parent KV-cache inheritance; falls back to turns 9 and 15 when unconfigured or
-ineligible). The `setup` of step 2 also connects Antigravity when this device has it (a
-`~/.gemini/config` folder). By hand, it takes the two steps below. The file contents are in
+ineligible). Select `--harness antigravity` in setup for the Antigravity app. The
+`~/.gemini/config` directory alone cannot identify the app. For manual setup, follow
+the two steps below. The file contents are in
 'Antigravity에 잇는다' in [SETUP](SETUP.md).
 
 **Aa. Register the MCP server.** Add an `osk-system` entry to `mcpServers` in
@@ -803,30 +876,31 @@ Then, in Obsidian, choose *Open folder as vault* and pick `<vault>`.
 
 ## Optional: sync the vault with Git
 
-The sync daemon runs every 15 minutes by default. Each time, it:
+Sync is off by default. When enabled, the daemon commits changes on
+`main` every 15 minutes. With no remote, that gives you local history.
+It cannot recover a lost device.
 
-1. commits everything in the vault (`git add -A`) on `main`;
-2. rebases onto `origin main`;
-3. pushes.
+With a [private remote](OPERATE-AGENT.md#add-a-private-remote-later), the
+daemon also rebases onto `origin main` and pushes. This can transfer cited
+messages as well as notes. Only use your own private repository.
 
-It only ever syncs `main`, and it does nothing unless `SYNC_ENABLED=1` is set.
-Before you start it:
-
-- `origin` must be your private remote (Step 1), or absent. Without a remote the
-  daemon only commits: the vault keeps a history on this device and no copy
-  anywhere else.
-- Git must be able to push without prompting, through a credential helper,
-  token or ssh-agent.
+- For remote sync, Git must be able to push without prompting.
+- The daemon requires `SYNC_ENABLED=1`. The setup tool configures this.
 - Start the daemon with the **absolute path** of `sync_daemon.py`. `osk.update`
   finds and restarts the daemon by that path. It cannot find a daemon that was
   started with a relative path.
 
-**With v4.1.0 or newer, one command does it.**
-`python _governance/_engine/scripts/setup.py --apply --sync` checks the points
-above, then registers the daemon with this device's service manager (Task
-Scheduler, launchd or systemd) and starts it. It asks for confirmation the same
-way as in Step 2 (see the [setup tool](SETUP.md#설치-도구-setup)). The steps below
-do the same by hand.
+**Using the setup tool.** Keep the app options you chose in Step 2.
+Run `python _governance/_engine/scripts/setup.py --harness codex --sync`
+for a preview. With no remote, add `--apply` to register the local commit
+service. For remote sync, inspect `sync.origin` and **every** entry in
+`sync.push`. Make sure each repository is private and yours. For a new or
+changed remote, add `--apply --sync-targets ID`, replacing `ID` with the
+exact `sync.targets_id` you reviewed. If a target changes, check again.
+Older releases such as v6.3.0 omit this ID. Use `--sync --apply`, review
+all destinations and follow the confirmation prompt before rerunning it.
+The [setup tool](SETUP.md#설치-도구-setup) registers and starts the service.
+The steps below describe manual setup.
 
 Try one round first.
 
@@ -843,9 +917,10 @@ $env:SYNC_ENABLED = "1"
 .venv\Scripts\python.exe <vault>/_governance/_engine/sync_daemon.py --once
 ```
 
-**Check:** it prints `ok`. If the vault had uncommitted changes, your remote now
-has a commit named `sync: <date> <time> (daemon)`. Without the variable, the
-daemon exits with `Sync disabled — SYNC_ENABLED=1 …`.
+**Check:** it prints `ok`. If there were uncommitted changes, look for
+`sync: <date> <time> (daemon)` in the local history and, if connected,
+on the remote. Without the variable, the daemon exits with
+`Sync disabled — set SYNC_ENABLED=1 …`.
 
 To keep the daemon running in the background:
 
@@ -924,14 +999,13 @@ To keep the daemon running in the background:
 
 ## Background fork reviews
 
-Without fork reviews, reviews happen inside your sessions, at turns 9 and 15.
-With them, the Stop hook launches a hidden, one-shot *fork* of the conversation
+In Claude Code and interactive Codex CLI, the Stop hook launches a temporary *fork*
 after every 9 successful final answers. The fork keeps the conversation's
 harness, model, working folder and permission mode. It reviews up to 9 turns
 that have not been reviewed yet, and writes knowledge through MCP. It runs on
 your **subscription** login. If the CLI is unavailable, signed out or fails the
 version or containment checks, reviews fall back to the session with a warning.
-Kiro also reviews inside the session.
+Kiro also reviews inside the session. Codex Desktop skips both routes.
 
 Setup does item 1 by default for Claude Code, Codex and Antigravity. To keep
 reviews inside the session, run setup with `--no-fork`. To re-enable background
@@ -1053,8 +1127,8 @@ full design, see
 
 ## Keeping up to date
 
-Review and approve the update to the final version once. When crossing a major version,
-the updater installs its first stable release internally. For example, approving
+Choose the final version. When crossing a major version, the updater checks
+each step and installs its first stable release internally. For example, choosing
 `v6.1.4 → v7.2.3` installs `v7.0.0`, then its engine finishes the update to `v7.2.3`.
 Within one major the update is direct. Offline, use the complete release tree
 for both the entry and final releases. Preserve each tag's `release.json` and
@@ -1072,43 +1146,53 @@ Claude Code and Codex show a warning such as
 `New osk-system release v5.4.0 (this vault is on v5.3.0) — …`, ending with the link to
 that release's notes, at every session start until the agent records that it
 has taken the notice in. The agent does that by itself (`osk.update --ack`),
-and the record reaches your other devices by sync. Tell your agent **“Update OSK”**, and it goes through the
-steps below with you: it shows the changeset and waits for your approval.
+and the record reaches your other devices by sync. Tell your agent **“Update OSK”**
+to see the version and changes, including intermediate releases and the rules
+in `_governance`. After you review them, tell it which version to install.
 [OPERATE-AGENT](OPERATE-AGENT.md) is the agent's own guide for this, and for
 checks, features and removal. The
 check runs in the background, so the notice appears from the session after the
 check. To check right now, run `osk.update --check`, which only asks for the
 tags. To turn the checks off, add `"update_check": false` to `.osk/config.json`.
 
-Releases always come from the canonical repository, whatever your `origin` is.
+The updater uses the official HTTPS repository by default, independently of your
+vault's `origin`. A different source needs explicit review. In the second
+command below, replace `vX.Y.Z` with the exact tag you reviewed in the first.
 Run these from the vault root with `PYTHONPATH` set (Step 2). Before you move to
 a new major version, such as from v3 to v4, read [Upgrading](UPGRADING.md).
 
 macOS/Linux:
 
 ```bash
-.venv/bin/python -m osk.update            # report only: "version" (newest release) vs "current"
-.venv/bin/python -m osk.update --apply    # prints the changeset, changes nothing, exits 2
+.venv/bin/python -m osk.update                           # preview only
+.venv/bin/python -m osk.update --to vX.Y.Z --apply       # apply the reviewed release
 ```
 
 Windows (PowerShell):
 
 ```powershell
 .venv\Scripts\python.exe -m osk.update
-.venv\Scripts\python.exe -m osk.update --apply
+.venv\Scripts\python.exe -m osk.update --to vX.Y.Z --apply
 ```
 
-If `current` already equals `version`, you are up to date, so stop here.
-`--apply` would still ask for approval, with an empty changeset.
+The first command previews the release. If `current` already equals `version`,
+stop there. Review the changes before running the second command. If
+`osk.update --help` lists `--review-id`, you can add `--review-id <ID>` to
+the second command using the preview's `review_id`. It requires both `--to`
+and `--apply`. If the ID no longer matches, preview and review the new plan.
 
-Otherwise, the first `--apply` changes nothing; it only prints the changeset.
-The changeset shows the files to `add`, `update` and `remove`, and any
-documents you edited (`conflict`). The run then exits with code 2 and
-`"approval_required": true`.
-
-Read the changeset. If you agree with it, run **the same command again** within
-an hour: that run applies the update and exits 0. If the release or your files
-change in between, the updater asks for confirmation again.
+- With an explicit `--to` and no exceptions, a verified official release
+  can apply in one run, including its governance files. Check for exit code
+  0 and `ok: true`. Omitting `--to` requires confirmation even if a `pin`
+  selects the version in your settings.
+- If you see exit code 2 and `approval_required: true`, stop and review the
+  reasons and files. Examples include pending edits, conflicts, a custom
+  source, a downgrade and `--adopt`. Repeat the same command once within an
+  hour of the report only if you agree. A changed plan needs another review.
+  The updater already installed on this device controls the procedure.
+  For example, v6.3.0 still requires this confirmation when upgrading.
+- On errors, resolve the reported problem first. Repeating the command
+  cannot clear local engine edits or repair a damaged approval ledger.
 
 What the apply step handles for you:
 
@@ -1124,19 +1208,29 @@ What the apply step handles for you:
 
 After an update:
 
-- **Restart** every Claude Code and Codex session that uses osk. Do this after
-  every applied update, so that each MCP server loads the new engine. Until
-  then, writes are refused with `Loaded version … ≠ version on disk` ("loaded engine ≠ engine
-  on disk").
-- **Reinstall the requirements** if `_governance/_engine/requirements.txt` is in
-  the update list. Run the `pip install` line from Step 2 again.
+- **Check dependencies.** New updaters prepare and test a separate environment
+  when needed and keep the previous one. The report shows `environment_updated`
+  after a switch. An older updater such as v6.3.0 cannot do this on the first
+  upgrade. Check dependencies after that upgrade. If they changed or imports
+  fail, close running OSK sessions and run setup from the updated vault with
+  the same app and feature options as in Step 2.
+- **Check the connection.** If the report says `worker_reload: pending`,
+  keep your session open. The next MCP request loads the updated engine.
+  Ask the agent to call `overview` and check for a higher `worker_generation`,
+  `worker_reload: reloaded` and `engine_stale: false`. With `not_needed`,
+  no reload is necessary.
+- **When to reconnect.** Reconnect the OSK MCP server once in each app if
+  the previous server lacked this feature or the update reports
+  `restart_required: true` (for example, after a protocol change).
+  If dependency setup failed, fix it and finish the update before reconnecting.
 - **Commit** the updated files, or let the daemon do it.
-- **On other devices** that share this vault, do not run `osk.update`. Pull,
-  restart the sessions, and reinstall the requirements if they changed.
+- **On other devices** that share this vault, pull the files, check the local
+  dependencies with setup and check the connection as above. Run the update itself
+  on only one device.
 
-**Check:** `osk.update` without `--apply` now reports the same value for
-`current` and `version`. The report of the run that applied the update has a
-`health` section, which compares a check of the vault before and after.
+**Check:** `osk.update --to vX.Y.Z` without `--apply` now reports the same
+value for `current` and `version`. The apply report's `health` section
+compares a check of the vault before and after.
 Failures under `preexisting` were there before the update. Failures under
 `introduced` are ones only the new version's checks find, and that version's
 upgrade notes say what to do about them. `migrations` counts what
@@ -1161,7 +1255,7 @@ library.
 | `No module named 'mcp.server.fastmcp'` | You are using a different Python, or mcp 2.x is installed. Use the vault's `.venv` Python and reinstall `_governance/_engine/requirements.txt`, which pins `mcp<2`. |
 | Windows: `ZoneInfoNotFoundError` for `Asia/Seoul` | The venv lacks the `tzdata` package. Reinstall the requirements into it. |
 | `claude mcp list` shows no *Connected*, or Codex cannot start the server | The registered command must use the vault's `.venv` Python (`.venv/Scripts/python.exe` on Windows). Run the same command in a terminal to see the error. A healthy server prints nothing and waits for a client; press Ctrl+C to stop it. |
-| No osk text at session start | Claude Code loads hooks only at startup, so open a new session and check `/hooks`. In Codex, trust the entries in `/hooks`. In both, registering MCP does not install the hooks, and each hook command must use the vault's `.venv` Python. Run the hand test from Step 3b. `doctor` shows which hook is registered but never ran on this device. |
+| No osk text at session start | Claude Code loads hooks only at startup, so open a new session and check `/hooks`. In Codex, check the affected entry in `/hooks` and make sure `SessionStart` covers `fork` for side chats. In both, registering MCP does not install the hooks, and each hook command must use the vault's `.venv` Python. Run the hand test from Step 3b. `doctor` shows which hook is registered but never ran on this device. |
 | Hook text repeats `No scope binding` | This repository's key is not bound yet. Create or choose its scope (Step 5, item 2). |
 
 **Write refusals your agent may report**
@@ -1169,23 +1263,25 @@ library.
 | Text in the refusal | Meaning and fix |
 |---|---|
 | `does not exist yet. … will create a new cluster` | A new top-level cluster needs one confirmation. The agent sends the same request again within an hour when it opens the scope its session belongs to, or when a scheduled run forms a domain. Any other new top-level cluster, such as a scope opened by moving nodes, needs your consent first. |
-| `Destination not set — specify space` | The session is not bound, and the write gave no `space`. Pass `space="00_Scope/<name>"` together with `session` once. |
-| `is bound to` | The session is bound to a different scope. Leave out `space`, or write knowledge that spans projects to `00_Domain/`. |
+| `Destination not set — specify space` | There is no default destination. Pass `space="00_Scope/<name>"` on each write. |
+| `is bound to … but has no primary scope` | The project has no default destination. Specify `space` on each write. |
 | `one-off conversation ID` | A conversation UUID was used as the session key. Use the key that the hook printed. |
 | `The … cluster is empty` | A new cluster must start with its hub, named after the folder. Create the hub first. |
 | `drafter must be a model name, not a harness name` | `drafter` must be the model's own name in lowercase, not `claude` or `codex`, and without a `provider:` prefix. |
 | `summary` with `limit 80` or `one line`, or *at most 80 characters* | A summary is one line of at most 80 characters, without `[[`. |
 | `anchored edit` or `expect_hash` | Replacing a whole body needs the `hash` from `read_node`. For a small change, use `old_text`/`new_text`. |
-| `Loaded version … ≠ version on disk` | The engine changed on disk after the MCP server started, through an update or a pull. Restart the session, then send the request again. |
+| `Loaded version … ≠ version on disk` | After the update or pull finishes, ask the agent to check `overview`. Reconnect the OSK MCP server if the engine stays stale. |
+| `schema_not_refreshed` | The tool definition changed and the request did not run. Refresh `tools/list` or reconnect, then check the new arguments and defaults before sending a new request. |
+| `worker_lost` | A write may have finished before the connection failed. Check the vault before repeating it. Never retry automatically. |
 
 **Updates and sync**
 
 | Symptom | Fix |
 |---|---|
-| `osk.update --apply` exits with code 2 | This is expected: that run only shows the changeset. Review it and run the same command again within an hour. |
+| `osk.update --apply` exits with code 2 and `approval_required: true` | Review the selected version and changes. Only if you agree, repeat the same command once within an hour of the report. |
 | `[Aborted] Engine files have local edits …` | Engine files differ from the recorded baseline, or there is no baseline at all. See the note after this table. |
 | `The sync daemon lock is held, but no … process was found for this vault` | A daemon is running, but it was started with a relative path, so the updater cannot find it. Stop it, start it again with the absolute path, and rerun the update. |
-| Daemon exits with `Sync disabled — SYNC_ENABLED=1 …` | Set `SYNC_ENABLED=1` in the daemon's environment. For a Windows task, use the `cmd.exe` action from [the sync section](#optional-sync-the-vault-with-git). |
+| Daemon exits with `Sync disabled — set SYNC_ENABLED=1 …` | Set `SYNC_ENABLED=1` in the daemon's environment. For a Windows task, use the `cmd.exe` action from [the sync section](#optional-sync-the-vault-with-git). |
 | Daemon refuses to sync, reporting another branch or no `main` | The daemon syncs only `main`, and it will not move edits you have not committed on another branch. Commit your work, then `git switch main`. |
 | `<file>.upstream-<version>` files appear after an update | You had edited those documents, so the new version was saved beside yours. Merge the changes by hand, then delete the extra file. |
 
@@ -1194,9 +1290,9 @@ About the `Engine files have local edits` error:
 - **The clone never recorded a baseline** because Step 2 was skipped or the
   clone came from `main`. Run `.venv/bin/python -m osk.update --apply --adopt`
   (Windows: `.venv\Scripts\python.exe -m osk.update --apply --adopt`), review
-  the changeset, then run the same command again. Each file it replaces is kept
-  as `<file>.local-<version>`; delete those copies if you never edited the
-  files.
+  the version and changes, then repeat the command once within an hour if
+  you agree. Each replaced file is kept as `<file>.local-<version>`. Delete
+  those copies if you never edited the files.
 - **You edited engine files yourself.** Undo the edits. Changes to the engine
   belong upstream.
 

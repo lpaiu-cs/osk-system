@@ -8,6 +8,8 @@ from pathlib import Path
 from . import conversation_state, core
 from .vault import Vault
 
+_CHAT_RECEIPTS = 64  # Bound per-app deduplication without retaining chat IDs.
+
 
 def _path(vault: Vault) -> Path:
     key = hashlib.sha256(str(vault.root).encode()).hexdigest()[:16]
@@ -31,16 +33,26 @@ def mark(vault: Vault, said: str) -> bool:
     try:
         with conversation_state.locked_path(_path(vault)) as path:
             data = _read(vault)
-            data[said.rpartition(":")[0]] = said
+            key = said.rpartition(":")[0]
+            data.pop(key, None)
+            data[key] = said
+            if key.startswith("activation:") and key.count(":") == 2:
+                prefix = key.rpartition(":")[0] + ":"
+                for old in [k for k in data if k.startswith(prefix)][:-_CHAT_RECEIPTS]:
+                    del data[old]
             core.atomic_write(path, json.dumps(data).encode())
         return True
     except OSError:
         return False
 
 
+def delivered(vault: Vault, said: str) -> bool:
+    return _read(vault).get(said.rpartition(":")[0]) == said
+
+
 def render(vault: Vault, screen: bool, said: str, message: str) -> tuple[str, str, str]:
     """(모델 문맥, 화면, 화면 출력에 성공한 뒤 기록할 표)."""
-    if not message or _read(vault).get(said.rpartition(":")[0]) == said:
+    if not message or delivered(vault, said):
         return "", "", ""
     if screen:
         return "", message, said
