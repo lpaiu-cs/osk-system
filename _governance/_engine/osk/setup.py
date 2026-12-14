@@ -527,15 +527,18 @@ def _verify_sync(vault: Vault, part: dict, *, probe: bool = False) -> str | None
     return None
 
 
-def _release(vault: Vault) -> str:
+def _release(vault: Vault) -> tuple[str, str]:
+    """The installation ZIP keeps the original release.json, even for omitted upstream files."""
     try:
-        version = json.loads((vault.root / update_state.ATTESTATION).read_text(encoding="utf-8"))["version"]
+        # release.py writes LF. Only undo a Windows checkout's CRLF conversion.
+        data = (vault.root / update_state.ATTESTATION).read_bytes().replace(b"\r\n", b"\n")
+        version = json.loads(data.decode("utf-8"))["version"]
     except (OSError, ValueError, KeyError, TypeError) as e:
         raise SetupError(f"Failed to read release version from {update_state.ATTESTATION}: {e} — did you "
                          "clone a release tag?")
     if not update_source.semver(version):
         raise SetupError(f"Version in {update_state.ATTESTATION} is not an official release: {version!r}")
-    return version
+    return version, core.sha256_bytes(data)
 
 
 def _baseline(vault: Vault, uninstall: bool) -> dict | None:
@@ -549,7 +552,7 @@ def _baseline(vault: Vault, uninstall: bool) -> dict | None:
     if current:
         return {"state": "recorded", "current": current}
     try:
-        version = _release(vault)
+        version, attestation = _release(vault)
         rep = update.run(vault, ref=version)
     except (SetupError, update_state.UpdateError, OSError) as e:
         return {"state": "error", "error": str(e)}
@@ -558,7 +561,12 @@ def _baseline(vault: Vault, uninstall: bool) -> dict | None:
         return {"state": "error", "version": version, "approval_reasons": reasons,
                 "error": f"Review the update plan for {version} separately before setup. "
                          + str(reasons or rep.get("error") or "Could not verify the release plan.")}
-    return {"state": "record", "version": version, "review_id": rep["review_id"],
+    if (rep.get("version") != version or (rep.get("origin") or {}).get("kind") != "official"
+            or rep.get("attestation") != attestation):
+        return {"state": "error", "version": version,
+                "error": f"The installed release.json does not match the official release for {version}. "
+                         "Check the installation archive before running setup again."}
+    return {"state": "record", "version": version, "attestation": attestation, "review_id": rep["review_id"],
             "files": rep.get("files"), "rebaseline": len(rep.get("rebaseline") or []),
             "add": len(rep.get("add") or []), "update": len(rep.get("update") or []),
             "conflict": len(rep.get("conflict") or []),
@@ -750,9 +758,11 @@ def _record_baseline(vault: Vault, b: dict) -> dict:
     """갱신이 잠금 안에서 계획과 허용 여부를 다시 검증한다. 별도 갱신의 확인표는 건드리지 않는다."""
     version = b["version"]
     try:
+        if _release(vault) != (version, b["attestation"]):
+            return {"ok": False, "error": "The installed release.json changed. Review setup again."}
         rep = update.run(vault, ref=version, apply=True, baseline_review_id=b["review_id"])
         current = update_state.current_version(vault)
-    except (OSError, ValueError, update_state.UpdateError) as e:
+    except (OSError, ValueError, SetupError, update_state.UpdateError) as e:
         return {"ok": False, "error": str(e)}
     if not rep.get("ok") or rep.get("approval_required") or current != version:
         return {"ok": False, "error": rep.get("error") or "Could not verify the planned baseline. Review the update plan."}

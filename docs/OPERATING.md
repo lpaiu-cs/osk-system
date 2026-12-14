@@ -121,10 +121,17 @@ Run `python -m osk.cli --help` to see all layers and subcommands.
 
 ## 6. Updates & backups
 
-Your vault is a standard Git repository. Push to your own **private** remote before updating, then run:
+Back up the vault first, using a private remote if you have one. Preview the
+update, including any intermediate releases and changes to `_governance/`.
 
 ```bash
-PYTHONPATH=_governance/_engine .venv/bin/python -m osk.update --to <version> --apply
+PYTHONPATH=_governance/_engine .venv/bin/python -m osk.update
 ```
 
-The first `--apply` previews the changeset and exits with code 2; re-running within one hour applies the update and updates the protected `_governance/` snapshot. Restart your AI host afterwards so MCP servers load the new engine. See [UPGRADING.md](UPGRADING.md) for version-specific migration notes.
+After reviewing the changes, run the same command with `--to vX.Y.Z --apply`
+using the exact tag you reviewed. A verified official release can apply
+immediately. Omitting `--to` requires confirmation even with a configured
+`pin`. If the updater reports `approval_required: true` (exit 2), review
+the plan and repeat the same command once within an hour only if you agree.
+The v6.3.0 updater always asks. Restart the AI host to load the new engine.
+See [UPGRADING.md](UPGRADING.md) for version-specific migration notes.

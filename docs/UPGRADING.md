@@ -10,8 +10,14 @@ and in [SETUP](SETUP.md) (Korean).
 ## Check the installed command before applying changes
 
 For a preview, omit `--apply` from setup and update. The new installer can
-apply immediately. An update report with `apply_policy: verified-release`
-and empty `approval_reasons` means one apply command is sufficient.
+apply immediately and record the baseline for the requested release.
+Review the exact version, intermediate releases and governance changes.
+Use `osk.update --to vX.Y.Z --apply` only for the version you reviewed and
+chose to install. A verified official release without exceptions can apply
+in one run. Omitting `--to` requires confirmation even with a configured
+`pin`. On exit 2 with `approval_required: true`, review the plan and repeat
+the same command once within an hour only with explicit consent.
+
 For doctor, check `doctor --help` and use `--migrate --plan` or
 `--repair --plan` when available. Without `--plan` these commands can
 change files immediately. Use `--repair unsourced` only when explicitly requested.

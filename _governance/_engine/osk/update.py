@@ -3,7 +3,7 @@
 구현 근거: Mechanism §1-2(정본과 갱신), 시행령 §10 6항(인스턴스는 갱신으로
 정본 릴리스를 받아들이고, 비준증빙에 없는 것은 받지 않는다).
 
-기본 동작은 **보고**다. 정본의 검증된 정식 릴리스는 사용자의 적용 지시로 수용한다.
+기본 동작은 **보고**다. 사용자가 변경을 검토하고 지정한 정식 판본만 한 번에 수용한다.
 예외는 변경집합을 먼저 제시하고 명시 재승인 뒤 같은 변경집합의 재시도 한 번만 허용한다.
 
 축의 분리 — 데이터 동기화 데몬은 인스턴스 자신의 원격만 다루고(vault_sync),
@@ -71,12 +71,23 @@ def _attach_workflow_warning(vault: Vault, rep: dict) -> dict:
 
 def run(vault: Vault, source: str | None = None, ref: str | None = None,
         bundle: str | None = None, apply: bool = False,
-        adopt: bool = False, *, baseline_review_id: str | None = None, before_apply=None) -> dict:
-    """기본은 보고. `apply`면 **가장 먼저** mutation 잠금을 잡고 미완료 트랜잭션을
-    복구한 뒤에야 상태를 판정한다(Mechanism §1-2 7항) — 복구가 판정 뒤에 오면
-    half-applied 상태가 drift·adopt 거부로 오판되어 복구에 도달하지 못한다."""
+        adopt: bool = False, *, baseline_review_id: str | None = None,
+        review_id: str | None = None, before_apply=None) -> dict:
+    """Apply a reviewed release. Recover an unfinished transaction before judging the next plan."""
+    if review_id is not None and (not apply or not ref or baseline_review_id is not None):
+        raise update_state.UpdateError("--review-id requires --to and --apply on a regular update.")
+
+    def plan():
+        report = _run_locked(vault, source, ref, bundle, False, adopt, direct=True)
+        # A configured pin or the latest tag isn't a version selected by the user.
+        # Keep this invocation detail out of the ID so the same plan can be pinned
+        # with --to after a read-only preview, including across major versions.
+        if not ref and report["origin"]["kind"] == "official":
+            report["approval_reasons"].append("version_not_specified")
+        return report
+
     if not apply:
-        return _attach_workflow_warning(vault, _run_locked(vault, source, ref, bundle, False, adopt, direct=True))
+        return _attach_workflow_warning(vault, plan())
     reviewed = None
     # Consume the exception ticket before fetching again. Even a failed fetch
     # takes the one retry. Setup never issues, borrows or discards such a ticket.
@@ -87,8 +98,11 @@ def run(vault: Vault, source: str | None = None, ref: str | None = None,
             if baseline_review_id is None:
                 prior = confirmed(vault)
                 withdraw(vault)
-            preview = _run_locked(vault, source, ref, bundle, False, adopt, direct=True)
+            preview = plan()
             reviewed = preview["review_id"]
+            if review_id is not None and review_id != reviewed:
+                raise update_state.UpdateError("The update differs from the reviewed plan. Preview without "
+                                               "--apply or --review-id and review the changes again.")
             if baseline_review_id is not None:
                 if (preview["current"] or preview["version"] != ref or preview["approval_reasons"]
                         or baseline_review_id != reviewed):
@@ -176,11 +190,14 @@ def _request_approval(vault: Vault, report: dict) -> dict:
         "Stop here. Explain to the user what this update changes and why the harness must be restarted, "
         "then ask for explicit approval again. Prior approval of the implementation or release does not "
         "cover this update. Do not retry automatically until the user approves. To apply the update, run "
-        "the same command once more within an hour of approval. The update stops this vault's sync daemon "
+        "the same command once more within an hour of this report. If using --review-id, pass the ID "
+        "of the newly reviewed plan. The update stops this vault's sync daemon "
         "and restarts it when finished. If the release or local changeset changes, or if the update fails, "
         "ask for confirmation again. Tell the user that the update also rechecks blocked background reviews "
         "on this device. A block is lifted automatically only if the same recorded run log passes the new "
         "checks. After the update, restart the MCP server in every connected harness."
+        + (" No version was specified. Review the selected version and all intermediate changes."
+           if "version_not_specified" in report["approval_reasons"] else "")
         + _PROTECT_NOTE.get(report.get("governance", {}).get("protect"), "")
         + (" Explain existing_changes and unattested paths at each step. Acceptance includes the entire "
            "resulting governance region, including retained local changes." if local else "")))
@@ -321,8 +338,12 @@ def _review_id(vault: Vault, out: dict, _dests: set, side_write: list, ad_write:
     """확인의 대상을 내용에 묶는 값 — 계획, 건드릴 자리의 지금 내용, 저널."""
     # Bind consent to content, not mtime or the version label. The second read
     # under the mutation lock catches changes during the confirmation window.
-    paths = sorted(_dests | {s for _, s in side_write + ad_write}
-                   | {posix_rel(d / ".gitkeep", vault.root) for d in skel})
+    checked = _dests | {s for _, s in side_write + ad_write} | {posix_rel(d / ".gitkeep", vault.root) for d in skel}
+    if out["current"] is None:
+        # The entry attestation can be KEEP (not deployed). It still identifies
+        # the release the user chose to install before there is a journal.
+        checked.add(update_state.ATTESTATION)
+    paths = sorted(checked)
     local = [(path, sha256_file(vault.root / path) if (vault.root / path).is_file()
               else "directory" if (vault.root / path).exists() else None) for path in paths]
     identity = {"root": str(vault.root), "plan": out, "local": local,
@@ -637,7 +658,8 @@ def _run_measured(vault: Vault, a) -> dict:
         notes = update_health.stamp(vault)
         before = update_health.measure(vault, migrations=False)
 
-    rep = run(vault, a.source, a.to, a.bundle, a.apply, a.adopt, before_apply=measure_before)
+    rep = run(vault, a.source, a.to, a.bundle, a.apply, a.adopt, before_apply=measure_before,
+              review_id=getattr(a, "review_id", None))
     if rep.get("applied") and before is not None:
         after = update_health.measure(vault)
         if "error" not in before and update_health.stamp(vault) != notes:
@@ -653,8 +675,11 @@ def main(argv=None):
         prog="osk-update",
         description="Update to an upstream release — report only by default. Use --apply to write changes.")
     ap.add_argument("--apply", action="store_true",
-                    help="Apply a verified official release now. Exceptions stop for review (exit 2).")
+                    help="Apply the reviewed official release named by --to. Without --to or for exceptions, "
+                         "stop for approval first (exit 2).")
     ap.add_argument("--to", help="Version tag to pin (default: the configured pin or the latest release tag)")
+    ap.add_argument("--review-id", help="With --to and --apply, require the exact review_id from a preview. "
+                    "Does not replace approval of exceptions.")
     ap.add_argument("--from", dest="bundle", help="Full upstream directory or tar archive for offline updates (exclude the new-install archive)")
     ap.add_argument("--source", choices=("git", "bundle"))
     ap.add_argument("--adopt", action="store_true",
@@ -666,6 +691,8 @@ def main(argv=None):
                     help=("Record that the agent received the new release notice. The notice appears at every "
                           "session start until acknowledged. This option does not apply the update."))
     a = ap.parse_args(argv)
+    if a.review_id is not None and (not a.apply or not a.to):
+        ap.error("--review-id requires --to and --apply")
     if a.ack:
         if a.check or a.apply or a.adopt or a.to or a.bundle or a.source:
             sys.exit("[Aborted] --ack cannot be combined with other options — it only records acknowledgment")

@@ -289,9 +289,10 @@ The wizard prepares `.venv` and installs the dependencies. Press Enter to
 skip each optional feature (daily review and Git sync). Background review
 is on by default for supported apps. Use `--no-fork` for in-session review.
 
-Check the plan before answering `y` at `Apply this plan?`. The wizard
-backs up each configuration file it changes, records the release baseline,
-and registers the MCP server and three hooks for your app. Follow the
+Check that `release.json` names the version you chose to install. Review the
+plan before answering `y` at `Apply this plan?`. The wizard backs up changed
+configuration files, records the initial baseline for that version and
+registers the MCP server and three hooks for your app. Follow the
 `Next step` instructions, including hook trust in Codex. Continue at
 [Step 5](#step-5-your-first-session) to open the first project folder
 and check the connection. See the [setup tool](SETUP.md#설치-도구-setup)
@@ -333,8 +334,9 @@ root. The MCP server and the hooks do not need it.
 Now record the release baseline. A fresh clone has no record of which release
 its files came from. Recording it lets future updates tell release files apart
 from local edits. The updater downloads the release from GitHub to compare.
-Replace the example `v6.3.0` with the version in this vault's `release.json`.
-Omit `--apply` for a preview.
+Check that this vault's `release.json` names the version you chose to install.
+Replace the example `v6.3.0` with that version. Omit `--apply` to review the
+changes, including the rules and engine in `_governance`.
 
 macOS/Linux:
 
@@ -1145,7 +1147,8 @@ Claude Code and Codex show a warning such as
 that release's notes, at every session start until the agent records that it
 has taken the notice in. The agent does that by itself (`osk.update --ack`),
 and the record reaches your other devices by sync. Tell your agent **“Update OSK”**
-to apply a verified release, or ask for a preview if you want to review it first.
+to see the version and changes, including intermediate releases and the rules
+in `_governance`. After you review them, tell it which version to install.
 [OPERATE-AGENT](OPERATE-AGENT.md) is the agent's own guide for this, and for
 checks, features and removal. The
 check runs in the background, so the notice appears from the session after the
@@ -1153,34 +1156,39 @@ check. To check right now, run `osk.update --check`, which only asks for the
 tags. To turn the checks off, add `"update_check": false` to `.osk/config.json`.
 
 The updater uses the official HTTPS repository by default, independently of your
-vault's `origin`. A different source needs explicit review.
+vault's `origin`. A different source needs explicit review. In the second
+command below, replace `vX.Y.Z` with the exact tag you reviewed in the first.
 Run these from the vault root with `PYTHONPATH` set (Step 2). Before you move to
 a new major version, such as from v3 to v4, read [Upgrading](UPGRADING.md).
 
 macOS/Linux:
 
 ```bash
-.venv/bin/python -m osk.update            # preview only
-.venv/bin/python -m osk.update --apply    # apply the requested release
+.venv/bin/python -m osk.update                           # preview only
+.venv/bin/python -m osk.update --to vX.Y.Z --apply       # apply the reviewed release
 ```
 
 Windows (PowerShell):
 
 ```powershell
 .venv\Scripts\python.exe -m osk.update
-.venv\Scripts\python.exe -m osk.update --apply
+.venv\Scripts\python.exe -m osk.update --to vX.Y.Z --apply
 ```
 
 The first command previews the release. If `current` already equals `version`,
-stop there. The second command asks the updater to install it.
+stop there. Review the changes before running the second command. If
+`osk.update --help` lists `--review-id`, you can add `--review-id <ID>` to
+the second command using the preview's `review_id`. It requires both `--to`
+and `--apply`. If the ID no longer matches, preview and review the new plan.
 
-- When the plan shows `apply_policy: verified-release` and an empty
-  `approval_reasons` list, `--apply` accepts the verified release, including
-  its governance files, in one run. Check for exit code 0 and `ok: true`.
+- With an explicit `--to` and no exceptions, a verified official release
+  can apply in one run, including its governance files. Check for exit code
+  0 and `ok: true`. Omitting `--to` requires confirmation even if a `pin`
+  selects the version in your settings.
 - If you see exit code 2 and `approval_required: true`, stop and review the
   reasons and files. Examples include pending edits, conflicts, a custom
-  source, a downgrade and `--adopt`. Repeat the same command within an hour
-  only if you accept those changes. A changed plan requires another review.
+  source, a downgrade and `--adopt`. Repeat the same command once within an
+  hour of the report only if you agree. A changed plan needs another review.
   The updater already installed on this device controls the procedure.
   For example, v6.3.0 still requires this confirmation when upgrading.
 - On errors, resolve the reported problem first. Repeating the command
@@ -1215,9 +1223,9 @@ After an update:
   dependencies with setup and restart your sessions. Run the update itself
   on only one device.
 
-**Check:** `osk.update` without `--apply` now reports the same value for
-`current` and `version`. The report of the run that applied the update has a
-`health` section, which compares a check of the vault before and after.
+**Check:** `osk.update --to vX.Y.Z` without `--apply` now reports the same
+value for `current` and `version`. The apply report's `health` section
+compares a check of the vault before and after.
 Failures under `preexisting` were there before the update. Failures under
 `introduced` are ones only the new version's checks find, and that version's
 upgrade notes say what to do about them. `migrations` counts what
@@ -1263,7 +1271,7 @@ library.
 
 | Symptom | Fix |
 |---|---|
-| `osk.update --apply` exits with code 2 | This is expected: that run only shows the changeset. Review it and run the same command again within an hour. |
+| `osk.update --apply` exits with code 2 and `approval_required: true` | Review the selected version and changes. Only if you agree, repeat the same command once within an hour of the report. |
 | `[Aborted] Engine files have local edits …` | Engine files differ from the recorded baseline, or there is no baseline at all. See the note after this table. |
 | `The sync daemon lock is held, but no … process was found for this vault` | A daemon is running, but it was started with a relative path, so the updater cannot find it. Stop it, start it again with the absolute path, and rerun the update. |
 | Daemon exits with `Sync disabled — set SYNC_ENABLED=1 …` | Set `SYNC_ENABLED=1` in the daemon's environment. For a Windows task, use the `cmd.exe` action from [the sync section](#optional-sync-the-vault-with-git). |
@@ -1275,9 +1283,9 @@ About the `Engine files have local edits` error:
 - **The clone never recorded a baseline** because Step 2 was skipped or the
   clone came from `main`. Run `.venv/bin/python -m osk.update --apply --adopt`
   (Windows: `.venv\Scripts\python.exe -m osk.update --apply --adopt`), review
-  the changeset, then run the same command again. Each file it replaces is kept
-  as `<file>.local-<version>`; delete those copies if you never edited the
-  files.
+  the version and changes, then repeat the command once within an hour if
+  you agree. Each replaced file is kept as `<file>.local-<version>`. Delete
+  those copies if you never edited the files.
 - **You edited engine files yourself.** Undo the edits. Changes to the engine
   belong upstream.
 

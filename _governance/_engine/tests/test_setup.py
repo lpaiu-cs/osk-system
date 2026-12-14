@@ -749,6 +749,58 @@ if os.name == 'nt':
         (manual, r.stdout, r.stderr, calls()[-2:])
 ''')
 
+    def test_baseline_requires_the_installed_attestation_even_when_a_tag_is_reused(self):
+        self.check_case(r'''
+fake_clis()
+upstream = root.parent / 'official'
+manifest = upstream / '_governance/_engine/scripts/publish-manifest.txt'
+manifest.parent.mkdir(parents=True)
+manifest.write_bytes(b'MAP _governance/ -> _governance/\n')
+omitted = upstream / '.github/NOTICE'
+omitted.parent.mkdir()
+omitted.write_bytes(b'original')
+def release():
+    files = {p.relative_to(upstream).as_posix(): core.sha256_file(p) for p in (manifest, omitted)}
+    data = (json.dumps({'version': 'v6.3.0', 'files': files}, indent=1) + '\n').encode()
+    (upstream / 'release.json').write_bytes(data)
+    return data
+original = release()
+archive = Vault.open(root.parent / 'installation')
+local = archive.root / manifest.relative_to(upstream)
+local.parent.mkdir(parents=True)
+local.write_bytes(manifest.read_bytes())
+(archive.root / '.git').mkdir()
+att = archive.root / 'release.json'
+att.write_bytes(original)
+with (mock.patch.object(update_source, 'tag_exists', return_value=True),
+      mock.patch.object(update_source, 'fetch_git', return_value=upstream)):
+    # Installation archives omit .github but retain its entry in release.json.
+    plan = S._baseline(archive, False)
+    assert plan['state'] == 'record' and plan['attestation'] == core.sha256_bytes(original), plan
+    omitted.write_bytes(b'other contents under the same tag')
+    other = release()
+    rep, code = S.run(archive, only=['claude'], apply=True)
+    assert code == 1 and 'release.json' in rep['baseline']['error'], rep
+    assert not update_state.has_history(archive) and not calls() and not (claude_home / 'settings.json').exists()
+    omitted.write_bytes(b'original')
+    release()
+    att.write_bytes(other)
+    assert not S._record_baseline(archive, plan)['ok'] and not update_state.has_history(archive)
+    # A change during the updater's re-fetch must also invalidate the reviewed plan.
+    att.write_bytes(original)
+    def changed_during_fetch(*args):
+        att.write_bytes(other)
+        return upstream
+    with mock.patch.object(update_source, 'fetch_git', side_effect=changed_during_fetch):
+        assert not S._record_baseline(archive, plan)['ok'] and not update_state.has_history(archive)
+    att.write_bytes(original.replace(b'\n', b'\r\n'))
+    plan = S._baseline(archive, False)
+    assert plan['state'] == 'record' and plan['attestation'] == core.sha256_bytes(original), plan
+    result = S._record_baseline(archive, plan)
+    assert result['ok'] and update_state.current_version(archive) == 'v6.3.0', result
+    assert core.ledger_read(update_state.journal_path(archive))[-1]['attest'] == core.sha256_bytes(original)
+''')
+
     def test_the_baseline_is_bound_to_the_update_plan(self):
         self.check_case(r'''
 fake_clis()
@@ -762,6 +814,7 @@ def fake_run(vault, source=None, ref=None, bundle=None, apply=False, adopt=False
     if 'drift' in state:
         state['id'] = state.pop('drift')
     plan = {'ok': True, 'approval_reasons': state.get('reasons', []),
+            'version': ref, 'origin': {'kind': 'official'}, 'attestation': core.sha256_file(root / 'release.json'),
             'review_id': state['id'], 'files': 133, 'rebaseline': ['a'], 'add': [], 'update': [],
             'conflict': [], 'governance': {'protect': 'establish'}}
     if not apply:

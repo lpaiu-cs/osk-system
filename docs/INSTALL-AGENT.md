@@ -70,13 +70,16 @@ interpreter you installed in every command below (`py -3.12` on Windows,
   features the user requests, follow [Turn a feature on or off](OPERATE-AGENT.md#turn-a-feature-on-or-off).
   Leave periodic runs off by default.
 
-## 3. Download the newest release archive
+## 3. Download the selected release archive
 
 Use the **installation archive** named `osk-system-<tag>.tar.gz` or
 `osk-system-<tag>.zip` in the release assets. GitHub's **Code → Download ZIP**
 and **Source code** links contain the development tree. The installation
 archive includes `release.json` and omits the upstream history and `.github/`.
-Find the newest stable tag of the canonical repository.
+Use the tag the user chose. If they have not chosen one, look up the
+newest stable tag in the canonical repository and show them the version
+and its release notes. Get their instruction to install that version
+before proceeding.
 
 ```bash
 python -c "import re,subprocess;t=subprocess.run(['git','ls-remote','--tags','--refs','https://github.com/lpaiu-cs/osk-system.git'],capture_output=True,text=True,check=True).stdout;print(max(re.findall(r'refs/tags/(v\d+\.\d+\.\d+)$',t,re.M),key=lambda v:tuple(map(int,v[1:].split('.')))))"
@@ -152,10 +155,12 @@ python _governance/_engine/scripts/setup.py --harness HOST
 ```
 
 On a fresh install the preview may only report a missing `.venv`. Step 5
-prepares it. Explain that setup records the release baseline, backs up
-changed settings next to the original files and registers OSK's MCP server
-and three hooks in each selected app. Add `--sync` only for an explicitly
-chosen local commit service with no remote. For remote sync use step 6.
+prepares it. Setup records the initial baseline only for the release the
+user asked to install. Check that `release.json` matches that tag. Explain
+that setup protects the matching `_governance` files, backs up changed
+settings next to the originals and registers OSK's MCP server and three
+hooks in each selected app. Add `--sync` only for an explicitly chosen
+local commit service with no remote. For remote sync use step 6.
 
 ## 5. Install the selected apps
 

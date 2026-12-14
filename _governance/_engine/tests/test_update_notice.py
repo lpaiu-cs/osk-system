@@ -85,6 +85,8 @@ agent, user = update_check.session_notice(VAULT)
 assert 'v4.10.0' in user and 'v4.0.0' in user and 'update osk' in user, user
 assert agent.startswith('[osk new release — v4.10.0 · this vault v4.0.0]'), agent
 assert command in agent and ack in agent, agent
+assert 'preview without --apply' in agent and 'wait for the user' in agent, agent
+assert '--review-id' in agent and 'including governance' in agent, agent
 assert update_check.session_notice(VAULT) == (agent, user), 'the next session hears it again'
 seen = update_check.surface(VAULT)
 assert seen['latest'] == 'v4.10.0' and seen['current'] == 'v4.0.0', seen

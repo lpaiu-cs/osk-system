@@ -268,8 +268,9 @@ python _governance/_engine/scripts/setup.py --harness codex --interactive
 두 질문에서 각각 Enter를 누르면 건너뛴다. 지원 앱의 백그라운드 검토는 기본으로 켠다.
 세션 안에서 검토하려면 `--no-fork`를 붙인다.
 
-계획을 확인하고 `Apply this plan?`에 `y`로 답하면 변경할 설정 파일을 백업하고, 릴리스
-기준선을 기록한 뒤 선택한 앱에 MCP 서버와 훅 세 개를 등록한다. `Next step`에 나온
+설치하려는 판본과 `release.json`의 판본이 일치하는지 확인한다. 계획을 검토하고
+`Apply this plan?`에 `y`로 답하면 변경할 설정 파일을 백업하고, 그 판본의 초기 기준선을
+기록한 뒤 선택한 앱에 MCP 서버와 훅 세 개를 등록한다. `Next step`에 나온
 안내(Codex 훅 신뢰 등)를 따르고 [5단계](#5단계-첫-세션)에서 첫 작업 폴더를 열어
 연결을 확인한다. 자세한 내용은 [설치 도구](SETUP.md#설치-도구-setup) 절을 본다.
 
@@ -307,8 +308,8 @@ $env:PYTHONPATH = "_governance\_engine"
 이제 릴리스 기준선을 기록한다. 갓 clone한 저장소에는 파일이 어느 릴리스에서 왔는지
 기록이 없다. 이것을 기록해 두어야 이후의 갱신이 릴리스 파일과 로컬 수정을 구별한다.
 갱신기는 대조하려고 GitHub에서 릴리스를 내려받는다.
-예시의 `v6.3.0`은 보관함 `release.json`에 적힌 판으로 바꾼다.
-`--apply`를 빼면 계획만 본다.
+설치하려는 판본과 보관함 `release.json`의 판본이 같은지 확인하고 예시의 `v6.3.0`을
+그 판본으로 바꾼다. `--apply`를 빼면 통치 구획(`_governance`)을 포함한 변경을 미리 본다.
 
 macOS/Linux:
 
@@ -1081,40 +1082,43 @@ CLI를 찾지 못하거나 로그인·판본·격리 검사에 실패하면 경�
 `osk-system 새 릴리스 v5.4.0 (이 vault는 v5.3.0) — …` 같은 경고가 에이전트가 받았다고
 기록할 때까지 세션 시작마다 뜬다. 경고 끝에 그 판의 릴리스 노트 주소가 붙는다. 기록은
 에이전트가 스스로 하고(`osk.update --ack`), 동기화로 다른 기기에도 닿는다.
-검증된 정식판을 적용하려면 에이전트에게 **“OSK 업데이트해 줘”**라고 요청한다.
-변경 내용을 먼저 보려면 계획만 보여 달라고 한다. 에이전트용 안내는
+에이전트에게 **“OSK 업데이트해 줘”**라고 하면 최종 판본과 경유판, 통치 구획(`_governance`)의
+변경을 먼저 보여 준다. 검토한 뒤 어느 판본을 적용할지 지시한다. 에이전트용 안내는
 [OPERATE-AGENT](OPERATE-AGENT.md)이고, 점검·기능·제거도 같은 문서다. 확인은 백그라운드에서 돌므로
 알림은 확인한 다음 세션부터 보인다. 지금 확인하려면 `osk.update --check`를 실행한다
 (태그만 묻는다). 확인을 끄려면 `.osk/config.json`에 `"update_check": false`를 둔다.
 
 갱신기는 보관함의 `origin`과 별개로 공식 HTTPS 저장소를 기본으로 쓴다.
-다른 출처는 별도 확인이 필요하다. `PYTHONPATH`를
-설정한 채(2단계) vault 루트에서 실행한다. v3에서 v4처럼 메이저 판을 올릴 때는 먼저
+다른 출처는 별도 확인이 필요하다. 아래 둘째 명령의 `vX.Y.Z`는 첫 명령에서 검토한
+정확한 판본으로 바꾼다. `PYTHONPATH`를 설정한 채(2단계) vault 루트에서 실행한다.
+v3에서 v4처럼 메이저 판을 올릴 때는 먼저
 [판 올리기](UPGRADING.ko.md)를 읽는다.
 
 macOS/Linux:
 
 ```bash
-.venv/bin/python -m osk.update            # 계획만 보기
-.venv/bin/python -m osk.update --apply    # 선택한 판 적용
+.venv/bin/python -m osk.update                          # 계획만 보기
+.venv/bin/python -m osk.update --to vX.Y.Z --apply      # 검토한 판 적용
 ```
 
 Windows (PowerShell):
 
 ```powershell
 .venv\Scripts\python.exe -m osk.update
-.venv\Scripts\python.exe -m osk.update --apply
+.venv\Scripts\python.exe -m osk.update --to vX.Y.Z --apply
 ```
 
 첫 줄은 계획만 보여 준다. `current`(지금 판본)가 이미 `version`(목표 판본)과
-같으면 여기서 멈춘다. 둘째 줄은 해당 판을 설치하는 명령이다.
+같으면 여기서 멈춘다. 변경을 검토한 뒤 둘째 명령을 실행한다. `osk.update --help`에
+`--review-id`가 있으면 미리 본 보고의 `review_id`를 둘째 명령에 `--review-id <ID>`로
+덧붙일 수 있다. 이 옵션은 `--to`와 `--apply`가 모두 필요하다. ID가 다르면 새 계획을 검토한다.
 
-- 계획에 `apply_policy: verified-release`가 있고 `approval_reasons`가 빈 목록이면
-  `--apply`로 통치 문서를 포함한 정식판을 한 번에 수용한다. 종료코드 0과
-  `ok: true`를 확인한다.
+- 검토한 정본의 정식판을 `--to`로 지정하고 예외가 없으면 통치 문서까지 한 번에 적용한다.
+  종료코드 0과 `ok: true`를 확인한다. `--to`를 생략하면 설정에 `pin`으로 판본을
+  고정했어도 확인을 요청한다.
 - 종료코드 2와 `approval_required: true`가 나오면 멈추고 사유와 파일 목록을 읽는다.
   미승인 수정, 충돌, 다른 출처, 이전 판으로 내리기, `--adopt` 등이 해당한다.
-  동의할 때만 한 시간 안에 같은 명령을 반복한다. 계획이 달라지면 다시 확인한다.
+  동의할 때만 보고 시점부터 한 시간 안에 같은 명령을 한 번 반복한다. 계획이 달라지면 다시 확인한다.
   이 절차는 현재 기기에 설치된 갱신기가 결정하므로 v6.3.0에서 새 판으로 올릴 때도
   기존 확인이 필요하다.
 - 오류가 나면 먼저 표시된 문제를 해결한다. 명령을 반복해도 엔진의 로컬 수정이나
@@ -1145,7 +1149,7 @@ Windows (PowerShell):
 - 갱신은 한 기기에서만 한다. **다른 기기**에서는 파일을 받아 오고 설치 도구로
   그 기기의 의존성을 점검한 뒤 세션을 재시작한다.
 
-**확인:** `--apply` 없이 실행한 `osk.update`가 `current`와 `version`에 같은 값을
+**확인:** `--apply` 없이 실행한 `osk.update --to vX.Y.Z`가 `current`와 `version`에 같은 값을
 보고한다. 갱신을 적용한 실행의 보고에는 `health`가 실린다. 갱신 앞뒤에 vault를
 점검해 견준 결과다. `preexisting`의 위반은 갱신 전부터 있던 것이다. `introduced`의
 위반은 새 판의 검사만 잡는 것이고, 할 일은 그 판의 판 올리기 안내에 있다.
@@ -1190,7 +1194,7 @@ Windows (PowerShell):
 
 | 증상 | 해결 |
 |---|---|
-| `osk.update --apply`가 종료코드 2로 끝난다 | 예상된 동작이다. 그 실행은 변경집합을 보여 주기만 한다. 검토한 뒤 한 시간 안에 같은 명령을 다시 실행한다. |
+| `osk.update --apply`가 종료코드 2와 `approval_required: true`를 보인다 | 선택된 판본과 변경을 검토한다. 동의할 때만 보고 시점부터 한 시간 안에 같은 명령을 한 번 더 실행한다. |
 | `[Aborted] Engine files have local edits …` | 엔진 파일이 기록된 기준선과 다르거나, 기준선이 아예 없다. 표 아래 설명을 본다. |
 | `The sync daemon lock is held, but no … process was found for this vault` | 데몬이 돌고 있지만 상대 경로로 시작돼 갱신기가 찾지 못한다. 데몬을 멈추고 절대 경로로 다시 시작한 뒤 갱신을 다시 실행한다. |
 | 데몬이 `Sync disabled — set SYNC_ENABLED=1 …`로 끝난다 | 데몬의 환경에 `SYNC_ENABLED=1`을 설정한다. Windows 작업이라면 [동기화 절](#선택-git으로-vault-동기화하기)의 `cmd.exe` 동작을 쓴다. |
@@ -1201,8 +1205,8 @@ Windows (PowerShell):
 
 - **clone이 기준선을 기록한 적이 없다.** 2단계를 건너뛰었거나 `main`에서 clone한
   경우다. `.venv/bin/python -m osk.update --apply --adopt`(Windows:
-  `.venv\Scripts\python.exe -m osk.update --apply --adopt`)를 실행해 변경집합을
-  검토한 뒤, 같은 명령을 다시 실행한다. 교체되는 파일은 각각
+  `.venv\Scripts\python.exe -m osk.update --apply --adopt`)를 실행해 판본과 변경을
+  검토한다. 동의할 때만 한 시간 안에 같은 명령을 한 번 더 실행한다. 교체되는 파일은 각각
   `<파일>.local-<버전>`으로 남는다. 그 파일들을 고친 적이 없다면 사본은 지운다.
 - **엔진 파일을 직접 고쳤다.** 수정을 되돌린다. 엔진은 정본에서 고친다.
 

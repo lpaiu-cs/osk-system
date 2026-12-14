@@ -60,7 +60,7 @@ below from the vault root. There are two command shapes:
 
 The vault root also has a launcher that does the second shape for you:
 `sh osk-cli.sh <command>` on macOS and Linux, `.\osk-cli.cmd <command>` on
-Windows; `update` goes through it too (`sh osk-cli.sh update --apply`).
+Windows. Preview an update with `sh osk-cli.sh update`.
 
 There is no `osk` command. On Windows, `osk` opens the On-Screen Keyboard. The
 session-start text and the new-release notice already carry a one-line form of
@@ -73,10 +73,10 @@ On other devices, pull the changes, check the local Python environment and
 restart host sessions. Use the installed engine's help for the commands
 below. **An apply command may change files on its first run.**
 
-1. **Check.** Compare `current` with the requested release (by default the latest stable tag).
-   If equal, stop. Request the final tag. When crossing major versions, the report lists
-   the intermediate entry releases in `via` and the changes in `steps`. Summarize the final update,
-   including conflicts or other user-visible effects anywhere along the way.
+1. **Identify the release.** Preview with `osk.update` without `--apply`.
+   For a specific tag use `osk.update --to vX.Y.Z`. A configured `pin` may
+   select an older tag. For the latest release, check the upstream tag and
+   preview that exact version. Stop if its `version` equals `current`.
    For a client predating routing, use the engine from a verified routing-aware release checkout
    with `OSK_VAULT_ROOT` set to the existing vault.
 2. **Read the release notes** at
@@ -90,22 +90,32 @@ below. **An apply command may change files on its first run.**
    and do that step yourself after step 6. Ask first only where these
    instructions or the notes make the act the user's own (protecting a folder,
    approving or reverting its changes, turning a validator off).
-3. **Back up.** With a remote, commit and push, or let the sync daemon do it.
+3. **Review the exact version with the user.** Show the final tag, the
+   intermediate releases in `via` and their changes in `steps` when present.
+   Explain changes to the rules and engine in `_governance`, other additions,
+   replacements, removals, conflicts and any `approval_reasons`. If the user
+   only said “Update OSK” or “Install the latest release”, **stop here**.
+   Wait for the user to instruct you to apply the version they reviewed.
+   If they already gave that instruction for this plan, proceed.
+4. **Back up.** With a remote, commit and push, or let the sync daemon do it.
    Without one, say that there is no copy elsewhere and offer to copy the vault
    folder first.
-4. **Preview if needed.** Run `osk.update --to vX.Y.Z` without `--apply`.
-   Explain additions, replacements, removals and conflicts. A locally edited
-   document is kept alongside the new copy, `<file>.upstream-<version>`.
-   A report with `apply_policy` set to `verified-release` lists any exceptions
-   in `approval_reasons`. The command only manages framework files.
-5. **Apply the requested release** with `osk.update --to vX.Y.Z --apply`.
-   A verified official release with no exceptions applies immediately.
-   A local bundle, alternate source, downgrade, initial adoption, local
-   governance change or conflict can require review. The v6.3.0 updater
-   always requires it. If the report says `approval_required` and exits
-   with code 2, explain the changes including local edits, then wait for
-   approval before repeating the same command within an hour. Review a
-   changed plan again. Resolve ledger errors or local engine edits first.
+5. **Apply only the reviewed release** with `osk.update --to vX.Y.Z --apply`.
+   When applying a preview, append `--review-id <ID>` with that report's
+   `review_id` if `osk.update --help` lists the option. It requires both
+   `--to` and `--apply` and leaves exception handling unchanged.
+   If the ID no longer matches, preview again without `--apply` or
+   `--review-id`. Show the new plan and wait for a fresh instruction.
+
+   A verified official release with no exceptions can apply on the first run.
+   Omitting `--to` requires separate confirmation even with a configured `pin`.
+   A bundle, alternate source, downgrade, initial adoption, local governance
+   change or conflict also requires review. The v6.3.0 updater always asks.
+   On exit code 2 with `approval_required: true`, explain the changes, including
+   any retained local governance edits that acceptance would cover. Wait for
+   explicit approval, then repeat the same command once within an hour of
+   the report. For a changed plan, get fresh approval and use the newly
+   reviewed ID. Resolve ledger errors or local engine edits first.
    The apply stops and restarts this vault's sync daemon by
    itself (`daemon` in the report). If `daemon.restarted` is false, read
    `daemon.note`: when it says there is no scheduled task or service for this
@@ -196,7 +206,7 @@ When the update refuses or breaks:
 
 | Message or situation | What it means and what to do |
 |---|---|
-| `[Aborted] Engine files have local edits …` | Engine files differ from the recorded baseline, or there is no baseline. An incomplete install may have no baseline. Finish setup for the installed version first. A vault cloned from `main` or adopted by hand: run `osk.update --apply --adopt` with the same two steps; it keeps each replaced file as `<file>.local-<version>`. If someone edited engine files, undo the edits. Never force. |
+| `[Aborted] Engine files have local edits …` | Engine files differ from the recorded baseline, or there is no baseline. For an incomplete install, finish setup for the selected version first. For a vault cloned from `main` or adopted by hand, preview `osk.update --to vX.Y.Z --adopt`, explain that adoption replaces local files and saves each as `<file>.local-<version>`, then follow the update steps above with `--adopt`. Resolve local engine edits in an already managed vault first. Never force. |
 | The update was interrupted | The next `--apply` recovers first. If `osk.update` itself no longer starts, run `python3 _governance/_engine/scripts/recover.py --apply` (`py -3` on Windows); it needs only the standard library. |
 | `The sync daemon lock is held, but no … process was found for this vault` | A daemon runs that was started with a relative path. Stop it, start it with the absolute path of `sync_daemon.py` (or `setup.py --apply --sync`), and run the update again. |
 | `<file>.upstream-<version>` files remain | The user had edited those documents. Merge by hand with the user, then delete the extra file. |
@@ -482,7 +492,7 @@ people ask about most:
 | `[osk partially active]` | Explain what the affected chat may be missing. Run `doctor` for that host, and give the fix for the named entry. |
 | `[osk review warning — …]` | Background reviews are not set up, so the conversation is reviewed inside the session at the 9th and 15th message. Normal. |
 | `[osk review cadence — user turn N]` | A review is due now; the agent does it, the user does nothing. |
-| `[osk new release — …]` | A newer version exists. Nothing changes until the user asks for the update. The notice returns at every session start until you run the `--ack` command it carries (on a host without a screen notice, after telling the user); you run it yourself, without asking. |
+| `[osk new release — …]` | A newer version exists. Preview the changes on request and wait for the user to select the reviewed release before applying it. The notice returns at every session start until you run the `--ack` command it carries (on a host without a screen notice, after telling the user); you run it yourself, without asking. |
 | `[osk sync has stalled — …]` | Backups have stopped leaving this device, for the reason given. Ask whether to fix it now ([Check the connection](#check-the-connection-check-osk-is-osk-working)). |
 | `[osk check — validation failures: …]` | The daily check found notes that fail the validators; the memory still works. The count per check is in the notice. Ask whether to fix it now ([Check the vault](#check-the-vault-clean-up-osk-is-my-memory-sound)). |
 | Anything with `diagnostic` | A hook step failed. The work continues and nothing was marked done; run `doctor`. |

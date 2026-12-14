@@ -11,6 +11,97 @@ ENGINE = Path(__file__).resolve().parents[1]
 
 
 class UpdateReviewTests(unittest.TestCase):
+    def test_latest_and_configured_pin_require_review_before_apply(self):
+        import json
+        from unittest import mock
+        sys.path.insert(0, str(ENGINE))
+        from osk import core, update, update_source, update_state
+        from osk.vault import Vault
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            vault = Vault.open(root / "vault")
+            (vault.root / ".git").mkdir(parents=True)
+            tags = ["v6.3.0", "v6.3.1"]
+            for tag in tags:
+                release = root / tag
+                manifest = release / "_governance/_engine/scripts/publish-manifest.txt"
+                manifest.parent.mkdir(parents=True)
+                manifest.write_text("MAP _governance/ -> _governance/\n")
+                files = {manifest.relative_to(release).as_posix(): core.sha256_file(manifest)}
+                (release / "release.json").write_text(json.dumps({"version": tag, "files": files}))
+
+            with (mock.patch.object(update_source, "tag_exists", return_value=True),
+                  mock.patch.object(update_source, "latest_release_tag", return_value=tags[0]) as latest,
+                  mock.patch.object(update_source, "fetch_git", side_effect=lambda url, tag, dest: root / tag)):
+                preview = update.run(vault)
+                self.assertEqual(preview["approval_reasons"], ["version_not_specified"])
+                self.assertIsNone(update.confirmed(vault))
+                with mock.patch.object(update, "_run_measured") as measured:
+                    for flags in (["--apply"], ["--to", tags[0]], ["--ack", tags[0]], ["--check"]):
+                        with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
+                            update.main([*flags, "--review-id", preview["review_id"]])
+                    measured.assert_not_called()
+                with self.assertRaisesRegex(update_state.UpdateError, "--to"):
+                    update.run(vault, apply=True, review_id=preview["review_id"])
+                first = update.run(vault, apply=True)
+                self.assertTrue(first["approval_required"])
+                self.assertEqual(first["review_id"], preview["review_id"])
+                latest.return_value = tags[1]
+                changed = update.run(vault, apply=True)
+                self.assertTrue(changed["approval_required"])
+                self.assertNotEqual(changed["review_id"], first["review_id"])
+                self.assertIsNone(update_state.current_version(vault))
+                self.assertTrue(update.run(vault, apply=True)["applied"])
+                with mock.patch.object(update_state, "load_config", return_value={"upstream": {"pin": tags[1]}}):
+                    pinned = update.run(vault, apply=True)
+                self.assertEqual(pinned["approval_reasons"], ["version_not_specified"])
+                self.assertTrue(pinned["approval_required"])
+
+    def test_reviewed_plan_does_not_follow_replaced_release_or_installation(self):
+        import json
+        from unittest import mock
+        sys.path.insert(0, str(ENGINE))
+        from osk import core, update, update_source, update_state
+        from osk.vault import Vault
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            vault = Vault.open(root / "vault")
+            (vault.root / ".git").mkdir(parents=True)
+            tag = "v6.3.0"
+            release = root / tag
+            manifest = release / "_governance/_engine/scripts/publish-manifest.txt"
+            manifest.parent.mkdir(parents=True)
+            manifest.write_text("MAP _governance/ -> _governance/\n")
+            files = {manifest.relative_to(release).as_posix(): core.sha256_file(manifest)}
+            attest = release / "release.json"
+            data = json.dumps({"version": tag, "files": files})
+            attest.write_text(data)
+            with (mock.patch.object(update_source, "tag_exists", return_value=True),
+                  mock.patch.object(update_source, "latest_release_tag", return_value=tag),
+                  mock.patch.object(update_source, "fetch_git", return_value=release)):
+                preview = update.run(vault)
+                self.assertEqual(preview["review_id"], update.run(vault, ref=tag)["review_id"])
+                # Even the same tag and same files cannot silently acquire a different attestation.
+                attest.write_text(data + " ")
+                with self.assertRaisesRegex(update_state.UpdateError, "reviewed plan"):
+                    update.run(vault, ref=tag, apply=True, review_id=preview["review_id"])
+                self.assertIsNone(update.confirmed(vault))
+                self.assertIsNone(update_state.current_version(vault))
+                attest.write_text(data)
+                local = vault.root / "release.json"
+                local.write_text(data)
+                baseline = update.run(vault, ref=tag)
+                with self.assertRaisesRegex(update_state.UpdateError, "baseline changed"):
+                    update.run(vault, ref=tag, apply=True, baseline_review_id=baseline["review_id"],
+                               before_apply=lambda: local.write_text(data + " "))
+                self.assertIsNone(update_state.current_version(vault))
+                local.unlink()
+                rep = update.run(vault, ref=tag, apply=True, review_id=preview["review_id"])
+                self.assertTrue(rep["applied"])
+                self.assertEqual(rep["review_id"], preview["review_id"])
+
     def test_retained_document_and_sidecar_content_are_bound_to_review(self):
         import json
         sys.path.insert(0, str(ENGINE))
@@ -354,7 +445,7 @@ assert not core.local_lock_path('osk-update-confirmation.json', VAULT.root).exis
 before = approvals.ledger_path(VAULT).read_bytes()
 # First call does not acquire the daemon lock or write instance payloads.
 with mock.patch('osk.sync_status.lock_path', side_effect=AssertionError('daemon touched')):
-    first = run(apply=True, adopt=True)
+    first = run(ref='v9.21.0', apply=True, adopt=True, review_id=preview['review_id'])
 assert first['approval_required'] and not first['ok']
 assert 'explicit approval again' in first['instruction'] and 'restarted' in first['instruction']
 assert (root / '_governance/Policy.md').read_text() == 'old'
