@@ -334,6 +334,23 @@ def cli_query(executable: str, args: list, cwd, env: dict, timeout: float = 5):
                           text=True, encoding='utf-8', timeout=timeout, creationflags=NO_WINDOW)
 
 
+def subscription_login(harness: str, result: subprocess.CompletedProcess) -> bool:
+    """Use the same subscription check for setup hints and the final preflight."""
+    if result.returncode:
+        return False
+    if harness == 'codex':
+        return 'Logged in using ChatGPT' in result.stdout + result.stderr
+    if harness != 'claude':
+        return False
+    try:
+        status = json.loads(result.stdout)
+    except ValueError:
+        return False
+    return (isinstance(status, dict) and status.get('loggedIn') is True
+            and status.get('authMethod') == 'claude.ai'
+            and str(status.get('subscriptionType')).lower() in {'pro', 'max', 'team', 'enterprise'})
+
+
 def git_worktree(cwd: str, env: dict, timeout: float = 5) -> bool:
     git = subprocess.run(['git', '-C', cwd, 'rev-parse', '--is-inside-work-tree'],
                          env={k: v for k, v in env.items() if not k.startswith('GIT_')}, shell=False,
@@ -798,7 +815,7 @@ def preflight(vault: Vault, source: dict, executable: str, env: dict, *, require
             raise ValueError('Codex selects a non-first-party endpoint or policy the fork cannot pin ('
                              + ', '.join(unpinned) + '); no inference started')
         auth = cli_query(executable, ['login', 'status'], cwd, env, timeout)
-        if auth.returncode or 'Logged in using ChatGPT' not in auth.stdout + auth.stderr:
+        if not subscription_login(harness, auth):
             raise ValueError('ChatGPT subscription login is required; no API fallback')
         if not git_worktree(cwd, env, timeout) and not codex_trusted(cwd, config):
             raise ValueError('source directory is not a Git worktree or trusted Codex project; use in-session review')
@@ -822,8 +839,6 @@ def preflight(vault: Vault, source: dict, executable: str, env: dict, *, require
                                'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY')):
         raise ValueError('Claude environment selects an unverified provider')
     auth = cli_query(executable, ['auth', 'status'], cwd, env, timeout)
-    status = json.loads(auth.stdout) if auth.returncode == 0 else {}
-    if (status.get('authMethod') != 'claude.ai' or not status.get('loggedIn')
-            or str(status.get('subscriptionType')).lower() not in {'pro', 'max', 'team', 'enterprise'}):
+    if not subscription_login(harness, auth):
         raise ValueError('confirmed Claude subscription login is required; no API fallback')
     return executable

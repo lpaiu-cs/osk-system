@@ -862,6 +862,23 @@ with mock.patch.object(host, 'registrations', return_value=([],hooks,[])) as rea
     assert A.lookup_notice(VAULT, 'claude', '', 1, 'other')['state'] == 'pending'
     A.prompted(VAULT, 'claude', 'chat', 'proj', 1, 2, False)
     assert notice('claude')['state'] == 'partial', 'second input without Stop'
+
+# The last Stop can belong to an older chat in the same project.
+import mcp_server as M
+M._HOST = 'claude'
+M._STARTED_AT = 5
+state = {'chats': {
+    'older': {'key':'proj', 'start':1, 'last_input':2, 'last_stop':10, 'at':10},
+    'newer': {'key':'proj', 'start':8, 'last_input':9, 'at':9}}}
+with (mock.patch.object(M.mcp, 'get_context'),
+      mock.patch.object(A, '_lookup_registration', return_value=(set(harness.SCRIPTS), '')),
+      mock.patch.object(runs, 'evidence', return_value=state) as read):
+    assert not M.mcp.lookup_notice('proj')
+    read.reset_mock()
+    assert 'activation' not in M.overview('proj')
+    assert read.call_count == 1, read.call_args_list
+    state['chats']['older'].update(last_start=11, at=11)
+    assert M.mcp.lookup_notice('proj')['state'] == 'partial'
 ''')
 
     def test_recent_project_hooks_do_not_prompt_for_duplicate_registration(self):
@@ -1352,11 +1369,12 @@ assert 'fork' not in got, got
 
     def test_antigravity_hooks_answer_in_json_and_capture_its_own_transcript(self):
         self.check_case(r'''
-from osk import doctor, write
+from osk import doctor, scope_memory, write
 from osk.harness import base
 proj = root.parent / 'proj'
 proj.mkdir()
 write.bind_session(VAULT, 'proj', 'W1')
+scope_memory.replace(VAULT, 'proj', 'only for the dedicated project', space='00_Scope/W1')
 sid = 'a7c1d2e3-1111-4222-8333-944455556666'
 transcript = home / '.gemini' / 'antigravity' / 'brain' / sid / '.system_generated' / 'logs' / 'transcript_full.jsonl'
 def step(n, typ, source='MODEL', **extra):
@@ -1409,14 +1427,24 @@ assert f'session="{handle}"' in msg and 'dedicated project folder' in msg, msg
 assert '00_Scope/W1' not in msg and 'session="config"' not in msg, msg
 st = conversation_capture.status(VAULT, 'antigravity', empty_id)
 assert st['workspace']['no_project'] and not st['space'] and st['session'] == handle, st
-resumed = json.loads(hook('claude_session_start.py', {**empty, 'workspacePaths': [str(proj)]},
-                          ANTIGRAVITY_CONVERSATION_ID=empty_id))
+opened = {**empty, 'workspacePaths': [str(proj)]}
+resumed = json.loads(hook('claude_session_start.py', opened, ANTIGRAVITY_CONVERSATION_ID=empty_id))
 msg = resumed['injectSteps'][0]['systemMessage']['systemMessage']
 assert f'session="{handle}"' in msg and '00_Scope/W1' not in msg, msg
+for _ in range(8):
+    conversation_capture.tick(VAULT, 'antigravity', empty_id)
+review = hook('claude_prompt_submit.py', opened, ANTIGRAVITY_CONVERSATION_ID=empty_id)
+assert 'user turn 9' in review and '00_Scope/W1' not in review, review
+assert hook('capture_stop.py', opened, ANTIGRAVITY_CONVERSATION_ID=empty_id) == '{}'
+recorded = runs.read(VAULT)['runs']
+assert all(recorded['antigravity/' + event]['session'] == handle for event in harness.SCRIPTS), recorded
+chat = runs.evidence(VAULT, 'antigravity')['chats'][empty_id]
+assert chat['key'] == handle and chat['start'] <= chat['input'] <= chat['stop'], chat
 assert VAULT.routing.read_bytes() == ledger
 out = json.loads(hook('claude_session_start.py', given))
 text = out['injectSteps'][0]['systemMessage']['systemMessage']
 assert text.startswith(f'[osk session start — session="proj" · conversation="antigravity/{sid}"]'), text
+assert 'only for the dedicated project' in text, text
 assert 'subscription fork CLI is not configured' in text, text
 # PreInvocation runs before every model call: only the first after an input is osk's input.
 before = conversation_capture.status(VAULT, 'antigravity', sid)['prompt_count']

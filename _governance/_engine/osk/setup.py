@@ -617,14 +617,7 @@ def _fork_signed_in(name: str, cli: str) -> bool:
         r = subprocess.run(_invocation(cli, [cli, *args]), env=worker_preflight.subscription_env(),
                            stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8",
                            timeout=2, creationflags=_NO_WINDOW)
-        if r.returncode:
-            return False
-        if name == "codex":
-            return "Logged in using ChatGPT" in r.stdout + r.stderr
-        auth = json.loads(r.stdout)
-        return (isinstance(auth, dict) and auth.get("loggedIn") is True
-                and auth.get("authMethod") == "claude.ai"
-                and str(auth.get("subscriptionType")).lower() in {"pro", "max", "team", "enterprise"})
+        return worker_preflight.subscription_login(name, r)
     except (OSError, ValueError, subprocess.SubprocessError):
         return False
 
@@ -1082,9 +1075,12 @@ def _check_hook_config(adapter, data: dict, file: Path) -> None:
 def _missing_hooks(vault: Vault, adapter, path: Path) -> dict:
     """Append only. Other files count toward coverage but are never rewritten."""
     data = _hook_config(path)
+    loaded = {path: data}
     for file in adapter.hook_files():
-        _check_hook_config(adapter, data if file == path else base.read_config(file) or {}, file)
-    servers, hooks, errors = adapter.registrations()
+        if file != path:
+            loaded[file] = base.read_config(file) or {}
+        _check_hook_config(adapter, loaded[file], file)
+    servers, hooks, errors = adapter.registrations(loaded=loaded)
     if errors:
         raise SetupError("Could not check all registrations. " + " ".join(errors))
     named = [s for s in servers if s["name"] == base.MCP_NAME or base.mentions(s["tokens"], _server(vault))]

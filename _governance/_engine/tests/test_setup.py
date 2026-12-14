@@ -994,7 +994,9 @@ settings = {'hooks': {'UserPromptSubmit': [group], 'Stop': [other]}, 'misc': 'no
 path.write_text(json.dumps(settings), encoding='utf-8')
 before = {p: p.read_bytes() for p in (fork, ticket, config, path)}
 args = dict(only=['codex'], hooks_only=True)
-rep, code = S.run(VAULT, **args)
+with mock.patch.object(base, 'read_config', wraps=base.read_config) as read_config:
+    rep, code = S.run(VAULT, **args)
+assert [c.args[0] for c in read_config.call_args_list] == [config], read_config.call_args_list
 assert code == 0 and rep['changes'] and not rep['applied'] and 'not-for-output' not in str(rep), rep
 assert rep['hosts'][0]['hooks']['events'] == {'SessionStart':'keep','UserPromptSubmit':'keep','Stop':'add'}, rep
 assert 'fork' in S.text(rep) and 'Existing matchers are unchanged' in S.text(rep), rep
@@ -1096,6 +1098,11 @@ for option in (['--interactive'], ['--at', '09:00']):
     except SystemExit as e:
         assert e.code == 2
 assert not path.exists()
+path.write_bytes(b'{}')
+with mock.patch.object(S, '_backup', return_value=None):
+    rep, code = S.run(VAULT, **args)
+assert code == 1 and not rep['applied'] and path.read_bytes() == b'{}', rep
+path.unlink()
 for operation in ['atomic_create', 'atomic_write']:
     real = getattr(core, operation)
     def race(file, data, **kwargs):
@@ -1176,7 +1183,8 @@ assert [c for c in calls() if c[1] != 'mcp'] == [['claude', 'auth', 'status'], [
 cli = (bin_dir / 'example').as_posix()
 fork = {'entries': {'claude': {'action': 'replace', 'path': cli}}}
 with mock.patch.object(S.subprocess, 'run') as query:
-    for case in ('[]', 'unreadable', '{"loggedIn":true,"authMethod":"api_key"}'):
+    for case in ('[]', 'unreadable', '{"loggedIn":true,"authMethod":"api_key"}',
+                 '{"loggedIn":"false","authMethod":"claude.ai","subscriptionType":"pro"}'):
         query.return_value = subprocess.CompletedProcess([], 0, case, 'do-not-print')
         assert 'Sign in only if needed' in S._fork_human(fork, check_login=True)[0]
     with mock.patch.dict(os.environ, OPENAI_API_KEY='do-not-print'):
