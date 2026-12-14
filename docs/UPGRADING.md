@@ -7,6 +7,18 @@ listed below. Routine updates are covered in
 [Getting started, Keeping up to date](GETTING-STARTED.md#keeping-up-to-date)
 and in [SETUP](SETUP.md) (Korean).
 
+## From v6.4.0 to v6.4.1
+
+No data migration is required. If OSK warns that replies may be missing,
+ask it to check tracking for that chat. An app can be connected even when
+OSK cannot save a reply. This update corrects the guidance and does not
+recover missing replies automatically.
+
+Ask **“Use English for OSK notices”** or **“Stop folder tips in Codex Desktop”**
+to change reminders on this device. Turning off folder tips keeps tracking
+and warnings active. Codex now respects the setting even before OSK can
+tell which Codex app started the chat.
+
 ## From v6.3 to v6.4
 
 v6.4.0 changes setup, app checks and updates. Keep your existing vault.

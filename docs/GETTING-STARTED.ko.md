@@ -17,12 +17,17 @@
 2. **연결을 확인한다.** 프로젝트 폴더 하나를 열고 새 대화의 첫 메시지로 **osk 활성화 확인**을 보낸다. 답변이 끝나면 “OSK 지금 잘 돼?”라고 물어 [연결 확인](#5단계-첫-세션)을 마친다. 검색이 돼도 추적은 꺼져 있을 수 있다.
 3. **검토 시점을 확인한다.** 포착은 끝난 대화 턴을 추적한다. 무엇을 남길지는 [검토](#5분-개념-정리) 때 정한다. 지금 남길 결정은 “이걸 기억하고 저장한 노트를 보여 줘”라고 요청한다.
 
-설치 직후 또는 **“OSK 사용 현황 보여 줘”**라고 물었을 때 사용하는 앱별로 상태가 한 줄씩 나온다.
+설치 직후, 또는 **“OSK 점검해 줘”**, **“OSK 사용 현황 보여 줘”**라고 요청하면 사용하는 앱별로 상태가 한 줄씩 나온다.
 필수 작업과 강력 권장 작업을 함께 확인한다. `[경고] fork 연결 안 됨`이면 해당 앱의 대화 추적은
 작동하며 백그라운드 자동 정리는 쓸 수 없는 상태다. 로그인을 권하면 **“CLI 로그인 도와줘”**라고
 요청한다. 안내한 창에서 직접 로그인한 뒤 **“로그인했어”**라고만 답하면 에이전트가
 다시 확인한다. 비밀번호나 인증 코드는 대화에 보내지 않는다.
 v6.3.0처럼 앱 목록 표시가 없는 버전은 에이전트에게 앱마다 연결을 확인해 달라고 요청한다.
+
+설치할 때 쓴 언어로 안내를 시작하고, 자동 설정이면 평소 대화 검토 중에 언어를 조정할 수 있다.
+**“앞으로 OSK는 한국어로 안내해 줘”**, **“OSK 언어는 다시 자동으로 해 줘”**처럼 바꿀 수 있다.
+**“Antigravity에서는 폴더 안내 그만해 줘”**, **“Antigravity 폴더 안내를 다시 켜 줘”**처럼
+앱별로 폴더 권유만 조절할 수도 있다. 이 기기에만 적용되며 다른 경고와 대화 추적은 유지된다.
 
 ## 시작하기 전에
 
@@ -158,7 +163,7 @@ scope 기억으로 남기고, 그 노드에 필요한 턴만 인용한다.
 **예제 보관함 준비.** Git, Python 3.11 이상, 로그인한 Claude Code CLI가 필요하다. 평소 쓰는 프로젝트 바깥 폴더에서 실행한다.
 
 ```sh
-git clone --depth 1 --branch v6.4.0 https://github.com/lpaiu-cs/osk-system.git osk-demo
+git clone --depth 1 --branch v6.4.1 https://github.com/lpaiu-cs/osk-system.git osk-demo
 cd osk-demo
 ```
 
@@ -221,7 +226,7 @@ claude --setting-sources project --strict-mcp-config --mcp-config demo-mcp.json
 
 ## 1단계: vault 만들기
 
-[공식 v6.4.0 설치용 ZIP](https://github.com/lpaiu-cs/osk-system/releases/download/v6.4.0/osk-system-v6.4.0.zip)을 받는다.
+[공식 v6.4.1 설치용 ZIP](https://github.com/lpaiu-cs/osk-system/releases/download/v6.4.1/osk-system-v6.4.1.zip)을 받는다.
 GitHub의 **Code → Download ZIP**과 **Source code**는 개발용 소스 묶음이다.
 [릴리스 페이지](https://github.com/lpaiu-cs/osk-system/releases)에서 더 새 판의
 `osk-system-<태그>.zip`을 받았다면 2단계에서도 같은 태그를 쓴다.
@@ -249,7 +254,7 @@ GitHub의 **Code → Download ZIP**과 **Source code**는 개발용 소스 묶�
 
    ```bash
    git add -A
-   git commit -m "Initialize osk-system v6.4.0"
+   git commit -m "Initialize osk-system v6.4.1"
    git log -1 --oneline
    ```
 
@@ -312,19 +317,19 @@ $env:PYTHONPATH = "_governance\_engine"
 이제 릴리스 기준선을 기록한다. 갓 clone한 저장소에는 파일이 어느 릴리스에서 왔는지
 기록이 없다. 이것을 기록해 두어야 이후의 갱신이 릴리스 파일과 로컬 수정을 구별한다.
 갱신기는 대조하려고 GitHub에서 릴리스를 내려받는다.
-설치하려는 판본과 보관함 `release.json`의 판본이 같은지 확인하고 예시의 `v6.4.0`을
+설치하려는 판본과 보관함 `release.json`의 판본이 같은지 확인하고 예시의 `v6.4.1`을
 그 판본으로 바꾼다. `--apply`를 빼면 통치 구획(`_governance`)을 포함한 변경을 미리 본다.
 
 macOS/Linux:
 
 ```bash
-.venv/bin/python -m osk.update --to v6.4.0 --apply
+.venv/bin/python -m osk.update --to v6.4.1 --apply
 ```
 
 Windows (PowerShell):
 
 ```powershell
-.venv\Scripts\python.exe -m osk.update --to v6.4.0 --apply
+.venv\Scripts\python.exe -m osk.update --to v6.4.1 --apply
 ```
 
 새 설치에서 릴리스와 내용이 같은 파일은 `rebaseline`에 올라가고 기준선만 기록된다.
@@ -362,7 +367,7 @@ git commit -m "Record osk release baseline"
 ```
 
 **확인:** `.venv/bin/python -m osk.update`의 `current`가 선택한 버전을 가리킨다
-(위 예제에서는 `v6.4.0`).
+(위 예제에서는 `v6.4.1`).
 Windows에서는 `.venv\Scripts\python.exe -m osk.update`를 쓴다. `git status`는
 깨끗하다. `osk.cli status`가 `"protected_regions": {"_governance": "clean"}`을
 보여 준다.
@@ -732,9 +737,10 @@ scope가 결속되기 전에도 이 대화의 턴은 추적된다 — 추적은 
 | `[osk reference and organization review]` | 이 scope 노드들의 링크와 허브를 정돈하는 작업. |
 | `[osk tidy — …]`, `[osk tidy work overdue — …]` | 처분을 기다리는 퇴출된 scope 기억 줄. `overdue`는 가장 오래된 항목이 14일을 넘겼다는 뜻이다. |
 | `[osk scope memory recovery pending — …]` | scope 기억이 상한에 닿았다. 에이전트가 항목을 정리하거나 노드로 옮겨야 한다. |
-| `[osk new release — vX.Y.Z · this vault vA.B.C]` | 새 릴리스가 나왔다. 같은 알림이 사용자 화면에도 경고로 뜨며, 에이전트가 받았다고 기록할 때까지 세션 시작마다 뜬다. 기록은 에이전트가 스스로 하고, 동기화로 다른 기기에도 닿는다. 에이전트에게 갱신을 요청한다([최신 릴리스로 갱신하기](#최신-릴리스로-갱신하기)). 변경집합을 승인하기 전에는 아무것도 적용되지 않는다. |
-| `[osk check — validation failures: N · …]` | 엔진이 하루 한 번 vault를 점검하는데, 지난 점검에서 검증을 통과하지 못한 노트가 나왔다. 기억은 그대로 쓸 수 있다. 실패가 새로 생기거나 달라졌을 때 같은 알림이 사용자 화면에도 뜬다. 고치려면 에이전트에게 "osk 정리해 줘"라고 요청한다. |
-| `[osk partially active]` | 이 대화에서 일부 실행 기록이나 등록이 빠졌다. “Check OSK”를 요청하면 해당 훅과 MCP를 점검한다. `Possible timeout`은 완료 기록 없이 설정된 제한 시간 근처에 입력을 받았다는 뜻이다. |
+| 새 버전 안내 | 새 버전이 나왔다. [업데이트](#최신-릴리스로-갱신하기) 전에 변경 내용을 물어볼 수 있다. |
+| 지난 점검에 대한 경고 | 작업은 계속할 수 있다. 문제를 고치려면 “OSK 정리해 줘”라고 요청한다. |
+| 답변 저장에 대한 경고 | 원래 대화를 지우지 말고 그 대화에서 “이 대화 추적을 점검해 줘”라고 요청한다. |
+| 앱 연결에 대한 경고 | “OSK 사용 현황 보여 줘”라고 하면 앱별 연결 상태와 필요한 조치를 볼 수 있다. |
 | `diagnostic`이 든 문구 | 훅의 한 단계가 실패했다. 작업은 계속되며, 무엇도 완료로 처리되지 않았다. [문제 해결](#문제-해결)을 본다. |
 
 ## 자주 쓰는 명령

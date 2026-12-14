@@ -98,6 +98,82 @@ class IntegrationTests(CopyCases, TurnCases, CitationCases, LandingCases, Review
         for sid in sids:
             self.addCleanup(conversation_state.state_path(VAULT, "claude", sid).unlink, missing_ok=True)
 
+    def test_automatic_folder_reminder_is_app_local_and_expires(self):
+        from unittest.mock import patch
+        from osk import conversation_review, display, integration, workspaces
+        self.addCleanup((VAULT.root / display.FILE).unlink, missing_ok=True)
+        self.forget(self.sid)
+        now = int(time.time())
+        key = workspaces.unbound_key("claude/" + self.sid)
+        rows = stamped(claude_round(self.sid, 1), now)
+        rows[0]["message"]["content"] = "These chats are one-offs. Skip the folder prompts."
+        self.transcript(rows)
+        conversation_capture.capture(VAULT, "claude", self.sid, str(self.path), key)
+        job = integration.prompt(VAULT, "claude", self.sid, include_organization=False)
+        self.assertIn("folder_tip", job["text"])
+        conversation_review.acknowledge(VAULT, "claude", self.sid, job["through"], "no_value",
+                                        "nothing to preserve", folder_tip="off", lang="unexpected")
+        data = display.read(VAULT)
+        self.assertNotIn("language", data)
+        self.assertNotIn("one-offs", str(data))
+        self.assertFalse(display.show_tip(data, "claude"))
+        self.assertTrue(display.show_tip(data, "antigravity"))
+        with patch.object(display.time, "time", return_value=now + 31 * 86400):
+            self.assertTrue(display.show_tip(data, "claude"))
+
+    def test_display_choices_follow_completed_reviews_only(self):
+        from unittest.mock import patch
+        from osk import cli, conversation_review, display, growth, growth_reviews, integration
+        self.addCleanup((VAULT.root / display.FILE).unlink, missing_ok=True)
+        now = int(time.time())
+
+        def job(suffix, seconds):
+            sid = self.sid + suffix
+            self.forget(sid)
+            path = self.path.with_name(sid + ".jsonl")
+            rows = stamped(claude_round(sid, 1) + claude_round(sid, 2), now + seconds)
+            path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf8")
+            conversation_capture.capture(VAULT, "claude", sid, str(path), "capture-tests")
+            return integration.prompt(VAULT, "claude", sid, include_organization=False)
+
+        def submit(item, lang, outcome="no_value"):
+            return conversation_review.acknowledge(VAULT, "claude", item["conversation_id"],
+                                                   item["through"], outcome, "test", lang=lang)
+
+        first = job("a", 0)
+        self.assertIn("lang (ko/en)", first["text"])
+        self.assertNotIn("folder_tip", first["text"])
+        submit(first, "ko", "deferred")
+        self.assertEqual(display.read(VAULT), {})
+        with patch.object(cli, "_raw_stdin", return_value={"through": first["through"], "outcome": "no_value",
+                          "lang": "ko", "reason": "test"}), patch.object(cli, "_emit"):
+            cli.main(["integration", "review", "--harness", "claude", "--conversation", first["conversation_id"]])
+        self.assertEqual(display.read(VAULT)["language"], "ko")
+        self.assertNotIn("optional_fields", job("old", -100))
+        submit(job("b", 50), "en")
+        self.assertEqual(display.read(VAULT)["language"], "ko")
+        last = job("c", 100)
+        plan = {"manifest": "test", "scope_jobs": [last], "candidates": []}
+        self.assertIn("lang (ko/en)", growth.prompt(VAULT, plan))
+        packet = {"osk_reviews": {"manifest": "test", "domain": [], "scope": [
+            {"key": last["key"], "outcome": "no_value", "reason": "test", "lang": "en"}]}}
+        out = self.path.with_suffix(".out")
+        out.write_text(json.dumps(packet), encoding="utf8")
+        result = growth_reviews.apply_final_reviews(VAULT, out, plan)
+        self.assertEqual(result["state"], "applied", result)
+        self.assertEqual(display.read(VAULT)["language"], "en")
+        display.configure(VAULT, language="ko")
+        locked = job("d", 150)
+        self.assertNotIn("optional_fields", locked)
+        submit(locked, "en")
+        self.assertEqual(display.read(VAULT)["language"], "ko")
+        display.configure(VAULT, language="auto")
+        failed = job("e", 200)
+        with patch.object(display, "_save", side_effect=OSError("read-only")):
+            self.assertIn("display_error", submit(failed, "en"))
+        self.assertFalse(conversation_capture.status(VAULT, "claude", failed["conversation_id"])["pending"])
+        self.assertIsNone(display.read(VAULT)["language"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

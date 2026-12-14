@@ -9,9 +9,10 @@ import os
 import re
 import time
 from collections import Counter
+from copy import deepcopy
 from datetime import datetime
 from pathlib import Path
-from . import conversation_state, core, epoch, raw, secrets, transcripts, workspaces, write
+from . import conversation_state, core, display, epoch, raw, secrets, transcripts, workspaces, write
 from . import harness as adapters
 from .vault import Vault
 
@@ -123,7 +124,7 @@ def _refusal_advice(s: dict, phase: str, basis: str) -> dict:
                                "same conversation with the current engine."}
     return {"state": "refused", "phase": phase, "basis": basis,
             "next_action": "The same source will fail at the same point until the conversation changes or "
-                           "the engine is fixed. Show the user Capture blocked in `doctor --vault`. Do not "
+                           "the engine is fixed. If asked, report that tracking is blocked. Do not "
                            "recover conversations individually or reset coordinates or review cursors."}
 
 
@@ -171,6 +172,33 @@ def state_view(vault: Vault, s: dict) -> dict:
 def status(vault: Vault, harness: str, conversation_id: str) -> dict:
     with conversation_state.state_lock(vault, harness, conversation_id) as p:
         return current_view(vault, conversation_state.load_state(vault, p, harness, conversation_id), p)
+
+
+def tracking_status(vault: Vault, harness: str, conversation_id: str) -> dict:
+    """Only an explicit chat check reads the transcript. Hooks use the stored status."""
+    with conversation_state.state_lock(vault, harness, conversation_id) as p:
+        s = conversation_state.load_state(vault, p, harness, conversation_id)
+    view = state_view(vault, s)
+    view["tracking"] = {"state": "unverified", "uncaptured_rounds": None, "pending_tail": None}
+    try:
+        path = locate_transcript(vault, harness, conversation_id, s.get("capture_path") or s["transcript_path"])
+        if not path:
+            return view
+        _, parsed = _read_native(vault, s, path, turn_rules(s))
+        if _is_scripted_codex(harness, parsed):
+            view["tracking"]["state"] = "excluded"
+            return view
+        if parsed["diagnostics"]:
+            return view
+        # Replay may revise earlier turns or reopen reviews. Never commit the probe.
+        probe = deepcopy(s)
+        rounds = _inherited_rounds(vault, probe, parsed["rounds"], parsed.get("dialogue_v1"))
+        appended, _, _ = _replay(probe, rounds, parsed)
+    except (OSError, ValueError, KeyError):
+        return view
+    state = "behind" if probe["rounds"] != s["rounds"] else "current" if rounds else "empty"
+    view["tracking"] = {"state": state, "uncaptured_rounds": appended, "pending_tail": parsed["pending_tail"]}
+    return view
 
 
 # Only the locators the parser writes into `native_result` fields; words that merely mention
@@ -368,6 +396,16 @@ def one_off(s: dict) -> bool:
     return bool((s.get("workspace") or {}).get("one_off"))
 
 
+def _read_native(vault: Vault, s: dict, native_path: str, rules: dict | None) -> tuple[str, dict]:
+    harness, sid = s["harness"], s["conversation_id"]
+    if s.get("codex_revert_pending") and Path(native_path).samefile(
+            transcripts.on_disk(s["transcript_path"]) or s["transcript_path"]):
+        native_path = transcripts.codex_successor(native_path, sid, adapters.get("codex").transcripts(sid))
+    if rules and not s["rounds"] and not s.get("inherited"):
+        rules.update(_copied_since(vault, s, native_path))
+    return native_path, transcripts.read(native_path, harness, sid, rules=rules)
+
+
 def capture(vault: Vault, harness: str, conversation_id: str, transcript_path: str | None,
             session: str, space: str | None = None, cwd: str | None = None) -> dict:
     """Track this conversation's completed turns for review. The dialogue stays in the
@@ -387,13 +425,7 @@ def capture(vault: Vault, harness: str, conversation_id: str, transcript_path: s
             return found
         native_path, rules, s = found
         try:
-            if s.get("codex_revert_pending") and Path(native_path).samefile(
-                    transcripts.on_disk(s["transcript_path"]) or s["transcript_path"]):
-                native_path = transcripts.codex_successor(native_path, conversation_id,
-                                                           adapters.get("codex").transcripts(conversation_id))
-            if rules and not s["rounds"] and not s.get("inherited"):
-                rules.update(_copied_since(vault, s, native_path))   # 추적을 시작하는 판독이 경계를 정한다(`_pin_rules`)
-            parsed = transcripts.read(native_path, harness, conversation_id, rules=rules)
+            native_path, parsed = _read_native(vault, s, native_path, rules)
         except Exception as exc:      # 격리: 읽지 못한 포착은 단계와 함께 상태에 적는다 — 다음 포착이 다시 한다
             with conversation_state.state_lock(vault, harness, conversation_id) as p:
                 return _capture_failed(vault, p, conversation_state.load_state(vault, p, harness, conversation_id), exc, "read")
@@ -758,6 +790,8 @@ def _capture_apply(vault: Vault, p: Path, s: dict, parsed: dict, native_path: st
         fresh = not (s["rounds"] or s.get("inherited"))
         rounds = _inherited_rounds(vault, s, parsed["rounds"], parsed.get("dialogue_v1"))
         appended, changed, gone = _replay(s, rounds, parsed)
+        if appended or changed or gone:
+            display.observe(s, rounds, parsed)
         _pin_rules(s, rules, fresh)
         if (appended or changed or gone) and s["rounds"]:
             token = conversation_state.snapshot(s)

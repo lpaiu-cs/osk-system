@@ -30,7 +30,7 @@ if __name__ == "__main__":
     from . import env_boot
     env_boot.dispatch()
 
-from . import core, update_source, update_state
+from . import core, notices, update_source, update_state
 from ._portalock import lock_exclusive, unlock
 from .vault import Vault
 
@@ -262,19 +262,18 @@ def session_notice(vault: Vault, screen: bool = True) -> tuple[str, str]:
     """(에이전트 문맥, 사용자 화면) — 알릴 새 릴리스가 있고 받았다는 기록이 아직 없으면
     세션마다. 사용자 화면의 문구는 모델 문맥이 아니다(훅의 `systemMessage`).
 
-    사용자 화면이 없는 호스트(`screen=False`, Kiro·Antigravity)에서는 모델이 전달하는
-    유일한 길이라 사용자에게 한 줄로 전하게 한다. 어느 호스트든 에이전트가 `--ack`로 받음을
+    화면이 없거나 번역이 필요하면(`screen=False`) 모델이 전달한다.
+    어느 호스트든 에이전트가 `--ack`로 받음을
     기록해야 멈춘다 — 블록이 접혀 에이전트가 못 봤으면 다음 세션에 다시 실린다."""
     avail = available(vault)
     if not avail or acked(vault, avail["latest"]):
         return "", ""
     latest, cur = avail["latest"], avail["current"]
     notes = notes_url(vault, latest)
-    user = (f"New osk-system release {latest} (this vault is on {cur}) — to review it, ask your agent to "
+    user = (notices.INFO + f"New OSK release {latest} (installed {cur}) — to review it, ask your agent to "
             "\"update osk\"." + (f" Release notes: {notes}" if notes else ""))
     if not screen:
-        return (f"[osk new release — {latest} · this vault {cur}] This host does not show notices to the "
-                f"user — pass this on in one line: {user} Do not suggest or start an update unless the user "
+        return (f"{user}\n[osk new release — {latest} · this vault {cur}] Do not suggest or start an update unless the user "
                 "asks. "
                 + _how(vault, latest) + " " + _ack_how(vault, latest, "once you have relayed it to the user")), ""
     agent = (f"[osk new release — {latest} · this vault {cur}] The same notice was displayed on the user's "
@@ -296,7 +295,7 @@ def surface(vault: Vault) -> dict | None:
         out["acked"] = True
     # 성장 워커(정기 실행·fork)의 조회는 사용자에게 닿지 않는다 — 전하라고 하지 않는다.
     elif os.environ.get("OSK_GROWTH_WORKER") != "1":
-        out["notify"] = ("No acknowledgment on record — notify the user in one line, then run `"
+        out["notify"] = ("If not already relayed, announce the new version once in the user's language, then run `"
                          f"{core.cli_command(vault, 'update', '--ack', latest)}` to record receipt")
     return out
 

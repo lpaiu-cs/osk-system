@@ -155,12 +155,14 @@ assert problems == [], problems
                                         ('claude_session_start.py', 'not json', 'JSONDecodeError'),
                                         ('claude_prompt_submit.py', event, 'Ambiguous Space roots'),
                                         ('claude_prompt_submit.py', 'not json', 'JSONDecodeError'),
-                                        ('capture_stop.py', event, 'Ambiguous Space roots'),
-                                        ('capture_stop.py', 'not json', 'JSONDecodeError')):
+                                        ('capture_stop.py', event, 'Reply tracking could not be confirmed'),
+                                        ('capture_stop.py', 'not json', 'Reply tracking could not be confirmed')):
                 with self.subTest(script=script, stdin=stdin[:8]):
                     done = run([str(ENGINE / 'scripts/hooks' / script)], stdin)
                     self.assertEqual(done.returncode, 0, done.stderr[-300:])
                     self.assertIn(want, done.stdout)
+                    if script == 'capture_stop.py':
+                        self.assertNotRegex(done.stdout, 'Ambiguous Space roots|JSONDecodeError')
             self.assertEqual(left(), before)
 
 

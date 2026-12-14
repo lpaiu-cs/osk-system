@@ -790,15 +790,34 @@ with mock.patch.object(doctor, '_runnable', return_value=True), mock.patch.objec
     fresh = json.loads(output(cli.main, 'doctor', '--apps', '--json'))
     assert status == fresh, (status, fresh)
     assert status['text'] == output(cli.main, 'doctor', '--apps')
+    assert status['text'].splitlines()[0] == 'OSK app status · 2 apps · Check in a new chat'
     report = json.loads(output(cli.main, 'doctor', '--apps','ko','--current-app','kiro','--json'))
     assert report['text'].count('이 대화') == 1 and report['text'].count('osk 활성화 확인') == 1, report
     assert 'Kiro IDE (이 대화)' in report['text'] and '강력 권장' not in report['text']
     assert report['needs_attention'] == 2
+    assert report['text'].splitlines()[0] == 'OSK 사용 현황 · 사용 앱 2개 · 새 대화 확인 필요'
     assert all(p.read_bytes()==original for p,original in before.items())
     assert all(c[1:3] != ['auth','login'] for c in calls())
     with mock.patch.object(doctor,'_engine',return_value=[]), mock.patch.object(doctor,'_vault',return_value=[]):
         full = doctor.report(VAULT)
         assert full['app_status'] == doctor.apps(VAULT)
+
+    # Setup seeds an automatic language, but a read and a later install never change a fixed one.
+    from osk import display
+    plan = json.loads(output(S.main, *args, '--language', 'ko'))
+    assert plan['display_language'] == 'ko' and not (root/display.FILE).exists()
+    installed = json.loads(output(S.main, *args, '--language', 'ko', '--apply'))
+    assert 'OSK 사용 현황' in installed['app_status']['text']
+    assert json.loads(output(cli.main, 'display'))['mode'] == 'auto'
+    assert 'OSK app status' in output(cli.main, 'doctor', '--apps', 'en')
+    assert 'OSK 사용 현황' in output(cli.main, 'doctor', '--apps')
+    assert json.loads(output(cli.main, 'display', '--language', 'en'))['mode'] == 'fixed'
+    installed = json.loads(output(S.main, *args, '--language', 'ko', '--apply'))
+    assert 'OSK app status' in installed['app_status']['text']
+    assert not json.loads(output(cli.main, 'display', '--language', 'auto'))['language']
+    changed = json.loads(output(cli.main, 'display', '--app', 'kiro', '--folder-tip', 'off'))
+    assert not changed['folder_tips']['kiro']['shown']
+    assert json.loads(output(cli.main, 'display', '--app', 'kiro', '--folder-tip', 'auto'))['folder_tips']['kiro']['shown']
 ''')
 
     def test_app_status_rechecks_login_after_a_completed_verification(self):

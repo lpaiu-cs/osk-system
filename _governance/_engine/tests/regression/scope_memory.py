@@ -3,6 +3,7 @@
 러너(`tests/test_regression.py`)가 정해진 순서로 돌린다. 따로 돌리는 파일이 아니다."""
 from __future__ import annotations
 import json, os, subprocess, sys, tempfile
+from contextlib import contextmanager
 from pathlib import Path
 from unittest import mock
 
@@ -286,6 +287,23 @@ def test_scope_memory_edits():
     check("크게 줄면 replaced_text가 온다", r.get("ok") and r.get("replaced_text") == cur, sorted(r))
 
 
+@contextmanager
+def _direct_notices():
+    """Stop 없는 시험의 연결 경고는 Codex 화면에 직접 전달하고 검토 문맥만 비교한다."""
+    from osk import display
+    path = ROOT / display.FILE
+    prior = path.read_bytes() if path.exists() else None
+    try:
+        display.configure(VAULT, language="en")
+        yield
+    finally:
+        if prior is None:
+            path.unlink(missing_ok=True)
+        else:
+            path.write_bytes(prior)
+
+
+@_direct_notices()
 def test_cadence_hook():
     """Own-conversation timing survives empty memory, resume and other writers."""
     import io, importlib, types, uuid
@@ -320,10 +338,10 @@ def test_cadence_hook():
         outs = [turn() for _ in range(9)]
         check("미설정은 처음 경고하고 2~8턴은 조용하며 9턴에 검토",
               "review warning" in outs[0] and "[osk review cadence" not in outs[0]
-              and not any(outs[1:8]) and "Include the review in your next tool call" in outs[8], outs)
+              and not any(outs[1:8]) and outs[8].count("[osk review cadence — user turn 9]") == 1
+              and "Include the review in your next tool call" in outs[8], outs)
         check("원문 부재를 증류 완료로 가장하지 않는다", "No completed rounds are ready for review yet" in outs[8], outs[8])
-        for _ in range(3):
-            turn()
+        check("10~12턴에 검토를 반복하지 않는다", [turn() for _ in range(3)] == [""] * 3)
         before = conversation_capture.status(VAULT, "codex", sid)["prompt_count"]
         turn(start_hook, "SessionStart")
         check("같은 대화 재개는 통합 시계를 지우지 않는다", conversation_capture.status(VAULT, "codex", sid)["prompt_count"] == before)
@@ -331,12 +349,14 @@ def test_cadence_hook():
         wm.replace(VAULT, cwd.name, "- 다른 작성자가 보존한 지식", prior["hash"])
         outs = [turn() for _ in range(3)]
         check("다른 작성자의 공유 기억 갱신은 내 15턴 검토를 닫지 않는다",
-              not any(outs[:2]) and "may use a separate turn" in outs[2] and "다른 작성자" in outs[2], outs)
+              not any(outs[:2]) and outs[2].count("[osk review cadence — user turn 15]") == 1
+              and "may use a separate turn" in outs[2] and "다른 작성자" in outs[2], outs)
         check("15턴 뒤 매 턴 재촉하지 않는다", turn() == "")
         check("내 대화의 계수는 공유 hash와 별개", conversation_capture.status(VAULT, "codex", sid)["prompt_count"] == 16)
         wm.replace(VAULT, cwd.name, prior["text"], wm.read(VAULT, cwd.name)["hash"])
 
 
+@_direct_notices()
 def test_scope_recovery_handoff():
     """초과 → 중단 → 새 프로세스 훅 → no-op → 실제 통합의 경계를 시험한다."""
     import uuid

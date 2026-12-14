@@ -123,8 +123,9 @@ class HookCases:
                         assert ('shared memory sentinel' in text) == (n == 9), (n,text)
                         assert n == 9 or 'scope_memory(session="own")' in text, text
                     elif n == 1:
-                        assert text.startswith('[osk capture pending — ValueError: copied native round ID'), (n,text)
-                        assert '\\n' not in text and 'shared memory sentinel' not in text, (n,text)
+                        assert '[osk capture pending — ValueError: copied native round ID' in text, (n,text)
+                        assert 'Check OSK tracking in this chat' in text and 'Show OSK app status' not in text, text
+                        assert text.count('Relay once') == 1 and 'shared memory sentinel' not in text, (n,text)
                     else:
                         # The same wait is said once; `integration status` keeps it (#192).
                         assert text == '', (n,text)
@@ -289,9 +290,21 @@ class HookCases:
             # The worker's failure lands after its Stop: the next Stop says it once, as the input hook does.
             native.write_text(native.read_text(encoding='utf-8').replace('"u1"', '"u0"'), encoding='utf-8')
             rg.after_hook(VAULT, more[0])
-            said = [run(stop, 'Stop', n)[0] for n in (5, 6)]
-            assert 'capture diagnostic' in said[0] and 'prefix changed' in said[0] and not said[1], said
-            assert said[0].count('ValueError:') == 1, said
+            from osk import display, harness
+            with patch.object(start, 'note_run', return_value=harness.get('kiro')):
+                assert not run(stop, 'Stop', 5)[0]  # No screen. Leave the warning available.
+            for n, language in enumerate(('ko', 'en', 'auto'), 6):
+                display.configure(VAULT, language=language)
+                with patch.object(rg, 'launch', return_value=language == 'ko'):
+                    said, repeated = [run(stop, 'Stop', i)[0] for i in (n, n+10)]
+                expected = '이 대화 추적을 점검해 줘' if language == 'ko' else 'Check OSK tracking in this chat'
+                assert expected in json.loads(said)['systemMessage'] and not repeated, (language, said, repeated)
+                assert 'ValueError:' not in said and 'prefix changed' not in said, said
+                conversation_state.notice_once(VAULT, 'claude', 'own', '', settled=True)
+            display.configure(VAULT, language='ko')
+            with patch.object(conversation_capture, 'status', side_effect=ValueError('private diagnostic')):
+                warning, jobs = run(stop, 'Stop', 20)
+            assert jobs and '답변 저장을 확인할 수 없습니다' in warning and 'private diagnostic' not in warning, (warning, jobs)
         ''')
 
     def test_input_hook_imports_no_yaml_or_tz_data(self):

@@ -38,16 +38,18 @@ def main() -> None:
             return
         if not first_call(vault, "input", env, host):
             return
-        from osk import notices
+        from osk import display, notices
         from osk.hook_text import assemble, Block
         found = capture_blocks(vault, env, key)
         if found is None:
             return
         blocks, ident = found
-        text, shown, receipt = activation_notice(vault, host, ident)
+        language = display.preferences(vault).get("language")
+        direct = display.direct(language, host)
+        text, shown, receipt = activation_notice(vault, host, ident, direct=direct)
         if text:
             blocks.insert(0, Block("activation", text))
-        body, _ = assemble(blocks, _budget(env, host), session=key)
+        body, _ = assemble(blocks, _budget(env, host), session=key, language=language)
         if body or shown:
             delivered = emit_context("input", body, shown, host)
             if delivered and receipt:

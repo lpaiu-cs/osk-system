@@ -18,13 +18,20 @@ operator reference (in Korean).
 2. **Check the connection.** Open one project folder. In a new chat, send **Verify OSK activation** first. After the reply, [verify all five steps](#step-5-your-first-session). Search alone only proves that the tools are connected. Ask the agent to **Check OSK** if any step is missing.
 3. **Check the timing.** Capture tracks completed turns. [Review](#concepts-in-five-minutes) decides what to save. To save a decision now, ask the agent to remember it and show you the note.
 
-Ask **“Is OSK working?”** for the same list of apps and remaining steps shown after installation.
+Ask **“Check OSK”** or **“Is OSK working?”** for the same list of apps and remaining steps shown after installation.
 **Fork not connected** means tracking works while background review is unavailable.
 If sign-in is recommended, ask **“Help me sign in to the CLI.”** Sign in
 privately, then say **“I'm signed in”** so the agent can check again.
 Keep passwords and verification codes out of chat.
 For an older release such as v6.3.0 without this list,
 ask the agent to check each app.
+
+You can ask **“Always show OSK notices in English”** or **“Choose the OSK
+language automatically.”** When automatic, OSK can use the language of your
+installation request and adjust it during regular conversation reviews.
+You can also ask **“Stop suggesting a project folder in Antigravity”** or
+**“Bring back folder reminders in Antigravity.”** These choices apply to
+this device. Other warnings and your saved conversations are unaffected.
 
 ## Before you start
 
@@ -174,7 +181,7 @@ Your shop shortens its refund window. Which customer-facing note still promises 
 **Prepare a disposable vault.** You need Git, Python 3.11+ and a signed-in Claude Code CLI. In a folder outside your projects, run:
 
 ```sh
-git clone --depth 1 --branch v6.4.0 https://github.com/lpaiu-cs/osk-system.git osk-demo
+git clone --depth 1 --branch v6.4.1 https://github.com/lpaiu-cs/osk-system.git osk-demo
 cd osk-demo
 ```
 
@@ -237,7 +244,7 @@ claude --setting-sources project --strict-mcp-config --mcp-config demo-mcp.json
 
 ## Step 1: Create your vault
 
-Use the [official v6.4.0 installation ZIP](https://github.com/lpaiu-cs/osk-system/releases/download/v6.4.0/osk-system-v6.4.0.zip).
+Use the [official v6.4.1 installation ZIP](https://github.com/lpaiu-cs/osk-system/releases/download/v6.4.1/osk-system-v6.4.1.zip).
 GitHub’s **Code → Download ZIP** and **Source code** links contain the
 development tree. You can use a newer `osk-system-<tag>.zip` from
 [Releases](https://github.com/lpaiu-cs/osk-system/releases) if you use the
@@ -269,7 +276,7 @@ same tag in Step 2.
 
    ```bash
    git add -A
-   git commit -m "Initialize osk-system v6.4.0"
+   git commit -m "Initialize osk-system v6.4.1"
    git log -1 --oneline
    ```
 
@@ -340,19 +347,19 @@ Now record the release baseline. A fresh clone has no record of which release
 its files came from. Recording it lets future updates tell release files apart
 from local edits. The updater downloads the release from GitHub to compare.
 Check that this vault's `release.json` names the version you chose to install.
-Replace the example `v6.4.0` with that version. Omit `--apply` to review the
+Replace the example `v6.4.1` with that version. Omit `--apply` to review the
 changes, including the rules and engine in `_governance`.
 
 macOS/Linux:
 
 ```bash
-.venv/bin/python -m osk.update --to v6.4.0 --apply
+.venv/bin/python -m osk.update --to v6.4.1 --apply
 ```
 
 Windows (PowerShell):
 
 ```powershell
-.venv\Scripts\python.exe -m osk.update --to v6.4.0 --apply
+.venv\Scripts\python.exe -m osk.update --to v6.4.1 --apply
 ```
 
 On a fresh copy, matching files appear under `rebaseline`. The updater records
@@ -393,7 +400,7 @@ git commit -m "Record osk release baseline"
 ```
 
 **Check:** `.venv/bin/python -m osk.update` reports the selected version as
-`current` (`v6.4.0` in this example). On Windows, use
+`current` (`v6.4.1` in this example). On Windows, use
 `.venv\Scripts\python.exe -m osk.update`. `git status` is clean.
 `osk.cli status` shows `"protected_regions": {"_governance": "clean"}`.
 
@@ -774,9 +781,10 @@ out of 1,500, and M characters still free.
 | `[osk reference and organization review]` | Work to tidy links and hubs among this scope's nodes. |
 | `[osk tidy — …]`, `[osk tidy work overdue — …]` | Evicted scope-memory lines waiting to be settled. An item is overdue after 14 days. |
 | `[osk scope memory recovery pending — …]` | The scope memory hit its limit. The agent should prune entries or move them into nodes. |
-| `[osk new release — vX.Y.Z · this vault vA.B.C]` | A newer release is out. The same notice appears on your screen as a warning at every session start until the agent records that it has taken it in; the agent does that by itself, and the record reaches your other devices by sync. Ask the agent to update ([Keeping up to date](#keeping-up-to-date)); nothing is applied until you approve the changeset. |
-| `[osk check — validation failures: N · …]` | The engine checks the vault once a day, and the last check found notes that fail a validator. Your memory still works. You see the same notice on your screen when the failure is new or has changed. To fix it, ask your agent to “Clean up OSK”. |
-| `[osk partially active]` | OSK found a gap in this chat. Ask “Check OSK” to check the affected hook or MCP registration. `Possible timeout` means input arrived near the configured limit and the hook has no completion record. |
+| `[OSK info]` about a release | A newer release is available. Ask for the changes before [updating](#keeping-up-to-date). |
+| `[OSK warning]` about the last check | OSK found issues during its last check. You can continue working. To request repairs, ask “Clean up OSK”. |
+| Warning about missing replies | Keep the original chat and ask “Check OSK tracking in this chat”. |
+| App connection warning | Ask “Show OSK app status” to see which apps are connected and what to do next. |
 | Anything containing `diagnostic` | A hook step failed. Your work continues, and nothing was marked done. See [Troubleshooting](#troubleshooting). |
 
 ## Everyday commands

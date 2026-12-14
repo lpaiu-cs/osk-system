@@ -6,7 +6,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
-from . import (conversation_capture, conversation_state, core, distillation, graph, placement, provenance, raw,
+from . import (conversation_capture, conversation_state, core, display, distillation, graph, placement, provenance, raw,
                scope_memory, transcripts, write)
 from .vault import Vault
 
@@ -133,7 +133,7 @@ def _advance_review(s: dict, through: str, snap: dict) -> None:
 
 def acknowledge(vault: Vault, harness: str, conversation_id: str, through: str,
                 outcome: str, reason: str, targets: list | None = None,
-                primary_scope: str | None = None) -> dict:
+                primary_scope: str | None = None, *, lang=None, folder_tip=None) -> dict:
     """`primary_scope`는 이 검토의 소속 판정이 **그 프로젝트 자체의 활동**이 속한 scope로 확인한
     것이다 — 결정 묶음의 한 항목이며 실행기(이 함수)가 주된 scope 지정 기록으로 적는다(Mechanism
     §6-2 6항 · §9-4 3항). 일회성 작업 폴더의 대화에는 프로젝트가 없어 받지 않는다."""
@@ -186,7 +186,13 @@ def acknowledge(vault: Vault, harness: str, conversation_id: str, through: str,
             # 재시도할 수 있다. 지정이 먼저 서고 저장이 실패해도 재시도는 같은 판정이라 건너뛴다.
             write.set_primary(vault, s["session"], primary_scope, "Scope assignment during conversation review")
         conversation_state.save_state(p, s)
-        return conversation_capture.state_view(vault, s)
+        view = conversation_capture.state_view(vault, s)
+        if refs and not repair and outcome != "deferred" and (lang or folder_tip):
+            try:
+                display.reviewed(vault, s, through, lang, folder_tip)
+            except (ValueError, OSError) as exc:
+                view["display_error"] = str(exc)
+        return view
 
 
 def _review_state_locked(vault: Vault, s: dict, through: str) -> dict:
