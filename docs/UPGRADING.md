@@ -35,8 +35,9 @@ without worker reload support or if `restart_required: true` signals a
 protocol mismatch. Fix dependency failures and complete the upgrade before
 reconnecting. For `worker_reload: pending`, keep the connection open and call
 `overview`. Look for a higher `worker_generation`, `worker_reload: reloaded`
-and `engine_stale: false`. If you see `schema_not_refreshed`, refresh
-`tools/list` or reconnect. After `worker_lost`, check the vault before
+and `engine_stale: false`. With `schema_not_refreshed`, the call did not run.
+Refresh `tools/list` or reconnect. Check the new arguments and defaults
+before sending a new request. After `worker_lost`, check the vault before
 repeating a write. Never retry automatically.
 
 ## Codex side chats

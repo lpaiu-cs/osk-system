@@ -38,6 +38,14 @@ from pydantic.json_schema import SkipJsonSchema
 from mcp.server.fastmcp import FastMCP  # noqa: E402
 from mcp.server.stdio import stdio_server  # noqa: E402
 from mcp.types import TextContent  # noqa: E402
+
+if __name__ == "__main__":
+    # The worker runs with -B. Keep library caches, but never read stale OSK
+    # bytecode after a same-second edit of the same size.
+    import os
+    import tempfile
+    sys.pycache_prefix = os.path.join(tempfile.gettempdir(), "osk-mcp-" + os.urandom(12).hex())
+
 # 도구 함수명이 모듈명을 가리지 않게 별칭으로 들여온다 — `def search(...)`가
 # 모듈 전역의 `search`를 재결속하면 `search.Searcher`가 죽는다(7차 치명).
 # 서버가 뜬 뒤에 디스크에서 새로 읽는 엔진 모듈이 늘면 안 된다 — 도는 프로세스는 뜬 시각의 코드를

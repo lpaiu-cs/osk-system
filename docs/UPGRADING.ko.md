@@ -28,7 +28,8 @@ v6.3.0에서 올라오는 첫 갱신에는 구판의 확인 절차가 적용된�
 의존성 준비에 실패했다면 문제를 해결하고 갱신을 마친 뒤 다시 연결한다.
 `worker_reload: pending`이면 기존 연결에서 `overview`를 호출해 `worker_generation` 증가와
 `worker_reload: reloaded`, `engine_stale: false`를 확인한다. `schema_not_refreshed`면
-`tools/list`로 목록을 다시 받거나 재연결한다. `worker_lost`면 쓰기를 자동 재시도하지 말고
+이전 요청은 실행되지 않았다. `tools/list`로 목록을 다시 받거나 재연결한 뒤
+바뀐 인자와 기본값을 확인하고 새로 요청한다. `worker_lost`면 쓰기를 자동 재시도하지 말고
 보관함을 먼저 확인한다.
 
 ## Codex 사이드 챗

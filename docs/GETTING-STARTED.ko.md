@@ -1193,7 +1193,7 @@ Windows (PowerShell):
 | `summary`와 함께 `limit 80`이나 `one line`, 또는 *at most 80 characters* | 요약은 80자 이내의 한 줄이며 `[[`를 넣을 수 없다. |
 | `anchored edit` 또는 `expect_hash` | 본문 전체를 바꾸려면 `read_node`의 `hash`가 필요하다. 작은 수정은 `old_text`/`new_text`로 한다. |
 | `Loaded version … ≠ version on disk` | 갱신이나 pull이 끝난 뒤 에이전트에게 `overview` 확인을 요청한다. 여전히 구판이면 OSK MCP 서버를 다시 연결한다. |
-| `schema_not_refreshed` | 앱이 바뀐 도구 목록을 아직 받지 못했다. `tools/list`로 다시 불러오거나 OSK MCP 서버를 다시 연결한다. |
+| `schema_not_refreshed` | 도구 정의가 바뀌어 요청을 실행하지 않았다. `tools/list`로 목록을 갱신하거나 서버를 다시 연결한 뒤 새 인자와 기본값을 확인하고 다시 요청한다. |
 | `worker_lost` | 응답이 끊기기 전에 쓰기가 끝났을 수 있다. 자동 재시도하지 말고 먼저 보관함을 확인한다. |
 
 **갱신과 동기화**

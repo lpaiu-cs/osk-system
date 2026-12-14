@@ -144,8 +144,9 @@ the commands below. **An apply command may change files on its first run.**
      worker reload support, or if `restart_required: true` reports a proxy
      or protocol issue. A fresh connection can report `ready`.
    - A tool change notification alone does not confirm discovery. For
-     `schema_not_refreshed`, refresh `tools/list` or reconnect if the host
-     cannot refresh it. For `worker_lost`, inspect the vault before deciding
+     `schema_not_refreshed`, the request did not run. Refresh `tools/list`
+     or reconnect and check the new arguments and defaults before sending
+     a new request. For `worker_lost`, inspect the vault before deciding
      what remains to do. **Never automatically retry a write.**
 
    Then commit (`git add -A`, `git commit -m "Update osk-system to <version>"`)

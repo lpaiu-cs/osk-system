@@ -15,13 +15,12 @@ import os
 from pathlib import Path
 import queue
 import sys
-import tempfile
 import threading
 import time
 
 from mcp_process import Worker, protect_supervisor
 from osk import core, env_boot, epoch
-from osk._portalock import lock_exclusive, unlock
+from osk._portalock import lock_rw, unlock_rw
 from osk.vault import Vault
 
 PROXY_PROTOCOL = 1
@@ -60,18 +59,22 @@ def _read_client(events):
 
 
 @contextmanager
-def _try_lock(path):
+def _admission(vault):
+    """Share the read side of the mutation lock with other starting clients."""
+    path = core.local_lock_path("osk-mutation.lock", vault.root)
     with path.open("a+b") as stream:
         try:
-            lock_exclusive(stream, blocking=False)
+            lock_rw(stream, blocking=False)
         except OSError as exc:
             if exc.errno in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
                 raise Busy("update_in_progress") from exc
             raise
         try:
-            yield
+            if vault.update_manifest.exists():
+                raise Busy("unfinished_update")
+            yield path
         finally:
-            unlock(stream)
+            unlock_rw(stream)
 
 
 def _contract(result):
@@ -82,7 +85,6 @@ def _contract(result):
 
 
 def _command(args):
-    # Ignore bytecode from before an update, even for same-second, same-size edits.
     root = ROOT.parent.parent
     python = sys.executable
     receipt = env_boot.active(root)
@@ -97,8 +99,7 @@ def _command(args):
         specs = {name: core.sha256_file(ROOT / name) for name in ("requirements.txt", "constraints.txt")}
         if not isinstance(receipt, dict) or receipt.get("specs") != specs:
             raise Restart("dependency_mismatch")
-    cache = os.path.join(tempfile.gettempdir(), "osk-mcp-" + os.urandom(12).hex())
-    return [str(python), "-B", "-X", "pycache_prefix=" + cache, str(ROOT / "mcp_server.py"), "--worker", *args]
+    return [str(python), "-B", str(ROOT / "mcp_server.py"), "--worker", *args]
 
 
 class Connection:
@@ -115,7 +116,6 @@ class Connection:
         self.initialize = self.initialized = None
         self.contract = self.schema = self.stamp = None
         self.needs_list = False
-        self.refresh_until = 0.0
         self.admitting = None
         self.cancelled = False
         self.restart = None
@@ -128,7 +128,7 @@ class Connection:
         if restart:
             data["restart_reason"] = reason
         text = {
-            "schema_not_refreshed": "Tool definitions changed. Refresh tools/list or reconnect this MCP server.",
+            "schema_not_refreshed": "Request not sent. Refresh tools/list or reconnect, then review and submit a new call.",
             "worker_lost": "Worker exited. The outcome is unknown. Check the vault before repeating a write.",
             "unfinished_update": "Recover the interrupted update before using this vault.",
             "dependency_mismatch": "Run setup.py --apply to repair this device's environment, then reconnect.",
@@ -171,8 +171,6 @@ class Connection:
         elif method == "ping" and key is not None:
             # Pings exercise this connection and must not race its initial catalog query.
             self.replies.append({"jsonrpc": "2.0", "id": key, "result": {}})
-        elif self.needs_list and method == "tools/list":
-            self.waiting.appendleft(request)
         else:
             self.waiting.append(request)
 
@@ -214,59 +212,57 @@ class Connection:
         return hashlib.sha256(encoded.encode()).digest()
 
     def _replace(self):
-        # No admission lock is held while draining. Never acquire the daemon
-        # singleton here: a healthy background daemon normally owns it.
-        mutation = core.local_lock_path("osk-mutation.lock", self.vault.root)
-        with _try_lock(core.local_lock_path("osk-reload.lock", self.vault.root)), _try_lock(mutation):
-            if self.vault.update_manifest.exists():
-                raise Busy("unfinished_update")
+        with _admission(self.vault) as mutation:
             if epoch.proxy_protocol(ROOT) != PROXY_PROTOCOL:
                 raise Restart("proxy_protocol_changed")
             stamp = epoch.metadata()
             revision = epoch.on_disk()
-            params = self.initialize.get("params", {})
-            client = params.get("clientInfo", {}) if isinstance(params, dict) else {}
-            name = client.get("name") if isinstance(client, dict) else ""
-            hint = name[:128].replace("\0", "") if isinstance(name, str) else ""
-            env = dict(os.environ, OSK_MCP_CLIENT_NAME=hint, OSK_VAULT_ROOT=str(self.vault.root), PYTHONUTF8="1")
-            child = Worker(_command(self.args), env, self.events)
-            try:
-                deadline = time.monotonic() + START_TIMEOUT
-                generation = self.session["generation"] + 1
-                ready = self._exchange(child, dict(self.session, generation=generation), deadline)
-                if epoch.on_disk() != revision or epoch.metadata() != stamp:
+            command = _command(self.args)
+
+        # A candidate receives only session state and negotiation until admitted.
+        # Imports and private pipe round trips must not block vault writes.
+        env = dict(os.environ, OSK_VAULT_ROOT=str(self.vault.root), PYTHONUTF8="1")
+        child = Worker(command, env, self.events)
+        try:
+            deadline = time.monotonic() + START_TIMEOUT
+            generation = self.session["generation"] + 1
+            ready = self._exchange(child, dict(self.session, generation=generation), deadline)
+            if ready != {"ready": revision, "protocol": PROXY_PROTOCOL}:
+                raise Restart("worker_version_mismatch")
+            reply = self._exchange(child, self.initialize, deadline)
+            result = reply["result"]
+            result["capabilities"]["tools"]["listChanged"] = True
+            contract = _contract(result)
+            schema = self.schema
+            if self.initialized:
+                child.send(self.initialized)
+                schema = self._tools(child, deadline)
+
+            with _admission(self.vault) as current:
+                if (current != mutation or stamp != epoch.metadata() or revision != epoch.on_disk()
+                        or command != _command(self.args)):
                     raise Busy("update_in_progress")
-                if ready != {"ready": revision, "protocol": PROXY_PROTOCOL}:
-                    raise Restart("worker_version_mismatch")
-                reply = self._exchange(child, self.initialize, deadline)
-                result = reply["result"]
-                result["capabilities"]["tools"]["listChanged"] = True
-                contract = _contract(result)
                 if self.contract is not None and self.contract != contract:
                     raise Restart("negotiation_changed")
-                schema = self.schema
-                if self.initialized:
-                    child.send(self.initialized)
-                    schema = self._tools(child, deadline)
-                if (epoch.on_disk() != revision or epoch.metadata() != stamp
-                        or mutation != core.local_lock_path("osk-mutation.lock", self.vault.root)
-                        or self.vault.update_manifest.exists()):
-                    raise Busy("update_in_progress")
                 previous = self.worker
                 self.worker = child
                 self.mutation = mutation
                 self.stamp = stamp
                 self.session["generation"] = generation
                 self.contract = contract
-            finally:
-                if self.worker is not child:
-                    child.close()
+        except Restart:
+            # A concurrent install can interrupt imports before the worker even replies.
+            if self.vault.update_manifest.exists() or stamp != epoch.metadata():
+                raise Busy("update_in_progress")
+            raise
+        finally:
+            if self.worker is not child:
+                child.close()
         if previous:
             previous.close()
         if schema != self.schema:
             self.schema = schema
             self.needs_list = True
-            self.refresh_until = time.monotonic() + 1
             self.replies.append({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
         return reply
 
@@ -296,7 +292,7 @@ class Connection:
             method = self.pending.pop(key, None)
             if method is None:
                 return
-            if method == "tools/list" and "tools" in rpc.get("result", {}):
+            if method == "tools/list" and "tools" in rpc.get("result", {}) and not rpc["result"].get("nextCursor"):
                 self.needs_list = False
         self.replies.append(rpc)
 
@@ -335,8 +331,7 @@ class Connection:
             self._reject(request, "cancelled")
             return
         if method == "tools/call" and self.needs_list:
-            if time.monotonic() < self.refresh_until:
-                raise Busy("refreshing")
+            # Refreshing the catalog cannot change the intent of an earlier call.
             self._reject(request, "schema_not_refreshed", restart=True)
             return
         if "id" in request:
@@ -347,8 +342,7 @@ class Connection:
         threading.Thread(target=_read_client, args=(self.events,), daemon=True).start()
         try:
             while True:
-                # The host can stop consuming stdout. Never block on its pipe
-                # while the mutation/reload locks protect a startup exchange.
+                # Flush in order, outside admission and worker exchanges.
                 while self.replies:
                     _send(self.replies.popleft())
                 timeout = None
@@ -364,7 +358,7 @@ class Connection:
                         self.busy_since = self.busy_since or time.monotonic()
                         if self.cancelled:
                             self._reject(request, "cancelled")
-                        elif str(exc) in ("draining", "refreshing") or time.monotonic() - self.busy_since < LOCK_TIMEOUT:
+                        elif str(exc) == "draining" or time.monotonic() - self.busy_since < LOCK_TIMEOUT:
                             self.waiting.appendleft(request)
                             timeout = 0.05
                         else:

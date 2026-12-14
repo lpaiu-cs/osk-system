@@ -1969,7 +1969,8 @@ PYTHONPATH=_governance/_engine .venv/bin/python -m osk.update --to vX.Y.Z --appl
   새 연결의 첫 워커는 `ready`다. `dependency_update_failed`면 환경 문제를 해결하고
   갱신을 마친 뒤 다시 연결한다.
 - `notifications/tools/list_changed`를 보내도 앱이 새 도구 목록을 읽었는지는 알 수 없다.
-  `schema_not_refreshed`면 `tools/list`로 목록을 다시 받는다. 지원하지 않는 앱은 재연결한다.
+  `schema_not_refreshed`면 요청은 실행되지 않았다. `tools/list`로 목록을 다시 받거나
+  앱을 재연결한 뒤 바뀐 인자와 기본값을 확인하고 새로 요청한다.
   `worker_lost`면 쓰기 결과가 불확실하므로 자동 재시도하지 말고 보관함부터 확인한다.
 
 적용한 실행은 보고에 `health`를 싣는다. 적용 직전과 직후에 `osk doctor --health`를

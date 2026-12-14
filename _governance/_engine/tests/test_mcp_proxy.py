@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import py_compile
 import queue
 import shutil
 import subprocess
@@ -37,7 +38,7 @@ class ProxyTests(unittest.TestCase):
         # Observe private state only in the disposable fixture, never as a published tool.
         self.edit(self.server, "state.update(worker_generation=",
                   "import os\n        state.update(start=_STARTED_AT, pid=os.getpid(), seen=dict(_SEEN), python=sys.prefix, "
-                  "client=os.environ['OSK_MCP_CLIENT_NAME'], host=_HOST, worker_generation=")
+                  "client=mcp.get_context().session.client_params.clientInfo.name, host=_HOST, worker_generation=")
 
     def edit(self, path, old, new):
         data = path.read_text(encoding="utf-8")
@@ -222,16 +223,65 @@ class ProxyTests(unittest.TestCase):
         self.assertEqual(self.call("overview")["worker_generation"], 2)
         self.assertTrue(self.call("create_node", **args)["ok"])
 
-    def test_schema_refresh_before_tool_dispatch(self):
+    def test_refresh_does_not_authorize_an_old_write_with_new_defaults(self):
         self.start("--tools-only")
-        self.edit(self.server, "Check IDs, topology, ledger and parsing.", "Verify this vault.")
-        self.send("tools/call", {"name": "overview", "arguments": {}}, "call")
+        self.call("search", query="W1")
+        self.edit(self.server, "def create_node(title: Title, summary: Summary, body: str, drafter: Drafter,",
+                  'def create_node(title: Title, summary: Summary, body: str, drafter: Drafter, prefix: str = "New-",')
+        self.edit(self.server, "return _guard(write.create_node, _vault(), title,",
+                  "return _guard(write.create_node, _vault(), prefix + title,")
+        args = dict(title="Demo", summary="sample", body="one", space="00_Scope/W1", drafter="agent")
+        self.send("tools/call", dict(name="create_node", arguments=args), "old")
         self.assertEqual(self.receive()["method"], "notifications/tools/list_changed")
         self.send("tools/list", {}, "refresh")
+        rejected = self.receive()
+        self.assertEqual(rejected["id"], "old")
+        self.assertEqual(rejected["error"]["data"]["restart_reason"], "schema_not_refreshed")
         self.assertEqual(self.receive()["id"], "refresh")
-        reply = self.receive()
-        self.assertEqual(reply["id"], "call")
-        self.assertIn("result", reply)
+        self.assertFalse(list(self.root.rglob("*Demo.md")))
+        self.assertEqual(self.call("create_node", **args)["name"], "New-Demo")
+
+    def test_worker_bypasses_same_size_same_second_engine_bytecode(self):
+        module = self.engine / "osk/epoch.py"
+        with module.open("a", encoding="utf-8") as stream:
+            stream.write("\nCACHE_PROBE = 'old'\n")
+        py_compile.compile(str(module), doraise=True, invalidation_mode=py_compile.PycInvalidationMode.TIMESTAMP)
+        before = module.stat()
+        module.write_bytes(module.read_bytes().replace(b"CACHE_PROBE = 'old'", b"CACHE_PROBE = 'new'"))
+        os.utime(module, ns=(before.st_atime_ns, before.st_mtime_ns))
+        self.assertEqual(before.st_size, module.stat().st_size)
+        self.edit(self.server, "state.update(start=", "state.update(probe=epoch.CACHE_PROBE, start=")
+        self.start("--tools-only")
+        self.assertEqual(self.call("overview")["probe"], "new")
+
+    def test_preparation_releases_mutation_lock_and_rejects_changed_candidate(self):
+        from osk._portalock import lock_exclusive, unlock
+
+        self.start("--tools-only")
+        gate = self.root / "wait"
+        gate.touch()
+        self.edit(self.server, "    mcp.run()", """    Path("preparing").touch()
+    while Path("wait").exists():
+        time.sleep(0.01)
+    mcp.run()""")
+        self.edit(self.server, "state.update(start=", "state.update(probe='candidate', start=")
+        self.send("tools/call", dict(name="overview", arguments={}), "check")
+        try:
+            deadline = time.monotonic() + 15
+            while not (self.root / "preparing").exists():
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.02)
+            with core.mutation_lock_path(self.vault).open("a+b") as lock:
+                lock_exclusive(lock, blocking=False)
+                try:
+                    self.edit(self.server, "probe='candidate'", "probe='current'")
+                finally:
+                    unlock(lock)
+        finally:
+            gate.unlink()
+        result = json.loads(self.receive()["result"]["content"][0]["text"])
+        self.assertEqual(result["probe"], "current")
+        self.assertEqual(result["worker_generation"], 2)
 
     def test_update_lock_then_incomplete_transaction(self):
         self.start("--harness", "codex")

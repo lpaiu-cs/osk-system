@@ -1271,7 +1271,7 @@ library.
 | `summary` with `limit 80` or `one line`, or *at most 80 characters* | A summary is one line of at most 80 characters, without `[[`. |
 | `anchored edit` or `expect_hash` | Replacing a whole body needs the `hash` from `read_node`. For a small change, use `old_text`/`new_text`. |
 | `Loaded version … ≠ version on disk` | After the update or pull finishes, ask the agent to check `overview`. Reconnect the OSK MCP server if the engine stays stale. |
-| `schema_not_refreshed` | The app still needs the new tool list. Refresh it with `tools/list` or reconnect the OSK MCP server. |
+| `schema_not_refreshed` | The tool definition changed and the request did not run. Refresh `tools/list` or reconnect, then check the new arguments and defaults before sending a new request. |
 | `worker_lost` | A write may have finished before the connection failed. Check the vault before repeating it. Never retry automatically. |
 
 **Updates and sync**
