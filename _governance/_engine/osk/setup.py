@@ -711,6 +711,10 @@ def plan(vault: Vault, only: list[str] | None = None, uninstall: bool = False, *
             pool = hosts(only) if only else list(adapters.ADAPTERS)
         elif fork is None and after and "codex-desktop" in after and "codex-cli" not in after:
             pool = [a for a in pool if a.name != "codex"]
+        if only:
+            # Desktop shares the Codex registration but never selects the CLI fork.
+            fork_hosts = {app_selection.host(app) for app in only if app != "codex-desktop"}
+            pool = [a for a in pool if a.name in fork_hosts]
         extras["fork"] = _fork(vault, pool, uninstall, fork)
     system = not only and everything
     manager = services.backend(vault) if schedule is not None or sync or system else None
@@ -871,6 +875,7 @@ def _activation_step(vault: Vault, name: str) -> dict:
 def _apply(vault: Vault, p: dict) -> dict:
     stamp = datetime.now(core.KST).strftime("%Y%m%d-%H%M%S")
     done, backups, pending = [], [], []
+    failed_hosts = set()
     if "sync" in p and not p["uninstall"]:
         error = _verify_sync(vault, p["sync"], probe=True)
         if error:
@@ -903,15 +908,20 @@ def _apply(vault: Vault, p: dict) -> dict:
                           "error": f"{type(e).__name__}: {e}"}
             backups += [result.pop("backup")] if result.get("backup") else []
             done.append(result)
-        if not p["uninstall"] and len(done) > start and all(s["ok"] for s in done[start:]):
+        if not all(s["ok"] for s in done[start:]):
+            failed_hosts.add(adapter.name)
+        elif not p["uninstall"] and len(done) > start:
             done.append(_activation_step(vault, adapter.name))
             pending.append(adapter.title)
     for result in _apply_extras(vault, p, stamp):
         backups += result.pop("backups", [])
         done.append(result)
-    if "apps" in p and (not p["uninstall"] or all(s["ok"] for s in done)):
+    if "apps" in p:
+        before, after = p["apps"]["before"], p["apps"]["after"]
+        if p["uninstall"] and failed_hosts:
+            after = [app for app in before or [] if app in after or app_selection.host(app) in failed_hosts]
         try:
-            app_selection.apply(vault, **p["apps"])
+            app_selection.apply(vault, before, after)
             done.append({"step": "App selection", "ok": True})
         except (OSError, ValueError) as e:
             done.append({"step": "App selection", "ok": False, "error": str(e)})

@@ -710,6 +710,44 @@ rep, code = S.run(VAULT, only=['claude'], apply=True, uninstall=True)
 assert code == 0 and apps.read(VAULT) == [], rep
 ''')
 
+    def test_desktop_selection_leaves_the_codex_cli_fork_untouched(self):
+        self.check_case(r'''
+from osk import response_growth
+fake_clis()
+baseline()
+cli, desktop = ['codex-cli'], ['codex-desktop']
+assert S.run(VAULT, only=cli, apply=True)[1] == 0
+path = response_growth.config_path(VAULT)
+configured = read(path)['codex']
+assert configured
+rep, code = S.run(VAULT, only=desktop, fork=False, apply=True)
+assert code == 0 and read(path)['codex'] == configured, rep
+assert S.run(VAULT, only=cli + desktop, fork=False, apply=True)[1] == 0
+assert read(path)['codex'] is None
+for options in ({}, {'fork':True}, {'fork':True, 'uninstall':True}):
+    plan = S.plan(VAULT, desktop, **options)
+    assert 'codex' not in plan['fork']['entries'], plan
+''')
+
+    def test_app_selection_keeps_only_failed_and_manual_uninstalls(self):
+        self.check_case(r'''
+from osk import app_selection as apps
+fake_clis()
+baseline()
+assert S.run(VAULT, only=['codex-cli','kiro','claude','codex-desktop'], apply=True)[1] == 0
+which = S.shutil.which
+with mock.patch.object(S.shutil, 'which', side_effect=lambda name: None if name=='claude' else which(name)):
+    plan = S.plan(VAULT, ['claude','codex','kiro'], uninstall=True)
+    assert plan['ok'] and plan['apps']['after'] == ['claude'], plan
+    with mock.patch.object(S, '_apply_mcp_cli', return_value=([{'step':'codex mcp', 'ok':False}], [])):
+        result = S._apply(VAULT, plan)
+    assert not result['ok'] and apps.read(VAULT) == ['codex-cli','claude','codex-desktop'], result
+assert S.run(VAULT, only=['claude'], apply=True)[1] == 0
+with mock.patch.object(S, '_write_fork', side_effect=OSError('fork file locked')):
+    result = S._apply(VAULT, S.plan(VAULT, ['claude','codex'], uninstall=True))
+assert not result['ok'] and 'fork file locked' in str(result['steps']) and apps.read(VAULT) == [], result
+''')
+
     def test_app_selection_survives_failed_connections_and_protects_existing_choices(self):
         self.check_case(r'''
 from osk import app_selection as apps

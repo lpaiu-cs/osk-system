@@ -81,11 +81,18 @@ def _event(vault: Vault, host: str, sid: str, key: str, change) -> None:
             recent = sorted(chats, key=lambda k: chats[k]["at"])
             # 같은 Codex 설정을 쓰는 두 앱도 각각 최신 설치 확인을 남긴다.
             apps = (None, *harness.codex.APPS) if host == "codex" else (None,)
+            checks = {k: c for k, c in chats.items() if c.get("attempt") or c.get("mcp")}
+            if host == "codex":
+                # 미분류 확인이 하나면 이미 보존된다. 둘 이상이 경쟁할 때만 늦게 온 전사를 확인한다.
+                missing = [k for k, c in checks.items() if not c.get("app")]
+                if len(missing) > 1:
+                    for k in missing:
+                        if app := codex_app(vault, k):
+                            checks[k]["app"] = app
             for app in apps:
-                checks = {k: c for k, c in chats.items()
-                          if c.get("app") == app and (c.get("attempt") or c.get("mcp"))}
-                if checks:
-                    recent.remove(_latest(checks)[0])
+                group = {k: c for k, c in checks.items() if c.get("app") == app}
+                if group:
+                    recent.remove(_latest(group)[0])
             for old in recent[:-runs.KEEP]:
                 del chats[old]
         state["chats"] = chats
