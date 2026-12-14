@@ -38,11 +38,20 @@
 
 > **개발자 공개 베타** — 관리자가 Windows 11에서 매일 쓰고 있습니다. 정식 릴리스는 Windows·Linux·macOS에서 모두 CI를 통과해야 합니다. [macOS 검증 범위와 결과](docs/OPERATING.md#macos-verification)도 확인할 수 있습니다. 보관함은 Git 저장소이므로 갱신 전 개인 비공개 원격 저장소에 백업해 두세요. ([사용 전에 알아둘 점](#사용-전에-알아둘-점))
 
-**한 줄로 설치하기** — Claude Code·Codex·Kiro·Antigravity에 아래 한 줄을 붙여 넣으면 에이전트가 계획을 보여주고 확인을 받은 뒤 설치합니다.
+| 사용 환경 | OSK가 대화를 자동으로 추적하나요? |
+|---|---|
+| Antigravity, Claude Code(CLI·데스크톱 Code 탭), 대화형 Codex CLI, Kiro IDE | 각 앱에서 훅을 설정하고 확인하면 추적합니다. |
+| Codex Desktop | 추적합니다. 대화가 끝난 뒤 검토하려면 정기 실행을 별도로 설정해야 합니다. |
+| Gemini 웹·모바일 앱과 Gemini Tasks, ChatGPT 웹·모바일 앱, Claude 일반 채팅 | 자동 추적을 지원하지 않습니다. |
+| MCP 도구만 연결한 앱 | 직접 요청한 검색·저장은 가능하지만 대화를 자동으로 추적하지 않습니다. |
+
+**한 줄로 설치하기** — 지원 앱에 아래 한 줄을 붙여 넣으면 에이전트가 계획을 보여주고 확인을 받은 뒤 설치합니다.
 
 ```text
 https://raw.githubusercontent.com/lpaiu-cs/osk-system/main/docs/INSTALL-AGENT.md 를 읽고 이 기기에 osk-system을 설치해 줘.
 ```
+
+설정 후 프로젝트 폴더를 열고 새 대화의 첫 메시지로 **Verify OSK activation**을 보내세요. 검색이 돼도 대화 추적은 꺼져 있을 수 있습니다. [30초 자가 점검](docs/GETTING-STARTED.ko.md#30초-자가-점검)
 
 ## 왜 만들었나
 
@@ -148,6 +157,8 @@ derived-from: "[[주문 데이터 백업 시간]]"
 [시작 안내서](docs/GETTING-STARTED.ko.md) · [설치와 설정](docs/SETUP.md) · [에이전트로 점검하기](docs/OPERATE-AGENT.md) · [판 올리기](docs/UPGRADING.ko.md) · [파일 형식](docs/FORMAT.md)
 
 ## 지원 하네스와 기술 스택
+
+검토 시점을 정할 때는 한 대화 안의 답변이나 입력만 센다. 짧은 대화 여러 개를 합산하지 않는다. 검토를 마쳐도 남길 내용이 없으면 새 노트가 생기지 않는다.
 
 | 사용 환경 | 대화 검토 방식 |
 |---|---|

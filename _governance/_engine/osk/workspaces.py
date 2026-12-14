@@ -1,9 +1,11 @@
-"""일회성 작업 폴더 — 하네스가 대화나 작업마다 새로 만드는 작업 폴더(시행령 §3 9항).
+"""프로젝트 결속에서 제외하는 대화와 작업 폴더(시행령 §3 10항).
 
 판별은 작업 폴더의 경로 모양으로 한다(Mechanism §6-2 6항): 하네스가 관리하는 뿌리 폴더와
 그 아래의 모양이며, 확인한 하네스 판본을 함께 적는다. 엔진의 규칙(`RULES`)과 동기화되는 대장
 `_ledger/workspaces.jsonl`의 규칙(`kind: "rule"`)이 같은 형식이다. Git 저장소는 판별하지
-않는다 — 그 키는 저장소 동일성으로 구별된다.
+않는다 — 그 키는 저장소 동일성으로 구별된다. 단, 범용 폴더와 하네스 설정 폴더 자체는
+Git 여부와 무관하게 제외한다. 작업 폴더가 하나로 정해지지 않은 경우와 마찬가지로
+훅은 프로젝트 키 대신 결속할 수 없는 대화별 표지를 건넨다.
 
 일회성 작업 폴더의 프로젝트 키는 결속하지 않고 그 키에 선 결속도 따르지 않는다. 판별은 대화에 묶는다 —
 포착이 그 대화의 작업 폴더로 한 번 판별해 커서에 고정하고, 포착·인용·검토가 그것을 쓴다. 프로젝트 키만
@@ -12,12 +14,32 @@
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import re
+from functools import lru_cache
 from pathlib import Path
 
 from . import core
 from .vault import Vault
+
+# A slash cannot occur in a project folder's basename. Scope memory needs a
+# session argument even when there is no project. Give each conversation a
+# stable, non-bindable handle so MCP never has to guess from its process cwd.
+_NO_PROJECT = "@osk/no-project/"
+FOLDER_HINT = ("This chat has no project folder. To group future chats, open one dedicated project folder.")
+
+
+def unbound_key(conversation: str) -> str:
+    return _NO_PROJECT + hashlib.sha256(conversation.encode()).hexdigest()[:16]
+
+
+def unbound(key: str | None) -> bool:
+    return (key or "").strip().startswith(_NO_PROJECT)
+
+
+def no_project() -> dict:
+    return {"one_off": True, "no_project": True, "warning": FOLDER_HINT}
 
 
 def ledger_path(vault: Vault) -> Path:
@@ -82,6 +104,41 @@ def _line(version) -> tuple:
     return tuple(int(n) for n in re.findall(r"\d+", str(version or ""))[:2])
 
 
+def _redirected_folders():
+    """Windows may move the user's folders to another drive or OneDrive."""
+    if os.name != "nt":
+        return
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                            r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders") as key:
+            for name in ("Desktop", "Personal", "{374DE290-123F-4565-9164-39C4925E467B}"):
+                try:
+                    value, kind = winreg.QueryValueEx(key, name)
+                except OSError:
+                    continue
+                if kind in (winreg.REG_SZ, winreg.REG_EXPAND_SZ):
+                    path = Path(os.path.expandvars(value))
+                    if path.is_absolute():
+                        yield path
+    except OSError:
+        return
+
+
+@lru_cache(maxsize=4)
+def _general_folders(home: Path) -> set[Path]:
+    # Exact matches only. A Git repository or ordinary topic inside Documents
+    # is still a project. Do not put these folders in the subtree RULES.
+    folders = {home, home / ".gemini/config", home / "Desktop", home / "Documents", home / "Downloads",
+               *_redirected_folders()}
+    for folder in tuple(folders):
+        try:
+            folders.add(folder.resolve())
+        except (OSError, RuntimeError, ValueError):
+            continue
+    return folders
+
+
 def judge(vault: Vault, harness: str, cwd: str | None, version: str | None = None) -> dict | None:
     """작업 폴더가 어느 규칙의 뿌리 아래면 그 판정, 아니면 None. 뿌리 아래에서 규칙에 없는 모양이나
     규칙을 확인한 판본과 주·부 번호가 다른 하네스 판본은 일회성으로 둔 채 `warning`으로 알린다.
@@ -90,7 +147,9 @@ def judge(vault: Vault, harness: str, cwd: str | None, version: str | None = Non
         return None
     try:
         path = Path(_clean_path(cwd)).resolve()
-    except OSError:
+        if path == path.parent or path in _general_folders(Path.home()):
+            return no_project()
+    except (OSError, RuntimeError, ValueError):
         return None
     for rule in rules(vault):
         try:
@@ -137,7 +196,9 @@ def enter(vault: Vault, cwd: str | None) -> dict | None:
     """이 프로세스가 선 작업 폴더를 판별해 둔다 — 훅은 그 대화의 작업 폴더로 부른다. 부르지 않은
     프로세스(MCP 서버 등)는 처음 물을 때 자기 작업 폴더로 정한다."""
     found = judge(vault, "", cwd) if cwd else None
-    _here[vault] = (Path(_clean_path(cwd)).name if cwd else "", found)
+    # A generic MCP cwd cannot hide a real project with the same basename.
+    name = Path(_clean_path(cwd)).name if cwd and not (found or {}).get("no_project") else ""
+    _here[vault] = (name, found)
     return found
 
 
@@ -145,6 +206,8 @@ def is_one_off(vault: Vault, key: str | None) -> bool:
     """`key`가 이 프로세스가 선 일회성 작업 폴더의 키인가. 키 문자열만으로 정하지 않는다 — 같은
     이름의 저장소 키가 다른 세션에 따로 있을 수 있다. 대화를 아는 자리(포착·인용·검토)는 그 대화에
     고정한 판별을 쓴다(`integration`)."""
+    if unbound(key):
+        return True
     if vault not in _here:
         enter(vault, os.getcwd())
     here, found = _here[vault]

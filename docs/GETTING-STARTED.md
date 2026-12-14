@@ -4,13 +4,21 @@
 
 This tutorial is for people who use Claude Code or Codex but have never set up
 osk-system. It starts from an empty folder and ends with a verified setup. At the
-end, your agent writes its first memory, then finds it and reads it back. Written
-for release v6.3.0.
+end, your agent writes its first memory, then finds it and reads it back.
+The install examples use v6.3.0. Hook-only repair and safeguards for general
+folders were introduced after that version. On older releases, use a dedicated
+project folder and preview regular setup to repair registrations.
 
 To try OSK in a disposable vault first, [follow a refund decision through to the customer reply it affects](#try-a-decision-change).
 
 For more detail on any step, follow the links to [SETUP.md](SETUP.md), the
 operator reference (in Korean).
+
+## 30-second check
+
+1. **Check the app.** Use Claude Code (CLI or desktop Code tab), Codex (CLI or Desktop), Kiro IDE or Antigravity. OSK cannot track chats in Gemini web or mobile apps, Gemini Tasks, ChatGPT web or mobile apps, or regular Claude chat.
+2. **Check the connection.** Open one project folder. In a new chat, send **Verify OSK activation** first. After the reply, [verify all five steps](#step-5-your-first-session). Search alone only proves that the tools are connected. Ask the agent to **Check OSK** if any step is missing.
+3. **Check the timing.** Capture tracks completed turns. [Review](#concepts-in-five-minutes) decides what to save. To save a decision now, ask the agent to remember it and show you the note.
 
 ## Before you start
 
@@ -71,7 +79,7 @@ That is supported; see [space-layout-migration.md](space-layout-migration.md).
 **Scopes and session keys.** Each project gets a scope, such as
 `00_Scope/my-app/`.
 
-- The hooks name every session after the repository it runs in. In
+- The hooks use the repository name as the project key. In
   `~/code/my-app`, the *session key* is `my-app`.
 - A Git worktree gets the name of its main repository. A folder outside Git gets
   its own folder name. Moving into a subfolder during a conversation keeps the
@@ -80,8 +88,13 @@ That is supported; see [space-layout-migration.md](space-layout-migration.md).
 - If another, unrelated repository already owns that name, the hook gives you
   `my-app-<first 8 hex of your root commit>` instead. The owner is the
   repository that first used the binding; its root commits are recorded with it.
-- Your first successful write binds the key to a scope, permanently. From then
-  on, every session in that repository lands in that scope, on any device.
+- A successful write with a project key adds the chosen scope to the project.
+  The [primary scope](#what-bound-scope-means) determines the default destination.
+- OSK skips project bindings in a one-off folder, in your home folder, Desktop,
+  Documents, Downloads, a drive root or `~/.gemini/config` itself, and when
+  Antigravity has no single workspace. Open a dedicated subfolder to group
+  memories by project. You can still save notes by naming a destination
+  (`space`) for each write. Omit `session` from `create_node` in these cases.
 
 **Nodes, clusters and hubs.** A *node* is one Markdown file with a small header
 that the engine validates. The header holds:
@@ -124,11 +137,13 @@ your disk.
 already has in context, and saves what matters as nodes or scope memory. It
 cites only the turns those nodes need.
 
-- By default, the hooks ask the agent to review in the session, at your 9th and
-  15th message.
-- With *fork reviews* turned on, a background fork runs the review after every
-  9 successful final answers. It uses the same harness and model, on your
-  subscription.
+- Setup enables background review by default for Claude Code, interactive
+  Codex CLI and Antigravity. With a ready CLI, a review runs every **9 successful
+  final answers in one conversation**. Short chats do not count toward each other.
+- Kiro and hosts using in-session review prompt the agent at your 9th message
+  and remind it at the 15th if work remains.
+- Codex Desktop can capture turns. It relies on a separately configured
+  periodic run to review ended conversations. A review may produce no new note.
 
 **Ledgers.** The operational scope, `00_Scope/Workbench/`, holds the engine's
 append-only ledgers in `_ledger/*.jsonl`. They record scope bindings, approvals,
@@ -173,7 +188,7 @@ Save the following as `demo-mcp.json` in `osk-demo`. On Windows use `.venv/Scrip
   "mcpServers": {
     "osk-demo": {
       "command": ".venv/bin/python",
-      "args": ["_governance/_engine/mcp_server.py"],
+      "args": ["_governance/_engine/mcp_server.py", "--tools-only"],
       "env": {"OSK_VAULT_ROOT": "."}
     }
   }
@@ -559,9 +574,14 @@ python _governance/_engine/scripts/setup.py doctor --harness codex --verify
 ```
 
 Use `claude`, `kiro` or `antigravity` in place of `codex` for the other hosts.
-Exit code 0 confirms that all three hooks ran, the agent called MCP and OSK
+Check that the new conversation reported “MCP verified”. Together with
+exit code 0, this confirms that all three hooks ran, the agent called MCP and OSK
 captured the completed first turn in the same conversation. If capture is
 pending, wait briefly and run the command again.
+
+If a step is missing, ask the agent to **Check OSK**. It can [restore missing
+hooks for one app](OPERATE-AGENT.md#restore-missing-hooks) with your consent.
+Review any trust prompts yourself, then repeat this check in a new chat.
 
 **What the hook tells the agent.** In a repository with no binding yet, the
 session-start text begins like this:
@@ -574,16 +594,14 @@ Call `overview(session="my-app")` once before you write your first node in this 
 `conversation` names this conversation (`codex/…` in Codex); the agent passes it
 to `cite_round` when it cites a turn.
 
-Without fork reviews, it also says `[osk review warning — subscription fork CLI is not
-configured. …]`. That means reviews happen in this session at your 9th and 15th
-message, which is normal.
+A `[osk review warning …]` explains why the agent will review in the
+current chat. Codex Desktop has its own [review timing](#concepts-in-five-minutes).
 
 This conversation's turns are tracked even before the scope is bound: tracking
 writes nothing to the vault. When something is worth keeping, the conversation's
 review decides which scope it belongs to (Bylaws §3 9), and the conversation's
-first citation fixes its landing. Once you create the scope in step 2 below,
-this repository's writes land in it. The review warning stays until you set up
-fork reviews.
+first citation fixes its landing. Keep specifying `space` until the project
+has a primary scope.
 
 1. **Look around.** Prompt:
 
@@ -627,12 +645,11 @@ fork reviews.
 3. **Record something.** Prompt:
 
    ```text
-   Record in osk, as its own node in this project's scope, that the test suite runs with `make test`.
+   Record in osk, as its own node in 00_Scope/my-app, that the test suite runs with `make test`.
    ```
 
-   The agent can now leave out `space`, because the binding decides where the
-   node lands. The engine links the node from the hub in the same write by
-   appending a `- [[title]]` line to the hub body.
+   Specify `space="00_Scope/my-app"` until a primary scope is set. The engine
+   links the new node by appending a `- [[title]]` line to the hub body.
 
    **Check:** the result shows `"ok": true` and `"placed": ["my-app"]`. This time
    `bound_scope` is `null`, because it only reports new bindings.
@@ -650,7 +667,7 @@ fork reviews.
 5. **Save a lesson in scope memory** (optional). Prompt:
 
    ```text
-   Add one line to this project's osk scope memory: "Tests run with make test."
+   Add one line to the osk scope memory for 00_Scope/my-app: "Tests run with make test."
    ```
 
    **Check:** the result shows `"ok": true` and `"limit": 1500`.
@@ -663,7 +680,7 @@ fork reviews.
    ```bash
    ls 00_Scope/my-app
    .venv/bin/python -m osk.cli search "test suite"
-   .venv/bin/python -m osk.cli sm show --session my-app
+   .venv/bin/python -m osk.cli sm show --session my-app --space 00_Scope/my-app
    ```
 
    Windows (PowerShell):
@@ -671,7 +688,7 @@ fork reviews.
    ```powershell
    Get-ChildItem 00_Scope\my-app
    .venv\Scripts\python.exe -m osk.cli search "test suite"
-   .venv\Scripts\python.exe -m osk.cli sm show --session my-app
+   .venv\Scripts\python.exe -m osk.cli sm show --session my-app --space 00_Scope/my-app
    ```
 
    **Check:** the folder lists the hub and the new node, and `_cited/` appears
@@ -770,8 +787,9 @@ Without `agy` CLI configured, conversation reviews run inside the session at tur
 like Kiro; starting in v6.2, configuring the optional `agy` CLI in `.osk/response-growth.json`
 runs isolated fresh-session background reviews every 9 Stop events using the exact source
 model (without parent KV-cache inheritance; falls back to turns 9 and 15 when unconfigured or
-ineligible). The `setup` of step 2 also connects Antigravity when this device has it (a
-`~/.gemini/config` folder). By hand, it takes the two steps below. The file contents are in
+ineligible). Select `--harness antigravity` in setup for the Antigravity app. The
+`~/.gemini/config` directory alone cannot identify the app. For manual setup, follow
+the two steps below. The file contents are in
 'Antigravity에 잇는다' in [SETUP](SETUP.md).
 
 **Aa. Register the MCP server.** Add an `osk-system` entry to `mcpServers` in
@@ -936,14 +954,13 @@ To keep the daemon running in the background:
 
 ## Background fork reviews
 
-Without fork reviews, reviews happen inside your sessions, at turns 9 and 15.
-With them, the Stop hook launches a hidden, one-shot *fork* of the conversation
+In Claude Code and interactive Codex CLI, the Stop hook launches a temporary *fork*
 after every 9 successful final answers. The fork keeps the conversation's
 harness, model, working folder and permission mode. It reviews up to 9 turns
 that have not been reviewed yet, and writes knowledge through MCP. It runs on
 your **subscription** login. If the CLI is unavailable, signed out or fails the
 version or containment checks, reviews fall back to the session with a warning.
-Kiro also reviews inside the session.
+Kiro also reviews inside the session. Codex Desktop skips both routes.
 
 Setup does item 1 by default for Claude Code, Codex and Antigravity. To keep
 reviews inside the session, run setup with `--no-fork`. To re-enable background
@@ -1181,7 +1198,7 @@ library.
 | Text in the refusal | Meaning and fix |
 |---|---|
 | `does not exist yet. … will create a new cluster` | A new top-level cluster needs one confirmation. The agent sends the same request again within an hour when it opens the scope its session belongs to, or when a scheduled run forms a domain. Any other new top-level cluster, such as a scope opened by moving nodes, needs your consent first. |
-| `Destination not set — specify space` | The session is not bound, and the write gave no `space`. Pass `space="00_Scope/<name>"` together with `session` once. |
+| `Destination not set — specify space` | There is no default destination. Pass `space="00_Scope/<name>"` on each write. |
 | `is bound to` | The session is bound to a different scope. Leave out `space`, or write knowledge that spans projects to `00_Domain/`. |
 | `one-off conversation ID` | A conversation UUID was used as the session key. Use the key that the hook printed. |
 | `The … cluster is empty` | A new cluster must start with its hub, named after the folder. Create the hub first. |

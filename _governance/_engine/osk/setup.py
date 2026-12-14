@@ -22,7 +22,8 @@ SETUP이 열거한다.
 
 확인은 `osk.update`와 같다. `--apply`의 첫 호출은 계획과 `approval_required`를 내고
 종료코드 2로 멈춘다. 사용자가 확인한 뒤 같은 명령을 1시간 안에 다시 부르면 계획이
-그대로일 때만 적용한다. 할 일이 없으면 확인 없이 끝난다.
+그대로일 때만 적용한다. 할 일이 없으면 확인 없이 끝난다. 한 앱의 누락된 훅만
+더하는 `--harness HOST --hooks-only`는 `--apply`를 주면 한 번에 적용한다.
 """
 from __future__ import annotations
 
@@ -83,7 +84,7 @@ def hosts(only: list[str] | None = None) -> list:
     PATH의 CLI)이 있는 호스트."""
     if only:
         return [adapters.get(name) for name in dict.fromkeys(only)]
-    return [a for a in adapters.ADAPTERS if a.home().is_dir() or shutil.which(a.cli)]
+    return [a for a in adapters.ADAPTERS if a.detected()]
 
 
 def _read_json(path: Path) -> dict:
@@ -572,10 +573,11 @@ def _human(vault: Vault, items: list[dict], baseline: dict | None, uninstall: bo
         steps += _extras_human(vault, extras)
     if not uninstall and items:
         first, *others = items
-        steps.append(f"Open a new conversation in {first['title']} and send “{activation.CHECK_PROMPT}” as the "
-                     "first message. Make the verification call to overview as directed by the Start hook. "
+        steps.append(f"Open one project folder in {first['title']}. In a new conversation send "
+                     f"“{activation.CHECK_PROMPT}” as the first message. Check that the Start hook's "
+                     "one-time overview call returns “MCP verified”. "
                      f"After the first response finishes, run `setup.py doctor --harness {first['harness']} "
-                     "--verify`")
+                     "--verify`. Automatic capture is confirmed only when both checks succeed.")
         steps += [f"When you first use {h['title']}, repeat the same check and run `setup.py doctor "
                   f"--harness {h['harness']} --verify`" for h in others]
     return steps
@@ -975,10 +977,168 @@ def _apply_extras(vault: Vault, p: dict, stamp: str) -> list[dict]:
     return out
 
 
+def _hook_config(path: Path) -> dict:
+    """A JSON merge would silently discard duplicate keys, including permission settings."""
+    def unique(pairs):
+        data = dict(pairs)
+        if len(data) != len(pairs):
+            raise SetupError(f"Duplicate keys in {path}. Resolve them before adding hooks.")
+        return data
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        raise SetupError(f"Review {path}. Only regular hook files can be updated.")
+    if not path.is_file():
+        return {}
+    data = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=unique)
+    if not isinstance(data, dict):
+        raise SetupError(f"Expected a JSON object in {path}.")
+    return data
+
+
+def _check_hook_config(adapter, data: dict, file: Path) -> None:
+    if base.all_hooks_disabled(adapter.name, data):
+        key = "disableAllHooks" if adapter.name == "claude" else "features.hooks"
+        raise SetupError(f"Hooks are disabled by {key} in {file}. Review that setting first.")
+    if adapter.name == "kiro":
+        entries = data.get("hooks", [])
+        if (data.get("version", "v1") != "v1" or not isinstance(entries, list)
+                or any(not isinstance(e, dict) for e in entries)):
+            raise SetupError(f"Check the Kiro v1 hooks list in {file}.")
+        return
+    flat = adapter.name == "antigravity"
+    table = data.get(base.MCP_NAME if flat else "hooks", {})
+    if not isinstance(table, dict):
+        raise SetupError(f"Check the hook format in {file}.")
+    if flat and (table.get("enabled") is False or table.get("disabled") is True):
+        raise SetupError(f"The osk-system hook group is disabled in {file}. Review it first.")
+    for name in adapter.events.values():
+        groups = table.get(name, [])
+        if not isinstance(groups, list) or any(not isinstance(g, dict) for g in groups):
+            raise SetupError(f"Check the {name} hook format in {file}.")
+        if not flat and any(not isinstance(g.get("hooks"), list)
+                            or any(not isinstance(e, dict) for e in g["hooks"]) for g in groups):
+            raise SetupError(f"Check the {name} hook format in {file}.")
+
+
+def _missing_hooks(vault: Vault, adapter, path: Path) -> dict:
+    """Append only. Other files count toward coverage but are never rewritten."""
+    data = _hook_config(path)
+    loaded = {path: data}
+    for file in adapter.hook_files():
+        if file != path:
+            loaded[file] = base.read_config(file) or {}
+        _check_hook_config(adapter, loaded[file], file)
+    servers, hooks, errors = adapter.registrations(loaded=loaded)
+    if errors:
+        raise SetupError("Could not check all registrations. " + " ".join(errors))
+    named = [s for s in servers if s["name"] == base.MCP_NAME or base.mentions(s["tokens"], _server(vault))]
+    args = []
+    for server in named:
+        tokens = server["tokens"]
+        if server.get("disabled") or not base.mentions(tokens, _server(vault)) or len(named) > 1:
+            raise SetupError(f"Review the disabled or conflicting OSK MCP registration in {server['file']}.")
+        args = tokens[len(base.before(tokens, _server(vault))) + 1:]
+        if "--tools-only" in args:
+            raise SetupError(f"{server['file']} explicitly selects --tools-only. Review that choice before "
+                             "enabling automatic capture.")
+        if args and args != ["--harness", adapter.name]:
+            raise SetupError(f"Check the MCP registration in {server['file']}. After mcp_server.py, pass "
+                             f"--harness and {adapter.name} as two separate arguments.")
+    events, additions = {}, {}
+    for event, name in adapter.events.items():
+        script = _script(vault, event)
+        covered = set()
+        for h in hooks:
+            tokens = h["tokens"]
+            if not (base.refers(tokens, script.name) or script.name in tokens):
+                continue
+            if not base.mentions(tokens, script):
+                raise SetupError(f"A different vault may already capture conversations in {h['file']}. "
+                                 "Check which vault should receive them.")
+            if h.get("disabled"):
+                raise SetupError(f"The {name} hook is disabled in {h['file']}. Review it first.")
+            causes = adapter.fires_on(event, h["matcher"])
+            if h["event"] != name or not causes or covered.intersection(causes):
+                raise SetupError(f"Review conflicting {name} hooks in {h['file']}.")
+            covered.update(causes)
+        if covered and "startup" in adapter.sources.get(event, ()) and "startup" not in covered:
+            raise SetupError(f"Review the {name} matcher. It excludes startup, so a new conversation "
+                             "cannot run the activation check.")
+        events[name] = "keep" if covered else "add"
+        if not covered:
+            additions[name] = [adapter.hook_group(event, _command(vault, adapter, event))]
+    out = {"file": str(path), "events": events, "changed": bool(additions), "review": list(additions)}
+    if not args:
+        out["notes"] = [f"Check the MCP registration separately with setup.py doctor --harness {adapter.name}."]
+    if adapter.name == "codex" and events["SessionStart"] == "keep":
+        _, ours = activation.wiring(vault, adapter, servers, hooks)
+        missing, _ = adapter.hook_coverage("start", ours)
+        if missing:
+            out.setdefault("notes", []).append(
+                f"SessionStart skips {'|'.join(missing)}. Existing matchers are unchanged. "
+                "Review setup.py --harness codex before verification.")
+    if additions:
+        recent = activation.recent_external_hooks(vault, adapter.name, time.time() - 86400)
+        external = [name for event, name in adapter.events.items() if event in recent and name in additions]
+        if external:
+            raise SetupError(f"{', '.join(external)} ran in the past 24 hours without a known app-wide "
+                             "registration. Check project hooks and plugins to avoid duplicate capture.")
+        # Render only the new entries. Round-tripping the existing groups could reorder Kiro
+        # hooks or drop unrelated arrays under other Antigravity sections.
+        extra = adapter.hook_content({}, additions)
+        if adapter.name == "kiro":
+            data.setdefault("version", extra["version"])
+            data.setdefault("hooks", []).extend(extra["hooks"])
+        else:
+            key = base.MCP_NAME if adapter.name == "antigravity" else "hooks"
+            table = data.setdefault(key, {})
+            for name, groups in extra[key].items():
+                table.setdefault(name, []).extend(groups)
+        out["content"] = data
+    return out
+
+
+def _hooks_only(vault: Vault, adapter, apply: bool) -> tuple[dict, int]:
+    result = {"root": str(vault.root), "hooks_only": True, "applied": False, "changes": False,
+              "hosts": [], "backups": []}
+    try:
+        path = adapter.hook_files()[0]
+        hooks = _missing_hooks(vault, adapter, path)
+        items = [{"harness": adapter.name, "title": adapter.title, "mcp": {"action": "unchanged"}, "hooks": hooks}]
+        result.update(ok=True, hosts=_shown(items), changes=hooks["changed"],
+                      human=_human(vault, items, None, False, {}))
+        if not apply or not hooks["changed"]:
+            return result, 0
+        before = path.read_bytes() if path.is_file() else None
+        fresh = _missing_hooks(vault, adapter, path)
+        if fresh["events"] != hooks["events"] or (path.read_bytes() if path.is_file() else None) != before:
+            raise SetupError("The hook configuration changed. Review it and try again.")
+        content = (json.dumps(fresh["content"], ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+        if before is None:
+            core.atomic_create(path, content)
+        else:
+            backup = _backup(path, datetime.now(core.KST).strftime("%Y%m%d-%H%M%S-%f"))
+            if not backup:
+                raise SetupError("The hook file disappeared before backup. Review the settings and try again.")
+            result["backups"].append(backup)
+            core.atomic_write(path, content, expect_hash=core.sha256_bytes(before))
+    except (OSError, ValueError, SetupError) as e:
+        return {**result, "ok": False, "errors": [str(e)],
+                "human": [f"Check the settings with setup.py doctor --harness {adapter.name}."]}, 1
+    check = _activation_step(vault, adapter.name)
+    result.update(applied=True, ok=check["ok"], steps=[check],
+                  note=f"{adapter.title} hooks added. Verify activation in a new conversation.")
+    return result, 0 if result["ok"] else 1
+
+
 def run(vault: Vault, *, apply: bool = False, uninstall: bool = False, only: list[str] | None = None,
         fork: bool | None = None, schedule: str | None = None, at: str = AT,
-        sync: bool = False) -> tuple[dict, int]:
+        sync: bool = False, hooks_only: bool = False) -> tuple[dict, int]:
     """(보고, 종료코드). 계획은 0, 확인 요청은 2, 적용 실패는 1."""
+    if hooks_only:
+        if not only or len(only) != 1 or uninstall or fork is not None or schedule is not None or sync or at != AT:
+            return {"ok": False, "applied": False,
+                    "errors": ["Use --hooks-only with exactly one --harness HOST and optionally --apply."]}, 1
+        return _hooks_only(vault, adapters.get(only[0]), apply)
     p = plan(vault, only, uninstall, fork=fork, schedule=schedule, at=at, sync=sync)
     if not apply:
         return report(p), 0
@@ -1104,7 +1264,9 @@ def main(argv: list[str] | None = None) -> int:
     vault = Vault.open()
     ap = argparse.ArgumentParser(prog="setup", description="Connect osk to harnesses on this device")
     ap.add_argument("--apply", action="store_true",
-                    help="Apply the plan — the first run asks for confirmation and stops")
+                    help="Apply the plan. Except for --hooks-only, the first run asks for confirmation.")
+    ap.add_argument("--hooks-only", action="store_true",
+                    help="Add missing hooks for one --harness HOST. Use --apply to write them immediately.")
     ap.add_argument("--uninstall", action="store_true", help="Remove only the osk registrations for this vault")
     ap.add_argument("--harness", action="append", choices=adapters.NAMES,
                     help="Connect only the specified host (repeat this option to select multiple hosts)")
@@ -1119,21 +1281,23 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--schedule", nargs="?", const="", metavar="HARNESS",
                     help=("Register a daily scheduled run. If the command file is missing, create it for the "
                           "selected harness."))
-    ap.add_argument("--at", default=AT, help=f"Scheduled run time (24-hour HH:MM, default: {AT})")
+    ap.add_argument("--at", help=f"Scheduled run time (24-hour HH:MM, default: {AT})")
     ap.add_argument("--sync", action="store_true",
                     help=("Register the Git sync daemon as a persistent service (origin must be a private "
                           "repository)"))
     a = ap.parse_args(argv)
+    if a.hooks_only and (a.interactive or a.at is not None):
+        ap.error("--hooks-only cannot be combined with --interactive or --at")
     if a.uninstall and a.fork is False:
         ap.error("--uninstall and --no-fork cannot be used together")
     if a.schedule and a.schedule not in adapters.fork_names():
         ap.error(f"--schedule must be one of {', '.join(adapters.fork_names())}")
-    choices = {"fork": a.fork, "schedule": a.schedule, "at": a.at, "sync": a.sync}
+    choices = {"fork": a.fork, "schedule": a.schedule, "at": AT if a.at is None else a.at, "sync": a.sync}
     if a.interactive:
         if a.apply:
             ap.error("--interactive and --apply cannot be used together")
         return _interactive(vault, a.uninstall, a.harness, choices)
-    out, code = run(vault, apply=a.apply, uninstall=a.uninstall, only=a.harness, **choices)
+    out, code = run(vault, apply=a.apply, uninstall=a.uninstall, only=a.harness, hooks_only=a.hooks_only, **choices)
     sys.stdout.buffer.write((json.dumps(out, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
     return code
 

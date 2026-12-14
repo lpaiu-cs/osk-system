@@ -62,6 +62,7 @@ python _governance/_engine/scripts/setup.py --apply --no-fork   # 세션 안에�
 python _governance/_engine/scripts/setup.py --apply --schedule claude --sync   # 고른 기능도 함께
 python _governance/_engine/scripts/setup.py --uninstall --apply   # 이 vault의 osk 등록만 걷어 낸다
 python _governance/_engine/scripts/setup.py doctor          # 연결을 점검한다(읽기만)
+python _governance/_engine/scripts/setup.py --harness HOST --hooks-only --apply  # 동의 후 한 앱의 누락된 훅만 추가
 ```
 
 - **준비.** `.venv`가 없거나 서버가 import하는 패키지를 들이지 못하면, `--apply`·
@@ -76,6 +77,7 @@ python _governance/_engine/scripts/setup.py doctor          # 연결을 점검�
 - **하네스.** 이 기기에서 흔적(설정 폴더나 PATH의 CLI)이 있는 호스트를 잇는다 — Claude
   Code·Codex, 백그라운드 `agy` 검토를 지원하는 Antigravity(KV 캐시 승계 없음), 그리고 구독
   fork가 없는 Kiro(아래 'Kiro에 잇는다'·'Antigravity에 잇는다').
+  Antigravity는 앱 설정 파일이나 앱 전용 폴더가 있을 때만 자동으로 제안한다.
   `--harness claude`처럼 고를 수 있다. 등록은 이 vault의 엔진 사본과 `.venv`의 Python을
   부른다. 훅 명령 한 줄은 그 호스트가 훅을 돌리는 셸의 인용으로 쓴다 — Windows에서 Claude
   Code는 Git Bash, Codex는 PowerShell, Kiro는 `cmd.exe`다. 공백이나 `&` 같은 셸 특수문자가
@@ -85,14 +87,20 @@ python _governance/_engine/scripts/setup.py doctor          # 연결을 점검�
   같은 글자는 싸지 않는다. 쌍따옴표 안에서도 그 셸이
   푸는 글자(cmd의 `%` `!`, bash·PowerShell의 `$` `` ` ``)가 든 경로면 아무것도 쓰기 전에
   멈춘다 — 그 호스트를 빼려면 `--harness`로 나머지를 고른다.
-- **확인.** `osk.update`와 같다. 첫 `--apply`는 계획과 `approval_required`를 내고
+- **확인.** 일반 설치는 `osk.update`와 같다. 첫 `--apply`는 계획과 `approval_required`를 내고
   멈춘다. 같은 명령을 1시간 안에 다시 부르면 계획이 그대로일 때만 적용한다. 할 일이
   없으면 확인 없이 끝난다.
+- **누락된 훅만 복구.** 이미 설치한 vault에서 `HOST`를 `claude`·`codex`·`kiro`·`antigravity` 중
+  하나로 바꾼다. 위 명령에서 `--apply`를 빼면 계획을 본다. 사용자가 동의한 뒤 `--apply`를 붙이면
+  한 번에 빠진 훅만 추가한다. 기존 훅·MCP·다른 앱·`--no-fork` 선택과 릴리스 기준선을 유지한다.
+  실행 환경이 없거나 등록이 충돌하면 보고에 따라 먼저 해결한다. 사용자가 직접 신뢰 설정을
+  확인하고 새 대화로 [자동 포착을 검증](#연결-점검-doctor)한다.
 - **백그라운드 대화 검토.** Claude Code·Codex·Antigravity에서 기본으로 CLI를 찾아
   `.osk/response-growth.json`에 적는다. Windows 데스크톱 앱의 CLI가 있으면 가장 새로
   설치된 것을, 없으면 PATH의 CLI를 쓴다. 이미 설정한 유효한 경로는 유지한다.
   구독 로그인과 `fork doctor`는 사람이 한다(`human`). CLI가 없거나 준비 검사에 실패하면
   경고와 함께 9·15턴 세션 안 검토로 전환한다. Kiro는 세션 안에서 검토한다.
+  Codex Desktop은 두 검토 방식을 모두 건너뛴다. 자세한 조건은 [대화별 검토 훅](#대화별-검토-훅-최종-답변-stop-9회)을 본다.
   `--no-fork`는 선택한 호스트의 세션 안 검토를 유지하고, `--fork`는 백그라운드 검토를 다시 켠다.
 - **고르는 기능.** 정기 실행과 동기화는 플래그로 고른다. 마법사는 물어서 고른다.
   - `--schedule <하네스>`(`--at HH:MM`, 기본 09:00) — 매일 한 번 도는 정기 실행(아래
@@ -278,7 +286,7 @@ scope나 Person 아래에 두지 않는다(헌법 4조 3항). 구판이 scope �
 
 **도구만 사용**하려면 `.mcp.json.example`의 `<REPO>`를 바꿔 연결한다.
 **자동 포착까지 확인**하려면 해당 앱의 MCP 등록에 `--harness`와 앱 이름을 넣고 훅 세 개도 등록한다.
-새 대화 첫 입력으로 **osk 활성화 확인**을 보내고, 답변이 끝난 뒤 아래 [연결 점검](#연결-점검-doctor)을 따른다.
+새 대화 첫 입력으로 **Verify OSK activation**을 보내고, 답변이 끝난 뒤 아래 [연결 점검](#연결-점검-doctor)을 따른다.
 
 Claude Code에 user scope로 등록:
 
@@ -832,7 +840,10 @@ Antigravity(2.0 앱)는 **B 등급**이다 — 시작·입력·종료 훅과 대
   Stop은 최종 답변이 전사에 기록된 뒤 불린다.
 - stdin JSON은 camelCase다(`conversationId`·`workspacePaths`·`transcriptPath`·`lastUserInput`). 환경의
   `ANTIGRAVITY_CONVERSATION_ID`가 `conversationId`와 같을 때 osk는 Antigravity의 훅으로
-  안다. 훅의 작업 폴더가 작업 폴더가 아니므로 프로젝트 키는 `workspacePaths`의 첫 폴더로 정한다.
+  안다. `workspacePaths`로 작업 폴더 하나를 확인할 수 있을 때만 프로젝트를 정한다.
+  비어 있거나 모호하면 훅 실행 위치인 `~/.gemini/config`나 목록의 첫 폴더로 대체하지 않는다.
+  Gemini 모델 사용이나 `~/.gemini` 폴더만으로는 앱을 식별할 수 없다. Gemini 앱의 Tasks는
+  OSK의 포착 대상에 들지 않는다.
 - 문맥은 `{"injectSteps": [{"systemMessage": {"systemMessage": …}}]}`로 싣는다(구 `ephemeralMessage`는
   deprecated). 실린 단계는 전사에 남아 다음 턴에도 문맥에 있다. 16,040자까지 그대로 닿았으므로 예산은
   기본 9,500자다. 실을 것이 없으면 `{}`를 낸다. 사용자 화면만의 자리는 없고, 종료 훅은 종료를 막지 않는다.
@@ -876,6 +887,10 @@ Antigravity(2.0 앱)는 **B 등급**이다 — 시작·입력·종료 훅과 대
 3.11 미만, `mcp` 패키지 없음, 등록 명령의 Python 없음, 등록한 MCP Python이 서버를
 띄우지 못함)만 실패이며 종료코드 1이다.
 맨 위의 앱별 활성화 상태를 먼저 본다. 사용하지 않는 앱은 정보로만 보인다.
+첫 조회가 `search`라면 도구 결과의 안내를, `overview`라면 `activation`을 확인한다.
+클라이언트 이름은 앱을 추정하는 참고 정보다. 등록에 `--harness`가 없으면 해당 앱의
+MCP 등록을 확인한다. Claude Code의 `disableAllHooks`, Codex의 `features.hooks=false`와
+`/hooks` 신뢰, Kiro의 폴더 신뢰는 사용자가 직접 확인한다.
 
 처음 쓸 앱을 계획 전에 정해 계획과 적용에 같은 `--harness`를 준다.
 등록과 신뢰를 마치고 새 대화에서 첫 메시지로 **Verify OSK activation**을 보낸다.
@@ -1098,7 +1113,7 @@ python _governance/_engine/scripts/setup.py doctor --harness codex --verify
 대화는 검토가 시행령 §3 9항에 따라 소속을 정한다. 남길 것이 없으면 소속 없이 `no_value`로
 닫는다. 닫음은 검토한 턴까지이고, 새 턴이 오면 그 대화를 다시 검토한다. 남길 것이 있으면
 소속 scope를 정해 노드를 그 scope에 쓴다(`create_node(..., space="00_Scope/<이름>")`) —
-일회성 작업 폴더(아래)가 아니면 성공한 쓰기가 그 scope를 프로젝트의 결속에 더한다. 한 대화가
+프로젝트 키를 쓰는 폴더라면 성공한 쓰기가 그 scope를 프로젝트의 결속에 더한다. 한 대화가
 여러 scope의 활동을 품으면 활동마다 그 scope에 쓴다. 이어지는 활동 없이 Person에 둘 것만
 남으면 scope를 열지 않고 Person Space에 쓴다. 이 판 전에 착지 미정으로 남은 대화는 다음
 훅이나 정기 실행이 한 번 다시 포착한다.
@@ -1207,15 +1222,23 @@ ACK 뒤에는 대상 노드·최상위 군집·출처 링크만 본다. 본문 �
 지니고, 대화 안 검토 안내와 작업자의 작업에 함께 실린다 — 인용 라운드는 그 검토의 refs에 없기 때문이다.
 이전 릴리스의 상시 재확인이 남긴 복구 대기는 그 대화를 처음 볼 때 닫힌다.
 
+### 프로젝트를 정하지 않는 대화
+
+홈·바탕 화면(`Desktop`)·문서(`Documents`)·다운로드(`Downloads`)·드라이브 루트나
+`~/.gemini/config` 자체에서 연 대화는 기존 결속을 따르거나 새 결속을 만들지 않는다.
+그 자리에 Git 저장소가 있어도 같다. 이 규칙은 해당 경로에만 적용하므로 전용 하위 폴더를
+열면 프로젝트별로 묶을 수 있다. Antigravity에서 작업 폴더가 없거나 여러 개라 모호한
+대화도 결속 없이 추적한다. 쓸 때마다 `space`로 저장할 곳을 지정한다. `create_node`는
+`session`을 빼고, `scope_memory`는 시작 훅이 준 `session`을 그대로 쓴다.
+
 ### 일회성 작업 폴더
 
 하네스가 대화나 작업마다 새로 만드는 작업 폴더에서 연 세션은 세션마다 소속을 정한다(시행령
 §3 9항). 그런 폴더의 이름은 흔하거나 한 번만 쓰는 이름이라, 그 이름으로 다른 세션의 소속을
 정하면 무관한 대화가 한 scope로 모인다. 엔진은 작업 폴더의 경로 모양으로 이런 폴더를
 판별한다(Mechanism §6-2 6항). 그 프로젝트 키는 결속하지 않고, 그 키에 이미 선 결속도 따르지
-않는다. 착지를 명시한 쓰기는 받지만 그 착지는 그 대화에만 적용된다 — 쓰기 도구에 `session`을
-주지 않고, 노드를 쓸 때마다 `space`를 준다. 판별은 키가 아니라 그 대화와, 그 작업 폴더에 선
-프로세스에 묶인다 — 같은 이름의 저장소 키가 따로 있어도 그 결속은 그대로다. 판별은 대화를 처음 포착할 때 원본 전사가 적은 작업 폴더(없으면 훅의 작업
+않는다. `create_node`는 `session`을 생략하고 `space`를 명시한다. 그 착지는 그 대화에만 적용된다.
+판별은 그 대화와 작업 폴더에 선 프로세스에 묶인다 — 같은 이름의 저장소 키가 따로 있어도 그 결속은 그대로다. 판별은 대화를 처음 포착할 때 원본 전사가 적은 작업 폴더(없으면 훅의 작업
 폴더)로 한 번 하고, 그 대화에 고정한다. Git 저장소는 판별하지 않는다 — 그 키는 저장소
 동일성으로 구별된다.
 
@@ -1229,7 +1252,7 @@ ACK 뒤에는 대상 노드·최상위 군집·출처 링크만 본다. 본문 �
 | Antigravity | `~\.gemini\antigravity\playground\<단어-단어>` | 2.17.0 |
 
 Kiro, Claude Code CLI, Codex CLI는 사용자가 연 폴더를 쓰므로 규칙이 없다. 규칙이 없는 하네스나
-다른 OS에서는 설치하는 에이전트가 그 하네스의 일회성 작업 폴더을 파악해 규칙을 더한다. 규칙은
+다른 OS에서는 설치하는 에이전트가 그 하네스의 일회성 작업 폴더를 파악해 규칙을 더한다. 규칙은
 `00_Scope/Workbench/_ledger/workspaces.jsonl`에 쌓이고, 이 대장은 동기화되어 모든 기기가 같은
 규칙으로 판별한다. 규칙은 이 기기의 OS에 묶인다. `shape`는 뿌리 아래 경로(슬래시로 잇는다)의
 앞부분에 맞는 정규식이다.

@@ -297,17 +297,16 @@ def _checkout_cached(vault, cwd: str) -> tuple[str, list[str] | None]:
     return name, repo
 
 
-def session_key(vault, cwd: str) -> str:
+def session_key(vault, cwd: str | None, conversation: str = "") -> str:
     """프로젝트 키를 정하는 **유일한** 자리 — 세 훅이 모두 이것을 부른다.
 
     이름만으로는 무관한 두 저장소가 한 키를 나눠 가지므로, Git 저장소는 결속의
     소유자와 뿌리가 다르면 파생 키를 받는다(`write.repo_session`)."""
+    from osk import workspaces
+    workspace = workspaces.enter(vault, cwd)
+    if not cwd or (workspace or {}).get("no_project"):
+        return workspaces.unbound_key(conversation)
     name, repo = _checkout_cached(vault, cwd)
-    try:
-        from osk import workspaces
-        workspaces.enter(vault, cwd)        # 이 프로세스의 결속 판정이 그 작업 폴더를 알게 한다(Mechanism §6-2 6항)
-    except Exception:
-        pass
     if not repo:
         return name
     try:
@@ -317,12 +316,30 @@ def session_key(vault, cwd: str) -> str:
         return name
 
 
-def project_cwd(env: dict) -> str:
+def hook_key(vault, env: dict) -> str:
+    from osk import conversation_state, harness, workspaces
+    host = harness.host_of(env)
+    sid = harness.session_id(env)
+    if host and sid:
+        # A resumed projectless chat must not claim the newly opened repository.
+        path = conversation_state.state_path(vault, host.name, sid)
+        pinned = conversation_state.load_state(vault, path, host.name, sid).get("session")
+        if workspaces.unbound(pinned):
+            return pinned
+    conversation = f"{host.name if host else ''}/{sid or ''}"
+    return session_key(vault, project_cwd(env), conversation)
+
+
+def project_cwd(env: dict) -> str | None:
     """프로젝트 키를 정할 작업 폴더 — 훅의 작업 폴더가 대화를 시작한 폴더(전사의 첫 cwd)
     아래이고 가장 가까운 `.git`이 같으면 그 시작 폴더다. 같은 대화에서 같은 저장소(Git 밖이면
     Git 밖)의 하위 폴더로 옮긴 것은 같은 프로젝트다(#271). 그 아래의 다른 저장소·서브모듈로
     들어갔거나, 밖으로 나갔거나, 시작 폴더를 모르면(전사가 아직 없거나 cwd를 적지 않는 하네스)
     훅의 작업 폴더다."""
+    # Antigravity runs the hook from its settings directory. Its adapter
+    # deliberately leaves cwd empty when it cannot choose a single workspace.
+    if "conversationId" in env:
+        return env.get("cwd") or None
     cwd = env.get("cwd") or os.getcwd()
     try:
         from osk import harness, transcripts
@@ -376,18 +393,21 @@ def _memory_block(vault, scope_memory, key: str, st: dict | None = None) -> str:
 
 def _bootstrap(vault, key: str, *, bound: bool, ident: tuple | None = None, workspace: dict | None = None,
                landing: str | None = None, bindings: dict | None = None) -> str:
-    from osk import update_check, update_state
+    from osk import update_check, update_state, workspaces
     installed = update_check.current(vault)
     if not isinstance(installed, str) or not re.fullmatch(update_state.VERSION_RE, installed):
         installed = "Unknown"
     arg = json.dumps(key, ensure_ascii=False)
-    workspace = workspace or {}
+    workspace = workspaces.no_project() if workspaces.unbound(key) else (workspace or {})
     bindings = bindings or {}
     others = [s for s in bindings.get("scopes", []) if s != bindings.get("primary")]
     # `cite_round(conversation=…)` names this conversation by the pair below.
     conversation = (f" · conversation={json.dumps(ident[0] + '/' + ident[1], ensure_ascii=False)}"
                     if ident else "")
-    if bound:
+    if workspace.get("no_project"):
+        landing_note = ("Tell the user once about the working folder below. Specify space for every write. "
+                        "Omit session for create_node. For scope_memory use the session above and space.")
+    elif bound:
         landing_note = "Use the scope memory below as the starting point for integration."
         if others:
             # 한 프로젝트가 여러 scope의 활동을 품는다(시행령 §3 10항) — 기본 착지는 주된 scope다
@@ -417,7 +437,8 @@ def _bootstrap(vault, key: str, *, bound: bool, ident: tuple | None = None, work
             + landing_note
             + (" This is a one-off working folder. OSK neither binds its project key nor uses any existing "
                "bindings for that key (Mechanism §6-2(6)). Omit session from write tool calls and specify "
-               "space every time you write a node. That destination applies only to this conversation." if workspace.get("one_off") else "")
+               "space every time you write a node. That destination applies only to this conversation."
+               if workspace.get("one_off") and not workspace.get("no_project") else "")
             + (f" The destination for this conversation is `{landing}`. Pass that path as space when writing."
                if landing and not bound else "")
             + (f" Working folder detection: {workspace['warning']}" if workspace.get("warning") else "")
@@ -564,6 +585,12 @@ def _once(vault, ident, text: str, view: dict, startup: bool) -> bool:
     return bool(text) and (shown or startup)
 
 
+def _capture_key(key, captured):
+    # A transcript can establish a projectless landing during this very hook.
+    from osk import workspaces
+    return captured["session"] if workspaces.unbound(captured.get("session")) else key
+
+
 def _process_event(vault, env, key, startup):
     from osk import conversation_capture
     from osk.harness import activation
@@ -576,7 +603,7 @@ def _process_event(vault, env, key, startup):
     requested = activation.CHECK_PROMPT.casefold() in prompt.casefold() or activation.LEGACY_CHECK_PROMPT in prompt
     # 활성화 검증은 되돌린 검토 완료 턴도 보존한 원래 목록의 위치를 읽는다.
     baseline = captured["captured_rounds"] + captured["reverted_reviewed"]
-    activation.prompted(vault, harness, sid, key, baseline, captured["prompt_count"], requested,
+    activation.prompted(vault, harness, sid, _capture_key(key, captured), baseline, captured["prompt_count"], requested,
                         turn_id=env.get("turn_id"))
     return captured
 
@@ -594,6 +621,7 @@ def capture_blocks(vault, env: dict, key: str, *, startup: bool = False):
     ident = None
     try:
         captured = cadence = _process_event(vault, env, key, startup)
+        key = _capture_key(key, captured)
         ident = (harness, sid) = captured["harness"], captured["conversation_id"]
         selected = response_growth.route(vault, env)
         try:
@@ -858,7 +886,7 @@ def _moc_block(vault, scope: str | None, key: str):
     return Block("moc", text, 78, label="Knowledge map (MOC)", pull="overview:")
 
 
-def _start_blocks(vault, env: dict, key: str, host, ident, captured: list, bindings: dict) -> list:
+def _start_blocks(vault, env: dict, key: str, host, ident, captured: list, bindings: dict, seen=None) -> list:
     from osk import scope_memory, evictions, rechecks
     from osk.hook_text import Block
     recheck = Block("recheck", _recheck_note(vault, rechecks), 50, label="Evidence recheck notice (rechecks in overview)")
@@ -875,11 +903,7 @@ def _start_blocks(vault, env: dict, key: str, host, ident, captured: list, bindi
     notices = [sync, wf, notice, health, case]  # 두 갈래가 같은 알림을 싣는다
     screen = "\n".join(s for s in (shown, sync_shown, wf_shown, health_shown) if s)
     scope = bindings["primary"]
-    try:
-        from osk import conversation_capture
-        seen = conversation_capture.status(vault, *ident) if ident else {}
-    except Exception:
-        seen = {}
+    seen = seen or {}
     bootstrap = Block("bootstrap", _bootstrap(vault, key, bound=bool(scope), ident=ident, workspace=seen.get("workspace"),
                                               landing=seen.get("space"), bindings=bindings))
     try:
@@ -963,9 +987,9 @@ def main() -> None:
         vault = open_subagent_free_vault(env)
         if vault is None:
             return
-        from osk import core, harness, write, rechecks
+        from osk import core, harness, write, rechecks, conversation_capture
         from osk.harness import activation
-        key = session_key(vault, project_cwd(env))
+        key = hook_key(vault, env)
         host = note_run(vault, "start", env, key)
         if not first_call(vault, "start", env, host):
             return
@@ -984,10 +1008,15 @@ def main() -> None:
             return
         captured, ident = found
         try:
+            seen = conversation_capture.status(vault, *ident) if ident else {}
+        except Exception:
+            seen = {}
+        key = _capture_key(key, seen)
+        try:
             bindings = write.bindings(vault, key)
         except Exception:
             bindings = {"scopes": [], "primary": None, "undetermined": False}
-        blocks, shown = _start_blocks(vault, env, key, host, ident, captured, bindings)
+        blocks, shown = _start_blocks(vault, env, key, host, ident, captured, bindings, seen)
         _emit_start(vault, blocks, shown, env, host, ident, key, snapshot)
     except Exception as exc:
         emit_context("start", f"[osk session start diagnostic — {type(exc).__name__}: {exc}. Continue the "

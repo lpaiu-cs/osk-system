@@ -169,11 +169,21 @@ When the update refuses or breaks:
 
 ## Check the connection ("Check OSK", "Is OSK working?")
 
+First identify the app in which the user had the conversation. Claude Code
+(CLI or desktop Code tab), Codex (CLI or Desktop), Kiro IDE and Antigravity
+support capture. A Gemini model, a client name or a `~/.gemini` folder is
+insufficient evidence. Gemini Tasks run in Gemini Apps. OSK's own review jobs
+process locally captured turns and cannot import those tasks. Gemini web and
+mobile apps, ChatGPT web and mobile apps, and regular Claude chats have no OSK
+capture hooks. For those apps, explain the limit and skip hook repair.
+
 ```bash
 python _governance/_engine/scripts/setup.py doctor
 ```
 
-Read the activation summary first. To verify an installation, use
+Read the activation summary first. Relay any hook warning from `search` or
+`overview` in plain language. A successful search only verifies tool access.
+To verify an installation, use
 [the first conversation check](INSTALL-AGENT.md#8-check-the-connection).
 The default command keeps its usual exit codes. With `--harness HOST --verify`,
 an incomplete first turn also returns a nonzero exit code.
@@ -193,11 +203,46 @@ what does not, and the `→` fix line of each failing or warning item.
 | `SessionStart began but completion is unconfirmed` | The hook recorded entry. Compare the input delay with the configured limit. `Possible timeout` is an estimate. Check the host log for the actual failure. |
 | `Hook history` | Counts reflect gaps in retained conversations. A previous chat can still appear here after a new activation check passes. |
 | `MCP attribution` | Calls may work without being linked to the host. Check `--harness HOST` in the server arguments, preserve permissions and restart after an edit. |
-| No osk text at session start | Same as above. Registering the MCP server alone does not install the hooks; `setup.py --apply` registers both. |
+| Missing hook registrations | [Restore missing hooks](#restore-missing-hooks) for the selected app. |
+| No OSK text at session start | Check both MCP attribution and the three hooks. Review regular setup for the chosen app if its MCP arguments need correcting. |
 | Fork items warn with a reason after `foreground —` | Background reviews fall back to in-session reviews at turns 9 and 15, which is normal without a fork setup. The reasons and fixes are in [Troubleshooting](GETTING-STARTED.md#troubleshooting). |
 | `Sync Daemon` warns, or a session starts with `[osk sync has stalled — …]` | The sync daemon has stopped sending this vault anywhere. For `Remote sync paused` (formerly `전송 보류`), run `setup.py --apply --sync` (two steps); it checks and records the current origin and push targets, and the daemon sends again on its next round. For `The daemon has not run since …`, start the daemon's registration again (Update, step 5). For `Sync has been failing since …`, show the last result to the user. A pull conflict needs a person. |
 | `Fork containment` warns | A background review once called a tool outside the osk MCP, and since then every conversation of that host is reviewed in the session. The line says when and which tools, and how the current engine judges that run's `stdout.txt` again. When it says the run is not a breach now, `doctor --repair` clears the record in its two steps (`containment` in its plan): explain the plan and wait for the yes. When the current engine still finds a breach, show the user the run and report it as an engine defect. A record from v6.2.6 or older carries no hash of its evidence, so repair never clears it: the line shows how the old and the current rules judge its run, and the `→` line asks you to go through the flagged calls in that `stdout.txt` with the user. When that record's run, or any run, is not on this device, or its evidence changed, turning the fork back on is the user's own security decision: give them the command `fork unseal --harness <name>` to run in their own interactive terminal. Never run it for them. |
 | `capture_blocked` in `osk.cli status`, `Capture blocked` in `doctor --vault` | Tracking a conversation's turns is stuck. `kinds` counts the conversations of each kind, and `doctor --vault` gives one line a kind: how many have ended, the turns their transcripts hold that no cursor tracks (counted from the transcripts by turn ID, so a lower bound: a copy that holds a turn differently from its parent has that turn counted as tracked, and captures it as its own once its capture goes on; a conversation whose transcript is gone or does not read is reported as not counted, with the inputs the hooks counted as a lower bound), and whether the transcripts are still on this device. A conversation still running is reviewed in the session at turns 9 and 15; one that has ended is reviewed only after its capture goes on. Turns not captured exist only in the transcript: nothing is lost while it remains, and they cannot be recovered once the host deletes it. A kind marked refused repeats on every retry and is not fixed one conversation at a time: show the kinds and counts to the user and report them as an engine defect. |
+
+### Restore missing hooks
+
+Use this only when the selected app lacks OSK hook registrations. Replace
+`HOST` with exactly one of `claude`, `codex`, `kiro` or `antigravity`. Explain
+which events are missing and ask whether to add them. For a preview, omit
+`--apply`. **After consent, run once** from the vault root.
+
+```bash
+python _governance/_engine/scripts/setup.py --harness HOST --hooks-only --apply
+```
+
+The command adds missing hooks immediately. It preserves MCP settings, other
+apps and the user's review preferences, including `--no-fork`. Report any
+conflict. If an event ran in the past 24 hours without a known app-wide
+registration, check project and plugin hooks before adding it globally.
+Existing matchers stay unchanged. For incomplete Codex startup coverage,
+review the regular setup plan to fill just the missing startup causes.
+If the installed version lacks `--hooks-only`, review a regular setup
+plan for that app with the user. Leave Claude Code's `disableAllHooks`, Codex's `features.hooks` and
+`/hooks` trust, and Kiro folder trust to the user. Repeat the [first conversation
+check](INSTALL-AGENT.md#8-check-the-connection) after changes. Require the new
+conversation's “MCP verified” response and a successful `--verify`.
+
+### Project folders
+
+For general folders and Antigravity without a single workspace,
+OSK skips both existing and new project bindings. Help the user open one
+dedicated folder to group future conversations. They can still save a note
+now. Confirm its destination and specify `space` on each write. Omit `session`
+on `create_node`. For `scope_memory`, use the exact `session` from the hook
+with the selected `space`. Never substitute the chat ID or guess a project key.
+For a host-created one-off workspace, follow the hook instructions and pass
+`space` without `session` on each `create_node` call.
 
 ## Check the vault ("Clean up OSK", "Is my memory sound?")
 

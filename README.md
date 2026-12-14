@@ -38,11 +38,20 @@
 
 > **Public beta for developers** — I use OSK daily on Windows 11. Releases must pass CI on Windows, Linux, and macOS. See [what we tested on macOS](docs/OPERATING.md#macos-verification). Your vault is a Git repository. Back it up to a private remote before updating. [Things to know](#things-to-know)
 
-**Install with one prompt** — Paste this line into Claude Code, Codex, Kiro, or Antigravity. Your agent will show you the plan and ask for confirmation before installing.
+| App | Does OSK track conversations automatically? |
+|---|---|
+| Antigravity, Claude Code (CLI or the desktop Code tab), interactive Codex CLI, Kiro IDE | Yes, after you set up and verify hooks in each app. |
+| Codex Desktop | Yes, with hooks. Reviewing finished chats requires a separate periodic run. |
+| Gemini web and mobile apps, Gemini Tasks, ChatGPT web and mobile apps, regular Claude chats | Automatic capture is unsupported. |
+| Apps connected through MCP tools alone | You can ask the agent to search or save a note. Conversations are not tracked automatically. |
+
+**Install with one prompt** — Paste this line into a supported app. Your agent will show you the plan and ask for confirmation before installing.
 
 ```text
 Read https://raw.githubusercontent.com/lpaiu-cs/osk-system/main/docs/INSTALL-AGENT.md and install osk-system on this device.
 ```
+
+Open a project folder and start a new chat with **Verify OSK activation**. Search can work even when automatic capture is off. [30-second check](docs/GETTING-STARTED.md#30-second-check)
 
 ## Why I built OSK
 
@@ -147,6 +156,8 @@ Each official release records a hash for every file in `release.json`. When you 
 [Getting started](docs/GETTING-STARTED.md) · [Setup (Korean)](docs/SETUP.md) · [Agent-assisted checks](docs/OPERATE-AGENT.md) · [Upgrades](docs/UPGRADING.md) · [File format](docs/FORMAT.md)
 
 ## Supported agents and tools
+
+OSK counts each conversation separately. Short chats do not add up to nine answers. A review may find nothing worth saving.
 
 | Environment | How conversations are reviewed |
 |---|---|
