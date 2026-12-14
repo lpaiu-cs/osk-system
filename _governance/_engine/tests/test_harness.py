@@ -1226,17 +1226,23 @@ for sid, src, origin in [('exec','exec','Codex Desktop'), ('other','vscode','oth
     chat(sid, src, origin)
 chat('wrong','cli','codex_cli_rs',owner='parent')
 assert apps() == {}, apps()
-chat('desktop','vscode','codex_work_desktop')
+with mock.patch.object(harness.codex, 'session_meta', return_value={}):
+    chat('desktop','vscode','codex_work_desktop')
 assert apps() == {'codex-desktop':'active'}
 chat('cli','cli','codex_cli_rs',verified=False)
 assert apps() == {'codex-desktop':'active','codex-cli':'pending'}, apps()
-chat('cli2','cli','codex_cli_rs')
+with mock.patch.object(harness.codex, 'session_meta', return_value={}):
+    chat('cli2','cli','codex_cli_rs')
 both = {'codex-desktop':'active','codex-cli':'active'}
 assert apps() == both
+before = runs.evidence(VAULT, 'codex')['chats']
+assert all('app' not in before[sid] for sid in ('desktop', 'cli2'))
 with mock.patch.object(runs, 'KEEP', 2):
     for i in range(3):
         A.started(VAULT, 'codex', 'ordinary'+str(i), 'proj', 'token', {})
-assert apps() == both, 'retention must protect both installations'
+assert apps() == both, 'retention must protect both installations even when headers arrive after Stop'
+saved = runs.evidence(VAULT, 'codex')['chats']
+assert (saved['desktop']['app'], saved['cli2']['app']) == ('codex-desktop', 'codex-cli')
 assert runs.amend(VAULT, 'codex', lambda s: s['chats']['cli2'].pop('app'))
 assert apps() == both, 'a legacy check can still use its own transcript header'
 assert 'app' not in runs.evidence(VAULT, 'codex')['chats']['cli2'], 'a status read wrote telemetry'
