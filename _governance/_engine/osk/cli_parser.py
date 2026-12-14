@@ -105,7 +105,7 @@ def _doctor(sub) -> None:
                    help=("Succeed only if the host selected by --harness verifies hooks, MCP and capture for "
                          "one turn in a new conversation."))
     mode = p.add_mutually_exclusive_group()
-    mode.add_argument("--apps", nargs="?", const="en", choices=("en", "ko"),
+    mode.add_argument("--apps", nargs="?", const="auto", choices=("auto", "en", "ko"),
                       help="Show one connection and tracking status per app on this device.")
     mode.add_argument("--harness", choices=adapters.NAMES, help="Check one app's connection. Default: all")
     mode.add_argument("--vault", action="store_true",
@@ -215,7 +215,7 @@ def _case(sub) -> None:
     q.add_argument("--text", default="", help="Verdict text. For revise, describe what changed.")
 
 
-_HELP_EPILOG = ("Command tiers:\n  Everyday commands:        doctor, status, search, view, search-index, validate, "
+_HELP_EPILOG = ("Command tiers:\n  Everyday commands:        doctor, display, status, search, view, search-index, validate, "
                 "rechecks, rename, update\n  Protection & governance:  protect, unprotect, approve, revert, case, "
                 "validators, roots, routing, check\n  Workflow & automation:    tidy, growth, organization, "
                 "integration, fork, sm\n  Migration & maintenance:  doctor --migrate, store-reconcile, release\n")
@@ -255,6 +255,10 @@ def build_parser() -> argparse.ArgumentParser:
     _fork(sub)
 
     _doctor(sub)
+    p = sub.add_parser("display", help="Show or set local OSK notice preferences")
+    p.add_argument("--language", choices=("auto", "en", "ko"))
+    p.add_argument("--app", choices=[app for app in app_selection.NAMES if app != "codex"])
+    p.add_argument("--folder-tip", choices=("auto", "on", "off"))
     _sm(sub)
     _routing(sub)
     _tidy(sub)

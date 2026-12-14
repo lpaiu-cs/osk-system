@@ -33,7 +33,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import conversation_state, core, evidence, health_keys, update_health, usage_health
+from . import conversation_state, core, evidence, health_keys, notices, update_health, usage_health
 from .vault import Vault
 
 EVERY = 24 * 3600       # 하루 한 번 잰다 — 검증은 노드 2천여 개에 9초다
@@ -169,7 +169,13 @@ def _failing(vault: Vault) -> dict | None:
 # Keep stored names intact for the --told token, including reports written before the update.
 def _said(state: dict) -> tuple[str, str]:
     """(실패의 요약, 잰 때) — `Evidence section: 33, Node contract: 2` · `12-06 09:10`."""
-    parts = ", ".join(f"{health_keys.CHECK_NAMES.get(name, name)}: {n}" for name, n in state.get("failures", {}).items())
+    counts = {}
+    for name, n in state.get("failures", {}).items():
+        label = health_keys.CHECK_NAMES.get(name, name)
+        if label not in health_keys.CHECK_NAMES.values():
+            label = "Other validation issues"
+        counts[label] = counts.get(label, 0) + n
+    parts = ", ".join(f"{label}: {n}" for label, n in counts.items())
     when = datetime.fromtimestamp(state.get("at", state.get("error_at", 0)), core.KST).strftime("%m-%d %H:%M")
     return parts, when
 
@@ -198,8 +204,8 @@ def _fix_hint(failures: dict, *, compact: bool = False) -> str:
 def session_notice(vault: Vault, screen: bool = True) -> tuple[str, str, dict | None]:
     """(에이전트 문맥, 사용자 화면, 사용자에게 새로 알리는 실패) — 지난 점검이 실패였으면 세션마다
     에이전트에게 싣는다. 사용자에게는 실패의 내용이 지난번 알린 것과 다를 때만 알린다(`told`). 화면이 있는
-    호스트는 사용자 화면에 띄우고, 띄웠으면 셋째 값을 `mark_told`에 넘긴다. 화면이 없는 호스트
-    (`screen=False`)는 에이전트가 한 줄로 전하게 하고, 전한 뒤 부를 명령(`doctor --told`)을 함께 싣는다 —
+    호스트는 사용자 화면에 띄우고, 띄웠으면 셋째 값을 `mark_told`에 넘긴다. 에이전트가 전할 때는
+    (`screen=False`) 전한 뒤 부를 명령(`doctor --told`)을 함께 싣는다 —
     그 명령이 적기 전에는 세션마다 지시가 실린다. 셋째 값은 그때 알리는 실패다(없으면 None). 읽기만 한다."""
     state = _failing(vault)
     if state is None:
@@ -214,16 +220,14 @@ def session_notice(vault: Vault, screen: bool = True) -> tuple[str, str, dict | 
     operations = " · ".join(extra)
     total = sum(state.get("failures", {}).values())
     news = state.get("told") != issues
-    user = (f"osk-system check: Validation failed in the last vault check ({when} KST) — {parts}. You can "
-            "continue your work. Run `doctor --vault` for the latest status. To request repairs, ask your "
-            "agent to “Clean up OSK”.") if news else ""
-    if operations and news:
-        user = f"OSK needs attention. {operations}. Run `doctor --vault` for details." + (" " + user if total else "")
-    told = ("" if not news else " The same notice was shown to the user." if screen
-            else (f" This host cannot show an on-screen notice. Tell the user in one line: {user} After "
-                  "telling the user, record delivery with `"
-                  f"{core.cli_command(vault, 'doctor', '--told', token(issues))}`. This "
-                  "instruction appears in every session until delivery is recorded."))
+    details = [operations] if operations else []
+    if total:
+        details.append(f"Validation issues ({when} KST) — {parts}")
+    user = (notices.WARNING + " · ".join(details) + ". You can continue. Ask “Clean up OSK”." if news else "")
+    if news and not screen:
+        cmd = core.cli_command(vault, "doctor", "--told", token(issues))
+        return f"{user}\nAfter relaying the check, record delivery with `{cmd}`. Do not repair without a request.", "", issues
+    told = " The same notice was shown to the user." if news else ""
     agent = (f"[osk check — validation failures: {total} · {parts} · checked at {when}]{told} See “Check "
              f"the vault” in `{vault.root / 'docs' / 'OPERATE-AGENT.md'}` for repair instructions. "
              f"{_fix_hint(state.get('failures', {}))} Only make repairs at the user’s request. Continue the main "

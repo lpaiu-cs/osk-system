@@ -41,7 +41,7 @@ if __name__ == "__main__":
 
 from . import (app_selection, core, services, update, response_growth, sync_status, growth_ledger, worker_process,
                daemon_control, update_source, update_state, worker_preflight, worker_usage)
-from . import app_status, doctor, harness as adapters
+from . import app_status, display, doctor, harness as adapters
 from .harness import activation, base
 from .harness.base import engine_dir, venv_python
 from .native_cli import find as _native_cli
@@ -1353,7 +1353,7 @@ def _interactive(vault: Vault, uninstall: bool, only: list[str] | None, choices:
     if not p["ok"] or not p["changes"]:
         print(_unchanged(p) if p["ok"] else "The plan contains errors and will not be applied.")
         if p["ok"] and not uninstall:
-            print(app_status.text(doctor.apps(vault)))
+            print(app_status.text(doctor.apps(vault), display.preferences(vault).get("language") or "en"))
         return 0 if p["ok"] else 1
     if input("Apply this plan? [y/N] ").strip().lower() != "y":
         print("Aborted")
@@ -1361,7 +1361,7 @@ def _interactive(vault: Vault, uninstall: bool, only: list[str] | None, choices:
     result = _apply(vault, p)
     print(text(result))
     if not uninstall:
-        print(app_status.text(doctor.apps(vault)))
+        print(app_status.text(doctor.apps(vault), display.preferences(vault).get("language") or "en"))
     return 0 if result["ok"] else 1
 
 
@@ -1393,7 +1393,11 @@ def main(argv: list[str] | None = None) -> int:
                     help="Register the Git sync daemon for local commits or approved private destinations.")
     ap.add_argument("--sync-targets", metavar="ID",
                     help="Approve the reviewed sync.targets_id for --sync --apply. Required for new remotes.")
+    ap.add_argument("--language", choices=display.LANGUAGES,
+                    help="Initial automatic display language. Keeps an existing choice.")
     a = ap.parse_args(argv)
+    if a.language and (a.uninstall or a.hooks_only or a.interactive):
+        ap.error("--language is for regular setup only")
     if a.sync_targets is not None and (not a.sync or not a.apply or a.uninstall):
         ap.error("--sync-targets requires --sync --apply and cannot be used with --uninstall")
     if a.hooks_only and (a.interactive or a.at is not None):
@@ -1409,9 +1413,19 @@ def main(argv: list[str] | None = None) -> int:
         return _interactive(vault, a.uninstall, a.harness, choices)
     out, code = run(vault, apply=a.apply, uninstall=a.uninstall, only=a.harness, hooks_only=a.hooks_only,
                     sync_targets=a.sync_targets, **choices)
+    preferences = display.preferences(vault) if a.language or a.apply and not a.uninstall and not a.hooks_only else {}
+    language = preferences.get("language")
+    if a.language and out["ok"]:
+        if a.apply:
+            try:
+                language = display.configure(vault, language=a.language, initial=True).get("language")
+            except (ValueError, OSError) as exc:
+                out["display_error"] = str(exc)
+        else:
+            out["display_language"] = language if "at" in preferences else language or a.language
     if a.apply and not a.uninstall and not a.hooks_only and (out.get("applied") or out["ok"]):
         status = doctor.apps(vault)
-        out["app_status"] = {**status, "text": app_status.text(status)}
+        out["app_status"] = {**status, "text": app_status.text(status, language or "en")}
     sys.stdout.buffer.write((json.dumps(out, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
     return code
 

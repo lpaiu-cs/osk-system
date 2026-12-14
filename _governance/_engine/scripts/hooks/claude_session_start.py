@@ -406,7 +406,7 @@ def _bootstrap(vault, key: str, *, bound: bool, ident: tuple | None = None, work
     conversation = (f" · conversation={json.dumps(ident[0] + '/' + ident[1], ensure_ascii=False)}"
                     if ident else "")
     if workspace.get("no_project"):
-        landing_note = ("Tell the user once about the working folder below. Specify space for every write. "
+        landing_note = ("No project binding applies. Specify space for every write. "
                         "Omit session for create_node. For scope_memory use the session above and space.")
     elif bound:
         landing_note = "Use the scope memory below as the starting point for integration."
@@ -442,11 +442,12 @@ def _bootstrap(vault, key: str, *, bound: bool, ident: tuple | None = None, work
                if workspace.get("one_off") and not workspace.get("no_project") else "")
             + (f" The destination for this conversation is `{landing}`. Pass that path as space when writing."
                if landing and not bound else "")
-            + (f" Working folder detection: {workspace['warning']}" if workspace.get("warning") else "")
+            + (f" Working folder detection: {workspace['warning']}"
+               if workspace.get("warning") and not workspace.get("no_project") else "")
             # 사용자는 개발자가 아닐 수 있다 — osk의 말은 풀어서, 운용 요청은 에이전트용 안내대로.
             + (" When speaking to the user, explain osk terms (scope, binding, cluster, hub, protected "
-               f"region) in plain language. Follow `{guide}` for OSK app status, CLI sign-in help, updates, "
-               "checks, features, or removal."))
+               f"region) in plain language. For “Check OSK” show only `doctor --apps` in the user's language. "
+               f"Follow `{guide}` for OSK status, display settings, sign-in, updates, checks or removal."))
 
 
 def _budget(env: dict, host=None) -> int | None:
@@ -617,7 +618,7 @@ def capture_blocks(vault, env: dict, key: str, *, startup: bool = False):
     넘겼다(#192). 저장된 커서로 세고, 새 턴의 포착과 CLI 판정은 분리 작업자가 한다
     (`response_growth.defer`). 세션 시작은 대화의 착지만 고정하고(`conversation_capture.hook_land`)
     마지막 포착 때의 대기를 싣는다 — 그 뒤의 턴은 작업자가 포착해 다음 입력부터 보인다."""
-    from osk import response_growth, conversation_capture
+    from osk import response_growth, conversation_capture, notices
     from osk.hook_text import Block
     ident = None
     try:
@@ -639,7 +640,8 @@ def capture_blocks(vault, env: dict, key: str, *, startup: bool = False):
                         and not r.get('reviewed') and r.get('state') not in {'running', 'unavailable'}]
             error = standing or '; '.join(r.get('error') or r['state'] for r in failures)
             if _once(vault, ident, error, captured, startup):
-                return [Block("route", f"[osk background review pending — {error}. The review was not "
+                return [Block("route", (notices.CAPTURE + "\n" if standing else "")
+                                     + f"[osk background review pending — {error}. The review was not "
                                        "marked complete. Continue the main task.]")], ident
             if selected['mode'] == 'off':
                 # 끈 하네스: fork도 세션 안 9·15턴 검토도 없다. 포착과 대기는 그대로다.
@@ -667,10 +669,9 @@ def capture_blocks(vault, env: dict, key: str, *, startup: bool = False):
         if not cadence["due"] and not overdue_switch:
             # A stuck capture has no raw to review: one line once, not the whole review
             # every turn. The wait and the count stay (§9-3 1항).
-            blocked = (f"[osk capture pending — {standing}. The pending review and counter for this "
+            blocked = (notices.CAPTURE + f"\n[osk capture pending — {standing}. The pending review and counter for this "
                        "conversation are preserved and shown with the status at turns 9 and 15. Capture has "
-                       "not been marked complete. Continue the main task. Notify the user only the first "
-                       "time you see this message.]"
+                       "not been marked complete. Continue the main task.]"
                        if _once(vault, ident, standing or "", captured, startup) else "")
             return [warning if selected['changed'] else Block("warning", ""), Block("blocked", blocked)], ident
         lead = Block("lead", f"[osk review cadence — user turn {cadence['unreviewed_prompts']}] "
@@ -786,36 +787,35 @@ def _recheck_note(vault, rechecks) -> str:
     return _format_recheck_notes(items, claim_jobs, daily, status)
 
 
-def _release_notice(vault, host=None) -> tuple[str, str]:
+def _release_notice(vault, screen: bool) -> tuple[str, str]:
     """(에이전트 문맥, 사용자 화면) — 새 릴리스를 에이전트가 받았다고 기록할 때까지 세션마다.
     확인은 기다리지 않는다: 지난 확인이 낡았으면 분리 프로세스로 띄우고, 이번 세션에는 지난
     결과만 싣는다(`osk.update_check`)."""
     try:
         from osk import update_check
         update_check.ensure_fresh(vault)
-        return update_check.session_notice(vault, screen=host is None or host.screen)
+        return update_check.session_notice(vault, screen=screen)
     except Exception as exc:
         return f"[osk release check diagnostic — {type(exc).__name__}: {exc}. Continue the main task.]", ""
 
 
-def _health_notice(vault, host=None) -> tuple[str, str, dict | None]:
+def _health_notice(vault, screen: bool) -> tuple[str, str, dict | None]:
     """Prepare only. The screen receipt belongs to the exact notice flushed by _emit_start."""
     try:
         from osk import health_check
-        screen = host is None or host.screen
         agent, user, news = health_check.session_notice(vault, screen=screen)
         return agent, user, news if screen and user else None
     except (OSError, ValueError, KeyError, TypeError) as exc:
         return f"[osk check result diagnostic — {type(exc).__name__}: {exc}. Continue the main task.]", "", None
 
 
-def _containment_notice(vault, host):
+def _containment_notice(vault, screen: bool):
     from osk import notices, worker_preflight
     state = worker_preflight.containment_status(vault)
-    return notices.render(vault, host is None or host.screen, *notices.blocked(state))
+    return notices.render(vault, screen, *notices.blocked(state))
 
 
-def _sync_notice(vault, host=None) -> tuple[str, str]:
+def _sync_notice(vault, screen: bool) -> tuple[str, str]:
     """(에이전트 문맥, 사용자 화면) — 이 기기의 동기화 데몬이 멈췄을 때만(`sync_daemon.trouble`).
     데몬은 로그에만 남기므로, 여기서 알리지 않으면 사용자는 백업이 멈춘 줄 모른다."""
     try:
@@ -825,14 +825,12 @@ def _sync_notice(vault, host=None) -> tuple[str, str]:
         return f"[osk could not read sync status — {type(exc).__name__}: {exc}. Continue the main task.]", ""
     if not trouble:
         return "", ""
-    user = (f"osk-system sync has stalled — {trouble}. Changes in this vault are not leaving this device. "
-            "Ask your agent to \"check osk\".")
+    from osk import notices
+    user = notices.WARNING + "Changes are staying on this device. Ask “Check OSK backup”."
     how = ("For repair instructions, see \"Check the connection\" in `"
            f"{vault.root / 'docs' / 'OPERATE-AGENT.md'}`. Make repairs only at the user's request.")
-    if host is None or host.screen:
-        return f"[osk sync has stalled — {trouble}] The same notice was displayed on the user's screen. {how}", user
-    return (f"[osk sync has stalled — {trouble}] This host does not show notices to the user — pass this on "
-            f"in one line: {user} {how}"), ""
+    agent = f"[osk sync has stalled — {trouble}] {how}"
+    return (agent, user) if screen else (user + "\n" + agent, "")
 
 
 def _case_notice(vault) -> str:
@@ -844,12 +842,13 @@ def _case_notice(vault) -> str:
         return f"[osk case ledger diagnostic — {type(exc).__name__}: {exc}. Continue the main task.]"
     if not n:
         return ""
-    return (f"[osk conflict deliberation requested — candidates awaiting disposition: {n}] Tell the user in "
-            "one line. List candidates with `osk case list`. To dismiss, docket or adjudicate, use `osk "
+    from osk import notices
+    return (notices.REVIEW + f"{n} conflicts need a decision. Ask “Show pending conflicts”.\n"
+            "List candidates with `osk case list`. To dismiss, docket or adjudicate, use `osk "
             "case dismiss|docket|adjudicate`.")
 
 
-def _workflow_notice(vault, host=None) -> tuple[str, str]:
+def _workflow_notice(vault, screen: bool) -> tuple[str, str]:
     """(에이전트 문맥, 사용자 화면) — 개인 vault에 정본 전용 `.github/workflows/`가 남아 있을 때만."""
     try:
         from osk import update_state
@@ -860,13 +859,10 @@ def _workflow_notice(vault, host=None) -> tuple[str, str]:
     except (OSError, ValueError, KeyError, TypeError) as exc:
         return f"[osk upstream workflow diagnostic — {type(exc).__name__}: {exc}. Continue the main task.]", ""
     files = ", ".join(leftover)
-    user = (f"Upstream GitHub Actions workflows ({files}) remain in the private vault. Upstream CI may run "
-            f"on every push to main. {fix}")
-    if host is None or host.screen:
-        return (f"[osk upstream workflows still present — {files}] The same notice was shown to the user. "
-                f"{fix} Act only at the user’s request."), user
-    return (f"[osk upstream workflows still present — {files}] This host cannot show an on-screen notice. "
-            f"Tell the user in one line: {user} Act only at the user’s request."), ""
+    from osk import notices
+    user = notices.WARNING + "Upstream GitHub Actions may run when you push to main. Ask “Check OSK workflows”."
+    agent = f"[osk upstream workflows still present — {files}] {fix} Act only at the user’s request."
+    return (agent, user) if screen else (user + "\n" + agent, "")
 
 
 def _moc_block(vault, scope: str | None, key: str):
@@ -881,18 +877,19 @@ def _moc_block(vault, scope: str | None, key: str):
     return Block("moc", text, 78, label="Knowledge map (MOC)", pull="overview:")
 
 
-def _start_blocks(vault, env: dict, key: str, host, ident, captured: list, bindings: dict, seen=None) -> tuple:
+def _start_blocks(vault, env: dict, key: str, host, ident, captured: list, bindings: dict, seen=None,
+                  *, direct=False) -> tuple:
     from osk import scope_memory, evictions, rechecks
     from osk.hook_text import Block
     recheck = Block("recheck", _recheck_note(vault, rechecks), 50, label="Evidence recheck notice (rechecks in overview)")
     idle = Block("idle", _daily_note(vault), 45, label="Notice of a gap in scheduled runs (`osk growth status`)")
-    notice, shown = _release_notice(vault, host)
+    notice, shown = _release_notice(vault, direct)
     notice = Block("notice", notice, 40, label="New release notification (update in overview)")
-    sync_text, sync_shown = _sync_notice(vault, host)
+    sync_text, sync_shown = _sync_notice(vault, direct)
     sync = Block("sync", sync_text)
-    wf_text, wf_shown = _workflow_notice(vault, host)
+    wf_text, wf_shown = _workflow_notice(vault, direct)
     wf = Block("workflows", wf_text)
-    health_text, health_shown, health_receipt = _health_notice(vault, host)
+    health_text, health_shown, health_receipt = _health_notice(vault, direct)
     health = Block("health", health_text, 85, label="Vault check notice (health in overview)")
     case = Block("case", _case_notice(vault), 40, label="Conflict deliberation request (case_candidates in overview)")
     notices = [health, sync, wf, case, notice]
@@ -924,25 +921,29 @@ def _start_blocks(vault, env: dict, key: str, host, ident, captured: list, bindi
     return [banner, bootstrap, *notices, idle, recheck, recovery, mem, moc, *others, *captured, tidy, _bindings_block(vault, key)], screen, health_receipt
 
 
-def activation_notice(vault, host, ident, snapshot=None):
+def activation_notice(vault, host, ident, snapshot=None, *, direct=False):
     from osk import harness, notices
     from osk.harness import activation
     if not ident:
         return "", "", ""
     adapter = host or harness.get(ident[0])
-    return notices.render(vault, adapter.screen, *activation.warning(vault, adapter.name, snapshot, sid=ident[1]))
+    return notices.render(vault, direct, *activation.warning(vault, adapter.name, snapshot, sid=ident[1], brief=True))
 
 
-def _emit_start(vault, blocks, shown, env, host, ident, key, snapshot=None, health_receipt=None):
-    from osk import notices, health_check
+def _emit_start(vault, blocks, shown, env, host, ident, key, snapshot=None, health_receipt=None, *,
+                preferences=None):
+    from osk import display, notices, health_check, workspaces
     from osk.harness import activation
     from osk.hook_text import Block, assemble
+    preferences = preferences or {}
+    language = preferences.get("language")
+    direct = display.direct(language, host)
     receipts = []
     slot = next(i + 1 for i, b in enumerate(blocks) if b.name == "bootstrap")
     if snapshot is None:
         snapshot = activation.registration(vault, ident[0]) if ident else {}
-    for name, (text, screen, receipt) in (("containment", _containment_notice(vault, host)),
-                                          ("activation", activation_notice(vault, host, ident, snapshot))):
+    for name, (text, screen, receipt) in (("activation", activation_notice(vault, host, ident, snapshot, direct=direct)),
+                                          ("containment", _containment_notice(vault, direct))):
         if text:
             blocks.insert(slot, Block(name, text))
         if screen:
@@ -951,10 +952,23 @@ def _emit_start(vault, blocks, shown, env, host, ident, key, snapshot=None, heal
     if ident:
         code, prompt = activation.challenge(key)
         blocks.insert(slot, Block("verify", prompt, 99, label="Installation check"))
-    out, folded = assemble(blocks, _budget(env, host), session=key)
+    tip = ""
+    if ident and workspaces.unbound(key) and display.folder_hint(vault, ident, preferences):
+        tip = notices.folder_offer(ident)
+        if not notices.delivered(vault, tip):
+            message = notices.INFO + workspaces.FOLDER_HINT
+            if direct:
+                shown = "\n".join(filter(None, (shown, message)))
+                receipts.append(tip)
+            else:
+                blocks.append(Block("folder", message, 35))
+    out, folded = assemble(blocks, _budget(env, host), session=key, language=language)
     if not out:
         return
     delivered = emit_context("start", out, shown, host)
+    if tip and not direct and "folder" not in folded and workspaces.FOLDER_HINT in out:
+        # Only a tip. Limit the offer to once per chat, never acknowledge a warning this way.
+        notices.mark(vault, tip)
     if ident:
         issued = code if "verify" not in folded and prompt in out else ""
         activation.started(vault, *ident, key, issued, snapshot)
@@ -1017,8 +1031,13 @@ def main() -> None:
             bindings = write.bindings(vault, key)
         except Exception:
             bindings = {"scopes": [], "primary": None, "undetermined": False}
-        blocks, shown, health_receipt = _start_blocks(vault, env, key, host, ident, captured, bindings, seen)
-        _emit_start(vault, blocks, shown, env, host, ident, key, snapshot, health_receipt)
+        from osk import display
+        preferences = display.preferences(vault)
+        direct = display.direct(preferences.get("language"), host)
+        blocks, shown, health_receipt = _start_blocks(vault, env, key, host, ident, captured, bindings, seen,
+                                                      direct=direct)
+        _emit_start(vault, blocks, shown, env, host, ident, key, snapshot, health_receipt,
+                    preferences=preferences)
     except Exception as exc:
         emit_context("start", f"[osk session start diagnostic — {type(exc).__name__}: {exc}. Continue the "
                               "main task.]",

@@ -407,7 +407,9 @@ assert runs.read(VAULT)['runs']['unknown/start']['session'] is None
 out = hook('claude_prompt_submit.py', raw=b'{broken')
 assert 'diagnostic' in out['hookSpecificOutput']['additionalContext'], out
 out = hook('capture_stop.py', raw=b'{broken')
-assert set(out) == {'systemMessage'} and 'capture diagnostic' in out['systemMessage'], out
+assert set(out) == {'systemMessage'} and 'Reply tracking' in out['systemMessage'], out
+assert 'Check OSK tracking in this chat' in out['systemMessage'], out
+assert 'JSON' not in out['systemMessage']
 assert {'unknown/input', 'unknown/stop'} <= set(runs.read(VAULT)['runs'])
 # A fork worker's own hooks neither answer nor record.
 state = core.local_lock_path(runs.STATE, VAULT.root)
@@ -1202,6 +1204,25 @@ for turn in ('second', None):
         assert 'Stop' in A.warning(VAULT, name)[1]
 ''')
 
+    def test_codex_folder_tip_waits_for_identity_when_one_app_is_muted(self):
+        self.check_case(r'''
+from osk import display
+ident = ('codex', 'new')
+path = conversation_state.state_path(VAULT, *ident)
+state = conversation_state.load_state(VAULT, path, *ident)
+native = root.parent / 'new.jsonl'
+state['transcript_path'] = str(native)
+conversation_state.save_state(path, state)
+other = display.configure(VAULT, app='kiro', folder_tip='off')
+assert display.folder_hint(VAULT, ident, other)
+tips = display.configure(VAULT, app='codex-desktop', folder_tip='off')
+assert not display.folder_hint(VAULT, ident, tips), 'the first turn has no transcript yet'
+rows(native, {'type':'session_meta', 'payload':{'id':'new', 'source':'cli', 'originator':'codex_cli_rs'}})
+assert display.folder_hint(VAULT, ident, tips)
+rows(native, {'type':'session_meta', 'payload':{'id':'new', 'source':'vscode', 'originator':'Codex Desktop'}})
+assert not display.folder_hint(VAULT, ident, tips)
+''')
+
     def test_codex_apps_require_their_own_activation_proof(self):
         self.check_case(r'''
 from osk.harness import activation as A
@@ -1486,6 +1507,7 @@ start = json.loads(hook('claude_session_start.py', empty, ANTIGRAVITY_CONVERSATI
 msg = start['injectSteps'][0]['systemMessage']['systemMessage']
 handle = workspaces.unbound_key('antigravity/' + empty_id)
 assert f'session="{handle}"' in msg and 'dedicated project folder' in msg, msg
+assert msg.count('dedicated project folder') == 1 and msg.count('Relay once') == 1
 assert '00_Scope/W1' not in msg and 'session="config"' not in msg, msg
 st = conversation_capture.status(VAULT, 'antigravity', empty_id)
 assert st['workspace']['no_project'] and not st['space'] and st['session'] == handle, st
@@ -1493,6 +1515,7 @@ opened = {**empty, 'workspacePaths': [str(proj)]}
 resumed = json.loads(hook('claude_session_start.py', opened, ANTIGRAVITY_CONVERSATION_ID=empty_id))
 msg = resumed['injectSteps'][0]['systemMessage']['systemMessage']
 assert f'session="{handle}"' in msg and '00_Scope/W1' not in msg, msg
+assert 'dedicated project folder' not in msg
 for _ in range(8):
     conversation_capture.tick(VAULT, 'antigravity', empty_id)
 review = hook('claude_prompt_submit.py', opened, ANTIGRAVITY_CONVERSATION_ID=empty_id)
@@ -1503,6 +1526,16 @@ assert all(recorded['antigravity/' + event]['session'] == handle for event in ha
 chat = runs.evidence(VAULT, 'antigravity')['chats'][empty_id]
 assert chat['key'] == handle and chat['start'] <= chat['input'] <= chat['stop'], chat
 assert VAULT.routing.read_bytes() == ledger
+from osk import display
+display.configure(VAULT, language='ko', app='antigravity', folder_tip='off')
+quiet = dict(empty, conversationId=empty_id+'quiet')
+msg = hook('claude_session_start.py', quiet, ANTIGRAVITY_CONVERSATION_ID=quiet['conversationId'])
+assert 'dedicated project folder' not in msg and 'Specify space' in msg, msg
+assert display.show_tip(display.read(VAULT), 'kiro')
+display.configure(VAULT, app='antigravity', folder_tip='auto')
+again = dict(empty, conversationId=empty_id+'again')
+msg = hook('claude_session_start.py', again, ANTIGRAVITY_CONVERSATION_ID=again['conversationId'])
+assert 'dedicated project folder' in msg and 'Relay once in Korean' in msg, msg
 out = json.loads(hook('claude_session_start.py', given))
 text = out['injectSteps'][0]['systemMessage']['systemMessage']
 assert text.startswith(f'[osk session start — session="proj" · conversation="antigravity/{sid}"]'), text

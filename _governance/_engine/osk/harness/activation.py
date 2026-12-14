@@ -310,7 +310,8 @@ def lookup_notice(vault: Vault, host: str | None, client: str | None, started_at
         return {"state": "pending", "how": f"MCP connected. Automatic capture is unverified. {action}"}
 
     chats = _chats(runs.evidence(vault, host))
-    recent = max((c for c in chats.values() if not key or c.get("key") == key), key=_activity, default={})
+    sid, recent = max(((sid, c) for sid, c in chats.items() if not key or c.get("key") == key),
+                      key=lambda pair: _activity(pair[1]), default=(None, {}))
     fresh = _activity(recent) >= started_at
     unfinished = recent.get("start_entered") and not recent.get("start_completed")
     gaps = unfinished or any(_gaps({"chats": {"current": recent}}))
@@ -346,6 +347,12 @@ def lookup_notice(vault: Vault, host: str | None, client: str | None, started_at
     if missing:
         return {"state": "pending", "how": f"{adapter.title} ran OSK hooks outside its user settings. "
                 f"Check for project or plugin hooks before adding any. {verify}"}
+    if fresh and gaps and sid:
+        # Keep the precise diagnosis available to the agent without putting
+        # hook names, commands or suspected timeouts in the chat warning.
+        issue = _warning({"chats": {sid: recent}}, host, sid)
+        if issue:
+            return {"state": "partial", "how": _warning_text(vault, host, issue, scoped=True)}
     tip = {"codex": "Review hook trust in /hooks. ", "kiro": "Check workspace trust. "}.get(host, "")
     return {"state": "partial" if fresh else "pending",
             "how": f"{adapter.title} hooks are registered but automatic capture is unverified. {tip}{verify}"}
@@ -592,13 +599,24 @@ def _warning_text(vault: Vault, host: str, issue: _Warning, scoped: bool) -> str
     if issue.no_mcp:
         why.append("MCP tool registration not found. OSK tools may be unavailable.")
     scope = " in this chat" if scoped else ""
-    return f"[osk partially active] {adapter.title}{scope} — {' '.join(why)} Ask “Check OSK” to diagnose it."
+    return f"[osk partially active] {adapter.title}{scope} — {' '.join(why)}"
 
 
-def warning(vault: Vault, host: str, snapshot: dict | None = None, *, sid: str | None = None) -> tuple[str, str]:
+def warning(vault: Vault, host: str, snapshot: dict | None = None, *, sid: str | None = None,
+            brief: bool = False) -> tuple[str, str]:
     issue = _warning(runs.evidence(vault, host), host, sid, snapshot)
     if not issue or (sid is not None and notices.delivered(vault, issue.receipt)):
         return "", ""
+    if brief:
+        impacts = []
+        if issue.start:
+            impacts.append("saved memory may not have loaded")
+        if issue.stop:
+            impacts.append("some replies may not be saved yet")
+        if issue.no_mcp:
+            impacts.append("access to OSK may be limited")
+        return issue.receipt, (notices.WARNING + f"{harness.get(host).title} in this chat — "
+                               + ", ".join(impacts) + ". Ask “Show OSK app status”.")
     return issue.receipt, _warning_text(vault, host, issue, sid is not None)
 
 

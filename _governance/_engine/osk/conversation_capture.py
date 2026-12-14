@@ -11,7 +11,7 @@ import time
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
-from . import conversation_state, core, epoch, raw, secrets, transcripts, workspaces, write
+from . import conversation_state, core, display, epoch, raw, secrets, transcripts, workspaces, write
 from . import harness as adapters
 from .vault import Vault
 
@@ -123,7 +123,7 @@ def _refusal_advice(s: dict, phase: str, basis: str) -> dict:
                                "same conversation with the current engine."}
     return {"state": "refused", "phase": phase, "basis": basis,
             "next_action": "The same source will fail at the same point until the conversation changes or "
-                           "the engine is fixed. Show the user Capture blocked in `doctor --vault`. Do not "
+                           "the engine is fixed. If asked, report that tracking is blocked. Do not "
                            "recover conversations individually or reset coordinates or review cursors."}
 
 
@@ -758,6 +758,8 @@ def _capture_apply(vault: Vault, p: Path, s: dict, parsed: dict, native_path: st
         fresh = not (s["rounds"] or s.get("inherited"))
         rounds = _inherited_rounds(vault, s, parsed["rounds"], parsed.get("dialogue_v1"))
         appended, changed, gone = _replay(s, rounds, parsed)
+        if appended or changed or gone:
+            display.observe(s, rounds, parsed)
         _pin_rules(s, rules, fresh)
         if (appended or changed or gone) and s["rounds"]:
             token = conversation_state.snapshot(s)

@@ -1936,7 +1936,8 @@ class RecheckCases:
             assert agent.startswith('[osk check — validation failures: 3 · Evidence section: 2, Node contract: 1 · '), agent
             assert news == {'근거 절': 2, '노드 계약': 1}, news           # what the user is being told
             assert 'doctor --repair' in agent and 'The same notice was shown to the user' in agent, agent
-            assert user.startswith('osk-system check: ') and 'Evidence section: 2' in user and 'Clean up OSK' in user, user
+            assert user.startswith('- [OSK warning]') and 'Evidence section: 2' in user and 'Clean up OSK' in user, user
+            assert 'doctor' not in user
             assert health_check.surface(VAULT)['failures'] == {'근거 절': 2, '노드 계약': 1}
             # A growth worker's overview reaches no user and repairs nothing: it is not told.
             with mock.patch.dict('os.environ', {'OSK_GROWTH_WORKER': '1'}):
@@ -1951,7 +1952,7 @@ class RecheckCases:
             with mock.patch.object(update_health, 'measure', return_value={**failing, 'failures': {'근거 절': ['A: x']}}):
                 assert health_check.refresh(VAULT, now=1000.0 + 3 * DAY) is True
             relay, none, passed_on = health_check.session_notice(VAULT, screen=False)
-            assert none == '' and 'Tell the user in one line: osk-system check' in relay and 'Evidence section: 1' in relay, relay
+            assert none == '' and relay.startswith('- [OSK warning]') and 'Evidence section: 1' in relay, relay
             assert passed_on == {'근거 절': 1}, passed_on
             # Reaching the agent's context is not reaching the user. On such a host the instruction stays
             # until the agent records, with the command the notice carries, that it told the user.
@@ -1962,7 +1963,7 @@ class RecheckCases:
                 'osk_session_start', Path(validate.__file__).resolve().parents[1] / 'scripts/hooks/claude_session_start.py')
             hook = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(hook)
-            assert hook._health_notice(VAULT, SimpleNamespace(screen=False)) == (relay, '', None)
+            assert hook._health_notice(VAULT, False) == (relay, '', None)
             assert health_check.session_notice(VAULT, screen=False)[2] == passed_on, 'the hook marked it told'
             said = health_check.token(passed_on)
             assert core.cli_command(VAULT, 'doctor', '--told', said) in relay, relay
@@ -1974,7 +1975,7 @@ class RecheckCases:
                                   capture_output=True, text=True, encoding='utf-8')
             assert json.loads(done.stdout)['ok'] is True, done.stdout + done.stderr
             heard, _, nothing_new = health_check.session_notice(VAULT, screen=False)
-            assert nothing_new is None and 'Tell the user in one line' not in heard, heard
+            assert nothing_new is None and '[OSK warning]' not in heard, heard
             assert heard.startswith('[osk check — validation failures: 1'), heard         # the agent still hears it
             # A measure that brought nothing back changes nothing, and is tried again in an hour, not before.
             with mock.patch.object(update_health, 'measure', return_value={'error': 'no engine'}) as failed:

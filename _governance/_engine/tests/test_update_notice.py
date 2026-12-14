@@ -307,8 +307,42 @@ for route in ('GIT_ASKPASS', 'core.askPass', 'SSH_ASKPASS'):
 server.shutdown()
 ''')
 
+    def test_one_relay_for_combined_notices_without_an_english_screen_copy(self):
+        self.check_case(r'''
+from osk import display, health_check, hook_text, notices
+from scripts.hooks import claude_session_start as start
+import io
+display.configure(VAULT, language="ko")
+done("v4.0.0", "0")
+cached()
+usage = {"alerts": {"Blocked capture": {"count": 7, "priority": "urgent"},
+                    "Repeated review failures": {"count": 1, "priority": "attention"},
+                    "Unreviewed chats idle for a week": {"count": 47, "priority": "attention"}}}
+health_check.record(VAULT, "FAIL", {"근거 절": 8, "구형 3칸 관측 줄": 7}, usage=usage)
+payload = {"session_id": "chat", "harness": "claude", "cwd": str(root), "hook_event_name": "SessionStart"}
+with mock.patch('sys.stdin', io.StringIO(json.dumps(payload))), mock.patch.object(start, 'emit_raw') as emitted, \
+        mock.patch('osk.response_growth.defer'):
+    start.main()
+out = json.loads(emitted.call_args.args[0])
+assert 'systemMessage' not in out, out
+ctx = out['hookSpecificOutput']['additionalContext']
+assert ctx.count("Relay once in Korean") == ctx.count('Clean up OSK') == 1, ctx
+assert 'doctor --apps' in ctx and '--told' in ctx and '--ack' in ctx
+assert ctx.index('[OSK warning]') < ctx.index('[OSK info]')
+line = next(x for x in ctx.splitlines() if 'Blocked capture' in x)
+assert 'doctor' not in line and all(x in line for x in ('(7)', '(1)', '(47)', 'Evidence section: 8', 'lines: 7'))
+assert health_check.session_notice(VAULT)[2], "sending context is not delivery"
+assert not update_check.acked(VAULT, 'v4.10.0')
+block = hook_text.Block
+text, folded = hook_text.assemble([block("memory", notices.WARNING + "not a command"),
+                                  block("notice", notices.INFO + "x"*300, 40)], 140)
+assert "Relay once" not in text and "notice" in folded, text
+''')
+
     def test_session_start_shows_the_user_and_briefs_the_agent_until_acked(self):
         self.check_case(r'''
+from osk import display
+display.configure(VAULT, language='en')
 done('v4.0.0', '0')
 cached()
 project = root.parent / 'my-app'
@@ -339,6 +373,8 @@ assert '[osk new release' not in third['hookSpecificOutput']['additionalContext'
 
     def test_session_start_tells_a_failing_vault_check_and_the_user_hears_it_once(self):
         self.check_case(r'''
+from osk import display
+display.configure(VAULT, language='en')
 from osk import health_check
 done('v4.0.0', '0')
 cached()
@@ -356,10 +392,10 @@ def start(session):
 first = start('hook-health')
 text = first['hookSpecificOutput']['additionalContext']
 assert '[osk check — validation failures: 33 · Evidence section: 33' in text, text
-assert 'osk-system check' in first['systemMessage'] and 'Evidence section: 33' in first['systemMessage'], first
+assert '[OSK warning]' in first['systemMessage'] and 'Evidence section: 33' in first['systemMessage'], first
 second = start('hook-health-later')       # the agent hears it again; the user was told once
 assert '[osk check — validation failures: 33' in second['hookSpecificOutput']['additionalContext'], second
-assert 'osk-system check' not in second.get('systemMessage', ''), second
+assert '[OSK warning]' not in second.get('systemMessage', ''), second
 health_check.record(VAULT, 'PASS', {})
 third = start('hook-health-sound')
 assert '[osk check' not in third['hookSpecificOutput']['additionalContext'], third
@@ -394,6 +430,8 @@ assert 'Installed OSK version (from the update journal): Unknown' in header('unr
 
     def test_session_start_and_doctor_tell_a_sync_daemon_that_stopped(self):
         self.check_case(r'''
+from osk import display
+display.configure(VAULT, language='en')
 import sync_daemon
 from osk import doctor
 project = root.parent / 'my-app'
@@ -413,7 +451,7 @@ sync_daemon._record(root, '전송 보류 — setup이 확인해 적은 전송 �
 told = start('sync-held')
 text = told['hookSpecificOutput']['additionalContext']
 assert '[osk sync has stalled — 전송 보류' in text and str(root / 'docs' / 'OPERATE-AGENT.md') in text, text
-assert 'sync has stalled' in told['systemMessage'] and 'check osk' in told['systemMessage'], told
+assert 'Check OSK backup' in told['systemMessage'] and '전송 보류' not in told['systemMessage'], told
 item = {i['check']: i for i in doctor._engine(VAULT, {'runs': {}})}['Sync Daemon']
 assert item['level'] == 'warn' and 'setup.py --sync' in item['fix'], item
 assert 'sync.targets_id' in item['fix'] and '--sync-targets' in item['fix'], item
@@ -443,7 +481,7 @@ first = start('a1')
 assert 'systemMessage' not in first, first
 text = first['injectSteps'][0]['systemMessage']['systemMessage']
 line = text[text.index('[osk new release — v4.10.0 · this vault v4.0.0]'):]
-assert 'pass this on in one line' in line and 'update osk' in line, line
+assert "Relay once in the user's language" in text and 'update osk' in text, line
 assert 'once you have relayed it to the user, run ' + core.cli_command(VAULT, 'update', '--ack', 'v4.10.0') in line.replace('`', ''), line
 second = start('a2')      # shown, but not acked: the next conversation hears it again
 assert '[osk new release' in second['injectSteps'][0]['systemMessage']['systemMessage'], second
@@ -501,6 +539,8 @@ assert 'update' not in M.overview()
 
     def test_containment_notice_and_recheck_are_bound_to_the_block(self):
         self.check_case(r'''
+from osk import display
+display.configure(VAULT, language='en')
 from osk import doctor, harness, notices, worker_preflight as w, hook_text
 from scripts.hooks import claude_session_start as start
 import mcp_server as M
@@ -524,25 +564,25 @@ def call():
             mock.patch('osk.response_growth.defer'):
         start.main()
     return json.loads(emitted.call_args.args[0]).get('systemMessage', '')
-assert 'security block' in call()
-assert 'security block' not in call()
+assert 'blocked for claude' in call()
+assert 'blocked for claude' not in call()
 # Same bytes with an engine whose new audit accepts them, as on a second device.
 with mock.patch.object(w, 'audit_fork', return_value={'ok': True, 'violations': []}):
-    text, user, ack = start._containment_notice(VAULT, harness.get('codex'))
-    assert 'doctor --repair' in user and not text and ack.startswith('containment:'), (text, user, ack)
+    text, user, ack = start._containment_notice(VAULT, True)
+    assert 'Recheck passed' in user and 'doctor --repair' not in user and not text and ack.startswith('containment:'), (text, user, ack)
     for host in ('kiro', 'antigravity'):
-        agent, screen, silent = start._containment_notice(VAULT, harness.get(host))
-        assert ack in agent and 'Tell the user in one line' in agent and not screen and not silent
+        agent, screen, silent = start._containment_notice(VAULT, harness.get(host).screen)
+        assert ack in agent and '[OSK warning]' in agent and not screen and not silent
         kept, _ = hook_text.assemble([hook_text.Block("containment", agent), hook_text.Block("body", "x"*3000, 95)], 2800)
         assert ack in kept
     assert doctor.told(VAULT, ack)['ok']
     assert start._containment_notice(VAULT, None) == ('', '', '')
     assert w.containment_breach(VAULT, 'claude') == entry
 assert not doctor.told(VAULT, ack)['ok']
-assert 'security block' in call()
-assert 'security block' not in call()
+assert 'blocked for claude' in call()
+assert 'blocked for claude' not in call()
 w.record_containment_breach(VAULT, 'claude', None, ['bad'], 'r', output='old', evidence=w.audit_run('claude', log)[1])
-assert 'security block' in call()
+assert 'blocked for claude' in call()
 assert w.containment_status(VAULT)[0]['basis'] == 'breach'
 log.write_text('{}')
 assert w.containment_status(VAULT)[0]['basis'] == 'changed'
@@ -556,7 +596,7 @@ assert w.containment_status(VAULT)[0]['basis'] == 'changed'
 log.write_bytes(b'[' * 3000)
 assert w.containment_status(VAULT)[0]['basis'] == 'missing'
 assert w.audit_run('claude', log)[1] is None
-assert 'security block' in call()
+assert 'blocked for claude' in call()
 log.write_text('{}')
 log.unlink()
 assert w.containment_status(VAULT)[0]['basis'] == 'missing'
@@ -640,6 +680,8 @@ assert not any(i['check'] == 'Upstream workflows' for i in doctor._engine(VAULT,
 
     def test_session_start_hook_warns_about_canonical_workflows_on_screen_and_headless_hosts(self):
         self.check_case(r'''
+from osk import display
+display.configure(VAULT, language='en')
 done('v6.2.7', '0')
 cached(latest='v6.2.7')
 wf_dir = root / '.github' / 'workflows'
@@ -673,13 +715,13 @@ ctx = c_out['hookSpecificOutput']['additionalContext']
 sys_msg = c_out.get('systemMessage', '')
 assert '[osk upstream workflows still present — .github/workflows/ci.yml]' in ctx, ctx
 assert 'git rm .github/workflows/ci.yml`' in ctx and 'backup.yml' not in ctx and 'git rm -r' not in ctx, ctx
-assert 'Upstream GitHub Actions workflows (.github/workflows/ci.yml)' in sys_msg and 'git rm .github/workflows/ci.yml`' in sys_msg, sys_msg
+assert 'Upstream GitHub Actions' in sys_msg and 'git rm' not in sys_msg, sys_msg
 
 a_out = start_agy('wf-agy-1')
 assert 'systemMessage' not in a_out, a_out
 a_msg = a_out['injectSteps'][0]['systemMessage']['systemMessage']
 assert '[osk upstream workflows still present — .github/workflows/ci.yml]' in a_msg, a_msg
-assert 'Tell the user in one line' in a_msg and 'git rm .github/workflows/ci.yml`' in a_msg and 'backup.yml' not in a_msg, a_msg
+assert 'Relay once in English' in a_msg and 'git rm .github/workflows/ci.yml`' in a_msg and 'backup.yml' not in a_msg, a_msg
 
 ci_yml.unlink()
 (wf_dir / 'release.yml').write_text('name: release\nuses: ./.github/workflows/ci.yml\nfile: release.json\n', encoding='utf-8')

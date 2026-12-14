@@ -35,7 +35,7 @@ LAYERS = {
             "osk.region_tree", "osk.approvals", "osk.approval_acts", "osk.scope_memory", "osk.evictions", "osk.rechecks", "osk.transcripts",
             "osk.distillation_store", "osk.provenance",
             "osk.conversation_state", "osk.growth_ledger", "osk.containment", "osk.notices", "osk.worker_process", "osk.worker_preflight",
-            "osk.worker_usage", "osk.worker_metrics",
+            "osk.worker_usage", "osk.worker_metrics", "osk.display",
             "osk.update_state", "osk.update_source", "osk.update_txn",
             "osk.native_cli", "osk.harness", "osk.harness.base", "osk.harness.runs", "osk.harness.activation", "osk.harness.claude",
             "osk.harness.codex", "osk.harness.kiro", "osk.harness.antigravity"],

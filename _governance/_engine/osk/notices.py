@@ -10,6 +10,19 @@ from .vault import Vault
 
 _CHAT_RECEIPTS = 64  # Bound per-app deduplication without retaining chat IDs.
 
+WARNING = "- [OSK warning] "
+INFO = "- [OSK info] "
+REVIEW = "- [OSK review] "
+CAPTURE = WARNING + "Some replies in this chat may be missing. You can continue. Ask “Check OSK tracking in this chat”."
+
+
+def relay(items: list[str], language: str | None) -> str:
+    """One instruction per hook. Only the first line of each notice is for the user."""
+    target = {"en": "English", "ko": "Korean"}.get(language, "the user's language")
+    unique = dict.fromkeys(items)
+    ordered = [item for level in (WARNING, REVIEW, INFO) for item in unique if item.startswith(level)]
+    return f"Relay once in {target}. Keep facts, layout and literals.\n" + "\n".join(ordered)
+
 
 def _path(vault: Vault) -> Path:
     key = hashlib.sha256(str(vault.root).encode()).hexdigest()[:16]
@@ -36,7 +49,7 @@ def mark(vault: Vault, said: str) -> bool:
             key = said.rpartition(":")[0]
             data.pop(key, None)
             data[key] = said
-            if key.startswith("activation:") and key.count(":") == 2:
+            if key.startswith(("activation:", "folder:")) and key.count(":") == 2:
                 prefix = key.rpartition(":")[0] + ":"
                 for old in [k for k in data if k.startswith(prefix)][:-_CHAT_RECEIPTS]:
                     del data[old]
@@ -50,6 +63,10 @@ def delivered(vault: Vault, said: str) -> bool:
     return _read(vault).get(said.rpartition(":")[0]) == said
 
 
+def folder_offer(ident: tuple[str, str]) -> str:
+    return token("folder:" + ident[0], ident[1]) + ":offered"
+
+
 def render(vault: Vault, screen: bool, said: str, message: str) -> tuple[str, str, str]:
     """(모델 문맥, 화면, 화면 출력에 성공한 뒤 기록할 표)."""
     if not message or delivered(vault, said):
@@ -57,7 +74,7 @@ def render(vault: Vault, screen: bool, said: str, message: str) -> tuple[str, st
     if screen:
         return "", message, said
     cmd = core.cli_command(vault, "doctor", "--told", said)
-    return f"{message} Tell the user in one line. Record delivery with `{cmd}` only after telling them.", "", ""
+    return f"{message}\nAfter relaying this warning, record delivery with `{cmd}`.", "", ""
 
 
 def blocked(items: list[dict]) -> tuple[str, str]:
@@ -66,8 +83,6 @@ def blocked(items: list[dict]) -> tuple[str, str]:
         return "", ""
     names = ", ".join(i["harness"] for i in items)
     clean = ", ".join(i["harness"] for i in items if i["basis"] == "clean")
-    fix = (f" For {clean}, the same original evidence passed recheck. Containment can be lifted with doctor "
-           "--repair.") if clean else ""
+    fix = f" Recheck passed for {clean}. Ask to restore background review." if clean else ""
     return token("containment", identity), (
-        f"[osk security block] Background review stopped for {names}. Use in-session review.{fix} Ask "
-        "“Check OSK” for details.")
+        WARNING + f"Background review is blocked for {names} for safety.{fix} Ask “Check OSK background review”.")

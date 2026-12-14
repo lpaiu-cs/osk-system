@@ -1,14 +1,40 @@
 # Operating osk-system — instructions for an agent
 
+**Quick check.** For “Check OSK”, “OSK 점검해 줘”, “Show OSK app status”
+or a check after an app connection warning, use the folder containing this guide's
+`docs` directory. Run just the [app status](#app-status) command and stop there.
+
+```sh
+python _governance/_engine/scripts/setup.py doctor --apps
+```
+
+Show the headline, every app and the grouped actions in the user's language.
+Keep a fork warning in place of “Connected”. For a check after the first
+activation message, finish the [first turn check](INSTALL-AGENT.md#8-check-the-connection).
+Keep diagnostic counts, commands, logs and guesses about the cause out of
+the reply. A missing record does not establish that a chat was cancelled.
+If the user names a specific problem, check only that problem.
+
+| Specific request | What to report |
+|---|---|
+| Check OSK tracking in this chat, 이 대화 추적을 점검해 줘 | Check [this chat's tracking](#check-tracking-in-this-chat). A connected app can still miss replies. |
+| Check OSK backup | Use the sync finding in [connection diagnostics](#check-the-connection). Say whether changes leave this device and what the user needs to decide. |
+| Check OSK workflows | Check the upstream workflow finding. Explain what could run and ask before removing anything. |
+| Check OSK background review | Check the affected app's fork and any security block. Give the applicable next step. Never unblock it on a status request. |
+| Clean up OSK, check saved memory | Follow [Check the vault](#check-the-vault-clean-up-osk-is-my-memory-sound). Separate a request to inspect from permission to repair. |
+
+Relay a group of OSK notices once. Translate the visible items only.
+Delivery receipts and instructions following the items are for you.
+Record delivery only after telling the user. Skip a repeated item already
+covered in the same reply. A notice never authorizes a change.
+
 The user asked you to do something with an osk-system that is already installed
 on this device: update it, check whether it works, fix a connection, turn a
 feature on or off, add a backup remote, or remove it. Find the request below
 and follow its steps in order. Where a step says to ask, ask and wait.
 
 - Speak to the user in the user's language, in plain words. The user may not
-  be a developer. The [glossary](#glossary) turns osk's own words into everyday
-  ones; use it when you explain, and keep the original term beside it so that
-  the user can find it in the documents and messages.
+  be a developer. Explain technical terms only when needed.
 - Never push the vault to the public repository, and never use an API key for
   osk: forks and scheduled runs use the user's subscription login only.
 - A command that stops with `"approval_required": true` and exit code 2 is
@@ -225,7 +251,7 @@ When the update refuses or breaks:
 
 ## App status
 
-For “Is OSK working?”, “Which apps are connected?”, “OSK 지금 잘 돼?”,
+For “Check OSK”, “OSK 점검해 줘”, “Is OSK working?”, “Which apps are connected?”, “OSK 지금 잘 돼?”,
 “OSK 사용 현황 보여 줘” and similar requests, show the same concise report
 as after installation. Use the vault on this device. After a first-message
 activation check, also complete [the first turn check](INSTALL-AGENT.md#8-check-the-connection).
@@ -234,8 +260,9 @@ activation check, also complete [the first turn check](INSTALL-AGENT.md#8-check-
 python _governance/_engine/scripts/setup.py doctor --apps
 ```
 
-Use `--apps ko` for Korean. For other languages translate the English
-report without changing any verdict. Append `--current-app` with the
+The saved display language applies automatically. Use `--apps ko` or
+`--apps en` for a one-time override. Translate when needed without changing
+any verdict or literal activation phrase. Append `--current-app` with the
 known current app (`claude`, `codex-desktop`, `codex-cli`, `kiro` or
 `antigravity`) only when identified. This only labels the row. A model
 name, an installed CLI or a shared Codex registration alone is insufficient.
@@ -251,6 +278,35 @@ name, an installed CLI or a shared Codex registration alone is insufficient.
 - To add an app at the user's request, use the [installer](INSTALL-AGENT.md#4-plan-the-installation)
   with the selected app. Uninstalling `--harness codex` removes the shared
   registration for both Codex apps. Explain that before removal.
+
+## Check tracking in this chat
+
+For a warning about missing replies, take HOST and ID from the affected
+chat's `conversation="HOST/ID"` at session start. Use the
+[vault launcher](#finding-the-vault-and-the-commands) with
+`integration status --harness HOST --conversation ID`. Read the JSON even
+on exit 1. Use `capture_error` and `capture_recovery.state`. Only `ready`
+confirms the last capture. A pending turn or a chat awaiting input is
+unconfirmed. If blocked, ask the user to keep the original chat.
+Do not reset or repair it on a check.
+
+If the chat cannot be identified, check `Capture blocked` in `doctor --vault`.
+Those counts cover the whole vault. Say that this chat is unverified.
+
+## Display settings
+
+Use the [launcher](#finding-the-vault-and-the-commands) with `display` to
+inspect this device's settings. For explicit ongoing preferences use
+`display --language ko`, `display --language en`, or `display --language auto`.
+Auto clears a fixed choice and any pending language change. Language applies
+across apps using this vault on this device. A one-off translation request
+leaves the setting alone.
+
+For project-folder reminders, use `display --app APP --folder-tip off`
+to mute them for that app, `on` to keep them or `auto` to reset. Use the
+specific app names from App status. If the app is unclear, ask.
+In automatic mode a conversation review can recognize a clear preference
+and pause these tips for 30 days. This never turns off tracking or warnings.
 
 ## CLI sign-in help
 
@@ -287,8 +343,8 @@ go straight to the recheck in step 4.
 
 ## Check the connection
 
-Use this for troubleshooting or an explicit request for a detailed check.
-For everyday questions about which apps work, use [App status](#app-status).
+Use this for a specific fault or an explicit request for detailed diagnostics.
+For “Check OSK” and everyday connection checks, use [App status](#app-status).
 
 First identify the app in which the user had the conversation. Claude Code
 (CLI or desktop Code tab), Codex (CLI or Desktop), Kiro IDE and Antigravity
@@ -313,8 +369,10 @@ It is read-only. For each host it shows whether the MCP server and the three
 hooks point at this vault, when each hook last ran on this device, whether the
 session-start text reached the agent, the host version, and the fork setup. It
 ends with a verdict line (`Failed`, `Warning`, `Info`, `OK`) and
-exits with 1 only when something cannot work. Report in plain words what works,
-what does not, and the `→` fix line of each failing or warning item.
+exits with 1 only when something cannot work. Use these findings internally.
+Report the impact and relevant actions for the requested problem. Group
+findings that call for the same action. Show the full diagnostic output
+only if the user explicitly asks for it.
 
 | Finding | Meaning and fix |
 |---|---|
@@ -357,8 +415,9 @@ conversation's “MCP verified” response and a successful `--verify`.
 ### Project folders
 
 For general folders and Antigravity without a single workspace,
-OSK skips both existing and new project bindings. Help the user open one
-dedicated folder to group future conversations. They can still save a note
+OSK skips both existing and new project bindings. If asked, help the user
+open one dedicated folder to group future conversations. A missing folder
+alone is not a request to change a reminder preference. They can still save a note
 now. Confirm its destination and specify `space` on each write. Omit `session`
 on `create_node`. For `scope_memory`, use the exact `session` from the hook
 with the selected `space`. Never substitute the chat ID or guess a project key.
@@ -378,8 +437,8 @@ validation failures: …]` with the count per check and the time it was measured
 `overview` has a `health` field. The screen notice shows the last check time
 in KST and the failure counts. Work can continue. Run
 `doctor --vault` for a fresh result. The notice appears when a check first
-fails or its failure count changes. On a host with no screen notice
-the line asks you to tell the user; tell them, then run the `doctor --told …`
+fails or its failure count changes. When a notice needs translation or the
+app has no separate notice area, tell the user, then run the `doctor --told …`
 command the line carries, or it asks again at every session. Do not start a
 repair on the notice alone: do it when the user asks. `doctor --vault` records what it
 measures, so once the vault is sound and you run it, the notice is gone from
@@ -565,10 +624,11 @@ people ask about most:
 
 | Starts with | Say |
 |---|---|
-| `[osk partially active]` | Explain what the affected chat may be missing. Run `doctor` for that host, and give the fix for the named entry. |
+| A warning about missing replies | [Check tracking in this chat](#check-tracking-in-this-chat) when asked. |
+| `[osk partially active]` or an app connection warning | Show [App status](#app-status). Use detailed diagnostics if the user asks to investigate a specific fault. |
 | `[osk review warning — …]` | Background reviews are not set up, so the conversation is reviewed inside the session at the 9th and 15th message. Normal. |
 | `[osk review cadence — user turn N]` | A review is due now; the agent does it, the user does nothing. |
-| `[osk new release — …]` | A newer version exists. Preview the changes on request and wait for the user to select the reviewed release before applying it. The notice returns at every session start until you run the `--ack` command it carries (on a host without a screen notice, after telling the user); you run it yourself, without asking. |
+| `[osk new release — …]` | A newer version exists. Preview the changes on request and wait for approval before applying. Run the supplied `--ack` command after direct display or after relaying the notice. This records delivery only. |
 | `[osk sync has stalled — …]` | Backups have stopped leaving this device, for the reason given. Ask whether to fix it now ([Check the connection](#check-the-connection)). |
 | `[osk check — validation failures: …]` | The daily check found notes that fail the validators; the memory still works. The count per check is in the notice. Ask whether to fix it now ([Check the vault](#check-the-vault-clean-up-osk-is-my-memory-sound)). |
 | Anything with `diagnostic` | A hook step failed. The work continues and nothing was marked done; run `doctor`. |

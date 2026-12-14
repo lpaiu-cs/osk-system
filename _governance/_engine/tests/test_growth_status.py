@@ -217,7 +217,7 @@ class GrowthStatusTests(unittest.TestCase):
             assert H.status(VAULT, 105 + H.EVERY)['state'] == 'stale'
             H.record(VAULT, 'FAIL', {'Evidence section':1}, 106)
             host = harness.get('claude')
-            agent, shown, receipt = hook._health_notice(VAULT, host)
+            agent, shown, receipt = hook._health_notice(VAULT, host.screen)
             def pending():
                 return H.session_notice(VAULT)[2]
             assert pending() == receipt
@@ -244,7 +244,7 @@ class GrowthStatusTests(unittest.TestCase):
             H.record(VAULT, 'FAIL', {'Evidence section':2}, 107)
             send(io.BytesIO())
             assert pending() == {'Evidence section':2}, 'an old notice hid a new result'
-            agent, shown, receipt = hook._health_notice(VAULT, host)
+            agent, shown, receipt = hook._health_notice(VAULT, host.screen)
             stream = io.BytesIO()
             send(stream)
             assert json.loads(stream.getvalue())['systemMessage'] == shown and pending() is None

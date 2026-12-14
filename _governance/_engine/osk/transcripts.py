@@ -473,6 +473,12 @@ def read(path: str, harness: str, conversation_id: str, *, rules: dict | None = 
     result["diagnostics"] = diagnostics + result["diagnostics"]
     result["pending_tail"] = result["pending_tail"] or bool(diagnostics)
     result["native_fingerprint"] = fingerprint
+    # The last completed turn dates display suggestions. A file touch or a
+    # later check of an old transcript must not count as a new preference.
+    if readable["rounds"]:
+        end = readable["rounds"][-1]["end_line"]
+        last = next((row for line, row in reversed(rows) if line == end), {})
+        result["last_turn_at"] = _epoch({"timestamp": last.get("timestamp") or last.get("created_at")})
     referenced = any('"tool_evidence_ref"' in r["agent"] for r in readable["rounds"])
     result["coverage"] = {"mode": "tool-output-reference" if referenced else "inline",
                           "capture_codec": "dialogue-v1",

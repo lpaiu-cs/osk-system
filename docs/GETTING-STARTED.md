@@ -18,13 +18,20 @@ operator reference (in Korean).
 2. **Check the connection.** Open one project folder. In a new chat, send **Verify OSK activation** first. After the reply, [verify all five steps](#step-5-your-first-session). Search alone only proves that the tools are connected. Ask the agent to **Check OSK** if any step is missing.
 3. **Check the timing.** Capture tracks completed turns. [Review](#concepts-in-five-minutes) decides what to save. To save a decision now, ask the agent to remember it and show you the note.
 
-Ask **“Is OSK working?”** for the same list of apps and remaining steps shown after installation.
+Ask **“Check OSK”** or **“Is OSK working?”** for the same list of apps and remaining steps shown after installation.
 **Fork not connected** means tracking works while background review is unavailable.
 If sign-in is recommended, ask **“Help me sign in to the CLI.”** Sign in
 privately, then say **“I'm signed in”** so the agent can check again.
 Keep passwords and verification codes out of chat.
 For an older release such as v6.3.0 without this list,
 ask the agent to check each app.
+
+You can ask **“Always show OSK notices in English”** or **“Choose the OSK
+language automatically.”** When automatic, OSK can use the language of your
+installation request and adjust it during regular conversation reviews.
+You can also ask **“Stop suggesting a project folder in Antigravity”** or
+**“Bring back folder reminders in Antigravity.”** These choices apply to
+this device. Other warnings and your saved conversations are unaffected.
 
 ## Before you start
 
@@ -774,9 +781,10 @@ out of 1,500, and M characters still free.
 | `[osk reference and organization review]` | Work to tidy links and hubs among this scope's nodes. |
 | `[osk tidy — …]`, `[osk tidy work overdue — …]` | Evicted scope-memory lines waiting to be settled. An item is overdue after 14 days. |
 | `[osk scope memory recovery pending — …]` | The scope memory hit its limit. The agent should prune entries or move them into nodes. |
-| `[osk new release — vX.Y.Z · this vault vA.B.C]` | A newer release is out. The same notice appears on your screen as a warning at every session start until the agent records that it has taken it in; the agent does that by itself, and the record reaches your other devices by sync. Ask the agent to update ([Keeping up to date](#keeping-up-to-date)); nothing is applied until you approve the changeset. |
-| `[osk check — validation failures: N · …]` | The engine checks the vault once a day, and the last check found notes that fail a validator. Your memory still works. You see the same notice on your screen when the failure is new or has changed. To fix it, ask your agent to “Clean up OSK”. |
-| `[osk partially active]` | OSK found a gap in this chat. Ask “Check OSK” to check the affected hook or MCP registration. `Possible timeout` means input arrived near the configured limit and the hook has no completion record. |
+| `[OSK info]` about a release | A newer release is available. Ask for the changes before [updating](#keeping-up-to-date). |
+| `[OSK warning]` about the last check | OSK found issues during its last check. You can continue working. To request repairs, ask “Clean up OSK”. |
+| Warning about missing replies | Keep the original chat and ask “Check OSK tracking in this chat”. |
+| App connection warning | Ask “Show OSK app status” to see which apps are connected and what to do next. |
 | Anything containing `diagnostic` | A hook step failed. Your work continues, and nothing was marked done. See [Troubleshooting](#troubleshooting). |
 
 ## Everyday commands

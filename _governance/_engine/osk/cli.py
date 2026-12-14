@@ -132,7 +132,7 @@ def _integration_cmd(vault: Vault, a) -> None:
             result = conversation_review.acknowledge(vault,
                 a.harness, a.conversation, data["through"], data["outcome"],
                 data["reason"], targets=data.get("targets"),
-                primary_scope=data.get("primary_scope"))
+                primary_scope=data.get("primary_scope"), lang=data.get("lang"), folder_tip=data.get("folder_tip"))
         else:
             result = conversation_capture.status(vault, a.harness, a.conversation)
         _emit(result)
@@ -261,10 +261,21 @@ def _fork_cmd(vault: Vault, a) -> None:
     sys.stdout.buffer.flush()
 
 
+def _display_cmd(vault: Vault, a) -> None:
+    from . import display
+    try:
+        data = display.configure(vault, language=a.language, app=a.app, folder_tip=a.folder_tip)
+    except (ValueError, OSError) as exc:
+        _refuse([str(exc)])
+    _emit({"language": data.get("language"), "mode": "fixed" if data.get("fixed") else "auto",
+           "folder_tips": {app: {"mode": tip["mode"], "shown": display.show_tip(data, app)}
+                           for app, tip in data.get("tips", {}).items()}})
+
+
 def _doctor_cmd(vault: Vault, a) -> None:
     """기본 명령은 연결을 점검한다. `--migrate`와 `--repair`는 즉시 적용하며
     둘 중 하나에 `--plan`을 더한 경우에만 해당 계획을 쓰기 없이 출력한다."""
-    from . import app_status, doctor
+    from . import app_status, display, doctor
     if a.current_app and not a.apps:
         _refuse(["Use --current-app only with --apps."])
     if a.verify and not a.harness:
@@ -273,7 +284,8 @@ def _doctor_cmd(vault: Vault, a) -> None:
         _refuse(["Use --plan with --migrate or --repair."])
     if a.apps:
         result = doctor.apps(vault, a.current_app)
-        rendered = app_status.text(result, a.apps)
+        language = display.preferences(vault).get("language") if a.apps == "auto" else a.apps
+        rendered = app_status.text(result, language or "en")
         if a.json:
             _emit({**result, "text": rendered})
         else:
@@ -732,7 +744,8 @@ _COMMANDS = {
     "search": _search_cmd, "view": _search_cmd, "search-index": _search_cmd, "check": _check_cmd,
     "rename": _rename_cmd,
     "integration": _integration_cmd, "growth": _growth_cmd, "organization": _organization_cmd,
-    "fork": _fork_cmd, "doctor": _doctor_cmd, "sm": _sm_cmd, "routing": _routing_cmd, "roots": _roots_cmd,
+    "display": _display_cmd, "fork": _fork_cmd, "doctor": _doctor_cmd, "sm": _sm_cmd,
+    "routing": _routing_cmd, "roots": _roots_cmd,
     "tidy": _tidy_cmd,
     "protect": _protect_cmd, "unprotect": _unprotect_cmd, "approve": _approve_cmd, "revert": _revert_cmd,
     "case": _case_cmd,

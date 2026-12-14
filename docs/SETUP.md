@@ -116,12 +116,19 @@ python _governance/_engine/scripts/setup.py --harness HOST --hooks-only --apply 
   함께 준다. 설정은 공유하며 해제할 때는 `--uninstall --harness codex`로 둘 다 해제한다.
   개별 앱의 첫 대화에서 연결을 검증한다. 기존 `--harness codex`와 호환된다.
 - **사용 현황.** 설치 결과의 `app_status`와 `python _governance/_engine/scripts/setup.py doctor --apps ko`는
-  같은 기준으로 앱마다 한 줄을 보여 준다. 영어는 `--apps`, 구조화된 출력은 `--apps --json`을 쓴다.
+  같은 기준으로 앱마다 한 줄을 보여 준다. `--apps`는 기기에 저장한 언어를 따르고,
+  영어로 한 번만 보려면 `--apps en`, 구조화된 출력은 `--apps --json`을 쓴다.
   `--current-app claude`처럼 질문한 앱을 표시할 수 있다. 이 표시는 판정에 영향을 주지 않는다.
   일반 `doctor --json`에도 전체 앱 요약이 포함된다. 앱별 첫 연결을 검증하는
   `doctor --harness HOST --verify`의 종료 기준은 그대로다.
   연결과 추적이 정상이어도 지원하는 fork가 준비되지 않으면 경고한다.
   Codex Desktop과 Kiro IDE는 fork 대상에서 제외한다. 앱 구분이 불확실하면 확인을 요청한다.
+- **표시 설정.** 일반 설치에 `--language ko` 또는 `--language en`을 더하면 선택이 없는 기기에만
+  초기 언어를 정한다. `display`로 현재 설정을 확인하고 `display --language ko|en|auto`로
+  고정하거나 자동으로 되돌린다. 자동 전환에는 서로 다른 대화의 판단 두 건이 필요하다.
+  `display --app antigravity --folder-tip off|on|auto`로 폴더 안내를 앱별로 조절한다.
+  자동 모드에서는 기존 대화 검토가 분명한 선호를 확인하면 30일간 해당 앱의 권유를 쉰다.
+  설정은 이 기기의 `.osk/display.json`에만 남으며 추적, 저장 위치, 경고에는 영향을 주지 않는다.
 - **하네스.** 이 기기에서 흔적(설정 폴더나 PATH의 CLI)이 있는 호스트를 잇는다 — Claude
   Code·Codex, 백그라운드 `agy` 검토를 지원하는 Antigravity(KV 캐시 승계 없음), 그리고 구독
   fork가 없는 Kiro(아래 'Kiro에 잇는다'·'Antigravity에 잇는다').
@@ -385,6 +392,7 @@ sh osk-cli.sh --help       # vault 루트의 런처 — 같은 것(Windows: .\os
 | `growth status` | 현재 대기량과 기간별 성장 근거를 구분하는 읽기 전용 보고서 — [분모·판독 한계](growth-status.md) |
 | `fork unseal` | 원본을 확인할 수 없는 과거 차단을 직접 검토한 사용자가 대화형 터미널에서만 해제한다. `--harness <이름>` 필수 |
 | `fork doctor` | 구독 fork 준비 점검 — 시작/입력 훅과 같은 판정과 근거, 상태·설정을 쓰지 않는다 (아래) |
+| `display` | 인자 없이 이 기기의 표시 설정을 조회한다. `--language ko`로 언어를 고정하고 `--language auto`로 자동 판단을 다시 켠다. `--app APP --folder-tip off`로 해당 앱의 폴더 권유만 끈다. |
 | `doctor` | 이 기기의 하네스 연결과 vault 이행 점검 — MCP·훅 등록, 훅 실행 기록, 문맥 전달, 판본, fork 판정, 남은 일괄 이행. 읽기만 한다 (아래). `--vault`는 vault 내용 점검 — 남은 이행, 기록 충돌, 검증기 위반, 허브 요약 점검, 로컬 의미 색인 상태(`의미 색인`), 대장 크기(`대장 크기`), 정기 검토의 잔재(재검토 후보·포착 막힘·scope 복구·정돈·보호영역 대기), 대화 검토 적체(예상 토큰과 `growth run --daily --backlog`). `doctor --help`에 `--plan`이 있으면 `--migrate`, `--repair`, `--repair unsourced`는 한 번에 적용한다. 미리 보려면 해당 명령에 `--plan`을 붙인다. `--told <표>`는 점검 실패 알림을 사용자에게 전했다고 적는다 — 사용자 화면이 없는 호스트에서 에이전트가 알림에 실린 명령 그대로 부른다. `--health`는 갱신이 앞뒤를 견주려고 읽는 상태(검증기 위반 전수, 남은 이행과 수리할 것의 수)를 JSON으로 낸다 — `checks`를 붙이면 이행과 수리는 세지 않는다 |
 | `organization plan` / `organization review` | 선택한 Scope·기존 Domain의 긴 노드 구간 검토와 참조·허브·분화 완료 확인 |
 | `sm show` / `sm write` | scope 기억 — SessionStart 훅 경로(아래) |
@@ -562,7 +570,7 @@ Windows Codex 앱은 `OpenAI/Codex/bin/<16자리 해시>/codex.exe`가 실제 �
 4. Claude fork는 원본과 CLI의 판본이 일치하는지 확인하고, 실행 뒤 `stdout.txt`의
    비-OSK `tool_use`를 사후 감사(`audit_claude_fork`)한다. 위반이 감지되면 검토 묶음을 거부하고
    `.osk/fork-containment.json`에 기록해 해당 하네스를 즉시 인세션 검토로 전환한다. 시작 훅은 새 차단과
-   재판정 변경을 한 번 알린다. 화면이 없는 호스트는 사용자에게 전하고 안내된 `doctor --told`로 확인한다.
+   재판정 변경을 한 번 알린다. 에이전트가 대신 전할 때는 사용자에게 알린 뒤 안내된 `doctor --told`로 확인한다.
    `overview`에도 차단된 호스트가 나온다. `doctor`의 `fork 봉쇄` 항목에서 실행 폴더와 적발 도구를 확인한다.
    - 기록 당시의 SHA-256과 같은 `stdout.txt`를 새 엔진이 재감사해 위반이 없을 때만 해제할 수 있다.
      이 기능을 지원하는 갱신기로 승인된 갱신을 마치면 그 기기에서만 자동 해제하고 결과를 보고한다.
@@ -960,7 +968,7 @@ python _governance/_engine/scripts/setup.py doctor --harness codex --verify
 비동기 포착 중에는 잠시 기다렸다가 다시 실행한다. 도구만 연결됨(`mcp_only`), 훅만 연결됨(`hooks_only`),
 등록·실행 누락이나 비활성화(`partial`), 미신뢰 또는 신뢰한 정의와의 불일치(`untrusted`),
 확인 대기(`pending`)에서는 1로 끝난다.
-기본 점검은 기존 종료코드를 유지한다. 시작·입력에서 반쪽 활성화를 알리면 화면이 없는 앱에서는
+기본 점검은 기존 종료코드를 유지한다. 시작·입력에서 활성화 경고를 에이전트가 전해야 할 때는
 안내문을 사용자에게 전한 뒤에만 지정된 `doctor --told` 명령을 실행한다.
 
 - **등록.** MCP 서버와 세 훅이 이 vault의 엔진 사본(`<vault>/_governance/_engine`)을
@@ -980,7 +988,7 @@ python _governance/_engine/scripts/setup.py doctor --harness codex --verify
   설정에서 확인한 제한 시간을 구분한다. 완료 기록 없이 첫 입력이 제한 시간 근처에 오면
   `Possible timeout`으로 표시한다. 실제 종료 원인은 호스트 로그로 확인한다.
   Codex에서는 같은 `turn_id`의 추가 입력에 종료 훅을 하나만 기다리고 첫 입력의 확인 코드와 MCP 검증 결과를 유지한다.
-  `[osk partially active]`는 해당 대화에서만 알린다. `Hook history`에는 보관 중인 대화에서
+  대화 추적이나 기억 접근이 불완전하다는 경고는 해당 대화에서만 알린다. `Hook history`에는 보관 중인 대화에서
   아직 해소되지 않은 누락 건수와 마지막 관측 시각을 표시한다. 새 대화에서 검증이 끝나도
   앞선 대화의 기록은 남는다.
   Codex는 가능하면 `hooks/list`에서 등록 위치와 matcher별로 현재 해시와 신뢰·활성 여부를 대조한다.
@@ -2114,7 +2122,7 @@ python3 _governance/_engine/scripts/recover.py --apply
 - **전달.** 문제가 있으면 세션 시작과 일반 `overview`의 `health`에 알린다. `verdict`는 검증기 판정이며
   측정 상태(`measurement`)와 사용 경고(`alerts`)를 함께 본다. 포착 차단과 의존성 누락은 먼저 알린다.
   사용자 화면에는 항목 또는 건수가 바뀌었을 때만 표시한다. 훅은 `systemMessage` 출력과 버퍼 비우기가
-  성공한 뒤에만 전달을 기록한다. 사용자 화면이 없는 앱에서는 에이전트가 사용자에게 한 줄로 전한 뒤
+  성공한 뒤에만 전달을 기록한다. 화면이 없거나 번역이 필요하면 에이전트가 사용자에게 알린 뒤
   안내된 `doctor --told <표>`를 실행한다. 그 사이 결과가 바뀌면 새 알림은 그대로 남는다.
 
 **새 릴리스 알림** (`osk.update_check`). 인스턴스는 정본의 새 정식 릴리스를 스스로
@@ -2130,16 +2138,15 @@ python3 _governance/_engine/scripts/recover.py --apply
 - **비교.** 판본은 갱신 저널(`current`)에서 매번 다시 읽는다. 다른 기기가 갱신하고 그
   저널이 동기화로 들어오면 확인을 다시 하지 않아도 알림이 사라진다.
 - **알림.** 새 릴리스가 있으면 에이전트가 받았다고 기록할 때까지 세션 시작마다 알린다.
-  Claude Code·Codex에서는 세션 시작 훅이 사용자 화면에 경고(`systemMessage`)를 띄우고,
-  에이전트 문맥에 `[osk 새 릴리스 — …]`와 갱신 명령·받음 기록 명령을 싣는다. 출처가 GitHub
-  저장소이면 두 자리 모두 그 판의 릴리스 노트 주소를 싣는다 — 메이저 판이면 노트 머리가
-  이행 안내를 가리킨다. 사용자 화면만의 자리가 없는 Kiro·Antigravity에서는 에이전트가
-  사용자에게 한 줄로 전하게 한다. 입력 훅은 싣지 않는다. `overview`는 새 릴리스가 있는 동안
+  Claude Code·Codex에서 표시 언어가 영어면 시작 훅이 사용자 화면에 직접 표시한다.
+  언어 미정, 한국어 또는 Kiro·Antigravity에서는 에이전트가 사용자에게 전한다.
+  에이전트용 문맥에는 갱신 명령과 받음 기록 명령을 싣는다. 출처가 GitHub 저장소이면
+  릴리스 노트 주소도 포함한다. 입력 훅은 싣지 않는다. `overview`는 새 릴리스가 있는 동안
   `update` 필드(`latest`·`current`·`how`, GitHub 출처면 `notes`)를 싣고, 받음 기록이 없으면
   `notify`를, 있으면 `acked`를 더한다 — 훅이 없는 MCP 클라이언트도 이 길로 안다. 정기
   실행과 fork의 `overview`는 사용자에게 닿지 않으므로 `notify`를 싣지 않는다. `status`는
   언제나 `update`에 판본과 마지막 확인을, 새 릴리스가 있으면 `acked`를 싣는다.
-- **받음 기록.** 에이전트는 알림을 받으면(사용자 화면이 없는 호스트에서는 사용자에게 전한
+- **받음 기록.** 에이전트는 알림을 받으면(전달을 맡았을 때는 사용자에게 전한
   뒤) 스스로 `osk.update --ack <새 판>`을 실행한다 — 사용자의 확인을 묻지 않는다. 지금 알리는
   판이 아니면 거부하고, 다른 선택지와 함께 쓰지 않는다. 기록은 이 기기(Git 디렉터리의
   `osk-release-ack.json`)와 동기화 대장 `_ledger/release.jsonl` 두 곳에 남아, 한 기기에서

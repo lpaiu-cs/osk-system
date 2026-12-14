@@ -123,8 +123,9 @@ class HookCases:
                         assert ('shared memory sentinel' in text) == (n == 9), (n,text)
                         assert n == 9 or 'scope_memory(session="own")' in text, text
                     elif n == 1:
-                        assert text.startswith('[osk capture pending — ValueError: copied native round ID'), (n,text)
-                        assert '\\n' not in text and 'shared memory sentinel' not in text, (n,text)
+                        assert '[osk capture pending — ValueError: copied native round ID' in text, (n,text)
+                        assert 'Check OSK tracking in this chat' in text and 'Show OSK app status' not in text, text
+                        assert text.count('Relay once') == 1 and 'shared memory sentinel' not in text, (n,text)
                     else:
                         # The same wait is said once; `integration status` keeps it (#192).
                         assert text == '', (n,text)
@@ -289,9 +290,13 @@ class HookCases:
             # The worker's failure lands after its Stop: the next Stop says it once, as the input hook does.
             native.write_text(native.read_text(encoding='utf-8').replace('"u1"', '"u0"'), encoding='utf-8')
             rg.after_hook(VAULT, more[0])
-            said = [run(stop, 'Stop', n)[0] for n in (5, 6)]
-            assert 'capture diagnostic' in said[0] and 'prefix changed' in said[0] and not said[1], said
-            assert said[0].count('ValueError:') == 1, said
+            from osk import display
+            display.configure(VAULT, language='ko')
+            assert not run(stop, 'Stop', 5)[0]  # Keep the warning for the next input.
+            display.configure(VAULT, language='en')
+            said = [run(stop, 'Stop', n)[0] for n in (6, 7)]
+            assert 'Check OSK tracking in this chat' in said[0] and 'prefix changed' not in said[0] and not said[1], said
+            assert 'ValueError:' not in said[0], said
         ''')
 
     def test_input_hook_imports_no_yaml_or_tz_data(self):
