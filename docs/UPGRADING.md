@@ -7,7 +7,19 @@ listed below. Routine updates are covered in
 [Getting started, Keeping up to date](GETTING-STARTED.md#keeping-up-to-date)
 and in [SETUP](SETUP.md) (Korean).
 
-## Check the installed command before applying changes
+## From v6.3 to v6.4
+
+v6.4.0 changes setup, app checks and updates. Keep your existing vault.
+Review the changes to the Bylaws and Mechanism covering project selection,
+update approval and connection handling. The Constitution is unchanged.
+
+After upgrading, reconnect OSK in each app and ask **“Is OSK working?”**
+In each app that needs a new chat check, send **“Verify OSK activation”**
+as the first message of a new chat. Ask **“Is OSK working?”** after the
+first reply. If sign-in is recommended, ask **“Help me sign in to the CLI”**.
+Sign in privately, then say **“I'm signed in”** for a fresh check.
+
+### Check the installed command before applying changes
 
 For a preview, omit `--apply` from setup and update. The new installer can
 apply immediately and record the baseline for the requested release.
@@ -34,7 +46,7 @@ verification, the tools switch environments and keep the original `.venv`
 and registered launch paths. Both `doctor` and `--hooks-only` can still use
 the old environment without reinstalling if the required imports work.
 
-## Check the MCP connection after upgrading
+### Check the MCP connection after upgrading
 
 Reconnect the OSK MCP server once in each app when coming from an engine
 without worker reload support or if `restart_required: true` signals a
@@ -46,7 +58,7 @@ Refresh `tools/list` or reconnect. Check the new arguments and defaults
 before sending a new request. After `worker_lost`, check the vault before
 repeating a write. Never retry automatically.
 
-## Codex side chats
+### Codex side chats
 
 After updating the engine, check each device that uses Codex. An older
 updater may omit the `codex_setup` section of the health report.
