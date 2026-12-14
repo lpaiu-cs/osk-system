@@ -48,8 +48,42 @@ from .harness.base import engine_dir
 from .vault import Vault
 
 
-def _attach_workflow_warning(vault: Vault, rep: dict) -> dict:
-    """개인 vault에 정본 전용 워크플로가 남아 있으면 갱신 보고(계획·확인·적용)에 경고를 싣는다."""
+def _reload_report(rep: dict, engine: Path, previous_rev: str, previous_protocol: int | None) -> None:
+    """Only compare the two endpoints under the mutation lock. The live proxy checks tool schemas."""
+    rep["engine_rev"] = epoch.measure_at(engine)
+    changed = previous_rev != rep["engine_rev"] or any(s.get("environment_updated") for s in rep.get("steps", [rep]))
+    if not changed and previous_rev == epoch.UNKNOWN:
+        # No measurable engine in a documentation-only vault, or an unreadable installation.
+        changed = any(path.startswith(update_plan.ENGINE_PREFIX) and "/tests/" not in path
+                      and path.endswith((".py", "/requirements.txt", "/constraints.txt"))
+                      for key in ("add", "update", "remove") for path in rep[key])
+    if not changed:
+        rep.update(restart_required=False, worker_reload="not_needed", note="No MCP worker reload is needed.")
+        return
+    protocol = epoch.proxy_protocol(engine)
+    if previous_protocol == 0:
+        reason, why = "proxy_not_installed", "The previous MCP server did not support worker reloads."
+    elif protocol == 0:
+        reason, why = "proxy_removed", "This release removes the MCP proxy."
+    elif previous_protocol is None or protocol is None:
+        reason, why = "proxy_protocol_unknown", "MCP proxy compatibility could not be verified."
+    elif previous_protocol != protocol:
+        reason, why = "proxy_protocol_changed", "The MCP proxy protocol has changed."
+    else:
+        rep.update(restart_required=False, worker_reload="pending",
+                   note="The MCP proxy will check and reload the worker on the next request.")
+        return
+    rep.update(restart_required=True, worker_reload="restart_required", restart_reason=reason,
+               note=f"{why} Restart the MCP server in each connected app.")
+
+
+def _public_report(vault: Vault, rep: dict) -> dict:
+    """Keep legacy restart hints in internal hop comparisons only. Add local workflow warnings."""
+    if not rep.get("applied"):
+        rep.pop("restart_required", None)
+    for step in rep.get("steps", []):
+        step.pop("restart_required", None)
+        step.pop("note", None)
     leftover = update_state.canonical_workflows(vault, require_history=False)
     if not leftover:
         return rep
@@ -87,7 +121,7 @@ def run(vault: Vault, source: str | None = None, ref: str | None = None,
         return report
 
     if not apply:
-        return _attach_workflow_warning(vault, plan())
+        return _public_report(vault, plan())
     reviewed = None
     # Consume the exception ticket before fetching again. Even a failed fetch
     # takes the one retry. Setup never issues, borrows or discards such a ticket.
@@ -108,7 +142,7 @@ def run(vault: Vault, source: str | None = None, ref: str | None = None,
                         or baseline_review_id != reviewed):
                     raise update_state.UpdateError("Baseline changed or requires separate update review. Rerun setup.")
             elif preview["approval_reasons"] and prior != reviewed:
-                return _attach_workflow_warning(vault, _request_approval(vault, preview))
+                return _public_report(vault, _request_approval(vault, preview))
         if before_apply is not None:
             before_apply()
     elif baseline_review_id is not None:
@@ -135,10 +169,12 @@ def run(vault: Vault, source: str | None = None, ref: str | None = None,
                 pass                    # 저널이 손상돼 기록을 못 남겨도 **파일
                                         # 복구는 유효하다**. 손상 자체는 아래
                                         # 정상 경로의 엄격 판독이 보고한다.
+        engine = engine_dir(vault)
+        previous_rev, previous_protocol = epoch.measure_at(engine), epoch.proxy_protocol(engine)
         rep = _run_locked(vault, source, ref, bundle, True, adopt, reviewed, direct=True,
                           baseline=baseline_review_id is not None)
         if rep.get("applied"):
-            rep["engine_rev"] = epoch.measure_at(engine_dir(vault))
+            _reload_report(rep, engine, previous_rev, previous_protocol)
         if recovered:
             rep["recovered"] = recovered
     if daemon:
@@ -151,7 +187,7 @@ def run(vault: Vault, source: str | None = None, ref: str | None = None,
             "question": ("Would you like me to check automatic capture and how many conversations are "
                          "waiting for review? I’ll leave your notes unchanged and won’t start any reviews."),
         }
-    return _attach_workflow_warning(vault, rep)
+    return _public_report(vault, rep)
 
 
 CONFIRMATION = "osk-update-confirmation.json"   # 기기 로컬 확인표 {review_id, at}
@@ -187,7 +223,7 @@ def _request_approval(vault: Vault, report: dict) -> dict:
     local = any(hop["governance"].get("base") and (hop["governance"].get("unattested")
                 or hop["governance"]["state"] == "pending") for hop in report.get("steps", [report]))
     return dict(report, ok=False, approval_required=True, instruction=(
-        "Stop here. Explain to the user what this update changes and why the harness must be restarted, "
+        "Stop here. Explain to the user what this update changes, "
         "then ask for explicit approval again. Prior approval of the implementation or release does not "
         "cover this update. Do not retry automatically until the user approves. To apply the update, run "
         "the same command once more within an hour of this report. If using --review-id, pass the ID "
@@ -195,7 +231,7 @@ def _request_approval(vault: Vault, report: dict) -> dict:
         "and restarts it when finished. If the release or local changeset changes, or if the update fails, "
         "ask for confirmation again. Tell the user that the update also rechecks blocked background reviews "
         "on this device. A block is lifted automatically only if the same recorded run log passes the new "
-        "checks. After the update, restart the MCP server in every connected harness."
+        "checks. After the update, check restart_required to see whether the MCP server must be restarted."
         + (" No version was specified. Review the selected version and all intermediate changes."
            if "version_not_specified" in report["approval_reasons"] else "")
         + _PROTECT_NOTE.get(report.get("governance", {}).get("protect"), "")
@@ -480,7 +516,8 @@ def _run_locked(vault: Vault, source: str | None, ref: str | None, bundle: str |
         except (OSError, ValueError, update_state.UpdateError) as error:
             withdraw(vault)
             installed = update_state.current_version(vault)
-            raise update_state.UpdateError(
+            failure = update_env.DependencyError if isinstance(error, update_env.DependencyError) else update_state.UpdateError
+            raise failure(
                 f"Update to {report['version']} stopped (currently recorded version: {installed}): {error}") from error
 
 
@@ -531,6 +568,8 @@ def _step(vault, tree, self_tag, current, apply, adopt, reviewed, *, origin=None
             "that file:\n  " + "\n  ".join(side_collide[:10]))
     governance = _governance_review(vault, tree, p, side_write, ad_write, targets, rel)
     out["governance"] = governance
+    # Published entry updaters compare this exact plan. Replace the legacy
+    # field only in the outer result, after both review and route replay.
     out["restart_required"] = True
     out["attestation"] = attest_id
     out["layout"] = vault.space_roots
@@ -546,7 +585,10 @@ def _step(vault, tree, self_tag, current, apply, adopt, reviewed, *, origin=None
     if reviewed != out["review_id"]:
         return _changed(vault, out, baseline)
     _require_journal(vault)
-    prepared = None if rehearsal else update_env.prepare(vault, tree)
+    try:
+        prepared = None if rehearsal else update_env.prepare(vault, tree)
+    except (OSError, ValueError, update_state.UpdateError) as exc:
+        raise update_env.DependencyError(str(exc)) from exc
     if prepared is not None:
         # External editors need not honour our lock during a long pip install.
         again = _step(vault, tree, self_tag, current, False, adopt, None,
@@ -568,12 +610,13 @@ def _step(vault, tree, self_tag, current, apply, adopt, reviewed, *, origin=None
         touch.append(posix_rel(approvals.ledger_path(vault), vault.root))
     if prepared is not None:
         if canon_rel(vault.root, update_env.POINTER) != update_env.POINTER:
-            raise update_state.UpdateError("The local environment pointer must stay inside the vault.")
+            raise update_env.DependencyError("The local environment pointer must stay inside the vault.")
         touch.append(update_env.POINTER)
     update_txn.txn_begin(vault, txn, v, touch)
     ledger_append(update_state.journal_path(vault), {"kind": "begin", "txn": txn,
                                    "version": v, "adopt": bool(adopt)})
     applied, removed, sidecars, made_skel = [], [], [], []
+    failure = update_state.UpdateError
     try:
         for local, side in ad_write:      # **덮기 전에** 로컬을 옆에 남긴다
             update_txn.write_atomic(vault.root / side, local)
@@ -605,6 +648,7 @@ def _step(vault, tree, self_tag, current, apply, adopt, reviewed, *, origin=None
                               f"osk.update {v}; user confirmation: {reviewed}",
                               expect_work=governance["after"], _locked=True)
         if prepared is not None:
+            failure = update_env.DependencyError
             update_env.activate(vault, prepared)
             out["environment_updated"] = True
     except (OSError, ValueError, update_state.UpdateError) as e:
@@ -612,7 +656,7 @@ def _step(vault, tree, self_tag, current, apply, adopt, reviewed, *, origin=None
         ledger_append(update_state.journal_path(vault),
                       {"kind": "rollback", "txn": txn, "version": v,
                        "why": str(e)[:200]})
-        raise update_state.UpdateError(f"Could not apply the update — all changes were rolled back: {e}")
+        raise failure(f"Could not apply the update — all changes were rolled back: {e}") from e
 
     _journal_done(vault, txn, v, p, applied, removed, sidecars, attest_id)
     # 커밋 기록의 **디렉터리 엔트리**까지 내구화한 뒤에만 표식을 지운다 —
@@ -624,9 +668,7 @@ def _step(vault, tree, self_tag, current, apply, adopt, reviewed, *, origin=None
                removed=removed, sidecars=sidecars, skel_created=made_skel,
                governance_accepted=bool(accept_governance),
                governance_protected=("established" if establish
-                                     else governance.get("protect")),
-               note=("If the engine was updated, restart all running MCP servers. The update automatically "
-                     "stops and restarts this device's sync daemon (daemon)."))
+                                     else governance.get("protect")))
     return out
 
 
@@ -717,6 +759,12 @@ def main(argv=None):
         return
     try:
         rep = _run_measured(vault, a)
+    except update_env.DependencyError as e:
+        print(json.dumps(dict(ok=False, applied=False, error=str(e), restart_required=True,
+                              restart_reason=e.restart_reason, worker_reload="restart_required",
+                              note="Resolve the dependency error, retry the update, then restart the MCP server."),
+                         ensure_ascii=False, indent=2))
+        raise SystemExit(1)
     except update_state.UpdateError as e:
         sys.exit(f"[Aborted] {e}")
     print(json.dumps(rep, ensure_ascii=False, indent=2))

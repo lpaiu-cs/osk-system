@@ -23,6 +23,12 @@ _START = "import sys; sys.path.insert(0,sys.argv[1]); import osk.cli,mcp_server"
 _HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
+class DependencyError(update_state.UpdateError):
+    """An approved update failed to prepare or select its local environment."""
+
+    restart_reason = "dependency_update_failed"
+
+
 def python(vault: Vault) -> Path:
     """Use this device's generation for a new process, including intermediate releases."""
     try:

@@ -28,6 +28,17 @@ The new updater stages changed dependencies locally. On the first upgrade
 from an older updater, and on devices that only pulled files, use the new
 setup script to check the environment. Keep the registered `.venv` in place.
 
+## Check the MCP connection after upgrading
+
+Reconnect the OSK MCP server once in each app when coming from an engine
+without worker reload support or if `restart_required: true` signals a
+protocol mismatch. Fix dependency failures and complete the upgrade before
+reconnecting. For `worker_reload: pending`, keep the connection open and call
+`overview`. Look for a higher `worker_generation`, `worker_reload: reloaded`
+and `engine_stale: false`. If you see `schema_not_refreshed`, refresh
+`tools/list` or reconnect. After `worker_lost`, check the vault before
+repeating a write. Never retry automatically.
+
 ## Codex side chats
 
 After updating the engine, check each device that uses Codex. An older

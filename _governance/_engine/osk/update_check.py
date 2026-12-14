@@ -241,7 +241,7 @@ def _how(vault: Vault, latest: str) -> str:
             "(`docs/UPGRADING.md`) — even minor releases can include post-update steps. " if notes else "")
     return (f"Update only at the user's request. {read}If this vault is used on multiple devices, update it "
             "on just one. If another device has already updated the vault, this notice will disappear after "
-            "sync. In that case, check this device’s environment before restarting the server and daemon. "
+            "sync. In that case, check this device’s environment and the sync daemon. "
             "For a general update request, preview without --apply, show the version and changes "
             "including governance and intermediate releases, and wait for the user's approval. "
             f"Only if the user reviewed and requested {latest}, run "
@@ -249,8 +249,8 @@ def _how(vault: Vault, latest: str) -> str:
             "This can apply immediately. When applying a preview, append --review-id with its review_id. "
             "If the report requests approval "
             "(exit 2), explain the changes and get the user's explicit approval before retrying. "
-            "For the procedure and follow-up steps "
-            "(session restart, requirements, commit, and other devices), see the Update section in this "
+            "After applying, check restart_required. A pending worker reload runs on the next MCP request. "
+            "For follow-up steps (requirements, commit, and other devices), see the Update section in this "
             f"vault's `{vault.root / 'docs' / 'OPERATE-AGENT.md'}`.")
 
 

@@ -27,6 +27,7 @@
 """
 from __future__ import annotations
 
+import ast
 import hashlib
 import os
 from pathlib import Path
@@ -83,6 +84,44 @@ def engine_files(root: Path | None = None) -> list[Path]:
     if not out:
         raise OSError(f"No engine `.py` files found in {root} — cannot determine the engine version")
     return sorted(out, key=lambda p: p.relative_to(root).as_posix())
+
+
+def proxy_protocol(engine: Path) -> int | None:
+    """Read one positive literal marker without executing the proxy. Zero means absent, None unknown."""
+    try:
+        body = ast.parse((engine / "mcp_proxy.py").read_bytes()).body
+    except FileNotFoundError:
+        return 0
+    except (OSError, ValueError, SyntaxError, RecursionError):
+        return None
+    values = [node.value for node in body if isinstance(node, ast.Assign)
+              and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
+              and node.targets[0].id == "PROXY_PROTOCOL"]
+    if len(values) == 1 and isinstance(values[0], ast.Constant):
+        value = values[0].value
+        if type(value) is int and value > 0:
+            return value
+    return None
+
+
+def metadata() -> tuple:
+    """Cheap change hint for a resident stdio connection. Never authorizes a write."""
+    rows = []
+
+    def visit(folder):
+        with os.scandir(folder) as entries:
+            for item in entries:
+                if item.is_dir(follow_symlinks=False):
+                    if item.name not in _SKIP_DIRS:
+                        visit(item.path)
+                elif item.name.endswith(".py") or (folder == ENGINE_ROOT and item.name in
+                                                    ("requirements.txt", "constraints.txt")):
+                    info = item.stat()
+                    rows.append((item.path, info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_ino))
+
+    visit(ENGINE_ROOT)
+    pointer = env_boot.pointer(ENGINE_ROOT.parent.parent)
+    return tuple(sorted(rows)), pointer.read_bytes() if pointer.is_file() else None
 
 
 def _digest(root: Path | None = None) -> str:

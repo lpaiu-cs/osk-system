@@ -25,12 +25,12 @@ from .vault import Vault
 
 def txn_dir(vault: Vault) -> Path:
     """크래시-안전 트랜잭션 영역(비동기화)"""
-    return vault.root / ".osk" / "txn"
+    return vault.update_manifest.parent
 
 
 def txn_manifest(vault: Vault) -> Path:
     """존재 = 미완료 트랜잭션(복구 대상)"""
-    return txn_dir(vault) / "manifest.json"
+    return vault.update_manifest
 
 
 def txn_backup(vault: Vault) -> Path:

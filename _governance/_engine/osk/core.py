@@ -176,6 +176,10 @@ class mutation_lock:
         self._f = open(path, "w")
         lock_exclusive(self._f)
         try:
+            # A worker may have been admitted before an installer crashed while
+            # holding this lock, even if no engine file has changed yet.
+            if self.vault.update_manifest.exists():
+                raise StaleEngineError("Recover the interrupted update first — nothing was written")
             _fence()
         except BaseException:
             # `__enter__`가 던지면 `with`는 `__exit__`를 부르지 않는다 —

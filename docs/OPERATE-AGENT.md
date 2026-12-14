@@ -70,8 +70,8 @@ these commands with the vault's paths filled in; that line works as it is.
 
 Update only at the user's request. Apply a shared vault update on one device.
 On other devices, pull the changes, check the local Python environment and
-restart host sessions. Use the installed engine's help for the commands
-below. **An apply command may change files on its first run.**
+verify each MCP connection as in step 6. Use the installed engine's help for
+the commands below. **An apply command may change files on its first run.**
 
 1. **Identify the release.** Preview with `osk.update` without `--apply`.
    For a specific tag use `osk.update --to vX.Y.Z`. A configured `pin` may
@@ -129,17 +129,27 @@ below. **An apply command may change files on its first run.**
    `journalctl --user -u osk-sync-<tag>.service`. `<tag>` is the suffix of the
    registration's name. `setup.py --apply --sync` does not restart an existing
    registration: it reports `keep`.
-6. **Afterwards**, tell the user to restart every host session that uses osk:
-   until then, writes are refused with `Loaded version … ≠ version on disk` (the running
-   server still has the old engine). An updater with `apply_policy` set to
-   `verified-release` checks dependencies and stages a separate environment
-   when needed. If preparation fails, the previous installation stays in place.
-   For an older updater or a device that only pulled files, follow the new
-   release's setup instructions to check dependencies on this device.
-   Then commit (`git add -A`,
-   `git commit -m "Update osk-system to <version>"`) and push if there is a
-   remote. Confirm that the final report has `applied: true` and its `version`
-   matches the requested tag. In this report `current` is the previous version.
+6. **Verify the update and each MCP connection.** If `restart_reason` is
+   `dependency_update_failed`, stop, resolve the environment problem, review
+   and apply again, then reconnect. Check the final report for `applied: true`
+   and the requested `version`. Here `current` is the previous version.
+   On devices using an older updater or receiving files by pull, check
+   dependencies with the updated setup script first.
+
+   - `worker_reload: not_needed` requires no action. For `pending`, keep the
+     connection open. The next MCP request triggers the reload. Call
+     `overview` and verify that `worker_generation` advanced,
+     `worker_reload` is `reloaded` and `engine_stale` is `false`.
+   - Reconnect the OSK MCP server once when upgrading from a server without
+     worker reload support, or if `restart_required: true` reports a proxy
+     or protocol issue. A fresh connection can report `ready`.
+   - A tool change notification alone does not confirm discovery. For
+     `schema_not_refreshed`, refresh `tools/list` or reconnect if the host
+     cannot refresh it. For `worker_lost`, inspect the vault before deciding
+     what remains to do. **Never automatically retry a write.**
+
+   Then commit (`git add -A`, `git commit -m "Update osk-system to <version>"`)
+   and push if there is a remote.
 7. **Read `health` in the apply report.** The apply checks the vault just
    before and just after it writes, each time with the engine installed in
    the vault at that moment, and compares the two. An update never edits

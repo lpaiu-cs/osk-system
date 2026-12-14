@@ -66,6 +66,8 @@
   "vault_sync": 5
  },
  "late_loads": {
+  "mcp_process": [],
+  "mcp_proxy": [],
   "mcp_server": [],
   "sync_daemon": []
  }
