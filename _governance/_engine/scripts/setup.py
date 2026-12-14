@@ -44,10 +44,12 @@ def main() -> int:
     py = venv_python(root)
     vault = Vault.open(root)
     local = ENGINE == vault.root / update_env.ENGINE
-    usable = update_env.compatible(vault) if local else update_env.ready(py)
+    hooks_only = "--hooks-only" in args
+    doctor = args[:1] == ["doctor"]
+    allow_legacy = hooks_only or doctor or "--uninstall" in args
+    usable = update_env.compatible(vault, allow_legacy=allow_legacy) if local else update_env.ready(py)
     if not py.is_file() or not usable:
-        hooks_only = "--hooks-only" in args
-        if hooks_only or args[:1] == ["doctor"] or not {"--apply", "--interactive"} & set(args):
+        if hooks_only or doctor or not {"--apply", "--interactive"} & set(args):
             state = "incomplete" if py.is_file() else "missing"
             out = {"ok": False, "venv": str(root / ".venv"), "state": state,
                    "next": ("Repair the vault's .venv before adding hooks. Run regular setup separately."
@@ -68,7 +70,7 @@ def main() -> int:
     elif local:
         py = env_boot.selected(vault.root)
     env = {**os.environ, "OSK_VAULT_ROOT": str(root), "PYTHONPATH": str(ENGINE), "PYTHONUTF8": "1"}
-    module = ["osk.cli", "doctor", *args[1:]] if args[:1] == ["doctor"] else ["osk.setup", *args]
+    module = ["osk.cli", "doctor", *args[1:]] if doctor else ["osk.setup", *args]
     return subprocess.run([str(py), "-m", *module], env=env, cwd=str(root)).returncode
 
 

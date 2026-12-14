@@ -210,10 +210,10 @@ def main():
         assert (root / fresh_long["path"]).name == "record.txt"
         assert "_cited" in Path(fresh_long["path"]).parts
 
-        # A failed rename keeps old bytes; retry converges without changing rounds.
+        # A failed move keeps old bytes; retry converges without changing rounds.
         crash = base / "crash.md"
         put(crash, raw.round_block(1, "q", "a").encode())
-        with mock.patch.object(Path, "rename", side_effect=OSError("injected rename failure")):
+        with mock.patch.object(raw.ml, "move_file", side_effect=OSError("injected move failure")):
             reject(raw.consolidate, VAULT, apply=True)
         assert crash.is_file()
         raw.consolidate(VAULT, apply=True)

@@ -194,6 +194,57 @@ class MigrationLedgerTests(unittest.TestCase):
             assert src.exists() and not src.with_suffix('.txt').exists() and not events.exists()
         """)
 
+    def test_citation_migration_rechecks_git_and_holds_only_ignored_destinations(self):
+        run_case(r"""
+            import subprocess
+            from unittest import TestCase
+            from osk import raw
+            from osk.errors import WriteError
+            def git(*args):
+                subprocess.run(['git', *args], cwd=VAULT.root, check=True, capture_output=True)
+            git('init', '-q')
+            src = VAULT.root / '_cited/old.md'
+            src.parent.mkdir(exist_ok=True)
+            src.write_bytes(raw.round_block(1, 'ask', 'response').encode())
+            git('add', '--', rel(src))
+            plan, code = doctor.migrate(VAULT, plan_only=True)
+            targets = dict(plan['plan']['migrations'])[doctor.V52]
+            (VAULT.root / '.gitignore').write_text('_cited/.records/old.txt\n')
+            with TestCase().assertRaises(WriteError):
+                raw.consolidate(VAULT, apply=True, expect=targets)
+            view, code = doctor.migrate(VAULT, plan_only=True)
+            assert code == 0 and 'Git' in view['held'][0]['reason'] and not view['plan']['migrations'], view
+            assert src.is_file() and not events.exists()
+            src.with_name('other.md').write_bytes(src.read_bytes())
+            report, code = doctor.migrate(VAULT)
+            assert code == 1 and report['held'] == view['held'], report
+            assert src.is_file() and not (src.parent / '.records/old.txt').exists()
+            assert (src.parent / '.records/other.txt').read_bytes() == src.read_bytes()
+            assert [e['source'] for e in core.ledger_read(events)] == ['_cited/other.md']
+        """)
+
+    def test_citation_migration_resumes_only_the_same_physical_file(self):
+        run_case(r"""
+            import os
+            from osk import raw
+            original = raw.round_block(1, 'ask', 'response').encode()
+            for folder, name in (('_cited', 'root'), ('00_Scope/W1/_raw', 'legacy')):
+                src = VAULT.root / folder / f'{name}.md'
+                dst = VAULT.root / '_cited/.records' / f'{name}.txt'
+                src.parent.mkdir(parents=True, exist_ok=True)
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                src.write_bytes(original)
+                dst.write_bytes(original)
+                assert raw.consolidate(VAULT, apply=True)['conflicts'] and src.exists()
+                dst.unlink()
+                os.link(src, dst)
+                view, code = doctor.migrate(VAULT, plan_only=True)
+                assert code == 0 and view['plan']['migrations'] and src.samefile(dst), view
+                report, code = doctor.migrate(VAULT)
+                assert code == 0 and report['applied'][0]['count'] == 1, report
+                assert not src.exists() and dst.read_bytes() == original
+        """)
+
     def test_same_day_writes_reserve_old_names_and_finish_interrupted_moves(self):
         run_case(r"""
             import os

@@ -551,7 +551,7 @@ def _migrations(vault: Vault) -> list[tuple[str, object, object]]:
     옮긴 기록은 거기서 추적되지 않아 그 항목이 보류된다. 앞 이행이 만든 표기는 뒤 이행이 받는다."""
     return [(V54, lambda: em.plan(vault)["nodes"],
              lambda targets: em.apply(vault, expect=targets)),
-            (V52, lambda: raw.consolidate(vault)["files"],
+            (V52, lambda: raw.consolidate(vault),
              lambda targets: raw.consolidate(vault, apply=True, expect=targets)),
             (V56, lambda: em.heading_plan(vault),
              lambda targets: em.heading_apply(vault, expect=targets)),
@@ -568,10 +568,12 @@ MIGRATE_FIX = ("Preview with `osk doctor --migrate --plan`. "
                "Run `osk doctor --migrate` to apply the current migrations immediately.")
 
 
-def _targets(name: str, rows: list[dict], holds: dict[str, dict]) -> list[list[str]]:
+def _targets(name: str, rows: list[dict] | dict, holds: dict[str, dict]) -> list[list[str]]:
     """같은 계획에서 확인할 대상과 필수 이행 보류를 함께 추린다."""
     if name == V52:
-        return [[m["from"], m["hash"]] for m in rows]
+        for item in rows["held"]:
+            holds[item["path"]] = {**item, "migration": name}
+        return [[m["from"], m["hash"]] for m in rows["files"]]
     em.collect_holds(holds, name, rows)
     return [[n["path"], n["before"]] for n in rows if n["new"] is not None]
 
@@ -661,7 +663,7 @@ def migrate(vault: Vault, *, plan_only: bool = False) -> tuple[dict, int]:
             result = apply([[p, after.get(p, h)] for p, h in targets[name]])
             after.update(result.pop("after", {}))
             done.append({"migration": name, **result})
-    remaining_holds = em.migration_holds(vault)
+    remaining_holds = em.migration_holds(vault) + [h for h in holds if h.get("migration") == V52]
     report, code = _held_migrate_result(done, remaining_holds) if remaining_holds else ({"ok": True, "applied": done}, 0)
     return {**report, "review_id": _review_id(plan)}, code
 
@@ -914,11 +916,12 @@ def _checked(vault: Vault, read_tools) -> tuple:
     started = time.time()       # 결과는 재기 시작한 시각으로 가린다 — 늦게 끝난 옛 점검이 이것을 덮지 않는다
     rep = validate.run(vault, read_tools)
     plans = _due(vault)
+    queue = []  # Keep cursors for the detailed report only. Never cache them in the health record.
     usage = health_check.collect(vault, started,
                                  {k: n for k, n in plans[0] if isinstance(n, int)},
-                                 {k: n for k, n in plans[0] if isinstance(n, str)})
+                                 {k: n for k, n in plans[0] if isinstance(n, str)}, queue=queue)
     health_check.record(vault, rep["verdict"], rep["fail_counts"], started, usage=usage)
-    return rep, plans, usage
+    return rep, plans, usage, queue
 
 
 def told(vault: Vault, said: str) -> dict:
@@ -981,10 +984,10 @@ def _blocked_items(kinds: list[dict]) -> list[dict]:
     return items
 
 
-def _backlog_items(vault: Vault, stuck: list[dict]) -> list[dict]:
+def _backlog_items(vault: Vault, stuck: list[dict], queue=None) -> list[dict]:
     """대화 검토 적체 — 정기 실행이 지금 검토할 수 있는 것과, 포착이 막혀 그 수에 들지 못한 것."""
     try:
-        b = growth_daily.backlog(vault, stuck)
+        b = growth_daily.backlog(vault, stuck, queue=queue)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         return [_item("info", "Conversation review backlog", f"Could not count the backlog — {type(exc).__name__}: {exc}")]
     out = b["blocked"]
@@ -1030,6 +1033,10 @@ def _usage_items(usage: dict) -> list[dict]:
         if a["projectless"]:
             items.append(_item("info", f"Project folders ({name})", f"Chats without a project: {a['projectless']}",
                                "Open a dedicated folder to group future chats."))
+    if legacy := growth.get("legacy_eligible_turns"):
+        items.append(_item("info", "Older stored turns",
+                           f"The backlog includes {legacy} stored {'turn' if legacy == 1 else 'turns'} "
+                           "from runs excluded from app activity."))
     if growth["state"] == "unobserved":
         items.append(_item("info", "Conversation history", "No activity recorded on this device."))
     b = usage["backup"]
@@ -1055,7 +1062,7 @@ def _usage_items(usage: dict) -> list[dict]:
 
 def _vault_items(vault: Vault, read_tools, *, details: dict | None = None) -> list[dict]:
     """vault 내용 점검의 항목 — 남은 이행(`_vault`), 기록 충돌, 검증기, 잔재, 적체. vault는 읽기만 한다."""
-    rep, plans, usage = _checked(vault, read_tools)
+    rep, plans, usage, queue = _checked(vault, read_tools)
     if details is not None:
         details.update(usage)
     items = _vault(vault, plans) + _usage_items(usage)
@@ -1086,8 +1093,9 @@ def _vault_items(vault: Vault, read_tools, *, details: dict | None = None) -> li
                            "cascade or require editing the next node as well."))
     # A partial inventory cannot establish either the queue size or the number blocked.
     if usage["growth"]["state"] != "unknown":
-        items += _blocked_items(stuck := conversation_capture.blocked_kinds(vault))
-        items += _backlog_items(vault, stuck)
+        stuck = conversation_capture.blocked_kinds(vault, states=[s for s, _ in queue])
+        items += _blocked_items(stuck)
+        items += _backlog_items(vault, stuck, queue)
     for r in scope_memory.recovery_status(vault):
         items.append(_item("warn", "Pending scope recovery", f"{r['session']} → "
                                                   f"{r['scope'] or 'Destination scope not set'} · since "

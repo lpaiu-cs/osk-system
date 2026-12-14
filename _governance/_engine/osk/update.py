@@ -122,31 +122,27 @@ def run(vault: Vault, source: str | None = None, ref: str | None = None,
 
     if not apply:
         return _public_report(vault, plan())
-    reviewed = None
+    # Setup has already previewed this exact plan. Only the locked check remains.
+    reviewed = baseline_review_id
     # Consume the exception ticket before fetching again. Even a failed fetch
     # takes the one retry. Setup never issues, borrows or discards such a ticket.
-    if not update_txn.txn_manifest(vault).exists():
+    if update_txn.txn_manifest(vault).exists():
+        if baseline_review_id is not None:
+            raise update_state.UpdateError("Recover the unfinished update before recording a setup baseline.")
+    elif baseline_review_id is None:
         with daemon_control.exclusive(local_lock_path("osk-update-review.lock", vault.root),
                         "Another update check is underway — retry shortly"):
-            prior = None
-            if baseline_review_id is None:
-                prior = confirmed(vault)
-                withdraw(vault)
+            prior = confirmed(vault)
+            withdraw(vault)
             preview = plan()
             reviewed = preview["review_id"]
             if review_id is not None and review_id != reviewed:
                 raise update_state.UpdateError("The update differs from the reviewed plan. Preview without "
                                                "--apply or --review-id and review the changes again.")
-            if baseline_review_id is not None:
-                if (preview["current"] or preview["version"] != ref or preview["approval_reasons"]
-                        or baseline_review_id != reviewed):
-                    raise update_state.UpdateError("Baseline changed or requires separate update review. Rerun setup.")
-            elif preview["approval_reasons"] and prior != reviewed:
+            if preview["approval_reasons"] and prior != reviewed:
                 return _public_report(vault, _request_approval(vault, preview))
-        if before_apply is not None:
-            before_apply()
-    elif baseline_review_id is not None:
-        raise update_state.UpdateError("Recover the unfinished update before recording a setup baseline.")
+    if reviewed is not None and before_apply is not None:
+        before_apply()
     # 잠금 순서는 데몬과 같다: **싱글턴 → mutation**. 싱글턴(osk-sync.lock)은
     # probe로 잠깐 잡았다 놓으면 그 틈에 구버전 데몬이 떠 버리므로(TOCTOU),
     # 갱신 **수명 내내 보유**한다 — 구·신 데몬 모두 이 잠금을 먼저 잡기 때문에
@@ -490,6 +486,8 @@ def _run_locked(vault: Vault, source: str | None, ref: str | None, bundle: str |
             raise update_state.UpdateError("The installed version is invalid. Check the update journal.")
         if ref and steps[-1][1] != ref:
             raise update_state.UpdateError("The release does not match the requested version.")
+        if baseline and (current is not None or not ref or installed != ref or len(steps) != 1):
+            raise update_state.UpdateError("Baseline must match the initial installation. Rerun setup.")
         origin = None
         if direct:
             location = (str(Path(bundle).expanduser().resolve()) if source == "bundle"
@@ -582,7 +580,7 @@ def _step(vault, tree, self_tag, current, apply, adopt, reviewed, *, origin=None
         if update_txn.txn_manifest(vault).is_file():
             out["pending_txn"] = True
         return out
-    if reviewed != out["review_id"]:
+    if reviewed != out["review_id"] or (baseline and out["approval_reasons"]):
         return _changed(vault, out, baseline)
     _require_journal(vault)
     try:

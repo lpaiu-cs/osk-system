@@ -84,6 +84,8 @@ class EnvironmentTests(unittest.TestCase):
 
     @staticmethod
     def fake_stage(py, args, step, timeout=90):
+        if step in ("imports", "runtime"):
+            return b'{"python":[3,12,0]}'
         if step == "creation":
             folder = Path(args[-1])
             (folder / "pyvenv.cfg").touch()
@@ -100,7 +102,7 @@ class EnvironmentTests(unittest.TestCase):
             if "install" in args:
                 self.assertIn("-c", args)
                 args = [*args, "--no-index", "--find-links", str(self.home)]
-            run(py, args, step, timeout)
+            return run(py, args, step, timeout)
         with self.launcher.open("rb") as locked, mock.patch.object(U, "_run", offline):
             initial = locked.read()
             staged = U.prepare(self.vault, self.tree)
@@ -115,7 +117,11 @@ class EnvironmentTests(unittest.TestCase):
             self.assertFalse(active.is_relative_to(self.root))
             self.assertEqual(self.launcher.read_bytes(), initial)
             self.assertEqual(json.loads(self.pointer.read_bytes()), {"generation": staged["generation"]})
-            self.assertIsNone(U.prepare(self.vault, self.tree))
+            # Only the shell running setup changed. The selected environment is still valid.
+            with mock.patch.object(U, "sys", version_info=(3, 99, 0)):
+                self.assertTrue(U.compatible(self.vault))
+                self.assertIsNone(U.prepare(self.vault, self.tree))
+            self.assertFalse(U.ready(active, {**staged["runtime"], "python": [3, 99, 0]}))
             env = dict(os.environ, PYTHONPATH=str(self.engine))
             result = subprocess.run([str(self.launcher), "-B", "-m", "osk.cli", "two words"], env=env,
                                     cwd=self.root, text=True, capture_output=True, input="stdin", timeout=25)
@@ -132,7 +138,7 @@ class EnvironmentTests(unittest.TestCase):
             def fail(py, args, label, timeout=90):
                 if label == step:
                     raise update_state.UpdateError(label)
-                self.fake_stage(py, args, label)
+                return self.fake_stage(py, args, label)
             with self.subTest(step=step), mock.patch.object(U, "_run", fail):
                 with self.assertRaisesRegex(update_state.UpdateError, step):
                     U.prepare(self.vault, self.tree)
@@ -200,9 +206,24 @@ class EnvironmentTests(unittest.TestCase):
             U.prepare(self.vault, self.tree)
         self.assertEqual(self.launcher.read_bytes(), b"keep")
 
+    def test_unrecorded_legacy_environment_is_staged_once_even_after_a_git_only_update(self):
+        self.fake_launcher()
+        self.install_specs()
+        with mock.patch.object(U, "_run", self.fake_stage):
+            self.assertTrue(U.compatible(self.vault, allow_legacy=True))
+            self.assertIsNotNone(U.prepare(self.vault, self.tree))
+            (self.engine / "requirements.txt").write_text("osk-fixture\nnew-dependency\n")
+            self.assertFalse(U.compatible(self.vault))
+            repaired = U.repair(self.vault)
+            self.assertNotEqual(repaired, self.launcher)
+            self.assertTrue(U.compatible(self.vault))
+            self.assertEqual(self.launcher.read_bytes(), b"keep")
+
     def test_missing_imports_force_staging_and_timeout_is_an_update_error(self):
         self.fake_launcher()
         self.install_specs()
+        (self.root / ".venv" / env_boot.RECEIPT).write_text(json.dumps(
+            {"runtime": {"python": [3, 12, 0]}, "specs": U._specs(self.engine)}))
         with mock.patch.object(U, "ready", return_value=False), mock.patch.object(U, "_stage") as stage:
             U.prepare(self.vault, self.tree)
             stage.assert_called_once()

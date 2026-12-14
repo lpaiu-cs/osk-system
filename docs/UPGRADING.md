@@ -24,9 +24,15 @@ change files immediately. Use `--repair unsourced` only when explicitly requeste
 On v6.3.0 the first apply still requests confirmation. Follow the installed
 engine's report and never retry an approval request without consent.
 
-The new updater stages changed dependencies locally. On the first upgrade
-from an older updater, and on devices that only pulled files, use the new
-setup script to check the environment. Keep the registered `.venv` in place.
+The new updater stages changed dependencies locally. After using an older
+updater or pulling files from another device, check the environment with
+`python _governance/_engine/scripts/setup.py`. If the old environment has
+no install record (`osk-environment.json`), the first regular install or
+update with the new tools reinstalls dependencies once per device under
+`~/.osk/envs/`. This may require downloads and extra disk space. After
+verification, the tools switch environments and keep the original `.venv`
+and registered launch paths. Both `doctor` and `--hooks-only` can still use
+the old environment without reinstalling if the required imports work.
 
 ## Check the MCP connection after upgrading
 

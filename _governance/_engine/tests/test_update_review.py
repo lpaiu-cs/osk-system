@@ -176,6 +176,11 @@ class UpdateReviewTests(unittest.TestCase):
                 local = vault.root / "release.json"
                 local.write_text(data)
                 baseline = update.run(vault, ref=tag)
+                bundle = update.run(vault, ref=tag, bundle=str(release))
+                with self.assertRaisesRegex(update_state.UpdateError, "baseline changed"):
+                    update.run(vault, ref=tag, bundle=str(release), apply=True,
+                               baseline_review_id=bundle["review_id"])
+                self.assertIsNone(update.confirmed(vault))
                 with self.assertRaisesRegex(update_state.UpdateError, "baseline changed"):
                     update.run(vault, ref=tag, apply=True, baseline_review_id=baseline["review_id"],
                                before_apply=lambda: local.write_text(data + " "))
