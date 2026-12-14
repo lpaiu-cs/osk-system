@@ -322,7 +322,10 @@ class Connection:
         if not self.initialized:
             self._reject(request, "initialization_incomplete")
             return
-        if (self.vault.update_manifest.exists() or self.stamp != epoch.metadata()
+        # Never queue an old call behind a pending list response during another update.
+        call = method == "tools/call"
+        if not (call and self.needs_list) and (
+                self.vault.update_manifest.exists() or self.stamp != epoch.metadata()
                 or self.mutation != core.local_lock_path("osk-mutation.lock", self.vault.root)):
             if self.pending or self.outbound:
                 raise Busy("draining")
@@ -330,8 +333,7 @@ class Connection:
         if self.cancelled:
             self._reject(request, "cancelled")
             return
-        if method == "tools/call" and self.needs_list:
-            # Refreshing the catalog cannot change the intent of an earlier call.
+        if call and self.needs_list:
             self._reject(request, "schema_not_refreshed", restart=True)
             return
         if "id" in request:

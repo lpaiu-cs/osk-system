@@ -241,6 +241,17 @@ class ProxyTests(unittest.TestCase):
         self.assertFalse(list(self.root.rglob("*Demo.md")))
         self.assertEqual(self.call("create_node", **args)["name"], "New-Demo")
 
+    def test_second_update_cannot_defer_an_old_call_until_refresh_completes(self):
+        from mcp_proxy import Connection
+
+        conn = Connection(self.vault, [], time.time())
+        conn.contract = conn.initialized = conn.needs_list = True
+        conn.pending["refresh"] = "tools/list"
+        self.vault.update_manifest.parent.mkdir(parents=True, exist_ok=True)
+        self.vault.update_manifest.touch()
+        conn._dispatch({"method": "tools/call", "id": "old"})
+        self.assertEqual(conn.replies.popleft()["error"]["data"]["restart_reason"], "schema_not_refreshed")
+
     def test_worker_bypasses_same_size_same_second_engine_bytecode(self):
         module = self.engine / "osk/epoch.py"
         with module.open("a", encoding="utf-8") as stream:
