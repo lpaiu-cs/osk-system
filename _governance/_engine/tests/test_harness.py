@@ -881,6 +881,19 @@ with (mock.patch.object(M.mcp, 'get_context'),
     assert M.mcp.lookup_notice('proj')['state'] == 'partial'
 ''')
 
+    def test_lookup_notice_does_not_borrow_proof_after_incomplete_start(self):
+        self.check_case(r'''
+from osk.harness import activation as A
+with mock.patch.object(A, '_lookup_registration', return_value=(set(harness.SCRIPTS), '')):
+    A.started(VAULT, 'claude', 'healthy', 'proj', 'code', {})
+    A.prompted(VAULT, 'claude', 'healthy', 'proj', 0, 1, False)
+    assert not A.lookup_notice(VAULT, 'claude', '', 1, 'proj')
+    for n, sid in enumerate(('new', 'healthy'), 1):
+        A.entered(VAULT, 'claude', sid, 'proj', time.time() + n, {})
+        assert A.lookup_notice(VAULT, 'claude', '', 1, 'proj')['state'] == 'partial', sid
+        assert A.surface(VAULT, 'claude', 1, 'proj', None)['activation']['state'] == 'partial', sid
+''')
+
     def test_recent_project_hooks_do_not_prompt_for_duplicate_registration(self):
         self.check_case(r'''
 from osk.harness import activation as A

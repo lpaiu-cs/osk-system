@@ -449,11 +449,21 @@ def _land(vault: Vault, s: dict, transcript_path: str | None, session: str, spac
     key, landing and first transcript path in `s`, reading at most the transcript's head.
     Returns the path to look for; a refused landing raises ValueError."""
     # 일회성 작업 폴더의 대화는 그 키에 선 결속을 따르지 않는다 — 착지는 대화에 고정한 것뿐이다
+    previous_project = None if one_off(s) else s["session"]
     if workspaces.unbound(session):
         s["workspace"] = workspaces.no_project()
     follow = not _workspace(vault, s, (str(Path(transcript_path).resolve()) if transcript_path else None)
                             or s.get("capture_path") or s["transcript_path"], cwd)
     if (s.get("workspace") or {}).get("no_project"):
+        if s["space"] and previous_project:
+            automatic = s.get("space_from_binding")
+            if automatic is None:
+                # Legacy cursors lack provenance. Only infer the old project's exact primary.
+                old = write.resolve_session(vault, previous_project)
+                automatic = old and old == raw.scope_of_space(vault, s["space"])
+            if automatic:
+                s["space"] = _freeze_review_scopes(vault, s, s["space"], None)
+                s.pop("space_from_binding", None)
         # Derive this from the conversation, even for a detached worker or a
         # resumed chat with an old fallback key. Never adopt another chat's key.
         session = workspaces.unbound_key(s["harness"] + "/" + s["conversation_id"])
@@ -482,6 +492,8 @@ def _land(vault: Vault, s: dict, transcript_path: str | None, session: str, spac
         raise ValueError("conversation scope changed; existing capture was not moved")
     s["session"] = session
     s["space"] = _freeze_review_scopes(vault, s, pinned, requested if space else (pinned or requested))
+    if space or (requested and not pinned):
+        s["space_from_binding"] = not space
     requested_path = (str(Path(transcript_path).resolve()) if transcript_path else
                       s.get("capture_path") or s["transcript_path"])
     if not s["transcript_path"]:
