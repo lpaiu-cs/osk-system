@@ -71,6 +71,8 @@ def selected(root: Path) -> Path:
 def redirect(root: Path) -> Path | None:
     """Only retarget the vault launcher and generations belonging to this exact vault."""
     prefix = Path(sys.prefix)
+    # A launcher may reach the same vault through a parent alias such as /var on macOS.
+    prefix = prefix.parent.resolve() / prefix.name
     if prefix != root / ".venv":
         if not re.fullmatch("[0-9a-f]{24}", prefix.name) or prefix != location(root, prefix.name):
             return None

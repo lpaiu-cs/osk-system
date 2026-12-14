@@ -577,15 +577,16 @@ people ask about most:
 
 ## Turn a feature on or off
 
-Use the setup command with the feature's flag. Hosts that
-are already connected come out as `keep`.
+Use the setup command with the feature's flag. For installation or a
+settings change, include `--harness HOST` for each selected app. Omitting
+it can register other detected apps. For example, use
+`setup.py --harness claude --apply --no-fork` for Claude Code alone.
 
-- On: `setup.py --apply --fork`, `--schedule claude [--at HH:MM]`, or `--sync`.
-  Tell the user what each uses: forks and the daily run spend the user's
-  subscription; sync pushes only with a private remote and a push that asks
-  nothing, and without a remote it only commits.
-- To keep reviews inside the session, use `setup.py --apply --no-fork`.
-  Use `--harness` to change one host.
+- Use `--fork` for background review and `--no-fork` for in-session review.
+  Background reviews and daily runs (`--schedule claude [--at HH:MM]`) use
+  the user's subscription.
+- With no remote, `--sync` only commits locally. With a remote, follow
+  the [private destination checks](#add-a-private-remote-later) before applying.
 - To remove a daily run or sync service, use `setup.py --uninstall --<flag> --apply`,
   for example `--uninstall --sync --apply`.
 
@@ -600,18 +601,20 @@ A vault without a remote has no copy anywhere else. To add one:
 1. Ask the user to create an **empty, private** repository on their Git host,
    with no README or license. On GitHub: New repository, Private, nothing
    initialized. Ask for its HTTPS URL. Never use the public osk-system URL.
-2. From the vault root: `git remote add origin <url>` (or `git remote set-url
-   origin <url>` if a remote exists), then commit anything uncommitted
-   (`git add -A`, `git commit -m "osk vault"`) and `git push -u origin main`.
-3. The first push asks for the user's sign-in; the user enters it, not you. If
-   Git asks on every push, a credential helper is missing; see
-   [sync](GETTING-STARTED.md#optional-sync-the-vault-with-git).
+2. From the vault root, run `git remote add origin <url>` or, if the user
+   asked to replace an existing remote, `git remote set-url origin <url>`.
+   Check `git remote get-url origin` and `git remote get-url --push --all origin`.
+   A separate push URL or rewrite rule can send files elsewhere. Before
+   pushing, verify that every destination is private and approved by the user.
+3. Commit outstanding changes (`git add -A`, `git commit -m "osk vault"`),
+   then run `git push -u origin main`. The user handles any sign-in prompt.
+   For repeated prompts see [sync](GETTING-STARTED.md#optional-sync-the-vault-with-git).
 4. A daemon registered without a remote does not use a remote added later
    until setup has checked it: it transfers only to the fetch and push targets
-   approved in `.osk/sync-targets.json`. Run `setup.py --sync` to see
+   approved in `.osk/sync-targets.json`. Run `setup.py --harness HOST --sync` to see
    `sync.origin`, every address in `sync.push` and `sync.targets_id`. Have
    the user confirm that all destinations are intended and private. For new
-   destinations use `setup.py --apply --sync --sync-targets <sync.targets_id>`.
+   destinations use `setup.py --harness HOST --apply --sync --sync-targets <sync.targets_id>`.
    If the addresses change, stop and get approval for the new set. If the
    installed setup lacks this option, use its two-step confirmation.
 

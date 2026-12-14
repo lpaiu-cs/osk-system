@@ -260,11 +260,12 @@ GitHub의 **Code → Download ZIP**과 **Source code**는 개발용 소스 묶�
 
 ## 2단계: 엔진 설치와 릴리스 기준선 기록
 
-**2~4단계를 마법사로 진행한다.** 보관함 루트에서 실행한다. 앱에 따라 `codex` 자리에
-`claude`, `kiro`, `antigravity`를 넣는다.
+**2~4단계를 마법사로 진행한다.** 보관함 루트에서 실행한다. 예시는 Codex CLI용이다.
+다른 앱은 `codex-cli` 자리에 `codex-desktop`, `claude`, `kiro`, `antigravity`를 넣는다.
+여러 앱은 `--harness`를 반복한다. v6.3.0에서는 두 Codex 앱 모두 `codex`를 쓴다.
 
 ```bash
-python _governance/_engine/scripts/setup.py --harness codex --interactive
+python _governance/_engine/scripts/setup.py --harness codex-cli --interactive
 ```
 
 마법사가 `.venv`를 만들고 의존성을 설치한다. 정기 실행과 Git 동기화는 선택 사항이다.
@@ -957,9 +958,10 @@ Stop 훅이 성공한 최종 답변 9회마다 대화의 숨은 일회성 *fork*
 CLI를 찾지 못하거나 로그인·판본·격리 검사에 실패하면 경고와 함께 세션 안 검토로
 전환한다. Kiro도 세션 안에서 검토한다. Codex Desktop은 두 방식을 모두 건너뛴다.
 
-설치 도구는 Claude Code·Codex·Antigravity에 대해 1번을 기본으로 한다. 세션 안에서
-검토하려면 `--no-fork`를 붙이고, 다시 켜려면 `setup.py --apply --fork`를 실행한다.
-`--harness`로 호스트를 고를 수 있다. Claude Code와 Codex CLI에서는
+설치 도구는 Claude Code·Codex CLI·Antigravity에 대해 1번을 기본으로 한다.
+변경할 앱을 `--harness`로 지정한다. 예를 들어 Claude Code만 세션 안에서 검토하려면
+`setup.py --harness claude --apply --no-fork`를 실행한다. 다시 켜려면 마지막 옵션을
+`--fork`로 바꾼다. Claude Code와 Codex CLI에서는
 “CLI 로그인 도와줘”라고 요청하면 에이전트가 2번의 명령을 준비하고 로그인 뒤 3번을 확인한다.
 
 1. **osk에 쓸 CLI를 알려 준다.** `<vault>/.osk/response-growth.json`을 만든다.

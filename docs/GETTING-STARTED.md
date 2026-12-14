@@ -281,11 +281,13 @@ Never push your vault to the public OSK repository.
 
 ## Step 2: Install the engine and record the release baseline
 
-**Use the wizard for Steps 2 to 4.** Run this in the vault root. Replace
-`codex` with `claude`, `kiro` or `antigravity` to choose another app.
+**Use the wizard for Steps 2 to 4.** Run this in the vault root for Codex CLI.
+For other apps, replace `codex-cli` with `codex-desktop`, `claude`, `kiro` or
+`antigravity`. Repeat `--harness` for multiple apps. On v6.3.0 use `codex`
+for either Codex app.
 
 ```bash
-python _governance/_engine/scripts/setup.py --harness codex --interactive
+python _governance/_engine/scripts/setup.py --harness codex-cli --interactive
 ```
 
 The wizard prepares `.venv` and installs the dependencies. Press Enter to
@@ -1010,10 +1012,11 @@ your **subscription** login. If the CLI is unavailable, signed out or fails the
 version or containment checks, reviews fall back to the session with a warning.
 Kiro also reviews inside the session. Codex Desktop skips both routes.
 
-Setup does item 1 by default for Claude Code, Codex and Antigravity. To keep
-reviews inside the session, run setup with `--no-fork`. To re-enable background
-reviews later, run `setup.py --apply --fork`. Use `--harness` to limit the change
-to one host. For Claude Code and Codex CLI, ask “Help me sign in to the CLI”
+Setup does item 1 by default for Claude Code, Codex CLI and Antigravity.
+Specify the app with `--harness`. For example, to keep reviews in the session
+for Claude Code alone, run `setup.py --harness claude --apply --no-fork`.
+Replace the last flag with `--fork` to enable background review again.
+For Claude Code and Codex CLI, ask “Help me sign in to the CLI”
 to have the agent prepare the command in step 2 and run step 3 after you sign in.
 
 1. **Tell osk which CLI to use.** Create `<vault>/.osk/response-growth.json`.

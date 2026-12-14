@@ -146,6 +146,21 @@ class EnvironmentTests(unittest.TestCase):
                 self.assertEqual(self.launcher.read_bytes(), b"keep")
                 self.assertFalse(any(self.home.glob(".osk/envs/*/*")))
 
+    def test_vault_alias_follows_the_selected_environment(self):
+        alias = self.home / "alias"
+        try:
+            alias.symlink_to(self.root, target_is_directory=True)
+        except OSError:
+            self.skipTest("This account cannot create symbolic links")
+        self.fake_launcher()
+        with mock.patch.object(sys, "prefix", str(alias / ".venv")):
+            self.assertIsNone(env_boot.redirect(self.root))
+            with mock.patch.object(U, "_run", self.fake_stage):
+                staged = U.prepare(self.vault, self.tree)
+            self.pointer.parent.mkdir(exist_ok=True)
+            self.pointer.write_text(json.dumps({"generation": staged["generation"]}))
+            self.assertEqual(env_boot.redirect(self.root), env_boot.selected(self.root))
+
     def test_saved_cli_and_workers_follow_a_switch_from_an_older_generation(self):
         def generation(name):
             folder = env_boot.location(self.root, name)
