@@ -53,7 +53,7 @@ https://raw.githubusercontent.com/lpaiu-cs/osk-system/main/docs/INSTALL-AGENT.md
 
 직접 설치하려면 [공식 v6.4.0 설치용 ZIP](https://github.com/lpaiu-cs/osk-system/releases/download/v6.4.0/osk-system-v6.4.0.zip)을 받아 [1단계](docs/GETTING-STARTED.ko.md#1단계-vault-만들기)를 따르세요. GitHub의 **Code → Download ZIP**은 개발용 소스 묶음입니다.
 
-**3. 첫 작업 폴더를 여세요.** 새 대화의 첫 메시지로 **Verify OSK activation**을 보내세요. [연결 확인](docs/INSTALL-AGENT.md#8-check-the-connection)이 끝나면 같은 대화에서 “이 결정을 기억하고 저장한 노트를 보여 줘”라고 요청해 보세요. [30초 자가 점검](docs/GETTING-STARTED.ko.md#30초-자가-점검)
+**3. 첫 작업 폴더를 여세요.** 새 대화에 **osk 활성화 확인**을 첫 메시지로 보내세요. 답변이 끝나면 **“OSK 지금 잘 돼?”**라고 물어보세요. 에이전트가 [연결을 확인](docs/INSTALL-AGENT.md#8-check-the-connection)합니다. [30초 자가 점검](docs/GETTING-STARTED.ko.md#30초-자가-점검)
 
 ## 왜 만들었나
 
@@ -75,6 +75,10 @@ https://raw.githubusercontent.com/lpaiu-cs/osk-system/main/docs/INSTALL-AGENT.md
 ## 시작하기
 
 설치와 [연결 점검](docs/INSTALL-AGENT.md#8-check-the-connection)을 마치면 평소처럼 에이전트와 일하면 된다.
+
+**“OSK 사용 현황 보여 줘”**라고 물으면 이 기기에서 사용하는 앱별 연결 상태와 남은 작업을 한 번에 볼 수 있다. `fork 연결 안 됨`은 대화를 추적하지만 백그라운드 자동 정리가 준비되지 않았다는 뜻이다.
+
+첫 기억을 남기려면 **“이 결정을 기억하고 저장한 노트를 보여 줘”**라고 요청해 보자.
 
 ### 사용 예시
 

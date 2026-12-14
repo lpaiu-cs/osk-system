@@ -1202,6 +1202,49 @@ for turn in ('second', None):
         assert 'Stop' in A.warning(VAULT, name)[1]
 ''')
 
+    def test_codex_apps_require_their_own_activation_proof(self):
+        self.check_case(r'''
+from osk.harness import activation as A
+host = harness.get('codex')
+servers = [{'tokens':[py, str(server), '--harness', 'codex']}]
+hooks = [{'event':e} for e in host.events.values()]
+def apps():
+    return {k:v['state'] for k,v in A.codex_apps(VAULT, host, servers, hooks, {}).items()}
+def chat(sid, source, originator, *, owner=None, verified=True):
+    native = rows(root.parent / (sid + '.jsonl'), {'type':'session_meta','payload':{
+        'id':owner or sid, 'source':source, 'originator':originator}}, 'unfinished tail')
+    path = conversation_state.state_path(VAULT, 'codex', sid)
+    state = conversation_state.load_state(VAULT, path, 'codex', sid)
+    state.update(session='proj', transcript_path=str(native), prompt_count=1, rounds=[{'completion':'completed'}])
+    conversation_state.save_state(path, state)
+    A.started(VAULT, 'codex', sid, 'proj', sid, {})
+    A.prompted(VAULT, 'codex', sid, 'proj', 0, 1, True)
+    if verified:
+        assert A.called(VAULT, 'codex', 'proj', sid)
+    A.stopped(VAULT, 'codex', sid, 'proj')
+for sid, src, origin in [('exec','exec','Codex Desktop'), ('other','vscode','other'), ('unknown',None,None)]:
+    chat(sid, src, origin)
+chat('wrong','cli','codex_cli_rs',owner='parent')
+assert apps() == {}, apps()
+chat('desktop','vscode','codex_work_desktop')
+assert apps() == {'codex-desktop':'active'}
+chat('cli','cli','codex_cli_rs',verified=False)
+assert apps() == {'codex-desktop':'active','codex-cli':'pending'}, apps()
+chat('cli2','cli','codex_cli_rs')
+both = {'codex-desktop':'active','codex-cli':'active'}
+assert apps() == both
+with mock.patch.object(runs, 'KEEP', 2):
+    for i in range(3):
+        A.started(VAULT, 'codex', 'ordinary'+str(i), 'proj', 'token', {})
+assert apps() == both, 'retention must protect both installations'
+assert runs.amend(VAULT, 'codex', lambda s: s['chats']['cli2'].pop('app'))
+assert apps() == both, 'a legacy check can still use its own transcript header'
+assert 'app' not in runs.evidence(VAULT, 'codex')['chats']['cli2'], 'a status read wrote telemetry'
+chat('retry','vscode','Codex Desktop',verified=False)
+assert apps() == {'codex-desktop':'pending','codex-cli':'active'}, apps()
+assert A.applied(VAULT, 'codex') and apps() == {}
+''')
+
     def test_activation_keeps_latest_verification_outside_recent_chats(self):
         self.check_case(r'''
 from osk.harness import activation as A

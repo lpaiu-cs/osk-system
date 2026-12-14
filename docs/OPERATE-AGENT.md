@@ -223,7 +223,72 @@ When the update refuses or breaks:
 | `<file>.upstream-<version>` files remain | The user had edited those documents. Merge by hand with the user, then delete the extra file. |
 | `validate` or `doctor --vault` fails after the update | Read `health` in the apply report (step 7). Failures under `preexisting` were there before the update. Failures under `introduced` come from the new version's checks, and its upgrade notes say what to do. |
 
-## Check the connection ("Check OSK", "Is OSK working?")
+## App status
+
+For “Is OSK working?”, “Which apps are connected?”, “OSK 지금 잘 돼?”,
+“OSK 사용 현황 보여 줘” and similar requests, show the same concise report
+as after installation. Use the vault on this device. After a first-message
+activation check, also complete [the first turn check](INSTALL-AGENT.md#8-check-the-connection).
+
+```sh
+python _governance/_engine/scripts/setup.py doctor --apps
+```
+
+Use `--apps ko` for Korean. For other languages translate the English
+report without changing any verdict. Append `--current-app` with the
+known current app (`claude`, `codex-desktop`, `codex-cli`, `kiro` or
+`antigravity`) only when identified. This only labels the row. A model
+name, an installed CLI or a shared Codex registration alone is insufficient.
+
+- Keep the headline, one line for **every** app in order, and all required
+  and strongly recommended actions together. Keep text readable in a plain
+  terminal. Omit internal logs and separate review columns.
+- Preserve each fork warning in place of “Connected”. Recommend [CLI sign-in
+  help](#cli-sign-in-help) only when the report calls for it. Keep account details
+  private. Never enable features, repair settings or start reviews on a status
+  request. A missing feature on an older version calls for the
+  [connection check](#check-the-connection).
+- To add an app at the user's request, use the [installer](INSTALL-AGENT.md#4-plan-the-installation)
+  with the selected app. Uninstalling `--harness codex` removes the shared
+  registration for both Codex apps. Explain that before removal.
+
+## CLI sign-in help
+
+For “CLI 로그인 도와줘” or “Help me sign in to the CLI”, handle the checks
+yourself. The user signs in privately. For “로그인했어” or “I'm signed in”,
+go straight to the recheck in step 4.
+
+1. Refresh [app status](#app-status) with `doctor --apps ko --json` (omit
+   `ko` for English). Find rows where `recommended` is `login`. Respect
+   the apps the user named. If the target is unclear, use a sole candidate
+   or ask which of several they want. If none qualify, show the current
+   report and stop. Never enable a disabled feature or change app settings.
+2. For each target, run `fork doctor --harness HOST --json` with the
+   [vault launcher](#finding-the-vault-and-the-commands). Use `claude` for
+   Claude Code and `codex` for `codex-cli`. Codex Desktop has no such step.
+   Read the single report in the array. Use its `login_command` only when
+   `verdict.issue` is still `login`. If absent, recheck instead of guessing
+   a command from PATH. The desktop app can use a different CLI.
+3. If the host supports a separate, private user terminal, open sign-in
+   there for the user. Otherwise give them the exact line to paste into
+   **PowerShell** on Windows (Start → PowerShell) or **Terminal** on macOS/Linux,
+   outside the app. Never capture the login exchange. Have them choose their
+   Claude.ai subscription for Claude Code or ChatGPT for Codex CLI and finish
+   in the provider's window. Ask them to reply only “로그인했어” or “I'm signed in”. Never ask
+   for a link, code, password, screenshot or terminal output.
+4. Run the same `fork doctor` again for the target and refresh the **full**
+   app report from step 1. If the previous exchange is unavailable, check
+   the app list first and clarify the target if needed. Show the report's
+   `text`. Confirm background review only when `verdict.mode` is `background`
+   and the app has no remaining fork warning or recommendation. A successful
+   exit alone is insufficient. Keep any pending permissions or new-chat
+   checks visible. If the user cancels or another check is pending, leave
+   settings alone and avoid a sign-in loop.
+
+## Check the connection
+
+Use this for troubleshooting or an explicit request for a detailed check.
+For everyday questions about which apps work, use [App status](#app-status).
 
 First identify the app in which the user had the conversation. Claude Code
 (CLI or desktop Code tab), Codex (CLI or Desktop), Kiro IDE and Antigravity
@@ -504,7 +569,7 @@ people ask about most:
 | `[osk review warning — …]` | Background reviews are not set up, so the conversation is reviewed inside the session at the 9th and 15th message. Normal. |
 | `[osk review cadence — user turn N]` | A review is due now; the agent does it, the user does nothing. |
 | `[osk new release — …]` | A newer version exists. Preview the changes on request and wait for the user to select the reviewed release before applying it. The notice returns at every session start until you run the `--ack` command it carries (on a host without a screen notice, after telling the user); you run it yourself, without asking. |
-| `[osk sync has stalled — …]` | Backups have stopped leaving this device, for the reason given. Ask whether to fix it now ([Check the connection](#check-the-connection-check-osk-is-osk-working)). |
+| `[osk sync has stalled — …]` | Backups have stopped leaving this device, for the reason given. Ask whether to fix it now ([Check the connection](#check-the-connection)). |
 | `[osk check — validation failures: …]` | The daily check found notes that fail the validators; the memory still works. The count per check is in the notice. Ask whether to fix it now ([Check the vault](#check-the-vault-clean-up-osk-is-my-memory-sound)). |
 | Anything with `diagnostic` | A hook step failed. The work continues and nothing was marked done; run `doctor`. |
 | `is bound to` (in a refusal) | This folder's memory belongs to another project; the note goes there, or into `00_Domain/` if it is useful beyond one project. |

@@ -4,6 +4,7 @@
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -15,6 +16,83 @@ import test_growth as base_tests  # noqa: E402
 
 
 class RuntimeCases:
+    def test_fork_issues_distinguish_missing_login_from_unavailable_evidence(self):
+        result = subprocess.CompletedProcess
+        version = result([], 0, '1.2.3', '')
+        with tempfile.TemporaryDirectory() as folder, patch.object(rg, 'containment_breach', return_value=None), \
+                patch.object(worker_preflight, 'subscription_env', return_value={
+                    'CLAUDE_CONFIG_DIR': folder, 'CODEX_HOME': folder}):
+            def check(host, settings):
+                with patch.object(rg, 'settings', return_value=settings):
+                    return rg.check(VAULT, host, None, None, folder)['issue']
+
+            for host, auth, issue in (
+                ('claude', result([], 1, '{"loggedIn":false}', ''), 'login'),
+                ('claude', result([], 1, 'bad output', ''), 'unknown'),
+                ('claude', result([], 0, '{"loggedIn":"false"}', ''), 'unknown'),
+                ('claude', result([], 0, '{"loggedIn":true,"authMethod":"apiKey"}', ''), 'check'),
+                ('codex', result([], 1, '', 'Not logged in'), 'login'),
+                ('codex', result([], 1, '', 'failed to read login status'), 'unknown'),
+                ('codex', result([], 0, '', 'Logged in using an API key'), 'check'),
+                ('codex', subprocess.TimeoutExpired('codex', 5), 'unknown'),
+            ):
+                with self.subTest(auth=auth), patch.object(worker_preflight, 'cli_query',
+                                                           side_effect=[version, auth]) as query:
+                    self.assertEqual(check(host, {host: sys.executable}), issue)
+                    self.assertEqual(query.call_count, 2)
+            with patch.object(worker_preflight, 'cli_query', side_effect=AssertionError('CLI asked')):
+                self.assertEqual(check('claude', {}), 'configure')
+                self.assertEqual(check('claude', {'claude': None}), 'disabled')
+                self.assertEqual(check('claude', {'claude': False}), 'disabled')
+                self.assertEqual(check('claude', {'claude': str(Path(folder) / 'missing')}), 'install')
+            for broken in ('[]', '{"env":null}'):
+                (Path(folder) / 'settings.json').write_text(broken, encoding='utf-8')
+                with patch.object(worker_preflight, 'cli_query', return_value=version):
+                    self.assertEqual(check('claude', {'claude': sys.executable}), 'unknown')
+
+    def test_fork_doctor_login_command_and_recheck(self):
+        result = subprocess.CompletedProcess
+        version = result([], 0, '1.2.3', '')
+        with tempfile.TemporaryDirectory() as folder, patch.object(rg, 'containment_breach', return_value=None), \
+                patch.object(worker_preflight, 'subscription_env', return_value={
+                    'CLAUDE_CONFIG_DIR': folder, 'CODEX_HOME': folder}), \
+                patch.object(worker_preflight, 'git_worktree', return_value=True), \
+                patch.object(worker_preflight, '_codex_hook_ready', return_value=True):
+            cli = Path(folder) / "A user's CLI" / 'tool'
+            cli.parent.mkdir()
+            cli.touch(mode=0o700)
+            for host, login, out, ready in (
+                ('claude', ['auth', 'login'], result([], 1, '{"loggedIn":false}', ''),
+                 result([], 0, '{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"pro",'
+                               '"email":"private@example.com"}', '')),
+                ('codex', ['login'], result([], 1, '', 'Not logged in'),
+                 result([], 0, '', 'Logged in using ChatGPT')),
+            ):
+                def diagnose(before, after):
+                    with patch.object(worker_preflight, 'cli_query',
+                                      side_effect=[version, before, version, after]) as query:
+                        report = rg.doctor(VAULT, host)
+                    for call in query.call_args_list:
+                        self.assertEqual(call.args[0], str(cli))
+                        self.assertIn(call.args[1], (['--version'], ['auth', 'status'], ['login', 'status']))
+                    self.assertNotIn('private@example.com', json.dumps(report))
+                    return report
+
+                with self.subTest(host=host), patch.object(rg, 'settings', return_value={host: str(cli)}):
+                    report = diagnose(out, out)
+                    self.assertEqual(report['verdict']['issue'], 'login')
+                    if os.name == 'nt':
+                        self.assertEqual(report['login_command'],
+                                         "& '" + str(cli).replace("'", "''") + "' " + ' '.join(login))
+                    else:
+                        self.assertEqual(shlex.split(report['login_command']), [str(cli), *login])
+                    for latest in (ready, result([], 1, '[]', ''), subprocess.TimeoutExpired('status', 5)):
+                        self.assertNotIn('login_command', diagnose(out, latest))
+                    self.assertNotIn('login_command', diagnose(result([], 1, '', ''), out))
+                    checked = diagnose(ready, ready)
+                    self.assertEqual(checked['verdict']['mode'], 'background')
+                    self.assertNotIn('login_command', checked)
+
     def test_resumed_codex_uses_only_its_own_runtime_version(self):
         with tempfile.TemporaryDirectory() as folder:
             source = {'harness':'codex','conversation_id':'own','cwd':folder,
@@ -682,7 +760,7 @@ class RuntimeCases:
                                     ([{**ok, 'enabled': False}], False), ([{**ok, 'currentHash': 'sha256:x'}], False),
                                     ([{**ok, 'key': 'other'}], False),
                                     # hooks off, a managed hooks-only policy or a config error: no entry at all
-                                    ([], False), ('eof', False), ('hang', False)):
+                                    ([], False), ('eof', None), ('hang', None)):
                 with self.subTest(hooks=hooks):
                     started = time.monotonic()
                     argv = [sys.executable, '-c', server, json.dumps(hooks)]
@@ -704,6 +782,10 @@ class RuntimeCases:
                 self.hook_ready.return_value = False
                 with self.assertRaisesRegex(ValueError, 'deny hook'):
                     rg.command(VAULT, source, executable, {})
+                self.hook_ready.return_value = None
+                with self.assertRaises(worker_preflight.ForkIssue) as error:
+                    rg.command(VAULT, source, executable, {})
+                self.assertEqual(error.exception.issue, 'unknown')
 
     def test_codex_doctor_checks_user_hooks_without_fork_overrides(self):
         from osk import doctor, harness
@@ -791,7 +873,7 @@ class RuntimeCases:
                     native.write_text(json.dumps({'type': 'session_meta', 'payload': {
                         'id': 'own', 'cwd': folder, 'source': 'vscode', 'originator': originator}}) + '\n',
                         encoding='utf-8')
-                    with patch.object(rg, 'configured', return_value='cli'), \
+                    with patch.object(rg, 'settings', return_value={'codex': 'cli'}), \
                             patch.object(worker_preflight, 'preflight', side_effect=AssertionError('CLI asked')):
                         self.assertEqual(rg.check(VAULT, 'codex', 'own', str(native), folder),
                                          {'mode': 'off', 'reason': rg.DESKTOP_OFF})

@@ -140,6 +140,22 @@
      },
      {
       "flags": [
+       "--current-app"
+      ],
+      "action": "_StoreAction",
+      "required": false,
+      "choices": [
+       "antigravity",
+       "claude",
+       "codex",
+       "codex-cli",
+       "codex-desktop",
+       "kiro"
+      ],
+      "help": "Mark the app hosting this chat in --apps. Does not change any verdict."
+     },
+     {
+      "flags": [
        "--verify"
       ],
       "action": "_StoreTrueAction",
@@ -147,6 +163,19 @@
       "required": false,
       "default": false,
       "help": "Succeed only if the host selected by --harness verifies hooks, MCP and capture for one turn in a new conversation."
+     },
+     {
+      "flags": [
+       "--apps"
+      ],
+      "action": "_StoreAction",
+      "nargs": "?",
+      "required": false,
+      "choices": [
+       "en",
+       "ko"
+      ],
+      "help": "Show one connection and tracking status per app on this device."
      },
      {
       "flags": [
@@ -232,6 +261,7 @@
      {
       "required": false,
       "dests": [
+       "apps",
        "harness",
        "vault",
        "migrate",

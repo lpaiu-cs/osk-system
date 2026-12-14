@@ -75,6 +75,8 @@ Here’s how the constitution defines OSK in its opening sentence (translated fr
 
 Once you’ve installed OSK and [checked the connection](docs/INSTALL-AGENT.md#8-check-the-connection), work with your agent as usual.
 
+Ask **“Is OSK working?”** to see every app you use on this device and any remaining steps. **Fork not connected** means conversation tracking works but background review needs attention.
+
 ### Example
 
 **The day of an outage**

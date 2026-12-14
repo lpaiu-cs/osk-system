@@ -746,7 +746,9 @@ class ForkCases:
                     patch.object(rg.subprocess, 'Popen', side_effect=AssertionError('fork launched')):
                 text = doctor() + doctor('--json')
                 claude, codex, antigravity = json.loads(text[text.index('[\\n'):])
-                assert antigravity['verdict'] == {'mode': 'foreground', 'reason': 'subscription fork CLI is not configured'}
+                missing = {'mode': 'foreground', 'reason': 'subscription fork CLI is not configured', 'issue': 'configure'}
+                assert antigravity['verdict'] == missing
+                assert claude['verdict']['issue'] == 'check'
                 assert 'claude: foreground' in text and 'unverified provider' in claude['verdict']['reason'], text
                 assert claude['endpoint'] == {'ANTHROPIC_BASE_URL': 'https://proxy.example/v1',
                                               'fork': 'kept; forks refuse it'}, claude
@@ -755,7 +757,7 @@ class ForkCases:
                 assert claude['auth'] == {'exit': 0, 'loggedIn': True, 'authMethod': 'claude.ai',
                                           'apiProvider': None, 'subscriptionType': 'max'}, claude
                 assert claude['cli'] == sys.executable and claude['cwd']['git'] is True, claude
-                assert codex['verdict'] == {'mode': 'foreground', 'reason': 'subscription fork CLI is not configured'}
+                assert codex['verdict'] == missing
                 assert codex['endpoint']['top_level_overridden'] == bridge, codex
                 assert codex['endpoint']['env_dropped'] == 'https://relay.example/v1', codex
                 assert codex['endpoint']['pinned_for_forks'] == worker_preflight.OPENAI_ENDPOINT, codex
