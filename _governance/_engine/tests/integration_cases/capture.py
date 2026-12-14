@@ -16,6 +16,47 @@ from osk import (integration as it, transcripts, write, conversation_capture, co
 
 
 class CaptureCases:
+    def test_tracking_check_compares_completed_turns_without_advancing_the_cursor(self):
+        first = claude_round(self.sid, 1)
+        self.transcript(first)
+        self.assertEqual(self.capture()["capture_recovery"]["state"], "ready")
+        path = conversation_state.state_path(VAULT, "claude", self.sid)
+        before = path.read_bytes()
+
+        def check(state, missing, tail):
+            report = conversation_capture.tracking_status(VAULT, "claude", self.sid)
+            self.assertEqual(report["tracking"], {"state": state, "uncaptured_rounds": missing,
+                                                  "pending_tail": tail})
+            self.assertEqual(report["captured_rounds"], 1)
+            self.assertEqual(path.read_bytes(), before)
+            self.assertNotIn("answer 2", json.dumps(report))
+
+        self.transcript(first + claude_round(self.sid, 2, finished=False))
+        check("current", 0, True)
+        self.transcript(first + claude_round(self.sid, 2) + claude_round(self.sid, 3, finished=False))
+        check("behind", 1, True)
+        with self.path.open("ab") as f:
+            f.write(b"{partial")
+        check("unverified", None, None)
+        self.path.unlink()
+        check("unverified", None, None)
+
+    def test_codex_status_distinguishes_a_missing_stop_from_an_open_turn(self):
+        first = [{"type": "session_meta", "payload": {"id": self.sid}}] + codex_round(1)
+        self.transcript(first)
+        self.assertTrue(self.capture("codex")["ok"])
+        self.transcript(first + codex_round(2))
+        result = subprocess.run([sys.executable, "-m", "osk.cli", "integration", "status",
+                                 "--harness", "codex", "--conversation", self.sid],
+                                cwd=ENGINE, capture_output=True, text=True, check=True)
+        report = json.loads(result.stdout)
+        self.assertEqual(report["capture_recovery"]["state"], "ready")
+        self.assertEqual(report["tracking"], {"state": "behind", "uncaptured_rounds": 1,
+                                              "pending_tail": False})
+        self.assertEqual(self.capture("codex")["appended"], 1)
+        self.assertEqual(conversation_capture.tracking_status(VAULT, "codex", self.sid)["tracking"]["state"],
+                         "current")
+
     def test_missing_claude_native_file_persists_retry_before_harness_detection(self):
         base = Path(TMP.name) / "claude-home"
         native = base / "projects" / "project" / (self.sid + ".jsonl")

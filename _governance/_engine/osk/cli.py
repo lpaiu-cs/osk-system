@@ -134,7 +134,7 @@ def _integration_cmd(vault: Vault, a) -> None:
                 data["reason"], targets=data.get("targets"),
                 primary_scope=data.get("primary_scope"), lang=data.get("lang"), folder_tip=data.get("folder_tip"))
         else:
-            result = conversation_capture.status(vault, a.harness, a.conversation)
+            result = conversation_capture.tracking_status(vault, a.harness, a.conversation)
         _emit(result)
         if not result.get("ok", True):
             sys.exit(1)

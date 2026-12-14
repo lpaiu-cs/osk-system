@@ -285,9 +285,19 @@ For a warning about missing replies, take HOST and ID from the affected
 chat's `conversation="HOST/ID"` at session start. Use the
 [vault launcher](#finding-the-vault-and-the-commands) with
 `integration status --harness HOST --conversation ID`. Read the JSON even
-on exit 1. Use `capture_error` and `capture_recovery.state`. Only `ready`
-confirms the last capture. A pending turn or a chat awaiting input is
-unconfirmed. If blocked, ask the user to keep the original chat.
+on exit 1. The stored `capture_recovery.state` describes the last capture.
+Check `tracking` for a read-only comparison with the original chat.
+
+- Report completed turns as up to date only when `tracking.state` is
+  `current` and there is no `capture_error`. A true `pending_tail` means
+  the last turn is still open. Do not count it as a missing reply.
+- For `behind`, report `uncaptured_rounds` completed turns awaiting capture.
+  A zero count here means earlier turns changed. Keep the original chat.
+- For `empty` there are no completed turns of this chat to check. For
+  `excluded`, OSK skips this automated run. For `unverified`, a missing
+  `tracking` field on older versions, or a capture error, say that the
+  latest replies could not be verified and ask the user to keep the chat.
+
 Do not reset or repair it on a check.
 
 If the chat cannot be identified, check `Capture blocked` in `doctor --vault`.
