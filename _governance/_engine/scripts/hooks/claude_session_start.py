@@ -318,9 +318,16 @@ def session_key(vault, cwd: str | None, conversation: str = "") -> str:
 
 
 def hook_key(vault, env: dict) -> str:
-    from osk import harness
+    from osk import conversation_state, harness, workspaces
     host = harness.host_of(env)
-    conversation = f"{host.name if host else ''}/{harness.session_id(env) or ''}"
+    sid = harness.session_id(env)
+    if host and sid:
+        # A resumed projectless chat must not claim the newly opened repository.
+        path = conversation_state.state_path(vault, host.name, sid)
+        pinned = conversation_state.load_state(vault, path, host.name, sid).get("session")
+        if workspaces.unbound(pinned):
+            return pinned
+    conversation = f"{host.name if host else ''}/{sid or ''}"
     return session_key(vault, project_cwd(env), conversation)
 
 
@@ -579,6 +586,12 @@ def _once(vault, ident, text: str, view: dict, startup: bool) -> bool:
     return bool(text) and (shown or startup)
 
 
+def _capture_key(key, captured):
+    # A transcript can establish a projectless landing during this very hook.
+    from osk import workspaces
+    return captured["session"] if workspaces.unbound(captured.get("session")) else key
+
+
 def _process_event(vault, env, key, startup):
     from osk import conversation_capture
     from osk.harness import activation
@@ -591,7 +604,7 @@ def _process_event(vault, env, key, startup):
     requested = activation.CHECK_PROMPT.casefold() in prompt.casefold() or activation.LEGACY_CHECK_PROMPT in prompt
     # 활성화 검증은 되돌린 검토 완료 턴도 보존한 원래 목록의 위치를 읽는다.
     baseline = captured["captured_rounds"] + captured["reverted_reviewed"]
-    activation.prompted(vault, harness, sid, key, baseline, captured["prompt_count"], requested,
+    activation.prompted(vault, harness, sid, _capture_key(key, captured), baseline, captured["prompt_count"], requested,
                         turn_id=env.get("turn_id"))
     return captured
 
@@ -609,6 +622,7 @@ def capture_blocks(vault, env: dict, key: str, *, startup: bool = False):
     ident = None
     try:
         captured = cadence = _process_event(vault, env, key, startup)
+        key = _capture_key(key, captured)
         ident = (harness, sid) = captured["harness"], captured["conversation_id"]
         selected = response_growth.route(vault, env)
         try:
@@ -974,7 +988,7 @@ def main() -> None:
         vault = open_subagent_free_vault(env)
         if vault is None:
             return
-        from osk import core, harness, write, rechecks, conversation_capture, workspaces
+        from osk import core, harness, write, rechecks, conversation_capture
         from osk.harness import activation
         key = hook_key(vault, env)
         host = note_run(vault, "start", env, key)
@@ -998,10 +1012,7 @@ def main() -> None:
             seen = conversation_capture.status(vault, *ident) if ident else {}
         except Exception:
             seen = {}
-        # On resume, a newly opened folder cannot retroactively give a
-        # projectless chat its own bindings or inject that project's memory.
-        if workspaces.unbound(seen.get("session")):
-            key = seen["session"]
+        key = _capture_key(key, seen)
         try:
             bindings = write.bindings(vault, key)
         except Exception:

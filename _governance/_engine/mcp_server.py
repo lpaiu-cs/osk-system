@@ -79,13 +79,19 @@ class _Server(FastMCP):
     # leaving the original result blocks and structured search hits (even []) intact.
     _checked = False
 
-    def lookup_notice(self, key):
+    def lookup_notice(self, key, *, overview=False, check=None):
         try:
             session = self.get_context().session
         except ValueError:
-            return {}  # Direct Python callers have no MCP session.
+            if not overview:
+                return {}
+            session = None
         try:
-            client = "" if _HOST or not session.client_params else session.client_params.clientInfo.name
+            client = None
+            if session is not None:
+                client = "" if _HOST or not session.client_params else session.client_params.clientInfo.name
+            if overview:
+                return activation.surface(_vault(), _HOST, _STARTED_AT, key, check, client).get("activation")
             return activation.lookup_notice(_vault(), _HOST, client, _STARTED_AT, key)
         except Exception:  # 격리: 앱별 보조 진단이 실패해도 조회 결과를 그대로 전달한다.
             return {"state": "pending", "how": "Could not verify automatic capture. Run setup.py doctor."}
@@ -616,8 +622,7 @@ def overview(session: str | None = None, include: list[HookSection] | None = Non
         out.update(_overview_moc(out["session_scope"], idx))
         if include:
             out["included"] = _hook_sections(session, include)
-    out.update(activation.surface(_vault(), _HOST, _STARTED_AT, session, check))
-    if not (check and _HOST) and (notice := mcp.lookup_notice(session)):
+    if notice := mcp.lookup_notice(session, overview=True, check=check):
         out["activation"] = notice
     return out
 
