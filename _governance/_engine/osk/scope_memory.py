@@ -27,7 +27,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .core import local_lock_path, mutation_lock, now_iso, posix_rel, sha256_bytes
-from . import evictions, nodefile, prose, routing, secrets, workspaces, placement
+from . import evictions, nodefile, notices, prose, routing, secrets, workspaces, placement
 from .errors import WriteError
 from .vault import Vault
 
@@ -155,8 +155,8 @@ def recovery_block(vault: Vault, session: str) -> str:
     head = (f"[osk scope memory recovery pending — {row['scope'] or 'destination needs confirmation'} · "
             f"session={json.dumps(session, ensure_ascii=False)} · observed {row['since']}]\n")
     if row["binding_changed"]:
-        return head + ("The scope binding has changed since the failure. Notify the user and do not apply the pending "
-                       "recovery to another scope.")
+        return (notices.REVIEW + "The project changed. Confirm where to restore the saved memory.\n"
+                + head + "The scope binding has changed since the failure. Do not apply recovery to another scope.")
     return head + session_note(vault, session, row["scope"]) + "\n" + RECOVERY_NOTE
 
 _CONFINE = ("Each scope has its own shared memory. Do not copy a session's content into another scope —")

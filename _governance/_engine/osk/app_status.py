@@ -123,9 +123,12 @@ def text(report: dict, language: str = "en") -> str:
         return title + (" · OSK를 사용할 앱을 알려 주세요." if ko else " · Choose the apps to use with OSK.")
     if report["complete"]:
         summary = f"사용 앱 {n}개 모두 연결됨" if ko else f"All {n} apps connected"
+    elif all(row["status"] == "verify" for row in rows):
+        apps = f"사용 앱 {n}개" if ko else f"{n} app{'s' if n != 1 else ''}"
+        summary = f"{apps} · {_LABELS['verify'][ko]}"
     else:
         ready = report["connected"]
-        summary = f"사용 앱 {n}개 중 {ready}개 정상" if ko else f"{ready}/{n} ready"
+        summary = f"사용 앱 {n}개 중 {ready}개 연결 확인" if ko else f"{ready}/{n} verified"
         if count := report["needs_attention"]:
             summary += f" · 확인 필요 {count}개" if ko else f" · Needs checking {count}"
         if count := report["warnings"]:

@@ -11,7 +11,7 @@ import hashlib
 import json
 import os
 
-from . import (conversation_capture, conversation_review, conversation_state, core, distillation, node_checks,
+from . import (conversation_capture, conversation_review, conversation_state, core, display, distillation, node_checks,
                organization, raw, transcripts, write)
 from .vault import Vault
 
@@ -658,7 +658,7 @@ def _binding_notes(vault: Vault, s: dict, st: dict) -> str:
     """작업 폴더의 판별과 이 프로젝트의 결속 — 노드의 착지를 고르게 한다."""
     text = ""
     workspace = s.get("workspace") or {}
-    if workspace.get("warning"):
+    if workspace.get("warning") and not workspace.get("no_project"):
         text += f"Working folder detection: {workspace['warning']}\n"
     if workspace.get("no_project"):
         text += ("No project binding applies. Specify space for each write. Omit session for create_node. "
@@ -850,4 +850,7 @@ def prompt(vault: Vault, harness: str, conversation_id: str, *, include_organiza
     text += _landing_notes(vault, s, st, scopes[0] if scopes else None)
     text += (_OBSERVATION_RULES + _turn_notes(st, stored, offline, harness, conversation_id) + _stored_notes(stored)
              + _ack_notes(vault, harness, conversation_id, st))
+    if hint := display.instruction(vault, s, st["through"]):
+        st["optional_fields"] = hint
+        text += "\n" + hint
     return {**st, "text": text + organization_text}

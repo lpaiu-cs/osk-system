@@ -434,9 +434,9 @@ class OrganizationTests(unittest.TestCase):
             assert doctor.vault(VAULT, [])[1] == 1
             agent, user, _ = health_check.session_notice(VAULT)
             screen = harness.get("codex").hook_output("start", agent, user)["systemMessage"]
-            assert "last vault check" in screen and health_check.surface(VAULT)["measured"] in screen
+            assert "Validation issues" in screen and health_check.surface(VAULT)["measured"] in screen
             assert "Evidence section: 5" in screen and "KST" in screen, screen
-            assert "continue your work" in screen and "doctor --vault" in screen
+            assert "You can continue" in screen and "Clean up OSK" in screen and "doctor --vault" not in screen
             assert not any(x in screen for x in ["Example", "example.csv", "deadbeef", "demo.txt", "sample"])
 
             # Reusing a coordinate in a different observation adds a failure even though the path is old.

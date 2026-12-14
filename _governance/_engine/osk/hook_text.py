@@ -11,6 +11,8 @@ import json
 from dataclasses import dataclass
 from collections.abc import Callable     # `typing`의 import를 입력 훅이 치르지 않게(#192)
 
+from . import notices
+
 SEP = "\n\n"
 KEEP = 100          # 접지 않는 블록 — 프로젝트 키·밀림 경고·케이던스처럼 짧고 늘 필요한 것
 
@@ -47,15 +49,34 @@ def fold_line(folded: list[Block], budget: int, session: str | None = None) -> s
 
 
 def assemble(blocks: list[Block], budget: int | None, *,
-             session: str | None = None) -> tuple[str, set[str]]:
+             session: str | None = None, language: str | None = None) -> tuple[str, set[str]]:
     """(문맥, 접은 블록 이름). 순서는 받은 그대로다 — 밀림 경고가 맨 앞이라는 조문의
     순서(§9-3 3항)를 호출자가 정한다."""
     live = [b for b in blocks if b.text]
     folded: list[Block] = []
     place = {id(b): i for i, b in enumerate(blocks)}
 
+    def visible() -> list[str]:
+        # Fold a notice with its delivery command. Never interpret memory or
+        # transcript text as a notice, even when it begins with the same label.
+        shown, items = [], []
+        for b in live:
+            body = b.text
+            if (b.name in {"activation", "containment", "health", "sync", "workflows", "case", "notice",
+                           "folder", "blocked", "recovery", "route"}
+                    and body.startswith((notices.WARNING, notices.INFO, notices.REVIEW))):
+                item, _, body = body.partition("\n")
+                if not items:
+                    slot = len(shown)
+                items.append(item)
+            if body:
+                shown.append(body)
+        if items:
+            shown.insert(slot, notices.relay(items, language))
+        return shown
+
     def render() -> str:
-        shown = [b.text for b in live]
+        shown = visible()
         kept = sorted(folded, key=lambda b: place[id(b)])
         return SEP.join(shown + ([fold_line(kept, budget, session)] if kept else []))
 
@@ -71,7 +92,7 @@ def assemble(blocks: list[Block], budget: int | None, *,
             text = render()
         if len(text) > budget:
             # Optional notices must never displace mandatory instructions.
-            text = SEP.join(b.text for b in live)
+            text = SEP.join(visible())
             if len(text) > budget:
                 marker = "\n[osk omitted — hook limit]"
                 cut = text.rfind("\n", 0, max(0, budget - len(marker) + 1))

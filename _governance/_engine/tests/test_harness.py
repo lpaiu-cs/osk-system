@@ -407,7 +407,8 @@ assert runs.read(VAULT)['runs']['unknown/start']['session'] is None
 out = hook('claude_prompt_submit.py', raw=b'{broken')
 assert 'diagnostic' in out['hookSpecificOutput']['additionalContext'], out
 out = hook('capture_stop.py', raw=b'{broken')
-assert set(out) == {'systemMessage'} and 'capture diagnostic' in out['systemMessage'], out
+assert set(out) == {'systemMessage'} and 'Reply tracking' in out['systemMessage'], out
+assert 'JSON' not in out['systemMessage']
 assert {'unknown/input', 'unknown/stop'} <= set(runs.read(VAULT)['runs'])
 # A fork worker's own hooks neither answer nor record.
 state = core.local_lock_path(runs.STATE, VAULT.root)
@@ -1486,6 +1487,7 @@ start = json.loads(hook('claude_session_start.py', empty, ANTIGRAVITY_CONVERSATI
 msg = start['injectSteps'][0]['systemMessage']['systemMessage']
 handle = workspaces.unbound_key('antigravity/' + empty_id)
 assert f'session="{handle}"' in msg and 'dedicated project folder' in msg, msg
+assert msg.count('dedicated project folder') == 1 and msg.count('Relay once') == 1
 assert '00_Scope/W1' not in msg and 'session="config"' not in msg, msg
 st = conversation_capture.status(VAULT, 'antigravity', empty_id)
 assert st['workspace']['no_project'] and not st['space'] and st['session'] == handle, st
@@ -1493,6 +1495,7 @@ opened = {**empty, 'workspacePaths': [str(proj)]}
 resumed = json.loads(hook('claude_session_start.py', opened, ANTIGRAVITY_CONVERSATION_ID=empty_id))
 msg = resumed['injectSteps'][0]['systemMessage']['systemMessage']
 assert f'session="{handle}"' in msg and '00_Scope/W1' not in msg, msg
+assert 'dedicated project folder' not in msg
 for _ in range(8):
     conversation_capture.tick(VAULT, 'antigravity', empty_id)
 review = hook('claude_prompt_submit.py', opened, ANTIGRAVITY_CONVERSATION_ID=empty_id)
@@ -1503,6 +1506,16 @@ assert all(recorded['antigravity/' + event]['session'] == handle for event in ha
 chat = runs.evidence(VAULT, 'antigravity')['chats'][empty_id]
 assert chat['key'] == handle and chat['start'] <= chat['input'] <= chat['stop'], chat
 assert VAULT.routing.read_bytes() == ledger
+from osk import display
+display.configure(VAULT, language='ko', app='antigravity', folder_tip='off')
+quiet = dict(empty, conversationId=empty_id+'quiet')
+msg = hook('claude_session_start.py', quiet, ANTIGRAVITY_CONVERSATION_ID=quiet['conversationId'])
+assert 'dedicated project folder' not in msg and 'Specify space' in msg, msg
+assert display.show_tip(display.read(VAULT), 'kiro')
+display.configure(VAULT, app='antigravity', folder_tip='auto')
+again = dict(empty, conversationId=empty_id+'again')
+msg = hook('claude_session_start.py', again, ANTIGRAVITY_CONVERSATION_ID=again['conversationId'])
+assert 'dedicated project folder' in msg and 'Relay once in Korean' in msg, msg
 out = json.loads(hook('claude_session_start.py', given))
 text = out['injectSteps'][0]['systemMessage']['systemMessage']
 assert text.startswith(f'[osk session start — session="proj" · conversation="antigravity/{sid}"]'), text

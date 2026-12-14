@@ -46,7 +46,7 @@ def main() -> None:
         except Exception:
             note_run(None, "stop", None, None)
             raise
-        from osk import response_growth, conversation_capture, conversation_state
+        from osk import response_growth, conversation_capture, conversation_state, display, notices
         vault = open_vault()
         env = normalize(env)
         if is_subagent(env):
@@ -68,11 +68,12 @@ def main() -> None:
         # The worker's result lands after this hook: say the last capture's standing failure,
         # once as the input hook does — a new conversation's missing file is no failure.
         standing = seen["capture_error"] if seen["capture_recovery"]["state"] != "awaiting_input" else None
-        if standing and conversation_state.notice_once(vault, harness, sid, standing):
-            _notice(host, f"[osk capture diagnostic - {standing}; user work may continue, capture remains pending.]")
-    except Exception as exc:
-        _notice(host, f"[osk capture diagnostic - {type(exc).__name__}: {exc}; "
-                      "user work may continue, capture remains pending.]")
+        # Without a direct display, leave notice_once for the next input hook.
+        if (standing and display.direct(display.preferences(vault).get("language"), host)
+                and conversation_state.notice_once(vault, harness, sid, standing)):
+            _notice(host, notices.CAPTURE)
+    except Exception:
+        _notice(host, "- [OSK warning] Reply tracking could not be confirmed. Ask “Show OSK app status”.")
 
 
 if __name__ == "__main__":

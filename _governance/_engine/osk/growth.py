@@ -26,7 +26,7 @@ SCOPE_ROUNDS_PER_JOB = 9
 
 
 # 대장(`growth.jsonl`)에 되싣지 않는 큰 작업 명세 필드 — 본문은 로컬 실행 폴더(`prompt.txt`)에 남는다(#319).
-_LEDGER_OMIT_SCOPE = frozenset({"prompt", "text", "last_review"})
+_LEDGER_OMIT_SCOPE = frozenset({"prompt", "text", "last_review", "optional_fields"})
 
 
 def _ledger_plan(planned: dict) -> dict:
@@ -54,7 +54,7 @@ def _reading_plan(planned: dict) -> dict:
     fields = {"harness", "conversation_id", "conversation", "session", "space", "through", "key",
               "pending_refs", "remaining_rounds", "capture_error", "failed_rounds",
               "interrupted_rounds", "inherited_rounds", "coverage", "repair",
-              "previous_distillations", "proof_discovery", "scope_recovery",
+              "previous_distillations", "proof_discovery", "scope_recovery", "optional_fields",
               "capture_recovery", "raw_review", "hub_tree", "range", "rewind_context"}
     jobs = []
     for job in planned.get("scope_jobs", []):

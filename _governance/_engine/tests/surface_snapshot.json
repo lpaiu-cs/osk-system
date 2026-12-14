@@ -126,6 +126,50 @@
     ],
     "commands": {}
    },
+   "display": {
+    "help": "Show or set local OSK notice preferences",
+    "options": [
+     {
+      "flags": [
+       "--language"
+      ],
+      "action": "_StoreAction",
+      "required": false,
+      "choices": [
+       "auto",
+       "en",
+       "ko"
+      ]
+     },
+     {
+      "flags": [
+       "--app"
+      ],
+      "action": "_StoreAction",
+      "required": false,
+      "choices": [
+       "antigravity",
+       "claude",
+       "codex-cli",
+       "codex-desktop",
+       "kiro"
+      ]
+     },
+     {
+      "flags": [
+       "--folder-tip"
+      ],
+      "action": "_StoreAction",
+      "required": false,
+      "choices": [
+       "auto",
+       "off",
+       "on"
+      ]
+     }
+    ],
+    "commands": {}
+   },
    "doctor": {
     "help": "Check connections and vault status. Use --plan to preview migrations or repairs.",
     "options": [
@@ -172,6 +216,7 @@
       "nargs": "?",
       "required": false,
       "choices": [
+       "auto",
        "en",
        "ko"
       ],

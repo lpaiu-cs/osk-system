@@ -167,7 +167,10 @@ local commit service with no remote. For remote sync use step 6.
 
 ## 5. Install the selected apps
 
-Run once with the chosen options.
+Run once with the chosen options. If the user's own requests clearly
+indicate Korean or English, add `--language ko` or `--language en` to
+regular setup and its optional preview. This seeds an automatic choice
+on installation and keeps existing preferences. Omit it when unclear.
 
 ```bash
 python _governance/_engine/scripts/setup.py --harness HOST --apply
@@ -176,8 +179,7 @@ python _governance/_engine/scripts/setup.py --harness HOST --apply
 Pip writes to standard error. Read the JSON on standard output. Proceed on
 exit code 0 with `ok: true`. Immediately show the [app status](OPERATE-AGENT.md#app-status)
 from `app_status.text` in the user's language, including the entire app
-list and all remaining actions. For Korean, use `doctor --apps ko` for
-the standard wording. Keep any required app trust or manual
+list and all remaining actions. Translate only when needed. Keep any required app trust or manual
 steps from `human` alongside those actions. If the report is missing on
 an older installer, follow its `human` steps and check each selected app.
 If registration failed, keep that app visible. Report the installation

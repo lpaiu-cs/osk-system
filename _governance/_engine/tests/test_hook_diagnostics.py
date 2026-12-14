@@ -55,12 +55,13 @@ host, key = 'codex', 'private-project'
 adapter = harness.get(host)
 snap = {'known': True, 'events': list(harness.SCRIPTS), 'mcp': True}
 def notice(sid, snapshot=None):
-    return start.activation_notice(VAULT, adapter, (host, sid), snapshot)
+    return start.activation_notice(VAULT, adapter, (host, sid), snapshot, direct=True)
 for sid in ('private-session-a', 'private-session-b'):
     A.prompted(VAULT, host, sid, key, 0, 1, False)
     text, message, receipt = notice(sid)
-    assert not text and 'this chat' in message and 'SessionStart' in message and 'memory' in message
-    assert 'timeout' not in message and 'Check OSK' in message and 'No SessionStart registration' in message
+    assert not text and 'this chat' in message and 'memory' in message
+    assert 'Show OSK app status' in message and not any(x in message for x in ('SessionStart', 'MCP', 'doctor'))
+    assert 'No SessionStart registration' in A.warning(VAULT,host,sid=sid)[1]
     assert key not in message + receipt and sid not in message + receipt
     assert notice(sid)[2] == receipt, 'an undelivered warning must be retried'
     with mock.patch.object(adapter,'registrations',side_effect=AssertionError('re-read settings')):
@@ -71,7 +72,7 @@ assert notice('healthy') == ('', '', '')
 prior = 'private-session-a'
 A.prompted(VAULT, host, prior, key, 0, 2, False)
 _, combined, both = notice(prior)
-assert 'Stop' in combined and 'SessionStart' in combined and notices.mark(VAULT, both)
+assert 'replies' in combined and 'memory' in combined and notices.mark(VAULT, both)
 A.stopped(VAULT, host, prior, key)
 assert notice(prior) == ('', '', ''), 'temporary Stop warning replayed the previous Start warning'
 assert notice(sid, snap) == ('', '', ''), 'do not replay old failures as Start is completing'

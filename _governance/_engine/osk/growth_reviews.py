@@ -280,7 +280,7 @@ def _check_domain(entry, planned: dict, notes: list, ident) -> dict:
 
 def _check_scope(entry, planned: dict, notes: list, ident) -> dict:
     jobs = _scope_jobs(planned)
-    _fields("scope", entry, {"key", "outcome", "reason"}, {"targets"})
+    _fields("scope", entry, {"key", "outcome", "reason"}, {"targets", "lang", "folder_tip"})
     if ident not in jobs:
         raise ValueError("unselected scope review")
     if entry["outcome"] not in _DECISIONS | {"summary"}:
@@ -446,9 +446,12 @@ def _apply_scope(vault: Vault, entries: list[dict], planned: dict, result: dict)
             if done["status"] == "complete":
                 result["scope"][key] = "already_complete"
             else:
-                conversation_review.acknowledge(
+                reviewed = conversation_review.acknowledge(
                     vault, job["harness"], job["conversation_id"], job["through"],
-                    entry["outcome"], entry["reason"], targets=entry.get("targets"))
+                    entry["outcome"], entry["reason"], targets=entry.get("targets"),
+                    lang=entry.get("lang"), folder_tip=entry.get("folder_tip"))
+                if reviewed.get("display_error"):
+                    result["notes"].append(f"Display preferences unchanged: {reviewed['display_error']}")
                 result["scope"][key] = "recorded"
         except (ValueError, KeyError, OSError) as exc:
             _failed(result, f"Scope {key}", exc)
