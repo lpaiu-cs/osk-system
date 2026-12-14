@@ -268,7 +268,10 @@ class ProxyTests(unittest.TestCase):
         # Use installed packages without downloading anything. Only the interpreter
         # and receipt are under test. The pip workflow has its own offline wheels.
         paths = [str(Path(p).resolve()) for p in sys.path if Path(p).name in ("site-packages", "dist-packages")]
-        (packages / "test.pth").write_text("\n".join(paths) + "\n", encoding="utf-8")
+        # Process the test runner's own .pth files too (pywin32 adds paths and
+        # registers its DLL directory this way).
+        (packages / "test.pth").write_text(
+            "".join(f"import site; site.addsitedir({ascii(path)})\n" for path in paths), encoding="ascii")
         specs = {n: core.sha256_file(self.engine / n) for n in ("requirements.txt", "constraints.txt")}
         (folder / env_boot.RECEIPT).write_text(json.dumps(dict(generation=generation, specs=specs)))
         pointer = env_boot.pointer(self.root)
