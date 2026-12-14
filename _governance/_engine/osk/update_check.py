@@ -26,6 +26,10 @@ import subprocess
 import time
 from datetime import datetime
 
+if __name__ == "__main__":
+    from . import env_boot
+    env_boot.dispatch()
+
 from . import core, update_source, update_state
 from ._portalock import lock_exclusive, unlock
 from .vault import Vault

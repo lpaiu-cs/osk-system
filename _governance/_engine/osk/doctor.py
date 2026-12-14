@@ -639,6 +639,8 @@ def _held_migrate_result(applied: list, holds: list[dict]) -> tuple[dict, int]:
 def migrate(vault: Vault, *, plan_only: bool = False) -> tuple[dict, int]:
     """한 번의 실행에서 대상과 원본 해시를 정하고 이행마다 잠금 안에서 다시 대조한다.
     앞선 이행이 바꾼 노드는 그 결과 해시를 이어받는다. `--plan`은 같은 목록과 보류 사유만 낸다."""
+    if not plan_only:
+        ml.recover_moves(vault)
     migrations, blocked = [], {}
     steps = _migrations(vault)
     for name, read, _ in steps:
