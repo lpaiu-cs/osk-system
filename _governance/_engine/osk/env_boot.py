@@ -68,17 +68,26 @@ def selected(root: Path) -> Path:
     return (location(root, entry["generation"]) if entry else root / ".venv") / PYTHON
 
 
+def redirect(root: Path) -> Path | None:
+    """Only retarget the vault launcher and generations belonging to this exact vault."""
+    prefix = Path(sys.prefix)
+    if prefix != root / ".venv":
+        if not re.fullmatch("[0-9a-f]{24}", prefix.name) or prefix != location(root, prefix.name):
+            return None
+    py = selected(root)
+    if py.parent.parent == prefix:
+        return None
+    if os.name == "nt" and Path(sys.executable).name.lower() == "pythonw.exe":
+        return _direct(py.with_name("pythonw.exe"))
+    return py
+
+
 def dispatch() -> None:
-    """Preserve the registered interpreter and arguments. Never redirect an unrelated Python."""
-    root = Path(__file__).resolve().parents[3]
-    if Path(sys.prefix) != root / ".venv" or not (root / POINTER).exists():
-        return
+    """Recheck at startup, including commands saved before the last update."""
     try:
-        py = selected(root)
-        if py == root / ".venv" / PYTHON:
+        py = redirect(Path(__file__).resolve().parents[3])
+        if py is None:
             return
-        if os.name == "nt" and Path(sys.executable).name.lower() == "pythonw.exe":
-            py = _direct(py.with_name("pythonw.exe"))
         args = [str(py), *sys.orig_argv[1:]]
         if os.name == "nt":
             # Keep the Windows launcher alive for the lifetime of the original stdio connection.

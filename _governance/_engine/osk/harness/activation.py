@@ -259,9 +259,13 @@ def _lookup_registration(vault: Vault, host: str, stamp: tuple) -> tuple[set, st
     return _registered(adapter, ours), f"{adapter.title} has disabled OSK hooks." if blocked else ""
 
 
+def _began(chat: dict) -> float:
+    return max(chat.get("start_entered", 0), chat.get("last_start", 0), chat.get("start", 0))
+
+
 def _activity(chat: dict) -> float:
     # A delayed Stop from another chat must not make it the current one.
-    return max(chat.get("start", 0), chat.get("last_start", 0), chat.get("last_input", 0))
+    return max(_began(chat), chat.get("last_input", 0))
 
 
 def lookup_notice(vault: Vault, host: str | None, client: str | None, started_at: float, key: str | None) -> dict:
@@ -279,9 +283,10 @@ def lookup_notice(vault: Vault, host: str | None, client: str | None, started_at
     chats = _chats(runs.evidence(vault, host))
     recent = max((c for c in chats.values() if not key or c.get("key") == key), key=_activity, default={})
     fresh = _activity(recent) >= started_at
-    gaps = any(_gaps({"chats": {"current": recent}}))
+    unfinished = recent.get("start_entered") and not recent.get("start_completed")
+    gaps = unfinished or any(_gaps({"chats": {"current": recent}}))
     if client is None:  # Direct Python calls have no MCP session or client settings to check.
-        partial = gaps and recent.get("last_input", 0) >= started_at
+        partial = gaps and fresh
         if fresh and recent.get("start") and not partial:
             return {}
         status = "partial" if partial else "pending" if recent else "mcp_only"
@@ -424,10 +429,8 @@ def assess(vault: Vault, adapter, servers: list, hooks: list, trust: dict) -> di
     # Keep the last proof across ordinary conversations, but do not borrow it for
     # a newer Start whose input hook may never have run.
     if row.get("capture") and row.get("mcp"):
-        def began(chat):
-            return max(chat.get("start_entered", 0), chat.get("last_start", 0), chat.get("start", 0))
-        latest = max(_chats(state).values(), key=began)
-        start = began(latest)
+        latest = max(_chats(state).values(), key=_began)
+        start = _began(latest)
         if start > row["stop"] and latest.get("last_input", 0) < start:
             unfinished = latest.get("start_entered") and not latest.get("start_completed")
             row = {"start": None if unfinished else start, "wiring": latest.get("wiring", {})}

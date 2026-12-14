@@ -321,14 +321,14 @@ def consolidate(vault: Vault, *, apply: bool = False, expect: list | None = None
                 src, dst = vault.root / m["from"], vault.root / m["to"]
                 if dst.exists() and not src.samefile(dst):
                     raise WriteError(f"Migration destination already exists — nothing was overwritten: {m['to']}")
-                ledger_append(events, {"kind": "move", "source": m["from"], "dest": m["to"], "before": m["hash"],
-                                       "after": m["hash"], "rule": CONSOLIDATE_RULE})
+                event = ledger_append(events, {"kind": "move", "source": m["from"], "dest": m["to"],
+                                               "before": m["hash"], "after": m["hash"], "rule": CONSOLIDATE_RULE})
                 # An editor may have saved the source or created a destination while the audit was written.
                 if _legacy_file(vault, src) != src or sha256_file(src) != m["hash"]:
                     raise WriteError(f"Record changed after logging the move — {m['from']}")
                 if _record_file(vault, dst) != dst:
                     raise WriteError(f"Migration destination changed — {m['to']}")
-                ml.move_file(vault, src, dst, m["hash"])
+                ml.move_file(vault, event)
             if manifest:
                 close = ["## Results", "", f"- Records moved: {len(moves)} · deferred: {len(holds)}", "", "### Deferred", "",
                          *(holds or ["None"]), ""]

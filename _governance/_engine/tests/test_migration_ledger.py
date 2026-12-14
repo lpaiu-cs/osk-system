@@ -245,6 +245,85 @@ class MigrationLedgerTests(unittest.TestCase):
                 assert not src.exists() and dst.read_bytes() == original
         """)
 
+    def test_replacing_the_source_during_the_destination_hash_preserves_both_versions(self):
+        run_case(r"""
+            import os
+            from unittest import TestCase, mock
+            from osk.errors import WriteError
+            src = ledger('evidence-section', '근거 절 이행')
+            dst = src.with_suffix('.txt')
+            original = src.read_bytes()
+            os.link(src, dst)
+            digest = core.sha256_file(src)
+            event = core.ledger_append(events, {'kind': 'move', 'source': rel(src), 'dest': rel(dst),
+                                                'before': digest, 'after': digest, 'rule': ml.TITLE})
+            checksum = core.sha256_file
+            edited = src.with_suffix('.tmp')
+            edited.write_bytes(b'editor save')
+            def replace(path):
+                if path == dst and edited.exists():
+                    edited.replace(src)
+                return checksum(path)
+            with mock.patch.object(core, 'sha256_file', replace), TestCase().assertRaises(WriteError):
+                ml.move_file(VAULT, event)
+            assert src.read_bytes() == b'editor save' and dst.read_bytes() == original
+        """)
+
+    def test_editor_save_before_claim_is_restored_without_overwriting_the_destination(self):
+        run_case(r"""
+            import os
+            from unittest import TestCase, mock
+            from osk.errors import WriteError
+            src = ledger('evidence-section', '근거 절 이행')
+            dst = src.with_suffix('.txt')
+            original = src.read_bytes()
+            os.link(src, dst)
+            rename = Path.rename
+            def replace(path, target):
+                if path == src:
+                    edited = src.with_suffix('.tmp')
+                    edited.write_bytes(b'editor save')
+                    edited.replace(src)
+                return rename(path, target)
+            with mock.patch.object(Path, 'rename', replace), TestCase().assertRaises(WriteError):
+                doctor.migrate(VAULT)
+            assert src.read_bytes() == b'editor save' and dst.read_bytes() == original
+            assert not list((VAULT.root / '.osk/migration-holds').iterdir())
+        """)
+
+    def test_interrupted_private_hold_is_cleaned_only_for_the_audited_destination(self):
+        run_case(r"""
+            import os
+            from unittest import TestCase, mock
+            from osk.errors import WriteError
+            src = VAULT.root / '_cited/old.md'
+            dst = VAULT.root / '_cited/.records/old.txt'
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            src.write_bytes(b'original')
+            os.link(src, dst)
+            folder = VAULT.root / '.osk/migration-holds'
+            unlink = Path.unlink
+            def crash(path, **kw):
+                if path.parent == folder:
+                    raise OSError('interrupted')
+                return unlink(path, **kw)
+            with mock.patch.object(Path, 'unlink', crash), TestCase().assertRaisesRegex(OSError, 'interrupted'):
+                doctor.migrate(VAULT)
+            held, = folder.iterdir()
+            assert held.samefile(dst) and not src.exists()
+            doctor.migrate(VAULT, plan_only=True)
+            assert held.exists()
+            dst.unlink()
+            dst.write_bytes(b'original')
+            with TestCase().assertRaises(WriteError):
+                doctor.migrate(VAULT)
+            assert held.exists() and dst.exists()
+            dst.unlink()
+            os.link(held, dst)
+            assert doctor.migrate(VAULT)[1] == 0
+            assert not held.exists() and dst.read_bytes() == b'original'
+        """)
+
     def test_same_day_writes_reserve_old_names_and_finish_interrupted_moves(self):
         run_case(r"""
             import os

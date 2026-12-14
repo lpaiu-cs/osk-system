@@ -165,6 +165,12 @@ def _measure() -> str:
 
 # import 시각의 판 — 이 프로세스의 신분이다.
 _LOADED = _measure()
+try:
+    # The selector may have switched after dispatch but before this import.
+    if env_boot.redirect(ENGINE_ROOT.parent.parent):
+        _LOADED = UNKNOWN
+except (OSError, ValueError):
+    _LOADED = UNKNOWN
 
 
 def loaded() -> str:

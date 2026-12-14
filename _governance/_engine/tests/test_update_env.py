@@ -146,6 +146,42 @@ class EnvironmentTests(unittest.TestCase):
                 self.assertEqual(self.launcher.read_bytes(), b"keep")
                 self.assertFalse(any(self.home.glob(".osk/envs/*/*")))
 
+    def test_saved_cli_and_workers_follow_a_switch_from_an_older_generation(self):
+        def generation(name):
+            folder = env_boot.location(self.root, name)
+            venv.EnvBuilder(with_pip=False, symlinks=False).create(folder)
+            (folder / env_boot.RECEIPT).write_text(json.dumps({"generation": name}))
+            return folder
+
+        old, new = generation("a" * 24), generation("b" * 24)
+        self.pointer.parent.mkdir()
+        self.pointer.write_text(json.dumps({"generation": old.name}))
+        shutil.copyfile(ENGINE / "osk/epoch.py", self.engine / "osk/epoch.py")
+        (self.engine / "zstandard.py").touch()
+        (self.engine / "osk/worker.py").write_text(
+            "import sys,pathlib\npathlib.Path('worker.txt').write_text(sys.prefix, encoding='utf-8')\n")
+        env = dict(os.environ, PYTHONPATH=str(self.engine))
+        with (mock.patch.object(sys, "prefix", str(old)),
+              mock.patch.object(sys, "executable", str(old / env_boot.PYTHON)),
+              mock.patch.object(core, "__file__", str(self.engine / "osk/core.py")),
+              mock.patch.object(core, "shell_join", side_effect=list)):
+            saved = core.cli_command(self.vault, "two words")
+            self.assertIsNone(env_boot.redirect(self.root))
+            self.pointer.write_text(json.dumps({"generation": new.name}))
+            self.assertIsNone(env_boot.redirect(self.home / "other vault"))
+            worker = core.spawn_worker(self.vault, "osk.worker")
+            self.assertEqual(worker.wait(timeout=20), 0)
+        self.assertEqual((self.root / "worker.txt").read_text(encoding="utf-8"), str(new))
+        result = subprocess.run(saved, env=env, cwd=self.root, text=True, capture_output=True,
+                                input="stdin", timeout=20, check=True)
+        self.assertEqual(json.loads(result.stdout), [str(new), ["two words"], "stdin"])
+        # A switch between dispatch and the first engine import must still fence this process.
+        for folder in (old, new):
+            check = subprocess.run([folder / env_boot.PYTHON, "-B", "-c",
+                                    "from osk import epoch; print(epoch.loaded()==epoch.on_disk())"],
+                                   env=env, cwd=self.root, text=True, capture_output=True, timeout=20, check=True)
+            self.assertEqual(check.stdout.strip(), str(folder == new))
+
     def test_interrupted_transaction_restores_engine_and_local_generation_as_a_pair(self):
         self.fake_launcher()
         with mock.patch.object(U, "_run", self.fake_stage):

@@ -12,6 +12,7 @@ from .errors import WriteError
 from .vault import Vault
 
 TITLE = "Migration and repair ledgers .md → .txt (v6.3)"
+_HOLDS = ".osk/migration-holds"
 _TITLES = {
     "evidence-section": ("근거 절 이행", "관측 절 이행"),
     "observation-heading": ("관측 절 제목 이행",),
@@ -118,19 +119,50 @@ def plan(vault: Vault) -> list[dict]:
 
 
 def _move(vault: Vault, row: dict) -> None:
-    src, dst = vault.root / row["path"], vault.root / row["new"]
+    src = vault.root / row["path"]
     digest = row["before"]
     if not core.canon_rel(vault.root, row["path"]) or core.sha256_file(src) != digest:
         raise WriteError(f"Ledger changed during migration — {src.name}")
-    core.ledger_append(events_path(vault), {"kind": "move", "source": row["path"], "dest": row["new"],
-                                           "before": digest, "after": digest, "rule": TITLE})
+    event = core.ledger_append(events_path(vault), {"kind": "move", "source": row["path"], "dest": row["new"],
+                                                   "before": digest, "after": digest, "rule": TITLE})
     if not core.canon_rel(vault.root, row["path"]) or core.sha256_file(src) != digest:
         raise WriteError(f"Ledger changed after logging the move — {src.name}")
-    move_file(vault, src, dst, digest)
+    move_file(vault, event)
 
 
-def move_file(vault: Vault, src: Path, dst: Path, digest: str) -> None:
+def _finish(vault: Vault, held: Path, event: dict) -> None:
+    dst = vault.root / event["dest"]
+    if (not core.canon_rel(vault.root, core.posix_rel(held, vault.root))
+            or not core.canon_rel(vault.root, event["dest"]) or not dst.is_file()
+            or core.sha256_file(dst) != event["before"] or not held.samefile(dst)):
+        raise WriteError(f"Migration changed. Check {event['dest']} and the saved original at {held}")
+    held.unlink()
+    core.fsync_dir(held.parent)
+
+
+def recover_moves(vault: Vault) -> None:
+    """Only remove a private hold if its durable destination is still the audited file."""
+    folder = vault.root / _HOLDS
+    if not folder.exists():
+        return
+    with core.mutation_lock(vault):
+        if not core.canon_rel(vault.root, _HOLDS):
+            raise WriteError("Unexpected link in the migration holding directory")
+        pending = list(folder.iterdir())
+        if not pending:
+            return
+        events = {r.get("rid"): r for r in core.ledger_read(events_path(vault)) if r.get("kind") == "move"}
+        for held in pending:
+            event = events.get(held.name)
+            if not event or not isinstance(event.get("dest"), str) or not event.get("before"):
+                raise WriteError(f"Missing migration audit. Check the saved original at {held}")
+            _finish(vault, held, event)
+
+
+def move_file(vault: Vault, event: dict) -> None:
     """POSIX rename은 대상을 덮는다. 링크 직후 중단됐다면 같은 파일일 때만 마저 옮긴다."""
+    src, dst = vault.root / event["source"], vault.root / event["dest"]
+    digest = event["before"]
     core.mkdirs_durable(dst.parent)
     if os.name == "nt" and not dst.exists():
         src.rename(dst)  # Windows refuses an existing destination and may lack hard links.
@@ -138,15 +170,31 @@ def move_file(vault: Vault, src: Path, dst: Path, digest: str) -> None:
         try:
             os.link(src, dst)
         except FileExistsError:
-            if not core.canon_rel(vault.root, core.posix_rel(dst, vault.root)) or not src.samefile(dst):
+            if not core.canon_rel(vault.root, event["dest"]) or not src.samefile(dst):
                 raise WriteError(f"Migration destination changed — {dst.name}")
         core.fsync_dir(dst.parent)
-        if not src.samefile(dst) or core.sha256_file(dst) != digest:
-            raise WriteError(f"File changed during migration. The original was kept: {src.name}")
-        src.unlink()
+        # Claim the source atomically. An editor can replace its public name at any time.
+        held = vault.root / _HOLDS / event["rid"]
+        if not core.canon_rel(vault.root, core.posix_rel(held, vault.root)) or held.exists():
+            raise WriteError(f"Unsafe migration holding path: {held}")
+        core.mkdirs_durable(held.parent)
+        src.rename(held)
+        core.fsync_dir(held.parent)
         core.fsync_dir(src.parent)
+        try:
+            _finish(vault, held, event)
+        except WriteError:
+            if not src.exists() and core.canon_rel(vault.root, event["source"]) and not held.is_symlink():
+                os.link(held, src)
+                core.fsync_dir(src.parent)
+                held.unlink()
+                core.fsync_dir(held.parent)
+                raise WriteError(f"Migration changed. The source was restored: {src.name}")
+            raise
     if core.sha256_file(dst) != digest:
         raise WriteError(f"Migration failed — the hashes did not match after the move: {dst.name}")
+    if src.exists():
+        raise WriteError(f"An editor recreated the source. Both files were kept: {src.name}")
 
 
 def apply(vault: Vault, expect: list) -> dict:

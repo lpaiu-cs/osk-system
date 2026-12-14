@@ -131,8 +131,9 @@ def capture_known(vault: Vault, tried=None) -> dict:
     captures = []
     for s in states:
         try:
+            # The cursor already holds its landing. A retry is not an explicit space selection.
             result = conversation_capture.capture(vault, s["harness"], s["conversation_id"],
-                             s.get("capture_path") or s["transcript_path"], s["session"], s.get("space"))
+                             s.get("capture_path") or s["transcript_path"], s["session"])
             if result.get("appended") or not result.get("ok"):   # 실행 기록에는 바뀐 것만 남긴다
                 captures.append({**{k: result.get(k) for k in (
                     "harness", "conversation_id", "ok", "appended", "capture_error", "capture_recovery")},

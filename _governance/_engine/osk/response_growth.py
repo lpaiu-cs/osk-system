@@ -11,6 +11,10 @@ import time
 from collections import Counter
 from contextlib import closing
 
+if __name__ == "__main__":
+    from . import env_boot
+    env_boot.dispatch()
+
 from . import (core, growth, health_check, integration, transcripts, native_cli, conversation_capture,
                conversation_state)
 from . import harness as adapters
