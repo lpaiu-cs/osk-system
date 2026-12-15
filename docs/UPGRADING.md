@@ -7,6 +7,16 @@ listed below. Routine updates are covered in
 [Getting started, Keeping up to date](GETTING-STARTED.md#keeping-up-to-date)
 and in [SETUP](SETUP.md) (Korean).
 
+## From v6.4.1 to v6.4.2
+
+No data migration is required. OSK could miss the first reply when Codex
+started a new chat at another chat’s request or resumed an interrupted task.
+This update fixes both cases.
+
+At the next sync, OSK retries incomplete reads if the original Codex
+transcript is still available. It queues recovered replies for review
+and keeps your existing review history.
+
 ## From v6.4.0 to v6.4.1
 
 No data migration is required. If OSK warns that replies may be missing,

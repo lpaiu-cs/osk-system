@@ -91,9 +91,8 @@ def _known_pending(vault: Vault, limit: int | None, tried=None) -> tuple[list, i
             # An ended Claude conversation whose last turn never finished is read once more:
             # the idle close turns that tail into an interrupted round to review.
             idle_tail = s["harness"] == "claude" and s["capture_pending"] and not s["capture_error"]
-            # A missing-source error whose file is found again is retried even when it reads
-            # as before: compressing a rollout keeps its fingerprint (#203). Other errors wait
-            # for a change — retrying an unchanged source only repeats them.
+            # A recovered source or an updated reader can unblock capture even
+            # when the transcript has the same fingerprint.
             retry = current["capture_recovery"]["state"] == "retryable"
             if (changed or retry or any(not r.get("resumed") for r in current["repair_pending"].values())
                     or any(not raw.is_native(ref) for ref in pending)

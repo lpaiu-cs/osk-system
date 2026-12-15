@@ -40,6 +40,12 @@ def turn(owner, rid, *, finished=True):
     return rows
 
 
+def thread_start(rid, **overrides):
+    payload = dict(type="function_call_output", namespace="codex_app", name="create_thread",
+                   output="delegated work", internal_chat_message_metadata_passthrough={"turn_id": rid})
+    return event("response_item", **{**payload, **overrides})
+
+
 class CodexForkTests(unittest.TestCase):
     def setUp(self):
         self.parent = self._testMethodName + "-parent"
@@ -272,6 +278,129 @@ class CodexForkTests(unittest.TestCase):
                 self.assertTrue(repeated["ok"], repeated)
                 self.assertEqual((repeated["appended"], repeated["changed"]), (0, 0))
                 self.assertEqual(repeated["through"], first["through"])
+
+    def test_created_thread_tracks_its_first_answer_without_a_human_prompt(self):
+        rows = turn(self.child, "c1")
+        rows[1] = thread_start("c1")
+        _, child = self.fork(child_rows=rows[:-1])
+        pending = transcripts.read(str(child), "codex", self.child)
+        self.assertTrue(pending["pending_tail"])
+        self.assertEqual([r["id"] for r in pending["rounds"]], ["p1"])
+        _, child = self.fork(child_rows=rows)
+        parsed = transcripts.read(str(child), "codex", self.child)
+        self.assertFalse(parsed["diagnostics"])
+        pair = parsed["dialogue_v1"]["c1"]
+        self.assertEqual(json.loads(pair["user"]), {"native_trigger": "thread_message", "content": "delegated work"})
+        self.assertNotIn("delegated work", parsed["rounds"][-1]["agent"])
+        captured = conversation_capture.capture(VAULT, "codex", self.child, str(child), "forks")
+        self.assertEqual((captured["inherited_rounds"], captured["captured_rounds"], captured["prompt_count"]),
+                         (1, 1, 0))
+        self.assertEqual(captured["pending_refs"], [raw.native_ref("codex", self.child, "c1")])
+
+    def test_created_thread_does_not_replace_input_or_resume_context(self):
+        for mode in ("before", "after", "resume"):
+            with self.subTest(mode=mode):
+                sid = self.child + mode
+                rows = turn(sid, "c1")
+                delivered = thread_start("c1", name="unrecognized")
+                if mode == "resume":
+                    prior = turn(sid, "prior")
+                    prior[-1] = event("event_msg", type="turn_aborted", turn_id="prior")
+                    rows[1] = delivered
+                    rows = prior + rows
+                else:
+                    rows.insert(1 if mode == "before" else -1, delivered)
+                path = self.page(sid, sid, rows)
+                old = transcripts.read(str(path), "codex", sid)["dialogue_v1"]
+                delivered["payload"]["name"] = "create_thread"
+                self.page(sid, sid, rows)
+                self.assertEqual(transcripts.read(str(path), "codex", sid)["dialogue_v1"], old)
+
+    def test_created_thread_requires_a_matching_delivery(self):
+        for change in ({"call_id": "ordinary"}, {"namespace": "other"}, {"output": ""},
+                       {"internal_chat_message_metadata_passthrough": {}}):
+            with self.subTest(change=change):
+                rows = turn(self.child, "c1")
+                rows[1] = thread_start("c1", **change)
+                path = self.page(self.child, self.child, rows)
+                parsed = transcripts.read(str(path), "codex", self.child)
+                self.assertEqual(parsed["rounds"], [])
+                self.assertTrue(parsed["diagnostics"])
+        rows[1] = thread_start("foreign")
+        path = self.page(self.child, self.child, rows)
+        with self.assertRaisesRegex(ValueError, "Codex response identity mismatch"):
+            transcripts.read(str(path), "codex", self.child)
+
+    def test_created_thread_delivery_does_not_supply_the_next_turn(self):
+        rows = turn(self.child, "c1")
+        rows[1:2] = [thread_start("c1"), thread_start("c1")]
+        following = turn(self.child, "c2")
+        del following[1]
+        path = self.page(self.child, self.child, rows + following)
+        parsed = transcripts.read(str(path), "codex", self.child)
+        self.assertEqual([r["id"] for r in parsed["rounds"]], ["c1"])
+        self.assertEqual(parsed["dialogue_v1"]["c1"]["user"].count("delegated work"), 1)
+        self.assertEqual(parsed["diagnostics"], ["incomplete content for completed Codex turn c2"])
+
+    def test_created_thread_backfills_a_skipped_first_turn_once_after_review(self):
+        sid = self.child
+        first = turn(sid, "c1")
+        first[1] = thread_start("c1", name="unrecognized")
+        rows = first + turn(sid, "c2")
+        path = self.page(sid, sid, rows)
+        old = conversation_capture.capture(VAULT, "codex", sid, str(path), "forks")
+        self.assertFalse(old["ok"])
+        self.assertEqual(old["captured_rounds"], 1)
+        conversation_review.acknowledge(VAULT, "codex", sid, old["through"], "no_value", "reviewed c2")
+        first[1]["payload"]["name"] = "create_thread"
+        self.page(sid, sid, rows)
+        for appended in (1, 0):
+            state = conversation_capture.capture(VAULT, "codex", sid, str(path), "forks")
+            self.assertTrue(state["ok"], state["capture_error"])
+            self.assertEqual((state["appended"], state["changed"], state["reviewed_rounds"]), (appended, 0, 1))
+            self.assertEqual(state["pending_refs"], [raw.native_ref("codex", sid, "c1")])
+
+    def test_explicit_resume_can_follow_an_abort_before_the_first_input(self):
+        sid = self.child
+        aborted = [event("event_msg", type="task_started", turn_id="prior"),
+                   event("event_msg", type="turn_aborted", turn_id="prior")]
+        rows = turn(sid, "retry")
+        del rows[1]
+        attribution = {"turn_id": "retry", "turn_trigger": "resume_interrupted_task"}
+        rows[0]["payload"]["turn_attribution"] = attribution
+        path = self.page(sid, sid, aborted + rows)
+        parsed = transcripts.read(str(path), "codex", sid)
+        self.assertFalse(parsed["diagnostics"])
+        self.assertEqual([r["id"] for r in parsed["rounds"]], ["retry"])
+        self.assertEqual(json.loads(parsed["dialogue_v1"]["retry"]["user"]),
+                         {"native_trigger": "resume_interrupted_task"})
+
+        for change in ({"turn_id": "foreign"}, {"turn_trigger": "composer"}):
+            rows[0]["payload"]["turn_attribution"] = {**attribution, **change}
+            self.page(sid, sid, aborted + rows)
+            self.assertTrue(transcripts.read(str(path), "codex", sid)["diagnostics"])
+
+    def test_created_thread_retries_an_unchanged_empty_cursor_once(self):
+        for delivered in (True, False):
+            with self.subTest(delivered=delivered):
+                sid = self.child + str(delivered)
+                rows = turn(sid, "c1")
+                if delivered:
+                    rows[1] = thread_start("c1")
+                else:
+                    del rows[1]
+                path = self.page(sid, sid, rows)
+                # Older readers stored a diagnostic and the current fingerprint, but no pending refs.
+                with conversation_state.state_lock(VAULT, "codex", sid) as cursor:
+                    old = conversation_state.load_state(VAULT, cursor, "codex", sid)
+                    old.update(session="forks", transcript_path=str(path), capture_pending=True,
+                               capture_failure_phase="read", capture_refused=False,
+                               capture_error="incomplete content for completed Codex turn c1",
+                               native_fingerprint=transcripts.native_fingerprint(str(path), "codex", sid))
+                    conversation_state.save_state(cursor, old)
+                [retried] = it.capture_known(VAULT)["captures"]
+                self.assertEqual((retried["ok"], retried["appended"]), (delivered, int(delivered)))
+                self.assertEqual(it.capture_known(VAULT)["captures"], [])
 
     def test_changed_parent_prefix_is_refused_without_tracking(self):
         parent, child = self.fork()

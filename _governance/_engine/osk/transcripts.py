@@ -947,15 +947,15 @@ class _CodexTurns:
 
     def __init__(self, sid: str, dialogue: bool):
         self.sid, self.dialogue = sid, dialogue
-        self.rounds, self.diagnostics, self.users, self.trace, self.seen, self.calls = [], [], [], [], set(), {}
-        self.turn = None
+        self.rounds, self.diagnostics, self.seen, self.calls = [], [], set(), {}
         self.user_formats = []
         self.resumable, self.final_seen = None, False
-        self.evidence, self.has_native_trace, self.compaction_seen = [], False, False
+        self.open(None)
 
     def open(self, turn) -> None:
         """턴 하나의 것을 비운다. `turn`은 새로 열린 턴이거나, 닫힌 뒤의 None이다."""
         self.turn, self.users, self.trace = turn, [], []
+        self.fallback_input, self.delivery = None, None
         self.evidence, self.has_native_trace, self.compaction_seen = [], False, False
         self.user_formats.clear()
 
@@ -965,6 +965,13 @@ class _CodexTurns:
     def finish(self, completion, line, terminal=None) -> bool:
         inputs = self.users or ([_dump({"native_trigger": "inputless_after_terminal", **self.resumable})]
                                 if self.resumable else [])
+        # A later user message can supply the input. Only fill a gap at the end
+        # of the turn, keeping every previously readable turn's hash intact.
+        if not inputs and self.fallback_input:
+            inputs = [self.fallback_input]
+            if self.delivery:
+                results, index = self.delivery
+                del results[index]  # the delivery is now input, not also a tool result
         if not inputs:
             return False
         if self.turn not in self.seen:
@@ -1042,6 +1049,11 @@ class _CodexTurns:
                 self.diagnostics.append(f"unfinished Codex turn {self.turn}")
         self.open(p.get("turn_id"))
         self.final_seen = False
+        # An abort before any user item leaves no previous input to resume from.
+        attribution = p.get("turn_attribution")
+        if (self.turn and isinstance(attribution, dict) and attribution.get("turn_id") == self.turn
+                and attribution.get("turn_trigger") == "resume_interrupted_task"):
+            self.fallback_input = _dump({"native_trigger": "resume_interrupted_task"})
 
     def user_item(self, line: int, p: dict) -> None:
         if p.get("turn_id") != self.turn or p.get("thread_id") != self.sid:
@@ -1055,27 +1067,38 @@ class _CodexTurns:
         if (event == "message" and p.get("role") == "user"
                 and meta.get("content_item_kinds") == ["goal.internal_context"]):
             return "goal"
-        if (event == "function_call_output" and not p.get("call_id")
-                and p.get("namespace") == "codex_app"
-                and p.get("name") in {"automation_update", "send_message_to_thread"}
-                and meta.get("turn_id") == self.turn
-                and (p["name"] != "send_message_to_thread" or not self.users and not self.resumable)):
-            return "heartbeat" if p["name"] == "automation_update" else "thread_message"
+        if (event != "function_call_output" or p.get("call_id")
+                or p.get("namespace") != "codex_app" or meta.get("turn_id") != self.turn):
+            return None
+        if p.get("name") == "automation_update":
+            return "heartbeat"
+        if self.users or self.resumable:
+            return None
+        if p.get("name") == "send_message_to_thread":
+            return "thread_message"
+        if (p.get("name") == "create_thread" and not self.fallback_input
+                and isinstance(p.get("output"), str) and p["output"].strip()):
+            return "thread_start"
         return None
+
+    def trigger_text(self, kind: str, p: dict) -> str:
+        trigger = ({"content": _dialogue_content(p.get("content", p.get("output", "")),
+                                                f"codex:{self.sid}:{self.turn}:trigger")}
+                   if self.dialogue else {"item": p})
+        return _dump({"native_trigger": kind, **trigger})
 
     def response(self, line: int, p: dict, event) -> None:
         meta = p.get("internal_chat_message_metadata_passthrough") or {}
         if meta.get("turn_id") not in (None, self.turn):
             raise ValueError(f"Codex response identity mismatch at line {line}")
         kind = self.trigger(p, event, meta)
-        if kind:
-            # These are native execution triggers, not new human requests. A turn
-            # that already had input or resumable context reads as before, so its
-            # tracked hash holds; only the formerly untrackable turn is new.
-            trigger = ({"content": _dialogue_content(p.get("content", p.get("output", "")),
-                                                    f"codex:{self.sid}:{self.turn}:trigger")}
-                       if self.dialogue else {"item": p})
-            self.users.append(_dump({"native_trigger": kind, **trigger}))
+        if kind == "thread_start":
+            # Keep the ordinary tool result in place until finish knows who supplied the input.
+            results = self.evidence if self.dialogue else self.trace
+            self.delivery = results, len(results)
+            self.fallback_input = self.trigger_text("thread_message", p)
+        elif kind:
+            self.users.append(self.trigger_text(kind, p))
             self.user_formats.append(("trigger", None))
             return
         if event == "message" and p.get("role") == "assistant" and p.get("phase") == "final_answer":
@@ -1117,7 +1140,7 @@ class _CodexTurns:
                     and not p.get("error") and not p.get("last_agent_message"))
 
     def answered(self, p: dict) -> bool:
-        return bool((self.users or self.resumable) and self.has_trace() and (
+        return bool((self.users or self.resumable or self.fallback_input) and self.has_trace() and (
             str(p.get("last_agent_message") or "").strip() or self.final_seen))
 
     def completed(self, line: int, p: dict) -> None:

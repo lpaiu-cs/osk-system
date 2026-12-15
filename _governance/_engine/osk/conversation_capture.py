@@ -72,6 +72,12 @@ def _capture_recovery(vault: Vault, s: dict) -> dict:
                     phase = "awaiting_native"
         if refused(s, phase):
             return _refusal_advice(s, phase, basis)
+        # An older reader could accept a Codex file but skip its first turn.
+        # With no other turns, neither the fingerprint nor pending refs trigger a retry.
+        if (phase == "read" and s["harness"] == "codex" and s.get("native_fingerprint")
+                and s.get("capture_refused") is False and s.get("capture_read_engine") != epoch.loaded()):
+            return {"state": "retryable", "phase": phase, "basis": basis,
+                    "next_action": "Retry the incomplete Codex transcript with the current reader."}
         actions = {
             "awaiting_native": "Capture the same conversation again once its source has been created.",
             "landing": "Keep the conversation's existing scope and verify the specified project key and "
@@ -568,6 +574,8 @@ def _capture_source(vault: Vault, harness: str, conversation_id: str, transcript
             # Retain the attempted source across a crash, separately from the last
             # accepted source. Only a validation rejection clears this intent below.
             s["capture_path"] = native_path
+            if harness == "codex":
+                s["capture_read_engine"] = epoch.loaded()
             conversation_state.save_state(p, s)
             phase = "read"
             return native_path, turn_rules(s), s
@@ -806,6 +814,8 @@ def _capture_apply(vault: Vault, p: Path, s: dict, parsed: dict, native_path: st
         s["coverage"] = coverage
         if s["capture_error"]:
             s["capture_failure_phase"], s["capture_refused"] = "read", False   # 쓰이는 중인 꼬리 — 다시 읽으면 풀린다
+        else:
+            s.pop("capture_read_engine", None)
         s["native_fingerprint"] = parsed["native_fingerprint"]
         conversation_state.save_state(p, s)
         return {**current_view(vault, s, p), "appended": appended, "changed": changed, "reverted": gone}
