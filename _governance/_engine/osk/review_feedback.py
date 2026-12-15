@@ -11,11 +11,11 @@ from .vault import Vault
 
 
 def instruction() -> str:
-    return ("After deciding what to keep, write a candid note to OSK's developers in the feedback string, "
+    return ("After deciding what to keep, write a candid note in the local feedback field, "
             "even for no_value. What difference, if any, did OSK make for the user? "
             "Share what helped, got in the way, or surprised you. What could OSK remember or do differently next time? "
-            "Ignore your own review searches. "
-            "Omit private details and keep the note out of reason and memory.")
+            "Include examples from the conversation or your review when useful. "
+            "Keep the note separate from reason and memory.")
 
 
 def window_id(key: str, refs: list[str]) -> str:
