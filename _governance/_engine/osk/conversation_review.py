@@ -6,8 +6,8 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
-from . import (conversation_capture, conversation_state, core, display, distillation, graph, placement, provenance, raw,
-               scope_memory, transcripts, write)
+from . import (conversation_capture, conversation_state, core, developer, display, distillation, graph, placement, provenance, raw,
+               review_feedback, scope_memory, transcripts, write)
 from .vault import Vault
 
 
@@ -34,7 +34,7 @@ def verify_raw(vault: Vault, rounds: list) -> None:
         raise ValueError("raw snapshot changed; review is not acknowledged")
 
 
-def _verify_native(vault: Vault, s: dict, rounds: list) -> dict:
+def _verify_native(vault: Vault, s: dict, rounds: list, human: set | None = None) -> dict:
     """An original turn has no vault copy: this device's transcript must still hold the
     words the snapshot tracked, or the review would close what its reviewer did not read.
     Returns each turn's user words hash, which a citation of that turn must match."""
@@ -50,6 +50,10 @@ def _verify_native(vault: Vault, s: dict, rounds: list) -> dict:
     current = {key(r["id"]): conversation_capture.turn_hashes(r, shown) for r in parsed["rounds"]}
     if any(r["hash"] not in current.get(key(r["id"]), []) for r in native):
         raise ValueError("an original turn changed after this snapshot; capture again and review the current one")
+    if human is not None:
+        completed = {key(r["id"]) for r in parsed["rounds"] if r["completion"] == "completed"
+                     and r["user"].strip() and '"native_trigger":' not in r["user"]}
+        human.update(r["ref"] for r in native if key(r["id"]) in completed)
     # 사용자 발화가 없는 턴(#442)은 인용 시 가장 가까운 앞선 사용자 발화를 싣는다 — 영수증 대조도 같은 발화를 본다.
     last_user, words = "", {}
     for r in parsed["rounds"]:
@@ -133,7 +137,8 @@ def _advance_review(s: dict, through: str, snap: dict) -> None:
 
 def acknowledge(vault: Vault, harness: str, conversation_id: str, through: str,
                 outcome: str, reason: str, targets: list | None = None,
-                primary_scope: str | None = None, *, lang=None, folder_tip=None) -> dict:
+                primary_scope: str | None = None, *, lang=None, folder_tip=None,
+                feedback=None, feedback_id=None, route: str = "direct") -> dict:
     """`primary_scope`는 이 검토의 소속 판정이 **그 프로젝트 자체의 활동**이 속한 scope로 확인한
     것이다 — 결정 묶음의 한 항목이며 실행기(이 함수)가 주된 scope 지정 기록으로 적는다(Mechanism
     §6-2 6항 · §9-4 3항). 일회성 작업 폴더의 대화에는 프로젝트가 없어 받지 않는다."""
@@ -151,13 +156,15 @@ def acknowledge(vault: Vault, harness: str, conversation_id: str, through: str,
                 raise ValueError(f"primary_scope is not a scope: {primary_scope}")
         snap = s["snapshots"].get(through)
         repair = s.get("repair_pending", {}).get(through)
-        refs = set(conversation_state.review_refs(s, through))
+        ordered = conversation_state.review_refs(s, through)
+        refs = set(ordered)
+        human = set() if outcome != "deferred" and developer.enabled_for(vault, s) else None
         verify_raw(vault, [r for r in s["rounds"] if r["ref"] in refs])
         words = {}
         if outcome != "deferred" and (not repair or repair.get("resumed")):
             # A reopened stored-round review rereads its corrected record; a native async-resume
             # repair still verifies the current transcript words, and a deferral closes nothing.
-            words = _verify_native(vault, s, [r for r in conversation_state.live_rounds(s) if r["ref"] in refs])
+            words = _verify_native(vault, s, [r for r in conversation_state.live_rounds(s) if r["ref"] in refs], human)
         receipts = []
         if outcome == "preserved":
             if not isinstance(targets, list) or not targets:
@@ -186,6 +193,8 @@ def acknowledge(vault: Vault, harness: str, conversation_id: str, through: str,
             # 재시도할 수 있다. 지정이 먼저 서고 저장이 실패해도 재시도는 같은 판정이라 건너뛴다.
             write.set_primary(vault, s["session"], primary_scope, "Scope assignment during conversation review")
         conversation_state.save_state(p, s)
+        if human is not None:
+            review_feedback.record(vault, s, ordered, repair, human, route, feedback_id, feedback)
         view = conversation_capture.state_view(vault, s)
         if refs and not repair and outcome != "deferred" and (lang or folder_tip):
             try:

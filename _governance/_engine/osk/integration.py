@@ -11,8 +11,8 @@ import hashlib
 import json
 import os
 
-from . import (conversation_capture, conversation_review, conversation_state, core, display, distillation, node_checks,
-               organization, raw, transcripts, write)
+from . import (conversation_capture, conversation_review, conversation_state, core, developer, display, distillation,
+               node_checks, organization, raw, review_feedback, transcripts, write)
 from .vault import Vault
 
 
@@ -852,4 +852,10 @@ def prompt(vault: Vault, harness: str, conversation_id: str, *, include_organiza
     if hint := display.instruction(vault, s, st["through"]):
         st["optional_fields"] = hint
         text += "\n" + hint
+    if developer.enabled_for(vault, s):
+        # An earlier review can advance the start without changing through. Bind positions to this exact list.
+        st["feedback_id"] = review_feedback.window_id(st["key"], st["pending_refs"])
+        order = ", ".join(map(conversation_state.short_ids(s), st["pending_refs"]))
+        text += (f"\n{review_feedback.instruction()} Use the turn IDs [{order}] in this order. "
+                 f'Include feedback_id="{st["feedback_id"]}" with feedback.')
     return {**st, "text": text + organization_text}

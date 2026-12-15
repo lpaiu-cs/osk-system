@@ -129,6 +129,11 @@ python _governance/_engine/scripts/setup.py --harness HOST --hooks-only --apply 
   `display --app antigravity --folder-tip off|on|auto`로 폴더 안내를 앱별로 조절한다.
   자동 모드에서는 기존 대화 검토가 분명한 선호를 확인하면 30일간 해당 앱의 권유를 쉰다.
   설정은 이 기기의 `.osk/display.json`에만 남으며 추적, 저장 위치, 경고에는 영향을 주지 않는다.
+- **개발자판.** 처음 설치할 때 요청한 경우에만 일반 설치 명령에 `--edition developer`를
+  더한다. 예를 들어 `python _governance/_engine/scripts/setup.py --harness claude --edition developer --apply`로
+  설치한다. 옵션을 생략하면 새 설치는 일반판이며 재연결은 기존 선택을 유지한다.
+  이미 설치했다면 앱 등록을 바꾸지 않고 `developer enable`로 켠다.
+  [대화별 평가 확인과 삭제](#개발자판의-대화별-평가)를 참고한다.
 - **하네스.** 이 기기에서 흔적(설정 폴더나 PATH의 CLI)이 있는 호스트를 잇는다 — Claude
   Code·Codex, 백그라운드 `agy` 검토를 지원하는 Antigravity(KV 캐시 승계 없음), 그리고 구독
   fork가 없는 Kiro(아래 'Kiro에 잇는다'·'Antigravity에 잇는다').
@@ -388,6 +393,8 @@ sh osk-cli.sh --help       # vault 루트의 런처 — 같은 것(Windows: .\os
 | `integration capture` / `integration status` / `integration prompt` / `integration review` | 실제 대화별 포착·통합 대기·검토 결과 |
 | `integration list` / `integration catchup` | 알려진 대화의 통합 대기 목록·종료 꼬리 따라잡기 |
 | `integration reopen` | 저장·인용 라운드를 정정한 쪽이 그 라운드를 읽은 검토를 다시 연다(`--ref` 반복, `--reason`) |
+| `developer status` / `developer enable` / `developer disable` | 이 기기와 보관함의 판 확인, 새 대화부터 평가 시작, 평가 중지 |
+| `developer show` / `developer exclude` / `developer delete` | 대화별 검토 결과 조회, 한 대화의 평가 삭제와 제외, 모든 평가 삭제 |
 | `growth plan` / `growth prompt` / `growth run` / `growth review` / `growth checkpoint` | Scope 비교 후보·미리보기·한정 실행·Domain 검토 결과·개별 작업 즉시 기록 |
 | `growth status` | 현재 대기량과 기간별 성장 근거를 구분하는 읽기 전용 보고서 — [분모·판독 한계](growth-status.md) |
 | `fork unseal` | 원본을 확인할 수 없는 과거 차단을 직접 검토한 사용자가 대화형 터미널에서만 해제한다. `--harness <이름>` 필수 |
@@ -441,6 +448,51 @@ sh osk-cli.sh --help       # vault 루트의 런처 — 같은 것(Windows: .\os
 
 `check`는 적용 봉투를 기계로 평가할 수 있기 전까지 **언제나 보류를 낸다**. 강제할
 수 없는 것을 강제한 척하지 않는다.
+
+### 개발자판의 대화별 평가
+
+이 기기의 같은 보관함을 쓰는 앱 전체에 적용한다. 일반판과 같은 엔진을 쓰며
+개발자판을 선택해도 개인 기억 권한이나 검토 주기는 바뀌지 않는다. 평가 때문에
+대화를 다시 읽거나 모델을 따로 실행하지 않는다.
+
+| 요청 | 기존 설치에서 실행할 명령 |
+|---|---|
+| 현재 판과 보존 기간 확인 | `developer status` |
+| 지금부터 시작하는 대화의 평가 켜기 | `developer enable` |
+| 모든 대화를 구분해 보기 | `developer show` |
+| 특정 대화 보기 | `developer show --harness HOST --conversation ID` |
+| 한 대화의 평가를 지우고 계속 제외 | `developer exclude --harness HOST --conversation ID` |
+| 수집과 조회 중지 | `developer disable` |
+| 저장된 평가 전체 삭제 | `developer delete` |
+
+대화가 시작된 시각을 확인할 수 없거나 선택 이전부터 진행 중이었다면 평가하지 않는다.
+해제 후 다시 켜거나 켠 채로 전체 삭제하면 그 뒤에 시작하는 대화만 대상으로 삼는다.
+대화별 제외 설정은 유지한다. 전체 삭제는 평가만 지우며 일반 기억과 검토 이력은 유지한다.
+
+대화 안 검토, 답변 후 별도 검토, 일괄 검토에서 보존 판단을 먼저 내린 뒤 선택 항목
+`feedback`에 사건별 선택값을 적는다. 예를 들어 이전 결정을 스스로 찾아 적용했지만 중복
+안내를 사용자가 지웠다면 `benefit=rule_applied`와 `friction=[duplicate_tip,user_rework]`를
+함께 남긴다. 이때 새로 보존할 지식이 없어도 된다. `at`은 해당 검토 구간의 첫 턴부터
+1로 센 위치다. `review_engine`은 검토를 처리한 코드의 식별자다. 원 대화 당시의 판본은
+추정하지 않는다. 검토자의 관찰만으로 OSK의 인과적 효과를 확정할 수 없다.
+
+검토가 보류되면 평가도 남지 않는다. 완료된 검토의 `state`는 아래처럼 구분한다.
+
+| 값 | 의미 |
+|---|---|
+| `assessed` | 대화나 사용자 반응 등 관찰 근거가 있는 사건이 있음 |
+| `insufficient` | 추정만 있거나 근거가 부족함 |
+| `not_submitted` | 검토자가 평가를 제출하지 않음 |
+| `invalid` | 선택값이나 근거 위치가 잘못됐거나 검토 구간이 달라짐 |
+| `unobservable` | 평가할 수 있는 완료된 사용자 요청이 없음 |
+| `source_unverified` | 원본이 없거나 최근 확인한 상태와 달라져 평가 내용을 숨김 |
+
+평가 파일은 대화 추적 정보와 같은 기기 로컬 영역에 둔다. Git 저장소에서는 Git 내부
+디렉터리, 그 외에는 기기의 임시 디렉터리에 둔다. 파일명은 `osk-developer-*`로 시작한다.
+대화는 불투명한 키로 구분한다. 대화 원문, 검색어, 노트 본문은 평가 파일에 복사하지 않는다.
+30일이 지난 평가는 다음 평가 자료 조회·기록 때 지운다. 원래 앱의 대화 기록과 기기 내
+작업자 로그(`.osk/growth/runs/`)에는 평가 응답이 남을 수 있다. 평가 삭제는 이들 기록에
+손대지 않는다. 평가를 외부로 보내거나 일반 검색, 프로젝트 요약, 동기화 대장에 넣지 않는다.
 
 ### scope 기억 주입 훅 (`sm show`)
 

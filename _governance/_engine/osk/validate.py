@@ -1061,6 +1061,7 @@ SURFACE_MODULES = ("mcp_server.py", "mcp_proxy.py", "mcp_process.py",
                    "osk/write.py", "osk/nodefile.py", "osk/cluster_gate.py",
                    "osk/node_checks.py", "osk/node_moves.py", "osk/raw.py", "osk/integration.py",
                    "osk/conversation_state.py", "osk/conversation_capture.py", "osk/conversation_review.py",
+                   "osk/developer.py", "osk/review_feedback.py",
                    "osk/conversation_cite.py", "osk/scope_memory.py", "osk/distillation.py",
                    "osk/distillation_store.py", "osk/routing.py")
 

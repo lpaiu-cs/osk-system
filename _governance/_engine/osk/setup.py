@@ -41,7 +41,7 @@ if __name__ == "__main__":
 
 from . import (app_selection, core, services, update, response_growth, sync_status, growth_ledger, worker_process,
                daemon_control, update_source, update_state, worker_preflight, worker_usage)
-from . import app_status, display, doctor, harness as adapters
+from . import app_status, developer, display, doctor, harness as adapters
 from .harness import activation, base
 from .harness.base import engine_dir, venv_python
 from .native_cli import find as _native_cli
@@ -52,6 +52,7 @@ from .vault import Vault
 TICKET = "osk-setup-confirmation.json"
 CONFIRM_WITHIN = 3600
 CHANGES = ("add", "replace", "remove")
+EDITIONS = ("standard", "developer")
 AT = "09:00"                      # 정기 실행의 기본 시각
 _NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 INSTRUCTION = ("Explain which registrations and settings will be removed and get explicit confirmation. "
@@ -681,7 +682,7 @@ def _extras_errors(extras: dict) -> list[str]:
 
 
 def plan(vault: Vault, only: list[str] | None = None, uninstall: bool = False, *, fork: bool | None = None,
-         schedule: str | None = None, at: str = AT, sync: bool = False) -> dict:
+         schedule: str | None = None, at: str = AT, sync: bool = False, edition: str | None = None) -> dict:
     """계획 — 호스트의 MCP·훅, 기준선, 백그라운드 검토와 선택 기능. 해제에서 기능을
     고르면 그 기능만 걷는다. 아무것도 고르지 않으면 이 vault의 osk 등록을 다 걷는다 —
     `--harness`로 호스트를 고른 해제는 그 호스트의 것(fork 설정 포함)만이다."""
@@ -734,6 +735,13 @@ def plan(vault: Vault, only: list[str] | None = None, uninstall: bool = False, *
     if after is not None and before != after and (after or before or changes):
         extras["apps"] = {"before": before, "after": after}
         changes = True
+    if edition is not None:
+        extras["edition"] = edition
+        try:
+            current = developer.status(vault)["edition"]
+            changes = changes or current != edition
+        except (OSError, ValueError) as e:
+            errors.append(f"Edition: {e}")
     # 확인 대상은 osk 조치다 — 설정 파일의 다른 내용은 쓰기 직전에 최신으로 다시 읽으므로
     # (`_write`) 그것이 바뀌었다고 다시 확인받을 일은 없다.
     identity = {"root": str(vault.root), "python": str(venv_python(vault)), "uninstall": uninstall,
@@ -926,8 +934,17 @@ def _apply(vault: Vault, p: dict) -> dict:
         except (OSError, ValueError) as e:
             done.append({"step": "App selection", "ok": False, "error": str(e)})
     ok = all(s["ok"] for s in done)
+    # Opt in only after all requested connections and services have succeeded.
+    if ok and "edition" in p:
+        try:
+            developer.configure(vault, p["edition"] == "developer")
+            done.append({"step": "Edition", "ok": True})
+        except (OSError, ValueError) as e:
+            ok = False
+            done.append({"step": "Edition", "ok": False, "error": str(e)})
     human = _human(vault, p["hosts"], p["baseline"], p["uninstall"], p, check_login=True) if ok else p["human"]
     return {"ok": ok, "applied": True, "uninstall": p["uninstall"], "steps": done,
+            **({"edition": p["edition"]} if ok and "edition" in p else {}),
             "backups": backups, "human": human,
             **({"note": f"{', '.join(pending)} settings applied · awaiting verification of the first turn "
                         "in a new conversation"} if pending else {})}
@@ -1215,16 +1232,19 @@ def _hooks_only(vault: Vault, adapter, apply: bool) -> tuple[dict, int]:
 
 def run(vault: Vault, *, apply: bool = False, uninstall: bool = False, only: list[str] | None = None,
         fork: bool | None = None, schedule: str | None = None, at: str = AT,
-        sync: bool = False, hooks_only: bool = False, sync_targets: str | None = None) -> tuple[dict, int]:
+        sync: bool = False, hooks_only: bool = False, sync_targets: str | None = None,
+        edition: str | None = None) -> tuple[dict, int]:
     """(보고, 종료코드). 계획은 0, 해제 확인 요청은 2, 적용 실패는 1."""
     if sync_targets is not None and (not sync or uninstall or not apply):
         return {"ok": False, "applied": False, "errors": ["Use --sync-targets only with --sync --apply."]}, 1
+    if edition is not None and (edition not in EDITIONS or uninstall or hooks_only):
+        return {"ok": False, "applied": False, "errors": ["--edition is for regular setup only."]}, 1
     if hooks_only:
         if not only or len(only) != 1 or uninstall or fork is not None or schedule is not None or sync or at != AT:
             return {"ok": False, "applied": False,
                     "errors": ["Use --hooks-only with exactly one --harness HOST and optionally --apply."]}, 1
         return _hooks_only(vault, adapters.get(app_selection.host(only[0])), apply)
-    p = plan(vault, only, uninstall, fork=fork, schedule=schedule, at=at, sync=sync)
+    p = plan(vault, only, uninstall, fork=fork, schedule=schedule, at=at, sync=sync, edition=edition)
     if not apply:
         return report(p), 0
     if not p["ok"]:
@@ -1395,7 +1415,12 @@ def main(argv: list[str] | None = None) -> int:
                     help="Approve the reviewed sync.targets_id for --sync --apply. Required for new remotes.")
     ap.add_argument("--language", choices=display.LANGUAGES,
                     help="Initial automatic display language. Keeps an existing choice.")
+    ap.add_argument("--edition", choices=EDITIONS,
+                    help="The developer edition records review feedback locally for new chats. "
+                         "Omit to keep this device's choice (standard by default).")
     a = ap.parse_args(argv)
+    if a.edition and a.interactive:
+        ap.error("--edition is for regular setup only")
     if a.language and (a.uninstall or a.hooks_only or a.interactive):
         ap.error("--language is for regular setup only")
     if a.sync_targets is not None and (not a.sync or not a.apply or a.uninstall):
@@ -1412,7 +1437,7 @@ def main(argv: list[str] | None = None) -> int:
             ap.error("--interactive and --apply cannot be used together")
         return _interactive(vault, a.uninstall, a.harness, choices)
     out, code = run(vault, apply=a.apply, uninstall=a.uninstall, only=a.harness, hooks_only=a.hooks_only,
-                    sync_targets=a.sync_targets, **choices)
+                    sync_targets=a.sync_targets, edition=a.edition, **choices)
     preferences = display.preferences(vault) if a.language or a.apply and not a.uninstall and not a.hooks_only else {}
     language = preferences.get("language")
     if a.language and out["ok"]:

@@ -766,6 +766,43 @@ rep, code = S.run(VAULT, only=['claude'], apply=True)
 assert code == 1 and not rep['applied'] and read(path) == ['unknown'], rep
 ''')
 
+    def test_developer_edition_is_explicit_local_and_applied_only_on_success(self):
+        self.check_case(r'''
+from io import BytesIO
+from osk import developer
+baseline()
+def setup(*args, code=0):
+    with mock.patch.object(sys, 'stdout') as out:
+        out.buffer = BytesIO()
+        assert S.main(['--harness', 'kiro', *args]) == code
+        return json.loads(out.buffer.getvalue())
+
+opt_in = ('--edition', 'developer')
+for flag in ('--uninstall', '--hooks-only'):
+    assert not setup(*opt_in, flag, '--apply', code=1)['applied']
+preview = setup(*opt_in)
+assert preview['edition'] == 'developer' and preview['review_id'] != setup()['review_id']
+assert developer.status(VAULT)['edition'] == 'standard'
+with mock.patch.object(developer, 'status', side_effect=ValueError('bad settings')):
+    assert setup()['ok'] and not setup(*opt_in, '--apply', code=1)['applied']
+with mock.patch.object(S, '_write_hooks', side_effect=OSError('cannot register')):
+    failed = setup(*opt_in, '--apply', code=1)
+assert not failed['ok'] and developer.status(VAULT)['edition'] == 'standard', failed
+installed = setup(*opt_in, '--apply')
+assert installed['edition'] == developer.status(VAULT)['edition'] == 'developer', installed
+assert not setup(*opt_in, '--apply')['applied']
+assert 'edition' not in setup('--apply') and developer.status(VAULT)['edition'] == 'developer'
+assert setup('--edition', 'standard')['changes']
+assert developer.status(VAULT)['edition'] == 'developer'
+disabled = setup('--edition', 'standard', '--apply')
+assert disabled['edition'] == developer.status(VAULT)['edition'] == 'standard'
+assert [s['step'] for s in disabled['steps']] == ['Edition'], disabled
+with mock.patch.object(developer, 'configure', side_effect=OSError('read only')):
+    failed = setup(*opt_in, '--apply', code=1)
+assert not failed['ok'] and 'read only' in str(failed['steps'])
+assert developer.status(VAULT)['edition'] == 'standard'
+''')
+
     def test_app_status_after_install_and_cli_share_one_read_only_verdict(self):
         self.check_case(r'''
 from osk import app_selection, app_status, cli, doctor

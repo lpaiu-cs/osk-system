@@ -426,7 +426,24 @@ def _codex_origin(pages: list) -> tuple[str | None, object]:
     return meta.get("originator"), meta.get("source")
 
 
-def read(path: str, harness: str, conversation_id: str, *, rules: dict | None = None) -> dict:
+def _start_times(harness: str, sid: str, rows: list, pages: list) -> list:
+    """Native bounds only. A copied file can have a newer header than its first input."""
+    if harness == "codex":
+        # A successor keeps the first page of its owner. Exclude ancestor pages.
+        first = next(page[0][1] for page in pages if page[0][1]["payload"]["id"] == sid)
+        return [first["payload"].get("timestamp") or first.get("timestamp")]
+    if harness == "claude":
+        user = next((r for _, r in rows if r.get("type") == "user"), {})
+    elif harness == "kiro":
+        user = next((r for _, r in rows if r["payload"].get("type") == "user"), {})
+    else:
+        user = next((r for _, r in rows if r.get("type") == "USER_INPUT"), {})
+    initial = rows[0][1].get("timestamp") or rows[0][1].get("created_at")
+    return [user.get("timestamp") or user.get("created_at")] + ([initial] if initial else [])
+
+
+def read(path: str, harness: str, conversation_id: str, *, rules: dict | None = None,
+         date_start: bool = False) -> dict:
     """`rules` (Claude only) applies the newer turn rules after `rules["since"]`, the last
     round an earlier engine tracked: queued words join their turn, and an unfinished turn
     closes at a stored `cuts` row or after IDLE_CLOSE of silence before `now`. After
@@ -476,6 +493,8 @@ def read(path: str, harness: str, conversation_id: str, *, rules: dict | None = 
     # The last completed turn dates display suggestions. A file touch or a
     # later check of an old transcript must not count as a new preference.
     if readable["rounds"]:
+        if date_start:
+            result["start_times"] = _start_times(harness, conversation_id, rows, pages)
         end = readable["rounds"][-1]["end_line"]
         last = next((row for line, row in reversed(rows) if line == end), {})
         result["last_turn_at"] = _epoch({"timestamp": last.get("timestamp") or last.get("created_at")})

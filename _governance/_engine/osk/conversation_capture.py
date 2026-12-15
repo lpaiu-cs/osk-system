@@ -12,7 +12,7 @@ from collections import Counter
 from copy import deepcopy
 from datetime import datetime
 from pathlib import Path
-from . import conversation_state, core, display, epoch, raw, secrets, transcripts, workspaces, write
+from . import conversation_state, core, developer, display, epoch, raw, secrets, transcripts, workspaces, write
 from . import harness as adapters
 from .vault import Vault
 
@@ -437,7 +437,8 @@ def _read_native(vault: Vault, s: dict, native_path: str, rules: dict | None) ->
         native_path = transcripts.codex_successor(native_path, sid, adapters.get("codex").transcripts(sid))
     if rules and not s["rounds"] and not s.get("inherited"):
         rules.update(_copied_since(vault, s, native_path))
-    return native_path, transcripts.read(native_path, harness, sid, rules=rules)
+    date_start = not s["rounds"] and developer.enabled_for(vault, s, enrolling=True)
+    return native_path, transcripts.read(native_path, harness, sid, rules=rules, date_start=date_start)
 
 
 def capture(vault: Vault, harness: str, conversation_id: str, transcript_path: str | None,
@@ -826,6 +827,13 @@ def _capture_apply(vault: Vault, p: Path, s: dict, parsed: dict, native_path: st
         fresh = not (s["rounds"] or s.get("inherited"))
         rounds = _inherited_rounds(vault, s, parsed)
         appended, changed, gone = _replay(s, rounds, parsed)
+        if appended and parsed.get("start_times") and "native_started_at" not in s:
+            try:
+                started = min(_iso_epoch(t) or 0 for t in parsed["start_times"])
+                if developer.enabled_for(vault, {**s, "native_started_at": started}):
+                    s["native_started_at"] = started
+            except (OSError, OverflowError):
+                pass  # No reliable start time. Continue ordinary capture.
         if appended or changed or gone:
             display.observe(s, rounds, parsed)
         _pin_rules(s, rules, fresh)

@@ -16,7 +16,8 @@ import tempfile
 import time
 
 from . import (core, growth_ledger, growth_plan, growth_reviews, harness as adapters, integration, organization,
-               rechecks, conversation_review, worker_metrics, worker_preflight, worker_process, worker_usage)
+               rechecks, conversation_review, review_feedback, worker_metrics, worker_preflight, worker_process,
+               worker_usage)
 from ._portalock import lock_exclusive, unlock
 from .vault import Vault
 
@@ -26,7 +27,7 @@ SCOPE_ROUNDS_PER_JOB = 9
 
 
 # 대장(`growth.jsonl`)에 되싣지 않는 큰 작업 명세 필드 — 본문은 로컬 실행 폴더(`prompt.txt`)에 남는다(#319).
-_LEDGER_OMIT_SCOPE = frozenset({"prompt", "text", "last_review", "optional_fields"})
+_LEDGER_OMIT_SCOPE = frozenset({"prompt", "text", "last_review", "optional_fields", "feedback_id"})
 
 
 def _ledger_plan(planned: dict) -> dict:
@@ -59,6 +60,8 @@ def _reading_plan(planned: dict) -> dict:
     jobs = []
     for job in planned.get("scope_jobs", []):
         item = {k: v for k, v in job.items() if k in fields}
+        if job.get("feedback_id"):
+            item["feedback_enabled"] = True
         if "conversation" not in item and job.get("harness") and job.get("conversation_id"):
             item["conversation"] = f"{job['harness']}/{job['conversation_id']}"
         if (job.get("last_review") or {}).get("outcome") == "deferred":
@@ -315,11 +318,17 @@ def prompt(vault: Vault, planned: dict | None = None, limit: int = 3) -> str:
                    for key in growth_ledger.QUEUES for i in range(len(planned.get(key, [])))]}
     drafter = planned.get("drafter")
     forked = _uses_inherited_context(planned)
+    reading = _reading_plan(planned)
+    feedback = ""
+    if any(job.get("feedback_enabled") for job in reading["scope_jobs"]):
+        feedback = ("Only for jobs with feedback_enabled, put feedback in that job's osk_reviews.scope entry. "
+                    "Use its pending_refs in order. "
+                    + review_feedback.instruction() + "\n")
     return (organization.prompt(vault, planned.get("organization_jobs", []), inventory=False)
             + _OPENING + (_DRAFTER.format(drafter) if drafter else "")
             + _QUEUE_RULES + vault.person + _PERSON_RULE
             + (_TURNS_IN_CONTEXT if forked else _TURNS_ENDED) + _REVIEW_RULES
-            + json.dumps(_reading_plan(planned), ensure_ascii=False, separators=(",", ":")))
+            + feedback + json.dumps(reading, ensure_ascii=False, separators=(",", ":")))
 
 
 def _drafter(command: list[str]) -> str | None:

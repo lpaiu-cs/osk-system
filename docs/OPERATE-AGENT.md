@@ -303,6 +303,32 @@ Do not reset or repair it on a check.
 If the chat cannot be identified, check `Capture blocked` in `doctor --vault`.
 Those counts cover the whole vault. Say that this chat is unverified.
 
+## Developer edition
+
+Use the [launcher](#finding-the-vault-and-the-commands) with `developer status`
+to check the selection for this vault on this device. Change editions only on
+request. No app reconnection or second installation is needed.
+
+- `developer enable` starts with new chats whose start time can be verified.
+  `developer disable` stops collection and hides the results. Enabling again
+  starts a new window. Chats already in progress stay outside it.
+- `developer show --harness HOST --conversation ID` shows one chat's completed
+  reviews. Use the actual app and chat ID from the hook. Omit both options for
+  a list grouped by opaque chat key. A missing review means no assessment is
+  available. A review with `no_value` can still show useful recall.
+- `developer exclude --harness HOST --conversation ID` erases that chat's
+  assessments and blocks further ones. `developer delete` erases all local
+  assessments, retains exclusions and restarts the window if enabled.
+
+Describe help, friction and the suggested experiment separately in the user's
+language. Label inference, missing evidence and unverified sources explicitly.
+Never infer that a good result proves OSK contributed. Review feedback carries
+no authority to change memories or preferences, share data or file issues.
+
+These commands affect only local diagnostics. OSK expires assessments after
+30 days on the next read or write of the records. Existing app transcripts and
+local review worker logs can still contain the original review response.
+
 ## Display settings
 
 Use the [launcher](#finding-the-vault-and-the-commands) with `display` to
@@ -646,6 +672,8 @@ people ask about most:
 | `does not exist yet. …` (in a refusal) | Creating a new top-level group needs one confirmation; sending the same request again within an hour creates it. |
 
 ## Turn a feature on or off
+
+For developer feedback, follow [Developer edition](#developer-edition).
 
 Use the setup command with the feature's flag. For installation or a
 settings change, include `--harness HOST` for each selected app. Omitting

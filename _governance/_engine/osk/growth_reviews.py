@@ -280,12 +280,16 @@ def _check_domain(entry, planned: dict, notes: list, ident) -> dict:
 
 def _check_scope(entry, planned: dict, notes: list, ident) -> dict:
     jobs = _scope_jobs(planned)
-    _fields("scope", entry, {"key", "outcome", "reason"}, {"targets", "lang", "folder_tip"})
+    _fields("scope", entry, {"key", "outcome", "reason"}, {"targets", "lang", "folder_tip", "feedback", "feedback_id"})
     if ident not in jobs:
         raise ValueError("unselected scope review")
     if entry["outcome"] not in _DECISIONS | {"summary"}:
         raise ValueError("invalid scope review outcome")
+    # Only the assigned job establishes the window. Checkpoints reconstructed from a ledger have none.
     entry = dict(entry)
+    entry.pop("feedback_id", None)
+    if not jobs[ident].get("feedback_id"):
+        entry.pop("feedback", None)
     if entry["outcome"] in {"preserved", "summary"}:
         field = "key" if entry["outcome"] == "preserved" else "text"
         targets = entry.get("targets")
@@ -438,6 +442,7 @@ def _apply_domain(vault: Vault, entries: list[dict], manifest: str, result: dict
 
 def _apply_scope(vault: Vault, entries: list[dict], planned: dict, result: dict) -> None:
     selected = _scope_jobs(planned)
+    route = "fork" if str(planned.get("work_context", "")).startswith("stop:") else "batch"
     for entry in entries:
         key = entry["key"]
         try:
@@ -449,7 +454,8 @@ def _apply_scope(vault: Vault, entries: list[dict], planned: dict, result: dict)
                 reviewed = conversation_review.acknowledge(
                     vault, job["harness"], job["conversation_id"], job["through"],
                     entry["outcome"], entry["reason"], targets=entry.get("targets"),
-                    lang=entry.get("lang"), folder_tip=entry.get("folder_tip"))
+                    lang=entry.get("lang"), folder_tip=entry.get("folder_tip"),
+                    feedback=entry.get("feedback"), feedback_id=job.get("feedback_id"), route=route)
                 if reviewed.get("display_error"):
                     result["notes"].append(f"Display preferences unchanged: {reviewed['display_error']}")
                 result["scope"][key] = "recorded"

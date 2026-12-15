@@ -172,6 +172,11 @@ indicate Korean or English, add `--language ko` or `--language en` to
 regular setup and its optional preview. This seeds an automatic choice
 on installation and keeps existing preferences. Omit it when unclear.
 
+Only if the user chooses the **developer edition**, add `--edition developer`
+to regular setup and its preview. This enables [local review feedback](OPERATE-AGENT.md#developer-edition)
+for new chats across apps using this vault on this device. Omitting the flag
+preserves any existing choice. A new install defaults to standard.
+
 ```bash
 python _governance/_engine/scripts/setup.py --harness HOST --apply
 ```
