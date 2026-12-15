@@ -967,7 +967,8 @@ class _CodexTurns:
                                 if self.resumable else [])
         # A later user message can supply the input. Only fill a gap at the end
         # of the turn, keeping every previously readable turn's hash intact.
-        if not inputs and self.fallback_input:
+        recovered = not inputs and self.fallback_input is not None
+        if recovered:
             inputs = [self.fallback_input]
             if self.delivery:
                 results, index = self.delivery
@@ -980,6 +981,9 @@ class _CodexTurns:
                 "agent": "\n\n".join(self.trace + _tool_evidence(self.evidence, f"codex:{self.sid}:{self.turn}")
                                       + ([_dump(_terminal(terminal) if self.dialogue else terminal)] if terminal else [])),
                 "end_line": line, "completion": completion})
+            if recovered:
+                # Parser evidence only. A user message can quote the same trigger text.
+                self.rounds[-1]["recovered_input"] = True
             self.seen.add(self.turn)
         if completion in ("failed", "aborted", "interrupted"):
             if self.users:

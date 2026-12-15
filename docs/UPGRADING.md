@@ -7,6 +7,15 @@ listed below. Routine updates are covered in
 [Getting started, Keeping up to date](GETTING-STARTED.md#keeping-up-to-date)
 and in [SETUP](SETUP.md) (Korean).
 
+## From v6.4.2 to v6.4.3
+
+This update fixes a regression that could stop OSK from saving replies
+in a branched Codex chat when v6.4.2 recovered a missing turn in its parent.
+
+Keep the original chats available for the next capture. OSK still checks
+the source, order and content of previously saved turns and keeps your
+review history. No data migration is required.
+
 ## From v6.4.1 to v6.4.2
 
 No data migration is required. OSK could miss the first reply when Codex

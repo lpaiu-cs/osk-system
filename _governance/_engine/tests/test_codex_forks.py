@@ -402,6 +402,76 @@ class CodexForkTests(unittest.TestCase):
                 self.assertEqual((retried["ok"], retried["appended"]), (delivered, int(delivered)))
                 self.assertEqual(it.capture_known(VAULT)["captures"], [])
 
+    def inherited_cursor(self, first, case):
+        self.child = self._testMethodName + "-" + case
+        _, child = self.fork(parent_rows=first + turn(self.parent, "p2") + turn(self.parent, "p3"))
+        state = conversation_capture.capture(VAULT, "codex", self.child, str(child), "forks")
+        self.assertTrue(state["ok"], state["capture_error"])
+        conversation_review.acknowledge(VAULT, "codex", self.child, state["through"], "no_value", "reviewed c1")
+        cursor = conversation_state.state_path(VAULT, "codex", self.child)
+        old = json.loads(cursor.read_text(encoding="utf-8"))
+        # Reproduce the older cursor, keeping the exact same history_base and parent bytes.
+        complete = old.pop("inherited")
+        self.assertEqual([r["id"] for r in complete["rounds"]], ["p1", "p2", "p3"])
+        old["inherited"] = {"rounds": complete["rounds"][1:]}
+        return cursor, old, complete
+
+    def test_fork_recovers_a_skipped_parent_trigger_without_reopening_the_child(self):
+        for trigger in ("create_thread", "resume_interrupted_task"):
+            with self.subTest(trigger=trigger):
+                first = turn(self.parent, "p1")
+                if trigger == "create_thread":
+                    first[1] = thread_start("p1")
+                else:
+                    del first[1]
+                    first[0]["payload"]["turn_attribution"] = {"turn_id": "p1", "turn_trigger": trigger}
+                cursor, old, complete = self.inherited_cursor(first, trigger)
+                conversation_state.save_state(cursor, old)
+                # A later parent turn outside the fork boundary is irrelevant.
+                with (self.folder / ("rollout-" + self.parent + ".jsonl")).open("a", encoding="utf-8") as f:
+                    f.writelines(json.dumps(row) + "\n" for row in turn(self.parent, "later"))
+                for _ in range(2):
+                    found = conversation_capture.capture(VAULT, "codex", self.child, None, "forks")
+                    self.assertTrue(found["ok"], found["capture_error"])
+                    self.assertEqual((found["appended"], found["changed"], found["pending_refs"]), (0, 0, []))
+                    saved = json.loads(cursor.read_text(encoding="utf-8"))
+                    self.assertEqual(saved["inherited"], complete)
+                    self.assertEqual(saved["rounds"], old["rounds"])
+                    self.assertEqual(saved["reviews"], old["reviews"])
+
+    def test_fork_refuses_other_parent_edits_even_beside_a_recovered_trigger(self):
+        for case in ("ordinary", "late_input", "delivered", "hash", "owner", "removed", "order",
+                     "boundary", "base", "already_checked"):
+            with self.subTest(case=case):
+                first = turn(self.parent, "p1")
+                if case == "late_input":
+                    first.insert(1, thread_start("p1"))
+                elif case != "ordinary":
+                    name = "send_message_to_thread" if case == "delivered" else "create_thread"
+                    first[1] = thread_start("p1", name=name)
+                cursor, old, complete = self.inherited_cursor(first, case)
+                known = old["inherited"]["rounds"]
+                first_saved = complete["rounds"][0]
+                if case == "hash":
+                    known[0]["hash"] = first_saved["hash"]
+                elif case == "owner":
+                    known[0]["ref"] = raw.native_ref("codex", "other", "p2")
+                elif case == "removed":
+                    known.insert(0, dict(first_saved, id="lost", ref=raw.native_ref("codex", self.parent, "lost")))
+                elif case == "order":
+                    known.reverse()
+                elif case == "boundary":
+                    old["native_fingerprint"]["history"][0]["through"] += 1
+                elif case == "base":
+                    old["native_fingerprint"]["history"][0]["path"] += ".other"
+                elif case == "already_checked":
+                    old["inherited"]["inputs_checked"] = True
+                conversation_state.save_state(cursor, old)
+                refused = conversation_capture.capture(VAULT, "codex", self.child, None, "forks")
+                self.assertFalse(refused["ok"], refused)
+                self.assertIn("inherited native prefix changed", refused["capture_error"])
+                self.assertEqual(json.loads(cursor.read_text(encoding="utf-8"))["inherited"], old["inherited"])
+
     def test_changed_parent_prefix_is_refused_without_tracking(self):
         parent, child = self.fork()
         found = conversation_capture.capture(VAULT, "codex", self.child, str(child), "forks")

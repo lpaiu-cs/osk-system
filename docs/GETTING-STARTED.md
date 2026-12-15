@@ -181,7 +181,7 @@ Your shop shortens its refund window. Which customer-facing note still promises 
 **Prepare a disposable vault.** You need Git, Python 3.11+ and a signed-in Claude Code CLI. In a folder outside your projects, run:
 
 ```sh
-git clone --depth 1 --branch v6.4.2 https://github.com/lpaiu-cs/osk-system.git osk-demo
+git clone --depth 1 --branch v6.4.3 https://github.com/lpaiu-cs/osk-system.git osk-demo
 cd osk-demo
 ```
 
@@ -244,7 +244,7 @@ claude --setting-sources project --strict-mcp-config --mcp-config demo-mcp.json
 
 ## Step 1: Create your vault
 
-Use the [official v6.4.2 installation ZIP](https://github.com/lpaiu-cs/osk-system/releases/download/v6.4.2/osk-system-v6.4.2.zip).
+Use the [official v6.4.3 installation ZIP](https://github.com/lpaiu-cs/osk-system/releases/download/v6.4.3/osk-system-v6.4.3.zip).
 GitHub’s **Code → Download ZIP** and **Source code** links contain the
 development tree. You can use a newer `osk-system-<tag>.zip` from
 [Releases](https://github.com/lpaiu-cs/osk-system/releases) if you use the
@@ -276,7 +276,7 @@ same tag in Step 2.
 
    ```bash
    git add -A
-   git commit -m "Initialize osk-system v6.4.2"
+   git commit -m "Initialize osk-system v6.4.3"
    git log -1 --oneline
    ```
 
@@ -347,19 +347,19 @@ Now record the release baseline. A fresh clone has no record of which release
 its files came from. Recording it lets future updates tell release files apart
 from local edits. The updater downloads the release from GitHub to compare.
 Check that this vault's `release.json` names the version you chose to install.
-Replace the example `v6.4.2` with that version. Omit `--apply` to review the
+Replace the example `v6.4.3` with that version. Omit `--apply` to review the
 changes, including the rules and engine in `_governance`.
 
 macOS/Linux:
 
 ```bash
-.venv/bin/python -m osk.update --to v6.4.2 --apply
+.venv/bin/python -m osk.update --to v6.4.3 --apply
 ```
 
 Windows (PowerShell):
 
 ```powershell
-.venv\Scripts\python.exe -m osk.update --to v6.4.2 --apply
+.venv\Scripts\python.exe -m osk.update --to v6.4.3 --apply
 ```
 
 On a fresh copy, matching files appear under `rebaseline`. The updater records
@@ -400,7 +400,7 @@ git commit -m "Record osk release baseline"
 ```
 
 **Check:** `.venv/bin/python -m osk.update` reports the selected version as
-`current` (`v6.4.2` in this example). On Windows, use
+`current` (`v6.4.3` in this example). On Windows, use
 `.venv\Scripts\python.exe -m osk.update`. `git status` is clean.
 `osk.cli status` shows `"protected_regions": {"_governance": "clean"}`.
 

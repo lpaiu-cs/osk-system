@@ -198,7 +198,7 @@ def tracking_status(vault: Vault, harness: str, conversation_id: str) -> dict:
             return view
         # Replay may revise earlier turns or reopen reviews. Never commit the probe.
         probe = deepcopy(s)
-        rounds = _inherited_rounds(vault, probe, parsed["rounds"], parsed.get("dialogue_v1"))
+        rounds = _inherited_rounds(vault, probe, parsed)
         appended, _, _ = _replay(probe, rounds, parsed)
     except (OSError, ValueError, KeyError):
         return view
@@ -224,22 +224,49 @@ def turn_hashes(pair: dict, dialogue_v1: dict | None = None) -> list[str]:
     return [digest(a) for a in filter(None, (shown["agent"], *shown.get("agent_time_orders", ())))] or [digest("")]
 
 
-def _fork_parent_turns(s: dict, rounds: list, dialogue_v1: dict | None = None) -> list:
+def _same_fork_base(s: dict, parsed: dict) -> bool:
+    # A parent can keep growing after the fork. Only the pinned byte ranges
+    # belong to this child, which may itself have acquired continuation pages.
+    before = (s.get("native_fingerprint") or {}).get("history", [])
+    after = parsed["native_fingerprint"].get("history", [])
+    return bool(before) and len(after) >= len(before) and all(
+        old["path"] == new["path"] and old["through"] == new["through"]
+        for old, new in zip(before, after))
+
+
+def _fork_parent_turns(s: dict, parsed: dict) -> list:
     """A Codex fork declares each page's owner. The parent's turns stay the parent's to
     review — by its own cursor, in its own scope — and never become this conversation's
     new work, whether or not the parent is tracked here. They are kept as references with
     their hashes, so a later capture refuses a changed parent prefix."""
+    rounds, dialogue_v1 = parsed["rounds"], parsed.get("dialogue_v1")
     parent = [r for r in rounds if r.get("origin_conversation_id") not in (None, s["conversation_id"])]
     if rounds[:len(parent)] != parent:
         raise ValueError("Codex fork parent turns must precede the conversation's own; not captured")
-    known = (s.get("inherited") or {}).get("rounds")
-    if known is not None and ([k["id"] for k in known] != [r["id"] for r in parent] or any(
-            k["hash"] not in turn_hashes(r, dialogue_v1) for k, r in zip(known, parent))):
+    inherited = s.get("inherited") or {}
+    known = inherited.get("rounds")
+    # Pre-6.4.2 readers skipped some thread deliveries and explicit resumes.
+    recover = (known is not None and not inherited.get("inputs_checked")
+               and len(parent) > len(known) and _same_fork_base(s, parsed))
+    pinned = []
+    pos = 0
+    for r in parent:
+        ref = raw.native_ref("codex", r["origin_conversation_id"], r["id"])
+        hashes = turn_hashes(r, dialogue_v1)
+        if known is not None and pos < len(known) and known[pos]["id"] == r["id"]:
+            saved = known[pos]
+            if saved["ref"] != ref or saved["hash"] not in hashes:
+                raise ValueError("inherited native prefix changed; not captured")
+            pinned.append(saved)
+            pos += 1
+        elif known is None or (recover and r.get("recovered_input")):
+            pinned.append({"id": r["id"], "ref": ref, "hash": hashes[0]})
+        else:
+            raise ValueError("inherited native prefix changed; not captured")
+    if known is not None and pos != len(known):
         raise ValueError("inherited native prefix changed; not captured")
-    if parent and known is None:
-        s["inherited"] = {"rounds": [
-            {"id": r["id"], "ref": raw.native_ref("codex", r["origin_conversation_id"], r["id"]),
-             "hash": turn_hashes(r, dialogue_v1)[0]} for r in parent]}
+    if pinned:
+        s["inherited"] = {"rounds": pinned, "inputs_checked": True}
     return rounds[len(parent):]
 
 
@@ -305,10 +332,11 @@ def _copied_prefix(vault: Vault, s: dict, rounds: list, dialogue_v1: dict | None
     return shared
 
 
-def _inherited_rounds(vault: Vault, s: dict, rounds: list, dialogue_v1: dict | None = None) -> list:
+def _inherited_rounds(vault: Vault, s: dict, parsed: dict) -> list:
     """Reuse only the caller's copied prefix, with native ID and byte evidence."""
     if s["harness"] == "codex":
-        return _fork_parent_turns(s, rounds, dialogue_v1)
+        return _fork_parent_turns(s, parsed)
+    rounds, dialogue_v1 = parsed["rounds"], parsed.get("dialogue_v1")
     if s["harness"] != "claude":
         return rounds
     path = raw.locate_record(vault, s["record"])        # 루트 `_cited/` — 착지와 무관하다
@@ -796,7 +824,7 @@ def _capture_apply(vault: Vault, p: Path, s: dict, parsed: dict, native_path: st
     # locks if capture throughput matters.
     with conversation_state.locked_path(core.local_lock_path("osk-capture-prefix.lock", vault.root)):
         fresh = not (s["rounds"] or s.get("inherited"))
-        rounds = _inherited_rounds(vault, s, parsed["rounds"], parsed.get("dialogue_v1"))
+        rounds = _inherited_rounds(vault, s, parsed)
         appended, changed, gone = _replay(s, rounds, parsed)
         if appended or changed or gone:
             display.observe(s, rounds, parsed)
