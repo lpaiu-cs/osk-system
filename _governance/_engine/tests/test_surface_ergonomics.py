@@ -586,10 +586,12 @@ def test_issue455_normalization_batch_errors_and_cli_help() -> None:
           and "observation_line" in pub["cite_round"]["description"])
     help_txt = cli_parser.build_parser().format_help()
     commands = validate.cli_commands()[1]
-    check("osk --help 4계층 안내와 display를 포함한 55개 명령 확인",
+    check("osk --help 4계층 안내와 개발자판을 포함한 62개 명령 확인",
           all(lbl in help_txt for lbl in ("Everyday commands", "Protection & governance", "Workflow & automation", "Migration & maintenance"))
           and "display" in help_txt.split("Everyday commands", 1)[1].split("Protection & governance", 1)[0]
-          and len(commands) == 55 and "display" in commands and "fork unseal" in commands)
+          and "developer" in help_txt.split("Workflow & automation", 1)[1].split("Migration & maintenance", 1)[0]
+          and len(commands) == 62 and "display" in commands and "fork unseal" in commands
+          and "developer report" in commands)
     # search(session=...) must NOT record overview delivery for doctor
     sess_key = "read-only-no-ov-455"
     hook_runs.record_run(VAULT, "claude", "start", sess_key)
