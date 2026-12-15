@@ -126,6 +126,116 @@
     ],
     "commands": {}
    },
+   "developer": {
+    "help": "Manage this device's optional OSK review feedback",
+    "options": [],
+    "commands": {
+     "delete": {
+      "help": "Delete all local feedback and start a new collection window if enabled",
+      "options": [],
+      "commands": {}
+     },
+     "disable": {
+      "help": "Stop collecting and showing developer feedback",
+      "options": [],
+      "commands": {}
+     },
+     "enable": {
+      "help": "Assess only chats started after enabling",
+      "options": [],
+      "commands": {}
+     },
+     "exclude": {
+      "help": "Delete and exclude one chat from developer feedback",
+      "options": [
+       {
+        "flags": [
+         "--harness"
+        ],
+        "action": "_StoreAction",
+        "required": true,
+        "choices": [
+         "antigravity",
+         "claude",
+         "codex",
+         "kiro"
+        ]
+       },
+       {
+        "flags": [
+         "--conversation"
+        ],
+        "action": "_StoreAction",
+        "required": true
+       }
+      ],
+      "commands": {}
+     },
+     "report": {
+      "help": "Summarize local evidence for the next OSK improvements",
+      "options": [
+       {
+        "flags": [
+         "--after"
+        ],
+        "action": "_StoreAction",
+        "required": false,
+        "help": "Continue after the last feedback reference on a page"
+       },
+       {
+        "flags": [
+         "--group"
+        ],
+        "action": "_AppendAction",
+        "nargs": "+",
+        "required": false,
+        "help": "Count distinct chats and reviews for a finding. Repeat for more findings"
+       }
+      ],
+      "commands": {},
+      "exclusive": [
+       {
+        "required": false,
+        "dests": [
+         "after",
+         "group"
+        ]
+       }
+      ]
+     },
+     "show": {
+      "help": "View local reviews",
+      "options": [
+       {
+        "flags": [
+         "--harness"
+        ],
+        "action": "_StoreAction",
+        "required": false,
+        "choices": [
+         "antigravity",
+         "claude",
+         "codex",
+         "kiro"
+        ]
+       },
+       {
+        "flags": [
+         "--conversation"
+        ],
+        "action": "_StoreAction",
+        "required": false
+       }
+      ],
+      "commands": {}
+     },
+     "status": {
+      "help": "Show the local edition and retention policy",
+      "options": [],
+      "commands": {}
+     }
+    }
+   },
    "display": {
     "help": "Show or set local OSK notice preferences",
     "options": [
@@ -766,6 +876,14 @@
         "action": "_StoreAction",
         "required": true,
         "help": "Conversation ID assigned by the harness"
+       },
+       {
+        "flags": [
+         "--feedback-id"
+        ],
+        "action": "_StoreAction",
+        "required": false,
+        "help": "Review window supplied by the developer edition"
        }
       ],
       "commands": {}

@@ -447,7 +447,7 @@ def _bootstrap(vault, key: str, *, bound: bool, ident: tuple | None = None, work
             # 사용자는 개발자가 아닐 수 있다 — osk의 말은 풀어서, 운용 요청은 에이전트용 안내대로.
             + (" When speaking to the user, explain osk terms (scope, binding, cluster, hub, protected "
                f"region) in plain language. For “Check OSK” show only `doctor --apps` in the user's language. "
-               f"Follow `{guide}` for OSK status, display settings, sign-in, updates, checks or removal."))
+               f"Follow `{guide}` for OSK status, settings, sign-in, updates, checks, reports or removal."))
 
 
 def _budget(env: dict, host=None) -> int | None:

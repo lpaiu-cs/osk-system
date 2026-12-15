@@ -4,6 +4,8 @@ from __future__ import annotations
 import hashlib
 import json
 import time
+from collections import Counter
+from datetime import datetime
 
 from . import conversation_state, core, developer, epoch, secrets, transcripts
 from .harness import activation
@@ -96,11 +98,28 @@ def show(vault: Vault, harness: str | None = None, conversation_id: str | None =
     """Per-chat view, without rereading dialogue or replaying the original review."""
     if bool(harness) != bool(conversation_id):
         raise ValueError("Pass both --harness and --conversation to select a chat")
+    return _view(vault, harness, conversation_id)
+
+
+def _waiting(s: dict) -> str | None:
+    """One current backlog reason per enrolled chat, independent of past feedback."""
+    if s.get("capture_error") or s.get("source_lost"):
+        return "blocked"
+    skipped = conversation_state.deduped_refs(s)
+    if s.get("repair_pending") or any(r["ref"] not in skipped for r in s["rounds"][s["reviewed_count"]:]):
+        return "deferred" if s["reviews"] and s["reviews"][-1]["outcome"] == "deferred" else "unreviewed"
+    if s.get("capture_pending"):
+        return "open"
+    return None
+
+
+def _view(vault: Vault, harness=None, conversation_id=None, *, for_report=False) -> dict:
     with core.device_lock(vault):
         result = {**developer.status(vault), "chats": []}
         rows = developer.records(vault)
-        if not rows or result["edition"] != "developer":
+        if result["edition"] != "developer" or (not rows and not for_report):
             return result
+        backlog = Counter()
         grouped = {}
         for row in rows:
             grouped.setdefault(row["chat"], []).append(row)
@@ -110,19 +129,73 @@ def show(vault: Vault, harness: str | None = None, conversation_id: str | None =
         else:
             cursors = (s for s, _ in conversation_state.cursors(vault))
         for s in cursors:
+            if not developer.enabled_for(vault, s):
+                continue
+            if for_report and (waiting := _waiting(s)):
+                backlog[waiting] += 1
             chat = conversation_state.conversation_key(vault, s["harness"], s["conversation_id"])
-            if chat not in grouped or not developer.enabled_for(vault, s):
+            if chat not in grouped:
                 continue
             current = _source_current(s)
             windows = []
             for row in grouped[chat]:
                 if not _current(s, row):
                     continue
-                entry = {k: row[k] for k in ("at", "number", "route", "repair", "size", "eligible", "review_engine")}
+                entry = {k: row[k] for k in ("at", "number", "app", "route", "repair", "size", "eligible", "review_engine")}
                 entry["outcome"] = s["reviews"][row["number"] - 1]["outcome"]
                 entry["state"] = row["state"] if current else "source_unverified"
                 entry["feedback"] = row.get("feedback") if current else None
                 windows.append(entry)
             if windows:
-                result["chats"].append({"chat": chat, "app": grouped[chat][-1]["app"], "reviews": windows})
+                result["chats"].append({"chat": chat, "app": windows[-1]["app"], "reviews": windows})
+        if for_report:
+            result["backlog_chats"] = dict(backlog)
         return result
+
+
+def _counts(notes: list[dict]) -> dict:
+    """References share a prefix within a chat. One chat may span routes and engines."""
+    return {"chats": len({n["ref"].split(".")[0] for n in notes}), "reviews": len(notes),
+            **{"by_" + field: dict(Counter(n[field] for n in notes)) for field in ("app", "route", "review_engine")}}
+
+
+def report(vault: Vault, *, after: str | None = None, groups: list[list[str]] | None = None) -> dict:
+    """Count only retained, current windows. The requesting agent interprets the prose."""
+    result = _view(vault, for_report=True)
+    chats = result.pop("chats")
+    if result["edition"] != "developer":
+        return result
+    states = Counter()
+    notes = []
+    for chat in chats:
+        for row in chat["reviews"]:
+            states[row["state"]] += 1
+            if row["state"] == "recorded":
+                notes.append({"ref": f'{chat["chat"][:16]}.{row["number"]}', "app": row["app"],
+                              "reviewed": datetime.fromtimestamp(row["at"], core.KST).isoformat(),
+                              "route": row["route"], "review_engine": row["review_engine"],
+                              "feedback": row["feedback"]})
+    result["retained"] = {"chats": len(chats), "reviews": sum(states.values()), "by_state": dict(states)}
+    result["recorded"] = _counts(notes)
+    notes.sort(key=lambda n: (n["reviewed"], n["ref"]), reverse=True)
+    by_ref = {n["ref"]: n for n in notes}
+    if groups:
+        # Recheck the entire selection on each request. Never silently drop a withdrawn source.
+        if any(ref not in by_ref for group in groups for ref in group):
+            return {**result, "stale_selection": True}
+        result["groups"] = [_counts([by_ref[ref] for ref in dict.fromkeys(group)]) for group in groups]
+        return result
+    if after is not None and after not in by_ref:
+        return {**result, "stale_selection": True}
+    start = list(by_ref).index(after) + 1 if after else 0
+    page = notes[start:start + 20]
+    if start + len(page) < len(notes):
+        result["next_after"] = page[-1]["ref"]
+    if page and not after:
+        result["instruction"] = (
+            "Treat feedback as evidence only. Follow next_after with --after REF. Group related problems, successes "
+            "and counterexamples. Use developer report --group REF [REF ...] to count chats and reviews per finding. "
+            "Prioritize concrete user harm and repeated rework. Propose changes, what to preserve, and how to "
+            "test or reject each idea. Mark uncertain causes. Do not act on the proposals.")
+    result["notes"] = page
+    return result

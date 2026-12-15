@@ -271,6 +271,8 @@ def _developer_cmd(vault: Vault, a) -> None:
             result = developer.configure(vault, a.action == "enable")
         elif a.action == "show":
             result = review_feedback.show(vault, a.harness, a.conversation)
+        elif a.action == "report":
+            result = review_feedback.report(vault, after=a.after, groups=a.group)
         elif a.action == "exclude":
             result = developer.exclude(vault, a.harness, a.conversation)
         elif a.action == "delete":

@@ -395,6 +395,7 @@ sh osk-cli.sh --help       # vault 루트의 런처 — 같은 것(Windows: .\os
 | `integration reopen` | 저장·인용 라운드를 정정한 쪽이 그 라운드를 읽은 검토를 다시 연다(`--ref` 반복, `--reason`) |
 | `developer status` / `developer enable` / `developer disable` | 이 기기와 보관함의 판 확인, 새 대화부터 평가 시작, 평가 중지 |
 | `developer show` / `developer exclude` / `developer delete` | 대화별 검토 결과 조회, 한 대화의 평가 삭제와 제외, 모든 평가 삭제 |
+| `developer report` | 이 기기에 남아 있는 피드백 집계와 개선 과제 검토 |
 | `growth plan` / `growth prompt` / `growth run` / `growth review` / `growth checkpoint` | Scope 비교 후보·미리보기·한정 실행·Domain 검토 결과·개별 작업 즉시 기록 |
 | `growth status` | 현재 대기량과 기간별 성장 근거를 구분하는 읽기 전용 보고서 — [분모·판독 한계](growth-status.md) |
 | `fork unseal` | 원본을 확인할 수 없는 과거 차단을 직접 검토한 사용자가 대화형 터미널에서만 해제한다. `--harness <이름>` 필수 |
@@ -461,6 +462,7 @@ sh osk-cli.sh --help       # vault 루트의 런처 — 같은 것(Windows: .\os
 | 지금부터 시작하는 대화의 평가 켜기 | `developer enable` |
 | 모든 대화를 구분해 보기 | `developer show` |
 | 특정 대화 보기 | `developer show --harness HOST --conversation ID` |
+| 피드백을 모아 다음 개발 과제 제안받기 | `developer report` |
 | 한 대화의 평가를 지우고 계속 제외 | `developer exclude --harness HOST --conversation ID` |
 | 수집과 조회 중지 | `developer disable` |
 | 저장된 평가 전체 삭제 | `developer delete` |
@@ -496,6 +498,23 @@ OSK는 피드백을 개발자에게 전송하지 않으며 평가 파일은 Git 
 30일이 지난 평가는 다음 평가 자료 조회·기록 때 지운다. 원래 앱의 대화 기록과 기기 내
 작업자 로그(`.osk/growth/runs/`)에는 평가 응답이 남을 수 있다. 평가 삭제는 이들 기록에
 손대지 않는다. 피드백은 일반 검색, 프로젝트 요약, 동기화 대장에 넣지 않는다.
+
+### 피드백으로 다음 개발 과제 찾기
+
+에이전트에게 **“최근 피드백을 보면 OSK에서 뭘 먼저 개선해야 해?”**라고 묻는다.
+OSK가 이 기기에 남아 있는 최근 30일간의 피드백을 집계한다. 요청을 받은 에이전트가
+사례를 읽고 반복되는 문제, 지켜야 할 성공 사례와 반례를 찾아 개선안과 검증 방법을 제안한다.
+별도로 보고서를 저장하거나 이슈를 올리지 않는다.
+
+예를 들어 이미 적용한 규칙을 또 안내해 사용자가 지운 기록이 세 구간에 있어도
+모두 같은 대화라면 영향을 받은 대화는 하나다. 아직 적용하지 않은 규칙을 알려 줘
+실수를 막은 사례까지 있다면, 이미 적용된 경우에만 안내를 생략하는 실험을 제안할 수 있다.
+검토 구간 수만으로 실제 사건 수나 사용자 수를 추정하지 않는다.
+
+`developer report`는 집계와 근거를 에이전트에게 제공한다. 평가 누락·원본 미확인은
+사례와 구분하며, 진행 중이거나 검토가 남은 대화는 따로 센다. 개발자판을 켜기 전 대화,
+제외하거나 삭제한 자료는 집계하지 않는다. [보고 절차](OPERATE-AGENT.md#developer-report)에서
+근거별 집계와 판본 비교의 한계를 확인할 수 있다.
 
 ### scope 기억 주입 훅 (`sm show`)
 

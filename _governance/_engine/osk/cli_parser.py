@@ -44,6 +44,11 @@ def _developer(sub) -> None:
     actions.add_parser("enable", help="Assess only chats started after enabling")
     actions.add_parser("disable", help="Stop collecting and showing developer feedback")
     actions.add_parser("delete", help="Delete all local feedback and start a new collection window if enabled")
+    report = actions.add_parser("report", help="Summarize local evidence for the next OSK improvements")
+    selection = report.add_mutually_exclusive_group()
+    selection.add_argument("--after", metavar="REF", help="Continue after the last feedback reference on a page")
+    selection.add_argument("--group", nargs="+", action="append", metavar="REF",
+                           help="Count distinct chats and reviews for a finding. Repeat for more findings")
     for action in ("show", "exclude"):
         q = actions.add_parser(action, help="View local reviews" if action == "show"
                                else "Delete and exclude one chat from developer feedback")
