@@ -7,6 +7,21 @@ listed below. Routine updates are covered in
 [Getting started, Keeping up to date](GETTING-STARTED.md#keeping-up-to-date)
 and in [SETUP](SETUP.md) (Korean).
 
+## From v6.4.3 to v6.4.4
+
+The standard edition stays on after the update. No migration or app
+reconnection is required.
+
+To see when OSK helped or got in the way, ask your agent to **“Turn on the
+OSK developer edition.”** Reviewers can then leave free-form notes at the end
+of regular reviews for new chats across apps using this vault on this device.
+Later, ask **“What should OSK improve next based on recent feedback?”**
+
+Notes can include personal examples. OSK keeps them on this device and
+removes assessments older than 30 days the next time it reads or writes them.
+See [Developer edition](OPERATE-AGENT.md#developer-edition) for instructions
+on excluding a chat or deleting the assessments.
+
 ## From v6.4.2 to v6.4.3
 
 This update fixes a regression that could stop OSK from saving replies
