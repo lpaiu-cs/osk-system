@@ -790,8 +790,9 @@ def _stored_notes(stored: list) -> str:
 
 def _ack_notes(vault: Vault, harness: str, conversation_id: str, st: dict) -> str:
     """판정을 적어 내는 명령과 그 꼴."""
+    binding = ["--feedback-id", st["feedback_id"]] if "feedback_id" in st else []
     command = core.cli_command(vault, "integration", "review", "--harness", harness,
-                               "--conversation", conversation_id)
+                               "--conversation", conversation_id, *binding)
     text = "If a round has no knowledge worth keeping, do not force it into a node.\n"
     text += (f"Command ({'PowerShell' if os.name == 'nt' else 'shell'}):\n"
              f"{command}\nPass UTF-8 JSON to the command above via stdin: "
@@ -847,15 +848,14 @@ def prompt(vault: Vault, harness: str, conversation_id: str, *, include_organiza
              + "Move only durable knowledge to Scope nodes. ")
     # 허브 트리의 scope — 고정한 착지, 없으면 주된 scope
     text += _landing_notes(vault, s, st, scopes[0] if scopes else None)
+    if developer.enabled_for(vault, s):
+        # The start can advance without changing through. Bind the command to the exact range.
+        st["feedback_id"] = review_feedback.window_id(st["key"], st["pending_refs"])
     text += (_OBSERVATION_RULES + _turn_notes(st, stored, offline, harness, conversation_id) + _stored_notes(stored)
              + _ack_notes(vault, harness, conversation_id, st))
     if hint := display.instruction(vault, s, st["through"]):
         st["optional_fields"] = hint
         text += "\n" + hint
-    if developer.enabled_for(vault, s):
-        # An earlier review can advance the start without changing through. Bind positions to this exact list.
-        st["feedback_id"] = review_feedback.window_id(st["key"], st["pending_refs"])
-        order = ", ".join(map(conversation_state.short_ids(s), st["pending_refs"]))
-        text += (f"\n{review_feedback.instruction()} Use the turn IDs [{order}] in this order. "
-                 f'Include feedback_id="{st["feedback_id"]}" with feedback.')
+    if "feedback_id" in st:
+        text += "\n" + review_feedback.instruction()
     return {**st, "text": text + organization_text}

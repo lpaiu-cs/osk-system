@@ -30,6 +30,8 @@ def _integration(sub) -> None:
             q.add_argument("--transcript", required=True)
             q.add_argument("--session", required=True, help="Project key — determined by the hook from the working folder (not the conversation ID)")
             q.add_argument("--space", default=None)
+        if name == "review":
+            q.add_argument("--feedback-id", help="Review window supplied by the developer edition")
         if name == "reopen":
             q.add_argument("--ref", action="append", required=True, help="Coordinate of a stored or cited round you corrected (repeatable)")
             q.add_argument("--reason", required=True, help="Reason for correction")

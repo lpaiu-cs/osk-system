@@ -5,13 +5,11 @@ from unittest.mock import patch
 
 from integration_cases.support import VAULT, claude_round, codex_round, stamped
 from osk import (conversation_capture, conversation_review, conversation_state, developer, growth_reviews,
-                 integration, review_feedback)
+                 integration, review_feedback, secrets)
 
 
-EVENT = {"at": [1], "need": "prior_decision", "role": "reuse", "path": "self_search",
-         "timing": "before_action", "use": "applied", "benefit": "rule_applied",
-         "friction": ["duplicate_tip", "user_rework"], "evidence": ["user_correction"],
-         "test": "suppress_after_use"}
+NOTE = ("이전 결정을 찾아 초안에 바로 쓸 수 있었다.\n"
+        "같은 안내가 또 떠서 사용자가 지웠다. 이미 반영한 내용은 조용히 넘어가면 좋겠다.")
 
 
 class DeveloperCases:
@@ -28,10 +26,10 @@ class DeveloperCases:
     def dev_prompt(self, harness="claude", **options):
         return integration.prompt(VAULT, harness, self.sid, include_organization=False, **options)
 
-    def dev_ack(self, job, events=None, **options):
+    def dev_ack(self, job, feedback=None, **options):
         return conversation_review.acknowledge(
             VAULT, job["harness"], self.sid, job["through"], options.pop("outcome", "no_value"),
-            "no new knowledge", feedback=events, feedback_id=job.get("feedback_id"), **options)
+            "no new knowledge", feedback=feedback, feedback_id=job.get("feedback_id"), **options)
 
     def dev_prepare(self, count=1):
         self.developer_start()
@@ -52,7 +50,7 @@ class DeveloperCases:
         self.capture()
         old = self.dev_prompt()
         self.assertNotIn("feedback_id", old)
-        self.assertTrue(self.dev_ack(old, [EVENT])["ok"])
+        self.assertTrue(self.dev_ack(old, NOTE)["ok"])
         self.assertEqual(developer.records(VAULT), [])
 
     def test_dev_claude_undated_leading_metadata(self):
@@ -71,44 +69,48 @@ class DeveloperCases:
     def test_dev_local_only_after_ack(self):
         job = self.dev_prepare(2)
         self.assertIn("feedback_id", job)
-        self.dev_ack(job, [EVENT], outcome="deferred")
+        self.dev_ack(job, NOTE, outcome="deferred")
         self.assertEqual(developer.records(VAULT), [])
-        view = self.dev_ack(job, [EVENT, EVENT])
-        self.assertNotIn("suppress_after_use", json.dumps(view))
+        view = self.dev_ack(job, NOTE)
+        self.assertNotIn(NOTE.splitlines()[0], json.dumps(view, ensure_ascii=False))
         self.assertNotIn("feedback", json.dumps(view["last_review"]))
         self.assertEqual(self.dev_windows()[0]["outcome"], "no_value")
-        self.assertEqual(self.dev_windows()[0]["events"], [EVENT])
+        self.assertEqual(self.dev_windows()[0]["feedback"], NOTE)
         with self.assertRaises(ValueError):
-            self.dev_ack(job, [EVENT])
+            self.dev_ack(job, NOTE)
         self.assertEqual(len(developer.records(VAULT)), 1)
         body = developer._path(VAULT, "reviews").read_text(encoding="utf-8")
         for forbidden in (self.sid, "native:", "capture-tests", "question 0", "no new knowledge"):
             self.assertNotIn(forbidden, body)
         self.path.unlink()
         self.assertEqual(self.dev_windows()[0]["state"], "source_unverified")
-        self.assertEqual(self.dev_windows()[0]["events"], [])
+        self.assertIsNone(self.dev_windows()[0]["feedback"])
 
     def test_dev_invalid_or_missing_feedback_cannot_fail_ack(self):
-        bad = [None, [dict(EVENT, at=[True])], [dict(EVENT, at=[2])], [dict(EVENT, evidence=["tool_result"])],
-               [dict(EVENT, text="private token")], [dict(EVENT, path={"private token": 1})], [EVENT] * 16,
-               [dict(EVENT, evidence=["unknown"], benefit="unknown")]]
+        bad = [None, "  \n", {"text": "private token"}, [{"at": [1]}], True]
         self.dev_prepare(len(bad))
         for feedback in bad:
             self.assertTrue(self.dev_ack(self.dev_prompt(max_rounds=1), feedback)["ok"])
-        self.assertEqual([r["state"] for r in self.dev_windows()],
-                         ["not_submitted"] + ["invalid"] * 6 + ["insufficient"])
+        self.assertEqual([r["state"] for r in self.dev_windows()], ["not_submitted"] * 2 + ["invalid"] * 3)
         self.assertNotIn("private token", json.dumps(developer.records(VAULT)))
+
+    def test_dev_prose_uses_the_existing_secret_filter(self):
+        job = self.dev_prepare()
+        token = secrets.POSITIVE["github-token"]
+        self.dev_ack(job, NOTE + "\n" + token)
+        self.assertEqual(self.dev_windows()[0]["feedback"], NOTE + "\n[FILTERED:github-token]")
+        self.assertNotIn(token, json.dumps(developer.records(VAULT)))
 
     def test_dev_overlapping_review_does_not_shift_evidence(self):
         both = self.dev_prepare(2)
-        self.dev_ack(self.dev_prompt(max_rounds=1), [EVENT])
-        self.dev_ack(both, [EVENT])
-        self.assertEqual([w["state"] for w in self.dev_windows()], ["assessed", "invalid"])
+        self.dev_ack(self.dev_prompt(max_rounds=1), NOTE)
+        self.dev_ack(both, NOTE)
+        self.assertEqual([w["state"] for w in self.dev_windows()], ["recorded", "invalid"])
 
     def test_dev_storage_failure_leaves_review_complete(self):
         job = self.dev_prepare()
         with patch.object(developer, "save_records", side_effect=OSError("private token")):
-            result = self.dev_ack(job, [EVENT])
+            result = self.dev_ack(job, NOTE)
         self.assertFalse(result["pending"])
         self.assertNotIn("private token", json.dumps(result))
         self.assertEqual(self.dev_windows(), [])
@@ -118,28 +120,28 @@ class DeveloperCases:
         developer.configure(VAULT, False)
         self.assertNotIn("feedback_id", self.dev_prompt())
         developer.configure(VAULT, True)
-        self.assertTrue(self.dev_ack(job, [EVENT])["ok"])
+        self.assertTrue(self.dev_ack(job, NOTE)["ok"])
         self.assertEqual(developer.records(VAULT), [])
 
     def test_dev_exclusion_removes_and_blocks_inflight(self):
         self.dev_prepare(2)
-        self.dev_ack(self.dev_prompt(max_rounds=1), [EVENT])
+        self.dev_ack(self.dev_prompt(max_rounds=1), NOTE)
         late = self.dev_prompt()
         self.assertEqual(developer.exclude(VAULT, "claude", self.sid)["deleted"], 1)
         self.assertNotIn("feedback_id", self.dev_prompt())
-        self.assertTrue(self.dev_ack(late, [EVENT])["ok"])
+        self.assertTrue(self.dev_ack(late, NOTE)["ok"])
         self.assertEqual(developer.records(VAULT), [])
 
     def test_dev_expiry_and_delete_stop_repopulation(self):
         self.dev_prepare(3)
-        self.dev_ack(self.dev_prompt(max_rounds=1), [EVENT])
+        self.dev_ack(self.dev_prompt(max_rounds=1), NOTE)
         with patch.object(developer.time, "time", return_value=time.time() + 31 * 86400):
             self.assertEqual(self.dev_windows(), [])
             self.assertFalse(developer._path(VAULT, "reviews").exists())
-        self.dev_ack(self.dev_prompt(max_rounds=1), [EVENT])
+        self.dev_ack(self.dev_prompt(max_rounds=1), NOTE)
         late = self.dev_prompt()
         developer.delete(VAULT)
-        self.assertTrue(self.dev_ack(late, [EVENT])["ok"])
+        self.assertTrue(self.dev_ack(late, NOTE)["ok"])
         self.assertEqual(developer.records(VAULT), [])
         self.assertEqual(developer.status(VAULT)["edition"], "developer")
 
@@ -153,17 +155,17 @@ class DeveloperCases:
             view = conversation_capture.capture(VAULT, "antigravity", self.sid, str(path), "capture-tests")
             self.assertTrue(view["ok"], view)
         capture()
-        self.dev_ack(self.dev_prompt("antigravity"), [EVENT])
+        self.dev_ack(self.dev_prompt("antigravity"), NOTE)
         self.assertEqual(len(self.dev_windows("antigravity")), 1)
         steps.extend([{"step_index": 2, "type": "SYSTEM_MESSAGE", "content": "ready"},
                       {"step_index": 3, "type": "PLANNER_RESPONSE", "status": "DONE", "content": "done"}])
         capture()
         self.assertEqual(self.dev_windows("antigravity"), [])
-        self.dev_ack(self.dev_prompt("antigravity"), [dict(EVENT, test="keep")])
+        self.dev_ack(self.dev_prompt("antigravity"), "이번에는 적절했다.")
         windows = self.dev_windows("antigravity")
         self.assertEqual(len(windows), 1)
         self.assertTrue(windows[0]["repair"])
-        self.assertEqual(windows[0]["events"][0]["test"], "keep")
+        self.assertEqual(windows[0]["feedback"], "이번에는 적절했다.")
 
     def test_dev_codex_script_never_receives_feedback(self):
         self.developer_start("codex")
@@ -188,17 +190,17 @@ class DeveloperCases:
         job = self.dev_prompt("codex")
         self.assertEqual((job["inherited_rounds"], len(job["pending_refs"])), (1, 1))
         path = self.path.with_suffix(".out")
-        entry = {"key": job["key"], "outcome": "no_value", "reason": "done", "feedback": [EVENT]}
+        entry = {"key": job["key"], "outcome": "no_value", "reason": "done", "feedback": NOTE}
         path.write_text(json.dumps({"osk_reviews": {"manifest": "m", "scope": [entry], "domain": []}}),
                         encoding="utf-8")
         plan = {"scope_jobs": [job], "manifest": "m", "work_context": "daily"}
         for expected in ("recorded", "already_complete"):
             result = growth_reviews.apply_final_reviews(VAULT, path, plan)
             self.assertEqual(result["scope"][job["key"]], expected)
-            self.assertNotIn("suppress_after_use", json.dumps(result))
+            self.assertNotIn(NOTE.splitlines()[0], json.dumps(result, ensure_ascii=False))
         [chat] = review_feedback.show(VAULT)["chats"]
         [window] = chat["reviews"]
-        self.assertEqual((chat["app"], window["route"], window["events"]), ("codex-desktop", "batch", [EVENT]))
+        self.assertEqual((chat["app"], window["route"], window["feedback"]), ("codex-desktop", "batch", NOTE))
 
     def test_dev_kiro_cancelled_turn_is_not_evidence(self):
         self.developer_start("kiro")
@@ -213,6 +215,6 @@ class DeveloperCases:
                     {"type": "turn_end", "stopReason": "end_turn", "executionId": "two"}]
         self.transcript(stamped([{"id": str(i), "payload": p} for i, p in enumerate(payloads)], self.start))
         self.assertTrue(self.capture("kiro")["ok"])
-        self.dev_ack(self.dev_prompt("kiro", max_rounds=1), [EVENT])
-        self.dev_ack(self.dev_prompt("kiro"), [EVENT])
-        self.assertEqual([w["state"] for w in self.dev_windows("kiro")], ["unobservable", "assessed"])
+        self.dev_ack(self.dev_prompt("kiro", max_rounds=1), NOTE)
+        self.dev_ack(self.dev_prompt("kiro"), NOTE)
+        self.assertEqual([w["state"] for w in self.dev_windows("kiro")], ["unobservable", "recorded"])

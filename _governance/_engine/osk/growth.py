@@ -321,8 +321,7 @@ def prompt(vault: Vault, planned: dict | None = None, limit: int = 3) -> str:
     reading = _reading_plan(planned)
     feedback = ""
     if any(job.get("feedback_enabled") for job in reading["scope_jobs"]):
-        feedback = ("Only for jobs with feedback_enabled, put feedback in that job's osk_reviews.scope entry. "
-                    "Use its pending_refs in order. "
+        feedback = ("Add feedback to osk_reviews.scope only for jobs marked feedback_enabled. "
                     + review_feedback.instruction() + "\n")
     return (organization.prompt(vault, planned.get("organization_jobs", []), inventory=False)
             + _OPENING + (_DRAFTER.format(drafter) if drafter else "")

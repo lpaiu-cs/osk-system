@@ -194,16 +194,16 @@ class IntegrationTests(CopyCases, TurnCases, CitationCases, LandingCases, Review
         self.assertEqual(job["through"], ordinary["through"])
         self.assertIn("lang (ko/en)", job["text"])
         token = review_feedback.window_id(job["key"], job["pending_refs"])
-        self.assertIn(f'feedback_id="{token}"', job["text"])
+        self.assertIn("--feedback-id", job["text"])
+        self.assertIn(token, job["text"])
         self.assertIn(review_feedback.instruction(), job["text"])
-        s = conversation_state.load_state(VAULT, conversation_state.state_path(VAULT, "claude", self.sid),
-                                          "claude", self.sid)
-        self.assertIn(", ".join(map(conversation_state.short_ids(s), job["pending_refs"])), job["text"])
+        self.assertLessEqual(len(job["text"]) - len(ordinary["text"]), 590)
         data = {"through": job["through"], "outcome": "no_value", "reason": "nothing to add",
-                "feedback_id": token, "feedback": [{"at": [1]}]}
+                "feedback": "OSK found the decision, but too late to prevent the first rewrite."}
         with patch.object(cli, "_raw_stdin", return_value=data), patch.object(cli, "_emit"), \
                 patch.object(conversation_review, "acknowledge", wraps=conversation_review.acknowledge) as ack:
-            cli.main(["integration", "review", "--harness", "claude", "--conversation", self.sid])
+            cli.main(["integration", "review", "--harness", "claude", "--conversation", self.sid,
+                      "--feedback-id", token])
         self.assertEqual(ack.call_args.kwargs["feedback_id"], token)
         self.assertEqual(ack.call_args.kwargs["feedback"], data["feedback"])
         self.assertFalse(conversation_capture.status(VAULT, "claude", self.sid)["pending"])
@@ -219,11 +219,12 @@ class IntegrationTests(CopyCases, TurnCases, CitationCases, LandingCases, Review
         text = growth.prompt(VAULT, plan)
         self.assertEqual(text.count(review_feedback.instruction()), 1)
         self.assertEqual(text.count('"feedback_enabled":true'), 2)
+        self.assertLessEqual(len(text) - len(growth.prompt(VAULT, growth._ledger_plan(plan))), 590)
         self.assertNotIn(jobs[0]["feedback_id"], text)
         self.assertNotIn("feedback", json.dumps(growth._ledger_plan(plan)))
 
         entries = [{"key": j["key"], "outcome": "no_value", "reason": "nothing to add",
-                    "feedback": {"unexpected": "private marker"}, "feedback_id": "forged"} for j in jobs]
+                    "feedback": "private marker\nA suggestion in my own words.", "feedback_id": "forged"} for j in jobs]
         packet = {"osk_reviews": {"manifest": "m", "domain": [], "scope": entries}}
         self.path.write_text(json.dumps(packet), encoding="utf-8")
         for context, route in (("daily", "batch"), ("stop:unbound", "fork")):

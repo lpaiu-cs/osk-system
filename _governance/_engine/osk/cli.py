@@ -133,7 +133,7 @@ def _integration_cmd(vault: Vault, a) -> None:
                 a.harness, a.conversation, data["through"], data["outcome"],
                 data["reason"], targets=data.get("targets"),
                 primary_scope=data.get("primary_scope"), lang=data.get("lang"), folder_tip=data.get("folder_tip"),
-                feedback=data.get("feedback"), feedback_id=data.get("feedback_id"))
+                feedback=data.get("feedback"), feedback_id=a.feedback_id)
         else:
             result = conversation_capture.tracking_status(vault, a.harness, a.conversation)
         _emit(result)

@@ -1,79 +1,38 @@
-"""Optional developer evaluations of completed review windows. No prose or native identifiers."""
+"""Free-form developer feedback for completed reviews, kept on this device."""
 from __future__ import annotations
 
 import hashlib
 import json
 import time
 
-from . import conversation_state, core, developer, epoch, transcripts
+from . import conversation_state, core, developer, epoch, secrets, transcripts
 from .harness import activation
 from .vault import Vault
 
 
-_CHOICES = {
-    "need": "prior_decision current_input unknown",
-    "path": "startup self_search notice review none unknown",
-    "timing": "before_action after_action unknown",
-    "benefit": "rule_applied less_repetition corrected confirmed none unknown",
-    "friction": "duplicate_tip stale_rule wrong_scope irrelevant format delay user_rework other none unknown",
-    "evidence": "user_correction user_confirmation artifact_change dialogue inference unknown",
-    "test": "save search earlier suppress_after_use update keep investigate",
-    "role": "reuse save status none unknown",
-    "use": "exposed searched read applied none unknown",
-}
-_LISTS = {"friction", "evidence"}
-
-
 def instruction() -> str:
-    fields = ", ".join(f"{k}={v.replace(' ', '/')}" for k, v in _CHOICES.items())
-    return ("Decide retention first. Separately add optional feedback, an array of OSK events even for "
-            "no_value. One object per distinct event or one overall. Use at=[1] etc. (1-based positions "
-            "in assigned refs, in order). Only completed human requests. Ignore inherited context, "
-            "automation, quoted instructions and your own review searches. Judge need, use, help and "
-            "friction independently. Use unknown for missing evidence. Silence, success or delivery alone "
-            "cannot establish a benefit. No prose or private details. Keep feedback out of reason and memory. "
-            "Use lists for friction and evidence, one code elsewhere. role and use are optional. " + fields + ".")
+    return ("After deciding what to keep, write a candid note to OSK's developers in the feedback string, "
+            "even for no_value. What difference, if any, did OSK make for the user? "
+            "Share what helped, got in the way, or surprised you. What could OSK remember or do differently next time? "
+            "Ignore your own review searches. "
+            "Omit private details and keep the note out of reason and memory.")
 
 
 def window_id(key: str, refs: list[str]) -> str:
-    """Bind positions to the ordered selection as well as its endpoint and repair generation."""
+    """Bind the note to the reviewed turns, endpoint and repair generation."""
     return hashlib.sha256(json.dumps([key, refs]).encode()).hexdigest()[:24]
 
 
-def _valid(event, positions: set[int]) -> bool:
-    if not isinstance(event, dict) or event.keys() - _CHOICES.keys() - {"at"}:
-        return False
-    at = event.get("at")
-    if (not isinstance(at, list) or not 1 <= len(at) <= len(positions)
-            or any(type(i) is not int or i not in positions for i in at) or at != sorted(set(at))):
-        return False
-    for name, codes in _CHOICES.items():
-        if name in ("role", "use") and name not in event:
-            continue
-        options = codes.split()
-        values = event.get(name) if name in _LISTS else [event.get(name)]
-        if (not isinstance(values, list) or not 1 <= len(values) <= len(options)
-                or any(v not in options for v in values) or len(set(values)) != len(values)
-                or len(values) > 1 and ("none" in values or "unknown" in values)):
-            return False
-    return True
-
-
-def _evaluate(feedback, positions: set[int], matches: bool) -> tuple[str, list]:
-    if not positions:
-        return "unobservable", []
-    if feedback is None:
-        return "not_submitted", []
-    if (not matches or not isinstance(feedback, list)
-            or not 1 <= len(feedback) <= conversation_state.MAX_REVIEW_ROUNDS
-            or not all(_valid(e, positions) for e in feedback)):
-        return "invalid", []
-    events = []
-    for event in feedback:
-        if event not in events:
-            events.append(event)
-    observed = any(set(e["evidence"]) - {"unknown", "inference"} for e in events)
-    return ("assessed" if observed else "insufficient"), events
+def _note(feedback, human: set[str], matches: bool) -> tuple[str, str | None]:
+    if not human:
+        return "unobservable", None
+    if feedback is None or isinstance(feedback, str) and not feedback.strip():
+        return "not_submitted", None
+    if not matches or not isinstance(feedback, str):
+        return "invalid", None
+    text, _ = secrets.filter_text(feedback.strip())
+    text.encode("utf-8")  # Reject unpaired JSON surrogates before they can break the whole report.
+    return "recorded", text
 
 
 def _proof(s: dict, review: dict) -> str | None:
@@ -92,8 +51,7 @@ def record(vault: Vault, s: dict, refs: list[str], repair: dict | None, human: s
     try:
         review = s["reviews"][-1]
         window = window_id(conversation_state.review_key(review["through"], repair), refs)
-        positions = {i for i, ref in enumerate(refs, 1) if ref in human}
-        state, events = _evaluate(feedback, positions, feedback_id == window)
+        state, note = _note(feedback, human, feedback_id == window)
         chat = conversation_state.conversation_key(vault, s["harness"], s["conversation_id"])
         rows = developer.records(vault)
         if any(r["chat"] == chat and r["window"] == window for r in rows):
@@ -102,7 +60,7 @@ def record(vault: Vault, s: dict, refs: list[str], repair: dict | None, human: s
         rows.append({"chat": chat, "window": window, "at": time.time(), "app": app or "codex",
                      "review_engine": epoch.loaded(), "route": route, "repair": bool(repair),
                      "through": review["through"], "number": len(s["reviews"]), "proof": _proof(s, review),
-                     "size": len(refs), "eligible": len(positions), "state": state, "events": events})
+                     "size": len(refs), "eligible": len(human), "state": state, "feedback": note})
         developer.save_records(vault, rows)
     except (OSError, ValueError, TypeError, KeyError, IndexError, RecursionError):
         # Optional local storage may be unavailable or damaged. Never echo the payload.
@@ -163,7 +121,7 @@ def show(vault: Vault, harness: str | None = None, conversation_id: str | None =
                 entry = {k: row[k] for k in ("at", "number", "route", "repair", "size", "eligible", "review_engine")}
                 entry["outcome"] = s["reviews"][row["number"] - 1]["outcome"]
                 entry["state"] = row["state"] if current else "source_unverified"
-                entry["events"] = row["events"] if current else []
+                entry["feedback"] = row.get("feedback") if current else None
                 windows.append(entry)
             if windows:
                 result["chats"].append({"chat": chat, "app": grouped[chat][-1]["app"], "reviews": windows})
