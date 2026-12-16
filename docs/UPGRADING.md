@@ -12,6 +12,11 @@ and in [SETUP](SETUP.md) (Korean).
 The standard edition stays on after the update. No migration or app
 reconnection is required.
 
+If pip failed to read Korean comments in the dependency files on Windows
+with code page 949, you can update directly to v6.4.4. Both files now
+declare UTF-8. OSK may rebuild its environment once because the files
+changed, even though the package versions stayed the same.
+
 To see when OSK helped or got in the way, ask your agent to **“Turn on the
 OSK developer edition.”** Reviewers can then leave free-form notes at the end
 of regular reviews for new chats across apps using this vault on this device.
