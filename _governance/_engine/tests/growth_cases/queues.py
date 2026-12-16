@@ -360,6 +360,37 @@ class QueueCases:
             assert state['prompt_count'] == state['reviewed_prompt_count'] == 5, state
         """)
 
+    def test_person_worker_gets_only_the_current_review_and_can_defer(self):
+        self.check_case("""
+            from osk import integration, conversation_capture, person_review
+            sid = 'single'
+            path = VAULT.root / 'one.jsonl'
+            rows = [dict(type='user', sessionId=sid, uuid='u1', message=dict(role='user', content='B too')),
+                    dict(type='assistant', sessionId=sid, uuid='a1',
+                         message=dict(role='assistant', id='answer', stop_reason='end_turn',
+                                      content=[dict(type='text', text='Rechecking B')]))]
+            path.write_text(''.join(json.dumps(r) + chr(10) for r in rows), encoding='utf8')
+            assert conversation_capture.capture(VAULT, 'claude', sid, str(path), sid, space='00_Scope/W1')['ok']
+            law = person_review.law_path(VAULT)
+            law.parent.mkdir()
+            original = (VAULT.root / '00_Scope/W1/W1.md').read_text(encoding='utf8')
+            template = original.split('# W1')[0].replace('zzzz-w1ix', 'zzzz-p111')
+            (law.parent / '선호.md').write_text(template + '# 선호', encoding='utf8')
+            law.write_text(template.replace('zzzz-p111', 'zzzz-p112') + person_review.DECLARATION, encoding='utf8')
+            job = integration.prompt(VAULT, 'claude', sid, include_organization=False)
+            check = "import os; assert os.environ['OSK_PERSON_REVIEW']==p['scope_jobs'][0]['key']; "
+            check += "q['osk_reviews']['scope'][0].update(outcome='deferred',reason='Check the remaining open item.')"
+            run = growth.run(VAULT, [sys.executable, '-c', packet_worker(check)], scope_job=job,
+                             limit=1, invocation='user_request')
+            assert run['final_reviews']['scope'][job['key']]=='recorded', run
+            assert run['scope_outcomes'][job['key']]['outcome']=='deferred', run
+            prompt = (VAULT.root / run['output'] / 'prompt.txt').read_text(encoding='utf8')
+            assert 'search_person' in prompt and 'old_text=' in prompt and 'covered_by' in prompt
+            pending = integration.prompt(VAULT, 'claude', sid, include_organization=False)
+            assert pending['pending_refs']==job['pending_refs']
+            assert pending['last_review']['reason']=='Check the remaining open item.'
+        """)
+
     def test_review_rules_ask_for_a_round_ref_without_a_hash(self):
         self.check_case("""
             # #442: "round_ref and hash" sent workers to hashes cite_round never returns. Over five

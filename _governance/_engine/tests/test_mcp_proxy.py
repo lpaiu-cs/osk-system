@@ -45,7 +45,7 @@ class ProxyTests(unittest.TestCase):
         self.assertIn(old, data)
         path.write_text(data.replace(old, new, 1), encoding="utf-8")
 
-    def start(self, *args):
+    def start(self, *args, expected_tools=13):
         # -S denies all installed packages to the supervisor, not the worker.
         self.proc = subprocess.Popen([sys.executable, "-B", "-I", "-S", str(self.server), *args],
                                      env=self.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -65,7 +65,7 @@ class ProxyTests(unittest.TestCase):
         self.send("ping", {}, "early")
         self.send("notifications/initialized", {})
         self.assertEqual(self.receive()["id"], "early")
-        self.assertEqual(len(self.request("tools/list")["result"]["tools"]), 13)
+        self.assertEqual(len(self.request("tools/list")["result"]["tools"]), expected_tools)
 
     def close(self):
         self.proc.stdin.close()
@@ -127,6 +127,108 @@ class ProxyTests(unittest.TestCase):
         (tree / "release.json").write_text(json.dumps(dict(version=tag, files=files)))
         self.assertTrue(update.run(self.vault, bundle=str(tree), apply=True)["approval_required"])
         return update.run(self.vault, bundle=str(tree), apply=True)
+
+    def test_person_review_uses_ordinary_mcp(self):
+        from osk import (conversation_capture, conversation_state, growth, growth_reviews,
+                         integration, person_review)
+
+        # Exercise the published server itself, without the proxy tests' inspection hook.
+        shutil.copyfile(ENGINE / "mcp_server.py", self.server)
+        sid = "pair"
+        transcript = self.root.parent / "pair.jsonl"
+        rows = []
+        for i, (user, answer) in enumerate([
+            ("Review both open changes.", "Reviewed A and B."),
+            ("Recheck.", "Rechecked A."),
+            ("B too.", "Rechecked B."),
+        ], 1):
+            for role, text in (("user", user), ("assistant", answer)):
+                message = dict(role=role, content=text)
+                if role == "assistant":
+                    message.update(id=f"reply-{i}", stop_reason="end_turn",
+                                   content=[dict(type="text", text=text)])
+                rows.append(dict(sessionId=sid, type=role, uuid=f"{role}-{i}", message=message))
+        transcript.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf8")
+        captured = conversation_capture.capture(self.vault, "claude", sid, str(transcript),
+                                                "pair", space="00_Scope/W1")
+        self.assertTrue(captured.get("ok"), captured)
+        job = integration.prompt(self.vault, "claude", sid, include_organization=False)
+        plan = dict(scope_jobs=[job], candidates=[], organization_jobs=[], manifest="person-integration")
+        self.assertFalse(person_review.job_key(self.vault, plan))
+        space = self.root / self.vault.person / person_review.FACET
+        space.mkdir()
+        sample = (self.root / "00_Scope/W1/W1.md").read_text(encoding="utf8")
+        hub = sample.replace("zzzz-w1ix", "zzzz-p001").replace("W1", space.name)
+        (space / "선호.md").write_text(hub + "\n[[선호-law]]\n", encoding="utf8")
+        law = sample.replace("zzzz-w1ix", "zzzz-p002").replace("# W1", "# 선호-law")
+        law = law.split("# 선호-law")[0] + "# 선호-law\n\n" + person_review.DECLARATION
+        person_review.law_path(self.vault).write_text(law, encoding="utf8")
+        self.assertEqual(person_review.job_key(self.vault, plan), job["key"])
+        mixed = dict(plan, scope_jobs=[job, job])
+        self.assertFalse(person_review.job_key(self.vault, mixed))
+        self.assertIn("search_person", growth.prompt(self.vault, plan))
+        self.assertNotIn("search_person", growth.prompt(self.vault, mixed))
+        self.env.update(OSK_GROWTH_WORKER="1", OSK_PERSON_REVIEW=person_review.job_key(self.vault, plan))
+        self.start("--tools-only", expected_tools=14)
+        def search(name):
+            return self.request("tools/call", {"name": name, "arguments": {"query": "recheck"}})["result"]
+
+        self.assertTrue(search("search_person").get("isError"))
+        self.assertNotIn("person_brief", self.call("read_node", name="선호-law", view="outline"))
+        self.assertTrue(search("search_person").get("isError"))
+        result = self.call("read_node", name="선호-law")
+        self.assertEqual(result["person_brief"]["contents"]["count"], 0)
+        self.assertFalse(search("search_person").get("isError"))
+        conversation = "claude/" + sid
+        raw = self.call("read_cited", conversation=conversation, through=job["through"])
+        self.assertIn("B too.", str(raw))
+        ref = self.call("cite_round", conversation=conversation, turn="user-2", note="Only A.")["round_ref"]
+        proof = {"key": job["key"] + ":first", "sources": [ref]}
+        title = "Recheck outstanding changes"
+        create = dict(title=title, body="The user issued a brief recheck request.", drafter="gpt-6",
+                      space=f"{self.vault.person}/선호", distill=proof)
+        too_long = self.call("create_node", **create, summary="x" * 81)
+        self.assertFalse(too_long["ok"], too_long)
+        self.assertIn("81", str(too_long))
+        made = self.call("create_node", **create, summary="A brief follow-up")
+        self.assertTrue(made["ok"], made)
+        self.assertIn(title, str(search("search_person")))
+        self.assertNotIn(title, str(search("search")))
+        second = self.call("cite_round", conversation=conversation, turn="user-3")["round_ref"]
+        delta = {"key": job["key"] + ":both", "sources": [second]}
+        before = self.call("read_node", name=title)
+        updated = self.call("update_node", name=title, old_text="a brief recheck request.",
+                            new_text="a brief recheck request and then named B. Both may still be in scope."
+                                     "\n\n## Review question\nWhat if A was closed?",
+                            summary="A short follow-up may cover both open changes", distill=delta)
+        self.assertTrue(updated["ok"], updated)
+        self.assertNotEqual(before["hash"], self.call("read_node", name=title)["hash"])
+        self.assertEqual(self.call("read_cited", node=title)["total"], 2)
+        latest = self.call("read_node", name=title)
+        first = self.call("cite_round", conversation=conversation, turn="user-1")["round_ref"]
+        held = {"key": job["key"] + ":scope", "sources": [first],
+                "covered_by": "Both may still be in scope."}
+        self.assertTrue(self.call("update_node", name=title, distill=held)["ok"])
+        self.assertEqual(self.call("read_node", name=title)["hash"], latest["hash"])
+        self.assertEqual(self.call("read_cited", node=title)["total"], 3)
+        brief = self.call("read_node", name="선호-law")["person_brief"]
+        self.assertEqual(brief["open_questions"][0]["question"], "What if A was closed?")
+        self.assertEqual(brief["recent"][0]["title"], title)
+        output = self.root.parent / "review.json"
+        entry = dict(key=job["key"], outcome="preserved", reason="The correction changed the scope.",
+                     # Only the current revision can close the review. The earlier draft stays in the ledger.
+                     targets=[{"key": p["key"]} for p in (delta, held)])
+        output.write_text(json.dumps({"osk_reviews": {"manifest": plan["manifest"], "domain": [],
+                                                     "scope": [entry]}}), encoding="utf8")
+        applied = growth_reviews.apply_final_reviews(self.vault, output, plan)
+        path = conversation_state.state_path(self.vault, "claude", sid)
+        state = conversation_state.load_state(self.vault, path, "claude", sid)
+        self.assertEqual(state["reviewed_count"], 3, applied)
+        self.assertEqual(len(state["reviews"][-1]["receipts"]), 2)
+        person_review.law_path(self.vault).write_text(sample, encoding="utf8")
+        self.assertTrue(search("search_person").get("isError"))
+        stopped = self.call("update_node", name=title, summary="Do not save", distill=delta)
+        self.assertFalse(stopped["ok"])
 
     def test_same_client_reads_and_writes_after_reload(self):
         self.install("v6.4.0")

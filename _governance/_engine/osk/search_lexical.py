@@ -33,7 +33,7 @@ from .vault import Vault
 LOG = logging.getLogger(__name__)
 SCHEMA_VERSION = "4"
 BM25_K1, BM25_B, BM25_EPSILON = 1.5, 0.75, 0.25
-EXCL = ("workbench-transit", "governance")
+EXCL = ("workbench-transit", "governance", "person")
 _CHUNK = 500
 _CORRUPT_CODES = {11, 26}  # SQLITE_CORRUPT, SQLITE_NOTADB
 _MAX_SQLITE_INT = (1 << 63) - 1
@@ -336,6 +336,8 @@ def _stat_rows(vault: Vault, idx: graph.Index) -> tuple[list[tuple], list[tuple]
     failed: list[tuple[Path, tuple, str]] = []
     out = []
     for p, kind, mtime_ns, size, target, stat_sig in idx.stat_entries(failed):
+        if kind[0] == "person":  # Also evict earlier Person rows on the next incremental sync.
+            continue
         raw_p = str(p)
         rel = raw_p[plen:].replace("\\", "/") if raw_p.startswith(prefix) else posix_rel(p, vault.root)
         sep = rel.rfind("/")

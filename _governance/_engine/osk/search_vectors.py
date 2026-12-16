@@ -116,7 +116,7 @@ def _searchable_paths(vault: Vault, idx: graph.Index | None = None):
     idx = idx or graph.Index(vault)
     paths = []
     for stem, (path, kind) in idx.nodes.items():
-        if kind[0] in ("workbench-transit", "governance"):
+        if kind[0] in ("workbench-transit", "governance", "person"):
             continue
         try:
             node = idx.node(path)

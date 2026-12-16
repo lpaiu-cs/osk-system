@@ -15,7 +15,7 @@ import subprocess
 import tempfile
 import time
 
-from . import (core, growth_ledger, growth_plan, growth_reviews, harness as adapters, integration, organization,
+from . import (core, growth_ledger, growth_plan, growth_reviews, harness as adapters, integration, organization, person_review,
                rechecks, conversation_review, review_feedback, worker_metrics, worker_preflight, worker_process,
                worker_usage)
 from ._portalock import lock_exclusive, unlock
@@ -169,6 +169,7 @@ _TURNS_ENDED = (
 _REVIEW_RULES = (
     "Cite only a turn a node needs as evidence with cite_round(conversation, turn or quote), "
     "using its round_ref as a distill source (and its coordinate if adding a key `# Observations` line). "
+    + integration.CITE_GUIDANCE +
     "For stored rounds read current scope_memory and read_cited(view=review) to select claims. "
     "Follow scope_recovery instructions when present; preserve durable entries before making room. "
     "Resume a previous_deferral where it stopped rather than repeating its whole read; if it "
@@ -195,30 +196,11 @@ _REVIEW_RULES = (
     "not merely the same project or the next phase of a procedure. Preserve a coherent "
     "claim at its destination, confirm the save from the write response and wire both navigation levels before folding "
     "the source section into a conclusion and link; keeping facts does not require duplicate paragraphs. "
-    # 2026-10-05 사용자 결정(#136 M5 정보 회귀 금지 — 그날 명시 일괄 실행에 먼저 적용).
-    "The selected rounds and turns can be older than the current node text. Treat them as "
-    "history: add an older fact only as dated history, and never replace, weaken or reorder "
-    "a current claim with an older one. If a round contradicts the current node, keep the "
-    "current claim and record the earlier state with its date, or defer when the order is unclear. "
-    # #491 Step 2b: 원료 출처는 출처 원장(_ledger/provenance.jsonl)이 자동 보존하고,
-    # 본문 변경 없는 단순 재확인은 covered_by 0바이트 경로를 쓰며, 핵심 관측만 2칸 형식으로 적는다.
-    "Full round provenance for distill.sources is persisted in `_ledger/provenance.jsonl` "
-    "(derived-from takes nodes only), so you do not need to add a `# Observations` line for every "
-    "cited round. When a round only reconfirms a claim an existing node already holds with no "
-    "body edit needed, do not rewrite the node or add observation bloat — call "
-    "`update_node(name=..., distill={key, sources, covered_by})` with a unique 10..200-char "
-    "quote from `main_prose` (zero-byte .md change). When recording a key human-readable "
-    "observation in the trailing `# Observations` section, use the 2-column form "
-    "`- <round date> · `<coordinate>` — <what the round showed, about 50 characters>` (never "
-    "legacy 3-column `supports|conditional|counterexample`). The coordinate, written as code in backticks rather than "
-    "a link, is what cite_round or read_cited returns (such as `42cf0fc0#1`, `42cf0fc0#41–42`, "
-    "or `42cf0fc0#12,45–47,88`). If the node already ends with `# Observations`, "
-    "append there rather than opening a second section; put any node-specific reading on the "
-    "same line. "
+    + integration.OBSERVATION_RULES +
     "Use each Scope job's key plus a stable target suffix for distill.key. A key is bound to "
     "one exact request: reuse it only to retry or resume that request, and give a further, "
-    "different distillation into the same target a new suffix such as -2. Reuse complete "
-    "previous_distillations in ACK targets instead of rewriting saved content. "
+    "different distillation into the same target a new suffix such as -2. In ACK targets use only "
+    "complete receipts for the current revision. Reuse complete previous_distillations when still current. "
     "A job with repair was reopened because a stored or cited round was corrected: read each "
     "repair.corrected round with read_cited, judge each repair.targets node against the corrected "
     "words, and close it with a distillation from the corrected round, or no_value/deferred with "
@@ -308,7 +290,7 @@ def _uses_inherited_context(planned: dict) -> bool:
                for j in jobs if j.get("harness") in adapters.NAMES)
 
 
-def prompt(vault: Vault, planned: dict | None = None, limit: int = 3) -> str:
+def prompt(vault: Vault, planned: dict | None = None, limit: int = 3, *, person_key: str | None = None) -> str:
     """Preview; receipts require a manifest registered by run()."""
     planned = growth_plan.plan(vault, limit) if planned is None else planned
     if not any(planned.get(key) for key in growth_ledger.QUEUES):
@@ -319,6 +301,8 @@ def prompt(vault: Vault, planned: dict | None = None, limit: int = 3) -> str:
     drafter = planned.get("drafter")
     forked = _uses_inherited_context(planned)
     reading = _reading_plan(planned)
+    if person_key is None:
+        person_key = person_review.job_key(vault, planned)
     feedback = ""
     if any(job.get("feedback_enabled") for job in reading["scope_jobs"]):
         feedback = ("Add feedback to osk_reviews.scope only for jobs marked feedback_enabled. "
@@ -327,6 +311,7 @@ def prompt(vault: Vault, planned: dict | None = None, limit: int = 3) -> str:
             + _OPENING + (_DRAFTER.format(drafter) if drafter else "")
             + _QUEUE_RULES + vault.person + _PERSON_RULE
             + (_TURNS_IN_CONTEXT if forked else _TURNS_ENDED) + _REVIEW_RULES
+            + (person_review.guidance(vault) if person_key else "")
             + feedback + json.dumps(reading, ensure_ascii=False, separators=(",", ":")))
 
 
@@ -716,13 +701,15 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
             if directory is None:
                 raise ValueError("growth output directory leaves the vault")
             directory.mkdir(parents=True, exist_ok=True)
-            text = prompt(vault, planned)
+            person_key = person_review.job_key(vault, planned)
+            text = prompt(vault, planned, person_key=person_key)
             (directory / "prompt.txt").write_text(text, encoding="utf-8")
             # Exact argv (endpoint/model overrides) for audit; the prompt goes to stdin.
             (directory / "argv.json").write_text(json.dumps(command, ensure_ascii=False), encoding="utf-8")
             env = dict(os.environ if worker_env is None else worker_env, OSK_VAULT_ROOT=str(vault.root),
                        PYTHONPATH=str(Path(__file__).resolve().parent.parent),
                        OSK_GROWTH_WORKER="1")
+            env[person_review.ENV] = person_key
             deadline = time.monotonic() + timeout    # 결과 묶음을 다시 묻는 턴도 이 묶음 시한 안이다(#420)
             error, returncode, cleanup_error = _launch(vault, command, text, env, cwd, timeout, directory)
             usage = worker_usage.usage(directory / "stdout.txt", command, cold_first=scope_job is None)

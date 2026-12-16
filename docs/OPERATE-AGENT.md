@@ -706,6 +706,30 @@ people ask about most:
 | `is bound to` (in a refusal) | This folder's memory belongs to another project; the note goes there, or into `00_Domain/` if it is useful beyond one project. |
 | `does not exist yet. …` (in a refusal) | Creating a new top-level group needs one confirmation; sending the same request again within an hour creates it. |
 
+## Person review
+
+This feature is in v7 development. It is independent of developer feedback.
+Use the Person folder shown by this vault. In a new vault it is `00_Person`.
+
+- On an explicit request, look for the existing `선호-law` under the `선호` facet.
+  Read the statute before any personal notes. Preserve existing restrictions and refusals.
+  If missing, show the user a proposed statute in their language. Explain the observations,
+  the tentative interpretations, exclusions, and sharing through vault sync. The user
+  decides whether to activate it. Never infer consent from enabling a different feature.
+- Once the user has confirmed the text, use normal OSK tools. Run `search` first,
+  check the facet hub directly for existing titles, and if needed create the `선호` hub
+  before the `선호-law` node in that same folder. Link the statute from the hub.
+  Put `활성 선언 · 사용자상 검토` on its own first content line after the optional
+  `# 선호-law` heading. Use the agreed text. The marker belongs to the statute and
+  grants no authority to act. Do not activate a different facet or backfill old chats.
+- To stop, remove the declaration with an ordinary anchored edit and keep the rest.
+  For a direct question about saved preferences, consult the statute, the hub and
+  the requested notes by name. Respect a refusal and the limits on existing records.
+- `search_person` is available to an independent reviewer handling one conversation
+  with an active statute. Ordinary `search` returns Scope and Domain. Do not paste
+  the Person collection into the conversation, another Space or an agent configuration.
+  Follow [the review workflow](person-review.md) for examples.
+
 ## Turn a feature on or off
 
 For developer feedback, follow [Developer edition](#developer-edition).
