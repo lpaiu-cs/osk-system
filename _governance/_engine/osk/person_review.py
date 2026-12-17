@@ -45,17 +45,17 @@ def job_key(vault: Vault, planned: dict) -> str:
 
 def guidance(vault: Vault) -> str:
     return (
-        "Person review: read the conversation once for two independent questions. "
-        "What will help this project? What does this tell you about the person, even in routine work? "
-        "Read each reply with the user's next words. What did they add, change or still need? "
-        "What might they want next time, and under what conditions? Notice small facts, interests and habits too. "
-        f'Then read_node("{LAW}") in full for its limits and person_brief. '
-        f"For {vault.person}/{FACET}, search_person(query) replaces the pre-create search. Read relevant notes. "
-        "Revisit earlier explanations. Distinguish observations from hypotheses and preserve counterexamples. "
-        "Assistant choices, silence and prompted agreement alone do not show a preference. "
-        "Decide what is worth keeping for each question separately. "
-        "Use ## Review question only for a live question and remove it when answered. "
-        "Use the same citation, editing and review tools as for Scope.\n"
+        "Person review. Read the conversation once. Decide separately for the project and the person. "
+        "Notice small facts and habits. What did the user add, correct or still need after a reply? "
+        "What might they want next time, and when? An observation can stand alone.\n"
+        f'Read the full statute and person_brief via read_node("{LAW}"). '
+        f"For {vault.person}/{FACET} use search_person instead of search. Read relevant passages. "
+        "Revisit prior explanations and keep counterexamples.\n"
+        "Which claims would you revise together if the user corrected you? Edit only the affected passage. "
+        "Keep independent claims in separate notes. When splitting, preserve context and sources.\n"
+        "Keep facts and inferences distinct and say who chose what, even in titles and summaries. "
+        "Assistant choices, silence or prompted agreement alone show no preference. "
+        "Keep ## Review question only while open. Use Scope's citation, editing and review tools.\n"
     )
 
 
