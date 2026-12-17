@@ -605,9 +605,46 @@ def _process_event(vault, env, key, startup):
     requested = activation.CHECK_PROMPT.casefold() in prompt.casefold() or activation.LEGACY_CHECK_PROMPT in prompt
     # 활성화 검증은 되돌린 검토 완료 턴도 보존한 원래 목록의 위치를 읽는다.
     baseline = captured["captured_rounds"] + captured["reverted_reviewed"]
-    activation.prompted(vault, harness, sid, _capture_key(key, captured), baseline, captured["prompt_count"], requested,
-                        turn_id=env.get("turn_id"))
+    captured["early_input"] = activation.prompted(
+        vault, harness, sid, _capture_key(key, captured), baseline, captured["prompt_count"], requested,
+        turn_id=env.get("turn_id"))
     return captured
+
+
+def _start_context(vault, key, ident, bindings, seen):
+    """시작 훅과 그보다 앞선 첫 입력이 공통으로 싣는 안내와 기억."""
+    from osk import scope_memory
+    from osk.hook_text import Block
+    bootstrap = Block("bootstrap", _bootstrap(vault, key, bound=bool(bindings["primary"]), ident=ident,
+                                              workspace=seen.get("workspace"), landing=seen.get("space"), bindings=bindings))
+    try:
+        recovery = _recovery(vault, scope_memory, key)
+    except Exception:
+        recovery = Block("recovery", "[osk could not read the scope memory recovery marker — check with the "
+                                     "status command in the CLI]")
+    memory = [recovery]
+    if bindings["primary"]:
+        try:
+            memory.append(_memory(vault, scope_memory, key, ident, gate=False, keep=95))
+        except Exception as exc:
+            memory.append(Block("memory", f"[osk could not read shared memory — {type(exc).__name__}: {exc}]"))
+    return bootstrap, memory, _bound_memories(vault, scope_memory, key, ident, bindings, keep=75)
+
+
+def _early_context(vault, env, key, ident, captured):
+    """Claude가 시작 훅을 기다리지 않은 첫 입력에는 시작 안내와 기억만 보충한다(#548).
+    문맥 출력 완료와 설치 확인은 여전히 실제 시작 훅만 기록한다."""
+    from osk import conversation_capture, write
+    from osk.hook_text import Block
+    try:
+        seen = captured if captured.get("session") else conversation_capture.hook_land(vault, env, key)
+        key = _capture_key(key, seen)
+        if seen.get("session") != key or seen.get("capture_error") or conversation_capture.one_off(seen):
+            return []
+        bootstrap, memory, others = _start_context(vault, key, ident, write.bindings(vault, key), seen)
+        return [bootstrap, *memory, *others]
+    except (OSError, ValueError, TimeoutError) as exc:
+        return [Block("memory", f"[osk could not read shared memory — {type(exc).__name__}: {exc}]")]
 
 
 def capture_blocks(vault, env: dict, key: str, *, startup: bool = False):
@@ -621,10 +658,13 @@ def capture_blocks(vault, env: dict, key: str, *, startup: bool = False):
     from osk import response_growth, conversation_capture, notices
     from osk.hook_text import Block
     ident = None
+    early = []
     try:
         captured = cadence = _process_event(vault, env, key, startup)
         key = _capture_key(key, captured)
         ident = (harness, sid) = captured["harness"], captured["conversation_id"]
+        if harness == "claude" and captured.get("early_input"):
+            early = _early_context(vault, env, key, ident, captured)
         selected = response_growth.route(vault, env)
         try:
             response_growth.defer(vault, env, key, probe_due=selected['probe_due'])
@@ -640,18 +680,18 @@ def capture_blocks(vault, env: dict, key: str, *, startup: bool = False):
                         and not r.get('reviewed') and r.get('state') not in {'running', 'unavailable'}]
             error = standing or '; '.join(r.get('error') or r['state'] for r in failures)
             if _once(vault, ident, error, captured, startup):
-                return [Block("route", (notices.CAPTURE + "\n" if standing else "")
+                return [*early, Block("route", (notices.CAPTURE + "\n" if standing else "")
                                      + f"[osk background review pending — {error}. The review was not "
                                        "marked complete. Continue the main task.]")], ident
             if selected['mode'] == 'off':
                 # 끈 하네스: fork도 세션 안 9·15턴 검토도 없다. 포착과 대기는 그대로다.
-                return [Block("route", f"[osk conversation review off — {selected['reason']}. The scheduled "
+                return [*early, Block("route", f"[osk conversation review off — {selected['reason']}. The scheduled "
                                        "growth run will integrate this conversation after it ends.]" if startup or selected['changed'] else "")], ident
             if selected['changed'] and not startup:
-                return [Block("route", "[osk review path recovered — subscription CLI verified. Reviews are "
+                return [*early, Block("route", "[osk review path recovered — subscription CLI verified. Reviews are "
                                        "again triggered by Stop events after final answers. Existing "
                                        "counters and pending reviews are unchanged.]")], ident
-            return [Block("route", "[osk conversation review — after every 9 Stop events for final answers, "
+            return [*early, Block("route", "[osk conversation review — after every 9 Stop events for final answers, "
                                    "a fork running on your subscription reviews the original conversation "
                                    "using the same harness and model. Check the results in integration "
                                    "status.]"
@@ -673,7 +713,7 @@ def capture_blocks(vault, env: dict, key: str, *, startup: bool = False):
                        "conversation are preserved and shown with the status at turns 9 and 15. Capture has "
                        "not been marked complete. Continue the main task.]"
                        if _once(vault, ident, standing or "", captured, startup) else "")
-            return [warning if selected['changed'] else Block("warning", ""), Block("blocked", blocked)], ident
+            return [*early, warning if selected['changed'] else Block("warning", ""), Block("blocked", blocked)], ident
         lead = Block("lead", f"[osk review cadence — user turn {cadence['unreviewed_prompts']}] "
                      + ("You may use a separate turn for this review. " if cadence["hard"] or
                         overdue_switch and cadence['unreviewed_prompts'] >= conversation_capture.HARD else
@@ -690,7 +730,7 @@ def capture_blocks(vault, env: dict, key: str, *, startup: bool = False):
                                       "complete.]")]
     # Native capture failures must not hide an independently readable scope's
     # recovery instructions. SessionStart already emits shared memory below.
-    if not startup:
+    if not startup and not early:
         try:
             from osk import scope_memory, write
             bindings = write.bindings(vault, key)
@@ -703,7 +743,7 @@ def capture_blocks(vault, env: dict, key: str, *, startup: bool = False):
             blocks += _bound_memories(vault, scope_memory, key, ident, bindings, gate=True, keep=75)
         except Exception as exc:
             blocks.append(Block("memory", f"[osk could not read shared memory — {type(exc).__name__}: {exc}]"))
-    return blocks, ident
+    return early + blocks, ident
 
 
 def capture_block(vault, env: dict, key: str, *, startup: bool = False, budget: int | None = None) -> str | None:
@@ -738,36 +778,35 @@ def _daily_note(vault) -> str:
             "Continue the main task.]")
 
 
-def _format_recheck_notes(items: list, claim_jobs: list, daily: bool, status: dict) -> str:
-    held = sum("escalated" in i for i in items)
+def _format_recheck_notes(counts, status: dict) -> str:
+    daily = status["active"]
     notes = []
-    if held:
-        notes.append(f"[osk evidence recheck — awaiting user review: {held}. Correcting a node during a "
+    if counts.held:
+        notes.append(f"[osk evidence recheck — awaiting user review: {counts.held}. Correcting a node during a "
                      "recheck would also require changes to the nodes that cite it. Check the "
                      "rechecks.escalated field of the overview response and decide how to handle the "
                      "proposed revisions.]")
-    if claim_jobs:
-        claim_pairs = sum(j.get("pair_count", 0) for j in claim_jobs)
-        notes.append(f"[osk evidence rechecks — awaiting claim assessment: {len(claim_jobs)} (pairs: "
-                     f"{claim_pairs}). The next scheduled run will first determine whether the claims "
-                     "changed and recheck only the affected pairs. Continue the main task.]")
-    if not daily and len(items) > held and status["ran"]:
+    if counts.groups:
+        notes.append(f"[osk evidence rechecks — claim assessment candidates before history checks: "
+                     f"{counts.groups} (pairs: {counts.pairs}). Missing or oversized diffs go directly "
+                     "to recheck. See overview for the final counts. Continue the main task.]")
+    if not daily and counts.direct and status["ran"]:
         # 돌았지만 그날 재검토를 맡지 못했다 — 재검토 묶음이 차례를 받지 못했거나, 고른 재검토를
         # 판정하지 못했다(#301). '돌지 않았다'고 쓰면 매일 도는 실행을 다시 켜라는 안내가 된다.
         from datetime import datetime
         at = datetime.fromisoformat(status["last"]["at"]).astimezone().strftime("%m-%d %H:%M")
-        notes.append(f"[osk evidence recheck — candidates: {len(items) - held}. The latest scheduled run ("
+        notes.append(f"[osk evidence recheck — candidates: {counts.direct}. The latest scheduled run ("
                      f"{at}) left some of that day's rechecks unfinished. The conversation review fork will "
                      "also handle the candidates in this scope. Continue the main task.]")
-    elif not daily and len(items) > held:
-        notes.append(f"[osk evidence recheck — candidates: {len(items) - held}. There has been no scheduled "
+    elif not daily and counts.direct:
+        notes.append(f"[osk evidence recheck — candidates: {counts.direct}. There has been no scheduled "
                      "run in the last 3 days, so the conversation review fork will handle the candidates in "
                      "this scope. Domain candidates require a scheduled run. To enable it, follow 'Periodic "
                      "re-review from Scope to Domain' in SETUP. Continue the main task.]")
     return "\n".join(notes)
 
 
-def _recheck_note(vault, rechecks) -> str:
+def _recheck_note(vault, rechecks, idx=None) -> str:
     """근거 재검토에서 본 세션이 알아야 할 것 — 사용자 검토를 기다리는 수정, 논지 판정 대기,
     그리고 정기 실행이 없을 때 쌓이는 후보(그 처리는 대화 검토 fork가 이 scope 몫을 맡는다).
     모두 없으면 아무것도 싣지 않는다."""
@@ -775,16 +814,10 @@ def _recheck_note(vault, rechecks) -> str:
         from osk import growth_ledger
         rows = growth_ledger.ledger_records(vault)
         status = growth_ledger.daily_status(vault, rows=rows)
-        daily = status["active"]
-        # 두 목록은 같은 전수 판독에서 나온다. 시작 훅의 제한 시간 안에 한 번만 읽는다.
-        items, claim_jobs, pending = rechecks.classify(vault, growth_rows=rows)
-        if daily and not claim_jobs and not any(r.get("kind") == "recheck_review" for r in rows):
-            return ""
+        counts = rechecks.startup_counts(vault, idx, growth_rows=rows)
     except Exception as exc:
         return f"[osk could not read evidence recheck data — {type(exc).__name__}: {exc}]"
-    if pending:
-        return ""
-    return _format_recheck_notes(items, claim_jobs, daily, status)
+    return _format_recheck_notes(counts, status) if counts else ""
 
 
 def _release_notice(vault, screen: bool) -> tuple[str, str]:
@@ -878,10 +911,10 @@ def _moc_block(vault, scope: str | None, key: str):
 
 
 def _start_blocks(vault, env: dict, key: str, host, ident, captured: list, bindings: dict, seen=None,
-                  *, direct=False) -> tuple:
-    from osk import scope_memory, evictions, rechecks
+                  *, direct=False, idx=None) -> tuple:
+    from osk import evictions, rechecks
     from osk.hook_text import Block
-    recheck = Block("recheck", _recheck_note(vault, rechecks), 50, label="Evidence recheck notice (rechecks in overview)")
+    recheck = Block("recheck", _recheck_note(vault, rechecks, idx), 50, label="Evidence recheck notice (rechecks in overview)")
     idle = Block("idle", _daily_note(vault), 45, label="Notice of a gap in scheduled runs (`osk growth status`)")
     notice, shown = _release_notice(vault, direct)
     notice = Block("notice", notice, 40, label="New release notification (update in overview)")
@@ -895,22 +928,10 @@ def _start_blocks(vault, env: dict, key: str, host, ident, captured: list, bindi
     notices = [health, sync, wf, case, notice]
     screen = "\n".join(s for s in (health_shown, sync_shown, wf_shown, shown) if s)
     scope = bindings["primary"]
-    seen = seen or {}
-    bootstrap = Block("bootstrap", _bootstrap(vault, key, bound=bool(scope), ident=ident, workspace=seen.get("workspace"),
-                                              landing=seen.get("space"), bindings=bindings))
-    try:
-        recovery = _recovery(vault, scope_memory, key)
-    except Exception:
-        recovery = Block("recovery", "[osk could not read the scope memory recovery marker — check with the "
-                                     "status command in the CLI]")
+    bootstrap, memory, others = _start_context(vault, key, ident, bindings, seen or {})
     moc = _moc_block(vault, scope, key)
-    others = _bound_memories(vault, scope_memory, key, ident, bindings, keep=75)
     if not scope:
-        return [bootstrap, *notices, idle, recheck, recovery, moc, *others, *captured, _bindings_block(vault, key)], screen, health_receipt
-    try:
-        mem = _memory(vault, scope_memory, key, ident, gate=False, keep=95)
-    except Exception as exc:
-        mem = Block("memory", f"[osk could not read shared memory — {type(exc).__name__}: {exc}]")
+        return [bootstrap, *notices, idle, recheck, *memory, moc, *others, *captured, _bindings_block(vault, key)], screen, health_receipt
     banner, tidy = Block("banner", ""), Block("tidy", "")
     try:
         parts = evictions.hook_parts(vault, scope, sys.executable, str(ENGINE))
@@ -918,16 +939,17 @@ def _start_blocks(vault, env: dict, key: str, host, ident, captured: list, bindi
         tidy = Block("tidy", parts["block"], 80, label=parts["label"], pull="overview:tidy")
     except Exception as exc:
         tidy = Block("tidy", f"[osk could not read tidy data — {type(exc).__name__}: {exc}]")
-    return [banner, bootstrap, *notices, idle, recheck, recovery, mem, moc, *others, *captured, tidy, _bindings_block(vault, key)], screen, health_receipt
+    return [banner, bootstrap, *notices, idle, recheck, *memory, moc, *others, *captured, tidy, _bindings_block(vault, key)], screen, health_receipt
 
 
-def activation_notice(vault, host, ident, snapshot=None, *, direct=False):
+def activation_notice(vault, host, ident, snapshot=None, *, direct=False, memory_supplied=False):
     from osk import harness, notices
     from osk.harness import activation
     if not ident:
         return "", "", ""
     adapter = host or harness.get(ident[0])
-    return notices.render(vault, direct, *activation.warning(vault, adapter.name, snapshot, sid=ident[1], brief=True))
+    return notices.render(vault, direct, *activation.warning(vault, adapter.name, snapshot, sid=ident[1],
+                                                             brief=True, memory_supplied=memory_supplied))
 
 
 def _emit_start(vault, blocks, shown, env, host, ident, key, snapshot=None, health_receipt=None, *,
@@ -1002,7 +1024,7 @@ def main() -> None:
         vault = open_subagent_free_vault(env)
         if vault is None:
             return
-        from osk import core, harness, write, rechecks, conversation_capture
+        from osk import core, graph, harness, write, rechecks, conversation_capture
         from osk.harness import activation
         key = hook_key(vault, env)
         host = note_run(vault, "start", env, key)
@@ -1015,9 +1037,10 @@ def main() -> None:
             activation.entered(vault, host.name, sid, key, started_at, snapshot)
         try:
             with core.mutation_lock(vault):
-                rechecks.ensure_baseline(vault, carry=True)
+                idx = graph.Index(vault)
+                rechecks.ensure_baseline(vault, idx, carry=True)
         except Exception:
-            pass
+            idx = None
         found = capture_blocks(vault, env, key, startup=True)
         if found is None:
             return
@@ -1035,7 +1058,7 @@ def main() -> None:
         preferences = display.preferences(vault)
         direct = display.direct(preferences.get("language"), host)
         blocks, shown, health_receipt = _start_blocks(vault, env, key, host, ident, captured, bindings, seen,
-                                                      direct=direct)
+                                                      direct=direct, idx=idx)
         _emit_start(vault, blocks, shown, env, host, ident, key, snapshot, health_receipt,
                     preferences=preferences)
     except Exception as exc:

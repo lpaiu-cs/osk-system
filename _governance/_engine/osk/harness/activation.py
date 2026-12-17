@@ -74,7 +74,11 @@ def _event(vault: Vault, host: str, sid: str, key: str, change) -> None:
         if row.get("key") != key:
             row = {"key": key}
         now = time.time()
+        # 첫 입력이 시작 문맥보다 빨랐다면, 완료 직전의 경고 표만 늦은 --told에 인정한다.
+        prior = _warning(state, host, sid) if row.get("start_input") else None
         change(row, now)
+        if prior and row.get("start_completed") and not row.get("start_input"):
+            row["resolved_start_warning"] = prior.receipt
         row["at"] = now
         chats[sid] = row
         if len(chats) > runs.KEEP:
@@ -119,6 +123,7 @@ def entered(vault: Vault, host: str, sid: str, key: str, started_at: float, snap
         row["start_timeout"] = snapshot.get("timeout", 0)
         row.pop("start_completed", None)
         row.pop("start_input", None)
+        row.pop("resolved_start_warning", None)
         row.pop("nonce", None)
     _event(vault, host, sid, key, record)
 
@@ -165,13 +170,17 @@ def started(vault: Vault, host: str, sid: str, key: str, code: str, snapshot: di
 
 
 def prompted(vault: Vault, host: str, sid: str, key: str, count: int, turns: int, requested: bool,
-             *, turn_id: str | None = None) -> None:
+             *, turn_id: str | None = None) -> bool:
+    """입력을 기록하며 첫 입력이 시작 문맥보다 앞섰는지 같은 잠금 안에서 확인한다."""
     # Codex는 응답 도중 추가 입력에도 같은 turn_id로 훅을 부르고 Stop은 한 번만 보낸다.
     # 입력은 모두 세되 같은 턴의 추가 입력은 첫 턴 확인을 무효화하지 않는다.
     turn = turn_id.strip() if host == "codex" and isinstance(turn_id, str) else ""
+    early = False
 
     def record(row, now):
+        nonlocal early
         if row.get("start_entered") and not row.get("start_completed"):
+            early = turns == 1 and count == 0 and not row.get("start_input")
             row.setdefault("start_input", now)
         same_turn = bool(turn) and row.get("waiting_turn") == turn
         if not same_turn:
@@ -191,6 +200,7 @@ def prompted(vault: Vault, host: str, sid: str, key: str, count: int, turns: int
             row.pop("mcp", None)
         row["last_input"] = now
     _event(vault, host, sid, key, record)
+    return early
 
 
 def stopped(vault: Vault, host: str, sid: str, key: str) -> None:
@@ -603,35 +613,48 @@ def _warning_text(vault: Vault, host: str, issue: _Warning, scoped: bool) -> str
 
 
 def warning(vault: Vault, host: str, snapshot: dict | None = None, *, sid: str | None = None,
-            brief: bool = False) -> tuple[str, str]:
+            brief: bool = False, memory_supplied: bool = False) -> tuple[str, str]:
     issue = _warning(runs.evidence(vault, host), host, sid, snapshot)
     if not issue or (sid is not None and notices.delivered(vault, issue.receipt)):
         return "", ""
     if brief:
+        # 첫 입력이 기억을 직접 실었어도 시간 초과와 다른 누락은 그대로 알린다.
         impacts = []
-        if issue.start:
+        if issue.start and memory_supplied:
+            row = issue.row
+            elapsed = row.get("start_input", 0) - row.get("start_entered", 0)
+            if not 0 <= elapsed < row.get("start_timeout", 0) or _possible_timeout(row):
+                impacts.append("session startup is still unconfirmed")
+        elif issue.start:
             impacts.append("saved memory may not have loaded")
         if issue.stop:
             impacts.append("some replies may not be saved yet")
         if issue.no_mcp:
             impacts.append("access to OSK may be limited")
+        if not impacts:
+            return "", ""
         return issue.receipt, (notices.WARNING + f"{harness.get(host).title} in this chat — "
                                + ", ".join(impacts) + ". Ask “Show OSK app status”.")
     return issue.receipt, _warning_text(vault, host, issue, sid is not None)
 
 
-def current_warning(vault: Vault, host: str, said: str) -> bool:
-    """대화별 표와 앱 단위 표 모두 현재 누락 구간만 확인한다. 문구와 설정은 다시 읽지 않는다."""
+def warning_status(vault: Vault, host: str, said: str) -> str:
+    """현재 누락 구간과, 늦게 끝난 시작 훅이 이미 해소한 경고를 구별한다."""
     state = runs.evidence(vault, host)
     kind = "activation:" + host
     prefix = said.rpartition(":")[0]
     if prefix == kind:
         issue = _warning(state, host, None)
     else:
-        sid = next((s for s in _chats(state) if any(notices.token(kind, (s, stop)) == prefix
-                                                  for stop in (False, True))), None)
-        issue = _warning(state, host, sid) if sid is not None else None
-    return bool(issue and issue.receipt == said)
+        chats = _chats(state)
+        sid = next((s for s in chats if any(notices.token(kind, (s, stop)) == prefix
+                                            for stop in (False, True))), None)
+        if sid is None:
+            return "stale"
+        issue = _warning(state, host, sid)
+        if not issue and chats[sid].get("resolved_start_warning") == said:
+            return "already_resolved"
+    return "current" if issue and issue.receipt == said else "stale"
 
 
 def surface(vault: Vault, host: str | None, started_at: float, key: str | None, code: str | None,

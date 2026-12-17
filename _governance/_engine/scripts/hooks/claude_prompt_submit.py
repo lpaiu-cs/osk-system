@@ -46,10 +46,16 @@ def main() -> None:
         blocks, ident = found
         language = display.preferences(vault).get("language")
         direct = display.direct(language, host)
-        text, shown, receipt = activation_notice(vault, host, ident, direct=direct)
+        budget = _budget(env, host)
+        # Only the early first input carries a bootstrap. Count a full memory block as
+        # supplied only when it can fit without folding any of the input blocks.
+        supplied = (any(b.name == "bootstrap" for b in blocks)
+                    and all(b.on_shown for b in blocks if b.text and b.name.partition(":")[0] == "memory")
+                    and (not budget or sum(len(b.text) + 2 for b in blocks) <= budget))
+        text, shown, receipt = activation_notice(vault, host, ident, direct=direct, memory_supplied=supplied)
         if text:
             blocks.insert(0, Block("activation", text))
-        body, _ = assemble(blocks, _budget(env, host), session=key, language=language)
+        body, _ = assemble(blocks, budget, session=key, language=language)
         if body or shown:
             delivered = emit_context("input", body, shown, host)
             if delivered and receipt:

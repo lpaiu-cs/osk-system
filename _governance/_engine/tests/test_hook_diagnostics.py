@@ -116,6 +116,65 @@ text = warning(fork)
 assert 'skips startup' in text and 'need a fork matcher' not in text, text
 ''')
 
+    def test_claude_first_prompt_carries_memory_if_start_is_still_running(self):
+        self.check_case(r'''
+from osk import scope_memory
+from osk.harness import activation as A
+key, sid = 'early-project', 'early-chat'
+proj = root.parent / key
+proj.mkdir()
+scope_memory.replace(VAULT, key, 'saved before the first prompt', space='00_Scope/W1')
+snap = {'known': True, 'events': list(harness.SCRIPTS), 'mcp': True, 'timeout':30}
+def prompt(sid, question):
+    payload = {'session_id':sid, 'transcript_path':str(claude_home / 'projects' / 'p' / (sid + '.jsonl')),
+               'cwd':str(proj), 'hook_event_name':'UserPromptSubmit', 'prompt':question}
+    r = subprocess.run([py, str(tested_hooks / 'claude_prompt_submit.py')], cwd=proj,
+                       input=json.dumps(payload).encode(), capture_output=True, timeout=30)
+    assert r.returncode == 0, r.stderr
+    out = json.loads(r.stdout) if r.stdout.strip() else {}
+    return out.get('hookSpecificOutput', {}).get('additionalContext', '') + out.get('systemMessage', '')
+A.entered(VAULT, 'claude', sid, key, time.time(), snap)
+first = prompt(sid, 'first')
+assert '[osk session start' in first and 'saved before the first prompt' in first, first
+assert 'OSK warning' not in first and 'doctor --told' not in first, first
+assert 'osk installation check' not in first and 'osk evidence recheck' not in first
+row = runs.evidence(VAULT, 'claude')['chats'][sid]
+assert row['start_input'] and 'start_completed' not in row and 'nonce' not in row
+assert '[osk session start' not in prompt(sid, 'second')
+assert conversation_capture.status(VAULT, 'claude', sid)['prompt_count'] == 2
+assert '[osk session start' not in prompt('other-chat', 'first')
+A.entered(VAULT, 'claude', 'ready', key, time.time(), snap)
+A.started(VAULT, 'claude', 'ready', key, 'code', snap)
+assert '[osk session start' not in prompt('ready', 'first')
+A.entered(VAULT, 'claude', 'slow', key, time.time() - 30, snap)
+slow = prompt('slow', 'first')
+assert 'saved before the first prompt' in slow and 'session startup is still unconfirmed' in slow, slow
+''')
+
+    def test_late_start_resolves_only_the_matching_input_warning(self):
+        self.check_case(r'''
+import time
+from osk import doctor, notices
+from osk.harness import activation as A
+host, sid, key = 'claude', 'fast-input', 'proj'
+snap = {'known': True, 'events': list(harness.SCRIPTS), 'mcp': True}
+A.entered(VAULT, host, sid, key, time.time(), snap)
+A.prompted(VAULT, host, sid, key, 0, 1, False)
+token, message = A.warning(VAULT, host, sid=sid)
+assert token and message and A.warning_status(VAULT, host, token) == 'current'
+A.started(VAULT, host, sid, key, 'code', snap)
+assert A.warning(VAULT, host, sid=sid) == ('', '')
+with mock.patch.object(notices, 'mark', side_effect=AssertionError('must not acknowledge an old warning')):
+    assert doctor.told(VAULT, token) == {'ok':True, 'status':'already_resolved', 'recorded':False}
+    assert not doctor.told(VAULT, token + '1')['ok']
+    A.entered(VAULT, host, sid, key, time.time(), snap)
+    assert not doctor.told(VAULT, token)['ok']
+    A.prompted(VAULT, host, sid, key, 1, 2, False)
+    assert not doctor.told(VAULT, token)['ok']
+new, _ = A.warning(VAULT, host, sid=sid)
+assert new and new != token and doctor.told(VAULT, new)['ok']
+''')
+
     def test_hook_start_entry_survives_interruption_and_times_the_correct_registration(self):
         self.check_case(r'''
 import io
@@ -168,7 +227,7 @@ with mock.patch.object(A.time, 'time', return_value=t+23):
     A.started(VAULT, host, sid, key, 'code', snap)
 assert A.warning(VAULT,host,sid=sid) == ('','')
 assert history()['last_start_seconds'] == 3 and not history()['incomplete_start']
-assert not A.current_warning(VAULT, host, token)
+assert A.warning_status(VAULT, host, token) == 'stale'
 # A prior successful Start cannot obscure a failed resume. A much later input cannot time it.
 A.stopped(VAULT, host, sid, key)
 A.entered(VAULT, host, sid, key, t-3600, snap)

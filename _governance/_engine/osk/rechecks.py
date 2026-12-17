@@ -17,6 +17,7 @@ import os
 import re
 import subprocess
 from pathlib import Path
+from typing import NamedTuple
 
 from .core import (ID_RE, causal_maxima, effective_parents, ledger_damage, ledger_extend, ledger_read,
                    posix_rel, sha256_bytes)
@@ -481,9 +482,8 @@ def _route_pair(idx, damaged: bool, claims: tuple, lc: dict, item: dict, maxima:
     ready.append(item)
 
 
-def classify(vault: Vault, idx=None, *, growth_rows: list[dict] | None = None) -> tuple[list[dict], list[dict], bool]:
-    """`(즉시 재검토 후보, 논지 판정 대기 작업, 기준선 대기)`."""
-    idx = idx or graph.Index(vault)
+def _partition(vault: Vault, idx, growth_rows: list[dict] | None) -> tuple[list[dict], dict, bool]:
+    """대장과 현재 본문만으로 분류한다. 누적 diff를 만들 수 있는지는 작업을 만들 때 확인한다."""
     recs, ok = read_ledger(vault)
     damaged = not ok
     latest = {} if damaged else _latest(recs)
@@ -501,8 +501,35 @@ def classify(vault: Vault, idx=None, *, growth_rows: list[dict] | None = None) -
     ready, pending_claims = [], {}
     for item, maxima in raw:
         _route_pair(idx, damaged, claims, lc, item, maxima, ready, pending_claims)
+    return ready, pending_claims, ok and not recs
+
+
+class StartupCounts(NamedTuple):
+    held: int
+    direct: int
+    groups: int
+    pairs: int
+
+
+def startup_counts(vault: Vault, idx=None, *, growth_rows: list[dict] | None = None) -> StartupCounts | None:
+    """시작 알림용 집계. Git 이력을 조회하지 않으므로 논지 판정 대상은 잠정치다(#548)."""
+    ready, pending, baseline = _partition(vault, idx or graph.Index(vault), growth_rows)
+    if baseline:
+        return None
+    held = sum("escalated" in item for item in ready)
+    direct = len(ready) - held
+    pairs = sum(map(len, pending.values()))
+    if not (vault.root / ".git").exists():
+        return StartupCounts(held, direct + pairs, 0, 0)
+    return StartupCounts(held, direct, len(pending), pairs)
+
+
+def classify(vault: Vault, idx=None, *, growth_rows: list[dict] | None = None) -> tuple[list[dict], list[dict], bool]:
+    """`(즉시 재검토 후보, 논지 판정 대기 작업, 기준선 대기)`."""
+    idx = idx or graph.Index(vault)
+    ready, pending_claims, baseline = _partition(vault, idx, growth_rows)
     claim_jobs = _build_claim_jobs(vault, idx, pending_claims, ready)
-    return ready, claim_jobs, ok and not recs
+    return ready, claim_jobs, baseline
 
 
 def candidates(vault: Vault, idx=None, *, growth_rows: list[dict] | None = None) -> tuple[list[dict], bool]:
