@@ -998,7 +998,7 @@ class ForkCases:
                 verdict = rg.route(VAULT, other_env)
                 assert verdict['mode'] == 'foreground' and 'Bash' in (verdict['reason'] or ''), verdict
                 import scripts.hooks.claude_session_start as hook_start
-                blocks, _ident = hook_start.capture_blocks(VAULT, other_env, 'proj', startup=True)
+                blocks, _ident, _ = hook_start.capture_blocks(VAULT, other_env, 'proj', startup=True)
                 assert any(b.name == 'warning' and 'Bash' in b.text for b in blocks), [b.text for b in blocks]
         ''')
 
@@ -1250,7 +1250,7 @@ class ForkCases:
                 verdict = rg.route(VAULT, other_env)
                 assert verdict['mode'] == 'foreground' and 'run_command' in (verdict['reason'] or ''), verdict
                 import scripts.hooks.claude_session_start as hook_start
-                blocks, _ident = hook_start.capture_blocks(VAULT, other_env, 'proj', startup=True)
+                blocks, _ident, _ = hook_start.capture_blocks(VAULT, other_env, 'proj', startup=True)
                 assert any(b.name == 'warning' and 'run_command' in b.text for b in blocks), [b.text for b in blocks]
                 # P2 regression: scope_job=None still blocks breached agy/CLAUDE_FORK_SETTINGS commands.
                 g_none = growth._fork_containment_blocked(VAULT, None, ag_cmd)

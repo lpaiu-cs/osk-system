@@ -18,8 +18,10 @@ declare UTF-8. OSK may rebuild its environment once because the files
 changed, even though the package versions stayed the same.
 
 OSK no longer reads Git history to count evidence rechecks when a chat
-starts. If Claude Code processes the first prompt while startup is still
+starts. If Claude Code or Codex processes the first prompt while startup is still
 running, the input hook supplies the startup instructions and project memory.
+When you interrupt a Codex reply, OSK checks for the interruption before
+warning about a missing reply on your next prompt.
 
 To see when OSK helped or got in the way, ask your agent to **“Turn on the
 OSK developer edition.”** Reviewers can then leave free-form notes at the end
