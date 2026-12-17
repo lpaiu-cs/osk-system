@@ -237,9 +237,13 @@ def _fitted(entries: list[dict], terms: list[str], budgets: dict, split: bool, o
             text = (text[:room - 1] + "…" if terms else
                     text[:room // 2 - 1] + "…\n" + text[-(room - room // 2 - 1):])
             clipped += 1
-        selected.append(label + text)
+        selected.append((entry["event"], label + text))
         used[side] += len(label) + len(text) + 2
-    return selected, clipped
+    # Priority determines what fits. Read the surviving dialogue in source order,
+    # including separate paragraphs of the same user's message.
+    if not terms:
+        selected.sort()
+    return [text for _, text in selected], clipped
 
 
 def project(chunk: str, max_chars: int = MAX_CHARS, query: str | None = None,

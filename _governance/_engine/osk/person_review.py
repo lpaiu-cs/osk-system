@@ -45,16 +45,17 @@ def job_key(vault: Vault, planned: dict) -> str:
 
 def guidance(vault: Vault) -> str:
     return (
-        "Person review: read the exchange before consulting earlier interpretations. "
-        "Notice small facts, interests and habits even without an immediate use. What did the user "
-        "expect, what happened and what did they have to correct? "
-        f'First read_node("{LAW}") in full for its limits and person_brief. '
+        "Person review: read the conversation once for two independent questions. "
+        "What will help this project? What does this tell you about the person, even in routine work? "
+        "Read each reply with the user's next words. What did they add, change or still need? "
+        "What might they want next time, and under what conditions? Notice small facts, interests and habits too. "
+        f'Then read_node("{LAW}") in full for its limits and person_brief. '
         f"For {vault.person}/{FACET}, search_person(query) replaces the pre-create search. Read relevant notes. "
-        "Distinguish observations from hypotheses about the person or what they might want here. "
-        "Revisit earlier explanations. A repeated pattern can coexist with a new, independent insight. "
-        "Keep counterexamples and limits. Assistant suggestions and prompted agreement are not independent evidence. "
+        "Revisit earlier explanations. Distinguish observations from hypotheses and preserve counterexamples. "
+        "Assistant choices, silence and prompted agreement alone do not show a preference. "
+        "Decide what is worth keeping for each question separately. "
         "Use ## Review question only for a live question and remove it when answered. "
-        "Use the same citation, editing and review tools as for Scope, with distill.key <job key>:<suffix>.\n"
+        "Use the same citation, editing and review tools as for Scope.\n"
     )
 
 

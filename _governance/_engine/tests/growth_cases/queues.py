@@ -5,6 +5,68 @@
 
 
 class QueueCases:
+    def test_prompt_only_teaches_the_selected_work(self):
+        self.check_case("""
+            scope = {'key':'job','pending_refs':['native:claude:one:t'],'harness':'claude'}
+            plan = {'scope_jobs':[scope], 'candidates':[], 'organization_jobs':[]}
+            only = growth.prompt(VAULT, plan).rsplit(chr(10), 1)[0]
+            assert 'For recheck' not in only and 'For eviction_jobs' not in only
+            assert 'selected organization_jobs' not in only and 'repair.corrected' not in only
+            assert 'reusable Domain knowledge' not in only and '"domain":[]' in only
+            assert 'round_ref' in only and 'root _cited/' in only and 'covered_by' in only
+            assert 'not notes about this review' in only and 'such as -2' in only
+            both = growth.prompt(VAULT, dict(plan, eviction_jobs=[{'key':'ev'}],
+                                             recheck_claim_jobs=[{'key':'c'}])).rsplit(chr(10), 1)[0]
+            assert 'For eviction_jobs' in both and 'Add eviction:' in both and 'Add recheck_claim:' in both
+            assert 'For recheck_jobs' not in both and 'Add recheck:' not in both
+            domain = growth.prompt(VAULT, {'candidates':[{'key':'d'}]}).rsplit(chr(10), 1)[0]
+            assert 'candidate.distill_key' in domain and '"scope":[]' in domain
+            assert 'pending_refs' not in domain and 'Scope jobs decide' not in domain
+        """)
+
+    def test_small_review_supplies_only_the_selected_dialogue_without_recording_it(self):
+        self.check_case("""
+            import os, time
+            from osk import conversation_capture, integration, person_review
+            path = VAULT.root / 'two.jsonl'
+            rows = []
+            for n, (request, reply) in enumerate([('Check both.', 'Checked the first.'),
+                                                   ('The second too.', 'Checked the second.')]):
+                rows.extend([dict(type='user',sessionId='two',uuid=f'u{n}',message=dict(role='user',content=request)),
+                             dict(type='assistant',sessionId='two',uuid=f'a{n}',
+                                  message=dict(role='assistant',id=f'a{n}',stop_reason='end_turn',
+                                               content=[dict(type='text',text=reply)]))])
+            path.write_text(''.join(json.dumps(r) + chr(10) for r in rows), encoding='utf8')
+            assert conversation_capture.capture(VAULT, 'claude', 'two', str(path), 'two', space='00_Scope/W1')['ok']
+            law = person_review.law_path(VAULT)
+            law.parent.mkdir()
+            sample = (VAULT.root / '00_Scope/W1/W1.md').read_text(encoding='utf8')
+            law.write_text(sample.split('# W1')[0].replace('zzzz-w1ix','zzzz-p113')
+                           + person_review.DECLARATION, encoding='utf8')
+            job = integration.prompt(VAULT, 'claude', 'two', include_organization=False)
+            plan = {'scope_jobs':[job]}
+            assert growth._short_dialogue(VAULT, dict(plan, work_context='stop:W1')) is None
+            subset = {'scope_jobs':[dict(job,pending_refs=job['pending_refs'][1:])]}
+            [second] = growth._short_dialogue(VAULT, subset)
+            assert second['turn']=='u1' and 'Checked the first.' not in second['text']
+            from unittest.mock import patch
+            with patch.object(growth.raw_view, 'MAX_CHARS', 200):
+                assert growth._short_dialogue(VAULT, {'scope_jobs':[dict(job,pending_refs=job['pending_refs'] * 2)]}) is None
+            old = time.time() - conversation_capture.ENDED_AFTER - 60
+            os.utime(path, (old,old))
+            check = "received=json.loads(text.splitlines()[-1])['scope_jobs'][0]['dialogue']; "
+            check += "assert [r['turn'] for r in received]==['u0','u1']; "
+            check += "assert 'Checked the first.' in received[0]['text'] and 'The second too.' in received[1]['text']"
+            worker = packet_worker(check).replace('sys.stdin.read();', 'text=sys.stdin.read();')
+            run = growth.run(VAULT, [sys.executable,'-c',worker], limit=1, queues=['scope_jobs'], capture=False)
+            assert run['state']=='complete', run
+            audit = (VAULT.root / run['output'] / 'prompt.txt').read_text(encoding='utf8')
+            assert 'dialogue' in audit and 'search_person' in audit and 'Read each one with' not in audit
+            assert 'The second too.' not in audit and 'Checked the first.' not in audit
+            assert 'The second too.' not in growth_ledger.ledger_path(VAULT).read_text(encoding='utf8')
+            assert 'dialogue' not in job
+        """)
+
     def test_first_turn_is_fair_when_budget_cannot_select_every_queue(self):
         self.check_case("""
             for limit in (3, 1, 2, 4, 5):
