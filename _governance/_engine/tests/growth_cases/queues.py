@@ -611,7 +611,10 @@ class QueueCases:
             # The packet drops the hook text, so the range reaches a Stop fork as a field (#226).
             assert job['range'] == '1 turn at position 1 (`u1`, total turns: 1)', job.get('range')
             assert reading['scope_jobs'][0]['range'] == job['range']
-            assert 'hub_tree' in growth.prompt(VAULT)
+            worker = growth.prompt(VAULT, {'scope_jobs': [job]})
+            rules, plan = worker.rsplit(chr(10), 1)
+            assert 'deepest hub' in rules
+            assert json.loads(plan)['scope_jobs'][0]['hub_tree'] == tree
         """)
 
     def test_every_queue_and_its_later_candidate_get_turns_while_nothing_completes(self):
