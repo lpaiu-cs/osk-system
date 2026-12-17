@@ -2082,6 +2082,12 @@ PYTHONPATH=_governance/_engine .venv/bin/python -m osk.update --to vX.Y.Z --appl
 구판 갱신기로 올라왔거나 다른 기기에서 파일만 받아온 경우 설치한 판의 `scripts/setup.py`로
 환경을 확인한다. 설치 옵션을 적용하면 앱 등록도 바뀔 수 있으므로 대상 앱을 명시한다.
 
+**한글 Windows(CP949)에서의 의존성 설치.** 새 엔진으로 전환하기 전에 기존 갱신기가
+새 판의 `requirements.txt`와 `constraints.txt`를 pip에 넘긴다. pip 24.2는 인코딩 선언이
+없으면 한글 주석을 CP949로 읽다가 실패할 수 있어 두 파일 모두 첫 줄에 UTF-8을 명시한다.
+새 갱신기는 환경을 만들 때 Python의 격리 모드(`-I`)를 유지한다. 이 모드에서는
+`PYTHONUTF8` 환경 변수가 무시되므로 `-X utf8`으로 UTF-8 모드를 켠다.
+
 **갱신 후 MCP 연결.** 최종 적용 보고의 `worker_reload`를 확인한다.
 
 - `not_needed`면 그대로 사용한다. `pending`이면 기존 연결에서 다음 MCP 요청을 받을 때
