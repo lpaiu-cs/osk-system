@@ -5,6 +5,68 @@
 
 
 class QueueCases:
+    def test_prompt_only_teaches_the_selected_work(self):
+        self.check_case("""
+            scope = {'key':'job','pending_refs':['native:claude:one:t'],'harness':'claude'}
+            plan = {'scope_jobs':[scope], 'candidates':[], 'organization_jobs':[]}
+            only = growth.prompt(VAULT, plan).rsplit(chr(10), 1)[0]
+            assert 'For recheck' not in only and 'For eviction_jobs' not in only
+            assert 'selected organization_jobs' not in only and 'repair.corrected' not in only
+            assert 'reusable Domain knowledge' not in only and '"domain":[]' in only
+            assert 'round_ref' in only and 'root _cited/' in only and 'covered_by' in only
+            assert 'not notes about this review' in only and 'such as -2' in only
+            both = growth.prompt(VAULT, dict(plan, eviction_jobs=[{'key':'ev'}],
+                                             recheck_claim_jobs=[{'key':'c'}])).rsplit(chr(10), 1)[0]
+            assert 'For eviction_jobs' in both and 'Add eviction:' in both and 'Add recheck_claim:' in both
+            assert 'For recheck_jobs' not in both and 'Add recheck:' not in both
+            domain = growth.prompt(VAULT, {'candidates':[{'key':'d'}]}).rsplit(chr(10), 1)[0]
+            assert 'candidate.distill_key' in domain and '"scope":[]' in domain
+            assert 'pending_refs' not in domain and 'Scope jobs decide' not in domain
+        """)
+
+    def test_small_review_supplies_only_the_selected_dialogue_without_recording_it(self):
+        self.check_case("""
+            import os, time
+            from osk import conversation_capture, integration, person_review
+            path = VAULT.root / 'two.jsonl'
+            rows = []
+            for n, (request, reply) in enumerate([('Check both.', 'Checked the first.'),
+                                                   ('The second too.', 'Checked the second.')]):
+                rows.extend([dict(type='user',sessionId='two',uuid=f'u{n}',message=dict(role='user',content=request)),
+                             dict(type='assistant',sessionId='two',uuid=f'a{n}',
+                                  message=dict(role='assistant',id=f'a{n}',stop_reason='end_turn',
+                                               content=[dict(type='text',text=reply)]))])
+            path.write_text(''.join(json.dumps(r) + chr(10) for r in rows), encoding='utf8')
+            assert conversation_capture.capture(VAULT, 'claude', 'two', str(path), 'two', space='00_Scope/W1')['ok']
+            law = person_review.law_path(VAULT)
+            law.parent.mkdir()
+            sample = (VAULT.root / '00_Scope/W1/W1.md').read_text(encoding='utf8')
+            law.write_text(sample.split('# W1')[0].replace('zzzz-w1ix','zzzz-p113')
+                           + person_review.DECLARATION, encoding='utf8')
+            job = integration.prompt(VAULT, 'claude', 'two', include_organization=False)
+            plan = {'scope_jobs':[job]}
+            assert growth._short_dialogue(VAULT, dict(plan, work_context='stop:W1')) is None
+            subset = {'scope_jobs':[dict(job,pending_refs=job['pending_refs'][1:])]}
+            [second] = growth._short_dialogue(VAULT, subset)
+            assert second['turn']=='u1' and 'Checked the first.' not in second['text']
+            from unittest.mock import patch
+            with patch.object(growth.raw_view, 'MAX_CHARS', 200):
+                assert growth._short_dialogue(VAULT, {'scope_jobs':[dict(job,pending_refs=job['pending_refs'] * 2)]}) is None
+            old = time.time() - conversation_capture.ENDED_AFTER - 60
+            os.utime(path, (old,old))
+            check = "received=json.loads(text.splitlines()[-1])['scope_jobs'][0]['dialogue']; "
+            check += "assert [r['turn'] for r in received]==['u0','u1']; "
+            check += "assert 'Checked the first.' in received[0]['text'] and 'The second too.' in received[1]['text']"
+            worker = packet_worker(check).replace('sys.stdin.read();', 'text=sys.stdin.read();')
+            run = growth.run(VAULT, [sys.executable,'-c',worker], limit=1, queues=['scope_jobs'], capture=False)
+            assert run['state']=='complete', run
+            audit = (VAULT.root / run['output'] / 'prompt.txt').read_text(encoding='utf8')
+            assert 'dialogue' in audit and 'search_person' in audit and 'Read each one with' not in audit
+            assert 'The second too.' not in audit and 'Checked the first.' not in audit
+            assert 'The second too.' not in growth_ledger.ledger_path(VAULT).read_text(encoding='utf8')
+            assert 'dialogue' not in job
+        """)
+
     def test_first_turn_is_fair_when_budget_cannot_select_every_queue(self):
         self.check_case("""
             for limit in (3, 1, 2, 4, 5):
@@ -14,8 +76,10 @@ class QueueCases:
                     growth_plan.select_work(planned,limit,rows)
                     order = planned['work_order']
                     first.append(order[0]['queue'])
-                    assert len(order) == limit
-                    assert len({(i['queue'],i['index']) for i in order}) == limit
+                    expected = 1 if first[-1] == 'person_jobs' else limit
+                    assert len(order) == expected
+                    assert len({(i['queue'],i['index']) for i in order}) == expected
+                    assert not planned['person_jobs'] or order == [{'queue':'person_jobs','index':0}]
                     for key in growth_ledger.QUEUES:
                         assert [i['index'] for i in order if i['queue']==key] == list(range(len(planned[key])))
                         assert len(planned[key]) + planned['queued_not_selected'][key] == 2
@@ -34,7 +98,8 @@ class QueueCases:
                 growth_plan.select_work(planned,q,rows)
                 order = planned['work_order']
                 first.append(order[0]['queue'])
-                assert len(order) == q and {i['queue'] for i in order} == set(growth_ledger.QUEUES)
+                expected = ('person_jobs',) if first[-1] == 'person_jobs' else growth_ledger.SHARED_QUEUES
+                assert len(order) == len(expected) and {i['queue'] for i in order} == set(expected)
                 rows.append({'kind':'plan',**planned})
             assert first[:q] == list(growth_ledger.QUEUES), first
             assert first[q:] == first[:q], first
@@ -360,6 +425,37 @@ class QueueCases:
             assert state['prompt_count'] == state['reviewed_prompt_count'] == 5, state
         """)
 
+    def test_person_worker_gets_only_the_current_review_and_can_defer(self):
+        self.check_case("""
+            from osk import integration, conversation_capture, person_review
+            sid = 'single'
+            path = VAULT.root / 'one.jsonl'
+            rows = [dict(type='user', sessionId=sid, uuid='u1', message=dict(role='user', content='B too')),
+                    dict(type='assistant', sessionId=sid, uuid='a1',
+                         message=dict(role='assistant', id='answer', stop_reason='end_turn',
+                                      content=[dict(type='text', text='Rechecking B')]))]
+            path.write_text(''.join(json.dumps(r) + chr(10) for r in rows), encoding='utf8')
+            assert conversation_capture.capture(VAULT, 'claude', sid, str(path), sid, space='00_Scope/W1')['ok']
+            law = person_review.law_path(VAULT)
+            law.parent.mkdir()
+            original = (VAULT.root / '00_Scope/W1/W1.md').read_text(encoding='utf8')
+            template = original.split('# W1')[0].replace('zzzz-w1ix', 'zzzz-p111')
+            (law.parent / '선호.md').write_text(template + '# 선호', encoding='utf8')
+            law.write_text(template.replace('zzzz-p111', 'zzzz-p112') + person_review.DECLARATION, encoding='utf8')
+            job = integration.prompt(VAULT, 'claude', sid, include_organization=False)
+            check = "import os; assert os.environ['OSK_PERSON_REVIEW']==p['scope_jobs'][0]['key']; "
+            check += "q['osk_reviews']['scope'][0].update(outcome='deferred',reason='Check the remaining open item.')"
+            run = growth.run(VAULT, [sys.executable, '-c', packet_worker(check)], scope_job=job,
+                             limit=1, invocation='user_request')
+            assert run['final_reviews']['scope'][job['key']]=='recorded', run
+            assert run['scope_outcomes'][job['key']]['outcome']=='deferred', run
+            prompt = (VAULT.root / run['output'] / 'prompt.txt').read_text(encoding='utf8')
+            assert 'search_person' in prompt and 'old_text=' in prompt and 'covered_by' in prompt
+            pending = integration.prompt(VAULT, 'claude', sid, include_organization=False)
+            assert pending['pending_refs']==job['pending_refs']
+            assert pending['last_review']['reason']=='Check the remaining open item.'
+        """)
+
     def test_review_rules_ask_for_a_round_ref_without_a_hash(self):
         self.check_case("""
             # #442: "round_ref and hash" sent workers to hashes cite_round never returns. Over five
@@ -518,7 +614,10 @@ class QueueCases:
             # The packet drops the hook text, so the range reaches a Stop fork as a field (#226).
             assert job['range'] == '1 turn at position 1 (`u1`, total turns: 1)', job.get('range')
             assert reading['scope_jobs'][0]['range'] == job['range']
-            assert 'hub_tree' in growth.prompt(VAULT)
+            worker = growth.prompt(VAULT, {'scope_jobs': [job]})
+            rules, plan = worker.rsplit(chr(10), 1)
+            assert 'deepest hub' in rules
+            assert json.loads(plan)['scope_jobs'][0]['hub_tree'] == tree
         """)
 
     def test_every_queue_and_its_later_candidate_get_turns_while_nothing_completes(self):
@@ -566,11 +665,12 @@ class QueueCases:
                 os.utime(path, (ended, ended))
             ident = {'candidates': 'key', 'scope_jobs': 'conversation_id', 'organization_jobs': 'scope',
                      'eviction_jobs': 'of', 'recheck_claim_jobs': 'key', 'recheck_jobs': 'key'}
-            assert set(ident) == set(growth_ledger.QUEUES)
+            assert set(ident) == set(growth_ledger.SHARED_QUEUES)
             worker = [sys.executable, '-c', 'import sys; sys.stdin.read()']    # never acknowledges
             seen = {k: [] for k in ident}
             with patch.object(evictions, 'age_days', return_value=17):
                 planned = growth_plan.plan(VAULT, 3)       # Scope jobs join at run time, from the conversations
+                assert not planned['person_jobs']  # The profile has not been enabled here.
                 assert all(len(planned[k]) >= 2 for k in ident if k != 'scope_jobs'), planned
                 assert len(integration._known_pending(VAULT, 3)[0]) == 2
                 for _ in range(6):

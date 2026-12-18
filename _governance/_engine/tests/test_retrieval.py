@@ -377,7 +377,7 @@ def read_checks():
     from osk.vault import Vault
     VAULT = Vault.open()
     validate.make_mini_vault(VAULT, VAULT.root)
-    body = ('Introduction 한글😀\n# First\n' + '가😀 value\n' * 800 +
+    body = ('Introduction 한글😀 full regression\n# First\n' + '가😀 value\n' * 800 +
             '\n```markdown\n# Fake\n```\n~~~\n## Also fake\n~~~\n'
             '\n- ```python\n  # List comment\n  ```\n'
             '## Repeated\nFirst instance\n## Repeated\nSecond instance\n')
@@ -386,6 +386,8 @@ def read_checks():
     path = VAULT.root / '00_Scope/W1/Selective read.md'
     path.write_bytes(path.read_bytes().replace(b'\n', b'\r\n'))
     full = m.read_node('Selective read')
+    assert m.read_node(full['id'], view='full') == full
+    assert m.read_node(full['id'], view='full regression')['partial']
     outline = m.read_node(full['id'], view='outline')
     assert outline['partial'] and 'hash' not in outline and 'body' not in outline
     assert outline['body_chars'] == len(full['body'])

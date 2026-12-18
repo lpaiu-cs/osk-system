@@ -249,11 +249,15 @@ The body is Markdown, as Obsidian reads it.
   non-node file is its root-relative path, with `#<heading>` when needed; a
   registered external root's file is `<alias>:<path>` (section 4.13); a web
   page is its URL.
-  Full distillation and reconfirmation provenance is persisted in `_ledger/provenance.jsonl`
-  (Mechanism §8 10) and queried via `read_cited(node=...)`, so distillation no longer
-  forces an observation line for every cited round; reconfirming a claim an existing node
-  already holds uses `update_node(distill={key, sources, covered_by})` with zero `.md`
-  diff. A Domain node cites no round here either (Constitution Article 8 3),
+  OSK keeps the full history of distilled sources and reconfirmations in
+  `_ledger/provenance.jsonl` (Mechanism §8 10). Retrieve it with `read_cited(node=...)`.
+  In Scope, Domain and Person, use the body for the claim, its reasons, conditions and
+  important counterexamples. Cite the sources supporting this revision in `distill.sources`.
+  A change in scope can be a short `update_node(old_text=..., new_text=...)` edit.
+  If an existing claim still holds under the same conditions, the reviewer can cite an
+  unchanged passage with `update_node(distill={key, sources, covered_by})`. An independent
+  observation from the same exchange can still deserve a separate entry.
+  A Domain node cites no round here either (Constitution Article 8 3),
   and a coordinate that does not resolve is reported with the write and in
   reference reviews (Mechanism §9-4 1). The section is not part of the node's
   state for rechecks (Bylaws §7 2):

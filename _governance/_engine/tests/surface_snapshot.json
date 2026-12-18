@@ -1552,7 +1552,7 @@
  },
  "mcp_tools": {
   "search": {
-   "description": "Search all Spaces by query, excluding cited records and Workbench. One-line summary. title=name (may be stale). Use read_node before applying rules, deciding or citing.",
+   "description": "Search Scope and Domain by query. title=name. Use read_node before relying on a summary.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -1579,7 +1579,7 @@
    }
   },
   "read_node": {
-   "description": "name→full text + hash for expect_hash. Partial view (no hash): outline, start:end (0-based, end\nexcluded) or quote with context for old_text.",
+   "description": "Read by name or ID. view=full returns text + hash for replacement. Profile notes in Person synthesis\ndefault to main_prose. All other reads default to full. Partial views: main_prose, outline, start:end\n(0-based, end excluded), or quote with context. view_hash works for distill.sources, never expect_hash.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -1703,7 +1703,7 @@
    }
   },
   "create_node": {
-   "description": "Run search first. Unique title=filename=name, body=full text, drafter=model, never harness.\nspace=cluster path (00_Scope/W1, see overview), default primary scope. Other scopes add bindings.\nsession=hook project key, never chat ID. derived-from=node titles (other sources: # Observations,\ndistilled rounds: ledger), conflicts=open case ID. settle=kept evict rid. distill={key,sources,hub?}.\nRetry unchanged until distillation.status=complete.",
+   "description": "Run search first. Unique title=filename=name, body=full text, drafter=model.\nspace=cluster path (default primary scope). session=hook project key. derived-from=node titles.\nconflicts=open case ID. settle=kept evict rid. distill={key,sources,hub?} logs turns.\nRetry unchanged until distillation.status=complete.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {

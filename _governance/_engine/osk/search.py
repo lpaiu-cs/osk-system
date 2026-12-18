@@ -1,7 +1,7 @@
 """osk.search — 검색 3계약 중 작업 검색·열람 검색.
 
-구현 근거: 헌법 11조 3항 — 작업 검색(모든 Space 연합, `_raw/`·Workbench 제외),
-열람 검색(사용자에게 결과 노출), 권한 검사는 osk.authority(랭킹 금지)가 전담.
+헌법 11조 3항의 작업·열람 검색. v7 개발판의 일반 검색은 Scope·Domain을,
+독립 검토의 search_person은 선호 군집을 찾는다. 권한 검사는 osk.authority가 전담한다.
 11조 4항·시행령 §7 4항 — summary 미리보기 `[[대상]](: summary)` 확장(파생 표시,
 저장·권한 판정 대상 아님).
 
@@ -21,6 +21,7 @@ import math
 import re
 import sqlite3
 import time
+from pathlib import Path
 
 from rank_bm25 import BM25Okapi
 
@@ -33,7 +34,7 @@ LOG = logging.getLogger(__name__)
 # 노출 순위의 계수(Mechanism §8 8항). 관련성에 상한 있는 가산을 곱하며, 모두 0이면 BM25 순서다.
 W_RECENT, HALF_LIFE = 0.2, 30 * 86400   # 갓 고친 노드 +20%, 30일마다 반
 W_CENTRAL = 0.2                          # 중심성의 log 비율 — 가장 중심인 노드 +20%
-W_SCOPE, W_PRIMARY = 0.1, 0.2            # 결속 scope +10%, 주된 scope +20% — Domain·Person은 중립
+W_SCOPE, W_PRIMARY = 0.1, 0.2            # 결속 scope +10%, 주된 scope +20% — Domain은 중립
 
 _stamp = search_lexical.stamp
 _tokens = search_lexical.tokenize
@@ -53,7 +54,7 @@ class _LazyPaths:
 
 
 class Searcher:
-    def __init__(self, vault: Vault, idx: graph.Index | None = None):
+    def __init__(self, vault: Vault, idx: graph.Index | None = None, *, person_notes: list[Path] | None = None):
         self.vault = vault
         self.idx = idx or graph.Index(vault)
         self._mem_paths: list | None = None
@@ -64,12 +65,13 @@ class Searcher:
         self.stamps: list = []
         self._bm25 = None
         self._last_vec_token: tuple[str, int] | None = None
-        self._lexical = search_lexical.LexicalIndex.open(vault, self.idx)
+        # Review searches the active facet in memory, outside the shared work index.
+        self._lexical = None if person_notes is not None else search_lexical.LexicalIndex.open(vault, self.idx)
         if self._lexical is not None:
             self.broken: dict[str, str] = dict(self._lexical.broken)
             self.vectors = search_vectors.VectorIndex(vault, _LazyPaths(self._vector_docs))
         else:
-            self._init_memory()
+            self._init_memory(person_notes)
 
     def _vector_docs(self) -> list:
         if self._lexical is not None:
@@ -110,20 +112,21 @@ class Searcher:
         self._bm25 = value
         self._mem_ready = True
 
-    def _init_memory(self) -> None:
+    def _init_memory(self, person_notes: list[Path] | None = None) -> None:
         self._mem_paths, self.tokens, corpus = [], [], []
-        self.broken = dict(getattr(self.idx, "broken", None) or {})
-        parsed = []
-        for stem, (p, kind) in self.idx.nodes.items():
+        if person_notes is None:
+            entries = ((stem, p, kind) for stem, (p, kind) in self.idx.nodes.items()
+                       if kind[0] not in search_lexical.EXCL)
+            self.broken = dict(getattr(self.idx, "broken", None) or {})
+        else:
+            entries = ((p.stem, p, ("person",)) for p in person_notes)
+            self.broken = {}
+        self.scope_of = []
+        for stem, p, kind in entries:
             try:
                 n = self.idx.node(p)
             except (OSError, ValueError) as e:
                 self.broken[stem] = str(e)
-                continue
-            parsed.append((stem, p, kind, n))
-        self.scope_of = []
-        for stem, p, kind, n in parsed:
-            if kind[0] in ("workbench-transit", "governance"):
                 continue
             toks = _tokens(f"{stem} {n.meta.get('summary','')} {search_lexical.index_body(n.body)}")
             self._mem_paths.append((stem, p, n))
@@ -132,9 +135,9 @@ class Searcher:
             corpus.append(toks)
         self._bm25 = BM25Okapi(corpus) if corpus else None
         self._mem_ready = True
-        if self._lexical is None or getattr(self, "vectors", None) is None:
-            self.vectors = search_vectors.VectorIndex(self.vault, self._mem_paths)
-        central = topology.centrality(self.vault, self.idx)[1]
+        self.vectors = (search_vectors.VectorIndex(self.vault, self._mem_paths)
+                        if person_notes is None else None)
+        central = topology.centrality(self.vault, self.idx, work_only=True)[1] if person_notes is None else {}
         knowledge = [(stem, n) for stem, p, n in self._mem_paths if not placement.is_hub(p)]
         top = math.log1p(max((central.get(stem, 0.0) for stem, _ in knowledge), default=0.0))
         self.static, self.stamps = [], []
@@ -197,7 +200,7 @@ class Searcher:
         ranked = sorted(adjusted, key=lambda x: (
             x[2][0] != query.strip(), x[2][0].casefold() != title_query, -x[0], -x[1]))
         rows = [(score, item) for score, _, item in ranked[:k]]
-        if q and k > min(3, len(ranked)):
+        if self.vectors is not None and q and k > min(3, len(ranked)):
             dense = self.vectors.nearest(query)
             if dense:
                 lexical = {item[0]: score for score, _, item in ranked}
@@ -243,7 +246,7 @@ def expand_preview(idx, text: str) -> str:
             hit = live[0] if len(live) == 1 else None
         else:
             hit = idx.nodes.get(name)
-        if not hit:
+        if not hit or hit[1][0] == "person":
             return m.group(0)
         try:
             s = str(idx.node(hit[0]).meta.get("summary", "")).strip()

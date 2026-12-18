@@ -224,14 +224,14 @@ def _evidence_review(vault: Vault, node: contract.Node, idx: graph.Index,
 REFERENCE_WEIGHT = {"derived-from": W_DERIVED, "Link": W_LINK}
 
 
-def centrality(vault: Vault, idx: graph.Index) -> tuple[dict[str, float], dict[str, float]]:
+def centrality(vault: Vault, idx: graph.Index, *, work_only: bool = False) -> tuple[dict[str, float], dict[str, float]]:
     """중심성 C(v) = (E(v), D(v)) — (설명적, 의존적)을 산입 대상 노드의 stem으로 키잡은 두 사전으로
     낸다(헌법 제11조 2항, 시행령 §7 1항, Mechanism §8 6항). R의 참조 하나가 참조하는 쪽의 E와
     참조받는 쪽의 D에 같은 가중을 더해 산입 대상 전체에서 Σ D = Σ E, E ≥ 0, D ≥ 0이 성립한다.
     R은 참조의 유무를 센다 — 같은 쌍의 같은 참조는 하나이고, 자기 참조·허브가 거는 참조·관측 절 안의
     Link·관측 절의 줄은 들지 않는다. Workbench(헌법 4조 5항)와 통치 구획(시행령 §10 1항)은 출발·도착
     모두 불산입이며 반환 사전에서도 제외한다."""
-    EXCL = ("workbench-transit", "governance")
+    EXCL = ("workbench-transit", "governance") + (("person",) if work_only else ())
     included = [stem for stem, (_p, kind) in idx.nodes.items() if kind[0] not in EXCL]
     score: dict[str, float] = {s: 0.0 for s in included}
     explain: dict[str, float] = {s: 0.0 for s in included}

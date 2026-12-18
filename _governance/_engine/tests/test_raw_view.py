@@ -36,6 +36,10 @@ def main():
         assert view["ok"] and view["view"] == "review", view
         assert view["chars"] > 1000000 and len(view["text"]) <= 6000
         assert "Keep the cache rule" in view["text"] and "confirm CACHE_LIMIT" in view["text"]
+        # Later corrections win space, but the selected question and answer still read in order.
+        assert view["text"].index("Retesting the cache.") < view["text"].index("confirm CACHE_LIMIT")
+        parts = raw_view.project("### user\nFirst paragraph\n\nSecond paragraph\n### assistant\nReply")
+        assert parts["text"].index("First paragraph") < parts["text"].index("Second paragraph") < parts["text"].index("Reply")
         assert "opaque-secret" not in view["text"] and "routine args" not in view["text"]
         assert "was 16" not in view["text"] and view["selection_only"]
         hits = mcp_server.read_cited(ref, query="CACHE_LIMIT")

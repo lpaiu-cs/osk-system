@@ -223,7 +223,7 @@ class WorkerCases:
             assert result['ok'], result
             text = (VAULT.root / result['output'] / 'prompt.txt').read_text(encoding='utf-8')
             assert 'Every create_node uses drafter "gpt-5.6-sol"' in text, text[:600]
-            assert 'not notes about this review' in text and 'such as -2' in text
+            assert 'candidate.distill_key' in text and 'Use each Scope job' not in text
             assert [r for r in core.ledger_read(growth_ledger.ledger_path(VAULT)) if r['kind'] == 'plan'][-1]['drafter'] == 'gpt-5.6-sol'
         """)
 

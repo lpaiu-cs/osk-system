@@ -14,7 +14,7 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
-from . import core, distillation, evictions, graph, growth_ledger, organization, rechecks, placement
+from . import core, distillation, evictions, graph, growth_ledger, organization, person_synthesis, rechecks, placement
 from .vault import Vault
 
 
@@ -199,7 +199,8 @@ def recheck_status(vault: Vault, job: dict, idx: graph.Index,
     return {"status": "pending"}
 
 
-def plan_locked(vault: Vault, limit: int, rows: list[dict] | None = None) -> dict:
+def plan_locked(vault: Vault, limit: int, rows: list[dict] | None = None, *,
+                request_person: bool = False) -> dict:
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MAX_LIMIT:
         raise ValueError(f"limit must be between 1 and {MAX_LIMIT}")
     idx, rows = node_index(vault), growth_ledger.or_read(vault, rows)
@@ -313,6 +314,7 @@ def plan_locked(vault: Vault, limit: int, rows: list[dict] | None = None) -> dic
     eviction_jobs.sort(key=lambda j: (attempts.get(j["of"], ""), j["of"]))
     eviction_jobs = eviction_jobs[:limit]
     return {"candidates": candidates, "organization_jobs": organization_jobs, "eviction_jobs": eviction_jobs,
+            "person_jobs": person_synthesis.pending(vault, idx, rows, requested=request_person),
             "recheck_claim_jobs": pick_recheck_claims(vault, idx, limit, rows=rows),
             "recheck_jobs": pick_rechecks(vault, idx, limit, rows=rows), "source_count": len(sources),
             "cluster_count": len(clusters), "domain_count": len(domains),
@@ -428,6 +430,11 @@ def select_work(planned: dict, limit: int, rows: list[dict]) -> None:
     if lead is not None:
         order.remove(lead)
         order.insert(0, lead)
+    # A synthesis gets its own model context and never shares a conversation worker.
+    if lead == "person_jobs":
+        order, limit = [lead], 1
+    else:
+        order.remove("person_jobs")
     selected = {key: [] for key in growth_ledger.QUEUES}
     work_order = []
     for _ in range(limit):
