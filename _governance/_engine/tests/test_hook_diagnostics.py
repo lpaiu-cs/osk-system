@@ -116,6 +116,243 @@ text = warning(fork)
 assert 'skips startup' in text and 'need a fork matcher' not in text, text
 ''')
 
+    def test_claude_first_prompt_carries_memory_if_start_is_still_running(self):
+        self.check_case(r'''
+from osk import scope_memory
+from osk.harness import activation as A
+key, sid = 'early-project', 'early-chat'
+proj = root.parent / key
+proj.mkdir()
+scope_memory.replace(VAULT, key, 'saved before the first prompt', space='00_Scope/W1')
+snap = {'known': True, 'events': list(harness.SCRIPTS), 'mcp': True, 'timeout':30}
+def prompt(sid, question):
+    payload = {'session_id':sid, 'transcript_path':str(claude_home / 'projects' / 'p' / (sid + '.jsonl')),
+               'cwd':str(proj), 'hook_event_name':'UserPromptSubmit', 'prompt':question}
+    r = subprocess.run([py, str(tested_hooks / 'claude_prompt_submit.py')], cwd=proj,
+                       input=json.dumps(payload).encode(), capture_output=True, timeout=30)
+    assert r.returncode == 0, r.stderr
+    out = json.loads(r.stdout) if r.stdout.strip() else {}
+    return out.get('hookSpecificOutput', {}).get('additionalContext', '') + out.get('systemMessage', '')
+A.entered(VAULT, 'claude', sid, key, time.time(), snap)
+first = prompt(sid, 'first')
+assert '[osk session start' in first and 'saved before the first prompt' in first, first
+assert 'OSK warning' not in first and 'doctor --told' not in first, first
+assert 'osk installation check' not in first and 'osk evidence recheck' not in first
+row = runs.evidence(VAULT, 'claude')['chats'][sid]
+assert row['start_input'] and 'start_completed' not in row and 'nonce' not in row
+second = prompt(sid, 'second')
+assert '[osk session start' not in second and 'saved memory may not have loaded' not in second, second
+assert 'some replies may not be saved yet' in second, second
+assert conversation_capture.status(VAULT, 'claude', sid)['prompt_count'] == 2
+assert '[osk session start' not in prompt('other-chat', 'first')
+A.entered(VAULT, 'claude', 'ready', key, time.time(), snap)
+A.started(VAULT, 'claude', 'ready', key, 'code', snap)
+assert '[osk session start' not in prompt('ready', 'first')
+A.entered(VAULT, 'claude', 'slow', key, time.time() - 30, snap)
+slow = prompt('slow', 'first')
+assert 'saved before the first prompt' in slow and 'session startup is still unconfirmed' in slow, slow
+''')
+
+    def test_codex_prompt_supplies_memory_on_start_and_resume_without_claiming_completion(self):
+        self.check_case(r'''
+from osk import scope_memory, write
+from osk.harness import activation as A
+key, sid = 'codex-project', 'codex-overlap'
+proj = root.parent / key
+proj.mkdir()
+write.bind_session(VAULT, key, 'W1')
+scope_memory.replace(VAULT, key, 'codex saved context', space='00_Scope/W1')
+snap = {'known': True, 'events': list(harness.SCRIPTS), 'mcp': True, 'timeout':30}
+path = rows(codex_home / 'sessions' / 'rollout.jsonl', {'type':'session_meta', 'payload':{'id':sid}})
+def prompt(turn, text):
+    env = {'session_id':sid, 'transcript_path':str(path), 'cwd':str(proj),
+           'hook_event_name':'UserPromptSubmit', 'turn_id':turn, 'prompt':text}
+    r = subprocess.run([py, str(tested_hooks / 'claude_prompt_submit.py')], cwd=proj,
+                       input=json.dumps(env).encode(), capture_output=True, timeout=30)
+    assert r.returncode == 0, r.stderr
+    out = json.loads(r.stdout) if r.stdout.strip() else {}
+    return out.get('hookSpecificOutput', {}).get('additionalContext', '') + out.get('systemMessage', '')
+A.entered(VAULT, 'codex', sid, key, time.time(), snap)
+first = prompt('t1', 'first')
+assert '[osk session start' in first and 'codex saved context' in first and 'OSK warning' not in first, first
+assert 'osk installation check' not in first and 'osk evidence recheck' not in first
+steer = prompt('t1', 'steer before SessionStart finishes')
+assert '[osk session start' not in steer and 'codex saved context' not in steer and 'OSK warning' not in steer, steer
+row = runs.evidence(VAULT, 'codex')['chats'][sid]
+assert row['waiting'] == 1 and 'start_completed' not in row and 'nonce' not in row
+A.started(VAULT, 'codex', sid, key, 'code', snap)
+assert '[osk session start' not in prompt('t1', 'steer')
+A.stopped(VAULT, 'codex', sid, key)
+A.entered(VAULT, 'codex', sid, key, time.time() - 30, snap)
+late = prompt('t2', 'resume')
+assert 'codex saved context' in late and 'session startup is still unconfirmed' in late, late
+assert 'saved memory may not have loaded' not in late
+row = runs.evidence(VAULT, 'codex')['chats'][sid]
+assert row['start_input'] and 'start_completed' not in row and 'nonce' not in row
+assert '[osk session start' not in prompt('t2', 'continue')
+assert conversation_capture.status(VAULT, 'codex', sid)['prompt_count'] == 5
+''')
+
+    def test_start_memory_receipt_follows_output_and_expires_on_resume(self):
+        self.check_case(r'''
+import io, types
+from osk import scope_memory, write
+from osk.harness import activation as A
+from osk.hook_text import Block
+sys.path.insert(0, str(tested_hooks))
+import claude_prompt_submit as prompt
+import claude_session_start as start
+key, sid = 'proj', 'layout'
+proj = root.parent / key
+proj.mkdir()
+write.bind_session(VAULT, key, 'W1')
+scope_memory.replace(VAULT, key, 'visible project memory', space='00_Scope/W1')
+path = rows(codex_home / 'sessions' / 'layout.jsonl', {'type':'session_meta','payload':{'id':sid}})
+snap = {'known':True, 'events':list(harness.SCRIPTS), 'mcp':True, 'timeout':30}
+def send(text):
+    env = {'session_id':sid, 'transcript_path':str(path), 'cwd':str(proj), 'hook_event_name':'UserPromptSubmit',
+           'prompt':text, 'turn_id':'turn'}
+    output = types.SimpleNamespace(buffer=io.BytesIO())
+    with mock.patch.object(sys, 'stdin', io.StringIO(json.dumps(env))), mock.patch.object(sys, 'stdout', output):
+        prompt.main()
+    return output.buffer.getvalue().decode()
+def warning():
+    return A.warning(VAULT, 'codex', sid=sid, brief=True)[1]
+first = time.time()
+A.entered(VAULT, 'codex', sid, key, first, snap)
+# Folding a lower-priority notice leaves all project memory visible.
+with mock.patch.object(start, '_recovery', return_value=Block('recovery', 'x'*12000, 90)), \
+     mock.patch.object(conversation_state, 'note_memory', wraps=conversation_state.note_memory) as recorded:
+    out = send('first')
+    assert 'visible project memory' in out and '[osk folded' in out and 'OSK warning' not in out, out[:500]
+    recorded.assert_called_once()
+assert not warning()
+with mock.patch.object(A.time, 'time', return_value=first + 31):
+    A.prompted(VAULT, 'codex', sid, key, 0, 2, False, turn_id='turn')
+assert 'session startup is still unconfirmed' in warning()
+A.entered(VAULT, 'codex', sid, key, time.time(), snap)
+with mock.patch.object(start, '_budget', return_value=2100), mock.patch.object(conversation_state, 'note_memory') as recorded:
+    out = send('tight budget')
+    assert 'visible project memory' not in out and 'saved memory may not have loaded' in out, out[:500]
+    recorded.assert_not_called()
+A.note_start_memory(VAULT, 'codex', sid, first)  # late receipt from the previous start
+assert 'saved memory may not have loaded' in warning()
+A.entered(VAULT, 'codex', sid, key, time.time(), snap)
+with mock.patch.object(scope_memory, 'read', side_effect=OSError('unreadable')):
+    assert 'saved memory may not have loaded' in send('read failure')
+assert 'saved memory may not have loaded' in warning()
+A.entered(VAULT, 'codex', sid, key, time.time(), snap)
+with mock.patch.object(start, 'emit_context', side_effect=[OSError('write failed'), False]), \
+     mock.patch.object(conversation_state, 'note_memory') as recorded:
+    send('output failure')
+    recorded.assert_not_called()
+assert 'saved memory may not have loaded' in warning()
+''')
+
+    def test_start_timeout_after_acknowledged_stop_warning(self):
+        self.check_case(r'''
+from osk import doctor
+from osk.harness import activation as A
+host, sid, key = 'codex', 'slow-resume', 'proj'
+snap = {'known':True, 'events':list(harness.SCRIPTS), 'mcp':True, 'timeout':30}
+A.started(VAULT, host, sid, key, 'code', snap)
+A.prompted(VAULT, host, sid, key, 0, 1, False, turn_id='previous')
+start = time.time()
+A.entered(VAULT, host, sid, key, start, snap)
+def submit(seconds):
+    with mock.patch.object(A.time, 'time', return_value=start + seconds):
+        entered = A.prompted(VAULT, host, sid, key, 0, 2, False, turn_id='current')
+    return A.warning(VAULT, host, sid=sid, brief=True, supplying_for=entered)
+stop, message = submit(1)
+assert 'some replies' in message and 'startup' not in message, message
+A.note_start_memory(VAULT, host, sid, start)
+assert doctor.told(VAULT, stop)['ok']
+assert submit(10) == ('', '')
+late, message = submit(31)
+assert 'session startup is still unconfirmed' in message and 'some replies' not in message, message
+assert late != stop and not doctor.told(VAULT, stop)['ok']
+assert doctor.told(VAULT, late)['ok']
+assert submit(32) == ('', '')
+''')
+
+    def test_codex_abort_only_replaces_the_matching_outstanding_stop(self):
+        self.check_case(r'''
+from osk.harness import activation as A, codex
+sys.path.insert(0, str(tested_hooks))
+import claude_session_start as start
+host, key = 'codex', 'proj'
+snap = {'known':True, 'events':list(harness.SCRIPTS), 'mcp':True}
+def event(kind, **kw):
+    return {'type':'event_msg', 'payload':{'type':kind, **kw}}
+def submit(turn):
+    env = {'session_id':sid, 'transcript_path':str(path), 'turn_id':turn, 'prompt':'q'}
+    with mock.patch.object(conversation_state, 'load_state', wraps=conversation_state.load_state) as reads:
+        start._process_event(VAULT, env, key, False)
+        assert reads.call_count == 1, reads.call_count
+for sid in ('captured', 'before-capture', 'completed', 'wrong-turn', 'older-gap'):
+    aborted = event('turn_aborted', turn_id='other' if sid == 'wrong-turn' else 't1', reason='interrupted')
+    terminal = event('task_complete', turn_id='t1', last_agent_message='answer') if sid == 'completed' else aborted
+    path = rows(codex_home / 'sessions' / (sid + '.jsonl'), {'type':'session_meta', 'payload':{'id':sid}},
+                event('task_started', turn_id='t1'), event('user_message', message='test'),
+                {'type':'response_item', 'payload':{'type':'message','role':'assistant','phase':'commentary',
+                 'content':[{'type':'output_text','text':'progress'}]}}, terminal)
+    A.started(VAULT, host, sid, key, 'code', snap)
+    if sid == 'older-gap':
+        submit('t0')
+    submit('t1')
+    if sid in ('captured', 'completed'):
+        s = conversation_capture.capture(VAULT, host, sid, str(path), key)
+        assert s['ok'] and s['captured_rounds'] == 1
+        with mock.patch.object(codex, 'turn_aborted', side_effect=AssertionError('already captured')):
+            submit('t2')
+    else:
+        A.started(VAULT, host, sid, key, 'compact', snap)
+        submit('t2')
+    row = runs.evidence(VAULT, host)['chats'][sid]
+    assert row['waiting_turn'] == 't2' and 'stop' not in row and 'last_stop' not in row, row
+    gap = sid in ('completed', 'wrong-turn', 'older-gap')
+    assert row['waiting'] == (2 if gap else 1), (sid, row)
+    assert bool(A.warning(VAULT, host, sid=sid)[0]) == gap, sid
+    A.stopped(VAULT, host, sid, key)
+    assert not A.warning(VAULT, host, sid=sid)[0]
+# Only complete native events from this chat count, even when messages quote event JSON.
+meta = {'type':'session_meta','payload':{'id':sid}}
+rows(path, meta, {'type':'response_item','payload':aborted})
+assert not codex.turn_aborted(path, sid, 't1')
+rows(path, meta, aborted)
+assert not codex.turn_aborted(path, 'different', 't1')
+path.write_bytes(path.read_bytes().rstrip())
+assert not codex.turn_aborted(path, sid, 't1')
+rows(path, meta, aborted, 'x' * (1 << 20))
+assert not codex.turn_aborted(path, sid, 't1')
+rows(path, meta, 'x' * (1 << 20), aborted, event('task_started', turn_id='t2'), 'y' * 975000)
+assert codex.turn_aborted(path, sid, 't1')
+''')
+
+    def test_late_start_resolves_only_the_matching_input_warning(self):
+        self.check_case(r'''
+import time
+from osk import doctor, notices
+from osk.harness import activation as A
+host, sid, key = 'claude', 'fast-input', 'proj'
+snap = {'known': True, 'events': list(harness.SCRIPTS), 'mcp': True}
+A.entered(VAULT, host, sid, key, time.time(), snap)
+A.prompted(VAULT, host, sid, key, 0, 1, False)
+token, message = A.warning(VAULT, host, sid=sid)
+assert token and message and A.warning_status(VAULT, host, token) == 'current'
+A.started(VAULT, host, sid, key, 'code', snap)
+assert A.warning(VAULT, host, sid=sid) == ('', '')
+with mock.patch.object(notices, 'mark', side_effect=AssertionError('must not acknowledge an old warning')):
+    assert doctor.told(VAULT, token) == {'ok':True, 'status':'already_resolved', 'recorded':False}
+    assert not doctor.told(VAULT, token + '1')['ok']
+    A.entered(VAULT, host, sid, key, time.time(), snap)
+    assert not doctor.told(VAULT, token)['ok']
+    A.prompted(VAULT, host, sid, key, 1, 2, False)
+    assert not doctor.told(VAULT, token)['ok']
+new, _ = A.warning(VAULT, host, sid=sid)
+assert new and new != token and doctor.told(VAULT, new)['ok']
+''')
+
     def test_hook_start_entry_survives_interruption_and_times_the_correct_registration(self):
         self.check_case(r'''
 import io
@@ -168,7 +405,7 @@ with mock.patch.object(A.time, 'time', return_value=t+23):
     A.started(VAULT, host, sid, key, 'code', snap)
 assert A.warning(VAULT,host,sid=sid) == ('','')
 assert history()['last_start_seconds'] == 3 and not history()['incomplete_start']
-assert not A.current_warning(VAULT, host, token)
+assert A.warning_status(VAULT, host, token) == 'stale'
 # A prior successful Start cannot obscure a failed resume. A much later input cannot time it.
 A.stopped(VAULT, host, sid, key)
 A.entered(VAULT, host, sid, key, t-3600, snap)

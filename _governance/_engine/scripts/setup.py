@@ -9,6 +9,7 @@
 vault 루트에서:
     python _governance/_engine/scripts/setup.py                 계획을 본다
     python _governance/_engine/scripts/setup.py --apply         설치 계획을 바로 적용한다
+    python _governance/_engine/scripts/setup.py --edition developer --apply   이 기기에서 새 대화의 검토 평가를 켠다
     python _governance/_engine/scripts/setup.py --harness HOST --hooks-only --apply   누락된 훅만 바로 더한다
     python _governance/_engine/scripts/setup.py --interactive   단말에서 확인받아 적용한다
     python _governance/_engine/scripts/setup.py --uninstall --apply   해제 계획을 확인한 뒤 한 번 더

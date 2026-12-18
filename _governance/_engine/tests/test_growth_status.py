@@ -619,7 +619,7 @@ class GrowthStatusTests(unittest.TestCase):
             hook = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(hook)
             with patch.object(growth_ledger, 'ledger_records', wraps=growth_ledger.ledger_records) as reads, \
-                    patch.object(rechecks, 'classify', wraps=rechecks.classify) as scans:
+                    patch.object(rechecks, 'startup_counts', wraps=rechecks.startup_counts) as scans:
                 hook._recheck_note(VAULT, rechecks)
             assert reads.call_count == 1, reads.call_count
             assert scans.call_count == 1, scans.call_count

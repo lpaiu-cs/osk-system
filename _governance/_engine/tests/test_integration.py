@@ -18,10 +18,11 @@ from integration_cases.citations import CitationCases
 from integration_cases.landing import LandingCases
 from integration_cases.reviews import ReviewCases
 from integration_cases.capture import CaptureCases
+from integration_cases.developer import DeveloperCases
 from osk import transcripts, conversation_capture, conversation_cite, conversation_state  # noqa: E402
 
 
-class IntegrationTests(CopyCases, TurnCases, CitationCases, LandingCases, ReviewCases, CaptureCases,
+class IntegrationTests(CopyCases, TurnCases, CitationCases, LandingCases, ReviewCases, CaptureCases, DeveloperCases,
                        unittest.TestCase):
     def setUp(self):
         self.sid = self._testMethodName
@@ -173,6 +174,74 @@ class IntegrationTests(CopyCases, TurnCases, CitationCases, LandingCases, Review
             self.assertIn("display_error", submit(failed, "en"))
         self.assertFalse(conversation_capture.status(VAULT, "claude", failed["conversation_id"])["pending"])
         self.assertIsNone(display.read(VAULT)["language"])
+
+    def test_developer_review_is_bound_to_the_prompted_window_only(self):
+        from unittest.mock import patch
+        from osk import cli, conversation_review, developer, growth, integration, review_feedback
+        self.forget(self.sid)
+        self.transcript(stamped(claude_round(self.sid, 1) + claude_round(self.sid, 2), int(time.time())))
+        self.capture()
+
+        def prompt():
+            return integration.prompt(VAULT, "claude", self.sid, include_organization=False)
+
+        ordinary = prompt()
+        self.assertNotIn("feedback_id", ordinary)
+        self.assertNotIn(review_feedback.instruction(), ordinary["text"])
+        self.assertNotIn(review_feedback.instruction(), growth.prompt(VAULT, {"scope_jobs": [ordinary]}))
+        with patch.object(developer, "enabled_for", return_value=True):
+            job = prompt()
+        self.assertEqual(job["through"], ordinary["through"])
+        self.assertIn("lang (ko/en)", job["text"])
+        token = review_feedback.window_id(job["key"], job["pending_refs"])
+        self.assertIn("--feedback-id", job["text"])
+        self.assertIn(token, job["text"])
+        self.assertIn(review_feedback.instruction(), job["text"])
+        self.assertLessEqual(len(job["text"]) - len(ordinary["text"]), 590)
+        data = {"through": job["through"], "outcome": "no_value", "reason": "nothing to add",
+                "feedback": "OSK found the decision, but too late to prevent the first rewrite."}
+        with patch.object(cli, "_raw_stdin", return_value=data), patch.object(cli, "_emit"), \
+                patch.object(conversation_review, "acknowledge", wraps=conversation_review.acknowledge) as ack:
+            cli.main(["integration", "review", "--harness", "claude", "--conversation", self.sid,
+                      "--feedback-id", token])
+        self.assertEqual(ack.call_args.kwargs["feedback_id"], token)
+        self.assertEqual(ack.call_args.kwargs["feedback"], data["feedback"])
+        self.assertFalse(conversation_capture.status(VAULT, "claude", self.sid)["pending"])
+
+    def test_worker_feedback_is_optional_local_and_scoped_to_one_job(self):
+        from unittest.mock import patch
+        from osk import conversation_review, growth, growth_reviews, review_feedback
+        jobs = [{"key": key, "conversation_id": key, "through": "snap", "harness": "claude",
+                 "pending_refs": ["a", "b"]} for key in ("one", "two", "excluded")]
+        for job in jobs[:2]:
+            job["feedback_id"] = review_feedback.window_id(job["key"], job["pending_refs"])
+        plan = {"manifest": "m", "scope_jobs": jobs}
+        text = growth.prompt(VAULT, plan)
+        self.assertEqual(text.count(review_feedback.instruction()), 1)
+        self.assertEqual(text.count('"feedback_enabled":true'), 2)
+        self.assertLessEqual(len(text) - len(growth.prompt(VAULT, growth._ledger_plan(plan))), 590)
+        self.assertNotIn(jobs[0]["feedback_id"], text)
+        self.assertNotIn("feedback", json.dumps(growth._ledger_plan(plan)))
+
+        entries = [{"key": j["key"], "outcome": "no_value", "reason": "nothing to add",
+                    "feedback": "private marker\nA suggestion in my own words.", "feedback_id": "forged"} for j in jobs]
+        packet = {"osk_reviews": {"manifest": "m", "domain": [], "scope": entries}}
+        self.path.write_text(json.dumps(packet), encoding="utf-8")
+        for context, route in (("daily", "batch"), ("stop:unbound", "fork")):
+            with patch.object(conversation_review, "review_status", return_value={"status": "pending"}), \
+                    patch.object(conversation_review, "acknowledge", return_value={}) as ack:
+                result = growth_reviews.apply_final_reviews(VAULT, self.path, dict(plan, work_context=context))
+            self.assertEqual(result["state"], "applied", result)
+            self.assertNotIn("private marker", json.dumps(result))
+            self.assertEqual(ack.call_count, 3)
+            for call, job in zip(ack.call_args_list, jobs):
+                self.assertEqual(call.kwargs["route"], route)
+                self.assertEqual(call.kwargs["feedback_id"], job.get("feedback_id"))
+                self.assertEqual(call.kwargs["feedback"], entries[0]["feedback"] if job.get("feedback_id") else None)
+        entries[0]["unrelated"] = "still forbidden"
+        checked = growth_reviews._validate_packet(packet, plan)
+        self.assertEqual(len(checked["errors"]), 1)
+        self.assertNotIn("private marker", str(checked["errors"]))
 
 
 if __name__ == "__main__":

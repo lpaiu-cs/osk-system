@@ -3,6 +3,7 @@ import importlib.resources
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -91,6 +92,23 @@ class EnvironmentTests(unittest.TestCase):
             (folder / "pyvenv.cfg").touch()
             (folder / env_boot.PYTHON).parent.mkdir()
             (folder / env_boot.PYTHON).touch()
+
+    def test_release_specs_decode_with_legacy_pip_on_cp949(self):
+        # The installed updater reads the incoming files before it can use the new
+        # launcher. Model pip 24.2's coding declaration and locale fallback (#547)
+        # even on runners where pip already defaults to UTF-8.
+        for name in U.SPECS:
+            with self.subTest(name=name):
+                data = (ENGINE / name).read_bytes()
+                cookie = re.match(rb"#.*?coding[:=]\s*([-\w.]+)", data)
+                encoding = cookie[1].decode("ascii") if cookie else "cp949"
+                self.assertEqual(data.decode(encoding), data.decode("utf-8"))
+
+    def test_environment_python_forces_utf8_in_isolated_mode(self):
+        with mock.patch.dict(os.environ, PYTHONUTF8="0"):
+            code = "import sys; print(sys.flags.isolated, sys.flags.utf8_mode)"
+            flags = U._run(Path(sys.executable), ["-c", code], "runtime")
+        self.assertEqual(flags.strip(), b"1 1")
 
     def test_offline_wheel_dispatches_real_python_and_keeps_the_open_launcher(self):
         venv.EnvBuilder(with_pip=False).create(self.root / ".venv")

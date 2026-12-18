@@ -23,6 +23,7 @@ class RecheckCases:
                 reads.reset_mock()
                 items, _, _ = rechecks.classify(VAULT)
                 assert [i['node'] for i in items] == ['B'], items
+                assert rechecks.startup_counts(VAULT) == rechecks.StartupCounts(0, 1, 0, 0)
                 assert not any(c.args[0].stem == 'Unrelated' for c in reads.call_args_list)
         """)
 
@@ -131,12 +132,13 @@ class RecheckCases:
     def test_recheck_note_tells_an_unfinished_daily_run_from_a_missing_one(self):
         self.check_case("""
             from unittest.mock import patch
+            from osk import rechecks
             sys.path.insert(0, str(Path(growth.__file__).resolve().parents[1] / 'scripts/hooks'))
             import claude_session_start as hook
             class Rechecks:
                 @staticmethod
-                def classify(vault, *, growth_rows):
-                    return [{'node': 'B', 'target': '[[A]]'}], [], False
+                def startup_counts(vault, idx, *, growth_rows):
+                    return rechecks.StartupCounts(0, 1, 0, 0)
             ran = {'ran': True, 'active': False,
                    'last': {'at': '2026-10-09T09:00:02+09:00', 'state': 'incomplete'}}
             with patch.object(growth_ledger, 'daily_status', return_value=ran):
@@ -2075,11 +2077,15 @@ class RecheckCases:
             assert 'condition X (clarified).' in cj['change']['diff'] and 'extra obs' not in cj['change']['diff'], cj
             rep = rechecks.report(VAULT, graph.Index(VAULT))
             assert rep['count'] == 0 and rep['claim_pending'] == {'targets': 1, 'pairs': 2}, rep
-            # Session-start hook reports pending thesis-gate count separately.
+            # SessionStart groups pairs without a single history lookup, even with a real Git repo.
+            from unittest.mock import patch
             sys.path.insert(0, str(Path(growth.__file__).resolve().parents[1] / 'scripts/hooks'))
             import claude_session_start as hook
-            note = hook._recheck_note(VAULT, rechecks)
-            assert 'awaiting claim assessment: 1 (pairs: 2)' in note, note
+            with patch.object(rechecks, '_history_git') as git_reads, patch.object(rechecks, 'target_change') as diffs:
+                note = hook._recheck_note(VAULT, rechecks)
+                git_reads.assert_not_called()
+                diffs.assert_not_called()
+            assert 'claim assessment candidates before history checks: 1 (pairs: 2)' in note, note
             # Stop fork must NOT pick up claim jobs or unjudged citing pairs.
             planned_fork = {'candidates': [], 'scope_jobs': [], 'organization_jobs': []}
             write.bind_session(VAULT, 'proj-fork', 'W1')
@@ -2210,6 +2216,8 @@ class RecheckCases:
             # Oversize diff (>6,000 chars) on X bypasses thesis gate and goes straight to recheck_jobs!
             huge = '\\n'.join(f'Detailed clause {i}: ' + ('x' * 70) for i in range(90))
             write.update_node(VAULT, 'X', old_text='Target X initial claim.', new_text=huge)
+            # The provisional count includes X. Actual work still routes its oversized diff directly.
+            assert rechecks.startup_counts(VAULT) == rechecks.StartupCounts(0, 0, 2, 2)
             assert [c['target_key'] for c in rechecks.claim_candidates(VAULT, graph.Index(VAULT))[0]] == [claims[0]['target_key']]
             assert [i['node'] for i in rechecks.candidates(VAULT, graph.Index(VAULT))[0]] == ['Y']
             # select_work orders recheck_claim_jobs ahead of recheck_jobs in work_order.
@@ -2364,7 +2372,7 @@ class RecheckCases:
             sys.path.insert(0, str(Path(growth.__file__).resolve().parents[1] / 'scripts/hooks'))
             import claude_session_start as hook
             note = hook._recheck_note(VAULT, rechecks)
-            assert 'awaiting user review: 1' in note and 'awaiting claim assessment: 1 (pairs: 1)' in note, note
+            assert 'awaiting user review: 1' in note and 'claim assessment candidates before history checks: 1 (pairs: 1)' in note, note
             # Even after C is cleared by an unchanged claim, B's escalated review stays visible until closed.
             rechecks.record_claim(VAULT, claims[0]['target_key'], claims[0]['from_states'], claims[0]['target_state'],
                                   'unchanged', 'Only C was judged unchanged.')

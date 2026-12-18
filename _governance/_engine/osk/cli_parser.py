@@ -30,9 +30,30 @@ def _integration(sub) -> None:
             q.add_argument("--transcript", required=True)
             q.add_argument("--session", required=True, help="Project key — determined by the hook from the working folder (not the conversation ID)")
             q.add_argument("--space", default=None)
+        if name == "review":
+            q.add_argument("--feedback-id", help="Review window supplied by the developer edition")
         if name == "reopen":
             q.add_argument("--ref", action="append", required=True, help="Coordinate of a stored or cited round you corrected (repeatable)")
             q.add_argument("--reason", required=True, help="Reason for correction")
+
+
+def _developer(sub) -> None:
+    p = sub.add_parser("developer", help="Manage this device's optional OSK review feedback")
+    actions = p.add_subparsers(dest="action", required=True)
+    actions.add_parser("status", help="Show the local edition and retention policy")
+    actions.add_parser("enable", help="Assess only chats started after enabling")
+    actions.add_parser("disable", help="Stop collecting and showing developer feedback")
+    actions.add_parser("delete", help="Delete all local feedback and start a new collection window if enabled")
+    report = actions.add_parser("report", help="Summarize local evidence for the next OSK improvements")
+    selection = report.add_mutually_exclusive_group()
+    selection.add_argument("--after", metavar="REF", help="Continue after the last feedback reference on a page")
+    selection.add_argument("--group", nargs="+", action="append", metavar="REF",
+                           help="Count distinct chats and reviews for a finding. Repeat for more findings")
+    for action in ("show", "exclude"):
+        q = actions.add_parser(action, help="View local reviews" if action == "show"
+                               else "Delete and exclude one chat from developer feedback")
+        q.add_argument("--harness", choices=adapters.NAMES, required=action == "exclude")
+        q.add_argument("--conversation", required=action == "exclude")
 
 
 def _organization(sub) -> None:
@@ -218,7 +239,7 @@ def _case(sub) -> None:
 _HELP_EPILOG = ("Command tiers:\n  Everyday commands:        doctor, display, status, search, view, search-index, validate, "
                 "rechecks, rename, update\n  Protection & governance:  protect, unprotect, approve, revert, case, "
                 "validators, roots, routing, check\n  Workflow & automation:    tidy, growth, organization, "
-                "integration, fork, sm\n  Migration & maintenance:  doctor --migrate, store-reconcile, release\n")
+                "integration, fork, sm, developer\n  Migration & maintenance:  doctor --migrate, store-reconcile, release\n")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -250,6 +271,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("old_title", help="Existing node title, or id if multiple nodes have the same title")
     p.add_argument("new_title", help="New node title")
     _integration(sub)
+    _developer(sub)
     _organization(sub)
     _growth(sub)
     _fork(sub)

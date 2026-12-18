@@ -49,7 +49,8 @@ def _run(py: Path, args: list, step: str, timeout: int = 90) -> bytes | None:
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("PYTHON", "PIP_", "VIRTUAL_ENV"))}
     env["PIP_CONFIG_FILE"] = os.devnull
     try:
-        return subprocess.run([str(py), "-I", "-B", *args], check=True, timeout=timeout, env=env,
+        # Isolated Python ignores PYTHONUTF8. Older pip otherwise reads UTF-8 comments in the system code page.
+        return subprocess.run([str(py), "-I", "-B", "-X", "utf8", *args], check=True, timeout=timeout, env=env,
                               stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=_HIDDEN,
                               stdout=subprocess.PIPE if args[0] == "-c" else subprocess.DEVNULL).stdout
     except (OSError, subprocess.SubprocessError) as exc:

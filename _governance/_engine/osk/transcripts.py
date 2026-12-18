@@ -329,8 +329,11 @@ def workspace(path: str, harness: str) -> dict | None:
     return None
 
 
-def native_fingerprint(path: str, harness: str, sid: str) -> dict:
+def native_fingerprint(path: str, harness: str, sid: str, *, known_pages=()) -> dict:
     pages = _native_files(path, harness, sid)
+    # A revert leaves the old page unchanged. Only the current chain covers all known pages.
+    if any(not any(candidate.samefile(page) for page, _ in pages) for candidate in known_pages):
+        raise ValueError("The captured transcript does not cover all known pages")
     result = _stat(pages[-1][0])
     if len(pages) > 1:
         # A page is named in its plain form: compressing it is no change.
@@ -426,7 +429,24 @@ def _codex_origin(pages: list) -> tuple[str | None, object]:
     return meta.get("originator"), meta.get("source")
 
 
-def read(path: str, harness: str, conversation_id: str, *, rules: dict | None = None) -> dict:
+def _start_times(harness: str, sid: str, rows: list, pages: list) -> list:
+    """Native bounds only. A copied file can have a newer header than its first input."""
+    if harness == "codex":
+        # A successor keeps the first page of its owner. Exclude ancestor pages.
+        first = next(page[0][1] for page in pages if page[0][1]["payload"]["id"] == sid)
+        return [first["payload"].get("timestamp") or first.get("timestamp")]
+    if harness == "claude":
+        user = next((r for _, r in rows if r.get("type") == "user"), {})
+    elif harness == "kiro":
+        user = next((r for _, r in rows if r["payload"].get("type") == "user"), {})
+    else:
+        user = next((r for _, r in rows if r.get("type") == "USER_INPUT"), {})
+    initial = rows[0][1].get("timestamp") or rows[0][1].get("created_at")
+    return [user.get("timestamp") or user.get("created_at")] + ([initial] if initial else [])
+
+
+def read(path: str, harness: str, conversation_id: str, *, rules: dict | None = None,
+         date_start: bool = False) -> dict:
     """`rules` (Claude only) applies the newer turn rules after `rules["since"]`, the last
     round an earlier engine tracked: queued words join their turn, and an unfinished turn
     closes at a stored `cuts` row or after IDLE_CLOSE of silence before `now`. After
@@ -476,6 +496,8 @@ def read(path: str, harness: str, conversation_id: str, *, rules: dict | None = 
     # The last completed turn dates display suggestions. A file touch or a
     # later check of an old transcript must not count as a new preference.
     if readable["rounds"]:
+        if date_start:
+            result["start_times"] = _start_times(harness, conversation_id, rows, pages)
         end = readable["rounds"][-1]["end_line"]
         last = next((row for line, row in reversed(rows) if line == end), {})
         result["last_turn_at"] = _epoch({"timestamp": last.get("timestamp") or last.get("created_at")})
@@ -981,6 +1003,8 @@ class _CodexTurns:
                 "agent": "\n\n".join(self.trace + _tool_evidence(self.evidence, f"codex:{self.sid}:{self.turn}")
                                       + ([_dump(_terminal(terminal) if self.dialogue else terminal)] if terminal else [])),
                 "end_line": line, "completion": completion})
+            if all(origin == "trigger" for origin, _ in self.user_formats):
+                self.rounds[-1]["automatic_input"] = True
             if recovered:
                 # Parser evidence only. A user message can quote the same trigger text.
                 self.rounds[-1]["recovered_input"] = True
@@ -1228,6 +1252,8 @@ def _kiro(rows: list, sid: str) -> dict:
             rounds.append({"id": turn, "user": "\n\n".join(
                 users or [_dump({"native_trigger": "inputless", "turn_id": turn})]),
                 "agent": "\n\n".join(agent), "end_line": line, "completion": completion})
+            if not users:
+                rounds[-1]["automatic_input"] = True
             seen.add(turn)
 
     for line, row in rows:

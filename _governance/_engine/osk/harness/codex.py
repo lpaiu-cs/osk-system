@@ -29,11 +29,45 @@ def app_from_meta(meta: dict) -> str | None:
 def session_meta(path, *, complete: bool = True) -> dict:
     with open_native(path) as f:
         first = next((line for line in f if line.strip()), b"")
+    return _meta(first, complete)
+
+
+def _meta(first: bytes, complete: bool = True) -> dict:
     if complete and not first.endswith(b"\n"):
         return {}
     row = json.loads(first)
     meta = row.get("payload") if isinstance(row, dict) and row.get("type") == "session_meta" else None
     return meta if isinstance(meta, dict) else {}
+
+
+def turn_aborted(path: str, sid: str, turn: str) -> bool:
+    """포착보다 다음 입력이 빠른 경우만 확인한다. 전사 전체를 읽거나 압축을 풀지 않는다."""
+    if not path or Path(path).suffix != ".jsonl":
+        return False
+    try:
+        # 중단 뒤 재개한 턴의 첫 사용자 입력까지 도구 출력이 끼기도 한다.
+        limit = 1 << 20
+        with open(path, "rb") as stream:
+            if _meta(stream.readline(limit)).get("id") != sid:
+                return False
+            offset = max(0, stream.seek(0, os.SEEK_END) - limit)
+            stream.seek(offset)
+            lines = stream.read(limit).split(b"\n")
+        # 양 끝의 불완전한 행과 메시지 안에 인용된 사건은 근거로 쓰지 않는다.
+        for line in reversed(lines[1 if offset else 0:-1]):
+            if b'"turn_aborted"' not in line and b'"task_complete"' not in line:
+                continue
+            row = json.loads(line)
+            if not isinstance(row, dict) or row.get("type") != "event_msg":
+                continue
+            event = row.get("payload")
+            if not isinstance(event, dict) or event.get("turn_id") != turn:
+                continue
+            if event.get("type") in ("turn_aborted", "task_complete"):
+                return event["type"] == "turn_aborted"
+    except (OSError, ValueError, RecursionError):
+        return False
+    return False
 
 
 class Codex(Adapter):

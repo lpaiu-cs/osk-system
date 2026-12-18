@@ -7,6 +7,32 @@ listed below. Routine updates are covered in
 [Getting started, Keeping up to date](GETTING-STARTED.md#keeping-up-to-date)
 and in [SETUP](SETUP.md) (Korean).
 
+## From v6.4.3 to v6.4.4
+
+The standard edition stays on after the update. No migration or app
+reconnection is required.
+
+If pip failed to read Korean comments in the dependency files on Windows
+with code page 949, you can update directly to v6.4.4. Both files now
+declare UTF-8. OSK may rebuild its environment once because the files
+changed, even though the package versions stayed the same.
+
+OSK no longer reads Git history to count evidence rechecks when a chat
+starts. If Claude Code or Codex processes the first prompt while startup is still
+running, the input hook supplies the startup instructions and project memory.
+When you interrupt a Codex reply, OSK checks for the interruption before
+warning about a missing reply on your next prompt.
+
+To see when OSK helped or got in the way, ask your agent to **“Turn on the
+OSK developer edition.”** Reviewers can then leave free-form notes at the end
+of regular reviews for new chats across apps using this vault on this device.
+Later, ask **“What should OSK improve next based on recent feedback?”**
+
+Notes can include personal examples. OSK keeps them on this device and
+removes assessments older than 30 days the next time it reads or writes them.
+See [Developer edition](OPERATE-AGENT.md#developer-edition) for instructions
+on excluding a chat or deleting the assessments.
+
 ## From v6.4.2 to v6.4.3
 
 This update fixes a regression that could stop OSK from saving replies

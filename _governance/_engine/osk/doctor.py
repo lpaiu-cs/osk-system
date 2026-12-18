@@ -955,8 +955,12 @@ def told(vault: Vault, said: str) -> dict:
     """`doctor --told <표>` — 점검 실패 알림을 에이전트가 사용자에게 전했다고 적는다(`health_check`)."""
     if said.startswith("activation:"):
         name = said.split(":")[1]
-        return {"ok": name in adapters.NAMES and activation.current_warning(vault, name, said)
-                and notices.mark(vault, said)}
+        if name not in adapters.NAMES:
+            return {"ok": False}
+        status = activation.warning_status(vault, name, said)
+        if status == "already_resolved":
+            return {"ok": True, "status": status, "recorded": False}
+        return {"ok": status == "current" and notices.mark(vault, said)}
     if said.startswith("containment:"):
         current, _ = notices.blocked(worker_preflight.containment_status(vault))
         return {"ok": said == current and notices.mark(vault, said)}

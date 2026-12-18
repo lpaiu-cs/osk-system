@@ -132,7 +132,8 @@ def _integration_cmd(vault: Vault, a) -> None:
             result = conversation_review.acknowledge(vault,
                 a.harness, a.conversation, data["through"], data["outcome"],
                 data["reason"], targets=data.get("targets"),
-                primary_scope=data.get("primary_scope"), lang=data.get("lang"), folder_tip=data.get("folder_tip"))
+                primary_scope=data.get("primary_scope"), lang=data.get("lang"), folder_tip=data.get("folder_tip"),
+                feedback=data.get("feedback"), feedback_id=a.feedback_id)
         else:
             result = conversation_capture.tracking_status(vault, a.harness, a.conversation)
         _emit(result)
@@ -259,6 +260,26 @@ def _fork_cmd(vault: Vault, a) -> None:
                                 if isinstance(val, dict) else str(val)) for k, val in r.items()]
     sys.stdout.buffer.write(("\n".join(lines) + "\n").encode("utf-8"))
     sys.stdout.buffer.flush()
+
+
+def _developer_cmd(vault: Vault, a) -> None:
+    from . import developer, review_feedback
+    try:
+        if a.action == "status":
+            result = developer.status(vault)
+        elif a.action in ("enable", "disable"):
+            result = developer.configure(vault, a.action == "enable")
+        elif a.action == "show":
+            result = review_feedback.show(vault, a.harness, a.conversation)
+        elif a.action == "report":
+            result = review_feedback.report(vault, after=a.after, groups=a.group)
+        elif a.action == "exclude":
+            result = developer.exclude(vault, a.harness, a.conversation)
+        elif a.action == "delete":
+            result = developer.delete(vault)
+    except (OSError, ValueError, TypeError, KeyError, IndexError, RecursionError):
+        _refuse(["Could not access local developer feedback. Check the chat selection and local files."])
+    _emit(result)
 
 
 def _display_cmd(vault: Vault, a) -> None:
@@ -743,7 +764,7 @@ _COMMANDS = {
     "validate": _validate_cmd, "rechecks": _rechecks_cmd, "validators": _validators_cmd, "status": _status_cmd,
     "search": _search_cmd, "view": _search_cmd, "search-index": _search_cmd, "check": _check_cmd,
     "rename": _rename_cmd,
-    "integration": _integration_cmd, "growth": _growth_cmd, "organization": _organization_cmd,
+    "integration": _integration_cmd, "developer": _developer_cmd, "growth": _growth_cmd, "organization": _organization_cmd,
     "display": _display_cmd, "fork": _fork_cmd, "doctor": _doctor_cmd, "sm": _sm_cmd,
     "routing": _routing_cmd, "roots": _roots_cmd,
     "tidy": _tidy_cmd,
