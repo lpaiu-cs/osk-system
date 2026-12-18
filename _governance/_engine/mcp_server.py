@@ -370,12 +370,12 @@ if _review_job:
 @mcp.tool()
 def read_node(name: Annotated[str, Field(validation_alias=AliasChoices("name", "id"))],
               view: str | None = None, session: SkipJsonSchema[str | None] = None) -> dict:
-    """Read by name or ID. Full text + hash for replacement. Partial views: main_prose, outline, start:end (0-based,
-    end excluded), or quote with context. view_hash works for distill.sources, never expect_hash.
-    In Person synthesis, profile notes default to main_prose. Set view=full for all fields."""
+    """Read by name or ID. view=full returns text + hash for replacement. Profile notes in Person synthesis
+    default to main_prose. All other reads default to full. Partial views: main_prose, outline, start:end
+    (0-based, end excluded), or quote with context. view_hash works for distill.sources, never expect_hash."""
     if view is not None and (not isinstance(view, str) or not view):
-        return {"error": ("Set view to main_prose, outline, start:end (zero-based character offsets in the body, excluding end), or a "
-                          "quote from the body")}
+        return {"error": ("Set view to full, main_prose, outline, start:end (zero-based, end excluded), "
+                          "or a quote from the body")}
     idx = _idx()
     # 동명 노드는 **고르지 않는다** — id 갈래(아래)와 같은 규율이다. 구판은
     # 이름 갈래에만 이 방어가 없어, 쓰기 통로가 "어느 것인지 정해지지 않는다"고
@@ -435,11 +435,10 @@ def read_node(name: Annotated[str, Field(validation_alias=AliasChoices("name", "
     _SEEN[n.id] = rechecks.state(raw)
     profile = (_review_job and _review_job.startswith(person_review.SYNTHESIS)
                and person_review.profile_note(_vault(), hit[0]))
-    if profile:
-        if view is None:
-            view = "main_prose"
-        elif view == "full":
-            view = None
+    if view == "full":
+        view = None
+    elif profile and view is None:
+        view = "main_prose"
     result = _read_payload(hit[0], _vault().root, n, h, view, idx)
     if profile and "body" in result:
         _profile_reads[n.id] = h

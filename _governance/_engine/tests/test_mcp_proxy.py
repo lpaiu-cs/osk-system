@@ -245,7 +245,7 @@ class ProxyTests(unittest.TestCase):
         self.assertTrue(search("search_person").get("isError"))
         self.assertNotIn("person_brief", self.call("read_node", name="선호-law", view="outline"))
         self.assertTrue(search("search_person").get("isError"))
-        result = self.call("read_node", name="선호-law")
+        result = self.call("read_node", name="선호-law", view="full")
         self.assertEqual(result["person_brief"]["contents"]["count"], 0)
         self.assertFalse(search("search_person").get("isError"))
         conversation = "claude/" + sid
@@ -266,6 +266,7 @@ class ProxyTests(unittest.TestCase):
         second = self.call("cite_round", conversation=conversation, turn="user-3")["round_ref"]
         delta = {"key": job["key"] + ":both", "sources": [second]}
         before = self.call("read_node", name=title)
+        self.assertEqual(self.call("read_node", name=title, view="full"), before)
         updated = self.call("update_node", name=title, old_text="a brief recheck request.",
                             new_text="a brief recheck request and then named B. Both may still be in scope."
                                      "\n\n## Review question\nWhat if A was closed?",
