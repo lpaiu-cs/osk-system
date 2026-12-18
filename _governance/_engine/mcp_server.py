@@ -367,11 +367,11 @@ if _review_job:
 @mcp.tool()
 def read_node(name: Annotated[str, Field(validation_alias=AliasChoices("name", "id"))],
               view: str | None = None, session: SkipJsonSchema[str | None] = None) -> dict:
-    """Full text + hash for replacement. Partial views: main_prose, outline, start:end (0-based,
+    """Read by name or ID. Full text + hash for replacement. Partial views: main_prose, outline, start:end (0-based,
     end excluded), or quote with context. view_hash works for distill.sources, never expect_hash.
     In Person synthesis, profile notes default to main_prose. Set view=full for all fields."""
     if view is not None and (not isinstance(view, str) or not view):
-        return {"error": ("Set view to outline, start:end (zero-based character offsets in the body, excluding end), or a "
+        return {"error": ("Set view to main_prose, outline, start:end (zero-based character offsets in the body, excluding end), or a "
                           "quote from the body")}
     idx = _idx()
     # 동명 노드는 **고르지 않는다** — id 갈래(아래)와 같은 규율이다. 구판은

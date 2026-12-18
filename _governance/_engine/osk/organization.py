@@ -701,7 +701,7 @@ HOOK_GUIDANCE = (
     "hubs for the selected scope and the number of nodes directly under each hub. Use the content to decide "
     "whether to keep the current structure, consolidate existing entry points, or split the hub. A node "
     "count alone is insufficient grounds for a split. When creating or editing a hub, summarize how its "
-    "specific subtopics relate. Before submitting, read the latest snapshot with prefix + `plan "
+    "specific subtopics relate instead of boilerplate. Before submitting, read the latest snapshot with prefix + `plan "
     "--scope <scope> --preview` and put it in after. If coverage.remaining exceeds the number of checked "
     "entries, submit outcome=deferred and record the next target (node ID, section, and question) in "
     "reason. Send {key, after, scope, outcome: complete|deferred, reason, checked: [{unit, reason}], "
