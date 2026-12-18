@@ -329,8 +329,11 @@ def workspace(path: str, harness: str) -> dict | None:
     return None
 
 
-def native_fingerprint(path: str, harness: str, sid: str) -> dict:
+def native_fingerprint(path: str, harness: str, sid: str, *, known_pages=()) -> dict:
     pages = _native_files(path, harness, sid)
+    # A revert leaves the old page unchanged. Only the current chain covers all known pages.
+    if any(not any(candidate.samefile(page) for page, _ in pages) for candidate in known_pages):
+        raise ValueError("The captured transcript does not cover all known pages")
     result = _stat(pages[-1][0])
     if len(pages) > 1:
         # A page is named in its plain form: compressing it is no change.

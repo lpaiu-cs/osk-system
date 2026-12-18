@@ -7,7 +7,7 @@ import time
 from collections import Counter
 from datetime import datetime
 
-from . import conversation_state, core, developer, epoch, secrets, transcripts
+from . import conversation_state, core, developer, epoch, harness, secrets, transcripts
 from .harness import activation
 from .vault import Vault
 
@@ -87,10 +87,13 @@ def _current(s: dict, row: dict) -> bool:
 
 
 def _source_current(s: dict) -> bool:
+    if not s.get("transcript_path") or s.get("capture_error") or s.get("source_lost"):
+        return False
+    host, sid = s["harness"], s["conversation_id"]
     try:
-        return bool(s.get("transcript_path") and not s.get("capture_error") and not s.get("source_lost")
-                    and s["native_fingerprint"] == transcripts.native_fingerprint(
-                        s["transcript_path"], s["harness"], s["conversation_id"]))
+        pages = harness.get(host).transcripts(sid) if host == "codex" else ()
+        return s["native_fingerprint"] == transcripts.native_fingerprint(
+            s["transcript_path"], host, sid, known_pages=pages)
     except (OSError, ValueError):
         return False
 

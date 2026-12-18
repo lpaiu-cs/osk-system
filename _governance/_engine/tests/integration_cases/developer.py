@@ -308,6 +308,32 @@ class DeveloperCases:
         self.assertTrue(self.capture("codex")["ok"])
         self.assertNotIn("feedback_id", self.dev_prompt("codex"))
 
+    def test_dev_codex_revert_hides_feedback_before_recapture(self):
+        self.developer_start("codex")
+        home = self.path.parent / self.sid
+        folder = home / "sessions/2026/12/01"
+        folder.mkdir(parents=True)
+        self.enterContext(patch.dict("os.environ", {"CODEX_HOME": str(home)}))
+        self.path = folder / f"rollout-{self.sid}.jsonl"
+        meta = {"type": "session_meta", "payload": {"id": self.sid, "source": "vscode"}}
+        self.transcript(stamped([meta] + codex_round(1), self.start))
+        limit = self.path.stat().st_size
+        self.transcript(stamped([meta] + codex_round(1) + codex_round(2), self.start))
+        self.assertTrue(self.capture("codex")["ok"])
+        self.dev_ack(self.dev_prompt("codex"), NOTE)
+        [old] = review_feedback.report(VAULT)["notes"]
+
+        self.path = folder / f"rollout-{self.sid}_new.jsonl"
+        meta["payload"]["history_base"] = {"thread_id": self.sid, "end_byte_offset": limit}
+        self.transcript(stamped([meta] + codex_round(3), self.start))
+        self.assertEqual(self.dev_windows("codex")[0]["state"], "source_unverified")
+        self.assertEqual(review_feedback.report(VAULT)["notes"], [])
+        self.assertTrue(review_feedback.report(VAULT, groups=[[old["ref"]]])["stale_selection"])
+
+        self.assertTrue(self.capture("codex")["ok"])
+        self.dev_ack(self.dev_prompt("codex"), "updated")
+        self.assertEqual([n["feedback"] for n in review_feedback.report(VAULT)["notes"]], ["updated"])
+
     def test_dev_codex_fork_assesses_only_the_new_child_in_batch(self):
         self.developer_start("codex")
         parent = self.path.with_name("rollout-" + self.sid + "-parent.jsonl")
