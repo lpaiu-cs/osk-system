@@ -1,6 +1,6 @@
 # v7 설계안 · 하나의 사용자상과 두 가지 검토
 
-기준판 `80b90fa6`에서 제안하는 다음 단계다. [현재 개발판](person-review.md)에서도 단독 대화 검토 한 번으로 프로젝트와 사용자에 관한 지식을 함께 남길 수 있다. 이 설계는 그 방식을 여러 대화에 일관되게 적용하고, 사용자상을 장기적으로 종합할 수 있게 확장한다. 아래 사례는 설명을 위해 구성했다.
+기준판 `80b90fa6`에서 출발한 설계다. [현재 개발판의 검토 절차](person-review.md)는 단독 대화에서 관찰을 남기고 별도 성장 작업에서 여러 경험을 종합한다. 여러 대화의 통합 검토, 갈래별 소개와 전환 자동화는 후속 설계다. 아래 사례는 설명을 위해 구성했다.
 
 `d4689f1b`에 대한 독립 심의 후 공통 증류의 확장 범위와 관찰 맥락의 보존 방식을 반영했다. 아래 두 영문 지시는 구현 전 제안이다.
 
@@ -109,13 +109,15 @@ Revisit old claims. Edit only what changes and keep counterexamples.
 새로운 설명을 찾지 못해도 검토는 끝낼 수 있다. 같은 상황에서 다른 선택을 한 기록이 있으면 기존 설명을 좁히거나 거둘 수 있다. 아무 반응이 없었다는 사실만으로 기존 가설을 지지하거나 반박하지 않는다. 질문은 답에 따라 해석이 달라질 때만 해당 글의 기존 `## Review question`에 두고 해결되면 지운다. 사용자에게 자동으로 묻지 않는다.
 
 ```text
-Read 사용자상-law and start with what changed. Look across topics.
-What outcome might the user want, and when? Separate the goal from the method.
-Use search_person to test simpler explanations and find counterexamples.
-Follow citations when context matters. A response prompted by an earlier
-hypothesis cannot independently confirm it. Keep observations as you revise
-or drop claims. It's fine to find no new pattern.
-Reorganize only if it helps retrieval.
+What have you learned about this person?
+Look across their experiences, even in unrelated areas.
+What might explain their choices? What do they really want,
+and what could we anticipate or do for them next time?
+
+Explore with search_person. Pursue promising ideas,
+consider alternatives, and revisit earlier interpretations.
+Keep useful hypotheses even when tentative.
+Preserve observations when your understanding changes.
 ```
 
 ## 4. 한 가설이 생기고 좁혀지는 예
@@ -153,7 +155,7 @@ Reorganize only if it helps retrieval.
 - 대화를 닫을 때는 실제로 저장할 수 없었던 내용과, 판단 결과 쓸 필요가 없던 내용을 기존 보류·생략 절차로 구별한다. 종합에서 새 결론이 없어도 검토한 변화는 닫는다. 저장 실패나 근거 판본 충돌은 해당 작업만 보류하고 기존 저장 결과를 확인한 뒤 이어 간다. 종합 실패 때문에 이미 닫힌 대화를 다시 열지 않는다.
 - 종합의 **출발 자료와 인용 자료는 다를 수 있다.** 검색으로 새로 발견한 글도 실제로 읽은 판본을 근거로 삼을 수 있어야 한다. 읽은 글 중 결론에 쓰인 글만 연결한다.
 
-**공통 증류 확장.** 현재 [출처를 해석하는 함수](../_governance/_engine/osk/distillation_store.py)는 Scope·Domain 글과 특정 인용 턴을 받는다. Person에 결과를 저장할 수 있어도 Person 글을 근거로 넘기면 거부된다. 사용자 종합 검토에서 같은 활성 사용자상 안의 관찰·지식 글을 출처로 쓸 수 있게 공통 증류를 확장한다. 새 글과 수정 모두 읽은 글의 ID와 판본을 확인하며, 저장 결과 확인과 재시도에도 같은 범위를 적용한다. 기존의 자기 참조 방지, 근거 연결, 논지 변경 판정과 재검토 전파를 그대로 쓴다. 일지·저작을 자동으로 끌어오거나 일반 Domain 증류 범위를 넓히지 않는다.
+**공통 증류 확장.** [출처를 해석하는 함수](../_governance/_engine/osk/distillation_store.py)는 Scope·Domain 글과 특정 인용 턴을 받는다. 개발판의 사용자 종합 검토에서는 같은 활성 사용자상 안의 관찰·지식 글도 출처로 쓸 수 있다. 새 글과 수정 모두 읽은 글의 ID와 판본을 확인하며, 저장 결과 확인과 재시도에도 같은 범위를 적용한다. 기존의 자기 참조 방지, 근거 연결, 논지 변경 판정과 재검토 전파를 그대로 쓴다. 일지·저작을 자동으로 끌어오거나 일반 Domain 증류 범위를 넓히지 않는다.
 
 ### 읽기와 쓰기
 
