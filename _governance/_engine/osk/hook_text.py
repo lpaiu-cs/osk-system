@@ -25,6 +25,7 @@ class Block:
     label: str = ""     # 접었을 때 끝 줄에 남는 말 — 건수·나이와 할 일
     pull: str = ""      # 접은 내용을 돌려주는 곳 — `overview:<섹션>` 또는 명령
     on_shown: Callable[[], None] | None = None  # 전문이 실제로 실렸을 때(예: 기억 해시 기록)
+    unavailable: bool = False  # 요청한 내용 대신 읽기 실패 안내를 담은 블록
 
 
 def _pulls(folded: list[Block], session: str | None) -> list[str]:
@@ -48,10 +49,24 @@ def fold_line(folded: list[Block], budget: int, session: str | None = None) -> s
             + (". Read via: " + " · ".join(pulls) if pulls else "") + "]")
 
 
-def assemble(blocks: list[Block], budget: int | None, *,
-             session: str | None = None, language: str | None = None) -> tuple[str, set[str]]:
-    """(문맥, 접은 블록 이름). 순서는 받은 그대로다 — 밀림 경고가 맨 앞이라는 조문의
-    순서(§9-3 3항)를 호출자가 정한다."""
+@dataclass
+class Layout:
+    text: str
+    visible: list[Block]
+    folded: set[str]
+
+    def note_shown(self) -> None:
+        for block in self.visible:
+            if block.on_shown:
+                try:
+                    block.on_shown()
+                except Exception:      # 격리: 기록을 못 하면 다음 검토 턴이 전문을 다시 실을 뿐이다
+                    pass
+
+
+def layout(blocks: list[Block], budget: int | None, *,
+           session: str | None = None, language: str | None = None) -> Layout:
+    """실제 문맥과 온전히 실린 블록을 구한다. 경고까지 확정한 호출자가 한 번만 전달을 기록한다."""
     live = [b for b in blocks if b.text]
     folded: list[Block] = []
     place = {id(b): i for i, b in enumerate(blocks)}
@@ -96,7 +111,7 @@ def assemble(blocks: list[Block], budget: int | None, *,
             if len(text) > budget:
                 marker = "\n[osk omitted — hook limit]"
                 cut = text.rfind("\n", 0, max(0, budget - len(marker) + 1))
-                return text[:max(cut, 0)] + marker[:budget], {b.name for b in folded}
+                return Layout(text[:max(cut, 0)] + marker[:budget], [], {b.name for b in folded})
             pulls = _pulls(sorted(folded, key=lambda b: place[id(b)]), session)
             compact = "[osk folded" + (": " + " · ".join(pulls) if pulls else "") + "]"
             for notice in (compact, "[osk folded]"):
@@ -104,10 +119,13 @@ def assemble(blocks: list[Block], budget: int | None, *,
                 if len(text) + len(suffix) <= budget:
                     text += suffix
                     break
-    for b in live:
-        if b.on_shown:
-            try:
-                b.on_shown()
-            except Exception:      # 격리: 기록을 못 하면 다음 검토 턴이 전문을 다시 실을 뿐이다
-                pass
-    return text, {b.name for b in folded}
+    return Layout(text, live, {b.name for b in folded})
+
+
+def assemble(blocks: list[Block], budget: int | None, *,
+             session: str | None = None, language: str | None = None) -> tuple[str, set[str]]:
+    """(문맥, 접은 블록 이름). 순서는 받은 그대로다 — 밀림 경고가 맨 앞이라는 조문의
+    순서(§9-3 3항)를 호출자가 정한다."""
+    result = layout(blocks, budget, session=session, language=language)
+    result.note_shown()
+    return result.text, result.folded

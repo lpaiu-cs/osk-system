@@ -865,6 +865,10 @@ def tick(vault: Vault, harness: str, conversation_id: str) -> dict:
         n = s["prompt_count"] - s["reviewed_prompt_count"]
         conversation_state.save_state(p, s)
         current = current_view(vault, s, p)
+        if harness == "codex" and (last_id := current["captured_through"]):
+            # 되돌린 턴을 제외한 포착 위치와 종료 상태를 같은 판에서 넘긴다.
+            last = next(r for r in reversed(s["rounds"]) if r["id"] == last_id)
+            current["last_turn"] = (last_id, last.get("completion"))
         return {**current, "due": bool(current["repair_pending"]) or n > 0 and n % HARD in (SOFT, 0),
                 "hard": n > 0 and n % HARD == 0, "unreviewed_prompts": n}
 

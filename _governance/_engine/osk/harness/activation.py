@@ -123,6 +123,7 @@ def entered(vault: Vault, host: str, sid: str, key: str, started_at: float, snap
         row["start_timeout"] = snapshot.get("timeout", 0)
         row.pop("start_completed", None)
         row.pop("start_input", None)
+        row.pop("start_memory", None)
         row.pop("resolved_start_warning", None)
         row.pop("nonce", None)
     _event(vault, host, sid, key, record)
@@ -169,21 +170,38 @@ def started(vault: Vault, host: str, sid: str, key: str, code: str, snapshot: di
     _event(vault, host, sid, key, record)
 
 
+def _aborted_predecessor(vault: Vault, sid: str, turn: str, path: str | None,
+                         last_turn: tuple[str, str | None] | None) -> str | None:
+    """Stop을 기다리는 Codex 턴의 중단만 인정한다. 파일 확인은 훅 증거 잠금 밖에서 한다."""
+    previous = _chats(runs.evidence(vault, "codex")).get(sid, {}).get("waiting_turn")
+    if not previous or previous == turn:
+        return None
+    if last_turn and last_turn[0] == previous:
+        return previous if last_turn[1] == "aborted" else None
+    return previous if path and harness.codex.turn_aborted(path, sid, previous) else None
+
+
 def prompted(vault: Vault, host: str, sid: str, key: str, count: int, turns: int, requested: bool,
-             *, turn_id: str | None = None) -> bool:
-    """입력을 기록하며 첫 입력이 시작 문맥보다 앞섰는지 같은 잠금 안에서 확인한다."""
+             *, turn_id: str | None = None, transcript_path: str | None = None,
+             last_turn: tuple[str, str | None] | None = None) -> float | None:
+    """입력을 기록하면서 시작 문맥을 보충할 첫 입력에만 해당 시작 시각을 돌려준다."""
     # Codex는 응답 도중 추가 입력에도 같은 turn_id로 훅을 부르고 Stop은 한 번만 보낸다.
     # 입력은 모두 세되 같은 턴의 추가 입력은 첫 턴 확인을 무효화하지 않는다.
     turn = turn_id.strip() if host == "codex" and isinstance(turn_id, str) else ""
-    early = False
+    aborted = _aborted_predecessor(vault, sid, turn, transcript_path, last_turn) if turn else None
+    early = None
 
     def record(row, now):
         nonlocal early
         if row.get("start_entered") and not row.get("start_completed"):
-            early = turns == 1 and count == 0 and not row.get("start_input")
+            # Codex는 같은 대화를 재개하거나 압축한 뒤에도 SessionStart를 다시 부른다.
+            if not row.get("start_input") and (host == "codex" or (turns == 1 and count == 0)):
+                early = row["start_entered"]
             row.setdefault("start_input", now)
         same_turn = bool(turn) and row.get("waiting_turn") == turn
-        if not same_turn:
+        # 중단된 턴의 대기 한 건만 새 턴으로 교체한다. 실제 Stop이나 포착 성공을 꾸미지 않는다.
+        replaces_abort = aborted is not None and row.get("waiting_turn") == aborted
+        if not same_turn and not replaces_abort:
             row["waiting"] = row.get("waiting", 0) + 1
         if turn:
             row["waiting_turn"] = turn
@@ -201,6 +219,15 @@ def prompted(vault: Vault, host: str, sid: str, key: str, count: int, turns: int
         row["last_input"] = now
     _event(vault, host, sid, key, record)
     return early
+
+
+def note_start_memory(vault: Vault, host: str, sid: str, entered: float) -> None:
+    """첫 입력이 실제로 보낸 시작 기억만 그 시도에 묶는다. 시작 훅 완료와는 별개다."""
+    def record(state):
+        row = _chats(state).get(sid)
+        if row and row.get("start_entered") == entered and row.get("start_input"):
+            row["start_memory"] = True
+    runs.amend(vault, host, record)
 
 
 def stopped(vault: Vault, host: str, sid: str, key: str) -> None:
@@ -560,9 +587,11 @@ class _Warning(NamedTuple):
     no_stop_hook: bool
     no_mcp: bool
     row: dict
+    before_timeout: str | None
 
 
-def _warning(state: dict, host: str, sid: str | None, snapshot: dict | None = None) -> _Warning | None:
+def _warning(state: dict, host: str, sid: str | None, snapshot: dict | None = None, *,
+             supplying_for: float | None = None) -> _Warning | None:
     """같은 누락 구간의 전달 표는 문구나 이후의 설정 변경에 좌우되지 않는다."""
     chats = _chats(state)
     if sid is not None:
@@ -584,7 +613,17 @@ def _warning(state: dict, host: str, sid: str | None, snapshot: dict | None = No
         # Stop 누락이 잠시 더해져도 이미 보인 Start 경고를 반복하지 않는다.
         kind = notices.token(kind, (sid, bool(stops)))
     receipt = notices.token(kind, (state.get("since"), stops, starts, no_stop, no_mcp))
-    return _Warning(receipt, bool(starts), bool(stops), no_stop, no_mcp, latest if sid is not None else {})
+    row = latest if sid is not None else {}
+    if supplying_for and row.get("start_entered") == supplying_for:
+        row = {**row, "start_memory": True}
+    before_timeout = None
+    if starts and row.get("start_memory"):
+        elapsed = row["last_input"] - row["start_entered"]
+        if not 0 <= elapsed < row.get("start_timeout", 0) or _possible_timeout(row):
+            # 같은 누락 구간에서 뒤늦게 생긴 시간 초과만 한 번 더 알린다.
+            before_timeout = receipt
+            receipt = notices.token(kind, (receipt, "startup_timeout"))
+    return _Warning(receipt, bool(starts), bool(stops), no_stop, no_mcp, row, before_timeout)
 
 
 def _warning_text(vault: Vault, host: str, issue: _Warning, scoped: bool) -> str:
@@ -601,7 +640,8 @@ def _warning_text(vault: Vault, host: str, issue: _Warning, scoped: bool) -> str
             if _possible_timeout(row):
                 elapsed = row["start_input"] - row["start_entered"]
                 why.append(f"Possible timeout ({elapsed:.1f}s until input, {row['start_timeout']:g}s limit).")
-            why.append("Startup memory may be missing. Open a new chat to retry loading memory.")
+            if not row.get("start_memory"):
+                why.append("Startup memory may be missing. Open a new chat to retry loading memory.")
         else:
             why.append("OSK received input without a SessionStart record. Startup memory may be missing.")
             if scoped and host == "codex":
@@ -613,24 +653,22 @@ def _warning_text(vault: Vault, host: str, issue: _Warning, scoped: bool) -> str
 
 
 def warning(vault: Vault, host: str, snapshot: dict | None = None, *, sid: str | None = None,
-            brief: bool = False, memory_supplied: bool = False) -> tuple[str, str]:
-    issue = _warning(runs.evidence(vault, host), host, sid, snapshot)
+            brief: bool = False, supplying_for: float | None = None) -> tuple[str, str]:
+    issue = _warning(runs.evidence(vault, host), host, sid, snapshot, supplying_for=supplying_for)
     if not issue or (sid is not None and notices.delivered(vault, issue.receipt)):
         return "", ""
     if brief:
         # 첫 입력이 기억을 직접 실었어도 시간 초과와 다른 누락은 그대로 알린다.
         impacts = []
-        if issue.start and memory_supplied:
-            row = issue.row
-            elapsed = row.get("start_input", 0) - row.get("start_entered", 0)
-            if not 0 <= elapsed < row.get("start_timeout", 0) or _possible_timeout(row):
-                impacts.append("session startup is still unconfirmed")
-        elif issue.start:
+        if issue.before_timeout:
+            impacts.append("session startup is still unconfirmed")
+        elif issue.start and not issue.row.get("start_memory"):
             impacts.append("saved memory may not have loaded")
-        if issue.stop:
-            impacts.append("some replies may not be saved yet")
-        if issue.no_mcp:
-            impacts.append("access to OSK may be limited")
+        if not issue.before_timeout or not notices.delivered(vault, issue.before_timeout):
+            if issue.stop:
+                impacts.append("some replies may not be saved yet")
+            if issue.no_mcp:
+                impacts.append("access to OSK may be limited")
         if not impacts:
             return "", ""
         return issue.receipt, (notices.WARNING + f"{harness.get(host).title} in this chat — "

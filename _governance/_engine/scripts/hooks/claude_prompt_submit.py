@@ -39,25 +39,32 @@ def main() -> None:
         if not first_call(vault, "input", env, host):
             return
         from osk import display, notices
-        from osk.hook_text import assemble, Block
+        from osk.harness import activation
+        from osk.hook_text import layout, Block
         found = capture_blocks(vault, env, key)
         if found is None:
             return
-        blocks, ident = found
+        blocks, ident, supplement = found
         language = display.preferences(vault).get("language")
         direct = display.direct(language, host)
         budget = _budget(env, host)
-        # Only the early first input carries a bootstrap. Count a full memory block as
-        # supplied only when it can fit without folding any of the input blocks.
-        supplied = (any(b.name == "bootstrap" for b in blocks)
-                    and all(b.on_shown for b in blocks if b.text and b.name.partition(":")[0] == "memory")
-                    and (not budget or sum(len(b.text) + 2 for b in blocks) <= budget))
-        text, shown, receipt = activation_notice(vault, host, ident, direct=direct, memory_supplied=supplied)
-        if text:
-            blocks.insert(0, Block("activation", text))
-        body, _ = assemble(blocks, budget, session=key, language=language)
-        if body or shown:
-            delivered = emit_context("input", body, shown, host)
+
+        def compose(entered):
+            text, shown, receipt = activation_notice(vault, host, ident, direct=direct, supplying_for=entered)
+            parts = [Block("activation", text), *blocks] if text else blocks
+            return layout(parts, budget, session=key, language=language), shown, receipt
+
+        # Only a folded or unavailable part of the startup context requires revisiting the warning.
+        entered, required = supplement or (None, ())
+        result, shown, receipt = compose(entered)
+        if any(b.unavailable or b not in result.visible for b in required):
+            entered = None
+            result, shown, receipt = compose(None)
+        if result.text or shown:
+            delivered = emit_context("input", result.text, shown, host)
+            if entered is not None:
+                activation.note_start_memory(vault, *ident, entered)
+            result.note_shown()
             if delivered and receipt:
                 notices.mark(vault, receipt)
     except Exception as exc:
