@@ -76,8 +76,10 @@ class QueueCases:
                     growth_plan.select_work(planned,limit,rows)
                     order = planned['work_order']
                     first.append(order[0]['queue'])
-                    assert len(order) == limit
-                    assert len({(i['queue'],i['index']) for i in order}) == limit
+                    expected = 1 if first[-1] == 'person_jobs' else limit
+                    assert len(order) == expected
+                    assert len({(i['queue'],i['index']) for i in order}) == expected
+                    assert not planned['person_jobs'] or order == [{'queue':'person_jobs','index':0}]
                     for key in growth_ledger.QUEUES:
                         assert [i['index'] for i in order if i['queue']==key] == list(range(len(planned[key])))
                         assert len(planned[key]) + planned['queued_not_selected'][key] == 2
@@ -96,7 +98,8 @@ class QueueCases:
                 growth_plan.select_work(planned,q,rows)
                 order = planned['work_order']
                 first.append(order[0]['queue'])
-                assert len(order) == q and {i['queue'] for i in order} == set(growth_ledger.QUEUES)
+                expected = ('person_jobs',) if first[-1] == 'person_jobs' else growth_ledger.SHARED_QUEUES
+                assert len(order) == len(expected) and {i['queue'] for i in order} == set(expected)
                 rows.append({'kind':'plan',**planned})
             assert first[:q] == list(growth_ledger.QUEUES), first
             assert first[q:] == first[:q], first
@@ -662,11 +665,12 @@ class QueueCases:
                 os.utime(path, (ended, ended))
             ident = {'candidates': 'key', 'scope_jobs': 'conversation_id', 'organization_jobs': 'scope',
                      'eviction_jobs': 'of', 'recheck_claim_jobs': 'key', 'recheck_jobs': 'key'}
-            assert set(ident) == set(growth_ledger.QUEUES)
+            assert set(ident) == set(growth_ledger.SHARED_QUEUES)
             worker = [sys.executable, '-c', 'import sys; sys.stdin.read()']    # never acknowledges
             seen = {k: [] for k in ident}
             with patch.object(evictions, 'age_days', return_value=17):
                 planned = growth_plan.plan(VAULT, 3)       # Scope jobs join at run time, from the conversations
+                assert not planned['person_jobs']  # The profile has not been enabled here.
                 assert all(len(planned[k]) >= 2 for k in ident if k != 'scope_jobs'), planned
                 assert len(integration._known_pending(VAULT, 3)[0]) == 2
                 for _ in range(6):

@@ -7,7 +7,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from osk import (contract, core, distillation, graph, growth, growth_ledger, growth_plan,
-                 growth_reviews, person_review, person_synthesis, rechecks, validate, write)
+                 growth_reviews, person_review, person_synthesis, raw, rechecks, validate, write)
 from osk.vault import Vault
 
 
@@ -98,6 +98,37 @@ class Synthesis(unittest.TestCase):
         self.assertEqual(revised["distillation"]["status"], "complete", revised)
         self.assertFalse(self.ack(self.plan(changed), "preserved", update["key"])["errors"])
         self.assertFalse(self.pending())
+
+    def test_more_evidence_without_a_rewrite(self):
+        v = self.v
+        self.assertFalse(self.ack(self.plan(self.job), "no_value")["errors"])
+        original = self.sources[0]
+        refs = raw.append_rounds(v, "repo/trip", "claude-trip" + "4" * 24,
+                                 [("Next trip?", "At the same hotel.")])["round_refs"]
+        for attempt in ("one", "two"):
+            spec = dict(key=attempt, sources=refs, covered_by="Stayed by the station.")
+            receipt = distillation.record_covered(v, spec, "First trip")
+            self.assertEqual(receipt["distillation"]["status"], "complete")
+            self.assertEqual(core.sha256_file(v.root / self.space / "First trip.md"), original["hash"])
+            if attempt == "one":
+                job, = self.pending()
+                change, = job["changes"]
+                self.assertEqual(change["latest_citation"], refs[0])
+                self.assertEqual(change["change"], "additional citation")
+                self.assertFalse(self.ack(self.plan(job), "no_value")["errors"])
+            self.assertFalse(self.pending())
+
+    def test_checkpoint_and_explicit_revisit(self):
+        plan = self.plan(self.job)
+        entry = {"key": self.job["key"], "outcome": "no_value", "reason": "No new pattern."}
+        packet = {"osk_reviews": {"manifest": plan["manifest"], "scope": [], "domain": [], "person": [entry]}}
+        self.assertTrue(growth_reviews.checkpoint(self.v, packet)["ok"])
+        self.assertFalse(self.pending())
+        rows = growth_ledger.ledger_records(self.v)
+        job, = person_synthesis.pending(self.v, graph.Index(self.v), rows, requested=True)
+        self.assertNotEqual(job["key"], self.job["key"])
+        self.assertTrue(all(c["change"] == "revisit" for c in job["changes"]))
+        self.assertEqual(person_synthesis.status(rows, job["key"])["status"], "pending")
 
     def test_source_boundary(self):
         for spec, space in [(self.spec, "00_Scope/W1"), (dict(self.spec, key="ordinary"), self.space),

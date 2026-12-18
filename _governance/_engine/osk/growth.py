@@ -37,7 +37,7 @@ def _ledger_plan(planned: dict) -> dict:
             for job in planned.get("scope_jobs", [])]
     out = {**planned, "scope_jobs": jobs}
     if planned.get("person_jobs"):
-        out["person_jobs"] = [{"key": j["key"]} for j in planned["person_jobs"]]
+        out["person_jobs"] = [{"key": j["key"], "snapshot": j["snapshot"]} for j in planned["person_jobs"]]
     if "recheck_claim_jobs" in planned:
         out["recheck_claim_jobs"] = [{k: v for k, v in j.items() if k != "change"}
                                      for j in planned["recheck_claim_jobs"]]
@@ -733,7 +733,9 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
                 except Exception:      # 격리: 못 적으면 그 근거들이 후보로 남을 뿐이다
                     pass
                 rows = growth_ledger.ledger_records(vault)
-                planned = (growth_plan.plan_locked(vault, min(growth_plan.MAX_LIMIT, limit + len(exclude)), rows)
+                explicit_person = invocation == "user_request" and wanted == {"person_jobs"}
+                planned = (growth_plan.plan_locked(vault, min(growth_plan.MAX_LIMIT, limit + len(exclude)), rows,
+                                                   request_person=explicit_person)
                            if scope_job is None and wanted - {"scope_jobs"} else
                            {"candidates": [], "scope_jobs": [], "organization_jobs": []})
                 if scope_job is None:

@@ -15,7 +15,8 @@ def ledger_path(vault: Vault) -> Path:
     return vault.ledger / "growth.jsonl"
 
 
-QUEUES = ("candidates", "scope_jobs", "organization_jobs", "eviction_jobs", "recheck_claim_jobs", "recheck_jobs", "person_jobs")
+SHARED_QUEUES = ("candidates", "scope_jobs", "organization_jobs", "eviction_jobs", "recheck_claim_jobs", "recheck_jobs")
+QUEUES = SHARED_QUEUES + ("person_jobs",)
 
 
 # 실패가 아니라 대기다(#173): 다른 실행이 잠금을 쥐었거나(`busy`) 한도에 막혔다(`limited`).

@@ -63,23 +63,31 @@ def _state(node, turns: dict) -> dict:
     return {"text": prose.main_prose_digest(node.body), "evidence": _digest(sorted(turns))}
 
 
-def pending(vault: Vault, idx: graph.Index, rows: list[dict]) -> list[dict]:
+def pending(vault: Vault, idx: graph.Index, rows: list[dict], *, requested: bool = False) -> list[dict]:
     if person_review.law_path(vault).parent.name != person_review.PROFILE or not person_review.active_law(vault):
         return []
-    seen = {}
+    seen, reviewed_at = {}, {}
     for row in rows:
         if row["kind"] == "person_review" and row["outcome"] in ("preserved", "no_value"):
             seen.update(row["seen"])
-    changes = []
-    for node, turns in _observations(idx):
+            reviewed_at.update(dict.fromkeys(row["seen"], row["rid"]))
+    changes, earlier = [], []
+    observations = list(_observations(idx))
+    if not requested and len(observations) == 1 and len(observations[0][1]) < 2 and not seen:
+        return []
+    for node, turns in observations:
         before = seen.get(node.id)
         state = _state(node, turns)
-        if before == state or (not before and not turns and node.meta.get("derived-from")):
+        if not before and not turns and node.meta.get("derived-from"):
             continue
         item = {"id": node.id, "title": node.path.stem, "summary": node.meta["summary"],
                 "change": "new" if not before else "revised"}
         latest = max(turns, key=lambda ref: turns[ref]["at"] or "", default=None)
         when = str(node.meta["updated"]).replace(" ", "T", 1)[:16]
+        if before == state:
+            if requested:
+                earlier.append((when, node.id, state, dict(item, change="revisit")))
+            continue
         if latest and (not before or state["evidence"] != before["evidence"]):
             event = turns[latest]
             when = max(when, event["at"] or "")
@@ -87,12 +95,15 @@ def pending(vault: Vault, idx: graph.Index, rows: list[dict]) -> list[dict]:
             if event.get("covered_by"):
                 item.update(change="additional citation", passage=event["covered_by"])
         changes.append((when, node.id, state, item))
+    changes = changes or earlier
     if not changes:
         return []
     # Limit the starting directory, not what can be found or cited.
     batch = sorted(changes, reverse=True)[:10]
     snapshot = {nid: state for _, nid, state, _ in batch}
-    key = person_review.SYNTHESIS + _digest(snapshot)[:24]
+    # The same text may return after a correction. A prior ACK must not close that new review.
+    prior = {nid: reviewed_at[nid] for nid in snapshot if nid in reviewed_at}
+    key = person_review.SYNTHESIS + _digest([snapshot, prior] if prior else snapshot)[:24]
     job = {"key": key, "snapshot": snapshot, "changes": [item for _, _, _, item in batch]}
     if any(j["key"] == key for row in rows for j in row.get("person_jobs", [])):
         job["previous_distillations"] = [
