@@ -130,6 +130,18 @@ class Synthesis(unittest.TestCase):
         self.assertTrue(all(c["change"] == "revisit" for c in job["changes"]))
         self.assertEqual(person_synthesis.status(rows, job["key"])["status"], "pending")
 
+    def test_view_hash_selects_a_source_but_cannot_replace_it(self):
+        v = self.v
+        view = "view:" + self.sources[0]["hash"]
+        with self.assertRaises(write.WriteError):
+            write.update_node(v, "First trip", body="No longer true.", expect_hash=view)
+        spec = dict(self.spec, sources=[dict(self.sources[0], hash=view), self.sources[1]])
+        result = distillation.create_node(v, spec, **self.args)
+        self.assertEqual(result["distillation"]["status"], "complete")
+        proof = distillation.status(v, self.key)
+        self.assertEqual([s["hash"] for s in proof["sources"]], [s["hash"] for s in self.sources])
+        self.assertTrue(distillation.create_node(v, spec, **self.args)["resumed"])
+
     def test_source_boundary(self):
         for spec, space in [(self.spec, "00_Scope/W1"), (dict(self.spec, key="ordinary"), self.space),
                             (dict(self.spec, sources=[self.sources[0]["ref"]]), self.space),

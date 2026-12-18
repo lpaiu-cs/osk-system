@@ -100,7 +100,7 @@ def _question(body: str) -> str:
     return ""
 
 
-def brief(idx: graph.Index, key: str = "") -> dict:
+def brief(idx: graph.Index, key: str = "", *, tree: str = "") -> dict:
     """A small directory. Keep each entry intact and leave the bodies for read_node."""
     notes = []
     for path in paths(idx):
@@ -120,7 +120,11 @@ def brief(idx: graph.Index, key: str = "") -> dict:
             questions.append({"title": n.path.stem, "question": question})
             if len(questions) == 3:
                 break
-    # Vary the older leads per assignment. Recent notes already have their own section.
-    others = sorted(notes[3:], key=lambda n: core.sha256_bytes((key + n.id).encode()))
-    return {"contents": {"count": len(notes), "titles": [n.path.stem for n in (others + notes[:3])[:8]]},
-            "recent": recent, "open_questions": questions}
+    contents = {"count": len(notes)}
+    if tree:
+        contents["hubs"] = tree
+    else:
+        # A flat profile has no branches to browse. Rotate older leads per assignment.
+        others = sorted(notes[3:], key=lambda n: core.sha256_bytes((key + n.id).encode()))
+        contents["titles"] = [n.path.stem for n in (others + notes[:3])[:8]]
+    return {"contents": contents, "recent": recent, "open_questions": questions}

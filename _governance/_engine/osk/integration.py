@@ -720,13 +720,14 @@ def _landing_notes(vault: Vault, s: dict, st: dict, scope: str | None) -> str:
 # Both in-chat and independent reviews use the same ledger and mutation contract.
 CITE_GUIDANCE = "If the reply affects the interpretation, preserve that context in cite_round(note=...). "
 OBSERVATION_RULES = (
-    "In every Space explain the claim, its reasons and its limits. Read each exchange together. "
+    "Explain what the evidence adds, why and when it holds. Read each exchange together. "
     "Distinguish a concern from what was measured and on which subject. "
     "Reconsider earlier interpretations. "
     "Keep older facts dated and never replace, weaken or reorder a current claim with an older one. "
     "Defer if chronology is unclear. For a small change use update_node(old_text=..., new_text=...). "
     "The ledger (_ledger/provenance.jsonl) keeps distill.sources. Use read_cited(node=...) when needed. "
-    "Keep turn lists out of prose. Use derived-from for nodes. If the same claim with the same limits "
+    "Keep turn lists out of prose. Link source notes via derived-from without retelling them. "
+    "If the same claim with the same limits "
     "is merely reaffirmed, pass update_node(name=..., distill={key, sources, covered_by}) with a unique "
     "10..200 character excerpt from main_prose. Keep external sources and essential examples in a trailing "
     "`# Observations` section. Use one line per highlight, e.g. ``- YYYY-MM-DD · `42cf0fc0#1` — finding``. "

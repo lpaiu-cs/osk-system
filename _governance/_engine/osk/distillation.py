@@ -59,6 +59,10 @@ def _sources_collect(vault: Vault, items, idx) -> tuple[list[dict], list[str]]:
                 and (expected is None or ref != source["id"])):
             errs.append(f"sources[{i}]: cite a Person note by its read_node id and hash")
             continue
+        # A partial read identifies the same file revision. Only source selection
+        # accepts view_hash. Whole-body replacement still requires the full read.
+        if source.get("id") and expected is not None:
+            expected = expected.removeprefix("view:")
         if expected is not None and source["hash"] != expected:
             msg = ("source changed since selection; pending" if source.get("id") else
                    "hash does not match the cited round; pass the round_ref alone (the engine "

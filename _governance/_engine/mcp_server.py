@@ -352,6 +352,8 @@ def search_person(query: str, k: Annotated[int, Field(ge=1, le=50)] = 8,
     searcher = search_mod.Searcher(_vault(), idx, person_notes=person_review.paths(idx))
     hits = searcher.view_search(query, k)
     _person_searched = _law_read
+    if _review_job.startswith(person_review.SYNTHESIS):
+        return [{k: hit[k] for k in ("id", "title", "summary")} for hit in hits]
     return hits
 
 
@@ -365,8 +367,9 @@ if _review_job:
 @mcp.tool()
 def read_node(name: Annotated[str, Field(validation_alias=AliasChoices("name", "id"))],
               view: str | None = None, session: SkipJsonSchema[str | None] = None) -> dict:
-    """name→full text + hash for expect_hash. Partial view (no hash): outline, start:end (0-based, end
-    excluded) or quote with context for old_text."""
+    """Full text + hash for replacement. Partial views: main_prose, outline, start:end (0-based,
+    end excluded), or quote with context. view_hash works for distill.sources, never expect_hash.
+    In Person synthesis, profile notes default to main_prose. Set view=full for all fields."""
     if view is not None and (not isinstance(view, str) or not view):
         return {"error": ("Set view to outline, start:end (zero-based character offsets in the body, excluding end), or a "
                           "quote from the body")}
@@ -427,12 +430,23 @@ def read_node(name: Annotated[str, Field(validation_alias=AliasChoices("name", "
     # 이름이고, id는 대장·서명·사건부의 동일성으로 남는다.
     h = sha256_bytes(raw)
     _SEEN[n.id] = rechecks.state(raw)
+    if (_review_job and _review_job.startswith(person_review.SYNTHESIS)
+            and person_review.profile_note(_vault(), hit[0])):
+        if view is None:
+            view = "main_prose"
+        elif view == "full":
+            view = None
     result = _read_payload(hit[0], _vault().root, n, h, view, idx)
     if _review_job and view is None and hit[0] == person_review.law_path(_vault()):
         global _law_read
         _law_read = h
         if _review_current():
-            result["person_brief"] = person_review.brief(idx, _review_job)
+            base = hit[0].parent
+            has_branches = base.name == person_review.PROFILE and any(
+                kind == ("person", person_review.PROFILE) and path.parent != base and placement.is_hub(path)
+                for path, kind in idx.names.values())
+            tree = organization.hub_tree(_vault(), base, idx) if has_branches else ""
+            result["person_brief"] = person_review.brief(idx, _review_job, tree=tree)
     return result
 
 
@@ -445,6 +459,15 @@ def _hub_preview(idx, path: Path, body: str) -> dict:
 
 
 def _read_payload(path: Path, root: Path, n: contract.Node, h: str, view: str | None, idx) -> dict:
+    if view == "main_prose":
+        # Preserve the original passage for anchored edits. Only a recognized final
+        # observations section can be elided. Its range remains directly readable.
+        body, tail = prose.split_observations(n.body)
+        result = {"name": path.stem, "id": n.id, "view_hash": "view:" + h,
+                  "partial": True, "body": body}
+        if tail:
+            result["observations_view"] = f"{len(body)}:{len(n.body)}"
+        return result
     if view is not None:
         part = _node_view(n.body, view)
         extra = _hub_preview(idx, path, part["body"]) if "body" in part else {}

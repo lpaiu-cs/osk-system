@@ -128,6 +128,62 @@ class ProxyTests(unittest.TestCase):
         self.assertTrue(update.run(self.vault, bundle=str(tree), apply=True)["approval_required"])
         return update.run(self.vault, bundle=str(tree), apply=True)
 
+    def test_synthesis_reads_passages_and_cites_their_versions(self):
+        from osk import person_review
+        v = self.vault
+        root = self.root / v.person / person_review.PROFILE
+        (root / "Trips").mkdir(parents=True)
+        head = (self.root / "00_Scope/W1/W1.md").read_text("utf8").split("# W1")[0]
+
+        def fixture(name, suffix, summary, body):
+            path = root / (name + ".md")
+            meta = head.replace("zzzz-w1ix", "zzzz-" + suffix).replace("W1 군집 허브 — 시험 골격", summary)
+            path.write_text(meta + body, "utf8")
+            return path
+
+        fixture("사용자상", "p001", "Activities", "# 사용자상\n\n[[사용자상-law]]\n\n[[Trips]]")
+        fixture("사용자상-law", "p002", "Statute", "# 사용자상-law\n\n" + person_review.DECLARATION)
+        fixture("Trips/Trips", "p003", "Where the user stays and why", "# Trips\n\n[[Hotel]]")
+        main = "Chose a hotel near the station."
+        tail = "# Observations\n\n- 2026-08-01 · `external` — A late train"
+        source = fixture("Trips/Hotel", "p004", "Hotel choice", main + "\n\n" + tail)
+        key = person_review.SYNTHESIS + "test"
+        self.env.update(OSK_GROWTH_WORKER="1", OSK_PERSON_REVIEW=key)
+        self.start("--tools-only", expected_tools=14)
+        law = self.call("read_node", name="사용자상-law")
+        contents = law["person_brief"]["contents"]
+        self.assertEqual(contents["count"], 1)
+        self.assertIn("Where the user stays and why", contents["hubs"])
+        self.assertNotIn("titles", contents)
+        hits = self.call("search_person", query="Hotel")
+        self.assertIn("Hotel", str(hits))
+        self.assertNotIn("score", str(hits))
+        compact = self.call("read_node", name="Hotel")
+        full = self.call("read_node", name="Hotel", view="full")
+        self.assertEqual(compact["body"].strip(), main)
+        self.assertNotIn("hash", compact)
+        self.assertNotIn("meta", compact)
+        self.assertEqual(compact["view_hash"], "view:" + full["hash"])
+        passage = self.call("read_node", name="Hotel", view=compact["observations_view"])
+        self.assertEqual(passage["body"].strip(), tail)
+        self.assertEqual(compact["body"] + passage["body"], full["body"])
+        self.assertNotIn("view_hash", full)
+        self.assertIn("hash", self.call("read_node", name="W1"))
+        self.assertNotIn("hash", self.call("read_node", name="W1", view="main_prose"))
+        snippet = self.call("read_node", name="Hotel", view="0:30")
+        spec = dict(key=key + ":walk", sources=[{"ref": compact["id"], "hash": snippet["view_hash"]}])
+        args = dict(title="Walk to transit", summary="May prefer a short walk", drafter="gpt-6",
+                    space=f"{v.person}/{root.name}/Trips", body="Transit may matter on late arrivals.")
+        made = self.call("create_node", **args, distill=spec)
+        self.assertTrue(made["ok"], made)
+        self.assertEqual(made["distillation"]["status"], "complete")
+        self.assertEqual(self.call("read_node", name="Hotel", view="full")["body"], full["body"])
+        self.edit(source, "A late train", "An early train")
+        stale = self.call("create_node", **dict(args, title="Second inference"),
+                          distill=dict(spec, key=key + ":second"))
+        self.assertFalse(stale["ok"])
+        self.assertIn("source changed", str(stale))
+
     def test_person_review_uses_ordinary_mcp(self):
         from osk import (conversation_capture, conversation_state, growth, growth_reviews,
                          integration, person_review)

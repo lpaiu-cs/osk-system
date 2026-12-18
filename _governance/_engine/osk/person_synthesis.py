@@ -27,16 +27,14 @@ PACKET = ('Include "person":[{"key":"<person job key>","outcome":"preserved|no_v
 def guidance(vault: Vault) -> str:
     law = person_review.law_path(vault)
     return (ROLE + f'Use read_node("{law.stem}") for the statute and person_brief. '
-            'Start from changes. Open relevant notes with read_node, including earlier ones you find. '
-            'Use read_cited(node=...) for original context when needed.\n'
-            f'Write in {vault.person}/{law.parent.name}. Update the affected passage with '
-            'update_node(old_text, new_text) or create_node for an independent claim. '
-            'Distinguish what the user chose from what you infer. '
-            'Use distill={"key":"<person job key>:<unique suffix>","sources":'
-            '[{"ref":"<supporting note id>","hash":"<its read_node hash>"}]}. '
-            'Cite only other notes supporting this claim. The engine links them. '
-            'Reuse valid previous_distillations. If nothing useful changes, no_value is fine. '
-            'If blocked, defer.\n')
+            'Follow changes and hub summaries to relevant passages. read_node shows main prose. '
+            'For detail use observations_view as view, view="full", or read_cited(node=...).\n'
+            f'In {vault.person}/{law.parent.name} use update_node(old_text, new_text) or create_node '
+            'for an independent claim. Write what the comparison adds, why and when it holds. '
+            'Keep decisive examples and exceptions. Distinguish choices from inference. '
+            'Let source links carry the history. Use distill={"key":"<job key>:<suffix>",'
+            '"sources":[{"ref":"<other note id>","hash":"<view_hash or hash>"}]}. '
+            'Reuse valid previous_distillations. Use no_value for no change or deferred if blocked.\n')
 
 
 def _digest(value) -> str:
