@@ -739,10 +739,12 @@ derived-from: "[[2026-07-28-space-structure-deliberation-record]]"
    ```
    overview search read_node run_validators create_node update_node rename_node move_nodes move_cluster record_candidate cite_round read_cited scope_memory
    ```
-   v7 개발판에서는 한 대화를 단독으로 검토하고 선호 율령의 사용자상 검토가
-   활성인 경우에 한해 `search_person`을 추가한다. 일반 연결의 도구 목록은 유지한다.
-   해당 검토자는 율령 전문을 읽은 뒤 이 도구로 선호 문서를 찾는다. 선호 글 생성에는
-   이 검색을, 프로젝트와 분야별 지식 생성에는 기존 `search`를 선행한다.
+   v7 개발판에서 사용자가 사용자상 검토를 활성화하면 단독 대화 검토와
+   사용자 종합 검토에만 `search_person`을 추가한다. 기존 선호 율령만 활성화한
+   보관함에서는 단독 대화 검토에만 추가한다. 일반 연결의 도구 목록은 유지한다.
+   검토자는 활성 율령 전문을 읽은 뒤 그 범위의 글을 `search_person`으로 찾는다.
+   그 범위에 글을 만들 때는 이 검색을, 프로젝트와 분야별 지식을 만들 때는
+   기존 `search`를 선행한다.
    이 목록을 고치는 개정에는 **코드를 보지 않은 감사 1회**를 관문으로 붙인다 —
    도구 설명과 스키마만으로 현실 과업을 수행해 보고, 막힌 지점과 추측해야 했던
    것을 기록한다. 바뀐 표면만 대상으로 하며, 감사가 없는 개정은 성립하지
