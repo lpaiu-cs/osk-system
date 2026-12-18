@@ -1000,6 +1000,8 @@ class _CodexTurns:
                 "agent": "\n\n".join(self.trace + _tool_evidence(self.evidence, f"codex:{self.sid}:{self.turn}")
                                       + ([_dump(_terminal(terminal) if self.dialogue else terminal)] if terminal else [])),
                 "end_line": line, "completion": completion})
+            if all(origin == "trigger" for origin, _ in self.user_formats):
+                self.rounds[-1]["automatic_input"] = True
             if recovered:
                 # Parser evidence only. A user message can quote the same trigger text.
                 self.rounds[-1]["recovered_input"] = True
@@ -1247,6 +1249,8 @@ def _kiro(rows: list, sid: str) -> dict:
             rounds.append({"id": turn, "user": "\n\n".join(
                 users or [_dump({"native_trigger": "inputless", "turn_id": turn})]),
                 "agent": "\n\n".join(agent), "end_line": line, "completion": completion})
+            if not users:
+                rounds[-1]["automatic_input"] = True
             seen.add(turn)
 
     for line, row in rows:

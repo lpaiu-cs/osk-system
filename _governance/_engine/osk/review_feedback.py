@@ -39,7 +39,8 @@ def _note(feedback, human: set[str], matches: bool) -> tuple[str, str | None]:
 
 def _proof(s: dict, review: dict) -> str | None:
     """Hash the ACK's exact live turns. No native locators leave the cursor."""
-    live = {r["ref"]: r["hash"] for r in conversation_state.live_rounds(s)}
+    # A rewind can reuse both the step number and its text at a new position.
+    live = {r["ref"]: (i, r["hash"]) for i, r in enumerate(s["rounds"]) if not r.get("reverted_reviewed")}
     if any(ref not in live for ref in review["refs"]):
         return None
     return core.sha256_bytes(json.dumps([(ref, live[ref]) for ref in review["refs"]]).encode())

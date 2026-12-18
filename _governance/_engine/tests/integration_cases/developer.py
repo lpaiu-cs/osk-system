@@ -245,6 +245,62 @@ class DeveloperCases:
         self.assertEqual(windows[0]["feedback"], "이번에는 적절했다.")
         self.assertEqual([n["feedback"] for n in review_feedback.report(VAULT)["notes"]], ["이번에는 적절했다."])
 
+    def test_dev_reused_step_does_not_restore_rewound_feedback(self):
+        self.developer_start("antigravity")
+        def turn(i):
+            return [{"step_index": i, "type": "USER_INPUT", "content": f"<USER_REQUEST>q{i}</USER_REQUEST>",
+                     "created_at": self.start + i},
+                    {"step_index": i + 1, "type": "PLANNER_RESPONSE", "status": "DONE", "content": "done"}]
+        steps = turn(0) + turn(10)
+        def capture():
+            self.path = self.antigravity(self.sid, steps)
+            self.assertTrue(self.capture("antigravity")["ok"])
+        capture()
+        self.dev_ack(self.dev_prompt("antigravity"), NOTE)
+        self.assertEqual(len(self.dev_windows("antigravity")), 1)
+        steps.extend(turn(5))
+        capture()
+        self.assertEqual(self.dev_windows("antigravity"), [])
+        steps.extend(turn(10))
+        capture()
+        self.assertEqual(self.dev_windows("antigravity"), [])
+        self.dev_ack(self.dev_prompt("antigravity"), "new")
+        self.assertEqual([w["feedback"] for w in self.dev_windows("antigravity")], ["new"])
+
+    def test_dev_codex_mixed_trigger_keeps_user_input(self):
+        self.developer_start("codex")
+        meta = {"type": "session_meta", "payload": {"id": self.sid, "source": "vscode"}}
+        trigger = {"type": "response_item", "payload": {"type": "message", "role": "user", "content": [],
+                   "internal_chat_message_metadata_passthrough": {"content_item_kinds": ["goal.internal_context"]}}}
+        auto, mixed = codex_round(1), codex_round(2)
+        auto[2:4] = [trigger]
+        mixed.insert(2, trigger)
+        self.transcript(stamped([meta] + auto + mixed, self.start))
+        self.assertTrue(self.capture("codex")["ok"])
+        for _ in range(2):
+            self.dev_ack(self.dev_prompt("codex", max_rounds=1), NOTE)
+        self.assertEqual([w["state"] for w in self.dev_windows("codex")], ["unobservable", "recorded"])
+
+    def test_dev_checkpoint_keeps_feedback_for_assigned_window(self):
+        from osk import growth, growth_ledger
+        job = self.dev_prepare()
+        plan = {"manifest": self.sid, "scope_jobs": [job], "work_context": "daily"}
+        row = {"kind": "plan", "rid": self.sid, **growth._ledger_plan({"scope_jobs": [job]})}
+        directory = VAULT.root / ".osk/growth/runs" / self.sid
+        directory.mkdir(parents=True)
+        (directory / "prompt.txt").write_text(growth.prompt(VAULT, plan), encoding="utf-8")
+        entry = {"key": job["key"], "outcome": "no_value", "reason": "done", "feedback": NOTE, "feedback_id": "forged"}
+        packet = {"osk_reviews": {"manifest": self.sid, "scope": [entry], "domain": []}}
+        with patch.object(growth_ledger, "ledger_records", return_value=[row]):
+            self.assertTrue(growth_reviews.checkpoint(VAULT, packet)["ok"])
+        self.assertNotIn("feedback_id", row["scope_jobs"][0])
+        self.assertEqual(self.dev_windows()[0]["feedback"], NOTE)
+        output = directory / "stdout.txt"
+        output.write_text(json.dumps(packet), encoding="utf-8")
+        result = growth_reviews.apply_final_reviews(VAULT, output, plan)
+        self.assertEqual(result["scope"][job["key"]], "already_complete")
+        self.assertEqual(len(self.dev_windows()), 1)
+
     def test_dev_codex_script_never_receives_feedback(self):
         self.developer_start("codex")
         meta = {"type": "session_meta", "payload": {"id": self.sid, "source": "exec"}}

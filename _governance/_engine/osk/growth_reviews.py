@@ -7,7 +7,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import re
-from . import contract, conversation_review, core, evictions, graph, growth_ledger, growth_plan, organization, rechecks
+from . import (contract, conversation_review, core, evictions, graph, growth_ledger, growth_plan, organization,
+               rechecks, review_feedback)
 from .errors import LedgerDamage
 from .vault import Vault
 
@@ -285,7 +286,7 @@ def _check_scope(entry, planned: dict, notes: list, ident) -> dict:
         raise ValueError("unselected scope review")
     if entry["outcome"] not in _DECISIONS | {"summary"}:
         raise ValueError("invalid scope review outcome")
-    # Only the assigned job establishes the window. Checkpoints reconstructed from a ledger have none.
+    # Only the assigned job establishes the window. Ignore any ID supplied by the worker.
     entry = dict(entry)
     entry.pop("feedback_id", None)
     if not jobs[ident].get("feedback_id"):
@@ -383,6 +384,21 @@ def apply_final_reviews(vault: Vault, output: Path, planned: dict) -> dict:
     return _apply_reviews(vault, reviews, planned)
 
 
+def _feedback_windows(vault: Vault, manifest: str) -> dict:
+    """The final JSON line of the local prompt is the plan actually sent to this worker."""
+    path = core.resolve_in_root(vault, Path(".osk/growth/runs") / manifest / "prompt.txt")
+    if not path:
+        return {}
+    try:
+        plan = json.loads(path.read_text(encoding="utf-8").rpartition("\n")[2])
+        if not isinstance(plan, dict) or plan.get("manifest") != manifest:
+            return {}
+        return {key: review_feedback.window_id(key, job["pending_refs"])
+                for key, job in _scope_jobs(plan).items() if job.get("feedback_enabled")}
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return {}  # Optional feedback must not block a checkpoint.
+
+
 def checkpoint(vault: Vault, packet: dict) -> dict:
     """Apply explicit partial decisions now; never harvest arbitrary worker output."""
     if not isinstance(packet, dict) or set(packet) != {"osk_reviews"}:
@@ -393,6 +409,10 @@ def checkpoint(vault: Vault, packet: dict) -> dict:
     if row is None:
         raise ValueError("checkpoint requires a recorded growth manifest")
     planned = {**row, "manifest": manifest}
+    if planned.get("scope_jobs"):
+        windows = _feedback_windows(vault, manifest)
+        planned["scope_jobs"] = [{**job, "feedback_id": windows.get(key)}
+                                 for key, job in _scope_jobs(planned).items()]
     reviews = _validate_packet(packet, planned)
     result = _apply_reviews(vault, reviews, planned)
     return {**result, "ok": not result["errors"]}

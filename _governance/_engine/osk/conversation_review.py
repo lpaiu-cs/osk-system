@@ -52,7 +52,7 @@ def _verify_native(vault: Vault, s: dict, rounds: list, human: set | None = None
         raise ValueError("an original turn changed after this snapshot; capture again and review the current one")
     if human is not None:
         completed = {key(r["id"]) for r in parsed["rounds"] if r["completion"] == "completed"
-                     and r["user"].strip() and '"native_trigger":' not in r["user"]}
+                     and r["user"].strip() and not r.get("automatic_input")}
         human.update(r["ref"] for r in native if key(r["id"]) in completed)
     # 사용자 발화가 없는 턴(#442)은 인용 시 가장 가까운 앞선 사용자 발화를 싣는다 — 영수증 대조도 같은 발화를 본다.
     last_user, words = "", {}

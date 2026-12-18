@@ -104,9 +104,9 @@
  "20-codex": {"harness": "codex", "path": "sessions/2001/01/01/rollout-1-u1.jsonl.zst", "conversation": "u1", "compressed": ["sessions/2001/01/01/rollout-1-u1.jsonl"], "cases": [
   {"label": "none", "rules": null, "expect": {"raised": "ValueError: Codex response identity mismatch at line 8"}}]},
  "21-codex": {"harness": "codex", "path": "archived_sessions/rollout-1-u1.jsonl.zst", "conversation": "u1", "compressed": ["archived_sessions/rollout-1-u1.jsonl"], "cases": [
-  {"label": "none", "rules": null, "expect": {"rounds": [["u59", "completed", 99]], "pending_tail": true, "tail": null, "diagnostics": ["incomplete content for completed Codex turn u2"], "reverted": [], "sha256": "d5c7be7f8abbdaa69efc351fe1dfbfabdab89003cab7844b80d12c6250cbf8b7"}}]},
+  {"label": "none", "rules": null, "expect": {"rounds": [["u59", "completed", 99]], "pending_tail": true, "tail": null, "diagnostics": ["incomplete content for completed Codex turn u2"], "reverted": [], "sha256": "15255613be39914de6dd14de739462828684c7d0473542c25bf74ac3715f3642"}}]},
  "22-codex": {"harness": "codex", "path": "sessions/2001/01/01/rollout-1-u1.jsonl.zst", "conversation": "u1", "compressed": ["sessions/2001/01/01/rollout-1-u1.jsonl"], "cases": [
   {"label": "none", "rules": null, "expect": {"rounds": [], "pending_tail": true, "tail": null, "diagnostics": ["missing input for aborted Codex turn u2"], "reverted": [], "sha256": "4c73bfb2e91e01fadd8f66a3304c16c390b8a1fc4b3a49d1172c665f92d2bebb"}}]},
  "23-codex": {"harness": "codex", "path": "sessions/2001/01/01/rollout-1-u1.jsonl.zst", "conversation": "u1", "compressed": ["sessions/2001/01/01/rollout-1-u1.jsonl"], "cases": [
-  {"label": "none", "rules": null, "expect": {"rounds": [["u3", "completed", 42], ["u19", "completed", 139], ["u40", "completed", 211], ["u58", "interrupted", 232], ["u64", "completed", 377]], "pending_tail": false, "tail": null, "diagnostics": [], "reverted": [], "sha256": "aaf663272b0e28d997bd348837b1982b7cb98b96cb1afdf0d880724e0d0a7778"}}]}
+  {"label": "none", "rules": null, "expect": {"rounds": [["u3", "completed", 42], ["u19", "completed", 139], ["u40", "completed", 211], ["u58", "interrupted", 232], ["u64", "completed", 377]], "pending_tail": false, "tail": null, "diagnostics": [], "reverted": [], "sha256": "4923980f0d5c691e36e670849dd1aa218bfe826e4ae761e5f06524c73db6286b"}}]}
 }
