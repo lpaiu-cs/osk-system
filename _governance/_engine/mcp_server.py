@@ -344,10 +344,10 @@ def _review_current() -> bool:
 
 def search_person(query: str, k: Annotated[int, Field(ge=1, le=50)] = 8,
                   session: SkipJsonSchema[str | None] = None) -> list[dict]:
-    """Review query. Read 선호-law first. Open relevant results with read_node."""
+    """Review query. Read the selected Person statute first. Open relevant results with read_node."""
     global _person_searched
     if not _review_current():
-        raise ValueError("Read the active 선호-law in full before searching Person.")
+        raise ValueError("Read the active Person statute in full before searching Person.")
     idx = _idx()
     searcher = search_mod.Searcher(_vault(), idx, person_notes=person_review.paths(idx))
     hits = searcher.view_search(query, k)
@@ -432,7 +432,7 @@ def read_node(name: Annotated[str, Field(validation_alias=AliasChoices("name", "
         global _law_read
         _law_read = h
         if _review_current():
-            result["person_brief"] = person_review.brief(idx)
+            result["person_brief"] = person_review.brief(idx, _review_job)
     return result
 
 
@@ -735,9 +735,13 @@ def create_node(title: Title, summary: Summary, body: str, drafter: Drafter,
     space=cluster path (default primary scope). session=hook project key. derived-from=node titles.
     conflicts=open case ID. settle=kept evict rid. distill={key,sources,hub?} logs turns.
     Retry unchanged until distillation.status=complete."""
-    if _review_job and space and resolve_in_root(_vault(), space) == person_review.law_path(_vault()).parent:
+    folder = resolve_in_root(_vault(), space) if _review_job and space else None
+    in_person = folder and person_review.contains(_vault(), folder)
+    if _review_job and _review_job.startswith(person_review.SYNTHESIS) and not in_person:
+        return _REVIEW_REQUIRED
+    if in_person:
         if _person_searched != _law_read or not _review_current():
-            return {"ok": False, "violations": ["Read the active 선호-law and call search_person first."]}
+            return {"ok": False, "violations": ["Read the active Person statute and call search_person first."]}
         if not _review_request(distill):
             return _REVIEW_REQUIRED
     elif not _searched:
@@ -769,7 +773,10 @@ def update_node(name: Annotated[str, Field(validation_alias=AliasChoices("name",
     if _review_job:
         target = _idx().locate(name)
         law = person_review.law_path(_vault())
-        if target and target[0].parent == law.parent:
+        in_person = target and person_review.contains(_vault(), target[0].parent)
+        if _review_job.startswith(person_review.SYNTHESIS) and not in_person:
+            return _REVIEW_REQUIRED
+        if in_person:
             if target[0] == law or not _review_current() or not _review_request(distill):
                 return _REVIEW_REQUIRED
     if distill is not None:

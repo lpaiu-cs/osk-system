@@ -16,7 +16,7 @@ import tempfile
 import time
 
 from . import (conversation_cite, core, growth_ledger, growth_plan, growth_reviews, harness as adapters,
-               integration, organization, person_review, raw_view,
+               integration, organization, person_review, person_synthesis, raw_view,
                rechecks, conversation_review, review_feedback, worker_metrics, worker_preflight, worker_process,
                worker_usage)
 from ._portalock import lock_exclusive, unlock
@@ -36,6 +36,8 @@ def _ledger_plan(planned: dict) -> dict:
     jobs = [{k: v for k, v in job.items() if k not in _LEDGER_OMIT_SCOPE}
             for job in planned.get("scope_jobs", [])]
     out = {**planned, "scope_jobs": jobs}
+    if planned.get("person_jobs"):
+        out["person_jobs"] = [{"key": j["key"]} for j in planned["person_jobs"]]
     if "recheck_claim_jobs" in planned:
         out["recheck_claim_jobs"] = [{k: v for k, v in j.items() if k != "change"}
                                      for j in planned["recheck_claim_jobs"]]
@@ -69,7 +71,10 @@ def _reading_plan(planned: dict) -> dict:
             item["previous_deferral"] = growth_plan.deferral(job["last_review"])
         jobs.append(item)
     # 하루 묶음의 판단 근거(한도·예산·주간 조정)는 실행기의 기록이지 작업자의 일이 아니다.
-    return {**{k: v for k, v in planned.items() if k != "daily"}, "scope_jobs": jobs,
+    if planned.get("person_jobs"):
+        planned = {**planned, "person_jobs": [{k: v for k, v in j.items() if k != "snapshot"}
+                                              for j in planned["person_jobs"]]}
+    return {**{k: v for k, v in planned.items() if k != "daily" and (k != "person_jobs" or v)}, "scope_jobs": jobs,
             "organization_jobs": organization.readout(planned.get("organization_jobs", []))}
 
 
@@ -324,6 +329,9 @@ def prompt(vault: Vault, planned: dict | None = None, limit: int = 3, *, person_
     planned = growth_plan.plan(vault, limit) if planned is None else planned
     if not any(planned.get(key) for key in growth_ledger.QUEUES):
         return "No changed Scope comparisons need review. Do not start a model."
+    if "work_order" not in planned and planned.get("person_jobs"):
+        planned = dict(planned)
+        growth_plan.select_work(planned, limit, growth_ledger.ledger_records(vault))
     if "work_order" not in planned:
         planned = {**planned, "work_order": [{"queue": key, "index": i}
                    for key in growth_ledger.QUEUES for i in range(len(planned.get(key, [])))]}
@@ -334,7 +342,8 @@ def prompt(vault: Vault, planned: dict | None = None, limit: int = 3, *, person_
     jobs, domain = reading["scope_jobs"], reading.get("candidates")
     parts = [_OPENING]
     if person_key:
-        parts.append(person_review.guidance(vault))
+        parts.append(person_synthesis.guidance(vault) if reading.get("person_jobs")
+                     else person_review.guidance(vault))
     if drafter:
         parts.append(_DRAFTER.format(drafter))
     if jobs:
@@ -367,6 +376,7 @@ def prompt(vault: Vault, planned: dict | None = None, limit: int = 3, *, person_
     if jobs:
         packet.append(_SCOPE_PACKET)
     for queue, rules, schema in (
+        ("person_jobs", "", person_synthesis.PACKET),
         ("organization_jobs", _ORGANIZATION, _ORGANIZATION_PACKET),
         ("eviction_jobs", _EVICTION, _EVICTION_PACKET),
         ("recheck_claim_jobs", _RECHECK_CLAIM, _RECHECK_CLAIM_PACKET),
@@ -400,11 +410,12 @@ def _organized(job: dict, outcome: dict) -> bool:
 
 
 def _progress(planned: dict, outcomes: dict, scope: dict, organization: dict, eviction: dict,
-              recheck_claim: dict, recheck: dict) -> dict:
+              recheck_claim: dict, recheck: dict, person: dict | None = None) -> dict:
     """작업마다 진척했는가 — 닫았거나(보존·무가치·완료·올림) 정돈이 남은 단위를 줄였다. 보류는
     진척이 아니다. 하루 묶음은 진척 없는 묶음에서 멈추고, 진척 없던 작업을 그날 다시 고르지
     않는다(#175)."""
     made = ([c["key"] for c in planned["candidates"] if outcomes[c["key"]] in ("preserved", "no_value")]
+            + [key for key, state in (person or {}).items() if state["status"] == "complete"]
             + [j["key"] for j in planned["scope_jobs"] if scope[j["key"]]["status"] == "complete"]
             + [j["key"] for j in planned["organization_jobs"] if _organized(j, organization[j["key"]])]
             + [j["key"] for j in planned["eviction_jobs"] if eviction[j["key"]]["status"] == "complete"]
@@ -604,14 +615,15 @@ def _observe(vault: Vault, planned: dict, manifest: dict) -> tuple:
                               for job in planned.get("recheck_claim_jobs", [])}
     recheck_outcomes = {job["key"]: growth_plan.recheck_status(vault, job, idx, growth_rows=rows)
                         for job in planned["recheck_jobs"]}
+    person_outcomes = {j["key"]: person_synthesis.status(rows, j["key"]) for j in planned.get("person_jobs", [])}
     return (receipts, outcomes, scope_outcomes, organization_outcomes, eviction_outcomes,
-            recheck_claim_outcomes, recheck_outcomes)
+            recheck_claim_outcomes, recheck_outcomes, person_outcomes)
 
 
 def _complete(returncode, error, planned: dict, final_reviews: dict, receipts: dict, queue_outcomes: tuple) -> bool:
     """이 실행이 고른 것을 다 닫았는가. `queue_outcomes`는 큐마다의 작업 상태다(scope, 조직, 퇴출, 논지 판정, 재검토).
     조직 검토는 남은 구간을 줄였으면 제 몫을 한 것이다(`_organized`)."""
-    scope, organization_outcomes, eviction, recheck_claim, recheck = queue_outcomes
+    scope, organization_outcomes, eviction, recheck_claim, recheck, person = queue_outcomes
     # Catch-up includes unrelated conversations. Their failures remain visible
     # in capture; only selected conversations can block this bounded run.
     return (returncode == 0 and error is None
@@ -620,7 +632,7 @@ def _complete(returncode, error, planned: dict, final_reviews: dict, receipts: d
             and not final_reviews["errors"]
             and all(receipts.values())
             and all(_organized(j, organization_outcomes[j["key"]]) for j in planned["organization_jobs"])
-            and all(s["status"] == "complete" for outcomes in (scope, eviction, recheck_claim, recheck)
+            and all(s["status"] == "complete" for outcomes in (scope, eviction, recheck_claim, recheck, person)
                     for s in outcomes.values()))
 
 
@@ -649,9 +661,10 @@ def _run_record(vault: Vault, manifest: dict, planned: dict, command: list[str],
                 final_reviews: dict, limited: bool, observed: tuple) -> dict:
     """실행 기록부(`growth.jsonl`)에 남길 `kind: "run"` 행 — 상시 계측 지표(`metrics`)를 함께 싣는다(#442)."""
     (receipts, outcomes, scope_outcomes, organization_outcomes, eviction_outcomes,
-     recheck_claim_outcomes, recheck_outcomes) = observed
+     recheck_claim_outcomes, recheck_outcomes, person_outcomes) = observed
     complete = _complete(returncode, error, planned, final_reviews, receipts, (
-        scope_outcomes, organization_outcomes, eviction_outcomes, recheck_claim_outcomes, recheck_outcomes))
+        scope_outcomes, organization_outcomes, eviction_outcomes, recheck_claim_outcomes, recheck_outcomes,
+        person_outcomes))
     provider = worker_usage.provider(command) or (
         "antigravity" if worker_preflight.antigravity_fork_command(command) else None)
     return {"kind": "run", "manifest": manifest["rid"],
@@ -659,13 +672,14 @@ def _run_record(vault: Vault, manifest: dict, planned: dict, command: list[str],
             "provider": provider, "usage": usage,
             "metrics": worker_metrics.run_metrics(vault, directory, retry),
             "progress": _progress(planned, outcomes, scope_outcomes, organization_outcomes,
-                                  eviction_outcomes, recheck_claim_outcomes, recheck_outcomes),
+                                  eviction_outcomes, recheck_claim_outcomes, recheck_outcomes, person_outcomes),
             "selected": len(receipts) + len(scope_outcomes) + len(organization_outcomes)
-            + len(eviction_outcomes) + len(recheck_claim_outcomes) + len(recheck_outcomes),
+            + len(eviction_outcomes) + len(recheck_claim_outcomes) + len(recheck_outcomes) + len(person_outcomes),
             "returncode": returncode,
             "domain_selected": len(receipts), "scope_selected": len(scope_outcomes),
             "error": error, "cleanup_error": cleanup_error, "outcomes": outcomes,
             "domain_outcomes": outcomes, "scope_outcomes": scope_outcomes,
+            "person_outcomes": person_outcomes,
             "organization_outcomes": organization_outcomes,
             "eviction_outcomes": eviction_outcomes,
             "recheck_claim_outcomes": recheck_claim_outcomes,
@@ -766,7 +780,7 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
                 raise ValueError("growth output directory leaves the vault")
             directory.mkdir(parents=True, exist_ok=True)
             person_key = person_review.job_key(vault, planned)
-            dialogue = _short_dialogue(vault, planned) if person_key else None
+            dialogue = _short_dialogue(vault, planned) if person_key and planned["scope_jobs"] else None
             # Keep the refs for audit. Uncited words belong only on the worker's stdin.
             stub = [{"turn": t["turn"]} for t in dialogue] if dialogue else None
             audit = prompt(vault, planned, person_key=person_key, dialogue=stub)

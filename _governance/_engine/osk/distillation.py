@@ -55,6 +55,10 @@ def _sources_collect(vault: Vault, items, idx) -> tuple[list[dict], list[str]]:
             items_v = e.violations if isinstance(e, write.WriteError) else [str(e)]
             errs.extend(prefix + v for v in items_v)
             continue
+        if (source.get("id") and Path(source["path"]).parts[0] == vault.person
+                and (expected is None or ref != source["id"])):
+            errs.append(f"sources[{i}]: cite a Person note by its read_node id and hash")
+            continue
         if expected is not None and source["hash"] != expected:
             msg = ("source changed since selection; pending" if source.get("id") else
                    "hash does not match the cited round; pass the round_ref alone (the engine "
@@ -382,6 +386,9 @@ def _verify_citations(vault: Vault, job: dict, node, idx, records: raw.Records |
         raise write.WriteError("target provenance is incomplete; pending")
 
 
+_PROFILE_ERR = "Person synthesis needs source notes and a destination in the active 사용자상 facet"
+
+
 def _verify(vault: Vault, job: dict, idx=None, *, require_provenance: bool = True,
             records: raw.Records | None = None, prov_rows: list[dict] | None = None) -> dict:
     retained = False
@@ -392,6 +399,8 @@ def _verify(vault: Vault, job: dict, idx=None, *, require_provenance: bool = Tru
         p = _retained_target(vault, job["target"], idx)
         if distillation_store.has_domain_raw_violation(vault, p, job["sources"]):
             raise write.WriteError(distillation_store.DOMAIN_RAW_ERR)
+        if distillation_store.profile_violation(vault, p, job["sources"], job["key"]):
+            raise write.WriteError(_PROFILE_ERR)
         _verify_citations(vault, job, contract.parse(p), idx, records=records)
         retained = True
         _check_provenance_not_blocked(vault, job, records=records, rows=prov_rows)
@@ -807,6 +816,8 @@ class _Distilling:
                 errs.append("distillation target must be a Scope/Domain/Person node")
             elif distillation_store.has_domain_raw_violation(vault, check_target, sources):
                 errs.append(distillation_store.DOMAIN_RAW_ERR)
+            elif distillation_store.profile_violation(vault, check_target, sources, self.key):
+                errs.append(_PROFILE_ERR)
             if hub is not None:
                 wrong_parent = path.parent != resolve_in_root(vault, hub["path"]).parent
                 same_hub = stem_valid and path.stem == hub["name"]
@@ -1133,6 +1144,8 @@ def _build_covered_job(vault: Vault, key: str, binding: str, distill: dict, name
         raise write.WriteError("distillation target must be a Scope/Domain/Person node")
     if distillation_store.has_domain_raw_violation(vault, p, sources):
         raise write.WriteError(distillation_store.DOMAIN_RAW_ERR)
+    if distillation_store.profile_violation(vault, p, sources, key):
+        raise write.WriteError(_PROFILE_ERR)
     if placement.is_hub(p):
         raise write.WriteError("covered target cannot be a hub")
     node = contract.parse(p)

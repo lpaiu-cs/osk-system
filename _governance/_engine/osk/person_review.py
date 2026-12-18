@@ -1,4 +1,4 @@
-"""Person navigation for one independent conversation review. All edits use ordinary MCP tools."""
+"""Navigation and opt-in for conversation and synthesis reviews. All edits use ordinary MCP tools."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -6,6 +6,8 @@ from pathlib import Path
 from . import contract, core, graph, growth_ledger, placement, prose
 from .vault import Vault
 
+PROFILE = "사용자상"
+SYNTHESIS = "person-synthesis-"
 FACET = "선호"
 LAW = FACET + "-law"
 DECLARATION = "활성 선언 · 사용자상 검토"
@@ -13,7 +15,20 @@ ENV = "OSK_PERSON_REVIEW"
 
 
 def law_path(vault: Vault) -> Path:
-    return vault.root / vault.person / FACET / (LAW + ".md")
+    root = vault.root / vault.person
+    # Once the new facet exists, disabling it must not silently reactivate the old one.
+    facet = PROFILE if (root / PROFILE).is_dir() else FACET
+    return root / facet / (facet + "-law.md")
+
+
+def profile_note(vault: Vault, path: Path) -> bool:
+    return (placement.space_of(vault, path) == ("person", PROFILE)
+            and not placement.is_hub(path) and not path.stem.endswith("-law"))
+
+
+def contains(vault: Vault, folder: Path) -> bool:
+    root = law_path(vault).parent
+    return folder == root or (root.name == PROFILE and folder.is_relative_to(root))
 
 
 def active_law(vault: Vault) -> str | None:
@@ -26,14 +41,19 @@ def active_law(vault: Vault) -> str | None:
         law = contract.parse_bytes(path, data)
     except (OSError, ValueError):
         return None
-    text = law.body.strip().removeprefix(f"# {LAW}\n").lstrip()
+    text = law.body.strip().removeprefix(f"# {path.stem}\n").lstrip()
     if text.partition("\n")[0].strip() == DECLARATION and not contract.validate(law):
         return core.sha256_bytes(data)
     return None
 
 
 def job_key(vault: Vault, planned: dict) -> str:
-    """Only a single conversation has a distinct review context."""
+    """Only an isolated conversation or a dedicated synthesis gets Person tools."""
+    synthesis = planned.get("person_jobs", [])
+    if synthesis:
+        if len(synthesis) != 1 or any(planned.get(q) for q in growth_ledger.QUEUES if q != "person_jobs"):
+            return ""
+        return synthesis[0]["key"] if active_law(vault) and law_path(vault).parent.name == PROFILE else ""
     jobs = planned.get("scope_jobs", [])
     if len(jobs) != 1 or any(planned.get(q) for q in growth_ledger.QUEUES if q != "scope_jobs"):
         return ""
@@ -44,12 +64,13 @@ def job_key(vault: Vault, planned: dict) -> str:
 
 
 def guidance(vault: Vault) -> str:
+    statute = law_path(vault)
     return (
         "Person review. Read the conversation once. Decide separately for the project and the person. "
         "Notice small facts and habits. What did the user add, correct or still need after a reply? "
         "Keep one-off facts about the user even when no pattern is clear.\n"
-        f'Read the full statute and person_brief via read_node("{LAW}"). '
-        f"For {vault.person}/{FACET} use search_person instead of search. Read relevant passages. "
+        f'Read the full statute and person_brief via read_node("{statute.stem}"). '
+        f"For {vault.person}/{statute.parent.name} use search_person instead of search. Read relevant passages. "
         "Revisit prior explanations and keep counterexamples.\n"
         "Which claims would you revise together if the user corrected you? Edit only the affected passage. "
         "Keep independent claims in separate notes. When splitting, preserve context and sources.\n"
@@ -62,6 +83,9 @@ def guidance(vault: Vault) -> str:
 def paths(idx: graph.Index) -> list[Path]:
     """Only the approved facet. Its hub and statute are navigation, not hypotheses."""
     folder = law_path(idx.vault).parent
+    if folder.name == PROFILE:
+        return [p for p, kind in idx.names.values() if kind == ("person", PROFILE)
+                and not placement.is_hub(p) and not p.stem.endswith("-law")]
     return [p for p, kind in idx.names.values() if p.parent == folder and kind[0] == "person"
             and not placement.is_hub(p) and p.stem != LAW]
 
@@ -76,7 +100,7 @@ def _question(body: str) -> str:
     return ""
 
 
-def brief(idx: graph.Index) -> dict:
+def brief(idx: graph.Index, key: str = "") -> dict:
     """A small directory. Keep each entry intact and leave the bodies for read_node."""
     notes = []
     for path in paths(idx):
@@ -96,5 +120,7 @@ def brief(idx: graph.Index) -> dict:
             questions.append({"title": n.path.stem, "question": question})
             if len(questions) == 3:
                 break
-    return {"contents": {"count": len(notes), "titles": sorted(n.path.stem for n in notes)[:8]},
+    # Vary the older leads per assignment. Recent notes already have their own section.
+    others = sorted(notes[3:], key=lambda n: core.sha256_bytes((key + n.id).encode()))
+    return {"contents": {"count": len(notes), "titles": [n.path.stem for n in (others + notes[:3])[:8]]},
             "recent": recent, "open_questions": questions}
