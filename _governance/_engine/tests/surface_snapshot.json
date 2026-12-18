@@ -1579,7 +1579,7 @@
    }
   },
   "read_node": {
-   "description": "name→full text + hash for expect_hash. Partial view (no hash): outline, start:end (0-based, end\nexcluded) or quote with context for old_text.",
+   "description": "Read by name or ID. Full text + hash for replacement. Partial views: main_prose, outline, start:end (0-based,\nend excluded), or quote with context. view_hash works for distill.sources, never expect_hash.\nIn Person synthesis, profile notes default to main_prose. Set view=full for all fields.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
