@@ -25,13 +25,13 @@
 아래는 `person_review.guidance()`의 **지시문 전문**이다. 현행 위치에 한 번 넣고, 실제 보관함에 맞는 공간 경로와 율령 이름을 사용한다. 네 줄은 각각 대화 읽기, 과거 기록 대조, 수정 범위, 문장 작성에 대응한다.
 
 ```text
-Person review. Read the conversation once. Decide separately for the project and the person. Notice small facts and habits. What did the user add, correct or still need after a reply? What might they want next time, and when? An observation can stand alone.
+Person review. Read the conversation once. Decide separately for the project and the person. Notice small facts and habits. What did the user add, correct or still need after a reply? Keep one-off facts about the user even when no pattern is clear.
 Read the full statute and person_brief via read_node("선호-law"). For 00_Person/선호 use search_person instead of search. Read relevant passages. Revisit prior explanations and keep counterexamples.
 Which claims would you revise together if the user corrected you? Edit only the affected passage. Keep independent claims in separate notes. When splitting, preserve context and sources.
 Keep facts and inferences distinct and say who chose what, even in titles and summaries. Assistant choices, silence or prompted agreement alone show no preference. Keep ## Review question only while open. Use Scope's citation, editing and review tools.
 ```
 
-이 문안만 교체하는 것이 첫 비교안이다. 대화 본문 전달 방식, 보관함 설정, 도구 설명과 응답, 검색 순위, 모델 호출 횟수, 최종 검토 보고 형식은 그대로 둔다. 여러 대화가 함께 배정됐거나 복구 작업이거나 사용자상 검토가 꺼져 있으면 기존 동작을 따른다.
+첫 문단에서 미래 행동을 예측하라는 질문을 빼고, 패턴이 아직 보이지 않아도 일회성 사실을 남기도록 했다. 당시 맥락에서 이유가 보이면 해석도 남길 수 있다. 여러 대화를 가로지르는 기대는 [사용자 종합 검토 설계](person-synthesis.md)에서 다룬다. 대화 본문 전달 방식, 도구와 검색, 검토 완료 절차는 그대로다.
 
 ### 도구를 쓰는 동안 생기는 오해
 

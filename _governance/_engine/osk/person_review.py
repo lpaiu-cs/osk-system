@@ -47,7 +47,7 @@ def guidance(vault: Vault) -> str:
     return (
         "Person review. Read the conversation once. Decide separately for the project and the person. "
         "Notice small facts and habits. What did the user add, correct or still need after a reply? "
-        "What might they want next time, and when? An observation can stand alone.\n"
+        "Keep one-off facts about the user even when no pattern is clear.\n"
         f'Read the full statute and person_brief via read_node("{LAW}"). '
         f"For {vault.person}/{FACET} use search_person instead of search. Read relevant passages. "
         "Revisit prior explanations and keep counterexamples.\n"
