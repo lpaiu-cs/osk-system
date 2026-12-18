@@ -30,10 +30,10 @@ def guidance(vault: Vault) -> str:
             'Follow changes and hub summaries to relevant passages. read_node shows main prose. '
             'For detail use observations_view as view, view="full", or read_cited(node=...).\n'
             f'In {vault.person}/{law.parent.name} use update_node(old_text, new_text) or create_node '
-            'for an independent claim. Write what the comparison adds, why and when it holds. '
-            'Keep decisive examples and exceptions. Distinguish choices from inference. '
-            'Let source links carry the history. Use distill={"key":"<job key>:<suffix>",'
-            '"sources":[{"ref":"<other note id>","hash":"<view_hash or hash>"}]}. '
+            'for an independent claim. Every write needs distill={"key":"<job key>:<suffix>",'
+            '"sources":["<other note ID from read_node>",...]}. This links the evidence. '
+            'Skip evidence lists. Write only the new inference, why it fits and its limits. '
+            "Mention a case only if it changes the interpretation. Say who chose what. "
             'Reuse valid previous_distillations. Use no_value for no change or deferred if blocked.\n')
 
 

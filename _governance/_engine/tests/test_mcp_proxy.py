@@ -158,6 +158,12 @@ class ProxyTests(unittest.TestCase):
         hits = self.call("search_person", query="Hotel")
         self.assertIn("Hotel", str(hits))
         self.assertNotIn("score", str(hits))
+        args = dict(title="Walk to transit", summary="May prefer a short walk", drafter="gpt-6",
+                    space=f"{v.person}/{root.name}/Trips", body="Transit may matter on late arrivals.")
+        spec = dict(key=key + ":walk", sources=[hits["id"]])
+        unread = self.call("create_node", **args, distill=spec)
+        self.assertFalse(unread["ok"])
+        self.assertIn("read_node", str(unread))
         compact = self.call("read_node", name="Hotel")
         full = self.call("read_node", name="Hotel", view="full")
         self.assertEqual(compact["body"].strip(), main)
@@ -171,9 +177,7 @@ class ProxyTests(unittest.TestCase):
         self.assertIn("hash", self.call("read_node", name="W1"))
         self.assertNotIn("hash", self.call("read_node", name="W1", view="main_prose"))
         snippet = self.call("read_node", name="Hotel", view="0:30")
-        spec = dict(key=key + ":walk", sources=[{"ref": compact["id"], "hash": snippet["view_hash"]}])
-        args = dict(title="Walk to transit", summary="May prefer a short walk", drafter="gpt-6",
-                    space=f"{v.person}/{root.name}/Trips", body="Transit may matter on late arrivals.")
+        explicit = dict(key=key + ":passage", sources=[{"ref": compact["id"], "hash": snippet["view_hash"]}])
         made = self.call("create_node", **args, distill=spec)
         self.assertTrue(made["ok"], made)
         self.assertEqual(made["distillation"]["status"], "complete")
@@ -183,6 +187,13 @@ class ProxyTests(unittest.TestCase):
                           distill=dict(spec, key=key + ":second"))
         self.assertFalse(stale["ok"])
         self.assertIn("source changed", str(stale))
+        latest = self.call("read_node", name=compact["id"], view="0:30")
+        self.assertNotEqual(latest["view_hash"], snippet["view_hash"])
+        old = self.call("create_node", **dict(args, title="Second inference"), distill=explicit)
+        self.assertIn("source changed", str(old))
+        updated = self.call("update_node", name=made["id"], old_text="late arrivals",
+                            new_text="early departures", distill=dict(spec, key=key + ":early"))
+        self.assertTrue(updated["ok"], updated)
 
     def test_person_review_uses_ordinary_mcp(self):
         from osk import (conversation_capture, conversation_state, growth, growth_reviews,

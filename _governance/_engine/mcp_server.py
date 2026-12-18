@@ -318,6 +318,9 @@ _searched = False
 _review_job = os.environ.get(person_review.ENV) if os.environ.get("OSK_GROWTH_WORKER") == "1" else None
 _law_read = None
 _person_searched = None
+# One synthesis worker. _SEEN tracks the claim alone and excludes metadata and
+# observations. A source needs the revision of the entire file as it was read.
+_profile_reads: dict[str, str] = {}
 SEARCH_FIRST = ("Call search on this topic before creating a node. Look for similar nodes in other scopes "
                 "and in Domain as well (Bylaws §3(8)). You haven’t called search in this session yet. If an "
                 "existing node makes the same claim, use update_node. If you build on its claim, add a "
@@ -430,13 +433,16 @@ def read_node(name: Annotated[str, Field(validation_alias=AliasChoices("name", "
     # 이름이고, id는 대장·서명·사건부의 동일성으로 남는다.
     h = sha256_bytes(raw)
     _SEEN[n.id] = rechecks.state(raw)
-    if (_review_job and _review_job.startswith(person_review.SYNTHESIS)
-            and person_review.profile_note(_vault(), hit[0])):
+    profile = (_review_job and _review_job.startswith(person_review.SYNTHESIS)
+               and person_review.profile_note(_vault(), hit[0]))
+    if profile:
         if view is None:
             view = "main_prose"
         elif view == "full":
             view = None
     result = _read_payload(hit[0], _vault().root, n, h, view, idx)
+    if profile and "body" in result:
+        _profile_reads[n.id] = h
     if _review_job and view is None and hit[0] == person_review.law_path(_vault()):
         global _law_read
         _law_read = h
@@ -749,6 +755,16 @@ def _review_request(distill) -> bool:
     return isinstance(key, str) and key.startswith(_review_job + ":") and len(key) > len(_review_job) + 1
 
 
+def _with_read_revisions(distill: dict) -> dict:
+    """Expand bare profile IDs using the last passage returned in this review."""
+    refs = distill.get("sources")
+    if not _profile_reads or not isinstance(refs, list):
+        return distill
+    return {**distill, "sources": [
+        {"ref": ref, "hash": _profile_reads[ref]} if isinstance(ref, str) and ref in _profile_reads else ref
+        for ref in refs]}
+
+
 @mcp.tool()
 def create_node(title: Title, summary: Summary, body: str, drafter: Drafter,
                 session: str | None = None, space: str | None = None,
@@ -767,6 +783,7 @@ def create_node(title: Title, summary: Summary, body: str, drafter: Drafter,
             return {"ok": False, "violations": ["Read the active Person statute and call search_person first."]}
         if not _review_request(distill):
             return _REVIEW_REQUIRED
+        distill = _with_read_revisions(distill)
     elif not _searched:
         return {"ok": False, "violations": [SEARCH_FIRST]}
     if distill is not None:
@@ -802,6 +819,7 @@ def update_node(name: Annotated[str, Field(validation_alias=AliasChoices("name",
         if in_person:
             if target[0] == law or not _review_current() or not _review_request(distill):
                 return _REVIEW_REQUIRED
+            distill = _with_read_revisions(distill)
     if distill is not None:
         # 주지 않은 `rechecked`는 싣지 않는다 — 요청 결속이 이 인자 이전의 작업과 같게 남는다
         extra = {} if rechecked is None else {"rechecked": rechecked}
