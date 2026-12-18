@@ -249,6 +249,32 @@ with mock.patch.object(start, 'emit_context', side_effect=[OSError('write failed
 assert 'saved memory may not have loaded' in warning()
 ''')
 
+    def test_start_timeout_after_acknowledged_stop_warning(self):
+        self.check_case(r'''
+from osk import doctor
+from osk.harness import activation as A
+host, sid, key = 'codex', 'slow-resume', 'proj'
+snap = {'known':True, 'events':list(harness.SCRIPTS), 'mcp':True, 'timeout':30}
+A.started(VAULT, host, sid, key, 'code', snap)
+A.prompted(VAULT, host, sid, key, 0, 1, False, turn_id='previous')
+start = time.time()
+A.entered(VAULT, host, sid, key, start, snap)
+def submit(seconds):
+    with mock.patch.object(A.time, 'time', return_value=start + seconds):
+        entered = A.prompted(VAULT, host, sid, key, 0, 2, False, turn_id='current')
+    return A.warning(VAULT, host, sid=sid, brief=True, supplying_for=entered)
+stop, message = submit(1)
+assert 'some replies' in message and 'startup' not in message, message
+A.note_start_memory(VAULT, host, sid, start)
+assert doctor.told(VAULT, stop)['ok']
+assert submit(10) == ('', '')
+late, message = submit(31)
+assert 'session startup is still unconfirmed' in message and 'some replies' not in message, message
+assert late != stop and not doctor.told(VAULT, stop)['ok']
+assert doctor.told(VAULT, late)['ok']
+assert submit(32) == ('', '')
+''')
+
     def test_codex_abort_only_replaces_the_matching_outstanding_stop(self):
         self.check_case(r'''
 from osk.harness import activation as A, codex

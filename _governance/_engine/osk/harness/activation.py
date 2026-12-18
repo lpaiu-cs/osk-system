@@ -587,9 +587,11 @@ class _Warning(NamedTuple):
     no_stop_hook: bool
     no_mcp: bool
     row: dict
+    before_timeout: str | None
 
 
-def _warning(state: dict, host: str, sid: str | None, snapshot: dict | None = None) -> _Warning | None:
+def _warning(state: dict, host: str, sid: str | None, snapshot: dict | None = None, *,
+             supplying_for: float | None = None) -> _Warning | None:
     """같은 누락 구간의 전달 표는 문구나 이후의 설정 변경에 좌우되지 않는다."""
     chats = _chats(state)
     if sid is not None:
@@ -611,7 +613,17 @@ def _warning(state: dict, host: str, sid: str | None, snapshot: dict | None = No
         # Stop 누락이 잠시 더해져도 이미 보인 Start 경고를 반복하지 않는다.
         kind = notices.token(kind, (sid, bool(stops)))
     receipt = notices.token(kind, (state.get("since"), stops, starts, no_stop, no_mcp))
-    return _Warning(receipt, bool(starts), bool(stops), no_stop, no_mcp, latest if sid is not None else {})
+    row = latest if sid is not None else {}
+    if supplying_for and row.get("start_entered") == supplying_for:
+        row = {**row, "start_memory": True}
+    before_timeout = None
+    if starts and row.get("start_memory"):
+        elapsed = row["last_input"] - row["start_entered"]
+        if not 0 <= elapsed < row.get("start_timeout", 0) or _possible_timeout(row):
+            # 같은 누락 구간에서 뒤늦게 생긴 시간 초과만 한 번 더 알린다.
+            before_timeout = receipt
+            receipt = notices.token(kind, (receipt, "startup_timeout"))
+    return _Warning(receipt, bool(starts), bool(stops), no_stop, no_mcp, row, before_timeout)
 
 
 def _warning_text(vault: Vault, host: str, issue: _Warning, scoped: bool) -> str:
@@ -642,24 +654,21 @@ def _warning_text(vault: Vault, host: str, issue: _Warning, scoped: bool) -> str
 
 def warning(vault: Vault, host: str, snapshot: dict | None = None, *, sid: str | None = None,
             brief: bool = False, supplying_for: float | None = None) -> tuple[str, str]:
-    issue = _warning(runs.evidence(vault, host), host, sid, snapshot)
+    issue = _warning(runs.evidence(vault, host), host, sid, snapshot, supplying_for=supplying_for)
     if not issue or (sid is not None and notices.delivered(vault, issue.receipt)):
         return "", ""
     if brief:
         # 첫 입력이 기억을 직접 실었어도 시간 초과와 다른 누락은 그대로 알린다.
         impacts = []
-        row = issue.row
-        entry = row.get("start_entered")
-        if issue.start and entry and (row.get("start_memory") or entry == supplying_for):
-            elapsed = row["last_input"] - entry
-            if not 0 <= elapsed < row.get("start_timeout", 0) or _possible_timeout(row):
-                impacts.append("session startup is still unconfirmed")
-        elif issue.start:
+        if issue.before_timeout:
+            impacts.append("session startup is still unconfirmed")
+        elif issue.start and not issue.row.get("start_memory"):
             impacts.append("saved memory may not have loaded")
-        if issue.stop:
-            impacts.append("some replies may not be saved yet")
-        if issue.no_mcp:
-            impacts.append("access to OSK may be limited")
+        if not issue.before_timeout or not notices.delivered(vault, issue.before_timeout):
+            if issue.stop:
+                impacts.append("some replies may not be saved yet")
+            if issue.no_mcp:
+                impacts.append("access to OSK may be limited")
         if not impacts:
             return "", ""
         return issue.receipt, (notices.WARNING + f"{harness.get(host).title} in this chat — "
