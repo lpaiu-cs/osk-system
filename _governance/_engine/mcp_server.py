@@ -316,9 +316,11 @@ def _guard(fn, *a, **kw) -> dict:
 # ponytail: 세션당 한 번이며 그 주제의 검색인지는 가리지 않는다. 노드마다 강제하려면 성공한 생성에서 소비한다.
 _searched = False
 _review_job = os.environ.get(person_review.ENV) if os.environ.get("OSK_GROWTH_WORKER") == "1" else None
+_organizing_profile = bool(_review_job and _review_job.startswith(person_review.ORGANIZATION))
+_profile_only = _organizing_profile or bool(_review_job and _review_job.startswith(person_review.SYNTHESIS))
 _law_read = None
 _person_searched = None
-# One synthesis worker. _SEEN tracks the claim alone and excludes metadata and
+# One profile worker. _SEEN tracks the claim alone and excludes metadata and
 # observations. A source needs the revision of the entire file as it was read.
 _profile_reads: dict[str, str] = {}
 SEARCH_FIRST = ("Call search on this topic before creating a node. Look for similar nodes in other scopes "
@@ -433,11 +435,10 @@ def read_node(name: Annotated[str, Field(validation_alias=AliasChoices("name", "
     # 이름이고, id는 대장·서명·사건부의 동일성으로 남는다.
     h = sha256_bytes(raw)
     _SEEN[n.id] = rechecks.state(raw)
-    profile = (_review_job and _review_job.startswith(person_review.SYNTHESIS)
-               and person_review.profile_note(_vault(), hit[0]))
+    profile = _profile_only and person_review.profile_note(_vault(), hit[0])
     if view == "full":
         view = None
-    elif profile and view is None:
+    elif profile and not _organizing_profile and view is None:
         view = "main_prose"
     result = _read_payload(hit[0], _vault().root, n, h, view, idx)
     if profile and "body" in result:
@@ -775,14 +776,15 @@ def create_node(title: Title, summary: Summary, body: str, drafter: Drafter,
     Retry unchanged until distillation.status=complete."""
     folder = resolve_in_root(_vault(), space) if _review_job and space else None
     in_person = folder and person_review.contains(_vault(), folder)
-    if _review_job and _review_job.startswith(person_review.SYNTHESIS) and not in_person:
+    if _profile_only and not in_person:
         return _REVIEW_REQUIRED
     if in_person:
         if _person_searched != _law_read or not _review_current():
             return {"ok": False, "violations": ["Read the active Person statute and call search_person first."]}
-        if not _review_request(distill):
-            return _REVIEW_REQUIRED
-        distill = _with_read_revisions(distill)
+        if distill is not None or not (_organizing_profile and title == folder.name):
+            if not _review_request(distill):
+                return _REVIEW_REQUIRED
+            distill = _with_read_revisions(distill)
     elif not _searched:
         return {"ok": False, "violations": [SEARCH_FIRST]}
     if distill is not None:
@@ -813,12 +815,15 @@ def update_node(name: Annotated[str, Field(validation_alias=AliasChoices("name",
         target = _idx().locate(name)
         law = person_review.law_path(_vault())
         in_person = target and person_review.contains(_vault(), target[0].parent)
-        if _review_job.startswith(person_review.SYNTHESIS) and not in_person:
+        if _profile_only and not in_person:
             return _REVIEW_REQUIRED
         if in_person:
-            if target[0] == law or not _review_current() or not _review_request(distill):
+            if target[0] == law or not _review_current():
                 return _REVIEW_REQUIRED
-            distill = _with_read_revisions(distill)
+            if distill is not None or not _organizing_profile:
+                if not _review_request(distill):
+                    return _REVIEW_REQUIRED
+                distill = _with_read_revisions(distill)
     if distill is not None:
         # 주지 않은 `rechecked`는 싣지 않는다 — 요청 결속이 이 인자 이전의 작업과 같게 남는다
         extra = {} if rechecked is None else {"rechecked": rechecked}

@@ -71,6 +71,46 @@ class Synthesis(unittest.TestCase):
         self.assertFalse(self.ack(self.plan(job), "no_value")["errors"])
         self.assertFalse(self.pending())
 
+    def test_profile_organization_is_a_separate_job_on_the_shared_queue(self):
+        from osk import growth_status, organization
+        v = self.v
+        self.assertLess(person_review.guidance(v).index("independent claims"),
+                        person_review.guidance(v).index("search_person"))
+        note = v.root / self.space / "First trip.md"
+        with note.open("a", encoding="utf8") as f:
+            f.write("\n# Observations\n\n" + "".join(
+                f"- 2026-08-01 · `external` — Train {n}\n" for n in range(12)))
+        profile = organization.plan(v, self.space)
+        self.assertEqual(profile["scope"], self.space)
+        self.assertTrue(any(j["key"] == profile["key"] for j in growth_plan.plan(v, 20)["organization_jobs"]))
+        status = growth_status._organization(v, graph.Index(v))
+        self.assertIn(self.space, [r["scope"] for r in status["items"]])
+        normal = {"key": "organization:ordinary"}
+        for jobs in ([normal, profile], [profile, normal]):
+            mixed = {"organization_jobs": jobs, "person_jobs": [self.job]}
+            self.assertFalse(person_review.job_key(v, mixed))
+            growth_plan.select_work(mixed, 3, [])
+            self.assertEqual(mixed["organization_jobs"], jobs[:1])
+            self.assertEqual(mixed["queued_not_selected"]["organization_jobs"], 1)
+            self.assertEqual(person_review.job_key(v, mixed), profile["key"] if jobs[0] is profile else "")
+        mixed = {"scope_jobs": [{"key": "conversation", "pending_refs": ["ref"]}],
+                 "organization_jobs": [profile]}
+        growth_plan.select_work(mixed, 3, [])
+        self.assertFalse(mixed["organization_jobs"])
+        self.assertEqual(person_review.job_key(v, mixed), "conversation")
+        plan = {"organization_jobs": [profile]}
+        growth_plan.select_work(plan, 2, [])
+        prompt = growth.prompt(v, plan)
+        self.assertIn("search_person", prompt)
+        self.assertIn("read_cited(node=", prompt)
+        self.assertNotIn(person_synthesis.ROLE, prompt)
+        self.assertNotIn("Read the conversation once", prompt)
+        self.law.write_text(self.law.read_text("utf8").replace(person_review.DECLARATION, "Disabled"), "utf8")
+        self.assertFalse(person_review.job_key(v, plan))
+        self.assertNotIn(self.space, [j["scope"] for j in organization.pending(v, limit=20)])
+        with self.assertRaises(ValueError):
+            organization.plan(v, self.space)
+
     def test_profile_sources_and_recheck(self):
         v = self.v
         plan = self.plan(self.job)

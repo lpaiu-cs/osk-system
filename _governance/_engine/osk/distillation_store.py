@@ -403,7 +403,11 @@ def has_domain_raw_violation(vault: Vault, target_path: Path, sources: list[dict
 
 
 def profile_violation(vault: Vault, target: Path, sources: list[dict], key: str) -> bool:
-    """Profile notes can support a synthesis only inside the same active profile."""
+    """Only synthesis and organization can cite profile notes, within the active profile."""
+    if key.startswith(person_review.ORGANIZATION):
+        # A split can carry both original rounds and existing profile-note sources.
+        return (not person_review.profile_note(vault, target) or not person_review.active_profile(vault)
+                or any(s.get("id") and Path(s["path"]).parts[0] != vault.person for s in sources))
     synthesis = key.startswith(person_review.SYNTHESIS)
     count = sum(1 for s in sources if s.get("id") and Path(s["path"]).parts[0] == vault.person)
     if not synthesis and not count:

@@ -729,7 +729,7 @@ Use the Person folder shown by this vault. In a new vault it is `00_Person`.
   For a direct question about saved preferences, consult the statute, the hub and
   the requested notes by name. Respect a refusal and the limits on existing records.
 - An active statute enables `search_person` during a single conversation review
-  or a separate synthesis of observations within `사용자상`. Ordinary `search` returns Scope and Domain. Do not paste
+  and during dedicated synthesis or organization of `사용자상`. Ordinary `search` returns Scope and Domain. Do not paste
   the Person collection into the conversation, another Space or an agent configuration.
   Follow [the review workflow](person-review.md) for examples.
 

@@ -14,7 +14,7 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
-from . import core, distillation, evictions, graph, growth_ledger, organization, person_synthesis, rechecks, placement
+from . import core, distillation, evictions, graph, growth_ledger, organization, person_review, person_synthesis, rechecks, placement
 from .vault import Vault
 
 
@@ -430,8 +430,10 @@ def select_work(planned: dict, limit: int, rows: list[dict]) -> None:
     if lead is not None:
         order.remove(lead)
         order.insert(0, lead)
-    # A synthesis gets its own model context and never shares a conversation worker.
-    if lead == "person_jobs":
+    # Keep the active profile in a dedicated worker, including when it is one of
+    # several scopes in the shared organization queue.
+    if lead == "person_jobs" or (lead == "organization_jobs"
+                                 and planned[lead][0]["key"].startswith(person_review.ORGANIZATION)):
         order, limit = [lead], 1
     else:
         order.remove("person_jobs")
@@ -440,7 +442,10 @@ def select_work(planned: dict, limit: int, rows: list[dict]) -> None:
     for _ in range(limit):
         for key in order:
             if len(selected[key]) < len(planned[key]):
-                selected[key].append(planned[key][len(selected[key])])
+                job = planned[key][len(selected[key])]
+                if work_order and key == "organization_jobs" and job["key"].startswith(person_review.ORGANIZATION):
+                    continue
+                selected[key].append(job)
                 work_order.append({"queue": key, "index": len(selected[key]) - 1})
                 order.remove(key)
                 order.append(key)

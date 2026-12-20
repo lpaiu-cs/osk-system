@@ -195,6 +195,56 @@ class ProxyTests(unittest.TestCase):
                             new_text="early departures", distill=dict(spec, key=key + ":early"))
         self.assertTrue(updated["ok"], updated)
 
+    def test_profile_organization_uses_private_search_and_keeps_split_sources(self):
+        from osk import contract, distillation, organization, person_review, raw
+        v = self.vault
+        space = f"{v.person}/{person_review.PROFILE}"
+        folder = v.root / space
+        folder.mkdir(parents=True)
+        head = (self.root / "00_Scope/W1/W1.md").read_text("utf8").split("# W1")[0]
+        for i, (title, body) in enumerate([
+            ("사용자상", "[[사용자상-law]]\n[[Late trains]]\n[[Two plans]]"),
+            ("사용자상-law", person_review.DECLARATION),
+            ("Late trains", "Late arrival near a station."),
+            ("Two plans", "Keep a map. Stay close to the station.\n\n" + "Trip detail. " * 960)
+        ]):
+            (folder / (title + ".md")).write_text(
+                head.replace("zzzz-w1ix", f"zzzz-p00{i}") + f"# {title}\n\n{body}", "utf8")
+        refs = raw.append_rounds(v, "repo/trip", "claude-trip" + "4" * 24,
+                                 [("Late train", "Stay close to the station.")])["round_refs"]
+        distillation.record_covered(v, {"key": "trip", "sources": refs,
+                                        "covered_by": "Stay close to the station."}, "Two plans")
+        job = organization.plan(v, space)
+        unit = next(u for u in job["review_units"] if u["view"].startswith("0:"))
+        key = person_review.job_key(v, {"organization_jobs": [job]})
+        self.env.update(OSK_GROWTH_WORKER="1", OSK_PERSON_REVIEW=key)
+        self.start("--tools-only", expected_tools=14)
+        self.call("read_node", name="사용자상-law")
+        read = self.call("read_node", name=unit["id"], view=unit["view"])
+        self.assertEqual(read["view_hash"], unit["expect_view_hash"])
+        source = self.call("read_cited", node=unit["id"])["sources"][0]["ref"]
+        proposal = dict(title="Night transit", summary="Walk from the station", drafter="gpt-6",
+                        space=space, body="Stay close to the station after a late train.")
+        self.assertFalse(self.call("create_node", **proposal)["ok"])
+        self.assertIn("Late trains", str(self.call("search_person", query="Late trains")))
+        based = self.call("read_node", name="Late trains", view="0:18")
+        proof = dict(key=key + ":night", sources=[source, based["id"]])
+        saved = self.call("create_node", **proposal, distill=proof)
+        self.assertTrue(saved["ok"], saved)
+        self.assertEqual(saved["distillation"]["status"], "complete")
+        self.assertIn(source, str(self.call("read_cited", node=saved["id"])))
+        self.assertIn("Late trains", str(contract.parse(v.root / saved["path"]).meta["derived-from"]))
+        self.assertIn("Night transit", (folder / "사용자상.md").read_text("utf8"))
+        edited = self.call("update_node", name=unit["id"], old_text="Stay close to the station.",
+                           new_text="See [[Night transit]].")
+        self.assertTrue(edited["ok"], edited)
+        self.assertIn("Keep a map.", self.call("read_node", name=unit["id"])["body"])
+        self.assertEqual(distillation.status(v, proof["key"])["status"], "complete")
+        self.assertFalse(self.call("update_node", name="W1", summary="Outside the profile")["ok"])
+        self.assertFalse(self.call("update_node", name="사용자상-law", summary="Not editable")["ok"])
+        public = self.request("tools/call", {"name": "search", "arguments": {"query": "Night transit"}})
+        self.assertNotIn("Night transit", str(public))
+
     def test_person_review_uses_ordinary_mcp(self):
         from osk import (conversation_capture, conversation_state, growth, growth_reviews,
                          integration, person_review)

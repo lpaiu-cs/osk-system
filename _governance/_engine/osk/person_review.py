@@ -1,4 +1,4 @@
-"""Navigation and opt-in for conversation and synthesis reviews. All edits use ordinary MCP tools."""
+"""Navigation and opt-in for reviews of the user's profile. All edits use ordinary MCP tools."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -8,6 +8,7 @@ from .vault import Vault
 
 PROFILE = "사용자상"
 SYNTHESIS = "person-synthesis-"
+ORGANIZATION = "organization:person:"
 FACET = "선호"
 LAW = FACET + "-law"
 DECLARATION = "활성 선언 · 사용자상 검토"
@@ -47,20 +48,34 @@ def active_law(vault: Vault) -> str | None:
     return None
 
 
+def active_profile(vault: Vault) -> bool:
+    return law_path(vault).parent.name == PROFILE and bool(active_law(vault))
+
+
 def job_key(vault: Vault, planned: dict) -> str:
-    """Only an isolated conversation or a dedicated synthesis gets Person tools."""
-    synthesis = planned.get("person_jobs", [])
-    if synthesis:
-        if len(synthesis) != 1 or any(planned.get(q) for q in growth_ledger.QUEUES if q != "person_jobs"):
-            return ""
-        return synthesis[0]["key"] if active_law(vault) and law_path(vault).parent.name == PROFILE else ""
-    jobs = planned.get("scope_jobs", [])
-    if len(jobs) != 1 or any(planned.get(q) for q in growth_ledger.QUEUES if q != "scope_jobs"):
+    """Only a single eligible job gets Person tools."""
+    queues = [q for q in growth_ledger.QUEUES if planned.get(q)]
+    if len(queues) != 1 or len(planned[queues[0]]) != 1:
         return ""
-    job = jobs[0]
+    queue = queues[0]
+    job = planned[queue][0]
+    if queue == "person_jobs" or (queue == "organization_jobs" and job["key"].startswith(ORGANIZATION)):
+        return job["key"] if active_profile(vault) else ""
+    if queue != "scope_jobs":
+        return ""
     if not job.get("pending_refs") or job.get("capture_error") or job.get("repair"):
         return ""
     return job["key"] if active_law(vault) else ""
+
+
+def organization_guidance(vault: Vault) -> str:
+    return (
+        f'Use read_node("{law_path(vault).stem}") first. Organize only {vault.person}/{PROFILE}. '
+        'Identify independently correctable claims before search_person. Read matching passages. '
+        'For a split, carry the relevant original sources from read_cited(node=...) to the destination. '
+        'Use distill={"key":"<organization job key>:<suffix>","sources":["<round_ref or read profile ID>",...]}. '
+        'Use plain update_node for local edits and hub links.\n'
+    )
 
 
 def guidance(vault: Vault) -> str:
@@ -69,10 +84,11 @@ def guidance(vault: Vault) -> str:
         "Person review. Read the conversation once. Decide separately for the project and the person. "
         "Notice small facts and habits. What did the user add, correct or still need after a reply? "
         "Keep one-off facts about the user even when no pattern is clear.\n"
+        "Before searching, identify independent claims. Which would you revise together if the user corrected you?\n"
         f'Read the full statute and person_brief via read_node("{statute.stem}"). '
         f"For {vault.person}/{statute.parent.name} use search_person instead of search. Read relevant passages. "
         "Revisit prior explanations and keep counterexamples.\n"
-        "Which claims would you revise together if the user corrected you? Edit only the affected passage. "
+        "Edit only the affected passage. "
         "Keep independent claims in separate notes. When splitting, preserve context and sources.\n"
         "Keep facts and inferences distinct and say who chose what, even in titles and summaries. "
         "Assistant choices, silence or prompted agreement alone show no preference. "

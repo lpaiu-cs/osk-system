@@ -329,7 +329,8 @@ def prompt(vault: Vault, planned: dict | None = None, limit: int = 3, *, person_
     planned = growth_plan.plan(vault, limit) if planned is None else planned
     if not any(planned.get(key) for key in growth_ledger.QUEUES):
         return "No changed Scope comparisons need review. Do not start a model."
-    if "work_order" not in planned and planned.get("person_jobs"):
+    if "work_order" not in planned and (planned.get("person_jobs") or any(
+            job["key"].startswith(person_review.ORGANIZATION) for job in planned.get("organization_jobs", []))):
         planned = dict(planned)
         growth_plan.select_work(planned, limit, growth_ledger.ledger_records(vault))
     if "work_order" not in planned:
@@ -342,8 +343,12 @@ def prompt(vault: Vault, planned: dict | None = None, limit: int = 3, *, person_
     jobs, domain = reading["scope_jobs"], reading.get("candidates")
     parts = [_OPENING]
     if person_key:
-        parts.append(person_synthesis.guidance(vault) if reading.get("person_jobs")
-                     else person_review.guidance(vault))
+        if reading["organization_jobs"]:
+            parts.append(person_review.organization_guidance(vault))
+        elif reading.get("person_jobs"):
+            parts.append(person_synthesis.guidance(vault))
+        else:
+            parts.append(person_review.guidance(vault))
     if drafter:
         parts.append(_DRAFTER.format(drafter))
     if jobs:
