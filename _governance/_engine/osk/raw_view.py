@@ -247,7 +247,7 @@ def _fitted(entries: list[dict], terms: list[str], budgets: dict, split: bool, o
 
 
 def project(chunk: str, max_chars: int = MAX_CHARS, query: str | None = None,
-            *, sides: tuple[int, int] | None = None) -> dict:
+            *, sides: tuple[int, int] | None = None, summarized: bool = False) -> dict:
     """Prioritize user input and final answer; search omitted evidence on demand.
 
     This is a selection view, never a claim of exhaustive review. A query searches
@@ -262,6 +262,10 @@ def project(chunk: str, max_chars: int = MAX_CHARS, query: str | None = None,
         raise ValueError("query must contain 1..200 characters")
     terms = query.split() if query else []
     entries, omitted = _entries(chunk, terms)
+    if summarized:
+        for entry in entries:
+            if entry["kind"] == "assistant":
+                entry["kind"] = "assistant - summarized"
     if not sides and not terms:
         budgets = _shares(entries, budget)
     selected, clipped = _fitted(entries, terms, budgets, bool(sides) or not terms, omitted)
