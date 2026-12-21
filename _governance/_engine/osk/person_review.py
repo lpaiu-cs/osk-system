@@ -13,6 +13,7 @@ FACET = "선호"
 LAW = FACET + "-law"
 DECLARATION = "활성 선언 · 사용자상 검토"
 ENV = "OSK_PERSON_REVIEW"
+RECHECKS_ENV = "OSK_PERSON_RECHECKS"
 
 
 def law_path(vault: Vault) -> Path:

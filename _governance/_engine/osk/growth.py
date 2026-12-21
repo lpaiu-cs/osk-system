@@ -381,6 +381,8 @@ def prompt(vault: Vault, planned: dict | None = None, limit: int = 3, *, person_
         parts.extend((_TOP_LEVEL, integration.OBSERVATION_RULES))
     if reading["organization_jobs"]:
         parts.append(organization.prompt(vault, reading["organization_jobs"], inventory=False))
+    if any(j.get("statute") for j in reading.get("recheck_jobs", [])):
+        parts.append("For a recheck with a statute, read_node(name=statute) first.\n")
     # domain and scope arrays are required even when empty. Other queues are optional.
     packet = [_FINAL, '{"osk_reviews":{"manifest":"<this manifest>","domain":',
               _DOMAIN_ENTRY if domain else "[]", ',"scope":', _SCOPE_ENTRY if jobs else "[]", "}}. "]
@@ -809,6 +811,8 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
                        PYTHONPATH=str(Path(__file__).resolve().parent.parent),
                        OSK_GROWTH_WORKER="1")
             env[person_review.ENV] = person_key
+            env[person_review.RECHECKS_ENV] = json.dumps([
+                [j["id"], j["target_key"]] for j in planned["recheck_jobs"] if j.get("statute")])
             if _profile_work(planned) and not person_review.active_profile(vault):
                 return {"ok": True, "state": "skipped", "selected": 0}
             deadline = time.monotonic() + timeout    # 결과 묶음을 다시 묻는 턴도 이 묶음 시한 안이다(#420)
