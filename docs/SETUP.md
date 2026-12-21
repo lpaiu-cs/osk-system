@@ -1591,9 +1591,17 @@ Codex의 ChatGPT 구독 로그인으로 실행할 때는 `codex login status`가
   "-c", "forced_login_method=\"chatgpt\"",
   "-c", "approval_policy=\"on-request\"",
   "-c", "mcp_servers.osk-system.default_tools_approval_mode=\"approve\"",
+  "-c", "model_reasoning_effort=\"xhigh\"",
   "-"
 ]
 ```
+
+추론 강도는 명령에 적는다. 적지 않으면 대화용 전역 설정(`~/.codex/config.toml`의
+`model_reasoning_effort`)을 물려받아, 대화에서 강도를 올리면 정기 실행도 그 강도로 돈다.
+상한은 `xhigh`다 — 그보다 낮은 값은 그대로 써도 되고, `ultra`는 쓰지 않는다. 12월 한
+인스턴스에서 `ultra`를 물려받은 Scope 묶음은 중앙값 약 4분이 걸려, 하루 한도 27묶음을 채우기
+전에 벽시계 예산 1.5시간이 16~20묶음에서 먼저 닿았다. 대화별 검토 fork는 이 값과 무관하게
+원 대화의 강도를 따른다.
 
 `exec`의 승인 정책은 `-c approval_policy=...`로 전달한다. 상위 명령의
 `-a on-request`만 붙이면 실제 실행은 `never`로 남아 `cite_round`·`read_cited`를 거절할 수 있다.
