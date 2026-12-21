@@ -11,7 +11,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from . import contract, evidence, nodefile, placement, prose, raw
+from . import contract, evidence, nodefile, person_review, placement, prose, raw
 from .core import local_lock_path, mutation_lock, posix_rel, sha256_bytes, sha256_file
 from .errors import WriteError
 from .vault import Vault
@@ -320,7 +320,8 @@ def resolve_source(vault: Vault, ref: str, idx, records: raw.Records | None = No
                 source["native_user"] = words  # with the words it cited.
         return source
     p = nodefile.live_locate(vault, value, idx)
-    if p is None or not p.is_file() or placement.space_of(vault, p)[0] not in ("scope", "domain"):
+    if p is None or not p.is_file() or not (
+            placement.space_of(vault, p)[0] in ("scope", "domain") or person_review.profile_note(vault, p)):
         raise WriteError(
             "source must identify a Scope or Domain node or a specific raw round. Check the node title or "
             "ID. For a conversation turn, call cite_round first.")
@@ -401,10 +402,26 @@ def has_domain_raw_violation(vault: Vault, target_path: Path, sources: list[dict
             and any(isinstance(s, dict) and not s.get("id") for s in sources))
 
 
+def profile_violation(vault: Vault, target: Path, sources: list[dict], key: str) -> bool:
+    """Only synthesis and organization can cite profile notes, within the active profile."""
+    if key.startswith(person_review.ORGANIZATION):
+        # A split can carry both original rounds and existing profile-note sources.
+        return (not person_review.profile_note(vault, target) or not person_review.active_profile(vault)
+                or any(s.get("id") and Path(s["path"]).parts[0] != vault.person for s in sources))
+    synthesis = key.startswith(person_review.SYNTHESIS)
+    count = sum(1 for s in sources if s.get("id") and Path(s["path"]).parts[0] == vault.person)
+    if not synthesis and not count:
+        return False
+    return not (synthesis and count and count == len(sources)
+                and person_review.profile_note(vault, target) and person_review.active_law(vault))
+
+
 def approved_blob_matches(vault: Vault, job: dict, entry_rel: str, blob: bytes, idx,
                           records: raw.Records | None = None) -> bool:
     """승인본 blob이 증류 저널의 내용 결속과 필수 출처 인용을 모두 충족하는가(Step 1·Step 2 공통 판정)."""
     if has_domain_raw_violation(vault, vault.root / entry_rel, job.get("sources") or []):
+        return False
+    if profile_violation(vault, vault.root / entry_rel, job["sources"], job["key"]):
         return False
     if not target_matches_bytes(job["target"], Path(entry_rel), blob):
         return False

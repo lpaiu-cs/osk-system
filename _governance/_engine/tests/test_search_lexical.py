@@ -67,6 +67,35 @@ def _assert_parity(vault, queries, locals_list=(None, {"scopes": ["W1", "W2"], "
     assert got_later == exp_later, (got_later, exp_later)
 
 
+def test_person_is_not_in_the_work_corpus():
+    from osk import graph, person_review, search, search_vectors, topology
+    from osk.vault import Vault
+
+    with tempfile.TemporaryDirectory(prefix="osk-search-spaces-") as d:
+        vault = Vault.open(d)
+        work = vault.root / vault.scope / "W1"
+        folder = person_review.law_path(vault).parent
+        for i, title in enumerate(("Alpha", "Beta", "Gamma"), 1):
+            _write_node(work / (title + ".md"), f"261120-010{i}-aaaa", "shared term", title)
+        _write_node(work / "Other.md", "261120-0111-aaaa", "unrelated", "Other")
+        before = search.Searcher(vault).work_search("shared")
+        _write_node(folder / "Preference.md", "261120-0112-aaaa", "personalonly [[Beta]]",
+                    "shared choice", derived=["Beta"])
+        _write_node(folder.parent / "Journal/Diary.md", "261120-0113-aaaa", "personalonly", "journal")
+        idx = graph.Index(vault)
+        assert topology.centrality(vault, idx)[1]["Beta"] > 0
+        for engine in (search.Searcher(vault), _oracle_searcher(vault)):
+            assert engine.work_search("shared") == before
+            assert not engine.work_search("personalonly")
+            assert engine.expand_preview("[[Preference]]") == "[[Preference]]"
+        assert not any(path.is_relative_to(folder.parent)
+                       for _, path, _ in search_vectors._searchable_paths(vault))
+        with mock.patch.object(search_vectors.VectorIndex, "nearest", side_effect=AssertionError):
+            engine = search.Searcher(vault, idx, person_notes=person_review.paths(idx))
+            assert [hit["title"] for hit in engine.view_search("personalonly")] == ["Preference"]
+            assert not engine.view_search("Alpha")
+
+
 def test_parity_and_incremental():
     from osk import contract, core, graph, search
     from osk.vault import Vault
@@ -1070,6 +1099,7 @@ def test_observation_section_excluded_from_bm25_vectors_and_v3_upgrade():
 
 
 if __name__ == "__main__":
+    test_person_is_not_in_the_work_corpus()
     test_parity_and_incremental()
     test_racy_same_size_overwrite()
     test_corrupt_recovery_busy_and_concurrency()

@@ -69,7 +69,7 @@ CLAUDE_FORK_SETTINGS = json.dumps({'forceLoginMethod': 'claudeai', 'hooks': {'Pr
 # MCP, its schema files and the run's own tool outputs, and (3) post-hoc `stream-json` containment
 # auditing (`audit_antigravity_fork`), which allows exactly what the gate allows.
 OSK_MCP_TOOLS = frozenset({
-    'search', 'read_node', 'read_cited', 'overview', 'run_validators',
+    'search', 'search_person', 'read_node', 'read_cited', 'overview', 'run_validators',
     'create_node', 'update_node', 'rename_node', 'move_nodes', 'move_cluster',
     'record_candidate', 'cite_round', 'scope_memory',
 })

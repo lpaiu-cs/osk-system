@@ -17,6 +17,7 @@ from __future__ import annotations
 import functools
 import inspect
 import json
+import os
 import re
 import sys
 import time
@@ -42,7 +43,6 @@ from mcp.types import TextContent  # noqa: E402
 if __name__ == "__main__":
     # The worker runs with -B. Keep library caches, but never read stale OSK
     # bytecode after a same-second edit of the same size.
-    import os
     import tempfile
     sys.pycache_prefix = os.path.join(tempfile.gettempdir(), "osk-mcp-" + os.urandom(12).hex())
 
@@ -52,12 +52,12 @@ if __name__ == "__main__":
 # 쥔다(`osk.epoch`). 그래서 쓰는 모듈은 함수 안이 아니라 여기서 읽는다. 구조 시험의 `late_loads`가 지킨다.
 from osk import (cases, containment, contract, distillation, epoch, graph, health_check, organization, prose, provenance_query,  # noqa: E402
                  raw, rechecks, update_check, validate, write, cluster_gate, node_checks, node_moves, nodefile,
-                 conversation_cite, placement)
+                 conversation_cite, person_review, placement)
 from osk.harness import NAMES, activation, runs as hook_runs  # noqa: E402
 # 도구명이 모듈명을 가린다 — search와 같은 이유로 별칭 import.
 from osk import scope_memory as scope_memory_mod  # noqa: E402
 from osk import search as search_mod  # noqa: E402
-from osk.core import StaleEngineError, posix_rel, sha256_bytes  # noqa: E402
+from osk.core import StaleEngineError, posix_rel, resolve_in_root, sha256_bytes  # noqa: E402
 from osk.vault import Vault  # noqa: E402
 
 def _coerce_names(v):
@@ -315,6 +315,16 @@ def _guard(fn, *a, **kw) -> dict:
 # 전부라는 착각을 깬다 — 이 연결에서 search를 한 번도 부르지 않았으면 새 노드를 세우지 않는다.
 # ponytail: 세션당 한 번이며 그 주제의 검색인지는 가리지 않는다. 노드마다 강제하려면 성공한 생성에서 소비한다.
 _searched = False
+_growth_worker = os.environ.get("OSK_GROWTH_WORKER") == "1"
+_review_job = os.environ.get(person_review.ENV) if _growth_worker else None
+_profile_rechecks = json.loads(os.environ.get(person_review.RECHECKS_ENV, "[]")) if _growth_worker else []
+_organizing_profile = bool(_review_job and _review_job.startswith(person_review.ORGANIZATION))
+_profile_only = _organizing_profile or bool(_review_job and _review_job.startswith(person_review.SYNTHESIS))
+_law_read = None
+_person_searched = None
+# One profile worker. _SEEN tracks the claim alone and excludes metadata and
+# observations. A source needs the revision of the entire file as it was read.
+_profile_reads: dict[str, str] = {}
 SEARCH_FIRST = ("Call search on this topic before creating a node. Look for similar nodes in other scopes "
                 "and in Domain as well (Bylaws §3(8)). You haven’t called search in this session yet. If an "
                 "existing node makes the same claim, use update_node. If you build on its claim, add a "
@@ -326,7 +336,7 @@ SEARCH_FIRST = ("Call search on this topic before creating a node. Look for simi
 @mcp.tool()
 def search(query: str, k: Annotated[int, Field(ge=1, le=50)] = 8,
            session: str | None = None) -> list[dict]:
-    """Search all Spaces by query, excluding cited records and Workbench. One-line summary. title=name (may be stale). Use read_node before applying rules, deciding or citing."""
+    """Search Scope and Domain by query. title=name. Use read_node before relying on a summary."""
     # `session`의 결속 scope가 순위 자질이 된다(시행령 §8 3항 locality). 쓰는 법은 세션 시작
     # 문구가 가르치므로 설명에는 싣지 않는다(상주 예산, validate.SCHEMA_BUDGET).
     global _searched
@@ -335,17 +345,45 @@ def search(query: str, k: Annotated[int, Field(ge=1, le=50)] = 8,
     return hits
 
 
+def _law_current() -> bool:
+    return bool(_law_read and person_review.active_law(_vault()) == _law_read)
+
+
+def _review_current() -> bool:
+    return bool(_review_job and _law_current())
+
+
+def search_person(query: str, k: Annotated[int, Field(ge=1, le=50)] = 8,
+                  session: SkipJsonSchema[str | None] = None) -> list[dict]:
+    """Review query. Read the selected Person statute first. Open relevant results with read_node."""
+    global _person_searched
+    if not _review_current():
+        raise ValueError("Read the active Person statute in full before searching Person.")
+    idx = _idx()
+    searcher = search_mod.Searcher(_vault(), idx, person_notes=person_review.paths(idx))
+    hits = searcher.view_search(query, k)
+    _person_searched = _law_read
+    if _review_job.startswith(person_review.SYNTHESIS):
+        return [{k: hit[k] for k in ("id", "title", "summary")} for hit in hits]
+    return hits
+
+
+if _review_job:
+    mcp.add_tool(search_person)
+
+
 # 에이전트가 거듭 넣는 두 인자를 받는다(#260): `id`는 `name`의 다른 이름이고(본문은 이름과 id를 모두
 # 풀어 읽는다), `session`은 읽기에 쓰이지 않으니 받아서 버린다. 둘 다 발행 스키마에는 싣지 않는다 — 상주
 # 예산(validate.SCHEMA_BUDGET)을 쓰지 않으려는 것이고, 그 밖의 미지 인자는 지금처럼 거부한다.
 @mcp.tool()
 def read_node(name: Annotated[str, Field(validation_alias=AliasChoices("name", "id"))],
               view: str | None = None, session: SkipJsonSchema[str | None] = None) -> dict:
-    """name→full text + hash for expect_hash. Partial view (no hash): outline, start:end (0-based, end
-    excluded) or quote with context for old_text."""
+    """Read by name or ID. view=full returns text + hash for replacement. Profile notes in Person synthesis
+    default to main_prose. All other reads default to full. Partial views: main_prose, outline, start:end
+    (0-based, end excluded), or quote with context. view_hash works for distill.sources, never expect_hash."""
     if view is not None and (not isinstance(view, str) or not view):
-        return {"error": ("Set view to outline, start:end (zero-based character offsets in the body, excluding end), or a "
-                          "quote from the body")}
+        return {"error": ("Set view to full, main_prose, outline, start:end (zero-based, end excluded), "
+                          "or a quote from the body")}
     idx = _idx()
     # 동명 노드는 **고르지 않는다** — id 갈래(아래)와 같은 규율이다. 구판은
     # 이름 갈래에만 이 방어가 없어, 쓰기 통로가 "어느 것인지 정해지지 않는다"고
@@ -403,7 +441,25 @@ def read_node(name: Annotated[str, Field(validation_alias=AliasChoices("name", "
     # 이름이고, id는 대장·서명·사건부의 동일성으로 남는다.
     h = sha256_bytes(raw)
     _SEEN[n.id] = rechecks.state(raw)
-    return _read_payload(hit[0], _vault().root, n, h, view, idx)
+    profile = _profile_only and person_review.profile_note(_vault(), hit[0])
+    if view == "full":
+        view = None
+    elif profile and not _organizing_profile and view is None:
+        view = "main_prose"
+    result = _read_payload(hit[0], _vault().root, n, h, view, idx)
+    if profile and "body" in result:
+        _profile_reads[n.id] = h
+    if (_review_job or _profile_rechecks) and view is None and hit[0] == person_review.law_path(_vault()):
+        global _law_read
+        _law_read = h
+        if _review_current():
+            base = hit[0].parent
+            has_branches = base.name == person_review.PROFILE and any(
+                kind == ("person", person_review.PROFILE) and path.parent != base and placement.is_hub(path)
+                for path, kind in idx.names.values())
+            tree = organization.hub_tree(_vault(), base, idx) if has_branches else ""
+            result["person_brief"] = person_review.brief(idx, _review_job, tree=tree)
+    return result
 
 
 def _hub_preview(idx, path: Path, body: str) -> dict:
@@ -415,6 +471,15 @@ def _hub_preview(idx, path: Path, body: str) -> dict:
 
 
 def _read_payload(path: Path, root: Path, n: contract.Node, h: str, view: str | None, idx) -> dict:
+    if view == "main_prose":
+        # Preserve the original passage for anchored edits. Only a recognized final
+        # observations section can be elided. Its range remains directly readable.
+        body, tail = prose.split_observations(n.body)
+        result = {"name": path.stem, "id": n.id, "view_hash": "view:" + h,
+                  "partial": True, "body": body}
+        if tail:
+            result["observations_view"] = f"{len(body)}:{len(n.body)}"
+        return result
     if view is not None:
         part = _node_view(n.body, view)
         extra = _hub_preview(idx, path, part["body"]) if "body" in part else {}
@@ -683,22 +748,57 @@ def published_tools() -> list[dict]:
 @mcp.tool()
 def run_validators(session: SkipJsonSchema[str | None] = None) -> dict:
     """Check IDs, topology, ledger and parsing. Read-only."""
-    return validate.run(_vault(), published_tools)
+    return validate.run(_vault(), published_tools, person_tool=bool(_review_job))
 
 
 # ── 쓰기 (osk.write 단일 통로) ───────────────────────────────────────────
+
+_REVIEW_REQUIRED = {"ok": False, "violations": ["Use the active law and the current review's distill key."]}
+
+
+def _review_request(distill) -> bool:
+    key = (distill or {}).get("key") or (distill or {}).get("resume")
+    return isinstance(key, str) and key.startswith(_review_job + ":") and len(key) > len(_review_job) + 1
+
+
+def _assigned_recheck(idx, path, refs) -> bool:
+    if not refs or not _profile_rechecks:
+        return False
+    nid = idx.node(path).id
+    return all((t := rechecks.target(ref, idx)) and [nid, t[0]] in _profile_rechecks for ref in refs)
+
+
+def _with_read_revisions(distill: dict) -> dict:
+    """Expand bare profile IDs using the last passage returned in this review."""
+    refs = distill.get("sources")
+    if not _profile_reads or not isinstance(refs, list):
+        return distill
+    return {**distill, "sources": [
+        {"ref": ref, "hash": _profile_reads[ref]} if isinstance(ref, str) and ref in _profile_reads else ref
+        for ref in refs]}
+
 
 @mcp.tool()
 def create_node(title: Title, summary: Summary, body: str, drafter: Drafter,
                 session: str | None = None, space: str | None = None,
                 edges: Edges | None = None, settle: str | None = None,
                 distill: dict | None = None) -> dict:
-    """Run search first. Unique title=filename=name, body=full text, drafter=model, never harness.
-    space=cluster path (00_Scope/W1, see overview), default primary scope. Other scopes add bindings.
-    session=hook project key, never chat ID. derived-from=node titles (other sources: # Observations,
-    distilled rounds: ledger), conflicts=open case ID. settle=kept evict rid. distill={key,sources,hub?}.
+    """Run search first. Unique title=filename=name, body=full text, drafter=model.
+    space=cluster path (default primary scope). session=hook project key. derived-from=node titles.
+    conflicts=open case ID. settle=kept evict rid. distill={key,sources,hub?} logs turns.
     Retry unchanged until distillation.status=complete."""
-    if not _searched:
+    folder = resolve_in_root(_vault(), space) if _growth_worker and space else None
+    in_person = folder and folder.is_relative_to(_vault().root / _vault().person)
+    if _profile_only and not in_person:
+        return _REVIEW_REQUIRED
+    if in_person:
+        if not person_review.contains(_vault(), folder) or _person_searched != _law_read or not _review_current():
+            return {"ok": False, "violations": ["Read the active Person statute and call search_person first."]}
+        if distill is not None or not (_organizing_profile and title == folder.name):
+            if not _review_request(distill):
+                return _REVIEW_REQUIRED
+            distill = _with_read_revisions(distill)
+    elif not _searched:
         return {"ok": False, "violations": [SEARCH_FIRST]}
     if distill is not None:
         return _guard(distillation.create_node, _vault(), distill, title=title,
@@ -724,6 +824,23 @@ def update_node(name: Annotated[str, Field(validation_alias=AliasChoices("name",
     old_text→new_text: no hash. Full body: expect_hash. Edge deltas: no read. settle, distill as in
     create_node. Resume: {resume:key}. Reaffirm: {key,sources,covered_by} (unique 10..200 chars in body,
     existing hub, no edits)."""
+    if _growth_worker:
+        idx = _idx()
+        target = idx.locate(name)
+        law = person_review.law_path(_vault())
+        in_person = target and target[1][0] == "person"
+        if _profile_only and not in_person:
+            return _REVIEW_REQUIRED
+        if in_person:
+            if target[0] == law or not person_review.contains(_vault(), target[0].parent) or not _law_current():
+                return _REVIEW_REQUIRED
+            if not _review_job:
+                if distill is not None or not _assigned_recheck(idx, target[0], rechecked):
+                    return _REVIEW_REQUIRED
+            elif distill is not None or not _organizing_profile:
+                if not _review_request(distill):
+                    return _REVIEW_REQUIRED
+                distill = _with_read_revisions(distill)
     if distill is not None:
         # 주지 않은 `rechecked`는 싣지 않는다 — 요청 결속이 이 인자 이전의 작업과 같게 남는다
         extra = {} if rechecked is None else {"rechecked": rechecked}

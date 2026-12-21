@@ -14,7 +14,7 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
-from . import core, distillation, evictions, graph, growth_ledger, organization, rechecks, placement
+from . import core, distillation, evictions, graph, growth_ledger, organization, person_review, person_synthesis, rechecks, placement
 from .vault import Vault
 
 
@@ -129,17 +129,49 @@ def completed(vault: Vault, key: str, rows: list[dict], idx: graph.Index, par=No
     return row
 
 
+def _growth_rechecks(vault: Vault, idx: graph.Index, rows):
+    """Filter both ends before grouping claims or reading Git diffs. Manual checks keep all pairs."""
+    profile = None
+
+    def include(hit):
+        nonlocal profile
+        if not hit or hit[1][0] != "person":
+            return True
+        if profile is None:
+            profile = set(person_review.paths(idx)) if person_review.active_law(vault) else set()
+        return hit[0] in profile
+
+    pairs, claims, pending = rechecks.classify(vault, idx, growth_rows=rows, include=include)
+    if profile:
+        statute = person_review.law_path(vault).stem
+        for item in pairs + claims:
+            sources = item.get("citing_nodes") or [item["node"]]
+            target = idx.by_id.get(item.get("target_key", item["key"]).partition("#")[0])
+            if (target and target[0] in profile) or any(idx.nodes[name][0] in profile for name in sources):
+                item["statute"] = statute
+    return pairs, claims, pending
+
+
 def _recheck_jobs(vault: Vault, idx: graph.Index, scope: str | None = None,
                   growth_rows: list[dict] | None = None) -> list[dict]:
     """근거 재검토 후보를 작업으로 낸다(시행령 §7 2항). `scope`를 주면 그 scope의
     노드만 — Stop fork는 원 대화의 scope만 다룬다(Mechanism §9-4 3항)."""
-    items, pending = rechecks.candidates(vault, idx, growth_rows=growth_rows)
-    return [] if pending else [
-        {"key": f"recheck:{i['id']}:{i['key']}", "node": i["node"], "target": i["target"],
-         "why": i["why"], "cascade": i["cascade"], "next": i["next"], "id": i["id"],
-         "target_key": i["key"], "node_state": i["node_state"], "target_state": i["target_state"],
-         **({"previous_deferral": i["deferred"]} if "deferred" in i else {})}
-        for i in items if "escalated" not in i and (scope is None or i["scope"] == scope)]
+    items, _, pending = _growth_rechecks(vault, idx, growth_rows)
+    if pending:
+        return []
+    jobs = []
+    for i in items:
+        if "escalated" in i or (scope is not None and i["scope"] != scope):
+            continue
+        job = {"key": f"recheck:{i['id']}:{i['key']}", "node": i["node"], "target": i["target"],
+               "why": i["why"], "cascade": i["cascade"], "next": i["next"], "id": i["id"],
+               "target_key": i["key"], "node_state": i["node_state"], "target_state": i["target_state"]}
+        if "deferred" in i:
+            job["previous_deferral"] = i["deferred"]
+        if "statute" in i:
+            job["statute"] = i["statute"]
+        jobs.append(job)
+    return jobs
 
 
 def _with_change(vault: Vault, jobs: list[dict], idx: graph.Index) -> list[dict]:
@@ -167,7 +199,7 @@ def pick_recheck_claims(vault: Vault, idx: graph.Index, limit: int,
     rows = growth_ledger.or_read(vault, rows)
     tried = {j["key"]: r["rid"] for r in rows if r.get("kind") == "plan"
              for j in r.get("recheck_claim_jobs", []) if isinstance(j, dict) and "key" in j}
-    claims, pending = rechecks.claim_candidates(vault, idx, growth_rows=rows)
+    _, claims, pending = _growth_rechecks(vault, idx, rows)
     if pending:
         return []
     return sorted(claims, key=lambda j: (tried.get(j["key"], ""), j["key"]))[:limit]
@@ -199,7 +231,8 @@ def recheck_status(vault: Vault, job: dict, idx: graph.Index,
     return {"status": "pending"}
 
 
-def plan_locked(vault: Vault, limit: int, rows: list[dict] | None = None) -> dict:
+def plan_locked(vault: Vault, limit: int, rows: list[dict] | None = None, *,
+                request_person: bool = False) -> dict:
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MAX_LIMIT:
         raise ValueError(f"limit must be between 1 and {MAX_LIMIT}")
     idx, rows = node_index(vault), growth_ledger.or_read(vault, rows)
@@ -313,6 +346,7 @@ def plan_locked(vault: Vault, limit: int, rows: list[dict] | None = None) -> dic
     eviction_jobs.sort(key=lambda j: (attempts.get(j["of"], ""), j["of"]))
     eviction_jobs = eviction_jobs[:limit]
     return {"candidates": candidates, "organization_jobs": organization_jobs, "eviction_jobs": eviction_jobs,
+            "person_jobs": person_synthesis.pending(vault, idx, rows, requested=request_person),
             "recheck_claim_jobs": pick_recheck_claims(vault, idx, limit, rows=rows),
             "recheck_jobs": pick_rechecks(vault, idx, limit, rows=rows), "source_count": len(sources),
             "cluster_count": len(clusters), "domain_count": len(domains),
@@ -428,12 +462,22 @@ def select_work(planned: dict, limit: int, rows: list[dict]) -> None:
     if lead is not None:
         order.remove(lead)
         order.insert(0, lead)
+    # Keep the active profile in a dedicated worker, including when it is one of
+    # several scopes in the shared organization queue.
+    if lead == "person_jobs" or (lead == "organization_jobs"
+                                 and planned[lead][0]["key"].startswith(person_review.ORGANIZATION)):
+        order, limit = [lead], 1
+    else:
+        order.remove("person_jobs")
     selected = {key: [] for key in growth_ledger.QUEUES}
     work_order = []
     for _ in range(limit):
         for key in order:
             if len(selected[key]) < len(planned[key]):
-                selected[key].append(planned[key][len(selected[key])])
+                job = planned[key][len(selected[key])]
+                if work_order and key == "organization_jobs" and job["key"].startswith(person_review.ORGANIZATION):
+                    continue
+                selected[key].append(job)
                 work_order.append({"queue": key, "index": len(selected[key]) - 1})
                 order.remove(key)
                 order.append(key)

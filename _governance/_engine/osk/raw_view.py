@@ -237,13 +237,17 @@ def _fitted(entries: list[dict], terms: list[str], budgets: dict, split: bool, o
             text = (text[:room - 1] + "…" if terms else
                     text[:room // 2 - 1] + "…\n" + text[-(room - room // 2 - 1):])
             clipped += 1
-        selected.append(label + text)
+        selected.append((entry["event"], label + text))
         used[side] += len(label) + len(text) + 2
-    return selected, clipped
+    # Priority determines what fits. Read the surviving dialogue in source order,
+    # including separate paragraphs of the same user's message.
+    if not terms:
+        selected.sort()
+    return [text for _, text in selected], clipped
 
 
 def project(chunk: str, max_chars: int = MAX_CHARS, query: str | None = None,
-            *, sides: tuple[int, int] | None = None) -> dict:
+            *, sides: tuple[int, int] | None = None, summarized: bool = False) -> dict:
     """Prioritize user input and final answer; search omitted evidence on demand.
 
     This is a selection view, never a claim of exhaustive review. A query searches
@@ -258,6 +262,10 @@ def project(chunk: str, max_chars: int = MAX_CHARS, query: str | None = None,
         raise ValueError("query must contain 1..200 characters")
     terms = query.split() if query else []
     entries, omitted = _entries(chunk, terms)
+    if summarized:
+        for entry in entries:
+            if entry["kind"] == "assistant":
+                entry["kind"] = "assistant - summarized"
     if not sides and not terms:
         budgets = _shares(entries, budget)
     selected, clipped = _fitted(entries, terms, budgets, bool(sides) or not terms, omitted)

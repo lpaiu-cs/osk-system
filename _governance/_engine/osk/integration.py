@@ -717,19 +717,20 @@ def _landing_notes(vault: Vault, s: dict, st: dict, scope: str | None) -> str:
     return text
 
 
-# #491 Step 2b: 출처 원장(_ledger/provenance.jsonl) 기반 증명, covered_by 0바이트 재확인, 2칸 관측 문법.
-_OBSERVATION_RULES = (
-    "The turn under review may predate the current node. Add older facts only as dated history. Never use "
-    "them to replace, weaken, or reorder current claims. If the sequence is unclear, defer. The provenance "
-    "ledger (`_ledger/provenance.jsonl`) automatically records raw rounds in distill.sources. You do not "
-    "need a `# Observations` line for every round. derived-from accepts only nodes. To reaffirm a decision "
-    "already in the body without rewriting it, call `update_node(name=..., distill={key, sources, "
-    "covered_by})` with a unique 10..200 character excerpt from main_prose. This records the decision "
-    "without changing the body. For key observations, use the two-column format ``- date · `coordinate` — "
-    "what the turn showed (about 50 characters)`` at the end of the node. Do not include the legacy "
-    "supports|conditional|counterexample column. Append to the existing `# Observations` section if "
-    "present. Include any interpretation in the same line. Use the coordinate returned by recall or "
-    "citation as inline code, never a link (`42cf0fc0#1`, `42cf0fc0#41–42`, `42cf0fc0#12,45–47,88`). "
+# Both in-chat and independent reviews use the same ledger and mutation contract.
+CITE_GUIDANCE = "If the reply affects the interpretation, preserve that context in cite_round(note=...). "
+OBSERVATION_RULES = (
+    "Explain what the evidence adds, why and when it holds. Read each exchange together. "
+    "Distinguish a concern from what was measured and on which subject. "
+    "Reconsider earlier interpretations. "
+    "Keep older facts dated and never replace, weaken or reorder a current claim with an older one. "
+    "Defer if chronology is unclear. For a small change use update_node(old_text=..., new_text=...). "
+    "The ledger (_ledger/provenance.jsonl) keeps distill.sources. Use read_cited(node=...) when needed. "
+    "Keep turn lists out of prose. Link source notes via derived-from without retelling them. "
+    "If the same claim with the same limits "
+    "is merely reaffirmed, pass update_node(name=..., distill={key, sources, covered_by}) with a unique "
+    "10..200 character excerpt from main_prose. Keep external sources and essential examples in a trailing "
+    "`# Observations` section. Use one line per highlight, e.g. ``- YYYY-MM-DD · `42cf0fc0#1` — finding``. "
 )
 
 
@@ -752,7 +753,7 @@ def _turn_notes(st: dict, stored: list, offline: bool, harness: str, conversatio
                  "context is essential. Do not read the whole conversation. Use cite_round(conversation=\""
                  f"{harness}/{conversation_id}\", turn=<turn ID>) only for turns containing knowledge to "
                  "preserve in a node. Use the returned round_ref in distill.sources to complete the "
-                 "provenance ledger and the hub Link. Use covered_by to reaffirm existing text.\n")
+                 "provenance ledger and the hub Link.\n")
     elif turns:
         # The reviewer usually holds these turns, but not after a compaction: one call reads
         # the range (#219). Citing is the only vault write of dialogue, and only for evidence a
@@ -765,9 +766,11 @@ def _turn_notes(st: dict, stored: list, offline: bool, harness: str, conversatio
                  "Cite only turns in this range that contain knowledge to preserve in a node. Use "
                  f"cite_round(conversation=\"{harness}/{conversation_id}\", quote=<short excerpt of that "
                  "turn's user utterance> or turn=<short returned by read_cited>). Use the returned "
-                 "round_ref in distill.sources to complete the provenance ledger and the hub Link. Use "
-                 "covered_by to reaffirm existing text. If nothing in this range is worth keeping, close it "
+                 "round_ref in distill.sources to complete the provenance ledger and the hub Link. "
+                 "If nothing in this range is worth keeping, close it "
                  "with no_value.\n")
+    if turns and not st.get("repair"):
+        text += CITE_GUIDANCE
     return text
 
 
@@ -851,7 +854,7 @@ def prompt(vault: Vault, harness: str, conversation_id: str, *, include_organiza
     if developer.enabled_for(vault, s):
         # The start can advance without changing through. Bind the command to the exact range.
         st["feedback_id"] = review_feedback.window_id(st["key"], st["pending_refs"])
-    text += (_OBSERVATION_RULES + _turn_notes(st, stored, offline, harness, conversation_id) + _stored_notes(stored)
+    text += (OBSERVATION_RULES + _turn_notes(st, stored, offline, harness, conversation_id) + _stored_notes(stored)
              + _ack_notes(vault, harness, conversation_id, st))
     if hint := display.instruction(vault, s, st["through"]):
         st["optional_fields"] = hint
