@@ -211,6 +211,9 @@ the commands below. **An apply command may change files on its first run.**
    failures. The two checks add about half a minute on a vault of 2,600 notes.
    Allow more time for larger vaults.
 
+   When crossing into v7, include the [Person review](#person-review) notice once
+   after the final update. Preserve any earlier stop, refusal or exclusion.
+
 8. **Offer an optional check once.** When the final report has
    `post_update.offer_usage_check` set to `true`, ask `post_update.question`
    in the user's language. The updater leaves this question to the agent.
@@ -708,33 +711,42 @@ people ask about most:
 
 ## Person review
 
-This feature is in v7 development. It is independent of developer feedback.
-Use the Person folder shown by this vault. In a new vault it is `00_Person`.
+In v7, existing conversation reviews can remember one-off experiences alongside
+project work. Periodic reviews compare experiences, revise interpretations and
+organize notes. The first eligible single-chat review prepares the profile.
+Keep app settings, review schedules and developer feedback unchanged.
 
-- On an explicit request, look for `사용자상-law` in `사용자상`. When this folder is absent,
-  an existing `선호-law` in `선호` continues to cover conversation reviews only.
-  Confirm a transition and its scope before creating the new folder. Its presence
-  disables fallback to the older facet. Do not move existing notes automatically.
-  Read the statute before any personal notes. Preserve existing restrictions and refusals.
-  If missing, show the user a proposed statute in their language. Explain the observations,
-  the tentative interpretations, exclusions, and sharing through vault sync. The user
-  decides whether to activate it. Never infer consent from enabling a different feature.
-- Once the user has confirmed the text, use normal OSK tools. Run `search` first,
-  check the facet hub directly for existing titles, and if needed create the `사용자상` hub
-  before the `사용자상-law` node in that same folder. Link the statute from the hub.
-  Put `활성 선언 · 사용자상 검토` on its own first content line after the optional
-  heading that matches the statute title. Use the agreed text. The marker belongs to the statute and
-  grants no authority to act. Do not activate a different facet or backfill old chats.
-- To stop, remove the declaration with an ordinary anchored edit and keep the rest.
-  For a direct question about saved preferences, consult the statute, the hub and
-  the requested notes by name. Respect a refusal and the limits on existing records.
-- An active statute enables `search_person` during a single conversation review
-  and during dedicated synthesis or organization of `사용자상`. Use ordinary `search`
-  for projects, shared knowledge, journals, writing and memos. Open the matching
-  record with `read_node`. A result marked `hypothesis` suggests a possible expectation.
-  It cannot authorize an action. Do not paste the Person collection into the conversation,
-  another Space or an agent configuration. See [search](person-search.md) and
-  [the review workflow](person-review.md).
+After a fresh v7 install or an upgrade to v7, explain this once in the user's
+language alongside the app report. Say where observations and interpretations
+are stored, that they follow vault sync, and how to ask what OSK remembers,
+see why, correct it, exclude a topic, stop or resume. Check existing settings
+before reporting that a review is active.
+
+- Use this vault's Person folder (normally `00_Person`). Read `사용자상-law`
+  in full first, then the `사용자상` hub. If the folder is absent, a previous
+  `선호-law` in `선호` still governs conversation reviews only. Preserve its
+  scope. Leave unrelated journals, writing and commissioned records in place.
+  A name collision or unreadable statute calls for clarification before using
+  that space. An installation, update or lookup never creates the profile.
+- For “What do you know about me?” follow hub links with `read_node`, even
+  when review is stopped. Distinguish the user's words from inferences.
+  For “Why?”, follow `derived-from` to the underlying notes and use
+  `read_cited(node=...)` for their original turns. Show only the requested
+  material. When the user corrects an inference, update the affected passage
+  and summary, then follow the existing dependent-claim recheck procedure.
+- For exclusions or a stop, apply the user's instruction to that statute
+  with `update_node`. Keep the statute and its restrictions. Remove the first
+  content line `활성 선언 · 사용자상 검토` to stop. Record a refusal even before
+  first review. If needed, use `overview`, `search` and `create_node` to create
+  the hub, then an inactive statute next to it using Bylaws §4(11), and link
+  them. Leave existing notes for the user to decide about. On explicit resume
+  restore the declaration immediately under the title. OSK records the new
+  start time. Never collect the skipped interval.
+- Use `search` for work, journals, writing and memos. A `hypothesis` is a
+  tentative interpretation and grants no permission to act. Only assigned
+  conversation, synthesis and profile organization reviews get `search_person`.
+  Read the current statute in full on that connection before using it.
+  See [search](person-search.md) and [the review workflow](person-review.md).
 
 ## Turn a feature on or off
 

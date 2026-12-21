@@ -38,13 +38,9 @@ class QueueCases:
                                                content=[dict(type='text',text=reply)]))])
             path.write_text(''.join(json.dumps(r) + chr(10) for r in rows), encoding='utf8')
             assert conversation_capture.capture(VAULT, 'claude', 'two', str(path), 'two', space='00_Scope/W1')['ok']
-            law = person_review.law_path(VAULT)
-            law.parent.mkdir()
-            sample = (VAULT.root / '00_Scope/W1/W1.md').read_text(encoding='utf8')
-            law.write_text(sample.split('# W1')[0].replace('zzzz-w1ix','zzzz-p113')
-                           + person_review.DECLARATION, encoding='utf8')
             job = integration.prompt(VAULT, 'claude', 'two', include_organization=False)
             plan = {'scope_jobs':[job]}
+            assert not (VAULT.root / VAULT.person / person_review.PROFILE).exists()
             assert growth._short_dialogue(VAULT, dict(plan, work_context='stop:W1')) is None
             subset = {'scope_jobs':[dict(job,pending_refs=job['pending_refs'][1:])]}
             [second] = growth._short_dialogue(VAULT, subset)
@@ -54,7 +50,8 @@ class QueueCases:
                 assert growth._short_dialogue(VAULT, {'scope_jobs':[dict(job,pending_refs=job['pending_refs'] * 2)]}) is None
             old = time.time() - conversation_capture.ENDED_AFTER - 60
             os.utime(path, (old,old))
-            check = "received=json.loads(text.splitlines()[-1])['scope_jobs'][0]['dialogue']; "
+            check = "import os; assert os.environ['OSK_PERSON_REVIEW']==p['scope_jobs'][0]['key']; "
+            check += "received=json.loads(text.splitlines()[-1])['scope_jobs'][0]['dialogue']; "
             check += "assert [r['turn'] for r in received]==['u0','u1']; "
             check += "assert 'Checked the first.' in received[0]['text'] and 'The second too.' in received[1]['text']"
             worker = packet_worker(check).replace('sys.stdin.read();', 'text=sys.stdin.read();')
@@ -62,6 +59,7 @@ class QueueCases:
             assert run['state']=='complete', run
             audit = (VAULT.root / run['output'] / 'prompt.txt').read_text(encoding='utf8')
             assert 'dialogue' in audit and 'search_person' in audit and 'Read each one with' not in audit
+            assert person_review.active_profile(VAULT)
             assert 'The second too.' not in audit and 'Checked the first.' not in audit
             assert 'The second too.' not in growth_ledger.ledger_path(VAULT).read_text(encoding='utf8')
             assert 'dialogue' not in job
@@ -436,7 +434,7 @@ class QueueCases:
                                       content=[dict(type='text', text='Rechecking B')]))]
             path.write_text(''.join(json.dumps(r) + chr(10) for r in rows), encoding='utf8')
             assert conversation_capture.capture(VAULT, 'claude', sid, str(path), sid, space='00_Scope/W1')['ok']
-            law = person_review.law_path(VAULT)
+            law = VAULT.root / VAULT.person / '선호/선호-law.md'
             law.parent.mkdir()
             original = (VAULT.root / '00_Scope/W1/W1.md').read_text(encoding='utf8')
             template = original.split('# W1')[0].replace('zzzz-w1ix', 'zzzz-p111')

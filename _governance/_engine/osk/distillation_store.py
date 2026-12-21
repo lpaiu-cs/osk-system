@@ -9,6 +9,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import os
 from pathlib import Path
 
 from . import contract, evidence, nodefile, person_review, placement, prose, raw
@@ -404,6 +405,13 @@ def has_domain_raw_violation(vault: Vault, target_path: Path, sources: list[dict
 
 def profile_violation(vault: Vault, target: Path, sources: list[dict], key: str) -> bool:
     """Only synthesis and organization can cite profile notes, within the active profile."""
+    # A conversation spanning installation or restart still needs all its turns for Scope.
+    # Reuse the native turn identity already resolved from each citation.
+    refs = os.environ.get(person_review.REFS_ENV)
+    if refs and key.startswith(os.environ.get(person_review.ENV, "") + ":") and person_review.contains(vault, target.parent):
+        allowed = set(json.loads(refs))
+        if any(s.get("native", s["ref"]) not in allowed for s in sources):
+            return True
     if key.startswith(person_review.ORGANIZATION):
         # A split can carry both original rounds and existing profile-note sources.
         return (not person_review.profile_note(vault, target) or not person_review.active_profile(vault)

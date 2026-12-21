@@ -390,7 +390,8 @@ def _verify_citations(vault: Vault, job: dict, node, idx, records: raw.Records |
         raise write.WriteError("target provenance is incomplete; pending")
 
 
-_PROFILE_ERR = "Cite profile notes only within the active 사용자상 facet during synthesis or organization"
+_PROFILE_ERR = ("Use only assigned profile turns (person_refs when present). Cite profile notes only "
+                "within the active 사용자상 facet during synthesis or organization.")
 
 
 def _verify(vault: Vault, job: dict, idx=None, *, require_provenance: bool = True,

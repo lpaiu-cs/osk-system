@@ -1,14 +1,121 @@
 """Exercise the actual growth, distillation, recheck and ACK paths on a small profile."""
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from osk import (contract, core, distillation, graph, growth, growth_ledger, growth_plan,
-                 growth_reviews, person_review, person_synthesis, raw, rechecks, validate, write)
+from osk import (contract, conversation_capture, conversation_cite, core, distillation, graph, growth,
+                 growth_ledger, growth_plan, growth_reviews, integration, person_review, person_setup,
+                 person_synthesis, raw, rechecks, search, update_state, validate, write)
 from osk.vault import Vault
+
+
+class Defaults(unittest.TestCase):
+    def setUp(self):
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        self.v = v = Vault.open(Path(home.name) / "test")
+        validate.make_mini_vault(v, v.root)
+        self.folder = v.root / v.person / person_review.PROFILE
+        self.space = self.folder.relative_to(v.root).as_posix()
+        self.job = dict(key="scope-review-sample", pending_refs=["native:claude:lunch:u1"])
+
+    def prepare(self, **plan):
+        with core.mutation_lock(self.v):
+            return person_setup.prepare_locked(self.v, plan or {"scope_jobs": [self.job]})
+
+    def test_only_real_eligible_work_starts_review(self):
+        v = self.v
+        self.assertFalse(self.prepare(scope_jobs=[]))
+        self.assertFalse(self.prepare(scope_jobs=[self.job, self.job]))
+        self.assertFalse(self.prepare(scope_jobs=[dict(self.job, repair={"resumed": True})]))
+        self.assertFalse(self.prepare(scope_jobs=[dict(self.job, capture_error="missing")]))
+        self.assertFalse(self.prepare(scope_jobs=[self.job], candidates=[{"key": "other"}]))
+        growth_plan.plan(v, 1)
+        search.Searcher(v).work_search("lunch")
+        self.assertFalse(self.folder.exists())
+        self.assertEqual(self.prepare(), self.job["key"])
+        law = person_review.law_path(v)
+        self.assertTrue(person_review.active_profile(v))
+        original = law.read_bytes()
+        self.assertIn("[[사용자상-law]]", (self.folder / "사용자상.md").read_text("utf8"))
+        self.assertIn("하나의 글에는 하나의 해석.", contract.parse(law).body)
+        self.assertIn("## 등기\n\n위임 없음.", contract.parse(law).body)
+        self.assertTrue(self.prepare())
+        self.assertEqual(law.read_bytes(), original)
+        write.update_node(v, law.stem, old_text="## 금지", new_text="## 금지\n\n여행 제외")
+        changed = law.read_bytes()
+        self.assertTrue(self.prepare())
+        self.assertEqual(law.read_bytes(), changed)
+
+    def test_legacy_stop_and_existing_writing_are_preserved(self):
+        v = self.v
+        legacy = v.root / v.person / "선호"
+        legacy.mkdir()
+        write.create_node(v, "선호", "개인 기록", "# 선호", "agent", space=f"{v.person}/선호")
+        write.create_node(v, "선호-law", "중지", "중지", "agent", space=f"{v.person}/선호")
+        law = legacy / "선호-law.md"
+        before = law.read_bytes()
+        self.assertFalse(self.prepare())
+        self.assertFalse(self.folder.exists())
+        self.assertEqual(law.read_bytes(), before)
+        self.folder.mkdir()
+        self.assertFalse(self.prepare())
+        original = self.folder / "기존 에세이.md"
+        original.write_text("원문", "utf8")
+        self.assertFalse(self.prepare())
+        self.assertEqual(list(self.folder.iterdir()), [original])
+        self.assertEqual(original.read_text("utf8"), "원문")
+
+    def test_update_and_restart_cut_off_only_profile_turns(self):
+        v = self.v
+        path = v.root / "lunch.jsonl"
+        rows = []
+        def at(i):
+            return f"2026-12-21T10:0{i}:00+09:00"
+        for i, text in enumerate(["Old request", "I had stew", "I had a meeting"], 1):
+            rows += [dict(sessionId="lunch", type="user", uuid=f"u{i}", timestamp=at(i),
+                          message=dict(role="user", content=text)),
+                     dict(sessionId="lunch", type="assistant", uuid=f"a{i}", timestamp=at(i),
+                          message=dict(role="assistant", id=f"a{i}", stop_reason="end_turn",
+                                       content=[dict(type="text", text="OK")]))]
+        path.write_text("".join(json.dumps(r) + "\n" for r in rows), "utf8")
+        self.assertTrue(conversation_capture.capture(v, "claude", "lunch", str(path), "lunch",
+                                                     space=f"{v.scope}/W1")["ok"])
+        self.job = integration.prompt(v, "claude", "lunch", include_organization=False)
+        refs = self.job["pending_refs"][:]
+        for i, version in enumerate(["v6.4.4", "v7.0.0", "v7.0.1"], 1):
+            core.ledger_append(update_state.journal_path(v), dict(kind="done", version=version, at=at(i)))
+        self.assertFalse(self.prepare(scope_jobs=[dict(self.job, pending_refs=refs[:1])]))
+        self.assertFalse(self.folder.exists())
+        key = self.prepare()
+        self.assertEqual(key, self.job["key"])
+        self.assertEqual(self.job["pending_refs"], refs)
+        self.assertEqual(self.job["person_refs"], refs[1:])
+        args = dict(title="Lunch", summary="A single meal", body="The user had stew.", drafter="agent",
+                    space=self.space)
+        old, meal = [conversation_cite.cite(v, "claude/lunch", turn=t)["round_ref"] for t in ("u1", "u2")]
+        with mock.patch.dict(os.environ, {person_review.ENV: key, person_review.REFS_ENV: json.dumps(refs[1:])}):
+            with self.assertRaises(write.WriteError) as rejected:
+                distillation.create_node(v, dict(key=key + ":old", sources=[old]), **args)
+            self.assertIn("person_refs", " ".join(rejected.exception.violations))
+            made = distillation.create_node(v, dict(key=key + ":meal", sources=[meal]), **args)
+            self.assertTrue(made["ok"], made)
+        law = person_review.law_path(v)
+        write.update_node(v, law.stem, old_text=person_review.DECLARATION, new_text="중지")
+        self.assertFalse(self.prepare())
+        self.assertFalse(person_synthesis.pending(v, graph.Index(v), [], requested=True))
+        self.assertFalse(search.Searcher(v).work_search("stew"))
+        self.assertTrue(write.update_node(v, "Lunch", old_text="stew", new_text="kimchi stew")["ok"])
+        with mock.patch.object(core, "now_iso", return_value=at(3)):
+            write.update_node(v, law.stem, old_text="중지", new_text=person_review.DECLARATION)
+        self.assertTrue(self.prepare())
+        self.assertEqual(self.job["person_refs"], refs[2:])
+        self.assertIn("kimchi stew", (self.folder / "Lunch.md").read_text("utf8"))
 
 
 class Synthesis(unittest.TestCase):

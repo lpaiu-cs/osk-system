@@ -16,7 +16,7 @@ import tempfile
 import time
 
 from . import (conversation_cite, core, growth_ledger, growth_plan, growth_reviews, harness as adapters,
-               integration, organization, person_review, person_synthesis, raw_view,
+               integration, organization, person_review, person_setup, person_synthesis, raw_view,
                rechecks, conversation_review, review_feedback, worker_metrics, worker_preflight, worker_process,
                worker_usage)
 from ._portalock import lock_exclusive, unlock
@@ -56,7 +56,7 @@ def _reading_plan(planned: dict) -> dict:
     # Keep the full manifest on disk for verification. Repeated hook instructions,
     # all-history refs and prior ACK bodies are not new work for the model.
     fields = {"harness", "conversation_id", "conversation", "session", "space", "through", "key",
-              "pending_refs", "remaining_rounds", "capture_error", "failed_rounds",
+              "pending_refs", "person_refs", "remaining_rounds", "capture_error", "failed_rounds",
               "interrupted_rounds", "inherited_rounds", "coverage", "repair",
               "previous_distillations", "proof_discovery", "scope_recovery", "optional_fields",
               "capture_recovery", "raw_review", "hub_tree", "range", "rewind_context"}
@@ -150,7 +150,7 @@ _QUEUE_RULES = (
 )
 _PERSON_RULE = (
     "` — only under the facet's active statute: "
-    "read its `<facet>-law` node first, and defer if none is active (Bylaws §4 8).\n"
+    "read its `<facet>-law` node first. Skip profile collection unless assigned (Bylaws §4).\n"
 )
 # 두 경우를 한 문장에 담았더니 정기 실행 작업자가 자신을 Stop fork로 여겨 읽지 않고
 # 판정했다(v5.0.0 운영 관측). 엔진은 어느 쪽인지 알므로 그 경우의 문장만 싣는다.
@@ -343,12 +343,15 @@ def prompt(vault: Vault, planned: dict | None = None, limit: int = 3, *, person_
     jobs, domain = reading["scope_jobs"], reading.get("candidates")
     parts = [_OPENING]
     if person_key:
+        parts.append("Keep user-authored and commissioned records intact. Revise your interpretations separately.\n")
         if reading["organization_jobs"]:
             parts.append(person_review.organization_guidance(vault))
         elif reading.get("person_jobs"):
             parts.append(person_synthesis.guidance(vault))
         else:
             parts.append(person_review.guidance(vault))
+            if jobs[0].get("person_refs"):
+                parts.append("Only person_refs are eligible for the profile. Review all pending_refs for the project.\n")
     if drafter:
         parts.append(_DRAFTER.format(drafter))
     if jobs:
@@ -779,6 +782,7 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
                 attempt = uuid.uuid4().hex
                 for candidate in planned["candidates"]:
                     candidate["distill_key"] = f"growth:{attempt}:{candidate['key']}"
+                person_key = person_setup.prepare_locked(vault, planned)
                 manifest = core.ledger_append(growth_ledger.ledger_path(vault), {"kind": "plan", **_ledger_plan(planned)})
                 organization.record_attempts(vault, planned["organization_jobs"])
             planned["manifest"] = manifest["rid"]
@@ -786,7 +790,6 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
             if directory is None:
                 raise ValueError("growth output directory leaves the vault")
             directory.mkdir(parents=True, exist_ok=True)
-            person_key = person_review.job_key(vault, planned)
             dialogue = _short_dialogue(vault, planned) if person_key and planned["scope_jobs"] else None
             # Keep the refs for audit. Uncited words belong only on the worker's stdin.
             stub = [{"turn": t["turn"]} for t in dialogue] if dialogue else None
@@ -799,6 +802,8 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
                        PYTHONPATH=str(Path(__file__).resolve().parent.parent),
                        OSK_GROWTH_WORKER="1")
             env[person_review.ENV] = person_key
+            eligible = planned["scope_jobs"][0].get("person_refs") if person_key and planned["scope_jobs"] else None
+            env[person_review.REFS_ENV] = json.dumps(eligible) if eligible else ""
             deadline = time.monotonic() + timeout    # 결과 묶음을 다시 묻는 턴도 이 묶음 시한 안이다(#420)
             error, returncode, cleanup_error = _launch(vault, command, text, env, cwd, timeout, directory)
             usage = worker_usage.usage(directory / "stdout.txt", command, cold_first=scope_job is None)

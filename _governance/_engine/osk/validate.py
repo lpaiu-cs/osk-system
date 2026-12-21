@@ -789,10 +789,8 @@ def surface_lint(vault: Vault, read_tools, *, person_tool: bool = False) -> list
     #    (FastMCP에 실재하는 API다). 여기는 이미 **런타임 등록부**를 읽고 있으니
     #    같은 자리에서 대조하면 정적 분석의 사각이 닫힌다 — 무엇이 선언됐는지가
     #    곧 클라이언트의 능력이라는 §6-2 1항의 전제가 그렇게 지켜진다.
-    declared = declared_tools(vault)
+    declared = declared_tools(vault, person_tool=person_tool)
     if declared is not None:      # 정본 부재는 `surface_violations`가 이미 보고한다
-        if person_tool:
-            declared.append("search_person")
         reg_names = {t.name for t in tools}
         for extra in sorted(reg_names - set(declared)):
             errs.append(f"Undeclared tool in the registry: {extra}")
@@ -913,15 +911,20 @@ def secret_pattern_drift(vault: Vault) -> list[str]:
     return errs
 
 
-def declared_tools(vault: Vault) -> list[str] | None:
-    """Mechanism §6-2 4항의 도구 목록 — 규범이 표면의 정본이다."""
+def declared_tools(vault: Vault, *, person_tool: bool = False) -> list[str] | None:
+    """Mechanism §6-2 7항의 일반 도구와 해당 검토에서만 추가되는 도구."""
     import re as _re
     try:
         text = (vault.root / "_governance/Mechanism.md").read_text(encoding="utf-8")
     except OSError:
         return None
     m = _re.search(r"^## §6-2 .*?```\n(.*?)```", text, _re.M | _re.S)
-    return sorted(m.group(1).split()) if m else None
+    if not m:
+        return None
+    names = m.group(1).split()
+    if person_tool and "`search_person`" in text[m.end():].partition("\n8. ")[0]:
+        names.append("search_person")
+    return sorted(names)
 
 
 def cli_commands() -> tuple[set[str], set[str]]:

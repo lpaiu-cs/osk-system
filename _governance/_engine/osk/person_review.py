@@ -1,4 +1,4 @@
-"""Navigation and opt-in for reviews of the user's profile. All edits use ordinary MCP tools."""
+"""The current profile statute, eligible reviews and navigation."""
 from __future__ import annotations
 
 import logging
@@ -13,14 +13,33 @@ ORGANIZATION = "organization:person:"
 FACET = "선호"
 LAW = FACET + "-law"
 DECLARATION = "활성 선언 · 사용자상 검토"
+SINCE = "검토 시작 · "
 ENV = "OSK_PERSON_REVIEW"
+REFS_ENV = "OSK_PERSON_REFS"
 
 
 def law_path(vault: Vault) -> Path:
     root = vault.root / vault.person
-    # Once the new facet exists, disabling it must not silently reactivate the old one.
-    facet = PROFILE if (root / PROFILE).is_dir() else FACET
+    # Never fall back to another law when this one is stopped or unreadable.
+    facet = FACET if (root / FACET / (LAW + ".md")).exists() and not (root / PROFILE).exists() else PROFILE
     return root / facet / (facet + "-law.md")
+
+
+def declaration(path: Path, body: str) -> str:
+    """An example in the body is not an activation."""
+    return body.strip().removeprefix(f"# {path.stem}\n").lstrip()
+
+
+def stamp_restart(path: Path, before: str, after: str) -> str:
+    """An explicit restart sets a new boundary. Ordinary edits keep the existing one."""
+    if (declaration(path, before).partition("\n")[0].strip() == DECLARATION
+            or declaration(path, after).partition("\n")[0].strip() != DECLARATION):
+        return after
+    prefix, _, tail = after.partition(DECLARATION)
+    rest = tail.lstrip()
+    if rest.startswith(SINCE):
+        rest = rest.partition("\n")[2].lstrip()
+    return f"{prefix}{DECLARATION}\n{SINCE}{core.now_iso()}\n\n{rest}"
 
 
 def profile_note(vault: Vault, path: Path) -> bool:
@@ -34,7 +53,7 @@ def contains(vault: Vault, folder: Path) -> bool:
 
 
 def active_law(vault: Vault) -> str | None:
-    """The first non-title line of the user-confirmed statute opts in. Examples do not."""
+    """Use the exact active revision read by the worker."""
     path = law_path(vault)
     if core.resolve_in_root(vault, path) != path:
         return None
@@ -43,7 +62,7 @@ def active_law(vault: Vault) -> str | None:
         law = contract.parse_bytes(path, data)
     except (OSError, ValueError):
         return None
-    text = law.body.strip().removeprefix(f"# {path.stem}\n").lstrip()
+    text = declaration(path, law.body)
     if text.partition("\n")[0].strip() == DECLARATION and not contract.validate(law):
         return core.sha256_bytes(data)
     return None
@@ -77,13 +96,14 @@ def review_only(vault: Vault, idx: graph.Index) -> set[Path]:
     """Keep observations and navigation out of general retrieval, including subfolders.
     A legacy 선호 folder is an ordinary collection unless used for review.
     """
-    folder = law_path(vault).parent
-    if folder.name == FACET:
-        if not active_law(vault):
-            return set()
-        return {p for p, kind in idx.names.values() if kind[0] == "person" and p.parent == folder}
+    legacy = vault.root / vault.person / FACET
+    has_legacy = (legacy / (LAW + ".md")).exists()
+    if not has_legacy and not (vault.root / vault.person / PROFILE).is_dir():
+        return set()
     hidden = {p for p, kind in idx.names.values() if kind == ("person", PROFILE)}
-    if hidden and active_law(vault):
+    if has_legacy:
+        hidden.update(p for p, kind in idx.names.values() if kind[0] == "person" and p.parent == legacy)
+    if hidden and active_profile(vault):
         try:
             visible = {n.path for n, turns in observations(idx) if is_inference(n, turns)}
         except (OSError, ValueError) as exc:
@@ -91,6 +111,15 @@ def review_only(vault: Vault, idx: graph.Index) -> set[Path]:
         else:
             hidden -= visible
     return hidden
+
+
+def conversation_job(planned: dict) -> dict | None:
+    jobs = planned.get("scope_jobs", [])
+    if len(jobs) == 1 and not any(planned.get(q) for q in growth_ledger.QUEUES if q != "scope_jobs"):
+        job = jobs[0]
+        if job.get("pending_refs") and not job.get("capture_error") and not job.get("repair"):
+            return job
+    return None
 
 
 def job_key(vault: Vault, planned: dict) -> str:
@@ -102,17 +131,14 @@ def job_key(vault: Vault, planned: dict) -> str:
     job = planned[queue][0]
     if queue == "person_jobs" or (queue == "organization_jobs" and job["key"].startswith(ORGANIZATION)):
         return job["key"] if active_profile(vault) else ""
-    if queue != "scope_jobs":
-        return ""
-    if not job.get("pending_refs") or job.get("capture_error") or job.get("repair"):
-        return ""
-    return job["key"] if active_law(vault) else ""
+    return job["key"] if conversation_job(planned) and active_law(vault) else ""
 
 
 def organization_guidance(vault: Vault) -> str:
     return (
         f'Use read_node("{law_path(vault).stem}") first. Organize only {vault.person}/{PROFILE}. '
         'Identify independently correctable claims before search_person. Read matching passages. '
+        'Keep one interpretation per note. Aim for at most 500 characters of explanation. '
         'For a split, carry the relevant original sources from read_cited(node=...) to the destination. '
         'Use distill={"key":"<organization job key>:<suffix>","sources":["<round_ref or read profile ID>",...]}. '
         'Use plain update_node for local edits and hub links.\n'
@@ -126,7 +152,7 @@ def guidance(vault: Vault) -> str:
         "Notice small facts and habits. What did the user add, correct or still need after a reply? "
         "Keep one-off facts about the user even when no pattern is clear.\n"
         "Before searching, identify independent claims. Which would you revise together if the user corrected you?\n"
-        f'Read the full statute and person_brief via read_node("{statute.stem}"). '
+        f'Read the full statute and person_brief via read_node("{statute.stem}"). Honor exclusions. '
         f"For {vault.person}/{statute.parent.name} use search_person instead of search. Read relevant passages. "
         "Revisit prior explanations and keep counterexamples.\n"
         "Edit only the affected passage. "
