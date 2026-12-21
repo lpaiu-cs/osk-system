@@ -139,7 +139,7 @@ class _Server(FastMCP):
 mcp = _Server("osk-system")
 _searcher = None
 _index = None
-_fingerprint: tuple[str, str] | None = None
+_fingerprint: tuple[str, str, tuple | None] | None = None
 
 
 @functools.cache
@@ -149,10 +149,10 @@ def _vault() -> Vault:
     return Vault.open()
 
 
-def _vault_fingerprint() -> tuple[tuple[str, str], bool]:
-    """전체·노드의 (상대경로, mtime_ns, size) digest 쌍과 관측 불확실 여부.
+def _vault_fingerprint() -> tuple[tuple[str, str, tuple | None], bool]:
+    """전체·노드 지문, 출처 원장 서명과 관측 불확실 여부.
     순수 이동·개명도 경로가 바뀌므로 감지된다(파일 정본에서 재계산 원칙).
-    비노드만 바뀌면 이름표를 새로 읽고 노드 파싱·검색기는 재사용한다.
+    비노드 변경은 노드 파싱을 재사용한다. 출처가 바뀌면 검색 대상도 바뀔 수 있다.
 
     범위가 색인보다 좁으면 그 바깥의 변경이 캐시를 무효화하지 못하고(구판은
     노드만 봐서 `_raw`·대장의 변경을 놓쳤다), 넓으면 색인과 무관한 것이 캐시를
@@ -172,16 +172,18 @@ def _vault_fingerprint() -> tuple[tuple[str, str], bool]:
         h.update(f"{rel}|{mtime_ns}|{size}|{kind}|{target}\n".encode())
     full = h.hexdigest()
     if _fingerprint is not None and full == _fingerprint[0]:
-        node_key = _fingerprint[1]
+        node_key, ledger_key = _fingerprint[1:]
     else:
         nodes = hashlib.sha256()
+        provenance = posix_rel(_vault().provenance, _vault().root)
+        ledger_key = None
         for rel, mtime_ns, size, kind, target in entries:
             if placement.is_node_home(kind):
                 nodes.update(f"{rel}|{mtime_ns}|{size}|{kind}|{target}\n".encode())
+            elif rel == provenance:
+                ledger_key = (mtime_ns, size, target)
         node_key = nodes.hexdigest()
-    # Evidence still invalidates the name map. Only unchanged node contracts
-    # and their BM25 can survive that refresh; uncertain scans reuse neither.
-    return (full, node_key), racy or bool(errors)
+    return (full, node_key, ledger_key), racy or bool(errors)
 
 
 def _idx():
@@ -194,6 +196,8 @@ def _idx():
         if (_index is not None and _index.complete and not racy
                 and _fingerprint is not None and fp[1] == _fingerprint[1]):
             _index.refresh_nonnode()
+            if fp[2] != _fingerprint[2]:
+                _searcher = None
         else:
             _index = graph.Index(_vault())
             _searcher = None
@@ -778,11 +782,11 @@ def create_node(title: Title, summary: Summary, body: str, drafter: Drafter,
     conflicts=open case ID. settle=kept evict rid. distill={key,sources,hub?} logs turns.
     Retry unchanged until distillation.status=complete."""
     folder = resolve_in_root(_vault(), space) if _growth_worker and space else None
-    in_person = folder and person_review.contains(_vault(), folder)
+    in_person = folder and folder.is_relative_to(_vault().root / _vault().person)
     if _profile_only and not in_person:
         return _REVIEW_REQUIRED
     if in_person:
-        if _person_searched != _law_read or not _review_current():
+        if not person_review.contains(_vault(), folder) or _person_searched != _law_read or not _review_current():
             return {"ok": False, "violations": ["Read the active Person statute and call search_person first."]}
         if distill is not None or not (_organizing_profile and title == folder.name):
             if not _review_request(distill):
@@ -817,11 +821,11 @@ def update_node(name: Annotated[str, Field(validation_alias=AliasChoices("name",
     if _growth_worker:
         target = _idx().locate(name)
         law = person_review.law_path(_vault())
-        in_person = target and person_review.contains(_vault(), target[0].parent)
+        in_person = target and target[1][0] == "person"
         if _profile_only and not in_person:
             return _REVIEW_REQUIRED
         if in_person:
-            if target[0] == law or not _review_current():
+            if target[0] == law or not person_review.contains(_vault(), target[0].parent) or not _review_current():
                 return _REVIEW_REQUIRED
             if distill is not None or not _organizing_profile:
                 if not _review_request(distill):
@@ -839,6 +843,24 @@ def update_node(name: Annotated[str, Field(validation_alias=AliasChoices("name",
                   _seen=_SEEN)
 
 
+def _check_review_move(idx, names, destination=None):
+    """Check the whole operation against the live index under the mutation lock."""
+    if not _growth_worker:
+        return
+    vault = idx.vault
+    law = person_review.law_path(vault)
+    sources = [nodefile.live_locate(vault, name, idx) for name in names]
+    if law in sources:
+        raise write.WriteError("Review cannot move or rename the active Person statute.")
+    folders = [path.parent for path in sources if path]
+    if destination:
+        folders.append(destination)
+    if not _profile_only and not any(folder.is_relative_to(vault.root / vault.person) for folder in folders):
+        return
+    if not _review_current() or not all(person_review.contains(vault, folder) for folder in folders):
+        raise write.WriteError("Read the active Person statute and keep changes inside its profile.")
+
+
 @mcp.tool()
 def rename_node(
     old_title: Annotated[str, Field(validation_alias=AliasChoices("old_title", "name", "old_name"))],
@@ -847,7 +869,8 @@ def rename_node(
 ) -> dict:
     """Rename node and file: old_title→new_title. No hash. Edits: update_node. Hubs: move_cluster, ask user
     at top level. Updates non-governance backlinks and hub links. Ambiguous? Use ID as old_title."""
-    return _guard(node_moves.rename_node, _vault(), old_title, new_title, _seen=_SEEN)
+    return _guard(node_moves.rename_node, _vault(), old_title, new_title, _seen=_SEEN,
+                  _pre_check=_check_review_move)
 
 
 @mcp.tool()
@@ -857,7 +880,8 @@ def move_nodes(names: Annotated[list[str], BeforeValidator(_coerce_names)],
     """Move names (title/list) to dest_space (create_node.space). Auto-recovers. Hubs: move_cluster. Removes
     standalone source bullets. hub_links=descriptive lines and target hub outline/body. Check
     crossed_scope first."""
-    return _guard(node_moves.move_nodes, _vault(), _coerce_names(names), dest_space, _seen=_SEEN)
+    return _guard(node_moves.move_nodes, _vault(), _coerce_names(names), dest_space, _seen=_SEEN,
+                  _pre_check=_check_review_move)
 
 
 @mcp.tool()
@@ -869,7 +893,8 @@ def move_cluster(
 ) -> dict:
     """Move/rename subcluster and hub by name or ID. Set dest_parent and/or new_name. Top level excluded.
     Renames update backlinks. Moves: hub_links as in move_nodes."""
-    return _guard(node_moves.move_cluster, _vault(), name, dest_parent, new_name, _seen=_SEEN)
+    return _guard(node_moves.move_cluster, _vault(), name, dest_parent, new_name, _seen=_SEEN,
+                  _pre_check=_check_review_move)
 
 
 @mcp.tool()

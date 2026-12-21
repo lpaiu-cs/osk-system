@@ -144,6 +144,8 @@ class ProxyTests(unittest.TestCase):
         hit = self.call("search", query="노란 우산")
         self.assertEqual(hit["title"], "산책")
         self.assertIn("등대 옆에", self.call("read_node", name=hit["title"])["body"])
+        self.assertTrue(self.call("rename_node", old_title="산책", new_title="등대 산책")["ok"])
+        self.assertTrue(self.call("move_nodes", names=["등대 산책"], dest_space="00_Scope/W1")["ok"])
 
     def test_synthesis_reads_passages_and_cites_their_versions(self):
         from osk import person_review
@@ -279,6 +281,39 @@ class ProxyTests(unittest.TestCase):
                                    new_text=person_review.DECLARATION)["ok"])
         self.assertFalse(person_review.active_profile(v))
 
+    def test_profile_moves_stay_in_the_active_profile(self):
+        from osk import person_review, write
+        v = self.vault
+        profile, diary = f"{v.person}/사용자상", f"{v.person}/일지"
+        for space, title, body in [
+                (profile, "사용자상", "[[사용자상-law]]"),
+                (profile, "사용자상-law", person_review.DECLARATION),
+                (profile, "Train", "A short walk."),
+                (profile + "/Trips", "Trips", "Destinations."),
+                (diary, "일지", "My journal."),
+                (diary, "Visit", "A late train."),
+                (diary + "/Plans", "Plans", "Next visit.")]:
+            (v.root / space).mkdir(parents=True, exist_ok=True)
+            write.create_node(v, title, title, body, "agent", space=space)
+        self.env.update(OSK_GROWTH_WORKER="1", OSK_PERSON_REVIEW=person_review.ORGANIZATION + "trips")
+        self.start("--tools-only", expected_tools=14)
+        self.assertFalse(self.call("rename_node", old_title="Train", new_title="Transit")["ok"])
+        law = self.call("read_node", name="사용자상-law")
+        self.assertFalse(self.call("move_nodes", names=["Train"], dest_space=diary)["ok"])
+        self.assertFalse(self.call("move_nodes", names=["Train", "Visit"], dest_space=profile + "/Trips")["ok"])
+        self.assertTrue((v.root / profile / "Train.md").is_file())
+        self.assertFalse(self.call("rename_node", old_title="Visit", new_title="Review")["ok"])
+        self.assertFalse(self.call("rename_node", old_title=law["id"], new_title="Old law")["ok"])
+        self.assertFalse(self.call("move_nodes", names=["사용자상-law"], dest_space=profile + "/Trips")["ok"])
+        self.assertFalse(self.call("move_cluster", name="Plans", new_name="Travel")["ok"])
+        self.assertFalse(self.call("move_cluster", name="Trips", dest_parent=diary)["ok"])
+        self.assertTrue(self.call("move_cluster", name="Trips", new_name="Travel")["ok"])
+        self.assertTrue(self.call("move_nodes", names=["Train"], dest_space=profile + "/Travel")["ok"])
+        self.assertTrue(self.call("rename_node", old_title="Train", new_title="Transit")["ok"])
+        self.assertTrue((v.root / profile / "Travel/Transit.md").is_file())
+        self.edit(person_review.law_path(v), person_review.DECLARATION, "Stopped")
+        self.assertFalse(self.call("move_nodes", names=["Transit"], dest_space=profile)["ok"])
+
     def test_person_review_uses_ordinary_mcp(self):
         from osk import (conversation_capture, conversation_state, growth, growth_reviews,
                          integration, person_review)
@@ -379,6 +414,20 @@ class ProxyTests(unittest.TestCase):
         state = conversation_state.load_state(self.vault, path, "claude", sid)
         self.assertEqual(state["reviewed_count"], 3, applied)
         self.assertEqual(len(state["reviews"][-1]["receipts"]), 2)
+        # A new profile folder supersedes the statute already read by this worker.
+        profile = space.parent / person_review.PROFILE
+        profile.mkdir()
+        stale = {"key": job["key"] + ":stale", "sources": [ref]}
+        update = self.call("update_node", name=title, old_text="Both may still be in scope.",
+                           new_text="Both are settled.", distill=stale)
+        self.assertFalse(update["ok"], update)
+        late = dict(create, title="Late entry", distill=dict(stale, key=job["key"] + ":late"))
+        self.assertFalse(self.call("create_node", **late, summary="Late entry")["ok"])
+        self.assertFalse((space / "Late entry.md").exists())
+        self.assertEqual(self.call("read_node", name=title)["hash"], latest["hash"])
+        self.assertTrue(self.call("create_node", title="Scope work", summary="Current project",
+                                  body="Still in scope.", space="00_Scope/W1", drafter="gpt-6")["ok"])
+        profile.rmdir()
         person_review.law_path(self.vault).write_text(sample, encoding="utf8")
         self.assertTrue(search("search_person").get("isError"))
         stopped = self.call("update_node", name=title, summary="Do not save", distill=delta)

@@ -323,23 +323,29 @@ def _short_dialogue(vault: Vault, planned: dict) -> list[dict] | None:
     return [{k: t[k] for k in ("turn", "turn_date", "text", "filtered") if k in t} for t in turns]
 
 
+def _profile_work(planned: dict) -> bool:
+    return bool(planned.get("person_jobs")) or any(
+        job["key"].startswith(person_review.ORGANIZATION) for job in planned.get("organization_jobs", []))
+
+
 def prompt(vault: Vault, planned: dict | None = None, limit: int = 3, *, person_key: str | None = None,
            dialogue: list[dict] | None = None) -> str:
     """Preview; receipts require a manifest registered by run()."""
     planned = growth_plan.plan(vault, limit) if planned is None else planned
     if not any(planned.get(key) for key in growth_ledger.QUEUES):
         return "No changed Scope comparisons need review. Do not start a model."
-    if "work_order" not in planned and (planned.get("person_jobs") or any(
-            job["key"].startswith(person_review.ORGANIZATION) for job in planned.get("organization_jobs", []))):
+    if "work_order" not in planned and _profile_work(planned):
         planned = dict(planned)
         growth_plan.select_work(planned, limit, growth_ledger.ledger_records(vault))
     if "work_order" not in planned:
         planned = {**planned, "work_order": [{"queue": key, "index": i}
                    for key in growth_ledger.QUEUES for i in range(len(planned.get(key, [])))]}
     drafter = planned.get("drafter")
-    reading = _reading_plan(planned)
     if person_key is None:
         person_key = person_review.job_key(vault, planned)
+    if not person_key and _profile_work(planned):
+        return "Profile review is inactive. Do not start a model."
+    reading = _reading_plan(planned)
     jobs, domain = reading["scope_jobs"], reading.get("candidates")
     parts = [_OPENING]
     if person_key:
@@ -543,6 +549,8 @@ def _final_reviews(vault: Vault, planned: dict, directory: Path, launch: tuple, 
     seconds = min(RETRY_SECONDS, int(deadline - time.monotonic()))
     # 한도에 막힌 작업자는 묻지 않는다 — 그 실행은 대기다(#173). Codex는 한도를 다시 조회하므로 맨 끝에 본다.
     if not again or seconds < RETRY_FLOOR or worker_usage.limited(vault, output, command):
+        return reviews, None, output, usage
+    if _profile_work(planned) and not person_review.active_profile(vault):
         return reviews, None, output, usage
     reason = "; ".join(reviews["errors"])
     retry_dir = directory / "retry"
@@ -785,6 +793,8 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
                 person_key = person_setup.prepare_locked(vault, planned)
                 manifest = core.ledger_append(growth_ledger.ledger_path(vault), {"kind": "plan", **_ledger_plan(planned)})
                 organization.record_attempts(vault, planned["organization_jobs"])
+            if _profile_work(planned) and (not person_key or not person_review.active_profile(vault)):
+                return {"ok": True, "state": "skipped", "selected": 0}
             planned["manifest"] = manifest["rid"]
             directory = core.resolve_in_root(vault, Path(".osk/growth/runs") / manifest["rid"])
             if directory is None:
@@ -804,6 +814,8 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
             env[person_review.ENV] = person_key
             eligible = planned["scope_jobs"][0].get("person_refs") if person_key and planned["scope_jobs"] else None
             env[person_review.REFS_ENV] = json.dumps(eligible) if eligible else ""
+            if _profile_work(planned) and not person_review.active_profile(vault):
+                return {"ok": True, "state": "skipped", "selected": 0}
             deadline = time.monotonic() + timeout    # 결과 묶음을 다시 묻는 턴도 이 묶음 시한 안이다(#420)
             error, returncode, cleanup_error = _launch(vault, command, text, env, cwd, timeout, directory)
             usage = worker_usage.usage(directory / "stdout.txt", command, cold_first=scope_job is None)

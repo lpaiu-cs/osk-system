@@ -133,6 +133,31 @@ def test_personal_records_and_review_profile():
         _assert_parity(vault, ["queue", "incidentonly", "nearstation", "oneumbrella"])
 
 
+def test_live_search_tracks_citations_without_node_edits():
+    import mcp_server as server
+    from osk import graph, person_review, provenance
+    from osk.vault import Vault
+
+    with tempfile.TemporaryDirectory() as d:
+        vault = Vault.open(d)
+        folder = vault.root / vault.person / person_review.PROFILE
+        nid = "261120-0102-aaaa"
+        _write_node(folder / "사용자상-law.md", "261120-0101-aaaa", person_review.DECLARATION, "rules")
+        _write_node(folder / "Walk.md", nid, "Walk to the station.", "nearstation", derived=["Trip"])
+        # A recent mtime would force a cold rebuild and mask a stale warm cache.
+        with mock.patch.object(graph, "racy_margin_ns", return_value=0), \
+                mock.patch.object(server, "_vault", return_value=vault):
+            assert server.search("nearstation")[0]["hypothesis"]
+            warm = server._s()
+            assert server._s() is warm
+            event = provenance.record_covered(vault, "visit", nid,
+                                              [{"ref": "trip#1", "hash": "sha256:" + "a" * 64}],
+                                              "Walk to the station.")
+            assert not server.search("nearstation")
+            provenance.record_revoked(vault, event, nid)
+            assert server.search("nearstation")[0]["hypothesis"]
+
+
 def test_personal_flood_preserves_work_and_exact_title():
     from osk import search
     from osk.vault import Vault
@@ -1155,6 +1180,7 @@ def test_observation_section_excluded_from_bm25_vectors_and_v3_upgrade():
 
 if __name__ == "__main__":
     test_personal_records_and_review_profile()
+    test_live_search_tracks_citations_without_node_edits()
     test_personal_flood_preserves_work_and_exact_title()
     test_parity_and_incremental()
     test_racy_same_size_overwrite()
