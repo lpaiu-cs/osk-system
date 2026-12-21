@@ -61,14 +61,19 @@ def _state(node, turns: dict) -> dict:
     return {"text": prose.main_prose_digest(node.body), "evidence": _digest(sorted(turns))}
 
 
-def pending(vault: Vault, idx: graph.Index, rows: list[dict], *, requested: bool = False) -> list[dict]:
-    if person_review.law_path(vault).parent.name != person_review.PROFILE or not person_review.active_law(vault):
-        return []
+def _reviewed(rows: list[dict]) -> tuple[dict, dict]:
     seen, reviewed_at = {}, {}
     for row in rows:
         if row["kind"] == "person_review" and row["outcome"] in ("preserved", "no_value"):
             seen.update(row["seen"])
             reviewed_at.update(dict.fromkeys(row["seen"], row["rid"]))
+    return seen, reviewed_at
+
+
+def pending(vault: Vault, idx: graph.Index, rows: list[dict], *, requested: bool = False) -> list[dict]:
+    if person_review.law_path(vault).parent.name != person_review.PROFILE or not person_review.active_law(vault):
+        return []
+    seen, reviewed_at = _reviewed(rows)
     changes, earlier = [], []
     observations = list(_observations(idx))
     if not requested and len(observations) == 1 and len(observations[0][1]) < 2 and not seen:
@@ -116,7 +121,7 @@ def record(vault: Vault, manifest: str, job: dict, review: dict) -> None:
     if not person_review.active_law(vault) or person_review.law_path(vault).parent.name != person_review.PROFILE:
         raise ValueError("Person review is no longer enabled")
     seen = dict(job["snapshot"])
-    targets = set()
+    targets = {}
     for target in review.get("targets", []):
         key = target["key"]
         if not key.startswith(job["key"] + ":"):
@@ -124,12 +129,18 @@ def record(vault: Vault, manifest: str, job: dict, review: dict) -> None:
         proof = distillation.status_locked(vault, key)
         if proof["status"] != "complete":
             raise ValueError(proof["reason"])
-        targets.add(proof["target"]["id"])
+        output = proof["target"]
+        targets.setdefault(output["id"], set()).add(output["hash"])
     if targets:
-        for node, turns in _observations(graph.Index(vault)):
-            if node.id in targets:
-                # Our own interpretation is not a new observation.
-                seen[node.id] = _state(node, turns)
+        prior, _ = _reviewed(growth_ledger.ledger_records(vault))
+        idx = graph.Index(vault)
+        for nid, hashes in targets.items():
+            # Synthesis writes interpretations, not new turns. Only acknowledge its own revision.
+            state = dict(seen.get(nid) or prior.get(nid) or {"text": None, "evidence": _digest([])})
+            path = idx.by_id[nid][0]
+            if core.sha256_file(path) in hashes:
+                state["text"] = prose.main_prose_digest(idx.node(path).body)
+            seen[nid] = state
     core.ledger_append(growth_ledger.ledger_path(vault), {
         **review, "kind": "person_review", "manifest": manifest, "seen": seen})
 
