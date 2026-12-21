@@ -1552,7 +1552,7 @@
  },
  "mcp_tools": {
   "search": {
-   "description": "Search Scope and Domain by query. title=name. Use read_node before relying on a summary.",
+   "description": "Search work and personal records by query. title=name. Use read_node before relying on a summary.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {

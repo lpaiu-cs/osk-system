@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import json
 
-from . import (contract, core, distillation, distillation_store, graph, growth_ledger,
-               person_review, prose, provenance)
+from . import (core, distillation, distillation_store, graph, growth_ledger,
+               person_review, prose)
 from .vault import Vault
 
 
@@ -41,22 +41,6 @@ def _digest(value) -> str:
     return core.sha256_bytes(json.dumps(value, sort_keys=True).encode()).split(":")[-1]
 
 
-def _observations(idx: graph.Index):
-    events = provenance.index_events(provenance.read_rows(idx.vault))
-    for path in person_review.paths(idx):
-        node = idx.node(path)
-        if contract.validate(node):
-            continue
-        # A second ledger event for the very same turn isn't a second experience.
-        turns = {}
-        for event in events.get(node.id, ()):
-            if event["status"] == "active":
-                for source in event["sources"]:
-                    if "#" in source["ref"]:
-                        turns.setdefault(source["ref"], event)
-        yield node, turns
-
-
 def _state(node, turns: dict) -> dict:
     return {"text": prose.main_prose_digest(node.body), "evidence": _digest(sorted(turns))}
 
@@ -75,13 +59,13 @@ def pending(vault: Vault, idx: graph.Index, rows: list[dict], *, requested: bool
         return []
     seen, reviewed_at = _reviewed(rows)
     changes, earlier = [], []
-    observations = list(_observations(idx))
+    observations = list(person_review.observations(idx))
     if not requested and len(observations) == 1 and len(observations[0][1]) < 2 and not seen:
         return []
     for node, turns in observations:
         before = seen.get(node.id)
         state = _state(node, turns)
-        if not before and not turns and node.meta.get("derived-from"):
+        if not before and person_review.is_inference(node, turns):
             continue
         item = {"id": node.id, "title": node.path.stem, "summary": node.meta["summary"],
                 "change": "new" if not before else "revised"}

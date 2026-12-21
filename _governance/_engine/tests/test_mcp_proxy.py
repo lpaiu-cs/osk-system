@@ -128,6 +128,19 @@ class ProxyTests(unittest.TestCase):
         self.assertTrue(update.run(self.vault, bundle=str(tree), apply=True)["approval_required"])
         return update.run(self.vault, bundle=str(tree), apply=True)
 
+    def test_ordinary_search_opens_personal_original_without_review(self):
+        folder = self.root / self.vault.person / "일지"
+        folder.mkdir(parents=True)
+        source = (self.root / "00_Scope/W1/W1.md").read_text("utf8").split("# W1")[0]
+        (folder / "산책.md").write_text(source.replace("zzzz-w1ix", "zzzz-j001") +
+                                      "# 산책\n\n등대 옆에 노란 우산을 두었다.", "utf8")
+        self.start("--tools-only")
+        hit = self.call("search", query="노란 우산")
+        self.assertEqual(hit["title"], "산책")
+        self.assertIn("등대 옆에", self.call("read_node", name=hit["title"])["body"])
+        self.assertTrue(self.call("rename_node", old_title="산책", new_title="등대 산책")["ok"])
+        self.assertTrue(self.call("move_nodes", names=["등대 산책"], dest_space="00_Scope/W1")["ok"])
+
     def test_synthesis_reads_passages_and_cites_their_versions(self):
         from osk import person_review
         v = self.vault
@@ -244,6 +257,39 @@ class ProxyTests(unittest.TestCase):
         self.assertFalse(self.call("update_node", name="사용자상-law", summary="Not editable")["ok"])
         public = self.request("tools/call", {"name": "search", "arguments": {"query": "Night transit"}})
         self.assertNotIn("Night transit", str(public))
+
+    def test_profile_moves_stay_in_the_active_profile(self):
+        from osk import person_review, write
+        v = self.vault
+        profile, diary = f"{v.person}/사용자상", f"{v.person}/일지"
+        for space, title, body in [
+                (profile, "사용자상", "[[사용자상-law]]"),
+                (profile, "사용자상-law", person_review.DECLARATION),
+                (profile, "Train", "A short walk."),
+                (profile + "/Trips", "Trips", "Destinations."),
+                (diary, "일지", "My journal."),
+                (diary, "Visit", "A late train."),
+                (diary + "/Plans", "Plans", "Next visit.")]:
+            (v.root / space).mkdir(parents=True, exist_ok=True)
+            write.create_node(v, title, title, body, "agent", space=space)
+        self.env.update(OSK_GROWTH_WORKER="1", OSK_PERSON_REVIEW=person_review.ORGANIZATION + "trips")
+        self.start("--tools-only", expected_tools=14)
+        self.assertFalse(self.call("rename_node", old_title="Train", new_title="Transit")["ok"])
+        law = self.call("read_node", name="사용자상-law")
+        self.assertFalse(self.call("move_nodes", names=["Train"], dest_space=diary)["ok"])
+        self.assertFalse(self.call("move_nodes", names=["Train", "Visit"], dest_space=profile + "/Trips")["ok"])
+        self.assertTrue((v.root / profile / "Train.md").is_file())
+        self.assertFalse(self.call("rename_node", old_title="Visit", new_title="Review")["ok"])
+        self.assertFalse(self.call("rename_node", old_title=law["id"], new_title="Old law")["ok"])
+        self.assertFalse(self.call("move_nodes", names=["사용자상-law"], dest_space=profile + "/Trips")["ok"])
+        self.assertFalse(self.call("move_cluster", name="Plans", new_name="Travel")["ok"])
+        self.assertFalse(self.call("move_cluster", name="Trips", dest_parent=diary)["ok"])
+        self.assertTrue(self.call("move_cluster", name="Trips", new_name="Travel")["ok"])
+        self.assertTrue(self.call("move_nodes", names=["Train"], dest_space=profile + "/Travel")["ok"])
+        self.assertTrue(self.call("rename_node", old_title="Train", new_title="Transit")["ok"])
+        self.assertTrue((v.root / profile / "Travel/Transit.md").is_file())
+        self.edit(person_review.law_path(v), person_review.DECLARATION, "Stopped")
+        self.assertFalse(self.call("move_nodes", names=["Transit"], dest_space=profile)["ok"])
 
     def test_person_review_uses_ordinary_mcp(self):
         from osk import (conversation_capture, conversation_state, growth, growth_reviews,
