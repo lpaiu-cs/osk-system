@@ -7,8 +7,8 @@ from pathlib import Path
 import re
 import textwrap
 
-from . import (cluster_gate, contract, conversation_capture, conversation_state, core, graph,
-               person_review as person, update_state, write)
+from . import (cluster_gate, contract, conversation_capture, conversation_state, core, distillation,
+               distillation_store, graph, person_review as person, raw, update_state, write)
 from .vault import Vault
 
 HUB = "# 사용자상\n\n사용자의 경험과 선택에 관한 관측과 그로부터 형성한 이해."
@@ -103,6 +103,14 @@ def assign_refs(vault: Vault, jobs: list[dict]) -> None:
         if refs:
             job["person_refs"] = refs
             break
+
+
+def source_bindings(vault: Vault, job: dict) -> dict:
+    """Bind eligible turns once per worker. Only Claude UUIDs can reuse another record."""
+    refs = job["person_refs"]
+    ids = {ref: uid for ref in refs if (uid := distillation_store.claude_uuid(ref))}
+    words = distillation.claude_user_hashes(vault, job["conversation_id"], set(ids.values())) if ids else {}
+    return {raw.canonical_ref(vault, ref): words.get(ids.get(ref)) for ref in refs}
 
 
 def prepare_locked(vault: Vault, planned: dict) -> str:

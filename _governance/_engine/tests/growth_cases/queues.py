@@ -51,7 +51,7 @@ class QueueCases:
             old = time.time() - conversation_capture.ENDED_AFTER - 60
             os.utime(path, (old,old))
             check = "import os; assert os.environ['OSK_PERSON_REVIEW']==p['scope_jobs'][0]['key']; "
-            check += "assert json.loads(os.environ['OSK_PERSON_REFS']) == p['scope_jobs'][0]['pending_refs']; "
+            check += "assert list(json.loads(os.environ['OSK_PERSON_REFS'])) == p['scope_jobs'][0]['pending_refs']; "
             check += "received=json.loads(text.splitlines()[-1])['scope_jobs'][0]['dialogue']; "
             check += "assert [r['turn'] for r in received]==['u0','u1']; "
             check += "assert 'Checked the first.' in received[0]['text'] and 'The second too.' in received[1]['text']"

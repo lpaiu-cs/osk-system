@@ -353,13 +353,31 @@ def cited_sources(vault: Vault, node, idx, *, legacy: bool = False,
     return out
 
 
+def claude_uuid(ref: str) -> str | None:
+    parts = ref.split(":", 3) if raw.is_native(ref) else []
+    if len(parts) == 4 and parts[1] == "claude" and raw.UUID_RE.fullmatch(parts[3]):
+        return parts[3]
+    return None
+
+
 def source_claude_key(source: dict) -> tuple[str, str, str] | None:
-    native = source.get("native") or ""
+    uid = claude_uuid(source.get("native", ""))
     usha = source.get("native_user")
-    if not (native.startswith("native:claude:") and isinstance(usha, str) and usha):
-        return None
-    parts = native.split(":", 3)
-    return ("claude", parts[3], usha) if len(parts) == 4 and raw.UUID_RE.fullmatch(parts[3]) else None
+    return ("claude", uid, usha) if uid and isinstance(usha, str) and usha else None
+
+
+def matches_review_turn(vault: Vault, source: dict, turns: dict) -> bool:
+    """A stored round, the assigned original, or its Claude fork copy (#442)."""
+    native = source.get("native")
+    if native in turns and (not turns[native] or source.get("native_user") in (None, turns[native])):
+        return True
+    if raw.canonical_ref(vault, source["ref"]) in turns:
+        return True
+    key = source_claude_key(source)
+    if not key:
+        return False
+    _, uid, user_hash = key
+    return any(sha == user_hash and claude_uuid(ref) == uid for ref, sha in turns.items())
 
 
 def node_claude_keys(vault: Vault, node, records: raw.Records) -> set[tuple[str, str, str]]:
@@ -410,8 +428,8 @@ def profile_violation(vault: Vault, target: Path, sources: list[dict], key: str)
     review = os.environ.get(person_review.ENV, "")
     if (review.startswith("scope-review-") and key.startswith(review + ":")
             and person_review.contains(vault, target.parent)):
-        allowed = set(json.loads(os.environ.get(person_review.REFS_ENV) or "[]"))
-        if any(s.get("native", s["ref"]) not in allowed for s in sources):
+        allowed = json.loads(os.environ.get(person_review.REFS_ENV) or "{}")
+        if any(not matches_review_turn(vault, s, allowed) for s in sources):
             return True
     if key.startswith(person_review.ORGANIZATION):
         # A split can carry both original rounds and existing profile-note sources.

@@ -110,6 +110,40 @@ class Defaults(unittest.TestCase):
         self.assertEqual(law.read_bytes(), original)
         self.assertEqual(search.Searcher(v).work_search("doppio")[0]["title"], "Coffee")
 
+    def test_profile_accepts_reused_claude_citation_only_for_the_same_words(self):
+        v = self.v
+        uid = "70e97007-c58b-46ae-b924-1c075b9c1154"
+        for sid, text in [("copy", "Tea at noon"), ("parent", "Tea at noon"), ("other", "Coffee instead")]:
+            path = v.root / (sid + ".jsonl")
+            rows = []
+            # Give the other conversations distinct starts so the copy owns its pending turn.
+            for turn in ([uid] if sid == "copy" else [sid + "-first", uid]):
+                rows += [dict(sessionId=sid, type="user", uuid=turn,
+                              message=dict(role="user", content=text if turn == uid else sid)),
+                         dict(sessionId=sid, type="assistant", uuid=turn + "-a",
+                              message=dict(role="assistant", id=turn + "-m", stop_reason="end_turn",
+                                           content=[dict(type="text", text="OK")]))]
+            path.write_text("".join(json.dumps(r) + "\n" for r in rows), "utf8")
+            self.assertTrue(conversation_capture.capture(v, "claude", sid, str(path), sid, f"{v.scope}/W1")["ok"])
+        parent, copy, other = [conversation_cite.cite(v, "claude/" + sid, turn=uid)
+                               for sid in ("parent", "copy", "other")]
+        self.assertTrue(copy["reused"])
+        self.assertEqual(copy["round_ref"], parent["round_ref"])
+        self.assertNotEqual(other["round_ref"], parent["round_ref"])
+        self.job = integration.prompt(v, "claude", "copy", include_organization=False)
+        key = self.prepare()
+        self.assertTrue(key)
+        env = {**os.environ, person_review.ENV: key,
+               person_review.REFS_ENV: json.dumps(person_setup.source_bindings(v, self.job))}
+        args = dict(title="Tea", summary="Tea at noon", body="The user had tea.", drafter="agent", space=self.space)
+        with mock.patch.object(os, "environ", env):
+            with self.assertRaises(write.WriteError) as rejected:
+                distillation.create_node(v, dict(key=key + ":mixed", sources=[copy["round_ref"], other["round_ref"]]),
+                                         **args)
+            self.assertIn("person_refs", " ".join(rejected.exception.violations))
+            saved = distillation.create_node(v, dict(key=key + ":tea", sources=[copy["round_ref"]]), **args)
+            self.assertEqual(saved["distillation"]["status"], "complete")
+
     def test_update_and_restart_cut_off_only_profile_turns(self):
         v = self.v
         path = v.root / "lunch.jsonl"
@@ -139,7 +173,8 @@ class Defaults(unittest.TestCase):
                     space=self.space)
         old, meal = [conversation_cite.cite(v, "claude/lunch", turn=t)["round_ref"] for t in ("u1", "u2")]
         # Restoring os.environ in place drops empty Git config values on Windows.
-        env = {**os.environ, person_review.ENV: key, person_review.REFS_ENV: json.dumps(refs[1:])}
+        env = {**os.environ, person_review.ENV: key,
+               person_review.REFS_ENV: json.dumps(person_setup.source_bindings(v, self.job))}
         with mock.patch.object(os, "environ", env):
             with self.assertRaises(write.WriteError) as rejected:
                 distillation.create_node(v, dict(key=key + ":old", sources=[old]), **args)
@@ -169,7 +204,7 @@ class Defaults(unittest.TestCase):
             args.update(title="Meeting", summary="After restart", body="The user had a meeting.")
             with self.assertRaises(write.WriteError):
                 distillation.create_node(v, dict(key=key + ":missing", sources=[current]), **args)
-            worker[person_review.REFS_ENV] = json.dumps(self.job["person_refs"])
+            worker[person_review.REFS_ENV] = json.dumps(person_setup.source_bindings(v, self.job))
             with self.assertRaises(write.WriteError):
                 distillation.create_node(v, dict(key=key + ":mixed", sources=[current, skipped]), **args)
             self.assertFalse((self.folder / "Meeting.md").exists())

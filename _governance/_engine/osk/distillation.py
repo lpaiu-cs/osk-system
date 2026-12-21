@@ -515,7 +515,7 @@ def status(vault: Vault, key: str) -> dict:
 
 
 
-def _claude_user_hashes(vault: Vault, sid: str, want_uuids: set[str]) -> dict[str, str]:
+def claude_user_hashes(vault: Vault, sid: str, want_uuids: set[str]) -> dict[str, str]:
     """읽기 전용으로 Claude 대화의 원본 전사에서 각 턴 UUID의 유효 `user_sha256`을 계산한다(#442).
     `mutation_lock` 안에서 불리므로 `state_lock`은 잡지 않으며, 전사가 없으면 빈 딕셔너리를 돌려준다."""
     try:
@@ -552,7 +552,7 @@ def _fork_wanted_natives(vault: Vault, missing: list[tuple[str, str]]) -> dict[s
             by_conv.setdefault(sid, set()).add(uid)
     fork_wanted: dict[str, set[str]] = {}
     for sid, uids in by_conv.items():
-        actual = _claude_user_hashes(vault, sid, uids)
+        actual = claude_user_hashes(vault, sid, uids)
         for uid, expected_sha in actual.items():
             for other_native, usha in cand.get(uid, ()):
                 if usha == expected_sha:

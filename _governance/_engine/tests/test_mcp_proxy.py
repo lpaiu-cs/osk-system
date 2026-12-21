@@ -359,7 +359,7 @@ class ProxyTests(unittest.TestCase):
         self.assertEqual(growth.prompt(self.vault, plan).count(guidance), 1)
         self.assertNotIn("search_person", growth.prompt(self.vault, mixed))
         self.env.update(OSK_GROWTH_WORKER="1", OSK_PERSON_REVIEW=person_review.job_key(self.vault, plan),
-                        OSK_PERSON_REFS=json.dumps(job["pending_refs"]))
+                        OSK_PERSON_REFS=json.dumps(dict.fromkeys(job["pending_refs"])))
         self.start("--tools-only", expected_tools=14)
         def search(name):
             return self.request("tools/call", {"name": name, "arguments": {"query": "recheck"}})["result"]

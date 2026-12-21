@@ -809,6 +809,8 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
                 for candidate in planned["candidates"]:
                     candidate["distill_key"] = f"growth:{attempt}:{candidate['key']}"
                 person_key = person_setup.prepare_locked(vault, planned)
+                eligible = (person_setup.source_bindings(vault, planned["scope_jobs"][0])
+                            if person_key and planned["scope_jobs"] else None)
                 manifest = core.ledger_append(growth_ledger.ledger_path(vault), {"kind": "plan", **_ledger_plan(planned)})
                 organization.record_attempts(vault, planned["organization_jobs"])
             if (not person_key and _profile_work(planned)) or _profile_stopped(vault, planned):
@@ -830,7 +832,6 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
                        PYTHONPATH=str(Path(__file__).resolve().parent.parent),
                        OSK_GROWTH_WORKER="1")
             env[person_review.ENV] = person_key
-            eligible = planned["scope_jobs"][0]["person_refs"] if person_key and planned["scope_jobs"] else None
             env[person_review.REFS_ENV] = json.dumps(eligible) if eligible else ""
             env[person_review.RECHECKS_ENV] = json.dumps([
                 [j["id"], j["target_key"]] for j in planned["recheck_jobs"] if j.get("statute")])

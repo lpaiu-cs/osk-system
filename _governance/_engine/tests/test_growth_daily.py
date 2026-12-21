@@ -860,7 +860,7 @@ class DailyTests(unittest.TestCase):
             assert len(integration.catchup(VAULT, limit=1, bundle=9, capture_new=False)['jobs']) == 2
             assert growth_daily.backlog(VAULT)['batches'] == 2
             check = "import os; [j]=p['scope_jobs']; assert os.environ['OSK_PERSON_REVIEW']==j['key']; "
-            check += "assert json.loads(os.environ['OSK_PERSON_REFS'])==j['pending_refs']"
+            check += "assert list(json.loads(os.environ['OSK_PERSON_REFS']))==j['pending_refs']"
             for left in (1, 0):
                 result = growth.run(VAULT, [sys.executable, '-c', packet_worker(check)], limit=1,
                                     queues=('scope_jobs',), scope_bundle=9, capture=False)
