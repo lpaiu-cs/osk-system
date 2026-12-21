@@ -210,7 +210,7 @@ def _s():
     global _searcher
     idx = _idx()
     if _searcher is None:
-        _searcher = search_mod.Searcher(_vault(), idx)
+        _searcher = search_mod.Searcher(_vault(), idx, review=bool(_review_job))
     return _searcher
 
 
@@ -334,7 +334,7 @@ SEARCH_FIRST = ("Call search on this topic before creating a node. Look for simi
 @mcp.tool()
 def search(query: str, k: Annotated[int, Field(ge=1, le=50)] = 8,
            session: str | None = None) -> list[dict]:
-    """Search Scope and Domain by query. title=name. Use read_node before relying on a summary."""
+    """Search work and personal records by query. title=name. Use read_node before relying on a summary."""
     # `session`의 결속 scope가 순위 자질이 된다(시행령 §8 3항 locality). 쓰는 법은 세션 시작
     # 문구가 가르치므로 설명에는 싣지 않는다(상주 예산, validate.SCHEMA_BUDGET).
     global _searched

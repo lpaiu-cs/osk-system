@@ -67,33 +67,88 @@ def _assert_parity(vault, queries, locals_list=(None, {"scopes": ["W1", "W2"], "
     assert got_later == exp_later, (got_later, exp_later)
 
 
-def test_person_is_not_in_the_work_corpus():
-    from osk import graph, person_review, search, search_vectors, topology
+def test_personal_records_and_review_profile():
+    from osk import graph, person_review, provenance, search, search_vectors, topology
     from osk.vault import Vault
 
     with tempfile.TemporaryDirectory(prefix="osk-search-spaces-") as d:
         vault = Vault.open(d)
         work = vault.root / vault.scope / "W1"
-        folder = person_review.law_path(vault).parent
-        for i, title in enumerate(("Alpha", "Beta", "Gamma"), 1):
-            _write_node(work / (title + ".md"), f"261120-010{i}-aaaa", "shared term", title)
-        _write_node(work / "Other.md", "261120-0111-aaaa", "unrelated", "Other")
-        before = search.Searcher(vault).work_search("shared")
-        _write_node(folder / "Preference.md", "261120-0112-aaaa", "personalonly [[Beta]]",
-                    "shared choice", derived=["Beta"])
-        _write_node(folder.parent / "Journal/Diary.md", "261120-0113-aaaa", "personalonly", "journal")
+        root = vault.root / vault.person
+        profile = root / person_review.PROFILE
+        _write_node(work / "Repair.md", "261120-0101-aaaa", "queue remedy", "Work")
+        _write_node(root / "선호/Footnotes.md", "261120-0102-aaaa", "endnotes", "Legacy")
+        _write_node(root / "Journal/Diary.md", "261120-0103-aaaa", "oneumbrella", "notes")
+        before = search.Searcher(vault)
+        assert before.view_search("oneumbrella")[0]["title"] == "Diary"
+        assert before.view_search("endnotes")[0]["title"] == "Footnotes"
+        shared = before.work_search("queue")
+        _write_node(profile / "Trips/Stay.md", "261120-0104-aaaa", "incidentonly [[Repair]]",
+                    "queue choice", derived=["Repair"])
         idx = graph.Index(vault)
-        assert topology.centrality(vault, idx)[1]["Beta"] > 0
+        assert topology.centrality(vault, idx)[1]["Repair"] > 0
         for engine in (search.Searcher(vault), _oracle_searcher(vault)):
-            assert engine.work_search("shared") == before
-            assert not engine.work_search("personalonly")
-            assert engine.expand_preview("[[Preference]]") == "[[Preference]]"
-        assert not any(path.is_relative_to(folder.parent)
-                       for _, path, _ in search_vectors._searchable_paths(vault))
+            assert engine.work_search("queue") == shared
+            assert not engine.work_search("incidentonly")
+            assert engine.expand_preview("[[Stay]]") == "[[Stay]]"
+        # A note citing both another node and a turn is still an observation.
+        provenance.record_distilled(vault, "trip", "261120-0104-aaaa",
+                                    [{"ref": "trip#1", "hash": "sha256:" + "a" * 64}])
+        law = person_review.law_path(vault)
+        _write_node(law, "261120-0105-aaaa", person_review.DECLARATION, "profile rules")
+        assert person_review.active_profile(vault)
+        _write_node(profile / "Trips/Walk.md", "261120-0106-aaaa", "interpretationbody",
+                    "nearstation", derived=["261120-0104-aaaa"])
+        _write_node(profile / "Trips/Transit.md", "261120-0107-aaaa", "interpretationbody",
+                    "nearstation", derived=["261120-0104-aaaa"])
+        idx = graph.Index(vault)
+        for engine in (search.Searcher(vault), _oracle_searcher(vault)):
+            assert not engine.work_search("incidentonly")
+            assert not engine.work_search("interpretationbody")
+            assert engine.view_search("oneumbrella")[0]["title"] == "Diary"
+            assert engine.view_search("journal")[0]["title"] == "Diary"
+            hit, = engine.view_search("nearstation")
+            assert hit["hypothesis"] and hit["title"] in ("Walk", "Transit")
+            assert idx.node(vault.root / hit["path"]).body.strip() == "interpretationbody"
+        assert not search.Searcher(vault, review=True).work_search("nearstation")
+        docs = search_vectors._doc_records(search_vectors._searchable_paths(vault))
+        assert docs == search_vectors._doc_records(search.Searcher(vault)._vector_docs())
+        assert {name for name, _, _ in docs} == {"Repair", "Footnotes", "Diary", "Transit", "Walk"}
+        assert "interpretationbody" not in str(docs)
         with mock.patch.object(search_vectors.VectorIndex, "nearest", side_effect=AssertionError):
             engine = search.Searcher(vault, idx, person_notes=person_review.paths(idx))
-            assert [hit["title"] for hit in engine.view_search("personalonly")] == ["Preference"]
-            assert not engine.view_search("Alpha")
+            assert [hit["title"] for hit in engine.view_search("incidentonly")] == ["Stay"]
+            assert len(engine.view_search("interpretationbody")) == 2
+            assert not engine.view_search("oneumbrella")
+        # Filtering prior hypotheses must not throw away the next usable result.
+        with mock.patch.object(search_vectors.VectorIndex, "nearest", return_value=["Walk", "Transit", "Diary"]):
+            for engine in (search.Searcher(vault), _oracle_searcher(vault)):
+                assert [r["title"] for r in engine.view_search("unmatched", 2)] == ["Walk", "Diary"]
+        with mock.patch.object(provenance, "read_rows", side_effect=ValueError("bad ledger")):
+            engine = search.Searcher(vault)
+            assert not engine.work_search("nearstation")
+            assert engine.work_search("oneumbrella")[0]["title"] == "Diary"
+        law.write_text(law.read_text("utf8").replace(person_review.DECLARATION, "Off"), "utf8")
+        assert not search.Searcher(vault).view_search("nearstation")
+        _assert_parity(vault, ["queue", "incidentonly", "nearstation", "oneumbrella"])
+
+
+def test_personal_flood_preserves_work_and_exact_title():
+    from osk import search
+    from osk.vault import Vault
+
+    with tempfile.TemporaryDirectory(prefix="osk-search-flood-") as d:
+        vault = Vault.open(d)
+        _write_node(vault.root / vault.scope / "W1/Repair.md", "261120-1111-aaaa",
+                    "queue " + "other " * 200, "Service")
+        for j in range(12):
+            _write_node(vault.root / vault.person / f"Journal/Day {j}.md",
+                        f"261120-{j:04d}-aaaa", "queue", "queue")
+        for engine in (search.Searcher(vault), _oracle_searcher(vault)):
+            assert engine.view_search("Day 7", 1)[0]["title"] == "Day 7"
+            hits = engine.view_search("queue", 3)
+            assert len(hits) == 3 and "Repair" in [hit["title"] for hit in hits[:2]]
+            assert len(engine.view_search("queue", 20)) == 13
 
 
 def test_parity_and_incremental():
@@ -1099,7 +1154,8 @@ def test_observation_section_excluded_from_bm25_vectors_and_v3_upgrade():
 
 
 if __name__ == "__main__":
-    test_person_is_not_in_the_work_corpus()
+    test_personal_records_and_review_profile()
+    test_personal_flood_preserves_work_and_exact_title()
     test_parity_and_incremental()
     test_racy_same_size_overwrite()
     test_corrupt_recovery_busy_and_concurrency()

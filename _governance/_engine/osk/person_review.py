@@ -1,9 +1,10 @@
 """Navigation and opt-in for reviews of the user's profile. All edits use ordinary MCP tools."""
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
-from . import contract, core, graph, growth_ledger, placement, prose
+from . import contract, core, graph, growth_ledger, placement, prose, provenance
 from .vault import Vault
 
 PROFILE = "사용자상"
@@ -50,6 +51,46 @@ def active_law(vault: Vault) -> str | None:
 
 def active_profile(vault: Vault) -> bool:
     return law_path(vault).parent.name == PROFILE and bool(active_law(vault))
+
+
+def observations(idx: graph.Index):
+    events = provenance.index_events(provenance.read_rows(idx.vault))
+    for path in paths(idx):
+        node = idx.node(path)
+        if contract.validate(node):
+            continue
+        # A second ledger event for the very same turn isn't a second experience.
+        turns = {}
+        for event in events.get(node.id, ()):
+            if event["status"] == "active":
+                for source in event["sources"]:
+                    if "#" in source["ref"]:
+                        turns.setdefault(source["ref"], event)
+        yield node, turns
+
+
+def is_inference(node: contract.Node, turns: dict) -> bool:
+    return not turns and bool(node.meta.get("derived-from"))
+
+
+def review_only(vault: Vault, idx: graph.Index) -> set[Path]:
+    """Keep observations and navigation out of general retrieval, including subfolders.
+    A legacy 선호 folder is an ordinary collection unless used for review.
+    """
+    folder = law_path(vault).parent
+    if folder.name == FACET:
+        if not active_law(vault):
+            return set()
+        return {p for p, kind in idx.names.values() if kind[0] == "person" and p.parent == folder}
+    hidden = {p for p, kind in idx.names.values() if kind == ("person", PROFILE)}
+    if hidden and active_law(vault):
+        try:
+            visible = {n.path for n, turns in observations(idx) if is_inference(n, turns)}
+        except (OSError, ValueError) as exc:
+            logging.getLogger(__name__).warning("Skipping profile in search (%s)", exc)
+        else:
+            hidden -= visible
+    return hidden
 
 
 def job_key(vault: Vault, planned: dict) -> str:

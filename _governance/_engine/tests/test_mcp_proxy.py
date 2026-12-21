@@ -128,6 +128,17 @@ class ProxyTests(unittest.TestCase):
         self.assertTrue(update.run(self.vault, bundle=str(tree), apply=True)["approval_required"])
         return update.run(self.vault, bundle=str(tree), apply=True)
 
+    def test_ordinary_search_opens_personal_original_without_review(self):
+        folder = self.root / self.vault.person / "일지"
+        folder.mkdir(parents=True)
+        source = (self.root / "00_Scope/W1/W1.md").read_text("utf8").split("# W1")[0]
+        (folder / "산책.md").write_text(source.replace("zzzz-w1ix", "zzzz-j001") +
+                                      "# 산책\n\n등대 옆에 노란 우산을 두었다.", "utf8")
+        self.start("--tools-only")
+        hit = self.call("search", query="노란 우산")
+        self.assertEqual(hit["title"], "산책")
+        self.assertIn("등대 옆에", self.call("read_node", name=hit["title"])["body"])
+
     def test_synthesis_reads_passages_and_cites_their_versions(self):
         from osk import person_review
         v = self.vault
