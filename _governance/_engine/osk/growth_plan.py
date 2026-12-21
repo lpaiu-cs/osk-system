@@ -129,14 +129,37 @@ def completed(vault: Vault, key: str, rows: list[dict], idx: graph.Index, par=No
     return row
 
 
+def _growth_rechecks(vault: Vault, idx: graph.Index, rows):
+    """Filter both ends before grouping claims or reading Git diffs. Manual checks keep all pairs."""
+    profile = None
+
+    def include(hit):
+        nonlocal profile
+        if not hit or hit[1][0] != "person":
+            return True
+        if profile is None:
+            profile = set(person_review.paths(idx)) if person_review.active_law(vault) else set()
+        return hit[0] in profile
+
+    pairs, claims, pending = rechecks.classify(vault, idx, growth_rows=rows, include=include)
+    if profile:
+        statute = person_review.law_path(vault).stem
+        for item in pairs + claims:
+            sources = item.get("citing_nodes") or [item["node"]]
+            target = idx.by_id.get(item.get("target_key", item["key"]).partition("#")[0])
+            if (target and target[0] in profile) or any(idx.nodes[name][0] in profile for name in sources):
+                item["statute"] = statute
+    return pairs, claims, pending
+
+
 def _recheck_jobs(vault: Vault, idx: graph.Index, scope: str | None = None,
                   growth_rows: list[dict] | None = None) -> list[dict]:
     """근거 재검토 후보를 작업으로 낸다(시행령 §7 2항). `scope`를 주면 그 scope의
     노드만 — Stop fork는 원 대화의 scope만 다룬다(Mechanism §9-4 3항)."""
-    items, pending = rechecks.candidates(vault, idx, growth_rows=growth_rows)
+    items, _, pending = _growth_rechecks(vault, idx, growth_rows)
     if pending:
         return []
-    jobs, profile = [], None
+    jobs = []
     for i in items:
         if "escalated" in i or (scope is not None and i["scope"] != scope):
             continue
@@ -145,13 +168,8 @@ def _recheck_jobs(vault: Vault, idx: graph.Index, scope: str | None = None,
                "target_key": i["key"], "node_state": i["node_state"], "target_state": i["target_state"]}
         if "deferred" in i:
             job["previous_deferral"] = i["deferred"]
-        path, kind = idx.nodes[i["node"]]
-        if kind[0] == "person":
-            if profile is None:
-                profile = set(person_review.paths(idx)) if person_review.active_law(vault) else set()
-            if path not in profile:
-                continue
-            job["statute"] = person_review.law_path(vault).stem
+        if "statute" in i:
+            job["statute"] = i["statute"]
         jobs.append(job)
     return jobs
 
@@ -181,7 +199,7 @@ def pick_recheck_claims(vault: Vault, idx: graph.Index, limit: int,
     rows = growth_ledger.or_read(vault, rows)
     tried = {j["key"]: r["rid"] for r in rows if r.get("kind") == "plan"
              for j in r.get("recheck_claim_jobs", []) if isinstance(j, dict) and "key" in j}
-    claims, pending = rechecks.claim_candidates(vault, idx, growth_rows=rows)
+    _, claims, pending = _growth_rechecks(vault, idx, rows)
     if pending:
         return []
     return sorted(claims, key=lambda j: (tried.get(j["key"], ""), j["key"]))[:limit]

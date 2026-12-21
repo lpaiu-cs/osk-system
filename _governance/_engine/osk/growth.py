@@ -328,6 +328,18 @@ def _profile_work(planned: dict) -> bool:
         job["key"].startswith(person_review.ORGANIZATION) for job in planned.get("organization_jobs", []))
 
 
+def _recheck_statute(planned: dict):
+    return next((j["statute"] for q in ("recheck_jobs", "recheck_claim_jobs")
+                 for j in planned.get(q, []) if "statute" in j), None)
+
+
+def _profile_stopped(vault: Vault, planned: dict) -> bool:
+    if _profile_work(planned):
+        return not person_review.active_profile(vault)
+    statute = _recheck_statute(planned)
+    return bool(statute) and (statute != person_review.law_path(vault).stem or not person_review.active_law(vault))
+
+
 def prompt(vault: Vault, planned: dict | None = None, limit: int = 3, *, person_key: str | None = None,
            dialogue: list[dict] | None = None) -> str:
     """Preview; receipts require a manifest registered by run()."""
@@ -343,7 +355,7 @@ def prompt(vault: Vault, planned: dict | None = None, limit: int = 3, *, person_
     drafter = planned.get("drafter")
     if person_key is None:
         person_key = person_review.job_key(vault, planned)
-    if not person_key and _profile_work(planned):
+    if (not person_key and _profile_work(planned)) or _profile_stopped(vault, planned):
         return "Profile review is inactive. Do not start a model."
     reading = _reading_plan(planned)
     jobs, domain = reading["scope_jobs"], reading.get("candidates")
@@ -381,7 +393,7 @@ def prompt(vault: Vault, planned: dict | None = None, limit: int = 3, *, person_
         parts.extend((_TOP_LEVEL, integration.OBSERVATION_RULES))
     if reading["organization_jobs"]:
         parts.append(organization.prompt(vault, reading["organization_jobs"], inventory=False))
-    if any(j.get("statute") for j in reading.get("recheck_jobs", [])):
+    if _recheck_statute(reading):
         parts.append("For a recheck with a statute, read_node(name=statute) first.\n")
     # domain and scope arrays are required even when empty. Other queues are optional.
     packet = [_FINAL, '{"osk_reviews":{"manifest":"<this manifest>","domain":',
@@ -549,7 +561,7 @@ def _final_reviews(vault: Vault, planned: dict, directory: Path, launch: tuple, 
     # 한도에 막힌 작업자는 묻지 않는다 — 그 실행은 대기다(#173). Codex는 한도를 다시 조회하므로 맨 끝에 본다.
     if not again or seconds < RETRY_FLOOR or worker_usage.limited(vault, output, command):
         return reviews, None, output, usage
-    if _profile_work(planned) and not person_review.active_profile(vault):
+    if _profile_stopped(vault, planned):
         return reviews, None, output, usage
     reason = "; ".join(reviews["errors"])
     retry_dir = directory / "retry"
@@ -792,7 +804,7 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
                 manifest = core.ledger_append(growth_ledger.ledger_path(vault), {"kind": "plan", **_ledger_plan(planned)})
                 organization.record_attempts(vault, planned["organization_jobs"])
             person_key = person_review.job_key(vault, planned)
-            if not person_key and _profile_work(planned):
+            if (not person_key and _profile_work(planned)) or _profile_stopped(vault, planned):
                 return {"ok": True, "state": "skipped", "selected": 0}
             planned["manifest"] = manifest["rid"]
             directory = core.resolve_in_root(vault, Path(".osk/growth/runs") / manifest["rid"])
@@ -813,7 +825,7 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
             env[person_review.ENV] = person_key
             env[person_review.RECHECKS_ENV] = json.dumps([
                 [j["id"], j["target_key"]] for j in planned["recheck_jobs"] if j.get("statute")])
-            if _profile_work(planned) and not person_review.active_profile(vault):
+            if _profile_stopped(vault, planned):
                 return {"ok": True, "state": "skipped", "selected": 0}
             deadline = time.monotonic() + timeout    # 결과 묶음을 다시 묻는 턴도 이 묶음 시한 안이다(#420)
             error, returncode, cleanup_error = _launch(vault, command, text, env, cwd, timeout, directory)

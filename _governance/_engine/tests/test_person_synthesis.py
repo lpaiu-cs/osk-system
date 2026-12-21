@@ -1,6 +1,7 @@
 """Exercise the actual growth, distillation, recheck and ACK paths on a small profile."""
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -143,6 +144,33 @@ class Synthesis(unittest.TestCase):
                                 queues=["person_jobs"], capture=False, invocation="user_request")
             self.assertEqual(result["state"], "skipped")
             launch.assert_not_called()
+
+    def test_stopped_profile_is_excluded_before_claim_diffs(self):
+        v = self.v
+        distillation.create_node(v, self.spec, **self.args)
+        write.create_node(v, "Work source", "Work", "Local workflow.", "agent", space="00_Scope/W1")
+        write.create_node(v, "Work result", "Work", "Use the workflow.", "agent", space="00_Scope/W1",
+                          edges={"derived-from": "Work source"})
+        for args in (["init"], ["add", "."], ["-c", "user.name=Test", "-c", "user.email=test@example.com",
+                                              "commit", "-m", "baseline"]):
+            subprocess.run(["git", *args], cwd=v.root, check=True, capture_output=True)
+        write.update_node(v, "First trip", old_text="by the station", new_text="at a private address")
+        write.update_node(v, "Work source", old_text="Local", new_text="Shared")
+        active = self.law.read_text("utf8")
+        self.law.write_text(active.replace(person_review.DECLARATION, "Stopped"), "utf8")
+        plan = growth_plan.plan(v, 10)
+        self.assertEqual([j["target_title"] for j in plan["recheck_claim_jobs"]], ["Work source"])
+        self.assertNotIn("private address", growth.prompt(v, plan))
+        self.assertFalse(plan["recheck_jobs"])
+        self.law.write_text(active, "utf8")
+        jobs = growth_plan.pick_recheck_claims(v, graph.Index(v), 10)
+        self.assertEqual({j["target_title"] for j in jobs}, {"Work source", "First trip"})
+        self.assertIn("private address", str(jobs))
+        selected = {"recheck_claim_jobs": jobs}
+        self.assertIn("private address", growth.prompt(v, selected))
+        self.law.write_text(active.replace(person_review.DECLARATION, "Stopped"), "utf8")
+        self.assertNotIn("private address", growth.prompt(v, selected))
+        self.assertEqual(len(rechecks.claim_candidates(v, graph.Index(v))[0]), 2)  # Manual inspection.
 
     def test_profile_sources_and_recheck(self):
         v = self.v
