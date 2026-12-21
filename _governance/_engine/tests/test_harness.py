@@ -75,7 +75,7 @@ def _run(script: str) -> subprocess.CompletedProcess:
         bin_dir.mkdir()
         env = {k: v for k, v in os.environ.items()
                if k not in ('CODEX_THREAD_ID', 'CODEX_VERSION', 'OSK_HARNESS', 'OSK_GROWTH_WORKER',
-                            'KIRO_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID')}
+                            'KIRO_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'CLAUDE_CODE_ENTRYPOINT')}
         env.update(OSK_VAULT_ROOT=str(td / 'vault'), PYTHONPATH=str(ENGINE), PYTHONUTF8='1',
                    OSK_UPDATE_CHECK='0', OSK_HOOK_WORKER='0', HOME=str(home), USERPROFILE=str(home),
                    CLAUDE_CONFIG_DIR=str(home / '.claude'), CODEX_HOME=str(home / '.codex'),
@@ -88,6 +88,49 @@ class HarnessTests(HookDiagnosticCases, unittest.TestCase):
     def check_case(self, body: str) -> None:
         result = _run(SETUP + body)
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+
+    def test_noninteractive_cli_requires_a_matching_caller_and_option(self):
+        self.check_case(r'''
+import psutil
+with mock.patch.object(psutil, 'Process') as proc:
+    shell = proc.return_value.parent.return_value
+    shell.name.return_value = 'cmd.exe'
+    caller = shell.parent.return_value
+    def skipped(host, program, *args):
+        caller.name.return_value = program
+        caller.cmdline.return_value = [program, *args]
+        return harness.get(host).skip_hook(None, 'chat')
+    for args in [('-p', 'ask'), ('--print', 'ask'), ('--prompt=ask',),
+                 ('--input-format', 'stream-json'), ('--input-format=stream-json',)]:
+        assert skipped('antigravity', 'agy.EXE', *args), args
+    for args in [(), ('-i','--print'), ('--prompt-interactive', 'discuss -p'),
+                 ('--output-format', 'stream-json'), ('--', '-p'), ('--server',)]:
+        assert not skipped('antigravity', 'agy', *args), args
+    assert skipped('kiro', 'kiro-cli', 'chat', '--v3', '--no-interactive')
+    assert not skipped('kiro', 'kiro-cli', 'chat', 'discuss --no-interactive')
+    assert not skipped('kiro', 'kiro.exe', 'chat', '--no-interactive')
+    # A CLI further up the tree belongs to a different invocation.
+    caller.parent.return_value.name.return_value = 'agy'
+    caller.parent.return_value.cmdline.return_value = ['agy', '-p', 'outer']
+    assert not skipped('antigravity', 'unrelated', '-p')
+    caller.cmdline.side_effect = psutil.AccessDenied()
+    assert not skipped('antigravity', 'agy', '-p')
+''')
+
+    def test_noninteractive_hooks_exit_before_recording_activity_or_starting_a_review(self):
+        self.check_case(r'''
+sid = 'scripted'
+codex = rows(root/'exec.jsonl', dict(type='session_meta',payload=dict(id=sid,originator='Codex Desktop',source='exec')))
+for host, path, extra in [
+        ('codex', codex, {}),
+        ('claude', claude_home/'projects'/'w'/(sid+'.jsonl'), dict(CLAUDE_CODE_ENTRYPOINT='sdk-cli'))]:
+    data = json.dumps(dict(session_id=sid, transcript_path=str(path), cwd=str(root), prompt='one'))
+    for script in ('claude_session_start.py','claude_prompt_submit.py','capture_stop.py'):
+        run = subprocess.run([py, str(tested_hooks/script)], input=data, text=True, capture_output=True,
+                             env=dict(os.environ, **extra))
+        assert not run.returncode and not run.stdout.strip(), (host, script, run.stdout, run.stderr)
+    assert not conversation_state.state_path(VAULT, host, sid).exists()
+''')
 
     def test_adapters_keep_the_v4_judgment_and_names(self):
         self.check_case(r'''

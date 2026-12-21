@@ -58,8 +58,8 @@ v6.3.0에는 이 도우미가 없다. [첫 작업 폴더 수동 절차](GETTING-
 ### 실행 환경
 
 Python 3.11 이상(명령 예시는 3.12 기준이니 설치한 판본으로 바꿔 쓴다).
-실의존성은 여섯 가지뿐이다 — `mcp`, `pydantic`, `PyYAML`, `rank-bm25`, `numpy`(선택적 로컬 의미 색인의
-벡터 연산에 쓰며 기존 `rank-bm25` 의존성이기도 하다), `zstandard`(Codex가 압축해 둔 대화 기록을 푼다).
+실행에는 `mcp`, `pydantic`, `PyYAML`, `rank-bm25`, `numpy`(선택적 로컬 의미 색인의 벡터 연산),
+`zstandard`(Codex가 압축한 대화 기록 읽기), `psutil`(훅을 호출한 CLI의 실행 방식 확인)이 필요하다.
 
 ```bash
 python3.12 -m venv .venv && .venv/bin/pip install -r _governance/_engine/requirements.txt
@@ -1331,8 +1331,15 @@ read_cited(ref="native:claude:<대화 ID>:<턴 ID>")
 턴마다 6000자 선별본과 바로 앞 턴의 `previous`가 온다. 돌려주는 글은 인용처럼 비밀값 필터를
 거치고(`filtered`), `hash`는 원문의 해시다. 앞선 맥락은 판단에 필요할 때만
 `previous`를 같은 방식으로 한 턴씩 거슬러 읽고 대화 전체를 읽지 않는다. 쓰기는 없다. 미검토 턴이 없는 대화는 읽지
-않고, 아직 이어지는 대화는 자기 검토 주기에 맡긴다. 스크립트로 한 번 돌린 `codex exec`
-실행은 osk 정기 실행 자신을 포함해 추적하지도 검토하지도 않는다. 구판이 `_raw/`에 저장한 라운드와
+않고, 아직 이어지는 대화는 자기 검토 주기에 맡긴다.
+
+비대화형 CLI 실행으로 확인된 대화는 추적과 검토에서 제외한다. Codex와 Claude Code는 전사의
+실행 표지로도 확인한다. Antigravity와 Kiro는 훅을 직접 부른 CLI의 실행 옵션을 확인한다.
+`codex exec`, `claude -p`, `agy -p`, `agy --input-format stream-json`,
+`kiro-cli chat --no-interactive` 등이 해당한다. 대화형 CLI와 실행 방식을 확인할 수 없는
+대화는 그대로 추적한다. 이전 판에서 이미 추적한 턴은 검토 대상으로 유지한다.
+
+구판이 `_raw/`에 저장한 라운드와
 정정으로 다시 연 검토도 정기 실행이 맡는다. 정기 실행은 먼저 기다리는 대화를 모두 포착하고(모델
 비용이 없다), 따라잡은 커서로 순서를 세워 작업을 고른다 — 새 턴으로 다시 열린 대화도 추적되어 그
 턴의 시각으로 줄에 선다. 대화는 지금 자리에서 고른 횟수가 적은 것부터, 같으면

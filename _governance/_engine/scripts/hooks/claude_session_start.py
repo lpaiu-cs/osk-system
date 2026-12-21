@@ -111,8 +111,8 @@ def open_vault():
     return Vault.open()
 
 
-def is_subagent(env: dict) -> bool:
-    """하위 에이전트 훅 호출이면 실행 기록과 상태 저장 없이 조기 종료한다."""
+def skip_hook(env: dict) -> bool:
+    """비대화형 실행과 하위 에이전트는 실행 기록과 대화 상태를 남기기 전에 거른다."""
     try:
         from osk import harness
         host = harness.host_of(env) if isinstance(env, dict) else None
@@ -120,15 +120,9 @@ def is_subagent(env: dict) -> bool:
         if host is None:
             return False
         sid = harness.session_id(env)
-        return bool(sid and host.subagent(env.get("transcript_path"), sid))
+        return bool(sid and host.skip_hook(env.get("transcript_path"), sid))
     except (OSError, ValueError, TypeError, AttributeError):
         return False
-
-
-def open_subagent_free_vault(env: dict):
-    if is_subagent(env):
-        return None
-    return open_vault()
 
 
 def note_run(vault, event: str, env: dict | None, key: str | None):
@@ -1028,9 +1022,9 @@ def main() -> None:
     env = normalize(env)
     host = None
     try:
-        vault = open_subagent_free_vault(env)
-        if vault is None:
+        if skip_hook(env):
             return
+        vault = open_vault()
         from osk import core, graph, harness, write, rechecks, conversation_capture
         from osk.harness import activation
         key = hook_key(vault, env)
