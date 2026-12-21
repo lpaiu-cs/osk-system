@@ -848,6 +848,28 @@ class DailyTests(unittest.TestCase):
                 assert got == code, (result, got)
         """)
 
+    def test_profile_reviews_complete_one_conversation_per_worker(self):
+        self.check_case("""
+            for sid in ('a', 'b'):
+                path = lines(VAULT.root / (sid + '.jsonl'), [
+                    dict(type='user', sessionId=sid, uuid=sid+'u', message=dict(role='user', content='question')),
+                    dict(type='assistant', sessionId=sid, uuid=sid+'a', message=dict(role='assistant', id=sid+'m',
+                         content=[dict(type='text', text='answer')], stop_reason='end_turn'))])
+                os.utime(path, (time.time() - 86400,) * 2)
+                conversation_capture.capture(VAULT, 'claude', sid, str(path), sid, space='00_Scope/W1')
+            assert len(integration.catchup(VAULT, limit=1, bundle=9, capture_new=False)['jobs']) == 2
+            assert growth_daily.backlog(VAULT)['batches'] == 2
+            check = "import os; [j]=p['scope_jobs']; assert os.environ['OSK_PERSON_REVIEW']==j['key']; "
+            check += "assert json.loads(os.environ['OSK_PERSON_REFS'])==j['pending_refs']"
+            for left in (1, 0):
+                result = growth.run(VAULT, [sys.executable, '-c', packet_worker(check)], limit=1,
+                                    queues=('scope_jobs',), scope_bundle=9, capture=False)
+                plan = [r for r in growth_ledger.ledger_records(VAULT) if r['kind'] == 'plan'][-1]
+                assert result['ok'] and result['selected'] == 1 and plan['scope_remaining'] == left, result
+                assert 'search_person' in (VAULT.root / result['output'] / 'prompt.txt').read_text('utf8')
+                assert growth_daily.backlog(VAULT)['conversations'] == left
+        """)
+
     def test_scope_batch_bundles_small_tails_of_its_scope(self):
         self.check_case("""
             import os, time
@@ -888,6 +910,10 @@ class DailyTests(unittest.TestCase):
             got = pick(bundle=9, exclude={head['key']})
             assert got == ['b'], ('a stalled head gives way; its scope has no tails', got)
             worker = [sys.executable, '-c', 'import sys; sys.stdin.read()']
+            space = VAULT.person + '/사용자상'
+            (VAULT.root / space).mkdir()
+            write.create_node(VAULT, '사용자상', '기록', '# 사용자상', 'agent', space=space)
+            write.create_node(VAULT, '사용자상-law', '중지', '중지', 'agent', space=space)
             queue()
             result = growth.run(VAULT, worker, limit=1, timeout=900, queues=('scope_jobs',), daily={'kind': 'scope'},
                                 scope_bundle=9)

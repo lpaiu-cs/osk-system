@@ -407,9 +407,10 @@ def profile_violation(vault: Vault, target: Path, sources: list[dict], key: str)
     """Only synthesis and organization can cite profile notes, within the active profile."""
     # A conversation spanning installation or restart still needs all its turns for Scope.
     # Reuse the native turn identity already resolved from each citation.
-    refs = os.environ.get(person_review.REFS_ENV)
-    if refs and key.startswith(os.environ.get(person_review.ENV, "") + ":") and person_review.contains(vault, target.parent):
-        allowed = set(json.loads(refs))
+    review = os.environ.get(person_review.ENV, "")
+    if (review.startswith("scope-review-") and key.startswith(review + ":")
+            and person_review.contains(vault, target.parent)):
+        allowed = set(json.loads(os.environ.get(person_review.REFS_ENV) or "[]"))
         if any(s.get("native", s["ref"]) not in allowed for s in sources):
             return True
     if key.startswith(person_review.ORGANIZATION):

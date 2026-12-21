@@ -441,6 +441,11 @@ def _claims_before_rechecks(work_order: list[dict]) -> None:
         work_order[slot] = item
 
 
+def _dedicated(queue: str, job: dict) -> bool:
+    return (queue == "person_jobs" or (queue == "scope_jobs" and bool(job.get("person_refs")))
+            or (queue == "organization_jobs" and job["key"].startswith(person_review.ORGANIZATION)))
+
+
 def select_work(planned: dict, limit: int, rows: list[dict]) -> None:
     """Share the run budget across queues; recorded attempts drive fair rotation."""
     last = {key: -1 for key in growth_ledger.QUEUES}
@@ -462,20 +467,16 @@ def select_work(planned: dict, limit: int, rows: list[dict]) -> None:
     if lead is not None:
         order.remove(lead)
         order.insert(0, lead)
-    # Keep the active profile in a dedicated worker, including when it is one of
-    # several scopes in the shared organization queue.
-    if lead == "person_jobs" or (lead == "organization_jobs"
-                                 and planned[lead][0]["key"].startswith(person_review.ORGANIZATION)):
+    # A profile assignment owns the worker. Other jobs stay queued for their turn.
+    if lead and _dedicated(lead, planned[lead][0]):
         order, limit = [lead], 1
-    else:
-        order.remove("person_jobs")
     selected = {key: [] for key in growth_ledger.QUEUES}
     work_order = []
     for _ in range(limit):
         for key in order:
             if len(selected[key]) < len(planned[key]):
                 job = planned[key][len(selected[key])]
-                if work_order and key == "organization_jobs" and job["key"].startswith(person_review.ORGANIZATION):
+                if work_order and _dedicated(key, job):
                     continue
                 selected[key].append(job)
                 work_order.append({"queue": key, "index": len(selected[key]) - 1})

@@ -268,7 +268,9 @@ class ProxyTests(unittest.TestCase):
         from osk import person_review, person_setup, write
         v = self.vault
         with core.mutation_lock(v):
-            key = person_setup.prepare_locked(v, {"scope_jobs": [{"key": "demo", "pending_refs": ["x"]}]})
+            jobs = [{"key": "demo", "pending_refs": ["x"]}]
+            person_setup.assign_refs(v, jobs)
+            key = person_setup.prepare_locked(v, {"scope_jobs": jobs})
         self.assertEqual(key, "demo")
         write.update_node(v, "사용자상-law", old_text=person_review.DECLARATION, new_text="중지")
         self.env.update(OSK_GROWTH_WORKER="1", OSK_PERSON_REVIEW="")
@@ -356,7 +358,8 @@ class ProxyTests(unittest.TestCase):
         self.assertIn("search_person", guidance)
         self.assertEqual(growth.prompt(self.vault, plan).count(guidance), 1)
         self.assertNotIn("search_person", growth.prompt(self.vault, mixed))
-        self.env.update(OSK_GROWTH_WORKER="1", OSK_PERSON_REVIEW=person_review.job_key(self.vault, plan))
+        self.env.update(OSK_GROWTH_WORKER="1", OSK_PERSON_REVIEW=person_review.job_key(self.vault, plan),
+                        OSK_PERSON_REFS=json.dumps(job["pending_refs"]))
         self.start("--tools-only", expected_tools=14)
         def search(name):
             return self.request("tools/call", {"name": name, "arguments": {"query": "recheck"}})["result"]

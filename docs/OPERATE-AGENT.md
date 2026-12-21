@@ -724,8 +724,12 @@ before reporting that a review is active.
 
 - Use this vault's Person folder (normally `00_Person`). Read `사용자상-law`
   in full first, then the `사용자상` hub. If the folder is absent, a previous
-  `선호-law` in `선호` still governs conversation reviews only. Preserve its
-  scope. Leave unrelated journals, writing and commissioned records in place.
+  profile statute in `선호` governs conversation reviews only. A `선호-law`
+  whose first content line is `활성 선언 · 선호` or `일반 선호` governs ordinary
+  searchable preferences. If an unmarked statute could be a stopped review,
+  ask the user which it is. Only on confirmation of ordinary preferences
+  add `일반 선호` as its first content line. Preserve the scope of existing
+  reviews. Leave unrelated journals, writing and commissioned records in place.
   A name collision or unreadable statute calls for clarification before using
   that space. An installation, update or lookup never creates the profile.
 - For “What do you know about me?” follow hub links with `read_node`, even

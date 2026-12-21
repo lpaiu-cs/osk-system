@@ -27,7 +27,9 @@ class Defaults(unittest.TestCase):
 
     def prepare(self, **plan):
         with core.mutation_lock(self.v):
-            return person_setup.prepare_locked(self.v, plan or {"scope_jobs": [self.job]})
+            plan = plan or {"scope_jobs": [self.job]}
+            person_setup.assign_refs(self.v, plan.get("scope_jobs", []))
+            return person_setup.prepare_locked(self.v, plan)
 
     def test_only_real_eligible_work_starts_review(self):
         v = self.v
@@ -53,6 +55,21 @@ class Defaults(unittest.TestCase):
         self.assertTrue(self.prepare())
         self.assertEqual(law.read_bytes(), changed)
 
+    def test_profile_conversation_waits_for_its_own_worker_in_mixed_plans(self):
+        v = self.v
+        def select(rows):
+            plan = {"scope_jobs": [self.job], "candidates": [{"key": "comparison"}]}
+            person_setup.assign_refs(v, plan["scope_jobs"])
+            growth_plan.select_work(plan, 3, rows)
+            return plan
+        first = select([])
+        self.assertFalse(first["scope_jobs"])
+        self.assertFalse(self.folder.exists())
+        second = select([dict(first, kind="plan")])
+        self.assertFalse(second["candidates"])
+        self.assertEqual(second["scope_jobs"], [self.job])
+        self.assertEqual(second["work_order"], [{"queue": "scope_jobs", "index": 0}])
+
     def test_legacy_stop_and_existing_writing_are_preserved(self):
         v = self.v
         legacy = v.root / v.person / "선호"
@@ -72,13 +89,34 @@ class Defaults(unittest.TestCase):
         self.assertEqual(list(self.folder.iterdir()), [original])
         self.assertEqual(original.read_text("utf8"), "원문")
 
+    def test_ordinary_preferences_stay_searchable_and_allow_a_separate_profile(self):
+        v = self.v
+        space = f"{v.person}/선호"
+        (v.root / space).mkdir()
+        write.create_node(v, "선호", "개인 기록", "# 선호", "agent", space=space)
+        write.create_node(v, "선호-law", "선호", "# 선호-law\n\n## 성질\n기존 글", "agent", space=space)
+        write.create_node(v, "Coffee", "A note", "doppio", "agent", space=space)
+        # A declaration removed to stop a review is indistinguishable from an unmarked draft.
+        self.assertFalse(self.prepare())
+        self.assertFalse(search.Searcher(v).work_search("doppio"))
+        write.update_node(v, "선호-law", old_text="## 성질", new_text="일반 선호\n\n## 성질")
+        self.assertEqual(search.Searcher(v).work_search("doppio")[0]["title"], "Coffee")
+        write.update_node(v, "선호-law", old_text="일반 선호", new_text="활성 선언 · 선호")
+        law = v.root / space / "선호-law.md"
+        original = law.read_bytes()
+        self.assertEqual(person_review.law_path(v), self.folder / "사용자상-law.md")
+        self.assertEqual(self.prepare(), self.job["key"])
+        self.assertTrue(person_review.active_profile(v))
+        self.assertEqual(law.read_bytes(), original)
+        self.assertEqual(search.Searcher(v).work_search("doppio")[0]["title"], "Coffee")
+
     def test_update_and_restart_cut_off_only_profile_turns(self):
         v = self.v
         path = v.root / "lunch.jsonl"
         rows = []
         def at(i):
             return f"2026-12-21T10:0{i}:00+09:00"
-        for i, text in enumerate(["Old request", "I had stew", "I had a meeting"], 1):
+        for i, text in enumerate(["Old request", "I had stew", "Skipped while stopped", "I had a meeting"], 1):
             rows += [dict(sessionId="lunch", type="user", uuid=f"u{i}", timestamp=at(i),
                           message=dict(role="user", content=text)),
                      dict(sessionId="lunch", type="assistant", uuid=f"a{i}", timestamp=at(i),
@@ -114,11 +152,28 @@ class Defaults(unittest.TestCase):
         self.assertFalse(person_synthesis.pending(v, graph.Index(v), [], requested=True))
         self.assertFalse(search.Searcher(v).work_search("stew"))
         self.assertTrue(write.update_node(v, "Lunch", old_text="stew", new_text="kimchi stew")["ok"])
-        with mock.patch.object(core, "now_iso", return_value=at(3)):
+        with mock.patch.object(core, "now_iso", return_value=at(4)):
             write.update_node(v, law.stem, old_text="중지", new_text=person_review.DECLARATION)
         self.assertTrue(self.prepare())
-        self.assertEqual(self.job["person_refs"], refs[2:])
+        self.assertEqual(self.job["person_refs"], refs[3:])
         self.assertIn("kimchi stew", (self.folder / "Lunch.md").read_text("utf8"))
+
+        # The Stop worker can still see earlier turns even when its entire assignment is new.
+        self.job = dict(self.job, pending_refs=refs[3:])
+        self.assertEqual(self.prepare(), key)
+        self.assertEqual(self.job["person_refs"], refs[3:])
+        self.assertNotIn("person_refs", growth._reading_plan({"scope_jobs": [self.job]})["scope_jobs"][0])
+        skipped, current = [conversation_cite.cite(v, "claude/lunch", turn=t)["round_ref"] for t in ("u3", "u4")]
+        with mock.patch.object(os, "environ", {**os.environ, person_review.ENV: key}) as worker:
+            worker.pop(person_review.REFS_ENV, None)
+            args.update(title="Meeting", summary="After restart", body="The user had a meeting.")
+            with self.assertRaises(write.WriteError):
+                distillation.create_node(v, dict(key=key + ":missing", sources=[current]), **args)
+            worker[person_review.REFS_ENV] = json.dumps(self.job["person_refs"])
+            with self.assertRaises(write.WriteError):
+                distillation.create_node(v, dict(key=key + ":mixed", sources=[current, skipped]), **args)
+            self.assertFalse((self.folder / "Meeting.md").exists())
+            self.assertTrue(distillation.create_node(v, dict(key=key + ":new", sources=[current]), **args)["ok"])
 
 
 class Synthesis(unittest.TestCase):

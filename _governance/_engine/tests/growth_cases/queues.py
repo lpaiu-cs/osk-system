@@ -51,6 +51,7 @@ class QueueCases:
             old = time.time() - conversation_capture.ENDED_AFTER - 60
             os.utime(path, (old,old))
             check = "import os; assert os.environ['OSK_PERSON_REVIEW']==p['scope_jobs'][0]['key']; "
+            check += "assert json.loads(os.environ['OSK_PERSON_REFS']) == p['scope_jobs'][0]['pending_refs']; "
             check += "received=json.loads(text.splitlines()[-1])['scope_jobs'][0]['dialogue']; "
             check += "assert [r['turn'] for r in received]==['u0','u1']; "
             check += "assert 'Checked the first.' in received[0]['text'] and 'The second too.' in received[1]['text']"
@@ -544,6 +545,7 @@ class QueueCases:
                 assert conversation_capture.capture(VAULT, 'claude',sid,str(path),sid+'-project',space='00_Scope/W1')['ok']
                 os.utime(path, (ended, ended))
                 os.utime(conversation_state.state_path(VAULT, 'claude', sid), (ended + n, ended + n))
+            install_v7()
             worker = [sys.executable,'-c','import sys; sys.stdin.read()']   # no ACKs
             picks = []
             for _ in range(3):
@@ -663,6 +665,7 @@ class QueueCases:
                 os.utime(path, (ended, ended))
             ident = {'candidates': 'key', 'scope_jobs': 'conversation_id', 'organization_jobs': 'scope',
                      'eviction_jobs': 'of', 'recheck_claim_jobs': 'key', 'recheck_jobs': 'key'}
+            install_v7()
             assert set(ident) == set(growth_ledger.SHARED_QUEUES)
             worker = [sys.executable, '-c', 'import sys; sys.stdin.read()']    # never acknowledges
             seen = {k: [] for k in ident}

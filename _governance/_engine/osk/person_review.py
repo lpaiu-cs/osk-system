@@ -19,10 +19,25 @@ REFS_ENV = "OSK_PERSON_REFS"
 RECHECKS_ENV = "OSK_PERSON_RECHECKS"
 
 
+def legacy_review(vault: Vault) -> bool:
+    """A stopped review can lack its declaration. Require a clear ordinary statute to release it."""
+    path = vault.root / vault.person / FACET / (LAW + ".md")
+    if not path.exists():
+        return False
+    if core.resolve_in_root(vault, path) != path:
+        return True
+    try:
+        law = contract.parse(path)
+    except (OSError, ValueError):
+        return True
+    first = declaration(path, law.body).partition("\n")[0].strip()
+    return first not in ("활성 선언 · 선호", "일반 선호") or bool(contract.validate(law))
+
+
 def law_path(vault: Vault) -> Path:
     root = vault.root / vault.person
     # Never fall back to another law when this one is stopped or unreadable.
-    facet = FACET if (root / FACET / (LAW + ".md")).exists() and not (root / PROFILE).exists() else PROFILE
+    facet = FACET if not (root / PROFILE).exists() and legacy_review(vault) else PROFILE
     return root / facet / (facet + "-law.md")
 
 
@@ -98,7 +113,7 @@ def review_only(vault: Vault, idx: graph.Index) -> set[Path]:
     A legacy 선호 folder is an ordinary collection unless used for review.
     """
     legacy = vault.root / vault.person / FACET
-    has_legacy = (legacy / (LAW + ".md")).exists()
+    has_legacy = legacy_review(vault)
     if not has_legacy and not (vault.root / vault.person / PROFILE).is_dir():
         return set()
     hidden = {p for p, kind in idx.names.values() if kind == ("person", PROFILE)}
@@ -114,11 +129,15 @@ def review_only(vault: Vault, idx: graph.Index) -> set[Path]:
     return hidden
 
 
+def reviewable(job: dict) -> bool:
+    return bool(job.get("pending_refs") and not job.get("capture_error") and not job.get("repair"))
+
+
 def conversation_job(planned: dict) -> dict | None:
     jobs = planned.get("scope_jobs", [])
     if len(jobs) == 1 and not any(planned.get(q) for q in growth_ledger.QUEUES if q != "scope_jobs"):
         job = jobs[0]
-        if job.get("pending_refs") and not job.get("capture_error") and not job.get("repair"):
+        if reviewable(job):
             return job
     return None
 

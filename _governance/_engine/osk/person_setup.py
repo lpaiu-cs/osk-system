@@ -68,32 +68,53 @@ def _create_locked(vault: Vault, since: str) -> None:
     write.update_node_locked(vault, name, body=f"{HUB}\n\n- [[{law}]]\n", expect_hash=hub["new_hash"], _idx=idx)
 
 
+def review_start(vault: Vault) -> str | None:
+    """None means inactive. An empty start preserves a review with no cutoff."""
+    try:
+        law = person.law_path(vault)
+        if law.exists():
+            if not person.active_law(vault):
+                return None
+            lines = person.declaration(law, contract.parse(law).body).splitlines()
+            return lines[1].removeprefix(person.SINCE) if len(lines) > 1 and lines[1].startswith(person.SINCE) else ""
+        folder = vault.root / vault.person / person.PROFILE
+        if folder.exists() and (any(folder.iterdir()) or person.legacy_review(vault)):
+            raise ValueError("Existing profile folder without a statute")
+        return _install_time(vault)
+    except (OSError, ValueError) as exc:
+        logging.getLogger(__name__).warning("Skipping profile review (%s)", exc)
+        return None
+
+
+def assign_refs(vault: Vault, jobs: list[dict]) -> None:
+    """Mark the first eligible conversation. Queue selection never skips past it."""
+    for job in jobs:
+        job.pop("person_refs", None)
+    if not jobs or (since := review_start(vault)) is None:
+        return
+    for job in jobs:
+        if not person.reviewable(job):
+            continue
+        try:
+            refs = _eligible_refs(vault, job, since)
+        except (OSError, ValueError) as exc:
+            logging.getLogger(__name__).warning("Skipping profile review (%s)", exc)
+            continue
+        if refs:
+            job["person_refs"] = refs
+            break
+
+
 def prepare_locked(vault: Vault, planned: dict) -> str:
-    """A stopped or ambiguous profile must not prevent a project review."""
+    """Create a default only after its conversation actually wins a worker."""
     job = person.conversation_job(planned)
     if job is None:
         return person.job_key(vault, planned)
+    if not job.get("person_refs"):
+        return ""
     try:
-        law = person.law_path(vault)
-        existing = law.exists()
-        if existing:
-            if not person.active_law(vault):
-                return ""
-            lines = person.declaration(law, contract.parse(law).body).splitlines()
-            since = lines[1].removeprefix(person.SINCE) if len(lines) > 1 and lines[1].startswith(person.SINCE) else ""
-        else:
-            folder = vault.root / vault.person / person.PROFILE
-            if folder.exists() and (any(folder.iterdir()) or
-                                    (folder.parent / person.FACET / (person.LAW + ".md")).exists()):
-                raise ValueError("Existing profile folder without a statute")
-            since = _install_time(vault)
-        refs = _eligible_refs(vault, job, since)
-        if not refs:
-            return ""
-        if not existing:
-            _create_locked(vault, since)
-        if refs != job["pending_refs"]:
-            job["person_refs"] = refs
+        if not person.law_path(vault).exists():
+            _create_locked(vault, _install_time(vault))
         return person.job_key(vault, planned)
     except (OSError, ValueError) as exc:
         logging.getLogger(__name__).warning("Skipping profile review (%s)", exc)
