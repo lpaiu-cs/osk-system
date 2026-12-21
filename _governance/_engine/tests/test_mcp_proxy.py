@@ -433,6 +433,47 @@ class ProxyTests(unittest.TestCase):
         stopped = self.call("update_node", name=title, summary="Do not save", distill=delta)
         self.assertFalse(stopped["ok"])
 
+    def test_profile_recheck_closes_only_the_assigned_pair(self):
+        from osk import graph, growth, growth_plan, person_review, rechecks, write
+        v = self.vault
+        space = f"{v.person}/{person_review.PROFILE}"
+        (v.root / space).mkdir()
+        for title, body in [("사용자상", "[[사용자상-law]]"), ("사용자상-law", person_review.DECLARATION),
+                            ("Journey", "An early train."), ("Stay", "A quiet room.")]:
+            write.create_node(v, title, title, body, "agent", space=space)
+        saved = write.create_node(v, "Travel", "Travel", "Stay close.", "agent", space=space,
+                                  edges={"derived-from": ["Journey", "Stay"]})
+        rechecks.ensure_baseline(v)
+        write.update_node(v, "Journey", old_text="early", new_text="evening")
+        job, = growth_plan.pick_rechecks(v, graph.Index(v), 3)
+
+        def worker(vault, command, text, env, cwd, timeout, directory):
+            self.env.update({k: val for k, val in env.items() if k.startswith("OSK_")})
+            self.start("--tools-only")
+            check = dict(name="Travel", rechecked=["Journey"])
+            self.assertFalse(self.call("update_node", **check)["ok"])
+            self.call("read_node", name="사용자상-law")
+            self.call("read_node", name="Travel")
+            self.call("read_node", name="Journey")
+            self.assertFalse(self.call("update_node", name="Travel", rechecked=["Stay"])["ok"])
+            self.assertFalse(self.call("update_node", name="Travel", summary="Unassigned")["ok"])
+            closed = self.call("update_node", **check)
+            self.assertEqual(closed.get("rechecked"), [job["target"]], closed)
+            self.assertEqual(core.sha256_file(v.root / saved["path"]), saved["new_hash"])
+            self.assertIn("사용자상-law", text)
+            self.edit(person_review.law_path(v), person_review.DECLARATION, "Stopped")
+            self.assertFalse(self.call("update_node", **check)["ok"])
+            (directory / "stdout.txt").write_text("", encoding="utf8")
+            return None, 0, None
+
+        with mock.patch.object(growth, "_launch", worker):
+            growth.run(v, [sys.executable, "-c", "pass"], queues=["recheck_jobs"], capture=False)
+        self.assertEqual(growth_plan.recheck_status(v, job, graph.Index(v))["status"], "complete")
+        write.update_node(v, "Stay", old_text="quiet", new_text="shared")
+        self.assertFalse(growth_plan.pick_rechecks(v, graph.Index(v), 3))
+        self.edit(person_review.law_path(v), "Stopped", person_review.DECLARATION)
+        self.assertEqual([j["target"] for j in growth_plan.pick_rechecks(v, graph.Index(v), 3)], ["[[Stay]]"])
+
     def test_same_client_reads_and_writes_after_reload(self):
         self.install("v6.4.0")
         self.start("--tools-only")

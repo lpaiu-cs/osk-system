@@ -321,6 +321,7 @@ def _guard(fn, *a, **kw) -> dict:
 _searched = False
 _growth_worker = os.environ.get("OSK_GROWTH_WORKER") == "1"
 _review_job = os.environ.get(person_review.ENV) if _growth_worker else None
+_profile_rechecks = json.loads(os.environ.get(person_review.RECHECKS_ENV, "[]")) if _growth_worker else []
 _organizing_profile = bool(_review_job and _review_job.startswith(person_review.ORGANIZATION))
 _profile_only = _organizing_profile or bool(_review_job and _review_job.startswith(person_review.SYNTHESIS))
 _law_read = None
@@ -348,8 +349,12 @@ def search(query: str, k: Annotated[int, Field(ge=1, le=50)] = 8,
     return hits
 
 
+def _law_current() -> bool:
+    return bool(_law_read and person_review.active_law(_vault()) == _law_read)
+
+
 def _review_current() -> bool:
-    return bool(_review_job and _law_read and person_review.active_law(_vault()) == _law_read)
+    return bool(_review_job and _law_current())
 
 
 def search_person(query: str, k: Annotated[int, Field(ge=1, le=50)] = 8,
@@ -448,7 +453,7 @@ def read_node(name: Annotated[str, Field(validation_alias=AliasChoices("name", "
     result = _read_payload(hit[0], _vault().root, n, h, view, idx)
     if profile and "body" in result:
         _profile_reads[n.id] = h
-    if _review_job and view is None and hit[0] == person_review.law_path(_vault()):
+    if (_review_job or _profile_rechecks) and view is None and hit[0] == person_review.law_path(_vault()):
         global _law_read
         _law_read = h
         if _review_current():
@@ -762,6 +767,13 @@ def _review_request(distill) -> bool:
     return isinstance(key, str) and key.startswith(_review_job + ":") and len(key) > len(_review_job) + 1
 
 
+def _assigned_recheck(idx, path, refs) -> bool:
+    if not refs or not _profile_rechecks:
+        return False
+    nid = idx.node(path).id
+    return all((t := rechecks.target(ref, idx)) and [nid, t[0]] in _profile_rechecks for ref in refs)
+
+
 def _with_read_revisions(distill: dict) -> dict:
     """Expand bare profile IDs using the last passage returned in this review."""
     refs = distill.get("sources")
@@ -819,15 +831,19 @@ def update_node(name: Annotated[str, Field(validation_alias=AliasChoices("name",
     settle,distill as create_node. Resume {resume:key}. Reaffirm {key,sources,covered_by}
     (unique 10..200 body chars, existing hub, no edits)."""
     if _growth_worker:
-        target = _idx().locate(name)
+        idx = _idx()
+        target = idx.locate(name)
         law = person_review.law_path(_vault())
         in_person = target and target[1][0] == "person"
         if _profile_only and not in_person:
             return _REVIEW_REQUIRED
         if in_person:
-            if target[0] == law or not person_review.contains(_vault(), target[0].parent) or not _review_current():
+            if target[0] == law or not person_review.contains(_vault(), target[0].parent) or not _law_current():
                 return _REVIEW_REQUIRED
-            if distill is not None or not _organizing_profile:
+            if not _review_job:
+                if distill is not None or not _assigned_recheck(idx, target[0], rechecked):
+                    return _REVIEW_REQUIRED
+            elif distill is not None or not _organizing_profile:
                 if not _review_request(distill):
                     return _REVIEW_REQUIRED
                 distill = _with_read_revisions(distill)

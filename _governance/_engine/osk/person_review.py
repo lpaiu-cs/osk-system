@@ -16,6 +16,7 @@ DECLARATION = "활성 선언 · 사용자상 검토"
 SINCE = "검토 시작 · "
 ENV = "OSK_PERSON_REVIEW"
 REFS_ENV = "OSK_PERSON_REFS"
+RECHECKS_ENV = "OSK_PERSON_RECHECKS"
 
 
 def law_path(vault: Vault) -> Path:

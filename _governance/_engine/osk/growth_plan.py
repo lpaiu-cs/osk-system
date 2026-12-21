@@ -134,12 +134,26 @@ def _recheck_jobs(vault: Vault, idx: graph.Index, scope: str | None = None,
     """근거 재검토 후보를 작업으로 낸다(시행령 §7 2항). `scope`를 주면 그 scope의
     노드만 — Stop fork는 원 대화의 scope만 다룬다(Mechanism §9-4 3항)."""
     items, pending = rechecks.candidates(vault, idx, growth_rows=growth_rows)
-    return [] if pending else [
-        {"key": f"recheck:{i['id']}:{i['key']}", "node": i["node"], "target": i["target"],
-         "why": i["why"], "cascade": i["cascade"], "next": i["next"], "id": i["id"],
-         "target_key": i["key"], "node_state": i["node_state"], "target_state": i["target_state"],
-         **({"previous_deferral": i["deferred"]} if "deferred" in i else {})}
-        for i in items if "escalated" not in i and (scope is None or i["scope"] == scope)]
+    if pending:
+        return []
+    jobs, profile = [], None
+    for i in items:
+        if "escalated" in i or (scope is not None and i["scope"] != scope):
+            continue
+        job = {"key": f"recheck:{i['id']}:{i['key']}", "node": i["node"], "target": i["target"],
+               "why": i["why"], "cascade": i["cascade"], "next": i["next"], "id": i["id"],
+               "target_key": i["key"], "node_state": i["node_state"], "target_state": i["target_state"]}
+        if "deferred" in i:
+            job["previous_deferral"] = i["deferred"]
+        path, kind = idx.nodes[i["node"]]
+        if kind[0] == "person":
+            if profile is None:
+                profile = set(person_review.paths(idx)) if person_review.active_law(vault) else set()
+            if path not in profile:
+                continue
+            job["statute"] = person_review.law_path(vault).stem
+        jobs.append(job)
+    return jobs
 
 
 def _with_change(vault: Vault, jobs: list[dict], idx: graph.Index) -> list[dict]:
