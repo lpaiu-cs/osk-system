@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -99,7 +100,9 @@ class Defaults(unittest.TestCase):
         args = dict(title="Lunch", summary="A single meal", body="The user had stew.", drafter="agent",
                     space=self.space)
         old, meal = [conversation_cite.cite(v, "claude/lunch", turn=t)["round_ref"] for t in ("u1", "u2")]
-        with mock.patch.dict(os.environ, {person_review.ENV: key, person_review.REFS_ENV: json.dumps(refs[1:])}):
+        # Restoring os.environ in place drops empty Git config values on Windows.
+        env = {**os.environ, person_review.ENV: key, person_review.REFS_ENV: json.dumps(refs[1:])}
+        with mock.patch.object(os, "environ", env):
             with self.assertRaises(write.WriteError) as rejected:
                 distillation.create_node(v, dict(key=key + ":old", sources=[old]), **args)
             self.assertIn("person_refs", " ".join(rejected.exception.violations))
@@ -250,6 +253,33 @@ class Synthesis(unittest.TestCase):
                                 queues=["person_jobs"], capture=False, invocation="user_request")
             self.assertEqual(result["state"], "skipped")
             launch.assert_not_called()
+
+    def test_stopped_profile_is_excluded_before_claim_diffs(self):
+        v = self.v
+        distillation.create_node(v, self.spec, **self.args)
+        write.create_node(v, "Work source", "Work", "Local workflow.", "agent", space="00_Scope/W1")
+        write.create_node(v, "Work result", "Work", "Use the workflow.", "agent", space="00_Scope/W1",
+                          edges={"derived-from": "Work source"})
+        for args in (["init"], ["add", "."], ["-c", "user.name=Test", "-c", "user.email=test@example.com",
+                                              "commit", "-m", "baseline"]):
+            subprocess.run(["git", *args], cwd=v.root, check=True, capture_output=True)
+        write.update_node(v, "First trip", old_text="by the station", new_text="at a private address")
+        write.update_node(v, "Work source", old_text="Local", new_text="Shared")
+        active = self.law.read_text("utf8")
+        self.law.write_text(active.replace(person_review.DECLARATION, "Stopped"), "utf8")
+        plan = growth_plan.plan(v, 10)
+        self.assertEqual([j["target_title"] for j in plan["recheck_claim_jobs"]], ["Work source"])
+        self.assertNotIn("private address", growth.prompt(v, plan))
+        self.assertFalse(plan["recheck_jobs"])
+        self.law.write_text(active, "utf8")
+        jobs = growth_plan.pick_recheck_claims(v, graph.Index(v), 10)
+        self.assertEqual({j["target_title"] for j in jobs}, {"Work source", "First trip"})
+        self.assertIn("private address", str(jobs))
+        selected = {"recheck_claim_jobs": jobs}
+        self.assertIn("private address", growth.prompt(v, selected))
+        self.law.write_text(active.replace(person_review.DECLARATION, "Stopped"), "utf8")
+        self.assertNotIn("private address", growth.prompt(v, selected))
+        self.assertEqual(len(rechecks.claim_candidates(v, graph.Index(v))[0]), 2)  # Manual inspection.
 
     def test_profile_sources_and_recheck(self):
         v = self.v
