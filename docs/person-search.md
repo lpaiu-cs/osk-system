@@ -1,6 +1,6 @@
 # 개인 기록과 사용자상 검색 · v7 개발안
 
-[출시 이슈 #554](https://github.com/lpaiu-cs/osk-system/issues/554)에 따른 v7 개발판의 동작이다. 저장 위치를 몰라도 일반 대화에서는 `search` 한 번으로 시작한다. 결과의 제목이나 ID를 `read_node`에 넘겨 원문을 확인한다.
+[출시 이슈 #554](https://github.com/lpaiu-cs/osk-system/issues/554)에 따른 v7.0.0의 동작이다. 저장 위치를 몰라도 일반 대화에서는 `search` 한 번으로 시작한다. 결과의 제목이나 ID를 `read_node`에 넘겨 원문을 확인한다.
 
 | 상황 | 검색 대상과 동작 |
 |---|---|

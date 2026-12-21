@@ -7,7 +7,7 @@ listed below. Routine updates are covered in
 [Getting started, Keeping up to date](GETTING-STARTED.md#keeping-up-to-date)
 and in [SETUP](SETUP.md) (Korean).
 
-## Upcoming changes in v7
+## From v6 to v7.0.0
 
 Existing conversation reviews can remember one-off experiences alongside project work.
 Periodic reviews compare experiences and organize the resulting interpretations. No
@@ -18,6 +18,9 @@ Both follow the vault's sync settings, as do the notes.
 - Existing exclusions, refusals and stops stand. A previous profile review under
   `선호-law` keeps its conversation-only scope. Earlier chats and the stopped
   interval are outside the new review window.
+- Ordinary preferences in an older `선호` folder stay searchable. If the statute
+  could also mean you stopped reviewing your profile, confirm the folder's purpose
+  with your agent before OSK includes it in search or starts a new profile.
 - Ordinary search finds your journals, writing and memos. Profile observations
   stay out of work results. At most one related interpretation appears as a
   hypothesis. It grants no authority to act.
