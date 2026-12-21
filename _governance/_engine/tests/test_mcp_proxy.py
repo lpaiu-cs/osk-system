@@ -65,7 +65,13 @@ class ProxyTests(unittest.TestCase):
         self.send("ping", {}, "early")
         self.send("notifications/initialized", {})
         self.assertEqual(self.receive()["id"], "early")
-        self.assertEqual(len(self.request("tools/list")["result"]["tools"]), expected_tools)
+        tools = self.request("tools/list")["result"]["tools"]
+        self.assertEqual(len(tools), expected_tools)
+        if expected_tools == 14:
+            shutil.copyfile(ENGINE.parent / "Mechanism.md", self.root / "_governance/Mechanism.md")
+            public = [{k: t[k] for k in ("name", "description", "inputSchema")} for t in tools]
+            self.assertFalse(validate.surface_lint(self.vault, lambda: public, person_tool=True))
+            self.assertTrue(validate.surface_lint(self.vault, lambda: public))
 
     def close(self):
         self.proc.stdin.close()
@@ -258,6 +264,25 @@ class ProxyTests(unittest.TestCase):
         public = self.request("tools/call", {"name": "search", "arguments": {"query": "Night transit"}})
         self.assertNotIn("Night transit", str(public))
 
+    def test_unassigned_worker_cannot_collect_after_stop(self):
+        from osk import person_review, person_setup, write
+        v = self.vault
+        with core.mutation_lock(v):
+            jobs = [{"key": "demo", "pending_refs": ["x"]}]
+            person_setup.assign_refs(v, jobs)
+            key = person_setup.prepare_locked(v, {"scope_jobs": jobs})
+        self.assertEqual(key, "demo")
+        write.update_node(v, "사용자상-law", old_text=person_review.DECLARATION, new_text="중지")
+        self.env.update(OSK_GROWTH_WORKER="1", OSK_PERSON_REVIEW="")
+        self.start("--tools-only")
+        self.request("tools/call", {"name": "search", "arguments": {"query": "Lunch"}})
+        made = self.call("create_node", title="Lunch", body="Lunch", summary="Lunch",
+                         drafter="agent", space=f"{v.person}/사용자상")
+        self.assertFalse(made["ok"])
+        self.assertFalse(self.call("update_node", name="사용자상-law", old_text="중지",
+                                   new_text=person_review.DECLARATION)["ok"])
+        self.assertFalse(person_review.active_profile(v))
+
     def test_profile_moves_stay_in_the_active_profile(self):
         from osk import person_review, write
         v = self.vault
@@ -325,7 +350,7 @@ class ProxyTests(unittest.TestCase):
         (space / "선호.md").write_text(hub + "\n[[선호-law]]\n", encoding="utf8")
         law = sample.replace("zzzz-w1ix", "zzzz-p002").replace("# W1", "# 선호-law")
         law = law.split("# 선호-law")[0] + "# 선호-law\n\n" + person_review.DECLARATION
-        person_review.law_path(self.vault).write_text(law, encoding="utf8")
+        (space / "선호-law.md").write_text(law, encoding="utf8")
         self.assertEqual(person_review.job_key(self.vault, plan), job["key"])
         mixed = dict(plan, scope_jobs=[job, job])
         self.assertFalse(person_review.job_key(self.vault, mixed))
@@ -333,7 +358,8 @@ class ProxyTests(unittest.TestCase):
         self.assertIn("search_person", guidance)
         self.assertEqual(growth.prompt(self.vault, plan).count(guidance), 1)
         self.assertNotIn("search_person", growth.prompt(self.vault, mixed))
-        self.env.update(OSK_GROWTH_WORKER="1", OSK_PERSON_REVIEW=person_review.job_key(self.vault, plan))
+        self.env.update(OSK_GROWTH_WORKER="1", OSK_PERSON_REVIEW=person_review.job_key(self.vault, plan),
+                        OSK_PERSON_REFS=json.dumps(dict.fromkeys(job["pending_refs"])))
         self.start("--tools-only", expected_tools=14)
         def search(name):
             return self.request("tools/call", {"name": name, "arguments": {"query": "recheck"}})["result"]

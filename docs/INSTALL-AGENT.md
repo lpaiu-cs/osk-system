@@ -188,7 +188,8 @@ list and all remaining actions. Translate only when needed. Keep any required ap
 steps from `human` alongside those actions. If the report is missing on
 an older installer, follow its `human` steps and check each selected app.
 If registration failed, keep that app visible. Report the installation
-outcome separately from the first chat check.
+outcome separately from the first chat check. For a fresh v7 installation, include
+the [Person review notice](OPERATE-AGENT.md#person-review) with the report.
 An unchanged configuration still needs the first conversation check in
 step 8. If baseline review is required, review the [update plan](OPERATE-AGENT.md)
 for the downloaded tag separately. Resolve errors before continuing.

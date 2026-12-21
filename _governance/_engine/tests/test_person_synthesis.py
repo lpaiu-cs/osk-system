@@ -1,16 +1,214 @@
 """Exercise the actual growth, distillation, recheck and ACK paths on a small profile."""
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from osk import (contract, core, distillation, graph, growth, growth_ledger, growth_plan,
-                 growth_reviews, person_review, person_synthesis, raw, rechecks, validate, write)
+from osk import (contract, conversation_capture, conversation_cite, core, distillation, graph, growth,
+                 growth_ledger, growth_plan, growth_reviews, integration, person_review, person_setup,
+                 person_synthesis, raw, rechecks, search, update_state, validate, write)
 from osk.vault import Vault
+
+
+class Defaults(unittest.TestCase):
+    def setUp(self):
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        self.v = v = Vault.open(Path(home.name) / "test")
+        validate.make_mini_vault(v, v.root)
+        self.folder = v.root / v.person / person_review.PROFILE
+        self.space = self.folder.relative_to(v.root).as_posix()
+        self.job = dict(key="scope-review-sample", pending_refs=["native:claude:lunch:u1"])
+
+    def prepare(self, **plan):
+        with core.mutation_lock(self.v):
+            plan = plan or {"scope_jobs": [self.job]}
+            person_setup.assign_refs(self.v, plan.get("scope_jobs", []))
+            return person_setup.prepare_locked(self.v, plan)
+
+    def test_only_real_eligible_work_starts_review(self):
+        v = self.v
+        self.assertFalse(self.prepare(scope_jobs=[]))
+        self.assertFalse(self.prepare(scope_jobs=[self.job, self.job]))
+        self.assertFalse(self.prepare(scope_jobs=[dict(self.job, repair={"resumed": True})]))
+        self.assertFalse(self.prepare(scope_jobs=[dict(self.job, capture_error="missing")]))
+        self.assertFalse(self.prepare(scope_jobs=[self.job], candidates=[{"key": "other"}]))
+        growth_plan.plan(v, 1)
+        search.Searcher(v).work_search("lunch")
+        self.assertFalse(self.folder.exists())
+        self.assertEqual(self.prepare(), self.job["key"])
+        law = person_review.law_path(v)
+        self.assertTrue(person_review.active_profile(v))
+        original = law.read_bytes()
+        self.assertIn("[[사용자상-law]]", (self.folder / "사용자상.md").read_text("utf8"))
+        self.assertIn("하나의 글에는 하나의 해석.", contract.parse(law).body)
+        self.assertIn("## 등기\n\n위임 없음.", contract.parse(law).body)
+        self.assertTrue(self.prepare())
+        self.assertEqual(law.read_bytes(), original)
+        write.update_node(v, law.stem, old_text="## 금지", new_text="## 금지\n\n여행 제외")
+        changed = law.read_bytes()
+        self.assertTrue(self.prepare())
+        self.assertEqual(law.read_bytes(), changed)
+
+    def test_profile_conversation_waits_for_its_own_worker_in_mixed_plans(self):
+        v = self.v
+        def select(rows):
+            plan = {"scope_jobs": [self.job], "candidates": [{"key": "comparison"}]}
+            person_setup.assign_refs(v, plan["scope_jobs"])
+            growth_plan.select_work(plan, 3, rows)
+            return plan
+        first = select([])
+        self.assertFalse(first["scope_jobs"])
+        self.assertFalse(self.folder.exists())
+        second = select([dict(first, kind="plan")])
+        self.assertFalse(second["candidates"])
+        self.assertEqual(second["scope_jobs"], [self.job])
+        self.assertEqual(second["work_order"], [{"queue": "scope_jobs", "index": 0}])
+
+    def test_legacy_stop_and_existing_writing_are_preserved(self):
+        v = self.v
+        legacy = v.root / v.person / "선호"
+        legacy.mkdir()
+        write.create_node(v, "선호", "개인 기록", "# 선호", "agent", space=f"{v.person}/선호")
+        write.create_node(v, "선호-law", "중지", "중지", "agent", space=f"{v.person}/선호")
+        law = legacy / "선호-law.md"
+        before = law.read_bytes()
+        self.assertFalse(self.prepare())
+        self.assertFalse(self.folder.exists())
+        self.assertEqual(law.read_bytes(), before)
+        self.folder.mkdir()
+        self.assertFalse(self.prepare())
+        original = self.folder / "기존 에세이.md"
+        original.write_text("원문", "utf8")
+        self.assertFalse(self.prepare())
+        self.assertEqual(list(self.folder.iterdir()), [original])
+        self.assertEqual(original.read_text("utf8"), "원문")
+
+    def test_ordinary_preferences_stay_searchable_and_allow_a_separate_profile(self):
+        v = self.v
+        space = f"{v.person}/선호"
+        (v.root / space).mkdir()
+        write.create_node(v, "선호", "개인 기록", "# 선호", "agent", space=space)
+        write.create_node(v, "선호-law", "선호", "# 선호-law\n\n## 성질\n기존 글", "agent", space=space)
+        write.create_node(v, "Coffee", "A note", "doppio", "agent", space=space)
+        # A declaration removed to stop a review is indistinguishable from an unmarked draft.
+        self.assertFalse(self.prepare())
+        self.assertFalse(search.Searcher(v).work_search("doppio"))
+        write.update_node(v, "선호-law", old_text="## 성질", new_text="일반 선호\n\n## 성질")
+        self.assertEqual(search.Searcher(v).work_search("doppio")[0]["title"], "Coffee")
+        write.update_node(v, "선호-law", old_text="일반 선호", new_text="활성 선언 · 선호")
+        law = v.root / space / "선호-law.md"
+        original = law.read_bytes()
+        self.assertEqual(person_review.law_path(v), self.folder / "사용자상-law.md")
+        self.assertEqual(self.prepare(), self.job["key"])
+        self.assertTrue(person_review.active_profile(v))
+        self.assertEqual(law.read_bytes(), original)
+        self.assertEqual(search.Searcher(v).work_search("doppio")[0]["title"], "Coffee")
+
+    def test_profile_accepts_reused_claude_citation_only_for_the_same_words(self):
+        v = self.v
+        uid = "70e97007-c58b-46ae-b924-1c075b9c1154"
+        for sid, text in [("copy", "Tea at noon"), ("parent", "Tea at noon"), ("other", "Coffee instead")]:
+            path = v.root / (sid + ".jsonl")
+            rows = []
+            # Give the other conversations distinct starts so the copy owns its pending turn.
+            for turn in ([uid] if sid == "copy" else [sid + "-first", uid]):
+                rows += [dict(sessionId=sid, type="user", uuid=turn,
+                              message=dict(role="user", content=text if turn == uid else sid)),
+                         dict(sessionId=sid, type="assistant", uuid=turn + "-a",
+                              message=dict(role="assistant", id=turn + "-m", stop_reason="end_turn",
+                                           content=[dict(type="text", text="OK")]))]
+            path.write_text("".join(json.dumps(r) + "\n" for r in rows), "utf8")
+            self.assertTrue(conversation_capture.capture(v, "claude", sid, str(path), sid, f"{v.scope}/W1")["ok"])
+        parent, copy, other = [conversation_cite.cite(v, "claude/" + sid, turn=uid)
+                               for sid in ("parent", "copy", "other")]
+        self.assertTrue(copy["reused"])
+        self.assertEqual(copy["round_ref"], parent["round_ref"])
+        self.assertNotEqual(other["round_ref"], parent["round_ref"])
+        self.job = integration.prompt(v, "claude", "copy", include_organization=False)
+        key = self.prepare()
+        self.assertTrue(key)
+        env = {**os.environ, person_review.ENV: key,
+               person_review.REFS_ENV: json.dumps(person_setup.source_bindings(v, self.job))}
+        args = dict(title="Tea", summary="Tea at noon", body="The user had tea.", drafter="agent", space=self.space)
+        with mock.patch.object(os, "environ", env):
+            with self.assertRaises(write.WriteError) as rejected:
+                distillation.create_node(v, dict(key=key + ":mixed", sources=[copy["round_ref"], other["round_ref"]]),
+                                         **args)
+            self.assertIn("person_refs", " ".join(rejected.exception.violations))
+            saved = distillation.create_node(v, dict(key=key + ":tea", sources=[copy["round_ref"]]), **args)
+            self.assertEqual(saved["distillation"]["status"], "complete")
+
+    def test_update_and_restart_cut_off_only_profile_turns(self):
+        v = self.v
+        path = v.root / "lunch.jsonl"
+        rows = []
+        def at(i):
+            return f"2026-12-21T10:0{i}:00+09:00"
+        for i, text in enumerate(["Old request", "I had stew", "Skipped while stopped", "I had a meeting"], 1):
+            rows += [dict(sessionId="lunch", type="user", uuid=f"u{i}", timestamp=at(i),
+                          message=dict(role="user", content=text)),
+                     dict(sessionId="lunch", type="assistant", uuid=f"a{i}", timestamp=at(i),
+                          message=dict(role="assistant", id=f"a{i}", stop_reason="end_turn",
+                                       content=[dict(type="text", text="OK")]))]
+        path.write_text("".join(json.dumps(r) + "\n" for r in rows), "utf8")
+        self.assertTrue(conversation_capture.capture(v, "claude", "lunch", str(path), "lunch",
+                                                     space=f"{v.scope}/W1")["ok"])
+        self.job = integration.prompt(v, "claude", "lunch", include_organization=False)
+        refs = self.job["pending_refs"][:]
+        for i, version in enumerate(["v6.4.4", "v7.0.0", "v7.0.1"], 1):
+            core.ledger_append(update_state.journal_path(v), dict(kind="done", version=version, at=at(i)))
+        self.assertFalse(self.prepare(scope_jobs=[dict(self.job, pending_refs=refs[:1])]))
+        self.assertFalse(self.folder.exists())
+        key = self.prepare()
+        self.assertEqual(key, self.job["key"])
+        self.assertEqual(self.job["pending_refs"], refs)
+        self.assertEqual(self.job["person_refs"], refs[1:])
+        args = dict(title="Lunch", summary="A single meal", body="The user had stew.", drafter="agent",
+                    space=self.space)
+        old, meal = [conversation_cite.cite(v, "claude/lunch", turn=t)["round_ref"] for t in ("u1", "u2")]
+        # Restoring os.environ in place drops empty Git config values on Windows.
+        env = {**os.environ, person_review.ENV: key,
+               person_review.REFS_ENV: json.dumps(person_setup.source_bindings(v, self.job))}
+        with mock.patch.object(os, "environ", env):
+            with self.assertRaises(write.WriteError) as rejected:
+                distillation.create_node(v, dict(key=key + ":old", sources=[old]), **args)
+            self.assertIn("person_refs", " ".join(rejected.exception.violations))
+            made = distillation.create_node(v, dict(key=key + ":meal", sources=[meal]), **args)
+            self.assertTrue(made["ok"], made)
+        law = person_review.law_path(v)
+        write.update_node(v, law.stem, old_text=person_review.DECLARATION, new_text="중지")
+        self.assertFalse(self.prepare())
+        self.assertFalse(person_synthesis.pending(v, graph.Index(v), [], requested=True))
+        self.assertFalse(search.Searcher(v).work_search("stew"))
+        self.assertTrue(write.update_node(v, "Lunch", old_text="stew", new_text="kimchi stew")["ok"])
+        with mock.patch.object(core, "now_iso", return_value=at(4)):
+            write.update_node(v, law.stem, old_text="중지", new_text=person_review.DECLARATION)
+        self.assertTrue(self.prepare())
+        self.assertEqual(self.job["person_refs"], refs[3:])
+        self.assertIn("kimchi stew", (self.folder / "Lunch.md").read_text("utf8"))
+
+        # The Stop worker can still see earlier turns even when its entire assignment is new.
+        self.job = dict(self.job, pending_refs=refs[3:])
+        self.assertEqual(self.prepare(), key)
+        self.assertEqual(self.job["person_refs"], refs[3:])
+        self.assertNotIn("person_refs", growth._reading_plan({"scope_jobs": [self.job]})["scope_jobs"][0])
+        skipped, current = [conversation_cite.cite(v, "claude/lunch", turn=t)["round_ref"] for t in ("u3", "u4")]
+        with mock.patch.object(os, "environ", {**os.environ, person_review.ENV: key}) as worker:
+            worker.pop(person_review.REFS_ENV, None)
+            args.update(title="Meeting", summary="After restart", body="The user had a meeting.")
+            with self.assertRaises(write.WriteError):
+                distillation.create_node(v, dict(key=key + ":missing", sources=[current]), **args)
+            worker[person_review.REFS_ENV] = json.dumps(person_setup.source_bindings(v, self.job))
+            with self.assertRaises(write.WriteError):
+                distillation.create_node(v, dict(key=key + ":mixed", sources=[current, skipped]), **args)
+            self.assertFalse((self.folder / "Meeting.md").exists())
+            self.assertTrue(distillation.create_node(v, dict(key=key + ":new", sources=[current]), **args)["ok"])
 
 
 class Synthesis(unittest.TestCase):
@@ -122,8 +320,9 @@ class Synthesis(unittest.TestCase):
             self.law.write_text(active.replace(person_review.DECLARATION, "Stopped"), "utf8")
             return original(vault, plan)
 
-        with patch.object(person_review, "job_key", stop), patch.object(growth, "prompt", wraps=growth.prompt) as prompt, \
-                patch.object(growth, "_launch", side_effect=AssertionError("inactive profile")) as launch:
+        with mock.patch.object(person_review, "job_key", stop), \
+                mock.patch.object(growth, "prompt", wraps=growth.prompt) as prompt, \
+                mock.patch.object(growth, "_launch", side_effect=AssertionError("inactive profile")) as launch:
             result = growth.run(self.v, [sys.executable, "-c", "pass"], limit=1,
                                 queues=["person_jobs"], capture=False, invocation="user_request")
             self.assertEqual(result["state"], "skipped")
@@ -139,7 +338,7 @@ class Synthesis(unittest.TestCase):
             self.law.write_text(active.replace(person_review.DECLARATION, "Stopped"), "utf8")
             return text
 
-        with patch.object(growth, "prompt", stop_after_prompt), patch.object(growth, "_launch") as launch:
+        with mock.patch.object(growth, "prompt", stop_after_prompt), mock.patch.object(growth, "_launch") as launch:
             result = growth.run(self.v, [sys.executable, "-c", "pass"], limit=1,
                                 queues=["person_jobs"], capture=False, invocation="user_request")
             self.assertEqual(result["state"], "skipped")

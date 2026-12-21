@@ -16,7 +16,7 @@ import tempfile
 import time
 
 from . import (conversation_cite, core, growth_ledger, growth_plan, growth_reviews, harness as adapters,
-               integration, organization, person_review, person_synthesis, raw_view,
+               integration, organization, person_review, person_setup, person_synthesis, raw_view,
                rechecks, conversation_review, review_feedback, worker_metrics, worker_preflight, worker_process,
                worker_usage)
 from ._portalock import lock_exclusive, unlock
@@ -56,13 +56,15 @@ def _reading_plan(planned: dict) -> dict:
     # Keep the full manifest on disk for verification. Repeated hook instructions,
     # all-history refs and prior ACK bodies are not new work for the model.
     fields = {"harness", "conversation_id", "conversation", "session", "space", "through", "key",
-              "pending_refs", "remaining_rounds", "capture_error", "failed_rounds",
+              "pending_refs", "person_refs", "remaining_rounds", "capture_error", "failed_rounds",
               "interrupted_rounds", "inherited_rounds", "coverage", "repair",
               "previous_distillations", "proof_discovery", "scope_recovery", "optional_fields",
               "capture_recovery", "raw_review", "hub_tree", "range", "rewind_context"}
     jobs = []
     for job in planned.get("scope_jobs", []):
         item = {k: v for k, v in job.items() if k in fields}
+        if item.get("person_refs") == item.get("pending_refs"):
+            item.pop("person_refs", None)
         if job.get("feedback_id"):
             item["feedback_enabled"] = True
         if "conversation" not in item and job.get("harness") and job.get("conversation_id"):
@@ -150,7 +152,7 @@ _QUEUE_RULES = (
 )
 _PERSON_RULE = (
     "` — only under the facet's active statute: "
-    "read its `<facet>-law` node first, and defer if none is active (Bylaws §4 8).\n"
+    "read its `<facet>-law` node first. Skip profile collection unless assigned (Bylaws §4).\n"
 )
 # 두 경우를 한 문장에 담았더니 정기 실행 작업자가 자신을 Stop fork로 여겨 읽지 않고
 # 판정했다(v5.0.0 운영 관측). 엔진은 어느 쪽인지 알므로 그 경우의 문장만 싣는다.
@@ -361,12 +363,15 @@ def prompt(vault: Vault, planned: dict | None = None, limit: int = 3, *, person_
     jobs, domain = reading["scope_jobs"], reading.get("candidates")
     parts = [_OPENING]
     if person_key:
+        parts.append("Keep user-authored and commissioned records intact. Revise your interpretations separately.\n")
         if reading["organization_jobs"]:
             parts.append(person_review.organization_guidance(vault))
         elif reading.get("person_jobs"):
             parts.append(person_synthesis.guidance(vault))
         else:
             parts.append(person_review.guidance(vault))
+            if jobs[0].get("person_refs"):
+                parts.append("Only person_refs are eligible for the profile. Review all pending_refs for the project.\n")
     if drafter:
         parts.append(_DRAFTER.format(drafter))
     if jobs:
@@ -779,7 +784,9 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
                                invocation=invocation, engine_rev=core.epoch.loaded())
                 if scope_job is not None and scope_job.get("session"):
                     _fork_scope(vault, scope_job, planned, limit, rows)
-                planned["scope_jobs"] = catchup["jobs"] if scope_bundle else catchup["jobs"][:limit]
+                jobs = catchup["jobs"] if scope_bundle else catchup["jobs"][:limit]
+                planned["scope_jobs"] = [dict(job) for job in jobs]
+                person_setup.assign_refs(vault, planned["scope_jobs"])
                 planned["scope_remaining"] = catchup.get("remaining", 0)
                 # A Stop fork may organize only its own Scope. It reuses this one
                 # worker/deadline; no other conversation or Domain is selected.
@@ -801,9 +808,11 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
                 attempt = uuid.uuid4().hex
                 for candidate in planned["candidates"]:
                     candidate["distill_key"] = f"growth:{attempt}:{candidate['key']}"
+                person_key = person_setup.prepare_locked(vault, planned)
+                eligible = (person_setup.source_bindings(vault, planned["scope_jobs"][0])
+                            if person_key and planned["scope_jobs"] else None)
                 manifest = core.ledger_append(growth_ledger.ledger_path(vault), {"kind": "plan", **_ledger_plan(planned)})
                 organization.record_attempts(vault, planned["organization_jobs"])
-            person_key = person_review.job_key(vault, planned)
             if (not person_key and _profile_work(planned)) or _profile_stopped(vault, planned):
                 return {"ok": True, "state": "skipped", "selected": 0}
             planned["manifest"] = manifest["rid"]
@@ -823,6 +832,7 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
                        PYTHONPATH=str(Path(__file__).resolve().parent.parent),
                        OSK_GROWTH_WORKER="1")
             env[person_review.ENV] = person_key
+            env[person_review.REFS_ENV] = json.dumps(eligible) if eligible else ""
             env[person_review.RECHECKS_ENV] = json.dumps([
                 [j["id"], j["target_key"]] for j in planned["recheck_jobs"] if j.get("statute")])
             if _profile_stopped(vault, planned):

@@ -7,6 +7,25 @@ listed below. Routine updates are covered in
 [Getting started, Keeping up to date](GETTING-STARTED.md#keeping-up-to-date)
 and in [SETUP](SETUP.md) (Korean).
 
+## Upcoming changes in v7
+
+Existing conversation reviews can remember one-off experiences alongside project work.
+Periodic reviews compare experiences and organize the resulting interpretations. No
+separate setup is required. Updating leaves existing writing and disabled reviews alone.
+The first eligible single-chat review creates the profile hub and statute in Person.
+Both follow the vault's sync settings, as do the notes.
+
+- Existing exclusions, refusals and stops stand. A previous profile review under
+  `선호-law` keeps its conversation-only scope. Earlier chats and the stopped
+  interval are outside the new review window.
+- Ordinary search finds your journals, writing and memos. Profile observations
+  stay out of work results. At most one related interpretation appears as a
+  hypothesis. It grants no authority to act.
+- Ask “What do you remember about me and why?”, “That was someone else's
+  choice. Please correct it”, “Skip travel”, “Stop reviewing my profile” or
+  “Resume from now”. You can still inspect and correct saved notes after stopping.
+  See [Person review](OPERATE-AGENT.md#person-review).
+
 ## From v6.4.3 to v6.4.4
 
 The standard edition stays on after the update. No migration or app

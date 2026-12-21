@@ -340,7 +340,7 @@ SEARCH_FIRST = ("Call search on this topic before creating a node. Look for simi
 @mcp.tool()
 def search(query: str, k: Annotated[int, Field(ge=1, le=50)] = 8,
            session: str | None = None) -> list[dict]:
-    """Search work and personal records by query. title=name. Use read_node before relying on a summary."""
+    """Work and personal query. title=name. Check via read_node. hypothesis=tentative."""
     # `session`의 결속 scope가 순위 자질이 된다(시행령 §8 3항 locality). 쓰는 법은 세션 시작
     # 문구가 가르치므로 설명에는 싣지 않는다(상주 예산, validate.SCHEMA_BUDGET).
     global _searched
@@ -359,7 +359,7 @@ def _review_current() -> bool:
 
 def search_person(query: str, k: Annotated[int, Field(ge=1, le=50)] = 8,
                   session: SkipJsonSchema[str | None] = None) -> list[dict]:
-    """Review query. Read the selected Person statute first. Open relevant results with read_node."""
+    """Profile query after full statute read. distill: key=job:suffix, sources=[round_ref or read_node ID]."""
     global _person_searched
     if not _review_current():
         raise ValueError("Read the active Person statute in full before searching Person.")
@@ -382,9 +382,9 @@ if _review_job:
 @mcp.tool()
 def read_node(name: Annotated[str, Field(validation_alias=AliasChoices("name", "id"))],
               view: str | None = None, session: SkipJsonSchema[str | None] = None) -> dict:
-    """Read by name or ID. view=full returns text + hash for replacement. Profile notes in Person synthesis
-    default to main_prose. All other reads default to full. Partial views: main_prose, outline, start:end
-    (0-based, end excluded), or quote with context. view_hash works for distill.sources, never expect_hash."""
+    """Read name or ID. view=full (text+hash) by default, main_prose for profile synthesis.
+    Views: main_prose, outline, start:end (0-based, end excluded), quote with context.
+    view_hash for distill.sources only. Full hash for expect_hash."""
     if view is not None and (not isinstance(view, str) or not view):
         return {"error": ("Set view to full, main_prose, outline, start:end (zero-based, end excluded), "
                           "or a quote from the body")}
@@ -609,7 +609,7 @@ def read_cited(ref: str | None = None,
                node: str | None = None, cursor: str | None = None,
                session: SkipJsonSchema[str | None] = None) -> dict:
     """ref=path#N, coordinate (no N: TOC) or native:… (previous=prior turn). Range: conversation+through.
-    Sources: node[,cursor]. No args: list. review: excerpts ≤6000 chars, query=AND. full=forensics. Gaps
+    Sources: node=ID[,cursor]. No args: list. review: excerpts ≤6000 chars, query=AND. full=forensics. Gaps
     may matter. Never read every page. hash=source."""
     if node is not None or cursor is not None:
         return _read_cited_node(node, cursor, ref, conversation, through, query, max_chars)
@@ -757,7 +757,9 @@ def run_validators(session: SkipJsonSchema[str | None] = None) -> dict:
 
 # ── 쓰기 (osk.write 단일 통로) ───────────────────────────────────────────
 
-_REVIEW_REQUIRED = {"ok": False, "violations": ["Use the active law and the current review's distill key."]}
+_REVIEW_REQUIRED = {"ok": False, "violations": [
+    "Read the active statute. Use distill.key=<assigned job key>:<suffix>. For sources use round_ref strings "
+    "from cite_round, or note IDs from read_node in synthesis and organization."]}
 
 
 def _review_request(distill) -> bool:
@@ -787,7 +789,7 @@ def create_node(title: Title, summary: Summary, body: str, drafter: Drafter,
                 session: str | None = None, space: str | None = None,
                 edges: Edges | None = None, settle: str | None = None,
                 distill: dict | None = None) -> dict:
-    """Run search first. Unique title=filename=name, body=full text, drafter=model.
+    """Run search first. Profile review: search_person. Unique title=filename=name, body=full text, drafter=model.
     space=cluster path (default primary scope). session=hook project key. derived-from=node titles.
     conflicts=open case ID. settle=kept evict rid. distill={key,sources,hub?} logs turns.
     Retry unchanged until distillation.status=complete."""
@@ -824,10 +826,10 @@ def update_node(name: Annotated[str, Field(validation_alias=AliasChoices("name",
                 rechecked: list[str] | None = None,
                 distill: dict | None = None,
                 session: SkipJsonSchema[str | None] = None) -> dict:
-    """Revise claims for name. Decisions→summary, reasons→body. Split independent claims. Unique
-    old_text→new_text: no hash. Full body: expect_hash. Edge deltas: no read. settle, distill as in
-    create_node. Resume: {resume:key}. Reaffirm: {key,sources,covered_by} (unique 10..200 chars in body,
-    existing hub, no edits)."""
+    """Revise name. Split independent claims. Decisions→summary, reasons→body.
+    Unique old_text→new_text: no hash. Full body: expect_hash. Edges: no read.
+    settle,distill as create_node. Resume {resume:key}. Reaffirm {key,sources,covered_by}
+    (unique 10..200 body chars, existing hub, no edits)."""
     if _growth_worker:
         idx = _idx()
         target = idx.locate(name)
@@ -924,7 +926,7 @@ def record_candidate(type: CandidateType,
 def cite_round(conversation: str, quote: str | None = None, turn: str | int | None = None,
                note: str | None = None, user: str | None = None,
                session: SkipJsonSchema[str | None] = None) -> dict:
-    """Cite one turn. conversation=hook <harness>/<ID>. Send quote (excerpt) or turn (ID, -1 latest), never full text. note=gist, user only if source missing. Returns coordinate and observation_line template."""
+    """conversation=<harness>/<ID>. Send quote (excerpt) or turn (ID, -1 latest), never full text. note=gist, user only if source missing. Returns round_ref and observation_line."""
     return _guard(conversation_cite.cite, _vault(), conversation, quote, turn, note, user=user)
 
 
@@ -933,7 +935,7 @@ def scope_memory(session: str, text: str | None = None,
                  expect_hash: str | None = None,
                  space: str | None = None,
                  edits: list[dict] | None = None) -> dict:
-    """Scope memory: shared lessons, no session state. No args: read. Prefer edits=[{old_text,new_text},…] (unique anchors, atomic, no hash). Final limit: 1500 chars. Full text needs expect_hash. session as in create_node. space=00_Scope/<name> only."""
+    """Shared lessons, no session state. Read by session. Prefer atomic edits=[{old_text,new_text},…] (unique, no hash). Limit 1500 chars. Full text needs expect_hash. space=00_Scope/<name> only."""
     if text is None and edits is None:
         return _guard(scope_memory_mod.read, _vault(), session, space)
     return _guard(scope_memory_mod.replace, _vault(), session, text, expect_hash, space,

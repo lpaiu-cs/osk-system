@@ -30,9 +30,9 @@ def unlanded(vault: Vault) -> str:
         "project, create a scope under its canonical name. ③ Otherwise, do not create a scope. Write to "
         "Person Space only if the information belongs there, and cite the supporting rounds with "
         "cite_round. All citations go in `_cited/` at the root, so they need no destination. Before writing "
-        "to Person Space, read the law node for that Facet (`<facet>-law`). If no law is active, do not "
-        "write. In a conversation, ask the user whether to draft a law. In a scheduled run, mark the review "
-        f"as deferred (Bylaws §4(8)). For ① and ②, use create_node(space=\"{vault.scope}/<name>\") to write "
+        "to Person Space, read the facet's statute (`<facet>-law`). Respect exclusions and stops. "
+        "Skip unassigned profile collection. A review can close without a personal note (Bylaws §4). "
+        f"For ① and ②, use create_node(space=\"{vault.scope}/<name>\") to write "
         "nodes to the chosen scope. A successful write adds that scope to this project's bindings. Use "
         "overview to inspect the scope and choose the node's place in the hub tree.\n")
 
