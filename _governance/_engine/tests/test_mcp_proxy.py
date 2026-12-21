@@ -391,6 +391,20 @@ class ProxyTests(unittest.TestCase):
         state = conversation_state.load_state(self.vault, path, "claude", sid)
         self.assertEqual(state["reviewed_count"], 3, applied)
         self.assertEqual(len(state["reviews"][-1]["receipts"]), 2)
+        # A new profile folder supersedes the statute already read by this worker.
+        profile = space.parent / person_review.PROFILE
+        profile.mkdir()
+        stale = {"key": job["key"] + ":stale", "sources": [ref]}
+        update = self.call("update_node", name=title, old_text="Both may still be in scope.",
+                           new_text="Both are settled.", distill=stale)
+        self.assertFalse(update["ok"], update)
+        late = dict(create, title="Late entry", distill=dict(stale, key=job["key"] + ":late"))
+        self.assertFalse(self.call("create_node", **late, summary="Late entry")["ok"])
+        self.assertFalse((space / "Late entry.md").exists())
+        self.assertEqual(self.call("read_node", name=title)["hash"], latest["hash"])
+        self.assertTrue(self.call("create_node", title="Scope work", summary="Current project",
+                                  body="Still in scope.", space="00_Scope/W1", drafter="gpt-6")["ok"])
+        profile.rmdir()
         person_review.law_path(self.vault).write_text(sample, encoding="utf8")
         self.assertTrue(search("search_person").get("isError"))
         stopped = self.call("update_node", name=title, summary="Do not save", distill=delta)

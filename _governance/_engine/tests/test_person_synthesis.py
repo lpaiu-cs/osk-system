@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from osk import (contract, core, distillation, graph, growth, growth_ledger, growth_plan,
@@ -107,9 +108,41 @@ class Synthesis(unittest.TestCase):
         self.assertNotIn("Read the conversation once", prompt)
         self.law.write_text(self.law.read_text("utf8").replace(person_review.DECLARATION, "Disabled"), "utf8")
         self.assertFalse(person_review.job_key(v, plan))
+        self.assertNotIn("First trip", growth.prompt(v, plan))
         self.assertNotIn(self.space, [j["scope"] for j in organization.pending(v, limit=20)])
         with self.assertRaises(ValueError):
             organization.plan(v, self.space)
+
+    def test_stopped_profile_is_not_launched_or_acknowledged(self):
+        active = self.law.read_text("utf8")
+        original = person_review.job_key
+
+        def stop(vault, plan):
+            self.law.write_text(active.replace(person_review.DECLARATION, "Stopped"), "utf8")
+            return original(vault, plan)
+
+        with patch.object(person_review, "job_key", stop), patch.object(growth, "prompt", wraps=growth.prompt) as prompt, \
+                patch.object(growth, "_launch", side_effect=AssertionError("inactive profile")) as launch:
+            result = growth.run(self.v, [sys.executable, "-c", "pass"], limit=1,
+                                queues=["person_jobs"], capture=False, invocation="user_request")
+            self.assertEqual(result["state"], "skipped")
+            prompt.assert_not_called()
+            launch.assert_not_called()
+        self.assertNotIn("First trip", growth.prompt(self.v, {"person_jobs": [self.job]}))
+        self.law.write_text(active, "utf8")
+        self.assertEqual(self.pending()[0]["key"], self.job["key"])
+
+        build = growth.prompt
+        def stop_after_prompt(*args, **kwargs):
+            text = build(*args, **kwargs)
+            self.law.write_text(active.replace(person_review.DECLARATION, "Stopped"), "utf8")
+            return text
+
+        with patch.object(growth, "prompt", stop_after_prompt), patch.object(growth, "_launch") as launch:
+            result = growth.run(self.v, [sys.executable, "-c", "pass"], limit=1,
+                                queues=["person_jobs"], capture=False, invocation="user_request")
+            self.assertEqual(result["state"], "skipped")
+            launch.assert_not_called()
 
     def test_profile_sources_and_recheck(self):
         v = self.v
@@ -138,6 +171,31 @@ class Synthesis(unittest.TestCase):
         self.assertEqual(revised["distillation"]["status"], "complete", revised)
         self.assertFalse(self.ack(self.plan(changed), "preserved", update["key"])["errors"])
         self.assertFalse(self.pending())
+
+    def test_citation_between_synthesis_and_ack(self):
+        plan = self.plan(self.job)
+        saved = distillation.create_node(self.v, self.spec, **self.args)
+        refs = raw.append_rounds(self.v, "repo/trip", "claude-trip" + "4" * 24,
+                                 [("Next trip?", "At the same hotel.")])["round_refs"]
+        spec = dict(key="other-visit", sources=refs, covered_by=self.args["body"])
+        distillation.record_covered(self.v, spec, saved["id"])
+        self.assertEqual(core.sha256_file(self.v.root / saved["path"]), saved["new_hash"])
+        self.assertFalse(self.ack(plan, "preserved", self.key)["errors"])
+        job, = self.pending()
+        change, = job["changes"]
+        self.assertEqual((change["id"], change["latest_citation"]), (saved["id"], refs[0]))
+        self.assertFalse(self.ack(self.plan(job), "no_value")["errors"])
+        self.assertFalse(self.pending())
+
+    def test_external_edit_between_synthesis_and_ack(self):
+        plan = self.plan(self.job)
+        saved = distillation.create_node(self.v, self.spec, **self.args)
+        node = contract.parse(self.v.root / saved["path"])
+        write.update_node(self.v, saved["id"], body=node.body + "\n\nMy colleague booked it.",
+                          expect_hash=saved["new_hash"])
+        self.assertFalse(self.ack(plan, "preserved", self.key)["errors"])
+        job, = self.pending()
+        self.assertEqual([c["id"] for c in job["changes"]], [saved["id"]])
 
     def test_more_evidence_without_a_rewrite(self):
         v = self.v

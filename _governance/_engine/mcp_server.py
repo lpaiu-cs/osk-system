@@ -319,7 +319,8 @@ def _guard(fn, *a, **kw) -> dict:
 # 전부라는 착각을 깬다 — 이 연결에서 search를 한 번도 부르지 않았으면 새 노드를 세우지 않는다.
 # ponytail: 세션당 한 번이며 그 주제의 검색인지는 가리지 않는다. 노드마다 강제하려면 성공한 생성에서 소비한다.
 _searched = False
-_review_job = os.environ.get(person_review.ENV) if os.environ.get("OSK_GROWTH_WORKER") == "1" else None
+_growth_worker = os.environ.get("OSK_GROWTH_WORKER") == "1"
+_review_job = os.environ.get(person_review.ENV) if _growth_worker else None
 _organizing_profile = bool(_review_job and _review_job.startswith(person_review.ORGANIZATION))
 _profile_only = _organizing_profile or bool(_review_job and _review_job.startswith(person_review.SYNTHESIS))
 _law_read = None
@@ -778,12 +779,12 @@ def create_node(title: Title, summary: Summary, body: str, drafter: Drafter,
     space=cluster path (default primary scope). session=hook project key. derived-from=node titles.
     conflicts=open case ID. settle=kept evict rid. distill={key,sources,hub?} logs turns.
     Retry unchanged until distillation.status=complete."""
-    folder = resolve_in_root(_vault(), space) if _review_job and space else None
-    in_person = folder and person_review.contains(_vault(), folder)
+    folder = resolve_in_root(_vault(), space) if _growth_worker and space else None
+    in_person = folder and folder.is_relative_to(_vault().root / _vault().person)
     if _profile_only and not in_person:
         return _REVIEW_REQUIRED
     if in_person:
-        if _person_searched != _law_read or not _review_current():
+        if not person_review.contains(_vault(), folder) or _person_searched != _law_read or not _review_current():
             return {"ok": False, "violations": ["Read the active Person statute and call search_person first."]}
         if distill is not None or not (_organizing_profile and title == folder.name):
             if not _review_request(distill):
@@ -815,14 +816,14 @@ def update_node(name: Annotated[str, Field(validation_alias=AliasChoices("name",
     old_text→new_text: no hash. Full body: expect_hash. Edge deltas: no read. settle, distill as in
     create_node. Resume: {resume:key}. Reaffirm: {key,sources,covered_by} (unique 10..200 chars in body,
     existing hub, no edits)."""
-    if _review_job:
+    if _growth_worker:
         target = _idx().locate(name)
         law = person_review.law_path(_vault())
-        in_person = target and person_review.contains(_vault(), target[0].parent)
+        in_person = target and target[1][0] == "person"
         if _profile_only and not in_person:
             return _REVIEW_REQUIRED
         if in_person:
-            if target[0] == law or not _review_current():
+            if target[0] == law or not person_review.contains(_vault(), target[0].parent) or not _review_current():
                 return _REVIEW_REQUIRED
             if distill is not None or not _organizing_profile:
                 if not _review_request(distill):
@@ -842,7 +843,7 @@ def update_node(name: Annotated[str, Field(validation_alias=AliasChoices("name",
 
 def _check_review_move(idx, names, destination=None):
     """Check the whole operation against the live index under the mutation lock."""
-    if not _review_job:
+    if not _growth_worker:
         return
     vault = idx.vault
     law = person_review.law_path(vault)
@@ -852,8 +853,9 @@ def _check_review_move(idx, names, destination=None):
     folders = [path.parent for path in sources if path]
     if destination:
         folders.append(destination)
-    inside = [person_review.contains(vault, folder) for folder in folders]
-    if (_profile_only or any(inside)) and (not all(inside) or not _review_current()):
+    if not _profile_only and not any(folder.is_relative_to(vault.root / vault.person) for folder in folders):
+        return
+    if not _review_current() or not all(person_review.contains(vault, folder) for folder in folders):
         raise write.WriteError("Read the active Person statute and keep changes inside its profile.")
 
 
