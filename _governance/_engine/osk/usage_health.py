@@ -123,7 +123,7 @@ def _environment(vault: Vault) -> dict:
         python = env_boot.selected(vault.root)
     # Probe the vault interpreter even when the caller runs in another environment.
     code = ("import importlib.util as u,json,sys\n"
-            "mods=['mcp','pydantic','yaml','rank_bm25','numpy','zstandard']\n"
+            "mods=['mcp','pydantic','yaml','rank_bm25','numpy','zstandard','psutil']\n"
             "if sys.platform=='win32': mods.append('tzdata')\n"
             "print(json.dumps([m for m in mods if u.find_spec(m) is None]))")
     result = subprocess.run([str(python), "-I", "-B", "-c", code], check=True, timeout=15,

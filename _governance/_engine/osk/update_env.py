@@ -15,7 +15,7 @@ from .vault import Vault
 POINTER = env_boot.POINTER
 ENGINE = "_governance/_engine"
 SPECS = ("requirements.txt", "constraints.txt")
-PROBE = ("import sys,zoneinfo,mcp.server.fastmcp,pydantic,yaml,rank_bm25,numpy,zstandard\n"
+PROBE = ("import sys,zoneinfo,mcp.server.fastmcp,pydantic,yaml,rank_bm25,numpy,zstandard,psutil\n"
          "if sys.version_info < (3, 11): sys.exit(1)\n"
          "zoneinfo.ZoneInfo('Asia/Seoul')\n")
 _RUNTIME = ("import json,platform,sys\n"

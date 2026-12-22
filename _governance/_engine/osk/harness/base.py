@@ -204,11 +204,37 @@ def read_config(file: Path) -> dict | None:
     return data if isinstance(data, dict) else {}
 
 
+def _caller_args(programs: tuple[str, ...]) -> list[str]:
+    """훅을 직접 부른 CLI의 인수만 본다. 다른 앱이나 공유 서버 너머의 호출은 추정하지 않는다."""
+    try:
+        import psutil  # CLI 실행 방식이 전사에 없는 훅에서만 필요하다.
+    except ImportError:
+        return []  # 의존성을 아직 갱신하지 않은 기기는 기존대로 추적한다.
+    try:
+        proc = psutil.Process()
+        while (proc := proc.parent()) is not None:
+            name = proc.name().lower().removesuffix(".exe")
+            if name in programs:
+                return proc.cmdline()[1:]
+            if name not in ("cmd", "sh", "bash", "dash", "zsh", "pwsh", "powershell") and not re.fullmatch(
+                    r"python(?:\d+(?:\.\d+)?)?", name):
+                break
+    except (psutil.Error, OSError):
+        pass  # 호출자가 이미 끝났거나 읽지 못하면 기존 추적을 유지한다.
+    return []
+
+
 class Adapter:
     name = ""        # 대화 상태·`--harness`·`.osk/response-growth.json`의 열쇠
     title = ""       # 사람에게 보이는 이름
     cli = ""         # PATH에서 찾는 명령 이름
     fork_cli = ""    # 백그라운드 검토 워커 CLI 이름 (비어 있으면 cli와 같다)
+    # 비대화형 실행을 가리키는 전사 필드와 훅 시점의 출처. 표지 없는 앱은 그대로 추적한다.
+    scripted_fields: dict[str, str] = {}
+    hook_env: dict[str, str] = {}  # 전사 필드명 → 훅이 받는 환경 변수명
+    scripted_programs: tuple[str, ...] = ()
+    scripted_options: dict[str, str | None] = {}  # 옵션 → 필요한 값 (None이면 옵션 자체)
+    interactive_options: tuple[str, ...] = ()
     fork = False     # 구독 fork(`osk.response_growth`)를 지원하는가
     fork_inherits_context = True  # 백그라운드 검토 워커가 원대화 문맥(KV 캐시)을 이어받는가
     fork_timeout = 600   # 대화별 검토 fork 한 번의 벽시계 상한(초) — 정기 실행은 잠금을 이만큼 기다린다
@@ -290,6 +316,31 @@ class Adapter:
     def subagent(self, path: str, sid: str) -> str | None:
         """하위 에이전트의 훅이 뿌리 대화를 이름으로 댔으면 그 사유."""
         return None
+
+    def skip_hook(self, path: str | None, sid: str) -> bool:
+        """세 훅에 공통인 추적 제외 계약. 비대화형 실행이나 하위 에이전트일 때만 참이다."""
+        return self.noninteractive() or bool(self.subagent(path, sid))
+
+    def noninteractive(self, transcript: dict | None = None) -> bool:
+        """훅에서만 실행 중인 앱을 본다. 재포착과 점검에는 해당 전사의 표지만 쓴다."""
+        if transcript is not None:
+            return any(transcript.get(key) == value for key, value in self.scripted_fields.items())
+        if any(os.environ.get(var) == self.scripted_fields[key] for key, var in self.hook_env.items()):
+            return True
+        if not self.scripted_programs:
+            return False
+        args = _caller_args(self.scripted_programs)
+        for i, arg in enumerate(args):
+            option, sep, value = arg.partition("=")
+            if option == "--" or option in self.interactive_options:
+                return False
+            if option in self.scripted_options:
+                required = self.scripted_options[option]
+                if not sep and i + 1 < len(args):
+                    value = args[i + 1]
+                if required is None or value == required:
+                    return True
+        return False
 
     def normalize(self, env: dict) -> dict:
         """제 형식의 훅 입력을 공통 키(`session_id`·`cwd`·`transcript_path`)로 옮긴 사본 —

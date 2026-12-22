@@ -71,6 +71,7 @@ def turn_aborted(path: str, sid: str, turn: str) -> bool:
 
 
 class Codex(Adapter):
+    scripted_fields = {"originator": "codex_exec", "source": "exec"}
     name = "codex"
     title = "Codex"
     cli = "codex"
@@ -110,6 +111,10 @@ class Codex(Adapter):
                 # A rollout untouched for 7 days is compressed in place (`.jsonl.zst`, #203).
                 matches.extend(rollouts(folder, prefix + suffix))
         return matches
+
+    def skip_hook(self, path, sid):
+        meta = session_meta(path)
+        return self.noninteractive(meta) if meta.get("id") == sid else meta.get("session_id") == sid
 
     def subagent(self, path, sid):
         meta = session_meta(path)

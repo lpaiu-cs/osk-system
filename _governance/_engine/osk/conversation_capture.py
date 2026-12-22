@@ -191,7 +191,7 @@ def tracking_status(vault: Vault, harness: str, conversation_id: str) -> dict:
         if not path:
             return view
         _, parsed = _read_native(vault, s, path, turn_rules(s))
-        if _is_scripted_codex(harness, parsed):
+        if adapters.get(harness).noninteractive(parsed):
             view["tracking"]["state"] = "excluded"
             return view
         if parsed["diagnostics"]:
@@ -782,10 +782,6 @@ def _replay(s: dict, rounds: list, parsed: dict) -> tuple[int, int, int]:
     return appended, len(changed), len(gone)
 
 
-def _is_scripted_codex(harness: str, parsed: dict) -> bool:
-    return parsed.get("originator") == "codex_exec" or (harness == "codex" and parsed.get("source") == "exec")
-
-
 _RULE_BOUNDS = {"turns_since": "since", "prompts_since": "prompts_since", "harness_since": "harness_since"}
 
 
@@ -808,11 +804,9 @@ def _pin_rules(s: dict, rules: dict | None, fresh: bool) -> None:
 def _capture_apply(vault: Vault, p: Path, s: dict, parsed: dict, native_path: str, rules: dict | None) -> dict:
     """The read transcript into the cursor, under the state lock (`capture`)."""
     harness, conversation_id = s["harness"], s["conversation_id"]
-    if _is_scripted_codex(harness, parsed):
-        # A scripted `codex exec` run — osk's own scheduled runs included — is not a
-        # conversation to learn from: its turns are neither tracked nor reviewed
-        # (Mechanism §9-4 3항). Rounds an earlier engine stored keep their review.
-        s.update(excluded="codex_exec", capture_pending=False, capture_error=None,
+    if adapters.get(harness).noninteractive(parsed):
+        # Mechanism §9-4 3항. Rounds an earlier engine stored keep their review.
+        s.update(excluded=harness + "_exec", capture_pending=False, capture_error=None,
                  transcript_path=native_path, native_fingerprint=parsed["native_fingerprint"])
         s.pop("capture_path", None)
         conversation_state.save_state(p, s)
