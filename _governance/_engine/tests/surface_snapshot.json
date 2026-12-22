@@ -1552,7 +1552,7 @@
  },
  "mcp_tools": {
   "search": {
-   "description": "Search all Spaces by query, excluding cited records and Workbench. One-line summary. title=name (may be stale). Use read_node before applying rules, deciding or citing.",
+   "description": "Work and personal query. title=name. Check via read_node. hypothesis=tentative.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -1579,7 +1579,7 @@
    }
   },
   "read_node": {
-   "description": "name→full text + hash for expect_hash. Partial view (no hash): outline, start:end (0-based, end\nexcluded) or quote with context for old_text.",
+   "description": "Read name or ID. view=full (text+hash) by default, main_prose for profile synthesis.\nViews: main_prose, outline, start:end (0-based, end excluded), quote with context.\nview_hash for distill.sources only. Full hash for expect_hash.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -1600,7 +1600,7 @@
    }
   },
   "read_cited": {
-   "description": "ref=path#N, coordinate (no N: TOC) or native:… (previous=prior turn). Range: conversation+through.\nSources: node[,cursor]. No args: list. review: excerpts ≤6000 chars, query=AND. full=forensics. Gaps\nmay matter. Never read every page. hash=source.",
+   "description": "ref=path#N, coordinate (no N: TOC) or native:… (previous=prior turn). Range: conversation+through.\nSources: node=ID[,cursor]. No args: list. review: excerpts ≤6000 chars, query=AND. full=forensics. Gaps\nmay matter. Never read every page. hash=source.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -1703,7 +1703,7 @@
    }
   },
   "create_node": {
-   "description": "Run search first. Unique title=filename=name, body=full text, drafter=model, never harness.\nspace=cluster path (00_Scope/W1, see overview), default primary scope. Other scopes add bindings.\nsession=hook project key, never chat ID. derived-from=node titles (other sources: # Observations,\ndistilled rounds: ledger), conflicts=open case ID. settle=kept evict rid. distill={key,sources,hub?}.\nRetry unchanged until distillation.status=complete.",
+   "description": "Run search first. Profile review: search_person. Unique title=filename=name, summary ≤80 chars, body=full text, drafter=model.\nspace=cluster path (default primary scope). session=hook project key. derived-from=node titles.\nconflicts=open case ID. settle=kept evict rid. distill={key,sources,hub?} logs turns.\nRetry unchanged until distillation.status=complete.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -1785,7 +1785,7 @@
    }
   },
   "update_node": {
-   "description": "Revise claims for name. Decisions→summary, reasons→body. Split independent claims. Unique\nold_text→new_text: no hash. Full body: expect_hash. Edge deltas: no read. settle, distill as in\ncreate_node. Resume: {resume:key}. Reaffirm: {key,sources,covered_by} (unique 10..200 chars in body,\nexisting hub, no edits).",
+   "description": "Revise name. Split independent claims. Decisions→summary (≤80 chars), reasons→body.\nUnique old_text→new_text: no hash. Full body: expect_hash. Edges: no read.\nsettle,distill as create_node. Resume {resume:key}. Reaffirm {key,sources,covered_by}\n(unique 10..200 body chars, existing hub, no edits).",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -1992,7 +1992,7 @@
    }
   },
   "cite_round": {
-   "description": "Cite one turn. conversation=hook <harness>/<ID>. Send quote (excerpt) or turn (ID, -1 latest), never full text. note=gist, user only if source missing. Returns coordinate and observation_line template.",
+   "description": "conversation=<harness>/<ID>. Send quote (user's words) or turn (ID, native ref, -1 latest), never full text. note=gist, user only if source missing. Returns round_ref and observation_line.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -2032,7 +2032,7 @@
    }
   },
   "scope_memory": {
-   "description": "Scope memory: shared lessons, no session state. No args: read. Prefer edits=[{old_text,new_text},…] (unique anchors, atomic, no hash). Final limit: 1500 chars. Full text needs expect_hash. session as in create_node. space=00_Scope/<name> only.",
+   "description": "Shared lessons, no session state. Read by session. Prefer atomic edits=[{old_text,new_text},…] (unique, no hash). Limit 1500 chars. Full text needs expect_hash. space=00_Scope/<name> only.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {

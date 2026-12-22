@@ -1,7 +1,7 @@
 """osk.search — 검색 3계약 중 작업 검색·열람 검색.
 
-구현 근거: 헌법 11조 3항 — 작업 검색(모든 Space 연합, `_raw/`·Workbench 제외),
-열람 검색(사용자에게 결과 노출), 권한 검사는 osk.authority(랭킹 금지)가 전담.
+헌법 11조 3항의 작업·열람 검색. 일반 검색은 세 공간의 기록을 함께 찾고,
+검토 전용 search_person은 사용자상을 찾는다. 권한 검사는 osk.authority가 전담한다.
 11조 4항·시행령 §7 4항 — summary 미리보기 `[[대상]](: summary)` 확장(파생 표시,
 저장·권한 판정 대상 아님).
 
@@ -21,10 +21,11 @@ import math
 import re
 import sqlite3
 import time
+from pathlib import Path
 
 from rank_bm25 import BM25Okapi
 
-from . import contract, graph, placement, search_lexical, search_vectors, topology
+from . import contract, graph, person_review, placement, search_lexical, search_vectors, topology
 from .core import posix_rel
 from .vault import Vault
 
@@ -53,9 +54,12 @@ class _LazyPaths:
 
 
 class Searcher:
-    def __init__(self, vault: Vault, idx: graph.Index | None = None):
+    def __init__(self, vault: Vault, idx: graph.Index | None = None, *, person_notes: list[Path] | None = None,
+                 review: bool = False):
         self.vault = vault
         self.idx = idx or graph.Index(vault)
+        self._review = review
+        self._person_search = person_notes is not None
         self._mem_paths: list | None = None
         self._mem_ready = False
         self.tokens: list = []
@@ -64,12 +68,13 @@ class Searcher:
         self.stamps: list = []
         self._bm25 = None
         self._last_vec_token: tuple[str, int] | None = None
-        self._lexical = search_lexical.LexicalIndex.open(vault, self.idx)
+        # Review searches the active facet in memory, outside the shared work index.
+        self._lexical = None if person_notes is not None else search_lexical.LexicalIndex.open(vault, self.idx)
         if self._lexical is not None:
             self.broken: dict[str, str] = dict(self._lexical.broken)
             self.vectors = search_vectors.VectorIndex(vault, _LazyPaths(self._vector_docs))
         else:
-            self._init_memory()
+            self._init_memory(person_notes)
 
     def _vector_docs(self) -> list:
         if self._lexical is not None:
@@ -110,31 +115,34 @@ class Searcher:
         self._bm25 = value
         self._mem_ready = True
 
-    def _init_memory(self) -> None:
+    def _init_memory(self, person_notes: list[Path] | None = None) -> None:
         self._mem_paths, self.tokens, corpus = [], [], []
-        self.broken = dict(getattr(self.idx, "broken", None) or {})
-        parsed = []
-        for stem, (p, kind) in self.idx.nodes.items():
+        if person_notes is None:
+            hidden = person_review.review_only(self.vault, self.idx)
+            entries = ((stem, p, kind) for stem, (p, kind) in self.idx.nodes.items()
+                       if kind[0] not in search_lexical.EXCL and p not in hidden)
+            self.broken = dict(getattr(self.idx, "broken", None) or {})
+        else:
+            entries = ((p.stem, p, ("person",)) for p in person_notes)
+            self.broken = {}
+        self.scope_of = []
+        for stem, p, kind in entries:
             try:
                 n = self.idx.node(p)
             except (OSError, ValueError) as e:
                 self.broken[stem] = str(e)
                 continue
-            parsed.append((stem, p, kind, n))
-        self.scope_of = []
-        for stem, p, kind, n in parsed:
-            if kind[0] in ("workbench-transit", "governance"):
-                continue
-            toks = _tokens(f"{stem} {n.meta.get('summary','')} {search_lexical.index_body(n.body)}")
+            toks = search_lexical.document_tokens(kind, stem, n.meta.get("summary", ""),
+                                                  search_lexical.index_body(n.body))
             self._mem_paths.append((stem, p, n))
             self.scope_of.append(kind[1] if kind[0] == "scope" and len(kind) > 1 else None)
             self.tokens.append(set(toks))
             corpus.append(toks)
         self._bm25 = BM25Okapi(corpus) if corpus else None
         self._mem_ready = True
-        if self._lexical is None or getattr(self, "vectors", None) is None:
-            self.vectors = search_vectors.VectorIndex(self.vault, self._mem_paths)
-        central = topology.centrality(self.vault, self.idx)[1]
+        self.vectors = (search_vectors.VectorIndex(self.vault, self._mem_paths)
+                        if person_notes is None else None)
+        central = topology.centrality(self.vault, self.idx, exclude=hidden)[1] if person_notes is None else {}
         knowledge = [(stem, n) for stem, p, n in self._mem_paths if not placement.is_hub(p)]
         top = math.log1p(max((central.get(stem, 0.0) for stem, _ in knowledge), default=0.0))
         self.static, self.stamps = [], []
@@ -143,6 +151,37 @@ class Searcher:
             self.static.append(W_CENTRAL * math.log1p(central.get(stem, 0.0)) / top if top and not hub else 0.0)
             self.stamps.append(None if hub else _stamp(n.meta.get("updated")))
 
+    def _page(self, query, k, titles, dense, path_of):
+        """Apply the same policy after ranking in each backend, before cutting off the page."""
+        if self._person_search:
+            return titles[:k]
+        if dense:
+            titles = search_vectors.combine(titles, dense, len(titles) + len(dense))
+        personal = self.vault.person + "/"
+        profile = personal + person_review.PROFILE + "/"
+        exact = query.strip().casefold()
+        allow_hypothesis = not self._review
+        have_work = False
+        page = []
+        for title in titles:
+            path = path_of(title)
+            if path.startswith(profile):
+                if not allow_hypothesis:
+                    continue
+                allow_hypothesis = False
+            if title.casefold() == exact:
+                allow_hypothesis = False
+            if len(page) < k:
+                page.append(title)
+                have_work |= not path.startswith(personal)
+                if len(page) == k and (k == 1 or have_work):
+                    break
+            elif not path.startswith(personal):
+                # Personal records filled the page. Keep the winner and the best work match.
+                page.insert(1, title)
+                break
+        return page[:k]
+
     def _work_search_lexical(self, query: str, k: int, local: dict | None) -> list[dict]:
         if k <= 0:
             return []
@@ -150,25 +189,31 @@ class Searcher:
         weights = (W_RECENT, HALF_LIFE, W_CENTRAL, W_SCOPE, W_PRIMARY)
         try:
             for _attempt in range(2):
-                ranked, hits_by_id, token = self._lexical.search_ranked(query, q, k, local, weights, time.time())
-                rows = [(score, hits_by_id[did]) for score, _, did, _ in ranked[:k] if did in hits_by_id]
-                if q and k > min(3, len(ranked)):
+                scores, paths, by_stem, token = self._lexical.search_ranked(query, q, k, local, weights, time.time())
+                dense = []
+                if q and k > min(3, len(scores)):
                     if self._last_vec_token != token:
                         self.vectors.snapshot = None
                         self._last_vec_token = token
                     dense = self.vectors.nearest(query)
                     if self._lexical is None:
                         return self._work_search_memory(query, k, local)
-                    if dense:
-                        lexical_scores = {stem: score for score, _, _, stem in ranked}
-                        titles = search_vectors.combine(list(lexical_scores), dense, k)
-                        by_stem = self._lexical.fetch_hits_by_stems(titles, expect_token=token)
-                        if by_stem is None:
-                            self.vectors.snapshot = None
-                            self._last_vec_token = None
-                            continue
-                        rows = [(lexical_scores.get(t, 0.0), by_stem[t]) for t in titles if t in by_stem]
-                return [{**hit, "score": round(float(score), 3)} for score, hit in rows]
+                if dense:
+                    extra = self._lexical.fetch_hits_by_stems(dense, expect_token=token)
+                    if extra is None:
+                        continue
+                    by_stem.update(extra)
+                    paths.update((title, h["path"]) for title, h in extra.items())
+                    dense = [t for t in dense if t in extra]
+                titles = self._page(query, k, list(scores), dense, paths.__getitem__)
+                if any(t not in by_stem for t in titles):
+                    by_stem = self._lexical.fetch_hits_by_stems(titles, expect_token=token)
+                    if by_stem is None:
+                        self.vectors.snapshot = None
+                        self._last_vec_token = None
+                        continue
+                return [{**by_stem[t], "score": round(float(scores.get(t, 0.0)), 3)}
+                        for t in titles if t in by_stem]
             return self._work_search_memory_fallback(query, k, local)
         except (OSError, sqlite3.Error, ValueError, KeyError, TypeError) as exc:
             self._fallback_memory(exc)
@@ -196,14 +241,14 @@ class Searcher:
                     if qset & toks or stem.casefold() == title_query]
         ranked = sorted(adjusted, key=lambda x: (
             x[2][0] != query.strip(), x[2][0].casefold() != title_query, -x[0], -x[1]))
-        rows = [(score, item) for score, _, item in ranked[:k]]
-        if q and k > min(3, len(ranked)):
+        dense = []
+        if self.vectors is not None and q and k > min(3, len(ranked)):
             dense = self.vectors.nearest(query)
-            if dense:
-                lexical = {item[0]: score for score, _, item in ranked}
-                documents = {item[0]: item for item in self.paths}
-                titles = search_vectors.combine(list(lexical), dense, k)
-                rows = [(lexical.get(title, 0.0), documents[title]) for title in titles]
+        lexical = {item[0]: score for score, _, item in ranked}
+        documents = {item[0]: item for item in self.paths}
+        titles = self._page(query, k, list(lexical), dense,
+                            lambda title: posix_rel(documents[title][1], self.vault.root))
+        rows = [(lexical.get(title, 0.0), documents[title]) for title in titles]
         return [{
             "summary": str(n.meta.get("summary", "")),
             "title": stem,
@@ -217,8 +262,15 @@ class Searcher:
         """`local`은 `write.bindings`의 결속(`scopes`·`primary`)이다 — 그 scope의 노드를 앞으로
         당기는 순위 자질이며, 검색 관문이 아니다(헌법 11조 3항)."""
         if self._lexical is not None:
-            return self._work_search_lexical(query, k, local)
-        return self._work_search_memory(query, k, local)
+            rows = self._work_search_lexical(query, k, local)
+        else:
+            rows = self._work_search_memory(query, k, local)
+        if not self._person_search:
+            prefix = f"{self.vault.person}/{person_review.PROFILE}/"
+            for hit in rows:
+                if hit["path"].startswith(prefix):
+                    hit["hypothesis"] = True
+        return rows
 
     def view_search(self, query: str, k: int = 8, local: dict | None = None) -> list[dict]:
         """열람 검색 — 사용자에게 결과를 노출하는 검색이다(헌법 11조 3항).
@@ -243,7 +295,7 @@ def expand_preview(idx, text: str) -> str:
             hit = live[0] if len(live) == 1 else None
         else:
             hit = idx.nodes.get(name)
-        if not hit:
+        if not hit or hit[1][0] == "person":
             return m.group(0)
         try:
             s = str(idx.node(hit[0]).meta.get("summary", "")).strip()

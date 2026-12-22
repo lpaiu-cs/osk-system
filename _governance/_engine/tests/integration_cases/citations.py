@@ -299,11 +299,17 @@ class CitationCases:
         st = conversation_capture.capture(VAULT, "antigravity", self.sid, str(path), self.sid, "00_Scope/W1")
         read = conversation_cite.read_turns(VAULT, st["pending_refs"], view="full")["turns"]
         self.assertEqual([t["turn"] for t in read], ["0", "2"])
-        for t in read:
-            self.assertEqual(conversation_cite.cite(VAULT, f"antigravity/{self.sid}", turn=t["turn"])["turn"], t["turn"])
-        self.assertEqual(conversation_cite.cite(VAULT, f"antigravity/{self.sid}", turn="-1")["turn"], "2")
-        with self.assertRaisesRegex(ValueError, "counts back"):
-            conversation_cite.cite(VAULT, f"antigravity/{self.sid}", turn=1)  # a position counts back; 1 is none
+        conversation = f"antigravity/{self.sid}"
+        for t, ref in zip(read, st["pending_refs"]):
+            first = conversation_cite.cite(VAULT, conversation, turn=t["turn"])
+            self.assertEqual(first["turn"], t["turn"])
+            for same in (int(t["turn"]), ref):
+                self.assertEqual(conversation_cite.cite(VAULT, conversation, turn=same)["round_ref"], first["round_ref"])
+        for relative in (-1, "-1"):
+            self.assertEqual(conversation_cite.cite(VAULT, conversation, turn=relative)["turn"], "2")
+        for other in (1, "native:antigravity:another:0", f"native:claude:{self.sid}:2"):
+            with self.assertRaisesRegex(ValueError, "0 turns match"):
+                conversation_cite.cite(VAULT, conversation, turn=other)
 
     def test_record_identity_survives_vault_copy(self):
         import shutil
@@ -373,15 +379,18 @@ print(json.dumps({'record': st['record'], 'refs': st['pending_refs'], 'appended'
         open_turn = conversation_cite.cite(VAULT, conversation, turn="-1", note="decision under discussion")
         self.assertEqual((open_turn["turn"], open_turn["agent_sha256"]), ("user-3", None))
         self.assertIn("decision under discussion", raw.read_round(VAULT, open_turn["round_ref"])["text"])
+        review = raw.read_round(VAULT, open_turn["round_ref"], view="review")
+        self.assertIn("· assistant - summarized]\ndecision under discussion", review["text"])
+        self.assertIn("· user]", review["text"])
+        self.assertNotIn("summarized", raw.read_round(VAULT, open_turn["round_ref"])["text"])
         self.transcript(claude_round(self.sid, 1) + claude_round(self.sid, 2) + claude_round(self.sid, 3))
         self.capture()
         self.assertEqual(conversation_cite.cite(VAULT, conversation, quote="question 3")["round_ref"], open_turn["round_ref"])
         with self.assertRaisesRegex(ValueError, "3 turns match"):
             conversation_cite.cite(VAULT, conversation, quote="question")
-        with self.assertRaisesRegex(ValueError, "relative turn"):
-            conversation_cite.cite(VAULT, conversation, turn=2)
-        with self.assertRaisesRegex(ValueError, "0 turns match"):
-            conversation_cite.cite(VAULT, conversation, turn="2")  # a string other than "-N" is a turn ID
+        for turn in (2, "2"):
+            with self.assertRaisesRegex(ValueError, "0 turns match"):
+                conversation_cite.cite(VAULT, conversation, turn=turn)
         with self.assertRaisesRegex(ValueError, "transcript is readable"):
             conversation_cite.cite(VAULT, conversation, user="words supplied by the caller")
         with self.assertRaisesRegex(ValueError, "harness"):
@@ -398,6 +407,19 @@ print(json.dumps({'record': st['record'], 'refs': st['pending_refs'], 'appended'
         self.assertEqual((cited["user_by"], cited["turn"], cited["agent_sha256"]), ("caller", "user-1", None))
         self.assertEqual(raw.cited_header(raw.read_round(VAULT, cited["round_ref"])["text"])["user_by"], "caller")
         self.assertTrue(conversation_cite.cite(VAULT, conversation, user="anything", turn="user-1")["reused"])
+
+    def test_caller_cites_distinct_native_refs_without_transcript(self):
+        conversation = f"antigravity/{self.sid}"
+        prefix = f"native:antigravity:{self.sid}:"
+        first = conversation_cite.cite(VAULT, conversation, user="first question", turn=prefix + "0")
+        second = conversation_cite.cite(VAULT, conversation, user="second question", turn=prefix + "2")
+        self.assertEqual((first["turn"], second["turn"]), ("0", "2"))
+        self.assertNotEqual(first["coordinate"], second["coordinate"])
+        self.assertIn("second question", raw.read_round(VAULT, second["round_ref"])["text"])
+        self.assertTrue(conversation_cite.cite(VAULT, conversation, user="first question", turn=0)["reused"])
+        for ref in [prefix, f"native:claude:{self.sid}:0", "native:antigravity:other:0"]:
+            with self.assertRaisesRegex(ValueError, "native"):
+                conversation_cite.cite(VAULT, conversation, user="wrong source", turn=ref)
 
     def test_untracked_conversation_cites_from_disk_transcript_or_caller_words(self):
         # Issue #424: a session whose hooks have not written a local cursor yet (e.g. Claude

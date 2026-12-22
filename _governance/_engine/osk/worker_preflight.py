@@ -69,7 +69,7 @@ CLAUDE_FORK_SETTINGS = json.dumps({'forceLoginMethod': 'claudeai', 'hooks': {'Pr
 # MCP, its schema files and the run's own tool outputs, and (3) post-hoc `stream-json` containment
 # auditing (`audit_antigravity_fork`), which allows exactly what the gate allows.
 OSK_MCP_TOOLS = frozenset({
-    'search', 'read_node', 'read_cited', 'overview', 'run_validators',
+    'search', 'search_person', 'read_node', 'read_cited', 'overview', 'run_validators',
     'create_node', 'update_node', 'rename_node', 'move_nodes', 'move_cluster',
     'record_candidate', 'cite_round', 'scope_memory',
 })
@@ -288,9 +288,9 @@ def codex_config(env: dict) -> dict:
     return tomllib.loads(path.read_text(encoding='utf-8')) if path.is_file() else {}
 
 
-def codex_layers(env: dict, cwd: str) -> dict:
-    """Every config file native exec reads, by path: system defaults, CODEX_HOME, and each
-    `.codex/config.toml` from the project root (nearest marker, else cwd) down to cwd."""
+def codex_layers(env: dict, cwd: str, *, trusted_only: bool = False) -> dict:
+    """System, user, and project layers from root to cwd. Preflight inspects even untrusted
+    files for conflicts. Only trusted layers may contribute settings to a command override."""
     import tomllib
     system = (Path(os.environ.get('ProgramData') or 'C:/ProgramData') / 'OpenAI/Codex' if os.name == 'nt'
               else Path('/etc/codex'))
@@ -303,8 +303,11 @@ def codex_layers(env: dict, cwd: str) -> dict:
         raise ValueError('Codex project_root_markers must be a list of names')
     folders = [Path(cwd), *Path(cwd).parents]
     root = next((i for i, d in enumerate(folders) if any((d / m).exists() for m in markers)), 0)
+    config = layers.get(str(home / 'config.toml'), {})
     for folder in reversed(folders[:root + 1]):
         path = folder / '.codex/config.toml'
+        if trusted_only and not codex_trusted(str(folder), config, project_root=folders[root]):
+            continue
         if path.is_file():
             layers[str(path)] = tomllib.loads(path.read_text(encoding='utf-8'))
     return layers
@@ -381,15 +384,19 @@ def git_worktree(cwd: str, env: dict, timeout: float = 5) -> bool:
     return not git.returncode and git.stdout.strip() == 'true'
 
 
-def codex_trusted(cwd: str, config: dict) -> bool:
-    """Native exec also accepts a trusted project; mirror its per-path key, never widen it."""
+def codex_trusted(cwd: str, config: dict, *, project_root: Path | None = None) -> bool:
+    """Exec preflight checks the exact path. Project settings inherit root trust unless overridden."""
     projects = config.get('projects')
     key = os.path.normcase(os.path.normpath(cwd))
+    if not isinstance(projects, dict):
+        return False
     # Codex writes normalized keys (e:\vv\x for cwd E:\vv\x). A legacy or conflicting
     # case variant refuses rather than guess the native lookup.
-    return isinstance(projects, dict) and key in projects and {
-        v.get('trust_level') if isinstance(v, dict) else None
-        for k, v in projects.items() if os.path.normcase(os.path.normpath(k)) == key} == {'trusted'}
+    levels = {v.get('trust_level') if isinstance(v, dict) else None
+              for k, v in projects.items() if os.path.normcase(os.path.normpath(k)) == key}
+    if not levels and project_root and Path(cwd) != project_root:
+        return codex_trusted(str(project_root), config)
+    return key in projects and levels == {'trusted'}
 
 
 def record_containment_breach(vault: Vault, harness: str, version: str | None,

@@ -6,8 +6,8 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
-from . import (conversation_capture, conversation_state, core, developer, display, distillation, graph, placement, provenance, raw,
-               review_feedback, scope_memory, transcripts, write)
+from . import (conversation_capture, conversation_state, core, developer, display, distillation, distillation_store,
+               graph, placement, provenance, raw, review_feedback, scope_memory, transcripts, write)
 from .vault import Vault
 
 
@@ -65,30 +65,11 @@ def _verify_native(vault: Vault, s: dict, rounds: list, human: set | None = None
     return {r["ref"]: words.get(key(r["id"])) for r in native}
 
 
-def _claude_uuid(ref: str) -> str | None:
-    parts = ref.split(":", 3) if raw.is_native(ref) else []
-    if len(parts) == 4 and parts[1] == "claude" and raw.UUID_RE.fullmatch(parts[3]):
-        return parts[3]
-    return None
-
-
 def _source_matches_review(vault: Vault, sources: list[dict], refs: set[str], words: dict) -> bool:
     """증류 영수증의 출처가 이번 검토 범위의 턴을 덮는가 — 같은 대화의 원 턴뿐 아니라
     `cite_round`가 Claude 포크 사본에서 재사용한 같은 `(UUID, user_sha256)` 출처도 인정한다(#442)."""
-    covered = {raw.canonical_ref(vault, ref) for ref in refs}
-    bound = ({raw.canonical_ref(vault, r["ref"]) for r in sources}
-             | {r["native"] for r in sources if r.get("native") and r.get("native_user")
-                in (None, words.get(r["native"], r.get("native_user")))})
-    if covered & bound:
-        return True
-    claude_words = {uid: words.get(ref) for ref in refs if (uid := _claude_uuid(ref))}
-    if not claude_words:
-        return False
-    for r in sources:
-        uid = _claude_uuid(r.get("native", ""))
-        if uid in claude_words and r.get("native_user") and r["native_user"] == claude_words[uid]:
-            return True
-    return False
+    turns = {raw.canonical_ref(vault, ref): words.get(ref) for ref in refs}
+    return any(distillation_store.matches_review_turn(vault, s, turns) for s in sources)
 
 
 def _preserved_receipt(vault: Vault, s: dict, key: str, refs: set[str], words: dict, repair: dict | None) -> dict:
@@ -101,6 +82,9 @@ def _preserved_receipt(vault: Vault, s: dict, key: str, refs: set[str], words: d
     if not conversation_state.receipt_current(s, refs, repair, receipt):
         raise ValueError("target belongs to a previous answer or lacks this step's review key; "
                          "use the current review key and a stable target suffix")
+    # A Claude fork can cite the parent's stored round. Its native ID belongs to the parent.
+    if repair and not repair.get("resumed"):
+        refs = refs.union(repair.get("corrected", ()))
     if not _source_matches_review(vault, sources, refs, words):
         covered = {raw.canonical_ref(vault, ref) for ref in refs}
         short = conversation_state.short_ids(s)

@@ -14,7 +14,7 @@ import sys
 
 MCP_NAME = "osk-system"
 OSK_MCP_TOOLS = frozenset({
-    "search", "read_node", "read_cited", "overview", "run_validators",
+    "search", "search_person", "read_node", "read_cited", "overview", "run_validators",
     "create_node", "update_node", "rename_node", "move_nodes", "move_cluster",
     "record_candidate", "cite_round", "scope_memory",
 })

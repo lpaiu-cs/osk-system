@@ -15,7 +15,7 @@ _governance/
   Constitution.md 등   통치 문서 4종 + records/ (사료) — Space 밖 통치 구획의 특수 노드
   _engine/
     osk/               엔진 — 계약·승인·인과 DAG·검색·검증기·릴리스·갱신
-    mcp_server.py      외부 표면(MCP, stdio) — 도구 13종
+    mcp_server.py      외부 표면(MCP, stdio) — 일반 연결 13종, 사용자상 검토 14종
     sync_daemon.py     동기화 데몬(git만; 검색·색인은 서빙하지 않는다)
     vault_sync.py      순수 git 헬퍼
     tests/             회귀 수트
@@ -58,8 +58,8 @@ v6.3.0에는 이 도우미가 없다. [첫 작업 폴더 수동 절차](GETTING-
 ### 실행 환경
 
 Python 3.11 이상(명령 예시는 3.12 기준이니 설치한 판본으로 바꿔 쓴다).
-실의존성은 여섯 가지뿐이다 — `mcp`, `pydantic`, `PyYAML`, `rank-bm25`, `numpy`(선택적 로컬 의미 색인의
-벡터 연산에 쓰며 기존 `rank-bm25` 의존성이기도 하다), `zstandard`(Codex가 압축해 둔 대화 기록을 푼다).
+실행에는 `mcp`, `pydantic`, `PyYAML`, `rank-bm25`, `numpy`(선택적 로컬 의미 색인의 벡터 연산),
+`zstandard`(Codex가 압축한 대화 기록 읽기), `psutil`(훅을 호출한 CLI의 실행 방식 확인)이 필요하다.
 
 ```bash
 python3.12 -m venv .venv && .venv/bin/pip install -r _governance/_engine/requirements.txt
@@ -317,11 +317,14 @@ $env:PYTHONPATH="_governance\_engine"; .venv\Scripts\python.exe -m osk.cli valid
 
 ## MCP 서버
 
-에이전트가 이 체계를 다루는 **유일한 외부 표면**이다. 도구는 열셋이며 그
+에이전트가 이 체계를 다루는 **유일한 외부 표면**이다. 일반 연결의 도구는 열셋이며 그
 목록의 정본은 Mechanism §6-2 7항이다 —
 `overview` `search` `read_node` `run_validators` `create_node` `update_node`
 `rename_node` `move_nodes` `move_cluster` `record_candidate` `cite_round`
 `read_cited` `scope_memory`.
+
+활성 율령에 따라 사용자상을 살피는 단독 대화 검토·사용자 종합 검토·사용자상 정리 검토에만
+`search_person`이 추가된다. 이 연결에서 해당 율령 전문을 읽고 나서 쓴다.
 
 대화 원문은 하네스 전사에 남고 vault로 옮기지 않는다(시행령 §2 2항). 노드의 근거가
 필요한 턴만 `cite_round`가 `_cited/`에 남긴다 — 엔진이 전사에서 사용자 발화를 옮기고,
@@ -449,6 +452,26 @@ sh osk-cli.sh --help       # vault 루트의 런처 — 같은 것(Windows: .\os
 
 `check`는 적용 봉투를 기계로 평가할 수 있기 전까지 **언제나 보류를 낸다**. 강제할
 수 없는 것을 강제한 척하지 않는다.
+
+### v7의 사용자상 검토
+
+대화 검토를 사용하고 있다면 v7부터 따로 설정할 필요가 없다. 예를 들어 “오늘은 회의가 있어서
+점심은 간단히 먹었어”라고 말한 일도 기억할 수 있다. 주기 검토는 여러 경험을 함께 살펴
+어떤 상황에서 무엇을 바랄지 짐작하고, 새 경험에 비추어 그 해석을 다시 살핀다.
+
+- **확인** — “OSK가 나에 대해 뭘 기억해? 왜 그렇게 생각했는지도 보여 줘.”
+- **정정** — “그건 내 취향이 아니라 그날 일정 때문이었어. 기억을 고쳐 줘.”
+- **범위 변경** — “앞으로 여행 이야기는 사용자상에 기록하지 마.”
+- **중지와 재개** — “나에 대한 분석을 멈춰 줘.” 또는 “지금부터 다시 시작해 줘.”
+
+첫 단독 대화 검토 때 보관함의 `사용자상` 폴더에 목차와 검토 규칙이 생긴다. 이 규칙과
+저장한 글은 보관함을 동기화하는 기기와 앱에서 공유한다. 기존에 제외하거나 중지한 범위는
+유지된다. 중지해도 이미 저장한 글은 열람·정정할 수 있다. 재개하면 그때부터 다시 살핀다.
+앱별로 꺼 둔 검토가 켜지지 않으며 개발자판의 평가 기능과도 독립적이다.
+
+일지·메모·저작은 평소처럼 찾을 수 있다. 일반 검색에서는 개별 관찰을 빼고 작업과 관련된
+해석을 가설로 최대 한 편 보여 준다. 가설만으로 에이전트가 사용자를 대신해 행동할 수는 없다.
+[검토 절차](person-review.md)와 [검색 범위](person-search.md)를 참고한다.
 
 ### 개발자판의 대화별 평가
 
@@ -1308,8 +1331,17 @@ read_cited(ref="native:claude:<대화 ID>:<턴 ID>")
 턴마다 6000자 선별본과 바로 앞 턴의 `previous`가 온다. 돌려주는 글은 인용처럼 비밀값 필터를
 거치고(`filtered`), `hash`는 원문의 해시다. 앞선 맥락은 판단에 필요할 때만
 `previous`를 같은 방식으로 한 턴씩 거슬러 읽고 대화 전체를 읽지 않는다. 쓰기는 없다. 미검토 턴이 없는 대화는 읽지
-않고, 아직 이어지는 대화는 자기 검토 주기에 맡긴다. 스크립트로 한 번 돌린 `codex exec`
-실행은 osk 정기 실행 자신을 포함해 추적하지도 검토하지도 않는다. 구판이 `_raw/`에 저장한 라운드와
+않고, 아직 이어지는 대화는 자기 검토 주기에 맡긴다.
+
+비대화형 CLI 실행으로 확인된 대화는 추적과 검토에서 제외한다. Codex와 Claude Code는 전사의
+실행 표지로도 확인한다. Antigravity와 Kiro는 훅을 직접 부른 CLI의 실행 옵션을 확인한다.
+`codex exec`, `claude -p`, `agy -p`, `agy --input-format stream-json`,
+`kiro-cli chat --no-interactive` 등이 해당한다. 대화형 CLI와 실행 방식을 확인할 수 없는
+대화는 그대로 추적한다. 이전 판에서 이미 추적한 턴은 검토 대상으로 유지한다.
+일반 비대화형 실행도 시작할 때 기존 프로젝트에 연결된 기억을 주된 scope부터 읽어 온다.
+새 연결이나 대화 기록은 만들지 않는다. OSK 내부 검토 작업과 하위 에이전트에는 이 문맥을 싣지 않는다.
+
+구판이 `_raw/`에 저장한 라운드와
 정정으로 다시 연 검토도 정기 실행이 맡는다. 정기 실행은 먼저 기다리는 대화를 모두 포착하고(모델
 비용이 없다), 따라잡은 커서로 순서를 세워 작업을 고른다 — 새 턴으로 다시 열린 대화도 추적되어 그
 턴의 시각으로 줄에 선다. 대화는 지금 자리에서 고른 횟수가 적은 것부터, 같으면
@@ -1568,9 +1600,17 @@ Codex의 ChatGPT 구독 로그인으로 실행할 때는 `codex login status`가
   "-c", "forced_login_method=\"chatgpt\"",
   "-c", "approval_policy=\"on-request\"",
   "-c", "mcp_servers.osk-system.default_tools_approval_mode=\"approve\"",
+  "-c", "model_reasoning_effort=\"xhigh\"",
   "-"
 ]
 ```
+
+추론 강도는 명령에 적는다. 적지 않으면 대화용 전역 설정(`~/.codex/config.toml`의
+`model_reasoning_effort`)을 물려받아, 대화에서 강도를 올리면 정기 실행도 그 강도로 돈다.
+상한은 `xhigh`다 — 그보다 낮은 값은 그대로 써도 되고, `ultra`는 쓰지 않는다. 12월 한
+인스턴스에서 `ultra`를 물려받은 Scope 묶음은 중앙값 약 4분이 걸려, 하루 한도 27묶음을 채우기
+전에 벽시계 예산 1.5시간이 16~20묶음에서 먼저 닿았다. 대화별 검토 fork는 이 값과 무관하게
+원 대화의 강도를 따른다.
 
 `exec`의 승인 정책은 `-c approval_policy=...`로 전달한다. 상위 명령의
 `-a on-request`만 붙이면 실제 실행은 `never`로 남아 `cite_round`·`read_cited`를 거절할 수 있다.
