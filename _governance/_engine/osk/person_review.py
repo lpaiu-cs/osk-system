@@ -130,7 +130,7 @@ def review_only(vault: Vault, idx: graph.Index) -> set[Path]:
 
 
 def reviewable(job: dict) -> bool:
-    return bool(job.get("pending_refs") and not job.get("capture_error") and not job.get("repair"))
+    return bool(job.get("pending_refs") and not job.get("capture_error"))
 
 
 def conversation_job(planned: dict) -> dict | None:

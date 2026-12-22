@@ -58,7 +58,6 @@ class Defaults(unittest.TestCase):
         v = self.v
         self.assertFalse(self.prepare(scope_jobs=[]))
         self.assertFalse(self.prepare(scope_jobs=[self.job, self.job]))
-        self.assertFalse(self.prepare(scope_jobs=[dict(self.job, repair={"resumed": True})]))
         self.assertFalse(self.prepare(scope_jobs=[dict(self.job, capture_error="missing")]))
         self.assertFalse(self.prepare(scope_jobs=[self.job], candidates=[{"key": "other"}]))
         growth_plan.plan(v, 1)
@@ -72,6 +71,8 @@ class Defaults(unittest.TestCase):
         self.assertIn("하나의 글에는 하나의 해석.", contract.parse(law).body)
         self.assertIn("## 등기\n\n위임 없음.", contract.parse(law).body)
         self.assertTrue(self.prepare())
+        # A review reopened by a corrected citation must be able to fix the profile note that cites it.
+        self.assertTrue(self.prepare(scope_jobs=[dict(self.job, repair={"corrected": ["cited round"]})]))
         self.assertEqual(law.read_bytes(), original)
         write.update_node(v, law.stem, old_text="## 금지", new_text="## 금지\n\n여행 제외")
         changed = law.read_bytes()
@@ -373,26 +374,31 @@ class Synthesis(unittest.TestCase):
         write.create_node(v, "Work source", "Work", "Local workflow.", "agent", space="00_Scope/W1")
         write.create_node(v, "Work result", "Work", "Use the workflow.", "agent", space="00_Scope/W1",
                           edges={"derived-from": "Work source"})
+        for name in ("Module", "Budget memo"):  # An ordinary Person folder: its hub, then the user's note.
+            write.create_node(v, name, name, "A budget of one hundred.", "agent", space=f"{v.person}/Module")
+        write.create_node(v, "Trip plan", "Plan", "Stay within the budget.", "agent", space="00_Scope/W1",
+                          edges={"derived-from": "Budget memo"})
         for args in (["init"], ["add", "."], ["-c", "user.name=Test", "-c", "user.email=test@example.com",
                                               "commit", "-m", "baseline"]):
             subprocess.run(["git", *args], cwd=v.root, check=True, capture_output=True)
         write.update_node(v, "First trip", old_text="by the station", new_text="at a private address")
         write.update_node(v, "Work source", old_text="Local", new_text="Shared")
+        write.update_node(v, "Budget memo", old_text="one hundred", new_text="fifty")
         active = self.law.read_text("utf8")
         self.law.write_text(active.replace(person_review.DECLARATION, "Stopped"), "utf8")
         plan = growth_plan.plan(v, 10)
-        self.assertEqual([j["target_title"] for j in plan["recheck_claim_jobs"]], ["Work source"])
+        self.assertEqual({j["target_title"] for j in plan["recheck_claim_jobs"]}, {"Work source", "Budget memo"})
         self.assertNotIn("private address", growth.prompt(v, plan))
         self.assertFalse(plan["recheck_jobs"])
         self.law.write_text(active, "utf8")
         jobs = growth_plan.pick_recheck_claims(v, graph.Index(v), 10)
-        self.assertEqual({j["target_title"] for j in jobs}, {"Work source", "First trip"})
+        self.assertEqual({j["target_title"] for j in jobs}, {"Work source", "Budget memo", "First trip"})
         self.assertIn("private address", str(jobs))
         selected = {"recheck_claim_jobs": jobs}
         self.assertIn("private address", growth.prompt(v, selected))
         self.law.write_text(active.replace(person_review.DECLARATION, "Stopped"), "utf8")
         self.assertNotIn("private address", growth.prompt(v, selected))
-        self.assertEqual(len(rechecks.claim_candidates(v, graph.Index(v))[0]), 2)  # Manual inspection.
+        self.assertEqual(len(rechecks.claim_candidates(v, graph.Index(v))[0]), 3)  # Manual inspection.
 
     def test_profile_sources_and_recheck(self):
         v = self.v

@@ -130,19 +130,17 @@ def completed(vault: Vault, key: str, rows: list[dict], idx: graph.Index, par=No
 
 
 def _growth_rechecks(vault: Vault, idx: graph.Index, rows):
-    """Filter both ends before grouping claims or reading Git diffs. Manual checks keep all pairs."""
-    profile = None
+    """Filter both ends before grouping claims or reading Git diffs. Manual checks keep all pairs.
+    Workers leave the user's other Person notes as written, but a correction there reaches what cites it."""
+    profile, active = set(person_review.paths(idx)), bool(person_review.active_law(vault))
 
-    def include(hit):
-        nonlocal profile
+    def include(hit, cited=False):
         if not hit or hit[1][0] != "person":
             return True
-        if profile is None:
-            profile = set(person_review.paths(idx)) if person_review.active_law(vault) else set()
-        return hit[0] in profile
+        return active if hit[0] in profile else cited
 
     pairs, claims, pending = rechecks.classify(vault, idx, growth_rows=rows, include=include)
-    if profile:
+    if active:
         statute = person_review.law_path(vault).stem
         for item in pairs + claims:
             sources = item.get("citing_nodes") or [item["node"]]
