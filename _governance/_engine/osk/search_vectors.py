@@ -20,6 +20,9 @@ WIDTH = 1024
 # Conservative floor proven across 26-node harbor (positives >= 0.627) and 2,553-node live vault
 # (cross-lingual positives >= 0.473) so off-topic zero-lexical queries return empty instead of 8 noise hits.
 MIN_SIM = 0.42
+# Seconds to wait for another search's commit, the same limit as a query's embedding request. A commit locks out
+# readers too, and a slow disk can hold it past 0.25 s; giving up then dropped every semantic result.
+LOCK_WAIT = 2
 LOG = logging.getLogger(__name__)
 
 
@@ -136,7 +139,7 @@ def status(vault: Vault, idx: graph.Index | None = None) -> dict:
         return {"state": "unprepared", "model": MODEL, "documents": total, "indexed": 0, "missing": total, "size": 0}
     try:
         size = path.stat().st_size
-        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.25)) as db:
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=LOCK_WAIT)) as db:
             active = db.execute("SELECT model FROM active WHERE id=1").fetchone()
             if not active:
                 return {"state": "unprepared", "model": MODEL, "documents": total, "indexed": 0, "missing": total, "size": size}
@@ -247,8 +250,8 @@ class VectorIndex:
         return {"model": MODEL, "digest": digest, "documents": len(titles), "embedded": embedded}
 
     def _load_snapshot(self):
-        # mode=ro avoids write-lock contention and never creates an absent index file.
-        with closing(sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True, timeout=0.25)) as db:
+        # mode=ro takes no write lock and never creates an absent index file.
+        with closing(sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True, timeout=LOCK_WAIT)) as db:
             active = db.execute("SELECT model FROM active WHERE id=1").fetchone()
             if not active:
                 return None, None, []
@@ -261,7 +264,7 @@ class VectorIndex:
                 return digest, snapshot[1], snapshot[2]
             titles, matrix, added, keys, complete = self._rows(db, digest, False)
         if added:
-            with closing(sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True, timeout=0.25)) as db:
+            with closing(sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True, timeout=LOCK_WAIT)) as db:
                 self._persist(db, digest, added, keys, False)
             # Re-stat after committing added rows so the next search hits this snapshot.
             signature = self._signature(digest)

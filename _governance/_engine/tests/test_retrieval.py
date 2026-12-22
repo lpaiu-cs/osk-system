@@ -66,6 +66,8 @@ def semantic_checks():
     from concurrent.futures import ThreadPoolExecutor
     from contextlib import closing
     import sqlite3
+    import threading
+    import time
     from unittest.mock import patch
     import numpy as np
     from osk import search, search_vectors as vectors
@@ -147,6 +149,25 @@ def semantic_checks():
         with patch.object(vectors, "_cached", side_effect=AssertionError("snapshot cache missed")):
             assert refreshed.work_search("업데이트", 1)[0]["title"] == "Gamma"
         assert model.call_count == 2
+        # Another search's slow commit delays this one's read or save, and never empties its results.
+        for i, lock in enumerate(("BEGIN EXCLUSIVE", "BEGIN IMMEDIATE")):
+            (folder / "Fresh.md").write_text(f"---\nid: '261120-1234-test0099'\n---\n새 문서 {i}", encoding="utf8")
+            reader, held = search.Searcher(vault).vectors, threading.Event()     # loaded before the lock is taken
+
+            def commit_slowly():
+                with closing(sqlite3.connect(s.vectors.path, isolation_level=None)) as db:
+                    db.execute(lock)
+                    held.set()
+                    time.sleep(0.6)
+                    db.execute("ROLLBACK")
+            with ThreadPoolExecutor(1) as pool:
+                other = pool.submit(commit_slowly)
+                assert held.wait(10)
+                hits = reader.nearest("업데이트")
+                other.result()
+            assert hits == ["Gamma"], (lock, hits)
+        refreshed = search.Searcher(vault)
+        assert refreshed.work_search("업데이트", 1)[0]["title"] == "Gamma"
         # A model change between snapshot load and query embedding is refused.
         model.side_effect = ["one", "two"]
         assert not refreshed.work_search("업데이트", 1)
