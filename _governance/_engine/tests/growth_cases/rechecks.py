@@ -578,7 +578,7 @@ class RecheckCases:
             from osk import doctor
             with patch.object(em, 'plan', wraps=em.plan) as read:
                 held = [it for it in doctor._vault(VAULT) if it['check'] == 'Deferred legacy formats']
-                read.assert_called_once_with(VAULT)
+                read.assert_called_once_with(VAULT, idx=None)
             assert len(held) == 3, held
         """)
 
@@ -656,7 +656,7 @@ class RecheckCases:
             from unittest.mock import patch
             with patch.object(em, 'heading_plan', wraps=em.heading_plan) as read:
                 after = doctor._vault(VAULT)
-                read.assert_called_once_with(VAULT)
+                read.assert_called_once_with(VAULT, idx=None)
             assert all(i['level'] == 'ok' for i in after if i['check'] != 'Deferred legacy formats'), after
             assert sorted(i['detail'].split(' — ')[0] for i in after if i['check'] == 'Deferred legacy formats') == [
                 '00_Scope/W1/T.md', '00_Scope/W1/X.md', '00_Scope/W1/Y.md'], after
@@ -2841,8 +2841,9 @@ class RecheckCases:
             with (mock.patch.object(em, 'heading_plan', wraps=em.heading_plan) as heading,
                   mock.patch.object(em, 'two_col_plan', wraps=em.two_col_plan) as two_col):
                 plan, pcode = doctor.migrate(VAULT, plan_only=True)
-                heading.assert_called_once_with(VAULT)
-                two_col.assert_called_once_with(VAULT)
+                # A migration can write between steps. Do not pass a shared health index.
+                heading.assert_called_once_with(VAULT, idx=None)
+                two_col.assert_called_once_with(VAULT, idx=None)
             assert pcode == 0 and plan['ok'] and 'approval_required' not in plan, plan
             assert [m[0] for m in plan['plan']['migrations']] == ['Match observation line dates to the dates of the original turns (v6.2)'], plan
             assert len(plan.get('held') or []) == 1 and plan['held'][0]['path'] == n_pend['path'], plan

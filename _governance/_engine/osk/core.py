@@ -42,6 +42,17 @@ from ._portalock import lock_exclusive, unlock
 B36 = string.digits + string.ascii_lowercase
 
 
+@contextmanager
+def timed(timings: dict | None, phase: str):
+    """Report elapsed seconds for an update phase without persisting timing in a ledger."""
+    start = time.monotonic()
+    try:
+        yield
+    finally:
+        if timings is not None:
+            timings[phase + "_s"] = round(time.monotonic() - start, 3)
+
+
 @functools.cache
 def _kst():
     """Mechanism §2 2항 — 표기 시간대는 KST 고정. tz 데이터는 처음 쓸 때 읽는다 — Windows에서는

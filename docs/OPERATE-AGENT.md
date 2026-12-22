@@ -156,6 +156,10 @@ the commands below. **An apply command may change files on its first run.**
    `journalctl --user -u osk-sync-<tag>.service`. `<tag>` is the suffix of the
    registration's name. `setup.py --apply --sync` does not restart an existing
    registration: it reports `keep`.
+   When the updater announces on stderr that the release was applied, tell
+   the user the version is installed and the vault check is still running.
+   If they asked for app status, show [app status](#app-status) now. Keep
+   reading the same process for the final JSON report on stdout.
 6. **Verify the update and each MCP connection.** If `restart_reason` is
    `dependency_update_failed`, stop, resolve the environment problem, review
    and apply again, then reconnect. Check the final report for `applied: true`
@@ -208,8 +212,10 @@ the commands below. **An apply command may change files on its first run.**
    If `health.before.error` is present, report the after-check on its own.
    The earlier measurement failed or the records changed between checks.
    Even an empty `unsplit` only tells you the later check found no validation
-   failures. The two checks add about half a minute on a vault of 2,600 notes.
-   Allow more time for larger vaults.
+   failures. If the comparison times out, report that separately. Do not
+   repeat a full vault check just to show app status. For a slow update,
+   `timings` gives elapsed seconds for the checks and the total. Installation
+   and approval timings are recorded on the corresponding update step.
 
    When crossing into v7, include the [Person review](#person-review) notice once
    after the final update. Preserve any earlier stop, refusal or exclusion.
