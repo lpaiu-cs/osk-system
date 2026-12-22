@@ -408,6 +408,19 @@ print(json.dumps({'record': st['record'], 'refs': st['pending_refs'], 'appended'
         self.assertEqual(raw.cited_header(raw.read_round(VAULT, cited["round_ref"])["text"])["user_by"], "caller")
         self.assertTrue(conversation_cite.cite(VAULT, conversation, user="anything", turn="user-1")["reused"])
 
+    def test_caller_cites_distinct_native_refs_without_transcript(self):
+        conversation = f"antigravity/{self.sid}"
+        prefix = f"native:antigravity:{self.sid}:"
+        first = conversation_cite.cite(VAULT, conversation, user="first question", turn=prefix + "0")
+        second = conversation_cite.cite(VAULT, conversation, user="second question", turn=prefix + "2")
+        self.assertEqual((first["turn"], second["turn"]), ("0", "2"))
+        self.assertNotEqual(first["coordinate"], second["coordinate"])
+        self.assertIn("second question", raw.read_round(VAULT, second["round_ref"])["text"])
+        self.assertTrue(conversation_cite.cite(VAULT, conversation, user="first question", turn=0)["reused"])
+        for ref in [prefix, f"native:claude:{self.sid}:0", "native:antigravity:other:0"]:
+            with self.assertRaisesRegex(ValueError, "native"):
+                conversation_cite.cite(VAULT, conversation, user="wrong source", turn=ref)
+
     def test_untracked_conversation_cites_from_disk_transcript_or_caller_words(self):
         # Issue #424: a session whose hooks have not written a local cursor yet (e.g. Claude
         # Desktop Code tab) still cites from its on-disk transcript or caller-supplied `user=`.

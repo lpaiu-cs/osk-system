@@ -216,8 +216,16 @@ def _cite(vault: Vault, p: Path, s: dict, harness: str, sid: str, quote, turn, n
         if not user.strip():
             raise WriteError("user= needs the words to keep")
         words, agent, by, owner = user, None, "caller", sid
-        rid = (conversation_state.turn_key(harness, turn.strip()) if isinstance(turn, str) and turn.strip() else
-               "caller-" + core.sha256_bytes(user.encode("utf-8")).removeprefix("sha256:")[:16])
+        key = str(turn).strip() if turn is not None else ""
+        if raw.is_native(key):
+            rid = conversation_state.turn_key(harness, key.split(":", 3)[-1])
+            if not rid or raw.native_ref(harness, sid, rid) != key:
+                raise WriteError(f"expected a native turn of {harness}/{sid}")
+        elif key and not re.fullmatch(r"-[0-9]+", key):
+            rid = conversation_state.turn_key(harness, key)
+        else:
+            # Without the transcript a relative position cannot identify an original turn.
+            rid = "caller-" + core.sha256_bytes(user.encode("utf-8")).removeprefix("sha256:")[:16]
     meta = _cite_meta(harness, owner, rid, source, agent, by, words, user_turn, user_owner, tdate)
     record = _cite_record(vault, s, harness, sid, owner)
     result = raw.append_rounds(vault, session, record, [{"user": words, "agent": (note or "").strip()}], cited=meta)
