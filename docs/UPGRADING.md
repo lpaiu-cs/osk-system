@@ -34,10 +34,6 @@ sync has restarted, before the vault is checked. Approval also skips unrelated w
 records. The updater already on your device runs the step from v7.0.0 to v7.0.1, so
 later updates get the full benefit.
 
-Support for v2.1.x has ended. Adopting a vault from that version with `--adopt`, or
-recovering an adoption that was interrupted, is no longer supported. Vaults from
-v2.2.0 or later are not affected.
-
 ## From v6 to v7.0.0
 
 Existing conversation reviews can remember one-off experiences alongside project work.
