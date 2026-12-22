@@ -1073,11 +1073,12 @@ def _job_in_flight(vault: Vault, job: dict, idx) -> str | None:
     target = job.get("target")
     if not isinstance(target, dict) or not target.get("path"):
         return None
-    receipt = _verify(vault, job, idx)
+    records = idx.records()
+    receipt = _verify(vault, job, idx, records=records)
     if receipt["status"] == "complete":
         return None
     try:
-        _check_provenance_not_blocked(vault, job)
+        _check_provenance_not_blocked(vault, job, records=records)
     except write.WriteError:
         return None
     if receipt.get("preservation", {}).get("status") == "complete":

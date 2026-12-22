@@ -93,18 +93,21 @@ def _staging_copy(tree: Path, files: dict, dest: Path) -> Path:
     return engine
 
 
-def _build(folder: Path, engine: Path, generation: str | None) -> dict:
+def _build(folder: Path, engine: Path, generation: str | None, timings=None) -> dict:
     """Build at the permanent absolute path. A venv must never be renamed."""
     folder.mkdir(mode=0o700, parents=True)
     py = folder / env_boot.PYTHON
     try:
         specs = _specs(engine)
-        _run(Path(sys.executable), ["-m", "venv", "--copies", str(folder)], "creation", 180)
-        _run(py, ["-m", "pip", "--disable-pip-version-check", "--no-input", "install",
-                  "-r", str(engine / SPECS[0]), "-c", str(engine / SPECS[1])], "pip install", 600)
-        _run(py, ["-m", "pip", "check"], "pip check")
-        runtime = _profile(py)
-        _run(py, ["-c", _START, str(engine)], "MCP startup")
+        with core.timed(timings, "env_create"):
+            _run(Path(sys.executable), ["-m", "venv", "--copies", str(folder)], "creation", 180)
+        with core.timed(timings, "env_install"):
+            _run(py, ["-m", "pip", "--disable-pip-version-check", "--no-input", "install",
+                      "-r", str(engine / SPECS[0]), "-c", str(engine / SPECS[1])], "pip install", 600)
+        with core.timed(timings, "env_verify"):
+            _run(py, ["-m", "pip", "check"], "pip check")
+            runtime = _profile(py)
+            _run(py, ["-c", _START, str(engine)], "MCP startup")
         if _specs(engine) != specs:
             raise update_state.UpdateError("The environment inputs changed while installing. Retry setup.")
         entry = {"generation": generation, "specs": specs, "runtime": runtime}
@@ -117,9 +120,9 @@ def _build(folder: Path, engine: Path, generation: str | None) -> dict:
         raise
 
 
-def _stage(vault: Vault, engine: Path) -> dict:
+def _stage(vault: Vault, engine: Path, timings=None) -> dict:
     generation = os.urandom(12).hex()
-    return _build(env_boot.location(vault.root, generation), engine, generation)
+    return _build(env_boot.location(vault.root, generation), engine, generation, timings)
 
 
 def initialize(vault: Vault, engine: Path) -> Path:
@@ -131,7 +134,7 @@ def initialize(vault: Vault, engine: Path) -> Path:
     return folder / env_boot.PYTHON
 
 
-def prepare(vault: Vault, tree: Path) -> dict | None:
+def prepare(vault: Vault, tree: Path, *, timings=None) -> dict | None:
     """Called after attestation and approval, before txn_begin. Never change the active pair."""
     try:
         if not (vault.root / ".venv" / env_boot.PYTHON).is_file():
@@ -147,7 +150,7 @@ def prepare(vault: Vault, tree: Path) -> dict | None:
             return None
         with tempfile.TemporaryDirectory() as tmp:
             engine = _staging_copy(tree, files, Path(tmp).resolve())
-            return _stage(vault, engine)
+            return _stage(vault, engine, timings)
     except (OSError, ValueError) as exc:
         raise update_state.UpdateError(f"Could not prepare the OSK environment: {exc}") from exc
 

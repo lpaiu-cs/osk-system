@@ -254,10 +254,11 @@ def _change(vault: Vault, path: Path, n, items: list[dict]) -> dict:
     return out
 
 
-def plan(vault: Vault) -> dict:
+def plan(vault: Vault, *, idx=None) -> dict:
     """노드마다 옮길 항목과 새 바이트 — 쓰지 않는다. 통치 문서는 근거 절 검증기의 대상이 아니므로
     빠진다(validate.evidence_section_report와 같다)."""
-    idx, records = graph.Index(vault), raw.Records(vault, legacy=True)
+    idx = idx if idx is not None else graph.Index(vault)
+    records = idx.records(legacy=True)
     found = []
     for _name_, (path, kind) in sorted(idx.nodes.items()):
         if kind[0] != "governance":
@@ -395,14 +396,14 @@ def cited_headings(idx) -> dict[str, set[str]]:
     return cited
 
 
-def heading_plan(vault: Vault) -> list[dict]:
+def heading_plan(vault: Vault, *, idx=None) -> list[dict]:
     """관측 절이 이행 전 제목 `## 근거`로 열리는 노드와 바꾼 바이트 — 쓰지 않는다. 제목 행만 바꾸고
     frontmatter와 수정시간은 그대로 둔다. 주장과 관측 줄은 한 글자도 바뀌지 않는 표기 이행이고, 관련
     상태(제목 앞까지)도 그대로라 재검토 후보가 생기지 않는다. 바꾼 뒤 같은 자리에서 관측 절로 읽히지
     않거나(본문 맨 앞의 `# 관측`은 노드 제목이다) 상태가 달라지거나, 다른 노드가 `derived-from`이나
     본문 링크로 가리킨 제목 범위가 달라지면(`#근거`가 사라지고, H1 `# 관측`이 앞 H1의 범위를 닫는다)
     보류로 둔다 — 그 노드는 옛 형식으로 남고 검증기가 알린다(`old_formats`)."""
-    idx = graph.Index(vault)
+    idx = idx if idx is not None else graph.Index(vault)
     cited = cited_headings(idx)
     out = []
     for _n, (path, kind) in sorted(idx.nodes.items()):
@@ -624,11 +625,12 @@ def _line_resolved_dates(coord: str, records: raw.Records, resolved: dict[tuple[
     return found if len(found) == len(nums) else []
 
 
-def date_plan(vault: Vault) -> list[dict]:
+def date_plan(vault: Vault, *, idx=None) -> list[dict]:
     """원본 턴의 날과 어긋난 관측 줄이 있는 노드와 바꾼 바이트 — 쓰지 않는다(#442).
     관측 줄의 날짜 토큰만 제자리에서 바꾸고 frontmatter·수정시간·관련 상태는 그대로 두므로
     재검토 후보가 생기지 않는다. 전사가 이 기기에 없어 턴 날짜를 모르는 줄은 건드리지 않는다."""
-    idx, records = graph.Index(vault), raw.Records(vault, legacy=True)
+    idx = idx if idx is not None else graph.Index(vault)
+    records = idx.records(legacy=True)
     candidates, by_file = _collect_round_refs(idx, records)
     if not by_file:
         return []
@@ -788,10 +790,11 @@ def _dedup_node(vault: Vault, path: Path, node_id: str, records: raw.Records) ->
     return item
 
 
-def dedup_plan(vault: Vault) -> list[dict]:
+def dedup_plan(vault: Vault, *, idx=None) -> list[dict]:
     """서로 다른 포크 기록이 같은 Claude `(UUID, user_sha256)`를 가리키는 관측 줄이 겹친 노드 목록(#442).
     같은 기록의 복수 관측은 건드리지 않으며, 내용이 다른 줄은 삭제하지 않고 좌표만 정본 기록으로 통일한다."""
-    idx, records = graph.Index(vault), raw.Records(vault, legacy=True)
+    idx = idx if idx is not None else graph.Index(vault)
+    records = idx.records(legacy=True)
     items = []
     for _name_, (path, kind) in sorted(idx.nodes.items()):
         if kind[0] == "governance":
@@ -975,11 +978,11 @@ def _two_col_node(vault: Vault, path: Path, node, cited: dict[str, set[str]],
     return item
 
 
-def two_col_plan(vault: Vault) -> list[dict]:
+def two_col_plan(vault: Vault, *, idx=None) -> list[dict]:
     """구형 3칸 관측 줄이 있는 노드와 2칸 1:1 치환 결과 — 쓰지 않는다(#491 Step 4).
     frontmatter·`updated`·`rechecks.state`·CRLF·빈 줄을 그대로 보존하며, 미완료 증류 작업이
     걸렸거나 연속 행·단독 CR·제목 해석 깨짐이 있는 노드는 보류로 낸다."""
-    idx = graph.Index(vault)
+    idx = idx if idx is not None else graph.Index(vault)
     candidates = []
     for _name, (path, kind) in sorted(idx.nodes.items()):
         if kind[0] == "governance":

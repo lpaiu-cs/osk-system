@@ -246,6 +246,7 @@ class Index:
         Scan errors remain on the Index so a partial refresh is never cached.
         """
         self.nonnode: dict[str, tuple] = {}
+        self._records: dict[bool, raw.Records] = {}
         # 외부 루트 선언(`roots.jsonl`)도 대장이라 같이 낡는다 — 처음 묻는 별칭이 다시 읽는다
         self._roots: dict | None = None
         for base in ("_sources", self.vault.scope, self.vault.person):
@@ -263,6 +264,12 @@ class Index:
                 self.nonnode[p.name] = (p, k)   # `![[diagram.png]]` — 옵시디언 표기
 
     # ── 계약 색인 — 묻는 것만 짓는다 ─────────────────────────────────
+    def records(self, *, legacy: bool = False) -> raw.Records:
+        """Share citation lookups within this scan. Migrations also read the old layout."""
+        if legacy not in self._records:
+            self._records[legacy] = raw.Records(self.vault, legacy=legacy)
+        return self._records[legacy]
+
     def _readable(self, p: Path) -> bool:
         """그 파일 **하나만** 판독해 노드인지 본다. 성공·실패 모두 기억하므로
         같은 색인 위에서 같은 파일을 두 번 열지 않는다."""
@@ -468,6 +475,7 @@ class Index:
     def invalidate(self, path: Path) -> None:
         """같은 경로의 파일이 디스크에서 갱신됐을 때 손에 든 색인의 판독 캐시를 비운다."""
         self.parsed.pop(path, None)
+        self._records.clear()
         self._failed.pop(path, None)
         self._dirents.pop(path, None)
         self._id_tokens = None

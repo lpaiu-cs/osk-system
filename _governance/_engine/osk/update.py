@@ -40,8 +40,8 @@ if __name__ == "__main__":
     env_boot.dispatch()
 
 from .core import canon_rel, ledger_append, ledger_damage, ledger_read, sha256_file, sha256_bytes, posix_rel, local_lock_path
-from .core import fsync_dir as _fsync_dir, mkdirs_durable as _mkdirs_durable
-from . import (approvals, daemon_control, epoch, update_check, update_env, update_health, update_plan, update_route, update_source,
+from .core import fsync_dir as _fsync_dir, mkdirs_durable as _mkdirs_durable, timed
+from . import (approvals, daemon_control, display, epoch, update_check, update_env, update_health, update_plan, update_route, update_source,
                update_state, update_txn, approval_acts, region_tree, worker_preflight)
 from .errors import LedgerDamage
 from .harness.base import engine_dir
@@ -583,8 +583,9 @@ def _step(vault, tree, self_tag, current, apply, adopt, reviewed, *, origin=None
     if reviewed != out["review_id"] or (baseline and out["approval_reasons"]):
         return _changed(vault, out, baseline)
     _require_journal(vault)
+    timings = {}
     try:
-        prepared = None if rehearsal else update_env.prepare(vault, tree)
+        prepared = None if rehearsal else update_env.prepare(vault, tree, timings=timings)
     except (OSError, ValueError, update_state.UpdateError) as exc:
         raise update_env.DependencyError(str(exc)) from exc
     if prepared is not None:
@@ -610,6 +611,7 @@ def _step(vault, tree, self_tag, current, apply, adopt, reviewed, *, origin=None
         if canon_rel(vault.root, update_env.POINTER) != update_env.POINTER:
             raise update_env.DependencyError("The local environment pointer must stay inside the vault.")
         touch.append(update_env.POINTER)
+    started = time.monotonic()
     update_txn.txn_begin(vault, txn, v, touch)
     ledger_append(update_state.journal_path(vault), {"kind": "begin", "txn": txn,
                                    "version": v, "adopt": bool(adopt)})
@@ -637,10 +639,14 @@ def _step(vault, tree, self_tag, current, apply, adopt, reviewed, *, origin=None
                 _mkdirs_durable(d)            # 만든 각 조상의 부모까지 내구화
                 update_txn.write_atomic(d / ".gitkeep", b"")
                 made_skel.append(posix_rel(d, vault.root))
+        timings["file_apply_s"] = round(time.monotonic() - started, 3)
         if accept_governance:
-            approval_acts.approve_locked(vault, "_governance", governance["base"],
-                                      governance["after"],
-                                      f"osk.update {v}; user confirmation: {reviewed}")
+            with timed(timings, "approval"):
+                approval_acts.approve_locked(
+                    vault, "_governance", governance["base"], governance["after"],
+                    f"osk.update {v}; user confirmation: {reviewed}",
+                    attested_update=governance["state"] == "clean" and not governance.get("unattested"),
+                    timings=timings)
         if establish:                     # 확인받은 증빙 tree 그대로만 지정
             approval_acts.protect(vault, "_governance",
                               f"osk.update {v}; user confirmation: {reviewed}",
@@ -662,7 +668,7 @@ def _step(vault, tree, self_tag, current, apply, adopt, reviewed, *, origin=None
     # 판인데 복구 표식도 없어 baseline이 통째로 사라진다.
     update_txn.fsync_journal_home(vault)
     update_txn.txn_clear(vault)                              # 커밋 완료 — 트랜잭션 영역 정리
-    out.update(applied=True, applied_files=len(applied),
+    out.update(applied=True, applied_files=len(applied), timings=timings,
                removed=removed, sidecars=sidecars, skel_created=made_skel,
                governance_accepted=bool(accept_governance),
                governance_protected=("established" if establish
@@ -689,23 +695,40 @@ def _clear_rechecked(vault: Vault, after: dict, applied_rev: str | None) -> list
     return cleared
 
 
-def _run_measured(vault: Vault, a) -> dict:
+def _run_measured(vault: Vault, a, *, progress: bool = False) -> dict:
     """Measure outside the locks, only after the plan qualifies for this apply attempt."""
     notes = before = None
+    started = time.monotonic()
+    timings = {}
 
     def measure_before():
         nonlocal notes, before
-        notes = update_health.stamp(vault)
-        before = update_health.measure(vault, migrations=False)
+        with timed(timings, "check_before"):
+            notes = update_health.stamp(vault)
+            before = update_health.measure(vault, migrations=False)
 
     rep = run(vault, a.source, a.to, a.bundle, a.apply, a.adopt, before_apply=measure_before,
               review_id=getattr(a, "review_id", None))
     if rep.get("applied") and before is not None:
-        after = update_health.measure(vault)
-        if "error" not in before and update_health.stamp(vault) != notes:
-            before = {"error": update_health.MOVED}
-        cleared = _clear_rechecked(vault, after, rep.get("engine_rev"))
-        rep["health"] = update_health.compare(before, after, cleared=cleared)
+        # run() has committed the final hop, released both locks and handled daemon restart.
+        # Keep stdout a single JSON report, even for an older caller consuming this CLI.
+        if progress and sys.stderr is not None:
+            if display.preferences(vault).get("language") == "ko":
+                message = f"OSK {rep['version']} 적용 완료. 보관함을 점검하고 있습니다."
+            else:
+                message = f"OSK {rep['version']} applied. Checking the vault."
+            try:
+                print(message, file=sys.stderr, flush=True)
+            except (OSError, UnicodeError):
+                pass  # A closed progress stream must not prevent the final health report.
+        with timed(timings, "check_after"):
+            after = update_health.measure(vault)
+            if "error" not in before and update_health.stamp(vault) != notes:
+                before = {"error": update_health.MOVED}
+            cleared = _clear_rechecked(vault, after, rep.get("engine_rev"))
+            rep["health"] = update_health.compare(before, after, cleared=cleared)
+        timings["total_s"] = round(time.monotonic() - started, 3)
+        rep.setdefault("timings", {}).update(timings)
     return rep
 
 
@@ -756,7 +779,7 @@ def main(argv=None):
             raise SystemExit(1)
         return
     try:
-        rep = _run_measured(vault, a)
+        rep = _run_measured(vault, a, progress=True)
     except update_env.DependencyError as e:
         print(json.dumps(dict(ok=False, applied=False, error=str(e), restart_required=True,
                               restart_reason=e.restart_reason, worker_reload="restart_required",

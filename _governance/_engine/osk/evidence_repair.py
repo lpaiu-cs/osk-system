@@ -502,12 +502,12 @@ def _item(ctx: _Ctx, path: Path, demote: bool) -> dict | None:
     return item
 
 
-def plan(vault: Vault, demote: bool = False) -> list[dict]:
+def plan(vault: Vault, demote: bool = False, *, idx=None) -> list[dict]:
     """관측 절에 위반이 있는 노드마다 고칠 것(`actions`)과 고친 뒤에도 남는 위반 — 검증기의 문구
     (`remaining`)와, 그것을 단위로 묶어 무엇을 기다리는지 가른 것(`rest`). `new`는 고친 바이트이고, 고칠
     것이 없거나 쓰면 안 되면 None이다(`reason`). 읽기만 한다."""
-    idx = graph.Index(vault)
-    ctx = _Ctx(vault, idx, raw.Records(vault), roots.Roots(vault), em.cited_headings(idx))
+    idx = idx if idx is not None else graph.Index(vault)
+    ctx = _Ctx(vault, idx, idx.records(), roots.Roots(vault), em.cited_headings(idx))
     items = []
     for _name, (path, kind) in sorted(idx.nodes.items()):
         if kind[0] == "governance":
