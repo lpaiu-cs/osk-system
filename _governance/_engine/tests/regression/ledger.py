@@ -1067,13 +1067,14 @@ def test_state_read_waits_out_replacement():
         path.write_text(json.dumps(state), encoding="utf-8")
         try:
             proc = subprocess.Popen([sys.executable, "-c", _REPLACING, str(path)], stdout=subprocess.PIPE, text=True)
-            proc.stdout.readline()
+            held = proc.stdout.readline().strip()
             try:
                 got = read()
             except PermissionError as e:
                 got = e
-            proc.wait()
-            check(f"교체 중인 {name}의 읽기는 기다렸다가 내용을 돌려준다", got == state, repr(got)[:300])
+            code = proc.wait()      # 충돌을 만들지 못했으면 읽기가 성공해도 시험은 실패다
+            check(f"교체 중인 {name}의 읽기는 기다렸다가 내용을 돌려준다", (held, code, got) == ("HOLDING", 0, state),
+                  repr((held, code, got))[:300])
         finally:
             path.unlink() if before is None else path.write_bytes(before)
 
