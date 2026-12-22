@@ -85,7 +85,12 @@ def redirect(root: Path) -> Path | None:
 
 
 def dispatch() -> None:
-    """Recheck at startup, including commands saved before the last update."""
+    """Recheck at startup, including commands saved before the last update.
+
+    Hosts, hooks and agents exchange UTF-8 with every entry point that starts here. Windows would
+    open the pipes in the device's code page instead, such as CP949 (#573)."""
+    for stream in filter(None, (sys.stdin, sys.stdout)):    # pythonw.exe has neither
+        stream.reconfigure(encoding="utf-8")
     try:
         py = redirect(Path(__file__).resolve().parents[3])
         if py is None:

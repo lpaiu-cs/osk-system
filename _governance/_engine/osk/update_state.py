@@ -52,8 +52,8 @@ def _origin_is_canonical(root: Path) -> bool:
     """이 저장소의 `origin`(fetch·push)이 공개 정본 저장소를 가리키는가."""
     for args in (("remote", "get-url", "origin"), ("remote", "get-url", "--push", "--all", "origin")):
         try:
-            r = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True,
-                               timeout=10, stdin=subprocess.DEVNULL, creationflags=_NO_WINDOW)
+            r = subprocess.run(["git", "-C", str(root), *args], capture_output=True, encoding="utf-8",
+                               errors="replace", timeout=10, stdin=subprocess.DEVNULL, creationflags=_NO_WINDOW)
         except (OSError, subprocess.SubprocessError):
             return False
         if r.returncode == 0 and any(is_canonical(u) for u in r.stdout.splitlines() if u.strip()):

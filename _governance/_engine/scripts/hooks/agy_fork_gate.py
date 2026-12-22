@@ -88,7 +88,7 @@ def decide(payload: object) -> dict:
 
 def main() -> int:
     try:
-        raw = sys.stdin.read()
+        raw = sys.stdin.buffer.read()       # UTF-8. 텍스트로 읽으면 기기의 코드페이지를 탄다
         payload = json.loads(raw) if raw.strip() else None
     except (OSError, ValueError):
         payload = None
