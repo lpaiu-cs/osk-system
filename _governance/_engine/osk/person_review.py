@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from . import contract, core, graph, growth_ledger, placement, prose, provenance
+from . import contract, conversation_state, core, graph, growth_ledger, placement, prose, provenance
 from .vault import Vault
 
 PROFILE = "사용자상"
@@ -130,7 +130,7 @@ def review_only(vault: Vault, idx: graph.Index) -> set[Path]:
 
 
 def reviewable(job: dict) -> bool:
-    return bool(job.get("pending_refs") and not job.get("capture_error"))
+    return bool(job.get("pending_refs") and conversation_state.review_sources_ready(job))
 
 
 def conversation_job(planned: dict) -> dict | None:

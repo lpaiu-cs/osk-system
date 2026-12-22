@@ -82,6 +82,9 @@ def _preserved_receipt(vault: Vault, s: dict, key: str, refs: set[str], words: d
     if not conversation_state.receipt_current(s, refs, repair, receipt):
         raise ValueError("target belongs to a previous answer or lacks this step's review key; "
                          "use the current review key and a stable target suffix")
+    # A Claude fork can cite the parent's stored round. Its native ID belongs to the parent.
+    if repair and not repair.get("resumed"):
+        refs = refs.union(repair.get("corrected", ()))
     if not _source_matches_review(vault, sources, refs, words):
         covered = {raw.canonical_ref(vault, ref) for ref in refs}
         short = conversation_state.short_ids(s)

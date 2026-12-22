@@ -15,7 +15,7 @@ import subprocess
 import tempfile
 import time
 
-from . import (conversation_cite, core, growth_ledger, growth_plan, growth_reviews, harness as adapters,
+from . import (conversation_cite, conversation_state, core, growth_ledger, growth_plan, growth_reviews, harness as adapters,
                integration, organization, person_review, person_setup, person_synthesis, raw_view,
                rechecks, conversation_review, review_feedback, worker_metrics, worker_preflight, worker_process,
                worker_usage)
@@ -63,6 +63,9 @@ def _reading_plan(planned: dict) -> dict:
     jobs = []
     for job in planned.get("scope_jobs", []):
         item = {k: v for k, v in job.items() if k in fields}
+        if conversation_state.stored_repair(job):
+            item.pop("capture_error", None)
+            item.pop("capture_recovery", None)
         if item.get("person_refs") == item.get("pending_refs"):
             item.pop("person_refs", None)
         if job.get("feedback_id"):
@@ -312,7 +315,10 @@ def _uses_inherited_context(planned: dict) -> bool:
 
 def _short_dialogue(vault: Vault, planned: dict) -> list[dict] | None:
     """Reuse the single-turn views in one reading budget. Never expand a fork's own context."""
-    refs = planned["scope_jobs"][0]["pending_refs"]
+    job = planned["scope_jobs"][0]
+    if conversation_state.stored_repair(job):
+        return None  # The corrected record supersedes the original dialogue.
+    refs = job["pending_refs"]
     if _uses_inherited_context(planned) or not all(ref.startswith("native:") for ref in refs):
         return None
     try:
@@ -371,14 +377,16 @@ def prompt(vault: Vault, planned: dict | None = None, limit: int = 3, *, person_
         else:
             parts.append(person_review.guidance(vault))
             if jobs[0].get("person_refs"):
-                parts.append("Only person_refs are eligible for the profile. Review all pending_refs for the project.\n")
+                parts.append("Only person_refs are eligible for the profile. ")
+                if not conversation_state.stored_repair(jobs[0]):
+                    parts.append("Review all pending_refs for the project.\n")
     if drafter:
         parts.append(_DRAFTER.format(drafter))
     if jobs:
         if dialogue is not None:
             jobs[0]["dialogue"] = dialogue
             parts.append(_TURNS_PROVIDED)
-        else:
+        elif not all(conversation_state.stored_repair(job) for job in jobs):
             parts.append(_TURNS_IN_CONTEXT if _uses_inherited_context(planned) else _TURNS_ENDED)
             if any(not ref.startswith("native:") for job in jobs for ref in job.get("pending_refs", [])):
                 parts.append("For stored rounds read current scope_memory and read_cited(view=review) to select claims. ")
@@ -659,8 +667,7 @@ def _complete(returncode, error, planned: dict, final_reviews: dict, receipts: d
     # Catch-up includes unrelated conversations. Their failures remain visible
     # in capture; only selected conversations can block this bounded run.
     return (returncode == 0 and error is None
-            and all(j.get("ok", True) and not j.get("capture_error")
-                    for j in planned["scope_jobs"])
+            and all(conversation_state.review_sources_ready(j) for j in planned["scope_jobs"])
             and not final_reviews["errors"]
             and all(receipts.values())
             and all(_organized(j, organization_outcomes[j["key"]]) for j in planned["organization_jobs"])
