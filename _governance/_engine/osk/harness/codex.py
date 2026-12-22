@@ -1,6 +1,7 @@
 """Codex 어댑터."""
 from __future__ import annotations
 
+from collections.abc import Iterable
 import json
 import os
 import re
@@ -18,10 +19,12 @@ _RESUME_FLAGS = {"--json", "--skip-git-repo-check", "--ignore-user-config", "--i
 _SANDBOXES = {"read-only", "workspace-write", "danger-full-access"}
 
 
-def review_argv(argv: list[str], config: dict, names: tuple[str, ...]) -> list[str]:
+def review_argv(argv: list[str], layers: Iterable[dict], names: tuple[str, ...]) -> list[str]:
     """Codex starts stdio servers with a filtered environment. Forward names, never job values."""
     import tomllib
-    server = dict(config.get("mcp_servers", {}).get(MCP_NAME, {}))
+    server = {}
+    for layer in layers:
+        server.update(layer.get("mcp_servers", {}).get(MCP_NAME, {}))
     prefix = f"mcp_servers.{MCP_NAME}"
     # The setup guide also supports an inline server table. Preserve its env_vars on resume.
     for flag, arg in zip(argv, argv[1:]):

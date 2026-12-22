@@ -308,6 +308,27 @@ class WorkerCases:
             assert 'OSK_PERSON_REFS' in forwarded(direct)[-1]
         """)
 
+    def test_codex_review_uses_trusted_project_server_in_launch_directory(self):
+        self.check_case("""
+            import os, tomllib
+            from unittest.mock import patch
+            home = VAULT.root / 'codex-home'
+            home.mkdir()
+            config = home / 'config.toml'
+            project = VAULT.root / 'project'
+            folder = project / '.codex'
+            folder.mkdir(parents=True)
+            (folder / 'config.toml').write_text('mcp_servers.osk-system={command="python",env_vars=["PROJECT"]}', encoding='utf8')
+            user = 'mcp_servers.osk-system={command="python",env_vars=["HOME"]}'
+            trust = f"projects.'{os.path.normcase(str(project))}'.trust_level='trusted'"
+            for settings, keep in [(user, 'HOME'), (user + chr(10) + trust, 'PROJECT'), (trust, 'PROJECT')]:
+                config.write_text(settings, encoding='utf8')
+                with patch.object(worker_process, 'check_command', return_value={'ok':False}) as check:
+                    growth.run(VAULT, ['codex', 'exec', '-'], cwd=project, worker_env={'CODEX_HOME':str(home)}, capture=False)
+                names = tomllib.loads(check.call_args.args[1][-2])['mcp_servers']['osk-system']['env_vars']
+                assert set(names) == {keep,'OSK_GROWTH_WORKER','OSK_PERSON_REVIEW','OSK_PERSON_REFS','OSK_PERSON_RECHECKS'}, names
+        """)
+
     def test_resume_argv_carries_only_known_arguments(self):
         self.check_case("""
             from pathlib import Path

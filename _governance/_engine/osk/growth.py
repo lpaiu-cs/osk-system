@@ -736,9 +736,9 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
     _validate_run_args(invocation, scope_job, timeout, limit)
     if worker_usage.provider(command) == "codex" and command[1:2] == ["exec"]:
         try:
-            config = {} if "--ignore-user-config" in command else worker_preflight.codex_config(
-                os.environ if worker_env is None else worker_env)
-            command = adapters.codex.review_argv(command, config, (
+            layers = {} if "--ignore-user-config" in command else worker_preflight.codex_layers(
+                os.environ if worker_env is None else worker_env, str(cwd or vault.root), trusted_only=True)
+            command = adapters.codex.review_argv(command, layers.values(), (
                 "OSK_GROWTH_WORKER", person_review.ENV, person_review.REFS_ENV, person_review.RECHECKS_ENV))
         except (OSError, ValueError) as exc:
             return {"ok": False, "state": "invalid_command", "violations": [str(exc)]}
