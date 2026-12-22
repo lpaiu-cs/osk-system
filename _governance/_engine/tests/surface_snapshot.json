@@ -1992,7 +1992,7 @@
    }
   },
   "cite_round": {
-   "description": "conversation=<harness>/<ID>. Send quote (excerpt) or turn (ID, native ref, -1 latest), never full text. note=gist, user only if source missing. Returns round_ref and observation_line.",
+   "description": "conversation=<harness>/<ID>. Send quote (user's words) or turn (ID, native ref, -1 latest), never full text. note=gist, user only if source missing. Returns round_ref and observation_line.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {

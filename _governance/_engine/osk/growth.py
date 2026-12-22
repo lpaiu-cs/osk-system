@@ -182,8 +182,8 @@ _TURNS_ENDED = (
     "conversation. "
 )
 _REVIEW_RULES = (
-    "Cite only a turn a node needs as evidence with cite_round(conversation, turn or quote), "
-    "using its round_ref as a distill source (and its coordinate if adding a key `# Observations` line). "
+    "Cite only a turn a node needs as evidence with cite_round(conversation, turn, or quote from the "
+    "user's words), using its round_ref as a distill source (and its coordinate if adding a key `# Observations` line). "
     + integration.CITE_GUIDANCE +
     "The raw view is at most 6000 characters, not an exhaustive read. Use a specific "
     "query only for supporting or contradicting evidence of a selected claim. Do not "
