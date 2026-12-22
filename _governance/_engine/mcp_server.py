@@ -925,7 +925,7 @@ def record_candidate(type: CandidateType,
 def cite_round(conversation: str, quote: str | None = None, turn: str | int | None = None,
                note: str | None = None, user: str | None = None,
                session: SkipJsonSchema[str | None] = None) -> dict:
-    """conversation=<harness>/<ID>. Send quote (excerpt) or turn (ID, native ref, -1 latest), never full text. note=gist, user only if source missing. Returns round_ref and observation_line."""
+    """conversation=<harness>/<ID>. Send quote (user's words) or turn (ID, native ref, -1 latest), never full text. note=gist, user only if source missing. Returns round_ref and observation_line."""
     return _guard(conversation_cite.cite, _vault(), conversation, quote, turn, note, user=user)
 
 
