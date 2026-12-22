@@ -482,7 +482,7 @@ def _route_pair(idx, damaged: bool, claims: tuple, lc: dict, item: dict, maxima:
     ready.append(item)
 
 
-def _partition(vault: Vault, idx, growth_rows: list[dict] | None) -> tuple[list[dict], dict, bool]:
+def _partition(vault: Vault, idx, growth_rows: list[dict] | None, *, include=None) -> tuple[list[dict], dict, bool]:
     """대장과 현재 본문만으로 분류한다. 누적 diff를 만들 수 있는지는 작업을 만들 때 확인한다."""
     recs, ok = read_ledger(vault)
     damaged = not ok
@@ -491,6 +491,8 @@ def _partition(vault: Vault, idx, growth_rows: list[dict] | None) -> tuple[list[
     revised = {(r.get("node"), r.get("node_state")) for r in recs
                if r.get("kind") == "complete" and r.get("result") == "updated"}
     rows, cited, fh, lc = list(_citing(idx, {})), {}, {}, {}
+    if include:
+        rows = [row for row in rows if include(idx.nodes[row[0]])]
     for name, _nid, _ns, ps, _kind in rows:
         for key in ps:
             cited.setdefault(key.split("#", 1)[0], []).append(name)
@@ -500,6 +502,8 @@ def _partition(vault: Vault, idx, growth_rows: list[dict] | None) -> tuple[list[
         _mark_reports(vault, [item for item, _ in raw], idx, lc, growth_rows)
     ready, pending_claims = [], {}
     for item, maxima in raw:
+        if include and not include(idx.by_id.get(item["key"].partition("#")[0]), cited=True):
+            continue
         _route_pair(idx, damaged, claims, lc, item, maxima, ready, pending_claims)
     return ready, pending_claims, ok and not recs
 
@@ -524,10 +528,11 @@ def startup_counts(vault: Vault, idx=None, *, growth_rows: list[dict] | None = N
     return StartupCounts(held, direct, len(pending), pairs)
 
 
-def classify(vault: Vault, idx=None, *, growth_rows: list[dict] | None = None) -> tuple[list[dict], list[dict], bool]:
+def classify(vault: Vault, idx=None, *, growth_rows: list[dict] | None = None,
+             include=None) -> tuple[list[dict], list[dict], bool]:
     """`(즉시 재검토 후보, 논지 판정 대기 작업, 기준선 대기)`."""
     idx = idx or graph.Index(vault)
-    ready, pending_claims, baseline = _partition(vault, idx, growth_rows)
+    ready, pending_claims, baseline = _partition(vault, idx, growth_rows, include=include)
     claim_jobs = _build_claim_jobs(vault, idx, pending_claims, ready)
     return ready, claim_jobs, baseline
 

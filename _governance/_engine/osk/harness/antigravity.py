@@ -36,6 +36,9 @@ _APPS = ("antigravity", "antigravity-cli", "antigravity-ide")     # 2.0 앱·CLI
 
 
 class Antigravity(Adapter):
+    scripted_programs = ("agy",)
+    scripted_options = {"-p": None, "--print": None, "--prompt": None, "--input-format": "stream-json"}
+    interactive_options = ("-i", "--prompt-interactive")
     name = "antigravity"
     title = "Antigravity"
     cli = ""                # 앱에는 판본을 주는 CLI가 없다 — `agy`는 별도 제품이다

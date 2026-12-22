@@ -33,7 +33,8 @@ CASE_VERDICT = tuple(case_state.VERDICT_ALIASES.values())
 class _Suite:
     """검증 한 번 — 보고(`rep`)와, 앞의 검사가 읽어 뒤의 검사가 쓰는 것."""
 
-    def __init__(self, vault: Vault, read_tools, full: bool = False):
+    def __init__(self, vault: Vault, read_tools, full: bool = False, *, person_tool: bool = False):
+        self.person_tool = person_tool
         self.vault, self.read_tools, self.full = vault, read_tools, full
         self.check = None                       # 지금 도는 검사의 등록부 이름(`CHECKS`) — `run`이 정한다
         self.rep = {"pass": [], "fail": [], "fail_counts": {}, "skipped": []}
@@ -339,7 +340,7 @@ def _surface_lint(s: _Suite) -> list[str] | None:
     """15. 표면 린트 — 도구 목록이 선언된 때만 돈다. 잰 상주 비용을 보고에 싣는다."""
     if declared_tools(s.vault) is None:
         return None
-    errs = surface_lint(s.vault, s.read_tools)
+    errs = surface_lint(s.vault, s.read_tools, person_tool=s.person_tool)
     if _last_surface_cost:
         s.rep["surface_cost"] = dict(_last_surface_cost)
     return errs
@@ -450,13 +451,13 @@ CHECKS = (
 )
 
 
-def run(vault: Vault, read_tools, full: bool = False) -> dict:
+def run(vault: Vault, read_tools, full: bool = False, *, person_tool: bool = False) -> dict:
     """수트 전체. `read_tools`는 표면이 내놓는 도구의 목록을 읽는 함수다 — 표면 린트(15)가 부른다.
     `full`이면 검사마다 위반을 자르지 않고 등록부의 이름으로 싣는다 — 갱신 앞뒤를 견주는 점검
     (`doctor.health`)이 쓴다.
 
     검증기는 어떤 입력에도 죽지 않는다(시행령 §11) — 검사가 올린 예외도 그 검사의 실패로 보고한다."""
-    s = _Suite(vault, read_tools, full)
+    s = _Suite(vault, read_tools, full, person_tool=person_tool)
     for name, check in CHECKS:
         s.check = name
         try:
@@ -733,7 +734,7 @@ SCHEMA_BUDGET = 8000
 _last_surface_cost: dict | None = None
 
 
-def surface_lint(vault: Vault, read_tools) -> list[str]:
+def surface_lint(vault: Vault, read_tools, *, person_tool: bool = False) -> list[str]:
     """발행 스키마의 **결정론적 불변식**. 이번 감사가 도출한 것들이며, 이 검사가
     잡는 것은 엔진의 옳음이 아니라 **표면의 가르침**이 낡는 일이다(10차 ④).
 
@@ -788,7 +789,7 @@ def surface_lint(vault: Vault, read_tools) -> list[str]:
     #    (FastMCP에 실재하는 API다). 여기는 이미 **런타임 등록부**를 읽고 있으니
     #    같은 자리에서 대조하면 정적 분석의 사각이 닫힌다 — 무엇이 선언됐는지가
     #    곧 클라이언트의 능력이라는 §6-2 1항의 전제가 그렇게 지켜진다.
-    declared = declared_tools(vault)
+    declared = declared_tools(vault, person_tool=person_tool)
     if declared is not None:      # 정본 부재는 `surface_violations`가 이미 보고한다
         reg_names = {t.name for t in tools}
         for extra in sorted(reg_names - set(declared)):
@@ -910,15 +911,20 @@ def secret_pattern_drift(vault: Vault) -> list[str]:
     return errs
 
 
-def declared_tools(vault: Vault) -> list[str] | None:
-    """Mechanism §6-2 4항의 도구 목록 — 규범이 표면의 정본이다."""
+def declared_tools(vault: Vault, *, person_tool: bool = False) -> list[str] | None:
+    """Mechanism §6-2 7항의 일반 도구와 해당 검토에서만 추가되는 도구."""
     import re as _re
     try:
         text = (vault.root / "_governance/Mechanism.md").read_text(encoding="utf-8")
     except OSError:
         return None
     m = _re.search(r"^## §6-2 .*?```\n(.*?)```", text, _re.M | _re.S)
-    return sorted(m.group(1).split()) if m else None
+    if not m:
+        return None
+    names = m.group(1).split()
+    if person_tool and "`search_person`" in text[m.end():].partition("\n8. ")[0]:
+        names.append("search_person")
+    return sorted(names)
 
 
 def cli_commands() -> tuple[set[str], set[str]]:

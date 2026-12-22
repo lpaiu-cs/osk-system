@@ -105,6 +105,17 @@ def live_rounds(s: dict) -> list[dict]:
     return [r for r in s["rounds"] if not r.get("reverted_reviewed")]
 
 
+def stored_repair(job: dict) -> dict | None:
+    """A corrected stored round is authoritative. A resumed native turn still needs its transcript."""
+    repair = job.get("repair")
+    return repair if repair and not repair.get("resumed") else None
+
+
+def review_sources_ready(job: dict) -> bool:
+    """A live capture failure remains visible but does not block a stored correction."""
+    return bool(stored_repair(job)) or (job.get("ok", True) and not job.get("capture_error"))
+
+
 def review_key(through: str, repair: dict | None) -> str:
     """The immutable distillation request starts with this snapshot's key."""
     key = "scope-review-" + through.removeprefix("sha256:")

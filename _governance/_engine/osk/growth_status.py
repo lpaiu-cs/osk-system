@@ -172,9 +172,7 @@ def _recheck_history(rows: list[dict], since: datetime | None, until: datetime) 
 
 
 def _organization(vault: Vault, idx) -> dict:
-    scopes = {k[1] if k[0] == 'scope' else vault.domain + '/' + k[1]
-              for _, k in idx.nodes.values() if k[0] in {'scope', 'domain'}}
-    scopes.update(p['scope'] for p in organization.load_state(vault)['plans'].values())
+    scopes = organization.review_scopes(vault, idx, organization.load_state(vault))
     items = []
     for scope in sorted(scopes):
         for job in organization.pending(vault, [scope], limit=1, idx=idx, record=False):

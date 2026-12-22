@@ -789,7 +789,7 @@ class RecheckCases:
 
     def test_reviews_keep_current_claims_and_bind_existing_ones_by_evidence_line(self):
         # 2026-10-05: an old round must not roll back a newer claim, and a round that only
-        # supports a held claim gets a `# 관측` line instead of a rewritten body.
+        # confirms an existing claim can be acknowledged in the ledger.
         self.check_case("""
             from osk import integration, conversation_capture, conversation_cite, conversation_review, conversation_state
             node('A')
@@ -803,7 +803,7 @@ class RecheckCases:
             path.write_text(''.join(json.dumps(r) + '\\n' for r in rows), encoding='utf-8')
             assert conversation_capture.capture(VAULT, 'claude','held',str(path),'held-project',space='00_Scope/W1')['ok']
             own = integration.prompt(VAULT, 'claude','held')['text']
-            assert 'replace, weaken, or reorder current claims' in own
+            assert integration.OBSERVATION_RULES in own and integration.OBSERVATION_RULES in worker
             assert '`# Observations` section' in own and 'covered_by' in own and '`42cf0fc0#1`' in own
         """)
 

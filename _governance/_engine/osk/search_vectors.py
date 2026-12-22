@@ -10,7 +10,7 @@ import sqlite3
 
 import numpy as np
 
-from . import graph, prose
+from . import graph, person_review, prose
 from .vault import Vault
 
 MODEL = "bge-m3:latest"
@@ -114,9 +114,10 @@ def _doc_records(paths):
 
 def _searchable_paths(vault: Vault, idx: graph.Index | None = None):
     idx = idx or graph.Index(vault)
+    hidden = person_review.review_only(vault, idx)
     paths = []
     for stem, (path, kind) in idx.nodes.items():
-        if kind[0] in ("workbench-transit", "governance"):
+        if kind[0] in ("workbench-transit", "governance") or path in hidden:
             continue
         try:
             node = idx.node(path)

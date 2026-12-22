@@ -120,6 +120,10 @@ class CodexForkTests(unittest.TestCase):
         self.assertIn("capture it and review those turns there", self.guidance())
         # Cited or read through the child, the turn still names its parent.
         cited = conversation_cite.cite(VAULT, "codex/" + self.child, quote="question p1")
+        ref = raw.native_ref("codex", self.parent, "p1")
+        self.assertEqual(conversation_cite.cite(VAULT, "codex/" + self.child, turn=ref)["round_ref"], cited["round_ref"])
+        with self.assertRaisesRegex(ValueError, "0 turns match"):
+            conversation_cite.cite(VAULT, "codex/" + self.child, turn=raw.native_ref("codex", self.child, "p1"))
         _, header = raw.find_cited(VAULT.root / cited["path"], raw.native_ref("codex", self.parent, "p1"))
         self.assertEqual(header["conversation"], self.parent)
         [own] = conversation_cite.read_turns(VAULT, [raw.native_ref("codex", self.child, "c1")])["turns"]
