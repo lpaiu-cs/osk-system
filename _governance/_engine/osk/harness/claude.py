@@ -14,8 +14,6 @@ _NOT_RESUMABLE = {"--no-session-persistence", "--resume", "-r", "--continue", "-
 
 
 class Claude(Adapter):
-    scripted_fields = {"entrypoint": "sdk-cli"}
-    hook_env = {"entrypoint": "CLAUDE_CODE_ENTRYPOINT"}
     name = "claude"
     title = "Claude Code"
     cli = "claude"

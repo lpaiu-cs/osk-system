@@ -14,8 +14,8 @@ def main() -> None:
         from claude_session_start import worker_silence
         worker_silence()
         return
-    from claude_session_start import (_budget, activation_notice, capture_blocks, emit_context, first_call,
-                                      hook_key, normalize, note_run, open_vault, skip_hook)
+    from claude_session_start import (_budget, activation_notice, capture_blocks, emit_context, first_call, is_subagent,
+                                      hook_key, normalize, note_run, open_vault)
     try:
         env = json.load(sys.stdin)
         if not isinstance(env, dict):
@@ -27,9 +27,9 @@ def main() -> None:
     env = normalize(env)
     host = None
     try:
-        if skip_hook(env):
-            return
         vault = open_vault()
+        if is_subagent(env):
+            return
         key = hook_key(vault, env)
         host = note_run(vault, "input", env, key)
         # A host may call its input event more than once per user turn (Antigravity's

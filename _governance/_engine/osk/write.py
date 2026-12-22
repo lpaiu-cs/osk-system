@@ -36,7 +36,7 @@ from pathlib import Path
 from .core import (ID_RE, TargetChangedError, ledger_append, ledger_read, mutation_lock, new_node_id, now_kst,
                    posix_rel, resolve_in_root, sha256_bytes, sha256_file)
 from . import (approvals, case_state, cluster_gate, contract, evictions, evidence, graph, node_checks, nodefile, prose, raw, rechecks,
-               workspaces, placement, person_review)
+               workspaces, placement)
 from .contract import as_list, stored_edges
 from .errors import WriteError
 from .naming import name_collision, portable_name_key, title_errors
@@ -868,8 +868,6 @@ def update_node_locked(vault: Vault, name: str, body: str | None = None,
     synced_body, date_adjusted, obs_norm, primary, body_valid = _sync_update_candidate(
         vault, n, name, body, old_text, new_text, has_arg_errs, errs, primary, extra,
         allow_legacy_3col=_allow_legacy_3col, idx=idx)
-    if synced_body is not None and path.stem.endswith("-law") and path == person_review.law_path(vault):
-        synced_body = person_review.stamp_restart(path, n.body, synced_body)
     date_note = _obs_notes(date_adjusted, obs_norm)
     meta, val_meta, new_body, changed, replaced_summary, only_conflicts, primary = _finalize_update_meta(
         vault, path, n, idx, synced_body, summary, add_edges, remove_edges,

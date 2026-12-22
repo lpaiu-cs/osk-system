@@ -289,7 +289,7 @@ def _repo_claim(vault: Vault, recs: list[dict], name: str, repo: list[str]) -> t
     return out, None
 
 
-def repo_session(vault: Vault, name: str, repo: list[str], *, read_only: bool = False) -> str:
+def repo_session(vault: Vault, name: str, repo: list[str]) -> str:
     """저장소 폴더 이름 + 저장소 동일성(정렬된 뿌리 커밋) → 그 저장소의 프로젝트 키.
 
     폴더 이름만 키로 쓰면 무관한 두 저장소(`C:/a/api`·`D:/b/api`)가 한 결속을
@@ -302,7 +302,7 @@ def repo_session(vault: Vault, name: str, repo: list[str], *, read_only: bool = 
     대장 행도 working-tree 변경이므로 `mutation_lock` 안에서 쓴다 — 데몬의
     commit→rebase 사이에 끼면 rebase가 멈추거나 `--abort`가 행을 지운다."""
     key, row = _repo_claim(vault, ledger_read(vault.routing), name, repo)
-    if row and not read_only:
+    if row:
         def same(recs):
             k, r = _repo_claim(vault, recs, name, repo)
             return None if k == key and r and r["scope"] == row["scope"] else "The project key ownership decision changed"

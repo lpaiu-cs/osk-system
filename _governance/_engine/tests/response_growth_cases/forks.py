@@ -673,7 +673,6 @@ class ForkCases:
         base_tests.GrowthTests().check_case('''
             from osk import integration, scope_memory, conversation_capture, conversation_cite, conversation_review, conversation_state
             from unittest.mock import patch
-            install_v7()
             node('Unrelated Domain candidate')
             node('Other Scope claim', scope='W2')
             long_hub(); long_hub('W2')        # 두 scope 모두 정리 검토의 신호가 있다 — 자기 scope만 실린다
@@ -1012,11 +1011,9 @@ class ForkCases:
             import mcp_server
             import scripts.hooks.agy_fork_gate as gate
 
-            # The single-review worker has one more tool than the ordinary connection.
+            # 0. Gate & preflight tool allowlists match live MCP server surface exactly.
             live_tools = set(mcp_server.mcp._tool_manager._tools)
-            assert 'search_person' not in live_tools
-            review_tools = live_tools | {mcp_server.search_person.__name__}
-            assert review_tools == set(worker_preflight.OSK_MCP_TOOLS) == set(gate.OSK_MCP_TOOLS), review_tools
+            assert live_tools == set(worker_preflight.OSK_MCP_TOOLS) == set(gate.OSK_MCP_TOOLS), (live_tools, gate.OSK_MCP_TOOLS)
 
             # 1. PreToolUse gate script allows ONLY osk-system MCP calls and its schema files; denies all else.
             fake_home = VAULT.root / 'ag-home'

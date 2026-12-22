@@ -941,15 +941,7 @@ def _claude(rows: list, sid: str, *, dialogue: bool = False, rules: dict | None 
     turns = _ClaudeTurns(rows, sid, dialogue, rules, rewinds, injected_only)
     for line, row in rows:
         turns.row(line, row)
-    result = turns.result()
-    if not dialogue:
-        # A fork can start with its parent's history. Only this session's own first input
-        # identifies its launch. Desktop also emits promptSource=sdk.
-        first = next((r for _, r in rows if r.get("sessionId") == sid and r.get("type") == "user"
-                      and not r.get("isMeta") and not _has_tool_result(r.get("message", {}).get("content"))), {})
-        if "entrypoint" in first:
-            result["entrypoint"] = first["entrypoint"]
-    return result
+    return turns.result()
 
 
 def _mirror_text(value: dict, origin: str) -> str | None:

@@ -163,8 +163,7 @@ def move_node(vault: Vault, name: str, dest_space: str, *, _seen: dict | None = 
             "hub_links": r["hub_links"]}
 
 
-def move_nodes(vault: Vault, names: list[str], dest_space: str, *,
-               _seen: dict | None = None, _pre_check=None) -> dict:
+def move_nodes(vault: Vault, names: list[str], dest_space: str, *, _seen: dict | None = None) -> dict:
     """노드 여럿을 한 군집으로 옮긴다 — 검사 실패는 전부 거부, I/O 중단은 이어서 복구.
 
     분화(시행령 §3 7항)의 실제 모양이 이것이다: 한 갈래를 통째로 하위 군집에
@@ -181,8 +180,6 @@ def move_nodes(vault: Vault, names: list[str], dest_space: str, *,
         idx = graph.Index(vault)                     # 이 이동이 쓰는 색인은 하나다
         nodefile.require_complete(idx)
         dest_dir = resolve_in_root(vault, dest_space)
-        if _pre_check:
-            _pre_check(idx, names, dest_dir)
         if dest_dir is None or not dest_dir.is_dir():
             dest_dir = cluster_gate.new_cluster_gate(vault, dest_space, dest_dir, "This move")
         seen, seen_keys, plans = set(), {}, []
@@ -619,7 +616,7 @@ def _cluster_inside(idx, sdir: Path) -> list[tuple[Path, tuple]]:
 
 
 def move_cluster(vault: Vault, name: str, dest_parent: str | None = None,
-                 new_name: str | None = None, *, _seen: dict | None = None, _pre_check=None) -> dict:
+                 new_name: str | None = None, *, _seen: dict | None = None) -> dict:
     """하위 군집을 폴더째 이동하거나 개명한다(둘 중 하나 이상 필수, 동시 수행 허용).
 
     - 하위 군집에 한해 허용하며 최상위 군집(Scope/Domain/Facet 루트)은 거부한다.
@@ -631,8 +628,6 @@ def move_cluster(vault: Vault, name: str, dest_parent: str | None = None,
     with nodefile.mutation(vault):
         idx = graph.Index(vault)
         nodefile.require_complete(idx)
-        if _pre_check:
-            _pre_check(idx, [name], resolve_in_root(vault, dest_parent) if dest_parent else None)
         resumed, idx = _recover_rename_journal(vault, idx, name, new_name, _seen, for_cluster=True,
                                                dest_parent=dest_parent)
         if resumed is not None:
@@ -1433,8 +1428,7 @@ def _recover_rename_journal(vault: Vault, idx, old_title: str, new_title: str | 
             **report, "dangling": node_checks.dangling_of(vault, new_p, node.meta, node.body, idx)}, idx
 
 
-def rename_node(vault: Vault, old_title: str, new_title: str, *,
-                _seen: dict | None = None, _pre_check=None) -> dict:
+def rename_node(vault: Vault, old_title: str, new_title: str, *, _seen: dict | None = None) -> dict:
     """같은 군집 안에서 일반 노드의 제목·파일명을 바꾸고 비통치 역참조를 자동 치환한다(#442).
 
     - 개명된 당사자 노드의 `updated`는 갱신하되 재검토 후보로 만들지 않는다.
@@ -1444,8 +1438,6 @@ def rename_node(vault: Vault, old_title: str, new_title: str, *,
     with nodefile.mutation(vault):
         idx = graph.Index(vault)
         nodefile.require_complete(idx)
-        if _pre_check:
-            _pre_check(idx, [old_title])
         resumed, idx = _recover_rename_journal(vault, idx, old_title, new_title, _seen)
         if resumed is not None:
             return resumed

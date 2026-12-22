@@ -211,9 +211,6 @@ the commands below. **An apply command may change files on its first run.**
    failures. The two checks add about half a minute on a vault of 2,600 notes.
    Allow more time for larger vaults.
 
-   When crossing into v7, include the [Person review](#person-review) notice once
-   after the final update. Preserve any earlier stop, refusal or exclusion.
-
 8. **Offer an optional check once.** When the final report has
    `post_update.offer_usage_check` set to `true`, ask `post_update.question`
    in the user's language. The updater leaves this question to the agent.
@@ -708,49 +705,6 @@ people ask about most:
 | Anything with `diagnostic` | A hook step failed. The work continues and nothing was marked done; run `doctor`. |
 | `is bound to` (in a refusal) | This folder's memory belongs to another project; the note goes there, or into `00_Domain/` if it is useful beyond one project. |
 | `does not exist yet. …` (in a refusal) | Creating a new top-level group needs one confirmation; sending the same request again within an hour creates it. |
-
-## Person review
-
-In v7, existing conversation reviews can remember one-off experiences alongside
-project work. Periodic reviews compare experiences, revise interpretations and
-organize notes. The first eligible single-chat review prepares the profile.
-Keep app settings, review schedules and developer feedback unchanged.
-
-After a fresh v7 install or an upgrade to v7, explain this once in the user's
-language alongside the app report. Say where observations and interpretations
-are stored, that they follow vault sync, and how to ask what OSK remembers,
-see why, correct it, exclude a topic, stop or resume. Check existing settings
-before reporting that a review is active.
-
-- Use this vault's Person folder (normally `00_Person`). Read `사용자상-law`
-  in full first, then the `사용자상` hub. If the folder is absent, a previous
-  profile statute in `선호` governs conversation reviews only. A `선호-law`
-  whose first content line is `활성 선언 · 선호` or `일반 선호` governs ordinary
-  searchable preferences. If an unmarked statute could be a stopped review,
-  ask the user which it is. Only on confirmation of ordinary preferences
-  add `일반 선호` as its first content line. Preserve the scope of existing
-  reviews. Leave unrelated journals, writing and commissioned records in place.
-  A name collision or unreadable statute calls for clarification before using
-  that space. An installation, update or lookup never creates the profile.
-- For “What do you know about me?” follow hub links with `read_node`, even
-  when review is stopped. Distinguish the user's words from inferences.
-  For “Why?”, follow `derived-from` to the underlying notes and use
-  `read_cited(node=...)` for their original turns. Show only the requested
-  material. When the user corrects an inference, update the affected passage
-  and summary, then follow the existing dependent-claim recheck procedure.
-- For exclusions or a stop, apply the user's instruction to that statute
-  with `update_node`. Keep the statute and its restrictions. Remove the first
-  content line `활성 선언 · 사용자상 검토` to stop. Record a refusal even before
-  first review. If needed, use `overview`, `search` and `create_node` to create
-  the hub, then an inactive statute next to it using Bylaws §4(11), and link
-  them. Leave existing notes for the user to decide about. On explicit resume
-  restore the declaration immediately under the title. OSK records the new
-  start time. Never collect the skipped interval.
-- Use `search` for work, journals, writing and memos. A `hypothesis` is a
-  tentative interpretation and grants no permission to act. Only assigned
-  conversation, synthesis and profile organization reviews get `search_person`.
-  Read the current statute in full on that connection before using it.
-  See [search](person-search.md) and [the review workflow](person-review.md).
 
 ## Turn a feature on or off
 

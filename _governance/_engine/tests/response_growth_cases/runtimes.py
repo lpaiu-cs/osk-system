@@ -593,13 +593,6 @@ class RuntimeCases:
             user = str(home / 'config.toml')
             # From the Git root down to cwd; a folder above the root is not a native layer.
             self.assertEqual(layers(''), [user, layer(repo), layer(cwd)])
-            trust = f"projects.'{os.path.normcase(str(repo))}'.trust_level='trusted'"
-            layers(trust)
-            self.assertEqual(list(worker_preflight.codex_layers(env, str(cwd), trusted_only=True)),
-                             [user, layer(repo), layer(cwd)])
-            layers(trust + f"\nprojects.'{os.path.normcase(str(cwd))}'.trust_level='untrusted'")
-            self.assertEqual(list(worker_preflight.codex_layers(env, str(cwd), trusted_only=True)),
-                             [user, layer(repo)])
             self.assertEqual(layers('project_root_markers = []'), [user, layer(cwd)])
             (outer / 'root.flag').touch()
             self.assertEqual(layers('project_root_markers = ["root.flag"]'), [user, layer(outer), layer(repo), layer(cwd)])

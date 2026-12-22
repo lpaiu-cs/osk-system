@@ -423,40 +423,6 @@ class CaptureCases:
             self.assertEqual((tracked["ok"], tracked["captured_rounds"], tracked["excluded"]), (True, 1, None), tag)
 
 
-    def test_claude_print_and_desktop_share_sdk_prompt_source_but_only_print_is_excluded(self):
-        rows = claude_round(self.sid, 1)
-        rows[0].update(entrypoint="sdk-cli", promptSource="sdk")
-        self.transcript(rows)
-        found = self.capture()
-        self.assertEqual((found["ok"], found["excluded"], found["captured_rounds"], found["pending"]),
-                         (True, "claude_exec", 0, False))
-        check = conversation_capture.tracking_status(VAULT, "claude", self.sid)
-        self.assertEqual(check["tracking"]["state"], "excluded")
-        self.assertEqual(self.capture()["appended"], 0)
-
-        for entry in ("claude-desktop", "cli", None):
-            sid = f"{self.sid}-{entry}"
-            path = Path(TMP.name) / (sid + ".jsonl")
-            rows = claude_round(sid, 2)
-            rows[0].update(entrypoint=entry, promptSource="sdk", turnOrigin="sdk")
-            rows.insert(0, dict(rows[0], uuid="side", isSidechain=True, entrypoint="sdk-cli"))
-            path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
-            with mock.patch.dict(os.environ, CLAUDE_CODE_ENTRYPOINT="sdk-cli"):
-                got = conversation_capture.capture(VAULT, "claude", sid, str(path), "capture-tests")
-            self.assertEqual((got["captured_rounds"], got["excluded"]), (1, None), entry)
-
-    def test_exclusion_leaves_previously_tracked_turns_available(self):
-        rows = claude_round(self.sid, 1)
-        self.transcript(rows)
-        before = self.capture()
-        rows[0]["entrypoint"] = "sdk-cli"
-        self.transcript(rows + claude_round(self.sid, 2))
-        after = self.capture()
-        self.assertEqual(after["excluded"], "claude_exec")
-        self.assertEqual(after["appended"], 0)
-        self.assertEqual(after["pending_refs"], before["pending_refs"])
-        self.assertEqual(after["through"], before["through"])
-
     def test_claude_hook_detects_identity_after_leading_metadata(self):
         self.transcript([{"type": "file-history-snapshot", "snapshot": {}},
                          {"type": "queue-operation", "operation": "enqueue"}]

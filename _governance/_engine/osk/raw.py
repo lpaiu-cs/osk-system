@@ -534,20 +534,13 @@ def cited_header(chunk: str) -> dict | None:
     return value
 
 
-def _display_header(chunk: str) -> dict:
-    try:
-        return cited_header(chunk) or {}
-    except ValueError:
-        return {}
-
-
 def cited_date(chunk: str) -> str | None:
     """인용 라운드 머리말의 원본 턴 날짜(`YYYY-MM-DD`, KST) — 없거나 손상이면 None."""
-    return _turn_date(_display_header(chunk))
-
-
-def _turn_date(header: dict) -> str | None:
-    day = header.get("turn_date")
+    try:
+        value = cited_header(chunk)
+    except ValueError:
+        return None
+    day = (value or {}).get("turn_date")
     return day if isinstance(day, str) and DATE_RE.fullmatch(day) else None
 
 
@@ -1032,14 +1025,13 @@ def coordinate(vault: Vault, path: Path | str, index: int, records: Records | No
 def _read_one_round(vault: Vault, p: Path, rel: str, stored: str, index: int, budget: int,
                     view: str, query: str | None, sides: tuple[int, int] | None, records: Records) -> dict:
     chunk = recalled_text(stored)
-    header = _display_header(stored)
-    day = _turn_date(header)
+    day = cited_date(stored)
     identity = {"ok": True, "path": rel, "index": index,
                 "round_ref": canonical_ref(vault, f"{rel}#{index}"),
                 "coordinate": coordinate(vault, p, index, records), "hash": round_hash(stored),
                 **({"turn_date": day} if day else {})}
     if view == "review":
-        return {**identity, **raw_view.project(chunk, budget, query, sides=sides, summarized=bool(header))}
+        return {**identity, **raw_view.project(chunk, budget, query, sides=sides)}
     cut = len(chunk) > budget
     return {**identity, "view": "full",
             "chars": len(chunk), "truncated": cut,

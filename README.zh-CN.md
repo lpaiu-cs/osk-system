@@ -51,7 +51,7 @@
 请阅读 https://raw.githubusercontent.com/lpaiu-cs/osk-system/main/docs/INSTALL-AGENT.md 并在本机安装 osk-system。只修改相应文件夹的 Git 设置，只有在我明确要求时才启用同步。
 ```
 
-如果想手动安装，请下载[官方 v7.0.0 安装包（ZIP）](https://github.com/lpaiu-cs/osk-system/releases/download/v7.0.0/osk-system-v7.0.0.zip)，然后按[第一步（英文）](docs/GETTING-STARTED.md#step-1-create-your-vault)操作。GitHub 的 **Code → Download ZIP** 提供的是开发用源码。
+如果想手动安装，请下载[官方 v6.4.4 安装包（ZIP）](https://github.com/lpaiu-cs/osk-system/releases/download/v6.4.4/osk-system-v6.4.4.zip)，然后按[第一步（英文）](docs/GETTING-STARTED.md#step-1-create-your-vault)操作。GitHub 的 **Code → Download ZIP** 提供的是开发用源码。
 
 **3. 打开第一个项目文件夹。** 新建对话，第一条消息发送 **Verify OSK activation**。[检查连接（英文）](docs/INSTALL-AGENT.md#8-check-the-connection)后，在同一次对话中试着说“记住这个决定，给我看看保存的笔记”。[30 秒自查（英文）](docs/GETTING-STARTED.md#30-second-check)
 
@@ -136,8 +136,6 @@ derived-from: "[[订单数据备份时间]]"
 | **Scope** · `00_Scope/` | 特定项目的知识，例如订单服务器的故障原因、恢复办法和确定汇总时间的理由 |
 | **Domain** · `00_Domain/` | 多个项目可以共用的知识，例如排查故障的方法和预防故障复发的原则 |
 | **Person** · `00_Person/` | 你的个人记录、偏好，以及委托智能体处理的事项和相应条件 |
-
-**从 v7 开始**，对话回顾可以记下你的一次经历。定期回顾会把多次经历联系起来，推测你可能需要什么。这些笔记会随你的知识库一起同步。试着问问智能体：“你记得关于我的哪些事？依据是什么？”[如何更正笔记或停止用户画像回顾（英文）](docs/UPGRADING.md)
 
 ## 治理机制
 

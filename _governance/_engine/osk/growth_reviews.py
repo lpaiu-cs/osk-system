@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 import re
 from . import (contract, conversation_review, core, evictions, graph, growth_ledger, growth_plan, organization,
-               person_synthesis, rechecks, review_feedback)
+               rechecks, review_feedback)
 from .errors import LedgerDamage
 from .vault import Vault
 
@@ -171,7 +171,7 @@ def _fenced_packet(rows: list) -> dict | None:
     return packet if isinstance(packet, dict) and set(packet) == {"osk_reviews"} else None
 
 
-_QUEUES = ("domain", "scope", "organization", "eviction", "recheck_claim", "recheck", "person")
+_QUEUES = ("domain", "scope", "organization", "eviction", "recheck_claim", "recheck")
 
 
 def _jobs(planned: dict, field: str) -> list[dict]:
@@ -291,27 +291,16 @@ def _check_scope(entry, planned: dict, notes: list, ident) -> dict:
     entry.pop("feedback_id", None)
     if not jobs[ident].get("feedback_id"):
         entry.pop("feedback", None)
-    return _targets(entry, notes, "scope", ident)
-
-
-def _check_person(entry, planned: dict, notes: list, ident) -> dict:
-    _fields("person", entry, {"key", "outcome", "reason"}, {"targets"})
-    if ident not in _by_key(planned, "person_jobs") or entry["outcome"] not in _DECISIONS:
-        raise ValueError("unselected Person review or invalid outcome")
-    return _targets(dict(entry), notes, "person", ident)
-
-
-def _targets(entry: dict, notes: list, queue: str, ident) -> dict:
     if entry["outcome"] in {"preserved", "summary"}:
         field = "key" if entry["outcome"] == "preserved" else "text"
         targets = entry.get("targets")
         if not isinstance(targets, list) or not targets or not all(
                 isinstance(t, dict) and set(t) == {field}
                 and isinstance(t[field], str) and t[field].strip() for t in targets):
-            raise ValueError(f"{queue.title()} review needs exact target keys or saved summary excerpts")
+            raise ValueError("Scope review needs exact target keys or saved summary excerpts")
     elif "targets" in entry:
         entry.pop("targets")
-        notes.append(f"{queue} review {ident}: no_value and deferred close no target; the targets were dropped")
+        notes.append(f"scope review {ident}: no_value and deferred close no target; the targets were dropped")
     return entry
 
 
@@ -376,7 +365,7 @@ def _check_recheck_claim(entry, planned: dict, notes: list, ident) -> dict:
     return dict(entry)
 
 
-_ENTRY_CHECKS = {"person": _check_person, "domain": _check_domain, "scope": _check_scope, "organization": _check_organization,
+_ENTRY_CHECKS = {"domain": _check_domain, "scope": _check_scope, "organization": _check_organization,
                  "eviction": _check_eviction, "recheck_claim": _check_recheck_claim, "recheck": _check_recheck}
 
 
@@ -599,14 +588,6 @@ def _apply_reviews(vault: Vault, reviews: dict, planned: dict) -> dict:
               "errors": list(reviews.get("errors", [])), "faults": [], "notes": list(reviews.get("notes", []))}
     _apply_domain(vault, reviews.get("domain", []), planned["manifest"], result)
     _apply_scope(vault, reviews.get("scope", []), planned, result)
-    for entry in reviews.get("person", []):
-        key = entry["key"]
-        try:
-            with core.mutation_lock(vault):
-                person_synthesis.record(vault, planned["manifest"], _by_key(planned, "person_jobs")[key], entry)
-            result.setdefault("person", {})[key] = "recorded"
-        except (ValueError, KeyError, OSError) as exc:
-            _failed(result, f"Person {key}", exc)
     _apply_organization(vault, reviews.get("organization", []), planned, result)
     _apply_eviction(vault, reviews.get("eviction", []), planned, result)
     _apply_recheck_claim(vault, reviews.get("recheck_claim", []), planned, result)
@@ -623,8 +604,6 @@ def needs_review(vault: Vault, planned: dict, rows: list[dict], idx: graph.Index
             or any(conversation_review.review_status_locked(vault,
                 j["harness"], j["conversation_id"], j["through"])["status"] != "complete"
                 for j in _jobs(planned, "scope_jobs"))
-            or any(person_synthesis.status(rows, j["key"])["status"] != "complete"
-                   for j in _jobs(planned, "person_jobs"))
             or any(organization.status(vault, j, idx)["status"] != "complete"
                    for j in _jobs(planned, "organization_jobs"))
             or any(growth_plan.eviction_status(vault, j, idx)["status"] != "complete"

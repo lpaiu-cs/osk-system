@@ -9,10 +9,9 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
-import os
 from pathlib import Path
 
-from . import contract, evidence, nodefile, person_review, placement, prose, raw
+from . import contract, evidence, nodefile, placement, prose, raw
 from .core import local_lock_path, mutation_lock, posix_rel, sha256_bytes, sha256_file
 from .errors import WriteError
 from .vault import Vault
@@ -321,8 +320,7 @@ def resolve_source(vault: Vault, ref: str, idx, records: raw.Records | None = No
                 source["native_user"] = words  # with the words it cited.
         return source
     p = nodefile.live_locate(vault, value, idx)
-    if p is None or not p.is_file() or not (
-            placement.space_of(vault, p)[0] in ("scope", "domain") or person_review.profile_note(vault, p)):
+    if p is None or not p.is_file() or placement.space_of(vault, p)[0] not in ("scope", "domain"):
         raise WriteError(
             "source must identify a Scope or Domain node or a specific raw round. Check the node title or "
             "ID. For a conversation turn, call cite_round first.")
@@ -353,31 +351,13 @@ def cited_sources(vault: Vault, node, idx, *, legacy: bool = False,
     return out
 
 
-def claude_uuid(ref: str) -> str | None:
-    parts = ref.split(":", 3) if raw.is_native(ref) else []
-    if len(parts) == 4 and parts[1] == "claude" and raw.UUID_RE.fullmatch(parts[3]):
-        return parts[3]
-    return None
-
-
 def source_claude_key(source: dict) -> tuple[str, str, str] | None:
-    uid = claude_uuid(source.get("native", ""))
+    native = source.get("native") or ""
     usha = source.get("native_user")
-    return ("claude", uid, usha) if uid and isinstance(usha, str) and usha else None
-
-
-def matches_review_turn(vault: Vault, source: dict, turns: dict) -> bool:
-    """A stored round, the assigned original, or its Claude fork copy (#442)."""
-    native = source.get("native")
-    if native in turns and (not turns[native] or source.get("native_user") in (None, turns[native])):
-        return True
-    if raw.canonical_ref(vault, source["ref"]) in turns:
-        return True
-    key = source_claude_key(source)
-    if not key:
-        return False
-    _, uid, user_hash = key
-    return any(sha == user_hash and claude_uuid(ref) == uid for ref, sha in turns.items())
+    if not (native.startswith("native:claude:") and isinstance(usha, str) and usha):
+        return None
+    parts = native.split(":", 3)
+    return ("claude", parts[3], usha) if len(parts) == 4 and raw.UUID_RE.fullmatch(parts[3]) else None
 
 
 def node_claude_keys(vault: Vault, node, records: raw.Records) -> set[tuple[str, str, str]]:
@@ -421,34 +401,10 @@ def has_domain_raw_violation(vault: Vault, target_path: Path, sources: list[dict
             and any(isinstance(s, dict) and not s.get("id") for s in sources))
 
 
-def profile_violation(vault: Vault, target: Path, sources: list[dict], key: str) -> bool:
-    """Only synthesis and organization can cite profile notes, within the active profile."""
-    # A conversation spanning installation or restart still needs all its turns for Scope.
-    # Reuse the native turn identity already resolved from each citation.
-    review = os.environ.get(person_review.ENV, "")
-    if (review.startswith("scope-review-") and key.startswith(review + ":")
-            and person_review.contains(vault, target.parent)):
-        allowed = json.loads(os.environ.get(person_review.REFS_ENV) or "{}")
-        if any(not matches_review_turn(vault, s, allowed) for s in sources):
-            return True
-    if key.startswith(person_review.ORGANIZATION):
-        # A split can carry both original rounds and existing profile-note sources.
-        return (not person_review.profile_note(vault, target) or not person_review.active_profile(vault)
-                or any(s.get("id") and Path(s["path"]).parts[0] != vault.person for s in sources))
-    synthesis = key.startswith(person_review.SYNTHESIS)
-    count = sum(1 for s in sources if s.get("id") and Path(s["path"]).parts[0] == vault.person)
-    if not synthesis and not count:
-        return False
-    return not (synthesis and count and count == len(sources)
-                and person_review.profile_note(vault, target) and person_review.active_law(vault))
-
-
 def approved_blob_matches(vault: Vault, job: dict, entry_rel: str, blob: bytes, idx,
                           records: raw.Records | None = None) -> bool:
     """승인본 blob이 증류 저널의 내용 결속과 필수 출처 인용을 모두 충족하는가(Step 1·Step 2 공통 판정)."""
     if has_domain_raw_violation(vault, vault.root / entry_rel, job.get("sources") or []):
-        return False
-    if profile_violation(vault, vault.root / entry_rel, job["sources"], job["key"]):
         return False
     if not target_matches_bytes(job["target"], Path(entry_rel), blob):
         return False

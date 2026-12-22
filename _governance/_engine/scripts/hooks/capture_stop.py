@@ -39,7 +39,7 @@ def main() -> None:
     host = None
     korean = False
     try:
-        from claude_session_start import first_call, hook_key, normalize, note_run, open_vault, skip_hook
+        from claude_session_start import first_call, hook_key, is_subagent, normalize, note_run, open_vault
         try:
             env = json.load(sys.stdin)
             if not isinstance(env, dict):
@@ -47,12 +47,12 @@ def main() -> None:
         except Exception:
             note_run(None, "stop", None, None)
             raise
-        env = normalize(env)
-        if skip_hook(env):
-            return
         from osk import response_growth, conversation_capture, conversation_state, display, notices
         vault = open_vault()
         korean = display.preferences(vault).get("language") == "ko"
+        env = normalize(env)
+        if is_subagent(env):
+            return
         key = hook_key(vault, env)
         host = note_run(vault, "stop", env, key)
         if not first_call(vault, "stop", env, host):

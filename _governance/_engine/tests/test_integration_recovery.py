@@ -243,8 +243,7 @@ class IntegrationRecoveryTests(unittest.TestCase):
             seen = growth._reading_plan({'scope_jobs': [job]})['scope_jobs'][0]
             assert seen['repair']['corrected'] == repair['corrected'], seen
             assert seen['repair']['targets'] == repair['targets'], seen
-            assert 'repair.corrected' in growth.prompt(VAULT, {'scope_jobs':[job]})
-            assert 'repair.corrected' not in growth.prompt(VAULT, growth_plan.plan(VAULT, 3))
+            assert 'repair.corrected' in growth.prompt(VAULT, growth_plan.plan(VAULT, 3))
             refused(lambda: preserved(first['through']))  # its receipt cited the earlier bytes
             again = D.update_node(VAULT, {'key': proof_key + '-2', 'sources': [first['cited']], 'hub': 'W1'},
                                   name=created['id'],

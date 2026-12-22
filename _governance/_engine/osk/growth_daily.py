@@ -27,7 +27,7 @@ import re
 import time
 
 from . import (core, growth, integration, growth_status, raw, transcripts, conversation_capture, conversation_review,
-               growth_ledger, person_setup, worker_process)
+               growth_ledger, worker_process)
 from . import harness as adapters
 from ._portalock import lock_exclusive
 from .vault import Vault
@@ -183,14 +183,12 @@ def backlog(vault: Vault, blocked: list | None = None, *, queue=None) -> dict:
     unit, measured = _scope_unit(growth_ledger.ledger_records(vault))
     scopes: dict = {}
     conversations = turns = 0
-    # Estimate dedicated reviews without reopening transcripts for cutoff times.
-    separate = person_setup.review_start(vault) is not None
     if queue is None:
         queue = [(s, n) for s, _, _, n in conversation_capture.review_queue(vault)]
     for s, n in queue:
         if n:
             conversations, turns = conversations + 1, turns + n
-            scopes.setdefault(None if separate else conversation_review.review_scope(vault, s), []).append(n)
+            scopes.setdefault(conversation_review.review_scope(vault, s), []).append(n)
     batches = 0
     for scope, sizes in scopes.items():
         batches += sum(n // SCOPE_ROUNDS for n in sizes)

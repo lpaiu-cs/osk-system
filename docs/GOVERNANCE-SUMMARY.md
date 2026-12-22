@@ -10,7 +10,7 @@
 |---|---|
 | [`_governance/Constitution.md`](../_governance/Constitution.md) | Core principles: user ownership, Spaces, nodes, reference topology, evidence, delegation, protected regions, conflict cases, and amendment rules |
 | [`_governance/Bylaws.md`](../_governance/Bylaws.md) | Operational contracts: required frontmatter fields, `# Observations` / `# 관측` observation lines, cluster/hub hierarchy, and failure-as-hold rules |
-| [`_governance/Mechanism.md`](../_governance/Mechanism.md) | Mechanical specs: file naming, IDs, KST timestamps, append-only ledgers, ordinary and review-only MCP tools, link syntax, recheck propagation, and secret filtering |
+| [`_governance/Mechanism.md`](../_governance/Mechanism.md) | Mechanical specs: file naming, IDs, KST timestamps, append-only ledgers, the 13 MCP tools, link syntax, recheck propagation, and secret filtering |
 | [`_governance/Workbench-Contract.md`](../_governance/Workbench-Contract.md) | Operational Workbench scope (`_ledger/`, `_scope_memory/`, `transit/`), kept separate from citable long-term knowledge |
 
 ## Core principles in practice
@@ -19,7 +19,7 @@
 2. **Three knowledge Spaces + strict reference topology.**
    - `00_Scope/<project>/`: project-scoped knowledge. Nodes inside one scope **cannot directly reference another scope**; shared principles are distilled into `00_Domain/` and referenced there.
    - `00_Domain/<topic>/`: cross-project reusable knowledge. Domain nodes **cannot directly cite raw conversation turns** (`_cited/`); they derive from Scope/Domain nodes.
-   - `00_Person/<area>/` stores personal records and the user's profile. Existing conversation reviews can record individual experiences. Periodic reviews interpret and organize them under Bylaws §4. The user may inspect, correct, exclude, stop or resume. Preserve the user's own writing and commissioned work.
+   - `00_Person/<area>/`: user preferences, personal records, and context.
    - Every cluster folder begins with a same-named **hub node** that links downward so every member node is reachable from its top-level hub.
 3. **Separated evidence: nodes vs. observations.**
    - Node-to-node derivation goes in frontmatter `derived-from: [[Node Title]]`.
@@ -32,10 +32,9 @@
      Full round provenance is tracked in `_ledger/provenance.jsonl` (queryable via `read_cited(node=...)`), so the observation section only needs human-readable highlights; reconfirming an existing claim uses `update_node(distill={key, sources, covered_by})` with zero `.md` changes.
 4. **Search & rechecks.**
    - Search covers all knowledge Spaces (excluding `_governance/` and `Workbench/transit/`), ranking BM25 relevance multiplied by bounded recency, dependency centrality `D(v)`, and session scope locality (plus opt-in local `bge-m3` semantic RRF).
-   - Work search includes journals and personal writing. Profile observations, statutes and indexes stay out of results. At most one relevant interpretation from an active profile appears as a hypothesis, matched by title and summary. It grants no authority to act.
    - Editing an upstream source marks downstream `derived-from` dependents as **recheck candidates** (`rechecks`), surfaced in `overview` and closed via `update_node(rechecked=...)`.
 5. **Protected regions & human-only authority.**
-   - The ordinary connection offers the 13 MCP tools in `Mechanism.md §6-2`. Single-chat, synthesis and organization reviews assigned the active profile also get `search_person`. They can **never** call `protect`, `unprotect`, `approve`, `revert`, or edit approval/root ledgers or the preserved signature/pin records.
+   - Agents can only call the 13 MCP tools declared in `Mechanism.md §6-2`. They can **never** call `protect`, `unprotect`, `approve`, `revert`, or edit approval/root ledgers or the preserved signature/pin records.
    - Agent edits inside a user-protected knowledge cluster (such as `00_Domain/Principles/`) immediately apply to the working copy as a pending **changeset**, which remains pending until the user runs `approve` or `revert` in an interactive terminal.
    - `_governance/` is explicitly rejected on the MCP write surface (`cluster_gate.reject_governance`); governing documents and engine files update only through canonical release updates (`python -m osk.update`).
 6. **Fail-closed, hold-and-report.**

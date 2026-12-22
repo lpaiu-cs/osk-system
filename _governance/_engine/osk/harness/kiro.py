@@ -30,8 +30,6 @@ _POLICY = ("disabled", "disabledTools", "autoApprove", "timeout", "waitForReady"
 
 
 class Kiro(Adapter):
-    scripted_programs = ("kiro-cli", "kiro-cli-chat")
-    scripted_options = {"--no-interactive": None}
     name = "kiro"
     title = "Kiro"
     cli = "kiro"            # IDE 실행기 — 판본(`--version`)만 묻는다

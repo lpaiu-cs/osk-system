@@ -15,8 +15,7 @@ def ledger_path(vault: Vault) -> Path:
     return vault.ledger / "growth.jsonl"
 
 
-SHARED_QUEUES = ("candidates", "scope_jobs", "organization_jobs", "eviction_jobs", "recheck_claim_jobs", "recheck_jobs")
-QUEUES = SHARED_QUEUES + ("person_jobs",)
+QUEUES = ("candidates", "scope_jobs", "organization_jobs", "eviction_jobs", "recheck_claim_jobs", "recheck_jobs")
 
 
 # 실패가 아니라 대기다(#173): 다른 실행이 잠금을 쥐었거나(`busy`) 한도에 막혔다(`limited`).
@@ -31,11 +30,11 @@ def ledger_records(vault: Vault) -> list[dict]:
     rows = core.ledger_read(ledger_path(vault))
     errors = core.ledger_damage(rows, ledger_path(vault))
     for row in rows:
-        if row.get("kind") not in ("plan", "review", "run", "eviction_review", "recheck_review", "person_review"):
+        if row.get("kind") not in ("plan", "review", "run", "eviction_review", "recheck_review"):
             errors.append("unknown growth record kind")
         if row.get("kind") == "recheck_review" and row.get("outcome") not in ("escalated", "deferred"):
             errors.append("unknown recheck review outcome")
-        if row.get("kind") in ("review", "person_review") and row.get("outcome") not in (
+        if row.get("kind") == "review" and row.get("outcome") not in (
                 "preserved", "no_value", "deferred"):
             errors.append("unknown growth review outcome")
         if row.get("kind") == "eviction_review" and row.get("outcome") not in (

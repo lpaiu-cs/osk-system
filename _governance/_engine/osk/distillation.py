@@ -55,14 +55,6 @@ def _sources_collect(vault: Vault, items, idx) -> tuple[list[dict], list[str]]:
             items_v = e.violations if isinstance(e, write.WriteError) else [str(e)]
             errs.extend(prefix + v for v in items_v)
             continue
-        if (source.get("id") and Path(source["path"]).parts[0] == vault.person
-                and (expected is None or ref != source["id"])):
-            errs.append(f"sources[{i}]: cite a Person note by its read_node id and hash")
-            continue
-        # A partial read identifies the same file revision. Only source selection
-        # accepts view_hash. Whole-body replacement still requires the full read.
-        if source.get("id") and expected is not None:
-            expected = expected.removeprefix("view:")
         if expected is not None and source["hash"] != expected:
             msg = ("source changed since selection; pending" if source.get("id") else
                    "hash does not match the cited round; pass the round_ref alone (the engine "
@@ -390,10 +382,6 @@ def _verify_citations(vault: Vault, job: dict, node, idx, records: raw.Records |
         raise write.WriteError("target provenance is incomplete; pending")
 
 
-_PROFILE_ERR = ("Use only assigned profile turns (person_refs when present). Cite profile notes only "
-                "within the active 사용자상 facet during synthesis or organization.")
-
-
 def _verify(vault: Vault, job: dict, idx=None, *, require_provenance: bool = True,
             records: raw.Records | None = None, prov_rows: list[dict] | None = None) -> dict:
     retained = False
@@ -404,8 +392,6 @@ def _verify(vault: Vault, job: dict, idx=None, *, require_provenance: bool = Tru
         p = _retained_target(vault, job["target"], idx)
         if distillation_store.has_domain_raw_violation(vault, p, job["sources"]):
             raise write.WriteError(distillation_store.DOMAIN_RAW_ERR)
-        if distillation_store.profile_violation(vault, p, job["sources"], job["key"]):
-            raise write.WriteError(_PROFILE_ERR)
         _verify_citations(vault, job, contract.parse(p), idx, records=records)
         retained = True
         _check_provenance_not_blocked(vault, job, records=records, rows=prov_rows)
@@ -515,7 +501,7 @@ def status(vault: Vault, key: str) -> dict:
 
 
 
-def claude_user_hashes(vault: Vault, sid: str, want_uuids: set[str]) -> dict[str, str]:
+def _claude_user_hashes(vault: Vault, sid: str, want_uuids: set[str]) -> dict[str, str]:
     """읽기 전용으로 Claude 대화의 원본 전사에서 각 턴 UUID의 유효 `user_sha256`을 계산한다(#442).
     `mutation_lock` 안에서 불리므로 `state_lock`은 잡지 않으며, 전사가 없으면 빈 딕셔너리를 돌려준다."""
     try:
@@ -552,7 +538,7 @@ def _fork_wanted_natives(vault: Vault, missing: list[tuple[str, str]]) -> dict[s
             by_conv.setdefault(sid, set()).add(uid)
     fork_wanted: dict[str, set[str]] = {}
     for sid, uids in by_conv.items():
-        actual = claude_user_hashes(vault, sid, uids)
+        actual = _claude_user_hashes(vault, sid, uids)
         for uid, expected_sha in actual.items():
             for other_native, usha in cand.get(uid, ()):
                 if usha == expected_sha:
@@ -821,8 +807,6 @@ class _Distilling:
                 errs.append("distillation target must be a Scope/Domain/Person node")
             elif distillation_store.has_domain_raw_violation(vault, check_target, sources):
                 errs.append(distillation_store.DOMAIN_RAW_ERR)
-            elif distillation_store.profile_violation(vault, check_target, sources, self.key):
-                errs.append(_PROFILE_ERR)
             if hub is not None:
                 wrong_parent = path.parent != resolve_in_root(vault, hub["path"]).parent
                 same_hub = stem_valid and path.stem == hub["name"]
@@ -1149,8 +1133,6 @@ def _build_covered_job(vault: Vault, key: str, binding: str, distill: dict, name
         raise write.WriteError("distillation target must be a Scope/Domain/Person node")
     if distillation_store.has_domain_raw_violation(vault, p, sources):
         raise write.WriteError(distillation_store.DOMAIN_RAW_ERR)
-    if distillation_store.profile_violation(vault, p, sources, key):
-        raise write.WriteError(_PROFILE_ERR)
     if placement.is_hub(p):
         raise write.WriteError("covered target cannot be a hub")
     node = contract.parse(p)

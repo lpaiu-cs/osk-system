@@ -25,7 +25,7 @@ from types import SimpleNamespace
 from typing import NamedTuple
 import uuid
 
-from . import contract, core, graph, person_review, placement, prose, roots, search_vectors, topology
+from . import contract, core, graph, placement, prose, roots, search_vectors, topology
 from ._portalock import lock_exclusive, lock_rw, unlock, unlock_rw
 from .core import ID_RE, TS_FMT, posix_rel, resolve_in_root
 from .vault import Vault
@@ -124,14 +124,6 @@ def tokenize(text: str) -> list[str]:
         else:
             toks += [w[i:i + 2] for i in range(len(w) - 1)] or [w]
     return toks
-
-
-def document_tokens(kind: tuple, title: str, summary, body_text: str) -> list[str]:
-    if kind == ("person", person_review.PROFILE):
-        return tokenize(f"{title} {summary}")
-    # A date-titled journal entry may only name its collection in the folder.
-    facet = kind[1] if kind[0] == "person" and len(kind) > 1 else ""
-    return tokenize(f"{title} {summary} {body_text} {facet or ''}")
 
 
 def is_corrupt_error(exc: BaseException) -> bool:
@@ -324,7 +316,7 @@ def _parse_entry(vault: Vault, idx: graph.Index, p: Path, kind: tuple, is_hub: b
         body_text = n.body if obs_start is None else n.body[:obs_start]
         vec_preview = search_vectors.doc_preview(raw_sum, n.body)
         refs = _extract_refs(n, is_hub, kind[0], obs_start)
-        toks = document_tokens(kind, stem, raw_sum, body_text)
+        toks = tokenize(f"{stem} {raw_sum} {body_text}")
         tf_map, doc_len = dict(Counter(toks)), len(toks)
     return {
         "ok": 1, "transient": False, "broken_err": None, "node_id": n.id,
@@ -343,13 +335,7 @@ def _stat_rows(vault: Vault, idx: graph.Index) -> tuple[list[tuple], list[tuple]
     plen = len(prefix)
     failed: list[tuple[Path, tuple, str]] = []
     out = []
-    hidden = person_review.review_only(vault, idx)
     for p, kind, mtime_ns, size, target, stat_sig in idx.stat_entries(failed):
-        if kind[0] == "person":
-            if p in hidden:
-                continue
-            # Only Person documents changed their searchable fields since v6.
-            stat_sig += ":person-v7"
         raw_p = str(p)
         rel = raw_p[plen:].replace("\\", "/") if raw_p.startswith(prefix) else posix_rel(p, vault.root)
         sep = rel.rfind("/")
@@ -1279,7 +1265,7 @@ class LexicalIndex:
         local: dict | None,
         weights: tuple[float, float, float, float, float],
         now: float,
-    ) -> tuple[dict[str, float], dict[str, str], dict[str, dict], tuple[str, int]]:
+    ) -> tuple[list[tuple[float, float, int, str]], dict[int, dict], tuple[str, int]]:
         query_strip = query.strip()
         title_cf = query_strip.casefold()
         unique_terms = list(dict.fromkeys(q))
@@ -1287,7 +1273,7 @@ class LexicalIndex:
             state = _read_verified_meta(db)
             token, n, total_len = state["token"], state["corpus_size"], state["total_len"]
             if n == 0:
-                return {}, {}, {}, token
+                return [], {}, token
             try:
                 term_info = _fetch_query_terms(db, unique_terms, n, state["avg_idf"])
                 postings_by_tid = _fetch_postings_by_tid(db, [tid for tid, _ in term_info.values()]) if term_info else {}
@@ -1298,18 +1284,14 @@ class LexicalIndex:
                     ):
                         cand_ids.add(did)
                 if not cand_ids:
-                    return {}, {}, {}, token
+                    return [], {}, token
                 meta = self._candidate_meta(db, cand_ids, token)
                 raw_scores = _accumulate_bm25(q, term_info, postings_by_tid, cand_ids, meta, total_len / n)
                 ranked = self._rank_candidates(
                     raw_scores, meta, query_strip, title_cf, local, weights, now, state["top_log_d"]
                 )
                 hits = self._fetch_hits_by_ids(db, [did for _, _, did, _ in ranked[:k]])
-                # Keep the paths in the same read transaction as the scores. Another
-                # process may have added documents since this Searcher's directory scan.
-                scores = {stem: score for score, _, _, stem in ranked}
-                paths = {stem: meta[did][0] for _, _, did, stem in ranked}
-                return scores, paths, {h["title"]: h for h in hits.values()}, token
+                return ranked, hits, token
             except sqlite3.OperationalError as exc:
                 msg = str(exc).lower()
                 if "no such table" in msg or "no such column" in msg:

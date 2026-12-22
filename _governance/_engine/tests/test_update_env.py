@@ -27,7 +27,7 @@ def wheel(folder):
         whl.writestr(f"{meta}/WHEEL", "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n")
         whl.writestr(f"{meta}/RECORD", "")
         for module in ("mcp/__init__", "mcp/server/__init__", "mcp/server/fastmcp", "yaml", "pydantic",
-                       "numpy", "rank_bm25", "zstandard", "psutil"):
+                       "numpy", "rank_bm25", "zstandard"):
             whl.writestr(module + ".py", "")
         if os.name == "nt":
             for name in ("tzdata", "tzdata/zoneinfo", "tzdata/zoneinfo/Asia"):

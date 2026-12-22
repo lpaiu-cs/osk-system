@@ -145,12 +145,11 @@ def validate_new_cluster(vault: Vault, dest: str, dest_dir: Path | None) -> tupl
     return top_level, list(dict.fromkeys(errs)), primary
 
 
-def new_cluster_gate(vault: Vault, dest: str, dest_dir: Path | None, doing: str,
-                     *, confirmed: bool = False) -> Path:
+def new_cluster_gate(vault: Vault, dest: str, dest_dir: Path | None, doing: str) -> Path:
     """선언되지 않은 군집 — **2단계 확인 관문** (Mechanism §6-2 3항).
 
     신설을 막지 않는다 — 규범은 군집 형성의 자동화를 기본으로 두므로(헌법
-    5조 4항·6조 5항) 여기의 일은 **한 번 묻는 것**이다. 1차 요청은 신설임을
+    5조 4항·6조 9항) 여기의 일은 **한 번 묻는 것**이다. 1차 요청은 신설임을
     알리며 거부하고, 같은 군집에 대한 재시도는 통과시킨다. 선의의 에이전트는
     오류 원인이 돌아오면 사용자 허락을 확인한 뒤 같은 요청을 다시 보낸다 —
     그 한 왕복이 관문의 전부이며, 보안 경계가 아니라 확인 지점이다.
@@ -166,7 +165,7 @@ def new_cluster_gate(vault: Vault, dest: str, dest_dir: Path | None, doing: str,
     # 부모 허브가 존재한다는 것이 그 갈래를 사용자가 안다는 증거이고, 분화는
     # 시행령 §3 7항이 권장하는 정상 행위다. 게다가 "첫 노드는 허브"가 어차피
     # 한 왕복을 만들므로, 관문까지 붙이면 왕복이 둘이 된다.
-    if not top_level or confirmed:
+    if not top_level:
         dest_dir.mkdir(parents=True, exist_ok=True)
         return dest_dir
     key = posix_rel(dest_dir, vault.root)

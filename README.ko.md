@@ -51,7 +51,7 @@
 https://raw.githubusercontent.com/lpaiu-cs/osk-system/main/docs/INSTALL-AGENT.md 를 읽고 이 기기에 osk-system을 설치해 줘. Git 설정은 해당 폴더에서만 바꾸고 동기화는 내가 요청할 때만 켜 줘.
 ```
 
-직접 설치하려면 [공식 v7.0.0 설치용 ZIP](https://github.com/lpaiu-cs/osk-system/releases/download/v7.0.0/osk-system-v7.0.0.zip)을 받아 [1단계](docs/GETTING-STARTED.ko.md#1단계-vault-만들기)를 따르세요. GitHub의 **Code → Download ZIP**은 개발용 소스 묶음입니다.
+직접 설치하려면 [공식 v6.4.4 설치용 ZIP](https://github.com/lpaiu-cs/osk-system/releases/download/v6.4.4/osk-system-v6.4.4.zip)을 받아 [1단계](docs/GETTING-STARTED.ko.md#1단계-vault-만들기)를 따르세요. GitHub의 **Code → Download ZIP**은 개발용 소스 묶음입니다.
 
 **3. 첫 작업 폴더를 여세요.** 새 대화에 **osk 활성화 확인**을 첫 메시지로 보내세요. 답변이 끝나면 **“OSK 지금 잘 돼?”**라고 물어보세요. 에이전트가 [연결을 확인](docs/INSTALL-AGENT.md#8-check-the-connection)합니다. [30초 자가 점검](docs/GETTING-STARTED.ko.md#30초-자가-점검)
 
@@ -139,8 +139,6 @@ derived-from: "[[주문 데이터 백업 시간]]"
 | **Scope** · `00_Scope/` | 주문 서버의 장애 원인, 복구 방법, 매출 집계 시각을 정한 이유 등 프로젝트별 지식 |
 | **Domain** · `00_Domain/` | 여러 프로젝트에 적용할 수 있는 장애 진단법과 재발 방지 원칙 |
 | **Person** · `00_Person/` | 사용자의 기록과 선호, 에이전트에게 맡긴 일과 그 조건 |
-
-**v7부터** 대화 검토는 한 번 겪은 일도 기억할 수 있고, 주기 검토는 여러 경험을 연결해 사용자가 무엇을 원하는지 추론합니다. 이 글도 보관함과 함께 동기화됩니다. “나에 대해 뭘 기억해? 근거도 보여 줘”라고 물어보세요. [잘못된 기억을 고치거나 사용자상 검토를 멈추는 방법](docs/UPGRADING.ko.md)
 
 ## Governance
 

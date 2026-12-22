@@ -13,7 +13,7 @@ import re
 import time
 from pathlib import Path
 
-from . import core, contract, graph, node_checks, nodefile, person_review, placement, prose, raw, routing, topology
+from . import core, contract, graph, node_checks, nodefile, placement, prose, raw, routing, topology
 from .errors import LedgerDamage
 from .vault import Vault
 
@@ -149,10 +149,6 @@ def _index(vault: Vault):
 
 
 def scope_path(vault: Vault, scope: str) -> Path:
-    if scope == f"{vault.person}/{person_review.PROFILE}":
-        if not person_review.active_profile(vault):
-            raise ValueError("Person organization requires the active 사용자상 statute")
-        return person_review.law_path(vault).parent
     if not isinstance(scope, str) or not scope or "\\" in scope:
         raise ValueError("scope must name one existing Scope or Domain cluster")
     parts = scope.split("/") if scope.startswith((vault.domain + '/')) else [vault.scope, scope]
@@ -207,8 +203,7 @@ def snapshot(vault: Vault, scope: str, idx=None) -> dict:
             issues.append(item)
     version = core.sha256_bytes(json.dumps(
         sorted((n["id"], n["path"], n["hash"]) for n in nodes), separators=(",", ":")).encode())
-    prefix = person_review.ORGANIZATION if base.parent.name == vault.person else "organization:"
-    return {"scope": scope, "key": prefix + version, "snapshot": version,
+    return {"scope": scope, "key": "organization:" + version, "snapshot": version,
             "nodes": nodes, "units": units, "clusters": clusters, "issues": issues, "references": references,
             "pending_moves": pending_moves(vault, scope, idx)}
 
@@ -423,26 +418,16 @@ def _cooling(state: dict, scope: str) -> set:
             if isinstance(at, (int, float)) and now - at < HANDOFF_SECONDS}
 
 
-def review_scopes(vault: Vault, idx, state: dict) -> set[str]:
-    names = {k[1] if k[0] == "scope" else f"{vault.domain}/{k[1]}"
-             for _, k in idx.nodes.values() if k[0] in {"scope", "domain"}}
-    names.update(p["scope"] for p in state["plans"].values())
-    profile = f"{vault.person}/{person_review.PROFILE}"
-    if person_review.active_profile(vault):
-        names.add(profile)
-    else:
-        names.discard(profile)
-    return names
-
-
 def pending(vault: Vault, scopes=None, limit: int = 3, *, idx=None, record: bool = False) -> list[dict]:
     """Caller holds the vault lock. Pending references survive missing local state."""
     if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 20:
         raise ValueError("organization limit must be 1..20")
     idx = _index(vault) if idx is None else idx
     state, jobs = load_state(vault), []
-    available = review_scopes(vault, idx, state)
-    scopes = sorted(available if scopes is None else available.intersection(scopes))
+    scopes = sorted(set(scopes if scopes is not None else
+                        [k[1] if k[0] == "scope" else (vault.domain + '/') + k[1]
+                         for _, k in idx.nodes.values() if k[0] in {"scope", "domain"}] +
+                        [p["scope"] for p in state["plans"].values()]))
     attempts = {p["scope"]: p.get("last_attempt", "") for p in state["plans"].values()}
     scopes.sort(key=lambda name: (attempts.get(name, ""), name))
     # ponytail: Scope inventories are read on maintenance, never on every write.
@@ -451,6 +436,10 @@ def pending(vault: Vault, scopes=None, limit: int = 3, *, idx=None, record: bool
         prior = next((p for p in state["plans"].values() if p["scope"] == scope), None)
         reviewed = state["reviews"].get(scope, {})
         unfinished = prior and not (reviewed.get("key") == prior["key"] and reviewed.get("outcome") == "complete")
+        if not prior and not any((k[0] == "scope" and k[1] == scope) or
+                                (k[0] == "domain" and (vault.domain + '/') + k[1] == scope)
+                                for _, k in idx.nodes.values()):
+            continue  # A raw-only capture has no knowledge organization to review yet.
         current = snapshot(vault, scope, idx)
         missing_ids = sorted({n["id"] for n in prior["nodes"]} - {n["id"] for n in current["nodes"]}) if prior else []
         if missing_ids:
@@ -648,8 +637,8 @@ def guidance(*, cli: bool = True) -> str:
             "current structure, consolidate existing entry points, or split a hub. Never split on node "
             "count alone. If organization_advice is present, check for a buildup of run logs and for "
             "content duplicated in the hub body. If observation_advice flags obs_dense, obs_unmerged or "
-            "umbrella_bloat, split independent claims. The ledger keeps the history. In # Observations "
-            "combine rounds only within a record, e.g. ``- YYYY-MM-DD · `42cf0fc0#2,5–7` — finding``. Keep the hub "
+            "umbrella_bloat, consolidate key observations using multiple coordinates and split sprawling "
+            "nodes into independent topics. The provenance ledger retains the full history. Keep the hub "
             "useful for navigating the current structure. Avoid turning it into a step-by-step report. "
             "Preserve conclusions, the conditions under which they apply, and their sources. Revise "
             "existing conclusions in place without appending a progress log each time. Cite the "
@@ -663,7 +652,7 @@ def guidance(*, cli: bool = True) -> str:
             "unresolved PE entries. You may keep a Link that represents an exploratory question if you give "
             "a reason for that specific Link. When splitting a hub, create the subcluster, its hub, and its "
             "members, then update both sides of hub_links. When creating or editing a hub, use summary (up "
-            "to 80 characters) to show how the child topics relate. Avoid generic phrases such as 'subcluster' "
+            "to 80 characters) to name specific topics the child nodes cover. Avoid generic phrases such as 'subcluster' "
             "or 'cluster overview'. If interrupted, first locate the same node by ID, then resume the "
             "remaining work. A job with missing_ids cannot be marked complete. Submit the segments you "
             "assessed as deferred. "
@@ -711,8 +700,8 @@ HOOK_GUIDANCE = (
     "raw material to nodes or hubs. This review also handles hub splits (Bylaws §3(7)). hub_tree lists the "
     "hubs for the selected scope and the number of nodes directly under each hub. Use the content to decide "
     "whether to keep the current structure, consolidate existing entry points, or split the hub. A node "
-    "count alone is insufficient grounds for a split. When creating or editing a hub, summarize how its "
-    "specific subtopics relate instead of boilerplate. Before submitting, read the latest snapshot with prefix + `plan "
+    "count alone is insufficient grounds for a split. When creating or editing a hub, use specific subtopic "
+    "terms in its summary instead of boilerplate. Before submitting, read the latest snapshot with prefix + `plan "
     "--scope <scope> --preview` and put it in after. If coverage.remaining exceeds the number of checked "
     "entries, submit outcome=deferred and record the next target (node ID, section, and question) in "
     "reason. Send {key, after, scope, outcome: complete|deferred, reason, checked: [{unit, reason}], "

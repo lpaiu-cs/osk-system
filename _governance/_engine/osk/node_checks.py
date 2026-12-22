@@ -314,8 +314,8 @@ def observation_signals(vault: Vault, path: Path, body: str, records: raw.Record
         "signals": signals, "obs_lines": obs_lines, "main_prose_chars": main_chars,
         "instruction": (
             "Consider consolidating or splitting the observation section. There is no hard limit. The "
-            "provenance ledger preserves the full history. Combine related rounds from the same record "
-            "on one line and split independent claims into separate nodes."
+            "provenance ledger preserves the full history. Combine adjacent or duplicate observations using "
+            "multiple coordinates and split oversized claims into independent nodes."
         ),
     }
     if unmerged > 0:

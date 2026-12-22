@@ -163,7 +163,7 @@ scope 기억으로 남기고, 그 노드에 필요한 턴만 인용한다.
 **예제 보관함 준비.** Git, Python 3.11 이상, 로그인한 Claude Code CLI가 필요하다. 평소 쓰는 프로젝트 바깥 폴더에서 실행한다.
 
 ```sh
-git clone --depth 1 --branch v7.0.0 https://github.com/lpaiu-cs/osk-system.git osk-demo
+git clone --depth 1 --branch v6.4.4 https://github.com/lpaiu-cs/osk-system.git osk-demo
 cd osk-demo
 ```
 
@@ -226,7 +226,7 @@ claude --setting-sources project --strict-mcp-config --mcp-config demo-mcp.json
 
 ## 1단계: vault 만들기
 
-[공식 v7.0.0 설치용 ZIP](https://github.com/lpaiu-cs/osk-system/releases/download/v7.0.0/osk-system-v7.0.0.zip)을 받는다.
+[공식 v6.4.4 설치용 ZIP](https://github.com/lpaiu-cs/osk-system/releases/download/v6.4.4/osk-system-v6.4.4.zip)을 받는다.
 GitHub의 **Code → Download ZIP**과 **Source code**는 개발용 소스 묶음이다.
 [릴리스 페이지](https://github.com/lpaiu-cs/osk-system/releases)에서 더 새 판의
 `osk-system-<태그>.zip`을 받았다면 2단계에서도 같은 태그를 쓴다.
@@ -254,7 +254,7 @@ GitHub의 **Code → Download ZIP**과 **Source code**는 개발용 소스 묶�
 
    ```bash
    git add -A
-   git commit -m "Initialize osk-system v7.0.0"
+   git commit -m "Initialize osk-system v6.4.4"
    git log -1 --oneline
    ```
 
@@ -317,19 +317,19 @@ $env:PYTHONPATH = "_governance\_engine"
 이제 릴리스 기준선을 기록한다. 갓 clone한 저장소에는 파일이 어느 릴리스에서 왔는지
 기록이 없다. 이것을 기록해 두어야 이후의 갱신이 릴리스 파일과 로컬 수정을 구별한다.
 갱신기는 대조하려고 GitHub에서 릴리스를 내려받는다.
-설치하려는 판본과 보관함 `release.json`의 판본이 같은지 확인하고 예시의 `v7.0.0`을
+설치하려는 판본과 보관함 `release.json`의 판본이 같은지 확인하고 예시의 `v6.4.4`을
 그 판본으로 바꾼다. `--apply`를 빼면 통치 구획(`_governance`)을 포함한 변경을 미리 본다.
 
 macOS/Linux:
 
 ```bash
-.venv/bin/python -m osk.update --to v7.0.0 --apply
+.venv/bin/python -m osk.update --to v6.4.4 --apply
 ```
 
 Windows (PowerShell):
 
 ```powershell
-.venv\Scripts\python.exe -m osk.update --to v7.0.0 --apply
+.venv\Scripts\python.exe -m osk.update --to v6.4.4 --apply
 ```
 
 새 설치에서 릴리스와 내용이 같은 파일은 `rebaseline`에 올라가고 기준선만 기록된다.
@@ -367,7 +367,7 @@ git commit -m "Record osk release baseline"
 ```
 
 **확인:** `.venv/bin/python -m osk.update`의 `current`가 선택한 버전을 가리킨다
-(위 예제에서는 `v7.0.0`).
+(위 예제에서는 `v6.4.4`).
 Windows에서는 `.venv\Scripts\python.exe -m osk.update`를 쓴다. `git status`는
 깨끗하다. `osk.cli status`가 `"protected_regions": {"_governance": "clean"}`을
 보여 준다.
@@ -956,11 +956,6 @@ $env:SYNC_ENABLED = "1"
   `Unregister-ScheduledTask -TaskName osk-sync-daemon`을 실행한다.
 
 ## 백그라운드 fork 검토
-
-v7부터 기존 대화 검토에서 사용자에 관해 알게 된 점도 기록할 수 있다. 별도 설정은 필요 없다.
-주기 검토가 여러 경험을 종합한다. 이 글도 보관함의 동기화 설정을 따른다.
-“나에 대해 뭘 기억해?”라고 묻거나 “나에 대한 분석을 멈춰 줘”라고 요청할 수 있다.
-[기억의 근거 확인과 정정, 중지와 재개](UPGRADING.ko.md)
 
 Claude Code와 대화형 Codex CLI에서 백그라운드 검토를 켜면
 Stop 훅이 성공한 최종 답변 9회마다 대화의 숨은 일회성 *fork*를 띄운다. fork는 원래
