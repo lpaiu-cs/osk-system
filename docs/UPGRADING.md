@@ -19,6 +19,10 @@ is not UTF-8, such as Korean Windows (code page 949).
   restores both.
 - When a note with such a name conflicted during sync, conflict markers stayed in
   the note. They may have been committed and sent to your other devices.
+- If the path to your vault contained such characters, sync setup refused it, saying
+  that the vault was not the root of the Git repository.
+- The recovery script for interrupted updates could fail while printing its result,
+  after it had already restored the files.
 
 If you use sync on such a device, ask your agent after the update to **“Find notes
 that still contain conflict markers starting with `<<<<<<<`.”** OSK does not remove
@@ -29,6 +33,10 @@ Updates now report that installation is complete as soon as the files are in pla
 sync has restarted, before the vault is checked. Approval also skips unrelated work
 records. The updater already on your device runs the step from v7.0.0 to v7.0.1, so
 later updates get the full benefit.
+
+Support for v2.1.x has ended. Adopting a vault from that version with `--adopt`, or
+recovering an adoption that was interrupted, is no longer supported. Vaults from
+v2.2.0 or later are not affected.
 
 ## From v6 to v7.0.0
 
