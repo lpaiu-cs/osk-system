@@ -18,8 +18,7 @@ remaining markers and leaves the updated files intact (roll-forward). If the
 backup is missing or corrupted, recovery stops without deleting anything (fail-closed).
 """
 from __future__ import annotations
-import argparse, errno, hashlib, json, os, shutil, stat, subprocess, sys, tempfile
-from contextlib import contextmanager
+import argparse, errno, hashlib, json, os, shutil, stat, sys, tempfile
 from pathlib import Path
 
 try:
@@ -29,7 +28,7 @@ except ModuleNotFoundError:          # Windows
     import msvcrt
     _WINDOWS = True
 
-# 아래 잠금·fsync·경로 규율은 엔진(osk/_portalock.py·osk/core.py·osk/update_txn.py·osk/daemon_control.py)과 **의도적으로
+# 아래 잠금·fsync·경로 규율은 엔진(osk/_portalock.py·osk/core.py·osk/update_txn.py)과 **의도적으로
 # 중복**된다. 이 스크립트의 존재 이유가 "엔진이 반쯤 교체돼 import가 깨져도 복구가
 # 성립한다"이므로, 엔진을 import해 규율을 공유할 수 없다.
 
@@ -50,39 +49,20 @@ def _unlock(f) -> None:
         msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
 
 
-def _lock_path(root: Path, name: str) -> Path:
-    """sync_daemon._lock_path와 같은 자리 — 추적 트리 밖."""
-    try:
-        r = subprocess.run(["git", "-C", str(root), "rev-parse",
-                            "--git-common-dir"], capture_output=True,
-                           text=True, timeout=10)
-        if r.returncode == 0 and r.stdout.strip():
-            d = Path(r.stdout.strip())
-            if not d.is_absolute():
-                d = root / d
-            if d.is_dir():
-                return d / name
-    except Exception:  # noqa: BLE001 — 격리: git에 묻지 못하면 아래의 대체 자리를 쓴다
-        pass
+def _mutation_lock_path(root: Path) -> Path:
+    """core.local_lock_path와 같은 자리. 연결 작업 폴더들도 한 변경 잠금을 쓴다."""
+    git = root / ".git"
+    if git.is_file():
+        head = git.read_text(encoding="utf-8").strip()
+        if head.startswith("gitdir:"):
+            git = (root / head.removeprefix("gitdir:").strip()).resolve()
+            common = git / "commondir"
+            if common.is_file():
+                git = (git / common.read_text(encoding="utf-8").strip()).resolve()
+    if git.is_dir():
+        return git / "osk-mutation.lock"
     key = hashlib.sha256(str(root).encode("utf-8")).hexdigest()[:16]
-    return Path(tempfile.gettempdir()) / f"{name.rsplit('.', 1)[0]}-{key}.lock"
-
-
-@contextmanager
-def _exclusive(path: Path, busy: str):
-    f = open(path, "w")
-    ok = False
-    try:
-        try:
-            _lock(f)
-            ok = True
-        except OSError:
-            raise RuntimeError(busy)
-        yield
-    finally:
-        if ok:
-            _unlock(f)
-        f.close()
+    return Path(tempfile.gettempdir()) / f"osk-mutation-{key}.lock"
 
 
 def _fsync_dir(d: Path) -> None:
@@ -244,18 +224,20 @@ def main(argv=None) -> int:
         Path(__file__).resolve().parent.parent.parent.parent
     if not a.apply:
         return _report(root)
-    # 복구도 working tree를 바꾼다 — update·데몬과 같은 잠금 순서
-    # (싱글턴 → mutation)로 상호배제한다. 크래시 뒤 service manager가 구 데몬을
-    # 되살린 환경에서도 데몬이 half-applied를 커밋하지 못하게 한다.
-    try:
-        with _exclusive(_lock_path(root, "osk-sync.lock"),
-                        "The sync daemon is running — stop it before starting recovery"),\
-                _exclusive(_lock_path(root, "osk-mutation.lock"),
-                           "Another update or recovery is in progress — retry shortly"):
+    # 데몬도 작업 파일을 바꿀 때 이 잠금을 잡고, 미완료 업데이트가 있으면 건너뛴다.
+    with _mutation_lock_path(root).open("w") as lock:
+        try:
+            _lock(lock)
+        except OSError:
+            print("[Aborted] The vault is being modified. Retry shortly.", file=sys.stderr)
+            return 2
+        try:
             return _recover(root)
-    except RuntimeError as e:
-        print(f"[Aborted] {e}", file=sys.stderr)
-        return 2
+        except RuntimeError as e:
+            print(f"[Aborted] {e}", file=sys.stderr)
+            return 2
+        finally:
+            _unlock(lock)
 
 
 def _report(root: Path) -> int:

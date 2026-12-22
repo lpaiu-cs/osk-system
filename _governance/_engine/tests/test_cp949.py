@@ -23,7 +23,7 @@ import psutil
 
 ENGINE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ENGINE))
-from osk import conversation_capture, validate
+from osk import conversation_capture, daemon_control, sync_status, update_txn, validate
 from osk.vault import Vault
 
 HOOKS = ENGINE / "scripts" / "hooks"
@@ -217,6 +217,30 @@ class Cp949Tests(unittest.TestCase):
             git(repo, "worktree", "add", "-q", str(repo.parent / "wt"))
             return repo.parent / "wt"
         self.codex_turn_is_kept("user", PROJECT, linked)
+
+    def test_recovery_blocks_on_a_writer_but_not_an_idle_daemon(self):
+        device = Device(self, "user", "vault")
+        repo = device.repository("기록")  # UTF-8 bytes also decode as CP949, to a different path.
+        wt = device.home / "linked"
+        git(repo, "worktree", "add", "--detach", "-q", str(wt))
+        vault = Vault.open(wt)
+        target = wt / "example.txt"
+        target.write_bytes(b"before")
+        update_txn.txn_begin(vault, "test", "v7.0.1", [target.name])
+        target.write_bytes(b"during")
+        recover = (ENGINE / "scripts/recover.py", "--root", wt, "--apply")
+
+        with daemon_control.exclusive(daemon_control.sync_lock_path(vault), "writer"):
+            blocked = device.run(*recover)
+            self.assertEqual(blocked.returncode, 2, blocked.stderr)
+            self.assertEqual(target.read_bytes(), b"during")
+            self.assertTrue(vault.update_manifest.exists())
+
+        with daemon_control.exclusive(sync_status.lock_path(wt), "daemon"):
+            done = device.run(*recover)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(target.read_bytes(), b"before")
+            self.assertFalse(vault.update_manifest.exists())
 
     def test_antigravity_review_may_read_its_tool_schemas(self):
         for user in ("user", USER):
