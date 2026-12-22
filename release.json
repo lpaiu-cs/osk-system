@@ -1,6 +1,6 @@
 {
  "version": "v7.0.1",
- "at": "2026-12-22T22:02:41+09:00",
+ "at": "2026-12-22T22:08:16+09:00",
  "files": {
   ".gitattributes": "sha256:6444a2b42e039c1892d904816251b9c4b48a1e367b8fa709c56d9346b235f57b",
   ".github/ISSUE_TEMPLATE/bug_report.md": "sha256:f452f455c347c2b2c3ea4511a62eafb571b341f520fa6b7f254f918432c43fb0",
@@ -57,7 +57,7 @@
   "_governance/_engine/osk/distillation.py": "sha256:cace9087f9af8bd160a773181334627d14ac65aaa1133d948fa1343d429b8538",
   "_governance/_engine/osk/distillation_store.py": "sha256:7246266160685bdca07b63adb872a4a3f492a0d7db1c8cb7abb2210876152181",
   "_governance/_engine/osk/doctor.py": "sha256:da0430e2ca94128942117176662b665c7e924e1c4c3e3b1bf3870b960bec9358",
-  "_governance/_engine/osk/env_boot.py": "sha256:b2e551b61d6582fc162aa735b8e6bb97d832abfa3b1fa0c86c77fb4f861a0222",
+  "_governance/_engine/osk/env_boot.py": "sha256:d3b8706ddd56946d7756543791ec1ca8c021c8d6f6b89b2a0a8fbf312aba6f5f",
   "_governance/_engine/osk/epoch.py": "sha256:f82a46fc444e3413293308e27baa80e86428a6c24b2cf2db866b4308359e26d1",
   "_governance/_engine/osk/errors.py": "sha256:8c41fe5ac68eac4fb9ddd5c4a1dabfc3e5dd0afe4ae72f8e371d6de9b420d23a",
   "_governance/_engine/osk/evictions.py": "sha256:4442da37ba7085a3307af31bce4a69352a333f465cf86de9cc1c058ea812af65",
@@ -204,7 +204,7 @@
   "_governance/_engine/tests/test_adversarial.py": "sha256:0eaae8415b510a761633bbbadf64a397f81c882be4eece58768781c1c322e394",
   "_governance/_engine/tests/test_architecture.py": "sha256:fda8d68a9f3d9934ee4a4aa840c32667897cb943e111868f16565a88f0f44b47",
   "_governance/_engine/tests/test_codex_forks.py": "sha256:e518690179bbc4416411af46a07d1ea2e20dec8b68309037bcf490561ac6ed51",
-  "_governance/_engine/tests/test_cp949.py": "sha256:1889cc8fefd37ae340310321d7cc687d29ce43665a4aef1ca8d4d170b99356a3",
+  "_governance/_engine/tests/test_cp949.py": "sha256:bf9208cc57f4cbcd9b3c92ea09b51f33fbd04e4b1eb967149b8def79b8684155",
   "_governance/_engine/tests/test_distillation.py": "sha256:64df845275fc72e61d2501d4f76863bceb0661220ed08d2cbc685e5800f6dbad",
   "_governance/_engine/tests/test_growth.py": "sha256:3d6247af29c062cf6baf45142291c4c412c7a6a3a48bfcde09bcf710aa8c7d15",
   "_governance/_engine/tests/test_growth_daily.py": "sha256:f6099ef3e5b03613cdb0b3146bdf1802df7406b6f8d42c007c556adfeefbcd8f",
