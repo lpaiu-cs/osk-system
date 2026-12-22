@@ -278,7 +278,7 @@ def _scope_cursors(vault: Vault, s: dict):
         if candidate == probe:
             continue
         try:
-            data = json.loads(candidate.read_text(encoding="utf-8"))
+            data = conversation_state.read_cursor(candidate)
             if data.get("harness") != "claude" or data.get("root") != s["root"]:
                 continue
             owner = conversation_state.load_state(vault, candidate, "claude", data["conversation_id"])
@@ -1373,7 +1373,7 @@ def recent_transcript(vault: Vault, harness: str) -> str | None:
             continue                     # 그 사이 사라진 상태
     for _, p in sorted(dated, reverse=True):
         try:
-            s = json.loads(p.read_text(encoding="utf-8"))
+            s = conversation_state.read_cursor(p)
         except (OSError, ValueError):
             continue
         path = s.get("transcript_path") if isinstance(s, dict) and s.get("harness") == harness else None

@@ -1043,6 +1043,41 @@ def test_ledger_read_waits_out_append_lock():
         check("0.3초 쥔 잠금을 기다린 lock_exclusive는 0.9초 안에 얻는다", waited < 0.9, f"{waited:.2f}s")
 
 
+# os.replace가 새 파일을 제자리에 두는 순간처럼, 삭제 권한을 연 핸들로 파일을 쥔다.
+_REPLACING = ("import _winapi, sys, time\n"
+              "h = _winapi.CreateFile(sys.argv[1], 0x10000, 7, 0, 3, 0, 0); print('HOLDING', flush=True)\n"
+              "time.sleep(0.4); _winapi.CloseHandle(h)\n")
+
+
+def test_state_read_waits_out_replacement():
+    """분리 작업자가 상태 파일을 교체하는 순간과 겹친 훅의 읽기는 PermissionError였다. 입력 훅은 안내를 잃고
+    종료 훅은 답변 포착을 시작하지 못했다. 잠금 없이 읽는 대화 커서와 조직 상태는 `core.read_shared`로 기다린다."""
+    if os.name != "nt":
+        skip("상태 읽기가 교체 중인 파일을 기다린다", "Windows 공유 위반 전용")
+        return
+    from osk import conversation_state, organization
+    vault = VAULT
+    cursor = conversation_state.state_path(vault, "codex", "replaced-while-read")
+    blank = conversation_state.load_state(vault, cursor, "codex", "replaced-while-read")
+    reads = (("대화 커서", cursor, blank, lambda: conversation_state.load_state(vault, cursor, "codex", "replaced-while-read")),
+             ("조직 상태", organization._state_path(vault), {"version": 1, "plans": {}, "reviews": {}},
+              lambda: organization.load_state(vault)))
+    for name, path, state, read in reads:
+        before = path.read_bytes() if path.exists() else None
+        path.write_text(json.dumps(state), encoding="utf-8")
+        try:
+            proc = subprocess.Popen([sys.executable, "-c", _REPLACING, str(path)], stdout=subprocess.PIPE, text=True)
+            proc.stdout.readline()
+            try:
+                got = read()
+            except PermissionError as e:
+                got = e
+            proc.wait()
+            check(f"교체 중인 {name}의 읽기는 기다렸다가 내용을 돌려준다", got == state, repr(got)[:300])
+        finally:
+            path.unlink() if before is None else path.write_bytes(before)
+
+
 def test_ledger_damage_is_a_kind():
     """대장의 손상은 형으로 말한다(코드 규범 7항). 읽지 못한 것(`OSError`)과도, 거부(`ValueError`)와도 다른
     형이고, 대장을 기록으로 해석하지 못하는 길은 모두 그 형으로 오른다 — 받는 쪽이 문구를 읽지 않게 한다."""

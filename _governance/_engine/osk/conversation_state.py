@@ -30,13 +30,18 @@ def state_path(vault: Vault, harness: str, conversation_id: str) -> Path:
     return core.local_lock_path(f"osk-integration-{root_key}-{key}.json", vault.root).with_suffix(".json")
 
 
+def read_cursor(p: Path) -> dict:
+    """Read a cursor file. Hooks read it without the lock, while a detached worker may be replacing it."""
+    return json.loads(core.read_shared(p))
+
+
 def inventory(vault: Vault) -> list[dict]:
     """Read this vault's local cursors. Never convert unreadable history to zero activity."""
     probe = state_path(vault, "claude", "inventory")
     prefix = "-".join(probe.name.split("-")[:3]) + "-"
     states = []
     for path in sorted(p for p in probe.parent.iterdir() if p.match(prefix + "*.json")):
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = read_cursor(path)
         if path != state_path(vault, data["harness"], data["conversation_id"]):
             raise ValueError(f"integration state filename identity mismatch: {path.name}")
         states.append(validate_state(vault, data, data["harness"], data["conversation_id"]))
@@ -76,7 +81,7 @@ def load_state(vault: Vault, p: Path, harness: str, sid: str) -> dict:
                 "reviewed_prompt_count": 0, "snapshots": {}, "reviews": [],
                 "capture_pending": False, "capture_error": None,
                 "native_fingerprint": None, "coverage": None}
-    s = json.loads(p.read_text(encoding="utf-8"))
+    s = read_cursor(p)
     return validate_state(vault, s, harness, sid)
 
 
@@ -171,7 +176,7 @@ def cursors(vault: Vault):
     probe, root = state_path(vault, "claude", "probe"), str(vault.root.resolve())
     for p in probe.parent.glob("-".join(probe.name.split("-")[:3]) + "-*.json"):
         try:
-            s = json.loads(p.read_text(encoding="utf-8"))
+            s = read_cursor(p)
             if s.get("root") == root:
                 yield validate_state(vault, s, s["harness"], s["conversation_id"]), p.stat().st_mtime
         except (OSError, ValueError, KeyError):
