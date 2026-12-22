@@ -578,7 +578,8 @@ class Synthesis(unittest.TestCase):
             self.assertFalse(self.pending())
 
         record = raw.raw_file(v, raw.parse_ref(refs[0])[0])
-        record.write_bytes(record.read_bytes().replace(b"Next trip?", b"My colleague's trip?"))
+        first = record.read_bytes()
+        record.write_bytes(first.replace(b"Next trip?", b"My colleague's trip?"))
         distillation.record_covered(v, dict(spec, key="correction"), "First trip")
         job, = self.pending()
         self.assertEqual(job["changes"][0]["latest_citation"], refs[0])
@@ -590,6 +591,14 @@ class Synthesis(unittest.TestCase):
         self.assertFalse(self.pending())
         with mock.patch.object(provenance, "read_rows", return_value=merged):
             self.assertFalse(self.pending())
+
+        record.write_bytes(first)
+        distillation.record_covered(v, dict(spec, key="restore"), "First trip")
+        restored, = self.pending()
+        self.assertNotEqual(restored["snapshot"], job["snapshot"])
+        self.assertFalse(self.ack(self.plan(restored), "no_value")["errors"])
+        distillation.record_covered(v, dict(spec, key="repeat-restore"), "First trip")
+        self.assertFalse(self.pending())
 
     def test_checkpoint_and_explicit_revisit(self):
         plan = self.plan(self.job)

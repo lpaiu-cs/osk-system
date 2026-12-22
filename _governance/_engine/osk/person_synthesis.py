@@ -41,9 +41,21 @@ def _digest(value) -> str:
     return core.sha256_bytes(json.dumps(value, sort_keys=True).encode()).split(":")[-1]
 
 
-def _state(node, turns: dict) -> dict:
-    evidence = sorted((ref, h) for ref, turn in turns.items() for h in turn["hashes"])
-    return {"text": prose.main_prose_digest(node.body), "evidence": _digest(evidence)}
+def _state(idx, node, turns: dict) -> dict:
+    evidence = []
+    for ref, turn in turns.items():
+        hashes = turn["hashes"]
+        evidence.extend((ref, h) for h in hashes)
+        if len(hashes) > 1:
+            # A correction can restore an earlier version. Consult the saved round
+            # only to distinguish versions already cited at this coordinate.
+            try:
+                current = distillation_store.resolve_source(idx.vault, ref, idx)["hash"]
+            except (OSError, ValueError):
+                continue
+            if current in hashes:
+                evidence.append((ref, current, "current"))
+    return {"text": prose.main_prose_digest(node.body), "evidence": _digest(sorted(evidence))}
 
 
 def _reviewed(rows: list[dict]) -> tuple[dict, dict]:
@@ -65,7 +77,7 @@ def pending(vault: Vault, idx: graph.Index, rows: list[dict], *, requested: bool
         return []
     for node, turns in observations:
         before = seen.get(node.id)
-        state = _state(node, turns)
+        state = _state(idx, node, turns)
         if not before and person_review.is_inference(node, turns):
             continue
         item = {"id": node.id, "title": node.path.stem, "summary": node.meta["summary"],
