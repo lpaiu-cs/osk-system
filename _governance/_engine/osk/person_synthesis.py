@@ -42,7 +42,7 @@ def _digest(value) -> str:
 
 
 def _state(node, turns: dict) -> dict:
-    evidence = sorted((ref, event["source_hash"]) for ref, event in turns.items())
+    evidence = sorted((ref, h) for ref, turn in turns.items() for h in turn["hashes"])
     return {"text": prose.main_prose_digest(node.body), "evidence": _digest(evidence)}
 
 
@@ -70,14 +70,14 @@ def pending(vault: Vault, idx: graph.Index, rows: list[dict], *, requested: bool
             continue
         item = {"id": node.id, "title": node.path.stem, "summary": node.meta["summary"],
                 "change": "new" if not before else "revised"}
-        latest = max(turns, key=lambda ref: turns[ref]["at"] or "", default=None)
         when = str(node.meta["updated"]).replace(" ", "T", 1)[:16]
         if before == state:
             if requested:
                 earlier.append((when, node.id, state, dict(item, change="revisit")))
             continue
-        if latest and (not before or state["evidence"] != before["evidence"]):
-            event = turns[latest]
+        if turns and (not before or state["evidence"] != before["evidence"]):
+            latest = max(turns, key=lambda ref: turns[ref]["event"]["at"] or "")
+            event = turns[latest]["event"]
             when = max(when, event["at"] or "")
             item["latest_citation"] = latest
             if event.get("covered_by"):

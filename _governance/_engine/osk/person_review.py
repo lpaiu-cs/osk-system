@@ -94,15 +94,17 @@ def observations(idx: graph.Index):
         node = idx.node(path)
         if contract.validate(node):
             continue
-        # Keep one experience per turn, but retain the version that was cited.
+        # A union merge can interleave citations of different versions of one turn.
         turns = {}
-        for event in events.get(node.id, ()):
-            if event["status"] == "active":
-                for source in event["sources"]:
-                    if "#" in source["ref"]:
-                        ref = source["ref"]
-                        if ref not in turns or turns[ref]["source_hash"] != source["hash"]:
-                            turns[ref] = {**event, "source_hash": source["hash"]}
+        active = (e for e in events.get(node.id, ()) if e["status"] == "active")
+        for event in sorted(active, key=lambda e: (e["at"] or "", e["event_id"])):
+            for source in event["sources"]:
+                if "#" not in source["ref"]:
+                    continue
+                turn = turns.setdefault(source["ref"], {"hashes": set()})
+                if source["hash"] not in turn["hashes"]:
+                    turn["hashes"].add(source["hash"])
+                    turn["event"] = event
         yield node, turns
 
 

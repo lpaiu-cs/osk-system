@@ -11,7 +11,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from osk import (contract, conversation_capture, conversation_cite, conversation_review, core, distillation, graph, growth,
                  growth_ledger, growth_plan, growth_reviews, integration, person_review, person_setup,
-                 person_synthesis, raw, rechecks, search, update_state, validate, write)
+                 person_synthesis, provenance, raw, rechecks, search, update_state, validate, write)
 from osk.vault import Vault
 
 
@@ -582,9 +582,14 @@ class Synthesis(unittest.TestCase):
         distillation.record_covered(v, dict(spec, key="correction"), "First trip")
         job, = self.pending()
         self.assertEqual(job["changes"][0]["latest_citation"], refs[0])
+        merged = list(reversed(provenance.read_rows(v)))
+        with mock.patch.object(provenance, "read_rows", return_value=merged):
+            self.assertEqual(self.pending(), [job])
         self.assertFalse(self.ack(self.plan(job), "no_value")["errors"])
         distillation.record_covered(v, dict(spec, key="repeat"), "First trip")
         self.assertFalse(self.pending())
+        with mock.patch.object(provenance, "read_rows", return_value=merged):
+            self.assertFalse(self.pending())
 
     def test_checkpoint_and_explicit_revisit(self):
         plan = self.plan(self.job)
