@@ -12,6 +12,7 @@ from . import (cluster_gate, contract, conversation_capture, conversation_state,
 from .vault import Vault
 
 HUB = "# 사용자상\n\n사용자의 경험과 선택에 관한 관측과 그로부터 형성한 이해."
+_PENDING_HUB = HUB + "\n\n<!-- osk:initializing-profile -->"
 
 
 def default_law(since: str = "") -> str:
@@ -58,23 +59,34 @@ def _eligible_refs(vault: Vault, job: dict, since: str) -> list[str]:
     return [ref for ref, turn in ids.items() if turn in times and times[turn] >= cutoff]
 
 
-def _create_locked(vault: Vault, since: str) -> None:
+def _unfinished_hub(folder: Path) -> bool:
+    hub = folder / (person.PROFILE + ".md")
+    return hub.is_file() and contract.parse(hub).body.strip() == _PENDING_HUB
+
+
+def _ensure_locked(vault: Vault, law: Path) -> None:
     name = person.PROFILE
     space = f"{vault.person}/{name}"
-    folder = vault.root / space
+    folder = law.parent
+    if folder.name != name:
+        return
     if core.resolve_in_root(vault, folder) != folder:
         raise ValueError("Profile folder resolves outside its designated location")
-    law = name + "-law"
-    text = default_law(since)
+    resume = _unfinished_hub(folder)
+    if law.exists() and not resume:
+        return
     idx = graph.Index(vault)
-    if idx.locate(name) or idx.locate(law):
-        raise ValueError("Profile hub or statute title already in use")
-    # Bylaws §4(3) supplies the confirmation for this one top-level cluster.
-    cluster_gate.new_cluster_gate(vault, space, folder, "Default profile", confirmed=True)
-    hub = write.create_node_locked(vault, name, "사용자의 경험과 선택, 행동과 욕구에 관한 이해",
-                                   HUB, "agent", space=space, _idx=idx)
-    write.create_node_locked(vault, law, "사용자상 검토의 범위와 원칙", text, "agent", space=space, _idx=idx)
-    write.update_node_locked(vault, name, body=f"{HUB}\n\n- [[{law}]]\n", expect_hash=hub["new_hash"], _idx=idx)
+    if not resume:
+        if idx.locate(name) or idx.locate(law.stem):
+            raise ValueError("Profile hub or statute title already in use")
+        # Bylaws §4(3) supplies the confirmation for this one top-level cluster.
+        cluster_gate.new_cluster_gate(vault, space, folder, "Default profile", confirmed=True)
+        write.create_node_locked(vault, name, "사용자의 경험과 선택, 행동과 욕구에 관한 이해",
+                                 _PENDING_HUB, "agent", space=space, _idx=idx)
+    if not law.exists():
+        write.create_node_locked(vault, law.stem, "사용자상 검토의 범위와 원칙",
+                                 default_law(_install_time(vault)), "agent", space=space, _idx=idx)
+    write.update_node_locked(vault, name, old_text=_PENDING_HUB, new_text=f"{HUB}\n\n- [[{law.stem}]]", _idx=idx)
 
 
 def review_start(vault: Vault) -> str | None:
@@ -87,7 +99,7 @@ def review_start(vault: Vault) -> str | None:
             lines = person.declaration(law, contract.parse(law).body).splitlines()
             return lines[1].removeprefix(person.SINCE) if len(lines) > 1 and lines[1].startswith(person.SINCE) else ""
         folder = vault.root / vault.person / person.PROFILE
-        if folder.exists() and (any(folder.iterdir()) or person.legacy_review(vault)):
+        if folder.exists() and (person.legacy_review(vault) or (any(folder.iterdir()) and not _unfinished_hub(folder))):
             raise ValueError("Existing profile folder without a statute")
         return _install_time(vault)
     except (OSError, ValueError) as exc:
@@ -130,8 +142,7 @@ def prepare_locked(vault: Vault, planned: dict) -> str:
     if not job.get("person_refs"):
         return ""
     try:
-        if not person.law_path(vault).exists():
-            _create_locked(vault, _install_time(vault))
+        _ensure_locked(vault, person.law_path(vault))
         return person.job_key(vault, planned)
     except (OSError, ValueError) as exc:
         logging.getLogger(__name__).warning("Skipping profile review (%s)", exc)

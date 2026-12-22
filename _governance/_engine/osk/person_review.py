@@ -94,13 +94,15 @@ def observations(idx: graph.Index):
         node = idx.node(path)
         if contract.validate(node):
             continue
-        # A second ledger event for the very same turn isn't a second experience.
+        # Keep one experience per turn, but retain the version that was cited.
         turns = {}
         for event in events.get(node.id, ()):
             if event["status"] == "active":
                 for source in event["sources"]:
                     if "#" in source["ref"]:
-                        turns.setdefault(source["ref"], event)
+                        ref = source["ref"]
+                        if ref not in turns or turns[ref]["source_hash"] != source["hash"]:
+                            turns[ref] = {**event, "source_hash": source["hash"]}
         yield node, turns
 
 

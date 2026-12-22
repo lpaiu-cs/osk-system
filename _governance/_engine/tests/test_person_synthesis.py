@@ -83,6 +83,27 @@ class Defaults(unittest.TestCase):
         self.assertTrue(self.prepare())
         self.assertEqual(law.read_bytes(), changed)
 
+    def test_interrupted_default_resumes_at_the_missing_step(self):
+        hub = self.folder / "사용자상.md"
+        law = self.folder / "사용자상-law.md"
+        create = write.create_node_locked
+        def interrupt(vault, name, *args, **kwargs):
+            if name == law.stem:
+                raise OSError("interrupted before statute")
+            return create(vault, name, *args, **kwargs)
+        with mock.patch.object(write, "create_node_locked", interrupt):
+            self.assertFalse(self.prepare())
+        hub_id = contract.parse(hub).id
+        self.assertFalse(law.exists())
+        with mock.patch.object(write, "update_node_locked", side_effect=OSError("interrupted before link")):
+            self.assertFalse(self.prepare())
+        self.assertEqual(contract.parse(hub).id, hub_id)
+        statute = law.read_bytes()
+        self.assertTrue(self.prepare())
+        self.assertEqual(contract.parse(hub).id, hub_id)
+        self.assertEqual(contract.parse(hub).body.count("[[사용자상-law]]"), 1)
+        self.assertEqual(law.read_bytes(), statute)
+
     def test_corrected_profile_citation_survives_transcript_loss(self):
         v = self.v
         core.ledger_append(update_state.journal_path(v), dict(kind="done", version="v7.0.0", at="2026-12-20T00:00:00Z"))
@@ -555,6 +576,15 @@ class Synthesis(unittest.TestCase):
                 self.assertEqual(change["change"], "additional citation")
                 self.assertFalse(self.ack(self.plan(job), "no_value")["errors"])
             self.assertFalse(self.pending())
+
+        record = raw.raw_file(v, raw.parse_ref(refs[0])[0])
+        record.write_bytes(record.read_bytes().replace(b"Next trip?", b"My colleague's trip?"))
+        distillation.record_covered(v, dict(spec, key="correction"), "First trip")
+        job, = self.pending()
+        self.assertEqual(job["changes"][0]["latest_citation"], refs[0])
+        self.assertFalse(self.ack(self.plan(job), "no_value")["errors"])
+        distillation.record_covered(v, dict(spec, key="repeat"), "First trip")
+        self.assertFalse(self.pending())
 
     def test_checkpoint_and_explicit_revisit(self):
         plan = self.plan(self.job)

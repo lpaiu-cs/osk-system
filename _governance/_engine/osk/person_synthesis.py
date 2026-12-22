@@ -42,7 +42,8 @@ def _digest(value) -> str:
 
 
 def _state(node, turns: dict) -> dict:
-    return {"text": prose.main_prose_digest(node.body), "evidence": _digest(sorted(turns))}
+    evidence = sorted((ref, event["source_hash"]) for ref, event in turns.items())
+    return {"text": prose.main_prose_digest(node.body), "evidence": _digest(evidence)}
 
 
 def _reviewed(rows: list[dict]) -> tuple[dict, dict]:
