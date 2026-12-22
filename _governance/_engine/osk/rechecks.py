@@ -502,7 +502,7 @@ def _partition(vault: Vault, idx, growth_rows: list[dict] | None, *, include=Non
         _mark_reports(vault, [item for item, _ in raw], idx, lc, growth_rows)
     ready, pending_claims = [], {}
     for item, maxima in raw:
-        if include and not include(idx.by_id.get(item["key"].partition("#")[0])):
+        if include and not include(idx.by_id.get(item["key"].partition("#")[0]), cited=True):
             continue
         _route_pair(idx, damaged, claims, lc, item, maxima, ready, pending_claims)
     return ready, pending_claims, ok and not recs

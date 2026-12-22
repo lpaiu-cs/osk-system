@@ -35,11 +35,20 @@ def _install_time(vault: Vault) -> str:
 
 
 def _eligible_refs(vault: Vault, job: dict, since: str) -> list[str]:
-    if not since:
+    repair = conversation_state.stored_repair(job)
+    if not since and not repair:
         return job["pending_refs"]
-    cutoff = datetime.fromisoformat(since).timestamp()
     harness, sid = job["harness"], job["conversation_id"]
     state = conversation_state.load_state(vault, conversation_state.state_path(vault, harness, sid), harness, sid)
+    if repair:
+        # Revisit only evidence the profile actually cited. The original transcript may be gone,
+        # and the same review may also have cited other turns for project notes.
+        keys = {t["key"] for t in repair.get("targets", []) if person.contains(vault, (vault.root / t["path"]).parent)}
+        cited = {raw.canonical_ref(vault, source["ref"])
+                 for review in state["reviews"] for receipt in review.get("receipts", [])
+                 if receipt.get("key") in keys for source in receipt["sources"]}
+        return [ref for ref in repair.get("corrected", []) if ref in cited]
+    cutoff = datetime.fromisoformat(since).timestamp()
     source = conversation_capture.locate_transcript(vault, harness, sid,
                                                    state.get("capture_path") or state.get("transcript_path"))
     pending = set(job["pending_refs"])

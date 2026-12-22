@@ -9,7 +9,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from osk import (contract, conversation_capture, conversation_cite, core, distillation, graph, growth,
+from osk import (contract, conversation_capture, conversation_cite, conversation_review, core, distillation, graph, growth,
                  growth_ledger, growth_plan, growth_reviews, integration, person_review, person_setup,
                  person_synthesis, raw, rechecks, search, update_state, validate, write)
 from osk.vault import Vault
@@ -54,11 +54,16 @@ class Defaults(unittest.TestCase):
             person_setup.assign_refs(self.v, plan.get("scope_jobs", []))
             return person_setup.prepare_locked(self.v, plan)
 
+    def worker(self, key):
+        # Restoring os.environ in place drops empty Git config values on Windows.
+        env = {**os.environ, person_review.ENV: key,
+               person_review.REFS_ENV: json.dumps(person_setup.source_bindings(self.v, self.job))}
+        return mock.patch.object(os, "environ", env)
+
     def test_only_real_eligible_work_starts_review(self):
         v = self.v
         self.assertFalse(self.prepare(scope_jobs=[]))
         self.assertFalse(self.prepare(scope_jobs=[self.job, self.job]))
-        self.assertFalse(self.prepare(scope_jobs=[dict(self.job, repair={"resumed": True})]))
         self.assertFalse(self.prepare(scope_jobs=[dict(self.job, capture_error="missing")]))
         self.assertFalse(self.prepare(scope_jobs=[self.job], candidates=[{"key": "other"}]))
         growth_plan.plan(v, 1)
@@ -77,6 +82,68 @@ class Defaults(unittest.TestCase):
         changed = law.read_bytes()
         self.assertTrue(self.prepare())
         self.assertEqual(law.read_bytes(), changed)
+
+    def test_corrected_profile_citation_survives_transcript_loss(self):
+        v = self.v
+        core.ledger_append(update_state.journal_path(v), dict(kind="done", version="v7.0.0", at="2026-12-20T00:00:00Z"))
+        path = v.root / "lunch.jsonl"
+        rows = []
+        for i, text in enumerate(("Stew", "Monday")):
+            for role in ("user", "assistant"):
+                msg = dict(role=role, content=text)
+                if role == "assistant":
+                    msg.update(id=f"a{i}", stop_reason="end_turn", content=[dict(type="text", text="OK")])
+                rows.append(dict(sessionId="lunch", type=role, uuid=f"{role}-{i}", message=msg,
+                                 timestamp=f"2026-12-21T10:0{i}:00Z"))
+        path.write_text("".join(json.dumps(r) + "\n" for r in rows), "utf8")
+        conversation_capture.capture(v, "claude", "lunch", str(path), "lunch", space=f"{v.scope}/W1")
+        self.job = integration.prompt(v, "claude", "lunch", include_organization=False)
+        key = self.prepare()
+        meal, work = [conversation_cite.cite(v, "claude/lunch", turn=f"user-{i}") for i in range(2)]
+        with self.worker(key):
+            for title, citation, space in [("Lunch", meal, self.space), ("Deadline", work, f"{v.scope}/W1")]:
+                distillation.create_node(v, dict(key=key + ":" + title, sources=[citation["round_ref"]]),
+                                         title=title, summary=title, body="Stew" if title == "Lunch" else "Monday",
+                                         drafter="agent", space=space)
+        conversation_review.acknowledge(v, "claude", "lunch", self.job["through"], "preserved", "kept",
+                                        [{"key": key + ":Lunch"}, {"key": key + ":Deadline"}])
+        record = v.root / meal["path"]
+        record.write_bytes(record.read_bytes().replace(b"Stew", b"Pasta").replace(b"Monday", b"Tuesday"))
+        conversation_review.reopen(v, "claude", "lunch", [meal["round_ref"], work["round_ref"]], "correction")
+        self.job = integration.prompt(v, "claude", "lunch", include_organization=False)
+        self.assertTrue(self.prepare())
+        self.assertEqual(self.job["person_refs"], [meal["round_ref"]])
+        plan = {"scope_jobs": [self.job]}
+        self.assertIsNone(growth._short_dialogue(v, plan))
+        self.assertNotIn(growth._TURNS_ENDED, growth.prompt(v, plan))
+        resumed = dict(self.job, repair={"resumed": True, "corrected": self.job["pending_refs"]})
+        self.assertTrue(self.prepare(scope_jobs=[resumed]))
+        self.assertEqual(resumed["person_refs"], self.job["pending_refs"])
+        path.unlink()
+        self.assertFalse(self.prepare(scope_jobs=[resumed]))
+        # Daily capture still reports the missing transcript. It cannot invalidate a stored correction.
+        with mock.patch.object(os, "environ", {**os.environ, "CLAUDE_CONFIG_DIR": str(v.root / "offline")}):
+            [self.job] = integration.catchup(v, limit=1)["jobs"]
+        self.assertTrue(self.job["capture_error"])
+        key = self.prepare()
+        self.assertTrue(key)
+        self.assertEqual(self.job["person_refs"], [meal["round_ref"]])
+        plan = {"scope_jobs": [self.job], "organization_jobs": []}
+        self.assertNotIn("capture_error", growth._reading_plan(plan)["scope_jobs"][0])
+        with self.worker(key):
+            with self.assertRaises(write.WriteError):
+                distillation.update_node(v, dict(key=key + ":wrong", sources=[work["round_ref"]]),
+                                         name="Lunch", old_text="Stew", new_text="Tuesday")
+            distillation.update_node(v, dict(key=key + ":fix", sources=[meal["round_ref"]]),
+                                     name="Lunch", old_text="Stew", new_text="Pasta")
+        done = conversation_review.acknowledge(v, "claude", "lunch", self.job["through"], "preserved",
+                                               "corrected", [{"key": key + ":fix"}])
+        self.assertFalse(done["repair_pending"])
+        self.assertTrue(done["capture_error"])
+        status = conversation_review.review_status(v, "claude", "lunch", self.job["through"])
+        queues = ({key: status}, {}, {}, {}, {}, {})
+        self.assertTrue(growth._complete(0, None, plan, {"errors": []}, {}, queues))
+        self.assertIn("Pasta", (self.folder / "Lunch.md").read_text("utf8"))
 
     def test_profile_conversation_waits_for_its_own_worker_in_mixed_plans(self):
         v = self.v
@@ -156,16 +223,28 @@ class Defaults(unittest.TestCase):
         self.job = integration.prompt(v, "claude", "copy", include_organization=False)
         key = self.prepare()
         self.assertTrue(key)
-        env = {**os.environ, person_review.ENV: key,
-               person_review.REFS_ENV: json.dumps(person_setup.source_bindings(v, self.job))}
         args = dict(title="Tea", summary="Tea at noon", body="The user had tea.", drafter="agent", space=self.space)
-        with mock.patch.object(os, "environ", env):
+        with self.worker(key):
             with self.assertRaises(write.WriteError) as rejected:
                 distillation.create_node(v, dict(key=key + ":mixed", sources=[copy["round_ref"], other["round_ref"]]),
                                          **args)
             self.assertIn("person_refs", " ".join(rejected.exception.violations))
             saved = distillation.create_node(v, dict(key=key + ":tea", sources=[copy["round_ref"]]), **args)
             self.assertEqual(saved["distillation"]["status"], "complete")
+        conversation_review.acknowledge(v, "claude", "copy", self.job["through"], "preserved", "kept",
+                                        [{"key": key + ":tea"}])
+        # The corrected citation belongs to the parent, not the fork's original turn.
+        record = v.root / parent["path"]
+        record.write_bytes(record.read_bytes().replace(b"Tea at noon", b"Tea at one"))
+        conversation_review.reopen(v, "claude", "copy", [parent["round_ref"]], "corrected time")
+        self.job = integration.prompt(v, "claude", "copy", include_organization=False)
+        key = self.prepare()
+        with self.worker(key):
+            distillation.update_node(v, dict(key=key + ":fix", sources=[parent["round_ref"]]),
+                                     name="Tea", old_text="had tea.", new_text="had tea at one.")
+        done = conversation_review.acknowledge(v, "claude", "copy", self.job["through"], "preserved",
+                                               "corrected time", [{"key": key + ":fix"}])
+        self.assertFalse(done["pending"])
 
     def test_update_and_restart_cut_off_only_profile_turns(self):
         v = self.v
@@ -195,10 +274,7 @@ class Defaults(unittest.TestCase):
         args = dict(title="Lunch", summary="A single meal", body="The user had stew.", drafter="agent",
                     space=self.space)
         old, meal = [conversation_cite.cite(v, "claude/lunch", turn=t)["round_ref"] for t in ("u1", "u2")]
-        # Restoring os.environ in place drops empty Git config values on Windows.
-        env = {**os.environ, person_review.ENV: key,
-               person_review.REFS_ENV: json.dumps(person_setup.source_bindings(v, self.job))}
-        with mock.patch.object(os, "environ", env):
+        with self.worker(key):
             with self.assertRaises(write.WriteError) as rejected:
                 distillation.create_node(v, dict(key=key + ":old", sources=[old]), **args)
             self.assertIn("person_refs", " ".join(rejected.exception.violations))
@@ -373,26 +449,40 @@ class Synthesis(unittest.TestCase):
         write.create_node(v, "Work source", "Work", "Local workflow.", "agent", space="00_Scope/W1")
         write.create_node(v, "Work result", "Work", "Use the workflow.", "agent", space="00_Scope/W1",
                           edges={"derived-from": "Work source"})
+        for name in ("Module", "Budget memo"):  # An ordinary Person folder: its hub, then the user's note.
+            write.create_node(v, name, name, "A budget of one hundred.", "agent", space=f"{v.person}/Module")
+        write.create_node(v, "Trip plan", "Plan", "Stay within the budget.", "agent", space="00_Scope/W1",
+                          edges={"derived-from": "Budget memo"})
+        legacy = f"{v.person}/선호"
+        (v.root / legacy).mkdir()
+        write.create_node(v, "선호", "Old profile", "# 선호", "agent", space=legacy)
+        write.create_node(v, "선호-law", "Stopped", "중지", "agent", space=legacy)
+        write.create_node(v, "Old preference", "Trip", "Train travel.", "agent", space=legacy)
+        write.create_node(v, "Old plan", "Plan", "Take the train.", "agent", space="00_Scope/W1",
+                          edges={"derived-from": "Old preference"})
         for args in (["init"], ["add", "."], ["-c", "user.name=Test", "-c", "user.email=test@example.com",
                                               "commit", "-m", "baseline"]):
             subprocess.run(["git", *args], cwd=v.root, check=True, capture_output=True)
         write.update_node(v, "First trip", old_text="by the station", new_text="at a private address")
         write.update_node(v, "Work source", old_text="Local", new_text="Shared")
+        write.update_node(v, "Budget memo", old_text="one hundred", new_text="fifty")
+        write.update_node(v, "Old preference", old_text="Train", new_text="Legacy-only")
         active = self.law.read_text("utf8")
         self.law.write_text(active.replace(person_review.DECLARATION, "Stopped"), "utf8")
         plan = growth_plan.plan(v, 10)
-        self.assertEqual([j["target_title"] for j in plan["recheck_claim_jobs"]], ["Work source"])
+        self.assertEqual({j["target_title"] for j in plan["recheck_claim_jobs"]}, {"Work source", "Budget memo"})
         self.assertNotIn("private address", growth.prompt(v, plan))
         self.assertFalse(plan["recheck_jobs"])
         self.law.write_text(active, "utf8")
         jobs = growth_plan.pick_recheck_claims(v, graph.Index(v), 10)
-        self.assertEqual({j["target_title"] for j in jobs}, {"Work source", "First trip"})
+        self.assertEqual({j["target_title"] for j in jobs}, {"Work source", "Budget memo", "First trip"})
         self.assertIn("private address", str(jobs))
         selected = {"recheck_claim_jobs": jobs}
         self.assertIn("private address", growth.prompt(v, selected))
+        self.assertNotIn("Legacy-only", growth.prompt(v, selected))
         self.law.write_text(active.replace(person_review.DECLARATION, "Stopped"), "utf8")
         self.assertNotIn("private address", growth.prompt(v, selected))
-        self.assertEqual(len(rechecks.claim_candidates(v, graph.Index(v))[0]), 2)  # Manual inspection.
+        self.assertEqual(len(rechecks.claim_candidates(v, graph.Index(v))[0]), 4)  # Manual inspection.
 
     def test_profile_sources_and_recheck(self):
         v = self.v

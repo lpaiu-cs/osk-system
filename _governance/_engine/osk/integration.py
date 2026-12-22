@@ -557,7 +557,7 @@ def _capture_notes(st: dict, s: dict, harness: str, conversation_id: str, offlin
 def _rewind_notes(s: dict, st: dict) -> str:
     """검토한 턴의 되돌림은 철회가 아니다. 관련 영수증의 좌표만 다음 검토에 알린다."""
     affected = set(s.get("rewind_refs", ()))
-    if not affected or not st["pending_refs"] or st.get("repair") and not st["repair"].get("resumed"):
+    if not affected or not st["pending_refs"] or conversation_state.stored_repair(st):
         return ""
     prior = {}
     for review in reversed(s["reviews"]):
@@ -738,7 +738,7 @@ def _turn_notes(st: dict, stored: list, offline: bool, harness: str, conversatio
     """범위 안의 원본 턴을 어떻게 읽고 인용하는가 — 그 턴이 검토자의 문맥에 있는지에 따라 다르다."""
     text = ""
     turns = len(st["pending_refs"]) - len(stored)
-    if turns and offline and st.get("repair") and not st["repair"].get("resumed"):
+    if turns and offline and conversation_state.stored_repair(st):
         # Only stored and cited rounds are corrected; the original turns in the range were not.
         text += (f"The original turns ({turns} in total) are unchanged. Do not reread them. Reassess only "
                  "the corrected rounds.\n")
