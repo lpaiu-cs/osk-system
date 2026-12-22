@@ -26,9 +26,12 @@ class ReleaseError(RuntimeError):
     """릴리스 중단 — 아무것도 쓰지 않는다."""
 
 
-def _git(root: Path, *args: str, timeout: int = 60) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "-C", str(root), *args],
-                          capture_output=True, text=True, timeout=timeout)
+def _git(root: Path, *args: str, timeout: int = 60, env=None) -> subprocess.CompletedProcess:
+    r = subprocess.run(["git", "-C", str(root), *args], capture_output=True, timeout=timeout, env=env)
+    # 파일·브랜치 이름은 그대로 보존하고, 진단 메시지만 대체 문자를 허용한다.
+    r.stdout = r.stdout.decode("utf-8")
+    r.stderr = r.stderr.decode("utf-8", "replace")
+    return r
 
 
 def tracked_files(root: Path) -> list[str]:
@@ -36,7 +39,7 @@ def tracked_files(root: Path) -> list[str]:
     r = _git(root, "ls-files", "-z")
     if r.returncode != 0:
         raise ReleaseError(f"git ls-files failed: {r.stderr.strip()}")
-    return sorted(x for x in r.stdout.split("\0") if x.strip())
+    return sorted(x for x in r.stdout.split("\0") if x)
 
 
 # 지원 mode는 정규 파일 하나뿐이다. 증빙은 **내용 해시만** 싣고 갱신·복구도
@@ -206,18 +209,14 @@ def run(vault: Vault, version: str, apply: bool = False, root: Path | None = Non
         with tempfile.TemporaryDirectory(prefix="osk-idx-") as td:
             env = dict(os.environ, GIT_INDEX_FILE=str(Path(td) / "index"))
 
-            def _g(*args, timeout=120):
-                return subprocess.run(["git", "-C", str(root), *args],
-                                      capture_output=True, text=True,
-                                      env=env, timeout=timeout)
-            r = _g("read-tree", base)
+            r = _git(root, "read-tree", base, env=env, timeout=120)
             if r.returncode != 0:
                 raise ReleaseError(f"read-tree failed: {r.stderr.strip()[-200:]}")
-            r = _g("update-index", "--add", "--cacheinfo",
-                   f"100644,{blob_sha},{ATTESTATION}")
+            r = _git(root, "update-index", "--add", "--cacheinfo",
+                     f"100644,{blob_sha},{ATTESTATION}", env=env, timeout=120)
             if r.returncode != 0:
                 raise ReleaseError(f"update-index failed: {r.stderr.strip()[-200:]}")
-            r = _g("write-tree")
+            r = _git(root, "write-tree", env=env, timeout=120)
             if r.returncode != 0:
                 raise ReleaseError(f"write-tree failed: {r.stderr.strip()[-200:]}")
             tree_sha = r.stdout.strip()
@@ -309,4 +308,5 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
     main()

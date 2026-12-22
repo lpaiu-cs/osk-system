@@ -224,7 +224,7 @@ class Cp949Tests(unittest.TestCase):
         wt = device.home / "linked"
         git(repo, "worktree", "add", "--detach", "-q", str(wt))
         vault = Vault.open(wt)
-        target = wt / "example.txt"
+        target = wt / "메모🙂.txt"
         target.write_bytes(b"before")
         update_txn.txn_begin(vault, "test", "v7.0.1", [target.name])
         target.write_bytes(b"during")
@@ -239,6 +239,7 @@ class Cp949Tests(unittest.TestCase):
         with daemon_control.exclusive(sync_status.lock_path(wt), "daemon"):
             done = device.run(*recover)
             self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(json.loads(done.stdout)["files"], [target.name])
             self.assertEqual(target.read_bytes(), b"before")
             self.assertFalse(vault.update_manifest.exists())
 
@@ -301,12 +302,59 @@ class Cp949Tests(unittest.TestCase):
         git(peer, "pull", "-q")
         self.assertIn("[skip ci]", git(peer, "log", "-1", "--format=%s"), log)
 
+    def test_graph_setup_reports_the_applied_change(self):
+        device = Device(self, "user", "메모🙂")
+        done = device.run(ENGINE / "scripts/configure_obsidian_graph.py", "--vault-root", device.root, "--apply")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        report = json.loads(done.stdout)
+        graph = device.root / ".obsidian/graph.json"
+        self.assertTrue(report["applied"])
+        self.assertEqual(Path(report["path"]), graph)
+        self.assertEqual(json.loads(graph.read_bytes())["search"], report["after_search"])
+
+    def test_sync_setup_accepts_a_korean_repository_root(self):
+        device = Device(self, "user", "기록")
+        device.commit(device.root)
+        done = device.run("-c", "import json; from osk import setup; from osk.vault import Vault; "
+                          "print(json.dumps(setup._sync_checks(Vault.open())[2]))")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(done.stdout), [])
+
+    def test_update_check_ignores_a_korean_tag(self):
+        device = Device(self, "user", "vault")
+        repo = device.repository("upstream")
+        git(repo, "tag", "v7.0.0")
+        git(repo, "tag", "한글")
+        config = device.root / ".osk/config.json"
+        config.parent.mkdir(exist_ok=True)
+        config.write_text(json.dumps({"upstream": {"url": str(repo)}}), encoding="utf-8")
+        done = device.run("-m", "osk.update", "--check")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(done.stdout)["latest"], "v7.0.0")
+
+    def test_publish_and_release_keep_korean_file_names(self):
+        device = Device(self, "user", "vault")
+        public = device.repository("public")
+        (public / "기록.md").write_bytes(b"unchanged")
+        device.commit(public)
+        done = device.run("-c", """
+import json, sys
+from pathlib import Path
+from osk import publish, release
+root = Path(sys.argv[1])
+items = [(p, p.name) for p in root.glob("*.md")]
+plan = publish.plan(root, {"skel": [], "keep": []}, items)
+print(json.dumps([plan["remove"], release.tracked_files(root)]))
+""", public)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(done.stdout), [[], ["기록.md"]])
+
     def test_command_output_reaches_a_pipe_as_utf8(self):
         # An agent runs these commands and reads the pipe.
         device = Device(self, "user", "vault")
-        for command in ("--help", "validate"):
+        for command in (("osk.cli", "--help"), ("osk.cli", "validate"), ("osk.validate",)):
             with self.subTest(command=command):
-                done = device.run("-m", "osk.cli", command)
+                done = device.run("-m", *command)
                 self.assertNotIn(b"UnicodeEncodeError", done.stderr)
                 self.assertTrue(done.stdout.decode("utf-8"))
         # Progress and errors, such as the notice that an update was applied, go to stderr.

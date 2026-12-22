@@ -333,4 +333,5 @@ def _recover(root: Path, report_only: bool = False) -> int:
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
     raise SystemExit(main())

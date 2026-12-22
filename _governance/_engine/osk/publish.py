@@ -250,9 +250,8 @@ def _git_paths(public: Path, *args: str) -> set[str]:
     감싸므로(`"\354\270\265.md"`), 그 문자열은 실제 경로와 같지 않다. 그러면
     한글 이름 파일이 want와 영원히 어긋나 매번 remove로 잡히고, 스테이지도
     삭제도 조용히 빗나간다."""
-    r = subprocess.run(["git", "-C", str(public), *args, "-z"],
-                       capture_output=True, text=True, timeout=30)
-    return {l for l in r.stdout.split("\0") if l.strip()}
+    r = subprocess.run(["git", "-C", str(public), *args, "-z"], capture_output=True, timeout=30)
+    return {path for path in r.stdout.decode("utf-8").split("\0") if path}
 
 
 def _tracked(public: Path) -> set[str]:
@@ -549,4 +548,5 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
     main()

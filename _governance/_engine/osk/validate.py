@@ -1200,5 +1200,7 @@ def main(read_tools):
 
 
 if __name__ == "__main__":
+    import sys
     from . import cli                # 이 파일이 진입점일 때만 — 도구의 목록은 표면이 내놓는다
+    sys.stdout.reconfigure(encoding="utf-8")
     main(cli.published_tools)
