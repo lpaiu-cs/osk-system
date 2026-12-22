@@ -50,7 +50,7 @@ def _known_pending(vault: Vault, limit: int | None, tried=None) -> tuple[list, i
     states, errors, awaiting_native = [], [], []
     for p in paths:
         try:
-            value = json.loads(p.read_text(encoding="utf-8"))
+            value = conversation_state.read_cursor(p)
             with conversation_state.state_lock(vault, value["harness"], value["conversation_id"]) as locked_path:
                 if p != locked_path:
                     raise ValueError("state filename identity mismatch")
@@ -151,7 +151,7 @@ def _copies_by_parent(vault: Vault) -> dict:
     out = {}
     for p in probe.parent.glob(prefix + "*.json"):
         try:
-            c = json.loads(p.read_text(encoding="utf-8"))
+            c = conversation_state.read_cursor(p)
             last = ((c.get("inherited") or {}).get("rounds") or [None])[-1]
             if not (last and c.get("rounds") and raw.is_native(last.get("ref"))):
                 continue
@@ -294,7 +294,7 @@ def _reviewed_claude_turns(vault: Vault) -> dict[tuple[str, str], dict[str | Non
     reviewed: dict[tuple[str, str], dict[str | None, str]] = {}
     for p in sorted(probe.parent.glob(prefix + "*.json"), key=lambda q: (q.stat().st_mtime_ns, q.name)):
         try:
-            _cursor_reviewed_claude(vault, json.loads(p.read_text(encoding="utf-8")), root, reviewed)
+            _cursor_reviewed_claude(vault, conversation_state.read_cursor(p), root, reviewed)
         except (OSError, ValueError):
             continue
     return reviewed

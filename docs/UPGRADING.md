@@ -29,6 +29,11 @@ that still contain conflict markers starting with `<<<<<<<`.”** OSK does not r
 markers that are already there. The text between them holds both devices' versions,
 so decide what to keep before you edit the note.
 
+On Windows, whatever the system encoding, a hook failed when it read a chat's state
+at the moment OSK was saving it. You saw the warning “Reply tracking could not be
+confirmed” and the reply was saved only at your next message, or OSK's notes for that
+message were missing. Hooks now wait briefly for the save to finish.
+
 Updates now report that installation is complete as soon as the files are in place and
 sync has restarted, before the vault is checked. Approval also skips unrelated work
 records. The updater already on your device runs the step from v7.0.0 to v7.0.1, so
