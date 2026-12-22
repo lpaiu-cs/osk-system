@@ -285,6 +285,8 @@ class Cp949Tests(unittest.TestCase):
                 done = device.run("-m", "osk.cli", command)
                 self.assertNotIn(b"UnicodeEncodeError", done.stderr)
                 self.assertTrue(done.stdout.decode("utf-8"))
+        # Progress and errors, such as the notice that an update was applied, go to stderr.
+        self.assertIn("없는명령", device.run("-m", "osk.cli", "없는명령").stderr.decode("utf-8", "replace"))
 
 
 if __name__ == "__main__":

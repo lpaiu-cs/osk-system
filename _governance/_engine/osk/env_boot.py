@@ -91,6 +91,8 @@ def dispatch() -> None:
     open the pipes in the device's code page instead, such as CP949 (#573)."""
     for stream in filter(None, (sys.stdin, sys.stdout)):    # pythonw.exe has neither
         stream.reconfigure(encoding="utf-8")
+    if sys.stderr:
+        sys.stderr.reconfigure(encoding="utf-8", errors="backslashreplace")     # diagnostics never raise
     try:
         py = redirect(Path(__file__).resolve().parents[3])
         if py is None:
