@@ -5,6 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 import os
+import sys
 import tempfile
 
 QUERY = '(' + ' OR '.join(f'path:"{prefix}{kind}/"' for prefix in ("00_", "= ", "")
@@ -52,6 +53,7 @@ def configure(root: Path, apply: bool = False) -> dict:
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--vault-root", type=Path, required=True)
     parser.add_argument("--apply", action="store_true")
