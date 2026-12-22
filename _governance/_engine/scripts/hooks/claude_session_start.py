@@ -182,7 +182,7 @@ def _shas(path: Path) -> list[str]:
     return got if all(re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", x) for x in got) else []
 
 
-def _checkout(cwd: str) -> tuple[str, list[str] | None, Path | None]:
+def _checkout(cwd: str, *, read_only: bool = False) -> tuple[str, list[str] | None, Path | None]:
     """(저장소 이름, 저장소 동일성, 공통 디렉터리). 동일성은 저장소가 공유하는 이력 — 브랜치와
     원격 추적 브랜치 — 의 뿌리 커밋 합집합이다. 어느 브랜치를 체크아웃했는지와
     무관하고, 같은 저장소의 사본끼리는 기기가 달라도 겹치며, 네트워크가 필요 없다.
@@ -215,6 +215,8 @@ def _checkout(cwd: str) -> tuple[str, list[str] | None, Path | None]:
                          input="".join(f"{t}\n" for t in new) + "".join(f"^{s}\n" for s in seen))
             if found is not None:
                 grown = sorted(set(roots) | set(found.split()))
+                if read_only:
+                    return name, grown or None, gd
                 try:
                     if grown != roots:
                         cache.write_text("".join(f"{x}\n" for x in grown), encoding="ascii")
@@ -292,7 +294,7 @@ def _checkout_cached(vault, cwd: str) -> tuple[str, list[str] | None]:
     return name, repo
 
 
-def session_key(vault, cwd: str | None, conversation: str = "") -> str:
+def session_key(vault, cwd: str | None, conversation: str = "", *, read_only: bool = False) -> str:
     """프로젝트 키를 정하는 **유일한** 자리 — 세 훅이 모두 이것을 부른다.
 
     이름만으로는 무관한 두 저장소가 한 키를 나눠 가지므로, Git 저장소는 결속의
@@ -301,17 +303,17 @@ def session_key(vault, cwd: str | None, conversation: str = "") -> str:
     workspace = workspaces.enter(vault, cwd)
     if not cwd or (workspace or {}).get("no_project"):
         return workspaces.unbound_key(conversation)
-    name, repo = _checkout_cached(vault, cwd)
+    name, repo = _checkout(cwd, read_only=True)[:2] if read_only else _checkout_cached(vault, cwd)
     if not repo:
         return name
     try:
         from osk import write
-        return write.repo_session(vault, name, repo)
+        return write.repo_session(vault, name, repo, read_only=read_only)
     except Exception:
         return name
 
 
-def hook_key(vault, env: dict) -> str:
+def hook_key(vault, env: dict, *, read_only: bool = False) -> str:
     from osk import conversation_state, harness, workspaces
     host = harness.host_of(env)
     sid = harness.session_id(env)
@@ -322,7 +324,7 @@ def hook_key(vault, env: dict) -> str:
         if workspaces.unbound(pinned):
             return pinned
     conversation = f"{host.name if host else ''}/{sid or ''}"
-    return session_key(vault, project_cwd(env), conversation)
+    return session_key(vault, project_cwd(env), conversation, read_only=read_only)
 
 
 def project_cwd(env: dict) -> str | None:
@@ -537,14 +539,18 @@ def _recovery(vault, scope_memory, key: str):
                  label="Pending scope recovery", pull="overview:recovery")
 
 
-def _memory(vault, scope_memory, key: str, ident, *, gate: bool, keep: int, space: str | None = None):
+def _memory(vault, scope_memory, key: str, ident, *, gate: bool, keep: int, space: str | None = None,
+            read_only: bool = False):
     """scope 기억 블록. `gate`면 이 대화가 같은 해시의 전문을 이미 받았을 때 한 줄로 싣고,
     전문이 실제로 실렸을 때만 그 해시를 적는다(`conversation_state.note_memory`). `space`는 주된 scope가
     아닌 결속 scope의 기억을 실을 때 준다(Mechanism §9-3 1항)."""
     from osk import conversation_state
     from osk.hook_text import Block
     st = scope_memory.read(vault, key, space)
-    full = _memory_block(vault, scope_memory, key, st)
+    if read_only:
+        full = f"[osk scope memory — {vault.scope}/{st['scope']}]\n{st['text']}" if st.get("text") else ""
+    else:
+        full = _memory_block(vault, scope_memory, key, st)
     name = "memory" if space is None else f"memory:{st['scope']}"
     if not full:
         return Block(name, "")
@@ -558,7 +564,8 @@ def _memory(vault, scope_memory, key: str, ident, *, gate: bool, keep: int, spac
                  on_shown=(lambda: conversation_state.note_memory(vault, *ident, st["hash"], seen_as)) if ident else None)
 
 
-def _bound_memories(vault, scope_memory, key: str, ident, bindings: dict, *, keep: int, gate: bool = False):
+def _bound_memories(vault, scope_memory, key: str, ident, bindings: dict, *, keep: int, gate: bool = False,
+                    read_only: bool = False):
     """주된 scope가 아닌 결속 scope들의 기억 — 주된 scope 다음에, 한도 안에서 싣는다(§9-3 1항)."""
     from osk.hook_text import Block
     out = []
@@ -566,7 +573,8 @@ def _bound_memories(vault, scope_memory, key: str, ident, bindings: dict, *, kee
         if sc == bindings.get("primary"):
             continue
         try:
-            out.append(_memory(vault, scope_memory, key, ident, gate=gate, keep=keep, space=f"{vault.scope}/{sc}"))
+            out.append(_memory(vault, scope_memory, key, ident, gate=gate, keep=keep, space=f"{vault.scope}/{sc}",
+                               read_only=read_only))
         except Exception as exc:
             out.append(Block(f"memory:{sc}", f"[osk could not read shared memory — {sc}: "
                                              f"{type(exc).__name__}: {exc}]", unavailable=True))
@@ -616,14 +624,20 @@ def _start_context(vault, key, ident, bindings, seen):
     except Exception:
         recovery = Block("recovery", "[osk could not read the scope memory recovery marker — check with the "
                                      "status command in the CLI]")
+    return bootstrap, recovery, *_start_memories(vault, key, ident, bindings)
+
+
+def _start_memories(vault, key, ident, bindings, *, read_only=False):
+    from osk import scope_memory
+    from osk.hook_text import Block
     memory = []
     if bindings["primary"]:
         try:
-            memory.append(_memory(vault, scope_memory, key, ident, gate=False, keep=95))
+            memory.append(_memory(vault, scope_memory, key, ident, gate=False, keep=95, read_only=read_only))
         except Exception as exc:
             memory.append(Block("memory", f"[osk could not read shared memory — {type(exc).__name__}: {exc}]",
                                 unavailable=True))
-    return bootstrap, recovery, memory, _bound_memories(vault, scope_memory, key, ident, bindings, keep=75)
+    return memory, _bound_memories(vault, scope_memory, key, ident, bindings, keep=75, read_only=read_only)
 
 
 def _early_context(vault, env, key, ident, captured):
@@ -1005,6 +1019,24 @@ def _emit_start(vault, blocks, shown, env, host, ident, key, snapshot=None, heal
                 pass  # Already flushed. Retry the notification next session.
 
 
+def _scripted_start(env, host):
+    """비대화형 작업에는 기존 프로젝트 기억만 읽어 준다. 검토·기억 갱신 지시는 싣지 않는다."""
+    from osk import harness, write
+    from osk.hook_text import Block, assemble
+    if host.subagent(env.get("transcript_path"), harness.session_id(env)):
+        return
+    vault = open_vault()
+    key = hook_key(vault, env, read_only=True)
+    bindings = write.bindings(vault, key)
+    if not bindings["scopes"]:
+        return
+    header = Block("bootstrap", f"[osk session start — session={json.dumps(key, ensure_ascii=False)} · "
+                   f"primary={bindings['primary'] or 'undetermined'} · scopes={', '.join(bindings['scopes'])}]")
+    memory, others = _start_memories(vault, key, None, bindings, read_only=True)
+    text, _ = assemble([header, *memory, *others], _budget(env, host), session=key)
+    emit_context("start", text, host=host)
+
+
 def main() -> None:
     started_at = time.time()
     if os.environ.get("OSK_GROWTH_WORKER") == "1":
@@ -1023,6 +1055,8 @@ def main() -> None:
     host = None
     try:
         if skip_hook(env):
+            host = _OUT["host"]
+            _scripted_start(env, host)
             return
         vault = open_vault()
         from osk import core, graph, harness, write, rechecks, conversation_capture

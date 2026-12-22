@@ -1338,6 +1338,8 @@ read_cited(ref="native:claude:<대화 ID>:<턴 ID>")
 `codex exec`, `claude -p`, `agy -p`, `agy --input-format stream-json`,
 `kiro-cli chat --no-interactive` 등이 해당한다. 대화형 CLI와 실행 방식을 확인할 수 없는
 대화는 그대로 추적한다. 이전 판에서 이미 추적한 턴은 검토 대상으로 유지한다.
+일반 비대화형 실행도 시작할 때 기존 프로젝트에 연결된 기억을 주된 scope부터 읽어 온다.
+새 연결이나 대화 기록은 만들지 않는다. OSK 내부 검토 작업과 하위 에이전트에는 이 문맥을 싣지 않는다.
 
 구판이 `_raw/`에 저장한 라운드와
 정정으로 다시 연 검토도 정기 실행이 맡는다. 정기 실행은 먼저 기다리는 대화를 모두 포착하고(모델

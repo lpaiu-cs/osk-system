@@ -132,6 +132,42 @@ for host, path, extra in [
     assert not conversation_state.state_path(VAULT, host, sid).exists()
 ''')
 
+    def test_scripted_start_reads_bound_memories_without_claiming_the_project(self):
+        self.check_case(r'''
+from osk import scope_memory, write
+proj = root.parent / 'scripted-project'
+subprocess.run(['git','init','-q',str(proj)], check=True)
+subprocess.run(['git','-C',str(proj),'-c','user.name=test','-c','user.email=test@example.com',
+                'commit','-q','--allow-empty','-m','root'], check=True)
+(root / VAULT.scope / 'W2').mkdir()
+write.bind_session(VAULT, proj.name, 'W2', primary=False)
+scope_memory.replace(VAULT, proj.name, 'other memory', space='00_Scope/W2')
+write.bind_session(VAULT, proj.name, 'W1')
+scope_memory.replace(VAULT, proj.name, 'shared constraints', space='00_Scope/W1')
+before = VAULT.routing.read_bytes()
+sid = 'scripted'
+codex = rows(root/'exec.jsonl', dict(type='session_meta',payload=dict(id=sid,source='exec')))
+child = rows(root/'child.jsonl', dict(type='session_meta',payload=dict(id='child',session_id=sid,source='exec')))
+for host, path, extra, visible in [
+        ('codex', codex, {}, True),
+        ('claude', claude_home/'projects'/'w'/(sid+'.jsonl'), dict(CLAUDE_CODE_ENTRYPOINT='sdk-cli'), True),
+        ('codex', child, {}, False),
+        ('codex', codex, dict(OSK_GROWTH_WORKER='1'), False)]:
+    data = json.dumps(dict(session_id=sid, transcript_path=str(path), cwd=str(proj)))
+    run = subprocess.run([py, str(tested_hooks/'claude_session_start.py')], input=data, text=True,
+                         capture_output=True, env=dict(os.environ, **extra))
+    assert not run.returncode, run.stderr
+    if visible:
+        assert 'shared constraints' in run.stdout and proj.name in run.stdout, (host, run.stdout, run.stderr)
+        assert run.stdout.index('shared constraints') < run.stdout.index('other memory'), run.stdout
+        assert 'integrate' not in run.stdout and 'edits' not in run.stdout, run.stdout
+    else:
+        assert 'shared constraints' not in run.stdout, run.stdout
+    assert not conversation_state.state_path(VAULT, host, sid).exists()
+    assert not runs.read(VAULT)['runs']
+    assert VAULT.routing.read_bytes() == before and not (proj/'.git/osk-repo-identity').exists()
+''')
+
     def test_adapters_keep_the_v4_judgment_and_names(self):
         self.check_case(r'''
 # conversation_capture.hook_source's judgment before the adapters (v4.0.0), verbatim.
