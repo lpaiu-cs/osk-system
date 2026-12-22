@@ -19,6 +19,19 @@ _RESUME_FLAGS = {"--json", "--skip-git-repo-check", "--ignore-user-config", "--i
 _SANDBOXES = {"read-only", "workspace-write", "danger-full-access"}
 
 
+def review_cwd(argv: list[str], cwd: Path) -> Path:
+    """Codex resolves -C/--cd against the launch directory before loading project config."""
+    args = iter(argv[2:])
+    for arg in args:
+        if arg == "--":
+            break
+        if arg in ("-C", "--cd"):
+            return (cwd / next(args, "")).resolve()
+        if match := re.fullmatch(r"(?:-C=?|--cd=)(.+)", arg):
+            return (cwd / match[1]).resolve()
+    return cwd
+
+
 def review_argv(argv: list[str], layers: Iterable[dict], names: tuple[str, ...]) -> list[str]:
     """Codex starts stdio servers with a filtered environment. Forward names, never job values."""
     import tomllib

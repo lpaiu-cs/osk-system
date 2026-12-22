@@ -321,12 +321,22 @@ class WorkerCases:
             (folder / 'config.toml').write_text('mcp_servers.osk-system={command="python",env_vars=["PROJECT"]}', encoding='utf8')
             user = 'mcp_servers.osk-system={command="python",env_vars=["HOME"]}'
             trust = f"projects.'{os.path.normcase(str(project))}'.trust_level='trusted'"
-            for settings, keep in [(user, 'HOME'), (user + chr(10) + trust, 'PROJECT'), (trust, 'PROJECT')]:
+            def check_forwarding(settings, keep, cwd, *options):
                 config.write_text(settings, encoding='utf8')
                 with patch.object(worker_process, 'check_command', return_value={'ok':False}) as check:
-                    growth.run(VAULT, ['codex', 'exec', '-'], cwd=project, worker_env={'CODEX_HOME':str(home)}, capture=False)
-                names = tomllib.loads(check.call_args.args[1][-2])['mcp_servers']['osk-system']['env_vars']
+                    growth.run(VAULT, ['codex', 'exec', *options, '-'], cwd=cwd,
+                               worker_env={'CODEX_HOME':str(home)}, capture=False)
+                command = check.call_args.args[1]
+                names = tomllib.loads(command[command.index('-c')+1])['mcp_servers']['osk-system']['env_vars']
                 assert set(names) == {keep,'OSK_GROWTH_WORKER','OSK_PERSON_REVIEW','OSK_PERSON_REFS','OSK_PERSON_RECHECKS'}, names
+            trusted = user + chr(10) + trust
+            check_forwarding(user, 'HOME', project)
+            check_forwarding(trusted, 'PROJECT', project)
+            check_forwarding(trust, 'PROJECT', project)
+            for flags in [('-C', 'project'), ('--cd', str(project)), ('--cd=./project',), ('-Cproject',)]:
+                check_forwarding(trusted, 'PROJECT', VAULT.root, *flags)
+            check_forwarding(trust, 'PROJECT', VAULT.root, '-C', 'project')
+            check_forwarding(trusted, 'HOME', project, '--cd', '..')
         """)
 
     def test_resume_argv_carries_only_known_arguments(self):
