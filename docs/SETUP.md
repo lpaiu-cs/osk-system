@@ -1964,6 +1964,9 @@ osk validate                    # 전 영역 clean
 - 판(vX.Y)을 시작하면 `main`에서 `vX.Y-devel` 브랜치를 만든다(예: `v5.2-devel`). 그 판의
   PR은 모두 이 브랜치를 대상으로 하고, `main`에는 릴리스 PR(`vX.Y-devel` → `main`)만
   들어간다.
+- 릴리스 PR은 병합 커밋(Create a merge commit, `gh pr merge --merge`)으로만 병합한다. 스쿼시나
+  리베이스로 병합하면 커밋 해시가 달라져, 계속 쓰는 개발 브랜치와 `main`의 이력이 갈라지고
+  이미 낸 커밋이 다음 릴리스 PR에 다시 나온다.
 - 개발 브랜치로 가는 커밋에는 `[skip ci]`를 붙이고, 로컬에서 바꾼 곳의 시험 모듈만
   하나씩 별도 프로세스로 돌린다.
 - `main` 대상 PR은 Windows와 Ubuntu에서 정식 회귀와 대표 업그레이드 경로를 검사한다.
