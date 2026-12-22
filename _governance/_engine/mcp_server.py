@@ -681,20 +681,19 @@ def overview(session: str | None = None, include: list[HookSection] | None = Non
         **_engine_state(),
         **_case_candidates(),
     }
-    try:
-        # 재검토 요약은 노드 전수를 다시 읽는다 — 색인과 같은 지문에 묶어 그 색인에 접는다(#194).
-        # 지문은 대장(`_ledger`)도 세므로 노드 본문이나 대장만 바뀌어도 다시 잰다. 판독 실패를
-        # 삼킨 요약은 접지 않는다 — 잠금이 풀려도 지문은 그대로다.
-        hit = getattr(idx, "recheck_report", None)
-        if _fingerprint is None or not hit or hit[0] != _fingerprint:
-            missed = rechecks.misses
-            rc = rechecks.report(_vault(), idx)
-            hit = idx.recheck_report = (_fingerprint if rechecks.misses == missed else None, rc)
-        rc = hit[1]
-    except Exception as e:                      # 조망은 죽지 않는다(시행령 §11)
-        rc = {"error": f"{type(e).__name__}: {e}"}
-    if rc:
-        out["rechecks"] = rc
+    # 검토자는 이미 배정된 작업을 받았다. 저장 위치를 볼 때 전역 후보를 다시 계산하지 않는다.
+    if not _growth_worker:
+        try:
+            # 색인 지문은 대장도 센다(#194). 판독 실패를 삼킨 요약은 캐시하지 않는다.
+            hit = getattr(idx, "recheck_report", None)
+            if _fingerprint is None or not hit or hit[0] != _fingerprint:
+                missed = rechecks.misses
+                rc = rechecks.report(_vault(), idx)
+                hit = idx.recheck_report = (_fingerprint if rechecks.misses == missed else None, rc)
+            if hit[1]:
+                out["rechecks"] = hit[1]
+        except Exception as e:                  # 조망은 죽지 않는다(시행령 §11)
+            out["rechecks"] = {"error": f"{type(e).__name__}: {e}"}
     try:
         # 새 릴리스는 있을 때만 싣는다 — 훅이 없는 하네스도 이 길로 알게 된다. 확인이
         # 낡았으면 기다리지 않고 분리 프로세스로 띄운다(osk.update_check).
@@ -789,7 +788,7 @@ def create_node(title: Title, summary: Summary, body: str, drafter: Drafter,
                 session: str | None = None, space: str | None = None,
                 edges: Edges | None = None, settle: str | None = None,
                 distill: dict | None = None) -> dict:
-    """Run search first. Profile review: search_person. Unique title=filename=name, body=full text, drafter=model.
+    """Run search first. Profile review: search_person. Unique title=filename=name, summary ≤80 chars, body=full text, drafter=model.
     space=cluster path (default primary scope). session=hook project key. derived-from=node titles.
     conflicts=open case ID. settle=kept evict rid. distill={key,sources,hub?} logs turns.
     Retry unchanged until distillation.status=complete."""
@@ -826,7 +825,7 @@ def update_node(name: Annotated[str, Field(validation_alias=AliasChoices("name",
                 rechecked: list[str] | None = None,
                 distill: dict | None = None,
                 session: SkipJsonSchema[str | None] = None) -> dict:
-    """Revise name. Split independent claims. Decisions→summary, reasons→body.
+    """Revise name. Split independent claims. Decisions→summary (≤80 chars), reasons→body.
     Unique old_text→new_text: no hash. Full body: expect_hash. Edges: no read.
     settle,distill as create_node. Resume {resume:key}. Reaffirm {key,sources,covered_by}
     (unique 10..200 body chars, existing hub, no edits)."""
@@ -926,7 +925,7 @@ def record_candidate(type: CandidateType,
 def cite_round(conversation: str, quote: str | None = None, turn: str | int | None = None,
                note: str | None = None, user: str | None = None,
                session: SkipJsonSchema[str | None] = None) -> dict:
-    """conversation=<harness>/<ID>. Send quote (excerpt) or turn (ID, -1 latest), never full text. note=gist, user only if source missing. Returns round_ref and observation_line."""
+    """conversation=<harness>/<ID>. Send quote (excerpt) or turn (ID, native ref, -1 latest), never full text. note=gist, user only if source missing. Returns round_ref and observation_line."""
     return _guard(conversation_cite.cite, _vault(), conversation, quote, turn, note, user=user)
 
 

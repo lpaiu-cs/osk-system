@@ -90,16 +90,11 @@ def spoken_turns(vault: Vault, conversation: str) -> list[dict] | None:
              "turn_date": dates.get(t["id"]), "user": t["user"]} for t in turns]
 
 
-def _relative_turn(turn) -> int | None:
-    if isinstance(turn, int) and not isinstance(turn, bool):
-        return turn
-    if isinstance(turn, str) and re.fullmatch(r"-\d+", turn.strip()):
-        return int(turn)
-    return None
-
-
 def _match_turn_id(turns: list[dict], s: dict, harness: str, raw_turn: str) -> list[tuple[int, dict]]:
-    key = conversation_state.turn_key(harness, raw_turn.strip())
+    if raw.is_native(raw_turn):
+        return [(i, t) for i, t in enumerate(turns)
+                if raw.native_ref(harness, t["owner"], t["id"]) == raw_turn]
+    key = conversation_state.turn_key(harness, raw_turn)
     matched = [(i, t) for i, t in enumerate(turns) if t["id"] == key]
     if not matched and len(key) >= conversation_state.SHORT_ID:
         # A review range names its turns by a prefix unique among the tracked turns
@@ -111,18 +106,15 @@ def _match_turn_id(turns: list[dict], s: dict, harness: str, raw_turn: str) -> l
 
 
 def _select_turn(turns: list[dict], s: dict, harness: str, quote, turn) -> tuple[dict, int]:
-    # Only "-N" counts back from the latest. Any other string is a turn ID — Antigravity's are
-    # step numbers ("2"), and the ID read_cited returns must name the same turn here.
-    n = _relative_turn(turn)
+    # Antigravity step IDs can arrive as 0 or "0". Only -N counts back from the latest.
+    key = str(turn).strip() if turn is not None else ""
     # "-N" and the default latest count the user's turns: a round a harness notice started
     # has no words of theirs to cite (#275).
     spoken = [(i, t) for i, t in enumerate(turns) if t["user"].strip()]
-    if n is not None:
-        if n >= 0:
-            raise WriteError("a relative turn counts back from the latest: -1, -2, ...")
+    if re.fullmatch(r"-[0-9]+", key) and (n := int(key)) < 0:
         matched = spoken[n:n + 1 or None] if -n <= len(spoken) else []
-    elif isinstance(turn, str) and turn.strip():
-        matched = _match_turn_id(turns, s, harness, turn)
+    elif key:
+        matched = _match_turn_id(turns, s, harness, key)
     elif quote and quote.strip():
         needle = " ".join(quote.split())
         matched = [(i, t) for i, t in enumerate(turns) if needle in " ".join(t["user"].split())]

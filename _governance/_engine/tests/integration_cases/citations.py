@@ -299,11 +299,17 @@ class CitationCases:
         st = conversation_capture.capture(VAULT, "antigravity", self.sid, str(path), self.sid, "00_Scope/W1")
         read = conversation_cite.read_turns(VAULT, st["pending_refs"], view="full")["turns"]
         self.assertEqual([t["turn"] for t in read], ["0", "2"])
-        for t in read:
-            self.assertEqual(conversation_cite.cite(VAULT, f"antigravity/{self.sid}", turn=t["turn"])["turn"], t["turn"])
-        self.assertEqual(conversation_cite.cite(VAULT, f"antigravity/{self.sid}", turn="-1")["turn"], "2")
-        with self.assertRaisesRegex(ValueError, "counts back"):
-            conversation_cite.cite(VAULT, f"antigravity/{self.sid}", turn=1)  # a position counts back; 1 is none
+        conversation = f"antigravity/{self.sid}"
+        for t, ref in zip(read, st["pending_refs"]):
+            first = conversation_cite.cite(VAULT, conversation, turn=t["turn"])
+            self.assertEqual(first["turn"], t["turn"])
+            for same in (int(t["turn"]), ref):
+                self.assertEqual(conversation_cite.cite(VAULT, conversation, turn=same)["round_ref"], first["round_ref"])
+        for relative in (-1, "-1"):
+            self.assertEqual(conversation_cite.cite(VAULT, conversation, turn=relative)["turn"], "2")
+        for other in (1, "native:antigravity:another:0", f"native:claude:{self.sid}:2"):
+            with self.assertRaisesRegex(ValueError, "0 turns match"):
+                conversation_cite.cite(VAULT, conversation, turn=other)
 
     def test_record_identity_survives_vault_copy(self):
         import shutil
@@ -382,10 +388,9 @@ print(json.dumps({'record': st['record'], 'refs': st['pending_refs'], 'appended'
         self.assertEqual(conversation_cite.cite(VAULT, conversation, quote="question 3")["round_ref"], open_turn["round_ref"])
         with self.assertRaisesRegex(ValueError, "3 turns match"):
             conversation_cite.cite(VAULT, conversation, quote="question")
-        with self.assertRaisesRegex(ValueError, "relative turn"):
-            conversation_cite.cite(VAULT, conversation, turn=2)
-        with self.assertRaisesRegex(ValueError, "0 turns match"):
-            conversation_cite.cite(VAULT, conversation, turn="2")  # a string other than "-N" is a turn ID
+        for turn in (2, "2"):
+            with self.assertRaisesRegex(ValueError, "0 turns match"):
+                conversation_cite.cite(VAULT, conversation, turn=turn)
         with self.assertRaisesRegex(ValueError, "transcript is readable"):
             conversation_cite.cite(VAULT, conversation, user="words supplied by the caller")
         with self.assertRaisesRegex(ValueError, "harness"):

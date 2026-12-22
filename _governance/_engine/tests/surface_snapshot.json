@@ -1703,7 +1703,7 @@
    }
   },
   "create_node": {
-   "description": "Run search first. Profile review: search_person. Unique title=filename=name, body=full text, drafter=model.\nspace=cluster path (default primary scope). session=hook project key. derived-from=node titles.\nconflicts=open case ID. settle=kept evict rid. distill={key,sources,hub?} logs turns.\nRetry unchanged until distillation.status=complete.",
+   "description": "Run search first. Profile review: search_person. Unique title=filename=name, summary ≤80 chars, body=full text, drafter=model.\nspace=cluster path (default primary scope). session=hook project key. derived-from=node titles.\nconflicts=open case ID. settle=kept evict rid. distill={key,sources,hub?} logs turns.\nRetry unchanged until distillation.status=complete.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -1785,7 +1785,7 @@
    }
   },
   "update_node": {
-   "description": "Revise name. Split independent claims. Decisions→summary, reasons→body.\nUnique old_text→new_text: no hash. Full body: expect_hash. Edges: no read.\nsettle,distill as create_node. Resume {resume:key}. Reaffirm {key,sources,covered_by}\n(unique 10..200 body chars, existing hub, no edits).",
+   "description": "Revise name. Split independent claims. Decisions→summary (≤80 chars), reasons→body.\nUnique old_text→new_text: no hash. Full body: expect_hash. Edges: no read.\nsettle,distill as create_node. Resume {resume:key}. Reaffirm {key,sources,covered_by}\n(unique 10..200 body chars, existing hub, no edits).",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -1992,7 +1992,7 @@
    }
   },
   "cite_round": {
-   "description": "conversation=<harness>/<ID>. Send quote (excerpt) or turn (ID, -1 latest), never full text. note=gist, user only if source missing. Returns round_ref and observation_line.",
+   "description": "conversation=<harness>/<ID>. Send quote (excerpt) or turn (ID, native ref, -1 latest), never full text. note=gist, user only if source missing. Returns round_ref and observation_line.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {

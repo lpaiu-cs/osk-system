@@ -277,6 +277,37 @@ class WorkerCases:
             assert 'unreadable' not in attempt('G', 'manifest')['final_reviews']
         """)
 
+    def test_codex_review_forwards_job_names_only_to_the_registered_server(self):
+        self.check_case("""
+            import tomllib
+            from unittest.mock import patch
+            from osk import harness
+            home = VAULT.root / 'codex-home'
+            home.mkdir()
+            config = home / 'config.toml'
+            text = 'mcp_servers.osk-system={command="python",env_vars=["KEEP","OSK_PERSON_REFS"]}'
+            config.write_text(text, encoding='utf8')
+            argv = ['codex', 'exec', '--json', '-']
+            def forwarded(args):
+                env = {'CODEX_HOME':str(home), 'OSK_PERSON_REFS':'private-ref'}
+                with patch.object(worker_process, 'check_command', return_value={'ok':False}) as check:
+                    growth.run(VAULT, args, worker_env=env, capture=False)
+                return check.call_args.args[1]
+            for extra, keep in [([], 'KEEP'), (['-c','mcp_servers.osk-system.env_vars=["CLI"]'], 'CLI'),
+                    (['--ignore-user-config','-c','mcp_servers={osk-system={command="python",env_vars=["TABLE"]}}'], 'TABLE')]:
+                command = forwarded([*argv[:-1], *extra, '-'])
+                assert command[-1] == '-' and command[-3] == '-c' and 'private-ref' not in str(command)
+                names = tomllib.loads(command[-2])['mcp_servers']['osk-system']['env_vars']
+                assert set(names) == {keep,'OSK_GROWTH_WORKER','OSK_PERSON_REVIEW','OSK_PERSON_REFS','OSK_PERSON_RECHECKS'}
+                assert len(names) == 5 and command[-2] in harness.get('codex').resume_argv(command, 'same')
+            assert config.read_text(encoding='utf8') == text
+            assert forwarded(['claude', '-p']) == ['claude', '-p']
+            config.write_text('', encoding='utf8')
+            assert forwarded(argv) == argv
+            direct = ['codex', 'exec', '--config=mcp_servers.osk-system.command=python']
+            assert 'OSK_PERSON_REFS' in forwarded(direct)[-1]
+        """)
+
     def test_resume_argv_carries_only_known_arguments(self):
         self.check_case("""
             from pathlib import Path
