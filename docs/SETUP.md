@@ -1966,7 +1966,8 @@ osk validate                    # 전 영역 clean
   들어간다.
 - 릴리스 PR은 병합 커밋(Create a merge commit, `gh pr merge --merge`)으로만 병합한다. 스쿼시나
   리베이스로 병합하면 커밋 해시가 달라져, 계속 쓰는 개발 브랜치와 `main`의 이력이 갈라지고
-  이미 낸 커밋이 다음 릴리스 PR에 다시 나온다.
+  이미 낸 커밋이 다음 릴리스 PR에 다시 나온다. GitHub의 `main` 규칙은 관리자에게도 병합 커밋만
+  허용하고 직접 push를 거부한다(2026-12-22 사용자 결정).
 - 개발 브랜치로 가는 커밋에는 `[skip ci]`를 붙이고, 로컬에서 바꾼 곳의 시험 모듈만
   하나씩 별도 프로세스로 돌린다.
 - `main` 대상 PR은 Windows와 Ubuntu에서 정식 회귀와 대표 업그레이드 경로를 검사한다.
@@ -1993,9 +1994,15 @@ osk validate                    # 전 영역 clean
   — 무엇이 더는 받아들여지지 않는지, 사용자가 무엇을 해야 하는지. 발행 노트는 이
   문서를 가리킨다.
 
-**정본에서 — 릴리스 선언** (에이전트의 비대화형 실행 가능, 별도 버전 승인 없음):
+**정본에서 — 릴리스 선언** (에이전트의 비대화형 실행 가능, 별도 버전 승인 없음).
+`main`은 직접 push를 받지 않으므로 **릴리스 PR을 병합하기 전에 개발 브랜치에서** 선언해, 비준증빙
+커밋을 그 PR에 담는다. 선언 전에 `main`을 개발 브랜치에 병합해 둔다. `main`에만 있는 변경이 남으면
+병합 결과가 증빙과 달라진다.
 
 ```bash
+git switch vX.Y-devel
+git fetch origin
+git merge origin/main
 PYTHONPATH=_governance/_engine python3 -m osk.release --version vX.Y.Z --apply
 ```
 
@@ -2007,15 +2014,18 @@ object로 만들어 **원자적 교체**로 설치된다 — 그 사이 다른 �
 인스턴스도 같은 버전에 다른 증빙이 오면 거부한다(태그 force-move 방어).
 
 선언은 **작업 트리를 건드리지 않는다**(외부 수정을 덮지 않기 위해서다). 그래서
-선언 직후 작업 트리에는 새 `release.json`이 없다 — 보고가 안내하는 대로 맞춘다:
+선언 직후 작업 트리에는 새 `release.json`이 없다. 작업 트리를 맞추고, 선언이 만든 로컬 태그는
+지운다. 공개 태그는 이 커밋이 아니라 `main`의 병합 커밋에 붙으므로, 남겨 두면 원격 태그와 어긋난다.
 
 ```bash
-git checkout vX.Y.Z -- release.json
+git checkout HEAD -- release.json
+git tag -d vX.Y.Z
 ```
 
-로컬 태그를 원격에 먼저 push하지 않는다. updater는 GitHub Release 화면이 아닌
+로컬 태그를 원격에 push하지 않는다. updater는 GitHub Release 화면이 아닌
 git 태그를 읽으므로, 태그를 먼저 공개하면 발행 검사가 끝나기 전에 갱신 후보가 된다.
-정식 릴리스는 비준증빙 커밋을 `main`으로 먼저 보내고 `release` workflow로 공개한다.
+정식 릴리스는 비준증빙 커밋이 담긴 릴리스 PR을 `main`에 병합한 뒤 `release` workflow로 공개한다.
+선언한 뒤 개발 브랜치나 `main`의 파일이 바뀌면 증빙이 낡는다. 병합하기 전에 위 순서로 다시 선언한다.
 
 workflow는 GitHub가 제공하는 `GITHUB_TOKEN`을 사용하고, 검사 통과 뒤 실행되는
 발행 job에만 **Contents: write**를 부여한다. 별도 App·변수·secret 등록은 필요 없다.
@@ -2025,11 +2035,29 @@ workflow는 GitHub가 제공하는 `GITHUB_TOKEN`을 사용하고, 검사 통과
 다른 상태까지 발행하지 않는다
 ([GitHub 발행 API](https://docs.github.com/en/rest/releases/releases#create-a-release)).
 
-비준증빙 커밋을 보내고 발행 검사를 시작한다:
+비준증빙 커밋을 개발 브랜치로 보내고, 릴리스 PR의 CI가 통과하면 병합 커밋으로 병합한다:
 
 ```bash
-git push origin HEAD:main
+git push origin vX.Y-devel
+gh pr create --base main --head vX.Y-devel
+gh pr merge <PR 번호> --merge
+```
+
+병합된 `main`의 파일이 선언한 커밋과 같은지 확인하고 발행 검사를 시작한다. `git diff`가
+차이를 내면 발행하지 않는다:
+
+```bash
+git fetch origin
+git diff --exit-code vX.Y-devel origin/main
 gh workflow run release.yml --ref main -f version=vX.Y.Z
+```
+
+발행이 끝나면 개발 브랜치를 `main`의 병합 커밋으로 빨리 감는다. 다음 판도 같은 브랜치에서
+이어갈 수 있다:
+
+```bash
+git merge --ff-only origin/main
+git push origin vX.Y-devel
 ```
 
 Actions의 `release` 실행에서 고정된 SHA와 선언한 버전을 확인한다. workflow는 그
@@ -2040,7 +2068,7 @@ SHA의 회귀 수트를 먼저 실행한다. 세 OS 모두 위의 메이저·마
 
 workflow 실행 전에 최종 후보를 실제 인스턴스의 사본에 적용해 데이터 보존과
 재시작 후 재검토 기준선을 확인한다. 원본 인스턴스의 갱신 승인은 아래 절차로
-따로 받는다. 실패한 발행을 재시도할 때는 같은 비준증빙 커밋에서 실행한다.
+따로 받는다. 실패한 발행을 재시도할 때는 `main`의 같은 병합 커밋에서 실행한다.
 
 사본의 엔진은 복사해 온 대화 커서를 그대로는 보지 못한다(#242). 커서는 git 디렉터리에
 두는 기기 로컬 상태이고, vault의 절대 경로를 열쇠로 쓴다. 파일 이름(`conversation_state.state_path`,
