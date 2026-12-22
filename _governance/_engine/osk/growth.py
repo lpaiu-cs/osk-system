@@ -734,6 +734,15 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
     # Fork preflight already selected the exact source version. Resolving it as
     # a daily worker here would silently substitute a newer sibling.
     _validate_run_args(invocation, scope_job, timeout, limit)
+    if worker_usage.provider(command) == "codex" and command[1:2] == ["exec"]:
+        try:
+            config_cwd = adapters.codex.review_cwd(command, cwd or vault.root)
+            layers = {} if "--ignore-user-config" in command else worker_preflight.codex_layers(
+                os.environ if worker_env is None else worker_env, str(config_cwd), trusted_only=True)
+            command = adapters.codex.review_argv(command, layers.values(), (
+                "OSK_GROWTH_WORKER", person_review.ENV, person_review.REFS_ENV, person_review.RECHECKS_ENV))
+        except (OSError, ValueError) as exc:
+            return {"ok": False, "state": "invalid_command", "violations": [str(exc)]}
     checked = worker_process.check_command(vault, command, follow_desktop_update=scope_job is None)
     if scope_job is None and worker_env is None and checked["ok"]:
         # 구독 로그인만 쓰겠다고 밝힌 명령은 fork와 같은 자격으로만 띄운다 — API 자격 변수를

@@ -137,7 +137,7 @@ def test_common1_cite_round_scope_job_and_growth_text() -> None:
           bad_missing.get("ok") is False and bad_missing.get("violations")
           and not any(v.startswith("ValueError:") for v in bad_missing["violations"]), bad_missing)
     bad_turn = mcp_server.cite_round(conversation="claude/talk-bare-01", turn=2)
-    check("양수 상대 turn 실패도 WriteError로 보고(ValueError 접두 없음)",
+    check("존재하지 않는 숫자 턴 ID도 WriteError로 보고(ValueError 접두 없음)",
           bad_turn.get("ok") is False and not any(v.startswith("ValueError:") for v in bad_turn["violations"]),
           bad_turn)
 
@@ -584,6 +584,9 @@ def test_issue455_normalization_batch_errors_and_cli_help() -> None:
           "read_node" in pub["search"]["description"]
           and "search" in pub["overview"]["description"]
           and "observation_line" in pub["cite_round"]["description"])
+    check("스키마를 생략한 안내에도 요약 상한과 원본 참조가 보인다",
+          all("80 chars" in pub[name]["description"] for name in ("create_node", "update_node"))
+          and "native ref" in pub["cite_round"]["description"])
     help_txt = cli_parser.build_parser().format_help()
     commands = validate.cli_commands()[1]
     check("osk --help 4계층 안내와 개발자판을 포함한 62개 명령 확인",

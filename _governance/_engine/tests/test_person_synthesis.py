@@ -25,6 +25,29 @@ class Defaults(unittest.TestCase):
         self.space = self.folder.relative_to(v.root).as_posix()
         self.job = dict(key="scope-review-sample", pending_refs=["native:claude:lunch:u1"])
 
+    def test_worker_overview_keeps_placement_without_calculating_global_rechecks(self):
+        import mcp_server as server
+        write.set_primary(self.v, "review-project", "W1")
+        idx = graph.Index(self.v)
+        with (mock.patch.object(server, "_vault", return_value=self.v),
+              mock.patch.object(server, "_idx", return_value=idx),
+              mock.patch.object(server, "_fingerprint", "same"),
+              mock.patch.object(server.update_check, "ensure_fresh"),
+              mock.patch.object(rechecks, "report", return_value={"count": 3}) as report):
+            with mock.patch.object(server, "_growth_worker", True):
+                worker = server.overview(session="review-project")
+                report.assert_not_called()
+                self.assertNotIn("rechecks", worker)
+            with mock.patch.object(server, "_growth_worker", False):
+                normal = server.overview(session="review-project")
+                self.assertEqual(normal["rechecks"], {"count": 3})
+                self.assertEqual(server.overview()["rechecks"], normal["rechecks"])
+                report.assert_called_once()
+            self.assertEqual(worker["session_scope"], "W1")
+            self.assertTrue(worker["hub_tree"])
+            for key in ("clusters", "open_cases", "bindings", "session_scope", "hub_tree"):
+                self.assertEqual(worker[key], normal[key])
+
     def prepare(self, **plan):
         with core.mutation_lock(self.v):
             plan = plan or {"scope_jobs": [self.job]}

@@ -1,6 +1,7 @@
 """Codex 어댑터."""
 from __future__ import annotations
 
+from collections.abc import Iterable
 import json
 import os
 import re
@@ -16,6 +17,50 @@ _SEMVER = r"\d+\.\d+\.\d+(?:-[\w.]+)?"
 _RESUME_VALUED = {"-c", "--config", "-m", "--model", "--enable", "--disable"}
 _RESUME_FLAGS = {"--json", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules"}
 _SANDBOXES = {"read-only", "workspace-write", "danger-full-access"}
+
+
+def review_cwd(argv: list[str], cwd: Path) -> Path:
+    """Codex resolves -C/--cd against the launch directory before loading project config."""
+    args = iter(argv[2:])
+    for arg in args:
+        if arg == "--":
+            break
+        if arg in ("-C", "--cd"):
+            return (cwd / next(args, "")).resolve()
+        if match := re.fullmatch(r"(?:-C=?|--cd=)(.+)", arg):
+            return (cwd / match[1]).resolve()
+    return cwd
+
+
+def review_argv(argv: list[str], layers: Iterable[dict], names: tuple[str, ...]) -> list[str]:
+    """Codex starts stdio servers with a filtered environment. Forward names, never job values."""
+    import tomllib
+    server = {}
+    for layer in layers:
+        server.update(layer.get("mcp_servers", {}).get(MCP_NAME, {}))
+    prefix = f"mcp_servers.{MCP_NAME}"
+    # The setup guide also supports an inline server table. Preserve its env_vars on resume.
+    for flag, arg in zip(argv, argv[1:]):
+        if flag in ("-c", "--config"):
+            value = arg
+        elif arg.startswith("--config="):
+            value = arg.partition("=")[2]
+        else:
+            continue
+        field, _, raw = value.partition("=")
+        setting = field.strip()
+        if setting == prefix + ".command":
+            server["command"] = raw  # Codex also accepts unquoted program names.
+        elif setting in ("mcp_servers", prefix, prefix + ".env_vars"):
+            server.update(tomllib.loads(value)["mcp_servers"].get(MCP_NAME, {}))
+    if not server.get("command"):
+        return argv
+    allowed = server.get("env_vars", [])
+    if not isinstance(allowed, list) or not all(isinstance(v, str) for v in allowed):
+        raise ValueError(f"{prefix}.env_vars must be a list of environment variable names")
+    forward = list(dict.fromkeys([*allowed, *names]))
+    end = -1 if argv[-1] == "-" else len(argv)
+    return [*argv[:end], "-c", prefix + ".env_vars=" + json.dumps(forward), *argv[end:]]
 
 
 def app_from_meta(meta: dict) -> str | None:
