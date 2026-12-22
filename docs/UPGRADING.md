@@ -18,6 +18,9 @@ Both follow the vault's sync settings, as do the notes.
 - Existing exclusions, refusals and stops stand. A previous profile review under
   `선호-law` keeps its conversation-only scope. Earlier chats and the stopped
   interval are outside the new review window.
+- Sensitive topics such as relationships, health, finances, location and emotions
+  are now included by default. In v6 you had to turn them on explicitly. To leave
+  one out, ask for example “Don't record anything about my health”.
 - Ordinary preferences in an older `선호` folder stay searchable. If the statute
   could also mean you stopped reviewing your profile, confirm the folder's purpose
   with your agent before OSK includes it in search or starts a new profile.
@@ -28,6 +31,10 @@ Both follow the vault's sync settings, as do the notes.
   choice. Please correct it”, “Skip travel”, “Stop reviewing my profile” or
   “Resume from now”. You can still inspect and correct saved notes after stopping.
   See [Person review](OPERATE-AGENT.md#person-review).
+- Conversations run non-interactively, such as `claude -p`, `agy -p` or
+  `kiro-cli chat --no-interactive`, are no longer tracked or reviewed. v6 excluded
+  only `codex exec`. Turns tracked before the update are still reviewed. These runs
+  still load the memory of a project that is already linked.
 
 ## From v6.4.3 to v6.4.4
 
