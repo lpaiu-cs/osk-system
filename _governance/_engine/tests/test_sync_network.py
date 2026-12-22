@@ -657,6 +657,14 @@ def local_only():
         (root / 'note.txt').write_text('nor this')
         status = tick(9)
         assert 'Remote sync paused' in status and touched == [], (status, touched)
+        # A path that is not UTF-8 is not the recorded one with U+FFFD in place of the unreadable byte (#578 review).
+        git('config', '--unset-all', 'remote.origin.pushurl')
+        config = root / '.git' / 'config'
+        config.write_bytes(config.read_bytes() + b'[remote "origin"]\n\tpushurl = /srv/backup\xff.git\n')
+        targets.write_text(json.dumps({'origin': str(bare), 'push': ['/srv/backup\ufffd.git']}), encoding='utf-8')
+        (root / 'note.txt').write_text('nor there')
+        status = tick(10)
+        assert 'Remote sync paused' in status and touched == [], (status, touched)
     print('local-only vault: PASS (no origin, non-origin remote, public canonical, unconfirmed and changed targets)')
 
 

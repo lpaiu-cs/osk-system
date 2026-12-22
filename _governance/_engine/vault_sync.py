@@ -34,13 +34,17 @@ _NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
 def run_git(vault_root, args, timeout, *, text=True):
     """git은 기기의 코드페이지와 무관하게 경로를 UTF-8로 낸다. 기본 인코딩으로 읽으면 CP949에서 한글 이름을
-    풀지 못해 `stdout`이 None이 되고, 미병합 노트가 "충돌 없음"으로 읽혀 충돌 표지가 커밋된다."""
-    decoding = {"encoding": "utf-8", "errors": "replace"} if text else {}
-    return subprocess.run(
+    풀지 못해 `stdout`이 None이 되고, 미병합 노트가 "충돌 없음"으로 읽혀 충돌 표지가 커밋된다.
+
+    `stdout`은 승인한 원격 주소와 견주므로 UTF-8이 아닌 바이트도 구별되게 남긴다. `stderr`는 진단용이다."""
+    r = subprocess.run(
         ["git", "-C", str(vault_root), *args],
         capture_output=True, timeout=timeout, env=_GIT_ENV,
-        creationflags=_NO_WINDOW, **decoding,
+        creationflags=_NO_WINDOW,
     )
+    if text:
+        r.stdout, r.stderr = r.stdout.decode("utf-8", "surrogateescape"), r.stderr.decode("utf-8", "replace")
+    return r
 
 
 def is_git_repo(vault_root, timeout=10) -> bool:
