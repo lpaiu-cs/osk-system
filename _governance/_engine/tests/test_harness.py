@@ -166,6 +166,30 @@ for host, path, extra, visible in [
     assert not conversation_state.state_path(VAULT, host, sid).exists()
     assert not runs.read(VAULT)['runs']
     assert VAULT.routing.read_bytes() == before and not (proj/'.git/osk-repo-identity').exists()
+    assert not core.local_lock_path('osk-checkouts.json', root).exists()
+''')
+
+    def test_read_only_start_reuses_repository_identity_when_git_times_out(self):
+        self.check_case(r'''
+from osk import write
+from scripts.hooks import claude_session_start as start
+proj = root.parent / 'same-name'
+subprocess.run(['git','init','-q',str(proj)], check=True)
+subprocess.run(['git','-C',str(proj),'-c','user.name=test','-c','user.email=test@example.com',
+                'commit','-q','--allow-empty','-m','root'], check=True)
+write.bind_session(VAULT, proj.name, 'W1')
+write.repo_session(VAULT, proj.name, ['a' * 40])
+key = start.session_key(VAULT, str(proj))
+assert key != proj.name
+cache = core.local_lock_path('osk-checkouts.json', root)
+before = cache.read_bytes()
+with mock.patch.object(subprocess, 'run', side_effect=subprocess.TimeoutExpired('git', 4)) as git:
+    assert start.session_key(VAULT, str(proj), read_only=True) == key
+    git.assert_not_called()
+    with mock.patch.object(start, 'CHECKOUT_TTL', 0):
+        assert start.session_key(VAULT, str(proj), read_only=True) == key
+        git.assert_called_once()
+assert cache.read_bytes() == before
 ''')
 
     def test_adapters_keep_the_v4_judgment_and_names(self):

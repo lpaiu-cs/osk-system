@@ -257,7 +257,7 @@ def _dotgit(cwd: str) -> list | None:
         d = os.path.dirname(d)
 
 
-def _checkout_cached(vault, cwd: str) -> tuple[str, list[str] | None]:
+def _checkout_cached(vault, cwd: str, *, read_only: bool = False) -> tuple[str, list[str] | None]:
     """`_checkout`을 작업 폴더별로 CHECKOUT_TTL 동안 다시 쓴다(기기 로컬 `osk-checkouts.json`).
     다시 쓰는 판정은 둘이다 — 위로 `.git`이 없는 폴더(`.git`이 생기면 바뀐다)와, 가장 가까운
     `.git`과 저장소의 동일성 캐시가 그대로인 저장소. 미확정(커밋 없음·얕은 사본)은 다시 잰다
@@ -281,9 +281,11 @@ def _checkout_cached(vault, cwd: str) -> tuple[str, list[str] | None]:
                  and _stamp(gd) == hit["stamp"])):
         return hit["name"], hit["repo"]
     slow = len(_SLOW)
-    name, repo, gd = _checkout(cwd)
+    name, repo, gd = _checkout(cwd, read_only=read_only)
     if len(_SLOW) > slow:
         return (hit["name"], hit["repo"]) if hit else (name, repo)
+    if read_only:
+        return name, repo
     table = {k: v for k, v in table.items() if isinstance(v, dict) and 0 <= now - v.get("at", 0) < CHECKOUT_TTL}
     table[folder] = {"name": name, "repo": repo, "gd": str(gd) if gd else None, "stamp": _stamp(gd),
                      "dotgit": dotgit, "at": now}
@@ -303,7 +305,7 @@ def session_key(vault, cwd: str | None, conversation: str = "", *, read_only: bo
     workspace = workspaces.enter(vault, cwd)
     if not cwd or (workspace or {}).get("no_project"):
         return workspaces.unbound_key(conversation)
-    name, repo = _checkout(cwd, read_only=True)[:2] if read_only else _checkout_cached(vault, cwd)
+    name, repo = _checkout_cached(vault, cwd, read_only=read_only)
     if not repo:
         return name
     try:
