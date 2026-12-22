@@ -1,6 +1,6 @@
 {
  "version": "v7.0.1",
- "at": "2026-12-22T22:08:16+09:00",
+ "at": "2026-12-22T22:14:42+09:00",
  "files": {
   ".gitattributes": "sha256:6444a2b42e039c1892d904816251b9c4b48a1e367b8fa709c56d9346b235f57b",
   ".github/ISSUE_TEMPLATE/bug_report.md": "sha256:f452f455c347c2b2c3ea4511a62eafb571b341f520fa6b7f254f918432c43fb0",
@@ -148,7 +148,7 @@
   "_governance/_engine/scripts/hooks/agy_fork_gate.py": "sha256:f20765a4e3a29b4d7d2899215580e40b86c129c6ee9b3f5a88d5395afd686570",
   "_governance/_engine/scripts/hooks/capture_stop.py": "sha256:4a1841a1bb6183e11cd9bca9c4f367f5268632492b9703d7303760ca4142e77f",
   "_governance/_engine/scripts/hooks/claude_prompt_submit.py": "sha256:080300bd1bff5d52ff759ffb6e2487f21d9c67efe2e39bf8f9f324987c7144cd",
-  "_governance/_engine/scripts/hooks/claude_session_start.py": "sha256:d9ef8e41d2163ea01b8071c1e3a1560b19c3060252e70fa55d6d27e89f534932",
+  "_governance/_engine/scripts/hooks/claude_session_start.py": "sha256:7d7273b20dd4ee9d09065d11e30669e43c849ace78113b70a774dfa2120c8f24",
   "_governance/_engine/scripts/launchd/com.ltm-vault-daemon.plist.example": "sha256:9f023f061cc224bebb66d3ff12f4cc778a0a9f44be63bc9c929ebea1b2d9274f",
   "_governance/_engine/scripts/osk_turn_ledger.py": "sha256:bef42ccabde947d5db56862f30675da8a43dfa17fe194c253f023ff55cb9364a",
   "_governance/_engine/scripts/publish-manifest.txt": "sha256:9ea9c16c3dcd45d69c6d591533020503b0f2ecc4663d98cead2c8ba7cc3ebdab",
@@ -188,7 +188,7 @@
   "_governance/_engine/tests/regression/release_update.py": "sha256:b1b1bb1db9cdf0a368c63169d100804b4876999305d0a16c87207de8c987ab2e",
   "_governance/_engine/tests/regression/reverts.py": "sha256:b1a7b9d727a048bfe5d6dbba95ab8ee71153f7fb9fa836c3bfa4f60525816bba",
   "_governance/_engine/tests/regression/scope_memory.py": "sha256:98613c0de16f13253d8c7c4cfe0bef372badaf441c0f34fdf6f2e3ba2dde9937",
-  "_governance/_engine/tests/regression/session_keys.py": "sha256:a6492db0043e1de20ea7369eb9192afcf382ed9c0e3fb2467e5944273658024f",
+  "_governance/_engine/tests/regression/session_keys.py": "sha256:e93caa81a97893151f965fce96d44e2e528e978d02a538c81c26fe0bb618c79c",
   "_governance/_engine/tests/regression/suites.py": "sha256:888c5ebb98ba2b557ae5134838c8778932c22ad9e5012eb991c19f7c8a35704f",
   "_governance/_engine/tests/regression/support.py": "sha256:082fa5bc7424f3ecf8b5390cda71606c081c48186dcf145bda01803d6b48fe8e",
   "_governance/_engine/tests/regression/sync.py": "sha256:c8f661f0ad9f6826709ea3f0f257ce95e0b3b884d61dd721b992e924a0d08576",
