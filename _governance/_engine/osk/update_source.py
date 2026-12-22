@@ -63,7 +63,7 @@ def latest_release_tag(url: str, *, timeout: float = 60,
     if unattended:
         code, stdout, stderr = git_unattended(query, timeout=timeout)
     else:
-        r = subprocess.run(["git", *query], capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run(["git", *query], capture_output=True, encoding="utf-8", errors="replace", timeout=timeout)
         code, stdout, stderr = r.returncode, r.stdout, r.stderr
     if code != 0:
         raise update_state.UpdateError(f"Upstream tag lookup failed ({url}): {stderr.strip()[-200:]}")
@@ -95,10 +95,9 @@ def git_unattended(args: list[str], *, timeout: float) -> tuple[int, str, str]:
 def tag_exists(url: str, tag: str) -> bool:
     """정본에 `refs/tags/<tag>`가 실제로 있는가 — 명시 ref가 브랜치로
     릴리스 경계를 우회하는 것을 막는다(`--branch`는 태그·브랜치 모두 받는다)."""
-    r = subprocess.run(["git", "ls-remote", "--tags", "--refs", url,
-                        f"refs/tags/{tag}"], capture_output=True, text=True,
-                       timeout=60)
-    return r.returncode == 0 and bool(r.stdout.strip())
+    r = subprocess.run(["git", "ls-remote", "--exit-code", "--tags", "--refs", url, f"refs/tags/{tag}"],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+    return r.returncode == 0
 
 
 def official(url: str) -> bool:
@@ -112,11 +111,11 @@ def fetch_git(url: str, tag: str, dest: Path) -> Path:
     `refs/tags/<tag>`를 명시 fetch해 FETCH_HEAD(태그의 peeled 커밋)에 detached
     checkout한다. 이렇게 해야 태그 경계가 브랜치로 우회되지 않는다."""
     d = dest / "tree"
-    def _g(*a, **k):
-        r = subprocess.run(["git", *a], capture_output=True, text=True,
-                           timeout=300, **k)
+    def _g(*a):
+        r = subprocess.run(["git", *a], capture_output=True, timeout=300)
         if r.returncode != 0:
-            raise update_state.UpdateError(f"Upstream fetch failed ({url} {tag}): {r.stderr.strip()[-300:]}")
+            detail = r.stderr.decode("utf-8", "replace").strip()[-300:]
+            raise update_state.UpdateError(f"Upstream fetch failed ({url} {tag}): {detail}")
         return r
     _g("init", "-q", str(d))
     # 체크아웃 바이트를 **인스턴스의 git 설정에서 떼어 낸다.** 증빙의 해시는
@@ -129,7 +128,7 @@ def fetch_git(url: str, tag: str, dest: Path) -> Path:
     _g("-C", str(d), "config", "core.eol", "lf")
     if official(url):
         # Never treat a global Git insteadOf rewrite as the requested release host.
-        if _g("-C", str(d), "ls-remote", "--get-url", url).stdout.strip() != url:
+        if _g("-C", str(d), "ls-remote", "--get-url", url).stdout.strip() != url.encode("utf-8"):
             raise update_state.UpdateError("Git redirected the release URL. Use the actual source for review.")
         _g("-C", str(d), "config", "http.followRedirects", "false")
     _g("-C", str(d), "fetch", "-q", "--depth", "1", "--", url,

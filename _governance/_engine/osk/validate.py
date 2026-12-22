@@ -33,13 +33,12 @@ CASE_VERDICT = tuple(case_state.VERDICT_ALIASES.values())
 class _Suite:
     """검증 한 번 — 보고(`rep`)와, 앞의 검사가 읽어 뒤의 검사가 쓰는 것."""
 
-    def __init__(self, vault: Vault, read_tools, full: bool = False, *, person_tool: bool = False):
+    def __init__(self, vault: Vault, read_tools, full: bool = False, *, person_tool: bool = False, idx=None):
         self.person_tool = person_tool
         self.vault, self.read_tools, self.full = vault, read_tools, full
         self.check = None                       # 지금 도는 검사의 등록부 이름(`CHECKS`) — `run`이 정한다
         self.rep = {"pass": [], "fail": [], "fail_counts": {}, "skipped": []}
-        self.idx = graph.Index(vault)
-        self.records = None                     # 인용 기록의 색인 — 참조 경고와 근거 절(17)이 함께 쓴다
+        self.idx = idx if idx is not None else graph.Index(vault)
         self.arecs, self.appr_ok = [], False    # 승인 기록부의 행과 판독의 성패 — 못 읽었으면 뒤의 검사가 보류한다
         self.ledgers = []                       # 읽힌 대장 `(경로, 행)` — 5번이 채운다
 
@@ -97,8 +96,7 @@ def _nodes(s: _Suite) -> None:
 def _reference_warnings(s: _Suite) -> None:
     """3. 미해석 참조 경고 — verdict 밖이다. 기록 색인은 근거 절 검사(17)가 다시 쓴다."""
     try:
-        s.records = raw.Records(s.vault)
-        s.rep["warnings"] = topology.reference_report(s.vault, s.idx, s.records)
+        s.rep["warnings"] = topology.reference_report(s.vault, s.idx, s.idx.records())
     except Exception as e:      # 격리: 경고의 산출이 깨져도 검증은 잇는다 — 실패가 아니라 보류로 적는다
         s.rep["warnings"] = {"dangling_refs": [], "duplicate_edges": []}
         s.skip("Unresolved reference warnings", f"Failed to generate the report: {e}")
@@ -368,7 +366,7 @@ def _old_formats(s: _Suite) -> list[str]:
 def _evidence_section(s: _Suite) -> None:
     """17. 노드 끝 근거 절 (헌법 9조 2항 · 시행령 §7 2항 · Mechanism §6-1 4항)."""
     external = roots.Roots(s.vault)
-    ev = evidence_section_report(s.vault, s.idx, external, s.records)
+    ev = evidence_section_report(s.vault, s.idx, external, s.idx.records())
     s.rep["evidence_section"] = ev
     s.rep["evidence_section_checks"] = {"url": "format_only", "claim_support": "not_checked"}
     # 이 기기에 없는 외부 루트 — 위반이 아니라 보류이며 루트마다 한 번 알린다
@@ -451,14 +449,18 @@ CHECKS = (
 )
 
 
-def run(vault: Vault, read_tools, full: bool = False, *, person_tool: bool = False) -> dict:
+def run(vault: Vault, read_tools, full: bool = False, *, person_tool: bool = False,
+        idx=None, include_rechecks: bool = True) -> dict:
     """수트 전체. `read_tools`는 표면이 내놓는 도구의 목록을 읽는 함수다 — 표면 린트(15)가 부른다.
     `full`이면 검사마다 위반을 자르지 않고 등록부의 이름으로 싣는다 — 갱신 앞뒤를 견주는 점검
     (`doctor.health`)이 쓴다.
 
     검증기는 어떤 입력에도 죽지 않는다(시행령 §11) — 검사가 올린 예외도 그 검사의 실패로 보고한다."""
-    s = _Suite(vault, read_tools, full, person_tool=person_tool)
+    s = _Suite(vault, read_tools, full, person_tool=person_tool, idx=idx)
     for name, check in CHECKS:
+        # Health comparisons never return these advisory Git history diffs.
+        if not include_rechecks and check is _rechecks:
+            continue
         s.check = name
         try:
             errs = check(s)
@@ -1198,5 +1200,7 @@ def main(read_tools):
 
 
 if __name__ == "__main__":
+    import sys
     from . import cli                # 이 파일이 진입점일 때만 — 도구의 목록은 표면이 내놓는다
+    sys.stdout.reconfigure(encoding="utf-8")
     main(cli.published_tools)

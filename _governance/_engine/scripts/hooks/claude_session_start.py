@@ -161,15 +161,17 @@ _SLOW = []    # 시간을 넘긴 git 호출 — 그 판정은 캐시하지 않�
 
 
 def _git(cwd: str, *args: str, input: str | None = None) -> str | None:
-    """git의 표준 출력. 실패(비영 종료·시간 초과)는 None — 빈 출력과 구별한다."""
-    io = {"input": input} if input is not None else {"stdin": subprocess.DEVNULL}
+    """git의 표준 출력. 실패(비영 종료·시간 초과)는 None — 빈 출력과 구별한다. git은 기기의 코드페이지와
+    무관하게 경로를 UTF-8로 낸다. UTF-8이 아닌 경로는 `UnicodeDecodeError`다 — 글자를 바꿔 읽으면 실제로 있는
+    다른 저장소를 가리켜 그 저장소의 동일성 캐시를 섞는다."""
+    io = {"input": input.encode()} if input is not None else {"stdin": subprocess.DEVNULL}
     try:
-        r = subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True,
-                           timeout=GIT_TIMEOUT, creationflags=_NO_WINDOW, **io)
+        r = subprocess.run(["git", "-C", cwd, *args], capture_output=True, timeout=GIT_TIMEOUT,
+                           creationflags=_NO_WINDOW, **io)
     except subprocess.TimeoutExpired:
         _SLOW.append(args[0])
         return None
-    return r.stdout.strip() if r.returncode == 0 else None
+    return r.stdout.decode("utf-8").strip() if r.returncode == 0 else None
 
 
 def _shas(path: Path) -> list[str]:

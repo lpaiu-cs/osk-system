@@ -9,7 +9,7 @@
   "vault_unthreaded": 0,
   "broad_except": 0,
   "boundary_excepts": 42,
-  "isolated_excepts": 45,
+  "isolated_excepts": 44,
   "late_loads": 0
  },
  "upward_imports": {},
@@ -62,7 +62,6 @@
   "osk.validate": 9,
   "osk.write": 1,
   "scripts.osk_turn_ledger": 1,
-  "scripts.recover": 1,
   "vault_sync": 5
  },
  "late_loads": {

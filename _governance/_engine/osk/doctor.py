@@ -30,7 +30,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import (approvals, contract, core, epoch, evictions, evidence_migration as em, evidence_orders as eo, evidence_repair as er,
-               growth_daily, growth_ledger, health_check, migration_ledger as ml, notices, native_cli, node_checks, placement, raw,
+               graph, growth_daily, growth_ledger, health_check, migration_ledger as ml, notices, native_cli, node_checks, placement, raw,
                rechecks, response_growth, scope_memory, search_vectors, validate, conversation_capture,
                worker_preflight)
 from . import app_status, daemon_control, env_boot, harness as adapters, services, sync_status, update_check
@@ -560,23 +560,23 @@ HELD_FIX = ("Legacy format left unmigrated. The engine cannot read it. Review th
             "issue manually by adding observation lines, removing entries or renaming the heading.")
 
 
-def _migrations(vault: Vault) -> list[tuple[str, object, object]]:
+def _migrations(vault: Vault, *, idx=None) -> list[tuple[str, object, object]]:
     """호환성·일괄 이행 — (이름, 계획, 적용). 체제가 바뀌어 옛 표기·자리를 옮겨야 하면 여기에 더한다
     (2026-11-09 사용자 결정): 점검은 `osk doctor`가 읽기만 하고, 적용은 `osk doctor --migrate`가 이 순서로 한다.
     대상(자리·해시)은 이 호출에서 정하고 쓰기 전에 다시 대조한다. 근거 절
     이행이 기록 이관보다 먼저다 — 라운드 날짜를 기록의 지금 경로에 대한 git blame으로 정하므로, 먼저
     옮긴 기록은 거기서 추적되지 않아 그 항목이 보류된다. 앞 이행이 만든 표기는 뒤 이행이 받는다."""
-    return [(V54, lambda: em.plan(vault)["nodes"],
+    return [(V54, lambda: em.plan(vault, idx=idx)["nodes"],
              lambda targets: em.apply(vault, expect=targets)),
             (V52, lambda: raw.consolidate(vault),
              lambda targets: raw.consolidate(vault, apply=True, expect=targets)),
-            (V56, lambda: em.heading_plan(vault),
+            (V56, lambda: em.heading_plan(vault, idx=idx),
              lambda targets: em.heading_apply(vault, expect=targets)),
-            ("Match observation line dates to the dates of the original turns (v6.2)", lambda: em.date_plan(vault),
+            ("Match observation line dates to the dates of the original turns (v6.2)", lambda: em.date_plan(vault, idx=idx),
              lambda targets: em.date_apply(vault, expect=targets)),
-            ("Merge duplicate observation lines from fork copies (v6.2)", lambda: em.dedup_plan(vault),
+            ("Merge duplicate observation lines from fork copies (v6.2)", lambda: em.dedup_plan(vault, idx=idx),
              lambda targets: em.dedup_apply(vault, expect=targets)),
-            (em.TWO_COL, lambda: em.two_col_plan(vault),
+            (em.TWO_COL, lambda: em.two_col_plan(vault, idx=idx),
              lambda targets: em.two_col_apply(vault, expect=targets)),
             (ml.TITLE, lambda: ml.plan(vault), lambda targets: ml.apply(vault, expect=targets))]
 
@@ -595,10 +595,10 @@ def _targets(name: str, rows: list[dict] | dict, holds: dict[str, dict]) -> list
     return [[n["path"], n["before"]] for n in rows if n["new"] is not None]
 
 
-def _due(vault: Vault) -> tuple[list[tuple[str, int | str]], list[tuple[str, str]], list[dict]]:
+def _due(vault: Vault, *, idx=None) -> tuple[list[tuple[str, int | str]], list[tuple[str, str]], list[dict]]:
     """한 계획에서 이행 대상 수와 남은 보류 사유를 함께 읽는다. 기록 충돌은 `_vault_items`가 알린다."""
     due, old_holds, blocked = [], [], {}
-    for name, plan, _apply in _migrations(vault):
+    for name, plan, _apply in _migrations(vault, idx=idx):
         try:
             rows = plan()
             count = len(_targets(name, rows, blocked))
@@ -782,9 +782,9 @@ def repair(vault: Vault, demote: bool = False, *, plan_only: bool = False) -> tu
     return {"ok": True, "applied": applied, **report, **({"containment_cleared": cleared} if clears else {})}, 0
 
 
-def _repair_counts(vault: Vault) -> dict[str, int]:
+def _repair_counts(vault: Vault, *, idx=None) -> dict[str, int]:
     """`--repair`가 기계로 고칠 것과 그 뒤에도 남는 위반의 수 — 갱신 보고가 싣는다(`health`)."""
-    c = er.counts(er.plan(vault))
+    c = er.counts(er.plan(vault, idx=idx))
     return {"mechanical": sum(c[a] for a in er.ACTIONS), "unsourced": c["remaining"]}
 
 
@@ -1202,12 +1202,14 @@ def health(vault: Vault, read_tools, migrations: bool = True) -> dict:
     남은 이행은 계획을 세워야 세어지므로 검증보다 오래 걸린다(큰 vault에서 두 배) — 적용 앞에는 뒤와
     견줄 위반만 재면 되므로 `migrations=False`로 건너뛴다. `repairs`는 `--repair`가 기계로 고칠 것과 그
     뒤에도 남는 위반의 수이고, 이행을 셀 때만 함께 센다."""
-    rep = validate.run(vault, read_tools, full=True)
+    # Each health subprocess gets its own read-only view. Never reuse it across the update.
+    idx = graph.Index(vault)
+    rep = validate.run(vault, read_tools, full=True, idx=idx, include_rechecks=False)
     failures: dict[str, list] = {}
     for f in rep["fail"]:
         for name, errs in f.items():      # 한 검사가 결과를 둘로 내도 등록부의 한 이름 아래 모인다
             failures.setdefault(name, []).extend(errs)
-    due = _due(vault)[0] if migrations else []
+    due = _due(vault, idx=idx)[0] if migrations else []
     blocked = worker_preflight.containment_status(vault) if migrations else []
     codex = _codex_setup(vault) if migrations else []
     # 세지 못한 이행은 수가 아니라 까닭이다 — 수와 섞어 실으면 받는 쪽의 합산이 죽는다
@@ -1216,7 +1218,7 @@ def health(vault: Vault, read_tools, migrations: bool = True) -> dict:
             "migrations_unread": {name: n for name, n in due if isinstance(n, str)},
             **({"codex_setup": codex} if codex else {}),
             **({"containment": blocked, "containment_epoch": epoch.loaded()} if blocked else {}),
-            **({"repairs": _repair_counts(vault)} if migrations else {})}
+            **({"repairs": _repair_counts(vault, idx=idx)} if migrations else {})}
 
 
 def vault_text(rep: dict) -> str:

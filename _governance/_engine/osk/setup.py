@@ -450,17 +450,14 @@ def _sync_checks(vault: Vault) -> tuple[str | None, list[str], list[str]]:
     (`sync_daemon.once`).
     (fetch 주소, push 대상들, 오류). push 대상은 `pushurl`과 `pushInsteadOf`를 푼 실제 전송
     자리다 — fetch 주소만 보면 다른 곳으로 가는 push를 확인하지 못한다."""
-    def git(*args: str) -> subprocess.CompletedProcess:
-        return subprocess.run(["git", "-C", str(vault.root), *args], capture_output=True, text=True,
-                              timeout=60, stdin=subprocess.DEVNULL, creationflags=_NO_WINDOW)
+    root = vault.root
     try:
-        top = git("rev-parse", "--show-toplevel")
-        if top.returncode or base.fold(top.stdout.strip()) != base.fold(str(vault.root)):
+        if not vault_sync.is_git_repo(root, timeout=60):
             return None, [], ["Vault is not the root of the Git repository — the daemon only runs at the repository root"]
-        url, pushes = vault_sync.remote_targets(vault.root)
-        main = git("rev-parse", "--verify", "--quiet", "refs/heads/main").returncode == 0
-        errors = [] if main else ["No local `main` branch — the daemon syncs only `main`"]
-        if git("var", "GIT_COMMITTER_IDENT").returncode != 0:      # 데몬의 커밋이 쓰는 바로 그 판정
+        url, pushes = vault_sync.remote_targets(root)
+        main = vault_sync.run_git(root, ["rev-parse", "--verify", "--quiet", "refs/heads/main"], 60, text=False)
+        errors = [] if main.returncode == 0 else ["No local `main` branch — the daemon syncs only `main`"]
+        if vault_sync.run_git(root, ["var", "GIT_COMMITTER_IDENT"], 60, text=False).returncode:
             errors.append("No commit author configured — set `git config --local user.name` and `user.email` "
                           "(INSTALL-AGENT step 1). The daemon cannot commit without an author.")
         public = [u for u in dict.fromkeys([url, *pushes]) if u and update_state.is_canonical(u)]

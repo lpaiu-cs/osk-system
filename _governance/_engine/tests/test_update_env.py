@@ -218,7 +218,10 @@ class EnvironmentTests(unittest.TestCase):
     def test_interrupted_transaction_restores_engine_and_local_generation_as_a_pair(self):
         self.fake_launcher()
         with mock.patch.object(U, "_run", self.fake_stage):
-            first = U.prepare(self.vault, self.tree)
+            timings = {}
+            first = U.prepare(self.vault, self.tree, timings=timings)
+            self.assertEqual(set(timings), {"env_create_s", "env_install_s", "env_verify_s"})
+            self.assertNotIn("timings", first)
             self.install_specs()
             U.activate(self.vault, first)
             prior = U.python(self.vault)
@@ -246,7 +249,7 @@ class EnvironmentTests(unittest.TestCase):
         self.fake_launcher()
         extra = self.tree / U.ENGINE / "unlisted.py"
         extra.write_text("raise RuntimeError()")
-        with mock.patch.object(U, "_stage", side_effect=lambda v, e: (e / extra.name).exists()) as stage:
+        with mock.patch.object(U, "_stage", side_effect=lambda v, e, timings: (e / extra.name).exists()) as stage:
             self.assertFalse(U.prepare(self.vault, self.tree))
             self.assertTrue(stage.called)
             stage.reset_mock()

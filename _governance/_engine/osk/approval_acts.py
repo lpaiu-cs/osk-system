@@ -7,7 +7,7 @@ from __future__ import annotations
 import contextlib, hashlib, json, os, re, unicodedata, uuid
 from pathlib import Path
 from .core import (posix_rel, atomic_write, fsync_dir, mkdirs_durable, resolve_in_root, ledger_append,
-                   causal_maxima, ledger_read, mutation_lock, rid_key, canon_rel, local_lock_path, sha256_bytes)
+                   causal_maxima, ledger_read, mutation_lock, rid_key, canon_rel, local_lock_path, sha256_bytes, timed)
 from . import (approvals, contract, distillation_store, graph, nodefile, placement, prose, provenance, raw, rechecks,
                region_tree, signatures)
 from .vault import Vault
@@ -96,7 +96,8 @@ def approve(vault: Vault, region: str, base: str, expect_work: str,
 
 
 def approve_locked(vault: Vault, region: str, base: str, expect_work: str,
-                    reason: str = "", seal_heads: list[str] | None = None) -> dict:
+                    reason: str = "", seal_heads: list[str] | None = None, *,
+                    attested_update: bool = False, timings: dict | None = None) -> dict:
     """Shared CAS; updater already owns the mutation lock across its transaction."""
     d = resolve_in_root(vault, region)
     if d is None or not d.is_dir():
@@ -132,7 +133,8 @@ def approve_locked(vault: Vault, region: str, base: str, expect_work: str,
     # 쓴다 — 검사한 상태와 박제한 상태가 언제나 동일해야 검토하지 않은 변경이
     # 끼어들 창(TOCTOU)이 없다. 별도 판독으로 검사하고 또 다른 판독을 박제하면
     # 그 사이 에이전트가 쓴 상태가 승인본이 된다.
-    accepted = region_tree.store_tree(vault, d)         # 승인 시점 작업본을 박제·해시(단일 판독)
+    with timed(timings, "approval_snapshot"):
+        accepted = region_tree.store_tree(vault, d)
     if accepted != expect_work:
         raise ValueError(
             "The working copy has changed since the review — review it again (working-copy CAS)")
@@ -142,10 +144,18 @@ def approve_locked(vault: Vault, region: str, base: str, expect_work: str,
     # 영역 전수 판독(`region_tree.store_tree`)이 있어 창이 길다. 그 사이 다른 기기의 승인이
     # 동기화로 들어오면, 못 본 채 붙은 이 행이 그 기록의 인과 자식이 되어
     # 사용자가 검토한 적 없는 승인본을 조용히 대체하고 행의 base도 거짓이 된다.
+    moves_seen = approvals.moves_boundary(vault)
+    # Only Scope, Domain and Person can receive distillations. Keep the ordinary
+    # flush for local edits, manual approvals and jobs bound through earlier moves.
+    if attested_update and reg == "_governance" and not approvals.moves_since(vault, reg, recs):
+        with timed(timings, "approval_boundary"):
+            seen = provenance.boundary(vault)
+    else:
+        seen = _flush_and_provenance_boundary(vault, reg, accepted, timings=timings)
     return ledger_append(approvals.ledger_path(vault), {
         "kind": "approve", "region": reg, "base": base,
-        "accepted": accepted, "moves_seen": approvals.moves_boundary(vault),
-        "provenance_seen": _flush_and_provenance_boundary(vault, reg, accepted), "reason": reason},
+        "accepted": accepted, "moves_seen": moves_seen,
+        "provenance_seen": seen, "reason": reason},
         expect=lambda recs2: (
             None if ({r["rid"] for r in causal_maxima(recs2, reg, None,
                                                       "region")}
@@ -1145,7 +1155,7 @@ def _flush_one_pending(vault: Vault, reg: str, table: dict[str, str],
         accepted_regions=job.get("provenance_accepted_regions"))
 
 
-def _flush_and_provenance_boundary(vault: Vault, reg: str, accepted: str) -> list[str]:
+def _flush_and_provenance_boundary(vault: Vault, reg: str, accepted: str, *, timings=None) -> list[str]:
     """승인 직전 이 영역 승인본에 이미 반영된 로컬 미완료 증류 출처를 먼저 원장에 flush해
     `provenance_seen`에 정식 포함한다(#491 Step 2a). flush나 경계 포함이 실패하면 승인을 중단한다."""
     table = region_tree.tree_table_for_region(vault, reg, accepted) or {}
@@ -1153,11 +1163,13 @@ def _flush_and_provenance_boundary(vault: Vault, reg: str, accepted: str) -> lis
     flushed: set[str] = set()
     idx_box: list = []
     rec_box: list = []
-    for _jpath, job in distillation_store.iter_jobs(vault):
-        eid = _flush_one_pending(vault, reg, table, rows, job, idx_box, rec_box)
-        if eid:
-            flushed.add(eid)
-    b = provenance.boundary(vault)
+    with timed(timings, "approval_scan"):
+        for _jpath, job in distillation_store.iter_jobs(vault):
+            eid = _flush_one_pending(vault, reg, table, rows, job, idx_box, rec_box)
+            if eid:
+                flushed.add(eid)
+    with timed(timings, "approval_boundary"):
+        b = provenance.boundary(vault)
     if flushed and not (flushed <= provenance.accepted_event_ids(provenance.read_rows(vault), set(b))):
         raise ValueError("Could not verify the provenance ledger boundary before approval. Nothing was approved.")
     return b

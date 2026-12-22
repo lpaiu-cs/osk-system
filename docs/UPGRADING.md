@@ -7,6 +7,33 @@ listed below. Routine updates are covered in
 [Getting started, Keeping up to date](GETTING-STARTED.md#keeping-up-to-date)
 and in [SETUP](SETUP.md) (Korean).
 
+## From v7.0.0 to v7.0.1
+
+No migration is required. You don't need to reconnect apps or trust the hooks again.
+
+This update fixes how OSK reads names on Windows devices whose system encoding
+is not UTF-8, such as Korean Windows (code page 949).
+
+- If your user name or working folder contained Korean or other non-ASCII characters,
+  OSK could not load memory into new chats or save replies. The update
+  restores both.
+- When a note with such a name conflicted during sync, conflict markers stayed in
+  the note. They may have been committed and sent to your other devices.
+- If the path to your vault contained such characters, sync setup refused it, saying
+  that the vault was not the root of the Git repository.
+- The recovery script for interrupted updates could fail while printing its result,
+  after it had already restored the files.
+
+If you use sync on such a device, ask your agent after the update to **“Find notes
+that still contain conflict markers starting with `<<<<<<<`.”** OSK does not remove
+markers that are already there. The text between them holds both devices' versions,
+so decide what to keep before you edit the note.
+
+Updates now report that installation is complete as soon as the files are in place and
+sync has restarted, before the vault is checked. Approval also skips unrelated work
+records. The updater already on your device runs the step from v7.0.0 to v7.0.1, so
+later updates get the full benefit.
+
 ## From v6 to v7.0.0
 
 Existing conversation reviews can remember one-off experiences alongside project work.

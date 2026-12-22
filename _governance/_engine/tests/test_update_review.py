@@ -295,7 +295,17 @@ class UpdateReviewTests(unittest.TestCase):
                 self.assertEqual(result["health"]["instruction"], update_health.CLEAR)
                 self.assertIsNone(update.confirmed(vault))
                 args.to = tags[1]
-                self.assertTrue(update._run_measured(vault, args)["governance_accepted"])
+                with mock.patch.object(approval_acts.distillation_store, "iter_jobs",
+                                       side_effect=AssertionError("scanned unrelated jobs")):
+                    changed = update._run_measured(vault, args)
+                self.assertTrue(changed["governance_accepted"])
+                self.assertNotIn("timings", plan)
+                self.assertNotIn("approval_scan_s", changed["timings"])
+                for phase in ("check_before", "check_after", "file_apply", "approval", "approval_snapshot",
+                              "approval_boundary", "total"):
+                    self.assertGreaterEqual(changed["timings"][phase + "_s"], 0)
+                self.assertEqual(approvals.records(vault)[-1]["provenance_seen"],
+                                 approval_acts.provenance.boundary(vault))
                 self.assertEqual(observed[-2:], [(False, tags[0]), (True, tags[1])])
                 self.assertEqual(installed.read_text(), tags[1])
                 self.assertIn("downgrade", update.run(vault, ref=tags[0])["approval_reasons"])
@@ -356,6 +366,33 @@ class UpdateReviewTests(unittest.TestCase):
                 with self.assertRaisesRegex(update_state.UpdateError, "approval ledger"):
                     update.run(vault, ref=args.to, apply=True)
                 self.assertEqual(installed.read_text(), tags[1])
+
+    def test_move_and_manual_approval_still_flush_governance_jobs(self):
+        from unittest import mock
+        sys.path.insert(0, str(ENGINE))
+        from osk import approval_acts, approvals, core, distillation_store, region_tree
+        from osk.vault import Vault
+        with tempfile.TemporaryDirectory() as td:
+            vault = Vault.open(Path(td))
+            reg = "_governance"
+            policy = vault.root / reg / "Policy.md"
+            policy.parent.mkdir()
+            policy.write_text("first")
+            approval_acts.protect(vault, reg)
+            core.ledger_append(approvals.moves_path(vault),
+                               {"kind": "move", "node": "earlier", "from": "_governance/Old.md",
+                                "to": vault.scope + "/W1/Old.md"})
+            with mock.patch.object(distillation_store, "iter_jobs", return_value=()) as scan:
+                policy.write_text("second")
+                with core.mutation_lock(vault):
+                    approval_acts.approve_locked(vault, reg, approvals.approved_hash(vault, reg),
+                                                 region_tree.working_tree_hash(vault, reg), attested_update=True)
+                scan.assert_called_once_with(vault)
+                scan.reset_mock()
+                policy.write_text("third")
+                approval_acts.approve(vault, reg, approvals.approved_hash(vault, reg),
+                                      region_tree.working_tree_hash(vault, reg))
+                scan.assert_called_once_with(vault)
 
     def test_exception_at_a_single_intermediate_release_requires_review(self):
         sys.path.insert(0, str(ENGINE))
@@ -562,6 +599,7 @@ assert second['approval_required'] and second['review_id'] != first['review_id']
 # This retry represents the explicit user response to the new plan.
 applied = run(apply=True, adopt=True)
 assert applied['applied'] and applied['governance_accepted'], applied
+assert 'approval_scan_s' in applied['timings'], applied   # local changes were included
 assert approvals.state(VAULT, '_governance') == 'clean'
 assert (root / '_governance/Policy.md').read_text() == 'new'
 assert (root / '_governance/Policy.md.local-v9.21.0').read_text() == 'changed while waiting'
@@ -766,6 +804,32 @@ finally:
             '새 검사': {'count': 1, 'examples': ['unmapped 2']},
         })
 
+    def test_health_scan_is_local_and_only_skips_advisory_history(self):
+        from unittest import mock
+        sys.path.insert(0, str(ENGINE))
+        from osk import cli, doctor, graph, rechecks, validate
+        from osk.vault import Vault
+        with tempfile.TemporaryDirectory() as td:
+            vault = Vault.open(Path(td))
+            with (mock.patch.object(rechecks, "report", return_value={}) as report,
+                  mock.patch.object(graph, "Index", wraps=graph.Index) as index):
+                after = doctor.health(vault, cli.published_tools)
+                index.assert_called_once_with(vault)
+                before = doctor.health(vault, cli.published_tools, migrations=False)
+                self.assertEqual(index.call_count, 2)
+                report.assert_not_called()
+                full = validate.run(vault, cli.published_tools, full=True)
+                report.assert_called_once()
+            self.assertEqual(before["failures"], after["failures"])
+            self.assertEqual(full["verdict"], after["verdict"])
+            self.assertFalse(after["migrations_unread"])
+            idx = graph.Index(vault)
+            current = idx.records()
+            self.assertIs(current, idx.records())
+            self.assertIsNot(current, idx.records(legacy=True))
+            idx.refresh_nonnode()
+            self.assertIsNot(current, idx.records())
+
     def test_apply_reports_vault_health_before_and_after(self):
         """An applied update says which validator failures it brought and which were already there."""
         with tempfile.TemporaryDirectory() as td:
@@ -951,6 +1015,21 @@ def measure(vault, migrations=True):
     calls.append(migrations)
     return sides.pop(0)
 args = SimpleNamespace(source=None, to=None, bundle=None, apply=True, adopt=False)
+for lang, notice in [('ko', '적용 완료'), ('en', 'applied')]:
+    status = io.StringIO()
+    def commit(*a, **kw):
+        kw['before_apply']()
+        assert not status.getvalue()
+        return {'applied': True, 'version': 'v7.0.1'}
+    def health(vault, migrations=True):
+        assert bool(status.getvalue()) == migrations
+        return {'error': 'timeout'} if migrations else B
+    with contextlib.redirect_stderr(status), mock.patch.object(update, 'run', side_effect=commit), \
+            mock.patch.object(update.display, 'preferences', return_value={'language': lang}), \
+            mock.patch.object(update_health, 'measure', side_effect=health) as checks:
+        done = update._run_measured(VAULT, args, progress=True)
+    assert done['applied'] and done['health']['error'] == 'timeout' and checks.call_count == 2
+    assert notice in status.getvalue() and 'v7.0.1' in status.getvalue()
 with mock.patch.object(update_health, 'measure', side_effect=measure), \
         mock.patch.object(update_health, 'stamp', side_effect=lambda vault: marks.pop(0)), \
         mock.patch.object(update, 'run') as run:

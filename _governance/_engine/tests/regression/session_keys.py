@@ -6,7 +6,7 @@ import json, os, subprocess, sys, tempfile
 from pathlib import Path
 from unittest import mock
 
-from regression.support import check, ENGINE, ROOT, RUN_TMP, VAULT, _w
+from regression.support import check, ENGINE, ROOT, RUN_TMP, skip, VAULT, _w
 from osk import core, routing, write  # noqa: E402
 
 
@@ -305,6 +305,21 @@ def test_session_key_identity_ignores_checkout():
           hook._checkout(str(b))[1] == both
           and head(b) in (b / ".git/osk-repo-identity.tips").read_text(encoding="ascii").split())
     VAULT.routing.unlink(missing_ok=True)
+
+    # UTF-8이 아닌 이름은 Linux에서만 만들 수 있다(macOS는 거부하고 Windows는 유니코드로 바꾼다).
+    label = "UTF-8이 아닌 경로의 저장소는 글자가 바뀐 이름의 저장소와 동일성을 섞지 않는다"
+    if not sys.platform.startswith("linux"):
+        skip(label, "이 OS의 파일 이름은 늘 유니코드다")
+        return
+    lookalike, raw = base / "bad\ufffd", Path(os.fsdecode(os.fsencode(base) + b"/bad\xff"))
+    for path, msg in ((lookalike, "닮은 이름"), (raw, "바이트 이름")):
+        path.mkdir()
+        g("init", "-q", str(path))
+        g("commit", "-q", "--allow-empty", "-m", msg, cwd=path)
+    g("worktree", "add", "-q", str(base / "linked"), cwd=raw)
+    roots = hook._checkout(str(lookalike))[1]
+    name, repo, _ = hook._checkout(str(base / "linked"))
+    check(label, (name, repo) == ("linked", None) and hook._checkout(str(lookalike))[1] == roots, (name, repo))
 
 
 def test_derived_session_key_is_stable():
