@@ -108,17 +108,21 @@ def is_inference(node: contract.Node, turns: dict) -> bool:
     return not turns and bool(node.meta.get("derived-from"))
 
 
-def review_only(vault: Vault, idx: graph.Index) -> set[Path]:
-    """Keep observations and navigation out of general retrieval, including subfolders.
-    A legacy 선호 folder is an ordinary collection unless used for review.
-    """
+def review_records(vault: Vault, idx: graph.Index) -> set[Path]:
+    """Both profile generations, including stopped reviews. Ordinary 선호 notes stay separate."""
     legacy = vault.root / vault.person / FACET
     has_legacy = legacy_review(vault)
     if not has_legacy and not (vault.root / vault.person / PROFILE).is_dir():
         return set()
-    hidden = {p for p, kind in idx.names.values() if kind == ("person", PROFILE)}
+    records = {p for p, kind in idx.names.values() if kind == ("person", PROFILE)}
     if has_legacy:
-        hidden.update(p for p, kind in idx.names.values() if kind[0] == "person" and p.parent == legacy)
+        records.update(p for p, kind in idx.names.values() if kind[0] == "person" and p.parent == legacy)
+    return records
+
+
+def review_only(vault: Vault, idx: graph.Index) -> set[Path]:
+    """Keep observations and navigation out of general retrieval, including subfolders."""
+    hidden = review_records(vault, idx)
     if hidden and active_profile(vault):
         try:
             visible = {n.path for n, turns in observations(idx) if is_inference(n, turns)}

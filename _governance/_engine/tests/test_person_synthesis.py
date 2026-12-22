@@ -453,12 +453,20 @@ class Synthesis(unittest.TestCase):
             write.create_node(v, name, name, "A budget of one hundred.", "agent", space=f"{v.person}/Module")
         write.create_node(v, "Trip plan", "Plan", "Stay within the budget.", "agent", space="00_Scope/W1",
                           edges={"derived-from": "Budget memo"})
+        legacy = f"{v.person}/선호"
+        (v.root / legacy).mkdir()
+        write.create_node(v, "선호", "Old profile", "# 선호", "agent", space=legacy)
+        write.create_node(v, "선호-law", "Stopped", "중지", "agent", space=legacy)
+        write.create_node(v, "Old preference", "Trip", "Train travel.", "agent", space=legacy)
+        write.create_node(v, "Old plan", "Plan", "Take the train.", "agent", space="00_Scope/W1",
+                          edges={"derived-from": "Old preference"})
         for args in (["init"], ["add", "."], ["-c", "user.name=Test", "-c", "user.email=test@example.com",
                                               "commit", "-m", "baseline"]):
             subprocess.run(["git", *args], cwd=v.root, check=True, capture_output=True)
         write.update_node(v, "First trip", old_text="by the station", new_text="at a private address")
         write.update_node(v, "Work source", old_text="Local", new_text="Shared")
         write.update_node(v, "Budget memo", old_text="one hundred", new_text="fifty")
+        write.update_node(v, "Old preference", old_text="Train", new_text="Legacy-only")
         active = self.law.read_text("utf8")
         self.law.write_text(active.replace(person_review.DECLARATION, "Stopped"), "utf8")
         plan = growth_plan.plan(v, 10)
@@ -471,9 +479,10 @@ class Synthesis(unittest.TestCase):
         self.assertIn("private address", str(jobs))
         selected = {"recheck_claim_jobs": jobs}
         self.assertIn("private address", growth.prompt(v, selected))
+        self.assertNotIn("Legacy-only", growth.prompt(v, selected))
         self.law.write_text(active.replace(person_review.DECLARATION, "Stopped"), "utf8")
         self.assertNotIn("private address", growth.prompt(v, selected))
-        self.assertEqual(len(rechecks.claim_candidates(v, graph.Index(v))[0]), 3)  # Manual inspection.
+        self.assertEqual(len(rechecks.claim_candidates(v, graph.Index(v))[0]), 4)  # Manual inspection.
 
     def test_profile_sources_and_recheck(self):
         v = self.v

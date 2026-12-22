@@ -133,11 +133,14 @@ def _growth_rechecks(vault: Vault, idx: graph.Index, rows):
     """Filter both ends before grouping claims or reading Git diffs. Manual checks keep all pairs.
     Workers leave the user's other Person notes as written, but a correction there reaches what cites it."""
     profile, active = set(person_review.paths(idx)), bool(person_review.active_law(vault))
+    review_records = person_review.review_records(vault, idx)
 
     def include(hit, cited=False):
         if not hit or hit[1][0] != "person":
             return True
-        return active if hit[0] in profile else cited
+        if hit[0] in profile:
+            return active
+        return cited and hit[0] not in review_records
 
     pairs, claims, pending = rechecks.classify(vault, idx, growth_rows=rows, include=include)
     if active:
