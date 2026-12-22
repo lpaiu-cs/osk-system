@@ -78,7 +78,7 @@ def load_state(vault: Vault) -> dict:
     p = _state_path(vault)
     if not p.exists():
         return {"version": 1, "plans": {}, "reviews": {}}
-    state = json.loads(p.read_text(encoding="utf-8"))
+    state = json.loads(core.read_shared(p))
     if state.get("version") != 1 or not all(isinstance(state.get(k), dict) for k in ("plans", "reviews")):
         raise ValueError("organization state is damaged; pending")
     return state
