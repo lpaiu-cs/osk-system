@@ -40,7 +40,7 @@
 
 | 사용 환경 | OSK가 대화를 자동으로 추적하나요? |
 |---|---|
-| Antigravity, Claude Code(CLI·데스크톱 Code 탭), 대화형 Codex CLI, Kiro IDE | 각 앱에서 훅을 설정하고 확인하면 추적합니다. |
+| Antigravity, Claude Code(CLI·데스크톱 Code 탭), 대화형 Codex CLI, Kiro IDE, OpenCode 2 | 각 앱에서 훅을 설정하고 확인하면 추적합니다. |
 | Codex Desktop | 추적합니다. 대화가 끝난 뒤 검토하려면 정기 실행을 별도로 설정해야 합니다. |
 | Gemini 웹·모바일 앱과 Gemini Tasks, ChatGPT 웹·모바일 앱, Claude 일반 채팅 | 자동 추적을 지원하지 않습니다. |
 | MCP 도구만 연결한 앱 | 직접 요청한 검색·저장은 가능하지만 대화를 자동으로 추적하지 않습니다. |
@@ -174,9 +174,10 @@ derived-from: "[[주문 데이터 백업 시간]]"
 | 대화형 Codex CLI (`codex-cli`) | **A** | 같은 주기에 `codex exec fork --ephemeral`로 부모 KV 캐시를 승계하는 백그라운드 fork로 검토한다(캐시 승계를 위해 `--ephemeral` 필수, 종료 후 세션 재개 불가). |
 | Antigravity | **B** | `agy`를 쓸 수 있으면 같은 주기에 부모 KV 캐시를 승계하지 않는 독립된 새 세션에서 검토한다. |
 | Kiro | **B** | 백그라운드 fork가 없다. 현재 대화에서 사용자 입력 9회째에 검토를 요청하고, 미검토분이 남으면 15회째에 다시 알린다. |
+| OpenCode 2 | **B** | Kiro처럼 현재 대화에서 검토를 요청한다. 설치하면 훅을 부르는 플러그인을 더한다. OpenCode 1은 지원하지 않는다. |
 | Codex Desktop (`codex-desktop`) | **C** | 앱 전용 도구 접두부(`codex_app`) 차이로 CLI fork의 부모 KV 캐시 승계가 불가능해(`DESKTOP_OFF`) 백그라운드 fork와 세션 내 검토를 모두 끈다. 별도로 정기 실행을 설정하면 대화가 끝난 뒤 검토한다. |
 
-Claude Code, 대화형 Codex CLI, Antigravity에서 백그라운드 실행 조건이 맞지 않으면 Kiro처럼 현재 대화에서 검토를 요청한다. 대화 검토를 명시적으로 끈 경우에는 두 방식 모두 동작하지 않는다.
+Claude Code, 대화형 Codex CLI, Antigravity에서 백그라운드 실행 조건이 맞지 않으면 Kiro와 OpenCode처럼 현재 대화에서 검토를 요청한다. 대화 검토를 명시적으로 끈 경우에는 두 방식 모두 동작하지 않는다.
 
 설치에는 Python 3.11 이상과 Git이 필요하다. 검색은 기본으로 로컬 어휘 색인(BM25)을 쓰고, 선택적으로 Ollama와 `bge-m3`를 연결해 의미 검색을 더할 수 있다.
 

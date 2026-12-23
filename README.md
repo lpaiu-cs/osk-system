@@ -40,7 +40,7 @@
 
 | App | Does OSK track conversations automatically? |
 |---|---|
-| Antigravity, Claude Code (CLI or the desktop Code tab), interactive Codex CLI, Kiro IDE | Yes, after you set up and verify hooks in each app. |
+| Antigravity, Claude Code (CLI or the desktop Code tab), interactive Codex CLI, Kiro IDE, OpenCode 2 | Yes, after you set up and verify hooks in each app. |
 | Codex Desktop | Yes, with hooks. Reviewing finished chats requires a separate periodic run. |
 | Gemini web and mobile apps, Gemini Tasks, ChatGPT web and mobile apps, regular Claude chats | Automatic capture is unsupported. |
 | Apps connected through MCP tools alone | You can ask the agent to search or save a note. Conversations are not tracked automatically. |
@@ -171,9 +171,10 @@ OSK counts each conversation separately. Short chats do not add up to nine answe
 | Interactive Codex CLI (`codex-cli`) | **A** | Every nine completed answers, `codex exec fork --ephemeral` inherits the parent KV cache and reviews in the background (ephemeral only; no post-exit session resume). |
 | Antigravity | **B** | When `agy` is available, a new isolated session reviews the conversation every nine completed answers without parent KV-cache inheritance. |
 | Kiro | **B** | No background fork; the agent gets an in-session review prompt on your ninth message and a reminder on your fifteenth if anything remains unreviewed. |
+| OpenCode 2 | **B** | Same in-session prompts as Kiro. Setup adds a plugin that runs the hooks. OpenCode 1 is not supported. |
 | Codex Desktop (`codex-desktop`) | **C** | App-only tool prefixes (`codex_app`) prevent CLI forks from reusing the parent KV cache (`DESKTOP_OFF`). Both background forks and in-session review stay off; configure periodic runs to review finished chats. |
 
-If Claude Code, interactive Codex CLI, or Antigravity can’t run a background review, they use the same in-session prompts as Kiro. Explicitly disabling conversation review turns off both routes.
+If Claude Code, interactive Codex CLI, or Antigravity can’t run a background review, they use the same in-session prompts as Kiro and OpenCode. Explicitly disabling conversation review turns off both routes.
 
 OSK requires Python 3.11 or later and Git. Search uses a local BM25 index by default. You can add semantic search with Ollama and `bge-m3`.
 
