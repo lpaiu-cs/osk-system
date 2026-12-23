@@ -99,11 +99,10 @@ def _scan(path: str, harness: str, sid: str, since: float, wanted: set, times: d
         payload, message = row.get("payload") or {}, row.get("message") or {}
         last = (payload.get("info") or {}).get("last_token_usage") if payload.get("type") == "token_count" else None
         if harness == "codex" and isinstance(last, dict):
-            tokens += last.get("input_tokens", 0) - last.get("cached_input_tokens", 0) + last.get("output_tokens", 0)
+            tokens += worker_usage.spent(*worker_usage.codex_tokens(last))
         elif harness == "claude" and row.get("type") == "assistant" and isinstance(message.get("usage"), dict):
             messages[message.get("id") or row.get("uuid")] = message["usage"]
-    return tokens + sum(u.get("input_tokens", 0) + u.get("cache_creation_input_tokens", 0)
-                        + u.get("output_tokens", 0) for u in messages.values())
+    return tokens + sum(worker_usage.spent(*worker_usage.claude_tokens(u)) for u in messages.values())
 
 
 def _round_at(harness: str, ident: str, times: dict) -> float | None:

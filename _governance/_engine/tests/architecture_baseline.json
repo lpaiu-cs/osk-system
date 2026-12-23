@@ -11,7 +11,7 @@
   "boundary_excepts": 42,
   "isolated_excepts": 44,
   "late_loads": 0,
-  "harness_branches": 148
+  "harness_branches": 135
  },
  "upward_imports": {},
  "lazy_imports": {
@@ -82,17 +82,16 @@
   "osk.evidence_migration": 1,
   "osk.growth": 3,
   "osk.growth_daily": 10,
-  "osk.harness.activation": 8,
-  "osk.harness.base": 3,
+  "osk.harness.activation": 7,
   "osk.harness.runs": 2,
   "osk.integration": 6,
   "osk.native_cli": 3,
   "osk.raw": 3,
-  "osk.response_growth": 26,
-  "osk.review_feedback": 2,
-  "osk.setup": 18,
+  "osk.response_growth": 24,
+  "osk.review_feedback": 1,
+  "osk.setup": 13,
   "osk.transcripts": 11,
-  "osk.worker_preflight": 10,
+  "osk.worker_preflight": 9,
   "osk.worker_usage": 6,
   "scripts.hooks.claude_session_start": 1
  }

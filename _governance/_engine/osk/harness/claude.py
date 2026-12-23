@@ -26,6 +26,7 @@ class Claude(Adapter):
     guide = "3b"
     reload = "Claude Code loads hooks at session start — open a new session and check `/hooks`"
     login = "auth login"
+    login_status = ("auth", "status")
     # 셸 형식 훅은 Git Bash로 돈다(2026-09-27 2.1.251에서 실측). Git Bash가 없으면 PowerShell이라,
     # 인용 없이 두는 글자는 PowerShell도 맨 낱말로 읽는 것만이다(`base._BARE`).
     hook_shell = "bash"
@@ -86,6 +87,9 @@ class Claude(Adapter):
 
     def mcp_servers(self, data):
         return data.get("mcpServers") or {}
+
+    def hooks_off(self, data):
+        return "disableAllHooks" if data.get("disableAllHooks") is True else ""
 
     def hook_files(self):
         return [self.home() / "settings.json"]

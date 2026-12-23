@@ -93,7 +93,8 @@ HARNESS_OWNERS = {"osk.harness", *HARNESS_IMPLS}
 TURN_MODULES = ("osk.conversation_state", "osk.conversation_capture", "osk.conversation_review",
                 "osk.conversation_cite", "osk.integration", "osk.turn_replay")
 # 하네스 이름으로 가르지 않는 모듈. 합계와 따로 0을 지킨다 — 다른 모듈에서 줄인 수로 여기의 새 분기를 덮지 못한다.
-HARNESS_FREE = ("osk.turn_replay", "osk.conversation_state", "osk.conversation_review", "osk.conversation_cite")
+HARNESS_FREE = ("osk.turn_replay", "osk.conversation_state", "osk.conversation_review", "osk.conversation_cite",
+                "osk.harness.base")
 
 
 def sources() -> dict[str, str]:

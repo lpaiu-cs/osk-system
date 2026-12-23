@@ -318,10 +318,9 @@ def _lookup_registration(vault: Vault, host: str, stamp: tuple) -> tuple[set, st
         raise ValueError("Could not read hook settings")
     _, ours = wiring(vault, adapter, servers, hooks)
     blocked = any(h.get("disabled") for h in ours)
-    if (not ours or blocked) and any(base.all_hooks_disabled(host, base.read_config(path) or {})
-                                     for path in adapter.hook_files()):
-        setting = "disableAllHooks" if host == "claude" else "features.hooks=false"
-        return set(), f"{adapter.title} hooks are disabled by {setting}."
+    for path in adapter.hook_files() if not ours or blocked else ():
+        if setting := adapter.hooks_off(base.read_config(path) or {}):
+            return set(), f"{adapter.title} hooks are disabled by {setting}."
     return _registered(adapter, ours), f"{adapter.title} has disabled OSK hooks." if blocked else ""
 
 
