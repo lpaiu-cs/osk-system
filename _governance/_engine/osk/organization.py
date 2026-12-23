@@ -612,9 +612,12 @@ def status(vault: Vault, job: dict, idx=None) -> dict:
     state = load_state(vault)
     row = state["reviews"].get(job["scope"], {})
     good = row.get("key") == job["key"] and _complete(job["scope"], state, current, _lost(state, current, idx))
+    remaining = {u["unit"] for u in _remaining(current, state)}
+    # 구간의 키는 본문을 묶는다 — 맡긴 구간이 남은 것에 없으면 확인했거나 고친 것이다.
+    settled = [u for u in job["review_units"] if u["unit"] not in remaining]
     return {"key": job["key"], "scope": job["scope"],
             "status": "complete" if good else "pending", "snapshot": current["snapshot"],
-            "remaining_units": len(_remaining(current, state))}
+            "remaining_units": len(remaining), "settled_units": len(settled)}
 
 
 def readout(jobs: list[dict]) -> list[dict]:

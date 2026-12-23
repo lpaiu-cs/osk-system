@@ -440,16 +440,17 @@ def _drafter(command: list[str]) -> str | None:
 
 
 def _organized(job: dict, outcome: dict) -> bool:
-    """정리 검토가 이 실행에서 제 몫을 했는가 — 끝냈거나, 계획 때보다 남은 구간을 줄였다. 정리는
-    프로젝트 하나를 여러 실행에 나눠 끝내므로, 다 끝내야만 몫을 한 것으로 보면 정리가 붙은 실행이
-    거의 모두 '끝나지 않음'으로 적힌다."""
-    return (outcome["status"] == "complete"
+    """정리 검토가 이 실행에서 제 몫을 했는가 — 끝냈거나, 맡은 구간을 확인하거나 고쳤거나, 계획 때보다
+    남은 구간을 줄였다. 정리는 프로젝트 하나를 여러 실행에 나눠 끝내므로, 다 끝내야만 몫을 한 것으로 보면
+    정리가 붙은 실행이 거의 모두 '끝나지 않음'으로 적힌다. 남은 수만 보면 긴 글을 나눈 실행이 빠진다 —
+    새 글의 구간이 다음 검토자의 몫으로 더해져 수가 그대로일 수 있다(#571)."""
+    return (outcome["status"] == "complete" or outcome["settled_units"] > 0
             or outcome["remaining_units"] < (job.get("coverage") or {}).get("remaining", 0))
 
 
 def _progress(planned: dict, outcomes: dict, scope: dict, organization: dict, eviction: dict,
               recheck_claim: dict, recheck: dict, person: dict | None = None) -> dict:
-    """작업마다 진척했는가 — 닫았거나(보존·무가치·완료·올림) 정돈이 남은 단위를 줄였다. 보류는
+    """작업마다 진척했는가 — 닫았거나(보존·무가치·완료·올림) 정돈이 제 몫을 했다(`_organized`). 보류는
     진척이 아니다. 하루 묶음은 진척 없는 묶음에서 멈추고, 진척 없던 작업을 그날 다시 고르지
     않는다(#175)."""
     made = ([c["key"] for c in planned["candidates"] if outcomes[c["key"]] in ("preserved", "no_value")]
@@ -837,7 +838,7 @@ def _observe(vault: Vault, planned: dict, manifest: dict) -> tuple:
 
 def _complete(returncode, error, planned: dict, final_reviews: dict, receipts: dict, queue_outcomes: tuple) -> bool:
     """이 실행이 고른 것을 다 닫았는가. `queue_outcomes`는 큐마다의 작업 상태다(scope, 조직, 퇴출, 논지 판정, 재검토).
-    조직 검토는 남은 구간을 줄였으면 제 몫을 한 것이다(`_organized`)."""
+    조직 검토는 다 닫지 않아도 제 몫을 했으면 된다(`_organized`)."""
     scope, organization_outcomes, eviction, recheck_claim, recheck, person = queue_outcomes
     # Catch-up includes unrelated conversations. Their failures remain visible
     # in capture; only selected conversations can block this bounded run.
