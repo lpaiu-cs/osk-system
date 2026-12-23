@@ -428,6 +428,10 @@ class Adapter:
         가린다."""
         return data.get("hooks", {})
 
+    def hook_holders(self, data: dict, group: dict) -> tuple:
+        """훅 항목을 담은 설정들 — 이 가운데 하나가 꺼져 있으면 그 훅도 꺼진 것이다."""
+        return (group,)
+
     def hook_content(self, data: dict, table: dict) -> dict | None:
         """새 사건 표를 담은 파일 내용 — None이면 파일을 지운다."""
         content = {k: v for k, v in data.items() if k != "hooks"}
@@ -493,9 +497,7 @@ class Adapter:
         for file in hook_files:
             data = configs.get(file, {})
             for event, g, i, entry, group in _groups(self.hook_table(data)):
-                # Antigravity는 훅 이름 아래에 사건별 목록과 공통 enabled 설정을 함께 둔다.
-                section = data.get(group["_name"]) if "_name" in group else None
-                disabled = off or any(map(_disabled, (entry, group, section)))
+                disabled = off or any(map(_disabled, (entry, *self.hook_holders(data, group))))
                 hooks.append({"file": file, "event": event, "group": g, "index": i,
                               "matcher": group.get("matcher"), "tokens": command_tokens(entry),
                               "timeout": entry.get("timeout"), **({"disabled": True} if disabled else {})})
