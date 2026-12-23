@@ -1,7 +1,8 @@
 """고정 전사의 입출력 — 네 하네스의 파서(`osk.transcripts.read`)에 고정 입력(`transcript_fixtures/`)을 읽혀, 적어
 둔 결과(`expected.json`)와 견준다. Claude·Codex의 것은 이 기기의 실제 전사에서 대화의 내용을 빼고 구조만 남긴
 것이고, Antigravity·Kiro의 것은 그 파서의 갈래를 다 밟도록 손으로 지은 것이다(#585). Antigravity 쪽은 이 기기의
-실제 전사와 키·형·낱말을 맞췄다. Kiro 전사는 이 기기에 없어 `test_harness.py`의 행에 맞췄다.
+실제 전사와 키·형·낱말을 맞췄다. Kiro의 것은 `test_harness.py`의 행에, 되돌리기 표지(`tombstone`)는 이 기기의
+실제 전사에 맞췄다.
 
 Claude·Codex의 기준은 파서를 상태 클래스로 다시 쓰기 전의 엔진(77bcb5e7)이 낸 결과다. v6.4.1은 마지막 완료 턴의
 시각(`last_turn_at`)을 뺀 결과가 기존 기준과 같은지 확인한 뒤 시각을 포함해 해시를 갱신했다.

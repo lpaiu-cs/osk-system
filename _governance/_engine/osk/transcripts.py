@@ -1147,11 +1147,34 @@ def _kiro_user(p: dict, locator: str) -> str:
                                         for a in attachments]})
 
 
+def _kiro_kept(rows: list) -> tuple[list, list]:
+    """The rows still in effect, and the turns a checkpoint revert took back. Kiro appends a
+    tombstone and from then on ignores every earlier row from its target on; a target it does
+    not find changes nothing. The other tombstone, `summarization`, is compaction: the turns
+    it covers stay."""
+    kept, reverted_ids = [], []
+    for line, row in rows:
+        p = row.get("payload")
+        if not isinstance(p, dict):
+            raise ValueError(f"unsupported Kiro row at line {line}")
+        if p.get("type") != "tombstone" or p.get("kind") != "checkpoint_revert":
+            kept.append((line, row))
+            continue
+        ids = [r.get("id") for _, r in kept]
+        if p.get("effectiveFromMessageId") in ids:
+            at = ids.index(p["effectiveFromMessageId"])
+            reverted_ids += [r["payload"]["executionId"] for _, r in kept[at:]
+                             if r["payload"].get("type") == "turn_start"]
+            del kept[at:]
+    return kept, reverted_ids
+
+
 def _kiro(rows: list, sid: str) -> dict:
     """Kiro `messages.jsonl` rows are `{id, timestamp, payload}`. User rows come before
     the turn they open; `turn_start`…`turn_end` share one executionId. Replies are
     `assistant` rows whose operationType is Say — Reasoning and the compaction Summary
     are internal. Tool calls, sub-agents and approvals become one evidence reference."""
+    rows, reverted_ids = _kiro_kept(rows)
     rounds, diagnostics, queued, seen = [], [], [], set()
     turn, users, trace, evidence = None, [], [], []
 
@@ -1168,9 +1191,7 @@ def _kiro(rows: list, sid: str) -> dict:
             seen.add(turn)
 
     for line, row in rows:
-        p = row.get("payload")
-        if not isinstance(p, dict):
-            raise ValueError(f"unsupported Kiro row at line {line}")
+        p = row["payload"]
         typ = p.get("type")
         locator = f"kiro:{sid}:{turn}:{row.get('id')}"
         if typ == "user":
@@ -1207,6 +1228,7 @@ def _kiro(rows: list, sid: str) -> dict:
     # The open turn's words under the executionId its finished round will keep, so the
     # current request can be cited while it is being answered.
     return {"rounds": rounds, "pending_tail": bool(turn or queued), "diagnostics": diagnostics,
+            "reverted": reverted_ids,
             "tail": {"id": turn, "user": "\n\n".join(users)} if turn and users else None}
 
 

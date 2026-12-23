@@ -28,7 +28,7 @@ KEYS = frozenset({
     "step_index", "source", "status", "created_at", "thinking", "tool_calls", "args",
     # Kiro의 payload
     "executionId", "operationType", "toolCallId", "toolName", "subSessionId", "subAgentName", "response",
-    "documents", "stopReason", "stopDetails"})
+    "documents", "stopReason", "stopDetails", "effectiveFromMessageId"})
 # 값이 수인 키 — Codex 기록 쪽의 바이트 경계와 Antigravity의 단계 번호.
 NUMBERS = frozenset({"end_byte_offset", "step_index"})
 # 값이 JSON을 담은 글일 수 있는 키 — Codex 파서가 `json.loads`로 풀어 본다. 지킴이도 풀어서 본다.
@@ -53,7 +53,8 @@ WORDS = TOOLS | frozenset({
     "USER_EXPLICIT", "MODEL", "SYSTEM", "SYSTEM_SDK", "DONE", "RUNNING", "ERROR",
     # Kiro: payload의 종류, 응답의 종류, 턴이 끝난 까닭
     "turn_start", "turn_end", "tool_call", "sub_agent_start", "sub_agent_complete", "pending_interaction",
-    "interaction_resolved", "Say", "Reasoning", "Summary", "cancelled", "error", "content_filtered"})
+    "interaction_resolved", "Say", "Reasoning", "Summary", "cancelled", "error", "content_filtered",
+    "tombstone", "checkpoint_revert", "summarization"})
 TAGS = ("system-reminder", "task-notification", "local-command-stdout", "local-command-stderr",
         "local-command-caveat", "in-app-browser-context", "ci-monitor-event", "recent-project-folders",
         "environment_context", "user_instructions", "heartbeat", "turn_aborted", "codex_internal_context")
