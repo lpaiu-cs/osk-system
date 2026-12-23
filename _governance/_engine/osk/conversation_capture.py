@@ -12,8 +12,8 @@ from collections import Counter
 from copy import deepcopy
 from datetime import datetime
 from pathlib import Path
-from . import (conversation_state, core, developer, display, epoch, native_io, raw, secrets, transcripts, workspaces,
-               write)
+from . import (conversation_state, core, developer, display, epoch, native_io, raw, secrets, transcripts, turn_replay,
+               workspaces, write)
 from . import harness as adapters
 from .vault import Vault
 
@@ -613,25 +613,10 @@ def _capture_source(vault: Vault, harness: str, conversation_id: str, transcript
             return _capture_failed(vault, p, s, exc, phase)
 
 
-def _check_round_prefix(harness: str, kept: list, rounds: list, parsed: dict) -> tuple[list, dict]:
-    """Verify the tracked prefix still matches `rounds`, allowing an Antigravity turn that
-    resumed on a SYSTEM_MESSAGE wakeup to stay open in `tail` until it finishes again (#425).
-    Returns `(reopened_entries, prior_by_identity)`."""
-    key = lambda rid: conversation_state.round_identity(harness, rid)
-    tail = parsed.get("tail")
-    reopened = ([kept[-1]] if harness == "antigravity" and tail and len(rounds) == len(kept) - 1
-                and key(kept[-1]["id"]) == key(tail["id"]) else [])
-    prefix = kept[:-1] if reopened else kept
-    ids = [key(r["id"]) for r in rounds]
-    if len(ids) != len(set(ids)) or ids[:len(prefix)] != [key(r["id"]) for r in prefix]:
-        raise ValueError("native round identity prefix changed; the review cursor was not moved")
-    return reopened, {key(r["id"]): r for r in kept}
-
-
 def _reopen_resumed(s: dict, resumed: list[dict], retired: set[str]) -> None:
-    """Register a review repair when an already-reviewed Antigravity turn reads differently:
-    it appended steps after an async wakeup (`SYSTEM_MESSAGE`, #425), or the user rewound to
-    it and sent it again (`_apply_reverted`). Prior review history stays intact."""
+    """Register a review repair for reviewed turns that read differently (`turn_replay`): an
+    Antigravity turn appended steps after an async wakeup (`SYSTEM_MESSAGE`, #425), or the user
+    rewound to it and sent it again. Prior review history stays intact."""
     if not resumed and not (retired and s.get("repair_pending")):
         return
     pending = s.setdefault("repair_pending", {})
@@ -657,75 +642,6 @@ def _reopen_resumed(s: dict, resumed: list[dict], retired: set[str]) -> None:
                       "version": version, "corrected": ordered, "targets": [], "resumed": True}
 
 
-def _track_rounds(harness: str, conversation_id: str, reviewed: int, rounds: list, prior: dict,
-                  parsed: dict, reopened: set[str]) -> tuple[list, list, list]:
-    """Build updated tracked entries, recording unreviewed turns that changed and reviewed
-    Antigravity turns to review again: one an async wakeup extended (#425), or one sent again
-    with another answer. A new input takes the place of the old one even when its answer reads
-    the same (#585): a request for the old one, or for its review in `reopened`, is not for it."""
-    tracked, changed, resumed = [], [], []
-    for i, r in enumerate(rounds):
-        hashes = turn_hashes(r, parsed.get("dialogue_v1"))
-        entry = prior.get(conversation_state.round_identity(harness, r["id"]))
-        if entry is None:
-            ref = raw.native_ref(harness, conversation_id, conversation_state.turn_key(harness, r["id"]))
-            entry = {"id": r["id"], "ref": ref, "completion": r["completion"], "hash": hashes[0],
-                     **({"cut": r["cut"]} if r.get("cut") else {}),
-                     **({"occurrence": r["occurrence"]} if "occurrence" in r else {})}
-        elif raw.is_native(entry["ref"]):
-            differs = entry["hash"] not in hashes
-            again = conversation_state.sent_again(entry, r, parsed.get("reverted", ()))
-            now = {**entry, "id": r["id"], "completion": r["completion"], "hash": hashes[0],
-                   **({"occurrence": r["occurrence"]} if "occurrence" in r else {})}
-            if i >= reviewed:
-                if differs or again:
-                    entry = now
-                    changed.append(i)
-            elif harness == "antigravity" and (differs or again and entry["ref"] in reopened):
-                entry = now
-                resumed.append(entry)
-            elif again and "occurrence" in entry:
-                entry = now      # The same answer: its review stands. An older entry keeps its key.
-        tracked.append(entry)
-    return tracked, changed, resumed
-
-
-def _apply_reverted(s: dict, rounds: list, parsed: dict) -> tuple[list, list, list]:
-    """현재 대화와 대조할 턴, 이번에 빠진 원래 위치, 추적 순서로 놓은 라운드.
-    누락은 원본이 그 턴을 되돌렸다고 밝힐 때만 받는다. Antigravity의 옛 시작:끝 ID도
-    시작 단계로 비교한다. 같은 단계에 다시 선 턴은 _track_rounds가 변경 여부를 본다."""
-    harness = s["harness"]
-    key = lambda rid: conversation_state.round_identity(harness, rid)
-    live = {key(r["id"]): r for r in rounds}
-    if len(live) != len(rounds):
-        raise ValueError("native round identity prefix changed; the review cursor was not moved")
-    undone = {key(rid) for rid in parsed.get("reverted", ())}
-    # Reusing a step after inserting an earlier input makes it a new turn.
-    # Only a replacement still at its old position can reopen in place.
-    positions = {rid: i for i, rid in enumerate(live)}
-    if harness == "antigravity" and parsed.get("tail"):
-        positions[key(parsed["tail"]["id"])] = len(rounds)
-    kept, gone = [], []
-    for i, r in enumerate(s["rounds"]):
-        rid = key(r["id"])
-        if r.get("reverted_reviewed"):
-            if harness != "antigravity" and rid in live:
-                raise ValueError("previously reverted turn returned; the review cursor was not moved")
-        elif positions.get(rid) == len(kept) or harness == "codex" and rid in live:
-            kept.append(r)
-        elif rid in undone:
-            gone.append(i)
-        else:
-            raise ValueError("native round identity prefix changed; the review cursor was not moved")
-    if harness != "codex":
-        return kept, gone, rounds
-    # Older Codex readers skipped some turns. Keep the established review
-    # order and append newly readable turns, even when they occurred earlier.
-    known = {key(r["id"]) for r in kept}
-    ordered = [live[key(r["id"])] for r in kept]
-    return kept, gone, ordered + [r for r in rounds if key(r["id"]) not in known]
-
-
 def _prune_changed_state(s: dict, tracked: list, changed: list, gone: list) -> None:
     """변경·되돌림된 미검토 턴의 스냅숏과 `deduped` 표시를 걷어 낸다(#442)."""
     if s.get("deduped"):
@@ -741,52 +657,39 @@ def _prune_changed_state(s: dict, tracked: list, changed: list, gone: list) -> N
                       if v.get("repair_refs") or v["count"] <= first}
 
 
+def reading(s: dict, parsed: dict, rounds: list | None = None) -> turn_replay.Reading:
+    """The transcript as `turn_replay` compares it. `rounds` are the conversation's own turns when a parent
+    keeps some of those read."""
+    adapter = adapters.get(s["harness"])
+    turns = [turn_replay.Turn(
+        r["id"], raw.native_ref(s["harness"], s["conversation_id"], adapter.turn_key(r["id"])), r["completion"],
+        tuple(turn_hashes(r, parsed.get("dialogue_v1"))), r.get("cut"), r.get("occurrence"))
+        for r in (parsed["rounds"] if rounds is None else rounds)]
+    return turn_replay.Reading(turns, open=(parsed.get("tail") or {}).get("id"), reverted=parsed.get("reverted") or (),
+                               identity=adapter.round_identity, resumes=adapter.turns_resume,
+                               recovers=adapter.turns_recover)
+
+
 def _replay(s: dict, rounds: list, parsed: dict) -> tuple[int, int, int]:
-    """대조는 현재 대화 순서로 하고 저장은 검토를 닫았던 자리 그대로 한다.
-    검토한 턴은 원래 ID·해시를 남기고, 검토 전 취소된 턴만 버린다."""
-    kept, gone, rounds = _apply_reverted(s, rounds, parsed)
-    if s.get("rewound"):
-        # A rewind into a Claude copy leaves the original tail intact until it goes on.
-        later = [r["id"] for r in rounds[len(kept):]]
-        if later == s["rewound"]["rounds"][:len(later)]:
-            rounds = rounds[:len(kept)]
-        else:
-            del s["rewound"]
-    harness = s["harness"]
-    reopened, prior = _check_round_prefix(harness, kept, rounds, parsed)
-    prefix = s["rounds"][:s["reviewed_count"]]
-    retired = set()
-    for i in gone:
-        if i < len(prefix):
-            retired.add(prefix[i]["ref"])
-            prefix[i] = {**prefix[i], "reverted_reviewed": True}
-    if s.get("codex_revert_pending") and not retired:
-        raise ValueError("Codex successor does not confirm the reviewed turn was reverted")
-    hidden = sum(bool(r.get("reverted_reviewed")) for r in prefix)
+    """전사와 견준 결과(`turn_replay.reconcile`)를 커서와 검토에 반영한다. 맞지 않는 전사는 커서를 바꾸기 전에 거부한다."""
     waiting = {ref for item in s.get("repair_pending", {}).values() if item.get("resumed") for ref in item["refs"]}
-    tracked, changed, resumed = _track_rounds(harness, s["conversation_id"], len(prefix) - hidden,
-                                              rounds, prior, parsed, waiting)
-    tracked.extend(reopened)
-    appended = len(tracked) - len(prior)
-    if hidden:
-        current = iter(tracked)
-        tracked = [r if r.get("reverted_reviewed") else next(current) for r in prefix] + list(current)
-        changed = [i + hidden for i in changed]
-    s["rounds"] = tracked
-    _reopen_resumed(s, resumed, retired)
+    found = turn_replay.reconcile(s["rounds"], s["reviewed_count"], reading(s, parsed, rounds), waiting=waiting,
+                                  abandoned=(s.get("rewound") or {}).get("rounds"))
+    if s.get("codex_revert_pending") and not found.retired:
+        raise ValueError("Codex successor does not confirm the reviewed turn was reverted")
+    if found.resurfaced:
+        del s["rewound"]
+    s["rounds"] = found.rounds
+    _reopen_resumed(s, found.resumed, found.retired)
     # Only the next review needs the previous evidence. A rewind by itself
     # neither retracts a claim nor supplies evidence for the replacement. A turn that
-    # only went on replaced nothing, whatever its step was used for before.
-    undone = parsed.get("reverted", ())
-    affected = retired | {r["ref"] for r in resumed
-                          if conversation_state.sent_again(prior[conversation_state.round_identity(harness, r["id"])],
-                                                           r, undone)}
-    if affected:
+    # only went on replaced nothing, whatever its ID was used for before.
+    if affected := found.retired | found.replaced:
         s["rewind_refs"] = sorted(affected | set(s.get("rewind_refs", ())))
         s.pop("rewind_shown", None)
-    if changed or gone:
-        _prune_changed_state(s, tracked, changed, gone)
-    return appended, len(changed), len(gone)
+    if found.changed or found.gone:
+        _prune_changed_state(s, found.rounds, found.changed, found.gone)
+    return found.appended, len(found.changed), len(found.gone)
 
 
 _RULE_BOUNDS = {"turns_since": "since", "prompts_since": "prompts_since", "harness_since": "harness_since"}
@@ -1243,6 +1146,8 @@ def _kiro_epochs(native_path: str, want: set[str]) -> dict[str, float]:
 def turn_epochs(harness: str, sid: str, native_path: str | None, turn_ids: set[str]) -> dict[str, float]:
     """대화 한 벌에서 턴 ID 집합의 원래 시각(epoch 초)을 읽는다(#442).
     `turn_ids`는 `conversation_state.turn_key` 정규화 ID다. 모른 턴은 빠진다."""
+    if harness not in adapters.NAMES:     # 인용 기록의 머리말에서 온 이름은 이 엔진이 모르는 것일 수 있다
+        return {}
     keys = {conversation_state.turn_key(harness, t) for t in turn_ids if t}
     if not keys:
         return {}

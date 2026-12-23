@@ -45,17 +45,10 @@ def _verify_native(vault: Vault, s: dict, rounds: list, human: set | None = None
     if not (source and Path(source).is_file()):
         raise ValueError("the original transcript is not on this device; review is not acknowledged")
     parsed = transcripts.read(source, s["harness"], s["conversation_id"], rules=conversation_capture.turn_rules(s))
-    key = lambda rid: conversation_state.round_identity(s["harness"], rid)
-    shown = parsed.get("dialogue_v1") or {}
-    current = {key(r["id"]): r for r in parsed["rounds"]}
-
-    def holds(entry: dict) -> bool:
-        turn = current.get(key(entry["id"]))
-        return (turn is not None and entry["hash"] in conversation_capture.turn_hashes(turn, shown)
-                and not conversation_state.sent_again(entry, turn, parsed.get("reverted", ())))
-
-    if not all(map(holds, native)):
+    now = conversation_capture.reading(s, parsed)
+    if not all(map(now.holds, native)):
         raise ValueError("an original turn changed after this snapshot; capture again and review the current one")
+    key, shown = now.identity, parsed.get("dialogue_v1") or {}
     if human is not None:
         completed = {key(r["id"]) for r in parsed["rounds"] if r["completion"] == "completed"
                      and r["user"].strip() and not r.get("automatic_input")}

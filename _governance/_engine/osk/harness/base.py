@@ -238,6 +238,9 @@ class Adapter:
     fork = False     # 구독 fork(`osk.response_growth`)를 지원하는가
     fork_inherits_context = True  # 백그라운드 검토 워커가 원대화 문맥(KV 캐시)을 이어받는가
     fork_timeout = 600   # 대화별 검토 fork 한 번의 벽시계 상한(초) — 정기 실행은 잠금을 이만큼 기다린다
+    # 전사의 턴을 견줄 때(`osk.turn_replay`) 이 형식이 할 수 있는 말
+    turns_resume = False   # 끝난 턴이 이어질 수 있는가 — 턴의 끝을 적는 행이 없는 형식이다
+    turns_recover = False  # 전에 놓친 턴이 이미 추적한 턴 사이에서 나타날 수 있는가
     guide = ""       # 안내서(GETTING-STARTED)에서 훅을 등록하는 단계
     reload = ""      # 등록했는데 이 기기에서 돌지 않았을 때 사용자가 할 일
     events = {"start": "SessionStart", "input": "UserPromptSubmit", "stop": "Stop"}
@@ -308,6 +311,14 @@ class Adapter:
     def claims_row(self, row: dict) -> bool:
         """전사의 이 행이 자기 형식임을 보이는가."""
         return False
+
+    def turn_key(self, round_id: str) -> str:
+        """라운드 ID에서 원래 턴을 부르는 부분 — 인용과 검토의 좌표다. 진행 중인 턴도 이 이름으로 부른다."""
+        return round_id
+
+    def round_identity(self, round_id: str) -> str:
+        """라운드 ID에서 다시 읽어도 그대로인 부분."""
+        return round_id
 
     def transcripts(self, sid: str) -> list[Path]:
         """그 대화 ID의 전사 후보 — 존재·유일성은 호출자가 본다."""

@@ -127,22 +127,12 @@ def review_key(through: str, repair: dict | None) -> str:
     return key + f"-repair-{repair['review_count']}" if repair else key
 
 
-def sent_again(entry: dict, turn: dict, reverted) -> bool:
-    """Is `turn`, as the transcript reads now, another input at the step `entry` tracked, not
-    that input going on? Only Antigravity reuses a turn ID, so only its reader numbers the
-    inputs (`occurrence`). An entry an older engine tracked has no number: once its step was
-    reused (`reverted` names it) nothing says which input that was, so it counts as replaced."""
-    if "occurrence" not in turn:
-        return False
-    return entry["occurrence"] != turn["occurrence"] if "occurrence" in entry else turn["id"] in reverted
-
-
 def receipt_current(s: dict, refs, repair: dict | None, proof: dict) -> bool:
-    """At a reused Antigravity step even the citation can be identical. A saved
+    """At a reused turn ID (`occurrence`) even the citation can be identical. A saved
     write may have lost its ACK, so check its request key against still-valid
     snapshots, not the ACK history. Growing the batch keeps earlier snapshots.
     `prior_hashes` and `reinserted_at` marked such a step before `occurrence` did."""
-    if s["harness"] != "antigravity" or repair and not repair.get("resumed"):
+    if repair and not repair.get("resumed"):
         return True
     cited = set(refs) & {source.get("native") for source in proof["sources"]}
     replaced = {r["ref"] for r in s["rounds"] if r["ref"] in cited
@@ -262,19 +252,8 @@ def note_shown(vault: Vault, harness: str, conversation_id: str, slot: str, mark
 
 
 def turn_key(harness: str, round_id: str) -> str:
-    """The original turn's identity for citations and review refs. A Claude round is
-    `<first user row>:<final message>` and an Antigravity round is its `<user input step>`
-    (legacy cursors stored `<user input step>:<last step>`); the first part already names
-    the turn while it is still open, so a citation of the open turn and of the finished
-    round agree."""
-    return round_id.split(":", 1)[0] if harness in ("claude", "antigravity") else round_id
-
-
-def round_identity(harness: str, round_id: str) -> str:
-    """Stable identity of a round across recaptures. Antigravity has no turn-end marker,
-    so a background wakeup can append steps after an earlier Stop under the same USER_INPUT
-    step; older cursors stored `<start>:<end>`, which matches the start-step id (#425)."""
-    return turn_key(harness, round_id) if harness == "antigravity" else round_id
+    """The original turn's identity for citations and review refs, as its harness names turns."""
+    return adapters.get(harness).turn_key(round_id)
 
 
 SHORT_ID = 8  # the least prefix a citation may name a turn by (#219)

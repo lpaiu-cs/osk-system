@@ -127,6 +127,7 @@ class Codex(Adapter):
     sources = {"start": (*Adapter.sources["start"], "fork")}
     matchers = {"start": "|".join(sources["start"])}
     fork = True
+    turns_recover = True    # 옛 판독기는 입력 봉투 몇 가지를 읽지 못했다
     guide = "4b"
     reload = "Open a new conversation. If the hook still does not run, check its status in `/hooks`."
     status = {"start": "osk: loading scope memory", "input": "osk: checking review cadence",
