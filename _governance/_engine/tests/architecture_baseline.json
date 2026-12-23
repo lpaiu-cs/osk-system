@@ -11,7 +11,7 @@
   "boundary_excepts": 42,
   "isolated_excepts": 44,
   "late_loads": 0,
-  "harness_branches": 131
+  "harness_branches": 130
  },
  "upward_imports": {},
  "lazy_imports": {
