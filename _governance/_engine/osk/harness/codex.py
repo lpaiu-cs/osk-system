@@ -176,6 +176,9 @@ class Codex(Adapter):
         m = re.fullmatch(r"codex-cli (" + _SEMVER + r")\s*", text or "")
         return m[1] if m else None
 
+    def turn_aborted(self, path, sid, turn):
+        return turn_aborted(path, sid, turn)
+
     def transcript_version(self, path):
         # `session_meta`는 대화를 만든 판이다 — 앱을 갱신한 뒤 이어 쓴 옛 대화는 옛 판으로 보인다.
         try:

@@ -377,6 +377,11 @@ class Adapter:
         """`<cli> --version` 출력의 판본."""
         return None
 
+    def turn_aborted(self, path: str, sid: str, turn: str) -> bool:
+        """사용자가 그 턴을 중단한 기록이 이 대화의 전사에 있는가. 중단한 턴에는 종료 훅이 오지 않는다.
+        `turn`은 훅 입력의 `turn_id`다. 확인하지 못하면 거짓이다."""
+        return False
+
     def transcript_version(self, path: str) -> str | None:
         """전사에 적힌 호스트 판본."""
         return None
