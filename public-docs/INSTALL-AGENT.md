@@ -24,8 +24,8 @@ order. Where a step requires a decision, wait for the user’s answer.
   private remote, real name or email address. Check commit settings in each
   new repository after `git init`. Never change global Git settings.
 - Identify the app that will capture conversations. OSK supports Claude Code
-  (CLI or the desktop Code tab), Codex (CLI or Desktop), Kiro IDE and
-  Antigravity. A Gemini model or a `~/.gemini` folder alone cannot identify
+  (CLI or the desktop Code tab), Codex (CLI or Desktop), Kiro IDE, OpenCode 2
+  and Antigravity. A Gemini model or a `~/.gemini` folder alone cannot identify
   Antigravity. Gemini web and mobile apps, Gemini Tasks, ChatGPT web and mobile
   apps, and regular Claude chats have no OSK capture hooks.
 
@@ -52,7 +52,7 @@ interpreter you installed in every command below (`py -3.12` on Windows,
 ## 2. Choose defaults and confirm only what is missing
 
 - **Apps.** Use the apps the user wants on this device. Ask only if unclear.
-  For setup, substitute `claude`, `codex-desktop`, `codex-cli`, `kiro` or
+  For setup, substitute `claude`, `codex-desktop`, `codex-cli`, `kiro`, `opencode` or
   `antigravity` for HOST. Repeat `--harness` in the user's order, including
   both Codex apps if requested. They share a registration. Use `codex` for
   MCP server arguments and `doctor --harness`, and on older installers
@@ -305,7 +305,7 @@ focused on connections and next steps. If asked about review timing,
 use the following guidance.
 With a ready CLI in Claude Code, interactive Codex CLI or Antigravity,
 background review runs every nine successful final answers
-**in that chat**. Short chats count separately. Kiro and in-session fallback
+**in that chat**. Short chats count separately. Kiro, OpenCode and in-session fallback
 prompt the agent on user input 9 and again on 15 if work remains. Codex Desktop
 captures turns but needs a separately configured periodic run to review ended
 chats. A review may produce no note. For an immediate save, the user can ask

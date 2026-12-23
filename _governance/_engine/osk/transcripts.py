@@ -17,6 +17,7 @@ import re
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
+from . import harness as adapters
 from . import native_io, secrets
 from .harness.base import injected_only
 
@@ -233,7 +234,16 @@ def workspace(path: str, harness: str) -> dict | None:
     return None
 
 
+def changed_at(path: str, harness: str, sid: str) -> float:
+    """When this conversation's record last changed (epoch seconds): its file's mtime. A database that
+    many conversations share changes with any of them, so its store dates the conversation's own rows."""
+    store = adapters.get(harness).store
+    return store.changed_at(path, sid) if store else Path(path).stat().st_mtime
+
+
 def native_fingerprint(path: str, harness: str, sid: str, *, known_pages=()) -> dict:
+    if store := adapters.get(harness).store:
+        return store.fingerprint(path, sid)
     pages = _native_files(path, harness, sid)
     # A revert leaves the old page unchanged. Only the current chain covers all known pages.
     if any(not any(candidate.samefile(page) for page, _ in pages) for candidate in known_pages):
@@ -349,6 +359,56 @@ def _start_times(harness: str, sid: str, rows: list, pages: list) -> list:
     return [user.get("timestamp") or user.get("created_at")] + ([initial] if initial else [])
 
 
+def _coverage(rounds: list) -> dict:
+    referenced = any('"tool_evidence_ref"' in r["agent"] for r in rounds)
+    return {"mode": "tool-output-reference" if referenced else "inline",
+            "capture_codec": "dialogue-v1",
+            "limitation": "User/assistant dialogue is preserved; tool payloads and attachments are native references. Internal reasoning and transport metadata are outside capture scope. Referenced evidence requires its native transcript."}
+
+
+def _stored_words(turn, locator: str) -> str:
+    said = []
+    for text, files in turn.words:
+        content = [{"type": "text", "text": text}, *({"type": "attachment_ref", **_reference(f, locator)} for f in files)]
+        said.append(_dump({"content": content} if files else text))
+    return "\n\n".join(said)
+
+
+def _stored_round(turn, locator: str) -> dict:
+    """A turn a harness's store read, in the dialogue-v1 form the file parsers give."""
+    evidence = []
+    for call in turn.tools:
+        evidence.append({"type": "tool_call_ref", "name": call["name"], "call_id": call["id"],
+                         **_reference(call["input"], locator)})
+        if call["done"]:
+            evidence.append({"type": "tool_result_ref", "tool_use_id": call["id"],
+                             "content": _reference(call["result"], locator)})
+    agent = [_dump(text) for text in turn.said] + _tool_evidence(evidence, locator)
+    if turn.terminal:
+        agent.append(_dump(turn.terminal))
+    return {"id": turn.id, "user": _stored_words(turn, locator), "agent": "\n\n".join(agent),
+            "end_line": turn.end, "completion": turn.completion,
+            **({} if turn.words else {"automatic_input": True})}
+
+
+def _read_stored(store, path: str, harness: str, sid: str, date_start: bool) -> dict:
+    """`read` for a harness that keeps its conversations in a database (`Adapter.store`)."""
+    fingerprint = store.fingerprint(path, sid)
+    try:
+        ended, tail = store.turns(path, sid)
+    except (TypeError, KeyError, AttributeError) as exc:
+        raise ValueError(f"unsupported {harness} transcript structure: {type(exc).__name__}: {exc}") from exc
+    rounds = [_stored_round(t, f"{harness}:{sid}:{t.id}") for t in ended]
+    result = {"rounds": rounds, "dialogue_v1": {r["id"]: r for r in rounds}, "pending_tail": tail is not None,
+              "tail": {"id": tail.id, "user": _stored_words(tail, f"{harness}:{sid}:{tail.id}")} if tail else None,
+              "diagnostics": [], "native_fingerprint": fingerprint, "coverage": _coverage(rounds)}
+    if ended:
+        result["last_turn_at"] = ended[-1].ended_at
+        if date_start:
+            result["start_times"] = [ended[0].at]
+    return result
+
+
 def read(path: str, harness: str, conversation_id: str, *, rules: dict | None = None,
          date_start: bool = False) -> dict:
     """`rules` (Claude only) applies the newer turn rules after `rules["since"]`, the last
@@ -358,6 +418,8 @@ def read(path: str, harness: str, conversation_id: str, *, rules: dict | None = 
     After `rules["harness_since"]` a notice the harness sent as a prompt is not the user's
     turn (#275), and a branch a rewind dropped is not read (#235): `reverted` names the
     rounds the dropped rows made."""
+    if store := adapters.get(harness).store:
+        return _read_stored(store, path, harness, conversation_id, date_start)
     fingerprint = native_fingerprint(path, harness, conversation_id)
     rows, diagnostics, pages, rejoined = [], [], [], []
     n = 0
@@ -405,10 +467,7 @@ def read(path: str, harness: str, conversation_id: str, *, rules: dict | None = 
         end = readable["rounds"][-1]["end_line"]
         last = next((row for line, row in reversed(rows) if line == end), {})
         result["last_turn_at"] = _epoch({"timestamp": last.get("timestamp") or last.get("created_at")})
-    referenced = any('"tool_evidence_ref"' in r["agent"] for r in readable["rounds"])
-    result["coverage"] = {"mode": "tool-output-reference" if referenced else "inline",
-                          "capture_codec": "dialogue-v1",
-                          "limitation": "User/assistant dialogue is preserved; tool payloads and attachments are native references. Internal reasoning and transport metadata are outside capture scope. Referenced evidence requires its native transcript."}
+    result["coverage"] = _coverage(readable["rounds"])
     if result.get("ancestor_pending_tails"):
         result["coverage"]["ancestor_pending_tails"] = result["ancestor_pending_tails"]
     if rejoined:
@@ -594,17 +653,22 @@ def _lineage(rows: list, cursor) -> set:
     return chain
 
 
+class OwnRowsMissing(ValueError):
+    """파일에 이 대화의 행이 아직 하나도 없다. 갈라진 대화의 파일에는 부모의 행부터 든다."""
+
+
 def _own_history(rows: list, sid: str) -> bool:
     """이 파일이 이 대화의 것인가. 부모의 과거와 자식의 UI 기록만 든 갓 갈라진 파일이면 False이고,
-    이 대화로 이어지지 않는 다른 대화의 행이 섞였으면 ValueError다."""
+    자식의 것이 아직 없으면 OwnRowsMissing, 이 대화로 이어지지 않는 다른 대화의 행이 섞였으면 ValueError다."""
     identities = {r["sessionId"] for _, r in rows if r.get("sessionId")}
     if identities == {sid}:
         return True
     own = next((i for i, (_, r) in enumerate(rows) if r.get("sessionId") == sid and r.get("uuid")), None)
-    if own is None and sid in identities:
-        return False
-    before = rows[:own] if own is not None else []
-    first = rows[own][1].get("parentUuid") if own is not None else None
+    if own is None:
+        if sid in identities:
+            return False
+        raise OwnRowsMissing("Claude transcript holds no row of this conversation yet")
+    before, first = rows[:own], rows[own][1].get("parentUuid")
     foreign = {r.get("sessionId") for _, r in before
                if r.get("type") in ("user", "assistant") and r.get("sessionId") != sid}
     if (first not in {r["uuid"] for _, r in before if r.get("uuid")}

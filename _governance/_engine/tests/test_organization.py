@@ -366,6 +366,41 @@ class OrganizationTests(unittest.TestCase):
             assert 'handoff' not in later['coverage'], later['coverage']
         """)
 
+    def test_correcting_assigned_ranges_is_progress_even_when_new_ranges_replace_them(self):
+        self.case("""
+            # 긴 글 둘을 줄이고 그 내용을 새 글 둘로 옮기면 남은 구간 수가 그대로다(#571).
+            from osk import growth
+            def shorten(name):
+                p = nodefile.live_locate(VAULT, name, graph.Index(VAULT))
+                write.update_node(VAULT, name, body='One short claim of ' + name, expect_hash=core.sha256_file(p))
+            def deferred(job, checked=()):
+                organization.review(VAULT, job['key'], 'W1', 'deferred', 'More ranges remain',
+                                    checked=[{'unit': u['unit'], 'reason': 'The claim holds'} for u in checked])
+                out = organization.status(VAULT, job)
+                made = growth._progress({**{q: [] for q in ('candidates','scope_jobs','eviction_jobs','recheck_jobs')},
+                                         'organization_jobs': [job]}, {}, {}, {job['key']: out}, {}, {}, {})['made']
+                assert out['status'] == 'pending', 'handling a share never closes the review itself'
+                return out, made == [job['key']]
+            def cooled():
+                state = organization.load_state(VAULT)
+                state['handoff'] = {}
+                organization._save(VAULT, state)
+                return organization.plan(VAULT, 'W1')
+            node('A', long('First claim')); node('B', long('Second claim'))
+            job = organization.plan(VAULT, 'W1')
+            shorten('A'); shorten('B'); node('C', long('Third claim')); node('D', long('Fourth claim'))
+            out, made = deferred(job)
+            assert out['remaining_units'] == job['coverage']['remaining'] == 8, out
+            assert made and out['settled_units'] == 3, out
+            # 맡은 구간을 하나도 건드리지 않았으면 진척이 아니다 — 새 글을 더 써도 그렇다.
+            job = cooled()
+            node('E', 'An unrelated short note')
+            assert deferred(job) == ({**organization.status(VAULT, job), 'settled_units': 0}, False)
+            # 하나만 확인해도 그만큼은 진척이다.
+            out, made = deferred(job, job['review_units'][:1])
+            assert made and out['settled_units'] == 1, out
+        """)
+
     def case(self, code):
         with tempfile.TemporaryDirectory(prefix="osk-organization-test-") as d:
             env=dict(os.environ, OSK_VAULT_ROOT=d, PYTHONPATH=str(ENGINE), TEMP=d, TMP=d)

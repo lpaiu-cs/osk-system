@@ -329,6 +329,47 @@ rows(path, meta, 'x' * (1 << 20), aborted, event('task_started', turn_id='t2'), 
 assert codex.turn_aborted(path, sid, 't1')
 ''')
 
+    def test_claude_interruption_only_replaces_the_matching_outstanding_stop(self):
+        # Claude Code sends no Stop for a turn the user interrupts; the transcript names that turn (#597).
+        self.check_case(r'''
+from osk.harness import activation as A
+sys.path.insert(0, str(tested_hooks))
+import claude_session_start as start
+host, key = 'claude', 'proj'
+snap = {'known':True, 'events':list(harness.SCRIPTS), 'mcp':True}
+def said(text, prompt_id, **kw):
+    return {'type':'user', 'sessionId':sid, 'uuid':f'{prompt_id}-{text}', 'isSidechain':False, 'promptId':prompt_id,
+            'message':{'role':'user','content':[{'type':'text','text':text}]}, **kw}
+def submit(prompt_id):
+    env = {'session_id':sid, 'transcript_path':str(path), 'prompt_id':prompt_id, 'prompt':'q'}
+    start._process_event(VAULT, start.normalize(env), key, False)
+stop, tool = '[Request interrupted by user]', '[Request interrupted by user for tool use]'
+cases = {'answer':(said, stop, 'P1', {}), 'tool':(said, tool, 'P1', {}), 'lost-stop':(None,),
+         'other-turn':(said, stop, 'P0', {}), 'other-chat':(said, stop, 'P1', {'sessionId':'else'}),
+         'subagent':(said, stop, 'P1', {'isSidechain':True}), 'agent':(said, stop, 'P1', {'agentId':'worker'}), 'quoted':(said, 'It printed ' + stop, 'P1', {})}
+for sid, (build, *row) in cases.items():
+    path = claude_home / 'projects' / 'p' / (sid + '.jsonl')
+    rows(path, said('q', 'P1'), *([build(row[0], row[1], **row[2])] if build else []))
+    A.started(VAULT, host, sid, key, 'code', snap)
+    submit('P1')
+    submit('P2')
+    seen = runs.evidence(VAULT, host)['chats'][sid]
+    interrupted = sid in ('answer', 'tool')
+    assert seen['waiting_turn'] == 'P2' and 'last_stop' not in seen, seen
+    assert seen['waiting'] == (1 if interrupted else 2), (sid, seen)
+    assert bool(A.warning(VAULT, host, sid=sid)[0]) != interrupted, sid
+    A.stopped(VAULT, host, sid, key)
+    assert not A.warning(VAULT, host, sid=sid)[0]
+# Interrupting twice in a row is still no missing Stop.
+sid = 'twice'
+path = claude_home / 'projects' / 'p' / (sid + '.jsonl')
+rows(path, said('q', 'P1'), said(stop, 'P1'), said('q', 'P2'), said(stop, 'P2'))
+A.started(VAULT, host, sid, key, 'code', snap)
+for prompt_id in ('P1', 'P2', 'P3'):
+    submit(prompt_id)
+assert not A.warning(VAULT, host, sid=sid)[0], runs.evidence(VAULT, host)['chats'][sid]
+''')
+
     def test_late_start_resolves_only_the_matching_input_warning(self):
         self.check_case(r'''
 import time

@@ -612,9 +612,15 @@ def status(vault: Vault, job: dict, idx=None) -> dict:
     state = load_state(vault)
     row = state["reviews"].get(job["scope"], {})
     good = row.get("key") == job["key"] and _complete(job["scope"], state, current, _lost(state, current, idx))
+    remaining = {u["unit"] for u in _remaining(current, state)}
+    # 구간의 키는 본문을 묶는다 — 맡긴 구간이 남은 것에 없으면 확인했거나 고친 것이다. 지금 상태를 본 검토가
+    # 기록됐을 때만 센다: 고치기만 하고 결과를 내지 않으면 고친 구간이 다음 검토자에게 넘어가지 않는다.
+    # 미완료 작업은 key를 이어 쓰므로 key만으로는 앞 실행의 기록과 가리지 못한다.
+    recorded = row.get("key") == job["key"] and row.get("after") == current["snapshot"]
+    settled = [u for u in job["review_units"] if recorded and u["unit"] not in remaining]
     return {"key": job["key"], "scope": job["scope"],
             "status": "complete" if good else "pending", "snapshot": current["snapshot"],
-            "remaining_units": len(_remaining(current, state))}
+            "remaining_units": len(remaining), "settled_units": len(settled)}
 
 
 def readout(jobs: list[dict]) -> list[dict]:

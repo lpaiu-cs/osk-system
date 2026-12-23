@@ -13,7 +13,7 @@
 
 ## 30초 자가 점검
 
-1. **앱을 확인한다.** Claude Code(CLI·데스크톱 Code 탭), Codex(CLI·Desktop), Kiro IDE, Antigravity를 지원한다. Gemini 웹·모바일 앱과 Gemini Tasks, ChatGPT 웹·모바일 앱, Claude 일반 채팅은 OSK가 자동으로 추적하지 못한다.
+1. **앱을 확인한다.** Claude Code(CLI·데스크톱 Code 탭), Codex(CLI·Desktop), Kiro IDE, OpenCode 2, Antigravity를 지원한다. Gemini 웹·모바일 앱과 Gemini Tasks, ChatGPT 웹·모바일 앱, Claude 일반 채팅은 OSK가 자동으로 추적하지 못한다.
 2. **연결을 확인한다.** 프로젝트 폴더 하나를 열고 새 대화의 첫 메시지로 **osk 활성화 확인**을 보낸다. 답변이 끝나면 “OSK 지금 잘 돼?”라고 물어 [연결 확인](#5단계-첫-세션)을 마친다. 검색이 돼도 추적은 꺼져 있을 수 있다.
 3. **검토 시점을 확인한다.** 포착은 끝난 대화 턴을 추적한다. 무엇을 남길지는 [검토](#5분-개념-정리) 때 정한다. 지금 남길 결정은 “이걸 기억하고 저장한 노트를 보여 줘”라고 요청한다.
 
@@ -52,7 +52,7 @@ v6.3.0처럼 앱 목록 표시가 없는 버전은 에이전트에게 앱마다 
   읽을 수 있고, Obsidian에서는 그래프로 둘러볼 수 있다.
 - **도구 13종을 갖춘 MCP 서버.** 에이전트는 이 도구들로 지식 *노드*를 검색하고
   읽고 쓴다. 모든 쓰기는 엔진이 검증한다.
-- **Claude Code·Codex용 훅**(Kiro·Antigravity도). 하는 일은 셋이다.
+- **Claude Code·Codex용 훅**(Kiro·OpenCode·Antigravity도). 하는 일은 셋이다.
   - 새 세션마다 그 프로젝트의 기억을 건넨다.
   - 끝난 대화 턴을 vault로 옮기지 않고 하나하나 추적한다.
   - 대화를 지식으로 바꾸는 검토의 시점을 잡는다.
@@ -138,7 +138,7 @@ scope 기억으로 남기고, 그 노드에 필요한 턴만 인용한다.
 - 설치 도구는 Claude Code·대화형 Codex CLI·Antigravity의 백그라운드 검토를
   기본으로 켠다. CLI가 준비되면 **한 대화에서 성공한 최종 답변 9회마다** 검토한다.
   짧은 대화 여러 개를 합산하지 않는다.
-- Kiro 등 세션 안에서 검토하는 앱은 사용자 입력 9회째에 검토를 요청하고,
+- Kiro·OpenCode 등 세션 안에서 검토하는 앱은 사용자 입력 9회째에 검토를 요청하고,
   미검토분이 남으면 15회째에 다시 알린다.
 - Codex Desktop은 대화를 포착하되 검토는 별도로 설정한 정기 실행이 대화 종료 후 맡는다.
   어느 앱에서든 검토 후 남길 내용이 없으면 새 노트가 생기지 않는다.
@@ -154,7 +154,7 @@ scope 기억으로 남기고, 그 노드에 필요한 턴만 인용한다.
 - **Git.** 이 기기에 변경 이력을 남길 때 쓴다. 작성자 이름은 별칭을 써도 된다.
   원격 저장소는 선택 사항이다.
 - **지원 앱 한 가지.** 이 안내서는 Claude Code와 Codex를 예로 든다.
-  [Kiro IDE](#선택-kiro-연결)와 [Antigravity](#선택-antigravity-연결)도 같은 설치 마법사를 쓴다.
+  [Kiro IDE](#선택-kiro-연결), [OpenCode](#선택-opencode-연결), [Antigravity](#선택-antigravity-연결)도 같은 설치 마법사를 쓴다.
 
 ## 결정 변경 따라하기
 
@@ -266,7 +266,7 @@ GitHub의 **Code → Download ZIP**과 **Source code**는 개발용 소스 묶�
 ## 2단계: 엔진 설치와 릴리스 기준선 기록
 
 **2~4단계를 마법사로 진행한다.** 보관함 루트에서 실행한다. 예시는 Codex CLI용이다.
-다른 앱은 `codex-cli` 자리에 `codex-desktop`, `claude`, `kiro`, `antigravity`를 넣는다.
+다른 앱은 `codex-cli` 자리에 `codex-desktop`, `claude`, `kiro`, `opencode`, `antigravity`를 넣는다.
 여러 앱은 `--harness`를 반복한다. v6.3.0에서는 두 Codex 앱 모두 `codex`를 쓴다.
 
 ```bash
@@ -571,7 +571,7 @@ python _governance/_engine/scripts/first_project.py --project "$HOME/Study" --ap
 python _governance/_engine/scripts/setup.py doctor --harness codex --verify
 ```
 
-앱에 따라 `codex` 자리에 `claude`, `kiro`, `antigravity`를 쓴다.
+앱에 따라 `codex` 자리에 `claude`, `kiro`, `opencode`, `antigravity`를 쓴다.
 **새 대화에서 “MCP verified”를 확인하고 명령의 종료 코드가 0이면**
 같은 대화에서 세 훅이 모두 실행되고 에이전트가 MCP를 호출했으며 OSK가 완료된
 첫 턴을 포착했다는 뜻이다. 포착 대기 중이면 잠시 뒤 같은 명령을 다시 실행한다.
@@ -789,6 +789,24 @@ UserPromptSubmit·Stop 훅 세 개를 둔다. 명령은 3b와 같은 스크립�
 Kiro는 **신뢰한 작업 폴더에서만** 훅을 돌린다. 프로젝트 폴더를 신뢰한 뒤
 [5단계](#5단계-첫-세션)에서 `--harness kiro`로 자동 포착을 확인한다.
 
+## 선택: OpenCode 연결
+
+OpenCode 2를 지원한다. OpenCode 1의 플러그인은 2에서 돌지 않으며, OSK도 OpenCode 1은
+지원하지 않는다. Kiro처럼 백그라운드 fork가 없어 대화 검토는 세션 안에서 9·15턴으로 한다.
+
+**Oa. `setup`을 실행한다.** OpenCode에는 명령을 부르는 훅이 없다. `setup`이
+`~/.config/opencode/plugins/osk-system/`에 작은 플러그인을 두고, 그 플러그인이 세 훅을 부르고
+MCP 서버를 등록한다. 2단계의 `setup`은 이 기기에 OpenCode(`~/.config/opencode` 폴더나 PATH의
+`opencode`)가 있으면 함께 잇는다. 사용자의 `opencode.json(c)`와 다른 플러그인은 고치지 않는다.
+거기에 이미 `osk-system`을 등록했다면 OpenCode가 도는 동안에는 플러그인의 등록을 쓴다. 꺼 둔
+등록은 꺼진 채로 둔다.
+
+그다음 [5단계](#5단계-첫-세션)에서 `--harness opencode`로 자동 포착을 확인한다. 플러그인이
+하는 일은 [SETUP](SETUP.md)의 'OpenCode에 잇는다'에 있다.
+
+OSK의 시작 기억은 OpenCode에 사용자 메시지와 함께 저장된다. **`opencode session export`로
+내보낸 파일에도 들어간다.** 빼려면 `--sanitize`를 붙이고, 대화를 공유하기 전에 내용을 확인한다.
+
 ## 선택: Antigravity 연결
 
 Antigravity(2.0 앱)도 세 훅과 대화 전사를 쓴다. `agy` CLI를 연결하지 않으면 Kiro처럼
@@ -967,7 +985,7 @@ Stop 훅이 성공한 최종 답변 9회마다 대화의 숨은 일회성 *fork*
 대화의 하네스, 모델, 작업 폴더, 권한 모드를 그대로 이어받는다. 아직 검토하지 않은
 턴을 최대 9개 검토하고, 지식은 MCP로 쓴다. 실행에는 **구독** 로그인만 쓴다.
 CLI를 찾지 못하거나 로그인·판본·격리 검사에 실패하면 경고와 함께 세션 안 검토로
-전환한다. Kiro도 세션 안에서 검토한다. Codex Desktop은 두 방식을 모두 건너뛴다.
+전환한다. Kiro와 OpenCode도 세션 안에서 검토한다. Codex Desktop은 두 방식을 모두 건너뛴다.
 
 설치 도구는 Claude Code·Codex CLI·Antigravity에 대해 1번을 기본으로 한다.
 변경할 앱을 `--harness`로 지정한다. 예를 들어 Claude Code만 세션 안에서 검토하려면

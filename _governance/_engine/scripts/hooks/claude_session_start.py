@@ -705,7 +705,7 @@ def capture_blocks(vault, env: dict, key: str, *, startup: bool = False):
     호출자가 한다(`osk.hook_text`). None이면 이 대화의 사건이 아니다.
 
     훅은 전사 전체를 읽지 않고 구독 CLI도 묻지 않는다 — 둘 다 부하에서 수 초라 훅 제한을
-    넘겼다(#192). Codex에서 종료가 누락된 턴의 중단 여부만 필요할 때 전사 끝에서 확인한다.
+    넘겼다(#192). 종료가 누락된 턴의 중단 여부만 필요할 때 전사 끝에서 확인한다(Claude, Codex).
     저장된 커서로 세고, 새 턴의 포착과 CLI 판정은 분리 작업자가 한다
     (`response_growth.defer`). 세션 시작은 대화의 착지만 고정하고(`conversation_capture.hook_land`)
     마지막 포착 때의 대기를 싣는다 — 그 뒤의 턴은 작업자가 포착해 다음 입력부터 보인다."""

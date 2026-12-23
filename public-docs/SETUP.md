@@ -122,7 +122,7 @@ python _governance/_engine/scripts/setup.py --harness HOST --hooks-only --apply 
   일반 `doctor --json`에도 전체 앱 요약이 포함된다. 앱별 첫 연결을 검증하는
   `doctor --harness HOST --verify`의 종료 기준은 그대로다.
   연결과 추적이 정상이어도 지원하는 fork가 준비되지 않으면 경고한다.
-  Codex Desktop과 Kiro IDE는 fork 대상에서 제외한다. 앱 구분이 불확실하면 확인을 요청한다.
+  Codex Desktop, Kiro IDE, OpenCode는 fork 대상에서 제외한다. 앱 구분이 불확실하면 확인을 요청한다.
 - **표시 설정.** 일반 설치에 `--language ko` 또는 `--language en`을 더하면 선택이 없는 기기에만
   초기 언어를 정한다. `display`로 현재 설정을 확인하고 `display --language ko|en|auto`로
   고정하거나 자동으로 되돌린다. 자동 전환에는 서로 다른 대화의 판단 두 건이 필요하다.
@@ -137,13 +137,14 @@ python _governance/_engine/scripts/setup.py --harness HOST --hooks-only --apply 
 - **하네스.** 이 기기에서 흔적(설정 폴더나 PATH의 CLI)이 있는 호스트를 잇는다 — 부모 KV 캐시
   승계 백그라운드 fork를 지원하는 **Claude Code(CLI·데스크톱 Code 탭)**와 **대화형 Codex CLI**
   (**A 등급**), 백그라운드 `agy` 검토(KV 캐시 승계 없음)를 지원하는 **Antigravity**와 구독 fork가
-  없는 **Kiro**(**B 등급**), 그리고 훅·전사 추적은 지원하되 앱 도구 접두부 차이로 백그라운드
+  없는 **Kiro**·**OpenCode 2**(**B 등급**), 그리고 훅·전사 추적은 지원하되 앱 도구 접두부 차이로 백그라운드
   fork·인세션 검토를 모두 끄고 정기 실행으로 사후 검토하는 **Codex Desktop**(**C 등급**)(아래
-  'Codex에도 훅을 등록한다'·'Kiro에 잇는다'·'Antigravity에 잇는다').
+  'Codex에도 훅을 등록한다'·'Kiro에 잇는다'·'OpenCode에 잇는다'·
+  'Antigravity에 잇는다').
   Antigravity는 앱 설정 파일이나 앱 전용 폴더가 있을 때만 자동으로 제안한다.
   `--harness claude`처럼 고를 수 있다. 등록은 이 vault의 엔진 사본과 `.venv`의 Python을
   부른다. 훅 명령 한 줄은 그 호스트가 훅을 돌리는 셸의 인용으로 쓴다 — Windows에서 Claude
-  Code는 Git Bash, Codex는 PowerShell, Kiro는 `cmd.exe`다. 공백이나 `&` 같은 셸 특수문자가
+  Code는 Git Bash, Codex는 PowerShell, Kiro와 OpenCode는 `cmd.exe`다. 공백이나 `&` 같은 셸 특수문자가
   든 경로는 쌍따옴표로 싸고, PowerShell에는 명령 앞에 `&`를 둔다(Antigravity는 따옴표를 받지
   못해 그런 경로를 거부한다). Claude Code는 Git Bash가 없으면 PowerShell로 돌리므로, 그런
   기기에서는 따옴표가 필요한 경로의 훅이 돌지 않는다 — 두 셸이 모두 그대로 읽는 `@` `+` `#`
@@ -153,7 +154,7 @@ python _governance/_engine/scripts/setup.py --harness HOST --hooks-only --apply 
 - **확인.** 일반 설치는 사용자가 선택한 항목을 `--apply` 한 번으로 적용한다. `--interactive`는
   단말에서 계획을 확인한다. 제거는 `--uninstall --apply`로 계획을 보고 별도 동의 후 1시간 안에
   같은 명령을 다시 실행한다. v6.3.0의 설치 도구는 일반 설치도 이 절차를 따른다.
-- **누락된 훅만 복구.** 이미 설치한 vault에서 `HOST`를 `claude`·`codex`·`kiro`·`antigravity` 중
+- **누락된 훅만 복구.** 이미 설치한 vault에서 `HOST`를 `claude`·`codex`·`kiro`·`opencode`·`antigravity` 중
   하나로 바꾼다. 위 명령에서 `--apply`를 빼면 계획을 본다. 사용자가 동의한 뒤 `--apply`를 붙이면
   한 번에 빠진 훅만 추가한다. 기존 훅·MCP·다른 앱·`--no-fork` 선택과 릴리스 기준선을 유지한다.
   실행 환경이 없거나 등록이 충돌하면 보고에 따라 먼저 해결한다. 사용자가 직접 신뢰 설정을
@@ -163,7 +164,7 @@ python _governance/_engine/scripts/setup.py --harness HOST --hooks-only --apply 
   설치된 것을, 없으면 PATH의 CLI를 쓴다. 이미 설정한 유효한 경로는 유지한다.
   구독 로그인은 사용자가 직접 한다. [CLI 로그인 도움](OPERATE-AGENT.md#cli-sign-in-help)을
   요청하면 에이전트가 로그인 뒤 `fork doctor`로 확인한다. CLI가 없거나 준비 검사에 실패하면
-  경고와 함께 9·15턴 세션 안 검토로 전환한다. Kiro는 세션 안에서 검토한다.
+  경고와 함께 9·15턴 세션 안 검토로 전환한다. Kiro와 OpenCode는 세션 안에서 검토한다.
   Codex Desktop은 두 검토 방식을 모두 건너뛴다. 자세한 조건은 [대화별 검토 훅](#대화별-검토-훅-최종-답변-stop-9회)을 본다.
   `--no-fork`는 선택한 호스트의 세션 안 검토를 유지하고, `--fork`는 백그라운드 검토를 다시 켠다.
 - **고르는 기능.** 정기 실행과 동기화는 플래그로 고른다. 마법사는 물어서 고른다.
@@ -204,6 +205,8 @@ vault 밖에서 쓰는 파일은 아래뿐이다(Mechanism §1-2 8항). 설정 �
 | Codex | 훅 세 개 | `~/.codex/hooks.json` | `hooks`에 병합 |
 | Kiro | MCP 서버 | `~/.kiro/settings/mcp.json` | `mcpServers`에 병합 — 등록 CLI가 없다 |
 | Kiro | 훅 세 개 | `~/.kiro/hooks/osk-system.json` | osk의 훅 파일 — 사용자 항목은 남기고, 비면 지운다 |
+| OpenCode | MCP 서버 | `~/.config/opencode/plugins/osk-system/mcp.json` | osk의 플러그인 폴더 — `opencode.json(c)`는 고치지 않는다 |
+| OpenCode | 훅 세 개 | 같은 폴더의 `hooks.json`과 `index.js` | `index.js`가 훅을 부른다. 다른 vault의 훅이 없으면 함께 지운다 |
 | Antigravity | MCP 서버 | `~/.gemini/config/mcp_config.json` | `mcpServers`에 병합 — 등록 CLI가 없다 |
 | Antigravity | 훅 세 개 | `~/.gemini/config/hooks.json` | 훅 이름 `osk-system` 아래 — 다른 이름은 남기고, 비면 지운다 |
 
@@ -365,7 +368,7 @@ claude mcp add --scope user osk-system -- <REPO>/.venv/bin/python <REPO>/_govern
 JSON 설정 파일을 직접 쓰는 클라이언트(Antigravity의
 `~/.gemini/config/mcp_config.json` 등)는 `.mcp.json.example`에서
 `<REPO>`를 바꾼다. 자동 포착을 확인하려면 `"--tools-only"`도
-`"--harness", "antigravity"` 또는 `"--harness", "kiro"`로 바꾼다. Codex는 TOML(`~/.codex/config.toml`)을 읽으므로 JSON을 베끼지
+`"--harness", "antigravity"`나 `"--harness", "kiro"`로 바꾼다. Codex는 TOML(`~/.codex/config.toml`)을 읽으므로 JSON을 베끼지
 않고 `codex mcp add osk-system -- <REPO>/.venv/bin/python <REPO>/_governance/_engine/mcp_server.py --harness codex`로
 등록한다. 전송은 stdio다.
 
@@ -622,8 +625,8 @@ printf '%s' "$새전문" | .venv/bin/python -m osk.cli sm write   --session <키
 미검토 완료 라운드를 최대 9개 골라 백그라운드 검토한다. 도구 호출·중간 질문·실패·
 중단은 계수하지 않으며 완료 ID로 중복 Stop을 제거한다. SessionStart와 UserPromptSubmit은
 최초 기준점 설정과 포착만 맡고 이 계수를 올리지 않는다. 시작·입력·Stop 훅은 전사 전체를
-분석하지 않는다. Codex 입력 훅은 앞선 턴의 종료 신호가 없고 저장 기록으로 중단 여부를
-확인할 수 없을 때만 전사 끝에서 중단 사건을 찾는다.
+분석하지 않는다. Claude Code와 Codex의 입력 훅은 앞선 턴의 종료 신호가 없고 저장 기록으로
+중단 여부를 확인할 수 없을 때만 전사 끝에서 중단 기록을 찾는다.
 전사가 바뀌었을 때만(크기·시각) 분리 작업자가 포착하고(fork를 띄우는 Stop은 그
 실행기가 포착한다), 세션 시작은 대화의 착지만 고정하고 마지막 포착 때의 대기를 싣는다. 기존 대화를 처음 연결할 때
 과거 답변을 몰아서 실행하지 않으며, 이후 같은 대화의 재개는 계수를 초기화하지 않는다.
@@ -807,7 +810,7 @@ fallback 사유를, 실행 결과의 `cache`에서 자식 사용량을
   `status`의 `capture_blocked`에 마지막 관측 시점과 함께 보인다.
 - 훅 문맥은 **호스트가 받는 길이 안에** 싣는다. Claude Code는 1만 자를 넘는 문맥을
   파일로 빼고 모델에 앞 2KB만 보이며, Kiro는 3,000자를 넘으면 파일로 빼고 앞부분만 싣는다.
-  그래서 호스트별 예산(Claude Code·Codex·Antigravity 9,500자, Kiro 2,800자) 안에 블록 단위로 싣고, 넘치면
+  그래서 호스트별 예산(Claude Code·Codex·OpenCode·Antigravity 9,500자, Kiro 2,800자) 안에 블록 단위로 싣고, 넘치면
   우선순위가 낮은 블록부터 통째로 접어 끝의 `[osk 접음 — …]` 한 줄에 건수와 읽는
   곳을 남긴다. 접는 순서는 새 릴리스·근거 재검토 안내, 조직 검토, 대화 검토 대기,
   정돈, scope 복구 대기, scope 기억이다. 검토 턴의 대화 검토 대기는 가장 늦게 접는다.
@@ -970,6 +973,39 @@ Kiro는 B 등급이다 — 시작·입력·종료 훅과 대화 전사는 있고
   하나로 확인했다. 도구 승인과 하위 에이전트를 쓴 턴은 그전 판의 로컬 전사에서만 봤다.
   `doctor`는 판본을 `kiro --version`으로 읽는다. Kiro 전사에는 판본이 없다.
 
+### OpenCode에 잇는다
+
+OpenCode는 B 등급이다 — 훅과 대화 전사는 있고, 구독 fork는 쓰지 않는다. 대화 검토는 이 세션에서
+9·15턴으로 한다. **OpenCode 2만 지원한다.** OpenCode 1의 플러그인은 2에서 돌지 않는다.
+
+OpenCode에는 명령을 부르는 훅이 없다. 서버가 `~/.config/opencode/plugins/`의 플러그인을 불러오므로,
+`setup`이 거기에 `osk-system` 폴더를 두고 파일 셋을 쓴다. 손으로 만들지 말고 `setup`을 쓴다.
+
+| 파일 | 내용 |
+|---|---|
+| `index.js` | 엔진의 플러그인(`scripts/hooks/opencode_plugin.js`)을 불러온다 |
+| `hooks.json` | 세 훅의 명령. Claude Code의 `hooks`와 같은 형식이다 |
+| `mcp.json` | osk MCP 서버의 명령 |
+
+- **설정 파일은 그대로다.** `opencode.json(c)`는 읽지도 쓰지도 않는다. 거기에 같은 이름의 MCP
+  등록이 있으면 OpenCode가 도는 동안 플러그인의 등록이 대신한다. 꺼 둔 등록은 꺼진 채로 둔다.
+- **훅.** 플러그인이 입력마다 입력 훅을, 실행이 끝날 때마다 종료 훅을 부른다. 시작 훅은 대화의 첫
+  입력과 압축 뒤의 첫 입력에서 부른다. 턴 도중 자동으로 압축되면 시작 기억은 다음 입력에서
+  돌아온다. 훅이 실패하거나 제한 시간을 넘겨도 사용자의 입력은 그대로 나간다.
+- **문맥.** 훅이 낸 문맥은 사용자 메시지의 `metadata`에 저장되고, 모델에 요청할 때마다 그 메시지
+  뒤에 붙는다. 저장된 사용자의 글은 바뀌지 않고, 늘 같은 자리에 붙으므로 프롬프트 캐시도 유지된다.
+  `opencode session export`로 내보낸 파일에는 이 문맥이 들어간다. `--sanitize`를 붙이면 빠진다.
+- **전사.** 대화는 `~/.local/share/opencode/opencode.db`(SQLite)에 있고 osk는 읽기 전용으로 연다.
+  `XDG_CONFIG_HOME`·`XDG_DATA_HOME`·`OPENCODE_DB`를 따른다. 발화와 답변은 그대로 남기고 도구
+  호출과 결과는 해시 참조 한 줄로 대신한다(dialogue-v1). 추론은 싣지 않는다.
+- **턴.** 사용자의 메시지가 턴을 연다. 도구를 쓰는 사이에 보낸 말은 그 턴에 든다. 중단은 aborted,
+  오류는 failed다. 되돌린 턴은 검토 대상에서 빠지고, 이미 검토한 턴이면 그 기록은 남는다. 분기한
+  대화는 분기한 뒤의 턴만 제 것으로 본다. 하위 에이전트의 대화는 추적하지 않는다.
+- **형식이 바뀌면 멈춘다.** 이 저장소의 표는 공개된 계약이 아니다. 표나 열이 달라지면 짐작하지 않고
+  읽지 못했다고 남긴다. 원본은 OpenCode에 남아 있으므로 엔진을 고치면 다시 포착한다.
+- 확인한 판은 Windows의 OpenCode 2.6.7이다 — 임시 홈의 가짜 모델 서버와, 실제 모델과의 세 턴짜리 대화
+  하나로 확인했다. 데스크톱 앱에서는 확인하지 않았다.
+
 ### Antigravity에 잇는다
 
 Antigravity(2.0 앱)는 **B 등급**이다 — 시작·입력·종료 훅과 대화 전사를 지원하고, v6.2부터
@@ -1057,7 +1093,7 @@ Antigravity(2.0 앱)는 **B 등급**이다 — 시작·입력·종료 훅과 대
 
 ### 연결 점검 (`doctor`)
 
-`osk doctor`는 이 기기에서 하네스가 osk에 이어졌는지 호스트(Claude Code·Codex·Kiro·Antigravity)마다,
+`osk doctor`는 이 기기에서 하네스가 osk에 이어졌는지 호스트(Claude Code·Codex·Kiro·OpenCode·Antigravity)마다,
 그리고 이 vault의 노드가 지금 체제의 표기를 따르는지 읽기만 하며 점검한다. 상태와 설정을 쓰지 않는다. `--json`은 같은 결과를 JSON으로
 내고, `--harness`는 호스트 하나로 좁힌다. 설정이 osk를 띄우지 못하는 경우(Python
 3.11 미만, `mcp` 패키지 없음, 등록 명령의 Python 없음, 등록한 MCP Python이 서버를
@@ -1071,7 +1107,7 @@ MCP 등록을 확인한다. Claude Code의 `disableAllHooks`, Codex의 `features
 처음 쓸 앱을 계획 전에 정해 계획과 적용에 같은 `--harness`를 준다.
 등록과 신뢰를 마치고 새 대화에서 첫 메시지로 **Verify OSK activation**을 보낸다.
 첫 답변이 끝나면 다음처럼 검증한다.
-`codex` 대신 `claude`, `kiro`, `antigravity`도 쓸 수 있다.
+`codex` 대신 `claude`, `kiro`, `opencode`, `antigravity`도 쓸 수 있다.
 
 ```bash
 python _governance/_engine/scripts/setup.py doctor --harness codex --verify
@@ -1089,7 +1125,8 @@ python _governance/_engine/scripts/setup.py doctor --harness codex --verify
   부르는 등록은 이 vault가 아니다. 읽는 자리는 Claude Code가 `~/.claude.json`(MCP)과
   `~/.claude/settings.json`(훅), Codex가 `~/.codex/config.toml`(MCP·`[hooks]` 표)과
   `~/.codex/hooks.json`(훅), Kiro가 `~/.kiro/settings/mcp.json`(MCP)과
-  `~/.kiro/hooks/*.json`(훅), Antigravity가 `~/.gemini/config/mcp_config.json`(MCP)과
+  `~/.kiro/hooks/*.json`(훅), OpenCode가 `~/.config/opencode/plugins/osk-system/`의
+  `mcp.json`(MCP)과 `hooks.json`(훅), Antigravity가 `~/.gemini/config/mcp_config.json`(MCP)과
   `~/.gemini/config/hooks.json`(훅)이며 `CLAUDE_CONFIG_DIR`·`CODEX_HOME`을 따른다. 실행 형식
   (`command`와 `args`)과 셸 형식 한 줄을 모두 읽는다. MCP 등록의 Python은 한 번 띄워
   판본과 서버가 import하는 패키지를 본다 — 이 명령을 돌리는 Python이 아니라 등록된
@@ -1129,20 +1166,22 @@ python _governance/_engine/scripts/setup.py doctor --harness codex --verify
   Claude Code와 Codex에서 시작 훅보다 첫 입력이 앞서면 입력 훅이 시작 안내와 프로젝트
   기억을 함께 싣는다. 두 내용이 온전히 출력되면 같은 시작 시도 중에 추가 입력이 와도
   기억 누락 경고를 반복하지 않는다. 시작 훅의 완료 여부와 시간 초과는 따로 확인한다.
-  Codex에서 응답 중 추가 입력이 오면 같은 `turn_id`에 대해 종료 훅을 한 번만 기다린다.
-  다음 턴에 앞선 턴의 종료 훅이 오지 않았으면 저장된 중단 기록을 먼저 확인한다.
-  아직 포착하지 못한 경우에는 Codex 전사 끝의 최대 1 MiB에서 같은 대화·턴의
-  `turn_aborted` 사건을 확인한다. 중단이 확인된 턴만 종료 훅 대기에서 빼고,
+  Claude Code와 Codex에서 응답 중 추가 입력이 오면 같은 턴 ID(`prompt_id`·`turn_id`)에 대해
+  종료 훅을 한 번만 기다린다. 턴 ID가 오지 않으면 입력마다 새 턴으로 센다.
+  다음 턴에 앞선 턴의 종료 훅이 오지 않았으면 사용자가 중단한 턴인지 확인한다. Codex는
+  저장된 중단 기록을 먼저 보고, 아직 포착하지 못했으면 전사 끝의 최대 1 MiB에서 같은
+  대화·턴의 `turn_aborted` 사건을 찾는다. Claude Code는 같은 범위에서 그 턴의
+  `[Request interrupted by user]` 행을 찾는다. 중단이 확인된 턴만 종료 훅 대기에서 빼고,
   다른 턴의 누락 경고는 유지한다.
   이 판정에 쓰는 턴 ID는 종료 훅이 오면 지운다. 개별 입력은 계속 센다.
   프로젝트 키만 같은 다른 대화나 작업자 호출로는 확인되지 않는다.
 - **판본.** 관측한 판본과 출처를 참고 정보로 표시한다. Codex와 Antigravity는 판본이 기록된
   가장 최근 훅 실행을 본다. Codex는 기록이 없으면 설정된 fork CLI의 판본을 조회하고,
   조회할 수 없으면 최근 대화의 생성 판본을 표시한다.
-  Claude Code와 Kiro는 최근 대화, 그다음 PATH의 CLI를 본다. 판본을 모르면 알 수 없다고 적는다.
+  Claude Code, Kiro, OpenCode는 최근 대화, 그다음 PATH의 CLI를 본다. 판본을 모르면 알 수 없다고 적는다.
 - **fork.** 백그라운드 검토 CLI를 설정했으면 `fork doctor`와 같은 판정(`response_growth.check`)을
   한 줄로 싣는다(Claude Code·Codex·Antigravity). 인증·판본·봉쇄 조건을 조회하되 추론은 띄우지
-  않는다. 백그라운드 검토 CLI가 없는 Kiro에는 이 항목이 없다.
+  않는다. 백그라운드 검토 CLI가 없는 Kiro와 OpenCode에는 이 항목이 없다.
 - **vault 이행.** 판이 바뀌어 옛 표기·자리의 자료를 옮겨야 하는 일괄 이행마다 옮길 대상의 수를 싣는다.
   남았으면 경고다. 엔진은 옛 형식 — 옛 자리와 `.md` 저장본의 인용 기록, 관측 절 제목 `## 근거`,
   `derived-from`의 비노드 대상 — 을 읽지 않는다. 남은 것은 검증기의 `옛 형식` 검사가 자리마다 실패로
@@ -1350,7 +1389,8 @@ read_cited(ref="native:claude:<대화 ID>:<턴 ID>")
 비대화형 CLI 실행으로 확인된 대화는 추적과 검토에서 제외한다. Codex와 Claude Code는 전사의
 실행 표지로도 확인한다. Antigravity와 Kiro는 훅을 직접 부른 CLI의 실행 옵션을 확인한다.
 `codex exec`, `claude -p`, `agy -p`, `agy --input-format stream-json`,
-`kiro-cli chat --no-interactive` 등이 해당한다. 대화형 CLI와 실행 방식을 확인할 수 없는
+`kiro-cli chat --no-interactive` 등이 해당한다. OpenCode는 `--archived`로 만든 대화만 제외한다 —
+`opencode run`은 표지를 남기지 않아 대화형과 가려내지 못한다. 대화형 CLI와 실행 방식을 확인할 수 없는
 대화는 그대로 추적한다. 이전 판에서 이미 추적한 턴은 검토 대상으로 유지한다.
 일반 비대화형 실행도 시작할 때 기존 프로젝트에 연결된 기억을 주된 scope부터 읽어 온다.
 새 연결이나 대화 기록은 만들지 않는다. OSK 내부 검토 작업과 하위 에이전트에는 이 문맥을 싣지 않는다.
@@ -2326,7 +2366,7 @@ python3 _governance/_engine/scripts/recover.py --apply
   저널이 동기화로 들어오면 확인을 다시 하지 않아도 알림이 사라진다.
 - **알림.** 새 릴리스가 있으면 에이전트가 받았다고 기록할 때까지 세션 시작마다 알린다.
   Claude Code·Codex에서 표시 언어가 영어면 시작 훅이 사용자 화면에 직접 표시한다.
-  언어 미정, 한국어 또는 Kiro·Antigravity에서는 에이전트가 사용자에게 전한다.
+  언어 미정, 한국어 또는 Kiro·OpenCode·Antigravity에서는 에이전트가 사용자에게 전한다.
   에이전트용 문맥에는 갱신 명령과 받음 기록 명령을 싣는다. 출처가 GitHub 저장소이면
   릴리스 노트 주소도 포함한다. 입력 훅은 싣지 않는다. `overview`는 새 릴리스가 있는 동안
   `update` 필드(`latest`·`current`·`how`, GitHub 출처면 `notes`)를 싣고, 받음 기록이 없으면
