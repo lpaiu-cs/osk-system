@@ -16,6 +16,14 @@ Codex Desktop sources (native `source=vscode` plus `originator=Codex Desktop` or
 see [Codex Desktop sources no longer fork](#codex-desktop-sources-no-longer-fork-2026-10).
 The source model is never replaced.
 
+Because cache-preserving background forks depend on the originating host's request prefix,
+Codex CLI and Codex Desktop carry separate harness grades: **Grade A** covers Claude Code
+(both CLI and desktop Code tab) and interactive Codex CLI (`codex exec fork --ephemeral`);
+**Grade B** covers Antigravity (`agy` cold background review, no parent KV-cache reuse) and
+Kiro (in-session review); **Grade C** covers Codex Desktop (`DESKTOP_OFF` — hooks and
+capture work, while both background forks and in-session review stay off in favor of
+separate periodic `growth` runs).
+
 Each fork is limited to its original conversation's frozen review snapshot. The daily
 Domain queue remains separate. The existing 600-second process-tree deadline, final
 packet parser and stored body/source/hub receipt checks are reused. A failed attempt
