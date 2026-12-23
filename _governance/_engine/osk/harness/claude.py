@@ -83,7 +83,7 @@ class Claude(Adapter):
             except ValueError:
                 continue
             if (isinstance(row, dict) and row.get("type") == "user" and row.get("sessionId") == sid
-                    and row.get("promptId") == turn and not row.get("isSidechain")):
+                    and row.get("promptId") == turn and not row.get("isSidechain") and not row.get("agentId")):
                 content = (row.get("message") or {}).get("content")
                 if isinstance(content, list) and any(
                         isinstance(b, dict) and b.get("type") == "text" and b.get("text") in _INTERRUPTED for b in content):

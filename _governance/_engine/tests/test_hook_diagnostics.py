@@ -346,7 +346,7 @@ def submit(prompt_id):
 stop, tool = '[Request interrupted by user]', '[Request interrupted by user for tool use]'
 cases = {'answer':(said, stop, 'P1', {}), 'tool':(said, tool, 'P1', {}), 'lost-stop':(None,),
          'other-turn':(said, stop, 'P0', {}), 'other-chat':(said, stop, 'P1', {'sessionId':'else'}),
-         'subagent':(said, stop, 'P1', {'isSidechain':True}), 'quoted':(said, 'It printed ' + stop, 'P1', {})}
+         'subagent':(said, stop, 'P1', {'isSidechain':True}), 'agent':(said, stop, 'P1', {'agentId':'worker'}), 'quoted':(said, 'It printed ' + stop, 'P1', {})}
 for sid, (build, *row) in cases.items():
     path = claude_home / 'projects' / 'p' / (sid + '.jsonl')
     rows(path, said('q', 'P1'), *([build(row[0], row[1], **row[2])] if build else []))
