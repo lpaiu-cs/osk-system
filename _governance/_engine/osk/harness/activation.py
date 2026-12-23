@@ -172,15 +172,15 @@ def started(vault: Vault, host: str, sid: str, key: str, code: str, snapshot: di
     _event(vault, host, sid, key, record, start=True)
 
 
-def _aborted_predecessor(vault: Vault, sid: str, turn: str, path: str | None,
+def _aborted_predecessor(vault: Vault, host: str, sid: str, turn: str, path: str | None,
                          last_turn: tuple[str, str | None] | None) -> str | None:
-    """Stop을 기다리는 Codex 턴의 중단만 인정한다. 파일 확인은 훅 증거 잠금 밖에서 한다."""
-    previous = _chats(runs.evidence(vault, "codex")).get(sid, {}).get("waiting_turn")
+    """Stop을 기다리는 턴의 중단만 인정한다. 파일 확인은 훅 증거 잠금 밖에서 한다."""
+    previous = _chats(runs.evidence(vault, host)).get(sid, {}).get("waiting_turn")
     if not previous or previous == turn:
         return None
     if last_turn and last_turn[0] == previous:
         return previous if last_turn[1] == "aborted" else None
-    return previous if path and harness.codex.turn_aborted(path, sid, previous) else None
+    return previous if path and harness.get(host).turn_aborted(path, sid, previous) else None
 
 
 def prompted(vault: Vault, host: str, sid: str, key: str, count: int, turns: int, requested: bool,
@@ -190,8 +190,7 @@ def prompted(vault: Vault, host: str, sid: str, key: str, count: int, turns: int
     # 턴 ID를 주는 하네스는 응답 도중 추가 입력에도 같은 ID로 훅을 부르고 Stop은 한 번만 보낸다.
     # 입력은 모두 세되 같은 턴의 추가 입력은 첫 턴 확인을 무효화하지 않는다.
     turn = turn_id.strip() if isinstance(turn_id, str) else ""
-    aborted = (_aborted_predecessor(vault, sid, turn, transcript_path, last_turn)
-               if turn and host == "codex" else None)
+    aborted = _aborted_predecessor(vault, host, sid, turn, transcript_path, last_turn) if turn else None
     early = None
 
     def record(row, now):

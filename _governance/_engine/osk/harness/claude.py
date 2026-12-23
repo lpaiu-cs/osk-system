@@ -11,6 +11,17 @@ from .base import MCP_NAME, Adapter
 _SEMVER = r"\d+\.\d+\.\d+(?:-[\w.]+)?"
 # 어떤 경우에도 이을 수 없는 인자(`resume_argv`)
 _NEVER_RESUMABLE = {"--no-session-persistence", "-r", "--continue", "-c", "--session-id"}
+# 사용자가 답변이나 도구 실행을 중단하면 Claude Code가 그 턴에 남기는 글
+_INTERRUPTED = {"[Request interrupted by user]", "[Request interrupted by user for tool use]"}
+
+
+def _tail(path, limit: int) -> list[bytes]:
+    """파일의 마지막 `limit` 바이트에 온전히 든 행. 전사는 수십 MB가 되므로 끝부분만 읽는다."""
+    with Path(path).open("rb") as f:
+        size = f.seek(0, os.SEEK_END)
+        f.seek(max(0, size - limit))
+        lines = f.read().split(b"\n")
+    return lines[1:] if size > limit else lines
 
 
 class Claude(Adapter):
@@ -58,14 +69,30 @@ class Claude(Adapter):
         m = re.search(r"(?<![\w.])(" + _SEMVER + r")\s*\(Claude Code\)", text or "")
         return m[1] if m else None
 
+    def turn_aborted(self, path, sid, turn):
+        # 중단 표지는 그 턴의 promptId로, 다음 입력의 훅보다 먼저 쓰인다(2026-12-24 2.1.355에서 실측).
+        try:
+            lines = _tail(path, 1 << 20)
+        except OSError:
+            return False
+        for line in reversed(lines):
+            if b"[Request interrupted" not in line:
+                continue
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if (isinstance(row, dict) and row.get("type") == "user" and row.get("sessionId") == sid
+                    and row.get("promptId") == turn and not row.get("isSidechain") and not row.get("agentId")):
+                content = (row.get("message") or {}).get("content")
+                if isinstance(content, list) and any(
+                        isinstance(b, dict) and b.get("type") == "text" and b.get("text") in _INTERRUPTED for b in content):
+                    return True
+        return False
+
     def transcript_version(self, path):
         # 행마다 그 행을 쓴 판을 싣는다 — 이어 쓴 대화는 마지막 행이 지금의 판이다.
-        # 전사는 수십 MB가 되므로 끝부분만 읽는다.
-        with Path(path).open("rb") as f:
-            size = f.seek(0, os.SEEK_END)
-            f.seek(max(0, size - (1 << 16)))
-            lines = f.read().split(b"\n")
-        for line in reversed(lines[1:] if size > (1 << 16) else lines):
+        for line in reversed(_tail(path, 1 << 16)):
             try:
                 row = json.loads(line)
             except ValueError:
