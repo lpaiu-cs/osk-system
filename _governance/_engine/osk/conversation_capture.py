@@ -12,7 +12,8 @@ from collections import Counter
 from copy import deepcopy
 from datetime import datetime
 from pathlib import Path
-from . import conversation_state, core, developer, display, epoch, raw, secrets, transcripts, workspaces, write
+from . import (conversation_state, core, developer, display, epoch, native_io, raw, secrets, transcripts, workspaces,
+               write)
 from . import harness as adapters
 from .vault import Vault
 
@@ -404,7 +405,7 @@ def _inherited_rounds(vault: Vault, s: dict, parsed: dict) -> list:
 def locate_transcript(vault: Vault, harness: str, sid: str, saved: str | None = None) -> str | None:
     """Recover a moved native file by exact ID; ambiguity requires an explicit path."""
     conversation_state.conversation_key(vault, harness, sid)
-    if saved and (found := transcripts.on_disk(saved)):
+    if saved and (found := native_io.on_disk(saved)):
         return str(found.resolve())
     matches = sorted({p.resolve() for p in adapters.get(harness).transcripts(sid) if p.is_file()})
     if len(matches) > 1:
@@ -433,7 +434,7 @@ def one_off(s: dict) -> bool:
 def _read_native(vault: Vault, s: dict, native_path: str, rules: dict | None) -> tuple[str, dict]:
     harness, sid = s["harness"], s["conversation_id"]
     if s.get("codex_revert_pending") and Path(native_path).samefile(
-            transcripts.on_disk(s["transcript_path"]) or s["transcript_path"]):
+            native_io.on_disk(s["transcript_path"]) or s["transcript_path"]):
         native_path = transcripts.codex_successor(native_path, sid, adapters.get("codex").transcripts(sid))
     if rules and not s["rounds"] and not s.get("inherited"):
         rules.update(_copied_since(vault, s, native_path))
@@ -476,7 +477,7 @@ def _capture_failed(vault: Vault, p: Path, s: dict, exc: Exception, phase: str) 
     if isinstance(exc, FileNotFoundError) and phase in {"source", "read"}:
         phase = ("source" if s["rounds"] or s["prompt_count"] or s.get("native_fingerprint")
                  else "awaiting_native")
-    if isinstance(exc, transcripts.ZstdMissing):
+    if isinstance(exc, native_io.ZstdMissing):
         phase = "dependency"
     s["capture_pending"], s["capture_error"] = True, f"{type(exc).__name__}: {exc}"
     s["capture_failure_phase"] = phase
@@ -1102,7 +1103,7 @@ def epoch_to_kst_date(at: float) -> str:
 
 def _iter_chunks(path: Path, size: int = 4 << 20):
     """줄 경계에 맞춘 바이트 청크 — 대용량 전사를 적은 메모리로 C-레벨 검색한다."""
-    with transcripts.open_native(path) as stream:
+    with native_io.open_native(path) as stream:
         while chunk := stream.read(size):
             if not chunk.endswith(b"\n"):
                 chunk += stream.readline()
@@ -1127,7 +1128,7 @@ def _chunk_rows(chunk: bytes, needle: bytes):
 
 
 def _claude_epochs(native_path: str, want: set[str]) -> dict[str, float]:
-    disk = transcripts.on_disk(native_path)
+    disk = native_io.on_disk(native_path)
     if not disk:
         return {}
     found, rem = {}, set(want)
@@ -1153,7 +1154,7 @@ def _codex_epochs(native_path: str | None, sid: str, want: set[str]) -> dict[str
             found[tid] = int(tid.replace("-", "")[:12], 16) / 1000
         else:
             rem.add(tid)
-    if not rem or not (native_path and transcripts.on_disk(native_path)):
+    if not rem or not (native_path and native_io.on_disk(native_path)):
         return found
     try:
         for line in transcripts.native_lines(native_path, "codex", sid):
@@ -1177,7 +1178,7 @@ def _codex_epochs(native_path: str | None, sid: str, want: set[str]) -> dict[str
 
 def _antigravity_entries(native_path: str, want: set[str]) -> dict[str, list[tuple[float, str]]]:
     """Antigravity `USER_INPUT` 행을 파일 순서대로 `(epoch, user_sha256)` 목록으로 모은다."""
-    disk = transcripts.on_disk(native_path)
+    disk = native_io.on_disk(native_path)
     if not disk:
         return {}
     entries: dict[str, list[tuple[float, str]]] = {}
@@ -1219,7 +1220,7 @@ def antigravity_cited_dates(native_path: str | None,
 
 
 def _kiro_epochs(native_path: str, want: set[str]) -> dict[str, float]:
-    disk = transcripts.on_disk(native_path)
+    disk = native_io.on_disk(native_path)
     if not disk:
         return {}
     found, rem = {}, set(want)
