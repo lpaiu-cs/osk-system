@@ -710,6 +710,28 @@ class PacketCases:
             assert not growth_reviews.needs_review(VAULT, {'candidates': []}, [], graph.Index(VAULT))
         """)
 
+    def test_duplicate_scope_briefs_leave_only_the_ambiguous_job_unjudged(self):
+        self.check_case("""
+            from unittest.mock import patch
+            from osk import conversation_review
+            jobs = [dict(key=k, harness='claude', conversation_id=k, through='snap') for k in ('a', 'b')]
+            updated = dict(key='a', status='updated', reason='new rule', targets=[{'text': 'rule'}])
+            negative = dict(key='a', status='not_needed', reason='already covered')
+            other = dict(key='b', status='not_needed', reason='no immediate change')
+            output = VAULT.root / 'briefs.json'
+            for entries in ([updated, other, negative], [negative, other, updated], [updated, other, {'key': 'a'}]):
+                packet = {'osk_scope_briefs': {'manifest': 'm', 'scope': entries}}
+                output.write_text(json.dumps(packet), encoding='utf8')
+                with patch.object(conversation_review, 'record_scope_brief') as record:
+                    result = growth_reviews.apply_scope_briefs(VAULT, output, {'manifest': 'm'}, jobs)
+                assert result['state'] == 'incomplete' and result['scope'] == {'a': 'unjudged', 'b': 'not_needed'}, result
+                assert len(result['errors']) == 1 and 'duplicate' in result['errors'][0], result
+                assert record.call_count == 2, record.call_args_list
+                saved = {call.args[2]: call.args[4:6] for call in record.call_args_list}
+                assert saved['a'][0] == 'unjudged' and 'duplicate' in saved['a'][1], saved
+                assert saved['b'] == ('not_needed', other['reason']), saved
+        """)
+
     def test_scope_brief_outcome_and_legacy_summary_alias(self):
         self.check_case("""
             from osk import integration

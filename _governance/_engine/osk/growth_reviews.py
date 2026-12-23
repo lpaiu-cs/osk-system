@@ -4,6 +4,7 @@
 (`_validate_packet`), 항목마다 제 기록부에 적는다(`_apply_reviews`). 항목 하나의 잘못은 그 항목만
 받지 않는다."""
 from __future__ import annotations
+from collections import Counter
 import json
 from pathlib import Path
 import re
@@ -646,16 +647,19 @@ def _validate_scope_briefs(packet: dict, manifest: str, expected: dict[str, dict
     entries = body.get("scope")
     if not isinstance(entries, list):
         raise ValueError("osk_scope_briefs.scope must be a list")
-    valid, errors, notes, seen = [], [], [], set()
+    # Count keys before validating contents, so a malformed duplicate cannot select a winner by order.
+    counts = Counter(_entry_id(entry) for entry in entries)
+    duplicates = {key: "duplicate follow-up scope_brief entry" for key in expected if counts[key] > 1}
+    errors = [f"scope_brief {key}: {reason}" for key, reason in duplicates.items()]
+    valid, notes = [], []
     for entry in entries:
+        if _entry_id(entry) in duplicates:
+            continue
         try:
             _fields("scope_brief", entry, {"key", "status", "reason"}, {"targets"})
             key = entry["key"]
             if key not in expected:
                 raise ValueError("unselected follow-up scope_brief key")
-            if key in seen:
-                raise ValueError("duplicate follow-up scope_brief entry")
-            seen.add(key)
             item = dict(entry)
             if item["status"] not in {"updated", "not_needed"}:
                 raise ValueError("follow-up scope_brief status must be updated or not_needed")
@@ -671,7 +675,7 @@ def _validate_scope_briefs(packet: dict, manifest: str, expected: dict[str, dict
             valid.append(item)
         except ValueError as exc:
             errors.append(str(exc))
-    return {"entries": valid, "errors": errors, "notes": notes}
+    return {"entries": valid, "errors": errors, "notes": notes, "duplicates": duplicates}
 
 
 def mark_scope_briefs_unjudged(vault: Vault, preserved_jobs: list[dict], reason: str) -> dict:
@@ -722,8 +726,10 @@ def apply_scope_briefs(vault: Vault, output: Path, planned: dict, preserved_jobs
                 pass
     for key, job in expected.items():
         if key not in recorded:
-            msg = "omitted from follow-up osk_scope_briefs packet"
-            errors.append(f"scope_brief {key}: {msg}")
+            msg = checked["duplicates"].get(key)
+            if msg is None:
+                msg = "omitted from follow-up osk_scope_briefs packet"
+                errors.append(f"scope_brief {key}: {msg}")
             try:
                 conversation_review.record_scope_brief(
                     vault, job["harness"], job["conversation_id"], job["through"], "unjudged", msg)
