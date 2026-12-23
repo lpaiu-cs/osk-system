@@ -1045,6 +1045,83 @@ class TurnCases:
     def _ag_prompt(self):
         return it.prompt(VAULT, "antigravity", self.sid, include_organization=False)
 
+    def _ag_first_request_closes(self, later, seen, timed):
+        """Capture one answer at step 0, then add the inputs `later` to the file one by one, capturing after those
+        numbered in `seen`. Does the request issued for that first answer still close?"""
+        def write(steps):
+            return [{**row, "created_at": f"2026-12-01T00:{n:02d}:00Z"} if timed else row
+                    for n, row in enumerate(steps)]
+        steps = self._ag_reply(0, "A")
+        first = self._ag_capture(write(steps))["through"]
+        for n, more in enumerate(later, 1):
+            steps = steps + more
+            self.antigravity(self.sid, write(steps))
+            if n in seen:
+                self._ag_capture(write(steps))
+        try:
+            conversation_review.acknowledge(VAULT, "antigravity", self.sid, first, "no_value", "first answer")
+        except ValueError as exc:
+            self.assertRegex(str(exc), "not an unreviewed snapshot|original turn changed")
+            return False
+        return True
+
+    def test_antigravity_first_request_when_its_step_is_sent_again(self):
+        # What the engine does today, kept so that the repair of #585 shows here as a change. The question at
+        # step 0 is the same each time and only the answers A and B differ.
+        A, B = self._ag_reply(0, "A"), self._ag_reply(0, "B")
+        cases = (("the same file again", [[]], {1}, True),
+                 ("A, B", [B], {1}, False),
+                 ("A, B, A, each captured", [B, A], {1, 2}, False),
+                 # The defect: these requests close an input that their reviewer was never shown.
+                 ("A, B, A, only the last captured", [B, A], {2}, True),
+                 ("A, B, A, none captured", [B, A], set(), True),
+                 ("A, A", [A], {1}, True))
+        for n, (name, later, seen, closes) in enumerate(cases):
+            for timed in (False, True):
+                with self.subTest(name, timed=timed):
+                    self.sid = f"{self._testMethodName}-{n}-{timed}"
+                    self.assertEqual(self._ag_first_request_closes(later, seen, timed), closes)
+
+    def test_antigravity_continuation_at_a_reused_step_is_announced_as_a_rewind(self):
+        # A background task wakes the reviewed turn. Only the review reopens when its step was never reused.
+        # When it was, today's engine also announces a rewind that did not happen now (#585).
+        for reused in (False, True):
+            with self.subTest(reused=reused):
+                self.sid = f"{self._testMethodName}-{reused}"
+                steps = self._ag_reply(0, "B") if reused else []
+                if reused:
+                    self._ag_capture(steps)
+                steps += self._ag_reply(0, "A")
+                conversation_review.acknowledge(VAULT, "antigravity", self.sid, self._ag_capture(steps)["through"],
+                                                "no_value", "reviewed")
+                steps += [{"step_index": 2, "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "content": "job done"},
+                          {"step_index": 3, "type": "PLANNER_RESPONSE", "status": "DONE", "content": "more"}]
+                found = self._ag_capture(steps)
+                saved = conversation_state.load_state(VAULT, conversation_state.state_path(
+                    VAULT, "antigravity", self.sid), "antigravity", self.sid)
+                ref = raw.native_ref("antigravity", self.sid, "0")
+                self.assertEqual((found["pending_refs"], len(found["repair_pending"])), ([ref], 1))
+                self.assertEqual(saved.get("rewind_refs", []), [ref] if reused else [])
+
+    def test_antigravity_block_written_twice_counts_a_stop_and_keeps_the_request(self):
+        # Seen once in 2,696 inputs on one device: the app wrote a turn's rows twice, time for time. The review
+        # request does not notice, and the Stop count takes the copy for another answer (#585).
+        from osk import response_growth
+        block = [{**row, "created_at": f"2026-12-01T00:00:{n:02d}Z"} for n, row in enumerate([
+            self._ag_reply(0, "")[0],
+            {"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE",
+             "tool_calls": [{"name": "edit", "args": {}}]},
+            {"step_index": 2, "type": "CODE_ACTION", "status": "DONE", "content": "edited"},
+            {"step_index": 3, "type": "PLANNER_RESPONSE", "status": "DONE", "content": "answer"}])]
+        def stop(steps):
+            path = self.antigravity(self.sid, steps)
+            source = response_growth.profile(VAULT, str(path), "antigravity", self.sid)
+            return response_growth.observe(VAULT, source)["count"]
+        first = self._ag_capture(block)["through"]
+        self.assertEqual(stop(block), 0)
+        self.assertEqual(self._ag_capture(block + block)["through"], first)
+        self.assertEqual((stop(block + block), stop(block + block)), (1, 1))
+
     def test_antigravity_lost_ack_cannot_reuse_a_receipt_after_answer_changes(self):
         steps = self._ag_reply(0, "start") + self._ag_reply(10, "first answer")
         first = self._ag_capture(steps)

@@ -1,0 +1,5 @@
+{"id":"u100","timestamp":"2001-01-02T00:00:00.000Z","payload":{"type":"user","content":"t1","images":[],"documents":[]}}
+{"id":"u101","timestamp":"2001-01-02T00:00:01.000Z","payload":{"type":"turn_start","executionId":"u2"}}
+{"id":"u102","timestamp":"2001-01-02T00:00:02.000Z","payload":{"type":"assistant","operationType":"Say","content":"t2","executionId":"u2"}}
+{"id":"u103","timestamp":"2001-01-02T00:00:03.000Z","payload":{"type":"turn_end","executionId":"u2","stopReason":"end_turn"}}
+{"id":"u104","timestamp":"2001-01-02T00:00:04.000Z","payload":{"type":"user","content":"t3","images":[],"documents":[]}}
