@@ -461,8 +461,9 @@ def test_evictions():
     r = _w(wm.replace, VAULT, S, "", _w(wm.read, VAULT, S)["hash"])
     check("비움", r.get("ok"), r)
     out2 = hook_run()
-    check("훅: 기억이 비어도 정돈을 싣는다",
-          "[osk tidy —" in out2 and "[osk scope memory" not in out2, out2[:120])
+    check("훅: 기억이 비어도 첫 쓰기 안내와 정돈을 싣는다",
+          "[osk tidy —" in out2 and "[osk scope memory" in out2 and "0/1500 characters" in out2
+          and "(empty)" in out2 and out2.index("[osk scope memory") < out2.index("[osk tidy —"), out2[:240])
 
     # CLI — list · prompt · settle · status
     def run(argv):

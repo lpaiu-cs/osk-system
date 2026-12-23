@@ -359,36 +359,70 @@ def _memory_line(vault, st: dict, key: str, space: str | None = None) -> str:
     전문은 호출자가 저장본을 모를 때 싣는다). 해시가 바뀌면 다시 전문이다. `space`는 주된
     scope 밖의 결속 scope일 때 준다 — 읽는 호출도 그 space를 함께 준다."""
     arg = json.dumps(key, ensure_ascii=False) + (f", space={json.dumps(space, ensure_ascii=False)}" if space else "")
+    remaining = st["limit"] - st["chars"]
+    if not st["chars"]:
+        return (f"[osk scope memory — {vault.scope}/{st['scope']} · 0/{st['limit']} characters · "
+                f"{st['limit']} free (empty)] Scope memory is still empty. To write the first scope brief "
+                "(what the next session must know immediately: current state, active constraints, immediate "
+                f"pitfalls), call `scope_memory(session={arg}, text=...)` (no `expect_hash` needed for the "
+                "first write). Put durable facts, decisions, and history in Scope nodes first via search, "
+                "update_node, or create_node.")
+    tight = (f" Low free space ({remaining} free) is not a reason to skip — the {st['limit']}-character "
+             "limit applies only to the final net length of one `edits` batch, so read the current copy, "
+             "then remove superseded or already-preserved entries and add the new brief in the same `edits` call."
+             if remaining < 250 else "")
     return (f"[osk scope memory — {vault.scope}/{st['scope']} · {st['chars']}/{st['limit']} characters · "
-            f"{st['limit'] - st['chars']} free · hash {st['hash'][:19]}…] The full text is unchanged from "
-            "earlier in this conversation. Before editing the scope brief, read the current saved copy with `scope_memory(session="
-            f"{arg})`. Review this conversation's raw record alongside the shared memory. To preserve "
+            f"{remaining} free · hash {st['hash'][:19]}…] The full text is unchanged from "
+            "earlier in this conversation. Before editing the scope brief (what the next session must know "
+            "immediately), read the current saved copy with `scope_memory(session="
+            f"{arg})`.{tight} Review this conversation's raw record alongside the shared memory. To preserve "
             "lasting knowledge, first look for existing Scope nodes with search. Prefer updating those "
             "nodes. Complete the source references and hub links. If nothing is worth keeping, record why.")
 
 
-def _memory_block(vault, scope_memory, key: str, st: dict | None = None) -> str:
-    """scope 기억 전문 — 비었으면 빈 문자열."""
+def _memory_block(vault, scope_memory, key: str, st: dict | None = None, *, include_empty: bool = True) -> str:
+    """scope 기억 전문 — 주된 scope가 비었으면 첫 쓰기 안내를 싣고, 보조 scope가 비었으면 빈 문자열."""
     st = st or scope_memory.read(vault, key)
     text = (st.get("text") or "").strip()
     if not text:
-        return ""
+        if not include_empty:
+            return ""
+        return (
+            f"[osk scope memory — {vault.scope}/{st['scope']} · 0/{st['limit']} characters · "
+            f"{st['limit']} free (empty)]\nShared brief of what the next session must know immediately "
+            "(current state, active constraints, immediate pitfalls; no uncommitted/unpushed git state "
+            f"or in-progress runs; durable facts/decisions→Scope nodes).\n{st['session_note']}\n"
+            "Scope memory is empty: preserve lasting knowledge in Scope nodes first via search, then "
+            "write what belongs in the scope brief with `scope_memory(…, text=...)` (no `expect_hash` "
+            "needed for the first write; use `edits` thereafter).")
     # 케이던스는 실행 방식별 안내가 맡는다. 이 공유 블록은 저장 경계와
     # `edits` 계약만 가르쳐 Stop 실행기에 user 턴 재촉을 겹쳐 싣지 않는다.
     #
     # 프로젝트 키도 싣는다. 도구의 `session`은 이 값이어야 하는데 훅만 알고
     # 호출자는 몰라서 매번 지어냈고, 그 결속은 append-only로 영구히 쌓였다.
+    remaining = st["limit"] - st["chars"]
+    tight_note = (
+        f" Low free space ({remaining} free) is NOT a reason to skip updating scope memory: the "
+        f"{st['limit']}-character limit applies only to the final net length after all items in one "
+        "`edits` batch run, so remove superseded entries, completed status notes, or history already "
+        "preserved in Scope nodes and insert the new brief together in the same `edits` call."
+        if remaining < 250 else
+        " When space is tight, remove superseded entries or history already preserved in Scope nodes "
+        "in the same `edits` call."
+    )
     return (
         f"[osk scope memory — {vault.scope}/{st['scope']} · {st['chars']}/{st['limit']} characters · "
-        f"{st['limit'] - st['chars']} free]\nThis memory is shared across all sessions and devices. Do not "
-        f"record session-specific state.\n{st['session_note']}\n"
+        f"{remaining} free]\nThis scope brief is shared across all sessions and devices: "
+        "keep only what the next session must know immediately (current state, active constraints, "
+        "immediate pitfalls). Do not record session-specific state (no uncommitted/unpushed git state "
+        f"or in-progress runs); put durable facts, decisions, and history in Scope nodes.\n{st['session_note']}\n"
         "Review this conversation alongside the current shared memory. To preserve lasting knowledge, first "
         "look for existing Scope nodes with search. Prefer updating those nodes. Complete the source "
-        "references and hub links. Then update scope memory with anything that belongs in the scope brief. If "
-        "nothing is worth keeping, record why. To edit the scope brief, pass `[{old_text, new_text}, …]` in `edits` "
-        "**with your next tool call**. Copy the anchors exactly from the full text below, including spaces "
-        "and line breaks. The last line has no trailing newline. Anchored edits do not require a hash. Use `text` "
-        "and the `hash` below only when replacing the full text.\n"
+        "references and hub links. Update scope memory only with what belongs in the scope brief for the "
+        f"next session.{tight_note} If nothing is worth keeping, record why. To edit the scope brief, "
+        "pass `[{old_text, new_text}, …]` in `edits` **with your next tool call**. Copy the anchors exactly "
+        "from the full text below, including spaces and line breaks. The last line has no trailing newline. "
+        "Anchored edits do not require a hash. Use `text` and the `hash` below only when replacing the full text.\n"
         f"hash: {st['hash']}\n---\n{text}")
 
 
@@ -544,17 +578,19 @@ def _recovery(vault, scope_memory, key: str):
 
 
 def _memory(vault, scope_memory, key: str, ident, *, gate: bool, keep: int, space: str | None = None,
-            read_only: bool = False):
+            read_only: bool = False, include_empty: bool | None = None):
     """scope 기억 블록. `gate`면 이 대화가 같은 해시의 전문을 이미 받았을 때 한 줄로 싣고,
     전문이 실제로 실렸을 때만 그 해시를 적는다(`conversation_state.note_memory`). `space`는 주된 scope가
     아닌 결속 scope의 기억을 실을 때 준다(Mechanism §9-3 1항)."""
     from osk import conversation_state
     from osk.hook_text import Block
     st = scope_memory.read(vault, key, space)
+    if include_empty is None:
+        include_empty = space is None
     if read_only:
         full = f"[osk scope memory — {vault.scope}/{st['scope']}]\n{st['text']}" if st.get("text") else ""
     else:
-        full = _memory_block(vault, scope_memory, key, st)
+        full = _memory_block(vault, scope_memory, key, st, include_empty=include_empty)
     name = "memory" if space is None else f"memory:{st['scope']}"
     if not full:
         return Block(name, "")
@@ -564,7 +600,8 @@ def _memory(vault, scope_memory, key: str, ident, *, gate: bool, keep: int, spac
     seen_as = st["scope"] if space else None     # 주된 scope 밖의 결속 scope는 제 해시를 따로 기억한다
     if gate and ident and conversation_state.memory_seen(vault, *ident, st["hash"], seen_as):
         return Block(name, _memory_line(vault, st, key, space), keep, label="scope memory (identical to the full text included in this conversation)", pull=pull)
-    return Block(name, full, keep, label=f"full scope memory for {st['scope']} ({st['limit'] - st['chars']} characters free)", pull=pull,
+    kind_label = "empty scope memory" if not st["chars"] else "full scope memory"
+    return Block(name, full, keep, label=f"{kind_label} for {st['scope']} ({st['limit'] - st['chars']} characters free)", pull=pull,
                  on_shown=(lambda: conversation_state.note_memory(vault, *ident, st["hash"], seen_as)) if ident else None)
 
 
@@ -573,12 +610,14 @@ def _bound_memories(vault, scope_memory, key: str, ident, bindings: dict, *, kee
     """주된 scope가 아닌 결속 scope들의 기억 — 주된 scope 다음에, 한도 안에서 싣는다(§9-3 1항)."""
     from osk.hook_text import Block
     out = []
-    for sc in bindings.get("scopes", []):
+    scopes = bindings.get("scopes", [])
+    sole_unprimed = not bindings.get("primary") and len(scopes) == 1
+    for sc in scopes:
         if sc == bindings.get("primary"):
             continue
         try:
             out.append(_memory(vault, scope_memory, key, ident, gate=gate, keep=keep, space=f"{vault.scope}/{sc}",
-                               read_only=read_only))
+                               read_only=read_only, include_empty=sole_unprimed))
         except Exception as exc:
             out.append(Block(f"memory:{sc}", f"[osk could not read shared memory — {sc}: "
                                              f"{type(exc).__name__}: {exc}]", unavailable=True))

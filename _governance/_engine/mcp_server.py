@@ -934,7 +934,7 @@ def scope_memory(session: str, text: str | None = None,
                  expect_hash: str | None = None,
                  space: str | None = None,
                  edits: list[dict] | None = None) -> dict:
-    """Shared lessons, no session state. Read by session. Prefer atomic edits=[{old_text,new_text},…] (unique, no hash). Limit 1500 chars. Full text needs expect_hash. space=00_Scope/<name> only."""
+    """Next-session scope brief (no session state; facts→nodes). Read by session. Prefer edits=[{old_text,new_text},…] (unique, no hash; net limit 1500—drop stale+add in one call). text if empty or with expect_hash. space=00_Scope/<name>."""
     if text is None and edits is None:
         return _guard(scope_memory_mod.read, _vault(), session, space)
     return _guard(scope_memory_mod.replace, _vault(), session, text, expect_hash, space,
