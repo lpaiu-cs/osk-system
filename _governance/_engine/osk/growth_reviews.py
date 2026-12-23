@@ -365,8 +365,11 @@ def _check_recheck(entry, planned: dict, notes: list, ident) -> dict:
         notes.append(f"recheck review {ident}: a deferral carries no proposal; the proposal was dropped")
     required = {"key", "outcome", "reason"} | ({"proposal"} if entry["outcome"] == "escalated" else set())
     _fields("recheck", entry, required, set())
-    if ident not in _by_key(planned, "recheck_jobs"):
+    jobs = _by_key(planned, "recheck_jobs")
+    if ident not in jobs:
         raise ValueError("unselected recheck review")
+    if entry["outcome"] == "escalated" and not jobs[ident].get("loop"):
+        raise ValueError("only a loop goes to the user; apply the correction with update_node, or defer")
     return entry
 
 

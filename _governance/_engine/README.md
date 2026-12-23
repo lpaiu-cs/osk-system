@@ -98,8 +98,9 @@ PYTHONPATH=_governance/_engine .venv/bin/python -m osk.cli approve "00_Person/De
 `derived-from` 대상의 본문 또는 지정한 제목 범위가 바뀌면 참조 노드를 재검토
 후보로 표시한다. 요약·배선만 바뀐 노드는 전파하지 않는다. 완료 기록은
 `_ledger/rechecks.jsonl`에 남기며, `overview`·`osk rechecks`·검증기에서 상태를 본다.
-정기 성장 실행과 대화 검토 fork가 후보를 처리하며, 수정이 다음 참조 노드의
-수정까지 요하면 사용자 검토로 올린다. 본문 Link는 재검토 전파에 포함하지 않는다.
+정기 성장 실행과 대화 검토 fork가 후보를 처리하며, 노드를 고치면 그 노드의 참조
+노드로 이어지고, 변경 없음으로 닫으면 전파되지 않는다. 연쇄가 전파를 시작한 노드로
+되돌아온 루프는 정기 성장 실행이 해소하고, 해소하지 못한 루프만 사용자 검토로 올린다. 본문 Link는 재검토 전파에 포함하지 않는다.
 상태·기준선·완료 절차는 [FORMAT §4.10](../../public-docs/FORMAT.md#410-rechecks)과
 [SETUP](../../public-docs/SETUP.md)을 따른다.
 

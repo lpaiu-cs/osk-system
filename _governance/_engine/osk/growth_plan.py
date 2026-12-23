@@ -156,16 +156,17 @@ def _growth_rechecks(vault: Vault, idx: graph.Index, rows):
 def _recheck_jobs(vault: Vault, idx: graph.Index, scope: str | None = None,
                   growth_rows: list[dict] | None = None) -> list[dict]:
     """근거 재검토 후보를 작업으로 낸다(시행령 §7 2항). `scope`를 주면 그 scope의
-    노드만 — Stop fork는 원 대화의 scope만 다룬다(Mechanism §9-4 3항)."""
+    노드만 — Stop fork는 원 대화의 scope만 다룬다(Mechanism §9-4 3항). 되돌아온 루프는
+    정기 실행만 해소한다(§4-1 4항)."""
     items, _, pending = _growth_rechecks(vault, idx, growth_rows)
     if pending:
         return []
     jobs = []
     for i in items:
-        if "escalated" in i or (scope is not None and i["scope"] != scope):
+        if "escalated" in i or (scope is not None and (i["scope"] != scope or i["loop"])):
             continue
         job = {"key": f"recheck:{i['id']}:{i['key']}", "node": i["node"], "target": i["target"],
-               "why": i["why"], "cascade": i["cascade"], "next": i["next"], "id": i["id"],
+               "why": i["why"], "loop": i["loop"], "id": i["id"],
                "target_key": i["key"], "node_state": i["node_state"], "target_state": i["target_state"]}
         if "deferred" in i:
             job["previous_deferral"] = i["deferred"]

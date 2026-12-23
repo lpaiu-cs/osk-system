@@ -2,7 +2,7 @@
 
 `tests/test_growth.py`의 `GrowthTests`가 이 클래스를 이어받아 한 클래스로 돈다. 따로 돌리는 파일이 아니다."""
 
-from growth_cases.support import UPGRADE_CARRY, UPGRADE_NO_PAIR
+from growth_cases.support import LOOP, UPGRADE_CARRY, UPGRADE_NO_PAIR
 
 
 class RecheckCases:
@@ -150,37 +150,156 @@ class RecheckCases:
             assert 'no scheduled run' in text and 'SETUP' in text, text
         """)
 
-    def test_recheck_escalation_holds_a_second_correction_for_the_user(self):
+    def test_a_change_propagates_node_by_node_until_nothing_changes(self):
+        # Bylaws §7 2: a corrected node makes the nodes that cite it candidates in turn, however
+        # long the chain. A check that changes nothing ends it there. Nothing goes to the user.
         self.check_case("""
             from osk import rechecks
             node('A')
-            for title, body, basis in (('B', 'B relies on A.', 'A'), ('C', 'C relies on B.', 'B')):
-                assert write.create_node(VAULT, title, title, body, 'gpt-6-astra', space='00_Scope/W1',
-                                         edges={'derived-from': basis})['ok']
+            for title, basis in (('B', 'A'), ('C', 'B'), ('D', 'C'), ('E', 'D')):
+                assert write.create_node(VAULT, title, title, title + ' relies on ' + basis + '.', 'gpt-6-astra',
+                                         space='00_Scope/W1', edges={'derived-from': basis})['ok']
+            jobs = lambda: [(j['node'], j['loop']) for j in growth_plan.plan(VAULT, 3)['recheck_jobs']]
             write.update_node(VAULT, 'A', old_text='A reusable observation', new_text='A revised observation')
-            jobs = growth_plan.plan(VAULT, 3)['recheck_jobs']
-            assert [(j['node'], j['cascade'], j['next']) for j in jobs] == [('B', False, ['C'])], jobs
-            # the agent's own correction of B is autonomous; C's recheck is then a cascade
-            write.update_node(VAULT, 'B', old_text='B relies on A.', new_text='B relies on revised A.',
-                              rechecked=['A'])
+            for title, basis in (('B', 'A'), ('C', 'B'), ('D', 'C')):
+                assert jobs() == [(title, [])], (title, jobs())
+                write.update_node(VAULT, title, old_text=title + ' relies on', new_text=title + ' now relies on', rechecked=[basis])
+            assert jobs() == [('E', [])], jobs()
+            assert 'loop' in growth.prompt(VAULT, growth_plan.plan(VAULT, 3))
+            write.update_node(VAULT, 'E', rechecked=['D'])
+            assert not jobs(), jobs()
+            assert not rechecks.report(VAULT, graph.Index(VAULT)), rechecks.report(VAULT, graph.Index(VAULT))
+        """)
+
+    def test_an_unchanged_check_ends_the_propagation(self):
+        self.check_case("""
+            node('A')
+            for title, basis in (('B', 'A'), ('C', 'B')):
+                assert write.create_node(VAULT, title, title, title + ' relies on ' + basis + '.', 'gpt-6-astra',
+                                         space='00_Scope/W1', edges={'derived-from': basis})['ok']
+            write.update_node(VAULT, 'A', old_text='A reusable observation', new_text='A revised observation')
+            assert [j['node'] for j in growth_plan.plan(VAULT, 3)['recheck_jobs']] == ['B']
+            write.update_node(VAULT, 'B', rechecked=['A'])
+            assert not growth_plan.plan(VAULT, 3)['recheck_jobs'], 'an unchanged node propagated'
+        """)
+
+    def test_only_a_loop_the_daily_review_cannot_settle_reaches_the_user(self):
+        # A chain that returns to the node that started it is a loop. The daily review settles the
+        # whole loop; the user sees it only when the review gives it up.
+        self.check_case(LOOP + """
             planned = growth_plan.plan(VAULT, 3)
             jobs = planned['recheck_jobs']
-            assert [(j['node'], j['cascade']) for j in jobs] == [('C', True)], jobs
+            assert [(j['node'], j['loop']) for j in jobs] == [('A', ['A', 'B', 'C'])], jobs
+            assert not growth_plan._recheck_jobs(VAULT, graph.Index(VAULT), 'W1'), 'a conversation review took the loop'
+            assert not rechecks.report(VAULT, graph.Index(VAULT)).get('escalated'), 'a loop skipped the daily review'
             manifest = register({**planned, 'scope_jobs': []})   # as run() records it
             packet = {'osk_reviews': {'manifest': manifest['rid'], 'domain': [], 'scope': [],
-                      'recheck': [{'key': jobs[0]['key'], 'outcome': 'unchanged',
-                                   'reason': 'x', 'proposal': 'y'}]}}
+                      'recheck': [{'key': jobs[0]['key'], 'outcome': 'unchanged', 'reason': 'x', 'proposal': 'y'}]}}
             refused = growth_reviews.checkpoint(VAULT, packet)
             assert not refused['ok'] and any('only escalates' in e for e in refused['errors']), refused
-            assert growth_plan.recheck_status(VAULT, jobs[0], graph.Index(VAULT))['status'] != 'complete', 'a recheck review closed a check'
             packet['osk_reviews']['recheck'][0]['outcome'] = 'escalated'
             assert growth_reviews.checkpoint(VAULT, packet)['ok']
             assert growth_plan.recheck_status(VAULT, jobs[0], graph.Index(VAULT))['status'] == 'complete'
             assert not growth_plan.plan(VAULT, 3)['recheck_jobs'], 'an escalated check returned to the agent queue'
             held = rechecks.report(VAULT, graph.Index(VAULT)).get('escalated')
-            assert [h['node'] for h in held] == ['C'] and held[0]['proposal'] == 'y', held
-            write.update_node(VAULT, 'C', rechecked=['B'])   # the user's decision
+            assert [(h['node'], h['loop'], h['proposal']) for h in held] == [('A', ['A', 'B', 'C'], 'y')], held
+            write.update_node(VAULT, 'A', rechecked=['C'])   # the user's decision
             assert not rechecks.report(VAULT, graph.Index(VAULT)), rechecks.report(VAULT, graph.Index(VAULT))
+        """)
+
+    def test_a_loop_the_daily_review_settled_ends_and_one_that_returns_goes_to_the_user(self):
+        self.check_case(LOOP + """
+            # settled in one job: the correction and the check of the node after it
+            write.update_node(VAULT, 'A', old_text='A revised observation', new_text='A settled observation', rechecked=['C'])
+            write.update_node(VAULT, 'B', rechecked=['A'])
+            assert not rechecks.report(VAULT, graph.Index(VAULT)), 'a settled loop stayed open'
+            # a later change by the user starts a propagation of its own
+            write.update_node(VAULT, 'A', old_text='A settled observation', new_text='A newer observation')
+            assert [(j['node'], j['loop']) for j in growth_plan.plan(VAULT, 3)['recheck_jobs']] == [('B', [])]
+        """)
+        self.check_case(LOOP + """
+            # the review corrected A but left B open: the change is going around a second time
+            write.update_node(VAULT, 'A', old_text='A revised observation', new_text='A settled observation', rechecked=['C'])
+            assert not growth_plan.plan(VAULT, 3)['recheck_jobs'], 'the loop went back to the agent'
+            held = rechecks.report(VAULT, graph.Index(VAULT)).get('escalated')
+            assert [(h['node'], h['loop']) for h in held] == [('B', ['A', 'B', 'C'])] and held[0]['reason'], held
+            write.update_node(VAULT, 'B', rechecked=['A'])
+            assert not rechecks.report(VAULT, graph.Index(VAULT)), rechecks.report(VAULT, graph.Index(VAULT))
+        """)
+
+    def test_a_loop_is_found_when_the_first_change_was_outside_it(self):
+        # Mechanism §4-1 4: every changed node starts a propagation. X -> A -> B -> A is the loop
+        # of the propagation A started, though X changed first.
+        self.check_case("""
+            node('X')
+            for title, basis in (('A', 'X'), ('B', 'A')):
+                assert write.create_node(VAULT, title, title, title + ' relies on ' + basis + '.', 'gpt-6-astra',
+                                         space='00_Scope/W1', edges={'derived-from': basis})['ok']
+            write.update_node(VAULT, 'A', add_edges={'derived-from': 'B'})
+            write.update_node(VAULT, 'X', old_text='X reusable observation', new_text='X revised observation')
+            jobs = lambda: [(j['node'], j['target'], j['loop']) for j in growth_plan.plan(VAULT, 9)['recheck_jobs']]
+            for title, basis in (('A', 'X'), ('B', 'A')):
+                assert jobs() == [(title, '[[' + basis + ']]', [])], jobs()
+                write.update_node(VAULT, title, old_text=title + ' relies on', new_text=title + ' now relies on', rechecked=[basis])
+            assert jobs() == [('A', '[[B]]', ['A', 'B'])], jobs()
+        """)
+
+    def test_two_paths_to_one_node_are_not_a_loop(self):
+        # A -> B -> D and A -> C -> D, with two versions of A behind them.
+        self.check_case("""
+            node('A')
+            for title, bases in (('B', ['A']), ('C', ['A']), ('D', ['B', 'C']), ('E', ['D'])):
+                assert write.create_node(VAULT, title, title, title + ' relies on its bases.', 'gpt-6-astra',
+                                         space='00_Scope/W1', edges={'derived-from': bases})['ok']
+            fix = lambda title, bases: write.update_node(VAULT, title, old_text=title + ' ', new_text=title + ' now ', rechecked=bases)
+            jobs = lambda: sorted((j['node'], j['target'], j['loop']) for j in growth_plan.plan(VAULT, 9)['recheck_jobs'])
+            write.update_node(VAULT, 'A', old_text='A reusable observation', new_text='A revised observation')
+            fix('B', ['A'])
+            write.update_node(VAULT, 'A', old_text='A revised observation', new_text='A twice revised observation')
+            fix('C', ['A'])
+            write.update_node(VAULT, 'B', rechecked=['A'])
+            assert jobs() == [('D', '[[B]]', []), ('D', '[[C]]', [])], jobs()
+            fix('D', ['B', 'C'])
+            assert jobs() == [('E', '[[D]]', [])], jobs()
+        """)
+
+    def test_a_rename_inside_a_chain_does_not_invent_a_loop(self):
+        # B cites D too, and D cites C. Only A made B's version, so C -> D is not a return to B's past.
+        self.check_case("""
+            from osk import node_moves
+            node('A')
+            for title, bases in (('D', []), ('B', ['D', 'A']), ('C', ['B'])):
+                assert write.create_node(VAULT, title, title, title + ' relies on its bases, see [[A]].', 'gpt-6-astra',
+                                         space='00_Scope/W1', edges={'derived-from': bases} if bases else None)['ok']
+            write.update_node(VAULT, 'D', add_edges={'derived-from': 'C'})
+            write.update_node(VAULT, 'A', old_text='A reusable observation', new_text='A revised observation')
+            write.update_node(VAULT, 'B', old_text='B relies', new_text='B now relies', rechecked=['A'])
+            assert node_moves.rename_node(VAULT, 'A', 'A2')['ok']
+            write.update_node(VAULT, 'C', old_text='C relies', new_text='C now relies', rechecked=['B'])
+            jobs = [(j['node'], j['loop']) for j in growth_plan.plan(VAULT, 9)['recheck_jobs']]
+            assert jobs == [('D', [])], jobs
+        """)
+
+    def test_an_escalation_from_the_earlier_rule_returns_to_the_agent(self):
+        # Before this rule any second correction went to the user. Such a record no longer holds a pair.
+        self.check_case("""
+            from osk import rechecks
+            node('A')
+            assert write.create_node(VAULT, 'B', 'B', 'B relies on A.', 'gpt-6-astra', space='00_Scope/W1',
+                                     edges={'derived-from': 'A'})['ok']
+            write.update_node(VAULT, 'A', old_text='A reusable observation', new_text='A revised observation')
+            planned = growth_plan.plan(VAULT, 3)
+            job = planned['recheck_jobs'][0]
+            manifest = register({**planned, 'scope_jobs': []})
+            packet = {'osk_reviews': {'manifest': manifest['rid'], 'domain': [], 'scope': [],
+                      'recheck': [{'key': job['key'], 'outcome': 'escalated', 'reason': 'x', 'proposal': 'y'}]}}
+            refused = growth_reviews.checkpoint(VAULT, packet)
+            assert not refused['ok'] and any('only a loop' in e for e in refused['errors']), refused
+            core.ledger_append(growth_ledger.ledger_path(VAULT), {'kind': 'recheck_review', 'manifest': manifest['rid'],
+                'key': job['key'], 'outcome': 'escalated', 'reason': 'x', 'proposal': 'y', 'node': job['node'],
+                'target': job['target'], 'node_state': job['node_state'], 'target_state': job['target_state']})
+            assert not rechecks.report(VAULT, graph.Index(VAULT)).get('escalated')
+            assert [j['node'] for j in growth_plan.plan(VAULT, 3)['recheck_jobs']] == ['B']
         """)
 
     def test_recheck_deferral_keeps_the_pair_open_and_hands_its_reason_on(self):
@@ -211,11 +330,6 @@ class RecheckCases:
             write.update_node(VAULT, 'A', old_text='A revised observation', new_text='A twice revised observation')
             planned = growth_plan.plan(VAULT, 3)
             assert planned['recheck_jobs'][0]['previous_deferral']['state_changed'] is True, planned['recheck_jobs']
-            # an escalation still carries its proposal
-            manifest = register({**planned, 'scope_jobs': []})
-            refused = growth_reviews.checkpoint(VAULT, {'osk_reviews': {'manifest': manifest['rid'], 'domain': [], 'scope': [],
-                'recheck': [{'key': planned['recheck_jobs'][0]['key'], 'outcome': 'escalated', 'reason': 'x'}]}})
-            assert not refused['ok'] and any('invalid recheck review fields' in e for e in refused['errors']), refused
         """)
 
     def test_a_run_whose_only_open_jobs_are_rechecks_applies_its_final_packet(self):
@@ -268,9 +382,9 @@ class RecheckCases:
             assert [i['node'] for i in rechecks.candidates(VAULT, graph.Index(VAULT))[0]] == ['B']
         """)
 
-    def test_upgrade_keeps_escalations_and_cascades_recorded_before_the_evidence_rule(self):
+    def test_upgrade_keeps_escalations_and_origins_recorded_before_the_evidence_rule(self):
         # Records written before the 근거 section left the state measured it. While the content
-        # holds, a pending user review and a cascade must survive the upgrade (another session
+        # holds, a pending user review and what changed each node must survive the upgrade (another session
         # reproduced both being lost on 2026-10-07), and an edit of a 근거 section after the carry
         # must not drop them (#177).
         self.check_case(UPGRADE_CARRY.replace('V50_CARRY', 'False'))
@@ -278,7 +392,7 @@ class RecheckCases:
     def test_a_recheck_made_version_carries_when_no_pair_is_complete(self):
         self.check_case(UPGRADE_NO_PAIR)
 
-    def test_a_v5_0_carry_still_keeps_the_cascade_after_an_evidence_edit(self):
+    def test_a_v5_0_carry_still_keeps_the_origin_after_an_evidence_edit(self):
         # v5.0.x carried the completion as `unchanged` and left the user review as it was. While
         # the content holds, the next carry still marks the version a recheck made (#177).
         self.check_case(UPGRADE_CARRY.replace('V50_CARRY', 'True'))
@@ -757,21 +871,20 @@ class RecheckCases:
             assert doctor.migrate(VAULT) == ({'ok': True, 'applied': []}, 0)
         """)
 
-    def test_recheck_cascade_keeps_node_identity_when_bodies_match(self):
+    def test_a_loop_keeps_node_identity_when_bodies_match(self):
         self.check_case("""
             from osk import rechecks
             node('A')
-            for title, body, basis in (('B', 'Old B.', 'A'), ('C', 'C relies on B.', 'B'),
-                                       ('X', 'Old X.', 'A'), ('Y', 'Y relies on X.', 'X')):
-                assert write.create_node(VAULT, title, title, body, 'gpt-6-astra', space='00_Scope/W1',
-                                         edges={'derived-from': basis})['ok']
+            for title in ('B', 'X'):
+                assert write.create_node(VAULT, title, title, 'Old ' + title + '.', 'gpt-6-astra', space='00_Scope/W1',
+                                         edges={'derived-from': 'A'})['ok']
+            write.update_node(VAULT, 'A', add_edges={'derived-from': ['B', 'X']})
             write.update_node(VAULT, 'A', old_text='A reusable observation', new_text='A revised observation')
             write.update_node(VAULT, 'B', old_text='Old B.', new_text='The same claim.',
                               rechecked=['A'])
             write.update_node(VAULT, 'X', old_text='Old X.', new_text='The same claim.')
-            cascades = {i['node']: i['cascade'] for i in rechecks.candidates(VAULT, graph.Index(VAULT))[0]}
-            assert cascades['C'] is True, cascades
-            assert cascades['Y'] is False, cascades
+            loops = {i['target']: i['loop'] for i in rechecks.candidates(VAULT, graph.Index(VAULT))[0] if i['node'] == 'A'}
+            assert loops == {'[[B]]': ['A', 'B'], '[[X]]': []}, loops
         """)
 
     def test_recheck_pick_rotates_by_attempts_in_a_fork_scope(self):
@@ -2344,9 +2457,11 @@ class RecheckCases:
             for title in ('B', 'C'):
                 assert write.create_node(VAULT, title, title, f'{title} relies on A.', 'gpt-6-astra',
                                          space='00_Scope/W1', edges={'derived-from': 'A'})['ok']
+            write.update_node(VAULT, 'A', add_edges={'derived-from': 'B'})   # A and B cite each other
             git('add', '-A')
             git('commit', '-m', 's0')
-            write.update_node(VAULT, 'A', old_text='Target claim s0.', new_text='Target claim s1.')
+            write.update_node(VAULT, 'B', old_text='B relies on A.', new_text='B still relies on A.')
+            write.update_node(VAULT, 'A', old_text='Target claim s0.', new_text='Target claim s1.', rechecked=['B'])
             git('add', '-A')
             git('commit', '-m', 's1')
             # Simulate a pre-upgrade escalated review already persisted in growth.jsonl for (B, A).
@@ -2380,9 +2495,10 @@ class RecheckCases:
             assert [h['node'] for h in rep2['escalated']] == ['B'] and 'claim_pending' not in rep2, rep2
             # Editing B without explicit rechecked=['A'] must NOT carry completion via C's unchanged claim!
             assert aid not in rechecks.complete_keys(VAULT, graph.Index(VAULT), idx.locate('B')[0], idx.node(idx.locate('B')[0]).meta)
-            write.update_node(VAULT, 'B', old_text='B relies on A.', new_text='B relies on A (unrelated note).')
+            write.update_node(VAULT, 'B', old_text='B still relies on A.', new_text='B still relies on A (unrelated note).')
             assert [i['node'] for i in rechecks.candidates(VAULT, graph.Index(VAULT))[0]] == ['B'], 'escalated pair vanished after unrelated edit'
             write.update_node(VAULT, 'B', rechecked=['A'])
+            write.update_node(VAULT, 'A', rechecked=['B'])
             assert not rechecks.report(VAULT, graph.Index(VAULT))
         """)
 

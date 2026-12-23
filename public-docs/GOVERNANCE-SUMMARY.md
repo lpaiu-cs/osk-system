@@ -33,7 +33,7 @@
 4. **Search & rechecks.**
    - Search covers all knowledge Spaces (excluding `_governance/` and `Workbench/transit/`), ranking BM25 relevance multiplied by bounded recency, dependency centrality `D(v)`, and session scope locality (plus opt-in local `bge-m3` semantic RRF).
    - Work search includes journals and personal writing. Profile observations, statutes and indexes stay out of results. At most one relevant interpretation from an active profile appears as a hypothesis, matched by title and summary. It grants no authority to act.
-   - Editing an upstream source marks downstream `derived-from` dependents as **recheck candidates** (`rechecks`), surfaced in `overview` and closed via `update_node(rechecked=...)`.
+   - Editing an upstream source marks downstream `derived-from` dependents as **recheck candidates** (`rechecks`), surfaced in `overview` and closed via `update_node(rechecked=...)`. A correction carries on to the next dependents until a check changes nothing; only a loop the daily review cannot settle goes to the user.
 5. **Protected regions & human-only authority.**
    - The ordinary connection offers the 13 MCP tools in `Mechanism.md §6-2`. Single-chat, synthesis and organization reviews assigned the active profile also get `search_person`. They can **never** call `protect`, `unprotect`, `approve`, `revert`, or edit approval/root ledgers or the preserved signature/pin records.
    - Agent edits inside a user-protected knowledge cluster (such as `00_Domain/Principles/`) immediately apply to the working copy as a pending **changeset**, which remains pending until the user runs `approve` or `revert` in an interactive terminal.

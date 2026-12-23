@@ -1126,8 +1126,8 @@ def _vault_items(vault: Vault, read_tools, *, details: dict | None = None) -> li
         items.append(_item("warn", "Evidence rechecks", f"Candidates still open: {rc}",
                            "For each candidate listed by `osk.cli rechecks`, read the node and its "
                            "evidence. If they still agree, close the recheck with "
-                           "update_node(rechecked=[target]). Ask the user to review any change that would "
-                           "cascade or require editing the next node as well."))
+                           "update_node(rechecked=[target]). If not, correct the node in the same call; the "
+                           "nodes that cite it become candidates in turn."))
     # A partial inventory cannot establish either the queue size or the number blocked.
     if usage["growth"]["state"] != "unknown":
         stuck = conversation_capture.blocked_kinds(vault, states=[s for s, _ in queue])

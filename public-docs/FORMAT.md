@@ -763,15 +763,22 @@ maximum among `review` records with that key.
   a state, at the first session start, node write or growth run. A ledger that
   cannot be read or is damaged records nothing; its pairs stay candidates and
   node writes proceed.
-- **Escalation** (Bylaws §7 2; Mechanism §4-1 4). The scheduled growth run takes
-  candidates as `recheck_jobs`. A job carries `next`, the nodes that cite the
-  node under review, and `cascade`, true when the target's current state came
-  from a recheck `updated`. The agent does not apply a correction that would
-  require changing a node in `next`, nor any correction when `cascade` is true;
-  it records a growth `recheck_review` (section 4.9) instead. While the recorded
-  `node_state` and `target_state` still hold, the pair leaves the agent's queue
-  and is listed under `overview` `rechecks.escalated`; naming the target again
-  closes it.
+- **Propagation** (Bylaws §7 2; Mechanism §4-1 4). The scheduled growth run takes
+  candidates as `recheck_jobs`. A correction makes the nodes that cite the
+  corrected node candidates in turn, however long the chain. A check that leaves
+  the node `unchanged` ends the propagation there.
+- **Loops** (Bylaws §7 2; Mechanism §4-1 4). Every changed node starts a
+  propagation. When the chain returns to the node that started it, the job's
+  `loop` lists the nodes on the way; otherwise it is empty. The engine finds it by following the `updated` records from
+  the target's current state back to the evidence that caused each state. A
+  heading target records only the state of its range, so the path ends there.
+  Only the scheduled run takes a loop, and it settles all the nodes in one job.
+  A loop it cannot settle is recorded as a growth `recheck_review` (section 4.9)
+  with `outcome` `escalated`. A loop that comes around again after it was settled
+  is held for the user without a job. While the recorded `node_state` and
+  `target_state` still hold, the pair stays out of the agent's queue and is listed
+  under `overview` `rechecks.escalated`; naming the target again closes it. An
+  `escalated` record of a pair outside a loop holds nothing.
 - **Deferral** (Bylaws §7 2; Mechanism §4-1 4). A recheck the agent could not
   judge is recorded as a `recheck_review` with `outcome` `deferred` and its
   reason. The pair stays a candidate in the agent's queue; its next job carries

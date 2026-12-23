@@ -840,10 +840,9 @@ def _format_recheck_notes(counts, status: dict) -> str:
     daily = status["active"]
     notes = []
     if counts.held:
-        notes.append(f"[osk evidence recheck — awaiting user review: {counts.held}. Correcting a node during a "
-                     "recheck would also require changes to the nodes that cite it. Check the "
-                     "rechecks.escalated field of the overview response and decide how to handle the "
-                     "proposed revisions.]")
+        notes.append(f"[osk evidence recheck — awaiting user review: {counts.held}. These nodes cite each other "
+                     "in a loop that the daily review could not settle. Check the rechecks.escalated field of "
+                     "the overview response and ask the user which claim stands.]")
     if counts.groups:
         notes.append(f"[osk evidence rechecks — claim assessment candidates before history checks: "
                      f"{counts.groups} (pairs: {counts.pairs}). Missing or oversized diffs go directly "

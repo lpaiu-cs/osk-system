@@ -35,13 +35,16 @@ BASELINE = "baseline"
 CARRIED = "carried forward"
 CLAIM_DIFF_LIMIT = 6000
 CLOSE = ("Use read_node to read the evidence and the node, in full or in the relevant range. If the claim "
-         "still holds, record the check with update_node(name, rechecked=[target]) (unchanged). If a "
-         "correction is needed, make it in the same call (updated) only if no nodes in next would need "
-         "changes. If they would, or if cascade is true, leave the node as is and show the user the "
-         "proposed correction. Keep observation lines intact. Retain unexplained observations as "
-         "limitations or exceptions in the body or observation section. Even if you reinterpret an "
-         "observation, never add a link from it back to the node. If either body changes after you read it, "
-         "the check will not be marked complete (recheck_unread).")
+         "still holds, record the check with update_node(name, rechecked=[target]) (unchanged). If it "
+         "needs a correction, make it in the same call (updated). The nodes that cite it then become "
+         "candidates in turn. If loop lists nodes, the chain has returned to the node that "
+         "started it. Leave that pair to the daily review, which settles the loop as a whole. Keep "
+         "observation lines intact. Retain unexplained observations as limitations or exceptions in "
+         "the body or observation section. Even if you reinterpret an observation, never add a link "
+         "from it back to the node. If either body changes after you read it, the check will not be "
+         "marked complete (recheck_unread).")
+LOOP_AGAIN = ("The daily review settled this loop once and the change came back. Read the nodes in loop and "
+              "decide which claim stands.")
 _ATX = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*$")
 _ALREADY = "An entry already exists in the recheck ledger"
 EVIDENCE = prose.EVIDENCE
@@ -167,7 +170,7 @@ def _legacy(idx, nid: str, cache: dict) -> str | None:
 
 def _alike(idx, nid: str, key: str, ns: str, ts: str | None, rns, rts, cache: dict) -> bool:
     """적힌 두 상태가 지금 두 상태와 같은가. 근거 절을 빼기 전의 정의로 적힌 상태도 그 내용이
-    그대로면 같다 — 완료·사용자 검토에 올린 기록·cascade 판정이 모두 이 판정을 쓴다."""
+    그대로면 같다 — 완료와 사용자 검토에 올린 기록이 모두 이 판정을 쓴다."""
     old_ts = _legacy(idx, key, cache) if re.match(ID_RE, key) else ts
     return ts is not None and rns in (ns, _legacy(idx, nid, cache)) and rts in (ts, old_ts)
 
@@ -441,18 +444,58 @@ def _build_claim_jobs(vault: Vault, idx, pending: dict[tuple[str, str], list], r
     return jobs
 
 
-def _is_cascade(idx, key: str, revised: set, fh: dict, lc: dict) -> bool:
-    tid = key.split("#", 1)[0]
+def _origins(records: list[dict]) -> dict[tuple, dict[str, str]]:
+    """재검토가 고친 판 `(노드, node_state)` → 그 판을 부른 근거들 `{대상 키: target_state}`."""
+    out: dict[tuple, dict[str, str]] = {}
+    for r in records:
+        if r.get("kind") == "complete" and r.get("result") == "updated":
+            out.setdefault((r.get("node"), r.get("node_state")), {})[r.get("target")] = r.get("target_state")
+    return out
+
+
+def _walk(start: list[tuple], origins: dict, stop: str | None = None) -> tuple[dict, tuple | None]:
+    """`start`의 판들에서 그 판을 부른 근거의 판으로 거슬러 간 `{판: 그것이 부른 판}`과, `stop` 노드의
+    판에 처음 닿았으면 그 판. 제목 범위 근거는 범위의 상태만 남아 그 앞으로는 잇지 못한다."""
+    came: dict = dict.fromkeys(start)
+    queue = list(start)
+    for at in queue:
+        if at[0] == stop:
+            return came, at
+        for key, ts in origins.get(at, {}).items():
+            up = (key.partition("#")[0], ts)
+            if up not in came:
+                came[up] = at
+                queue.append(up)
+    return came, None
+
+
+def _loop(idx, nid: str, key: str, origins: dict, fh: dict, lc: dict) -> tuple[list[str], bool]:
+    """이 쌍을 부른 연쇄가 전파를 시작한 노드 `nid`로 되돌아온 루프의 노드 제목들과, 그 루프를 한 번
+    더 돌았는지. 되돌아오지 않았으면 빈 목록이다(시행령 §7 2항). 전파는 변경된 노드마다 시작하므로,
+    첫 변경이 루프 밖에 있어도 `nid`의 변경에서 시작한 연쇄로 본다(Mechanism §4-1 4항)."""
+    tid = key.partition("#")[0]
     if tid not in fh:
         hit = idx.by_id.get(tid) if re.match(ID_RE, tid) else None
         try:
             fh[tid] = state(_read_bytes(hit[0])) if hit else None
         except OSError:
             fh[tid] = None
-    return fh[tid] is not None and ((tid, fh[tid]) in revised or (tid, _legacy(idx, tid, lc)) in revised)
+    start = next((v for v in ((tid, fh[tid]), (tid, _legacy(idx, tid, lc))) if v in origins), None)
+    if start is None:
+        return [], False
+    came, at = _walk([start], origins, nid)
+    if at is None:
+        return [], False
+    ring, back = {nid}, at
+    while back is not None:
+        ring.add(back[0])
+        back = came[back]
+    before = [(k.partition("#")[0], ts) for k, ts in origins.get(at, {}).items()]
+    again = any(n in ring for n, _ in _walk(before, origins)[0])
+    return sorted(idx.by_id[n][0].stem for n in ring if n in idx.by_id), again
 
 
-def _raw_pair(idx, damaged: bool, latest: dict, revised: set, cited: dict, fh: dict, lc: dict,
+def _raw_pair(idx, damaged: bool, latest: dict, origins: dict, fh: dict, lc: dict,
               row: tuple, key: str, ts: str | None, ref: str) -> tuple[dict, list[dict]] | None:
     name, nid, ns, _ps, kind = row
     maxima = latest.get((nid, key), [])
@@ -461,10 +504,12 @@ def _raw_pair(idx, damaged: bool, latest: dict, revised: set, cited: dict, fh: d
         return None
     if not why:
         return None
+    loop, again = _loop(idx, nid, key, origins, fh, lc)
     item = {"node": name, "target": ref, "why": why, "id": nid, "key": key,
             "scope": kind[1] if kind[0] == "scope" else None,
-            "node_state": ns, "target_state": ts, "cascade": _is_cascade(idx, key, revised, fh, lc),
-            "next": sorted(set(cited.get(nid, [])))}
+            "node_state": ns, "target_state": ts, "loop": loop}
+    if again:       # 정기 검토가 한 번 풀었는데 다시 돌아왔다 — 더 돌리지 않는다
+        item["escalated"] = {"reason": LOOP_AGAIN, "proposal": ""}
     return item, maxima
 
 
@@ -488,16 +533,12 @@ def _partition(vault: Vault, idx, growth_rows: list[dict] | None, *, include=Non
     damaged = not ok
     latest = {} if damaged else _latest(recs)
     claims = ({}, {}, {}) if damaged else _claim_graph(recs)
-    revised = {(r.get("node"), r.get("node_state")) for r in recs
-               if r.get("kind") == "complete" and r.get("result") == "updated"}
-    rows, cited, fh, lc = list(_citing(idx, {})), {}, {}, {}
+    origins = {} if damaged else _origins(recs)
+    rows, fh, lc = list(_citing(idx, {})), {}, {}
     if include:
         rows = [row for row in rows if include(idx.nodes[row[0]])]
-    for name, _nid, _ns, ps, _kind in rows:
-        for key in ps:
-            cited.setdefault(key.split("#", 1)[0], []).append(name)
     raw = [found for row in rows for key, (ts, ref) in row[3].items()
-           if (found := _raw_pair(idx, damaged, latest, revised, cited, fh, lc, row, key, ts, ref))]
+           if (found := _raw_pair(idx, damaged, latest, origins, fh, lc, row, key, ts, ref))]
     if raw:
         _mark_reports(vault, [item for item, _ in raw], idx, lc, growth_rows)
     ready, pending_claims = [], {}
@@ -593,9 +634,10 @@ def claim_status(vault: Vault, job: dict, idx=None, *, growth_rows: list[dict] |
 
 def _mark_reports(vault: Vault, items: list[dict], idx, cache: dict,
                   growth_rows: list[dict] | None = None) -> None:
-    """후보에 지금 보고를 붙인다. 사람에게 올린 것은 `escalated` — 그때의 두 상태가 지금과
-    같은 동안만. 판단하지 못한 것은 `deferred` — 쌍을 닫지 않고 그 이유를 다음 작업에
-    넘긴다(시행령 §7 2항). 그 사이 두 상태가 바뀌었으면 `state_changed`가 알린다."""
+    """후보에 지금 보고를 붙인다. 사람에게 올린 것은 `escalated` — 되돌아온 루프(`loop`)이고 그때의
+    두 상태가 지금과 같은 동안만이다. 루프가 아닌데 올린 옛 기록은 쌍을 붙잡지 않는다. 판단하지
+    못한 것은 `deferred` — 쌍을 닫지 않고 그 이유를 다음 작업에 넘긴다(시행령 §7 2항). 그 사이
+    두 상태가 바뀌었으면 `state_changed`가 알린다."""
     global misses
     try:
         rows = growth_ledger.or_read(vault, growth_rows)
@@ -614,7 +656,7 @@ def _mark_reports(vault: Vault, items: list[dict], idx, cache: dict,
             continue
         same = _alike(idx, i["id"], i["key"], i["node_state"], i["target_state"],
                       r.get("node_state"), r.get("target_state"), cache)
-        if r.get("outcome") == "escalated" and same:
+        if r.get("outcome") == "escalated" and same and i["loop"]:
             i["escalated"] = {"reason": r.get("reason"), "proposal": r.get("proposal")}
         elif r.get("outcome") == "deferred":
             reason = r.get("reason") or ""
@@ -633,8 +675,8 @@ def report(vault: Vault, idx=None, limit: int = 5) -> dict:
                         "as the baseline"}
     mine = [i for i in items if "escalated" not in i]
     out: dict = {"count": len(mine), "close": CLOSE,
-                 "items": [{k: i[k] for k in ("node", "target", "why", "cascade", "next")} for i in mine[:limit]]}
-    held = [{"node": i["node"], "target": i["target"], **i["escalated"]}
+                 "items": [{k: i[k] for k in ("node", "target", "why", "loop")} for i in mine[:limit]]}
+    held = [{"node": i["node"], "target": i["target"], "loop": i["loop"], **i["escalated"]}
             for i in items if "escalated" in i]
     if held:
         out["escalated"] = held      # 사람 검토 대기 — 에이전트의 큐에서 빠진다
@@ -654,8 +696,8 @@ def complete_keys(vault: Vault, idx, path: Path, meta: dict,
     recs, ok = read_ledger(vault) if ps else ([], False)
     if not recs or not ok:
         return {}
-    latest, claims, lc = _latest(recs, meta["id"]), _claim_graph(recs), {}
-    ns = state(path.read_bytes())
+    latest, claims, lc, fh = _latest(recs, meta["id"]), _claim_graph(recs), {}, {}
+    ns, origins = state(path.read_bytes()), _origins(recs)
     out: dict[str, str] = {}
     via_claim: list[tuple[dict, str]] = []
     for k, (ts, _ref) in ps.items():
@@ -666,7 +708,8 @@ def complete_keys(vault: Vault, idx, path: Path, meta: dict,
         else:
             verdict, rts = _pair_claim(maxima, claims, idx, meta["id"], ns, k, ts, lc)
             if verdict == "unchanged" and rts is not None:
-                via_claim.append(({"id": meta["id"], "key": k, "node_state": ns, "target_state": ts}, rts))
+                via_claim.append(({"id": meta["id"], "key": k, "node_state": ns, "target_state": ts,
+                                   "loop": _loop(idx, meta["id"], k, origins, fh, lc)[0]}, rts))
     if via_claim:
         _mark_reports(vault, [item for item, _ in via_claim], idx, lc, growth_rows)
         for item, rts in via_claim:
@@ -774,39 +817,35 @@ def ensure_baseline(vault: Vault, idx=None, *, carry: bool = False) -> int:
 
 def _carry(vault: Vault, idx) -> int:
     """근거 절을 빼기 전의 정의로 잰 기록을, 내용이 그대로인 동안 지금 정의로 다시 적는다
-    (사유 `이어받음`, Mechanism §4-1 2항). 노드의 지금 판이 재검토의 `updated`로 만들어졌으면
-    이어 적는 행은 `updated`(cascade의 근거), 아니면 `unchanged`다. 그 사실이 옛 정의로만
+    (사유 `이어받음`, Mechanism §4-1 2항). 노드의 지금 판을 부른 근거의 행은 `updated`, 나머지는
+    `unchanged`다 — 전파가 지나온 길은 이 행들로 거슬러 간다(`_loop`). 그 사실이 옛 정의로만
     남았으면 — 이미 `unchanged`로 이어 적은 노드(v5.0.x)나, 근거가 다시 바뀌어 이어 적을 쌍이
-    없는 노드도 — 한 행을 더 적어 지금 판으로 옮긴다. 사용자 검토에 올린 기록도 잇는다. 적지
-    않으면 그 근거 절을 처음 고칠 때 완료·cascade·사용자 검토가 풀린다(#177)."""
+    없는 노드도 — 그 행을 더 적어 지금 판으로 옮긴다. 사용자 검토에 올린 기록도 잇는다. 적지
+    않으면 그 근거 절을 처음 고칠 때 완료·지나온 길·사용자 검토가 풀린다(#177)."""
     recs, ok = read_ledger(vault)
     if not ok or not recs:
         return 0
     latest, lc, rows, held = _latest(recs), {}, [], {}
-    updated = [r for r in recs if r.get("kind") == "complete" and r.get("result") == "updated"]
-    revised = {(r.get("node"), r.get("node_state")) for r in updated}
-    nodes = {n for n, _ in revised}
+    origins = _origins(recs)
+    nodes = {n for n, _ in origins}
     for _name, nid, ns, ps, _kind in _citing(idx, {}):
-        # 그 노드의 지금 판이 재검토의 updated로 만들어졌는가 — 옛 정의로만 적혔으면 지금 정의로 옮긴다
-        legacy = _legacy(idx, nid, lc) if nid in nodes else None
-        made = (nid, ns) in revised or (nid, legacy) in revised
-        owed = made and (nid, ns) not in revised
+        # 그 노드의 지금 판을 부른 근거들 — 옛 정의로만 적혔으면(`owed`) 지금 정의로 옮긴다
+        now = origins.get((nid, ns), {})
+        owed = {} if now or nid not in nodes else dict(origins.get((nid, _legacy(idx, nid, lc)), {}))
+        made = now or dict(owed)
         for key, (ts, _ref) in ps.items():
             if ts is None:
                 continue
             maxima = latest.get((nid, key), [])
             done = _verdict(maxima, ns, ts) is None
-            if (owed and done) or (not done and _carried(maxima, idx, nid, ns, key, ts, lc)):
-                rows.append(_row(nid, ns, key, ts, "updated" if made else "unchanged", CARRIED))
-                owed = False            # 한 행이면 그 판이 cascade의 근거가 된다
+            if (key in owed and done) or (not done and _carried(maxima, idx, nid, ns, key, ts, lc)):
+                rows.append(_row(nid, ns, key, ts, "updated" if key in made else "unchanged", CARRIED))
+                owed.pop(key, None)
             elif not done:
                 held[f"recheck:{nid}:{key}"] = (nid, key, ns, ts)
-        if owed:
-            # 완료도 이어 적기도 아닌 쌍뿐이다(근거가 그 뒤 다시 바뀌었다). 그 updated 기록을 그때의
-            # 근거 상태 그대로 다시 적어 판의 사실만 옮긴다 — 근거가 달라 그 쌍은 후보로 남는다.
-            old = next((r for r in reversed(updated) if r.get("node") == nid and r.get("node_state") == legacy), None)
-            if old is not None:
-                rows.append(_row(nid, ns, old.get("target"), old.get("target_state"), "updated", CARRIED))
+        # 완료도 이어 적기도 아닌 쌍이다(근거가 그 뒤 다시 바뀌었다). 그 updated 기록을 그때의
+        # 근거 상태 그대로 다시 적어 판의 사실만 옮긴다 — 근거가 달라 그 쌍은 후보로 남는다.
+        rows += [_row(nid, ns, key, ts, "updated", CARRIED) for key, ts in owed.items()]
     if rows:
         ledger_extend(ledger_path(vault), rows)
     return len(rows) + _carry_reports(vault, idx, held, lc)
@@ -983,40 +1022,34 @@ def _carry_mechanical_reports(vault: Vault, held: dict) -> int:
     return len(out)
 
 
-def _carry_mechanical_cascade(body_changed: dict[str, tuple[bytes, bytes]],
-                              updated_rows: list[dict], revised: set,
-                              carried_revised: set) -> list[dict]:
+def _carry_mechanical_origins(body_changed: dict[str, tuple[bytes, bytes]], origins: dict,
+                              carried: set) -> list[dict]:
+    """고친 노드의 판을 부른 근거 가운데 완료로 이어 적지 못한 것 — 근거가 그 뒤 바뀐 쌍이다."""
     extra = []
     for nid, (old_b, new_b) in body_changed.items():
-        if nid in carried_revised:
-            continue
         old_ns, old_lns, new_ns = state(old_b), sha256_bytes(old_b[contract.body_offset(old_b):]), state(new_b)
-        if old_ns == new_ns or (nid, new_ns) in revised:
+        if old_ns == new_ns or (nid, new_ns) in origins:
             continue
-        if (nid, old_ns) not in revised and (nid, old_lns) not in revised:
-            continue
-        old = next((r for r in reversed(updated_rows)
-                    if r.get("node") == nid and r.get("node_state") in (old_ns, old_lns)), None)
-        if old is not None:
-            extra.append(_row(nid, new_ns, old.get("target"), old.get("target_state"), "updated", CARRIED))
+        made = origins.get((nid, old_ns)) or origins.get((nid, old_lns)) or {}
+        extra += [_row(nid, new_ns, key, ts, "updated", CARRIED) for key, ts in made.items() if (nid, key) not in carried]
     return extra
 
 
 def _carry_mechanical_pair(idx, nid: str, key: str, maxima: list[dict],
                            body_changed: dict[str, tuple[bytes, bytes]],
-                           revised: set, cache: dict) -> tuple[dict | None, tuple | None, bool]:
+                           origins: dict, cache: dict) -> tuple[dict | None, tuple | None]:
     old_ns, old_lns, new_ns = _node_states(idx, nid, body_changed, cache)
     old_ts, old_lts, new_ts = _target_states(idx, key, body_changed, cache)
     if new_ns is None or new_ts is None or (old_ns == new_ns and old_ts == new_ts):
-        return None, None, False
+        return None, None
     if _matched_prior(maxima, old_ns, old_lns, old_ts, old_lts):
-        made = (nid, old_ns) in revised or (nid, old_lns) in revised
-        return _row(nid, new_ns, key, new_ts, "updated" if made else "unchanged", CARRIED), None, made
-    return None, (old_ns, old_lns, new_ns, old_ts, old_lts, new_ts), False
+        made = key in origins.get((nid, old_ns), {}) or key in origins.get((nid, old_lns), {})
+        return _row(nid, new_ns, key, new_ts, "updated" if made else "unchanged", CARRIED), None
+    return None, (old_ns, old_lns, new_ns, old_ts, old_lts, new_ts)
 
 
 def carry_mechanical_edits(vault: Vault, idx, rewritten: dict[str, tuple[bytes, bytes]]) -> int:
-    """기계적 위키링크 개명(`[[옛제목]] → [[새제목]]`)만 일어난 노드의 재검토 완료·cascade·올림
+    """기계적 위키링크 개명(`[[옛제목]] → [[새제목]]`)만 일어난 노드의 재검토 완료·지나온 길·올림
     기록을 새 상태로 이어 적는다(#442) — 주장 변화 없는 링크 철자 갱신이 연쇄 재검토를
     부르지 않게 한다."""
     body_changed = {nid: (ob, nb) for nid, (ob, nb) in rewritten.items()
@@ -1027,20 +1060,18 @@ def carry_mechanical_edits(vault: Vault, idx, rewritten: dict[str, tuple[bytes, 
     if not ok or not recs:
         return 0
     latest = _latest(recs)
-    updated_rows = [r for r in recs if r.get("kind") == "complete" and r.get("result") == "updated"]
-    revised = {(r.get("node"), r.get("node_state")) for r in updated_rows}
-    rows, held, cache, carried_revised = [], {}, {}, set()
+    origins = _origins(recs)
+    rows, held, cache, carried = [], {}, {}, set()
     for (nid, key), maxima in latest.items():
         if nid not in body_changed and key.split("#", 1)[0] not in body_changed:
             continue
-        row, pending, made = _carry_mechanical_pair(idx, nid, key, maxima, body_changed, revised, cache)
+        row, pending = _carry_mechanical_pair(idx, nid, key, maxima, body_changed, origins, cache)
         if row is not None:
             rows.append(row)
-            if made:
-                carried_revised.add(nid)
+            carried.add((nid, key))
         elif pending is not None:
             held[f"recheck:{nid}:{key}"] = pending
-    rows.extend(_carry_mechanical_cascade(body_changed, updated_rows, revised, carried_revised))
+    rows.extend(_carry_mechanical_origins(body_changed, origins, carried))
     if rows:
         ledger_extend(ledger_path(vault), rows)
     return len(rows) + _carry_mechanical_reports(vault, held)

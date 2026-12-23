@@ -507,7 +507,10 @@ class PacketCases:
             long_hub()
             assert write.create_node(VAULT, 'B', 'B', 'B relies on A. See [[open question]].', 'gpt-6-astra',
                                      space='00_Scope/W1', edges={'derived-from': 'A'})['ok']
+            # only a loop goes to the user: A and B cite each other and the change is back at A
+            write.update_node(VAULT, 'A', add_edges={'derived-from': 'B'})
             write.update_node(VAULT, 'A', old_text='A reusable observation', new_text='A revised observation')
+            write.update_node(VAULT, 'B', old_text='B relies', new_text='B now relies', rechecked=['A'])
             ev = evictions.record_evict(VAULT, 'W1', 'session', 'Aged temporary note for unified key test.')
             path = VAULT.root / 'conv-all.jsonl'
             rows = [
@@ -540,7 +543,7 @@ class PacketCases:
                 "'intentional': kept(j), "
                 "'checked': [{'unit': u['unit'], 'reason': 'Checked fixture range.'} for u in j['review_units']]} for j in plan['organization_jobs']], "
                 "'eviction': [{'key': j['key'], 'outcome': 'discarded', 'reason': 'Temporary note already obsolete.'} for j in plan['eviction_jobs']], "
-                "'recheck': [{'key': j['key'], 'outcome': 'escalated', 'reason': 'Needs user decision.', 'proposal': 'Review B against A.'} for j in plan['recheck_jobs']]}}; "
+                "'recheck': [{'key': j['key'], 'outcome': 'escalated', 'reason': 'Needs user decision.', 'proposal': 'Keep A.'} for j in plan['recheck_jobs']]}}; "
                 "print(json.dumps(pkt))"
             )
             with patch.object(evictions, 'age_days', return_value=17):
@@ -564,7 +567,7 @@ class PacketCases:
             assert set(ev_rows[0]) - {'rid', 'parents', 'at'} == {'kind', 'manifest', 'of', 'outcome', 'reason', 'settlement'}, ev_rows[0]
             assert len(conversation_state.load_state(
                 VAULT, conversation_state.state_path(VAULT, 'claude', 'conv-all'), 'claude', 'conv-all')['reviews']) == 1
-            assert [h['node'] for h in rechecks.report(VAULT, graph.Index(VAULT))['escalated']] == ['B']
+            assert [h['node'] for h in rechecks.report(VAULT, graph.Index(VAULT))['escalated']] == ['A']
         """)
 
     def test_checkpoint_unified_key_cli_and_crash_recovery_idempotency(self):
