@@ -163,14 +163,15 @@ Each official release records a hash for every file in `release.json`. When you 
 
 ## Supported agents and tools
 
-OSK counts each conversation separately. Short chats do not add up to nine answers. A review may find nothing worth saving.
+OSK counts each conversation separately. Short chats do not add up to nine answers. A review may find nothing worth saving. Harness grades reflect conversation-review support and parent KV-cache reuse: **A** (hooks + cache-preserving background fork), **B** (hooks + cold background review or in-session review, no parent KV-cache fork), and **C** (hooks + automatic capture only; review requires separate periodic runs).
 
-| Environment | How conversations are reviewed |
-|---|---|
-| Claude Code · interactive Codex CLI | A background fork reviews the conversation every nine completed answers when requirements such as subscription sign-in are met. |
-| Antigravity | When `agy` is available, a new, independent session reviews the conversation every nine completed answers. |
-| Kiro | The agent gets a review prompt on your ninth message and a reminder on your fifteenth if anything remains unreviewed. |
-| Codex Desktop | Review happens after the conversation ends if you’ve configured periodic runs. There is no in-session review. |
+| Environment | Grade | How conversations are reviewed |
+|---|---|---|
+| Claude Code (CLI · desktop Code tab) | **A** | A background fork inherits the parent KV cache and reviews the conversation every nine completed answers when requirements such as subscription sign-in are met. |
+| Interactive Codex CLI (`codex-cli`) | **A** | Every nine completed answers, `codex exec fork --ephemeral` inherits the parent KV cache and reviews in the background (ephemeral only; no post-exit session resume). |
+| Antigravity | **B** | When `agy` is available, a new isolated session reviews the conversation every nine completed answers without parent KV-cache inheritance. |
+| Kiro | **B** | No background fork; the agent gets an in-session review prompt on your ninth message and a reminder on your fifteenth if anything remains unreviewed. |
+| Codex Desktop (`codex-desktop`) | **C** | App-only tool prefixes (`codex_app`) prevent CLI forks from reusing the parent KV cache (`DESKTOP_OFF`). Both background forks and in-session review stay off; configure periodic runs to review finished chats. |
 
 If Claude Code, interactive Codex CLI, or Antigravity can’t run a background review, they use the same in-session prompts as Kiro. Explicitly disabling conversation review turns off both routes.
 
