@@ -4,6 +4,7 @@
 (`_validate_packet`), 항목마다 제 기록부에 적는다(`_apply_reviews`). 항목 하나의 잘못은 그 항목만
 받지 않는다."""
 from __future__ import annotations
+from collections import Counter
 import json
 from pathlib import Path
 import re
@@ -94,7 +95,7 @@ def _final_text(events: list, final: dict) -> str:
     raise ValueError("provider output has no successful final result")
 
 
-def _final_packet(output: Path) -> dict:
+def _final_packet(output: Path, *, root_key: str = "osk_reviews") -> dict:
     """Read provider final messages, never JSON found inside tool output or prose."""
     if output.stat().st_size > 8 * 1024 * 1024:
         raise ValueError("provider output exceeds the 8 MiB review bound")
@@ -105,7 +106,7 @@ def _final_packet(output: Path) -> dict:
         whole = strict_json(text)
     except ValueError:
         whole = None
-    if isinstance(whole, dict) and set(whole) == {"osk_reviews"}:
+    if isinstance(whole, dict) and set(whole) == {root_key}:
         return whole
     events = [strict_json(line) for line in text.split("\n") if line.strip()]
     if not events or not all(isinstance(event, dict) for event in events):
@@ -117,9 +118,9 @@ def _final_packet(output: Path) -> dict:
     final_text = _final_text(events, final)
     if not isinstance(final_text, str):
         raise ValueError("provider final message is not text")
-    packet = _message_packet(final_text)
-    if not isinstance(packet, dict) or set(packet) != {"osk_reviews"}:
-        raise UnreadablePacket("final message must contain only osk_reviews")
+    packet = _message_packet(final_text, root_key=root_key)
+    if not isinstance(packet, dict) or set(packet) != {root_key}:
+        raise UnreadablePacket(f"final message must contain only {root_key}")
     return packet
 
 
@@ -128,7 +129,7 @@ _FENCE_OPEN = re.compile(r" {0,3}(`{3,}|~{3,})[ \t]*(?:json)?[ \t]*", re.IGNOREC
 _FENCE_CLOSE = re.compile(r" {0,3}(`{3,}|~{3,})[ \t]*")
 
 
-def _message_packet(text: str):
+def _message_packet(text: str, *, root_key: str = "osk_reviews"):
     """최종 메시지의 결과 묶음 — 메시지 전체이거나, 메시지 끝까지 가는 끝 블록 하나가 통째로 결과
     묶음이어야 한다. 끝 블록은 행 머리에서 시작하는 JSON(#306 D1)이거나 메시지의 하나뿐인 코드 펜스(#420)다.
     둘 다 설명 줄 뒤에 와도 읽는다. 산문 가운데의 JSON, 코드 안의 JSON, 닫히지 않았거나 뒤에 글이 더 있는
@@ -146,15 +147,15 @@ def _message_packet(text: str):
                 packet = strict_json(text[offset:])
             except ValueError:
                 continue
-            if isinstance(packet, dict) and set(packet) == {"osk_reviews"}:
+            if isinstance(packet, dict) and set(packet) == {root_key}:
                 return packet
-        packet = _fenced_packet(rows)
+        packet = _fenced_packet(rows, root_key=root_key)
         if packet is None:
-            raise UnreadablePacket(f"final message holds no readable osk_reviews packet ({whole})") from None
+            raise UnreadablePacket(f"final message holds no readable {root_key} packet ({whole})") from None
         return packet
 
 
-def _fenced_packet(rows: list) -> dict | None:
+def _fenced_packet(rows: list, *, root_key: str = "osk_reviews") -> dict | None:
     """메시지를 닫는 코드 펜스 하나가 통째로 결과 묶음이면 그것, 아니면 None(#420). Claude 작업자가 결과
     묶음을 펜스로 싸면 묶음 전체가 거절돼 그날 대화 검토가 멈췄다(43번 중 3번). 메시지의 코드가 그 펜스
     하나여야 한다 — 둘 이상이면 어느 것이 결과인지 정하지 않는다. `rows`는 `contract.md_lines`의 행이다."""
@@ -168,7 +169,7 @@ def _fenced_packet(rows: list) -> dict | None:
         packet = strict_json("\n".join(row[1] for row in rows[code[0] + 1:code[-1]]))
     except ValueError:
         return None
-    return packet if isinstance(packet, dict) and set(packet) == {"osk_reviews"} else None
+    return packet if isinstance(packet, dict) and set(packet) == {root_key} else None
 
 
 _QUEUES = ("domain", "scope", "organization", "eviction", "recheck_claim", "recheck", "person")
@@ -635,3 +636,105 @@ def needs_review(vault: Vault, planned: dict, rows: list[dict], idx: graph.Index
                    for j in _jobs(planned, "recheck_claim_jobs"))
             or any(growth_plan.recheck_status(vault, j, idx)["status"] != "complete"
                    for j in _jobs(planned, "recheck_jobs")))
+
+
+def _validate_scope_briefs(packet: dict, manifest: str, expected: dict[str, dict]) -> dict:
+    body = packet.get("osk_scope_briefs")
+    if not isinstance(body, dict) or set(body) != {"manifest", "scope"}:
+        raise ValueError("osk_scope_briefs must contain exact keys: manifest, scope")
+    if not isinstance(body.get("manifest"), str) or body["manifest"] != manifest:
+        raise ValueError("follow-up scope_brief manifest does not match this run")
+    entries = body.get("scope")
+    if not isinstance(entries, list):
+        raise ValueError("osk_scope_briefs.scope must be a list")
+    # Count keys before validating contents, so a malformed duplicate cannot select a winner by order.
+    counts = Counter(_entry_id(entry) for entry in entries)
+    duplicates = {key: "duplicate follow-up scope_brief entry" for key in expected if counts[key] > 1}
+    errors = [f"scope_brief {key}: {reason}" for key, reason in duplicates.items()]
+    valid, notes = [], []
+    for entry in entries:
+        if _entry_id(entry) in duplicates:
+            continue
+        try:
+            _fields("scope_brief", entry, {"key", "status", "reason"}, {"targets"})
+            key = entry["key"]
+            if key not in expected:
+                raise ValueError("unselected follow-up scope_brief key")
+            item = dict(entry)
+            if item["status"] not in {"updated", "not_needed"}:
+                raise ValueError("follow-up scope_brief status must be updated or not_needed")
+            if item["status"] == "updated":
+                targets = item.get("targets")
+                if not isinstance(targets, list) or not targets or not all(
+                        isinstance(t, dict) and set(t) == {"text"}
+                        and isinstance(t.get("text"), str) and t["text"].strip() for t in targets):
+                    raise ValueError("scope_brief updated requires exact saved excerpts [{text:...}]")
+            elif "targets" in item:
+                item.pop("targets")
+                notes.append(f"scope_brief {key}: not_needed closes no target; targets dropped")
+            valid.append(item)
+        except ValueError as exc:
+            errors.append(str(exc))
+    return {"entries": valid, "errors": errors, "notes": notes, "duplicates": duplicates}
+
+
+def mark_scope_briefs_unjudged(vault: Vault, preserved_jobs: list[dict], reason: str) -> dict:
+    """2턴 후속 판단을 실행·완료하지 못한 `preserved` 작업들에 `unjudged`와 사유를 기록한다."""
+    recorded: dict[str, str] = {}
+    errors: list[str] = []
+    for job in preserved_jobs:
+        key = job["key"]
+        try:
+            conversation_review.record_scope_brief(
+                vault, job["harness"], job["conversation_id"], job["through"], "unjudged", reason)
+            recorded[key] = "unjudged"
+        except (ValueError, KeyError, OSError) as exc:
+            errors.append(f"scope_brief {key}: {exc}")
+    return {"state": "unjudged", "scope": recorded, "errors": errors, "notes": []}
+
+
+def apply_scope_briefs(vault: Vault, output: Path, planned: dict, preserved_jobs: list[dict]) -> dict:
+    """2턴 후속 메시지 출력에서 `osk_scope_briefs`를 읽어 각 `preserved` 리뷰에 기록한다."""
+    expected = {j["key"]: j for j in preserved_jobs}
+    try:
+        packet = _final_packet(output, root_key="osk_scope_briefs")
+        checked = _validate_scope_briefs(packet, planned["manifest"], expected)
+    except UnreadablePacket as exc:
+        out = mark_scope_briefs_unjudged(vault, preserved_jobs, str(exc))
+        return {**out, "state": "rejected", "unreadable": True, "errors": [str(exc), *out["errors"]]}
+    except (ValueError, OSError) as exc:
+        out = mark_scope_briefs_unjudged(vault, preserved_jobs, str(exc))
+        return {**out, "state": "rejected", "errors": [str(exc), *out["errors"]]}
+    recorded: dict[str, str] = {}
+    errors = list(checked["errors"])
+    notes = list(checked["notes"])
+    for item in checked["entries"]:
+        key = item["key"]
+        job = expected[key]
+        try:
+            conversation_review.record_scope_brief(
+                vault, job["harness"], job["conversation_id"], job["through"],
+                item["status"], item["reason"], item.get("targets"))
+            recorded[key] = item["status"]
+        except (ValueError, KeyError, OSError) as exc:
+            errors.append(f"scope_brief {key}: {exc}")
+            try:
+                conversation_review.record_scope_brief(
+                    vault, job["harness"], job["conversation_id"], job["through"], "unjudged", str(exc))
+                recorded[key] = "unjudged"
+            except (ValueError, KeyError, OSError):
+                pass
+    for key, job in expected.items():
+        if key not in recorded:
+            msg = checked["duplicates"].get(key)
+            if msg is None:
+                msg = "omitted from follow-up osk_scope_briefs packet"
+                errors.append(f"scope_brief {key}: {msg}")
+            try:
+                conversation_review.record_scope_brief(
+                    vault, job["harness"], job["conversation_id"], job["through"], "unjudged", msg)
+                recorded[key] = "unjudged"
+            except (ValueError, KeyError, OSError):
+                pass
+    state = "incomplete" if errors else "applied"
+    return {"state": state, "scope": recorded, "errors": errors, "notes": notes}

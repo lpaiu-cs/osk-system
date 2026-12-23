@@ -710,14 +710,42 @@ class PacketCases:
             assert not growth_reviews.needs_review(VAULT, {'candidates': []}, [], graph.Index(VAULT))
         """)
 
+    def test_duplicate_scope_briefs_leave_only_the_ambiguous_job_unjudged(self):
+        self.check_case("""
+            from unittest.mock import patch
+            from osk import conversation_review
+            jobs = [dict(key=k, harness='claude', conversation_id=k, through='snap') for k in ('a', 'b')]
+            updated = dict(key='a', status='updated', reason='new rule', targets=[{'text': 'rule'}])
+            negative = dict(key='a', status='not_needed', reason='already covered')
+            other = dict(key='b', status='not_needed', reason='no immediate change')
+            output = VAULT.root / 'briefs.json'
+            for entries in ([updated, other, negative], [negative, other, updated], [updated, other, {'key': 'a'}]):
+                packet = {'osk_scope_briefs': {'manifest': 'm', 'scope': entries}}
+                output.write_text(json.dumps(packet), encoding='utf8')
+                with patch.object(conversation_review, 'record_scope_brief') as record:
+                    result = growth_reviews.apply_scope_briefs(VAULT, output, {'manifest': 'm'}, jobs)
+                assert result['state'] == 'incomplete' and result['scope'] == {'a': 'unjudged', 'b': 'not_needed'}, result
+                assert len(result['errors']) == 1 and 'duplicate' in result['errors'][0], result
+                assert record.call_count == 2, record.call_args_list
+                saved = {call.args[2]: call.args[4:6] for call in record.call_args_list}
+                assert saved['a'][0] == 'unjudged' and 'duplicate' in saved['a'][1], saved
+                assert saved['b'] == ('not_needed', other['reason']), saved
+        """)
+
     def test_scope_brief_outcome_and_legacy_summary_alias(self):
         self.check_case("""
+            from osk import integration
             assert 'preserved|scope_brief|no_value|deferred' in growth._SCOPE_ENTRY, growth._SCOPE_ENTRY
             assert 'scope_brief' in growth._SCOPE_PACKET, growth._SCOPE_PACKET
+            assert 'what the next session must know immediately' in integration.SCOPE_BRIEF_GUIDANCE
+            assert '[[' not in integration.SCOPE_BRIEF_GUIDANCE
             planned = {'manifest': 'm1', 'candidates': [], 'scope_jobs': [
-                {'key': 'scope:1', 'harness': 'claude', 'conversation_id': 'c1', 'through': 't1'},
-                {'key': 'scope:2', 'harness': 'claude', 'conversation_id': 'c2', 'through': 't2'},
+                {'key': 'scope:1', 'harness': 'claude', 'conversation_id': 'c1', 'through': 't1', 'pending_refs': ['native:claude/c1#u1']},
+                {'key': 'scope:2', 'harness': 'claude', 'conversation_id': 'c2', 'through': 't2', 'pending_refs': ['native:claude/c2#u1']},
             ], 'person_jobs': [{'key': 'person:1'}]}
+            rendered = growth.prompt(VAULT, {'manifest': 'm1', 'candidates': [], 'scope_jobs': planned['scope_jobs'][:1],
+                                             'organization_jobs': [], 'eviction_jobs': [], 'recheck_jobs': [], 'recheck_claim_jobs': []})
+            assert integration.SCOPE_BRIEF_GUIDANCE in rendered, rendered
             ok = growth_reviews._validate_packet({'osk_reviews': {'manifest': 'm1', 'domain': [], 'scope': [
                 {'key': 'scope:1', 'outcome': 'scope_brief', 'reason': 'brief', 'targets': [{'text': 'saved line'}]},
                 {'key': 'scope:2', 'outcome': 'summary', 'reason': 'legacy', 'targets': [{'text': 'legacy line'}]},

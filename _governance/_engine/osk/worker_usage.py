@@ -188,11 +188,11 @@ def usage(output: Path, command: list[str], *, cold_first: bool) -> dict:
     return result
 
 
-def with_retry(first: dict, output: Path, command: list[str]) -> dict:
-    """결과 묶음을 다시 물은 턴까지 더한 쓰임 — 다시 물은 몫은 `retry`에 따로 둔다(#420). `first`는 다시
-    묻기 전에 잰 앞 실행의 쓰임이다. Claude는 다시 물은 출력이 그 턴의 요청만 담는다. Codex는 같은 스레드의
-    기록을 다시 읽어 앞 실행의 요청까지 담으므로 앞 실행의 몫을 덜어 낸다. 어느 쪽이든 재지 못하면 앞
-    실행의 쓰임을 그대로 두고 까닭을 `retry`에 남긴다."""
+def with_retry(first: dict, output: Path, command: list[str], *, label: str = "retry") -> dict:
+    """결과 묶음을 다시 물은 턴(또는 후속 `scope_brief` 턴)까지 더한 쓰임 — 추가 몫은 `label`에 따로 둔다(#420).
+    `first`는 추가 턴 전에 잰 앞 실행의 쓰임이다. Claude는 추가 턴 출력이 그 턴의 요청만 담는다. Codex는
+    같은 스레드의 기록을 다시 읽어 앞 실행의 요청까지 담으므로 앞 실행의 몫을 덜어 낸다. 어느 쪽이든
+    재지 못하면 앞 실행의 쓰임을 그대로 두고 까닭을 `label`에 남긴다."""
     later = usage(output, command, cold_first=False)
     n = first.get("requests", 0)
     if first.get("measured") and later.get("measured") and provider(command) == "codex":
@@ -204,7 +204,12 @@ def with_retry(first: dict, output: Path, command: list[str]) -> dict:
                  {"measured": False, "reason": "the resumed thread record did not grow"})
     if not (first.get("measured") and later.get("measured")):
         # 앞 실행의 몫만 남은 쓰임은 묶음 단가의 표본이 아니다(`growth_daily._scope_unit`)
-        return {**first, "retry": later, **({"partial": True} if first.get("measured") else {})}
+        return {**first, label: later, **({"partial": True} if first.get("measured") else {})}
     return {**first, "tokens": first["tokens"] + later["tokens"], "cache_read": first["cache_read"] + later["cache_read"],
             "requests": n + later["requests"], "misses": first["misses"] + [[i + n, rate] for i, rate in later["misses"]],
-            "retry": later}
+            label: later}
+
+
+def with_followup(first: dict, output: Path, command: list[str]) -> dict:
+    """2턴 후속 `scope_brief` 판단 몫을 `usage['followup']`에 합산한다."""
+    return with_retry(first, output, command, label="followup")

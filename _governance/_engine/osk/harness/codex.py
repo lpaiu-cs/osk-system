@@ -59,7 +59,10 @@ def review_argv(argv: list[str], layers: Iterable[dict], names: tuple[str, ...])
     if not isinstance(allowed, list) or not all(isinstance(v, str) for v in allowed):
         raise ValueError(f"{prefix}.env_vars must be a list of environment variable names")
     forward = list(dict.fromkeys([*allowed, *names]))
-    end = -1 if argv[-1] == "-" else len(argv)
+    # Keep the fork's positional pair (parent thread, stdin) together for resume_argv.
+    end = len(argv)
+    if argv[-1] == "-":
+        end -= 2 if argv[1:3] == ["exec", "fork"] and len(argv) >= 5 else 1
     return [*argv[:end], "-c", prefix + ".env_vars=" + json.dumps(forward), *argv[end:]]
 
 
@@ -196,12 +199,22 @@ class Codex(Adapter):
         return [self.home() / "hooks.json", self.home() / "config.toml"]
 
     def resume_argv(self, argv, session):
-        # `codex exec`만 잇는다 — fork(`exec fork`)와 세션을 남기지 않는 `--ephemeral`은 이을 세션이 없다.
+        # `codex exec`와 영속 포크(`codex exec fork`, `--ephemeral` 없음)를 잇는다.
+        # 세션을 남기지 않는 `--ephemeral`은 이을 세션이 없고, 포크는 자식 스레드 ID가 부모와 다를 때만 잇는다.
         # resume에는 `--sandbox`가 없어 같은 뜻의 설정(`sandbox_mode`)으로 옮긴다. 정기 실행의 Codex 명령은
         # 사용자가 적으므로, 옮기는 법을 모르는 인자가 하나라도 있으면 잇지 않는다.
-        if argv[1:2] != ["exec"]:
+        if argv[1:2] != ["exec"] or not isinstance(session, str) or not session:
             return None
-        rest = argv[2:-1] if argv[-1:] == ["-"] else argv[2:]
+        is_fork = argv[2:3] == ["fork"]
+        if is_fork:
+            if "--ephemeral" in argv or len(argv) < 5 or argv[-1] != "-":
+                return None
+            parent = argv[-2]
+            if not parent or parent.startswith("-") or session == parent:
+                return None
+            rest = argv[3:-2]
+        else:
+            rest = argv[2:-1] if argv[-1:] == ["-"] else argv[2:]
         out, sandbox, i = [argv[0], "exec", "resume"], [], 0
         while i < len(rest):
             arg, value = rest[i], rest[i + 1] if i + 1 < len(rest) else None

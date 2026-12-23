@@ -12,7 +12,7 @@ import json
 import os
 
 from . import (conversation_capture, conversation_review, conversation_state, core, developer, display, distillation,
-               node_checks, organization, raw, review_feedback, transcripts, write)
+               node_checks, organization, raw, review_feedback, scope_memory, transcripts, write)
 from .vault import Vault
 
 
@@ -719,6 +719,17 @@ def _landing_notes(vault: Vault, s: dict, st: dict, scope: str | None) -> str:
 
 # Both in-chat and independent reviews use the same ledger and mutation contract.
 CITE_GUIDANCE = "If the reply affects the interpretation, preserve that context in cite_round(note=...). "
+SCOPE_BRIEF_GUIDANCE = (
+    f"Scope memory is this scope's {scope_memory.LIMIT}-char brief of what the next session must know "
+    "immediately (current state, active constraints, immediate pitfalls) — never session-specific state "
+    "(no uncommitted/unpushed git state or in-progress runs) and never durable facts, decisions, or "
+    "history (those belong in Scope nodes as preserved). Use outcome=\"scope_brief\" when the "
+    "conversation adds or updates essential next-session context without warranting a Scope node; "
+    "use no_value for transient single-session work. Read scope_memory first if not in context; pass "
+    "text if empty, else edits=[{old_text,new_text},…]. Never skip because free space is small or zero: "
+    f"the {scope_memory.LIMIT}-char limit checks only the final net length of one edits batch, so drop "
+    "superseded, completed, or already-preserved entries and add the new brief in one call.\n"
+)
 OBSERVATION_RULES = (
     "Explain what the evidence adds, why and when it holds. Read each exchange together. "
     "Distinguish a concern from what was measured and on which subject. "
@@ -796,7 +807,7 @@ def _ack_notes(vault: Vault, harness: str, conversation_id: str, st: dict) -> st
     binding = ["--feedback-id", st["feedback_id"]] if "feedback_id" in st else []
     command = core.cli_command(vault, "integration", "review", "--harness", harness,
                                "--conversation", conversation_id, *binding)
-    text = "If a round has no knowledge worth keeping, do not force it into a node.\n"
+    text = "If a round has no knowledge worth keeping, do not force it into a node.\n" + SCOPE_BRIEF_GUIDANCE
     text += (f"Command ({'PowerShell' if os.name == 'nt' else 'shell'}):\n"
              f"{command}\nPass UTF-8 JSON to the command above via stdin: "
              + json.dumps({"through": st["through"], "outcome": "preserved|scope_brief|no_value|deferred",

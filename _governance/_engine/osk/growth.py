@@ -17,8 +17,8 @@ import time
 
 from . import (conversation_cite, conversation_state, core, growth_ledger, growth_plan, growth_reviews, harness as adapters,
                integration, organization, person_review, person_setup, person_synthesis, raw_view,
-               rechecks, conversation_review, review_feedback, worker_metrics, worker_preflight, worker_process,
-               worker_usage)
+               rechecks, conversation_review, review_feedback, scope_memory, worker_metrics, worker_preflight,
+               worker_process, worker_usage)
 from ._portalock import lock_exclusive, unlock
 from .vault import Vault
 
@@ -390,7 +390,7 @@ def prompt(vault: Vault, planned: dict | None = None, limit: int = 3, *, person_
             parts.append(_TURNS_IN_CONTEXT if _uses_inherited_context(planned) else _TURNS_ENDED)
             if any(not ref.startswith("native:") for job in jobs for ref in job.get("pending_refs", [])):
                 parts.append("For stored rounds read current scope_memory and read_cited(view=review) to select claims. ")
-        parts.extend((_QUEUE_RULES, vault.person, _PERSON_RULE, _REVIEW_RULES))
+        parts.extend((_QUEUE_RULES, vault.person, _PERSON_RULE, _REVIEW_RULES, integration.SCOPE_BRIEF_GUIDANCE))
         if any(j.get("scope_recovery") for j in jobs):
             parts.append("Follow scope_recovery. Preserve durable entries before making room. ")
         if any(j.get("previous_deferral") for j in jobs):
@@ -552,15 +552,190 @@ def _launch(vault: Vault, command: list[str], text: str, env: dict, cwd: Path | 
     return error, returncode, cleanup_error
 
 
-# 결과 묶음을 다시 묻는 턴의 시한, 그리고 묶음 시한이 이만큼도 남지 않으면 묻지 않는다(#420)
+# 결과 묶음을 다시 묻는 턴과 `preserved` 뒤 `scope_brief` 후속 턴의 시한·최소 잔여 시한(#420)
 RETRY_SECONDS, RETRY_FLOOR = 300, 30
+FOLLOWUP_SECONDS, FOLLOWUP_FLOOR = 300, 30
+
+
+def _followup_prompt(vault: Vault, planned: dict, items: list[dict]) -> str:
+    """`preserved` 노드 보존이 끝난 직후 같은 세션에 보내는 2턴 `scope_brief` 판단 지시문."""
+    lines = [
+        "Your preserved Scope node distillation(s) in this run are verified and closed.",
+        "Now perform a quick, optional scope_memory brief check for ONLY the preserved Scope job(s) below.",
+        f"Scope memory is each scope's {scope_memory.LIMIT}-character shared brief of what the next session "
+        "must know immediately (current state, active constraints, immediate pitfalls) — never session-specific "
+        "state (no uncommitted/unpushed git state or in-progress runs) and never a duplicate of full node prose.",
+        "For each job below, decide whether anything you just preserved belongs in that scope's scope_memory:",
+        "- If YES: update scope_memory using the job's session (and space if needed). When briefing content "
+        "preserved in a node, include a wikilink `[[<exact node title>]]` to that node (1-2 concise lines; "
+        "do not retell full node prose). If scope_memory is empty, pass `text` (no `expect_hash` needed); "
+        "otherwise use `edits=[{old_text,new_text},…]`. Never skip because free space is small or zero: "
+        f"the {scope_memory.LIMIT}-character limit checks only the final net length of one `edits` batch, so "
+        "remove superseded entries, completed status notes, or history already preserved in Scope nodes and "
+        "insert the new brief together in the same `edits` call. Report status=\"updated\" with exact saved "
+        "excerpt(s) in targets=[{\"text\":\"...\"}] and a brief reason.",
+        "- If NO: do NOT edit scope_memory. Report status=\"not_needed\" with a concrete reason explaining why "
+        "nothing preserved requires immediate next-session brief visibility (explicit negative judgment).",
+        "Finish with exactly one JSON object and nothing else (no Markdown, no surrounding prose):",
+        '{"osk_scope_briefs":{"manifest":"' + planned["manifest"] + '","scope":['
+        '{"key":"<job key>","status":"updated|not_needed","reason":"<why updated or not needed>",'
+        '"targets":[{"text":"<exact excerpt in scope_memory, updated only>"}]}]}}',
+        "Omit targets when status is not_needed. Report every listed job key.",
+        "",
+        json.dumps(items, ensure_ascii=False, separators=(",", ":")),
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def _preserved_scope_jobs(vault: Vault, planned: dict) -> tuple[list[tuple[dict, dict]], list[dict]]:
+    """후속 판정이 필요한 `preserved` 작업을 (작업·입력 쌍, 기억을 읽지 못한 작업)으로 나눈다."""
+    out: list[tuple[dict, dict]] = []
+    unreadable = []
+    with core.mutation_lock(vault):
+        for job in planned.get("scope_jobs", []):
+            st = conversation_review.review_status_locked(
+                vault, job["harness"], job["conversation_id"], job["through"])
+            rev = st.get("review") if st.get("status") == "complete" else None
+            if (not isinstance(rev, dict) or rev.get("outcome") != "preserved"
+                    or "scope_brief" in rev or not rev.get("review_scope")):
+                continue
+            scope = rev["review_scope"]
+            space = f"{vault.scope}/{scope}"
+            nodes = list(dict.fromkeys(
+                rec["target"]["name"] for rec in (rev.get("receipts") or [])
+                if isinstance(rec, dict) and isinstance((rec.get("target") or {}).get("name"), str)
+                and rec["target"]["name"].strip()))
+            sess = job.get("session")
+            try:
+                mem = scope_memory.read(vault, sess, space)
+            except (OSError, ValueError, KeyError):
+                unreadable.append(job)
+                continue
+            item = {
+                "key": job["key"],
+                "scope": scope,
+                "space": space,
+                "session": sess,
+                "preserved_nodes": nodes,
+                "scope_memory": {
+                    "chars": mem.get("chars", 0),
+                    "limit": mem.get("limit", scope_memory.LIMIT),
+                    "remaining": mem.get("remaining", scope_memory.LIMIT),
+                    "session_note": mem.get("session_note", ""),
+                    "text": mem.get("text", ""),
+                },
+            }
+            out.append((job, item))
+    return out, unreadable
+
+
+def _cleanup_claude_fork_session(command: list[str], sid: str | None, scope_job: dict | None) -> None:
+    """영속 Claude Stop fork가 남긴 임시 자식 세션 파일만 정리한다(부모 세션은 절대 건드리지 않는다)."""
+    if scope_job is None or not sid or worker_usage.provider(command) != "claude":
+        return
+    if "--fork-session" not in command or sid == scope_job.get("conversation_id"):
+        return
+    try:
+        for path in adapters.get("claude").transcripts(sid):
+            if path.is_file():
+                path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _audit_fork_turn(vault: Vault, command: list[str], directory: Path, turn: str) -> tuple[dict | None, str | None]:
+    """Audit each fork turn before applying its packet, including unsuccessful retries."""
+    harness = worker_preflight.fork_containment_harness(command)
+    if not harness:
+        return None, None
+    containment, digest = worker_preflight.audit_run(harness, directory / "stdout.txt")
+    if containment["ok"]:
+        return containment, None
+    tools = ", ".join(containment["violations"])
+    label = "Claude" if harness == "claude" else "Antigravity"
+    msg = f"{label} {turn} invoked disallowed tool(s) without verifiable containment: {tools}"
+    # Persist the block under the shared growth lock. Repair must recheck this turn's exact stdout.
+    worker_preflight.record_containment_breach(vault, harness, None, containment["violations"], msg,
+                                               output=core.posix_rel(directory, vault.root), evidence=digest)
+    return containment, msg
+
+
+def _scope_brief_followup(vault: Vault, planned: dict, directory: Path, launch: tuple,
+                          last_output: Path, ok_turn1: bool, usage: dict,
+                          scope_job: dict | None) -> tuple[dict | None, dict]:
+    """`preserved` 판정이 끝난 뒤 같은 세션에 2턴 후속 메시지를 보내 `scope_brief` 여부를 판정·기록한다."""
+    if not ok_turn1:
+        return None, usage
+    pairs, unreadable = _preserved_scope_jobs(vault, planned)
+    skipped = None
+    if unreadable:
+        reason = "could not read scope_memory for the follow-up"
+        skipped = growth_reviews.mark_scope_briefs_unjudged(vault, unreadable, reason)
+        skipped.update(skipped=True, reason=reason)
+    if not pairs:
+        return skipped, usage
+    result, usage = _run_brief_followup(vault, planned, directory, launch, last_output, usage, pairs)
+    if skipped:
+        result["scope"].update(skipped["scope"])
+        result["errors"].extend(skipped["errors"])
+        if result["state"] == "applied":
+            result["state"] = "incomplete"
+    return result, usage
+
+
+def _run_brief_followup(vault: Vault, planned: dict, directory: Path, launch: tuple, last_output: Path,
+                        usage: dict, pairs: list[tuple[dict, dict]]) -> tuple[dict, dict]:
+    """현재 기억을 읽은 작업만 같은 작업자 세션에서 이어서 판정한다."""
+    preserved_jobs = [j for j, _ in pairs]
+    items = [it for _, it in pairs]
+    command, env, cwd, deadline = launch
+    who = worker_usage.provider(command)
+    sid = worker_usage.session(last_output, command) if who else None
+    again = adapters.get(who).resume_argv(command, sid) if (who and sid) else None
+    seconds = min(FOLLOWUP_SECONDS, int(deadline - time.monotonic()))
+    skip_reason = None
+    if not again:
+        skip_reason = "worker session is not resumable"
+    elif seconds < FOLLOWUP_FLOOR:
+        skip_reason = "insufficient time remaining for follow-up"
+    elif worker_usage.limited(vault, last_output, command):
+        skip_reason = "provider rate limit reached"
+    elif _profile_stopped(vault, planned):
+        skip_reason = "profile review stopped"
+    if skip_reason:
+        res = growth_reviews.mark_scope_briefs_unjudged(vault, preserved_jobs, skip_reason)
+        return {**res, "skipped": True, "reason": skip_reason}, usage
+
+    followup_dir = directory / "followup"
+    followup_dir.mkdir(exist_ok=True)
+    prompt_text = _followup_prompt(vault, planned, items)
+    (followup_dir / "prompt.txt").write_text(prompt_text, encoding="utf-8")
+    (followup_dir / "argv.json").write_text(json.dumps(again, ensure_ascii=False), encoding="utf-8")
+    error, returncode, cleanup_error = _launch(vault, again, prompt_text, env, cwd, seconds, followup_dir)
+    later = followup_dir / "stdout.txt"
+    usage = worker_usage.with_followup(usage, later, command)
+
+    containment, msg = _audit_fork_turn(vault, command, followup_dir, "follow-up")
+    if msg:
+        res = growth_reviews.mark_scope_briefs_unjudged(vault, preserved_jobs, msg)
+        return {**res, "returncode": returncode, "error": msg, "cleanup_error": cleanup_error,
+                "containment": containment, "output": core.posix_rel(followup_dir, vault.root)}, usage
+
+    if returncode == 0 and error is None:
+        res = growth_reviews.apply_scope_briefs(vault, later, planned, preserved_jobs)
+    else:
+        fail_msg = error or f"follow-up exited with code {returncode}"
+        res = growth_reviews.mark_scope_briefs_unjudged(vault, preserved_jobs, fail_msg)
+    return {**res, "returncode": returncode, "error": error, "cleanup_error": cleanup_error,
+            **({"containment": containment} if containment is not None else {}),
+            "output": core.posix_rel(followup_dir, vault.root)}, usage
 
 
 def _final_reviews(vault: Vault, planned: dict, directory: Path, launch: tuple, finished: bool, usage: dict) -> tuple:
     """작업자의 결과 묶음을 받는다 — `(판정, 다시 물은 기록 또는 None, 판정을 읽은 출력, 쓰임)`. 최종
     메시지가 묶음으로 읽히지 않았으면(`unreadable`) 같은 세션에 한 번 더 묻는다(#420). 묻는 것은 이을 수
     있는 명령이고 세션 id가 남았으며, 묶음 시한(`launch`의 끝 시각)이 남았고, 한도에 막히지 않았을 때다.
-    대화 검토 fork는 세션을 남기지 않아 묻지 않는다. 다시 물은 턴의 출력은 `retry/`에 따로 남고, 그 쓰임은
+    대화 검토 fork는 자식 세션만 잇는다. 다시 물은 턴의 출력은 `retry/`에 따로 남고, 그 쓰임은
     실행의 쓰임에 더한다(`worker_usage.with_retry`)."""
     command, env, cwd, deadline = launch
     output = directory / "stdout.txt"
@@ -584,8 +759,14 @@ def _final_reviews(vault: Vault, planned: dict, directory: Path, launch: tuple, 
     retry = {"reason": reason, "returncode": returncode, "error": error, "cleanup_error": cleanup_error,
              "output": core.posix_rel(retry_dir, vault.root)}
     later = retry_dir / "stdout.txt"
+    containment, msg = _audit_fork_turn(vault, command, retry_dir, "fork retry")
+    if containment is not None:
+        retry["containment"] = containment
     usage = worker_usage.with_retry(usage, later, command)
-    if returncode == 0 and error is None:
+    if msg:
+        retry["error"] = error or msg
+        reviews = {"state": "rejected", "errors": [msg]}
+    elif returncode == 0 and error is None:
         reviews = growth_reviews.apply_final_reviews(vault, later, planned)
     else:
         reviews = {**reviews, "errors": [*reviews["errors"], "re-request did not exit successfully"]}
@@ -607,16 +788,8 @@ def _finish_reviews(vault: Vault, planned: dict, directory: Path, launch: tuple,
     """Audit fork containment (#323, Antigravity agy) before applying any final review packet."""
     command = launch[0]
     output = directory / "stdout.txt"
-    harness = worker_preflight.fork_containment_harness(command)
-    containment, digest = worker_preflight.audit_run(harness, output) if harness else (None, None)
-    if containment is not None and not containment["ok"]:
-        tools = ", ".join(containment["violations"])
-        label = "Claude" if harness == "claude" else "Antigravity"
-        msg = f"{label} fork invoked disallowed tool(s) without verifiable containment: {tools}"
-        # Persist the harness-level kill switch while holding the shared growth lock (#323). It names the
-        # run so `doctor --repair` can judge the same stdout again with a later engine.
-        worker_preflight.record_containment_breach(vault, harness, None, containment["violations"], msg,
-                                                   output=core.posix_rel(directory, vault.root), evidence=digest)
+    containment, msg = _audit_fork_turn(vault, command, directory, "fork")
+    if msg:
         return {"state": "rejected", "errors": [msg]}, None, output, usage, containment, error or msg, False
     with core.mutation_lock(vault):
         needs = growth_reviews.needs_review(vault, planned, growth_ledger.ledger_records(vault),
@@ -625,6 +798,8 @@ def _finish_reviews(vault: Vault, planned: dict, directory: Path, launch: tuple,
     if needs:
         final_reviews, retry, last, usage = _final_reviews(
             vault, planned, directory, launch, returncode == 0 and error is None, usage)
+        if retry and "containment" in retry and not retry["containment"]["ok"]:
+            return final_reviews, retry, last, usage, retry["containment"], retry["error"], False
     # 작업자가 끝내지 못했고 그 까닭이 한도 거절이면 실패가 아니라 대기다(#173). Codex는 다시
     # 조회하므로 변경 잠금 밖에서 잰다.
     limited = (returncode != 0 or error is not None or final_reviews["state"] in {
@@ -697,7 +872,8 @@ def _fork_containment_blocked(vault: Vault, scope_job: dict | None, command: lis
 def _run_record(vault: Vault, manifest: dict, planned: dict, command: list[str], usage: dict,
                 directory: Path, retry: dict | None, containment: dict | None, catchup: dict,
                 returncode: int | None, error: str | None, cleanup_error: str | None,
-                final_reviews: dict, limited: bool, observed: tuple) -> dict:
+                final_reviews: dict, limited: bool, observed: tuple,
+                followup: dict | None = None) -> dict:
     """실행 기록부(`growth.jsonl`)에 남길 `kind: "run"` 행 — 상시 계측 지표(`metrics`)를 함께 싣는다(#442)."""
     (receipts, outcomes, scope_outcomes, organization_outcomes, eviction_outcomes,
      recheck_claim_outcomes, recheck_outcomes, person_outcomes) = observed
@@ -724,6 +900,7 @@ def _run_record(vault: Vault, manifest: dict, planned: dict, command: list[str],
             "recheck_claim_outcomes": recheck_claim_outcomes,
             "recheck_outcomes": recheck_outcomes,
             "final_reviews": final_reviews, **({"retry": retry} if retry else {}),
+            **({"followup": followup} if followup else {}),
             **({"containment": containment} if containment is not None else {}),
             "capture": _ledger_capture(catchup),
             "output": core.posix_rel(directory, vault.root)}
@@ -856,13 +1033,23 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
             deadline = time.monotonic() + timeout    # 결과 묶음을 다시 묻는 턴도 이 묶음 시한 안이다(#420)
             error, returncode, cleanup_error = _launch(vault, command, text, env, cwd, timeout, directory)
             usage = worker_usage.usage(directory / "stdout.txt", command, cold_first=scope_job is None)
-            final_reviews, retry, last, usage, containment, error, limited = _finish_reviews(
-                vault, planned, directory, (command, env, cwd, deadline), returncode, error, usage, scope_job)
+            # 재시도가 결과를 남기지 못해도 최초 실행이 만든 자식 세션을 정리한다.
+            fork_sid = (worker_usage.session(directory / "stdout.txt", command)
+                        if scope_job is not None and "--fork-session" in command else None)
+            try:
+                final_reviews, retry, last, usage, containment, error, limited = _finish_reviews(
+                    vault, planned, directory, (command, env, cwd, deadline), returncode, error, usage, scope_job)
+                turn1_ok = (returncode == 0 and error is None
+                            and (containment is None or containment.get("ok", True)))
+                followup, usage = _scope_brief_followup(
+                    vault, planned, directory, (command, env, cwd, deadline), last, turn1_ok, usage, scope_job)
+            finally:
+                _cleanup_claude_fork_session(command, fork_sid, scope_job)
             with core.mutation_lock(vault):
                 observed = _observe(vault, planned, manifest)
                 result = _run_record(vault, manifest, planned, command, usage, directory, retry,
                                      containment, catchup, returncode, error, cleanup_error,
-                                     final_reviews, limited, observed)
+                                     final_reviews, limited, observed, followup=followup)
                 core.ledger_append(growth_ledger.ledger_path(vault), result)
             return result
         finally:

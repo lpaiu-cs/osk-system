@@ -51,6 +51,8 @@ class ReviewCases:
         prompt_text = it.prompt(VAULT, "claude", self.sid)["text"]
         self.assertIn("preserved|scope_brief|no_value|deferred", prompt_text)
         self.assertIn("For scope_brief", prompt_text)
+        self.assertIn(it.SCOPE_BRIEF_GUIDANCE, prompt_text)
+        self.assertNotIn("[[", it.SCOPE_BRIEF_GUIDANCE)
         with self.assertRaisesRegex(ValueError, "scope_brief requires exact excerpts"):
             conversation_review.acknowledge(VAULT, "claude", self.sid, st["through"], "scope_brief", "brief only", [{"text": "missing excerpt"}])
         cur = scope_memory.read(VAULT, "capture-tests")
