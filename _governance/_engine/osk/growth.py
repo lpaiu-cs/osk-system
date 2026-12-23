@@ -269,12 +269,12 @@ _DOMAIN_ENTRY = (
     '"reason":"<decision, limits and omissions>","target":"<Domain title, preserved only>"}]'
 )
 _SCOPE_ENTRY = (
-    '[{"key":"<scope job key>","outcome":"preserved|summary|no_value|deferred",'
+    '[{"key":"<scope job key>","outcome":"preserved|scope_brief|no_value|deferred",'
     '"reason":"<decision and limits>","targets":[{"key":"<job key>:<suffix>"}]}]'
 )
 _SCOPE_PACKET = (
     'For preserved, targets[].key is the completed distillation key. Use {"text":"<excerpt>"} '
-    'for saved summary targets. Omit targets for no_value/deferred. '
+    'for saved scope_brief excerpts in scope_memory. Omit targets for no_value/deferred. '
 )
 _ORGANIZATION_PACKET = (
     "Add organization:[{\"key\":\"<organization job key>\",\"outcome\":\"complete|deferred\","

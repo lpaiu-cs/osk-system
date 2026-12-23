@@ -20,7 +20,7 @@ POSIX에서는 `PYTHONPATH=_governance/_engine .venv/bin/python -B -m osk.cli gr
 | 구역 | 단위와 판정 |
 |---|---|
 | `integration` | 이 기기·vault의 저장된 대화 커서. 포착 라운드, 최초 검토 대기, 정정으로 다시 연 검토, 포착 대기·오류를 분리 |
-| `reviews` | 기간 안에 기록한 대화 검토 결정. `preserved`, `summary`, `no_value`, `deferred`를 그대로 구별 |
+| `reviews` | 기간 안에 기록한 대화 검토 결정. `preserved`, `scope_brief`(구 기록은 `summary`), `no_value`, `deferred`를 그대로 구별 |
 | `runs` | 기간 안에 결과가 기록된 성장 실행. 선택 작업 수, 기록된 `ok`, native 종료 코드, 작업별 처분을 별도 표시 |
 | `preservation` | 기간 안의 보존 결정이 참조한 서로 다른 저장 영수증. ACK 뒤의 구조 신호(대상 노드·최상위 군집·출처 링크)를 실제 파일에 대조 |
 | `organization` | 현재 정돈 대기 군집의 긴 노드 본문 구간. `remaining_units`의 분모는 `units_in_pending_scopes` |

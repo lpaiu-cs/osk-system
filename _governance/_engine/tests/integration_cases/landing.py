@@ -56,12 +56,12 @@ class LandingCases:
         self.assertTrue(other["ok"], other)
         self.assertEqual(other["space"], "00_Scope/W1")
         self.assertEqual(write.resolve_session(VAULT, "capture-tests"), "Capture")
-        # 고정한 착지가 검토 문맥이다 — 허브 트리와 summary 확인은 W1이지 주된 scope Capture가 아니다(#191 리뷰 2차)
+        # 고정한 착지가 검토 문맥이다 — 허브 트리와 scope_brief 확인은 W1이지 주된 scope Capture가 아니다(#191 리뷰 2차)
         review = it.prompt(VAULT, "claude", self.sid + "w", include_organization=False)
         self.assertTrue(review["hub_tree"].startswith("- 00_Scope/W1 "), review["hub_tree"])
-        pinned = scope_memory.replace(VAULT, "capture-tests", "- pinned summary", space="00_Scope/W1")
-        conversation_review.acknowledge(VAULT, "claude", self.sid + "w", review["through"], "summary", "fixture",
-                       targets=[{"text": "pinned summary"}])
+        pinned = scope_memory.replace(VAULT, "capture-tests", "- pinned scope brief", space="00_Scope/W1")
+        conversation_review.acknowledge(VAULT, "claude", self.sid + "w", review["through"], "scope_brief", "fixture",
+                       targets=[{"text": "pinned scope brief"}])
         self.assertEqual(conversation_capture.status(VAULT, "claude", self.sid + "w")["reviewed_rounds"], 1)
         scope_memory.replace(VAULT, "capture-tests", "", pinned["hash"], "00_Scope/W1")      # 다른 시험에 남기지 않는다
         write.unbind_session(VAULT, "capture-tests", "W1", "fixture")

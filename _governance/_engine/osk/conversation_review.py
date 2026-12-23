@@ -126,8 +126,11 @@ def acknowledge(vault: Vault, harness: str, conversation_id: str, through: str,
     """`primary_scope`는 이 검토의 소속 판정이 **그 프로젝트 자체의 활동**이 속한 scope로 확인한
     것이다 — 결정 묶음의 한 항목이며 실행기(이 함수)가 주된 scope 지정 기록으로 적는다(Mechanism
     §6-2 6항 · §9-4 3항). 일회성 작업 폴더의 대화에는 프로젝트가 없어 받지 않는다."""
-    if outcome not in ("preserved", "summary", "no_value", "deferred") or not isinstance(reason, str) or not reason.strip():
-        raise ValueError("outcome preserved|summary|no_value|deferred and nonempty reason required")
+    # Accept legacy "summary" on input (rolling upgrades / pre-rename prompts) and persist as "scope_brief".
+    if outcome == "summary":
+        outcome = "scope_brief"
+    if outcome not in ("preserved", "scope_brief", "no_value", "deferred") or not isinstance(reason, str) or not reason.strip():
+        raise ValueError("outcome preserved|scope_brief|no_value|deferred and nonempty reason required")
     if primary_scope is not None and (not isinstance(primary_scope, str) or not primary_scope.strip()):
         raise ValueError("primary_scope must be a scope name")
     with conversation_state.state_lock(vault, harness, conversation_id) as p, core.mutation_lock(vault):
@@ -157,14 +160,14 @@ def acknowledge(vault: Vault, harness: str, conversation_id: str, through: str,
                 if not isinstance(target, dict) or not isinstance(target.get("key"), str):
                     raise ValueError("preserved target must name a distillation key")
                 receipts.append(_preserved_receipt(vault, s, target["key"], refs, words, repair))
-        elif outcome == "summary":
+        elif outcome == "scope_brief":
             # 일회성 작업 폴더의 대화는 그 키의 결속이 아니라 대화에 고정한 착지의 기억을 본다
             # 대화에 고정한 착지가 있으면 그 scope의 기억이다 — 프로젝트의 주된 scope와 다를 수 있다
             memory = scope_memory.read(vault, None if conversation_capture.one_off(s) else s["session"], s.get("space"))
             if not isinstance(targets, list) or not targets or not all(
                     isinstance(t, dict) and isinstance(t.get("text"), str) and t["text"].strip()
                     and t["text"] in memory["text"] for t in targets):
-                raise ValueError("summary requires exact excerpts present in current shared memory")
+                raise ValueError("scope_brief requires exact excerpts present in current scope_memory")
             receipts = [{"scope": memory["scope"], "hash": memory["hash"], "targets": targets}]
         review = {"through": through, "outcome": outcome, "reason": reason.strip(),
                   "at": core.now_iso(), "refs": sorted(refs), "receipts": receipts, "review_scope": review_scope(vault, s),

@@ -96,6 +96,29 @@ class GrowthStatusTests(unittest.TestCase):
             assert 'Could not check growth' in unknown['alerts']
         ''')
 
+    def test_usage_tallies_scope_brief_and_legacy_summary_outcomes(self):
+        self.check_case('''
+            from osk import usage_health as U, doctor
+            import time
+            cursor('briefs', 2, 2, prompt_count=2, reviews=[
+                dict(through='t1', at=AT, outcome='scope_brief', reason='canonical'),
+                dict(through='t2', at=AT, outcome='summary', reason='historical cursor'),
+            ])
+            with patch.object(U, "_backup", return_value={"state": "no_repository"}):
+                data = U.collect(VAULT, time.time(), {}, {}, {})
+            a = data['growth']['apps']['claude']
+            assert a['reviews'] == 2 and a['scope_brief'] == 2 and 'summary' not in a, a
+            rendered = str(doctor._usage_items(data))
+            assert '2 scope briefs' in rendered, rendered
+            # Cached usage from before the rename still renders without KeyError.
+            legacy_app = {**a, 'summary': 3}
+            legacy_app.pop('scope_brief')
+            legacy_usage = {**data, 'growth': {**data['growth'], 'apps': {'claude': legacy_app}}}
+            assert '3 scope briefs' in str(doctor._usage_items(legacy_usage))
+            rep = report()
+            assert rep['reviews']['outcomes'] == {'scope_brief': 1, 'summary': 1}, rep['reviews']
+        ''')
+
     def test_doctor_uses_one_queue_and_keeps_legacy_turns_out_of_app_activity(self):
         self.check_case('''
             from osk import cli, doctor, health_check

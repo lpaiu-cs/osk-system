@@ -52,7 +52,9 @@ def _growth(vault: Vault, now: float, queue=None) -> dict:
         counts["reviewed_chats"] += bool(s["reviews"])
         for r in s["reviews"]:
             outcome = r["outcome"]
-            if outcome not in ("no_value", "deferred", "summary", "preserved"):
+            if outcome == "summary":
+                outcome = "scope_brief"
+            if outcome not in ("no_value", "deferred", "scope_brief", "preserved"):
                 raise ValueError("unknown review outcome")
             counts[outcome] += 1
             if outcome == "preserved":
@@ -71,7 +73,7 @@ def _growth(vault: Vault, now: float, queue=None) -> dict:
                         counts["unknown_writes"] += 1
     for name, counts in apps.items():
         counts["create_or_update"] = len(writes.get(name, ()))
-        for field in ("no_value", "deferred", "summary", "preserved", "already_covered", "unknown_writes",
+        for field in ("no_value", "deferred", "scope_brief", "preserved", "already_covered", "unknown_writes",
                       "idle_week", "created", "updated"):
             counts.setdefault(field, 0)
     return {"state": "observed" if apps or legacy else "unobserved", "apps": apps,

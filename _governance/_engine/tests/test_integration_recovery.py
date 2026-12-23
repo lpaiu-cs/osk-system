@@ -121,10 +121,10 @@ class IntegrationRecoveryTests(unittest.TestCase):
                                         expect_hash=created['new_hash'])
             assert changed['ok'], changed
             second = capture(2)
-            scope_memory.replace(VAULT, sid, 'retained summary', space='00_Scope/W1')
-            conversation_review.acknowledge(VAULT, 'claude', sid, second['through'], 'summary', 'Kept as shared memory.',
-                           [{'text': 'retained summary'}])
-            scope_memory.replace(VAULT, sid, 'pruned summary', expect_hash=scope_memory.read(VAULT, sid)['hash'])
+            scope_memory.replace(VAULT, sid, 'retained scope brief', space='00_Scope/W1')
+            conversation_review.acknowledge(VAULT, 'claude', sid, second['through'], 'scope_brief', 'Kept as shared memory.',
+                           [{'text': 'retained scope brief'}])
+            scope_memory.replace(VAULT, sid, 'pruned scope brief', expect_hash=scope_memory.read(VAULT, sid)['hash'])
             for through in (first['through'], second['through']):
                 done = conversation_review.review_status(VAULT, 'claude', sid, through)
                 assert done['status'] == 'complete' and 'structure' not in done, done

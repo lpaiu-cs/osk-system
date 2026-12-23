@@ -284,10 +284,12 @@ def _check_scope(entry, planned: dict, notes: list, ident) -> dict:
     _fields("scope", entry, {"key", "outcome", "reason"}, {"targets", "lang", "folder_tip", "feedback", "feedback_id"})
     if ident not in jobs:
         raise ValueError("unselected scope review")
-    if entry["outcome"] not in _DECISIONS | {"summary"}:
-        raise ValueError("invalid scope review outcome")
     # Only the assigned job establishes the window. Ignore any ID supplied by the worker.
     entry = dict(entry)
+    if entry["outcome"] == "summary":
+        entry["outcome"] = "scope_brief"
+    if entry["outcome"] not in _DECISIONS | {"scope_brief"}:
+        raise ValueError("invalid scope review outcome")
     entry.pop("feedback_id", None)
     if not jobs[ident].get("feedback_id"):
         entry.pop("feedback", None)
@@ -302,13 +304,13 @@ def _check_person(entry, planned: dict, notes: list, ident) -> dict:
 
 
 def _targets(entry: dict, notes: list, queue: str, ident) -> dict:
-    if entry["outcome"] in {"preserved", "summary"}:
+    if entry["outcome"] in {"preserved", "scope_brief"}:
         field = "key" if entry["outcome"] == "preserved" else "text"
         targets = entry.get("targets")
         if not isinstance(targets, list) or not targets or not all(
                 isinstance(t, dict) and set(t) == {field}
                 and isinstance(t[field], str) and t[field].strip() for t in targets):
-            raise ValueError(f"{queue.title()} review needs exact target keys or saved summary excerpts")
+            raise ValueError(f"{queue.title()} review needs exact target keys or saved scope_brief excerpts")
     elif "targets" in entry:
         entry.pop("targets")
         notes.append(f"{queue} review {ident}: no_value and deferred close no target; the targets were dropped")

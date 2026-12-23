@@ -799,10 +799,10 @@ def _ack_notes(vault: Vault, harness: str, conversation_id: str, st: dict) -> st
     text = "If a round has no knowledge worth keeping, do not force it into a node.\n"
     text += (f"Command ({'PowerShell' if os.name == 'nt' else 'shell'}):\n"
              f"{command}\nPass UTF-8 JSON to the command above via stdin: "
-             + json.dumps({"through": st["through"], "outcome": "preserved|summary|no_value|deferred",
+             + json.dumps({"through": st["through"], "outcome": "preserved|scope_brief|no_value|deferred",
                            "reason": "review range and why items were selected or omitted", "targets": [{"key": "key of a completed distill request"}]}, ensure_ascii=False)
              + ("\nFor preserved, the engine verifies receipts confirming that the node, source, and hub "
-                "link are complete. For summary, submit an exact excerpt from current shared memory as "
+                "link are complete. For scope_brief, submit an exact excerpt from current scope_memory as "
                 "targets=[{text:...}]. This does not count as preserving a node. Give a reason even for "
                 "no_value. A deferred review stays pending. A change to the memory hash alone does not "
                 "complete the review. Automated checks verify only that the content was saved and linked. "

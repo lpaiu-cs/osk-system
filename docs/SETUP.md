@@ -1409,9 +1409,9 @@ MCP `create_node`·`update_node`의 `distill`에 `{key,sources,hub}`를 주면 �
 
 `integration review`의 stdin은 `{through,outcome,reason,targets}` JSON이다.
 `through`는 prompt가 낸 snapshot이며, 이후 대화가 늘어도 그 snapshot까지만 닫는다.
-`preserved`의 targets는 `[{key:<완료된 증류 키>}]`, `summary`는
+`preserved`의 targets는 `[{key:<완료된 증류 키>}]`, `scope_brief`(구 `summary` 호환)는
 `[{text:<실제 scope 기억의 발췌>}]`다. `no_value`는 배울 것이 없다는 판단,
-`deferred`는 보류 사유와 다음 조치다. 요약·배울 것 없음·보류를 노드 성장으로 세지 않는다.
+`deferred`는 보류 사유와 다음 조치다. scope 브리프·배울 것 없음·보류를 노드 성장으로 세지 않는다.
 다른 대화가 같은 scope를 저장해도 이 검토 결과를 대신할 수 없다.
 
 ACK 뒤에는 대상 노드·최상위 군집·출처 링크만 본다. 본문 편집·허브 이동·scope 기억 정리는

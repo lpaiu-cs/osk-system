@@ -1055,10 +1055,11 @@ def _usage_items(usage: dict) -> list[dict]:
         writes = f"{a['created']} created, {a['updated']} updated"
         if a["unknown_writes"]:
             writes += f", {a['unknown_writes']} unverified"
+        briefs = a.get("scope_brief", a.get("summary", 0))
         items.append(_item("info", f"Conversation history ({name})",
                            f"On this device, {a['conversations']} chats with {a['inputs']} inputs · "
                            f"{a['captured_turns']} tracked turns · {a['eligible_turns']} turns ready for review · "
-                           f"{a['reviews']} review decisions · {a['preserved']} preserved, {a['summary']} summaries, "
+                           f"{a['reviews']} review decisions · {a['preserved']} preserved, {briefs} scope briefs, "
                            f"{a['no_value']} with nothing to save, {a['deferred']} deferred · "
                            f"note writes: {writes}"))
         if a["projectless"]:

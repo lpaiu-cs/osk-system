@@ -39,7 +39,9 @@ def test_scope_memory():
     check("성공이 낸 해시가 저장물과 맞는다 — 연쇄가 산다",
           r["hash"] == _w(wm.read, VAULT, S)["hash"], r)
     check("읽기는 전문을 낸다", "text" in _w(wm.read, VAULT, S))
-    check("퇴출 원칙이 성공 응답에도 실린다", "normal to remove entries" in r["eviction"])
+    check("퇴출 원칙이 성공 응답에도 실린다",
+          "normal to remove entries" in r["eviction"] and "leave only a scope brief in scope memory" in r["eviction"],
+          r["eviction"])
     # 첫 쓰기는 결속에 더한다 — 주된 scope는 지정이 세운다(v5.2)
     check("첫 쓰기가 결속에 더한다", "WWm" in write.bindings(VAULT, S)["scopes"])
     check("이후에는 space 없이 읽힌다", _w(wm.read, VAULT, S).get("ok") is True)
@@ -152,7 +154,8 @@ def test_scope_memory():
     # 검색에서 인접 주제의 기존 노드를 발견했다 — 중복 금지(헌법 3조 7항).
     check("승격 전에 기존 노드 탐색을 지시한다", "`search`" in ov, ov)
     check("작업 기억을 근거로 오인하지 않게 한다",
-          "holds information temporarily" in ov and "cannot serve as evidence" in ov, ov)
+          "holds information temporarily" in ov and "cannot serve as evidence" in ov
+          and "leave only a scope brief in scope memory" in ov, ov)
 
     # 결속 밖 scope의 기억 쓰기는 통과하고 결속에 더한다 (v5.2 — 시행령 §3 10항)
     xs = _w(wm.replace, VAULT, S, "- x", None, "00_Scope/WWmB")
@@ -442,6 +445,9 @@ def test_scope_recovery_handoff():
               "hub_tree" in out and "Bylaws §3(8)" in out, out[:600])
         check("세션 시작은 scope를 세션 키로 바꾸지 않게 안내한다",
               f'session="{S}"' in out and "storage location" in out and "not a substitute for the session key" in out)
+        check("세션 시작은 scope brief와 노드 summary를 구분해 안내한다",
+              "belongs in the scope brief" in out and "To edit the scope brief" in out
+              and "The summary alone is insufficient." in out, out)
         check("훅은 표식을 소비하지 않는다", wm.recovery(VAULT, S) is not None)
         payload["hook_event_name"] = "UserPromptSubmit"
         payload["prompt"] = "계속"

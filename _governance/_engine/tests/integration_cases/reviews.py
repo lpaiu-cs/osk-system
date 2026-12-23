@@ -45,17 +45,28 @@ class ReviewCases:
         with self.assertRaises(ValueError):
             conversation_review.acknowledge(VAULT, "claude", self.sid + "-other", latest["through"], "no_value", "cannot acknowledge another conversation")
 
-    def test_summary_is_verified_and_not_node_success(self):
+    def test_scope_brief_is_verified_and_not_node_success(self):
         self.transcript(claude_round(self.sid, 1))
         st = self.capture()
-        with self.assertRaises(ValueError):
-            conversation_review.acknowledge(VAULT, "claude", self.sid, st["through"], "summary", "summary only", [{"text": "missing excerpt"}])
+        prompt_text = it.prompt(VAULT, "claude", self.sid)["text"]
+        self.assertIn("preserved|scope_brief|no_value|deferred", prompt_text)
+        self.assertIn("For scope_brief", prompt_text)
+        with self.assertRaisesRegex(ValueError, "scope_brief requires exact excerpts"):
+            conversation_review.acknowledge(VAULT, "claude", self.sid, st["through"], "scope_brief", "brief only", [{"text": "missing excerpt"}])
         cur = scope_memory.read(VAULT, "capture-tests")
-        scope_memory.replace(VAULT, "capture-tests", "an exact saved summary", cur["hash"])
-        done = conversation_review.acknowledge(VAULT, "claude", self.sid, st["through"], "summary", "temporary summary is sufficient", [{"text": "exact saved summary"}])
+        scope_memory.replace(VAULT, "capture-tests", "an exact saved scope brief", cur["hash"])
+        done = conversation_review.acknowledge(VAULT, "claude", self.sid, st["through"], "scope_brief", "scope brief is sufficient", [{"text": "exact saved scope brief"}])
         self.assertFalse(done["pending"])
+        self.assertEqual(done["last_review"]["outcome"], "scope_brief")
         self.assertFalse(done["last_review"]["mechanical_preservation"])
         self.assertFalse(done["last_review"]["semantic_verified"])
+        # Legacy "summary" input normalizes to "scope_brief" on disk while enforcing excerpt verification.
+        self.transcript(claude_round(self.sid, 1) + claude_round(self.sid, 2))
+        st2 = self.capture()
+        legacy = conversation_review.acknowledge(VAULT, "claude", self.sid, st2["through"], "summary", "legacy caller", [{"text": "exact saved scope brief"}])
+        self.assertFalse(legacy["pending"])
+        self.assertEqual(legacy["last_review"]["outcome"], "scope_brief")
+        self.assertFalse(legacy["last_review"]["mechanical_preservation"])
 
     def test_changed_original_turn_never_closes_its_old_snapshot(self):
         rows = claude_round(self.sid, 1) + claude_round(self.sid, 2)
