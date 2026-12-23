@@ -361,7 +361,7 @@ def _memory_line(vault, st: dict, key: str, space: str | None = None) -> str:
     arg = json.dumps(key, ensure_ascii=False) + (f", space={json.dumps(space, ensure_ascii=False)}" if space else "")
     return (f"[osk scope memory — {vault.scope}/{st['scope']} · {st['chars']}/{st['limit']} characters · "
             f"{st['limit'] - st['chars']} free · hash {st['hash'][:19]}…] The full text is unchanged from "
-            "earlier in this conversation. Before editing the summary, read the current saved copy with `scope_memory(session="
+            "earlier in this conversation. Before editing the scope brief, read the current saved copy with `scope_memory(session="
             f"{arg})`. Review this conversation's raw record alongside the shared memory. To preserve "
             "lasting knowledge, first look for existing Scope nodes with search. Prefer updating those "
             "nodes. Complete the source references and hub links. If nothing is worth keeping, record why.")
@@ -384,8 +384,8 @@ def _memory_block(vault, scope_memory, key: str, st: dict | None = None) -> str:
         f"record session-specific state.\n{st['session_note']}\n"
         "Review this conversation alongside the current shared memory. To preserve lasting knowledge, first "
         "look for existing Scope nodes with search. Prefer updating those nodes. Complete the source "
-        "references and hub links. Then update scope memory with anything that belongs in the summary. If "
-        "nothing is worth keeping, record why. To edit the summary, pass `[{old_text, new_text}, …]` in `edits` "
+        "references and hub links. Then update scope memory with anything that belongs in the scope brief. If "
+        "nothing is worth keeping, record why. To edit the scope brief, pass `[{old_text, new_text}, …]` in `edits` "
         "**with your next tool call**. Copy the anchors exactly from the full text below, including spaces "
         "and line breaks. The last line has no trailing newline. Anchored edits do not require a hash. Use `text` "
         "and the `hash` below only when replacing the full text.\n"

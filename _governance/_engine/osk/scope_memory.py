@@ -94,7 +94,7 @@ RECOVERY_NOTE = (
     "relevant turn and add a line with its `coordinate` to the observation section. If this is the first "
     "record and you have no source material, leave the evidence blank and describe in the body when and "
     "where you learned it. Scope memory holds information temporarily and cannot serve as evidence. After "
-    "preserving the knowledge, leave only a summary in scope memory. Include removals and additions in a "
+    "preserving the knowledge, leave only a scope brief in scope memory. Include removals and additions in a "
     "single `edits` list. Do not create nodes for items that are not worth keeping. If you cannot do this "
     "now, you may continue the main task. The next hook will show that recovery is still pending. The "
     "rejected draft was never saved. The recovery marker does not contain it.")
@@ -168,7 +168,7 @@ _CONFINE = ("Each scope has its own shared memory. Do not copy a session's conte
 # 헌법 4조 3항의 포착 범위를 이 주석이나 scope 기억 응답으로 축소하지 않는다.
 EVICTION_NOTE = ("Entries compete for space. It is normal to remove entries that are no longer worth the "
                  "space. Preserve lasting knowledge by updating existing nodes first, then leave only a "
-                 "summary in scope memory. **If you have evidence**, link it. Make room by removing whole "
+                 "scope brief in scope memory. **If you have evidence**, link it. Make room by removing whole "
                  "entries. Avoid repeated retries that trim just a few characters.")
 
 

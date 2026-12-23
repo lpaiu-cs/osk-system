@@ -709,3 +709,26 @@ class PacketCases:
                 assert 'manifest does not match' in str(exc), exc
             assert not growth_reviews.needs_review(VAULT, {'candidates': []}, [], graph.Index(VAULT))
         """)
+
+    def test_scope_brief_outcome_and_legacy_summary_alias(self):
+        self.check_case("""
+            assert 'preserved|scope_brief|no_value|deferred' in growth._SCOPE_ENTRY, growth._SCOPE_ENTRY
+            assert 'scope_brief' in growth._SCOPE_PACKET, growth._SCOPE_PACKET
+            planned = {'manifest': 'm1', 'candidates': [], 'scope_jobs': [
+                {'key': 'scope:1', 'harness': 'claude', 'conversation_id': 'c1', 'through': 't1'},
+                {'key': 'scope:2', 'harness': 'claude', 'conversation_id': 'c2', 'through': 't2'},
+            ], 'person_jobs': [{'key': 'person:1'}]}
+            ok = growth_reviews._validate_packet({'osk_reviews': {'manifest': 'm1', 'domain': [], 'scope': [
+                {'key': 'scope:1', 'outcome': 'scope_brief', 'reason': 'brief', 'targets': [{'text': 'saved line'}]},
+                {'key': 'scope:2', 'outcome': 'summary', 'reason': 'legacy', 'targets': [{'text': 'legacy line'}]},
+            ]}}, planned)
+            assert not ok['errors'] and [e['outcome'] for e in ok['scope']] == ['scope_brief', 'scope_brief'], ok
+            bad = growth_reviews._validate_packet({'osk_reviews': {'manifest': 'm1', 'domain': [], 'scope': [
+                {'key': 'scope:1', 'outcome': 'scope_brief', 'reason': 'missing text target', 'targets': [{'key': 'k'}]},
+                {'key': 'scope:2', 'outcome': 'scope_brief', 'reason': 'missing targets'},
+            ], 'person': [
+                {'key': 'person:1', 'outcome': 'scope_brief', 'reason': 'not a person outcome', 'targets': [{'text': 'x'}]},
+            ]}}, planned)
+            assert not bad['scope'] and not bad.get('person') and len(bad['errors']) == 3, bad
+            assert any('saved scope_brief excerpts' in e for e in bad['errors']), bad['errors']
+        """)
