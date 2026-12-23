@@ -295,7 +295,8 @@ def _load_read_conversation(vault: Vault, harness: str, sid: str, wanted: set[st
         raise WriteError(f"the transcript of {harness}/{sid} is not on this device")
     parsed = transcripts.read(source, harness, sid, rules=conversation_capture.turn_rules(s))
     shown = parsed.get("dialogue_v1") or {}
-    tracked = {conversation_state.turn_key(harness, r["id"]): r
+    waiting, reverted = conversation_capture.state_view(vault, s)["pending_refs"], parsed.get("reverted") or ()
+    tracked = {conversation_state.turn_key(harness, r["id"]): (r, reverted if r["ref"] in waiting else ())
                for r in conversation_state.live_rounds(s) if raw.is_native(r["ref"])}
     turns = [(conversation_state.turn_key(harness, r["id"]), now, shown.get(r["id"], r),
               r.get("origin_conversation_id") or sid)
@@ -342,10 +343,11 @@ def read_turns(vault: Vault, refs: list, max_chars: int = 6000, view: str = "rev
                 **({"turn_date": dates[turn]} if turn in dates else {})}
         if hits:
             item["filtered"] = sorted(set(hits))
-        entry = tracked.get(turn)
-        if entry and (entry["hash"] not in now.hashes or turn_replay.sent_again(entry, now, ())):
+        entry, reverted = tracked.get(turn, (None, ()))
+        if entry and (entry["hash"] not in now.hashes or turn_replay.sent_again(entry, now, reverted)):
             # Changed since tracking, or sent again with the same answer: its review waits for the
-            # next capture's snapshot. An entry without a number is judged by its words alone.
+            # next capture's snapshot, as completion says. A finished review waits for nothing, so an
+            # entry without a number is then judged by its words alone.
             item["changed"] = True
         if view == "review":
             item.update(raw_view.project(chunk, max_chars, query, sides=sides))

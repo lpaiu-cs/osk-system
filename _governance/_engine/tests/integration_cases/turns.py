@@ -1106,6 +1106,14 @@ class TurnCases:
                 shown, = conversation_cite.read_review(VAULT, f"antigravity/{self.sid}", request)["turns"]
                 self.assertEqual(shown.get("changed", False), changed)
                 self.assertEqual(self._ag_closes(request), not changed)
+            with self.subTest(name, older_cursor=True):
+                self.sid = f"{self._testMethodName}-{n}-older"
+                self._ag_capture(A)
+                request = self._ag_older_cursor()
+                self.antigravity(self.sid, A + later)
+                shown, = conversation_cite.read_review(VAULT, f"antigravity/{self.sid}", request)["turns"]
+                self.assertEqual(shown.get("changed", False), changed)
+                self.assertEqual(self._ag_closes(request), not changed)
         with self.subTest("an older reviewed turn at a reused step reads as it was"):
             self.sid = f"{self._testMethodName}-older"
             self.assertTrue(self._ag_closes(self._ag_capture(B + A)["through"]))
