@@ -36,13 +36,14 @@ class Turn:
 
 @dataclass(frozen=True)
 class Reading:
-    """전사가 지금 말하는 것. 뒤의 셋은 그 형식이 턴에 대해 말할 수 있는 것이다(`harness.base.Adapter`)."""
+    """전사가 지금 말하는 것. 뒤의 넷은 그 형식이 턴에 대해 말할 수 있는 것이다(`harness.base.Adapter`)."""
     turns: Sequence[Turn]                          # 이 대화의 끝난 턴 — 원본 순서. 부모에게 이어받은 턴은 없다
     open: str | None = None                        # 진행 중인 턴의 ID
     reverted: Collection[str] = ()                 # 언제든 되감겨 빠진 적이 있는 턴의 ID
     identity: Callable[[str], str] = str           # 라운드 ID에서 다시 읽어도 그대로인 부분
     resumes: bool = False                          # 끝난 턴이 이어질 수 있다
     recovers: bool = False                         # 전에 놓친 턴이 이미 추적한 턴 사이에서 나타날 수 있다
+    vanishes: bool = False                         # 되감긴 턴은 지워져 이름을 댈 수 없다. 사라진 턴은 되감긴 것이다
 
     def holds(self, entry: dict) -> bool:
         """`entry`가 추적한 바로 그 입력과 답변이 전사에 있는가."""
@@ -72,7 +73,8 @@ def sent_again(entry: dict, turn: Turn, reverted: Collection[str]) -> bool:
 
 
 def _match(tracked: list[dict], live: dict[str, Turn], reading: Reading) -> tuple[list[dict], list[int]]:
-    """추적 목록에서 (지금도 있는 항목, 되감겨 빠진 자리). 빠진 턴은 원본이 되감았다고 밝힐 때만 받는다."""
+    """추적 목록에서 (지금도 있는 항목, 되감겨 빠진 자리). 빠진 턴은 원본이 되감았다고 밝히거나, 되감은
+    턴을 지우는 형식일 때만 받는다."""
     undone = {reading.identity(rid) for rid in reading.reverted}
     # 앞에 다른 입력이 끼어든 뒤 다시 쓰인 ID는 새 턴이다. 제자리에 다시 선 것만 이어진다.
     places = {rid: i for i, rid in enumerate(live)}
@@ -86,7 +88,7 @@ def _match(tracked: list[dict], live: dict[str, Turn], reading: Reading) -> tupl
                 raise ValueError("previously reverted turn returned; the review cursor was not moved")
         elif places.get(rid) == len(kept) or reading.recovers and rid in live:
             kept.append(entry)
-        elif rid in undone:
+        elif rid in undone or reading.vanishes and rid not in live:
             gone.append(i)
         else:
             raise ValueError(MISMATCH)

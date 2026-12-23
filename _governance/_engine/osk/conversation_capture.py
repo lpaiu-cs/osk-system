@@ -661,7 +661,7 @@ def reading(s: dict, parsed: dict, rounds: list | None = None) -> turn_replay.Re
         for r in (parsed["rounds"] if rounds is None else rounds)]
     return turn_replay.Reading(turns, open=(parsed.get("tail") or {}).get("id"), reverted=parsed.get("reverted") or (),
                                identity=adapter.round_identity, resumes=adapter.turns_resume,
-                               recovers=adapter.turns_recover)
+                               recovers=adapter.turns_recover, vanishes=adapter.turns_vanish)
 
 
 def _replay(s: dict, rounds: list, parsed: dict) -> tuple[int, int, int]:
