@@ -127,15 +127,27 @@ def review_key(through: str, repair: dict | None) -> str:
     return key + f"-repair-{repair['review_count']}" if repair else key
 
 
+def sent_again(entry: dict, turn: dict, reverted) -> bool:
+    """Is `turn`, as the transcript reads now, another input at the step `entry` tracked, not
+    that input going on? Only Antigravity reuses a turn ID, so only its reader numbers the
+    inputs (`occurrence`). An entry an older engine tracked has no number: once its step was
+    reused (`reverted` names it) nothing says which input that was, so it counts as replaced."""
+    if "occurrence" not in turn:
+        return False
+    return entry["occurrence"] != turn["occurrence"] if "occurrence" in entry else turn["id"] in reverted
+
+
 def receipt_current(s: dict, refs, repair: dict | None, proof: dict) -> bool:
     """At a reused Antigravity step even the citation can be identical. A saved
     write may have lost its ACK, so check its request key against still-valid
-    snapshots, not the ACK history. Growing the batch keeps earlier snapshots."""
+    snapshots, not the ACK history. Growing the batch keeps earlier snapshots.
+    `prior_hashes` and `reinserted_at` marked such a step before `occurrence` did."""
     if s["harness"] != "antigravity" or repair and not repair.get("resumed"):
         return True
     cited = set(refs) & {source.get("native") for source in proof["sources"]}
     replaced = {r["ref"] for r in s["rounds"] if r["ref"] in cited
-                and (r.get("reverted_reviewed") or r.get("prior_hashes") or "reinserted_at" in r)}
+                and (r.get("reverted_reviewed") or r.get("occurrence", 1) > 1
+                     or r.get("prior_hashes") or "reinserted_at" in r)}
     if not replaced:
         return True
     key = proof["key"].partition(":")[0]

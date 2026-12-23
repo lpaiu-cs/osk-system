@@ -8,7 +8,6 @@ import re
 import subprocess
 import sys
 import time
-from collections import Counter
 from contextlib import closing
 
 if __name__ == "__main__":
@@ -507,7 +506,6 @@ def process_stop(vault: Vault, env: dict, *, flush_timeout: float = 5) -> dict:
 def _ag_profile(native: Path, sid: str, result: dict) -> dict:
     parsed = transcripts.read(str(native), 'antigravity', sid)
     model = None
-    inputs = Counter()
     with closing(transcripts.native_lines(str(native), 'antigravity', sid)) as stream:
         for line in stream:
             if not line.endswith(b'\n'):
@@ -515,13 +513,11 @@ def _ag_profile(native: Path, sid: str, result: dict) -> dict:
                 break
             if line.strip():
                 row = json.loads(line)
-                if row.get('type') == 'USER_INPUT':
-                    inputs[str(row['step_index'])] += 1
                 if row.get('type') == 'PLANNER_RESPONSE' and isinstance(row.get('model'), str):
                     model = row['model']
     result['finals'] = [r['id'] for r in parsed['rounds'] if r.get('completion') == 'completed']
     result['reverted'] = parsed['reverted']
-    result['ag_revisions'] = {i: n for i, n in inputs.items() if n > 1}
+    result['ag_revisions'] = {r['id']: r['occurrence'] for r in parsed['rounds'] if r['occurrence'] > 1}
     result['active'] = result['active'] or bool(parsed.get('pending_tail'))
     result['last_successful'] = bool(
         parsed['rounds'] and parsed['rounds'][-1].get('completion') == 'completed' and not result['active'])
