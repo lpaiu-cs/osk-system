@@ -111,7 +111,7 @@ def list_pending(vault: Vault, limit: int = 20) -> dict:
     states, remaining, errors, awaiting_native = _known_pending(vault, limit)
     jobs = []
     for s in states:
-        if not conversation_capture.state_view(vault, s)["pending_refs"]:
+        if not conversation_state.pending_refs(s):
             continue
         job = prompt(vault, s["harness"], s["conversation_id"], offline=True)
         if not job["pending_refs"]:
@@ -350,7 +350,7 @@ def _prepare_catchup_state(vault: Vault, s: dict, copies: dict,
         closed, fresh = _close_deduped_claude(vault, s["conversation_id"], reviewed)
         if fresh is not None:
             s = fresh
-    if (s["harness"], s["conversation_id"]) in copies and conversation_capture.state_view(vault, s)["pending_refs"]:
+    if (s["harness"], s["conversation_id"]) in copies and conversation_state.pending_refs(s):
         if _drop_fork_rewound(vault, s["harness"], s["conversation_id"], copies[s["harness"], s["conversation_id"]]):
             with conversation_state.state_lock(vault, s["harness"], s["conversation_id"]) as p:
                 s = conversation_state.load_state(vault, p, s["harness"], s["conversation_id"])
@@ -392,7 +392,7 @@ def catchup(vault: Vault, limit: int = 20, *, max_rounds: int = conversation_sta
         try:
             s, closed = _prepare_catchup_state(vault, s, copies, reviewed)
             deduped_turns += closed
-            pending = conversation_capture.state_view(vault, s)["pending_refs"]
+            pending = conversation_state.pending_refs(s)
             closed_convs += int(bool(closed) and not pending)
             if not pending or len(jobs) >= limit and (len(pending) > room or conversation_review.review_scope(vault, s) != scope):
                 continue

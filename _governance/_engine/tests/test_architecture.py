@@ -31,7 +31,7 @@ KERNEL, MODEL, STORE, SERVICE, SURFACE = range(5)
 # 한 모듈에 책임이 섞인 것(`write`·`evidence`·`rechecks`)은 갈 곳이 아니라 지금 주로 하는 일로 배정했다.
 LAYERS = {
     KERNEL: ["osk", "osk._portalock", "osk.epoch", "osk.env_boot", "osk.layout", "osk.vault", "osk.core", "osk.errors"],
-    MODEL: ["osk.contract", "osk.naming", "osk.prose", "osk.secrets", "osk.raw_view"],
+    MODEL: ["osk.contract", "osk.naming", "osk.prose", "osk.secrets", "osk.raw_view", "osk.turn_replay"],
     STORE: ["osk.placement", "osk.case_state", "osk.migration_ledger", "osk.graph", "osk.topology", "osk.search_vectors", "osk.search_lexical", "osk.nodefile", "osk.cluster_gate", "osk.raw", "osk.evidence", "osk.old_formats", "osk.roots", "osk.workspaces", "osk.signatures", "osk.routing",
             "osk.region_tree", "osk.approvals", "osk.approval_acts", "osk.scope_memory", "osk.evictions", "osk.rechecks", "osk.transcripts",
             "osk.distillation_store", "osk.provenance", "osk.person_review",
@@ -91,9 +91,9 @@ HARNESS_IMPLS = {f"osk.harness.{name}" for name in HARNESSES}
 HARNESS_OWNERS = {"osk.harness", *HARNESS_IMPLS}
 # 대화의 턴을 다루는 공통 모듈 — 하네스별 구현을 직접 쓰지 않고 등록부(`harness.get`)에 묻는다.
 TURN_MODULES = ("osk.conversation_state", "osk.conversation_capture", "osk.conversation_review",
-                "osk.conversation_cite", "osk.integration")
+                "osk.conversation_cite", "osk.integration", "osk.turn_replay")
 # 하네스 이름으로 가르지 않는 모듈. 합계와 따로 0을 지킨다 — 다른 모듈에서 줄인 수로 여기의 새 분기를 덮지 못한다.
-HARNESS_FREE = ("osk.conversation_review", "osk.conversation_cite")
+HARNESS_FREE = ("osk.turn_replay", "osk.conversation_state", "osk.conversation_review", "osk.conversation_cite")
 
 
 def sources() -> dict[str, str]:

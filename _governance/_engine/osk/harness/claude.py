@@ -42,6 +42,10 @@ class Claude(Adapter):
     def claims_row(self, row):
         return bool(row.get("sessionId"))
 
+    def turn_key(self, round_id):
+        # `<첫 사용자 행>:<끝 응답>` — 앞부분은 턴이 열려 있을 때부터 정해져 있다.
+        return round_id.split(":", 1)[0]
+
     def transcripts(self, sid):
         return list((self.home() / "projects").glob(f"*/{sid}.jsonl"))
 

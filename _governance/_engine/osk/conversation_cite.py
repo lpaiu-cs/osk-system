@@ -4,7 +4,8 @@
 from __future__ import annotations
 import re
 from pathlib import Path
-from . import conversation_capture, conversation_state, core, harness as adapters, raw, raw_view, secrets, transcripts
+from . import (conversation_capture, conversation_state, core, harness as adapters, raw, raw_view, secrets, transcripts,
+               turn_replay)
 from .errors import WriteError
 from .vault import Vault
 
@@ -278,7 +279,7 @@ def read_review(vault: Vault, conversation: str, through: str, query: str | None
             sides, turn_budget = (half, half), 2 * half
     native = [ref for ref in refs if raw.is_native(ref)]
     seen = ({t["ref"]: t for t in read_turns(vault, native, max_chars=turn_budget, view="review",
-                                             query=query, sides=sides)["turns"]} if native else {})
+                                             query=query, sides=sides, state=s)["turns"]} if native else {})
     short = conversation_state.short_ids(s)
     turns = [{"short": short(ref), **(seen.get(ref) or raw.read_round(vault, ref, max_chars=turn_budget,
                                                                       view="review", query=query,
@@ -286,29 +287,33 @@ def read_review(vault: Vault, conversation: str, through: str, query: str | None
     return {"ok": True, "through": through, "range": conversation_state.range_text(s, refs), "turns": turns}
 
 
-def _load_read_conversation(vault: Vault, harness: str, sid: str, wanted: set[str]) -> tuple:
-    with conversation_state.state_lock(vault, harness, sid) as p:
-        s = conversation_state.load_state(vault, p, harness, sid)
+def _load_read_conversation(vault: Vault, harness: str, sid: str, wanted: set[str], s: dict | None) -> tuple:
+    if s is None:
+        with conversation_state.state_lock(vault, harness, sid) as p:
+            s = conversation_state.load_state(vault, p, harness, sid)
     source = conversation_capture.locate_transcript(vault, harness, sid, s.get("capture_path") or s["transcript_path"])
     if not (source and Path(source).is_file()):
         raise WriteError(f"the transcript of {harness}/{sid} is not on this device")
     parsed = transcripts.read(source, harness, sid, rules=conversation_capture.turn_rules(s))
     shown = parsed.get("dialogue_v1") or {}
-    tracked = {conversation_state.turn_key(harness, r["id"]): r
+    reverted = parsed.get("reverted") or ()
+    waiting = set(conversation_state.pending_refs(s))
+    tracked = {conversation_state.turn_key(harness, r["id"]): (r, reverted if r["ref"] in waiting else ())
                for r in conversation_state.live_rounds(s) if raw.is_native(r["ref"])}
-    turns = [(conversation_state.turn_key(harness, r["id"]), r, shown.get(r["id"], r),
-              conversation_capture.turn_hashes(r, parsed.get("dialogue_v1")),
-              r.get("origin_conversation_id") or sid) for r in parsed["rounds"]]
+    turns = [(conversation_state.turn_key(harness, r["id"]), now, shown.get(r["id"], r),
+              r.get("origin_conversation_id") or sid)
+             for r, now in zip(parsed["rounds"], conversation_capture.reading(s, parsed).turns)]
     dates = conversation_capture.turn_dates(harness, sid, source, wanted)
     return tracked, turns, dates
 
 
 def read_turns(vault: Vault, refs: list, max_chars: int = 6000, view: str = "review",
-               query: str | None = None, *, sides: tuple[int, int] | None = None) -> dict:
+               query: str | None = None, *, sides: tuple[int, int] | None = None, state: dict | None = None) -> dict:
     """Original turns from this device's transcript, for a reviewer without the conversation.
     Only the named turns are read, never the whole conversation; each names the turn
     before it as `previous`, for earlier context only when a judgment needs it
-    (Mechanism §9-4 3항). Nothing is written."""
+    (Mechanism §9-4 3항). Nothing is written. `state` is the cursor the caller chose these
+    turns of one conversation from: a capture since then must not hide that they changed."""
     if view not in {"review", "full"} or not isinstance(refs, list) or not 1 <= len(refs) <= conversation_state.MAX_REVIEW_ROUNDS:
         raise WriteError(f"1..{conversation_state.MAX_REVIEW_ROUNDS} original-turn refs and view review|full are required")
     if sides is not None and view != "review":
@@ -325,26 +330,28 @@ def read_turns(vault: Vault, refs: list, max_chars: int = 6000, view: str = "rev
     out, conversations = [], {}
     for ref, harness, sid, turn in parsed_refs:
         if (harness, sid) not in conversations:
-            conversations[harness, sid] = _load_read_conversation(vault, harness, sid, wanted_by_conv[harness, sid])
+            conversations[harness, sid] = _load_read_conversation(vault, harness, sid,
+                                                                  wanted_by_conv[harness, sid], state)
         tracked, turns, dates = conversations[harness, sid]
         at = next((i for i, (key, *_) in enumerate(turns) if key == turn), None)
         if at is None:
             raise WriteError(f"{turn} is not a completed turn of {harness}/{sid}")
-        _, now, pair, hashes, owner = turns[at]
+        _, now, pair, owner = turns[at]
         if owner != sid:
             raise WriteError(f"{turn} belongs to the fork parent; read {raw.native_ref(harness, owner, turn)}")
         # The hash binds the original; the text leaving through MCP is filtered first, as a citation
         # is — not every parser redacts (Antigravity words and replies, Kiro string replies).
         chunk, hits = secrets.filter_text(raw.round_block(at + 1, pair["user"], pair["agent"]).rstrip("\n"))
-        item = {"ref": ref, "turn": turn, "hash": hashes[0], "position": at + 1, "turns": len(turns),
+        item = {"ref": ref, "turn": turn, "hash": now.hashes[0], "position": at + 1, "turns": len(turns),
                 "previous": raw.native_ref(harness, turns[at - 1][-1], turns[at - 1][0]) if at else None,
                 **({"turn_date": dates[turn]} if turn in dates else {})}
         if hits:
             item["filtered"] = sorted(set(hits))
-        entry = tracked.get(turn)
-        if entry and (entry["hash"] not in hashes or conversation_state.sent_again(entry, now, ())):
+        entry, reverted = tracked.get(turn, (None, ()))
+        if entry and (entry["hash"] not in now.hashes or turn_replay.sent_again(entry, now, reverted)):
             # Changed since tracking, or sent again with the same answer: its review waits for the
-            # next capture's snapshot. An entry without a number is judged by its words alone.
+            # next capture's snapshot, as completion says. A finished review waits for nothing, so an
+            # entry without a number is then judged by its words alone.
             item["changed"] = True
         if view == "review":
             item.update(raw_view.project(chunk, max_chars, query, sides=sides))

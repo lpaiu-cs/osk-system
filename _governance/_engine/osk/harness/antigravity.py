@@ -48,6 +48,7 @@ class Antigravity(Adapter):
     # 596초·90단계에서 잘렸다 — 470초가량 다시 읽고, 인용 7건·노드 3개를 쓰던 중이었다. 두 배를 둔다.
     fork_timeout = 1200
     fork_cli = "agy"
+    turns_resume = True     # 백그라운드 작업이 끝나면 Stop 뒤에도 같은 턴에 단계를 덧붙인다(#425)
     fork_min_version = "1.5.13"     # 봉쇄 플래그가 있는 가장 낮은 agy — 상한은 두지 않는다(v6.2.5)
     guide = "Ab"            # 안내서 '선택: Antigravity 연결'
     reload = "Antigravity reloads hooks every turn — check in a new conversation"
@@ -108,6 +109,12 @@ class Antigravity(Adapter):
 
     def claims_row(self, row):
         return {"step_index", "type", "source"} <= row.keys() and "payload" not in row
+
+    def turn_key(self, round_id):
+        # 턴은 사용자 입력의 단계 번호로 부른다. 옛 커서는 `<시작>:<끝>`으로 적었다.
+        return round_id.split(":", 1)[0]
+
+    round_identity = turn_key   # 끝 단계는 턴이 이어지면 바뀐다
 
     def transcripts(self, sid):
         root = self.home().parent
