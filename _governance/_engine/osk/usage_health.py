@@ -58,6 +58,9 @@ def _growth(vault: Vault, now: float, queue=None) -> dict:
                 raise ValueError("unknown review outcome")
             counts[outcome] += 1
             if outcome == "preserved":
+                sb = r.get("scope_brief")
+                if isinstance(sb, dict) and sb.get("status") in ("updated", "not_needed", "unjudged"):
+                    counts[f"preserved_brief_{sb['status']}"] += 1
                 if not r.get("receipts"):
                     counts["unknown_writes"] += 1
                 for rec in r.get("receipts", []):
@@ -74,7 +77,8 @@ def _growth(vault: Vault, now: float, queue=None) -> dict:
     for name, counts in apps.items():
         counts["create_or_update"] = len(writes.get(name, ()))
         for field in ("no_value", "deferred", "scope_brief", "preserved", "already_covered", "unknown_writes",
-                      "idle_week", "created", "updated"):
+                      "idle_week", "created", "updated",
+                      "preserved_brief_updated", "preserved_brief_not_needed", "preserved_brief_unjudged"):
             counts.setdefault(field, 0)
     return {"state": "observed" if apps or legacy else "unobserved", "apps": apps,
             "legacy_eligible_turns": legacy,

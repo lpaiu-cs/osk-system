@@ -1056,11 +1056,16 @@ def _usage_items(usage: dict) -> list[dict]:
         if a["unknown_writes"]:
             writes += f", {a['unknown_writes']} unverified"
         briefs = a.get("scope_brief", a.get("summary", 0))
+        pb_u = a.get("preserved_brief_updated", 0)
+        pb_n = a.get("preserved_brief_not_needed", 0)
+        pb_j = a.get("preserved_brief_unjudged", 0)
+        pb_note = (f" · post-preserved briefs: {pb_u} updated, {pb_n} not needed, {pb_j} unjudged"
+                   if (pb_u or pb_n or pb_j) else "")
         items.append(_item("info", f"Conversation history ({name})",
                            f"On this device, {a['conversations']} chats with {a['inputs']} inputs · "
                            f"{a['captured_turns']} tracked turns · {a['eligible_turns']} turns ready for review · "
                            f"{a['reviews']} review decisions · {a['preserved']} preserved, {briefs} scope briefs, "
-                           f"{a['no_value']} with nothing to save, {a['deferred']} deferred · "
+                           f"{a['no_value']} with nothing to save, {a['deferred']} deferred{pb_note} · "
                            f"note writes: {writes}"))
         if a["projectless"]:
             items.append(_item("info", f"Project folders ({name})", f"Chats without a project: {a['projectless']}",

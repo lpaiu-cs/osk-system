@@ -349,6 +349,9 @@ class WorkerCases:
             assert claude.resume_argv(argv, 's-0001-abcd') == [*argv, '--resume', 's-0001-abcd']
             fork = ['claude', '-p', '--resume', 'parent', '--fork-session', '--no-session-persistence']
             assert claude.resume_argv(fork, 's-0001-abcd') is None
+            pfork = ['claude', '-p', '--resume', 'parent', '--fork-session', '--model', 'claude-m']
+            assert claude.resume_argv(pfork, 's-0001-abcd') == ['claude', '-p', '--model', 'claude-m', '--resume', 's-0001-abcd']
+            assert claude.resume_argv(pfork, 'parent') is None  # never resume the live parent conversation
             assert claude.resume_argv(['claude', '--verbose'], 's-0001-abcd') is None    # not print mode
             # The daily Codex command is the user's; `--sandbox` becomes the setting resume understands.
             user = ['codex', 'exec', '--json', '--skip-git-repo-check', '--sandbox', 'read-only', '-c', 'a="b"',
@@ -356,6 +359,10 @@ class WorkerCases:
             assert codex.resume_argv(user, 't-0001-abcd') == [
                 'codex', 'exec', 'resume', '--json', '--skip-git-repo-check', '-c', 'a="b"', '--model', 'gpt-5.6-sol',
                 '-c', 'sandbox_mode="read-only"', 't-0001-abcd', '-']
+            cfork = ['codex', 'exec', 'fork', '--json', '--model', 'gpt-5.6-sol', '-c', 'a="b"', 'parent-tid', '-']
+            assert codex.resume_argv(cfork, 't-0001-abcd') == [
+                'codex', 'exec', 'resume', '--json', '--model', 'gpt-5.6-sol', '-c', 'a="b"', 't-0001-abcd', '-']
+            assert codex.resume_argv(cfork, 'parent-tid') is None  # never resume the live parent thread
             assert codex.resume_argv(['codex', 'exec', '-c', 'sandbox_mode="read-only"', '-'], 't-0001-abcd') == [
                 'codex', 'exec', 'resume', '-c', 'sandbox_mode="read-only"', 't-0001-abcd', '-']
             for argv in (['codex', 'exec', 'fork', '--ephemeral', '--json', '-'],       # the conversation review fork
@@ -378,6 +385,9 @@ class WorkerCases:
             with patch.object(worker_usage, 'usage', lambda *a, **k: unmeasured):
                 got = worker_usage.with_retry(first, Path('x'), ['codex', 'exec', '-'])
             assert got == {**first, 'retry': unmeasured, 'partial': True}, got
+            with patch.object(worker_usage, 'usage', lambda *a, **k: whole):
+                got_fu = worker_usage.with_followup(first, Path('x'), ['codex', 'exec', '-'])
+            assert got_fu['followup'] == {'measured': True, 'tokens': 20, 'cache_read': 990, 'requests': 1, 'misses': [[0, 0.7]]}, got_fu
             # A thread record that did not grow (resume wrote elsewhere) is not subtracted into negative tokens.
             with patch.object(worker_usage, 'usage', lambda *a, **k: dict(whole, requests=2, tokens=50)):
                 got = worker_usage.with_retry(first, Path('x'), ['codex', 'exec', '-'])
@@ -460,4 +470,125 @@ class WorkerCases:
                 error = worker_process.stop_tree(root)
             run(['taskkill', '/PID', str(child[0]), '/F'], capture_output=True)
             assert error and error.startswith('process-tree cleanup was not confirmed'), error
+        """)
+
+    def test_preserved_triggers_turn2_scope_brief_followup_all_three_states(self):
+        self.check_case("""
+            import time
+            from unittest.mock import patch
+            from osk import (conversation_capture, conversation_cite, conversation_state, doctor,
+                             harness, scope_memory, usage_health, worker_usage)
+
+            def make_conv(sid, session='fu-sess'):
+                path = VAULT.root / f'{sid}.jsonl'
+                rows = [
+                    {'type': 'user', 'sessionId': sid, 'uuid': f'{sid}-u1',
+                     'message': {'role': 'user', 'content': f'durable decision for {sid}'}},
+                    {'type': 'assistant', 'sessionId': sid, 'uuid': f'{sid}-a1',
+                     'message': {'role': 'assistant', 'id': f'{sid}-m1',
+                                 'content': [{'type': 'text', 'text': f'confirmed finding for {sid}'}],
+                                 'stop_reason': 'end_turn'}},
+                ]
+                path.write_text(''.join(json.dumps(r) + '\\n' for r in rows), encoding='utf-8')
+                assert conversation_capture.capture(VAULT, 'claude', sid, str(path), session, space='00_Scope/W1')['ok']
+                legacy(sid, path)
+
+            turn1_preserved = (
+                "import json, sys; "
+                "from osk import distillation; from osk.vault import Vault; "
+                "VAULT = Vault.open(); "
+                "text = sys.stdin.read(); "
+                "plan = json.loads(text.rsplit('Finish once every selected candidate has a disposition.' + chr(10), 1)[1]); "
+                "j = plan['scope_jobs'][0]; "
+                "ref = j['pending_refs'][0]; "
+                "dkey = j['key'] + ':n1'; "
+                "title = 'Preserved Node ' + j['conversation_id']; "
+                "res = distillation.create_node(VAULT, {'key': dkey, 'sources': [ref], 'hub': 'W1'}, "
+                "    title=title, summary='saved fact', body='Durable claim recorded from conversation.', "
+                "    drafter='test-model', space='00_Scope/W1'); "
+                "assert res['ok'] and res['distillation']['status'] == 'complete', res; "
+                "pkt = {'osk_reviews': {'manifest': plan['manifest'], 'domain': [], 'scope': ["
+                "    {'key': j['key'], 'outcome': 'preserved', 'reason': 'Saved durable claim.', 'targets': [{'key': dkey}]}]}}; "
+                "print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, "
+                "    'session_id': 'worker-sess-1234', 'result': json.dumps(pkt)}))"
+            )
+
+            turn2_updated = (
+                "import json, re, sys; "
+                "from osk import scope_memory; from osk.vault import Vault; "
+                "VAULT = Vault.open(); "
+                "prompt = sys.stdin.read(); "
+                "assert '[[<exact node title>]]' in prompt and 'Preserved Node conv-upd' in prompt, prompt; "
+                "items = json.loads(prompt.strip().splitlines()[-1]); "
+                "manifest = re.search(r'manifest[^a-zA-Z0-9-]+([0-9a-f-]+)', prompt).group(1); "
+                "brief = '- Next session rule: check [[Preserved Node conv-upd]] first.'; "
+                "w = scope_memory.replace(VAULT, items[0]['session'], brief, space=items[0]['space']); "
+                "assert w['ok'], w; "
+                "pkt = {'osk_scope_briefs': {'manifest': manifest, 'scope': [{"
+                "    'key': items[0]['key'], 'status': 'updated', 'reason': 'Essential next-session rule.', "
+                "    'targets': [{'text': brief}]}]}}; "
+                "print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'result': json.dumps(pkt)}))"
+            )
+
+            turn2_not_needed = (
+                "import json, re, sys; "
+                "prompt = sys.stdin.read(); "
+                "items = json.loads(prompt.strip().splitlines()[-1]); "
+                "manifest = re.search(r'manifest[^a-zA-Z0-9-]+([0-9a-f-]+)', prompt).group(1); "
+                "pkt = {'osk_scope_briefs': {'manifest': manifest, 'scope': [{"
+                "    'key': items[0]['key'], 'status': 'not_needed', "
+                "    'reason': 'Details live in the preserved node; no immediate next-session constraint.'}]}}; "
+                "print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'result': json.dumps(pkt)}))"
+            )
+
+            turn1_no_value = (
+                "import json, sys; "
+                "text = sys.stdin.read(); "
+                "plan = json.loads(text.rsplit('Finish once every selected candidate has a disposition.' + chr(10), 1)[1]); "
+                "j = plan['scope_jobs'][0]; "
+                "pkt = {'osk_reviews': {'manifest': plan['manifest'], 'domain': [], 'scope': ["
+                "    {'key': j['key'], 'outcome': 'no_value', 'reason': 'Transient chat.'}]}}; "
+                "print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, "
+                "    'session_id': 'worker-sess-9999', 'result': json.dumps(pkt)}))"
+            )
+
+            # 1) preserved -> Turn 2 updated (with [[node title]] link)
+            make_conv('conv-upd')
+            with patch.object(worker_usage, 'provider', lambda cmd: 'claude'), \\
+                 patch.object(worker_usage, 'limited', lambda *a, **k: False), \\
+                 patch.object(harness.get('claude'), 'resume_argv', lambda cmd, sid: [sys.executable, '-B', '-c', turn2_updated]):
+                r1 = growth.run(VAULT, [sys.executable, '-B', '-c', turn1_preserved], limit=1, queues={'scope_jobs'})
+            assert r1['ok'] and r1['followup']['state'] == 'applied', r1
+            assert r1['followup']['scope'][next(iter(r1['scope_outcomes']))] == 'updated', r1
+            sb1 = next(iter(r1['scope_outcomes'].values()))['review']['scope_brief']
+            assert sb1['status'] == 'updated' and '[[Preserved Node conv-upd]]' in sb1['targets'][0]['text'], sb1
+
+            # 2) preserved -> Turn 2 not_needed (explicit negative judgment recorded!)
+            make_conv('conv-neg')
+            with patch.object(worker_usage, 'provider', lambda cmd: 'claude'), \\
+                 patch.object(worker_usage, 'limited', lambda *a, **k: False), \\
+                 patch.object(harness.get('claude'), 'resume_argv', lambda cmd, sid: [sys.executable, '-B', '-c', turn2_not_needed]):
+                r2 = growth.run(VAULT, [sys.executable, '-B', '-c', turn1_preserved], limit=1, queues={'scope_jobs'})
+            assert r2['ok'] and r2['followup']['state'] == 'applied', r2
+            sb2 = next(iter(r2['scope_outcomes'].values()))['review']['scope_brief']
+            assert sb2['status'] == 'not_needed' and 'no immediate' in sb2['reason'], sb2
+
+            # 3) preserved -> non-resumable worker -> unjudged (preserved stays complete & ok!)
+            make_conv('conv-unj')
+            r3 = growth.run(VAULT, [sys.executable, '-B', '-c', turn1_preserved], limit=1, queues={'scope_jobs'})
+            assert r3['ok'] and r3['followup']['state'] == 'unjudged' and r3['followup']['skipped'], r3
+            sb3 = next(iter(r3['scope_outcomes'].values()))['review']['scope_brief']
+            assert sb3['status'] == 'unjudged' and 'not resumable' in sb3['reason'], sb3
+
+            # 4) no_value -> Turn 2 does NOT trigger at all
+            make_conv('conv-nov')
+            r4 = growth.run(VAULT, [sys.executable, '-B', '-c', turn1_no_value], limit=1, queues={'scope_jobs'})
+            assert r4['ok'] and 'followup' not in r4, r4
+
+            # 5) usage_health and doctor report all 3 post-preserved brief states cleanly
+            g = usage_health._growth(VAULT, time.time())
+            counts = g['apps']['claude']
+            assert (counts['preserved_brief_updated'], counts['preserved_brief_not_needed'], counts['preserved_brief_unjudged']) == (1, 1, 1), counts
+            items = doctor._usage_items({'growth': g, 'backup': {'state': 'unobserved'}, 'alerts': {}})
+            assert any('post-preserved briefs: 1 updated, 1 not needed, 1 unjudged' in i['detail'] for i in items), items
         """)

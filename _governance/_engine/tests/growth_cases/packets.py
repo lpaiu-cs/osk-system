@@ -712,12 +712,18 @@ class PacketCases:
 
     def test_scope_brief_outcome_and_legacy_summary_alias(self):
         self.check_case("""
+            from osk import integration
             assert 'preserved|scope_brief|no_value|deferred' in growth._SCOPE_ENTRY, growth._SCOPE_ENTRY
             assert 'scope_brief' in growth._SCOPE_PACKET, growth._SCOPE_PACKET
+            assert 'what the next session must know immediately' in integration.SCOPE_BRIEF_GUIDANCE
+            assert '[[' not in integration.SCOPE_BRIEF_GUIDANCE
             planned = {'manifest': 'm1', 'candidates': [], 'scope_jobs': [
-                {'key': 'scope:1', 'harness': 'claude', 'conversation_id': 'c1', 'through': 't1'},
-                {'key': 'scope:2', 'harness': 'claude', 'conversation_id': 'c2', 'through': 't2'},
+                {'key': 'scope:1', 'harness': 'claude', 'conversation_id': 'c1', 'through': 't1', 'pending_refs': ['native:claude/c1#u1']},
+                {'key': 'scope:2', 'harness': 'claude', 'conversation_id': 'c2', 'through': 't2', 'pending_refs': ['native:claude/c2#u1']},
             ], 'person_jobs': [{'key': 'person:1'}]}
+            rendered = growth.prompt(VAULT, {'manifest': 'm1', 'candidates': [], 'scope_jobs': planned['scope_jobs'][:1],
+                                             'organization_jobs': [], 'eviction_jobs': [], 'recheck_jobs': [], 'recheck_claim_jobs': []})
+            assert integration.SCOPE_BRIEF_GUIDANCE in rendered, rendered
             ok = growth_reviews._validate_packet({'osk_reviews': {'manifest': 'm1', 'domain': [], 'scope': [
                 {'key': 'scope:1', 'outcome': 'scope_brief', 'reason': 'brief', 'targets': [{'text': 'saved line'}]},
                 {'key': 'scope:2', 'outcome': 'summary', 'reason': 'legacy', 'targets': [{'text': 'legacy line'}]},

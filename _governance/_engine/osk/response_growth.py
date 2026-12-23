@@ -744,11 +744,13 @@ def command(vault: Vault, source: dict, executable: str, env: dict) -> list[str]
         return [executable, '--input-format', 'stream-json', '--output-format', 'stream-json',
                 '--disable-slash-commands', '--model', model, '--settings', worker_preflight.AGY_FORK_SETTINGS]
     if harness == 'codex':
-        # Only an ephemeral root fork inherits the parent's cache key (`session-id`); a persistent
-        # fork routes to its own and recomputes the parent context (2026-10: 0.99 vs 0.00).
-        return [executable, 'exec', 'fork', '--ephemeral', '--json', '--model', model,
+        # Drop --ephemeral so preserved reviews can receive a Turn-2 scope_brief follow-up on the
+        # forked child thread (parent KV-cache inheritance on persistent forks tracked separately).
+        return [executable, 'exec', 'fork', '--json', '--model', model,
                 *worker_preflight.codex_overrides(source), sid, '-']
-    return [executable, '-p', '--resume', sid, '--fork-session', '--no-session-persistence',
+    # Persist the forked Claude session briefly so preserved reviews can receive a Turn-2
+    # scope_brief follow-up; growth.run cleans up the child fork transcript after the run.
+    return [executable, '-p', '--resume', sid, '--fork-session',
             '--model', model, '--permission-mode', source['permission_mode'],
             '--output-format', 'stream-json', '--verbose', '--settings', worker_preflight.CLAUDE_FORK_SETTINGS]
 

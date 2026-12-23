@@ -9,8 +9,8 @@ from pathlib import Path
 from .base import MCP_NAME, Adapter
 
 _SEMVER = r"\d+\.\d+\.\d+(?:-[\w.]+)?"
-# 세션을 남기지 않거나 다른 세션을 이어받는 인자(`resume_argv`)
-_NOT_RESUMABLE = {"--no-session-persistence", "--resume", "-r", "--continue", "-c", "--fork-session", "--session-id"}
+# 어떤 경우에도 이을 수 없는 인자(`resume_argv`)
+_NEVER_RESUMABLE = {"--no-session-persistence", "-r", "--continue", "-c", "--session-id"}
 
 
 class Claude(Adapter):
@@ -118,9 +118,32 @@ class Claude(Adapter):
                 "--allowedTools", f"mcp__{MCP_NAME}", "--permission-mode", "dontAsk"]
 
     def resume_argv(self, argv, session):
-        # 인쇄 모드(`-p`)만 잇는다. 세션을 남기지 않거나(대화 검토 fork) 이미 다른 세션을 잇는 명령은
-        # 이을 세션이 없다.
-        if not {"-p", "--print"} & set(argv) or _NOT_RESUMABLE & set(argv):
+        # 인쇄 모드(`-p`)만 잇는다. 세션을 남기지 않거나(`--no-session-persistence`)
+        # 포크 없이 이미 다른 세션을 잇는 명령은 이을 수 없다.
+        # 영속 포크(`--resume <parent> --fork-session`, `--no-session-persistence` 없음)는
+        # 자식 세션 ID가 부모와 다를 때만 부모 `--resume`/`--fork-session`을 벗기고 자식 세션을 잇는다.
+        if not {"-p", "--print"} & set(argv) or not isinstance(session, str) or not session:
+            return None
+        if _NEVER_RESUMABLE & set(argv):
+            return None
+        if "--fork-session" in argv:
+            out, parent, i = [], None, 0
+            while i < len(argv):
+                if argv[i] == "--fork-session":
+                    i += 1
+                    continue
+                if argv[i] == "--resume":
+                    if i + 1 >= len(argv) or parent is not None:
+                        return None
+                    parent = argv[i + 1]
+                    i += 2
+                    continue
+                out.append(argv[i])
+                i += 1
+            if not parent or session == parent:
+                return None
+            return [*out, "--resume", session]
+        if "--resume" in argv:
             return None
         return [*argv, "--resume", session]
 

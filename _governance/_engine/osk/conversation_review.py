@@ -191,6 +191,39 @@ def acknowledge(vault: Vault, harness: str, conversation_id: str, through: str,
         return view
 
 
+_BRIEF_STATUSES = frozenset({"updated", "not_needed", "unjudged"})
+
+
+def record_scope_brief(vault: Vault, harness: str, conversation_id: str, through: str,
+                       status: str, reason: str, targets: list | None = None) -> dict:
+    """`preserved` 판정 뒤 후속 `scope_brief` 2단계 결과를 기록한다(부정형 `not_needed`와 미판정 `unjudged` 포함)."""
+    if status not in _BRIEF_STATUSES or not isinstance(reason, str) or not reason.strip():
+        raise ValueError("scope_brief status updated|not_needed|unjudged and nonempty reason required")
+    with conversation_state.state_lock(vault, harness, conversation_id) as p, core.mutation_lock(vault):
+        s = conversation_state.load_state(vault, p, harness, conversation_id)
+        review = next((r for r in reversed(s["reviews"])
+                       if r.get("through") == through and r.get("outcome") == "preserved"), None)
+        if review is None:
+            raise ValueError("no preserved review found for this snapshot")
+        space = s.get("space") or (f"{vault.scope}/{review['review_scope']}" if review.get("review_scope") else None)
+        if status == "updated":
+            memory = scope_memory.read(vault, None if conversation_capture.one_off(s) else s["session"], space)
+            if not isinstance(targets, list) or not targets or not all(
+                    isinstance(t, dict) and set(t) == {"text"} and isinstance(t.get("text"), str)
+                    and t["text"].strip() and t["text"] in memory["text"] for t in targets):
+                raise ValueError("scope_brief updated requires exact excerpts present in current scope_memory")
+            entry = {"status": "updated", "reason": reason.strip(), "scope": memory["scope"],
+                     "hash": memory["hash"], "targets": targets, "at": core.now_iso()}
+        else:
+            if targets:
+                raise ValueError(f"scope_brief {status} does not accept targets")
+            entry = {"status": status, "reason": reason.strip(), "scope": review.get("review_scope"),
+                     "at": core.now_iso()}
+        review["scope_brief"] = entry
+        conversation_state.save_state(p, s)
+        return entry
+
+
 def _review_state_locked(vault: Vault, s: dict, through: str) -> dict:
     snap = s["snapshots"].get(through)
     last = next((r for r in reversed(s["reviews"]) if r["through"] == through), {})
