@@ -642,6 +642,23 @@ def _cleanup_claude_fork_session(command: list[str], sid: str | None, scope_job:
         pass
 
 
+def _audit_fork_turn(vault: Vault, command: list[str], directory: Path, turn: str) -> tuple[dict | None, str | None]:
+    """Audit each fork turn before applying its packet, including unsuccessful retries."""
+    harness = worker_preflight.fork_containment_harness(command)
+    if not harness:
+        return None, None
+    containment, digest = worker_preflight.audit_run(harness, directory / "stdout.txt")
+    if containment["ok"]:
+        return containment, None
+    tools = ", ".join(containment["violations"])
+    label = "Claude" if harness == "claude" else "Antigravity"
+    msg = f"{label} {turn} invoked disallowed tool(s) without verifiable containment: {tools}"
+    # Persist the block under the shared growth lock. Repair must recheck this turn's exact stdout.
+    worker_preflight.record_containment_breach(vault, harness, None, containment["violations"], msg,
+                                               output=core.posix_rel(directory, vault.root), evidence=digest)
+    return containment, msg
+
+
 def _scope_brief_followup(vault: Vault, planned: dict, directory: Path, launch: tuple,
                           last_output: Path, ok_turn1: bool, usage: dict,
                           scope_job: dict | None) -> tuple[dict | None, dict]:
@@ -680,15 +697,8 @@ def _scope_brief_followup(vault: Vault, planned: dict, directory: Path, launch: 
     later = followup_dir / "stdout.txt"
     usage = worker_usage.with_followup(usage, later, command)
 
-    harness = worker_preflight.fork_containment_harness(command)
-    containment, digest = worker_preflight.audit_run(harness, later) if harness else (None, None)
-    if containment is not None and not containment["ok"]:
-        tools = ", ".join(containment["violations"])
-        label = "Claude" if harness == "claude" else "Antigravity"
-        msg = f"{label} follow-up invoked disallowed tool(s) without verifiable containment: {tools}"
-        worker_preflight.record_containment_breach(
-            vault, harness, None, containment["violations"], msg,
-            output=core.posix_rel(followup_dir, vault.root), evidence=digest)
+    containment, msg = _audit_fork_turn(vault, command, followup_dir, "follow-up")
+    if msg:
         res = growth_reviews.mark_scope_briefs_unjudged(vault, preserved_jobs, msg)
         return {**res, "returncode": returncode, "error": msg, "cleanup_error": cleanup_error,
                 "containment": containment, "output": core.posix_rel(followup_dir, vault.root)}, usage
@@ -707,7 +717,7 @@ def _final_reviews(vault: Vault, planned: dict, directory: Path, launch: tuple, 
     """작업자의 결과 묶음을 받는다 — `(판정, 다시 물은 기록 또는 None, 판정을 읽은 출력, 쓰임)`. 최종
     메시지가 묶음으로 읽히지 않았으면(`unreadable`) 같은 세션에 한 번 더 묻는다(#420). 묻는 것은 이을 수
     있는 명령이고 세션 id가 남았으며, 묶음 시한(`launch`의 끝 시각)이 남았고, 한도에 막히지 않았을 때다.
-    대화 검토 fork는 세션을 남기지 않아 묻지 않는다. 다시 물은 턴의 출력은 `retry/`에 따로 남고, 그 쓰임은
+    대화 검토 fork는 자식 세션만 잇는다. 다시 물은 턴의 출력은 `retry/`에 따로 남고, 그 쓰임은
     실행의 쓰임에 더한다(`worker_usage.with_retry`)."""
     command, env, cwd, deadline = launch
     output = directory / "stdout.txt"
@@ -731,8 +741,14 @@ def _final_reviews(vault: Vault, planned: dict, directory: Path, launch: tuple, 
     retry = {"reason": reason, "returncode": returncode, "error": error, "cleanup_error": cleanup_error,
              "output": core.posix_rel(retry_dir, vault.root)}
     later = retry_dir / "stdout.txt"
+    containment, msg = _audit_fork_turn(vault, command, retry_dir, "fork retry")
+    if containment is not None:
+        retry["containment"] = containment
     usage = worker_usage.with_retry(usage, later, command)
-    if returncode == 0 and error is None:
+    if msg:
+        retry["error"] = error or msg
+        reviews = {"state": "rejected", "errors": [msg]}
+    elif returncode == 0 and error is None:
         reviews = growth_reviews.apply_final_reviews(vault, later, planned)
     else:
         reviews = {**reviews, "errors": [*reviews["errors"], "re-request did not exit successfully"]}
@@ -754,16 +770,8 @@ def _finish_reviews(vault: Vault, planned: dict, directory: Path, launch: tuple,
     """Audit fork containment (#323, Antigravity agy) before applying any final review packet."""
     command = launch[0]
     output = directory / "stdout.txt"
-    harness = worker_preflight.fork_containment_harness(command)
-    containment, digest = worker_preflight.audit_run(harness, output) if harness else (None, None)
-    if containment is not None and not containment["ok"]:
-        tools = ", ".join(containment["violations"])
-        label = "Claude" if harness == "claude" else "Antigravity"
-        msg = f"{label} fork invoked disallowed tool(s) without verifiable containment: {tools}"
-        # Persist the harness-level kill switch while holding the shared growth lock (#323). It names the
-        # run so `doctor --repair` can judge the same stdout again with a later engine.
-        worker_preflight.record_containment_breach(vault, harness, None, containment["violations"], msg,
-                                                   output=core.posix_rel(directory, vault.root), evidence=digest)
+    containment, msg = _audit_fork_turn(vault, command, directory, "fork")
+    if msg:
         return {"state": "rejected", "errors": [msg]}, None, output, usage, containment, error or msg, False
     with core.mutation_lock(vault):
         needs = growth_reviews.needs_review(vault, planned, growth_ledger.ledger_records(vault),
@@ -772,6 +780,8 @@ def _finish_reviews(vault: Vault, planned: dict, directory: Path, launch: tuple,
     if needs:
         final_reviews, retry, last, usage = _final_reviews(
             vault, planned, directory, launch, returncode == 0 and error is None, usage)
+        if retry and "containment" in retry and not retry["containment"]["ok"]:
+            return final_reviews, retry, last, usage, retry["containment"], retry["error"], False
     # 작업자가 끝내지 못했고 그 까닭이 한도 거절이면 실패가 아니라 대기다(#173). Codex는 다시
     # 조회하므로 변경 잠금 밖에서 잰다.
     limited = (returncode != 0 or error is not None or final_reviews["state"] in {
@@ -1005,12 +1015,14 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
             deadline = time.monotonic() + timeout    # 결과 묶음을 다시 묻는 턴도 이 묶음 시한 안이다(#420)
             error, returncode, cleanup_error = _launch(vault, command, text, env, cwd, timeout, directory)
             usage = worker_usage.usage(directory / "stdout.txt", command, cold_first=scope_job is None)
-            final_reviews, retry, last, usage, containment, error, limited = _finish_reviews(
-                vault, planned, directory, (command, env, cwd, deadline), returncode, error, usage, scope_job)
-            turn1_ok = (returncode == 0 and error is None
-                        and (containment is None or containment.get("ok", True)))
-            fork_sid = worker_usage.session(last, command) if scope_job is not None else None
+            # 재시도가 결과를 남기지 못해도 최초 실행이 만든 자식 세션을 정리한다.
+            fork_sid = (worker_usage.session(directory / "stdout.txt", command)
+                        if scope_job is not None and "--fork-session" in command else None)
             try:
+                final_reviews, retry, last, usage, containment, error, limited = _finish_reviews(
+                    vault, planned, directory, (command, env, cwd, deadline), returncode, error, usage, scope_job)
+                turn1_ok = (returncode == 0 and error is None
+                            and (containment is None or containment.get("ok", True)))
                 followup, usage = _scope_brief_followup(
                     vault, planned, directory, (command, env, cwd, deadline), last, turn1_ok, usage, scope_job)
             finally:

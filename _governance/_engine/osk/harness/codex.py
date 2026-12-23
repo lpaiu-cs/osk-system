@@ -59,7 +59,10 @@ def review_argv(argv: list[str], layers: Iterable[dict], names: tuple[str, ...])
     if not isinstance(allowed, list) or not all(isinstance(v, str) for v in allowed):
         raise ValueError(f"{prefix}.env_vars must be a list of environment variable names")
     forward = list(dict.fromkeys([*allowed, *names]))
-    end = -1 if argv[-1] == "-" else len(argv)
+    # Keep the fork's positional pair (parent thread, stdin) together for resume_argv.
+    end = len(argv)
+    if argv[-1] == "-":
+        end -= 2 if argv[1:3] == ["exec", "fork"] and len(argv) >= 5 else 1
     return [*argv[:end], "-c", prefix + ".env_vars=" + json.dumps(forward), *argv[end:]]
 
 

@@ -277,11 +277,79 @@ class WorkerCases:
             assert 'unreadable' not in attempt('G', 'manifest')['final_reviews']
         """)
 
+    def test_claude_fork_retry_checks_its_own_output_and_cleans_up_the_child(self):
+        self.check_case("""
+            import os
+            from unittest.mock import patch
+            from osk import conversation_capture, conversation_review, integration, worker_preflight
+
+            install_v7()
+            home = VAULT.root / 'claude-home'
+            os.environ['CLAUDE_CONFIG_DIR'] = str(home)
+            folder = home / 'projects' / 'project'
+            folder.mkdir(parents=True)
+
+            def attempt(mode):
+                sid = 'parent-' + mode
+                child = 'child-' + mode
+                native = folder / (sid + '.jsonl')
+                transcript = folder / (child + '.jsonl')
+                rows = [
+                    {'type': 'user', 'sessionId': sid, 'uuid': sid + '-u', 'message': {'role': 'user', 'content': 'hi'}},
+                    {'type': 'assistant', 'sessionId': sid, 'uuid': sid + '-a', 'message': {
+                        'role': 'assistant', 'id': sid + '-m', 'stop_reason': 'end_turn',
+                        'content': [{'type': 'text', 'text': 'hello'}]}},
+                ]
+                native.write_text(''.join(json.dumps(row) + chr(10) for row in rows), encoding='utf8')
+                assert conversation_capture.capture(VAULT, 'claude', sid, str(native), 'project')['ok']
+                job = integration.prompt(VAULT, 'claude', sid, include_organization=False)
+                cmd = ['claude', '-p', '--resume', sid, '--fork-session', '--settings', worker_preflight.CLAUDE_FORK_SETTINGS]
+
+                def launch(vault, argv, text, env, cwd, timeout, directory):
+                    out = directory / 'stdout.txt'
+                    events = []
+                    if directory.name == 'retry':
+                        assert argv[-2:] == ['--resume', child] and '--fork-session' not in argv, argv
+                        if mode == 'timeout':
+                            out.write_bytes(b'')
+                            return 'timeout', 1, None
+                        if mode == 'breach':
+                            events.append({'type': 'assistant', 'message': {'content': [{'type': 'tool_use', 'name': 'Read'}]}})
+                        reply = json.dumps({'osk_reviews': {'manifest': directory.parent.name, 'domain': [],
+                            'scope': [{'key': job['key'], 'outcome': 'no_value', 'reason': 'greeting'}]}})
+                    else:
+                        transcript.write_text('temporary child', encoding='utf8')
+                        reply = 'unreadable review'
+                    events.append({'type': 'result', 'subtype': 'success', 'is_error': False,
+                                   'session_id': child, 'result': reply})
+                    out.write_text(''.join(json.dumps(row) + chr(10) for row in events), encoding='utf8')
+                    return None, 0, None
+
+                with patch.object(worker_process, 'check_command', return_value={'ok': True, 'executable': 'claude'}), \\
+                     patch.object(growth, '_launch', launch):
+                    run = growth.run(VAULT, cmd, scope_job=job, limit=1, invocation='stop_hook')
+                assert native.exists() and not transcript.exists(), mode
+                status = conversation_review.review_status(VAULT, 'claude', sid, job['through'])
+                assert (status['status'] == 'complete') == (mode == 'clean'), run
+                return run
+
+            clean = attempt('clean')
+            assert clean['ok'] and clean['retry']['state'] == 'applied', clean
+            timed = attempt('timeout')
+            assert timed['retry']['error'] == 'timeout' and not worker_preflight.containment_breach(VAULT, 'claude')
+            failed = attempt('breach')
+            assert not failed['ok'] and failed['retry']['state'] == failed['final_reviews']['state'] == 'rejected', failed
+            assert failed['containment'] == {'ok': False, 'violations': ['Read']}, failed
+            breach = worker_preflight.containment_breach(VAULT, 'claude')
+            assert breach['output'] == failed['retry']['output'], breach
+            assert breach['evidence'] == core.sha256_file(VAULT.root / breach['output'] / 'stdout.txt')
+        """)
+
     def test_codex_review_forwards_job_names_only_to_the_registered_server(self):
         self.check_case("""
             import tomllib
             from unittest.mock import patch
-            from osk import harness
+            from osk import harness, response_growth, worker_preflight
             home = VAULT.root / 'codex-home'
             home.mkdir()
             config = home / 'config.toml'
@@ -300,6 +368,14 @@ class WorkerCases:
                 names = tomllib.loads(command[-2])['mcp_servers']['osk-system']['env_vars']
                 assert set(names) == {keep,'OSK_GROWTH_WORKER','OSK_PERSON_REVIEW','OSK_PERSON_REFS','OSK_PERSON_RECHECKS'}
                 assert len(names) == 5 and command[-2] in harness.get('codex').resume_argv(command, 'same')
+            source = dict(harness='codex', conversation_id='parent-tid', model='parent-model', effort='high',
+                          approval_policy='never', sandbox_policy={'type': 'read-only'})
+            with patch.object(worker_preflight, 'preflight', return_value='codex'):
+                fork = forwarded(response_growth.command(VAULT, source, 'codex', {}))
+            assert fork[-2:] == ['parent-tid', '-'] and 'OSK_GROWTH_WORKER' in fork[-3], fork
+            codex = harness.get('codex')
+            assert codex.resume_argv(fork, 'child-tid') == ['codex', 'exec', 'resume', *fork[3:-2], 'child-tid', '-']
+            assert codex.resume_argv(fork, 'parent-tid') is None
             assert config.read_text(encoding='utf8') == text
             assert forwarded(['claude', '-p']) == ['claude', '-p']
             config.write_text('', encoding='utf8')
