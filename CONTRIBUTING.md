@@ -73,7 +73,7 @@ For release PRs, use the full [regression suite](_governance/_engine/tests/test_
 
 - **Never commit personal vault data.** `00_Scope/`, `00_Domain/`, and `00_Person/` in this repository are empty skeletons for new instances. Do not commit personal notes, `_cited/`, `_ledger/`, transcripts, or secrets.
 - **Discuss governing or large changes first.** Open an issue before submitting a PR that changes rules in the four governing documents (`Constitution.md`, `Bylaws.md`, `Mechanism.md`, `Workbench-Contract.md`) or introduces major architectural changes.
-- **Keep published documentation explicit.** Public documentation lives in `public-docs/` and is allowlisted per file in `_governance/_engine/scripts/publish-manifest.txt`. Local working drafts and audits under `/docs/` or `/audits/` are gitignored.
+- **Separate public docs from local working notes.** Public documentation lives in `public-docs/`. Local working drafts and audits under `/docs/` or `/audits/` are gitignored.
 - **Keep YAML frontmatter out of project guides.** OSK can mistake a guide starting with `---` for a knowledge node. GitHub uses frontmatter in the public repository's Markdown templates under `.github/ISSUE_TEMPLATE/`.
 - **Regular `100644` file modes only.** Release attestation (`release.json`) requires standard `100644` blobs and rejects symlinks, submodules, and executable bits (`100755`), including on newly added scripts.
 

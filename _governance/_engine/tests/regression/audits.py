@@ -325,29 +325,14 @@ def test_audit_fixes_2026_09_02():
         check("발행 매니페스트가 릴리스·회귀 수트 워크플로를 보존한다 (#41)",
               {".github/workflows/release.yml", ".github/workflows/ci.yml"}
               <= set(man["keep"]), man["keep"])
-        # ⑲-b 공개 문서 allowlist 경계 — 와일드카드 docs/·public-docs/ 매핑을 금지하고,
-        #      정본 저장소의 public-docs/ 추적 파일은 매니페스트 명시 목록과 일치해야 한다.
-        _doc_wildcards = [
-            (s, d) for s, d in man["map"]
-            if s.endswith("/") and s.rstrip("/") in ("docs", "public-docs")
-        ]
-        check("발행 매니페스트에 docs/·public-docs/ 와일드카드 MAP이 없다",
-              not _doc_wildcards, _doc_wildcards)
+        # ⑲-b 공개 문서와 비공개 작업 폴더 경계 — 발행 매니페스트는 public-docs/만 매핑하고,
+        #      정본 저장소의 로컬 작업용 /docs/·/audits/는 gitignore 및 미추적 상태를 유지한다.
+        check("발행 매니페스트가 public-docs/를 매핑하고 docs/는 매핑하지 않는다",
+              ("public-docs/", "public-docs/") in man["map"]
+              and all(s.rstrip("/") != "docs" for s, _ in man["map"]),
+              man["map"])
         _repo_root = ENGINE.parent.parent
         if (_repo_root / ".github").is_dir() and (_repo_root / ".git").exists():
-            _allowed_pub = (
-                {s for s, _ in man["map"] if s.startswith("public-docs/")}
-                | {k for k in man["keep"] if k.startswith("public-docs/")}
-            )
-            _ls_pub = subprocess.run(
-                ["git", "-C", str(_repo_root), "ls-files", "-z", "public-docs"],
-                capture_output=True, timeout=30)
-            _tracked_pub = {p for p in _ls_pub.stdout.decode("utf-8").split("\0") if p}
-            _unapproved = sorted(_tracked_pub - _allowed_pub)
-            _stale_allow = sorted(_allowed_pub - _tracked_pub)
-            check("public-docs/ 추적 파일은 모두 publish-manifest.txt에 명시 승인돼 있다",
-                  _ls_pub.returncode == 0 and not _unapproved and not _stale_allow,
-                  {"unapproved": _unapproved, "stale": _stale_allow})
             _ls_docs = subprocess.run(
                 ["git", "-C", str(_repo_root), "ls-files", "-z", "docs"],
                 capture_output=True, timeout=30)

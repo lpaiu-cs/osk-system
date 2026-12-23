@@ -20,36 +20,15 @@
 #
 # 범위를 넓히는 것은 이 파일의 개정이다. 코드를 고치지 않고 여기만 보면
 # 무엇이 나가는지 알 수 있어야 한다.
-# 공개 문서는 `public-docs/` 아래에 두고 파일 단위 allowlist로만 허용한다
-# (와일드카드 `MAP public-docs/ -> public-docs/` 금지, 로컬 작업용 `/docs/`는 `.gitignore`).
+# 공개 문서는 `public-docs/` 아래에 두고, 로컬 작업 문서(`/docs/`·`/audits/`)는
+# `.gitignore`로 분리한다.
 
 # ── 발행 대상 ───────────────────────────────────────────────
 # 통치 문서·사료와 엔진 구현.
 MAP  _governance/ -> _governance/
 
-# 운용 공개 문서 (파일 단위 명시적 allowlist — 새 문서 공개 시 여기에 추가한다).
-MAP  public-docs/FORMAT.md -> public-docs/FORMAT.md
-MAP  public-docs/GETTING-STARTED.ko.md -> public-docs/GETTING-STARTED.ko.md
-MAP  public-docs/GETTING-STARTED.md -> public-docs/GETTING-STARTED.md
-MAP  public-docs/GOVERNANCE-SUMMARY.md -> public-docs/GOVERNANCE-SUMMARY.md
-MAP  public-docs/GROWTH-INTEGRITY.md -> public-docs/GROWTH-INTEGRITY.md
-MAP  public-docs/INSTALL-AGENT.md -> public-docs/INSTALL-AGENT.md
-MAP  public-docs/OPERATE-AGENT.md -> public-docs/OPERATE-AGENT.md
-MAP  public-docs/OPERATING.md -> public-docs/OPERATING.md
-MAP  public-docs/SETUP.md -> public-docs/SETUP.md
-MAP  public-docs/UPGRADING.ko.md -> public-docs/UPGRADING.ko.md
-MAP  public-docs/UPGRADING.md -> public-docs/UPGRADING.md
-MAP  public-docs/WINDOWS-SHELL.md -> public-docs/WINDOWS-SHELL.md
-MAP  public-docs/growth-status.md -> public-docs/growth-status.md
-MAP  public-docs/person-review-design.md -> public-docs/person-review-design.md
-MAP  public-docs/person-review.md -> public-docs/person-review.md
-MAP  public-docs/person-search.md -> public-docs/person-search.md
-MAP  public-docs/person-synthesis.md -> public-docs/person-synthesis.md
-MAP  public-docs/raw-storage-migration.md -> public-docs/raw-storage-migration.md
-MAP  public-docs/response-growth.md -> public-docs/response-growth.md
-MAP  public-docs/space-layout-migration.md -> public-docs/space-layout-migration.md
-
-# MCP 설정 예시.
+# 공개 문서와 MCP 설정 예시.
+MAP  public-docs/ -> public-docs/
 MAP  .mcp.json.example -> .mcp.json.example
 # 대장 병합 규칙 — 다기기 인스턴스의 union merge (Mechanism §3 1항)
 MAP  .gitattributes -> .gitattributes
@@ -58,21 +37,13 @@ MAP  osk-cli.cmd -> osk-cli.cmd
 MAP  osk-cli.sh -> osk-cli.sh
 
 # ── 공개에만 사는 것 ────────────────────────────────────────
-# 사설에 원본이 없거나 정본 저장소(GitHub)에만 두는 파일 — 인스턴스 배포에서는 제외된다.
+# 사설에 원본이 없으므로 사상 대상이 아니다. 매니페스트가 "없는 것은 지운다"를
+# 원칙으로 삼으므로, 지우지 않을 것은 여기에 명시해야 한다.
 KEEP LICENSE
 KEEP .gitignore
 KEEP README.md
 KEEP README.ko.md
 KEEP README.zh-CN.md
-# 정본 저장소 전용 공개 문서·README 이미지 (인스턴스 vault에는 복제하지 않는다).
-KEEP public-docs/CODE-STANDARD.md
-KEEP public-docs/performance-index.md
-KEEP public-docs/recheck-thesis-gate.md
-KEEP public-docs/v6-roadmap.md
-KEEP public-docs/v6.0-milestones.md
-KEEP public-docs/assets/readme/hero.svg
-KEEP public-docs/assets/readme/obsidian-graph.png
-KEEP public-docs/assets/readme/obsidian-note-local-graph.png
 # 비준증빙과 릴리스 워크플로는 **정본에서 만들어져 정본에 산다**(Mechanism
 # §1-2 2항). 사설에 원본이 없으니 MAP 대상이 아닌데, KEEP에도 없으면 "없는 것은
 # 지운다"에 걸려 발행이 그 둘을 지우고 커밋한다 — 비준증빙이 HEAD에서 사라진다.
