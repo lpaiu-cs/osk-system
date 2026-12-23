@@ -345,12 +345,16 @@ class GrowthStatusTests(unittest.TestCase):
                     ('unchanged',None),('updated',None),('updated',rechecks.CARRIED)]
             rows=[{'rid':str(n),'at':AT,'result':result,'reason':reason}
                   for n,(result,reason) in enumerate(values)]
+            # Evidence a rename only respelled was not judged either.
+            judged=[('unchanged',rechecks.CARRIED),('unchanged','wording'),('changed','scope')]
+            rows += [{'rid':'c'+str(n),'kind':'claim','at':AT,'result':result,'reason':reason}
+                     for n,(result,reason) in enumerate(judged)]
             rows += [{'rid':'unclocked','result':'updated'},
                      {'rid':'boundary','result':'updated','at':END}]
             out=S._recheck_history(rows,S._time(START),S._time(END))
-            assert out['by_category']=={'baseline':1,'binding':1,'carried':2,
+            assert out['by_category']=={'baseline':1,'binding':1,'carried':3,'claim_unchanged':1,'claim_changed':1,
                                        'explicit_unchanged':1,'explicit_updated':1},out
-            assert out['records']==6 and out['outside_window']==1,out
+            assert out['records']==9 and out['outside_window']==1,out
             assert out['unknown_time']==['unclocked'],out
         ''')
 
