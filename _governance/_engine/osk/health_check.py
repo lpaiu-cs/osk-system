@@ -229,7 +229,7 @@ def session_notice(vault: Vault, screen: bool = True) -> tuple[str, str, dict | 
         return f"{user}\nAfter relaying the check, record delivery with `{cmd}`. Do not repair without a request.", "", issues
     told = " The same notice was shown to the user." if news else ""
     agent = (f"[osk check — validation failures: {total} · {parts} · checked at {when}]{told} See “Check "
-             f"the vault” in `{vault.root / 'docs' / 'OPERATE-AGENT.md'}` for repair instructions. "
+             f"the vault” in `{vault.root / 'public-docs' / 'OPERATE-AGENT.md'}` for repair instructions. "
              f"{_fix_hint(state.get('failures', {}))} Only make repairs at the user’s request. Continue the main "
              "task.")
     if operations:
@@ -273,4 +273,4 @@ def surface(vault: Vault) -> dict | None:
     return {"verdict": state.get("verdict"), "failures": failures,
             "measured": _said(state)[1] if state.get("at") is not None else None,
             "measurement": _status(state, time.time()), "alerts": state.get("usage", {}).get("alerts", {}),
-            "how": f"See “Check the vault” in docs/OPERATE-AGENT.md. {hint} Only make repairs at the user’s request."}
+            "how": f"See “Check the vault” in public-docs/OPERATE-AGENT.md. {hint} Only make repairs at the user’s request."}

@@ -100,8 +100,8 @@ PYTHONPATH=_governance/_engine .venv/bin/python -m osk.cli approve "00_Person/De
 `_ledger/rechecks.jsonl`에 남기며, `overview`·`osk rechecks`·검증기에서 상태를 본다.
 정기 성장 실행과 대화 검토 fork가 후보를 처리하며, 수정이 다음 참조 노드의
 수정까지 요하면 사용자 검토로 올린다. 본문 Link는 재검토 전파에 포함하지 않는다.
-상태·기준선·완료 절차는 [FORMAT §4.10](../../docs/FORMAT.md#410-rechecks)과
-[SETUP](../../docs/SETUP.md)을 따른다.
+상태·기준선·완료 절차는 [FORMAT §4.10](../../public-docs/FORMAT.md#410-rechecks)과
+[SETUP](../../public-docs/SETUP.md)을 따른다.
 
 ## 미구현 (후속 개정 대상)
 

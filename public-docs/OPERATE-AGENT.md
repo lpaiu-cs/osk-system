@@ -109,7 +109,8 @@ the commands below. **An apply command may change files on its first run.**
 2. **Read the release notes** at
    `https://github.com/lpaiu-cs/osk-system/releases/tag/<version>`, and the
    section for that version in that release's own upgrade notes,
-   `https://github.com/lpaiu-cs/osk-system/blob/<version>/docs/UPGRADING.md`.
+   `https://github.com/lpaiu-cs/osk-system/blob/<version>/public-docs/UPGRADING.md`
+   (or `docs/UPGRADING.md` on releases up to `v7.0.1`).
    This vault's [UPGRADING](UPGRADING.md) is still the old version's until step
    5 applies the update, so it has no section for the version you are going to.
    Read it every time, not only for a new major version: a minor version can

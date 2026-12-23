@@ -325,6 +325,39 @@ def test_audit_fixes_2026_09_02():
         check("발행 매니페스트가 릴리스·회귀 수트 워크플로를 보존한다 (#41)",
               {".github/workflows/release.yml", ".github/workflows/ci.yml"}
               <= set(man["keep"]), man["keep"])
+        # ⑲-b 공개 문서 allowlist 경계 — 와일드카드 docs/·public-docs/ 매핑을 금지하고,
+        #      정본 저장소의 public-docs/ 추적 파일은 매니페스트 명시 목록과 일치해야 한다.
+        _doc_wildcards = [
+            (s, d) for s, d in man["map"]
+            if s.endswith("/") and s.rstrip("/") in ("docs", "public-docs")
+        ]
+        check("발행 매니페스트에 docs/·public-docs/ 와일드카드 MAP이 없다",
+              not _doc_wildcards, _doc_wildcards)
+        _repo_root = ENGINE.parent.parent
+        if (_repo_root / ".github").is_dir() and (_repo_root / ".git").exists():
+            _allowed_pub = (
+                {s for s, _ in man["map"] if s.startswith("public-docs/")}
+                | {k for k in man["keep"] if k.startswith("public-docs/")}
+            )
+            _ls_pub = subprocess.run(
+                ["git", "-C", str(_repo_root), "ls-files", "-z", "public-docs"],
+                capture_output=True, timeout=30)
+            _tracked_pub = {p for p in _ls_pub.stdout.decode("utf-8").split("\0") if p}
+            _unapproved = sorted(_tracked_pub - _allowed_pub)
+            _stale_allow = sorted(_allowed_pub - _tracked_pub)
+            check("public-docs/ 추적 파일은 모두 publish-manifest.txt에 명시 승인돼 있다",
+                  _ls_pub.returncode == 0 and not _unapproved and not _stale_allow,
+                  {"unapproved": _unapproved, "stale": _stale_allow})
+            _ls_docs = subprocess.run(
+                ["git", "-C", str(_repo_root), "ls-files", "-z", "docs"],
+                capture_output=True, timeout=30)
+            _tracked_docs = [p for p in _ls_docs.stdout.decode("utf-8").split("\0") if p]
+            check("비공개 작업용 docs/ 아래에 git 추적 파일이 없다",
+                  _ls_docs.returncode == 0 and not _tracked_docs, _tracked_docs)
+            _gi_lines = {ln.strip() for ln in (_repo_root / ".gitignore").read_text(
+                encoding="utf-8").splitlines()}
+            check(".gitignore가 /docs/와 /audits/를 배제한다",
+                  {"/docs/", "/audits/"} <= _gi_lines, sorted(_gi_lines))
 
         # ⑳ 엔진과 **독립된** 복구 부트스트랩도 롤백을 끝낸다 (#24)
         #    되돌리면 — `scripts/recover.py`의 `_fsync_file`을 읽기 전용 핸들로
@@ -589,7 +622,7 @@ def test_governance_amend_secrets_and_region():
         #    세우고 실측한다: 문서대로면 무변, 구판 명령(`--renormalize .`)이면
         #    과거 기록의 blob이 LF→CRLF로 소급 수정된다.
         #    명령을 **문서에서 읽어** 쓰므로 문서가 되돌아가면 여기서 실패한다.
-        setup = (ENGINE.parent.parent / "docs/SETUP.md").read_text(
+        setup = (ENGINE.parent.parent / "public-docs/SETUP.md").read_text(
             encoding="utf-8")
         cmds = [l.strip() for l in setup.splitlines()
                 if l.strip().startswith("git add --renormalize")]

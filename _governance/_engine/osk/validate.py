@@ -439,9 +439,9 @@ CHECKS = (
     ("Consistency check (no conflict candidates)", lambda s: conflict_candidates(s.idx)),
     ("External interface contract (tool list and prohibition on exposing authority operations)", _surface_contract),
     ("Interface lint (schema validity and usage guidance)", _surface_lint),
-    # 15b. 운용 안내문(docs/SETUP.md) ↔ 규범·파서. 문서 표류는 조용하다 — 검증기가 문서를 보지 않으면
+    # 15b. 운용 안내문(public-docs/SETUP.md) ↔ 규범·파서. 문서 표류는 조용하다 — 검증기가 문서를 보지 않으면
     #      감사로만 드러나고, 그 사이 새 세션이 안내문을 먼저 읽고 시작한다(감사 2026-09-02: 도구 수·이름·
-    #      CLI 표). 인스턴스에 `docs/`가 없으면 빈 목록이라 자연히 통과한다.
+    #      CLI 표). 인스턴스에 `public-docs/`가 없으면 빈 목록이라 자연히 통과한다.
     ("Setup guide cross-check (tool list and CLI table)", lambda s: setup_doc_drift(s.vault)),
     ("Cluster hub nodes", _cluster_overview),
     ("Evidence section", _evidence_section),
@@ -961,7 +961,7 @@ def cli_commands() -> tuple[set[str], set[str]]:
 
 
 def setup_doc_drift(vault: Vault) -> list[str]:
-    """운용 안내문(`docs/SETUP.md`)이 규범·구현과 어긋나는가.
+    """운용 안내문(`public-docs/SETUP.md`)이 규범·구현과 어긋나는가.
 
     표류는 코드에서만 나는 것이 아니다. 감사 2026-09-02이 찾은 한 무리는
     **안내문이 없어진 제도를 가르치는 것**이었다 — 도구를 열한 종이라 세고,
@@ -974,12 +974,12 @@ def setup_doc_drift(vault: Vault) -> list[str]:
     `surface_lint`가 이미 규범↔등록부를 잇고 있으니 여기서 안내문↔규범·파서를
     이으면 셋이 한 삼각형으로 묶인다.
 
-    안내문을 읽지 못하면 빈 목록을 돌려준다 — 인스턴스에는 `docs/`가 없을 수
+    안내문을 읽지 못하면 빈 목록을 돌려준다 — 인스턴스에는 `public-docs/`가 없을 수
     있고, 없는 것을 결함으로 세면 그 vault는 영영 FAIL이다(§6-2 검사와 같은
     '검사 불성립' 관례)."""
     import re as _re
     try:
-        text = (vault.root / "docs/SETUP.md").read_text(encoding="utf-8")
+        text = (vault.root / "public-docs/SETUP.md").read_text(encoding="utf-8")
     except OSError:
         return []
     errs, declared = [], declared_tools(vault)

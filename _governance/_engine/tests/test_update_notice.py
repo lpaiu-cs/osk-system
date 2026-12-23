@@ -450,7 +450,7 @@ assert not any(i['check'] == 'Sync Daemon' for i in doctor._engine(VAULT, {'runs
 sync_daemon._record(root, '전송 보류 — setup이 확인해 적은 전송 대상이 없다(로컬 커밋만)')
 told = start('sync-held')
 text = told['hookSpecificOutput']['additionalContext']
-assert '[osk sync has stalled — 전송 보류' in text and str(root / 'docs' / 'OPERATE-AGENT.md') in text, text
+assert '[osk sync has stalled — 전송 보류' in text and str(root / 'public-docs' / 'OPERATE-AGENT.md') in text, text
 assert 'Check OSK backup' in told['systemMessage'] and '전송 보류' not in told['systemMessage'], told
 item = {i['check']: i for i in doctor._engine(VAULT, {'runs': {}})}['Sync Daemon']
 assert item['level'] == 'warn' and 'setup.py --sync' in item['fix'], item

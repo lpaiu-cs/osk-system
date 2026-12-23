@@ -4,14 +4,14 @@ Thank you for your interest in contributing to `osk-system`.
 
 Write issues and pull requests in English or Korean. Edit the Markdown freely, keeping headings in English and removing sections that don't apply.
 
-The four governing documents under `_governance/` are maintained in Korean. See the [English summary](docs/GOVERNANCE-SUMMARY.md) and the [guide to the file format](docs/FORMAT.md) for background.
+The four governing documents under `_governance/` are maintained in Korean. See the [English summary](public-docs/GOVERNANCE-SUMMARY.md) and the [guide to the file format](public-docs/FORMAT.md) for background.
 
 ## Ways to Contribute
 
 - **[Report a bug](https://github.com/lpaiu-cs/osk-system/issues/new?template=bug_report.md)** by describing the symptoms. Add steps to reproduce if you know them.
 - **[Open a detailed issue](https://github.com/lpaiu-cs/osk-system/issues/new?template=issue.md)** to share an investigation and its scope. Include the root cause only if you know it.
 - **[Propose a feature](https://github.com/lpaiu-cs/osk-system/issues/new?template=feature_request.md)** by describing the problem you want to solve.
-- **Improve documentation or translations** for `README` and `docs/` guides (excluding `_governance/` governing documents).
+- **Improve documentation or translations** for `README` and `public-docs/` guides (excluding `_governance/` governing documents).
 - **Submit code fixes or harness adapters** via pull request.
 
 Use `[Area] Summary` for issue titles, for example `[Search] Exact matches are missing`. For small documentation fixes, a blank issue or a direct PR is fine.
@@ -19,13 +19,13 @@ Keep vulnerability details private. See [SECURITY.md](SECURITY.md).
 
 ## Engine Changes
 
-Follow the [engine code standard](docs/CODE-STANDARD.md) (in Korean) and nearby conventions that agree with it. Keep the code clear and maintainable as you apply these rules.
+Follow the [engine code standard](public-docs/CODE-STANDARD.md) (in Korean) and nearby conventions that agree with it. Keep the code clear and maintainable as you apply these rules.
 
 Fix problems where they originate. Check other callers and existing data before removing a workaround. Share code when callers rely on the same rule. When behavior, names or call relationships change, update or remove stale comments in the affected functions and their callers.
 
 ## Development Setup
 
-Install **Python 3.11+** and **Git**. See [docs/SETUP.md](docs/SETUP.md) for platform details.
+Install **Python 3.11+** and **Git**. See [public-docs/SETUP.md](public-docs/SETUP.md) for platform details.
 
 **macOS / Linux:**
 
@@ -67,12 +67,13 @@ During development, run only the relevant test modules, **each in its own Python
 - Run [test_architecture.py](_governance/_engine/tests/test_architecture.py) for engine code changes. Register new modules in `LAYERS` first.
 - When moving or refactoring engine code, or changing MCP tools or `osk` CLI options, run [test_surface_snapshot.py](_governance/_engine/tests/test_surface_snapshot.py).
 
-For release PRs, use the full [regression suite](_governance/_engine/tests/test_regression.py). See [release verification](docs/SETUP.md#정본-릴리스와-갱신) and the [CI workflow](.github/workflows/ci.yml) for the current platform and upgrade checks.
+For release PRs, use the full [regression suite](_governance/_engine/tests/test_regression.py). See [release verification](public-docs/SETUP.md#정본-릴리스와-갱신) and the [CI workflow](.github/workflows/ci.yml) for the current platform and upgrade checks.
 
 ## Repository Conventions
 
 - **Never commit personal vault data.** `00_Scope/`, `00_Domain/`, and `00_Person/` in this repository are empty skeletons for new instances. Do not commit personal notes, `_cited/`, `_ledger/`, transcripts, or secrets.
 - **Discuss governing or large changes first.** Open an issue before submitting a PR that changes rules in the four governing documents (`Constitution.md`, `Bylaws.md`, `Mechanism.md`, `Workbench-Contract.md`) or introduces major architectural changes.
+- **Keep published documentation explicit.** Public documentation lives in `public-docs/` and is allowlisted per file in `_governance/_engine/scripts/publish-manifest.txt`. Local working drafts and audits under `/docs/` or `/audits/` are gitignored.
 - **Keep YAML frontmatter out of project guides.** OSK can mistake a guide starting with `---` for a knowledge node. GitHub uses frontmatter in the public repository's Markdown templates under `.github/ISSUE_TEMPLATE/`.
 - **Regular `100644` file modes only.** Release attestation (`release.json`) requires standard `100644` blobs and rejects symlinks, submodules, and executable bits (`100755`), including on newly added scripts.
 

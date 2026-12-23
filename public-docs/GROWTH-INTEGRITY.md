@@ -14,14 +14,14 @@
 ```powershell
 $env:OSK_VAULT_ROOT = (Get-Location).Path
 $env:PYTHONPATH = '_governance/_engine'
-& .venv/Scripts/python.exe -m osk.cli organization plan --scope Arel-Wars-2
-& .venv/Scripts/python.exe -m osk.cli organization plan --scope Arel-Wars-2 --preview
+& .venv/Scripts/python.exe -m osk.cli organization plan --scope <scope>
+& .venv/Scripts/python.exe -m osk.cli organization plan --scope <scope> --preview
 ```
 
 `plan`은 최초 선택 key를 보존한다. 실제 MCP 쓰기·이동 후 `--preview`로 현재 snapshot을 읽고 아래 형태의 UTF-8 JSON을 같은 실행 문맥의 `organization review`에 stdin으로 보낸다. 훅 안내에는 절대경로를 결속한 실행 명령도 제공한다.
 
 ```json
-{"key":"<처음 선택한 key>","scope":"Arel-Wars-2","outcome":"complete","reason":"본문을 읽고 현재 갈래를 유지한 이유","after":"<마지막으로 읽은 snapshot>","intentional":[]}
+{"key":"<처음 선택한 key>","scope":"<scope>","outcome":"complete","reason":"본문을 읽고 현재 갈래를 유지한 이유","after":"<마지막으로 읽은 snapshot>","intentional":[]}
 ```
 
 완료는 현재 snapshot, 선택된 ID의 잔존, 비어 있지 않은 지식 본문, 지역 허브의 구성원·하위 허브 연결, 남은 이동과 참조를 검사한다. 상위 허브가 분화된 구성원을 계속 직접 나열하면 재검토한다. 일반 노드의 교차 Link는 막지 않는다. 질문 또는 의도된 원료 Link는 `{id,relation:'Link',ref,reason}` 단위로 유지할 수 있으나 PE 미해석은 예외로 닫지 않는다.

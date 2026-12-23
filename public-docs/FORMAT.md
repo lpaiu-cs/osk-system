@@ -51,7 +51,7 @@ A vault is one self-contained directory tree, normally a Git repository
 | `_governance/_engine/` | the engine, sync tools and test suite | no |
 | `_sources/` | shared source material such as images and PDFs | no |
 | `.osk/` | device-owned configuration, update transactions and run outputs (section 7) | no |
-| any other top-level directory (`docs/`, …) | support files | no |
+| any other top-level directory (`public-docs/`, …) | support files | no |
 
 (Mechanism §1 2 and §1 4.)
 
@@ -100,7 +100,7 @@ follow the node contract, are never written through the MCP surface, and do
 not count in search or centrality (Mechanism §1 4).
 
 Outside the node compartments, a Markdown file whose first line is `---` is a
-layout violation: `_sources/`, `_ledger/`, the Workbench root, `docs/` and the
+layout violation: `_sources/`, `_ledger/`, the Workbench root, `public-docs/` and the
 engine directory never contain node-shaped files. Directories at the vault
 root whose names begin with `.` (`.git`, `.obsidian`, …) are not scanned.
 

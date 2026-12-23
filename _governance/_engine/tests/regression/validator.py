@@ -534,7 +534,7 @@ def test_setup_doc_drift():
     lab = Path(tempfile.mkdtemp(prefix="osk-setupdoc-"))
     try:
         (lab / "_governance").mkdir()
-        (lab / "docs").mkdir()
+        (lab / "public-docs").mkdir()
         tools = ["overview", "search", "read_node", "scope_memory"]
         (lab / "_governance/Mechanism.md").write_bytes(
             ("## §6-2 외부 표면" + chr(10) * 2 + "```" + chr(10)
@@ -556,7 +556,7 @@ def test_setup_doc_drift():
                     + "| 명령 | 하는 일 |" + chr(10)
                     + "|---|---|" + chr(10)
                     + cli_rows + chr(10) * 2 + "끝." + chr(10))
-            (lab / "docs/SETUP.md").write_bytes(body.encode("utf-8"))
+            (lab / "public-docs/SETUP.md").write_bytes(body.encode("utf-8"))
 
         def _drift():
             return validate.setup_doc_drift(_vault_at(lab))
@@ -613,15 +613,15 @@ def test_setup_doc_drift():
         #       안내문을 다시 쓰다 표 머리글이 바뀌는 순간 파서↔안내문 보장을
         #       통째로 잃었다 — 그 뒤로는 명령을 더하든 지우든 아무 말이 없다.
         #       도구 목록 갈래가 '문단을 찾지 못했다'를 내는 것과 같아야 한다.
-        body = (lab / "docs/SETUP.md").read_text(encoding="utf-8")
-        (lab / "docs/SETUP.md").write_bytes(
+        body = (lab / "public-docs/SETUP.md").read_text(encoding="utf-8")
+        (lab / "public-docs/SETUP.md").write_bytes(
             body.replace("| 명령 | 하는 일 |", "| CLI 명령 | 설명 |")
             .encode("utf-8"))
         e = _drift()
         check("CLI 표 머리글이 바뀌면 검사 불성립을 보고한다 (#42)",
               any("Could not find the CLI table" in x for x in e), e)
         #       표를 통째로 지운 경우 — 머리글 자체가 없다
-        (lab / "docs/SETUP.md").write_bytes(
+        (lab / "public-docs/SETUP.md").write_bytes(
             ("## MCP 서버" + chr(10) * 2
              + "도구는 넷이며 그 목록의 정본은 Mechanism §6-2 7항이다 —"
              + chr(10) + full + chr(10) * 2 + "끝." + chr(10)).encode("utf-8"))
@@ -631,7 +631,7 @@ def test_setup_doc_drift():
 
         #       도구 목록 문단도 같다 — 그 문단을 찾는 문장이 바뀌면 조용히
         #       넘어가는 대신 불성립을 말해야, 목록 표류가 계속 잡힌다.
-        (lab / "docs/SETUP.md").write_bytes(
+        (lab / "public-docs/SETUP.md").write_bytes(
             ("## MCP 서버" + chr(10) * 2
              + "도구는 넷이며 목록은 아래와 같다 —" + chr(10)   # 정본 문장이 바뀌었다
              + full + chr(10) * 2
@@ -658,11 +658,11 @@ def test_setup_doc_drift():
 
     #    ⑩ **이 저장소 자신의** 안내문이 지금 규범·파서와 같다.
     #       위 아홉은 검사가 도는지를 보고, 이것이 실제 표류를 막는 자리다.
-    #       `ROOT`는 mini-vault라 `docs/`가 없다 — 그대로 부르면 빈 목록이
+    #       `ROOT`는 mini-vault라 `public-docs/`가 없다 — 그대로 부르면 빈 목록이
     #       돌아와 **무엇을 지워도 통과한다**(첫 판이 그래서 뮤턴트를 살렸다).
     repo = ENGINE.parent.parent
-    if not (repo / "docs/SETUP.md").is_file():
-        skip("이 저장소의 안내문 대조 (#42)", "docs/SETUP.md 부재 — 인스턴스다")
+    if not (repo / "public-docs/SETUP.md").is_file():
+        skip("이 저장소의 안내문 대조 (#42)", "public-docs/SETUP.md 부재 — 인스턴스다")
     else:
         real = validate.setup_doc_drift(_vault_at(repo))
         check("이 저장소의 안내문이 규범·파서와 어긋나지 않는다 (#42)",
@@ -694,7 +694,7 @@ def test_documented_one_liners():
       · 틀린 호출을 맞다고 보면 → 대조군 단언 둘이 실패"""
     import re
     repo = ENGINE.parent.parent
-    files = [*sorted(repo.glob("*.md")), *sorted((repo / "docs").rglob("*.md")), *sorted((repo / "_governance").glob("*.md"))]
+    files = [*sorted(repo.glob("*.md")), *sorted((repo / "public-docs").rglob("*.md")), *sorted((repo / "_governance").glob("*.md"))]
     found = [(p.relative_to(repo).as_posix(), m.group(2)) for p in files if p.is_file()
              for m in re.finditer(r"""(?:python[\w.]*|py)(?: -\w+)* -c (["'])(.*\bosk\b.*)\1""",
                                   p.read_text(encoding="utf-8"))]

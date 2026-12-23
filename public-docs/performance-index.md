@@ -82,8 +82,8 @@ Windows에서 엔진 의존성이 설치된 Python을 사용한다. 두 checkout
 합성 fixture를 새 경로에 만들며 운영 vault에 `--mutate`를 사용하지 않는다.
 
 ```powershell
-py -3.11 benchmarks/bench_index.py fixture --root E:/tmp/osk-perf-5000 --nodes 5000
-py -3.11 benchmarks/paired_index.py --before E:/path/to/baseline/_governance/_engine --after E:/path/to/patch/_governance/_engine --root E:/tmp/osk-perf-5000 --output paired-5000.jsonl --repeat 5 --warm 25
+py -3.11 benchmarks/bench_index.py fixture --root <temp-dir>/osk-perf-5000 --nodes 5000
+py -3.11 benchmarks/paired_index.py --before <baseline-dir>/_governance/_engine --after <patch-dir>/_governance/_engine --root <temp-dir>/osk-perf-5000 --output paired-5000.jsonl --repeat 5 --warm 25
 py -3.11 _governance/_engine/tests/test_regression.py
 ```
 

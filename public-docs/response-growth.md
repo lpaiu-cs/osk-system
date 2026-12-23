@@ -165,105 +165,23 @@ not a missing dialogue round. User turns without a response still remain pending
 Native lookup errors remain visible, but rounds an older engine stored in raw remain in
 both the review inventory and the scheduled catch-up queue.
 
-## Cache experiments (2026-09-21)
-
-Successful probes used verified ChatGPT or Claude Max subscription CLI authentication. Probe
-prompts requested one fixed answer and prohibited tools and writes. These are transport
-experiments, not evidence of autonomous distillation or downstream reuse.
-
-| Source and child | Child input | Cached child input | Fraction |
-| --- | ---: | ---: | ---: |
-| Sol CLI → same-model CLI fork | 25,261 | 24,960 | 98.81% |
-| Astra CLI → same-model CLI fork | 26,119 | 25,856 | 98.99% |
-| Existing Codex app → CLI fork | 185,881 | 0 | 0% |
-| Existing app → local app-server fork, inherited permissions | 222,087 | 0 | 0% |
-| Existing app → app-server fork, observed app host/tool flags matched | 125,162 | 0 | 0% |
-| Claude Max Opus 5 CLI → same-model CLI fork | 38,685 | 38,558 | 99.67% |
-
-The last two probes used `thread/tokenUsage/updated.tokenUsage.last`, so inherited
-parent totals were not counted as worker usage. CLI fork `turn.completed.usage` is
-cumulative: the frozen parent baseline was subtracted for the first two rows.
-The live app probes occurred during an active turn; they do not isolate every cause of
-the cache miss. Matching the model/version and the observed host flags did not establish
-app-to-worker cache reuse. Further large, unconditioned retries are not justified.
-These active-turn results are superseded for the tested Desktop Sol path by the
-post-Stop control below. CLI→CLI evidence alone does not prove Desktop→CLI reuse.
-Codex used 0.155.0-alpha.9.2; Claude used 2.1.251.
-
-### Actual Desktop post-Stop control
-
-Superseded for Codex 0.162 and later: see
-[Codex Desktop sources no longer fork](#codex-desktop-sources-no-longer-fork-2026-10).
-
-One temporary task was forked through the Codex app and asked to return a fixed marker
-without tools or writes. Its actual model was `gpt-5.6-sol`. After its native final Stop,
-three ephemeral CLI workers used that same unchanged source and actual model:
-
-The [measurement record](response-growth-cache-evidence.json) contains the counters
-and protocol without private dialogue or native conversation identifiers.
-
-| Worker configuration | Child input | Cached child input | Fraction |
-| --- | ---: | ---: | ---: |
-| App host/tool definitions preserved | 210,515 | 207,872 | 98.74% |
-| Default CLI configuration, same stopped parent | 202,376 | 0 | 0% |
-| Final implementation, automatic Desktop detection | 210,515 | 210,304 | 99.90% |
-
-The first matched fork establishes reuse after an actual Desktop Stop. The higher
-repeat result can also reuse the earlier worker's identical fixed prompt; it is not
-an independent parent-reuse measurement. Each worker emitted one completed answer,
-used no tools, and retained the frozen parent usage baseline. Parent cumulative usage
-was subtracted, and the source remained unchanged throughout each worker.
-
-A local request-rendering check, rejected before provider inference, confirmed that
-default CLI and app-host forks send different tool definitions at the start of the
-request. The runner now preserves `features.code_mode_host` and the bundled
-`codex_app` MCP tool definitions for Desktop sources. Waiting for Stop alone does not
-repair that prefix difference: the default control still missed while the source was
-warm. The historical active-turn misses additionally contained incomplete-history
-warnings; these experiments do not attribute all earlier misses to one cause.
-
-The temporary Desktop task was archived. Worker forks were ephemeral. This validates
-the tested Desktop Sol transport, not all models/versions, Claude Desktop, autonomous
-growth, or a cache lifetime guarantee. No automatic instance activation was performed.
-
-Ephemeral child metadata reported no persistent path, and checks found no corresponding
-rollout files. The sampled app task listing contained no experiment children. The listing
-was bounded; that is not an exhaustive UI audit. Claude's fork produced a new child ID
-but no native child transcript was found.
-
-The initial Claude probe failed with `Credit balance is too low` and zero tokens.
-No further inference ran until CLI auth reported `authMethod=claude.ai` and
-`subscriptionType=max`. The successful parent wrote 38,558 tokens with
-`ephemeral_1h_input_tokens`; the child read those tokens and wrote 125 new one-hour
-cache tokens, plus two uncached input tokens. CLI `costUSD`/`costBasis=list` is a list-price
-estimate, not evidence of API charges. Desktop browser login alone does not verify a
-separate CLI's subscription. Never extract Desktop credentials or fall back to API billing.
-
 ## Codex Desktop sources no longer fork (2026-10)
 
-From 2026-10-07 to 10-17 all 12 Codex Desktop forks recomputed the parent context on their first
-request. Across them, uncached input ≈ 1414·requests + 1.20·parent context − 7986 (least
-squares, n=12). A fork that continued the parent's cache would have a parent coefficient near 0.
-Misses were 2.52M of the 2.93M uncached input tokens.
+In Codex 0.162 and later, Codex Desktop forks recompute the parent context on their first
+request rather than continuing the parent's prompt cache.
 
 Codex 0.162 sends each request's tool definitions as the first input item (`additional_tools`),
-before the base instructions and the history. A fork's first request was captured at a local
-endpoint and rejected before inference. Both `exec fork` and an `app-server` fork with the
-Desktop's flags were captured with Codex 0.163.0-alpha.10.2:
+before the base instructions and the history:
 
 - The Desktop serves its `codex_app` tools to its app-server over a pipe
   (`CODEX_APP_TOOLS_PIPE_PATH`). They are never deferred, so they sit in that first item. Outside
   the Desktop the server fails to start: "Codex did not provide CODEX_APP_TOOLS_PIPE_PATH". The
   parent's code-mode calls use `mcp__codex_app__*`; no fork request defines them.
-- The Desktop also sets features at runtime. Codex's local log recorded 173 feature values for the
-  parent's last turn; 18 differ from the CLI's. `tool_suggest` is on in the CLI and off in the
-  Desktop. It alone adds `request_plugin_install` to the fork's first item.
-- Neither the model catalog (`multi_agent_version` v1 through the local bridge, v2 direct) nor
-  `features.prefer_mxc` changed the fork's first item. `prompt_cache_key` is the parent's thread ID.
+- The Desktop also sets runtime feature flags that differ from the CLI (for example, `tool_suggest`
+  is on in the CLI and off in the Desktop, adding `request_plugin_install` to the fork's first item).
 
 Deferred tools (`multi_agent_v1`, MCP servers) are listed in the history's world state and replay
-unchanged. Copying all 173 features removed `request_plugin_install`, but the app tools stay with
-the running Desktop. The September control above predates this request layout.
+unchanged, but the app tools stay with the running Desktop.
 
 A Desktop source therefore takes the `off` route: no fork and no in-session review. The scheduled
 run integrates the conversation after it ends (Mechanism §9-4 3항). This holds without a
@@ -272,14 +190,9 @@ It asks again as soon as the transcript exists, and its Desktop verdict outranks
 instance can also turn a host off with `false` in `.osk/response-growth.json`. Codex CLI sources
 keep forking.
 
-A Codex CLI source was measured on 2026-10-18 with `gpt-6-astra` and Codex 0.163.0-alpha.10.2.
-Its ephemeral fork read 23,424 of 23,602 input tokens from cache on its only request (0.99).
 Codex gives only an ephemeral root fork the parent's cache key: `prompt_cache_key` and the
-`session-id` header (openai/codex#44862). A persistent fork sends its own thread ID. Two persistent
-forks of the same parent read 0 and 12,416 of about 23,600 tokens (0.00 and 0.53). Resuming the
-parent read 0.99. The fork's first two items carry IDs derived from its own thread ID
-(openai/codex#40962), yet the ephemeral fork hit, so those IDs do not split the cache. Forks
-therefore stay ephemeral and leave no rollout.
+`session-id` header (openai/codex#44862). A persistent fork sends its own thread ID and misses the
+parent cache. Forks therefore stay ephemeral and leave no rollout.
 
 An ephemeral fork reports only whole-turn usage. Its first request holds at least the parent's last
 request input (`context`). It misses at most the whole turn's uncached input. Each run's
@@ -304,34 +217,6 @@ must agree. A fork inherits conversation context even though extra raw reads are
 A miss can therefore process the full inherited context. This is not a nine-round total
 token cap. Whole-worker cache usage also includes self-reuse during its own tool loop;
 it alone does not prove first-request reuse of the parent.
-
-## Validation
-
-- 2026-10-18 (Desktop `off` route, `false` switch, first-request floor): formal runner 2,254 passed,
-  0 failed, 7 Windows permission/fsync skips. `test_response_growth` passed 45. The Desktop checks
-  now cover the `off` route instead of tool-prefix selection. The real CLI fork measurement is in
-  [Codex Desktop sources no longer fork](#codex-desktop-sources-no-longer-fork-2026-10).
-- Final fixed-revision formal runner: 1,570 passed, 0 failed, 4 Windows permission-mode skips.
-- New focused checks: twelve passed (native completion identity, subscription/version
-  refusal, cumulative usage accounting, durable failure state, one-conversation
-  supervisor/receipt integration, ninth-Stop counting, detached native-flush handling,
-  9/15 fallback and login recovery, authentication loss after the input check, TOML
-  permission roundtrips, real Git-boundary fallback, and Desktop tool-prefix selection).
-- A real hook subprocess returns before the native final record is appended; the detached
-  helper then observes that record without calling a provider. Input and duplicate Stop
-  events add zero to the Stop counter. Resume retains both clocks. A busy worker or
-  unavailable CLI does not consume a retry. Fallback retains raw references and never ACKs
-  a review merely because routing changed.
-- The focused checks are included in `tests/test_regression.py` for subsequent runs.
-- Real Claude CLI auth checks passed with the existing Max login, refused a separate empty
-  config directory, then passed again with the original login. This made zero model calls
-  and did not log the user out. The routing/counter transition tests use isolated mini-vaults.
-- The installed Codex config parser accepted the generated granular approval table and
-  preserved both temporary-directory exclusions, network access and normalized write roots.
-  This used `config/read` with no model call or configuration mutation.
-- At validation time (2026-09-21, before the v3.17.0 release), no live engine update,
-  automatic fork configuration, shared daemon restart, or release had been made. The
-  governance wording was explicitly approved before amendment.
 
 References: [Codex hooks](https://learn.chatgpt.com/docs/hooks),
 [Codex app-server](https://learn.chatgpt.com/docs/app-server),
