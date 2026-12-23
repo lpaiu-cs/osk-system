@@ -295,9 +295,38 @@ class PacketCases:
             errors = result['final_reviews']['errors']
             assert not [e for e in errors if e.startswith('Organization')], errors
             assert any('changed after reading' in n for n in result['final_reviews']['notes']), result
+            # Two ranges before and two after, yet both assigned ones were handled and reported (#571).
+            assert result['state'] == 'complete' and not result['progress']['none'], result
             from osk import organization
             nxt = organization.plan(VAULT, 'W1')
             assert not nxt.get('review_units'), nxt
+        """)
+
+    def test_a_corrected_range_without_its_review_result_is_no_progress(self):
+        self.check_case("""
+            long_hub()
+            from osk import organization
+            def correct(old, new, reported):
+                change = ("from osk import write; assert write.update_node(VAULT, 'W1',old_text='" + old +
+                          "',new_text='" + new + "')['ok']")
+                worker = packet_worker(change, org='deferred', read="u['view'].startswith('0:')")
+                if not reported:
+                    worker = worker.replace('print(json.dumps(q))', "q['osk_reviews']['organization']=[]; print(json.dumps(q))")
+                result = growth.run(VAULT, [sys.executable,'-c',worker], limit=3)
+                (job,) = result['organization_outcomes'].values()
+                return result['state'], job['key'], bool(result['progress']['none']), job['settled_units']
+            # Nothing reported: the range was not handed to another reviewer, so it is still this job's work.
+            state, key, idle, settled = correct('Section 1 marker.', 'Section 1 once.', False)
+            assert (state, idle, settled) == ('incomplete', True, 0), (state, idle, settled)
+            assert not organization.pending(VAULT, ['W1'])[0]['coverage'].get('handoff')
+            state, again, idle, settled = correct('Section 1 once.', 'Section 1 twice.', True)
+            assert (state, again, idle, settled) == ('complete', key, False, 2), (state, again, idle, settled)
+            # The unfinished job keeps its key: the report above does not vouch for a later run.
+            saved = organization.load_state(VAULT)
+            saved['handoff'] = {}
+            organization._save(VAULT, saved)
+            state, again, idle, settled = correct('Section 1 twice.', 'Section 1 again.', False)
+            assert (state, again, idle, settled) == ('incomplete', key, True, 0), (state, again, idle, settled)
         """)
 
     def test_final_packet_applies_only_observed_domain_preservation(self):
