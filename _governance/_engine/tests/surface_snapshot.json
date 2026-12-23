@@ -158,7 +158,8 @@
          "antigravity",
          "claude",
          "codex",
-         "kiro"
+         "kiro",
+         "opencode"
         ]
        },
        {
@@ -216,7 +217,8 @@
          "antigravity",
          "claude",
          "codex",
-         "kiro"
+         "kiro",
+         "opencode"
         ]
        },
        {
@@ -262,7 +264,8 @@
        "claude",
        "codex-cli",
        "codex-desktop",
-       "kiro"
+       "kiro",
+       "opencode"
       ]
      },
      {
@@ -304,7 +307,8 @@
        "codex",
        "codex-cli",
        "codex-desktop",
-       "kiro"
+       "kiro",
+       "opencode"
       ],
       "help": "Mark the app hosting this chat in --apps. Does not change any verdict."
      },
@@ -342,7 +346,8 @@
        "antigravity",
        "claude",
        "codex",
-       "kiro"
+       "kiro",
+       "opencode"
       ],
       "help": "Check one app's connection. Default: all"
      },
@@ -721,7 +726,8 @@
          "antigravity",
          "claude",
          "codex",
-         "kiro"
+         "kiro",
+         "opencode"
         ]
        },
        {
@@ -797,7 +803,8 @@
          "antigravity",
          "claude",
          "codex",
-         "kiro"
+         "kiro",
+         "opencode"
         ]
        },
        {
@@ -824,7 +831,8 @@
          "antigravity",
          "claude",
          "codex",
-         "kiro"
+         "kiro",
+         "opencode"
         ]
        },
        {
@@ -866,7 +874,8 @@
          "antigravity",
          "claude",
          "codex",
-         "kiro"
+         "kiro",
+         "opencode"
         ]
        },
        {
@@ -900,7 +909,8 @@
          "antigravity",
          "claude",
          "codex",
-         "kiro"
+         "kiro",
+         "opencode"
         ]
        },
        {

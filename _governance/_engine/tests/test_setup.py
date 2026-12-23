@@ -154,9 +154,10 @@ mock.patch.object(S, '_stop_daemon', return_value=[]).start()
 
 
 def _case_path(bin_dir: Path) -> str:
-    """The case's PATH: fake CLIs first, and without the developer's Kiro launcher — a `kiro`
-    on PATH alone makes Kiro a host, so leaving it would make results depend on the device."""
-    kept = [p for p in os.environ.get('PATH', '').split(os.pathsep) if p and not shutil.which('kiro', path=p)]
+    """The case's PATH: fake CLIs first, and without the developer's Kiro and OpenCode — either one
+    on PATH alone makes its app a host, so leaving it would make results depend on the device."""
+    kept = [p for p in os.environ.get('PATH', '').split(os.pathsep)
+            if p and not any(shutil.which(cli, path=p) for cli in ('kiro', 'opencode'))]
     return os.pathsep.join([str(bin_dir), *kept])
 
 
@@ -169,7 +170,8 @@ def _run(script: str) -> subprocess.CompletedProcess:
         (bin_dir / 'fake_cli.py').write_text(FAKE_CLI, encoding='utf-8')
         env = {k: v for k, v in os.environ.items()
                if k not in ('CODEX_THREAD_ID', 'CODEX_VERSION', 'OSK_HARNESS', 'OSK_GROWTH_WORKER',
-                            'KIRO_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID')}
+                            'KIRO_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID',
+                            'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'OPENCODE_DB')}
         env.update(OSK_VAULT_ROOT=str(td / 'vault'), PYTHONPATH=str(ENGINE), PYTHONUTF8='1',
                    OSK_UPDATE_CHECK='0', HOME=str(home), USERPROFILE=str(home),
                    APPDATA=str(home / 'AppData' / 'Roaming'), LOCALAPPDATA=str(home / 'AppData' / 'Local'),
@@ -1308,6 +1310,66 @@ since = runs.evidence(VAULT, 'codex')['since']
 rep, code = S.run(VAULT, apply=True, **args)
 assert code == 0 and not rep['applied'] and not rep['changes'] and not rep['backups'], rep
 assert runs.evidence(VAULT, 'codex')['since'] == since
+''')
+
+    def test_opencode_gets_its_own_plugin_folder_and_its_config_stays_as_it_was(self):
+        self.check_case(r'''
+from osk import app_selection
+fake_clis()
+baseline()
+config = home / '.config' / 'opencode'
+plugins = config / 'plugins'
+plugins.mkdir(parents=True)
+theirs = {config / 'opencode.jsonc': '{\\n  // mine\\n  "mcp": {"osk-system": {"type": "local", "command": ["old"], "enabled": true},},\\n}\\n',
+          plugins / 'mine.ts': 'export default { id: "mine", setup() {} }\\n'}
+for path, text in theirs.items():
+    path.write_bytes(text.encode('utf-8'))
+def untouched():
+    return all(path.read_bytes() == text.encode('utf-8') for path, text in theirs.items())
+folder = plugins / 'osk-system'
+index, hooks, mcp = folder / 'index.js', folder / 'hooks.json', folder / 'mcp.json'
+assert 'opencode' in [a.name for a in S.hosts()]
+rep, code = S.run(VAULT, only=['opencode'])
+o = rep['hosts'][0]
+assert (o['mcp']['action'], o['hooks']['loader']) == ('add', {'file': str(index), 'action': 'add'}), o
+assert set(o['hooks']['events'].values()) == {'add'} and not folder.exists(), 'a preview writes nothing'
+rep, code = S.run(VAULT, apply=True, only=['opencode'])
+assert code == 0 and rep['ok'] and untouched(), rep
+assert read(mcp)['servers']['osk-system'] == {'type': 'local', 'codemode': False,
+    'command': [vpy.as_posix(), server.as_posix(), '--harness', 'opencode']}, read(mcp)
+for event in ('start', 'input', 'stop'):
+    assert len(osk_entries(read(hooks), event)) == 1, read(hooks)
+assert (hooks_dir / 'opencode_plugin.js').resolve().as_uri() in index.read_text(encoding='utf-8')
+assert app_selection.read(VAULT) == ['opencode']
+rep, _ = S.run(VAULT, only=['opencode'])
+o = rep['hosts'][0]
+assert not rep['changes'] and (o['mcp']['action'], o['hooks']['loader']['action']) == ('keep', 'keep'), rep
+# The plugin file alone, lost or left by an older engine, is put back.
+for broken in (index.unlink, lambda: index.write_text('// older', encoding='utf-8')):
+    broken()
+    rep, code = S.run(VAULT, apply=True, only=['opencode'])
+    assert code == 0 and 'opencode_plugin.js' in index.read_text(encoding='utf-8'), rep
+    assert len(osk_entries(read(hooks), 'stop')) == 1, 'the hooks were registered twice'
+# Another vault's hook in the same file stays, and so does the plugin file that calls it.
+data = read(hooks)
+other = {'hooks': [{'type': 'command', 'command': f'"{py}" /other/_governance/_engine/scripts/hooks/capture_stop.py'}]}
+data['hooks']['Stop'].append(other)
+hooks.write_text(json.dumps(data), encoding='utf-8')
+def uninstall():
+    S.run(VAULT, apply=True, uninstall=True, only=['opencode'])
+    return S.run(VAULT, apply=True, uninstall=True, only=['opencode'])
+rep, code = uninstall()
+assert code == 0 and read(hooks) == {'hooks': {'Stop': [other]}} and index.is_file() and not mcp.exists(), rep
+hooks.unlink()
+index.unlink()
+rep, code = S.run(VAULT, apply=True, only=['opencode'])
+assert code == 0, rep
+rep, code = uninstall()
+assert code == 0 and untouched() and not [p for p in (index, hooks, mcp) if p.exists()], rep
+assert app_selection.read(VAULT) == []
+# --hooks-only writes what calls the hooks as well.
+rep, code = S.run(VAULT, apply=True, only=['opencode'], hooks_only=True)
+assert code == 0 and index.is_file() and len(osk_entries(read(hooks), 'start')) == 1 and untouched(), rep
 ''')
 
     def test_hooks_only_keeps_kiro_order_and_antigravity_sections(self):

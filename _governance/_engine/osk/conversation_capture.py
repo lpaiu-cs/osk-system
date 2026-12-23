@@ -616,8 +616,8 @@ def _capture_source(vault: Vault, harness: str, conversation_id: str, transcript
 
 def _reopen_resumed(s: dict, resumed: list[dict], retired: set[str]) -> None:
     """Register a review repair for reviewed turns that read differently (`turn_replay`): an
-    Antigravity turn appended steps after an async wakeup (`SYSTEM_MESSAGE`, #425), or the user
-    rewound to it and sent it again. Prior review history stays intact."""
+    Antigravity turn appended steps after an async wakeup (`SYSTEM_MESSAGE`, #425), the user
+    rewound to it and sent it again, or cut an OpenCode turn back to words sent while it ran. Prior review history stays intact."""
     if not resumed and not (retired and s.get("repair_pending")):
         return
     pending = s.setdefault("repair_pending", {})
@@ -638,7 +638,7 @@ def _reopen_resumed(s: dict, resumed: list[dict], retired: set[str]) -> None:
         [s["root"], s["harness"], s["conversation_id"], "resumed", version, s["resume_generation"]]).encode("utf-8"))
     s["snapshots"][token] = {"count": s["reviewed_count"], "prompt_count": s["prompt_count"],
                              "repair_refs": ordered}
-    pending[token] = {"reason": "Antigravity turn changed after its review (resumed or sent again); review it as it reads now",
+    pending[token] = {"reason": f"{adapters.get(s['harness']).title} turn changed after its review (resumed or sent again); review it as it reads now",
                       "refs": ordered, "since": core.now_iso(), "review_count": len(s["reviews"]),
                       "version": version, "corrected": ordered, "targets": [], "resumed": True}
 

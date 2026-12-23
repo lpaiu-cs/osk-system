@@ -19,11 +19,12 @@ from integration_cases.landing import LandingCases
 from integration_cases.reviews import ReviewCases
 from integration_cases.capture import CaptureCases
 from integration_cases.developer import DeveloperCases
+from integration_cases.opencode import OpenCodeCases
 from osk import transcripts, conversation_capture, conversation_cite, conversation_state  # noqa: E402
 
 
 class IntegrationTests(CopyCases, TurnCases, CitationCases, LandingCases, ReviewCases, CaptureCases, DeveloperCases,
-                       unittest.TestCase):
+                       OpenCodeCases, unittest.TestCase):
     def setUp(self):
         self.sid = self._testMethodName
         self.path = Path(TMP.name) / f"{self.sid}.jsonl"

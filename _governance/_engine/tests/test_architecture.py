@@ -39,7 +39,7 @@ LAYERS = {
             "osk.worker_usage", "osk.worker_metrics", "osk.display", "osk.developer",
             "osk.update_state", "osk.update_source", "osk.update_txn",
             "osk.native_cli", "osk.native_io", "osk.harness", "osk.harness.base", "osk.harness.runs", "osk.harness.activation", "osk.harness.claude",
-            "osk.harness.codex", "osk.harness.kiro", "osk.harness.antigravity", "osk.opencode_store"],
+            "osk.harness.codex", "osk.harness.kiro", "osk.harness.antigravity", "osk.harness.opencode", "osk.opencode_store"],
     SERVICE: ["osk.write", "osk.node_checks", "osk.hub_wiring", "osk.node_moves", "osk.cases", "osk.search", "osk.authority", "osk.organization", "osk.distillation", "osk.provenance_query",
               "osk.validate", "osk.conversation_capture", "osk.conversation_review", "osk.conversation_cite", "osk.review_feedback", "osk.person_setup", "osk.person_synthesis",
               "osk.integration", "osk.growth_plan", "osk.growth_reviews", "osk.growth", "osk.growth_daily", "osk.growth_status",
@@ -84,7 +84,7 @@ TOTALS = ("upward_imports", "lazy_imports", "two_module_cycles", "private_access
 # 뜬 채로 오래 도는 진입점. 도는 프로세스는 뜬 시각의 코드를 쥔다(`osk.epoch`) — 뜬 뒤에 디스크에서
 # 읽는 엔진 모듈은 엔진이 갱신된 뒤라면 옛 판 위에 새 판으로 얹힌다. `late_loads`는 그 문을 센다.
 LONG_LIVED = ("mcp_server", "mcp_proxy", "mcp_process", "sync_daemon")
-HARNESSES = ("claude", "codex", "kiro", "antigravity")
+HARNESSES = ("claude", "codex", "kiro", "antigravity", "opencode")
 # 제 하네스를 아는 것이 일인 모듈 — 하네스별 구현과 등록부. 그 밖은 `osk.harness`의 공용 모듈까지 모두 센다.
 # 앱 선택이나 입력 검사처럼 가를 까닭이 있는 자리도 함께 세어진다: 0이 목표인 수가 아니라 늘지 않게 보는 수다.
 HARNESS_IMPLS = {f"osk.harness.{name}" for name in HARNESSES}
