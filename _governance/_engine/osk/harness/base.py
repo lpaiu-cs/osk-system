@@ -414,9 +414,9 @@ class Adapter:
         """설정 파일 하나의 MCP 서버 표 — 이름 → 항목."""
         return {}
 
-    def mcp_write(self, data: dict, python: str, server: str | None) -> dict:
+    def mcp_write(self, data: dict, python: str, server: str | None) -> dict | None:
         """`mcp_direct` 호스트에서 설정 파일 `data`에 osk 등록을 넣은 새 내용 — `server`가
-        None이면 osk 등록을 걷는다. 다른 서버와 다른 키는 그대로 둔다."""
+        None이면 osk 등록을 걷는다. 다른 서버와 다른 키는 그대로 둔다. None을 돌려주면 파일을 지운다."""
         raise NotImplementedError
 
     def hook_files(self) -> list[Path]:
@@ -435,6 +435,11 @@ class Adapter:
     def hook_holders(self, data: dict, group: dict) -> tuple:
         """훅 항목을 담은 설정들 — 이 가운데 하나가 꺼져 있으면 그 훅도 꺼진 것이다."""
         return (group,)
+
+    def hook_loader(self, engine: Path) -> tuple[Path, str] | None:
+        """호스트가 훅 설정 파일을 직접 읽지 않으면, 그것을 읽어 훅을 부를 파일과 그 내용. setup이 훅과 함께
+        두고 걷는다."""
+        return None
 
     def hook_content(self, data: dict, table: dict) -> dict | None:
         """새 사건 표를 담은 파일 내용 — None이면 파일을 지운다."""
