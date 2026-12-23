@@ -183,6 +183,10 @@ class Antigravity(Adapter):
                         table.setdefault(event, []).append({**group, "_name": name})
         return table
 
+    def hook_holders(self, data, group):
+        # 훅 이름 아래에 사건별 목록과 공통 enabled 설정을 함께 둔다.
+        return group, data.get(group["_name"])
+
     def hook_content(self, data, table):
         # 훅 단위 설정과 osk가 모르는 최상위 값은 그대로 두고, 사건 목록만 표에서 다시 짓는다.
         out = {name: ({k: v for k, v in spec.items() if not isinstance(v, list)}

@@ -135,6 +135,7 @@ class Codex(Adapter):
     trust = ("In Codex, open `/hooks` and review the osk entries for {events}. "
              "Trust them if the commands are correct.")
     login = "login"
+    login_status = ("login", "status")
     # 훅은 세션의 셸로 돈다 — Windows에서는 PowerShell(`-NoProfile -Command`)이다
     # (2026-09-27 0.154.0·0.158.0-alpha.2에서 실측).
     hook_shell = "powershell"
@@ -194,6 +195,11 @@ class Codex(Adapter):
 
     def mcp_servers(self, data):
         return data.get("mcp_servers") or {}
+
+    def hooks_off(self, data):
+        # config.toml에서 훅을 끄면 hooks.json에 따로 둔 등록도 모두 꺼진다.
+        features = data.get("features")
+        return "features.hooks=false" if isinstance(features, dict) and features.get("hooks") is False else ""
 
     def hook_files(self):
         # 훅은 `hooks.json`에도, `config.toml`의 `[hooks]` 표에도 둘 수 있다.

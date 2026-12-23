@@ -23,7 +23,6 @@ from __future__ import annotations
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-import re
 import time
 
 from . import (core, growth, integration, growth_status, raw, transcripts, conversation_capture, conversation_review,
@@ -64,66 +63,28 @@ def _epoch(value) -> float | None:
         return None
 
 
-def _scan_antigravity_times(path: str, sid: str, wanted: set, times: dict) -> None:
-    for line in transcripts.native_lines(path, "antigravity", sid):
-        if b'"USER_INPUT"' not in line:
-            continue
-        try:
-            row = json.loads(line)
-        except ValueError:
-            continue
-        at = _epoch(row.get("created_at"))
-        if row.get("type") == "USER_INPUT" and row.get("step_index") is not None and at is not None:
-            step = str(row["step_index"])
-            if step in wanted:
-                times[step] = at
-
-
-def _scan(path: str, harness: str, sid: str, since: float, wanted: set, times: dict) -> int:
-    """한 대화의 `since` 뒤 작업 토큰(캐시 읽기 제외). 검토 대기 중인 Claude 턴의 시각도 함께 모은다."""
+def _scan(path: str, harness: str, sid: str, since: float) -> int:
+    """한 대화의 `since` 뒤 작업 토큰(캐시 읽기 제외)."""
     tokens, messages = 0, {}
     for line in transcripts.native_lines(path, harness, sid):
         if harness == "codex" and b'"token_count"' not in line:
             continue
-        if harness == "claude" and b'"usage"' not in line and not any(u.encode() in line for u in wanted):
+        if harness == "claude" and b'"usage"' not in line:
             continue
         try:
             row = json.loads(line)
         except ValueError:
             continue
         at = _epoch(row.get("timestamp"))
-        if row.get("uuid") in wanted and at is not None:
-            times[row["uuid"]] = at
         if at is None or at < since:
             continue
         payload, message = row.get("payload") or {}, row.get("message") or {}
         last = (payload.get("info") or {}).get("last_token_usage") if payload.get("type") == "token_count" else None
         if harness == "codex" and isinstance(last, dict):
-            tokens += last.get("input_tokens", 0) - last.get("cached_input_tokens", 0) + last.get("output_tokens", 0)
+            tokens += worker_usage.spent(*worker_usage.codex_tokens(last))
         elif harness == "claude" and row.get("type") == "assistant" and isinstance(message.get("usage"), dict):
             messages[message.get("id") or row.get("uuid")] = message["usage"]
-    return tokens + sum(u.get("input_tokens", 0) + u.get("cache_creation_input_tokens", 0)
-                        + u.get("output_tokens", 0) for u in messages.values())
-
-
-def _round_at(harness: str, ident: str, times: dict) -> float | None:
-    if harness == "codex":
-        turn = ident.rsplit(":", 1)[-1]
-        return int(turn.replace("-", "")[:12], 16) / 1000 if re.match(core.RID_RE, turn) else None
-    return times.get(ident.split(":", 1)[0])
-
-
-def _collect_state_work(path: str | None, harness: str, sid: str, since: float, pending: list,
-                        work: dict, times: dict, inflow: dict) -> None:
-    try:
-        if harness in work:
-            work[harness] += _scan(path, harness, sid, since,
-                                   {r["id"].split(":", 1)[0] for r in pending} if harness == "claude" else set(),
-                                   times)
-        elif harness == "antigravity":
-            _scan_antigravity_times(path, sid, {r["id"].split(":", 1)[0] for r in pending}, times)
-    except (OSError, ValueError):
-        inflow["unread"] += 1
+    return tokens + sum(worker_usage.spent(*worker_usage.claude_tokens(u)) for u in messages.values())
 
 
 def _measure(vault: Vault, since: float) -> dict:
@@ -143,10 +104,14 @@ def _measure(vault: Vault, since: float) -> dict:
         pending = [by_ref[ref] for ref in conversation_state.pending_refs(s)
                    if ref in by_ref and (path or not raw.is_native(ref))]
         times = {}
-        if recent:
-            _collect_state_work(path, harness, sid, since, pending, work, times, inflow)
-        # 이번 주에 고치지 않은 전사의 턴은 모두 그 전의 것이다.
-        new = sum(1 for r in pending if recent and (_round_at(harness, r["id"], times) or 0) >= since)
+        if recent:                 # 이번 주에 고치지 않은 전사의 턴은 모두 그 전의 것이다
+            times = conversation_capture.turn_epochs(harness, sid, path, {r["id"] for r in pending})
+            try:
+                if harness in work:
+                    work[harness] += _scan(path, harness, sid, since)
+            except (OSError, ValueError):
+                inflow["unread"] += 1
+        new = sum(times.get(conversation_state.turn_key(harness, r["id"]), 0) >= since for r in pending)
         old = len(pending) - new
         inflow["new_rounds"] += new
         inflow["old_rounds"] += old

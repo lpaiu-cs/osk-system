@@ -19,7 +19,7 @@ from . import (core, growth, health_check, integration, transcripts, native_cli,
 from . import harness as adapters
 from ._portalock import lock_exclusive, unlock
 from .vault import Vault
-from . import worker_preflight
+from . import worker_preflight, worker_usage
 
 
 def config_path(vault: Vault) -> Path:
@@ -291,8 +291,7 @@ def _doctor_auth(harness: str, cli: str, folder: str | None, env: dict) -> tuple
         r = worker_preflight.cli_query(cli, ['--version'], folder, env)
         summary = f'Antigravity CLI ({r.stdout.strip()})' if r.returncode == 0 else f'agy error (exit {r.returncode})'
         return summary, None
-    args = ['login', 'status'] if harness == 'codex' else ['auth', 'status']
-    r = worker_preflight.cli_query(cli, args, folder, env)
+    r = worker_preflight.cli_query(cli, [*adapters.get(harness).login_status], folder, env)
     issue = worker_preflight.subscription_issue(harness, r)
     if harness == 'codex':
         return ('ChatGPT' if not issue else f'not a ChatGPT login (exit {r.returncode})'), issue
@@ -350,7 +349,7 @@ def doctor(vault: Vault, harness: str, sid: str | None = None, transcript: str |
                             'active': source['active']}
         cwd = source.get('cwd') or cwd
     env = {**worker_preflight.subscription_env(), **runtime_env(harness, sid)}
-    expected = (source or {}).get('cli_version' if harness == 'codex' else 'version')
+    expected = worker_preflight.source_version(source or {})
     if harness == 'codex':
         report['runtime_version'] = env.get('CODEX_VERSION')
         expected = env.get('CODEX_VERSION') or expected
@@ -779,9 +778,7 @@ def cache_usage(output: Path, source: dict) -> dict:
         u = last.get('usage') or {}
         if last.get('is_error') is not False or not u:
             return {'measured': False, 'reason': 'no successful Claude usage'}
-        cached = u.get('cache_read_input_tokens', 0)
-        values = {'input_tokens': u.get('input_tokens', 0) + u.get('cache_creation_input_tokens', 0) + cached,
-                  'cached_input_tokens': cached, 'output_tokens': u.get('output_tokens', 0)}
+        values = dict(zip(('input_tokens', 'cached_input_tokens', 'output_tokens'), worker_usage.claude_tokens(u)))
     if any(v < 0 for v in values.values()) or values['cached_input_tokens'] > values['input_tokens']:
         return {'measured': False, 'reason': 'fork baseline did not match; cumulative usage is not a cache result'}
     result = {'measured': True, **values, 'cached_fraction': values['cached_input_tokens'] / values['input_tokens']

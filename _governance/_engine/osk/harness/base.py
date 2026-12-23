@@ -169,14 +169,6 @@ def _disabled(entry) -> bool:
     return isinstance(entry, dict) and (entry.get("disabled") is True or entry.get("enabled") is False)
 
 
-def all_hooks_disabled(host: str, data: dict) -> bool:
-    """Codex의 config.toml에서 훅을 끄면 hooks.json에 따로 둔 등록도 모두 꺼진다."""
-    if host == "claude":
-        return data.get("disableAllHooks") is True
-    features = data.get("features")
-    return host == "codex" and isinstance(features, dict) and features.get("hooks") is False
-
-
 def hook_issue(hook: dict, live: dict | None = None) -> str | None:
     """실시간 판정이 없으면 등록 당시 확인한 사실만 쓴다. 설정을 읽지 못한 것과 기록 부재를 구분한다."""
     if hook.get("disabled"):
@@ -252,6 +244,7 @@ class Adapter:
     status: dict[str, str] = {}     # 사건 → 훅이 도는 동안 호스트 화면의 문구(지원 호스트만)
     trust = ""       # 새로 쓴 훅을 호스트가 돌리기 전에 사용자가 할 일 — 없으면 빈 문자열
     login = ""       # 구독 로그인 — CLI 뒤에 붙이는 인자. fork·정기 실행이 쓰는 자격이다
+    login_status: tuple[str, ...] = ()  # 그 로그인을 묻는 인자 — 답은 `worker_preflight.subscription_issue`가 읽는다
     mcp_direct = False  # MCP 등록 CLI가 없어 setup이 설정 파일에 직접 쓰는가(`mcp_write`)
     # 시작·입력 훅 문맥의 글자 예산(`osk.hook_text`). Claude Code는 1만 자를 넘는 문맥을
     # 파일로 빼고 모델에 앞 2KB만 보인다(2026-09-27 실측: 본문 최대 9,981·저장 최소 10,031).
@@ -426,10 +419,18 @@ class Adapter:
         """훅 등록을 읽는 파일 — 첫 자리가 설치가 osk 훅을 쓰는 파일이다."""
         return []
 
+    def hooks_off(self, data: dict) -> str:
+        """그 설정 파일이 등록과 무관하게 모든 훅을 껐으면 그 설정, 아니면 빈 문자열."""
+        return ""
+
     def hook_table(self, data: dict):
         """훅 설정 파일의 사건 → 묶음 표. 표가 아니면 그 값을 그대로 돌려준다 — 호출자가
         가린다."""
         return data.get("hooks", {})
+
+    def hook_holders(self, data: dict, group: dict) -> tuple:
+        """훅 항목을 담은 설정들 — 이 가운데 하나가 꺼져 있으면 그 훅도 꺼진 것이다."""
+        return (group,)
 
     def hook_content(self, data: dict, table: dict) -> dict | None:
         """새 사건 표를 담은 파일 내용 — None이면 파일을 지운다."""
@@ -492,13 +493,11 @@ class Adapter:
                 if isinstance(entry, dict):
                     servers.append({"file": file, "name": name, "tokens": command_tokens(entry),
                                     **({"disabled": True} if _disabled(entry) else {})})
-        off = any(all_hooks_disabled(self.name, configs.get(file, {})) for file in hook_files)
+        off = any(self.hooks_off(configs.get(file, {})) for file in hook_files)
         for file in hook_files:
             data = configs.get(file, {})
             for event, g, i, entry, group in _groups(self.hook_table(data)):
-                # Antigravity는 훅 이름 아래에 사건별 목록과 공통 enabled 설정을 함께 둔다.
-                section = data.get(group["_name"]) if self.name == "antigravity" else None
-                disabled = off or any(map(_disabled, (entry, group, section)))
+                disabled = off or any(map(_disabled, (entry, *self.hook_holders(data, group))))
                 hooks.append({"file": file, "event": event, "group": g, "index": i,
                               "matcher": group.get("matcher"), "tokens": command_tokens(entry),
                               "timeout": entry.get("timeout"), **({"disabled": True} if disabled else {})})

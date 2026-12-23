@@ -801,12 +801,17 @@ def _check_version(harness: str, executable: str, expected: str | None, cwd: str
     # `audit_claude_fork` fails closed on any non-OSK tool_use and records a harness-wide breach.
 
 
+def source_version(source: dict) -> str | None:
+    """The CLI version the transcript names. Codex writes `cli_version` and Claude Code `version`."""
+    return source.get('cli_version') or source.get('version')
+
+
 def preflight(vault: Vault, source: dict, executable: str, env: dict, *, require_version: bool = True,
               timeout: float = 5, check_verified: bool = True) -> str:
     """Local authentication/version queries only; used by routing and rechecked before inference."""
     harness = source['harness']
     conversation_state.conversation_key(vault, harness, 'preflight')
-    expected = source.get('cli_version') if harness == 'codex' else source.get('version')
+    expected = source_version(source)
     if harness == 'codex':
         if str(source.get('model') or '').startswith('chatgpt-web/'):
             raise ValueError('source model uses the ChatGPT Web bridge route; fork would not use the Codex backend')
@@ -846,7 +851,7 @@ def preflight(vault: Vault, source: dict, executable: str, env: dict, *, require
         if unpinned:
             raise ValueError('Codex selects a non-first-party endpoint or policy the fork cannot pin ('
                              + ', '.join(unpinned) + '); no inference started')
-        auth = cli_query(executable, ['login', 'status'], cwd, env, timeout)
+        auth = cli_query(executable, [*adapters.get(harness).login_status], cwd, env, timeout)
         if issue := subscription_issue(harness, auth):
             raise ForkIssue(issue, 'ChatGPT subscription login is required; no API fallback')
         if not git_worktree(cwd, env, timeout) and not codex_trusted(cwd, config):
@@ -875,7 +880,7 @@ def preflight(vault: Vault, source: dict, executable: str, env: dict, *, require
     if any(env.get(k) for k in ('ANTHROPIC_BASE_URL', 'CLAUDE_CODE_USE_BEDROCK',
                                'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY')):
         raise ValueError('Claude environment selects an unverified provider')
-    auth = cli_query(executable, ['auth', 'status'], cwd, env, timeout)
+    auth = cli_query(executable, [*adapters.get(harness).login_status], cwd, env, timeout)
     if issue := subscription_issue(harness, auth):
         raise ForkIssue(issue, 'confirmed Claude subscription login is required; no API fallback')
     return executable

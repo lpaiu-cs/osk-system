@@ -600,9 +600,9 @@ def _human(vault: Vault, items: list[dict], baseline: dict | None, uninstall: bo
 
 def _fork_signed_in(name: str, cli: str) -> bool:
     """After approval only. Use the fork's local status checks and discard account details."""
-    if name not in ("claude", "codex") or not Path(cli).is_absolute():
+    args = adapters.get(name).login_status
+    if not args or not Path(cli).is_absolute():
         return False
-    args = ["login", "status"] if name == "codex" else ["auth", "status"]
     try:
         r = subprocess.run(_invocation(cli, [cli, *args]), env=worker_preflight.subscription_env(),
                            stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8",
@@ -1092,9 +1092,8 @@ def _hook_config(path: Path) -> dict:
 
 
 def _check_hook_config(adapter, data: dict, file: Path) -> None:
-    if base.all_hooks_disabled(adapter.name, data):
-        key = "disableAllHooks" if adapter.name == "claude" else "features.hooks"
-        raise SetupError(f"Hooks are disabled by {key} in {file}. Review that setting first.")
+    if setting := adapter.hooks_off(data):
+        raise SetupError(f"Hooks are disabled by {setting} in {file}. Review that setting first.")
     if adapter.name == "kiro":
         entries = data.get("hooks", [])
         if (data.get("version", "v1") != "v1" or not isinstance(entries, list)
@@ -1181,15 +1180,15 @@ def _missing_hooks(vault: Vault, adapter, path: Path) -> dict:
                              "registration. Check project hooks and plugins to avoid duplicate capture.")
         # Render only the new entries. Round-tripping the existing groups could reorder Kiro
         # hooks or drop unrelated arrays under other Antigravity sections.
-        extra = adapter.hook_content({}, additions)
-        if adapter.name == "kiro":
-            data.setdefault("version", extra["version"])
-            data.setdefault("hooks", []).extend(extra["hooks"])
-        else:
-            key = base.MCP_NAME if adapter.name == "antigravity" else "hooks"
-            table = data.setdefault(key, {})
-            for name, groups in extra[key].items():
-                table.setdefault(name, []).extend(groups)
+        for key, extra in adapter.hook_content({}, additions).items():
+            if isinstance(extra, dict):
+                table = data.setdefault(key, {})
+                for name, groups in extra.items():
+                    table.setdefault(name, []).extend(groups)
+            elif isinstance(extra, list):
+                data.setdefault(key, []).extend(extra)
+            else:
+                data.setdefault(key, extra)
         out["content"] = data
     return out
 
