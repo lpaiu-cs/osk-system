@@ -18,6 +18,7 @@ import io
 import json
 import os
 import re
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
 from . import secrets
@@ -1361,8 +1362,12 @@ def _antigravity(rows: list, sid: str) -> dict:
     PLANNER_RESPONSE text (thinking is internal); tool calls and the steps that answer
     them become one evidence reference. There is no turn-end row: a round ends at the
     next USER_INPUT, or at the end of the file once its last step is a finished reply
-    (Stop runs after that step is written)."""
+    (Stop runs after that step is written).
+    A rewind sends new inputs at old step numbers, so a round's `occurrence` says which input
+    at its step it is, counting from the start of the file: dropped and unanswered ones count
+    too. Steps appended without a new input leave it as it was."""
     rounds, seen, reverted_ids = [], set(), []
+    inputs = Counter()
     start, users, trace, evidence, errors = None, [], [], [], []
     last = last_line = None
 
@@ -1373,7 +1378,7 @@ def _antigravity(rows: list, sid: str) -> dict:
             agent.append(_dump(terminal))
         if rid not in seen:
             rounds.append({"id": rid, "user": "\n\n".join(users), "agent": "\n\n".join(agent),
-                           "end_line": last_line, "completion": completion})
+                           "end_line": last_line, "completion": completion, "occurrence": inputs[start]})
             seen.add(rid)
 
     for line, row in rows:
@@ -1393,6 +1398,7 @@ def _antigravity(rows: list, sid: str) -> dict:
                            {"type": "superseded", "step_index": last.get("step_index") if last else start,
                             "next_step_index": idx, **({"errors": errors} if errors else {})})
             start, users, trace, evidence, errors = idx, [_ag_user(row.get("content"))], [], [], []
+            inputs[idx] += 1
             last, last_line = row, line
         elif start is None or typ in _AG_CONTEXT:
             continue

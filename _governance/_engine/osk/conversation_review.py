@@ -35,8 +35,8 @@ def verify_raw(vault: Vault, rounds: list) -> None:
 
 
 def _verify_native(vault: Vault, s: dict, rounds: list, human: set | None = None) -> dict:
-    """An original turn has no vault copy: this device's transcript must still hold the
-    words the snapshot tracked, or the review would close what its reviewer did not read.
+    """An original turn has no vault copy: this device's transcript must still hold the very
+    turn and words the snapshot tracked, or the review would close what its reviewer did not read.
     Returns each turn's user words hash, which a citation of that turn must match."""
     native = [r for r in rounds if raw.is_native(r["ref"])]
     if not native:
@@ -47,8 +47,14 @@ def _verify_native(vault: Vault, s: dict, rounds: list, human: set | None = None
     parsed = transcripts.read(source, s["harness"], s["conversation_id"], rules=conversation_capture.turn_rules(s))
     key = lambda rid: conversation_state.round_identity(s["harness"], rid)
     shown = parsed.get("dialogue_v1") or {}
-    current = {key(r["id"]): conversation_capture.turn_hashes(r, shown) for r in parsed["rounds"]}
-    if any(r["hash"] not in current.get(key(r["id"]), []) for r in native):
+    current = {key(r["id"]): r for r in parsed["rounds"]}
+
+    def holds(entry: dict) -> bool:
+        turn = current.get(key(entry["id"]))
+        return (turn is not None and entry["hash"] in conversation_capture.turn_hashes(turn, shown)
+                and not conversation_state.sent_again(entry, turn, parsed.get("reverted", ())))
+
+    if not all(map(holds, native)):
         raise ValueError("an original turn changed after this snapshot; capture again and review the current one")
     if human is not None:
         completed = {key(r["id"]) for r in parsed["rounds"] if r["completion"] == "completed"

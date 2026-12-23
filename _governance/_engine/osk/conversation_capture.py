@@ -657,33 +657,34 @@ def _reopen_resumed(s: dict, resumed: list[dict], retired: set[str]) -> None:
 
 
 def _track_rounds(harness: str, conversation_id: str, reviewed: int, rounds: list, prior: dict,
-                  parsed: dict) -> tuple[list, list, list]:
-    """Build updated tracked entries, recording unreviewed hash updates and reviewed
-    Antigravity turns extended by an async wakeup (#425)."""
+                  parsed: dict, reopened: set[str]) -> tuple[list, list, list]:
+    """Build updated tracked entries, recording unreviewed turns that changed and reviewed
+    Antigravity turns to review again: one an async wakeup extended (#425), or one sent again
+    with another answer. A new input takes the place of the old one even when its answer reads
+    the same (#585): a request for the old one, or for its review in `reopened`, is not for it."""
     tracked, changed, resumed = [], [], []
-    reused = set(parsed.get("reverted", ())) if harness == "antigravity" else set()
     for i, r in enumerate(rounds):
         hashes = turn_hashes(r, parsed.get("dialogue_v1"))
         entry = prior.get(conversation_state.round_identity(harness, r["id"]))
         if entry is None:
             ref = raw.native_ref(harness, conversation_id, conversation_state.turn_key(harness, r["id"]))
             entry = {"id": r["id"], "ref": ref, "completion": r["completion"], "hash": hashes[0],
-                     **({"cut": r["cut"]} if r.get("cut") else {})}
-            if r["id"] in reused:
-                # Moving an unreviewed step drops its old entry. The new occurrence
-                # still needs a distinct snapshot even if the same branch is replayed.
-                entry["reinserted_at"] = r["end_line"]
-        elif raw.is_native(entry["ref"]) and entry["hash"] not in hashes:
-            # A write can finish before the ACK. Even an unreviewed A → B → A
-            # must not recreate the first A's snapshot and its request key.
-            if r["id"] in reused:
-                entry = {**entry, "prior_hashes": [*entry.get("prior_hashes", []), entry["hash"]]}
+                     **({"cut": r["cut"]} if r.get("cut") else {}),
+                     **({"occurrence": r["occurrence"]} if "occurrence" in r else {})}
+        elif raw.is_native(entry["ref"]):
+            differs = entry["hash"] not in hashes
+            again = conversation_state.sent_again(entry, r, parsed.get("reverted", ()))
+            now = {**entry, "id": r["id"], "completion": r["completion"], "hash": hashes[0],
+                   **({"occurrence": r["occurrence"]} if "occurrence" in r else {})}
             if i >= reviewed:
-                entry = {**entry, "id": r["id"], "completion": r["completion"], "hash": hashes[0]}
-                changed.append(i)
-            elif harness == "antigravity":
-                entry = {**entry, "id": r["id"], "completion": r["completion"], "hash": hashes[0]}
+                if differs or again:
+                    entry = now
+                    changed.append(i)
+            elif harness == "antigravity" and (differs or again and entry["ref"] in reopened):
+                entry = now
                 resumed.append(entry)
+            elif again and "occurrence" in entry:
+                entry = now      # The same answer: its review stands. An older entry keeps its key.
         tracked.append(entry)
     return tracked, changed, resumed
 
@@ -761,8 +762,9 @@ def _replay(s: dict, rounds: list, parsed: dict) -> tuple[int, int, int]:
     if s.get("codex_revert_pending") and not retired:
         raise ValueError("Codex successor does not confirm the reviewed turn was reverted")
     hidden = sum(bool(r.get("reverted_reviewed")) for r in prefix)
+    waiting = {ref for item in s.get("repair_pending", {}).values() if item.get("resumed") for ref in item["refs"]}
     tracked, changed, resumed = _track_rounds(harness, s["conversation_id"], len(prefix) - hidden,
-                                              rounds, prior, parsed)
+                                              rounds, prior, parsed, waiting)
     tracked.extend(reopened)
     appended = len(tracked) - len(prior)
     if hidden:
@@ -772,8 +774,12 @@ def _replay(s: dict, rounds: list, parsed: dict) -> tuple[int, int, int]:
     s["rounds"] = tracked
     _reopen_resumed(s, resumed, retired)
     # Only the next review needs the previous evidence. A rewind by itself
-    # neither retracts a claim nor supplies evidence for the replacement.
-    affected = retired | {r["ref"] for r in resumed if r["id"] in parsed.get("reverted", ())}
+    # neither retracts a claim nor supplies evidence for the replacement. A turn that
+    # only went on replaced nothing, whatever its step was used for before.
+    undone = parsed.get("reverted", ())
+    affected = retired | {r["ref"] for r in resumed
+                          if conversation_state.sent_again(prior[conversation_state.round_identity(harness, r["id"])],
+                                                           r, undone)}
     if affected:
         s["rewind_refs"] = sorted(affected | set(s.get("rewind_refs", ())))
         s.pop("rewind_shown", None)

@@ -294,9 +294,9 @@ def _load_read_conversation(vault: Vault, harness: str, sid: str, wanted: set[st
         raise WriteError(f"the transcript of {harness}/{sid} is not on this device")
     parsed = transcripts.read(source, harness, sid, rules=conversation_capture.turn_rules(s))
     shown = parsed.get("dialogue_v1") or {}
-    tracked = {conversation_state.turn_key(harness, r["id"]): r["hash"]
+    tracked = {conversation_state.turn_key(harness, r["id"]): r
                for r in conversation_state.live_rounds(s) if raw.is_native(r["ref"])}
-    turns = [(conversation_state.turn_key(harness, r["id"]), shown.get(r["id"], r),
+    turns = [(conversation_state.turn_key(harness, r["id"]), r, shown.get(r["id"], r),
               conversation_capture.turn_hashes(r, parsed.get("dialogue_v1")),
               r.get("origin_conversation_id") or sid) for r in parsed["rounds"]]
     dates = conversation_capture.turn_dates(harness, sid, source, wanted)
@@ -330,19 +330,21 @@ def read_turns(vault: Vault, refs: list, max_chars: int = 6000, view: str = "rev
         at = next((i for i, (key, *_) in enumerate(turns) if key == turn), None)
         if at is None:
             raise WriteError(f"{turn} is not a completed turn of {harness}/{sid}")
-        _, pair, hashes, owner = turns[at]
+        _, now, pair, hashes, owner = turns[at]
         if owner != sid:
             raise WriteError(f"{turn} belongs to the fork parent; read {raw.native_ref(harness, owner, turn)}")
         # The hash binds the original; the text leaving through MCP is filtered first, as a citation
         # is — not every parser redacts (Antigravity words and replies, Kiro string replies).
         chunk, hits = secrets.filter_text(raw.round_block(at + 1, pair["user"], pair["agent"]).rstrip("\n"))
         item = {"ref": ref, "turn": turn, "hash": hashes[0], "position": at + 1, "turns": len(turns),
-                "previous": raw.native_ref(harness, turns[at - 1][3], turns[at - 1][0]) if at else None,
+                "previous": raw.native_ref(harness, turns[at - 1][-1], turns[at - 1][0]) if at else None,
                 **({"turn_date": dates[turn]} if turn in dates else {})}
         if hits:
             item["filtered"] = sorted(set(hits))
-        if turn in tracked and tracked[turn] not in hashes:
-            # Changed since tracking: its review waits for the next capture's snapshot.
+        entry = tracked.get(turn)
+        if entry and (entry["hash"] not in hashes or conversation_state.sent_again(entry, now, ())):
+            # Changed since tracking, or sent again with the same answer: its review waits for the
+            # next capture's snapshot. An entry without a number is judged by its words alone.
             item["changed"] = True
         if view == "review":
             item.update(raw_view.project(chunk, max_chars, query, sides=sides))
