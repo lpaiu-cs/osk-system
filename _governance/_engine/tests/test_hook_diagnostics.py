@@ -414,3 +414,79 @@ token, message = A.warning(VAULT,host,sid=sid)
 assert 'completion is unconfirmed' in message and 'timeout' not in message, message
 assert not history()['possible_timeout']
 ''')
+
+    def test_changing_folders_in_a_chat_keeps_its_start_record(self):
+        self.check_case(r'''
+import io, types
+from osk import scope_memory, write
+from osk.harness import activation as A
+sys.path.insert(0, str(tested_hooks))
+import capture_stop, claude_prompt_submit, claude_session_start
+host = 'claude'
+adapter = harness.get(host)
+home_dir, unbound, other = (root.parent / name for name in ('harbor', 'unbound-folder', 'other-project'))
+(VAULT.root / '00_Scope' / 'W2').mkdir(parents=True, exist_ok=True)
+for folder in (home_dir, unbound, other):
+    folder.mkdir()
+write.bind_session(VAULT, 'harbor', 'W1')
+write.bind_session(VAULT, 'other-project', 'W2')
+scope_memory.replace(VAULT, 'harbor', 'harbor memory', space='00_Scope/W1')
+servers = [{'tokens':[py, str(server), '--harness', host]}]
+hooks = [{'event':adapter.events[k], 'tokens':[py, str(hooks_dir / script)]} for k,script in harness.SCRIPTS.items()]
+def fire(sid, module, event, folder, **extra):
+    env = {'session_id':sid, 'transcript_path':str(claude_home / 'projects' / 'p' / (sid + '.jsonl')),
+           'cwd':str(folder), 'hook_event_name':event, **extra}
+    output = types.SimpleNamespace(buffer=io.BytesIO())
+    with mock.patch.object(adapter, 'registrations', return_value=(servers, hooks, [])), \
+         mock.patch.object(sys, 'stdin', io.StringIO(json.dumps(env))), mock.patch.object(sys, 'stdout', output):
+        module.main()
+    return output.buffer.getvalue().decode()
+def ask(sid, folder, text):
+    return fire(sid, claude_prompt_submit, 'UserPromptSubmit', folder, prompt=text)
+def stop(sid, folder):
+    fire(sid, capture_stop, 'Stop', folder)
+def answered(sid, *turns):
+    rows(claude_home / 'projects' / 'p' / (sid + '.jsonl'), *[
+        {'type':role, 'sessionId':sid, 'uuid':f'{role}-{n}', 'isSidechain':False, 'cwd':str(folder),
+         'message':{'role':role, 'id':f'm{n}', 'content':[{'type':'text','text':f'{role} {n}'}],
+                    'stop_reason':'end_turn' if role == 'assistant' else None}}
+        for n, folder in enumerate(turns, 1) for role in ('user', 'assistant')])
+def row(sid):
+    return runs.evidence(VAULT, host)['chats'][sid]
+def capture(sid, folder):
+    env = {'session_id':sid, 'transcript_path':str(claude_home / 'projects' / 'p' / (sid + '.jsonl')), 'cwd':str(folder)}
+    return conversation_capture.hook_capture(VAULT, env, folder.name)
+for away in (unbound, other):
+    sid = 'moved-to-' + away.name
+    assert 'harbor memory' in fire(sid, claude_session_start, 'SessionStart', home_dir, source='startup')
+    begun = {k:row(sid)[k] for k in ('key','start','start_entered','start_completed','wiring')}
+    assert begun['key'] == 'harbor' and 'OSK warning' not in ask(sid, home_dir, 'user 1')
+    # A Bash `cd` in the first turn persists, so its Stop and the next input report the other folder.
+    answered(sid, home_dir)
+    stop(sid, away)
+    said = ask(sid, away, 'user 2')
+    assert 'OSK warning' not in said, said
+    answered(sid, home_dir, away)
+    # Landing is unchanged: an unbound folder continues the pinned scope, another project's scope is refused.
+    seen = capture(sid, away)
+    assert seen['ok'] == (away == unbound) and ('scope changed' in (seen['capture_error'] or '')) == (away == other), seen
+    stop(sid, home_dir)
+    assert {k:row(sid)[k] for k in begun} == begun, row(sid)
+    assert row(sid)['input'] < row(sid)['last_input'] and row(sid)['waiting'] == 0
+    assert A.warning(VAULT, host, sid=sid) == ('', '')
+    seen = capture(sid, home_dir)
+    assert seen['ok'] and seen['captured_rounds'] == 2 and not seen['capture_error'], seen
+    assert (seen['session'], seen['space']) == ('harbor', '00_Scope/W1'), seen
+# A chat whose Start never ran is still told, once, wherever it goes next.
+sid = 'no-start'
+assert 'saved memory may not have loaded' in ask(sid, home_dir, 'user 1')
+token, _ = A.warning(VAULT, host, sid=sid)
+answered(sid, home_dir)
+stop(sid, unbound)
+said = ask(sid, unbound, 'user 2')
+assert 'saved memory may not have loaded' in said and A.warning(VAULT, host, sid=sid)[0] == token, said
+# A Start in another folder loads that folder's memory, so it begins a new record there.
+sid = 'moved-to-other-project'
+fire(sid, claude_session_start, 'SessionStart', other, source='resume')
+assert row(sid)['key'] == 'other-project' and row(sid)['start'] > begun['start'] and 'input' not in row(sid), row(sid)
+''')
