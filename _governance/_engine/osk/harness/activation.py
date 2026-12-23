@@ -67,11 +67,13 @@ def recent_external_hooks(vault: Vault, host: str, since: float) -> set[str]:
     return _external_hooks(_chats(runs.evidence(vault, host)), since)
 
 
-def _event(vault: Vault, host: str, sid: str, key: str, change) -> None:
+def _event(vault: Vault, host: str, sid: str, key: str, change, *, start: bool = False) -> None:
+    """대화의 기록은 그 대화의 것이고 키는 시작이 정한다. 도중에 다른 폴더로 옮기면 입력과 종료의
+    키만 달라진다. 다른 키로 새로 시작할 때만 기록을 새로 연다."""
     def edit(state):
         chats = _chats(state)
-        row = chats.get(sid, {})
-        if row.get("key") != key:
+        row = chats.get(sid)
+        if row is None or start and row.get("key") != key:
             row = {"key": key}
         now = time.time()
         # 첫 입력이 시작 문맥보다 빨랐다면, 완료 직전의 경고 표만 늦은 --told에 인정한다.
@@ -126,7 +128,7 @@ def entered(vault: Vault, host: str, sid: str, key: str, started_at: float, snap
         row.pop("start_memory", None)
         row.pop("resolved_start_warning", None)
         row.pop("nonce", None)
-    _event(vault, host, sid, key, record)
+    _event(vault, host, sid, key, record, start=True)
 
 
 def codex_app(vault: Vault, sid: str) -> str | None:
@@ -167,7 +169,7 @@ def started(vault: Vault, host: str, sid: str, key: str, code: str, snapshot: di
             row["waiting_turn"] = waiting_turn
         if attempt:
             row["attempt"] = attempt
-    _event(vault, host, sid, key, record)
+    _event(vault, host, sid, key, record, start=True)
 
 
 def _aborted_predecessor(vault: Vault, sid: str, turn: str, path: str | None,
