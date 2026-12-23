@@ -7,6 +7,7 @@
 - 밑줄 접근(3항): 다른 모듈의 `_이름`을 쓰는 곳.
 - 저장소(4항): import할 때 저장소를 열어 고정하는 이름, 그리고 저장소가 필요한데 인자로 받지 않는 함수.
 - 넓은 예외(7항): `except Exception`·`except BaseException`·맨 `except`.
+- 하네스 분기: 하네스 이름과 견줘 가르는 자리. 하네스별 구현과 등록부 밖에서 센다.
 
 지금의 위반은 `architecture_baseline.json`에 적혀 있고, 시험은 **실측이 기준선과 같을 때만** 통과한다.
 위반이 늘면 코드를 고치고, 줄면 기준선을 낮춘다 — 낮추지 않으면 그만큼의 여유로 다음 위반이 숨는다.
@@ -79,10 +80,20 @@ ISOLATED = re.compile(r"#.*격리:\s*\S")
 # `isolated_excepts`도 여기 없다: 까닭을 적은 격리는 위반이 아니다. 기준선과 같은지만 본다 — 늘면 기준선의
 # 차이로 드러난다.
 TOTALS = ("upward_imports", "lazy_imports", "two_module_cycles", "private_access", "vault_fixed_names",
-          "vault_unthreaded", "broad_except", "boundary_excepts", "late_loads")
+          "vault_unthreaded", "broad_except", "boundary_excepts", "late_loads", "harness_branches")
 # 뜬 채로 오래 도는 진입점. 도는 프로세스는 뜬 시각의 코드를 쥔다(`osk.epoch`) — 뜬 뒤에 디스크에서
 # 읽는 엔진 모듈은 엔진이 갱신된 뒤라면 옛 판 위에 새 판으로 얹힌다. `late_loads`는 그 문을 센다.
 LONG_LIVED = ("mcp_server", "mcp_proxy", "mcp_process", "sync_daemon")
+HARNESSES = ("claude", "codex", "kiro", "antigravity")
+# 제 하네스를 아는 것이 일인 모듈 — 하네스별 구현과 등록부. 그 밖은 `osk.harness`의 공용 모듈까지 모두 센다.
+# 앱 선택이나 입력 검사처럼 가를 까닭이 있는 자리도 함께 세어진다: 0이 목표인 수가 아니라 늘지 않게 보는 수다.
+HARNESS_IMPLS = {f"osk.harness.{name}" for name in HARNESSES}
+HARNESS_OWNERS = {"osk.harness", *HARNESS_IMPLS}
+# 대화의 턴을 다루는 공통 모듈 — 하네스별 구현을 직접 쓰지 않고 등록부(`harness.get`)에 묻는다.
+TURN_MODULES = ("osk.conversation_state", "osk.conversation_capture", "osk.conversation_review",
+                "osk.conversation_cite", "osk.integration")
+# 하네스 이름으로 가르지 않는 모듈. 합계와 따로 0을 지킨다 — 다른 모듈에서 줄인 수로 여기의 새 분기를 덮지 못한다.
+HARNESS_FREE = ("osk.conversation_review", "osk.conversation_cite")
 
 
 def sources() -> dict[str, str]:
@@ -581,6 +592,76 @@ def _broad_except(tree: ast.Module, boundary, lines: list[str]) -> tuple[int, in
     return counts[0], counts[1], counts[2]
 
 
+def _harness_branches(tree: ast.Module) -> int:
+    """하네스 이름과 견주는 자리의 수 — `==`·`!=`·`in`·`not in`의 비교식과 `match`의 갈래. 이름이 비교의 한쪽에
+    그대로 있거나 튜플·리스트·집합에 들면 센다. 한 자리에 이름이 여럿이어도 하나다."""
+    def named(node) -> bool:
+        return isinstance(node, ast.Constant) and node.value in HARNESSES
+
+    def holds(node) -> bool:
+        return named(node) or isinstance(node, (ast.Tuple, ast.List, ast.Set)) and any(map(named, node.elts))
+
+    def branches(node) -> bool:
+        if isinstance(node, ast.Compare):
+            return (any(isinstance(op, (ast.Eq, ast.NotEq, ast.In, ast.NotIn)) for op in node.ops)
+                    and any(map(holds, [node.left, *node.comparators])))
+        return isinstance(node, ast.match_case) and any(
+            isinstance(p, ast.MatchValue) and named(p.value) for p in ast.walk(node.pattern))
+
+    return sum(map(branches, ast.walk(tree)))
+
+
+def _harness_internals(name: str, srcs: dict[str, str]) -> set[str]:
+    """그 모듈이 등록부를 거치지 않고 쓰는 하네스별 구현 — import한 것과 `harness.codex`처럼 속성으로 닿는 것."""
+    tree = ast.parse(srcs[name])
+    mods, names = _bindings(name, tree, set(srcs), _is_package(name, srcs))
+    used = {*mods.values(), *(module for module, _ in names.values())}
+    for node in ast.walk(tree):
+        head, _, rest = (isinstance(node, ast.Attribute) and _dotted(node) or "").partition(".")
+        if head in mods:
+            used.add(f"{mods[head]}.{rest}")
+    return used & HARNESS_IMPLS
+
+
+def harness_leaks(srcs: dict[str, str], branches: dict[str, int], free: tuple = HARNESS_FREE,
+                  turns: tuple = TURN_MODULES) -> list[str]:
+    """기준선으로 받아 주지 않는 위반 — `free`에 생긴 분기, `turns`가 직접 쓴 하네스별 구현."""
+    return ([f"{m}: 하네스 이름으로 가르는 자리가 {branches[m]}곳 생겼다" for m in free if m in branches]
+            + [f"{m}: 등록부를 거치지 않고 {', '.join(sorted(used))}을 쓴다" for m in turns
+               if (used := _harness_internals(m, srcs))])
+
+
+_HARNESS_SAMPLE = {
+    # 구현은 제 이름을 안다 — 세지 않는다. 공용 모듈은 센다(하나).
+    "osk.harness": "",
+    "osk.harness.codex": 'def own(name):\n    return name == "codex"\n',
+    "osk.harness.base": 'def shared(self):\n    return self.name == "kiro"\n',
+    # 여섯: 속성, 뒤집은 비교, 첨자와 튜플, `not in`과 집합, `match`의 갈래 둘(한 갈래의 이름 둘은 하나다).
+    # 세지 않는 것: 하네스가 아닌 이름, 이름이 든 문구, 인자·키·값으로만 쓴 이름, `match`의 나머지 갈래.
+    "osk.branchy": '''
+def f(adapter, s, name):
+    if adapter.name == "codex" or "claude" != s["harness"] or s["harness"] in ("claude", "codex"):
+        return name not in {"kiro"}
+    match name:
+        case "claude" | "codex":
+            return 1
+        case "antigravity":
+            return 2
+        case _:
+            return 3
+
+def g(get, name):
+    if name == "codex-cli" or name == "a codex chat":
+        return get("codex")
+    return {"codex": "claude"}[name]
+''',
+    # 구현에 닿는 두 길과, 등록부에 묻는 것.
+    "osk.imports": "from .harness.codex import own\n\ndef f():\n    return own\n",
+    "osk.reaches": "from . import harness as adapters\n\ndef f():\n    return adapters.codex.own\n",
+    "osk.asks": "from . import harness\n\ndef f(name):\n    return harness.get(name).own\n",
+}
+
+
 def _tangled(edges: dict[str, set[str]]) -> int:
     """순환에 든 모듈 수 — 서로 닿는 모듈이 둘 이상인 묶음(강결합 성분)의 크기 합."""
     def reach(start):
@@ -617,7 +698,7 @@ def measure(srcs: dict[str, str], layer_of: dict[str, int], long_lived: tuple = 
             boundaries: dict = BOUNDARIES) -> dict:
     """소스 묶음의 구조 실측 — 기준선 파일과 같은 모양."""
     known = set(srcs)
-    upward, lazy, private, broad, at_boundary, isolated = {}, {}, {}, {}, {}, {}
+    upward, lazy, private, broad, at_boundary, isolated, branches = {}, {}, {}, {}, {}, {}, {}
     edges = {m: set() for m in known}
     imports = {m: [] for m in known}
     trees = {name: ast.parse(text) for name, text in srcs.items()}
@@ -648,12 +729,15 @@ def measure(srcs: dict[str, str], layer_of: dict[str, int], long_lived: tuple = 
             at_boundary[name] = inside
         if explained:
             isolated[name] = explained
+        if name not in HARNESS_OWNERS and (found := _harness_branches(tree)):
+            branches[name] = found
     cycles = sorted(f"{a} <-> {b}" for a in edges for b in edges[a] if a < b and a in edges[b])
     report = {"upward_imports": upward, "lazy_imports": lazy, "two_module_cycles": cycles,
               "tangled_modules": _tangled(edges), "private_access": private,
               "vault_fixed_names": fixed_names, "vault_unthreaded": unthreaded, "broad_except": broad,
               "boundary_excepts": at_boundary, "isolated_excepts": isolated,
-              "late_loads": {entry: _late_loads(entry, imports, known) for entry in long_lived if entry in known}}
+              "late_loads": {entry: _late_loads(entry, imports, known) for entry in long_lived if entry in known},
+              "harness_branches": branches}
     return {"totals": totals(report), **{k: _sorted(v) for k, v in report.items()}}
 
 
@@ -676,7 +760,8 @@ def totals(report: dict) -> dict:
             "broad_except": sum(report["broad_except"].values()),
             "boundary_excepts": sum(report["boundary_excepts"].values()),
             "isolated_excepts": sum(report["isolated_excepts"].values()),
-            "late_loads": sum(len(late) for late in report["late_loads"].values())}
+            "late_loads": sum(len(late) for late in report["late_loads"].values()),
+            "harness_branches": sum(report["harness_branches"].values())}
 
 
 def differences(actual: dict, baseline: dict) -> list[str]:
@@ -709,19 +794,24 @@ def self_test() -> None:
                      "    except Exception:      # 격리: 항목별 실패\n        return None\n"),
         "edge": ("def main():\n    from osk import low\n    try:\n        return low.f()\n"
                  "    except Exception:\n        return None\n"),
-        **_VAULT_SAMPLE,
+        **_VAULT_SAMPLE, **_HARNESS_SAMPLE,
     }
     got = measure(sample, {"osk": KERNEL, "osk.low": KERNEL, "osk.high": SERVICE, "edge": SURFACE,
-                           **{name: SURFACE if name == "osk.front" else KERNEL for name in _VAULT_SAMPLE}},
+                           **{name: SURFACE if name == "osk.front" else KERNEL for name in _VAULT_SAMPLE},
+                           **dict.fromkeys(_HARNESS_SAMPLE, KERNEL)},
                   long_lived=("edge",), boundaries={"edge": {"main"}})
     want = {"upward_imports": {"osk.held3 -> osk.front": 1, "osk.low -> osk.high": 1}, "lazy_imports": {"osk.low": 1},
             "two_module_cycles": ["osk.high <-> osk.low"], "tangled_modules": 2,
             "private_access": {"osk.high": 2}, "broad_except": {"osk.high": 1}, "boundary_excepts": {"edge": 1},
             "isolated_excepts": {"osk.high": 1},
             **_VAULT_WANT,
-            "late_loads": {"edge": ["edge -> osk.low"]}}
+            "late_loads": {"edge": ["edge -> osk.low"]},
+            "harness_branches": {"osk.branchy": 6, "osk.harness.base": 1}}
     for key, value in want.items():
         assert got[key] == value, f"자가 계량 실패 — {key}: {got[key]} != {value}"
+    leaks = harness_leaks(sample, got["harness_branches"], free=("osk.asks", "osk.branchy"),
+                          turns=("osk.asks", "osk.imports", "osk.reaches"))
+    assert [line.split(":")[0] for line in leaks] == ["osk.branchy", "osk.imports", "osk.reaches"], leaks
 
 
 def main(argv: list[str]) -> int:
@@ -733,6 +823,10 @@ def main(argv: list[str]) -> int:
         print(f"층 배정표(LAYERS)가 코드와 다르다 — 배정 없음 {unplaced}, 없는 모듈 {gone}")
         return 1
     actual = measure(srcs, LAYER_OF)
+    if leaks := harness_leaks(srcs, actual["harness_branches"]):
+        print("\n".join(leaks))
+        print("하네스마다 다른 것은 어댑터로 옮긴다 — 기준선으로 받지 않는다(public-docs/CODE-STANDARD.md)")
+        return 1
     baseline = json.loads(BASELINE.read_text(encoding="utf-8")) if BASELINE.exists() else None
     if "--update" in argv:
         grown = [k for k in TOTALS if baseline and actual["totals"][k] > baseline["totals"].get(k, actual["totals"][k])]
