@@ -34,6 +34,10 @@ class Claude(Adapter):
     def home(self) -> Path:
         return Path(os.environ.get("CLAUDE_CONFIG_DIR", str(Path.home() / ".claude")))
 
+    def normalize(self, env):
+        # 답변 도중 보낸 메시지는 진행 중인 턴의 prompt_id로 온다(2026-12-24 2.1.332·2.1.355에서 실측).
+        return {**env, "turn_id": env["prompt_id"]} if "prompt_id" in env else env
+
     def claims(self, sid, path):
         # 새 대화의 전사는 SessionStart 뒤에야 생길 수 있다 — 파일이 아니라 자리로 안다.
         if not (path and sid and Path(path).stem == sid):
