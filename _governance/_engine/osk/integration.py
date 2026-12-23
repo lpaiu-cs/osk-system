@@ -82,8 +82,7 @@ def _known_pending(vault: Vault, limit: int | None, tried=None) -> tuple[list, i
             if missing and not (s["prompt_count"] or s["rounds"] or s.get("native_fingerprint")):
                 # SessionStart may precede file creation, or no user turn ever
                 # follows. Keep the cursor; do not spend the bounded work slots.
-                awaiting_native.append({"harness": s["harness"], "conversation_id": s["conversation_id"],
-                                        "state": "awaiting_native", "transcript_path": s["transcript_path"]})
+                awaiting_native.append(_awaiting(s))
                 continue
             # A worker without the conversation takes stored rounds, receipts, and the
             # unreviewed turns of a conversation that ended on this device (Mechanism §9-4 3항).
@@ -122,6 +121,11 @@ def list_pending(vault: Vault, limit: int = 20) -> dict:
             "awaiting_native": awaiting_native}
 
 
+def _awaiting(s: dict) -> dict:
+    return {"harness": s["harness"], "conversation_id": s["conversation_id"],
+            "state": "awaiting_native", "transcript_path": s["transcript_path"]}
+
+
 def capture_known(vault: Vault, tried=None) -> dict:
     """이 vault가 추적하는 대기 대화를 모두 포착한다. 모델을 부르지 않는다 — 하루 묶음은 공급자의
     한도와 무관하게 하루 시작에 한 번 부른다(#175). 실패마다 이번에 새로 생긴 것인지(`new_error`)를
@@ -133,7 +137,9 @@ def capture_known(vault: Vault, tried=None) -> dict:
             # The cursor already holds its landing. A retry is not an explicit space selection.
             result = conversation_capture.capture(vault, s["harness"], s["conversation_id"],
                              s.get("capture_path") or s["transcript_path"], s["session"])
-            if result.get("appended") or not result.get("ok"):   # 실행 기록에는 바뀐 것만 남긴다
+            if not result["ok"] and result["capture_recovery"]["state"] == "awaiting_input":
+                awaiting_native.append(_awaiting(s))   # 부모의 행만 든 fork의 파일 — 아직 없는 파일과 같다
+            elif result.get("appended") or not result.get("ok"):   # 실행 기록에는 바뀐 것만 남긴다
                 captures.append({**{k: result.get(k) for k in (
                     "harness", "conversation_id", "ok", "appended", "capture_error", "capture_recovery")},
                     "new_error": not result.get("ok") and result.get("capture_error") != s.get("capture_error")})

@@ -103,8 +103,8 @@ def _desktop(source: dict) -> bool:
 
 
 def _own_profile(vault: Vault, path: str | None, harness: str, sid: str) -> dict | None:
-    """`profile`, or None while the transcript has nothing of this conversation: no file yet, or a
-    fork's file that still holds only its parent's rows."""
+    """`profile`, or None before this conversation's first row: no file yet, or a fork's file that
+    holds only its parent's rows and the fork's title."""
     if not path or not Path(path).exists():
         return None
     try:
@@ -165,7 +165,7 @@ def route(vault: Vault, env: dict) -> dict:
 def _probe_due(state: dict, path: str | None = None) -> bool:
     asked = state.get('response_growth_probe') or {}
     if asked.get('unread') and path and Path(path).exists():
-        return True  # The transcript appeared after the first turn: only it names a Desktop source.
+        return True  # The verdict came before the conversation's first row, which can overturn it.
     return not 0 <= time.time() - asked.get('at', 0) < PROBE_EVERY
 
 
@@ -179,7 +179,8 @@ def probe(vault: Vault, env: dict) -> dict:
         verdict.pop('issue', None)
     except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
         verdict = {'mode': 'foreground', 'reason': str(exc)}
-    return _remember(vault, harness, sid, verdict, unread=not (path and Path(path).exists()))
+    unread = verdict.pop('unread', False) or not (path and Path(path).exists())
+    return _remember(vault, harness, sid, verdict, unread=unread)
 
 
 def _remember(vault: Vault, harness: str, sid: str, verdict: dict, *, unread: bool = False) -> dict:
@@ -272,16 +273,17 @@ def check(vault: Vault, harness: str, sid: str | None, path: str | None, cwd: st
             return missing
         if not ask:
             return None
-        # A fork's file names no folder until its first message; the hook names the one it runs in.
-        source = {'harness': harness, 'conversation_id': sid, 'cwd': cwd,
-                  **(_own_profile(vault, path, harness, sid) or {})}
+        # Before its first row a conversation names no folder; the hook names the one it runs in.
+        own = _own_profile(vault, path, harness, sid)
+        source = {'harness': harness, 'conversation_id': sid, 'cwd': cwd, **(own or {})}
         if _desktop(source):
             return {'mode': 'off', 'reason': DESKTOP_OFF}
         if not executable:
             return missing
         worker_preflight.preflight(vault, source, executable, {**worker_preflight.subscription_env(), **runtime_env(harness, sid)}, require_version=False,
                   timeout=timeout)
-        return {'mode': 'background', 'reason': None}
+        # The version and a Desktop source are in its own rows: without them the verdict is provisional.
+        return {'mode': 'background', 'reason': None, **({'unread': True} if path and own is None else {})}
     except worker_preflight.ForkIssue as exc:
         return {'mode': 'foreground', 'reason': str(exc), 'issue': exc.issue}
     except (OSError, json.JSONDecodeError, UnicodeError, subprocess.TimeoutExpired) as exc:
@@ -592,7 +594,7 @@ def profile(vault: Vault, path: str, harness: str, sid: str) -> dict:
                 elif row.get('type') == 'event_msg' and p.get('type') == 'turn_aborted':
                     result.update(active=False, last_successful=False)
             elif row.get('sessionId') == sid and not row.get('isSidechain') and not row.get('agentId'):
-                identified = True
+                identified = identified or bool(row.get('uuid'))  # A fork's title comes before its first row.
                 result.update({k: row[k] for k in ('cwd', 'version') if row.get(k)})
                 permission = row.get('permissionMode', permission)  # Prompt rows carry the mode in force.
                 message = row.get('message') or {}

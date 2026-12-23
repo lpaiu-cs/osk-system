@@ -652,6 +652,9 @@ class CopyCases:
             self.assertEqual(state(read()), (False, "awaiting_input", 0), name)
             conversation_capture.tick(VAULT, "claude", sid)   # the hook runs before its prompt is written
             self.assertEqual(state(read()), (False, "awaiting_input", 0), name)
+            known = it.capture_known(VAULT)   # the daily batch lists it as waiting, not as a failure
+            self.assertIn(sid, [c["conversation_id"] for c in known["awaiting_native"]])
+            self.assertNotIn(sid, [c["conversation_id"] for c in known["captures"]])
             self.transcript(before + [{"type": "custom-title", "sessionId": sid, "customTitle": "fork"}])
             self.assertEqual(state(read()), (True, "ready", 0), name)
             self.transcript(before + own)
