@@ -17,10 +17,10 @@ import re
 
 from .. import native_io
 from ..native_cli import SEMVER, version_order
-from . import antigravity, claude, codex, kiro
+from . import antigravity, claude, codex, kiro, opencode
 from .base import MCP_NAME, SCRIPTS, Adapter  # noqa: F401
 
-ADAPTERS = (claude.ADAPTER, codex.ADAPTER, kiro.ADAPTER, antigravity.ADAPTER)
+ADAPTERS = (claude.ADAPTER, codex.ADAPTER, kiro.ADAPTER, antigravity.ADAPTER, opencode.ADAPTER)
 NAMES = tuple(a.name for a in ADAPTERS)
 # 호스트를 판별하지 못했을 때 쓰는 출력 — 두 A 호스트가 함께 받는 계약이다.
 FALLBACK = ADAPTERS[0]

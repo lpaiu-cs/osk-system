@@ -8,7 +8,7 @@ import subprocess
 from collections import Counter
 from pathlib import Path
 
-from . import conversation_capture, daemon_control, env_boot, placement, sync_status
+from . import conversation_capture, daemon_control, env_boot, placement, sync_status, transcripts
 from .harness.base import engine_dir, venv_python
 from .vault import Vault
 
@@ -44,7 +44,7 @@ def _growth(vault: Vault, now: float, queue=None) -> dict:
         counts["pending_turns"] += len(refs)
         counts["eligible_turns"] += eligible
         counts["eligible_chats"] += bool(eligible)
-        if source and now - Path(source).stat().st_mtime >= 7 * DAY:
+        if source and now - transcripts.changed_at(source, name, s["conversation_id"]) >= 7 * DAY:
             counts["idle_week"] += 1
         failed = (s.get("response_growth") or {}).get("failed") or {}
         counts["repeated_failures"] += bool(refs and failed.get("count", 0) >= 2)

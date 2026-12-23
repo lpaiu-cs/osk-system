@@ -60,6 +60,7 @@ file the host's `osk-system` MCP server is registered with:
 - Claude Code: `claude mcp get osk-system` prints the command.
 - Codex: the `[mcp_servers.osk-system]` entry in `~/.codex/config.toml`.
 - Kiro: `~/.kiro/settings/mcp.json`. Antigravity: `~/.gemini/config/mcp_config.json`.
+- OpenCode: `~/.config/opencode/plugins/osk-system/mcp.json`.
 
 If none of these has it, ask the user where the vault is. Run every command
 below from the vault root. There are two command shapes:
@@ -274,7 +275,7 @@ python _governance/_engine/scripts/setup.py doctor --apps
 The saved display language applies automatically. Use `--apps ko` or
 `--apps en` for a one-time override. Translate when needed without changing
 any verdict or literal activation phrase. Append `--current-app` with the
-known current app (`claude`, `codex-desktop`, `codex-cli`, `kiro` or
+known current app (`claude`, `codex-desktop`, `codex-cli`, `kiro`, `opencode` or
 `antigravity`) only when identified. This only labels the row. A model
 name, an installed CLI or a shared Codex registration alone is insufficient.
 
@@ -428,7 +429,7 @@ Use this for a specific fault or an explicit request for detailed diagnostics.
 For “Check OSK” and everyday connection checks, use [App status](#app-status).
 
 First identify the app in which the user had the conversation. Claude Code
-(CLI or desktop Code tab), Codex (CLI or Desktop), Kiro IDE and Antigravity
+(CLI or desktop Code tab), Codex (CLI or Desktop), Kiro IDE, OpenCode 2 and Antigravity
 support capture. A Gemini model, a client name or a `~/.gemini` folder is
 insufficient evidence. Gemini Tasks run in Gemini Apps. OSK's own review jobs
 process locally captured turns and cannot import those tasks. Gemini web and
@@ -473,7 +474,7 @@ only if the user explicitly asks for it.
 ### Restore missing hooks
 
 Use this only when the selected app lacks OSK hook registrations. Replace
-`HOST` with exactly one of `claude`, `codex`, `kiro` or `antigravity`. Explain
+`HOST` with exactly one of `claude`, `codex`, `kiro`, `opencode` or `antigravity`. Explain
 which events are missing and ask whether to add them. For a preview, omit
 `--apply`. **After consent, run once** from the vault root.
 

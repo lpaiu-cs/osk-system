@@ -61,9 +61,10 @@ def rows(path, *items):
 
 
 def _case_path(bin_dir: Path) -> str:
-    """The case's PATH: fake CLIs first, and without the developer's Kiro launcher — a `kiro`
-    on PATH alone makes Kiro a host, so leaving it would make results depend on the device."""
-    kept = [p for p in os.environ.get('PATH', '').split(os.pathsep) if p and not shutil.which('kiro', path=p)]
+    """The case's PATH: fake CLIs first, and without the developer's Kiro and OpenCode — either one
+    on PATH alone makes its app a host, so leaving it would make results depend on the device."""
+    kept = [p for p in os.environ.get('PATH', '').split(os.pathsep)
+            if p and not any(shutil.which(cli, path=p) for cli in ('kiro', 'opencode'))]
     return os.pathsep.join([str(bin_dir), *kept])
 
 
@@ -75,7 +76,8 @@ def _run(script: str) -> subprocess.CompletedProcess:
         bin_dir.mkdir()
         env = {k: v for k, v in os.environ.items()
                if k not in ('CODEX_THREAD_ID', 'CODEX_VERSION', 'OSK_HARNESS', 'OSK_GROWTH_WORKER',
-                            'KIRO_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'CLAUDE_CODE_ENTRYPOINT')}
+                            'KIRO_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID',
+                            'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'OPENCODE_DB', 'CLAUDE_CODE_ENTRYPOINT')}
         env.update(OSK_VAULT_ROOT=str(td / 'vault'), PYTHONPATH=str(ENGINE), PYTHONUTF8='1',
                    OSK_UPDATE_CHECK='0', OSK_HOOK_WORKER='0', HOME=str(home), USERPROFILE=str(home),
                    CLAUDE_CONFIG_DIR=str(home / '.claude'), CODEX_HOME=str(home / '.codex'),
@@ -268,12 +270,12 @@ try:
 except conversation_capture.SubagentEvent as exc:
     assert 'Codex subagent' in str(exc), exc
 
-assert harness.NAMES == ('claude', 'codex', 'kiro', 'antigravity') and harness.fork_names() == ('claude', 'codex', 'antigravity')
+assert harness.NAMES == ('claude', 'codex', 'kiro', 'antigravity', 'opencode') and harness.fork_names() == ('claude', 'codex', 'antigravity')
 try:
     conversation_state.conversation_key(VAULT, 'gemini', 'x')
     raise AssertionError('unknown harness accepted')
 except ValueError as exc:
-    assert str(exc) == 'explicit claude/codex/kiro/antigravity harness and actual conversation_id required', exc
+    assert str(exc) == 'explicit claude/codex/kiro/antigravity/opencode harness and actual conversation_id required', exc
 # Transcripts are found where each host keeps them; two candidates need an explicit path.
 mine = rows(claude_home / 'projects' / 'p2' / 'c1.jsonl', {'sessionId': 'c1'})
 assert conversation_capture.locate_transcript(VAULT, 'claude', 'c1') == str(mine.resolve())
@@ -1589,6 +1591,69 @@ assert got['MCP']['level'] == 'ok', got
 assert all(got[f'Hook {n}']['level'] == 'ok' for n in ('SessionStart', 'UserPromptSubmit', 'Stop')), got
 assert got['Version']['level'] == 'info' and '1.1.70' in got['Version']['detail'], got
 assert 'fork' not in got, got
+''')
+
+    def test_opencode_hooks_answer_its_plugin_and_capture_from_its_store(self):
+        self.check_case(r'''
+import re
+sys.path.insert(0, os.environ['PYTHONPATH'] + '/tests')
+from opencode_fixture import Store
+import mcp_server as M
+from osk import doctor, response_growth, write
+proj = root.parent / 'proj'
+proj.mkdir()
+write.bind_session(VAULT, 'proj', 'W1')
+mock.patch.object(doctor, '_daemon_items', return_value=[]).start()
+oc = harness.get('opencode')
+assert not oc.screen and not oc.fork
+store = Store(home / '.local' / 'share' / 'opencode' / 'opencode.db')
+assert oc.database() == store.path
+sid = store.session('ses_1')
+command = lambda script: oc.hook_command([py, hooks_dir / script])
+rows(oc.hook_files()[0], {'hooks': {oc.events[e]: [oc.hook_group(e, command(s))] for e, s in harness.SCRIPTS.items()}})
+rows(oc.mcp_target(), oc.mcp_write({}, py, str(server)))
+def hook(event, sid=sid, **extra):
+    given = {'harness': 'opencode', 'hook_event_name': oc.events[event], 'session_id': sid, 'cwd': str(proj), **extra}
+    r = subprocess.run([py, str(tested_hooks / harness.SCRIPTS[event])], input=json.dumps(given).encode('utf-8'),
+                       capture_output=True, timeout=120, cwd=str(home), env=os.environ)
+    assert r.returncode == 0, r.stderr
+    return r.stdout.decode('utf-8')
+def context(text):
+    out = json.loads(text)
+    assert list(out) == ['hookSpecificOutput'], out      # the plugin has no place for a user-only notice
+    return out['hookSpecificOutput']['additionalContext']
+# Registered hooks without the plugin file that calls them do not run, and doctor says so.
+off = {i['check']: i for i in doctor.report(VAULT, 'opencode')['hosts'][0]['items']}
+assert off['Hook Stop']['level'] == 'warn' and 'setup.py --harness opencode' in off['Hook Stop']['fix'], off
+loader, text = oc.hook_loader(root / '_governance' / '_engine')
+loader.write_text(text, encoding='utf-8')
+prompt = 'Verify OSK activation'
+started = context(hook('start', source='startup'))
+assert started.startswith(f'[osk session start — session="proj" · conversation="opencode/{sid}"]'), started
+assert 'OpenCode has no subscription fork' in started, started
+check = re.search(r'overview\(session="(proj#osk-check-[a-f0-9]{24})"\)', started)
+assert check, started
+hook('input', prompt=prompt, turn_id='msg_1')
+with mock.patch.object(M, '_HOST', 'opencode'):
+    assert M.overview(session=check[1])['activation']['state'] == 'pending'
+store.turn(sid, prompt, 'OK')
+assert hook('stop', stop_id='evt_1') == ''
+response_growth.after_hook(VAULT, {**oc.normalize({'harness': 'opencode', 'session_id': sid, 'cwd': str(proj)}),
+                                   'session': 'proj'})
+st = conversation_capture.status(VAULT, 'opencode', sid)
+assert (st['captured_rounds'], st['prompt_count'], st['capture_error']) == (1, 1, None), st
+assert Path(st['transcript_path']) == store.path.resolve(), st
+# Two stops of one conversation right after each other are two events, not one registered twice.
+assert hook('stop', stop_id='evt_2') == '' and not runs.read(VAULT).get('duplicates'), runs.read(VAULT)
+rep = doctor.report(VAULT, 'opencode', verify=True)
+got = {i['check']: i for i in rep['hosts'][0]['items']}
+assert rep['ok'] and got['MCP']['level'] == 'ok' and '2.6.7' in got['Version']['detail'], rep
+assert all(got[f'Hook {n}']['level'] == 'ok' for n in ('SessionStart', 'UserPromptSubmit', 'Stop')), got
+# A subagent's conversation and one made to stay out of the lists leave no trace.
+for other in (store.session('ses_child', parent=sid), store.session('ses_script', archived=True)):
+    hook('start', other, source='startup')
+    assert hook('input', other, prompt='work') == '' and hook('stop', other, stop_id='evt_3') == ''
+    assert not conversation_state.state_path(VAULT, 'opencode', other).exists(), other
 ''')
 
     def test_antigravity_hooks_answer_in_json_and_capture_its_own_transcript(self):

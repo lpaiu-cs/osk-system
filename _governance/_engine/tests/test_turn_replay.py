@@ -92,6 +92,17 @@ class TurnReplayTests(unittest.TestCase):
         later = numbered(a, turn("d", "more", 1), reverted=["b", "c"])
         self.assertFound(self.replay(found.rounds, 2, later), ["a", "-b", "d"], changed=[2])
 
+    def test_a_form_that_erases_taken_back_turns_needs_no_name_for_them(self):
+        a, b, c, d = map(turn, "abcd")
+        tracked = [a.entry(), b.entry(), c.entry()]
+        self.assertFound(self.replay(tracked, 2, fixed(a, d, vanishes=True)), ["a", "-b", "d"], appended=1,
+                         gone=[1, 2], retired={"ref:b"})
+        # Only an absent turn was taken back. One that is there out of its place is a mismatch.
+        with self.assertRaises(ValueError):
+            self.replay(tracked, 2, fixed(b, a, c, vanishes=True))
+        with self.assertRaises(ValueError):
+            self.replay(tracked, 2, fixed(a, d))
+
     def test_an_id_used_again_after_an_earlier_input_is_a_new_turn(self):
         a, b = turn("a", n=1), turn("b", n=1)
         now = numbered(a, turn("between", n=1), turn("b", n=2), reverted=["b"])

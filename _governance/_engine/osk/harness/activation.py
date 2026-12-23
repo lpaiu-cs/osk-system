@@ -308,7 +308,7 @@ def _registered(adapter, hooks: list) -> set:
 # round trip, to pick a different app's settings or to issue a setup command.
 _CLIENT_HINTS = {"claude-code": "claude", "claude code": "claude", "codex": "codex",
                  "codex-mcp-client": "codex", "kiro": "kiro", "kiro ide": "kiro",
-                 "antigravity": "antigravity", "antigravity ide": "antigravity"}
+                 "antigravity": "antigravity", "antigravity ide": "antigravity", "opencode": "opencode"}
 
 
 @functools.lru_cache(maxsize=4)

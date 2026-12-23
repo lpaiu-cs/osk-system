@@ -14,7 +14,7 @@ operator reference (in Korean).
 
 ## 30-second check
 
-1. **Check the app.** Use Claude Code (CLI or desktop Code tab), Codex (CLI or Desktop), Kiro IDE or Antigravity. OSK cannot track chats in Gemini web or mobile apps, Gemini Tasks, ChatGPT web or mobile apps, or regular Claude chat.
+1. **Check the app.** Use Claude Code (CLI or desktop Code tab), Codex (CLI or Desktop), Kiro IDE, OpenCode 2 or Antigravity. OSK cannot track chats in Gemini web or mobile apps, Gemini Tasks, ChatGPT web or mobile apps, or regular Claude chat.
 2. **Check the connection.** Open one project folder. In a new chat, send **Verify OSK activation** first. After the reply, [verify all five steps](#step-5-your-first-session). Search alone only proves that the tools are connected. Ask the agent to **Check OSK** if any step is missing.
 3. **Check the timing.** Capture tracks completed turns. [Review](#concepts-in-five-minutes) decides what to save. To save a decision now, ask the agent to remember it and show you the note.
 
@@ -59,7 +59,7 @@ this device. Other warnings and your saved conversations are unaffected.
   read it in any editor or explore it as a graph in Obsidian.
 - **An MCP server with 13 tools.** Your agents use them to search, read and write
   knowledge *nodes*. The engine validates every write.
-- **Hooks for Claude Code and Codex** (Kiro and Antigravity too). They do three things:
+- **Hooks for Claude Code and Codex** (Kiro, OpenCode and Antigravity too). They do three things:
   - give each new session its project's memory;
   - track each finished turn of the conversation, without copying it into the
     vault;
@@ -153,7 +153,7 @@ cites only the turns those nodes need.
 - Setup enables background review by default for Claude Code, interactive
   Codex CLI and Antigravity. With a ready CLI, a review runs every **9 successful
   final answers in one conversation**. Short chats do not count toward each other.
-- Kiro and hosts using in-session review prompt the agent at your 9th message
+- Kiro, OpenCode and hosts using in-session review prompt the agent at your 9th message
   and remind it at the 15th if work remains.
 - Codex Desktop can capture turns. It relies on a separately configured
   periodic run to review ended conversations. A review may produce no new note.
@@ -171,7 +171,8 @@ Never edit these files by hand.
 - **Git** to keep history on this device. You can use a local alias for
   your commits. No remote repository is required.
 - **A supported app.** This guide walks through Claude Code and Codex.
-  For [Kiro IDE](#optional-connect-kiro) or [Antigravity](#optional-connect-antigravity),
+  For [Kiro IDE](#optional-connect-kiro), [OpenCode](#optional-connect-opencode) or
+  [Antigravity](#optional-connect-antigravity),
   you can use the same setup wizard.
 
 ## Try a decision change
@@ -289,7 +290,7 @@ Never push your vault to the public OSK repository.
 ## Step 2: Install the engine and record the release baseline
 
 **Use the wizard for Steps 2 to 4.** Run this in the vault root for Codex CLI.
-For other apps, replace `codex-cli` with `codex-desktop`, `claude`, `kiro` or
+For other apps, replace `codex-cli` with `codex-desktop`, `claude`, `kiro`, `opencode` or
 `antigravity`. Repeat `--harness` for multiple apps. On v6.3.0 use `codex`
 for either Codex app.
 
@@ -610,7 +611,7 @@ Allow the tool if prompted. Once the reply ends, run this from the vault root.
 python _governance/_engine/scripts/setup.py doctor --harness codex --verify
 ```
 
-Use `claude`, `kiro` or `antigravity` in place of `codex` for the other hosts.
+Use `claude`, `kiro`, `opencode` or `antigravity` in place of `codex` for the other hosts.
 Check that the new conversation reported “MCP verified”. Together with
 exit code 0, this confirms that all three hooks ran, the agent called MCP and OSK
 captured the completed first turn in the same conversation. If capture is
@@ -836,6 +837,26 @@ in `~/.kiro/hooks/osk-system.json`. Their commands call the same scripts as in 3
 Kiro runs hooks **only in trusted workspace folders**. After trusting your
 project folder, follow [Step 5](#step-5-your-first-session) with `--harness kiro`.
 
+## Optional: connect OpenCode
+
+OSK supports OpenCode 2. Plugins written for OpenCode 1 do not run in it, and OSK does not
+support OpenCode 1. Like Kiro, it has no OSK background fork, so conversation reviews run
+inside the session at turns 9 and 15.
+
+**Oa. Run setup.** OpenCode has no command hooks. `setup` adds a small plugin in
+`~/.config/opencode/plugins/osk-system/` that runs the three hooks and registers the MCP
+server. The `setup` of step 2 connects OpenCode when this device has it (a
+`~/.config/opencode` folder or `opencode` on PATH). It never edits your `opencode.json(c)`
+or your other plugins. If you already registered `osk-system` there, the plugin's entry is
+used while OpenCode runs, unless you turned yours off.
+
+Then follow [Step 5](#step-5-your-first-session) with `--harness opencode`. What the plugin
+does is in 'OpenCode에 잇는다' in [SETUP](SETUP.md).
+
+OSK's start memory is stored with your message in OpenCode. **A file from `opencode session
+export` includes it.** Add `--sanitize` to leave it out, and check a shared conversation
+before you share it.
+
 ## Optional: connect Antigravity
 
 Antigravity (the 2.0 app) also uses the three hooks and its conversation transcript.
@@ -1023,7 +1044,7 @@ harness, model, working folder and permission mode. It reviews up to 9 turns
 that have not been reviewed yet, and writes knowledge through MCP. It runs on
 your **subscription** login. If the CLI is unavailable, signed out or fails the
 version or containment checks, reviews fall back to the session with a warning.
-Kiro also reviews inside the session. Codex Desktop skips both routes.
+Kiro and OpenCode also review inside the session. Codex Desktop skips both routes.
 
 Setup does item 1 by default for Claude Code, Codex CLI and Antigravity.
 Specify the app with `--harness`. For example, to keep reviews in the session

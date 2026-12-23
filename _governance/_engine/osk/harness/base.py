@@ -231,8 +231,12 @@ class Adapter:
     fork_inherits_context = True  # 백그라운드 검토 워커가 원대화 문맥(KV 캐시)을 이어받는가
     fork_timeout = 600   # 대화별 검토 fork 한 번의 벽시계 상한(초) — 정기 실행은 잠금을 이만큼 기다린다
     # 전사의 턴을 견줄 때(`osk.turn_replay`) 이 형식이 할 수 있는 말
-    turns_resume = False   # 끝난 턴이 이어질 수 있는가 — 턴의 끝을 적는 행이 없는 형식이다
+    turns_resume = False   # 끝난 턴이 같은 ID로 다시 이어질 수 있는가
     turns_recover = False  # 전에 놓친 턴이 이미 추적한 턴 사이에서 나타날 수 있는가
+    turns_vanish = False   # 되감긴 턴이 원본에서 지워지는가 — 되감기 말고는 턴이 지워지지 않는 형식이다
+    # 대화를 파일이 아니라 앱의 데이터베이스 하나에 두는 하네스의 읽기 모듈(`osk.opencode_store`). 그 하네스의 전사
+    # 경로는 데이터베이스이고, 어느 대화인지는 대화 ID가 말한다. None이면 대화마다 전사 파일이 있다.
+    store = None
     guide = ""       # 안내서(GETTING-STARTED)에서 훅을 등록하는 단계
     reload = ""      # 등록했는데 이 기기에서 돌지 않았을 때 사용자가 할 일
     events = {"start": "SessionStart", "input": "UserPromptSubmit", "stop": "Stop"}
@@ -415,9 +419,9 @@ class Adapter:
         """설정 파일 하나의 MCP 서버 표 — 이름 → 항목."""
         return {}
 
-    def mcp_write(self, data: dict, python: str, server: str | None) -> dict:
+    def mcp_write(self, data: dict, python: str, server: str | None) -> dict | None:
         """`mcp_direct` 호스트에서 설정 파일 `data`에 osk 등록을 넣은 새 내용 — `server`가
-        None이면 osk 등록을 걷는다. 다른 서버와 다른 키는 그대로 둔다."""
+        None이면 osk 등록을 걷는다. 다른 서버와 다른 키는 그대로 둔다. None을 돌려주면 파일을 지운다."""
         raise NotImplementedError
 
     def hook_files(self) -> list[Path]:
@@ -436,6 +440,11 @@ class Adapter:
     def hook_holders(self, data: dict, group: dict) -> tuple:
         """훅 항목을 담은 설정들 — 이 가운데 하나가 꺼져 있으면 그 훅도 꺼진 것이다."""
         return (group,)
+
+    def hook_loader(self, engine: Path) -> tuple[Path, str] | None:
+        """호스트가 훅 설정 파일을 직접 읽지 않으면, 그것을 읽어 훅을 부를 파일과 그 내용. setup이 훅과 함께
+        두고 걷는다."""
+        return None
 
     def hook_content(self, data: dict, table: dict) -> dict | None:
         """새 사건 표를 담은 파일 내용 — None이면 파일을 지운다."""

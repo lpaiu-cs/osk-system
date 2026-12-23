@@ -97,7 +97,7 @@ def _measure(vault: Vault, since: float) -> dict:
         harness, sid = s["harness"], s["conversation_id"]
         try:
             path = conversation_capture.locate_transcript(vault, harness, sid, s.get("capture_path") or s["transcript_path"])
-            recent = bool(path) and Path(path).stat().st_mtime >= since
+            recent = bool(path) and transcripts.changed_at(path, harness, sid) >= since
         except (OSError, ValueError):
             path, recent = None, False
         by_ref = {r["ref"]: r for r in s["rounds"]}

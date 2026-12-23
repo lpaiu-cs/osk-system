@@ -399,9 +399,16 @@ def _inherited_rounds(vault: Vault, s: dict, parsed: dict) -> list:
 def locate_transcript(vault: Vault, harness: str, sid: str, saved: str | None = None) -> str | None:
     """Recover a moved native file by exact ID; ambiguity requires an explicit path."""
     conversation_state.conversation_key(vault, harness, sid)
+    adapter = adapters.get(harness)
     if saved and (found := native_io.on_disk(saved)):
-        return str(found.resolve())
-    matches = sorted({p.resolve() for p in adapters.get(harness).transcripts(sid) if p.is_file()})
+        try:
+            held = adapter.store is None or adapter.store.holds(found, sid)
+        except ValueError:
+            held = True    # 이 엔진이 모르는 형식이라는 것은 원본을 읽는 쪽이 말한다
+        if held:
+            return str(found.resolve())
+        saved = None       # 데이터베이스는 있지만 그 대화가 지워졌다. 원본이 없는 것이다
+    matches = sorted({p.resolve() for p in adapter.transcripts(sid) if p.is_file()})
     if len(matches) > 1:
         raise ValueError("multiple transcripts for this ID; provide explicit harness/transcript_path")
     # transcripts.read checks the native identity before this path is saved.
@@ -612,8 +619,8 @@ def _capture_source(vault: Vault, harness: str, conversation_id: str, transcript
 
 def _reopen_resumed(s: dict, resumed: list[dict], retired: set[str]) -> None:
     """Register a review repair for reviewed turns that read differently (`turn_replay`): an
-    Antigravity turn appended steps after an async wakeup (`SYSTEM_MESSAGE`, #425), or the user
-    rewound to it and sent it again. Prior review history stays intact."""
+    Antigravity turn appended steps after an async wakeup (`SYSTEM_MESSAGE`, #425), the user
+    rewound to it and sent it again, or cut an OpenCode turn back to words sent while it ran. Prior review history stays intact."""
     if not resumed and not (retired and s.get("repair_pending")):
         return
     pending = s.setdefault("repair_pending", {})
@@ -634,7 +641,7 @@ def _reopen_resumed(s: dict, resumed: list[dict], retired: set[str]) -> None:
         [s["root"], s["harness"], s["conversation_id"], "resumed", version, s["resume_generation"]]).encode("utf-8"))
     s["snapshots"][token] = {"count": s["reviewed_count"], "prompt_count": s["prompt_count"],
                              "repair_refs": ordered}
-    pending[token] = {"reason": "Antigravity turn changed after its review (resumed or sent again); review it as it reads now",
+    pending[token] = {"reason": f"{adapters.get(s['harness']).title} turn changed after its review (resumed or sent again); review it as it reads now",
                       "refs": ordered, "since": core.now_iso(), "review_count": len(s["reviews"]),
                       "version": version, "corrected": ordered, "targets": [], "resumed": True}
 
@@ -664,7 +671,7 @@ def reading(s: dict, parsed: dict, rounds: list | None = None) -> turn_replay.Re
         for r in (parsed["rounds"] if rounds is None else rounds)]
     return turn_replay.Reading(turns, open=(parsed.get("tail") or {}).get("id"), reverted=parsed.get("reverted") or (),
                                identity=adapter.round_identity, resumes=adapter.turns_resume,
-                               recovers=adapter.turns_recover)
+                               recovers=adapter.turns_recover, vanishes=adapter.turns_vanish)
 
 
 def _replay(s: dict, rounds: list, parsed: dict) -> tuple[int, int, int]:
@@ -873,12 +880,12 @@ def source_clock(s: dict, missing: bool) -> bool:
     return True
 
 
-def _went_on_at(harness: str, path: str) -> float:
-    """When the conversation last went on. The file's mtime says so for every harness but
+def _went_on_at(harness: str, path: str, sid: str) -> float:
+    """When the conversation last went on. The time its record changed says so for every harness but
     Claude Code, which rewrites a session file with no turn added (#464): a Claude file
     changed within ENDED_AFTER is dated by its last turn row, and by its mtime only when it
     holds none."""
-    changed = Path(path).stat().st_mtime
+    changed = transcripts.changed_at(path, harness, sid)
     if harness == "claude" and time.time() - changed < ENDED_AFTER:
         at = transcripts.claude_last_turn_at(path)
         return changed if at is None else at
@@ -916,7 +923,7 @@ def _source(vault: Vault, s: dict) -> tuple[str | None, bool | None, float | Non
     try:
         found = locate_transcript(vault, s["harness"], s["conversation_id"],
                                   s.get("capture_path") or s.get("transcript_path"))
-        return found, bool(found), _went_on_at(s["harness"], found) if found else None
+        return found, bool(found), _went_on_at(s["harness"], found, s["conversation_id"]) if found else None
     except FileNotFoundError:
         return None, False, None
     except (OSError, ValueError):
@@ -968,7 +975,7 @@ def ended_source(vault: Vault, s: dict) -> str | None:
     try:
         path = locate_transcript(vault, s["harness"], s["conversation_id"],
                                   s.get("capture_path") or s["transcript_path"])
-        if path and time.time() - _went_on_at(s["harness"], path) >= ENDED_AFTER:
+        if path and time.time() - _went_on_at(s["harness"], path, s["conversation_id"]) >= ENDED_AFTER:
             return path
     except (OSError, ValueError):
         pass
@@ -1152,6 +1159,11 @@ def turn_epochs(harness: str, sid: str, native_path: str | None, turn_ids: set[s
         return _codex_epochs(native_path, sid, keys)
     if not native_path:
         return {}
+    if store := adapters.get(harness).store:
+        try:
+            return {k: at for k, at in store.message_times(native_path, sid).items() if k in keys}
+        except (OSError, ValueError):
+            return {}
     if harness == "claude":
         return _claude_epochs(native_path, keys)
     if harness == "antigravity":
@@ -1234,6 +1246,9 @@ def turn_at(s: dict, native_path: str | None, refs: list[str] | None = None) -> 
         return _antigravity_turn_at(native_path, s["conversation_id"], {i.split(":", 1)[0] for i in ids}, refs is not None)
     if s["harness"] == "claude" and native_path:
         return _claude_turn_at(native_path, s["conversation_id"], {i.split(":", 1)[0] for i in ids}, refs is not None)
+    if native_path and adapters.get(s["harness"]).store:
+        times = turn_epochs(s["harness"], s["conversation_id"], native_path, set(ids))
+        return min(times.values()) if times and (refs is None or len(times) == len(set(ids))) else None
     return None
 
 

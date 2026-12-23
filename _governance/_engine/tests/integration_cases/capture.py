@@ -681,10 +681,10 @@ class CaptureCases:
                 raise ValueError("multiple transcripts for this ID; provide explicit harness/transcript_path")
             return found(vault, harness, sid, saved)
 
-        def last_change(harness, path):
+        def last_change(harness, path, sid):
             if copy[-5:] in str(path):
                 raise PermissionError("the folder is not ours to read")
-            return went_on(harness, path)
+            return went_on(harness, path, sid)
         with mock.patch.object(conversation_capture, "locate_transcript", side_effect=lookup), \
                 mock.patch.object(conversation_capture, "_went_on_at", side_effect=last_change):
             unseen = next(k for k in conversation_capture.blocked_kinds(VAULT) if k["kind"] == kind)
