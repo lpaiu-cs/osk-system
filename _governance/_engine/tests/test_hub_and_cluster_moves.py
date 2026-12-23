@@ -74,8 +74,8 @@ def _setup_vault() -> None:
         shutil.copy2(src, _TMP / "_governance" / src.name)
     for src in (REPO / "_governance/records").glob("*.md"):
         shutil.copy2(src, _TMP / "_governance/records" / src.name)
-    (_TMP / "docs").mkdir(exist_ok=True)
-    shutil.copy2(REPO / "docs/SETUP.md", _TMP / "docs/SETUP.md")
+    (_TMP / "public-docs").mkdir(exist_ok=True)
+    shutil.copy2(REPO / "public-docs/SETUP.md", _TMP / "public-docs/SETUP.md")
 
     files = {
         "00_Scope/W1/W1.md": _node(

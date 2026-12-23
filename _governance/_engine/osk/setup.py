@@ -1,6 +1,6 @@
 """osk.setup — 이 vault를 이 기기의 하네스에 잇는다(Mechanism §1-2 8항).
 
-설치의 세 경로 — 에이전트에게 붙여 넣는 프롬프트(docs/INSTALL-AGENT.md), 선택
+설치의 세 경로 — 에이전트에게 붙여 넣는 프롬프트(public-docs/INSTALL-AGENT.md), 선택
 마법사(`--interactive`), 수동 문서 — 가 모두 이 모듈을 부른다. 부트스트랩
 (`scripts/setup.py`)이 시스템 Python으로 `.venv`와 의존성을 갖춘 뒤 venv의 엔진으로
 여기에 넘긴다.
@@ -651,7 +651,7 @@ def _extras_human(vault: Vault, extras: dict) -> list[str]:
         else:
             steps.append("No remote is configured, so the daemon only commits locally. There is no copy "
                          "outside this device. To enable pushes, add a private repository as origin and "
-                         "review the destinations with `setup.py --sync` (docs/OPERATE-AGENT.md).")
+                         "review the destinations with `setup.py --sync` (public-docs/OPERATE-AGENT.md).")
     if recording:
         steps.append("The daemon uses the destinations in `.osk/sync-targets.json`. Review changes with "
                      "`setup.py --sync`. After approving every destination, pass "

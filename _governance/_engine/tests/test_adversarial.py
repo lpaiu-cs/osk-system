@@ -66,14 +66,14 @@ FRAMEWORK = {                       # 정본이 관리하는 프레임워크 파
     "_governance/_engine/osk/mod_a.py": "A = 1\n",
     "_governance/_engine/osk/mod_b.py": "B = 1\n",
     "_governance/_engine/osk/mod_c.py": "C = 1\n",
-    "docs/SETUP.md": (ENGINE.parent.parent / "docs/SETUP.md").read_text(encoding="utf-8"),
+    "public-docs/SETUP.md": (ENGINE.parent.parent / "public-docs/SETUP.md").read_text(encoding="utf-8"),
 }
 # mutation 구간을 실측 가능한 길이로 만든다 — 파일이 몇 개뿐이면 write 구간이
 # 너무 짧아 무작위 SIGKILL이 그 구간에 떨어지지 않고, 검사가 무해하게 통과한다.
 for _i in range(150):
     FRAMEWORK[f"_governance/_engine/osk/pad_{_i:02d}.py"] = f"PAD = {_i}\n"
 MANIFEST = ("MAP  _governance/ -> _governance/\n"
-            "MAP  docs/ -> docs/\n"
+            "MAP  public-docs/SETUP.md -> public-docs/SETUP.md\n"
             "KEEP LICENSE\nKEEP README.md\n"
             "DENY _ledger/\nDENY __pycache__/\nDENY .osk/\n"
             "SKEL 00_Scope/\nSKEL 00_Domain/\n")

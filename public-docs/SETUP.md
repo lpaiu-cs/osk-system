@@ -134,9 +134,12 @@ python _governance/_engine/scripts/setup.py --harness HOST --hooks-only --apply 
   설치한다. 옵션을 생략하면 새 설치는 일반판이며 재연결은 기존 선택을 유지한다.
   이미 설치했다면 앱 등록을 바꾸지 않고 `developer enable`로 켠다.
   [대화별 평가 확인과 삭제](#개발자판의-대화별-평가)를 참고한다.
-- **하네스.** 이 기기에서 흔적(설정 폴더나 PATH의 CLI)이 있는 호스트를 잇는다 — Claude
-  Code·Codex, 백그라운드 `agy` 검토를 지원하는 Antigravity(KV 캐시 승계 없음), 그리고 구독
-  fork가 없는 Kiro(아래 'Kiro에 잇는다'·'Antigravity에 잇는다').
+- **하네스.** 이 기기에서 흔적(설정 폴더나 PATH의 CLI)이 있는 호스트를 잇는다 — 부모 KV 캐시
+  승계 백그라운드 fork를 지원하는 **Claude Code(CLI·데스크톱 Code 탭)**와 **대화형 Codex CLI**
+  (**A 등급**), 백그라운드 `agy` 검토(KV 캐시 승계 없음)를 지원하는 **Antigravity**와 구독 fork가
+  없는 **Kiro**(**B 등급**), 그리고 훅·전사 추적은 지원하되 앱 도구 접두부 차이로 백그라운드
+  fork·인세션 검토를 모두 끄고 정기 실행으로 사후 검토하는 **Codex Desktop**(**C 등급**)(아래
+  'Codex에도 훅을 등록한다'·'Kiro에 잇는다'·'Antigravity에 잇는다').
   Antigravity는 앱 설정 파일이나 앱 전용 폴더가 있을 때만 자동으로 제안한다.
   `--harness claude`처럼 고를 수 있다. 등록은 이 vault의 엔진 사본과 `.venv`의 Python을
   부른다. 훅 명령 한 줄은 그 호스트가 훅을 돌리는 셸의 인용으로 쓴다 — Windows에서 Claude
@@ -751,7 +754,6 @@ Stop의 한 작업자는 원 대화 검토를 그 하네스의 시한(`fork_time
 조직 작업은 긴 노드의 구간에서 최대 3개·구간당 4000자를 선택한다. `checked=[{unit,reason}]`로
 각 구간의 주장·조건·유지/분화 이유를 기록하며, 미검토 구간이 남으면 `deferred`로
 부분 진척을 남긴다. 이전의 포괄적인 완료 기록은 구간별 검토를 대신하지 않는다.
-현재 문안·구현 경계는 [조직 검토 변경](hub-growth-review.md)을 따른다.
 
 대화 검토는 노드의 분할과 자리를 정하고, 조직 검토는 허브의 분화를 맡는다(Mechanism §9-4 3항).
 두 검토에는 그 scope의 허브 트리가 실린다 — 허브마다 군집 경로·직속 노드 수·허브 요약을 한 줄로,
@@ -840,6 +842,15 @@ CLI `status`의 `scope_recovery`에 별도로 보이며, 읽기·주입·같은 
 사라지지 않는다. 이는 거부된 새 초안을 보관하는 기능이 아니다.
 
 ### Codex에도 훅을 등록한다
+
+Codex는 실행 경로에 따라 하네스 등급이 갈린다. **대화형 Codex CLI(`codex-cli`)는 A 등급**이다 —
+시작·입력·종료 훅과 대화 전사, 그리고 `codex exec fork --ephemeral`을 통한 부모 KV 캐시 승계
+백그라운드 fork를 지원한다(단, 부모 캐시 키를 승계하려면 `--ephemeral`이 필수이므로 포크 종료 후
+`exec resume`은 불가). 반면 **Codex Desktop(`codex-desktop`)은 C 등급**이다 — 시작·입력·종료 훅과
+대화 전사 자동 추적은 지원하지만, 앱 전용 도구(`codex_app`)와 런타임 기능 플래그 차이로 CLI fork가
+부모 요청 접두부를 재현하지 못해(12/12 캐시 미스) 백그라운드 fork와 세션 내 9·15턴 검토를 모두
+끈다(`DESKTOP_OFF`, [근거](response-growth.md#codex-desktop-sources-no-longer-fork-2026-10)). 따라서
+Codex Desktop 대화의 검토는 종료 뒤 별도 정기 실행(`growth`)이 맡는다.
 
 Codex의 MCP 등록과 훅 등록은 별개다. `~/.codex/hooks.json`에 다음처럼 등록한다.
 `<PYTHON>`은 인스턴스 가상환경의 실행 파일, `<ENGINE>`은 그 인스턴스의

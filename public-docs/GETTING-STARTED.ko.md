@@ -67,7 +67,7 @@ v6.3.0처럼 앱 목록 표시가 없는 버전은 에이전트에게 앱마다 
 
 **vault와 릴리스.** 내 vault는 정본 저장소
 <https://github.com/lpaiu-cs/osk-system> 의 *인스턴스*다. 프레임워크 파일
-(`_governance/`, `docs/`)은 릴리스로만 바뀌고, 릴리스는 `osk.update`로 적용한다.
+(`_governance/`, `public-docs/`)은 릴리스로만 바뀌고, 릴리스는 `osk.update`로 적용한다.
 엔진 파일을 직접 고치지 않으며, 공개 저장소에서 `git pull`하지도 않는다.
 
 **Space.** 지식은 최상위 폴더 세 곳에 담긴다.

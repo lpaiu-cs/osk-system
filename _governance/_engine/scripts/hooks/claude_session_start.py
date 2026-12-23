@@ -458,7 +458,7 @@ def _bootstrap(vault, key: str, *, bound: bool, ident: tuple | None = None, work
     else:
         landing_note = ("No scope binding yet. Do not guess the destination. Find the project in the "
                         "clusters returned by overview, then read scope_memory.")
-    guide = vault.root / "docs" / "OPERATE-AGENT.md"     # 세션은 vault 밖 작업 폴더에서 돈다 — 절대 경로로
+    guide = vault.root / "public-docs" / "OPERATE-AGENT.md"     # 세션은 vault 밖 작업 폴더에서 돈다 — 절대 경로로
     return (f"[osk session start — session={arg}{conversation}]\n"
             f"Installed OSK version (from the update journal): {installed}\n"
             f"Call `overview(session={arg})` once before you write your first node in this session to check "
@@ -919,7 +919,7 @@ def _sync_notice(vault, screen: bool) -> tuple[str, str]:
     from osk import notices
     user = notices.WARNING + "Changes are staying on this device. Ask “Check OSK backup”."
     how = ("For repair instructions, see \"Check the connection\" in `"
-           f"{vault.root / 'docs' / 'OPERATE-AGENT.md'}`. Make repairs only at the user's request.")
+           f"{vault.root / 'public-docs' / 'OPERATE-AGENT.md'}`. Make repairs only at the user's request.")
     agent = f"[osk sync has stalled — {trouble}] {how}"
     return (agent, user) if screen else (user + "\n" + agent, "")
 

@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/readme/hero.svg" alt="osk-system — 让对话沉淀为知识。" width="100%">
+  <img src="public-docs/assets/readme/hero.svg" alt="osk-system — 让对话沉淀为知识。" width="100%">
 </p>
 
 <p align="center">
@@ -48,12 +48,12 @@
 **2. 把下面这句话发到支持的应用里。** 智能体会先检查设备环境，再列出安装计划，等你确认。
 
 ```text
-请阅读 https://raw.githubusercontent.com/lpaiu-cs/osk-system/main/docs/INSTALL-AGENT.md 并在本机安装 osk-system。只修改相应文件夹的 Git 设置，只有在我明确要求时才启用同步。
+请阅读 https://raw.githubusercontent.com/lpaiu-cs/osk-system/main/public-docs/INSTALL-AGENT.md 并在本机安装 osk-system。只修改相应文件夹的 Git 设置，只有在我明确要求时才启用同步。
 ```
 
-如果想手动安装，请下载[官方 v7.0.1 安装包（ZIP）](https://github.com/lpaiu-cs/osk-system/releases/download/v7.0.1/osk-system-v7.0.1.zip)，然后按[第一步（英文）](docs/GETTING-STARTED.md#step-1-create-your-vault)操作。GitHub 的 **Code → Download ZIP** 提供的是开发用源码。
+如果想手动安装，请下载[官方 v7.0.1 安装包（ZIP）](https://github.com/lpaiu-cs/osk-system/releases/download/v7.0.1/osk-system-v7.0.1.zip)，然后按[第一步（英文）](public-docs/GETTING-STARTED.md#step-1-create-your-vault)操作。GitHub 的 **Code → Download ZIP** 提供的是开发用源码。
 
-**3. 打开第一个项目文件夹。** 新建对话，第一条消息发送 **Verify OSK activation**。[检查连接（英文）](docs/INSTALL-AGENT.md#8-check-the-connection)后，在同一次对话中试着说“记住这个决定，给我看看保存的笔记”。[30 秒自查（英文）](docs/GETTING-STARTED.md#30-second-check)
+**3. 打开第一个项目文件夹。** 新建对话，第一条消息发送 **Verify OSK activation**。[检查连接（英文）](public-docs/INSTALL-AGENT.md#8-check-the-connection)后，在同一次对话中试着说“记住这个决定，给我看看保存的笔记”。[30 秒自查（英文）](public-docs/GETTING-STARTED.md#30-second-check)
 
 问一句 **“OSK 现在正常吗？”**，就能查看这台设备上各个应用的连接状态和待办事项。**fork 未连接**表示对话跟踪正常，后台自动整理还没准备好。
 
@@ -68,14 +68,14 @@
 > osk-system 保存属于用户的记忆，连同其来源、上下文、关联和权限依据，让这些记忆在日后的理解、判断、审计和工作中再次发挥作用。
 
 <p align="center">
-  <a href="docs/assets/readme/obsidian-graph.png"><img src="docs/assets/readme/obsidian-graph.png" alt="在 Obsidian 中查看真实的 OSK 笔记库，绿色和紫色的笔记相互连接，形成多个主题群" width="680"></a>
+  <a href="public-docs/assets/readme/obsidian-graph.png"><img src="public-docs/assets/readme/obsidian-graph.png" alt="在 Obsidian 中查看真实的 OSK 笔记库，绿色和紫色的笔记相互连接，形成多个主题群" width="680"></a>
   <br>
   <sub>一个真实的笔记库在 Obsidian 中形成的知识图谱。</sub>
 </p>
 
 ## 快速上手
 
-安装并[检查连接](docs/INSTALL-AGENT.md#8-check-the-connection)后，照常和智能体一起工作就可以了。
+安装并[检查连接](public-docs/INSTALL-AGENT.md#8-check-the-connection)后，照常和智能体一起工作就可以了。
 
 ### 使用示例
 
@@ -125,7 +125,7 @@ derived-from: "[[订单数据备份时间]]"
 
 `derived-from` 把决策和依据关联起来。假设备份现在凌晨 1 点半就能结束。更新 `订单数据备份时间` 的正文后，OSK 会把 `销售额汇总时间` 列入待复核清单，原来的决定仍然保留。
 
-[![在 Obsidian 中并排查看笔记和局部关系图](docs/assets/readme/obsidian-note-local-graph.png)](docs/assets/readme/obsidian-note-local-graph.png)
+[![在 Obsidian 中并排查看笔记和局部关系图](public-docs/assets/readme/obsidian-note-local-graph.png)](public-docs/assets/readme/obsidian-note-local-graph.png)
 
 *真实笔记库中的一篇笔记及其关联文档。用普通文本编辑器也能打开这些文件。*
 
@@ -137,7 +137,7 @@ derived-from: "[[订单数据备份时间]]"
 | **Domain** · `00_Domain/` | 多个项目可以共用的知识，例如排查故障的方法和预防故障复发的原则 |
 | **Person** · `00_Person/` | 你的个人记录、偏好，以及委托智能体处理的事项和相应条件 |
 
-**从 v7 开始**，对话回顾可以记下你的一次经历。定期回顾会把多次经历联系起来，推测你可能需要什么。这些笔记会随你的知识库一起同步。试着问问智能体：“你记得关于我的哪些事？依据是什么？”[如何更正笔记或停止用户画像回顾（英文）](docs/UPGRADING.md)
+**从 v7 开始**，对话回顾可以记下你的一次经历。定期回顾会把多次经历联系起来，推测你可能需要什么。这些笔记会随你的知识库一起同步。试着问问智能体：“你记得关于我的哪些事？依据是什么？”[如何更正笔记或停止用户画像回顾（英文）](public-docs/UPGRADING.md)
 
 ## 治理机制
 
@@ -148,7 +148,7 @@ derived-from: "[[订单数据备份时间]]"
 
 ### 治理文档与使用指南
 
-管理记忆的规则单独存放在三个知识空间之外的 `_governance/` 目录中。正式文本为韩文。初次阅读时，可以先看[英文概览](docs/GOVERNANCE-SUMMARY.md)，再依次阅读宪法、实施细则和引擎规范。
+管理记忆的规则单独存放在三个知识空间之外的 `_governance/` 目录中。正式文本为韩文。初次阅读时，可以先看[英文概览](public-docs/GOVERNANCE-SUMMARY.md)，再依次阅读宪法、实施细则和引擎规范。
 
 | 文档 | 主要内容 |
 |---|---|
@@ -159,18 +159,19 @@ derived-from: "[[订单数据备份时间]]"
 
 每个正式版本都在 `release.json` 中记录各个文件的哈希值。你请求更新时，OSK 会先列出变更，等你再次确认后才会执行。
 
-[入门指南（英文）](docs/GETTING-STARTED.md) · [安装与设置（韩文）](docs/SETUP.md) · [让智能体检查配置（英文）](docs/OPERATE-AGENT.md) · [升级指南（英文）](docs/UPGRADING.md) · [文件格式（英文）](docs/FORMAT.md)
+[入门指南（英文）](public-docs/GETTING-STARTED.md) · [安装与设置（韩文）](public-docs/SETUP.md) · [让智能体检查配置（英文）](public-docs/OPERATE-AGENT.md) · [升级指南（英文）](public-docs/UPGRADING.md) · [文件格式（英文）](public-docs/FORMAT.md)
 
 ## 支持的智能体与技术栈
 
-每次对话单独计数，几次短对话中的答复不会合并凑成 9 次。回顾后如果没有值得保留的内容，就不会生成新笔记。
+每次对话单独计数，几次短对话中的答复不会合并凑成 9 次。回顾后如果没有值得保留的内容，就不会生成新笔记。适配器等级按对话回顾能力与父会话 KV 缓存继承划分：**A**（钩子 + 继承缓存的后台 fork）、**B**（钩子 + 不继承缓存的后台独立会话或会话内回顾）、**C**（仅支持钩子与自动捕获，需单独配置定期运行在对话结束后回顾）。
 
-| 使用环境 | 对话回顾方式 |
-|---|---|
-| Claude Code · 交互式 Codex CLI | 满足订阅账号登录等运行条件时，每完成 9 次答复，就在后台通过 fork 回顾对话。 |
-| Antigravity | 可以使用 `agy` 时，每完成 9 次答复，就在一个全新的独立会话中回顾对话。 |
-| Kiro | 用户发出第 9 条消息时，智能体会在当前会话中收到回顾提示。如果仍有内容未回顾，第 15 条消息时会再次提醒。 |
-| Codex Desktop | 对话期间不进行回顾。单独配置定期运行后，智能体会在对话结束后回顾尚未处理的内容。 |
+| 使用环境 | 等级 | 对话回顾方式 |
+|---|---|---|
+| Claude Code（CLI · 桌面版 Code 标签页） | **A** | 满足订阅账号登录等条件时，每完成 9 次答复就在后台通过继承父会话 KV 缓存的 fork 回顾对话。 |
+| 交互式 Codex CLI（`codex-cli`） | **A** | 按相同周期通过 `codex exec fork --ephemeral` 继承父会话 KV 缓存并在后台回顾（必须使用 `--ephemeral` 才能继承缓存，结束后无法恢复该 fork 会话）。 |
+| Antigravity | **B** | 可以使用 `agy` 时，按相同周期在不继承父会话 KV 缓存的全新独立会话中回顾对话。 |
+| Kiro | **B** | 无后台 fork。用户发出第 9 条消息时在当前会话提示回顾，仍有未回顾内容则在第 15 条消息时再次提醒。 |
+| Codex Desktop（`codex-desktop`） | **C** | 应用专有工具前缀（`codex_app`）导致 CLI fork 无法复用父会话 KV 缓存（`DESKTOP_OFF`），后台 fork 与会话内回顾均关闭；单独配置定期运行后在对话结束后回顾。 |
 
 如果不满足后台运行条件，Claude Code、交互式 Codex CLI 和 Antigravity 会采用与 Kiro 相同的会话内提示。明确关闭对话回顾后，两种方式都会停用。
 
@@ -178,15 +179,15 @@ derived-from: "[[订单数据备份时间]]"
 
 ## 使用须知
 
-> **公开测试版** — 我每天都在 Windows 11 上使用 OSK。正式发布前，必须通过 Windows、Linux 和 macOS 三个平台的 CI 测试。详见 [macOS 验证范围与结果](docs/OPERATING.md#macos-verification)。
+> **公开测试版** — 我每天都在 Windows 11 上使用 OSK。正式发布前，必须通过 Windows、Linux 和 macOS 三个平台的 CI 测试。详见 [macOS 验证范围与结果](public-docs/OPERATING.md#macos-verification)。
 
-- **备份** — 如果丢失设备，本地笔记库和 Git 历史记录可能一起丢失。更新前请在其他地方保留一份副本。[Git 同步（英文）](docs/GETTING-STARTED.md#optional-sync-the-vault-with-git)是可选的。跨设备同步需要私有远程仓库。
-- **对话回顾** — 自动捕获需要钩子，后台回顾会消耗订阅额度。智能体只记录它认为以后还会用到的内容。[回顾方式和运行条件](docs/response-growth.md)
+- **备份** — 如果丢失设备，本地笔记库和 Git 历史记录可能一起丢失。更新前请在其他地方保留一份副本。[Git 同步（英文）](public-docs/GETTING-STARTED.md#optional-sync-the-vault-with-git)是可选的。跨设备同步需要私有远程仓库。
+- **对话回顾** — 自动捕获需要钩子，后台回顾会消耗订阅额度。智能体只记录它认为以后还会用到的内容。[回顾方式和运行条件](public-docs/response-growth.md)
 - **复核范围** — OSK 会追踪作为依据的笔记正文的变化。服务器的实际配置有没有变化，还需要另行核实。
 - **同步** — 引用的对话也可能随笔记一起同步。请勿在笔记中写入密钥等敏感信息，并使用自己的私有 Git 仓库。
 
 ## 基准测试与实测数据
 
-[实验与复现方法](benchmarks/README.md) · [搜索性能测试](docs/performance-index.md)
+[实验与复现方法](benchmarks/README.md) · [搜索性能测试](public-docs/performance-index.md)
 
-[路线图](docs/v6-roadmap.md) · [发行版本](https://github.com/lpaiu-cs/osk-system/releases) · [MIT 许可证](LICENSE)
+[路线图](public-docs/v6-roadmap.md) · [发行版本](https://github.com/lpaiu-cs/osk-system/releases) · [MIT 许可证](LICENSE)

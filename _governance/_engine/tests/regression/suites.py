@@ -195,7 +195,7 @@ def test_release_workflow_subprocess():
 
 
 def test_architecture_subprocess():
-    """구조 규범(docs/CODE-STANDARD.md)의 실측이 기준선과 같다 — 위반이 늘어도, 줄이고 기준선을 낮추지
+    """구조 규범(public-docs/CODE-STANDARD.md)의 실측이 기준선과 같다 — 위반이 늘어도, 줄이고 기준선을 낮추지
     않아도 실패다. 엔진을 import하지 않는 `ast` 시험이라 엔진이 깨져 있어도 돈다."""
     _suite("구조 규범의 실측이 기준선과 같다", "test_architecture.py")
 
@@ -207,7 +207,7 @@ def test_surface_snapshot_subprocess():
 
 
 def test_vault_subprocess():
-    """저장소는 값이다(docs/CODE-STANDARD.md 4항) — 한 프로세스에서 임시 저장소 둘을 열어 폴더 이름과 대장
+    """저장소는 값이다(public-docs/CODE-STANDARD.md 4항) — 한 프로세스에서 임시 저장소 둘을 열어 폴더 이름과 대장
     자리가 서로 섞이지 않음을 본다. `osk.core`를 거치지 않는다."""
     _suite("저장소 값: 한 프로세스에서 연 임시 저장소 둘이 섞이지 않는다", "test_vault.py")
 

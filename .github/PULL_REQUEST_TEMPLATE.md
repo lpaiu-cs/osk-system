@@ -6,7 +6,7 @@ Related issue: #
 
 ## Changes
 
-<!-- For engine code, see docs/CODE-STANDARD.md. -->
+<!-- For engine code, see public-docs/CODE-STANDARD.md. -->
 
 ## Verification
 

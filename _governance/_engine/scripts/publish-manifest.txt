@@ -20,13 +20,15 @@
 #
 # 범위를 넓히는 것은 이 파일의 개정이다. 코드를 고치지 않고 여기만 보면
 # 무엇이 나가는지 알 수 있어야 한다.
+# 공개 문서는 `public-docs/` 아래에 두고, 로컬 작업 문서(`/docs/`·`/audits/`)는
+# `.gitignore`로 분리한다.
 
 # ── 발행 대상 ───────────────────────────────────────────────
 # 통치 문서·사료와 엔진 구현.
 MAP  _governance/ -> _governance/
 
-# 운용 문서와 MCP 설정 예시.
-MAP  docs/ -> docs/
+# 공개 문서와 MCP 설정 예시.
+MAP  public-docs/ -> public-docs/
 MAP  .mcp.json.example -> .mcp.json.example
 # 대장 병합 규칙 — 다기기 인스턴스의 union merge (Mechanism §3 1항)
 MAP  .gitattributes -> .gitattributes

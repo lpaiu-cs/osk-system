@@ -1,4 +1,4 @@
-"""구조 규범의 기준선 시험 — docs/CODE-STANDARD.md의 1·2·3·4·7항을 `ast`로 잰다.
+"""구조 규범의 기준선 시험 — public-docs/CODE-STANDARD.md의 1·2·3·4·7항을 `ast`로 잰다.
 
 엔진을 import하지 않는다(표준 라이브러리만) — 엔진이 깨져 있어도 돈다.
 
@@ -752,7 +752,7 @@ def main(argv: list[str]) -> int:
         return 0
     grown = [k for k in TOTALS if actual["totals"][k] > baseline["totals"].get(k, actual["totals"][k])]
     print("\n".join(diff[:40]) + (f"\n… 외 {len(diff) - 40}줄" if len(diff) > 40 else ""))
-    print("위반이 늘었다 — 코드를 고친다(docs/CODE-STANDARD.md): " + ", ".join(grown) if grown else
+    print("위반이 늘었다 — 코드를 고친다(public-docs/CODE-STANDARD.md): " + ", ".join(grown) if grown else
           "기준선이 낡았다 — `python tests/test_architecture.py --update`로 낮춘다")
     return 1
 

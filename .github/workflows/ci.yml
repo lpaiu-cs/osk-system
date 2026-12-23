@@ -22,7 +22,7 @@ on:
     branches: [main]
     paths-ignore:
       - 'README*.md'
-      - 'docs/assets/readme/**'
+      - 'public-docs/assets/readme/**'
       - '.github/ISSUE_TEMPLATE/**'
       - '.github/PULL_REQUEST_TEMPLATE.md'
       - 'CODE_OF_CONDUCT.md'

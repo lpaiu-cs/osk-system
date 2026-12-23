@@ -333,7 +333,7 @@ v6.2.0 adds opt-in local semantic search (`osk search-index`, #413), an adaptive
 Apply the update as usual. No governance documents changed and your notes need no migration.
 
 - **Persistent lexical BM25 index (`.osk/search-lexical.sqlite3`, #454).** Unchanged sealed nodes are verified via `(path, mtime_ns, size, symlink target)` with `0` Markdown parses, cutting cold `search` from `2,091.8 → 147.5 ms` (`14.2×`, RSS `-56.9%`) at 5,000 nodes and `11,020.5 → 787.5 ms` (`14.0×`, RSS `-77.2%`) at 25,000 nodes while preserving exact BM25 + recency + centrality + RRF parity. Reads run inside a single explicit SQLite transaction with generation-keyed cache invalidation, and corruption, read-only filesystems, or transient locks auto-rebuild or fall back cleanly to in-memory BM25.
-- **Surface ergonomics, fail-all validation, and core English docs (#455).** `drafter` is automatically trimmed and lowercased (`"GPT-5"` → `"gpt-5"`), `distill.sources` resolves unambiguous short `cite_round` coordinates (`3cb03a1b#1`), `cite_round` returns a copy-ready `observation_line`, `create_node`/`update_node`/`distill` return all contract and distillation violations in one response (`violations`), `osk --help` groups all 51 subcommands into 4 layers, and concise English docs (`docs/OPERATING.md`, `docs/GOVERNANCE-SUMMARY.md`) are added.
+- **Surface ergonomics, fail-all validation, and core English docs (#455).** `drafter` is automatically trimmed and lowercased (`"GPT-5"` → `"gpt-5"`), `distill.sources` resolves unambiguous short `cite_round` coordinates (`3cb03a1b#1`), `cite_round` returns a copy-ready `observation_line`, `create_node`/`update_node`/`distill` return all contract and distillation violations in one response (`violations`), `osk --help` groups all 51 subcommands into 4 layers, and concise English docs (`public-docs/OPERATING.md`, `public-docs/GOVERNANCE-SUMMARY.md`) are added.
 - **Codex Desktop & Local Work compatibility fixes (#456).** Excludes nested `codex exec` (`source="exec"`) runs from ordinary conversation capture, reads 7-day-old compressed `.jsonl.zst` rollouts while isolating corrupt zstd streams as `ValueError`, routes Local Work (`codex_work_desktop`) alongside Codex Desktop, adds Windows Store (MSIX) `codex.exe` discovery and migration, and normalizes Windows extended-length paths (`\\?\`).
 
 ### v6.2.2
@@ -486,7 +486,7 @@ sync daemon stops attaching `[skip ci]` as soon as the legacy workflow is gone).
 
 ## From v6.0 to v6.1
 
-v6.1.0 cuts what responses and background review spend ([plan and counts](v6.1-milestones.md), Korean). There is
+v6.1.0 cuts what responses and background review spend. There is
 no data to migrate. v6.0.1 was not released: the four fixes planned for it (#320, #321, #324, #386) are in this
 release.
 
@@ -499,7 +499,7 @@ release.
   and, for a step that is not finished, what is left. Scripts that read those fields from the response need a
   fix. What is stored is unchanged.
 - **Replace the block you put in your harness instructions.** If you copied the block from
-  [Windows native commands](WINDOWS-SHELL.md) (Korean) into an instruction file such as `RTK.md`, replace it
+  [Windows native commands](WINDOWS-SHELL.md) (Korean) into an instruction file, replace it
   with the new one. The old block told agents to read a node back with `read_node` after an OSK write. The
   write response already confirms the save, so that read is not needed.
 - **Conversation-review runs no longer carry the organization review.** Where a daily growth run is active,
@@ -571,8 +571,7 @@ review worker in the scheduled growth run was refused a write or could not see t
 
 ## From v5.6 to v6.0
 
-v5.7.0 was not released. v6.0.0 adds no feature: it restructures the engine
-([plan and record](v6.0-refactoring.md), in Korean).
+v5.7.0 was not released. v6.0.0 adds no feature: it restructures the engine.
 
 - **Nothing to do.** The governing documents did not change and there is no
   data to move. The 12 MCP tools and 48 CLI commands keep the names and

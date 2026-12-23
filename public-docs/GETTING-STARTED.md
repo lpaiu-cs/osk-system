@@ -75,7 +75,7 @@ this device. Other warnings and your saved conversations are unaffected.
 
 **Vault and releases.** Your vault is an *instance* of the canonical repository,
 <https://github.com/lpaiu-cs/osk-system>. The framework files (`_governance/`,
-`docs/`) change only through releases, which you apply with `osk.update`. Do not
+`public-docs/`) change only through releases, which you apply with `osk.update`. Do not
 edit engine files, and do not `git pull` from the public repository.
 
 **Spaces.** Knowledge lives in three top-level folders:

@@ -325,6 +325,24 @@ def test_audit_fixes_2026_09_02():
         check("발행 매니페스트가 릴리스·회귀 수트 워크플로를 보존한다 (#41)",
               {".github/workflows/release.yml", ".github/workflows/ci.yml"}
               <= set(man["keep"]), man["keep"])
+        # ⑲-b 공개 문서와 비공개 작업 폴더 경계 — 발행 매니페스트는 public-docs/만 매핑하고,
+        #      정본 저장소의 로컬 작업용 /docs/·/audits/는 gitignore 및 미추적 상태를 유지한다.
+        check("발행 매니페스트가 public-docs/를 매핑하고 docs/는 매핑하지 않는다",
+              ("public-docs/", "public-docs/") in man["map"]
+              and all(s.rstrip("/") != "docs" for s, _ in man["map"]),
+              man["map"])
+        _repo_root = ENGINE.parent.parent
+        if (_repo_root / ".github").is_dir() and (_repo_root / ".git").exists():
+            _ls_docs = subprocess.run(
+                ["git", "-C", str(_repo_root), "ls-files", "-z", "docs"],
+                capture_output=True, timeout=30)
+            _tracked_docs = [p for p in _ls_docs.stdout.decode("utf-8").split("\0") if p]
+            check("비공개 작업용 docs/ 아래에 git 추적 파일이 없다",
+                  _ls_docs.returncode == 0 and not _tracked_docs, _tracked_docs)
+            _gi_lines = {ln.strip() for ln in (_repo_root / ".gitignore").read_text(
+                encoding="utf-8").splitlines()}
+            check(".gitignore가 /docs/와 /audits/를 배제한다",
+                  {"/docs/", "/audits/"} <= _gi_lines, sorted(_gi_lines))
 
         # ⑳ 엔진과 **독립된** 복구 부트스트랩도 롤백을 끝낸다 (#24)
         #    되돌리면 — `scripts/recover.py`의 `_fsync_file`을 읽기 전용 핸들로
@@ -589,7 +607,7 @@ def test_governance_amend_secrets_and_region():
         #    세우고 실측한다: 문서대로면 무변, 구판 명령(`--renormalize .`)이면
         #    과거 기록의 blob이 LF→CRLF로 소급 수정된다.
         #    명령을 **문서에서 읽어** 쓰므로 문서가 되돌아가면 여기서 실패한다.
-        setup = (ENGINE.parent.parent / "docs/SETUP.md").read_text(
+        setup = (ENGINE.parent.parent / "public-docs/SETUP.md").read_text(
             encoding="utf-8")
         cmds = [l.strip() for l in setup.splitlines()
                 if l.strip().startswith("git add --renormalize")]
