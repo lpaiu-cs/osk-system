@@ -297,6 +297,24 @@ def deduped_refs(s: dict) -> set[str]:
             if ref in hashes and (not isinstance(info, dict) or not info.get("hash") or info["hash"] == hashes[ref])}
 
 
+def review_backlog(s: dict) -> tuple[list[str], dict, set[str]]:
+    """검토를 기다리는 것 — (턴 좌표, 열린 복구, 다른 대화에서 이미 검토된 턴). 좌표는 추적 순서대로 한 번씩이고,
+    검토 전 턴과 복구가 다시 연 턴이다. 원본을 잃어 볼 수 없는 턴과(#244) 이미 검토된 턴은(#442) 기다리지 않는다."""
+    lost = set((s.get("source_lost") or {}).get("refs", []))
+    deduped = deduped_refs(s)
+    repairs = {t: item for t, item in s.get("repair_pending", {}).items()
+               if not (item.get("resumed") and all(ref in lost for ref in item.get("refs", [])))}
+    reopened = {ref for item in repairs.values() for ref in item["refs"]}
+    refs = (r["ref"] for i, r in enumerate(s["rounds"])
+            if i >= s["reviewed_count"] and r["ref"] not in lost and r["ref"] not in deduped or r["ref"] in reopened)
+    return list(dict.fromkeys(refs)), repairs, deduped
+
+
+def pending_refs(s: dict) -> list[str]:
+    """검토를 기다리는 턴의 좌표. 그 대화의 나머지 상태까지 볼 때는 `conversation_capture.state_view`다."""
+    return review_backlog(s)[0]
+
+
 def advance_deduped(s: dict) -> int:
     """`reviewed_count` 바로 뒤에 이어진 `deduped` 턴을 커서로 건너뛴다(#442).
     끝까지 닫혔으면 프롬프트·응답 성장 계수도 함께 맞춘다."""

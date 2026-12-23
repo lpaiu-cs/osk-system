@@ -139,12 +139,7 @@ def state_view(vault: Vault, s: dict) -> dict:
     rs = conversation_state.live_rounds(s)
     retired = len(s["rounds"]) - len(rs)
     n = s["reviewed_count"] - retired
-    lost = set((s.get("source_lost") or {}).get("refs", []))   # 원본 없이 검토할 수 없는 턴(#244)
-    deduped = conversation_state.deduped_refs(s)              # 다른 대화에서 이미 검토된 포크 턴(#442)
-    skip = lost | deduped
-    repairs = {t: item for t, item in s.get("repair_pending", {}).items()
-               if not (item.get("resumed") and all(ref in lost for ref in item.get("refs", [])))}
-    repair_refs = {ref for item in repairs.values() for ref in item["refs"]}
+    waiting, repairs, deduped = conversation_state.review_backlog(s)
     return {"ok": not bool(s["capture_error"]), "harness": s["harness"],
             "conversation_id": s["conversation_id"],
             "conversation": f"{s['harness']}/{s['conversation_id']}",
@@ -158,7 +153,7 @@ def state_view(vault: Vault, s: dict) -> dict:
             "aborted_rounds": sum(r.get("completion") == "aborted" for r in rs),
             "failed_rounds": sum(r.get("completion") == "failed" for r in rs),
             "interrupted_rounds": sum(r.get("completion") == "interrupted" for r in rs),
-            "pending": bool(s["capture_pending"] or any(r["ref"] not in skip for r in rs[n:]) or repairs),
+            "pending": bool(s["capture_pending"] or waiting or repairs),
             "repair_pending": repairs,
             "capture_pending": s["capture_pending"], "capture_error": s["capture_error"],
             "capture_recovery": _capture_recovery(vault, s),
@@ -166,8 +161,7 @@ def state_view(vault: Vault, s: dict) -> dict:
             "source_lost": s.get("source_lost"),
             "space": s["space"], "workspace": s.get("workspace"),
             "inherited_rounds": len((s.get("inherited") or {}).get("rounds", [])),
-            "pending_refs": list(dict.fromkeys(r["ref"] for i, r in enumerate(s["rounds"])
-                                 if i >= s["reviewed_count"] and r["ref"] not in skip or r["ref"] in repair_refs)),
+            "pending_refs": waiting,
             "through": conversation_state.snapshot(s),
             "prompt_count": s["prompt_count"], "reviewed_prompt_count": s["reviewed_prompt_count"],
             "response_growth": {k: v for k, v in s.get("response_growth", {}).items() if k not in ("seen", "ag_revisions")},

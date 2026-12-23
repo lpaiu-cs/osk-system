@@ -408,16 +408,15 @@ class DailyTests(unittest.TestCase):
             def state(harness, sid, path, ids, native=True):
                 rounds = [{'id': i, 'ref': ('native:' if native else '00_Scope/W1/_raw/x.txt#') + str(n)}
                           for n, i in enumerate(ids)]
-                return {'harness': harness, 'conversation_id': sid, 'transcript_path': str(path), 'rounds': rounds}
+                return {'harness': harness, 'conversation_id': sid, 'transcript_path': str(path), 'rounds': rounds,
+                        'reviewed_count': 0}
             states = [state('claude', 'c', claude, ['u-old:a', 'u-new:a']),
                       state('codex', 'x', codex, ['x:' + turn(now - 3600)] + ['x:' + turn(now - 9 * 86400)] * 10),
                       # no original: its native rounds cannot be reviewed; stored rounds still can
                       state('claude', 'gone', VAULT.root / 'gone.jsonl', ['g1:a', 'g2:a']),
                       state('claude', 'stored', VAULT.root / 'gone.jsonl', ['s1:a'], native=False)]
-            view = lambda vault, s: {'pending_refs': [r['ref'] for r in s['rounds']]}
             locate = lambda vault, h, sid, saved=None: saved if Path(saved).exists() else None
             with patch.object(growth_status, 'conversation_states', return_value=states), \\
-                    patch.object(conversation_capture, 'state_view', side_effect=view), \\
                     patch.object(conversation_capture, 'locate_transcript', side_effect=locate):
                 got = growth_daily._measure(VAULT, since)
             assert got['work'] == {'claude': 4 + 10 + 6, 'codex': 100 - 60 + 5}, got

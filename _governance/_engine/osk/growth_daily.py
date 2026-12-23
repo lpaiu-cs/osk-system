@@ -27,7 +27,7 @@ import re
 import time
 
 from . import (core, growth, integration, growth_status, raw, transcripts, conversation_capture, conversation_review,
-               growth_ledger, person_setup, worker_process)
+               conversation_state, growth_ledger, person_setup, worker_process)
 from . import harness as adapters
 from ._portalock import lock_exclusive
 from .vault import Vault
@@ -140,7 +140,7 @@ def _measure(vault: Vault, since: float) -> dict:
         except (OSError, ValueError):
             path, recent = None, False
         by_ref = {r["ref"]: r for r in s["rounds"]}
-        pending = [by_ref[ref] for ref in dict.fromkeys(conversation_capture.state_view(vault, s)["pending_refs"])
+        pending = [by_ref[ref] for ref in conversation_state.pending_refs(s)
                    if ref in by_ref and (path or not raw.is_native(ref))]
         times = {}
         if recent:

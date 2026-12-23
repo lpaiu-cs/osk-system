@@ -297,7 +297,7 @@ def _load_read_conversation(vault: Vault, harness: str, sid: str, wanted: set[st
     parsed = transcripts.read(source, harness, sid, rules=conversation_capture.turn_rules(s))
     shown = parsed.get("dialogue_v1") or {}
     reverted = parsed.get("reverted") or ()
-    waiting = set(conversation_capture.state_view(vault, s)["pending_refs"]) if reverted else ()
+    waiting = set(conversation_state.pending_refs(s))
     tracked = {conversation_state.turn_key(harness, r["id"]): (r, reverted if r["ref"] in waiting else ())
                for r in conversation_state.live_rounds(s) if raw.is_native(r["ref"])}
     turns = [(conversation_state.turn_key(harness, r["id"]), now, shown.get(r["id"], r),
