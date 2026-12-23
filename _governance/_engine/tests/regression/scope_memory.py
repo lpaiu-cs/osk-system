@@ -448,6 +448,8 @@ def test_scope_recovery_handoff():
         check("세션 시작은 scope brief와 노드 summary를 구분해 안내한다",
               "belongs in the scope brief" in out and "To edit the scope brief" in out
               and "The summary alone is insufficient." in out, out)
+        check("여유 공간이 적을 때는 생략 금지와 순결과 상한 안내를 싣는다",
+              "NOT a reason to skip updating scope memory" in out and "final net length" in out, out)
         check("훅은 표식을 소비하지 않는다", wm.recovery(VAULT, S) is not None)
         payload["hook_event_name"] = "UserPromptSubmit"
         payload["prompt"] = "계속"
@@ -589,3 +591,47 @@ def test_scope_memory_cli():
           out.get("violations") and out.get("rejected_chars", 0) > wm.LIMIT
           and "hash" in out, out)
     check("CLI 상한 초과도 전문은 없다", "text" not in out, sorted(out))
+
+
+def test_rename_rewrites_scope_memory_links_not_backlinks():
+    """노드·허브 개명 시 `_scope_memory/*.md` 안의 `[[제목]]` 링크도 자동 갱신되되,
+    노드 백링크로는 취급하지 않으며 1,500자 일시 초과로 개명을 막지 않는다."""
+    from osk import graph, node_moves, scope_memory as wm
+    (ROOT / "00_Scope/WRenSm").mkdir(exist_ok=True)
+    (ROOT / "00_Scope/WRenSmOther").mkdir(exist_ok=True)
+    hub = ROOT / "00_Scope/WRenSm/WRenSm.md"
+    if not hub.exists():
+        hub.write_text(node_text("260802-zzzz-wren", "WRenSm 허브"), encoding="utf-8")
+    S = "repo/regr-ren-sm"
+    c1 = _w(write.create_node, VAULT, "구 제목 노드", "개명 시험", "본문.", "fable-5", space="00_Scope/WRenSm")
+    check("개명 대상 노드 생성", c1.get("ok"), c1)
+    (ROOT / "00_Scope/WRenSm/하위군집").mkdir(exist_ok=True)
+    sub_hub = ROOT / "00_Scope/WRenSm/하위군집/하위군집.md"
+    sub_hub.write_text(node_text("260802-zzzz-subh", "하위군집 허브"), encoding="utf-8")
+    # 1,500자 턱밑까지 채워 새 제목이 길어지면 1,500자를 일시 초과하게 만든다
+    prefix = "- [[구 제목 노드]] · [[구 제목 노드|별칭]] · [[구 제목 노드#절]] · [[하위군집]]\n- "
+    pad = "가" * (wm.LIMIT - len(prefix))
+    sm_init = _w(wm.replace, VAULT, S, prefix + pad, None, "00_Scope/WRenSm")
+    sm_other = _w(wm.replace, VAULT, S + "-o", "- 참고 [[구 제목 노드]]", None, "00_Scope/WRenSmOther")
+    check("scope_memory 1500자 턱밑 초기화", sm_init.get("ok") and sm_init["chars"] == wm.LIMIT and sm_other.get("ok"), sm_init)
+    idx_before = graph.Index(VAULT)
+    check("_scope_memory는 그래프 노드가 아니다(백링크 제외)",
+          "WRenSm" in idx_before.nodes and all("_scope_memory" not in str(p) for p, _ in idx_before.nodes.values()))
+    new_title = "훨씬 더 길어진 새 제목 노드"
+    ren = _w(node_moves.rename_node, VAULT, "구 제목 노드", new_title)
+    check("1500자 일시 초과에도 rename_node 성공", ren.get("ok"), ren)
+    check("rewritten_scope_memories에 보고되고 노드 rewritten_refs에는 안 섞인다",
+          set(ren.get("rewritten_scope_memories", [])) >= {"WRenSm", "WRenSmOther"}
+          and "WRenSmOther" not in ren.get("rewritten_refs", []), ren)
+    after_sm = _w(wm.read, VAULT, S, "00_Scope/WRenSm")["text"]
+    check("scope_memory 내 [[구 제목 노드]] 링크(별칭·절 포함) 모두 치환",
+          f"[[{new_title}]]" in after_sm and f"[[{new_title}|별칭]]" in after_sm
+          and f"[[{new_title}#절]]" in after_sm and "[[구 제목 노드" not in after_sm, after_sm[:200])
+    mc = _w(node_moves.move_cluster, VAULT, "하위군집", new_name="새하위군집")
+    check("허브 개명(move_cluster) 성공", mc.get("ok"), mc)
+    after_mc = _w(wm.read, VAULT, S, "00_Scope/WRenSm")["text"]
+    check("허브 개명 시 scope_memory 내 [[하위군집]] 링크도 자동 치환",
+          "[[새하위군집]]" in after_mc and "[[하위군집]]" not in after_mc, after_mc[:200])
+    idx_after = graph.Index(VAULT)
+    check("개명 후에도 _scope_memory는 백링크 그래프에 포함되지 않는다",
+          all("_scope_memory" not in str(p) for p, _ in idx_after.nodes.values()))
