@@ -1270,6 +1270,44 @@ submit(None)
 assert 'Stop' in A.warning(VAULT, name)[1]
 ''')
 
+    def test_claude_message_during_an_answer_waits_for_the_same_stop(self):
+        # Claude Code sends a message typed during an answer with the running turn's prompt_id (#597).
+        self.check_case(r'''
+from osk.harness import activation as A
+sys.path.insert(0, str(tested_hooks))
+import claude_session_start as start
+name, key = 'claude', 'proj'
+snap = {'known':True, 'events':['start','input','stop'], 'mcp':True}
+def submit(prompt_id):
+    env = {'session_id':sid, 'prompt':'question', **({'prompt_id':prompt_id} if prompt_id else {})}
+    with mock.patch.object(conversation_capture, 'hook_source', return_value=(name, sid, None)):
+        return start._process_event(VAULT, start.normalize(env), key, False)
+def warned():
+    return 'Stop' in A.warning(VAULT, name, sid=sid)[1]
+for more in (1, 3):
+    sid = f'during-{more}'
+    code, _ = A.challenge(key)
+    A.started(VAULT, name, sid, key, code, snap)
+    submit('turn-1')
+    for _ in range(more):
+        submit('turn-1')
+    assert not warned() and conversation_capture.status(VAULT, name, sid)['prompt_count'] == more + 1
+    assert A.called(VAULT, name, key, code), 'a message during the first answer invalidated the check'
+    A.stopped(VAULT, name, sid, key)
+    submit('turn-2')
+    submit('turn-2')
+    assert not warned()
+    submit('turn-3')
+    assert warned(), 'a turn whose Stop never came must still be told'
+# An older Claude Code names no prompt: every input counts as a turn, as before.
+sid = 'no-prompt-id'
+A.started(VAULT, name, sid, key, 'code', snap)
+submit(None)
+assert not warned()
+submit(None)
+assert warned()
+''')
+
     def test_codex_steering_preserves_first_turn_activation(self):
         self.check_case(r'''
 from osk.harness import activation as A

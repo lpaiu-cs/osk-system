@@ -39,7 +39,7 @@ def fork_names() -> tuple[str, ...]:
 
 
 def normalize(env: dict) -> dict:
-    """훅 입력을 공통 키(`session_id`·`cwd`·`transcript_path`)로 — 제 형식을 알아보는
+    """훅 입력을 공통 키(`session_id`·`cwd`·`transcript_path`·`turn_id`)로 — 제 형식을 알아보는
     어댑터가 옮긴다(Antigravity는 camelCase로 주고 cwd 대신 작업 폴더 목록을 준다)."""
     for adapter in ADAPTERS:
         env = adapter.normalize(env)

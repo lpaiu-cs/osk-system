@@ -347,7 +347,7 @@ class Adapter:
         return False
 
     def normalize(self, env: dict) -> dict:
-        """제 형식의 훅 입력을 공통 키(`session_id`·`cwd`·`transcript_path`)로 옮긴 사본 —
+        """제 형식의 훅 입력을 공통 키(`session_id`·`cwd`·`transcript_path`·`turn_id`)로 옮긴 사본 —
         제 것이 아니면 그대로."""
         return env
 
