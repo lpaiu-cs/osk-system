@@ -365,8 +365,11 @@ def _check_recheck(entry, planned: dict, notes: list, ident) -> dict:
         notes.append(f"recheck review {ident}: a deferral carries no proposal; the proposal was dropped")
     required = {"key", "outcome", "reason"} | ({"proposal"} if entry["outcome"] == "escalated" else set())
     _fields("recheck", entry, required, set())
-    if ident not in _by_key(planned, "recheck_jobs"):
+    jobs = _by_key(planned, "recheck_jobs")
+    if ident not in jobs:
         raise ValueError("unselected recheck review")
+    if entry["outcome"] == "escalated" and not jobs[ident].get("loop"):
+        raise ValueError("only a loop goes to the user; apply the correction with update_node, or defer")
     return entry
 
 
@@ -562,22 +565,26 @@ def _apply_recheck(vault: Vault, entries: list[dict], planned: dict, result: dic
         try:
             job = selected[key]
             with core.mutation_lock(vault):
-                now = [i for i in rechecks.candidates(vault, growth_plan.node_index(vault))[0]
-                       if i["id"] == job["id"] and i["key"] == job["target_key"]]
-                if not now:
+                now = rechecks.open_pair(vault, growth_plan.node_index(vault), job["id"], job["target_key"])
+                if now is None:
                     result["notes"].append(f"Recheck {key}: already closed; nothing to record")
                     result.setdefault("recheck", {})[key] = "already_closed"
                     continue
-                if (now[0]["node_state"], now[0]["target_state"]) != (job["node_state"], job["target_state"]):
+                states = job
+                if entry["outcome"] == "escalated" and now["loop"]:
+                    # 고쳐 보다 풀지 못했어도 해소하지 못한 루프다 — 작업자가 남긴 지금 상태로 올린다
+                    states = now
+                elif (now["node_state"], now["target_state"]) != (job["node_state"], job["target_state"]):
                     # 보고는 선택 때의 두 상태에 대한 것으로 남는다. 올림이면 지금 상태와 달라
                     # 표시가 붙지 않아 그 쌍이 다시 선택되고, 보류면 다음 작업이 바뀐 사실을 함께 받는다.
                     result["notes"].append(f"Recheck {key}: the node or target changed since "
                                            "selection; the report is kept for the selected states")
-                if "escalated" not in now[0]:
+                if "escalated" not in now:
                     core.ledger_append(growth_ledger.ledger_path(vault), {
                         "kind": "recheck_review", "manifest": planned["manifest"], **entry,
                         "node": job["node"], "target": job["target"],
-                        "node_state": job["node_state"], "target_state": job["target_state"]})
+                        "node_state": states["node_state"], "target_state": states["target_state"],
+                        "recheck_head": rechecks.head(vault)})
             result.setdefault("recheck", {})[key] = "recorded"
         except (ValueError, KeyError, OSError) as exc:
             _failed(result, f"Recheck {key}", exc)

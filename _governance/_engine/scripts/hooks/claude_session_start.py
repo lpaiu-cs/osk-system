@@ -840,10 +840,9 @@ def _format_recheck_notes(counts, status: dict) -> str:
     daily = status["active"]
     notes = []
     if counts.held:
-        notes.append(f"[osk evidence recheck — awaiting user review: {counts.held}. Correcting a node during a "
-                     "recheck would also require changes to the nodes that cite it. Check the "
-                     "rechecks.escalated field of the overview response and decide how to handle the "
-                     "proposed revisions.]")
+        notes.append(f"[osk evidence recheck — awaiting user review: {counts.held}. These nodes cite each other "
+                     "in a loop that the daily review could not settle. Check the rechecks.escalated field of "
+                     "the overview response and ask the user which claim stands.]")
     if counts.groups:
         notes.append(f"[osk evidence rechecks — claim assessment candidates before history checks: "
                      f"{counts.groups} (pairs: {counts.pairs}). Missing or oversized diffs go directly "
@@ -855,11 +854,11 @@ def _format_recheck_notes(counts, status: dict) -> str:
         at = datetime.fromisoformat(status["last"]["at"]).astimezone().strftime("%m-%d %H:%M")
         notes.append(f"[osk evidence recheck — candidates: {counts.direct}. The latest scheduled run ("
                      f"{at}) left some of that day's rechecks unfinished. The conversation review fork will "
-                     "also handle the candidates in this scope. Continue the main task.]")
+                     "also handle the candidates in this scope, except loops. Continue the main task.]")
     elif not daily and counts.direct:
         notes.append(f"[osk evidence recheck — candidates: {counts.direct}. There has been no scheduled "
                      "run in the last 3 days, so the conversation review fork will handle the candidates in "
-                     "this scope. Domain candidates require a scheduled run. To enable it, follow 'Periodic "
+                     "this scope. Domain candidates and loops require a scheduled run. To enable it, follow 'Periodic "
                      "re-review from Scope to Domain' in SETUP. Continue the main task.]")
     return "\n".join(notes)
 

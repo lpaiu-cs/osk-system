@@ -144,6 +144,34 @@ def run_failed(result: dict) -> bool:
             or final.get("state") in {"rejected", "not_applied"} or bool(final.get("faults")))
 
 
+def loop_runs(rows: list[dict]) -> dict[tuple, list[tuple]]:
+    """정기 실행이 루프 작업을 맡아 돈 때 `{(노드 id, 대상 키): [(시작, 끝, 작업자가 제대로 돌았는가)]}`(Mechanism
+    §4-1 4항). 시작과 끝은 그때 재검토 대장의 마지막 기록이다(`recheck_head`). 결과를 남기지 못한 실행은 세지 않는다."""
+    ended = {r["manifest"]: r for r in rows if r.get("kind") == "run" and isinstance(r.get("manifest"), str)}
+    out: dict[tuple, list[tuple]] = {}
+    for plan in rows:
+        run = ended.get(plan["rid"]) if plan.get("kind") == "plan" else None
+        for job in (plan.get("recheck_jobs") or []) if run else ():
+            if isinstance(job, dict) and job.get("loop") and plan.get("recheck_head"):
+                out.setdefault((str(job.get("id")), str(job.get("target_key"))), []).append(
+                    (plan.get("recheck_head"), run.get("recheck_head"), _worked(run)))
+    return out
+
+
+def _worked(run: dict) -> bool:
+    """작업자가 작업을 볼 수 있었던 실행인가 — 기다리다 끝났거나 실패한 실행이 아니다."""
+    try:
+        return run.get("state") not in tuple(WAITS) and not run_failed(run)
+    except (AttributeError, TypeError):     # 모양이 맞지 않는 결과 행
+        return False
+
+
+def ending(rows: list[dict], manifest: str) -> list[dict]:
+    """작업자는 끝났고 결과 행은 아직 적지 않은 실행을 방금 끝난 것으로 본 기록부 — 그 결과를 정할 때 쓴다. 위치가 없는
+    끝은 지금이다."""
+    return [*rows, {"kind": "run", "manifest": manifest, "returncode": 0, "rid": "ffffffff-ffff-7fff-bfff-ffffffffffff"}]
+
+
 def item_errors(result: dict) -> int:
     """적용한 결과 묶음에서 받지 못한 항목 수 — 판정 검증 오류만 센다(#420). 거절·미적용 묶음과 저장소
     오류(`faults`)는 실행의 실패라 여기에 넣지 않는다(`run_failed`)."""

@@ -502,7 +502,9 @@ def _read_payload(path: Path, root: Path, n: contract.Node, h: str, view: str | 
 # 읽은 기록이 '기록 없음'이 되지 않는다. 부분 열람도 판을 고정하므로 넣는다. `rechecked`로 재검토를
 # 닫을 때 읽은 주장 그대로인지 보는 데만 쓴다(Mechanism §4-1) — 응답에 싣지 않으며
 # CAS 증거(`expect_hash`)가 아니다. 부분 열람이 전문 치환을 허가하지 않는 규율은 그대로다.
-_SEEN: dict[str, str] = {}
+# 노드를 고칠 때 열려 있던 쌍도 `<id> edited`에 함께 둔다(`rechecks.after_write`) — 여러 번에 나눠 고치고
+# 근거를 따로 적어 닫아도 그 근거로 고친 것이다.
+_SEEN: dict[str, str | dict] = {}
 
 
 def _dup_id_error(paths: list[str]) -> dict:
