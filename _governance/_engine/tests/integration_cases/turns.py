@@ -643,6 +643,58 @@ class TurnCases:
         done = conversation_capture.capture(VAULT, "kiro", cid, str(kiro), self.sid, "00_Scope/W1")
         self.assertIn(f"native:kiro:{cid}:exec-1", done["pending_refs"])
 
+    def test_kiro_revert_takes_its_turns_out_of_review(self):
+        path = Path(TMP.name) / self.sid / "messages.jsonl"
+        path.parent.mkdir()
+        rows = []
+
+        def put(rid, day, **payload):
+            rows.append({"id": rid, "timestamp": f"2026-12-{day:02d}T00:00:00Z", "payload": payload})
+
+        def turn(n, stop="end_turn"):
+            put(f"user-{n}", n, type="user", content=f"question {n}")
+            put(f"start-{n}", n, type="turn_start", executionId=f"exec-{n}")
+            put(f"say-{n}", n, type="assistant", operationType="Say", content=f"answer {n}")
+            put(f"end-{n}", n, type="turn_end", executionId=f"exec-{n}", stopReason=stop)
+
+        def tombstone(kind, target):
+            put(f"tombstone-{len(rows)}", 20, type="tombstone", kind=kind, effectiveFromMessageId=target)
+
+        def capture():
+            path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+            found = conversation_capture.capture(VAULT, "kiro", self.sid, str(path), self.sid, "00_Scope/W1")
+            self.assertTrue(found["ok"], found)
+            return found["appended"], found["reverted"], [ref.rsplit(":", 1)[1] for ref in found["pending_refs"]]
+
+        # A failed turn is reverted and sent again: only the new one waits for review.
+        turn(1, "error")
+        self.assertEqual(capture(), (1, 0, ["exec-1"]))
+        tombstone("checkpoint_revert", "user-1")
+        turn(2)
+        self.assertEqual(capture(), (1, 1, ["exec-2"]))
+        # One revert takes back every turn from its target on.
+        turn(3)
+        turn(4)
+        self.assertEqual(capture(), (2, 0, ["exec-2", "exec-3", "exec-4"]))
+        tombstone("checkpoint_revert", "user-3")
+        turn(5)
+        self.assertEqual(capture(), (1, 2, ["exec-2", "exec-5"]))
+        # Compaction and a target that is not there take nothing back.
+        tombstone("summarization", "user-2")
+        tombstone("checkpoint_revert", "nowhere")
+        self.assertEqual(capture(), (0, 0, ["exec-2", "exec-5"]))
+        # A reviewed turn reverted later keeps its review, and the next review is told of it.
+        prompt = lambda: it.prompt(VAULT, "kiro", self.sid, include_organization=False)
+        conversation_review.acknowledge(VAULT, "kiro", self.sid, prompt()["through"], "no_value", "fixture turns only")
+        tombstone("checkpoint_revert", "user-5")
+        turn(6)
+        self.assertEqual(capture(), (1, 1, ["exec-6"]))
+        after = prompt()
+        self.assertEqual((after["reviewed_rounds"], after["reverted_reviewed"]), (1, 1))
+        self.assertIn("rewind_context", after)
+        self.assertEqual(conversation_capture.turn_dates("kiro", self.sid, str(path), {"exec-2", "exec-6"}),
+                         {"exec-2": "2026-12-02", "exec-6": "2026-12-06"})
+
     def test_antigravity_async_resume_updates_unreviewed_turn_without_wedging_cursor(self):
         # Issue #425: an Antigravity turn stops with an interim reply while a background
         # task runs, then resumes after SYSTEM_MESSAGE under the same USER_INPUT step.
