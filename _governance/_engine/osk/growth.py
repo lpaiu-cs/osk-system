@@ -587,9 +587,10 @@ def _followup_prompt(vault: Vault, planned: dict, items: list[dict]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _preserved_scope_jobs(vault: Vault, planned: dict) -> list[tuple[dict, dict]]:
-    """이번 실행에서 `preserved`로 닫혔고 소속 scope가 있으며 아직 후속 `scope_brief` 판정이 없는 작업들."""
+def _preserved_scope_jobs(vault: Vault, planned: dict) -> tuple[list[tuple[dict, dict]], list[dict]]:
+    """후속 판정이 필요한 `preserved` 작업을 (작업·입력 쌍, 기억을 읽지 못한 작업)으로 나눈다."""
     out: list[tuple[dict, dict]] = []
+    unreadable = []
     with core.mutation_lock(vault):
         for job in planned.get("scope_jobs", []):
             st = conversation_review.review_status_locked(
@@ -607,9 +608,9 @@ def _preserved_scope_jobs(vault: Vault, planned: dict) -> list[tuple[dict, dict]
             sess = job.get("session")
             try:
                 mem = scope_memory.read(vault, sess, space)
-            except Exception:
-                mem = {"scope": scope, "text": "", "chars": 0, "limit": scope_memory.LIMIT,
-                       "remaining": scope_memory.LIMIT, "session_note": ""}
+            except (OSError, ValueError, KeyError):
+                unreadable.append(job)
+                continue
             item = {
                 "key": job["key"],
                 "scope": scope,
@@ -625,7 +626,7 @@ def _preserved_scope_jobs(vault: Vault, planned: dict) -> list[tuple[dict, dict]
                 },
             }
             out.append((job, item))
-    return out
+    return out, unreadable
 
 
 def _cleanup_claude_fork_session(command: list[str], sid: str | None, scope_job: dict | None) -> None:
@@ -665,9 +666,26 @@ def _scope_brief_followup(vault: Vault, planned: dict, directory: Path, launch: 
     """`preserved` 판정이 끝난 뒤 같은 세션에 2턴 후속 메시지를 보내 `scope_brief` 여부를 판정·기록한다."""
     if not ok_turn1:
         return None, usage
-    pairs = _preserved_scope_jobs(vault, planned)
+    pairs, unreadable = _preserved_scope_jobs(vault, planned)
+    skipped = None
+    if unreadable:
+        reason = "could not read scope_memory for the follow-up"
+        skipped = growth_reviews.mark_scope_briefs_unjudged(vault, unreadable, reason)
+        skipped.update(skipped=True, reason=reason)
     if not pairs:
-        return None, usage
+        return skipped, usage
+    result, usage = _run_brief_followup(vault, planned, directory, launch, last_output, usage, pairs)
+    if skipped:
+        result["scope"].update(skipped["scope"])
+        result["errors"].extend(skipped["errors"])
+        if result["state"] == "applied":
+            result["state"] = "incomplete"
+    return result, usage
+
+
+def _run_brief_followup(vault: Vault, planned: dict, directory: Path, launch: tuple, last_output: Path,
+                        usage: dict, pairs: list[tuple[dict, dict]]) -> tuple[dict, dict]:
+    """현재 기억을 읽은 작업만 같은 작업자 세션에서 이어서 판정한다."""
     preserved_jobs = [j for j, _ in pairs]
     items = [it for _, it in pairs]
     command, env, cwd, deadline = launch

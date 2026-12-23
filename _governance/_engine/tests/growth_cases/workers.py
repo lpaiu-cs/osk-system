@@ -575,16 +575,18 @@ class WorkerCases:
                 "VAULT = Vault.open(); "
                 "text = sys.stdin.read(); "
                 "plan = json.loads(text.rsplit('Finish once every selected candidate has a disposition.' + chr(10), 1)[1]); "
-                "j = plan['scope_jobs'][0]; "
-                "ref = j['pending_refs'][0]; "
-                "dkey = j['key'] + ':n1'; "
-                "title = 'Preserved Node ' + j['conversation_id']; "
-                "res = distillation.create_node(VAULT, {'key': dkey, 'sources': [ref], 'hub': 'W1'}, "
-                "    title=title, summary='saved fact', body='Durable claim recorded from conversation.', "
-                "    drafter='test-model', space='00_Scope/W1'); "
-                "assert res['ok'] and res['distillation']['status'] == 'complete', res; "
-                "pkt = {'osk_reviews': {'manifest': plan['manifest'], 'domain': [], 'scope': ["
-                "    {'key': j['key'], 'outcome': 'preserved', 'reason': 'Saved durable claim.', 'targets': [{'key': dkey}]}]}}; "
+                "reviews = []\\n"
+                "for j in plan['scope_jobs']:\\n"
+                "    ref = j['pending_refs'][0]\\n"
+                "    dkey = j['key'] + ':n1'\\n"
+                "    title = 'Preserved Node ' + j['conversation_id']\\n"
+                "    res = distillation.create_node(VAULT, {'key': dkey, 'sources': [ref], 'hub': 'W1'}, "
+                "        title=title, summary='saved fact', body='Durable claim recorded from conversation.', "
+                "        drafter='test-model', space='00_Scope/W1')\\n"
+                "    assert res['ok'] and res['distillation']['status'] == 'complete', res\\n"
+                "    reviews.append({'key': j['key'], 'outcome': 'preserved', 'reason': 'Saved durable claim.', "
+                "                    'targets': [{'key': dkey}]})\\n"
+                "pkt = {'osk_reviews': {'manifest': plan['manifest'], 'domain': [], 'scope': reviews}}; "
                 "print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, "
                 "    'session_id': 'worker-sess-1234', 'result': json.dumps(pkt)}))"
             )
@@ -610,6 +612,7 @@ class WorkerCases:
                 "import json, re, sys; "
                 "prompt = sys.stdin.read(); "
                 "items = json.loads(prompt.strip().splitlines()[-1]); "
+                "assert [item['session'] for item in items] == ['fu-sess'], items; "
                 "manifest = re.search(r'manifest[^a-zA-Z0-9-]+([0-9a-f-]+)', prompt).group(1); "
                 "pkt = {'osk_scope_briefs': {'manifest': manifest, 'scope': [{"
                 "    'key': items[0]['key'], 'status': 'not_needed', "
@@ -667,4 +670,37 @@ class WorkerCases:
             assert (counts['preserved_brief_updated'], counts['preserved_brief_not_needed'], counts['preserved_brief_unjudged']) == (1, 1, 1), counts
             items = doctor._usage_items({'growth': g, 'backup': {'state': 'unobserved'}, 'alerts': {}})
             assert any('post-preserved briefs: 1 updated, 1 not needed, 1 unjudged' in i['detail'] for i in items), items
+
+            # One failed read must not hide a readable job or send an invented empty brief.
+            make_conv('conv-read-fail', session='unreadable')
+            make_conv('conv-read-ok')
+            read = scope_memory.read
+            def read_one(vault, session, space):
+                if session == 'unreadable':
+                    raise PermissionError('read denied')
+                return read(vault, session, space)
+
+            with patch.object(scope_memory, 'read', read_one), \\
+                 patch.object(worker_usage, 'provider', lambda cmd: 'claude'), \\
+                 patch.object(worker_usage, 'limited', lambda *a, **k: False), \\
+                 patch.object(harness.get('claude'), 'resume_argv', lambda cmd, sid: [sys.executable, '-B', '-c', turn2_not_needed]):
+                mixed = growth.run(VAULT, [sys.executable, '-B', '-c', turn1_preserved], limit=2, queues={'scope_jobs'})
+            assert mixed['ok'] and mixed['followup']['state'] == 'incomplete', mixed
+            outcomes = mixed['scope_outcomes']
+            assert all(s['status'] == 'complete' and s['outcome'] == 'preserved' for s in outcomes.values()), outcomes
+            assert mixed['followup']['scope'] == {key: s['review']['scope_brief']['status'] for key, s in outcomes.items()}
+            briefs = {s['conversation_id']: s['review']['scope_brief'] for s in outcomes.values()}
+            assert briefs['conv-read-fail']['status'] == 'unjudged' and 'scope_memory' in briefs['conv-read-fail']['reason'], briefs
+            assert briefs['conv-read-ok']['status'] == 'not_needed', briefs
+
+            # A corrupt brief is not empty. When nothing can be read, skip the second turn entirely.
+            make_conv('conv-corrupt')
+            scope_memory.sm_path(VAULT, 'W1').write_bytes(bytes([255, 254]))
+            with patch.object(worker_usage, 'provider', lambda cmd: 'claude'), \\
+                 patch.object(harness.get('claude'), 'resume_argv', side_effect=AssertionError('unexpected resume')):
+                failed = growth.run(VAULT, [sys.executable, '-B', '-c', turn1_preserved], limit=1, queues={'scope_jobs'})
+            assert failed['ok'] and failed['followup']['skipped'] and failed['followup']['state'] == 'unjudged', failed
+            saved = next(iter(failed['scope_outcomes'].values()))['review']
+            assert saved['outcome'] == 'preserved' and saved['scope_brief']['status'] == 'unjudged', saved
+            assert 'scope_memory' in saved['scope_brief']['reason'], saved
         """)
