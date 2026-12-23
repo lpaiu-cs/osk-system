@@ -594,17 +594,22 @@ def _lineage(rows: list, cursor) -> set:
     return chain
 
 
+class OwnRowsMissing(ValueError):
+    """파일에 이 대화의 행이 아직 하나도 없다. 갈라진 대화의 파일에는 부모의 행부터 든다."""
+
+
 def _own_history(rows: list, sid: str) -> bool:
     """이 파일이 이 대화의 것인가. 부모의 과거와 자식의 UI 기록만 든 갓 갈라진 파일이면 False이고,
-    이 대화로 이어지지 않는 다른 대화의 행이 섞였으면 ValueError다."""
+    자식의 것이 아직 없으면 OwnRowsMissing, 이 대화로 이어지지 않는 다른 대화의 행이 섞였으면 ValueError다."""
     identities = {r["sessionId"] for _, r in rows if r.get("sessionId")}
     if identities == {sid}:
         return True
     own = next((i for i, (_, r) in enumerate(rows) if r.get("sessionId") == sid and r.get("uuid")), None)
-    if own is None and sid in identities:
-        return False
-    before = rows[:own] if own is not None else []
-    first = rows[own][1].get("parentUuid") if own is not None else None
+    if own is None:
+        if sid in identities:
+            return False
+        raise OwnRowsMissing("Claude transcript holds no row of this conversation yet")
+    before, first = rows[:own], rows[own][1].get("parentUuid")
     foreign = {r.get("sessionId") for _, r in before
                if r.get("type") in ("user", "assistant") and r.get("sessionId") != sid}
     if (first not in {r["uuid"] for _, r in before if r.get("uuid")}

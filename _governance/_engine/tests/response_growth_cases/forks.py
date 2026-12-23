@@ -142,7 +142,7 @@ class ForkCases:
             self.assertFalse(result['last_successful'])
 
             def assistant(mid, stop='tool_use', **kwargs):
-                return {'type': 'assistant', 'sessionId': 'own', **kwargs,
+                return {'type': 'assistant', 'sessionId': 'own', 'uuid': f'row-{mid}', **kwargs,
                         'message': {'id': mid, 'model': 'claude-same', 'stop_reason': stop,
                                     'content':[{'type':'text','text':'answer'}]}}
             rows = [assistant('m1'), assistant('m1'), assistant('m2', 'end_turn'),
@@ -165,10 +165,10 @@ class ForkCases:
             path, exe = Path(folder) / 'native.jsonl', Path(folder) / 'cli.exe'
             exe.touch()
             def user(mode=None, **kwargs):
-                return {'type': 'user', 'sessionId': 'own', 'cwd': folder, 'version': '2.1.280', **kwargs,
+                return {'type': 'user', 'sessionId': 'own', 'uuid': 'prompt', 'cwd': folder, 'version': '2.1.280', **kwargs,
                         **({'permissionMode': mode} if mode else {}), 'message': {'role': 'user', 'content': 'q'}}
             def final(mid):
-                return {'type': 'assistant', 'sessionId': 'own', 'message': {
+                return {'type': 'assistant', 'sessionId': 'own', 'uuid': f'row-{mid}', 'message': {
                     'id': mid, 'model': 'claude-same', 'stop_reason': 'end_turn',
                     'content': [{'type': 'text', 'text': 'answer'}]}}
             def write(rows):
@@ -715,9 +715,9 @@ class ForkCases:
             home = VAULT.root / 'claude-home'
             native = home / 'projects' / 'p' / 'own.jsonl'
             native.parent.mkdir(parents=True)
-            native.write_text(json.dumps({'type':'user','sessionId':'own','cwd':str(VAULT.root),'version':'2.1.280',
+            native.write_text(json.dumps({'type':'user','sessionId':'own','uuid':'u1','cwd':str(VAULT.root),'version':'2.1.280',
                 'permissionMode':'auto','message':{'role':'user','content':'q'}}) + chr(10) +
-                json.dumps({'type':'assistant','sessionId':'own','message':{'id':'m1','model':'claude-same',
+                json.dumps({'type':'assistant','sessionId':'own','uuid':'a1','message':{'id':'m1','model':'claude-same',
                 'stop_reason':'end_turn','content':[{'type':'text','text':'answer'}]}}) + chr(10), encoding='utf-8')
             rg.config_path(VAULT).parent.mkdir(exist_ok=True)
             rg.config_path(VAULT).write_text(json.dumps({'claude': sys.executable}))

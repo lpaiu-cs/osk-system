@@ -11,7 +11,7 @@
   "boundary_excepts": 42,
   "isolated_excepts": 44,
   "late_loads": 0,
-  "harness_branches": 132
+  "harness_branches": 131
  },
  "upward_imports": {},
  "lazy_imports": {
@@ -87,7 +87,7 @@
   "osk.integration": 6,
   "osk.native_cli": 3,
   "osk.raw": 3,
-  "osk.response_growth": 24,
+  "osk.response_growth": 23,
   "osk.review_feedback": 1,
   "osk.setup": 13,
   "osk.transcripts": 11,

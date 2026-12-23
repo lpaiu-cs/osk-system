@@ -471,6 +471,9 @@ def _capture_failed(vault: Vault, p: Path, s: dict, exc: Exception, phase: str) 
     if isinstance(exc, FileNotFoundError) and phase in {"source", "read"}:
         phase = ("source" if s["rounds"] or s["prompt_count"] or s.get("native_fingerprint")
                  else "awaiting_native")
+    if isinstance(exc, transcripts.OwnRowsMissing) and not s["rounds"] and s["prompt_count"] <= 1:
+        # 첫 입력의 행은 그 입력의 훅보다 늦게 쓰인다. 다음 입력에도 없으면 읽기 실패다.
+        phase = "awaiting_native"
     if isinstance(exc, native_io.ZstdMissing):
         phase = "dependency"
     s["capture_pending"], s["capture_error"] = True, f"{type(exc).__name__}: {exc}"
