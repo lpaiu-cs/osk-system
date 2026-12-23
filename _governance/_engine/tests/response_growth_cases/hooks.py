@@ -44,6 +44,93 @@ class HookCases:
             assert route['mode']=='foreground' and 'identity' in route['reason'], route
         ''')
 
+    def test_claude_fork_opens_without_a_false_warning_before_its_first_row(self):
+        # The desktop app writes the parent's rows, then the fork's title, and the fork's own rows only
+        # with its first message: SessionStart's worker always reads one of the first two (#583).
+        base_tests.GrowthTests().check_case('''
+            from osk import response_growth as rg, conversation_capture, native_cli, notices, worker_preflight
+            import io, os, types
+            from unittest.mock import patch
+            sys.path.insert(0, str(Path(rg.__file__).resolve().parents[1] / 'scripts/hooks'))
+            os.environ.pop('OSK_GROWTH_WORKER', None)
+            os.environ.pop('OSK_HOOK_WORKER')
+            import capture_stop, claude_prompt_submit, claude_session_start
+            rg.config_path(VAULT).parent.mkdir(exist_ok=True)
+            rg.config_path(VAULT).write_text(json.dumps({'claude':sys.executable}))
+            def turn(sid, n, parent):
+                return [{'type':'user','sessionId':sid,'uuid':f'u{n}','parentUuid':parent,'cwd':str(VAULT.root),
+                         'permissionMode':'default','message':{'role':'user','content':'q'}},
+                        {'type':'assistant','sessionId':sid,'uuid':f'a{n}','parentUuid':f'u{n}','cwd':str(VAULT.root),
+                         'message':{'role':'assistant','id':f'm{n}','model':'same-model','stop_reason':'end_turn',
+                                    'content':[{'type':'text','text':'a'}]}}]
+            def fire(module, event, env):
+                """The hook's output, then its worker with the CLI's own answers accepted: only the file decides."""
+                out = types.SimpleNamespace(buffer=io.BytesIO())
+                with patch.object(sys,'stdin',io.StringIO(json.dumps(dict(env, hook_event_name=event)))), \\
+                        patch.object(sys,'stdout',out), patch.object(rg.core,'spawn_worker') as worker:
+                    module.main()
+                for call in worker.call_args_list:
+                    job = json.loads(call.kwargs['stdin'])
+                    if job.get('defer'):
+                        with patch.object(native_cli,'resolve',return_value=sys.executable), \\
+                                patch.object(worker_preflight,'_check_version'), patch.object(worker_preflight,'cli_query'), \\
+                                patch.object(worker_preflight,'subscription_issue',return_value=None):
+                            rg.after_hook(VAULT, job)
+                return out.buffer.getvalue().decode('utf-8')
+            for sid, title in (('bare', []), ('titled', [{'type':'custom-title','sessionId':'titled','customTitle':'fork'}])):
+                native = VAULT.root / 'forks' / (sid + '.jsonl')
+                native.parent.mkdir(exist_ok=True)
+                put = lambda rows: native.write_text(''.join(json.dumps(r)+chr(10) for r in rows), encoding='utf-8')
+                copied = turn('parent', 1, None) + title
+                put(copied)
+                env = {'harness':'claude','session_id':sid,'transcript_path':str(native),'cwd':str(VAULT.root),'prompt':'q'}
+                fire(claude_session_start, 'SessionStart', dict(env, source='resume'))
+                said = [fire(claude_prompt_submit, 'UserPromptSubmit', env)]
+                put(copied + turn(sid, 2, 'a1'))
+                said += [fire(capture_stop, 'Stop', env), fire(claude_prompt_submit, 'UserPromptSubmit', env)]
+                for text in said:
+                    assert not any(w in text for w in ('review warning', 'capture pending', notices.CAPTURE)), (sid, text)
+                with rg.conversation_state.state_lock(VAULT, 'claude', sid) as p:
+                    state = rg.conversation_state.load_state(VAULT, p, 'claude', sid)
+                assert state['response_growth_probe']['mode'] == 'background', (sid, state['response_growth_probe'])
+                assert conversation_capture.status(VAULT, 'claude', sid)['ok'], sid
+        ''')
+
+    def test_a_verdict_before_the_first_row_is_asked_again_once_it_exists(self):
+        # Only the conversation's own rows name the version its CLI must match (#583).
+        base_tests.GrowthTests().check_case('''
+            from osk import response_growth as rg, native_cli, worker_preflight
+            import types
+            from unittest.mock import patch
+            rg.config_path(VAULT).parent.mkdir(exist_ok=True)
+            rg.config_path(VAULT).write_text(json.dumps({'claude':sys.executable}))
+            def turn(sid, n, parent):
+                return [{'type':'user','sessionId':sid,'uuid':f'u{n}','parentUuid':parent,'cwd':str(VAULT.root),'version':'2.0.2',
+                         'message':{'role':'user','content':'q'}}]
+            def title(sid):
+                return [{'type':'custom-title','sessionId':sid,'customTitle':'fork'}]
+            cli = types.SimpleNamespace(returncode=0, stdout='2.0.1 (Claude Code)', stderr='')
+            for sid, before in (('no-file', None), ('bare', turn('parent', 1, None)),
+                                ('titled', turn('parent', 1, None) + title('titled'))):
+                native = VAULT.root / (sid + '.jsonl')
+                put = lambda rows: native.write_text(''.join(json.dumps(r)+chr(10) for r in rows), encoding='utf-8')
+                if before is not None:
+                    put(before)
+                env = {'harness':'claude','session_id':sid,'transcript_path':str(native),'cwd':str(VAULT.root)}
+                def ask():
+                    with patch.object(native_cli,'resolve',return_value=sys.executable), \\
+                            patch.object(worker_preflight,'cli_query',return_value=cli), \\
+                            patch.object(worker_preflight,'subscription_issue',return_value=None):
+                        rg.probe(VAULT, env)
+                    return rg.route(VAULT, env)
+                assert ask()['mode'] == 'background', sid
+                put((before or []) + turn(sid, 2, 'u1'))
+                assert rg.route(VAULT, env)['probe_due'], sid
+                asked = ask()
+                assert asked['mode'] == 'foreground' and 'version differs' in asked['reason'], (sid, asked)
+                assert not asked['probe_due'], 'a verdict on the conversation itself stands until it is stale'
+        ''')
+
     def test_claude_fork_hook_denies_every_tool_but_osk_mcp(self):
         import re, shutil
         (entry,) = json.loads(worker_preflight.CLAUDE_FORK_SETTINGS)['hooks']['PreToolUse']
