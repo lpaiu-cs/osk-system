@@ -7,117 +7,20 @@ dialogue-v1: human dialogue verbatim, operational payloads by reference (Bylaws 
 Claude has no native record that ends an abandoned turn: after the turns an earlier
 engine tracked, a turn left without a final answer for IDLE_CLOSE closes as interrupted
 at its last row, and the cursor keeps that cut so every later read keeps the boundary.
-Codex compresses a rollout left untouched for 7 days to `<name>.zst` in place, keeping its
-mtime and declaring the plain size, and restores the plain file on resume (#203). Every
-byte boundary, cursor and fingerprint names the plain bytes, whichever form is on disk.
 """
 from __future__ import annotations
 
 import hashlib
-import io
 import json
 import os
 import re
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
-from . import secrets
+from . import native_io, secrets
+from .harness.base import injected_only
 
 IDLE_CLOSE = 12 * 3600  # seconds of silence after which an unfinished Claude turn closes
-
-
-class ZstdMissing(OSError):
-    """This device's environment cannot decompress a Codex rollout that is there (#203)."""
-
-
-def _zstd():
-    try:
-        import zstandard
-    except ImportError as exc:
-        raise ZstdMissing("Codex compressed rollout (.jsonl.zst) needs the zstandard package; "
-                          "reinstall _governance/_engine/requirements.txt into this vault's .venv") from exc
-    return zstandard
-
-
-def on_disk(path) -> Path | None:
-    """The rollout at `path` in the form on disk now, the plain file while both exist."""
-    p = Path(path)
-    plain = p.with_suffix("") if p.suffix == ".zst" else p
-    return next((f for f in (plain, plain.with_name(plain.name + ".zst")) if f.exists()), None)
-
-
-def rollouts(folder: Path, pattern: str) -> list[Path]:
-    """Files matching the `.jsonl` glob `pattern`, plain or compressed, one per rollout."""
-    return list(folder.glob(pattern)) + [
-        p for p in folder.glob(pattern + ".zst") if not p.with_suffix("").exists()]
-
-
-class _ZstdStream(io.RawIOBase):
-    """Translate zstd decompression errors into ValueError and always close the underlying file."""
-
-    def __init__(self, raw, zstandard):
-        self._raw = raw
-        self._error = zstandard.ZstdError
-        try:
-            self._reader = zstandard.ZstdDecompressor().stream_reader(raw, read_across_frames=True, closefd=True)
-        except self._error as exc:
-            raw.close()
-            raise ValueError(f"unreadable Codex compressed rollout: {exc}") from exc
-
-    def readable(self) -> bool:
-        return True
-
-    def readinto(self, b):
-        try:
-            return self._reader.readinto(b)
-        except self._error as exc:
-            raise ValueError(f"unreadable Codex compressed rollout: {exc}") from exc
-
-    def tell(self) -> int:
-        try:
-            return self._reader.tell()
-        except self._error as exc:
-            raise ValueError(f"unreadable Codex compressed rollout: {exc}") from exc
-
-    def seek(self, offset: int, whence: int = io.SEEK_SET) -> int:
-        try:
-            return self._reader.seek(offset, whence)
-        except self._error as exc:
-            raise ValueError(f"unreadable Codex compressed rollout: {exc}") from exc
-
-    def close(self) -> None:
-        if not self.closed:
-            try:
-                self._reader.close()
-            finally:
-                self._raw.close()
-                super().close()
-
-
-def open_native(path):
-    """A native transcript's plain bytes as a binary stream."""
-    p = on_disk(path) or Path(path)
-    if p.suffix != ".zst":
-        return p.open("rb")
-    zstandard = _zstd()
-    return io.BufferedReader(_ZstdStream(p.open("rb"), zstandard))
-
-
-def _stat(p: Path) -> dict:
-    """Size in plain bytes and mtime: a compressed rollout keeps both, so it is no new turn."""
-    if p.suffix != ".zst":
-        stat = p.stat()
-        return {"size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
-    zstandard = _zstd()
-    with p.open("rb") as f:
-        try:
-            size = zstandard.frame_content_size(f.read(18))
-        except zstandard.ZstdError as exc:
-            raise ValueError(f"unreadable Codex compressed rollout: {exc}") from exc
-    if size < 0:  # Codex always declares it; count the bytes of a file that does not.
-        with open_native(p) as stream:
-            size = sum(map(len, iter(lambda: stream.read(1 << 20), b"")))
-    return {"size": size, "mtime_ns": p.stat().st_mtime_ns}
 
 
 def _structured(value) -> str:
@@ -248,7 +151,7 @@ def _tool_evidence(items: list, locator: str) -> list[str]:
 
 def _native_files(path: str, harness: str, sid: str) -> list[tuple[Path, int | None]]:
     """Follow declared Codex pages, never neighbouring tasks or filename order."""
-    current, limit, pages = (on_disk(path) or Path(path)).resolve(), None, []
+    current, limit, pages = (native_io.on_disk(path) or Path(path)).resolve(), None, []
     allowed = {sid}
     while True:
         if any(current.samefile(p) for p, _ in pages):
@@ -256,7 +159,7 @@ def _native_files(path: str, harness: str, sid: str) -> list[tuple[Path, int | N
         pages.append((current, limit))
         if harness != "codex":
             return pages
-        with open_native(current) as stream:
+        with native_io.open_native(current) as stream:
             first = next((line for line in stream if line.strip()), b"")
             row = json.loads(first)
             meta = row.get("payload") if isinstance(row, dict) else None
@@ -287,7 +190,7 @@ def _native_files(path: str, harness: str, sid: str) -> list[tuple[Path, int | N
         for folder, glob in (
             (current.parent, pattern), (home / "sessions", "*/*/*/" + pattern),
             (home / "archived_sessions", pattern)):
-            for p in rollouts(folder, glob):
+            for p in native_io.rollouts(folder, glob):
                 # Windows extended paths and ordinary paths can name one file.
                 if p.is_file() and not any(p.samefile(other) for other in matches):
                     matches.append(p.resolve())
@@ -300,7 +203,7 @@ def codex_successor(saved: str, sid: str, candidates: list[Path]) -> str:
     """Recover the page an older engine refused. It discarded the new path and
     retained the old page, which still parses successfully but omits the new work.
     Only a single declared chain through that page identifies its successor."""
-    anchor = on_disk(saved)
+    anchor = native_io.on_disk(saved)
     if not anchor:
         raise ValueError("previous Codex page unavailable; cannot verify the reverted turn")
     chains = [[p for p, _ in _native_files(str(path), "codex", sid)] for path in candidates]
@@ -315,7 +218,7 @@ def workspace(path: str, harness: str) -> dict | None:
     """이 대화의 작업 폴더와 하네스 판본 — 일회성 작업 폴더의 판별에만 쓴다(Mechanism §6-2 6항).
     앞쪽 행만 읽는다. Claude는 행마다, Codex는 첫 `session_meta`가 담는다. 모르면 None이다."""
     try:
-        with open_native(path) as f:
+        with native_io.open_native(path) as f:
             for n, line in enumerate(f):
                 if n >= 50:
                     break
@@ -335,16 +238,16 @@ def native_fingerprint(path: str, harness: str, sid: str, *, known_pages=()) -> 
     # A revert leaves the old page unchanged. Only the current chain covers all known pages.
     if any(not any(candidate.samefile(page) for page, _ in pages) for candidate in known_pages):
         raise ValueError("The captured transcript does not cover all known pages")
-    result = _stat(pages[-1][0])
+    result = native_io.stat(pages[-1][0])
     if len(pages) > 1:
         # A page is named in its plain form: compressing it is no change.
         result["history"] = [{"path": str(p.with_suffix("") if p.suffix == ".zst" else p),
-                              "through": limit, **_stat(p)} for p, limit in pages[:-1]]
+                              "through": limit, **native_io.stat(p)} for p, limit in pages[:-1]]
     return result
 
 
 def _page_lines(native: Path, remaining: int | None):
-    with open_native(native) as stream:
+    with native_io.open_native(native) as stream:
         while remaining is None or remaining > 0:
             line = stream.readline(-1 if remaining is None else remaining)
             if not line:
@@ -390,7 +293,7 @@ def native_lines(path: str, harness: str, sid: str, *, own_only: bool = False):
     started = not own_only or harness != "codex"
     for native, remaining in _native_files(path, harness, sid):
         if not started:
-            with open_native(native) as stream:
+            with native_io.open_native(native) as stream:
                 header = next(line for line in stream if line.strip())
             if json.loads(header)["payload"]["id"] != sid:
                 continue
@@ -934,7 +837,6 @@ class _ClaudeTurns:
 
 def _claude(rows: list, sid: str, *, dialogue: bool = False, rules: dict | None = None,
             rewinds: bool = True) -> dict:
-    from .harness.base import injected_only   # the harness package imports this module
     rows = [(line, r) for line, r in rows if not r.get("isSidechain") and not r.get("agentId")]
     if not _own_history(rows, sid):
         # A freshly forked file can contain only parent history and child UI metadata.

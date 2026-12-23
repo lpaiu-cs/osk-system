@@ -15,7 +15,7 @@ import json
 import os
 import re
 
-from .. import transcripts
+from .. import native_io
 from ..native_cli import SEMVER, version_order
 from . import antigravity, claude, codex, kiro
 from .base import MCP_NAME, SCRIPTS, Adapter  # noqa: F401
@@ -65,7 +65,7 @@ def detect(env: dict, sid: str, path: str | None) -> str | None:
         if adapter.claims(sid, path):
             return adapter.name
     if path:
-        with transcripts.open_native(path) as f:
+        with native_io.open_native(path) as f:
             for line in f:
                 if not line.strip():
                     continue

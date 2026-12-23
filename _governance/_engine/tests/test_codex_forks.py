@@ -10,7 +10,7 @@ from unittest import mock
 TMP = tempfile.TemporaryDirectory(prefix="osk-codex-fork-test-")
 os.environ["OSK_VAULT_ROOT"] = str(Path(TMP.name) / "vault")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from osk import (core, harness as adapters, integration as it, raw, scope_memory, transcripts, validate,
+from osk import (core, harness as adapters, integration as it, native_io, raw, scope_memory, transcripts, validate,
                  conversation_capture, conversation_cite, conversation_review, conversation_state)
 from osk.vault import Vault
 VAULT = Vault.open()
@@ -655,7 +655,7 @@ class CompressedRolloutTests(unittest.TestCase):
         self.assertEqual((cleared["ok"], cleared["capture_error"], cleared["capture_recovery"]["state"]),
                          (True, None, "ready"))
         # With neither form on this device the advice says so.
-        transcripts.on_disk(plain).unlink()
+        native_io.on_disk(plain).unlink()
         s = self.stored(self.parent)
         s.update(capture_pending=True, capture_failure_phase="source", capture_error="FileNotFoundError: gone")
         path.write_text(json.dumps(s, ensure_ascii=False, sort_keys=True), encoding="utf-8")
@@ -679,7 +679,7 @@ class CompressedRolloutTests(unittest.TestCase):
         plain = self.page(self.parent, self.parent, turn(self.parent, "p1"))
         conversation_capture.capture(VAULT, "codex", self.parent, str(plain), "forks")
         zst = compress(plain)
-        with mock.patch.object(transcripts, "_zstd", side_effect=transcripts.ZstdMissing("no zstandard")):
+        with mock.patch.object(native_io, "_zstd", side_effect=native_io.ZstdMissing("no zstandard")):
             failed = conversation_capture.capture(VAULT, "codex", self.parent, None, "forks")
             self.assertEqual(it._known_pending(VAULT, None)[2][0]["phase"], "native_lookup")
         self.assertFalse(failed["ok"])

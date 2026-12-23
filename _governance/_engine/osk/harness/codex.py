@@ -8,7 +8,7 @@ import re
 from pathlib import Path
 
 from .. import native_cli
-from ..transcripts import open_native, rollouts
+from ..native_io import open_native, rollouts
 from .base import MCP_NAME, Adapter, fold
 
 APPS = ("codex-cli", "codex-desktop")
