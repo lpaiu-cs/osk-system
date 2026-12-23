@@ -631,6 +631,42 @@ class CopyCases:
         self.assertTrue(result["ok"], result)
         self.assertEqual(result["captured_rounds"], 0)
 
+    def test_claude_fork_file_holding_only_other_rows_waits_for_the_first_answer(self):
+        # A fork's file starts as its ancestors' rows alone (#583). That is a file not written yet,
+        # and it is an error only when the next prompt still finds no row of this conversation.
+        def history(child):
+            rows, previous = [], None
+            for n, sid in enumerate((self.sid + "-G", self.sid + "-P", child), 1):
+                for row in claude_round(sid, n):
+                    row["parentUuid"], previous = previous, row["uuid"]
+                    rows.append(row)
+            return rows[:5], rows[5:10], rows[10:]
+        state = lambda st: (st["ok"], st["capture_recovery"]["state"], st["captured_rounds"])
+        for name, copied in (("one", 1), ("two", 2)):
+            sid = f"{self.sid}-{name}"
+            grandparent, parent, own = history(sid)
+            before = grandparent + parent if copied == 2 else grandparent
+            own[0]["parentUuid"] = before[-1]["uuid"]
+            read = lambda: conversation_capture.capture(VAULT, "claude", sid, str(self.path), "capture-tests")
+            self.transcript(before)
+            self.assertEqual(state(read()), (False, "awaiting_input", 0), name)
+            conversation_capture.tick(VAULT, "claude", sid)   # the hook runs before its prompt is written
+            self.assertEqual(state(read()), (False, "awaiting_input", 0), name)
+            self.transcript(before + [{"type": "custom-title", "sessionId": sid, "customTitle": "fork"}])
+            self.assertEqual(state(read()), (True, "ready", 0), name)
+            self.transcript(before + own)
+            self.assertEqual(state(read()), (True, "ready", copied + 1), name)
+            self.transcript(before)   # a tracked conversation that lost its rows is not a new file
+            lost = read()
+            self.assertEqual(state(lost)[:2], (False, "refused"), lost)
+        sid = f"{self.sid}-never"
+        self.transcript(history(sid)[0])
+        for _ in range(2):
+            conversation_capture.tick(VAULT, "claude", sid)
+        never = conversation_capture.capture(VAULT, "claude", sid, str(self.path), "capture-tests")
+        self.assertEqual(state(never), (False, "refused", 0), never)
+        self.assertIn("no row of this conversation", never["capture_error"])
+
     def test_claude_copied_prefix_is_not_reviewed_again_by_the_child(self):
         parent = self.sid + "-parent"
         rows = claude_round(parent, 1)

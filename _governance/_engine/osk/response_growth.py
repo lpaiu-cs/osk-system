@@ -102,6 +102,17 @@ def _desktop(source: dict) -> bool:
     return adapters.codex.app_from_meta(source) == 'codex-desktop'
 
 
+def _own_profile(vault: Vault, path: str | None, harness: str, sid: str) -> dict | None:
+    """`profile`, or None while the transcript has nothing of this conversation: no file yet, or a
+    fork's file that still holds only its parent's rows."""
+    if not path or not Path(path).exists():
+        return None
+    try:
+        return profile(vault, path, harness, sid)
+    except transcripts.OwnRowsMissing:
+        return None
+
+
 def initialize(vault: Vault, env: dict) -> dict | None:
     """Baseline once at startup/input. Neither event increments the Stop counter."""
     harness, sid, path = conversation_capture.hook_source(vault, env)
@@ -111,7 +122,7 @@ def initialize(vault: Vault, env: dict) -> dict | None:
         state = conversation_state.load_state(vault, p, harness, sid)
         saved = state.get('response_growth')
         if saved is None:
-            source = profile(vault, path, harness, sid) if path and Path(path).exists() else None
+            source = _own_profile(vault, path, harness, sid)
             saved = {'counter': 'finals', 'seen': source['finals'] if source else [],
                      'count': 0, 'attempted_count': 0, 'history_baselined': source is not None}
             state['response_growth'] = saved
@@ -261,10 +272,9 @@ def check(vault: Vault, harness: str, sid: str | None, path: str | None, cwd: st
             return missing
         if not ask:
             return None
-        source = (profile(vault, path, harness, sid) if path and Path(path).exists() else
-                  {'harness': harness, 'conversation_id': sid, 'cwd': cwd})
-        if harness == 'antigravity' and cwd:
-            source.setdefault('cwd', cwd)
+        # A fork's file names no folder until its first message; the hook names the one it runs in.
+        source = {'harness': harness, 'conversation_id': sid, 'cwd': cwd,
+                  **(_own_profile(vault, path, harness, sid) or {})}
         if _desktop(source):
             return {'mode': 'off', 'reason': DESKTOP_OFF}
         if not executable:
@@ -604,7 +614,7 @@ def profile(vault: Vault, path: str, harness: str, sid: str) -> dict:
                         result['finals'].append(identity)
                         result.update(model=model, permission_mode=permission)
     if not identified:
-        raise ValueError('native conversation identity was not found')
+        raise transcripts.OwnRowsMissing('native conversation identity was not found')
     if not _source_unchanged(result):
         raise ValueError('native file changed during metadata read; retry after completion')
     return result
