@@ -279,7 +279,7 @@ def read_review(vault: Vault, conversation: str, through: str, query: str | None
             sides, turn_budget = (half, half), 2 * half
     native = [ref for ref in refs if raw.is_native(ref)]
     seen = ({t["ref"]: t for t in read_turns(vault, native, max_chars=turn_budget, view="review",
-                                             query=query, sides=sides)["turns"]} if native else {})
+                                             query=query, sides=sides, state=s)["turns"]} if native else {})
     short = conversation_state.short_ids(s)
     turns = [{"short": short(ref), **(seen.get(ref) or raw.read_round(vault, ref, max_chars=turn_budget,
                                                                       view="review", query=query,
@@ -287,15 +287,17 @@ def read_review(vault: Vault, conversation: str, through: str, query: str | None
     return {"ok": True, "through": through, "range": conversation_state.range_text(s, refs), "turns": turns}
 
 
-def _load_read_conversation(vault: Vault, harness: str, sid: str, wanted: set[str]) -> tuple:
-    with conversation_state.state_lock(vault, harness, sid) as p:
-        s = conversation_state.load_state(vault, p, harness, sid)
+def _load_read_conversation(vault: Vault, harness: str, sid: str, wanted: set[str], s: dict | None) -> tuple:
+    if s is None:
+        with conversation_state.state_lock(vault, harness, sid) as p:
+            s = conversation_state.load_state(vault, p, harness, sid)
     source = conversation_capture.locate_transcript(vault, harness, sid, s.get("capture_path") or s["transcript_path"])
     if not (source and Path(source).is_file()):
         raise WriteError(f"the transcript of {harness}/{sid} is not on this device")
     parsed = transcripts.read(source, harness, sid, rules=conversation_capture.turn_rules(s))
     shown = parsed.get("dialogue_v1") or {}
-    waiting, reverted = conversation_capture.state_view(vault, s)["pending_refs"], parsed.get("reverted") or ()
+    reverted = parsed.get("reverted") or ()
+    waiting = set(conversation_capture.state_view(vault, s)["pending_refs"]) if reverted else ()
     tracked = {conversation_state.turn_key(harness, r["id"]): (r, reverted if r["ref"] in waiting else ())
                for r in conversation_state.live_rounds(s) if raw.is_native(r["ref"])}
     turns = [(conversation_state.turn_key(harness, r["id"]), now, shown.get(r["id"], r),
@@ -306,11 +308,12 @@ def _load_read_conversation(vault: Vault, harness: str, sid: str, wanted: set[st
 
 
 def read_turns(vault: Vault, refs: list, max_chars: int = 6000, view: str = "review",
-               query: str | None = None, *, sides: tuple[int, int] | None = None) -> dict:
+               query: str | None = None, *, sides: tuple[int, int] | None = None, state: dict | None = None) -> dict:
     """Original turns from this device's transcript, for a reviewer without the conversation.
     Only the named turns are read, never the whole conversation; each names the turn
     before it as `previous`, for earlier context only when a judgment needs it
-    (Mechanism §9-4 3항). Nothing is written."""
+    (Mechanism §9-4 3항). Nothing is written. `state` is the cursor the caller chose these
+    turns of one conversation from: a capture since then must not hide that they changed."""
     if view not in {"review", "full"} or not isinstance(refs, list) or not 1 <= len(refs) <= conversation_state.MAX_REVIEW_ROUNDS:
         raise WriteError(f"1..{conversation_state.MAX_REVIEW_ROUNDS} original-turn refs and view review|full are required")
     if sides is not None and view != "review":
@@ -327,7 +330,8 @@ def read_turns(vault: Vault, refs: list, max_chars: int = 6000, view: str = "rev
     out, conversations = [], {}
     for ref, harness, sid, turn in parsed_refs:
         if (harness, sid) not in conversations:
-            conversations[harness, sid] = _load_read_conversation(vault, harness, sid, wanted_by_conv[harness, sid])
+            conversations[harness, sid] = _load_read_conversation(vault, harness, sid,
+                                                                  wanted_by_conv[harness, sid], state)
         tracked, turns, dates = conversations[harness, sid]
         at = next((i for i, (key, *_) in enumerate(turns) if key == turn), None)
         if at is None:
