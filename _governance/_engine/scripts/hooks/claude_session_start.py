@@ -854,11 +854,11 @@ def _format_recheck_notes(counts, status: dict) -> str:
         at = datetime.fromisoformat(status["last"]["at"]).astimezone().strftime("%m-%d %H:%M")
         notes.append(f"[osk evidence recheck — candidates: {counts.direct}. The latest scheduled run ("
                      f"{at}) left some of that day's rechecks unfinished. The conversation review fork will "
-                     "also handle the candidates in this scope. Continue the main task.]")
+                     "also handle the candidates in this scope, except loops. Continue the main task.]")
     elif not daily and counts.direct:
         notes.append(f"[osk evidence recheck — candidates: {counts.direct}. There has been no scheduled "
                      "run in the last 3 days, so the conversation review fork will handle the candidates in "
-                     "this scope. Domain candidates require a scheduled run. To enable it, follow 'Periodic "
+                     "this scope. Domain candidates and loops require a scheduled run. To enable it, follow 'Periodic "
                      "re-review from Scope to Domain' in SETUP. Continue the main task.]")
     return "\n".join(notes)
 

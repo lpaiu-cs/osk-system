@@ -477,6 +477,57 @@ class ProxyTests(unittest.TestCase):
         self.edit(person_review.law_path(v), "Stopped", person_review.DECLARATION)
         self.assertEqual([j["target"] for j in growth_plan.pick_rechecks(v, graph.Index(v), 3)], ["[[Stay]]"])
 
+    def test_a_loop_job_may_close_what_its_profile_notes_cite_inside_the_loop(self):
+        # Plan -> Travel (profile) -> Memo -> Plan. The job names Plan and Memo; Travel sits between them.
+        from osk import graph, growth, growth_plan, person_review, rechecks, write
+        v = self.vault
+        space = f"{v.person}/{person_review.PROFILE}"
+        (v.root / space).mkdir()
+        for title, body, folder, bases in [
+                ("사용자상", "[[사용자상-law]]", space, None), ("사용자상-law", person_review.DECLARATION, space, None),
+                ("Stay", "A quiet room.", space, None), ("Plan", "Go by train.", "00_Scope/W1", None),
+                ("Travel", "Prefers trains.", space, ["Plan", "Stay"]), ("Memo", "Book trains.", "00_Scope/W1", ["Travel"])]:
+            made = write.create_node(v, title, title, body, "agent", space=folder,
+                                     edges={"derived-from": bases} if bases else None)
+            self.assertTrue(made["ok"], made)
+        write.update_node(v, "Plan", add_edges={"derived-from": ["Memo"]})
+        write.update_node(v, "Plan", old_text="train", new_text="bus")
+        write.update_node(v, "Travel", old_text="trains", new_text="buses", rechecked=["Plan"])
+        write.update_node(v, "Memo", old_text="trains", new_text="buses", rechecked=["Travel"])
+        jobs = lambda: growth_plan.pick_rechecks(v, graph.Index(v), 9)
+        job, = jobs()
+        self.assertEqual((job["node"], job["loop"], job["statute"]), ("Plan", ["Memo", "Plan", "Travel"], "사용자상-law"))
+        # Stopped, nobody rechecks Travel: the chain ends there and Plan is an ordinary recheck.
+        self.edit(person_review.law_path(v), person_review.DECLARATION, "Stopped")
+        stopped, = jobs()
+        self.assertEqual((stopped["node"], stopped["loop"], stopped.get("statute")), ("Plan", [], None))
+        self.edit(person_review.law_path(v), "Stopped", person_review.DECLARATION)
+
+        def worker(vault, command, text, env, cwd, timeout, directory):
+            self.env.update({k: val for k, val in env.items() if k.startswith("OSK_")})
+            self.start("--tools-only")
+            for name in ("사용자상-law", "Plan", "Travel", "Memo"):
+                self.call("read_node", name=name)
+            # corrected in one call and closed in the next: the session remembers that it was one correction
+            self.assertTrue(self.call("update_node", name="Plan", old_text="bus", new_text="night bus")["ok"])
+            self.assertEqual(self.call("update_node", name="Plan", rechecked=["Memo"]).get("rechecked"), ["[[Memo]]"])
+            self.assertEqual(core.ledger_read(rechecks.ledger_path(v))[-1]["result"], "updated")
+            # the profile note's other basis is not part of the loop
+            self.assertFalse(self.call("update_node", name="Travel", rechecked=["Stay"])["ok"])
+            self.assertFalse(self.call("update_node", name="Travel", old_text="buses", new_text="night buses")["ok"])
+            self.assertFalse(self.call("update_node", name="Stay", old_text="quiet", new_text="shared")["ok"])
+            self.call("read_node", name="Plan")
+            settled = self.call("update_node", name="Travel", old_text="buses", new_text="night buses", rechecked=["Plan"])
+            self.assertEqual(settled.get("rechecked"), ["[[Plan]]"], settled)
+            self.call("read_node", name="Travel")
+            self.assertTrue(self.call("update_node", name="Memo", rechecked=["Travel"])["ok"])
+            (directory / "stdout.txt").write_text("", encoding="utf8")
+            return None, 0, None
+
+        with mock.patch.object(growth, "_launch", worker):
+            growth.run(v, [sys.executable, "-c", "pass"], queues=["recheck_jobs"], capture=False)
+        self.assertFalse(rechecks.report(v, graph.Index(v)))
+
     def test_same_client_reads_and_writes_after_reload(self):
         self.install("v6.4.0")
         self.start("--tools-only")

@@ -102,6 +102,45 @@ def packet_worker(change='', wrapper='plain', code=0, org='complete', read='True
     return source + wrappers[wrapper] + '; sys.exit(' + str(code) + ')'
 """
 
+# Rechecks on a small graph. `fix` corrects a node, naming the bases whose recheck asked for it; without
+# bases it is the user's own change. `daily` is a real scheduled run whose worker does `change`.
+CHAIN = """
+            from osk import rechecks, node_moves
+            def mk(title, *bases, body=None):
+                assert write.create_node(VAULT, title, title, body or title + ' relies on its bases.', 'gpt-6-astra',
+                                         space='00_Scope/W1', edges={'derived-from': list(bases)} if bases else None)['ok']
+            def cite(title, *bases):
+                assert write.update_node(VAULT, title, add_edges={'derived-from': list(bases)})['ok']
+            count = iter(range(1, 99))
+            def fix(title, *bases):
+                done = write.update_node(VAULT, title, old_text=title + ' ', new_text=title + ' v' + str(next(count)) + ' ',
+                                         rechecked=list(bases) or None)
+                assert done['ok'], done
+            def same(title, *bases):
+                assert write.update_node(VAULT, title, rechecked=list(bases))['rechecked'] == ['[[' + b + ']]' for b in bases]
+            def jobs(scope=None):
+                return sorted((j['node'], j['target'].strip('[]'), j['loop'])
+                              for j in growth_plan._recheck_jobs(VAULT, graph.Index(VAULT), scope))
+            def held():
+                return [(h['node'], h['target'].strip('[]'), h['loop'])
+                        for h in rechecks.report(VAULT, graph.Index(VAULT)).get('escalated', [])]
+            def daily(*fixes, report=None):
+                # fixes: (title, basis, ...) in the worker's order; a title alone is an edit that names no basis.
+                # report: (outcome, title) — the worker's packet entry for that node's first job
+                change = 'from osk import write'
+                for title, *bases in fixes:
+                    change += ('; done = write.update_node(VAULT, {0!r}, old_text={0!r} + " ", new_text={0!r} + " d{1} ", '
+                               'rechecked={2!r}); assert done["ok"], done').format(title, next(count), bases or None)
+                if report:
+                    key = next(j['key'] for j in growth_plan._recheck_jobs(VAULT, graph.Index(VAULT)) if j['node'] == report[1])
+                    entry = dict(key=key, outcome=report[0], reason='r', **({'proposal': 'p'} if report[0] == 'escalated' else {}))
+                    change += "; q['osk_reviews']['recheck']=[" + repr(entry) + ']'
+                run = growth.run(VAULT, [sys.executable, '-c', packet_worker(change)], limit=9,
+                                 queues=['recheck_claim_jobs', 'recheck_jobs'], capture=False)
+                assert run['returncode'] == 0 and not growth_ledger.run_failed(run), run
+                return run
+"""
+
 # A -> B -> C -> A. The user changed A; the rechecks corrected B and C, and the change is back at A.
 LOOP = """
             from osk import rechecks
@@ -129,7 +168,7 @@ UPGRADE_CARRY = """
     record.parent.mkdir(parents=True, exist_ok=True)
     record.write_text(raw.round_block(1, 'independent observation', 'observed'), encoding='utf-8')
     evidence = chr(10).join(['', '', '# 관측', '', '- 2026-10-05 · `c38d8ef2#1` — an observation'])
-    # B also cites D, listed first: only the row of the basis that changed B may say so
+    # B also cites D, listed first. Only C changed B
     for title, body, basis in (('C', 'C relies on B.', None), ('B', 'B relies on C.', ['D', 'C'])):
         assert write.create_node(VAULT, title, title, body + evidence, 'gpt-6-astra', space='00_Scope/W1',
                                  edges={'derived-from': basis} if basis else None)['ok']
@@ -158,10 +197,7 @@ UPGRADE_CARRY = """
                 idx.node(b).id, rechecks.state(b.read_bytes()), idx.node(t).id, rechecks.state(t.read_bytes()),
                 'unchanged', rechecks.CARRIED))
         held()
-    assert rechecks.ensure_baseline(VAULT, carry=True) == (2 if V50_CARRY else 3), 'origin and review not both carried'
-    made = [idx.by_id[r['target']][0].stem for r in core.ledger_read(rechecks.ledger_path(VAULT)) if r['node'] == idx.node(b).id
-            and r['result'] == 'updated' and r.get('reason') == rechecks.CARRIED and r['node_state'] == rechecks.state(b.read_bytes())]
-    assert made == ['C'], made
+    assert rechecks.ensure_baseline(VAULT, carry=True) == (1 if V50_CARRY else 3), 'checks and review not both carried'
     review = core.ledger_read(growth_ledger.ledger_path(VAULT))[-1]
     assert review['kind'] == 'recheck_review' and (review['reason'], review['proposal']) == (
         'The loop needs the user.', 'Change C later.'), review
@@ -180,8 +216,8 @@ UPGRADE_CARRY = """
     assert not rechecks.report(VAULT, graph.Index(VAULT)), rechecks.report(VAULT, graph.Index(VAULT))
 """
 
-# B's version was made by a recheck, then A changed again: no pair of B is complete or carried, yet
-# what made it must still move to the current definition (#183 review).
+# B was corrected by a recheck, then A changed again: no pair of B is complete or carried, yet the
+# loop must still be found after the upgrade and after an evidence edit (#183 review).
 UPGRADE_NO_PAIR = """
     from osk import rechecks, raw
     new_state = rechecks.state
@@ -201,8 +237,7 @@ UPGRADE_NO_PAIR = """
     rechecks.state = new_state   # the upgrade
     loops = lambda: {i['node']: i['loop'] for i in rechecks.candidates(VAULT, graph.Index(VAULT))[0]}
     assert loops() == {'A': ['A', 'B'], 'B': [], 'C': []}, loops()
-    assert rechecks.ensure_baseline(VAULT, carry=True) == 1
+    assert rechecks.ensure_baseline(VAULT, carry=True) == 0
     write.update_node(VAULT, 'B', old_text='— an observation', new_text='— an observation, reworded')
     assert loops() == {'A': ['A', 'B'], 'B': [], 'C': []}, loops()
-    assert rechecks.ensure_baseline(VAULT, carry=True) == 0
 """

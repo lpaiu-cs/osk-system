@@ -75,11 +75,12 @@ def _reading_plan(planned: dict) -> dict:
         if (job.get("last_review") or {}).get("outcome") == "deferred":
             item["previous_deferral"] = growth_plan.deferral(job["last_review"])
         jobs.append(item)
-    # 하루 묶음의 판단 근거(한도·예산·주간 조정)는 실행기의 기록이지 작업자의 일이 아니다.
+    # 하루 묶음의 판단 근거(한도·예산·주간 조정)와 대장의 위치는 실행기의 기록이지 작업자의 일이 아니다.
     if planned.get("person_jobs"):
         planned = {**planned, "person_jobs": [{k: v for k, v in j.items() if k != "snapshot"}
                                               for j in planned["person_jobs"]]}
-    return {**{k: v for k, v in planned.items() if k != "daily" and (k != "person_jobs" or v)}, "scope_jobs": jobs,
+    return {**{k: v for k, v in planned.items()
+               if k not in ("daily", "recheck_head") and (k != "person_jobs" or v)}, "scope_jobs": jobs,
             "organization_jobs": organization.readout(planned.get("organization_jobs", []))}
 
 
@@ -127,8 +128,9 @@ _RECHECK = (
     "node then become recheck_jobs in turn, so do not correct them ahead of their jobs. "
     "If loop lists nodes, the chain has returned to node, which started it, through each of them: "
     "settle the whole loop in this job. Read every node in loop and decide which claims their sources "
-    "support. Bring the nodes into agreement, or remove a derived-from that is only a pointer and "
-    "not a basis. Then name each changed basis in rechecked on the node that cites it, until no "
+    "support. Correct the nodes that disagree, or remove a derived-from that is only a pointer and "
+    "not a basis. Go around the loop and back to node itself in the same way: name the changed basis "
+    "in rechecked in the call that corrects a node, or alone when the node still holds, until no "
     "pair in the loop is open. If you cannot settle it, leave the nodes as they are and escalate "
     "the job in the final packet with a proposal for the user. Escalate nothing else. "
     "Outside a loop, do not edit target for this job. An update_node "
@@ -410,7 +412,8 @@ def prompt(vault: Vault, planned: dict | None = None, limit: int = 3, *, person_
     if reading["organization_jobs"]:
         parts.append(organization.prompt(vault, reading["organization_jobs"], inventory=False))
     if _recheck_statute(reading):
-        parts.append("For a recheck with a statute, read_node(name=statute) first.\n")
+        parts.append("For a recheck with a statute, read_node(name=statute) first. In a loop, change or check a "
+                     "profile note only in an update_node call whose rechecked names its basis in that loop.\n")
     # domain and scope arrays are required even when empty. Other queues are optional.
     packet = [_FINAL, '{"osk_reviews":{"manifest":"<this manifest>","domain":',
               _DOMAIN_ENTRY if domain else "[]", ',"scope":', _SCOPE_ENTRY if jobs else "[]", "}}. "]
@@ -832,7 +835,8 @@ def _observe(vault: Vault, planned: dict, manifest: dict) -> tuple:
                          for job in planned["eviction_jobs"]}
     recheck_claim_outcomes = {job["key"]: growth_plan.recheck_claim_status(vault, job, idx, growth_rows=rows)
                               for job in planned.get("recheck_claim_jobs", [])}
-    recheck_outcomes = {job["key"]: growth_plan.recheck_status(vault, job, idx, growth_rows=rows)
+    ended = growth_ledger.ending(rows, manifest["rid"])      # 이 실행이 고친 루프가 되돌아와 있는지도 본다
+    recheck_outcomes = {job["key"]: growth_plan.recheck_status(vault, job, idx, growth_rows=ended)
                         for job in planned["recheck_jobs"]}
     person_outcomes = {j["key"]: person_synthesis.status(rows, j["key"]) for j in planned.get("person_jobs", [])}
     return (receipts, outcomes, scope_outcomes, organization_outcomes, eviction_outcomes,
@@ -903,6 +907,7 @@ def _run_record(vault: Vault, manifest: dict, planned: dict, command: list[str],
             "eviction_outcomes": eviction_outcomes,
             "recheck_claim_outcomes": recheck_claim_outcomes,
             "recheck_outcomes": recheck_outcomes,
+            **({"recheck_head": rechecks.head(vault)} if recheck_outcomes else {}),
             "final_reviews": final_reviews, **({"retry": retry} if retry else {}),
             **({"followup": followup} if followup else {}),
             **({"containment": containment} if containment is not None else {}),
@@ -1008,6 +1013,8 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
                 person_key = person_setup.prepare_locked(vault, planned)
                 eligible = (person_setup.source_bindings(vault, planned["scope_jobs"][0])
                             if person_key and planned["scope_jobs"] else None)
+                if planned["recheck_jobs"]:
+                    planned["recheck_head"] = rechecks.head(vault)
                 manifest = core.ledger_append(growth_ledger.ledger_path(vault), {"kind": "plan", **_ledger_plan(planned)})
                 organization.record_attempts(vault, planned["organization_jobs"])
             if (not person_key and _profile_work(planned)) or _profile_stopped(vault, planned):
@@ -1031,7 +1038,8 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
             env[person_review.ENV] = person_key
             env[person_review.REFS_ENV] = json.dumps(eligible) if eligible else ""
             env[person_review.RECHECKS_ENV] = json.dumps([
-                [j["id"], j["target_key"]] for j in planned["recheck_jobs"] if j.get("statute")])
+                pair for j in planned["recheck_jobs"] if j.get("statute")
+                for pair in [[j["id"], j["target_key"]], *j.get("profile_pairs", [])]])
             if _profile_stopped(vault, planned):
                 return {"ok": True, "state": "skipped", "selected": 0}
             deadline = time.monotonic() + timeout    # 결과 묶음을 다시 묻는 턴도 이 묶음 시한 안이다(#420)

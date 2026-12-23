@@ -696,15 +696,16 @@ pressure of its size limit (Mechanism §9-2 12):
 
 | `kind` | Fields |
 |---|---|
-| `plan` | the run manifest: selected `candidates`, `scope_jobs`, `organization_jobs`, `eviction_jobs`, `recheck_jobs` and bookkeeping; its `rid` names the run |
+| `plan` | the run manifest: selected `candidates`, `scope_jobs`, `organization_jobs`, `eviction_jobs`, `recheck_jobs` and bookkeeping; its `rid` names the run; `recheck_head` with `recheck_jobs` |
 | `review` | `key`, `manifest` (a plan rid), `candidate`, `outcome` (`preserved`, `no_value` or `deferred`), `target`, `reason`, `distillation` (a receipt or null); opt. `omitted_sources` |
-| `run` | `manifest`, `ok`, `state`, counts, per-queue outcomes, `output` (the run directory `.osk/growth/runs/<rid>/`) |
+| `run` | `manifest`, `ok`, `state`, counts, per-queue outcomes, `output` (the run directory `.osk/growth/runs/<rid>/`); `recheck_head` with `recheck_jobs` |
 | `eviction_review` | `manifest`, `of`, `outcome` (`node`, `merged`, `discarded` or `deferred`); opt. `target`, `reason`, `settlement` (a settle rid) |
-| `recheck_review` | `key` (`recheck:<node id>:<target key>`), `manifest`, `outcome` (`escalated` or `deferred`), `reason`, `node`, `target`, `node_state`, `target_state`; `proposal` with `escalated` |
+| `recheck_review` | `key` (`recheck:<node id>:<target key>`), `manifest`, `outcome` (`escalated` or `deferred`), `reason`, `node`, `target`, `node_state`, `target_state`, `recheck_head`; `proposal` with `escalated` |
 
 A candidate `key` is `sha256:` of the compact JSON list of `[id, file hash]`
 pairs of its source nodes, sorted. A candidate's decision is the single causal
-maximum among `review` records with that key.
+maximum among `review` records with that key. `recheck_head` is the last `rid` of
+`rechecks.jsonl` when the record was written; it tells which checks a run made.
 
 ### 4.10 Rechecks
 
@@ -746,8 +747,9 @@ maximum among `review` records with that key.
   by `overview`, the validator's warnings and `osk rechecks`.
 - **Writers** (Mechanism §4-1 2–3). A node write appends `bound` for each pair
   it wires. An `update_node` whose `rechecked` names an existing target appends
-  `updated` when the same call changes the node's body and `unchanged` when it
-  does not; this closes a candidate. Naming the target in `add_edges` again does
+  `updated` when the same session changed the node's body while that pair was open,
+  in this call or an earlier one, and `unchanged` otherwise; this closes a
+  candidate. Naming the target in `add_edges` again does
   not. A recorded view must still hold: the node's and the target's body as
   read with `read_node` in that session, in full or in part, must equal its
   state just before the write. A side with no recorded read closes as the
@@ -769,16 +771,31 @@ maximum among `review` records with that key.
   the node `unchanged` ends the propagation there.
 - **Loops** (Bylaws §7 2; Mechanism §4-1 4). Every changed node starts a
   propagation. When the chain returns to the node that started it, the job's
-  `loop` lists the nodes on the way; otherwise it is empty. The engine finds it by following the `updated` records from
-  the target's current state back to the evidence that caused each state. A
-  heading target records only the state of its range, so the path ends there.
+  `loop` lists the nodes on every path it took; otherwise it is empty.
+  The engine starts from the `updated` records of the target that came after the
+  pair was last complete, by a record or by a `claim`. For each of them it goes on
+  in the same way to the `updated` records of the evidence that asked for it, until
+  it meets a change of the citing node itself. What came after what follows
+  `parents`: records that two devices wrote before a sync did not know each other.
+  Evidence that had not changed since the previous record, `carried forward`
+  records and pairs the node no longer cites lead nowhere. A heading range counts
+  any correction of its node. A check that a rejection voided no longer counts.
   Only the scheduled run takes a loop, and it settles all the nodes in one job.
-  A loop it cannot settle is recorded as a growth `recheck_review` (section 4.9)
-  with `outcome` `escalated`. A loop that comes around again after it was settled
-  is held for the user without a job. While the recorded `node_state` and
-  `target_state` still hold, the pair stays out of the agent's queue and is listed
-  under `overview` `rechecks.escalated`; naming the target again closes it. An
-  `escalated` record of a pair outside a loop holds nothing.
+  The job's `profile_pairs` are the pairs (`[node id, target key]`) of profile
+  notes in the loop that it may close. A Person note that workers do not recheck
+  ends the chain, so the job is then an ordinary one with an empty `loop`.
+  A loop the run cannot settle is recorded as a growth `recheck_review` (section 4.9)
+  with `outcome` `escalated`. A pair is also held for the user, without a job and
+  unless a `claim` closes it first, when a scheduled run corrected it as a loop job
+  and the change went around the same pairs and opened it again, when that
+  correction was rejected, and when it is still open after two such runs. A session
+  other than a growth worker that corrects such a pair records `updated` with reason
+  `user decision`: that change starts a propagation of its own. While the recorded
+  `node_state` and `target_state` still hold, an escalated pair stays out of the
+  agent's queue and is listed under `overview` `rechecks.escalated`; naming the
+  target again closes it. An `escalated` record without `recheck_head`, or of a pair
+  that was not in a loop at that time, holds nothing: up to v7.0 every second
+  correction was escalated.
 - **Deferral** (Bylaws §7 2; Mechanism §4-1 4). A recheck the agent could not
   judge is recorded as a `recheck_review` with `outcome` `deferred` and its
   reason. The pair stays a candidate in the agent's queue; its next job carries
