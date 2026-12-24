@@ -201,20 +201,19 @@ def _with_change(vault: Vault, jobs: list[dict], idx: graph.Index) -> list[dict]
 
 
 def pick_rechecks(vault: Vault, idx: graph.Index, limit: int, scope: str | None = None,
-                   rows: list[dict] | None = None, found: tuple | None = None, exclude=()) -> list[dict]:
+                   rows: list[dict] | None = None, found: tuple | None = None) -> list[dict]:
     """고를 재검토 작업 — 시도한 적 없는 것부터, 그다음 가장 오래전에 시도한 것부터
     `limit`개. 정기 실행과 Stop fork가 같이 쓴다: 자르고 나서 돌리면 앞쪽이 계속
-    열려 있을 때 뒤쪽이 영영 뽑히지 않는다. `exclude`는 자르기 전에 뺀다 — 고른 작업마다 Git 이력을 읽는다."""
+    열려 있을 때 뒤쪽이 영영 뽑히지 않는다."""
     rows = growth_ledger.or_read(vault, rows)
     tried = {j["key"]: r["rid"] for r in rows if r.get("kind") == "plan"
              for j in r.get("recheck_jobs", [])}
-    jobs = sorted((j for j in _recheck_jobs(vault, idx, scope, rows, found) if j["key"] not in exclude),
-                  key=lambda j: (tried.get(j["key"], ""), j["key"]))
+    jobs = sorted(_recheck_jobs(vault, idx, scope, rows, found), key=lambda j: (tried.get(j["key"], ""), j["key"]))
     return _with_change(vault, jobs[:limit], idx)
 
 
 def pick_recheck_claims(vault: Vault, idx: graph.Index, limit: int,
-                        rows: list[dict] | None = None, found: tuple | None = None, exclude=()) -> list[dict]:
+                        rows: list[dict] | None = None, found: tuple | None = None) -> list[dict]:
     """고를 논지 판정 작업 — 정기 실행 전용, 시도한 적 없는 대상부터 `limit`개."""
     rows = growth_ledger.or_read(vault, rows)
     tried = {j["key"]: r["rid"] for r in rows if r.get("kind") == "plan"
@@ -222,7 +221,7 @@ def pick_recheck_claims(vault: Vault, idx: graph.Index, limit: int,
     _, claims, pending = found or _growth_rechecks(vault, idx, rows)
     if pending:
         return []
-    return sorted((j for j in claims if j["key"] not in exclude), key=lambda j: (tried.get(j["key"], ""), j["key"]))[:limit]
+    return sorted(claims, key=lambda j: (tried.get(j["key"], ""), j["key"]))[:limit]
 
 
 def recheck_claim_status(vault: Vault, job: dict, idx: graph.Index,
@@ -372,29 +371,26 @@ def _eviction_jobs(vault: Vault, limit: int, idx: graph.Index, rows: list[dict])
 
 
 def plan_locked(vault: Vault, limit: int, rows: list[dict] | None = None, *,
-                request_person: bool = False, queues=growth_ledger.QUEUES, exclude=frozenset()) -> dict:
+                request_person: bool = False, queues=growth_ledger.QUEUES) -> dict:
     """큐마다 `limit`개까지의 후보. `queues`에 없는 큐는 재지 않고 비워 둔다 — 하루에 여러 번 도는 묶음이
-    쓰지 않을 큐를 재느라 변경 잠금을 오래 쥐지 않는다. `exclude`는 고르지 않을 작업의 key다. 재검토와 논지
-    판정에서는 여기서 빼고, 다른 큐에서는 그만큼 더 내어 부르는 쪽이 거른다."""
+    쓰지 않을 큐를 재느라 변경 잠금을 오래 쥐지 않는다. 논지 판정과 재검토는 한 번에 재므로 늘 함께 낸다."""
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MAX_LIMIT:
         raise ValueError(f"limit must be between 1 and {MAX_LIMIT}")
     idx, rows = node_index(vault), growth_ledger.or_read(vault, rows)
-    wanted, wide = set(queues), min(MAX_LIMIT, limit + len(exclude))
     planned = {**{q: [] for q in growth_ledger.QUEUES if q != "scope_jobs"},
                "limit": limit, "max_sources_per_candidate": 2 * BATCH_SIZE}
-    if "candidates" in wanted:
-        planned.update(_domain_candidates(vault, wide, idx, rows))
-    if "organization_jobs" in wanted:
-        planned["organization_jobs"] = organization.pending(vault, limit=wide, idx=idx)
-    if "eviction_jobs" in wanted:
-        planned["eviction_jobs"] = _eviction_jobs(vault, wide, idx, rows)
-    if "person_jobs" in wanted:
+    if "candidates" in queues:
+        planned.update(_domain_candidates(vault, limit, idx, rows))
+    if "organization_jobs" in queues:
+        planned["organization_jobs"] = organization.pending(vault, limit=limit, idx=idx)
+    if "eviction_jobs" in queues:
+        planned["eviction_jobs"] = _eviction_jobs(vault, limit, idx, rows)
+    if "person_jobs" in queues:
         planned["person_jobs"] = person_synthesis.pending(vault, idx, rows, requested=request_person)
-    found = _growth_rechecks(vault, idx, rows) if wanted & set(RECHECK_QUEUES) else None
-    if "recheck_claim_jobs" in wanted:
-        planned["recheck_claim_jobs"] = pick_recheck_claims(vault, idx, limit, rows, found, exclude)
-    if "recheck_jobs" in wanted:
-        planned["recheck_jobs"] = pick_rechecks(vault, idx, limit, None, rows, found, exclude)
+    if set(RECHECK_QUEUES) & set(queues):
+        found = _growth_rechecks(vault, idx, rows)
+        planned["recheck_claim_jobs"] = pick_recheck_claims(vault, idx, limit, rows, found)
+        planned["recheck_jobs"] = pick_rechecks(vault, idx, limit, None, rows, found)
     return planned
 
 

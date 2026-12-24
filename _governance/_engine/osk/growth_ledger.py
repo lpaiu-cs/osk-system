@@ -75,11 +75,9 @@ def daily_status(vault: Vault, days: int = 3, rows: list[dict] | None = None) ->
     묶음(Scope 통합 묶음이 아닌 것)이 실패 없이 결과를 냈고, 재검토 후보가 있었다면 그중 재검토 작업을 고른 묶음이
     있으며, 고른 재검토 작업을 모두 닫거나 보류로 판정했다는 뜻이다(#301). 다른 작업이 자리를 다 써서
     재검토를 하나도 고르지 못한 날은 맡지 않은 것이다(#312 리뷰). 재검토만의 묶음(`daily.kind`가 `recheck`)이
-    계획을 남긴 날은 그 묶음들만 본다. 대기(잠금·한도) 묶음은 다른 공급자가 다시 돌았으므로 보지 않으며, 재검토
-    묶음이 모두 대기로 끝났으면 맡지 않은 것이다(#611 리뷰). 재검토 묶음이 없는 날의 나머지 큐 묶음은 기다리는
-    재검토가 없었다는 뜻이므로, 그 실패는 재검토를 넘길 까닭이 아니다. 정돈처럼 여러 번에 나눠 끝나는 작업이 남은 것은 재검토를 대화 검토 fork에
-    넘길 까닭이 아니다. 적체 일괄 실행(`daily.backlog`)은 정기 실행이 아니다. 실패하거나 결과가 없는 새
-    계획은 과거 성공으로 덮지 않는다."""
+    계획을 남긴 날은 그 묶음들만 본다. 대기(잠금·한도) 묶음은 다른 공급자가 다시 돌았으므로 보지 않는다. 정돈처럼
+    여러 번에 나눠 끝나는 작업이 남은 것은 재검토를 대화 검토 fork에 넘길 까닭이 아니다. 적체 일괄
+    실행(`daily.backlog`)은 정기 실행이 아니다. 실패하거나 결과가 없는 새 계획은 과거 성공으로 덮지 않는다."""
     now = datetime.now(timezone.utc)
     rows = or_read(vault, rows)
     plans = [r for r in rows if r.get("kind") == "plan" and r.get("work_context", "daily") == "daily"
@@ -92,17 +90,15 @@ def daily_status(vault: Vault, days: int = 3, rows: list[dict] | None = None) ->
         ran = now - timedelta(days=days) <= datetime.fromisoformat(at) <= now
         day = (latest.get("daily") or {}).get("day")
         same = [p for p in plans if day and (p.get("daily") or {}).get("day") == day] or [latest]
-        kind = lambda p: (p.get("daily") or {}).get("kind")
-        same = [p for p in same if kind(p) != "scope"]
-        same = [p for p in same if kind(p) == "recheck"] or same       # 대기를 빼기 전에 가른다
-        judged = [p for p in same if (runs.get(p["rid"]) or {}).get("state") not in WAITS]
-        waiting = lambda p: (len(p.get("recheck_jobs") or [])
-                             + ((p.get("queued_not_selected") or {}).get("recheck_jobs") or 0))
-        queued = any(waiting(p) for p in judged)
+        # 대기를 빼기 전에 가른다 — 재검토 묶음이 한도에만 막힌 날을 다른 묶음의 성공이 대신하지 않는다.
+        same = [p for p in same if (p.get("daily") or {}).get("kind") == "recheck"] or same
+        judged = [p for p in same if (p.get("daily") or {}).get("kind") != "scope"
+                  and (runs.get(p["rid"]) or {}).get("state") not in WAITS]
+        queued = any(len(p.get("recheck_jobs") or []) + ((p.get("queued_not_selected") or {}).get("recheck_jobs") or 0)
+                     for p in judged)
         picked = [p for p in judged if p.get("recheck_jobs")]
-        healthy = lambda p, r: bool(r) and (r.get("ok") is True or not run_failed(r)
-                                            or kind(p) == "light" and not waiting(p))
-        active = (ran and bool(judged) and all(healthy(p, runs.get(p["rid"])) for p in judged) and (picked or not queued)
+        healthy = lambda r: bool(r) and (r.get("ok") is True or not run_failed(r))
+        active = (ran and bool(judged) and all(healthy(runs.get(p["rid"])) for p in judged) and (picked or not queued)
                   and all(_rechecks_done(p, runs.get(p["rid"]), rows) for p in picked))
         return {"ran": ran, "active": bool(active),
                 "last": {"at": at, "state": result.get("state") if result else None}}

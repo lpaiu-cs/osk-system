@@ -289,19 +289,20 @@ def _room(done: dict, limit: int) -> int:
     return limit - done["scope"] - done["light"]
 
 
-def _next_kind(done: dict, left: set, limit: int, last: str | None = None) -> str | None:
+def _next_kind(done: dict, left: set, limit: int, last: str | None) -> str | None:
     """Scope 통합이 첫 차례, 이어 가벼운 큐 묶음 하나, 그다음 Scope가 L−3까지, 남은 자리는 가벼운 큐. 재검토는
     Scope의 첫 차례 뒤로 이들과 번갈아 돌고(`last`는 앞 묶음의 종류), 이들이 끝나면 혼자 잇는다. 그래서 가벼운
     큐가 돈 날에는 재검토가 먼저 차례를 받았다 — `growth_ledger.daily_status`가 이것에 기댄다."""
-    room = _room(done, limit) > 0
-    light = room and "light" in left
-    scope = room and "scope" in left and done["scope"] < limit - LIGHT_SIZE
-    if scope and (not done["scope"] or done["light"] >= LIGHT_SIZE or not light):
-        other = "scope"
+    scope = "scope" in left and done["scope"] < limit - LIGHT_SIZE
+    if _room(done, limit) <= 0:
+        kind = None
+    elif scope and not done["scope"]:
+        return "scope"
+    elif "light" in left and not (scope and done["light"] >= LIGHT_SIZE):
+        kind = "light"
     else:
-        other = "light" if light else None
-    first = other == "scope" and not done["scope"]
-    return "recheck" if "recheck" in left and not first and (other is None or last != "recheck") else other
+        kind = "scope" if scope else None
+    return "recheck" if "recheck" in left and (kind is None or last != "recheck") else kind
 
 
 def claude_week(vault: Vault, rows: list[dict], now: float | None = None) -> float | None:
@@ -508,12 +509,13 @@ def _run_day(vault: Vault, commands: list[list[str]], *, invocation: str, backlo
     until = _budget_end(started, earlier, backlog)
     left, off, faults, streak = set(QUEUES), {}, {}, {}
     batches, stop, skipped = [], None, {}
-    last, wrote = None, False        # 앞 묶음의 종류, 재검토 대기열이 빈 뒤에 다른 묶음이 저장소를 고쳤을 수 있는가
+    dry = None                       # 재검토 대기열이 비었을 때까지 돈 묶음의 수
     while stop is None:
-        kind = ("scope" if "scope" in left else None) if backlog else _next_kind(done, left, limit, last)
-        if kind is None and wrote:   # 그 묶음들이 고친 노드에서 시작한 재검토를 마저 한다
+        kind = (("scope" if "scope" in left else None) if backlog else
+                _next_kind(done, left, limit, batches[-1]["kind"] if batches else None))
+        if kind is None and dry is not None and len(batches) > dry:      # 그 뒤의 묶음이 고친 노드에서 재검토가 생겼을 수 있다
             left.add("recheck")
-            kind, wrote = "recheck", False
+            kind, dry = "recheck", None
         stop = _day_stop(until, done, limit, kind, faults, backlog)
         if stop:
             break
@@ -531,8 +533,6 @@ def _run_day(vault: Vault, commands: list[list[str]], *, invocation: str, backlo
         result = _batch(vault, by[who], kind, size, until=until, capture=False, exclude=frozenset(exclude),
                         daily=info, invocation=invocation)
         state = result.get("state")
-        if state not in {"limited", "unavailable", "invalid_command"}:      # 이 묶음은 다른 공급자가 다시 돈다
-            last = kind
         if result.get("manifest"):
             recorded = False         # 판단 근거는 이 계획에 남았다
             batches.append({k: result.get(k) for k in ("manifest", "state", "provider", "selected", "progress",
@@ -542,6 +542,8 @@ def _run_day(vault: Vault, commands: list[list[str]], *, invocation: str, backlo
             stop = "busy"
         elif state in {"skipped", "capture_pending"}:
             left.discard(kind)
+            if kind == "recheck":
+                dry = len(batches)
         elif state in {"limited", "unavailable", "invalid_command"}:
             off[who] = state         # 그날은 다른 공급자로 같은 묶음을 다시 띄운다
             if state != "limited":
@@ -550,8 +552,6 @@ def _run_day(vault: Vault, commands: list[list[str]], *, invocation: str, backlo
         elif why := _after_batch(kind, result, done, exclude, streak, errors):
             faults[kind] = why
             left.discard(kind)       # 이 큐만 그날 멈춘다
-        # 작업자는 실패하기 전에도 노드를 고칠 수 있으므로 진척이 아니라 돌았는가를 본다.
-        wrote = not backlog and not {"recheck"} & (left | set(faults)) and (wrote or bool(result.get("manifest")))
     _note_day(vault, day, stop, batches, backlog, errors)
     # `done`과 `day_seconds`는 그날 앞선 실행까지 더한 값이다.
     return {"ok": not errors, "state": stop, "day": day, "limit": limit, "done": done,

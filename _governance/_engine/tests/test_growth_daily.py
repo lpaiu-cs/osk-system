@@ -603,37 +603,6 @@ class DailyTests(unittest.TestCase):
             assert all(' corrected ' in b for b in bodies), bodies
         """)
 
-    def test_a_recheck_batch_reads_history_only_for_the_jobs_it_takes(self):
-        self.check_case("""
-            from osk import rechecks, write
-            def mk(title, *bases):
-                assert write.create_node(VAULT, title, title, title + ' relies on its bases.', 'gpt-6-astra',
-                                         space='00_Scope/W1', edges={'derived-from': list(bases)} if bases else None)['ok']
-            mk('Root')
-            for n in range(8):
-                mk('Leaf' + str(n), 'Root')
-            assert write.update_node(VAULT, 'Root', old_text='Root ', new_text='Root changed ')['ok']
-            keys = [j['key'] for j in growth_plan._recheck_jobs(VAULT, graph.Index(VAULT))]
-            assert len(keys) == 8, keys
-            # #611 review: jobs of every queue that made no progress stay out for the day. They used to widen this
-            # batch's list, and each entry reads the Git history while the mutation lock is held.
-            stalled = sorted(keys)[:2]
-            exclude = frozenset(stalled) | {'scope-' + str(n) for n in range(15)}
-            worker = [sys.executable, '-c', 'import sys; sys.stdin.read()']
-            with patch.object(rechecks, 'change', wraps=rechecks.change) as change:
-                growth.run(VAULT, worker, limit=3, queues=growth_daily.RECHECK, capture=False, exclude=exclude)
-            plan = [r for r in core.ledger_read(growth_ledger.ledger_path(VAULT)) if r['kind'] == 'plan'][-1]
-            taken = [j['key'] for j in plan['recheck_jobs']]
-            assert len(taken) == 3 and not set(taken) & set(stalled), (taken, stalled)
-            assert change.call_count == 3, change.call_count
-            # A queue that was not asked for is not measured, whatever kind of iterable names the queues.
-            with core.mutation_lock(VAULT), patch.object(rechecks, 'change', side_effect=AssertionError('read history')):
-                planned = growth_plan.plan_locked(VAULT, 3, queues=(q for q in ('recheck_claim_jobs',)))
-            assert planned['recheck_jobs'] == [] and 'recheck_claim_jobs' in planned, planned
-            with core.mutation_lock(VAULT):
-                assert len(growth_plan.plan_locked(VAULT, 3, queues=(q for q in ('recheck_jobs',)))['recheck_jobs']) == 3
-        """)
-
     def test_day_turns_to_claude_when_codex_is_exhausted_or_rejected(self):
         self.check_case("""
             commands = [['C:/x/codex.exe', 'exec'], ['C:/x/claude.exe', '-p']]
