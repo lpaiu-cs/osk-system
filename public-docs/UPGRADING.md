@@ -7,6 +7,26 @@ listed below. Routine updates are covered in
 [Getting started, Keeping up to date](GETTING-STARTED.md#keeping-up-to-date)
 and in [SETUP](SETUP.md) (Korean).
 
+## From v7.1.0 to v7.1.1
+
+No migration is required. You don't need to reconnect apps or trust the hooks again.
+
+**Rechecks no longer wait for a share of the daily run.** When a note changes, the notes that
+rely on it are rechecked. The daily run used to take only a few of these a day, however many
+were waiting. It now goes on until none are left, so a correction usually reaches the whole
+chain the same night.
+
+- Rechecks take turns with the review of your chats. The run still ends after 90 minutes, and
+  what is left goes on the next day.
+- **The first days may use more of your allowance** while OSK works through the rechecks that
+  have piled up. It still rests once your weekly usage reaches 90%. To see how many are waiting,
+  ask your agent **“How many OSK rechecks are waiting?”**
+- Without a daily run nothing changes. To turn it on, see
+  [Daily Scope → Domain review](SETUP.md#scope에서-domain으로-정기-재검토) (Korean).
+
+**Mechanism §4-1 now spells out how records carry over** when OSK only changes how a note is
+written, for example when it renames a link. OSK has worked this way since v7.1.0.
+
 ## From v7.0.1 to v7.1.0
 
 No migration is required. You don't need to reconnect apps or trust the hooks again.

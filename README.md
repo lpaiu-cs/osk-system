@@ -51,7 +51,7 @@
 Read https://raw.githubusercontent.com/lpaiu-cs/osk-system/main/public-docs/INSTALL-AGENT.md and install osk-system locally. Keep Git settings local and leave sync off unless I request it.
 ```
 
-Prefer manual setup? Download the [official v7.1.0 installation ZIP](https://github.com/lpaiu-cs/osk-system/releases/download/v7.1.0/osk-system-v7.1.0.zip) and follow [Step 1](public-docs/GETTING-STARTED.md#step-1-create-your-vault). GitHub’s **Code → Download ZIP** contains the source tree.
+Prefer manual setup? Download the [official v7.1.1 installation ZIP](https://github.com/lpaiu-cs/osk-system/releases/download/v7.1.1/osk-system-v7.1.1.zip) and follow [Step 1](public-docs/GETTING-STARTED.md#step-1-create-your-vault). GitHub’s **Code → Download ZIP** contains the source tree.
 
 **3. Open your first project folder.** Send **Verify OSK activation** as the first message in a new chat. After the [connection check](public-docs/INSTALL-AGENT.md#8-check-the-connection), ask the agent in that chat to remember a decision and show you the note. [30-second check](public-docs/GETTING-STARTED.md#30-second-check)
 

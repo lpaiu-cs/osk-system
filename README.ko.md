@@ -51,7 +51,7 @@
 https://raw.githubusercontent.com/lpaiu-cs/osk-system/main/public-docs/INSTALL-AGENT.md 를 읽고 이 기기에 osk-system을 설치해 줘. Git 설정은 해당 폴더에서만 바꾸고 동기화는 내가 요청할 때만 켜 줘.
 ```
 
-직접 설치하려면 [공식 v7.1.0 설치용 ZIP](https://github.com/lpaiu-cs/osk-system/releases/download/v7.1.0/osk-system-v7.1.0.zip)을 받아 [1단계](public-docs/GETTING-STARTED.ko.md#1단계-vault-만들기)를 따르세요. GitHub의 **Code → Download ZIP**은 개발용 소스 묶음입니다.
+직접 설치하려면 [공식 v7.1.1 설치용 ZIP](https://github.com/lpaiu-cs/osk-system/releases/download/v7.1.1/osk-system-v7.1.1.zip)을 받아 [1단계](public-docs/GETTING-STARTED.ko.md#1단계-vault-만들기)를 따르세요. GitHub의 **Code → Download ZIP**은 개발용 소스 묶음입니다.
 
 **3. 첫 작업 폴더를 여세요.** 새 대화에 **osk 활성화 확인**을 첫 메시지로 보내세요. 답변이 끝나면 **“OSK 지금 잘 돼?”**라고 물어보세요. 에이전트가 [연결을 확인](public-docs/INSTALL-AGENT.md#8-check-the-connection)합니다. [30초 자가 점검](public-docs/GETTING-STARTED.ko.md#30초-자가-점검)
 
