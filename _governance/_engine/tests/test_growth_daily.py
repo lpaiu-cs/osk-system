@@ -39,6 +39,13 @@ def adjustment(limit, at=None, **budgets):
     return {'at': (at or datetime.now(timezone.utc).astimezone()).isoformat(timespec='seconds'), 'limit': limit,
             'providers': {p: {'budget': b} for p, b in budgets.items()}}
 # The day resolves argv[0] as the runner does; these cases name executables that do not exist.
+def no_rechecks(run):
+    # Nothing waits for a recheck: those batches find an empty queue and stay out of `run`'s sight.
+    def wrapped(vault, command, **args):
+        if args['queues'] == growth_daily.RECHECK:
+            return {'ok': True, 'state': 'skipped', 'selected': 0}
+        return run(vault, command, **args)
+    return wrapped
 resolved = patch.object(worker_process, 'check_command', lambda vault, command, **k: {'ok': True, 'executable': command[0]})
 """
 
@@ -365,10 +372,10 @@ class DailyTests(unittest.TestCase):
                     return {'ok': True, 'state': 'skipped', 'selected': 0}
                 return {'kind': 'run', 'manifest': 'l' + str(len(calls)), 'state': 'complete', 'returncode': 0,
                         'selected': 3, 'provider': None, 'progress': {'made': ['x'], 'none': []}, 'usage': {'measured': False}}
-            with patch.object(growth, 'run', side_effect=light_only), \\
+            with patch.object(growth, 'run', side_effect=no_rechecks(light_only)), \\
                     patch.object(growth_daily, 'adjust', return_value=adjustment(6)):
                 day = growth_daily.daily(VAULT, [['worker']])
-            assert any(c['queues'] == growth_daily.LIGHT for c in calls) and day['done'] == {'scope': 0, 'light': 6}, (calls, day)
+            assert any(c['queues'] == growth_daily.LIGHT for c in calls) and day['done'] == {'scope': 0, 'light': 6, 'recheck': 0}, (calls, day)
             assert day['day_seconds'] < 60 * 60 and 'stuck3' in calls[0]['exclude'], (day, calls[0]['exclude'])
             # The CLI keeps --backlog to the daily run.
             command = VAULT.root / 'command.json'
@@ -459,7 +466,7 @@ class DailyTests(unittest.TestCase):
                         'selected': len(made + none), 'provider': 'codex', 'progress': {'made': made, 'none': none},
                         'usage': {'measured': True, 'tokens': 1000}}
             fixed = {**adjustment(8, codex=10**6), 'N': 1}
-            with patch.object(growth, 'run', side_effect=fake), resolved, \\
+            with patch.object(growth, 'run', side_effect=no_rechecks(fake)), resolved, \\
                     patch.object(growth_daily, 'adjust', return_value=fixed), \\
                     patch.object(integration, 'capture_known', wraps=integration.capture_known) as capture, \\
                     patch.object(worker_usage, 'codex_limits', return_value={'signal': True, 'exhausted': False, 'weekly': 2}):
@@ -485,20 +492,20 @@ class DailyTests(unittest.TestCase):
             assert [c['daily']['batch'] for c in calls[:4]] == [1, 2, 3, 4]
             assert calls[0]['daily']['adjustment'] == fixed and all('adjustment' not in c['daily'] for c in calls[1:])
             assert calls[0]['daily']['limits']['weekly'] == 2 and calls[0]['daily']['provider'] == 'codex'
-            assert 'budget_left' not in day and day['done'] == {'scope': 3, 'light': 3}, day
+            assert 'budget_left' not in day and day['done'] == {'scope': 3, 'light': 3, 'recheck': 0}, day
             # The daily limit and the wall-clock budget stop the day; so does running out of work.
             calls.clear()
             done = lambda vault, command, **args: (calls.append(args), {
                 'kind': 'run', 'manifest': 'm', 'state': 'complete', 'returncode': 0, 'selected': args['limit'],
                 'provider': None, 'progress': {'made': ['k'], 'none': []}, 'usage': {'measured': False}})[1]
-            with patch.object(growth, 'run', side_effect=done), \\
+            with patch.object(growth, 'run', side_effect=no_rechecks(done)), \\
                     patch.object(growth_daily, 'adjust', return_value=adjustment(6)):
                 day = growth_daily.daily(VAULT, [['worker']])
             # L = 6: Scope takes L − 3 jobs, one at a time; the light batch keeps its three places.
-            assert day['state'] == 'daily_limit' and day['done'] == {'scope': 3, 'light': 3}, day
+            assert day['state'] == 'daily_limit' and day['done'] == {'scope': 3, 'light': 3, 'recheck': 0}, day
             assert [(c['limit'], c['queues'] == growth_daily.LIGHT) for c in calls] == [
                 (1, False), (3, True), (1, False), (1, False)], calls
-            with patch.object(growth, 'run', side_effect=done), patch.object(growth_daily, 'DAY_SECONDS', 0), \\
+            with patch.object(growth, 'run', side_effect=no_rechecks(done)), patch.object(growth_daily, 'DAY_SECONDS', 0), \\
                     patch.object(growth_daily, 'adjust', return_value=adjustment(6)):
                 assert growth_daily.daily(VAULT, [['worker']])['state'] == 'time_budget'
             skipped = lambda vault, command, **args: {'ok': True, 'state': 'skipped', 'selected': 0}
@@ -507,6 +514,93 @@ class DailyTests(unittest.TestCase):
                 day = growth_daily.daily(VAULT, [['worker']])
             assert day['state'] == 'empty' and day['ok'] and not day['batches'], day
             assert services.GROWTH_MINUTES == growth_daily.DAY_SECONDS // 60 + 30
+        """)
+
+    def test_rechecks_take_turns_outside_the_daily_limit_until_none_wait(self):
+        self.check_case("""
+            # Decision of 2026-12-24: with L = 27 the light queues shared three places a day, so a vault with 68
+            # waiting pairs rechecked about one a day. Rechecks no longer count toward L: they alternate with
+            # the other batches after Scope's first turn and go on alone until the queue is empty.
+            SCOPE, LIGHT, RECHECK = growth_daily.QUEUES['scope'], growth_daily.LIGHT, growth_daily.RECHECK
+            assert set(RECHECK) == {'recheck_claim_jobs', 'recheck_jobs'} and not set(RECHECK) & set(LIGHT)
+            def day_with(waiting, limit=6, arrive=0):
+                calls, left = [], [waiting]
+                def fake(vault, command, **args):
+                    calls.append((args['queues'], args['limit'], args['timeout']))
+                    if args['queues'] == RECHECK:
+                        if not left[0]:
+                            return {'ok': True, 'state': 'skipped', 'selected': 0}
+                        n = min(args['limit'], left[0])
+                        left[0] -= n
+                    else:
+                        n = args['limit']
+                        if args['queues'] == SCOPE:
+                            left[0] += arrive        # the conversation review corrects nodes others cite
+                    return {'kind': 'run', 'manifest': 'm' + str(len(calls)), 'state': 'complete', 'returncode': 0,
+                            'selected': n, 'provider': None, 'progress': {'made': ['k'], 'none': []},
+                            'usage': {'measured': False}}
+                growth_ledger.ledger_path(VAULT).unlink(missing_ok=True)
+                with patch.object(growth, 'run', side_effect=fake), \\
+                        patch.object(growth_daily, 'adjust', return_value=adjustment(limit)):
+                    return growth_daily.daily(VAULT, [['worker']]), calls, left[0]
+            day, calls, left = day_with(20)
+            assert [q for q, _, _ in calls] == [SCOPE, RECHECK, LIGHT, RECHECK, SCOPE, RECHECK, SCOPE, RECHECK, RECHECK,
+                                                RECHECK, RECHECK, RECHECK], calls
+            assert day['state'] == 'daily_limit' and day['ok'] and not left, (day, left)
+            # The others keep all of L, three light places among them.
+            assert day['done'] == {'scope': 3, 'light': 3, 'recheck': 20}, day
+            assert {(n, t) for q, n, t in calls if q == RECHECK} == {(3, 600)}, calls
+            # An empty queue is not asked after every batch, only once more when the others are done — what they
+            # changed is rechecked the same day.
+            day, calls, left = day_with(0, arrive=2)
+            assert [q for q, _, _ in calls] == [SCOPE, RECHECK, LIGHT, RECHECK, SCOPE, SCOPE, RECHECK, RECHECK, RECHECK], calls
+            assert not left and day['done'] == {'scope': 3, 'light': 3, 'recheck': 6}, (day, left)
+            # #611 review: rechecks have no part in L, so their fault is not hidden behind a spent limit.
+            for state, final in (('worker_fault', {}), ('item_fault', {'state': 'incomplete', 'errors': ['Recheck r: x'], 'faults': []})):
+                def faulty(vault, command, **args):
+                    if args['queues'] != RECHECK:
+                        return {'kind': 'run', 'manifest': 'm', 'state': 'complete', 'returncode': 0, 'selected': args['limit'],
+                                'provider': None, 'progress': {'made': ['k'], 'none': []}, 'usage': {'measured': False}}
+                    failed = args['daily']['batch'] > 6
+                    return {'kind': 'run', 'manifest': 'r', 'state': 'incomplete' if failed else 'complete', 'selected': 3,
+                            'returncode': 1 if failed and not final else 0, 'provider': None, 'usage': {'measured': False},
+                            'final_reviews': final if failed else {},
+                            'progress': {'made': [] if failed else ['k'], 'none': ['r'] if failed else []}}
+                growth_ledger.ledger_path(VAULT).unlink(missing_ok=True)
+                with patch.object(growth, 'run', side_effect=faulty), \\
+                        patch.object(growth_daily, 'adjust', return_value=adjustment(6)):
+                    day = growth_daily.daily(VAULT, [['worker']])
+                assert day['done']['scope'] + day['done']['light'] == 6 and day['state'] == state and not day['ok'], day
+                logged = (VAULT.root / growth_daily.DAYS).read_text(encoding='utf-8').splitlines()[-1]
+                assert json.loads(logged)['state'] == state, logged
+            # The wall clock still ends the day.
+            with patch.object(growth_daily, 'DAY_SECONDS', 0):
+                day, calls, left = day_with(20)
+            assert day['state'] == 'time_budget' and not calls and left == 20, (day, calls)
+        """)
+
+    def test_a_day_rechecks_every_dependent_and_the_whole_chain(self):
+        self.check_case("""
+            from osk import write
+            def mk(title, *bases):
+                assert write.create_node(VAULT, title, title, title + ' relies on its bases.', 'gpt-6-astra',
+                                         space='00_Scope/W1', edges={'derived-from': list(bases)} if bases else None)['ok']
+            # Seven nodes cite Root and three more hang below the first of them, one under another.
+            mk('Root')
+            for n in range(7):
+                mk('Leaf' + str(n), 'Root')
+            mk('Second', 'Leaf0'); mk('Third', 'Second'); mk('Fourth', 'Third')
+            assert write.update_node(VAULT, 'Root', old_text='Root ', new_text='Root changed ')['ok']
+            waiting = lambda: sorted(j['node'] for j in growth_plan._recheck_jobs(VAULT, graph.Index(VAULT)))
+            assert waiting() == ['Leaf' + str(n) for n in range(7)], waiting()
+            # The worker corrects each node it is given and closes that recheck.
+            change = ("from osk import write; [write.update_node(VAULT, j['node'], old_text=j['node'] + ' ', "
+                      "new_text=j['node'] + ' corrected ', rechecked=[j['target'].strip('[]')]) for j in p['recheck_jobs']]")
+            day = growth_daily.daily(VAULT, [[sys.executable, '-c', packet_worker(change)]])
+            assert day['ok'] and not waiting(), (day, waiting())
+            assert day['done']['recheck'] == 10 and day['done']['scope'] + day['done']['light'] <= day['limit'], day
+            bodies = [(VAULT.root / '00_Scope/W1' / (t + '.md')).read_text(encoding='utf-8') for t in ('Second', 'Third', 'Fourth')]
+            assert all(' corrected ' in b for b in bodies), bodies
         """)
 
     def test_day_turns_to_claude_when_codex_is_exhausted_or_rejected(self):
@@ -526,7 +620,7 @@ class DailyTests(unittest.TestCase):
                         'usage': {'measured': False}}
             reads = iter([{'signal': True, 'exhausted': True}, {'signal': True, 'exhausted': False},
                           {'signal': True, 'exhausted': False}])
-            with patch.object(growth, 'run', side_effect=fake), resolved, \\
+            with patch.object(growth, 'run', side_effect=no_rechecks(fake)), resolved, \\
                     patch.object(growth_daily, 'adjust', return_value=adjustment(8)), \\
                     patch.object(worker_usage, 'codex_limits', side_effect=lambda vault, exe: next(reads)):
                 day = growth_daily.daily(VAULT, commands)
@@ -548,7 +642,7 @@ class DailyTests(unittest.TestCase):
             rounds = lambda: len(conversation_state.load_state(VAULT, conversation_state.state_path(VAULT, 'claude', 'c1'), 'claude', 'c1')['rounds'])
             assert rounds() == 2
             lines(path, turns(5))
-            with patch.object(growth, 'run', side_effect=fake), resolved, \\
+            with patch.object(growth, 'run', side_effect=no_rechecks(fake)), resolved, \\
                     patch.object(growth_daily, 'adjust', return_value=adjustment(6)), \\
                     patch.object(worker_usage, 'codex_limits', return_value={'signal': False, 'exhausted': True}):
                 seen.clear()
@@ -561,7 +655,7 @@ class DailyTests(unittest.TestCase):
             ran = lambda vault, command, **args: {'kind': 'run', 'manifest': 'r', 'state': 'complete', 'returncode': 0,
                                            'selected': args['limit'], 'provider': None,
                                            'progress': {'made': ['k'], 'none': []}, 'usage': {'measured': False}}
-            with patch.object(growth, 'run', side_effect=ran), \\
+            with patch.object(growth, 'run', side_effect=no_rechecks(ran)), \\
                     patch.object(growth_daily, 'adjust', return_value=adjustment(6)):
                 day = growth_daily.daily(VAULT, [['worker']])
                 again = growth_daily.daily(VAULT, [['worker']])
@@ -570,7 +664,7 @@ class DailyTests(unittest.TestCase):
             assert again['ok'] and again['capture'] == {'ok': True, 'appended': 0, 'failed': 0, 'known_errors': 1}, again
             # #306 D3: last week's work no longer sets a budget — a week of no Codex work still runs Codex.
             seen.clear()
-            with patch.object(growth, 'run', side_effect=fake), resolved, \\
+            with patch.object(growth, 'run', side_effect=no_rechecks(fake)), resolved, \\
                     patch.object(growth_daily, 'adjust', return_value=adjustment(6, codex=0, claude=-5)), \\
                     patch.object(worker_usage, 'codex_limits', return_value={'signal': True, 'exhausted': False, 'weekly': 21}):
                 day = growth_daily.daily(VAULT, commands)
@@ -584,15 +678,16 @@ class DailyTests(unittest.TestCase):
             calls = []
             def fake(vault, command, **args):
                 calls.append(args['queues'])
-                failed = args['queues'] == ('scope_jobs',) or len(calls) > 2
+                failed = args['queues'] == ('scope_jobs',) or len(calls) > 3
                 return {'kind': 'run', 'manifest': 'm' + str(len(calls)), 'state': 'incomplete', 'selected': 1,
                         'returncode': 1 if failed else 0, 'provider': None, 'usage': {'measured': False},
                         'progress': {'made': [] if failed else ['r1'], 'none': ['k' + str(len(calls))] if failed else []}}
             with patch.object(growth, 'run', side_effect=fake), \\
                     patch.object(growth_daily, 'adjust', return_value=adjustment(9)):
                 day = growth_daily.daily(VAULT, [['worker']])
-            assert calls == [('scope_jobs',), growth_daily.LIGHT, growth_daily.LIGHT], calls
-            assert day['state'] == 'worker_fault' and not day['ok'] and len(day['errors']) == 2, day
+            assert calls == [('scope_jobs',), growth_daily.RECHECK, growth_daily.LIGHT, growth_daily.RECHECK,
+                             growth_daily.LIGHT], calls
+            assert day['state'] == 'worker_fault' and not day['ok'] and len(day['errors']) == 3, day
             # #306 D6: each day leaves its stop and batch count; a run of days without a batch is reported.
             log = VAULT.root / growth_daily.DAYS
             assert [json.loads(l)['state'] for l in log.read_text(encoding='utf-8').splitlines()] == ['worker_fault']
@@ -660,7 +755,7 @@ class DailyTests(unittest.TestCase):
             assert json.loads(log.read_text(encoding='utf-8').splitlines()[-1])['item_errors'] == 3
             # In the daily run the light queues keep their turn after the conversation review stops.
             calls, fake = fake_for(['error', 'error'])
-            with patch.object(growth, 'run', side_effect=fake), \\
+            with patch.object(growth, 'run', side_effect=no_rechecks(fake)), \\
                     patch.object(growth_daily, 'adjust', return_value=adjustment(9)):
                 day = growth_daily.daily(VAULT, [['worker']])
             assert calls.count(('scope_jobs',)) == 2 and len(calls) == 9, calls
@@ -703,7 +798,7 @@ class DailyTests(unittest.TestCase):
                     patch.object(growth_daily, 'BUSY_WAIT', 120), patch.object(growth_daily, 'BUSY_POLL', 50), \\
                     patch.object(growth_daily, 'adjust', return_value=adjustment(6)):
                 # A short holder costs one poll, not the whole wait.
-                answers[:] = [busy, ok, skipped, skipped]
+                answers[:] = [busy, ok, skipped, skipped, skipped]
                 day = growth_daily.daily(VAULT, [['worker']])
                 assert day['state'] == 'empty' and len(day['batches']) == 1 and not answers, day
                 assert clock.sleeps == [50], clock.sleeps
@@ -750,7 +845,7 @@ class DailyTests(unittest.TestCase):
                     core.ledger_append(growth_ledger.ledger_path(VAULT), {'kind': 'run', 'manifest': plan['rid'], 'ok': False,
                                                        'progress': {'made': [], 'none': [stalled]}})
             measure = patch.object(growth_daily, 'adjust', return_value=adjustment(9))
-            with patch.object(growth, 'run', side_effect=fake), measure as adjust:
+            with patch.object(growth, 'run', side_effect=no_rechecks(fake)), measure as adjust:
                 ledger(2)
                 day = growth_daily.daily(VAULT, [['worker']])
                 assert not adjust.called and day['limit'] == 7 and 'adjustment' not in calls[-1]['daily'], day
@@ -763,7 +858,7 @@ class DailyTests(unittest.TestCase):
             # took longer that day) is still seven days old on the seventh day, not a few minutes short.
             late = (now - timedelta(days=7)).replace(hour=23, minute=59, second=0, microsecond=0)
             if late > now - timedelta(days=7):
-                with patch.object(growth, 'run', side_effect=fake), \\
+                with patch.object(growth, 'run', side_effect=no_rechecks(fake)), \\
                         patch.object(growth_daily, 'adjust', return_value=adjustment(9)) as adjust:
                     growth_ledger.ledger_path(VAULT).unlink(missing_ok=True)
                     plan = core.ledger_append(growth_ledger.ledger_path(VAULT), {'kind': 'plan', 'work_context': 'daily', 'daily': {
@@ -773,7 +868,7 @@ class DailyTests(unittest.TestCase):
                     day = growth_daily.daily(VAULT, [['worker']])
                     assert adjust.called and day['limit'] == 9, day
             # A week that cannot be measured is not recorded: the last L holds and the next run measures again.
-            with patch.object(growth, 'run', side_effect=fake), \\
+            with patch.object(growth, 'run', side_effect=no_rechecks(fake)), \\
                     patch.object(growth_daily, '_measure', side_effect=ValueError('state damaged')):
                 day = growth_daily.daily(VAULT, [['worker']])
             assert not day['ok'] and day['limit'] == 7 and 'adjustment' not in calls[-1]['daily'], day
@@ -801,11 +896,11 @@ class DailyTests(unittest.TestCase):
                 calls.append(args)
                 return {'kind': 'run', 'manifest': 'm', 'state': 'complete', 'returncode': 0, 'selected': args['limit'],
                         'provider': None, 'progress': {'made': ['k'], 'none': []}, 'usage': {'measured': False}}
-            with patch.object(growth, 'run', side_effect=fake), \\
+            with patch.object(growth, 'run', side_effect=no_rechecks(fake)), \\
                     patch.object(growth_daily, 'adjust', return_value=adjustment(6)):
                 day = growth_daily.daily(VAULT, [['worker']])
-            assert day['state'] == 'daily_limit' and not calls and day['done'] == {'scope': 3, 'light': 3}, day
-            with patch.object(growth, 'run', side_effect=fake), \\
+            assert day['state'] == 'daily_limit' and not calls and day['done'] == {'scope': 3, 'light': 3, 'recheck': 0}, day
+            with patch.object(growth, 'run', side_effect=no_rechecks(fake)), \\
                     patch.object(growth_daily, 'adjust', return_value=adjustment(9)):
                 day = growth_daily.daily(VAULT, [['worker']])
             # L = 9 leaves three places: Scope takes them up to L − 3.
@@ -973,11 +1068,16 @@ class DailyTests(unittest.TestCase):
             assert result['progress'] == {'made': [], 'none': [job['key']]}, result
             # The stalled job stays out; with nothing else waiting the Scope batch has nothing to run.
             assert growth.run(VAULT, worker, limit=1, queues=('scope_jobs',), exclude={job['key']})['state'] == 'skipped'
-            # A light batch neither captures nor selects conversations.
-            with patch.object(integration, 'catchup', side_effect=AssertionError('captured')):
+            # A light batch neither captures nor selects conversations, and a batch measures only its own queues.
+            with patch.object(integration, 'catchup', side_effect=AssertionError('captured')), \\
+                    patch.object(growth_plan, '_growth_rechecks', side_effect=AssertionError('scanned rechecks')):
                 result = growth.run(VAULT, worker, limit=3, queues=growth_daily.LIGHT, capture=False)
             plan = [r for r in core.ledger_read(growth_ledger.ledger_path(VAULT)) if r['kind'] == 'plan'][-1]
             assert not plan['scope_jobs'] and result['selected'] >= 1, (plan, result)
+            with patch.object(growth_plan, '_domain_candidates', side_effect=AssertionError('compared Domain')), \\
+                    patch.object(growth_plan, '_growth_rechecks', wraps=growth_plan._growth_rechecks) as scan:
+                result = growth.run(VAULT, worker, limit=3, queues=growth_daily.RECHECK, capture=False)
+            assert result['state'] == 'skipped' and scan.call_count == 1, (result, scan.call_count)
             # Selection without capture does not read new turns.
             with patch.object(conversation_capture, 'capture', side_effect=AssertionError('captured')):
                 assert integration.catchup(VAULT, limit=1, max_rounds=9, capture_new=False)['jobs']

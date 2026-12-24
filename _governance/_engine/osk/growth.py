@@ -969,7 +969,7 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
                 rows = growth_ledger.ledger_records(vault)
                 explicit_person = invocation == "user_request" and wanted == {"person_jobs"}
                 planned = (growth_plan.plan_locked(vault, min(growth_plan.MAX_LIMIT, limit + len(exclude)), rows,
-                                                   request_person=explicit_person)
+                                                   request_person=explicit_person, queues=wanted)
                            if scope_job is None and wanted - {"scope_jobs"} else
                            {"candidates": [], "scope_jobs": [], "organization_jobs": []})
                 if scope_job is None:
