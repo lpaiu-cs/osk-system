@@ -141,6 +141,28 @@ CHAIN = """
                 return run
 """
 
+# The same graph with a Git history, so a pair whose basis changed waits for the thesis gate first. `judge` answers all that
+# waits and returns it; `another_device` judges the same changes the other way. `found` is (open pairs, waiting pairs).
+GATE = CHAIN + """
+            import subprocess
+            def commit():
+                for args in (['init', '-q'], ['add', '-A'], ['commit', '-qm', 'x']):
+                    subprocess.run(['git', '-C', str(VAULT.root), '-c', 'user.name=t', '-c', 'user.email=t@t', *args],
+                                   check=True, capture_output=True)
+            def judge(result, waiting=None):
+                waiting = rechecks.claim_candidates(VAULT)[0] if waiting is None else waiting
+                for c in waiting:
+                    rechecks.record_claim(VAULT, c['target_key'], c['from_states'], c['target_state'], result, 'reason')
+                return waiting
+            def another_device(judged):
+                judge('changed', judged)
+            def rename(old, new):
+                assert node_moves.rename_node(VAULT, old, new)['ok']
+            def found():
+                ready, waiting, _ = rechecks.classify(VAULT)
+                return sorted(i['node'] for i in ready), sorted(n for c in waiting for n in c['citing_nodes'])
+"""
+
 # A -> B -> C -> A. The user changed A; the rechecks corrected B and C, and the change is back at A.
 LOOP = """
             from osk import rechecks

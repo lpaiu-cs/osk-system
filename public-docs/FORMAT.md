@@ -722,6 +722,17 @@ maximum among `review` records with that key. `recheck_head` is the last `rid` o
 | `result` | `bound`, `updated` or `unchanged` |
 | `reason` | opt. text |
 
+A `claim` row says whether one change of a target altered what it claims, once
+for every pair that rests on it (Mechanism §4-1 1):
+
+| Field | Value |
+|---|---|
+| `kind` | `claim` |
+| `target` | as above |
+| `from_states`, `to_state` | the target's states before the change, as a list, and after it |
+| `result` | `unchanged` or `changed` |
+| `reason` | text |
+
 - **Tracked targets.** Nodes and heading ranges in them. A
   heading range runs from the first byte of its heading line to the byte before
   the next heading of the same or a higher level, or to the end of the file.
@@ -743,8 +754,10 @@ maximum among `review` records with that key. `recheck_head` is the last `rid` o
   claim's content and reasons (Constitution art. 8).
 - **State.** A pair (`node`, `target`) is complete when its single causal
   maximum matches both current states; several maxima that agree on both states
-  count as one. Any other pair makes the citing node a recheck candidate, listed
-  by `overview`, the validator's warnings and `osk rechecks`.
+  count as one. It is also complete when `node_state` matches and `unchanged`
+  claims lead from the recorded `target_state` to the current one, unless a
+  `changed` claim leads there too. Any other pair makes the citing node a recheck
+  candidate, listed by `overview`, the validator's warnings and `osk rechecks`.
 - **Writers** (Mechanism §4-1 2–3). A node write appends `bound` for each pair
   it wires. An `update_node` whose `rechecked` names an existing target appends
   `updated` when the same session changed the node's body while that pair was open,
@@ -760,11 +773,20 @@ maximum among `review` records with that key. `recheck_head` is the last `rid` o
   `recheck_unmatched`, and the rest of the call still applies. These read states
   only bind a check: a partial read still gives no `hash` for `expect_hash`. When an engine write changes a node's body, every
   other pair of that node that was complete before is appended again with the
-  new `node_state`, as `unchanged` with reason `carried forward` (formerly `이어받음`). A ledger without records
+  new `node_state`, as `unchanged` with reason `carried forward` (formerly `이어받음`). A pair that only claims
+  had closed keeps its `target_state`, so that a `changed` claim from another
+  device still reopens it. A ledger without records
   receives one `bound` record with reason `baseline` (formerly `기준선`) for every tracked pair that has
   a state, at the first session start, node write or growth run. A ledger that
   cannot be read or is damaged records nothing; its pairs stay candidates and
   node writes proceed.
+- **Edits that only respell a body.** An engine edit such as a rename that rewrites
+  links, the rejection of one or `osk doctor --repair` leaves every pair as it was.
+  Complete pairs are carried forward as above, with the new `target_state` where
+  the record matched the old one. An open pair gets no record. For each target
+  whose state moved, one `claim` leads from the old state to the new one, as
+  `unchanged` with reason `carried forward`. Nobody judged that change: the row
+  lets the claims before it reach the new state.
 - **Propagation** (Bylaws §7 2; Mechanism §4-1 4). The scheduled growth run takes
   candidates as `recheck_jobs`. A correction makes the nodes that cite the
   corrected node candidates in turn, however long the chain. A check that leaves
@@ -779,7 +801,11 @@ maximum among `review` records with that key. `recheck_head` is the last `rid` o
   `parents`: records that two devices wrote before a sync did not know each other.
   Evidence that had not changed since the previous record, `carried forward`
   records and pairs the node no longer cites lead nowhere. A heading range counts
-  any correction of its node. A check that a rejection voided no longer counts.
+  any correction of its node. A check that a rejection voided no longer counts, nor
+  does a record carried forward for a pair that only claims had closed, once
+  another device has judged that change `changed`. States that differ only in
+  spelling, joined by a carried forward `claim`, count as one when judgements are
+  compared.
   Only the scheduled run takes a loop, and it settles all the nodes in one job.
   The job's `profile_pairs` are the pairs (`[node id, target key]`) of profile
   notes in the loop that it may close. A Person note that workers do not recheck

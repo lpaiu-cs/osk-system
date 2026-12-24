@@ -2,7 +2,7 @@
 
 `tests/test_growth.py`의 `GrowthTests`가 이 클래스를 이어받아 한 클래스로 돈다. 따로 돌리는 파일이 아니다."""
 
-from growth_cases.support import CHAIN, LOOP, UPGRADE_CARRY, UPGRADE_NO_PAIR
+from growth_cases.support import CHAIN, GATE, LOOP, UPGRADE_CARRY, UPGRADE_NO_PAIR
 
 
 class RecheckCases:
@@ -2914,6 +2914,165 @@ class RecheckCases:
             write.update_node(VAULT, 'B', rechecked=['A'])
             write.update_node(VAULT, 'A', rechecked=['B'])
             assert not rechecks.report(VAULT, graph.Index(VAULT))
+        """)
+
+    def test_a_rename_keeps_the_pairs_the_thesis_gate_closed(self):
+        # A rename respells links in the citing node, in its evidence or in both. A pair that only a judgement had closed
+        # stays closed and keeps the state it was checked against, so another device can still judge the change otherwise.
+        self.check_case(GATE + """
+            from osk import approval_acts, approvals, region_tree
+            carry = rechecks.carry_mechanical_edits
+            def twice(*args):
+                carry(*args)
+                assert carry(*args) == 0, 'a rename that resumed after an interruption wrote its records again'
+            rechecks.carry_mechanical_edits = twice
+            see, rule = ' holds, see [[X]].', chr(10) * 2 + '## Rule' + chr(10) * 2
+            mk('X')
+            mk('A'); mk('B', 'A', body='B' + see)
+            mk('C', body='C' + see); mk('D', 'C')
+            mk('E', body='E' + see); mk('F', 'E', body='F' + see)
+            mk('G', body='About G.' + rule + 'G' + see); mk('H', 'G#Rule')
+            mk('I', body='I holds, see [[I]].'); mk('J', 'I')
+            commit()
+            for title in 'ACEGI':
+                fix(title)
+            judged = judge('unchanged')
+            assert len(judged) == 5 and found() == ([], []), found()
+            for old, new in (('X', 'X2'), ('I', 'I2'), ('X2', 'X')):
+                rename(old, new)
+                assert found() == ([], []), (new, found())
+            region = '00_Scope/W1'
+            approval_acts.protect(VAULT, region, 'review')
+            rename('X', 'X2')
+            approval_acts.revert(VAULT, region, approvals.approved_hash(VAULT, region),
+                                 region_tree.working_tree_hash(VAULT, region), 'no')
+            assert '[[X]]' in contract.parse(graph.Index(VAULT).locate('C')[0]).body and found() == ([], []), found()
+            rows = [r for r in core.ledger_read(rechecks.ledger_path(VAULT)) if r['kind'] == 'complete']
+            assert len({(r['node'], r['target_state']) for r in rows}) == 5, rows
+            another_device(judged)
+            assert found() == (['B', 'D', 'F', 'H', 'J'], []), found()
+        """)
+
+    def test_a_rename_leaves_an_open_pair_open(self):
+        # It closes nothing, and evidence that was judged to have changed its claim is not judged again.
+        self.check_case(GATE + """
+            see = ' holds, see [[X]].'
+            mk('X')
+            mk('A', body='A' + see); mk('B', 'A'); mk('C'); mk('D', 'C', body='D' + see)
+            mk('E', body='E' + see); mk('F', 'E'); mk('G'); mk('H', 'G', body='H' + see)
+            commit(); fix('A'); fix('C'); judge('changed'); fix('E'); fix('G')
+            assert found() == (['B', 'D'], ['F', 'H']), found()
+            rename('X', 'X2')
+            # a judgement closes a pair only while its citing node stands as checked: H goes straight to a recheck
+            assert found() == (['B', 'D', 'H'], ['F']), found()
+            judge('unchanged'); same('B', 'A'); same('D', 'C'); same('H', 'G')
+            assert found() == ([], []), found()
+        """)
+
+    def test_a_rename_neither_hides_nor_invents_a_loop(self):
+        # A and C cite each other. The user changed C, a recheck corrected A, and that is back at C.
+        start = GATE + """
+            mk('X'); mk('A'); mk('C', 'A', body='C relies on A, see [[X]].'); cite('A', 'C')
+            commit(); fix('C'); judge('changed'); fix('A', 'C'); commit()
+            judged = judge('unchanged')     # the correction left the claim of A alone, says this device
+            assert found() == ([], []), found()
+            """
+        # The pair was carried forward on the strength of that judgement. Once it is disputed, C never agreed with the new A.
+        for between in ("rename('X', 'X2')", "fix('C'); judge('unchanged')"):
+            self.check_case(start + between + """
+            another_device(judged)
+            assert jobs() == [('C', 'A', ['A', 'C'])], jobs()
+            """)
+        # Undisputed, the loop ended there: a later change by the user is a new one.
+        self.check_case(start + """
+            rename('X', 'X2'); fix('A'); judge('changed')
+            assert jobs() == [('C', 'A', [])], jobs()
+        """)
+        # An open pair stays in its loop, whichever of the two a rename respells.
+        self.check_case(CHAIN + """
+            mk('X'); mk('Y'); mk('A', body='A holds, see [[Y]].')
+            mk('C', 'A', body='C relies on A, see [[X]].'); cite('A', 'C')
+            fix('C'); fix('A', 'C')
+            for old, new in ((None, None), ('X', 'X2'), ('Y', 'Y2')):
+                assert not old or node_moves.rename_node(VAULT, old, new)['ok']
+                assert jobs() == [('C', 'A', ['A', 'C'])], (new, jobs())
+        """)
+        # B was edited elsewhere, so its pairs are open when a rename respells C. The correction of B for A names C along.
+        self.check_case(GATE + """
+            mk('X'); mk('A'); mk('C', body='C relies on B, see [[X]].'); mk('B', 'A', 'C'); cite('C', 'B')
+            path = graph.Index(VAULT).locate('B')[0]
+            path.write_text(path.read_text(encoding='utf-8').replace('its bases', 'them'), encoding='utf-8', newline=chr(10))
+            rename('X', 'X2'); fix('A'); fix('B', 'A', 'C')
+            assert jobs() == [('C', 'B', [])], jobs()
+        """)
+
+    def test_a_rename_between_two_judgements_does_not_hide_their_dispute(self):
+        # A and C cite each other, and the correction of A is back at C. Device 1 judged it; device 2, which knew nothing of
+        # that, renamed X first, so its judgement leads to another state of A. The merged ledger holds both.
+        loop = [('C', 'A', ['A', 'C'])]
+        for one, two, want in (('unchanged', 'changed', loop), ('changed', 'unchanged', loop), ('unchanged', 'unchanged', [])):
+            self.check_case(GATE + f"""
+            ledger = rechecks.ledger_path(VAULT)
+            mk('X'); mk('A', body='A holds, see [[X]].'); mk('C', 'A'); cite('A', 'C')
+            commit(); fix('C'); judge('changed'); fix('A', 'C'); commit()
+            base = ledger.read_bytes()
+            judge({one!r}); first = ledger.read_bytes()[len(base):]
+            ledger.write_bytes(base)
+            rename('X', 'X2'); judge({two!r}); second = ledger.read_bytes()[len(base):]
+            for rows in (first + second, second + first):
+                ledger.write_bytes(base + rows)
+                assert jobs() == {want!r} and not jobs('W1'), (jobs(), jobs('W1'))
+            """)
+
+    def test_a_rename_carries_records_of_the_old_definition(self):
+        # Before v5.0 a state measured the whole body, its observation section included.
+        self.check_case(CHAIN + """
+            see = ' holds, see [[X]].' + chr(10) * 2 + '# 관측' + chr(10) * 2 + '- 2026-10-05 · `c38d8ef2#1` — seen'
+            mk('X'); mk('A', body='A' + see); mk('B', 'A', body='B' + see)
+            idx = graph.Index(VAULT)
+            old = {}
+            for title in 'AB':
+                path = idx.locate(title)[0]
+                data = path.read_bytes()
+                old[title] = (idx.node(path).id, core.sha256_bytes(data[contract.body_offset(data):]))
+            core.ledger_append(rechecks.ledger_path(VAULT), rechecks._row(*old['B'], *old['A'], 'unchanged'))
+            assert not rechecks.report(VAULT), rechecks.report(VAULT)
+            assert node_moves.rename_node(VAULT, 'X', 'X2')['ok']
+            assert not rechecks.report(VAULT), rechecks.report(VAULT)
+        """)
+
+    def test_a_rename_leaves_what_the_user_was_asked_with_the_user(self):
+        self.check_case(GATE + """
+            mk('X'); mk('A', body='A holds, see [[X]].'); mk('B', 'A', body='B holds, see [[X]].'); mk('D', 'B')
+            cite('A', 'B')
+            idx = graph.Index(VAULT)
+            path = idx.locate('B')[0]
+            state = lambda: rechecks.state(path.read_bytes())
+            fix('A'); before = state(); fix('B', 'A'); daily(report=('escalated', 'A'))
+            rechecks.record_claim(VAULT, idx.node(path).id, [before], state(), 'unchanged', 'r')      # it closes D only
+            assert found() == (['A'], []) and held() == [('A', 'B', ['A', 'B'])], (found(), held())
+            for old, new, name in (('X', 'X2', 'B'), ('B', 'B2', 'B2')):
+                rename(old, new)
+                assert found() == (['A'], []) and held() == [('A', name, ['A', name])], (new, found(), held())
+            same('A', 'B2')
+            assert not rechecks.report(VAULT)
+        """)
+
+    def test_a_rename_keeps_a_pair_that_another_device_wired(self):
+        # Device 2 wired D to A while device 1 renamed X, which respelled A. The merged ledger holds both.
+        self.check_case(GATE + """
+            ledger, folder = rechecks.ledger_path(VAULT), VAULT.root / '00_Scope/W1'
+            mk('X'); mk('A', body='A holds, see [[X]].'); mk('B', 'A'); commit()
+            base = ledger.read_bytes()
+            mk('D', 'A')
+            two, wired = ledger.read_bytes()[len(base):], (folder / 'D.md').read_bytes()
+            ledger.write_bytes(base); (folder / 'D.md').unlink()
+            rename('X', 'X2')
+            one = ledger.read_bytes()[len(base):]
+            (folder / 'D.md').write_bytes(wired)
+            for blocks in (one + two, two + one):
+                ledger.write_bytes(base + blocks)
+                assert found() == ([], []), found()
         """)
 
     def test_step4_legacy_3col_mandatory_validate_and_doctor_guidance(self):
