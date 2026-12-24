@@ -513,14 +513,16 @@ class _History:
         self._place: dict[str, int] = {}
         self._bits: dict[str, int] = {}
         par, place = effective_parents(self._rows), self._place
-        changed = {step for r in self._rows if r.get("result") == "changed" for step in _claim_steps(r)}
+        same = _respelled(self._rows)
+        step = lambda target, *states: tuple(same.get((target, st), (target, st)) for st in states)
+        changed = {step(*s) for r in self._rows if r.get("result") == "changed" for s in _claim_steps(r)}
         for at, r in enumerate(self._rows):
             self._seen.append(_Seen.union((place[p], self._seen[place[p]]) for p in par.get(r["rid"], ())))
             place[r["rid"]] = at
             if r.get("kind") == "complete":
                 self._check(at, r)
             for target, start, to in _claim_steps(r) if r.get("result") == "unchanged" else ():
-                self._judged.setdefault((target, start), []).append((to, at, (target, start, to) in changed))
+                self._judged.setdefault((target, start), []).append((to, at, step(target, start, to) in changed))
 
     def _check(self, at: int, r: dict) -> None:
         nid, key, ns, ts, why = (r.get(f) for f in ("node", "target", "node_state", "target_state", "reason"))
@@ -612,6 +614,21 @@ def _claim_steps(r: dict) -> list[tuple]:
     if r.get("kind") != "claim" or not isinstance(starts, list) or not all(isinstance(v, str) for v in (target, to, *starts)):
         return []
     return [(target, start, to) for start in starts]
+
+
+def _respelled(records: list[dict]) -> dict[tuple, tuple]:
+    """이름 바꾸기 등으로 표기만 바뀐 상태들을 하나로 본다 — `{(대상, 상태): 그 대표}`. 완료 판정은 지금 상태만 물으므로 이어
+    적은 행을 한쪽으로 따라가면 되지만, 이력은 이름을 바꾸기 전에 한 판정과 바꾼 뒤에 한 판정도 견주어야 한다."""
+    links: dict[tuple, set[tuple]] = {}
+    for r in records:
+        for target, old, new in _claim_steps(r) if r.get("reason") in _CARRIED else ():
+            links.setdefault((target, old), set()).add((target, new))
+            links.setdefault((target, new), set()).add((target, old))
+    same: dict[tuple, tuple] = {}
+    for st in links:
+        if st not in same:
+            same.update(dict.fromkeys(_bfs({st}, links), st))
+    return same
 
 
 def _behind(fixes, follow, stop: str | None = None) -> dict[_Fix, list[_Fix]]:

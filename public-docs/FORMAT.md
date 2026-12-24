@@ -803,7 +803,9 @@ for every pair that rests on it (Mechanism §4-1 1):
   records and pairs the node no longer cites lead nowhere. A heading range counts
   any correction of its node. A check that a rejection voided no longer counts, nor
   does a record carried forward for a pair that only claims had closed, once
-  another device has judged that change `changed`.
+  another device has judged that change `changed`. States that differ only in
+  spelling, joined by a carried forward `claim`, count as one when judgements are
+  compared.
   Only the scheduled run takes a loop, and it settles all the nodes in one job.
   The job's `profile_pairs` are the pairs (`[node id, target key]`) of profile
   notes in the loop that it may close. A Person note that workers do not recheck

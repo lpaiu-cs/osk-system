@@ -3006,6 +3006,24 @@ class RecheckCases:
             assert jobs() == [('C', 'B', [])], jobs()
         """)
 
+    def test_a_rename_between_two_judgements_does_not_hide_their_dispute(self):
+        # A and C cite each other, and the correction of A is back at C. Device 1 judged it; device 2, which knew nothing of
+        # that, renamed X first, so its judgement leads to another state of A. The merged ledger holds both.
+        loop = [('C', 'A', ['A', 'C'])]
+        for one, two, want in (('unchanged', 'changed', loop), ('changed', 'unchanged', loop), ('unchanged', 'unchanged', [])):
+            self.check_case(GATE + f"""
+            ledger = rechecks.ledger_path(VAULT)
+            mk('X'); mk('A', body='A holds, see [[X]].'); mk('C', 'A'); cite('A', 'C')
+            commit(); fix('C'); judge('changed'); fix('A', 'C'); commit()
+            base = ledger.read_bytes()
+            judge({one!r}); first = ledger.read_bytes()[len(base):]
+            ledger.write_bytes(base)
+            rename('X', 'X2'); judge({two!r}); second = ledger.read_bytes()[len(base):]
+            for rows in (first + second, second + first):
+                ledger.write_bytes(base + rows)
+                assert jobs() == {want!r} and not jobs('W1'), (jobs(), jobs('W1'))
+            """)
+
     def test_a_rename_carries_records_of_the_old_definition(self):
         # Before v5.0 a state measured the whole body, its observation section included.
         self.check_case(CHAIN + """
