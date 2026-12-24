@@ -8,7 +8,6 @@ import re
 import subprocess
 import sys
 import time
-from collections import Counter
 from contextlib import closing
 
 if __name__ == "__main__":
@@ -20,7 +19,7 @@ from . import (core, growth, health_check, integration, transcripts, native_cli,
 from . import harness as adapters
 from ._portalock import lock_exclusive, unlock
 from .vault import Vault
-from . import worker_preflight
+from . import worker_preflight, worker_usage
 
 
 def config_path(vault: Vault) -> Path:
@@ -103,6 +102,17 @@ def _desktop(source: dict) -> bool:
     return adapters.codex.app_from_meta(source) == 'codex-desktop'
 
 
+def _own_profile(vault: Vault, path: str | None, harness: str, sid: str) -> dict | None:
+    """`profile`, or None before this conversation's first row: no file yet, or a fork's file that
+    holds only its parent's rows and the fork's title."""
+    if not path or not Path(path).exists():
+        return None
+    try:
+        return profile(vault, path, harness, sid)
+    except transcripts.OwnRowsMissing:
+        return None
+
+
 def initialize(vault: Vault, env: dict) -> dict | None:
     """Baseline once at startup/input. Neither event increments the Stop counter."""
     harness, sid, path = conversation_capture.hook_source(vault, env)
@@ -112,7 +122,7 @@ def initialize(vault: Vault, env: dict) -> dict | None:
         state = conversation_state.load_state(vault, p, harness, sid)
         saved = state.get('response_growth')
         if saved is None:
-            source = profile(vault, path, harness, sid) if path and Path(path).exists() else None
+            source = _own_profile(vault, path, harness, sid)
             saved = {'counter': 'finals', 'seen': source['finals'] if source else [],
                      'count': 0, 'attempted_count': 0, 'history_baselined': source is not None}
             state['response_growth'] = saved
@@ -155,7 +165,7 @@ def route(vault: Vault, env: dict) -> dict:
 def _probe_due(state: dict, path: str | None = None) -> bool:
     asked = state.get('response_growth_probe') or {}
     if asked.get('unread') and path and Path(path).exists():
-        return True  # The transcript appeared after the first turn: only it names a Desktop source.
+        return True  # The verdict came before the conversation's first row, which can overturn it.
     return not 0 <= time.time() - asked.get('at', 0) < PROBE_EVERY
 
 
@@ -169,7 +179,8 @@ def probe(vault: Vault, env: dict) -> dict:
         verdict.pop('issue', None)
     except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
         verdict = {'mode': 'foreground', 'reason': str(exc)}
-    return _remember(vault, harness, sid, verdict, unread=not (path and Path(path).exists()))
+    unread = verdict.pop('unread', False) or not (path and Path(path).exists())
+    return _remember(vault, harness, sid, verdict, unread=unread)
 
 
 def _remember(vault: Vault, harness: str, sid: str, verdict: dict, *, unread: bool = False) -> dict:
@@ -262,17 +273,17 @@ def check(vault: Vault, harness: str, sid: str | None, path: str | None, cwd: st
             return missing
         if not ask:
             return None
-        source = (profile(vault, path, harness, sid) if path and Path(path).exists() else
-                  {'harness': harness, 'conversation_id': sid, 'cwd': cwd})
-        if harness == 'antigravity' and cwd:
-            source.setdefault('cwd', cwd)
+        # Before its first row a conversation names no folder; the hook names the one it runs in.
+        own = _own_profile(vault, path, harness, sid)
+        source = {'harness': harness, 'conversation_id': sid, 'cwd': cwd, **(own or {})}
         if _desktop(source):
             return {'mode': 'off', 'reason': DESKTOP_OFF}
         if not executable:
             return missing
         worker_preflight.preflight(vault, source, executable, {**worker_preflight.subscription_env(), **runtime_env(harness, sid)}, require_version=False,
                   timeout=timeout)
-        return {'mode': 'background', 'reason': None}
+        # The version and a Desktop source are in its own rows: without them the verdict is provisional.
+        return {'mode': 'background', 'reason': None, **({'unread': True} if path and own is None else {})}
     except worker_preflight.ForkIssue as exc:
         return {'mode': 'foreground', 'reason': str(exc), 'issue': exc.issue}
     except (OSError, json.JSONDecodeError, UnicodeError, subprocess.TimeoutExpired) as exc:
@@ -292,8 +303,7 @@ def _doctor_auth(harness: str, cli: str, folder: str | None, env: dict) -> tuple
         r = worker_preflight.cli_query(cli, ['--version'], folder, env)
         summary = f'Antigravity CLI ({r.stdout.strip()})' if r.returncode == 0 else f'agy error (exit {r.returncode})'
         return summary, None
-    args = ['login', 'status'] if harness == 'codex' else ['auth', 'status']
-    r = worker_preflight.cli_query(cli, args, folder, env)
+    r = worker_preflight.cli_query(cli, [*adapters.get(harness).login_status], folder, env)
     issue = worker_preflight.subscription_issue(harness, r)
     if harness == 'codex':
         return ('ChatGPT' if not issue else f'not a ChatGPT login (exit {r.returncode})'), issue
@@ -351,7 +361,7 @@ def doctor(vault: Vault, harness: str, sid: str | None = None, transcript: str |
                             'active': source['active']}
         cwd = source.get('cwd') or cwd
     env = {**worker_preflight.subscription_env(), **runtime_env(harness, sid)}
-    expected = (source or {}).get('cli_version' if harness == 'codex' else 'version')
+    expected = worker_preflight.source_version(source or {})
     if harness == 'codex':
         report['runtime_version'] = env.get('CODEX_VERSION')
         expected = env.get('CODEX_VERSION') or expected
@@ -507,7 +517,6 @@ def process_stop(vault: Vault, env: dict, *, flush_timeout: float = 5) -> dict:
 def _ag_profile(native: Path, sid: str, result: dict) -> dict:
     parsed = transcripts.read(str(native), 'antigravity', sid)
     model = None
-    inputs = Counter()
     with closing(transcripts.native_lines(str(native), 'antigravity', sid)) as stream:
         for line in stream:
             if not line.endswith(b'\n'):
@@ -515,13 +524,11 @@ def _ag_profile(native: Path, sid: str, result: dict) -> dict:
                 break
             if line.strip():
                 row = json.loads(line)
-                if row.get('type') == 'USER_INPUT':
-                    inputs[str(row['step_index'])] += 1
                 if row.get('type') == 'PLANNER_RESPONSE' and isinstance(row.get('model'), str):
                     model = row['model']
     result['finals'] = [r['id'] for r in parsed['rounds'] if r.get('completion') == 'completed']
     result['reverted'] = parsed['reverted']
-    result['ag_revisions'] = {i: n for i, n in inputs.items() if n > 1}
+    result['ag_revisions'] = {r['id']: r['occurrence'] for r in parsed['rounds'] if r['occurrence'] > 1}
     result['active'] = result['active'] or bool(parsed.get('pending_tail'))
     result['last_successful'] = bool(
         parsed['rounds'] and parsed['rounds'][-1].get('completion') == 'completed' and not result['active'])
@@ -587,7 +594,7 @@ def profile(vault: Vault, path: str, harness: str, sid: str) -> dict:
                 elif row.get('type') == 'event_msg' and p.get('type') == 'turn_aborted':
                     result.update(active=False, last_successful=False)
             elif row.get('sessionId') == sid and not row.get('isSidechain') and not row.get('agentId'):
-                identified = True
+                identified = identified or bool(row.get('uuid'))  # A fork's title comes before its first row.
                 result.update({k: row[k] for k in ('cwd', 'version') if row.get(k)})
                 permission = row.get('permissionMode', permission)  # Prompt rows carry the mode in force.
                 message = row.get('message') or {}
@@ -609,7 +616,7 @@ def profile(vault: Vault, path: str, harness: str, sid: str) -> dict:
                         result['finals'].append(identity)
                         result.update(model=model, permission_mode=permission)
     if not identified:
-        raise ValueError('native conversation identity was not found')
+        raise transcripts.OwnRowsMissing('native conversation identity was not found')
     if not _source_unchanged(result):
         raise ValueError('native file changed during metadata read; retry after completion')
     return result
@@ -744,11 +751,13 @@ def command(vault: Vault, source: dict, executable: str, env: dict) -> list[str]
         return [executable, '--input-format', 'stream-json', '--output-format', 'stream-json',
                 '--disable-slash-commands', '--model', model, '--settings', worker_preflight.AGY_FORK_SETTINGS]
     if harness == 'codex':
-        # Only an ephemeral root fork inherits the parent's cache key (`session-id`); a persistent
-        # fork routes to its own and recomputes the parent context (2026-10: 0.99 vs 0.00).
-        return [executable, 'exec', 'fork', '--ephemeral', '--json', '--model', model,
+        # Drop --ephemeral so preserved reviews can receive a Turn-2 scope_brief follow-up on the
+        # forked child thread (parent KV-cache inheritance on persistent forks tracked separately).
+        return [executable, 'exec', 'fork', '--json', '--model', model,
                 *worker_preflight.codex_overrides(source), sid, '-']
-    return [executable, '-p', '--resume', sid, '--fork-session', '--no-session-persistence',
+    # Persist the forked Claude session briefly so preserved reviews can receive a Turn-2
+    # scope_brief follow-up; growth.run cleans up the child fork transcript after the run.
+    return [executable, '-p', '--resume', sid, '--fork-session',
             '--model', model, '--permission-mode', source['permission_mode'],
             '--output-format', 'stream-json', '--verbose', '--settings', worker_preflight.CLAUDE_FORK_SETTINGS]
 
@@ -781,9 +790,7 @@ def cache_usage(output: Path, source: dict) -> dict:
         u = last.get('usage') or {}
         if last.get('is_error') is not False or not u:
             return {'measured': False, 'reason': 'no successful Claude usage'}
-        cached = u.get('cache_read_input_tokens', 0)
-        values = {'input_tokens': u.get('input_tokens', 0) + u.get('cache_creation_input_tokens', 0) + cached,
-                  'cached_input_tokens': cached, 'output_tokens': u.get('output_tokens', 0)}
+        values = dict(zip(('input_tokens', 'cached_input_tokens', 'output_tokens'), worker_usage.claude_tokens(u)))
     if any(v < 0 for v in values.values()) or values['cached_input_tokens'] > values['input_tokens']:
         return {'measured': False, 'reason': 'fork baseline did not match; cumulative usage is not a cache result'}
     result = {'measured': True, **values, 'cached_fraction': values['cached_input_tokens'] / values['input_tokens']

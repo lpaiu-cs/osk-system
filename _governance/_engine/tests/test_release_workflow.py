@@ -172,8 +172,8 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertEqual(self.step['env']['SERVER_URL'], '${{ github.server_url }}')
         proc, calls, members = self.run_publication()
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn('[docs/SETUP.md](https://github.com/fixture/repo/blob/v4.0.0/docs/SETUP.md)', self.last_notes)
-        self.assertIn('[docs/UPGRADING.md](https://github.com/fixture/repo/blob/v4.0.0/docs/UPGRADING.md)', self.last_notes)
+        self.assertIn('[public-docs/SETUP.md](https://github.com/fixture/repo/blob/v4.0.0/public-docs/SETUP.md)', self.last_notes)
+        self.assertIn('[public-docs/UPGRADING.md](https://github.com/fixture/repo/blob/v4.0.0/public-docs/UPGRADING.md)', self.last_notes)
         self.assertNotIn('../blob/', self.last_notes)
         self.assertTrue(any('release.json?ref=' + SHA in call for call in calls))
         create_call = next(c for c in calls if c.startswith('release create v4.0.0 '))
@@ -294,9 +294,9 @@ class ReleaseWorkflowTests(unittest.TestCase):
     def test_release_notes_doc_links_normalize_server_url(self):
         proc, _, _ = self.run_publication(server_url='https://github.example.com/')
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn('[docs/SETUP.md](https://github.example.com/fixture/repo/blob/v4.0.0/docs/SETUP.md)',
+        self.assertIn('[public-docs/SETUP.md](https://github.example.com/fixture/repo/blob/v4.0.0/public-docs/SETUP.md)',
                       self.last_notes)
-        self.assertIn('[docs/UPGRADING.md](https://github.example.com/fixture/repo/blob/v4.0.0/docs/UPGRADING.md)',
+        self.assertIn('[public-docs/UPGRADING.md](https://github.example.com/fixture/repo/blob/v4.0.0/public-docs/UPGRADING.md)',
                       self.last_notes)
         self.assertNotIn('//fixture/repo', self.last_notes)
 

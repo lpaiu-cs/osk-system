@@ -169,14 +169,6 @@ def _disabled(entry) -> bool:
     return isinstance(entry, dict) and (entry.get("disabled") is True or entry.get("enabled") is False)
 
 
-def all_hooks_disabled(host: str, data: dict) -> bool:
-    """Codex의 config.toml에서 훅을 끄면 hooks.json에 따로 둔 등록도 모두 꺼진다."""
-    if host == "claude":
-        return data.get("disableAllHooks") is True
-    features = data.get("features")
-    return host == "codex" and isinstance(features, dict) and features.get("hooks") is False
-
-
 def hook_issue(hook: dict, live: dict | None = None) -> str | None:
     """실시간 판정이 없으면 등록 당시 확인한 사실만 쓴다. 설정을 읽지 못한 것과 기록 부재를 구분한다."""
     if hook.get("disabled"):
@@ -238,6 +230,13 @@ class Adapter:
     fork = False     # 구독 fork(`osk.response_growth`)를 지원하는가
     fork_inherits_context = True  # 백그라운드 검토 워커가 원대화 문맥(KV 캐시)을 이어받는가
     fork_timeout = 600   # 대화별 검토 fork 한 번의 벽시계 상한(초) — 정기 실행은 잠금을 이만큼 기다린다
+    # 전사의 턴을 견줄 때(`osk.turn_replay`) 이 형식이 할 수 있는 말
+    turns_resume = False   # 끝난 턴이 같은 ID로 다시 이어질 수 있는가
+    turns_recover = False  # 전에 놓친 턴이 이미 추적한 턴 사이에서 나타날 수 있는가
+    turns_vanish = False   # 되감긴 턴이 원본에서 지워지는가 — 되감기 말고는 턴이 지워지지 않는 형식이다
+    # 대화를 파일이 아니라 앱의 데이터베이스 하나에 두는 하네스의 읽기 모듈(`osk.opencode_store`). 그 하네스의 전사
+    # 경로는 데이터베이스이고, 어느 대화인지는 대화 ID가 말한다. None이면 대화마다 전사 파일이 있다.
+    store = None
     guide = ""       # 안내서(GETTING-STARTED)에서 훅을 등록하는 단계
     reload = ""      # 등록했는데 이 기기에서 돌지 않았을 때 사용자가 할 일
     events = {"start": "SessionStart", "input": "UserPromptSubmit", "stop": "Stop"}
@@ -249,6 +248,7 @@ class Adapter:
     status: dict[str, str] = {}     # 사건 → 훅이 도는 동안 호스트 화면의 문구(지원 호스트만)
     trust = ""       # 새로 쓴 훅을 호스트가 돌리기 전에 사용자가 할 일 — 없으면 빈 문자열
     login = ""       # 구독 로그인 — CLI 뒤에 붙이는 인자. fork·정기 실행이 쓰는 자격이다
+    login_status: tuple[str, ...] = ()  # 그 로그인을 묻는 인자 — 답은 `worker_preflight.subscription_issue`가 읽는다
     mcp_direct = False  # MCP 등록 CLI가 없어 setup이 설정 파일에 직접 쓰는가(`mcp_write`)
     # 시작·입력 훅 문맥의 글자 예산(`osk.hook_text`). Claude Code는 1만 자를 넘는 문맥을
     # 파일로 빼고 모델에 앞 2KB만 보인다(2026-09-27 실측: 본문 최대 9,981·저장 최소 10,031).
@@ -309,6 +309,14 @@ class Adapter:
         """전사의 이 행이 자기 형식임을 보이는가."""
         return False
 
+    def turn_key(self, round_id: str) -> str:
+        """라운드 ID에서 원래 턴을 부르는 부분 — 인용과 검토의 좌표다. 진행 중인 턴도 이 이름으로 부른다."""
+        return round_id
+
+    def round_identity(self, round_id: str) -> str:
+        """라운드 ID에서 다시 읽어도 그대로인 부분."""
+        return round_id
+
     def transcripts(self, sid: str) -> list[Path]:
         """그 대화 ID의 전사 후보 — 존재·유일성은 호출자가 본다."""
         return []
@@ -343,7 +351,7 @@ class Adapter:
         return False
 
     def normalize(self, env: dict) -> dict:
-        """제 형식의 훅 입력을 공통 키(`session_id`·`cwd`·`transcript_path`)로 옮긴 사본 —
+        """제 형식의 훅 입력을 공통 키(`session_id`·`cwd`·`transcript_path`·`turn_id`)로 옮긴 사본 —
         제 것이 아니면 그대로."""
         return env
 
@@ -372,6 +380,11 @@ class Adapter:
     def parse_version(self, text: str) -> str | None:
         """`<cli> --version` 출력의 판본."""
         return None
+
+    def turn_aborted(self, path: str, sid: str, turn: str) -> bool:
+        """사용자가 그 턴을 중단한 기록이 이 대화의 전사에 있는가. 중단한 턴에는 종료 훅이 오지 않는다.
+        `turn`은 훅 입력의 `turn_id`다. 확인하지 못하면 거짓이다."""
+        return False
 
     def transcript_version(self, path: str) -> str | None:
         """전사에 적힌 호스트 판본."""
@@ -406,19 +419,32 @@ class Adapter:
         """설정 파일 하나의 MCP 서버 표 — 이름 → 항목."""
         return {}
 
-    def mcp_write(self, data: dict, python: str, server: str | None) -> dict:
+    def mcp_write(self, data: dict, python: str, server: str | None) -> dict | None:
         """`mcp_direct` 호스트에서 설정 파일 `data`에 osk 등록을 넣은 새 내용 — `server`가
-        None이면 osk 등록을 걷는다. 다른 서버와 다른 키는 그대로 둔다."""
+        None이면 osk 등록을 걷는다. 다른 서버와 다른 키는 그대로 둔다. None을 돌려주면 파일을 지운다."""
         raise NotImplementedError
 
     def hook_files(self) -> list[Path]:
         """훅 등록을 읽는 파일 — 첫 자리가 설치가 osk 훅을 쓰는 파일이다."""
         return []
 
+    def hooks_off(self, data: dict) -> str:
+        """그 설정 파일이 등록과 무관하게 모든 훅을 껐으면 그 설정, 아니면 빈 문자열."""
+        return ""
+
     def hook_table(self, data: dict):
         """훅 설정 파일의 사건 → 묶음 표. 표가 아니면 그 값을 그대로 돌려준다 — 호출자가
         가린다."""
         return data.get("hooks", {})
+
+    def hook_holders(self, data: dict, group: dict) -> tuple:
+        """훅 항목을 담은 설정들 — 이 가운데 하나가 꺼져 있으면 그 훅도 꺼진 것이다."""
+        return (group,)
+
+    def hook_loader(self, engine: Path) -> tuple[Path, str] | None:
+        """호스트가 훅 설정 파일을 직접 읽지 않으면, 그것을 읽어 훅을 부를 파일과 그 내용. setup이 훅과 함께
+        두고 걷는다."""
+        return None
 
     def hook_content(self, data: dict, table: dict) -> dict | None:
         """새 사건 표를 담은 파일 내용 — None이면 파일을 지운다."""
@@ -481,13 +507,11 @@ class Adapter:
                 if isinstance(entry, dict):
                     servers.append({"file": file, "name": name, "tokens": command_tokens(entry),
                                     **({"disabled": True} if _disabled(entry) else {})})
-        off = any(all_hooks_disabled(self.name, configs.get(file, {})) for file in hook_files)
+        off = any(self.hooks_off(configs.get(file, {})) for file in hook_files)
         for file in hook_files:
             data = configs.get(file, {})
             for event, g, i, entry, group in _groups(self.hook_table(data)):
-                # Antigravity는 훅 이름 아래에 사건별 목록과 공통 enabled 설정을 함께 둔다.
-                section = data.get(group["_name"]) if self.name == "antigravity" else None
-                disabled = off or any(map(_disabled, (entry, group, section)))
+                disabled = off or any(map(_disabled, (entry, *self.hook_holders(data, group))))
                 hooks.append({"file": file, "event": event, "group": g, "index": i,
                               "matcher": group.get("matcher"), "tokens": command_tokens(entry),
                               "timeout": entry.get("timeout"), **({"disabled": True} if disabled else {})})

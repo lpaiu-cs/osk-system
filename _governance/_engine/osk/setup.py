@@ -1,6 +1,6 @@
 """osk.setup — 이 vault를 이 기기의 하네스에 잇는다(Mechanism §1-2 8항).
 
-설치의 세 경로 — 에이전트에게 붙여 넣는 프롬프트(docs/INSTALL-AGENT.md), 선택
+설치의 세 경로 — 에이전트에게 붙여 넣는 프롬프트(public-docs/INSTALL-AGENT.md), 선택
 마법사(`--interactive`), 수동 문서 — 가 모두 이 모듈을 부른다. 부트스트랩
 (`scripts/setup.py`)이 시스템 Python으로 `.venv`와 의존성을 갖춘 뒤 venv의 엔진으로
 여기에 넘긴다.
@@ -167,6 +167,17 @@ def _hook_change(adapter, event: str, groups: list, entries: list, path: Path,
     return action, kept, []
 
 
+def _loader(loader: tuple[Path, str], hooks_left: bool, uninstall: bool) -> dict:
+    """훅 설정을 읽어 줄 파일(`Adapter.hook_loader`)의 조치. 다른 vault의 훅이 남으면 걷지 않는다."""
+    path, text = loader
+    have = path.read_bytes() if path.is_file() else None
+    if uninstall:
+        action = "absent" if have is None else "keep" if hooks_left else "remove"
+    else:
+        action = "add" if have is None else "keep" if have == text.encode("utf-8") else "replace"
+    return {"file": str(path), "action": action}
+
+
 def _hooks(vault: Vault, adapter, uninstall: bool) -> dict:
     """훅 설정 파일 하나의 변경 — 사건별 조치(`keep`·`add`·`replace`·`remove`·`absent`·`manual_edit`)와,
     바뀔 때의 새 내용(`content`, 보고에는 싣지 않는다)."""
@@ -230,6 +241,9 @@ def _hooks(vault: Vault, adapter, uninstall: bool) -> dict:
         out["manual_edit"] = manual
     if out["changed"]:
         out["content"] = adapter.hook_content(data, new)
+    if loader := adapter.hook_loader(engine_dir(vault)):
+        out["loader"] = _loader(loader, bool(new), uninstall)
+        out["changed"] = out["changed"] or out["loader"]["action"] in CHANGES
     return out
 
 
@@ -271,7 +285,7 @@ def _mcp(vault: Vault, adapter, uninstall: bool) -> dict:
         if others:
             out["replaces"] = [" ".join(t) for t in others]
     if adapter.mcp_direct:
-        # 등록 CLI가 없는 호스트(Kiro) — 설정 파일에 직접 병합한다. 쓰기 직전의 최신 파일로
+        # 등록 CLI가 없는 호스트(Kiro·OpenCode) — 설정 파일에 직접 병합한다. 쓰기 직전의 최신 파일로
         # 다시 계획해 쓴다(`_write_mcp`).
         if out["action"] in CHANGES:
             try:
@@ -600,9 +614,9 @@ def _human(vault: Vault, items: list[dict], baseline: dict | None, uninstall: bo
 
 def _fork_signed_in(name: str, cli: str) -> bool:
     """After approval only. Use the fork's local status checks and discard account details."""
-    if name not in ("claude", "codex") or not Path(cli).is_absolute():
+    args = adapters.get(name).login_status
+    if not args or not Path(cli).is_absolute():
         return False
-    args = ["login", "status"] if name == "codex" else ["auth", "status"]
     try:
         r = subprocess.run(_invocation(cli, [cli, *args]), env=worker_preflight.subscription_env(),
                            stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8",
@@ -651,7 +665,7 @@ def _extras_human(vault: Vault, extras: dict) -> list[str]:
         else:
             steps.append("No remote is configured, so the daemon only commits locally. There is no copy "
                          "outside this device. To enable pushes, add a private repository as origin and "
-                         "review the destinations with `setup.py --sync` (docs/OPERATE-AGENT.md).")
+                         "review the destinations with `setup.py --sync` (public-docs/OPERATE-AGENT.md).")
     if recording:
         steps.append("The daemon uses the destinations in `.osk/sync-targets.json`. Review changes with "
                      "`setup.py --sync`. After approving every destination, pass "
@@ -828,9 +842,21 @@ def _write(step: dict, path: Path, replan, keys: tuple, approved: dict, stamp: s
     return {**step, "ok": False, "error": "The configuration file kept changing during write attempts — no changes were written"}
 
 
+def _write_loader(vault: Vault, adapter, action: str) -> None:
+    path, text = adapter.hook_loader(engine_dir(vault))
+    if action == "remove":
+        path.unlink(missing_ok=True)
+    elif action in CHANGES:
+        core.atomic_write(path, text.encode("utf-8"))
+
+
 def _write_hooks(vault: Vault, adapter, approved: dict, uninstall: bool, stamp: str) -> dict:
-    return _write({"step": f"{adapter.name} hooks", "file": approved["file"]}, Path(approved["file"]),
-                  lambda: _hooks(vault, adapter, uninstall), ("events", "review"), approved, stamp)
+    result = _write({"step": f"{adapter.name} hooks", "file": approved["file"]}, Path(approved["file"]),
+                    lambda: _hooks(vault, adapter, uninstall), ("events", "review", "loader"), approved, stamp)
+    if result["ok"] and "loader" in approved:
+        # 훅 설정이 먼저다 — 호스트가 이 파일을 불러올 때 읽을 것이 있어야 한다
+        _write_loader(vault, adapter, approved["loader"]["action"])
+    return result
 
 
 def _write_mcp(vault: Vault, adapter, approved: dict, uninstall: bool, stamp: str) -> dict:
@@ -1092,9 +1118,8 @@ def _hook_config(path: Path) -> dict:
 
 
 def _check_hook_config(adapter, data: dict, file: Path) -> None:
-    if base.all_hooks_disabled(adapter.name, data):
-        key = "disableAllHooks" if adapter.name == "claude" else "features.hooks"
-        raise SetupError(f"Hooks are disabled by {key} in {file}. Review that setting first.")
+    if setting := adapter.hooks_off(data):
+        raise SetupError(f"Hooks are disabled by {setting} in {file}. Review that setting first.")
     if adapter.name == "kiro":
         entries = data.get("hooks", [])
         if (data.get("version", "v1") != "v1" or not isinstance(entries, list)
@@ -1173,6 +1198,8 @@ def _missing_hooks(vault: Vault, adapter, path: Path) -> dict:
             out.setdefault("notes", []).append(
                 f"SessionStart skips {'|'.join(missing)}. Existing matchers are unchanged. "
                 "Review setup.py --harness codex before verification.")
+    if loader := adapter.hook_loader(engine_dir(vault)):
+        out["loader"] = _loader(loader, True, False)
     if additions:
         recent = activation.recent_external_hooks(vault, adapter.name, time.time() - 86400)
         external = [name for event, name in adapter.events.items() if event in recent and name in additions]
@@ -1181,15 +1208,15 @@ def _missing_hooks(vault: Vault, adapter, path: Path) -> dict:
                              "registration. Check project hooks and plugins to avoid duplicate capture.")
         # Render only the new entries. Round-tripping the existing groups could reorder Kiro
         # hooks or drop unrelated arrays under other Antigravity sections.
-        extra = adapter.hook_content({}, additions)
-        if adapter.name == "kiro":
-            data.setdefault("version", extra["version"])
-            data.setdefault("hooks", []).extend(extra["hooks"])
-        else:
-            key = base.MCP_NAME if adapter.name == "antigravity" else "hooks"
-            table = data.setdefault(key, {})
-            for name, groups in extra[key].items():
-                table.setdefault(name, []).extend(groups)
+        for key, extra in adapter.hook_content({}, additions).items():
+            if isinstance(extra, dict):
+                table = data.setdefault(key, {})
+                for name, groups in extra.items():
+                    table.setdefault(name, []).extend(groups)
+            elif isinstance(extra, list):
+                data.setdefault(key, []).extend(extra)
+            else:
+                data.setdefault(key, extra)
         out["content"] = data
     return out
 
@@ -1218,6 +1245,8 @@ def _hooks_only(vault: Vault, adapter, apply: bool) -> tuple[dict, int]:
                 raise SetupError("The hook file disappeared before backup. Review the settings and try again.")
             result["backups"].append(backup)
             core.atomic_write(path, content, expect_hash=core.sha256_bytes(before))
+        if "loader" in fresh:
+            _write_loader(vault, adapter, fresh["loader"]["action"])
     except (OSError, ValueError, SetupError) as e:
         return {**result, "ok": False, "errors": [str(e)],
                 "human": [f"Check the settings with setup.py doctor --harness {adapter.name}."]}, 1
@@ -1301,6 +1330,8 @@ def text(rep: dict) -> str:
         if hooks.get("file"):
             lines.append(f"  Hooks in {hooks['file']}: " + ", ".join(f"{k} {v}" for k, v in hooks["events"].items())
                          + (f" ({hooks['error']})" if hooks.get("error") else ""))
+        if hooks.get("loader"):
+            lines.append(f"  Plugin {hooks['loader']['file']}: {hooks['loader']['action']}")
         lines += [f"  Note: {n}" for n in hooks.get("notes", [])]
     if "apps" in rep:
         lines.append("Apps on this device: " + (", ".join(rep["apps"]["after"]) or "none"))

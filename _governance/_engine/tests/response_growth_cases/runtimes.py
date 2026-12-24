@@ -112,7 +112,8 @@ class RuntimeCases:
                 argv = rg.command(VAULT, source, executable, runtime)
                 self.assertEqual(argv[0], executable)
                 self.assertEqual(argv[argv.index('--model')+1], 'parent-model')
-                self.assertIn('--ephemeral', argv)
+                self.assertNotIn('--ephemeral', argv)
+                self.assertEqual(argv[1:3], ['exec', 'fork'])
                 self.assertEqual(source['cli_version'], '0.155.0-alpha.9.2')
                 for env in ({}, {**runtime,'CODEX_THREAD_ID':'another'},
                             {'CODEX_VERSION':runtime['CODEX_VERSION']},
@@ -653,7 +654,8 @@ class RuntimeCases:
                     rg.command(VAULT, source, str(exe), env)
             with patch.object(rg.subprocess, 'run', side_effect=[completed('2.1.266'), auth('max')]):
                 command = rg.command(VAULT, source, str(exe), env)
-            self.assertIn('--no-session-persistence', command)
+            self.assertNotIn('--no-session-persistence', command)
+            self.assertIn('--fork-session', command)
             self.assertEqual(command[command.index('--model') + 1], source['model'])
             self.assertNotIn('--bare', command)
             with patch.object(rg.subprocess, 'run', return_value=completed('2.1.251')) as call:
@@ -670,7 +672,8 @@ class RuntimeCases:
                           effort='max', approval_policy='never', sandbox_policy={'type': 'read-only'})
             with patch.object(rg.subprocess, 'run', side_effect=[completed('codex-cli 0.155.0'), completed('Logged in using ChatGPT'), completed('true')]):
                 command = rg.command(VAULT, source, str(exe), env)
-            self.assertIn('--ephemeral', command)
+            self.assertNotIn('--ephemeral', command)
+            self.assertEqual(command[1:3], ['exec', 'fork'])
             self.assertEqual(command[-2:], ['own', '-'])
             self.assertIn('model_reasoning_effort="max"', command)
             self.assertIn('sandbox_mode="read-only"', command)

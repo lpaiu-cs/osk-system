@@ -35,8 +35,8 @@ def verify_raw(vault: Vault, rounds: list) -> None:
 
 
 def _verify_native(vault: Vault, s: dict, rounds: list, human: set | None = None) -> dict:
-    """An original turn has no vault copy: this device's transcript must still hold the
-    words the snapshot tracked, or the review would close what its reviewer did not read.
+    """An original turn has no vault copy: this device's transcript must still hold the very
+    turn and words the snapshot tracked, or the review would close what its reviewer did not read.
     Returns each turn's user words hash, which a citation of that turn must match."""
     native = [r for r in rounds if raw.is_native(r["ref"])]
     if not native:
@@ -45,11 +45,10 @@ def _verify_native(vault: Vault, s: dict, rounds: list, human: set | None = None
     if not (source and Path(source).is_file()):
         raise ValueError("the original transcript is not on this device; review is not acknowledged")
     parsed = transcripts.read(source, s["harness"], s["conversation_id"], rules=conversation_capture.turn_rules(s))
-    key = lambda rid: conversation_state.round_identity(s["harness"], rid)
-    shown = parsed.get("dialogue_v1") or {}
-    current = {key(r["id"]): conversation_capture.turn_hashes(r, shown) for r in parsed["rounds"]}
-    if any(r["hash"] not in current.get(key(r["id"]), []) for r in native):
+    now = conversation_capture.reading(s, parsed)
+    if not all(map(now.holds, native)):
         raise ValueError("an original turn changed after this snapshot; capture again and review the current one")
+    key, shown = now.identity, parsed.get("dialogue_v1") or {}
     if human is not None:
         completed = {key(r["id"]) for r in parsed["rounds"] if r["completion"] == "completed"
                      and r["user"].strip() and not r.get("automatic_input")}
@@ -126,8 +125,11 @@ def acknowledge(vault: Vault, harness: str, conversation_id: str, through: str,
     """`primary_scope`는 이 검토의 소속 판정이 **그 프로젝트 자체의 활동**이 속한 scope로 확인한
     것이다 — 결정 묶음의 한 항목이며 실행기(이 함수)가 주된 scope 지정 기록으로 적는다(Mechanism
     §6-2 6항 · §9-4 3항). 일회성 작업 폴더의 대화에는 프로젝트가 없어 받지 않는다."""
-    if outcome not in ("preserved", "summary", "no_value", "deferred") or not isinstance(reason, str) or not reason.strip():
-        raise ValueError("outcome preserved|summary|no_value|deferred and nonempty reason required")
+    # Accept legacy "summary" on input (rolling upgrades / pre-rename prompts) and persist as "scope_brief".
+    if outcome == "summary":
+        outcome = "scope_brief"
+    if outcome not in ("preserved", "scope_brief", "no_value", "deferred") or not isinstance(reason, str) or not reason.strip():
+        raise ValueError("outcome preserved|scope_brief|no_value|deferred and nonempty reason required")
     if primary_scope is not None and (not isinstance(primary_scope, str) or not primary_scope.strip()):
         raise ValueError("primary_scope must be a scope name")
     with conversation_state.state_lock(vault, harness, conversation_id) as p, core.mutation_lock(vault):
@@ -157,14 +159,14 @@ def acknowledge(vault: Vault, harness: str, conversation_id: str, through: str,
                 if not isinstance(target, dict) or not isinstance(target.get("key"), str):
                     raise ValueError("preserved target must name a distillation key")
                 receipts.append(_preserved_receipt(vault, s, target["key"], refs, words, repair))
-        elif outcome == "summary":
+        elif outcome == "scope_brief":
             # 일회성 작업 폴더의 대화는 그 키의 결속이 아니라 대화에 고정한 착지의 기억을 본다
             # 대화에 고정한 착지가 있으면 그 scope의 기억이다 — 프로젝트의 주된 scope와 다를 수 있다
             memory = scope_memory.read(vault, None if conversation_capture.one_off(s) else s["session"], s.get("space"))
             if not isinstance(targets, list) or not targets or not all(
                     isinstance(t, dict) and isinstance(t.get("text"), str) and t["text"].strip()
                     and t["text"] in memory["text"] for t in targets):
-                raise ValueError("summary requires exact excerpts present in current shared memory")
+                raise ValueError("scope_brief requires exact excerpts present in current scope_memory")
             receipts = [{"scope": memory["scope"], "hash": memory["hash"], "targets": targets}]
         review = {"through": through, "outcome": outcome, "reason": reason.strip(),
                   "at": core.now_iso(), "refs": sorted(refs), "receipts": receipts, "review_scope": review_scope(vault, s),
@@ -186,6 +188,39 @@ def acknowledge(vault: Vault, harness: str, conversation_id: str, through: str,
             except (ValueError, OSError) as exc:
                 view["display_error"] = str(exc)
         return view
+
+
+_BRIEF_STATUSES = frozenset({"updated", "not_needed", "unjudged"})
+
+
+def record_scope_brief(vault: Vault, harness: str, conversation_id: str, through: str,
+                       status: str, reason: str, targets: list | None = None) -> dict:
+    """`preserved` 판정 뒤 후속 `scope_brief` 2단계 결과를 기록한다(부정형 `not_needed`와 미판정 `unjudged` 포함)."""
+    if status not in _BRIEF_STATUSES or not isinstance(reason, str) or not reason.strip():
+        raise ValueError("scope_brief status updated|not_needed|unjudged and nonempty reason required")
+    with conversation_state.state_lock(vault, harness, conversation_id) as p, core.mutation_lock(vault):
+        s = conversation_state.load_state(vault, p, harness, conversation_id)
+        review = next((r for r in reversed(s["reviews"])
+                       if r.get("through") == through and r.get("outcome") == "preserved"), None)
+        if review is None:
+            raise ValueError("no preserved review found for this snapshot")
+        space = s.get("space") or (f"{vault.scope}/{review['review_scope']}" if review.get("review_scope") else None)
+        if status == "updated":
+            memory = scope_memory.read(vault, None if conversation_capture.one_off(s) else s["session"], space)
+            if not isinstance(targets, list) or not targets or not all(
+                    isinstance(t, dict) and set(t) == {"text"} and isinstance(t.get("text"), str)
+                    and t["text"].strip() and t["text"] in memory["text"] for t in targets):
+                raise ValueError("scope_brief updated requires exact excerpts present in current scope_memory")
+            entry = {"status": "updated", "reason": reason.strip(), "scope": memory["scope"],
+                     "hash": memory["hash"], "targets": targets, "at": core.now_iso()}
+        else:
+            if targets:
+                raise ValueError(f"scope_brief {status} does not accept targets")
+            entry = {"status": status, "reason": reason.strip(), "scope": review.get("review_scope"),
+                     "at": core.now_iso()}
+        review["scope_brief"] = entry
+        conversation_state.save_state(p, s)
+        return entry
 
 
 def _review_state_locked(vault: Vault, s: dict, through: str) -> dict:

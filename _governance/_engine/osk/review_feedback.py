@@ -7,8 +7,7 @@ import time
 from collections import Counter
 from datetime import datetime
 
-from . import conversation_state, core, developer, epoch, harness, secrets, transcripts
-from .harness import activation
+from . import conversation_state, core, developer, display, epoch, harness, secrets, transcripts
 from .vault import Vault
 
 
@@ -59,7 +58,7 @@ def record(vault: Vault, s: dict, refs: list[str], repair: dict | None, human: s
         rows = developer.records(vault)
         if any(r["chat"] == chat and r["window"] == window for r in rows):
             return
-        app = activation.codex_app(vault, s["conversation_id"]) if s["harness"] == "codex" else s["harness"]
+        app = display.app_of(vault, s["harness"], s["conversation_id"])
         rows.append({"chat": chat, "window": window, "at": time.time(), "app": app or "codex",
                      "review_engine": epoch.loaded(), "route": route, "repair": bool(repair),
                      "through": review["through"], "number": len(s["reviews"]), "proof": _proof(s, review),

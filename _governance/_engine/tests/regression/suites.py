@@ -195,7 +195,7 @@ def test_release_workflow_subprocess():
 
 
 def test_architecture_subprocess():
-    """구조 규범(docs/CODE-STANDARD.md)의 실측이 기준선과 같다 — 위반이 늘어도, 줄이고 기준선을 낮추지
+    """구조 규범(public-docs/CODE-STANDARD.md)의 실측이 기준선과 같다 — 위반이 늘어도, 줄이고 기준선을 낮추지
     않아도 실패다. 엔진을 import하지 않는 `ast` 시험이라 엔진이 깨져 있어도 돈다."""
     _suite("구조 규범의 실측이 기준선과 같다", "test_architecture.py")
 
@@ -207,22 +207,24 @@ def test_surface_snapshot_subprocess():
 
 
 def test_vault_subprocess():
-    """저장소는 값이다(docs/CODE-STANDARD.md 4항) — 한 프로세스에서 임시 저장소 둘을 열어 폴더 이름과 대장
+    """저장소는 값이다(public-docs/CODE-STANDARD.md 4항) — 한 프로세스에서 임시 저장소 둘을 열어 폴더 이름과 대장
     자리가 서로 섞이지 않음을 본다. `osk.core`를 거치지 않는다."""
     _suite("저장소 값: 한 프로세스에서 연 임시 저장소 둘이 섞이지 않는다", "test_vault.py")
 
 
-GROWTH_SUITES = ("test_distillation.py", "test_node_rename.py", "test_surface_ergonomics.py", "test_hub_and_cluster_moves.py", "test_integration.py", "test_codex_forks.py", "test_integration_recovery.py", "test_growth.py", "test_person_synthesis.py", "test_growth_daily.py", "test_growth_status.py", "test_response_growth.py", "test_retrieval.py", "test_search_lexical.py", "test_organization.py", "test_hidden_raw.py", "test_migration_ledger.py", "test_raw_view.py", "test_space_layout.py", "test_update_review.py", "test_update_notice.py", "test_update_env.py", "test_mcp_process.py", "test_mcp_proxy.py", "test_harness.py", "test_cp949.py", "test_transcript_fixtures.py", "test_recall_shadow.py", "test_task_baseline.py", "test_setup.py", "test_services.py")
+GROWTH_SUITES = ("test_distillation.py", "test_node_rename.py", "test_surface_ergonomics.py", "test_hub_and_cluster_moves.py", "test_integration.py", "test_codex_forks.py", "test_integration_recovery.py", "test_growth.py", "test_person_synthesis.py", "test_growth_daily.py", "test_growth_status.py", "test_response_growth.py", "test_retrieval.py", "test_search_lexical.py", "test_organization.py", "test_hidden_raw.py", "test_migration_ledger.py", "test_raw_view.py", "test_space_layout.py", "test_update_review.py", "test_update_notice.py", "test_update_env.py", "test_mcp_process.py", "test_mcp_proxy.py", "test_harness.py", "test_opencode.py", "test_cp949.py", "test_transcript_fixtures.py", "test_turn_replay.py", "test_recall_shadow.py", "test_task_baseline.py", "test_setup.py", "test_services.py")
 
 
 def test_growth_loop_subprocesses():
     # The 72-case capture suite exceeds 180s on hosted Windows runners
     # while still progressing. Keep a finite budget for its durable I/O.
-    # The 77-case growth suite did the same (PR #327; about 110s on a dev machine).
     # The 67-case distillation child took 137s on Windows. Let its 240s timeout fire first.
-    slow_windows = ("test_integration.py", "test_growth.py", "test_distillation.py")
+    # The growth suite starts a process per case. The v7.0.1 release took 198s on Windows and 91s on
+    # macOS for 111 cases; the 152 cases of v7.1.0 take 1.5 times that, and a runner varies by 30%.
+    slow_windows = {"test_integration.py": 300, "test_distillation.py": 300, "test_growth.py": 600}
+    slow = {"test_growth.py": 300}
     for name in GROWTH_SUITES:
-        timeout = 300 if os.name == "nt" and name in slow_windows else 180
+        timeout = (slow_windows if os.name == "nt" else slow).get(name, 180)
         _suite(f"성장 경로 격리 수트: {name}", name, timeout=timeout)
 
 

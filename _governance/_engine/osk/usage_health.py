@@ -8,7 +8,7 @@ import subprocess
 from collections import Counter
 from pathlib import Path
 
-from . import conversation_capture, daemon_control, env_boot, placement, sync_status
+from . import conversation_capture, daemon_control, env_boot, placement, sync_status, transcripts
 from .harness.base import engine_dir, venv_python
 from .vault import Vault
 
@@ -44,7 +44,7 @@ def _growth(vault: Vault, now: float, queue=None) -> dict:
         counts["pending_turns"] += len(refs)
         counts["eligible_turns"] += eligible
         counts["eligible_chats"] += bool(eligible)
-        if source and now - Path(source).stat().st_mtime >= 7 * DAY:
+        if source and now - transcripts.changed_at(source, name, s["conversation_id"]) >= 7 * DAY:
             counts["idle_week"] += 1
         failed = (s.get("response_growth") or {}).get("failed") or {}
         counts["repeated_failures"] += bool(refs and failed.get("count", 0) >= 2)
@@ -52,10 +52,15 @@ def _growth(vault: Vault, now: float, queue=None) -> dict:
         counts["reviewed_chats"] += bool(s["reviews"])
         for r in s["reviews"]:
             outcome = r["outcome"]
-            if outcome not in ("no_value", "deferred", "summary", "preserved"):
+            if outcome == "summary":
+                outcome = "scope_brief"
+            if outcome not in ("no_value", "deferred", "scope_brief", "preserved"):
                 raise ValueError("unknown review outcome")
             counts[outcome] += 1
             if outcome == "preserved":
+                sb = r.get("scope_brief")
+                if isinstance(sb, dict) and sb.get("status") in ("updated", "not_needed", "unjudged"):
+                    counts[f"preserved_brief_{sb['status']}"] += 1
                 if not r.get("receipts"):
                     counts["unknown_writes"] += 1
                 for rec in r.get("receipts", []):
@@ -71,8 +76,9 @@ def _growth(vault: Vault, now: float, queue=None) -> dict:
                         counts["unknown_writes"] += 1
     for name, counts in apps.items():
         counts["create_or_update"] = len(writes.get(name, ()))
-        for field in ("no_value", "deferred", "summary", "preserved", "already_covered", "unknown_writes",
-                      "idle_week", "created", "updated"):
+        for field in ("no_value", "deferred", "scope_brief", "preserved", "already_covered", "unknown_writes",
+                      "idle_week", "created", "updated",
+                      "preserved_brief_updated", "preserved_brief_not_needed", "preserved_brief_unjudged"):
             counts.setdefault(field, 0)
     return {"state": "observed" if apps or legacy else "unobserved", "apps": apps,
             "legacy_eligible_turns": legacy,

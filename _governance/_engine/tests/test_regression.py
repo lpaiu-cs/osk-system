@@ -88,7 +88,8 @@ from regression.session_keys import (
     test_session_key_repo_identity
 )
 from regression.scope_memory import (
-    test_cadence_hook, test_scope_memory, test_scope_memory_cli, test_scope_memory_edits, test_scope_recovery_handoff,
+    test_cadence_hook, test_rename_rewrites_scope_memory_links_not_backlinks, test_scope_memory,
+    test_scope_memory_cli, test_scope_memory_edits, test_scope_recovery_handoff,
     test_workbench_state_not_evidence
 )
 from regression.evictions import test_eviction_preservation_mcp, test_evictions
@@ -201,7 +202,8 @@ if __name__ == "__main__":
                test_raw_binding_confines_scope, test_raw_replay_rejected,
                test_scope_memory, test_workbench_state_not_evidence,
                test_scope_memory_edits, test_cadence_hook, test_scope_recovery_handoff,
-               test_scope_memory_cli, test_new_cluster_two_phase,
+               test_scope_memory_cli, test_rename_rewrites_scope_memory_links_not_backlinks,
+               test_new_cluster_two_phase,
                test_ephemeral_session_key, test_session_key_repo_identity,
                test_session_key_identity_ignores_checkout,
                test_derived_session_key_is_stable,

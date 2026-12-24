@@ -1181,6 +1181,34 @@ def _apply_planned_backlinks(vault: Vault, idx, plan: dict, dst: Path, *,
     return rewritten, unrewritten, regions, mechanical
 
 
+def _rewrite_scope_memories(vault: Vault, dst: Path, plan: dict) -> list[str]:
+    """노드·허브 개명 시 `_scope_memory/*.md` 안의 `[[제목]]` 링크도 자동 갱신한다(노드 백링크로 집계하지 않음).
+    새 제목이 길어 1,500자를 일시 초과하더라도 노드 개명을 막지 않으며, 다음 `scope_memory` 편집에서 정리된다."""
+    sdir = scope_memory.sm_dir(vault)
+    if not sdir.is_dir():
+        return []
+    old_stem, old_rel, old_real = plan["old_stem"], plan["old_path"], Path(plan["old_real"])
+    dup_rem = bool(plan.get("dup_stem_remaining"))
+    dst_kind = placement.space_of(vault, dst)
+    own_scope = dst_kind[1] if dst_kind[0] == "scope" and len(dst_kind) > 1 else None
+    child_rules = _rules_from_dicts(plan.get("child_path_rules"))
+    updated: list[str] = []
+    for sm_p in sorted(sdir.glob("*.md")):
+        try:
+            raw_text = sm_p.read_bytes().decode("utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        path_only = dup_rem and sm_p.stem != own_scope
+        rules = [(old_stem, old_real, old_rel, dst.stem, path_only), *child_rules]
+        new_text, hit = _rewrite_text_rules(raw_text, vault, rules)
+        if not hit:
+            continue
+        canon = scope_memory.canon(new_text)
+        nodefile.write_file(sm_p, (canon + "\n").encode("utf-8") if canon else b"")
+        updated.append(sm_p.stem)
+    return updated
+
+
 def _finish_rename_plan(vault: Vault, idx, plan: dict, *, seen: dict | None = None,
                         resuming: bool = False) -> dict:
     old_stem, old_rel, old_real = plan["old_stem"], plan["old_path"], Path(plan["old_real"])
@@ -1188,6 +1216,7 @@ def _finish_rename_plan(vault: Vault, idx, plan: dict, *, seen: dict | None = No
     assert dst is not None
     rewritten_refs, unrewritten_refs, affected_regions, mechanical = _apply_planned_backlinks(
         vault, idx, plan, dst, resuming=resuming)
+    rewritten_sm = _rewrite_scope_memories(vault, dst, plan)
     target_info = plan.get("target")
     if isinstance(target_info, dict) and target_info.get("old_text") and target_info.get("new_text"):
         t_rec = _mech_record(vault, dst, target_info["old_text"].encode("utf-8"),
@@ -1207,6 +1236,8 @@ def _finish_rename_plan(vault: Vault, idx, plan: dict, *, seen: dict | None = No
         lambda s: _rewrite_text_rules(s, vault, all_rules),
         extra_moved=extra_moved or None)
     out: dict = {"renamed_from": old_stem, "rewritten_refs": sorted(set(rewritten_refs))}
+    if rewritten_sm:
+        out["rewritten_scope_memories"] = sorted(set(rewritten_sm))
     if unrewritten_refs:
         out["unrewritten_refs"] = sorted(unrewritten_refs, key=lambda r: (r["path"], r["reason"]))
     if affected_regions:

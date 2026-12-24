@@ -242,7 +242,7 @@ def notes_url(vault: Vault, version: str) -> str | None:
 def _how(vault: Vault, latest: str) -> str:
     notes = notes_url(vault, latest)
     read = (f"First, read the release notes ({notes}) and the upgrade guide for that release "
-            "(`docs/UPGRADING.md`) — even minor releases can include post-update steps. " if notes else "")
+            "(`public-docs/UPGRADING.md`) — even minor releases can include post-update steps. " if notes else "")
     return (f"Update only at the user's request. {read}If this vault is used on multiple devices, update it "
             "on just one. If another device has already updated the vault, this notice will disappear after "
             "sync. In that case, check this device’s environment and the sync daemon. "
@@ -255,7 +255,7 @@ def _how(vault: Vault, latest: str) -> str:
             "(exit 2), explain the changes and get the user's explicit approval before retrying. "
             "After applying, check restart_required. A pending worker reload runs on the next MCP request. "
             "For follow-up steps (requirements, commit, and other devices), see the Update section in this "
-            f"vault's `{vault.root / 'docs' / 'OPERATE-AGENT.md'}`.")
+            f"vault's `{vault.root / 'public-docs' / 'OPERATE-AGENT.md'}`.")
 
 
 def session_notice(vault: Vault, screen: bool = True) -> tuple[str, str]:

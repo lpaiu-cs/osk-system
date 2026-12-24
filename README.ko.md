@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/readme/hero.svg" alt="osk-system — 쌓이는 세션이 지식이 되도록" width="100%">
+  <img src="public-docs/assets/readme/hero.svg" alt="osk-system — 쌓이는 세션이 지식이 되도록" width="100%">
 </p>
 
 <p align="center">
@@ -40,7 +40,7 @@
 
 | 사용 환경 | OSK가 대화를 자동으로 추적하나요? |
 |---|---|
-| Antigravity, Claude Code(CLI·데스크톱 Code 탭), 대화형 Codex CLI, Kiro IDE | 각 앱에서 훅을 설정하고 확인하면 추적합니다. |
+| Antigravity, Claude Code(CLI·데스크톱 Code 탭), 대화형 Codex CLI, Kiro IDE, OpenCode 2 | 각 앱에서 훅을 설정하고 확인하면 추적합니다. |
 | Codex Desktop | 추적합니다. 대화가 끝난 뒤 검토하려면 정기 실행을 별도로 설정해야 합니다. |
 | Gemini 웹·모바일 앱과 Gemini Tasks, ChatGPT 웹·모바일 앱, Claude 일반 채팅 | 자동 추적을 지원하지 않습니다. |
 | MCP 도구만 연결한 앱 | 직접 요청한 검색·저장은 가능하지만 대화를 자동으로 추적하지 않습니다. |
@@ -48,12 +48,12 @@
 **2. 지원 앱에 아래 한 줄을 붙여 넣으세요.** 에이전트가 기기 환경을 확인하고 설치 계획을 보여 준 뒤 동의를 받습니다.
 
 ```text
-https://raw.githubusercontent.com/lpaiu-cs/osk-system/main/docs/INSTALL-AGENT.md 를 읽고 이 기기에 osk-system을 설치해 줘. Git 설정은 해당 폴더에서만 바꾸고 동기화는 내가 요청할 때만 켜 줘.
+https://raw.githubusercontent.com/lpaiu-cs/osk-system/main/public-docs/INSTALL-AGENT.md 를 읽고 이 기기에 osk-system을 설치해 줘. Git 설정은 해당 폴더에서만 바꾸고 동기화는 내가 요청할 때만 켜 줘.
 ```
 
-직접 설치하려면 [공식 v7.0.1 설치용 ZIP](https://github.com/lpaiu-cs/osk-system/releases/download/v7.0.1/osk-system-v7.0.1.zip)을 받아 [1단계](docs/GETTING-STARTED.ko.md#1단계-vault-만들기)를 따르세요. GitHub의 **Code → Download ZIP**은 개발용 소스 묶음입니다.
+직접 설치하려면 [공식 v7.1.0 설치용 ZIP](https://github.com/lpaiu-cs/osk-system/releases/download/v7.1.0/osk-system-v7.1.0.zip)을 받아 [1단계](public-docs/GETTING-STARTED.ko.md#1단계-vault-만들기)를 따르세요. GitHub의 **Code → Download ZIP**은 개발용 소스 묶음입니다.
 
-**3. 첫 작업 폴더를 여세요.** 새 대화에 **osk 활성화 확인**을 첫 메시지로 보내세요. 답변이 끝나면 **“OSK 지금 잘 돼?”**라고 물어보세요. 에이전트가 [연결을 확인](docs/INSTALL-AGENT.md#8-check-the-connection)합니다. [30초 자가 점검](docs/GETTING-STARTED.ko.md#30초-자가-점검)
+**3. 첫 작업 폴더를 여세요.** 새 대화에 **osk 활성화 확인**을 첫 메시지로 보내세요. 답변이 끝나면 **“OSK 지금 잘 돼?”**라고 물어보세요. 에이전트가 [연결을 확인](public-docs/INSTALL-AGENT.md#8-check-the-connection)합니다. [30초 자가 점검](public-docs/GETTING-STARTED.ko.md#30초-자가-점검)
 
 ## 왜 만들었나
 
@@ -67,14 +67,14 @@ https://raw.githubusercontent.com/lpaiu-cs/osk-system/main/docs/INSTALL-AGENT.md
 > 이후의 이해·판단·감사·작업에 다시 작동시키는 system이다.
 
 <p align="center">
-  <a href="docs/assets/readme/obsidian-graph.png"><img src="docs/assets/readme/obsidian-graph.png" alt="실제 osk-system 보관함의 Obsidian 전체 그래프: 초록색과 보라색 지식 노드들이 군집을 이루며 연결된 모습" width="680"></a>
+  <a href="public-docs/assets/readme/obsidian-graph.png"><img src="public-docs/assets/readme/obsidian-graph.png" alt="실제 osk-system 보관함의 Obsidian 전체 그래프: 초록색과 보라색 지식 노드들이 군집을 이루며 연결된 모습" width="680"></a>
   <br>
   <sub>지식이 자란 실제 보관함의 Obsidian 그래프 예시 이미지.</sub>
 </p>
 
 ## 시작하기
 
-설치와 [연결 점검](docs/INSTALL-AGENT.md#8-check-the-connection)을 마치면 평소처럼 에이전트와 일하면 된다.
+설치와 [연결 점검](public-docs/INSTALL-AGENT.md#8-check-the-connection)을 마치면 평소처럼 에이전트와 일하면 된다.
 
 **“OSK 사용 현황 보여 줘”**라고 물으면 이 기기에서 사용하는 앱별 연결 상태와 남은 작업을 한 번에 볼 수 있다. `fork 연결 안 됨`은 대화를 추적하지만 백그라운드 자동 정리가 준비되지 않았다는 뜻이다.
 
@@ -128,7 +128,7 @@ derived-from: "[[주문 데이터 백업 시간]]"
 
 `derived-from`은 결정과 근거를 잇는다. 백업이 새벽 1시 반에 끝나도록 바뀌어 `주문 데이터 백업 시간` 노트를 고치면, OSK는 `매출 집계 시작 시각`을 재검토 목록에 올린다. 기존 결정은 그대로 남는다.
 
-[![Obsidian에서 노트와 그 노트에 연결된 문서를 나란히 열어 본 모습](docs/assets/readme/obsidian-note-local-graph.png)](docs/assets/readme/obsidian-note-local-graph.png)
+[![Obsidian에서 노트와 그 노트에 연결된 문서를 나란히 열어 본 모습](public-docs/assets/readme/obsidian-note-local-graph.png)](public-docs/assets/readme/obsidian-note-local-graph.png)
 
 *실제 보관함에서 노트와 주변 문서를 함께 읽는 모습이다. 파일은 일반 텍스트 편집기로도 열 수 있다.*
 
@@ -140,7 +140,7 @@ derived-from: "[[주문 데이터 백업 시간]]"
 | **Domain** · `00_Domain/` | 여러 프로젝트에 적용할 수 있는 장애 진단법과 재발 방지 원칙 |
 | **Person** · `00_Person/` | 사용자의 기록과 선호, 에이전트에게 맡긴 일과 그 조건 |
 
-**v7부터** 대화 검토는 한 번 겪은 일도 기억할 수 있고, 주기 검토는 여러 경험을 연결해 사용자가 무엇을 원하는지 추론합니다. 이 글도 보관함과 함께 동기화됩니다. “나에 대해 뭘 기억해? 근거도 보여 줘”라고 물어보세요. [잘못된 기억을 고치거나 사용자상 검토를 멈추는 방법](docs/UPGRADING.ko.md)
+**v7부터** 대화 검토는 한 번 겪은 일도 기억할 수 있고, 주기 검토는 여러 경험을 연결해 사용자가 무엇을 원하는지 추론합니다. 이 글도 보관함과 함께 동기화됩니다. “나에 대해 뭘 기억해? 근거도 보여 줘”라고 물어보세요. [잘못된 기억을 고치거나 사용자상 검토를 멈추는 방법](public-docs/UPGRADING.ko.md)
 
 ## Governance
 
@@ -162,7 +162,7 @@ derived-from: "[[주문 데이터 백업 시간]]"
 
 정식 릴리스는 `release.json`에 파일별 해시를 기록한다. 사용자가 갱신을 요청하면 먼저 변경 내역을 보여 주고, 다시 확인받은 뒤에 적용한다.
 
-[시작 안내서](docs/GETTING-STARTED.ko.md) · [설치와 설정](docs/SETUP.md) · [에이전트로 점검하기](docs/OPERATE-AGENT.md) · [판 올리기](docs/UPGRADING.ko.md) · [파일 형식](docs/FORMAT.md)
+[시작 안내서](public-docs/GETTING-STARTED.ko.md) · [설치와 설정](public-docs/SETUP.md) · [에이전트로 점검하기](public-docs/OPERATE-AGENT.md) · [판 올리기](public-docs/UPGRADING.ko.md) · [파일 형식](public-docs/FORMAT.md)
 
 ## 지원 하네스와 기술 스택
 
@@ -171,26 +171,27 @@ derived-from: "[[주문 데이터 백업 시간]]"
 | 사용 환경 | 등급 | 대화 검토 방식 |
 |---|---|---|
 | Claude Code (CLI · 데스크톱 Code 탭) | **A** | 구독 로그인 등 실행 조건을 충족하면 최종 답변 9회마다 부모 KV 캐시를 승계하는 백그라운드 fork로 검토한다. |
-| 대화형 Codex CLI (`codex-cli`) | **A** | 같은 주기에 `codex exec fork --ephemeral`로 부모 KV 캐시를 승계하는 백그라운드 fork로 검토한다(캐시 승계를 위해 `--ephemeral` 필수, 종료 후 세션 재개 불가). |
+| 대화형 Codex CLI (`codex-cli`) | **A** | 같은 주기에 `codex exec fork`로 백그라운드에서 검토한다. 후속 질문을 한 번 보내려고 fork의 세션을 남기므로 부모 KV 캐시를 이어받지 못할 수 있다([#588](https://github.com/lpaiu-cs/osk-system/issues/588)). |
 | Antigravity | **B** | `agy`를 쓸 수 있으면 같은 주기에 부모 KV 캐시를 승계하지 않는 독립된 새 세션에서 검토한다. |
 | Kiro | **B** | 백그라운드 fork가 없다. 현재 대화에서 사용자 입력 9회째에 검토를 요청하고, 미검토분이 남으면 15회째에 다시 알린다. |
+| OpenCode 2 | **B** | Kiro처럼 현재 대화에서 검토를 요청한다. 설치하면 훅을 부르는 플러그인을 더한다. OpenCode 1은 지원하지 않는다. |
 | Codex Desktop (`codex-desktop`) | **C** | 앱 전용 도구 접두부(`codex_app`) 차이로 CLI fork의 부모 KV 캐시 승계가 불가능해(`DESKTOP_OFF`) 백그라운드 fork와 세션 내 검토를 모두 끈다. 별도로 정기 실행을 설정하면 대화가 끝난 뒤 검토한다. |
 
-Claude Code, 대화형 Codex CLI, Antigravity에서 백그라운드 실행 조건이 맞지 않으면 Kiro처럼 현재 대화에서 검토를 요청한다. 대화 검토를 명시적으로 끈 경우에는 두 방식 모두 동작하지 않는다.
+Claude Code, 대화형 Codex CLI, Antigravity에서 백그라운드 실행 조건이 맞지 않으면 Kiro와 OpenCode처럼 현재 대화에서 검토를 요청한다. 대화 검토를 명시적으로 끈 경우에는 두 방식 모두 동작하지 않는다.
 
 설치에는 Python 3.11 이상과 Git이 필요하다. 검색은 기본으로 로컬 어휘 색인(BM25)을 쓰고, 선택적으로 Ollama와 `bge-m3`를 연결해 의미 검색을 더할 수 있다.
 
 ## 사용 전에 알아둘 점
 
-> **공개 베타** — 관리자가 Windows 11에서 매일 쓰고 있습니다. 정식 릴리스는 Windows·Linux·macOS에서 모두 CI를 통과해야 합니다. [macOS 검증 범위와 결과](docs/OPERATING.md#macos-verification)도 확인할 수 있습니다.
+> **공개 베타** — 관리자가 Windows 11에서 매일 쓰고 있습니다. 정식 릴리스는 Windows·Linux·macOS에서 모두 CI를 통과해야 합니다. [macOS 검증 범위와 결과](public-docs/OPERATING.md#macos-verification)도 확인할 수 있습니다.
 
-- **백업** — 기기를 잃으면 보관함과 그 안의 Git 이력도 함께 잃을 수 있다. 갱신 전에 다른 곳에 사본을 보관한다. [Git 동기화](docs/GETTING-STARTED.ko.md#선택-git으로-vault-동기화하기)는 선택 사항이며 여러 기기에서 쓰려면 개인 비공개 원격 저장소가 필요하다.
-- **대화 검토** — 자동 포착에는 훅이 필요하고 백그라운드 검토에는 구독 사용량이 든다. 에이전트가 다시 쓸 만한 내용을 찾았을 때만 기록한다. [검토 방식과 실행 조건](docs/response-growth.md)
+- **백업** — 기기를 잃으면 보관함과 그 안의 Git 이력도 함께 잃을 수 있다. 갱신 전에 다른 곳에 사본을 보관한다. [Git 동기화](public-docs/GETTING-STARTED.ko.md#선택-git으로-vault-동기화하기)는 선택 사항이며 여러 기기에서 쓰려면 개인 비공개 원격 저장소가 필요하다.
+- **대화 검토** — 자동 포착에는 훅이 필요하고 백그라운드 검토에는 구독 사용량이 든다. 에이전트가 다시 쓸 만한 내용을 찾았을 때만 기록한다. [검토 방식과 실행 조건](public-docs/response-growth.md)
 - **재검토 범위** — OSK는 근거로 연결한 노트의 변경을 추적한다. 실제 서버 설정이 바뀌었는지는 별도로 확인해야 한다.
 - **동기화** — 인용한 대화도 동기화될 수 있다. 노트에 비밀값을 적지 말고 본인의 비공개 Git 저장소를 사용한다.
 
 ## 벤치마크와 실측 근거
 
-[자체 실험과 재현 방법](benchmarks/README.md) · [검색 속도 측정](docs/performance-index.md)
+[자체 실험과 재현 방법](benchmarks/README.md) · [검색 속도 측정](public-docs/performance-index.md)
 
-[로드맵](docs/v6-roadmap.md) · [릴리스](https://github.com/lpaiu-cs/osk-system/releases) · [MIT 라이선스](LICENSE)
+[로드맵](public-docs/v6-roadmap.md) · [릴리스](https://github.com/lpaiu-cs/osk-system/releases) · [MIT 라이선스](LICENSE)

@@ -610,6 +610,8 @@ print(json.dumps({'record': st['record'], 'refs': st['pending_refs'], 'appended'
             conversation_cite.cite(VAULT, f"claude/{sid0}", turn="n-0")
 
     def test_turn_dates_across_codex_antigravity_and_kiro(self):
+        # A citation header can name a harness this engine does not know. Its date stays unknown.
+        self.assertEqual(conversation_capture.turn_dates("other-host", self.sid, None, {"turn-1"}), {})
         # Codex UUIDv7 (UTC 2025-10-14T16:00:00Z -> KST 2025-10-15) and non-UUIDv7 with row timestamp.
         sid_c = self.sid + "-cxdate"
         uuidv7 = "0199e3c4-5c00-7000-8000-000000000001"

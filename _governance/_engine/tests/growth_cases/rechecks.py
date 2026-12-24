@@ -2,7 +2,7 @@
 
 `tests/test_growth.py`의 `GrowthTests`가 이 클래스를 이어받아 한 클래스로 돈다. 따로 돌리는 파일이 아니다."""
 
-from growth_cases.support import UPGRADE_CARRY, UPGRADE_NO_PAIR
+from growth_cases.support import CHAIN, GATE, LOOP, UPGRADE_CARRY, UPGRADE_NO_PAIR
 
 
 class RecheckCases:
@@ -143,44 +143,576 @@ class RecheckCases:
                    'last': {'at': '2026-10-09T09:00:02+09:00', 'state': 'incomplete'}}
             with patch.object(growth_ledger, 'daily_status', return_value=ran):
                 text = hook._recheck_note(VAULT, Rechecks)
-            assert 'latest scheduled run (' in text and 'rechecks unfinished' in text, text
+            assert 'latest scheduled run (' in text and 'rechecks unfinished' in text and 'except loops' in text, text
             assert 'no scheduled run' not in text and 'SETUP' not in text, text
             with patch.object(growth_ledger, 'daily_status', return_value={'ran': False, 'active': False, 'last': None}):
                 text = hook._recheck_note(VAULT, Rechecks)
             assert 'no scheduled run' in text and 'SETUP' in text, text
+            # a loop waits for the scheduled run: the fork does not take it
+            assert 'Domain candidates and loops require a scheduled run' in text, text
         """)
 
-    def test_recheck_escalation_holds_a_second_correction_for_the_user(self):
+    def test_a_change_propagates_node_by_node_until_nothing_changes(self):
+        # Bylaws §7 2: a corrected node makes the nodes that cite it candidates in turn, however
+        # long the chain. A check that changes nothing ends it there. Nothing goes to the user.
         self.check_case("""
             from osk import rechecks
             node('A')
-            for title, body, basis in (('B', 'B relies on A.', 'A'), ('C', 'C relies on B.', 'B')):
-                assert write.create_node(VAULT, title, title, body, 'gpt-6-astra', space='00_Scope/W1',
-                                         edges={'derived-from': basis})['ok']
+            for title, basis in (('B', 'A'), ('C', 'B'), ('D', 'C'), ('E', 'D')):
+                assert write.create_node(VAULT, title, title, title + ' relies on ' + basis + '.', 'gpt-6-astra',
+                                         space='00_Scope/W1', edges={'derived-from': basis})['ok']
+            jobs = lambda: [(j['node'], j['loop']) for j in growth_plan.plan(VAULT, 3)['recheck_jobs']]
             write.update_node(VAULT, 'A', old_text='A reusable observation', new_text='A revised observation')
-            jobs = growth_plan.plan(VAULT, 3)['recheck_jobs']
-            assert [(j['node'], j['cascade'], j['next']) for j in jobs] == [('B', False, ['C'])], jobs
-            # the agent's own correction of B is autonomous; C's recheck is then a cascade
-            write.update_node(VAULT, 'B', old_text='B relies on A.', new_text='B relies on revised A.',
-                              rechecked=['A'])
+            for title, basis in (('B', 'A'), ('C', 'B'), ('D', 'C')):
+                assert jobs() == [(title, [])], (title, jobs())
+                write.update_node(VAULT, title, old_text=title + ' relies on', new_text=title + ' now relies on', rechecked=[basis])
+            assert jobs() == [('E', [])], jobs()
+            assert 'loop' in growth.prompt(VAULT, growth_plan.plan(VAULT, 3))
+            write.update_node(VAULT, 'E', rechecked=['D'])
+            assert not jobs(), jobs()
+            assert not rechecks.report(VAULT, graph.Index(VAULT)), rechecks.report(VAULT, graph.Index(VAULT))
+        """)
+
+    def test_an_unchanged_check_ends_the_propagation(self):
+        self.check_case("""
+            node('A')
+            for title, basis in (('B', 'A'), ('C', 'B')):
+                assert write.create_node(VAULT, title, title, title + ' relies on ' + basis + '.', 'gpt-6-astra',
+                                         space='00_Scope/W1', edges={'derived-from': basis})['ok']
+            write.update_node(VAULT, 'A', old_text='A reusable observation', new_text='A revised observation')
+            assert [j['node'] for j in growth_plan.plan(VAULT, 3)['recheck_jobs']] == ['B']
+            write.update_node(VAULT, 'B', rechecked=['A'])
+            assert not growth_plan.plan(VAULT, 3)['recheck_jobs'], 'an unchanged node propagated'
+        """)
+
+    def test_only_a_loop_the_daily_review_cannot_settle_reaches_the_user(self):
+        # A chain that returns to the node that started it is a loop. The daily review settles the
+        # whole loop; the user sees it only when the review gives it up.
+        self.check_case(LOOP + """
             planned = growth_plan.plan(VAULT, 3)
             jobs = planned['recheck_jobs']
-            assert [(j['node'], j['cascade']) for j in jobs] == [('C', True)], jobs
+            assert [(j['node'], j['loop']) for j in jobs] == [('A', ['A', 'B', 'C'])], jobs
+            assert not growth_plan._recheck_jobs(VAULT, graph.Index(VAULT), 'W1'), 'a conversation review took the loop'
+            assert not rechecks.report(VAULT, graph.Index(VAULT)).get('escalated'), 'a loop skipped the daily review'
             manifest = register({**planned, 'scope_jobs': []})   # as run() records it
             packet = {'osk_reviews': {'manifest': manifest['rid'], 'domain': [], 'scope': [],
-                      'recheck': [{'key': jobs[0]['key'], 'outcome': 'unchanged',
-                                   'reason': 'x', 'proposal': 'y'}]}}
+                      'recheck': [{'key': jobs[0]['key'], 'outcome': 'unchanged', 'reason': 'x', 'proposal': 'y'}]}}
             refused = growth_reviews.checkpoint(VAULT, packet)
             assert not refused['ok'] and any('only escalates' in e for e in refused['errors']), refused
-            assert growth_plan.recheck_status(VAULT, jobs[0], graph.Index(VAULT))['status'] != 'complete', 'a recheck review closed a check'
             packet['osk_reviews']['recheck'][0]['outcome'] = 'escalated'
             assert growth_reviews.checkpoint(VAULT, packet)['ok']
             assert growth_plan.recheck_status(VAULT, jobs[0], graph.Index(VAULT))['status'] == 'complete'
             assert not growth_plan.plan(VAULT, 3)['recheck_jobs'], 'an escalated check returned to the agent queue'
             held = rechecks.report(VAULT, graph.Index(VAULT)).get('escalated')
-            assert [h['node'] for h in held] == ['C'] and held[0]['proposal'] == 'y', held
-            write.update_node(VAULT, 'C', rechecked=['B'])   # the user's decision
+            assert [(h['node'], h['loop'], h['proposal']) for h in held] == [('A', ['A', 'B', 'C'], 'y')], held
+            write.update_node(VAULT, 'A', rechecked=['C'])   # the user's decision
             assert not rechecks.report(VAULT, graph.Index(VAULT)), rechecks.report(VAULT, graph.Index(VAULT))
+        """)
+
+    def test_a_loop_the_daily_review_settled_ends(self):
+        self.check_case(LOOP + """
+            # settled in one job: the correction and the check of the node after it
+            write.update_node(VAULT, 'A', old_text='A revised observation', new_text='A settled observation', rechecked=['C'])
+            write.update_node(VAULT, 'B', rechecked=['A'])
+            assert not rechecks.report(VAULT, graph.Index(VAULT)), 'a settled loop stayed open'
+            # a later change by the user starts a propagation of its own
+            write.update_node(VAULT, 'A', old_text='A settled observation', new_text='A newer observation')
+            assert [(j['node'], j['loop']) for j in growth_plan.plan(VAULT, 3)['recheck_jobs']] == [('B', [])]
+        """)
+
+    def test_a_loop_reaches_the_user_once_it_came_around_after_a_daily_run(self):
+        # Each run corrects its node and leaves the next one open. The loop stays with the daily review
+        # until the change has come all the way around after a run worked on it.
+        self.check_case(CHAIN + """
+            mk('A'); mk('B', 'A'); mk('C', 'B'); cite('A', 'C')
+            fix('A'); fix('B', 'A'); fix('C', 'B')
+            ring = ['A', 'B', 'C']
+            for title, basis in (('A', 'C'), ('B', 'A'), ('C', 'B')):
+                assert jobs() == [(title, basis, ring)] and not held() and not jobs('W1'), (jobs(), held())
+                daily((title, basis))
+            assert held() == [('A', 'C', ring)] and not jobs(), (jobs(), held())
+            assert rechecks.startup_counts(VAULT).held == 1
+            same('A', 'C')      # the user's decision
+            assert not rechecks.report(VAULT, graph.Index(VAULT))
+        """)
+
+    def test_a_decision_by_the_user_starts_a_propagation_of_its_own(self):
+        # The user corrected the node that was held. That is a change like any other: agents carry it on, and the
+        # user is asked again only when the daily review fails on the loop it makes.
+        self.check_case(CHAIN + """
+            mk('A'); mk('B', 'A'); mk('C', 'B'); cite('A', 'C')
+            fix('A'); fix('B', 'A'); fix('C', 'B')
+            ring, lap = ['A', 'B', 'C'], (('A', 'C'), ('B', 'A'), ('C', 'B'))
+            for title, basis in lap:
+                daily((title, basis))
+            for given_up in (False, True):
+                if given_up:        # this time the daily review leaves the loop as it is and escalates it
+                    assert jobs() == [('A', 'C', ring)], jobs()
+                    daily(report=('escalated', 'A'))
+                assert held() == [('A', 'C', ring)] and not jobs(), (jobs(), held())
+                fix('A', 'C')
+                assert core.ledger_read(rechecks.ledger_path(VAULT))[-1]['reason'] == rechecks.DECIDED
+                for title, basis in lap[1:]:
+                    assert jobs() == jobs('W1') == [(title, basis, [])] and not held(), (title, jobs(), held())
+                    fix(title, basis)
+            for title, basis in lap:
+                assert jobs() == [(title, basis, ring)] and not held(), (title, jobs(), held())
+                daily((title, basis))
+            assert held() == [('A', 'C', ring)] and not jobs(), (jobs(), held())
+        """)
+
+    def test_a_loop_no_daily_run_worked_on_stays_with_the_daily_review(self):
+        # Other sessions went around it. A run that failed did not work on it either.
+        self.check_case(CHAIN + """
+            mk('A'); mk('B', 'A'); cite('A', 'B')
+            fix('A'); fix('B', 'A')
+            failed = growth.run(VAULT, [sys.executable, '-c', 'raise SystemExit(3)'], queues=['recheck_jobs'], capture=False)
+            assert growth_ledger.run_failed(failed), failed
+            fix('A', 'B'); fix('B', 'A'); fix('A', 'B'); fix('B', 'A')
+            assert jobs() == [('A', 'B', ['A', 'B'])] and not held(), (jobs(), held())
+        """)
+
+    def test_a_returned_loop_is_judged_before_it_reaches_the_user(self):
+        # The thesis gate comes first. Every reader then says the same about the pair: closed when the change
+        # left the claim alone, held for the user when it did not or when there is no history to judge it by.
+        for result in ('unchanged', 'changed', 'no history'):
+            self.check_case(CHAIN + "            RESULT = '" + result + "'" + """
+            import subprocess
+            def git(*args):
+                subprocess.run(['git', '-C', str(VAULT.root), '-c', 'user.name=t', '-c', 'user.email=t@t', *args],
+                               check=True, capture_output=True)
+            mk('A'); mk('B', 'A'); cite('A', 'B')
+            fix('A'); fix('B', 'A'); daily(('A', 'B'))
+            git('init', '-q')
+            if RESULT != 'no history':
+                git('add', '-A'); git('commit', '-qm', 'the checked version of B')
+            for claim in rechecks.claim_candidates(VAULT)[0]:       # the change of A did alter its claim
+                rechecks.record_claim(VAULT, claim['target_key'], claim['from_states'], claim['target_state'], 'changed', 'r')
+            daily(('B', 'A'))
+            if RESULT != 'no history':
+                claim, = rechecks.claim_candidates(VAULT)[0]
+                assert not jobs() and not held() and rechecks.startup_counts(VAULT) == (0, 0, 1, 1), (jobs(), held())
+                rechecks.record_claim(VAULT, claim['target_key'], claim['from_states'], claim['target_state'], RESULT, 'reason')
+            idx = graph.Index(VAULT)
+            path, target = idx.locate('A')[0], idx.node(idx.locate('B')[0]).id
+            node = idx.node(path)
+            done = target in rechecks.complete_keys(VAULT, idx, path, node.meta)
+            status = growth_plan.recheck_status(VAULT, {'id': node.id, 'target_key': target, 'target': '[[B]]'}, idx)
+            assert not jobs(), jobs()
+            if RESULT == 'unchanged':
+                assert done and not rechecks.report(VAULT, idx) and status == {'status': 'complete'}, (done, status, held())
+                fix('B')        # the loop ended there: a later change by the user is a new one
+                assert not held() and rechecks.startup_counts(VAULT).held == 0, held()
+                claim, = rechecks.claim_candidates(VAULT)[0]
+                rechecks.record_claim(VAULT, claim['target_key'], claim['from_states'], claim['target_state'], 'changed', 'r')
+                assert jobs() == [('A', 'B', [])] and not held(), (jobs(), held())
+            else:
+                assert not done and held() == [('A', 'B', ['A', 'B'])] and status['reason'] == 'escalated to the user', (done, status, held())
+                assert rechecks.startup_counts(VAULT) == (1, 0, 0, 0), rechecks.startup_counts(VAULT)
+            """)
+
+    def test_a_damaged_recheck_ledger_keeps_what_the_user_was_asked(self):
+        self.check_case(CHAIN + """
+            mk('A'); mk('B', 'A'); cite('A', 'B')
+            fix('A'); fix('B', 'A'); daily(report=('escalated', 'A'))
+            assert held() == [('A', 'B', ['A', 'B'])], held()
+            with open(rechecks.ledger_path(VAULT), 'a', encoding='utf-8') as f:
+                f.write('{"kind": "comp')
+            assert [(h[0], h[1]) for h in held()] == [('A', 'B')], held()
+            assert not jobs(), 'a check could not be recorded'
+        """)
+
+    def test_loops_that_share_a_node_are_different_loops(self):
+        # B <-> A <-> D. The run settled A-B; the change then went to D and back to A for the first time.
+        self.check_case(CHAIN + """
+            mk('A'); mk('B', 'A'); mk('D', 'A'); cite('A', 'B', 'D')
+            fix('A'); fix('B', 'A')
+            assert ('A', 'B', ['A', 'B']) in jobs(), jobs()
+            daily(('A', 'B')); same('B', 'A')
+            fix('D', 'A')
+            assert jobs() == [('A', 'D', ['A', 'D'])] and not held(), (jobs(), held())
+            # the change goes on around A-D, then enters A-B again: that loop did come back
+            daily(('A', 'D')); same('D', 'A'); daily(('B', 'A'))
+            assert held() == [('A', 'B', ['A', 'B'])] and not jobs(), (jobs(), held())
+        """)
+
+    def test_every_path_around_a_loop_is_in_it(self):
+        # A -> B -> D and A -> C -> D, then D -> A.
+        self.check_case(CHAIN + """
+            mk('A'); mk('B', 'A'); mk('C', 'A'); mk('D', 'B', 'C'); cite('A', 'D')
+            fix('A'); fix('B', 'A'); fix('C', 'A'); fix('D', 'B', 'C')
+            assert jobs() == [('A', 'D', ['A', 'B', 'C', 'D'])], jobs()
+            daily(('A', 'D'))
+            # B is not on a path from C, so C's loop leaves it out
+            assert jobs() == [('B', 'A', ['A', 'B', 'D']), ('C', 'A', ['A', 'C', 'D'])] and not held(), (jobs(), held())
+            same('B', 'A'); same('C', 'A')
+            assert not rechecks.report(VAULT, graph.Index(VAULT))
+        """)
+
+    def test_a_loop_is_followed_through_heading_citations(self):
+        self.check_case(CHAIN + """
+            def rule(title, *bases):
+                mk(title, *bases, body='About ' + title + '.' + chr(10) * 2 + '## Rule' + chr(10) * 2 + title + ' holds.')
+            rule('A'); rule('B', 'A#Rule'); rule('C', 'B#Rule'); cite('A', 'C#Rule')
+            fix('A'); fix('B', 'A#Rule'); fix('C', 'B#Rule')
+            ring = ['A', 'B', 'C']
+            for title, basis in (('A', 'C#Rule'), ('B', 'A#Rule'), ('C', 'B#Rule')):
+                assert jobs() == [(title, basis, ring)] and not held(), (jobs(), held())
+                daily((title, basis))
+            assert held() == [('A', 'C#Rule', ring)] and not jobs(), (jobs(), held())
+        """)
+
+    def test_a_loop_whose_citations_were_cut_is_an_ordinary_recheck(self):
+        self.check_case(CHAIN + """
+            mk('A'); mk('B', 'A'); mk('C', 'B'); cite('A', 'C')
+            fix('A'); fix('B', 'A'); fix('C', 'B')
+            assert jobs() == [('A', 'C', ['A', 'B', 'C'])], jobs()
+            write.update_node(VAULT, 'C', remove_edges={'derived-from': 'B'})
+            assert jobs() == jobs('W1') == [('A', 'C', [])], jobs()
+        """)
+
+    def test_a_basis_named_along_is_not_what_changed_the_node(self):
+        # A run settled A-B. Later D changed, and the check of B named every basis it read.
+        self.check_case(CHAIN + """
+            mk('A'); mk('D'); mk('B', 'A', 'D'); cite('A', 'B')
+            fix('A'); fix('B', 'A'); daily(('A', 'B')); same('B', 'A')
+            fix('D'); fix('B', 'D', 'A')
+            idx = graph.Index(VAULT)
+            rows = {idx.by_id[r['target']][0].stem: r for r in core.ledger_read(rechecks.ledger_path(VAULT))[-2:]}
+            assert (rows['D']['result'], rows['A']['result']) == ('updated', 'unchanged'), rows
+            assert jobs() == [('A', 'B', [])] and not held(), (jobs(), held())
+            # an engine up to v7.0 marked both; A had not changed since its last check
+            core.ledger_append(rechecks.ledger_path(VAULT), {**{k: v for k, v in rows['A'].items() if k not in ('rid', 'parents', 'at')},
+                                                             'result': 'updated'})
+            assert jobs() == [('A', 'B', [])] and not held(), (jobs(), held())
+        """)
+
+    def test_a_restored_text_does_not_join_the_chain_that_wrote_it(self):
+        # The user puts back a text of B that a recheck once wrote and C has checked since. That is a new change.
+        # While B's own recheck is open, the edit leaves no record in the ledger.
+        for recheck_open in (False, True):
+            self.check_case(CHAIN + "            OPEN = " + str(recheck_open) + """
+            mk('A'); mk('B', 'A'); mk('C', 'B'); cite('A', 'C')
+            fix('A'); fix('B', 'A')
+            path = graph.Index(VAULT).locate('B')[0]
+            once = contract.parse(path).body
+            fix('A'); fix('B', 'A'); same('C', 'B')
+            if OPEN:
+                fix('A')
+            assert write.update_node(VAULT, 'B', body=once, expect_hash=core.sha256_file(path))['ok']
+            fix('C', 'B')
+            assert [j for j in jobs() if j[0] == 'A'] == [('A', 'C', [])], jobs()
+            """)
+
+    def test_a_loop_is_followed_through_every_edit_since_the_last_check(self):
+        # One correction may take several calls, and a node may be corrected again before the next check of it.
+        self.check_case(CHAIN + """
+            seen = {}       # what the session of a tool server remembers
+            def edit(title, *bases):
+                done = write.update_node(VAULT, title, old_text=title + ' ', new_text=title + ' e' + str(next(count)) + ' ',
+                                         rechecked=list(bases) or None, _seen=seen)
+                assert done['ok'], done
+            def close(title, *bases):
+                assert write.update_node(VAULT, title, rechecked=list(bases), _seen=seen)['rechecked']
+            mk('X'); mk('A'); mk('B', 'A'); mk('C', 'B', 'X'); cite('A', 'C')
+            ways = {'first call': lambda t, b: (edit(t, b), edit(t)), 'last call': lambda t, b: (edit(t), edit(t, b)),
+                    'both calls': lambda t, b: (edit(t, b), edit(t, b)), 'a call of its own': lambda t, b: (edit(t), edit(t), close(t, b))}
+            for name, way in ways.items():
+                fix('A'); way('B', 'A'); way('C', 'B')
+                assert jobs() == [('A', 'C', ['A', 'B', 'C'])], (name, jobs())
+                fix('X'); way('C', 'X')         # C changes once more, for another reason
+                assert jobs() == [('A', 'C', ['A', 'B', 'C'])], (name, jobs())
+                same('A', 'C')
+                assert not rechecks.report(VAULT, graph.Index(VAULT)), name
+            # an edit by another session does not turn a check that changed nothing into a correction
+            fix('A'); fix('B'); close('B', 'A'); fix('C', 'B')
+            assert jobs() == [('A', 'C', [])], jobs()
+        """)
+
+    def test_a_session_remembers_only_its_own_unfinished_correction(self):
+        self.check_case(CHAIN + """
+            def put(title, seen, *bases):
+                assert write.update_node(VAULT, title, old_text=title + ' ', new_text=title + ' p' + str(next(count)) + ' ',
+                                         rechecked=list(bases) or None, _seen=seen)['ok']
+            last = lambda: core.ledger_read(rechecks.ledger_path(VAULT))[-1]
+            mk('A'); mk('B', 'A'); mk('C', 'B'); cite('A', 'C')
+            # an answer to the user's question, given in two edits, is still the user's decision
+            fix('A'); fix('B', 'A'); fix('C', 'B'); daily(report=('escalated', 'A'))
+            session = {}
+            put('A', session); put('A', session, 'C')
+            assert (last()['result'], last().get('reason')) == ('updated', rechecks.DECIDED), last()
+            assert jobs() == [('B', 'A', [])], jobs()
+            # a session edited B; another one closed the pair; a later check by the first changed nothing
+            put('B', session); same('B', 'A')
+            fix('A')
+            assert write.update_node(VAULT, 'B', rechecked=['A'], _seen=session)['rechecked']
+            assert last()['result'] == 'unchanged', last()
+        """)
+
+    def test_judgements_that_disagree_do_not_end_a_loop(self):
+        self.check_case(CHAIN + """
+            mk('A'); mk('B', 'A'); cite('A', 'B')
+            idx = graph.Index(VAULT)
+            path = idx.locate('B')[0]
+            before = rechecks.state(path.read_bytes())
+            fix('A'); fix('B', 'A')
+            for result in ('unchanged', 'changed'):
+                rechecks.record_claim(VAULT, idx.node(path).id, [before], rechecks.state(path.read_bytes()), result, 'r')
+            assert jobs() == [('A', 'B', ['A', 'B'])], jobs()
+            # a malformed judgement is no judgement
+            core.ledger_append(rechecks.ledger_path(VAULT), {'kind': 'claim', 'target': idx.node(path).id, 'from_states': 7,
+                                                             'to_state': before, 'result': 'unchanged', 'reason': 'r'})
+            assert jobs() == [('A', 'B', ['A', 'B'])] and rechecks.startup_counts(VAULT).direct == 1, jobs()
+        """)
+
+    def test_only_a_change_of_the_evidence_can_bring_a_loop_back(self):
+        # A run settled the loop. Then A changed in another editor, and later cited B there without a record.
+        self.check_case(CHAIN + """
+            def outside(title, old, new):
+                path = graph.Index(VAULT).locate(title)[0]
+                text = path.read_text(encoding='utf-8')
+                assert text.count(old) == 1, (old, text)
+                path.write_text(text.replace(old, new), encoding='utf-8', newline=chr(10))
+            mk('A'); mk('B', 'A'); mk('C', 'B'); cite('A', 'C')
+            fix('A'); fix('B', 'A'); fix('C', 'B')
+            daily(('A', 'C'), ('B', 'A'), ('C', 'B')); same('A', 'C')
+            assert not rechecks.report(VAULT, graph.Index(VAULT))
+            outside('A', 'relies on its bases', 'relies on them')
+            assert jobs() == [('A', 'C', []), ('B', 'A', [])] and not held(), (jobs(), held())
+            same('A', 'C'); same('B', 'A')
+            outside('A', 'derived-from: "[[C]]"', 'derived-from: ["[[C]]", "[[B]]"]')
+            assert jobs() == [('A', 'B', [])] and not held(), (jobs(), held())
+        """)
+
+    def test_a_loop_the_worker_tried_and_gave_up_reaches_the_user(self):
+        # The worker corrected nodes of the loop, then reported that it could not settle it. The report holds the
+        # pair as the worker left it, with its proposal, in the run's own record too.
+        self.check_case(CHAIN + """
+            mk('A'); mk('B', 'A'); cite('A', 'B')
+            fix('A'); fix('B', 'A')
+            run = daily(('A', 'B'), ('B', 'A'), report=('escalated', 'A'))
+            assert held() == [('A', 'B', ['A', 'B'])] and not jobs(), (jobs(), held())
+            assert rechecks.report(VAULT, graph.Index(VAULT))['escalated'][0]['proposal'] == 'p'
+            assert [o['status'] for o in run['recheck_outcomes'].values()] == ['complete'], run['recheck_outcomes']
+        """)
+        # The same with a history, where the changed pair would first wait for the thesis gate.
+        self.check_case(CHAIN + """
+            import subprocess
+            def commit():
+                for args in (['init', '-q'], ['add', '-A'], ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'x']):
+                    subprocess.run(['git', '-C', str(VAULT.root), *args], check=True, capture_output=True)
+            mk('A'); mk('B', 'A'); cite('A', 'B')
+            fix('A'); fix('B', 'A'); commit()
+            daily(('B', 'A'), report=('escalated', 'A'))
+            assert held() == [('A', 'B', ['A', 'B'])] and not rechecks.claim_candidates(VAULT)[0], (jobs(), held())
+            assert rechecks.report(VAULT, graph.Index(VAULT))['escalated'][0]['proposal'] == 'p'
+        """)
+        # A deferral keeps the loop with the daily review only while the change does not come around.
+        self.check_case(CHAIN + """
+            mk('A'); mk('B', 'A'); cite('A', 'B')
+            fix('A'); fix('B', 'A')
+            daily(report=('deferred', 'A'))
+            assert jobs() == [('A', 'B', ['A', 'B'])] and not held(), (jobs(), held())
+            daily(('A', 'B'), ('B', 'A'), report=('deferred', 'A'))
+            assert held() == [('A', 'B', ['A', 'B'])] and not jobs(), (jobs(), held())
+        """)
+
+    def test_a_loop_survives_the_merge_of_two_devices(self):
+        # Device 1 carried the change around A-B-C, and later the user is asked. Device 2, on the older state, only
+        # checked C against D, or wrote an unrelated passage of A. It knew nothing of the corrections, whichever of
+        # the two wrote last and whichever block comes first in the merged ledger.
+        self.check_case(CHAIN + """
+            ledger, ring = rechecks.ledger_path(VAULT), ['A', 'B', 'C']
+            pad = chr(10) * 3
+            for title, bases in (('D', ()), ('A', ()), ('B', ['A']), ('C', ['B', 'D'])):
+                mk(title, *bases, body=title + ' relies on its bases.' + pad + 'Notes of ' + title + '.')
+            cite('A', 'C'); fix('D')
+            def device(start, work):
+                ledger.write_text(start[0], encoding='utf-8', newline=chr(10))
+                for path, data in start[1].items():
+                    path.write_bytes(data)
+                work()
+                return state()
+            state = lambda: (ledger.read_text(encoding='utf-8'), {p: p.read_bytes() for p in (VAULT.root / '00_Scope').rglob('*.md')})
+            def note():
+                assert write.update_node(VAULT, 'A', old_text='Notes of A.', new_text='More notes of A.')['ok']
+            base = state()
+            for asked, first in ((False, lambda: (fix('A'), fix('B', 'A'), fix('C', 'B'))),
+                                 (True, lambda: (daily(('A', 'C')), daily(('B', 'A')), daily(('C', 'B'))))):
+                for other in (lambda: same('C', 'D'), note):
+                    one = device(base, first)
+                    expect = (jobs(), held())
+                    two = device(base, other)
+                    news = [text[0][len(base[0]):] for text in (one, two)]
+                    bodies = {p: one[1][p] if one[1][p] != base[1][p] else two[1][p] for p in base[1]}
+                    if other is note:       # both changed A: the merge keeps both passages
+                        path = graph.Index(VAULT).locate('A')[0]
+                        bodies[path] = one[1][path].replace(b'Notes of A.', b'More notes of A.')
+                    for blocks in (news, news[::-1]):
+                        device((base[0] + ''.join(blocks), bodies), lambda: None)
+                        if asked:
+                            assert held() == [('A', 'C', ring)], (jobs(), held())
+                        else:
+                            assert ('A', 'C', ring) in jobs() and not held(), (jobs(), held())
+                base = device(base, lambda: (fix('A'), fix('B', 'A'), fix('C', 'B')))
+        """)
+
+    def test_a_run_is_told_by_its_place_in_the_recheck_ledger_not_by_a_clock(self):
+        # A synced device whose clock is ahead leaves every later record of the recheck ledger ahead as well.
+        self.check_case(CHAIN + """
+            from datetime import datetime, timedelta, timezone
+            mk('A'); mk('B', 'A'); cite('A', 'B')
+            path = rechecks.ledger_path(VAULT)
+            rows = core.ledger_read(path)
+            ms, seq = core.rid_parts(rows[-1]['rid'])
+            late = core._make_rid(ms + 3600_000, seq)
+            path.write_text(path.read_text(encoding='utf-8').replace(rows[-1]['rid'], late), encoding='utf-8')
+            fix('A'); fix('B', 'A')
+            daily(('A', 'B')); daily(('B', 'A'))
+            assert held() == [('A', 'B', ['A', 'B'])] and not jobs(), (jobs(), held())
+            fix('A', 'B'); fix('B', 'A'); daily(report=('escalated', 'A'))
+            assert held() == [('A', 'B', ['A', 'B'])] and not jobs(), (jobs(), held())
+        """)
+
+    def test_a_correction_the_user_rejects_reopens_the_loop(self):
+        # Rejecting a change in a protected region puts the approved text back and voids its check (Mechanism §4-1 1).
+        for by_the_run in (True, False):
+            self.check_case(CHAIN + "            DAILY = " + str(by_the_run) + """
+            from osk import approval_acts, approvals, region_tree
+            region = '00_Scope/W1'
+            mk('A'); mk('B', 'A'); mk('C', 'B'); cite('A', 'C')
+            fix('A'); fix('B', 'A'); fix('C', 'B')
+            approval_acts.protect(VAULT, region, 'review')
+            daily(('A', 'C')) if DAILY else fix('A', 'C')
+            assert not [j for j in jobs() if j[0] == 'A'], jobs()
+            approval_acts.revert(VAULT, region, approvals.approved_hash(VAULT, region),
+                                 region_tree.working_tree_hash(VAULT, region), 'no')
+            expect = ('A', 'C', ['A', 'B', 'C'])
+            assert (expect in held()) == DAILY and (expect in jobs()) != DAILY, (jobs(), held())
+            """)
+
+    def test_a_worker_that_never_closes_a_loop_does_not_keep_it_forever(self):
+        self.check_case(CHAIN + """
+            mk('A'); mk('B', 'A'); cite('A', 'B')
+            fix('A'); fix('B', 'A')
+            daily(('B', 'A'))       # it rewrites the other node and says nothing about its own
+            assert jobs() == [('A', 'B', ['A', 'B'])] and not held(), (jobs(), held())
+            daily(('B', 'A'))
+            assert held() == [('A', 'B', ['A', 'B'])] and not jobs(), (jobs(), held())
+        """)
+
+    def test_a_loop_is_found_when_the_first_change_was_outside_it(self):
+        # Mechanism §4-1 4: every changed node starts a propagation. X -> A -> B -> A is the loop
+        # of the propagation A started, though X changed first.
+        self.check_case("""
+            node('X')
+            for title, basis in (('A', 'X'), ('B', 'A')):
+                assert write.create_node(VAULT, title, title, title + ' relies on ' + basis + '.', 'gpt-6-astra',
+                                         space='00_Scope/W1', edges={'derived-from': basis})['ok']
+            write.update_node(VAULT, 'A', add_edges={'derived-from': 'B'})
+            write.update_node(VAULT, 'X', old_text='X reusable observation', new_text='X revised observation')
+            jobs = lambda: [(j['node'], j['target'], j['loop']) for j in growth_plan.plan(VAULT, 9)['recheck_jobs']]
+            for title, basis in (('A', 'X'), ('B', 'A')):
+                assert jobs() == [(title, '[[' + basis + ']]', [])], jobs()
+                write.update_node(VAULT, title, old_text=title + ' relies on', new_text=title + ' now relies on', rechecked=[basis])
+            assert jobs() == [('A', '[[B]]', ['A', 'B'])], jobs()
+        """)
+
+    def test_two_paths_to_one_node_are_not_a_loop(self):
+        # A -> B -> D and A -> C -> D, with two versions of A behind them.
+        self.check_case("""
+            node('A')
+            for title, bases in (('B', ['A']), ('C', ['A']), ('D', ['B', 'C']), ('E', ['D'])):
+                assert write.create_node(VAULT, title, title, title + ' relies on its bases.', 'gpt-6-astra',
+                                         space='00_Scope/W1', edges={'derived-from': bases})['ok']
+            fix = lambda title, bases: write.update_node(VAULT, title, old_text=title + ' ', new_text=title + ' now ', rechecked=bases)
+            jobs = lambda: sorted((j['node'], j['target'], j['loop']) for j in growth_plan.plan(VAULT, 9)['recheck_jobs'])
+            write.update_node(VAULT, 'A', old_text='A reusable observation', new_text='A revised observation')
+            fix('B', ['A'])
+            write.update_node(VAULT, 'A', old_text='A revised observation', new_text='A twice revised observation')
+            fix('C', ['A'])
+            write.update_node(VAULT, 'B', rechecked=['A'])
+            assert jobs() == [('D', '[[B]]', []), ('D', '[[C]]', [])], jobs()
+            fix('D', ['B', 'C'])
+            assert jobs() == [('E', '[[D]]', [])], jobs()
+        """)
+
+    def test_a_rename_inside_a_chain_does_not_invent_a_loop(self):
+        # B cites D too, and D cites C. Only A made B's version, so C -> D is not a return to B's past.
+        self.check_case("""
+            from osk import node_moves
+            node('A')
+            for title, bases in (('D', []), ('B', ['D', 'A']), ('C', ['B'])):
+                assert write.create_node(VAULT, title, title, title + ' relies on its bases, see [[A]].', 'gpt-6-astra',
+                                         space='00_Scope/W1', edges={'derived-from': bases} if bases else None)['ok']
+            write.update_node(VAULT, 'D', add_edges={'derived-from': 'C'})
+            write.update_node(VAULT, 'A', old_text='A reusable observation', new_text='A revised observation')
+            write.update_node(VAULT, 'B', old_text='B relies', new_text='B now relies', rechecked=['A'])
+            assert node_moves.rename_node(VAULT, 'A', 'A2')['ok']
+            write.update_node(VAULT, 'C', old_text='C relies', new_text='C now relies', rechecked=['B'])
+            jobs = [(j['node'], j['loop']) for j in growth_plan.plan(VAULT, 9)['recheck_jobs']]
+            assert jobs == [('D', [])], jobs
+        """)
+
+    def test_a_rename_carries_what_changed_a_node_not_what_it_was_checked_against(self):
+        # A changed B. D changed A after that, and B's check of the newer A changed nothing. Renaming A must
+        # not turn D into a cause of B.
+        self.check_case(CHAIN + """
+            mk('D'); mk('A', 'D'); mk('B', 'A', body='B relies on [[A]].'); mk('C', 'B'); cite('D', 'C')
+            fix('A'); fix('B', 'A'); fix('D'); fix('A', 'D'); same('B', 'A')
+            for old, new in (('A', 'A2'), ('A2', 'A3')):
+                assert node_moves.rename_node(VAULT, old, new)['ok']
+            fix('C', 'B')
+            assert jobs() == [('D', 'C', [])], jobs()
+        """)
+
+    def test_rows_an_earlier_engine_carried_over_do_not_invent_a_loop(self):
+        # Up to v7.0 a rename marked every basis of a corrected node as `updated`.
+        self.check_case(CHAIN + """
+            mk('D'); mk('A'); mk('B', 'D', 'A', body='B relies on [[A]].'); mk('C', 'B'); cite('D', 'C')
+            fix('A'); fix('B', 'A')
+            assert node_moves.rename_node(VAULT, 'A', 'A2')['ok']
+            idx = graph.Index(VAULT)
+            b, d = (idx.node(idx.locate(t)[0]) for t in ('B', 'D'))
+            for reason in (rechecks.CARRIED, '이어받음'):
+                core.ledger_append(rechecks.ledger_path(VAULT), rechecks._row(
+                    b.id, rechecks.state(b.path.read_bytes()), d.id, rechecks.state(d.path.read_bytes()), 'updated', reason))
+            fix('C', 'B')
+            assert jobs() == [('D', 'C', [])], jobs()
+            fix('D', 'C'); fix('B', 'D')      # and the real chain is still followed through the carried rows
+            assert jobs() == [('C', 'B', ['B', 'C', 'D'])], jobs()
+        """)
+
+    def test_an_escalation_from_the_earlier_rule_returns_to_the_agent(self):
+        # Before this rule any second correction went to the user. Such a record no longer holds a pair.
+        self.check_case("""
+            from osk import rechecks
+            node('A')
+            assert write.create_node(VAULT, 'B', 'B', 'B relies on A.', 'gpt-6-astra', space='00_Scope/W1',
+                                     edges={'derived-from': 'A'})['ok']
+            write.update_node(VAULT, 'A', old_text='A reusable observation', new_text='A revised observation')
+            planned = growth_plan.plan(VAULT, 3)
+            job = planned['recheck_jobs'][0]
+            manifest = register({**planned, 'scope_jobs': []})
+            packet = {'osk_reviews': {'manifest': manifest['rid'], 'domain': [], 'scope': [],
+                      'recheck': [{'key': job['key'], 'outcome': 'escalated', 'reason': 'x', 'proposal': 'y'}]}}
+            refused = growth_reviews.checkpoint(VAULT, packet)
+            assert not refused['ok'] and any('only a loop' in e for e in refused['errors']), refused
+            core.ledger_append(growth_ledger.ledger_path(VAULT), {'kind': 'recheck_review', 'manifest': manifest['rid'],
+                'key': job['key'], 'outcome': 'escalated', 'reason': 'x', 'proposal': 'y', 'node': job['node'],
+                'target': job['target'], 'node_state': job['node_state'], 'target_state': job['target_state']})
+            assert not rechecks.report(VAULT, graph.Index(VAULT)).get('escalated')
+            assert [j['node'] for j in growth_plan.plan(VAULT, 3)['recheck_jobs']] == ['B']
+        """)
+        # Even in a loop: under that rule no daily run was given the loop to settle.
+        self.check_case(CHAIN + """
+            mk('A'); mk('B', 'A'); cite('A', 'B')
+            fix('A'); fix('B', 'A'); daily(report=('escalated', 'A'))
+            assert held() and not jobs(), (jobs(), held())
+            path = growth_ledger.ledger_path(VAULT)
+            rows = [{k: v for k, v in r.items() if k != 'recheck_head'} for r in core.ledger_read(path)]
+            path.write_text(''.join(json.dumps(r, ensure_ascii=False) + chr(10) for r in rows), encoding='utf-8')
+            assert jobs() == [('A', 'B', ['A', 'B'])] and not held(), (jobs(), held())
         """)
 
     def test_recheck_deferral_keeps_the_pair_open_and_hands_its_reason_on(self):
@@ -211,11 +743,6 @@ class RecheckCases:
             write.update_node(VAULT, 'A', old_text='A revised observation', new_text='A twice revised observation')
             planned = growth_plan.plan(VAULT, 3)
             assert planned['recheck_jobs'][0]['previous_deferral']['state_changed'] is True, planned['recheck_jobs']
-            # an escalation still carries its proposal
-            manifest = register({**planned, 'scope_jobs': []})
-            refused = growth_reviews.checkpoint(VAULT, {'osk_reviews': {'manifest': manifest['rid'], 'domain': [], 'scope': [],
-                'recheck': [{'key': planned['recheck_jobs'][0]['key'], 'outcome': 'escalated', 'reason': 'x'}]}})
-            assert not refused['ok'] and any('invalid recheck review fields' in e for e in refused['errors']), refused
         """)
 
     def test_a_run_whose_only_open_jobs_are_rechecks_applies_its_final_packet(self):
@@ -268,9 +795,9 @@ class RecheckCases:
             assert [i['node'] for i in rechecks.candidates(VAULT, graph.Index(VAULT))[0]] == ['B']
         """)
 
-    def test_upgrade_keeps_escalations_and_cascades_recorded_before_the_evidence_rule(self):
+    def test_upgrade_keeps_escalations_and_origins_recorded_before_the_evidence_rule(self):
         # Records written before the 근거 section left the state measured it. While the content
-        # holds, a pending user review and a cascade must survive the upgrade (another session
+        # holds, a pending user review and what changed each node must survive the upgrade (another session
         # reproduced both being lost on 2026-10-07), and an edit of a 근거 section after the carry
         # must not drop them (#177).
         self.check_case(UPGRADE_CARRY.replace('V50_CARRY', 'False'))
@@ -278,7 +805,7 @@ class RecheckCases:
     def test_a_recheck_made_version_carries_when_no_pair_is_complete(self):
         self.check_case(UPGRADE_NO_PAIR)
 
-    def test_a_v5_0_carry_still_keeps_the_cascade_after_an_evidence_edit(self):
+    def test_a_v5_0_carry_still_keeps_the_origin_after_an_evidence_edit(self):
         # v5.0.x carried the completion as `unchanged` and left the user review as it was. While
         # the content holds, the next carry still marks the version a recheck made (#177).
         self.check_case(UPGRADE_CARRY.replace('V50_CARRY', 'True'))
@@ -757,21 +1284,20 @@ class RecheckCases:
             assert doctor.migrate(VAULT) == ({'ok': True, 'applied': []}, 0)
         """)
 
-    def test_recheck_cascade_keeps_node_identity_when_bodies_match(self):
+    def test_a_loop_keeps_node_identity_when_bodies_match(self):
         self.check_case("""
             from osk import rechecks
             node('A')
-            for title, body, basis in (('B', 'Old B.', 'A'), ('C', 'C relies on B.', 'B'),
-                                       ('X', 'Old X.', 'A'), ('Y', 'Y relies on X.', 'X')):
-                assert write.create_node(VAULT, title, title, body, 'gpt-6-astra', space='00_Scope/W1',
-                                         edges={'derived-from': basis})['ok']
+            for title in ('B', 'X'):
+                assert write.create_node(VAULT, title, title, 'Old ' + title + '.', 'gpt-6-astra', space='00_Scope/W1',
+                                         edges={'derived-from': 'A'})['ok']
+            write.update_node(VAULT, 'A', add_edges={'derived-from': ['B', 'X']})
             write.update_node(VAULT, 'A', old_text='A reusable observation', new_text='A revised observation')
             write.update_node(VAULT, 'B', old_text='Old B.', new_text='The same claim.',
                               rechecked=['A'])
             write.update_node(VAULT, 'X', old_text='Old X.', new_text='The same claim.')
-            cascades = {i['node']: i['cascade'] for i in rechecks.candidates(VAULT, graph.Index(VAULT))[0]}
-            assert cascades['C'] is True, cascades
-            assert cascades['Y'] is False, cascades
+            loops = {i['target']: i['loop'] for i in rechecks.candidates(VAULT, graph.Index(VAULT))[0] if i['node'] == 'A'}
+            assert loops == {'[[B]]': ['A', 'B'], '[[X]]': []}, loops
         """)
 
     def test_recheck_pick_rotates_by_attempts_in_a_fork_scope(self):
@@ -2330,7 +2856,7 @@ class RecheckCases:
             assert last['target_state'] == s1 and last['result'] == 'unchanged', last
         """)
 
-    def test_recheck_thesis_gate_preserves_existing_escalated_review_on_upgrade(self):
+    def test_recheck_thesis_gate_does_not_hide_an_escalated_review(self):
         self.check_case("""
             import subprocess
             from osk import rechecks
@@ -2344,12 +2870,14 @@ class RecheckCases:
             for title in ('B', 'C'):
                 assert write.create_node(VAULT, title, title, f'{title} relies on A.', 'gpt-6-astra',
                                          space='00_Scope/W1', edges={'derived-from': 'A'})['ok']
+            write.update_node(VAULT, 'A', add_edges={'derived-from': 'B'})   # A and B cite each other
             git('add', '-A')
             git('commit', '-m', 's0')
-            write.update_node(VAULT, 'A', old_text='Target claim s0.', new_text='Target claim s1.')
+            write.update_node(VAULT, 'B', old_text='B relies on A.', new_text='B still relies on A.')
+            write.update_node(VAULT, 'A', old_text='Target claim s0.', new_text='Target claim s1.', rechecked=['B'])
             git('add', '-A')
             git('commit', '-m', 's1')
-            # Simulate a pre-upgrade escalated review already persisted in growth.jsonl for (B, A).
+            # The daily review gave (B, A) up before C's claim is judged.
             idx = graph.Index(VAULT)
             aid = idx.node(idx.locate('A')[0]).id
             bid = idx.node(idx.locate('B')[0]).id
@@ -2361,7 +2889,8 @@ class RecheckCases:
             core.ledger_append(growth_ledger.ledger_path(VAULT), {
                 'kind': 'recheck_review', 'manifest': plan['rid'], 'key': f'recheck:{bid}:{aid}',
                 'outcome': 'escalated', 'reason': 'Needs user decision.', 'proposal': 'Update B to match s1.',
-                'node': 'B', 'target': '[[A]]', 'node_state': b_state, 'target_state': a_state})
+                'node': 'B', 'target': '[[A]]', 'node_state': b_state, 'target_state': a_state,
+                'recheck_head': rechecks.head(VAULT)})
             # B must stay in escalated user review; only C enters thesis-gate claim_candidates!
             ready = rechecks.candidates(VAULT, graph.Index(VAULT))[0]
             assert [i['node'] for i in ready] == ['B'] and 'escalated' in ready[0], ready
@@ -2380,10 +2909,170 @@ class RecheckCases:
             assert [h['node'] for h in rep2['escalated']] == ['B'] and 'claim_pending' not in rep2, rep2
             # Editing B without explicit rechecked=['A'] must NOT carry completion via C's unchanged claim!
             assert aid not in rechecks.complete_keys(VAULT, graph.Index(VAULT), idx.locate('B')[0], idx.node(idx.locate('B')[0]).meta)
-            write.update_node(VAULT, 'B', old_text='B relies on A.', new_text='B relies on A (unrelated note).')
+            write.update_node(VAULT, 'B', old_text='B still relies on A.', new_text='B still relies on A (unrelated note).')
             assert [i['node'] for i in rechecks.candidates(VAULT, graph.Index(VAULT))[0]] == ['B'], 'escalated pair vanished after unrelated edit'
             write.update_node(VAULT, 'B', rechecked=['A'])
+            write.update_node(VAULT, 'A', rechecked=['B'])
             assert not rechecks.report(VAULT, graph.Index(VAULT))
+        """)
+
+    def test_a_rename_keeps_the_pairs_the_thesis_gate_closed(self):
+        # A rename respells links in the citing node, in its evidence or in both. A pair that only a judgement had closed
+        # stays closed and keeps the state it was checked against, so another device can still judge the change otherwise.
+        self.check_case(GATE + """
+            from osk import approval_acts, approvals, region_tree
+            carry = rechecks.carry_mechanical_edits
+            def twice(*args):
+                carry(*args)
+                assert carry(*args) == 0, 'a rename that resumed after an interruption wrote its records again'
+            rechecks.carry_mechanical_edits = twice
+            see, rule = ' holds, see [[X]].', chr(10) * 2 + '## Rule' + chr(10) * 2
+            mk('X')
+            mk('A'); mk('B', 'A', body='B' + see)
+            mk('C', body='C' + see); mk('D', 'C')
+            mk('E', body='E' + see); mk('F', 'E', body='F' + see)
+            mk('G', body='About G.' + rule + 'G' + see); mk('H', 'G#Rule')
+            mk('I', body='I holds, see [[I]].'); mk('J', 'I')
+            commit()
+            for title in 'ACEGI':
+                fix(title)
+            judged = judge('unchanged')
+            assert len(judged) == 5 and found() == ([], []), found()
+            for old, new in (('X', 'X2'), ('I', 'I2'), ('X2', 'X')):
+                rename(old, new)
+                assert found() == ([], []), (new, found())
+            region = '00_Scope/W1'
+            approval_acts.protect(VAULT, region, 'review')
+            rename('X', 'X2')
+            approval_acts.revert(VAULT, region, approvals.approved_hash(VAULT, region),
+                                 region_tree.working_tree_hash(VAULT, region), 'no')
+            assert '[[X]]' in contract.parse(graph.Index(VAULT).locate('C')[0]).body and found() == ([], []), found()
+            rows = [r for r in core.ledger_read(rechecks.ledger_path(VAULT)) if r['kind'] == 'complete']
+            assert len({(r['node'], r['target_state']) for r in rows}) == 5, rows
+            another_device(judged)
+            assert found() == (['B', 'D', 'F', 'H', 'J'], []), found()
+        """)
+
+    def test_a_rename_leaves_an_open_pair_open(self):
+        # It closes nothing, and evidence that was judged to have changed its claim is not judged again.
+        self.check_case(GATE + """
+            see = ' holds, see [[X]].'
+            mk('X')
+            mk('A', body='A' + see); mk('B', 'A'); mk('C'); mk('D', 'C', body='D' + see)
+            mk('E', body='E' + see); mk('F', 'E'); mk('G'); mk('H', 'G', body='H' + see)
+            commit(); fix('A'); fix('C'); judge('changed'); fix('E'); fix('G')
+            assert found() == (['B', 'D'], ['F', 'H']), found()
+            rename('X', 'X2')
+            # a judgement closes a pair only while its citing node stands as checked: H goes straight to a recheck
+            assert found() == (['B', 'D', 'H'], ['F']), found()
+            judge('unchanged'); same('B', 'A'); same('D', 'C'); same('H', 'G')
+            assert found() == ([], []), found()
+        """)
+
+    def test_a_rename_neither_hides_nor_invents_a_loop(self):
+        # A and C cite each other. The user changed C, a recheck corrected A, and that is back at C.
+        start = GATE + """
+            mk('X'); mk('A'); mk('C', 'A', body='C relies on A, see [[X]].'); cite('A', 'C')
+            commit(); fix('C'); judge('changed'); fix('A', 'C'); commit()
+            judged = judge('unchanged')     # the correction left the claim of A alone, says this device
+            assert found() == ([], []), found()
+            """
+        # The pair was carried forward on the strength of that judgement. Once it is disputed, C never agreed with the new A.
+        for between in ("rename('X', 'X2')", "fix('C'); judge('unchanged')"):
+            self.check_case(start + between + """
+            another_device(judged)
+            assert jobs() == [('C', 'A', ['A', 'C'])], jobs()
+            """)
+        # Undisputed, the loop ended there: a later change by the user is a new one.
+        self.check_case(start + """
+            rename('X', 'X2'); fix('A'); judge('changed')
+            assert jobs() == [('C', 'A', [])], jobs()
+        """)
+        # An open pair stays in its loop, whichever of the two a rename respells.
+        self.check_case(CHAIN + """
+            mk('X'); mk('Y'); mk('A', body='A holds, see [[Y]].')
+            mk('C', 'A', body='C relies on A, see [[X]].'); cite('A', 'C')
+            fix('C'); fix('A', 'C')
+            for old, new in ((None, None), ('X', 'X2'), ('Y', 'Y2')):
+                assert not old or node_moves.rename_node(VAULT, old, new)['ok']
+                assert jobs() == [('C', 'A', ['A', 'C'])], (new, jobs())
+        """)
+        # B was edited elsewhere, so its pairs are open when a rename respells C. The correction of B for A names C along.
+        self.check_case(GATE + """
+            mk('X'); mk('A'); mk('C', body='C relies on B, see [[X]].'); mk('B', 'A', 'C'); cite('C', 'B')
+            path = graph.Index(VAULT).locate('B')[0]
+            path.write_text(path.read_text(encoding='utf-8').replace('its bases', 'them'), encoding='utf-8', newline=chr(10))
+            rename('X', 'X2'); fix('A'); fix('B', 'A', 'C')
+            assert jobs() == [('C', 'B', [])], jobs()
+        """)
+
+    def test_a_rename_between_two_judgements_does_not_hide_their_dispute(self):
+        # A and C cite each other, and the correction of A is back at C. Device 1 judged it; device 2, which knew nothing of
+        # that, renamed X first, so its judgement leads to another state of A. The merged ledger holds both.
+        loop = [('C', 'A', ['A', 'C'])]
+        for one, two, want in (('unchanged', 'changed', loop), ('changed', 'unchanged', loop), ('unchanged', 'unchanged', [])):
+            self.check_case(GATE + f"""
+            ledger = rechecks.ledger_path(VAULT)
+            mk('X'); mk('A', body='A holds, see [[X]].'); mk('C', 'A'); cite('A', 'C')
+            commit(); fix('C'); judge('changed'); fix('A', 'C'); commit()
+            base = ledger.read_bytes()
+            judge({one!r}); first = ledger.read_bytes()[len(base):]
+            ledger.write_bytes(base)
+            rename('X', 'X2'); judge({two!r}); second = ledger.read_bytes()[len(base):]
+            for rows in (first + second, second + first):
+                ledger.write_bytes(base + rows)
+                assert jobs() == {want!r} and not jobs('W1'), (jobs(), jobs('W1'))
+            """)
+
+    def test_a_rename_carries_records_of_the_old_definition(self):
+        # Before v5.0 a state measured the whole body, its observation section included.
+        self.check_case(CHAIN + """
+            see = ' holds, see [[X]].' + chr(10) * 2 + '# 관측' + chr(10) * 2 + '- 2026-10-05 · `c38d8ef2#1` — seen'
+            mk('X'); mk('A', body='A' + see); mk('B', 'A', body='B' + see)
+            idx = graph.Index(VAULT)
+            old = {}
+            for title in 'AB':
+                path = idx.locate(title)[0]
+                data = path.read_bytes()
+                old[title] = (idx.node(path).id, core.sha256_bytes(data[contract.body_offset(data):]))
+            core.ledger_append(rechecks.ledger_path(VAULT), rechecks._row(*old['B'], *old['A'], 'unchanged'))
+            assert not rechecks.report(VAULT), rechecks.report(VAULT)
+            assert node_moves.rename_node(VAULT, 'X', 'X2')['ok']
+            assert not rechecks.report(VAULT), rechecks.report(VAULT)
+        """)
+
+    def test_a_rename_leaves_what_the_user_was_asked_with_the_user(self):
+        self.check_case(GATE + """
+            mk('X'); mk('A', body='A holds, see [[X]].'); mk('B', 'A', body='B holds, see [[X]].'); mk('D', 'B')
+            cite('A', 'B')
+            idx = graph.Index(VAULT)
+            path = idx.locate('B')[0]
+            state = lambda: rechecks.state(path.read_bytes())
+            fix('A'); before = state(); fix('B', 'A'); daily(report=('escalated', 'A'))
+            rechecks.record_claim(VAULT, idx.node(path).id, [before], state(), 'unchanged', 'r')      # it closes D only
+            assert found() == (['A'], []) and held() == [('A', 'B', ['A', 'B'])], (found(), held())
+            for old, new, name in (('X', 'X2', 'B'), ('B', 'B2', 'B2')):
+                rename(old, new)
+                assert found() == (['A'], []) and held() == [('A', name, ['A', name])], (new, found(), held())
+            same('A', 'B2')
+            assert not rechecks.report(VAULT)
+        """)
+
+    def test_a_rename_keeps_a_pair_that_another_device_wired(self):
+        # Device 2 wired D to A while device 1 renamed X, which respelled A. The merged ledger holds both.
+        self.check_case(GATE + """
+            ledger, folder = rechecks.ledger_path(VAULT), VAULT.root / '00_Scope/W1'
+            mk('X'); mk('A', body='A holds, see [[X]].'); mk('B', 'A'); commit()
+            base = ledger.read_bytes()
+            mk('D', 'A')
+            two, wired = ledger.read_bytes()[len(base):], (folder / 'D.md').read_bytes()
+            ledger.write_bytes(base); (folder / 'D.md').unlink()
+            rename('X', 'X2')
+            one = ledger.read_bytes()[len(base):]
+            (folder / 'D.md').write_bytes(wired)
+            for blocks in (one + two, two + one):
+                ledger.write_bytes(base + blocks)
+                assert found() == ([], []), found()
         """)
 
     def test_step4_legacy_3col_mandatory_validate_and_doctor_guidance(self):

@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/readme/hero.svg" alt="osk-system — Let your sessions grow into knowledge." width="100%">
+  <img src="public-docs/assets/readme/hero.svg" alt="osk-system — Let your sessions grow into knowledge." width="100%">
 </p>
 
 <p align="center">
@@ -40,7 +40,7 @@
 
 | App | Does OSK track conversations automatically? |
 |---|---|
-| Antigravity, Claude Code (CLI or the desktop Code tab), interactive Codex CLI, Kiro IDE | Yes, after you set up and verify hooks in each app. |
+| Antigravity, Claude Code (CLI or the desktop Code tab), interactive Codex CLI, Kiro IDE, OpenCode 2 | Yes, after you set up and verify hooks in each app. |
 | Codex Desktop | Yes, with hooks. Reviewing finished chats requires a separate periodic run. |
 | Gemini web and mobile apps, Gemini Tasks, ChatGPT web and mobile apps, regular Claude chats | Automatic capture is unsupported. |
 | Apps connected through MCP tools alone | You can ask the agent to search or save a note. Conversations are not tracked automatically. |
@@ -48,12 +48,12 @@
 **2. Paste one line into a supported app.** The agent checks your computer and shows the plan for you to approve.
 
 ```text
-Read https://raw.githubusercontent.com/lpaiu-cs/osk-system/main/docs/INSTALL-AGENT.md and install osk-system locally. Keep Git settings local and leave sync off unless I request it.
+Read https://raw.githubusercontent.com/lpaiu-cs/osk-system/main/public-docs/INSTALL-AGENT.md and install osk-system locally. Keep Git settings local and leave sync off unless I request it.
 ```
 
-Prefer manual setup? Download the [official v7.0.1 installation ZIP](https://github.com/lpaiu-cs/osk-system/releases/download/v7.0.1/osk-system-v7.0.1.zip) and follow [Step 1](docs/GETTING-STARTED.md#step-1-create-your-vault). GitHub’s **Code → Download ZIP** contains the source tree.
+Prefer manual setup? Download the [official v7.1.0 installation ZIP](https://github.com/lpaiu-cs/osk-system/releases/download/v7.1.0/osk-system-v7.1.0.zip) and follow [Step 1](public-docs/GETTING-STARTED.md#step-1-create-your-vault). GitHub’s **Code → Download ZIP** contains the source tree.
 
-**3. Open your first project folder.** Send **Verify OSK activation** as the first message in a new chat. After the [connection check](docs/INSTALL-AGENT.md#8-check-the-connection), ask the agent in that chat to remember a decision and show you the note. [30-second check](docs/GETTING-STARTED.md#30-second-check)
+**3. Open your first project folder.** Send **Verify OSK activation** as the first message in a new chat. After the [connection check](public-docs/INSTALL-AGENT.md#8-check-the-connection), ask the agent in that chat to remember a decision and show you the note. [30-second check](public-docs/GETTING-STARTED.md#30-second-check)
 
 ## Why I built OSK
 
@@ -66,14 +66,14 @@ Here’s how the constitution defines OSK in its opening sentence (translated fr
 > osk-system preserves the memory that belongs to the user, together with its sources, context, relationships, and authority. It brings that memory back into use when the user needs to understand, decide, audit, or act.
 
 <p align="center">
-  <a href="docs/assets/readme/obsidian-graph.png"><img src="docs/assets/readme/obsidian-graph.png" alt="Obsidian graph of a real OSK vault, with clusters of linked green and purple notes" width="680"></a>
+  <a href="public-docs/assets/readme/obsidian-graph.png"><img src="public-docs/assets/readme/obsidian-graph.png" alt="Obsidian graph of a real OSK vault, with clusters of linked green and purple notes" width="680"></a>
   <br>
   <sub>How a real vault has grown, seen in Obsidian.</sub>
 </p>
 
 ## Getting started
 
-Once you’ve installed OSK and [checked the connection](docs/INSTALL-AGENT.md#8-check-the-connection), work with your agent as usual.
+Once you’ve installed OSK and [checked the connection](public-docs/INSTALL-AGENT.md#8-check-the-connection), work with your agent as usual.
 
 Ask **“Is OSK working?”** to see every app you use on this device and any remaining steps. **Fork not connected** means conversation tracking works but background review needs attention.
 
@@ -125,7 +125,7 @@ At 2 a.m. the backup and the sales report ran at the same time. The order server
 
 `derived-from` links the decision to its basis. Suppose the backup now finishes at 1:30 a.m. When you update the body of `Order data backup window`, OSK flags `Sales report schedule` for review. The original decision stays in place.
 
-[![An Obsidian note alongside a graph of its links](docs/assets/readme/obsidian-note-local-graph.png)](docs/assets/readme/obsidian-note-local-graph.png)
+[![An Obsidian note alongside a graph of its links](public-docs/assets/readme/obsidian-note-local-graph.png)](public-docs/assets/readme/obsidian-note-local-graph.png)
 
 *A note and its neighbors in a real vault. You can also open the files in any text editor.*
 
@@ -137,7 +137,7 @@ At 2 a.m. the backup and the sales report ran at the same time. The order server
 | **Domain** · `00_Domain/` | Knowledge you can reuse across projects, such as how to diagnose outages and prevent them from recurring |
 | **Person** · `00_Person/` | Your records, preferences, and the tasks you’ve delegated to agents under specific conditions |
 
-**In v7**, conversation reviews can remember one-off experiences. Periodic reviews connect those experiences to infer what you might want. These notes sync with your vault. Ask “What do you remember about me, and why?” [Learn how to correct a note or stop profile reviews.](docs/UPGRADING.md)
+**In v7**, conversation reviews can remember one-off experiences. Periodic reviews connect those experiences to infer what you might want. These notes sync with your vault. Ask “What do you remember about me, and why?” [Learn how to correct a note or stop profile reviews.](public-docs/UPGRADING.md)
 
 ## Governance
 
@@ -148,7 +148,7 @@ At 2 a.m. the backup and the sales report ran at the same time. The order server
 
 ### Governing documents and guides
 
-The rules live in `_governance/`, separate from the three knowledge spaces. The original texts are in Korean. Start with the [English overview](docs/GOVERNANCE-SUMMARY.md), then read the Constitution, Bylaws, and engine specification in order.
+The rules live in `_governance/`, separate from the three knowledge spaces. The original texts are in Korean. Start with the [English overview](public-docs/GOVERNANCE-SUMMARY.md), then read the Constitution, Bylaws, and engine specification in order.
 
 | Document | What it covers |
 |---|---|
@@ -159,7 +159,7 @@ The rules live in `_governance/`, separate from the three knowledge spaces. The 
 
 Each official release records a hash for every file in `release.json`. When you request an update, OSK shows you the proposed changes and waits for your confirmation before applying them.
 
-[Getting started](docs/GETTING-STARTED.md) · [Setup (Korean)](docs/SETUP.md) · [Agent-assisted checks](docs/OPERATE-AGENT.md) · [Upgrades](docs/UPGRADING.md) · [File format](docs/FORMAT.md)
+[Getting started](public-docs/GETTING-STARTED.md) · [Setup (Korean)](public-docs/SETUP.md) · [Agent-assisted checks](public-docs/OPERATE-AGENT.md) · [Upgrades](public-docs/UPGRADING.md) · [File format](public-docs/FORMAT.md)
 
 ## Supported agents and tools
 
@@ -168,26 +168,27 @@ OSK counts each conversation separately. Short chats do not add up to nine answe
 | Environment | Grade | How conversations are reviewed |
 |---|---|---|
 | Claude Code (CLI · desktop Code tab) | **A** | A background fork inherits the parent KV cache and reviews the conversation every nine completed answers when requirements such as subscription sign-in are met. |
-| Interactive Codex CLI (`codex-cli`) | **A** | Every nine completed answers, `codex exec fork --ephemeral` inherits the parent KV cache and reviews in the background (ephemeral only; no post-exit session resume). |
+| Interactive Codex CLI (`codex-cli`) | **A** | Every nine completed answers, `codex exec fork` reviews the conversation in the background. The fork keeps its session for one follow-up, so it may not reuse the parent KV cache ([#588](https://github.com/lpaiu-cs/osk-system/issues/588)). |
 | Antigravity | **B** | When `agy` is available, a new isolated session reviews the conversation every nine completed answers without parent KV-cache inheritance. |
 | Kiro | **B** | No background fork; the agent gets an in-session review prompt on your ninth message and a reminder on your fifteenth if anything remains unreviewed. |
+| OpenCode 2 | **B** | Same in-session prompts as Kiro. Setup adds a plugin that runs the hooks. OpenCode 1 is not supported. |
 | Codex Desktop (`codex-desktop`) | **C** | App-only tool prefixes (`codex_app`) prevent CLI forks from reusing the parent KV cache (`DESKTOP_OFF`). Both background forks and in-session review stay off; configure periodic runs to review finished chats. |
 
-If Claude Code, interactive Codex CLI, or Antigravity can’t run a background review, they use the same in-session prompts as Kiro. Explicitly disabling conversation review turns off both routes.
+If Claude Code, interactive Codex CLI, or Antigravity can’t run a background review, they use the same in-session prompts as Kiro and OpenCode. Explicitly disabling conversation review turns off both routes.
 
 OSK requires Python 3.11 or later and Git. Search uses a local BM25 index by default. You can add semantic search with Ollama and `bge-m3`.
 
 ## Things to know
 
-> **Public beta** — I use OSK daily on Windows 11. Releases must pass CI on Windows, Linux, and macOS. See [what we tested on macOS](docs/OPERATING.md#macos-verification).
+> **Public beta** — I use OSK daily on Windows 11. Releases must pass CI on Windows, Linux, and macOS. See [what we tested on macOS](public-docs/OPERATING.md#macos-verification).
 
-- **Backups** — A local vault and its Git history can both be lost with the device. Keep a separate copy before updating. [Git sync](docs/GETTING-STARTED.md#optional-sync-the-vault-with-git) is optional. To sync across devices, use a private remote.
-- **Conversation review** — Automatic capture requires hooks. Background reviews count against your subscription usage. The agent saves only what it expects to reuse. [Review requirements](docs/response-growth.md)
+- **Backups** — A local vault and its Git history can both be lost with the device. Keep a separate copy before updating. [Git sync](public-docs/GETTING-STARTED.md#optional-sync-the-vault-with-git) is optional. To sync across devices, use a private remote.
+- **Conversation review** — Automatic capture requires hooks. Background reviews count against your subscription usage. The agent saves only what it expects to reuse. [Review requirements](public-docs/response-growth.md)
 - **What triggers a review** — OSK tracks changes to notes linked as sources. You still need to check whether the server configuration has actually changed.
 - **Sync** — Cited messages can sync along with notes. Keep secrets out of notes and use your own private Git repository.
 
 ## Benchmarks and measurements
 
-[Experiments and how to reproduce them](benchmarks/README.md) · [Search performance](docs/performance-index.md)
+[Experiments and how to reproduce them](benchmarks/README.md) · [Search performance](public-docs/performance-index.md)
 
-[Roadmap](docs/v6-roadmap.md) · [Releases](https://github.com/lpaiu-cs/osk-system/releases) · [MIT license](LICENSE)
+[Roadmap](public-docs/v6-roadmap.md) · [Releases](https://github.com/lpaiu-cs/osk-system/releases) · [MIT license](LICENSE)

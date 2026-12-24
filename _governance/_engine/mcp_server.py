@@ -359,7 +359,7 @@ def _review_current() -> bool:
 
 def search_person(query: str, k: Annotated[int, Field(ge=1, le=50)] = 8,
                   session: SkipJsonSchema[str | None] = None) -> list[dict]:
-    """Profile query after full statute read. distill: key=job:suffix, sources=[round_ref or read_node ID]."""
+    """Profile query after full statute read."""
     global _person_searched
     if not _review_current():
         raise ValueError("Read the active Person statute in full before searching Person.")
@@ -382,8 +382,8 @@ if _review_job:
 @mcp.tool()
 def read_node(name: Annotated[str, Field(validation_alias=AliasChoices("name", "id"))],
               view: str | None = None, session: SkipJsonSchema[str | None] = None) -> dict:
-    """Read name or ID. view=full (text+hash) by default, main_prose for profile synthesis.
-    Views: main_prose, outline, start:end (0-based, end excluded), quote with context.
+    """Read name or ID. view=full (text+hash, default), main_prose, outline, start:end (0-based,
+    end excluded), quote with context.
     view_hash for distill.sources only. Full hash for expect_hash."""
     if view is not None and (not isinstance(view, str) or not view):
         return {"error": ("Set view to full, main_prose, outline, start:end (zero-based, end excluded), "
@@ -502,7 +502,9 @@ def _read_payload(path: Path, root: Path, n: contract.Node, h: str, view: str | 
 # 읽은 기록이 '기록 없음'이 되지 않는다. 부분 열람도 판을 고정하므로 넣는다. `rechecked`로 재검토를
 # 닫을 때 읽은 주장 그대로인지 보는 데만 쓴다(Mechanism §4-1) — 응답에 싣지 않으며
 # CAS 증거(`expect_hash`)가 아니다. 부분 열람이 전문 치환을 허가하지 않는 규율은 그대로다.
-_SEEN: dict[str, str] = {}
+# 노드를 고칠 때 열려 있던 쌍도 `<id> edited`에 함께 둔다(`rechecks.after_write`) — 여러 번에 나눠 고치고
+# 근거를 따로 적어 닫아도 그 근거로 고친 것이다.
+_SEEN: dict[str, str | dict] = {}
 
 
 def _dup_id_error(paths: list[str]) -> dict:
@@ -669,8 +671,8 @@ def _notices(vault) -> dict:
 
 @mcp.tool()
 def overview(session: str | None = None, include: list[HookSection] | None = None) -> dict:
-    """Call once before writing. Lookups: search first. clusters=create_node.space paths, open_cases=case
-    IDs, broken=bad files. session→bindings/session_scope. include: [osk folded]→included."""
+    """Call once before writing. Lookups: search first. clusters=create_node.space paths.
+    session→bindings/session_scope. include: [osk folded]→included."""
     session, check = activation.split(session)
     idx = _idx()
     out = {
@@ -788,7 +790,7 @@ def create_node(title: Title, summary: Summary, body: str, drafter: Drafter,
                 session: str | None = None, space: str | None = None,
                 edges: Edges | None = None, settle: str | None = None,
                 distill: dict | None = None) -> dict:
-    """Run search first. Profile review: search_person. Unique title=filename=name, summary ≤80 chars, body=full text, drafter=model.
+    """Run search first. Unique title=filename=name, summary ≤80 chars, body=full text, drafter=model.
     space=cluster path (default primary scope). session=hook project key. derived-from=node titles.
     conflicts=open case ID. settle=kept evict rid. distill={key,sources,hub?} logs turns.
     Retry unchanged until distillation.status=complete."""
@@ -882,8 +884,8 @@ def rename_node(
     new_title: Annotated[Title, Field(validation_alias=AliasChoices("new_title", "title", "new_name"))],
     session: SkipJsonSchema[str | None] = None,
 ) -> dict:
-    """Rename node and file: old_title→new_title. No hash. Edits: update_node. Hubs: move_cluster, ask user
-    at top level. Updates non-governance backlinks and hub links. Ambiguous? Use ID as old_title."""
+    """Rename node and file. Edits: update_node. Hubs: move_cluster, ask user at top level.
+    Updates non-governance backlinks and hub links. Ambiguous? Use ID as old_title."""
     return _guard(node_moves.rename_node, _vault(), old_title, new_title, _seen=_SEEN,
                   _pre_check=_check_review_move)
 
@@ -892,9 +894,8 @@ def rename_node(
 def move_nodes(names: Annotated[list[str], BeforeValidator(_coerce_names)],
                dest_space: str,
                session: SkipJsonSchema[str | None] = None) -> dict:
-    """Move names (title/list) to dest_space (create_node.space). Auto-recovers. Hubs: move_cluster. Removes
-    standalone source bullets. hub_links=descriptive lines and target hub outline/body. Check
-    crossed_scope first."""
+    """Move names (title/list) to dest_space (create_node.space). Hubs: move_cluster. Removes standalone
+    source bullets. hub_links=descriptive lines and target hub outline/body."""
     return _guard(node_moves.move_nodes, _vault(), _coerce_names(names), dest_space, _seen=_SEEN,
                   _pre_check=_check_review_move)
 
@@ -917,7 +918,7 @@ def record_candidate(type: CandidateType,
                      nodes: Annotated[list[str], Field(min_length=2)],
                      reason: str = "",
                      session: SkipJsonSchema[str | None] = None) -> dict:
-    """Submit a conflict for user deliberation. nodes=2+ distinct names. Same basis key→existing record."""
+    """Submit a conflict for user deliberation. nodes=2+ distinct names."""
     return _guard(write.record_candidate, _vault(), type, nodes, reason)
 
 
@@ -934,7 +935,7 @@ def scope_memory(session: str, text: str | None = None,
                  expect_hash: str | None = None,
                  space: str | None = None,
                  edits: list[dict] | None = None) -> dict:
-    """Shared lessons, no session state. Read by session. Prefer atomic edits=[{old_text,new_text},…] (unique, no hash). Limit 1500 chars. Full text needs expect_hash. space=00_Scope/<name> only."""
+    """Next-session scope brief (no session state; facts→nodes). Read by session. Prefer edits=[{old_text,new_text},…] (unique, no hash). Net ≤1500: drop stale+add in one call. text if empty or with expect_hash. space=00_Scope/<name>."""
     if text is None and edits is None:
         return _guard(scope_memory_mod.read, _vault(), session, space)
     return _guard(scope_memory_mod.replace, _vault(), session, text, expect_hash, space,

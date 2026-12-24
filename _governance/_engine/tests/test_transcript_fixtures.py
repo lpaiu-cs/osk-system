@@ -1,9 +1,12 @@
-"""고정 전사의 입출력 — Claude·Codex 파서(`osk.transcripts.read`)에 이 기기의 실제 전사에서 대화의 내용을
-빼고 구조만 남긴 것(`transcript_fixtures/`)을 읽혀, 적어 둔 결과(`expected.json`)와 견준다.
+"""고정 전사의 입출력 — 네 하네스의 파서(`osk.transcripts.read`)에 고정 입력(`transcript_fixtures/`)을 읽혀, 적어
+둔 결과(`expected.json`)와 견준다. Claude·Codex의 것은 이 기기의 실제 전사에서 대화의 내용을 빼고 구조만 남긴
+것이고, Antigravity·Kiro의 것은 그 파서의 갈래를 다 밟도록 손으로 지은 것이다(#585). Antigravity 쪽은 이 기기의
+실제 전사와 키·형·낱말을 맞췄다. Kiro의 것은 `test_harness.py`의 행에, 되돌리기 표지(`tombstone`)는 이 기기의
+실제 전사에 맞췄다.
 
-기준은 파서를 상태 클래스로 다시 쓰기 전의 엔진(77bcb5e7)이 낸 결과다. v6.4.1은 마지막 완료 턴의
+Claude·Codex의 기준은 파서를 상태 클래스로 다시 쓰기 전의 엔진(77bcb5e7)이 낸 결과다. v6.4.1은 마지막 완료 턴의
 시각(`last_turn_at`)을 뺀 결과가 기존 기준과 같은지 확인한 뒤 시각을 포함해 해시를 갱신했다.
-고정 입력은 파서의 줄을 덮도록 골랐고, 원문과 같은 길(`osk/transcripts.py`에서 실행된 줄의 차례)을 밟는 것만
+두 하네스의 고정 입력은 파서의 줄을 덮도록 골랐고, 원문과 같은 길(`osk/transcripts.py`에서 실행된 줄의 차례)을 밟는 것만
 넣었다. Claude 전사는 턴 규칙의 조합(`rules`) 아홉 가지로 읽는다. Codex 전사의 기록 쪽(`history_base`)은 원래
 놓였던 폴더의 꼴대로 임시 `CODEX_HOME`에 놓고, 압축본이던 것은 압축해 놓는다.
 
@@ -37,8 +40,9 @@ from osk import transcripts  # noqa: E402
 import rules  # noqa: E402
 
 EXPECTED = HERE / "expected.json"
-# 고정 입력의 파일 이름 — 식별자와 2001년의 날짜 폴더뿐이다.
-NAMES = re.compile(rf"(sessions/2001/\d\d/\d\d/|archived_sessions/)?(rollout-\d+-)?{rules.ID.pattern}\.jsonl")
+# 고정 입력의 파일 이름 — 식별자와 2001년의 날짜 폴더, 그리고 대화 폴더 아래의 정해진 이름(Kiro·Antigravity)뿐이다.
+NAMES = re.compile(rf"(sessions/2001/\d\d/\d\d/|archived_sessions/)?(rollout-\d+-)?{rules.ID.pattern}\.jsonl"
+                   rf"|{rules.ID.pattern}/(messages|transcript_full)\.jsonl")
 
 
 def normalized(result: dict) -> dict:
@@ -130,6 +134,26 @@ def mirrors() -> list[str]:
     return [f"mirror: {name}" for name, (got, want) in cases.items() if got != want]
 
 
+def refusals() -> list[str]:
+    """Kiro 파서가 읽기를 거부하는 꼴과 그 문구. Antigravity의 것은 통합 수트가 본다."""
+    start = {"type": "turn_start", "executionId": "u2"}
+    cases = {
+        "payload가 객체가 아니다": ([["t1"]], "unsupported Kiro row at line 1"),
+        "턴의 시작에 식별자가 없다": ([{"type": "turn_start"}], "Kiro turn_start without executionId at line 1"),
+        "다른 턴이 끝났다": ([start, {"type": "turn_end", "executionId": "u3", "stopReason": "end_turn"}],
+                      "Kiro turn_end executionId mismatch at line 2"),
+    }
+    failed = []
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "u1" / "messages.jsonl"
+        path.parent.mkdir()
+        for name, (payloads, want) in cases.items():
+            path.write_text("".join(json.dumps({"id": "u9", "payload": p}) + "\n" for p in payloads), encoding="utf-8")
+            if outcome(path, "kiro", "u1", None) != {"raised": f"ValueError: {want}"}:
+                failed.append(f"refusal: {name}")
+    return failed
+
+
 def guard(expected: dict) -> list[str]:
     """고정 입력이 허용 목록을 지키는가. 자리와 까닭만 내고 글은 내지 않는다."""
     bad = [f"{d.name}: not in expected.json" for d in HERE.iterdir() if d.is_dir() and d.name not in expected
@@ -168,10 +192,10 @@ def main() -> int:
             if got != want:
                 same = {k for k in want if got.get(k) == want[k]}
                 failures.append(f"{name} [{case['label']}]: differs in {sorted((set(want) | set(got)) - same)}")
-    failures += mirrors()
+    failures += mirrors() + refusals()
     for line in bad[:20] + failures[:40]:
         print("FAIL", line)
-    print(f"고정 전사: {len(expected)}개, 조합 {cases}개, 그리고 두 봉투의 짝짓기 — 다른 결과 {len(failures)}, "
+    print(f"고정 전사: {len(expected)}개, 조합 {cases}개, 두 봉투의 짝짓기와 거부의 문구 — 다른 결과 {len(failures)}, "
           f"허용 목록 밖 {len(bad)}")
     return 1 if bad or failures else 0
 

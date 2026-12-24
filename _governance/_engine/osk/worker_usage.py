@@ -129,6 +129,22 @@ def limited(vault: Vault, output: Path, command: list[str]) -> bool:
     return limits["signal"] and limits["exhausted"]
 
 
+def claude_tokens(u: dict) -> tuple[int, int, int]:
+    """Claude 사용량 한 건의 (입력 전체, 캐시 읽기, 출력) — 입력은 새 입력, 캐시 쓰기, 캐시 읽기로 나뉘어 온다."""
+    cached = u.get("cache_read_input_tokens", 0)
+    return u.get("input_tokens", 0) + u.get("cache_creation_input_tokens", 0) + cached, cached, u.get("output_tokens", 0)
+
+
+def codex_tokens(u: dict) -> tuple[int, int, int]:
+    """Codex 사용량 한 건의 (입력 전체, 캐시 읽기, 출력) — 입력에 캐시 읽기가 이미 들어 있다."""
+    return u.get("input_tokens", 0), u.get("cached_input_tokens", 0), u.get("output_tokens", 0)
+
+
+def spent(whole: int, cached: int, out: int) -> int:
+    """캐시 읽기를 뺀 토큰 — 예산과 작업량을 재는 값이다."""
+    return whole - cached + out
+
+
 def _claude_requests(output: Path) -> tuple[list, dict | None]:
     """요청마다 (입력 전체, 캐시 읽기, 출력) — 한 메시지의 부분들은 같은 id로 따로 나온다. 합계는
     `result.usage`다: `result.modelUsage`는 이어받은 원 대화의 누계를 담는다."""
@@ -140,10 +156,7 @@ def _claude_requests(output: Path) -> tuple[list, dict | None]:
             messages[message["id"]] = u
         elif e.get("type") == "result" and isinstance(e.get("usage"), dict):
             total = e["usage"]
-    shape = lambda u: (u.get("input_tokens", 0) + u.get("cache_creation_input_tokens", 0)
-                       + u.get("cache_read_input_tokens", 0), u.get("cache_read_input_tokens", 0),
-                       u.get("output_tokens", 0))
-    return [shape(u) for u in messages.values()], shape(total) if total else None
+    return [claude_tokens(u) for u in messages.values()], claude_tokens(total) if total else None
 
 
 def _codex_requests(output: Path) -> tuple[list, None]:
@@ -160,7 +173,7 @@ def _codex_requests(output: Path) -> tuple[list, None]:
         p = r.get("payload") or {}
         u = (p.get("info") or {}).get("last_token_usage") if p.get("type") == "token_count" else None
         if r.get("type") == "event_msg" and isinstance(u, dict) and r.get("timestamp", "") >= start:
-            out.append((u.get("input_tokens", 0), u.get("cached_input_tokens", 0), u.get("output_tokens", 0)))
+            out.append(codex_tokens(u))
     return out, None
 
 
@@ -179,20 +192,20 @@ def usage(output: Path, command: list[str], *, cold_first: bool) -> dict:
         return {"measured": False, "reason": "no per-request usage"}
     whole, cached, out = total or tuple(map(sum, zip(*requests)))
     hit = lambda r: r[1] / r[0] if r[0] else 1.0
-    result = {"measured": True, "tokens": whole - cached + out, "cache_read": cached, "requests": len(requests),
+    result = {"measured": True, "tokens": spent(whole, cached, out), "cache_read": cached, "requests": len(requests),
               "misses": [[i, round(hit(r), 3)] for i, r in enumerate(requests)
                          if (i or not cold_first) and hit(r) < MISS_BELOW]}
     if cold_first and requests:
         first = requests[0]
-        result["cold_start"] = {"tokens": first[0] - first[1] + first[2], "hit": round(hit(first), 3)}
+        result["cold_start"] = {"tokens": spent(*first), "hit": round(hit(first), 3)}
     return result
 
 
-def with_retry(first: dict, output: Path, command: list[str]) -> dict:
-    """결과 묶음을 다시 물은 턴까지 더한 쓰임 — 다시 물은 몫은 `retry`에 따로 둔다(#420). `first`는 다시
-    묻기 전에 잰 앞 실행의 쓰임이다. Claude는 다시 물은 출력이 그 턴의 요청만 담는다. Codex는 같은 스레드의
-    기록을 다시 읽어 앞 실행의 요청까지 담으므로 앞 실행의 몫을 덜어 낸다. 어느 쪽이든 재지 못하면 앞
-    실행의 쓰임을 그대로 두고 까닭을 `retry`에 남긴다."""
+def with_retry(first: dict, output: Path, command: list[str], *, label: str = "retry") -> dict:
+    """결과 묶음을 다시 물은 턴(또는 후속 `scope_brief` 턴)까지 더한 쓰임 — 추가 몫은 `label`에 따로 둔다(#420).
+    `first`는 추가 턴 전에 잰 앞 실행의 쓰임이다. Claude는 추가 턴 출력이 그 턴의 요청만 담는다. Codex는
+    같은 스레드의 기록을 다시 읽어 앞 실행의 요청까지 담으므로 앞 실행의 몫을 덜어 낸다. 어느 쪽이든
+    재지 못하면 앞 실행의 쓰임을 그대로 두고 까닭을 `label`에 남긴다."""
     later = usage(output, command, cold_first=False)
     n = first.get("requests", 0)
     if first.get("measured") and later.get("measured") and provider(command) == "codex":
@@ -204,7 +217,12 @@ def with_retry(first: dict, output: Path, command: list[str]) -> dict:
                  {"measured": False, "reason": "the resumed thread record did not grow"})
     if not (first.get("measured") and later.get("measured")):
         # 앞 실행의 몫만 남은 쓰임은 묶음 단가의 표본이 아니다(`growth_daily._scope_unit`)
-        return {**first, "retry": later, **({"partial": True} if first.get("measured") else {})}
+        return {**first, label: later, **({"partial": True} if first.get("measured") else {})}
     return {**first, "tokens": first["tokens"] + later["tokens"], "cache_read": first["cache_read"] + later["cache_read"],
             "requests": n + later["requests"], "misses": first["misses"] + [[i + n, rate] for i, rate in later["misses"]],
-            "retry": later}
+            label: later}
+
+
+def with_followup(first: dict, output: Path, command: list[str]) -> dict:
+    """2턴 후속 `scope_brief` 판단 몫을 `usage['followup']`에 합산한다."""
+    return with_retry(first, output, command, label="followup")

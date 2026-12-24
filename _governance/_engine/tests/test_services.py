@@ -121,6 +121,13 @@ assert not errors and servers[0]['disabled'] and [h['disabled'] for h in hooks] 
 write(claude.hook_files()[0], {**data, 'disableAllHooks': False})
 _, hooks, _ = claude.registrations()
 assert 'disabled' not in hooks[0] and hooks[1]['disabled'] and hooks[1]['index'] == 1
+# Only Antigravity puts hooks under a named section. The same key means nothing to the others.
+for name in ('off', {'x': 1}):
+    for host in (claude, codex):
+        write(host.hook_files()[0], {'off': {'enabled': False}, 'hooks': {'Stop': [
+            {'_name': name, 'hooks': [{'command': 'stop'}]}]}})
+        _, hooks, errors = host.registrations()
+        assert not errors and 'disabled' not in hooks[0], (host.name, name, hooks)
 agy = harness.get('antigravity')
 write(agy.hook_files()[0], {'my-hook': {'enabled': False, agy.events['stop']: [{'command': 'stop'}]}})
 assert agy.registrations()[1][0]['disabled']

@@ -7,7 +7,7 @@ git은 서브프로세스 + 하드 타임아웃으로 격리하고, 요청 서�
 
 동기화 대상은 `SYNC_BRANCH`(=main) **고정**이다. 원격 연산은 전부 `origin main`을
 명시하며, HEAD가 다른 곳에 있으면 `ensure_branch`가 안전할 때만 되돌린다.
-운용 문서는 docs/SETUP.md.
+운용 문서는 public-docs/SETUP.md.
 
 git 환경은 `LC_ALL=C`(영어 메시지 고정 → 출력 분류 안정화) + `GIT_TERMINAL_PROMPT=0`
 (자격증명 프롬프트로 매달리지 않게)로 고정한다.

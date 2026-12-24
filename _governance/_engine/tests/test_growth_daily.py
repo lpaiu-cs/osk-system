@@ -408,20 +408,41 @@ class DailyTests(unittest.TestCase):
             def state(harness, sid, path, ids, native=True):
                 rounds = [{'id': i, 'ref': ('native:' if native else '00_Scope/W1/_raw/x.txt#') + str(n)}
                           for n, i in enumerate(ids)]
-                return {'harness': harness, 'conversation_id': sid, 'transcript_path': str(path), 'rounds': rounds}
+                return {'harness': harness, 'conversation_id': sid, 'transcript_path': str(path), 'rounds': rounds,
+                        'reviewed_count': 0}
             states = [state('claude', 'c', claude, ['u-old:a', 'u-new:a']),
-                      state('codex', 'x', codex, ['x:' + turn(now - 3600)] + ['x:' + turn(now - 9 * 86400)] * 10),
+                      state('codex', 'x', codex, [turn(now - 3600)] + [turn(now - 9 * 86400)] * 10),
                       # no original: its native rounds cannot be reviewed; stored rounds still can
                       state('claude', 'gone', VAULT.root / 'gone.jsonl', ['g1:a', 'g2:a']),
                       state('claude', 'stored', VAULT.root / 'gone.jsonl', ['s1:a'], native=False)]
-            view = lambda vault, s: {'pending_refs': [r['ref'] for r in s['rounds']]}
             locate = lambda vault, h, sid, saved=None: saved if Path(saved).exists() else None
             with patch.object(growth_status, 'conversation_states', return_value=states), \\
-                    patch.object(conversation_capture, 'state_view', side_effect=view), \\
                     patch.object(conversation_capture, 'locate_transcript', side_effect=locate):
                 got = growth_daily._measure(VAULT, since)
             assert got['work'] == {'claude': 4 + 10 + 6, 'codex': 100 - 60 + 5}, got
             assert got['inflow'] == {'new_rounds': 2, 'new_jobs': 2, 'old_rounds': 12, 'old_jobs': 4, 'unread': 0}, got
+        """)
+
+    def test_measure_dates_waiting_rounds_of_harnesses_without_a_budget(self):
+        self.check_case("""
+            from osk import growth_status
+            now = time.time()
+            iso = lambda t: datetime.fromtimestamp(t, timezone.utc).isoformat().replace('+00:00', 'Z')
+            at = {'old': now - 9 * 86400, 'new': now - 86400}
+            antigravity = lines(VAULT.root / 'antigravity.jsonl', [
+                {'type': 'USER_INPUT', 'step_index': n, 'created_at': iso(t), 'content': 'ask'}
+                for n, t in enumerate(at.values())])
+            kiro = lines(VAULT.root / 'kiro.jsonl', [
+                {'timestamp': iso(t), 'payload': {'type': 'turn_start', 'executionId': name}} for name, t in at.items()])
+            state = lambda harness, path, ids: {
+                'harness': harness, 'conversation_id': 'c', 'transcript_path': str(path), 'reviewed_count': 0,
+                'rounds': [{'id': i, 'ref': 'native:' + i} for i in ids]}
+            for harness, path, ids in (('antigravity', antigravity, ['0', '1']), ('kiro', kiro, ['old', 'new'])):
+                with patch.object(growth_status, 'conversation_states', return_value=[state(harness, path, ids)]), \\
+                        patch.object(conversation_capture, 'locate_transcript', return_value=str(path)):
+                    got = growth_daily._measure(VAULT, now - 7 * 86400)
+                assert (got['inflow']['new_rounds'], got['inflow']['old_rounds']) == (1, 1), (harness, got)
+                assert got['work'] == {'claude': 0, 'codex': 0}, (harness, got)
         """)
 
     def test_day_runs_scope_first_then_light_and_goes_on_past_a_batch_without_progress(self):

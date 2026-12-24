@@ -129,6 +129,16 @@ def completed(vault: Vault, key: str, rows: list[dict], idx: graph.Index, par=No
     return row
 
 
+def _pairs_within(idx: graph.Index, notes: list[str], loop: list[str]) -> list[list[str]]:
+    """`notes`가 루프 안의 노드를 인용하는 쌍 `[노드 id, 대상 키]`."""
+    found = []
+    for name in notes:
+        node = idx.node(idx.nodes[name][0])
+        found += [[node.id, key] for key in rechecks.pairs(idx, node.meta)
+                  if idx.by_id[key.partition("#")[0]][0].stem in loop]
+    return found
+
+
 def _growth_rechecks(vault: Vault, idx: graph.Index, rows):
     """Filter both ends before grouping claims or reading Git diffs. Manual checks keep all pairs.
     Workers leave the user's other Person notes as written, but a correction there reaches what cites it."""
@@ -143,34 +153,41 @@ def _growth_rechecks(vault: Vault, idx: graph.Index, rows):
         return cited and hit[0] not in review_records
 
     pairs, claims, pending = rechecks.classify(vault, idx, growth_rows=rows, include=include)
+    for item in pairs:
+        # Workers never recheck such a note, so the chain stops there: what is left is an ordinary recheck.
+        if not all(include(idx.nodes[name]) for name in item["loop"]):
+            item["loop"] = []
     if active:
         statute = person_review.law_path(vault).stem
         for item in pairs + claims:
-            sources = item.get("citing_nodes") or [item["node"]]
+            sources, loop = item.get("citing_nodes") or [item["node"]], item.get("loop", [])
             target = idx.by_id.get(item.get("target_key", item["key"]).partition("#")[0])
-            if (target and target[0] in profile) or any(idx.nodes[name][0] in profile for name in sources):
+            if (target and target[0] in profile) or any(idx.nodes[name][0] in profile for name in sources + loop):
                 item["statute"] = statute
+            # One job settles the whole loop, so it may close what its profile notes cite inside the loop.
+            if notes := [name for name in loop if idx.nodes[name][0] in profile]:
+                item["profile_pairs"] = _pairs_within(idx, notes, loop)
     return pairs, claims, pending
 
 
 def _recheck_jobs(vault: Vault, idx: graph.Index, scope: str | None = None,
                   growth_rows: list[dict] | None = None) -> list[dict]:
     """근거 재검토 후보를 작업으로 낸다(시행령 §7 2항). `scope`를 주면 그 scope의
-    노드만 — Stop fork는 원 대화의 scope만 다룬다(Mechanism §9-4 3항)."""
+    노드만 — Stop fork는 원 대화의 scope만 다룬다(Mechanism §9-4 3항). 되돌아온 루프는
+    정기 실행만 해소한다(§4-1 4항)."""
     items, _, pending = _growth_rechecks(vault, idx, growth_rows)
-    if pending:
+    if pending or any(i["why"] == rechecks.UNRELIABLE for i in items):      # 점검을 적을 수 없다 — 대장부터 복구한다
         return []
     jobs = []
     for i in items:
-        if "escalated" in i or (scope is not None and i["scope"] != scope):
+        if "escalated" in i or (scope is not None and (i["scope"] != scope or i["loop"])):
             continue
         job = {"key": f"recheck:{i['id']}:{i['key']}", "node": i["node"], "target": i["target"],
-               "why": i["why"], "cascade": i["cascade"], "next": i["next"], "id": i["id"],
+               "why": i["why"], "loop": i["loop"], "id": i["id"],
                "target_key": i["key"], "node_state": i["node_state"], "target_state": i["target_state"]}
         if "deferred" in i:
             job["previous_deferral"] = i["deferred"]
-        if "statute" in i:
-            job["statute"] = i["statute"]
+        job.update({field: i[field] for field in ("statute", "profile_pairs") if field in i})
         jobs.append(job)
     return jobs
 

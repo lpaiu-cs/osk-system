@@ -109,7 +109,7 @@ def _daemon_items(vault: Vault) -> list[dict]:
         trouble = sync_status.trouble(vault.root)
         return [_item("warn" if trouble else "ok", "Sync Daemon",
                       trouble or f"Last cycle {_kst(rec['at'])} — {rec.get('status')}",
-                      "Follow “Check the connection” in the agent guide docs/OPERATE-AGENT.md. If remote "
+                      "Follow “Check the connection” in the agent guide public-docs/OPERATE-AGENT.md. If remote "
                       "sync is paused, review all destinations with `setup.py --sync` before approving "
                       "the displayed sync.targets_id with --sync-targets. If the daemon is not "
                       "running, restart its registered service." if trouble else None)]
@@ -249,7 +249,7 @@ def _hook(vault: Vault, adapter, event: str, hooks: list[dict], run: dict | None
     script = engine_dir(vault) / "scripts" / "hooks" / adapters.SCRIPTS[event]
     files = ", ".join(str(f) for f in adapter.hook_files())
     try:
-        fix = (f"Follow step {adapter.guide} in docs/GETTING-STARTED.md to register `"
+        fix = (f"Follow step {adapter.guide} in public-docs/GETTING-STARTED.md to register `"
                f"{adapter.hook_command([venv_python(vault).as_posix(), script.as_posix()])}` in hooks.{name}")
     except ValueError as e:
         fix = str(e)
@@ -1055,11 +1055,17 @@ def _usage_items(usage: dict) -> list[dict]:
         writes = f"{a['created']} created, {a['updated']} updated"
         if a["unknown_writes"]:
             writes += f", {a['unknown_writes']} unverified"
+        briefs = a.get("scope_brief", a.get("summary", 0))
+        pb_u = a.get("preserved_brief_updated", 0)
+        pb_n = a.get("preserved_brief_not_needed", 0)
+        pb_j = a.get("preserved_brief_unjudged", 0)
+        pb_note = (f" · post-preserved briefs: {pb_u} updated, {pb_n} not needed, {pb_j} unjudged"
+                   if (pb_u or pb_n or pb_j) else "")
         items.append(_item("info", f"Conversation history ({name})",
                            f"On this device, {a['conversations']} chats with {a['inputs']} inputs · "
                            f"{a['captured_turns']} tracked turns · {a['eligible_turns']} turns ready for review · "
-                           f"{a['reviews']} review decisions · {a['preserved']} preserved, {a['summary']} summaries, "
-                           f"{a['no_value']} with nothing to save, {a['deferred']} deferred · "
+                           f"{a['reviews']} review decisions · {a['preserved']} preserved, {briefs} scope briefs, "
+                           f"{a['no_value']} with nothing to save, {a['deferred']} deferred{pb_note} · "
                            f"note writes: {writes}"))
         if a["projectless"]:
             items.append(_item("info", f"Project folders ({name})", f"Chats without a project: {a['projectless']}",
@@ -1120,8 +1126,9 @@ def _vault_items(vault: Vault, read_tools, *, details: dict | None = None) -> li
         items.append(_item("warn", "Evidence rechecks", f"Candidates still open: {rc}",
                            "For each candidate listed by `osk.cli rechecks`, read the node and its "
                            "evidence. If they still agree, close the recheck with "
-                           "update_node(rechecked=[target]). Ask the user to review any change that would "
-                           "cascade or require editing the next node as well."))
+                           "update_node(rechecked=[target]). If not, correct the node in the same call; the "
+                           "nodes that cite it become candidates in turn. Leave a candidate whose loop "
+                           "lists nodes to the scheduled run, which settles the loop as a whole."))
     # A partial inventory cannot establish either the queue size or the number blocked.
     if usage["growth"]["state"] != "unknown":
         stuck = conversation_capture.blocked_kinds(vault, states=[s for s, _ in queue])

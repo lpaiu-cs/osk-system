@@ -62,7 +62,8 @@ def configure(vault: Vault, *, language=None, app=None, folder_tip=None, initial
         return data
 
 
-def _app(vault: Vault, harness: str, sid: str) -> str | None:
+def app_of(vault: Vault, harness: str, sid: str) -> str | None:
+    """그 대화가 도는 앱 — Codex는 대화마다 CLI와 Desktop을 가린다. 가리지 못하면 None이다."""
     return activation.codex_app(vault, sid) if harness == "codex" else harness
 
 
@@ -74,7 +75,7 @@ def show_tip(data: dict, app: str | None) -> bool:
 def folder_hint(vault: Vault, ident: tuple | None, data: dict) -> bool:
     if not ident or not data.get("tips"):
         return True
-    app = _app(vault, *ident)
+    app = app_of(vault, *ident)
     if app is None:  # Codex may not have written the transcript header yet.
         return all(show_tip(data, name) for name in codex.APPS)
     return show_tip(data, app)
@@ -121,7 +122,7 @@ def _eligible(vault: Vault, s: dict, through: str, data: dict) -> tuple[bool, st
             and (not current or data.get("candidate") or any(x != current for x in source["repeated"])))
     app = None
     if workspaces.unbound(s.get("session")) or (s.get("workspace") or {}).get("no_project"):
-        app = _app(vault, s["harness"], s["conversation_id"])
+        app = app_of(vault, s["harness"], s["conversation_id"])
         tip = data.get("tips", {}).get(app, {})
         if tip.get("mode", "auto") != "auto" or tip.get("at", 0) >= at or not show_tip(data, app):
             app = None

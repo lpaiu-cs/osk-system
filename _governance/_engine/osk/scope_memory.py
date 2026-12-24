@@ -85,7 +85,8 @@ def _pending_clear(vault: Vault, key: str) -> None:
 
 RECOVERY_NOTE = (
     "Make room in the saved copy by removing whole entries. Avoid repeated retries that trim just a few "
-    "characters. Clear out duplicates and status notes for completed tasks. For knowledge worth keeping, "
+    "characters. Clear out duplicates and status notes for completed tasks, along with superseded entries "
+    "and past history already preserved in Scope nodes. For knowledge worth keeping, "
     "first use `search` to find a node with the same claim and conditions. If you find one, preserve the "
     "knowledge there with `update_node`. Do not keep appending independent claims just because they concern "
     "the same project or procedure. Use `create_node` only if no node matches, then link the new node to "
@@ -94,7 +95,8 @@ RECOVERY_NOTE = (
     "relevant turn and add a line with its `coordinate` to the observation section. If this is the first "
     "record and you have no source material, leave the evidence blank and describe in the body when and "
     "where you learned it. Scope memory holds information temporarily and cannot serve as evidence. After "
-    "preserving the knowledge, leave only a summary in scope memory. Include removals and additions in a "
+    "preserving the knowledge, leave only a scope brief in scope memory — what the next session must know "
+    "immediately (current state, active constraints, immediate pitfalls). Include removals and additions in a "
     "single `edits` list. Do not create nodes for items that are not worth keeping. If you cannot do this "
     "now, you may continue the main task. The next hook will show that recovery is still pending. The "
     "rejected draft was never saved. The recovery marker does not contain it.")
@@ -166,10 +168,14 @@ _CONFINE = ("Each scope has its own shared memory. Do not copy a session's conte
 # 원료가 있는 증류에는 근거를 잇는다(헌법 9조 1항). 처음 작성하는 지식까지
 # 가짜 원료를 만들지는 않는다. 대화의 기계 포착은 별도 훅의 일이며, 현행
 # 헌법 4조 3항의 포착 범위를 이 주석이나 scope 기억 응답으로 축소하지 않는다.
-EVICTION_NOTE = ("Entries compete for space. It is normal to remove entries that are no longer worth the "
-                 "space. Preserve lasting knowledge by updating existing nodes first, then leave only a "
-                 "summary in scope memory. **If you have evidence**, link it. Make room by removing whole "
-                 "entries. Avoid repeated retries that trim just a few characters.")
+EVICTION_NOTE = ("Entries compete for space — keep only what the next session must know immediately "
+                 "(current state, active constraints, immediate pitfalls). It is normal to remove entries that "
+                 "are superseded or already preserved in Scope nodes. Low or zero free space is not a reason "
+                 f"to skip: the {LIMIT}-character limit applies only to the final net length of one `edits` "
+                 "batch, so remove stale or already-preserved entries and insert new ones together. Preserve "
+                 "lasting knowledge by updating existing nodes first, then leave only a scope brief in scope "
+                 "memory. **If you have evidence**, link it. Make room by removing whole entries. Avoid "
+                 "repeated retries that trim just a few characters.")
 
 
 def _runs_key(vault: Vault, session: str) -> str:

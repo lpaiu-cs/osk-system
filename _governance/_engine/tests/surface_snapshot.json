@@ -158,7 +158,8 @@
          "antigravity",
          "claude",
          "codex",
-         "kiro"
+         "kiro",
+         "opencode"
         ]
        },
        {
@@ -216,7 +217,8 @@
          "antigravity",
          "claude",
          "codex",
-         "kiro"
+         "kiro",
+         "opencode"
         ]
        },
        {
@@ -262,7 +264,8 @@
        "claude",
        "codex-cli",
        "codex-desktop",
-       "kiro"
+       "kiro",
+       "opencode"
       ]
      },
      {
@@ -304,7 +307,8 @@
        "codex",
        "codex-cli",
        "codex-desktop",
-       "kiro"
+       "kiro",
+       "opencode"
       ],
       "help": "Mark the app hosting this chat in --apps. Does not change any verdict."
      },
@@ -342,7 +346,8 @@
        "antigravity",
        "claude",
        "codex",
-       "kiro"
+       "kiro",
+       "opencode"
       ],
       "help": "Check one app's connection. Default: all"
      },
@@ -721,7 +726,8 @@
          "antigravity",
          "claude",
          "codex",
-         "kiro"
+         "kiro",
+         "opencode"
         ]
        },
        {
@@ -797,7 +803,8 @@
          "antigravity",
          "claude",
          "codex",
-         "kiro"
+         "kiro",
+         "opencode"
         ]
        },
        {
@@ -824,7 +831,8 @@
          "antigravity",
          "claude",
          "codex",
-         "kiro"
+         "kiro",
+         "opencode"
         ]
        },
        {
@@ -866,7 +874,8 @@
          "antigravity",
          "claude",
          "codex",
-         "kiro"
+         "kiro",
+         "opencode"
         ]
        },
        {
@@ -900,7 +909,8 @@
          "antigravity",
          "claude",
          "codex",
-         "kiro"
+         "kiro",
+         "opencode"
         ]
        },
        {
@@ -1579,7 +1589,7 @@
    }
   },
   "read_node": {
-   "description": "Read name or ID. view=full (text+hash) by default, main_prose for profile synthesis.\nViews: main_prose, outline, start:end (0-based, end excluded), quote with context.\nview_hash for distill.sources only. Full hash for expect_hash.",
+   "description": "Read name or ID. view=full (text+hash, default), main_prose, outline, start:end (0-based,\nend excluded), quote with context.\nview_hash for distill.sources only. Full hash for expect_hash.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -1666,7 +1676,7 @@
    }
   },
   "overview": {
-   "description": "Call once before writing. Lookups: search first. clusters=create_node.space paths, open_cases=case\nIDs, broken=bad files. session→bindings/session_scope. include: [osk folded]→included.",
+   "description": "Call once before writing. Lookups: search first. clusters=create_node.space paths.\nsession→bindings/session_scope. include: [osk folded]→included.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -1703,7 +1713,7 @@
    }
   },
   "create_node": {
-   "description": "Run search first. Profile review: search_person. Unique title=filename=name, summary ≤80 chars, body=full text, drafter=model.\nspace=cluster path (default primary scope). session=hook project key. derived-from=node titles.\nconflicts=open case ID. settle=kept evict rid. distill={key,sources,hub?} logs turns.\nRetry unchanged until distillation.status=complete.",
+   "description": "Run search first. Unique title=filename=name, summary ≤80 chars, body=full text, drafter=model.\nspace=cluster path (default primary scope). session=hook project key. derived-from=node titles.\nconflicts=open case ID. settle=kept evict rid. distill={key,sources,hub?} logs turns.\nRetry unchanged until distillation.status=complete.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -1887,7 +1897,7 @@
    }
   },
   "rename_node": {
-   "description": "Rename node and file: old_title→new_title. No hash. Edits: update_node. Hubs: move_cluster, ask user\nat top level. Updates non-governance backlinks and hub links. Ambiguous? Use ID as old_title.",
+   "description": "Rename node and file. Edits: update_node. Hubs: move_cluster, ask user at top level.\nUpdates non-governance backlinks and hub links. Ambiguous? Use ID as old_title.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -1908,7 +1918,7 @@
    }
   },
   "move_nodes": {
-   "description": "Move names (title/list) to dest_space (create_node.space). Auto-recovers. Hubs: move_cluster. Removes\nstandalone source bullets. hub_links=descriptive lines and target hub outline/body. Check\ncrossed_scope first.",
+   "description": "Move names (title/list) to dest_space (create_node.space). Hubs: move_cluster. Removes standalone\nsource bullets. hub_links=descriptive lines and target hub outline/body.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -1959,7 +1969,7 @@
    }
   },
   "record_candidate": {
-   "description": "Submit a conflict for user deliberation. nodes=2+ distinct names. Same basis key→existing record.",
+   "description": "Submit a conflict for user deliberation. nodes=2+ distinct names.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -2032,7 +2042,7 @@
    }
   },
   "scope_memory": {
-   "description": "Shared lessons, no session state. Read by session. Prefer atomic edits=[{old_text,new_text},…] (unique, no hash). Limit 1500 chars. Full text needs expect_hash. space=00_Scope/<name> only.",
+   "description": "Next-session scope brief (no session state; facts→nodes). Read by session. Prefer edits=[{old_text,new_text},…] (unique, no hash). Net ≤1500: drop stale+add in one call. text if empty or with expect_hash. space=00_Scope/<name>.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {

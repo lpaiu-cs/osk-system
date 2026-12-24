@@ -12,7 +12,7 @@ import json
 import os
 
 from . import (conversation_capture, conversation_review, conversation_state, core, developer, display, distillation,
-               node_checks, organization, raw, review_feedback, transcripts, write)
+               node_checks, organization, raw, review_feedback, scope_memory, transcripts, write)
 from .vault import Vault
 
 
@@ -82,8 +82,7 @@ def _known_pending(vault: Vault, limit: int | None, tried=None) -> tuple[list, i
             if missing and not (s["prompt_count"] or s["rounds"] or s.get("native_fingerprint")):
                 # SessionStart may precede file creation, or no user turn ever
                 # follows. Keep the cursor; do not spend the bounded work slots.
-                awaiting_native.append({"harness": s["harness"], "conversation_id": s["conversation_id"],
-                                        "state": "awaiting_native", "transcript_path": s["transcript_path"]})
+                awaiting_native.append(_awaiting(s))
                 continue
             # A worker without the conversation takes stored rounds, receipts, and the
             # unreviewed turns of a conversation that ended on this device (Mechanism §9-4 3항).
@@ -111,7 +110,7 @@ def list_pending(vault: Vault, limit: int = 20) -> dict:
     states, remaining, errors, awaiting_native = _known_pending(vault, limit)
     jobs = []
     for s in states:
-        if not conversation_capture.state_view(vault, s)["pending_refs"]:
+        if not conversation_state.pending_refs(s):
             continue
         job = prompt(vault, s["harness"], s["conversation_id"], offline=True)
         if not job["pending_refs"]:
@@ -120,6 +119,11 @@ def list_pending(vault: Vault, limit: int = 20) -> dict:
         jobs.append(job)
     return {"ok": not errors, "jobs": jobs, "remaining": remaining, "errors": errors,
             "awaiting_native": awaiting_native}
+
+
+def _awaiting(s: dict) -> dict:
+    return {"harness": s["harness"], "conversation_id": s["conversation_id"],
+            "state": "awaiting_native", "transcript_path": s["transcript_path"]}
 
 
 def capture_known(vault: Vault, tried=None) -> dict:
@@ -133,7 +137,9 @@ def capture_known(vault: Vault, tried=None) -> dict:
             # The cursor already holds its landing. A retry is not an explicit space selection.
             result = conversation_capture.capture(vault, s["harness"], s["conversation_id"],
                              s.get("capture_path") or s["transcript_path"], s["session"])
-            if result.get("appended") or not result.get("ok"):   # 실행 기록에는 바뀐 것만 남긴다
+            if not result["ok"] and result["capture_recovery"]["state"] == "awaiting_input":
+                awaiting_native.append(_awaiting(s))   # 부모의 행만 든 fork의 파일 — 아직 없는 파일과 같다
+            elif result.get("appended") or not result.get("ok"):   # 실행 기록에는 바뀐 것만 남긴다
                 captures.append({**{k: result.get(k) for k in (
                     "harness", "conversation_id", "ok", "appended", "capture_error", "capture_recovery")},
                     "new_error": not result.get("ok") and result.get("capture_error") != s.get("capture_error")})
@@ -350,7 +356,7 @@ def _prepare_catchup_state(vault: Vault, s: dict, copies: dict,
         closed, fresh = _close_deduped_claude(vault, s["conversation_id"], reviewed)
         if fresh is not None:
             s = fresh
-    if (s["harness"], s["conversation_id"]) in copies and conversation_capture.state_view(vault, s)["pending_refs"]:
+    if (s["harness"], s["conversation_id"]) in copies and conversation_state.pending_refs(s):
         if _drop_fork_rewound(vault, s["harness"], s["conversation_id"], copies[s["harness"], s["conversation_id"]]):
             with conversation_state.state_lock(vault, s["harness"], s["conversation_id"]) as p:
                 s = conversation_state.load_state(vault, p, s["harness"], s["conversation_id"])
@@ -392,7 +398,7 @@ def catchup(vault: Vault, limit: int = 20, *, max_rounds: int = conversation_sta
         try:
             s, closed = _prepare_catchup_state(vault, s, copies, reviewed)
             deduped_turns += closed
-            pending = conversation_capture.state_view(vault, s)["pending_refs"]
+            pending = conversation_state.pending_refs(s)
             closed_convs += int(bool(closed) and not pending)
             if not pending or len(jobs) >= limit and (len(pending) > room or conversation_review.review_scope(vault, s) != scope):
                 continue
@@ -719,6 +725,17 @@ def _landing_notes(vault: Vault, s: dict, st: dict, scope: str | None) -> str:
 
 # Both in-chat and independent reviews use the same ledger and mutation contract.
 CITE_GUIDANCE = "If the reply affects the interpretation, preserve that context in cite_round(note=...). "
+SCOPE_BRIEF_GUIDANCE = (
+    f"Scope memory is this scope's {scope_memory.LIMIT}-char brief of what the next session must know "
+    "immediately (current state, active constraints, immediate pitfalls) — never session-specific state "
+    "(no uncommitted/unpushed git state or in-progress runs) and never durable facts, decisions, or "
+    "history (those belong in Scope nodes as preserved). Use outcome=\"scope_brief\" when the "
+    "conversation adds or updates essential next-session context without warranting a Scope node; "
+    "use no_value for transient single-session work. Read scope_memory first if not in context; pass "
+    "text if empty, else edits=[{old_text,new_text},…]. Never skip because free space is small or zero: "
+    f"the {scope_memory.LIMIT}-char limit checks only the final net length of one edits batch, so drop "
+    "superseded, completed, or already-preserved entries and add the new brief in one call.\n"
+)
 OBSERVATION_RULES = (
     "Explain what the evidence adds, why and when it holds. Read each exchange together. "
     "Distinguish a concern from what was measured and on which subject. "
@@ -796,13 +813,13 @@ def _ack_notes(vault: Vault, harness: str, conversation_id: str, st: dict) -> st
     binding = ["--feedback-id", st["feedback_id"]] if "feedback_id" in st else []
     command = core.cli_command(vault, "integration", "review", "--harness", harness,
                                "--conversation", conversation_id, *binding)
-    text = "If a round has no knowledge worth keeping, do not force it into a node.\n"
+    text = "If a round has no knowledge worth keeping, do not force it into a node.\n" + SCOPE_BRIEF_GUIDANCE
     text += (f"Command ({'PowerShell' if os.name == 'nt' else 'shell'}):\n"
              f"{command}\nPass UTF-8 JSON to the command above via stdin: "
-             + json.dumps({"through": st["through"], "outcome": "preserved|summary|no_value|deferred",
+             + json.dumps({"through": st["through"], "outcome": "preserved|scope_brief|no_value|deferred",
                            "reason": "review range and why items were selected or omitted", "targets": [{"key": "key of a completed distill request"}]}, ensure_ascii=False)
              + ("\nFor preserved, the engine verifies receipts confirming that the node, source, and hub "
-                "link are complete. For summary, submit an exact excerpt from current shared memory as "
+                "link are complete. For scope_brief, submit an exact excerpt from current scope_memory as "
                 "targets=[{text:...}]. This does not count as preserving a node. Give a reason even for "
                 "no_value. A deferred review stays pending. A change to the memory hash alone does not "
                 "complete the review. Automated checks verify only that the content was saved and linked. "

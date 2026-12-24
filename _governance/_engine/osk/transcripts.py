@@ -7,116 +7,21 @@ dialogue-v1: human dialogue verbatim, operational payloads by reference (Bylaws 
 Claude has no native record that ends an abandoned turn: after the turns an earlier
 engine tracked, a turn left without a final answer for IDLE_CLOSE closes as interrupted
 at its last row, and the cursor keeps that cut so every later read keeps the boundary.
-Codex compresses a rollout left untouched for 7 days to `<name>.zst` in place, keeping its
-mtime and declaring the plain size, and restores the plain file on resume (#203). Every
-byte boundary, cursor and fingerprint names the plain bytes, whichever form is on disk.
 """
 from __future__ import annotations
 
 import hashlib
-import io
 import json
 import os
 import re
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
-from . import secrets
+from . import harness as adapters
+from . import native_io, secrets
+from .harness.base import injected_only
 
 IDLE_CLOSE = 12 * 3600  # seconds of silence after which an unfinished Claude turn closes
-
-
-class ZstdMissing(OSError):
-    """This device's environment cannot decompress a Codex rollout that is there (#203)."""
-
-
-def _zstd():
-    try:
-        import zstandard
-    except ImportError as exc:
-        raise ZstdMissing("Codex compressed rollout (.jsonl.zst) needs the zstandard package; "
-                          "reinstall _governance/_engine/requirements.txt into this vault's .venv") from exc
-    return zstandard
-
-
-def on_disk(path) -> Path | None:
-    """The rollout at `path` in the form on disk now, the plain file while both exist."""
-    p = Path(path)
-    plain = p.with_suffix("") if p.suffix == ".zst" else p
-    return next((f for f in (plain, plain.with_name(plain.name + ".zst")) if f.exists()), None)
-
-
-def rollouts(folder: Path, pattern: str) -> list[Path]:
-    """Files matching the `.jsonl` glob `pattern`, plain or compressed, one per rollout."""
-    return list(folder.glob(pattern)) + [
-        p for p in folder.glob(pattern + ".zst") if not p.with_suffix("").exists()]
-
-
-class _ZstdStream(io.RawIOBase):
-    """Translate zstd decompression errors into ValueError and always close the underlying file."""
-
-    def __init__(self, raw, zstandard):
-        self._raw = raw
-        self._error = zstandard.ZstdError
-        try:
-            self._reader = zstandard.ZstdDecompressor().stream_reader(raw, read_across_frames=True, closefd=True)
-        except self._error as exc:
-            raw.close()
-            raise ValueError(f"unreadable Codex compressed rollout: {exc}") from exc
-
-    def readable(self) -> bool:
-        return True
-
-    def readinto(self, b):
-        try:
-            return self._reader.readinto(b)
-        except self._error as exc:
-            raise ValueError(f"unreadable Codex compressed rollout: {exc}") from exc
-
-    def tell(self) -> int:
-        try:
-            return self._reader.tell()
-        except self._error as exc:
-            raise ValueError(f"unreadable Codex compressed rollout: {exc}") from exc
-
-    def seek(self, offset: int, whence: int = io.SEEK_SET) -> int:
-        try:
-            return self._reader.seek(offset, whence)
-        except self._error as exc:
-            raise ValueError(f"unreadable Codex compressed rollout: {exc}") from exc
-
-    def close(self) -> None:
-        if not self.closed:
-            try:
-                self._reader.close()
-            finally:
-                self._raw.close()
-                super().close()
-
-
-def open_native(path):
-    """A native transcript's plain bytes as a binary stream."""
-    p = on_disk(path) or Path(path)
-    if p.suffix != ".zst":
-        return p.open("rb")
-    zstandard = _zstd()
-    return io.BufferedReader(_ZstdStream(p.open("rb"), zstandard))
-
-
-def _stat(p: Path) -> dict:
-    """Size in plain bytes and mtime: a compressed rollout keeps both, so it is no new turn."""
-    if p.suffix != ".zst":
-        stat = p.stat()
-        return {"size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
-    zstandard = _zstd()
-    with p.open("rb") as f:
-        try:
-            size = zstandard.frame_content_size(f.read(18))
-        except zstandard.ZstdError as exc:
-            raise ValueError(f"unreadable Codex compressed rollout: {exc}") from exc
-    if size < 0:  # Codex always declares it; count the bytes of a file that does not.
-        with open_native(p) as stream:
-            size = sum(map(len, iter(lambda: stream.read(1 << 20), b"")))
-    return {"size": size, "mtime_ns": p.stat().st_mtime_ns}
 
 
 def _structured(value) -> str:
@@ -247,7 +152,7 @@ def _tool_evidence(items: list, locator: str) -> list[str]:
 
 def _native_files(path: str, harness: str, sid: str) -> list[tuple[Path, int | None]]:
     """Follow declared Codex pages, never neighbouring tasks or filename order."""
-    current, limit, pages = (on_disk(path) or Path(path)).resolve(), None, []
+    current, limit, pages = (native_io.on_disk(path) or Path(path)).resolve(), None, []
     allowed = {sid}
     while True:
         if any(current.samefile(p) for p, _ in pages):
@@ -255,7 +160,7 @@ def _native_files(path: str, harness: str, sid: str) -> list[tuple[Path, int | N
         pages.append((current, limit))
         if harness != "codex":
             return pages
-        with open_native(current) as stream:
+        with native_io.open_native(current) as stream:
             first = next((line for line in stream if line.strip()), b"")
             row = json.loads(first)
             meta = row.get("payload") if isinstance(row, dict) else None
@@ -286,7 +191,7 @@ def _native_files(path: str, harness: str, sid: str) -> list[tuple[Path, int | N
         for folder, glob in (
             (current.parent, pattern), (home / "sessions", "*/*/*/" + pattern),
             (home / "archived_sessions", pattern)):
-            for p in rollouts(folder, glob):
+            for p in native_io.rollouts(folder, glob):
                 # Windows extended paths and ordinary paths can name one file.
                 if p.is_file() and not any(p.samefile(other) for other in matches):
                     matches.append(p.resolve())
@@ -299,7 +204,7 @@ def codex_successor(saved: str, sid: str, candidates: list[Path]) -> str:
     """Recover the page an older engine refused. It discarded the new path and
     retained the old page, which still parses successfully but omits the new work.
     Only a single declared chain through that page identifies its successor."""
-    anchor = on_disk(saved)
+    anchor = native_io.on_disk(saved)
     if not anchor:
         raise ValueError("previous Codex page unavailable; cannot verify the reverted turn")
     chains = [[p for p, _ in _native_files(str(path), "codex", sid)] for path in candidates]
@@ -314,7 +219,7 @@ def workspace(path: str, harness: str) -> dict | None:
     """이 대화의 작업 폴더와 하네스 판본 — 일회성 작업 폴더의 판별에만 쓴다(Mechanism §6-2 6항).
     앞쪽 행만 읽는다. Claude는 행마다, Codex는 첫 `session_meta`가 담는다. 모르면 None이다."""
     try:
-        with open_native(path) as f:
+        with native_io.open_native(path) as f:
             for n, line in enumerate(f):
                 if n >= 50:
                     break
@@ -329,21 +234,30 @@ def workspace(path: str, harness: str) -> dict | None:
     return None
 
 
+def changed_at(path: str, harness: str, sid: str) -> float:
+    """When this conversation's record last changed (epoch seconds): its file's mtime. A database that
+    many conversations share changes with any of them, so its store dates the conversation's own rows."""
+    store = adapters.get(harness).store
+    return store.changed_at(path, sid) if store else Path(path).stat().st_mtime
+
+
 def native_fingerprint(path: str, harness: str, sid: str, *, known_pages=()) -> dict:
+    if store := adapters.get(harness).store:
+        return store.fingerprint(path, sid)
     pages = _native_files(path, harness, sid)
     # A revert leaves the old page unchanged. Only the current chain covers all known pages.
     if any(not any(candidate.samefile(page) for page, _ in pages) for candidate in known_pages):
         raise ValueError("The captured transcript does not cover all known pages")
-    result = _stat(pages[-1][0])
+    result = native_io.stat(pages[-1][0])
     if len(pages) > 1:
         # A page is named in its plain form: compressing it is no change.
         result["history"] = [{"path": str(p.with_suffix("") if p.suffix == ".zst" else p),
-                              "through": limit, **_stat(p)} for p, limit in pages[:-1]]
+                              "through": limit, **native_io.stat(p)} for p, limit in pages[:-1]]
     return result
 
 
 def _page_lines(native: Path, remaining: int | None):
-    with open_native(native) as stream:
+    with native_io.open_native(native) as stream:
         while remaining is None or remaining > 0:
             line = stream.readline(-1 if remaining is None else remaining)
             if not line:
@@ -389,7 +303,7 @@ def native_lines(path: str, harness: str, sid: str, *, own_only: bool = False):
     started = not own_only or harness != "codex"
     for native, remaining in _native_files(path, harness, sid):
         if not started:
-            with open_native(native) as stream:
+            with native_io.open_native(native) as stream:
                 header = next(line for line in stream if line.strip())
             if json.loads(header)["payload"]["id"] != sid:
                 continue
@@ -445,6 +359,56 @@ def _start_times(harness: str, sid: str, rows: list, pages: list) -> list:
     return [user.get("timestamp") or user.get("created_at")] + ([initial] if initial else [])
 
 
+def _coverage(rounds: list) -> dict:
+    referenced = any('"tool_evidence_ref"' in r["agent"] for r in rounds)
+    return {"mode": "tool-output-reference" if referenced else "inline",
+            "capture_codec": "dialogue-v1",
+            "limitation": "User/assistant dialogue is preserved; tool payloads and attachments are native references. Internal reasoning and transport metadata are outside capture scope. Referenced evidence requires its native transcript."}
+
+
+def _stored_words(turn, locator: str) -> str:
+    said = []
+    for text, files in turn.words:
+        content = [{"type": "text", "text": text}, *({"type": "attachment_ref", **_reference(f, locator)} for f in files)]
+        said.append(_dump({"content": content} if files else text))
+    return "\n\n".join(said)
+
+
+def _stored_round(turn, locator: str) -> dict:
+    """A turn a harness's store read, in the dialogue-v1 form the file parsers give."""
+    evidence = []
+    for call in turn.tools:
+        evidence.append({"type": "tool_call_ref", "name": call["name"], "call_id": call["id"],
+                         **_reference(call["input"], locator)})
+        if call["done"]:
+            evidence.append({"type": "tool_result_ref", "tool_use_id": call["id"],
+                             "content": _reference(call["result"], locator)})
+    agent = [_dump(text) for text in turn.said] + _tool_evidence(evidence, locator)
+    if turn.terminal:
+        agent.append(_dump(turn.terminal))
+    return {"id": turn.id, "user": _stored_words(turn, locator), "agent": "\n\n".join(agent),
+            "end_line": turn.end, "completion": turn.completion,
+            **({} if turn.words else {"automatic_input": True})}
+
+
+def _read_stored(store, path: str, harness: str, sid: str, date_start: bool) -> dict:
+    """`read` for a harness that keeps its conversations in a database (`Adapter.store`)."""
+    fingerprint = store.fingerprint(path, sid)
+    try:
+        ended, tail = store.turns(path, sid)
+    except (TypeError, KeyError, AttributeError) as exc:
+        raise ValueError(f"unsupported {harness} transcript structure: {type(exc).__name__}: {exc}") from exc
+    rounds = [_stored_round(t, f"{harness}:{sid}:{t.id}") for t in ended]
+    result = {"rounds": rounds, "dialogue_v1": {r["id"]: r for r in rounds}, "pending_tail": tail is not None,
+              "tail": {"id": tail.id, "user": _stored_words(tail, f"{harness}:{sid}:{tail.id}")} if tail else None,
+              "diagnostics": [], "native_fingerprint": fingerprint, "coverage": _coverage(rounds)}
+    if ended:
+        result["last_turn_at"] = ended[-1].ended_at
+        if date_start:
+            result["start_times"] = [ended[0].at]
+    return result
+
+
 def read(path: str, harness: str, conversation_id: str, *, rules: dict | None = None,
          date_start: bool = False) -> dict:
     """`rules` (Claude only) applies the newer turn rules after `rules["since"]`, the last
@@ -454,6 +418,8 @@ def read(path: str, harness: str, conversation_id: str, *, rules: dict | None = 
     After `rules["harness_since"]` a notice the harness sent as a prompt is not the user's
     turn (#275), and a branch a rewind dropped is not read (#235): `reverted` names the
     rounds the dropped rows made."""
+    if store := adapters.get(harness).store:
+        return _read_stored(store, path, harness, conversation_id, date_start)
     fingerprint = native_fingerprint(path, harness, conversation_id)
     rows, diagnostics, pages, rejoined = [], [], [], []
     n = 0
@@ -501,10 +467,7 @@ def read(path: str, harness: str, conversation_id: str, *, rules: dict | None = 
         end = readable["rounds"][-1]["end_line"]
         last = next((row for line, row in reversed(rows) if line == end), {})
         result["last_turn_at"] = _epoch({"timestamp": last.get("timestamp") or last.get("created_at")})
-    referenced = any('"tool_evidence_ref"' in r["agent"] for r in readable["rounds"])
-    result["coverage"] = {"mode": "tool-output-reference" if referenced else "inline",
-                          "capture_codec": "dialogue-v1",
-                          "limitation": "User/assistant dialogue is preserved; tool payloads and attachments are native references. Internal reasoning and transport metadata are outside capture scope. Referenced evidence requires its native transcript."}
+    result["coverage"] = _coverage(readable["rounds"])
     if result.get("ancestor_pending_tails"):
         result["coverage"]["ancestor_pending_tails"] = result["ancestor_pending_tails"]
     if rejoined:
@@ -690,17 +653,22 @@ def _lineage(rows: list, cursor) -> set:
     return chain
 
 
+class OwnRowsMissing(ValueError):
+    """파일에 이 대화의 행이 아직 하나도 없다. 갈라진 대화의 파일에는 부모의 행부터 든다."""
+
+
 def _own_history(rows: list, sid: str) -> bool:
     """이 파일이 이 대화의 것인가. 부모의 과거와 자식의 UI 기록만 든 갓 갈라진 파일이면 False이고,
-    이 대화로 이어지지 않는 다른 대화의 행이 섞였으면 ValueError다."""
+    자식의 것이 아직 없으면 OwnRowsMissing, 이 대화로 이어지지 않는 다른 대화의 행이 섞였으면 ValueError다."""
     identities = {r["sessionId"] for _, r in rows if r.get("sessionId")}
     if identities == {sid}:
         return True
     own = next((i for i, (_, r) in enumerate(rows) if r.get("sessionId") == sid and r.get("uuid")), None)
-    if own is None and sid in identities:
-        return False
-    before = rows[:own] if own is not None else []
-    first = rows[own][1].get("parentUuid") if own is not None else None
+    if own is None:
+        if sid in identities:
+            return False
+        raise OwnRowsMissing("Claude transcript holds no row of this conversation yet")
+    before, first = rows[:own], rows[own][1].get("parentUuid")
     foreign = {r.get("sessionId") for _, r in before
                if r.get("type") in ("user", "assistant") and r.get("sessionId") != sid}
     if (first not in {r["uuid"] for _, r in before if r.get("uuid")}
@@ -933,7 +901,6 @@ class _ClaudeTurns:
 
 def _claude(rows: list, sid: str, *, dialogue: bool = False, rules: dict | None = None,
             rewinds: bool = True) -> dict:
-    from .harness.base import injected_only   # the harness package imports this module
     rows = [(line, r) for line, r in rows if not r.get("isSidechain") and not r.get("agentId")]
     if not _own_history(rows, sid):
         # A freshly forked file can contain only parent history and child UI metadata.
@@ -1244,11 +1211,34 @@ def _kiro_user(p: dict, locator: str) -> str:
                                         for a in attachments]})
 
 
+def _kiro_kept(rows: list) -> tuple[list, list]:
+    """The rows still in effect, and the turns a checkpoint revert took back. Kiro appends a
+    tombstone and from then on ignores every earlier row from its target on; a target it does
+    not find changes nothing. The other tombstone, `summarization`, is compaction: the turns
+    it covers stay."""
+    kept, reverted_ids = [], []
+    for line, row in rows:
+        p = row.get("payload")
+        if not isinstance(p, dict):
+            raise ValueError(f"unsupported Kiro row at line {line}")
+        if p.get("type") != "tombstone" or p.get("kind") != "checkpoint_revert":
+            kept.append((line, row))
+            continue
+        ids = [r.get("id") for _, r in kept]
+        if p.get("effectiveFromMessageId") in ids:
+            at = ids.index(p["effectiveFromMessageId"])
+            reverted_ids += [r["payload"]["executionId"] for _, r in kept[at:]
+                             if r["payload"].get("type") == "turn_start"]
+            del kept[at:]
+    return kept, reverted_ids
+
+
 def _kiro(rows: list, sid: str) -> dict:
     """Kiro `messages.jsonl` rows are `{id, timestamp, payload}`. User rows come before
     the turn they open; `turn_start`…`turn_end` share one executionId. Replies are
     `assistant` rows whose operationType is Say — Reasoning and the compaction Summary
     are internal. Tool calls, sub-agents and approvals become one evidence reference."""
+    rows, reverted_ids = _kiro_kept(rows)
     rounds, diagnostics, queued, seen = [], [], [], set()
     turn, users, trace, evidence = None, [], [], []
 
@@ -1265,9 +1255,7 @@ def _kiro(rows: list, sid: str) -> dict:
             seen.add(turn)
 
     for line, row in rows:
-        p = row.get("payload")
-        if not isinstance(p, dict):
-            raise ValueError(f"unsupported Kiro row at line {line}")
+        p = row["payload"]
         typ = p.get("type")
         locator = f"kiro:{sid}:{turn}:{row.get('id')}"
         if typ == "user":
@@ -1304,6 +1292,7 @@ def _kiro(rows: list, sid: str) -> dict:
     # The open turn's words under the executionId its finished round will keep, so the
     # current request can be cited while it is being answered.
     return {"rounds": rounds, "pending_tail": bool(turn or queued), "diagnostics": diagnostics,
+            "reverted": reverted_ids,
             "tail": {"id": turn, "user": "\n\n".join(users)} if turn and users else None}
 
 
@@ -1361,8 +1350,12 @@ def _antigravity(rows: list, sid: str) -> dict:
     PLANNER_RESPONSE text (thinking is internal); tool calls and the steps that answer
     them become one evidence reference. There is no turn-end row: a round ends at the
     next USER_INPUT, or at the end of the file once its last step is a finished reply
-    (Stop runs after that step is written)."""
+    (Stop runs after that step is written).
+    A rewind sends new inputs at old step numbers, so a round's `occurrence` says which input
+    at its step it is, counting from the start of the file: dropped and unanswered ones count
+    too. Steps appended without a new input leave it as it was."""
     rounds, seen, reverted_ids = [], set(), []
+    inputs = Counter()
     start, users, trace, evidence, errors = None, [], [], [], []
     last = last_line = None
 
@@ -1373,7 +1366,7 @@ def _antigravity(rows: list, sid: str) -> dict:
             agent.append(_dump(terminal))
         if rid not in seen:
             rounds.append({"id": rid, "user": "\n\n".join(users), "agent": "\n\n".join(agent),
-                           "end_line": last_line, "completion": completion})
+                           "end_line": last_line, "completion": completion, "occurrence": inputs[start]})
             seen.add(rid)
 
     for line, row in rows:
@@ -1393,6 +1386,7 @@ def _antigravity(rows: list, sid: str) -> dict:
                            {"type": "superseded", "step_index": last.get("step_index") if last else start,
                             "next_step_index": idx, **({"errors": errors} if errors else {})})
             start, users, trace, evidence, errors = idx, [_ag_user(row.get("content"))], [], [], []
+            inputs[idx] += 1
             last, last_line = row, line
         elif start is None or typ in _AG_CONTEXT:
             continue

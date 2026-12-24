@@ -1,16 +1,23 @@
 """Kiro 어댑터 — B 등급: 시작·입력·종료 훅과 전사는 있고, 구독 fork는 없다.
 
-2026-09-27 이 기기의 Kiro 1.1.70(에이전트 확장 1.1.158) 번들과 로컬 전사로 확인했다.
+2026-12-23 이 기기의 Kiro 1.7.76(에이전트 확장 1.1.1565) 번들과 세 턴짜리 대화 하나로 확인했다.
+도구 승인과 하위 에이전트의 전사 행은 그전 판의 로컬 전사에서만 봤다.
   · 훅은 `~/.kiro/hooks/*.json`(사용자 전역)과 작업 폴더의 `.kiro/hooks/*.json`에서 읽고,
     신뢰한 작업 폴더에서만 돈다. 형식은 `{"version": "v1", "hooks": [{name, trigger,
     action: {type: "command", command}}]}`다. 명령은 셸(Windows는 cmd.exe)로 돈다.
+    `matcher`가 없는 시작 훅은 `main` 대화에서만 돈다 — 번들에서 읽었고 실행해 보지는 않았다.
   · stdin JSON은 `session_id`·`hook_event_name`·`cwd`(입력 훅은 `prompt`)이고, 환경에
     `KIRO_SESSION_ID`를 둔다. 전사 경로는 주지 않는다.
-  · 시작·입력 훅이 0으로 끝나면 stdout 평문이 `<HOOK_INSTRUCTION>`에 싸여 문맥에 실린다.
-    JSON을 풀지 않고, 사용자 화면만의 자리도 없다. 종료 훅의 출력은 어디에도 실리지 않는다.
-  · 그 평문은 3,000자에서 잘린다 — 시작 훅은 앞, 입력 훅은 뒤를 남긴다. 그래서 예산은
-    포장·표식의 여유를 둔 2,800자다(`hook_budget`, `osk.hook_text`).
+  · 시작·입력 훅이 0으로 끝나면 stdout이 `<HOOK_INSTRUCTION>`에 싸여 문맥에 실린다. 사용자
+    화면만의 자리는 없다. 입력 훅의 stdout 전체가 차단 결정 JSON(`{"decision": "block"}`)이면
+    싣지 않고 입력을 막는다. 종료 코드 2도 입력을 막는다.
+  · 종료 훅의 평문은 어디에도 실리지 않는다. 0이면서 stdout이 차단 결정 JSON이거나 1로 끝나면
+    에이전트가 턴을 끝내지 않고 한 번 더 일한다.
+  · 문맥에 싣는 글은 3,000자까지다. 넘으면 전문을 파일로 저장하고, 앞부분과 그 파일을 가리키는
+    안내문을 합쳐 3,000자로 싣는다(저장에 실패해도 앞을 남긴다). 그래서 예산은 여유를 둔
+    2,800자다(`hook_budget`, `osk.hook_text`).
   · 전사는 `~/.kiro/sessions/<작업 폴더 해시>/<대화 ID>/messages.jsonl`이다(`osk.transcripts`).
+    턴 행에 더해진 `turnId`는 본 세 턴에서 `executionId`와 같았다. 읽는 것은 `executionId`다.
   · MCP 등록 CLI가 없다 — setup이 `~/.kiro/settings/mcp.json`에 직접 병합한다.
 """
 from __future__ import annotations
@@ -38,7 +45,7 @@ class Kiro(Adapter):
     guide = "Kb"            # 안내서 '선택: Kiro 연결'
     reload = "Kiro only runs hooks in trusted working folders — trust the folder and open a new chat"
     trust = "If Kiro asks whether to trust the working folder, allow it — osk hooks do not run in untrusted folders"
-    sources: dict = {}      # 세 사건 모두 matcher가 없다 — 늘 모든 등록이 돈다
+    sources: dict = {}      # 세 사건 모두 matcher가 없다 — 계기를 가리지 않고 모든 등록이 돈다
     matchers: dict = {}
     mcp_direct = True
     hook_budget = 2_800

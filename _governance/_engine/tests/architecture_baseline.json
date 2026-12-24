@@ -1,7 +1,7 @@
 {
  "totals": {
   "upward_imports": 0,
-  "lazy_imports": 16,
+  "lazy_imports": 15,
   "two_module_cycles": 0,
   "tangled_modules": 0,
   "private_access": 0,
@@ -10,7 +10,8 @@
   "broad_except": 0,
   "boundary_excepts": 42,
   "isolated_excepts": 44,
-  "late_loads": 0
+  "late_loads": 0,
+  "harness_branches": 130
  },
  "upward_imports": {},
  "lazy_imports": {
@@ -21,7 +22,6 @@
   "osk.raw": 1,
   "osk.response_growth": 2,
   "osk.setup": 1,
-  "osk.transcripts": 1,
   "osk.validate": 4,
   "osk.worker_process": 3
  },
@@ -69,5 +69,30 @@
   "mcp_proxy": [],
   "mcp_server": [],
   "sync_daemon": []
+ },
+ "harness_branches": {
+  "osk.app_selection": 3,
+  "osk.app_status": 3,
+  "osk.cli_parser": 1,
+  "osk.contract": 1,
+  "osk.conversation_capture": 16,
+  "osk.display": 2,
+  "osk.distillation_store": 1,
+  "osk.doctor": 8,
+  "osk.evidence_migration": 1,
+  "osk.growth": 3,
+  "osk.growth_daily": 7,
+  "osk.harness.activation": 6,
+  "osk.harness.runs": 2,
+  "osk.integration": 6,
+  "osk.native_cli": 3,
+  "osk.raw": 3,
+  "osk.response_growth": 23,
+  "osk.review_feedback": 1,
+  "osk.setup": 13,
+  "osk.transcripts": 11,
+  "osk.worker_preflight": 9,
+  "osk.worker_usage": 6,
+  "scripts.hooks.claude_session_start": 1
  }
 }

@@ -1079,7 +1079,7 @@ def _two_col_manifest_close(todo: list[dict], holds: list[str], regions: list[st
                    if regions else "None")
     close = ["## Results", "",
              f"- Nodes written: {len(todo)} · Lines converted: {total_lines} · Deferred: {len(holds)}"
-             + (f" · Heading reference rechecks carried forward: {carried}" if carried else ""),
+             + (f" · recheck records appended: {carried}" if carried else ""),
              f"- Protected regions: {region_line}", "", "### Deferred", "", *(holds or ["None"]), "",
              "## Later counterexamples", "",
              "These lines originally had the counterexample stance and an observation date later than the "

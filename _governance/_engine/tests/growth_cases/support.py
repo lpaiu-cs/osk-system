@@ -102,8 +102,84 @@ def packet_worker(change='', wrapper='plain', code=0, org='complete', read='True
     return source + wrappers[wrapper] + '; sys.exit(' + str(code) + ')'
 """
 
-# C cites B; B's version was made by a recheck and C's correction went to the user — both recorded
-# by an engine that measured the 근거 section (v4.1.8). `V50_CARRY` first carries as v5.0.x did.
+# Rechecks on a small graph. `fix` corrects a node, naming the bases whose recheck asked for it; without
+# bases it is the user's own change. `daily` is a real scheduled run whose worker does `change`.
+CHAIN = """
+            from osk import rechecks, node_moves
+            def mk(title, *bases, body=None):
+                assert write.create_node(VAULT, title, title, body or title + ' relies on its bases.', 'gpt-6-astra',
+                                         space='00_Scope/W1', edges={'derived-from': list(bases)} if bases else None)['ok']
+            def cite(title, *bases):
+                assert write.update_node(VAULT, title, add_edges={'derived-from': list(bases)})['ok']
+            count = iter(range(1, 99))
+            def fix(title, *bases):
+                done = write.update_node(VAULT, title, old_text=title + ' ', new_text=title + ' v' + str(next(count)) + ' ',
+                                         rechecked=list(bases) or None)
+                assert done['ok'], done
+            def same(title, *bases):
+                assert write.update_node(VAULT, title, rechecked=list(bases))['rechecked'] == ['[[' + b + ']]' for b in bases]
+            def jobs(scope=None):
+                return sorted((j['node'], j['target'].strip('[]'), j['loop'])
+                              for j in growth_plan._recheck_jobs(VAULT, graph.Index(VAULT), scope))
+            def held():
+                return [(h['node'], h['target'].strip('[]'), h['loop'])
+                        for h in rechecks.report(VAULT, graph.Index(VAULT)).get('escalated', [])]
+            def daily(*fixes, report=None):
+                # fixes: (title, basis, ...) in the worker's order; a title alone is an edit that names no basis.
+                # report: (outcome, title) — the worker's packet entry for that node's first job
+                change = 'from osk import write'
+                for title, *bases in fixes:
+                    change += ('; done = write.update_node(VAULT, {0!r}, old_text={0!r} + " ", new_text={0!r} + " d{1} ", '
+                               'rechecked={2!r}); assert done["ok"], done').format(title, next(count), bases or None)
+                if report:
+                    key = next(j['key'] for j in growth_plan._recheck_jobs(VAULT, graph.Index(VAULT)) if j['node'] == report[1])
+                    entry = dict(key=key, outcome=report[0], reason='r', **({'proposal': 'p'} if report[0] == 'escalated' else {}))
+                    change += "; q['osk_reviews']['recheck']=[" + repr(entry) + ']'
+                run = growth.run(VAULT, [sys.executable, '-c', packet_worker(change)], limit=9,
+                                 queues=['recheck_claim_jobs', 'recheck_jobs'], capture=False)
+                assert run['returncode'] == 0 and not growth_ledger.run_failed(run), run
+                return run
+"""
+
+# The same graph with a Git history, so a pair whose basis changed waits for the thesis gate first. `judge` answers all that
+# waits and returns it; `another_device` judges the same changes the other way. `found` is (open pairs, waiting pairs).
+GATE = CHAIN + """
+            import subprocess
+            def commit():
+                for args in (['init', '-q'], ['add', '-A'], ['commit', '-qm', 'x']):
+                    subprocess.run(['git', '-C', str(VAULT.root), '-c', 'user.name=t', '-c', 'user.email=t@t', *args],
+                                   check=True, capture_output=True)
+            def judge(result, waiting=None):
+                waiting = rechecks.claim_candidates(VAULT)[0] if waiting is None else waiting
+                for c in waiting:
+                    rechecks.record_claim(VAULT, c['target_key'], c['from_states'], c['target_state'], result, 'reason')
+                return waiting
+            def another_device(judged):
+                judge('changed', judged)
+            def rename(old, new):
+                assert node_moves.rename_node(VAULT, old, new)['ok']
+            def found():
+                ready, waiting, _ = rechecks.classify(VAULT)
+                return sorted(i['node'] for i in ready), sorted(n for c in waiting for n in c['citing_nodes'])
+"""
+
+# A -> B -> C -> A. The user changed A; the rechecks corrected B and C, and the change is back at A.
+LOOP = """
+            from osk import rechecks
+            node('A')
+            for title, basis in (('B', 'A'), ('C', 'B')):
+                assert write.create_node(VAULT, title, title, title + ' relies on ' + basis + '.', 'gpt-6-astra',
+                                         space='00_Scope/W1', edges={'derived-from': basis})['ok']
+            write.update_node(VAULT, 'A', add_edges={'derived-from': 'C'})
+            write.update_node(VAULT, 'A', old_text='A reusable observation', new_text='A revised observation')
+            for title, basis in (('B', 'A'), ('C', 'B')):
+                assert [(j['node'], j['loop']) for j in growth_plan.plan(VAULT, 3)['recheck_jobs']] == [(title, [])]
+                write.update_node(VAULT, title, old_text=title + ' relies on', new_text=title + ' now relies on', rechecked=[basis])
+"""
+
+# B and C cite each other. The user changed C, a recheck corrected B, and the daily review sent the
+# loop to the user — recorded by an engine that measured the 근거 section (v4.1.8). `V50_CARRY`
+# first carries as v5.0.x did.
 UPGRADE_CARRY = """
     from osk import rechecks, raw
     new_state = rechecks.state
@@ -114,41 +190,39 @@ UPGRADE_CARRY = """
     record.parent.mkdir(parents=True, exist_ok=True)
     record.write_text(raw.round_block(1, 'independent observation', 'observed'), encoding='utf-8')
     evidence = chr(10).join(['', '', '# 관측', '', '- 2026-10-05 · `c38d8ef2#1` — an observation'])
-    # B also cites D, listed first: every carried row of B says its version was made by a recheck
-    for title, body, basis in (('B', 'B relies on A.', ['D', 'A']), ('C', 'C relies on B.', ['B'])):
+    # B also cites D, listed first. Only C changed B
+    for title, body, basis in (('C', 'C relies on B.', None), ('B', 'B relies on C.', ['D', 'C'])):
         assert write.create_node(VAULT, title, title, body + evidence, 'gpt-6-astra', space='00_Scope/W1',
-                                 edges={'derived-from': basis})['ok']
-    write.update_node(VAULT, 'A', old_text='A reusable observation', new_text='A revised observation')
-    write.update_node(VAULT, 'B', old_text='B relies on A.', new_text='B relies on revised A.', rechecked=['A'])
+                                 edges={'derived-from': basis} if basis else None)['ok']
+    write.update_node(VAULT, 'C', add_edges={'derived-from': 'B'})
+    write.update_node(VAULT, 'C', old_text='C relies on B.', new_text='C relies on revised B.')
+    write.update_node(VAULT, 'B', old_text='B relies on C.', new_text='B relies on revised C.', rechecked=['C'])
     planned = growth_plan.plan(VAULT, 3)
-    assert [(j['node'], j['cascade']) for j in planned['recheck_jobs']] == [('C', True)], planned['recheck_jobs']
+    assert [(j['node'], j['loop']) for j in planned['recheck_jobs']] == [('C', ['B', 'C'])], planned['recheck_jobs']
     manifest = register({**planned, 'scope_jobs': []})
     assert growth_reviews.checkpoint(VAULT, {'osk_reviews': {'manifest': manifest['rid'], 'domain': [], 'scope': [],
         'recheck': [{'key': planned['recheck_jobs'][0]['key'], 'outcome': 'escalated',
-                     'reason': 'A second correction needs the user.', 'proposal': 'Change C later.'}]}})['ok']
+                     'reason': 'The loop needs the user.', 'proposal': 'Change C later.'}]}})['ok']
     rechecks.state = new_state   # the upgrade
     def held():
         items = rechecks.candidates(VAULT, graph.Index(VAULT))[0]
-        assert [(i['node'], i['cascade'], 'escalated' in i) for i in items] == [('C', True, True)], items
+        assert [(i['node'], i['loop'], 'escalated' in i) for i in items] == [('C', ['B', 'C'], True)], items
         assert not growth_plan.plan(VAULT, 3)['recheck_jobs'], 'the escalated check returned to the agent queue'
         assert [h['node'] for h in rechecks.report(VAULT, graph.Index(VAULT))['escalated']] == ['C']
     held()
     idx = graph.Index(VAULT)
     b = idx.locate('B')[0]
     if V50_CARRY:
-        for basis in ('D', 'A'):
+        for basis in ('D', 'C'):
             t = idx.locate(basis)[0]
             core.ledger_append(rechecks.ledger_path(VAULT), rechecks._row(
                 idx.node(b).id, rechecks.state(b.read_bytes()), idx.node(t).id, rechecks.state(t.read_bytes()),
                 'unchanged', rechecks.CARRIED))
         held()
-    assert rechecks.ensure_baseline(VAULT, carry=True) == (2 if V50_CARRY else 3), 'cascade and review not both carried'
-    results = {r['result'] for r in core.ledger_read(rechecks.ledger_path(VAULT))[-2:] if r['node'] == idx.node(b).id
-               and r['reason'] == rechecks.CARRIED and r['node_state'] == rechecks.state(b.read_bytes())}
-    assert 'updated' in results and (V50_CARRY or results == {'updated'}), results
+    assert rechecks.ensure_baseline(VAULT, carry=True) == (1 if V50_CARRY else 3), 'checks and review not both carried'
     review = core.ledger_read(growth_ledger.ledger_path(VAULT))[-1]
     assert review['kind'] == 'recheck_review' and (review['reason'], review['proposal']) == (
-        'A second correction needs the user.', 'Change C later.'), review
+        'The loop needs the user.', 'Change C later.'), review
     held()
     # Another device carried the same review before the two synced: a sibling row, equal but for its id.
     with open(growth_ledger.ledger_path(VAULT), 'a', encoding='utf-8') as f:
@@ -164,8 +238,8 @@ UPGRADE_CARRY = """
     assert not rechecks.report(VAULT, graph.Index(VAULT)), rechecks.report(VAULT, graph.Index(VAULT))
 """
 
-# B's version was made by a recheck, then A changed again: no pair of B is complete or carried, yet
-# the cascade C relies on must still move to the current definition (#183 review).
+# B was corrected by a recheck, then A changed again: no pair of B is complete or carried, yet the
+# loop must still be found after the upgrade and after an evidence edit (#183 review).
 UPGRADE_NO_PAIR = """
     from osk import rechecks, raw
     new_state = rechecks.state
@@ -178,14 +252,14 @@ UPGRADE_NO_PAIR = """
     for title, body, basis in (('B', 'B relies on A.', 'A'), ('C', 'C relies on B.', 'B')):
         assert write.create_node(VAULT, title, title, body + evidence, 'gpt-6-astra', space='00_Scope/W1',
                                  edges={'derived-from': basis})['ok']
+    write.update_node(VAULT, 'A', add_edges={'derived-from': 'B'})
     write.update_node(VAULT, 'A', old_text='A reusable observation', new_text='A revised observation')
     write.update_node(VAULT, 'B', old_text='B relies on A.', new_text='B relies on revised A.', rechecked=['A'])
     write.update_node(VAULT, 'A', old_text='A revised observation', new_text='A twice revised observation')
     rechecks.state = new_state   # the upgrade
-    cascade = lambda: {i['node']: i['cascade'] for i in rechecks.candidates(VAULT, graph.Index(VAULT))[0]}
-    assert cascade() == {'B': False, 'C': True}, cascade()
-    assert rechecks.ensure_baseline(VAULT, carry=True) == 1
-    write.update_node(VAULT, 'B', old_text='— an observation', new_text='— an observation, reworded')
-    assert cascade() == {'B': False, 'C': True}, cascade()
+    loops = lambda: {i['node']: i['loop'] for i in rechecks.candidates(VAULT, graph.Index(VAULT))[0]}
+    assert loops() == {'A': ['A', 'B'], 'B': [], 'C': []}, loops()
     assert rechecks.ensure_baseline(VAULT, carry=True) == 0
+    write.update_node(VAULT, 'B', old_text='— an observation', new_text='— an observation, reworded')
+    assert loops() == {'A': ['A', 'B'], 'B': [], 'C': []}, loops()
 """

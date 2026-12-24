@@ -67,11 +67,13 @@ def recent_external_hooks(vault: Vault, host: str, since: float) -> set[str]:
     return _external_hooks(_chats(runs.evidence(vault, host)), since)
 
 
-def _event(vault: Vault, host: str, sid: str, key: str, change) -> None:
+def _event(vault: Vault, host: str, sid: str, key: str, change, *, start: bool = False) -> None:
+    """대화의 기록은 그 대화의 것이고 키는 시작이 정한다. 도중에 다른 폴더로 옮기면 입력과 종료의
+    키만 달라진다. 다른 키로 새로 시작할 때만 기록을 새로 연다."""
     def edit(state):
         chats = _chats(state)
-        row = chats.get(sid, {})
-        if row.get("key") != key:
+        row = chats.get(sid)
+        if row is None or start and row.get("key") != key:
             row = {"key": key}
         now = time.time()
         # 첫 입력이 시작 문맥보다 빨랐다면, 완료 직전의 경고 표만 늦은 --told에 인정한다.
@@ -126,7 +128,7 @@ def entered(vault: Vault, host: str, sid: str, key: str, started_at: float, snap
         row.pop("start_memory", None)
         row.pop("resolved_start_warning", None)
         row.pop("nonce", None)
-    _event(vault, host, sid, key, record)
+    _event(vault, host, sid, key, record, start=True)
 
 
 def codex_app(vault: Vault, sid: str) -> str | None:
@@ -167,28 +169,28 @@ def started(vault: Vault, host: str, sid: str, key: str, code: str, snapshot: di
             row["waiting_turn"] = waiting_turn
         if attempt:
             row["attempt"] = attempt
-    _event(vault, host, sid, key, record)
+    _event(vault, host, sid, key, record, start=True)
 
 
-def _aborted_predecessor(vault: Vault, sid: str, turn: str, path: str | None,
+def _aborted_predecessor(vault: Vault, host: str, sid: str, turn: str, path: str | None,
                          last_turn: tuple[str, str | None] | None) -> str | None:
-    """Stop을 기다리는 Codex 턴의 중단만 인정한다. 파일 확인은 훅 증거 잠금 밖에서 한다."""
-    previous = _chats(runs.evidence(vault, "codex")).get(sid, {}).get("waiting_turn")
+    """Stop을 기다리는 턴의 중단만 인정한다. 파일 확인은 훅 증거 잠금 밖에서 한다."""
+    previous = _chats(runs.evidence(vault, host)).get(sid, {}).get("waiting_turn")
     if not previous or previous == turn:
         return None
     if last_turn and last_turn[0] == previous:
         return previous if last_turn[1] == "aborted" else None
-    return previous if path and harness.codex.turn_aborted(path, sid, previous) else None
+    return previous if path and harness.get(host).turn_aborted(path, sid, previous) else None
 
 
 def prompted(vault: Vault, host: str, sid: str, key: str, count: int, turns: int, requested: bool,
              *, turn_id: str | None = None, transcript_path: str | None = None,
              last_turn: tuple[str, str | None] | None = None) -> float | None:
     """입력을 기록하면서 시작 문맥을 보충할 첫 입력에만 해당 시작 시각을 돌려준다."""
-    # Codex는 응답 도중 추가 입력에도 같은 turn_id로 훅을 부르고 Stop은 한 번만 보낸다.
+    # 턴 ID를 주는 하네스는 응답 도중 추가 입력에도 같은 ID로 훅을 부르고 Stop은 한 번만 보낸다.
     # 입력은 모두 세되 같은 턴의 추가 입력은 첫 턴 확인을 무효화하지 않는다.
-    turn = turn_id.strip() if host == "codex" and isinstance(turn_id, str) else ""
-    aborted = _aborted_predecessor(vault, sid, turn, transcript_path, last_turn) if turn else None
+    turn = turn_id.strip() if isinstance(turn_id, str) else ""
+    aborted = _aborted_predecessor(vault, host, sid, turn, transcript_path, last_turn) if turn else None
     early = None
 
     def record(row, now):
@@ -306,7 +308,7 @@ def _registered(adapter, hooks: list) -> set:
 # round trip, to pick a different app's settings or to issue a setup command.
 _CLIENT_HINTS = {"claude-code": "claude", "claude code": "claude", "codex": "codex",
                  "codex-mcp-client": "codex", "kiro": "kiro", "kiro ide": "kiro",
-                 "antigravity": "antigravity", "antigravity ide": "antigravity"}
+                 "antigravity": "antigravity", "antigravity ide": "antigravity", "opencode": "opencode"}
 
 
 @functools.lru_cache(maxsize=4)
@@ -318,10 +320,9 @@ def _lookup_registration(vault: Vault, host: str, stamp: tuple) -> tuple[set, st
         raise ValueError("Could not read hook settings")
     _, ours = wiring(vault, adapter, servers, hooks)
     blocked = any(h.get("disabled") for h in ours)
-    if (not ours or blocked) and any(base.all_hooks_disabled(host, base.read_config(path) or {})
-                                     for path in adapter.hook_files()):
-        setting = "disableAllHooks" if host == "claude" else "features.hooks=false"
-        return set(), f"{adapter.title} hooks are disabled by {setting}."
+    for path in adapter.hook_files() if not ours or blocked else ():
+        if setting := adapter.hooks_off(base.read_config(path) or {}):
+            return set(), f"{adapter.title} hooks are disabled by {setting}."
     return _registered(adapter, ours), f"{adapter.title} has disabled OSK hooks." if blocked else ""
 
 

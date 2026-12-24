@@ -8,7 +8,7 @@ import re
 from pathlib import Path
 
 from .. import native_cli
-from ..transcripts import open_native, rollouts
+from ..native_io import open_native, rollouts
 from .base import MCP_NAME, Adapter, fold
 
 APPS = ("codex-cli", "codex-desktop")
@@ -59,7 +59,10 @@ def review_argv(argv: list[str], layers: Iterable[dict], names: tuple[str, ...])
     if not isinstance(allowed, list) or not all(isinstance(v, str) for v in allowed):
         raise ValueError(f"{prefix}.env_vars must be a list of environment variable names")
     forward = list(dict.fromkeys([*allowed, *names]))
-    end = -1 if argv[-1] == "-" else len(argv)
+    # Keep the fork's positional pair (parent thread, stdin) together for resume_argv.
+    end = len(argv)
+    if argv[-1] == "-":
+        end -= 2 if argv[1:3] == ["exec", "fork"] and len(argv) >= 5 else 1
     return [*argv[:end], "-c", prefix + ".env_vars=" + json.dumps(forward), *argv[end:]]
 
 
@@ -124,6 +127,7 @@ class Codex(Adapter):
     sources = {"start": (*Adapter.sources["start"], "fork")}
     matchers = {"start": "|".join(sources["start"])}
     fork = True
+    turns_recover = True    # 옛 판독기는 입력 봉투 몇 가지를 읽지 못했다
     guide = "4b"
     reload = "Open a new conversation. If the hook still does not run, check its status in `/hooks`."
     status = {"start": "osk: loading scope memory", "input": "osk: checking review cadence",
@@ -131,6 +135,7 @@ class Codex(Adapter):
     trust = ("In Codex, open `/hooks` and review the osk entries for {events}. "
              "Trust them if the commands are correct.")
     login = "login"
+    login_status = ("login", "status")
     # 훅은 세션의 셸로 돈다 — Windows에서는 PowerShell(`-NoProfile -Command`)이다
     # (2026-09-27 0.154.0·0.158.0-alpha.2에서 실측).
     hook_shell = "powershell"
@@ -171,6 +176,9 @@ class Codex(Adapter):
         m = re.fullmatch(r"codex-cli (" + _SEMVER + r")\s*", text or "")
         return m[1] if m else None
 
+    def turn_aborted(self, path, sid, turn):
+        return turn_aborted(path, sid, turn)
+
     def transcript_version(self, path):
         # `session_meta`는 대화를 만든 판이다 — 앱을 갱신한 뒤 이어 쓴 옛 대화는 옛 판으로 보인다.
         try:
@@ -191,17 +199,32 @@ class Codex(Adapter):
     def mcp_servers(self, data):
         return data.get("mcp_servers") or {}
 
+    def hooks_off(self, data):
+        # config.toml에서 훅을 끄면 hooks.json에 따로 둔 등록도 모두 꺼진다.
+        features = data.get("features")
+        return "features.hooks=false" if isinstance(features, dict) and features.get("hooks") is False else ""
+
     def hook_files(self):
         # 훅은 `hooks.json`에도, `config.toml`의 `[hooks]` 표에도 둘 수 있다.
         return [self.home() / "hooks.json", self.home() / "config.toml"]
 
     def resume_argv(self, argv, session):
-        # `codex exec`만 잇는다 — fork(`exec fork`)와 세션을 남기지 않는 `--ephemeral`은 이을 세션이 없다.
+        # `codex exec`와 영속 포크(`codex exec fork`, `--ephemeral` 없음)를 잇는다.
+        # 세션을 남기지 않는 `--ephemeral`은 이을 세션이 없고, 포크는 자식 스레드 ID가 부모와 다를 때만 잇는다.
         # resume에는 `--sandbox`가 없어 같은 뜻의 설정(`sandbox_mode`)으로 옮긴다. 정기 실행의 Codex 명령은
         # 사용자가 적으므로, 옮기는 법을 모르는 인자가 하나라도 있으면 잇지 않는다.
-        if argv[1:2] != ["exec"]:
+        if argv[1:2] != ["exec"] or not isinstance(session, str) or not session:
             return None
-        rest = argv[2:-1] if argv[-1:] == ["-"] else argv[2:]
+        is_fork = argv[2:3] == ["fork"]
+        if is_fork:
+            if "--ephemeral" in argv or len(argv) < 5 or argv[-1] != "-":
+                return None
+            parent = argv[-2]
+            if not parent or parent.startswith("-") or session == parent:
+                return None
+            rest = argv[3:-2]
+        else:
+            rest = argv[2:-1] if argv[-1:] == ["-"] else argv[2:]
         out, sandbox, i = [argv[0], "exec", "resume"], [], 0
         while i < len(rest):
             arg, value = rest[i], rest[i + 1] if i + 1 < len(rest) else None

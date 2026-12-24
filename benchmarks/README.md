@@ -8,14 +8,12 @@ has **not** been measured yet is listed separately at the end.
 
 | Script | What it measures | Recorded results |
 |---|---|---|
-| [`search_shadow.py`](search_shadow.py) | Paired retrieval for personal records, work and profile hypotheses. Runs v6.4.4, #552 and the local engine on disposable copies and checks both upgrades. | [Design and fixture results](../docs/person-search.md) |
 | [`compare_v2.py`](compare_v2.py) · [`compare_v2_corpus.py`](compare_v2_corpus.py) · [`compare_v2_scorer.py`](compare_v2_scorer.py) | Astra 6.2 (`xhigh`)-designed v2 comparative stress test (5 arms, nested 512/1,536 multi-scope nodes with lexical traps, conflicts, absent controls, multi-hop revisions, and disk-verified cascade patches, full `W0+W1` 400 runs / 580 turns, [issue #19](https://github.com/lpaiu-cs/osk-system/issues/19)) | [`results/compare-v2-20261202.json`](results/compare-v2-20261202.json) |
 | [`compare_memory.py`](compare_memory.py) | v1 5-arm comparative evaluation (`no-memory`, `native`, `basic-memory`, `osk-bm25`, `osk-hybrid`) across 2 scales (`small` 28 / `medium` 214 nodes = 28 core + 6 archive hubs + 180 notes), 2 hosts (`claude`, `codex`), 12 tasks × 3 repeats (720 runs, [issue #19](https://github.com/lpaiu-cs/osk-system/issues/19)) | [`results/compare-memory-20261202.json`](results/compare-memory-20261202.json) |
-| [`search_paraphrase.py`](search_paraphrase.py) | BM25 vs. opt-in local hybrid search (`Ollama bge-m3:latest`) on exact, cross-lingual, paraphrase, and negative-control queries (`task_fixture.json`, 26 nodes) | [`results/search-paraphrase-20261202.json`](results/search-paraphrase-20261202.json) |
-| [`task_baseline.py`](task_baseline.py) | End-to-end agent execution on 7 fixed tasks over the public 26-node vault ([`task_fixture.json`](task_fixture.json)) using only OSK MCP tools and hooks | [v6.1 milestones](../docs/v6.1-milestones.md#과업의-기준선--에이전트를-돌려-잰다) (Korean) |
-| [`recall_shadow.py`](recall_shadow.py) | Replay of historical transcripts to measure search hit rates for nodes actually read or updated in each turn | [v6.1 milestones](../docs/v6.1-milestones.md#선제-회상의-기준선--기록으로-잰다) (Korean) |
-| [`bench_index.py`](bench_index.py) · [`paired_index.py`](paired_index.py) | Cold/warm `read_node`, `overview`, and `search` wall time at 5,000 and 25,000 synthetic nodes (including `#454` persistent lexical BM25 cache) | [`results/lexical-index-20261203.json`](results/lexical-index-20261203.json), [`results/index-20260922.csv`](results/index-20260922.csv), [`results/index-20261017-workers.csv`](results/index-20261017-workers.csv), [index report](../docs/performance-index.md) |
-| [`bench_sync.py`](bench_sync.py) | Git synchronization daemon latency and throughput | [`results/sync-20260922.csv`](results/sync-20260922.csv), [sync report](../docs/performance-sync.md) |
+| [`search_paraphrase.py`](search_paraphrase.py) | BM25 vs. opt-in local hybrid search (`Ollama bge-m3:latest`) on exact, cross-lingual, paraphrase, and negative-control queries (`task_fixture.json`, 26 nodes, [issue #413](https://github.com/lpaiu-cs/osk-system/issues/413)) | Summary in [Section 1](#1-lexical-bm25-vs-local-semantic-hybrid-search-search_paraphrasepy) |
+| [`task_baseline.py`](task_baseline.py) | End-to-end agent execution on 7 fixed tasks over the public 26-node vault ([`task_fixture.json`](task_fixture.json)) using only OSK MCP tools and hooks | Summary in [Section 2](#2-fixed-task-surface-baseline-task_baselinepy) |
+| [`recall_shadow.py`](recall_shadow.py) | Replay of historical transcripts to measure search hit rates for nodes actually read or updated in each turn | Summary in [Section 3](#3-live-vault-shadow-recall-study-recall_shadowpy) |
+| [`bench_index.py`](bench_index.py) · [`paired_index.py`](paired_index.py) | Cold/warm `read_node`, `overview`, and `search` wall time at 5,000 and 25,000 synthetic nodes (including `#454` persistent lexical BM25 cache) | [`results/lexical-index-20261203.json`](results/lexical-index-20261203.json), [`results/index-20260922.csv`](results/index-20260922.csv), [`results/index-20261017-workers.csv`](results/index-20261017-workers.csv), [index report](../public-docs/performance-index.md) |
 
 ---
 
@@ -25,7 +23,7 @@ Measured on `v6.2.0` (`741b1bef`, 2026-12-02) over the 26-node Korean harbor fix
 ([`task_fixture.json`](task_fixture.json)) with local Ollama `bge-m3:latest`
 (1024-dim, SQLite cache `.osk/search-vectors.sqlite3`, top-3 lexical preservation +
 RRF `Σ 1/(60+rank)` over top-40 lexical and top-40 semantic hits with cosine floor
-`0.42` up to rank 8). Full output: [`results/search-paraphrase-20261202.json`](results/search-paraphrase-20261202.json).
+`0.42` up to rank 8).
 
 | Query type | Case | BM25 (MCP rank / hits) | Hybrid `bge-m3` (MCP rank / hits) | Hybrid MCP latency |
 |---|---|---:|---:|---:|
@@ -53,8 +51,7 @@ python benchmarks/search_paraphrase.py
 ## 2. Fixed-Task Surface Baseline (`task_baseline.py`)
 
 Measured on `v6.0.0` and commit `c0a9ba46` (`2026-11-15`, `claude-opus-5-5`, Claude Code `2.1.288`,
-26-node fixture, OSK MCP tools + hooks only, built-in file tools disabled; detailed counts and
-limitations in [docs/v6.1-milestones.md](../docs/v6.1-milestones.md)):
+26-node fixture, OSK MCP tools + hooks only, built-in file tools disabled):
 
 - **7 fixed tasks × 3 runs (21 runs)**: **20/21** completed in both rounds; tool refusals dropped from **9 → 5** after clarifying `drafter` in the schema (0 `drafter` refusals in 9 `create_node` runs).
 - **Evidence citation**: **15/15** write-task runs cited the user's turn via `cite_round` and wrote `# 관측` lines.
@@ -67,8 +64,7 @@ limitations in [docs/v6.1-milestones.md](../docs/v6.1-milestones.md)):
 ## 3. Live-Vault Shadow Recall Study (`recall_shadow.py`)
 
 Measured on one operator's live vault (`v6.0.0`, 2026-11-15/16, 376 Claude Code transcripts,
-2,431 searchable nodes, 1,817–1,835 turn-node usage pairs; full breakdown in
-[docs/v6.1-milestones.md](../docs/v6.1-milestones.md)):
+2,431 searchable nodes, 1,817–1,835 turn-node usage pairs):
 
 - **Agent-issued searches** (468 turns with search, 953 used nodes): **69.4%** hit within top 8 (**60%** at rank 1, **85%** within top 3, **97%** within top 300).
 - **Raw user utterance as query (no agent query formulation)**: **42.1%** within top 8 overall (**25.0%** for nodes used for the first time in a conversation; **30.9%** when appending the preceding 500 chars of the agent's reply).
@@ -76,11 +72,11 @@ Measured on one operator's live vault (`v6.0.0`, 2026-11-15/16, 376 Claude Code 
 
 ---
 
-## 4. Index & Sync Latency (`bench_index.py`, `bench_sync.py`)
+## 4. Index Latency (`bench_index.py`, `paired_index.py`)
 
 Measured on Windows 11 / Ryzen 7 9800X3D / NTFS across two runs:
 - **`read_node` / `overview` columns** (2026-09-22, Python 3.11.9): [`results/index-20260922.csv`](results/index-20260922.csv)
-- **`search` / RSS (`#454`) columns** (2026-12-03, Python 3.12): [`results/lexical-index-20261203.json`](results/lexical-index-20261203.json), [docs/performance-index.md](../docs/performance-index.md)
+- **`search` / RSS (`#454`) columns** (2026-12-03, Python 3.12): [`results/lexical-index-20261203.json`](results/lexical-index-20261203.json), [public-docs/performance-index.md](../public-docs/performance-index.md)
 
 | Vault size | Cold `read_node` *(2026-09-22 · Py 3.11.9)* | Warm `read_node` *(2026-09-22 · Py 3.11.9)* | Warm `overview` *(2026-09-22 · Py 3.11.9)* | Cold `search` (`#454` · Py 3.12) | `search` after 1-node edit (`#454` · Py 3.12) | Warm `search` *(Py 3.12)* | Process RSS (`#454` · Py 3.12) |
 |---|---:|---:|---:|---:|---:|---:|---:|

@@ -128,14 +128,16 @@ def review_key(through: str, repair: dict | None) -> str:
 
 
 def receipt_current(s: dict, refs, repair: dict | None, proof: dict) -> bool:
-    """At a reused Antigravity step even the citation can be identical. A saved
+    """At a reused turn ID (`occurrence`) even the citation can be identical. A saved
     write may have lost its ACK, so check its request key against still-valid
-    snapshots, not the ACK history. Growing the batch keeps earlier snapshots."""
-    if s["harness"] != "antigravity" or repair and not repair.get("resumed"):
+    snapshots, not the ACK history. Growing the batch keeps earlier snapshots.
+    `prior_hashes` and `reinserted_at` marked such a step before `occurrence` did."""
+    if repair and not repair.get("resumed"):
         return True
     cited = set(refs) & {source.get("native") for source in proof["sources"]}
     replaced = {r["ref"] for r in s["rounds"] if r["ref"] in cited
-                and (r.get("reverted_reviewed") or r.get("prior_hashes") or "reinserted_at" in r)}
+                and (r.get("reverted_reviewed") or r.get("occurrence", 1) > 1
+                     or r.get("prior_hashes") or "reinserted_at" in r)}
     if not replaced:
         return True
     key = proof["key"].partition(":")[0]
@@ -250,19 +252,8 @@ def note_shown(vault: Vault, harness: str, conversation_id: str, slot: str, mark
 
 
 def turn_key(harness: str, round_id: str) -> str:
-    """The original turn's identity for citations and review refs. A Claude round is
-    `<first user row>:<final message>` and an Antigravity round is its `<user input step>`
-    (legacy cursors stored `<user input step>:<last step>`); the first part already names
-    the turn while it is still open, so a citation of the open turn and of the finished
-    round agree."""
-    return round_id.split(":", 1)[0] if harness in ("claude", "antigravity") else round_id
-
-
-def round_identity(harness: str, round_id: str) -> str:
-    """Stable identity of a round across recaptures. Antigravity has no turn-end marker,
-    so a background wakeup can append steps after an earlier Stop under the same USER_INPUT
-    step; older cursors stored `<start>:<end>`, which matches the start-step id (#425)."""
-    return turn_key(harness, round_id) if harness == "antigravity" else round_id
+    """The original turn's identity for citations and review refs, as its harness names turns."""
+    return adapters.get(harness).turn_key(round_id)
 
 
 SHORT_ID = 8  # the least prefix a citation may name a turn by (#219)
@@ -304,6 +295,24 @@ def deduped_refs(s: dict) -> set[str]:
     hashes = {r["ref"]: r.get("hash") for r in s.get("rounds", []) if isinstance(r, dict) and "ref" in r}
     return {ref for ref, info in raw_map.items()
             if ref in hashes and (not isinstance(info, dict) or not info.get("hash") or info["hash"] == hashes[ref])}
+
+
+def review_backlog(s: dict) -> tuple[list[str], dict, set[str]]:
+    """검토를 기다리는 것 — (턴 좌표, 열린 복구, 다른 대화에서 이미 검토된 턴). 좌표는 추적 순서대로 한 번씩이고,
+    검토 전 턴과 복구가 다시 연 턴이다. 원본을 잃어 볼 수 없는 턴과(#244) 이미 검토된 턴은(#442) 기다리지 않는다."""
+    lost = set((s.get("source_lost") or {}).get("refs", []))
+    deduped = deduped_refs(s)
+    repairs = {t: item for t, item in s.get("repair_pending", {}).items()
+               if not (item.get("resumed") and all(ref in lost for ref in item.get("refs", [])))}
+    reopened = {ref for item in repairs.values() for ref in item["refs"]}
+    refs = (r["ref"] for i, r in enumerate(s["rounds"])
+            if i >= s["reviewed_count"] and r["ref"] not in lost and r["ref"] not in deduped or r["ref"] in reopened)
+    return list(dict.fromkeys(refs)), repairs, deduped
+
+
+def pending_refs(s: dict) -> list[str]:
+    """검토를 기다리는 턴의 좌표. 그 대화의 나머지 상태까지 볼 때는 `conversation_capture.state_view`다."""
+    return review_backlog(s)[0]
 
 
 def advance_deduped(s: dict) -> int:

@@ -295,9 +295,38 @@ class PacketCases:
             errors = result['final_reviews']['errors']
             assert not [e for e in errors if e.startswith('Organization')], errors
             assert any('changed after reading' in n for n in result['final_reviews']['notes']), result
+            # Two ranges before and two after, yet both assigned ones were handled and reported (#571).
+            assert result['state'] == 'complete' and not result['progress']['none'], result
             from osk import organization
             nxt = organization.plan(VAULT, 'W1')
             assert not nxt.get('review_units'), nxt
+        """)
+
+    def test_a_corrected_range_without_its_review_result_is_no_progress(self):
+        self.check_case("""
+            long_hub()
+            from osk import organization
+            def correct(old, new, reported):
+                change = ("from osk import write; assert write.update_node(VAULT, 'W1',old_text='" + old +
+                          "',new_text='" + new + "')['ok']")
+                worker = packet_worker(change, org='deferred', read="u['view'].startswith('0:')")
+                if not reported:
+                    worker = worker.replace('print(json.dumps(q))', "q['osk_reviews']['organization']=[]; print(json.dumps(q))")
+                result = growth.run(VAULT, [sys.executable,'-c',worker], limit=3)
+                (job,) = result['organization_outcomes'].values()
+                return result['state'], job['key'], bool(result['progress']['none']), job['settled_units']
+            # Nothing reported: the range was not handed to another reviewer, so it is still this job's work.
+            state, key, idle, settled = correct('Section 1 marker.', 'Section 1 once.', False)
+            assert (state, idle, settled) == ('incomplete', True, 0), (state, idle, settled)
+            assert not organization.pending(VAULT, ['W1'])[0]['coverage'].get('handoff')
+            state, again, idle, settled = correct('Section 1 once.', 'Section 1 twice.', True)
+            assert (state, again, idle, settled) == ('complete', key, False, 2), (state, again, idle, settled)
+            # The unfinished job keeps its key: the report above does not vouch for a later run.
+            saved = organization.load_state(VAULT)
+            saved['handoff'] = {}
+            organization._save(VAULT, saved)
+            state, again, idle, settled = correct('Section 1 twice.', 'Section 1 again.', False)
+            assert (state, again, idle, settled) == ('incomplete', key, True, 0), (state, again, idle, settled)
         """)
 
     def test_final_packet_applies_only_observed_domain_preservation(self):
@@ -507,7 +536,10 @@ class PacketCases:
             long_hub()
             assert write.create_node(VAULT, 'B', 'B', 'B relies on A. See [[open question]].', 'gpt-6-astra',
                                      space='00_Scope/W1', edges={'derived-from': 'A'})['ok']
+            # only a loop goes to the user: A and B cite each other and the change is back at A
+            write.update_node(VAULT, 'A', add_edges={'derived-from': 'B'})
             write.update_node(VAULT, 'A', old_text='A reusable observation', new_text='A revised observation')
+            write.update_node(VAULT, 'B', old_text='B relies', new_text='B now relies', rechecked=['A'])
             ev = evictions.record_evict(VAULT, 'W1', 'session', 'Aged temporary note for unified key test.')
             path = VAULT.root / 'conv-all.jsonl'
             rows = [
@@ -540,7 +572,7 @@ class PacketCases:
                 "'intentional': kept(j), "
                 "'checked': [{'unit': u['unit'], 'reason': 'Checked fixture range.'} for u in j['review_units']]} for j in plan['organization_jobs']], "
                 "'eviction': [{'key': j['key'], 'outcome': 'discarded', 'reason': 'Temporary note already obsolete.'} for j in plan['eviction_jobs']], "
-                "'recheck': [{'key': j['key'], 'outcome': 'escalated', 'reason': 'Needs user decision.', 'proposal': 'Review B against A.'} for j in plan['recheck_jobs']]}}; "
+                "'recheck': [{'key': j['key'], 'outcome': 'escalated', 'reason': 'Needs user decision.', 'proposal': 'Keep A.'} for j in plan['recheck_jobs']]}}; "
                 "print(json.dumps(pkt))"
             )
             with patch.object(evictions, 'age_days', return_value=17):
@@ -564,7 +596,7 @@ class PacketCases:
             assert set(ev_rows[0]) - {'rid', 'parents', 'at'} == {'kind', 'manifest', 'of', 'outcome', 'reason', 'settlement'}, ev_rows[0]
             assert len(conversation_state.load_state(
                 VAULT, conversation_state.state_path(VAULT, 'claude', 'conv-all'), 'claude', 'conv-all')['reviews']) == 1
-            assert [h['node'] for h in rechecks.report(VAULT, graph.Index(VAULT))['escalated']] == ['B']
+            assert [h['node'] for h in rechecks.report(VAULT, graph.Index(VAULT))['escalated']] == ['A']
         """)
 
     def test_checkpoint_unified_key_cli_and_crash_recovery_idempotency(self):
@@ -708,4 +740,55 @@ class PacketCases:
             except ValueError as exc:
                 assert 'manifest does not match' in str(exc), exc
             assert not growth_reviews.needs_review(VAULT, {'candidates': []}, [], graph.Index(VAULT))
+        """)
+
+    def test_duplicate_scope_briefs_leave_only_the_ambiguous_job_unjudged(self):
+        self.check_case("""
+            from unittest.mock import patch
+            from osk import conversation_review
+            jobs = [dict(key=k, harness='claude', conversation_id=k, through='snap') for k in ('a', 'b')]
+            updated = dict(key='a', status='updated', reason='new rule', targets=[{'text': 'rule'}])
+            negative = dict(key='a', status='not_needed', reason='already covered')
+            other = dict(key='b', status='not_needed', reason='no immediate change')
+            output = VAULT.root / 'briefs.json'
+            for entries in ([updated, other, negative], [negative, other, updated], [updated, other, {'key': 'a'}]):
+                packet = {'osk_scope_briefs': {'manifest': 'm', 'scope': entries}}
+                output.write_text(json.dumps(packet), encoding='utf8')
+                with patch.object(conversation_review, 'record_scope_brief') as record:
+                    result = growth_reviews.apply_scope_briefs(VAULT, output, {'manifest': 'm'}, jobs)
+                assert result['state'] == 'incomplete' and result['scope'] == {'a': 'unjudged', 'b': 'not_needed'}, result
+                assert len(result['errors']) == 1 and 'duplicate' in result['errors'][0], result
+                assert record.call_count == 2, record.call_args_list
+                saved = {call.args[2]: call.args[4:6] for call in record.call_args_list}
+                assert saved['a'][0] == 'unjudged' and 'duplicate' in saved['a'][1], saved
+                assert saved['b'] == ('not_needed', other['reason']), saved
+        """)
+
+    def test_scope_brief_outcome_and_legacy_summary_alias(self):
+        self.check_case("""
+            from osk import integration
+            assert 'preserved|scope_brief|no_value|deferred' in growth._SCOPE_ENTRY, growth._SCOPE_ENTRY
+            assert 'scope_brief' in growth._SCOPE_PACKET, growth._SCOPE_PACKET
+            assert 'what the next session must know immediately' in integration.SCOPE_BRIEF_GUIDANCE
+            assert '[[' not in integration.SCOPE_BRIEF_GUIDANCE
+            planned = {'manifest': 'm1', 'candidates': [], 'scope_jobs': [
+                {'key': 'scope:1', 'harness': 'claude', 'conversation_id': 'c1', 'through': 't1', 'pending_refs': ['native:claude/c1#u1']},
+                {'key': 'scope:2', 'harness': 'claude', 'conversation_id': 'c2', 'through': 't2', 'pending_refs': ['native:claude/c2#u1']},
+            ], 'person_jobs': [{'key': 'person:1'}]}
+            rendered = growth.prompt(VAULT, {'manifest': 'm1', 'candidates': [], 'scope_jobs': planned['scope_jobs'][:1],
+                                             'organization_jobs': [], 'eviction_jobs': [], 'recheck_jobs': [], 'recheck_claim_jobs': []})
+            assert integration.SCOPE_BRIEF_GUIDANCE in rendered, rendered
+            ok = growth_reviews._validate_packet({'osk_reviews': {'manifest': 'm1', 'domain': [], 'scope': [
+                {'key': 'scope:1', 'outcome': 'scope_brief', 'reason': 'brief', 'targets': [{'text': 'saved line'}]},
+                {'key': 'scope:2', 'outcome': 'summary', 'reason': 'legacy', 'targets': [{'text': 'legacy line'}]},
+            ]}}, planned)
+            assert not ok['errors'] and [e['outcome'] for e in ok['scope']] == ['scope_brief', 'scope_brief'], ok
+            bad = growth_reviews._validate_packet({'osk_reviews': {'manifest': 'm1', 'domain': [], 'scope': [
+                {'key': 'scope:1', 'outcome': 'scope_brief', 'reason': 'missing text target', 'targets': [{'key': 'k'}]},
+                {'key': 'scope:2', 'outcome': 'scope_brief', 'reason': 'missing targets'},
+            ], 'person': [
+                {'key': 'person:1', 'outcome': 'scope_brief', 'reason': 'not a person outcome', 'targets': [{'text': 'x'}]},
+            ]}}, planned)
+            assert not bad['scope'] and not bad.get('person') and len(bad['errors']) == 3, bad
+            assert any('saved scope_brief excerpts' in e for e in bad['errors']), bad['errors']
         """)

@@ -245,7 +245,7 @@ _HELP_EPILOG = ("Command tiers:\n  Everyday commands:        doctor, display, st
 def build_parser() -> argparse.ArgumentParser:
     """`osk`의 명령 정본 — 파서 구성만 떼어 둔다. 명령을 더하는 순서가 `osk --help`의 순서다.
 
-    검증기가 안내문(`docs/SETUP.md`)의 CLI 표를 이것과 대조한다. 구판은
+    검증기가 안내문(`public-docs/SETUP.md`)의 CLI 표를 이것과 대조한다. 구판은
     소스 문자열을 정규식으로 훑었는데, 정의 형태가 조금만 달라도 조용히
     빠졌다 — `DELEGATED`의 두 항목은 들여쓰기가 달라 **하나도 걸리지
     않았다**(실측). 명령이 무엇인지 아는 것은 파서이므로 파서에게 묻는다.
