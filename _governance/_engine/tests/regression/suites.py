@@ -218,11 +218,13 @@ GROWTH_SUITES = ("test_distillation.py", "test_node_rename.py", "test_surface_er
 def test_growth_loop_subprocesses():
     # The 72-case capture suite exceeds 180s on hosted Windows runners
     # while still progressing. Keep a finite budget for its durable I/O.
-    # The 77-case growth suite did the same (PR #327; about 110s on a dev machine).
     # The 67-case distillation child took 137s on Windows. Let its 240s timeout fire first.
-    slow_windows = ("test_integration.py", "test_growth.py", "test_distillation.py")
+    # The growth suite starts a process per case. The v7.0.1 release took 198s on Windows and 91s on
+    # macOS for 111 cases; the 152 cases of v7.1.0 take 1.5 times that, and a runner varies by 30%.
+    slow_windows = {"test_integration.py": 300, "test_distillation.py": 300, "test_growth.py": 600}
+    slow = {"test_growth.py": 300}
     for name in GROWTH_SUITES:
-        timeout = 300 if os.name == "nt" and name in slow_windows else 180
+        timeout = (slow_windows if os.name == "nt" else slow).get(name, 180)
         _suite(f"성장 경로 격리 수트: {name}", name, timeout=timeout)
 
 
