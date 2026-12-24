@@ -135,6 +135,21 @@ class RecheckCases:
             batch('recheck', {'state': 'incomplete', 'ok': False, 'returncode': 1}, ['r7'])
             batch('light', {'state': 'complete', 'ok': True})
             assert not growth_ledger.daily_active(VAULT), 'a failed recheck batch does'
+            # #611 review: none waited at first, so a light batch ran; the Scope batch then changed a node and the
+            # rechecks it started met the limit. The light batch does not stand in for them.
+            fresh()
+            batch('light', {'state': 'complete', 'ok': True})
+            batch('scope', {'state': 'complete', 'ok': True})
+            batch('recheck', {'state': 'limited', 'ok': False}, ['r8'])
+            assert not growth_ledger.daily_active(VAULT), 'rechecks that only met the limit were not taken'
+            batch('recheck', {'state': 'complete', 'ok': True, 'recheck_outcomes': {'r8': {'status': 'complete'}}}, ['r8'])
+            assert growth_ledger.daily_active(VAULT), 'another provider ran them'
+            # No recheck waited, so no recheck batch left a plan: the failure of the other queues is not theirs.
+            fresh()
+            batch('light', {'state': 'incomplete', 'ok': False, 'returncode': 1})
+            assert growth_ledger.daily_active(VAULT), 'nothing waited for a recheck'
+            batch('light', {'state': 'incomplete', 'ok': False, 'returncode': 1}, waiting=1)
+            assert not growth_ledger.daily_active(VAULT), 'an older engine left rechecks waiting in a failed batch'
         """)
 
     def test_recheck_note_tells_an_unfinished_daily_run_from_a_missing_one(self):

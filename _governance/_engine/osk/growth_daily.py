@@ -459,11 +459,13 @@ def _budget_end(started: float, earlier: float, backlog: bool) -> float:
 
 def _day_stop(until: float, done: dict, limit: int, kind: str | None, faults: dict, backlog: bool) -> str | None:
     """하루를 멈출 까닭 — 벽시계 예산(`until`), 돌 묶음이 없음(L을 다 썼으면 하루 한도). 적체 일괄에는 예산도 L도
-    없다. 없으면 None."""
+    없다. 재검토는 L과 무관하므로, 이상으로 멈췄으면 L을 다 썼어도 그 까닭을 적는다. 없으면 None."""
     if time.monotonic() >= until:
         return "time_budget"
     if kind is not None:
         return None
+    if "recheck" in faults:
+        return faults["recheck"]
     if not backlog and _room(done, limit) <= 0:
         return "daily_limit"
     return next((s for s in ("worker_fault", "item_fault") if s in faults.values()), "empty")
