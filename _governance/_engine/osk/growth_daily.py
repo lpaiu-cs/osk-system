@@ -3,6 +3,9 @@
   · 하루 한도 L을 묶음으로 나눠 돈다. Scope 통합 작업은 묶음 하나에 혼자(9라운드, 900초) 두되, 같은
     scope의 작은 꼬리는 모두 9턴까지 함께 묶어 한 작업으로 센다(#306 D5). 나머지 큐는 3개씩(600초)
     묶는다. Scope 통합이 첫 차례를 갖는다.
+  · 논지 판정과 재검토는 L에 세지 않는다(2026-12-24 결정). 재검토만의 묶음이 다른 묶음과 번갈아 돌고, 다른
+    묶음이 끝나면 대기열이 빌 때까지 잇는다 — 재검토가 고친 노드를 참조하는 노드로 이어지는 연쇄(시행령
+    §7 2항)를 같은 날 끝낸다. 벽시계 예산과 공급자의 휴식은 재검토에도 같다.
   · 포착은 하루 시작에 한 번, 공급자를 고르기 전에 한다 — 모두 소진인 날에도 한다. Codex 한도는
     묶음마다 조회한다(모델을 부르지 않는다). Codex가 소진이면 Claude 워커가 대신 돈다. 공급자는 주간
     사용률이 0.9에 닿으면 쉰다 — 사용자의 몫을 남긴다(#306 D3). 공급자별 예산은 두지 않는다.
@@ -25,8 +28,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import time
 
-from . import (core, growth, integration, growth_status, raw, transcripts, conversation_capture, conversation_review,
-               conversation_state, growth_ledger, person_setup, worker_process)
+from . import (core, growth, integration, growth_plan, growth_status, raw, transcripts, conversation_capture,
+               conversation_review, conversation_state, growth_ledger, person_setup, worker_process)
 from . import harness as adapters
 from ._portalock import lock_exclusive
 from .vault import Vault
@@ -36,7 +39,9 @@ DAY_SECONDS = 90 * 60                    # 하루 벽시계 예산; 작업 스�
 SCOPE_ROUNDS = growth.SCOPE_ROUNDS_PER_JOB
 SCOPE_TIMEOUT = 900                      # 9라운드 작업은 대화별 검토 실측으로 최대 9.8분이다
 LIGHT_SIZE, LIGHT_TIMEOUT = 3, 600
-LIGHT = tuple(q for q in growth_ledger.QUEUES if q != "scope_jobs")
+RECHECK = growth_plan.RECHECK_QUEUES
+LIGHT = tuple(q for q in growth_ledger.QUEUES if q != "scope_jobs" and q not in RECHECK)
+QUEUES = {"scope": ("scope_jobs",), "light": LIGHT, "recheck": RECHECK}      # 묶음의 종류마다 채우는 큐
 # 잠금을 쥔 대화별 검토 fork는 제 하네스의 시한(`fork_timeout`, Antigravity 1200초) 안에 끝난다 — 그 가장 긴
 # 시한까지 BUSY_POLL마다 다시 시도한다. 하루 예산 안에서만 기다리므로 작업 스케줄러 제한(+30분)을 넘지 않는다.
 BUSY_WAIT = max(a.fork_timeout for a in adapters.ADAPTERS if a.fork)
@@ -279,12 +284,24 @@ def _after_batch(kind: str, result: dict, done: dict, exclude: set, streak: dict
     return None
 
 
-def _next_kind(done: dict, left: set, limit: int) -> str | None:
-    """Scope 통합이 첫 차례, 이어 가벼운 큐 묶음 하나, 그다음 Scope가 L−3까지, 남은 자리는 가벼운 큐."""
-    scope = "scope" in left and done["scope"] < limit - LIGHT_SIZE
-    if scope and (not done["scope"] or done["light"] >= LIGHT_SIZE or "light" not in left):
-        return "scope"
-    return "light" if "light" in left else "scope" if scope else None
+def _room(done: dict, limit: int) -> int:
+    """L에서 남은 자리. 재검토는 세지 않는다."""
+    return limit - done["scope"] - done["light"]
+
+
+def _next_kind(done: dict, left: set, limit: int, last: str | None = None) -> str | None:
+    """Scope 통합이 첫 차례, 이어 가벼운 큐 묶음 하나, 그다음 Scope가 L−3까지, 남은 자리는 가벼운 큐. 재검토는
+    Scope의 첫 차례 뒤로 이들과 번갈아 돌고(`last`는 앞 묶음의 종류), 이들이 끝나면 혼자 잇는다. 그래서 가벼운
+    큐가 돈 날에는 재검토가 먼저 차례를 받았다 — `growth_ledger.daily_status`가 이것에 기댄다."""
+    room = _room(done, limit) > 0
+    light = room and "light" in left
+    scope = room and "scope" in left and done["scope"] < limit - LIGHT_SIZE
+    if scope and (not done["scope"] or done["light"] >= LIGHT_SIZE or not light):
+        other = "scope"
+    else:
+        other = "light" if light else None
+    first = other == "scope" and not done["scope"]
+    return "recheck" if "recheck" in left and not first and (other is None or last != "recheck") else other
 
 
 def claude_week(vault: Vault, rows: list[dict], now: float | None = None) -> float | None:
@@ -345,7 +362,7 @@ def _batch(vault: Vault, command: list[str], kind: str, size: int, *, until: flo
     deadline = min(until, time.monotonic() + BUSY_WAIT)
     while True:
         result = growth.run(vault, command, limit=size, timeout=SCOPE_TIMEOUT if kind == "scope" else LIGHT_TIMEOUT,
-                            queues=("scope_jobs",) if kind == "scope" else LIGHT, scope_rounds=SCOPE_ROUNDS,
+                            queues=QUEUES[kind], scope_rounds=SCOPE_ROUNDS,
                             scope_bundle=SCOPE_ROUNDS if kind == "scope" else 0, **args)
         left = deadline - time.monotonic()
         if result.get("state") != "busy" or left <= 0:
@@ -408,7 +425,7 @@ def _spent_today(rows: list[dict], day: str) -> tuple:
     # 묶음은 다른 공급자가 다시 돌았으니 작업 수에 넣지 않는다 — 쓴 시간은 넣는다. 적체 일괄 실행의
     # 묶음은 L과 예산에 넣지 않는다 — 넣으면 그날 정기 실행의 재검토·정돈 묶음이 차례를 잃는다(#312 리뷰).
     # 그날 진척 없던 작업을 다시 고르지 않는 것(`exclude`)에는 넣는다.
-    done, earlier = {"scope": 0, "light": 0}, 0.0
+    done, earlier = dict.fromkeys(QUEUES, 0), 0.0
     for plan, run in today:
         if plan["daily"].get("backlog"):
             continue
@@ -441,14 +458,15 @@ def _budget_end(started: float, earlier: float, backlog: bool) -> float:
 
 
 def _day_stop(until: float, done: dict, limit: int, kind: str | None, faults: dict, backlog: bool) -> str | None:
-    """하루를 멈출 까닭 — 벽시계 예산(`until`), 하루 한도(적체 일괄에는 둘 다 없다), 고를 작업이 없음. 없으면 None."""
+    """하루를 멈출 까닭 — 벽시계 예산(`until`), 돌 묶음이 없음(L을 다 썼으면 하루 한도). 적체 일괄에는 예산도 L도
+    없다. 없으면 None."""
     if time.monotonic() >= until:
         return "time_budget"
-    if not backlog and done["scope"] + done["light"] >= limit:
+    if kind is not None:
+        return None
+    if not backlog and _room(done, limit) <= 0:
         return "daily_limit"
-    if kind is None:
-        return next((s for s in ("worker_fault", "item_fault") if s in faults.values()), "empty")
-    return None
+    return next((s for s in ("worker_fault", "item_fault") if s in faults.values()), "empty")
 
 
 def daily(vault: Vault, commands: list[list[str]], *, invocation: str = "scheduled", backlog: bool = False,
@@ -486,10 +504,14 @@ def _run_day(vault: Vault, commands: list[list[str]], *, invocation: str, backlo
     limit = adjustment["limit"]
     exclude, done, earlier = _spent_today(rows, day)
     until = _budget_end(started, earlier, backlog)
-    left, off, faults, streak = {"scope", "light"}, {}, {}, {}
+    left, off, faults, streak = set(QUEUES), {}, {}, {}
     batches, stop, skipped = [], None, {}
+    last, wrote = None, False        # 앞 묶음의 종류, 재검토 대기열이 빈 뒤에 다른 묶음이 저장소를 고쳤을 수 있는가
     while stop is None:
-        kind = ("scope" if "scope" in left else None) if backlog else _next_kind(done, left, limit)
+        kind = ("scope" if "scope" in left else None) if backlog else _next_kind(done, left, limit, last)
+        if kind is None and wrote:   # 그 묶음들이 고친 노드에서 시작한 재검토를 마저 한다
+            left.add("recheck")
+            kind, wrote = "recheck", False
         stop = _day_stop(until, done, limit, kind, faults, backlog)
         if stop:
             break
@@ -503,9 +525,12 @@ def _run_day(vault: Vault, commands: list[list[str]], *, invocation: str, backlo
                 "limits": limits, "skipped": skipped, **({"backlog": True} if backlog else {})}
         if recorded:
             info["adjustment"] = adjustment
-        result = _batch(vault, by[who], kind, 1 if kind == "scope" else min(LIGHT_SIZE, limit - sum(done.values())),
-                        until=until, capture=False, exclude=frozenset(exclude), daily=info, invocation=invocation)
+        size = {"scope": 1, "light": min(LIGHT_SIZE, _room(done, limit)), "recheck": LIGHT_SIZE}[kind]
+        result = _batch(vault, by[who], kind, size, until=until, capture=False, exclude=frozenset(exclude),
+                        daily=info, invocation=invocation)
         state = result.get("state")
+        if state not in {"limited", "unavailable", "invalid_command"}:      # 이 묶음은 다른 공급자가 다시 돈다
+            last = kind
         if result.get("manifest"):
             recorded = False         # 판단 근거는 이 계획에 남았다
             batches.append({k: result.get(k) for k in ("manifest", "state", "provider", "selected", "progress",
@@ -523,6 +548,8 @@ def _run_day(vault: Vault, commands: list[list[str]], *, invocation: str, backlo
         elif why := _after_batch(kind, result, done, exclude, streak, errors):
             faults[kind] = why
             left.discard(kind)       # 이 큐만 그날 멈춘다
+        # 작업자는 실패하기 전에도 노드를 고칠 수 있으므로 진척이 아니라 돌았는가를 본다.
+        wrote = not backlog and not {"recheck"} & (left | set(faults)) and (wrote or bool(result.get("manifest")))
     _note_day(vault, day, stop, batches, backlog, errors)
     # `done`과 `day_seconds`는 그날 앞선 실행까지 더한 값이다.
     return {"ok": not errors, "state": stop, "day": day, "limit": limit, "done": done,

@@ -127,6 +127,14 @@ class RecheckCases:
             # A backlog run is not the daily run: its Scope batches neither replace nor date the day.
             batch('scope', {'state': 'incomplete', 'ok': False}, backlog=True)
             assert growth_ledger.daily_active(VAULT) and growth_ledger.daily_status(VAULT)['last']['state'] == 'complete'
+            # Rechecks run in batches of their own: those alone say whether the day took them.
+            fresh()
+            batch('recheck', {'state': 'complete', 'ok': True, 'recheck_outcomes': {'r6': {'status': 'complete'}}}, ['r6'])
+            batch('light', {'state': 'incomplete', 'ok': False, 'returncode': 1})
+            assert growth_ledger.daily_active(VAULT), 'a failed batch of the other queues does not hand rechecks over'
+            batch('recheck', {'state': 'incomplete', 'ok': False, 'returncode': 1}, ['r7'])
+            batch('light', {'state': 'complete', 'ok': True})
+            assert not growth_ledger.daily_active(VAULT), 'a failed recheck batch does'
         """)
 
     def test_recheck_note_tells_an_unfinished_daily_run_from_a_missing_one(self):
