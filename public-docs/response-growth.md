@@ -7,8 +7,10 @@ The current change adds a same-harness fork runner to the existing growth superv
 It preserves the source model, Codex reasoning effort, source working directory, tool
 definitions and approval policy or permission mode, and narrows what the tools may do
 (see [Fork tool restriction](#fork-tool-restriction-85)). It requires a matching native
-CLI version and confirmed subscription authentication before inference. Codex uses `exec fork --ephemeral`; Claude uses
-`--resume --fork-session --no-session-persistence`. Maintenance processes retain the
+CLI version and confirmed subscription authentication before inference. Codex uses `exec fork`; Claude uses
+`--resume --fork-session`. Since v7.1.0 the fork keeps its session, because a review that saved
+something gets one follow-up about the scope brief. OSK deletes Claude's fork session after the
+run; Codex keeps the fork's thread. Maintenance processes retain the
 existing `OSK_GROWTH_WORKER=1` exclusion from conversation tracking.
 
 Codex Desktop sources (native `source=vscode` plus `originator=Codex Desktop` or
@@ -18,7 +20,7 @@ The source model is never replaced.
 
 Because cache-preserving background forks depend on the originating host's request prefix,
 Codex CLI and Codex Desktop carry separate harness grades: **Grade A** covers Claude Code
-(both CLI and desktop Code tab) and interactive Codex CLI (`codex exec fork --ephemeral`);
+(both CLI and desktop Code tab) and interactive Codex CLI (`codex exec fork`, whose cache reuse is open in [#588](https://github.com/lpaiu-cs/osk-system/issues/588));
 **Grade B** covers Antigravity (`agy` cold background review, no parent KV-cache reuse),
 and Kiro and OpenCode 2 (in-session review); **Grade C** covers Codex Desktop (`DESKTOP_OFF` — hooks and
 capture work, while both background forks and in-session review stay off in favor of
@@ -192,9 +194,11 @@ keep forking.
 
 Codex gives only an ephemeral root fork the parent's cache key: `prompt_cache_key` and the
 `session-id` header (openai/codex#44862). A persistent fork sends its own thread ID and misses the
-parent cache. Forks therefore stay ephemeral and leave no rollout.
+parent cache. Until v7.0.1 forks were therefore ephemeral and left no rollout. Since v7.1.0 they
+are persistent, so a review may miss the parent cache ([#588](https://github.com/lpaiu-cs/osk-system/issues/588)).
+This has not been measured again on current CLI versions.
 
-An ephemeral fork reports only whole-turn usage. Its first request holds at least the parent's last
+OSK reads only whole-turn usage of a fork. Its first request holds at least the parent's last
 request input (`context`). It misses at most the whole turn's uncached input. Each run's
 `cache.first_request_floor` (1 − uncached ÷ context) is therefore a lower bound on the first
 request's hit rate. Below 0.9 it cannot confirm a hit.

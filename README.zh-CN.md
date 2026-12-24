@@ -51,7 +51,7 @@
 请阅读 https://raw.githubusercontent.com/lpaiu-cs/osk-system/main/public-docs/INSTALL-AGENT.md 并在本机安装 osk-system。只修改相应文件夹的 Git 设置，只有在我明确要求时才启用同步。
 ```
 
-如果想手动安装，请下载[官方 v7.0.1 安装包（ZIP）](https://github.com/lpaiu-cs/osk-system/releases/download/v7.0.1/osk-system-v7.0.1.zip)，然后按[第一步（英文）](public-docs/GETTING-STARTED.md#step-1-create-your-vault)操作。GitHub 的 **Code → Download ZIP** 提供的是开发用源码。
+如果想手动安装，请下载[官方 v7.1.0 安装包（ZIP）](https://github.com/lpaiu-cs/osk-system/releases/download/v7.1.0/osk-system-v7.1.0.zip)，然后按[第一步（英文）](public-docs/GETTING-STARTED.md#step-1-create-your-vault)操作。GitHub 的 **Code → Download ZIP** 提供的是开发用源码。
 
 **3. 打开第一个项目文件夹。** 新建对话，第一条消息发送 **Verify OSK activation**。[检查连接（英文）](public-docs/INSTALL-AGENT.md#8-check-the-connection)后，在同一次对话中试着说“记住这个决定，给我看看保存的笔记”。[30 秒自查（英文）](public-docs/GETTING-STARTED.md#30-second-check)
 
@@ -168,7 +168,7 @@ derived-from: "[[订单数据备份时间]]"
 | 使用环境 | 等级 | 对话回顾方式 |
 |---|---|---|
 | Claude Code（CLI · 桌面版 Code 标签页） | **A** | 满足订阅账号登录等条件时，每完成 9 次答复就在后台通过继承父会话 KV 缓存的 fork 回顾对话。 |
-| 交互式 Codex CLI（`codex-cli`） | **A** | 按相同周期通过 `codex exec fork --ephemeral` 继承父会话 KV 缓存并在后台回顾（必须使用 `--ephemeral` 才能继承缓存，结束后无法恢复该 fork 会话）。 |
+| 交互式 Codex CLI（`codex-cli`） | **A** | 按相同周期通过 `codex exec fork` 在后台回顾。为了追问一次，fork 会保留会话，因此可能无法继承父会话的 KV 缓存（[#588](https://github.com/lpaiu-cs/osk-system/issues/588)）。 |
 | Antigravity | **B** | 可以使用 `agy` 时，按相同周期在不继承父会话 KV 缓存的全新独立会话中回顾对话。 |
 | Kiro | **B** | 无后台 fork。用户发出第 9 条消息时在当前会话提示回顾，仍有未回顾内容则在第 15 条消息时再次提醒。 |
 | OpenCode 2 | **B** | 与 Kiro 相同，在当前会话提示回顾。安装时会添加一个调用钩子的插件。不支持 OpenCode 1。 |

@@ -7,6 +7,42 @@ listed below. Routine updates are covered in
 [Getting started, Keeping up to date](GETTING-STARTED.md#keeping-up-to-date)
 and in [SETUP](SETUP.md) (Korean).
 
+## From v7.0.1 to v7.1.0
+
+No migration is required. You don't need to reconnect apps or trust the hooks again.
+
+**OpenCode 2 is supported.** Ask your agent to **“Connect OSK to OpenCode.”** Setup adds a small
+plugin and leaves `opencode.json` alone. OSK's memory is stored there with your messages, so
+add `--sanitize` when you export a chat to share it. See
+[Connect OpenCode](GETTING-STARTED.md#optional-connect-opencode).
+
+**A correction now reaches every note that relies on it.** This changes Bylaws §7 and
+Mechanism §4-1. When a recheck corrects a note, OSK goes on to the notes that cite it, until
+nothing more changes. Before, the second correction in a chain was left to you.
+
+- A chain can lead back to the note where it started. The daily run reads the notes of such
+  a loop together and settles them. Only a loop it cannot settle comes to you. Without a
+  daily run, loops stay on the list.
+- Notes that the old rule sent to you return to the agent.
+- Renaming a note no longer reopens evidence that was already judged. What earlier renames
+  reopened stays on the list until it is rechecked.
+
+**Reviews also look after the brief a new chat starts with.** When a review saves a note, it
+now decides whether the project's brief needs a change too. Renaming a note updates its
+links in the brief.
+
+**Background reviews of Codex CLI may use more of your allowance.** That second step keeps
+the review's session open, and Codex may then not reuse the cached conversation. The review
+sessions also remain in Codex. To review inside the chat instead, ask your agent to
+**“Turn off background review for Codex.”**
+
+**Fewer false warnings.** In Claude Code, OSK no longer warns about missing replies or memory
+because you sent a message during an answer, interrupted one, moved to another folder or
+branched a chat in the desktop app. Turns you revert in Kiro are left out of review.
+
+**The guides moved from `docs/` to `public-docs/`.** The update removes the old copies it
+installed. Files you added or changed in `docs/` stay.
+
 ## From v7.0.0 to v7.0.1
 
 No migration is required. You don't need to reconnect apps or trust the hooks again.

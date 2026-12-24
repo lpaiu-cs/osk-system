@@ -742,11 +742,12 @@ Codex가 업데이트 뒤 오래된 대화를 재개하면 전사의 생성 시�
 이 변수가 없으므로, 훅은 가장 가까운 Codex 조상 프로세스가 앱 관리 `codex.exe`일 때만
 그 `--version`을 이 대화에 묶어 확인과 분리 작업자에 넘긴다. 부모 `session_id`와 자식
 전사를 함께 보내는 Codex 하위 에이전트 훅은 어떤 대화 상태도 바꾸지 않는다.
-Codex의 `--ephemeral`, Claude의 `--no-session-persistence`로 정리 대화를 하네스의
-저장 세션 목록에 추가하지 않고, OSK 훅도 유지보수 대화를 추적하지 않는다. Codex는 ephemeral
-fork에만 원 대화의 캐시 키를 물려주므로 `--ephemeral`은 뺄 수 없다. 요청별 사용량이 남지 않는
-대신 실행 결과의 `cache.first_request_floor`가 첫 요청 적중률의 하한을 적는다
-([근거](response-growth.md#codex-desktop-sources-no-longer-fork-2026-10)).
+OSK 훅은 유지보수 대화를 추적하지 않는다. 검토가 노드를 남기면 같은 세션에 scope 요약을
+고칠지 한 번 더 묻기 때문에, v7.1.0부터는 fork의 세션을 남긴다. Claude의 fork 세션 파일은 실행이
+끝나면 지운다. Codex의 fork 세션은 Codex에 남는다. Codex는 `--ephemeral` fork에만 원 대화의 캐시
+키를 물려주었으므로(2026-10 확인), 지금의 fork는 부모 캐시를 이어받지 못할 수 있다
+([#588](https://github.com/lpaiu-cs/osk-system/issues/588)). 실행 결과의 `cache.first_request_floor`가 첫 요청 적중률의
+하한을 적는다([근거](response-growth.md#codex-desktop-sources-no-longer-fork-2026-10)).
 
 Stop의 한 작업자는 원 대화 검토를 그 하네스의 시한(`fork_timeout`) 안에 처리한다 — 600초, 원 대화 문맥을 잇지 못해 대화를 처음부터 다시 읽는 Antigravity는 1200초다(2026-12-02 실측: 600초 상한에 596초·90단계에서 쓰던 중 잘렸다). 다른 대화나 Domain을 붙이지 않는다. 정기 실행은 그 잠금을 가장 긴 시한까지 60초마다 다시 시도하며 기다린다(하루 예산 안에서만).
 조직 검토는 정기 실행이 맡는다. 같은 실행에서 대화 검토가 그 Scope에 노드를 쓰면 조직 검토는 판정 없이
@@ -847,9 +848,9 @@ CLI `status`의 `scope_recovery`에 별도로 보이며, 읽기·주입·같은 
 ### Codex에도 훅을 등록한다
 
 Codex는 실행 경로에 따라 하네스 등급이 갈린다. **대화형 Codex CLI(`codex-cli`)는 A 등급**이다 —
-시작·입력·종료 훅과 대화 전사, 그리고 `codex exec fork --ephemeral`을 통한 부모 KV 캐시 승계
-백그라운드 fork를 지원한다(단, 부모 캐시 키를 승계하려면 `--ephemeral`이 필수이므로 포크 종료 후
-`exec resume`은 불가). 반면 **Codex Desktop(`codex-desktop`)은 C 등급**이다 — 시작·입력·종료 훅과
+시작·입력·종료 훅과 대화 전사, 그리고 `codex exec fork`를 통한 백그라운드 fork를 지원한다
+(후속 질문을 위해 세션을 남기므로 부모 캐시를 이어받지 못할 수 있다, [#588](https://github.com/lpaiu-cs/osk-system/issues/588)).
+반면 **Codex Desktop(`codex-desktop`)은 C 등급**이다 — 시작·입력·종료 훅과
 대화 전사 자동 추적은 지원하지만, 앱 전용 도구(`codex_app`)와 런타임 기능 플래그 차이로 CLI fork가
 부모 요청 접두부를 재현하지 못해(12/12 캐시 미스) 백그라운드 fork와 세션 내 9·15턴 검토를 모두
 끈다(`DESKTOP_OFF`, [근거](response-growth.md#codex-desktop-sources-no-longer-fork-2026-10)). 따라서
