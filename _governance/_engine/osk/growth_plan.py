@@ -22,6 +22,7 @@ BATCH_SIZE = 4                 # two batches fit in one eight-source comparison
 
 
 MAX_DOMAINS = 8
+RECHECK_QUEUES = ("recheck_claim_jobs", "recheck_jobs")
 
 
 MAX_LIMIT = 20
@@ -171,11 +172,11 @@ def _growth_rechecks(vault: Vault, idx: graph.Index, rows):
 
 
 def _recheck_jobs(vault: Vault, idx: graph.Index, scope: str | None = None,
-                  growth_rows: list[dict] | None = None) -> list[dict]:
+                  growth_rows: list[dict] | None = None, found: tuple | None = None) -> list[dict]:
     """근거 재검토 후보를 작업으로 낸다(시행령 §7 2항). `scope`를 주면 그 scope의
     노드만 — Stop fork는 원 대화의 scope만 다룬다(Mechanism §9-4 3항). 되돌아온 루프는
-    정기 실행만 해소한다(§4-1 4항)."""
-    items, _, pending = _growth_rechecks(vault, idx, growth_rows)
+    정기 실행만 해소한다(§4-1 4항). `found`는 이미 잰 `_growth_rechecks`다."""
+    items, _, pending = found or _growth_rechecks(vault, idx, growth_rows)
     if pending or any(i["why"] == rechecks.UNRELIABLE for i in items):      # 점검을 적을 수 없다 — 대장부터 복구한다
         return []
     jobs = []
@@ -200,24 +201,24 @@ def _with_change(vault: Vault, jobs: list[dict], idx: graph.Index) -> list[dict]
 
 
 def pick_rechecks(vault: Vault, idx: graph.Index, limit: int, scope: str | None = None,
-                   rows: list[dict] | None = None) -> list[dict]:
+                   rows: list[dict] | None = None, found: tuple | None = None) -> list[dict]:
     """고를 재검토 작업 — 시도한 적 없는 것부터, 그다음 가장 오래전에 시도한 것부터
     `limit`개. 정기 실행과 Stop fork가 같이 쓴다: 자르고 나서 돌리면 앞쪽이 계속
     열려 있을 때 뒤쪽이 영영 뽑히지 않는다."""
     rows = growth_ledger.or_read(vault, rows)
     tried = {j["key"]: r["rid"] for r in rows if r.get("kind") == "plan"
              for j in r.get("recheck_jobs", [])}
-    jobs = sorted(_recheck_jobs(vault, idx, scope, rows), key=lambda j: (tried.get(j["key"], ""), j["key"]))
+    jobs = sorted(_recheck_jobs(vault, idx, scope, rows, found), key=lambda j: (tried.get(j["key"], ""), j["key"]))
     return _with_change(vault, jobs[:limit], idx)
 
 
 def pick_recheck_claims(vault: Vault, idx: graph.Index, limit: int,
-                        rows: list[dict] | None = None) -> list[dict]:
+                        rows: list[dict] | None = None, found: tuple | None = None) -> list[dict]:
     """고를 논지 판정 작업 — 정기 실행 전용, 시도한 적 없는 대상부터 `limit`개."""
     rows = growth_ledger.or_read(vault, rows)
     tried = {j["key"]: r["rid"] for r in rows if r.get("kind") == "plan"
              for j in r.get("recheck_claim_jobs", []) if isinstance(j, dict) and "key" in j}
-    _, claims, pending = _growth_rechecks(vault, idx, rows)
+    _, claims, pending = found or _growth_rechecks(vault, idx, rows)
     if pending:
         return []
     return sorted(claims, key=lambda j: (tried.get(j["key"], ""), j["key"]))[:limit]
@@ -249,11 +250,8 @@ def recheck_status(vault: Vault, job: dict, idx: graph.Index,
     return {"status": "pending"}
 
 
-def plan_locked(vault: Vault, limit: int, rows: list[dict] | None = None, *,
-                request_person: bool = False) -> dict:
-    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MAX_LIMIT:
-        raise ValueError(f"limit must be between 1 and {MAX_LIMIT}")
-    idx, rows = node_index(vault), growth_ledger.or_read(vault, rows)
+def _domain_candidates(vault: Vault, limit: int, idx: graph.Index, rows: list[dict]) -> dict:
+    """Domain 비교 후보와 그 모집단의 크기 — 비허브 Scope·Domain 노드를 모두 읽는다."""
     sources, domains, clusters, refs = {}, {}, {}, {}
     for name, (path, kind) in sorted(idx.nodes.items()):
         if kind[0] not in {"scope", "domain"} or placement.is_hub(path):
@@ -339,8 +337,15 @@ def plan_locked(vault: Vault, limit: int, rows: list[dict] | None = None, *,
             old_proof = _proof(vault, old_key)
             if old_proof.get("target"):
                 candidate["previous_distillations"].append(old_proof)
-    organization_jobs = organization.pending(vault, limit=limit, idx=idx)
-    attempts = {j["of"]: row["rid"] for row in plans for j in row.get("eviction_jobs", [])}
+    return {"candidates": candidates, "source_count": len(sources), "cluster_count": len(clusters),
+            "domain_count": len(domains)}
+
+
+def _eviction_jobs(vault: Vault, limit: int, idx: graph.Index, rows: list[dict]) -> list[dict]:
+    """아직 처분하지 않은 퇴출 — 시도한 적 없는 것부터 `limit`개."""
+    par = core.effective_parents(rows)
+    attempts = {j["of"]: row["rid"] for row in rows if row.get("kind") == "plan"
+                for j in row.get("eviction_jobs", [])}
     eviction_rows = evictions.records(vault)
     settled = {r["of"] for r in eviction_rows if r["kind"] == "settle"}
     eviction_jobs = []
@@ -362,13 +367,31 @@ def plan_locked(vault: Vault, limit: int, rows: list[dict] | None = None, *,
                                           for k in ("rid", "outcome", "target") if k in state["settlement"]}
         eviction_jobs.append(job)
     eviction_jobs.sort(key=lambda j: (attempts.get(j["of"], ""), j["of"]))
-    eviction_jobs = eviction_jobs[:limit]
-    return {"candidates": candidates, "organization_jobs": organization_jobs, "eviction_jobs": eviction_jobs,
-            "person_jobs": person_synthesis.pending(vault, idx, rows, requested=request_person),
-            "recheck_claim_jobs": pick_recheck_claims(vault, idx, limit, rows=rows),
-            "recheck_jobs": pick_rechecks(vault, idx, limit, rows=rows), "source_count": len(sources),
-            "cluster_count": len(clusters), "domain_count": len(domains),
-            "limit": limit, "max_sources_per_candidate": 2 * BATCH_SIZE}
+    return eviction_jobs[:limit]
+
+
+def plan_locked(vault: Vault, limit: int, rows: list[dict] | None = None, *,
+                request_person: bool = False, queues=growth_ledger.QUEUES) -> dict:
+    """큐마다 `limit`개까지의 후보. `queues`에 없는 큐는 재지 않고 비워 둔다 — 하루에 여러 번 도는 묶음이
+    쓰지 않을 큐를 재느라 변경 잠금을 오래 쥐지 않는다. 논지 판정과 재검토는 한 번에 재므로 늘 함께 낸다."""
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MAX_LIMIT:
+        raise ValueError(f"limit must be between 1 and {MAX_LIMIT}")
+    idx, rows = node_index(vault), growth_ledger.or_read(vault, rows)
+    planned = {**{q: [] for q in growth_ledger.QUEUES if q != "scope_jobs"},
+               "limit": limit, "max_sources_per_candidate": 2 * BATCH_SIZE}
+    if "candidates" in queues:
+        planned.update(_domain_candidates(vault, limit, idx, rows))
+    if "organization_jobs" in queues:
+        planned["organization_jobs"] = organization.pending(vault, limit=limit, idx=idx)
+    if "eviction_jobs" in queues:
+        planned["eviction_jobs"] = _eviction_jobs(vault, limit, idx, rows)
+    if "person_jobs" in queues:
+        planned["person_jobs"] = person_synthesis.pending(vault, idx, rows, requested=request_person)
+    if set(RECHECK_QUEUES) & set(queues):
+        found = _growth_rechecks(vault, idx, rows)
+        planned["recheck_claim_jobs"] = pick_recheck_claims(vault, idx, limit, rows, found)
+        planned["recheck_jobs"] = pick_rechecks(vault, idx, limit, None, rows, found)
+    return planned
 
 
 def plan(vault: Vault, limit: int = 3) -> dict:
@@ -452,7 +475,7 @@ def skip_stalled(jobs: list[dict], stalled: set, limit: int, planned: dict) -> l
 def _claims_before_rechecks(work_order: list[dict]) -> None:
     """첫 차례 공정 순환(`work_order[0]`)은 지키면서 나머지 자리에서 논지 판정을 재검토 앞에 둔다."""
     slots = [i for i in range(1, len(work_order))
-             if work_order[i]["queue"] in ("recheck_claim_jobs", "recheck_jobs")]
+             if work_order[i]["queue"] in RECHECK_QUEUES]
     ordered = ([work_order[i] for i in slots if work_order[i]["queue"] == "recheck_claim_jobs"]
                + [work_order[i] for i in slots if work_order[i]["queue"] == "recheck_jobs"])
     for slot, item in zip(slots, ordered):
