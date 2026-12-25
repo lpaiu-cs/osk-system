@@ -55,7 +55,7 @@ RETRY_AFTER = 24 * 3600
 # Results that say nothing about the fork itself (another worker, a missing CLI, raw not captured).
 _NOT_FORK_FAILURES = {'busy', 'unavailable', 'capture_pending', 'running'}
 # The 'off' route: no fork and no in-session review — the scheduled run integrates the
-# conversation once it has ended (Mechanism §9-4 3항). Only an explicit false selects it.
+# conversation (Mechanism §9-4 3항). Only an explicit false selects it.
 OFF = 'per-conversation review is turned off in .osk/response-growth.json'
 NOT_CONFIGURED = 'subscription fork CLI is not configured'
 AUTH_RACE = 'Failed to refresh OAuth token'

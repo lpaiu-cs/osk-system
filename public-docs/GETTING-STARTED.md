@@ -803,7 +803,7 @@ which sets both for you: `sh osk-cli.sh validate` (Windows:
 | `search "<words>"` | Search the nodes. Cited records are not searched. |
 | `sm show --session <key>` | Print a scope's memory. |
 | `tidy list` | List evicted scope-memory lines that are not settled yet. |
-| `integration list` | List review work for a run outside the conversation: the unreviewed turns of conversations that ended before their own review (read from this device's transcript), rounds an older release stored in `_raw/`, and reviews reopened after a stored round was corrected. A conversation still going on reviews its own turns. |
+| `integration list` | List review work for a run outside the conversation: the unreviewed turns of conversations whose oldest unreviewed request is more than 12 hours old (read from this device's transcript), rounds an older release stored in `_raw/`, and reviews reopened after a stored round was corrected. Before that, a conversation reviews its own turns. |
 | `protect <folder>`, `approve <folder>`, `revert <folder>` | Protect a folder, or accept or undo its pending changeset. These ask `[y/N]` and refuse to run without an interactive terminal. |
 | `fork doctor` | Check whether fork reviews can run. Read-only. |
 | `doctor` | Check the app connection, hooks and recent activity. This is read-only. |

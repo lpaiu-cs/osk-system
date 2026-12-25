@@ -129,14 +129,14 @@ class GrowthStatusTests(unittest.TestCase):
             conversation_state.save_state(p, s)
             with patch.object(conversation_state, 'inventory', wraps=conversation_state.inventory) as inventory, \\
                  patch.object(conversation_state, 'cursors', side_effect=AssertionError('reopened cursors')), \\
-                 patch.object(conversation_capture, 'ended_source', return_value=None) as ended:
+                 patch.object(conversation_capture, 'overdue_source', return_value=None) as overdue:
                 rep, _ = doctor.vault(VAULT, cli.published_tools)
-            assert inventory.call_count == ended.call_count == 1
+            assert inventory.call_count == overdue.call_count == 1
             growth = rep['usage']['growth']
             assert not growth['apps'] and growth['legacy_eligible_turns'] == 1, growth
             lines = doctor.vault_text(rep)
             assert 'No activity recorded' not in lines and '1 stored turn' in lines, lines
-            assert 'Completed conversations: 1 · turns: 1' in lines
+            assert 'Conversations due for scheduled review: 1 · turns: 1' in lines
             assert 'old-exec' not in health_check._path(VAULT).read_text(encoding='utf-8')
         ''')
 
