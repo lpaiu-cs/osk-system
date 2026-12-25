@@ -561,7 +561,7 @@ class Synthesis(unittest.TestCase):
         self.assertIn(made["id"], str(rechecks.classify(v)))
         self.assertFalse(self.pending())
         job, = growth_plan.pick_rechecks(v, graph.Index(v), 10)
-        self.assertIn(person_synthesis.PORTRAIT_RECHECK, growth.prompt(v, {"recheck_jobs": [job]}))
+        self.assertIn(person_synthesis.PORTRAIT_RECHECK.format(title=title), growth.prompt(v, {"recheck_jobs": [job]}))
         self.assertNotIn(title, growth.prompt(v, {"recheck_jobs": [dict(job, node="First trip")]}))
         write.update_node(v, title, old_text="not knowing yet", new_text="finding out")
         job, = self.pending()
@@ -594,6 +594,24 @@ class Synthesis(unittest.TestCase):
                            ("# Me\n\n" + seen, "# Me\n\n- [[P]]\n\n" + seen),
                            ("", "- [[P]]\n")):
             self.assertEqual(write._lead_hub_link(body, "P"), want)
+
+    def test_portrait_leaves_a_note_the_user_already_has(self):
+        v, title = self.v, "About Me (osk)"
+        own = write.create_node(v, "About me", "The user's page", "I wrote this.", "gpt-6", space="00_Scope/W1")
+        before = (v.root / own["path"]).read_bytes()
+        self.assertIn(f'titled "{title}"', growth.prompt(v, self.plan(self.job)))
+        self.assertIn(f'"{title}" is the exception', person_review.organization_guidance(v))
+        made = distillation.create_node(v, self.spec, **dict(self.args, title=title))
+        self.assertEqual(made["distillation"]["status"], "complete", made)
+        self.assertEqual((v.root / own["path"]).read_bytes(), before)
+        links = contract.parse(v.root / self.space / "사용자상.md").wikilinks()
+        self.assertLess(links.index(title), links.index("First trip"))
+        with self.assertRaises(write.WriteError) as refused:
+            write.update_node(v, "W1", add_edges={"derived-from": made["id"]})
+        self.assertIn(title, str(refused.exception.violations))
+        self.assertTrue(write.update_node(v, "First trip", add_edges={"derived-from": "About me"})["ok"])
+        (v.root / own["path"]).unlink()
+        self.assertEqual(person_review.portrait_title(v), title)     # One note, even once the plain name is free.
 
     def test_citation_between_synthesis_and_ack(self):
         plan = self.plan(self.job)

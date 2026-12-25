@@ -4,12 +4,13 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from . import contract, conversation_state, core, graph, growth_ledger, placement, prose, provenance
+from . import contract, conversation_state, core, graph, growth_ledger, naming, placement, prose, provenance
 from .vault import Vault
 
 PROFILE = "사용자상"
 # The user reads this one. A fixed title lets each review find it instead of writing another.
 PORTRAIT = "About Me"
+PORTRAIT_MARKED = PORTRAIT + " (osk)"
 SYNTHESIS = "person-synthesis-"
 ORGANIZATION = "organization:person:"
 FACET = "선호"
@@ -71,7 +72,16 @@ def profile_note(vault: Vault, path: Path) -> bool:
 
 
 def portrait(vault: Vault, path: Path) -> bool:
-    return path.stem == PORTRAIT and profile_note(vault, path)
+    return path.stem in (PORTRAIT, PORTRAIT_MARKED) and profile_note(vault, path)
+
+
+def portrait_title(vault: Vault) -> str:
+    """Keep the title already in use. Where another note has it, leave that note alone and mark ours."""
+    notes = [p for p, _ in placement.iter_nodes(vault)]
+    if ours := next((p.stem for p in notes if portrait(vault, p)), None):
+        return ours
+    key = naming.portable_name_key(PORTRAIT)
+    return PORTRAIT_MARKED if any(naming.portable_name_key(p.stem) == key for p in notes) else PORTRAIT
 
 
 def cites_notes(key: str) -> bool:
@@ -183,7 +193,7 @@ def organization_guidance(vault: Vault) -> str:
         f'Use read_node("{law_path(vault).stem}") first. Organize only {vault.person}/{PROFILE}. '
         'Identify independently correctable claims before search_person. Read matching passages. '
         'Keep one interpretation per note. Aim for at most 500 characters of explanation. '
-        f'"{PORTRAIT}" is the exception. Keep it whole, beside the statute and first in the main hub. '
+        f'"{portrait_title(vault)}" is the exception. Keep it whole, beside the statute and first in the main hub. '
         'For a split, carry the relevant original sources from read_cited(node=...) to the destination. '
         'Use distill={"key":"<organization job key>:<suffix>","sources":["<round_ref or read note ID>",...]}. '
         'Use plain update_node for local edits and hub links.\n'

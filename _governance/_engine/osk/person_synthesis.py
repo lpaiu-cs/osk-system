@@ -19,8 +19,8 @@ Keep useful hypotheses even when tentative.
 Preserve observations when your understanding changes.
 """
 
-PORTRAIT_FORM = f"""
-Keep one note for the user to read about themselves, titled "{person_review.PORTRAIT}".
+PORTRAIT_FORM = """
+Keep one note for the user to read about themselves, titled "{title}".
 They should recognize themselves in it. What questions do they return to?
 How do they work, and what do they like? What pulls against what?
 What can these records not show?
@@ -38,7 +38,7 @@ Never build another note on it. Go back to the notes behind it.
 """
 
 # A recheck starts from the changed source and the statute, neither of which describes this note.
-PORTRAIT_RECHECK = PORTRAIT_FORM + f"""When you recheck "{person_review.PORTRAIT}", read all of it.
+PORTRAIT_RECHECK = PORTRAIT_FORM + """When you recheck "{title}", read all of it.
 Change only what its source no longer supports and let it still read as one essay.
 The statute asks for one interpretation per note. That does not apply here.
 """
@@ -50,7 +50,7 @@ PACKET = ('Include "person":[{"key":"<person job key>","outcome":"preserved|no_v
 
 def guidance(vault: Vault) -> str:
     law = person_review.law_path(vault)
-    return (ROLE + PORTRAIT_ROLE + f'Use read_node("{law.stem}") for the statute and person_brief. '
+    return (ROLE + PORTRAIT_ROLE.format(title=person_review.portrait_title(vault)) + f'Use read_node("{law.stem}") for the statute and person_brief. '
             'Follow changes and hub summaries to relevant passages. read_node shows main prose. '
             'For detail use observations_view as view, view="full", or read_cited(node=...).\n'
             f'In {vault.person}/{law.parent.name} use update_node(old_text, new_text) or create_node '
