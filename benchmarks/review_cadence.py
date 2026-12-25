@@ -22,8 +22,10 @@
 - 추적 턴: 검토 범위가 되는 턴(`rounds`). 중단·실패한 턴과 하네스 알림이 연 턴도 든다.
 - 검토: 추적 턴을 닫은 기록(`reviews`).
 
-`replay`의 가정: 검토는 부른 즉시 끝난다. 정기 실행은 매일 `--daily` 시각(KST)에 한 번 돌고, 그때 12시간 넘게
-조용한 대화의 남은 턴을 모두 닫는다. 대화 중 검토가 꺼진 대화(Codex 앱)는 후보와 무관하므로 따로 센다.
+`replay`의 가정: 검토는 부른 즉시 끝난다. 정기 실행은 매일 `--daily` 시각(KST)에 한 번 돌고, 검토하지 않은 첫 요청이
+12시간을 넘긴 대화의 끝난 턴을 9턴씩 묶어 닫는다(v7.1.1까지는 12시간 넘게 조용한 대화만). 사용자가 대화 중 검토를 끈
+대화는 후보와 무관하므로 따로 센다. 옛 엔진이 스스로 껐던 Codex 앱 대화(`desktop`)는 이제 검토하므로(PR #619) 후보를
+적용한다.
 """
 from __future__ import annotations
 
@@ -42,12 +44,12 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "_governance" / "_engine"))
-from osk import conversation_state, transcripts  # noqa: E402
+from osk import conversation_state, growth, response_growth, transcripts  # noqa: E402
 from osk.harness import base, get  # noqa: E402
 from osk.vault import Vault  # noqa: E402
 
 KST = timezone(timedelta(hours=9))
-QUIET = 12 * 3600          # 이만큼 조용하면 끝난 대화다(Mechanism §9-4 3항)
+QUIET = 12 * 3600          # 정기 실행이 기다리는 시간(Mechanism §9-4 3항)
 LONG = (1, 3, 6, 10)       # 장시간 턴을 가르는 시간
 NO_CASE = "사례 없음"
 KINDS = {"input": "사용자 입력", "added": "작업 중 추가 입력", "notice": "하네스 알림", "command": "앱 명령",
@@ -348,11 +350,18 @@ def answered(events: list[Event]) -> set[str]:
     return found
 
 
+def route_of(s: dict) -> str:
+    saved = s.get("response_growth_route") or {}
+    if saved.get("mode") == "off" and saved.get("reason") != response_growth.OFF:
+        return "desktop"
+    return saved.get("mode") or "unknown"
+
+
 def summary(s: dict, record: Record) -> dict:
     """대화 하나를 시나리오별 수로. 식별자도 글도 남기지 않는다."""
     tracked = turns(s, record)
     opening = {t.opening: t for t in tracked}
-    route = (s.get("response_growth_route") or {}).get("mode") or "unknown"
+    route = route_of(s)
     seen = counted_finals(s)
     inherited = (s.get("inherited") or {}).get("rounds", [])
     copied = {key for r in inherited for key in _keys(s["harness"], r["id"])}
@@ -477,13 +486,15 @@ class Policy:
     finals: int            # 최종 답변이 이만큼 쌓이면
     hours: float | None    # 또는 가장 오래된 미검토 턴이 시작된 지 이만큼 지났으면
     cap: int = 9           # 한 번에 볼 턴의 상한
+    quiet: bool = True     # 정기 실행이 대화가 조용해지기를 기다린다. 아니면 검토하지 않은 첫 요청부터 잰다
 
     def __str__(self) -> str:
-        return f"{self.finals}회" + (f" 또는 {self.hours:g}시간" if self.hours else "") + f", 최대 {self.cap}턴"
+        return (f"{self.finals}회" + (f" 또는 {self.hours:g}시간" if self.hours else "") + f", 최대 {self.cap}턴"
+                + ("" if self.quiet else ", 정기 실행은 첫 요청부터"))
 
 
 POLICIES = (Policy(9, None), Policy(9, None, 15), Policy(6, None), Policy(4, None),
-            Policy(9, 12, 15), Policy(9, 6, 15), Policy(9, 3, 15))
+            Policy(9, 12, 15), Policy(9, 6, 15), Policy(9, 3, 15), Policy(9, None, 15, False))
 
 
 def scheduled(quiet_from: float, daily: int, quiet: float = QUIET) -> float:
@@ -500,14 +511,25 @@ def play(history: list[tuple], policy: Policy | None, daily: int, fail_every: in
     닫는다. 넘친 턴은 다음 때를 기다린다. 시간 상한은 마지막 시도 뒤부터 다시 잰다 — 실패를 답변마다 되풀이하지 않는다."""
     waiting, waits, runs, failed, batches, finals, tried = [], [], 0, 0, 0, 0, 0.0
     last = None
+    quiet = policy is not None and policy.quiet
 
     def close(rows: list, at: float) -> None:
         waits.extend(at - end for end, _ in rows)
 
+    def due() -> float:
+        """정기 실행이 남은 턴을 닫는 시각. 조용함은 다음 턴이 시작되면 깨지고, 첫 요청의 시계는 그대로 간다."""
+        return scheduled(last, daily) if quiet else scheduled(max(waiting[0][1] + QUIET, last), daily, 0)
+
+    def run_daily(until: float) -> None:
+        """`until`까지의 정기 실행. 묶음마다 남은 첫 요청으로 차례를 다시 보고, 계수는 다 닫았을 때만 비운다."""
+        nonlocal waiting, finals, batches
+        while waiting and (at := due()) <= until:
+            close(waiting[:growth.SCOPE_ROUNDS_PER_JOB], at)
+            waiting, batches = waiting[growth.SCOPE_ROUNDS_PER_JOB:], batches + 1
+            finals = finals if waiting else 0
+
     for end, start, final in history:
-        if waiting and scheduled(last, daily) <= start:
-            close(waiting, scheduled(last, daily))
-            waiting, finals, batches = [], 0, batches + 1
+        run_daily(start if quiet else end)
         waiting.append((end, start))
         last, finals = end, finals + final
         if policy is None or not final:
@@ -521,9 +543,7 @@ def play(history: list[tuple], policy: Policy | None, daily: int, fail_every: in
             continue
         close(waiting[:policy.cap], end)
         waiting = waiting[policy.cap:]
-    if waiting:
-        close(waiting, scheduled(last, daily))
-        batches += 1
+    run_daily(float("inf"))
     return {"runs": runs, "failed": failed, "batches": batches, "waits": waits}
 
 
@@ -549,14 +569,6 @@ def compare(rows: list[dict], since: float, daily: int, fail_every: int, policie
                               "left_to_daily": sum(p["batches"] for p in played),
                               "wait_hours": {str(q): round(quantile(waits, q), 1) for q in (.5, .9, .99)},
                               "over_24h": sum(w >= 24 for w in waits)})
-        # 12시간 조용해지기를 기다리지 않고, 이어지는 대화의 끝난 턴도 매일 본다면
-        closed = [(i, end, scheduled(end, daily, 0)) for i, h in enumerate(only_daily) for end, _start, _final in h]
-        if closed:
-            waits = [(at - end) / 3600 for _i, end, at in closed]
-            lines.append({"policy": "꺼진 대화도 이어지는 동안 매일", "conversations": len(only_daily), "turns": len(waits),
-                          "in_chat_reviews": 0, "failed": 0, "left_to_daily": len({(i, at) for i, _end, at in closed}),
-                          "wait_hours": {str(q): round(quantile(waits, q), 1) for q in (.5, .9, .99)},
-                          "over_24h": sum(w >= 24 for w in waits)})
         actual = [w / 3600 for r in rows if r["harness"] == harness for end, w in r["waits"] if end >= since]
         result[harness] = {"policies": lines, "actual": {
             "reviewed_turns": len(actual), "wait_hours": {str(q): round(quantile(actual, q), 1) for q in (.5, .9, .99)},
@@ -664,7 +676,7 @@ def burden(s: dict) -> list[dict]:
     opened = {e.key: e.kind for e in reversed(record.events) if e.key and e.kind in ("input", "added", "notice")}
     finals = {e.key for e in record.events if e.kind == "final"}
     added = [e.line for e in record.events if e.kind == "added"]
-    return [{"harness": harness, "chat": sid, "route": (s.get("response_growth_route") or {}).get("mode") or "unknown",
+    return [{"harness": harness, "chat": sid, "route": route_of(s),
              "opener": "persistent" if w.persistent else "goal" if w.goal else opened.get(t.opening, "other"),
              "start": t.start[1], "end": t.end[1], "final": t.closing in finals,
              "said": (opened.get(t.opening) in ("input", "added")) + sum(t.start[0] < n <= t.end[0] for n in added),

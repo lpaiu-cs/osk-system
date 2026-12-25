@@ -181,7 +181,7 @@ _TURNS_IN_CONTEXT = (
 )
 _TURNS_ENDED = (
     "Scope jobs: pending_refs starting with native: are original turns that are not in your "
-    "context: their conversation ended before its own review. Read each one with "
+    "context: their conversation has not reviewed them and may still be going on. Read each one with "
     "read_cited(ref=<that ref>) (a review view per turn) before judging it, read its previous "
     "the same way only when a judgment needs earlier context, and never read the whole "
     "conversation. "

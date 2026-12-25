@@ -21,7 +21,8 @@ from .vault import Vault
 SOFT, HARD = 9, 15
 
 
-ENDED_AFTER = 12 * 3600  # seconds since the conversation last went on: it has ended (Mechanism §9-4 3항)
+ENDED_AFTER = 12 * 3600  # seconds since the conversation last went on: it has ended
+OVERDUE_AFTER = 12 * 3600  # seconds since the oldest unreviewed request: the scheduled run takes it (Mechanism §9-4 3항)
 
 
 SOURCE_LOST_AFTER = 7 * 86400  # seconds a native transcript stays missing before its cursor closes as lost (#244)
@@ -972,9 +973,7 @@ def blocked_kinds(vault: Vault, *, states: list[dict] | None = None) -> list[dic
 
 
 def ended_source(vault: Vault, s: dict) -> str | None:
-    """This device's transcript of a conversation that has gone quiet. A worker without
-    the conversation reads its unreviewed turns there; a conversation still running keeps
-    its own review cadence, where the turns are already in context."""
+    """This device's transcript of a conversation that has gone quiet."""
     try:
         path = locate_transcript(vault, s["harness"], s["conversation_id"],
                                   s.get("capture_path") or s["transcript_path"])
@@ -985,12 +984,29 @@ def ended_source(vault: Vault, s: dict) -> str | None:
     return None
 
 
+def overdue_source(vault: Vault, s: dict) -> str | None:
+    """This device's transcript once the oldest unreviewed request is twelve hours old, whether or
+    not the conversation goes on (Mechanism §9-4 3항, #534). A worker without the conversation reads
+    its unreviewed turns there; until then the conversation's own review has them in context. A turn
+    of unknown time waits until the conversation has gone quiet."""
+    try:
+        path = locate_transcript(vault, s["harness"], s["conversation_id"],
+                                 s.get("capture_path") or s["transcript_path"])
+        # A missing file raises here: a Codex turn's ID gives its time without the transcript.
+        if not path or time.time() - _went_on_at(s["harness"], path, s["conversation_id"]) >= ENDED_AFTER:
+            return path      # everything in a quiet conversation is older still
+    except (OSError, ValueError):
+        return None
+    asked = turn_at(s, path)
+    return path if asked is not None and time.time() - asked >= OVERDUE_AFTER else None
+
+
 def review_queue(vault: Vault):
     """One read per cursor. Even excluded runs can have stored rounds from an earlier engine."""
     for s in conversation_state.inventory(vault):
         view = state_view(vault, s)
         refs = view["pending_refs"]
-        source = ended_source(vault, s) if refs else None
+        source = overdue_source(vault, s) if refs else None
         eligible = sum(1 for ref in refs if source or not raw.is_native(ref))
         yield s, view, source, eligible
 
@@ -1194,9 +1210,9 @@ def _antigravity_turn_at(native_path: str, sid: str, want: set[str], bounded: bo
             if b'"USER_INPUT"' not in line:
                 continue
             row = json.loads(line)
-            if row.get("type") == "USER_INPUT" and row.get("step_index") is not None and isinstance(row.get("created_at"), str):
-                key = str(row["step_index"])
-                if key in want:
+            if row.get("type") == "USER_INPUT" and (key := str(row.get("step_index"))) in want:
+                found.pop(key, None)      # a rewind reuses the step: the time of the input it dropped is not this one's
+                if isinstance(row.get("created_at"), str):
                     found[key] = datetime.fromisoformat(row["created_at"].replace("Z", "+00:00")).timestamp()
     except (OSError, ValueError):
         return None
@@ -1227,8 +1243,8 @@ def turn_at(s: dict, native_path: str | None, refs: list[str] | None = None) -> 
     """다음에 검토할 턴의 원래 시각(epoch 초). 복구 대기면 그 대상 가운데 가장 이른 턴이다.
     `refs`를 주면 그 턴들 가운데 가장 이른 시각이고, 한 턴이라도 모르면 None이다 — 증거 조회가
     그보다 늦은 시각에서 멈추면 그 턴의 영수증을 놓친다(#227).
-    Codex 턴 id는 UUIDv7이라 id에서 읽고, Claude는 원본 전사에서 그 사용자 발화 행의 시각을
-    읽는다. 알 수 없으면 None."""
+    Codex 턴 id가 UUIDv7이면 id에서 읽고, 나머지는 원본 전사에서 읽는다 — Claude는 그 사용자 발화
+    행의 시각이다. 알 수 없으면 None."""
     if refs is not None:
         wanted = set(refs)
         ids = [r["id"] for r in s["rounds"] if r["ref"] in wanted]
@@ -1240,19 +1256,16 @@ def turn_at(s: dict, native_path: str | None, refs: list[str] | None = None) -> 
                [s["rounds"][s["reviewed_count"]]["id"]] if s["reviewed_count"] < len(s["rounds"]) else [])
     if not ids:
         return None
-    if s["harness"] == "codex":
-        turns = [i.rsplit(":", 1)[-1] for i in ids]
-        if not all(re.match(core.RID_RE, t) for t in turns):
-            return None
-        return min(int(t.replace("-", "")[:12], 16) / 1000 for t in turns)
     if s["harness"] == "antigravity" and native_path:
         return _antigravity_turn_at(native_path, s["conversation_id"], {i.split(":", 1)[0] for i in ids}, refs is not None)
     if s["harness"] == "claude" and native_path:
         return _claude_turn_at(native_path, s["conversation_id"], {i.split(":", 1)[0] for i in ids}, refs is not None)
-    if native_path and adapters.get(s["harness"]).store:
-        times = turn_epochs(s["harness"], s["conversation_id"], native_path, set(ids))
-        return min(times.values()) if times and (refs is None or len(times) == len(set(ids))) else None
-    return None
+    if s["harness"] == "codex":
+        ids = [i.rsplit(":", 1)[-1] for i in ids]      # an old cursor wrote `<input>:<turn>`
+    elif not native_path:
+        return None
+    times = turn_epochs(s["harness"], s["conversation_id"], native_path, set(ids))
+    return min(times.values()) if times and (refs is None or len(times) == len(set(ids))) else None
 
 
 class SubagentEvent(Exception):

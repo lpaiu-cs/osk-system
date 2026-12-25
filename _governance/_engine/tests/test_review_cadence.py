@@ -236,6 +236,14 @@ def test_replay() -> None:
     got = rc.play(paused, fixed, SIX)
     check("쉬는 동안 정기 실행이 닫는다", (got["runs"], got["batches"], len(got["waits"])), (0, 2, 10))
     check("대화 중 검토가 꺼진 대화", rc.play(chat(20), None, SIX)["runs"], 0)
+    # 정오부터 4시간마다 한 턴씩 사흘. 조용해지는 때가 없으면 끝난 뒤에야 닫고, 첫 요청부터 재면 날마다 닫는다.
+    steady = chat(18, step=4 * HOUR)
+    waits = [max(rc.play(steady, rc.Policy(99, None, 15, quiet), SIX)["waits"]) // HOUR for quiet in (True, False)]
+    check("이어지는 대화를 첫 요청부터 재면 하루 반을 넘기지 않는다", waits, [101, 29])
+    # 05시의 9턴과 17시의 1턴. 18시의 묶음은 9턴까지다 — 남은 요청은 한 시간밖에 안 돼 다음 날을 기다린다.
+    mixed = chat(9, step=60, start=NOON - 7 * HOUR, unfinished={0, 1}) + chat(1, start=NOON + 5 * HOUR)
+    got = rc.play(mixed, rc.Policy(9, None, 15, False), SIX)
+    check("정기 실행은 9턴씩 닫고 차례를 다시 본다", (got["runs"], got["batches"], got["waits"][-1]), (0, 2, 25 * HOUR - 60))
 
 
 def test_compare_keeps_unreachable_chats_apart() -> None:
@@ -243,8 +251,7 @@ def test_compare_keeps_unreachable_chats_apart() -> None:
         return {"harness": "codex", "route": route, "turns": chat(9), "waits": [(NOON, 30 * HOUR)]}
     got = rc.compare([row("off"), row("background")], 0, SIX, 0, policies=(rc.Policy(9, None),))["codex"]
     check("꺼진 대화는 후보와 섞지 않는다",
-          [(p["conversations"], p["in_chat_reviews"]) for p in got["policies"]], [(1, 1), (1, 0), (1, 0)])
-    check("이어지는 대화도 매일 보면 하루를 넘기지 않는다", got["policies"][-1]["over_24h"], 0)
+          [(p["conversations"], p["in_chat_reviews"]) for p in got["policies"]], [(1, 1), (1, 0)])
     check("실제로 기다린 시간", (got["actual"]["reviewed_turns"], got["actual"]["over_24h"]), (2, 2))
     empty = rc.compare([{**row("off"), "waits": []}], 0, SIX, 0, policies=())["codex"]
     check("검토한 적이 없으면 0시간이 아니라 없음이다", empty["actual"], None)

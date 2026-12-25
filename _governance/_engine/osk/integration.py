@@ -84,8 +84,8 @@ def _known_pending(vault: Vault, limit: int | None, tried=None) -> tuple[list, i
                 # follows. Keep the cursor; do not spend the bounded work slots.
                 awaiting_native.append(_awaiting(s))
                 continue
-            # A worker without the conversation takes stored rounds, receipts, and the
-            # unreviewed turns of a conversation that ended on this device (Mechanism §9-4 3항).
+            # A worker without the conversation takes stored rounds, receipts, and the turns this
+            # device holds once the oldest unreviewed request is overdue (Mechanism §9-4 3항).
             pending = current["pending_refs"]
             # An ended Claude conversation whose last turn never finished is read once more:
             # the idle close turns that tail into an interrupted round to review.
@@ -95,7 +95,8 @@ def _known_pending(vault: Vault, limit: int | None, tried=None) -> tuple[list, i
             retry = current["capture_recovery"]["state"] == "retryable"
             if (changed or retry or any(not r.get("resumed") for r in current["repair_pending"].values())
                     or any(not raw.is_native(ref) for ref in pending)
-                    or (pending or idle_tail) and conversation_capture.ended_source(vault, s)):
+                    or pending and conversation_capture.overdue_source(vault, s)
+                    or idle_tail and conversation_capture.ended_source(vault, s)):
                 at = conversation_capture.turn_at(s, native_path)
                 states.append((tried(s) if tried else 0, p.stat().st_mtime if at is None else at, s))
         except (OSError, ValueError, KeyError, TypeError) as exc:
@@ -444,16 +445,16 @@ def _select_repair(s: dict, st: dict, max_rounds: int, tokens: list | None = Non
     st["repair"] = s["repair_pending"][token]
 
 
-def _eligible_repairs(s: dict, offline: bool, ended) -> list:
+def _eligible_repairs(s: dict, offline: bool, overdue) -> list:
     """이번 검토 경로가 처리할 수 있는 복구 대기 토큰 — 비동기 재개 원본 턴은 일반 원본 턴과 같이
-    오프라인에서는 대화가 조용해졌을 때만 고르고, 원본 소실로 닫힌 턴은 뺀다(#425)."""
+    오프라인에서는 정기 실행의 차례가 됐을 때만 고르고, 원본 소실로 닫힌 턴은 뺀다(#425)."""
     lost = set((s.get("source_lost") or {}).get("refs", []))
     return [t for t, item in s.get("repair_pending", {}).items()
             if not item.get("resumed")
-            or (not offline or ended) and not all(ref in lost for ref in item.get("refs", []))]
+            or (not offline or overdue) and not all(ref in lost for ref in item.get("refs", []))]
 
 
-def _range_end(s: dict, max_rounds: int, offline: bool, ended, deduped: set[str]) -> tuple[int, int]:
+def _range_end(s: dict, max_rounds: int, offline: bool, overdue, deduped: set[str]) -> tuple[int, int]:
     """`reviewed_count`에서 시작해 `deduped` 턴을 건너뛰며 최대 `max_rounds`개의 검토 대상 턴을 담는 끝 위치."""
     i, picked, total = s["reviewed_count"], 0, len(s["rounds"])
     while i < total:
@@ -461,7 +462,7 @@ def _range_end(s: dict, max_rounds: int, offline: bool, ended, deduped: set[str]
         if ref in deduped:
             i += 1
             continue
-        if offline and not ended and raw.is_native(ref):
+        if offline and not overdue and raw.is_native(ref):
             break
         if picked >= max_rounds:
             break
@@ -472,13 +473,13 @@ def _range_end(s: dict, max_rounds: int, offline: bool, ended, deduped: set[str]
 
 def _select_range(vault: Vault, s: dict, st: dict, max_rounds: int, offline: bool) -> None:
     """이번 검토가 볼 범위를 고르고 그 snapshot을 상태에 적는다 — `through`·`pending_refs`·`remaining_rounds`."""
-    ended = conversation_capture.ended_source(vault, s) if offline else None
+    overdue = conversation_capture.overdue_source(vault, s) if offline else None
     deduped = conversation_state.deduped_refs(s)
-    repairs = _eligible_repairs(s, offline, ended)
+    repairs = _eligible_repairs(s, offline, overdue)
     if repairs:
         _select_repair(s, st, max_rounds, repairs)
         return
-    count, picked = _range_end(s, max_rounds, offline, ended, deduped)
+    count, picked = _range_end(s, max_rounds, offline, overdue, deduped)
     if picked > 0:
         selected = {**s, "rounds": s["rounds"][:count]}
         token = conversation_state.snapshot(selected)
@@ -760,10 +761,11 @@ def _turn_notes(st: dict, stored: list, offline: bool, harness: str, conversatio
         text += (f"The original turns ({turns} in total) are unchanged. Do not reread them. Reassess only "
                  "the corrected rounds.\n")
     elif turns and offline:
-        # The conversation ended before its own review: read only these turns from this
+        # The conversation did not review them in time: read only these turns from this
         # device's transcript, earlier context only on demand (Mechanism §9-4 3항). MCP
         # reads them; a sandboxed worker cannot run the CLI.
-        text += (f"The conversation ended before review. Original turns still awaiting review: {turns}. For "
+        text += (f"This conversation has not reviewed these turns and may still be going on. Original turns "
+                 f"awaiting review: {turns}. For "
                  "each one, use read_cited(ref=<original turn>) to read just that turn from the transcript "
                  "on this device. The response contains an excerpt (≤6000 characters) and a `previous` "
                  "reference to the preceding turn. Follow `previous` one turn at a time only if earlier "
