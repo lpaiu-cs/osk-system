@@ -141,7 +141,7 @@
       "turns": 800,
       "in_chat_reviews": 58,
       "failed": 0,
-      "left_to_daily": 75,
+      "left_to_daily": 76,
       "wait_hours": {
        "0.5": 2.5,
        "0.9": 31.3,
@@ -266,7 +266,7 @@
       "turns": 608,
       "in_chat_reviews": 50,
       "failed": 0,
-      "left_to_daily": 37,
+      "left_to_daily": 39,
       "wait_hours": {
        "0.5": 5.9,
        "0.9": 32.1,
@@ -523,7 +523,7 @@
     "turns": 1291,
     "in_chat_reviews": 27,
     "failed": 3,
-    "left_to_daily": 846,
+    "left_to_daily": 849,
     "wait_hours": {
      "0.5": 28.2,
      "0.9": 31.7,
@@ -537,7 +537,7 @@
     "turns": 1291,
     "in_chat_reviews": 27,
     "failed": 3,
-    "left_to_daily": 846,
+    "left_to_daily": 848,
     "wait_hours": {
      "0.5": 28.2,
      "0.9": 31.7,
@@ -551,7 +551,7 @@
     "turns": 1291,
     "in_chat_reviews": 50,
     "failed": 4,
-    "left_to_daily": 842,
+    "left_to_daily": 843,
     "wait_hours": {
      "0.5": 28.0,
      "0.9": 30.7,
@@ -579,7 +579,7 @@
     "turns": 1291,
     "in_chat_reviews": 37,
     "failed": 3,
-    "left_to_daily": 840,
+    "left_to_daily": 843,
     "wait_hours": {
      "0.5": 28.0,
      "0.9": 30.7,
@@ -593,7 +593,7 @@
     "turns": 1291,
     "in_chat_reviews": 55,
     "failed": 5,
-    "left_to_daily": 834,
+    "left_to_daily": 837,
     "wait_hours": {
      "0.5": 28.0,
      "0.9": 30.7,
@@ -607,7 +607,7 @@
     "turns": 1291,
     "in_chat_reviews": 67,
     "failed": 7,
-    "left_to_daily": 837,
+    "left_to_daily": 838,
     "wait_hours": {
      "0.5": 27.8,
      "0.9": 30.6,
@@ -621,7 +621,7 @@
     "turns": 1291,
     "in_chat_reviews": 24,
     "failed": 3,
-    "left_to_daily": 851,
+    "left_to_daily": 854,
     "wait_hours": {
      "0.5": 28.0,
      "0.9": 30.6,
@@ -637,7 +637,7 @@
     "turns": 800,
     "in_chat_reviews": 58,
     "failed": 4,
-    "left_to_daily": 75,
+    "left_to_daily": 80,
     "wait_hours": {
      "0.5": 5.3,
      "0.9": 32.1,
@@ -651,7 +651,7 @@
     "turns": 800,
     "in_chat_reviews": 58,
     "failed": 4,
-    "left_to_daily": 75,
+    "left_to_daily": 77,
     "wait_hours": {
      "0.5": 3.0,
      "0.9": 30.1,
@@ -665,7 +665,7 @@
     "turns": 800,
     "in_chat_reviews": 96,
     "failed": 14,
-    "left_to_daily": 75,
+    "left_to_daily": 77,
     "wait_hours": {
      "0.5": 1.7,
      "0.9": 31.4,
@@ -693,7 +693,7 @@
     "turns": 800,
     "in_chat_reviews": 66,
     "failed": 6,
-    "left_to_daily": 72,
+    "left_to_daily": 73,
     "wait_hours": {
      "0.5": 2.6,
      "0.9": 27.8,
@@ -707,7 +707,7 @@
     "turns": 800,
     "in_chat_reviews": 75,
     "failed": 11,
-    "left_to_daily": 74,
+    "left_to_daily": 76,
     "wait_hours": {
      "0.5": 3.1,
      "0.9": 27.3,
@@ -721,7 +721,7 @@
     "turns": 800,
     "in_chat_reviews": 89,
     "failed": 11,
-    "left_to_daily": 71,
+    "left_to_daily": 74,
     "wait_hours": {
      "0.5": 2.7,
      "0.9": 25.2,
@@ -735,7 +735,7 @@
     "turns": 800,
     "in_chat_reviews": 58,
     "failed": 4,
-    "left_to_daily": 76,
+    "left_to_daily": 78,
     "wait_hours": {
      "0.5": 2.9,
      "0.9": 26.6,
@@ -751,7 +751,7 @@
     "turns": 608,
     "in_chat_reviews": 50,
     "failed": 8,
-    "left_to_daily": 37,
+    "left_to_daily": 47,
     "wait_hours": {
      "0.5": 19.8,
      "0.9": 50.1,
@@ -765,7 +765,7 @@
     "turns": 608,
     "in_chat_reviews": 50,
     "failed": 8,
-    "left_to_daily": 37,
+    "left_to_daily": 38,
     "wait_hours": {
      "0.5": 7.8,
      "0.9": 33.9,
@@ -807,7 +807,7 @@
     "turns": 608,
     "in_chat_reviews": 62,
     "failed": 10,
-    "left_to_daily": 36,
+    "left_to_daily": 38,
     "wait_hours": {
      "0.5": 5.7,
      "0.9": 27.4,
@@ -849,7 +849,7 @@
     "turns": 608,
     "in_chat_reviews": 47,
     "failed": 7,
-    "left_to_daily": 48,
+    "left_to_daily": 49,
     "wait_hours": {
      "0.5": 6.3,
      "0.9": 23.5,

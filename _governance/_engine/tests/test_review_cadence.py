@@ -239,6 +239,10 @@ def test_replay() -> None:
     steady = chat(18, step=4 * HOUR)
     waits = [max(rc.play(steady, rc.Policy(99, None, 15, quiet), SIX)["waits"]) // HOUR for quiet in (True, False)]
     check("이어지는 대화를 첫 요청부터 재면 하루 반을 넘기지 않는다", waits, [101, 29])
+    # 05시의 9턴과 17시의 1턴. 18시의 묶음은 9턴까지다 — 남은 요청은 한 시간밖에 안 돼 다음 날을 기다린다.
+    mixed = chat(9, step=60, start=NOON - 7 * HOUR, unfinished={0, 1}) + chat(1, start=NOON + 5 * HOUR)
+    got = rc.play(mixed, rc.Policy(9, None, 15, False), SIX)
+    check("정기 실행은 9턴씩 닫고 차례를 다시 본다", (got["runs"], got["batches"], got["waits"][-1]), (0, 2, 25 * HOUR - 60))
 
 
 def test_compare_keeps_unreachable_chats_apart() -> None:

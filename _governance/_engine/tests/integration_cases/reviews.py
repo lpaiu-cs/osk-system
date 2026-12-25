@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 from unittest import mock
 
-from integration_cases.support import claude_round, evidenced, legacy_cursor, queued, ROOT, stamped, TMP, VAULT
+from integration_cases.support import claude_round, codex_round, evidenced, legacy_cursor, queued, ROOT, stamped, TMP, VAULT
 from osk import (integration as it, raw, scope_memory, write, nodefile, conversation_capture,  # noqa: E402
                  conversation_cite, conversation_review, conversation_state)  # noqa: E402
 
@@ -579,6 +579,19 @@ class ReviewCases:
                                         + stamped(claude_round(sid, 3), now - 60)), encoding="utf-8")
                 self.assertEqual(conversation_capture.capture(VAULT, "claude", sid, str(path), "capture-tests")["captured_rounds"], 3)
                 self.assertNotIn(sid, jobs())
+
+    def test_codex_turn_whose_id_holds_no_time_is_dated_by_its_transcript(self):
+        # The ID is a UUIDv7 only by custom: `turn-1` is dated by its first row, like any other harness's turn.
+        now = time.time()
+        for name, asked, due in (("overdue", 13, True), ("recent", 11, False)):
+            sid = f"{self.sid}-{name}"
+            path = Path(TMP.name) / f"{sid}.jsonl"
+            rows = ([{"type": "session_meta", "payload": {"id": sid}}] + stamped(codex_round(1), now - asked * 3600)
+                    + stamped(codex_round(2, finished=False), now - 60))
+            path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+            st = conversation_capture.capture(VAULT, "codex", sid, str(path), "capture-tests")
+            self.assertEqual((st["ok"], st["captured_rounds"]), (True, 1), st)
+            self.assertEqual(sid in [j["conversation_id"] for j in it.list_pending(VAULT, 100)["jobs"]], due, name)
 
     def test_claude_file_rewritten_after_its_last_turn_has_still_ended(self):
         # #464: Claude Code appends rows to a session file long after the last turn: some with no

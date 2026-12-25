@@ -23,8 +23,9 @@
 - 검토: 추적 턴을 닫은 기록(`reviews`).
 
 `replay`의 가정: 검토는 부른 즉시 끝난다. 정기 실행은 매일 `--daily` 시각(KST)에 한 번 돌고, 검토하지 않은 첫 요청이
-12시간을 넘긴 대화의 끝난 턴을 모두 닫는다(v7.1.1까지는 12시간 넘게 조용한 대화만). 사용자가 대화 중 검토를 끈 대화는 후보와 무관하므로 따로 센다. 옛 엔진이 스스로
-껐던 Codex 앱 대화(`desktop`)는 이제 검토하므로(PR #619) 후보를 적용한다.
+12시간을 넘긴 대화의 끝난 턴을 9턴씩 묶어 닫는다(v7.1.1까지는 12시간 넘게 조용한 대화만). 사용자가 대화 중 검토를 끈
+대화는 후보와 무관하므로 따로 센다. 옛 엔진이 스스로 껐던 Codex 앱 대화(`desktop`)는 이제 검토하므로(PR #619) 후보를
+적용한다.
 """
 from __future__ import annotations
 
@@ -43,7 +44,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "_governance" / "_engine"))
-from osk import conversation_state, response_growth, transcripts  # noqa: E402
+from osk import conversation_state, growth, response_growth, transcripts  # noqa: E402
 from osk.harness import base, get  # noqa: E402
 from osk.vault import Vault  # noqa: E402
 
@@ -519,10 +520,16 @@ def play(history: list[tuple], policy: Policy | None, daily: int, fail_every: in
         """정기 실행이 남은 턴을 닫는 시각. 조용함은 다음 턴이 시작되면 깨지고, 첫 요청의 시계는 그대로 간다."""
         return scheduled(last, daily) if quiet else scheduled(max(waiting[0][1] + QUIET, last), daily, 0)
 
+    def run_daily(until: float) -> None:
+        """`until`까지의 정기 실행. 묶음마다 남은 첫 요청으로 차례를 다시 보고, 계수는 다 닫았을 때만 비운다."""
+        nonlocal waiting, finals, batches
+        while waiting and (at := due()) <= until:
+            close(waiting[:growth.SCOPE_ROUNDS_PER_JOB], at)
+            waiting, batches = waiting[growth.SCOPE_ROUNDS_PER_JOB:], batches + 1
+            finals = finals if waiting else 0
+
     for end, start, final in history:
-        if waiting and due() <= (start if quiet else end):
-            close(waiting, due())
-            waiting, finals, batches = [], 0, batches + 1
+        run_daily(start if quiet else end)
         waiting.append((end, start))
         last, finals = end, finals + final
         if policy is None or not final:
@@ -536,9 +543,7 @@ def play(history: list[tuple], policy: Policy | None, daily: int, fail_every: in
             continue
         close(waiting[:policy.cap], end)
         waiting = waiting[policy.cap:]
-    if waiting:
-        close(waiting, due())
-        batches += 1
+    run_daily(float("inf"))
     return {"runs": runs, "failed": failed, "batches": batches, "waits": waits}
 
 
