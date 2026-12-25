@@ -763,14 +763,15 @@ def cache_usage(output: Path, source: dict) -> dict:
         return _ag_cache_usage(events)
     if source['harness'] == 'codex':
         if events and events[0].get('ephemeral') is True:
-            requests = events[-1].get('child_requests')
-            if not requests:
+            requests, partial = worker_usage.turn_requests(events)
+            if not any(requests):
                 return {'measured': False, 'reason': 'no per-request usage'}
-            inp, cached, out = map(sum, zip(*requests))
+            inp, cached, out = map(sum, zip(*filter(None, requests)))
             first = requests[0]
             return {'measured': True, 'input_tokens': inp, 'cached_input_tokens': cached, 'output_tokens': out,
                     'cached_fraction': cached / inp if inp else None,
-                    'first_request_hit': first[1] / first[0] if first[0] else None}
+                    'first_request_hit': first[1] / first[0] if first and first[0] else None,
+                    **({'partial': True} if partial else {})}
         last = next((e.get('usage') for e in reversed(events) if e.get('type') == 'turn.completed'), None)
         baseline = source.get('usage')
         if not isinstance(last, dict) or not isinstance(baseline, dict):

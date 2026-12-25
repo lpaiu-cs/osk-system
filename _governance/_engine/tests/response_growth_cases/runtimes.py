@@ -11,7 +11,7 @@ import tempfile
 from unittest.mock import patch
 
 from response_growth_cases.support import REAL_HOOK_READY, VAULT
-from osk import codex_review, growth_reviews, response_growth as rg, worker_preflight, worker_usage  # noqa: E402
+from osk import codex_review, growth_reviews, response_growth as rg, worker_metrics, worker_preflight, worker_usage  # noqa: E402
 import test_growth as base_tests  # noqa: E402
 
 
@@ -903,6 +903,63 @@ class RuntimeCases:
             combined = worker_usage.with_followup(counted, second, argv)
             self.assertEqual((combined['requests'], combined['tokens'], combined['cache_read']), (2, 10104, 10900))
             self.assertEqual(combined['misses'], [[0, 0]])
+
+    def _review_turn(self, *items, samples=(), status='completed'):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        fork = codex_review.Fork(['codex', 'exec', 'fork', '--json', '--model', 'm', 'parent', '-'], 'last')
+        fork.proc, fork.child = object(), 'child'
+        params = {'threadId': 'child', 'turnId': 't'}
+        events = [{'method': 'thread/tokenUsage/updated', 'params': {**params, 'tokenUsage': {'last': s}}}
+                  for s in samples]
+        events.extend({'method': 'item/completed', 'params': {**params, 'item': item}} for item in items)
+        events.append({'method': 'turn/completed', 'params': {**params, 'turn': {'id': 't', 'status': status}}})
+        with patch.object(fork, '_rpc', return_value={'turn': {'id': 't'}}), patch.object(fork, '_read', side_effect=events):
+            result = fork.launch('review', {}, root, 15, root)
+        self.assertEqual(result[1], 0 if status == 'completed' else 1)
+        return root / 'stdout.txt'
+
+    def test_codex_review_requires_a_terminal_answer(self):
+        msg = {'type': 'agentMessage', 'text': '{"osk_reviews":[]}'}
+        final = dict(msg, phase='final_answer')
+        for items in ([dict(msg, phase='commentary')], [dict(msg, phase='partial_answer')],
+                      [final, {'type': 'commandExecution', 'status': 'declined'}]):
+            with self.assertRaisesRegex(ValueError, 'no successful final'):
+                growth_reviews._final_packet(self._review_turn(*items))
+        self.assertEqual(growth_reviews._final_packet(self._review_turn(dict(msg, phase='commentary'), final)),
+                         {'osk_reviews': []})
+
+    def test_codex_review_keeps_misses_and_usage_gaps(self):
+        sample = {'inputTokens': 100000, 'cachedInputTokens': 0, 'outputTokens': 5}
+        failed = self._review_turn(samples=[sample], status='failed')
+        cost = worker_usage.usage(failed, ['codex'], cold_first=False)
+        self.assertTrue(cost['partial'])
+        self.assertEqual((cost['tokens'], cost['misses']), (100005, [[0, 0]]))
+        self.assertEqual(rg.cache_usage(failed, {'harness': 'codex'})['first_request_hit'], 0)
+        mixed = self._review_turn(samples=[{}, dict(sample, cachedInputTokens=99000)])
+        cache = rg.cache_usage(mixed, {'harness': 'codex'})
+        self.assertTrue(cache['partial'])
+        self.assertIsNone(cache['first_request_hit'])
+        self.assertEqual(cache['cached_input_tokens'], 99000)
+        first = worker_usage.usage(self._review_turn(samples=[sample]), ['codex'], cold_first=False)
+        combined = worker_usage.with_followup(first, self._review_turn(), ['codex'])
+        self.assertTrue(combined['partial'])
+        self.assertFalse(combined['followup']['measured'])
+        self.assertEqual(combined['tokens'], first['tokens'])
+
+    def test_codex_review_mcp_metrics_without_dialogue(self):
+        call = {'type': 'mcpToolCall', 'server': 'osk-system', 'status': 'completed'}
+        turn = {'ref': 'native:codex:parent:t', 'truncated': True, 'text': 'private dialogue'}
+        read = dict(call, tool='read_cited', result={'structuredContent': {'ok': True, 'turns': [turn]}})
+        cite = dict(call, tool='cite_round', arguments={'conversation': 'codex/parent'},
+                    result={'content': [{'type': 'text', 'text': '{"ok":true,"reused":true,"turn":"t"}'}]})
+        failed = dict(call, tool='update_node', error={'message': 'hash does not match the cited round'})
+        out = self._review_turn(read, cite, failed)
+        metrics = worker_metrics.measure(VAULT, [out])
+        self.assertEqual((metrics['cited_truncated_turns'], metrics['reused_citations'], metrics['wrong_hash_kind']),
+                         (1, 1, 1))
+        self.assertNotIn('private dialogue', out.read_text(encoding='utf-8'))
 
     def test_codex_review_pins_boundary_and_refuses_the_parent(self):
         argv = ['codex','exec','fork','--json','--model','m','-c','sandbox_mode="read-only"','parent','-']

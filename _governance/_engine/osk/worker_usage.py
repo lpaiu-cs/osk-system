@@ -159,16 +159,23 @@ def _claude_requests(output: Path) -> tuple[list, dict | None]:
     return [claude_tokens(u) for u in messages.values()], claude_tokens(total) if total else None
 
 
-def _codex_requests(output: Path) -> tuple[list, None]:
+def turn_requests(events: list[dict]) -> tuple[list, bool]:
+    """One app-server turn. Keep gaps so later samples retain their request index."""
+    samples = [e["tokens"] for e in events if e.get("type") == "request.usage"]
+    return samples, None in samples or events[-1].get("type") != "turn.completed"
+
+
+def _codex_requests(output: Path) -> tuple[list, dict]:
     """요청마다 (입력 전체, 캐시 읽기, 출력) — 작업자 자신의 세션 기록(`thread.started`의 id)에서
     읽는다. fork는 원 대화의 행을 이어받으므로 자기 `session_meta` 뒤의 행만 센다."""
     events = output_events(output)
     if events and events[0].get("ephemeral") is True:
-        return events[-1].get("child_requests", []), None
+        requests, partial = turn_requests(events)
+        return requests, {"ephemeral": True, **({"partial": True} if partial else {})}
     tid = next((e.get("thread_id") for e in events if e.get("type") == "thread.started"), None)
     paths = adapters.get("codex").transcripts(tid) if isinstance(tid, str) and tid.isprintable() and tid else []
     if len(paths) != 1:
-        return [], None
+        return [], {}
     rows = output_events(paths[0])
     start = next((r.get("timestamp", "") for r in rows if r.get("type") == "session_meta"), "")
     out = []
@@ -177,7 +184,7 @@ def _codex_requests(output: Path) -> tuple[list, None]:
         u = (p.get("info") or {}).get("last_token_usage") if p.get("type") == "token_count" else None
         if r.get("type") == "event_msg" and isinstance(u, dict) and r.get("timestamp", "") >= start:
             out.append(codex_tokens(u))
-    return out, None
+    return out, {}
 
 
 def usage(output: Path, command: list[str], *, cold_first: bool) -> dict:
@@ -186,19 +193,22 @@ def usage(output: Path, command: list[str], *, cold_first: bool) -> dict:
     식어 있다 — 그 냉시작은 따로 적고 판정에서 뺀다(`cold_first`). 대화별 검토의 첫 요청도 비용 감시 대상이다.
     적중률은 실행·재시도·완료 판정에 쓰지 않는다."""
     who = provider(command)
+    flags, total = {}, None
     try:
-        requests, total = (_codex_requests(output) if who == "codex" else
-                           _claude_requests(output) if who == "claude" else ([], None))
+        if who == "codex":
+            requests, flags = _codex_requests(output)
+        else:
+            requests, total = _claude_requests(output) if who == "claude" else ([], None)
     except (OSError, ValueError, TypeError) as exc:
         return {"measured": False, "reason": str(exc)}
-    if not requests and not total:
-        return {"measured": False, "reason": "no per-request usage"}
-    whole, cached, out = total or tuple(map(sum, zip(*requests)))
+    if not any(requests) and not total:
+        return {"measured": False, "reason": "no per-request usage", **flags}
+    whole, cached, out = total or tuple(map(sum, zip(*filter(None, requests))))
     hit = lambda r: r[1] / r[0] if r[0] else 1.0
-    result = {"measured": True, "tokens": spent(whole, cached, out), "cache_read": cached, "requests": len(requests),
+    result = {**flags, "measured": True, "tokens": spent(whole, cached, out), "cache_read": cached, "requests": len(requests),
               "misses": [[i, round(hit(r), 3)] for i, r in enumerate(requests)
-                         if (i or not cold_first) and hit(r) < MISS_BELOW]}
-    if cold_first and requests:
+                         if r and (i or not cold_first) and hit(r) < MISS_BELOW]}
+    if cold_first and requests and requests[0]:
         first = requests[0]
         result["cold_start"] = {"tokens": spent(*first), "hit": round(hit(first), 3)}
     return result
@@ -206,12 +216,15 @@ def usage(output: Path, command: list[str], *, cold_first: bool) -> dict:
 
 def with_retry(first: dict, output: Path, command: list[str], *, label: str = "retry") -> dict:
     """결과 묶음을 다시 물은 턴(또는 후속 `scope_brief` 턴)까지 더한 쓰임 — 추가 몫은 `label`에 따로 둔다(#420).
-    `first`는 추가 턴 전에 잰 앞 실행의 쓰임이다. Claude는 추가 턴 출력이 그 턴의 요청만 담는다. Codex는
+    `first`는 추가 턴 전에 잰 앞 실행의 쓰임이다. Claude와 임시 Codex는 그 턴의 요청만 담는다. 영속 Codex는
     같은 스레드의 기록을 다시 읽어 앞 실행의 요청까지 담으므로 앞 실행의 몫을 덜어 낸다. 어느 쪽이든
     재지 못하면 앞 실행의 쓰임을 그대로 두고 까닭을 `label`에 남긴다."""
     later = usage(output, command, cold_first=False)
     n = first.get("requests", 0)
-    if first.get("measured") and later.get("measured") and provider(command) == "codex":
+    if later.get("ephemeral") and later.get("measured") and not first.get("measured"):
+        return {**later, "partial": True, label: later}
+    cumulative = provider(command) == "codex" and not later.get("ephemeral")
+    if cumulative and first.get("measured") and later.get("measured"):
         # 같은 스레드 기록에 덧붙었다면 앞 실행의 몫이 그대로 들어 있다 — 줄었으면 덜어 낼 수 없다
         grown = all(later[k] >= first[k] for k in ("requests", "tokens", "cache_read"))
         later = ({"measured": True, "tokens": later["tokens"] - first["tokens"],
@@ -223,7 +236,7 @@ def with_retry(first: dict, output: Path, command: list[str], *, label: str = "r
         return {**first, label: later, **({"partial": True} if first.get("measured") else {})}
     return {**first, "tokens": first["tokens"] + later["tokens"], "cache_read": first["cache_read"] + later["cache_read"],
             "requests": n + later["requests"], "misses": first["misses"] + [[i + n, rate] for i, rate in later["misses"]],
-            label: later}
+            label: later, **({"partial": True} if later.get("partial") else {})}
 
 
 def with_followup(first: dict, output: Path, command: list[str]) -> dict:

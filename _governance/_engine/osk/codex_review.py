@@ -11,7 +11,7 @@ from pathlib import Path
 import subprocess
 import threading
 
-from . import worker_process
+from . import worker_metrics, worker_process
 
 
 class UnsupportedFork(ValueError):
@@ -33,7 +33,6 @@ class Fork:
         self.child = None
         self.fallback = False
         self.serial = 0
-        self.requests = []
         self.cleanup_error = None
 
     def _send(self, obj: dict) -> None:
@@ -101,28 +100,34 @@ class Fork:
             if method == "turn/completed" and p["turn"]["id"] == turn:
                 if p["turn"]["status"] != "completed" or p["turn"].get("error"):
                     raise ValueError("Codex review turn did not complete")
-                # Cumulative child-only records also let with_retry subtract earlier turns.
-                emit("turn.completed", child_requests=self.requests)
+                emit("turn.completed")
                 return
             if p.get("turnId") != turn:
                 continue
             if method == "item/completed":
                 item = p["item"]
-                if item["type"] == "agentMessage":
-                    emit("item.completed", item={"type": "agent_message", "text": item["text"]})
+                # Preserve the last-item check in growth_reviews, including trailing tools.
+                # Older models omit phase. Only explicit final answers or legacy text qualify.
+                if item["type"] == "agentMessage" and item.get("phase") in (None, "final_answer"):
+                    record = {"type": "agent_message", "text": item["text"]}
                 elif item["type"] == "mcpToolCall":
-                    emit("item.completed", item={k: item.get(k) for k in ("type", "server", "tool", "status")})
+                    record = worker_metrics.codex_mcp_item(item)
+                else:
+                    record = {"type": "other"}
+                emit("item.completed", item=record)
             elif method == "thread/tokenUsage/updated":
-                # Usage is telemetry only. Even a missing or malformed sample cannot stop a review.
-                usage = p.get("tokenUsage")
-                if not isinstance(usage, dict) or not isinstance(usage.get("last"), dict):
+                # Record each turn independently, even if the stream later fails. A gap must
+                # not make the next request look like the first one.
+                usage = p.get("tokenUsage") if isinstance(p.get("tokenUsage"), dict) else {}
+                total = usage.get("total")
+                if total is not None and total == last_total:
                     continue
-                last = usage["last"]
+                last_total = total
+                last = usage.get("last") if isinstance(usage.get("last"), dict) else {}
                 values = [last.get(k) for k in ("inputTokens", "cachedInputTokens", "outputTokens")]
-                if (all(type(n) is int and n >= 0 for n in values) and values[0] >= values[1]
-                        and (usage.get("total") is None or usage["total"] != last_total)):
-                    self.requests.append(values)
-                    last_total = usage.get("total")
+                valid = all(type(n) is int and n >= 0 for n in values) and values[0] >= values[1]
+                emit("request.usage", tokens=values if valid else None)
+                out.flush()
 
     def _stop(self):
         if self.proc is not None and self.proc.poll() is None:
