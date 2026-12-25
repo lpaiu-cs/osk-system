@@ -9,7 +9,7 @@ from .vault import Vault
 
 PROFILE = "사용자상"
 # The user reads this one. A fixed title lets each review find it instead of writing another.
-PORTRAIT = "나는 어떤 사람인가"
+PORTRAIT = "About Me"
 SYNTHESIS = "person-synthesis-"
 ORGANIZATION = "organization:person:"
 FACET = "선호"
