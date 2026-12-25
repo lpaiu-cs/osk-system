@@ -60,9 +60,14 @@ def stamp_restart(path: Path, before: str, after: str) -> str:
     return f"{prefix}{DECLARATION}\n{SINCE}{core.now_iso()}\n\n{rest}"
 
 
-def profile_note(vault: Vault, path: Path) -> bool:
-    return (placement.space_of(vault, path) == ("person", PROFILE)
+def person_note(vault: Vault, path: Path) -> bool:
+    """Anything by or about the user, diaries included. Hubs and statutes are not evidence."""
+    return (placement.space_of(vault, path)[0] == "person"
             and not placement.is_hub(path) and not path.stem.endswith("-law"))
+
+
+def profile_note(vault: Vault, path: Path) -> bool:
+    return placement.space_of(vault, path) == ("person", PROFILE) and person_note(vault, path)
 
 
 def portrait(vault: Vault, path: Path) -> bool:

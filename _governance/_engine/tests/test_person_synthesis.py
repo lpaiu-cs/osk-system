@@ -682,10 +682,13 @@ class Synthesis(unittest.TestCase):
         diary.write_text(self.law.read_text("utf8").replace("zzzz-p002", "zzzz-p003"), "utf8")
         turn, = raw.append_rounds(self.v, "repo/trip", "claude-trip" + "4" * 24,
                                   [("Next trip?", "At the same hotel.")])["round_refs"]
+        written = {"ref": contract.parse(diary).id, "hash": core.sha256_file(diary)}
         for spec, space in [(self.spec, "00_Scope/W1"), (dict(self.spec, key="ordinary"), self.space),
+                            (dict(self.spec, key="ordinary", sources=[written]), "00_Scope/W1"),
                             (dict(self.spec, sources=[self.sources[0]["ref"]]), self.space),
                             (dict(self.spec, sources=[*self.sources, turn]), self.space),
-                            (dict(self.spec, sources=[{"ref": contract.parse(diary).id, "hash": core.sha256_file(diary)}]), self.space),
+                            (dict(self.spec, sources=[written["ref"]]), self.space),
+                            (dict(self.spec, sources=[{"ref": contract.parse(self.law).id, "hash": core.sha256_file(self.law)}]), self.space),
                             (dict(self.spec, sources=[dict(self.sources[0], hash="wrong")]), self.space)]:
             with self.assertRaises(write.WriteError):
                 distillation.create_node(self.v, spec, **dict(self.args, space=space))
@@ -699,6 +702,13 @@ class Synthesis(unittest.TestCase):
         for ref in ("Monday", "Map"):
             with self.assertRaises(write.WriteError):
                 distillation.create_node(self.v, self.spec, **self.args, edges={"derived-from": ref})
+        # What the user keeps in the vault is evidence too, and stays as they wrote it.
+        before = diary.read_bytes()
+        kept = distillation.create_node(self.v, dict(self.spec, key=self.key + ":diary", sources=[written]),
+                                        **dict(self.args, title="From the diary"))
+        self.assertEqual(kept["distillation"]["status"], "complete", kept)
+        self.assertEqual(contract.parse(self.v.root / kept["path"]).meta["derived-from"], "[[Monday]]")
+        self.assertEqual(diary.read_bytes(), before)
         same = distillation.create_node(self.v, self.spec, **self.args, edges={"derived-from": "First trip"})
         self.assertEqual(same["distillation"]["status"], "complete", same)
         again = dict(self.spec, key=self.key + ":again")

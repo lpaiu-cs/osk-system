@@ -32,10 +32,9 @@ This note alone holds many interpretations, so keep it whole.
 """
 
 PORTRAIT_ROLE = PORTRAIT_FORM + """If it is missing, read widely before writing: overview lists the projects and
-search finds what the user chose there. Create it beside the statute.
+search finds what the user chose there and what they wrote themselves. Create it beside the statute.
 Later, revise only what you now see differently.
 Never build another note on it. Go back to the notes behind it.
-Personal notes outside this profile are the user's own. Leave them unread even if search shows them.
 """
 
 # A recheck starts from the changed source and the statute, neither of which describes this note.
@@ -57,7 +56,8 @@ def guidance(vault: Vault) -> str:
             f'In {vault.person}/{law.parent.name} use update_node(old_text, new_text) or create_node '
             'for an independent claim. Every write needs distill={"key":"<job key>:<suffix>",'
             '"sources":["<other note ID from read_node>",...]}. This links the evidence. '
-            'Project notes count as sources too. '
+            "Project notes and the user's own notes, such as diaries and decisions, count as sources too. "
+            'search finds them. If their folder has a -law note, read it first and follow it. '
             'Skip evidence lists. Outside the portrait, write only the new inference, why it fits and its limits. '
             "Mention a case only if it changes the interpretation. Say who chose what. "
             'Reuse valid previous_distillations. Use no_value for no change or deferred if blocked.\n')

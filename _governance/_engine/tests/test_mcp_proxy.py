@@ -166,6 +166,8 @@ class ProxyTests(unittest.TestCase):
         main = "Chose a hotel near the station."
         tail = "# Observations\n\n- 2026-08-01 · `external` — A late train"
         source = fixture("Trips/Hotel", "p004", "Hotel choice", main + "\n\n" + tail)
+        (root.parent / "일지").mkdir()
+        fixture("../일지/Sunday", "p005", "A slow day", "Walked home instead of taking the bus.")
         key = person_review.SYNTHESIS + "test"
         self.env.update(OSK_GROWTH_WORKER="1", OSK_PERSON_REVIEW=key)
         self.start("--tools-only", expected_tools=15)
@@ -215,7 +217,9 @@ class ProxyTests(unittest.TestCase):
         old = self.call("create_node", **dict(args, title="Second inference"), distill=explicit)
         self.assertIn("source changed", str(old))
         project = self.call("read_node", name="W1")
-        both = dict(key=key + ":portrait", sources=[compact["id"], project["id"]])
+        self.assertIn("Sunday", str(self.request("tools/call", {"name": "search", "arguments": {"query": "Sunday"}})))
+        diary = self.call("read_node", name="Sunday")
+        both = dict(key=key + ":portrait", sources=[compact["id"], project["id"], diary["id"]])
         self.edit(self.root / "00_Scope/W1/W1.md", "시험 군집의 허브 노드.", "고친 허브 노드.")
         self.assertIn("source changed", str(self.call("create_node", **portrait, distill=both)))
         self.call("read_node", name="W1")

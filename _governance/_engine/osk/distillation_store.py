@@ -330,7 +330,7 @@ def resolve_source(vault: Vault, ref: str, idx, records: raw.Records | None = No
         return source
     p = nodefile.live_locate(vault, value, idx)
     if p is None or not p.is_file() or not (
-            placement.space_of(vault, p)[0] in ("scope", "domain") or person_review.profile_note(vault, p)):
+            placement.space_of(vault, p)[0] in ("scope", "domain") or person_review.person_note(vault, p)):
         raise WriteError(
             "source must identify a Scope or Domain node or a specific raw round. Check the node title or "
             "ID. For a conversation turn, call cite_round first.")
@@ -430,8 +430,8 @@ def has_domain_raw_violation(vault: Vault, target_path: Path, sources: list[dict
 
 
 def profile_violation(vault: Vault, target: Path, sources: list[dict], key: str) -> bool:
-    """Only synthesis and organization can cite profile notes, within the active profile.
-    They can also cite project notes. `resolve_source` keeps out the user's own records."""
+    """Only synthesis and organization can cite Person notes, and only within the active profile.
+    They can also cite project notes."""
     # A conversation spanning installation or restart still needs all its turns for Scope.
     # Reuse the native turn identity already resolved from each citation.
     review = os.environ.get(person_review.ENV, "")
