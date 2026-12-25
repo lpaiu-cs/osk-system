@@ -4,6 +4,7 @@ The engine reads and writes only the root `_cited/.records/*.txt`. Records left 
 `_cited/`·`_raw/`, `00_Person/_cited/`) or as `.md` storage are not read: a coordinate spelled with an old
 path still names the root record of the same name, the old-format check reports what is left, and only
 `osk doctor --migrate` (`raw.consolidate`) moves it (Mechanism §5 4항 · §8 9항 · §9 5항)."""
+import private_tmp  # noqa: F401 — 다른 것보다 먼저: 임시 자리를 옮긴다
 import fnmatch
 import os
 from pathlib import Path

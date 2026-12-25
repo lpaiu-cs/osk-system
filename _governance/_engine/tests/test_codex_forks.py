@@ -1,4 +1,5 @@
 """Codex fork ancestry, parent-owned turns and isolated recovery checks (from PR #130)."""
+import private_tmp  # noqa: F401 — 다른 것보다 먼저: 임시 자리를 옮긴다
 import json
 import os
 from pathlib import Path

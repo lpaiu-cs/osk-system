@@ -63,6 +63,7 @@ During development, run only the relevant test modules, **each in its own Python
 .\.venv\Scripts\python.exe _governance/_engine/tests/test_setup.py
 ```
 
+- Start a new test file with `import private_tmp`. It gives the test an empty temporary folder and removes it at the end; leftovers make later runs slower.
 - Register new engine files with `git add -N -- <new-file>` before checks that use Git's file list.
 - Run [test_architecture.py](_governance/_engine/tests/test_architecture.py) for engine code changes. Register new modules in `LAYERS` first.
 - When moving or refactoring engine code, or changing MCP tools or `osk` CLI options, run [test_surface_snapshot.py](_governance/_engine/tests/test_surface_snapshot.py).
