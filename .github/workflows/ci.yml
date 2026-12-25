@@ -14,6 +14,10 @@
 # 릴리스로, release.yml은 아직 공개하지 않은 버전과 SHA를 지정한다.
 # main PR은 Windows·Ubuntu 대표 경로, 발행은 세 OS에서 같은 정책으로 검사한다.
 # 메이저 첫 판은 직전 메이저 전수, 마이너·패치는 메이저 첫 판과 직전 정식판에서 올린다.
+#
+# 적대적 하네스(tests/test_adversarial.py)는 회귀 수트에 들어 있지 않아 같은 행렬의
+# 따로 한 몫(`adversarial`)으로 나란히 돈다. 18회면 죽이는 시점 셋과 공격 여섯을 모두 거친다.
+# seed는 실행마다 다르고, 같은 실행을 다시 돌리면 그대로다.
 
 name: ci
 
@@ -53,7 +57,7 @@ jobs:
     strategy:
       matrix:
         os: ${{ fromJSON(inputs.release-candidate != '' && '["ubuntu-latest","windows-latest","macos-latest"]' || '["ubuntu-latest","windows-latest"]') }}
-        shard: ${{ fromJSON(inputs.release-candidate != '' && '["1/2","2/2"]' || '["1/1"]') }}
+        shard: ${{ fromJSON(inputs.release-candidate != '' && '["1/2","2/2","adversarial"]' || '["1/1","adversarial"]') }}
     env:
       # Windows 러너의 기본 코드페이지(cp1252)로는 한국어 출력이 인코딩되지 않는다.
       PYTHONUTF8: "1"
@@ -97,4 +101,8 @@ jobs:
           ln -sfn /tmp/osk-real /tmp/osk-alias
           echo "TMPDIR=/tmp/osk-alias" >> "$GITHUB_ENV"
       - name: 회귀 수트
+        if: matrix.shard != 'adversarial'
         run: python _governance/_engine/tests/test_regression.py
+      - name: 적대적 하네스
+        if: matrix.shard == 'adversarial'
+        run: python _governance/_engine/tests/test_adversarial.py --trials 18 --seed ${{ github.run_number }}
