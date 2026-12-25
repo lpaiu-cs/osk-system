@@ -4,6 +4,7 @@ Faults are injected at disk-write boundaries; these are implementation tests,
 not model-behavior or semantic-quality evaluations.
 """
 from __future__ import annotations
+import private_tmp  # noqa: F401 — 다른 것보다 먼저: 임시 자리를 옮긴다
 import os
 import re
 from pathlib import Path
@@ -16,14 +17,23 @@ from unittest import mock
 ENGINE = Path(__file__).resolve().parent.parent
 
 
+CASES = ("Recovery", "Step1ProvenanceFoundation", "Step2aProofAndCoveredCore", "Step2bSwitchAndPublicCovered")
+
+
 def test_distillation():
-    result = subprocess.run([sys.executable, "-B", str(Path(__file__).resolve()), "--child"],
-                            capture_output=True, text=True, timeout=240 if os.name == "nt" else 120,
-                            stdin=subprocess.DEVNULL)
-    assert result.returncode == 0, result.stdout + result.stderr
+    """묶음마다 제 저장소에서 나란히 돈다. 한 저장소에 이어 돌리면 노드가 쌓여 뒤로 갈수록 느리다."""
+    runs = [subprocess.Popen([sys.executable, "-B", str(Path(__file__).resolve()), "--child", case], text=True,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) for case in CASES]
+    try:
+        said = [run.communicate(timeout=240 if os.name == "nt" else 120)[0] for run in runs]
+    finally:
+        for run in runs:
+            run.kill()
+    failed = [text for run, text in zip(runs, said) if run.returncode]
+    assert not failed, "\n".join(failed)
 
 
-def _child():
+def _child(only):
     with tempfile.TemporaryDirectory(prefix="osk-distillation-test-") as folder:
         os.environ["OSK_VAULT_ROOT"] = folder
         sys.path.insert(0, str(ENGINE))
@@ -3155,17 +3165,14 @@ def _child():
                                               "반례 38번 기반 상충 정책 심의 상정")
                 self.assertTrue(cand["ok"], cand)
 
-        suite = unittest.TestSuite([
-            unittest.defaultTestLoader.loadTestsFromTestCase(Recovery),
-            unittest.defaultTestLoader.loadTestsFromTestCase(Step1ProvenanceFoundation),
-            unittest.defaultTestLoader.loadTestsFromTestCase(Step2aProofAndCoveredCore),
-            unittest.defaultTestLoader.loadTestsFromTestCase(Step2bSwitchAndPublicCovered),
-        ])
-        result = unittest.TextTestRunner(verbosity=2).run(suite)
+        cases = {case.__name__: case for case in
+                 (Recovery, Step1ProvenanceFoundation, Step2aProofAndCoveredCore, Step2bSwitchAndPublicCovered)}
+        assert set(cases) == set(CASES)
+        result = unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromTestCase(cases[only]))
         return result.wasSuccessful()
 
 
 if __name__ == "__main__":
     if "--child" in sys.argv:
-        raise SystemExit(0 if _child() else 1)
+        raise SystemExit(0 if _child(sys.argv[-1]) else 1)
     test_distillation()

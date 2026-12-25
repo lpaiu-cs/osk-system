@@ -2,6 +2,7 @@
 
 The scheduled run's day (#175, decision of 2026-10-18): Codex limit reads, waits instead of
 failures, batches, the weekly limit, and per-batch tokens and cache hits."""
+import private_tmp  # noqa: F401 — 다른 것보다 먼저: 임시 자리를 옮긴다
 from pathlib import Path
 import os
 import subprocess

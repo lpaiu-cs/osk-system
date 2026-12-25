@@ -1,4 +1,5 @@
 """Exercise the actual growth, distillation, recheck and ACK paths on a small profile."""
+import private_tmp  # noqa: F401 — 다른 것보다 먼저: 임시 자리를 옮긴다
 import json
 import os
 from pathlib import Path

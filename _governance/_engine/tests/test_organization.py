@@ -1,4 +1,5 @@
 """Boundary regressions for persistent organization; each case owns a subprocess vault."""
+import private_tmp  # noqa: F401 — 다른 것보다 먼저: 임시 자리를 옮긴다
 from pathlib import Path
 import os
 import subprocess

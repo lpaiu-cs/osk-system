@@ -1,6 +1,7 @@
 """Persistent lexical BM25 index (#454) parity, incremental sync, racy-mtime, and recovery tests."""
 from __future__ import annotations
 
+import private_tmp  # noqa: F401 — 다른 것보다 먼저: 임시 자리를 옮긴다
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import datetime, timedelta
