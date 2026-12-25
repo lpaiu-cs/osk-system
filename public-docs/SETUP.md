@@ -15,7 +15,7 @@ _governance/
   Constitution.md 등   통치 문서 4종 + records/ (사료) — Space 밖 통치 구획의 특수 노드
   _engine/
     osk/               엔진 — 계약·승인·인과 DAG·검색·검증기·릴리스·갱신
-    mcp_server.py      외부 표면(MCP, stdio) — 일반 연결 13종, 사용자상 검토 14종
+    mcp_server.py      외부 표면(MCP, stdio) — 일반 연결 14종, 사용자상 검토 15종
     sync_daemon.py     동기화 데몬(git만; 검색·색인은 서빙하지 않는다)
     vault_sync.py      순수 git 헬퍼
     tests/             회귀 수트

@@ -4,6 +4,7 @@
 - 휴지통은 git·검색·검증이 보지 않고, 이름이 같은 앞선 것을 덮지 않는다
 - 다른 노드·scope 기억·허브의 문장이 가리키면 아무것도 지우지 않고 그 자리를 알린다
 - 노드를 쓰던 증류 작업은 지우기를 막지 않고 함께 끝난다 — 허브에 미완료로 남거나 잊은 노드를 되살리지 않는다
+- 보호영역의 삭제는 승인 대기로 남고, 반려하면 노드와 허브의 목록 줄이 돌아온다
 - 허브·통치 문서·없는 노드 거부, 지운 노드를 조직 검토가 잃은 노드로 보지 않음, 검증기 통과
 """
 from __future__ import annotations
@@ -22,7 +23,7 @@ os.environ["OSK_VAULT_ROOT"] = str(ROOT)
 os.environ["OSK_UPDATE_CHECK"] = "0"
 sys.path.insert(0, str(ENGINE))
 
-from osk import core, distillation, graph, node_moves, nodefile, organization, scope_memory, write  # noqa: E402
+from osk import approval_acts, approvals, core, distillation, graph, node_moves, nodefile, organization, region_tree, scope_memory, write  # noqa: E402
 from osk.vault import Vault  # noqa: E402
 import mcp_server  # noqa: E402
 
@@ -157,6 +158,22 @@ def test_unfinished_distillation_that_cites_the_node_comes_first() -> None:
                                      old_text="초기 문장", new_text="초기 문장\n\n증류 문단")
     assert r["distillation"]["status"] == "pending", r
     assert "k-citing" in " ".join(_refusal("Source", _hash("Source")).violations)
+
+
+def test_a_protected_region_holds_the_deletion_until_the_user_decides() -> None:
+    _setup("- [[Monitoring]]\n- [[Other]]", Monitoring="본문", Other="다른 사실")
+    region = "00_Scope/W1"
+    before = {p.name: p.read_bytes() for p in W1.glob("*.md")}
+    approval_acts.protect(VAULT, region, "보호")
+    try:
+        assert mcp_server.delete_node("Monitoring", _hash("Monitoring"))["ok"]
+        assert approvals.state(VAULT, region) == "pending"
+        approval_acts.revert(VAULT, region, approvals.approved_hash(VAULT, region),
+                             region_tree.working_tree_hash(VAULT, region), "반려")
+        assert {p.name: p.read_bytes() for p in W1.glob("*.md")} == before
+        assert approvals.state(VAULT, region) == "clean"
+    finally:
+        approval_acts.unprotect(VAULT, region, "정리")
 
 
 def test_organization_review_does_not_look_for_a_deleted_node() -> None:
