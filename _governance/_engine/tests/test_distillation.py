@@ -5,6 +5,7 @@ not model-behavior or semantic-quality evaluations.
 """
 from __future__ import annotations
 import private_tmp  # noqa: F401 — 다른 것보다 먼저: 임시 자리를 옮긴다
+from concurrent.futures import ThreadPoolExecutor
 import os
 import re
 from pathlib import Path
@@ -20,16 +21,17 @@ ENGINE = Path(__file__).resolve().parent.parent
 CASES = ("Recovery", "Step1ProvenanceFoundation", "Step2aProofAndCoveredCore", "Step2bSwitchAndPublicCovered")
 
 
+def _run(case):
+    return subprocess.run([sys.executable, "-B", str(Path(__file__).resolve()), "--child", case],
+                          capture_output=True, text=True, timeout=240 if os.name == "nt" else 120,
+                          stdin=subprocess.DEVNULL)
+
+
 def test_distillation():
     """묶음마다 제 저장소에서 나란히 돈다. 한 저장소에 이어 돌리면 노드가 쌓여 뒤로 갈수록 느리다."""
-    runs = [subprocess.Popen([sys.executable, "-B", str(Path(__file__).resolve()), "--child", case], text=True,
-                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) for case in CASES]
-    try:
-        said = [run.communicate(timeout=240 if os.name == "nt" else 120)[0] for run in runs]
-    finally:
-        for run in runs:
-            run.kill()
-    failed = [text for run, text in zip(runs, said) if run.returncode]
+    with ThreadPoolExecutor(len(CASES)) as pool:        # 하나가 실패해도 나머지 자식이 끝난 뒤에 나온다
+        runs = list(pool.map(_run, CASES))
+    failed = [run.stdout + run.stderr for run in runs if run.returncode]
     assert not failed, "\n".join(failed)
 
 
