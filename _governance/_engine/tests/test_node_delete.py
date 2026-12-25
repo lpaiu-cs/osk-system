@@ -23,7 +23,8 @@ os.environ["OSK_VAULT_ROOT"] = str(ROOT)
 os.environ["OSK_UPDATE_CHECK"] = "0"
 sys.path.insert(0, str(ENGINE))
 
-from osk import approval_acts, approvals, core, distillation, graph, node_moves, nodefile, organization, region_tree, scope_memory, write  # noqa: E402
+from osk import (approval_acts, approvals, core, distillation, distillation_store, graph, node_moves, nodefile,  # noqa: E402
+                 organization, region_tree, scope_memory, write)
 from osk.vault import Vault  # noqa: E402
 import mcp_server  # noqa: E402
 
@@ -40,6 +41,8 @@ def _node(nid: str, summary: str, body: str) -> str:
 def _setup(hub_body: str, **nodes: str) -> None:
     for old in W1.glob("*.md") if W1.is_dir() else ():
         old.unlink()
+    for journal, _job in list(distillation_store.iter_jobs(VAULT)):      # 시험마다 같은 id를 다시 쓴다
+        journal.unlink()
     for rel in ("00_Scope/W1", "_governance", "_cited/.records", "00_Scope/Workbench/_ledger/case",
                 "00_Scope/Workbench/_scope_memory"):
         (ROOT / rel).mkdir(parents=True, exist_ok=True)
@@ -105,6 +108,14 @@ def test_names_every_place_that_still_refers_to_the_node() -> None:
         left = " ".join(_refusal("Monitoring", _hash("Monitoring")).violations)
         assert "hub `W1`" in left and text in left, left
 
+    # 목록 줄을 빼도 남는 참조 — id로 건 링크와 메타데이터
+    _setup("- [[Monitoring]]\n\n[[260801-node-1000]]을 본다", Monitoring="본문")
+    assert "hub `W1`" in " ".join(_refusal("Monitoring", _hash("Monitoring")).violations)
+    _setup("- [[Monitoring]]", Monitoring="본문")
+    hub = W1 / "W1.md"
+    hub.write_text(hub.read_text(encoding="utf-8").replace("summary:", 'derived-from: ["Monitoring"]\nsummary:'), encoding="utf-8")
+    assert "hub `W1`" in " ".join(_refusal("Monitoring", _hash("Monitoring")).violations)
+
 
 def test_refuses_hubs_governance_and_unknown_nodes() -> None:
     _setup("- [[Monitoring]]", Monitoring="본문")
@@ -160,8 +171,23 @@ def test_unfinished_distillation_that_cites_the_node_comes_first() -> None:
     assert "k-citing" in " ".join(_refusal("Source", _hash("Source")).violations)
 
 
+def test_a_deletion_that_fails_leaves_everything_as_it_was() -> None:
+    for i, broken in enumerate((mock.patch.object(node_moves, "TRASH", "_governance/Rule.md/osk"),
+                                mock.patch.object(node_moves.organization, "forget_node", side_effect=OSError("disk")))):
+        _setup("- [[Source]]", Source="출처 본문")
+        key, title = f"k-failed-{i}", f"Kept {i}"
+        _distill(key, title=title)
+        before = {p.name: p.read_bytes() for p in W1.glob("*.md")}
+        with broken:
+            r = mcp_server.delete_node(title, _hash(title))
+        assert not r["ok"] and "still refer" not in str(r), r
+        assert {p.name: p.read_bytes() for p in W1.glob("*.md")} == before
+        assert _distill(key, title=title)["distillation"]["status"] == "complete"
+
+
 def test_a_protected_region_holds_the_deletion_until_the_user_decides() -> None:
-    _setup("- [[Monitoring]]\n- [[Other]]", Monitoring="본문", Other="다른 사실")
+    _setup("- [[Source]]", Source="출처 본문")
+    _distill("k-reverted", title="Monitoring")
     region = "00_Scope/W1"
     before = {p.name: p.read_bytes() for p in W1.glob("*.md")}
     approval_acts.protect(VAULT, region, "보호")
@@ -172,6 +198,7 @@ def test_a_protected_region_holds_the_deletion_until_the_user_decides() -> None:
                              region_tree.working_tree_hash(VAULT, region), "반려")
         assert {p.name: p.read_bytes() for p in W1.glob("*.md")} == before
         assert approvals.state(VAULT, region) == "clean"
+        assert _distill("k-reverted", title="Monitoring")["distillation"]["status"] == "complete"
     finally:
         approval_acts.unprotect(VAULT, region, "정리")
 

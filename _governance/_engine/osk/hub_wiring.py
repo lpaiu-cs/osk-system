@@ -12,7 +12,7 @@ import os
 import re
 from pathlib import Path
 
-from . import (approvals, contract, distillation, distillation_store, nodefile, placement, rechecks)
+from . import (approvals, contract, distillation, distillation_store, graph, nodefile, placement, rechecks)
 from .core import posix_rel, resolve_in_root, sha256_bytes, sha256_file
 from .vault import Vault
 
@@ -271,18 +271,28 @@ def _settle_departure_hub(vault: Vault, hub: Path, dest: Path, moved_stems: set[
     return entry
 
 
+def references_to(node: contract.Node, path: Path, idx) -> list[str]:
+    """`node`가 `path`를 가리키는 참조. 그래프와 같은 해석(`Index.locate` — 제목·id·경로, 제목 속 `.md` 포함)으로
+    대조한다."""
+    return [text for _relation, text in node.references()
+            if (found := idx.locate(text.split("#", 1)[0].strip())) and graph.same_file(found[0], path)]
+
+
 def unlist(vault: Vault, hub: Path, path: Path, idx, *, seen: dict | None = None) -> list[str]:
     """지울 노드의 목록 줄을 허브에서 뺀다. 그 줄로 다 빠지지 않는 참조가 있거나 허브를 대신 고칠 수
     없으면 아무것도 쓰지 않고 남는 문단을 돌려준다 — 빈 목록이면 허브가 그 노드를 가리키지 않는다."""
     raw_before = hub.read_bytes()
     node = contract.parse_bytes(hub, raw_before)
+    if not references_to(node, path, idx):
+        return []
     stems = {path.stem}
     paths = {path.stem: (Path(os.path.realpath(path)), posix_rel(path, vault.root))}
-    if not _referenced_moved(vault, node, stems, paths):
-        return []
-    body_raw = raw_before[contract.body_offset(raw_before):].decode("utf-8")
+    off = contract.body_offset(raw_before)
+    body_raw = raw_before[off:].decode("utf-8")
     kept, _removed = strip_bare_hub_lines(body_raw, vault, stems, paths, _LISTING_RE)
-    left = [e["paragraph"] for e in _extract_excerpts(kept, vault, stems, paths)]
+    # id로 건 링크와 메타데이터의 참조는 문단으로 잡히지 않는다
+    left = ([e["paragraph"] for e in _extract_excerpts(kept, vault, stems, paths)]
+            or references_to(contract.parse_bytes(hub, raw_before[:off] + kept.encode("utf-8")), path, idx))
     if left:
         return left
     if (_auto_edit_skip_reason(vault, hub, hub.parent, paths, node, idx)

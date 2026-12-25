@@ -685,12 +685,8 @@ def _references_to(vault: Vault, path: Path, idx) -> tuple[list[Path], list[str]
             n = idx.node(p)
         except (OSError, ValueError):
             continue          # 판독되지 않는 파일은 참조를 말하지 않는다
-        # 그래프와 같은 해석(`Index.locate` — 제목·id·경로, 제목 속 `.md` 포함)으로 대조한다
-        for _relation, text in n.references():
-            found = idx.locate(text.split("#", 1)[0].strip())
-            if found and graph.same_file(found[0], path):
-                inbound.append(p)
-                break
+        if hub_wiring.references_to(n, path, idx):
+            inbound.append(p)
     memory = sorted(f.stem for f in scope_memory.sm_dir(vault).glob("*.md")
                     if any(k in f.read_text(encoding="utf-8", errors="replace")
                            for k in (name, nid)))
@@ -747,15 +743,24 @@ def delete_node(vault: Vault, name: str, expect_hash: str, *, _seen: dict | None
         inbound, memory = _references_to(vault, path, idx)
         blocking = [f"node `{p.stem}`" for p in inbound if hub is None or not graph.same_file(p, hub)]
         blocking += [f"scope memory `{m}` (edit it with `scope_memory`)" for m in memory]
+        hub_before = hub.read_bytes() if hub is not None else None
         if not blocking and hub is not None:
             blocking = [f"hub `{hub.stem}`: {text}" for text in hub_wiring.unlist(vault, hub, path, idx, seen=_seen)]
         if blocking:
             said = ("Nothing was deleted — these places still refer to the node. Remove what the user wants "
                     "forgotten from each of them, then retry.")
             raise WriteError(said, [said, *blocking])       # MCP 응답은 위반 목록만 싣는다
-        distillation_store.close_target(vault, n.id)
-        trash = _to_trash(vault, path)
-        organization.forget_node(vault, n.id)
+        try:
+            trash = _to_trash(vault, path)
+            distillation_store.close_target(vault, n.id)
+            organization.forget_node(vault, n.id)
+        except Exception:
+            # 노드와 허브를 되돌린다. 저널의 표시는 노드가 있으면 뜻이 없다(`distillation._deleted`).
+            if not path.exists():
+                os.replace(trash, path)
+            if hub is not None:
+                nodefile.write_file(hub, hub_before)
+            raise
         if _seen is not None:
             _seen.pop(n.id, None)
         kept = "The node is now in the trash at `trash`, on this device only"
