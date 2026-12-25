@@ -645,7 +645,7 @@ def _process_event(vault, env, key, startup):
         return conversation_capture.hook_land(vault, env, key)
     harness, sid, path = conversation_capture.hook_source(vault, env)
     # Stop 경로의 검토도 입력 시계는 잃지 않는다. 실제로 센 뒤에만 전달 증거를 남긴다.
-    captured = conversation_capture.tick(vault, harness, sid)
+    captured = conversation_capture.tick(vault, harness, sid, env.get("turn_id"))
     prompt = str(env.get("prompt", ""))
     requested = activation.CHECK_PROMPT.casefold() in prompt.casefold() or activation.LEGACY_CHECK_PROMPT in prompt
     # 활성화 검증은 되돌린 검토 완료 턴도 보존한 원래 목록의 위치를 읽는다.

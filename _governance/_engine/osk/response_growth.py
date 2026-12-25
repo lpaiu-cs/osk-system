@@ -497,7 +497,8 @@ def process_stop(vault: Vault, env: dict, *, flush_timeout: float = 5) -> dict:
                     result = {'ok': False, 'state': 'unavailable', **clock,
                               'error': 'permission mode changed since the prompt; review remains pending'}
                 else:
-                    job = integration.prompt(vault, harness, sid, include_organization=False, max_rounds=EVERY)
+                    # EVERY says when to review, not how much: the turns an earlier review left join this one.
+                    job = integration.prompt(vault, harness, sid, include_organization=False)
                     if job.get('session'):
                         from . import scope_memory
                         job['scope_recovery'] = scope_memory.recovery_block(vault, job['session'])

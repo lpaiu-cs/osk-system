@@ -206,6 +206,32 @@ class CopyCases:
         self.assertEqual(s["prompts_since"], tracked[0]["id"])
         self.assertEqual([r["completion"] for r in s["rounds"]], ["interrupted", "completed"])
 
+    def test_claude_copy_leaves_out_the_reply_its_parent_never_tracked(self):
+        # #534: the parent's engine had no rule for a reply no prompt asked for. The copy must not find
+        # one more turn inside the prefix, and reads its own such reply as a turn.
+        parent, child = self.sid + "-parent", self.sid + "-child"
+        woken = lambda sid, n: [
+            {**claude_row(sid, "user", "another session's words", f"woke-{n}"), "isMeta": True, "origin": {"kind": "peer"}},
+            claude_row(sid, "assistant", [{"type": "text", "text": "ok"}], f"w-{n}", "end_turn", f"final-w{n}")]
+        rows = claude_round(parent, 1) + woken(parent, 1) + claude_round(parent, 2)
+        own = woken(child, 3) + claude_round(child, 4)
+        for owner, part in ((parent, rows), (child, own)):
+            for row in part:
+                row["uuid"] = str(uuid.uuid5(uuid.NAMESPACE_URL, owner + row["uuid"]))
+        self.transcript(rows)
+        legacy = {"since": None, "prompts_since": None, "harness_since": None}
+        with mock.patch.object(conversation_capture, "turn_rules", return_value={**legacy, "cuts": [], "now": time.time()}), \
+                mock.patch.object(conversation_capture, "_copied_since", return_value=legacy):
+            self.assertTrue(conversation_capture.capture(VAULT, "claude", parent, str(self.path), "capture-tests")["ok"])
+        state = lambda sid: conversation_state.load_state(VAULT, conversation_state.state_path(VAULT, "claude", sid), "claude", sid)
+        tracked = state(parent)["rounds"]
+        self.assertEqual(len(tracked), 2)
+        self.transcript([dict(r, sessionId=child) for r in rows] + own)
+        st = conversation_capture.capture(VAULT, "claude", child, str(self.path), "capture-tests")
+        self.assertTrue(st["ok"], st)
+        self.assertEqual((st["inherited_rounds"], state(child)["wakes_since"]), (2, tracked[-1]["id"]), st)
+        self.assertEqual([r["id"].split(":")[0] for r in state(child)["rounds"]], [own[0]["uuid"], own[2]["uuid"]])
+
     def test_claude_copy_finds_its_parents_prompt_boundary_past_an_idle_close(self):
         # #233 review: the parent tracked its turns with the turn rules but before the prompt
         # rule, and its last round follows an idle close. A read without rules joins that round
