@@ -153,6 +153,10 @@ def main():
         for chunk, last in ((labelled, ""), (labelled.replace("final_answer", "commentary"), "")):
             only = raw_view.project(chunk, last_reply=last)
             assert "RESULT" in only["text"] and "TRIED" not in only["text"], only["text"]
+        # A one-character answer also occurs inside the evidence reference behind it.
+        ref = json.dumps({"type": "tool_evidence_ref", "native_result": "antigravity:s:1", "calls": 1, "results": 1})
+        brief = raw_view.project("### user\n\nask\n\n### agent\n\nChecking.\n\n1 \n\n" + ref, last_reply="1")
+        assert "]\n1\n" in brief["text"] and ref in brief["text"] and brief["omitted_events"] == {"in_between": 1}, brief
         # A stored record says nothing about where messages end: nothing is left out.
         assert "TRIED" in raw_view.project(turn("TRIED and dropped"))["text"]
         for bad in ((100, 1500), (1500,), (1500, 7000)):

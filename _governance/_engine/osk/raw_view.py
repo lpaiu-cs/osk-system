@@ -171,10 +171,17 @@ def _call_ids(value) -> list[str]:
     return [c for c in calls if c][:4]
 
 
+def _last_at(chunk: str, last_reply: str) -> int:
+    """마지막 메시지가 시작하는 자리, 없으면 -1. 문단으로 선 것만 본다 — `1`처럼 짧은 답은 뒤에 붙은 증거 참조
+    안에도 있다."""
+    found = re.finditer(r"(?<=\n\n)" + re.escape(last_reply) + r"(?=\s*(?:\n\n|\Z))", chunk)
+    return max((m.start() for m in found), default=-1)
+
+
 def _events(chunk: str, last_reply: str | None):
     """사건마다 `(역할, 값, 마지막 메시지의 것인가)`. 글로만 남은 메시지는 문단마다 한 사건이 되므로, 마지막
     메시지(`last_reply`)는 자리를 찾아 통째로 읽는다."""
-    at = chunk.rfind(last_reply) if last_reply else -1
+    at = _last_at(chunk, last_reply) if last_reply else -1
     if at < 0:
         yield from ((role, value, False) for role, value in parse_events(chunk))
         return
@@ -290,7 +297,7 @@ def project(chunk: str, max_chars: int = MAX_CHARS, query: str | None = None,
     if query is not None and (not isinstance(query, str) or not query.strip() or len(query) > 200):
         raise ValueError("query must contain 1..200 characters")
     terms = query.split() if query else []
-    if terms or last_reply and last_reply not in chunk:
+    if terms or last_reply and _last_at(chunk, last_reply) < 0:
         last_reply = None      # a query searches every paragraph on its own
     entries, omitted = _entries(chunk, terms, last_reply)
     if last_reply is not None:

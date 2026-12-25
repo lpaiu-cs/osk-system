@@ -1345,6 +1345,11 @@ _AG_ANSWER = re.compile(r"^A\d+: (.*)$", re.M)      # `ask_question`'s result: o
 _AG_REQUEST = re.compile(r"<USER_REQUEST>\n(.*)\n</USER_REQUEST>((?:\n<([A-Z][A-Z0-9_]*)>\n.*?\n</\3>)*)", re.S)
 
 
+def _ag_questions(args) -> list:
+    found = args.get("questions") if isinstance(args, dict) else None
+    return [q.get("question") for q in found if isinstance(q, dict)] if isinstance(found, list) else []
+
+
 def _ag_user(content) -> str:
     """The user's own words, byte for byte — the input wraps them in <USER_REQUEST> and
     appends system metadata (local time, settings changes) that the user did not write. An
@@ -1397,7 +1402,7 @@ def _antigravity(rows: list, sid: str) -> dict:
     rounds, seen, reverted_ids = [], set(), []
     inputs = Counter()
     start, users, trace, evidence, errors, picked = None, [], [], [], [], []
-    last, last_line, asked = None, None, []
+    last, last_line, asked = None, None, {}      # asked: the step that answers `ask_question` → its questions
 
     def finish(completion, terminal=None):
         rid = str(start)  # USER_INPUT step; tail can grow on async wakeup (#425)
@@ -1427,6 +1432,7 @@ def _antigravity(rows: list, sid: str) -> dict:
                            {"type": "superseded", "step_index": last.get("step_index") if last else start,
                             "next_step_index": idx, **({"errors": errors} if errors else {})})
             start, users, trace, evidence, errors, picked = idx, [_ag_user(row.get("content"))], [], [], [], []
+            asked = {}
             inputs[idx] += 1
             last, last_line = row, line
         elif start is None or typ in _AG_CONTEXT:
@@ -1438,18 +1444,18 @@ def _antigravity(rows: list, sid: str) -> dict:
             content = row.get("content")
             if isinstance(content, str) and content.strip():
                 trace.append(content)
-            asked = []
             for n, call in enumerate(row.get("tool_calls") or []):
                 if isinstance(call, dict):
-                    if call.get("name") == "ask_question" and isinstance(call.get("args"), dict):
-                        asked = [q.get("question") for q in call["args"].get("questions") or [] if isinstance(q, dict)]
+                    if call.get("name") == "ask_question":
+                        asked[idx + 1 + n] = _ag_questions(call.get("args"))
                     evidence.append({"type": "tool_call_ref", "name": call.get("name"), "call_id": f"{idx}:{n}",
                                      **_reference(call.get("args"), locator)})
             last, last_line = row, line
         else:
             # GENERIC, VIEW_FILE, RUN_COMMAND, MCP_TOOL, … — the steps that answer tool calls.
-            if asked and typ == "GENERIC" and (answers := _AG_ANSWER.findall(str(row.get("content") or ""))):
-                picked, asked = picked + [_picked(q, a) for q, a in zip(asked, answers)], []
+            # Results follow in the order of the calls, one step each: another tool's output is no answer.
+            if typ == "GENERIC" and idx in asked:
+                picked += [_picked(q, a) for q, a in zip(asked.pop(idx), _AG_ANSWER.findall(str(row.get("content") or "")))]
             evidence.append({"type": "tool_result_ref", "tool_use_id": str(idx),
                              "content": _reference(row.get("content"), locator)})
             last, last_line = row, line
