@@ -41,7 +41,7 @@
 | App | Does OSK track conversations automatically? |
 |---|---|
 | Antigravity, Claude Code (CLI or the desktop Code tab), interactive Codex CLI, Kiro IDE, OpenCode 2 | Yes, after you set up and verify hooks in each app. |
-| Codex Desktop | Yes, with hooks. Reviewing finished chats requires a separate periodic run. |
+| Codex Desktop | Yes, with hooks. Conversation review is on by default. |
 | Gemini web and mobile apps, Gemini Tasks, ChatGPT web and mobile apps, regular Claude chats | Automatic capture is unsupported. |
 | Apps connected through MCP tools alone | You can ask the agent to search or save a note. Conversations are not tracked automatically. |
 
@@ -168,11 +168,11 @@ OSK counts each conversation separately. Short chats do not add up to nine answe
 | Environment | Grade | How conversations are reviewed |
 |---|---|---|
 | Claude Code (CLI · desktop Code tab) | **A** | A background fork inherits the parent KV cache and reviews the conversation every nine completed answers when requirements such as subscription sign-in are met. |
-| Interactive Codex CLI (`codex-cli`) | **A** | Every nine completed answers, `codex exec fork` reviews the conversation in the background. The fork keeps its session for one follow-up, so it may not reuse the parent KV cache ([#588](https://github.com/lpaiu-cs/osk-system/issues/588)). |
+| Interactive Codex CLI (`codex-cli`) | **A** | Every nine completed answers, a background review and any follow-up share one temporary fork. |
 | Antigravity | **B** | When `agy` is available, a new isolated session reviews the conversation every nine completed answers without parent KV-cache inheritance. |
 | Kiro | **B** | No background fork; the agent gets an in-session review prompt on your ninth message and a reminder on your fifteenth if anything remains unreviewed. |
 | OpenCode 2 | **B** | Same in-session prompts as Kiro. Setup adds a plugin that runs the hooks. OpenCode 1 is not supported. |
-| Codex Desktop (`codex-desktop`) | **C** | App-only tool prefixes (`codex_app`) prevent CLI forks from reusing the parent KV cache (`DESKTOP_OFF`). Both background forks and in-session review stay off; configure periodic runs to review finished chats. |
+| Codex Desktop (`codex-desktop`) | **A** | Review runs in the background every nine completed answers in a chat. Cache hit rates track costs. Reviews continue through cache misses. |
 
 If Claude Code, interactive Codex CLI, or Antigravity can’t run a background review, they use the same in-session prompts as Kiro and OpenCode. Explicitly disabling conversation review turns off both routes.
 

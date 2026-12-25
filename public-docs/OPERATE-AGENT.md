@@ -403,7 +403,7 @@ go straight to the recheck in step 4.
    report and stop. Never enable a disabled feature or change app settings.
 2. For each target, run `fork doctor --harness HOST --json` with the
    [vault launcher](#finding-the-vault-and-the-commands). Use `claude` for
-   Claude Code and `codex` for `codex-cli`. Codex Desktop has no such step.
+   Claude Code and `codex` for either Codex app.
    Read the single report in the array. Use its `login_command` only when
    `verdict.issue` is still `login`. If absent, recheck instead of guessing
    a command from PATH. The desktop app can use a different CLI.

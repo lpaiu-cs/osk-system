@@ -679,12 +679,12 @@ baseline()
 only = ['codex-desktop', 'claude', 'codex-desktop']
 plan, code = S.run(VAULT, only=only)
 assert [h['harness'] for h in plan['hosts']] == ['codex', 'claude']
-assert apps.read(VAULT) is None and 'codex' not in plan['fork']['entries'], plan
+assert apps.read(VAULT) is None and plan['fork']['entries']['codex']['action']=='add', plan
 result = subprocess.run([py, '-B', '-m', 'osk.setup', '--apply', '--harness', 'codex-desktop',
                          '--harness', 'claude'], capture_output=True, encoding='utf-8', check=True)
 status = json.loads(result.stdout)['app_status']
 assert apps.read(VAULT) == only[:2] == [r['app'] for r in status['apps']], status
-assert not status['complete'] and 'Codex Desktop' in status['text'] and not status['apps'][0]['recommended'], status
+assert not status['complete'] and 'Codex Desktop' in status['text'], status
 # This fixture has no Python in the vault. With Python available, the
 # remaining Codex step is to grant permission for the newly added hooks.
 with mock.patch.object(S.doctor, '_runnable', return_value=True), mock.patch.object(S.doctor, '_probe', return_value=None):
@@ -692,7 +692,7 @@ with mock.patch.object(S.doctor, '_runnable', return_value=True), mock.patch.obj
     assert ready['apps'][0]['status'] == 'trust', ready
 since = runs.evidence(VAULT, 'codex')['since']
 rep, code = S.run(VAULT, only=['codex'], apply=True)
-assert code == 0 and not rep['applied'] and 'codex' not in rep['fork']['entries'], rep
+assert code == 0 and not rep['applied'] and rep['fork']['entries']['codex']['action']=='keep', rep
 rep, code = S.run(VAULT, only=['codex-cli', 'codex-desktop'], apply=True)
 both = ['codex-desktop', 'claude', 'codex-cli']
 assert code == 0 and apps.read(VAULT) == both, rep
@@ -712,7 +712,7 @@ rep, code = S.run(VAULT, only=['claude'], apply=True, uninstall=True)
 assert code == 0 and apps.read(VAULT) == [], rep
 ''')
 
-    def test_desktop_selection_leaves_the_codex_cli_fork_untouched(self):
+    def test_desktop_and_cli_share_explicit_fork_choices(self):
         self.check_case(r'''
 from osk import response_growth
 fake_clis()
@@ -723,12 +723,12 @@ path = response_growth.config_path(VAULT)
 configured = read(path)['codex']
 assert configured
 rep, code = S.run(VAULT, only=desktop, fork=False, apply=True)
-assert code == 0 and read(path)['codex'] == configured, rep
+assert code == 0 and read(path)['codex'] is None, rep
 assert S.run(VAULT, only=cli + desktop, fork=False, apply=True)[1] == 0
 assert read(path)['codex'] is None
 for options in ({}, {'fork':True}, {'fork':True, 'uninstall':True}):
     plan = S.plan(VAULT, desktop, **options)
-    assert 'codex' not in plan['fork']['entries'], plan
+    assert 'codex' in plan['fork']['entries'], plan
 ''')
 
     def test_app_selection_keeps_only_failed_and_manual_uninstalls(self):
@@ -899,7 +899,7 @@ def host(name):
                 activation=dict(state='active', trust_unknown=False, mcp_attributed=True), fork_issue=None)
 claude, codex = host('claude'), host('codex')
 hosts = [claude, codex, host('kiro'), host('antigravity')]
-codex.update(codex_apps={'codex-desktop':codex['activation']}, fork_issue='login')
+codex.update(codex_apps={'codex-desktop':codex['activation']}, fork_issue=None)
 claude['fork_issue']='login'
 selected = ['codex-desktop','claude','antigravity','kiro']
 app_selection.apply(VAULT, None, selected)
@@ -944,16 +944,16 @@ def status():
     return app_status.build(VAULT,[host])
 assert status()['apps'][0]['status']=='unknown'
 host['codex_apps']={'codex-desktop':active}
-assert status()['apps'][0]['app']=='codex-desktop' and status()['complete']
+assert status()['apps'][0]['app']=='codex-desktop' and status()['apps'][0]['recommended']=='login'
 apps = ['codex-cli','codex-desktop']
 app_selection.apply(VAULT,None,apps)
-assert [r['status'] for r in status()['apps']]==['verify','connected']
+assert [r['status'] for r in status()['apps']]==['verify','fork_disconnected']
 host['activation'] = dict(active, state='partial')
 assert status()['apps'][0]['status']=='verify', 'another app had a gap'
 host['codex_apps']['codex-cli']=active
-assert [r['status'] for r in status()['apps']]==['fork_disconnected','connected']
+assert [r['status'] for r in status()['apps']]==['fork_disconnected','fork_disconnected']
 app_selection.apply(VAULT,apps,['codex-desktop'])
-assert [r['status'] for r in status()['apps']]==['connected','fork_disconnected']
+assert [r['status'] for r in status()['apps']]==['fork_disconnected','fork_disconnected']
 host['fork_issue']=None
 assert status()['complete']
 app_selection.apply(VAULT,['codex-desktop'],[])
