@@ -1,0 +1,919 @@
+{
+ "issue": 534,
+ "measured": "2026-12-25",
+ "engine": "v7.1.1",
+ "scope": "one operator, one Windows device; chats begun (scenarios) or turns ended (replay) since 2026-12-01",
+ "scenarios": {
+  "since": "2026-12-01",
+  "harnesses": {
+   "antigravity": {
+    "conversations": 1145,
+    "versions": [
+     [
+      "?",
+      1145
+     ]
+    ],
+    "distinct_versions": 1,
+    "prompts": 1526,
+    "counts": {
+     "input": 2150,
+     "input_opened": 1230,
+     "added": 24,
+     "added_opened": 24,
+     "notice": 0,
+     "notice_opened": 0,
+     "command": 0,
+     "command_opened": 0,
+     "answered": 1223,
+     "answered_opened": 1221,
+     "notice_counted": 0,
+     "question": 8,
+     "question_inside_turn": 8,
+     "subagent": 62,
+     "subagent_inside_turn": 62,
+     "stop": 0,
+     "rewind": 19,
+     "rewound_tracked": 0,
+     "final": 1223,
+     "tracked": 1237,
+     "tracked_without_final": 16,
+     "counted_untracked": 0,
+     "copies": 0,
+     "copied_turns": 0,
+     "copied_tracked_again": 0,
+     "copied_counted_again": 0,
+     "reverted_reviewed": 0,
+     "turn_1h": 15,
+     "turn_3h": 4,
+     "turn_6h": 2,
+     "turn_10h": 0,
+     "turn_3h_with_added": 1,
+     "reviews": 830,
+     "pending": 104,
+     "final_countable": 233,
+     "final_counted": 231
+    },
+    "routes": {
+     "background": {
+      "conversations": 135,
+      "tracked": 233,
+      "reviews": 106,
+      "pending": 81,
+      "pending_9": 0
+     },
+     "foreground": {
+      "conversations": 1010,
+      "tracked": 1004,
+      "reviews": 724,
+      "pending": 23,
+      "pending_9": 1
+     }
+    },
+    "input_rules": {
+     "added": {
+      "neither": 9,
+      "with": 8,
+      "without": 1
+     },
+     "question": {
+      "with": 1,
+      "neither": 2,
+      "without": 3
+     }
+    }
+   },
+   "claude": {
+    "conversations": 60,
+    "versions": [
+     [
+      "2.1.354",
+      21
+     ],
+     [
+      "2.1.355",
+      15
+     ],
+     [
+      "2.1.335",
+      12
+     ]
+    ],
+    "distinct_versions": 7,
+    "prompts": 508,
+    "counts": {
+     "input": 449,
+     "input_opened": 429,
+     "added": 36,
+     "added_opened": 0,
+     "notice": 281,
+     "notice_opened": 265,
+     "command": 13,
+     "command_opened": 12,
+     "answered": 417,
+     "answered_opened": 406,
+     "notice_counted": 235,
+     "question": 4,
+     "question_inside_turn": 4,
+     "subagent": 81,
+     "subagent_inside_turn": 79,
+     "stop": 713,
+     "rewind": 0,
+     "rewound_tracked": 0,
+     "final": 703,
+     "final_countable": 560,
+     "final_counted": 544,
+     "tracked": 713,
+     "tracked_without_final": 28,
+     "counted_untracked": 14,
+     "copies": 19,
+     "copied_turns": 286,
+     "copied_tracked_again": 0,
+     "copied_counted_again": 0,
+     "reverted_reviewed": 0,
+     "turn_1h": 22,
+     "turn_3h": 5,
+     "turn_6h": 0,
+     "turn_10h": 0,
+     "turn_3h_with_added": 2,
+     "reviews": 84,
+     "pending": 157
+    },
+    "routes": {
+     "background": {
+      "conversations": 41,
+      "tracked": 566,
+      "reviews": 67,
+      "pending": 117,
+      "pending_9": 3
+     },
+     "foreground": {
+      "conversations": 19,
+      "tracked": 147,
+      "reviews": 17,
+      "pending": 40,
+      "pending_9": 0
+     }
+    },
+    "input_rules": {
+     "added": {
+      "with": 6,
+      "neither": 3,
+      "without": 1
+     },
+     "question": {
+      "with": 1,
+      "neither": 1
+     }
+    }
+   },
+   "codex": {
+    "conversations": 31,
+    "versions": [
+     [
+      "0.179.0-alpha.5.1",
+      12
+     ],
+     [
+      "0.177.1",
+      9
+     ],
+     [
+      "0.180.0-alpha.5",
+      6
+     ]
+    ],
+    "distinct_versions": 5,
+    "prompts": 628,
+    "counts": {
+     "input": 584,
+     "input_opened": 584,
+     "added": 40,
+     "added_opened": 0,
+     "notice": 16,
+     "notice_opened": 14,
+     "command": 0,
+     "command_opened": 0,
+     "answered": 575,
+     "answered_opened": 575,
+     "notice_counted": 4,
+     "question": 17,
+     "question_inside_turn": 17,
+     "subagent": 534,
+     "subagent_inside_turn": 534,
+     "stop": 0,
+     "rewind": 4,
+     "rewound_tracked": 0,
+     "final": 582,
+     "tracked": 601,
+     "tracked_without_final": 19,
+     "counted_untracked": 0,
+     "copies": 15,
+     "copied_turns": 933,
+     "copied_tracked_again": 0,
+     "copied_counted_again": 0,
+     "reverted_reviewed": 0,
+     "turn_1h": 57,
+     "turn_3h": 18,
+     "turn_6h": 7,
+     "turn_10h": 4,
+     "turn_3h_with_added": 4,
+     "reviews": 48,
+     "pending": 221,
+     "final_countable": 3,
+     "final_counted": 2
+    },
+    "routes": {
+     "background": {
+      "conversations": 3,
+      "tracked": 3,
+      "reviews": 2,
+      "pending": 1,
+      "pending_9": 0
+     },
+     "foreground": {
+      "conversations": 3,
+      "tracked": 21,
+      "reviews": 5,
+      "pending": 4,
+      "pending_9": 0
+     },
+     "off": {
+      "conversations": 25,
+      "tracked": 577,
+      "reviews": 41,
+      "pending": 216,
+      "pending_9": 6
+     }
+    },
+    "input_rules": {
+     "added": {
+      "with": 9,
+      "neither": 2
+     },
+     "question": {
+      "both": 4,
+      "neither": 1,
+      "without": 3
+     }
+    }
+   },
+   "kiro": {
+    "conversations": 1,
+    "versions": [
+     [
+      "?",
+      1
+     ]
+    ],
+    "distinct_versions": 1,
+    "prompts": 3,
+    "counts": {
+     "input": 3,
+     "input_opened": 2,
+     "added": 0,
+     "added_opened": 0,
+     "notice": 0,
+     "notice_opened": 0,
+     "command": 0,
+     "command_opened": 0,
+     "answered": 2,
+     "answered_opened": 2,
+     "notice_counted": 0,
+     "question": 0,
+     "question_inside_turn": 0,
+     "subagent": 0,
+     "subagent_inside_turn": 0,
+     "stop": 0,
+     "rewind": 1,
+     "rewound_tracked": 0,
+     "final": 2,
+     "tracked": 2,
+     "tracked_without_final": 0,
+     "counted_untracked": 0,
+     "copies": 0,
+     "copied_turns": 0,
+     "copied_tracked_again": 0,
+     "copied_counted_again": 0,
+     "reverted_reviewed": 0,
+     "turn_1h": 0,
+     "turn_3h": 0,
+     "turn_6h": 0,
+     "turn_10h": 0,
+     "turn_3h_with_added": 0,
+     "reviews": 0,
+     "pending": 2
+    },
+    "routes": {
+     "foreground": {
+      "conversations": 1,
+      "tracked": 2,
+      "reviews": 0,
+      "pending": 2,
+      "pending_9": 0
+     }
+    },
+    "input_rules": {
+     "added": {},
+     "question": {}
+    }
+   }
+  },
+  "unread": {
+   "claude": {
+    "전사 없음": 63
+   },
+   "codex": {
+    "추적 제외(비대화형 실행)": 96,
+    "전사 없음": 64
+   },
+   "antigravity": {
+    "전사 없음": 1
+   }
+  },
+  "complete": true
+ },
+ "replay": {
+  "since": "2026-12-01",
+  "daily": "18:00",
+  "fail_every": 0,
+  "harnesses": {
+   "antigravity": {
+    "policies": [
+     {
+      "policy": "9회, 최대 9턴",
+      "conversations": 837,
+      "turns": 1285,
+      "in_chat_reviews": 27,
+      "failed": 0,
+      "left_to_daily": 843,
+      "wait_hours": {
+       "0.5": 28.1,
+       "0.9": 31.7,
+       "0.99": 49.7
+      },
+      "over_24h": 876
+     },
+     {
+      "policy": "9회, 최대 15턴",
+      "conversations": 837,
+      "turns": 1285,
+      "in_chat_reviews": 27,
+      "failed": 0,
+      "left_to_daily": 842,
+      "wait_hours": {
+       "0.5": 28.0,
+       "0.9": 31.7,
+       "0.99": 49.7
+      },
+      "over_24h": 871
+     },
+     {
+      "policy": "6회, 최대 9턴",
+      "conversations": 837,
+      "turns": 1285,
+      "in_chat_reviews": 50,
+      "failed": 0,
+      "left_to_daily": 839,
+      "wait_hours": {
+       "0.5": 28.0,
+       "0.9": 30.7,
+       "0.99": 36.0
+      },
+      "over_24h": 835
+     },
+     {
+      "policy": "4회, 최대 9턴",
+      "conversations": 837,
+      "turns": 1285,
+      "in_chat_reviews": 94,
+      "failed": 0,
+      "left_to_daily": 831,
+      "wait_hours": {
+       "0.5": 27.8,
+       "0.9": 30.6,
+       "0.99": 35.3
+      },
+      "over_24h": 800
+     },
+     {
+      "policy": "9회 또는 12시간, 최대 15턴",
+      "conversations": 837,
+      "turns": 1285,
+      "in_chat_reviews": 37,
+      "failed": 0,
+      "left_to_daily": 837,
+      "wait_hours": {
+       "0.5": 28.0,
+       "0.9": 30.7,
+       "0.99": 35.3
+      },
+      "over_24h": 843
+     },
+     {
+      "policy": "9회 또는 6시간, 최대 15턴",
+      "conversations": 837,
+      "turns": 1285,
+      "in_chat_reviews": 54,
+      "failed": 0,
+      "left_to_daily": 831,
+      "wait_hours": {
+       "0.5": 27.8,
+       "0.9": 30.6,
+       "0.99": 35.2
+      },
+      "over_24h": 815
+     },
+     {
+      "policy": "9회 또는 3시간, 최대 15턴",
+      "conversations": 837,
+      "turns": 1285,
+      "in_chat_reviews": 67,
+      "failed": 0,
+      "left_to_daily": 833,
+      "wait_hours": {
+       "0.5": 27.8,
+       "0.9": 30.6,
+       "0.99": 35.2
+      },
+      "over_24h": 809
+     }
+    ],
+    "actual": {
+     "reviewed_turns": 1176,
+     "wait_hours": {
+      "0.5": 40.6,
+      "0.9": 112.3,
+      "0.99": 144.2
+     },
+     "over_24h": 1033
+    }
+   },
+   "claude": {
+    "policies": [
+     {
+      "policy": "9회, 최대 9턴",
+      "conversations": 62,
+      "turns": 744,
+      "in_chat_reviews": 53,
+      "failed": 0,
+      "left_to_daily": 73,
+      "wait_hours": {
+       "0.5": 2.9,
+       "0.9": 31.4,
+       "0.99": 47.9
+      },
+      "over_24h": 149
+     },
+     {
+      "policy": "9회, 최대 15턴",
+      "conversations": 62,
+      "turns": 744,
+      "in_chat_reviews": 53,
+      "failed": 0,
+      "left_to_daily": 73,
+      "wait_hours": {
+       "0.5": 2.5,
+       "0.9": 31.2,
+       "0.99": 47.7
+      },
+      "over_24h": 143
+     },
+     {
+      "policy": "6회, 최대 9턴",
+      "conversations": 62,
+      "turns": 744,
+      "in_chat_reviews": 88,
+      "failed": 0,
+      "left_to_daily": 72,
+      "wait_hours": {
+       "0.5": 1.0,
+       "0.9": 27.9,
+       "0.99": 45.0
+      },
+      "over_24h": 108
+     },
+     {
+      "policy": "4회, 최대 9턴",
+      "conversations": 62,
+      "turns": 744,
+      "in_chat_reviews": 153,
+      "failed": 0,
+      "left_to_daily": 60,
+      "wait_hours": {
+       "0.5": 0.3,
+       "0.9": 21.0,
+       "0.99": 40.6
+      },
+      "over_24h": 59
+     },
+     {
+      "policy": "9회 또는 12시간, 최대 15턴",
+      "conversations": 62,
+      "turns": 744,
+      "in_chat_reviews": 60,
+      "failed": 0,
+      "left_to_daily": 70,
+      "wait_hours": {
+       "0.5": 2.3,
+       "0.9": 28.2,
+       "0.99": 41.8
+      },
+      "over_24h": 115
+     },
+     {
+      "policy": "9회 또는 6시간, 최대 15턴",
+      "conversations": 62,
+      "turns": 744,
+      "in_chat_reviews": 69,
+      "failed": 0,
+      "left_to_daily": 69,
+      "wait_hours": {
+       "0.5": 2.2,
+       "0.9": 27.7,
+       "0.99": 35.7
+      },
+      "over_24h": 103
+     },
+     {
+      "policy": "9회 또는 3시간, 최대 15턴",
+      "conversations": 62,
+      "turns": 744,
+      "in_chat_reviews": 83,
+      "failed": 0,
+      "left_to_daily": 68,
+      "wait_hours": {
+       "0.5": 2.4,
+       "0.9": 27.0,
+       "0.99": 35.0
+      },
+      "over_24h": 89
+     }
+    ],
+    "actual": {
+     "reviewed_turns": 593,
+     "wait_hours": {
+      "0.5": 2.1,
+      "0.9": 47.8,
+      "0.99": 103.1
+     },
+     "over_24h": 119
+    }
+   },
+   "codex": {
+    "policies": [
+     {
+      "policy": "9회, 최대 9턴",
+      "conversations": 6,
+      "turns": 24,
+      "in_chat_reviews": 1,
+      "failed": 0,
+      "left_to_daily": 6,
+      "wait_hours": {
+       "0.5": 22.7,
+       "0.9": 24.9,
+       "0.99": 34.0
+      },
+      "over_24h": 7
+     },
+     {
+      "policy": "9회, 최대 15턴",
+      "conversations": 6,
+      "turns": 24,
+      "in_chat_reviews": 1,
+      "failed": 0,
+      "left_to_daily": 6,
+      "wait_hours": {
+       "0.5": 21.1,
+       "0.9": 24.6,
+       "0.99": 34.0
+      },
+      "over_24h": 6
+     },
+     {
+      "policy": "6회, 최대 9턴",
+      "conversations": 6,
+      "turns": 24,
+      "in_chat_reviews": 2,
+      "failed": 0,
+      "left_to_daily": 6,
+      "wait_hours": {
+       "0.5": 3.0,
+       "0.9": 24.0,
+       "0.99": 34.0
+      },
+      "over_24h": 3
+     },
+     {
+      "policy": "4회, 최대 9턴",
+      "conversations": 6,
+      "turns": 24,
+      "in_chat_reviews": 3,
+      "failed": 0,
+      "left_to_daily": 6,
+      "wait_hours": {
+       "0.5": 2.2,
+       "0.9": 24.0,
+       "0.99": 34.0
+      },
+      "over_24h": 3
+     },
+     {
+      "policy": "9회 또는 12시간, 최대 15턴",
+      "conversations": 6,
+      "turns": 24,
+      "in_chat_reviews": 1,
+      "failed": 0,
+      "left_to_daily": 6,
+      "wait_hours": {
+       "0.5": 21.1,
+       "0.9": 24.6,
+       "0.99": 34.0
+      },
+      "over_24h": 6
+     },
+     {
+      "policy": "9회 또는 6시간, 최대 15턴",
+      "conversations": 6,
+      "turns": 24,
+      "in_chat_reviews": 2,
+      "failed": 0,
+      "left_to_daily": 5,
+      "wait_hours": {
+       "0.5": 6.4,
+       "0.9": 23.7,
+       "0.99": 34.0
+      },
+      "over_24h": 2
+     },
+     {
+      "policy": "9회 또는 3시간, 최대 15턴",
+      "conversations": 6,
+      "turns": 24,
+      "in_chat_reviews": 2,
+      "failed": 0,
+      "left_to_daily": 6,
+      "wait_hours": {
+       "0.5": 3.8,
+       "0.9": 23.7,
+       "0.99": 34.0
+      },
+      "over_24h": 2
+     },
+     {
+      "policy": "대화 중 검토가 꺼진 대화",
+      "conversations": 25,
+      "turns": 571,
+      "in_chat_reviews": 0,
+      "failed": 0,
+      "left_to_daily": 29,
+      "wait_hours": {
+       "0.5": 49.6,
+       "0.9": 128.9,
+       "0.99": 212.9
+      },
+      "over_24h": 514
+     }
+    ],
+    "actual": {
+     "reviewed_turns": 411,
+     "wait_hours": {
+      "0.5": 48.2,
+      "0.9": 128.1,
+      "0.99": 258.7
+     },
+     "over_24h": 299
+    }
+   },
+   "kiro": {
+    "policies": [
+     {
+      "policy": "9회, 최대 9턴",
+      "conversations": 1,
+      "turns": 2,
+      "in_chat_reviews": 0,
+      "failed": 0,
+      "left_to_daily": 1,
+      "wait_hours": {
+       "0.5": 18.4,
+       "0.9": 18.4,
+       "0.99": 18.4
+      },
+      "over_24h": 0
+     },
+     {
+      "policy": "9회, 최대 15턴",
+      "conversations": 1,
+      "turns": 2,
+      "in_chat_reviews": 0,
+      "failed": 0,
+      "left_to_daily": 1,
+      "wait_hours": {
+       "0.5": 18.4,
+       "0.9": 18.4,
+       "0.99": 18.4
+      },
+      "over_24h": 0
+     },
+     {
+      "policy": "6회, 최대 9턴",
+      "conversations": 1,
+      "turns": 2,
+      "in_chat_reviews": 0,
+      "failed": 0,
+      "left_to_daily": 1,
+      "wait_hours": {
+       "0.5": 18.4,
+       "0.9": 18.4,
+       "0.99": 18.4
+      },
+      "over_24h": 0
+     },
+     {
+      "policy": "4회, 최대 9턴",
+      "conversations": 1,
+      "turns": 2,
+      "in_chat_reviews": 0,
+      "failed": 0,
+      "left_to_daily": 1,
+      "wait_hours": {
+       "0.5": 18.4,
+       "0.9": 18.4,
+       "0.99": 18.4
+      },
+      "over_24h": 0
+     },
+     {
+      "policy": "9회 또는 12시간, 최대 15턴",
+      "conversations": 1,
+      "turns": 2,
+      "in_chat_reviews": 0,
+      "failed": 0,
+      "left_to_daily": 1,
+      "wait_hours": {
+       "0.5": 18.4,
+       "0.9": 18.4,
+       "0.99": 18.4
+      },
+      "over_24h": 0
+     },
+     {
+      "policy": "9회 또는 6시간, 최대 15턴",
+      "conversations": 1,
+      "turns": 2,
+      "in_chat_reviews": 0,
+      "failed": 0,
+      "left_to_daily": 1,
+      "wait_hours": {
+       "0.5": 18.4,
+       "0.9": 18.4,
+       "0.99": 18.4
+      },
+      "over_24h": 0
+     },
+     {
+      "policy": "9회 또는 3시간, 최대 15턴",
+      "conversations": 1,
+      "turns": 2,
+      "in_chat_reviews": 0,
+      "failed": 0,
+      "left_to_daily": 1,
+      "wait_hours": {
+       "0.5": 18.4,
+       "0.9": 18.4,
+       "0.99": 18.4
+      },
+      "over_24h": 0
+     }
+    ],
+    "actual": null
+   }
+  },
+  "unread": {
+   "claude": {
+    "전사 없음": 63
+   },
+   "codex": {
+    "추적 제외(비대화형 실행)": 96,
+    "전사 없음": 64
+   },
+   "antigravity": {
+    "전사 없음": 1
+   }
+  },
+  "complete": true
+ },
+ "replay_claude_every_4th_review_fails": {
+  "claude": {
+   "policies": [
+    {
+     "policy": "9회, 최대 9턴",
+     "conversations": 62,
+     "turns": 744,
+     "in_chat_reviews": 53,
+     "failed": 4,
+     "left_to_daily": 73,
+     "wait_hours": {
+      "0.5": 6.4,
+      "0.9": 32.8,
+      "0.99": 51.5
+     },
+     "over_24h": 176
+    },
+    {
+     "policy": "9회, 최대 15턴",
+     "conversations": 62,
+     "turns": 744,
+     "in_chat_reviews": 53,
+     "failed": 4,
+     "left_to_daily": 73,
+     "wait_hours": {
+      "0.5": 3.5,
+      "0.9": 31.3,
+      "0.99": 47.7
+     },
+     "over_24h": 152
+    },
+    {
+     "policy": "6회, 최대 9턴",
+     "conversations": 62,
+     "turns": 744,
+     "in_chat_reviews": 88,
+     "failed": 13,
+     "left_to_daily": 72,
+     "wait_hours": {
+      "0.5": 1.7,
+      "0.9": 31.7,
+      "0.99": 53.2
+     },
+     "over_24h": 138
+    },
+    {
+     "policy": "4회, 최대 9턴",
+     "conversations": 62,
+     "turns": 744,
+     "in_chat_reviews": 153,
+     "failed": 25,
+     "left_to_daily": 64,
+     "wait_hours": {
+      "0.5": 0.5,
+      "0.9": 23.1,
+      "0.99": 40.6
+     },
+     "over_24h": 71
+    },
+    {
+     "policy": "9회 또는 12시간, 최대 15턴",
+     "conversations": 62,
+     "turns": 744,
+     "in_chat_reviews": 60,
+     "failed": 6,
+     "left_to_daily": 71,
+     "wait_hours": {
+      "0.5": 3.5,
+      "0.9": 29.9,
+      "0.99": 44.0
+     },
+     "over_24h": 126
+    },
+    {
+     "policy": "9회 또는 6시간, 최대 15턴",
+     "conversations": 62,
+     "turns": 744,
+     "in_chat_reviews": 69,
+     "failed": 11,
+     "left_to_daily": 72,
+     "wait_hours": {
+      "0.5": 3.5,
+      "0.9": 28.5,
+      "0.99": 37.7
+     },
+     "over_24h": 119
+    },
+    {
+     "policy": "9회 또는 3시간, 최대 15턴",
+     "conversations": 62,
+     "turns": 744,
+     "in_chat_reviews": 83,
+     "failed": 11,
+     "left_to_daily": 68,
+     "wait_hours": {
+      "0.5": 2.9,
+      "0.9": 27.2,
+      "0.99": 35.0
+     },
+     "over_24h": 96
+    }
+   ],
+   "actual": {
+    "reviewed_turns": 593,
+    "wait_hours": {
+     "0.5": 2.1,
+     "0.9": 47.8,
+     "0.99": 103.1
+    },
+    "over_24h": 119
+   }
+  }
+ }
+}

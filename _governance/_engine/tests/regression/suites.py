@@ -57,7 +57,7 @@ SECONDS = {
     "test_hidden_raw.py": (3, 1, 1), "test_release_workflow.py": (2, 1, 1), "test_raw_view.py": (2, 2, 1),
     "test_surface_ergonomics.py": (2, 1, 1), "test_search_lexical.py": (2, 1, 1), "test_surface_snapshot.py": (1, 1, 1),
     "test_transcript_fixtures.py": (1, 1, 1), "test_vault.py": (1, 1, 1), "test_task_baseline.py": (1, 1, 1),
-    "test_recall_shadow.py": (1, 1, 1),
+    "test_recall_shadow.py": (1, 1, 1), "test_review_cadence.py": (5, 3, 3),
 }
 MATRIX_CELL_SECONDS = (24.7, 10.0, 7.9)     # 전 셀 행렬의 칸 하나 — 샤드들이 나눠 돈 시간의 합 ÷ 칸 수(83)
 COLUMN = {"win32": 0, "darwin": 1}.get(sys.platform, 2)
@@ -212,7 +212,7 @@ def test_vault_subprocess():
     _suite("저장소 값: 한 프로세스에서 연 임시 저장소 둘이 섞이지 않는다", "test_vault.py")
 
 
-GROWTH_SUITES = ("test_distillation.py", "test_node_rename.py", "test_surface_ergonomics.py", "test_hub_and_cluster_moves.py", "test_integration.py", "test_codex_forks.py", "test_integration_recovery.py", "test_growth.py", "test_person_synthesis.py", "test_growth_daily.py", "test_growth_status.py", "test_response_growth.py", "test_retrieval.py", "test_search_lexical.py", "test_organization.py", "test_hidden_raw.py", "test_migration_ledger.py", "test_raw_view.py", "test_space_layout.py", "test_update_review.py", "test_update_notice.py", "test_update_env.py", "test_mcp_process.py", "test_mcp_proxy.py", "test_harness.py", "test_opencode.py", "test_cp949.py", "test_transcript_fixtures.py", "test_turn_replay.py", "test_recall_shadow.py", "test_task_baseline.py", "test_setup.py", "test_services.py")
+GROWTH_SUITES = ("test_distillation.py", "test_node_rename.py", "test_surface_ergonomics.py", "test_hub_and_cluster_moves.py", "test_integration.py", "test_codex_forks.py", "test_integration_recovery.py", "test_growth.py", "test_person_synthesis.py", "test_growth_daily.py", "test_growth_status.py", "test_response_growth.py", "test_retrieval.py", "test_search_lexical.py", "test_organization.py", "test_hidden_raw.py", "test_migration_ledger.py", "test_raw_view.py", "test_space_layout.py", "test_update_review.py", "test_update_notice.py", "test_update_env.py", "test_mcp_process.py", "test_mcp_proxy.py", "test_harness.py", "test_opencode.py", "test_cp949.py", "test_transcript_fixtures.py", "test_turn_replay.py", "test_recall_shadow.py", "test_review_cadence.py", "test_task_baseline.py", "test_setup.py", "test_services.py")
 
 
 def test_growth_loop_subprocesses():
