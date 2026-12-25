@@ -1210,9 +1210,9 @@ def _antigravity_turn_at(native_path: str, sid: str, want: set[str], bounded: bo
             if b'"USER_INPUT"' not in line:
                 continue
             row = json.loads(line)
-            if row.get("type") == "USER_INPUT" and row.get("step_index") is not None and isinstance(row.get("created_at"), str):
-                key = str(row["step_index"])
-                if key in want:
+            if row.get("type") == "USER_INPUT" and (key := str(row.get("step_index"))) in want:
+                found.pop(key, None)      # a rewind reuses the step: the time of the input it dropped is not this one's
+                if isinstance(row.get("created_at"), str):
                     found[key] = datetime.fromisoformat(row["created_at"].replace("Z", "+00:00")).timestamp()
     except (OSError, ValueError):
         return None
@@ -1262,10 +1262,10 @@ def turn_at(s: dict, native_path: str | None, refs: list[str] | None = None) -> 
         return _claude_turn_at(native_path, s["conversation_id"], {i.split(":", 1)[0] for i in ids}, refs is not None)
     if s["harness"] == "codex":
         ids = [i.rsplit(":", 1)[-1] for i in ids]      # an old cursor wrote `<input>:<turn>`
-    if native_path or s["harness"] == "codex":
-        times = turn_epochs(s["harness"], s["conversation_id"], native_path, set(ids))
-        return min(times.values()) if times and (refs is None or len(times) == len(set(ids))) else None
-    return None
+    elif not native_path:
+        return None
+    times = turn_epochs(s["harness"], s["conversation_id"], native_path, set(ids))
+    return min(times.values()) if times and (refs is None or len(times) == len(set(ids))) else None
 
 
 class SubagentEvent(Exception):

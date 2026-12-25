@@ -4,6 +4,7 @@
 import json
 import os
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -592,6 +593,20 @@ class ReviewCases:
             st = conversation_capture.capture(VAULT, "codex", sid, str(path), "capture-tests")
             self.assertEqual((st["ok"], st["captured_rounds"]), (True, 1), st)
             self.assertEqual(sid in [j["conversation_id"] for j in it.list_pending(VAULT, 100)["jobs"]], due, name)
+
+    def test_rewound_antigravity_input_does_not_lend_its_time_to_the_new_one(self):
+        # The new input reuses the step number. Without a time of its own it waits for the quiet.
+        step = lambda i, typ, text, **more: {"step_index": i, "source": "x", "type": typ, "status": "DONE", "content": text, **more}
+        long_ago = datetime.fromtimestamp(time.time() - 13 * 3600, timezone.utc).isoformat()
+        path = self.antigravity(self.sid, [step(0, "USER_INPUT", "first", created_at=long_ago), step(1, "PLANNER_RESPONSE", "one"),
+                                           step(0, "USER_INPUT", "instead"), step(1, "PLANNER_RESPONSE", "two")])
+        st = conversation_capture.capture(VAULT, "antigravity", self.sid, str(path), "capture-tests")
+        self.assertEqual((st["ok"], st["captured_rounds"]), (True, 1), st)
+        listed = lambda: self.sid in [j["conversation_id"] for j in it.list_pending(VAULT, 100)["jobs"]]
+        self.assertFalse(listed())
+        quiet = time.time() - conversation_capture.ENDED_AFTER - 60
+        os.utime(path, (quiet, quiet))
+        self.assertTrue(listed())
 
     def test_claude_file_rewritten_after_its_last_turn_has_still_ended(self):
         # #464: Claude Code appends rows to a session file long after the last turn: some with no
