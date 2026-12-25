@@ -1090,7 +1090,9 @@ def _job_in_flight(vault: Vault, job: dict, idx) -> str | None:
         return None
     if receipt.get("preservation", {}).get("status") == "complete":
         return receipt.get("reason") or "hub wiring pending"
-    p = resolve_in_root(vault, target["path"])
+    # 저널의 경로는 쓸 때의 자리다. 뒤에 옮긴 노드는 id로 찾는다.
+    hit = idx.by_id.get(target.get("id"))
+    p = hit[0] if hit else resolve_in_root(vault, target["path"])
     current = sha256_file(p) if p and p.is_file() else None
     before = target.get("before_hash")
     if before is None and current is None:
