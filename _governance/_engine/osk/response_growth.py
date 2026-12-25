@@ -750,7 +750,8 @@ def _ag_cache_usage(events: list) -> dict:
     u = (last or {}).get('usage') or {}
     if not isinstance(last, dict) or last.get('status') != 'SUCCESS' or not u:
         return {'measured': False, 'reason': 'no successful Antigravity usage'}
-    inp, cached = u.get('input_tokens', 0), u.get('cache_read_tokens', 0)
+    cached = u.get('cache_read_tokens', 0)
+    inp = u.get('input_tokens', 0) + cached
     return {'measured': True, 'input_tokens': inp, 'cached_input_tokens': cached,
             'output_tokens': u.get('output_tokens', 0),
             'cached_fraction': cached / inp if inp else None,
