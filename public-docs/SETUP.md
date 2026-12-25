@@ -323,10 +323,10 @@ $env:PYTHONPATH="_governance\_engine"; .venv\Scripts\python.exe -m osk.cli valid
 
 ## MCP 서버
 
-에이전트가 이 체계를 다루는 **유일한 외부 표면**이다. 일반 연결의 도구는 열셋이며 그
+에이전트가 이 체계를 다루는 **유일한 외부 표면**이다. 일반 연결의 도구는 열넷이며 그
 목록의 정본은 Mechanism §6-2 7항이다 —
 `overview` `search` `read_node` `run_validators` `create_node` `update_node`
-`rename_node` `move_nodes` `move_cluster` `record_candidate` `cite_round`
+`rename_node` `move_nodes` `move_cluster` `delete_node` `record_candidate` `cite_round`
 `read_cited` `scope_memory`.
 
 활성 율령에 따라 사용자상을 살피는 단독 대화 검토·사용자 종합 검토·사용자상 정리 검토에만
@@ -1079,7 +1079,7 @@ Antigravity(2.0 앱)는 **B 등급**이다 — 시작·입력·종료 훅과 대
      고정하고 `GEMINI_API_KEY`·`GOOGLE_API_KEY` 및 호스트 LS 토큰을 환경에서 제거한다.
   2. **실행별 격리 작업 폴더 `PreToolUse` 관문**: 원본 작업 폴더 대신 임시 격리 폴더에
      `.agents/hooks.json`(`PreToolUse`, `matcher: "*"` → `scripts/hooks/agy_fork_gate.py`)을 두고
-     실행해, `osk-system` MCP 13개 도구와 `~/.gemini/antigravity-cli/mcp/osk-system/` 직속 스키마
+     실행해, `osk-system` MCP 14개 도구와 `~/.gemini/antigravity-cli/mcp/osk-system/` 직속 스키마
      파일, 그리고 이 실행 자신의 도구 출력(`~/.gemini/antigravity-cli/brain/<관문 입력의 conversationId>/
      .system_generated/steps/<n>/output.txt` — `agy`는 큰 도구 출력을 여기 두고 모델에는 앞부분만 보인다)
      외 모든 도구(`run_command`, `write_file`, `search_web`, `invoke_subagent`, 타 MCP 등)를

@@ -95,12 +95,12 @@ Run `python -m osk.cli --help` to see all layers and subcommands.
 - **Persistent lexical index (`.osk/search-lexical.sqlite3`):** Built and incrementally updated automatically on `search`. Unchanged sealed files are verified via `(path, mtime_ns, size, symlink target, metadata signature)` without reparsing Markdown, while racy-window, future/clock-skew, and transient I/O-failed files stay unsealed and re-check on the next open. Corrupt SQLite files, schema/version mismatches, and missing tables or `meta` keys auto-rebuild under a local lock on the next open; query-time corruption marks the cache for rebuild on the next open, and truncated/out-of-range row BLOBs auto-rebuild when that row is next modified or deleted. If the filesystem is read-only or the DB is transiently locked (`SQLITE_BUSY`), search falls back to in-memory BM25 without discarding a healthy cache.
 - **Opt-in local hybrid semantic search (`.osk/search-vectors.sqlite3`):** Requires local [Ollama](https://ollama.com/) with `ollama pull bge-m3`. Run `python -m osk.cli search-index` once; afterwards small edits refresh inline during search, and lexical top-3 order is always preserved while semantic matches fill up to top-8. Check status anytime with `doctor --vault`.
 
-## 4. MCP surface overview (13 tools)
+## 4. MCP surface overview (14 tools)
 
 - **Read:** `search`, `read_node`, `read_cited`, `overview`, `run_validators`
   - Start read-only memory questions with `search(session=...)`. Call `read_node` before applying rules/formats or quoting body details rather than relying on the 1-line `summary`.
   - Call `overview(session=...)` once before the first write in a session (or when you need `clusters`, `hub_tree`, `open_cases`, or folded hook sections via `include`).
-- **Write:** `create_node` (requires prior `search` in the session), `update_node` (`old_text`/`new_text` anchor edit preferred; full `body` requires `expect_hash`), `rename_node`, `move_nodes`, `move_cluster`
+- **Write:** `create_node` (requires prior `search` in the session), `update_node` (`old_text`/`new_text` anchor edit preferred; full `body` requires `expect_hash`), `rename_node`, `move_nodes`, `move_cluster`, `delete_node` (deletes one node the user asked to forget and keeps a local copy)
   - `drafter` is automatically trimmed and lowercased (e.g., `"GPT-5"` -> `"gpt-5"`); harness names like `"claude"` or `"codex"` are still rejected.
   - `distill.sources` accepts either full `round_ref` paths or unambiguous short `cite_round` coordinates (e.g., `"3cb03a1b#1"`).
   - Write validation collects all contract, topology, observation-line, and distillation violations in a single response (`violations`) so callers can fix everything in one retry.

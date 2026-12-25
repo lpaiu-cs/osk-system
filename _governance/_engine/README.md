@@ -22,7 +22,7 @@
 | `osk/nodefile.py` | 시행령 §1·Mechanism §6-2 3항 — 노드 파일의 해석(이름 → 파일)과 직렬화, 디스크 쓰기의 한 자리 |
 | `osk/cluster_gate.py` | Mechanism §6-2 3항 — 군집의 자리 규칙(통치 구획)과 신설 관문 |
 | `osk/node_checks.py` | 시행령 §1·헌법 8조·Mechanism §6-2 4항 — 쓰기 전 검사(엣지·참조 위상·CAS)와 되먹임 |
-| `osk/node_moves.py`·`hub_wiring.py` | Mechanism §6-2 3항·시행령 §3 — 노드·하위 군집의 이동과 개명(`rename_node`·`move_cluster`), 반자동 허브 링크 정리(`hub_wiring`) |
+| `osk/node_moves.py`·`hub_wiring.py` | Mechanism §6-2 3항·시행령 §3 — 노드·하위 군집의 이동과 개명(`rename_node`·`move_cluster`), 잊으라고 한 노드의 삭제(`delete_node`), 반자동 허브 링크 정리(`hub_wiring`) |
 | `osk/distillation.py`·`distillation_store.py` | Mechanism §9-4 — 증류 출처 검증·영수증 저널·개명/이행 반려 스냅샷 |
 | `osk/evidence.py`·`evidence_migration.py` | 시행령 §1 5항·Mechanism §5 — `# 관측` 줄 파싱·날짜 대조·일괄 이행(날짜 맞춤·포크 중복 정리) |
 | `osk/raw.py` | 헌법 4조 3~4항·Mechanism §9 4~9항 — 인용 기록(`_cited/`, 호환 `_raw/`) append와 좌표 회상 |

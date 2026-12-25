@@ -3,7 +3,7 @@
 - 공통 1: scope_job 완성 conversation 필드, 맨 conversation_id 자동 보완·WriteError 통일,
   cite_round 정수 turn(-1), growth.py 레거시(#424 이전) 문구 제거
 - 공통 2: distill.hub 생략(대상 군집 허브 기본 적용)·전체 경로 말단 추출, distill.sources[i] 핀포인트 교정 안내
-- 공통 3: 전 13도구 SkipJsonSchema session 수용, update_node/move_cluster id 별칭,
+- 공통 3: 전 14도구 SkipJsonSchema session 수용, update_node/move_cluster id 별칭,
   move_nodes.names 단일 문자열 배열 변환, summary 앞뒤 공백·개행 strip 및 80자 초과 현재 글자 수 보고,
   create_node 독스트링 첫머리 `Run search first.`
 - 공통 4: read_node(view=본문 인용) 공백·줄바꿈 정규화 탐색 + 원문 바이트 반환, 다중 일치 미리보기, 불일치 outline 동봉
@@ -67,7 +67,7 @@ def _setup_vault() -> None:
     (ROOT / "_governance/Mechanism.md").write_text(
         _node("260801-mech-0005", "외부 표면 규범",
               "## §6-2 외부 표면\n\n```\noverview search read_node run_validators "
-              "create_node update_node rename_node move_nodes move_cluster record_candidate "
+              "create_node update_node rename_node move_nodes move_cluster delete_node record_candidate "
               "cite_round read_cited scope_memory\n```"),
         encoding="utf-8")
 
@@ -293,7 +293,7 @@ def test_common3_zero_byte_defenses_and_summary() -> None:
     tools = mcp_server.mcp._tool_manager._tools
     pub = {t["name"]: t for t in mcp_server.published_tools()}
 
-    # 1) 전 13도구 session 수용 + SkipJsonSchema 도구는 스키마 비노출 + 미지 인자 거부
+    # 1) 전 14도구 session 수용 + SkipJsonSchema 도구는 스키마 비노출 + 미지 인자 거부
     minimal_args = {
         "search": {"query": "q"},
         "read_node": {"name": "W1"},
@@ -305,6 +305,7 @@ def test_common3_zero_byte_defenses_and_summary() -> None:
         "rename_node": {"old_title": "A", "new_title": "B"},
         "move_nodes": {"names": ["A"], "dest_space": "00_Scope/W2"},
         "move_cluster": {"name": "Sub", "dest_parent": "00_Scope/W2"},
+        "delete_node": {"name": "A", "expect_hash": "sha256:0"},
         "record_candidate": {"type": "duplication", "nodes": ["A", "B"]},
         "cite_round": {"conversation": "claude/x"},
         "scope_memory": {"session": "s"},
@@ -326,8 +327,8 @@ def test_common3_zero_byte_defenses_and_summary() -> None:
             all_forbid_extra = False
         except Exception:
             pass
-    check("전 13도구 session 수용 · 비공식 도구는 스키마 비노출(0바이트) · 미지 인자 거부 유지",
-          len(tools) == 13 and all_accept_session and all_hide_skip_session and all_forbid_extra)
+    check("전 14도구 session 수용 · 비공식 도구는 스키마 비노출(0바이트) · 미지 인자 거부 유지",
+          len(tools) == 14 and all_accept_session and all_hide_skip_session and all_forbid_extra)
 
     # 2) update_node.name / move_cluster.name id 별칭, move_nodes.names 단일 문자열 배열 변환
     u_model = tools["update_node"].fn_metadata.arg_model

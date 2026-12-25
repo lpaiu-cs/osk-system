@@ -185,6 +185,11 @@ def _check_target_binding(p: Path, body: str, target: dict) -> None:
         raise write.WriteError("target bytes changed; pending")
 
 
+def _check_not_deleted(job: dict) -> None:
+    if job.get("deleted"):
+        raise write.WriteError("the user asked to forget this node and it was deleted; do not write it again")
+
+
 def _retained_target(vault: Vault, target: dict, idx) -> Path:
     p = nodefile.live_locate(vault, target["id"], idx)
     if p is None or not p.is_file():
@@ -398,6 +403,7 @@ def _verify(vault: Vault, job: dict, idx=None, *, require_provenance: bool = Tru
             records: raw.Records | None = None, prov_rows: list[dict] | None = None) -> dict:
     retained = False
     try:
+        _check_not_deleted(job)
         idx = graph.Index(vault) if idx is None else idx
         nodefile.require_complete(idx)
         _check_sources(vault, job, idx, records=records)
@@ -1037,6 +1043,7 @@ def _execute(vault: Vault, operation: str, distill: dict, request: dict, *,
         if job and job["binding"] != binding:
             raise write.WriteError("distill.key is already bound to a different request")
         if job:
+            _check_not_deleted(job)
             _check_provenance_not_blocked(vault, job)
         idx = graph.Index(vault)
         nodefile.require_complete(idx)
@@ -1069,9 +1076,9 @@ carry_date_fix = distillation_store.carry_date_fix
 
 def _job_in_flight(vault: Vault, job: dict, idx) -> str | None:
     """이 증류 저널이 아직 진행 중(미완료·재개 대기)이면 사유를 돌려준다. 완료되었거나 이후
-    일반 편집으로 내용이 진전된 과거 영수증이면 None이다."""
+    일반 편집으로 내용이 진전된 과거 영수증, 대상을 잊기로 해 끝낸 저널이면 None이다."""
     target = job.get("target")
-    if not isinstance(target, dict) or not target.get("path"):
+    if not isinstance(target, dict) or not target.get("path") or job.get("deleted"):
         return None
     records = idx.records()
     receipt = _verify(vault, job, idx, records=records)

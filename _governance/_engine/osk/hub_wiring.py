@@ -18,6 +18,8 @@ from .vault import Vault
 
 DEST_HUB_INLINE_CAP = 4000
 _BARE_BULLET_RE = re.compile(r"^([ \t]*)[-*+][ \t]+\[\[([^\]|\r\n#]+)\]\]\s*$")
+# 지울 노드의 목록 줄 — 그 노드 하나만 가리키면 딸린 설명도 그 노드의 것이다
+_LISTING_RE = re.compile(r"^([ \t]*)[-*+][ \t]+\[\[([^\]|\r\n#]+)\]\](?:(?!\[\[).)*$")
 _WIKILINK_RE = re.compile(r"!?\[\[([^\]|\r\n]+)(?:\|[^\]\r\n]*)?\]\]")
 
 
@@ -117,7 +119,8 @@ def _collapse_removed_blanks(chunks: list[tuple[int, str, bool, bool]], removed:
 
 
 def strip_bare_hub_lines(body_raw: str, vault: Vault, moved_stems: set[str],
-                         moved_paths: dict[str, tuple[Path, str]]) -> tuple[str, list[str]]:
+                         moved_paths: dict[str, tuple[Path, str]],
+                         line_re: re.Pattern = _BARE_BULLET_RE) -> tuple[str, list[str]]:
     """단독 목록 줄(`- [[노드]]`)만 골라 제거하고 `(새 본문, 제거된 대상 목록)`을 반환한다."""
     raw_chunks = re.findall(r"[^\n]*\n|[^\n]+", body_raw)
     md_info = list(contract.md_lines(body_raw))
@@ -129,7 +132,7 @@ def strip_bare_hub_lines(body_raw: str, vault: Vault, moved_stems: set[str],
     for i, (offset, raw_chunk, code, _cont) in enumerate(chunks):
         if code or (ev_start is not None and offset >= ev_start):
             continue
-        m = _BARE_BULLET_RE.match(raw_chunk.rstrip("\r\n"))
+        m = line_re.match(raw_chunk.rstrip("\r\n"))
         if not m:
             continue
         stem = _matches_moved(vault, m.group(2), moved_stems, moved_paths)
@@ -266,6 +269,26 @@ def _settle_departure_hub(vault: Vault, hub: Path, dest: Path, moved_stems: set[
     if skip_reason:
         entry["auto_remove_skipped"] = skip_reason
     return entry
+
+
+def unlist(vault: Vault, hub: Path, path: Path, idx, *, seen: dict | None = None) -> list[str]:
+    """지울 노드의 목록 줄을 허브에서 뺀다. 그 줄로 다 빠지지 않는 참조가 있거나 허브를 대신 고칠 수
+    없으면 아무것도 쓰지 않고 남는 문단을 돌려준다 — 빈 목록이면 허브가 그 노드를 가리키지 않는다."""
+    raw_before = hub.read_bytes()
+    node = contract.parse_bytes(hub, raw_before)
+    stems = {path.stem}
+    paths = {path.stem: (Path(os.path.realpath(path)), posix_rel(path, vault.root))}
+    if not _referenced_moved(vault, node, stems, paths):
+        return []
+    body_raw = raw_before[contract.body_offset(raw_before):].decode("utf-8")
+    kept, _removed = strip_bare_hub_lines(body_raw, vault, stems, paths, _LISTING_RE)
+    left = [e["paragraph"] for e in _extract_excerpts(kept, vault, stems, paths)]
+    if left:
+        return left
+    if (_auto_edit_skip_reason(vault, hub, hub.parent, paths, node, idx)
+            or _apply_auto_strip(vault, hub, raw_before, node, kept, idx, seen) is None):
+        return [e["paragraph"] for e in _extract_excerpts(body_raw, vault, stems, paths)]
+    return []
 
 
 def _dest_hub_entry(hub: Path, moved_stems: set[str], idx) -> dict | None:

@@ -1,0 +1,173 @@
+"""잊으라고 한 노드의 삭제(MCP 도구 `delete_node`) 격리 시험 수트.
+
+- 읽은 판의 해시가 맞을 때만 지우고, 사본을 남기고, 허브의 목록 줄(설명이 딸린 줄 포함)을 함께 뺀다
+- 다른 노드·scope 기억·허브의 문장이 가리키면 아무것도 지우지 않고 그 자리를 알린다
+- 노드를 쓰던 증류 작업은 지우기를 막지 않고 함께 끝난다 — 허브에 미완료로 남거나 잊은 노드를 되살리지 않는다
+- 허브·통치 문서·없는 노드 거부, 지운 노드를 조직 검토가 잃은 노드로 보지 않음, 검증기 통과
+"""
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+from pathlib import Path
+from unittest import mock
+
+ENGINE = Path(__file__).resolve().parent.parent
+_TMP = tempfile.TemporaryDirectory(prefix="osk-delete-test-")
+ROOT = Path(_TMP.name) / "vault"
+os.environ["OSK_VAULT_ROOT"] = str(ROOT)
+os.environ["OSK_UPDATE_CHECK"] = "0"
+sys.path.insert(0, str(ENGINE))
+
+from osk import core, distillation, graph, node_moves, nodefile, organization, scope_memory, write  # noqa: E402
+from osk.vault import Vault  # noqa: E402
+import mcp_server  # noqa: E402
+
+VAULT = Vault.open(ROOT)
+W1 = ROOT / "00_Scope/W1"
+URL = "watch.example.dev/aurora"
+
+
+def _node(nid: str, summary: str, body: str) -> str:
+    return (f'---\nid: "{nid}"\ncreated: "2026-08-01 09:00 (KST)"\nupdated: "2026-08-01 09:00 (KST)"\n'
+            f'author: "agent"\ndrafter: "fable-5"\nsummary: "{summary}"\n---\n\n{body}\n')
+
+
+def _setup(hub_body: str, **nodes: str) -> None:
+    for old in W1.glob("*.md") if W1.is_dir() else ():
+        old.unlink()
+    for rel in ("00_Scope/W1", "_governance", "_cited/.records", "00_Scope/Workbench/_ledger/case",
+                "00_Scope/Workbench/_scope_memory"):
+        (ROOT / rel).mkdir(parents=True, exist_ok=True)
+    (ROOT / "_governance/Rule.md").write_text(_node("260801-gov1-0004", "통치 문서", "규칙"), encoding="utf-8")
+    (W1 / "W1.md").write_text(_node("260801-hub1-0001", "W1 허브", "# W1\n\n" + hub_body), encoding="utf-8")
+    for i, (title, body) in enumerate(nodes.items()):
+        (W1 / f"{title}.md").write_text(_node(f"260801-node-100{i}", f"{title} 요약", body), encoding="utf-8")
+    (scope_memory.sm_dir(VAULT) / "W1.md").write_text("", encoding="utf-8")
+
+
+def _hash(title: str) -> str:
+    return core.sha256_file(W1 / f"{title}.md")
+
+
+def _refusal(name: str, expect_hash: str) -> write.WriteError:
+    before = {p: p.read_bytes() for p in ROOT.rglob("*.md")}
+    try:
+        node_moves.delete_node(VAULT, name, expect_hash)
+    except write.WriteError as e:
+        assert before == {p: p.read_bytes() for p in ROOT.rglob("*.md")}, "a refusal must not write anything"
+        return e
+    raise AssertionError(f"{name} was deleted")
+
+
+def test_deletes_the_node_its_listing_and_keeps_a_copy() -> None:
+    for line in ("- [[Monitoring]]", f"- [[Monitoring]] — 대시보드 {URL}"):
+        _setup(f"{line}\n- [[Other]]", Monitoring=f"대시보드는 {URL}이다.", Other="다른 사실")
+        data = (W1 / "Monitoring.md").read_bytes()
+        r = mcp_server.delete_node("Monitoring", _hash("Monitoring"))
+        assert r["ok"] and not (W1 / "Monitoring.md").exists(), r
+        assert Path(r["copy"]).read_bytes() == data
+        hub = (W1 / "W1.md").read_text(encoding="utf-8")
+        assert "Monitoring" not in hub and URL not in hub and "- [[Other]]" in hub, hub
+        assert r["unlisted_from"] == "W1" and "_cited" not in r["kept"], r
+        assert "Monitoring" not in str(mcp_server.search("Monitoring 대시보드"))
+
+
+def test_refuses_a_version_the_caller_did_not_read() -> None:
+    _setup("- [[Monitoring]]", Monitoring="옛 본문")
+    old = _hash("Monitoring")
+    (W1 / "Monitoring.md").write_text(_node("260801-node-1000", "요약", "그 사이 바뀐 본문"), encoding="utf-8")
+    assert "not the version you read" in str(_refusal("Monitoring", old))
+
+
+def test_names_every_place_that_still_refers_to_the_node() -> None:
+    _setup("- [[Monitoring]]\n- [[Other]]", Monitoring="본문", Other="[[Monitoring]]을 본다")
+    (scope_memory.sm_dir(VAULT) / "W1.md").write_text("- 대시보드: [[Monitoring]]\n", encoding="utf-8")
+    left = " ".join(mcp_server.delete_node("Monitoring", _hash("Monitoring"))["violations"])
+    assert "Nothing was deleted" in left and "node `Other`" in left and "scope memory `W1`" in left, left
+    assert (W1 / "Monitoring.md").exists()
+
+    # 문장 속 링크와 다른 노드도 거는 목록 줄은 부른 쪽이 고친다 — 목록 줄만 따로 빼 두지도 않는다
+    for text in ("대시보드는 [[Monitoring]]에 있다.", "- [[Monitoring]]은 [[Other]]와 함께 본다"):
+        _setup(f"{text}\n\n- [[Monitoring]]\n- [[Other]]", Monitoring="본문", Other="다른 사실")
+        left = " ".join(_refusal("Monitoring", _hash("Monitoring")).violations)
+        assert "hub `W1`" in left and text in left, left
+
+
+def test_refuses_hubs_governance_and_unknown_nodes() -> None:
+    _setup("- [[Monitoring]]", Monitoring="본문")
+    assert "hub" in str(_refusal("W1", _hash("W1")))
+    _refusal("Rule", core.sha256_file(ROOT / "_governance/Rule.md"))
+    assert "not found" in str(_refusal("없는 노드", "sha256:0"))
+
+
+def _distill(key: str, **request) -> dict:
+    return distillation.create_node(VAULT, {"key": key, "sources": ["Source"], "hub": "W1"}, body="증류한 본문",
+                                    summary="요약", drafter="fable-5", space="00_Scope/W1", **request)
+
+
+def _pending(nid: str) -> list[dict]:
+    return distillation.pending_for_nodes(VAULT, {nid}, graph.Index(VAULT))
+
+
+def test_finished_distillation_neither_blocks_nor_outlives_the_node() -> None:
+    for unlist_first in (True, False):
+        _setup("- [[Source]]", Source="출처 본문")
+        key, title = f"k-forget-{unlist_first}", f"Distilled {unlist_first}"
+        made = _distill(key, title=title)
+        assert made["distillation"]["status"] == "complete", made
+        if unlist_first:                    # 목록 줄을 먼저 뺀 노드는 '허브 배선 대기'로 읽힌다
+            write.update_node(VAULT, "W1", old_text=f"- [[{title}]]", new_text="")
+            assert _pending(made["id"])
+        assert node_moves.delete_node(VAULT, title, _hash(title))["ok"]
+        assert not _pending("260801-hub1-0001"), "a forgotten node must not leave its hub waiting"
+
+        assert not distillation.resume(VAULT, key)["ok"]
+        try:
+            _distill(key, title=title)
+        except write.WriteError as e:
+            assert "asked to forget" in str(e), e
+        else:
+            raise AssertionError("the same request wrote the forgotten node again")
+        assert not (W1 / f"{title}.md").exists()
+
+
+def test_unfinished_distillation_that_cites_the_node_comes_first() -> None:
+    _setup("", Source="출처 본문", Citing="초기 문장")
+    write_file = nodefile.write_file
+
+    def fail_hub(p, data):
+        if Path(p).name == "W1.md":
+            raise OSError("injected hub fail")
+        return write_file(p, data)
+
+    with mock.patch("osk.nodefile.write_file", side_effect=fail_hub):
+        r = distillation.update_node(VAULT, {"key": "k-citing", "sources": ["Source"], "hub": "W1"}, name="Citing",
+                                     old_text="초기 문장", new_text="초기 문장\n\n증류 문단")
+    assert r["distillation"]["status"] == "pending", r
+    assert "k-citing" in " ".join(_refusal("Source", _hash("Source")).violations)
+
+
+def test_organization_review_does_not_look_for_a_deleted_node() -> None:
+    _setup("- [[Monitoring]]", Monitoring="본문", Unlisted="허브에 없어 검토 대상이 되는 노드")
+    job = organization.plan(VAULT, "W1")
+    assert "260801-node-1000" in {n["id"] for n in job["nodes"]}, job
+    node_moves.delete_node(VAULT, "260801-node-1000", _hash("Monitoring"))
+    again = organization.plan(VAULT, "W1")
+    assert "missing_ids" not in again, again
+
+
+if __name__ == "__main__":
+    failed = 0
+    for name, fn in list(globals().items()):
+        if name.startswith("test_") and callable(fn):
+            try:
+                fn()
+                print("PASS", name)
+            except Exception as e:
+                failed += 1
+                import traceback
+                traceback.print_exc()
+                print("FAIL", name, e)
+    raise SystemExit(bool(failed))
