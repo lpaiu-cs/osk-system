@@ -157,7 +157,9 @@ def run_update(step: str, inst: Path, bundle: Path, *extra: str,
     그 시점에 이르렀을 때 죽인다."""
     cmd = [PY, "-m", "osk.update", "--from", str(bundle), "--source", "bundle",
            "--apply", *extra]
-    env = {**os.environ, "PYTHONPATH": str(ENGINE), "OSK_VAULT_ROOT": str(inst)}
+    # 죽은 갱신은 풀어 둔 릴리스를 치우지 못한다 — 시행의 폴더 안에 풀게 해 함께 지운다
+    env = {**os.environ, "PYTHONPATH": str(ENGINE), "OSK_VAULT_ROOT": str(inst),
+           **dict.fromkeys(("TMPDIR", "TEMP", "TMP"), str(inst.parent))}
     planned = sh(*cmd, env=env, cwd=str(inst))
     plan = json.loads(planned.stdout) if planned.returncode == 2 else {}
     if not (plan.get("approval_required") and plan.get("review_id")) or plan.get("applied"):
