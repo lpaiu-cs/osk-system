@@ -49,7 +49,7 @@
      "turn_6h": 2,
      "turn_10h": 0,
      "turn_3h_with_added": 1,
-     "reviews": 830,
+     "reviews": 815,
      "pending": 104,
      "final_countable": 233,
      "final_counted": 231
@@ -58,14 +58,14 @@
      "background": {
       "conversations": 135,
       "tracked": 233,
-      "reviews": 106,
+      "reviews": 101,
       "pending": 81,
       "pending_9": 0
      },
      "foreground": {
       "conversations": 1010,
       "tracked": 1004,
-      "reviews": 724,
+      "reviews": 714,
       "pending": 23,
       "pending_9": 1
      }
@@ -136,14 +136,14 @@
      "turn_6h": 0,
      "turn_10h": 0,
      "turn_3h_with_added": 2,
-     "reviews": 84,
+     "reviews": 82,
      "pending": 157
     },
     "routes": {
      "background": {
       "conversations": 41,
       "tracked": 566,
-      "reviews": 67,
+      "reviews": 65,
       "pending": 117,
       "pending_9": 3
      },
@@ -218,7 +218,7 @@
      "turn_6h": 7,
      "turn_10h": 4,
      "turn_3h_with_added": 4,
-     "reviews": 48,
+     "reviews": 37,
      "pending": 221,
      "final_countable": 3,
      "final_counted": 2
@@ -234,14 +234,14 @@
      "foreground": {
       "conversations": 3,
       "tracked": 21,
-      "reviews": 5,
+      "reviews": 2,
       "pending": 4,
       "pending_9": 0
      },
      "off": {
       "conversations": 25,
       "tracked": 577,
-      "reviews": 41,
+      "reviews": 33,
       "pending": 216,
       "pending_9": 6
      }
@@ -440,13 +440,13 @@
      }
     ],
     "actual": {
-     "reviewed_turns": 1176,
+     "reviewed_turns": 1152,
      "wait_hours": {
-      "0.5": 40.6,
-      "0.9": 112.3,
+      "0.5": 40.5,
+      "0.9": 112.5,
       "0.99": 144.2
      },
-     "over_24h": 1033
+     "over_24h": 1012
     }
    },
    "claude": {
@@ -551,13 +551,13 @@
      }
     ],
     "actual": {
-     "reviewed_turns": 593,
+     "reviewed_turns": 588,
      "wait_hours": {
       "0.5": 2.1,
-      "0.9": 47.8,
+      "0.9": 51.5,
       "0.99": 103.1
      },
-     "over_24h": 119
+     "over_24h": 114
     }
    },
    "codex": {
@@ -676,13 +676,13 @@
      }
     ],
     "actual": {
-     "reviewed_turns": 411,
+     "reviewed_turns": 376,
      "wait_hours": {
-      "0.5": 48.2,
-      "0.9": 128.1,
-      "0.99": 258.7
+      "0.5": 49.8,
+      "0.9": 119.6,
+      "0.99": 258.8
      },
-     "over_24h": 299
+     "over_24h": 279
     }
    },
    "kiro": {
@@ -906,13 +906,13 @@
     }
    ],
    "actual": {
-    "reviewed_turns": 593,
+    "reviewed_turns": 588,
     "wait_hours": {
      "0.5": 2.1,
-     "0.9": 47.8,
+     "0.9": 51.5,
      "0.99": 103.1
     },
-    "over_24h": 119
+    "over_24h": 114
    }
   }
  }

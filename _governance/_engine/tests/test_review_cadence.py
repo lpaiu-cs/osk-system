@@ -105,15 +105,17 @@ def cursor(harness, rounds, *, seen=(), count=0, route="background", prompts=0, 
 
 def test_summary(record: rc.Record) -> None:
     s = cursor("claude", ["u1:m1", "n1:m2", f"u3:{UID.format(1)}"], seen=["old", "m1", "m2"], count=2, prompts=5,
-               reviews=[{"at": "2026-12-01T02:00:00Z", "refs": ["native:u1:m1"]}])
+               reviews=[{"at": "2026-12-01T01:00:00Z", "outcome": "deferred", "refs": ["native:u1:m1", "native:n1:m2"]},
+                        {"at": "2026-12-02T01:00:00Z", "outcome": "no_value", "refs": ["native:u1:m1"]}])
     got = rc.summary(s, record)
     c = Counter(got["counts"])
     want = {"input": 3, "input_opened": 2, "answered": 1, "answered_opened": 1, "added": 1, "added_opened": 0,
             "notice": 1, "notice_opened": 1, "notice_counted": 1, "question": 1, "question_inside_turn": 1,
             "subagent_inside_turn": 1, "final_countable": 2, "final_counted": 2, "tracked": 3,
-            "tracked_without_final": 1, "counted_untracked": 0, "copies": 0, "pending": 3}
+            "tracked_without_final": 1, "counted_untracked": 0, "copies": 0, "reviews": 1, "pending": 3}
     check("시나리오별 수", {k: c[k] for k in want}, want)
-    check("검토까지 기다린 시간", [w for _, w in got["waits"]], [2 * HOUR])
+    # 보류는 턴을 닫지 않는다. 첫 턴은 뒤의 검토가 닫았고, 함께 보류한 둘째 턴은 아직 열려 있다.
+    check("검토까지 기다린 시간", [w for _, w in got["waits"]], [25 * HOUR])
     # 계수는 처음 볼 때 있던 답변을 세지 않는다. `seen`에 있다고 센 것이 아니다.
     check("기준으로 삼은 옛 답변", rc.counted_finals(cursor("claude", [], seen=["a", "b"], count=0)), set())
     # 백그라운드 검토가 아닌 대화에는 견줄 계수가 없다 — 0/2가 아니라 사례 없음이다.

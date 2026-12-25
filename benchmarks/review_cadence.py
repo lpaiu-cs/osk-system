@@ -318,10 +318,15 @@ def turns(s: dict, record: Record) -> list[Turn]:
     return found
 
 
+def closing_reviews(s: dict) -> list[dict]:
+    """턴을 닫은 검토만. 보류(`deferred`)도 `reviews`에 남지만 검토한 자리를 옮기지 않는다."""
+    return [r for r in s["reviews"] if r["outcome"] != "deferred"]
+
+
 def review_times(s: dict) -> dict[str, float]:
     """추적 턴의 좌표 → 처음 검토를 닫은 시각."""
     first: dict[str, float] = {}
-    for review in s["reviews"]:
+    for review in closing_reviews(s):
         for ref in review["refs"]:
             first.setdefault(ref, epoch(review["at"]))
     return first
@@ -380,7 +385,7 @@ def summary(s: dict, record: Record) -> dict:
         c[f"turn_{h}h"] = sum(d >= h * 3600 for d, _ in timed)
     c["turn_3h_with_added"] = sum(any(t.start[0] <= e.line <= t.end[0] for e in by_kind["added"])
                                   for d, t in timed if d >= 3 * 3600)
-    c["reviews"], c["pending"] = len(s["reviews"]), len(conversation_state.pending_refs(s))
+    c["reviews"], c["pending"] = len(closing_reviews(s)), len(conversation_state.pending_refs(s))
     reviewed = review_times(s)
     return {"harness": s["harness"], "route": route,
             "version": record.version, "began": next((e.at for e in record.events if e.at), None),
@@ -602,7 +607,7 @@ def timeline(vault: Vault, harness: str, sid: str) -> list[str]:
     record = read(s["transcript_path"], harness, sid, closing_rows(s))
     tracked = turns(s, record)
     marks = [(e.at or 0, e.line, KINDS[e.kind], e.key[:8], e) for e in record.events]
-    marks += [(epoch(r["at"]), float("inf"), "검토 닫힘", f"{len(r['refs'])}턴", r) for r in s["reviews"]]
+    marks += [(epoch(r["at"]), float("inf"), "검토 닫힘", f"{len(r['refs'])}턴", r) for r in closing_reviews(s)]
     ended = {t.closing: t for t in tracked}
     finals = 0
     lines = ["| 시각 (KST) | 행 | 사건 | 식별자 | 최종 답변 누계 | 추적 턴 누계 | 검토 대기 |", "|---|---:|---|---|---:|---:|---:|"]
