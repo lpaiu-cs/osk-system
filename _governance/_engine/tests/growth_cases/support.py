@@ -40,18 +40,22 @@ def long_hub(scope='W1'):
                            for i in range(2))
     write.update_node(VAULT, scope, body=contract.parse(hub).body.rstrip() + chr(10)*2 + pad + chr(10)*2,
                       expect_hash=core.sha256_file(hub))
-def install_v7():
-    # These mixed-queue fixtures predate default profile review.
-    from osk import update_state
-    journal = update_state.journal_path(VAULT)
-    if not journal.exists():
-        core.ledger_append(journal, dict(kind="done", version="v7.0.0", at="2026-12-21T00:00:00Z"))
+def stop_profile():
+    # A profile review takes a worker to itself. Stop it where a fixture mixes queues in one run.
+    from osk import person_review
+    law = person_review.law_path(VAULT)
+    if not law.exists():
+        law.parent.mkdir()
+        head = (VAULT.root / '00_Scope/W1/W1.md').read_text(encoding='utf-8').split('# W1')[0]
+        for path, uid in ((law, 'p112'), (law.with_name(person_review.PROFILE + '.md'), 'p111')):
+            path.write_text(head.replace('zzzz-w1ix', 'zzzz-' + uid) + '# ' + path.stem + chr(10)*2 + '[[' + law.stem + ']]',
+                            encoding='utf-8')
 def legacy(sid, transcript, scope='W1'):
     # Rewrite a fresh cursor as the full-capture engine (<= v4.1) left it: rounds stored
     # in _raw/. The daily worker reviews only these; original turns stay with their conversation.
     # `osk doctor --migrate` has moved the record into the root _cited/; the refs keep the old spelling.
     from osk import integration, raw, transcripts, conversation_capture, conversation_cite, conversation_review, conversation_state
-    install_v7()
+    stop_profile()
     path = conversation_state.state_path(VAULT, 'claude', sid)
     s = conversation_state.load_state(VAULT, path, 'claude', sid)
     shown = list(transcripts.read(str(transcript), 'claude', sid)['dialogue_v1'].values())

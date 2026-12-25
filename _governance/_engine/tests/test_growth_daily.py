@@ -1027,10 +1027,6 @@ class DailyTests(unittest.TestCase):
             got = pick(bundle=9, exclude={head['key']})
             assert got == ['b'], ('a stalled head gives way; its scope has no tails', got)
             worker = [sys.executable, '-c', 'import sys; sys.stdin.read()']
-            space = VAULT.person + '/사용자상'
-            (VAULT.root / space).mkdir()
-            write.create_node(VAULT, '사용자상', '기록', '# 사용자상', 'agent', space=space)
-            write.create_node(VAULT, '사용자상-law', '중지', '중지', 'agent', space=space)
             queue()
             result = growth.run(VAULT, worker, limit=1, timeout=900, queues=('scope_jobs',), daily={'kind': 'scope'},
                                 scope_bundle=9)

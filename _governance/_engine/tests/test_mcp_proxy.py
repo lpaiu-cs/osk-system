@@ -148,7 +148,7 @@ class ProxyTests(unittest.TestCase):
         self.assertTrue(self.call("move_nodes", names=["등대 산책"], dest_space="00_Scope/W1")["ok"])
 
     def test_synthesis_reads_passages_and_cites_their_versions(self):
-        from osk import person_review
+        from osk import contract, person_review
         v = self.vault
         root = self.root / v.person / person_review.PROFILE
         (root / "Trips").mkdir(parents=True)
@@ -160,16 +160,18 @@ class ProxyTests(unittest.TestCase):
             path.write_text(meta + body, "utf8")
             return path
 
-        fixture("사용자상", "p001", "Activities", "# 사용자상\n\n[[사용자상-law]]\n\n[[Trips]]")
-        fixture("사용자상-law", "p002", "Statute", "# 사용자상-law\n\n" + person_review.DECLARATION)
+        fixture("User Profile", "p001", "Activities", "# User Profile\n\n[[User Profile-law]]\n\n[[Trips]]")
+        fixture("User Profile-law", "p002", "Statute", "# User Profile-law\n\n" + person_review.EN_DECLARATION)
         fixture("Trips/Trips", "p003", "Where the user stays and why", "# Trips\n\n[[Hotel]]")
         main = "Chose a hotel near the station."
         tail = "# Observations\n\n- 2026-08-01 · `external` — A late train"
         source = fixture("Trips/Hotel", "p004", "Hotel choice", main + "\n\n" + tail)
+        (root.parent / "일지").mkdir()
+        fixture("../일지/Sunday", "p005", "A slow day", "Walked home instead of taking the bus.")
         key = person_review.SYNTHESIS + "test"
         self.env.update(OSK_GROWTH_WORKER="1", OSK_PERSON_REVIEW=key)
         self.start("--tools-only", expected_tools=15)
-        law = self.call("read_node", name="사용자상-law")
+        law = self.call("read_node", name="User Profile-law")
         contents = law["person_brief"]["contents"]
         self.assertEqual(contents["count"], 1)
         self.assertIn("Where the user stays and why", contents["hubs"])
@@ -183,6 +185,10 @@ class ProxyTests(unittest.TestCase):
         unread = self.call("create_node", **args, distill=spec)
         self.assertFalse(unread["ok"])
         self.assertIn("read_node", str(unread))
+        portrait = dict(args, title="Portrait", space=f"{v.person}/{root.name}")
+        for unread in ("W1", contract.parse(self.root / "00_Scope/W1/W1.md").id):
+            refused = self.call("create_node", **portrait, distill=dict(key=key + ":unread", sources=[unread]))
+            self.assertIn("read the note again", str(refused))
         compact = self.call("read_node", name="Hotel")
         full = self.call("read_node", name="Hotel", view="full")
         self.assertEqual(compact["body"].strip(), main)
@@ -210,6 +216,15 @@ class ProxyTests(unittest.TestCase):
         self.assertNotEqual(latest["view_hash"], snippet["view_hash"])
         old = self.call("create_node", **dict(args, title="Second inference"), distill=explicit)
         self.assertIn("source changed", str(old))
+        project = self.call("read_node", name="W1")
+        self.assertIn("Sunday", str(self.request("tools/call", {"name": "search", "arguments": {"query": "Sunday"}})))
+        diary = self.call("read_node", name="Sunday")
+        both = dict(key=key + ":portrait", sources=[compact["id"], project["id"], diary["id"]])
+        self.edit(self.root / "00_Scope/W1/W1.md", "시험 군집의 허브 노드.", "고친 허브 노드.")
+        self.assertIn("source changed", str(self.call("create_node", **portrait, distill=both)))
+        self.call("read_node", name="W1")
+        drawn = self.call("create_node", **portrait, distill=both)
+        self.assertEqual(drawn["distillation"]["status"], "complete", drawn)
         updated = self.call("update_node", name=made["id"], old_text="late arrivals",
                             new_text="early departures", distill=dict(spec, key=key + ":early"))
         self.assertTrue(updated["ok"], updated)
@@ -217,7 +232,7 @@ class ProxyTests(unittest.TestCase):
     def test_profile_organization_uses_private_search_and_keeps_split_sources(self):
         from osk import contract, distillation, organization, person_review, raw
         v = self.vault
-        space = f"{v.person}/{person_review.PROFILE}"
+        space = f"{v.person}/사용자상"
         folder = v.root / space
         folder.mkdir(parents=True)
         head = (self.root / "00_Scope/W1/W1.md").read_text("utf8").split("# W1")[0]
@@ -229,6 +244,9 @@ class ProxyTests(unittest.TestCase):
         ]):
             (folder / (title + ".md")).write_text(
                 head.replace("zzzz-w1ix", f"zzzz-p00{i}") + f"# {title}\n\n{body}", "utf8")
+        diary = v.root / v.person / "일지/Monday.md"
+        diary.parent.mkdir()
+        diary.write_text(head.replace("zzzz-w1ix", "zzzz-d001") + "# Monday\n\nPrivate day.", "utf8")
         refs = raw.append_rounds(v, "repo/trip", "claude-trip" + "4" * 24,
                                  [("Late train", "Stay close to the station.")])["round_refs"]
         distillation.record_covered(v, {"key": "trip", "sources": refs,
@@ -247,18 +265,28 @@ class ProxyTests(unittest.TestCase):
         self.assertFalse(self.call("create_node", **proposal)["ok"])
         self.assertIn("Late trains", str(self.call("search_person", query="Late trains")))
         based = self.call("read_node", name="Late trains", view="0:18")
-        proof = dict(key=key + ":night", sources=[source, based["id"]])
+        project = self.call("read_node", name="W1")
+        proof = dict(key=key + ":night", sources=[source, based["id"], project["id"]])
         saved = self.call("create_node", **proposal, distill=proof)
         self.assertTrue(saved["ok"], saved)
         self.assertEqual(saved["distillation"]["status"], "complete")
         self.assertIn(source, str(self.call("read_cited", node=saved["id"])))
-        self.assertIn("Late trains", str(contract.parse(v.root / saved["path"]).meta["derived-from"]))
+        self.assertEqual(contract.parse(v.root / saved["path"]).meta["derived-from"], ["[[Late trains]]", "[[W1]]"])
         self.assertIn("Night transit", (folder / "사용자상.md").read_text("utf8"))
-        edited = self.call("update_node", name=unit["id"], old_text="Stay close to the station.",
-                           new_text="See [[Night transit]].")
-        self.assertTrue(edited["ok"], edited)
+        # Local edits and hubs need no distill. New evidence does, since only its sources are checked.
+        edit = dict(name=unit["id"], old_text="Stay close to the station.", new_text="See [[Night transit]].")
+        hub = dict(title="Trips", summary="Trips", drafter="gpt-6", space=space + "/Trips", body="Places to visit.")
+        for title in ("Monday", "W1"):
+            evidence = {"derived-from": title}
+            self.assertFalse(self.call("update_node", **edit, add_edges=evidence)["ok"])
+            self.assertFalse(self.call("create_node", **hub, edges=evidence)["ok"])
+        for tool, change in (("update_node", edit), ("create_node", hub)):
+            made = self.call(tool, **change)
+            self.assertTrue(made["ok"], made)
         self.assertIn("Keep a map.", self.call("read_node", name=unit["id"])["body"])
         self.assertEqual(distillation.status(v, proof["key"])["status"], "complete")
+        dropped = self.call("update_node", name=saved["id"], remove_edges={"derived-from": "W1"})
+        self.assertTrue(dropped["ok"], dropped)
         self.assertFalse(self.call("update_node", name="W1", summary="Outside the profile")["ok"])
         self.assertFalse(self.call("update_node", name="사용자상-law", summary="Not editable")["ok"])
         public = self.request("tools/call", {"name": "search", "arguments": {"query": "Night transit"}})
@@ -272,15 +300,15 @@ class ProxyTests(unittest.TestCase):
             person_setup.assign_refs(v, jobs)
             key = person_setup.prepare_locked(v, {"scope_jobs": jobs})
         self.assertEqual(key, "demo")
-        write.update_node(v, "사용자상-law", old_text=person_review.DECLARATION, new_text="중지")
+        write.update_node(v, "User Profile-law", old_text=person_review.EN_DECLARATION, new_text="Stopped")
         self.env.update(OSK_GROWTH_WORKER="1", OSK_PERSON_REVIEW="")
         self.start("--tools-only")
         self.request("tools/call", {"name": "search", "arguments": {"query": "Lunch"}})
         made = self.call("create_node", title="Lunch", body="Lunch", summary="Lunch",
-                         drafter="agent", space=f"{v.person}/사용자상")
+                         drafter="agent", space=f"{v.person}/User Profile")
         self.assertFalse(made["ok"])
-        self.assertFalse(self.call("update_node", name="사용자상-law", old_text="중지",
-                                   new_text=person_review.DECLARATION)["ok"])
+        self.assertFalse(self.call("update_node", name="User Profile-law", old_text="Stopped",
+                                   new_text=person_review.EN_DECLARATION)["ok"])
         self.assertFalse(person_review.active_profile(v))
 
     def test_profile_moves_stay_in_the_active_profile(self):
@@ -439,7 +467,7 @@ class ProxyTests(unittest.TestCase):
     def test_profile_recheck_closes_only_the_assigned_pair(self):
         from osk import graph, growth, growth_plan, person_review, rechecks, write
         v = self.vault
-        space = f"{v.person}/{person_review.PROFILE}"
+        space = f"{v.person}/사용자상"
         (v.root / space).mkdir()
         for title, body in [("사용자상", "[[사용자상-law]]"), ("사용자상-law", person_review.DECLARATION),
                             ("Journey", "An early train."), ("Stay", "A quiet room.")]:
@@ -484,7 +512,7 @@ class ProxyTests(unittest.TestCase):
         space = f"{v.person}/{person_review.PROFILE}"
         (v.root / space).mkdir()
         for title, body, folder, bases in [
-                ("사용자상", "[[사용자상-law]]", space, None), ("사용자상-law", person_review.DECLARATION, space, None),
+                ("User Profile", "[[User Profile-law]]", space, None), ("User Profile-law", person_review.DECLARATION, space, None),
                 ("Stay", "A quiet room.", space, None), ("Plan", "Go by train.", "00_Scope/W1", None),
                 ("Travel", "Prefers trains.", space, ["Plan", "Stay"]), ("Memo", "Book trains.", "00_Scope/W1", ["Travel"])]:
             made = write.create_node(v, title, title, body, "agent", space=folder,
@@ -496,7 +524,7 @@ class ProxyTests(unittest.TestCase):
         write.update_node(v, "Memo", old_text="trains", new_text="buses", rechecked=["Travel"])
         jobs = lambda: growth_plan.pick_rechecks(v, graph.Index(v), 9)
         job, = jobs()
-        self.assertEqual((job["node"], job["loop"], job["statute"]), ("Plan", ["Memo", "Plan", "Travel"], "사용자상-law"))
+        self.assertEqual((job["node"], job["loop"], job["statute"]), ("Plan", ["Memo", "Plan", "Travel"], "User Profile-law"))
         # Stopped, nobody rechecks Travel: the chain ends there and Plan is an ordinary recheck.
         self.edit(person_review.law_path(v), person_review.DECLARATION, "Stopped")
         stopped, = jobs()
@@ -506,7 +534,7 @@ class ProxyTests(unittest.TestCase):
         def worker(vault, command, text, env, cwd, timeout, directory):
             self.env.update({k: val for k, val in env.items() if k.startswith("OSK_")})
             self.start("--tools-only")
-            for name in ("사용자상-law", "Plan", "Travel", "Memo"):
+            for name in ("User Profile-law", "Plan", "Travel", "Memo"):
                 self.call("read_node", name=name)
             # corrected in one call and closed in the next: the session remembers that it was one correction
             self.assertTrue(self.call("update_node", name="Plan", old_text="bus", new_text="night bus")["ok"])

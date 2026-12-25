@@ -682,7 +682,7 @@ class ForkCases:
         base_tests.GrowthTests().check_case('''
             from osk import integration, scope_memory, conversation_capture, conversation_cite, conversation_review, conversation_state
             from unittest.mock import patch
-            install_v7()
+            stop_profile()
             node('Unrelated Domain candidate')
             node('Other Scope claim', scope='W2')
             long_hub(); long_hub('W2')        # 두 scope 모두 정리 검토의 신호가 있다 — 자기 scope만 실린다

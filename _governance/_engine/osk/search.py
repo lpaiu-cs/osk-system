@@ -60,6 +60,7 @@ class Searcher:
         self.idx = idx or graph.Index(vault)
         self._review = review
         self._person_search = person_notes is not None
+        self._profiles = tuple(f"{vault.person}/{name}/" for name in person_review.PROFILES)
         self._mem_paths: list | None = None
         self._mem_ready = False
         self.tokens: list = []
@@ -158,14 +159,13 @@ class Searcher:
         if dense:
             titles = search_vectors.combine(titles, dense, len(titles) + len(dense))
         personal = self.vault.person + "/"
-        profile = personal + person_review.PROFILE + "/"
         exact = query.strip().casefold()
         allow_hypothesis = not self._review
         have_work = False
         page = []
         for title in titles:
             path = path_of(title)
-            if path.startswith(profile):
+            if path.startswith(self._profiles):
                 if not allow_hypothesis:
                     continue
                 allow_hypothesis = False
@@ -266,9 +266,8 @@ class Searcher:
         else:
             rows = self._work_search_memory(query, k, local)
         if not self._person_search:
-            prefix = f"{self.vault.person}/{person_review.PROFILE}/"
             for hit in rows:
-                if hit["path"].startswith(prefix):
+                if hit["path"].startswith(self._profiles):
                     hit["hypothesis"] = True
         return rows
 

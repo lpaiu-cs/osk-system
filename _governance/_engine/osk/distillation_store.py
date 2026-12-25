@@ -330,7 +330,7 @@ def resolve_source(vault: Vault, ref: str, idx, records: raw.Records | None = No
         return source
     p = nodefile.live_locate(vault, value, idx)
     if p is None or not p.is_file() or not (
-            placement.space_of(vault, p)[0] in ("scope", "domain") or person_review.profile_note(vault, p)):
+            placement.space_of(vault, p)[0] in ("scope", "domain") or person_review.person_note(vault, p)):
         raise WriteError(
             "source must identify a Scope or Domain node or a specific raw round. Check the node title or "
             "ID. For a conversation turn, call cite_round first.")
@@ -430,7 +430,8 @@ def has_domain_raw_violation(vault: Vault, target_path: Path, sources: list[dict
 
 
 def profile_violation(vault: Vault, target: Path, sources: list[dict], key: str) -> bool:
-    """Only synthesis and organization can cite profile notes, within the active profile."""
+    """Only synthesis and organization can cite Person notes, and only within the active profile.
+    They can also cite project notes."""
     # A conversation spanning installation or restart still needs all its turns for Scope.
     # Reuse the native turn identity already resolved from each citation.
     review = os.environ.get(person_review.ENV, "")
@@ -440,14 +441,11 @@ def profile_violation(vault: Vault, target: Path, sources: list[dict], key: str)
         if any(not matches_review_turn(vault, s, allowed) for s in sources):
             return True
     if key.startswith(person_review.ORGANIZATION):
-        # A split can carry both original rounds and existing profile-note sources.
-        return (not person_review.profile_note(vault, target) or not person_review.active_profile(vault)
-                or any(s.get("id") and Path(s["path"]).parts[0] != vault.person for s in sources))
-    synthesis = key.startswith(person_review.SYNTHESIS)
-    count = sum(1 for s in sources if s.get("id") and Path(s["path"]).parts[0] == vault.person)
-    if not synthesis and not count:
-        return False
-    return not (synthesis and count and count == len(sources)
+        # A split can carry the original rounds and any note the interpretation was built on.
+        return not person_review.profile_note(vault, target) or not person_review.active_profile(vault)
+    if not key.startswith(person_review.SYNTHESIS):
+        return any(s.get("id") and Path(s["path"]).parts[0] == vault.person for s in sources)
+    return not (sources and all(s.get("id") for s in sources)
                 and person_review.profile_note(vault, target) and person_review.active_law(vault))
 
 
