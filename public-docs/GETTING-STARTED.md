@@ -57,7 +57,7 @@ this device. Other warnings and your saved conversations are unaffected.
 
 - **A vault you own.** It is a Git repository of plain Markdown files. You can
   read it in any editor or explore it as a graph in Obsidian.
-- **An MCP server with 13 tools.** Your agents use them to search, read and write
+- **An MCP server with 14 tools.** Your agents use them to search, read and write
   knowledge *nodes*. The engine validates every write.
 - **Hooks for Claude Code and Codex** (Kiro, OpenCode and Antigravity too). They do three things:
   - give each new session its project's memory;

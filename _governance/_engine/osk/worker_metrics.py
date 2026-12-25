@@ -15,7 +15,8 @@ from .vault import Vault
 
 _MCP_TOOLS = frozenset({
     "overview", "search", "read_node", "run_validators", "create_node", "update_node",
-    "rename_node", "move_nodes", "move_cluster", "record_candidate", "cite_round", "read_cited", "scope_memory",
+    "rename_node", "move_nodes", "move_cluster", "delete_node", "record_candidate", "cite_round", "read_cited",
+    "scope_memory",
 })
 
 _INT_KEYS = (

@@ -141,6 +141,14 @@ def checkpoint_moves(vault: Vault, idx) -> None:
     _save(vault, state)
 
 
+def forget_node(vault: Vault, node_id: str) -> None:
+    """Caller holds the mutation lock. A deleted node is not a lost one (`_lost`)."""
+    state = load_state(vault)
+    for prior in state["plans"].values():
+        prior["nodes"] = [n for n in prior["nodes"] if n["id"] != node_id]
+    _save(vault, state)
+
+
 def _index(vault: Vault):
     idx = graph.Index(vault)
     if idx.scan_errors or idx.broken or idx.dup_ids or idx.dup_stems:

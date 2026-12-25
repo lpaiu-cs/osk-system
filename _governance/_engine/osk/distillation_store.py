@@ -60,6 +60,14 @@ def iter_jobs(vault: Vault):
         yield path, job
 
 
+def close_target(vault: Vault, node_id: str) -> None:
+    """사용자가 잊으라고 한 노드를 쓰던 저널을 끝낸다. 지우지 않고 표시만 남긴다 — 저널이 없으면 같은 요청이
+    되풀이될 때 새 작업으로 보고 잊은 노드를 다시 만든다."""
+    for _path, job in iter_jobs(vault):
+        if isinstance(job.get("target"), dict) and job["target"].get("id") == node_id:
+            save(vault, {**job, "deleted": True})
+
+
 def _carry_target(target: dict, old_hash: str, new_hash: str, repl: dict[str, str | list[str]],
                   *, main_repl: dict[str, str | list[str]] | None = None,
                   main_prose_hash_pair: tuple[str, str] | None = None) -> bool:

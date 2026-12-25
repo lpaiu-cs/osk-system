@@ -185,6 +185,16 @@ def _check_target_binding(p: Path, body: str, target: dict) -> None:
         raise write.WriteError("target bytes changed; pending")
 
 
+def _deleted(vault: Vault, job: dict, idx) -> bool:
+    """사용자가 삭제한 대상인가. 반려했거나 휴지통에서 도로 옮겨 다시 있는 노드는 아니다."""
+    return bool(job.get("deleted")) and nodefile.live_locate(vault, job["target"]["id"], idx) is None
+
+
+def _check_not_deleted(vault: Vault, job: dict, idx) -> None:
+    if _deleted(vault, job, idx):
+        raise write.WriteError("the user asked to forget this node and it was deleted; do not write it again")
+
+
 def _retained_target(vault: Vault, target: dict, idx) -> Path:
     p = nodefile.live_locate(vault, target["id"], idx)
     if p is None or not p.is_file():
@@ -400,6 +410,7 @@ def _verify(vault: Vault, job: dict, idx=None, *, require_provenance: bool = Tru
     try:
         idx = graph.Index(vault) if idx is None else idx
         nodefile.require_complete(idx)
+        _check_not_deleted(vault, job, idx)
         _check_sources(vault, job, idx, records=records)
         p = _retained_target(vault, job["target"], idx)
         if distillation_store.has_domain_raw_violation(vault, p, job["sources"]):
@@ -1040,6 +1051,8 @@ def _execute(vault: Vault, operation: str, distill: dict, request: dict, *,
             _check_provenance_not_blocked(vault, job)
         idx = graph.Index(vault)
         nodefile.require_complete(idx)
+        if job:
+            _check_not_deleted(vault, job, idx)
         if job and _verify(vault, job).get("preservation", {}).get("status") == "complete":
             result = _completed_before(vault, job, idx)
             result["distillation"] = _brief(result["distillation"])
@@ -1069,9 +1082,9 @@ carry_date_fix = distillation_store.carry_date_fix
 
 def _job_in_flight(vault: Vault, job: dict, idx) -> str | None:
     """이 증류 저널이 아직 진행 중(미완료·재개 대기)이면 사유를 돌려준다. 완료되었거나 이후
-    일반 편집으로 내용이 진전된 과거 영수증이면 None이다."""
+    일반 편집으로 내용이 진전된 과거 영수증, 대상을 잊기로 해 끝낸 저널이면 None이다."""
     target = job.get("target")
-    if not isinstance(target, dict) or not target.get("path"):
+    if not isinstance(target, dict) or not target.get("path") or _deleted(vault, job, idx):
         return None
     records = idx.records()
     receipt = _verify(vault, job, idx, records=records)

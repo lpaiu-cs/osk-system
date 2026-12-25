@@ -7,7 +7,7 @@
 - 동명 노드 복구용 숨김 `id` 안내·해석 및 모호한 평문 `[[옛 제목]]` 보존
 - 허브(최상위·하위 `move_cluster` 안내)·통치·계약외필드·금지 제목 거부, 남은 pin 기록 무시
 - 미완료 `distillation` 거부, 완료 영수증 승계, 중단 복구 저널 재시도 수렴
-- MCP 표준 nullable 압축(`SCHEMA_BUDGET = 8000` 내 13도구), 인자 별칭·숨김 `session`, CLI `osk rename`
+- MCP 표준 nullable 압축(`SCHEMA_BUDGET = 8000` 내 14도구), 인자 별칭·숨김 `session`, CLI `osk rename`
 """
 from __future__ import annotations
 
@@ -69,7 +69,7 @@ def _setup_vault() -> None:
     (ROOT / "_governance/Mechanism.md").write_text(
         _node("260801-mech-0005", "외부 표면 규범",
               "## §6-2 외부 표면\n\n```\noverview search read_node run_validators "
-              "create_node update_node rename_node move_nodes move_cluster record_candidate "
+              "create_node update_node rename_node move_nodes move_cluster delete_node record_candidate "
               "cite_round read_cited scope_memory\n```"),
         encoding="utf-8")
 
@@ -310,13 +310,13 @@ def test_hub_governance_and_title_refusals() -> None:
 
 def test_mcp_surface_compression_aliases_and_cli() -> None:
     errs = validate.surface_lint(VAULT, mcp_server.published_tools)
-    check("13도구 표면 린트 통과 및 SCHEMA_BUDGET=8000 유지",
+    check("14도구 표면 린트 통과 및 SCHEMA_BUDGET=8000 유지",
           not errs and validate.SCHEMA_BUDGET == 8000
           and validate._last_surface_cost["total"] <= 8000,
           (errs, validate._last_surface_cost))
     tools = {t["name"]: t for t in mcp_server.published_tools()}
-    check("MCP 도구 13개 · rename_node 등록 · update_node에 new_title 없음",
-          len(tools) == 13 and "rename_node" in tools
+    check("MCP 도구 14개 · rename_node 등록 · update_node에 new_title 없음",
+          len(tools) == 14 and "rename_node" in tools
           and "new_title" not in tools["update_node"]["inputSchema"]["properties"])
     rn_props = tools["rename_node"]["inputSchema"]["properties"]
     check("rename_node 스키마에 old_title·new_title만 노출(session·id 비노출)",

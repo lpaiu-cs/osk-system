@@ -16,7 +16,7 @@ MCP_NAME = "osk-system"
 OSK_MCP_TOOLS = frozenset({
     "search", "search_person", "read_node", "read_cited", "overview", "run_validators",
     "create_node", "update_node", "rename_node", "move_nodes", "move_cluster",
-    "record_candidate", "cite_round", "scope_memory",
+    "delete_node", "record_candidate", "cite_round", "scope_memory",
 })
 _EAGER_TOOLS = frozenset(
     {f"mcp_{MCP_NAME.replace('-', '_')}_{t}" for t in OSK_MCP_TOOLS}

@@ -1,4 +1,4 @@
-"""osk.node_moves — 노드와 군집의 이동, 경유 노드의 폐기.
+"""osk.node_moves — 노드와 군집의 이동, 노드의 삭제와 경유 노드의 폐기.
 
 이동은 파일의 자리만 바꾼다 — id와 본문은 그대로다. 계획을 세워 한꺼번에 옮기고, 보호영역의 이동
 기록과 허브의 Link를 함께 맞춘다. `write`와 같은 전역 변경 잠금 안에서 돈다."""
@@ -12,10 +12,13 @@ from pathlib import Path
 from .core import (ID_RE, local_lock_path, now_kst, posix_rel, resolve_in_root,
                    sha256_bytes, sha256_file)
 from . import (approvals, cluster_gate, contract, distillation, distillation_store, evidence, graph,
-               hub_wiring, node_checks, nodefile, provenance, rechecks, scope_memory, placement)
+               hub_wiring, node_checks, nodefile, organization, provenance, rechecks, scope_memory, placement)
 from .errors import WriteError
 from .naming import Listing, name_collision, portable_name_key, title_errors
 from .vault import Vault
+
+
+TRASH = ".trash/osk"        # 삭제한 노드의 자리 — Obsidian의 vault 휴지통 안이다
 
 
 def _plan_move(vault: Vault, name: str, dest_dir: Path, dest_space: str, idx):
@@ -218,7 +221,6 @@ def move_nodes(vault: Vault, names: list[str], dest_space: str, *,
         crossed = sorted(p.stem for p, _t, _n in plans
                          if p.relative_to(vault.root).parts[:2] != dtop)
         out = []
-        from . import organization
         move_key = organization.record_move(vault, plans, stale, idx)
         for path, target, n in plans:
             before = sha256_file(path)
@@ -672,6 +674,103 @@ def move_cluster(vault: Vault, name: str, dest_parent: str | None = None,
                 "hub_links": settled}
 
 
+def _references_to(vault: Vault, path: Path, idx) -> tuple[list[Path], list[str]]:
+    """그 노드를 가리키는 노드(Link·Predicate Edge)와, 제목이나 id를 적은 scope 기억."""
+    name, nid = path.stem, idx.node(path).id
+    inbound = []
+    for p in idx.mentioning([name, nid]):
+        if p == path:
+            continue
+        try:
+            n = idx.node(p)
+        except (OSError, ValueError):
+            continue          # 판독되지 않는 파일은 참조를 말하지 않는다
+        if hub_wiring.references_to(n, path, idx):
+            inbound.append(p)
+    memory = sorted(f.stem for f in scope_memory.sm_dir(vault).glob("*.md")
+                    if any(k in f.read_text(encoding="utf-8", errors="replace")
+                           for k in (name, nid)))
+    return sorted(inbound, key=lambda p: p.stem), memory
+
+
+def _to_trash(vault: Vault, path: Path) -> Path:
+    """노드를 vault의 휴지통으로 옮긴다. 되돌리려면 그 파일을 도로 옮긴다. 휴지통은 스스로를 git에서 뺀다 —
+    `.gitignore`를 고쳐 쓴 vault에서도 삭제한 글이 동기화에 실리지 않는다."""
+    folder = vault.root / TRASH
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / ".gitignore").write_text("*\n", encoding="utf-8")
+    target, n = folder / path.name, 2
+    while target.exists():
+        target, n = folder / f"{path.stem} ({n}){path.suffix}", n + 1
+    os.replace(path, target)
+    return target
+
+
+def delete_node(vault: Vault, name: str, expect_hash: str, *, _seen: dict | None = None,
+                 _pre_check=None) -> dict:
+    """사용자가 삭제를 요청한 노드 하나를 휴지통으로 옮긴다(Mechanism §6-2 3항).
+
+    읽은 판의 해시(`expect_hash`)가 지금 판과 같을 때만 옮긴다. 그 노드의 허브에서 목록 줄은 함께 빼고, 다른
+    노드나 scope 기억이 아직 가리키면 아무것도 바꾸지 않는다 — 가리키는 문장에도 지울 값이 적혀 있을 수 있어
+    부른 쪽이 읽고 고쳐야 한다. 인용한 대화 라운드(`_cited/`)는 다른 근거와 함께 쓰이므로 남는다."""
+    with nodefile.mutation(vault):
+        idx = graph.Index(vault)
+        nodefile.require_complete(idx)
+        if _pre_check:
+            _pre_check(idx, [name])
+        path = nodefile.live_locate(vault, name, idx)
+        if path is None or not path.is_file():
+            raise WriteError(f"Node not found: {name} — nothing was deleted")
+        kind = placement.space_of(vault, path)
+        cluster_gate.reject_governance(kind)
+        if kind[0] not in ("scope", "domain", "person"):
+            raise WriteError(f"`{path.stem}` is not a Scope, Domain or Person node — nothing was deleted")
+        if placement.is_hub(path):
+            raise WriteError(f"`{path.stem}` is the hub of its cluster — nothing was deleted. No tool deletes a "
+                             "cluster. Remove a statement from the hub with `update_node`, or delete the "
+                             "cluster's nodes one by one.")
+        data = path.read_bytes()
+        if sha256_bytes(data) != expect_hash:
+            raise WriteError(f"`{path.stem}` is not the version you read — nothing was deleted. Read it again "
+                             "with `read_node` and pass its hash as expect_hash.")
+        try:
+            n = contract.parse_bytes(path, data)
+        except ValueError as e:
+            raise WriteError(f"Corrupt node — inspect it manually before proceeding: {name} ({e})")
+        # 이 노드를 쓰던 작업은 아래에서 끝낸다. 이 노드를 근거로 쓰는 다른 작업만 먼저 마쳐야 한다.
+        _check_pending_distillations(vault, {n.id}, idx, "deletion", roles=("source",))
+        hub = placement.hub_file(path.parent)
+        inbound, memory = _references_to(vault, path, idx)
+        blocking = [f"node `{p.stem}`" for p in inbound if hub is None or not graph.same_file(p, hub)]
+        blocking += [f"scope memory `{m}` (edit it with `scope_memory`)" for m in memory]
+        hub_before = hub.read_bytes() if hub is not None else None
+        if not blocking and hub is not None:
+            blocking = [f"hub `{hub.stem}`: {text}" for text in hub_wiring.unlist(vault, hub, path, idx, seen=_seen)]
+        if blocking:
+            said = ("Nothing was deleted — these places still refer to the node. Remove what the user wants "
+                    "forgotten from each of them, then retry.")
+            raise WriteError(said, [said, *blocking])       # MCP 응답은 위반 목록만 싣는다
+        try:
+            trash = _to_trash(vault, path)
+            distillation_store.close_target(vault, n.id)
+            organization.forget_node(vault, n.id)
+        except Exception:
+            # 노드와 허브를 되돌린다. 저널의 표시는 노드가 있으면 뜻이 없다(`distillation._deleted`).
+            if not path.exists():
+                os.replace(trash, path)
+            if hub is not None:
+                nodefile.write_file(hub, hub_before)
+            raise
+        if _seen is not None:
+            _seen.pop(n.id, None)
+        kept = "The node is now in the trash at `trash`, on this device only"
+        if evidence.coordinates(n.body):
+            kept += ", and the conversation turns it cited stay in _cited"
+        return {"ok": True, "deleted": {"title": path.stem, "id": n.id, "path": posix_rel(path, vault.root)},
+                "unlisted_from": hub.stem if hub in inbound else None, "trash": posix_rel(trash, vault.root),
+                "kept": f"{kept}. Tell the user."}
+
+
 def discard_transit(vault: Vault, title: str, confirm: str | None = None) -> dict:
     """경유 노드의 폐기 — Workbench 계약 §3의 통합·폐기 출구를 실행한다.
 
@@ -692,26 +791,10 @@ def discard_transit(vault: Vault, title: str, confirm: str | None = None) -> dic
         path = hit[0]
         # 입력이 id·경로여도 실제 제목과 id로 찾는다 — 참조와 기억은 그 둘로 적힌다
         name, nid = path.stem, idx.node(path).id
-        inbound = []
-        for p in idx.mentioning([name, nid]):
-            if p == path:
-                continue
-            try:
-                n = idx.node(p)
-            except (OSError, ValueError):
-                continue          # 판독되지 않는 파일은 참조를 말하지 않는다
-            # 그래프와 같은 해석(`Index.locate` — 제목·id·경로, 제목 속 `.md` 포함)으로 대조한다
-            for _relation, text in n.references():
-                found = idx.locate(text.split("#", 1)[0].strip())
-                if found and graph.same_file(found[0], path):
-                    inbound.append(p.stem)
-                    break
-        memory = sorted(f.stem for f in scope_memory.sm_dir(vault).glob("*.md")
-                        if any(k in f.read_text(encoding="utf-8", errors="replace")
-                               for k in (name, nid)))
+        inbound, memory = _references_to(vault, path, idx)
         where = []
         if inbound:
-            where.append("node " + ", ".join(sorted(inbound)))
+            where.append("node " + ", ".join(p.stem for p in inbound))
         if memory:
             where.append("scope memory " + ", ".join(memory))
         if where:
@@ -870,12 +953,12 @@ def _check_rename_source(vault: Vault, path: Path, n: contract.Node, idx) -> Non
             [f"Field not defined in the contract: {k}" for k in extra])
 
 
-def _check_pending_distillations(vault: Vault, node_ids: set[str], idx) -> None:
-    pending = distillation.pending_for_nodes(vault, node_ids, idx)
+def _check_pending_distillations(vault: Vault, node_ids: set[str], idx, change: str = "rename", *,
+                                 roles: tuple[str, ...] = ("target", "hub", "source")) -> None:
+    pending = [p for p in distillation.pending_for_nodes(vault, node_ids, idx) if p["role"] in roles]
     if pending:
         raise WriteError(
-            "A node affected by this rename has a pending distillation job — finish the distillation before "
-            "renaming",
+            f"A node affected by this {change} has a pending distillation job — finish the distillation first",
             [f"Job `{p['key']}` (node `{p['node']}`, {p['role']}): {p['reason']} — complete it by passing `distill={{resume: '"
              f"{p['key']}'}}` to `update_node` or by retrying the original request"
              for p in pending])

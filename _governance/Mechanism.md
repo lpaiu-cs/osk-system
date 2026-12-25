@@ -693,6 +693,11 @@ derived-from: ["[[2026-07-28-space-structure-deliberation-record]]", "[[2026-12-
    참조와 그 노드로 들어오는 참조를 이동 후의 소속으로 검증하고, 이동이 새로
    만드는 위반이 있으면 아무것도 옮기지 않는다 — 이미 있던 위반과, 이동 뒤
    허브 배선으로 닫는 출발지 허브의 Link는 세지 않는다.
+   노드 삭제 도구는 사용자가 삭제를 요청한 노드에만 쓴다. 허브와 통치 문서는
+   삭제하지 않는다. 읽은 뒤 내용이 바뀐 노드는 다시 읽고, 다른 노드가 가리키는
+   노드는 그 참조를 먼저 정리한 뒤 삭제한다. 삭제할 때는 허브의 목록 줄도 함께
+   뺀다. 삭제한 노드는 `.trash/osk/`에 둔다. 인용한 대화 라운드의 보존은 시행령
+   §2를 따른다.
 4. 노드의 내용을 통째로 바꾸는 요청은 호출자가 **읽은 상태의 해시**를 함께
    보내야 한다. 해시는 관측의 증거다 — 보지 않은 상태를 덮는 일이 없게
    한다. 부분 변경에는 요구하지 않는다.
@@ -768,7 +773,7 @@ derived-from: ["[[2026-07-28-space-structure-deliberation-record]]", "[[2026-12-
 7. 표면에 노출된 도구의 목록은 다음과 같다. 이 목록의 개정으로 표면을
    변경하며, 목록과 구현이 어긋나면 검증기가 이를 적발한다.
    ```
-   overview search read_node run_validators create_node update_node rename_node move_nodes move_cluster record_candidate cite_round read_cited scope_memory
+   overview search read_node run_validators create_node update_node rename_node move_nodes move_cluster delete_node record_candidate cite_round read_cited scope_memory
    ```
    활성 율령에 따라 사용자상을 함께 살피는 단독 대화 검토, 사용자 종합 검토,
    사용자상 조직 검토에만 `search_person`을 추가한다. 검토자는 해당 율령을

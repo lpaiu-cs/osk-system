@@ -281,9 +281,11 @@ def _prune_titles(s):
     스키마 노드에서만 벗기고 properties의 키는 건드리지 않는다."""
     if not isinstance(s, dict):
         return s
-    # Null defaults repeat optional/nullable fields; keep useful numeric defaults.
+    # Null defaults repeat optional/nullable fields, and `additionalProperties: true` repeats the
+    # JSON Schema default; keep useful numeric defaults.
     out = {k: v for k, v in s.items()
-           if k != "title" and not (k == "default" and v is None)}
+           if k != "title" and not (k == "default" and v is None)
+           and not (k == "additionalProperties" and v is True)}
     if "properties" in out and isinstance(out["properties"], dict):
         out["properties"] = {k: _prune_titles(v)
                              for k, v in out["properties"].items()}
@@ -910,6 +912,15 @@ def move_cluster(
     """Move/rename subcluster and hub by name or ID. Set dest_parent and/or new_name. Top level excluded.
     Renames update backlinks. Moves: hub_links as in move_nodes."""
     return _guard(node_moves.move_cluster, _vault(), name, dest_parent, new_name, _seen=_SEEN,
+                  _pre_check=_check_review_move)
+
+
+@mcp.tool()
+def delete_node(name: Annotated[str, Field(validation_alias=AliasChoices("name", "id"))],
+                 expect_hash: str,
+                 session: SkipJsonSchema[str | None] = None) -> dict:
+    """Delete node name when the user asks to forget it. expect_hash=read_node hash. Part of a node: update_node."""
+    return _guard(node_moves.delete_node, _vault(), name, expect_hash, _seen=_SEEN,
                   _pre_check=_check_review_move)
 
 

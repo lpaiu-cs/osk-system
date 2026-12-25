@@ -45,7 +45,7 @@ class ProxyTests(unittest.TestCase):
         self.assertIn(old, data)
         path.write_text(data.replace(old, new, 1), encoding="utf-8")
 
-    def start(self, *args, expected_tools=13):
+    def start(self, *args, expected_tools=14):
         # -S denies all installed packages to the supervisor, not the worker.
         self.proc = subprocess.Popen([sys.executable, "-B", "-I", "-S", str(self.server), *args],
                                      env=self.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -67,7 +67,7 @@ class ProxyTests(unittest.TestCase):
         self.assertEqual(self.receive()["id"], "early")
         tools = self.request("tools/list")["result"]["tools"]
         self.assertEqual(len(tools), expected_tools)
-        if expected_tools == 14:
+        if expected_tools == 15:
             shutil.copyfile(ENGINE.parent / "Mechanism.md", self.root / "_governance/Mechanism.md")
             public = [{k: t[k] for k in ("name", "description", "inputSchema")} for t in tools]
             self.assertFalse(validate.surface_lint(self.vault, lambda: public, person_tool=True))
@@ -168,7 +168,7 @@ class ProxyTests(unittest.TestCase):
         source = fixture("Trips/Hotel", "p004", "Hotel choice", main + "\n\n" + tail)
         key = person_review.SYNTHESIS + "test"
         self.env.update(OSK_GROWTH_WORKER="1", OSK_PERSON_REVIEW=key)
-        self.start("--tools-only", expected_tools=14)
+        self.start("--tools-only", expected_tools=15)
         law = self.call("read_node", name="사용자상-law")
         contents = law["person_brief"]["contents"]
         self.assertEqual(contents["count"], 1)
@@ -237,7 +237,7 @@ class ProxyTests(unittest.TestCase):
         unit = next(u for u in job["review_units"] if u["view"].startswith("0:"))
         key = person_review.job_key(v, {"organization_jobs": [job]})
         self.env.update(OSK_GROWTH_WORKER="1", OSK_PERSON_REVIEW=key)
-        self.start("--tools-only", expected_tools=14)
+        self.start("--tools-only", expected_tools=15)
         self.call("read_node", name="사용자상-law")
         read = self.call("read_node", name=unit["id"], view=unit["view"])
         self.assertEqual(read["view_hash"], unit["expect_view_hash"])
@@ -298,7 +298,7 @@ class ProxyTests(unittest.TestCase):
             (v.root / space).mkdir(parents=True, exist_ok=True)
             write.create_node(v, title, title, body, "agent", space=space)
         self.env.update(OSK_GROWTH_WORKER="1", OSK_PERSON_REVIEW=person_review.ORGANIZATION + "trips")
-        self.start("--tools-only", expected_tools=14)
+        self.start("--tools-only", expected_tools=15)
         self.assertFalse(self.call("rename_node", old_title="Train", new_title="Transit")["ok"])
         law = self.call("read_node", name="사용자상-law")
         self.assertFalse(self.call("move_nodes", names=["Train"], dest_space=diary)["ok"])
@@ -360,7 +360,7 @@ class ProxyTests(unittest.TestCase):
         self.assertNotIn("search_person", growth.prompt(self.vault, mixed))
         self.env.update(OSK_GROWTH_WORKER="1", OSK_PERSON_REVIEW=person_review.job_key(self.vault, plan),
                         OSK_PERSON_REFS=json.dumps(dict.fromkeys(job["pending_refs"])))
-        self.start("--tools-only", expected_tools=14)
+        self.start("--tools-only", expected_tools=15)
         def search(name):
             return self.request("tools/call", {"name": name, "arguments": {"query": "recheck"}})["result"]
 

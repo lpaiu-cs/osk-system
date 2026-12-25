@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 from regression.support import check, ENGINE, MINI, node_text, rmtree_force, ROOT, skip, _unhang, VAULT, _vault_at, _w
-from osk import cli, validate, contract, write, publish  # noqa: E402
+from osk import cli, core, validate, contract, write, publish  # noqa: E402
 
 
 # ── 12. validate.run은 전역을 오염시키지 않는다 ─────────────────────────
@@ -204,6 +204,8 @@ def test_surface_smoke():
             node_text(f"260802-zzzz-rg{nm[-1]}1", f"{nm} 허브"), encoding="utf-8")
     node = ROOT / "00_Scope/W1/regr-smoke.md"
     node.write_text(node_text("260802-zzzz-rg60", "스모크"), encoding="utf-8")
+    gone = ROOT / "00_Scope/W1/regr-smoke-gone.md"
+    gone.write_text(node_text("260802-zzzz-rg61", "지울 노드"), encoding="utf-8")
     # cite_round은 추적 중인 대화의 원본 턴을 인용한다 — 대화 하나를 추적해 둔다.
     from osk import conversation_capture
     talk = Path(tempfile.mkdtemp(prefix="osk-regr-talk-")) / "regr-smoke-talk.jsonl"
@@ -226,6 +228,7 @@ def test_surface_smoke():
         "rename_node": lambda: M.rename_node("regr-smoke2", "regr-smoke2-rn"),
         "move_nodes": lambda: M.move_nodes(["regr-smoke2-rn"], "00_Scope/WSmoke"),
         "move_cluster": lambda: M.move_cluster("WSmoke2", "00_Scope/W1/WSmoke3"),
+        "delete_node": lambda: M.delete_node("regr-smoke-gone", core.sha256_file(gone)),
         "record_candidate": lambda: M.record_candidate(
             "duplication", ["regr-smoke", "regr-smoke2-rn"], "스모크"),
         "cite_round": lambda: M.cite_round("claude/regr-smoke-talk", quote="질문"),
