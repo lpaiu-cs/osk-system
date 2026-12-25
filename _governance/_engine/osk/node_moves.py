@@ -18,6 +18,9 @@ from .naming import Listing, name_collision, portable_name_key, title_errors
 from .vault import Vault
 
 
+TRASH = ".trash/osk"        # 삭제한 노드의 자리 — Obsidian의 vault 휴지통 안이다
+
+
 def _plan_move(vault: Vault, name: str, dest_dir: Path, dest_space: str, idx):
     """이동 하나의 **검사만** 수행하고 (원본, 목표, 노드)를 낸다 — 아무것도
     쓰지 않는다.
@@ -694,21 +697,25 @@ def _references_to(vault: Vault, path: Path, idx) -> tuple[list[Path], list[str]
     return sorted(inbound, key=lambda p: p.stem), memory
 
 
-def _keep_copy(vault: Vault, data: bytes) -> Path:
-    """지우기 전 판을 이 기기에 남긴다 — 동기화 전의 판은 vault git 이력에 없을 수 있다. 사본 이름은 그 판의
-    해시다 — frontmatter의 id는 검증 전 값이라 경로 문자가 들어 있으면 vault 밖을 가리키고, 같은 id의 다른
-    판(다른 worktree, 다시 만든 노드)은 앞 사본을 덮는다(#138 리뷰 P1)."""
-    copy = local_lock_path(f"osk-discarded-{sha256_bytes(data).removeprefix('sha256:')}.md", vault.root)
-    nodefile.write_file(copy, data)
-    return copy
+def _to_trash(vault: Vault, path: Path) -> Path:
+    """노드를 vault의 휴지통으로 옮긴다. 되돌리려면 그 파일을 도로 옮긴다. 휴지통은 스스로를 git에서 뺀다 —
+    `.gitignore`를 고쳐 쓴 vault에서도 삭제한 글이 동기화에 실리지 않는다."""
+    folder = vault.root / TRASH
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / ".gitignore").write_text("*\n", encoding="utf-8")
+    target, n = folder / path.name, 2
+    while target.exists():
+        target, n = folder / f"{path.stem} ({n}){path.suffix}", n + 1
+    os.replace(path, target)
+    return target
 
 
 def delete_node(vault: Vault, name: str, expect_hash: str, *, _seen: dict | None = None,
                  _pre_check=None) -> dict:
-    """사용자가 잊으라고 한 노드 하나를 지운다(Mechanism §6-2 3항).
+    """사용자가 삭제를 요청한 노드 하나를 휴지통으로 옮긴다(Mechanism §6-2 3항).
 
-    읽은 판의 해시(`expect_hash`)가 지금 판과 같을 때만 지운다. 그 노드의 허브에서 목록 줄은 함께 빼고, 다른
-    노드나 scope 기억이 아직 가리키면 아무것도 지우지 않는다 — 가리키는 문장에도 잊을 값이 적혀 있을 수 있어
+    읽은 판의 해시(`expect_hash`)가 지금 판과 같을 때만 옮긴다. 그 노드의 허브에서 목록 줄은 함께 빼고, 다른
+    노드나 scope 기억이 아직 가리키면 아무것도 바꾸지 않는다 — 가리키는 문장에도 지울 값이 적혀 있을 수 있어
     부른 쪽이 읽고 고쳐야 한다. 인용한 대화 라운드(`_cited/`)는 다른 근거와 함께 쓰이므로 남는다."""
     with nodefile.mutation(vault):
         idx = graph.Index(vault)
@@ -746,17 +753,16 @@ def delete_node(vault: Vault, name: str, expect_hash: str, *, _seen: dict | None
             said = ("Nothing was deleted — these places still refer to the node. Remove what the user wants "
                     "forgotten from each of them, then retry.")
             raise WriteError(said, [said, *blocking])       # MCP 응답은 위반 목록만 싣는다
-        copy = _keep_copy(vault, data)
         distillation_store.close_target(vault, n.id)
-        path.unlink()
+        trash = _to_trash(vault, path)
         organization.forget_node(vault, n.id)
         if _seen is not None:
             _seen.pop(n.id, None)
-        kept = "This device keeps the deleted version at `copy`"
+        kept = "The node is now in the trash at `trash`, on this device only"
         if evidence.coordinates(n.body):
             kept += ", and the conversation turns it cited stay in _cited"
         return {"ok": True, "deleted": {"title": path.stem, "id": n.id, "path": posix_rel(path, vault.root)},
-                "unlisted_from": hub.stem if hub in inbound else None, "copy": str(copy),
+                "unlisted_from": hub.stem if hub in inbound else None, "trash": posix_rel(trash, vault.root),
                 "kept": f"{kept}. Tell the user."}
 
 
@@ -766,7 +772,8 @@ def discard_transit(vault: Vault, title: str, confirm: str | None = None) -> dic
     들어오는 참조(Link·Predicate Edge)가 남았거나 scope 기억이 그 노드를 가리키면
     거부한다 — 재배선·정정이 먼저다. `confirm` 없이 부르면 지울 판(해시)만 알린다.
     사용자에게 확인받은 그 해시로 다시 부를 때만 지운다 — 확인한 뒤 바뀐 판은 지우지
-    않는다. 새 대장은 두지 않는다. 지우기 전 판은 이 기기에 사본으로 남긴다."""
+    않는다. 새 대장은 두지 않는다. 지우기 전 판은 이 기기에 사본으로 남긴다 — 동기화
+    전의 판은 vault git 이력에 없을 수 있다."""
     with nodefile.mutation(vault):
         idx = graph.Index(vault)
         if not idx.complete:
@@ -797,7 +804,11 @@ def discard_transit(vault: Vault, title: str, confirm: str | None = None) -> dic
         if confirm != plan["hash"]:
             raise ValueError("The current version differs from the one the user confirmed — nothing was "
                              "discarded. Ask the user to confirm again.")
-        copy = _keep_copy(vault, path.read_bytes())
+        # 사본 이름은 확인받은 판의 해시다 — frontmatter의 id는 검증 전 값이라 경로 문자가
+        # 들어 있으면 vault 밖을 가리키고, 같은 id의 다른 판(다른 worktree, 다시 만든 노드)은
+        # 앞 사본을 덮는다(#138 리뷰 P1).
+        copy = local_lock_path(f"osk-discarded-{plan['hash'].removeprefix('sha256:')}.md", vault.root)
+        nodefile.write_file(copy, path.read_bytes())
         path.unlink()
         return {"ok": True, "discarded": plan, "copy": str(copy)}
 

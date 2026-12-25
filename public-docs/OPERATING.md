@@ -100,7 +100,7 @@ Run `python -m osk.cli --help` to see all layers and subcommands.
 - **Read:** `search`, `read_node`, `read_cited`, `overview`, `run_validators`
   - Start read-only memory questions with `search(session=...)`. Call `read_node` before applying rules/formats or quoting body details rather than relying on the 1-line `summary`.
   - Call `overview(session=...)` once before the first write in a session (or when you need `clusters`, `hub_tree`, `open_cases`, or folded hook sections via `include`).
-- **Write:** `create_node` (requires prior `search` in the session), `update_node` (`old_text`/`new_text` anchor edit preferred; full `body` requires `expect_hash`), `rename_node`, `move_nodes`, `move_cluster`, `delete_node` (deletes one node the user asked to forget and keeps a local copy)
+- **Write:** `create_node` (requires prior `search` in the session), `update_node` (`old_text`/`new_text` anchor edit preferred; full `body` requires `expect_hash`), `rename_node`, `move_nodes`, `move_cluster`, `delete_node` (moves one node the user asked to delete to `.trash/osk/`, which Git ignores; move the file back to restore it)
   - `drafter` is automatically trimmed and lowercased (e.g., `"GPT-5"` -> `"gpt-5"`); harness names like `"claude"` or `"codex"` are still rejected.
   - `distill.sources` accepts either full `round_ref` paths or unambiguous short `cite_round` coordinates (e.g., `"3cb03a1b#1"`).
   - Write validation collects all contract, topology, observation-line, and distillation violations in a single response (`violations`) so callers can fix everything in one retry.

@@ -1,6 +1,7 @@
 """잊으라고 한 노드의 삭제(MCP 도구 `delete_node`) 격리 시험 수트.
 
-- 읽은 판의 해시가 맞을 때만 지우고, 사본을 남기고, 허브의 목록 줄(설명이 딸린 줄 포함)을 함께 뺀다
+- 읽은 판의 해시가 맞을 때만 휴지통으로 옮기고, 허브의 목록 줄(설명이 딸린 줄 포함)을 함께 뺀다
+- 휴지통은 git·검색·검증이 보지 않고, 이름이 같은 앞선 것을 덮지 않는다
 - 다른 노드·scope 기억·허브의 문장이 가리키면 아무것도 지우지 않고 그 자리를 알린다
 - 노드를 쓰던 증류 작업은 지우기를 막지 않고 함께 끝난다 — 허브에 미완료로 남거나 잊은 노드를 되살리지 않는다
 - 허브·통치 문서·없는 노드 거부, 지운 노드를 조직 검토가 잃은 노드로 보지 않음, 검증기 통과
@@ -8,6 +9,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -61,17 +63,25 @@ def _refusal(name: str, expect_hash: str) -> write.WriteError:
     raise AssertionError(f"{name} was deleted")
 
 
-def test_deletes_the_node_its_listing_and_keeps_a_copy() -> None:
+def test_moves_the_node_to_the_trash_with_its_listing_gone() -> None:
+    kept = {}
     for line in ("- [[Monitoring]]", f"- [[Monitoring]] — 대시보드 {URL}"):
         _setup(f"{line}\n- [[Other]]", Monitoring=f"대시보드는 {URL}이다.", Other="다른 사실")
         data = (W1 / "Monitoring.md").read_bytes()
         r = mcp_server.delete_node("Monitoring", _hash("Monitoring"))
         assert r["ok"] and not (W1 / "Monitoring.md").exists(), r
-        assert Path(r["copy"]).read_bytes() == data
+        kept[r["trash"]] = data
         hub = (W1 / "W1.md").read_text(encoding="utf-8")
         assert "Monitoring" not in hub and URL not in hub and "- [[Other]]" in hub, hub
         assert r["unlisted_from"] == "W1" and "_cited" not in r["kept"], r
         assert "Monitoring" not in str(mcp_server.search("Monitoring 대시보드"))
+    # 이름이 같은 노드를 다시 지워도 앞의 것을 덮지 않는다
+    assert set(kept) == {".trash/osk/Monitoring.md", ".trash/osk/Monitoring (2).md"}, kept
+    assert all((ROOT / rel).read_bytes() == data for rel, data in kept.items())
+    trash = ROOT / ".trash"
+    subprocess.run(["git", "init", "-q", str(trash)], check=True)
+    seen = subprocess.run(["git", "-C", str(trash), "status", "--porcelain", "-uall"], check=True, capture_output=True, text=True).stdout
+    assert not seen, f"git sees the trash: {seen}"
 
 
 def test_refuses_a_version_the_caller_did_not_read() -> None:
