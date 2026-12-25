@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 from unittest import mock
 
-from integration_cases.support import claude_round, codex_round, codex_user_item, ENGINE, evidenced, ROOT, TMP, VAULT
+from integration_cases.support import claude_round, claude_row, codex_round, codex_user_item, ENGINE, evidenced, ROOT, TMP, VAULT
 from osk import (core, raw, transcripts, write, conversation_capture, conversation_cite,  # noqa: E402
                  conversation_review, conversation_state)  # noqa: E402
 
@@ -253,6 +253,36 @@ class CitationCases:
             self.assertNotIn(token, json.dumps(got, ensure_ascii=False))
             self.assertEqual(got["filtered"], ["github-token"])
             self.assertEqual(got["hash"], tracked)  # the original is what was tracked
+
+    def test_review_reads_the_whole_last_message_and_the_answers_picked_in_the_question_tool(self):
+        # #534: an answer is several paragraphs or rows, and a pick is recorded as a tool result.
+        text = lambda words, uid, mid, stop: claude_row(self.sid, "assistant", [{"type": "text", "text": words}], uid, stop, mid)
+        ask = claude_row(self.sid, "assistant", [{"type": "tool_use", "id": "q", "name": "AskUserQuestion", "input": {}}], "a2", "tool_use", "m1")
+        picked = {**claude_row(self.sid, "user", [{"type": "tool_result", "tool_use_id": "q", "content": "answered"}], "r1"),
+                  "toolUseResult": {"questions": [{"question": "Which way?"}], "answers": {"Which way?": "the\nsmall one"}}}
+        self.transcript([claude_row(self.sid, "user", "fix it", "u1"), text("Looking first.", "a1", "m1", "tool_use"), ask, picked,
+                         text("Fixed the cause.", "a3", "final", "end_turn"), text("Not tested on Linux.", "a4", "final", "end_turn")])
+        self.assertTrue(self.capture()["ok"])
+        step = lambda i, typ, words, **more: {"step_index": i, "source": "x", "type": typ, "status": "DONE", "content": words, **more}
+        questions = {"name": "ask_question", "args": {"questions": [{"question": "Which way?"}]}}
+        path = self.antigravity(self.sid, [
+            step(0, "USER_INPUT", "<USER_REQUEST>\nfix it\n</USER_REQUEST>"),
+            step(1, "PLANNER_RESPONSE", "Looking first.", tool_calls=[{"name": "view", "args": {}}, questions]),
+            step(2, "GENERIC", "file text"), step(3, "GENERIC", "Completed At: now\nA1: the small one"),
+            step(4, "PLANNER_RESPONSE", "Fixed the cause.\n\nNot tested on Linux. ")])
+        conversation_capture.capture(VAULT, "antigravity", self.sid, str(path), self.sid, "00_Scope/W1")
+        for harness in ("claude", "antigravity"):
+            s = conversation_state.load_state(VAULT, conversation_state.state_path(VAULT, harness, self.sid), harness, self.sid)
+            [turn] = s["rounds"]
+            [seen] = conversation_cite.read_turns(VAULT, [turn["ref"]])["turns"]
+            for words in ("fix it", "Picked in the question tool: Which way? → the small one", "Fixed the cause.", "Not tested on Linux."):
+                self.assertIn(words, seen["text"], harness)
+            self.assertNotIn("Looking first.", seen["text"], harness)
+            self.assertEqual(seen["omitted_events"].get("in_between"), 1, harness)
+            [full] = conversation_cite.read_turns(VAULT, [turn["ref"]], view="full")["turns"]
+            self.assertIn("Looking first.", full["text"], harness)
+            self.assertNotIn("Picked in the question tool", full["text"], harness)   # the original, as hashed
+            self.assertEqual((seen["hash"], full["hash"]), (turn["hash"], turn["hash"]), harness)
 
     def test_turn_hash_keeps_the_locators_a_user_writes(self):
         said = lambda target: {"id": "u1:m1", "user": f"retarget native:claude:{target}:turn-1", "agent": "done"}
