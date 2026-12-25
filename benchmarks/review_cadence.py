@@ -132,9 +132,11 @@ def _claude(lines, sid: str, closings: set[str]) -> Record:
             found.add(n, at, "stop")
         elif typ == "assistant":
             _claude_reply(found, n, at, row.get("message") or {}, asked, finals)
-        elif typ == "user" and uid and not row.get("isMeta") and not row.get("isCompactSummary"):
-            text = _text((row.get("message") or {}).get("content"))
+        elif typ == "user" and uid:
             found.opens[uid] = n, at
+            if row.get("isMeta") or row.get("isCompactSummary"):
+                continue       # 입력은 아니지만, 답이 이어지면 턴이 여기서 시작한다
+            text = _text((row.get("message") or {}).get("content"))
             found.add(n, at, "unfinished" if text.startswith("[Request interrupted") else
                       "command" if "<command-name>" in text else
                       "notice" if base.injected_only(text) else "input", uid)

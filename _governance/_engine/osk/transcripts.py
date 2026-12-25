@@ -813,6 +813,8 @@ class _ClaudeTurns:
         notice = self.mark and typ == "user" and not tool_result and self.injected_only(_words(content))
         at = _epoch(row)
         self.idle_or_resumed(uid, typ, tool_result, at)
+        if typ == "assistant" and not self.start:
+            self.woken()       # before the blocks: the reply's own tool calls belong to the turn it opens
         if isinstance(content, list):
             content = self.blocks(row, typ, uid, content, tool_result)
         if typ == "user" and not tool_result:
@@ -820,7 +822,7 @@ class _ClaudeTurns:
                 self.waker = uid, row.get("promptId")
                 return
             self.prompted(row, uid, content, notice)
-        elif self.start or typ == "assistant" and self.woken():
+        elif self.start:
             self.reply(line, typ, msg, content)
         if self.start:
             self.last = (uid, line, at)
@@ -884,12 +886,10 @@ class _ClaudeTurns:
         if not notice:
             self.users.append(_dump(content))
 
-    def woken(self) -> bool:
+    def woken(self) -> None:
         """사용자의 말 없이 시작된 응답 — 그것을 부른 행에서 턴을 연다. 부른 글은 사용자의 말이 아니다."""
-        if not self.wake or self.waker is None:
-            return False
-        (self.start, self.prompt), self.replied = self.waker, False
-        return True
+        if self.wake and self.waker is not None:
+            (self.start, self.prompt), self.replied = self.waker, False
 
     def reply(self, line: int, typ: str, msg: dict, content) -> None:
         """열린 턴의 응답이나 도구 결과."""

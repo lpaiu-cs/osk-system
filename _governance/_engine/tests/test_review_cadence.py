@@ -127,6 +127,18 @@ def test_summary(record: rc.Record) -> None:
           (2, 1, 1, 0, 0))
 
 
+def test_woken() -> None:
+    """프롬프트가 아닌 행이 부른 턴도 시작한 시각이 있다. 그 행은 사용자 입력이 아니고, 답이 없으면 턴도 아니다."""
+    at = "2026-12-01T00:{:02}:00Z".format
+    rows = [claude("user", "다른 세션의 말", "w1", isMeta=True, at=at(0)), {**reply("a1", "m1"), "timestamp": at(3)},
+            claude("user", "요약", "w2", isCompactSummary=True, at=at(10)), {**reply("a2", "m2"), "timestamp": at(12)},
+            claude("user", "답이 없는 말", "w3", isMeta=True, at=at(20))]
+    record = rc.READERS["claude"](lines(rows), "s", set())
+    check("부른 행은 입력이 아니다", kinds(record), [("final", "m1"), ("final", "m2")])
+    got = rc.summary(cursor("claude", ["w1:m1", "w2:m2"]), record)
+    check("부른 행에서 시작한 턴의 시간", [end - start for end, start, _final in got["turns"]], [180, 120])
+
+
 # ── 나머지 하네스 ─────────────────────────────────────────────────────────────
 
 def codex(typ, **payload):
@@ -431,7 +443,7 @@ def test_live() -> None:
 
 def main() -> int:
     test_summary(test_claude())
-    for test in (test_codex, test_antigravity, test_kiro, test_input_rules, test_replay,
+    for test in (test_woken, test_codex, test_antigravity, test_kiro, test_input_rules, test_replay,
                  test_compare_keeps_unreachable_chats_apart, test_loads, test_weigh, test_live):
         test()
     for line in BAD:

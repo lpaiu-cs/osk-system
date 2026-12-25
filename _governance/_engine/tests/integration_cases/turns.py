@@ -353,6 +353,9 @@ class TurnCases:
         turns = self.turns(rules=conversation_capture.turn_rules(s))
         self.assertEqual([t["user"] for t in turns[1:3]], ["", ""])
         self.assertIn("done for the other session", turns[1]["agent"])
+        # The first reply opens the turn, and its own tool call is part of it.
+        for part in ('"calls": 1', '"results": 1', '"tools": ["probe"]'):
+            self.assertIn(part, turns[1]["agent"])
         self.assertNotIn("another session's words", "".join(t["user"] + t["agent"] for t in turns))
         self.assertEqual(conversation_cite.cite(VAULT, f"claude/{self.sid}", turn="-2")["turn"], "user-1")
         # Every answer Stop counts now belongs to a turn.
