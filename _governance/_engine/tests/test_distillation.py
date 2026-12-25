@@ -2945,6 +2945,34 @@ def _child():
                                     for e in found["errors"]), found)
                 self.assertEqual(spy_rows.call_count, 1)
 
+            def test_moved_target_is_not_an_unwritten_job(self):
+                from osk import graph, node_moves
+                write.create_node(VAULT, "MovedTargetHub", "하위 허브", "- [[W1]]",
+                                  "fable-5", space="00_Scope/W1/MovedTargetHub")
+                src = write.create_node(VAULT, "MovedTargetSource", "출처", "처음 출처 본문.",
+                                        "fable-5", space="00_Scope/W1")
+                done = D.create_node(
+                    VAULT, {"key": "moved-target", "sources": [src["id"]], "hub": "W1"},
+                    title="MovedTarget", summary="증류", body="출처에서 증류한 문단.",
+                    drafter="fable-5", space="00_Scope/W1")
+                self.assertEqual(done["distillation"]["status"], "complete", done)
+                old_p = VAULT.root / done["path"]
+                old_bytes = old_p.read_bytes()
+                moved = node_moves.move_nodes(VAULT, [done["id"]], "00_Scope/W1/MovedTargetHub")
+                self.assertTrue(moved["ok"], moved)
+                self.assertFalse(old_p.exists())
+                write.update_node(VAULT, src["id"], old_text="처음 출처 본문.", new_text="나중에 고친 출처 본문.")
+
+                # 증류가 끝난 뒤 노드가 옮겨지고 출처가 바뀌었다 — 옛 경로가 비었어도 미완료가 아니다
+                for nid in (done["id"], src["id"]):
+                    self.assertEqual(D.pending_for_node(VAULT, nid, graph.Index(VAULT)), [])
+
+                # 대상이 어디에도 없으면 여전히 쓰기를 기다리는 작업이다
+                new_p = graph.Index(VAULT).by_id[done["id"]][0]
+                new_p.unlink()
+                self.assertTrue(D.pending_for_node(VAULT, src["id"], graph.Index(VAULT)))
+                new_p.write_bytes(old_bytes)
+
             def test_step2b_round2_prose_covered_repair_heading_and_dedup_guards(self):
                 from osk import (distillation_store as ds, evidence_migration as em,
                                  evidence_repair as er, graph, prose)
