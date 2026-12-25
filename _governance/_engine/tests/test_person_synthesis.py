@@ -107,7 +107,6 @@ class Defaults(unittest.TestCase):
 
     def test_corrected_profile_citation_survives_transcript_loss(self):
         v = self.v
-        core.ledger_append(update_state.journal_path(v), dict(kind="done", version="v7.0.0", at="2026-12-20T00:00:00Z"))
         path = v.root / "lunch.jsonl"
         rows = []
         for i, text in enumerate(("Stew", "Monday")):
@@ -142,7 +141,7 @@ class Defaults(unittest.TestCase):
         self.assertTrue(self.prepare(scope_jobs=[resumed]))
         self.assertEqual(resumed["person_refs"], self.job["pending_refs"])
         path.unlink()
-        self.assertFalse(self.prepare(scope_jobs=[resumed]))
+        self.assertFalse(self.prepare(scope_jobs=[dict(resumed, capture_error="missing")]))
         # Daily capture still reports the missing transcript. It cannot invalidate a stored correction.
         with mock.patch.object(os, "environ", {**os.environ, "CLAUDE_CONFIG_DIR": str(v.root / "offline")}):
             [self.job] = integration.catchup(v, limit=1)["jobs"]
@@ -268,7 +267,7 @@ class Defaults(unittest.TestCase):
                                                "corrected time", [{"key": key + ":fix"}])
         self.assertFalse(done["pending"])
 
-    def test_update_and_restart_cut_off_only_profile_turns(self):
+    def test_only_a_restart_cuts_off_profile_turns(self):
         v = self.v
         path = v.root / "lunch.jsonl"
         rows = []
@@ -287,10 +286,16 @@ class Defaults(unittest.TestCase):
         refs = self.job["pending_refs"][:]
         for i, version in enumerate(["v6.4.4", "v7.0.0", "v7.0.1"], 1):
             core.ledger_append(update_state.journal_path(v), dict(kind="done", version=version, at=at(i)))
-        self.assertFalse(self.prepare(scope_jobs=[dict(self.job, pending_refs=refs[:1])]))
-        self.assertFalse(self.folder.exists())
         key = self.prepare()
         self.assertEqual(key, self.job["key"])
+        self.assertEqual(self.job["person_refs"], refs)     # Conversations from before the update count.
+        law = person_review.law_path(v)
+        self.assertNotIn(person_review.SINCE, law.read_text("utf8"))
+        # Statutes written through v7.1.1 carry the update time. It holds until the user removes it.
+        start = f"{person_review.DECLARATION}\n{person_review.SINCE}{at(2)}"
+        write.update_node(v, law.stem, old_text=person_review.DECLARATION, new_text=start)
+        self.assertFalse(self.prepare(scope_jobs=[dict(self.job, pending_refs=refs[:1])]))
+        self.assertTrue(self.prepare())
         self.assertEqual(self.job["pending_refs"], refs)
         self.assertEqual(self.job["person_refs"], refs[1:])
         args = dict(title="Lunch", summary="A single meal", body="The user had stew.", drafter="agent",
@@ -302,7 +307,12 @@ class Defaults(unittest.TestCase):
             self.assertIn("person_refs", " ".join(rejected.exception.violations))
             made = distillation.create_node(v, dict(key=key + ":meal", sources=[meal]), **args)
             self.assertTrue(made["ok"], made)
-        law = person_review.law_path(v)
+        write.update_node(v, law.stem, old_text=start, new_text=person_review.DECLARATION)
+        self.assertTrue(self.prepare())
+        self.assertEqual(self.job["person_refs"], refs)
+        with self.worker(key):
+            made = distillation.create_node(v, dict(key=key + ":old", sources=[old]), **dict(args, title="Request"))
+            self.assertTrue(made["ok"], made)
         write.update_node(v, law.stem, old_text=person_review.DECLARATION, new_text="중지")
         self.assertFalse(self.prepare())
         self.assertFalse(person_synthesis.pending(v, graph.Index(v), [], requested=True))

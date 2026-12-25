@@ -8,14 +8,14 @@ import re
 import textwrap
 
 from . import (cluster_gate, contract, conversation_capture, conversation_state, core, distillation,
-               distillation_store, graph, person_review as person, raw, update_state, write)
+               distillation_store, graph, person_review as person, raw, write)
 from .vault import Vault
 
 HUB = "# 사용자상\n\n사용자의 경험과 선택에 관한 관측과 그로부터 형성한 이해."
 _PENDING_HUB = HUB + "\n\n<!-- osk:initializing-profile -->"
 
 
-def default_law(since: str = "") -> str:
+def default_law() -> str:
     """Render §4(11) from the installed Bylaws. Keep a single source for the statute."""
     bylaws = Path(__file__).resolve().parents[2] / "Bylaws.md"
     body = bylaws.read_text("utf-8").split("\n## §4 ", 1)[-1].partition("\n## ")[0]
@@ -25,14 +25,7 @@ def default_law(since: str = "") -> str:
     if not heading or sections != ["성질", "의무", "금지", "등기"]:
         raise ValueError("Cannot read the default profile statute in Bylaws §4(11)")
     text = re.sub(r"\n+- \*\*(.+?)\*\* — ", r"\n\n## \1\n\n", text).replace("\n  ", "\n")
-    start = f"\n{person.SINCE}{since}" if since else ""
-    return f"# {person.PROFILE}-law\n\n{person.DECLARATION}{start}\n\n{text}\n"
-
-
-def _install_time(vault: Vault) -> str:
-    """The first completed v7 update, never an attempted or later patch update."""
-    return next((r["at"] for r in core.ledger_read(update_state.journal_path(vault))
-                 if r.get("kind") == "done" and str(r.get("version", "")).lstrip("v").startswith("7.")), "")
+    return f"# {person.PROFILE}-law\n\n{person.DECLARATION}\n\n{text}\n"
 
 
 def _eligible_refs(vault: Vault, job: dict, since: str) -> list[str]:
@@ -85,12 +78,12 @@ def _ensure_locked(vault: Vault, law: Path) -> None:
                                  _PENDING_HUB, "agent", space=space, _idx=idx)
     if not law.exists():
         write.create_node_locked(vault, law.stem, "사용자상 검토의 범위와 원칙",
-                                 default_law(_install_time(vault)), "agent", space=space, _idx=idx)
+                                 default_law(), "agent", space=space, _idx=idx)
     write.update_node_locked(vault, name, old_text=_PENDING_HUB, new_text=f"{HUB}\n\n- [[{law.stem}]]", _idx=idx)
 
 
 def review_start(vault: Vault) -> str | None:
-    """None means inactive. An empty start preserves a review with no cutoff."""
+    """None means inactive. An empty start means no cutoff, as on the first review."""
     try:
         law = person.law_path(vault)
         if law.exists():
@@ -101,7 +94,7 @@ def review_start(vault: Vault) -> str | None:
         folder = vault.root / vault.person / person.PROFILE
         if folder.exists() and (person.legacy_review(vault) or (any(folder.iterdir()) and not _unfinished_hub(folder))):
             raise ValueError("Existing profile folder without a statute")
-        return _install_time(vault)
+        return ""
     except (OSError, ValueError) as exc:
         logging.getLogger(__name__).warning("Skipping profile review (%s)", exc)
         return None

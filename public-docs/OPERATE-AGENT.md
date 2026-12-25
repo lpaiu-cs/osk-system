@@ -753,7 +753,9 @@ before reporting that a review is active.
   the hub, then an inactive statute next to it using Bylaws §4(11), and link
   them. Leave existing notes for the user to decide about. On explicit resume
   restore the declaration immediately under the title. OSK records the new
-  start time. Never collect the skipped interval.
+  start time. Never collect the skipped interval. Through v7.1.1 a new statute
+  also carried the update time as `검토 시작`. If the user wants earlier chats
+  included, remove that line.
 - Use `search` for work, journals, writing and memos. A `hypothesis` is a
   tentative interpretation and grants no permission to act. Only assigned
   conversation, synthesis and profile organization reviews get `search_person`.

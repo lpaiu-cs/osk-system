@@ -104,8 +104,8 @@ The first eligible single-chat review creates the profile hub and statute in Per
 Both follow the vault's sync settings, as do the notes.
 
 - Existing exclusions, refusals and stops stand. A previous profile review under
-  `선호-law` keeps its conversation-only scope. Earlier chats and the stopped
-  interval are outside the new review window.
+  `선호-law` keeps its conversation-only scope. Chats from a stopped interval
+  stay outside the review. Through v7.1.1, so did chats from before the update.
 - Sensitive topics such as relationships, health, finances, location and emotions
   are now included by default. In v6 you had to turn them on explicitly. To leave
   one out, ask for example “Don't record anything about my health”.
