@@ -460,8 +460,8 @@ def read_node(name: Annotated[str, Field(validation_alias=AliasChoices("name", "
         _law_read = h
         if _review_current():
             base = hit[0].parent
-            has_branches = base.name == person_review.PROFILE and any(
-                kind == ("person", person_review.PROFILE) and path.parent != base and placement.is_hub(path)
+            has_branches = base.name in person_review.PROFILES and any(
+                kind == ("person", base.name) and path.parent != base and placement.is_hub(path)
                 for path, kind in idx.names.values())
             tree = organization.hub_tree(_vault(), base, idx) if has_branches else ""
             result["person_brief"] = person_review.brief(idx, _review_job, tree=tree)

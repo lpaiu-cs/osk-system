@@ -94,7 +94,7 @@ def _reviewed(rows: list[dict]) -> tuple[dict, dict]:
 
 
 def pending(vault: Vault, idx: graph.Index, rows: list[dict], *, requested: bool = False) -> list[dict]:
-    if person_review.law_path(vault).parent.name != person_review.PROFILE or not person_review.active_law(vault):
+    if not person_review.active_profile(vault):
         return []
     seen, reviewed_at = _reviewed(rows)
     changes, earlier = [], []
@@ -141,7 +141,7 @@ def pending(vault: Vault, idx: graph.Index, rows: list[dict], *, requested: bool
 
 def record(vault: Vault, manifest: str, job: dict, review: dict) -> None:
     """Under the writer lock. Verify ordinary distillations before advancing the input."""
-    if not person_review.active_law(vault) or person_review.law_path(vault).parent.name != person_review.PROFILE:
+    if not person_review.active_profile(vault):
         raise ValueError("Person review is no longer enabled")
     seen = dict(job["snapshot"])
     targets = {}

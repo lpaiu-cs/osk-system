@@ -1,7 +1,7 @@
 ---
 id: 260802-114u-m5lm
 created: 2026-08-02 13:22 (KST)
-updated: 2026-12-25 21:59 (KST)
+updated: 2026-12-26 08:09 (KST)
 author: user
 drafter: opus-5.6
 summary: "헌법이 맡긴 운영 규칙 — 노드 계약, 비노드, 군집 조직, 율령, 위임 운영, 보호영역, 사건부"
@@ -222,6 +222,27 @@ derived-from: ["[[2026-07-28-space-structure-deliberation-record]]", "[[2026-12-
       종합 사용자상(§4 5항)은 예외다.
     - **금지** — 사용자가 제외한 대화·주제는 수집하거나 추론에 쓰지 않는다.
     - **등기** — 위임 없음.
+
+    **Default statute for profile reviews (English)**
+
+    > Observe the user in detail. Explore interpretations freely.
+    > Keep what you learn concise. One interpretation per note.
+
+    - **Purpose** — Keep observations about the user's experiences and choices
+      together with what they suggest in one part of Person. Organize notes
+      within it by subject (§3(7)).
+    - **Duties** — When reviewing a conversation, consider both what you learned
+      about the work and what you learned about the user. Keep even a single
+      experience if it could help you understand the user alongside other
+      observations (Constitution, Article 9(3)). In periodic reviews, draw on
+      several experiences to consider how the user might act and what they
+      might want in different situations. Revisit earlier interpretations in
+      light of new observations. When organizing notes, keep interpretations
+      concise and separate independent ones. The overall profile (§4(5)) is
+      the exception.
+    - **Exclusions** — Do not collect conversations or topics the user has
+      excluded or use them to draw inferences.
+    - **Delegation** — None.
 
 ## §5 위임 운영
 

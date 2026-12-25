@@ -1034,8 +1034,9 @@ To keep the daemon running in the background:
 ## Background fork reviews
 
 In v7, existing conversation reviews can also remember what they learn about you.
-Periodic reviews look for patterns across experiences. These notes follow your
-vault's sync settings. Ask “What do you remember about me?” or “Stop reviewing
+Periodic reviews look for patterns across experiences. New profiles appear in
+`00_Person/User Profile/`. Existing profiles stay where they are. The notes
+follow your vault's sync settings. Ask “What do you remember about me?” or “Stop reviewing
 my profile.” [See how to check sources, correct a note or resume reviews.](UPGRADING.md)
 
 In Claude Code, Codex Desktop and interactive Codex CLI, the Stop hook launches a temporary *fork*

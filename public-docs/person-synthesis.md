@@ -20,15 +20,15 @@
 
 ## 1. 사용자상은 하나로 시작한다
 
-Person 안에 에이전트가 사용자에 관해 알아낸 지식을 모으는 최상위 묶음(facet) `사용자상`을 둔다. 이 묶음에서 무엇을 수집할 수 있는지는 사용자가 확정한 `사용자상-law` 한 건이 정한다. 아래에 생기는 폴더들은 같은 범위의 목차다. 새 주제마다 사용자에게 설정을 요구하지 않는다.
+Person 안에 에이전트가 사용자에 관해 알아낸 지식을 모으는 최상위 묶음(facet) `User Profile`을 둔다. 이 묶음에서 무엇을 수집할 수 있는지는 `User Profile-law` 한 건이 정한다. 기존 `사용자상` 폴더가 있으면 그 폴더와 `사용자상-law`를 그대로 쓴다. 아래에 생기는 폴더들은 같은 범위의 목차다. 새 주제마다 사용자에게 설정을 요구하지 않는다.
 
 처음에는 율령과 목차만 있으면 된다. 다음은 시간이 지나서 생길 수 있는 구조의 한 예다.
 
 ```text
 Person/
-├── 사용자상/
-│   ├── 사용자상-law.md      사용자가 정한 수집 범위
-│   ├── 사용자상.md          에이전트가 가꾸는 목차
+├── User Profile/
+│   ├── User Profile-law.md  사용자가 정한 수집 범위
+│   ├── User Profile.md      에이전트가 가꾸는 목차
 │   ├── 식생활/
 │   ├── 협업/
 │   │   ├── 완료를 확인하는 방식/
@@ -51,7 +51,7 @@ Person/
 **“이 대화를 읽고 새로 알게 된 점은 무엇인가?”** 프로젝트 지식이 없다는 결론을 내리더라도 사용자에 관해 알게 된 점까지 함께 버리지 않는다.
 
 1. 기존 대화 검토가 맡은 구간을 순서대로 한 번 읽는다. 사용자가 직접 말한 사소한 사실, 선택한 수단, 기대와 실제 결과가 어긋난 지점, 바로잡은 내용을 살핀다. 이때 과거의 인기 주제나 가설 목록을 먼저 제시하지 않는다.
-2. 활동에 관해 남길 내용은 기존 Scope 절차로 처리한다. 사용자에 관해 살펴볼 점이 있으면 `read_node("사용자상-law")`로 현재 범위를 확인한다. 함께 받는 작은 목차에서 출발해 `search_person`으로 관련 기록을 찾고 필요한 대목만 읽는다. 새 글을 쓰기 전에 유사한 글부터 찾는다. 후보가 없는 대화에 개인 검색을 의무화하지 않는다.
+2. 활동에 관해 남길 내용은 기존 Scope 절차로 처리한다. 사용자에 관해 살펴볼 점이 있으면 해당 폴더의 율령을 `read_node`로 읽고 현재 범위를 확인한다. 함께 받는 작은 목차에서 출발해 `search_person`으로 관련 기록을 찾고 필요한 대목만 읽는다. 새 글을 쓰기 전에 유사한 글부터 찾는다. 후보가 없는 대화에 개인 검색을 의무화하지 않는다.
 3. 한 번뿐인 사실도 그 자체로 남긴다. 예시를 실제 경험과 구별하고, 에이전트의 제안에 한 번 동의한 일을 평소 선호로 확대하지 않는다. 상황과 이유가 보이면 잠정적인 해석도 남긴다. 새 근거와 맞지 않는 기존 해석은 함께 고친다.
    앞선 실패·제안·답변에 따라 같은 행동의 뜻이 달라진다면 그 맥락을 관찰과 함께 보존한다. 예를 들어 설치 실패 후 메뉴를 다시 찾았다면 실패 사실을 빼지 않는다. 해석에 필요한 턴만 기존 인용으로 잇는다. 매번 직전 턴까지 일괄 인용하지 않는다.
 4. 같은 사건을 두 곳에서 쓸 때는 같은 인용을 공유한다. Scope에는 활동을 이어 갈 때 필요한 내용, 사용자상에는 사용자를 이해하는 데 필요한 내용만 쓴다. 검토 결과는 기존 대화 한 건으로 닫는다. 어느 한쪽에만 남기거나 양쪽 모두에 쓰지 않아도 된다.
@@ -72,7 +72,7 @@ Keep one-off facts. Group similar events. Separate claims that can change
 independently. Distinguish examples from actual events. What did the user
 choose, correct or still need? Cite context that changes the meaning.
 Silence or a prompted yes alone doesn't establish a lasting preference.
-For personal notes, read 사용자상-law and its brief, then use search_person.
+For personal notes, read the profile statute and its brief, then use search_person.
 Even in titles and summaries, say who chose what and what you inferred.
 Revisit old claims. Edit only what changes and keep counterexamples.
 ```
@@ -182,7 +182,7 @@ Preserve observations when your understanding changes.
 사용자가 제외한 범위와 행동 권한은 바뀌지 않는다.
 
 `선호-law`에서 이미 검토하던 보관함은 사용자가 바꾸기 전까지 기존 대화 검토를 유지한다.
-`사용자상-law`를 중지하면 수집·종합·정리를 중지하고 이전 방식으로 자동 복귀하지 않는다.
+사용자상 율령을 중지하면 수집·종합·정리를 중지하고 이전 방식으로 자동 복귀하지 않는다.
 검토 절차와 지식의 노출 범위는 [메커니즘 §6-2·§8·§9-4](../_governance/Mechanism.md)와
 [개인 기록과 사용자상 검색](person-search.md)을 따른다.
 

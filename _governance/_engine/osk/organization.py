@@ -157,10 +157,11 @@ def _index(vault: Vault):
 
 
 def scope_path(vault: Vault, scope: str) -> Path:
-    if scope == f"{vault.person}/{person_review.PROFILE}":
-        if not person_review.active_profile(vault):
-            raise ValueError("Person organization requires the active 사용자상 statute")
-        return person_review.law_path(vault).parent
+    if isinstance(scope, str) and scope.startswith(vault.person + "/"):
+        folder = person_review.law_path(vault).parent
+        if scope != f"{vault.person}/{folder.name}" or not person_review.active_profile(vault):
+            raise ValueError("Person organization requires the active profile statute")
+        return folder
     if not isinstance(scope, str) or not scope or "\\" in scope:
         raise ValueError("scope must name one existing Scope or Domain cluster")
     parts = scope.split("/") if scope.startswith((vault.domain + '/')) else [vault.scope, scope]
@@ -435,11 +436,10 @@ def review_scopes(vault: Vault, idx, state: dict) -> set[str]:
     names = {k[1] if k[0] == "scope" else f"{vault.domain}/{k[1]}"
              for _, k in idx.nodes.values() if k[0] in {"scope", "domain"}}
     names.update(p["scope"] for p in state["plans"].values())
-    profile = f"{vault.person}/{person_review.PROFILE}"
+    # A plan can outlive the profile it was issued for.
+    names.difference_update(f"{vault.person}/{name}" for name in person_review.PROFILES)
     if person_review.active_profile(vault):
-        names.add(profile)
-    else:
-        names.discard(profile)
+        names.add(f"{vault.person}/{person_review.law_path(vault).parent.name}")
     return names
 
 

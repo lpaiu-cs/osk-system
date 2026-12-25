@@ -100,8 +100,9 @@ later updates get the full benefit.
 Existing conversation reviews can remember one-off experiences alongside project work.
 Periodic reviews compare experiences and organize the resulting interpretations. No
 separate setup is required. Updating leaves existing writing and disabled reviews alone.
-The first eligible single-chat review creates the profile hub and statute in Person.
-Both follow the vault's sync settings, as do the notes.
+The first eligible single-chat review creates the profile hub and statute under
+`User Profile` in Person. Existing `사용자상` folders keep their names and rules.
+The profile follows the vault's sync settings, as do the notes.
 
 - Existing exclusions, refusals and stops stand. A previous profile review under
   `선호-law` keeps its conversation-only scope. Chats from a stopped interval

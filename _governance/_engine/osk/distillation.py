@@ -404,7 +404,7 @@ def _verify_citations(vault: Vault, job: dict, node, idx, records: raw.Records |
 
 
 _PROFILE_ERR = ("Use only assigned profile turns (person_refs when present). Cite Person notes only "
-                "within the active 사용자상 facet during synthesis or organization.")
+                "within the active profile during synthesis or organization.")
 
 
 def _verify(vault: Vault, job: dict, idx=None, *, require_provenance: bool = True,

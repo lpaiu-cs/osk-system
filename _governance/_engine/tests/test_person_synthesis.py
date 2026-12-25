@@ -10,7 +10,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from osk import (contract, conversation_capture, conversation_cite, conversation_review, core, distillation, graph, growth,
+from osk import (contract, conversation_capture, conversation_cite, conversation_review, core, display, distillation, graph, growth,
                  growth_ledger, growth_plan, growth_reviews, integration, person_review, person_setup,
                  person_synthesis, provenance, raw, rechecks, search, update_state, validate, write)
 from osk.vault import Vault
@@ -63,6 +63,7 @@ class Defaults(unittest.TestCase):
 
     def test_only_real_eligible_work_starts_review(self):
         v = self.v
+        display.configure(v, language="ko")
         self.assertFalse(self.prepare(scope_jobs=[]))
         self.assertFalse(self.prepare(scope_jobs=[self.job, self.job]))
         self.assertFalse(self.prepare(scope_jobs=[dict(self.job, capture_error="missing")]))
@@ -74,7 +75,7 @@ class Defaults(unittest.TestCase):
         law = person_review.law_path(v)
         self.assertTrue(person_review.active_profile(v))
         original = law.read_bytes()
-        self.assertIn("[[사용자상-law]]", (self.folder / "사용자상.md").read_text("utf8"))
+        self.assertIn("[[User Profile-law]]", (self.folder / "User Profile.md").read_text("utf8"))
         self.assertIn("하나의 글에는 하나의 해석.", contract.parse(law).body)
         self.assertIn("## 등기\n\n위임 없음.", contract.parse(law).body)
         self.assertTrue(self.prepare())
@@ -84,9 +85,62 @@ class Defaults(unittest.TestCase):
         self.assertTrue(self.prepare())
         self.assertEqual(law.read_bytes(), changed)
 
+    def test_new_profile_keeps_its_language_and_restart_boundary(self):
+        from osk import organization
+        v = self.v
+        display.configure(v, language="en")
+        self.assertTrue(self.prepare())
+        folder = v.root / v.person / "User Profile"
+        hub, law = folder / "User Profile.md", folder / "User Profile-law.md"
+        self.assertEqual(person_review.law_path(v), law)
+        self.assertEqual(contract.parse(hub).wikilinks(), ["User Profile-law"])
+        self.assertIn("## Delegation\n\nNone.", contract.parse(law).body)
+        self.assertNotRegex(hub.read_text("utf8") + law.read_text("utf8"), "[가-힣]")
+        self.assertIn('read_node("User Profile-law")', person_synthesis.guidance(v))
+        self.assertIn(self.space, person_review.organization_guidance(v))
+        self.assertEqual(organization.scope_path(v, self.space), folder)
+        original = law.read_bytes()
+        display.configure(v, language="ko")
+        self.assertTrue(self.prepare())
+        self.assertEqual(law.read_bytes(), original)
+        write.update_node(v, law.stem, old_text="Active · Profile review", new_text="Stopped")
+        self.assertFalse(self.prepare())
+        now = "2026-12-25T10:00:00+09:00"
+        with mock.patch.object(core, "now_iso", return_value=now):
+            write.update_node(v, law.stem, old_text="Stopped", new_text="Active · Profile review")
+        self.assertEqual(person_setup.review_start(v), now)
+        self.assertIn("Review start · " + now, contract.parse(law).body)
+        self.assertFalse((folder.parent / "사용자상").exists())
+
+    def test_existing_korean_profile_is_never_replaced(self):
+        v = self.v
+        display.configure(v, language="en")
+        old = v.root / v.person / "사용자상"
+        old.mkdir()
+        space = f"{v.person}/사용자상"
+        write.create_node(v, "사용자상", "기존 목차", "# 사용자상", "agent", space=space)
+        self.assertFalse(self.prepare())    # Existing writing without a statute.
+        write.create_node(v, "사용자상-law", "제외 유지", "활성 선언 · 사용자상 검토\n\n여행 제외", "agent", space=space)
+        law = old / "사용자상-law.md"
+        before = {f: f.read_bytes() for f in old.glob("*.md")}
+        self.assertTrue(self.prepare())
+        self.assertIn('read_node("사용자상-law")', person_review.guidance(v))
+        self.assertIn(space, person_review.organization_guidance(v))
+        self.assertEqual({f: f.read_bytes() for f in old.glob("*.md")}, before)
+        write.update_node(v, law.stem, old_text="활성 선언 · 사용자상 검토", new_text="중지")
+        self.assertFalse(self.prepare())
+        self.assertFalse(self.folder.exists())
+        # A second device syncing a new profile cannot restart the stopped one.
+        self.folder.mkdir()
+        write.create_node(v, "User Profile", "New", "# User Profile", "agent", space=self.space)
+        write.create_node(v, "User Profile-law", "Rules", "Active · Profile review", "agent", space=self.space)
+        self.assertEqual(person_review.law_path(v), law)
+        self.assertFalse(self.prepare())
+        self.assertFalse(person_review.active_profile(v))
+
     def test_interrupted_default_resumes_at_the_missing_step(self):
-        hub = self.folder / "사용자상.md"
-        law = self.folder / "사용자상-law.md"
+        hub = self.folder / "User Profile.md"
+        law = self.folder / "User Profile-law.md"
         create = write.create_node_locked
         def interrupt(vault, name, *args, **kwargs):
             if name == law.stem:
@@ -96,13 +150,15 @@ class Defaults(unittest.TestCase):
             self.assertFalse(self.prepare())
         hub_id = contract.parse(hub).id
         self.assertFalse(law.exists())
+        display.configure(self.v, language="ko")
         with mock.patch.object(write, "update_node_locked", side_effect=OSError("interrupted before link")):
             self.assertFalse(self.prepare())
         self.assertEqual(contract.parse(hub).id, hub_id)
         statute = law.read_bytes()
         self.assertTrue(self.prepare())
         self.assertEqual(contract.parse(hub).id, hub_id)
-        self.assertEqual(contract.parse(hub).body.count("[[사용자상-law]]"), 1)
+        self.assertEqual(contract.parse(hub).body.count("[[User Profile-law]]"), 1)
+        self.assertIn("## Duties", contract.parse(law).body)
         self.assertEqual(law.read_bytes(), statute)
 
     def test_corrected_profile_citation_survives_transcript_loss(self):
@@ -215,7 +271,7 @@ class Defaults(unittest.TestCase):
         write.update_node(v, "선호-law", old_text="일반 선호", new_text="활성 선언 · 선호")
         law = v.root / space / "선호-law.md"
         original = law.read_bytes()
-        self.assertEqual(person_review.law_path(v), self.folder / "사용자상-law.md")
+        self.assertEqual(person_review.law_path(v), self.folder / "User Profile-law.md")
         self.assertEqual(self.prepare(), self.job["key"])
         self.assertTrue(person_review.active_profile(v))
         self.assertEqual(law.read_bytes(), original)
@@ -269,6 +325,7 @@ class Defaults(unittest.TestCase):
 
     def test_only_a_restart_cuts_off_profile_turns(self):
         v = self.v
+        display.configure(v, language="ko")
         path = v.root / "lunch.jsonl"
         rows = []
         def at(i):
@@ -348,7 +405,7 @@ class Synthesis(unittest.TestCase):
         self.addCleanup(home.cleanup)
         self.v = v = Vault.open(Path(home.name) / "test")
         validate.make_mini_vault(v, v.root)
-        self.space = f"{v.person}/{person_review.PROFILE}"
+        self.space = f"{v.person}/사용자상"     # Keep exercising existing vaults through synthesis and rechecks.
         folder = v.root / self.space
         folder.mkdir()
         sample = (v.root / "00_Scope/W1/W1.md").read_text("utf8").split("# W1")[0]
