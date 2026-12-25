@@ -240,6 +240,9 @@ class ProxyTests(unittest.TestCase):
         ]):
             (folder / (title + ".md")).write_text(
                 head.replace("zzzz-w1ix", f"zzzz-p00{i}") + f"# {title}\n\n{body}", "utf8")
+        diary = v.root / v.person / "일지/Monday.md"
+        diary.parent.mkdir()
+        diary.write_text(head.replace("zzzz-w1ix", "zzzz-d001") + "# Monday\n\nPrivate day.", "utf8")
         refs = raw.append_rounds(v, "repo/trip", "claude-trip" + "4" * 24,
                                  [("Late train", "Stay close to the station.")])["round_refs"]
         distillation.record_covered(v, {"key": "trip", "sources": refs,
@@ -266,11 +269,20 @@ class ProxyTests(unittest.TestCase):
         self.assertIn(source, str(self.call("read_cited", node=saved["id"])))
         self.assertEqual(contract.parse(v.root / saved["path"]).meta["derived-from"], ["[[Late trains]]", "[[W1]]"])
         self.assertIn("Night transit", (folder / "사용자상.md").read_text("utf8"))
-        edited = self.call("update_node", name=unit["id"], old_text="Stay close to the station.",
-                           new_text="See [[Night transit]].")
-        self.assertTrue(edited["ok"], edited)
+        # Local edits and hubs need no distill. New evidence does, since only its sources are checked.
+        edit = dict(name=unit["id"], old_text="Stay close to the station.", new_text="See [[Night transit]].")
+        hub = dict(title="Trips", summary="Trips", drafter="gpt-6", space=space + "/Trips", body="Places to visit.")
+        for title in ("Monday", "W1"):
+            evidence = {"derived-from": title}
+            self.assertFalse(self.call("update_node", **edit, add_edges=evidence)["ok"])
+            self.assertFalse(self.call("create_node", **hub, edges=evidence)["ok"])
+        for tool, change in (("update_node", edit), ("create_node", hub)):
+            made = self.call(tool, **change)
+            self.assertTrue(made["ok"], made)
         self.assertIn("Keep a map.", self.call("read_node", name=unit["id"])["body"])
         self.assertEqual(distillation.status(v, proof["key"])["status"], "complete")
+        dropped = self.call("update_node", name=saved["id"], remove_edges={"derived-from": "W1"})
+        self.assertTrue(dropped["ok"], dropped)
         self.assertFalse(self.call("update_node", name="W1", summary="Outside the profile")["ok"])
         self.assertFalse(self.call("update_node", name="사용자상-law", summary="Not editable")["ok"])
         public = self.request("tools/call", {"name": "search", "arguments": {"query": "Night transit"}})

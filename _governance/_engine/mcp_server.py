@@ -770,6 +770,11 @@ def _review_request(distill) -> bool:
     return isinstance(key, str) and key.startswith(_review_job + ":") and len(key) > len(_review_job) + 1
 
 
+def _adds_evidence(edges) -> bool:
+    """Only distill.sources are checked, so organization cannot add evidence in a plain write."""
+    return bool((edges or {}).get("derived-from"))
+
+
 def _assigned_recheck(idx, path, refs) -> bool:
     if not refs or not _profile_rechecks:
         return False
@@ -803,7 +808,8 @@ def create_node(title: Title, summary: Summary, body: str, drafter: Drafter,
     if in_person:
         if not person_review.contains(_vault(), folder) or _person_searched != _law_read or not _review_current():
             return {"ok": False, "violations": ["Read the active Person statute and call search_person first."]}
-        if distill is not None or not (_organizing_profile and title == folder.name):
+        plain = _organizing_profile and title == folder.name and not _adds_evidence(edges)
+        if distill is not None or not plain:
             if not _review_request(distill):
                 return _REVIEW_REQUIRED
             distill = _with_read_revisions(distill)
@@ -846,7 +852,7 @@ def update_node(name: Annotated[str, Field(validation_alias=AliasChoices("name",
             if not _review_job:
                 if distill is not None or not _assigned_recheck(idx, target[0], rechecked):
                     return _REVIEW_REQUIRED
-            elif distill is not None or not _organizing_profile:
+            elif distill is not None or not _organizing_profile or _adds_evidence(add_edges):
                 if not _review_request(distill):
                     return _REVIEW_REQUIRED
                 distill = _with_read_revisions(distill)
