@@ -228,10 +228,56 @@ def test_compare_keeps_unreachable_chats_apart() -> None:
         return {"harness": "codex", "route": route, "turns": chat(9), "waits": [(NOON, 30 * HOUR)]}
     got = rc.compare([row("off"), row("background")], 0, SIX, 0, policies=(rc.Policy(9, None),))["codex"]
     check("꺼진 대화는 후보와 섞지 않는다",
-          [(p["conversations"], p["in_chat_reviews"]) for p in got["policies"]], [(1, 1), (1, 0)])
+          [(p["conversations"], p["in_chat_reviews"]) for p in got["policies"]], [(1, 1), (1, 0), (1, 0)])
+    check("이어지는 대화도 매일 보면 하루를 넘기지 않는다", got["policies"][-1]["over_24h"], 0)
     check("실제로 기다린 시간", (got["actual"]["reviewed_turns"], got["actual"]["over_24h"]), (2, 2))
     empty = rc.compare([{**row("off"), "waits": []}], 0, SIX, 0, policies=())["codex"]
     check("검토한 적이 없으면 0시간이 아니라 없음이다", empty["actual"], None)
+
+
+# ── 턴 하나에 든 일 ───────────────────────────────────────────────────────────
+
+def test_loads() -> None:
+    def context(kind, text):
+        return {"type": "response_item", "payload": {
+            "type": "message", "role": "developer", "content": [{"type": "input_text", "text": text}],
+            "internal_chat_message_metadata_passthrough": {"content_item_kinds": [kind]}}}
+
+    def agent(text):
+        return codex("item_completed", item={"type": "AgentMessage", "content": [{"type": "text", "text": text}]})
+
+    budget = "persistent_mode.turn_budget"
+    rows = [codex("task_started", turn_id="t1"), context(budget, "Use your 24-hour time budget fully"), agent("넷"),
+            codex("function_call", name="exec"), {"type": "compacted", "payload": {}},
+            context("hooks.additional_context", "[osk session start]"), context("hooks.additional_context", "[osk 둘째]"),
+            {"type": "compacted", "payload": {}}, context("hooks.additional_context", "다른 훅"),
+            codex("task_complete", turn_id="t1", last_agent_message="답"),
+            agent("턴 밖의 글"),
+            codex("task_started", turn_id="t2"), codex("task_complete", turn_id="t2", last_agent_message="답"),
+            codex("task_started", turn_id="t3"), context(budget, "The previous deadline no longer apply."),
+            context("goal.internal_context", "이어서"), codex("task_complete", turn_id="t3", last_agent_message="답")]
+    minutes = [0, 1, 2, 3, 4, 5, 6, 7, 8, 68, 69, 70, 71, 72, 73, 74, 75]       # 한 자리는 한 시간을 쉰다
+    rows = [{**r, "timestamp": f"2026-12-01T{m // 60:02}:{m % 60:02}:00Z"} for r, m in zip(rows, minutes)]
+    one, two, three = rc.loads(lines(rows), "codex", [(1, 10), (12, 13), (14, 17)])
+    check("쉰 시간은 5분까지만 일한 것으로 친다", one.active, 8 * 60 + 300)
+    check("턴의 일", (one.tools, one.chars, one.compactions, one.hooked), (1, 1, 2, 1))
+    check("시간 예산은 거둘 때까지 이어진다", (one.persistent, two.persistent, three.persistent), (True, True, False))
+    check("목표를 잇는 턴", (one.goal, three.goal), (False, True))
+
+
+def test_weigh() -> None:
+    def row(i, opener="input", active=600.0, chars=1000, **more):
+        return {"harness": "codex", "chat": "c", "opener": opener, "start": NOON + i * HOUR, "end": NOON + i * HOUR + active,
+                "final": True, "said": 1, "active": active, "tools": 2, "chars": chars, "compactions": 0, "hooked": 0, **more}
+    long = row(20, "persistent", 12.0 * HOUR, 60000, said=3)
+    got = rc.weigh([row(i) for i in range(9)] + [long])["codex"]
+    check("최종 답변 9회의 묶음", got["nine_finals"]["windows"], 1)
+    check("도중 추가 입력", got["openers"]["persistent"]["messages_added"], 2)
+    check("검토자에게 보이는 몫", got["openers"]["persistent"]["shown"], {"batch": .025, "single": .1})
+    by_unit = {name: (u["reviews"], u["active_hours"]["1"]) for name, u in got["units"].items()}
+    check("턴 끝에서만 끊으면 긴 턴은 통째로 검토한다", by_unit["9회 또는 글 2만 자"], (2, 12.0))
+    check("턴 안에서도 끊으면 검토 하나의 양이 묶인다", by_unit["9회 또는 글 2만 자 또는 일한 시간 3시간, 턴 안에서도"][1] <= 3.5, True)
+    check("한 번 부른 Antigravity 대화는 세지 않는다", rc.weigh([{**long, "harness": "antigravity"}]), {})
 
 
 # ── 지금 엔진의 집계 ──────────────────────────────────────────────────────────
@@ -384,7 +430,7 @@ def test_live() -> None:
 def main() -> int:
     test_summary(test_claude())
     for test in (test_codex, test_antigravity, test_kiro, test_input_rules, test_replay,
-                 test_compare_keeps_unreachable_chats_apart, test_live):
+                 test_compare_keeps_unreachable_chats_apart, test_loads, test_weigh, test_live):
         test()
     for line in BAD:
         print("FAIL", line)

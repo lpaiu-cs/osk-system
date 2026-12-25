@@ -5,12 +5,14 @@
     python benchmarks/review_cadence.py scenarios --vault <저장소> [--json 결과.json]
     python benchmarks/review_cadence.py timeline  --vault <저장소> --harness claude --conversation <대화 ID>
     python benchmarks/review_cadence.py replay    --vault <저장소> [--since 2026-12-01] [--fail-every 4]
+    python benchmarks/review_cadence.py work      --vault <저장소> [--since 2026-12-01]
 
 - 읽는 것: 저장소의 대화 커서와, 그 커서가 가리키는 전사. 둘 다 고치지 않는다.
 - 내는 것: 수·시각·짧은 식별자뿐이다. 대화의 글은 내지 않는다.
 - `scenarios`: 시나리오마다 사례가 몇이고 OSK가 그것을 어떻게 셌는가. 사례가 없으면 0이 아니라 "사례 없음"이다.
 - `timeline`: 대화 하나의 사건을 순서대로 놓고 최종 답변·추적 턴·검토 대기가 어떻게 늘고 주는지 본다.
 - `replay`: 같은 기록에 고정 주기와 시간 상한을 적용해 검토 수와 기다린 시간을 견준다.
+- `work`: 턴 하나에 일이 얼마나 들었는가. 무엇이 턴을 열었는가로 가르고, 최종 답변 9회에 든 양과 다른 단위를 견준다.
 
 견주는 값은 넷이고 서로 다르다.
 
@@ -477,9 +479,9 @@ POLICIES = (Policy(9, None), Policy(9, None, 15), Policy(6, None), Policy(4, Non
             Policy(9, 12, 15), Policy(9, 6, 15), Policy(9, 3, 15))
 
 
-def scheduled(quiet_from: float, daily: int) -> float:
+def scheduled(quiet_from: float, daily: int, quiet: float = QUIET) -> float:
     """`quiet_from`에 조용해진 대화를 닫는 정기 실행의 시각. `daily`는 KST 자정부터의 초다."""
-    ready = quiet_from + QUIET
+    ready = quiet_from + quiet
     midnight = datetime.fromtimestamp(ready, KST).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
     return midnight + daily if midnight + daily >= ready else midnight + 86400 + daily
 
@@ -540,10 +542,206 @@ def compare(rows: list[dict], since: float, daily: int, fail_every: int, policie
                               "left_to_daily": sum(p["batches"] for p in played),
                               "wait_hours": {str(q): round(quantile(waits, q), 1) for q in (.5, .9, .99)},
                               "over_24h": sum(w >= 24 for w in waits)})
+        # 12시간 조용해지기를 기다리지 않고, 이어지는 대화의 끝난 턴도 매일 본다면
+        closed = [(i, end, scheduled(end, daily, 0)) for i, h in enumerate(only_daily) for end, _start, _final in h]
+        if closed:
+            waits = [(at - end) / 3600 for _i, end, at in closed]
+            lines.append({"policy": "꺼진 대화도 이어지는 동안 매일", "conversations": len(only_daily), "turns": len(waits),
+                          "in_chat_reviews": 0, "failed": 0, "left_to_daily": len({(i, at) for i, _end, at in closed}),
+                          "wait_hours": {str(q): round(quantile(waits, q), 1) for q in (.5, .9, .99)},
+                          "over_24h": sum(w >= 24 for w in waits)})
         actual = [w / 3600 for r in rows if r["harness"] == harness for end, w in r["waits"] if end >= since]
         result[harness] = {"policies": lines, "actual": {
             "reviewed_turns": len(actual), "wait_hours": {str(q): round(quantile(actual, q), 1) for q in (.5, .9, .99)},
             "over_24h": sum(w >= 24 for w in actual)} if actual else None}
+    return result
+
+
+# ── 턴 하나에 든 일 ───────────────────────────────────────────────────────────
+
+IDLE = 300                 # 행 사이가 이보다 길면 이만큼만 일한 것으로 친다 — 승인 대기와 절전을 뺀다
+SHOWN = {"batch": 1500, "single": 6000}      # 검토자가 한 턴에서 보는 에이전트 글의 상한(`REVIEW_SIDES`·`raw_view.MAX_CHARS`)
+_STAMP = re.compile(rb'"(?:timestamp|created_at)":\s*"([^"]{19,35})"')
+
+
+@dataclass
+class Load:
+    active: float = 0.0    # 일한 시간(초)
+    tools: int = 0
+    chars: int = 0         # 에이전트가 사용자에게 보인 글
+    compactions: int = 0
+    hooked: int = 0        # 압축 뒤 다음 압축 전에 OSK의 훅이 불린 횟수(Codex만 전사에 남는다)
+    goal: bool = False     # 하네스가 목표를 잇느라 연 턴
+    persistent: bool = False                 # 시간 예산을 다 쓰라는 지시 아래 돈 턴
+
+
+def _texts(load: Load, texts) -> None:
+    load.chars += sum(len(t) for t in texts if t.strip())
+
+
+def _claude_load(line: bytes, load: Load, state: dict) -> None:
+    if b'"assistant"' in line and (row := _json(line)) and row.get("type") == "assistant" and not row.get("isSidechain"):
+        blocks = [b for b in (row.get("message") or {}).get("content") or [] if isinstance(b, dict)]
+        load.tools += sum(b.get("type") == "tool_use" for b in blocks)
+        _texts(load, (str(b.get("text") or "") for b in blocks if b.get("type") == "text"))
+    elif b'"compact_boundary"' in line:
+        load.compactions += 1
+
+
+_CODEX_LOAD = (b'_call"', b'"compacted"', b'"AgentMessage"', b'hooks.additional_context', b'goal.internal_context',
+               b'persistent_mode.turn_budget')
+
+
+def _codex_load(line: bytes, load: Load, state: dict) -> None:
+    if any(t in line for t in _CODEX_LOAD) and (row := _json(line)):
+        p = row.get("payload") or {}
+        kinds = (p.get("internal_chat_message_metadata_passthrough") or {}).get("content_item_kinds") or []
+        if p.get("type") in ("function_call", "custom_tool_call"):
+            load.tools += 1
+        elif row.get("type") == "compacted":
+            load.compactions += 1
+            state["compacted"] = True
+        elif p.get("type") == "item_completed" and (p.get("item") or {}).get("type") == "AgentMessage":
+            _texts(load, [_text(p["item"].get("content")) or str(p["item"].get("text") or "")])
+        elif "hooks.additional_context" in kinds and state.pop("compacted", False):
+            load.hooked += "[osk" in _text(p.get("content"))
+        elif "goal.internal_context" in kinds:
+            load.goal = True
+        elif "persistent_mode.turn_budget" in kinds:
+            state["persistent"] = "no longer apply" not in _text(p.get("content"))
+    load.persistent = state.get("persistent", False)
+
+
+def _antigravity_load(line: bytes, load: Load, state: dict) -> None:
+    row = _json(line) or {}
+    load.tools += len(row.get("tool_calls") or [])
+    load.compactions += row.get("type") == "CHECKPOINT"
+    if row.get("type") == "PLANNER_RESPONSE":
+        _texts(load, [str(row.get("content") or "")])
+
+
+def _kiro_load(line: bytes, load: Load, state: dict) -> None:
+    p = (_json(line) or {}).get("payload") or {}
+    load.tools += p.get("type") == "tool_call"
+    if p.get("type") == "assistant" and p.get("operationType") == "Say":
+        _texts(load, [_text(p.get("content"))])
+
+
+LOADERS = {"claude": _claude_load, "codex": _codex_load, "antigravity": _antigravity_load, "kiro": _kiro_load}
+
+
+def loads(lines, harness: str, spans: list[tuple[int, int]]) -> list[Load]:
+    """`spans`는 턴이 시작하고 끝난 행이고 순서대로다. 턴마다 그 사이의 일을 센다."""
+    found, state, i, last = [Load() for _ in spans], {}, 0, None
+    for n, line in lines:
+        while i < len(spans) and n > spans[i][1]:
+            i, last = i + 1, None
+        if i == len(spans):
+            break
+        if n < spans[i][0]:
+            continue
+        if (stamp := _STAMP.search(line)) and (at := epoch(stamp[1].decode())):
+            found[i].active += min(max(0.0, at - last), IDLE) if last else 0
+            last = max(at, last or 0)
+        LOADERS[harness](line, found[i], state)
+    return found
+
+
+def burden(s: dict) -> list[dict]:
+    """대화 하나의 추적 턴마다 한 줄 — 무엇이 열었고, 얼마나 일했고, 사용자가 몇 번 말했는가."""
+    path, harness, sid = s["transcript_path"], s["harness"], s["conversation_id"]
+    record = read(path, harness, sid, closing_rows(s))
+    tracked = sorted((t for t in turns(s, record) if t.start and t.end and t.start[1] and t.end[1]), key=lambda t: t.start[0])
+    with closing(transcripts.native_lines(path, harness, sid, own_only=True)) as stream:
+        weighed = loads(enumerate(stream, 1), harness, [(t.start[0], t.end[0]) for t in tracked])
+    opened = {e.key: e.kind for e in reversed(record.events) if e.key and e.kind in ("input", "added", "notice")}
+    finals = {e.key for e in record.events if e.kind == "final"}
+    added = [e.line for e in record.events if e.kind == "added"]
+    return [{"harness": harness, "chat": sid, "route": (s.get("response_growth_route") or {}).get("mode") or "unknown",
+             "opener": "persistent" if w.persistent else "goal" if w.goal else opened.get(t.opening, "other"),
+             "start": t.start[1], "end": t.end[1], "final": t.closing in finals,
+             "said": (opened.get(t.opening) in ("input", "added")) + sum(t.start[0] < n <= t.end[0] for n in added),
+             **{k: getattr(w, k) for k in ("active", "tools", "chars", "compactions", "hooked")}}
+            for t, w in zip(tracked, weighed)]
+
+
+def spread(values, digits: int = 2) -> dict | None:
+    values = list(values)
+    return {str(q): round(quantile(values, q), digits) for q in (.5, .9, 1)} if values else None
+
+
+def pieces(turn: dict, inside: bool) -> list[dict]:
+    """`inside`면 턴을 일한 시간 30분 이하의 조각으로 나눈다. 말과 시간이 턴 안에 고르게 퍼졌다고 본다 — 어림이다."""
+    k = int(turn["active"] / 1800) + 1 if inside else 1
+    step = (turn["end"] - turn["start"]) / k
+    return [{"start": turn["start"] + i * step, "end": turn["start"] + (i + 1) * step, "active": turn["active"] / k,
+             "chars": turn["chars"] / k, "final": turn["final"] and i == k - 1} for i in range(k)]
+
+
+# 이름 → (검토할 때인가, 턴 안에서도 끊는가). 값은 마지막 검토 뒤에 쌓인 것이다.
+UNITS = {"9회": (lambda a: a["finals"] >= 9, False),
+         "9회 또는 6시간": (lambda a: a["finals"] >= 9 or a["age"] >= 6 * 3600, False),
+         "9회 또는 글 2만 자": (lambda a: a["finals"] >= 9 or a["chars"] >= 20000, False),
+         "9회 또는 글 2만 자 또는 일한 시간 3시간, 턴 안에서도": (
+             lambda a: a["finals"] >= 9 or a["chars"] >= 20000 or a["active"] >= 3 * 3600, True)}
+
+
+def portion(chats: list[list[dict]], due, inside: bool) -> dict:
+    """대화들을 한 단위로 끊었을 때 검토 하나에 드는 양과, 일한 때부터 검토까지 걸린 시간."""
+    reviews, waits = [], []
+    for chat in chats:
+        waiting: list[dict] = []
+        for turn in chat:
+            for piece in pieces(turn, inside):
+                waiting.append(piece)
+                total = {"finals": sum(p["final"] for p in waiting), "age": piece["end"] - waiting[0]["start"],
+                         **{k: sum(p[k] for p in waiting) for k in ("chars", "active")}}
+                if (inside or piece["final"]) and due(total):
+                    reviews.append(total)
+                    waits += [(piece["end"] - p["start"]) / 3600 for p in waiting]
+                    waiting = []
+    return {"reviews": len(reviews), "chars": spread((r["chars"] for r in reviews), 0),
+            "active_hours": spread(r["active"] / 3600 for r in reviews), "hours_to_review": spread(waits)}
+
+
+def weigh(rows: list[dict]) -> dict:
+    result = {}
+    for harness in sorted({r["harness"] for r in rows}):
+        chats = defaultdict(list)
+        for r in sorted((r for r in rows if r["harness"] == harness), key=lambda r: r["end"]):
+            chats[r["chat"]].append(r)
+        if harness == "antigravity":         # 스크립트가 한 번씩 부른 1턴 대화가 대부분이다(#560)
+            chats = {k: v for k, v in chats.items() if len(v) > 1}
+        mine = [r for chat in chats.values() for r in chat]
+        if not mine:
+            continue
+        whole = sum(r["active"] for r in mine) or 1
+        openers = {}
+        for name in ("input", "added", "notice", "other", "goal", "persistent"):
+            some = [r for r in mine if r["opener"] == name]
+            if some:
+                openers[name] = {"turns": len(some), "active_hours": spread(r["active"] / 3600 for r in some),
+                                 "tools": spread((r["tools"] for r in some), 0), "chars": spread((r["chars"] for r in some), 0),
+                                 "messages_added": sum(max(0, r["said"] - 1) for r in some), "share_of_active": round(sum(r["active"] for r in some) / whole, 3),
+                                 "compactions": sum(r["compactions"] for r in some), "hooked": sum(r["hooked"] for r in some),
+                                 "shown": {k: round(sum(min(n, r["chars"]) for r in some) / (sum(r["chars"] for r in some) or 1), 3)
+                                           for k, n in SHOWN.items()}}
+        windows, window = [], []
+        for chat in chats.values():
+            window = []
+            for r in chat:
+                window.append(r)
+                if sum(x["final"] for x in window) == 9:
+                    windows.append(window)
+                    window = []
+        result[harness] = {
+            "openers": openers,
+            "nine_finals": {"windows": len(windows), "active_hours": spread(sum(r["active"] for r in w) / 3600 for w in windows),
+                            "chars": spread((sum(r["chars"] for r in w) for w in windows), 0),
+                            "messages": spread((sum(r["said"] for r in w) for w in windows), 0)},
+            "units": {name: portion(list(chats.values()), *rule) for name, rule in UNITS.items()},
+            "units_persistent": {name: portion([c for c in chats.values() if any(r["opener"] == "persistent" for r in c)], *rule)
+                                 for name, rule in UNITS.items()} if "persistent" in openers else None}
     return result
 
 
@@ -564,8 +762,8 @@ def unread_reason(s: dict) -> str | None:
     return None
 
 
-def collect(vault: Vault, seconds: float, workers: int, harness: str | None = None) -> tuple[list[dict], dict]:
-    """대화마다 한 줄. 시간이 다하면 그때까지 읽은 것만 돌려주고, 읽지 못한 수를 함께 낸다."""
+def collect(vault: Vault, seconds: float, workers: int, harness: str | None = None, scan=_scan) -> tuple[list, dict]:
+    """대화마다 `scan`의 결과 하나. 시간이 다하면 그때까지 읽은 것만 돌려주고, 읽지 못한 수를 함께 낸다."""
     unread, todo = defaultdict(Counter), []
     for s, _saved in conversation_state.cursors(vault):
         if harness and s["harness"] != harness:
@@ -577,7 +775,7 @@ def collect(vault: Vault, seconds: float, workers: int, harness: str | None = No
     random.Random(534).shuffle(todo)       # 시간이 모자라도 한 하네스나 한 시기로 쏠리지 않게
     rows, deadline = [], time.monotonic() + seconds
     pool = ProcessPoolExecutor(workers)
-    jobs = {pool.submit(_scan, s): s["harness"] for s in todo}
+    jobs = {pool.submit(scan, s): s["harness"] for s in todo}
     try:
         for job in as_completed(jobs, timeout=seconds):
             name = jobs.pop(job)
@@ -628,14 +826,31 @@ def timeline(vault: Vault, harness: str, sid: str) -> list[str]:
     return lines
 
 
+def show_work(result: dict) -> None:
+    cell = lambda d: " · ".join(f"{v:g}" for v in d.values()) if d else NO_CASE     # noqa: E731
+    for h, r in result.items():
+        print(f"\n{h} — 턴 하나에 든 일 (50 · 90 · 100%)")
+        print("| 턴을 연 것 | 턴 | 일한 시간 | 도구 호출 | 에이전트 글(자) | 도중 추가 입력 | 압축(훅) | 전체 일의 몫 | 보이는 글: 묶음 · 한 턴 |")
+        print("|---|---:|---:|---:|---:|---:|---:|---:|---:|")
+        for name, o in r["openers"].items():
+            print(f"| {name} | {o['turns']} | {cell(o['active_hours'])} | {cell(o['tools'])} | {cell(o['chars'])} | {o['messages_added']} | "
+                  f"{o['compactions']}({o['hooked']}) | {o['share_of_active']:.0%} | {o['shown']['batch']:.0%} · {o['shown']['single']:.0%} |")
+        nine = r["nine_finals"]
+        print(f"최종 답변 9회 묶음 {nine['windows']}개: 일한 시간 {cell(nine['active_hours'])} · 글 {cell(nine['chars'])} · 사용자의 말 {cell(nine['messages'])}")
+        for title, units in (("모든 대화", r["units"]), ("persistent 턴이 있는 대화", r["units_persistent"])):
+            for name, u in (units or {}).items():
+                print(f"  {title} | {name} | 검토 {u['reviews']} | 글 {cell(u['chars'])} | 일한 시간 {cell(u['active_hours'])} | "
+                      f"검토까지 {cell(u['hours_to_review'])}시간")
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="대화 검토의 턴 집계와 주기 실측 (읽기 전용)")
-    parser.add_argument("command", choices=("scenarios", "timeline", "replay"))
+    parser.add_argument("command", choices=("scenarios", "timeline", "replay", "work"))
     parser.add_argument("--vault", required=True, type=Path)
     parser.add_argument("--harness", choices=sorted(READERS))
     parser.add_argument("--conversation")
     parser.add_argument("--since", default="1970-01-01",
-                        help="이 날(KST)부터 — scenarios는 그 뒤에 시작한 대화, replay는 그 뒤에 끝난 턴")
+                        help="이 날(KST)부터 — scenarios는 그 뒤에 시작한 대화, replay와 work는 그 뒤에 끝난 턴")
     parser.add_argument("--daily", default="18:00", help="정기 실행의 시각(KST)")
     parser.add_argument("--fail-every", type=int, default=0, help="대화마다 N번째 검토를 실패로 놓는다")
     parser.add_argument("--seconds", type=float, default=50)
@@ -648,9 +863,12 @@ def main(argv=None) -> int:
             parser.error("timeline에는 --harness와 --conversation이 필요하다")
         print("\n".join(timeline(vault, a.harness, a.conversation)))
         return 0
-    rows, read_state = collect(vault, a.seconds, a.workers, a.harness)
     since = datetime.fromisoformat(a.since).replace(tzinfo=KST).timestamp()
-    if a.command == "scenarios":
+    rows, read_state = collect(vault, a.seconds, a.workers, a.harness, burden if a.command == "work" else _scan)
+    if a.command == "work":
+        result = {"since": a.since, "harnesses": weigh([r for chat in rows for r in chat if r["end"] >= since]), **read_state}
+        show_work(result["harnesses"])
+    elif a.command == "scenarios":
         rows = [r for r in rows if (r["began"] or 0) >= since]     # 옛 엔진이 센 대화를 섞지 않는다
         result = {"since": a.since, "harnesses": aggregate(rows), **read_state}
         print("\n".join(table(result["harnesses"])))
