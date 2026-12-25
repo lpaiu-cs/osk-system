@@ -696,7 +696,9 @@ def _replay(s: dict, rounds: list, parsed: dict) -> tuple[int, int, int]:
     return found.appended, len(found.changed), len(found.gone)
 
 
-_RULE_BOUNDS = {"turns_since": "since", "prompts_since": "prompts_since", "harness_since": "harness_since"}
+# 커서의 키 → 판독 규칙의 이름. 규칙이 생긴 순서다 — 뒤의 것은 앞의 것으로 읽은 라운드에서 경계를 찾는다.
+_RULE_BOUNDS = {"turns_since": "since", "prompts_since": "prompts_since", "harness_since": "harness_since",
+                "wakes_since": "wakes_since"}
 
 
 def _pin_rules(s: dict, rules: dict | None, fresh: bool) -> None:
@@ -765,11 +767,15 @@ def _capture_apply(vault: Vault, p: Path, s: dict, parsed: dict, native_path: st
         return {**current_view(vault, s, p), "appended": appended, "changed": changed, "reverted": gone}
 
 
-def tick(vault: Vault, harness: str, conversation_id: str) -> dict:
-    """Count the actual hook event even with empty/unbound shared memory; never reset on resume."""
+def tick(vault: Vault, harness: str, conversation_id: str, turn_id: str | None = None) -> dict:
+    """Count one user turn even with empty/unbound shared memory; never reset on resume. A host that
+    names the turn calls its input hook again, under the same `turn_id`, for a message sent during
+    the answer: that joins the turn already counted (#534). Without a name every input is a turn."""
     with conversation_state.state_lock(vault, harness, conversation_id) as p:
         s = conversation_state.load_state(vault, p, harness, conversation_id)
-        s["prompt_count"] += 1
+        joined = bool(turn_id) and s.get("prompt_turn") == turn_id
+        s["prompt_turn"] = turn_id or None
+        s["prompt_count"] += not joined
         n = s["prompt_count"] - s["reviewed_prompt_count"]
         conversation_state.save_state(p, s)
         current = current_view(vault, s, p)
@@ -777,7 +783,7 @@ def tick(vault: Vault, harness: str, conversation_id: str) -> dict:
             # 되돌린 턴을 제외한 포착 위치와 종료 상태를 같은 판에서 넘긴다.
             last = next(r for r in reversed(s["rounds"]) if r["id"] == last_id)
             current["last_turn"] = (last_id, last.get("completion"))
-        return {**current, "due": bool(current["repair_pending"]) or n > 0 and n % HARD in (SOFT, 0),
+        return {**current, "due": bool(current["repair_pending"]) or not joined and n > 0 and n % HARD in (SOFT, 0),
                 "hard": n > 0 and n % HARD == 0, "unreviewed_prompts": n}
 
 
@@ -801,28 +807,27 @@ def turn_rules(s: dict) -> dict | None:
     """Claude의 새 턴 규칙(턴 도중 메시지, 멈춘 미완료 턴)은 이 엔진이 처음 추적한 뒤의
     턴부터다. 새 프롬프트가 도구 호출로 끝난 턴을 닫는 규칙(#218)도 그 규칙을 처음 쓴 엔진이
     추적한 뒤부터다(`prompts_since`). 하네스가 프롬프트로 보낸 알림과 되감기로 버린 갈래를
-    가리는 규칙(#275·#235)도 그렇다(`harness_since`). 그 앞에 저장된 라운드는 저장된 경계와
+    가리는 규칙(#275·#235)도 그렇다(`harness_since`). 사용자의 말 없이 시작된 응답을 턴으로 여는
+    규칙(#534)도 그렇다(`wakes_since`). 그 앞에 저장된 라운드는 저장된 경계와
     표현 그대로 다시 읽힌다. 모든 판독이 같은 규칙을 써야 저장된 경계가 바뀌지 않는다."""
     if s["harness"] != "claude":
         return None
     tracked = (s.get("inherited") or {}).get("rounds", []) + conversation_state.live_rounds(s)
     last = tracked[-1]["id"] if tracked else None
-    return {"since": s.get("turns_since", last), "prompts_since": s.get("prompts_since", last),
-            "harness_since": s.get("harness_since", last),
+    return {**{rule: s.get(key, last) for key, rule in _RULE_BOUNDS.items()},
             "cuts": [r["cut"] for r in tracked if r.get("cut")], "now": time.time()}
 
 
 def _copied_since(vault: Vault, s: dict, native_path: str) -> dict:
-    """처음 포착하는 Claude 사본(resume·fork)의 새 규칙 경계 — 턴 규칙(`since`), 프롬프트
-    규칙(`prompts_since`), 하네스 행 규칙(`harness_since`) 각각. 복제된 앞부분은 그 턴을 추적한 같은 scope 커서가 쓴 경계를
-    따른다 — 새 규칙으로 읽으면 부모가 옛 규칙으로 추적한 턴과 경계·표현이 갈라진다. 그
-    커서들의 경계 가운데 이 전사에서 가장 뒤에 오는 것을 쓴다. 부모가 갈래 지점 뒤로 이어
+    """처음 포착하는 Claude 사본(resume·fork)의 새 규칙 경계 — `_RULE_BOUNDS`의 규칙 각각. 복제된
+    앞부분은 그 턴을 추적한 같은 scope 커서가 쓴 경계를 따른다 — 새 규칙으로 읽으면 부모가 옛
+    규칙으로 추적한 턴과 경계·표현이 갈라진다. 그 커서들의 경계 가운데 이 전사에서 가장 뒤에 오는 것을 쓴다. 부모가 갈래 지점 뒤로 이어
     추적했으면 그 경계는 사본에 없다 — 복제된 앞부분은 모두 그 앞이니, 경계까지 추적한
     라운드 가운데 사본에 있는 마지막 것이 경계다. 처음부터 새 규칙을 쓴 커서(경계 None)는 그대로다.
     부모가 저장한 절단 지점은 넘기지 않는다 — 사본에서도 행 시각의 12시간 공백이 같은
     자리를 나눈다. 프롬프트 경계는 부모가 턴 규칙으로 읽은 라운드다 — 유휴 닫기가 나눈
     라운드는 규칙 없는 판독에 없으므로, 찾은 턴 규칙으로 다시 읽어 찾는다(#233 리뷰)."""
-    best = {"since": None, "prompts_since": None, "harness_since": None}
+    best = dict.fromkeys(_RULE_BOUNDS.values())
     rounds = transcripts.read(native_path, "claude", s["conversation_id"])["rounds"]
     if not rounds or not re.fullmatch(r"[0-9a-fA-F-]{36}", rounds[0]["id"].split(":")[0]):
         return best   # 복제는 원래 행 id(UUID)로만 알아본다 — _inherited_rounds와 같은 기준
@@ -839,14 +844,12 @@ def _copied_since(vault: Vault, s: dict, native_path: str) -> dict:
                 found = bound
         return found
 
-    best["since"] = latest(rounds, "turns_since")
-    ruled = transcripts.read(native_path, "claude", s["conversation_id"],
-                             rules={"since": best["since"], "cuts": [], "now": time.time()})["rounds"]
-    best["prompts_since"] = latest(ruled, "prompts_since")
-    ruled = transcripts.read(native_path, "claude", s["conversation_id"],
-                             rules={"since": best["since"], "prompts_since": best["prompts_since"],
-                                    "cuts": [], "now": time.time()})["rounds"]
-    best["harness_since"] = latest(ruled, "harness_since")
+    known = {}
+    for key, rule in _RULE_BOUNDS.items():
+        if known:
+            rounds = transcripts.read(native_path, "claude", s["conversation_id"],
+                                      rules={**known, "cuts": [], "now": time.time()})["rounds"]
+        best[rule] = known[rule] = latest(rounds, key)
     return best
 
 

@@ -1040,7 +1040,7 @@ my profile.” [See how to check sources, correct a note or resume reviews.](UPG
 
 In Claude Code and interactive Codex CLI, the Stop hook launches a temporary *fork*
 after every 9 successful final answers. The fork keeps the conversation's
-harness, model, working folder and permission mode. It reviews up to 9 turns
+harness, model, working folder and permission mode. It reviews up to 15 turns
 that have not been reviewed yet, and writes knowledge through MCP. It runs on
 your **subscription** login. If the CLI is unavailable, signed out or fails the
 version or containment checks, reviews fall back to the session with a warning.

@@ -190,7 +190,7 @@ assert 'saved memory may not have loaded' not in late
 row = runs.evidence(VAULT, 'codex')['chats'][sid]
 assert row['start_input'] and 'start_completed' not in row and 'nonce' not in row
 assert '[osk session start' not in prompt('t2', 'continue')
-assert conversation_capture.status(VAULT, 'codex', sid)['prompt_count'] == 5
+assert conversation_capture.status(VAULT, 'codex', sid)['prompt_count'] == 2, 'five inputs in two turns'
 ''')
 
     def test_start_memory_receipt_follows_output_and_expires_on_resume(self):

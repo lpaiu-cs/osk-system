@@ -12,7 +12,7 @@ from integration_cases.support import (
     claude_round, claude_row, codex_round, codex_user_item, evidenced, queued, stamped, TMP, VAULT
 )
 from osk import (integration as it, raw, transcripts, write, conversation_capture, conversation_cite,  # noqa: E402
-                 conversation_review, conversation_state)  # noqa: E402
+                 conversation_review, conversation_state, response_growth)  # noqa: E402
 
 
 class TurnCases:
@@ -329,6 +329,58 @@ class TurnCases:
         self.assertEqual(s["harness_since"], "n-1:final-1")
         self.assertEqual(s["rounds"][:2], before, "the tracked rounds changed under the new rule")
         self.assertEqual([r["id"] for r in s["rounds"][2:]], ["user-2:final-2"])
+
+    def peer(self, uid, text="another session's words"):
+        return {**claude_row(self.sid, "user", text, uid), "isMeta": True, "origin": {"kind": "peer"}, "promptId": "p-" + uid}
+
+    def test_claude_reply_no_prompt_asked_for_is_a_round_without_the_users_words(self):
+        # #534: Stop counted these answers toward the next review, but no turn held them. A row nobody
+        # answers opens nothing, and one that arrives during a turn stays out of the user's words.
+        rows = ([self.peer("caveat")] + claude_round(self.sid, 1, finished=False) + [self.peer("during")]
+                + claude_round(self.sid, 1)[3:] + [self.peer("woke")]
+                + [claude_row(self.sid, "assistant", [{"type": "tool_use", "id": "t", "name": "probe", "input": {}}], "w-1", "tool_use", "m-w1"),
+                   claude_row(self.sid, "user", [{"type": "tool_result", "tool_use_id": "t", "content": "ok"}], "w-2"),
+                   claude_row(self.sid, "assistant", [{"type": "text", "text": "done for the other session"}], "w-3", "end_turn", "final-w")]
+                + [{**claude_row(self.sid, "user", "summary", "compacted"), "isCompactSummary": True},
+                   claude_row(self.sid, "assistant", [{"type": "text", "text": "went on"}], "c-1", "end_turn", "final-c")]
+                + [self.peer("unanswered")] + claude_round(self.sid, 2))
+        self.transcript([{**r, "message": {**r["message"], "model": "source-model"}} for r in rows])
+        st = self.capture()
+        self.assertTrue(st["ok"], st)
+        s = conversation_state.load_state(VAULT, conversation_state.state_path(VAULT, "claude", self.sid), "claude", self.sid)
+        self.assertEqual([r["id"] for r in s["rounds"]],
+                         ["user-1:final-1", "woke:final-w", "compacted:final-c", "user-2:final-2"])
+        turns = self.turns(rules=conversation_capture.turn_rules(s))
+        self.assertEqual([t["user"] for t in turns[1:3]], ["", ""])
+        self.assertIn("done for the other session", turns[1]["agent"])
+        self.assertNotIn("another session's words", "".join(t["user"] + t["agent"] for t in turns))
+        self.assertEqual(conversation_cite.cite(VAULT, f"claude/{self.sid}", turn="-2")["turn"], "user-1")
+        # Every answer Stop counts now belongs to a turn.
+        finals = response_growth.profile(VAULT, str(self.path), "claude", self.sid)["finals"]
+        self.assertEqual(finals, [r["id"].split(":")[1] for r in s["rounds"]])
+
+    def test_claude_wake_rule_starts_after_the_turns_already_tracked(self):
+        # An engine without the rule tracked turn 2 right after turn 1; the reply between them stays out.
+        woken = lambda n: [self.peer(f"woke-{n}"), claude_row(self.sid, "assistant", [{"type": "text", "text": "ok"}],
+                                                              f"w-{n}", "end_turn", f"final-w{n}")]
+        old = claude_round(self.sid, 1) + woken(1) + claude_round(self.sid, 2)
+        self.transcript(old)
+        legacy = {"since": None, "prompts_since": None, "harness_since": None}
+        with mock.patch.object(conversation_capture, "turn_rules", return_value={**legacy, "cuts": [], "now": time.time()}), \
+                mock.patch.object(conversation_capture, "_copied_since", return_value=legacy):
+            self.assertTrue(self.capture()["ok"])
+        state = lambda: conversation_state.load_state(
+            VAULT, conversation_state.state_path(VAULT, "claude", self.sid), "claude", self.sid)
+        before = state()["rounds"]
+        self.assertEqual([r["id"] for r in before], ["user-1:final-1", "user-2:final-2"])
+        self.transcript(old + woken(2))
+        st = self.capture()
+        self.assertTrue(st["ok"], st)
+        s = state()
+        self.assertEqual(s["wakes_since"], "user-2:final-2")
+        self.assertEqual(s["rounds"][:2], before, "the tracked rounds changed under the new rule")
+        self.assertEqual([r["id"] for r in s["rounds"][2:]], ["woke-2:final-w2"])
+        self.assertEqual(self.capture()["appended"], 0)
 
     def test_recent_claude_tail_stays_open_until_the_conversation_ends(self):
         self.transcript(stamped(claude_round(self.sid, 1, finished=False), time.time() - 3600))

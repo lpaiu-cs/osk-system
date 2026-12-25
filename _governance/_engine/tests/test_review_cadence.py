@@ -1,8 +1,8 @@
 """대화 검토의 턴 집계와 주기 실측(`benchmarks/review_cadence.py`) — 전사에서 사건을 읽는 법, 커서와 맞추는 법,
 주기를 재생하는 법. 끝의 `LIVE`는 지금 엔진이 시나리오마다 무엇을 세는지 임시 저장소에서 재현한다.
 
-전사와 커서는 손으로 지었다. `LIVE`의 기대값은 옳은 동작이 아니라 **지금의 동작**이다 — 집계 규칙을 바꾸는 PR이 함께
-고친다(이슈 #534). 모델은 부르지 않는다: 검토 실행(`response_growth.run`)은 결과를 정해 둔 대역이다.
+전사와 커서는 손으로 지었다. `LIVE`의 기대값은 `benchmarks/review-cadence.md`의 턴 산정 규칙이다 — 규칙을 바꾸는 PR이
+함께 고친다(이슈 #534). 모델은 부르지 않는다: 검토 실행(`response_growth.run`)은 결과를 정해 둔 대역이다.
 
     python tests/test_review_cadence.py
 """
@@ -257,14 +257,15 @@ class Live:
         self.parent = uid
         return uid
 
-    def hook(self, text) -> None:
+    def hook(self, text, turn) -> None:
         """입력 훅 — 하네스 알림뿐이면 세지 않는다(`Adapter.fires`)."""
         if rc.get("claude").fires("input", {"prompt": text}):
-            conversation_capture.tick(VAULT, "claude", self.sid)
+            conversation_capture.tick(VAULT, "claude", self.sid, turn)
 
     def say(self, text, **more) -> None:
-        self.hook(text)
-        self.row("user", text, prompt=f"p{self.n}", **more)
+        turn = f"p{self.n}"
+        self.hook(text, turn)
+        self.row("user", text, prompt=turn, **more)
 
     def answer(self) -> None:
         self.row("assistant", [{"type": "text", "text": "답"}],
@@ -324,9 +325,11 @@ def test_live() -> None:
     late.turn(8)
     check("LIVE 실패 뒤 다음 시도까지 17턴이 쌓인다", (late.counts()[3], len(late.asked)), (17, 1))
     late.turn(1)
-    check("LIVE 18회: 성공해도 9턴이 남는다", (late.counts()[3], late.asked[-1]), (9, (9, True)))
-    late.turn(18)
-    check("LIVE 36회: 밀린 9턴이 그대로다", (late.counts()[3], late.asked[1:]), (9, [(9, True)] * 3))
+    check("LIVE 18회: 밀린 턴까지 15턴을 본다", (late.counts()[3], late.asked[-1]), (3, (15, True)))
+    late.turn(9)
+    check("LIVE 27회: 밀림이 풀린다", (late.counts()[3], late.asked[-1]), (0, (12, True)))
+    late.turn(9)
+    check("LIVE 36회: 다시 9턴씩 본다", (late.counts()[3], late.asked[-1]), (0, (9, True)))
 
     woke = Live("notice").turn()
     woke.say("<task-notification>끝</task-notification>", origin={"kind": "task-notification"})
@@ -336,17 +339,17 @@ def test_live() -> None:
     peer = Live("peer").turn()
     peer.row("user", "다른 세션의 말", isMeta=True, origin={"kind": "peer"}, prompt="peer")
     peer.answer()
-    check("LIVE 다른 세션의 메시지: 답변만 늘고 추적 턴이 없다", peer.counts(), (1, 2, 1, 1))
+    check("LIVE 다른 세션의 메시지: 답변과 추적 턴이 함께 는다", peer.counts(), (1, 2, 2, 2))
 
     added = Live("added")
     added.say("요청")
     added.row("assistant", [{"type": "tool_use", "id": "t", "name": "Bash", "input": {}}], message={"id": "x", "stop_reason": "tool_use"})
     check("LIVE 진행 중인 턴은 답변도 추적 턴도 아니다", added.counts(), (1, 0, 0, 0))
-    added.hook("더")           # 훅이 불린다면 — 불리는지는 하네스마다 따로 잰다
+    added.hook("더", "p0")     # 답변 도중 보낸 말의 훅은 진행 중인 턴의 ID로 온다(#597)
     added.row("attachment", "", attachment={"type": "queued_command", "commandMode": "prompt", "prompt": "더", "origin": {"kind": "human"}})
     added.row("user", [{"type": "tool_result", "tool_use_id": "t", "content": "ok"}])
     added.answer()
-    check("LIVE 작업 중 추가 입력: 입력만 둘이다", added.counts(), (2, 1, 1, 1))
+    check("LIVE 작업 중 추가 입력: 턴 하나로 센다", added.counts(), (1, 1, 1, 1))
 
     question = Live("question")
     question.say("요청")
@@ -361,7 +364,7 @@ def test_live() -> None:
     stopped.row("assistant", [{"type": "text", "text": "하다가"}], message={"id": "z", "stop_reason": "tool_use"})
     stopped.row("user", "[Request interrupted by user]", prompt="p0")
     stopped.turn(9)
-    check("LIVE 중단된 턴: 답변 9회에 추적 턴 10개, 하나가 남는다", (stopped.counts(), stopped.asked), ((10, 9, 10, 1), [(9, True)]))
+    check("LIVE 중단된 턴: 답변 9회에 추적 턴 10개를 모두 본다", (stopped.counts(), stopped.asked), ((10, 9, 10, 0), [(10, True)]))
 
     before = Live("rewind-before").turn()
     kept = before.parent
