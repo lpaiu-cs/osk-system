@@ -559,7 +559,12 @@ class Synthesis(unittest.TestCase):
 
     def test_portrait_opens_the_hub_and_supports_nothing(self):
         v, title = self.v, person_review.PORTRAIT
-        made = distillation.create_node(v, self.spec, **dict(self.args, title=title))
+        hub = v.root / self.space / "사용자상.md"
+        hub.write_text(hub.read_text("utf8").replace("# 사용자상\n", "# 사용자상\n\n```\n- example\n```\n"), "utf8")
+        for _ in range(2):
+            made = distillation.create_node(v, self.spec, **dict(self.args, title=title))
+            self.assertEqual(made["distillation"]["status"], "complete", made)
+        self.assertEqual(hub.read_text("utf8").count(title), 1)
         spec = dict(key=self.job["key"] + ":next", sources=[{"ref": made["id"], "hash": made["new_hash"]}])
         with self.assertRaises(write.WriteError) as refused:
             distillation.create_node(v, spec, **self.args)
@@ -571,10 +576,11 @@ class Synthesis(unittest.TestCase):
                 write.update_node(v, "W1", add_edges={"derived-from": ref})
         later = distillation.create_node(v, dict(self.spec, key=spec["key"]), **self.args)
         self.assertEqual(later["distillation"]["status"], "complete", later)
-        links = contract.parse(v.root / self.space / "사용자상.md").wikilinks()
+        links = contract.parse(hub).wikilinks()
         self.assertEqual(links, ["사용자상-law", title, "First trip", "Later trip", "Stay nearby"])
         seen = "# Observations\n\n- 2026-08-01 · `external` — Train\n"
         for body, want in (("# Me\n\nIntro.\n\n## Work\n\n- [[A]]\n", "# Me\n\nIntro.\n\n- [[P]]\n\n## Work\n\n- [[A]]\n"),
+                           ("# Me\n\n##tag\n\n1) [[A]]\n", "# Me\n\n##tag\n\n- [[P]]\n\n1) [[A]]\n"),
                            ("# Me\n\n" + seen, "# Me\n\n- [[P]]\n\n" + seen),
                            ("", "- [[P]]\n")):
             self.assertEqual(write._lead_hub_link(body, "P"), want)
@@ -683,6 +689,23 @@ class Synthesis(unittest.TestCase):
                             (dict(self.spec, sources=[dict(self.sources[0], hash="wrong")]), self.space)]:
             with self.assertRaises(write.WriteError):
                 distillation.create_node(self.v, spec, **dict(self.args, space=space))
+        # A project note needs the version that was read, and no evidence can come in beside the list.
+        write.create_node(self.v, "Map", "Map", "They chose a map.", "gpt-6", space="00_Scope/W1")
+        project = contract.parse(self.v.root / "00_Scope/W1/Map.md").id
+        for ref in ("Map", project, {"ref": "Map", "hash": core.sha256_file(self.v.root / "00_Scope/W1/Map.md")}):
+            with self.assertRaises(write.WriteError) as unread:
+                distillation.create_node(self.v, dict(self.spec, sources=[*self.sources, ref]), **self.args)
+            self.assertIn("read the note again", str(unread.exception.violations))
+        for ref in ("Monday", "Map"):
+            with self.assertRaises(write.WriteError):
+                distillation.create_node(self.v, self.spec, **self.args, edges={"derived-from": ref})
+        same = distillation.create_node(self.v, self.spec, **self.args, edges={"derived-from": "First trip"})
+        self.assertEqual(same["distillation"]["status"], "complete", same)
+        again = dict(self.spec, key=self.key + ":again")
+        change = dict(name=self.args["title"], old_text="a short walk", new_text="an easy walk")
+        with self.assertRaises(write.WriteError):
+            distillation.update_node(self.v, again, **change, add_edges={"derived-from": "Monday"})
+        self.assertTrue(distillation.update_node(self.v, again, **change)["ok"])
         self.law.write_text(self.law.read_text("utf8").replace(person_review.DECLARATION, "Off"), "utf8")
         self.assertFalse(self.pending())
         with self.assertRaises(write.WriteError):

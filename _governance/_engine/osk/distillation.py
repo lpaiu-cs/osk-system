@@ -16,7 +16,8 @@ import re
 from pathlib import Path
 
 from . import (approvals, contract, conversation_capture, conversation_state, distillation_store, evidence,
-               graph, nodefile, prose, provenance, raw, region_tree, secrets, transcripts, write, placement)
+               graph, nodefile, person_review, prose, provenance, raw, region_tree, secrets, transcripts,
+               write, placement)
 from .core import local_lock_path, mutation_lock, posix_rel, resolve_in_root, sha256_bytes, sha256_file
 from .vault import Vault
 
@@ -32,8 +33,9 @@ _source_claude_key = distillation_store.source_claude_key
 _node_claude_keys = distillation_store.node_claude_keys
 
 
-def _sources_collect(vault: Vault, items, idx) -> tuple[list[dict], list[str]]:
-    """`distill.sources` 전 항목을 한 번에 검사해 유효 출처와 위반 목록을 함께 돌려준다(#455)."""
+def _sources_collect(vault: Vault, items, idx, *, read: bool = False) -> tuple[list[dict], list[str]]:
+    """`distill.sources` 전 항목을 한 번에 검사해 유효 출처와 위반 목록을 함께 돌려준다(#455).
+    `read`면 개인 글이 아닌 글도 읽은 판본을 요구한다 — 글을 읽고 해석하는 사용자상 검토다."""
     if not isinstance(items, list) or not items or len(items) > 64:
         return [], ["distill.sources requires 1..64 references"]
     records = raw.Records(vault)
@@ -55,9 +57,10 @@ def _sources_collect(vault: Vault, items, idx) -> tuple[list[dict], list[str]]:
             items_v = e.violations if isinstance(e, write.WriteError) else [str(e)]
             errs.extend(prefix + v for v in items_v)
             continue
-        if (source.get("id") and Path(source["path"]).parts[0] == vault.person
+        if (source.get("id") and (read or Path(source["path"]).parts[0] == vault.person)
                 and (expected is None or ref != source["id"])):
-            errs.append(f"sources[{i}]: cite a Person note by its read_node id and hash")
+            errs.append(f"sources[{i}]: cite this note by its read_node id and hash. If the server no longer "
+                        "has the version you read, read the note again")
             continue
         # A partial read identifies the same file revision. Only source selection
         # accepts view_hash. Whole-body replacement still requires the full read.
@@ -773,7 +776,8 @@ def _update_target_collect(vault: Vault, request: dict, idx) -> tuple[str | None
 
 def _new_selection_collect(vault: Vault, operation: str, distill: dict, request: dict, idx) -> tuple:
     """새 작업의 `(출처, 허브, 쓰기 전 대상 해시, 대상 확정 여부, 위반 목록)` — 첫 오류에서 멈추지 않는다(#455)."""
-    sources, errs = _sources_collect(vault, distill["sources"], idx)
+    reads_notes = person_review.cites_notes(distill["key"])
+    sources, errs = _sources_collect(vault, distill["sources"], idx, read=reads_notes)
     raw_hub = distill.get("hub")
     hub = None
     try:
@@ -782,10 +786,14 @@ def _new_selection_collect(vault: Vault, operation: str, distill: dict, request:
                else _hub(vault, raw_hub, idx))
     except write.WriteError as e:
         errs.extend(e.violations)
-    removed = {write.edge_key(vault, str(ref), idx) for ref in
-               contract.as_list((request.get("remove_edges") or {}).get("derived-from", []))}
-    if removed & {write.edge_key(vault, s["ref"], idx) for s in sources if s.get("id")}:
+    cited = {write.edge_key(vault, s["ref"], idx) for s in sources if s.get("id")}
+    added, removed = ({write.edge_key(vault, str(ref), idx) for ref in
+                       contract.as_list((request.get(arg) or {}).get("derived-from", []))}
+                      for arg in ("edges" if operation == "create" else "add_edges", "remove_edges"))
+    if removed & cited:
         errs.append("required provenance was removed; no node written")
+    if reads_notes and added - cited:
+        errs.append("List every source of this note in distill.sources. A derived-from given separately is not checked")
     selected_hash, supplied_body, target_valid = None, request.get("body"), True
     if operation != "create":
         try:

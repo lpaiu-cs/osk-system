@@ -69,6 +69,11 @@ def portrait(vault: Vault, path: Path) -> bool:
     return path.stem == PORTRAIT and profile_note(vault, path)
 
 
+def cites_notes(key: str) -> bool:
+    """Synthesis and organization read notes and cite them. Other reviews cite turns."""
+    return key.startswith((SYNTHESIS, ORGANIZATION))
+
+
 def contains(vault: Vault, folder: Path) -> bool:
     root = law_path(vault).parent
     return folder == root or (root.name == PROFILE and folder.is_relative_to(root))
@@ -175,7 +180,7 @@ def organization_guidance(vault: Vault) -> str:
         'Keep one interpretation per note. Aim for at most 500 characters of explanation. '
         f'"{PORTRAIT}" is the exception. Keep it whole, beside the statute and first in the main hub. '
         'For a split, carry the relevant original sources from read_cited(node=...) to the destination. '
-        'Use distill={"key":"<organization job key>:<suffix>","sources":["<round_ref or read profile ID>",...]}. '
+        'Use distill={"key":"<organization job key>:<suffix>","sources":["<round_ref or read note ID>",...]}. '
         'Use plain update_node for local edits and hub links.\n'
     )
 

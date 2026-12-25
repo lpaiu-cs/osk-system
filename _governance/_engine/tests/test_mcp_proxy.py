@@ -148,7 +148,7 @@ class ProxyTests(unittest.TestCase):
         self.assertTrue(self.call("move_nodes", names=["등대 산책"], dest_space="00_Scope/W1")["ok"])
 
     def test_synthesis_reads_passages_and_cites_their_versions(self):
-        from osk import person_review
+        from osk import contract, person_review
         v = self.vault
         root = self.root / v.person / person_review.PROFILE
         (root / "Trips").mkdir(parents=True)
@@ -183,6 +183,10 @@ class ProxyTests(unittest.TestCase):
         unread = self.call("create_node", **args, distill=spec)
         self.assertFalse(unread["ok"])
         self.assertIn("read_node", str(unread))
+        portrait = dict(args, title="Portrait", space=f"{v.person}/{root.name}")
+        for unread in ("W1", contract.parse(self.root / "00_Scope/W1/W1.md").id):
+            refused = self.call("create_node", **portrait, distill=dict(key=key + ":unread", sources=[unread]))
+            self.assertIn("read the note again", str(refused))
         compact = self.call("read_node", name="Hotel")
         full = self.call("read_node", name="Hotel", view="full")
         self.assertEqual(compact["body"].strip(), main)
@@ -211,7 +215,6 @@ class ProxyTests(unittest.TestCase):
         old = self.call("create_node", **dict(args, title="Second inference"), distill=explicit)
         self.assertIn("source changed", str(old))
         project = self.call("read_node", name="W1")
-        portrait = dict(args, title="Portrait", space=f"{v.person}/{root.name}")
         both = dict(key=key + ":portrait", sources=[compact["id"], project["id"]])
         self.edit(self.root / "00_Scope/W1/W1.md", "시험 군집의 허브 노드.", "고친 허브 노드.")
         self.assertIn("source changed", str(self.call("create_node", **portrait, distill=both)))
@@ -255,12 +258,13 @@ class ProxyTests(unittest.TestCase):
         self.assertFalse(self.call("create_node", **proposal)["ok"])
         self.assertIn("Late trains", str(self.call("search_person", query="Late trains")))
         based = self.call("read_node", name="Late trains", view="0:18")
-        proof = dict(key=key + ":night", sources=[source, based["id"]])
+        project = self.call("read_node", name="W1")
+        proof = dict(key=key + ":night", sources=[source, based["id"], project["id"]])
         saved = self.call("create_node", **proposal, distill=proof)
         self.assertTrue(saved["ok"], saved)
         self.assertEqual(saved["distillation"]["status"], "complete")
         self.assertIn(source, str(self.call("read_cited", node=saved["id"])))
-        self.assertIn("Late trains", str(contract.parse(v.root / saved["path"]).meta["derived-from"]))
+        self.assertEqual(contract.parse(v.root / saved["path"]).meta["derived-from"], ["[[Late trains]]", "[[W1]]"])
         self.assertIn("Night transit", (folder / "사용자상.md").read_text("utf8"))
         edited = self.call("update_node", name=unit["id"], old_text="Stay close to the station.",
                            new_text="See [[Night transit]].")

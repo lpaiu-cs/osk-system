@@ -431,7 +431,7 @@ def has_domain_raw_violation(vault: Vault, target_path: Path, sources: list[dict
 
 def profile_violation(vault: Vault, target: Path, sources: list[dict], key: str) -> bool:
     """Only synthesis and organization can cite profile notes, within the active profile.
-    Synthesis can also cite project notes. `resolve_source` keeps out the user's own records."""
+    They can also cite project notes. `resolve_source` keeps out the user's own records."""
     # A conversation spanning installation or restart still needs all its turns for Scope.
     # Reuse the native turn identity already resolved from each citation.
     review = os.environ.get(person_review.ENV, "")
@@ -441,9 +441,8 @@ def profile_violation(vault: Vault, target: Path, sources: list[dict], key: str)
         if any(not matches_review_turn(vault, s, allowed) for s in sources):
             return True
     if key.startswith(person_review.ORGANIZATION):
-        # A split can carry both original rounds and existing profile-note sources.
-        return (not person_review.profile_note(vault, target) or not person_review.active_profile(vault)
-                or any(s.get("id") and Path(s["path"]).parts[0] != vault.person for s in sources))
+        # A split can carry the original rounds and any note the interpretation was built on.
+        return not person_review.profile_note(vault, target) or not person_review.active_profile(vault)
     if not key.startswith(person_review.SYNTHESIS):
         return any(s.get("id") and Path(s["path"]).parts[0] == vault.person for s in sources)
     return not (sources and all(s.get("id") for s in sources)

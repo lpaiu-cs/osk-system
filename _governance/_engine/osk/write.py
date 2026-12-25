@@ -79,10 +79,9 @@ def _append_hub_link(body: str, title: str) -> str:
 def _lead_hub_link(body: str, title: str) -> str:
     """Put the note the user reads above the first list or section, below the hub's introduction."""
     span = rechecks.evidence_span(body, rechecks.MIGRATION_HEADS)
-    first = re.search(r"^(?:[-*+] |\d+\. |##)", body[:span[0]] if span else body, re.M)
-    if first is None:
-        return _append_hub_link(body, title)
-    return f"{body[:first.start()]}- [[{title}]]\n\n{body[first.start():]}"
+    at = next((off for off, line, _content, code, _cont in contract.md_lines(body[:span[0]] if span else body)
+               if not code and re.match(r" {0,3}(?:[-*+]|\d+[.)]|##+)\s", line)), None)
+    return _append_hub_link(body, title) if at is None else f"{body[:at]}- [[{title}]]\n\n{body[at:]}"
 
 
 def node_placement(vault: Vault, p: Path, idx, *, repair: bool = False, selected: dict | None = None) -> dict:

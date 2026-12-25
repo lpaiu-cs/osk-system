@@ -778,7 +778,7 @@ def _assigned_recheck(idx, path, refs) -> bool:
 
 
 def _with_read_revisions(distill: dict) -> dict:
-    """Expand bare profile IDs using the last passage returned in this review."""
+    """Expand the bare IDs of notes read in this review, using the last passage it returned."""
     refs = distill.get("sources")
     if not _profile_reads or not isinstance(refs, list):
         return distill
