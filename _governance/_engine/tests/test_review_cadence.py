@@ -1,8 +1,8 @@
 """대화 검토의 턴 집계와 주기 실측(`benchmarks/review_cadence.py`) — 전사에서 사건을 읽는 법, 커서와 맞추는 법,
 주기를 재생하는 법. 끝의 `LIVE`는 지금 엔진이 시나리오마다 무엇을 세는지 임시 저장소에서 재현한다.
 
-전사와 커서는 손으로 지었다. `LIVE`의 기대값은 옳은 동작이 아니라 **지금의 동작**이다 — 집계 규칙을 바꾸는 PR이 함께
-고친다(이슈 #534). 모델은 부르지 않는다: 검토 실행(`response_growth.run`)은 결과를 정해 둔 대역이다.
+전사와 커서는 손으로 지었다. `LIVE`의 기대값은 `benchmarks/review-cadence.md`의 턴 산정 규칙이다 — 규칙을 바꾸는 PR이
+함께 고친다(이슈 #534). 모델은 부르지 않는다: 검토 실행(`response_growth.run`)은 결과를 정해 둔 대역이다.
 
     python tests/test_review_cadence.py
 """
@@ -127,6 +127,18 @@ def test_summary(record: rc.Record) -> None:
           (2, 1, 1, 0, 0))
 
 
+def test_woken() -> None:
+    """프롬프트가 아닌 행이 부른 턴도 시작한 시각이 있다. 그 행은 사용자 입력이 아니고, 답이 없으면 턴도 아니다."""
+    at = "2026-12-01T00:{:02}:00Z".format
+    rows = [claude("user", "다른 세션의 말", "w1", isMeta=True, at=at(0)), {**reply("a1", "m1"), "timestamp": at(3)},
+            claude("user", "요약", "w2", isCompactSummary=True, at=at(10)), {**reply("a2", "m2"), "timestamp": at(12)},
+            claude("user", "답이 없는 말", "w3", isMeta=True, at=at(20))]
+    record = rc.READERS["claude"](lines(rows), "s", set())
+    check("부른 행은 입력이 아니다", kinds(record), [("final", "m1"), ("final", "m2")])
+    got = rc.summary(cursor("claude", ["w1:m1", "w2:m2"]), record)
+    check("부른 행에서 시작한 턴의 시간", [end - start for end, start, _final in got["turns"]], [180, 120])
+
+
 # ── 나머지 하네스 ─────────────────────────────────────────────────────────────
 
 def codex(typ, **payload):
@@ -230,10 +242,56 @@ def test_compare_keeps_unreachable_chats_apart() -> None:
         return {"harness": "codex", "route": route, "turns": chat(9), "waits": [(NOON, 30 * HOUR)]}
     got = rc.compare([row("off"), row("background")], 0, SIX, 0, policies=(rc.Policy(9, None),))["codex"]
     check("꺼진 대화는 후보와 섞지 않는다",
-          [(p["conversations"], p["in_chat_reviews"]) for p in got["policies"]], [(1, 1), (1, 0)])
+          [(p["conversations"], p["in_chat_reviews"]) for p in got["policies"]], [(1, 1), (1, 0), (1, 0)])
+    check("이어지는 대화도 매일 보면 하루를 넘기지 않는다", got["policies"][-1]["over_24h"], 0)
     check("실제로 기다린 시간", (got["actual"]["reviewed_turns"], got["actual"]["over_24h"]), (2, 2))
     empty = rc.compare([{**row("off"), "waits": []}], 0, SIX, 0, policies=())["codex"]
     check("검토한 적이 없으면 0시간이 아니라 없음이다", empty["actual"], None)
+
+
+# ── 턴 하나에 든 일 ───────────────────────────────────────────────────────────
+
+def test_loads() -> None:
+    def context(kind, text):
+        return {"type": "response_item", "payload": {
+            "type": "message", "role": "developer", "content": [{"type": "input_text", "text": text}],
+            "internal_chat_message_metadata_passthrough": {"content_item_kinds": [kind]}}}
+
+    def agent(text):
+        return codex("item_completed", item={"type": "AgentMessage", "content": [{"type": "text", "text": text}]})
+
+    budget = "persistent_mode.turn_budget"
+    rows = [codex("task_started", turn_id="t1"), context(budget, "Use your 24-hour time budget fully"), agent("넷"),
+            codex("function_call", name="exec"), {"type": "compacted", "payload": {}},
+            context("hooks.additional_context", "[osk session start]"), context("hooks.additional_context", "[osk 둘째]"),
+            {"type": "compacted", "payload": {}}, context("hooks.additional_context", "다른 훅"),
+            codex("task_complete", turn_id="t1", last_agent_message="답"),
+            agent("턴 밖의 글"),
+            codex("task_started", turn_id="t2"), codex("task_complete", turn_id="t2", last_agent_message="답"),
+            codex("task_started", turn_id="t3"), context(budget, "The previous deadline no longer apply."),
+            context("goal.internal_context", "이어서"), codex("task_complete", turn_id="t3", last_agent_message="답")]
+    minutes = [0, 1, 2, 3, 4, 5, 6, 7, 8, 68, 69, 70, 71, 72, 73, 74, 75]       # 한 자리는 한 시간을 쉰다
+    rows = [{**r, "timestamp": f"2026-12-01T{m // 60:02}:{m % 60:02}:00Z"} for r, m in zip(rows, minutes)]
+    one, two, three = rc.loads(lines(rows), "codex", [(1, 10), (12, 13), (14, 17)])
+    check("쉰 시간은 5분까지만 일한 것으로 친다", one.active, 8 * 60 + 300)
+    check("턴의 일", (one.tools, one.chars, one.compactions, one.hooked), (1, 1, 2, 1))
+    check("시간 예산은 거둘 때까지 이어진다", (one.persistent, two.persistent, three.persistent), (True, True, False))
+    check("목표를 잇는 턴", (one.goal, three.goal), (False, True))
+
+
+def test_weigh() -> None:
+    def row(i, opener="input", active=600.0, chars=1000, **more):
+        return {"harness": "codex", "chat": "c", "opener": opener, "start": NOON + i * HOUR, "end": NOON + i * HOUR + active,
+                "final": True, "said": 1, "active": active, "tools": 2, "chars": chars, "compactions": 0, "hooked": 0, **more}
+    long = row(20, "persistent", 12.0 * HOUR, 60000, said=3)
+    got = rc.weigh([row(i) for i in range(9)] + [long])["codex"]
+    check("최종 답변 9회의 묶음", got["nine_finals"]["windows"], 1)
+    check("도중 추가 입력", got["openers"]["persistent"]["messages_added"], 2)
+    check("검토자에게 보이는 몫", got["openers"]["persistent"]["shown"], {"batch": .025, "single": .1})
+    by_unit = {name: (u["reviews"], u["active_hours"]["1"]) for name, u in got["units"].items()}
+    check("턴 끝에서만 끊으면 긴 턴은 통째로 검토한다", by_unit["9회 또는 글 2만 자"], (2, 12.0))
+    check("턴 안에서도 끊으면 검토 하나의 양이 묶인다", by_unit["9회 또는 글 2만 자 또는 일한 시간 3시간, 턴 안에서도"][1] <= 3.5, True)
+    check("한 번 부른 Antigravity 대화는 세지 않는다", rc.weigh([{**long, "harness": "antigravity"}]), {})
 
 
 # ── 지금 엔진의 집계 ──────────────────────────────────────────────────────────
@@ -259,14 +317,15 @@ class Live:
         self.parent = uid
         return uid
 
-    def hook(self, text) -> None:
+    def hook(self, text, turn) -> None:
         """입력 훅 — 하네스 알림뿐이면 세지 않는다(`Adapter.fires`)."""
         if rc.get("claude").fires("input", {"prompt": text}):
-            conversation_capture.tick(VAULT, "claude", self.sid)
+            conversation_capture.tick(VAULT, "claude", self.sid, turn)
 
     def say(self, text, **more) -> None:
-        self.hook(text)
-        self.row("user", text, prompt=f"p{self.n}", **more)
+        turn = f"p{self.n}"
+        self.hook(text, turn)
+        self.row("user", text, prompt=turn, **more)
 
     def answer(self) -> None:
         self.row("assistant", [{"type": "text", "text": "답"}],
@@ -326,9 +385,11 @@ def test_live() -> None:
     late.turn(8)
     check("LIVE 실패 뒤 다음 시도까지 17턴이 쌓인다", (late.counts()[3], len(late.asked)), (17, 1))
     late.turn(1)
-    check("LIVE 18회: 성공해도 9턴이 남는다", (late.counts()[3], late.asked[-1]), (9, (9, True)))
-    late.turn(18)
-    check("LIVE 36회: 밀린 9턴이 그대로다", (late.counts()[3], late.asked[1:]), (9, [(9, True)] * 3))
+    check("LIVE 18회: 밀린 턴까지 15턴을 본다", (late.counts()[3], late.asked[-1]), (3, (15, True)))
+    late.turn(9)
+    check("LIVE 27회: 밀림이 풀린다", (late.counts()[3], late.asked[-1]), (0, (12, True)))
+    late.turn(9)
+    check("LIVE 36회: 다시 9턴씩 본다", (late.counts()[3], late.asked[-1]), (0, (9, True)))
 
     woke = Live("notice").turn()
     woke.say("<task-notification>끝</task-notification>", origin={"kind": "task-notification"})
@@ -338,17 +399,17 @@ def test_live() -> None:
     peer = Live("peer").turn()
     peer.row("user", "다른 세션의 말", isMeta=True, origin={"kind": "peer"}, prompt="peer")
     peer.answer()
-    check("LIVE 다른 세션의 메시지: 답변만 늘고 추적 턴이 없다", peer.counts(), (1, 2, 1, 1))
+    check("LIVE 다른 세션의 메시지: 답변과 추적 턴이 함께 는다", peer.counts(), (1, 2, 2, 2))
 
     added = Live("added")
     added.say("요청")
     added.row("assistant", [{"type": "tool_use", "id": "t", "name": "Bash", "input": {}}], message={"id": "x", "stop_reason": "tool_use"})
     check("LIVE 진행 중인 턴은 답변도 추적 턴도 아니다", added.counts(), (1, 0, 0, 0))
-    added.hook("더")           # 훅이 불린다면 — 불리는지는 하네스마다 따로 잰다
+    added.hook("더", "p0")     # 답변 도중 보낸 말의 훅은 진행 중인 턴의 ID로 온다(#597)
     added.row("attachment", "", attachment={"type": "queued_command", "commandMode": "prompt", "prompt": "더", "origin": {"kind": "human"}})
     added.row("user", [{"type": "tool_result", "tool_use_id": "t", "content": "ok"}])
     added.answer()
-    check("LIVE 작업 중 추가 입력: 입력만 둘이다", added.counts(), (2, 1, 1, 1))
+    check("LIVE 작업 중 추가 입력: 턴 하나로 센다", added.counts(), (1, 1, 1, 1))
 
     question = Live("question")
     question.say("요청")
@@ -363,7 +424,7 @@ def test_live() -> None:
     stopped.row("assistant", [{"type": "text", "text": "하다가"}], message={"id": "z", "stop_reason": "tool_use"})
     stopped.row("user", "[Request interrupted by user]", prompt="p0")
     stopped.turn(9)
-    check("LIVE 중단된 턴: 답변 9회에 추적 턴 10개, 하나가 남는다", (stopped.counts(), stopped.asked), ((10, 9, 10, 1), [(9, True)]))
+    check("LIVE 중단된 턴: 답변 9회에 추적 턴 10개를 모두 본다", (stopped.counts(), stopped.asked), ((10, 9, 10, 0), [(10, True)]))
 
     before = Live("rewind-before").turn()
     kept = before.parent
@@ -382,8 +443,8 @@ def test_live() -> None:
 
 def main() -> int:
     test_summary(test_claude())
-    for test in (test_codex, test_antigravity, test_kiro, test_input_rules, test_replay,
-                 test_compare_keeps_unreachable_chats_apart, test_live):
+    for test in (test_woken, test_codex, test_antigravity, test_kiro, test_input_rules, test_replay,
+                 test_compare_keeps_unreachable_chats_apart, test_loads, test_weigh, test_live):
         test()
     for line in BAD:
         print("FAIL", line)

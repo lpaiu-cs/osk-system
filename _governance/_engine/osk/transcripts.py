@@ -417,7 +417,8 @@ def read(path: str, harness: str, conversation_id: str, *, rules: dict | None = 
     `rules["prompts_since"]` a prompt with another `promptId` closes the open turn (#218).
     After `rules["harness_since"]` a notice the harness sent as a prompt is not the user's
     turn (#275), and a branch a rewind dropped is not read (#235): `reverted` names the
-    rounds the dropped rows made."""
+    rounds the dropped rows made. After `rules["wakes_since"]` a reply no prompt asked for is
+    a round of its own (#534)."""
     if store := adapters.get(harness).store:
         return _read_stored(store, path, harness, conversation_id, date_start)
     fingerprint = native_fingerprint(path, harness, conversation_id)
@@ -708,6 +709,12 @@ class _ClaudeTurns:
         # the last round an engine without that rule tracked.
         self.marks = rules is not None and "harness_since" in rules
         self.mark = self.marks and rules["harness_since"] is None
+        # A reply can answer a row that is no prompt: another session's message, a scheduled
+        # wake-up, a compaction summary (#534). It opens a turn there after `wakes_since`, the last
+        # round an engine without that rule tracked.
+        self.wakes = rules is not None and "wakes_since" in rules
+        self.wake = self.wakes and rules["wakes_since"] is None
+        self.waker = None      # (uuid, promptId) of the latest such row since the last round
         self.dropped, self.rewound = (_rewound(rows) if self.marks and rewinds else set()), False
         self.cuts = set(rules.get("cuts") or ()) if rules else set()
         self.now = rules.get("now") if rules else None
@@ -739,11 +746,12 @@ class _ClaudeTurns:
                     "\n\n".join(self.trace + _tool_evidence(o, locator)) for o in orders))
         self.rounds.append(found)
         self.users, self.trace, self.start, self.native_results = [], [], None, []
-        self.evidence, self.continued, self.last = [], None, None
+        self.evidence, self.continued, self.last, self.waker = [], None, None, None
         rules = self.rules
         self.new = self.new or (rules is not None and rid == self.since)
         self.split = self.split or (self.splits and rid == rules["prompts_since"])
         self.mark = self.mark or (self.marks and rid == rules["harness_since"])
+        self.wake = self.wake or (self.wakes and rid == rules["wakes_since"])
         return rid
 
     def finish(self) -> None:
@@ -805,10 +813,13 @@ class _ClaudeTurns:
         notice = self.mark and typ == "user" and not tool_result and self.injected_only(_words(content))
         at = _epoch(row)
         self.idle_or_resumed(uid, typ, tool_result, at)
+        if typ == "assistant" and not self.start:
+            self.woken()       # before the blocks: the reply's own tool calls belong to the turn it opens
         if isinstance(content, list):
             content = self.blocks(row, typ, uid, content, tool_result)
         if typ == "user" and not tool_result:
             if row.get("isCompactSummary") or row.get("isMeta"):
+                self.waker = uid, row.get("promptId")
                 return
             self.prompted(row, uid, content, notice)
         elif self.start:
@@ -874,6 +885,11 @@ class _ClaudeTurns:
             self.start, self.resumed, self.prompt, self.replied = uid, None, row.get("promptId"), False
         if not notice:
             self.users.append(_dump(content))
+
+    def woken(self) -> None:
+        """사용자의 말 없이 시작된 응답 — 그것을 부른 행에서 턴을 연다. 부른 글은 사용자의 말이 아니다."""
+        if self.wake and self.waker is not None:
+            (self.start, self.prompt), self.replied = self.waker, False
 
     def reply(self, line: int, typ: str, msg: dict, content) -> None:
         """열린 턴의 응답이나 도구 결과."""

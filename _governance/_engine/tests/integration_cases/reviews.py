@@ -30,6 +30,17 @@ class ReviewCases:
         self.assertFalse(other["pending"])
         self.assertNotIn(st["pending_refs"][0], it.prompt(VAULT, "claude", self.sid + "-other")["text"])
 
+    def test_a_message_sent_during_the_answer_is_not_another_user_turn(self):
+        # #534: the host calls the input hook again under the running turn's ID. It neither moves the
+        # 9/15 count nor brings the ninth turn's review back.
+        tick = lambda turn=None: conversation_capture.tick(VAULT, "claude", self.sid, turn)
+        for n in range(1, 9):
+            self.assertEqual([tick(f"turn-{n}")["unreviewed_prompts"] for _ in range(3)], [n] * 3)
+        self.assertEqual([tick("turn-9")["due"] for _ in range(3)], [True, False, False])
+        self.assertEqual(tick("turn-10")["unreviewed_prompts"], 10)
+        self.assertEqual([tick()["unreviewed_prompts"] for _ in range(2)], [11, 12], "a host that names no turn")
+        self.assertEqual(tick("turn-10")["unreviewed_prompts"], 13)
+
     def test_exact_snapshot_ack_leaves_newer_round_pending(self):
         self.transcript(claude_round(self.sid, 1))
         first = self.capture()

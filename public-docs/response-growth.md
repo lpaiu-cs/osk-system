@@ -36,12 +36,19 @@ cursor are deliberately separate.
 
 Successful final answers count once per native turn/message ID. On the ninth Stop,
 the hook detaches a supervisor and returns. The supervisor waits up to five seconds
-for the final native record, captures completed dialogue, and selects at most nine
-unreviewed rounds from that conversation. Tool requests, intermediate questions,
+for the final native record, captures completed dialogue, and selects the oldest
+unreviewed rounds from that conversation, at most fifteen. Nine is how often a review
+runs, not how much it reads: after a failed review or an interrupted turn more than nine
+rounds wait, and a nine-round review would stay that far behind for the rest of the
+conversation. Tool requests, intermediate questions,
 failed/aborted turns, duplicate notifications and Claude sidechains do not count.
+In Claude Code an answer can start without a prompt: another session's message, a scheduled
+wake-up or a compaction summary. It counts, and it is a round without the user's words.
+Rounds an earlier engine tracked keep their boundaries.
 SessionStart/UserPromptSubmit establish the initial baseline; input adds zero to the
-Stop counter. Its separate input counter always advances, including in background mode,
-so losing CLI access cannot restart the fallback's overdue work at zero. Resume retains
+Stop counter. Its separate input counter advances once per user turn, including in background
+mode, so losing CLI access cannot restart the fallback's overdue work at zero. A message sent
+during an answer carries the running turn's ID and joins that turn. Resume retains
 both counters. Enabling the feature does not replay all old answers.
 
 Rewinding a conversation preserves its completed reviews, citations and cumulative
