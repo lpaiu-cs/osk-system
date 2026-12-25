@@ -16,7 +16,8 @@
 # 메이저 첫 판은 직전 메이저 전수, 마이너·패치는 메이저 첫 판과 직전 정식판에서 올린다.
 #
 # 적대적 하네스(tests/test_adversarial.py)는 회귀 수트에 들어 있지 않아 같은 행렬의
-# 따로 한 몫(`adversarial`)으로 나란히 돈다. 18회면 죽이는 시점 셋과 공격 여섯을 모두 거친다.
+# 따로 한 몫(`adversarial`)으로 나란히 돈다. 시행 수는 하네스의 기본값을 쓴다 — 죽이는 시점과
+# 공격을 모두 한 번씩 거치는 가장 적은 수다.
 # seed는 실행마다 다르고, 같은 실행을 다시 돌리면 그대로다.
 
 name: ci
@@ -105,4 +106,4 @@ jobs:
         run: python _governance/_engine/tests/test_regression.py
       - name: 적대적 하네스
         if: matrix.shard == 'adversarial'
-        run: python _governance/_engine/tests/test_adversarial.py --trials 18 --seed ${{ github.run_number }}
+        run: python _governance/_engine/tests/test_adversarial.py --seed ${{ github.run_number }}
