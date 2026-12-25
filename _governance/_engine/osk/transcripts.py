@@ -374,6 +374,18 @@ def _stored_words(turn, locator: str) -> str:
     return "\n\n".join(said)
 
 
+def _for_review(last_reply: str, picked: list) -> dict:
+    """What a review needs beyond the hashed words and response: where the agent's last message begins
+    (`raw_view` cannot tell it from earlier plain-text ones), and the answers the user gave in the
+    harness's question tool, which the record keeps as a tool result."""
+    return {**({"last_reply": last_reply.rstrip()} if last_reply.strip() else {}),
+            **({"picked": picked} if picked else {})}
+
+
+def _picked(question, answer) -> str:
+    return " ".join(f"{question} → {answer}".split())
+
+
 def _stored_round(turn, locator: str) -> dict:
     """A turn a harness's store read, in the dialogue-v1 form the file parsers give."""
     evidence = []
@@ -388,6 +400,7 @@ def _stored_round(turn, locator: str) -> dict:
         agent.append(_dump(turn.terminal))
     return {"id": turn.id, "user": _stored_words(turn, locator), "agent": "\n\n".join(agent),
             "end_line": turn.end, "completion": turn.completion,
+            **_for_review(_dump(turn.said[-1]) if turn.said else "", []),
             **({} if turn.words else {"automatic_input": True})}
 
 
@@ -725,13 +738,15 @@ class _ClaudeTurns:
         self.continued = None
         # the open turn's promptId, a reply, its last row ended it
         self.prompt, self.replied, self.done = None, False, False
+        self.speaking, self.last_reply, self.picked = None, [], []      # the open turn's last message, by its ID
 
     def emit(self, rid, completion, end_line, **extra):
         locator = f"claude:{rid}"
         events = [e for _, e in self.evidence]
         found = {"id": rid, "user": "\n\n".join(self.users),
                  "agent": "\n\n".join(self.trace + _tool_evidence(events, locator)), "end_line": end_line,
-                 "completion": completion, "native_results": self.native_results, **extra}
+                 "completion": completion, "native_results": self.native_results,
+                 **_for_review("\n\n".join(self.last_reply), self.picked), **extra}
         if self.continued:
             found["continued_from"] = self.continued
         # A resumed or forked copy rewrites rows in message order, so results
@@ -747,6 +762,7 @@ class _ClaudeTurns:
         self.rounds.append(found)
         self.users, self.trace, self.start, self.native_results = [], [], None, []
         self.evidence, self.continued, self.last, self.waker = [], None, None, None
+        self.speaking, self.last_reply, self.picked = None, [], []
         rules = self.rules
         self.new = self.new or (rules is not None and rid == self.since)
         self.split = self.split or (self.splits and rid == rules["prompts_since"])
@@ -824,6 +840,9 @@ class _ClaudeTurns:
             self.prompted(row, uid, content, notice)
         elif self.start:
             self.reply(line, typ, msg, content)
+            asked = row.get("toolUseResult")
+            if tool_result and isinstance(asked, dict) and "questions" in asked and isinstance(asked.get("answers"), dict):
+                self.picked += [_picked(q, a) for q, a in asked["answers"].items()]
         if self.start:
             self.last = (uid, line, at)
             self.done = tool_result or (typ == "assistant" and msg.get("stop_reason") in ("end_turn", "stop_sequence"))
@@ -896,6 +915,9 @@ class _ClaudeTurns:
         self.replied = True
         if not self.dialogue or content:
             self.trace.append(f"### {typ}\n\n{_dump(content)}")
+            if typ == "assistant":      # one message can span several rows
+                self.last_reply = [*(self.last_reply if msg.get("id") == self.speaking else []), self.trace[-1]]
+                self.speaking = msg.get("id")
         if typ == "assistant" and msg.get("stop_reason") == "end_turn":
             self.final_message, self.final_line = msg.get("id"), line
             if not self.final_message:
@@ -1265,7 +1287,8 @@ def _kiro(rows: list, sid: str) -> dict:
         if turn not in seen:
             rounds.append({"id": turn, "user": "\n\n".join(
                 users or [_dump({"native_trigger": "inputless", "turn_id": turn})]),
-                "agent": "\n\n".join(agent), "end_line": line, "completion": completion})
+                "agent": "\n\n".join(agent), "end_line": line, "completion": completion,
+                **_for_review(trace[-1] if trace else "", [])})
             if not users:
                 rounds[-1]["automatic_input"] = True
             seen.add(turn)
@@ -1315,10 +1338,16 @@ def _kiro(rows: list, sid: str) -> dict:
 # Antigravity steps that are context, not dialogue: hook and system injections, the
 # checkpoint and the compaction history. ERROR_MESSAGE is kept as an event.
 _AG_CONTEXT = {"EPHEMERAL_MESSAGE", "SYSTEM_MESSAGE", "CHECKPOINT", "CONVERSATION_HISTORY"}
+_AG_ANSWER = re.compile(r"^A\d+: (.*)$", re.M)      # `ask_question`'s result: one line per question, in order
 # The host wraps the user's words and appends its own blocks (`\n<TAG>\n…\n</TAG>`). The
 # wrapper ends at the last closing tag that only host blocks follow, so a closing tag the user
 # typed stays in their words.
 _AG_REQUEST = re.compile(r"<USER_REQUEST>\n(.*)\n</USER_REQUEST>((?:\n<([A-Z][A-Z0-9_]*)>\n.*?\n</\3>)*)", re.S)
+
+
+def _ag_questions(args) -> list:
+    found = args.get("questions") if isinstance(args, dict) else None
+    return [q.get("question") for q in found if isinstance(q, dict)] if isinstance(found, list) else []
 
 
 def _ag_user(content) -> str:
@@ -1372,8 +1401,8 @@ def _antigravity(rows: list, sid: str) -> dict:
     too. Steps appended without a new input leave it as it was."""
     rounds, seen, reverted_ids = [], set(), []
     inputs = Counter()
-    start, users, trace, evidence, errors = None, [], [], [], []
-    last = last_line = None
+    start, users, trace, evidence, errors, picked = None, [], [], [], [], []
+    last, last_line, asked = None, None, {}      # asked: the step that answers `ask_question` → its questions
 
     def finish(completion, terminal=None):
         rid = str(start)  # USER_INPUT step; tail can grow on async wakeup (#425)
@@ -1382,7 +1411,8 @@ def _antigravity(rows: list, sid: str) -> dict:
             agent.append(_dump(terminal))
         if rid not in seen:
             rounds.append({"id": rid, "user": "\n\n".join(users), "agent": "\n\n".join(agent),
-                           "end_line": last_line, "completion": completion, "occurrence": inputs[start]})
+                           "end_line": last_line, "completion": completion, "occurrence": inputs[start],
+                           **_for_review(trace[-1] if trace else "", picked)})
             seen.add(rid)
 
     for line, row in rows:
@@ -1401,7 +1431,8 @@ def _antigravity(rows: list, sid: str) -> dict:
                     finish("failed" if errors else "interrupted",
                            {"type": "superseded", "step_index": last.get("step_index") if last else start,
                             "next_step_index": idx, **({"errors": errors} if errors else {})})
-            start, users, trace, evidence, errors = idx, [_ag_user(row.get("content"))], [], [], []
+            start, users, trace, evidence, errors, picked = idx, [_ag_user(row.get("content"))], [], [], [], []
+            asked = {}
             inputs[idx] += 1
             last, last_line = row, line
         elif start is None or typ in _AG_CONTEXT:
@@ -1415,11 +1446,16 @@ def _antigravity(rows: list, sid: str) -> dict:
                 trace.append(content)
             for n, call in enumerate(row.get("tool_calls") or []):
                 if isinstance(call, dict):
+                    if call.get("name") == "ask_question":
+                        asked[idx + 1 + n] = _ag_questions(call.get("args"))
                     evidence.append({"type": "tool_call_ref", "name": call.get("name"), "call_id": f"{idx}:{n}",
                                      **_reference(call.get("args"), locator)})
             last, last_line = row, line
         else:
             # GENERIC, VIEW_FILE, RUN_COMMAND, MCP_TOOL, … — the steps that answer tool calls.
+            # Results follow in the order of the calls, one step each: another tool's output is no answer.
+            if typ == "GENERIC" and idx in asked:
+                picked += [_picked(q, a) for q, a in zip(asked.pop(idx), _AG_ANSWER.findall(str(row.get("content") or "")))]
             evidence.append({"type": "tool_result_ref", "tool_use_id": str(idx),
                              "content": _reference(row.get("content"), locator)})
             last, last_line = row, line

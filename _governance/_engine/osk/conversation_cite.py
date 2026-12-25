@@ -341,7 +341,9 @@ def read_turns(vault: Vault, refs: list, max_chars: int = 6000, view: str = "rev
             raise WriteError(f"{turn} belongs to the fork parent; read {raw.native_ref(harness, owner, turn)}")
         # The hash binds the original; the text leaving through MCP is filtered first, as a citation
         # is — not every parser redacts (Antigravity words and replies, Kiro string replies).
-        chunk, hits = secrets.filter_text(raw.round_block(at + 1, pair["user"], pair["agent"]).rstrip("\n"))
+        words = pair["user"] + "".join(f"\n\nPicked in the question tool: {p}" for p in
+                                       (pair.get("picked") or () if view == "review" else ()))
+        chunk, hits = secrets.filter_text(raw.round_block(at + 1, words, pair["agent"]).rstrip("\n"))
         item = {"ref": ref, "turn": turn, "hash": now.hashes[0], "position": at + 1, "turns": len(turns),
                 "previous": raw.native_ref(harness, turns[at - 1][-1], turns[at - 1][0]) if at else None,
                 **({"turn_date": dates[turn]} if turn in dates else {})}
@@ -354,7 +356,8 @@ def read_turns(vault: Vault, refs: list, max_chars: int = 6000, view: str = "rev
             # entry without a number is then judged by its words alone.
             item["changed"] = True
         if view == "review":
-            item.update(raw_view.project(chunk, max_chars, query, sides=sides))
+            item.update(raw_view.project(chunk, max_chars, query, sides=sides,
+                                         last_reply=secrets.filter_text(pair.get("last_reply", ""))[0]))
         else:
             cut = len(chunk) > max_chars
             item.update(view="full", chars=len(chunk), truncated=cut,

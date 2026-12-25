@@ -136,6 +136,30 @@ def main():
         # A query still shows each hit within its own window.
         hit = raw_view.project(asked, query="MIDDLE_RESULT")
         assert "MIDDLE_RESULT" in hit["text"] and len(hit["text"]) <= 1300, len(hit["text"])
+        # A reviewer reads the last message; what the agent said before it is left out, but counted and
+        # searchable (#534). A long turn keeps it in the room that is left: its last message drops attempts.
+        final = "RESULT first paragraph\n\nRESULT second paragraph"
+        turn = lambda *before: "### user\n\nask\n\n### agent\n\n" + "\n\n".join([*before, final])  # noqa: E731
+        usual = raw_view.project(turn("Checking.", "TRIED and dropped"), last_reply=final)
+        assert final in usual["text"] and "TRIED" not in usual["text"], usual["text"]
+        assert usual["omitted_events"] == {"in_between": 2} and "in_between" in usual["reading_note"], usual
+        assert not usual["truncated"], "leaving progress reports out is not a cut"
+        assert "TRIED" in raw_view.project(turn("TRIED and dropped"), query="TRIED", last_reply=final)["text"]
+        working = raw_view.project(turn("s" * raw_view.LONG_BETWEEN, "TRIED and dropped"), last_reply=final)
+        assert final in working["text"] and "TRIED" in working["text"] and not working["omitted_events"].get("in_between"), working
+        # Messages that are events of their own need no boundary; a labelled final answer wins over later text.
+        labelled = "### user\n\nask\n\n### agent\n\n" + "\n\n".join(json.dumps(
+            {"type": "message", "role": "assistant", "phase": phase, "content": [{"text": text}]})
+            for phase, text in (("commentary", "TRIED"), ("final_answer", "RESULT")))
+        for chunk, last in ((labelled, ""), (labelled.replace("final_answer", "commentary"), "")):
+            only = raw_view.project(chunk, last_reply=last)
+            assert "RESULT" in only["text"] and "TRIED" not in only["text"], only["text"]
+        # A one-character answer also occurs inside the evidence reference behind it.
+        ref = json.dumps({"type": "tool_evidence_ref", "native_result": "antigravity:s:1", "calls": 1, "results": 1})
+        brief = raw_view.project("### user\n\nask\n\n### agent\n\nChecking.\n\n1 \n\n" + ref, last_reply="1")
+        assert "]\n1\n" in brief["text"] and ref in brief["text"] and brief["omitted_events"] == {"in_between": 1}, brief
+        # A stored record says nothing about where messages end: nothing is left out.
+        assert "TRIED" in raw_view.project(turn("TRIED and dropped"))["text"]
         for bad in ((100, 1500), (1500,), (1500, 7000)):
             try:
                 raw_view.project(pair, sides=bad)
