@@ -148,7 +148,7 @@ when the user has approved every actual private destination.
 
 Use the vault root and the Python from step 1. Replace `HOST` with the
 selected app. Background review is on by default for Claude Code, interactive
-Codex CLI and Antigravity (`agy` CLI). Keep the same options throughout,
+Codex CLI, Codex Desktop and Antigravity (`agy` CLI). Keep the same options throughout,
 including `--no-fork` if the user chose in-session review.
 
 For an optional preview, run the command without `--apply`.
@@ -303,12 +303,11 @@ Show the [app status](OPERATE-AGENT.md#app-status) again. A successful
 shared Codex check cannot verify the other app. Keep the status report
 focused on connections and next steps. If asked about review timing,
 use the following guidance.
-With a ready CLI in Claude Code, interactive Codex CLI or Antigravity,
+With a ready CLI in Claude Code, Codex Desktop, interactive Codex CLI or Antigravity,
 background review runs every nine successful final answers
 **in that chat**. Short chats count separately. Kiro, OpenCode and in-session fallback
-prompt the agent on user input 9 and again on 15 if work remains. Codex Desktop
-captures turns but needs a separately configured periodic run to review ended
-chats. A review may produce no note. For an immediate save, the user can ask
+prompt the agent on user input 9 and again on 15 if work remains.
+A review may produce no note. For an immediate save, the user can ask
 the agent to remember a decision and show the note.
 
 ## 9. Save and find the first memory

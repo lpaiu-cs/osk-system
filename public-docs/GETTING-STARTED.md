@@ -151,12 +151,12 @@ already has in context, and saves what matters as nodes or scope memory. It
 cites only the turns those nodes need.
 
 - Setup enables background review by default for Claude Code, interactive
-  Codex CLI and Antigravity. With a ready CLI, a review runs every **9 successful
+  Codex CLI, Codex Desktop and Antigravity. With a ready CLI, a review runs every **9 successful
   final answers in one conversation**. Short chats do not count toward each other.
 - Kiro, OpenCode and hosts using in-session review prompt the agent at your 9th message
   and remind it at the 15th if work remains.
-- Codex Desktop can capture turns. It relies on a separately configured
-  periodic run to review ended conversations. A review may produce no new note.
+- Cache hit rates help track review costs. A cache miss does not stop a review.
+  A review may produce no new note.
 
 **Ledgers.** The operational scope, `00_Scope/Workbench/`, holds the engine's
 append-only ledgers in `_ledger/*.jsonl`. They record scope bindings, approvals,
@@ -639,7 +639,7 @@ Call `overview(session="my-app")` once before you write your first node in this 
 to `cite_round` when it cites a turn.
 
 A `[osk review warning …]` explains why the agent will review in the
-current chat. Codex Desktop has its own [review timing](#concepts-in-five-minutes).
+current chat.
 
 This conversation's turns are tracked even before the scope is bound: tracking
 writes nothing to the vault. When something is worth keeping, the conversation's
@@ -1038,19 +1038,19 @@ Periodic reviews look for patterns across experiences. These notes follow your
 vault's sync settings. Ask “What do you remember about me?” or “Stop reviewing
 my profile.” [See how to check sources, correct a note or resume reviews.](UPGRADING.md)
 
-In Claude Code and interactive Codex CLI, the Stop hook launches a temporary *fork*
+In Claude Code, Codex Desktop and interactive Codex CLI, the Stop hook launches a temporary *fork*
 after every 9 successful final answers. The fork keeps the conversation's
 harness, model, working folder and permission mode. It reviews up to 9 turns
 that have not been reviewed yet, and writes knowledge through MCP. It runs on
 your **subscription** login. If the CLI is unavailable, signed out or fails the
 version or containment checks, reviews fall back to the session with a warning.
-Kiro and OpenCode also review inside the session. Codex Desktop skips both routes.
+Kiro and OpenCode also review inside the session.
 
-Setup does item 1 by default for Claude Code, Codex CLI and Antigravity.
+Setup does item 1 by default for Claude Code, Codex CLI, Codex Desktop and Antigravity.
 Specify the app with `--harness`. For example, to keep reviews in the session
 for Claude Code alone, run `setup.py --harness claude --apply --no-fork`.
 Replace the last flag with `--fork` to enable background review again.
-For Claude Code and Codex CLI, ask “Help me sign in to the CLI”
+For Claude Code and both Codex apps, ask “Help me sign in to the CLI”
 to have the agent prepare the command in step 2 and run step 3 after you sign in.
 
 1. **Tell osk which CLI to use.** Create `<vault>/.osk/response-growth.json`.

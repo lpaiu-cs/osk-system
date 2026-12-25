@@ -1,30 +1,16 @@
 # Response-triggered growth: implementation and experiment status
 
 The runner and approved Mechanism §9-3 amendment shipped in v3.17.0.
-Automatic fork configuration remains an explicit per-instance choice.
+Setup enables background review by default for Claude Code, Codex Desktop, interactive
+Codex CLI and Antigravity. An explicit opt-out is preserved. The fork requires a matching
+native CLI and verified subscription login. It keeps the source model, working directory
+and reasoning effort, and restricts tool use ([details](#fork-tool-restriction-85)).
+Maintenance processes set `OSK_GROWTH_WORKER=1` to exclude the review from conversation tracking.
 
-The current change adds a same-harness fork runner to the existing growth supervisor.
-It preserves the source model, Codex reasoning effort, source working directory, tool
-definitions and approval policy or permission mode, and narrows what the tools may do
-(see [Fork tool restriction](#fork-tool-restriction-85)). It requires a matching native
-CLI version and confirmed subscription authentication before inference. Codex uses `exec fork`; Claude uses
-`--resume --fork-session`. Since v7.1.0 the fork keeps its session, because a review that saved
-something gets one follow-up about the scope brief. OSK deletes Claude's fork session after the
-run; Codex keeps the fork's thread. Maintenance processes retain the
-existing `OSK_GROWTH_WORKER=1` exclusion from conversation tracking.
-
-Codex Desktop sources (native `source=vscode` plus `originator=Codex Desktop` or
-`originator=codex_work_desktop`) do not fork:
-see [Codex Desktop sources no longer fork](#codex-desktop-sources-no-longer-fork-2026-10).
-The source model is never replaced.
-
-Because cache-preserving background forks depend on the originating host's request prefix,
-Codex CLI and Codex Desktop carry separate harness grades: **Grade A** covers Claude Code
-(both CLI and desktop Code tab) and interactive Codex CLI (`codex exec fork`, whose cache reuse is open in [#588](https://github.com/lpaiu-cs/osk-system/issues/588));
-**Grade B** covers Antigravity (`agy` cold background review, no parent KV-cache reuse),
-and Kiro and OpenCode 2 (in-session review); **Grade C** covers Codex Desktop (`DESKTOP_OFF` — hooks and
-capture work, while both background forks and in-session review stay off in favor of
-separate periodic `growth` runs).
+Claude Code and both Codex apps support background forks with parent cache reuse (Grade A).
+Claude uses `--resume --fork-session` and removes its temporary session after the review.
+[Codex keeps a temporary fork open](#codex-review-and-cache-usage) for follow-up turns.
+Antigravity uses a cold background review, while Kiro and OpenCode 2 review in-session (Grade B).
 
 Each fork is limited to its original conversation's frozen review snapshot. The daily
 Domain queue remains separate. The existing 600-second process-tree deadline, final
@@ -61,7 +47,7 @@ to the same worker when its size or time changed (a forking Stop's supervisor ca
 SessionStart only pins the conversation's landing and shows the waits as of the last capture. Missing
 configuration, a missing CLI, logout, uncertain subscription auth, version mismatch or
 invalid settings route to in-session UserPromptSubmit 9/15 review with a warning. A host
-turned off (`false` in `.osk/response-growth.json`) and a Codex Desktop source take the
+turned off (`false` in `.osk/response-growth.json`) takes the
 `off` route instead: no fork and no in-session review. Codex
 also requires a Git worktree or a project trusted in Codex `config.toml` under Codex's
 normalized key, no active profile that sets a key the fork pins (provider, base URL,
@@ -167,41 +153,23 @@ not a missing dialogue round. User turns without a response still remain pending
 Native lookup errors remain visible, but rounds an older engine stored in raw remain in
 both the review inventory and the scheduled catch-up queue.
 
-## Codex Desktop sources no longer fork (2026-10)
+## Codex review and cache usage
 
-In Codex 0.162 and later, Codex Desktop forks recompute the parent context on their first
-request rather than continuing the parent's prompt cache.
+The Stop worker launches a dedicated `codex app-server` with the same preflighted CLI,
+subscription provider, read-only sandbox, tool restrictions and MCP settings as the CLI fork.
+It calls `thread/fork` at the last completed turn with `ephemeral=true` and `excludeTurns=true`.
+The child can reuse the original session’s cache routing. The review, any request to repair
+an unreadable result and the scope brief follow-up use `turn/start` on that same child.
+The worker closes the server after the review. If the server rejects the fork protocol
+before inference, the worker can use the persistent `exec fork` and `exec resume` path.
+It never restarts a submitted turn because of a cache miss.
 
-Codex 0.162 sends each request's tool definitions as the first input item (`additional_tools`),
-before the base instructions and the history:
-
-- The Desktop serves its `codex_app` tools to its app-server over a pipe
-  (`CODEX_APP_TOOLS_PIPE_PATH`). They are never deferred, so they sit in that first item. Outside
-  the Desktop the server fails to start: "Codex did not provide CODEX_APP_TOOLS_PIPE_PATH". The
-  parent's code-mode calls use `mcp__codex_app__*`; no fork request defines them.
-- The Desktop also sets runtime feature flags that differ from the CLI (for example, `tool_suggest`
-  is on in the CLI and off in the Desktop, adding `request_plugin_install` to the fork's first item).
-
-Deferred tools (`multi_agent_v1`, MCP servers) are listed in the history's world state and replay
-unchanged, but the app tools stay with the running Desktop.
-
-A Desktop source therefore takes the `off` route: no fork and no in-session review. The scheduled
-run integrates the conversation after it ends (Mechanism §9-4 3항). This holds without a
-configured CLI too. Only the hooks' worker reads the transcript, which appears after the first turn.
-It asks again as soon as the transcript exists, and its Desktop verdict outranks the missing CLI. An
-instance can also turn a host off with `false` in `.osk/response-growth.json`. Codex CLI sources
-keep forking.
-
-Codex gives only an ephemeral root fork the parent's cache key: `prompt_cache_key` and the
-`session-id` header (openai/codex#44862). A persistent fork sends its own thread ID and misses the
-parent cache. Until v7.0.1 forks were therefore ephemeral and left no rollout. Since v7.1.0 they
-are persistent, so a review may miss the parent cache ([#588](https://github.com/lpaiu-cs/osk-system/issues/588)).
-This has not been measured again on current CLI versions.
-
-OSK reads only whole-turn usage of a fork. Its first request holds at least the parent's last
-request input (`context`). It misses at most the whole turn's uncached input. Each run's
-`cache.first_request_floor` (1 − uncached ÷ context) is therefore a lower bound on the first
-request's hit rate. Below 0.9 it cannot confirm a hit.
+The run records the actual server invocation in `app-server.json` and child usage from
+`thread/tokenUsage/updated`. The first request’s hit rate is `cache.first_request_hit`.
+When only CLI cumulative usage is available, subtract the parent baseline and report a
+lower bound in `cache.first_request_floor`. The 90% line labels low-hit requests in
+cost reports. It never controls review eligibility, completion or retries. Missing cache
+telemetry also leaves review and receipt checks unchanged.
 
 ## Cache lifetime and limits
 

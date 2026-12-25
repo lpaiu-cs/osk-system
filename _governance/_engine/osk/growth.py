@@ -15,7 +15,7 @@ import subprocess
 import tempfile
 import time
 
-from . import (conversation_cite, conversation_state, core, growth_ledger, growth_plan, growth_reviews, harness as adapters,
+from . import (codex_review, conversation_cite, conversation_state, core, growth_ledger, growth_plan, growth_reviews, harness as adapters,
                integration, organization, person_review, person_setup, person_synthesis, raw_view,
                rechecks, conversation_review, review_feedback, scope_memory, worker_metrics, worker_preflight,
                worker_process, worker_usage)
@@ -532,8 +532,17 @@ def _launch_cwd(vault: Vault, command: list[str], cwd: Path | None):
 
 
 def _launch(vault: Vault, command: list[str], text: str, env: dict, cwd: Path | None, timeout: int,
-            directory: Path) -> tuple:
+            directory: Path, live: codex_review.Fork | None = None) -> tuple:
     """작업자를 띄워 지시문을 건네고 끝나기를 기다린다 — `(오류, 종료 코드, 정리하다 난 오류)`."""
+    if live is not None:
+        deadline = time.monotonic() + timeout
+        result = live.launch(text, env, cwd, timeout, directory)
+        if result is not None:
+            return result
+        timeout = deadline - time.monotonic()
+        if timeout <= 0:
+            (directory / "stdout.txt").touch()
+            return "Codex review deadline expired before CLI fallback", 1, None
     if any(f == "--input-format" and v == "stream-json" for f, v in zip(command, command[1:])):
         text = json.dumps({"event": "user", "message": {"content": text}}, ensure_ascii=False) + "\n"
     error, returncode, cleanup_error = None, None, None
@@ -695,7 +704,7 @@ def _run_brief_followup(vault: Vault, planned: dict, directory: Path, launch: tu
     """현재 기억을 읽은 작업만 같은 작업자 세션에서 이어서 판정한다."""
     preserved_jobs = [j for j, _ in pairs]
     items = [it for _, it in pairs]
-    command, env, cwd, deadline = launch
+    command, env, cwd, deadline, *live = launch
     who = worker_usage.provider(command)
     sid = worker_usage.session(last_output, command) if who else None
     again = adapters.get(who).resume_argv(command, sid) if (who and sid) else None
@@ -718,7 +727,7 @@ def _run_brief_followup(vault: Vault, planned: dict, directory: Path, launch: tu
     prompt_text = _followup_prompt(vault, planned, items)
     (followup_dir / "prompt.txt").write_text(prompt_text, encoding="utf-8")
     (followup_dir / "argv.json").write_text(json.dumps(again, ensure_ascii=False), encoding="utf-8")
-    error, returncode, cleanup_error = _launch(vault, again, prompt_text, env, cwd, seconds, followup_dir)
+    error, returncode, cleanup_error = _launch(vault, again, prompt_text, env, cwd, seconds, followup_dir, *live)
     later = followup_dir / "stdout.txt"
     usage = worker_usage.with_followup(usage, later, command)
 
@@ -744,7 +753,7 @@ def _final_reviews(vault: Vault, planned: dict, directory: Path, launch: tuple, 
     있는 명령이고 세션 id가 남았으며, 묶음 시한(`launch`의 끝 시각)이 남았고, 한도에 막히지 않았을 때다.
     대화 검토 fork는 자식 세션만 잇는다. 다시 물은 턴의 출력은 `retry/`에 따로 남고, 그 쓰임은
     실행의 쓰임에 더한다(`worker_usage.with_retry`)."""
-    command, env, cwd, deadline = launch
+    command, env, cwd, deadline, *live = launch
     output = directory / "stdout.txt"
     if not finished:
         return {"state": "not_applied", "errors": ["worker did not exit successfully"]}, None, output, usage
@@ -762,7 +771,7 @@ def _final_reviews(vault: Vault, planned: dict, directory: Path, launch: tuple, 
     retry_dir = directory / "retry"
     retry_dir.mkdir(exist_ok=True)
     (retry_dir / "argv.json").write_text(json.dumps(again, ensure_ascii=False), encoding="utf-8")
-    error, returncode, cleanup_error = _launch(vault, again, _retry_prompt(planned, reason), env, cwd, seconds, retry_dir)
+    error, returncode, cleanup_error = _launch(vault, again, _retry_prompt(planned, reason), env, cwd, seconds, retry_dir, *live)
     retry = {"reason": reason, "returncode": returncode, "error": error, "cleanup_error": cleanup_error,
              "output": core.posix_rel(retry_dir, vault.root)}
     later = retry_dir / "stdout.txt"
@@ -919,7 +928,8 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
          scope_job: dict | None = None, cwd: Path | None = None,
          worker_env: dict | None = None, invocation: str = "unknown",
          queues=None, scope_rounds: int = SCOPE_ROUNDS_PER_JOB, capture: bool = True,
-         exclude=(), daily: dict | None = None, scope_bundle: int = 0) -> dict:
+         exclude=(), daily: dict | None = None, scope_bundle: int = 0,
+         codex_turn: str | None = None) -> dict:
     """Scheduler entry: manifest → bounded external process → observed receipts.
     하루 묶음(`growth_daily`)은 채울 큐(`queues`), 작업당 라운드, 포착 여부, 그날 고르지 않을
     작업 key(`exclude`), 계획에 남길 판단 근거(`daily`), 같은 scope의 작은 꼬리를 묶을 턴 수
@@ -1030,7 +1040,7 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
             audit = prompt(vault, planned, person_key=person_key, dialogue=stub)
             (directory / "prompt.txt").write_text(audit, encoding="utf-8")
             text = prompt(vault, planned, person_key=person_key, dialogue=dialogue) if dialogue else audit
-            # Exact argv (endpoint/model overrides) for audit; the prompt goes to stdin.
+            # Record the approved CLI command. A live fork also records its actual server argv.
             (directory / "argv.json").write_text(json.dumps(command, ensure_ascii=False), encoding="utf-8")
             env = dict(os.environ if worker_env is None else worker_env, OSK_VAULT_ROOT=str(vault.root),
                        PYTHONPATH=str(Path(__file__).resolve().parent.parent),
@@ -1043,19 +1053,24 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
             if _profile_stopped(vault, planned):
                 return {"ok": True, "state": "skipped", "selected": 0}
             deadline = time.monotonic() + timeout    # 결과 묶음을 다시 묻는 턴도 이 묶음 시한 안이다(#420)
-            error, returncode, cleanup_error = _launch(vault, command, text, env, cwd, timeout, directory)
-            usage = worker_usage.usage(directory / "stdout.txt", command, cold_first=scope_job is None)
-            # 재시도가 결과를 남기지 못해도 최초 실행이 만든 자식 세션을 정리한다.
-            fork_sid = (worker_usage.session(directory / "stdout.txt", command)
-                        if scope_job is not None and "--fork-session" in command else None)
+            live = codex_review.Fork(command, codex_turn) if codex_turn and scope_job is not None else None
+            launch = (command, env, cwd, deadline, live) if live else (command, env, cwd, deadline)
+            fork_sid = cleanup_error = None
             try:
+                error, returncode, cleanup_error = _launch(vault, command, text, env, cwd, timeout, directory, *launch[4:])
+                usage = worker_usage.usage(directory / "stdout.txt", command, cold_first=scope_job is None)
+                if scope_job is not None and "--fork-session" in command:
+                    fork_sid = worker_usage.session(directory / "stdout.txt", command)
                 final_reviews, retry, last, usage, containment, error, limited = _finish_reviews(
-                    vault, planned, directory, (command, env, cwd, deadline), returncode, error, usage, scope_job)
+                    vault, planned, directory, launch, returncode, error, usage, scope_job)
                 turn1_ok = (returncode == 0 and error is None
                             and (containment is None or containment.get("ok", True)))
                 followup, usage = _scope_brief_followup(
-                    vault, planned, directory, (command, env, cwd, deadline), last, turn1_ok, usage, scope_job)
+                    vault, planned, directory, launch, last, turn1_ok, usage, scope_job)
             finally:
+                if live:
+                    live.close()
+                    cleanup_error = live.cleanup_error or cleanup_error
                 _cleanup_claude_fork_session(command, fork_sid, scope_job)
             with core.mutation_lock(vault):
                 observed = _observe(vault, planned, manifest)

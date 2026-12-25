@@ -122,7 +122,7 @@ python _governance/_engine/scripts/setup.py --harness HOST --hooks-only --apply 
   일반 `doctor --json`에도 전체 앱 요약이 포함된다. 앱별 첫 연결을 검증하는
   `doctor --harness HOST --verify`의 종료 기준은 그대로다.
   연결과 추적이 정상이어도 지원하는 fork가 준비되지 않으면 경고한다.
-  Codex Desktop, Kiro IDE, OpenCode는 fork 대상에서 제외한다. 앱 구분이 불확실하면 확인을 요청한다.
+  Kiro IDE, OpenCode는 fork 대상에서 제외한다. 앱 구분이 불확실하면 확인을 요청한다.
 - **표시 설정.** 일반 설치에 `--language ko` 또는 `--language en`을 더하면 선택이 없는 기기에만
   초기 언어를 정한다. `display`로 현재 설정을 확인하고 `display --language ko|en|auto`로
   고정하거나 자동으로 되돌린다. 자동 전환에는 서로 다른 대화의 판단 두 건이 필요하다.
@@ -134,13 +134,9 @@ python _governance/_engine/scripts/setup.py --harness HOST --hooks-only --apply 
   설치한다. 옵션을 생략하면 새 설치는 일반판이며 재연결은 기존 선택을 유지한다.
   이미 설치했다면 앱 등록을 바꾸지 않고 `developer enable`로 켠다.
   [대화별 평가 확인과 삭제](#개발자판의-대화별-평가)를 참고한다.
-- **하네스.** 이 기기에서 흔적(설정 폴더나 PATH의 CLI)이 있는 호스트를 잇는다 — 부모 KV 캐시
-  승계 백그라운드 fork를 지원하는 **Claude Code(CLI·데스크톱 Code 탭)**와 **대화형 Codex CLI**
-  (**A 등급**), 백그라운드 `agy` 검토(KV 캐시 승계 없음)를 지원하는 **Antigravity**와 구독 fork가
-  없는 **Kiro**·**OpenCode 2**(**B 등급**), 그리고 훅·전사 추적은 지원하되 앱 도구 접두부 차이로 백그라운드
-  fork·인세션 검토를 모두 끄고 정기 실행으로 사후 검토하는 **Codex Desktop**(**C 등급**)(아래
-  'Codex에도 훅을 등록한다'·'Kiro에 잇는다'·'OpenCode에 잇는다'·
-  'Antigravity에 잇는다').
+- **하네스.** 이 기기에 설정 폴더나 CLI가 있는 호스트를 잇는다. Claude Code(CLI·데스크톱 Code 탭)와
+  Codex(CLI·Desktop)는 원 대화의 캐시를 이어받을 수 있는 백그라운드 검토를 지원한다(A 등급).
+  Antigravity는 캐시 승계 없이 백그라운드에서, Kiro와 OpenCode 2는 세션 안에서 검토한다(B 등급).
   Antigravity는 앱 설정 파일이나 앱 전용 폴더가 있을 때만 자동으로 제안한다.
   `--harness claude`처럼 고를 수 있다. 등록은 이 vault의 엔진 사본과 `.venv`의 Python을
   부른다. 훅 명령 한 줄은 그 호스트가 훅을 돌리는 셸의 인용으로 쓴다 — Windows에서 Claude
@@ -165,7 +161,7 @@ python _governance/_engine/scripts/setup.py --harness HOST --hooks-only --apply 
   구독 로그인은 사용자가 직접 한다. [CLI 로그인 도움](OPERATE-AGENT.md#cli-sign-in-help)을
   요청하면 에이전트가 로그인 뒤 `fork doctor`로 확인한다. CLI가 없거나 준비 검사에 실패하면
   경고와 함께 9·15턴 세션 안 검토로 전환한다. Kiro와 OpenCode는 세션 안에서 검토한다.
-  Codex Desktop은 두 검토 방식을 모두 건너뛴다. 자세한 조건은 [대화별 검토 훅](#대화별-검토-훅-최종-답변-stop-9회)을 본다.
+  자세한 조건은 [대화별 검토 훅](#대화별-검토-훅-최종-답변-stop-9회)을 본다.
   `--no-fork`는 선택한 호스트의 세션 안 검토를 유지하고, `--fork`는 백그라운드 검토를 다시 켠다.
 - **고르는 기능.** 정기 실행과 동기화는 플래그로 고른다. 마법사는 물어서 고른다.
   - `--schedule <하네스>`(`--at HH:MM`, 기본 09:00) — 매일 한 번 도는 정기 실행(아래
@@ -657,10 +653,7 @@ Windows Codex 앱은 `OpenAI/Codex/bin/<16자리 해시>/codex.exe`가 실제 �
 
 `setup --no-fork`는 경로 자리에 `null`을 적어 세션 안 9·15턴 검토를 유지한다.
 하네스의 대화별 검토를 모두 끄려면 `false`를 둔다(`"codex": false`). 설치 도구는
-`false`를 유지한다. 이 경우 끝난 대화는 정기 실행이 통합한다. Codex 앱에서 시작한 대화는
-설정과 무관하게 이렇게 동작한다. 앱이 요청 맨 앞에
-싣는 도구 정의를 CLI fork가 재현하지 못해, fork가 원 대화 문맥 전체를 다시 계산하기 때문이다
-([근거](response-growth.md#codex-desktop-sources-no-longer-fork-2026-10)).
+`false`를 유지한다. 이 경우 끝난 대화는 정기 실행이 통합한다. Codex Desktop과 CLI는 이 설정을 공유한다.
 
 **Claude fork 준비.** fork는 Claude 앱의 호스트 인증을 넘겨받지 않고 CLI 자체의 claude.ai
 로그인만 쓴다. 앱 안의 세션이 로그인돼 있어도 CLI 로그인은 따로 필요하다.
@@ -743,11 +736,10 @@ Codex가 업데이트 뒤 오래된 대화를 재개하면 전사의 생성 시�
 그 `--version`을 이 대화에 묶어 확인과 분리 작업자에 넘긴다. 부모 `session_id`와 자식
 전사를 함께 보내는 Codex 하위 에이전트 훅은 어떤 대화 상태도 바꾸지 않는다.
 OSK 훅은 유지보수 대화를 추적하지 않는다. 검토가 노드를 남기면 같은 세션에 scope 요약을
-고칠지 한 번 더 묻기 때문에, v7.1.0부터는 fork의 세션을 남긴다. Claude의 fork 세션 파일은 실행이
-끝나면 지운다. Codex의 fork 세션은 Codex에 남는다. Codex는 `--ephemeral` fork에만 원 대화의 캐시
-키를 물려주었으므로(2026-10 확인), 지금의 fork는 부모 캐시를 이어받지 못할 수 있다
-([#588](https://github.com/lpaiu-cs/osk-system/issues/588)). 실행 결과의 `cache.first_request_floor`가 첫 요청 적중률의
-하한을 적는다([근거](response-growth.md#codex-desktop-sources-no-longer-fork-2026-10)).
+고칠지 한 번 더 묻는다. Claude의 fork 세션 파일은 실행이 끝나면 지운다. Codex는
+`app-server`의 임시 사본을 후속 질문까지 유지한다. 임시 분기 요청이 지원되지 않으면
+기존 영속 사본을 쓸 수 있다. 캐시 적중률은 비용을 살피는 데만 쓰고, 캐시 미스가 나도
+검토를 마친다([사용량 기록](response-growth.md#codex-review-and-cache-usage)).
 
 Stop의 한 작업자는 원 대화 검토를 그 하네스의 시한(`fork_timeout`) 안에 처리한다 — 600초, 원 대화 문맥을 잇지 못해 대화를 처음부터 다시 읽는 Antigravity는 1200초다(2026-12-02 실측: 600초 상한에 596초·90단계에서 쓰던 중 잘렸다). 다른 대화나 Domain을 붙이지 않는다. 정기 실행은 그 잠금을 가장 긴 시한까지 60초마다 다시 시도하며 기다린다(하루 예산 안에서만).
 조직 검토는 정기 실행이 맡는다. 같은 실행에서 대화 검토가 그 Scope에 노드를 쓰면 조직 검토는 판정 없이
@@ -847,14 +839,8 @@ CLI `status`의 `scope_recovery`에 별도로 보이며, 읽기·주입·같은 
 
 ### Codex에도 훅을 등록한다
 
-Codex는 실행 경로에 따라 하네스 등급이 갈린다. **대화형 Codex CLI(`codex-cli`)는 A 등급**이다 —
-시작·입력·종료 훅과 대화 전사, 그리고 `codex exec fork`를 통한 백그라운드 fork를 지원한다
-(후속 질문을 위해 세션을 남기므로 부모 캐시를 이어받지 못할 수 있다, [#588](https://github.com/lpaiu-cs/osk-system/issues/588)).
-반면 **Codex Desktop(`codex-desktop`)은 C 등급**이다 — 시작·입력·종료 훅과
-대화 전사 자동 추적은 지원하지만, 앱 전용 도구(`codex_app`)와 런타임 기능 플래그 차이로 CLI fork가
-부모 요청 접두부를 재현하지 못해(12/12 캐시 미스) 백그라운드 fork와 세션 내 9·15턴 검토를 모두
-끈다(`DESKTOP_OFF`, [근거](response-growth.md#codex-desktop-sources-no-longer-fork-2026-10)). 따라서
-Codex Desktop 대화의 검토는 종료 뒤 별도 정기 실행(`growth`)이 맡는다.
+대화형 Codex CLI(`codex-cli`)와 Codex Desktop(`codex-desktop`) 모두 A 등급이다.
+시작·입력·종료 훅과 대화 전사 추적을 지원하며, 성공한 최종 답변 9회마다 검토한다.
 
 Codex의 MCP 등록과 훅 등록은 별개다. `~/.codex/hooks.json`에 다음처럼 등록한다.
 `<PYTHON>`은 인스턴스 가상환경의 실행 파일, `<ENGINE>`은 그 인스턴스의
@@ -1602,7 +1588,7 @@ fork에 남긴다. 이번 실행에서 생긴 Scope 노드는 다음 실행의 D
 - **결과 묶음 다시 묻기.** 최종 메시지는 성공했는데 결과 묶음으로 읽히지 않으면, 작업자의 세션을 이어
   결과 묶음만 한 번 더 묻는다. 그 턴은 묶음 시한 안에서 많아야 5분이고, 남은 시한이 30초보다 적거나
   작업자가 한도에 막혔으면 묻지 않는다. 작업자 턴의 실패, 읽힌 묶음의 오류(manifest 불일치 등),
-  세션을 남기지 않는 대화 검토 fork, 옮기는 법을 모르는 인자가 든 명령(Codex 명령은 사용자가 적는다 —
+  다시 연결할 수 없는 사본, 옮기는 법을 모르는 인자가 든 명령(Codex 명령은 사용자가 적는다 —
   `--sandbox`와 `-c sandbox_mode`를 함께 적은 명령도)은 다시 묻지 않는다. 그 턴의 명령과 출력은 실행
   폴더의 `retry/`에, 기록부의 실행 행에는 `retry`로 남고, 토큰은 그 묶음의 쓰임에 더해진다
   (`usage.retry`, 재지 못하면 `usage.partial`로 표시되어 묶음 단가에 넣지 않는다).

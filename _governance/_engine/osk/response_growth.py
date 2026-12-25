@@ -55,14 +55,8 @@ RETRY_AFTER = 24 * 3600
 # Results that say nothing about the fork itself (another worker, a missing CLI, raw not captured).
 _NOT_FORK_FAILURES = {'busy', 'unavailable', 'capture_pending', 'running'}
 # The 'off' route: no fork and no in-session review — the scheduled run integrates the
-# conversation once it has ended (Mechanism §9-4 3항). Either the instance turned the host's
-# review off (`"codex": false`) or the source is one a fork cannot continue from its cache.
+# conversation once it has ended (Mechanism §9-4 3항). Only an explicit false selects it.
 OFF = 'per-conversation review is turned off in .osk/response-growth.json'
-# Codex Desktop hands its app tools (`codex_app`) to its own app-server over a pipe, and its
-# features are set at runtime. Both lead every request, so a CLI fork renders other tool
-# definitions and recomputes the parent's whole context (12 of 12 forks, 2026-10).
-DESKTOP_OFF = ('a CLI fork cannot reproduce the tool definitions Codex Desktop sends first, '
-               'so it would recompute the whole parent context')
 NOT_CONFIGURED = 'subscription fork CLI is not configured'
 AUTH_RACE = 'Failed to refresh OAuth token'
 AUTH_RACE_WAIT = 60
@@ -98,10 +92,6 @@ def configured(vault: Vault, harness: str) -> str | bool | None:
     return _executable(settings(vault), harness)
 
 
-def _desktop(source: dict) -> bool:
-    return adapters.codex.app_from_meta(source) == 'codex-desktop'
-
-
 def _own_profile(vault: Vault, path: str | None, harness: str, sid: str) -> dict | None:
     """`profile`, or None before this conversation's first row: no file yet, or a fork's file that
     holds only its parent's rows and the fork's title."""
@@ -131,11 +121,7 @@ def initialize(vault: Vault, env: dict) -> dict | None:
 
 
 def route(vault: Vault, env: dict) -> dict:
-    """The review route without waiting on the fork CLI: a host without a fork or a configured
-    CLI reviews in-session, a host turned off or a Desktop source (whatever the CLI setting)
-    does neither (`OFF`, `DESKTOP_OFF`), otherwise the verdict is the
-    one the hooks' worker last asked (`probe`) — the fork until it has answered. `probe_due`
-    asks the hook to start the worker (`defer`)."""
+    """Use the worker's last preflight without blocking a hook. Explicit settings win."""
     harness, sid, path = conversation_capture.hook_source(vault, env)
     verdict = check(vault, harness, sid, path, env.get('cwd') or os.getcwd(), ask=False)
     if verdict:
@@ -143,12 +129,17 @@ def route(vault: Vault, env: dict) -> dict:
     with conversation_state.state_lock(vault, harness, sid) as p:
         state = conversation_state.load_state(vault, p, harness, sid)
         asked = state.get('response_growth_probe')
-        provisional = bool(verdict and verdict.pop('probe', False))
-        due = (verdict is None or provisional) and _probe_due(state, path)
-        if provisional and asked and asked.get('reason') == DESKTOP_OFF:
-            verdict = None  # The worker read a Desktop transcript; no CLI setting brings the review back.
+        previous = state.get('response_growth_route')
+        # Earlier versions cached an automatic Desktop opt-out. Only check() can
+        # select off now, so neither a stale probe nor a saved route can keep it.
+        if asked and asked['mode'] == 'off':
+            asked = None
+            state.pop('response_growth_probe')
+        if previous and previous['mode'] == 'off':
+            previous = None
+        due = verdict is None and _probe_due(state, path)
         selected = verdict or ({'mode': asked['mode'], 'reason': asked.get('reason')} if asked else
-                               state.get('response_growth_route') or {'mode': 'background', 'reason': None})
+                               previous or {'mode': 'background', 'reason': None})
         failed = (state.get('response_growth') or {}).get('failed') or {}
         if (selected['mode'] == 'background' and failed.get('count', 0) >= FALLBACK_AFTER
                 and 0 <= time.time() - failed.get('at', 0) < RETRY_AFTER):
@@ -250,8 +241,7 @@ def after_hook(vault: Vault, env: dict) -> None:
 def check(vault: Vault, harness: str, sid: str | None, path: str | None, cwd: str, *, ask: bool = True,
           timeout: float = 5) -> dict | None:
     """route()'s decision without its state writes; shared with `fork doctor`. With `ask=False`
-    it is None where only the fork CLI or the transcript can decide (`preflight`, `_desktop`), and
-    a Codex host without its CLI gets a `probe`-marked verdict a Desktop transcript overrides."""
+    it is None only when the worker must check the CLI and the source."""
     try:
         if not adapters.get(harness).fork:
             # B-grade host: in-session review is its design, not a missing setting.
@@ -265,24 +255,16 @@ def check(vault: Vault, harness: str, sid: str | None, path: str | None, cwd: st
             return {'mode': 'foreground', 'reason': breach['reason'], 'issue': 'check'}
         missing = {'mode': 'foreground', 'reason': NOT_CONFIGURED,
                    'issue': 'disabled' if harness in entries else 'configure'}
-        if not executable and (not ask or harness != 'codex'):
-            # Only a Codex transcript, which only the hooks' worker reads, names a Desktop source
-            # (`probe`): until then a Codex host without its CLI reviews in-session.
-            if harness == 'codex':
-                missing['probe'] = True
+        if not executable:
             return missing
         if not ask:
             return None
         # Before its first row a conversation names no folder; the hook names the one it runs in.
         own = _own_profile(vault, path, harness, sid)
         source = {'harness': harness, 'conversation_id': sid, 'cwd': cwd, **(own or {})}
-        if _desktop(source):
-            return {'mode': 'off', 'reason': DESKTOP_OFF}
-        if not executable:
-            return missing
         worker_preflight.preflight(vault, source, executable, {**worker_preflight.subscription_env(), **runtime_env(harness, sid)}, require_version=False,
                   timeout=timeout)
-        # The version and a Desktop source are in its own rows: without them the verdict is provisional.
+        # The CLI version is in the conversation's own rows: without them the verdict is provisional.
         return {'mode': 'background', 'reason': None, **({'unread': True} if path and own is None else {})}
     except worker_preflight.ForkIssue as exc:
         return {'mode': 'foreground', 'reason': str(exc), 'issue': exc.issue}
@@ -751,8 +733,8 @@ def command(vault: Vault, source: dict, executable: str, env: dict) -> list[str]
         return [executable, '--input-format', 'stream-json', '--output-format', 'stream-json',
                 '--disable-slash-commands', '--model', model, '--settings', worker_preflight.AGY_FORK_SETTINGS]
     if harness == 'codex':
-        # Drop --ephemeral so preserved reviews can receive a Turn-2 scope_brief follow-up on the
-        # forked child thread (parent KV-cache inheritance on persistent forks tracked separately).
+        # Validated persistent fallback. The worker first tries an in-memory app-server
+        # fork so retries and the scope brief can share the same child.
         return [executable, 'exec', 'fork', '--json', '--model', model,
                 *worker_preflight.codex_overrides(source), sid, '-']
     # Persist the forked Claude session briefly so preserved reviews can receive a Turn-2
@@ -780,6 +762,15 @@ def cache_usage(output: Path, source: dict) -> dict:
     if source['harness'] == 'antigravity':
         return _ag_cache_usage(events)
     if source['harness'] == 'codex':
+        if events and events[0].get('ephemeral') is True:
+            requests = events[-1].get('child_requests')
+            if not requests:
+                return {'measured': False, 'reason': 'no per-request usage'}
+            inp, cached, out = map(sum, zip(*requests))
+            first = requests[0]
+            return {'measured': True, 'input_tokens': inp, 'cached_input_tokens': cached, 'output_tokens': out,
+                    'cached_fraction': cached / inp if inp else None,
+                    'first_request_hit': first[1] / first[0] if first[0] else None}
         last = next((e.get('usage') for e in reversed(events) if e.get('type') == 'turn.completed'), None)
         baseline = source.get('usage')
         if not isinstance(last, dict) or not isinstance(baseline, dict):
@@ -796,7 +787,7 @@ def cache_usage(output: Path, source: dict) -> dict:
     result = {'measured': True, **values, 'cached_fraction': values['cached_input_tokens'] / values['input_tokens']
               if values['input_tokens'] else None, 'scope': 'whole worker turn, not proof of first-request reuse'}
     if source['harness'] == 'codex' and source.get('context'):
-        # An ephemeral fork leaves no per-request usage. Its first request misses at most the whole
+        # For cumulative CLI counters, the first request misses at most the whole
         # turn's uncached input and holds at least the parent's last request, so its hit rate is no lower.
         uncached = values['input_tokens'] - values['cached_input_tokens']
         result['first_request_floor'] = max(0.0, 1 - uncached / source['context'])
@@ -831,10 +822,6 @@ def run(vault: Vault, source: dict, job: dict, executable: str) -> dict:
     if breach is not None:
         _remember(vault, source['harness'], source['conversation_id'], {'mode': 'foreground', 'reason': breach['reason']})
         return {'ok': False, 'state': 'blocked', 'error': breach['reason']}
-    if _desktop(source):
-        # Before the hooks' worker has read the transcript the route still says fork.
-        _remember(vault, source['harness'], source['conversation_id'], {'mode': 'off', 'reason': DESKTOP_OFF})
-        return {'ok': False, 'state': 'unavailable', 'error': DESKTOP_OFF}
     # Stop named its Codex Desktop binary (`launch`); its version is asked here, off the hook's clock.
     env = {**worker_preflight.subscription_env(), **runtime_env(source['harness'], source['conversation_id'])}
     for retry in (False, True):
@@ -852,15 +839,18 @@ def run(vault: Vault, source: dict, job: dict, executable: str) -> dict:
         source = fresh  # Fork, and measure cache, from the snapshot just checked.
         result = growth.run(vault, argv, limit=1, timeout=adapters.get(source['harness']).fork_timeout,
                             scope_job=job, cwd=Path(source['cwd']),
-                            worker_env=env, invocation='stop_hook')
+                            worker_env=env, invocation='stop_hook',
+                            codex_turn=source['finals'][-1] if source['harness'] == 'codex' and source.get('finals') else None)
         if retry or not _auth_race(vault, result):
             break
         time.sleep(AUTH_RACE_WAIT)  # once: a second race stays a failed attempt, as before
     _record_if_breached(vault, source, result)
     if result.get('output'):
         try:
-            result['cache'] = (cache_usage(vault.root / result['output'] / 'stdout.txt', source)
-                               if _source_unchanged(source) else
+            directory = vault.root / result['output']
+            # The server supplies child-only counters even if the parent has advanced.
+            result['cache'] = (cache_usage(directory / 'stdout.txt', source)
+                               if (directory / 'app-server.json').exists() or _source_unchanged(source) else
                                {'measured': False, 'reason': 'source advanced; inherited usage baseline is unconfirmed'})
         except (ValueError, OSError) as exc:
             result['cache'] = {'measured': False, 'reason': str(exc)}

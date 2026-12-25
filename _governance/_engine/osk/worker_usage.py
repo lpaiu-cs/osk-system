@@ -162,7 +162,10 @@ def _claude_requests(output: Path) -> tuple[list, dict | None]:
 def _codex_requests(output: Path) -> tuple[list, None]:
     """요청마다 (입력 전체, 캐시 읽기, 출력) — 작업자 자신의 세션 기록(`thread.started`의 id)에서
     읽는다. fork는 원 대화의 행을 이어받으므로 자기 `session_meta` 뒤의 행만 센다."""
-    tid = next((e.get("thread_id") for e in output_events(output) if e.get("type") == "thread.started"), None)
+    events = output_events(output)
+    if events and events[0].get("ephemeral") is True:
+        return events[-1].get("child_requests", []), None
+    tid = next((e.get("thread_id") for e in events if e.get("type") == "thread.started"), None)
     paths = adapters.get("codex").transcripts(tid) if isinstance(tid, str) and tid.isprintable() and tid else []
     if len(paths) != 1:
         return [], None
@@ -180,8 +183,8 @@ def _codex_requests(output: Path) -> tuple[list, None]:
 def usage(output: Path, command: list[str], *, cold_first: bool) -> dict:
     """한 실행의 토큰과 캐시 적중. 토큰은 캐시 읽기를 뺀 값(캐시 아닌 입력 + 캐시 쓰기 + 출력)이다.
     미스는 적중률 0.9 미만인 요청이다. 정기 묶음은 `codex exec`를 새로 띄워 첫 요청이 구조적으로
-    식어 있다 — 그 냉시작은 따로 적고 판정에서 뺀다(`cold_first`). 대화별 검토의 첫 요청은 원
-    대화의 캐시를 이어받아야 하므로 판정에 넣는다."""
+    식어 있다 — 그 냉시작은 따로 적고 판정에서 뺀다(`cold_first`). 대화별 검토의 첫 요청도 비용 감시 대상이다.
+    적중률은 실행·재시도·완료 판정에 쓰지 않는다."""
     who = provider(command)
     try:
         requests, total = (_codex_requests(output) if who == "codex" else

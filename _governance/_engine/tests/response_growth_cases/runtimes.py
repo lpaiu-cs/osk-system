@@ -11,7 +11,7 @@ import tempfile
 from unittest.mock import patch
 
 from response_growth_cases.support import REAL_HOOK_READY, VAULT
-from osk import response_growth as rg, worker_preflight  # noqa: E402
+from osk import codex_review, growth_reviews, response_growth as rg, worker_preflight, worker_usage  # noqa: E402
 import test_growth as base_tests  # noqa: E402
 
 
@@ -870,9 +870,75 @@ class RuntimeCases:
                 query.side_effect = failure
                 self.assertEqual(worker_preflight.codex_hook_trust(VAULT, hooks), {})
 
-    def test_desktop_source_routes_off_and_never_forks(self):
-        # Desktop's first request leads with tool definitions only the running app serves
-        # (codex_app over its pipe) — a CLI fork would recompute the whole parent context.
+    def test_codex_ephemeral_miss_finishes_and_followup_stays_on_child(self):
+        argv = ['codex', 'exec', 'fork', '--json', '--model', 'm', '-c', 'features.hooks=true', 'parent', '-']
+        fork = codex_review.Fork(argv, 'boundary')
+        self.assertIn('features.hooks=true', fork.argv)
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder)
+            first, second = out / 'stdout.txt', out / 'followup' / 'stdout.txt'
+            second.parent.mkdir()
+            fork.child = 'child'
+            fork.proc = object()
+            def usage(turn, n, k):
+                u = {'inputTokens': n, 'cachedInputTokens': k, 'outputTokens': 2}
+                return {'method': 'thread/tokenUsage/updated', 'params': {
+                    'threadId': 'child', 'turnId': turn, 'tokenUsage': {'last': u, 'total': u}}}
+            def events(turn, root, samples):
+                return [{'result': {'turn': {'id': turn}}, 'id': int(turn)}, *samples,
+                        {'method': 'item/completed', 'params': {'threadId':'child','turnId':turn,
+                         'item': {'type':'agentMessage','text':json.dumps({root: []})}}},
+                        {'method': 'turn/completed', 'params': {'threadId':'child',
+                         'turn': {'id':turn,'status':'completed'}}}]
+            data = events('1', 'osk_reviews', [usage('1', 10000, 0), usage('1', 10000, 0)])
+            data += events('2', 'scope_brief', [usage('2', 11000, 10900)])
+            with patch.object(fork, '_read', side_effect=data), patch.object(fork, '_send') as send:
+                self.assertEqual(fork.launch('review', {}, out, 15, out), (None, 0, None))
+                self.assertEqual(fork.launch('followup', {}, out, 15, second.parent), (None, 0, None))
+                self.assertEqual([call.args[0]['params']['threadId'] for call in send.call_args_list], ['child']*2)
+            self.assertEqual(growth_reviews._final_packet(first), {'osk_reviews': []})
+            self.assertEqual(rg.cache_usage(first, {'harness':'codex'})['first_request_hit'], 0)
+            counted = worker_usage.usage(first, argv, cold_first=False)
+            self.assertEqual(counted['misses'], [[0, 0]])
+            combined = worker_usage.with_followup(counted, second, argv)
+            self.assertEqual((combined['requests'], combined['tokens'], combined['cache_read']), (2, 10104, 10900))
+            self.assertEqual(combined['misses'], [[0, 0]])
+
+    def test_codex_review_pins_boundary_and_refuses_the_parent(self):
+        argv = ['codex','exec','fork','--json','--model','m','-c','sandbox_mode="read-only"','parent','-']
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for bad in ({'thread': {'id':'parent','ephemeral':True}}, {'model':'different'},
+                        {'thread': {'id':'persisted','ephemeral':False}},
+                        {'sandbox': {'type':'dangerFullAccess'}}):
+                fork = codex_review.Fork(argv, 'completed')
+                result = {'thread':{'id':'child','ephemeral':True}, 'model':'m',
+                          'sandbox':{'type':'readOnly','networkAccess':False}, **bad}
+                with patch.object(subprocess, 'Popen'), patch.object(fork, '_send'), \
+                        patch.object(fork, '_rpc', side_effect=[{},result]) as rpc:
+                    self.assertEqual(fork.launch('review', {}, root, 5, root)[1], 1)
+                    fork.close()
+                    method, params = rpc.call_args.args
+                    self.assertEqual(method, 'thread/fork')
+                    self.assertEqual((params['threadId'], params['lastTurnId']), ('parent', 'completed'))
+                    self.assertTrue(params['ephemeral'] and params['excludeTurns'])
+                    self.assertFalse(fork.fallback)
+
+    def test_codex_fallback_only_before_inference(self):
+        argv = ['codex', 'exec', 'fork', '--json', '--model', 'm', 'parent', '-']
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            fork = codex_review.Fork(argv, 'boundary')
+            with patch.object(fork, '_start', side_effect=codex_review.UnsupportedFork('old server')) as start:
+                self.assertIsNone(fork.launch('a', {}, root, 15, root))
+                self.assertIsNone(fork.launch('b', {}, root, 15, root))
+                start.assert_called_once()
+            fork = codex_review.Fork(argv, 'boundary')
+            with patch.object(fork, '_start'), patch.object(fork, '_turn', side_effect=ValueError('interrupted')):
+                self.assertEqual(fork.launch('a', {}, root, 15, root)[1], 1)
+                self.assertFalse(fork.fallback)
+
+    def test_desktop_source_reviews_by_default(self):
         source = {'harness': 'codex', 'conversation_id': 'own', 'model': 'parent-model',
                   'effort': 'high', 'approval_policy': 'never', 'sandbox_policy': {'type': 'read-only'}}
         for originator in ('Codex Desktop', 'codex_work_desktop'):
@@ -884,24 +950,22 @@ class RuntimeCases:
                         'id': 'own', 'cwd': folder, 'source': 'vscode', 'originator': originator}}) + '\n',
                         encoding='utf-8')
                     with patch.object(rg, 'settings', return_value={'codex': 'cli'}), \
-                            patch.object(worker_preflight, 'preflight', side_effect=AssertionError('CLI asked')):
+                            patch.object(worker_preflight, 'preflight'):
                         self.assertEqual(rg.check(VAULT, 'codex', 'own', str(native), folder),
-                                         {'mode': 'off', 'reason': rg.DESKTOP_OFF})
-                with patch.object(rg, '_remember') as remember, \
-                        patch.object(worker_preflight, 'preflight', side_effect=AssertionError('CLI asked')), \
-                        patch.object(rg.growth, 'run', side_effect=AssertionError('fork started')):
-                    result = rg.run(VAULT, desktop, {'harness': 'codex', 'conversation_id': 'own'}, 'unused')
-                self.assertEqual(result['state'], 'unavailable')   # not a fork failure: never falls back in-session
-                remember.assert_called_once_with(VAULT, 'codex', 'own', {'mode': 'off', 'reason': rg.DESKTOP_OFF})
+                                         {'mode': 'background', 'reason': None})
+                    desktop.update(transcript_path=str(native), cwd=folder, active=False, finals=['turn'])
+                    with patch.object(rg, 'profile', return_value=desktop), patch.object(rg, 'command', return_value=['codex']), \
+                            patch.object(rg.growth, 'run', return_value={'ok': True}) as run:
+                        result = rg.run(VAULT, desktop, {'harness': 'codex', 'conversation_id': 'own'}, 'unused')
+                    self.assertTrue(result['ok'])
+                    self.assertEqual(run.call_args.kwargs['codex_turn'], 'turn')
         for kind, originator in (('exec', 'Codex Desktop'), ('cli', 'codex_cli_rs')):
             with self.subTest(source=kind), patch.object(worker_preflight, 'preflight'):
                 argv = rg.command(VAULT, {**source, 'source': kind, 'originator': originator}, 'unused', {})
                 self.assertEqual(argv[argv.index('--model')+1], source['model'])
                 self.assertFalse([a for a in argv if 'code_mode_host' in a or 'codex_app' in a])
 
-    def test_desktop_source_routes_off_without_a_configured_cli(self):
-        # No fork CLI is no reason to review a Desktop conversation in-session: the hooks never
-        # read the transcript, so the worker's verdict must outrank the missing-CLI one (PR #204).
+    def test_desktop_missing_cli_and_old_cached_off(self):
         base_tests.GrowthTests().check_case('''
             from osk import response_growth as rg, integration, scope_memory, conversation_capture, conversation_cite, conversation_review, conversation_state, worker_preflight
             from unittest.mock import patch
@@ -920,22 +984,20 @@ class RuntimeCases:
             env = {'harness':'codex','session_id':'own','transcript_path':str(VAULT.root / 'own.jsonl'),
                    'cwd':str(VAULT.root),'session':'own'}
             with patch.object(rg.subprocess, 'run', side_effect=AssertionError('CLI asked')):
-                # Before the first turn there is no transcript: in-session, asked again once it exists.
-                assert rg.probe(VAULT, env) == {'mode':'foreground','reason':rg.NOT_CONFIGURED}
-                route = rg.route(VAULT, env)
-                assert route['mode'] == 'foreground' and not route['probe_due'], route
                 transcript('own', 'vscode', 'Codex Desktop')
-                assert rg.route(VAULT, env)['probe_due']
-                assert rg.probe(VAULT, env) == {'mode':'off','reason':rg.DESKTOP_OFF}
-                route = rg.route(VAULT, env)
-                assert route['mode'] == 'off' and route['changed'] and not route['probe_due'], route
-                start = hook.capture_block(VAULT, env, 'own', startup=True)
-                assert 'conversation review off' in start and 'review warning' not in start, start
-                for n in range(1, 16):
-                    text = hook.capture_block(VAULT, env, 'own') or ''
-                    assert 'review cadence' not in text and 'review warning' not in text, (n, text)
-                    assert not rg.launch(VAULT, env, 'own')
-                assert conversation_capture.status(VAULT, 'codex','own')['response_growth_route']['mode'] == 'off'
+                assert rg.probe(VAULT, env) == {'mode':'foreground','reason':rg.NOT_CONFIGURED}
+                assert rg.route(VAULT, env)['mode']=='foreground'
+                with conversation_state.state_lock(VAULT, 'codex', 'own') as path:
+                    state=conversation_state.load_state(VAULT, path, 'codex', 'own')
+                    old={'mode':'off','reason':'old Desktop exclusion'}
+                    state['response_growth_route']=old
+                    state['response_growth_probe']={**old,'at':rg.time.time()}
+                    conversation_state.save_state(path, state)
+                with patch.object(rg, 'settings', return_value={'codex':'cli'}):
+                    route=rg.route(VAULT, env)
+                    assert route['mode']=='background' and route['probe_due'],route
+                with patch.object(rg, 'settings', return_value={'codex':False}):
+                    assert rg.route(VAULT, env)['mode']=='off'
                 # A CLI conversation of the same host keeps its in-session review.
                 transcript('cli', 'cli', 'codex_cli_rs')
                 cli = {**env, 'session_id':'cli', 'transcript_path':str(VAULT.root / 'cli.jsonl')}

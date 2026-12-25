@@ -135,12 +135,12 @@ Markdown 파일 하나다. 머리말에는 다음이 들어간다.
 **검토.** 검토는 에이전트의 문맥에 이미 있는 대화의 새 턴을 살펴 중요한 것을 노드나
 scope 기억으로 남기고, 그 노드에 필요한 턴만 인용한다.
 
-- 설치 도구는 Claude Code·대화형 Codex CLI·Antigravity의 백그라운드 검토를
+- 설치 도구는 Claude Code·대화형 Codex CLI·Codex Desktop·Antigravity의 백그라운드 검토를
   기본으로 켠다. CLI가 준비되면 **한 대화에서 성공한 최종 답변 9회마다** 검토한다.
   짧은 대화 여러 개를 합산하지 않는다.
 - Kiro·OpenCode 등 세션 안에서 검토하는 앱은 사용자 입력 9회째에 검토를 요청하고,
   미검토분이 남으면 15회째에 다시 알린다.
-- Codex Desktop은 대화를 포착하되 검토는 별도로 설정한 정기 실행이 대화 종료 후 맡는다.
+- 캐시 적중률은 검토 비용을 확인하는 지표다. 캐시 미스가 나도 검토를 마친다.
   어느 앱에서든 검토 후 남길 내용이 없으면 새 노트가 생기지 않는다.
 
 **대장.** 운영 scope인 `00_Scope/Workbench/`는 엔진의 append-only 대장을
@@ -602,7 +602,6 @@ Call `overview(session="my-app")` once before you write your first node in this 
 (Codex에서는 `codex/…`). 에이전트가 턴을 인용할 때 `cite_round`에 이 값을 넘긴다.
 
 `[osk review warning …]`이 뜨면 현재 대화 안에서 검토하는 이유를 읽어 본다.
-Codex Desktop은 [검토 시점](#5분-개념-정리)이 다르다.
 
 scope가 결속되기 전에도 이 대화의 턴은 추적된다 — 추적은 vault에 아무것도 쓰지 않는다.
 남길 것이 나오면 대화 검토가 소속 scope를 정하고(시행령 §3 9항), 그 대화의 첫 인용이 착지를
@@ -980,17 +979,17 @@ v7부터 기존 대화 검토에서 사용자에 관해 알게 된 점도 기록
 “나에 대해 뭘 기억해?”라고 묻거나 “나에 대한 분석을 멈춰 줘”라고 요청할 수 있다.
 [기억의 근거 확인과 정정, 중지와 재개](UPGRADING.ko.md)
 
-Claude Code와 대화형 Codex CLI에서 백그라운드 검토를 켜면
+Claude Code, Codex Desktop, 대화형 Codex CLI에서 백그라운드 검토를 켜면
 Stop 훅이 성공한 최종 답변 9회마다 대화의 숨은 일회성 *fork*를 띄운다. fork는 원래
 대화의 하네스, 모델, 작업 폴더, 권한 모드를 그대로 이어받는다. 아직 검토하지 않은
 턴을 최대 9개 검토하고, 지식은 MCP로 쓴다. 실행에는 **구독** 로그인만 쓴다.
 CLI를 찾지 못하거나 로그인·판본·격리 검사에 실패하면 경고와 함께 세션 안 검토로
-전환한다. Kiro와 OpenCode도 세션 안에서 검토한다. Codex Desktop은 두 방식을 모두 건너뛴다.
+전환한다. Kiro와 OpenCode도 세션 안에서 검토한다.
 
-설치 도구는 Claude Code·Codex CLI·Antigravity에 대해 1번을 기본으로 한다.
+설치 도구는 Claude Code·Codex CLI·Codex Desktop·Antigravity에 대해 1번을 기본으로 한다.
 변경할 앱을 `--harness`로 지정한다. 예를 들어 Claude Code만 세션 안에서 검토하려면
 `setup.py --harness claude --apply --no-fork`를 실행한다. 다시 켜려면 마지막 옵션을
-`--fork`로 바꾼다. Claude Code와 Codex CLI에서는
+`--fork`로 바꾼다. Claude Code와 Codex 두 앱에서는
 “CLI 로그인 도와줘”라고 요청하면 에이전트가 2번의 명령을 준비하고 로그인 뒤 3번을 확인한다.
 
 1. **osk에 쓸 CLI를 알려 준다.** `<vault>/.osk/response-growth.json`을 만든다.
