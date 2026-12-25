@@ -8,6 +8,8 @@ from . import contract, conversation_state, core, graph, growth_ledger, placemen
 from .vault import Vault
 
 PROFILE = "사용자상"
+# The user reads this one. A fixed title lets each review find it instead of writing another.
+PORTRAIT = "나는 어떤 사람인가"
 SYNTHESIS = "person-synthesis-"
 ORGANIZATION = "organization:person:"
 FACET = "선호"
@@ -61,6 +63,10 @@ def stamp_restart(path: Path, before: str, after: str) -> str:
 def profile_note(vault: Vault, path: Path) -> bool:
     return (placement.space_of(vault, path) == ("person", PROFILE)
             and not placement.is_hub(path) and not path.stem.endswith("-law"))
+
+
+def portrait(vault: Vault, path: Path) -> bool:
+    return path.stem == PORTRAIT and profile_note(vault, path)
 
 
 def contains(vault: Vault, folder: Path) -> bool:
@@ -167,6 +173,7 @@ def organization_guidance(vault: Vault) -> str:
         f'Use read_node("{law_path(vault).stem}") first. Organize only {vault.person}/{PROFILE}. '
         'Identify independently correctable claims before search_person. Read matching passages. '
         'Keep one interpretation per note. Aim for at most 500 characters of explanation. '
+        f'"{PORTRAIT}" is the exception. Keep it whole, beside the statute and first in the main hub. '
         'For a split, carry the relevant original sources from read_cited(node=...) to the destination. '
         'Use distill={"key":"<organization job key>:<suffix>","sources":["<round_ref or read profile ID>",...]}. '
         'Use plain update_node for local edits and hub links.\n'

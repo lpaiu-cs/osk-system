@@ -453,7 +453,7 @@ def read_node(name: Annotated[str, Field(validation_alias=AliasChoices("name", "
     elif profile and not _organizing_profile and view is None:
         view = "main_prose"
     result = _read_payload(hit[0], _vault().root, n, h, view, idx)
-    if profile and "body" in result:
+    if _profile_only and "body" in result:
         _profile_reads[n.id] = h
     if (_review_job or _profile_rechecks) and view is None and hit[0] == person_review.law_path(_vault()):
         global _law_read

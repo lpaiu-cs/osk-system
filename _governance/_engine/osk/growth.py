@@ -414,6 +414,8 @@ def prompt(vault: Vault, planned: dict | None = None, limit: int = 3, *, person_
     if _recheck_statute(reading):
         parts.append("For a recheck with a statute, read_node(name=statute) first. In a loop, change or check a "
                      "profile note only in an update_node call whose rechecked names its basis in that loop.\n")
+        if any(person_review.PORTRAIT in (j["node"], *j["loop"]) for j in reading.get("recheck_jobs", [])):
+            parts.append(person_synthesis.PORTRAIT_RECHECK)
     # domain and scope arrays are required even when empty. Other queues are optional.
     packet = [_FINAL, '{"osk_reviews":{"manifest":"<this manifest>","domain":',
               _DOMAIN_ENTRY if domain else "[]", ',"scope":', _SCOPE_ENTRY if jobs else "[]", "}}. "]

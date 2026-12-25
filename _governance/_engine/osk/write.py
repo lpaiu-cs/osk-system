@@ -76,6 +76,15 @@ def _append_hub_link(body: str, title: str) -> str:
     return f"{head}\n\n{link}\n\n{tail}\n" if head else f"{link}\n\n{tail}\n"
 
 
+def _lead_hub_link(body: str, title: str) -> str:
+    """Put the note the user reads above the first list or section, below the hub's introduction."""
+    span = rechecks.evidence_span(body, rechecks.MIGRATION_HEADS)
+    first = re.search(r"^(?:[-*+] |\d+\. |##)", body[:span[0]] if span else body, re.M)
+    if first is None:
+        return _append_hub_link(body, title)
+    return f"{body[:first.start()]}- [[{title}]]\n\n{body[first.start():]}"
+
+
 def node_placement(vault: Vault, p: Path, idx, *, repair: bool = False, selected: dict | None = None) -> dict:
     """Current navigation is separate from the immutable selected source/target."""
     top = vault.root.joinpath(*p.relative_to(vault.root).parts[:2])
@@ -96,8 +105,9 @@ def node_placement(vault: Vault, p: Path, idx, *, repair: bool = False, selected
             if not repair:
                 raise WriteError("selected hub does not link to target; pending")
             # 이름으로 부른다 — id 핸들은 색인 전수 판독을 부른다(`live_locate`). 같은 잠금 안의 색인을 잇는다.
+            add_link = _lead_hub_link if person_review.portrait(vault, child) else _append_hub_link
             update_node_locked(vault, hp.stem,
-                body=_append_hub_link(hn.body, child.stem),
+                body=add_link(hn.body, child.stem),
                 expect_hash=sha256_file(hp), _idx=idx)
         current_hubs.append({"id": hn.id, "path": posix_rel(hp, vault.root), "hash": sha256_file(hp)})
         if directory == top:

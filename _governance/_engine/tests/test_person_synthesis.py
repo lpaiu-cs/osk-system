@@ -534,6 +534,51 @@ class Synthesis(unittest.TestCase):
         self.assertFalse(self.ack(self.plan(changed), "preserved", update["key"])["errors"])
         self.assertFalse(self.pending())
 
+    def test_portrait_joins_projects_and_follows_their_corrections(self):
+        v, title = self.v, person_review.PORTRAIT
+        plan = self.plan(self.job)
+        self.assertIn(title, growth.prompt(v, plan))
+        project = write.create_node(v, "Night map", "The user hid distant armies", "They chose late news.",
+                                    "gpt-6", space="00_Scope/W1")
+        spec = {"key": self.key, "sources": [*self.sources, {"ref": project["id"], "hash": project["new_hash"]}]}
+        args = dict(self.args, title=title, summary="For the user to read", body="You like not knowing yet.")
+        made = distillation.create_node(v, spec, **args)
+        self.assertEqual(made["distillation"]["status"], "complete", made)
+        self.assertFalse(self.ack(plan, "preserved", self.key)["errors"])
+        self.assertFalse(self.pending())
+        rechecks.ensure_baseline(v)
+        write.update_node(v, "Night map", old_text="late news", new_text="instant news")
+        self.assertIn(made["id"], str(rechecks.classify(v)))
+        self.assertFalse(self.pending())
+        job, = growth_plan.pick_rechecks(v, graph.Index(v), 10)
+        self.assertIn(person_synthesis.PORTRAIT_RECHECK, growth.prompt(v, {"recheck_jobs": [job]}))
+        self.assertNotIn(title, growth.prompt(v, {"recheck_jobs": [dict(job, node="First trip")]}))
+        write.update_node(v, title, old_text="not knowing yet", new_text="finding out")
+        job, = self.pending()
+        self.assertEqual([c["title"] for c in job["changes"]], [title])
+
+    def test_portrait_opens_the_hub_and_supports_nothing(self):
+        v, title = self.v, person_review.PORTRAIT
+        made = distillation.create_node(v, self.spec, **dict(self.args, title=title))
+        spec = dict(key=self.job["key"] + ":next", sources=[{"ref": made["id"], "hash": made["new_hash"]}])
+        with self.assertRaises(write.WriteError) as refused:
+            distillation.create_node(v, spec, **self.args)
+        self.assertIn(title, str(refused.exception.violations))
+        with self.assertRaises(write.WriteError):
+            distillation.create_node(v, self.spec | {"key": spec["key"]}, **self.args, edges={"derived-from": title})
+        for ref in (title, f"[[{title}|me]]", made["id"]):
+            with self.assertRaises(write.WriteError):
+                write.update_node(v, "W1", add_edges={"derived-from": ref})
+        later = distillation.create_node(v, dict(self.spec, key=spec["key"]), **self.args)
+        self.assertEqual(later["distillation"]["status"], "complete", later)
+        links = contract.parse(v.root / self.space / "사용자상.md").wikilinks()
+        self.assertEqual(links, ["사용자상-law", title, "First trip", "Later trip", "Stay nearby"])
+        seen = "# Observations\n\n- 2026-08-01 · `external` — Train\n"
+        for body, want in (("# Me\n\nIntro.\n\n## Work\n\n- [[A]]\n", "# Me\n\nIntro.\n\n- [[P]]\n\n## Work\n\n- [[A]]\n"),
+                           ("# Me\n\n" + seen, "# Me\n\n- [[P]]\n\n" + seen),
+                           ("", "- [[P]]\n")):
+            self.assertEqual(write._lead_hub_link(body, "P"), want)
+
     def test_citation_between_synthesis_and_ack(self):
         plan = self.plan(self.job)
         saved = distillation.create_node(self.v, self.spec, **self.args)
@@ -626,8 +671,15 @@ class Synthesis(unittest.TestCase):
         self.assertTrue(distillation.create_node(v, spec, **self.args)["resumed"])
 
     def test_source_boundary(self):
+        diary = self.v.root / self.v.person / "Diary" / "Monday.md"
+        diary.parent.mkdir()
+        diary.write_text(self.law.read_text("utf8").replace("zzzz-p002", "zzzz-p003"), "utf8")
+        turn, = raw.append_rounds(self.v, "repo/trip", "claude-trip" + "4" * 24,
+                                  [("Next trip?", "At the same hotel.")])["round_refs"]
         for spec, space in [(self.spec, "00_Scope/W1"), (dict(self.spec, key="ordinary"), self.space),
                             (dict(self.spec, sources=[self.sources[0]["ref"]]), self.space),
+                            (dict(self.spec, sources=[*self.sources, turn]), self.space),
+                            (dict(self.spec, sources=[{"ref": contract.parse(diary).id, "hash": core.sha256_file(diary)}]), self.space),
                             (dict(self.spec, sources=[dict(self.sources[0], hash="wrong")]), self.space)]:
             with self.assertRaises(write.WriteError):
                 distillation.create_node(self.v, spec, **dict(self.args, space=space))

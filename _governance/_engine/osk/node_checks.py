@@ -7,7 +7,8 @@ import os, re, tempfile
 from collections import Counter
 from pathlib import Path
 from .core import ID_RE, CASE_RE, now_kst, sha256_file
-from . import contract, evidence, graph, nodefile, prose, raw, rechecks, placement, topology, validate
+from . import (contract, evidence, graph, nodefile, person_review, prose, raw, rechecks, placement, topology,
+               validate)
 from .errors import WriteError
 from .vault import Vault
 
@@ -20,6 +21,13 @@ def open_cases(vault: Vault) -> list[str]:
 
 WORKBENCH_STATE = ("Do not cite the working state in Workbench (including scope memory) as evidence or as a "
                    "source of authority (Workbench Contract 4.2). Cite the original source of the knowledge.")
+
+
+def _cites_portrait(vault: Vault, target: str, idx) -> bool:
+    """The portrait gathers interpretations for the user. Nothing may be derived from it, by title or ID."""
+    name = re.split(r"[|#]", target.strip().removeprefix("[[").removesuffix("]]"))[0].strip()
+    hit = idx.locate(name) if name else None
+    return bool(hit) and person_review.portrait(vault, hit[0])
 
 
 def check_edges(vault: Vault, edges: dict | None, idx, *, adding: bool = True) -> list[str]:
@@ -41,6 +49,11 @@ def check_edges(vault: Vault, edges: dict | None, idx, *, adding: bool = True) -
         for t in (targets if isinstance(targets, list) else [targets]):
             if not isinstance(t, str) or not t.strip():
                 errs.append(f"Edge target must be a non-empty string: {pred} → {t!r}")
+                continue
+            if pred == "derived-from" and adding and _cites_portrait(vault, t, idx):
+                errs.append(
+                    f"Do not cite `{person_review.PORTRAIT}` as evidence. It retells what other notes hold, so a "
+                    "claim built on it could return as its own support. Cite the notes in its derived-from.")
                 continue
             if pred == "derived-from" and not re.match(ID_RE, t.strip()):
                 # 노드 근거는 **제목 위키링크**로 단다(Mechanism §8 2항).
