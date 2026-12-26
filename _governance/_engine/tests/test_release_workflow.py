@@ -28,7 +28,7 @@ STUB = r'''
 gh() {
   printf '%s\n' "$*" >> "$CALLS"
   case "$*" in
-    *"/actions/workflows/release.yml/runs?"*)
+    *"/actions/workflows/release.yml/runs?"*"status=success"*)
       if [ "${RUNS_FAILURE:-0}" = 1 ]; then
         printf 'gh: Resource not accessible by integration (HTTP 403)\n' >&2
         return 1
@@ -180,15 +180,16 @@ class ReleaseWorkflowTests(unittest.TestCase):
                                    'PATH': str(path) + os.pathsep + os.environ['PATH']},
                               capture_output=True, text=True, encoding='utf-8', timeout=30)
 
-    def run_preflight(self, *, tag='v4.0.0', version='v4.0.0', stale=False, runs=(), runs_failure='0'):
+    def run_preflight(self, *, tag='v4.0.0', version='v4.0.0', edited=None, runs=(), runs_failure='0',
+                      ref='refs/heads/main'):
         """Run the gate on a committed checkout. A run is (tree or None for the checkout's own, run_attempt)."""
         gate = next(step for step in self.jobs['preflight']['steps'] if step.get('id') == 'gate')
         with tempfile.TemporaryDirectory(prefix='osk-release-preflight-', ignore_cleanup_errors=True) as td:
             path = Path(td)
             checkout, calls, output = path / 'checkout', path / 'calls.txt', path / 'output.txt'
             self._stage_checkout(checkout, version)
-            if stale:
-                (checkout / 'docs/SETUP.md').write_text('# edited after the declaration\n', encoding='utf-8')
+            if edited:
+                (checkout / edited).write_text('# edited after the declaration\n', encoding='utf-8')
             git = ['git', '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'core.autocrlf=false']
             for args in (['init', '-q'], ['add', '-A'], ['commit', '-qm', 'candidate']):
                 subprocess.run([*git, *args], cwd=checkout, check=True, capture_output=True)
@@ -199,7 +200,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
                       for i, (own, attempt) in enumerate(runs, 1)]
             proc = self._run_step(path, checkout, gate['run'], {
                 'TAG': tag, 'REPO': 'fixture/repo', 'CALLS': calls.as_posix(), 'RUNS_FAILURE': runs_failure,
-                'RUNS': json.dumps({'workflow_runs': listed}), 'GITHUB_OUTPUT': output.as_posix(),
+                'RUNS': json.dumps({'workflow_runs': listed}), 'GITHUB_REF': ref, 'GITHUB_OUTPUT': output.as_posix(),
                 'GITHUB_STEP_SUMMARY': (path / 'summary.md').as_posix()})
             return proc, output.read_text(encoding='utf-8') if output.exists() else ''
 
@@ -212,11 +213,14 @@ class ReleaseWorkflowTests(unittest.TestCase):
                 proc, output = self.run_preflight(runs=runs)
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 self.assertEqual(output.strip(), expected)
-        proc, output = self.run_preflight(runs=[(None, 1)], runs_failure='1')
-        self.assertEqual((proc.returncode, output.strip()), (0, 'tested='), proc.stdout + proc.stderr)
+        for changes in ({'runs_failure': '1'}, {'ref': 'refs/heads/v4-devel'}):     # a branch always tests
+            with self.subTest(changes=changes):
+                proc, output = self.run_preflight(runs=[(None, 1)], **changes)
+                self.assertEqual((proc.returncode, output.strip()), (0, 'tested='), proc.stdout + proc.stderr)
 
     def test_an_undeclared_or_stale_candidate_stops_before_the_tests(self):
-        for changes in ({'version': 'v3.22.2'}, {'stale': True}):
+        # The workflow file is not in the archive that is published, but it is attested.
+        for changes in ({'version': 'v3.22.2'}, {'edited': 'docs/SETUP.md'}, {'edited': '.github/workflows/ci.yml'}):
             with self.subTest(changes=changes):
                 proc, output = self.run_preflight(runs=[(None, 1)], **changes)
                 self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
@@ -232,6 +236,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertFalse(holds(self.jobs['test']['if'], needs=needs(tested='url')))
         main, devel = {'ref': 'refs/heads/main'}, {'ref': 'refs/heads/v4-devel'}
         publishes = self.jobs['mirror']['if']
+        self.assertIn('!cancelled()', publishes)     # otherwise GitHub adds success(), false when test was skipped
         self.assertTrue(holds(publishes, github=main, needs=needs()))
         self.assertTrue(holds(publishes, github=main, needs=needs(test='skipped', tested='url')))
         for github, jobs in ((devel, needs()), (devel, needs(test='skipped', tested='url')),
@@ -252,7 +257,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         suite = ci['jobs']['suite']
         self.assertNotIn('continue-on-error', suite)
         self.assertNotIn('OSK_MATRIX_CELLS', suite['env'])
-        self.assertIn("inputs.release-candidate && 'full'", suite['env']['OSK_MATRIX'])
+        self.assertEqual(suite['env']['OSK_MATRIX'], 'full')     # the same split for pull requests
         self.assertEqual(inputs['release-candidate'], '${{ inputs.version }}=${{ github.sha }}')
         self.assertEqual(self.step['env']['COMMIT'], '${{ github.sha }}')
         self.assertEqual(self.step['env']['SERVER_URL'], '${{ github.server_url }}')

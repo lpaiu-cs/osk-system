@@ -81,7 +81,7 @@ A release candidate must pass the [release workflow](.github/workflows/release.y
 ## Pull Request Process
 
 1. Branch from the `vX.Y-devel` branch for your target release and open the PR against that same branch. `main` is reserved for release PRs (`vX.Y-devel` -> `main`).
-2. For development PRs targeting `vX.Y-devel`, include `[skip ci]` in commit subjects. The CI workflow skips release PRs because the release workflow has already checked the same commit.
+2. For development PRs targeting `vX.Y-devel`, include `[skip ci]` in commit subjects. The CI workflow skips release PRs because the release workflow checks the same commit.
 3. For a linked issue, use a title such as `Task #123: Restore exact matches` and start the description with `Related issue: #123`. Otherwise, use a short descriptive title and remove the issue line.
 4. Review the entire diff, including AI-assisted changes. In the [PR template](.github/PULL_REQUEST_TEMPLATE.md), explain the change and how you checked it.
 

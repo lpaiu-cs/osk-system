@@ -523,7 +523,7 @@ def main(argv=None) -> int:
                 FAIL.append(f"{fn.__name__}[{i}] 예외: {e!r}\n"
                             + "".join(traceback.format_exc().splitlines(True)[-5:]))
     print(f"적대적 하네스: 통과 {len(PASS)} / 실패 {len(FAIL)} "
-          f"(시행 {len(mine)}, seed {a.seed}, 몫 {a.part})")
+          f"(시행 {len(mine)}/{a.trials}, seed {a.seed}, 몫 {a.part})")
     print("커버리지(위험 구간 적중):", json.dumps(HIT, ensure_ascii=False))
     for f in FAIL:
         print("FAIL:", f)

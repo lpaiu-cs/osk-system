@@ -192,7 +192,7 @@ def test_upgrade_matrix_subprocess():
     full = os.environ.get("OSK_MATRIX") == "full"
     parts = None
     if full and SHARD:
-        # 샤드에서 전 셀은 몫으로 나눠 돈다. PR 대표 경로는 한 프로세스가 함께 도는 편이 짧아 한 단위다.
+        # 샤드에서 전 셀은 몫으로 나눠 돈다.
         parts = matrix_parts()
         if not parts:
             return

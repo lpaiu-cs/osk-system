@@ -14,7 +14,7 @@
 # 릴리스로, release.yml은 아직 공개하지 않은 버전과 SHA를 지정한다.
 # 메이저 첫 판은 직전 메이저 전수, 마이너·패치는 메이저 첫 판과 직전 정식판에서 올린다.
 #
-# main PR과 발행 검사는 같은 표(`matrix`)로 돈다. OS나 묶음이 다르면 PR에서 통과한 것이 발행할 때에야
+# main PR과 발행 검사는 OS와 묶음, 묶음마다 도는 수트까지 같다. 다르면 PR에서 통과한 것이 발행할 때에야
 # 깨진다(v7.2.0에서 두 번). 회귀는 러너 여럿에 나눠 돈다 — 묶음은 서로 겹치지 않고 합치면 전체다
 # (tests/regression/suites.py). 걸리는 시간은 가장 늦게 끝나는 잡이 정하므로 가장 느린 Windows를 가장 잘게
 # 나눈다. macOS는 넷을 넘기지 않는다 — 계정 전체가 한꺼번에 쓰는 macOS 러너가 다섯이다.
@@ -85,7 +85,7 @@ jobs:
     env:
       # Windows 러너의 기본 코드페이지(cp1252)로는 한국어 출력이 인코딩되지 않는다.
       PYTHONUTF8: "1"
-      OSK_MATRIX: ${{ inputs.release-candidate && 'full' || '' }}
+      OSK_MATRIX: full
       OSK_MATRIX_CANDIDATE: ${{ inputs.release-candidate }}
       OSK_REGRESSION_SHARD: ${{ matrix.shard }}
       # Windows 잡은 작업 스케줄러에 이 수트의 임시 vault 작업을 실제로 등록하고 걷어 본다

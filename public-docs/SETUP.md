@@ -2058,13 +2058,16 @@ osk validate                    # 전 영역 clean
 3. 발행 검사와 사본 시험이 통과하면 PR을 병합한다. 로컬 회귀가 끝나기를 기다리지는 않지만, 그때까지 시간
    초과가 아닌 실패가 나왔으면 원인부터 확인한다. 자동 리뷰의 지적은 `reviewDecision`에 나타나지 않으므로
    PR의 리뷰 스레드를 직접 확인한다.
-4. `main`에서 `release` workflow를 다시 불러 발행한다.
+4. `main`에서 `release` workflow를 다시 불러 발행한다. 병합한 뒤에 로컬 회귀가 실패했으면, 아직 발행하지
+   않았을 때는 멈추고 고치며 발행했을 때는 다음 패치에서 고친다.
 
 선언부터 발행까지는 개발 브랜치에 다른 PR을 병합하지 않는다. 파일이 달라지면 검사를 처음부터 다시 한다.
 
-발행 검사가 실패하면 로그로 원인부터 가린다. 러너나 통신 장애처럼 후보와 무관하면
-`gh run rerun <실행 번호> --failed`로 실패한 잡만 다시 돌린다. 시험이 실패했으면 다시 돌리지 않고, 개발
-브랜치에서 고쳐 다시 선언한 뒤 2번부터 한다. 열어 둔 PR은 그대로 쓴다. 가끔만 실패하는 시험도 원인을 고친다.
+발행 검사가 실패하면 로그로 원인부터 가린다. 시험이 실패했으면 다시 돌리지 않고, 개발 브랜치에서 고쳐 다시
+선언한 뒤 2번부터 한다. 열어 둔 PR은 그대로 쓴다. 가끔만 실패하는 시험도 원인을 고친다. 러너나 통신 장애처럼
+후보와 무관하면 개발 브랜치에서 발행 검사를 새로 부른다. 실패한 잡만 이어 돌려 통과한 실행은 `main`이 쓰지
+않으므로, 그렇게 하면 병합한 뒤에 전부 다시 검사하게 된다. `main`의 발행 단계만 그런 이유로 실패했을 때는
+`gh run rerun <실행 ID> --failed`로 그 잡을 다시 돌린다.
 
 **정본에서 — 릴리스 전 점검.** 발행 노트는 workflow가 PR 목록으로 자동으로 만든다.
 그래서 사용자가 읽어야 할 안내는 노트가 아니라 문서에 먼저 쓴다.
@@ -2126,7 +2129,7 @@ gh workflow run release.yml --ref vX.Y-devel -f version=vX.Y.Z
 gh pr create --base main --head vX.Y-devel
 ```
 
-`main`이 아닌 브랜치에서 부른 실행은 검사만 하고 발행하지 않는다. 버전을 잘못 적었거나 증빙이 낡았으면
+`main`이 아닌 브랜치에서 부르면 부를 때마다 전부 검사하고 발행하지 않는다. 버전을 잘못 적었거나 증빙이 낡았으면
 시험을 돌리기 전에 멈춘다. 고친 후보로 다시 부르면 그 브랜치에서 돌던 같은 버전의 검사는 취소된다.
 
 통과하면 병합 커밋으로 병합한다. 병합된 `main`의 파일이 선언한 커밋과 같은지 확인하고 `main`에서 다시
@@ -2149,11 +2152,11 @@ gh workflow run release.yml --ref main -f version=vX.Y.Z
 바꾸지 않고 발행을 중단한다. `vX.Y.Z` 정식 형식을 그대로 쓰며 별도 RC 판본은 만들지 않는다.
 실패한 발행을 재시도할 때는 `main`의 같은 병합 커밋에서 실행한다.
 
-발행이 끝나면 개발 브랜치를 `main`의 병합 커밋으로 빨리 감는다. 다음 판도 같은 브랜치에서
-이어갈 수 있다. 그사이 개발 브랜치에 다른 커밋이 들어왔으면 `--ff-only`를 빼고 합친다:
+발행이 끝나면 개발 브랜치에 `main`의 병합 커밋을 합친다. 다음 판도 같은 브랜치에서 이어갈 수 있다:
 
 ```bash
-git merge --ff-only origin/main
+git pull --ff-only origin vX.Y-devel
+git merge origin/main
 git push origin vX.Y-devel
 ```
 
@@ -2162,11 +2165,10 @@ git push origin vX.Y-devel
 
 시험 코드·CI·문서·비준증빙만 바뀐 후보에는 다시 하지 않는다(2026-12-26 사용자 결정). 사본 시험을 통과한
 커밋을 릴리스 PR에 적어 두고, 고친 후보를 그 커밋과 견준다. 첫 후보는 사본 시험을 통과한 직전 릴리스와
-견준다. 아래 명령이 파일을 하나라도 내면 사본 시험을 한다:
+견준다. 아래 명령이 성공하고 파일을 하나도 내지 않을 때만 생략한다:
 
 ```bash
-git diff --name-only <통과한 커밋> HEAD -- . ':(exclude)_governance/_engine/tests' ':(exclude).github' \
-  ':(exclude)public-docs' ':(exclude)benchmarks' ':(exclude)release.json' ':(exclude,glob)*.md'
+git diff --name-only <통과한 커밋> HEAD -- . ':(exclude)_governance/_engine/tests' ':(exclude).github' ':(exclude)public-docs' ':(exclude)benchmarks' ':(exclude)release.json' ':(exclude,glob)*.md'
 ```
 
 사본의 엔진은 복사해 온 대화 커서를 그대로는 보지 못한다(#242). 커서는 git 디렉터리에
