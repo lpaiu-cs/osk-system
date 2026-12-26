@@ -262,10 +262,10 @@ def test_growth_loop_subprocesses():
     # The 72-case capture suite exceeds 180s on hosted Windows runners
     # while still progressing. Keep a finite budget for its durable I/O.
     # The 67-case distillation child took 137s on Windows. Let its 240s timeout fire first.
-    # The growth suite starts a process per case. The v7.0.1 release took 198s on Windows and 91s on
+    # The growth suites start a process per case. The v7.0.1 release took 198s on Windows and 91s on
     # macOS for 111 cases; the 152 cases of v7.1.0 take 1.5 times that, and a runner varies by 30%.
     slow_windows = {"test_integration.py": 300, "test_distillation.py": 300, "test_growth.py": 600,
-                    "test_growth_workers.py": 300}
+                    "test_growth_workers.py": 600}
     slow = {"test_growth.py": 300}
     for name in GROWTH_SUITES:
         timeout = (slow_windows if os.name == "nt" else slow).get(name, 180)
