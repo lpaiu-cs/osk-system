@@ -60,8 +60,9 @@ def is_git_repo(vault_root, timeout=10) -> bool:
         if "not a git repository" in r.stderr:
             return False
         raise RuntimeError(f"Failed to check the Git repository: {r.stderr.strip()[-600:]}")
-    top = r.stdout.strip()
-    return bool(top) and os.path.realpath(top) == os.path.realpath(str(vault_root))
+    # APFS에서는 같은 폴더도 Git과 호출자가 한글을 다르게 조합해 적을 수 있다.
+    top = r.stdout.removesuffix("\n")
+    return bool(top) and os.path.samefile(top, vault_root)
 
 
 # setup이 확인한 전송 대상 — 데몬은 origin의 fetch 주소와 모든 push 대상이 이것과 같을 때만 보낸다.

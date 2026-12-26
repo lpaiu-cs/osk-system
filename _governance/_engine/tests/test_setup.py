@@ -193,6 +193,9 @@ defaults = {'user.name':'OSK User', 'user.email':'osk@users.invalid'}
 cfg = root / '.git' / 'config'
 before = cfg.read_bytes()
 assert first('--vault-identity')['local_defaults'] == defaults
+alias = root.with_name(root.name.upper())
+if alias.is_dir() and root.samefile(alias):
+    assert first('--vault-identity', OSK_VAULT_ROOT=str(alias))['local_defaults'] == defaults
 assert cfg.read_bytes() == before and not global_config.exists()
 assert first('--vault-identity', '--apply')['applied']
 for k, v in defaults.items():

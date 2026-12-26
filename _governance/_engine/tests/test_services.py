@@ -155,6 +155,45 @@ assert m.last_due('07:30', slot + timedelta(hours=2)) is None
 assert m.last_due('07:30', slot + timedelta(days=1)) == (slot + timedelta(days=1)).timestamp()
 ''')
 
+    @unittest.skipUnless(sys.platform == 'darwin', 'macOS LaunchAgent path aliases')
+    def test_launchd_recognizes_vault_aliases_but_not_a_shared_engine(self):
+        self.check_case(r'''
+import unicodedata
+m = services.Launchd(VAULT, run)
+other = Vault.open(root.with_name('other'))
+for kind in services.KINDS:
+    # Two distinct vaults can share the engine files. Only the root identifies the job.
+    target = services.script(VAULT, kind)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.touch()
+    shared = services.script(other, kind)
+    shared.parent.mkdir(parents=True, exist_ok=True)
+    shared.hardlink_to(target)
+    other_manager = services.Launchd(other, run)
+    other_manager.install(kind, services.job(other, kind, at='07:30'), 'start')
+    job = services.job(VAULT, kind, at='07:30')
+    m.install(kind, job, 'start')
+    for name in (unicodedata.normalize('NFD', root.name), root.name.upper()):
+        path = root.with_name(name)
+        path.mkdir(exist_ok=True)
+        alias = Vault.open(path)
+        manager = services.Launchd(alias, run)
+        remove = services.plan(alias, manager, kind, None, True)
+        if not path.samefile(root):
+            assert remove['action'] == 'absent', remove
+            continue
+        assert remove.get('remove') == [m.ident(kind)], remove
+        alias_job = services.job(alias, kind, at='07:30')
+        plan = services.plan(alias, manager, kind, alias_job, False)
+        assert plan['action'] == 'replace' and plan['remove'] == remove['remove'], plan
+        assert services.apply(alias, manager, kind, alias_job, plan, False, 'alias')['ok']
+        assert services.plan(alias, manager, kind, alias_job, False)['action'] == 'keep'
+        assert services.plan(VAULT, m, kind, None, True)['remove'] == [manager.ident(kind)]
+        manager.plist(kind).unlink()
+        m.install(kind, job, 'reset')
+    assert other_manager.plist(kind).is_file()
+''', vault='Mac 한글')
+
     def test_launchd_agents_are_this_vaults_and_replace_the_example(self):
         self.check_case(r'''
 m = services.Launchd(VAULT, run)
