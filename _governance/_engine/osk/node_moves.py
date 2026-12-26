@@ -8,7 +8,7 @@ import json
 import os
 import re
 from pathlib import Path
-from .core import (ID_RE, local_lock_path, now_kst, posix_rel, resolve_in_root,
+from .core import (ID_RE, canon_rel, local_lock_path, now_kst, posix_rel, resolve_in_root,
                    sha256_bytes, sha256_file)
 from . import (approvals, cluster_gate, contract, distillation, distillation_store, evidence, graph,
                hub_wiring, node_checks, nodefile, organization, provenance, rechecks, scope_memory, placement)
@@ -726,6 +726,11 @@ def delete_node(vault: Vault, name: str, expect_hash: str, *, _seen: dict | None
             raise WriteError(f"`{path.stem}` is the hub of its cluster — nothing was deleted. No tool deletes a "
                              "cluster. Remove a statement from the hub with `update_node`, or delete the "
                              "cluster's nodes one by one.")
+        if canon_rel(vault.root, f"{TRASH}/.gitignore") is None:
+            # 링크를 따라가면 지운 글이 vault 밖이나 다른 군집에 놓이고, 그 자리의 `.gitignore`를 덮는다
+            raise WriteError(f"`{TRASH}` leads to another place — part of the path is a link or junction, or its letter "
+                             "case differs. Nothing was deleted. Ask the user to replace it with an ordinary folder, "
+                             "then retry.")
         data = path.read_bytes()
         if sha256_bytes(data) != expect_hash:
             raise WriteError(f"`{path.stem}` is not the version you read — nothing was deleted. Read it again "

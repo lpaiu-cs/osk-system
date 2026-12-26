@@ -1,7 +1,7 @@
 """잊으라고 한 노드의 삭제(MCP 도구 `delete_node`) 격리 시험 수트.
 
 - 읽은 판의 해시가 맞을 때만 휴지통으로 옮기고, 허브의 목록 줄(설명이 딸린 줄 포함)을 함께 뺀다
-- 휴지통은 git·검색·검증이 보지 않고, 이름이 같은 앞선 것을 덮지 않는다
+- 휴지통은 git·검색·검증이 보지 않고, 이름이 같은 앞선 것을 덮지 않는다. 링크를 따라 다른 자리로 가지 않는다
 - 다른 노드·scope 기억·허브의 문장이 가리키면 아무것도 지우지 않고 그 자리를 알린다
 - 노드를 쓰던 증류 작업은 지우기를 막지 않고 함께 끝난다 — 허브에 미완료로 남거나 잊은 노드를 되살리지 않는다
 - 보호영역의 삭제는 승인 대기로 남고, 반려하면 노드와 허브의 목록 줄이 돌아온다
@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import private_tmp  # noqa: F401 — 다른 것보다 먼저: 임시 자리를 옮긴다
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -87,6 +88,42 @@ def test_moves_the_node_to_the_trash_with_its_listing_gone() -> None:
     subprocess.run(["git", "init", "-q", str(trash)], check=True)
     seen = subprocess.run(["git", "-C", str(trash), "status", "--porcelain", "-uall"], check=True, capture_output=True, text=True).stdout
     assert not seen, f"git sees the trash: {seen}"
+
+
+def _link(link: Path, target: Path) -> None:
+    link.parent.mkdir(exist_ok=True)
+    if os.name == "nt":         # 정션은 관리자 권한 없이 만들어진다
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], check=True, capture_output=True)
+    else:
+        link.symlink_to(target, target_is_directory=True)
+
+
+def test_refuses_a_trash_that_leads_to_another_place() -> None:
+    outside, cluster = Path(_TMP.name) / "outside", ROOT / "00_Scope/W2"
+    for place in (outside, cluster):
+        place.mkdir(parents=True)
+        (place / ".gitignore").write_text("node_modules/\n", encoding="utf-8")
+    for where, target in ((".trash", outside), (".trash/osk", outside), (".trash/osk", cluster)):
+        _setup("- [[Monitoring]]", Monitoring="본문")
+        shutil.rmtree(ROOT / ".trash", ignore_errors=True)
+        link = ROOT / where
+        _link(link, target)
+        try:
+            assert ".trash/osk" in str(_refusal("Monitoring", _hash("Monitoring"))), (where, target)
+            kept = {p.name: p.read_text(encoding="utf-8") for p in target.iterdir()}
+            assert kept == {".gitignore": "node_modules/\n"}, (where, target, kept)
+        finally:
+            link.rmdir() if os.name == "nt" else link.unlink()
+    (ROOT / ".trash/osk").mkdir(parents=True, exist_ok=True)
+    try:
+        (ROOT / ".trash/osk/.gitignore").symlink_to(outside / ".gitignore")
+    except OSError:             # Windows에서 파일 링크는 권한이 있어야 만든다
+        pass
+    else:
+        assert ".trash/osk" in str(_refusal("Monitoring", _hash("Monitoring")))
+        assert (outside / ".gitignore").read_text(encoding="utf-8") == "node_modules/\n"
+    for place in (ROOT / ".trash", cluster):
+        shutil.rmtree(place)
 
 
 def test_refuses_a_version_the_caller_did_not_read() -> None:
