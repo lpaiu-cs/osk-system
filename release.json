@@ -1,6 +1,6 @@
 {
  "version": "v7.2.1",
- "at": "2026-12-26T19:32:23+09:00",
+ "at": "2026-12-26T19:39:39+09:00",
  "files": {
   ".gitattributes": "sha256:6444a2b42e039c1892d904816251b9c4b48a1e367b8fa709c56d9346b235f57b",
   ".github/ISSUE_TEMPLATE/bug_report.md": "sha256:f452f455c347c2b2c3ea4511a62eafb571b341f520fa6b7f254f918432c43fb0",
@@ -163,7 +163,7 @@
   "_governance/_engine/scripts/register_growth_task.ps1": "sha256:47fe377cd482705b9e6ea3f607abec5d5c7d52db744a8449b6389c026184b6e1",
   "_governance/_engine/scripts/setup.py": "sha256:87ad10aa6b7f6dc4666b388d3a104bb070db73497acb8ee5a8b773eff509a90f",
   "_governance/_engine/scripts/systemd/ltm-vault-daemon.service.example": "sha256:2c5cbd420d7eec85783394920112028507bcd4cc1b6cc5eb68e0edaa06dd7464",
-  "_governance/_engine/sync_daemon.py": "sha256:77cc090695444fa742a0f15dca0b0ef1fff813cc3a75d9ea3c8a094f96d2be7d",
+  "_governance/_engine/sync_daemon.py": "sha256:12bd94764d392fa1c246175aa390c8d0311cedef3678cc56e4ef9ada269f21f3",
   "_governance/_engine/sync_worker.py": "sha256:d782a486116378476c99f8484bd77091c92e9712f0ea1018450edc7f1dbc9552",
   "_governance/_engine/tests/architecture_baseline.json": "sha256:140084e6ae30bca366173f0ef886a50b217f8aa0ec6a6cb1bc7bde7cea5d0fe8",
   "_governance/_engine/tests/conftest.py": "sha256:c954d38b1fe7efd72b1ae0971cff6919a4cd85b6521925000f7bc5bb13f926de",
@@ -251,7 +251,7 @@
   "_governance/_engine/tests/test_surface_ergonomics.py": "sha256:99311f71b72da61229d3d5ece0c405e41ed4c58c72dd1cc8a001cd910eed67f8",
   "_governance/_engine/tests/test_surface_snapshot.py": "sha256:b5abfcdf0719f97394d17213878746de7a5867e4dba5c1c08457e4bbad0a6e32",
   "_governance/_engine/tests/test_sync_hub.py": "sha256:fee8dea284ae1a6c9022009234133500caa1dc98f1665dd386ebfc3a9c11333f",
-  "_governance/_engine/tests/test_sync_network.py": "sha256:8bf9234ac0c4b426e55f1210e0c19583ae2e4f8544dd6c4e47dfe7b661baf569",
+  "_governance/_engine/tests/test_sync_network.py": "sha256:2189fb46fa86355b269ce2052bcb9b0eee961b47da2717d6f954a546239e47c4",
   "_governance/_engine/tests/test_sync_reload.py": "sha256:d46fe3dcf9f1b3c0ff0c9b6fd32776392158b2297960287f8d339ce808202c39",
   "_governance/_engine/tests/test_task_baseline.py": "sha256:cf1564089aee126db7711681906d4756430a203fb38570329d35732e11c3be74",
   "_governance/_engine/tests/test_transcript_fixtures.py": "sha256:e64131fa6a844c2e6de37f1362c5368280402e7866f219db5acef2724c9525b5",
