@@ -55,33 +55,33 @@ def lane(fn):
     return LANES.get(fn.__module__, IN_PROCESS)
 
 
-# 샤드 배분의 무게 — 단위마다 (Windows, macOS, Linux)에서 걸린 초다. GitHub 러너(Python 3.11)에서 전체를 세 번 돈
+# 샤드 배분의 무게 — 단위마다 (Windows, macOS, Linux)에서 걸린 초다. GitHub 러너(Python 3.11)에서 전체를 여섯 번 돈
 # 평균이고(2026-12-26), 러너가 끝에 적는 "단위별 소요(초)" 줄로 다시 잰다. CI가 Ubuntu에서만 도는 수트의 Windows·macOS
 # 값은 그 전의 실측에서 어림한 것으로, 로컬에서 나눠 돌릴 때만 쓴다. 기기마다 따로 두는 까닭: 같은 단위가 기기에
 # 따라 몇 배씩 다르다(`test_sync_network.py`는 Linux 10초·Windows 122초). 어림이어도 된다 — 표에 없는 수트는 이름의
 # 해시로 샤드를 정하므로 모든 수트는 어느 무게에서든 정확히 한 샤드에서 돈다. 틀린 무게는 샤드의 균형만
 # 흐트러뜨린다. 같은 러너도 실행마다 ±30%쯤 흔들린다.
 SECONDS = {
-    "test_growth.py": (168, 100, 52), "test_sync_network.py": (123, 55, 11), "test_harness.py": (85, 49, 38),
-    MATRIX: (81, 60, 78), IN_PROCESS: (76, 44, 36), LANES["regression.release_update"]: (66, 31, 21),
-    LANES["regression.publish"]: (65, 38, 26), "test_setup.py": (65, 28, 21), "test_integration.py": (63, 33, 21),
-    ADVERSARIAL: (60, 26, 15), "test_release_workflow.py": (57, 33, 17), "test_sync_hub.py": (53, 19, 4),
-    LANES["regression.sync"]: (49, 20, 4), "test_mcp_proxy.py": (46, 45, 40), "test_response_growth.py": (40, 22, 24),
-    "test_growth_workers.py": (75, 36, 30), "test_cp949.py": (30, 1, 1), "test_update_notice.py": (29, 54, 12),
-    "test_organization.py": (26, 11, 9), "test_distillation.py": (23, 10, 9), "test_growth_daily.py": (20, 13, 10),
-    "test_opencode.py": (20, 10, 14), "test_growth_status.py": (17, 8, 6), "test_update_review.py": (15, 9, 7),
-    "test_hub_and_cluster_moves.py": (12, 5, 4), "test_update_env.py": (10, 7, 4), "test_node_rename.py": (10, 5, 4),
-    "test_sync_reload.py": (9, 7, 5), "test_search_lexical.py": (9, 4, 3), "test_services.py": (9, 2, 2),
-    "test_migration_ledger.py": (8, 4, 5), "test_person_synthesis.py": (8, 4, 2), "test_codex_forks.py": (8, 2, 2),
-    "test_integration_recovery.py": (6, 4, 2), "test_retrieval.py": (6, 4, 4), "test_review_cadence.py": (6, 1, 1),
-    "test_architecture.py": (5, 6, 4), "test_surface_ergonomics.py": (4, 2, 2), "test_space_layout.py": (3, 3, 3),
+    "test_growth.py": (156, 98, 54), "test_sync_network.py": (119, 55, 10), MATRIX: (107, 65, 74),
+    "test_growth_workers.py": (102, 54, 35), IN_PROCESS: (80, 47, 37), "test_harness.py": (79, 45, 36),
+    "test_integration.py": (72, 30, 21), LANES["regression.publish"]: (66, 38, 24), "test_setup.py": (66, 31, 21),
+    LANES["regression.release_update"]: (64, 32, 20), "test_release_workflow.py": (57, 33, 17),
+    ADVERSARIAL: (56, 24, 15), "test_mcp_proxy.py": (54, 41, 37), LANES["regression.sync"]: (53, 21, 4),
+    "test_sync_hub.py": (52, 16, 4), "test_response_growth.py": (39, 24, 23), "test_update_notice.py": (34, 54, 11),
+    "test_cp949.py": (28, 1, 1), "test_distillation.py": (23, 10, 8), "test_growth_daily.py": (21, 14, 10),
+    "test_organization.py": (20, 16, 9), "test_opencode.py": (19, 10, 14), "test_update_review.py": (16, 8, 6),
+    "test_growth_status.py": (15, 10, 6), "test_hub_and_cluster_moves.py": (12, 5, 4),
+    "test_person_synthesis.py": (11, 7, 2), "test_node_rename.py": (11, 5, 4), "test_services.py": (10, 2, 2),
+    "test_sync_reload.py": (9, 7, 5), "test_update_env.py": (9, 7, 5), "test_migration_ledger.py": (8, 5, 4),
+    "test_search_lexical.py": (8, 4, 3), "test_codex_forks.py": (8, 2, 2), "test_integration_recovery.py": (7, 4, 3),
+    "test_retrieval.py": (6, 4, 4), "test_review_cadence.py": (6, 1, 1), "test_architecture.py": (5, 6, 5),
+    "test_space_layout.py": (4, 4, 3), "test_surface_ergonomics.py": (4, 3, 2), "test_hidden_raw.py": (3, 1, 1),
     "test_node_delete.py": (3, 1, 1), "test_mcp_process.py": (2, 2, 1), "test_raw_view.py": (2, 2, 2),
-    "test_hidden_raw.py": (2, 1, 1), "test_recall_shadow.py": (1, 1, 1), "test_surface_snapshot.py": (1, 1, 1),
-    "test_task_baseline.py": (1, 1, 1), "test_transcript_fixtures.py": (1, 1, 1), "test_turn_replay.py": (1, 1, 1),
-    "test_vault.py": (1, 1, 1),
+    "test_recall_shadow.py": (1, 1, 1), "test_surface_snapshot.py": (1, 1, 1), "test_task_baseline.py": (1, 1, 1),
+    "test_transcript_fixtures.py": (1, 1, 1), "test_turn_replay.py": (1, 1, 1), "test_vault.py": (1, 1, 1),
 }
 # 전 셀 행렬의 몫 하나 — 마이너·패치의 칸(Ubuntu 넷, 나머지 둘)을 한꺼번에 돈 시간이다
-MATRIX_PART_SECONDS = (81.0, 60.0, 78.0)
+MATRIX_PART_SECONDS = (107.0, 65.0, 74.0)
 COLUMN = {"win32": 0, "darwin": 1}.get(sys.platform, 2)
 
 
