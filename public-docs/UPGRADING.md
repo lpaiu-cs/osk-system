@@ -7,6 +7,32 @@ listed below. Routine updates are covered in
 [Getting started, Keeping up to date](GETTING-STARTED.md#keeping-up-to-date)
 and in [SETUP](SETUP.md) (Korean).
 
+## From v7.1.1 to v7.2.0
+
+No data migration is required.
+
+**Your profile stays in its original folder.** If you already have a `사용자상` folder,
+leave it in place. OSK uses `User Profile` under Person for new profiles. Updating alone
+doesn't create a profile.
+
+- When profile review starts for the first time, it can include chats from before the
+  update that still await review. Existing start dates, exclusions and pauses stay in
+  effect. OSK skips the time a review was paused, even after you resume it.
+- Periodic reviews can draw on project notes and personal writing such as journals to
+  put together an `About Me` note for you. They leave the original writing intact.
+  Ask “What do you remember about me?” or “Stop reviewing my profile.”
+
+**Codex Desktop now reviews chats in the background by default** when a matching CLI
+is ready. Desktop and CLI share the same setting. If you turned reviews off, they stay
+off. A review runs every nine successful final answers and can cover up to 15 turns.
+Cache misses can increase usage and no longer stop reviews. Once the oldest unreviewed
+request is over 12 hours old, the daily run can pick up completed turns even in an
+active chat.
+
+**You can ask OSK to forget a note.** If another note or a project summary still
+points to it, those references need attention first. OSK moves the note to
+`.trash/osk/`. Cited chat excerpts remain in `_cited/`.
+
 ## From v7.1.0 to v7.1.1
 
 No migration is required. You don't need to reconnect apps or trust the hooks again.
