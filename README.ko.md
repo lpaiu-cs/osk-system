@@ -1,37 +1,29 @@
 <p align="center">
-  <a href="README.md">English</a> · <strong>한국어</strong> · <a href="README.zh-CN.md">简体中文</a>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="public-docs/assets/readme/hero.ko.dark.svg">
+    <img src="public-docs/assets/readme/hero.ko.light.svg" alt="osk-system — 쌓이는 세션이 지식이 되도록." width="100%">
+  </picture>
 </p>
 
 <p align="center">
-  <img src="public-docs/assets/readme/hero.svg" alt="osk-system — 쌓이는 세션이 지식이 되도록" width="100%">
+  에이전트를 바꿔도 지난 결정과 그 이유가 이어집니다.<br>
+  근거가 바뀌면 다시 살펴볼 결정을 알려 줍니다. 기억은 내 기기의 Markdown 파일로 남습니다.
 </p>
 
 <p align="center">
-  <strong>쌓이는 세션이 지식이 되도록.</strong><br>
-  에이전트와의 대화가 출처와 연결을 갖춘 지식으로 자라고, 다음 작업에서 다시 쓰이는 로컬 Markdown 기억
-</p>
-
-<p align="center">
-  <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-18232d?style=for-the-badge&amp;logo=python&amp;logoColor=efc875" alt="Python"></a>
-  <a href="https://modelcontextprotocol.io/"><img src="https://img.shields.io/badge/MCP-18232d?style=for-the-badge&amp;logo=modelcontextprotocol&amp;logoColor=ffffff" alt="Model Context Protocol"></a>
-  <a href="https://daringfireball.net/projects/markdown/"><img src="https://img.shields.io/badge/Markdown-18232d?style=for-the-badge&amp;logo=markdown&amp;logoColor=ffffff" alt="Markdown"></a>
-  <a href="https://obsidian.md/"><img src="https://img.shields.io/badge/Obsidian-18232d?style=for-the-badge&amp;logo=obsidian&amp;logoColor=b6a0ef" alt="Obsidian"></a>
-  <a href="https://git-scm.com/"><img src="https://img.shields.io/badge/Git-18232d?style=for-the-badge&amp;logo=git&amp;logoColor=f08d75" alt="Git"></a>
-</p>
-
-<p align="center">
-  <a href="https://github.com/lpaiu-cs/osk-system/releases"><img src="https://img.shields.io/github/v/release/lpaiu-cs/osk-system?style=flat-square&amp;color=9bd8c4&amp;labelColor=18232d" alt="최신 릴리스"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-e8c47c?style=flat-square&amp;labelColor=18232d" alt="MIT 라이선스"></a>
-  <img src="https://img.shields.io/badge/data-local%20files-9bd8c4?style=flat-square&amp;labelColor=18232d" alt="로컬 파일에 저장">
+  <a href="https://github.com/lpaiu-cs/osk-system/releases"><img src="https://img.shields.io/github/v/release/lpaiu-cs/osk-system?style=flat-square&amp;color=7fe3c4&amp;labelColor=2b2452" alt="최신 릴리스"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-ffcb45?style=flat-square&amp;labelColor=2b2452" alt="MIT 라이선스"></a>
 </p>
 
 <p align="center">
   <a href="#시작하기">시작하기</a> ·
-  <a href="#실제-저장되는-모습">저장 구조</a> ·
   <a href="#어떻게-자라나">동작 방식</a> ·
-  <a href="#벤치마크와-실측-근거">벤치마크</a> ·
   <a href="#지원-하네스와-기술-스택">지원 하네스</a> ·
-  <a href="#통치와-문서-지도">통치와 문서</a>
+  <a href="#통치와-문서-지도">문서</a>
+</p>
+
+<p align="center">
+  <a href="README.md">English</a> · <strong>한국어</strong> · <a href="README.zh-CN.md">简体中文</a>
 </p>
 
 ---
