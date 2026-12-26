@@ -54,7 +54,8 @@ SECONDS = {
     "test_growth_daily.py": (22, 12, 10), "test_opencode.py": (20, 10, 15), "test_update_review.py": (17, 11, 6),
     "test_person_synthesis.py": (15, 4, 4), "test_hub_and_cluster_moves.py": (13, 5, 5), "test_services.py": (13, 1, 1),
     "test_growth_status.py": (12, 8, 6), "test_node_rename.py": (10, 5, 4), "test_update_env.py": (10, 8, 5),
-    "test_codex_forks.py": (8, 2, 2), "test_integration_recovery.py": (8, 4, 3), "test_migration_ledger.py": (7, 6, 4),
+    "test_codex_forks.py": (8, 2, 2), "test_integration_recovery.py": (8, 4, 3), "test_sync_reload.py": (8, 7, 5),
+    "test_migration_ledger.py": (7, 6, 4),
     "test_review_cadence.py": (7, 1, 1), "test_search_lexical.py": (7, 4, 2), "test_retrieval.py": (6, 5, 4),
     "test_architecture.py": (5, 5, 4), "test_space_layout.py": (5, 5, 2), "test_surface_ergonomics.py": (5, 3, 2),
     "test_hidden_raw.py": (2, 1, 1), "test_mcp_process.py": (2, 2, 1), "test_node_delete.py": (2, 1, 1),
@@ -62,7 +63,8 @@ SECONDS = {
     "test_vault.py": (1, 1, 1), "test_recall_shadow.py": (1, 1, 1), "test_task_baseline.py": (1, 1, 1),
     "test_turn_replay.py": (1, 1, 1),
 }
-MATRIX_CELL_SECONDS = (53.0, 25.0, 19.5)     # 전 셀 행렬의 칸 하나 — 마이너·패치의 네 칸을 둘씩 나눠 돈 시간의 합 ÷ 4
+# 전 셀 행렬의 칸 하나 — 마이너·패치의 네 칸을 러너마다 한두 칸씩 나눠 돈 시간의 합 ÷ 4(2026-12-26, 두 번의 평균)
+MATRIX_CELL_SECONDS = (83.0, 38.5, 22.5)
 COLUMN = {"win32": 0, "darwin": 1}.get(sys.platform, 2)
 
 
