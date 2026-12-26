@@ -3,7 +3,8 @@
 - 읽은 판의 해시가 맞을 때만 휴지통으로 옮기고, 허브의 목록 줄(설명이 딸린 줄 포함)을 함께 뺀다
 - 휴지통은 git·검색·검증이 보지 않고, 이름이 같은 앞선 것을 덮지 않는다. 링크를 따라 다른 자리로 가지 않는다
 - 다른 노드·scope 기억·허브의 문장이 가리키면 아무것도 지우지 않고 그 자리를 알린다
-- 노드를 쓰던 증류 작업은 지우기를 막지 않고 함께 끝난다 — 허브에 미완료로 남거나 잊은 노드를 되살리지 않는다
+- 노드를 쓰던 증류 작업은 지우기를 막지 않고 함께 끝난다 — 허브에 미완료로 남거나 잊은 노드를 되살리지 않는다.
+  지우는 도중에 프로세스가 죽어도 그렇다
 - 보호영역의 삭제는 승인 대기로 남고, 반려하면 노드와 허브의 목록 줄이 돌아온다
 - 허브·통치 문서·없는 노드 거부, 지운 노드를 조직 검토가 잃은 노드로 보지 않음, 검증기 통과
 """
@@ -45,6 +46,7 @@ def _setup(hub_body: str, **nodes: str) -> None:
         old.unlink()
     for journal, _job in list(distillation_store.iter_jobs(VAULT)):      # 시험마다 같은 id를 다시 쓴다
         journal.unlink()
+    organization._state_path(VAULT).unlink(missing_ok=True)
     for rel in ("00_Scope/W1", "_governance", "_cited/.records", "00_Scope/Workbench/_ledger/case",
                 "00_Scope/Workbench/_scope_memory"):
         (ROOT / rel).mkdir(parents=True, exist_ok=True)
@@ -191,6 +193,46 @@ def test_finished_distillation_neither_blocks_nor_outlives_the_node() -> None:
         else:
             raise AssertionError("the same request wrote the forgotten node again")
         assert not (W1 / f"{title}.md").exists()
+
+
+class _Killed(BaseException):
+    """프로세스의 강제 종료 — `except Exception`의 되돌리기가 돌지 않는다."""
+
+
+def test_a_deletion_killed_around_the_move_does_not_bring_the_node_back() -> None:
+    replace = os.replace
+    for moved in (False, True):
+        _setup("- [[Source]]", Source="출처 본문", Unlisted="허브에 없어 검토 대상이 되는 노드")
+        key, title = f"k-killed-{moved}", f"Killed {moved}"
+        made = _distill(key, title=title)
+        assert made["id"] in {n["id"] for n in organization.plan(VAULT, "W1")["nodes"]}
+
+        def kill(src, dst):
+            if Path(dst).parent != VAULT.root / node_moves.TRASH:
+                return replace(src, dst)
+            if moved:
+                replace(src, dst)
+            raise _Killed
+
+        try:
+            with mock.patch("os.replace", side_effect=kill):
+                node_moves.delete_node(VAULT, title, _hash(title))
+        except _Killed:
+            pass
+        else:
+            raise AssertionError("the deletion never reached the move")
+        assert (W1 / f"{title}.md").exists() != moved
+        if not moved:               # 옮기기 전이면 지우지 않은 것이다 — 작업이 이어지고 다시 지울 수 있다
+            assert _distill(key, title=title)["distillation"]["status"] == "complete"
+            assert node_moves.delete_node(VAULT, title, _hash(title))["ok"]
+        try:
+            _distill(key, title=title)
+        except write.WriteError as e:
+            assert "asked to forget" in str(e), e
+        else:
+            raise AssertionError("the same request wrote the forgotten node again")
+        again = organization.plan(VAULT, "W1")
+        assert "missing_ids" not in again, again
 
 
 def test_unfinished_distillation_that_cites_the_node_comes_first() -> None:

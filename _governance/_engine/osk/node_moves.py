@@ -753,13 +753,13 @@ def delete_node(vault: Vault, name: str, expect_hash: str, *, _seen: dict | None
                     "forgotten from each of them, then retry.")
             raise WriteError(said, [said, *blocking])       # MCP 응답은 위반 목록만 싣는다
         try:
-            trash = _to_trash(vault, path)
+            # 옮기기가 맨 뒤다. 옮긴 뒤에 적을 것이 남으면, 그 사이에 프로세스가 죽었을 때 되풀이된 증류 요청이 노드를
+            # 다시 만들고 정돈 검토는 없는 노드를 계속 찾는다. 옮기지 못하면 저널의 표시는 뜻이 없다
+            # (`distillation._deleted`).
             distillation_store.close_target(vault, n.id)
             organization.forget_node(vault, n.id)
+            trash = _to_trash(vault, path)
         except Exception:
-            # 노드와 허브를 되돌린다. 저널의 표시는 노드가 있으면 뜻이 없다(`distillation._deleted`).
-            if not path.exists():
-                os.replace(trash, path)
             if hub is not None:
                 nodefile.write_file(hub, hub_before)
             raise
