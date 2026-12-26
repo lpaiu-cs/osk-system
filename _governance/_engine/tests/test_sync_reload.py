@@ -10,8 +10,9 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import sync_daemon
@@ -147,7 +148,9 @@ class ReloadTests(unittest.TestCase):
         self.addCleanup(setattr, sync_daemon, "_stop", False)
         with (patch.object(epoch, "_LOADED", loaded or main), patch.object(sys, "argv", ["sync_daemon.py"]),
               patch.dict(os.environ, {"SYNC_ENABLED": "1", "OSK_VAULT_ROOT": str(self.root)}),
-              patch.object(sync_daemon.time, "sleep", stop), patch.object(worker, "Replacement") as replacement):
+              # Replace only the daemon's clock: on POSIX, subprocess also calls time.sleep while it waits for git.
+              patch.object(sync_daemon, "time", Mock(wraps=time, sleep=stop)),
+              patch.object(worker, "Replacement") as replacement):
             replacement.return_value.revision = main
             replacement.return_value.cycle.return_value = "ok"
             sync_daemon.main()
