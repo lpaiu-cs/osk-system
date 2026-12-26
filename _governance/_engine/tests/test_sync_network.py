@@ -588,6 +588,21 @@ def portable_paths():
                                            + f'100644 blob {blob}\t{name}\0').encode())
             return git('commit-tree', tree, '-p', base, '-m', 'external editor')
 
+        excludes = Path(td) / 'device-excludes'
+        excludes.write_bytes('secret.md\n한글.md\ncache/\n'.encode())
+        git('config', 'core.excludesFile', str(excludes))
+        (root / 'cache').mkdir()
+        for name, peer_name in [('secret.md', 'secret.md'), ('secret.md', 'SECRET.md'),
+                                ('한글.md', '\u1112\u1161\u11ab\u1100\u1173\u11af.md'), ('cache/data', 'cache')]:
+            private = root / name
+            private.write_bytes(b'local-only')
+            git('push', '-qf', 'origin', extra(peer_name) + ':main')
+            git('update-ref', 'refs/remotes/origin/main', base)
+            status = sync.once(root)
+            assert 'ignored local' in status, status
+            assert private.read_bytes() == b'local-only' and git('rev-parse', 'HEAD') == base
+            assert not git('ls-files', name)
+
         dirty = root / 'Readme.md'
         dirty.write_bytes(b'local changes')
         for name in ('bad:name.md', 'README.md'):
@@ -611,6 +626,12 @@ def portable_paths():
         git('push', '-qf', 'origin', 'main')
         assert sync.once(root) == 'ok' and not sync.trouble(root)
         assert git('rev-parse', 'HEAD') == git('rev-parse', 'main', at=bare)
+        dirty.unlink()
+        dirty.mkdir()
+        (dirty / 'child.md').write_bytes(b'parent is now a folder')
+        status = sync.once(root)
+        assert status == 'ok', status
+        assert git('show', 'main:Readme.md/child.md', at=bare) == 'parent is now a folder'
 
         if os.name != 'nt':
             original = git('rev-parse', 'main', at=bare)
@@ -624,6 +645,30 @@ def portable_paths():
             bad.rename(root / 'fixed.md')
             assert sync.once(root) == 'ok'
             assert git('show', 'main:fixed.md', at=bare) == 'keep this'
+            # Legacy peers may already share a bad path. Its repair must flow
+            # in either direction, including with independent work on the peer.
+            peer = Path(td) / 'peer'
+            git('clone', '-q', str(bare), str(peer))
+            git('config', 'user.name', 'fixture', at=peer)
+            git('config', 'user.email', 'fixture@example.invalid', at=peer)
+            git('config', 'commit.gpgsign', 'false', at=peer)
+            for sender in (root, peer):
+                bad.write_bytes(b'old shared note')
+                git('add', bad.name)
+                git('commit', '-qm', 'legacy')
+                git('push', '-q')
+                git('pull', '-q', '--ff-only', at=peer)
+                fixed = f'repaired-{sender.name}.md'
+                (sender / bad.name).rename(sender / fixed)
+                (peer / 'other.md').write_bytes(fixed.encode())
+                git('add', '-A', at=peer)
+                git('commit', '-qm', 'peer', at=peer)
+                git('push', '-q', at=peer)
+                status = sync.once(root)
+                assert status == 'ok' and not bad.exists(), status
+                assert (root / fixed).read_bytes() == b'old shared note'
+                assert git('show', 'main:' + fixed, at=bare) == 'old shared note'
+                assert (root / 'other.md').read_bytes() == fixed.encode()
 
         # The captured SHA matters even if the initial preflight saw a clean tree.
         original = git('rev-parse', 'HEAD')

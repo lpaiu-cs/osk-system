@@ -173,20 +173,53 @@ def _tree(root: Path, ref: str) -> set[str]:
     return _paths(root, "ls-tree", "-rz", "--name-only", ref)
 
 
+def _protect_ignored(root: Path, additions: set[str]) -> None:
+    """Git may overwrite ignored files when checking out a peer's new paths."""
+    if not additions:
+        return
+    ignored = _paths(root, "ls-files", "-z", "--others", "--ignored", "--exclude-standard",
+                     "--directory", "--no-empty-directory")
+    protected = {naming.portable_name_key(p.rstrip("/")) for p in ignored}
+    parents = {part for path in protected for part in _parents(path)}
+    for path in sorted(additions):
+        if path.startswith(".osk/"):
+            continue  # rebase_snapshot separately preserves legacy device state.
+        key = naming.portable_name_key(path)
+        if key in protected or key in parents or any(p in protected for p in _parents(key)):
+            raise RuntimeError(f"remote path {path!r} overlaps an ignored local file or folder")
+
+
+def _parents(path: str):
+    while "/" in path:
+        path = path.rsplit("/", 1)[0]
+        yield path
+
+
 def _check_paths(root: Path, remote: str, fork: str | None) -> None:
     """Before add/rebase, include external edits and names added independently by peers."""
     local = _paths(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard",
                    "--exclude=/.osk/*")
-    local -= _paths(root, "ls-files", "-z", "--deleted")
+    # Replacing a file with a directory leaves a filesystem entry at the
+    # indexed path, so ls-files --deleted alone can miss this removal.
+    local -= _paths(root, "diff", "-z", "--name-only", "--diff-filter=D", "--no-renames", "--")
     incoming = _tree(root, remote)
-    for source, paths in (("local", local), ("remote", incoming)):
-        # A peer that already has the bad name must still be able to publish a repair.
-        if source == "remote" and (remote == fork or local == incoming):
+    base = incoming if remote == fork else _tree(root, fork) if fork else set()
+    _protect_ignored(root, incoming - base)
+    for source, paths, other in (("local", local, incoming), ("remote", incoming, local)):
+        if source == "remote" and local == incoming:
             continue
-        if error := naming.portable_path_error(paths):
+        error = naming.portable_path_error(paths)
+        if error and fork and os.name != "nt":
+            # An old shared Windows-incompatible file may be renamed by either
+            # peer. Exempt only unchanged originals the other side eliminated.
+            removed = (paths & base) - other
+            if removed:
+                target = [remote] if source == "remote" else []
+                changed = _paths(root, "diff", "-z", "--name-only", "--no-renames", fork, *target, "--")
+                error = naming.portable_path_error(paths, retiring=removed - changed)
+        if error:
             raise RuntimeError(f"{source}: {error}")
     if fork and remote != fork and local != incoming:
-        base = _tree(root, fork)
         # Keep explicit deletions and case-only renames. Never accept a new
         # alias just because each side alone is a valid checkout.
         combined = (incoming - (base - local)) | (local - base)

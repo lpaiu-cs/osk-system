@@ -47,7 +47,7 @@ def _reserved_device(name: str) -> bool:
     return name.split(".", 1)[0].rstrip(" ").upper() in _WIN_RESERVED
 
 
-def portable_path_error(paths: set[str]) -> str | None:
+def portable_path_error(paths: set[str], *, retiring: set[str] | None = None) -> str | None:
     """Check Git tree entries, including directory aliases and file/directory conflicts.
 
     Ordinary Git filenames may contain link delimiters or start with a dot.
@@ -64,8 +64,11 @@ def portable_path_error(paths: set[str]) -> str | None:
             if previous:
                 if previous != entry:
                     return f"paths collide on another device ({previous[0]!r}, {path!r})"
-                continue
+                if not retiring:
+                    continue
             seen[key] = entry
+            if retiring and path in retiring:
+                continue
             if (_reserved_device(name) or name.endswith((".", " "))
                     or any(c in _BAD_TITLE_CHARS or ord(c) < 32 for c in name)):
                 return f"Windows cannot use {path!r}"

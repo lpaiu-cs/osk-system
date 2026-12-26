@@ -28,8 +28,8 @@ os.environ["OSK_VAULT_ROOT"] = str(ROOT)
 os.environ["OSK_UPDATE_CHECK"] = "0"
 sys.path.insert(0, str(ENGINE))
 
-from osk import (approval_acts, approvals, contract, core, distillation, graph, node_moves, nodefile,  # noqa: E402
-                 rechecks, region_tree, validate, write)
+from osk import (approval_acts, approvals, contract, core, distillation, graph, hub_wiring,  # noqa: E402
+                 node_moves, nodefile, rechecks, region_tree, validate, write)
 from osk.vault import Vault  # noqa: E402
 import mcp_server  # noqa: E402
 
@@ -1006,9 +1006,51 @@ def test_unicode_note_names() -> None:
               and graph.Index(vault).locate(legacy)[0] == other, recovered)
 
 
+def test_unicode_path_disambiguation() -> None:
+    """경로형 링크는 다른 군집의 동명 노드와 구별하고 같은 폴더의 중복 별칭은 추측하지 않는다."""
+    with tempfile.TemporaryDirectory() as d:
+        vault = Vault.open(d)
+        validate.make_mini_vault(vault, vault.root)
+        work = vault.root / vault.scope / "W1"
+        title = "낙엽기록"
+        nfd = unicodedata.normalize("NFD", title)
+        mixed = title[:2] + unicodedata.normalize("NFD", title[2:])
+        target = work / f"{nfd}.md"
+        nid = "260801-path-1101"
+        target.write_text(_node(nid, "노트", "내용"), encoding="utf-8")
+        hub = work / "W1.md"
+
+        def unreachable(link):
+            hub.write_text(_node("260801-path-1102", "허브", f"[[{link}]]"), encoding="utf-8")
+            return validate.cluster_overview_report(vault, graph.Index(vault))["00_Scope/W1"]["unreachable"]
+
+        check("없는 폴더의 경로는 도달 불가", unreachable(f"00_Scope/Missing/{title}") == 1)
+        other = work.parent / "W2" / f"{title}.md"
+        other.parent.mkdir()
+        other.write_text(_node("260801-path-1103", "동명 노트", "내용"), encoding="utf-8")
+        check("다른 군집의 실존 동명 경로도 도달 불가", unreachable(f"00_Scope/W2/{nfd}") == 1)
+        check("다른 군집과 동명이어도 유일한 경로로 도달", unreachable(f"00_Scope/W1/{title}") == 0)
+
+        # APFS에는 양쪽 이름이 공존하지 못하므로 두 파일을 열거하는 디렉터리를 모사한다.
+        lines = "".join(f"- [[00_Scope/W1/{s}]]\n" for s in (nfd, title, mixed))
+        paths = {nfd: (target, target.relative_to(vault.root).as_posix())}
+        with mock.patch.object(os, "listdir", return_value=[target.name, other.name]):
+            kept, _ = hub_wiring.strip_bare_hub_lines(lines, vault, {nfd}, paths)
+        check("동일 폴더의 다른 정확한 경로와 모호한 별칭은 남김",
+              kept == "".join(lines.splitlines(keepends=True)[1:]), kept)
+        ref = work / "Ref.md"
+        rest = f"[[{title}]] [[00_Scope/W2/{nfd}]]"
+        ref.write_text(_node("260801-path-1104", "참조자", f"[[00_Scope/W1/{title}.md#절|표시]] {rest}"),
+                       encoding="utf-8")
+        node_moves.rename_node(vault, nid, "바뀐이름")
+        check("id 개명은 유일한 경로만 치환하고 모호한 이름과 다른 군집 경로는 보존",
+              f"[[바뀐이름#절|표시]] {rest}" in contract.parse(ref).body, contract.parse(ref).body)
+
+
 def main() -> int:
     _setup_vault()
     for fn in (test_unicode_note_names,
+               test_unicode_path_disambiguation,
                test_basic_rename_backlinks_and_updated_rules,
                test_self_case_only_rename_and_protected_revert,
                test_duplicate_stem_recovery_via_hidden_id,

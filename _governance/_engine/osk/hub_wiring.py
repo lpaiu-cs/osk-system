@@ -13,7 +13,7 @@ import re
 from pathlib import Path
 
 from . import (approvals, contract, distillation, distillation_store, graph, nodefile, placement, rechecks)
-from .core import posix_rel, resolve_in_root, sha256_bytes, sha256_file
+from .core import posix_rel, sha256_bytes, sha256_file
 from .vault import Vault
 from .naming import nfc
 
@@ -38,17 +38,8 @@ def _matches_moved(vault: Vault, raw_target: str, moved_stems: set[str],
             return base
         key = nfc(base)
         return next((s for s in moved_stems if nfc(s) == key), None)
-    p = resolve_in_root(vault, base)
-    root_real = Path(os.path.realpath(vault.root))
-    if p is None or Path(os.path.realpath(p)) == root_real:
-        return None
-    cands = [(Path(os.path.realpath(c)), c) for c in (p, p.with_name(p.name + ".md"))]
-    for stem, (old_real, old_rel) in moved_paths.items():
-        if any((cr.parent == old_real.parent and nfc(cr.name) == nfc(old_real.name))
-               or (cr.is_relative_to(root_real) and posix_rel(cr, root_real) == old_rel)
-               for cr, _ in cands):
-            return stem
-    return None
+    hit = nodefile.match_old_path(vault, base, moved_paths)
+    return hit if hit in moved_stems else None
 
 
 def _referenced_moved(vault: Vault, node: contract.Node, moved_stems: set[str],

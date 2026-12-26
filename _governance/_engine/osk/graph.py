@@ -178,6 +178,15 @@ def index_signature(vault: Vault, errors: list | None = None):
     return out, racy
 
 
+def note_path(cand: Path, candidates) -> Path:
+    """Prefer an exact path. Accept a Unicode alias only if unique in that directory."""
+    matches = [q for q in candidates if q.parent == cand.parent and q.suffix == cand.suffix
+               and nfc(q.stem) == nfc(cand.stem)]
+    if len(matches) == 1 and (cand == matches[0] or not cand.exists() or same_file(cand, matches[0])):
+        return matches[0]
+    return cand
+
+
 def link_paths(vault: Vault, target: str, candidates):
     """A Unicode alias applies to a note filename only, never to its parent or an external path."""
     p = resolve_in_root(vault, target)
@@ -185,10 +194,7 @@ def link_paths(vault: Vault, target: str, candidates):
         return
     for cand in (p, p.with_suffix(".md")):
         if placement.is_md(cand.name):
-            matches = [q for q in candidates(cand.stem)
-                       if q.parent == cand.parent and q.suffix == cand.suffix]
-            if len(matches) == 1 and (cand == matches[0] or not cand.exists() or same_file(cand, matches[0])):
-                cand = matches[0]
+            cand = note_path(cand, candidates(cand.stem))
         yield cand
 
 
