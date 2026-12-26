@@ -28,6 +28,7 @@ from rank_bm25 import BM25Okapi
 from . import contract, graph, person_review, placement, search_lexical, search_vectors, topology
 from .core import posix_rel
 from .vault import Vault
+from .naming import nfc
 
 LOG = logging.getLogger(__name__)
 
@@ -169,7 +170,7 @@ class Searcher:
                 if not allow_hypothesis:
                     continue
                 allow_hypothesis = False
-            if title.casefold() == exact:
+            if nfc(title).casefold() == exact:
                 allow_hypothesis = False
             if len(page) < k:
                 page.append(title)
@@ -238,9 +239,9 @@ class Searcher:
                    for c, t, sc in zip(self.static, self.stamps, self.scope_of)]
         adjusted = [(float(s) * f if s >= 0 else float(s) / f, f, (stem, p, n))
                     for s, f, (stem, p, n), toks in zip(scores, factors, self.paths, self.tokens)
-                    if qset & toks or stem.casefold() == title_query]
+                    if qset & toks or nfc(stem).casefold() == title_query]
         ranked = sorted(adjusted, key=lambda x: (
-            x[2][0] != query.strip(), x[2][0].casefold() != title_query, -x[0], -x[1]))
+            nfc(x[2][0]) != query.strip(), nfc(x[2][0]).casefold() != title_query, -x[0], -x[1]))
         dense = []
         if self.vectors is not None and q and k > min(3, len(ranked)):
             dense = self.vectors.nearest(query)
@@ -261,6 +262,7 @@ class Searcher:
     def work_search(self, query: str, k: int = 8, local: dict | None = None) -> list[dict]:
         """`local`은 `write.bindings`의 결속(`scopes`·`primary`)이다 — 그 scope의 노드를 앞으로
         당기는 순위 자질이며, 검색 관문이 아니다(헌법 11조 3항)."""
+        query = nfc(query)
         if self._lexical is not None:
             rows = self._work_search_lexical(query, k, local)
         else:

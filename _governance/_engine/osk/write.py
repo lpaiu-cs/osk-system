@@ -39,7 +39,7 @@ from . import (approvals, case_state, cluster_gate, contract, evictions, evidenc
                workspaces, placement, person_review)
 from .contract import as_list, stored_edges
 from .errors import WriteError
-from .naming import name_collision, portable_name_key, title_errors
+from .naming import name_collision, nfc, portable_name_key, title_errors
 from .prose import norm_body, norm_newlines, space_numeric_tags
 # 결속·라우팅은 `routing`에 산다. 위층과 시험이 `write.<이름>`으로 부르는 동안 이 이름들을 남긴다.
 from .routing import (ALIAS_DEPTH, EPHEMERAL_SESSION_RE, alias_session, bind_after_write, bind_session,
@@ -386,6 +386,21 @@ def create_node_locked(vault: Vault, title: str, summary: str, body: str, drafte
     """노드 생성. id·시각은 **서버 전속**이고 author는 `agent` 고정이다(D5).
     space가 없으면 세션 라우팅으로 착지를 정하고, 라우팅이 없으면 space를
     요구한 뒤 성공 시 그 scope로 세션을 확정한다. 위반은 첫 오류에서 멈추지 않고 일괄 반환한다(#455)."""
+    # Git on macOS can compose a filename without updating its Markdown links.
+    # Keep a hub named exactly like its folder. A distillation retry sends the original
+    # request again, so it must reach the same folder that the journal reserved.
+    if isinstance(title, str):
+        bound = None if space else resolve_session(vault, session)
+        dest = space or (f"{vault.scope}/{bound}" if bound else None)
+        folder = Path(dest).name if dest else None
+        if dest and (requested := resolve_in_root(vault, dest)) is not None:
+            actual = placement.note_directory(vault, requested)
+            if actual is None:
+                raise WriteError(f"Cannot identify a unique, unlinked cluster directory: {dest}")
+            if actual != requested:
+                space, folder = posix_rel(actual, vault.root), actual.name
+        if _identity is None:       # A retry already carries the title reserved in its journal.
+            title = folder if folder and nfc(folder) == nfc(title) else nfc(title)
     idx = graph.Index(vault) if _idx is None else _idx
     nodefile.require_complete(idx)
     dest, dest_dir, path, kind, meta, body, date_adjusted, obs_norm, data, errs, primary = _collect_create_validation(
@@ -874,6 +889,8 @@ def update_node_locked(vault: Vault, name: str, body: str | None = None,
     """본문·summary·엣지 수정. 엣지는 **델타**이며 위반은 첫 오류에서 멈추지 않고 일괄 반환한다(#455)."""
     idx, path, n, orig_bytes, orig_hash, old_text, new_text, has_arg_errs, errs, primary, extra = _prepare_update_checks(
         vault, name, body, expect_hash, add_edges, remove_edges, old_text, new_text, settle, _idx, _extra_errs)
+    if nfc(name) == nfc(path.stem):
+        name = path.stem
     synced_body, date_adjusted, obs_norm, primary, body_valid = _sync_update_candidate(
         vault, n, name, body, old_text, new_text, has_arg_errs, errs, primary, extra,
         allow_legacy_3col=_allow_legacy_3col, idx=idx)

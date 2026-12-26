@@ -165,6 +165,41 @@ class EnvironmentTests(unittest.TestCase):
                 self.assertEqual(self.launcher.read_bytes(), b"keep")
                 self.assertFalse(any(self.home.glob(".osk/envs/*/*")))
 
+    @unittest.skipUnless(sys.platform == "darwin", "macOS directory spellings")
+    def test_selected_environment_survives_apfs_spelling_changes(self):
+        import hashlib
+        import unicodedata
+        root = self.home / "Mac 한글"
+        root.mkdir()
+        generation = "a" * 24
+        original = env_boot.location(root, generation)
+        key = hashlib.sha256(os.fsencode(root)).hexdigest()[:16]
+        self.assertEqual(original.parent.name, key)
+        original.mkdir(parents=True)
+        self.fake_stage(None, [str(original)], "creation")
+        (original / env_boot.RECEIPT).write_text(json.dumps({"generation": generation}))
+        (root / ".osk").mkdir()
+        env_boot.pointer(root).write_text(json.dumps({"generation": generation}))
+        for name in (root.name.upper(), unicodedata.normalize("NFD", root.name)):
+            alias = root.with_name(name)
+            if not alias.exists() or not alias.samefile(root):
+                continue
+            self.assertEqual(env_boot.selected(alias), original / env_boot.PYTHON)
+            self.assertEqual(env_boot.location(alias, "b" * 24), original.with_name("b" * 24))
+            # A previous engine may have installed a generation using the caller's spelling.
+            old_key = hashlib.sha256(os.fsencode(alias)).hexdigest()[:16]
+            old = self.home / ".osk/envs" / old_key / ("c" * 24)
+            old.mkdir(parents=True)
+            self.assertEqual(env_boot.location(alias, old.name), old)
+            old.rmdir()
+            old.symlink_to(original, target_is_directory=True)
+            with self.assertRaises(ValueError):
+                env_boot.location(alias, old.name)
+            with mock.patch.object(sys, "prefix", str(alias / ".venv")):
+                self.assertEqual(env_boot.redirect(root), original / env_boot.PYTHON)
+            with mock.patch.object(sys, "prefix", str(self.root / ".venv")):
+                self.assertIsNone(env_boot.redirect(alias))
+
     def test_vault_alias_follows_the_selected_environment(self):
         alias = self.home / "alias"
         try:

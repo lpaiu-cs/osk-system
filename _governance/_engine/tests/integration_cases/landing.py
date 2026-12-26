@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import unittest
 import uuid
 from pathlib import Path
 from unittest import mock
@@ -160,6 +161,31 @@ class LandingCases:
         conversation_review.acknowledge(VAULT, "claude", self.sid, review["through"], "no_value", "fixture", primary_scope="00_Scope/Capture")
         self.assertEqual(write.resolve_session(VAULT, key), "Capture")
         self.assertTrue(write.create_node(VAULT, self.sid + " node 2", "summary", "body", "gpt-6-astra", session=key)["ok"])
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS directory spellings")
+    def test_one_off_chat_under_aliased_codex_root_ignores_project_binding(self):
+        from osk import workspaces
+        from scripts.hooks import claude_session_start as hook
+        from integration_cases.support import codex_round
+        home = Path(TMP.name) / self.sid
+        chat = home / "Documents/Codex/2026-12-26/new-chat"
+        alias = home / "Documents/codex/2026-12-26/new-chat"
+        chat.mkdir(parents=True)
+        if not alias.exists() or not chat.samefile(alias):
+            self.skipTest("A case-sensitive volume")
+        self.addCleanup(workspaces._here.clear)
+        write.bind_session(VAULT, "new-chat", "W1", "unrelated project")
+        self.addCleanup(write.unbind_session, VAULT, "new-chat", "W1", "fixture")
+        with mock.patch.dict(os.environ, HOME=str(home)):
+            key = hook.session_key(VAULT, str(alias))
+            self.transcript([{"type": "session_meta", "payload": {"id": self.sid, "cwd": str(alias)}},
+                             *codex_round(1)])
+            state = conversation_capture.capture(VAULT, "codex", self.sid, str(self.path), key)
+            self.assertTrue(state["ok"], state)
+            self.assertEqual((state["workspace"]["one_off"], state["space"]), (True, None))
+            self.assertTrue(workspaces.unbound(hook.session_key(VAULT, str(home / "DOCUMENTS"))))
+            (chat / ".git").mkdir()
+            self.assertIsNone(workspaces.judge(VAULT, "codex", str(alias)))
 
     def test_no_project_handles_are_isolated_even_if_hook_and_mcp_cwds_differ(self):
         from osk import harness, workspaces

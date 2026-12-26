@@ -163,7 +163,7 @@ scope 기억으로 남기고, 그 노드에 필요한 턴만 인용한다.
 **예제 보관함 준비.** Git, Python 3.11 이상, 로그인한 Claude Code CLI가 필요하다. 평소 쓰는 프로젝트 바깥 폴더에서 실행한다.
 
 ```sh
-git clone --depth 1 --branch v7.2.0 https://github.com/lpaiu-cs/osk-system.git osk-demo
+git clone --depth 1 --branch v7.2.1 https://github.com/lpaiu-cs/osk-system.git osk-demo
 cd osk-demo
 ```
 
@@ -226,7 +226,7 @@ claude --setting-sources project --strict-mcp-config --mcp-config demo-mcp.json
 
 ## 1단계: vault 만들기
 
-[공식 v7.2.0 설치용 ZIP](https://github.com/lpaiu-cs/osk-system/releases/download/v7.2.0/osk-system-v7.2.0.zip)을 받는다.
+[공식 v7.2.1 설치용 ZIP](https://github.com/lpaiu-cs/osk-system/releases/download/v7.2.1/osk-system-v7.2.1.zip)을 받는다.
 GitHub의 **Code → Download ZIP**과 **Source code**는 개발용 소스 묶음이다.
 [릴리스 페이지](https://github.com/lpaiu-cs/osk-system/releases)에서 더 새 판의
 `osk-system-<태그>.zip`을 받았다면 2단계에서도 같은 태그를 쓴다.
@@ -254,7 +254,7 @@ GitHub의 **Code → Download ZIP**과 **Source code**는 개발용 소스 묶�
 
    ```bash
    git add -A
-   git commit -m "Initialize osk-system v7.2.0"
+   git commit -m "Initialize osk-system v7.2.1"
    git log -1 --oneline
    ```
 
@@ -317,19 +317,19 @@ $env:PYTHONPATH = "_governance\_engine"
 이제 릴리스 기준선을 기록한다. 갓 clone한 저장소에는 파일이 어느 릴리스에서 왔는지
 기록이 없다. 이것을 기록해 두어야 이후의 갱신이 릴리스 파일과 로컬 수정을 구별한다.
 갱신기는 대조하려고 GitHub에서 릴리스를 내려받는다.
-설치하려는 판본과 보관함 `release.json`의 판본이 같은지 확인하고 예시의 `v7.2.0`을
+설치하려는 판본과 보관함 `release.json`의 판본이 같은지 확인하고 예시의 `v7.2.1`을
 그 판본으로 바꾼다. `--apply`를 빼면 통치 구획(`_governance`)을 포함한 변경을 미리 본다.
 
 macOS/Linux:
 
 ```bash
-.venv/bin/python -m osk.update --to v7.2.0 --apply
+.venv/bin/python -m osk.update --to v7.2.1 --apply
 ```
 
 Windows (PowerShell):
 
 ```powershell
-.venv\Scripts\python.exe -m osk.update --to v7.2.0 --apply
+.venv\Scripts\python.exe -m osk.update --to v7.2.1 --apply
 ```
 
 새 설치에서 릴리스와 내용이 같은 파일은 `rebaseline`에 올라가고 기준선만 기록된다.
@@ -367,7 +367,7 @@ git commit -m "Record osk release baseline"
 ```
 
 **확인:** `.venv/bin/python -m osk.update`의 `current`가 선택한 버전을 가리킨다
-(위 예제에서는 `v7.2.0`).
+(위 예제에서는 `v7.2.1`).
 Windows에서는 `.venv\Scripts\python.exe -m osk.update`를 쓴다. `git status`는
 깨끗하다. `osk.cli status`가 `"protected_regions": {"_governance": "clean"}`을
 보여 준다.
@@ -861,7 +861,8 @@ Windows (PowerShell):
 
 [비공개 원격 저장소](OPERATE-AGENT.md#add-a-private-remote-later)를 연결하면
 `origin main` 위로 rebase한 뒤 push한다. 노트와 함께 인용한 대화도 전송될 수 있으므로
-본인 소유의 비공개 저장소를 쓴다.
+본인 소유의 비공개 저장소를 쓴다. 실행 가능한 OSK 갱신 파일도 동기화되므로
+신뢰하는 기기와 계정에만 쓰기 권한을 준다.
 
 - 원격 동기화를 선택했을 때만 Git이 묻지 않고 push할 수 있도록 설정한다.
 - 데몬이 쓰는 환경 변수 `SYNC_ENABLED=1`은 설치 도구가 설정한다.
@@ -1185,8 +1186,11 @@ Windows (PowerShell):
   `restart_required: true`가 표시되면 앱마다 OSK MCP 서버를 한 번 다시 연결한다.
   의존성 준비에 실패했다면 문제를 해결하고 갱신을 마친 뒤 다시 연결한다.
 - 갱신된 파일을 **커밋**하거나 데몬에 맡긴다.
-- 갱신은 한 기기에서만 한다. **다른 기기**에서는 파일을 받아 오고 설치 도구로
-  그 기기의 의존성을 점검한 뒤 위와 같이 연결을 확인한다.
+- 갱신은 한 기기에서만 적용한다. **다른 기기**에서는 파일을 받아 오고, 의존성이
+  바뀌었으면 그 기기에서 설치 도구를 실행한다. MCP 연결은 위와 같이 확인한다.
+  자동 교체 기능이 없는 구형 동기화 데몬이 실행 중이면 **한 번만** 다시 띄운다.
+  이후에는 주기 사이에 승인본과 갱신 이력을 확인하고 자동으로 워커를 교체한다.
+  확인에 실패하면 동기화가 보류된다. `doctor`에서 사유를 확인한다.
 
 **확인:** `--apply` 없이 실행한 `osk.update --to vX.Y.Z`가 `current`와 `version`에 같은 값을
 보고한다. 갱신을 적용한 실행의 보고에는 `health`가 실린다. 갱신 앞뒤에 vault를

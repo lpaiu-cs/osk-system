@@ -187,12 +187,93 @@ class SetupTests(unittest.TestCase):
         result = _run(SETUP + body)
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
 
+    @unittest.skipUnless(sys.platform == 'darwin', 'macOS directory spellings')
+    def test_alias_keeps_hook_trust_and_mcp_options(self):
+        self.check_case(r'''
+fake_clis()
+baseline()
+alias = Vault.open(root.with_name(root.name.upper()))
+if not alias.root.exists() or not alias.root.samefile(root):
+    sys.exit(0)  # A case-sensitive volume.
+hosts = ['codex', 'claude']
+assert S.run(VAULT, apply=True, only=hosts, fork=False)[1] == 0
+config = codex_home / 'config.toml'
+config.write_text(config.read_text() + 'disabled_tools = ["update_node"]\n')
+claude = claude_home / '.claude.json'
+data = read(claude)
+data['mcpServers']['osk-system']['env'] = {'EXAMPLE': 'keep'}
+claude.write_text(json.dumps(data))
+files = [config, claude, *(harness.get(h).hook_files()[0] for h in hosts)]
+before = [p.read_bytes() for p in files]
+for remove, expected in [(False, 'keep'), (True, 'remove')]:
+    for item in S.plan(alias, only=hosts, uninstall=remove, fork=False)['hosts']:
+        assert item['mcp']['action'] == expected, item
+        assert set(item['hooks']['events'].values()) == {expected}, item
+assert S.run(alias, apply=True, only=hosts, fork=False)[1] == 0
+assert [p.read_bytes() for p in files] == before
+for h in hosts:
+    app = harness.get(h)
+    assert not S._missing_hooks(alias, app, app.hook_files()[0])['changed']
+    assert not S._hooks(alias, app, False)['changed']
+# An old registration without --harness still needs a manual edit under either spelling.
+config.write_text(config.read_text().replace(', "--harness", "codex"', ''))
+assert 'manual_edit' in S._mcp(alias, harness.get('codex'), False)
+''')
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'macOS directory spellings')
+    def test_registered_paths_with_parent_components_respect_vault_ownership(self):
+        self.check_case(r'''
+(engine / 'scripts').mkdir(parents=True, exist_ok=True)
+server.touch()
+ordinary = engine / 'scripts' / '..' / server.name
+assert base.mentions([str(ordinary)], server)
+assert base.before(['python', str(ordinary)], server) == ['python']
+# A symlink followed by .. can land in another vault even if both servers
+# happen to use the same file.
+other = root.parent / 'other' / '_governance' / '_engine'
+(other / 'scripts').mkdir(parents=True)
+os.link(server, other / server.name)
+link = engine / 'via-other'
+link.symlink_to(other / 'scripts', target_is_directory=True)
+foreign = link / '..' / server.name
+assert foreign.samefile(server)
+assert not base.mentions([str(foreign)], server)
+''')
+
+    @unittest.skipUnless(os.name == 'posix', 'literal backslashes in filenames')
+    def test_different_vaults_keep_separate_registrations(self):
+        self.check_case(r'''
+left, right = root / 'part' / 'vault', root / r'part\vault'
+left.mkdir(parents=True)
+right.mkdir()
+a, b = Vault.open(left), Vault.open(right)
+assert not left.samefile(right)
+assert services.tag(a) != services.tag(b)
+# Sharing a script or even the entire engine is not proof of owning its registration.
+engine = base.engine_dir(a)
+engine.mkdir(parents=True)
+server = engine / 'mcp_server.py'
+server.touch()
+base.engine_dir(b).mkdir(parents=True)
+other = base.engine_dir(b) / server.name
+os.link(server, other)
+assert not base.mentions([str(server)], other)
+other.unlink()
+base.engine_dir(b).rmdir()
+base.engine_dir(b).symlink_to(engine, target_is_directory=True)
+assert not base.mentions([str(server)], other)
+assert not services.owns(b, 'sync', 'test', services.job(a, 'sync')['args'])
+''')
+
     def test_first_identity_only_fills_missing_fields_in_the_vault(self):
         self.check_case(FIRST_PROJECT + r'''
 defaults = {'user.name':'OSK User', 'user.email':'osk@users.invalid'}
 cfg = root / '.git' / 'config'
 before = cfg.read_bytes()
 assert first('--vault-identity')['local_defaults'] == defaults
+alias = root.with_name(root.name.upper())
+if alias.is_dir() and root.samefile(alias):
+    assert first('--vault-identity', OSK_VAULT_ROOT=str(alias))['local_defaults'] == defaults
 assert cfg.read_bytes() == before and not global_config.exists()
 assert first('--vault-identity', '--apply')['applied']
 for k, v in defaults.items():
@@ -556,6 +637,25 @@ config = codex_home / 'config.toml'
 config.write_text(''.join(f'[hooks.state.{json.dumps(h["trust_key"])}]\ntrusted_hash="fixture"\n'
                           for h in codex.registrations()[1]), encoding='utf8')
 assert not S._hooks(VAULT, codex, False).get('notes')
+alias = root.with_name(root.name.upper())
+if sys.platform == 'darwin' and alias.exists() and alias.samefile(root):
+    alternate = Vault.open(alias)
+    before = path.read_bytes(), config.read_bytes()
+    check = S._hooks(alternate, codex, False)
+    assert not check['changed'] and not check.get('review'), check
+    # Mixed spellings are also possible if fork was added via a different spelling.
+    split = read(path)
+    last = split['hooks']['SessionStart'][-1]['hooks'][0]
+    last['command'] = S._command(alternate, codex, 'start')
+    path.write_text(json.dumps(split), encoding='utf-8')
+    for vault in (VAULT, alternate):
+        assert not S._hooks(vault, codex, False)['changed']
+    last['timeout'] = 1
+    path.write_text(json.dumps(split), encoding='utf-8')
+    check = S._hooks(alternate, codex, False)
+    assert check['review'] == ['SessionStart (fork)'], check
+    path.write_bytes(before[0])
+    assert config.read_bytes() == before[1]
 assert S._hooks(VAULT, codex, True)['content']['hooks']['SessionStart'] == [groups[1]]
 shared = read(path)
 shared['hooks']['SessionStart'][0]['hooks'].insert(0, {'type':'command', 'command':'echo unrelated'})

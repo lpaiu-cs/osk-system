@@ -21,7 +21,7 @@ import sys
 from functools import lru_cache
 from pathlib import Path
 
-from . import core
+from . import core, env_boot
 from .vault import Vault
 
 # A slash cannot occur in a project folder's basename. Scope memory needs a
@@ -117,11 +117,11 @@ def _root(rule: dict) -> Path | None:
     if not text or "%" in text or "$" in text:     # 정의되지 않은 환경 변수
         return None
     try:
-        root = Path(text).resolve()
+        root = env_boot.directory_spelling(Path(text).resolve())
     except OSError:
         return None
     # 드라이브·파일시스템 뿌리나 홈 폴더 자체는 일회성 작업 폴더의 뿌리가 아니다 — 모든 폴더가 걸린다
-    return None if root == root.parent or root == Path.home().resolve() else root
+    return None if root == root.parent or root == env_boot.directory_spelling(Path.home().resolve()) else root
 
 
 def _line(version) -> tuple:
@@ -158,7 +158,7 @@ def _general_folders(home: Path) -> set[Path]:
                *_redirected_folders()}
     for folder in tuple(folders):
         try:
-            folders.add(folder.resolve())
+            folders.add(env_boot.directory_spelling(folder.resolve()))
         except (OSError, RuntimeError, ValueError):
             continue
     return folders
@@ -172,7 +172,7 @@ def judge(vault: Vault, harness: str, cwd: str | None, version: str | None = Non
     if not cwd:
         return None
     try:
-        path = Path(_clean_path(cwd)).resolve()
+        path = env_boot.directory_spelling(Path(_clean_path(cwd)).resolve())
         if path == path.parent or path in _general_folders(Path.home()):
             return no_project()
     except (OSError, RuntimeError, ValueError):

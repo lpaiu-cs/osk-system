@@ -162,6 +162,36 @@ def _child(only):
                 self.assertEqual(again["id"], job["target"]["id"])
                 self.assertEqual(again["distillation"]["status"], "complete")
 
+            def test_unicode_title_replays_reserved_path(self):
+                from unicodedata import normalize
+                for legacy, title in ((False, "새 제목"), (True, "옛 제목")):
+                    self.key = self.spec["key"] = self.key + ("-old" if legacy else "-new")
+                    self.args["title"] = normalize("NFD", title)
+                    expected = self.args["title"] if legacy else title
+                    target = self.hub.parent / f"{expected}.md"
+                    # Simulate a job prepared by the old writer, before composing filenames.
+                    compose = (lambda s: s) if legacy else write.nfc
+                    atomic = nodefile.write_file
+
+                    def crash(path, data):
+                        if path == target:
+                            raise Crash()
+                        return atomic(path, data)
+
+                    with mock.patch.object(write, "nfc", compose), mock.patch.object(
+                            nodefile, "write_file", side_effect=crash):
+                        with self.assertRaises(Crash):
+                            self.create()
+                    reserved = D._load(VAULT, self.key)["target"]
+                    self.assertEqual(reserved["name"], expected)
+                    result = self.create()
+                    self.assertEqual(result["distillation"]["status"], "complete")
+                    self.assertEqual(result["id"], reserved["id"])
+                    self.assertEqual(result["path"], target.relative_to(VAULT.root).as_posix())
+                    self.assertEqual(core.sha256_file(target), reserved["hash"])
+                    self.assertIn(f"[[{expected}]]", self.hub.read_text(encoding="utf-8"))
+                    D._job_path(VAULT, self.key).unlink()
+
             def test_crash_after_node_before_hub(self):
                 atomic = nodefile.write_file
                 target = VAULT.root / "00_Scope/W1" / (self.args["title"] + ".md")

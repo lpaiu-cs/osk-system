@@ -177,6 +177,119 @@ def test_personal_flood_preserves_work_and_exact_title():
             assert len(engine.view_search("queue", 20)) == 13
 
 
+def test_equivalent_cluster_directories():
+    from unicodedata import normalize
+    from osk import distillation, graph, node_moves, placement, search, validate, write
+    from osk.vault import Vault
+
+    for original, request in (("NFD", "NFC"), ("NFC", "NFD")):
+        with tempfile.TemporaryDirectory() as d:
+            vault = Vault.open(Path(d) / "vault")
+            validate.make_mini_vault(vault, vault.root)
+            folder = vault.root / vault.scope / normalize(original, "프로젝트")
+            sub = folder / normalize(original, "기록")
+            _write_node(folder / f"{folder.name}.md", "261120-1140-aaaa", "[[기록]]", "목차")
+            _write_node(sub / f"{sub.name}.md", "261120-1140-bbbb", "목록", "목차")
+            space = normalize(request, sub.relative_to(vault.root).as_posix())
+            note = write.create_node(vault, "추가노트", "요약", "내용", "fable-5", space=space)
+            actual = sub / "추가노트.md"
+            assert note["path"] == actual.relative_to(vault.root).as_posix() and actual.is_file(), note
+            assert "placement_error" not in note, note
+            idx, finder = graph.Index(vault), search.Searcher(vault)
+            for spelling in ("NFC", "NFD"):
+                title = normalize(spelling, "추가노트")
+                link = normalize(spelling, note["path"])
+                for ref in (link, link[:-3], title):
+                    assert idx.locate(ref)[0] == actual and idx.resolve(ref)[0] == "node", ref
+                hit = finder.work_search(title)[0]
+                assert hit["id"] == note["id"] and hit["path"] == note["path"], hit
+            assert idx.locate(space + "X/추가노트") is None
+            # The journal reserves the real folder. The retry sends the original spelling again.
+            distill = {"key": "retry", "sources": [{"ref": note["id"], "hash": note["new_hash"]}], "hub": sub.name}
+            saved = dict(title="증류노트", summary="요약", body="증류한 내용", drafter="fable-5", space=space)
+            with mock.patch.object(write, "_create_node_bytes", side_effect=OSError("stopped before the write")):
+                assert distillation.create_node(vault, dict(distill), **saved)["distillation"]["status"] == "pending"
+            again = distillation.create_node(vault, dict(distill), **saved)
+            assert again["ok"] and again["distillation"]["status"] == "complete", again
+            assert again["path"] == (sub / "증류노트.md").relative_to(vault.root).as_posix()
+            ref = vault.root / vault.scope / "W1" / "Ref.md"
+            _write_node(ref, "261120-1140-cccc", f"[[{space}/추가노트]]", "참조")
+            node_moves.rename_node(vault, note["id"], "바뀐노트")
+            assert "[[바뀐노트]]" in ref.read_text(encoding="utf-8")
+
+            raw = vault.root / space / "_raw"
+            assert placement.note_directory(vault, raw) == raw
+            # A previously missing path can expose a symlink after matching its parent.
+            _write_node(vault.root.parent / "거짓.md", "261120-1140-eeee", "outside")
+            try:
+                (sub / "linked").symlink_to(vault.root.parent, target_is_directory=True)
+            except OSError:
+                pass  # Creating Windows symlinks can require additional privileges.
+            else:
+                assert placement.note_directory(vault, vault.root / space / "linked") is None
+                assert graph.Index(vault).locate(space + "/linked/거짓.md") is None
+                (sub / "별칭.md").symlink_to(sub / "바뀐노트.md")
+                for ref in (space + "/별칭", space + "/별칭.md"):
+                    assert graph.Index(vault).resolve(ref)[0] == "node", ref
+                (sub / "별칭.md").unlink()
+
+            # NFC and NFD are distinct entries on NTFS and Linux. Neither wins.
+            other = folder.with_name(normalize(request, folder.name))
+            if not other.exists():
+                other.mkdir()
+                _write_node(other / f"{other.name}.md", "261120-1140-dddd", "목록", "다른 허브")
+                for location in (sub, vault.root / space):
+                    assert placement.note_directory(vault, location) is None
+                assert graph.Index(vault).locate(note["path"].replace("추가노트", "바뀐노트")) is None
+                try:
+                    write.create_node(vault, "잘못된추가", "요약", "내용", "fable-5",
+                                      space=folder.relative_to(vault.root).as_posix())
+                except write.WriteError:
+                    assert not list(folder.parent.rglob("잘못된추가.md"))
+                else:
+                    raise AssertionError("Wrote through ambiguous cluster names")
+
+
+def test_equivalent_titles_and_terms():
+    from unicodedata import normalize
+    from osk import graph, search, search_lexical, topology, validate
+    from osk.vault import Vault
+
+    composed = "낙엽기록"
+    decomposed = normalize("NFD", composed)
+    for title, alias in ((composed, decomposed), (decomposed, composed)):
+        with tempfile.TemporaryDirectory() as d:
+            vault = Vault.open(d)
+            work = vault.root / vault.scope / "W1"
+            _write_node(work / "W1.md", "261120-1120-aaaa", f"[[{alias}]] [[Ref]]")
+            _write_node(work / "Ref.md", "261120-1121-aaaa", f"[[00_Scope/W1/{alias}]] " * 8)
+            _write_node(work / f"{title}.md", "261120-1122-aaaa", normalize("NFD", "가을산책"))
+            idx = graph.Index(vault)
+            actual = idx.by_id["261120-1122-aaaa"][0]
+            assert idx.locate(alias)[0] == actual
+            assert idx.locate(f"00_Scope/W1/{alias}.md")[0] == actual
+            assert idx.resolve(f"00_Scope/Other/{alias}") == ("dangling",)
+            assert topology.centrality(vault, idx)[1][actual.stem] == 1.0
+            assert not validate.cluster_overview_report(vault, idx)["00_Scope/W1"]["unreachable"]
+            db = vault.root / ".osk" / "search-lexical.sqlite3"
+            assert search.Searcher(vault)._lexical is not None
+            with closing(sqlite3.connect(db)) as conn:
+                # A sealed v4 cache contains pre-normalization terms and title keys.
+                conn.execute("UPDATE meta SET value='4' WHERE key='schema_version'")
+                conn.execute("UPDATE files SET stem_cf='stale'")
+                conn.commit()
+            persistent = search.Searcher(vault)
+            assert persistent._lexical is not None
+            with closing(sqlite3.connect(db)) as conn:
+                row = conn.execute("SELECT stem_cf, centrality_d FROM files WHERE node_id='261120-1122-aaaa'")
+                assert row.fetchone() == (composed, 1.0)
+            for engine in (persistent, _oracle_searcher(vault)):
+                for q in (title, alias, "가을산책"):
+                    hit = engine.work_search(q, 1)[0]
+                    assert hit["title"] == actual.stem and vault.root / hit["path"] == actual
+            _assert_parity(vault, [title, alias, "가을산책"], locals_list=(None,))
+
+
 def test_parity_and_incremental():
     from osk import contract, core, graph, search
     from osk.vault import Vault
@@ -1159,7 +1272,7 @@ def test_observation_section_excluded_from_bm25_vectors_and_v3_upgrade():
         assert "obsonlytoken" not in by_title["ObsNew"] and "핵심 정책 주장 본문." in by_title["ObsNew"]
         assert "legacyobstoken" in by_title["ObsLegacy"] and "구형 정책 주장 본문." in by_title["ObsLegacy"]
 
-        # Upgrade from sealed schema_version='3' (with stale observation tokens) auto-rebuilds to SCHEMA_VERSION='4'.
+        # Upgrade from sealed schema_version='3' (with stale observation tokens) rebuilds the current schema.
         past_ns = time.time_ns() - 60_000_000_000
         for p in w1.glob("*.md"):
             os.utime(p, ns=(past_ns, past_ns))
@@ -1176,13 +1289,15 @@ def test_observation_section_excluded_from_bm25_vectors_and_v3_upgrade():
         assert upgraded.work_search("stalev3obstoken", 5) == []
         assert upgraded.work_search("핵심 정책", 5)[0]["title"] == "ObsNew"
         with closing(sqlite3.connect(db_path)) as db:
-            assert db.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "4"
+            assert db.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == search_lexical.SCHEMA_VERSION
 
 
 if __name__ == "__main__":
     test_personal_records_and_review_profile()
     test_live_search_tracks_citations_without_node_edits()
     test_personal_flood_preserves_work_and_exact_title()
+    test_equivalent_titles_and_terms()
+    test_equivalent_cluster_directories()
     test_parity_and_incremental()
     test_racy_same_size_overwrite()
     test_corrupt_recovery_busy_and_concurrency()

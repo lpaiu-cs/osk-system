@@ -6,13 +6,46 @@ from __future__ import annotations
 import os
 import stat
 from pathlib import Path
-from .core import adapt_path
+from .core import adapt_path, resolve_in_root
+from .naming import nfc
 from .vault import Vault
 
 
 def node_spaces(vault: Vault) -> tuple[str, str, str]:
     """노드가 사는 세 공간의 폴더 이름."""
     return (vault.domain, vault.person, vault.scope)
+
+
+def note_directory(vault: Vault, directory: Path) -> Path | None:
+    """Use each existing cluster's actual spelling. A new child keeps the requested name.
+
+    Directory entries can be decomposed even on a filesystem where an NFC lookup
+    succeeds. On Windows and Linux both spellings can also coexist. Never guess
+    between them or follow a junction discovered by substituting a parent name.
+    """
+    if not directory.is_relative_to(vault.root):
+        return None
+    parts = directory.relative_to(vault.root).parts
+    if (len(parts) < 2 or parts[0] not in node_spaces(vault)
+            or not is_node_home(space_of_parts(vault, (*parts, "note.md")))):
+        return directory
+    parent = vault.root / parts[0]
+    for i, part in enumerate(parts[1:], 1):
+        key = nfc(part)
+        try:
+            with os.scandir(parent) as entries:
+                matches = [e for e in entries if nfc(e.name) == key]
+        except FileNotFoundError:
+            matches = []
+        except OSError:
+            return None
+        if not matches:
+            parent = parent.joinpath(*parts[i:])
+            break
+        if len(matches) != 1 or is_reparse(matches[0]):
+            return None
+        parent = parent / matches[0].name
+    return parent if resolve_in_root(vault, parent) == parent else None
 
 
 # 인용 기록 구획(헌법 4조 3항). 기록은 루트 `_cited/`에 둔다(`('raw', None)`). scope 아래의
@@ -158,20 +191,20 @@ def is_hub(path: Path) -> bool:
     (시행령 §3 7항 — "하위 허브는 별도의 종이 아니라 그 역할을 맡은 보통
     노드"). 배치가 정본이라는 원칙(§3 3항)에서 읽어 내는 것이지 새로 선언하는
     것이 아니다. 이 판정이 서야 검증기가 층을 가로질러 도달을 셀 수 있다."""
-    return path.parent.name == path.stem
+    return nfc(path.parent.name) == nfc(path.stem)
 
 
 def hub_file(d: Path) -> Path | None:
     """군집 `d`의 허브 파일, 없으면 None. 확장자는 대소문자를 가리지 않는다
     (Mechanism §1 4항) — 대소문자를 가리는 파일시스템의 `<이름>.MD`도 허브다."""
-    p = d / f"{d.name}.md"
-    if p.is_file():
-        return p
+    # The folder and its hub can have different Unicode spellings. On APFS
+    # even an exact lookup can succeed with the wrong directory-entry name.
+    key = nfc(d.name)
     try:
         with os.scandir(d) as it:
-            for e in it:
-                if is_md(e.name) and e.name[:-3] == d.name and e.is_file():
-                    return Path(e.path)
+            matches = [e for e in it if is_md(e.name) and nfc(e.name[:-3]) == key]
+        if len(matches) == 1 and not is_reparse(matches[0]) and matches[0].is_file():
+            return Path(matches[0].path)
     except OSError:
         pass
     return None

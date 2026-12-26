@@ -13,8 +13,9 @@ import re
 from pathlib import Path
 
 from . import (approvals, contract, distillation, distillation_store, graph, nodefile, placement, rechecks)
-from .core import posix_rel, resolve_in_root, sha256_bytes, sha256_file
+from .core import posix_rel, sha256_bytes, sha256_file
 from .vault import Vault
+from .naming import nfc
 
 DEST_HUB_INLINE_CAP = 4000
 _BARE_BULLET_RE = re.compile(r"^([ \t]*)[-*+][ \t]+\[\[([^\]|\r\n#]+)\]\]\s*$")
@@ -33,17 +34,12 @@ def _matches_moved(vault: Vault, raw_target: str, moved_stems: set[str],
     if not base:
         return None
     if "/" not in base:
-        return base if base in moved_stems else None
-    p = resolve_in_root(vault, base)
-    root_real = Path(os.path.realpath(vault.root))
-    if p is None or Path(os.path.realpath(p)) == root_real:
-        return None
-    cands = [(Path(os.path.realpath(c)), c) for c in (p, p.with_name(p.name + ".md"))]
-    for stem, (old_real, old_rel) in moved_paths.items():
-        if any(cr == old_real or (cr.is_relative_to(root_real) and posix_rel(cr, root_real) == old_rel)
-               for cr, _ in cands):
-            return stem
-    return None
+        if base in moved_stems:
+            return base
+        key = nfc(base)
+        return next((s for s in moved_stems if nfc(s) == key), None)
+    hit = nodefile.match_old_path(vault, base, moved_paths)
+    return hit if hit in moved_stems else None
 
 
 def _referenced_moved(vault: Vault, node: contract.Node, moved_stems: set[str],
@@ -67,14 +63,15 @@ def plan_hub_links(srcs: set[Path], dest: Path, moved: set[str], idx) -> list[di
             n = idx.node(hub)
         except (OSError, ValueError):
             continue
-        gone = sorted({contract.target_stem(t) for t in n.wikilinks()} & moved)
+        linked = {nfc(contract.target_stem(t)) for t in n.wikilinks()}
+        gone = sorted(s for s in moved if nfc(s) in linked)
         if gone:
             out.append({"hub": hub.stem, "remove": gone})
     dhub = placement.hub_file(dest)
     if dhub:
         try:
-            have = {contract.target_stem(t) for t in idx.node(dhub).wikilinks()}
-            need = sorted(moved - have)
+            have = {nfc(contract.target_stem(t)) for t in idx.node(dhub).wikilinks()}
+            need = sorted(s for s in moved if nfc(s) not in have)
         except (OSError, ValueError):
             need = sorted(moved)
         if need:
@@ -227,7 +224,6 @@ def _apply_auto_strip(vault: Vault, hub: Path, raw_before: bytes, node: contract
         seen[node.id] = rechecks.state(new_bytes)
     if node.id:
         rechecks.carry_mechanical_edits(vault, idx, {node.id: (raw_before, new_bytes)})
-        distillation_store.carry_hash_change(vault, node.id, sha256_bytes(raw_before), sha256_bytes(new_bytes))
     return new_bytes, parsed
 
 
@@ -255,6 +251,8 @@ def _settle_departure_hub(vault: Vault, hub: Path, dest: Path, moved_stems: set[
             if applied is not None:
                 cur_bytes, cur_node = applied
                 auto_removed = bare_hits
+                # 옮긴 노드는 남아 있으므로 허브를 출처로 쓴 영수증을 잇는다. 노드가 없어지는 `unlist`는 잇지 않는다
+                distillation_store.carry_hash_change(vault, node.id, sha256_bytes(raw_before), sha256_bytes(cur_bytes))
             else:
                 skip_reason = "validation_failed"
     remaining = sorted(_referenced_moved(vault, cur_node, moved_stems, moved_paths))
@@ -307,8 +305,8 @@ def _dest_hub_entry(hub: Path, moved_stems: set[str], idx) -> dict | None:
         node = contract.parse_bytes(hub, raw_bytes)
     except (OSError, ValueError):
         return {"hub": hub.stem, "add": sorted(moved_stems)}
-    have = {contract.target_stem(t) for t in node.wikilinks()}
-    need = sorted(moved_stems - have)
+    have = {nfc(contract.target_stem(t)) for t in node.wikilinks()}
+    need = sorted(s for s in moved_stems if nfc(s) not in have)
     if not need:
         return None
     entry: dict = {"hub": hub.stem, "add": need, "hash": sha256_bytes(raw_bytes)}

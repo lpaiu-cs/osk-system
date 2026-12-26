@@ -27,11 +27,12 @@ import uuid
 
 from . import contract, core, graph, person_review, placement, prose, roots, search_vectors, topology
 from ._portalock import lock_exclusive, lock_rw, unlock, unlock_rw
-from .core import ID_RE, TS_FMT, posix_rel, resolve_in_root
+from .core import ID_RE, TS_FMT, posix_rel
 from .vault import Vault
+from .naming import nfc
 
 LOG = logging.getLogger(__name__)
-SCHEMA_VERSION = "4"
+SCHEMA_VERSION = "5"  # NFC tokens and stem_cf, including existing NFD files
 BM25_K1, BM25_B, BM25_EPSILON = 1.5, 0.75, 0.25
 EXCL = ("workbench-transit", "governance")
 _CHUNK = 500
@@ -116,7 +117,7 @@ def index_body(body: str) -> str:
 
 def tokenize(text: str) -> list[str]:
     """어휘 검색 토크나이저 — 영문·숫자 단어와 한글 문자 bigram."""
-    cleaned = _WORD_RE.sub(" ", text.lower())
+    cleaned = _WORD_RE.sub(" ", nfc(text).lower())
     toks = []
     for w in cleaned.split():
         if _ASCII_RE.match(w):
@@ -524,25 +525,25 @@ def _compute_avg_idf(vault: Vault, db: sqlite3.Connection, n: int) -> float:
     return idf_sum / len(seen)
 
 
-def _resolve_path_ref(vault: Vault, target: str, all_by_rel: dict[str, str]) -> str | None:
-    p = resolve_in_root(vault, target)
-    if p is None:
-        return None
-    for cand in (p, p.with_suffix(".md")):
+def _resolve_path_ref(vault: Vault, target: str, all_by_rel: dict[str, str], live_by_stem) -> str | None:
+    def candidates(name):
+        return (vault.root / rel for rel, _ in live_by_stem.get(nfc(name), ()))
+
+    for cand in graph.link_paths(vault, target, candidates):
         rel = posix_rel(cand, vault.root)
         k0 = all_by_rel.get(rel)
         if k0 is None and cand.exists():
             k = placement.space_of(vault, cand)
             k0 = k[0] if placement.is_node_home(k) else ""
         if k0:
-            return None if k0 in EXCL else contract.target_stem(target)
+            return None if k0 in EXCL else cand.stem
     return None
 
 
 def _resolve_ref_target(
     vault: Vault,
     target: str,
-    live_by_stem: dict[str, list[str]],
+    live_by_stem: dict[str, list[tuple[str, str]]],
     by_id: dict[str, tuple[str, str]],
     dup_ids: set[str],
     all_by_rel: dict[str, str],
@@ -553,13 +554,13 @@ def _resolve_ref_target(
         hit = None if target in dup_ids else by_id.get(target)
         return None if (hit is None or hit[1] in EXCL) else hit[0]
     if "/" in target:
-        return _resolve_path_ref(vault, target, all_by_rel)
-    kinds = live_by_stem.get(target)
-    return contract.target_stem(target) if (kinds and len(kinds) == 1 and kinds[0] not in EXCL) else None
+        return _resolve_path_ref(vault, target, all_by_rel, live_by_stem)
+    matches = live_by_stem.get(nfc(target))
+    return Path(matches[0][0]).stem if matches and len(matches) == 1 and matches[0][1] not in EXCL else None
 
 
 def _build_centrality_maps(rows: list[tuple]) -> tuple[dict, dict, set, dict]:
-    live_by_stem: dict[str, list[str]] = {}
+    live_by_stem: dict[str, list[tuple[str, str]]] = {}
     by_id: dict[str, tuple[str, str]] = {}
     dup_ids: set[str] = set()
     all_by_rel: dict[str, str] = {}
@@ -567,7 +568,7 @@ def _build_centrality_maps(rows: list[tuple]) -> tuple[dict, dict, set, dict]:
         all_by_rel[rel] = k0
         if not ok:
             continue
-        live_by_stem.setdefault(stem, []).append(k0)
+        live_by_stem.setdefault(nfc(stem), []).append((rel, k0))
         if nid:
             if nid in by_id:
                 dup_ids.add(nid)
@@ -655,7 +656,7 @@ def _update_row_parsed(db: sqlite3.Connection, did: int, r: tuple, p: dict, seal
         "UPDATE files SET stem=?,stem_cf=?,kind0=?,scope=?,is_hub=?,mtime_ns=?,size=?,"
         "target=?,stat_sig=?,sealed=?,ok=?,broken_err=?,node_id=?,summary=?,updated=?,stamp=?,"
         "vec_preview=?,doc_len=?,refs_json=? WHERE doc_id=?",
-        (stem, stem.casefold(), k0, sc, hub, mt, sz, tgt, sig, sealed,
+        (stem, nfc(stem).casefold(), k0, sc, hub, mt, sz, tgt, sig, sealed,
          p["ok"], p["broken_err"], p["node_id"], p["summary"], p["updated"],
          p["stamp"], p["vec_preview"], p["doc_len"], p["refs_json"], did),
     )
@@ -686,7 +687,7 @@ def _upsert_dirty_rows(
                 "INSERT INTO files(rel,first_rel,stem,stem_cf,kind0,scope,is_hub,mtime_ns,size,"
                 "target,stat_sig,sealed,ok,broken_err,node_id,summary,updated,stamp,vec_preview,doc_len,"
                 "refs_json,in_corpus,centrality_d,tfs) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,0.0,?)",
-                (rel, rel, stem, stem.casefold(), k0, sc, hub, mt, sz, tgt, sig, sealed,
+                (rel, rel, stem, nfc(stem).casefold(), k0, sc, hub, mt, sz, tgt, sig, sealed,
                  p["ok"], p["broken_err"], p["node_id"], p["summary"], p["updated"],
                  p["stamp"], p["vec_preview"], p["doc_len"], p["refs_json"], b""),
             )
@@ -1267,7 +1268,7 @@ class LexicalIndex:
             adj = score * factor if score >= 0 else score / factor
             adjusted.append((adj, factor, did, stem, sort_key))
         adjusted.sort(key=lambda x: (
-            x[3] != query_strip, x[3].casefold() != title_cf, -x[0], -x[1], x[4]
+            nfc(x[3]) != query_strip, nfc(x[3]).casefold() != title_cf, -x[0], -x[1], x[4]
         ))
         return [(a, f, did, stem) for a, f, did, stem, _ in adjusted]
 
@@ -1280,7 +1281,7 @@ class LexicalIndex:
         weights: tuple[float, float, float, float, float],
         now: float,
     ) -> tuple[dict[str, float], dict[str, str], dict[str, dict], tuple[str, int]]:
-        query_strip = query.strip()
+        query_strip = nfc(query.strip())
         title_cf = query_strip.casefold()
         unique_terms = list(dict.fromkeys(q))
         with _read_tx(self.vault, self.path) as db:

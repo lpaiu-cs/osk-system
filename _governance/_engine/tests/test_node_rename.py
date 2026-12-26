@@ -17,6 +17,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import unicodedata
 from pathlib import Path
 from unittest import mock
 
@@ -27,8 +28,8 @@ os.environ["OSK_VAULT_ROOT"] = str(ROOT)
 os.environ["OSK_UPDATE_CHECK"] = "0"
 sys.path.insert(0, str(ENGINE))
 
-from osk import (approval_acts, approvals, contract, core, distillation, graph, node_moves, nodefile,  # noqa: E402
-                 rechecks, region_tree, validate, write)
+from osk import (approval_acts, approvals, contract, core, distillation, graph, hub_wiring,  # noqa: E402
+                 node_moves, nodefile, rechecks, region_tree, validate, write)
 from osk.vault import Vault  # noqa: E402
 import mcp_server  # noqa: E402
 
@@ -933,9 +934,124 @@ def test_partial_out_of_order_cross_region_revert_preserves_distillation() -> No
     approval_acts.unprotect(VAULT, dom_b, reason="cleanup PartDomB")
 
 
+
+def test_unicode_note_names() -> None:
+    """Git으로 파일명만 조합되거나 옛 분해형 파일이 남아도 같은 노드를 찾는다."""
+    def nfd(title):
+        return unicodedata.normalize("NFD", title)
+
+    with tempfile.TemporaryDirectory() as d:
+        vault = Vault.open(d)
+        validate.make_mini_vault(vault, vault.root)
+        scope = vault.root / "00_Scope/W1"
+        domain = vault.root / vault.domain / "D1"
+        domain.mkdir()
+        title, new = "Leaf 한글노트", "Leaf 다른제목"
+        body = f"원문 {nfd('보존')}"
+        result = write.create_node(vault, nfd(title), "요약", body, "fable-5", space="00_Scope/W1")
+        path = vault.root / result["path"]
+        idx = graph.Index(vault)
+        check("분해형 생성은 조합형 파일명·원문 보존",
+              result["name"] == path.stem == title and body in contract.parse(path).body, result)
+        check("조합 차이는 허용, 대소문자는 별개",
+              idx.locate(nfd(title))[0] == path and idx.resolve(title.lower()) == ("dangling",))
+        duplicate = _expect_write_error(write.create_node, vault, title, "중복", body, "fable-5", space="00_Scope/W1")
+        check("기존 파일에 대한 중복 제목 거부", duplicate is not None)
+
+        # 보호된 영역의 링크는 일부 음절만 분해돼 있어도 사전 검사에 포함돼야 한다.
+        mixed = title[:-2] + nfd(title[-2:])
+        ref = domain / "Ref.md"
+        original = _node("260801-zzzz-f301", "역참조", f"[[{mixed}#절|표시]] 및 `[[{nfd(title)}]]`")
+        ref.write_text(original, encoding="utf-8")
+        refused = _expect_write_error(node_moves.delete_node, vault, nfd(title), result["new_hash"])
+        check("혼합형 역참조가 있는 삭제도 사전 거부",
+              refused is not None and "Ref" in " ".join(refused.violations) and path.is_file(), refused)
+        region = domain.relative_to(vault.root).as_posix()
+        approval_acts.protect(vault, region, reason="unicode backlink")
+        blocked = _expect_write_error(node_moves.rename_node, vault, nfd(title), nfd(new))
+        check("혼합형 역참조도 보호 경계 준수",
+              blocked is not None and region in " ".join(blocked.violations)
+              and path.exists() and ref.read_text(encoding="utf-8") == original, blocked)
+        approval_acts.unprotect(vault, region, reason="cleanup")
+        renamed = node_moves.rename_node(vault, nfd(title), nfd(new))
+        check("분해형 개명은 새 조합형 파일명·혼합형 역참조 치환·코드 보존",
+              renamed["name"] == new and (scope / f"{new}.md").is_file()
+              and f"[[{new}#절|표시]] 및 `[[{nfd(title)}]]`" in contract.parse(ref).body, renamed)
+
+        # 기존 파일명은 수정 때 그대로 두며, 다른 폴더에 동명이 생기면 id로만 구별한다.
+        legacy = nfd("이전 한글")
+        composed = "이전 한글"
+        old = scope / f"{legacy}.md"
+        nid = "260801-zzzz-f302"
+        old.write_text(_node(nid, "이전", body), encoding="utf-8")
+        edited = write.update_node(vault, composed, old_text="원문", new_text="수정")
+        check("조합형 이름으로 분해형 파일 수정·그 외 내용 보존",
+              edited["name"] == legacy and body.replace("원문", "수정") in contract.parse(old).body, edited)
+        check("동일한 논리 제목으로 개명은 옛 파일명 보존",
+              node_moves.rename_node(vault, composed, legacy).get("no_change"))
+        with mock.patch.object(mcp_server, "_vault", return_value=vault), \
+                mock.patch.object(mcp_server, "_idx", return_value=graph.Index(vault)):
+            read = mcp_server.read_node(composed)
+            check("MCP도 옛 파일을 조합형 제목으로 읽음", read.get("id") == nid and read.get("name") == legacy, read)
+        other = domain / f"{composed}.md"
+        other.write_text(_node("260801-zzzz-f303", "다른 파일", "다른 원문"), encoding="utf-8")
+        idx = graph.Index(vault)
+        check("양방향 모호성·중복 검출·id 식별",
+              idx.resolve(composed) == idx.resolve(legacy) == ("ambiguous",)
+              and len(idx.dup_stems.get(composed, [])) == 2 and idx.locate(nid)[0] == old)
+        error = _expect_write_error(write.update_node, vault, legacy, old_text="수정", new_text="실수")
+        check("정확한 철자라도 모호한 수정 거부", error is not None and "실수" not in contract.parse(old).body)
+        recovered = node_moves.rename_node(vault, nid, nfd("복구 완료"))
+        check("모호한 이름도 ID로 개명 복구", recovered["name"] == "복구 완료"
+              and graph.Index(vault).locate(legacy)[0] == other, recovered)
+
+
+def test_unicode_path_disambiguation() -> None:
+    """경로형 링크는 다른 군집의 동명 노드와 구별하고 같은 폴더의 중복 별칭은 추측하지 않는다."""
+    with tempfile.TemporaryDirectory() as d:
+        vault = Vault.open(d)
+        validate.make_mini_vault(vault, vault.root)
+        work = vault.root / vault.scope / "W1"
+        title = "낙엽기록"
+        nfd = unicodedata.normalize("NFD", title)
+        mixed = title[:2] + unicodedata.normalize("NFD", title[2:])
+        target = work / f"{nfd}.md"
+        nid = "260801-path-1101"
+        target.write_text(_node(nid, "노트", "내용"), encoding="utf-8")
+        hub = work / "W1.md"
+
+        def unreachable(link):
+            hub.write_text(_node("260801-path-1102", "허브", f"[[{link}]]"), encoding="utf-8")
+            return validate.cluster_overview_report(vault, graph.Index(vault))["00_Scope/W1"]["unreachable"]
+
+        check("없는 폴더의 경로는 도달 불가", unreachable(f"00_Scope/Missing/{title}") == 1)
+        other = work.parent / "W2" / f"{title}.md"
+        other.parent.mkdir()
+        other.write_text(_node("260801-path-1103", "동명 노트", "내용"), encoding="utf-8")
+        check("다른 군집의 실존 동명 경로도 도달 불가", unreachable(f"00_Scope/W2/{nfd}") == 1)
+        check("다른 군집과 동명이어도 유일한 경로로 도달", unreachable(f"00_Scope/W1/{title}") == 0)
+
+        # APFS에는 양쪽 이름이 공존하지 못하므로 두 파일을 열거하는 디렉터리를 모사한다.
+        lines = "".join(f"- [[00_Scope/W1/{s}]]\n" for s in (nfd, title, mixed))
+        paths = {nfd: (target, target.relative_to(vault.root).as_posix())}
+        with mock.patch.object(os, "listdir", return_value=[target.name, other.name]):
+            kept, _ = hub_wiring.strip_bare_hub_lines(lines, vault, {nfd}, paths)
+        check("동일 폴더의 다른 정확한 경로와 모호한 별칭은 남김",
+              kept == "".join(lines.splitlines(keepends=True)[1:]), kept)
+        ref = work / "Ref.md"
+        rest = f"[[{title}]] [[00_Scope/W2/{nfd}]]"
+        ref.write_text(_node("260801-path-1104", "참조자", f"[[00_Scope/W1/{title}.md#절|표시]] {rest}"),
+                       encoding="utf-8")
+        node_moves.rename_node(vault, nid, "바뀐이름")
+        check("id 개명은 유일한 경로만 치환하고 모호한 이름과 다른 군집 경로는 보존",
+              f"[[바뀐이름#절|표시]] {rest}" in contract.parse(ref).body, contract.parse(ref).body)
+
+
 def main() -> int:
     _setup_vault()
-    for fn in (test_basic_rename_backlinks_and_updated_rules,
+    for fn in (test_unicode_note_names,
+               test_unicode_path_disambiguation,
+               test_basic_rename_backlinks_and_updated_rules,
                test_self_case_only_rename_and_protected_revert,
                test_duplicate_stem_recovery_via_hidden_id,
                test_hub_governance_and_title_refusals,

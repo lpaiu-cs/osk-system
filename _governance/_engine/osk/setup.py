@@ -96,6 +96,15 @@ def _read_json(path: Path) -> dict:
     return data
 
 
+def _same_hook_command(tokens: list[str], expected: list[str]) -> bool:
+    # Match each trusted entry independently. A fork group may have been
+    # registered through a different spelling than the original startup group.
+    return tokens == expected or (
+        sys.platform == "darwin" and len(tokens) == len(expected) == 2
+        and all(base.same_path(token, Path(path)) for token, path in zip(tokens, expected))
+    )
+
+
 def _codex_hook_change(adapter, event: str, groups: list, entries: list, path: Path,
                        desired: dict) -> tuple[str, list, list]:
     """신뢰 키는 파일·사건·묶음·순번을 포함하므로 기존 훅은 제자리에서만 고친다."""
@@ -105,7 +114,8 @@ def _codex_hook_change(adapter, event: str, groups: list, entries: list, path: P
 
     def stale(h):
         limit = h.get("timeout")
-        return h["tokens"] != expected or type(limit) not in (int, float) or limit < base.HOOK_TIMEOUT
+        return (not _same_hook_command(h["tokens"], expected)
+                or type(limit) not in (int, float) or limit < base.HOOK_TIMEOUT)
 
     local = [h for h in entries if h["file"] == path]
     remaining, overlap = adapter.hook_coverage(event, [h for h in entries if h["file"] != path])
@@ -207,7 +217,16 @@ def _hooks(vault: Vault, adapter, uninstall: bool) -> dict:
             if h["event"] == name and h not in matching and (other := base.refers(h["tokens"], base.SCRIPTS[event])):
                 notes.add(f"{name}: Another vault's osk hooks also run here ({other}) — leaving them untouched")
         try:
-            desired = None if uninstall else adapter.hook_group(event, _command(vault, adapter, event))
+            desired = None
+            if not uninstall:
+                command = _command(vault, adapter, event)
+                # Other adapters compare the full generated group. Keep its original spelling.
+                if sys.platform == "darwin" and len(matching) == 1:
+                    tokens = matching[0]["tokens"]
+                    expected = [venv_python(vault).as_posix(), _script(vault, event).as_posix()]
+                    if _same_hook_command(tokens, expected):
+                        command = adapter.hook_command(tokens)
+                desired = adapter.hook_group(event, command)
         except ValueError as e:
             return {"file": str(path), "error": f"{type(e).__name__}: {e}", "events": {}, "changed": False}
         action, result, matchers = _hook_change(adapter, event, groups, matching, path, desired)
@@ -264,9 +283,8 @@ def _mcp(vault: Vault, adapter, uninstall: bool) -> dict:
     ours = {base.fold(str(target))} if target else set()
     named = [s for s in servers if s["name"] == base.MCP_NAME and base.fold(str(s["file"])) in ours]
     mine = [s for s in named if base.mentions(s["tokens"], server)]
-    want = [base.fold(python.as_posix()), base.fold(server.as_posix())]
-    same = [s for s in mine if [base.fold(t) for t in s["tokens"][:2]] == want
-            and s["tokens"][2:] == ["--harness", adapter.name]]
+    same = [s for s in mine if s["tokens"][2:] == ["--harness", adapter.name]
+            and base.same_path(s["tokens"][0], python) and base.same_path(s["tokens"][1], server)]
     out: dict = {"file": str(target) if target else None}
     elsewhere = sorted({str(s["file"]) for s in servers
                         if s["name"] == base.MCP_NAME and base.fold(str(s["file"])) not in ours})
@@ -436,6 +454,11 @@ def _schedule(vault: Vault, manager, harness: str | None, at: str, uninstall: bo
             each = (argv if path == file else out["claude_command"].get("argv")
                     or json.loads(path.read_text(encoding="utf-8-sig")))
             checked = worker_process.check_command(vault, each)
+            if checked["ok"] and isinstance(manager, services.Launchd) and not os.path.dirname(each[0]):
+                scheduled = shutil.which(each[0], path=services.LAUNCHD_PATH)
+                if scheduled != checked["executable"]:
+                    checked = {"ok": False, "violations": [
+                        f"launchd cannot find the same {each[0]} on its PATH. Use an absolute executable path in {path}."]}
         except (OSError, ValueError) as e:
             checked = {"ok": False, "violations": [str(e)]}
         if checked["ok"]:
@@ -1015,16 +1038,16 @@ def _stop_daemon(vault: Vault) -> list[int]:
     """이 vault의 데몬을 멈춘다 — 작업 스케줄러의 작업은 데몬을 띄우고 끝나므로 작업을 지워도
     데몬은 남는다. 갱신과 같은 규율로 작업 트리 변경 잠금을 먼저 잡는다."""
     from ._portalock import unlock
-    pids = daemon_control.daemon_pids(vault)
-    if pids:
+    snapshot = daemon_control.daemon_processes(vault)
+    if snapshot:
         with open(daemon_control.sync_lock_path(vault), "w") as lock:
             daemon_control.lock_within(lock, 120, "Working tree modification lock has not cleared after more "
                                                   "than 2 minutes — retry shortly")
             try:
-                daemon_control.kill_processes(pids)
+                return daemon_control.kill_processes(snapshot, vault)
             finally:
                 unlock(lock)
-    return pids
+    return []
 
 
 def _write_targets(vault: Vault, part: dict, uninstall: bool) -> dict:

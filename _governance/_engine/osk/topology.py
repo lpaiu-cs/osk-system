@@ -259,6 +259,9 @@ def _score_key(idx: "graph.Index", t: str) -> str:
     대상 표기를 그 노드의 stem으로 접는다 — id형은 by_id로, 경로형·stem형은
     마지막 요소 stem으로. 경로형(`[[00_Scope/X/design]]`)을 raw 문자열로 키잡으면
     참조된 노드가 유입 중심성을 통째로 놓친다."""
-    if re.match(ID_RE, t) and t in idx.by_id:
-        return idx.by_id[t][0].stem
-    return contract.target_stem(t)
+    # resolve() already established a unique node. Most references are
+    # exact stems, so only aliases, paths and IDs need the physical filename.
+    if t in idx.nodes and not re.match(ID_RE, t):
+        return t
+    found = idx.locate(t)
+    return found[0].stem if found else contract.target_stem(t)

@@ -39,27 +39,32 @@ def lane(fn):
     return LANES.get(fn.__module__, IN_PROCESS)
 
 
-# 샤드 배분의 무게 — 단위마다 (Windows, macOS, Linux)에서 걸린 초다. GitHub 러너(Python 3.11)에서 다섯 번 잰
-# 평균이고(2026-12-03, PR #460), 러너가 끝에 적는 "단위별 소요(초)" 줄로 다시 잰다. 기기마다 따로 두는 까닭:
-# 같은 단위가 기기에 따라 몇 배씩 다르다(동기화는 Linux 4초·Windows 76초, 갱신 알림은 macOS만 45초).
-# 어림이어도 된다 — 표에 없는 수트는 이름의 해시로 샤드를 정하므로 모든 수트는 어느 무게에서든 정확히 한
-# 샤드에서 돈다. 틀린 무게는 샤드의 균형만 흐트러뜨린다. 같은 러너도 실행마다 ±30%쯤 흔들린다.
+# 샤드 배분의 무게 — 단위마다 (Windows, macOS, Linux)에서 걸린 초다. GitHub 러너(Python 3.11)에서 전체를 돈
+# 실행들의 중앙값이고(2026-12-24~26, Windows 8번·macOS 3번·Linux 10번), 러너가 끝에 적는 "단위별 소요(초)"
+# 줄로 다시 잰다. 기기마다 따로 두는 까닭: 같은 단위가 기기에 따라 몇 배씩 다르다(동기화는 Linux 4초·Windows
+# 80초). 어림이어도 된다 — 표에 없는 수트는 이름의 해시로 샤드를 정하므로 모든 수트는 어느 무게에서든 정확히
+# 한 샤드에서 돈다. 틀린 무게는 샤드의 균형만 흐트러뜨린다. 같은 러너도 실행마다 ±30%쯤 흔들린다.
 SECONDS = {
-    "test_growth.py": (103, 56, 51), "test_sync_network.py": (77, 25, 6), IN_PROCESS: (76, 40, 26),
-    LANES["regression.sync"]: (76, 23, 4), "test_integration.py": (73, 25, 22), MATRIX: (69, 39, 27),
-    LANES["regression.release_update"]: (45, 21, 13), "test_response_growth.py": (43, 19, 23),
-    LANES["regression.publish"]: (40, 17, 12), "test_setup.py": (24, 8, 5), "test_organization.py": (19, 8, 8),
-    "test_harness.py": (19, 18, 11), "test_update_notice.py": (16, 45, 6), "test_distillation.py": (16, 6, 4),
-    "test_growth_daily.py": (12, 6, 6), "test_node_rename.py": (11, 4, 4), "test_services.py": (10, 1, 1),
-    "test_integration_recovery.py": (10, 5, 3), "test_hub_and_cluster_moves.py": (9, 5, 4),
-    "test_growth_status.py": (8, 5, 5), "test_node_delete.py": (8, 3, 3), "test_space_layout.py": (5, 3, 3), "test_update_review.py": (5, 3, 3),
-    "test_codex_forks.py": (4, 1, 1), "test_retrieval.py": (4, 2, 2), "test_architecture.py": (3, 4, 3),
-    "test_hidden_raw.py": (3, 1, 1), "test_release_workflow.py": (2, 1, 1), "test_raw_view.py": (2, 2, 1),
-    "test_surface_ergonomics.py": (2, 1, 1), "test_search_lexical.py": (2, 1, 1), "test_surface_snapshot.py": (1, 1, 1),
-    "test_transcript_fixtures.py": (1, 1, 1), "test_vault.py": (1, 1, 1), "test_task_baseline.py": (1, 1, 1),
-    "test_recall_shadow.py": (1, 1, 1), "test_review_cadence.py": (5, 3, 3),
+    "test_growth.py": (258, 146, 100), MATRIX: (169, 100, 78), "test_integration.py": (152, 74, 56),
+    IN_PROCESS: (91, 53, 42), "test_harness.py": (85, 36, 33), LANES["regression.sync"]: (80, 27, 4),
+    "test_sync_network.py": (77, 30, 6), LANES["regression.release_update"]: (70, 32, 21),
+    LANES["regression.publish"]: (70, 36, 26), "test_setup.py": (61, 24, 19), "test_mcp_proxy.py": (58, 41, 38),
+    "test_response_growth.py": (38, 22, 21), "test_update_notice.py": (38, 54, 10), "test_distillation.py": (33, 11, 10),
+    "test_release_workflow.py": (27, 16, 10), "test_cp949.py": (26, 1, 1), "test_organization.py": (24, 13, 12),
+    "test_growth_daily.py": (22, 12, 10), "test_opencode.py": (20, 10, 15), "test_update_review.py": (17, 11, 6),
+    "test_person_synthesis.py": (15, 4, 4), "test_hub_and_cluster_moves.py": (13, 5, 5), "test_services.py": (13, 1, 1),
+    "test_sync_hub.py": (37, 14, 6), "test_growth_status.py": (12, 8, 6), "test_node_rename.py": (10, 5, 4), "test_update_env.py": (10, 8, 5),
+    "test_codex_forks.py": (8, 2, 2), "test_integration_recovery.py": (8, 4, 3), "test_sync_reload.py": (8, 7, 5),
+    "test_migration_ledger.py": (7, 6, 4),
+    "test_review_cadence.py": (7, 1, 1), "test_search_lexical.py": (7, 4, 2), "test_retrieval.py": (6, 5, 4),
+    "test_architecture.py": (5, 5, 4), "test_space_layout.py": (5, 5, 2), "test_surface_ergonomics.py": (5, 3, 2),
+    "test_hidden_raw.py": (2, 1, 1), "test_mcp_process.py": (2, 2, 1), "test_node_delete.py": (2, 1, 1),
+    "test_raw_view.py": (2, 2, 2), "test_surface_snapshot.py": (1, 1, 1), "test_transcript_fixtures.py": (1, 1, 1),
+    "test_vault.py": (1, 1, 1), "test_recall_shadow.py": (1, 1, 1), "test_task_baseline.py": (1, 1, 1),
+    "test_turn_replay.py": (1, 1, 1),
 }
-MATRIX_CELL_SECONDS = (24.7, 10.0, 7.9)     # 전 셀 행렬의 칸 하나 — 샤드들이 나눠 돈 시간의 합 ÷ 칸 수(83)
+# 전 셀 행렬의 칸 하나 — 마이너·패치의 네 칸을 러너마다 한두 칸씩 나눠 돈 시간의 합 ÷ 4(2026-12-26, 두 번의 평균)
+MATRIX_CELL_SECONDS = (83.0, 38.5, 22.5)
 COLUMN = {"win32": 0, "darwin": 1}.get(sys.platform, 2)
 
 
@@ -178,6 +183,8 @@ def test_sync_network_subprocess():
     # (2026-11-16에 전체 회귀에서 두 번 넘었고, 따로 돌리면 통과했다).
     _suite("동기화 네트워크·적용 잠금·고정 SHA의 프로세스 경계", "test_sync_network.py",
            timeout=300 if os.name == "nt" else 180)
+    _suite("Concurrent new notes and hub conflicts", "test_sync_hub.py")
+    _suite("Sync worker replacement and release verification", "test_sync_reload.py")
 
 
 def test_upgrade_matrix_subprocess():
@@ -188,7 +195,7 @@ def test_upgrade_matrix_subprocess():
     full = os.environ.get("OSK_MATRIX") == "full"
     parts = None
     if full and SHARD:
-        # 샤드에서 전 셀은 몫으로 나눠 돈다. PR 대표 경로는 한 프로세스가 함께 도는 편이 짧아 한 단위다.
+        # 샤드에서 전 셀은 몫으로 나눠 돈다.
         parts = matrix_parts()
         if not parts:
             return
@@ -308,7 +315,7 @@ def test_shards_cover_every_suite_once():
             actual = test_upgrade_matrix.selected_cells(up.releases, up.head_candidate()[0])
             check("후보 생략: 태그가 붙은 HEAD에서 배분과 실행이 두 경로로 일치한다",
                   matrix_split()[0] == len(actual) == 2 and test_upgrade_matrix.selected_cells() == actual)
-    rest = [IN_PROCESS, *LANES.values(), "test_sync_network.py", "test_release_workflow.py",
+    rest = [IN_PROCESS, *LANES.values(), "test_sync_network.py", "test_sync_reload.py", "test_sync_hub.py", "test_release_workflow.py",
             "test_architecture.py", "test_surface_snapshot.py", "test_vault.py", *GROWTH_SUITES,
             "test_not_in_the_table.py"]
     # Use a fixed candidate and catalog even inside a release job for a different version.

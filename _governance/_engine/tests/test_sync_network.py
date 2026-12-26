@@ -2,9 +2,11 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
+import unicodedata
 from unittest.mock import patch
 
 ENGINE = Path(__file__).resolve().parents[1]
@@ -41,6 +43,23 @@ def approve(root, bare):
     (root / '.osk').mkdir(exist_ok=True)
     (root / '.osk' / 'sync-targets.json').write_text(json.dumps({'origin': str(bare), 'push': [str(bare)]}),
                                                       encoding='utf-8')
+
+
+def git_root_aliases():
+    import vault_sync
+
+    with tempfile.TemporaryDirectory(prefix='osk-root-') as td:
+        root = Path(td) / 'Mac 한글'
+        subprocess.run(['git', 'init', '-q', '-b', 'main', str(root)], check=True)
+        child = root / 'subdir'
+        child.mkdir()
+        assert vault_sync.is_git_repo(root)
+        assert not vault_sync.is_git_repo(child)
+        for name in (unicodedata.normalize('NFD', root.name), root.name.upper()):
+            alias = root.with_name(name)
+            alias.mkdir(exist_ok=True)
+            assert vault_sync.is_git_repo(alias) == root.samefile(alias), alias
+    print('Git worktree root and filesystem aliases: PASS')
 
 
 def run():
@@ -548,6 +567,341 @@ def untrack_ahead_remote():
           '(remote ahead, another device, remote symlink, setup during rebase, conflict)')
 
 
+def portable_paths():
+    """A path that would break another checkout never reaches rebase or push. This device's own commits go on."""
+    import sync_daemon as sync
+    import vault_sync as vs
+    from osk import naming
+    for name in ('CON.md', 'nul.txt', 'com1 .md', 'LPT¹', 'bad:name', 'x*', 'end.', 'space ', 'a\\b', 'a\nb'):
+        assert naming.portable_path_error({f'notes/{name}/ok.md'}), name
+    for pair in ({'Dir/a', 'dir/b'}, {'a', 'a/b'}, {'ReadMe', 'README'}, {'É.md', 'E\u0301.md'},
+                 {'한.md', '\u1112\u1161\u11ab.md'}):
+        assert naming.portable_path_error(pair), pair
+    assert not naming.portable_path_error({'.gitignore', 'notes/#1].md', 'notes/한글.md'})
+
+    with tempfile.TemporaryDirectory() as td:
+        root, bare = Path(td) / 'local', Path(td) / 'remote.git'
+        root.mkdir()
+
+        def git(*args, at=root, data=None):
+            return subprocess.run(['git', '-C', str(at), *args], input=data, capture_output=True,
+                                  check=True, timeout=30).stdout.decode('utf-8').rstrip('\n')
+
+        git('init', '-q', '-b', 'main')
+        git('config', 'user.name', 'fixture')
+        git('config', 'user.email', 'fixture@example.invalid')
+        git('config', 'commit.gpgsign', 'false')
+        (root / '.gitignore').write_bytes(b'.osk/\n')
+        git('add', '-A')
+        git('commit', '-qm', 'base')
+        base = git('rev-parse', 'HEAD')
+        git('init', '-q', '--bare', '-b', 'main', str(bare))
+        git('remote', 'add', 'origin', str(bare))
+        git('push', '-qu', 'origin', 'main')
+        approve(root, bare)
+
+        def extra(*names):
+            # Construct a real peer tree without ever opening a Windows device.
+            blob = git('rev-parse', base + ':.gitignore')
+            entries = git('ls-tree', '-z', base)
+            for name in names:
+                if '/' in name:
+                    folder, child = name.split('/')
+                    subtree = git('mktree', '-z', data=f'100644 blob {blob}\t{child}\0'.encode())
+                    entries += f'040000 tree {subtree}\t{folder}\0'
+                else:
+                    entries += f'100644 blob {blob}\t{name}\0'
+            tree = git('mktree', '-z', data=entries.encode())
+            return git('commit-tree', tree, '-p', base, '-m', 'external editor')
+
+        excludes = Path(td) / 'device-excludes'
+        excludes.write_bytes('secret.md\n한글.md\ncache/\n'.encode())
+        git('config', 'core.excludesFile', str(excludes))
+        (root / 'cache').mkdir()
+        for name, peer_name in [('secret.md', 'secret.md'), ('secret.md', 'SECRET.md'),
+                                ('한글.md', '\u1112\u1161\u11ab\u1100\u1173\u11af.md'), ('cache/data', 'cache')]:
+            private = root / name
+            private.write_bytes(b'local-only')
+            git('push', '-qf', 'origin', extra(peer_name) + ':main')
+            git('update-ref', 'refs/remotes/origin/main', base)
+            status = sync.once(root)
+            assert 'ignored local' in status, status
+            assert private.read_bytes() == b'local-only' and git('rev-parse', 'HEAD') == base
+            assert not git('ls-files', name)
+
+        dirty = root / 'Readme.md'
+        dirty.write_bytes(b'local changes')
+        if os.name != 'nt':
+            # The remote has not moved. Retiring one of two legacy aliases
+            # must work even if this test host cannot materialize both names.
+            legacy = extra('Readme.md', 'README.md')
+            sync._check_paths(root, legacy, legacy)
+            sync._check_paths(root, extra('Readme.md', 'README.md', 'journal.md'), legacy)
+            # The remote adds an alias of a path we retired. A checkout
+            # would collide before replay can remove the old path.
+            try:
+                sync._check_paths(root, extra('Old.md', 'OLD.md'), extra('Old.md'))
+            except RuntimeError as exc:
+                assert 'collide' in str(exc), exc
+            else:
+                raise AssertionError('a new alias escaped as a legacy repair')
+        for name in ('bad:name.md', 'README.md'):
+            git('push', '-qf', 'origin', extra(name) + ':main')
+            if os.name == 'nt' and ':' in name:
+                # Positive control in a separate, disposable clone. The actual
+                # receiver below must never attempt this invalid checkout.
+                probe = Path(td) / 'probe'
+                git('clone', '-qn', str(bare), str(probe))
+                result = subprocess.run(['git', '-C', str(probe), 'checkout', 'main'],
+                                        capture_output=True, timeout=30)
+                assert result.returncode and name.encode() in result.stderr, result
+            # Simulate a different machine pushing (our tracking ref is still at base).
+            git('update-ref', 'refs/remotes/origin/main', base)
+            dirty.write_bytes(f'edited before {name}'.encode())
+            status = sync.once(root)
+            assert status.startswith('Remote sync paused') and name in status, status
+            assert sync.trouble(root) == status
+            # Only the exchange stops: the edit has a restore point and nothing of the peer came in.
+            assert git('show', 'HEAD:' + dirty.name) == dirty.read_text() == f'edited before {name}'
+            assert git('ls-files').split('\n') == ['.gitignore', dirty.name] and not git('for-each-ref', 'refs/osk-sync/')
+        # A commit that fails for its own reason is told together with the pause.
+        lock = root / '.git/index.lock'
+        lock.touch()
+        dirty.write_bytes(b'has no restore point')
+        status = sync.once(root)
+        lock.unlink()
+        assert status.startswith('Remote sync paused') and name in status and 'Commit failed' in status, status
+        assert 'local commits only' not in status and sync.trouble(root) == status
+        git('push', '-qf', 'origin', extra('cache/shared.txt') + ':main')
+        git('update-ref', 'refs/remotes/origin/main', base)
+        assert sync.once(root) == 'ok' and not sync.trouble(root)
+        assert git('rev-parse', 'HEAD') == git('rev-parse', 'main', at=bare)
+        assert (root / 'cache/data').read_bytes() == b'local-only'
+        assert (root / 'cache/shared.txt').read_text() == '.osk/\n'
+        assert git('ls-files', 'cache') == 'cache/shared.txt'
+        dirty.unlink()
+        dirty.mkdir()
+        (dirty / 'child.md').write_bytes(b'parent is now a folder')
+        status = sync.once(root)
+        assert status == 'ok', status
+        assert git('show', 'main:Readme.md/child.md', at=bare) == 'parent is now a folder'
+
+        if os.name != 'nt':
+            original = git('rev-parse', 'main', at=bare)
+            bad = root / 'CON.md'
+            bad.write_bytes(b'keep this')
+            for _ in range(2):          # saved here, never sent
+                assert bad.name in sync.once(root) and bad.read_bytes() == b'keep this'
+                assert git('show', 'HEAD:' + bad.name) == 'keep this'
+                assert git('rev-parse', 'main', at=bare) == original
+            bad.rename(root / 'fixed.md')
+            assert sync.once(root) == 'ok'
+            assert git('show', 'main:fixed.md', at=bare) == 'keep this'
+            # Legacy peers may already share a bad path. Its repair must flow
+            # in either direction, including with independent work on the peer.
+            peer = Path(td) / 'peer'
+            git('clone', '-q', str(bare), str(peer))
+            git('config', 'user.name', 'fixture', at=peer)
+            git('config', 'user.email', 'fixture@example.invalid', at=peer)
+            git('config', 'commit.gpgsign', 'false', at=peer)
+            for sender in (root, peer):
+                bad.write_bytes(b'old shared note')
+                git('add', bad.name)
+                git('commit', '-qm', 'legacy')
+                git('push', '-q')
+                git('pull', '-q', '--ff-only', at=peer)
+                fixed = f'repaired-{sender.name}.md'
+                (sender / bad.name).rename(sender / fixed)
+                (peer / 'other.md').write_bytes(fixed.encode())
+                git('add', '-A', at=peer)
+                git('commit', '-qm', 'peer', at=peer)
+                git('push', '-q', at=peer)
+                status = sync.once(root)
+                assert status == 'ok' and not bad.exists(), status
+                assert (root / fixed).read_bytes() == b'old shared note'
+                assert git('show', 'main:' + fixed, at=bare) == 'old shared note'
+                assert (root / 'other.md').read_bytes() == fixed.encode()
+
+        # The captured SHA matters even if the initial preflight saw a clean tree.
+        original = git('rev-parse', 'HEAD')
+        invalid = extra('bad:name.md')
+        with patch.object(vs, 'rebase_snapshot', return_value=(False, 'ok', '')) as rebase:
+            head = vs.head_commit
+            with patch.object(vs, 'head_commit', side_effect=lambda *a: invalid if rebase.called else head(*a)):
+                status = sync.once(root)
+        assert 'outgoing' in status and 'bad:name.md' in status, status
+        assert git('rev-parse', 'main', at=bare) == original
+        if sys.platform == 'darwin':
+            from sync_roundtrip import legacy_note
+            legacy_note(root, bare, Path(td))
+    print('portable Git paths: PASS (incoming, independent edits, outgoing, repair)')
+
+
+def private_file():
+    """A file that this device stopped tracking keeps its bytes while the remote or an unsent commit still has it."""
+    import sync_daemon as sync
+    for shared, moved in ((True, False), (True, True), (False, True)):      # moved: another device pushed meanwhile
+        with tempfile.TemporaryDirectory() as td:
+            root, bare, peer = Path(td) / 'local', Path(td) / 'remote.git', Path(td) / 'peer'
+
+            def git(*args, at=root):
+                return subprocess.run(['git', '-C', str(at), *args], capture_output=True, check=True,
+                                      timeout=30).stdout.decode('utf-8').rstrip('\n')
+
+            root.mkdir()
+            git('init', '-q', '-b', 'main')
+            (root / '.gitignore').write_bytes(b'.osk/\n')
+            private = root / 'device.md'
+            for path in (root / 'other.md', *([private] if shared else [])):
+                path.write_bytes(b'shared')
+            git('init', '-q', '--bare', '-b', 'main', str(bare))
+            git('clone', '-q', str(bare), str(peer))
+            for at in (root, peer):
+                for key, value in (('user.name', 'fixture'), ('user.email', 'fixture@example.invalid'),
+                                   ('commit.gpgsign', 'false'), ('core.autocrlf', 'false')):
+                    git('config', key, value, at=at)
+            git('add', '-A')
+            git('commit', '-qm', 'base')
+            git('remote', 'add', 'origin', str(bare))
+            git('push', '-qu', 'origin', 'main')
+            approve(root, bare)
+
+            if not shared:
+                private.write_bytes(b'draft')
+                git('add', '-A')
+                git('commit', '-qm', 'not sent yet')
+            git('rm', '-q', '--cached', private.name)
+            # Git itself protects the file only while no rule in force ignores it.
+            rule = root / ('.gitignore' if shared else '.git/info/exclude')
+            rule.write_bytes(b'.osk/\ndevice.md\n')
+            private.write_bytes(b'only here')
+            if moved:
+                git('pull', '-q', at=peer)
+                (peer / 'other.md').write_bytes(b'from the peer')
+                git('commit', '-qam', 'unrelated', at=peer)
+                git('push', '-q', at=peer)
+                status = sync.once(root)
+                assert status.startswith('Remote sync paused') and private.name in status, status
+                assert private.read_bytes() == b'only here'
+                aside = private.rename(Path(td) / 'aside')      # what the status asks for
+                assert sync.once(root) == 'ok' and (root / 'other.md').read_bytes() == b'from the peer'
+                aside.rename(private)
+            assert sync.once(root) == 'ok' and private.read_bytes() == b'only here'
+            assert git('ls-tree', '--name-only', 'main', at=bare) == '.gitignore\nother.md'
+    print('file taken out of Git keeps its bytes: PASS (remote unchanged, another device pushed, unsent commit)')
+
+
+def offline_folder_aliases():
+    """Keep the original Git directory while staging edits, deletes and new siblings offline."""
+    if sys.platform != 'darwin':
+        return
+    import sync_daemon as sync
+    import vault_sync as vs
+    from sync_roundtrip import git
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td).resolve()
+        git(root, 'init', '-q', '-b', 'main')
+        git(root, 'config', 'user.name', 'fixture')
+        git(root, 'config', 'user.email', 'fixture@example.invalid')
+        git(root, 'config', 'commit.gpgsign', 'false')
+        git(root, 'config', 'core.precomposeunicode', 'false')
+        parent = '00_Scope/' + unicodedata.normalize('NFD', '한글') + '/내부 폴더'
+        folder = root / parent
+        folder.mkdir(parents=True)
+        secret = f'{parent}/장치.private'
+        raw = ('-c', 'core.precomposeunicode=false')
+        ignored = ('ls-files', '-z', '--others', '--ignored', '--exclude-standard')
+        # The very first commit has no indexed parent to hint at the NFD spelling.
+        (root / '.gitignore').write_bytes(f'*.local\n{parent}/*.private\n'.encode())
+        (root / secret).write_bytes(b'local only')
+        git(root, 'config', 'core.precomposeunicode', 'true')
+        assert secret in git(root, *raw, *ignored).split('\0')
+        assert vs.commit_local(root, 'first')[1] == 'ok'
+        assert git(root, 'ls-files') == '.gitignore'
+        git(root, 'config', 'core.precomposeunicode', 'false')
+        (folder / '기존.md').write_bytes(b'old\n')
+        (folder / 'delete.md').touch()
+        (folder / 'data.bin').write_bytes(b'\0untouched')
+        git(root, 'add', '-A')
+        git(root, 'commit', '-qm', 'original')
+        git(root, 'config', 'core.precomposeunicode', 'true')
+        (folder / '기존.md').write_bytes(b'edit\n')
+        (folder / 'delete.md').unlink()
+        (folder / 'ignored.local').write_bytes(b'private')
+        sync._check_paths(root, 'HEAD', 'HEAD')
+        (folder / '새 폴더').mkdir()
+        new = ('추가.md', '새 폴더/기록.md', 'a[1].md')
+        for name in new:
+            (folder / name).write_bytes(name.encode())
+        (root / 'unrelated').touch()
+        for _ in range(2):
+            result = vs.commit_local(root, 'offline')
+            assert result[1] == 'ok', result
+            paths = set(git(root, 'ls-files', '-z').split('\0')) - {''}
+            expected = {f'{parent}/{name}' for name in (*new, '기존.md', 'data.bin')}
+            assert paths == expected | {'.gitignore', 'unrelated'}, paths
+            assert git(root, 'rev-list', '--count', 'HEAD') == '3'
+            assert not git(root, '-c', 'core.precomposeunicode=false', 'status', '--porcelain')
+            assert git(root, 'config', 'core.precomposeunicode') == 'true'
+        # A link, a hard link or a nested repository beside the notes must not stop the backup.
+        (folder / 'link.pdf').symlink_to('data.bin')
+        os.link(root / 'unrelated', folder / 'hard.pdf')
+        (folder / 'repo').mkdir()
+        git(folder / 'repo', 'init', '-q')
+        (folder / 'repo/file').touch()
+        for name in ('first', 'second'):
+            (root / 'unrelated').write_bytes(name.encode())
+            result = vs.commit_local(root, name)
+            assert result[1] == 'ok', result
+            sync._check_paths(root, 'HEAD', 'HEAD')
+            paths = set(git(root, 'ls-files', '-z').split('\0')) - {''}
+            linked = {f'{parent}/{file}' for file in ('link.pdf', 'hard.pdf')}
+            assert paths == expected | linked | {'.gitignore', 'unrelated'}, paths
+            assert git(root, 'show', 'HEAD:unrelated') == name
+        shutil.rmtree(folder / 'repo')
+        # Suppressing the local projection must not let a remote name overwrite it.
+        for spelling in (secret, unicodedata.normalize('NFC', secret)):
+            try:
+                sync._protect_ignored(root, {spelling})
+            except RuntimeError as exc:
+                assert 'ignored local' in str(exc), exc
+            else:
+                raise AssertionError(f'Ignored path exposed to incoming checkout: {spelling}')
+        assert (root / secret).read_bytes() == b'local only'
+
+        # An older engine committed new notes under the NFC spelling while offline. The index
+        # then names one folder twice. Keep committing without moving either entry and never send
+        # that tree. Dropping the NFC entries (see SETUP.md) returns the notes to the original folder.
+        twin = unicodedata.normalize('NFC', parent) + '/other.md'
+        nested = '00_Scope/한글/' + unicodedata.normalize('NFD', '다른') + '/other.md'
+        for path in (nested, twin):
+            before = set(git(root, 'ls-files', '-z').split('\0')) - {''}
+            target = root / path
+            target.parent.mkdir(exist_ok=True)
+            target.write_bytes(b'split')
+            blob = git(root, 'hash-object', '-w', str(target))
+            git(root, *raw, 'update-index', '--add', '--cacheinfo', f'100644,{blob},{path}')
+            for name in ('split', 'split again'):
+                (root / 'unrelated').write_bytes(name.encode())
+                result = vs.commit_local(root, name)
+                assert result[1] == 'ok' and git(root, 'show', 'HEAD:unrelated') == name, result
+                assert set(git(root, 'ls-files', '-z').split('\0')) - {''} == before | {path}
+            try:
+                sync._check_paths(root, 'HEAD', 'HEAD')
+            except RuntimeError as exc:
+                assert 'paths collide' in str(exc), exc
+            else:
+                raise AssertionError('A folder indexed under two names was accepted for sending')
+            git(root, 'rm', '-rq', '--cached', '--', '00_Scope/한글')
+            result = vs.commit_local(root, 'repaired')
+            assert result[1] == 'ok' and target.read_bytes() == b'split', result
+            sync._check_paths(root, 'HEAD', 'HEAD')
+            paths = set(git(root, 'ls-files', '-z').split('\0')) - {''}
+            assert before < paths and len(paths) == len(before) + 1, paths
+    print('NFD folder offline edits, links and split index: PASS')
+
+
 def local_only():
     """No origin, or an origin that is the public canonical repository: the daemon commits and
     never fetches or pushes. A remote under another name is no remote to it (#254 review)."""
@@ -726,9 +1080,13 @@ def daemon_skip_ci_boundary():
 
 
 if __name__ == '__main__':
+    git_root_aliases()
     run()
     keep_local()
     receiving_device()
     untrack_ahead_remote()
+    portable_paths()
+    private_file()
+    offline_folder_aliases()
     local_only()
     daemon_skip_ci_boundary()

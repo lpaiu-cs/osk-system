@@ -3,7 +3,7 @@
 데몬이 도는 채로 엔진 파일을 바꾸면 옛 코드가 새 파일 위에서 돈다. 데몬을 찾아 멈추고, 동기화
 잠금을 쥔 채 적용한 뒤, 멈춘 데몬을 다시 띄운다."""
 from __future__ import annotations
-import base64, os, signal, subprocess, time
+import base64, getopt, os, re, subprocess, time
 from contextlib import contextmanager
 from pathlib import Path
 from .core import mutation_lock_path as core_mutation_lock_path
@@ -60,35 +60,91 @@ def _powershell(script: str, *, checked: bool = False) -> str:
     return r.stdout.decode("utf-8", "replace")
 
 
-def daemon_pids(vault: Vault, *, checked: bool = False) -> list[int]:
-    """이 vault의 `sync_daemon.py`를 **절대 경로로** 실행 중인 프로세스들.
-    예약 작업·launchd·systemd 예시가 모두 절대 경로로 띄운다. Windows의 venv
-    pythonw는 실제 인터프리터를 자식으로 띄우므로 둘 다 걸린다."""
-    target = str(_daemon_script(vault))
-    if os.name == "nt":
-        rows = _powershell("Get-CimInstance Win32_Process -Filter \"Name LIKE 'python%'\" | "
-                           "ForEach-Object { \"$($_.ProcessId)`t$($_.CommandLine)\" }", checked=checked)
-        fold = lambda s: s.replace("/", "\\").lower()
-        pairs = [line.partition("\t")[::2] for line in rows.splitlines()]
-    else:
-        rows = subprocess.run(["ps", "-eo", "pid=,args="], capture_output=True,
-                              text=True, timeout=10 if checked else 60, check=checked).stdout
-        fold = lambda s: s
-        pairs = [line.strip().partition(" ")[::2] for line in rows.splitlines()]
-    return [int(pid) for pid, cmd in pairs
-            if pid.strip().isdigit() and fold(target) in fold(cmd)]
+def _daemon_argv(vault: Vault, executable: str, argv: list[str]) -> bool:
+    """Only Python executing the daemon script, never readers or an argument to another script."""
+    if not re.fullmatch(r"pythonw?(?:\d+(?:\.\d+)?)?t?(?:\.exe)?", Path(executable).name, re.I):
+        return False
+    # Stop at the first script, including after --. -c and -m run something else,
+    # so neither is accepted, even in a bundle like -Bc. -X and -W take a value.
+    try:
+        _, args = getopt.getopt(argv[1:], "bBdEiIOPqsSuvxW:X:", ["check-hash-based-pycs="])
+    except getopt.GetoptError:
+        return False
+    if not args:
+        return False
+    script = Path(args[0])
+    target = _daemon_script(vault)
+    if not script.is_absolute() or script.name.lower() != target.name or len(script.parents) < 3:
+        return False
+    # A second vault may share engine files. Compare the containing vault as well as the script.
+    return script.parents[2].samefile(vault.root) and script.samefile(target)
 
 
-def kill_processes(pids: list[int]) -> None:
-    for pid in pids:
-        if os.name == "nt":          # /T: venv 런처와 자식 인터프리터를 함께
-            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"],
-                           capture_output=True, timeout=60)
-        else:
+def _matches_daemon(vault: Vault, proc) -> bool:
+    if not _daemon_argv(vault, proc.exe(), proc.cmdline()):
+        return False
+    # Vault.open() honors an explicit root. A shared script can serve a different vault.
+    root = proc.environ().get("OSK_VAULT_ROOT")
+    if root:
+        path = Path(root)
+        if not path.is_absolute():
+            path = Path(proc.cwd()) / path
+        if not path.is_absolute() or not path.samefile(vault.root):
+            return False
+    return proc.is_running()
+
+
+def daemon_processes(vault: Vault) -> dict[int, float]:
+    """PID and start time of each matching interpreter, including Windows venv launchers."""
+    try:
+        import psutil
+    except ImportError as exc:
+        raise OSError("Checking the sync daemon requires psutil. Run setup to install dependencies.") from exc
+    found = {}
+    try:
+        for pid in psutil.pids():
             try:
-                os.kill(pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+                proc = psutil.Process(pid)
+                if os.name != "nt" and proc.uids().effective != os.geteuid():
+                    continue
+                if not proc.name().lower().startswith("python"):
+                    continue
+                if _matches_daemon(vault, proc):
+                    found[pid] = proc.create_time()
+            except (psutil.NoSuchProcess, psutil.AccessDenied, OSError, ValueError):
+                continue  # Unrelated, inaccessible or already gone. Never guess from flattened ps output.
+    except psutil.Error as exc:
+        raise OSError("Could not list processes for the sync daemon") from exc
+    return found
+
+
+def daemon_pids(vault: Vault, *, checked: bool = False) -> list[int]:
+    # Keep the checked keyword for callers. Process enumeration failures now always propagate.
+    return list(daemon_processes(vault))
+
+
+def kill_processes(snapshot: dict[int, float], vault: Vault) -> list[int]:
+    """The mutation lock may take two minutes. Recheck identity and argv after waiting for it."""
+    import psutil
+    stopped = []
+    for pid, started in snapshot.items():
+        try:
+            proc = psutil.Process(pid)
+            if proc.create_time() != started or not _matches_daemon(vault, proc):
+                continue
+            if os.name == "nt":  # /T includes the venv launcher's child interpreter.
+                killed = subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"],
+                                        capture_output=True, timeout=60)
+                if killed.returncode and proc.is_running():
+                    raise OSError(f"taskkill could not stop the sync daemon (PID {pid})")
+            else:
+                proc.kill()
+            stopped.append(pid)
+        except psutil.NoSuchProcess:
+            continue
+        except psutil.Error as exc:
+            raise OSError(f"Could not stop the sync daemon (PID {pid})") from exc
+    return stopped
 
 
 def lock_within(f, seconds: float, busy: str) -> None:
@@ -144,8 +200,8 @@ def daemon_stopped(vault: Vault, info: dict):
             lock_exclusive(f, blocking=False)
             held = True
         except OSError:
-            pids = daemon_pids(vault)
-            if not pids:
+            snapshot = daemon_processes(vault)
+            if not snapshot:
                 raise update_state.UpdateError(
                     "The sync daemon lock is held, but no sync_daemon.py process was found for this vault — "
                     "stop the daemon and try again")
@@ -154,8 +210,9 @@ def daemon_stopped(vault: Vault, info: dict):
                 lock_within(m, 120, "Working tree modification lock has not cleared after more than 2 "
                                     "minutes — retry shortly")
                 try:
-                    kill_processes(pids)
-                    info["stopped"] = pids
+                    stopped = kill_processes(snapshot, vault)
+                    if stopped:
+                        info["stopped"] = stopped
                     lock_within(f, 30, "The daemon stopped, but the singleton lock is still held — try again")
                     held = True
                 finally:

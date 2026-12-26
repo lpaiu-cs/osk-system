@@ -11,6 +11,7 @@ import os
 import re
 import shlex
 import shutil
+import sys
 from pathlib import Path
 from .. import core
 from ..vault import Vault
@@ -48,9 +49,49 @@ def injected_only(prompt) -> bool:
 
 
 def fold(text: str) -> str:
-    """경로 비교용 표기 — `..`를 접고 구분자를 `/`로, Windows에서는 대소문자도 접는다."""
-    text = os.path.normpath(text).replace("\\", "/")
-    return text.casefold() if os.name == "nt" else text
+    """On POSIX a backslash is part of a filename. Only Windows folds both spellings."""
+    text = os.path.normpath(text)
+    return text.replace("\\", "/").casefold() if os.name == "nt" else text
+
+
+def same_path(token: str, target: Path) -> bool:
+    """Compare a registered engine or launcher path, including macOS vault aliases.
+
+    Match the vault *above* the engine. Separate vaults may share a Python
+    executable, a hard-linked script or even an entire engine directory.
+    """
+    if sys.platform != "darwin":
+        return fold(token) == fold(str(target))
+    path = Path(token)
+    if ".." in path.parts:
+        # Collapse ordinary parent steps as normpath does. A link/.. step
+        # instead uses the link target's parent, possibly in another vault.
+        if not path.is_absolute():
+            return False
+        current = Path(path.anchor)
+        for part in path.parts[1:]:
+            if part == "..":
+                if current.is_symlink():
+                    return False
+                current = current.parent
+            else:
+                current /= part
+        path = current
+    if path == target:
+        return True
+    if not path.is_absolute() or not target.is_absolute():
+        return False
+    for parent in target.parents:
+        if parent.name in ("_governance", ".venv"):
+            root = parent.parent
+            tail = target.relative_to(root).parts
+            if path.parts[-len(tail):] != tail:
+                return False
+            try:
+                return path.parents[len(tail) - 1].samefile(root)
+            except (OSError, ValueError):
+                return False
+    return False
 
 
 def command_tokens(entry: dict) -> list[str]:
@@ -113,14 +154,12 @@ def hook_line(argv, shell: str = "cmd") -> str:
 
 def mentions(tokens: list[str], target: Path) -> bool:
     """명령이 그 파일을 부르는가 — 경로 표기(구분자·대소문자)와 무관하게 잰다."""
-    want = fold(str(target))
-    return any(fold(t) == want for t in tokens)
+    return any(same_path(t, target) for t in tokens)
 
 
 def before(tokens: list[str], target: Path) -> list[str]:
     """명령에서 그 파일 앞의 토큰 — 해석기와 그 선택지(`py -3.11` 등)다. 없으면 빈 목록."""
-    want = fold(str(target))
-    return next((tokens[:i] for i, t in enumerate(tokens) if fold(t) == want), [])
+    return next((tokens[:i] for i, t in enumerate(tokens) if same_path(t, target)), [])
 
 
 def refers(tokens: list[str], name: str) -> str | None:

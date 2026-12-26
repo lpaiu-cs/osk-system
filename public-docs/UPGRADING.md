@@ -7,6 +7,42 @@ listed below. Routine updates are covered in
 [Getting started, Keeping up to date](GETTING-STARTED.md#keeping-up-to-date)
 and in [SETUP](SETUP.md) (Korean).
 
+## From v7.2.0 to v7.2.1
+
+No data migration is required.
+
+**If you sync several devices, restart the sync daemon once on each of the others.**
+Daemons up to v7.2.0 keep running their old code after they receive updated files.
+From this release on, the daemon checks the approved files and the update history,
+then switches to the new code by itself. If a check fails, remote sync pauses and
+`doctor` shows the reason. As before, apply the update on only one device.
+
+**Remote sync pauses when a file name can't be used on another device.** This covers
+attachments as well as notes, and files you already have as well as new ones. Such
+names used to be sent anyway, which could stop a Windows device from receiving the
+vault at all.
+
+- Characters such as `:` or `?`, a trailing period or space, and names Windows
+  reserves such as `CON`
+- Files or folders whose names differ only in letter case or in how Hangul is encoded,
+  so they become the same name on another device
+
+The session start notice and `doctor` name the path. Local commits on this device
+continue in the meantime. Rename the file and sync resumes on the next cycle. If a
+Mac on an earlier release added notes to a Hangul-named folder while offline, you may
+need the commands in
+[SETUP](SETUP.md#한글-폴더에-새-노트-추가) (Korean).
+
+**Sync no longer removes a file you took out of Git on this device.** If another
+device still had the file, sync could silently delete your copy. Remote sync now
+pauses and names the path. Move the file out of the vault for a moment, then put it
+back once sync succeeds.
+
+**OSK won't delete a note while `.trash` is a link.** If the trash points to another
+folder, a deleted note could leave the vault. Replace the link with an ordinary folder,
+then ask again. This release also fixes a v7.2.0 defect that could bring a note back if
+the app closed while OSK was deleting it.
+
 ## From v7.1.1 to v7.2.0
 
 No data migration is required.

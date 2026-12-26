@@ -182,7 +182,7 @@ Your shop shortens its refund window. Which customer-facing note still promises 
 **Prepare a disposable vault.** You need Git, Python 3.11+ and a signed-in Claude Code CLI. In a folder outside your projects, run:
 
 ```sh
-git clone --depth 1 --branch v7.2.0 https://github.com/lpaiu-cs/osk-system.git osk-demo
+git clone --depth 1 --branch v7.2.1 https://github.com/lpaiu-cs/osk-system.git osk-demo
 cd osk-demo
 ```
 
@@ -245,7 +245,7 @@ claude --setting-sources project --strict-mcp-config --mcp-config demo-mcp.json
 
 ## Step 1: Create your vault
 
-Use the [official v7.2.0 installation ZIP](https://github.com/lpaiu-cs/osk-system/releases/download/v7.2.0/osk-system-v7.2.0.zip).
+Use the [official v7.2.1 installation ZIP](https://github.com/lpaiu-cs/osk-system/releases/download/v7.2.1/osk-system-v7.2.1.zip).
 GitHub’s **Code → Download ZIP** and **Source code** links contain the
 development tree. You can use a newer `osk-system-<tag>.zip` from
 [Releases](https://github.com/lpaiu-cs/osk-system/releases) if you use the
@@ -277,7 +277,7 @@ same tag in Step 2.
 
    ```bash
    git add -A
-   git commit -m "Initialize osk-system v7.2.0"
+   git commit -m "Initialize osk-system v7.2.1"
    git log -1 --oneline
    ```
 
@@ -348,19 +348,19 @@ Now record the release baseline. A fresh clone has no record of which release
 its files came from. Recording it lets future updates tell release files apart
 from local edits. The updater downloads the release from GitHub to compare.
 Check that this vault's `release.json` names the version you chose to install.
-Replace the example `v7.2.0` with that version. Omit `--apply` to review the
+Replace the example `v7.2.1` with that version. Omit `--apply` to review the
 changes, including the rules and engine in `_governance`.
 
 macOS/Linux:
 
 ```bash
-.venv/bin/python -m osk.update --to v7.2.0 --apply
+.venv/bin/python -m osk.update --to v7.2.1 --apply
 ```
 
 Windows (PowerShell):
 
 ```powershell
-.venv\Scripts\python.exe -m osk.update --to v7.2.0 --apply
+.venv\Scripts\python.exe -m osk.update --to v7.2.1 --apply
 ```
 
 On a fresh copy, matching files appear under `rebaseline`. The updater records
@@ -401,7 +401,7 @@ git commit -m "Record osk release baseline"
 ```
 
 **Check:** `.venv/bin/python -m osk.update` reports the selected version as
-`current` (`v7.2.0` in this example). On Windows, use
+`current` (`v7.2.1` in this example). On Windows, use
 `.venv\Scripts\python.exe -m osk.update`. `git status` is clean.
 `osk.cli status` shows `"protected_regions": {"_governance": "clean"}`.
 
@@ -916,7 +916,8 @@ It cannot recover a lost device.
 
 With a [private remote](OPERATE-AGENT.md#add-a-private-remote-later), the
 daemon also rebases onto `origin main` and pushes. This can transfer cited
-messages as well as notes. Only use your own private repository.
+messages as well as notes. Use your own private repository and restrict write
+access to trusted devices and accounts. Sync also carries executable OSK updates.
 
 - For remote sync, Git must be able to push without prompting.
 - The daemon requires `SYNC_ENABLED=1`. The setup tool configures this.
@@ -1266,9 +1267,12 @@ After an update:
   `restart_required: true` (for example, after a protocol change).
   If dependency setup failed, fix it and finish the update before reconnecting.
 - **Commit** the updated files, or let the daemon do it.
-- **On other devices** that share this vault, pull the files, check the local
-  dependencies with setup and check the connection as above. Run the update itself
-  on only one device.
+- **On other devices**, pull the files. Apply the release on only one device.
+  If dependencies changed, run setup locally on the receiving device.
+  If the sync daemon is running an older version without automatic reload,
+  restart it **once**. On later updates it checks the approved files and update
+  history between cycles and switches workers automatically. If the checks
+  fail, sync pauses. Read the reason in `doctor`. Check MCP as above.
 
 **Check:** `osk.update --to vX.Y.Z` without `--apply` now reports the same
 value for `current` and `version`. The apply report's `health` section
