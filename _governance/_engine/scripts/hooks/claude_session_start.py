@@ -712,10 +712,10 @@ def capture_blocks(vault, env: dict, key: str, *, startup: bool = False):
     from osk import response_growth, conversation_capture, notices, harness as adapters
     from osk.hook_text import Block
     ident = None
-    early, supplement = [], None
+    early, alerts, supplement = [], [], None
 
     def result(blocks):
-        return early + blocks, ident, supplement
+        return early + alerts + blocks, ident, supplement
 
     try:
         captured = cadence = _process_event(vault, env, key, startup)
@@ -756,8 +756,8 @@ def capture_blocks(vault, env: dict, key: str, *, startup: bool = False):
                           if startup else "")])
         if selected["changed"] and selected.get("warning") == "cli_version":
             title = adapters.get(harness).title
-            early.append(Block("route", notices.WARNING + f"OSK could not verify a matching {title} CLI version. "
-                               "Review will run in this chat at turns 9 and 15. Ask “Check OSK background review”."))
+            alerts.append(Block("route", notices.WARNING + f"OSK could not verify a matching {title} CLI version. "
+                                "Review will run in this chat at turns 9 and 15. Ask “Check OSK background review”."))
         warning = Block("warning", f"[osk review warning — {selected['reason']}. Integration will run in "
                                    "this session at turns 9 and 15, counted by UserPromptSubmit, without a "
                                    "separate fork. Pending reviews and counters are unchanged.]")

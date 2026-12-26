@@ -11,7 +11,7 @@ import test_growth as base_tests  # noqa: E402
 class HookCases:
     def test_codex_version_fallback_relays_once_on_transition(self):
         base_tests.GrowthTests().check_case('''
-            from osk import response_growth as rg, worker_preflight, notices
+            from osk import conversation_capture, response_growth as rg, worker_preflight, notices, scope_memory, write
             from unittest.mock import patch
             sys.path.insert(0, str(Path(rg.__file__).resolve().parents[1] / 'scripts/hooks'))
             import claude_session_start as hook
@@ -20,9 +20,15 @@ class HookCases:
             env = {'harness':'codex','session_id':'own','cwd':str(VAULT.root),'prompt':'hello'}
             with patch.object(rg,'defer'):
                 assert 'matching Codex CLI' not in hook.capture_block(VAULT,env,'own',startup=True)
+                for _ in range(9):
+                    conversation_capture.tick(VAULT, 'codex', 'own')
+                scope_memory.replace(VAULT, 'own', 'updated shared memory', space='00_Scope/W1')
+                write.set_primary(VAULT, 'own', 'W1', 'fixture')
                 with patch.object(worker_preflight,'preflight',side_effect=worker_preflight.VersionCheckFailed('test')):
                     rg.probe(VAULT,env)
-                text = hook.capture_block(VAULT,env,'own')
+                with patch.object(scope_memory, 'recovery_block', return_value='pending memory recovery'):
+                    text = hook.capture_block(VAULT,env,'own')
+                assert 'user turn 10' in text and 'updated shared memory' in text and 'pending memory recovery' in text, text
                 assert 'Relay once' in text and notices.WARNING in text and 'matching Codex CLI' in text, text
                 assert 'turns 9 and 15' in text and 'Check OSK background review' in text, text
                 assert 'matching Codex CLI' not in hook.capture_block(VAULT,env,'own')
