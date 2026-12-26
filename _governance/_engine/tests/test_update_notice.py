@@ -593,10 +593,24 @@ assert digest and not audit['ok']
 log.write_text('{}')
 w.record_containment_breach(VAULT, 'claude', None, audit['violations'], 'r', 'old', evidence=digest)
 assert w.containment_status(VAULT)[0]['basis'] == 'changed'
-log.write_bytes(b'[' * 3000)
-assert w.containment_status(VAULT)[0]['basis'] == 'missing'
-assert w.audit_run('claude', log)[1] is None
+# A fixed nesting depth can hit JSONDecodeError or RecursionError depending
+# on the interpreter and stack size. Neither can clear the original block.
+deep = '[' * 3000
+log.write_text(deep)
+assert w.containment_status(VAULT)[0]['basis'] in ('changed', 'missing')
 assert 'blocked for claude' in call()
+
+# Exercise the specific unreadable-evidence path on every supported runtime.
+def nested_json(line, *args, **kwargs):
+    if line == deep:
+        raise RecursionError('nested JSON')
+    return json.loads(line, *args, **kwargs)
+
+with mock.patch.object(w, 'json', wraps=json) as decoder:
+    decoder.loads.side_effect = nested_json
+    assert w.containment_status(VAULT)[0]['basis'] == 'missing'
+    assert w.audit_run('claude', log)[1] is None
+    assert 'blocked for claude' in call()
 log.write_text('{}')
 log.unlink()
 assert w.containment_status(VAULT)[0]['basis'] == 'missing'
