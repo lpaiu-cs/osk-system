@@ -53,7 +53,7 @@ SECONDS = {
     "test_release_workflow.py": (27, 16, 10), "test_cp949.py": (26, 1, 1), "test_organization.py": (24, 13, 12),
     "test_growth_daily.py": (22, 12, 10), "test_opencode.py": (20, 10, 15), "test_update_review.py": (17, 11, 6),
     "test_person_synthesis.py": (15, 4, 4), "test_hub_and_cluster_moves.py": (13, 5, 5), "test_services.py": (13, 1, 1),
-    "test_growth_status.py": (12, 8, 6), "test_node_rename.py": (10, 5, 4), "test_update_env.py": (10, 8, 5),
+    "test_sync_hub.py": (37, 14, 6), "test_growth_status.py": (12, 8, 6), "test_node_rename.py": (10, 5, 4), "test_update_env.py": (10, 8, 5),
     "test_codex_forks.py": (8, 2, 2), "test_integration_recovery.py": (8, 4, 3), "test_sync_reload.py": (8, 7, 5),
     "test_migration_ledger.py": (7, 6, 4),
     "test_review_cadence.py": (7, 1, 1), "test_search_lexical.py": (7, 4, 2), "test_retrieval.py": (6, 5, 4),
