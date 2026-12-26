@@ -813,6 +813,7 @@ rep, code = S.run(VAULT, only=['claude'], apply=True, uninstall=True)
 assert code == 0 and apps.read(VAULT) == [], rep
 ''')
 
+    @unittest.skipIf(os.name == 'nt', 'shutil.which finds codex.cmd only while sys.platform is win32')
     def test_macos_desktop_prefers_its_bundle_only_for_new_desktop_settings(self):
         self.check_case(r'''
 from osk import response_growth

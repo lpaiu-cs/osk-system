@@ -64,11 +64,12 @@ During development, run only the relevant test modules, **each in its own Python
 ```
 
 - Start a new test file with `import private_tmp`. It gives the test an empty temporary folder and removes it at the end; leftovers make later runs slower.
+- If the test writes many nodes, also `import fixed_engine` after adding the engine to `sys.path`. The engine otherwise rereads all of its files at every write.
 - Register new engine files with `git add -N -- <new-file>` before checks that use Git's file list.
 - Run [test_architecture.py](_governance/_engine/tests/test_architecture.py) for engine code changes. Register new modules in `LAYERS` first.
 - When moving or refactoring engine code, or changing MCP tools or `osk` CLI options, run [test_surface_snapshot.py](_governance/_engine/tests/test_surface_snapshot.py).
 
-A release candidate must pass the [release workflow](.github/workflows/release.yml) on its `vX.Y-devel` branch before the release PR is merged. It runs the full [regression suite](_governance/_engine/tests/test_regression.py) and upgrade checks on Windows, Ubuntu and macOS. See [release verification](public-docs/SETUP.md#정본-릴리스와-갱신) (in Korean) and the [CI workflow](.github/workflows/ci.yml).
+A release candidate must pass the [release workflow](.github/workflows/release.yml) on its `vX.Y-devel` branch before the release PR is merged. Ubuntu runs the full [regression suite](_governance/_engine/tests/test_regression.py) and upgrade checks. Windows and macOS run everything that can differ by system. See [release verification](public-docs/SETUP.md#정본-릴리스와-갱신) (in Korean) and the [CI workflow](.github/workflows/ci.yml).
 
 ## Repository Conventions
 

@@ -1,6 +1,6 @@
 """성장 실행의 수트의 한 갈래: 작업자를 띄우기 — 명령의 점검, 시한, 정리.
 
-`tests/test_growth.py`의 `GrowthTests`가 이 클래스를 이어받아 한 클래스로 돈다. 따로 돌리는 파일이 아니다."""
+`tests/test_growth_workers.py`의 `GrowthWorkerTests`가 이 클래스를 이어받아 한 클래스로 돈다. 따로 돌리는 파일이 아니다."""
 import os
 import unittest
 
