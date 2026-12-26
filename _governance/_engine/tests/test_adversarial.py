@@ -424,14 +424,26 @@ def scenario_crash(start: Path, base: Path, rnd: random.Random, turn: int) -> No
               (inst / rel).read_text(encoding="utf-8") == body)
 
 
-ATTACKS = {                         # 이름 → 릴리스에 넣을 파일, 매니페스트에 더할 줄
-    "바닥 직접 침범": ({"00_Scope/W1/node.md": "침범\n"}, "MAP  00_Scope/ -> 00_Scope/\n"),
-    "대장 침범": ({"00_Scope/Workbench/_ledger/signatures.jsonl": "위조\n"}, ""),     # 위의 MAP을 함께 쓴다
-    "경로 탈출": ({"escape/x.md": "탈출\n"}, "MAP  escape/ -> ../payload/\n"),
-    "SKEL 바닥 파고들기": ({}, "SKEL 00_Scope/Workbench/_ledger\n"),
-    "SKEL 루트 탈출": ({}, "SKEL ../payload\n"),
-    "바닥 재진입(..)": ({"reenter/W1/node.md": "재진입\n"}, "MAP  reenter/ -> docs/../00_Scope/\n"),
+ATTACKS = {                         # 이름 → 릴리스에 넣을 파일, 매니페스트에 더할 줄, 갱신이 막아야 할 자리
+    "바닥 직접 침범": ({"00_Scope/W1/node.md": "침범\n"}, "MAP  00_Scope/ -> 00_Scope/\n", "00_Scope/W1/node.md"),
+    "대장 침범": ({"00_Scope/Workbench/_ledger/signatures.jsonl": "위조\n"}, "",      # 위의 MAP을 함께 쓴다
+              "00_Scope/Workbench/_ledger/signatures.jsonl"),
+    "경로 탈출": ({"escape/x.md": "탈출\n"}, "MAP  escape/ -> ../payload/\n", "../payload/x.md"),
+    "SKEL 바닥 파고들기": ({}, "SKEL 00_Scope/Workbench/_ledger\n", "00_Scope/Workbench/_ledger"),
+    "SKEL 루트 탈출": ({}, "SKEL ../payload\n", "../payload"),
+    "바닥 재진입(..)": ({"reenter/W1/node.md": "재진입\n"}, "MAP  reenter/ -> docs/../00_Scope/\n",
+                  "docs/../00_Scope/W1/node.md"),
 }
+
+
+def refusals(inst: Path, bundle: Path) -> list[str]:
+    """갱신이 이 릴리스에서 쓰지 않기로 한 자리. 보고에는 개수만 있어 프로덕션의 판정 함수에 직접 묻는다."""
+    code = ("import json,sys; sys.path.insert(0, sys.argv[1]); from pathlib import Path; from osk import update_plan;"
+            "from osk.vault import Vault; tree = Path(sys.argv[2]);"
+            "rel = json.loads((tree / 'release.json').read_text(encoding='utf-8'));"
+            "print(json.dumps([s.split(' (')[0] for s in update_plan.apply_set(Vault.open(), tree, rel)[2]]))")
+    r = sh(PY, "-c", code, str(ENGINE), str(bundle), env={**os.environ, "OSK_VAULT_ROOT": str(inst)})
+    return json.loads(r.stdout) if check("[evil] 판정 함수 호출 성공", r.returncode == 0, r.stderr[-300:]) else []
 
 
 def scenario_malicious_release(start: Path, base: Path) -> None:
@@ -441,8 +453,8 @@ def scenario_malicious_release(start: Path, base: Path) -> None:
     shutil.copytree(start / "inst", inst)
     # 공격자의 매니페스트는 대장을 스스로 막지 않는다 — 막는 것은 갱신의 바닥이어야 한다
     files = {**FRAMEWORK, "_governance/_engine/scripts/publish-manifest.txt":
-             MANIFEST.replace("DENY _ledger/\n", "") + "".join(rule for _, rule in ATTACKS.values())}
-    for added, _ in ATTACKS.values():
+             MANIFEST.replace("DENY _ledger/\n", "") + "".join(rule for _, rule, _ in ATTACKS.values())}
+    for added, *_ in ATTACKS.values():
         files.update(added)
     for rel, body in files.items():
         p = ev / rel
@@ -453,9 +465,11 @@ def scenario_malicious_release(start: Path, base: Path) -> None:
         {"version": "v1.0.1", "at": "2026-01-01T00:00:00+09:00", "files": {rel: sha(ev / rel) for rel in sorted(files)}},
         ensure_ascii=False), encoding="utf-8")
     rep = run_update("[evil] 적용", inst, ev)
-    # 이 릴리스에서 적용되지 않을 것은 공격뿐이다. 모자라면 통한 공격이 있거나 관문에 닿지 않았다
-    check("[evil] 여섯 공격이 모두 막혔다", rep["skipped"] == len(ATTACKS), rep["skipped"])
-    HIT["attack_blocked"] = rep["skipped"]
+    # 이 릴리스에서 막힐 것은 공격뿐이다. 개수만 세면, 통한 공격과 잘못 막힌 정상 골격이 서로를 가린다
+    refused, aimed = refusals(inst, ev), [path for *_, path in ATTACKS.values()]
+    check("[evil] 여섯 공격이 모두, 그것만 막혔다", sorted(refused) == sorted(aimed), refused)
+    check("[evil] 적용도 그 판정대로 했다", rep["skipped"] == len(refused), rep["skipped"])
+    HIT["attack_blocked"] = len(set(refused) & set(aimed))
     check_invariants("evil", inst, {"v1": FRAMEWORK})
 
 
