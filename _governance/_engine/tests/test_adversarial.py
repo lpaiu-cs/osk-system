@@ -15,7 +15,7 @@
   I5 복구 수렴 — 크래시 후 재실행하면 정상 상태로 수렴한다(멱등).
 
 실행:
-    python3 _governance/_engine/tests/test_adversarial.py [--trials 12] [--seed 7]
+    python3 _governance/_engine/tests/test_adversarial.py [--trials 12] [--seed 7] [--part 1/2]
 """
 from __future__ import annotations
 import argparse, hashlib, json, os, random, shutil, subprocess, sys, tempfile, time
@@ -231,8 +231,11 @@ def crash_update(step: str, cmd: list[str], env: dict, inst: Path, reached) -> N
         p = subprocess.Popen(cmd, env=env, cwd=str(inst), stdout=log, stderr=log)
         try:
             deadline = time.monotonic() + 60
+            # macOS에서는 0.5ms를 기다리는 사이에 done 기록부터 표식 삭제까지 끝나곤 한다.
+            # 여기서는 대기 시간을 두지 않고 다음 진행 상태를 확인한다.
+            pause = 0 if sys.platform == "darwin" else 0.0005
             while p.poll() is None and not (hit := reached()) and time.monotonic() < deadline:
-                time.sleep(0.0005)
+                time.sleep(pause)
             code = p.poll()
         finally:
             p.kill()
@@ -476,13 +479,32 @@ SCENARIOS = (scenario_crash, scenario_malicious_release)
 KILL_TRIES = 5
 
 
+def part_trials(trials: int, part: str) -> list[int]:
+    """`k/n` 몫이 도는 시행의 번호. 몫은 서로 겹치지 않고 합치면 전체다(CI가 러너 여럿에 나눠 돌린다).
+
+    크래시와 악의 릴리스 한 번씩을 한 묶음으로 나눠 준다. 번호대로 나누면 오래 걸리는 크래시가 한 몫에
+    몰린다."""
+    k, _, n = part.partition("/")
+    if not (k.isdigit() and n.isdigit() and 1 <= int(k) <= int(n)):
+        raise ValueError(f"몫은 1 <= k <= n인 k/n이어야 한다: {part!r}")
+    mine = [i for i in range(trials) if i // len(SCENARIOS) % int(n) == int(k) - 1]
+    if not mine:
+        raise ValueError(f"{part} 몫에 돌 시행이 없다 — 전체 {trials}회")
+    return mine
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="osk-adversarial", description=__doc__)
     ap.add_argument("--trials", type=int, default=12)
     ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--part", default="1/1", metavar="K/N", help="시행을 N몫으로 나눠 K번째만 돈다")
     a = ap.parse_args(argv)
+    try:
+        mine = part_trials(a.trials, a.part)
+    except ValueError as e:
+        ap.error(str(e))
     with tempfile.TemporaryDirectory(prefix="osk-adv-") as td:
-        for i in range(a.trials):
+        for i in mine:
             fn = SCENARIOS[i % len(SCENARIOS)]
             try:
                 for n in range(KILL_TRIES):
@@ -501,7 +523,7 @@ def main(argv=None) -> int:
                 FAIL.append(f"{fn.__name__}[{i}] 예외: {e!r}\n"
                             + "".join(traceback.format_exc().splitlines(True)[-5:]))
     print(f"적대적 하네스: 통과 {len(PASS)} / 실패 {len(FAIL)} "
-          f"(시행 {a.trials}, seed {a.seed})")
+          f"(시행 {len(mine)}/{a.trials}, seed {a.seed}, 몫 {a.part})")
     print("커버리지(위험 구간 적중):", json.dumps(HIT, ensure_ascii=False))
     for f in FAIL:
         print("FAIL:", f)
