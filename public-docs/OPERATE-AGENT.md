@@ -167,7 +167,18 @@ the commands below. **An apply command may change files on its first run.**
    and apply again, then reconnect. Check the final report for `applied: true`
    and the requested `version`. Here `current` is the previous version.
    On devices using an older updater or receiving files by pull, check
-   dependencies with the updated setup script first.
+   dependencies with the updated setup script first. If they changed on a
+   receiving device, run local setup there with its existing app and feature
+   options. Apply the release only once per vault.
+
+   If the receiving device still runs a sync daemon without automatic reload,
+   restart it once (step 5). On Windows, stop the old daemon first because
+   the scheduled task starts a separate Python process. On later updates the
+   daemon checks the update journal and approved governance files between
+   cycles before switching workers. This assumes everyone with write access
+   to the vault is trusted. In the Git directory's `osk-sync-status.json`,
+   `pid` identifies the process that recorded the result. Check for a fresh
+   successful cycle with matching `engine_rev` and `engine_disk_rev`.
 
    - `worker_reload: not_needed` requires no action. For `pending`, keep the
      connection open. The next MCP request triggers the reload. Call
@@ -467,7 +478,7 @@ only if the user explicitly asks for it.
 | Missing hook registrations | [Restore missing hooks](#restore-missing-hooks) for the selected app. |
 | No OSK text at session start | Check both MCP attribution and the three hooks. Review regular setup for the chosen app if its MCP arguments need correcting. |
 | Fork items warn with a reason after `foreground —` | Background reviews fall back to in-session reviews at turns 9 and 15, which is normal without a fork setup. The reasons and fixes are in [Troubleshooting](GETTING-STARTED.md#troubleshooting). |
-| `Sync Daemon` warns, or a session starts with `[osk sync has stalled — …]` | The sync daemon has stopped sending this vault anywhere. For `Remote sync paused` (formerly `전송 보류`), review the actual destinations under Add a private remote later before resuming transfers. For `The daemon has not run since …`, start the daemon's registration again (Update, step 5). For `Sync has been failing since …`, show the last result to the user. A pull conflict needs a person. |
+| `Sync Daemon` warns, or a session starts with `[osk sync has stalled — …]` | For `Remote sync paused` (formerly `전송 보류`), read the reason. If a destination changed, review the addresses under Add a private remote later. For a worker reload failure, check the update journal, governance approval and local environment (Update, step 6). For `The daemon has not run since …`, start the daemon's registration again (Update, step 5). For `Sync has been failing since …`, show the last result to the user. A pull conflict needs a person. |
 | `Fork containment` warns | A background review once called a tool outside the osk MCP, and since then every conversation of that host is reviewed in the session. The line says when and which tools, and how the current engine judges that run's `stdout.txt` again. When it says the run is not a breach now, preview `containment` with `doctor --repair --plan` on supported versions and get consent before running `doctor --repair`. When the current engine still finds a breach, show the user the run and report it as an engine defect. A record from v6.2.6 or older carries no hash of its evidence, so repair never clears it: the line shows how the old and the current rules judge its run, and the `→` line asks you to go through the flagged calls in that `stdout.txt` with the user. When that record's run, or any run, is not on this device, or its evidence changed, turning the fork back on is the user's own security decision: give them the command `fork unseal --harness <name>` to run in their own interactive terminal. Never run it for them. |
 | `capture_blocked` in `osk.cli status`, `Capture blocked` in `doctor --vault` | Tracking a conversation's turns is stuck. `kinds` counts the conversations of each kind, and `doctor --vault` gives one line a kind: how many have ended, the turns their transcripts hold that no cursor tracks (counted from the transcripts by turn ID, so a lower bound: a copy that holds a turn differently from its parent has that turn counted as tracked, and captures it as its own once its capture goes on; a conversation whose transcript is gone or does not read is reported as not counted, with the inputs the hooks counted as a lower bound), and whether the transcripts are still on this device. A conversation still running is reviewed in the session at turns 9 and 15; one that has ended is reviewed only after its capture goes on. Turns not captured exist only in the transcript: nothing is lost while it remains, and they cannot be recovered once the host deletes it. A kind marked refused repeats on every retry and is not fixed one conversation at a time: show the kinds and counts to the user and report them as an engine defect. |
 

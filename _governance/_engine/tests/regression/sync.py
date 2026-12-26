@@ -240,7 +240,7 @@ def test_sync_graph_scale():
                     contextlib.redirect_stderr(log):
                 status = sync_daemon.once(repo)
             check(f"graph {name}: 진행 작업·미병합 index가 남지 않는다",
-                  vault_sync._in_progress(repo, 10) is None)
+                  vault_sync.in_progress(repo, 10) is None)
             if name == "cp949":
                 check("graph cp949: 두 blob 모두 로케일 디코더를 거치지 않는다",
                       blob_modes == [False, False], blob_modes)

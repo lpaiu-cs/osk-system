@@ -15,15 +15,19 @@ vault_sync(순수 git 헬퍼)는 「동기화 데몬 예외」로 재사용한�
        절대 폴백하지 않는다(데몬 자신의 `git add -A`가 잠금 파일을 커밋한다).
 """
 from __future__ import annotations
-import argparse, json, os, signal, sys, time
+import argparse, json, os, signal, sys, tempfile, time
 from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 if __name__ == "__main__":
+    # Discard same-size, same-second bytecode from the previous release.
+    sys.dont_write_bytecode = True
+    sys.pycache_prefix = os.path.join(tempfile.gettempdir(), "osk-sync-" + os.urandom(12).hex())
     from osk import env_boot
     env_boot.dispatch()
 
+import sync_worker  # noqa: E402
 import vault_sync  # noqa: E402
 from osk import core, epoch, naming, provenance, raw, update_state  # noqa: E402
 from osk._portalock import lock_exclusive, unlock  # noqa: E402
@@ -33,6 +37,7 @@ from osk.sync_status import lock_path as _lock_path, record as _record  # noqa: 
 from osk.vault import Vault  # noqa: E402
 
 _stop = False
+_OLD_ENGINE = "Remote sync paused — waiting for the updated engine"
 
 
 def _on_signal(signum, frame):
@@ -40,12 +45,15 @@ def _on_signal(signum, frame):
     _stop = True
 
 
-def once(root: Path) -> str:
+def once(root: Path, *, report_errors: bool = False) -> str:
     """한 주기를 돌고 그 결과를 기기 로컬에 남긴다(`last`·`trouble`)."""
     try:
         status = _once(root)
     except Exception as e:
-        _record(root, f"Failed — {type(e).__name__}: {e}")
+        status = f"Failed — {type(e).__name__}: {e}"
+        _record(root, status)
+        if report_errors:  # Return the original failure over the pipe. Keep the next cycle available.
+            return status
         raise
     _record(root, status)
     return status
@@ -107,7 +115,7 @@ def _apply(root: Path, fetched: tuple[str, str | None] | None = None) -> tuple[s
         vault = Vault.open(root)
         if provenance.revert_plan_path(vault).exists():
             if epoch.stale():
-                return "Revert recovery pending. Restart the sync daemon", None
+                return _OLD_ENGINE, None
             provenance.finish_revert(vault)
         return _once_locked(root, fetched)
     finally:
@@ -200,6 +208,7 @@ def _check_paths(root: Path, remote: str, fork: str | None) -> None:
     """Before add/rebase, include external edits and names added independently by peers."""
     local = _paths(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard",
                    "--exclude=/.osk/*")
+    local -= vault_sync.precomposed_aliases(root)
     # Replacing a file with a directory leaves a filesystem entry at the
     # indexed path, so ls-files --deleted alone can miss this removal.
     local -= _paths(root, "diff", "-z", "--name-only", "--diff-filter=D", "--no-renames", "--")
@@ -259,6 +268,10 @@ def _once_locked(root: Path, fetched: tuple[str, str | None] | None) -> tuple[st
         return f"Could not ensure the required branch was checked out — sync skipped: {detail}", None
     if switched:
         print(f"sync: {detail}", file=sys.stderr)
+    # The engine to compare is the one on main. A rejected push can also lead to a second fetch inside
+    # this cycle: do not let the old worker start another mutation after replacing itself.
+    if epoch.stale():
+        return _OLD_ENGINE, None
     if fetched:
         try:
             _check_paths(root, *fetched)
@@ -328,6 +341,16 @@ def _normal_priority() -> None:
             raise ctypes.WinError()
 
 
+def _serve(root: Path) -> None:
+    """Only the singleton owner schedules work. EOF ends this private worker."""
+    sync_worker.check_parent(root)
+    print(json.dumps({"ready": epoch.loaded()}), flush=True)
+    for line in sys.stdin:
+        if json.loads(line) != {"cycle": epoch.loaded()} or epoch.stale():
+            raise SystemExit("Invalid or stale sync worker request")
+        print(json.dumps({"status": once(root, report_errors=True)}), flush=True)
+
+
 def main():
     root = Vault.open().root      # 여는 것이 배치 점검이다 — 같은 공간의 폴더가 둘이면 동기화하지 않고 멈춘다
     if sys.stderr is None:
@@ -342,53 +365,70 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--interval", type=int, default=900, help="seconds (default: 15 minutes)")
     ap.add_argument("--once", action="store_true")
+    ap.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
     a = ap.parse_args()
     if os.environ.get("SYNC_ENABLED", "").lower() not in ("1", "true", "yes"):
         sys.exit("Sync disabled — set SYNC_ENABLED=1 to enable it explicitly (the template requires sync to "
                  "stay off if the key is missing)")
+    # A service manager can signal the worker too (systemd does). Both finish the cycle in progress.
+    signal.signal(signal.SIGTERM, _on_signal)
+    signal.signal(signal.SIGINT, _on_signal)
+    if a.worker:
+        _serve(root)
+        return
     lock = open(_lock_path(root), "w")
     try:
         lock_exclusive(lock, blocking=False)
     except OSError:
         sys.exit("sync_daemon is already running (singleton lock)")
-    signal.signal(signal.SIGTERM, _on_signal)
-    signal.signal(signal.SIGINT, _on_signal)
     if a.once:
         try:
             print(once(root))
         except Exception as e:  # 루프와 같이 git이 답하지 못한 것을 traceback 없이 알린다.
             sys.exit(f"Sync failed: {e}")
         return
-    # 데몬은 pull로 **엔진 자신을 받아온다** — 그 순간 자기가 낡는다. 이 자리는
-    # 알리기만 하고 멈추지 않는다: 데몬이 하는 일은 git 전송이지 노드 쓰기가
-    # 아니라 구판으로 도는 위험이 작은 반면, 여기서 자진 종료하면 스케줄러가
-    # 다시 띄우지 않는 트리거에서 동기화가 조용히 죽는다. 의미론적 쓰기를 막는
-    # 것은 `core._fence`의 일이다.
-    told_epoch = None      # 알린 디스크 판. 판이 또 바뀌면 다시 알린다 —
-                           # 참/거짓 래치로 두면 두 번째 교체가 침묵한다.
-    while not _stop:
-        try:
-            st = once(root)
-            if not st.startswith("ok"):      # "ok (로컬 커밋만 — 원격 없음)"은 정상이다
-                print(f"Sync status: {st}", file=sys.stderr)
-        except Exception as e:
-            print(f"Sync failed (will retry on the next cycle): {e}", file=sys.stderr)
-        try:
-            if epoch.stale():
+    # launchd keeps the service alive, but a Windows logon task will not
+    # relaunch it on exit. Hold the singleton continuously on both systems.
+    worker = None
+    retried = False
+    try:
+        while not _stop:
+            try:
                 disk = epoch.on_disk()
-                if disk != told_epoch:
-                    told_epoch = disk
-                    print(f"The engine was replaced — this daemon is still running version {epoch.loaded()}, "
-                          "but the write interface is already rejecting writes. On restart, the daemon will "
-                          f"load version {disk} from disk.", file=sys.stderr)
-            else:
-                told_epoch = None
-        except epoch.EpochError as e:
-            print(f"Engine version check failed: {e}", file=sys.stderr)
-        for _ in range(a.interval):
-            if _stop:
-                break
-            time.sleep(1)
+                if worker and worker.revision != disk:
+                    worker.close()
+                    worker = None
+                # Another branch can hold another engine. Let this process return to main first (`_once_locked`).
+                if (worker is None and disk != epoch.loaded()
+                        and vault_sync.current_branch(root) == vault_sync.SYNC_BRANCH):
+                    worker = sync_worker.Replacement(Vault.open(root), disk)
+                    print(f"Sync worker loaded engine {disk}", file=sys.stderr)
+                if _stop:
+                    break
+                st = worker.cycle() if worker else once(root, report_errors=True)
+                if not st.startswith("ok"):
+                    print(f"Sync status: {st}", file=sys.stderr)
+                # Finish the captured push before handing over. Do not wait
+                # another interval for the new engine to confirm a first cycle.
+                if not retried and epoch.on_disk() != disk:
+                    retried = True
+                    continue
+            except Exception as e:
+                if worker:
+                    worker.close()
+                    worker = None
+                reason = "Failed" if isinstance(e, (BlockingIOError, PermissionError)) else "Remote sync paused"
+                message = f"{reason} — cannot reload the sync engine ({e}). Retrying next cycle."
+                _record(root, message)
+                print(message, file=sys.stderr)
+            retried = False
+            for _ in range(a.interval):
+                if _stop:
+                    break
+                time.sleep(1)
+    finally:
+        if worker:
+            worker.close()
 
 
 if __name__ == "__main__":

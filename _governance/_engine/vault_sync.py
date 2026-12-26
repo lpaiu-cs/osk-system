@@ -20,8 +20,11 @@ import math
 import os
 import stat
 import subprocess
+import sys
 import uuid
 from contextlib import contextmanager
+
+from osk import naming
 
 _GIT_ENV = {**os.environ, "LC_ALL": "C", "LANG": "C", "GIT_TERMINAL_PROMPT": "0",
             "GIT_EDITOR": "true"}  # 자동 해결 뒤 rebase --continue도 비대화식이다.
@@ -157,7 +160,7 @@ def ensure_branch(vault_root, branch=SYNC_BRANCH, timeout=30):
     stash로 감추는 것은 사용자 데이터에 대한 파괴적 자동 조치다(이 모듈의
     기본 원칙). 미추적 파일은 새 노드이므로 함께 넘어가는 것이 옳다."""
     try:
-        pending = _in_progress(vault_root, timeout)
+        pending = in_progress(vault_root, timeout)
         if pending:
             return (False, "error", f"Sync skipped — pending Git operation or conflict: {pending} (manual "
                                     "intervention required)")
@@ -184,7 +187,7 @@ def ensure_branch(vault_root, branch=SYNC_BRANCH, timeout=30):
         return (False, "error", repr(e))
 
 
-def _in_progress(vault_root, timeout):
+def in_progress(vault_root, timeout):
     """사용자가 끝내야 할 git 작업. worktree별 git 디렉터리와 미병합 index를 본다.
     충돌을 이미 stage했어도 작업 표식이 남아 있으면 데몬이 대신 완료하지 않는다."""
     r = run_git(vault_root, ["rev-parse", "--absolute-git-dir"], timeout)
@@ -201,7 +204,54 @@ def _in_progress(vault_root, timeout):
 
 
 def _in_rebase(vault_root, timeout) -> bool:
-    return _in_progress(vault_root, timeout) in ("rebase-merge", "rebase-apply")
+    return in_progress(vault_root, timeout) in ("rebase-merge", "rebase-apply")
+
+
+def precomposed_aliases(vault_root, timeout=30) -> set[str]:
+    """Git on macOS can report one indexed NFD note again as an untracked NFC file.
+
+    Only suppress this extra directory listing. Never change a path in the index
+    or choose between two tracked entries, distinct files or linked files.
+    """
+    if sys.platform != "darwin":
+        return set()
+
+    def paths(*args):
+        result = run_git(vault_root, list(args), timeout, text=False)
+        if result.returncode:
+            raise RuntimeError("Cannot check Git filename spellings")
+        return {os.fsdecode(p) for p in result.stdout.split(b"\0") if p}
+
+    tracked = paths("ls-files", "-z", "--cached")
+    candidates = {}
+    for name in tracked:
+        if not name.endswith(".md") or name.partition("/")[0].casefold() == ".osk":
+            continue
+        alias = naming.nfc(name)
+        if alias == name:
+            continue
+        # The daemon can also commit while offline, without a remote preflight.
+        # Never let add -A overwrite one of two indexed originals with the other.
+        if alias in tracked or alias in candidates:
+            raise RuntimeError(f"Note paths collide in the Git index: {name!r}, {candidates.get(alias, alias)!r}")
+        candidates[alias] = name
+    if not candidates:
+        return set()
+    others = ("ls-files", "-z", "--others", "--exclude-standard")
+    projected = paths(*others) & candidates.keys()
+    if not projected:
+        return set()
+    # A real untracked name survives a raw directory scan. Ignore only an
+    # alias introduced by Git's precomposition of this exact directory entry.
+    raw = paths("-c", "core.precomposeunicode=false", *others)
+    for alias in projected:
+        name = candidates[alias]
+        old = os.lstat(os.path.join(vault_root, name))
+        new = os.lstat(os.path.join(vault_root, alias))
+        if (alias in raw or name in raw or not stat.S_ISREG(old.st_mode)
+                or old.st_nlink != 1 or not os.path.samestat(old, new)):
+            raise RuntimeError(f"Note paths collide in the working tree: {name!r}, {alias!r}")
+    return projected
 
 
 def commit_local(vault_root, message, timeout=60):
@@ -209,14 +259,20 @@ def commit_local(vault_root, message, timeout=60):
     pull 전에 로컬을 먼저 commit해 두면 autostash 없이 rebase가 깔끔히 처리한다.
     진행 중 git 작업에서는 커밋을 거부한다 — add -A가 충돌을 해결한 것으로 만든다."""
     try:
-        pending = _in_progress(vault_root, timeout)
+        pending = in_progress(vault_root, timeout)
         if pending:
             return (False, "error",
                     f"Commit skipped — pending Git operation or conflict: {pending} (manual intervention required)")
-        added = run_git(vault_root, ["add", "-A"], timeout)
+        # Keep the original index spelling. Excluding its NFC projection
+        # still stages edits to the tracked NFD path and all other changes.
+        aliases = precomposed_aliases(vault_root, timeout)
+        exclude = ["--", ".", *(f":(exclude,literal){p}" for p in sorted(aliases))] if aliases else []
+        added = run_git(vault_root, ["add", "-A", *exclude], timeout)
         if added.returncode != 0:
             return (False, "error", (added.stdout + added.stderr).strip()[-600:])
-        c = run_git(vault_root, ["commit", "-m", message], timeout)
+        # Otherwise an idle cycle reports "nothing added ... untracked files present".
+        options = ["--untracked-files=no"] if aliases else []
+        c = run_git(vault_root, ["commit", *options, "-m", message], timeout)
         if c.returncode != 0 and "nothing to commit" not in (c.stdout + c.stderr).lower():
             return (False, "error", (c.stdout + c.stderr).strip()[-600:])
         return (True, "ok", "")
@@ -452,7 +508,7 @@ def _rebase(vault_root, command, timeout):
     abort가 실패하면 저장소가 충돌 상태로 남으므로 ("error")로 올린다 — 다음 주기가
     충돌 마커를 커밋하지 않게 하기 위해서다."""
     try:
-        pending = _in_progress(vault_root, timeout)
+        pending = in_progress(vault_root, timeout)
         if pending:
             return (False, "error", f"Pull skipped — pending Git operation or conflict: {pending} (manual "
                                     "intervention required)")

@@ -722,6 +722,9 @@ def portable_paths():
                 status = sync.once(root)
         assert 'outgoing' in status and 'bad:name.md' in status, status
         assert git('rev-parse', 'main', at=bare) == original
+        if sys.platform == 'darwin':
+            from sync_roundtrip import legacy_note
+            legacy_note(root, bare, Path(td))
     print('portable Git paths: PASS (incoming, independent edits, outgoing, repair)')
 
 
