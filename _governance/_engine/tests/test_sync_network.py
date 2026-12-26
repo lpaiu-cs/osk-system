@@ -581,11 +581,18 @@ def portable_paths():
         git('push', '-qu', 'origin', 'main')
         approve(root, bare)
 
-        def extra(name):
+        def extra(*names):
             # Construct a real peer tree without ever opening a Windows device.
             blob = git('rev-parse', base + ':.gitignore')
-            tree = git('mktree', '-z', data=(git('ls-tree', '-z', base)
-                                           + f'100644 blob {blob}\t{name}\0').encode())
+            entries = git('ls-tree', '-z', base)
+            for name in names:
+                if '/' in name:
+                    folder, child = name.split('/')
+                    subtree = git('mktree', '-z', data=f'100644 blob {blob}\t{child}\0'.encode())
+                    entries += f'040000 tree {subtree}\t{folder}\0'
+                else:
+                    entries += f'100644 blob {blob}\t{name}\0'
+            tree = git('mktree', '-z', data=entries.encode())
             return git('commit-tree', tree, '-p', base, '-m', 'external editor')
 
         excludes = Path(td) / 'device-excludes'
@@ -605,6 +612,11 @@ def portable_paths():
 
         dirty = root / 'Readme.md'
         dirty.write_bytes(b'local changes')
+        if os.name != 'nt':
+            # The remote has not moved. Retiring one of two legacy aliases
+            # must work even if this test host cannot materialize both names.
+            legacy = extra('Readme.md', 'README.md')
+            sync._check_paths(root, legacy, legacy)
         for name in ('bad:name.md', 'README.md'):
             git('push', '-qf', 'origin', extra(name) + ':main')
             if os.name == 'nt' and ':' in name:
@@ -623,9 +635,13 @@ def portable_paths():
             assert sync.trouble(root) == status
             assert dirty.read_bytes() == b'local changes' and git('rev-parse', 'HEAD') == base
             assert git('ls-files', '--stage') == before and not git('for-each-ref', 'refs/osk-sync/')
-        git('push', '-qf', 'origin', 'main')
+        git('push', '-qf', 'origin', extra('cache/shared.txt') + ':main')
+        git('update-ref', 'refs/remotes/origin/main', base)
         assert sync.once(root) == 'ok' and not sync.trouble(root)
         assert git('rev-parse', 'HEAD') == git('rev-parse', 'main', at=bare)
+        assert (root / 'cache/data').read_bytes() == b'local-only'
+        assert (root / 'cache/shared.txt').read_text() == '.osk/\n'
+        assert git('ls-files', 'cache') == 'cache/shared.txt'
         dirty.unlink()
         dirty.mkdir()
         (dirty / 'child.md').write_bytes(b'parent is now a folder')

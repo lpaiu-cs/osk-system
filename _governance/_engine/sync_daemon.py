@@ -177,9 +177,10 @@ def _protect_ignored(root: Path, additions: set[str]) -> None:
     """Git may overwrite ignored files when checking out a peer's new paths."""
     if not additions:
         return
-    ignored = _paths(root, "ls-files", "-z", "--others", "--ignored", "--exclude-standard",
-                     "--directory", "--no-empty-directory")
-    protected = {naming.portable_name_key(p.rstrip("/")) for p in ignored}
+    # --directory would collapse cache/private into cache/ and incorrectly
+    # block a separate cache/shared file from the other device.
+    ignored = _paths(root, "ls-files", "-z", "--others", "--ignored", "--exclude-standard")
+    protected = {naming.portable_name_key(p) for p in ignored}
     parents = {part for path in protected for part in _parents(path)}
     for path in sorted(additions):
         if path.startswith(".osk/"):
@@ -216,7 +217,13 @@ def _check_paths(root: Path, remote: str, fork: str | None) -> None:
             if removed:
                 target = [remote] if source == "remote" else []
                 changed = _paths(root, "diff", "-z", "--name-only", "--no-renames", fork, *target, "--")
-                error = naming.portable_path_error(paths, retiring=removed - changed)
+                retiring = removed - changed
+                # A previously shared collision can itself be the subject of
+                # the repair. Never hide a collision with a newly added alias.
+                if paths <= base:
+                    error = naming.portable_path_error(paths - retiring)
+                else:
+                    error = naming.portable_path_error(paths, retiring=retiring)
         if error:
             raise RuntimeError(f"{source}: {error}")
     if fork and remote != fork and local != incoming:
