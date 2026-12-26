@@ -306,7 +306,8 @@ def _once_locked(root: Path, fetched: tuple[str, str | None] | None) -> tuple[st
     msg = _commit_message(root)
     ok, st, detail = vault_sync.commit_local(root, msg)
     if st != "ok":
-        return paused or f"Commit failed: {st} {detail}", None
+        failed = f"Commit failed: {st} {detail}"
+        return f"{paused}. {failed}" if paused else failed, None
     if not fetched:
         return f"{paused} (local commits only)" if paused else "ok", None
     _changed, st, detail = vault_sync.rebase_snapshot(root, fetched)

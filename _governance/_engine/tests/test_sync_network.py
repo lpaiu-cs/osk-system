@@ -664,6 +664,14 @@ def portable_paths():
             # Only the exchange stops: the edit has a restore point and nothing of the peer came in.
             assert git('show', 'HEAD:' + dirty.name) == dirty.read_text() == f'edited before {name}'
             assert git('ls-files').split('\n') == ['.gitignore', dirty.name] and not git('for-each-ref', 'refs/osk-sync/')
+        # A commit that fails for its own reason is told together with the pause.
+        lock = root / '.git/index.lock'
+        lock.touch()
+        dirty.write_bytes(b'has no restore point')
+        status = sync.once(root)
+        lock.unlink()
+        assert status.startswith('Remote sync paused') and name in status and 'Commit failed' in status, status
+        assert 'local commits only' not in status and sync.trouble(root) == status
         git('push', '-qf', 'origin', extra('cache/shared.txt') + ':main')
         git('update-ref', 'refs/remotes/origin/main', base)
         assert sync.once(root) == 'ok' and not sync.trouble(root)
