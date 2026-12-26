@@ -43,6 +43,35 @@ MAX_FILENAME_BYTES = 255
 _LINK_BREAKING_CHARS = "#]"
 
 
+def _reserved_device(name: str) -> bool:
+    return name.split(".", 1)[0].rstrip(" ").upper() in _WIN_RESERVED
+
+
+def portable_path_error(paths: set[str]) -> str | None:
+    """Check Git tree entries, including directory aliases and file/directory conflicts.
+
+    Ordinary Git filenames may contain link delimiters or start with a dot.
+    Never translate a literal POSIX backslash into a directory separator.
+    """
+    seen = {}
+    for path in sorted(paths):
+        parts = path.split("/")
+        for i, name in enumerate(parts, 1):
+            prefix = "/".join(parts[:i])
+            key = portable_name_key(prefix)
+            entry = (prefix, i < len(parts))
+            previous = seen.get(key)
+            if previous:
+                if previous != entry:
+                    return f"paths collide on another device ({previous[0]!r}, {path!r})"
+                continue
+            seen[key] = entry
+            if (_reserved_device(name) or name.endswith((".", " "))
+                    or any(c in _BAD_TITLE_CHARS or ord(c) < 32 for c in name)):
+                return f"Windows cannot use {path!r}"
+    return None
+
+
 def title_errors(title: str) -> list[str]:
     """제목이 동기화 대상 **모든** 기기에서 파일명이 될 수 있는가.
 
@@ -77,7 +106,7 @@ def title_errors(title: str) -> list[str]:
         errs.append("Titles cannot end with `.` or a space — Windows trims trailing dots and spaces")
     # Windows의 DOS 장치명 판정은 장치명 뒤의 **공백을 무시**하고 그다음 `.`을 본다
     # — `COM1 .foo`도 장치명으로 해석된다(실측: 그 이름은 git add가 실패한다).
-    if t.split(".", 1)[0].rstrip(" ").upper() in _WIN_RESERVED:
+    if _reserved_device(t):
         errs.append(f"Windows reserves this device name, so it cannot be used as a filename: {t}")
     n = len(f"{t}.md".encode("utf-8"))
     if n > MAX_FILENAME_BYTES:
@@ -86,6 +115,11 @@ def title_errors(title: str) -> list[str]:
             f"{MAX_FILENAME_BYTES} bytes). ext4 measures filename length in **bytes**, so Linux devices "
             "cannot create this file (each Hangul character takes 3 bytes)")
     return errs
+
+
+def nfc(text: str) -> str:
+    """Compare canonically equivalent text without folding case or changing stored paths."""
+    return unicodedata.normalize("NFC", text)
 
 
 def portable_name_key(name: str) -> str:
@@ -98,7 +132,7 @@ def portable_name_key(name: str) -> str:
 
     `contract.target_stem`은 링크 대상 해소용 키라서 여기 쓰지 않는다. 그쪽을
     접으면 Link가 대소문자를 무시하게 되는데, 그것은 다른 계약이다."""
-    return unicodedata.normalize("NFC", name).casefold()
+    return nfc(name).casefold()
 
 
 def _is_dir(entry: os.DirEntry) -> bool:

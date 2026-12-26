@@ -15,6 +15,7 @@ from pathlib import Path
 from . import (approvals, contract, distillation, distillation_store, graph, nodefile, placement, rechecks)
 from .core import posix_rel, resolve_in_root, sha256_bytes, sha256_file
 from .vault import Vault
+from .naming import nfc
 
 DEST_HUB_INLINE_CAP = 4000
 _BARE_BULLET_RE = re.compile(r"^([ \t]*)[-*+][ \t]+\[\[([^\]|\r\n#]+)\]\]\s*$")
@@ -33,14 +34,18 @@ def _matches_moved(vault: Vault, raw_target: str, moved_stems: set[str],
     if not base:
         return None
     if "/" not in base:
-        return base if base in moved_stems else None
+        if base in moved_stems:
+            return base
+        key = nfc(base)
+        return next((s for s in moved_stems if nfc(s) == key), None)
     p = resolve_in_root(vault, base)
     root_real = Path(os.path.realpath(vault.root))
     if p is None or Path(os.path.realpath(p)) == root_real:
         return None
     cands = [(Path(os.path.realpath(c)), c) for c in (p, p.with_name(p.name + ".md"))]
     for stem, (old_real, old_rel) in moved_paths.items():
-        if any(cr == old_real or (cr.is_relative_to(root_real) and posix_rel(cr, root_real) == old_rel)
+        if any((cr.parent == old_real.parent and nfc(cr.name) == nfc(old_real.name))
+               or (cr.is_relative_to(root_real) and posix_rel(cr, root_real) == old_rel)
                for cr, _ in cands):
             return stem
     return None
@@ -67,14 +72,15 @@ def plan_hub_links(srcs: set[Path], dest: Path, moved: set[str], idx) -> list[di
             n = idx.node(hub)
         except (OSError, ValueError):
             continue
-        gone = sorted({contract.target_stem(t) for t in n.wikilinks()} & moved)
+        linked = {nfc(contract.target_stem(t)) for t in n.wikilinks()}
+        gone = sorted(s for s in moved if nfc(s) in linked)
         if gone:
             out.append({"hub": hub.stem, "remove": gone})
     dhub = placement.hub_file(dest)
     if dhub:
         try:
-            have = {contract.target_stem(t) for t in idx.node(dhub).wikilinks()}
-            need = sorted(moved - have)
+            have = {nfc(contract.target_stem(t)) for t in idx.node(dhub).wikilinks()}
+            need = sorted(s for s in moved if nfc(s) not in have)
         except (OSError, ValueError):
             need = sorted(moved)
         if need:
@@ -307,8 +313,8 @@ def _dest_hub_entry(hub: Path, moved_stems: set[str], idx) -> dict | None:
         node = contract.parse_bytes(hub, raw_bytes)
     except (OSError, ValueError):
         return {"hub": hub.stem, "add": sorted(moved_stems)}
-    have = {contract.target_stem(t) for t in node.wikilinks()}
-    need = sorted(moved_stems - have)
+    have = {nfc(contract.target_stem(t)) for t in node.wikilinks()}
+    need = sorted(s for s in moved_stems if nfc(s) not in have)
     if not need:
         return None
     entry: dict = {"hub": hub.stem, "add": need, "hash": sha256_bytes(raw_bytes)}

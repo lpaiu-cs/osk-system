@@ -548,6 +548,95 @@ def untrack_ahead_remote():
           '(remote ahead, another device, remote symlink, setup during rebase, conflict)')
 
 
+def portable_paths():
+    """A path that would break another checkout never reaches add/rebase/push."""
+    import sync_daemon as sync
+    import vault_sync as vs
+    from osk import naming
+    for name in ('CON.md', 'nul.txt', 'com1 .md', 'LPT¹', 'bad:name', 'x*', 'end.', 'space ', 'a\\b', 'a\nb'):
+        assert naming.portable_path_error({f'notes/{name}/ok.md'}), name
+    for pair in ({'Dir/a', 'dir/b'}, {'a', 'a/b'}, {'ReadMe', 'README'}, {'É.md', 'E\u0301.md'},
+                 {'한.md', '\u1112\u1161\u11ab.md'}):
+        assert naming.portable_path_error(pair), pair
+    assert not naming.portable_path_error({'.gitignore', 'notes/#1].md', 'notes/한글.md'})
+
+    with tempfile.TemporaryDirectory() as td:
+        root, bare = Path(td) / 'local', Path(td) / 'remote.git'
+        root.mkdir()
+
+        def git(*args, at=root, data=None):
+            return subprocess.run(['git', '-C', str(at), *args], input=data, capture_output=True,
+                                  check=True, timeout=30).stdout.decode('utf-8').rstrip('\n')
+
+        git('init', '-q', '-b', 'main')
+        git('config', 'user.name', 'fixture')
+        git('config', 'user.email', 'fixture@example.invalid')
+        git('config', 'commit.gpgsign', 'false')
+        (root / '.gitignore').write_bytes(b'.osk/\n')
+        git('add', '-A')
+        git('commit', '-qm', 'base')
+        base = git('rev-parse', 'HEAD')
+        git('init', '-q', '--bare', '-b', 'main', str(bare))
+        git('remote', 'add', 'origin', str(bare))
+        git('push', '-qu', 'origin', 'main')
+        approve(root, bare)
+
+        def extra(name):
+            # Construct a real peer tree without ever opening a Windows device.
+            blob = git('rev-parse', base + ':.gitignore')
+            tree = git('mktree', '-z', data=(git('ls-tree', '-z', base)
+                                           + f'100644 blob {blob}\t{name}\0').encode())
+            return git('commit-tree', tree, '-p', base, '-m', 'external editor')
+
+        dirty = root / 'Readme.md'
+        dirty.write_bytes(b'local changes')
+        for name in ('bad:name.md', 'README.md'):
+            git('push', '-qf', 'origin', extra(name) + ':main')
+            if os.name == 'nt' and ':' in name:
+                # Positive control in a separate, disposable clone. The actual
+                # receiver below must never attempt this invalid checkout.
+                probe = Path(td) / 'probe'
+                git('clone', '-qn', str(bare), str(probe))
+                result = subprocess.run(['git', '-C', str(probe), 'checkout', 'main'],
+                                        capture_output=True, timeout=30)
+                assert result.returncode and name.encode() in result.stderr, result
+            # Simulate a different machine pushing (our tracking ref is still at base).
+            git('update-ref', 'refs/remotes/origin/main', base)
+            before = git('ls-files', '--stage')
+            status = sync.once(root)
+            assert status.startswith('Remote sync paused') and name in status, status
+            assert sync.trouble(root) == status
+            assert dirty.read_bytes() == b'local changes' and git('rev-parse', 'HEAD') == base
+            assert git('ls-files', '--stage') == before and not git('for-each-ref', 'refs/osk-sync/')
+        git('push', '-qf', 'origin', 'main')
+        assert sync.once(root) == 'ok' and not sync.trouble(root)
+        assert git('rev-parse', 'HEAD') == git('rev-parse', 'main', at=bare)
+
+        if os.name != 'nt':
+            original = git('rev-parse', 'main', at=bare)
+            bad = root / 'CON.md'
+            bad.write_bytes(b'keep this')
+            assert bad.name in sync.once(root) and not git('ls-files', bad.name)
+            git('add', bad.name)
+            git('commit', '-qm', 'external commit')
+            assert bad.name in sync.once(root) and bad.read_bytes() == b'keep this'
+            assert git('rev-parse', 'main', at=bare) == original
+            bad.rename(root / 'fixed.md')
+            assert sync.once(root) == 'ok'
+            assert git('show', 'main:fixed.md', at=bare) == 'keep this'
+
+        # The captured SHA matters even if the initial preflight saw a clean tree.
+        original = git('rev-parse', 'HEAD')
+        invalid = extra('bad:name.md')
+        with patch.object(vs, 'rebase_snapshot', return_value=(False, 'ok', '')) as rebase:
+            head = vs.head_commit
+            with patch.object(vs, 'head_commit', side_effect=lambda *a: invalid if rebase.called else head(*a)):
+                status = sync.once(root)
+        assert 'outgoing' in status and 'bad:name.md' in status, status
+        assert git('rev-parse', 'main', at=bare) == original
+    print('portable Git paths: PASS (incoming, independent edits, outgoing, repair)')
+
+
 def local_only():
     """No origin, or an origin that is the public canonical repository: the daemon commits and
     never fetches or pushes. A remote under another name is no remote to it (#254 review)."""
@@ -730,5 +819,6 @@ if __name__ == '__main__':
     keep_local()
     receiving_device()
     untrack_ahead_remote()
+    portable_paths()
     local_only()
     daemon_skip_ci_boundary()

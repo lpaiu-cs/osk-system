@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 
 from .core import ID_RE, resolve_in_root
+from .naming import nfc
 from . import contract, placement, raw, roots, signatures as _sig
 from .vault import Vault
 
@@ -177,6 +178,20 @@ def index_signature(vault: Vault, errors: list | None = None):
     return out, racy
 
 
+def link_paths(vault: Vault, target: str, candidates):
+    """A Unicode alias applies to a note filename only, never to its parent or an external path."""
+    p = resolve_in_root(vault, target)
+    if p is None:
+        return
+    for cand in (p, p.with_suffix(".md")):
+        if placement.is_md(cand.name):
+            matches = [q for q in candidates(cand.stem)
+                       if q.parent == cand.parent and q.suffix == cand.suffix]
+            if len(matches) == 1 and (cand == matches[0] or not cand.exists() or same_file(cand, matches[0])):
+                cand = matches[0]
+        yield cand
+
+
 class Index:
     """파일명(stem) → (경로, 소속). 참조 해석과 중심성의 기반.
 
@@ -224,7 +239,7 @@ class Index:
         self._id_tokens: dict[str, list[Path]] | None = None
         for p, k in self._entries:
             self.names[p.stem] = (p, k)
-            self._by_name.setdefault(p.stem, []).append((p, k))
+            self._by_name.setdefault(nfc(p.stem), []).append((p, k))
         # 비노드 파일(원자료·대장·raw)도 대상 해석용으로 등재. 구판은 여기서
         # **2,132개를 훑어 170개를 등재**하며(실 vault 1,811 노드 기준) 항목마다
         # `is_file()`을, 노드가 아닌 항목에는 `resolve()`까지 불렀다 — 순회
@@ -299,6 +314,7 @@ class Index:
         nodes: dict[str, tuple[Path, tuple]] = {}
         by_id: dict[str, tuple[Path, tuple]] = {}
         broken: dict[str, str] = {}
+        first: dict[str, Path] = {}
         dup: dict[str, list[str]] = {}
         dupid: dict[str, list[str]] = {}
         for p, k in self._entries:
@@ -307,10 +323,13 @@ class Index:
                 broken[p.stem] = (f"{broken[p.stem]}; {why}"
                                   if p.stem in broken else why)
                 continue
-            if p.stem in nodes:
-                dup.setdefault(p.stem, [
-                    str(nodes[p.stem][0].relative_to(self.vault.root))]).append(
+            # Lookup combines NFC/NFD names, but enumeration and reports retain real paths.
+            key = nfc(p.stem)
+            if key in first:
+                dup.setdefault(key, [str(first[key].relative_to(self.vault.root))]).append(
                     str(p.relative_to(self.vault.root)))
+            else:
+                first[key] = p
             nodes[p.stem] = (p, k)
             nid = self.parsed[p].id
             if nid:
@@ -429,7 +448,7 @@ class Index:
         것은 캐시가 아니라 **잠금 안에서 방금 지은** 색인이므로 그 자체가
         라이브 패스다. 같은 잠금 안에서 같은 디렉토리를 두 번 읽는 것은 순수
         중복이었다(실측: 25,000 노드에서 289 ms)."""
-        return [p for p, _k in self._by_name.get(name, [])]
+        return [p for p, _k in self._by_name.get(nfc(name), [])]
 
     def register_new(self, path: Path, kind: tuple) -> None:
         """방금 쓴 노드를 손에 든 색인에 등재한다 — 쓰기 **후** 상태를 봐야
@@ -437,25 +456,27 @@ class Index:
         오보하지 않게 한다. 이름 색인은 생성 시점의 스냅숏이라 그냥 두면 방금
         만든 이름이 없는 것으로 읽힌다."""
         self.names.setdefault(path.stem, (path, kind))
-        lst = self._by_name.setdefault(path.stem, [])
+        lst = self._by_name.setdefault(nfc(path.stem), [])
         if all(p != path for p, _k in lst):
             lst.append((path, kind))
 
     def _retarget_stems(self, src: Path, dst: Path, kind: tuple) -> None:
         old_stem, new_stem = src.stem, dst.stem
-        lst = self._by_name.get(old_stem, [])
+        key = nfc(old_stem)
+        lst = self._by_name.get(key, [])
         kept = [(p, k) for p, k in lst if p != src]
         if kept:
-            self._by_name[old_stem] = kept
+            self._by_name[key] = kept
         else:
-            self._by_name.pop(old_stem, None)
-        dst_lst = self._by_name.setdefault(new_stem, [])
+            self._by_name.pop(key, None)
+        dst_lst = self._by_name.setdefault(nfc(new_stem), [])
         if all(p != dst for p, _k in dst_lst):
             dst_lst.append((dst, kind))
         cur = self.names.get(old_stem)
         if cur is not None and cur[0] == src:
-            if kept:
-                self.names[old_stem] = kept[-1]
+            same_spelling = [row for row in kept if row[0].stem == old_stem]
+            if same_spelling:
+                self.names[old_stem] = same_spelling[-1]
             else:
                 self.names.pop(old_stem, None)
         self.names[new_stem] = (dst, kind)
@@ -494,8 +515,19 @@ class Index:
         """바이트에 `tokens` 중 하나라도 나오는 노드 파일 — **후보**일 뿐이다.
         참조인지는 부르는 쪽이 판독해서 가린다. 파일을 전부 열지만 YAML을
         풀지 않으므로 전수 판독(`parse_all`)보다 싸다."""
-        keys = [str(t).encode() for t in tokens if t]
-        return [p for p, data in self._node_bytes() if any(k in data for k in keys)]
+        keys = {nfc(str(t)) for t in tokens if t}
+        encoded = [t.encode() for t in keys]
+        # A copied title can even mix composed and decomposed syllables. Normalize
+        # only for candidate selection, never the content to rewrite or approve.
+        hits = []
+        for p, data in self._node_bytes():
+            if any(k in data for k in encoded):
+                hits.append(p)
+            elif not data.isascii():
+                text = nfc(data.decode("utf-8", errors="replace"))
+                if any(k in text for k in keys):
+                    hits.append(p)
+        return hits
 
     def _id_token_sets(self):
         """파일마다 바이트 속 id꼴 토큰. 디렉토리 판독의 (mtime, 크기)가 같으면
@@ -555,7 +587,7 @@ class Index:
     def lookup_name(self, name: str) -> tuple[list, list[str]]:
         """Read only this name's candidates; broken files are not name owners."""
         live, errors = [], []
-        for p, kind in self._by_name.get(name, []):
+        for p, kind in self._by_name.get(nfc(name), []):
             if self._readable(p):
                 live.append((p, kind))
             else:
@@ -571,8 +603,7 @@ class Index:
         if re.match(ID_RE, name):
             return None if name in self.dup_ids else self.by_id.get(name)
         if "/" in name:
-            p = resolve_in_root(self.vault, name)
-            for cand in ((p, p.with_suffix(".md")) if p is not None else ()):
+            for cand in link_paths(self.vault, name, self.candidates):
                 if cand.is_file():
                     return cand, placement.space_of(self.vault, cand)
             return None
@@ -615,10 +646,7 @@ class Index:
             hit = self.by_id.get(name)
             return ("node", hit[1]) if hit else ("dangling",)
         if "/" in name:
-            p = resolve_in_root(self.vault, name)
-            if p is None:
-                return ("dangling",)      # vault 밖 — 참조 대상이 아니다
-            for cand in (p, p.with_suffix(".md")):
+            for cand in link_paths(self.vault, name, self.candidates):
                 if cand.exists():
                     k = placement.space_of(self.vault, cand)
                     return (("node", k) if placement.is_node_home(k) else ("nonnode", k))

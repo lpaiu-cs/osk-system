@@ -177,6 +177,46 @@ def test_personal_flood_preserves_work_and_exact_title():
             assert len(engine.view_search("queue", 20)) == 13
 
 
+def test_equivalent_titles_and_terms():
+    from unicodedata import normalize
+    from osk import graph, search, search_lexical, topology, validate
+    from osk.vault import Vault
+
+    composed = "낙엽기록"
+    decomposed = normalize("NFD", composed)
+    for title, alias in ((composed, decomposed), (decomposed, composed)):
+        with tempfile.TemporaryDirectory() as d:
+            vault = Vault.open(d)
+            work = vault.root / vault.scope / "W1"
+            _write_node(work / "W1.md", "261120-1120-aaaa", f"[[{alias}]] [[Ref]]")
+            _write_node(work / "Ref.md", "261120-1121-aaaa", f"[[00_Scope/W1/{alias}]] " * 8)
+            _write_node(work / f"{title}.md", "261120-1122-aaaa", normalize("NFD", "가을산책"))
+            idx = graph.Index(vault)
+            actual = idx.by_id["261120-1122-aaaa"][0]
+            assert idx.locate(alias)[0] == actual
+            assert idx.locate(f"00_Scope/W1/{alias}.md")[0] == actual
+            assert idx.resolve(f"00_Scope/Other/{alias}") == ("dangling",)
+            assert topology.centrality(vault, idx)[1][actual.stem] == 1.0
+            assert not validate.cluster_overview_report(vault, idx)["00_Scope/W1"]["unreachable"]
+            db = vault.root / ".osk" / "search-lexical.sqlite3"
+            assert search.Searcher(vault)._lexical is not None
+            with closing(sqlite3.connect(db)) as conn:
+                # A sealed v4 cache contains pre-normalization terms and title keys.
+                conn.execute("UPDATE meta SET value='4' WHERE key='schema_version'")
+                conn.execute("UPDATE files SET stem_cf='stale'")
+                conn.commit()
+            persistent = search.Searcher(vault)
+            assert persistent._lexical is not None
+            with closing(sqlite3.connect(db)) as conn:
+                row = conn.execute("SELECT stem_cf, centrality_d FROM files WHERE node_id='261120-1122-aaaa'")
+                assert row.fetchone() == (composed, 1.0)
+            for engine in (persistent, _oracle_searcher(vault)):
+                for q in (title, alias, "가을산책"):
+                    hit = engine.work_search(q, 1)[0]
+                    assert hit["title"] == actual.stem and vault.root / hit["path"] == actual
+            _assert_parity(vault, [title, alias, "가을산책"], locals_list=(None,))
+
+
 def test_parity_and_incremental():
     from osk import contract, core, graph, search
     from osk.vault import Vault
@@ -1159,7 +1199,7 @@ def test_observation_section_excluded_from_bm25_vectors_and_v3_upgrade():
         assert "obsonlytoken" not in by_title["ObsNew"] and "핵심 정책 주장 본문." in by_title["ObsNew"]
         assert "legacyobstoken" in by_title["ObsLegacy"] and "구형 정책 주장 본문." in by_title["ObsLegacy"]
 
-        # Upgrade from sealed schema_version='3' (with stale observation tokens) auto-rebuilds to SCHEMA_VERSION='4'.
+        # Upgrade from sealed schema_version='3' (with stale observation tokens) rebuilds the current schema.
         past_ns = time.time_ns() - 60_000_000_000
         for p in w1.glob("*.md"):
             os.utime(p, ns=(past_ns, past_ns))
@@ -1176,13 +1216,14 @@ def test_observation_section_excluded_from_bm25_vectors_and_v3_upgrade():
         assert upgraded.work_search("stalev3obstoken", 5) == []
         assert upgraded.work_search("핵심 정책", 5)[0]["title"] == "ObsNew"
         with closing(sqlite3.connect(db_path)) as db:
-            assert db.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "4"
+            assert db.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == search_lexical.SCHEMA_VERSION
 
 
 if __name__ == "__main__":
     test_personal_records_and_review_profile()
     test_live_search_tracks_citations_without_node_edits()
     test_personal_flood_preserves_work_and_exact_title()
+    test_equivalent_titles_and_terms()
     test_parity_and_incremental()
     test_racy_same_size_overwrite()
     test_corrupt_recovery_busy_and_concurrency()

@@ -4,8 +4,6 @@
 중심성(`centrality`). 색인(`graph.Index`)으로 참조를 풀고, 근거 줄과 인용 기록과 재검토 기록을 함께 읽는다."""
 from __future__ import annotations
 from collections import Counter
-import re
-from .core import ID_RE
 from . import contract, evidence, graph, placement, provenance, raw, rechecks
 from .errors import WriteError
 from .vault import Vault
@@ -259,6 +257,5 @@ def _score_key(idx: "graph.Index", t: str) -> str:
     대상 표기를 그 노드의 stem으로 접는다 — id형은 by_id로, 경로형·stem형은
     마지막 요소 stem으로. 경로형(`[[00_Scope/X/design]]`)을 raw 문자열로 키잡으면
     참조된 노드가 유입 중심성을 통째로 놓친다."""
-    if re.match(ID_RE, t) and t in idx.by_id:
-        return idx.by_id[t][0].stem
-    return contract.target_stem(t)
+    found = idx.locate(t)
+    return found[0].stem if found else contract.target_stem(t)

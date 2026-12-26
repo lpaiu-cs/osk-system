@@ -7,14 +7,13 @@ import hashlib
 import json
 import os
 import re
-import unicodedata
 from pathlib import Path
 from .core import (ID_RE, local_lock_path, now_kst, posix_rel, resolve_in_root,
                    sha256_bytes, sha256_file)
 from . import (approvals, cluster_gate, contract, distillation, distillation_store, evidence, graph,
                hub_wiring, node_checks, nodefile, organization, provenance, rechecks, scope_memory, placement)
 from .errors import WriteError
-from .naming import Listing, name_collision, portable_name_key, title_errors
+from .naming import Listing, name_collision, nfc, portable_name_key, title_errors
 from .vault import Vault
 
 
@@ -99,7 +98,7 @@ def _move_topology(vault: Vault, plans, stale, idx) -> list[str]:
         return []                     # 소속이 그대로면 판정도 그대로다
     new_kind = {}
     for src, n in moved.items():
-        new_kind[src.stem] = after[src]
+        new_kind[nfc(src.stem)] = after[src]
         if n.id:
             new_kind[n.id] = after[src]
 
@@ -113,11 +112,11 @@ def _move_topology(vault: Vault, plans, stale, idx) -> list[str]:
             # 경로형은 옛 자리를 가리킨다 — 이동 뒤에는 끊긴 참조(경고)다.
             # 옛 소속으로 판정하면 함께 옮기는 두 노드 사이의 경로형 Link가
             # scope 간 위반으로 오판돼 이동이 거부됐다.
-            p = resolve_in_root(vault, name)
-            return ("dangling",) if p is not None and {p, p.with_suffix(".md")} & gone else r
-        return ("node", new_kind[name]) if name in new_kind else r
+            return ("dangling",) if gone.intersection(graph.link_paths(vault, name, idx.candidates)) else r
+        key = nfc(name)
+        return ("node", new_kind[key]) if key in new_kind else r
 
-    hub_keep = {h["hub"]: set(h["remove"]) for h in stale if "remove" in h}
+    hub_keep = {h["hub"]: {nfc(s) for s in h["remove"]} for h in stale if "remove" in h}
     out = []
     for p in dict.fromkeys([*moved, *idx.mentioning(new_kind)]):
         if not idx._readable(p):
@@ -129,7 +128,7 @@ def _move_topology(vault: Vault, plans, stale, idx) -> list[str]:
         refs += [(t, None) for t in n.wikilinks()]
         refs += [(t, rechecks.EVIDENCE) for t in evidence.coordinates(n.body)]
         for t, pred in refs:
-            if pred is None and contract.target_stem(t) in hub_keep.get(p.stem, ()):
+            if pred is None and nfc(contract.target_stem(t)) in hub_keep.get(p.stem, ()):
                 continue
             errs = node_checks.topology_of(vault, idx, k1, n, t, pred, resolve=resolve_after)
             if errs and not node_checks.topology_of(vault, idx, k0, n, t, pred):
@@ -438,11 +437,9 @@ def _plan_cluster_backlinks(vault: Vault, idx, src: Path, old_real: Path, sdir: 
                             target_dir: Path, new_hub: Path, dup_stem_remaining: bool,
                             extra_rules: list[tuple] = ()) -> tuple[list[dict], list[dict]]:
     old_stem, old_rel = src.stem, posix_rel(src, vault.root)
-    tokens = list(dict.fromkeys((old_stem, unicodedata.normalize("NFC", old_stem),
-                                 unicodedata.normalize("NFD", old_stem))))
     direct_hub = placement.hub_file(sdir.parent) if dup_stem_remaining else None
     planned, unrewritten = [], []
-    for p in idx.mentioning(tokens):
+    for p in idx.mentioning([old_stem]):
         if graph.same_file(p, src) or graph.same_file(p, new_hub):
             continue
         path_only = dup_stem_remaining and not (direct_hub is not None and graph.same_file(p, direct_hub))
@@ -688,8 +685,8 @@ def _references_to(vault: Vault, path: Path, idx) -> tuple[list[Path], list[str]
         if hub_wiring.references_to(n, path, idx):
             inbound.append(p)
     memory = sorted(f.stem for f in scope_memory.sm_dir(vault).glob("*.md")
-                    if any(k in f.read_text(encoding="utf-8", errors="replace")
-                           for k in (name, nid)))
+                    if any(k in nfc(f.read_text(encoding="utf-8", errors="replace"))
+                           for k in (nfc(name), nid)))
     return sorted(inbound, key=lambda p: p.stem), memory
 
 
@@ -1097,12 +1094,10 @@ def _plan_one_backlink(vault: Vault, p: Path, old_stem: str, old_real: Path, old
 def _plan_backlinks(vault: Vault, idx, old_path: Path, old_real: Path, dst: Path,
                     dup_stem_remaining: bool) -> tuple[list[dict], list[dict]]:
     old_stem, old_rel = old_path.stem, posix_rel(old_path, vault.root)
-    tokens = list(dict.fromkeys((old_stem, unicodedata.normalize("NFC", old_stem),
-                                 unicodedata.normalize("NFD", old_stem))))
     direct_hub = (placement.hub_file(old_path.parent)
                   if dup_stem_remaining and not (old_path.parent / old_stem).is_dir() else None)
     planned, unrewritten = [], []
-    for p in idx.mentioning(tokens):
+    for p in idx.mentioning([old_stem]):
         if graph.same_file(p, old_path) or graph.same_file(p, dst):
             continue
         path_only = dup_stem_remaining and not (direct_hub is not None and graph.same_file(p, direct_hub))
@@ -1205,10 +1200,8 @@ def _scan_uncovered_backlinks(vault: Vault, idx, plan: dict, dst: Path, already:
     dup_rem = bool(plan.get("dup_stem_remaining"))
     direct_hub = _direct_hub_for_plan(vault, plan, dst)
     extra_rules = _rules_from_dicts(plan.get("child_path_rules"))
-    tokens = list(dict.fromkeys((old_stem, unicodedata.normalize("NFC", old_stem),
-                                 unicodedata.normalize("NFD", old_stem))))
     dst_regions = set(approvals.containing_regions(vault, dst))
-    for p in idx.mentioning(tokens):
+    for p in idx.mentioning([old_stem]):
         rel = posix_rel(p, vault.root)
         if rel in already or graph.same_file(p, dst):
             continue
@@ -1537,8 +1530,8 @@ def _recover_rename_journal(vault: Vault, idx, old_title: str, new_title: str | 
     _clear_rename_journal(vault)
     nid = active.get("node_id", "")
     same_req = (not for_cluster
-                and old_title in (active.get("old_stem"), nid, active.get("new_stem"))
-                and new_title == active.get("new_stem"))
+                and nfc(old_title) in (nfc(active["old_stem"]), nid, nfc(active["new_stem"]))
+                and new_title == nfc(active["new_stem"]))
     if not same_req:
         return None, graph.Index(vault)
     node = contract.parse(new_p)
@@ -1560,11 +1553,13 @@ def rename_node(vault: Vault, old_title: str, new_title: str, *,
         nodefile.require_complete(idx)
         if _pre_check:
             _pre_check(idx, [old_title])
+        if isinstance(new_title, str):
+            new_title = nfc(new_title)
         resumed, idx = _recover_rename_journal(vault, idx, old_title, new_title, _seen)
         if resumed is not None:
             return resumed
         path, n, dup_stem_remaining = _locate_for_rename(vault, old_title, idx)
-        if new_title == path.stem:
+        if new_title == nfc(path.stem):
             return {"ok": True, "no_change": True, "name": path.stem, "id": n.id,
                     "path": posix_rel(path, vault.root), "new_hash": sha256_file(path),
                     "dangling": node_checks.dangling_of(vault, path, n.meta, n.body, idx)}

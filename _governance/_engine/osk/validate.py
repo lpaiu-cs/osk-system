@@ -675,7 +675,10 @@ def _outgoing_refs(idx: "graph.Index", stem: str, members: set) -> set:
     near = set()
     for t in set(n.wikilinks()):
         base = t.rsplit("/", 1)[-1].strip()
-        near.add(base[:-3] if base.endswith(".md") else base)
+        title = base[:-3] if base.endswith(".md") else base
+        live, _ = idx.lookup_name(title)
+        if len(live) == 1:
+            near.add(live[0][0].stem)
     near.discard(stem)
     return near & members
 

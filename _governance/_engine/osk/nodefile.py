@@ -11,6 +11,7 @@ from pathlib import Path
 from .core import ID_RE, posix_rel, resolve_in_root, atomic_write, atomic_create, mutation_lock
 from . import contract, graph, placement, provenance, roots
 from .errors import WriteError
+from .naming import nfc
 from .prose import norm_body, norm_newlines
 from .vault import Vault
 
@@ -281,7 +282,7 @@ def _matches_old_target(vault: Vault, target_base: str, old_stem: str, old_real:
     t = target_base.strip()
     if not t or re.match(r"^https?://", t) or placement.is_record_ref(t) or roots.split(t):
         return False
-    if not path_only and t == old_stem:
+    if not path_only and nfc(t) == nfc(old_stem):
         return True
     if "/" not in t:
         return False
@@ -291,7 +292,9 @@ def _matches_old_target(vault: Vault, target_base: str, old_stem: str, old_real:
         return False
     for cand in (p, p.with_name(p.name + ".md")):
         cand_real = Path(os.path.realpath(cand))
-        if cand_real == old_real or (cand_real.is_relative_to(root_real) and posix_rel(cand_real, root_real) == old_rel):
+        if (cand_real == old_real
+                or (cand_real.is_relative_to(root_real) and posix_rel(cand_real, root_real) == old_rel)
+                or (not path_only and cand_real.parent == old_real.parent and nfc(cand_real.name) == nfc(old_real.name))):
             return True
     return False
 
@@ -365,15 +368,15 @@ def has_plain_stem_ref(node: contract.Node, body_raw: str, old_stem: str) -> boo
     parts = contract.split_code(body_raw)
     for i in range(0, len(parts), 2):
         for m in _WIKILINK_RE.finditer(parts[i]):
-            if m.group(2).partition("#")[0].strip() == old_stem:
+            if nfc(m.group(2).partition("#")[0].strip()) == nfc(old_stem):
                 return True
     for pred in contract.PREDICATES:
         for entry in contract.stored_edges(node.meta.get(pred)):
             if "[[" in entry:
-                if any(m.group(2).partition("#")[0].strip() == old_stem
+                if any(nfc(m.group(2).partition("#")[0].strip()) == nfc(old_stem)
                        for m in _WIKILINK_RE.finditer(entry)):
                     return True
-            elif entry.strip().partition("#")[0].strip() == old_stem:
+            elif nfc(entry.strip().partition("#")[0].strip()) == nfc(old_stem):
                 return True
     return False
 
