@@ -13,7 +13,7 @@ from pathlib import Path
 import subprocess
 import time
 
-from . import conversation_capture, conversation_state, core, growth, transcripts, worker_usage
+from . import conversation_capture, conversation_state, core, growth, integration, transcripts, worker_usage
 from ._portalock import lock_exclusive, unlock
 from .vault import Vault
 
@@ -86,10 +86,10 @@ def _pick(vault: Vault, states: list[dict], source: dict, delays: dict, now: flo
                 or s.get("excluded") or s["capture_error"] or s["capture_pending"]):
             continue
         priority = _priority(s)
-        refs = conversation_state.pending_refs(s)
-        if priority is None or not refs:
+        first = integration.recovery_first_ref(s)
+        if priority is None or not first:
             continue
-        key = core.sha256_bytes(json.dumps([host, sid, refs[0]]).encode())
+        key = core.sha256_bytes(json.dumps([host, sid, first]).encode())
         if delays.get(key, {}).get("until", 0) > now:
             continue
         try:
@@ -101,7 +101,7 @@ def _pick(vault: Vault, states: list[dict], source: dict, delays: dict, now: flo
                 when = transcripts.changed_at(path, host, sid)
         except (OSError, ValueError):
             continue  # This transcript moved or became unreadable during selection.
-        target = {"harness": host, "conversation_id": sid, "first": refs[0], "key": key}
+        target = {"harness": host, "conversation_id": sid, "first": first, "key": key}
         choices.append(((priority, when, key), target))
     return min(choices, key=lambda pair: pair[0])[1] if choices else None
 

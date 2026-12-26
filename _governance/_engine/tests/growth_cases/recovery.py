@@ -102,6 +102,34 @@ class RecoveryCases:
             assert not growth_ledger.ledger_records(VAULT)
         """)
 
+    def test_recovery_follows_reopened_ranges_even_after_a_deferred_split(self):
+        self.recovery_case("""
+            from osk import conversation_review
+            sid = 'repair'
+            chat(sid, 17, reviewed_count=17)
+            # IDs sort u10 before u2. After a split either child token can sort first.
+            for indices in (range(2,17), [2,10]):
+                with cursors.state_lock(VAULT, 'claude', sid) as p:
+                    s = cursor(sid)
+                    turns = [s['rounds'][i] for i in indices]
+                    capture._reopen_resumed(s, turns, set())
+                    cursors.save_state(p, s)
+                if len(turns) > 9:
+                    first = integration.prompt(VAULT, 'claude', sid, max_rounds=9, include_organization=False)
+                    assert len(first['pending_refs']) == 9
+                    conversation_review.acknowledge(VAULT, 'claude', sid, first['through'], 'deferred', 'Try again.')
+                remaining = {t['ref'] for t in turns}
+                while remaining:
+                    target = pick()
+                    job = integration.recovery_job(VAULT, target, 9)
+                    assert job and job['pending_refs'][0] == target['first'], target
+                    reviewed = set(job['pending_refs'])
+                    assert 0 < len(reviewed) <= 9 and reviewed <= remaining
+                    conversation_review.acknowledge(VAULT, 'claude', sid, job['through'], 'no_value', 'Checked.')
+                    remaining -= reviewed
+                assert not pick()
+        """)
+
     def test_recovery_short_chats_need_a_quiet_day_and_preflight(self):
         self.recovery_case("""
             chat('other', reviews=[{'outcome':'no_value','at':core.now_iso()}])

@@ -364,6 +364,18 @@ def _prepare_catchup_state(vault: Vault, s: dict, copies: dict,
     return s, closed
 
 
+def _first_repair(s: dict, tokens) -> str:
+    return min(tokens, key=lambda t: (s["snapshots"][t]["count"], t))
+
+
+def recovery_first_ref(s: dict) -> str | None:
+    """Follow the review's repair order without splitting a snapshot during nomination."""
+    refs, repairs, _ = conversation_state.review_backlog(s)
+    if repairs:
+        refs = repairs[_first_repair(s, repairs)]["refs"]
+    return refs[0] if refs else None
+
+
 def recovery_job(vault: Vault, target: dict, max_rounds: int) -> dict | None:
     """Revalidate just the nominated conversation under the shared growth lock.
 
@@ -376,7 +388,7 @@ def recovery_job(vault: Vault, target: dict, max_rounds: int) -> dict | None:
     def current():
         s = conversation_state.load_state(vault, p, harness, sid)
         if (s.get("excluded") or s["capture_error"] or s["capture_pending"] or not s.get("session")
-                or conversation_state.pending_refs(s)[:1] != [target["first"]]):
+                or recovery_first_ref(s) != target["first"]):
             return None
         return s
 
@@ -454,7 +466,7 @@ def catchup(vault: Vault, limit: int = 20, *, max_rounds: int = conversation_sta
 def _select_repair(s: dict, st: dict, max_rounds: int, tokens: list | None = None) -> None:
     """정정으로 다시 열린 검토 가운데 가장 이른 것을 이번 범위로 삼는다."""
     pool = s["repair_pending"] if tokens is None else tokens
-    token = min(pool, key=lambda t: (s["snapshots"][t]["count"], t))
+    token = _first_repair(s, pool)
     repair = s["repair_pending"][token]
     if len(repair["refs"]) > max_rounds:
         # Split the obligation itself, not just its displayed refs. Each
