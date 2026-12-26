@@ -1,7 +1,7 @@
 """Run with python tests/test_growth.py; every check owns a subprocess mini-vault.
 
-These cases read what the engine decides from nodes, ledgers and queues, which no system changes, so CI runs them on
-Ubuntu only. Cases that launch, stop or lock out a worker belong in test_growth_workers.py, which every system runs."""
+What the engine decides from nodes, ledgers and queues is the same on every system, so CI runs these cases on Ubuntu
+only. Cases that launch, stop or lock out a worker belong in test_growth_workers.py, which every system runs."""
 import unittest
 
 from growth_cases.support import BOOT, ENGINE, MiniVaultCase  # noqa: F401 — other suites take the fixture from here
