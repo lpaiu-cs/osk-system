@@ -1,7 +1,7 @@
 ---
 id: 260802-114u-m5lm
 created: 2026-08-02 13:22 (KST)
-updated: 2026-12-24 00:56 (KST)
+updated: 2026-12-26 08:09 (KST)
 author: user
 drafter: opus-5.6
 summary: "헌법이 맡긴 운영 규칙 — 노드 계약, 비노드, 군집 조직, 율령, 위임 운영, 보호영역, 사건부"
@@ -184,7 +184,9 @@ derived-from: ["[[2026-07-28-space-structure-deliberation-record]]", "[[2026-12-
    에이전트의 추론은 주기 처리에서 증류한다. 사용자가 직접 남기거나
    위임하여 작성한 기록은 그대로 두고, 해석은 그 기록을 근거로 삼는
    지식에 적는다. Person Space의 노드는 그 근거인 노드나 비노드를
-   참조한다(헌법 제8조 5·6항).
+   참조한다(헌법 제8조 5·6항). 사용자상 검토는 사용자가 읽고 자신을 알아볼
+   수 있는 종합 사용자상 한 편을 함께 가꾼다. 이 글은 사용자에 대한 여러
+   해석을 담으며, 다른 글의 근거로 쓰지 않는다.
 6. **작업 일지와 결정 기록** — 작업 일지는 세션에서 증류한 요약 노드를
    정본으로 삼고, 타임라인은 그 요약을 배열한 파생 뷰로 둔다. 결정 기록에는
    사용자가 무엇을 왜 선택했는지 즉시 남긴다. 결정 패턴을 따로 수집하는
@@ -217,9 +219,30 @@ derived-from: ["[[2026-07-28-space-structure-deliberation-record]]", "[[2026-12-
       주기 검토에서는 여러 경험을 종합하여 사용자가 어떤 상황에서 어떻게
       행동하고 무엇을 바랄지 헤아린다. 새 관측에 비추어 기존 해석도 다시
       살핀다. 글을 정리할 때에는 해석을 간결하게 다듬고 독립된 해석은 나눈다.
+      종합 사용자상(§4 5항)은 예외다.
     - **금지** — 사용자가 제외한 대화·주제는 수집하거나 추론에 쓰지 않는다.
-      다른 facet의 기록을 일괄 수집하지 않는다.
     - **등기** — 위임 없음.
+
+    **Default statute for profile reviews (English)**
+
+    > Observe the user in detail. Explore interpretations freely.
+    > Keep what you learn concise. One interpretation per note.
+
+    - **Purpose** — Keep observations about the user's experiences and choices
+      together with what they suggest in one part of Person. Organize notes
+      within it by subject (§3(7)).
+    - **Duties** — When reviewing a conversation, consider both what you learned
+      about the work and what you learned about the user. Keep even a single
+      experience if it could help you understand the user alongside other
+      observations (Constitution, Article 9(3)). In periodic reviews, draw on
+      several experiences to consider how the user might act and what they
+      might want in different situations. Revisit earlier interpretations in
+      light of new observations. When organizing notes, keep interpretations
+      concise and separate independent ones. The overall profile (§4(5)) is
+      the exception.
+    - **Exclusions** — Do not collect conversations or topics the user has
+      excluded or use them to draw inferences.
+    - **Delegation** — None.
 
 ## §5 위임 운영
 

@@ -730,6 +730,7 @@ def _outgoing_refs(idx: "graph.Index", stem: str, members: set) -> set:
 #   8000 유지(2026-12-02): 13번째 도구 `rename_node`(#442, Mechanism §6-2 7항 개정).
 #     `mcp_server._compress_nullable`이 단순 스칼라 nullable `{"anyOf":[{"type":"<T>"},{"type":"null"}]}`을
 #     표준 단축형 `{"type":["<T>","null"]}`으로 접어(-483) 8000 예산 안에 수용했다(실측 7987).
+#   8000 유지(2026-12-25): 14번째 도구 `delete_node`(Mechanism §6-2 7항 개정).
 SCHEMA_BUDGET = 8000
 
 # 마지막 표면 린트의 상주 비용 분해 — surface_lint가 채우고 run이 보고에 싣는다.

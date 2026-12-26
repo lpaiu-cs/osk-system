@@ -41,7 +41,7 @@
 | 사용 환경 | OSK가 대화를 자동으로 추적하나요? |
 |---|---|
 | Antigravity, Claude Code(CLI·데스크톱 Code 탭), 대화형 Codex CLI, Kiro IDE, OpenCode 2 | 각 앱에서 훅을 설정하고 확인하면 추적합니다. |
-| Codex Desktop | 추적합니다. 대화가 끝난 뒤 검토하려면 정기 실행을 별도로 설정해야 합니다. |
+| Codex Desktop | 훅을 연결하면 대화를 추적하고 기본으로 검토합니다. |
 | Gemini 웹·모바일 앱과 Gemini Tasks, ChatGPT 웹·모바일 앱, Claude 일반 채팅 | 자동 추적을 지원하지 않습니다. |
 | MCP 도구만 연결한 앱 | 직접 요청한 검색·저장은 가능하지만 대화를 자동으로 추적하지 않습니다. |
 
@@ -51,7 +51,7 @@
 https://raw.githubusercontent.com/lpaiu-cs/osk-system/main/public-docs/INSTALL-AGENT.md 를 읽고 이 기기에 osk-system을 설치해 줘. Git 설정은 해당 폴더에서만 바꾸고 동기화는 내가 요청할 때만 켜 줘.
 ```
 
-직접 설치하려면 [공식 v7.1.1 설치용 ZIP](https://github.com/lpaiu-cs/osk-system/releases/download/v7.1.1/osk-system-v7.1.1.zip)을 받아 [1단계](public-docs/GETTING-STARTED.ko.md#1단계-vault-만들기)를 따르세요. GitHub의 **Code → Download ZIP**은 개발용 소스 묶음입니다.
+직접 설치하려면 [공식 v7.2.0 설치용 ZIP](https://github.com/lpaiu-cs/osk-system/releases/download/v7.2.0/osk-system-v7.2.0.zip)을 받아 [1단계](public-docs/GETTING-STARTED.ko.md#1단계-vault-만들기)를 따르세요. GitHub의 **Code → Download ZIP**은 개발용 소스 묶음입니다.
 
 **3. 첫 작업 폴더를 여세요.** 새 대화에 **osk 활성화 확인**을 첫 메시지로 보내세요. 답변이 끝나면 **“OSK 지금 잘 돼?”**라고 물어보세요. 에이전트가 [연결을 확인](public-docs/INSTALL-AGENT.md#8-check-the-connection)합니다. [30초 자가 점검](public-docs/GETTING-STARTED.ko.md#30초-자가-점검)
 
@@ -171,11 +171,11 @@ derived-from: "[[주문 데이터 백업 시간]]"
 | 사용 환경 | 등급 | 대화 검토 방식 |
 |---|---|---|
 | Claude Code (CLI · 데스크톱 Code 탭) | **A** | 구독 로그인 등 실행 조건을 충족하면 최종 답변 9회마다 부모 KV 캐시를 승계하는 백그라운드 fork로 검토한다. |
-| 대화형 Codex CLI (`codex-cli`) | **A** | 같은 주기에 `codex exec fork`로 백그라운드에서 검토한다. 후속 질문을 한 번 보내려고 fork의 세션을 남기므로 부모 KV 캐시를 이어받지 못할 수 있다([#588](https://github.com/lpaiu-cs/osk-system/issues/588)). |
+| 대화형 Codex CLI (`codex-cli`) | **A** | 임시 사본을 열어 9회마다 검토하고 같은 사본에서 후속 질문을 처리한다. |
 | Antigravity | **B** | `agy`를 쓸 수 있으면 같은 주기에 부모 KV 캐시를 승계하지 않는 독립된 새 세션에서 검토한다. |
 | Kiro | **B** | 백그라운드 fork가 없다. 현재 대화에서 사용자 입력 9회째에 검토를 요청하고, 미검토분이 남으면 15회째에 다시 알린다. |
 | OpenCode 2 | **B** | Kiro처럼 현재 대화에서 검토를 요청한다. 설치하면 훅을 부르는 플러그인을 더한다. OpenCode 1은 지원하지 않는다. |
-| Codex Desktop (`codex-desktop`) | **C** | 앱 전용 도구 접두부(`codex_app`) 차이로 CLI fork의 부모 KV 캐시 승계가 불가능해(`DESKTOP_OFF`) 백그라운드 fork와 세션 내 검토를 모두 끈다. 별도로 정기 실행을 설정하면 대화가 끝난 뒤 검토한다. |
+| Codex Desktop (`codex-desktop`) | **A** | 같은 대화에서 최종 답변 9회마다 백그라운드 검토를 시작한다. 캐시 적중률은 비용 감시에만 쓰며 미스가 나도 검토를 마친다. |
 
 Claude Code, 대화형 Codex CLI, Antigravity에서 백그라운드 실행 조건이 맞지 않으면 Kiro와 OpenCode처럼 현재 대화에서 검토를 요청한다. 대화 검토를 명시적으로 끈 경우에는 두 방식 모두 동작하지 않는다.
 

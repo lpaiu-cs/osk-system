@@ -283,7 +283,7 @@ class WorkerCases:
             from unittest.mock import patch
             from osk import conversation_capture, conversation_review, integration, worker_preflight
 
-            install_v7()
+            stop_profile()
             home = VAULT.root / 'claude-home'
             os.environ['CLAUDE_CONFIG_DIR'] = str(home)
             folder = home / 'projects' / 'project'

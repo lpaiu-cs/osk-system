@@ -1,6 +1,7 @@
 """Persistent lexical BM25 index (#454) parity, incremental sync, racy-mtime, and recovery tests."""
 from __future__ import annotations
 
+import private_tmp  # noqa: F401 — 다른 것보다 먼저: 임시 자리를 옮긴다
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import datetime, timedelta
@@ -140,7 +141,7 @@ def test_live_search_tracks_citations_without_node_edits():
 
     with tempfile.TemporaryDirectory() as d:
         vault = Vault.open(d)
-        folder = vault.root / vault.person / person_review.PROFILE
+        folder = vault.root / vault.person / "사용자상"
         nid = "261120-0102-aaaa"
         _write_node(folder / "사용자상-law.md", "261120-0101-aaaa", person_review.DECLARATION, "rules")
         _write_node(folder / "Walk.md", nid, "Walk to the station.", "nearstation", derived=["Trip"])

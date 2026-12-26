@@ -59,7 +59,7 @@ def _row(app: str, host: dict, current: str | None) -> dict:
     required = None if status == "connected" else status
     recommended = None
     adapter = harness.get(host["harness"])
-    if adapter.fork and app not in ("codex", "codex-desktop"):
+    if adapter.fork and app != "codex":
         issue = host.get("fork_issue")
         if issue:
             if not required:

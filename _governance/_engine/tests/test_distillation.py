@@ -4,6 +4,8 @@ Faults are injected at disk-write boundaries; these are implementation tests,
 not model-behavior or semantic-quality evaluations.
 """
 from __future__ import annotations
+import private_tmp  # noqa: F401 — 다른 것보다 먼저: 임시 자리를 옮긴다
+from concurrent.futures import ThreadPoolExecutor
 import os
 import re
 from pathlib import Path
@@ -16,14 +18,24 @@ from unittest import mock
 ENGINE = Path(__file__).resolve().parent.parent
 
 
+CASES = ("Recovery", "Step1ProvenanceFoundation", "Step2aProofAndCoveredCore", "Step2bSwitchAndPublicCovered")
+
+
+def _run(case):
+    return subprocess.run([sys.executable, "-B", str(Path(__file__).resolve()), "--child", case],
+                          capture_output=True, text=True, timeout=240 if os.name == "nt" else 120,
+                          stdin=subprocess.DEVNULL)
+
+
 def test_distillation():
-    result = subprocess.run([sys.executable, "-B", str(Path(__file__).resolve()), "--child"],
-                            capture_output=True, text=True, timeout=240 if os.name == "nt" else 120,
-                            stdin=subprocess.DEVNULL)
-    assert result.returncode == 0, result.stdout + result.stderr
+    """묶음마다 제 저장소에서 나란히 돈다. 한 저장소에 이어 돌리면 노드가 쌓여 뒤로 갈수록 느리다."""
+    with ThreadPoolExecutor(len(CASES)) as pool:        # 하나가 실패해도 나머지 자식이 끝난 뒤에 나온다
+        runs = list(pool.map(_run, CASES))
+    failed = [run.stdout + run.stderr for run in runs if run.returncode]
+    assert not failed, "\n".join(failed)
 
 
-def _child():
+def _child(only):
     with tempfile.TemporaryDirectory(prefix="osk-distillation-test-") as folder:
         os.environ["OSK_VAULT_ROOT"] = folder
         sys.path.insert(0, str(ENGINE))
@@ -2945,6 +2957,34 @@ def _child():
                                     for e in found["errors"]), found)
                 self.assertEqual(spy_rows.call_count, 1)
 
+            def test_moved_target_is_not_an_unwritten_job(self):
+                from osk import graph, node_moves
+                write.create_node(VAULT, "MovedTargetHub", "하위 허브", "- [[W1]]",
+                                  "fable-5", space="00_Scope/W1/MovedTargetHub")
+                src = write.create_node(VAULT, "MovedTargetSource", "출처", "처음 출처 본문.",
+                                        "fable-5", space="00_Scope/W1")
+                done = D.create_node(
+                    VAULT, {"key": "moved-target", "sources": [src["id"]], "hub": "W1"},
+                    title="MovedTarget", summary="증류", body="출처에서 증류한 문단.",
+                    drafter="fable-5", space="00_Scope/W1")
+                self.assertEqual(done["distillation"]["status"], "complete", done)
+                old_p = VAULT.root / done["path"]
+                old_bytes = old_p.read_bytes()
+                moved = node_moves.move_nodes(VAULT, [done["id"]], "00_Scope/W1/MovedTargetHub")
+                self.assertTrue(moved["ok"], moved)
+                self.assertFalse(old_p.exists())
+                write.update_node(VAULT, src["id"], old_text="처음 출처 본문.", new_text="나중에 고친 출처 본문.")
+
+                # 증류가 끝난 뒤 노드가 옮겨지고 출처가 바뀌었다 — 옛 경로가 비었어도 미완료가 아니다
+                for nid in (done["id"], src["id"]):
+                    self.assertEqual(D.pending_for_node(VAULT, nid, graph.Index(VAULT)), [])
+
+                # 대상이 어디에도 없으면 여전히 쓰기를 기다리는 작업이다
+                new_p = graph.Index(VAULT).by_id[done["id"]][0]
+                new_p.unlink()
+                self.assertTrue(D.pending_for_node(VAULT, src["id"], graph.Index(VAULT)))
+                new_p.write_bytes(old_bytes)
+
             def test_step2b_round2_prose_covered_repair_heading_and_dedup_guards(self):
                 from osk import (distillation_store as ds, evidence_migration as em,
                                  evidence_repair as er, graph, prose)
@@ -3127,17 +3167,14 @@ def _child():
                                               "반례 38번 기반 상충 정책 심의 상정")
                 self.assertTrue(cand["ok"], cand)
 
-        suite = unittest.TestSuite([
-            unittest.defaultTestLoader.loadTestsFromTestCase(Recovery),
-            unittest.defaultTestLoader.loadTestsFromTestCase(Step1ProvenanceFoundation),
-            unittest.defaultTestLoader.loadTestsFromTestCase(Step2aProofAndCoveredCore),
-            unittest.defaultTestLoader.loadTestsFromTestCase(Step2bSwitchAndPublicCovered),
-        ])
-        result = unittest.TextTestRunner(verbosity=2).run(suite)
+        cases = {case.__name__: case for case in
+                 (Recovery, Step1ProvenanceFoundation, Step2aProofAndCoveredCore, Step2bSwitchAndPublicCovered)}
+        assert set(cases) == set(CASES)
+        result = unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromTestCase(cases[only]))
         return result.wasSuccessful()
 
 
 if __name__ == "__main__":
     if "--child" in sys.argv:
-        raise SystemExit(0 if _child() else 1)
+        raise SystemExit(0 if _child(sys.argv[-1]) else 1)
     test_distillation()

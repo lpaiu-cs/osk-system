@@ -1,4 +1,5 @@
 """#525 — 기존 이행·수리 장부의 미리 보기, 이동 기록과 보류를 임시 저장소에서 검증한다."""
+import private_tmp  # noqa: F401 — 다른 것보다 먼저: 임시 자리를 옮긴다
 import textwrap
 import unittest
 

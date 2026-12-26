@@ -4,6 +4,7 @@ Run: python _governance/_engine/tests/test_integration.py
 Native fixture envelopes mirror inspected Claude 2.x JSONL and Codex task_complete
 rows. These checks prove parser/mechanical state boundaries, not semantic quality.
 """
+import private_tmp  # noqa: F401 — 다른 것보다 먼저: 임시 자리를 옮긴다
 import json
 import os
 import time

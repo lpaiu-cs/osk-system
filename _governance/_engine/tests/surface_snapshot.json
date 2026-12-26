@@ -1778,7 +1778,6 @@
       ]
      },
      "distill": {
-      "additionalProperties": true,
       "type": [
        "object",
        "null"
@@ -1856,7 +1855,6 @@
       ]
      },
      "distill": {
-      "additionalProperties": true,
       "type": [
        "object",
        "null"
@@ -1968,6 +1966,25 @@
     "type": "object"
    }
   },
+  "delete_node": {
+   "description": "Delete node name when the user asks to forget it. expect_hash=read_node hash. Part of a node: update_node.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "name": {
+      "type": "string"
+     },
+     "expect_hash": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "name",
+     "expect_hash"
+    ],
+    "type": "object"
+   }
+  },
   "record_candidate": {
    "description": "Submit a conflict for user deliberation. nodes=2+ distinct names.",
    "inputSchema": {
@@ -2069,7 +2086,6 @@
      },
      "edits": {
       "items": {
-       "additionalProperties": true,
        "type": "object"
       },
       "type": [

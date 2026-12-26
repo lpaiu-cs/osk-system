@@ -2,6 +2,7 @@
 
 The scheduled run's day (#175, decision of 2026-10-18): Codex limit reads, waits instead of
 failures, batches, the weekly limit, and per-batch tokens and cache hits."""
+import private_tmp  # noqa: F401 — 다른 것보다 먼저: 임시 자리를 옮긴다
 from pathlib import Path
 import os
 import subprocess
@@ -1026,10 +1027,6 @@ class DailyTests(unittest.TestCase):
             got = pick(bundle=9, exclude={head['key']})
             assert got == ['b'], ('a stalled head gives way; its scope has no tails', got)
             worker = [sys.executable, '-c', 'import sys; sys.stdin.read()']
-            space = VAULT.person + '/사용자상'
-            (VAULT.root / space).mkdir()
-            write.create_node(VAULT, '사용자상', '기록', '# 사용자상', 'agent', space=space)
-            write.create_node(VAULT, '사용자상-law', '중지', '중지', 'agent', space=space)
             queue()
             result = growth.run(VAULT, worker, limit=1, timeout=900, queues=('scope_jobs',), daily={'kind': 'scope'},
                                 scope_bundle=9)

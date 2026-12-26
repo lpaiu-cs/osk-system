@@ -3,6 +3,7 @@
 Run: python _governance/_engine/tests/test_integration_recovery.py
 Every case uses a subprocess mini-vault; no native user transcript is read.
 """
+import private_tmp  # noqa: F401 — 다른 것보다 먼저: 임시 자리를 옮긴다
 import os
 from pathlib import Path
 import subprocess

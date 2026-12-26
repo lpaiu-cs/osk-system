@@ -545,7 +545,7 @@ class QueueCases:
                 assert conversation_capture.capture(VAULT, 'claude',sid,str(path),sid+'-project',space='00_Scope/W1')['ok']
                 os.utime(path, (ended, ended))
                 os.utime(conversation_state.state_path(VAULT, 'claude', sid), (ended + n, ended + n))
-            install_v7()
+            stop_profile()
             worker = [sys.executable,'-c','import sys; sys.stdin.read()']   # no ACKs
             picks = []
             for _ in range(3):
@@ -665,7 +665,7 @@ class QueueCases:
                 os.utime(path, (ended, ended))
             ident = {'candidates': 'key', 'scope_jobs': 'conversation_id', 'organization_jobs': 'scope',
                      'eviction_jobs': 'of', 'recheck_claim_jobs': 'key', 'recheck_jobs': 'key'}
-            install_v7()
+            stop_profile()
             assert set(ident) == set(growth_ledger.SHARED_QUEUES)
             worker = [sys.executable, '-c', 'import sys; sys.stdin.read()']    # never acknowledges
             seen = {k: [] for k in ident}

@@ -1,4 +1,5 @@
 """Exercise the actual growth, distillation, recheck and ACK paths on a small profile."""
+import private_tmp  # noqa: F401 — 다른 것보다 먼저: 임시 자리를 옮긴다
 import json
 import os
 from pathlib import Path
@@ -9,7 +10,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from osk import (contract, conversation_capture, conversation_cite, conversation_review, core, distillation, graph, growth,
+from osk import (contract, conversation_capture, conversation_cite, conversation_review, core, display, distillation, graph, growth,
                  growth_ledger, growth_plan, growth_reviews, integration, person_review, person_setup,
                  person_synthesis, provenance, raw, rechecks, search, update_state, validate, write)
 from osk.vault import Vault
@@ -62,6 +63,7 @@ class Defaults(unittest.TestCase):
 
     def test_only_real_eligible_work_starts_review(self):
         v = self.v
+        display.configure(v, language="ko")
         self.assertFalse(self.prepare(scope_jobs=[]))
         self.assertFalse(self.prepare(scope_jobs=[self.job, self.job]))
         self.assertFalse(self.prepare(scope_jobs=[dict(self.job, capture_error="missing")]))
@@ -73,7 +75,7 @@ class Defaults(unittest.TestCase):
         law = person_review.law_path(v)
         self.assertTrue(person_review.active_profile(v))
         original = law.read_bytes()
-        self.assertIn("[[사용자상-law]]", (self.folder / "사용자상.md").read_text("utf8"))
+        self.assertIn("[[User Profile-law]]", (self.folder / "User Profile.md").read_text("utf8"))
         self.assertIn("하나의 글에는 하나의 해석.", contract.parse(law).body)
         self.assertIn("## 등기\n\n위임 없음.", contract.parse(law).body)
         self.assertTrue(self.prepare())
@@ -83,9 +85,62 @@ class Defaults(unittest.TestCase):
         self.assertTrue(self.prepare())
         self.assertEqual(law.read_bytes(), changed)
 
+    def test_new_profile_keeps_its_language_and_restart_boundary(self):
+        from osk import organization
+        v = self.v
+        display.configure(v, language="en")
+        self.assertTrue(self.prepare())
+        folder = v.root / v.person / "User Profile"
+        hub, law = folder / "User Profile.md", folder / "User Profile-law.md"
+        self.assertEqual(person_review.law_path(v), law)
+        self.assertEqual(contract.parse(hub).wikilinks(), ["User Profile-law"])
+        self.assertIn("## Delegation\n\nNone.", contract.parse(law).body)
+        self.assertNotRegex(hub.read_text("utf8") + law.read_text("utf8"), "[가-힣]")
+        self.assertIn('read_node("User Profile-law")', person_synthesis.guidance(v))
+        self.assertIn(self.space, person_review.organization_guidance(v))
+        self.assertEqual(organization.scope_path(v, self.space), folder)
+        original = law.read_bytes()
+        display.configure(v, language="ko")
+        self.assertTrue(self.prepare())
+        self.assertEqual(law.read_bytes(), original)
+        write.update_node(v, law.stem, old_text="Active · Profile review", new_text="Stopped")
+        self.assertFalse(self.prepare())
+        now = "2026-12-25T10:00:00+09:00"
+        with mock.patch.object(core, "now_iso", return_value=now):
+            write.update_node(v, law.stem, old_text="Stopped", new_text="Active · Profile review")
+        self.assertEqual(person_setup.review_start(v), now)
+        self.assertIn("Review start · " + now, contract.parse(law).body)
+        self.assertFalse((folder.parent / "사용자상").exists())
+
+    def test_existing_korean_profile_is_never_replaced(self):
+        v = self.v
+        display.configure(v, language="en")
+        old = v.root / v.person / "사용자상"
+        old.mkdir()
+        space = f"{v.person}/사용자상"
+        write.create_node(v, "사용자상", "기존 목차", "# 사용자상", "agent", space=space)
+        self.assertFalse(self.prepare())    # Existing writing without a statute.
+        write.create_node(v, "사용자상-law", "제외 유지", "활성 선언 · 사용자상 검토\n\n여행 제외", "agent", space=space)
+        law = old / "사용자상-law.md"
+        before = {f: f.read_bytes() for f in old.glob("*.md")}
+        self.assertTrue(self.prepare())
+        self.assertIn('read_node("사용자상-law")', person_review.guidance(v))
+        self.assertIn(space, person_review.organization_guidance(v))
+        self.assertEqual({f: f.read_bytes() for f in old.glob("*.md")}, before)
+        write.update_node(v, law.stem, old_text="활성 선언 · 사용자상 검토", new_text="중지")
+        self.assertFalse(self.prepare())
+        self.assertFalse(self.folder.exists())
+        # A second device syncing a new profile cannot restart the stopped one.
+        self.folder.mkdir()
+        write.create_node(v, "User Profile", "New", "# User Profile", "agent", space=self.space)
+        write.create_node(v, "User Profile-law", "Rules", "Active · Profile review", "agent", space=self.space)
+        self.assertEqual(person_review.law_path(v), law)
+        self.assertFalse(self.prepare())
+        self.assertFalse(person_review.active_profile(v))
+
     def test_interrupted_default_resumes_at_the_missing_step(self):
-        hub = self.folder / "사용자상.md"
-        law = self.folder / "사용자상-law.md"
+        hub = self.folder / "User Profile.md"
+        law = self.folder / "User Profile-law.md"
         create = write.create_node_locked
         def interrupt(vault, name, *args, **kwargs):
             if name == law.stem:
@@ -95,18 +150,19 @@ class Defaults(unittest.TestCase):
             self.assertFalse(self.prepare())
         hub_id = contract.parse(hub).id
         self.assertFalse(law.exists())
+        display.configure(self.v, language="ko")
         with mock.patch.object(write, "update_node_locked", side_effect=OSError("interrupted before link")):
             self.assertFalse(self.prepare())
         self.assertEqual(contract.parse(hub).id, hub_id)
         statute = law.read_bytes()
         self.assertTrue(self.prepare())
         self.assertEqual(contract.parse(hub).id, hub_id)
-        self.assertEqual(contract.parse(hub).body.count("[[사용자상-law]]"), 1)
+        self.assertEqual(contract.parse(hub).body.count("[[User Profile-law]]"), 1)
+        self.assertIn("## Duties", contract.parse(law).body)
         self.assertEqual(law.read_bytes(), statute)
 
     def test_corrected_profile_citation_survives_transcript_loss(self):
         v = self.v
-        core.ledger_append(update_state.journal_path(v), dict(kind="done", version="v7.0.0", at="2026-12-20T00:00:00Z"))
         path = v.root / "lunch.jsonl"
         rows = []
         for i, text in enumerate(("Stew", "Monday")):
@@ -141,7 +197,7 @@ class Defaults(unittest.TestCase):
         self.assertTrue(self.prepare(scope_jobs=[resumed]))
         self.assertEqual(resumed["person_refs"], self.job["pending_refs"])
         path.unlink()
-        self.assertFalse(self.prepare(scope_jobs=[resumed]))
+        self.assertFalse(self.prepare(scope_jobs=[dict(resumed, capture_error="missing")]))
         # Daily capture still reports the missing transcript. It cannot invalidate a stored correction.
         with mock.patch.object(os, "environ", {**os.environ, "CLAUDE_CONFIG_DIR": str(v.root / "offline")}):
             [self.job] = integration.catchup(v, limit=1)["jobs"]
@@ -215,7 +271,7 @@ class Defaults(unittest.TestCase):
         write.update_node(v, "선호-law", old_text="일반 선호", new_text="활성 선언 · 선호")
         law = v.root / space / "선호-law.md"
         original = law.read_bytes()
-        self.assertEqual(person_review.law_path(v), self.folder / "사용자상-law.md")
+        self.assertEqual(person_review.law_path(v), self.folder / "User Profile-law.md")
         self.assertEqual(self.prepare(), self.job["key"])
         self.assertTrue(person_review.active_profile(v))
         self.assertEqual(law.read_bytes(), original)
@@ -267,8 +323,9 @@ class Defaults(unittest.TestCase):
                                                "corrected time", [{"key": key + ":fix"}])
         self.assertFalse(done["pending"])
 
-    def test_update_and_restart_cut_off_only_profile_turns(self):
+    def test_only_a_restart_cuts_off_profile_turns(self):
         v = self.v
+        display.configure(v, language="ko")
         path = v.root / "lunch.jsonl"
         rows = []
         def at(i):
@@ -286,10 +343,16 @@ class Defaults(unittest.TestCase):
         refs = self.job["pending_refs"][:]
         for i, version in enumerate(["v6.4.4", "v7.0.0", "v7.0.1"], 1):
             core.ledger_append(update_state.journal_path(v), dict(kind="done", version=version, at=at(i)))
-        self.assertFalse(self.prepare(scope_jobs=[dict(self.job, pending_refs=refs[:1])]))
-        self.assertFalse(self.folder.exists())
         key = self.prepare()
         self.assertEqual(key, self.job["key"])
+        self.assertEqual(self.job["person_refs"], refs)     # Conversations from before the update count.
+        law = person_review.law_path(v)
+        self.assertNotIn(person_review.SINCE, law.read_text("utf8"))
+        # Statutes written through v7.1.1 carry the update time. It holds until the user removes it.
+        start = f"{person_review.DECLARATION}\n{person_review.SINCE}{at(2)}"
+        write.update_node(v, law.stem, old_text=person_review.DECLARATION, new_text=start)
+        self.assertFalse(self.prepare(scope_jobs=[dict(self.job, pending_refs=refs[:1])]))
+        self.assertTrue(self.prepare())
         self.assertEqual(self.job["pending_refs"], refs)
         self.assertEqual(self.job["person_refs"], refs[1:])
         args = dict(title="Lunch", summary="A single meal", body="The user had stew.", drafter="agent",
@@ -301,7 +364,12 @@ class Defaults(unittest.TestCase):
             self.assertIn("person_refs", " ".join(rejected.exception.violations))
             made = distillation.create_node(v, dict(key=key + ":meal", sources=[meal]), **args)
             self.assertTrue(made["ok"], made)
-        law = person_review.law_path(v)
+        write.update_node(v, law.stem, old_text=start, new_text=person_review.DECLARATION)
+        self.assertTrue(self.prepare())
+        self.assertEqual(self.job["person_refs"], refs)
+        with self.worker(key):
+            made = distillation.create_node(v, dict(key=key + ":old", sources=[old]), **dict(args, title="Request"))
+            self.assertTrue(made["ok"], made)
         write.update_node(v, law.stem, old_text=person_review.DECLARATION, new_text="중지")
         self.assertFalse(self.prepare())
         self.assertFalse(person_synthesis.pending(v, graph.Index(v), [], requested=True))
@@ -337,7 +405,7 @@ class Synthesis(unittest.TestCase):
         self.addCleanup(home.cleanup)
         self.v = v = Vault.open(Path(home.name) / "test")
         validate.make_mini_vault(v, v.root)
-        self.space = f"{v.person}/{person_review.PROFILE}"
+        self.space = f"{v.person}/사용자상"     # Keep exercising existing vaults through synthesis and rechecks.
         folder = v.root / self.space
         folder.mkdir()
         sample = (v.root / "00_Scope/W1/W1.md").read_text("utf8").split("# W1")[0]
@@ -533,6 +601,75 @@ class Synthesis(unittest.TestCase):
         self.assertFalse(self.ack(self.plan(changed), "preserved", update["key"])["errors"])
         self.assertFalse(self.pending())
 
+    def test_portrait_joins_projects_and_follows_their_corrections(self):
+        v, title = self.v, person_review.PORTRAIT
+        plan = self.plan(self.job)
+        self.assertIn(title, growth.prompt(v, plan))
+        project = write.create_node(v, "Night map", "The user hid distant armies", "They chose late news.",
+                                    "gpt-6", space="00_Scope/W1")
+        spec = {"key": self.key, "sources": [*self.sources, {"ref": project["id"], "hash": project["new_hash"]}]}
+        args = dict(self.args, title=title, summary="For the user to read", body="You like not knowing yet.")
+        made = distillation.create_node(v, spec, **args)
+        self.assertEqual(made["distillation"]["status"], "complete", made)
+        self.assertFalse(self.ack(plan, "preserved", self.key)["errors"])
+        self.assertFalse(self.pending())
+        rechecks.ensure_baseline(v)
+        write.update_node(v, "Night map", old_text="late news", new_text="instant news")
+        self.assertIn(made["id"], str(rechecks.classify(v)))
+        self.assertFalse(self.pending())
+        job, = growth_plan.pick_rechecks(v, graph.Index(v), 10)
+        self.assertIn(person_synthesis.PORTRAIT_RECHECK.format(title=title), growth.prompt(v, {"recheck_jobs": [job]}))
+        self.assertNotIn(title, growth.prompt(v, {"recheck_jobs": [dict(job, node="First trip")]}))
+        write.update_node(v, title, old_text="not knowing yet", new_text="finding out")
+        job, = self.pending()
+        self.assertEqual([c["title"] for c in job["changes"]], [title])
+
+    def test_portrait_opens_the_hub_and_supports_nothing(self):
+        v, title = self.v, person_review.PORTRAIT
+        hub = v.root / self.space / "사용자상.md"
+        hub.write_text(hub.read_text("utf8").replace("# 사용자상\n", "# 사용자상\n\n```\n- example\n```\n"), "utf8")
+        for _ in range(2):
+            made = distillation.create_node(v, self.spec, **dict(self.args, title=title))
+            self.assertEqual(made["distillation"]["status"], "complete", made)
+        self.assertEqual(hub.read_text("utf8").count(title), 1)
+        spec = dict(key=self.job["key"] + ":next", sources=[{"ref": made["id"], "hash": made["new_hash"]}])
+        with self.assertRaises(write.WriteError) as refused:
+            distillation.create_node(v, spec, **self.args)
+        self.assertIn(title, str(refused.exception.violations))
+        with self.assertRaises(write.WriteError):
+            distillation.create_node(v, self.spec | {"key": spec["key"]}, **self.args, edges={"derived-from": title})
+        for ref in (title, f"[[{title}|me]]", made["id"]):
+            with self.assertRaises(write.WriteError):
+                write.update_node(v, "W1", add_edges={"derived-from": ref})
+        later = distillation.create_node(v, dict(self.spec, key=spec["key"]), **self.args)
+        self.assertEqual(later["distillation"]["status"], "complete", later)
+        links = contract.parse(hub).wikilinks()
+        self.assertEqual(links, ["사용자상-law", title, "First trip", "Later trip", "Stay nearby"])
+        seen = "# Observations\n\n- 2026-08-01 · `external` — Train\n"
+        for body, want in (("# Me\n\nIntro.\n\n## Work\n\n- [[A]]\n", "# Me\n\nIntro.\n\n- [[P]]\n\n## Work\n\n- [[A]]\n"),
+                           ("# Me\n\n##tag\n\n1) [[A]]\n", "# Me\n\n##tag\n\n- [[P]]\n\n1) [[A]]\n"),
+                           ("# Me\n\n" + seen, "# Me\n\n- [[P]]\n\n" + seen),
+                           ("", "- [[P]]\n")):
+            self.assertEqual(write._lead_hub_link(body, "P"), want)
+
+    def test_portrait_leaves_a_note_the_user_already_has(self):
+        v, title = self.v, "About Me (osk)"
+        own = write.create_node(v, "About me", "The user's page", "I wrote this.", "gpt-6", space="00_Scope/W1")
+        before = (v.root / own["path"]).read_bytes()
+        self.assertIn(f'titled "{title}"', growth.prompt(v, self.plan(self.job)))
+        self.assertIn(f'"{title}" is the exception', person_review.organization_guidance(v))
+        made = distillation.create_node(v, self.spec, **dict(self.args, title=title))
+        self.assertEqual(made["distillation"]["status"], "complete", made)
+        self.assertEqual((v.root / own["path"]).read_bytes(), before)
+        links = contract.parse(v.root / self.space / "사용자상.md").wikilinks()
+        self.assertLess(links.index(title), links.index("First trip"))
+        with self.assertRaises(write.WriteError) as refused:
+            write.update_node(v, "W1", add_edges={"derived-from": made["id"]})
+        self.assertIn(title, str(refused.exception.violations))
+        self.assertTrue(write.update_node(v, "First trip", add_edges={"derived-from": "About me"})["ok"])
+        (v.root / own["path"]).unlink()
+        self.assertEqual(person_review.portrait_title(v), title)     # One note, even once the plain name is free.
+
     def test_citation_between_synthesis_and_ack(self):
         plan = self.plan(self.job)
         saved = distillation.create_node(self.v, self.spec, **self.args)
@@ -625,11 +762,45 @@ class Synthesis(unittest.TestCase):
         self.assertTrue(distillation.create_node(v, spec, **self.args)["resumed"])
 
     def test_source_boundary(self):
+        diary = self.v.root / self.v.person / "Diary" / "Monday.md"
+        diary.parent.mkdir()
+        diary.write_text(self.law.read_text("utf8").replace("zzzz-p002", "zzzz-p003"), "utf8")
+        turn, = raw.append_rounds(self.v, "repo/trip", "claude-trip" + "4" * 24,
+                                  [("Next trip?", "At the same hotel.")])["round_refs"]
+        written = {"ref": contract.parse(diary).id, "hash": core.sha256_file(diary)}
         for spec, space in [(self.spec, "00_Scope/W1"), (dict(self.spec, key="ordinary"), self.space),
+                            (dict(self.spec, key="ordinary", sources=[written]), "00_Scope/W1"),
                             (dict(self.spec, sources=[self.sources[0]["ref"]]), self.space),
+                            (dict(self.spec, sources=[*self.sources, turn]), self.space),
+                            (dict(self.spec, sources=[written["ref"]]), self.space),
+                            (dict(self.spec, sources=[{"ref": contract.parse(self.law).id, "hash": core.sha256_file(self.law)}]), self.space),
                             (dict(self.spec, sources=[dict(self.sources[0], hash="wrong")]), self.space)]:
             with self.assertRaises(write.WriteError):
                 distillation.create_node(self.v, spec, **dict(self.args, space=space))
+        # A project note needs the version that was read, and no evidence can come in beside the list.
+        write.create_node(self.v, "Map", "Map", "They chose a map.", "gpt-6", space="00_Scope/W1")
+        project = contract.parse(self.v.root / "00_Scope/W1/Map.md").id
+        for ref in ("Map", project, {"ref": "Map", "hash": core.sha256_file(self.v.root / "00_Scope/W1/Map.md")}):
+            with self.assertRaises(write.WriteError) as unread:
+                distillation.create_node(self.v, dict(self.spec, sources=[*self.sources, ref]), **self.args)
+            self.assertIn("read the note again", str(unread.exception.violations))
+        for ref in ("Monday", "Map"):
+            with self.assertRaises(write.WriteError):
+                distillation.create_node(self.v, self.spec, **self.args, edges={"derived-from": ref})
+        # What the user keeps in the vault is evidence too, and stays as they wrote it.
+        before = diary.read_bytes()
+        kept = distillation.create_node(self.v, dict(self.spec, key=self.key + ":diary", sources=[written]),
+                                        **dict(self.args, title="From the diary"))
+        self.assertEqual(kept["distillation"]["status"], "complete", kept)
+        self.assertEqual(contract.parse(self.v.root / kept["path"]).meta["derived-from"], "[[Monday]]")
+        self.assertEqual(diary.read_bytes(), before)
+        same = distillation.create_node(self.v, self.spec, **self.args, edges={"derived-from": "First trip"})
+        self.assertEqual(same["distillation"]["status"], "complete", same)
+        again = dict(self.spec, key=self.key + ":again")
+        change = dict(name=self.args["title"], old_text="a short walk", new_text="an easy walk")
+        with self.assertRaises(write.WriteError):
+            distillation.update_node(self.v, again, **change, add_edges={"derived-from": "Monday"})
+        self.assertTrue(distillation.update_node(self.v, again, **change)["ok"])
         self.law.write_text(self.law.read_text("utf8").replace(person_review.DECLARATION, "Off"), "utf8")
         self.assertFalse(self.pending())
         with self.assertRaises(write.WriteError):

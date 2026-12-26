@@ -281,9 +281,11 @@ def _prune_titles(s):
     스키마 노드에서만 벗기고 properties의 키는 건드리지 않는다."""
     if not isinstance(s, dict):
         return s
-    # Null defaults repeat optional/nullable fields; keep useful numeric defaults.
+    # Null defaults repeat optional/nullable fields, and `additionalProperties: true` repeats the
+    # JSON Schema default; keep useful numeric defaults.
     out = {k: v for k, v in s.items()
-           if k != "title" and not (k == "default" and v is None)}
+           if k != "title" and not (k == "default" and v is None)
+           and not (k == "additionalProperties" and v is True)}
     if "properties" in out and isinstance(out["properties"], dict):
         out["properties"] = {k: _prune_titles(v)
                              for k, v in out["properties"].items()}
@@ -451,15 +453,15 @@ def read_node(name: Annotated[str, Field(validation_alias=AliasChoices("name", "
     elif profile and not _organizing_profile and view is None:
         view = "main_prose"
     result = _read_payload(hit[0], _vault().root, n, h, view, idx)
-    if profile and "body" in result:
+    if _profile_only and "body" in result:
         _profile_reads[n.id] = h
     if (_review_job or _profile_rechecks) and view is None and hit[0] == person_review.law_path(_vault()):
         global _law_read
         _law_read = h
         if _review_current():
             base = hit[0].parent
-            has_branches = base.name == person_review.PROFILE and any(
-                kind == ("person", person_review.PROFILE) and path.parent != base and placement.is_hub(path)
+            has_branches = base.name in person_review.PROFILES and any(
+                kind == ("person", base.name) and path.parent != base and placement.is_hub(path)
                 for path, kind in idx.names.values())
             tree = organization.hub_tree(_vault(), base, idx) if has_branches else ""
             result["person_brief"] = person_review.brief(idx, _review_job, tree=tree)
@@ -768,6 +770,11 @@ def _review_request(distill) -> bool:
     return isinstance(key, str) and key.startswith(_review_job + ":") and len(key) > len(_review_job) + 1
 
 
+def _adds_evidence(edges) -> bool:
+    """Only distill.sources are checked, so organization cannot add evidence in a plain write."""
+    return bool((edges or {}).get("derived-from"))
+
+
 def _assigned_recheck(idx, path, refs) -> bool:
     if not refs or not _profile_rechecks:
         return False
@@ -776,7 +783,7 @@ def _assigned_recheck(idx, path, refs) -> bool:
 
 
 def _with_read_revisions(distill: dict) -> dict:
-    """Expand bare profile IDs using the last passage returned in this review."""
+    """Expand the bare IDs of notes read in this review, using the last passage it returned."""
     refs = distill.get("sources")
     if not _profile_reads or not isinstance(refs, list):
         return distill
@@ -801,7 +808,8 @@ def create_node(title: Title, summary: Summary, body: str, drafter: Drafter,
     if in_person:
         if not person_review.contains(_vault(), folder) or _person_searched != _law_read or not _review_current():
             return {"ok": False, "violations": ["Read the active Person statute and call search_person first."]}
-        if distill is not None or not (_organizing_profile and title == folder.name):
+        plain = _organizing_profile and title == folder.name and not _adds_evidence(edges)
+        if distill is not None or not plain:
             if not _review_request(distill):
                 return _REVIEW_REQUIRED
             distill = _with_read_revisions(distill)
@@ -844,7 +852,7 @@ def update_node(name: Annotated[str, Field(validation_alias=AliasChoices("name",
             if not _review_job:
                 if distill is not None or not _assigned_recheck(idx, target[0], rechecked):
                     return _REVIEW_REQUIRED
-            elif distill is not None or not _organizing_profile:
+            elif distill is not None or not _organizing_profile or _adds_evidence(add_edges):
                 if not _review_request(distill):
                     return _REVIEW_REQUIRED
                 distill = _with_read_revisions(distill)
@@ -910,6 +918,15 @@ def move_cluster(
     """Move/rename subcluster and hub by name or ID. Set dest_parent and/or new_name. Top level excluded.
     Renames update backlinks. Moves: hub_links as in move_nodes."""
     return _guard(node_moves.move_cluster, _vault(), name, dest_parent, new_name, _seen=_SEEN,
+                  _pre_check=_check_review_move)
+
+
+@mcp.tool()
+def delete_node(name: Annotated[str, Field(validation_alias=AliasChoices("name", "id"))],
+                 expect_hash: str,
+                 session: SkipJsonSchema[str | None] = None) -> dict:
+    """Delete node name when the user asks to forget it. expect_hash=read_node hash. Part of a node: update_node."""
+    return _guard(node_moves.delete_node, _vault(), name, expect_hash, _seen=_SEEN,
                   _pre_check=_check_review_move)
 
 

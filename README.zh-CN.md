@@ -41,7 +41,7 @@
 | 应用 | OSK 能自动跟踪对话吗？ |
 |---|---|
 | Antigravity、Claude Code（CLI 或桌面版的 Code 标签页）、交互式 Codex CLI、Kiro IDE、OpenCode 2 | 在各应用内设置并验证钩子后即可跟踪。 |
-| Codex Desktop | 可以通过钩子跟踪。要在对话结束后回顾，还需单独设置定期运行。 |
+| Codex Desktop | 连接钩子后跟踪对话，默认开启对话回顾。 |
 | Gemini 网页版和移动版、Gemini Tasks、ChatGPT 网页版和移动版、Claude 普通聊天 | 不支持自动跟踪。 |
 | 仅连接 MCP 工具的应用 | 可以让智能体搜索或保存笔记，系统不会自动跟踪对话。 |
 
@@ -51,7 +51,7 @@
 请阅读 https://raw.githubusercontent.com/lpaiu-cs/osk-system/main/public-docs/INSTALL-AGENT.md 并在本机安装 osk-system。只修改相应文件夹的 Git 设置，只有在我明确要求时才启用同步。
 ```
 
-如果想手动安装，请下载[官方 v7.1.1 安装包（ZIP）](https://github.com/lpaiu-cs/osk-system/releases/download/v7.1.1/osk-system-v7.1.1.zip)，然后按[第一步（英文）](public-docs/GETTING-STARTED.md#step-1-create-your-vault)操作。GitHub 的 **Code → Download ZIP** 提供的是开发用源码。
+如果想手动安装，请下载[官方 v7.2.0 安装包（ZIP）](https://github.com/lpaiu-cs/osk-system/releases/download/v7.2.0/osk-system-v7.2.0.zip)，然后按[第一步（英文）](public-docs/GETTING-STARTED.md#step-1-create-your-vault)操作。GitHub 的 **Code → Download ZIP** 提供的是开发用源码。
 
 **3. 打开第一个项目文件夹。** 新建对话，第一条消息发送 **Verify OSK activation**。[检查连接（英文）](public-docs/INSTALL-AGENT.md#8-check-the-connection)后，在同一次对话中试着说“记住这个决定，给我看看保存的笔记”。[30 秒自查（英文）](public-docs/GETTING-STARTED.md#30-second-check)
 
@@ -168,11 +168,11 @@ derived-from: "[[订单数据备份时间]]"
 | 使用环境 | 等级 | 对话回顾方式 |
 |---|---|---|
 | Claude Code（CLI · 桌面版 Code 标签页） | **A** | 满足订阅账号登录等条件时，每完成 9 次答复就在后台通过继承父会话 KV 缓存的 fork 回顾对话。 |
-| 交互式 Codex CLI（`codex-cli`） | **A** | 按相同周期通过 `codex exec fork` 在后台回顾。为了追问一次，fork 会保留会话，因此可能无法继承父会话的 KV 缓存（[#588](https://github.com/lpaiu-cs/osk-system/issues/588)）。 |
+| 交互式 Codex CLI（`codex-cli`） | **A** | 每完成九次回答，在同一个临时分支中执行后台回顾和后续提问。 |
 | Antigravity | **B** | 可以使用 `agy` 时，按相同周期在不继承父会话 KV 缓存的全新独立会话中回顾对话。 |
 | Kiro | **B** | 无后台 fork。用户发出第 9 条消息时在当前会话提示回顾，仍有未回顾内容则在第 15 条消息时再次提醒。 |
 | OpenCode 2 | **B** | 与 Kiro 相同，在当前会话提示回顾。安装时会添加一个调用钩子的插件。不支持 OpenCode 1。 |
-| Codex Desktop（`codex-desktop`） | **C** | 应用专有工具前缀（`codex_app`）导致 CLI fork 无法复用父会话 KV 缓存（`DESKTOP_OFF`），后台 fork 与会话内回顾均关闭；单独配置定期运行后在对话结束后回顾。 |
+| Codex Desktop（`codex-desktop`） | **A** | 每个对话完成九次回答后进行后台回顾。缓存命中率只用于监测成本，未命中也会完成回顾。 |
 
 如果不满足后台运行条件，Claude Code、交互式 Codex CLI 和 Antigravity 会采用与 Kiro 和 OpenCode 相同的会话内提示。明确关闭对话回顾后，两种方式都会停用。
 

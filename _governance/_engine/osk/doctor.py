@@ -1029,11 +1029,11 @@ def _backlog_items(vault: Vault, stuck: list[dict], queue=None) -> list[dict]:
         unit = (f"average measured over the last {b['measured_batches']} Scope batches" if b["measured_batches"]
                 else "initial estimate, no measurements yet")
         return [_item("info", "Conversation review backlog",
-                      f"Completed conversations: {b['conversations']} · turns: {b['turns']} — estimated "
+                      f"Conversations due for scheduled review: {b['conversations']} · turns: {b['turns']} — estimated "
                       f"Scope batches: {b['batches']} · estimated tokens: {b['tokens']:,} ("
                       f"{b['unit_tokens']:,} per batch, {unit}){outside}",
                       growth_daily.BACKLOG_COMMAND)]
-    return [_item("info", "Conversation review backlog", "No completed conversations available for review" + outside)] if outside else []
+    return [_item("info", "Conversation review backlog", "No conversations due for scheduled review" + outside)] if outside else []
 
 
 def _cited_secret_items(warnings: dict) -> list[dict]:

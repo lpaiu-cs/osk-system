@@ -721,11 +721,9 @@ def plan(vault: Vault, only: list[str] | None = None, uninstall: bool = False, *
         pool = targets
         if uninstall:
             pool = hosts(only) if only else list(adapters.ADAPTERS)
-        elif fork is None and after and "codex-desktop" in after and "codex-cli" not in after:
-            pool = [a for a in pool if a.name != "codex"]
         if only:
-            # Desktop shares the Codex registration but never selects the CLI fork.
-            fork_hosts = {app_selection.host(app) for app in only if app != "codex-desktop"}
+            # Both Codex apps use the same registration and review settings.
+            fork_hosts = {app_selection.host(app) for app in only}
             pool = [a for a in pool if a.name in fork_hosts]
         extras["fork"] = _fork(vault, pool, uninstall, fork)
     system = not only and everything

@@ -50,7 +50,7 @@ v6.3.0처럼 앱 목록 표시가 없는 버전은 에이전트에게 앱마다 
 
 - **직접 소유하는 vault.** 평범한 Markdown 파일로 된 Git 저장소다. 어떤 편집기로도
   읽을 수 있고, Obsidian에서는 그래프로 둘러볼 수 있다.
-- **도구 13종을 갖춘 MCP 서버.** 에이전트는 이 도구들로 지식 *노드*를 검색하고
+- **도구 14종을 갖춘 MCP 서버.** 에이전트는 이 도구들로 지식 *노드*를 검색하고
   읽고 쓴다. 모든 쓰기는 엔진이 검증한다.
 - **Claude Code·Codex용 훅**(Kiro·OpenCode·Antigravity도). 하는 일은 셋이다.
   - 새 세션마다 그 프로젝트의 기억을 건넨다.
@@ -135,12 +135,12 @@ Markdown 파일 하나다. 머리말에는 다음이 들어간다.
 **검토.** 검토는 에이전트의 문맥에 이미 있는 대화의 새 턴을 살펴 중요한 것을 노드나
 scope 기억으로 남기고, 그 노드에 필요한 턴만 인용한다.
 
-- 설치 도구는 Claude Code·대화형 Codex CLI·Antigravity의 백그라운드 검토를
+- 설치 도구는 Claude Code·대화형 Codex CLI·Codex Desktop·Antigravity의 백그라운드 검토를
   기본으로 켠다. CLI가 준비되면 **한 대화에서 성공한 최종 답변 9회마다** 검토한다.
   짧은 대화 여러 개를 합산하지 않는다.
 - Kiro·OpenCode 등 세션 안에서 검토하는 앱은 사용자 입력 9회째에 검토를 요청하고,
   미검토분이 남으면 15회째에 다시 알린다.
-- Codex Desktop은 대화를 포착하되 검토는 별도로 설정한 정기 실행이 대화 종료 후 맡는다.
+- 캐시 적중률은 검토 비용을 확인하는 지표다. 캐시 미스가 나도 검토를 마친다.
   어느 앱에서든 검토 후 남길 내용이 없으면 새 노트가 생기지 않는다.
 
 **대장.** 운영 scope인 `00_Scope/Workbench/`는 엔진의 append-only 대장을
@@ -163,7 +163,7 @@ scope 기억으로 남기고, 그 노드에 필요한 턴만 인용한다.
 **예제 보관함 준비.** Git, Python 3.11 이상, 로그인한 Claude Code CLI가 필요하다. 평소 쓰는 프로젝트 바깥 폴더에서 실행한다.
 
 ```sh
-git clone --depth 1 --branch v7.1.1 https://github.com/lpaiu-cs/osk-system.git osk-demo
+git clone --depth 1 --branch v7.2.0 https://github.com/lpaiu-cs/osk-system.git osk-demo
 cd osk-demo
 ```
 
@@ -226,7 +226,7 @@ claude --setting-sources project --strict-mcp-config --mcp-config demo-mcp.json
 
 ## 1단계: vault 만들기
 
-[공식 v7.1.1 설치용 ZIP](https://github.com/lpaiu-cs/osk-system/releases/download/v7.1.1/osk-system-v7.1.1.zip)을 받는다.
+[공식 v7.2.0 설치용 ZIP](https://github.com/lpaiu-cs/osk-system/releases/download/v7.2.0/osk-system-v7.2.0.zip)을 받는다.
 GitHub의 **Code → Download ZIP**과 **Source code**는 개발용 소스 묶음이다.
 [릴리스 페이지](https://github.com/lpaiu-cs/osk-system/releases)에서 더 새 판의
 `osk-system-<태그>.zip`을 받았다면 2단계에서도 같은 태그를 쓴다.
@@ -254,7 +254,7 @@ GitHub의 **Code → Download ZIP**과 **Source code**는 개발용 소스 묶�
 
    ```bash
    git add -A
-   git commit -m "Initialize osk-system v7.1.1"
+   git commit -m "Initialize osk-system v7.2.0"
    git log -1 --oneline
    ```
 
@@ -317,19 +317,19 @@ $env:PYTHONPATH = "_governance\_engine"
 이제 릴리스 기준선을 기록한다. 갓 clone한 저장소에는 파일이 어느 릴리스에서 왔는지
 기록이 없다. 이것을 기록해 두어야 이후의 갱신이 릴리스 파일과 로컬 수정을 구별한다.
 갱신기는 대조하려고 GitHub에서 릴리스를 내려받는다.
-설치하려는 판본과 보관함 `release.json`의 판본이 같은지 확인하고 예시의 `v7.1.1`을
+설치하려는 판본과 보관함 `release.json`의 판본이 같은지 확인하고 예시의 `v7.2.0`을
 그 판본으로 바꾼다. `--apply`를 빼면 통치 구획(`_governance`)을 포함한 변경을 미리 본다.
 
 macOS/Linux:
 
 ```bash
-.venv/bin/python -m osk.update --to v7.1.1 --apply
+.venv/bin/python -m osk.update --to v7.2.0 --apply
 ```
 
 Windows (PowerShell):
 
 ```powershell
-.venv\Scripts\python.exe -m osk.update --to v7.1.1 --apply
+.venv\Scripts\python.exe -m osk.update --to v7.2.0 --apply
 ```
 
 새 설치에서 릴리스와 내용이 같은 파일은 `rebaseline`에 올라가고 기준선만 기록된다.
@@ -367,7 +367,7 @@ git commit -m "Record osk release baseline"
 ```
 
 **확인:** `.venv/bin/python -m osk.update`의 `current`가 선택한 버전을 가리킨다
-(위 예제에서는 `v7.1.1`).
+(위 예제에서는 `v7.2.0`).
 Windows에서는 `.venv\Scripts\python.exe -m osk.update`를 쓴다. `git status`는
 깨끗하다. `osk.cli status`가 `"protected_regions": {"_governance": "clean"}`을
 보여 준다.
@@ -602,7 +602,6 @@ Call `overview(session="my-app")` once before you write your first node in this 
 (Codex에서는 `codex/…`). 에이전트가 턴을 인용할 때 `cite_round`에 이 값을 넘긴다.
 
 `[osk review warning …]`이 뜨면 현재 대화 안에서 검토하는 이유를 읽어 본다.
-Codex Desktop은 [검토 시점](#5분-개념-정리)이 다르다.
 
 scope가 결속되기 전에도 이 대화의 턴은 추적된다 — 추적은 vault에 아무것도 쓰지 않는다.
 남길 것이 나오면 대화 검토가 소속 scope를 정하고(시행령 §3 9항), 그 대화의 첫 인용이 착지를
@@ -757,7 +756,7 @@ scope가 결속되기 전에도 이 대화의 턴은 추적된다 — 추적은 
 | `search "<검색어>"` | 노드를 검색한다. 인용 기록은 검색되지 않는다. |
 | `sm show --session <키>` | scope 기억을 출력한다. |
 | `tidy list` | 아직 처분하지 않은 퇴출된 scope 기억 줄을 나열한다. |
-| `integration list` | 대화 밖의 일괄 실행이 맡을 검토를 나열한다: 검토 시점 전에 끝난 대화의 미검토 턴(이 기기의 원본 전사에서 읽는다), 이전 릴리스가 `_raw/`에 저장한 라운드, 저장 라운드 정정으로 다시 연 검토. 아직 이어지는 대화는 자기 턴을 스스로 검토한다. |
+| `integration list` | 대화 밖의 일괄 실행이 맡을 검토를 나열한다: 검토하지 않은 첫 요청이 12시간을 넘긴 대화의 미검토 턴(이 기기의 원본 전사에서 읽는다), 이전 릴리스가 `_raw/`에 저장한 라운드, 저장 라운드 정정으로 다시 연 검토. 그 전에는 대화가 자기 턴을 스스로 검토한다. |
 | `protect <폴더>`, `approve <폴더>`, `revert <폴더>` | 폴더를 보호하거나, 대기 중인 변경집합을 승인하거나 반려한다. `[y/N]`으로 묻고, 대화형 단말이 아니면 실행을 거부한다. |
 | `fork doctor` | fork 검토가 돌 수 있는지 점검한다. 읽기 전용이다. |
 | `doctor` | 앱 연결과 훅 등록·실행 기록을 읽기만 한다. |
@@ -976,21 +975,22 @@ $env:SYNC_ENABLED = "1"
 ## 백그라운드 fork 검토
 
 v7부터 기존 대화 검토에서 사용자에 관해 알게 된 점도 기록할 수 있다. 별도 설정은 필요 없다.
-주기 검토가 여러 경험을 종합한다. 이 글도 보관함의 동기화 설정을 따른다.
+주기 검토가 여러 경험을 종합한다. 새 글은 `00_Person/User Profile/`에 모으고, 기존
+`사용자상` 폴더가 있으면 그곳을 계속 쓴다. 이 글도 보관함의 동기화 설정을 따른다.
 “나에 대해 뭘 기억해?”라고 묻거나 “나에 대한 분석을 멈춰 줘”라고 요청할 수 있다.
 [기억의 근거 확인과 정정, 중지와 재개](UPGRADING.ko.md)
 
-Claude Code와 대화형 Codex CLI에서 백그라운드 검토를 켜면
+Claude Code, Codex Desktop, 대화형 Codex CLI에서 백그라운드 검토를 켜면
 Stop 훅이 성공한 최종 답변 9회마다 대화의 숨은 일회성 *fork*를 띄운다. fork는 원래
 대화의 하네스, 모델, 작업 폴더, 권한 모드를 그대로 이어받는다. 아직 검토하지 않은
-턴을 최대 9개 검토하고, 지식은 MCP로 쓴다. 실행에는 **구독** 로그인만 쓴다.
+턴을 최대 15개 검토하고, 지식은 MCP로 쓴다. 실행에는 **구독** 로그인만 쓴다.
 CLI를 찾지 못하거나 로그인·판본·격리 검사에 실패하면 경고와 함께 세션 안 검토로
-전환한다. Kiro와 OpenCode도 세션 안에서 검토한다. Codex Desktop은 두 방식을 모두 건너뛴다.
+전환한다. Kiro와 OpenCode도 세션 안에서 검토한다.
 
-설치 도구는 Claude Code·Codex CLI·Antigravity에 대해 1번을 기본으로 한다.
+설치 도구는 Claude Code·Codex CLI·Codex Desktop·Antigravity에 대해 1번을 기본으로 한다.
 변경할 앱을 `--harness`로 지정한다. 예를 들어 Claude Code만 세션 안에서 검토하려면
 `setup.py --harness claude --apply --no-fork`를 실행한다. 다시 켜려면 마지막 옵션을
-`--fork`로 바꾼다. Claude Code와 Codex CLI에서는
+`--fork`로 바꾼다. Claude Code와 Codex 두 앱에서는
 “CLI 로그인 도와줘”라고 요청하면 에이전트가 2번의 명령을 준비하고 로그인 뒤 3번을 확인한다.
 
 1. **osk에 쓸 CLI를 알려 준다.** `<vault>/.osk/response-growth.json`을 만든다.

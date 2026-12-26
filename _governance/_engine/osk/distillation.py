@@ -16,7 +16,8 @@ import re
 from pathlib import Path
 
 from . import (approvals, contract, conversation_capture, conversation_state, distillation_store, evidence,
-               graph, nodefile, prose, provenance, raw, region_tree, secrets, transcripts, write, placement)
+               graph, nodefile, person_review, prose, provenance, raw, region_tree, secrets, transcripts,
+               write, placement)
 from .core import local_lock_path, mutation_lock, posix_rel, resolve_in_root, sha256_bytes, sha256_file
 from .vault import Vault
 
@@ -32,8 +33,9 @@ _source_claude_key = distillation_store.source_claude_key
 _node_claude_keys = distillation_store.node_claude_keys
 
 
-def _sources_collect(vault: Vault, items, idx) -> tuple[list[dict], list[str]]:
-    """`distill.sources` 전 항목을 한 번에 검사해 유효 출처와 위반 목록을 함께 돌려준다(#455)."""
+def _sources_collect(vault: Vault, items, idx, *, read: bool = False) -> tuple[list[dict], list[str]]:
+    """`distill.sources` 전 항목을 한 번에 검사해 유효 출처와 위반 목록을 함께 돌려준다(#455).
+    `read`면 개인 글이 아닌 글도 읽은 판본을 요구한다 — 글을 읽고 해석하는 사용자상 검토다."""
     if not isinstance(items, list) or not items or len(items) > 64:
         return [], ["distill.sources requires 1..64 references"]
     records = raw.Records(vault)
@@ -55,9 +57,10 @@ def _sources_collect(vault: Vault, items, idx) -> tuple[list[dict], list[str]]:
             items_v = e.violations if isinstance(e, write.WriteError) else [str(e)]
             errs.extend(prefix + v for v in items_v)
             continue
-        if (source.get("id") and Path(source["path"]).parts[0] == vault.person
+        if (source.get("id") and (read or Path(source["path"]).parts[0] == vault.person)
                 and (expected is None or ref != source["id"])):
-            errs.append(f"sources[{i}]: cite a Person note by its read_node id and hash")
+            errs.append(f"sources[{i}]: cite this note by its read_node id and hash. If the server no longer "
+                        "has the version you read, read the note again")
             continue
         # A partial read identifies the same file revision. Only source selection
         # accepts view_hash. Whole-body replacement still requires the full read.
@@ -183,6 +186,16 @@ def _check_target_binding(p: Path, body: str, target: dict) -> None:
             raise write.WriteError("distilled paragraphs changed; pending")
     elif sha256_file(p) != target["hash"]:
         raise write.WriteError("target bytes changed; pending")
+
+
+def _deleted(vault: Vault, job: dict, idx) -> bool:
+    """사용자가 삭제한 대상인가. 반려했거나 휴지통에서 도로 옮겨 다시 있는 노드는 아니다."""
+    return bool(job.get("deleted")) and nodefile.live_locate(vault, job["target"]["id"], idx) is None
+
+
+def _check_not_deleted(vault: Vault, job: dict, idx) -> None:
+    if _deleted(vault, job, idx):
+        raise write.WriteError("the user asked to forget this node and it was deleted; do not write it again")
 
 
 def _retained_target(vault: Vault, target: dict, idx) -> Path:
@@ -390,8 +403,8 @@ def _verify_citations(vault: Vault, job: dict, node, idx, records: raw.Records |
         raise write.WriteError("target provenance is incomplete; pending")
 
 
-_PROFILE_ERR = ("Use only assigned profile turns (person_refs when present). Cite profile notes only "
-                "within the active 사용자상 facet during synthesis or organization.")
+_PROFILE_ERR = ("Use only assigned profile turns (person_refs when present). Cite Person notes only "
+                "within the active profile during synthesis or organization.")
 
 
 def _verify(vault: Vault, job: dict, idx=None, *, require_provenance: bool = True,
@@ -400,6 +413,7 @@ def _verify(vault: Vault, job: dict, idx=None, *, require_provenance: bool = Tru
     try:
         idx = graph.Index(vault) if idx is None else idx
         nodefile.require_complete(idx)
+        _check_not_deleted(vault, job, idx)
         _check_sources(vault, job, idx, records=records)
         p = _retained_target(vault, job["target"], idx)
         if distillation_store.has_domain_raw_violation(vault, p, job["sources"]):
@@ -762,7 +776,8 @@ def _update_target_collect(vault: Vault, request: dict, idx) -> tuple[str | None
 
 def _new_selection_collect(vault: Vault, operation: str, distill: dict, request: dict, idx) -> tuple:
     """새 작업의 `(출처, 허브, 쓰기 전 대상 해시, 대상 확정 여부, 위반 목록)` — 첫 오류에서 멈추지 않는다(#455)."""
-    sources, errs = _sources_collect(vault, distill["sources"], idx)
+    reads_notes = person_review.cites_notes(distill["key"])
+    sources, errs = _sources_collect(vault, distill["sources"], idx, read=reads_notes)
     raw_hub = distill.get("hub")
     hub = None
     try:
@@ -771,10 +786,14 @@ def _new_selection_collect(vault: Vault, operation: str, distill: dict, request:
                else _hub(vault, raw_hub, idx))
     except write.WriteError as e:
         errs.extend(e.violations)
-    removed = {write.edge_key(vault, str(ref), idx) for ref in
-               contract.as_list((request.get("remove_edges") or {}).get("derived-from", []))}
-    if removed & {write.edge_key(vault, s["ref"], idx) for s in sources if s.get("id")}:
+    cited = {write.edge_key(vault, s["ref"], idx) for s in sources if s.get("id")}
+    added, removed = ({write.edge_key(vault, str(ref), idx) for ref in
+                       contract.as_list((request.get(arg) or {}).get("derived-from", []))}
+                      for arg in ("edges" if operation == "create" else "add_edges", "remove_edges"))
+    if removed & cited:
         errs.append("required provenance was removed; no node written")
+    if reads_notes and added - cited:
+        errs.append("List every source of this note in distill.sources. A derived-from given separately is not checked")
     selected_hash, supplied_body, target_valid = None, request.get("body"), True
     if operation != "create":
         try:
@@ -1040,6 +1059,8 @@ def _execute(vault: Vault, operation: str, distill: dict, request: dict, *,
             _check_provenance_not_blocked(vault, job)
         idx = graph.Index(vault)
         nodefile.require_complete(idx)
+        if job:
+            _check_not_deleted(vault, job, idx)
         if job and _verify(vault, job).get("preservation", {}).get("status") == "complete":
             result = _completed_before(vault, job, idx)
             result["distillation"] = _brief(result["distillation"])
@@ -1069,9 +1090,9 @@ carry_date_fix = distillation_store.carry_date_fix
 
 def _job_in_flight(vault: Vault, job: dict, idx) -> str | None:
     """이 증류 저널이 아직 진행 중(미완료·재개 대기)이면 사유를 돌려준다. 완료되었거나 이후
-    일반 편집으로 내용이 진전된 과거 영수증이면 None이다."""
+    일반 편집으로 내용이 진전된 과거 영수증, 대상을 잊기로 해 끝낸 저널이면 None이다."""
     target = job.get("target")
-    if not isinstance(target, dict) or not target.get("path"):
+    if not isinstance(target, dict) or not target.get("path") or _deleted(vault, job, idx):
         return None
     records = idx.records()
     receipt = _verify(vault, job, idx, records=records)
@@ -1083,7 +1104,9 @@ def _job_in_flight(vault: Vault, job: dict, idx) -> str | None:
         return None
     if receipt.get("preservation", {}).get("status") == "complete":
         return receipt.get("reason") or "hub wiring pending"
-    p = resolve_in_root(vault, target["path"])
+    # 저널의 경로는 쓸 때의 자리다. 뒤에 옮긴 노드는 id로 찾는다.
+    hit = idx.by_id.get(target.get("id"))
+    p = hit[0] if hit else resolve_in_root(vault, target["path"])
     current = sha256_file(p) if p and p.is_file() else None
     before = target.get("before_hash")
     if before is None and current is None:

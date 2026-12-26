@@ -57,7 +57,7 @@ this device. Other warnings and your saved conversations are unaffected.
 
 - **A vault you own.** It is a Git repository of plain Markdown files. You can
   read it in any editor or explore it as a graph in Obsidian.
-- **An MCP server with 13 tools.** Your agents use them to search, read and write
+- **An MCP server with 14 tools.** Your agents use them to search, read and write
   knowledge *nodes*. The engine validates every write.
 - **Hooks for Claude Code and Codex** (Kiro, OpenCode and Antigravity too). They do three things:
   - give each new session its project's memory;
@@ -151,12 +151,12 @@ already has in context, and saves what matters as nodes or scope memory. It
 cites only the turns those nodes need.
 
 - Setup enables background review by default for Claude Code, interactive
-  Codex CLI and Antigravity. With a ready CLI, a review runs every **9 successful
+  Codex CLI, Codex Desktop and Antigravity. With a ready CLI, a review runs every **9 successful
   final answers in one conversation**. Short chats do not count toward each other.
 - Kiro, OpenCode and hosts using in-session review prompt the agent at your 9th message
   and remind it at the 15th if work remains.
-- Codex Desktop can capture turns. It relies on a separately configured
-  periodic run to review ended conversations. A review may produce no new note.
+- Cache hit rates help track review costs. A cache miss does not stop a review.
+  A review may produce no new note.
 
 **Ledgers.** The operational scope, `00_Scope/Workbench/`, holds the engine's
 append-only ledgers in `_ledger/*.jsonl`. They record scope bindings, approvals,
@@ -182,7 +182,7 @@ Your shop shortens its refund window. Which customer-facing note still promises 
 **Prepare a disposable vault.** You need Git, Python 3.11+ and a signed-in Claude Code CLI. In a folder outside your projects, run:
 
 ```sh
-git clone --depth 1 --branch v7.1.1 https://github.com/lpaiu-cs/osk-system.git osk-demo
+git clone --depth 1 --branch v7.2.0 https://github.com/lpaiu-cs/osk-system.git osk-demo
 cd osk-demo
 ```
 
@@ -245,7 +245,7 @@ claude --setting-sources project --strict-mcp-config --mcp-config demo-mcp.json
 
 ## Step 1: Create your vault
 
-Use the [official v7.1.1 installation ZIP](https://github.com/lpaiu-cs/osk-system/releases/download/v7.1.1/osk-system-v7.1.1.zip).
+Use the [official v7.2.0 installation ZIP](https://github.com/lpaiu-cs/osk-system/releases/download/v7.2.0/osk-system-v7.2.0.zip).
 GitHub’s **Code → Download ZIP** and **Source code** links contain the
 development tree. You can use a newer `osk-system-<tag>.zip` from
 [Releases](https://github.com/lpaiu-cs/osk-system/releases) if you use the
@@ -277,7 +277,7 @@ same tag in Step 2.
 
    ```bash
    git add -A
-   git commit -m "Initialize osk-system v7.1.1"
+   git commit -m "Initialize osk-system v7.2.0"
    git log -1 --oneline
    ```
 
@@ -348,19 +348,19 @@ Now record the release baseline. A fresh clone has no record of which release
 its files came from. Recording it lets future updates tell release files apart
 from local edits. The updater downloads the release from GitHub to compare.
 Check that this vault's `release.json` names the version you chose to install.
-Replace the example `v7.1.1` with that version. Omit `--apply` to review the
+Replace the example `v7.2.0` with that version. Omit `--apply` to review the
 changes, including the rules and engine in `_governance`.
 
 macOS/Linux:
 
 ```bash
-.venv/bin/python -m osk.update --to v7.1.1 --apply
+.venv/bin/python -m osk.update --to v7.2.0 --apply
 ```
 
 Windows (PowerShell):
 
 ```powershell
-.venv\Scripts\python.exe -m osk.update --to v7.1.1 --apply
+.venv\Scripts\python.exe -m osk.update --to v7.2.0 --apply
 ```
 
 On a fresh copy, matching files appear under `rebaseline`. The updater records
@@ -401,7 +401,7 @@ git commit -m "Record osk release baseline"
 ```
 
 **Check:** `.venv/bin/python -m osk.update` reports the selected version as
-`current` (`v7.1.1` in this example). On Windows, use
+`current` (`v7.2.0` in this example). On Windows, use
 `.venv\Scripts\python.exe -m osk.update`. `git status` is clean.
 `osk.cli status` shows `"protected_regions": {"_governance": "clean"}`.
 
@@ -639,7 +639,7 @@ Call `overview(session="my-app")` once before you write your first node in this 
 to `cite_round` when it cites a turn.
 
 A `[osk review warning …]` explains why the agent will review in the
-current chat. Codex Desktop has its own [review timing](#concepts-in-five-minutes).
+current chat.
 
 This conversation's turns are tracked even before the scope is bound: tracking
 writes nothing to the vault. When something is worth keeping, the conversation's
@@ -803,7 +803,7 @@ which sets both for you: `sh osk-cli.sh validate` (Windows:
 | `search "<words>"` | Search the nodes. Cited records are not searched. |
 | `sm show --session <key>` | Print a scope's memory. |
 | `tidy list` | List evicted scope-memory lines that are not settled yet. |
-| `integration list` | List review work for a run outside the conversation: the unreviewed turns of conversations that ended before their own review (read from this device's transcript), rounds an older release stored in `_raw/`, and reviews reopened after a stored round was corrected. A conversation still going on reviews its own turns. |
+| `integration list` | List review work for a run outside the conversation: the unreviewed turns of conversations whose oldest unreviewed request is more than 12 hours old (read from this device's transcript), rounds an older release stored in `_raw/`, and reviews reopened after a stored round was corrected. Before that, a conversation reviews its own turns. |
 | `protect <folder>`, `approve <folder>`, `revert <folder>` | Protect a folder, or accept or undo its pending changeset. These ask `[y/N]` and refuse to run without an interactive terminal. |
 | `fork doctor` | Check whether fork reviews can run. Read-only. |
 | `doctor` | Check the app connection, hooks and recent activity. This is read-only. |
@@ -1034,23 +1034,24 @@ To keep the daemon running in the background:
 ## Background fork reviews
 
 In v7, existing conversation reviews can also remember what they learn about you.
-Periodic reviews look for patterns across experiences. These notes follow your
-vault's sync settings. Ask “What do you remember about me?” or “Stop reviewing
+Periodic reviews look for patterns across experiences. New profiles appear in
+`00_Person/User Profile/`. Existing profiles stay where they are. The notes
+follow your vault's sync settings. Ask “What do you remember about me?” or “Stop reviewing
 my profile.” [See how to check sources, correct a note or resume reviews.](UPGRADING.md)
 
-In Claude Code and interactive Codex CLI, the Stop hook launches a temporary *fork*
+In Claude Code, Codex Desktop and interactive Codex CLI, the Stop hook launches a temporary *fork*
 after every 9 successful final answers. The fork keeps the conversation's
-harness, model, working folder and permission mode. It reviews up to 9 turns
+harness, model, working folder and permission mode. It reviews up to 15 turns
 that have not been reviewed yet, and writes knowledge through MCP. It runs on
 your **subscription** login. If the CLI is unavailable, signed out or fails the
 version or containment checks, reviews fall back to the session with a warning.
-Kiro and OpenCode also review inside the session. Codex Desktop skips both routes.
+Kiro and OpenCode also review inside the session.
 
-Setup does item 1 by default for Claude Code, Codex CLI and Antigravity.
+Setup does item 1 by default for Claude Code, Codex CLI, Codex Desktop and Antigravity.
 Specify the app with `--harness`. For example, to keep reviews in the session
 for Claude Code alone, run `setup.py --harness claude --apply --no-fork`.
 Replace the last flag with `--fork` to enable background review again.
-For Claude Code and Codex CLI, ask “Help me sign in to the CLI”
+For Claude Code and both Codex apps, ask “Help me sign in to the CLI”
 to have the agent prepare the command in step 2 and run step 3 after you sign in.
 
 1. **Tell osk which CLI to use.** Create `<vault>/.osk/response-growth.json`.

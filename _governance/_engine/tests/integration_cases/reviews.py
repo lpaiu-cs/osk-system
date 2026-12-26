@@ -4,10 +4,11 @@
 import json
 import os
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
-from integration_cases.support import claude_round, evidenced, legacy_cursor, queued, ROOT, stamped, TMP, VAULT
+from integration_cases.support import claude_round, codex_round, evidenced, legacy_cursor, queued, ROOT, stamped, TMP, VAULT
 from osk import (integration as it, raw, scope_memory, write, nodefile, conversation_capture,  # noqa: E402
                  conversation_cite, conversation_review, conversation_state)  # noqa: E402
 
@@ -29,6 +30,17 @@ class ReviewCases:
         other = conversation_capture.status(VAULT, "claude", self.sid + "-other")
         self.assertFalse(other["pending"])
         self.assertNotIn(st["pending_refs"][0], it.prompt(VAULT, "claude", self.sid + "-other")["text"])
+
+    def test_a_message_sent_during_the_answer_is_not_another_user_turn(self):
+        # #534: the host calls the input hook again under the running turn's ID. It neither moves the
+        # 9/15 count nor brings the ninth turn's review back.
+        tick = lambda turn=None: conversation_capture.tick(VAULT, "claude", self.sid, turn)
+        for n in range(1, 9):
+            self.assertEqual([tick(f"turn-{n}")["unreviewed_prompts"] for _ in range(3)], [n] * 3)
+        self.assertEqual([tick("turn-9")["due"] for _ in range(3)], [True, False, False])
+        self.assertEqual(tick("turn-10")["unreviewed_prompts"], 10)
+        self.assertEqual([tick()["unreviewed_prompts"] for _ in range(2)], [11, 12], "a host that names no turn")
+        self.assertEqual(tick("turn-10")["unreviewed_prompts"], 13)
 
     def test_exact_snapshot_ack_leaves_newer_round_pending(self):
         self.transcript(claude_round(self.sid, 1))
@@ -545,6 +557,57 @@ class ReviewCases:
         self.assertEqual((done["reviewed_rounds"], done["pending"]), (5, False))
         self.assertNotIn(sid, [j["conversation_id"] for j in it.list_pending(VAULT, 100)["jobs"]])
 
+    def test_batch_reads_a_running_conversation_once_its_oldest_unreviewed_request_is_overdue(self):
+        # #534: a conversation that goes on for days never went quiet, and its turns waited as long.
+        now = time.time()
+        jobs = lambda: {j["conversation_id"]: j for j in it.list_pending(VAULT, 100)["jobs"]}
+        for name, asked, due in (("overdue", 13, True), ("recent", 11, False)):
+            sid = f"{self.sid}-{name}"
+            path = Path(TMP.name) / f"{sid}.jsonl"
+            rows = (stamped(claude_round(sid, 1), now - asked * 3600) + stamped(claude_round(sid, 2), now - 3600)
+                    + stamped(claude_round(sid, 3, finished=False), now - 60))      # still being answered
+            path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+            st = conversation_capture.capture(VAULT, "claude", sid, str(path), "capture-tests")
+            self.assertEqual((st["ok"], st["captured_rounds"], st["capture_pending"]), (True, 2, True), st)
+            job = jobs().get(sid)
+            self.assertEqual(job is not None, due, name)
+            if due:
+                self.assertEqual(job["pending_refs"], [raw.native_ref("claude", sid, f"user-{n}") for n in (1, 2)])
+                self.assertIn("may still be going on", job["prompt"])
+                conversation_review.acknowledge(VAULT, "claude", sid, job["through"], "no_value", "fixture turns")
+                # The turn that ends now starts its own twelve hours.
+                path.write_text("".join(json.dumps(r) + "\n" for r in rows[:-len(claude_round(sid, 3, finished=False))]
+                                        + stamped(claude_round(sid, 3), now - 60)), encoding="utf-8")
+                self.assertEqual(conversation_capture.capture(VAULT, "claude", sid, str(path), "capture-tests")["captured_rounds"], 3)
+                self.assertNotIn(sid, jobs())
+
+    def test_codex_turn_whose_id_holds_no_time_is_dated_by_its_transcript(self):
+        # The ID is a UUIDv7 only by custom: `turn-1` is dated by its first row, like any other harness's turn.
+        now = time.time()
+        for name, asked, due in (("overdue", 13, True), ("recent", 11, False)):
+            sid = f"{self.sid}-{name}"
+            path = Path(TMP.name) / f"{sid}.jsonl"
+            rows = ([{"type": "session_meta", "payload": {"id": sid}}] + stamped(codex_round(1), now - asked * 3600)
+                    + stamped(codex_round(2, finished=False), now - 60))
+            path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+            st = conversation_capture.capture(VAULT, "codex", sid, str(path), "capture-tests")
+            self.assertEqual((st["ok"], st["captured_rounds"]), (True, 1), st)
+            self.assertEqual(sid in [j["conversation_id"] for j in it.list_pending(VAULT, 100)["jobs"]], due, name)
+
+    def test_rewound_antigravity_input_does_not_lend_its_time_to_the_new_one(self):
+        # The new input reuses the step number. Without a time of its own it waits for the quiet.
+        step = lambda i, typ, text, **more: {"step_index": i, "source": "x", "type": typ, "status": "DONE", "content": text, **more}
+        long_ago = datetime.fromtimestamp(time.time() - 13 * 3600, timezone.utc).isoformat()
+        path = self.antigravity(self.sid, [step(0, "USER_INPUT", "first", created_at=long_ago), step(1, "PLANNER_RESPONSE", "one"),
+                                           step(0, "USER_INPUT", "instead"), step(1, "PLANNER_RESPONSE", "two")])
+        st = conversation_capture.capture(VAULT, "antigravity", self.sid, str(path), "capture-tests")
+        self.assertEqual((st["ok"], st["captured_rounds"]), (True, 1), st)
+        listed = lambda: self.sid in [j["conversation_id"] for j in it.list_pending(VAULT, 100)["jobs"]]
+        self.assertFalse(listed())
+        quiet = time.time() - conversation_capture.ENDED_AFTER - 60
+        os.utime(path, (quiet, quiet))
+        self.assertTrue(listed())
+
     def test_claude_file_rewritten_after_its_last_turn_has_still_ended(self):
         # #464: Claude Code appends rows to a session file long after the last turn: some with no
         # time, the app's own notes with one. On one device 388 of 402 transcripts were modified
@@ -564,10 +627,10 @@ class ReviewCases:
         # The file was written just now; the conversation went quiet with its last turn.
         self.assertEqual(ended(), str(self.path.resolve()))
         self.assertTrue(listed())
-        # A turn within the window: the conversation is still going on.
+        # A turn within the window: the conversation is still going on, and its first request is overdue (#534).
         self.transcript(turn + stamped(claude_round(self.sid, 2), now - 60) + notes)
         self.assertIsNone(ended())
-        self.assertFalse(listed())
+        self.assertTrue(listed())
         # Turn rows that carry no time are dated by the file.
         self.transcript(claude_round(self.sid, 1) + claude_round(self.sid, 2) + notes)
         self.assertIsNone(ended())
@@ -578,7 +641,7 @@ class ReviewCases:
     def test_words_sent_into_a_running_claude_turn_keep_the_conversation_going(self):
         # #464: the parser reads words the user sent while a turn ran as that turn's latest
         # activity, and no user row follows them. The ended test dates the conversation by them
-        # too, or the daily run would take the turns of a conversation that is still going on.
+        # too. The daily run still takes the finished turn: its request is overdue (#534).
         now = time.time()
         long_ago = now - conversation_capture.ENDED_AFTER - 3600
         rows = (stamped(claude_round(self.sid, 1), long_ago)
@@ -593,7 +656,7 @@ class ReviewCases:
         # The user's words, sent into the running turn a minute ago.
         self.transcript(rows + stamped(queued(self.sid, "late", "one more thing"), now - 60))
         self.assertIsNone(ended())
-        self.assertFalse(listed())
+        self.assertTrue(listed())
         # A queued notice that is not the user's words moves nothing: the parser skips it too.
         self.transcript(rows + stamped(queued(self.sid, "note", "task done", kind="task-notification"), now - 60))
         self.assertEqual(ended(), str(self.path.resolve()))

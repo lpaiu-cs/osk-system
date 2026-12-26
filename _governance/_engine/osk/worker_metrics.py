@@ -15,7 +15,8 @@ from .vault import Vault
 
 _MCP_TOOLS = frozenset({
     "overview", "search", "read_node", "run_validators", "create_node", "update_node",
-    "rename_node", "move_nodes", "move_cluster", "record_candidate", "cite_round", "read_cited", "scope_memory",
+    "rename_node", "move_nodes", "move_cluster", "delete_node", "record_candidate", "cite_round", "read_cited",
+    "scope_memory",
 })
 
 _INT_KEYS = (
@@ -54,6 +55,37 @@ def _parse_content(content, *, is_error: bool = False) -> dict:
     return {}
 
 
+def _codex_result(item: dict) -> dict:
+    result = item.get("result")
+    if isinstance(result, dict):
+        if parsed := _parse_content(result.get("content")):
+            return parsed
+        structured = result.get("structured_content") or result.get("structuredContent")
+        if isinstance(structured, dict):
+            return structured
+    return {"ok": False, "violations": [str(item["error"])]} if item.get("error") else {}
+
+
+def codex_mcp_item(item: dict) -> dict:
+    """Keep CLI metric fields in the review log without copying node bodies or dialogue."""
+    record = {k: item.get(k) for k in ("server", "tool", "status")}
+    record["type"] = "mcp_tool_call"
+    if _normalize_tool(item.get("tool")) not in ("read_cited", "cite_round", "create_node", "update_node"):
+        return record
+    args = item.get("arguments")
+    if isinstance(args, dict):
+        record["arguments"] = {k: args[k] for k in ("conversation", "distill") if k in args}
+    res = _codex_result(item)
+    keep = ("ok", "violations", "ref", "truncated", "round_ref", "turn", "reused",
+            "path", "observation_dates_adjusted", "title_date_note")
+    fields = {k: res[k] for k in keep if k in res}
+    if isinstance(res.get("turns"), list):
+        fields["turns"] = [{"ref": t.get("ref"), "truncated": t.get("truncated")}
+                           for t in res["turns"] if isinstance(t, dict)]
+    record["result"] = {"structured_content": fields}
+    return record
+
+
 def _codex_calls(events: list[dict]) -> list[tuple[str, dict, dict]]:
     out = []
     for ev in events:
@@ -66,13 +98,7 @@ def _codex_calls(events: list[dict]) -> list[tuple[str, dict, dict]]:
         if tool is None:
             continue
         args = it.get("arguments") if isinstance(it.get("arguments"), dict) else {}
-        res_raw = it.get("result")
-        res = _parse_content(res_raw.get("content")) if isinstance(res_raw, dict) else {}
-        if not res and isinstance(res_raw, dict) and isinstance(res_raw.get("structured_content"), dict):
-            res = res_raw["structured_content"]
-        if not res and it.get("error"):
-            res = {"ok": False, "violations": [str(it["error"])]}
-        out.append((tool, args, res))
+        out.append((tool, args, _codex_result(it)))
     return out
 
 

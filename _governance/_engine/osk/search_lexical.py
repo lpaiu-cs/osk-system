@@ -127,10 +127,10 @@ def tokenize(text: str) -> list[str]:
 
 
 def document_tokens(kind: tuple, title: str, summary, body_text: str) -> list[str]:
-    if kind == ("person", person_review.PROFILE):
+    facet = kind[1] if kind[0] == "person" and len(kind) > 1 else ""
+    if facet in person_review.PROFILES:
         return tokenize(f"{title} {summary}")
     # A date-titled journal entry may only name its collection in the folder.
-    facet = kind[1] if kind[0] == "person" and len(kind) > 1 else ""
     return tokenize(f"{title} {summary} {body_text} {facet or ''}")
 
 
@@ -348,8 +348,8 @@ def _stat_rows(vault: Vault, idx: graph.Index) -> tuple[list[tuple], list[tuple]
         if kind[0] == "person":
             if p in hidden:
                 continue
-            # Only Person documents changed their searchable fields since v6.
-            stat_sig += ":person-v7"
+            # Earlier indexes could include the body of a User Profile note.
+            stat_sig += ":profile-v7" if kind == ("person", person_review.PROFILE) else ":person-v7"
         raw_p = str(p)
         rel = raw_p[plen:].replace("\\", "/") if raw_p.startswith(prefix) else posix_rel(p, vault.root)
         sep = rel.rfind("/")

@@ -1,4 +1,5 @@
 """Three physical layouts preserve graph, raw coordinates and approval trees."""
+import private_tmp  # noqa: F401 — 다른 것보다 먼저: 임시 자리를 옮긴다
 import itertools
 import os
 from pathlib import Path

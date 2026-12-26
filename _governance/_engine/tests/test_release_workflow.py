@@ -4,6 +4,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -310,6 +311,17 @@ class CiWorkflowTests(unittest.TestCase):
         cond = wf['jobs']['suite']['if']
         self.assertIn("github.event_name != 'push'", cond)
         self.assertIn("github.repository == 'lpaiu-cs/osk-system'", cond)
+
+    def test_adversarial_harness_runs_beside_every_regression_shard(self):
+        suite = yaml.load(CI_WORKFLOW.read_text(encoding='utf-8'), Loader=yaml.BaseLoader)['jobs']['suite']
+        matrices = re.findall(r"'(\[[^']*\])'", suite['strategy']['matrix']['shard'])
+        self.assertEqual(len(matrices), 2)          # 발행과 릴리스 PR
+        for shards in matrices:
+            self.assertIn('adversarial', json.loads(shards))
+        runs = {step.get('if'): step.get('run', '').split()[:2] for step in suite['steps']}
+        for shard, script in (('!=', 'test_regression.py'), ('==', 'test_adversarial.py')):
+            self.assertEqual(runs[f"matrix.shard {shard} 'adversarial'"],
+                             ['python', f'_governance/_engine/tests/{script}'])
 
 
 if __name__ == '__main__':

@@ -1,4 +1,5 @@
 """Read-only retrieval contracts plus a rejected partial-to-full write, in a mini-vault."""
+import private_tmp  # noqa: F401 — 다른 것보다 먼저: 임시 자리를 옮긴다
 import asyncio
 import json
 import os

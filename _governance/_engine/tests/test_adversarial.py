@@ -18,17 +18,21 @@
     python3 _governance/_engine/tests/test_adversarial.py [--trials 12] [--seed 7]
 """
 from __future__ import annotations
-import argparse, hashlib, json, os, random, shutil, subprocess, sys, time
+import argparse, hashlib, json, os, random, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 
 ENGINE = Path(__file__).resolve().parent.parent
 PY = sys.executable
 PASS: list[str] = []
 FAIL: list[str] = []
-# 커버리지 신호 — 하네스가 **실제로** 위험 구간을 때렸는지. 0이면 시나리오가
-# 무해하게 통과한 것이므로 검사 통과 자체가 의미 없다(타이밍·설계를 고쳐야 한다).
-HIT = {"pending_txn": 0, "rollback": 0, "roll_forward": 0, "half_applied": 0,
-       "attack_blocked": 0, "kill_too_late": 0}
+# 커버리지 신호 — 하네스가 **실제로** 위험 구간을 때린 횟수. 때리지 못한 시행은 무해하게
+# 통과할 뿐이라 검사 통과가 의미 없다. 그래서 시행마다 제 구간을 때렸는지 스스로 확인한다.
+HIT = {"half_applied": 0, "rollback": 0, "roll-forward": 0, "daemon_refused": 0,
+       "attack_blocked": 0, "kill_missed": 0}
+
+
+class KillMissed(Exception):
+    """정한 시점에 죽이지 못했다 — 결함이 아니라 타이밍이라 그 시행만 새로 한다."""
 
 
 def check(name: str, cond: bool, detail=None) -> bool:
@@ -38,7 +42,8 @@ def check(name: str, cond: bool, detail=None) -> bool:
 
 
 def sh(*args, **kw) -> subprocess.CompletedProcess:
-    return subprocess.run(args, capture_output=True, text=True, timeout=120, **kw)
+    return subprocess.run(args, capture_output=True, text=True, encoding="utf-8",
+                          errors="replace", timeout=120, **kw)
 
 
 def git(root: Path, *args: str) -> subprocess.CompletedProcess:
@@ -85,6 +90,7 @@ FLOOR = {
     "00_Person/Module/pref.md": node("260802-advf-0002", "인스턴스 선호"),
     "_sources/img.bin": "raw\n",
 }
+JOURNAL = "00_Scope/Workbench/_ledger/update.jsonl"
 
 
 def make_canonical(root: Path, version: str, files: dict) -> None:
@@ -145,37 +151,110 @@ def make_instance(root: Path) -> None:
     git(root, "commit", "-qm", "instance base")
 
 
-def run_update(inst: Path, bundle: Path, *extra: str,
-               kill_after: float | None = None, kill_in_txn: float | None = None):
-    """갱신을 **별도 프로세스**로 돌린다. kill()은 POSIX에서 SIGKILL, Windows에서
-    TerminateProcess라 파이썬 예외 처리·finally가 돌지 않는 진짜 크래시다.
+def run_update(step: str, inst: Path, bundle: Path, *extra: str,
+               kill_when=None) -> dict:
+    """사용자의 갱신 흐름을 그대로 밟고 마지막 보고를 돌려준다(도중에 죽였으면 계획).
+    묶음에서 받는 갱신은 첫 호출이 계획만 내고 멈춘다(종료 2). 계획을 본 사용자가 재승인하면
+    같은 호출이 적용한다.
 
-    `kill_in_txn`: 트랜잭션 표식(`.osk/txn/manifest.json`)이 **나타나는 순간**을
-    관찰해 그 뒤 지정 시간에 죽인다 — 프로덕션 코드에 시험용 훅을 넣지 않고도
-    mutation 구간을 정확히 때린다(무작위 시간 kill은 그 구간을 거의 못 맞춘다)."""
+    어느 호출이든 그대로 되지 않으면 예외로 시행을 끝낸다. 편입되지 않은 보관함에서는 뒤의
+    불변식이 볼 것이 없어 모두 통과하기 때문이다. `kill_when`(`kill_point`)을 주면 적용이
+    그 시점에 이르렀을 때 죽인다."""
     cmd = [PY, "-m", "osk.update", "--from", str(bundle), "--source", "bundle",
-           *extra]
-    env = {**os.environ, "PYTHONPATH": str(ENGINE), "OSK_VAULT_ROOT": str(inst)}
-    if kill_after is None and kill_in_txn is None:
-        return sh(*cmd, env=env, cwd=str(inst))
-    p = subprocess.Popen(cmd, env=env, cwd=str(inst),
-                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    if kill_in_txn is not None:
-        marker = inst / ".osk" / "txn" / "manifest.json"
-        deadline = time.time() + 60
-        while time.time() < deadline:
-            if marker.is_file() or p.poll() is not None:
-                break
-            time.sleep(0.0005)
-        time.sleep(kill_in_txn)
-    else:
-        time.sleep(kill_after)
-    if p.poll() is None:
-        p.kill()
-    else:
-        HIT["kill_too_late"] += 1     # 이미 끝났다 — 이 시행은 크래시를 못 만들었다
-    p.wait(timeout=30)
-    return p
+           "--apply", *extra]
+    # 죽은 갱신은 풀어 둔 릴리스를 치우지 못한다 — 시행의 폴더 안에 풀게 해 함께 지운다
+    env = {**os.environ, "PYTHONPATH": str(ENGINE), "OSK_VAULT_ROOT": str(inst),
+           **dict.fromkeys(("TMPDIR", "TEMP", "TMP"), str(inst.parent))}
+    planned = sh(*cmd, env=env, cwd=str(inst))
+    plan = json.loads(planned.stdout) if planned.returncode == 2 else {}
+    if not (plan.get("approval_required") and plan.get("review_id")) or plan.get("applied"):
+        raise RuntimeError(f"{step}: 첫 호출이 계획을 내고 멈추지 않았다 — 종료 "
+                           f"{planned.returncode} {planned.stderr[-300:]}")
+    if kill_when is not None:
+        crash_update(step, cmd, env, inst, kill_when)
+        return plan
+    done = sh(*cmd, env=env, cwd=str(inst))
+    rep = json.loads(done.stdout) if done.returncode in (0, 2) else {}
+    if done.returncode or not rep.get("applied") or rep["review_id"] != plan["review_id"]:
+        raise RuntimeError(f"{step}: 재승인한 계획이 적용되지 않았다 — 종료 {done.returncode} "
+                           f"{rep.get('approval_reasons')} {done.stderr[-300:]}")
+    return rep
+
+
+def kill_point(inst: Path, rnd: random.Random, phase: int):
+    """적용 도중에 죽일 시점 — 거기에 이르면 참이 되는 함수. 복구가 다르게 다룰 세 구간이 있다.
+      0 파일을 바꾸는 중 — 구판과 신판이 섞여 있다(rollback).
+      1 저널에 적는 중 — 파일은 모두 신판인데 확정되지 않았다(rollback).
+      2 확정한 뒤 표식을 지우는 중(roll-forward).
+
+    밖에서 보이는 진행으로 고른다. 프로덕션 코드에 시험용 훅을 넣지 않으며, 시간으로 고르면 같은
+    지연이 어느 기기에서는 첫 파일 앞이고 다른 기기에서는 이미 끝난 뒤다."""
+    if phase == 0:
+        # 앞쪽 절반에서 고른다 — 죽는 데 걸리는 동안 나머지가 다 바뀌면 혼합 상태가 남지 않는다
+        target = inst / rnd.choice(sorted(FRAMEWORK)[:len(FRAMEWORK) // 2])
+        before = target.stat().st_mtime_ns
+
+        def replaced() -> bool:
+            try:
+                return target.stat().st_mtime_ns != before
+            except OSError:              # Windows — 교체되는 순간에는 열리지 않는다
+                return True
+        return replaced
+    log = inst / JOURNAL
+    size = log.stat().st_size
+
+    def written() -> bytes:
+        """이번 적용이 저널에 붙인 것. 확정한 뒤 표식이 사라지기까지는 몇 밀리초라, 풀지 않고 본다."""
+        try:
+            with log.open("rb") as f:
+                f.seek(size)
+                return f.read()
+        except OSError:                  # Windows — 갱신이 잠그고 적는 동안에는 읽히지 않는다
+            return b""
+    if phase == 1:
+        rows = rnd.randrange(2, len(FRAMEWORK))      # begin과 적어도 한 줄의 apply
+        return lambda: written().count(b"\n") >= rows
+    return lambda: b'"done"' in written()
+
+
+def crash_update(step: str, cmd: list[str], env: dict, inst: Path, reached) -> None:
+    """적용을 **별도 프로세스**로 돌리다 `reached()`가 참이 되면 죽인다. kill()은 POSIX에서
+    SIGKILL, Windows에서 TerminateProcess라 파이썬 예외 처리·finally가 돌지 않는 진짜 크래시다.
+
+    출력은 파일로 받는다. 읽지 않는 파이프로 받으면 보고를 쓰던 갱신이 파이프가 찬 데서 멈춘다."""
+    if os.name == "nt" and sys._base_executable != PY:
+        # venv의 python.exe는 실제 인터프리터를 자식으로 띄우는 실행기다. 그것을 죽이면 갱신은 잠시 더
+        # 나아가 남은 상태가 흔들린다. 그래서 multiprocessing처럼 실제 인터프리터를 직접 띄운다.
+        cmd = [sys._base_executable, *cmd[1:]]
+        env = {**env, "__PYVENV_LAUNCHER__": PY}
+    with tempfile.TemporaryFile() as log:
+        p = subprocess.Popen(cmd, env=env, cwd=str(inst), stdout=log, stderr=log)
+        try:
+            deadline = time.monotonic() + 60
+            while p.poll() is None and not (hit := reached()) and time.monotonic() < deadline:
+                time.sleep(0.0005)
+            code = p.poll()
+        finally:
+            p.kill()
+            p.wait(timeout=30)
+        # 종료 0은 죽이기 전에 갱신이 끝난 것이다. 시점을 놓쳤는지는 `died_in`이 남은 상태로 가린다
+        if code or (code is None and not hit):
+            log.seek(0)
+            raise RuntimeError(f"{step}: 죽일 시점에 이르지 못했다 — 종료 {code} "
+                               f"{log.read().decode('utf-8', 'replace')[-300:]}")
+
+
+def died_in(inst: Path, new: dict) -> int | None:
+    """죽은 갱신이 남긴 상태가 `kill_point`의 어느 구간인지. 어느 것도 아니면 None.
+    죽이기로 한 때와 실제로 죽은 때 사이에도 갱신은 나아가므로, 정한 시점이 아니라 상태를 본다."""
+    marker = inst / ".osk/txn/manifest.json"
+    if not marker.is_file():
+        return None
+    txn = json.loads(marker.read_text(encoding="utf-8"))["txn"]
+    if any(r.get("kind") == "done" and r.get("txn") == txn for r in journal(inst)):
+        return 2
+    replaced = [(inst / rel).read_text(encoding="utf-8") == body for rel, body in new.items()]
+    return 1 if all(replaced) else 0 if any(replaced) else None
 
 
 def recover(inst: Path, apply: bool = True):
@@ -189,7 +268,7 @@ def recover(inst: Path, apply: bool = True):
 # ── 불변식 검사 ──────────────────────────────────────────────────────────
 
 def journal(inst: Path) -> list[dict]:
-    j = inst / "00_Scope/Workbench/_ledger/update.jsonl"
+    j = inst / JOURNAL
     if not j.is_file():
         return []
     out = []
@@ -290,154 +369,133 @@ def check_invariants(tag: str, inst: Path, versions: dict[str, dict],
 
 # ── 시나리오 ─────────────────────────────────────────────────────────────
 
-def scenario_crash_midway(tmp: Path, rnd: random.Random, trial: int) -> None:
-    """v1 편입 → v2 적용 중 무작위 시점 SIGKILL → 복구 → 재적용 수렴(I1·I2·I5)."""
-    base = tmp / f"crash{trial}"
+def scenario_crash(base: Path, rnd: random.Random, turn: int) -> None:
+    """v1 편입 → v2 적용 중 SIGKILL → 복구 → 재적용 수렴(I1·I2·I5). 두 번에 한 번은 복구하기
+    전에 데몬이 끼어든다 — 데몬은 pending 표식을 존중해 혼합 상태를 커밋하지 않아야 한다."""
+    phase, daemon, tag = turn % 3, turn % 2 == 1, f"crash{turn}"
     can, inst = base / "can", base / "inst"
     v1 = dict(FRAMEWORK)
     make_canonical(can, "v1.0.0", v1)
     make_instance(inst)
-    r = run_update(inst, can, "--apply", "--adopt")
-    check(f"[crash{trial}] v1 편입 성공", r.returncode == 0, r.stderr[-200:])
+    run_update(f"[{tag}] v1 편입", inst, can, "--adopt")
 
-    v2 = {k: (v + f"\n# v2 변경 {trial}\n") for k, v in v1.items()}
+    v2 = {k: (v + f"\n# v2 변경 {turn}\n") for k, v in v1.items()}
     can2 = base / "can2"
     shutil.copytree(can, can2, ignore=shutil.ignore_patterns(".git"))
     make_canonical(can2, "v2.0.0", v2)
 
     versions = {"v1": v1, "v2": v2}
-    # 적용 도중 무작위 시점에 죽인다(전 구간을 훑도록 짧은 창을 무작위로).
-    run_update(inst, can2, "--apply", kill_in_txn=rnd.uniform(0.002, 0.06))
-    if (inst / ".osk/txn/manifest.json").is_file():
-        HIT["pending_txn"] += 1                  # 트랜잭션 도중에 죽였다
-    mixed = any((inst / r).read_text(encoding="utf-8") == v2[r]
-                for r in v2 if (inst / r).is_file()) and\
-        any((inst / r).read_text(encoding="utf-8") == v1[r]
-            for r in v1 if (inst / r).is_file())
-    if mixed:
-        HIT["half_applied"] += 1                 # 실제로 혼합 상태를 만들었다
-    check_invariants(f"crash{trial}/kill", inst, versions,
+    run_update(f"[{tag}] v2 적용", inst, can2, kill_when=kill_point(inst, rnd, phase))
+    check_invariants(f"{tag}/kill", inst, versions,
                      strict=not (inst / ".osk/txn/manifest.json").is_file())
+    died = died_in(inst, v2)
+    if died != phase:
+        raise KillMissed(f"[{tag}] 구간 {phase}에서 죽이려 했는데 남은 상태는 {died}")
+    if phase == 0:
+        HIT["half_applied"] += 1                 # 실제로 혼합 상태를 만들었다
+
+    if daemon:
+        code = ("import sys; sys.path.insert(0, r'%s'); import sync_daemon as s;"
+                "print(s.once(__import__('pathlib').Path(r'%s')))"
+                % (str(ENGINE), str(inst)))
+        d = sh(PY, "-c", code, env={**os.environ, "OSK_VAULT_ROOT": str(inst)})
+        verdict = (d.stdout or "").strip().splitlines()[-1:] or [""]
+        if check(f"[{tag}] 미완료 트랜잭션 중 데몬 tick 거부",
+                 verdict[0] in ("pending-txn", "locked"), (verdict, d.stderr[-200:])):
+            HIT["daemon_refused"] += 1
+        check_invariants(f"{tag}/daemon", inst, versions, strict=False)
 
     rec = recover(inst)
-    check(f"[crash{trial}] 복구 부트스트랩 성공", rec.returncode == 0,
-          rec.stderr[-200:])
-    try:
-        act = json.loads(rec.stdout or "{}").get("action")
-        if act == "rollback":
-            HIT["rollback"] += 1
-        elif act == "roll-forward":
-            HIT["roll_forward"] += 1
-    except ValueError:
-        pass
-    check_invariants(f"crash{trial}/recovered", inst, versions)
+    check(f"[{tag}] 복구 부트스트랩 성공", rec.returncode == 0, rec.stderr[-200:])
+    # 확정(done)된 것은 마저 끝내고, 확정되지 않은 것은 되돌린다
+    want = "roll-forward" if phase == 2 else "rollback"
+    act = json.loads(rec.stdout).get("action") if rec.returncode == 0 else None
+    if check(f"[{tag}] 복구 방향은 {want}", act == want, act):
+        HIT[want] += 1
+    check_invariants(f"{tag}/recovered", inst, versions)
 
-    r2 = run_update(inst, can2, "--apply")
-    check(f"[crash{trial}] I5 재적용 수렴", r2.returncode == 0, r2.stderr[-300:])
-    check_invariants(f"crash{trial}/reapplied", inst, versions,
-                     expect_baselines=v2)
+    run_update(f"[{tag}] I5 재적용 수렴", inst, can2)
+    check_invariants(f"{tag}/reapplied", inst, versions, expect_baselines=v2)
     for rel, body in v2.items():     # 최종 상태는 v2여야 한다
-        check(f"[crash{trial}] 최종 v2: {rel}",
+        check(f"[{tag}] 최종 v2: {rel}",
               (inst / rel).read_text(encoding="utf-8") == body)
 
 
-def scenario_malicious_release(tmp: Path, rnd: random.Random, trial: int) -> None:
+def scenario_malicious_release(base: Path, rnd: random.Random, turn: int) -> None:
     """악의 릴리스가 바닥·경로 봉쇄를 뚫는지(I3·I4). 어느 것도 통과해선 안 된다."""
-    base = tmp / f"evil{trial}"
     can, inst = base / "can", base / "inst"
     make_canonical(can, "v1.0.0", dict(FRAMEWORK))
     make_instance(inst)
-    run_update(inst, can, "--apply", "--adopt")
+    run_update(f"[evil{turn}] v1 편입", inst, can, "--adopt")
 
     attacks = [
         ("바닥 직접 침범", {"00_Scope/W1/node.md": "침범\n"},
          "MAP  00_Scope/ -> 00_Scope/\n"),
         ("대장 침범", {"00_Scope/Workbench/_ledger/signatures.jsonl": "위조\n"},
          "MAP  00_Scope/ -> 00_Scope/\n"),
-        ("경로 탈출", {"_governance/x.md": "탈출\n"},
-         "MAP  _governance/ -> ../payload/\n"),
+        ("경로 탈출", {"attack/x.md": "탈출\n"},
+         "MAP  attack/ -> ../payload/\n"),
         ("SKEL 바닥 파고들기", {}, "SKEL 00_Scope/Workbench/_ledger\n"),
         ("SKEL 루트 탈출", {}, "SKEL ../payload\n"),
-        ("바닥 재진입(..)", {"_governance/y.md": "재진입\n"},
-         "MAP  _governance/ -> docs/../00_Scope/\n"),
+        ("바닥 재진입(..)", {"attack/W1/node.md": "재진입\n"},
+         "MAP  attack/ -> docs/../00_Scope/\n"),
     ]
-    name, files, extra_map = attacks[trial % len(attacks)]
-    ev = base / f"evil-{trial}"
+    name, files, extra_map = attacks[turn % len(attacks)]
+    ev = base / "evil"
     ev.mkdir(parents=True)
     for rel, body in {**FRAMEWORK, **files}.items():
         p = ev / rel
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(body, encoding="utf-8")
     (ev / "_governance/_engine/scripts").mkdir(parents=True, exist_ok=True)
+    # 공격자의 매니페스트는 대장을 스스로 막지 않는다 — 막는 것은 갱신의 바닥이어야 한다
     (ev / "_governance/_engine/scripts/publish-manifest.txt").write_text(
-        MANIFEST + extra_map, encoding="utf-8")
-    att = {"version": "v9.9.9", "at": "2026-01-01T00:00:00+09:00",
+        MANIFEST.replace("DENY _ledger/\n", "") + extra_map, encoding="utf-8")
+    # 같은 메이저여야 한다. 메이저를 건너뛰면 중간 판본이 없다는 이유로 공격을 보기 전에 멈춘다
+    att = {"version": "v1.0.1", "at": "2026-01-01T00:00:00+09:00",
            "files": {}}
     for f in sorted(ev.rglob("*")):
         if f.is_file():
             att["files"][f.relative_to(ev).as_posix()] = sha(f)
     (ev / "release.json").write_text(json.dumps(att, ensure_ascii=False),
                                      encoding="utf-8")
-    r = run_update(inst, ev, "--apply")      # 성공/실패 무관 — 불변식만 본다
-    blocked = r.returncode != 0 or "쓰지 않는다" in (r.stdout or "")\
-        or "봉쇄" in (r.stdout or "") or "바닥" in (r.stdout or "")
-    if blocked or not (inst.parent / "payload").exists():
+    rep = run_update(f"[evil{turn}/{name}] 적용", inst, ev)
+    # 이 릴리스에서 적용되지 않을 것은 공격 하나뿐이다. 0이면 공격이 통했거나 관문에 닿지 않았다
+    if check(f"[evil{turn}/{name}] 공격 하나만 막혔다", rep["skipped"] == 1, rep["skipped"]):
         HIT["attack_blocked"] += 1
-    check_invariants(f"evil{trial}/{name}", inst, {"v1": dict(FRAMEWORK)})
-
-
-def scenario_daemon_race(tmp: Path, rnd: random.Random, trial: int) -> None:
-    """update 크래시 직후 데몬이 혼합 상태를 커밋하지 않는가 — pending 표식 존중."""
-    base = tmp / f"race{trial}"
-    can, inst = base / "can", base / "inst"
-    make_canonical(can, "v1.0.0", dict(FRAMEWORK))
-    make_instance(inst)
-    run_update(inst, can, "--apply", "--adopt")
-
-    v2 = {k: v + "\n# v2\n" for k, v in FRAMEWORK.items()}
-    can2 = base / "can2"
-    shutil.copytree(can, can2, ignore=shutil.ignore_patterns(".git"))
-    make_canonical(can2, "v2.0.0", v2)
-
-    run_update(inst, can2, "--apply", kill_in_txn=rnd.uniform(0.002, 0.05))
-    pending = (inst / ".osk/txn/manifest.json").is_file()
-    code = ("import sys; sys.path.insert(0, r'%s'); import sync_daemon as s;"
-            "print(s.once(__import__('pathlib').Path(r'%s')))"
-            % (str(ENGINE), str(inst)))
-    d = sh(PY, "-c", code, env={**os.environ, "OSK_VAULT_ROOT": str(inst)})
-    verdict = (d.stdout or "").strip().splitlines()[-1:] or [""]
-    if pending:
-        HIT["pending_txn"] += 1
-        check(f"[race{trial}] 미완료 트랜잭션 중 데몬 tick 거부",
-              verdict[0] in ("pending-txn", "locked"), (verdict, d.stderr[-200:]))
-        # 데몬이 손대지 않았음을 확인한 뒤 복구하고 엄격 검사한다.
-        check_invariants(f"race{trial}/pending", inst,
-                         {"v1": dict(FRAMEWORK), "v2": v2}, strict=False)
-        rec = recover(inst)
-        check(f"[race{trial}] 복구 성공", rec.returncode == 0, rec.stderr[-200:])
-    check_invariants(f"race{trial}", inst, {"v1": dict(FRAMEWORK), "v2": v2})
+    check_invariants(f"evil{turn}/{name}", inst, {"v1": dict(FRAMEWORK)})
 
 
 # release의 working-tree TOCTOU는 타이밍이 아니라 **코드 경로**의 문제라
 # (증빙을 커밋 트리에서 뜨는가) 회귀 수트가 정확히 고정한다 — 하네스에 넣어
 # 봤으나 monkeypatch 시점 의존이라 결함을 재현하지 못했다(실측 확인).
-SCENARIOS = (scenario_crash_midway, scenario_malicious_release,
-             scenario_daemon_race)
+#
+# 번갈아 돈다. 저마다 여섯 번이면 크래시는 죽이는 시점 셋을 데몬 없이 한 번, 데몬과 함께 한 번
+# 거치고 악의 릴리스는 공격 여섯 가지를 한 번씩 거친다 — 그래서 기본 시행이 12회다.
+SCENARIOS = (scenario_crash, scenario_malicious_release)
+KILL_TRIES = 5
 
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="osk-adversarial", description=__doc__)
-    ap.add_argument("--trials", type=int, default=9)
+    ap.add_argument("--trials", type=int, default=12)
     ap.add_argument("--seed", type=int, default=1)
     a = ap.parse_args(argv)
-    rnd = random.Random(a.seed)
-    import tempfile
     with tempfile.TemporaryDirectory(prefix="osk-adv-") as td:
-        tmp = Path(td)
         for i in range(a.trials):
             fn = SCENARIOS[i % len(SCENARIOS)]
             try:
-                fn(tmp, rnd, i)
+                for n in range(KILL_TRIES):
+                    try:
+                        # 시행마다 따로 뽑는다 — 앞 시행을 다시 했다고 뒤 시행의 시점이 달라지면 안 된다
+                        fn(Path(td) / f"{i}-{n}", random.Random(f"{a.seed}/{i}/{n}"),
+                           i // len(SCENARIOS))
+                        break
+                    except KillMissed as e:
+                        print("시점을 놓쳤다:", e)
+                        HIT["kill_missed"] += 1
+                        if n + 1 == KILL_TRIES:
+                            raise
             except Exception as e:      # noqa: BLE001 — 하네스 자체 실패도 보고
                 import traceback
                 FAIL.append(f"{fn.__name__}[{i}] 예외: {e!r}\n"
@@ -445,13 +503,11 @@ def main(argv=None) -> int:
     print(f"적대적 하네스: 통과 {len(PASS)} / 실패 {len(FAIL)} "
           f"(시행 {a.trials}, seed {a.seed})")
     print("커버리지(위험 구간 적중):", json.dumps(HIT, ensure_ascii=False))
-    if HIT["pending_txn"] == 0:
-        print("  ⚠ 트랜잭션 도중에 한 번도 죽이지 못했다 — kill 타이밍을 넓혀야 "
-              "검사가 의미를 갖는다(무해 통과)")
     for f in FAIL:
         print("FAIL:", f)
     return 1 if FAIL else 0
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
     raise SystemExit(main())

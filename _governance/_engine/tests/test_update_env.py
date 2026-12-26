@@ -1,4 +1,5 @@
 """Exercise release staging in disposable vaults. All pip installs use a local fixture wheel."""
+import private_tmp  # noqa: F401 — 다른 것보다 먼저: 임시 자리를 옮긴다
 import importlib.resources
 import json
 import os

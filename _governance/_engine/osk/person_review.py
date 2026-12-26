@@ -4,16 +4,23 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from . import contract, conversation_state, core, graph, growth_ledger, placement, prose, provenance
+from . import contract, conversation_state, core, graph, growth_ledger, naming, placement, prose, provenance
 from .vault import Vault
 
-PROFILE = "사용자상"
+PROFILE = "User Profile"
+OLD_PROFILE = "사용자상"
+PROFILES = (OLD_PROFILE, PROFILE)
+# The user reads this one. A fixed title lets each review find it instead of writing another.
+PORTRAIT = "About Me"
+PORTRAIT_MARKED = PORTRAIT + " (osk)"
 SYNTHESIS = "person-synthesis-"
 ORGANIZATION = "organization:person:"
 FACET = "선호"
 LAW = FACET + "-law"
 DECLARATION = "활성 선언 · 사용자상 검토"
 SINCE = "검토 시작 · "
+EN_DECLARATION = "Active · Profile review"
+START_MARKERS = {DECLARATION: SINCE, EN_DECLARATION: "Review start · "}
 ENV = "OSK_PERSON_REVIEW"
 REFS_ENV = "OSK_PERSON_REFS"
 RECHECKS_ENV = "OSK_PERSON_RECHECKS"
@@ -36,8 +43,13 @@ def legacy_review(vault: Vault) -> bool:
 
 def law_path(vault: Vault) -> Path:
     root = vault.root / vault.person
-    # Never fall back to another law when this one is stopped or unreadable.
-    facet = FACET if not (root / PROFILE).exists() and legacy_review(vault) else PROFILE
+    # Choose by folder, never by activation or device language. A stopped or
+    # unreadable Korean profile must not be superseded by a fresh English one.
+    for facet in PROFILES:
+        if (root / facet).exists():
+            break
+    else:
+        facet = FACET if legacy_review(vault) else PROFILE
     return root / facet / (facet + "-law.md")
 
 
@@ -48,24 +60,49 @@ def declaration(path: Path, body: str) -> str:
 
 def stamp_restart(path: Path, before: str, after: str) -> str:
     """An explicit restart sets a new boundary. Ordinary edits keep the existing one."""
-    if (declaration(path, before).partition("\n")[0].strip() == DECLARATION
-            or declaration(path, after).partition("\n")[0].strip() != DECLARATION):
+    active = declaration(path, after).partition("\n")[0].strip()
+    if active not in START_MARKERS or declaration(path, before).partition("\n")[0].strip() in START_MARKERS:
         return after
-    prefix, _, tail = after.partition(DECLARATION)
+    prefix, _, tail = after.partition(active)
     rest = tail.lstrip()
-    if rest.startswith(SINCE):
+    if rest.startswith(tuple(START_MARKERS.values())):
         rest = rest.partition("\n")[2].lstrip()
-    return f"{prefix}{DECLARATION}\n{SINCE}{core.now_iso()}\n\n{rest}"
+    return f"{prefix}{active}\n{START_MARKERS[active]}{core.now_iso()}\n\n{rest}"
+
+
+def person_note(vault: Vault, path: Path) -> bool:
+    """Anything by or about the user, diaries included. Hubs and statutes are not evidence."""
+    return (placement.space_of(vault, path)[0] == "person"
+            and not placement.is_hub(path) and not path.stem.endswith("-law"))
 
 
 def profile_note(vault: Vault, path: Path) -> bool:
-    return (placement.space_of(vault, path) == ("person", PROFILE)
-            and not placement.is_hub(path) and not path.stem.endswith("-law"))
+    kind = placement.space_of(vault, path)
+    return (kind[0] == "person" and kind[1] in PROFILES and kind[1] == law_path(vault).parent.name
+            and person_note(vault, path))
+
+
+def portrait(vault: Vault, path: Path) -> bool:
+    return path.stem in (PORTRAIT, PORTRAIT_MARKED) and profile_note(vault, path)
+
+
+def portrait_title(vault: Vault) -> str:
+    """Keep the title already in use. Where another note has it, leave that note alone and mark ours."""
+    notes = [p for p, _ in placement.iter_nodes(vault)]
+    if ours := next((p.stem for p in notes if portrait(vault, p)), None):
+        return ours
+    key = naming.portable_name_key(PORTRAIT)
+    return PORTRAIT_MARKED if any(naming.portable_name_key(p.stem) == key for p in notes) else PORTRAIT
+
+
+def cites_notes(key: str) -> bool:
+    """Synthesis and organization read notes and cite them. Other reviews cite turns."""
+    return key.startswith((SYNTHESIS, ORGANIZATION))
 
 
 def contains(vault: Vault, folder: Path) -> bool:
     root = law_path(vault).parent
-    return folder == root or (root.name == PROFILE and folder.is_relative_to(root))
+    return folder == root or (root.name in PROFILES and folder.is_relative_to(root))
 
 
 def active_law(vault: Vault) -> str | None:
@@ -79,13 +116,13 @@ def active_law(vault: Vault) -> str | None:
     except (OSError, ValueError):
         return None
     text = declaration(path, law.body)
-    if text.partition("\n")[0].strip() == DECLARATION and not contract.validate(law):
+    if text.partition("\n")[0].strip() in START_MARKERS and not contract.validate(law):
         return core.sha256_bytes(data)
     return None
 
 
 def active_profile(vault: Vault) -> bool:
-    return law_path(vault).parent.name == PROFILE and bool(active_law(vault))
+    return law_path(vault).parent.name in PROFILES and bool(active_law(vault))
 
 
 def observations(idx: graph.Index):
@@ -116,9 +153,9 @@ def review_records(vault: Vault, idx: graph.Index) -> set[Path]:
     """Both profile generations, including stopped reviews. Ordinary 선호 notes stay separate."""
     legacy = vault.root / vault.person / FACET
     has_legacy = legacy_review(vault)
-    if not has_legacy and not (vault.root / vault.person / PROFILE).is_dir():
+    if not has_legacy and not any((vault.root / vault.person / name).is_dir() for name in PROFILES):
         return set()
-    records = {p for p, kind in idx.names.values() if kind == ("person", PROFILE)}
+    records = {p for p, kind in idx.names.values() if kind[0] == "person" and kind[1] in PROFILES}
     if has_legacy:
         records.update(p for p, kind in idx.names.values() if kind[0] == "person" and p.parent == legacy)
     return records
@@ -163,12 +200,14 @@ def job_key(vault: Vault, planned: dict) -> str:
 
 
 def organization_guidance(vault: Vault) -> str:
+    statute = law_path(vault)
     return (
-        f'Use read_node("{law_path(vault).stem}") first. Organize only {vault.person}/{PROFILE}. '
+        f'Use read_node("{statute.stem}") first. Organize only {vault.person}/{statute.parent.name}. '
         'Identify independently correctable claims before search_person. Read matching passages. '
         'Keep one interpretation per note. Aim for at most 500 characters of explanation. '
+        f'"{portrait_title(vault)}" is the exception. Keep it whole, beside the statute and first in the main hub. '
         'For a split, carry the relevant original sources from read_cited(node=...) to the destination. '
-        'Use distill={"key":"<organization job key>:<suffix>","sources":["<round_ref or read profile ID>",...]}. '
+        'Use distill={"key":"<organization job key>:<suffix>","sources":["<round_ref or read note ID>",...]}. '
         'Use plain update_node for local edits and hub links.\n'
     )
 
@@ -194,8 +233,8 @@ def guidance(vault: Vault) -> str:
 def paths(idx: graph.Index) -> list[Path]:
     """Only the approved facet. Its hub and statute are navigation, not hypotheses."""
     folder = law_path(idx.vault).parent
-    if folder.name == PROFILE:
-        return [p for p, kind in idx.names.values() if kind == ("person", PROFILE)
+    if folder.name in PROFILES:
+        return [p for p, kind in idx.names.values() if kind == ("person", folder.name)
                 and not placement.is_hub(p) and not p.stem.endswith("-law")]
     return [p for p, kind in idx.names.values() if p.parent == folder and kind[0] == "person"
             and not placement.is_hub(p) and p.stem != LAW]

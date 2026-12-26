@@ -188,7 +188,7 @@ def prompted(vault: Vault, host: str, sid: str, key: str, count: int, turns: int
              last_turn: tuple[str, str | None] | None = None) -> float | None:
     """입력을 기록하면서 시작 문맥을 보충할 첫 입력에만 해당 시작 시각을 돌려준다."""
     # 턴 ID를 주는 하네스는 응답 도중 추가 입력에도 같은 ID로 훅을 부르고 Stop은 한 번만 보낸다.
-    # 입력은 모두 세되 같은 턴의 추가 입력은 첫 턴 확인을 무효화하지 않는다.
+    # 같은 턴의 추가 입력은 새 턴이 아니고(`conversation_capture.tick`) 첫 턴 확인을 무효화하지 않는다.
     turn = turn_id.strip() if isinstance(turn_id, str) else ""
     aborted = _aborted_predecessor(vault, host, sid, turn, transcript_path, last_turn) if turn else None
     early = None

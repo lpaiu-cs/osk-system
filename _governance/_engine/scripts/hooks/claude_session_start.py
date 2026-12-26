@@ -645,7 +645,7 @@ def _process_event(vault, env, key, startup):
         return conversation_capture.hook_land(vault, env, key)
     harness, sid, path = conversation_capture.hook_source(vault, env)
     # Stop 경로의 검토도 입력 시계는 잃지 않는다. 실제로 센 뒤에만 전달 증거를 남긴다.
-    captured = conversation_capture.tick(vault, harness, sid)
+    captured = conversation_capture.tick(vault, harness, sid, env.get("turn_id"))
     prompt = str(env.get("prompt", ""))
     requested = activation.CHECK_PROMPT.casefold() in prompt.casefold() or activation.LEGACY_CHECK_PROMPT in prompt
     # 활성화 검증은 되돌린 검토 완료 턴도 보존한 원래 목록의 위치를 읽는다.
@@ -744,7 +744,7 @@ def capture_blocks(vault, env: dict, key: str, *, startup: bool = False):
             if selected['mode'] == 'off':
                 # 끈 하네스: fork도 세션 안 9·15턴 검토도 없다. 포착과 대기는 그대로다.
                 return result([Block("route", f"[osk conversation review off — {selected['reason']}. The scheduled "
-                                       "growth run will integrate this conversation after it ends.]" if startup or selected['changed'] else "")])
+                                       "growth run integrates its turns from 12 hours after the oldest unreviewed request.]" if startup or selected['changed'] else "")])
             if selected['changed'] and not startup:
                 return result([Block("route", "[osk review path recovered — subscription CLI verified. Reviews are "
                                        "again triggered by Stop events after final answers. Existing "

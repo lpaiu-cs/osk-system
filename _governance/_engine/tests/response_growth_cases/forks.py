@@ -361,6 +361,15 @@ class ForkCases:
                 'input_tokens': 47102, 'cached_input_tokens': 23296, 'output_tokens': 17}})['first_request_floor']
             self.assertGreater(floor, 0.99)
 
+    def test_antigravity_cache_usage_adds_cache_read_to_total_input(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'stdout.jsonl'
+            path.write_text(json.dumps({'event': 'result', 'result': {'status': 'SUCCESS',
+                'usage': {'input_tokens': 1000, 'cache_read_tokens': 3000, 'output_tokens': 50}}}), encoding='utf-8')
+            measured = rg.cache_usage(path, {'harness': 'antigravity'})
+            self.assertEqual((measured['input_tokens'], measured['cached_input_tokens'], measured['cached_fraction']),
+                             (4000, 3000, 0.75))
+
     def test_counter_survives_resume_and_worker_failure_does_not_ack(self):
         base_tests.GrowthTests().check_case('''
             from osk import response_growth as rg, integration, conversation_capture, conversation_cite, conversation_review, conversation_state, worker_preflight
@@ -673,7 +682,7 @@ class ForkCases:
         base_tests.GrowthTests().check_case('''
             from osk import integration, scope_memory, conversation_capture, conversation_cite, conversation_review, conversation_state
             from unittest.mock import patch
-            install_v7()
+            stop_profile()
             node('Unrelated Domain candidate')
             node('Other Scope claim', scope='W2')
             long_hub(); long_hub('W2')        # 두 scope 모두 정리 검토의 신호가 있다 — 자기 scope만 실린다

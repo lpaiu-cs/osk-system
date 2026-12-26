@@ -1254,7 +1254,7 @@ def begin():
     A.started(VAULT, name, sid, key, 'code', snap)
 begin()
 submit('turn-1')
-assert submit('turn-1')['prompt_count'] == 2
+assert submit('turn-1')['prompt_count'] == 1, 'steering joins the running turn'
 assert A.warning(VAULT, name) == ('', '')
 begin()  # A compact in the same turn preserves its outstanding Stop.
 submit('turn-1')
@@ -1293,7 +1293,7 @@ for more in (1, 3):
     submit('turn-1')
     for _ in range(more):
         submit('turn-1')
-    assert not warned() and conversation_capture.status(VAULT, name, sid)['prompt_count'] == more + 1
+    assert not warned() and conversation_capture.status(VAULT, name, sid)['prompt_count'] == 1
     assert A.called(VAULT, name, key, code), 'a message during the first answer invalidated the check'
     A.stopped(VAULT, name, sid, key)
     submit('turn-2')

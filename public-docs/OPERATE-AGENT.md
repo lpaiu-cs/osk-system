@@ -403,7 +403,7 @@ go straight to the recheck in step 4.
    report and stop. Never enable a disabled feature or change app settings.
 2. For each target, run `fork doctor --harness HOST --json` with the
    [vault launcher](#finding-the-vault-and-the-commands). Use `claude` for
-   Claude Code and `codex` for `codex-cli`. Codex Desktop has no such step.
+   Claude Code and `codex` for either Codex app.
    Read the single report in the array. Use its `login_command` only when
    `verdict.issue` is still `login`. If absent, recheck instead of guessing
    a command from PATH. The desktop app can use a different CLI.
@@ -730,9 +730,12 @@ are stored, that they follow vault sync, and how to ask what OSK remembers,
 see why, correct it, exclude a topic, stop or resume. Check existing settings
 before reporting that a review is active.
 
-- Use this vault's Person folder (normally `00_Person`). Read `사용자상-law`
-  in full first, then the `사용자상` hub. If the folder is absent, a previous
-  profile statute in `선호` governs conversation reviews only. A `선호-law`
+- New profiles live in `User Profile` under Person (normally `00_Person`).
+  Read `User Profile-law` in full first, then the `User Profile` hub.
+  If the older `사용자상` folder exists, use it and `사용자상-law` instead,
+  even if review is stopped. Do not rename it or create a second profile.
+  If neither folder exists, a previous profile statute in `선호` governs
+  conversation reviews only. A `선호-law`
   whose first content line is `활성 선언 · 선호` or `일반 선호` governs ordinary
   searchable preferences. If an unmarked statute could be a stopped review,
   ask the user which it is. Only on confirmation of ordinary preferences
@@ -748,12 +751,15 @@ before reporting that a review is active.
   and summary, then follow the existing dependent-claim recheck procedure.
 - For exclusions or a stop, apply the user's instruction to that statute
   with `update_node`. Keep the statute and its restrictions. Remove the first
-  content line `활성 선언 · 사용자상 검토` to stop. Record a refusal even before
-  first review. If needed, use `overview`, `search` and `create_node` to create
-  the hub, then an inactive statute next to it using Bylaws §4(11), and link
-  them. Leave existing notes for the user to decide about. On explicit resume
-  restore the declaration immediately under the title. OSK records the new
-  start time. Never collect the skipped interval.
+  content line `Active · Profile review` (Korean `활성 선언 · 사용자상 검토`) to stop.
+  Record a refusal even before the first review. For a new profile, use
+  `overview`, `search` and `create_node` to create the `User Profile` hub and
+  an inactive `User Profile-law` using Bylaws §4(11) in the user's language.
+  Link them. Leave existing notes for the user to decide about. On explicit resume
+  restore the original declaration immediately under the title. OSK records the new
+  start time as `Review start` or `검토 시작`. Never collect the skipped interval.
+  Through v7.1.1 a new statute also carried the update time as `검토 시작`.
+  If the user wants earlier chats included, remove that line.
 - Use `search` for work, journals, writing and memos. A `hypothesis` is a
   tentative interpretation and grants no permission to act. Only assigned
   conversation, synthesis and profile organization reviews get `search_person`.

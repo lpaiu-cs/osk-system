@@ -21,7 +21,8 @@ from .vault import Vault
 SOFT, HARD = 9, 15
 
 
-ENDED_AFTER = 12 * 3600  # seconds since the conversation last went on: it has ended (Mechanism §9-4 3항)
+ENDED_AFTER = 12 * 3600  # seconds since the conversation last went on: it has ended
+OVERDUE_AFTER = 12 * 3600  # seconds since the oldest unreviewed request: the scheduled run takes it (Mechanism §9-4 3항)
 
 
 SOURCE_LOST_AFTER = 7 * 86400  # seconds a native transcript stays missing before its cursor closes as lost (#244)
@@ -696,7 +697,9 @@ def _replay(s: dict, rounds: list, parsed: dict) -> tuple[int, int, int]:
     return found.appended, len(found.changed), len(found.gone)
 
 
-_RULE_BOUNDS = {"turns_since": "since", "prompts_since": "prompts_since", "harness_since": "harness_since"}
+# 커서의 키 → 판독 규칙의 이름. 규칙이 생긴 순서다 — 뒤의 것은 앞의 것으로 읽은 라운드에서 경계를 찾는다.
+_RULE_BOUNDS = {"turns_since": "since", "prompts_since": "prompts_since", "harness_since": "harness_since",
+                "wakes_since": "wakes_since"}
 
 
 def _pin_rules(s: dict, rules: dict | None, fresh: bool) -> None:
@@ -765,11 +768,15 @@ def _capture_apply(vault: Vault, p: Path, s: dict, parsed: dict, native_path: st
         return {**current_view(vault, s, p), "appended": appended, "changed": changed, "reverted": gone}
 
 
-def tick(vault: Vault, harness: str, conversation_id: str) -> dict:
-    """Count the actual hook event even with empty/unbound shared memory; never reset on resume."""
+def tick(vault: Vault, harness: str, conversation_id: str, turn_id: str | None = None) -> dict:
+    """Count one user turn even with empty/unbound shared memory; never reset on resume. A host that
+    names the turn calls its input hook again, under the same `turn_id`, for a message sent during
+    the answer: that joins the turn already counted (#534). Without a name every input is a turn."""
     with conversation_state.state_lock(vault, harness, conversation_id) as p:
         s = conversation_state.load_state(vault, p, harness, conversation_id)
-        s["prompt_count"] += 1
+        joined = bool(turn_id) and s.get("prompt_turn") == turn_id
+        s["prompt_turn"] = turn_id or None
+        s["prompt_count"] += not joined
         n = s["prompt_count"] - s["reviewed_prompt_count"]
         conversation_state.save_state(p, s)
         current = current_view(vault, s, p)
@@ -777,7 +784,7 @@ def tick(vault: Vault, harness: str, conversation_id: str) -> dict:
             # 되돌린 턴을 제외한 포착 위치와 종료 상태를 같은 판에서 넘긴다.
             last = next(r for r in reversed(s["rounds"]) if r["id"] == last_id)
             current["last_turn"] = (last_id, last.get("completion"))
-        return {**current, "due": bool(current["repair_pending"]) or n > 0 and n % HARD in (SOFT, 0),
+        return {**current, "due": bool(current["repair_pending"]) or not joined and n > 0 and n % HARD in (SOFT, 0),
                 "hard": n > 0 and n % HARD == 0, "unreviewed_prompts": n}
 
 
@@ -801,28 +808,27 @@ def turn_rules(s: dict) -> dict | None:
     """Claude의 새 턴 규칙(턴 도중 메시지, 멈춘 미완료 턴)은 이 엔진이 처음 추적한 뒤의
     턴부터다. 새 프롬프트가 도구 호출로 끝난 턴을 닫는 규칙(#218)도 그 규칙을 처음 쓴 엔진이
     추적한 뒤부터다(`prompts_since`). 하네스가 프롬프트로 보낸 알림과 되감기로 버린 갈래를
-    가리는 규칙(#275·#235)도 그렇다(`harness_since`). 그 앞에 저장된 라운드는 저장된 경계와
+    가리는 규칙(#275·#235)도 그렇다(`harness_since`). 사용자의 말 없이 시작된 응답을 턴으로 여는
+    규칙(#534)도 그렇다(`wakes_since`). 그 앞에 저장된 라운드는 저장된 경계와
     표현 그대로 다시 읽힌다. 모든 판독이 같은 규칙을 써야 저장된 경계가 바뀌지 않는다."""
     if s["harness"] != "claude":
         return None
     tracked = (s.get("inherited") or {}).get("rounds", []) + conversation_state.live_rounds(s)
     last = tracked[-1]["id"] if tracked else None
-    return {"since": s.get("turns_since", last), "prompts_since": s.get("prompts_since", last),
-            "harness_since": s.get("harness_since", last),
+    return {**{rule: s.get(key, last) for key, rule in _RULE_BOUNDS.items()},
             "cuts": [r["cut"] for r in tracked if r.get("cut")], "now": time.time()}
 
 
 def _copied_since(vault: Vault, s: dict, native_path: str) -> dict:
-    """처음 포착하는 Claude 사본(resume·fork)의 새 규칙 경계 — 턴 규칙(`since`), 프롬프트
-    규칙(`prompts_since`), 하네스 행 규칙(`harness_since`) 각각. 복제된 앞부분은 그 턴을 추적한 같은 scope 커서가 쓴 경계를
-    따른다 — 새 규칙으로 읽으면 부모가 옛 규칙으로 추적한 턴과 경계·표현이 갈라진다. 그
-    커서들의 경계 가운데 이 전사에서 가장 뒤에 오는 것을 쓴다. 부모가 갈래 지점 뒤로 이어
+    """처음 포착하는 Claude 사본(resume·fork)의 새 규칙 경계 — `_RULE_BOUNDS`의 규칙 각각. 복제된
+    앞부분은 그 턴을 추적한 같은 scope 커서가 쓴 경계를 따른다 — 새 규칙으로 읽으면 부모가 옛
+    규칙으로 추적한 턴과 경계·표현이 갈라진다. 그 커서들의 경계 가운데 이 전사에서 가장 뒤에 오는 것을 쓴다. 부모가 갈래 지점 뒤로 이어
     추적했으면 그 경계는 사본에 없다 — 복제된 앞부분은 모두 그 앞이니, 경계까지 추적한
     라운드 가운데 사본에 있는 마지막 것이 경계다. 처음부터 새 규칙을 쓴 커서(경계 None)는 그대로다.
     부모가 저장한 절단 지점은 넘기지 않는다 — 사본에서도 행 시각의 12시간 공백이 같은
     자리를 나눈다. 프롬프트 경계는 부모가 턴 규칙으로 읽은 라운드다 — 유휴 닫기가 나눈
     라운드는 규칙 없는 판독에 없으므로, 찾은 턴 규칙으로 다시 읽어 찾는다(#233 리뷰)."""
-    best = {"since": None, "prompts_since": None, "harness_since": None}
+    best = dict.fromkeys(_RULE_BOUNDS.values())
     rounds = transcripts.read(native_path, "claude", s["conversation_id"])["rounds"]
     if not rounds or not re.fullmatch(r"[0-9a-fA-F-]{36}", rounds[0]["id"].split(":")[0]):
         return best   # 복제는 원래 행 id(UUID)로만 알아본다 — _inherited_rounds와 같은 기준
@@ -839,14 +845,12 @@ def _copied_since(vault: Vault, s: dict, native_path: str) -> dict:
                 found = bound
         return found
 
-    best["since"] = latest(rounds, "turns_since")
-    ruled = transcripts.read(native_path, "claude", s["conversation_id"],
-                             rules={"since": best["since"], "cuts": [], "now": time.time()})["rounds"]
-    best["prompts_since"] = latest(ruled, "prompts_since")
-    ruled = transcripts.read(native_path, "claude", s["conversation_id"],
-                             rules={"since": best["since"], "prompts_since": best["prompts_since"],
-                                    "cuts": [], "now": time.time()})["rounds"]
-    best["harness_since"] = latest(ruled, "harness_since")
+    known = {}
+    for key, rule in _RULE_BOUNDS.items():
+        if known:
+            rounds = transcripts.read(native_path, "claude", s["conversation_id"],
+                                      rules={**known, "cuts": [], "now": time.time()})["rounds"]
+        best[rule] = known[rule] = latest(rounds, key)
     return best
 
 
@@ -969,9 +973,7 @@ def blocked_kinds(vault: Vault, *, states: list[dict] | None = None) -> list[dic
 
 
 def ended_source(vault: Vault, s: dict) -> str | None:
-    """This device's transcript of a conversation that has gone quiet. A worker without
-    the conversation reads its unreviewed turns there; a conversation still running keeps
-    its own review cadence, where the turns are already in context."""
+    """This device's transcript of a conversation that has gone quiet."""
     try:
         path = locate_transcript(vault, s["harness"], s["conversation_id"],
                                   s.get("capture_path") or s["transcript_path"])
@@ -982,12 +984,29 @@ def ended_source(vault: Vault, s: dict) -> str | None:
     return None
 
 
+def overdue_source(vault: Vault, s: dict) -> str | None:
+    """This device's transcript once the oldest unreviewed request is twelve hours old, whether or
+    not the conversation goes on (Mechanism §9-4 3항, #534). A worker without the conversation reads
+    its unreviewed turns there; until then the conversation's own review has them in context. A turn
+    of unknown time waits until the conversation has gone quiet."""
+    try:
+        path = locate_transcript(vault, s["harness"], s["conversation_id"],
+                                 s.get("capture_path") or s["transcript_path"])
+        # A missing file raises here: a Codex turn's ID gives its time without the transcript.
+        if not path or time.time() - _went_on_at(s["harness"], path, s["conversation_id"]) >= ENDED_AFTER:
+            return path      # everything in a quiet conversation is older still
+    except (OSError, ValueError):
+        return None
+    asked = turn_at(s, path)
+    return path if asked is not None and time.time() - asked >= OVERDUE_AFTER else None
+
+
 def review_queue(vault: Vault):
     """One read per cursor. Even excluded runs can have stored rounds from an earlier engine."""
     for s in conversation_state.inventory(vault):
         view = state_view(vault, s)
         refs = view["pending_refs"]
-        source = ended_source(vault, s) if refs else None
+        source = overdue_source(vault, s) if refs else None
         eligible = sum(1 for ref in refs if source or not raw.is_native(ref))
         yield s, view, source, eligible
 
@@ -1191,9 +1210,9 @@ def _antigravity_turn_at(native_path: str, sid: str, want: set[str], bounded: bo
             if b'"USER_INPUT"' not in line:
                 continue
             row = json.loads(line)
-            if row.get("type") == "USER_INPUT" and row.get("step_index") is not None and isinstance(row.get("created_at"), str):
-                key = str(row["step_index"])
-                if key in want:
+            if row.get("type") == "USER_INPUT" and (key := str(row.get("step_index"))) in want:
+                found.pop(key, None)      # a rewind reuses the step: the time of the input it dropped is not this one's
+                if isinstance(row.get("created_at"), str):
                     found[key] = datetime.fromisoformat(row["created_at"].replace("Z", "+00:00")).timestamp()
     except (OSError, ValueError):
         return None
@@ -1224,8 +1243,8 @@ def turn_at(s: dict, native_path: str | None, refs: list[str] | None = None) -> 
     """다음에 검토할 턴의 원래 시각(epoch 초). 복구 대기면 그 대상 가운데 가장 이른 턴이다.
     `refs`를 주면 그 턴들 가운데 가장 이른 시각이고, 한 턴이라도 모르면 None이다 — 증거 조회가
     그보다 늦은 시각에서 멈추면 그 턴의 영수증을 놓친다(#227).
-    Codex 턴 id는 UUIDv7이라 id에서 읽고, Claude는 원본 전사에서 그 사용자 발화 행의 시각을
-    읽는다. 알 수 없으면 None."""
+    Codex 턴 id가 UUIDv7이면 id에서 읽고, 나머지는 원본 전사에서 읽는다 — Claude는 그 사용자 발화
+    행의 시각이다. 알 수 없으면 None."""
     if refs is not None:
         wanted = set(refs)
         ids = [r["id"] for r in s["rounds"] if r["ref"] in wanted]
@@ -1237,19 +1256,16 @@ def turn_at(s: dict, native_path: str | None, refs: list[str] | None = None) -> 
                [s["rounds"][s["reviewed_count"]]["id"]] if s["reviewed_count"] < len(s["rounds"]) else [])
     if not ids:
         return None
-    if s["harness"] == "codex":
-        turns = [i.rsplit(":", 1)[-1] for i in ids]
-        if not all(re.match(core.RID_RE, t) for t in turns):
-            return None
-        return min(int(t.replace("-", "")[:12], 16) / 1000 for t in turns)
     if s["harness"] == "antigravity" and native_path:
         return _antigravity_turn_at(native_path, s["conversation_id"], {i.split(":", 1)[0] for i in ids}, refs is not None)
     if s["harness"] == "claude" and native_path:
         return _claude_turn_at(native_path, s["conversation_id"], {i.split(":", 1)[0] for i in ids}, refs is not None)
-    if native_path and adapters.get(s["harness"]).store:
-        times = turn_epochs(s["harness"], s["conversation_id"], native_path, set(ids))
-        return min(times.values()) if times and (refs is None or len(times) == len(set(ids))) else None
-    return None
+    if s["harness"] == "codex":
+        ids = [i.rsplit(":", 1)[-1] for i in ids]      # an old cursor wrote `<input>:<turn>`
+    elif not native_path:
+        return None
+    times = turn_epochs(s["harness"], s["conversation_id"], native_path, set(ids))
+    return min(times.values()) if times and (refs is None or len(times) == len(set(ids))) else None
 
 
 class SubagentEvent(Exception):

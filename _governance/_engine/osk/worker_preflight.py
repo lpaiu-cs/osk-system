@@ -71,7 +71,7 @@ CLAUDE_FORK_SETTINGS = json.dumps({'forceLoginMethod': 'claudeai', 'hooks': {'Pr
 OSK_MCP_TOOLS = frozenset({
     'search', 'search_person', 'read_node', 'read_cited', 'overview', 'run_validators',
     'create_node', 'update_node', 'rename_node', 'move_nodes', 'move_cluster',
-    'record_candidate', 'cite_round', 'scope_memory',
+    'delete_node', 'record_candidate', 'cite_round', 'scope_memory',
 })
 
 
