@@ -181,6 +181,7 @@ def test_sync_network_subprocess():
     # (2026-11-16에 전체 회귀에서 두 번 넘었고, 따로 돌리면 통과했다).
     _suite("동기화 네트워크·적용 잠금·고정 SHA의 프로세스 경계", "test_sync_network.py",
            timeout=300 if os.name == "nt" else 180)
+    _suite("Sync worker replacement and release verification", "test_sync_reload.py")
 
 
 def test_upgrade_matrix_subprocess():
@@ -311,7 +312,7 @@ def test_shards_cover_every_suite_once():
             actual = test_upgrade_matrix.selected_cells(up.releases, up.head_candidate()[0])
             check("후보 생략: 태그가 붙은 HEAD에서 배분과 실행이 두 경로로 일치한다",
                   matrix_split()[0] == len(actual) == 2 and test_upgrade_matrix.selected_cells() == actual)
-    rest = [IN_PROCESS, *LANES.values(), "test_sync_network.py", "test_release_workflow.py",
+    rest = [IN_PROCESS, *LANES.values(), "test_sync_network.py", "test_sync_reload.py", "test_release_workflow.py",
             "test_architecture.py", "test_surface_snapshot.py", "test_vault.py", *GROWTH_SUITES,
             "test_not_in_the_table.py"]
     # Use a fixed candidate and catalog even inside a release job for a different version.

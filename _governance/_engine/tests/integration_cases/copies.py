@@ -131,6 +131,19 @@ class CopyCases:
         self.assertEqual(st["captured_rounds"], 4, st)
         self.assertNotIn("rewound", conversation_state.load_state(VAULT, conversation_state.state_path(VAULT, "claude", parent), "claude", parent))
 
+    def test_daily_run_leaves_out_the_turns_a_copy_rewound_before_the_original_goes_quiet(self):
+        # The daily run takes a conversation once its oldest unreviewed request is overdue (#534). The
+        # turns a rewind left behind go by the same clock: on a later one they would be reviewed first.
+        now = time.time()
+        parent, opath, original = self.fork(now - 14 * 3600, now - 3600)
+        for r in original[5:]:       # rounds 2 and 3, which the copy left behind, came three hours ago
+            r["timestamp"] = stamped([r], now - 3 * 3600)[0]["timestamp"]
+        opath.write_text("".join(json.dumps(r) + "\n" for r in original), encoding="utf-8")
+        s = conversation_state.load_state(VAULT, conversation_state.state_path(VAULT, "claude", parent), "claude", parent)
+        self.assertIsNone(conversation_capture.ended_source(VAULT, s))
+        job = next(j for j in it.catchup(VAULT, 100, capture_new=False)["jobs"] if j["conversation_id"] == parent)
+        self.assertEqual(job["pending_refs"], [s["rounds"][0]["ref"]])
+
     def test_claude_copy_the_original_went_on_from_is_not_a_rewind(self):
         at = time.time() - 2 * 86400
         # the copy's first turn came before the original's last turn: a parallel fork

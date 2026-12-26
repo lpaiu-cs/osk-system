@@ -51,6 +51,7 @@ KEEP release.json
 KEEP .github/workflows/release.yml
 # release.yml이 부르는 회귀 수트 워크플로 — 지워지면 Release가 만들어지지 않는다.
 KEEP .github/workflows/ci.yml
+KEEP .github/workflows/sync-relay.yml
 # GitHub Community Standards — 공개 저장소 운영 문서와 이슈·PR 템플릿.
 KEEP CODE_OF_CONDUCT.md
 KEEP CONTRIBUTING.md

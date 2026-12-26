@@ -916,7 +916,8 @@ It cannot recover a lost device.
 
 With a [private remote](OPERATE-AGENT.md#add-a-private-remote-later), the
 daemon also rebases onto `origin main` and pushes. This can transfer cited
-messages as well as notes. Only use your own private repository.
+messages as well as notes. Use your own private repository and restrict write
+access to trusted devices and accounts. Sync also carries executable OSK updates.
 
 - For remote sync, Git must be able to push without prompting.
 - The daemon requires `SYNC_ENABLED=1`. The setup tool configures this.
@@ -1266,9 +1267,12 @@ After an update:
   `restart_required: true` (for example, after a protocol change).
   If dependency setup failed, fix it and finish the update before reconnecting.
 - **Commit** the updated files, or let the daemon do it.
-- **On other devices** that share this vault, pull the files, check the local
-  dependencies with setup and check the connection as above. Run the update itself
-  on only one device.
+- **On other devices**, pull the files. Apply the release on only one device.
+  If dependencies changed, run setup locally on the receiving device.
+  If the sync daemon is running an older version without automatic reload,
+  restart it **once**. On later updates it checks the approved files and update
+  history between cycles and switches workers automatically. If the checks
+  fail, sync pauses. Read the reason in `doctor`. Check MCP as above.
 
 **Check:** `osk.update --to vX.Y.Z` without `--apply` now reports the same
 value for `current` and `version`. The apply report's `health` section
