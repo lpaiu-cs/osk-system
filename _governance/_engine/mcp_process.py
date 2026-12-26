@@ -77,7 +77,7 @@ if os.name == "nt":
             raise error
         return kernel, job
 
-    def _spawn(command, **kwargs):
+    def spawn_owned(command, **kwargs):
         kernel, job = _kill_job()
         started = False
         child = None
@@ -108,7 +108,7 @@ else:
               "os.read(0, 1)\n"
               "os.killpg(os.getpgrp(), signal.SIGKILL)\n")
 
-    def _spawn(command, **kwargs):
+    def spawn_owned(command, **kwargs):
         guard = subprocess.Popen([sys.executable, "-I", "-S", "-B", "-c", _WATCH],
                                  stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                                  stderr=subprocess.DEVNULL, process_group=0, shell=False)
@@ -158,8 +158,9 @@ class Worker:
         self._outbox = queue.SimpleQueue()
         self._lock = threading.Lock()
         self._closed = self._ended = False
-        self.process, self._stop = _spawn(command, env=env, shell=False, stdin=subprocess.PIPE,
-                                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=False)
+        self.process, self._stop = spawn_owned(
+            command, env=env, shell=False, stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=False)
         self._threads = []
         for action in (self._read, self._drain, self._write):
             thread = threading.Thread(target=action, daemon=True, name=f"mcp{action.__name__}")

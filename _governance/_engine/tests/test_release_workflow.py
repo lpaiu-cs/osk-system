@@ -16,7 +16,9 @@ import zipfile
 
 import yaml
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import test_adversarial
+from mcp_process import spawn_owned
 
 ROOT = Path(__file__).resolve().parents[3]
 WORKFLOW = ROOT / '.github/workflows/release.yml'
@@ -73,6 +75,27 @@ gh() {
   esac
 }
 '''
+
+
+def _run_command(command, *, cwd, env, timeout=30):
+    options = dict(cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                   text=True, encoding='utf-8')
+    if os.name != 'nt':
+        return subprocess.run(command, timeout=timeout, **options)
+
+    # Git Bash and the venv launcher both spawn children. Killing just bash
+    # leaves them holding the capture pipes, so even the timeout can hang.
+    proc, stop = spawn_owned(command, **options)
+    with proc:
+        try:
+            try:
+                stdout, stderr = proc.communicate(timeout=timeout)
+            finally:
+                stop()
+        except subprocess.TimeoutExpired as exc:
+            exc.stdout, exc.stderr = proc.communicate()
+            raise
+    return subprocess.CompletedProcess(command, proc.returncode, stdout, stderr)
 
 
 def holds(condition, **contexts):
@@ -175,10 +198,9 @@ class ReleaseWorkflowTests(unittest.TestCase):
                            encoding='utf-8', newline='\n')
         wrapper.chmod(0o755)
         # Give mktemp this test's folder. Git Bash keeps one /tmp for the whole PC and it may point at a deleted one.
-        return subprocess.run([str(BASH), script.as_posix()], cwd=checkout,
-                              env={**os.environ, **env, 'TMPDIR': path.as_posix(),
-                                   'PATH': str(path) + os.pathsep + os.environ['PATH']},
-                              capture_output=True, text=True, encoding='utf-8', timeout=30)
+        return _run_command([str(BASH), script.as_posix()], cwd=checkout,
+                            env={**os.environ, **env, 'TMPDIR': path.as_posix(),
+                                 'PATH': str(path) + os.pathsep + os.environ['PATH']})
 
     def run_preflight(self, *, tag='v4.0.0', version='v4.0.0', edited=None, runs=(), runs_failure='0',
                       releases_failure='0', ref='refs/heads/main'):
@@ -206,6 +228,16 @@ class ReleaseWorkflowTests(unittest.TestCase):
                 'RUNS': json.dumps({'workflow_runs': listed}), 'GITHUB_REF': ref, 'GITHUB_OUTPUT': output.as_posix(),
                 'GITHUB_STEP_SUMMARY': (path / 'summary.md').as_posix()})
             return proc, output.read_text(encoding='utf-8') if output.exists() else ''
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows subprocess timeout')
+    def test_timeout_stops_descendants_holding_capture_pipes(self):
+        # Without tree cleanup, subprocess.run kills only the launcher and
+        # drains the child's late output before reporting TimeoutExpired.
+        leaf = "import time; print('ready', flush=True); time.sleep(7); print('survived')"
+        launcher = "import subprocess, sys; subprocess.run([sys.executable, '-c', sys.argv[1]])"
+        with self.assertRaises(subprocess.TimeoutExpired) as caught:
+            _run_command([sys.executable, '-c', launcher, leaf], cwd=ROOT, env=os.environ, timeout=4)
+        self.assertEqual(caught.exception.stdout.splitlines(), ['ready'])
 
     def test_a_check_is_reused_only_for_the_same_files_passed_at_once(self):
         reused = 'tested=https://github.com/fixture/repo/actions/runs/'
