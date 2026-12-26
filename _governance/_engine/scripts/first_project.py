@@ -28,20 +28,20 @@ def _git(folder: Path, *args: str, optional: bool = False) -> str:
         return ""
     if result.returncode:
         raise ValueError(result.stderr.strip() or f"Git {args[0]} failed in {folder}")
-    return result.stdout.strip()
+    return result.stdout.removesuffix("\n")
 
 
 def _check_repository(folder: Path) -> None:
     config = folder / ".git" / "config"
     if (not config.is_file() or config.resolve(strict=True) != config
             or os.path.lexists(config.parent / "commondir")
-            or Path(_git(folder, "rev-parse", "--show-toplevel")).resolve() != folder):
+            or not folder.samefile(_git(folder, "rev-parse", "--show-toplevel"))):
         raise ValueError(f"Expected a standalone Git repository at {folder}. Run git init -b main there first.")
 
 
 def _identity(folder: Path, apply: bool) -> dict:
     def configured(key: str) -> str:
-        return _git(folder, "config", "--get", key, optional=True)
+        return _git(folder, "config", "--get", key, optional=True).strip()
 
     missing = {}
     for key, default in DEFAULTS.items():

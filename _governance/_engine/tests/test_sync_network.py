@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import unicodedata
 from unittest.mock import patch
 
 ENGINE = Path(__file__).resolve().parents[1]
@@ -41,6 +42,23 @@ def approve(root, bare):
     (root / '.osk').mkdir(exist_ok=True)
     (root / '.osk' / 'sync-targets.json').write_text(json.dumps({'origin': str(bare), 'push': [str(bare)]}),
                                                       encoding='utf-8')
+
+
+def git_root_aliases():
+    import vault_sync
+
+    with tempfile.TemporaryDirectory(prefix='osk-root-') as td:
+        root = Path(td) / 'Mac 한글'
+        subprocess.run(['git', 'init', '-q', '-b', 'main', str(root)], check=True)
+        child = root / 'subdir'
+        child.mkdir()
+        assert vault_sync.is_git_repo(root)
+        assert not vault_sync.is_git_repo(child)
+        for name in (unicodedata.normalize('NFD', root.name), root.name.upper()):
+            alias = root.with_name(name)
+            alias.mkdir(exist_ok=True)
+            assert vault_sync.is_git_repo(alias) == root.samefile(alias), alias
+    print('Git worktree root and filesystem aliases: PASS')
 
 
 def run():
@@ -726,6 +744,7 @@ def daemon_skip_ci_boundary():
 
 
 if __name__ == '__main__':
+    git_root_aliases()
     run()
     keep_local()
     receiving_device()

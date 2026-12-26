@@ -47,7 +47,7 @@ _NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
 
 def tag(vault: Vault) -> str:
-    """이 vault의 등록 이름에 다는 값 — 경로 표기(구분자·대소문자)와 무관하다."""
+    """등록 이름에 다는 경로 해시. 다른 표기로 등록한 항목의 소속은 owns가 판정한다."""
     return hashlib.sha256(base.fold(str(vault.root)).encode("utf-8")).hexdigest()[:8]
 
 
@@ -73,8 +73,22 @@ def job(vault: Vault, kind: str, *, command_files: list[Path] = (), at: str | No
 
 def owns(vault: Vault, kind: str, name: str, tokens: list[str]) -> bool:
     """그 등록이 이 vault의 `kind`인가."""
-    if base.mentions(tokens, script(vault, kind)):
+    target = script(vault, kind)
+    if base.mentions(tokens, target):
         return True
+    if sys.platform == "darwin":
+        # APFS의 한글 조합·대소문자 차이는 실제 폴더로 판정한다. 엔진 파일은
+        # 다른 저장소와 공유할 수 있으므로 명령에서 그 위의 저장소 루트를 찾는다.
+        suffix = target.relative_to(vault.root).parts
+        for token in tokens:
+            path = Path(token)
+            if not path.is_absolute() or path.parts[-len(suffix):] != suffix:
+                continue
+            try:
+                if path.parents[len(suffix) - 1].samefile(vault.root):
+                    return True
+            except (OSError, ValueError):
+                continue  # 삭제됐거나 읽을 수 없는 경로로는 소속을 확인할 수 없다.
     inside = base.fold(str(vault.root)) + "/"
     return name in LEGACY[kind] and any(base.fold(t).startswith(inside) for t in tokens)
 
