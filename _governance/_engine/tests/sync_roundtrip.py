@@ -1,7 +1,7 @@
 """Exercise the real sync cycle using synthetic Git bundles only (#632).
 
 Run without arguments for all phases on one host. Across hosts, run with a
-phase number (1 macOS, 2 Windows, 3 macOS) and a fresh artifact directory.
+phase number (1 macOS, 2 Windows, 3 macOS, 4 Windows) and a fresh artifact directory.
 Pass on the previous bundles, never a checkout, home or device configuration.
 """
 import hashlib
@@ -20,6 +20,9 @@ TITLE = "낙엽기록"
 LEGACY = unicodedata.normalize("NFD", TITLE)
 SECOND = "겨울기록"
 SPACE = "00_Scope/W1"
+SPRING = "초봄기록"
+NFC = f"{SPACE}/{SPRING}.md"
+NFD = unicodedata.normalize("NFD", NFC)
 
 
 def git(root, *args):
@@ -28,35 +31,52 @@ def git(root, *args):
     return result.stdout.decode("utf-8").strip()
 
 
-def legacy_note(root, remote, scratch):
-    """A legacy peer adds one decomposed note. Keep that exact index path on macOS."""
-    import sync_daemon
-    import vault_sync
+def send_legacy(old):
+    """Write the spelling produced by old peers directly into the Git index."""
     from osk import validate, write
     from osk.vault import Vault
 
-    old = scratch / "legacy"
-    git(scratch, "clone", "-q", "-c", "core.precomposeunicode=false", str(remote), str(old))
     validate.make_mini_vault(Vault.open(old), old)
-    title = "초봄기록"
-    nfc = f"{SPACE}/{title}.md"
-    nfd = unicodedata.normalize("NFD", nfc)
-    note = write.create_node(Vault.open(old), title, "이전 기기", "첫 기록", "fable-5", space=SPACE)
-    (old / nfc).rename(old / "temp.md")
-    (old / "temp.md").rename(old / nfd)
+    note = write.create_node(Vault.open(old), SPRING, "이전 기기", "첫 기록", "fable-5", space=SPACE)
+    (old / NFC).rename(old / "temp.md")
+    (old / "temp.md").rename(old / NFD)
+    (old / "legacy-id.txt").write_bytes(note["id"].encode())
     git(old, "add", "-A")
     git(old, "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid",
         "-c", "commit.gpgsign=false", "commit", "-qm", "one legacy NFD note")
     git(old, "push", "-q", "origin", "main")
+    assert NFD in git(old, "ls-files", "-z").split("\0")
+    print("sent a decomposed path on", sys.platform, note["id"], flush=True)
+
+
+def verify_legacy(root):
+    files = git(root, "ls-files", "-z").split("\0")
+    assert NFD in files and NFC not in files and "unrelated.md" in files
+    reply = (root / NFD).read_bytes()
+    assert (root / "legacy-id.txt").read_bytes() in reply and "맥에서 수정".encode() in reply
+    return reply
+
+
+def legacy_note(root, remote, scratch, *, received=False):
+    """Keep the original index entry even when macOS shows it twice."""
+    import sync_daemon
+    import vault_sync
+    from osk import write
+    from osk.vault import Vault
+
+    old = scratch / "legacy"
+    git(scratch, "clone", "-q", "-c", "core.precomposeunicode=false", str(remote), str(old))
+    if not received:
+        send_legacy(old)
     git(root, "config", "core.precomposeunicode", "true")
     assert sync_daemon.once(root) == "ok"
-    assert (root / nfd).samefile(root / nfc)
+    assert (root / NFD).samefile(root / NFC)
     before = git(root, "rev-parse", "HEAD")
     assert sync_daemon.once(root) == "ok" and git(root, "rev-parse", "HEAD") == before
-    data = (root / nfd).read_bytes()
-    updated = write.update_node(Vault.open(root), title, old_text="첫 기록", new_text="맥에서 수정",
+    data = (root / NFD).read_bytes()
+    updated = write.update_node(Vault.open(root), SPRING, old_text="첫 기록", new_text="맥에서 수정",
                                 expect_hash="sha256:" + hashlib.sha256(data).hexdigest())
-    assert updated["id"] == note["id"]
+    assert updated["id"].encode() == (old / "legacy-id.txt").read_bytes()
     (root / "unrelated.md").write_bytes(b"unrelated edit\n")
     assert sync_daemon.once(root) == "ok"
     tip = git(remote, "rev-parse", "main")
@@ -64,21 +84,18 @@ def legacy_note(root, remote, scratch):
     assert git(root, "config", "core.precomposeunicode") == "true"
     assert not git(root, "-c", "core.precomposeunicode=false", "status", "--porcelain")
     git(old, "pull", "-q", "--ff-only")
-    files = git(old, "ls-files", "-z").split("\0")
-    assert nfd in files and nfc not in files and "unrelated.md" in files
-    reply = (old / nfd).read_bytes()
-    assert note["id"].encode() in reply and "맥에서 수정".encode() in reply
-    assert reply == (root / nfd).read_bytes()
+    reply = verify_legacy(old)
+    assert reply == (root / NFD).read_bytes()
 
     # A second real index entry must still trip the guard, even for identical bytes.
-    for source in (nfd, f"{SPACE}/W1.md"):
+    for source in (NFD, f"{SPACE}/W1.md"):
         blob = git(old, "rev-parse", f"HEAD:{source}")
-        git(root, "update-index", "--add", "--cacheinfo", f"100644,{blob},{nfc}")
+        git(root, "update-index", "--add", "--cacheinfo", f"100644,{blob},{NFC}")
         staged = git(root, "ls-files", "-sz")
         assert "paths collide" in sync_daemon.once(root)
         assert vault_sync.commit_local(root, "offline sync")[1] == "error"
         assert git(root, "ls-files", "-sz") == staged and git(remote, "rev-parse", "main") == tip
-        assert (root / nfd).read_bytes() == reply
+        assert (root / NFD).read_bytes() == reply
     print("legacy NFD note: one tracked path, edits and ambiguous entries preserved: PASS")
 
 
@@ -97,14 +114,14 @@ def phase(number, artifacts, scratch):
         status = sync_daemon.once(root)
         assert status == "ok", status
         assert marker.read_bytes() == device
-        assert git(root, "status", "--porcelain") == ""
+        assert git(root, "-c", "core.precomposeunicode=false", "status", "--porcelain") == ""
         assert git(root, "rev-parse", "HEAD") == git(remote, "rev-parse", "main")
         assert not git(remote, "ls-tree", "-r", "--name-only", "main", "--", ".osk")
 
     git(scratch, "init", "-q", "--bare", "-b", "main", str(remote))
     if number != 1:
-        restore(1)  # Device A still has its original state when B's edits arrive.
-    autocrlf = "true" if number == 2 else "input"
+        restore(2 if number == 4 else 1)  # Resume from this device’s own previous commit.
+    autocrlf = "true" if number in (2, 4) else "input"
     git(scratch, "clone", "-q", "-c", f"core.autocrlf={autocrlf}", str(remote), str(root))
     git(root, "config", "user.name", "fixture")
     git(root, "config", "user.email", "fixture@example.invalid")
@@ -133,7 +150,10 @@ def phase(number, artifacts, scratch):
         # Legacy hub links may retain NFD even if Git composed the filename.
         hub.write_bytes(hub.read_bytes().replace(TITLE.encode(), LEGACY.encode()))
         (root / "expected.txt").write_bytes(result["id"].encode())
+    if number == 4:
+        restore(3)
     if number == 3:
+        git(root, "config", "core.precomposeunicode", "true")
         restore(2)
         (root / "local-edit.txt").write_bytes(b"offline edit\n")
     tick()
@@ -160,19 +180,33 @@ def phase(number, artifacts, scratch):
     head = git(root, "rev-parse", "HEAD")
     tick()
     assert git(root, "rev-parse", "HEAD") == head, "another sync created a spurious commit"
-    if number < 3:
+    if number == 2:
+        git(root, "config", "core.precomposeunicode", "false")
+        send_legacy(root)
+    if number == 3 and sys.platform == "darwin":
+        legacy_note(root, remote, scratch, received=True)
+    if number == 4:
+        verify_legacy(root)
+        assert (root / "local-edit.txt").read_bytes() == b"offline edit\n"
+        for spelling in (SPRING, unicodedata.normalize("NFD", SPRING)):
+            assert index.resolve(spelling) == ("node", ("scope", "W1"))
+            hits = finder.work_search(spelling)
+            expected_id = (root / "legacy-id.txt").read_text(encoding="utf-8")
+            assert hits[0]["id"] == expected_id and (root / hits[0]["path"]).samefile(root / NFD)
+            assert sum(unicodedata.normalize("NFC", hit["title"]) == SPRING for hit in hits) == 1
+        print("Mac reply to a Windows NFD note preserved one path and ID: PASS")
+    if number < 4:
         destination = artifacts / f"{number}.bundle"
         assert not destination.exists()
         git(remote, "bundle", "create", str(destination), "refs/heads/main")
-    if number == 3 and sys.platform == "darwin":
-        legacy_note(root, remote, scratch)
+    head = git(remote, "rev-parse", "main")
     print(f"phase {number} on {sys.platform}, autocrlf={autocrlf}, node={expected}, commit={head}: PASS")
 
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as temp:
         if len(sys.argv) == 1:
-            for number in (1, 2, 3):
+            for number in ((1, 2, 3, 4) if sys.platform == "darwin" else (1, 2, 3)):
                 subprocess.run([sys.executable, __file__, str(number), temp], check=True)
         else:
             phase(int(sys.argv[1]), Path(sys.argv[2]).resolve(), Path(temp).resolve())

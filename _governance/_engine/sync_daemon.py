@@ -49,10 +49,11 @@ def once(root: Path, *, report_errors: bool = False) -> str:
     try:
         status = _once(root)
     except Exception as e:
-        if not report_errors:
-            _record(root, f"Failed — {type(e).__name__}: {e}")
-            raise
         status = f"Failed — {type(e).__name__}: {e}"
+        _record(root, status)
+        if report_errors:  # Return the original failure over the pipe. Keep the next cycle available.
+            return status
+        raise
     _record(root, status)
     return status
 

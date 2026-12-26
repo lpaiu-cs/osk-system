@@ -9,8 +9,9 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import sync_daemon
 import sync_worker as worker
-from osk import approvals, core, env_boot, epoch, region_tree, update_state
+from osk import approvals, core, env_boot, epoch, region_tree, sync_status, update_state
 from osk.vault import Vault
 
 
@@ -92,6 +93,31 @@ class ReloadTests(unittest.TestCase):
         except OSError as exc:
             self.skipTest(f"Links unavailable: {exc}")
         self.reject()
+
+    def test_worker_must_load_the_requested_revision(self):
+        rev = epoch.on_disk()
+        with patch.object(worker, "_START_SPECS", worker._specs()), patch.object(worker, "Worker") as factory:
+            def wrong_revision(command, env, events):
+                events.put((factory.return_value, {"ready": rev + "-other"}))
+                return factory.return_value
+
+            factory.side_effect = wrong_revision
+            with self.assertRaisesRegex(RuntimeError, "expected engine"):
+                worker.Replacement(self.vault, rev)
+            factory.return_value.send.assert_not_called()
+            factory.return_value.close.assert_called_once()
+
+    def test_stale_retry_cannot_write_and_git_errors_keep_their_grace_period(self):
+        with patch.object(sync_daemon, "_once_locked") as mutate:
+            self.assertIn("updated engine", sync_daemon._apply(self.root)[0])
+            mutate.assert_not_called()
+        with patch.object(sync_daemon, "_once", side_effect=OSError("busy")):
+            result = sync_daemon.once(self.root, report_errors=True)
+            self.assertEqual("Failed — OSError: busy", result)
+            self.assertEqual(sync_status.last(self.root)["status"], result)
+            self.assertIsNone(sync_status.trouble(self.root))
+            with self.assertRaises(OSError):
+                sync_daemon.once(self.root)
 
     def test_environment_evidence(self):
         original = {name: core.sha256_file(self.engine / name) for name in ("requirements.txt", "constraints.txt")}

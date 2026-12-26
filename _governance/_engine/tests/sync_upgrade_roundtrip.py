@@ -181,14 +181,18 @@ def audit(repo, upstream, source, ref):
 def singleton(root, cmd, env):
     duplicate = subprocess.run([*cmd, "--once"], cwd=root, env=env, capture_output=True, timeout=60)
     assert duplicate.returncode and b"singleton lock" in duplicate.stderr, duplicate.stderr
+    stray = subprocess.run([*cmd, "--worker"], cwd=root, env=env, input=b"", capture_output=True, timeout=60)
+    assert stray.returncode and b"private sync worker pipe" in stray.stderr, stray.stderr
 
 
 @contextmanager
 def running(root):
     cmd = [sys.executable, "-B", str(root / DAEMON)]
     env = dict(os.environ, OSK_VAULT_ROOT=str(root), SYNC_ENABLED="1", PYTHONUTF8="1")
+    # Use the same windowless entry point as a Windows logon task.
+    launcher = Path(sys.executable).with_name("pythonw.exe") if os.name == "nt" else sys.executable
     with tempfile.TemporaryFile() as log:
-        service = psutil.Popen([*cmd, "--interval", "1"], cwd=root, env=env,
+        service = psutil.Popen([launcher, *cmd[1:], "--interval", "1"], cwd=root, env=env,
                                stdout=log, stderr=subprocess.STDOUT)
         try:
             yield service, cmd, env

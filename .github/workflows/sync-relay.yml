@@ -45,9 +45,11 @@ jobs:
         run: |
           mkdir -p relay/notes relay/updates
           python _governance/_engine/tests/sync_roundtrip.py "$PHASE" relay/notes
-          python _governance/_engine/tests/sync_upgrade_roundtrip.py "$PHASE" relay/updates
+          if [[ "$PHASE" != 4 ]]; then
+            python _governance/_engine/tests/sync_upgrade_roundtrip.py "$PHASE" relay/updates
+          fi
       - uses: actions/upload-artifact@v4
-        if: env.PHASE != '3'
+        if: env.PHASE != '4'
         with:
           name: sync-${{ env.PHASE }}
           path: relay/*/*.bundle
@@ -64,6 +66,12 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 12
     env: { PHASE: '3', FROM: '2' }
+    steps: *relay
+  windows-read:
+    needs: mac-receive
+    runs-on: windows-latest
+    timeout-minutes: 8
+    env: { PHASE: '4', FROM: '3' }
     steps: *relay
   checks:
     if: github.repository == 'lpaiu-cs/osk-system'
