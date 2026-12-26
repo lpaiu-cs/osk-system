@@ -1,6 +1,6 @@
 {
  "version": "v7.2.0",
- "at": "2026-12-26T09:23:25+09:00",
+ "at": "2026-12-26T10:07:01+09:00",
  "files": {
   ".gitattributes": "sha256:6444a2b42e039c1892d904816251b9c4b48a1e367b8fa709c56d9346b235f57b",
   ".github/ISSUE_TEMPLATE/bug_report.md": "sha256:f452f455c347c2b2c3ea4511a62eafb571b341f520fa6b7f254f918432c43fb0",
@@ -198,7 +198,7 @@
   "_governance/_engine/tests/regression/reverts.py": "sha256:b1a7b9d727a048bfe5d6dbba95ab8ee71153f7fb9fa836c3bfa4f60525816bba",
   "_governance/_engine/tests/regression/scope_memory.py": "sha256:ee73acb0cec327e94a62d7864aa2b99defdbcc4d3b2e57f3ee3725a0daf4215f",
   "_governance/_engine/tests/regression/session_keys.py": "sha256:e93caa81a97893151f965fce96d44e2e528e978d02a538c81c26fe0bb618c79c",
-  "_governance/_engine/tests/regression/suites.py": "sha256:273db62e29f0eeae5659f1238cf8c8243f7e6cb72af70a7ea0add38dc207c5cc",
+  "_governance/_engine/tests/regression/suites.py": "sha256:6567ff754d80d594d0cc66ac32e1e5623f911e6c35963af54df7381a7806e798",
   "_governance/_engine/tests/regression/support.py": "sha256:082fa5bc7424f3ecf8b5390cda71606c081c48186dcf145bda01803d6b48fe8e",
   "_governance/_engine/tests/regression/sync.py": "sha256:c8f661f0ad9f6826709ea3f0f257ce95e0b3b884d61dd721b992e924a0d08576",
   "_governance/_engine/tests/regression/turn_ledger.py": "sha256:ed875f2203e8c329c22259ba16b0024559a5b8478b9dd197df07272184e27e57",
@@ -234,7 +234,7 @@
   "_governance/_engine/tests/test_person_synthesis.py": "sha256:85219e4e4ee9e0c893d7ab85dfe4f01a7da945c963953142e261142b6d11cd93",
   "_governance/_engine/tests/test_raw_view.py": "sha256:37558306fe954a6baf951c64709de09cec7c9c69b6390de4e8878247e5e953d1",
   "_governance/_engine/tests/test_recall_shadow.py": "sha256:f950c64bfdc08bc3fdfd305a57c0c9309101759c204d07cf92f8e2939335b16d",
-  "_governance/_engine/tests/test_regression.py": "sha256:f96e71068ea937ba32b163edc643277accdf348dbc3397541a9907878adbff80",
+  "_governance/_engine/tests/test_regression.py": "sha256:eb65f0a92698f527fa20e38c56a6cd01480934de27517b9eefba12c2263a51ba",
   "_governance/_engine/tests/test_release_workflow.py": "sha256:d61795d084551b9ab26bd609f2d9d5a7f77365e9155aaf61df407279419b4fcb",
   "_governance/_engine/tests/test_response_growth.py": "sha256:56c0afddd0b7d02c98ff7b1c89e65406d769aeee3fb1216f4b4011a4666647e9",
   "_governance/_engine/tests/test_retrieval.py": "sha256:551bd590765890392bf7765165812b68aefe3fa90d578147dc2b01e9e35b5ec4",
