@@ -125,11 +125,12 @@ class ReloadTests(unittest.TestCase):
                 sync_daemon.once(self.root)
 
     def git(self, *args):
-        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
-                              cwd=self.root, check=True, capture_output=True, text=True).stdout.strip()
+        return subprocess.run(["git", *args], cwd=self.root, check=True, capture_output=True, text=True).stdout.strip()
 
     def serve_from_another_branch(self, loaded):
         """One interval of the resident daemon, started on a clean branch with another engine."""
+        for key, value in (("user.name", "t"), ("user.email", "t@example.invalid"), ("core.autocrlf", "false")):
+            self.git("config", key, value)      # the daemon commits here too, and a checkout must keep the bytes
         self.git("add", "-A")
         self.git("commit", "-qm", "main engine")
         main = epoch.on_disk()
