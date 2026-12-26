@@ -8,7 +8,7 @@ import json
 import os
 import re
 from pathlib import Path
-from .core import (ID_RE, local_lock_path, now_kst, posix_rel, resolve_in_root,
+from .core import (ID_RE, canon_rel, local_lock_path, now_kst, posix_rel, resolve_in_root,
                    sha256_bytes, sha256_file)
 from . import (approvals, cluster_gate, contract, distillation, distillation_store, evidence, graph,
                hub_wiring, node_checks, nodefile, organization, provenance, rechecks, scope_memory, placement)
@@ -726,6 +726,11 @@ def delete_node(vault: Vault, name: str, expect_hash: str, *, _seen: dict | None
             raise WriteError(f"`{path.stem}` is the hub of its cluster — nothing was deleted. No tool deletes a "
                              "cluster. Remove a statement from the hub with `update_node`, or delete the "
                              "cluster's nodes one by one.")
+        if canon_rel(vault.root, f"{TRASH}/.gitignore") is None:
+            # 링크를 따라가면 지운 글이 vault 밖이나 다른 군집에 놓이고, 그 자리의 `.gitignore`를 덮는다
+            raise WriteError(f"`{TRASH}` leads to another place — part of the path is a link or junction, or its letter "
+                             "case differs. Nothing was deleted. Ask the user to replace it with an ordinary folder, "
+                             "then retry.")
         data = path.read_bytes()
         if sha256_bytes(data) != expect_hash:
             raise WriteError(f"`{path.stem}` is not the version you read — nothing was deleted. Read it again "
@@ -748,13 +753,13 @@ def delete_node(vault: Vault, name: str, expect_hash: str, *, _seen: dict | None
                     "forgotten from each of them, then retry.")
             raise WriteError(said, [said, *blocking])       # MCP 응답은 위반 목록만 싣는다
         try:
-            trash = _to_trash(vault, path)
+            # 옮기기가 맨 뒤다. 옮긴 뒤에 적을 것이 남으면, 그 사이에 프로세스가 죽었을 때 되풀이된 증류 요청이 노드를
+            # 다시 만들고 정돈 검토는 없는 노드를 계속 찾는다. 옮기지 못하면 저널의 표시는 뜻이 없고
+            # (`distillation._deleted`) 검토 계획은 `forget_node`가 되돌린다.
             distillation_store.close_target(vault, n.id)
-            organization.forget_node(vault, n.id)
+            with organization.forget_node(vault, n.id):
+                trash = _to_trash(vault, path)
         except Exception:
-            # 노드와 허브를 되돌린다. 저널의 표시는 노드가 있으면 뜻이 없다(`distillation._deleted`).
-            if not path.exists():
-                os.replace(trash, path)
             if hub is not None:
                 nodefile.write_file(hub, hub_before)
             raise

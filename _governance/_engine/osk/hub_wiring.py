@@ -224,7 +224,6 @@ def _apply_auto_strip(vault: Vault, hub: Path, raw_before: bytes, node: contract
         seen[node.id] = rechecks.state(new_bytes)
     if node.id:
         rechecks.carry_mechanical_edits(vault, idx, {node.id: (raw_before, new_bytes)})
-        distillation_store.carry_hash_change(vault, node.id, sha256_bytes(raw_before), sha256_bytes(new_bytes))
     return new_bytes, parsed
 
 
@@ -252,6 +251,8 @@ def _settle_departure_hub(vault: Vault, hub: Path, dest: Path, moved_stems: set[
             if applied is not None:
                 cur_bytes, cur_node = applied
                 auto_removed = bare_hits
+                # 옮긴 노드는 남아 있으므로 허브를 출처로 쓴 영수증을 잇는다. 노드가 없어지는 `unlist`는 잇지 않는다
+                distillation_store.carry_hash_change(vault, node.id, sha256_bytes(raw_before), sha256_bytes(cur_bytes))
             else:
                 skip_reason = "validation_failed"
     remaining = sorted(_referenced_moved(vault, cur_node, moved_stems, moved_paths))
