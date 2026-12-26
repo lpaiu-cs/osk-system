@@ -64,9 +64,13 @@ class HubMergeTests(unittest.TestCase):
             self.assertEqual(status, "ok", detail)
             _, status, detail = vault_sync.rebase_snapshot(self.b, snapshot)
         self.assertEqual(status, expected, detail)
+        self.assertEqual(git(self.remote, "rev-parse", "main"), git(self.a, "rev-parse", "HEAD"))
+        if expected == "error":
+            self.assertTrue(vault_sync.in_progress(self.b, 5))
+            self.assertIn("manual intervention required", detail)
+            return detail
         self.assertIsNone(vault_sync.in_progress(self.b, 5))
         self.assertFalse(git(self.b, "status", "--porcelain"))
-        self.assertEqual(git(self.remote, "rev-parse", "main"), git(self.a, "rev-parse", "HEAD"))
         if expected == "conflict":
             self.assertEqual(git(self.b, "rev-parse", "HEAD"), before)
         return detail
@@ -83,6 +87,38 @@ class HubMergeTests(unittest.TestCase):
         self.assertEqual(contract.parse(self.b / self.space / "추가1.md").id, self.first)
         self.assertEqual(contract.parse(self.b / self.space / "추가2.md").id, self.second)
 
+    def test_checkout_with_crlf_conflict_markers(self):
+        git(self.b, "config", "core.autocrlf", "true")
+        (self.b / ".git/info/attributes").write_bytes(b"*.md text eol=crlf\n")
+        self.assertIn("Joined disjoint new hub links", self.replay("ok"))
+        self.assertEqual(contract.parse(self.b / self.hub).wikilinks(), ["원본", "추가1", "추가2"])
+
+    def save_during_rebase(self, command):
+        run = vault_sync.run_git
+        hub = self.b / self.hub
+        marker = "\n외부 편집\n".encode()
+
+        def edit(root, args, *rest, **kwargs):
+            if command in args:
+                hub.write_bytes(hub.read_bytes() + marker)
+            return run(root, args, *rest, **kwargs)
+
+        with patch.object(vault_sync, "run_git", edit):
+            self.replay("error")
+        self.assertTrue(hub.read_bytes().endswith(marker))
+
+    def test_editor_saves_before_first_hub_read(self):
+        self.save_during_rebase("-u")
+
+    def test_editor_saves_before_staging(self):
+        self.save_during_rebase("add")
+
+    def test_editor_saves_after_staging(self):
+        self.save_during_rebase(":0:" + self.hub.as_posix())
+
+    def test_editor_saves_before_continue(self):
+        self.save_during_rebase("--continue")
+
     def test_hub_body_edited(self):
         self.change(self.a / self.hub, "본문", "새 본문")
         self.replay()
@@ -95,6 +131,11 @@ class HubMergeTests(unittest.TestCase):
         path = self.a / self.hub
         old = contract.parse(path).id
         self.change(path, old, old[:7] + "aaaa-bbbbbbbb")
+        self.replay()
+
+    def test_new_link_has_another_target_outside_folder(self):
+        other = write.create_node(Vault.open(self.a), "추가2", "요약", "외부", "fable-5", space="00_Scope/W1")
+        self.assertTrue(other["ok"])
         self.replay()
 
     def test_child_identity_duplicated(self):

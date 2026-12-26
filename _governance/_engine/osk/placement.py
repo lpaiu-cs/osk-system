@@ -191,20 +191,20 @@ def is_hub(path: Path) -> bool:
     (시행령 §3 7항 — "하위 허브는 별도의 종이 아니라 그 역할을 맡은 보통
     노드"). 배치가 정본이라는 원칙(§3 3항)에서 읽어 내는 것이지 새로 선언하는
     것이 아니다. 이 판정이 서야 검증기가 층을 가로질러 도달을 셀 수 있다."""
-    return path.parent.name == path.stem
+    return nfc(path.parent.name) == nfc(path.stem)
 
 
 def hub_file(d: Path) -> Path | None:
     """군집 `d`의 허브 파일, 없으면 None. 확장자는 대소문자를 가리지 않는다
     (Mechanism §1 4항) — 대소문자를 가리는 파일시스템의 `<이름>.MD`도 허브다."""
-    p = d / f"{d.name}.md"
-    if p.is_file():
-        return p
+    # The folder and its hub can have different Unicode spellings. On APFS
+    # even an exact lookup can succeed with the wrong directory-entry name.
+    key = nfc(d.name)
     try:
         with os.scandir(d) as it:
-            for e in it:
-                if is_md(e.name) and e.name[:-3] == d.name and e.is_file():
-                    return Path(e.path)
+            matches = [e for e in it if is_md(e.name) and nfc(e.name[:-3]) == key]
+        if len(matches) == 1 and not is_reparse(matches[0]) and matches[0].is_file():
+            return Path(matches[0].path)
     except OSError:
         pass
     return None

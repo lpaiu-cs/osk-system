@@ -26,7 +26,7 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
-from osk import contract, core, naming, nodefile, placement, prose
+from osk import contract, core, graph, naming, nodefile, placement, prose
 from osk.vault import Vault
 
 _GIT_ENV = {**os.environ, "LC_ALL": "C", "LANG": "C", "GIT_TERMINAL_PROMPT": "0",
@@ -269,23 +269,34 @@ def precomposed_paths(vault_root, timeout=30) -> tuple[set[str], set[str]]:
             if parents.setdefault(key, parent) != parent:
                 raise RuntimeError(f"Folder paths collide in the Git index: {parent!r}, {parents[key]!r}")
             parent = parent.rpartition("/")[0]
-    if not files:
-        return set(), set()
     if parents:
         # A real NFC sister with different children is still a collision.
         for path in tracked:
-            if _indexed_parent(path, parents) != path:
-                raise RuntimeError(f"Folder paths collide in the Git index: {path!r}")
+            parent = path.rpartition("/")[0]
+            while parent:
+                if parents.get(naming.nfc(parent), parent) != parent:
+                    raise RuntimeError(f"Folder paths collide in the Git index: {path!r}")
+                parent = parent.rpartition("/")[0]
 
     others = ("ls-files", "-z", "--others", "--exclude-standard")
-    projected = {p for p in paths(*others) if p in files or _indexed_parent(p, parents) != p}
-    if not projected:
+    visible = paths(*others)
+    if not visible:
         return set(), set()
     raw = {}
     for name in paths("-c", "core.precomposeunicode=false", *others):
         key = naming.nfc(name)
-        if key in projected and raw.setdefault(key, name) != name:
+        if key in visible and raw.setdefault(key, name) != name:
             raise RuntimeError(f"Note paths collide in the working tree: {name!r}, {raw[key]!r}")
+    # Even in a brand-new directory, an NFD .gitignore rule may apply only
+    # to the raw name. Do not let Git add the composed projection instead.
+    missing = visible - files.keys() - raw.keys()
+    ignored = {}
+    if missing:
+        for name in paths("-c", "core.precomposeunicode=false", *others, "--ignored"):
+            key = naming.nfc(name)
+            if key in missing:
+                ignored[key] = name
+    projected = {p for p in visible if p in files or p in ignored or _indexed_parent(p, parents) != p}
     additions = set()
     for alias in projected:
         original = raw.get(alias)
@@ -294,6 +305,8 @@ def precomposed_paths(vault_root, timeout=30) -> tuple[set[str], set[str]]:
             # A different raw filename is a real replacement, not an alias.
             if original is not None and original.rsplit("/", 1)[-1] != target.rsplit("/", 1)[-1]:
                 raise RuntimeError(f"Note paths collide in the working tree: {target!r}, {alias!r}")
+        elif alias in ignored:
+            target = ignored[alias]
         else:
             if original is None:
                 raise RuntimeError(f"Cannot verify the untracked file: {alias!r}")
@@ -441,10 +454,6 @@ def _resolve_hub_links(vault_root, timeout):
         if (not placement.is_md(name) or not placement.is_hub(path)
                 or placement.space_of_parts(vault, path.parts)[0] not in ("scope", "person", "domain")):
             return False
-        target = vault.root / path
-        if target.resolve() != target or not stat.S_ISREG(target.lstat().st_mode):
-            return False
-        original = core.sha256_file(target)
         stages = {}
         for row, _ in rows:
             mode, oid, stage = row.split()
@@ -456,6 +465,10 @@ def _resolve_hub_links(vault_root, timeout):
             return False
         flags = ("-c", "core.precomposeunicode=false", "--literal-pathspecs")
         index = set(git(*flags, "ls-files", "--stage", "-z", "--", path.parent.as_posix()).split(b"\0"))
+        # The other peer may have concurrently added a note with the same
+        # title in a different folder. A bare link must still resolve uniquely.
+        nodes = graph.Index(vault)
+        nodefile.require_complete(nodes)
         ids = {base.id}
         titles = []
         keys = set()
@@ -482,16 +495,33 @@ def _resolve_hub_links(vault_root, timeout):
                 note = contract.parse_bytes(child, git("cat-file", "blob", oid))
                 if contract.validate(note) or note.id in ids:
                     return False
+                match = nodefile.live_locate(vault, title, nodes)
+                if match is None or not match.samefile(vault.root / child):
+                    return False
                 keys.add(key)
                 ids.add(note.id)
                 titles.append(title)
         body = "\n\n".join(filter(None, [head, *(f"- [[{t}]]" for t in titles), tail]))
         merged = nodefile.render({**base.meta, "updated": max(stamps)}, body)
-        core.atomic_write(target, merged, expect_hash=original)
-        git(*flags, "add", "--", name)
-        return git(*flags, "show", ":0:" + name) == merged
     except (OSError, ValueError, TypeError, KeyError, RuntimeError, subprocess.TimeoutExpired):
         return False     # Caller aborts the entire rebase, as for any content conflict.
+
+    # An editor can save even before we first read the file. Compare with Git's
+    # own conflict output, including checkout line endings. An abort would also
+    # overwrite an intervening edit, so leave the rebase in place on any doubt.
+    target = vault.root / path
+    try:
+        original = git(*flags, "cat-file", "--filters", "AUTO_MERGE:" + name)
+        if target.resolve() != target or not stat.S_ISREG(target.lstat().st_mode):
+            raise ValueError("hub path changed")
+        core.atomic_write(target, merged, expect_hash=core.sha256_bytes(original))
+        git(*flags, "add", "--", name)
+        if git(*flags, "show", ":0:" + name) != merged or target.read_bytes() != merged:
+            raise ValueError("hub changed while staging")
+        return True
+    except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as e:
+        raise RuntimeError(f"Cannot verify the hub at {name} — rebase left in progress to preserve edits "
+                           f"(manual intervention required): {e}") from e
 
 
 def _resolve_local_state(vault_root, timeout):
@@ -679,6 +709,10 @@ def _rebase(vault_root, command, timeout):
         resolved = {}               # 같은 커밋에서 멈추면 다시 고르지 않는다.
         while r.returncode != 0 and _in_rebase(vault_root, timeout):
             pick = run_git(vault_root, ["rev-parse", "--verify", "REBASE_HEAD"], timeout)
+            if resolved.get(pick.stdout) == "hub":
+                # An editor may have saved after staging but before --continue.
+                return (False, "error", "Could not continue after staging hub links — rebase left in progress "
+                                        "to preserve edits (manual intervention required)")
             if pick.returncode != 0 or pick.stdout in resolved:
                 break
             if _resolve_graph_scale(vault_root, timeout):

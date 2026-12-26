@@ -187,7 +187,10 @@ def _protect_ignored(root: Path, additions: set[str]) -> None:
         return
     # --directory would collapse cache/private into cache/ and incorrectly
     # block a separate cache/shared file from the other device.
-    ignored = _paths(root, "ls-files", "-z", "--others", "--ignored", "--exclude-standard")
+    scan = ("ls-files", "-z", "--others", "--ignored", "--exclude-standard")
+    ignored = _paths(root, *scan)
+    if sys.platform == "darwin":
+        ignored |= _paths(root, "-c", "core.precomposeunicode=false", *scan)
     protected = {naming.portable_name_key(p) for p in ignored}
     parents = {part for path in protected for part in _parents(path)}
     for path in sorted(additions):

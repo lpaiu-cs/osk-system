@@ -732,6 +732,7 @@ def offline_folder_aliases():
     """Keep the original Git directory while staging edits, deletes and new siblings offline."""
     if sys.platform != 'darwin':
         return
+    import sync_daemon as sync
     import vault_sync as vs
     from sync_roundtrip import git
 
@@ -745,16 +746,27 @@ def offline_folder_aliases():
         parent = '00_Scope/' + unicodedata.normalize('NFD', '한글') + '/내부 폴더'
         folder = root / parent
         folder.mkdir(parents=True)
+        secret = f'{parent}/장치.private'
+        raw = ('-c', 'core.precomposeunicode=false')
+        ignored = ('ls-files', '-z', '--others', '--ignored', '--exclude-standard')
+        # The very first commit has no indexed parent to hint at the NFD spelling.
+        (root / '.gitignore').write_bytes(f'*.local\n{parent}/*.private\n'.encode())
+        (root / secret).write_bytes(b'local only')
+        git(root, 'config', 'core.precomposeunicode', 'true')
+        assert secret in git(root, *raw, *ignored).split('\0')
+        assert vs.commit_local(root, 'first')[1] == 'ok'
+        assert git(root, 'ls-files') == '.gitignore'
+        git(root, 'config', 'core.precomposeunicode', 'false')
         (folder / '기존.md').write_bytes(b'old\n')
         (folder / 'delete.md').touch()
         (folder / 'data.bin').write_bytes(b'\0untouched')
-        (root / '.gitignore').write_bytes(b'*.local\n')
         git(root, 'add', '-A')
         git(root, 'commit', '-qm', 'original')
         git(root, 'config', 'core.precomposeunicode', 'true')
         (folder / '기존.md').write_bytes(b'edit\n')
         (folder / 'delete.md').unlink()
         (folder / 'ignored.local').write_bytes(b'private')
+        sync._check_paths(root, 'HEAD', 'HEAD')
         (folder / '새 폴더').mkdir()
         new = ('추가.md', '새 폴더/기록.md', 'a[1].md')
         for name in new:
@@ -766,17 +778,38 @@ def offline_folder_aliases():
             paths = set(git(root, 'ls-files', '-z').split('\0')) - {''}
             expected = {f'{parent}/{name}' for name in (*new, '기존.md', 'data.bin')}
             assert paths == expected | {'.gitignore', 'unrelated'}, paths
-            assert git(root, 'rev-list', '--count', 'HEAD') == '2'
+            assert git(root, 'rev-list', '--count', 'HEAD') == '3'
             assert not git(root, '-c', 'core.precomposeunicode=false', 'status', '--porcelain')
             assert git(root, 'config', 'core.precomposeunicode') == 'true'
+        # Suppressing the local projection must not let a remote name overwrite it.
+        for spelling in (secret, unicodedata.normalize('NFC', secret)):
+            try:
+                sync._protect_ignored(root, {spelling})
+            except RuntimeError as exc:
+                assert 'ignored local' in str(exc), exc
+            else:
+                raise AssertionError(f'Ignored path exposed to incoming checkout: {spelling}')
+        assert (root / secret).read_bytes() == b'local only'
+
         # Two real parents with different children must not be conflated.
+        # A deeper NFD component can mask an ambiguous ancestor if only
+        # the longest index prefix is checked.
         blob = git(root, 'rev-parse', 'HEAD:unrelated')
         twin = unicodedata.normalize('NFC', parent) + '/other.md'
-        git(root, 'update-index', '--add', '--cacheinfo', f'100644,{blob},{twin}')
-        before = git(root, 'ls-files', '-sz')
-        result = vs.commit_local(root, 'unsafe')
-        assert result[1] == 'error' and 'paths collide' in result[2], result
-        assert git(root, 'ls-files', '-sz') == before
+        nested = '00_Scope/한글/' + unicodedata.normalize('NFD', '다른') + '/other.md'
+        head = git(root, 'rev-parse', 'HEAD')
+        for path in (nested, twin):
+            target = root / path
+            target.parent.mkdir(exist_ok=True)
+            target.touch()
+            git(root, *raw, 'update-index', '--add', '--cacheinfo', f'100644,{blob},{path}')
+            before = git(root, 'ls-files', '-sz')
+            result = vs.commit_local(root, 'unsafe')
+            assert result[1] == 'error' and 'paths collide' in result[2], result
+            assert git(root, 'ls-files', '-sz') == before
+            assert git(root, 'rev-parse', 'HEAD') == head and target.is_file()
+            git(root, *raw, 'update-index', '--force-remove', '--', path)
+            target.unlink()
     print('NFD folder offline edits and ambiguous parents: PASS')
 
 
