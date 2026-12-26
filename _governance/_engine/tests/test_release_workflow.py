@@ -15,6 +15,9 @@ import zipfile
 
 import yaml
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from mcp_process import spawn_owned
+
 ROOT = Path(__file__).resolve().parents[3]
 WORKFLOW = ROOT / '.github/workflows/release.yml'
 CI_WORKFLOW = ROOT / '.github/workflows/ci.yml'
@@ -64,6 +67,27 @@ gh() {
   esac
 }
 '''
+
+
+def _run_command(command, *, cwd, env, timeout=30):
+    options = dict(cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                   text=True, encoding='utf-8')
+    if os.name != 'nt':
+        return subprocess.run(command, timeout=timeout, **options)
+
+    # Git Bash and the venv launcher both spawn children. Killing just bash
+    # leaves them holding the capture pipes, so even the timeout can hang.
+    proc, stop = spawn_owned(command, **options)
+    with proc:
+        try:
+            try:
+                stdout, stderr = proc.communicate(timeout=timeout)
+            finally:
+                stop()
+        except subprocess.TimeoutExpired as exc:
+            exc.stdout, exc.stderr = proc.communicate()
+            raise
+    return subprocess.CompletedProcess(command, proc.returncode, stdout, stderr)
 
 
 @unittest.skipUnless(WORKFLOW.exists() and BASH and Path(BASH).exists(), 'canonical workflow and bash required')
@@ -142,8 +166,9 @@ class ReleaseWorkflowTests(unittest.TestCase):
                                encoding='utf-8', newline='\n')
             wrapper.chmod(0o755)
             env['PATH'] = str(path) + os.pathsep + env['PATH']
-            proc = subprocess.run([str(BASH), script.as_posix()], cwd=checkout, env=env,
-                                  capture_output=True, text=True, encoding='utf-8', timeout=30)
+            # Git Bash can inherit a TMPDIR left behind by a previous test.
+            env['TMPDIR'] = path.as_posix()
+            proc = _run_command([str(BASH), script.as_posix()], cwd=checkout, env=env)
             members = {}
             if assets.is_dir():
                 for arc in sorted(assets.iterdir()):
@@ -155,6 +180,16 @@ class ReleaseWorkflowTests(unittest.TestCase):
                             members[arc.name] = sorted(zf.namelist())
             self.last_notes = notes_out.read_text(encoding='utf-8') if notes_out.exists() else ''
             return proc, calls.read_text(encoding='utf-8').splitlines() if calls.exists() else [], members
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows subprocess timeout')
+    def test_timeout_stops_descendants_holding_capture_pipes(self):
+        # Without tree cleanup, subprocess.run kills only the launcher and
+        # drains the child's late output before reporting TimeoutExpired.
+        leaf = "import time; print('ready', flush=True); time.sleep(7); print('survived')"
+        launcher = "import subprocess, sys; subprocess.run([sys.executable, '-c', sys.argv[1]])"
+        with self.assertRaises(subprocess.TimeoutExpired) as caught:
+            _run_command([sys.executable, '-c', launcher, leaf], cwd=ROOT, env=os.environ, timeout=4)
+        self.assertEqual(caught.exception.stdout.splitlines(), ['ready'])
 
     def test_full_checks_precede_publication_of_the_same_commit(self):
         self.assertEqual(set(self.workflow['on']), {'workflow_dispatch'})

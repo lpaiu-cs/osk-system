@@ -123,6 +123,19 @@ def test_publish_instance_archive():
         check("아카이브 생성이 옆의 기존 .tmp 파일을 덮어쓰거나 지우지 않는다",
               sibling_t.read_bytes() == b"keep-sibling-tar-tmp"
               and sibling_z.read_bytes() == b"keep-sibling-zip-tmp")
+        # Bound the old Windows retry loop too, so a regression cannot hang CI.
+        for write, dest in ((publish._write_tar_gz, tgz), (publish._write_zip, zpath)):
+            before = dest.read_bytes()
+            with mock.patch.object(tempfile, "TMP_MAX", 4), \
+                    mock.patch.object(os, "open", side_effect=PermissionError("denied")) as create:
+                try:
+                    write(dest, [])
+                except publish.PublishError as err:
+                    denied = isinstance(err.__cause__, PermissionError)
+                else:
+                    denied = False
+            check(f"{dest.suffix} 쓰기 거부 시 한 번에 중단하고 기존 파일 보존",
+                  denied and create.call_count == 1 and dest.read_bytes() == before)
         with tarfile.open(tgz, "r:gz") as tf:
             t_names = sorted(tf.getnames())
             sh_mode = tf.getmember("osk-cli.sh").mode
