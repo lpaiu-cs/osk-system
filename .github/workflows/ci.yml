@@ -12,12 +12,16 @@
 # 있어야 돈다 — 그래서 checkout은 전체 이력(fetch-depth: 0)이다. 얕은 checkout이면
 # 그 수트는 SKIP이다. 후보는 checkout한 HEAD다: PR은 임시 clone 안에서 만든 버림
 # 릴리스로, release.yml은 아직 공개하지 않은 버전과 SHA를 지정한다.
-# main PR은 Windows·Ubuntu 대표 경로, 발행은 세 OS에서 같은 정책으로 검사한다.
 # 메이저 첫 판은 직전 메이저 전수, 마이너·패치는 메이저 첫 판과 직전 정식판에서 올린다.
 #
-# 적대적 하네스(tests/test_adversarial.py)는 회귀 수트에 들어 있지 않아 같은 행렬의
-# 따로 한 몫(`adversarial`)으로 나란히 돈다. 시행 수는 하네스의 기본값을 쓴다 — 죽이는 시점과
-# 공격을 모두 한 번씩 거치는 가장 적은 수다.
+# main PR과 발행 검사는 같은 표(`matrix`)로 돈다. OS나 묶음이 다르면 PR에서 통과한 것이 발행할 때에야
+# 깨진다(v7.2.0에서 두 번). 회귀는 러너 여럿에 나눠 돈다 — 묶음은 서로 겹치지 않고 합치면 전체다
+# (tests/regression/suites.py). 걸리는 시간은 가장 늦게 끝나는 잡이 정하므로 가장 느린 Windows를 가장 잘게
+# 나눈다. macOS는 넷을 넘기지 않는다 — 계정 전체가 한꺼번에 쓰는 macOS 러너가 다섯이다.
+# 공개 저장소의 표준 러너는 무료라, 잡을 합쳐도 비용은 그대로고 기다리는 시간만 는다.
+#
+# 적대적 하네스(tests/test_adversarial.py)는 회귀 수트에 들어 있지 않아 같은 표의 잡(`adversarial`)으로
+# 나란히 돈다. 시행 수는 하네스의 기본값을 쓴다 — 죽이는 시점과 공격을 모두 한 번씩 거치는 가장 적은 수다.
 # seed는 실행마다 다르고, 같은 실행을 다시 돌리면 그대로다.
 
 name: ci
@@ -49,16 +53,35 @@ concurrency:
 
 jobs:
   suite:
-    # 구버전의 개인 vault도 이 조건으로 push에 안전한 정본 워크플로를 식별한다.
-    if: github.event_name != 'push' || github.repository == 'lpaiu-cs/osk-system'
-    name: ${{ matrix.os }} · ${{ matrix.shard }}
+    # 저장소 조건은 지우지 않는다 — 구버전의 개인 vault도 이 조건으로 push에 안전한 정본 워크플로를 식별한다.
+    # 릴리스 PR(vX.Y-devel → main)은 건너뛴다. 같은 커밋을 release.yml이 같은 표로 검사한다.
+    if: >-
+      (github.event_name != 'push' || github.repository == 'lpaiu-cs/osk-system')
+      && !(endsWith(github.head_ref, '-devel')
+      && github.event.pull_request.head.repo.full_name == github.repository)
+    name: ${{ matrix.os }} · ${{ matrix.shard || format('adversarial {0}', matrix.adversarial) }}
     runs-on: ${{ matrix.os }}
     # 수트 안의 시간 초과(업그레이드 행렬 40분)가 이 제한보다 먼저 와야 끊긴 수트의 출력이 남는다.
     timeout-minutes: 60
     strategy:
+      fail-fast: false      # 한 번에 모든 실패를 본다. 다시 돌릴 때도 실패한 잡만 돈다
       matrix:
-        os: ${{ fromJSON(inputs.release-candidate != '' && '["ubuntu-latest","windows-latest","macos-latest"]' || '["ubuntu-latest","windows-latest"]') }}
-        shard: ${{ fromJSON(inputs.release-candidate != '' && '["1/2","2/2","adversarial"]' || '["1/1","adversarial"]') }}
+        include:
+          - { os: windows-latest, shard: 1/6 }
+          - { os: windows-latest, shard: 2/6 }
+          - { os: windows-latest, shard: 3/6 }
+          - { os: windows-latest, shard: 4/6 }
+          - { os: windows-latest, shard: 5/6 }
+          - { os: windows-latest, shard: 6/6 }
+          - { os: ubuntu-latest, shard: 1/2 }
+          - { os: ubuntu-latest, shard: 2/2 }
+          - { os: macos-latest, shard: 1/3 }
+          - { os: macos-latest, shard: 2/3 }
+          - { os: macos-latest, shard: 3/3 }
+          - { os: windows-latest, adversarial: 1/2 }
+          - { os: windows-latest, adversarial: 2/2 }
+          - { os: ubuntu-latest, adversarial: 1/1 }
+          - { os: macos-latest, adversarial: 1/1 }
     env:
       # Windows 러너의 기본 코드페이지(cp1252)로는 한국어 출력이 인코딩되지 않는다.
       PYTHONUTF8: "1"
@@ -102,8 +125,8 @@ jobs:
           ln -sfn /tmp/osk-real /tmp/osk-alias
           echo "TMPDIR=/tmp/osk-alias" >> "$GITHUB_ENV"
       - name: 회귀 수트
-        if: matrix.shard != 'adversarial'
+        if: matrix.shard
         run: python _governance/_engine/tests/test_regression.py
       - name: 적대적 하네스
-        if: matrix.shard == 'adversarial'
-        run: python _governance/_engine/tests/test_adversarial.py --seed ${{ github.run_number }}
+        if: matrix.adversarial
+        run: python _governance/_engine/tests/test_adversarial.py --seed ${{ github.run_number }} --part ${{ matrix.adversarial }}

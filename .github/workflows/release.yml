@@ -4,12 +4,17 @@
 # `release.json`이 이미 끝냈고(시행령 §10 6항), 여기서는 그 사실을 옮겨 적을
 # 뿐이다. 로컬 osk.release로 만든 비준증빙 커밋을 브랜치로만 먼저 보낸다.
 # updater는 git 태그를 읽으므로, 세 OS의 회귀 수트와 해당 판의 업그레이드 검사가 통과하기
-# 전에는 원격 태그도 만들지 않는다. 실행 시작의 SHA가 검증·공개의 같은 대상이다.
+# 전에는 원격 태그도 만들지 않는다.
+#
+# 한 릴리스에 두 번 부른다(public-docs/SETUP.md "정본 릴리스와 갱신"). 병합하기 전에 개발 브랜치에서 부르면
+# 검사만 하고, 병합한 뒤 main에서 부르면 발행한다. 두 커밋의 파일이 완전히 같으면 앞의 검사를 그대로 쓴다.
+# 그래서 공개하는 커밋의 파일은 언제나 검사를 통과한 파일이다.
 #
 # 발행 매니페스트에 `.github/`가 없으므로 이 파일은 릴리스 payload에 들어가지
 # 않는다. 인스턴스는 받지 않는다 — 정본의 발행 설비이지 프레임워크가 아니다.
 
 name: release
+run-name: ${{ inputs.version }} ${{ github.ref == 'refs/heads/main' && '발행' || format('검사 ({0})', github.ref_name) }}
 
 on:
   workflow_dispatch:
@@ -19,15 +24,61 @@ on:
         required: true
         type: string
 
+# 고친 후보를 개발 브랜치에서 다시 부르면 앞의 검사는 그만둔다. main의 발행은 끊지 않는다.
 concurrency:
-  group: release-${{ inputs.version }}
-  cancel-in-progress: false
+  group: release-${{ inputs.version }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
   contents: read
 
 jobs:
+  # 시험을 돌리지 않고도 아는 거부(버전 오기, 낡은 비준증빙)를 먼저 낸다. 발행 단계도 같은 것을 다시 본다.
+  # 그리고 파일이 완전히 같은 커밋을 이미 통과시킨 실행을 찾는다. 워크플로 파일도 트리에 들어 있으므로
+  # 검사를 바꾼 커밋은 트리가 달라져 앞의 결과를 쓰지 못한다.
+  preflight:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      tested: ${{ steps.gate.outputs.tested }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: 후보를 확인하고 같은 파일을 통과시킨 실행을 찾는다
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.version }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+
+          ver=$(python3 -c 'import json; print(json.load(open("release.json", encoding="utf-8"))["version"], end="")')
+          if [ "$ver" != "$TAG" ]; then
+            echo "::error::증빙의 버전($ver)이 입력한 버전($TAG)과 다르다 — 먼저 선언한다."
+            exit 1
+          fi
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          PYTHONPATH=_governance/_engine OSK_VAULT_ROOT="$PWD" python3 -m osk.publish \
+            --archive "$work/check.zip" --require-attestation
+
+          # 한 번에 통과한 실행만 쓴다. 다시 돌려 통과했으면 가끔 나는 결함일 수 있어 한 번 더 검사한다.
+          # 조회에 실패하면 없는 것으로 보고 전부 검사한다.
+          tree=$(git rev-parse 'HEAD^{tree}')
+          tested=$(gh api "repos/$REPO/actions/workflows/release.yml/runs?event=workflow_dispatch&status=success&per_page=100" \
+                     | python3 -c 'import json,sys; runs=json.load(sys.stdin)["workflow_runs"]; print(next((r["html_url"] for r in runs if (r["head_commit"] or {}).get("tree_id")==sys.argv[1] and r["run_attempt"]==1), ""), end="")' "$tree") \
+            || tested=""
+          echo "같은 파일을 통과시킨 실행: ${tested:-없음 — 전부 검사한다}" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "tested=$tested" >> "$GITHUB_OUTPUT"
+
   test:
+    needs: preflight
+    if: needs.preflight.outputs.tested == ''
     uses: ./.github/workflows/ci.yml
     with:
       release-candidate: ${{ inputs.version }}=${{ github.sha }}
@@ -35,7 +86,11 @@ jobs:
       contents: read
 
   mirror:
-    needs: test
+    needs: [preflight, test]
+    # main에서 부른 실행만 발행한다. 건너뛴 test는 같은 파일을 통과시킨 실행이 있을 때만 통과로 친다.
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' && needs.preflight.result == 'success'
+      && (needs.test.result == 'success' || needs.preflight.outputs.tested != '')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -143,7 +198,7 @@ jobs:
           } > "$work/notes.md"
 
           # 기본 토큰으로 발행할 후보는 현재 main과 같아야 한다. main이 움직이면
-          # 다른 workflow를 포함할 수 있으므로 새 후보로 전체 검사를 다시 한다.
+          # 다른 workflow를 포함할 수 있으므로 새 후보로 다시 부른다.
           main_sha=$(gh api "repos/$REPO/git/ref/heads/main" --jq '.object.sha')
           if [ "$main_sha" != "$COMMIT" ]; then
             echo "::error::main이 검증한 커밋과 다르다 — 새 후보를 검증한 뒤 발행한다."

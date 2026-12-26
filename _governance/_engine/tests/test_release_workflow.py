@@ -10,10 +10,13 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import types
 import unittest
 import zipfile
 
 import yaml
+
+import test_adversarial
 
 ROOT = Path(__file__).resolve().parents[3]
 WORKFLOW = ROOT / '.github/workflows/release.yml'
@@ -25,6 +28,12 @@ STUB = r'''
 gh() {
   printf '%s\n' "$*" >> "$CALLS"
   case "$*" in
+    *"/actions/workflows/release.yml/runs?"*)
+      if [ "${RUNS_FAILURE:-0}" = 1 ]; then
+        printf 'gh: Resource not accessible by integration (HTTP 403)\n' >&2
+        return 1
+      fi
+      printf '%s' "$RUNS" ;;
     *"/releases?per_page=100"*)
       if [ "${RELEASE_LOOKUP_FAILURE:-0}" = 1 ]; then
         printf 'gh: Service Unavailable (HTTP 503)\n' >&2
@@ -66,11 +75,20 @@ gh() {
 '''
 
 
+def holds(condition, **contexts):
+    """Evaluate a job's `if:` with plain values. Covers only the operators and functions the two workflows use."""
+    source = re.sub(r'!(?!=)', ' not ', condition).replace('&&', ' and ').replace('||', ' or ')
+    names = json.loads(json.dumps(contexts), object_hook=lambda d: types.SimpleNamespace(**d))
+    return bool(eval(source, {'__builtins__': {}, 'cancelled': lambda: False,
+                              'endsWith': lambda text, end: (text or '').endswith(end)}, vars(names)))
+
+
 @unittest.skipUnless(WORKFLOW.exists() and BASH and Path(BASH).exists(), 'canonical workflow and bash required')
 class ReleaseWorkflowTests(unittest.TestCase):
     def setUp(self):
         self.workflow = yaml.load(WORKFLOW.read_text(encoding='utf-8'), Loader=yaml.BaseLoader)
-        self.steps = self.workflow['jobs']['mirror']['steps']
+        self.jobs = self.workflow['jobs']
+        self.steps = self.jobs['mirror']['steps']
         self.step = next(step for step in self.steps if 'run' in step)
 
     def _stage_checkout(self, dest: Path, version: str, checkout_att_bytes: bytes | None = None) -> bytes:
@@ -123,9 +141,8 @@ class ReleaseWorkflowTests(unittest.TestCase):
             assets = path / 'assets'
             notes_out = path / 'notes.md'
             att_bytes = self._stage_checkout(checkout, version, checkout_att_bytes)
-            script, calls = path / 'publish.sh', path / 'calls.txt'
-            script.write_text(STUB + self.step['run'], encoding='utf-8', newline='\n')
-            env = dict(os.environ, TAG=tag, COMMIT=SHA, REPO='fixture/repo',
+            calls = path / 'calls.txt'
+            env = dict(TAG=tag, COMMIT=SHA, REPO='fixture/repo',
                        SERVER_URL=server_url,
                        CALLS=calls.as_posix(), SAVE_ASSETS=assets.as_posix(),
                        SAVE_NOTES=notes_out.as_posix(),
@@ -136,14 +153,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
                        EXISTING_RELEASE=(existing_release if isinstance(existing_release, str)
                                          else (json.dumps(existing_release) if existing_release is not None else '')),
                        ATTESTATION=base64.b64encode(att_bytes).decode())
-            # The workflow uses python3; point the shell at this test's interpreter.
-            wrapper = path / 'python3'
-            wrapper.write_text('#!/bin/sh\nexec "' + Path(sys.executable).as_posix() + '" "$@"\n',
-                               encoding='utf-8', newline='\n')
-            wrapper.chmod(0o755)
-            env['PATH'] = str(path) + os.pathsep + env['PATH']
-            proc = subprocess.run([str(BASH), script.as_posix()], cwd=checkout, env=env,
-                                  capture_output=True, text=True, encoding='utf-8', timeout=30)
+            proc = self._run_step(path, checkout, self.step['run'], env)
             members = {}
             if assets.is_dir():
                 for arc in sorted(assets.iterdir()):
@@ -156,9 +166,85 @@ class ReleaseWorkflowTests(unittest.TestCase):
             self.last_notes = notes_out.read_text(encoding='utf-8') if notes_out.exists() else ''
             return proc, calls.read_text(encoding='utf-8').splitlines() if calls.exists() else [], members
 
+    def _run_step(self, path: Path, checkout: Path, run: str, env: dict):
+        script = path / 'step.sh'
+        script.write_text(STUB + run, encoding='utf-8', newline='\n')
+        # The workflow uses python3; point the shell at this test's interpreter.
+        wrapper = path / 'python3'
+        wrapper.write_text('#!/bin/sh\nexec "' + Path(sys.executable).as_posix() + '" "$@"\n',
+                           encoding='utf-8', newline='\n')
+        wrapper.chmod(0o755)
+        # Give mktemp this test's folder. Git Bash keeps one /tmp for the whole PC and it may point at a deleted one.
+        return subprocess.run([str(BASH), script.as_posix()], cwd=checkout,
+                              env={**os.environ, **env, 'TMPDIR': path.as_posix(),
+                                   'PATH': str(path) + os.pathsep + os.environ['PATH']},
+                              capture_output=True, text=True, encoding='utf-8', timeout=30)
+
+    def run_preflight(self, *, tag='v4.0.0', version='v4.0.0', stale=False, runs=(), runs_failure='0'):
+        """Run the gate on a committed checkout. A run is (tree or None for the checkout's own, run_attempt)."""
+        gate = next(step for step in self.jobs['preflight']['steps'] if step.get('id') == 'gate')
+        with tempfile.TemporaryDirectory(prefix='osk-release-preflight-', ignore_cleanup_errors=True) as td:
+            path = Path(td)
+            checkout, calls, output = path / 'checkout', path / 'calls.txt', path / 'output.txt'
+            self._stage_checkout(checkout, version)
+            if stale:
+                (checkout / 'docs/SETUP.md').write_text('# edited after the declaration\n', encoding='utf-8')
+            git = ['git', '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'core.autocrlf=false']
+            for args in (['init', '-q'], ['add', '-A'], ['commit', '-qm', 'candidate']):
+                subprocess.run([*git, *args], cwd=checkout, check=True, capture_output=True)
+            tree = subprocess.run([*git, 'rev-parse', 'HEAD^{tree}'], cwd=checkout, check=True,
+                                  capture_output=True, text=True).stdout.strip()
+            listed = [{'html_url': f'https://github.com/fixture/repo/actions/runs/{i}', 'run_attempt': attempt,
+                       'head_commit': {'tree_id': own or tree} if own != 'gone' else None}
+                      for i, (own, attempt) in enumerate(runs, 1)]
+            proc = self._run_step(path, checkout, gate['run'], {
+                'TAG': tag, 'REPO': 'fixture/repo', 'CALLS': calls.as_posix(), 'RUNS_FAILURE': runs_failure,
+                'RUNS': json.dumps({'workflow_runs': listed}), 'GITHUB_OUTPUT': output.as_posix(),
+                'GITHUB_STEP_SUMMARY': (path / 'summary.md').as_posix()})
+            return proc, output.read_text(encoding='utf-8') if output.exists() else ''
+
+    def test_a_check_is_reused_only_for_the_same_files_passed_at_once(self):
+        reused = 'tested=https://github.com/fixture/repo/actions/runs/'
+        for runs, expected in (([(None, 1)], reused + '1'), ([('b' * 40, 1), ('gone', 1), (None, 1)], reused + '3'),
+                               ([], 'tested='), ([('b' * 40, 1)], 'tested='),
+                               ([(None, 2)], 'tested=')):          # passed only when run again
+            with self.subTest(runs=runs):
+                proc, output = self.run_preflight(runs=runs)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertEqual(output.strip(), expected)
+        proc, output = self.run_preflight(runs=[(None, 1)], runs_failure='1')
+        self.assertEqual((proc.returncode, output.strip()), (0, 'tested='), proc.stdout + proc.stderr)
+
+    def test_an_undeclared_or_stale_candidate_stops_before_the_tests(self):
+        for changes in ({'version': 'v3.22.2'}, {'stale': True}):
+            with self.subTest(changes=changes):
+                proc, output = self.run_preflight(runs=[(None, 1)], **changes)
+                self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertEqual(output, '')
+
+    def test_only_main_publishes_and_only_checked_files(self):
+        self.assertEqual(self.jobs['test']['needs'], 'preflight')
+        self.assertEqual(self.jobs['mirror']['needs'], ['preflight', 'test'])
+
+        def needs(preflight='success', test='success', tested=''):
+            return {'preflight': {'result': preflight, 'outputs': {'tested': tested}}, 'test': {'result': test}}
+        self.assertTrue(holds(self.jobs['test']['if'], needs=needs()))
+        self.assertFalse(holds(self.jobs['test']['if'], needs=needs(tested='url')))
+        main, devel = {'ref': 'refs/heads/main'}, {'ref': 'refs/heads/v4-devel'}
+        publishes = self.jobs['mirror']['if']
+        self.assertTrue(holds(publishes, github=main, needs=needs()))
+        self.assertTrue(holds(publishes, github=main, needs=needs(test='skipped', tested='url')))
+        for github, jobs in ((devel, needs()), (devel, needs(test='skipped', tested='url')),
+                             (main, needs(test='failure')), (main, needs(test='cancelled')),
+                             (main, needs(test='skipped')), (main, needs(preflight='failure', test='skipped'))):
+            self.assertFalse(holds(publishes, github=github, needs=jobs), (github, jobs))
+        # A newer candidate replaces a running check; a publication on main is never cut off.
+        self.assertIn('${{ github.ref }}', self.workflow['concurrency']['group'])
+        self.assertEqual(self.workflow['concurrency']['cancel-in-progress'],
+                         "${{ github.ref != 'refs/heads/main' }}")
+
     def test_full_checks_precede_publication_of_the_same_commit(self):
         self.assertEqual(set(self.workflow['on']), {'workflow_dispatch'})
-        self.assertEqual(self.workflow['jobs']['mirror']['needs'], 'test')
         checkout_step = next(s for s in self.steps if str(s.get('uses', '')).startswith('actions/checkout@'))
         self.assertEqual(checkout_step['with']['ref'], '${{ github.sha }}')
         inputs = self.workflow['jobs']['test']['with']
@@ -166,7 +252,6 @@ class ReleaseWorkflowTests(unittest.TestCase):
         suite = ci['jobs']['suite']
         self.assertNotIn('continue-on-error', suite)
         self.assertNotIn('OSK_MATRIX_CELLS', suite['env'])
-        self.assertIn('["ubuntu-latest","windows-latest","macos-latest"]', suite['strategy']['matrix']['os'])
         self.assertIn("inputs.release-candidate && 'full'", suite['env']['OSK_MATRIX'])
         self.assertEqual(inputs['release-candidate'], '${{ inputs.version }}=${{ github.sha }}')
         self.assertEqual(self.step['env']['COMMIT'], '${{ github.sha }}')
@@ -275,6 +360,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
     def test_builtin_token_has_write_permission_only_for_publication(self):
         self.assertEqual(self.step['env']['GH_TOKEN'], '${{ github.token }}')
         self.assertEqual(self.workflow['permissions'], {'contents': 'read'})
+        self.assertEqual(self.jobs['preflight']['permissions'], {'contents': 'read', 'actions': 'read'})
         self.assertEqual(self.workflow['jobs']['test']['permissions'], {'contents': 'read'})
         self.assertEqual(self.workflow['jobs']['mirror']['permissions'], {'contents': 'write'})
 
@@ -309,19 +395,45 @@ class CiWorkflowTests(unittest.TestCase):
         self.assertEqual(set(wf['on']), {'pull_request', 'workflow_call'})
         self.assertEqual(wf['on']['pull_request']['branches'], ['main'])
         cond = wf['jobs']['suite']['if']
-        self.assertIn("github.event_name != 'push'", cond)
-        self.assertIn("github.repository == 'lpaiu-cs/osk-system'", cond)
+        self.assertIn("github.repository == 'lpaiu-cs/osk-system'", cond)     # what older vaults look for
+        ours = 'lpaiu-cs/osk-system'
 
-    def test_adversarial_harness_runs_beside_every_regression_shard(self):
+        def runs(event, head='', owner=None, repository=ours):
+            pull = {'head': {'repo': {'full_name': owner}}}
+            return holds(cond, github={'event_name': event, 'repository': repository, 'head_ref': head,
+                                       'event': {'pull_request': pull}})
+        self.assertTrue(runs('workflow_dispatch'))
+        self.assertTrue(runs('pull_request', 'docs/typo', ours))
+        self.assertTrue(runs('pull_request', 'v4-devel', 'someone/osk-system'))     # a fork is no release PR
+        self.assertFalse(runs('pull_request', 'v4-devel', ours))                    # checked by release.yml
+        self.assertFalse(runs('push', repository='someone/vault'))
+
+    def test_every_system_runs_the_whole_suite_and_harness(self):
         suite = yaml.load(CI_WORKFLOW.read_text(encoding='utf-8'), Loader=yaml.BaseLoader)['jobs']['suite']
-        matrices = re.findall(r"'(\[[^']*\])'", suite['strategy']['matrix']['shard'])
-        self.assertEqual(len(matrices), 2)          # 발행과 릴리스 PR
-        for shards in matrices:
-            self.assertIn('adversarial', json.loads(shards))
-        runs = {step.get('if'): step.get('run', '').split()[:2] for step in suite['steps']}
-        for shard, script in (('!=', 'test_regression.py'), ('==', 'test_adversarial.py')):
-            self.assertEqual(runs[f"matrix.shard {shard} 'adversarial'"],
-                             ['python', f'_governance/_engine/tests/{script}'])
+        self.assertEqual(suite['strategy']['fail-fast'], 'false')
+        parts = {}
+        for job in suite['strategy']['matrix']['include']:
+            kind, = set(job) - {'os'}
+            parts.setdefault((job['os'], kind), []).append(job[kind])
+        self.assertEqual(set(parts), {(system, kind) for system in ('windows-latest', 'ubuntu-latest', 'macos-latest')
+                                      for kind in ('shard', 'adversarial')})
+        for of, listed in parts.items():
+            self.assertEqual(listed, [f'{k}/{len(listed)}' for k in range(1, len(listed) + 1)], of)
+        runs = {step.get('if'): step.get('run', '') for step in suite['steps']}
+        self.assertIn('tests/test_regression.py', runs['matrix.shard'])
+        self.assertEqual(suite['env']['OSK_REGRESSION_SHARD'], '${{ matrix.shard }}')
+        self.assertIn('tests/test_adversarial.py', runs['matrix.adversarial'])
+        self.assertIn('--part ${{ matrix.adversarial }}', runs['matrix.adversarial'])
+
+    def test_harness_parts_cover_every_trial_once(self):
+        for n in range(1, 7):
+            dealt = [test_adversarial.part_trials(12, f'{k}/{n}') for k in range(1, n + 1)]
+            self.assertEqual(sorted(i for part in dealt for i in part), list(range(12)), n)
+            for part in dealt:              # each part holds as many crashes as malicious releases
+                self.assertEqual(sum(i % 2 for i in part) * 2, len(part), (n, part))
+        for trials, part in ((12, '0/2'), (12, '3/2'), (12, 'a/b'), (12, ''), (2, '2/2')):
+            with self.assertRaises(ValueError, msg=(trials, part)):
+                test_adversarial.part_trials(trials, part)
 
 
 if __name__ == '__main__':
