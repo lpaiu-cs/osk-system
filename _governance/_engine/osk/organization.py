@@ -6,6 +6,7 @@ suppresses the exact inspected state; no new model runner or graph store exists.
 from __future__ import annotations
 
 from bisect import bisect_right
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -141,12 +142,19 @@ def checkpoint_moves(vault: Vault, idx) -> None:
     _save(vault, state)
 
 
-def forget_node(vault: Vault, node_id: str) -> None:
-    """Caller holds the mutation lock. A deleted node is not a lost one (`_lost`)."""
+@contextmanager
+def forget_node(vault: Vault, node_id: str):
+    """Caller holds the mutation lock and deletes the node inside this block. A deleted node is not a lost one
+    (`_lost`). A failed deletion restores the plans, so a later accidental loss is still noticed."""
     state = load_state(vault)
-    for prior in state["plans"].values():
-        prior["nodes"] = [n for n in prior["nodes"] if n["id"] != node_id]
-    _save(vault, state)
+    plans = {key: {**plan, "nodes": [n for n in plan["nodes"] if n["id"] != node_id]}
+             for key, plan in state["plans"].items()}
+    _save(vault, {**state, "plans": plans})
+    try:
+        yield
+    except Exception:
+        _save(vault, state)
+        raise
 
 
 def _index(vault: Vault):

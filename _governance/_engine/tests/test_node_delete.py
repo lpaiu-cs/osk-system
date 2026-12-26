@@ -272,14 +272,17 @@ def test_unfinished_distillation_that_cites_the_node_comes_first() -> None:
 def test_a_deletion_that_fails_leaves_everything_as_it_was() -> None:
     for i, broken in enumerate((mock.patch.object(node_moves, "TRASH", "_governance/Rule.md/osk"),
                                 mock.patch.object(node_moves.organization, "forget_node", side_effect=OSError("disk")))):
-        _setup("- [[Source]]", Source="출처 본문")
+        _setup("- [[Source]]", Source="출처 본문", Unlisted="허브에 없어 검토 대상이 되는 노드")
         key, title = f"k-failed-{i}", f"Kept {i}"
-        _distill(key, title=title)
+        made = _distill(key, title=title)
+        assert made["id"] in {n["id"] for n in organization.plan(VAULT, "W1")["nodes"]}
+        reviews = organization.load_state(VAULT)
         before = {p.name: p.read_bytes() for p in W1.glob("*.md")}
         with broken:
             r = mcp_server.delete_node(title, _hash(title))
         assert not r["ok"] and "still refer" not in str(r), r
         assert {p.name: p.read_bytes() for p in W1.glob("*.md")} == before
+        assert organization.load_state(VAULT) == reviews, "a kept node must stay in the review plan"
         assert _distill(key, title=title)["distillation"]["status"] == "complete"
 
 
